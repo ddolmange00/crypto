@@ -16,6 +16,8 @@
 - required 검증 1개라도 FAIL → "완료" 금지. rollback plan 실행 + journal에 FAIL 기록.
 - risk/safety/learning: 채택된(실코드 확인) S0/S1 finding 1개라도 있으면 완료 금지.
 - 검증 미실행을 통과로 간주 금지 (POLICY P4).
+- **상태 검증기 강제 (Codex S1-4)**: 모든 사이클 commit 전 `python3 scripts/aibrain_validate_state.py` 통과.
+- **verification class = max-risk 자동산출**: impact_scope 에 safety/revenue/learning/execution/infra 중 하나라도 있으면 `docs-only` 금지(가장 위험한 class 채택). 검증기가 이를 강제.
 
 ## CRYPTO 추가 검증
 - 퀀트 변경: division by zero / NaN / None 비교 / lookahead 직접 확인.

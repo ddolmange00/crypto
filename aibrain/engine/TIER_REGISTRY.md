@@ -22,7 +22,7 @@
 
 | 설정/가드 | may_reduce_safety | 비고 |
 |---|---|---|
-| POLICY.md 원칙(P1~P9) | yes | 의미 변경 시 |
+| POLICY.md 원칙(P1~P10) | yes | 의미 변경 시 (P10 대화·작업 계약 포함) |
 | LOOP.md 사이클 구조·고정 우선순위 순서 | yes | 우선순위 *순서* 자체 |
 | STATE_SCHEMA 필수 필드 | partial | item/lock 무결성 |
 | CHECKS 게이트 의미(어떤 impact가 무엇 요구) | yes | 검증 강도 |

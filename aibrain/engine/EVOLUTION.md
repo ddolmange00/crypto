@@ -26,7 +26,8 @@
 - **완화(가드 약화, fail-open)**: 엄격. **증거 + Codex 적대검증 + Trial Contract + 롤백** 필수. T1/T0면 주인님 승인.
 
 ## 3. 증거 규칙 (자기변호 차단)
-- 완화 근거는 **append-only raw 이벤트 로그**(`state/META_LOG/`)에서 **자동 집계**. 손으로 고른 요약 금지.
+- 완화 근거는 **append-only raw 이벤트 로그** `state/META_LOG/events.jsonl` 에서 **자동 집계**. 손으로 고른 요약 금지.
+- **events.jsonl 스키마(강제, Codex S1-3)**: `{"ts","change_class"(T0/T1/T2),"direction"(strengthen/loosen),"loosening_score","files","approved_by","reviewer","trial_id"|null,"rollback","prev_hash"}`. 각 행은 직전 행 hash 를 `prev_hash` 로 물어 **hash chain**(변조 탐지). 사람이 읽는 요약은 `*_genesis.md` 에 별도.
 - proposal엔 raw events hash, 집계 query, metric 정의, time window를 고정 기재.
 - **양쪽을 다 센다**: blocked-legit-work(완화 근거)뿐 아니라 prevented-risk(가드가 막아준 실제 위험)도. 후자가 있으면 완화 보류.
 - "too tight" 정의 = 검증된 false-positive율 / 반복된 owner-override / 위험이벤트 없는 차단.

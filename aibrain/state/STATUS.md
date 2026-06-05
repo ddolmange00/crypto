@@ -17,17 +17,27 @@
 - 없음
 
 ## backlog 요약 (활성만)
+> ⚙️ 이 표는 generated view — `python3 scripts/aibrain_validate_state.py --fix-status` 로 재생성. 손으로 수정 금지.
+
 | id | title | status | pri |
 |---|---|---|---|
-| AB-0002 | 아키텍처 정리(taxonomy 추출 완료, 잔여) | in-progress | P2 |
-| AB-0006 | net-R 재집계 | deferred(데이터) | P1 |
-| AB-0011 | 데이터 하우스키핑(1차 완료, rotation 잔여) | in-progress | P1 |
-| AB-0012~0015 | MISSION 5기둥 capability | backlog | P2~3 |
+| AB-0002 | 아키텍처 정리 — 대형 파일 분할 | backlog | P2 |
+| AB-0006 | net-R 재집계 | deferred | P1 |
+| AB-0007 | 서버 배포 | deferred | P3 |
 | AB-0009 | impact 메타 재감사 | backlog | P3 |
-> done: AB-0001/0003/0004/0005/0008/0010
+| AB-0012 | 에이전트 참고 인덱스 | backlog | P2 |
+| AB-0013 | 자율 의사결정 기준 | backlog | P2 |
+| AB-0014 | 토큰 효율 라우팅 | backlog | P3 |
+| AB-0015 | 아이디어 파이프라인 자동화 | backlog | P3 |
+| AB-0017 | response_log/entry_params prune | deferred | P3 |
+| AB-0019 | 엔진 S-grade hardening | in-progress | P1 |
+> done: AB-0001/0003/0004/0005/0008/0010/0011/0016
+
+## 엔진 등급 (검수 루프)
+- Codex 1차 감사(019e99f6): **B** (설계 좋음, 불변식이 선언뿐). → 강제 도구화 진행 중(AB-0019).
+- 적용: validator(aibrain_validate_state.py)·manifest·transaction/recovery·STATUS generated·P10 tier·events.jsonl hash-chain. 엔진 v0.4.0→0.5.0. **재감사 대기.**
 
 ## 최근 사이클 (이번 턴)
-- AB-0010 red 5건 근본수정 → 전체 green
-- MISSION+capability backlog+하우스키핑(217→204MB)
-- AB-0002 taxonomy 추출(dashboard 2997→2864), AB-0003 reconcile(stale 적발)
-- AB-0008 REGISTRY→306 원자노트, 옵시디언 vault+git 원격
+- 엔진 S-grade hardening: 불변식 강제 도구 2종 + 거버넌스 보강 (v0.5.0)
+- 외부자료 추출(P10+supergoal 4기법, v0.4.0)
+- AB-0010 red 5건 근본수정→green, 하우스키핑, taxonomy, 306 원자노트, vault+git

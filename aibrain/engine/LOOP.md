@@ -20,6 +20,13 @@
 
 이걸 안 읽고 행동하면 0-A(추정 금지) 위반이다.
 
+### 0-A. 상태 검증 + 복구 (boot pre-flight — 강제, Codex S1-1/S1-2)
+부트 직후, 행동 전 **불변식 검증기**를 돌린다(선언 아닌 기계 강제):
+- `python3 scripts/aibrain_validate_state.py` — backlog 스키마·lock-claim·verification class·STATUS drift 검사.
+- `python3 scripts/aibrain_manifest.py --verify` — 엔진 무결성(sync 표류 탐지).
+- **위반 발견 시 reconcile 먼저**: stale `in-progress`(claimed_by 없거나 죽은 lock) → `backlog`로 복원(crash/중단 회복). 그 다음에야 새 작업 착수.
+- 이 검증이 LOOP의 "선언≠집행" 갭을 닫는다. (위반 잔존 상태로 새 ACT 금지.)
+
 ---
 
 ## 1. 락 획득 (쓰기 세션이면 필수)
