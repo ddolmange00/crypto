@@ -45,10 +45,10 @@ IMPACT_ACCEPTABLE = {
     "revenue": {"risk/safety", "learning-loop", "signal/quant", "internal-logic", "external/security"},
     "infra": {"infra/config", "internal-logic", "risk/safety", "learning-loop", "external/security"},
 }
-# touched_paths/tags 패턴 → 파생 impact (자가태그 낮춤 우회 차단, Codex R3). 프로젝트별 PROFILE 로 이동 가능.
+# touched_paths/tags 패턴 → 파생 impact (자가태그 낮춤 우회 차단, Codex R3/R4). 정밀(generic 경로 제외).
 PATH_IMPACT = [
     (re.compile(r"engine/execution|engine/risk|binance_virtual|paper_broker|kill_switch|liquidation"), "safety"),
-    (re.compile(r"engine/signal|engine/review|attribution|data_rollup|self_evolution|engine_profile|shadow_runner|kelly"), "learning"),
+    (re.compile(r"attribution|data_rollup|self_evolution|engine_profile|shadow_runner|kelly_sizing|ai_native"), "learning"),
     (re.compile(r"aibrain/engine"), "safety"),  # 엔진 거버넌스 변경 = 고위험
     (re.compile(r"config/settings|\.env"), "infra"),
 ]
@@ -166,10 +166,16 @@ def _fix_status_file(table: str) -> None:
     STATUS.write_text("\n".join(out) + "\n", encoding="utf-8")
 
 
-def _journal_verified(fm: dict) -> bool:
-    """evidence_links 중 검증기록 위치(JOURNAL/ or pipeline/results/)의 실존 파일이 있나(임의 doc 증거 제조 차단)."""
+def _journal_verified(fm: dict, item_id: str) -> bool:
+    """evidence_links 중 검증기록(JOURNAL/ or results/)이 **해당 AB-id + 'verified'를 실제 담고 있나**(Codex R4 증거 제조 차단)."""
     for p in (fm.get("evidence_links") or []):
-        if ("state/JOURNAL/" in p or "pipeline/results/" in p) and (ROOT / p).exists():
+        if not ("state/JOURNAL/" in p or "pipeline/results/" in p):
+            continue
+        fp = ROOT / p
+        if not fp.exists():
+            continue
+        txt = fp.read_text(encoding="utf-8", errors="ignore")
+        if item_id in txt and "verified" in txt.lower():
             return True
     return False
 
@@ -233,18 +239,14 @@ def validate(items: dict) -> list[str]:
                 errs.append(f"[lock-claim] {name}: in-progress claim 비어있음")
             elif not live or fm.get("claimed_by") != (lock or {}).get("session_id"):
                 errs.append(f"[lock-claim] {name}: claimed_by 가 live lock 과 불일치 → reconcile")
-        # verification (Codex R3 우회 차단):
-        #  - declared 위험 impact: 특정 class 필요(strict — 네가 위험이라 했으면 증명).
-        #  - derived(touched_paths/tags) 위험 impact: 최소 non-docs-only(=실제 검증됨) 요구
-        #    (behavior-preserving 리팩터는 internal-logic 으로 충족, 자가태그 우회는 차단).
-        declared = set(fm.get("impact_scope") or [])
-        derived = _derived_impacts(fm) - declared
-        for imp in declared:
+        # verification (Codex R4): declared ∪ derived(touched_paths/tags) 위험 impact 모두 strict 강제.
+        # PATH_IMPACT 가 정밀(generic 경로 제외)이라 behavior-preserving 리팩터도 risk 경로 닿으면 risk/safety 요구.
+        eff_impacts = set(fm.get("impact_scope") or []) | _derived_impacts(fm)
+        for imp in eff_impacts:
             acc = IMPACT_ACCEPTABLE.get(imp)
             if acc and not (vchecks & acc):
-                errs.append(f"[verification] {name}: declared impact '{imp}' → {sorted(acc)} 중 하나 필요, 현재 {sorted(vchecks)}")
-        if derived & {"safety", "execution", "revenue", "learning", "infra"} and (not vchecks or vchecks == {"docs-only"}):
-            errs.append(f"[verification] {name}: touched_paths/tags 파생 위험 impact {sorted(derived)} 인데 verification=docs-only(미검증) → 최소 internal-logic")
+                src = "declared" if imp in (fm.get("impact_scope") or []) else "derived"
+                errs.append(f"[verification] {name}: impact '{imp}'({src}) → {sorted(acc)} 중 하나 필요, 현재 {sorted(vchecks)}")
         # done evidence: 경로 존재 + verified journal (Codex R3 증거 제조 차단)
         if st == "done":
             ev = fm.get("evidence_links") or []
@@ -252,8 +254,8 @@ def validate(items: dict) -> list[str]:
                 errs.append(f"[evidence] {name}: done 인데 evidence_links 없음")
             elif not any((ROOT / p).exists() for p in ev):
                 errs.append(f"[evidence] {name}: evidence 경로 실존 0")
-            elif vchecks != {"docs-only"} and not _journal_verified(fm):
-                errs.append(f"[evidence] {name}: non-docs done 인데 'verified:' 든 journal/session evidence 없음(제조 차단)")
+            elif vchecks != {"docs-only"} and not _journal_verified(fm, fm.get("id", name.replace(".md", ""))):
+                errs.append(f"[evidence] {name}: non-docs done 인데 'AB-id+verified' 든 journal/results evidence 없음(제조 차단)")
     # STATUS drift: 전체 (id,status,pri) 블록 비교 (Codex R3)
     if _rows_from_status() != _rows_from_items(items):
         errs.append("[status-drift] STATUS 표(id,status,pri)가 실제와 불일치 → --fix-status")

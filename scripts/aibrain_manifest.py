@@ -25,7 +25,13 @@ def _hash(p: Path) -> str:
 
 
 def _engine_files() -> list[Path]:
-    return sorted(f for f in ENGINE.glob("*.md") if f.name != "MANIFEST.sha256")
+    files = [f for f in ENGINE.glob("*.md") if f.name != "MANIFEST.sha256"]
+    # Codex R4: enforcement 도구 자체도 무결성 보호(검증기 약화 시 탐지).
+    for t in ("aibrain_validate_state.py", "aibrain_manifest.py"):
+        tp = ROOT / "scripts" / t
+        if tp.exists():
+            files.append(tp)
+    return sorted(files, key=lambda p: p.name)
 
 
 def generate() -> None:
