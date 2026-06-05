@@ -29,18 +29,19 @@
 | AB-0014 | 토큰 효율 라우팅 강화 | backlog | P3 |
 | AB-0015 | 아이디어 파이프라인 자동화 | backlog | P3 |
 | AB-0017 | data_rollup prune에 response_log +  | deferred | P3 |
-| AB-0019 | 엔진 S-grade hardening — 불변식 강제 도구화 | in-progress | P1 |
 | AB-0020 | 추세전환 단/장기 분류 엔진 + scalp 방어 (G-REVE | designing | P1 |
 | AB-0021 | 이벤트 → 시장 시나리오 즉시 재분석 배선 + 뉴스 트리거 ( | backlog | P2 |
 | AB-0022 | 보유 중 5초 fast-tier(무료 ollama) + 30분 | backlog | P2 |
 | AB-0023 | 지지선 역추세 dip-buy 롱 엔진 (G-DIPBUY) | backlog | P2 |
 | AB-0024 | 스윙 1차/2차 분할진입 차별화 + 피라미딩 활성화 (G-LA | backlog | P3 |
 
-> done: AB-0001, AB-0003, AB-0004, AB-0005, AB-0008, AB-0010, AB-0011, AB-0016
+> done: AB-0001, AB-0003, AB-0004, AB-0005, AB-0008, AB-0010, AB-0011, AB-0016, AB-0019
 
-## 엔진 등급 (검수 루프)
-- Codex 1차 감사(019e99f6): **B** (설계 좋음, 불변식이 선언뿐). → 강제 도구화 진행 중(AB-0019).
-- 적용: validator(aibrain_validate_state.py)·manifest·transaction/recovery·STATUS generated·P10 tier·events.jsonl hash-chain. 엔진 v0.4.0→0.5.0. **재감사 대기.**
+## 엔진 등급 (검수 루프) — ✅ **S-grade 달성** (Codex 9R, 2026-06-06)
+- 궤적: R1 **B** → R2~R4 **A** → R5~R8 **A+** → R9 **S** (thread 019e99f6).
+- per-dim: Completeness S / Coherence S / Robustness S- / Anti-gaming S- / Actionability S.
+- 강제 메커니즘(선언→기계): validator(스키마·lock TTL·STATUS drift·파생impact·verification max-risk·approval gate·meta hash chain·evidence 제조차단·도구 self-protection) + manifest 무결성. 엔진 v0.6.0.
+- 도구: `scripts/aibrain_validate_state.py`(boot pre-flight + commit gate), `scripts/aibrain_manifest.py`. ~/aibrain/tools/ 이식.
 
 ## 최근 사이클 (이번 턴)
 - 엔진 S-grade hardening: 불변식 강제 도구 2종 + 거버넌스 보강 (v0.5.0)
