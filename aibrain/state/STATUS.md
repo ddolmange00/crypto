@@ -32,6 +32,7 @@
 | AB-0019 | 엔진 S-grade hardening — 불변식 강제 도구화 | in-progress | P1 |
 
 > done: AB-0001, AB-0003, AB-0004, AB-0005, AB-0008, AB-0010, AB-0011, AB-0016
+
 ## 엔진 등급 (검수 루프)
 - Codex 1차 감사(019e99f6): **B** (설계 좋음, 불변식이 선언뿐). → 강제 도구화 진행 중(AB-0019).
 - 적용: validator(aibrain_validate_state.py)·manifest·transaction/recovery·STATUS generated·P10 tier·events.jsonl hash-chain. 엔진 v0.4.0→0.5.0. **재감사 대기.**

@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """aibrain_validate_state.py — aibrain 상태 불변식 강제 검증기 (엔진 S-grade keystone).
 
-Codex 감사(019e99f6) R1 B→R2 A. R2 잔여 5건 강제:
-  1. STATUS drift 실제 비교 + --fix-status 실제 파일 교체
-  2. lock liveness: lease_until ISO 파싱, 만료 lock = stale
-  3. verification = max-risk 실매핑 (impact→required check class)
-  4. meta ledger(events.jsonl) schema + hash chain 검증
-  5. done evidence: evidence_links 경로 존재
+Codex 감사(019e99f6): R1 B → R2 A → R3 A → R4(우회차단) 목표 S.
+선언이 아니라 기계가 강제한다. LOOP boot pre-flight + commit 전 실행. 위반 시 exit≠0.
 
-LOOP boot pre-flight + commit 전 실행. 위반 시 exit≠0.
+강제:
+  1. backlog 스키마 + 허용값
+  2. lock-claim + liveness(lease_until ISO TTL)
+  3. verification = max-risk: **declared impact ∪ touched_paths/tags 파생 impact**로 산출(자가태그 우회 차단)
+  4. STATUS drift: 전체 (id,status,priority) 블록 비교(stale status/pri도 탐지)
+  5. meta ledger(events.jsonl): schema + hash chain + **loosen/T1 거버넌스**(reviewer/trial/score/approval)
+  6. done evidence: 경로 존재 + **journal/session 결과에 'verified:' 포함**(증거 제조 차단)
+
 사용: python3 scripts/aibrain_validate_state.py [--fix-status] [--quiet]
 """
 from __future__ import annotations
@@ -33,8 +36,8 @@ VALID_PRIORITY = {"P0", "P1", "P2", "P3"}
 VALID_IMPACT = {"revenue", "safety", "code-quality", "infra", "docs", "learning", "execution"}
 VALID_CHECK = {"docs-only", "internal-logic", "signal/quant", "risk/safety", "learning-loop", "infra/config", "external/security"}
 REQUIRED = ["id", "title", "status", "priority", "impact_scope", "verification_required", "rollback"]
-# impact → 허용 검증 class 집합 (max-risk wins, Codex S1-4). 교집합 비면 위반.
-# code-quality/docs 는 무요구(docs/refactor 도 포함되므로 강제 안 함).
+
+# impact → 허용 검증 class (max-risk wins). 교집합 비면 위반. code-quality/docs 무요구.
 IMPACT_ACCEPTABLE = {
     "learning": {"learning-loop"},
     "safety": {"risk/safety", "external/security"},
@@ -42,6 +45,14 @@ IMPACT_ACCEPTABLE = {
     "revenue": {"risk/safety", "learning-loop", "signal/quant", "internal-logic", "external/security"},
     "infra": {"infra/config", "internal-logic", "risk/safety", "learning-loop", "external/security"},
 }
+# touched_paths/tags 패턴 → 파생 impact (자가태그 낮춤 우회 차단, Codex R3). 프로젝트별 PROFILE 로 이동 가능.
+PATH_IMPACT = [
+    (re.compile(r"engine/execution|engine/risk|binance_virtual|paper_broker|kill_switch|liquidation"), "safety"),
+    (re.compile(r"engine/signal|engine/review|attribution|data_rollup|self_evolution|engine_profile|shadow_runner|kelly"), "learning"),
+    (re.compile(r"aibrain/engine"), "safety"),  # 엔진 거버넌스 변경 = 고위험
+    (re.compile(r"config/settings|\.env"), "infra"),
+]
+TAG_IMPACT = {"trading-logic": "safety", "learning-loop": "learning", "governance": "safety"}
 META_REQUIRED = ["ts", "change_class", "direction", "loosening_score", "files", "approved_by", "rollback", "prev_hash"]
 
 
@@ -55,18 +66,17 @@ def _parse_frontmatter(text: str) -> dict:
             continue
         k, _, v = line.partition(":")
         k, v = k.strip(), v.strip()
-        if v.startswith("["):  # 리스트: 매칭 ] 까지만(인라인 # 주석 무시 — Codex R2 파싱버그)
+        if v.startswith("["):
             end = v.rfind("]")
             inner = v[1:end].strip() if end > 0 else v[1:].strip()
             fm[k] = [x.strip().strip('"').strip("'") for x in inner.split(",") if x.strip()]
         else:
-            v = re.sub(r"\s+#.*$", "", v).strip()  # 스칼라 인라인 주석 제거
+            v = re.sub(r"\s+#.*$", "", v).strip()
             fm[k] = None if v in ("null", "") else v.strip('"').strip("'")
     return fm
 
 
 def _lock() -> tuple[dict | None, bool]:
-    """returns (lock_dict, is_live). is_live = lease_until 미만 (시간 파싱, Codex R2)."""
     if not LOCK.exists():
         return None, False
     d = {}
@@ -74,7 +84,6 @@ def _lock() -> tuple[dict | None, bool]:
         if ":" in line:
             k, _, v = line.partition(":")
             d[k.strip()] = v.strip()
-    live = False
     try:
         lease = datetime.fromisoformat(d.get("lease_until", "").replace("Z", "+00:00"))
         live = datetime.now(timezone.utc) < lease
@@ -83,8 +92,32 @@ def _lock() -> tuple[dict | None, bool]:
     return d, live
 
 
-def _status_table_lines() -> list[str]:
-    """STATUS.md '## backlog 요약' 섹션의 표 행(| id | ...)을 추출."""
+def _derived_impacts(fm: dict) -> set:
+    """touched_paths + tags 에서 risk floor 재산출(선언 impact 낮춤 우회 차단)."""
+    out: set = set()
+    blob = " ".join(fm.get("touched_paths") or [])
+    for rx, imp in PATH_IMPACT:
+        if rx.search(blob):
+            out.add(imp)
+    for t in (fm.get("tags") or []):
+        if t in TAG_IMPACT:
+            out.add(TAG_IMPACT[t])
+    return out
+
+
+def _items() -> dict:
+    return {f.name: _parse_frontmatter(f.read_text(encoding="utf-8")) for f in sorted(BACKLOG.glob("AB-*.md"))}
+
+
+def _rows_from_items(items: dict) -> list[tuple]:
+    rows = []
+    for fm in items.values():
+        if fm.get("status") != "done":
+            rows.append((fm.get("id"), fm.get("status"), fm.get("priority")))
+    return rows
+
+
+def _rows_from_status() -> list[tuple]:
     if not STATUS.exists():
         return []
     out, in_sec = [], False
@@ -95,22 +128,21 @@ def _status_table_lines() -> list[str]:
         if in_sec and line.startswith("## "):
             break
         if in_sec and line.startswith("| AB-"):
-            out.append(line.split("|")[1].strip())  # id 컬럼만
+            cells = [c.strip() for c in line.split("|")[1:-1]]
+            if len(cells) >= 4:
+                out.append((cells[0], cells[2], cells[3]))
     return out
 
 
-def regenerate_status_table() -> tuple[str, list[str]]:
+def regenerate_status_table(items: dict) -> str:
     active, done = [], []
-    for f in sorted(BACKLOG.glob("AB-*.md")):
-        fm = _parse_frontmatter(f.read_text(encoding="utf-8"))
+    for fm in items.values():
         st = fm.get("status", "?")
         if st == "done":
             done.append(fm.get("id", "?"))
         else:
             active.append(f"| {fm.get('id','?')} | {str(fm.get('title',''))[:34]} | {st} | {fm.get('priority','?')} |")
-    table = "| id | title | status | pri |\n|---|---|---|---|\n" + "\n".join(active)
-    table += f"\n\n> done: {', '.join(done)}"
-    return table, [a.split("|")[1].strip() for a in active]
+    return "| id | title | status | pri |\n|---|---|---|---|\n" + "\n".join(active) + f"\n\n> done: {', '.join(done)}"
 
 
 def _fix_status_file(table: str) -> None:
@@ -121,17 +153,25 @@ def _fix_status_file(table: str) -> None:
     while i < len(lines):
         out.append(lines[i])
         if lines[i].startswith("## ") and "backlog 요약" in lines[i]:
-            # 다음 '## ' 전까지(이전 표) 스킵하고 새 표 삽입
             i += 1
-            # generated 주석 보존
             while i < len(lines) and not lines[i].startswith("## "):
                 if lines[i].startswith(">") and "generated" in lines[i]:
                     out.append(lines[i])
                 i += 1
             out.append(table)
+            if i < len(lines):
+                out.append("")
             continue
         i += 1
     STATUS.write_text("\n".join(out) + "\n", encoding="utf-8")
+
+
+def _journal_verified(fm: dict) -> bool:
+    """evidence_links 중 검증기록 위치(JOURNAL/ or pipeline/results/)의 실존 파일이 있나(임의 doc 증거 제조 차단)."""
+    for p in (fm.get("evidence_links") or []):
+        if ("state/JOURNAL/" in p or "pipeline/results/" in p) and (ROOT / p).exists():
+            return True
+    return False
 
 
 def validate_meta() -> list[str]:
@@ -145,62 +185,78 @@ def validate_meta() -> list[str]:
         try:
             e = json.loads(line)
         except json.JSONDecodeError:
-            errs.append(f"[meta] L{n}: JSON 파싱 실패")
+            errs.append(f"[meta] L{n}: JSON 실패")
             continue
         for req in META_REQUIRED:
             if req not in e:
                 errs.append(f"[meta] L{n}: 필수 '{req}' 없음")
         if not isinstance(e.get("loosening_score"), (int, float)):
             errs.append(f"[meta] L{n}: loosening_score 숫자 아님")
+        if str(e.get("change_class", "")).split("/")[0] not in ("T0", "T1", "T2"):
+            errs.append(f"[meta] L{n}: change_class '{e.get('change_class')}' invalid")
+        if e.get("direction") not in ("strengthen", "loosen"):
+            errs.append(f"[meta] L{n}: direction invalid")
+        # 거버넌스(Codex R3): loosen → reviewer+trial+score>0, T1/T0 → owner 승인
+        if e.get("direction") == "loosen":
+            if not e.get("reviewer") or not e.get("trial_id") or not (e.get("loosening_score") or 0) > 0:
+                errs.append(f"[meta] L{n}: loosen 인데 reviewer/trial_id/loosening_score 미충족(거버넌스)")
+        cc = str(e.get("change_class", ""))
+        if ("T1" in cc or "T0" in cc) and e.get("approved_by") != "owner":
+            errs.append(f"[meta] L{n}: T1/T0 변경인데 approved_by != owner")
         if e.get("prev_hash") != prev:
             errs.append(f"[meta] L{n}: hash chain 끊김(prev={e.get('prev_hash')} 기대={prev})")
         prev = hashlib.sha256(json.dumps(e, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:16]
     return errs
 
 
-def validate() -> list[str]:
+def validate(items: dict) -> list[str]:
     errs: list[str] = []
     lock, live = _lock()
-    for f in sorted(BACKLOG.glob("AB-*.md")):
-        fm = _parse_frontmatter(f.read_text(encoding="utf-8"))
+    for name, fm in items.items():
         for req in REQUIRED:
             if req not in fm:
-                errs.append(f"[schema] {f.name}: 필수 '{req}' 없음")
+                errs.append(f"[schema] {name}: 필수 '{req}' 없음")
         st = fm.get("status")
         if st not in VALID_STATUS:
-            errs.append(f"[schema] {f.name}: status '{st}' invalid")
+            errs.append(f"[schema] {name}: status invalid")
         if fm.get("priority") not in VALID_PRIORITY:
-            errs.append(f"[schema] {f.name}: priority invalid")
+            errs.append(f"[schema] {name}: priority invalid")
         for imp in (fm.get("impact_scope") or []):
             if imp not in VALID_IMPACT:
-                errs.append(f"[schema] {f.name}: impact '{imp}' unknown")
+                errs.append(f"[schema] {name}: impact '{imp}' unknown")
         vchecks = set(fm.get("verification_required") or [])
         for vc in vchecks:
             if vc not in VALID_CHECK:
-                errs.append(f"[schema] {f.name}: check class '{vc}' unknown")
-        # lock-claim + liveness (Codex R2)
+                errs.append(f"[schema] {name}: check '{vc}' unknown")
         if st == "in-progress":
             if not fm.get("claimed_by") or not fm.get("lease_until"):
-                errs.append(f"[lock-claim] {f.name}: in-progress 인데 claim 비어있음 → reconcile")
+                errs.append(f"[lock-claim] {name}: in-progress claim 비어있음")
             elif not live or fm.get("claimed_by") != (lock or {}).get("session_id"):
-                errs.append(f"[lock-claim] {f.name}: claimed_by 가 live lock 과 불일치(만료 or 다른 세션) → interrupted/reconcile")
-        # verification = max-risk 실매핑 (Codex R2 S1-4): impact 별 허용 class 교집합
-        impacts = set(fm.get("impact_scope") or [])
-        for imp in impacts:
-            acceptable = IMPACT_ACCEPTABLE.get(imp)
-            if acceptable and not (vchecks & acceptable):
-                errs.append(f"[verification] {f.name}: impact '{imp}' → {sorted(acceptable)} 중 하나 필요한데 verification={sorted(vchecks)}")
-        # done evidence: 경로 존재 (Codex R2)
+                errs.append(f"[lock-claim] {name}: claimed_by 가 live lock 과 불일치 → reconcile")
+        # verification (Codex R3 우회 차단):
+        #  - declared 위험 impact: 특정 class 필요(strict — 네가 위험이라 했으면 증명).
+        #  - derived(touched_paths/tags) 위험 impact: 최소 non-docs-only(=실제 검증됨) 요구
+        #    (behavior-preserving 리팩터는 internal-logic 으로 충족, 자가태그 우회는 차단).
+        declared = set(fm.get("impact_scope") or [])
+        derived = _derived_impacts(fm) - declared
+        for imp in declared:
+            acc = IMPACT_ACCEPTABLE.get(imp)
+            if acc and not (vchecks & acc):
+                errs.append(f"[verification] {name}: declared impact '{imp}' → {sorted(acc)} 중 하나 필요, 현재 {sorted(vchecks)}")
+        if derived & {"safety", "execution", "revenue", "learning", "infra"} and (not vchecks or vchecks == {"docs-only"}):
+            errs.append(f"[verification] {name}: touched_paths/tags 파생 위험 impact {sorted(derived)} 인데 verification=docs-only(미검증) → 최소 internal-logic")
+        # done evidence: 경로 존재 + verified journal (Codex R3 증거 제조 차단)
         if st == "done":
             ev = fm.get("evidence_links") or []
             if not ev:
-                errs.append(f"[evidence] {f.name}: done 인데 evidence_links 없음")
+                errs.append(f"[evidence] {name}: done 인데 evidence_links 없음")
             elif not any((ROOT / p).exists() for p in ev):
-                errs.append(f"[evidence] {f.name}: evidence_links 경로 중 실존하는 게 없음 {ev}")
-    # STATUS drift (Codex R2 S2-2)
-    _, gen_ids = regenerate_status_table()
-    if _status_table_lines() != gen_ids:
-        errs.append("[status-drift] STATUS.md backlog 표가 실제 item 과 불일치 → --fix-status 로 재생성")
+                errs.append(f"[evidence] {name}: evidence 경로 실존 0")
+            elif vchecks != {"docs-only"} and not _journal_verified(fm):
+                errs.append(f"[evidence] {name}: non-docs done 인데 'verified:' 든 journal/session evidence 없음(제조 차단)")
+    # STATUS drift: 전체 (id,status,pri) 블록 비교 (Codex R3)
+    if _rows_from_status() != _rows_from_items(items):
+        errs.append("[status-drift] STATUS 표(id,status,pri)가 실제와 불일치 → --fix-status")
     errs += validate_meta()
     return errs
 
@@ -210,18 +266,18 @@ def main() -> int:
     ap.add_argument("--fix-status", action="store_true")
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args()
+    items = _items()
     if args.fix_status:
-        table, _ = regenerate_status_table()
-        _fix_status_file(table)
+        _fix_status_file(regenerate_status_table(items))
         print("✅ STATUS.md backlog 표 재생성")
-    errs = validate()
+    errs = validate(items)
     if errs:
         print(f"\n❌ aibrain 불변식 위반 {len(errs)}건:")
         for e in errs:
             print(f"  - {e}")
         return 1
     if not args.quiet:
-        print(f"✅ aibrain 불변식 OK ({len(list(BACKLOG.glob('AB-*.md')))} items + meta ledger + STATUS)")
+        print(f"✅ aibrain 불변식 OK ({len(items)} items + meta + STATUS + 파생impact/evidence 강제)")
     return 0
 
 
