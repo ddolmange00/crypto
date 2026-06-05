@@ -56,7 +56,7 @@ IMPACT_ACCEPTABLE = {
 }
 # touched_paths/tags 패턴 → 파생 impact (자가태그 낮춤 우회 차단, Codex R3/R4). 정밀(generic 경로 제외).
 PATH_IMPACT = [
-    (re.compile(r"engine/execution|engine/risk|binance_virtual|paper_broker|kill_switch|liquidation"), "safety"),
+    (re.compile(r"engine/execution|engine/risk|binance_virtual|paper_broker|kill_switch|liquidation|(^|[, ])data/"), "safety"),
     (re.compile(r"attribution|data_rollup|self_evolution|engine_profile|shadow_runner|kelly_sizing|ai_native"), "learning"),
     (re.compile(r"aibrain/engine"), "safety"),  # 엔진 거버넌스 변경 = 고위험
     (re.compile(r"config/settings|\.env"), "infra"),
