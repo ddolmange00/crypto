@@ -120,6 +120,7 @@ def test_promote_to_swing_long(monkeypatch):
     본 테스트는 롤백(OFF) 경로의 widen 공식 정확성을 보존 검증한다.
     """
     monkeypatch.setenv("CRYPTO_SL_MUTATION_LOCK_ENABLED", "0")
+    monkeypatch.setenv("CRYPTO_PROMOTION_SECURE_FLOOR_ENABLED", "0")  # legacy widen 공식 검증(IMP-374 floor 별도)
     mgr = StyleManager(_make_settings())
     entry = 65000.0
     sl = 64000.0
@@ -143,6 +144,7 @@ def test_promote_to_swing_long(monkeypatch):
 def test_promote_to_swing_short(monkeypatch):
     """숏 SL/TP 재계산(legacy widen 공식). ON 차단 동작은 test_sl_mutation_lock.py 에서 검증."""
     monkeypatch.setenv("CRYPTO_SL_MUTATION_LOCK_ENABLED", "0")
+    monkeypatch.setenv("CRYPTO_PROMOTION_SECURE_FLOOR_ENABLED", "0")  # legacy widen 공식 검증(IMP-374 floor 별도)
     mgr = StyleManager(_make_settings())
     entry = 65000.0
     sl = 66000.0
@@ -466,3 +468,59 @@ def test_pyramid_tp1_hit_blocked():
 
     assert result is False
     assert qty == 0.0
+
+
+# ── IMP-374: 승격 secure floor + 최소 R 게이트 ────────────────────────────────
+
+def test_imp374_secure_floor_short(monkeypatch):
+    """숏 승격 시 SL 을 본절(entry±offset) floor 로 ratchet — 원래 손실측 SL(66000) 보다 타이트."""
+    monkeypatch.setenv("CRYPTO_PROMOTION_SECURE_FLOOR_ENABLED", "1")
+    monkeypatch.delenv("CRYPTO_SL_MUTATION_LOCK_ENABLED", raising=False)  # default ON
+    mgr = StyleManager(_make_settings())
+    entry, sl = 65000.0, 66000.0          # risk 1000
+    pos = _make_short_pos(entry_price=entry, stop_loss=sl, trade_style="scalp")
+    mark = entry * 0.98                    # +2% 수익 → favorable_r=1.3 ≥ 0.5
+    assert mgr.promote_to_swing(pos, mark) is True
+    # 본절 floor: entry 근처(±1%), 원래 SL 보다 타이트(아래), mark 위(보호·crossed 아님)
+    assert abs(pos.stop_loss - entry) <= entry * 0.01
+    assert pos.stop_loss < sl             # 66000 → ~65000 tighten
+    assert pos.stop_loss > mark           # 숏 보호 SL (즉시청산 아님)
+
+
+def test_imp374_secure_floor_long(monkeypatch):
+    """롱 승격 시 SL 을 본절 floor 로 ratchet — 원래 손실측 SL(64000) 보다 타이트(위)."""
+    monkeypatch.setenv("CRYPTO_PROMOTION_SECURE_FLOOR_ENABLED", "1")
+    monkeypatch.delenv("CRYPTO_SL_MUTATION_LOCK_ENABLED", raising=False)
+    mgr = StyleManager(_make_settings())
+    entry, sl = 65000.0, 64000.0          # risk 1000
+    pos = _make_long_pos(entry_price=entry, stop_loss=sl, trade_style="scalp")
+    mark = entry * 1.02                    # +2% → favorable_r=1.3
+    assert mgr.promote_to_swing(pos, mark) is True
+    assert abs(pos.stop_loss - entry) <= entry * 0.01
+    assert pos.stop_loss > sl             # 64000 → ~65000 tighten
+    assert pos.stop_loss < mark           # 롱 보호 SL
+
+
+def test_imp374_min_r_gate_blocks_wide_stop(monkeypatch):
+    """넓은 SL: +1.6% 라도 favorable_r<0.5 → 승격 차단(보호 floor 못 깔 micro-R)."""
+    monkeypatch.setenv("CRYPTO_PROMOTION_SECURE_FLOOR_ENABLED", "1")
+    mgr = StyleManager(_make_settings())
+    entry, sl = 65000.0, 60000.0          # risk 5000 (7.7% 넓은 스탑)
+    pos = _make_long_pos(entry_price=entry, stop_loss=sl, trade_style="scalp")
+    mark = entry * 1.016                   # +1.6%(>1.5% 통과) 이지만 favorable=1040/5000=0.21R
+    assert mgr.check_promotion(pos, mark) is False   # min-R 게이트 차단
+    # 게이트 OFF 면 기존대로 통과(게이트가 원인임을 증명)
+    monkeypatch.setenv("CRYPTO_PROMOTION_SECURE_FLOOR_ENABLED", "0")
+    assert mgr.check_promotion(pos, mark) is True
+
+
+def test_imp374_floor_off_legacy_widen(monkeypatch):
+    """floor OFF + lock OFF → legacy widen(SL=entry+risk*1.5), 본절 ratchet 안 함."""
+    monkeypatch.setenv("CRYPTO_PROMOTION_SECURE_FLOOR_ENABLED", "0")
+    monkeypatch.setenv("CRYPTO_SL_MUTATION_LOCK_ENABLED", "0")
+    mgr = StyleManager(_make_settings())
+    entry, sl = 65000.0, 66000.0
+    pos = _make_short_pos(entry_price=entry, stop_loss=sl, trade_style="scalp")
+    mark = entry * 0.98
+    assert mgr.promote_to_swing(pos, mark) is True
+    assert abs(pos.stop_loss - (entry + 1000 * _SWING_SL_ATR_MULT)) < 0.01  # 66500 widen

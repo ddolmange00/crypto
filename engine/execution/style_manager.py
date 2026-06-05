@@ -66,6 +66,30 @@ def require_trend_flip_for_promotion() -> bool:
     )
 
 
+def promotion_secure_floor_enabled() -> bool:
+    """⭐ IMP-374 (2026-06-06) — 승격 시 이익 floor(본절) 설치 + 최소 R 게이트.
+
+    문제(라이브 BTC): 승격이 가까운 스캘프 TP1 을 먼 swing TP1 로 밀어내는데, 그 구간에
+    BE-R(default OFF, 1.0R)·giveback(observe)·scalp TP1(멀리) 어느 보호도 없어 +수익이
+    원래 손실측 SL 까지 round-trip = 승자→손실. (multi-agent + Codex 진단.)
+    ON(default): ① check_promotion 에 favorable_r ≥ floor_min_r 게이트(보호 가능한 R 에서만 승격)
+    ② promote_to_swing 이 승격 직후 SL 을 본절 floor(compute_be_offset_raw, BE-R 와 동일 SSOT)
+    로 ratchet — no-retreat 라 tighten-only(이미 더 타이트하면 무영향). OFF: legacy.
+    """
+    return os.getenv("CRYPTO_PROMOTION_SECURE_FLOOR_ENABLED", "1").strip().lower() not in (
+        "", "0", "false", "no", "off",
+    )
+
+
+def promotion_floor_min_r() -> float:
+    """승격 허용·floor 설치 최소 favorable_r (execution_r SSOT). default 0.5R."""
+    try:
+        v = float(os.getenv("CRYPTO_PROMOTION_FLOOR_MIN_R", "0.5"))
+    except (TypeError, ValueError):
+        return 0.5
+    return v if (math.isfinite(v) and v >= 0) else 0.5  # Codex S2: nan/음수 방어
+
+
 class StyleManager:
     """단타/스윙 스타일 전환 및 추매 관리."""
 
@@ -105,6 +129,15 @@ class StyleManager:
         if require_trend_flip_for_promotion():
             favored = "bullish" if position.side.value == "long" else "bearish"
             if trend != favored:
+                return False
+
+        # ⭐ IMP-374 — 최소 R 게이트: 보호 floor 를 설치할 만큼 R 이 쌓였을 때만 승격.
+        # (%-기준 승격이 BE-R/giveback 보호 공백인 micro-R 구간에서 발화 → TP 멀어지고 floor
+        # 없이 round-trip 하는 충돌 차단. execution_r SSOT = BE-R 와 동일 좌표.)
+        if promotion_secure_floor_enabled():
+            from engine.execution.r_multiples import execution_r
+            fav_r = execution_r(position, mark_price)
+            if fav_r is None or not math.isfinite(fav_r) or fav_r < promotion_floor_min_r():
                 return False
 
         return True
@@ -238,16 +271,41 @@ class StyleManager:
         # (기본)이면 set_stop_loss 가 후퇴 방향이면 거부 → 더 타이트한 기존 SL 유지(TP 확대·
         # style 전환·promoted_at 은 그대로 적용 = 수익 단타를 swing 목표로 끌되 SL 은 타이트 유지).
         # OFF 시 기존 넓힘 동작으로 롤백.
+        # ⭐ IMP-374 — 승격 시 이익 floor(본절) 설치. 기존 동작은 swing SL(×1.5 넓힘)을
+        # set_stop_loss 에 넘기지만 no-retreat 가 거부 → 원래 손실측 SL 유지(보호 공백).
+        # favorable_r ≥ floor_min_r 이면 넓은 SL 대신 *본절 floor*(compute_be_offset_raw,
+        # BE-R 동일 SSOT)를 넘긴다 — 더 타이트하므로 no-retreat 가 수락 → SL 이 본절로 ratchet.
+        # crossed-stop(즉시청산) 방어: 롱 floor<mark / 숏 floor>mark 일 때만. (Codex S1: sign.)
+        sl_to_apply = new_sl
+        floor_secured = False
+        if promotion_secure_floor_enabled():
+            from engine.execution.r_multiples import execution_r
+            from engine.execution.breakeven_r import compute_be_offset_raw
+            _fav_r = execution_r(position, mark_price)
+            if _fav_r is not None and math.isfinite(_fav_r) and _fav_r >= promotion_floor_min_r():
+                _off = compute_be_offset_raw(position.entry_price, position.initial_stop_loss)
+                if _off is not None and math.isfinite(_off) and _off >= 0:
+                    _secured = (position.entry_price + _off) if is_long else (position.entry_price - _off)
+                    _crossed = (_secured >= mark_price) if is_long else (_secured <= mark_price)
+                    if math.isfinite(_secured) and _secured > 0 and not _crossed:
+                        sl_to_apply = _secured
+                        floor_secured = True
+
         from engine.execution.base import sl_mutation_lock_enabled
         if sl_mutation_lock_enabled() and hasattr(position, "set_stop_loss"):
-            if not position.set_stop_loss(new_sl):
+            if not position.set_stop_loss(sl_to_apply):
                 logger.warning(
-                    "%s promote_to_swing: SL widen rejected by no-retreat "
-                    "(proposed=%.4f kept=%.4f) — P0 정합, TP/style 만 적용",
-                    position.symbol, new_sl, position.stop_loss,
+                    "%s promote_to_swing: SL update rejected by no-retreat "
+                    "(proposed=%.4f kept=%.4f secured_floor=%s) — P0 정합, TP/style 만 적용",
+                    position.symbol, sl_to_apply, position.stop_loss, floor_secured,
+                )
+            elif floor_secured:
+                logger.info(
+                    "%s promote_to_swing: IMP-374 secured break-even floor SL=%.4f (favorable_r≥%.2f)",
+                    position.symbol, position.stop_loss, promotion_floor_min_r(),
                 )
         else:
-            position.stop_loss = new_sl
+            position.stop_loss = sl_to_apply
         # IMP-366: enforce 모드는 take_profit_1 을 스캘핑 TP1 로 유지(SWING TP1 로 덮지 않음)
         # → 기존 TP1 부분익절 블록이 스캘핑 TP1 에서 일부 실현 후 잔량을 SWING TP2 로 추격한다.
         # off/observe 는 legacy(SWING TP1). enforce 라도 scalp_tp1 이 무효면 SWING TP1 fallback.
