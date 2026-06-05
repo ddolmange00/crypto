@@ -22,6 +22,9 @@
 
 ## 0. Claude 행동 원칙 (최우선 적용)
 
+> **범용 작업원칙(0-A~0-F)의 SSOT = `aibrain/engine/POLICY.md` (P1~P9) + 자가점검 `aibrain/engine/LOOP.md §⑦`.**
+> 아래는 도메인 사례 + 상세 보관용. 충돌 시 POLICY 우선. (0-A→P1, 0-D→P2, 0-B/0-C→P4, 0-F→자가점검)
+
 ### ⛔ 0-D. 발화 전 팩트 검수 원칙
 
 > **말하기 전에 실제로 확인하라.**
@@ -205,47 +208,15 @@
 
 ---
 
-#### 🚦 IMP 적용 표준 프로세스 (5단계)
+#### 🚦 IMP 적용 프로세스 (요약 — 상세 워크플로는 aibrain)
 
-**원칙: 단일 IMP = 단일 옵션 플래그.** 모든 변경은 켜고 끌 수 있어야 효과 분리·롤백 가능.
-
-```
-1. 백테스트 검증
-   - PF / MDD / Sharpe / 총 P&L 4지표 모두 기준선 대비 측정
-   - Grid search로 최적 파라미터 발굴
-   - 결과 REGISTRY 또는 IMP-XXX.md 파일에 기록
-
-2. settings.py 옵션(플래그) 추가 — 롤백/효과분리용
-   - 플래그는 롤백·효과분리용이지 "기본 OFF"용이 아니다. **testnet 이 곧 검증 환경 → 신규 기능은 켜고 관측해야 검증된다.** 정합성/버그 수정은 ON 이 기본. 전략값은 백테 "효과없음/악화" 데이터 근거가 있을 때만 OFF (규칙으로 OFF 박기 금지).
-   - validate()에 범위 체크 추가
-   - 환경변수 오버라이드 가능하게 (load_settings 내)
-
-3. 코드 흐름 연결 (격리 원칙)
-   - simulator.py / signal engine / bot.py 중 해당 위치에만 최소 수정
-   - 옵션이 OFF면 기존 코드 경로 그대로 (no-op 보장)
-   - 다른 IMP 코드와 섞이지 않도록 명확한 주석 (# IMP-XXX: ...)
-
-4. 회귀 테스트 + 신규 단위 테스트
-   - python3 -m pytest tests/ -q → 전체 PASS (회귀 0건)
-   - 옵션 ON/OFF 양쪽 동작 검증 테스트 추가
-   - 옵션 활성화 시 백테스트 1회 실행 → 검증 단계 수치 재확인
-
-5. REGISTRY 적용 이력 기록
-   - IMP 상태 → ✅ 완료 (검증) 또는 🟢 적용 (코드 반영)
-   - 적용 일자 / 활성화 여부 / 어느 설정으로 활성화되는지 명시
-   - 롤백 방법 한 줄 기록 (예: `settings.imp_xxx_enabled = False`)
-
-[6. Paper Trading 모니터링 — 별도 트랙]
-   - 위 5단계 완료 후 paper / binance_virtual 환경에서 N주 관측
-   - **켠 상태로 관측하는 것이 검증.** 효과 미달(데이터 근거) 시 플래그 OFF 로 롤백
-```
-
-#### 적용 시 금지 사항
-
-❌ 5단계 중간에 다른 IMP 작업 끼워넣기 — 한 번에 하나만  
-❌ 옵션 플래그 없이 코드 직접 변경 — 롤백 불가  
-❌ 정합성/버그 수정을 "규칙상" default OFF 로 박기 — testnet 검증 자체를 막는다 (OFF 는 데이터 근거 있을 때만)  
-❌ REGISTRY 미기록으로 적용 — 다른 세션에서 추적 불가  
+> 변경관리 워크플로 SSOT: `aibrain/state/backlog/`(AB item) + 검증 게이트 `aibrain/CHECKS.md`.
+> 아래 도메인 핵심 원칙은 보존:
+> - **single change = rollback plan** (runtime=플래그, migration=backup, docs=revert). 한 번에 하나(격리).
+> - **testnet = 검증환경**: 신규 기능은 켜고 관측해야 검증된다. **정합성/버그 수정은 ON 이 기본.**
+>   전략값 OFF 는 백테 "효과없음/악화" **데이터 근거** 있을 때만 (규칙으로 default OFF 박기 금지 — testnet 검증 자체를 막음).
+> - 검증(pytest 회귀 0 + 플래그 ON/OFF 양쪽) 없이 "완료" 선언 X. 적용 이력(상태·일자·활성화·롤백) 기록.
+> - 백테 4지표(PF/MDD/Sharpe/P&L)는 스윙·고TF 전용 (백테↔테스트넷 분리, [[feedback_backtest_vs_testnet]]).
 
 ---
 
