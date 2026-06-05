@@ -126,6 +126,22 @@ This project is a testnet-safe, LLM-assisted futures position manager, not a sta
 
 ---
 
+### Scenario-Driven Engine Track (2026-06-06, IMP-375 — 주인님 /goal)
+
+동적 LLM 매매 시나리오 마스터 카탈로그(`pipeline/improvements/ideas/IMP-375_dynamic_trading_scenario_catalog.md`, 6축 ~50 시나리오)에서 도출한 5개 갭 엔진. backlog SSOT = `aibrain/state/backlog/AB-0020~0024`. 전부 Phase 3 (LLM dynamic position manager) 내.
+
+| 갭 | 제목 | AB | 상태 | 비고 |
+|---|---|---|---|---|
+| G-REVERSAL | 추세전환 단/장기 분류 + scalp 방어 (keystone) | AB-0020 | designing | 순수 분류기→Codex quant→observe wiring |
+| G-FORCEREFRESH | 이벤트→시장 시나리오 즉시 재분석 + 뉴스 트리거 | AB-0021 | backlog | depends AB-0020 |
+| G-CADENCE | 보유 중 5s fast-tier(무료 ollama) + provider 정렬 | AB-0022 | backlog | depends AB-0020 |
+| G-DIPBUY | 지지선 역추세 dip-buy 롱 엔진 | AB-0023 | backlog | key_levels consume |
+| G-LADDER | 스윙 1차/2차 분할진입 차별화 + 피라미딩 활성화 | AB-0024 | backlog | 활성화 중심 |
+
+검증 게이트(codex_delegation §3·§6): G-REVERSAL/G-DIPBUY=quant+safety, G-FORCEREFRESH/G-CADENCE=review. 회귀 0, observe→enforce 2단, rollback flag.
+
+---
+
 ## Accepted v3 Critical Path
 
 The accepted development path is:

@@ -44,7 +44,9 @@
 - backlog/journal/memory/status 등 `state/` 기록
 - 옵션 플래그 추가(default 값은 CHARTER 정책 따름)
 
-조건: required checks 통과 + rollback plan 기록 + protected_paths 미접촉.
+조건: required checks 통과 + rollback plan 기록.
+- `owner_approval_paths`(.env/시크릿) 접촉 → 자율 불가(주인님 승인).
+- `high_risk_review_paths`(broker/risk/settings/data) 접촉 → 자율 가능하되 **codex risk/safety review 필수**(derived-impact 강제). owner 승인 아님.
 
 ---
 

@@ -63,7 +63,7 @@
 - **Pre-flight 베이스라인 (착수 前, supergoal)**: 코드 변경 전 베이스라인 검증(테스트 등)이 **이미 green인지** 확인. red면 그 실패가 내 변경 탓이 아님을 알고, 깨진 토대 위에 쌓지 않는다(pre-existing이면 별 item으로). — *AB-0010 교훈*.
 - 선정 item 하나만. `engine/POLICY.md` 준수.
 - **single change = rollback plan**: runtime behavior는 flag, migration은 backup, docs/refactor는 revert plan을 함께 기록.
-- `PROFILE.yaml`의 `protected_paths`는 건드리지 않는다(닿으면 승인).
+- `PROFILE.yaml` 2-tier 보호: `owner_approval_paths`(.env/시크릿) 닿으면 **주인님 승인 필수**; `high_risk_review_paths`(broker/risk/settings/data) 닿으면 **codex risk/safety review 필수**(owner 승인 아님, 자율 가능). validator 가 전자=approval gate, 후자=derived-impact→risk/safety 로 강제.
 - **엔진 파일(`aibrain/engine/*`)은 절대 수정하지 않는다.** 개선 아이디어는 backlog item으로.
 - **3-strike (supergoal)**: 한 item이 3회 시도에도 안 되면 thrash 금지 → 멈추고 backlog에 막힌 사유 기록 + 다음 안전 item 또는 주인님 handoff.
 
