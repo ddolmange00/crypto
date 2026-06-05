@@ -25,7 +25,9 @@ venv/
 # === aibrain: 머신-로컬 락 (cross-machine 동기화 제외) ===
 .aibrain/state/locks/*.lock
 
-# === 옵시디언 워크스페이스 캐시 (플러그인 설정은 공유, 워크스페이스 상태는 제외) ===
+# === 옵시디언 ===
+# 루트는 vault 아님 (vault = .aibrain). 루트 .obsidian 전체 무시
+/.obsidian/
+# .aibrain vault: 플러그인 설정은 공유, 워크스페이스/캐시는 머신-로컬
 .aibrain/.obsidian/workspace*
 .aibrain/.obsidian/cache
-.obsidian/workspace*
