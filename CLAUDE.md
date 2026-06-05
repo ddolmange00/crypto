@@ -1,12 +1,20 @@
 # CRYPTO_PROJECT — Claude 컨텍스트 가이드
 
-> Reference only: 본 파일은 과거 Claude 세션 컨텍스트다.
+> Reference only: 본 파일은 과거 Claude 세션 컨텍스트 + 도메인 규칙이다.
 > 현재 세션 지침은 `AGENTS.md`, 현재 Phase 권위는 `pipeline/improvements/PHASE_STATUS.md`, 파일/문서 분류 기준은 `pipeline/improvements/PROJECT_FILE_INDEX.md`를 우선한다.
-> 마지막 업데이트: 2026-05-18 (0-F 자가 점검 4가지 추가 — 신총괄 부임 학습)
+> 마지막 업데이트: 2026-06-06 (aibrain 부트스트랩 연결 + 블로그 §8 분리 + git stale 수정)
 
-## Session Bootstrap — Phase 운영 보드
+## ⭐ Session Bootstrap (2026-06-06 — aibrain 자가발전 뇌 연결)
 
-새 세션 시작 시 현재 Phase와 다음 작업은 `pipeline/improvements/PHASE_STATUS.md`를 먼저 확인한다. 상세 IMP backlog와 근거는 `pipeline/improvements/REGISTRY.md`를 확인한다. 다른 세션의 완료 결과는 `pipeline/results/session_*`에 저장하고, Phase 갱신은 그 저장 결과와 실제 검증 근거를 기준으로만 한다.
+> **새 세션은 먼저 `aibrain/` 을 읽는다.** 이게 현재 운영 시스템(자율 OODA 루프 + 옵시디언 뇌)이다.
+> 순서: `aibrain/CHARTER.md`(목표·금지) → `aibrain/MISSION.md`(상시 사명) → `aibrain/AUTHORITY.md`(권위 파일 맵) → `aibrain/state/STATUS.md`(커서) → 최근 `aibrain/state/JOURNAL/`.
+> - 루프 기동: `aibrain/engine/LOOP.md`. 가드레일: `aibrain/engine/POLICY.md`(본 파일 0-A~0-F의 일반화). 승인 경계: `aibrain/engine/APPROVAL.md`.
+> - **backlog SSOT = `aibrain/state/backlog/`** (REGISTRY.md 동결 아카이브). vault = `aibrain/`(306 원자노트+Dataview).
+> - Phase 권위는 여전히 `PHASE_STATUS.md`(aibrain/AUTHORITY.md 가 가리킴).
+
+## Session Bootstrap — Phase 운영 보드 (도메인 layer)
+
+현재 Phase와 다음 작업은 `pipeline/improvements/PHASE_STATUS.md`를 확인한다. 상세 IMP backlog history는 `pipeline/improvements/REGISTRY.md`(동결). 다른 세션의 완료 결과는 `pipeline/results/session_*`에 저장하고, Phase 갱신은 그 저장 결과와 실제 검증 근거를 기준으로만 한다.
 
 `REGISTRY.md`, `HANDOFF_CODEX.md`, 본 파일의 과거 Phase 번호는 active 실행 순서가 아니다. Phase 라벨이 충돌하면 `PHASE_STATUS.md`를 우선하고, 잔존 Phase 파일의 처리 상태는 `pipeline/improvements/PHASE_FILE_INDEX.md`를 확인한다.
 
@@ -348,7 +356,7 @@ YES 항목 발견 즉시:
 | **위치** | `/Users/ljm/CRYPTO_PROJECT/` |
 | **실행 방식** | `python3 bot.py` (Telegram polling) / `python3 main.py --once` (1회 스캔) |
 | **실거래** | **완전 차단** — paper / binance_virtual(데모) 모드만 허용 |
-| **Git** | 미설정 (git repository 아님) |
+| **Git** | 활성 — 원격 `github.com/ddolmange00/crypto`(private), 커밋 이력 있음 |
 
 ---
 
@@ -592,114 +600,5 @@ python3 -m pytest tests/ -q
 
 ## 8. 블로그 작성 지침
 
-> 블로그 양식 SSOT: `/Users/ljm/STOCKBOT_V2/pipeline/BLOG_TEMPLATE_GUIDE.md`
-> 코인봇 개발일지 작성 시 반드시 해당 파일 전문 읽고 준수.
-
-### 핵심 강제 규칙
-
-| 규칙 | 내용 |
-|---|---|
-| 1인칭 시점 | "저/제가" 만 사용. "사용자/주인님/User" 3인칭 **절대 금지** |
-| 코드블록 금지 | ` ``` ` 로 시작하는 블록 **절대 금지** (네이버 깨짐) |
-| 인사 고정 | 본문 첫 줄 반드시 "안녕하세요, 똘맹이입니다 😊" |
-| 결론 인용 | 본문 시작 직후 `> **"한 줄 결론"**` 인용블록 |
-| 투자 유의사항 | 마무리 전 코인 도메인 유의사항 고정 (Testnet/실거래 운영 환경 명시) |
-| 태그 | 18~25개, `#CRYPTOBOT` `#코인봇` `#자동매매` 등 포함 |
-| 호들갑 금지 | "대박!", "혁신적!" 등 과도한 감탄사 자제 |
-
-### 제목 형식
-
-```
-📊 [CRYPTOBOT 개발일지] {한 줄 후크} ({YYYY-MM-DD})
-```
-
-후크 = 결과 + 감정 + 숫자 1개 조합. 예: "숏 신호 엔진 3종 추가 — BB 스퀴즈 & 청산 반등 & 펀딩 중립 포착"
-
-### 섹션 흐름 권장
-
-1. 🚨 사건/발견 → 2. 🔍 진단 → 3. 💡 깨달음 → 4. 🔧 수정 → 5. ✅ 검증 → 6. 🌅 다음 단계
-
-### AI 호출 패턴
-
-```
-다음 작업 내용을 /Users/ljm/STOCKBOT_V2/pipeline/BLOG_TEMPLATE_GUIDE.md 양식대로
-{YYYY-MM-DD} 날짜 블로그로 작성해줘:
-
-작업 내용:
-- {라운드 요약}
-운영 데이터:
-- {신호 통계 / 결함}
-도메인: coin
-프로젝트명: CRYPTOBOT
-```
-
-### 2026-05-16 SSOT 신규 규칙 (BLOG_TEMPLATE_GUIDE.md §10-A, §10-B 동기화)
-
-- **말투 변주 (§10-A):** "~요" / "~습니다" 비율 **7:3~6:4** 균형. 같은 종결어미 3연속 금지. 의문문/단언/감탄 변주 필수.
-- **시각 다양화 (§10-B):** 표 ≥3개 / 인용블록 ≥4개 / 섹션당 이모지 ≥1 / 굵게 강조 섹션당 ≥1. 짧은 단락 + 긴 단락 교차.
-- **이모지 톤 매핑:** 사건 😵🚨 / 진단 🔍 / 깨달음 💡 / 작업 🔧 / 검증 ✅ / 다음 🌅
-
-### 블로그 작성 후 필수 검토 — 4단계 (SSOT §11-1 동기화, D 가장 중요)
-
-게시 전 반드시 **A → B → C → D** 순서로 검수. 통과 후 1줄 메모 (`> _검수 통과: ..._`).
-
-#### A. 오타 / 띄어쓰기
-
-- 조사 띄어쓰기: ❌ "하는가 를" → ✅ "하는지를"
-- 종결어미 자연도: "갔어요/갔거든요/갔었어요" 톤 일관
-- 영문 약어 + 한글 조사: "BUY 가 / BUY 를" 띄어쓰기 통일
-- 외래어 표기 / 숫자+단위 일관 ("100점", "+15%", "1:1.5")
-
-#### B. 문맥 (문장 단위)
-
-- 인용블록과 본문 톤 일치
-- 💡 박스는 직전 문단의 자연스러운 풀이일 것 (뜬금없는 박스 X)
-- 나열 시 형식 일관 ("첫째/둘째" 동일 형식)
-- 한 문장 2줄 초과 시 분할
-- **동의어 변주** — 한 단락에 같은 단어 3회+ 사용 X
-
-#### C. 흐름 (구조 단위)
-
-- **결론 ↔ 마무리 반복 금지** — 헤더 결론과 마무리는 **다른 각도**로 마감
-- **섹션 간 자연 연결** — 끊기면 연결 다리 한 줄 삽입
-- **시제 점프 X** — 한 섹션 안 과거/현재/미래 동시 등장 시 단락 분리
-- **강조어 인플레이션** — "진짜/정말/핵심/무엇보다" 글 전체 **2회 이하**
-- **섹션당 메시지 1개** — 톤 점프 금지
-- 타임라인 일관 (글 작성 시점 기준 고정)
-- 이모지 톤 일관 (감정/액션/검증이 섹션 의도와 일치)
-
-#### D. 팩트 검증 (가장 중요) ⭐
-
-- **직접 인용은 출처 검증** — 인용 못 하면 일반화 ("월가에서는...")
-- **수치 정확성** — "100점 만점" 등 실제 코드 최대값 일치 확인
-- **개수/카운트** — "엔진 11개" / "테스트 346건" 실제 코드와 대조
-- **기능 명세** — 명령어 동작 / 환경변수 이름 / 모듈 개수가 현재 코드와 일치
-- **인과 단언 주의** — "X 때문에 Y" 단정은 데이터 근거 있을 때만. 추측이면 "그게 원인 같다" 톤
-- **상관 vs 인과 명확 구분**
-- **테스트 통과율** — "전체 회귀 0건"은 실제 신규 회귀 0건일 때만
-- **운영 환경 정확** — "paper" / "binance_virtual(testnet)" / "실거래" 구분. CRYPTO_PROJECT는 실거래 차단 정책 ([§2](#2-⚠️-절대-위반-금지-정책))
-- **명령어 종류 정확** — "분석 명령" vs "발주 명령" 구분
-- 날짜·기간 표현 정확 (CPI 발표 = 한국 21:30 또는 22:30, 펀딩비 8시간 주기 등)
-- 프로젝트 현황 기술 = 실제 코드 일치 (없는 기능 "완성됐다" X)
-
-#### E. 검수 통과 메모
-
-검수 완료 후 글 하단에 1줄 추가:
-
-```
-> _검수 통과: {YYYY-MM-DD HH:MM} — 오타 {N}건 / 문맥 {N}건 / 흐름 {N}건 / 팩트 {N}건 수정_
-```
-
-> **A → B → C → D 4단계 모두 통과 전 "완성" 선언 금지.** D(팩트)가 가장 중요.
-
----
-
-## 9. 운영 메모
-
-- `bot.py` 는 Telegram 폴링(메인 스레드) + 스캔루프(daemon) + 모닝바이어스(daemon) 3스레드 구조.
-- 스캔 주기 기본값: 300초 (5분). `--scan-interval` 인수로 변경 가능.
-- 킬스위치 상태는 `data/kill_switch.json`에 디스크 영속화 → 봇 재시작 후에도 유지됨.
-- 매매 로그: `data/trade_log.json` (JSON, BUY-SELL 쌍 매칭).
-- 이벤트 저널: `reports/trade_journal.jsonl` (JSONL, 전체 이벤트).
-- 실제 체결 없이 시그널만 보려면 `--no-execute` 플래그 사용.
-- 블로그 작성 양식 SSOT: `/Users/ljm/STOCKBOT_V2/pipeline/BLOG_TEMPLATE_GUIDE.md` (§8 참조).
+> 블로그 작성 시에만 필요 → **상세 지침 분리: `pipeline/blog/CRYPTO_BLOG_GUIDE.md`**.
+> 양식 SSOT: `/Users/ljm/STOCKBOT_V2/pipeline/BLOG_TEMPLATE_GUIDE.md`. 작성 전 둘 다 정독.

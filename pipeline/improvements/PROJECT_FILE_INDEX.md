@@ -18,8 +18,15 @@
 
 ## Active Authority Files
 
+> ⭐ 2026-06-06: `aibrain/` 자가발전 뇌 = 현재 운영 시스템. 새 세션은 여기부터.
+
 | File | Role |
 |---|---|
+| `aibrain/CHARTER.md` | 프로젝트 목표·범위·금지 (도메인 SSOT). |
+| `aibrain/MISSION.md` | 주인님 상시 사명 — 자율 구동 전제 (개입 최소). |
+| `aibrain/AUTHORITY.md` | 권위 파일 맵. **backlog SSOT = `aibrain/state/backlog/`** (REGISTRY 동결). |
+| `aibrain/state/STATUS.md` | 자율 루프 커서 (지난 사이클 위치·다음 시드). |
+| `aibrain/engine/POLICY.md` · `LOOP.md` · `APPROVAL.md` | 범용 가드레일 · 사이클 기동 · 승인 경계. |
 | `AGENTS.md` | Active agent operating instructions. |
 | `pipeline/improvements/PHASE_STATUS.md` | Only active Phase board and next-task source. |
 | `pipeline/improvements/PHASE_FILE_INDEX.md` | Legacy Phase label mapping and Phase-document authority order. |
