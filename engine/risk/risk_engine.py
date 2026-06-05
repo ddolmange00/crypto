@@ -1,0 +1,592 @@
+"""Risk gate for all automatic entries."""
+
+from __future__ import annotations
+
+import logging
+import threading
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Tuple
+
+from config.settings import Settings
+from engine.execution.base import OrderRequest, OrderSide, Position, PositionSide
+from engine.risk.kill_switch import KillSwitch, should_block_entry, should_block_exit, format_kill_status
+from engine.time_utils import today_kst
+
+logger = logging.getLogger(__name__)
+
+
+
+@dataclass(frozen=True)
+class RiskContext:
+    equity: float
+    open_positions: Dict[str, Position]
+    mark_prices: Dict[str, float]
+    daily_pnl: float = 0.0
+    consecutive_losses: int = 0
+
+
+@dataclass(frozen=True)
+class RiskDecision:
+    allowed: bool
+    reasons: Tuple[str, ...]
+
+
+class RiskRejected(RuntimeError):
+    """Raised when an order fails the risk gate."""
+
+
+class RiskEngine:
+    def __init__(self, settings: Settings, kill_switch: Optional[KillSwitch] = None) -> None:
+        self._settings = settings
+        self._kill_switch = kill_switch or KillSwitch()
+        self._daily_pnl: float = 0.0
+        self._consecutive_losses: int = 0
+        self._daily_reset_date: Optional[str] = None  # "YYYY-MM-DD" 형식
+        # IMP-365 [S1]: daily_pnl/연속손실 디스크 영속 (opt-in via enable_persistence).
+        # 기본은 None → 디스크 I/O 없음 (테스트/단순 사용은 기존 동작 그대로).
+        # bot.py / main.py 부팅 시 enable_persistence() 로 활성화.
+        self._persist_path: Optional[str] = None
+        self._persist_mode: str = ""
+        # IMP-365 [S1] (Codex F3): counter RMW + 디스크 영속 직렬화 (동시 close/reverse-exit
+        # 의 lost-update·tmp 파일 race 차단). RLock=재진입 안전.
+        self._state_lock = threading.RLock()
+        # IMP-365 [S1] (Codex G1): persistence ON 인데 저장파일이 손상/비dict 이면 복원 실패
+        # → 당일 손실상태 불명. fail-OPEN(0으로 시작) 대신 신규 진입 fail-CLOSED (청산은 허용).
+        # 정상 file-missing(첫 실행)은 손상 아님. 복구: 다음 record_trade_result 가 valid 재기록.
+        self._risk_state_corrupt: bool = False
+
+    def enable_persistence(self, path: str, mode: str = "") -> None:
+        """IMP-365 [S1]: daily_pnl/연속손실 디스크 영속 활성화 + 기존 상태 복원.
+
+        재시작마다 RiskEngine 이 0으로 초기화되어 당일 손실/연속손실 한도가 우회되던 문제 수정.
+        ``mode`` (venue: paper / binance_virtual) 가 저장값과 다르면 무시(venue 분리).
+        Rollback: settings.risk_state_persist_enabled=False (호출 안 함) → 기존 메모리 전용 동작.
+        """
+        self._persist_path = path
+        self._persist_mode = str(mode or "")
+        self._load_persisted_state()
+
+    def _load_persisted_state(self) -> None:
+        if not self._persist_path:
+            return
+        import json
+        import os
+        if not os.path.exists(self._persist_path):
+            return
+        try:
+            with open(self._persist_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                # Codex G1: 파일은 있으나 비-dict = 손상 → fail-closed 표시.
+                self._risk_state_corrupt = True
+                logger.error(
+                    "[IMP-365] risk state 손상(non-dict): %s — 진입 fail-closed", self._persist_path
+                )
+                return
+            # venue 불일치 시 타 venue 상태 carry 방지 (mode 미지정이면 검사 생략).
+            if self._persist_mode and str(data.get("mode", "")) != self._persist_mode:
+                return
+            stored_date = str(data.get("date", "")) or None
+            # Codex F2: KST 거래일 기준 (host TZ 무관). record_trade_result 와 동일 기준.
+            today = today_kst()
+            if stored_date != today:
+                # 날짜 바뀜 → 당일 카운터 리셋 (저장값 무시). 연속손실은 일 경계로 리셋되는
+                # 기존 record_trade_result 의미와 일치.
+                return
+            self._daily_pnl = float(data.get("daily_pnl", 0.0) or 0.0)
+            self._consecutive_losses = int(data.get("consecutive_losses", 0) or 0)
+            self._daily_reset_date = stored_date
+            logger.info(
+                "[IMP-365] risk state 복원 — daily_pnl=%.4f consec_losses=%d (date=%s)",
+                self._daily_pnl, self._consecutive_losses, stored_date,
+            )
+        except Exception as exc:  # noqa: BLE001
+            # Codex G1: JSON 파싱 실패 등 손상 → 당일 손실상태 불명 → 진입 fail-closed.
+            self._risk_state_corrupt = True
+            logger.error(
+                "[IMP-365] risk state load 실패(손상 추정) %s: %s — 진입 fail-closed",
+                self._persist_path, exc,
+            )
+
+    def _save_persisted_state(self) -> bool:
+        """Returns True iff state was atomically written to disk (또는 영속 비활성)."""
+        if not self._persist_path:
+            return True  # 영속 비활성 — no-op 성공
+        import json
+        import os
+        try:
+            payload = {
+                "date": self._daily_reset_date or "",
+                "daily_pnl": self._daily_pnl,
+                "consecutive_losses": self._consecutive_losses,
+                "mode": self._persist_mode,
+            }
+            os.makedirs(os.path.dirname(self._persist_path), exist_ok=True)
+            # Codex F3: process-unique tmp → 동시 writer 가 같은 tmp 를 덮어쓰는 손상 차단.
+            tmp = f"{self._persist_path}.{os.getpid()}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False)
+            os.replace(tmp, self._persist_path)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[IMP-365] risk state persist failed (ignored): %s", exc)
+            return False
+
+    def record_trade_result(self, realized_pnl: float) -> None:
+        """체결 후 손익 기록. Executor에서 호출."""
+        # Codex F3: counter RMW + 영속을 락으로 직렬화 (동시 close 의 lost-update 차단).
+        with self._state_lock:
+            today = today_kst()  # Codex F2: KST 거래일 (host TZ 무관)
+            if self._daily_reset_date != today:
+                self._daily_pnl = 0.0
+                self._consecutive_losses = 0
+                self._daily_reset_date = today
+            self._daily_pnl += realized_pnl
+            if realized_pnl < 0:
+                self._consecutive_losses += 1
+            else:
+                self._consecutive_losses = 0
+            # IMP-365: 갱신 즉시 디스크 영속 (활성화된 경우만).
+            _saved = self._save_persisted_state()
+            # Codex G1/H1: valid 상태를 **디스크에 실제로 재기록 성공한 경우에만** 손상 플래그
+            # 해제. 저장 실패(disk full/권한)면 손상 파일이 그대로이므로 fail-closed 유지.
+            if _saved and self._persist_path:
+                self._risk_state_corrupt = False
+
+    def get_risk_context_update(self) -> dict:
+        """현재 누적 손익/연속손실 반환."""
+        with self._state_lock:
+            return {
+                "daily_pnl": self._daily_pnl,
+                "consecutive_losses": self._consecutive_losses,
+            }
+
+    @property
+    def kill_switch(self) -> KillSwitch:
+        return self._kill_switch
+
+    def evaluate_order(self, request: OrderRequest, context: RiskContext) -> RiskDecision:
+        reasons: List[str] = []
+
+        if self._kill_switch.tripped:
+            reasons.append(f"Kill switch active: {self._kill_switch.reason}")
+        # Also check disk-persisted kill switch (survives restarts)
+        if should_block_entry() and not request.reduce_only:
+            label = format_kill_status(short=False) or "disk kill switch active"
+            reasons.append(f"Disk kill switch: {label}")
+        if should_block_exit() and request.reduce_only:
+            reasons.append("Disk kill switch: 매매 전면 차단 (ALL_BLOCK)")
+        # IMP-363 [S1]: universe(symbols) 밖이라도 reduce_only 청산은 면제.
+        # (CRYPTO_UNIVERSE_TIER 동적 축소/복원 포지션이 현재 symbols 밖이면 청산이
+        #  막혀 포지션 갇힘 — 신규 진입 universe 와 기존 포지션 청산 universe 분리.
+        #  청산 자체의 정합성은 _evaluate_long/short_exit 의 포지션 존재·수량 검증으로 보장.)
+        _symbol_exit_exempt = request.reduce_only and getattr(
+            self._settings, "reduce_only_symbol_exempt_enabled", True
+        )
+        if request.symbol not in self._settings.symbols and not _symbol_exit_exempt:
+            reasons.append("Symbol is outside approved universe")
+        # leverage cap — 진입 주문에만 적용. reduce_only(청산/부분청산)는 기존
+        # 포지션 leverage 그대로 전송해야 하므로 cap 체크 skip (모드 변경으로
+        # cap 낮아져도 보유 포지션 청산은 차단되면 안 됨).
+        if not request.reduce_only and request.leverage > self._settings.max_leverage:
+            reasons.append("Leverage exceeds configured cap")
+        # IMP-362 [S1]: equity<=0(전액소진/동기화오류)에서도 reduce_only 청산은 면제.
+        # equity 양수 검사는 신규/증액 진입에만 적용 — 그렇지 않으면 SL/TP/TIME_STOP
+        # 청산(reduce_only)이 거부되어 포지션이 갇힌다. 청산 정합성은 exit 검증으로 보장.
+        _equity_exit_exempt = request.reduce_only and getattr(
+            self._settings, "reduce_only_equity_exempt_enabled", True
+        )
+        if context.equity <= 0 and not _equity_exit_exempt:
+            reasons.append("Equity must be positive")
+        # Loss-limit gates are entry brakes. Reduce-only exits and partial exits
+        # must remain available so the bot can lower risk after the limit trips.
+        if not request.reduce_only:
+            # IMP-365 [S1] (Codex G1): persistence 손상으로 당일 손실상태 불명이면 신규 진입
+            # fail-closed (청산은 위에서 면제됨). 복구: record_trade_result 가 valid 재기록.
+            if self._risk_state_corrupt:
+                reasons.append("risk_state corrupt — entry fail-closed (reset/close to recover)")
+            # IMP-365 [S1] (Codex F1): caller context 가 손실상태를 누락(예: WS 진입 경로)
+            # 하거나 stale(같은 cycle 내 reverse-exit 손실 미반영) 하게 넘겨도 loss gate 가
+            # 우회되지 않도록, 내부 SSOT(self._daily_pnl/_consecutive_losses)와 worst-case 병합.
+            # Codex G2: 내부 카운터는 _state_lock 하에 원자 snapshot 으로 읽어 record 와 정합.
+            with self._state_lock:
+                _int_daily = self._daily_pnl
+                _int_consec = self._consecutive_losses
+            _eff_daily = min(context.daily_pnl, _int_daily)
+            _eff_consec = max(context.consecutive_losses, _int_consec)
+            if _eff_daily <= -(context.equity * self._settings.max_daily_loss_pct):
+                reasons.append("Daily loss limit reached")
+            if _eff_consec >= self._settings.max_consecutive_losses:
+                reasons.append("Consecutive loss limit reached")
+
+        # Correlation risk: 신규 진입 시 같은 방향 동시 포지션 제한
+        if not request.reduce_only:
+            new_is_long = request.side == OrderSide.BUY
+            same_dir_count = sum(
+                1 for sym, pos in context.open_positions.items()
+                if sym != request.symbol
+                if (pos.side == PositionSide.LONG) == new_is_long
+            )
+            max_same_dir = self._settings.max_same_direction_positions
+            if same_dir_count >= max_same_dir:
+                direction_label = "long" if new_is_long else "short"
+                reasons.append(
+                    f"correlation risk: {same_dir_count} {direction_label} position(s) "
+                    f"already open (max={max_same_dir})"
+                )
+
+            # Phase D — max_concurrent_positions (multi-symbol 동시 진입 cap)
+            max_concurrent = getattr(self._settings, "max_concurrent_positions", 0) or 0
+            if max_concurrent > 0:
+                # 신규 symbol 추가 시에만 cap 적용 (기존 symbol 증액은 통과)
+                if request.symbol not in context.open_positions:
+                    if len(context.open_positions) >= max_concurrent:
+                        reasons.append(
+                            f"max_concurrent_positions cap reached "
+                            f"({len(context.open_positions)}/{max_concurrent})"
+                        )
+
+            # IMP-075 (10차 검수 — 결함 2): tier 별 max_open_per_tier 적용.
+            # YAML cell 의 max_open_per_tier (BTC=2, small_alt off=1) 활용 —
+            # 같은 tier 내 동시 보유 cap. 신규 symbol 진입 시에만 체크.
+            try:
+                from engine.signal.threshold_resolver import resolve as _resolve_th
+                from engine.signal.tier_classifier import classify_symbol_tier
+                if request.symbol not in context.open_positions:
+                    _new_tier = classify_symbol_tier(request.symbol)
+                    _th_t = _resolve_th(
+                        request.symbol,
+                        getattr(request, "trade_style", "scalp") or "scalp",
+                        getattr(request, "regime", "neutral") or "neutral",
+                    )
+                    _tier_cap = int(_th_t.get("max_open_per_tier", 0) or 0)
+                    if _tier_cap > 0:
+                        _same_tier_count = sum(
+                            1 for sym in context.open_positions
+                            if classify_symbol_tier(sym) == _new_tier
+                        )
+                        if _same_tier_count >= _tier_cap:
+                            reasons.append(
+                                f"max_open_per_tier cap reached "
+                                f"({_same_tier_count}/{_tier_cap} {_new_tier})"
+                            )
+            except Exception as _exc:  # noqa: BLE001
+                reasons.append(f"tier_cap_internal_error:{_exc}")
+
+            # Phase D — Correlation guard (고상관 동시 방향 진입 차단)
+            # IMP-075 (10차 검수 — 결함 3): tier-aware correlation threshold.
+            # YAML cell 의 correlation_block_rho (BTC 0.85~0.90 / small_alt 0.65~0.70)
+            # 사용 — 정적 0.80 단일 임계 대신 신규 진입 심볼의 tier 기준.
+            try:
+                from engine.risk.correlation_guard import is_correlated_entry_blocked
+                from engine.signal.threshold_resolver import resolve as _rt
+                _th_corr = _rt(
+                    request.symbol,
+                    getattr(request, "trade_style", "scalp") or "scalp",
+                    getattr(request, "regime", "neutral") or "neutral",
+                )
+                thr = float(_th_corr.get(
+                    "correlation_block_rho",
+                    getattr(self._settings, "correlation_block_threshold", 0.80),
+                ))
+                blocked, why = is_correlated_entry_blocked(
+                    new_symbol=request.symbol,
+                    new_side="long" if new_is_long else "short",
+                    open_positions=context.open_positions,
+                    threshold=thr,
+                )
+                if blocked:
+                    reasons.append(why)
+            except Exception as _exc:  # noqa: BLE001
+                # 가드 자체 실패는 진입 차단 사유로 격상하지 않음 (CLAUDE.md §0-C 회피 X
+                # — 진단용 reasons 미추가, logger 만 남기는 패턴은 silent fail.
+                # 따라서 예외를 reasons 에 명시 기록).
+                reasons.append(f"correlation_guard_internal_error:{_exc}")
+
+            # IMP-050: 포트폴리오 열관리 (Portfolio Heat Limit)
+            # total_heat = Σ(실제손실위험_i / equity). 0.0 이면 비활성.
+            _max_heat = getattr(self._settings, "max_portfolio_heat_pct", 0.0) or 0.0
+            if _max_heat > 0 and context.equity > 0:
+                # IMP-364 [S1]: 생산자(bot.py 진입 컨텍스트)가 모든 오픈 포지션 mark 를
+                # 채우는 것이 1차 (heat 정확 계산). heat 가격 결정:
+                #   - ON: 공급 mark 와 추적 extreme 을 side-aware 보수 결합 →
+                #     long = max(mark, recent_high), short = min(mark, recent_low).
+                #     (Codex G3: 공급 mark 가 stale(저평가) 여도 recent_high 와 max 취해 과대평가측=안전.
+                #      Codex F4: entry_price 는 상승 포지션 과소계산→cap 우회라 제외.)
+                #     둘 다 없으면(pre-TP1·신규·스냅샷 부재) fail-closed = 신규 진입 차단.
+                #   - OFF: 기존 동작 (공급 mark 만, 없으면 skip → 과소계산, 롤백용).
+                _heat_failclosed = getattr(
+                    self._settings, "portfolio_heat_failclosed_enabled", True
+                )
+                _current_heat = 0.0
+                for _sym, _pos in context.open_positions.items():
+                    _supplied = context.mark_prices.get(_sym)
+                    _supplied = _supplied if (_supplied is not None and _supplied > 0) else None
+                    if _heat_failclosed:
+                        if _pos.side == PositionSide.LONG:
+                            _ext = _pos.recent_high if (_pos.recent_high and _pos.recent_high > 0) else None
+                            _cands = [v for v in (_supplied, _ext) if v is not None]
+                            _mp = max(_cands) if _cands else None
+                        else:
+                            _ext = _pos.recent_low if (_pos.recent_low and _pos.recent_low > 0) else None
+                            _cands = [v for v in (_supplied, _ext) if v is not None]
+                            _mp = min(_cands) if _cands else None
+                    else:
+                        _mp = _supplied  # OFF: 공급 mark 만 (기존 동작)
+                    if _mp is None or _mp <= 0:
+                        # 가격 불명 — 기존(OFF): skip(과소계산). fail-closed(ON): 신규 진입 차단.
+                        if _heat_failclosed:
+                            reasons.append(
+                                f"portfolio_heat_unknown_mark: {_sym} mark 불명 → fail-closed"
+                            )
+                        continue
+                    if _pos.stop_loss is None:
+                        # stop 미정 = 정의된 손실위험 없음 → heat 기여 0 (기존 동작 유지).
+                        continue
+                    if _pos.side == PositionSide.LONG:
+                        _heat_i = max(0.0, (_mp - _pos.stop_loss) * _pos.quantity)
+                    else:
+                        _heat_i = max(0.0, (_pos.stop_loss - _mp) * _pos.quantity)
+                    _current_heat += _heat_i / context.equity
+                # 신규 주문의 예상 heat
+                _new_mark = context.mark_prices.get(request.symbol) or request.price
+                if _new_mark and _new_mark > 0 and request.stop_loss is not None:
+                    if new_is_long:
+                        _new_heat = max(0.0, (_new_mark - request.stop_loss) * request.quantity) / context.equity
+                    else:
+                        _new_heat = max(0.0, (request.stop_loss - _new_mark) * request.quantity) / context.equity
+                    if _current_heat + _new_heat > _max_heat:
+                        reasons.append(
+                            f"portfolio_heat_cap: current={_current_heat:.4f}"
+                            f" + new={_new_heat:.4f} > max={_max_heat:.4f}"
+                        )
+
+        if request.side == OrderSide.BUY:
+            if request.reduce_only:
+                # Closing a short — validate there is an open short position
+                self._evaluate_short_exit(request, context, reasons)
+            else:
+                # one-way mode: 같은 심볼에 SHORT 포지션이 있으면 LONG 진입 차단
+                existing = context.open_positions.get(request.symbol)
+                if existing is not None and existing.side == PositionSide.SHORT:
+                    reasons.append(
+                        f"one_way_mode_opposite_position: cannot open LONG while SHORT "
+                        f"position exists for {request.symbol}"
+                    )
+                self._evaluate_entry(request, context, reasons)
+        elif request.side == OrderSide.SELL:
+            if request.reduce_only:
+                # Closing a long
+                self._evaluate_long_exit(request, context, reasons)
+            else:
+                # one-way mode: 같은 심볼에 LONG 포지션이 있으면 SHORT 진입 차단
+                existing = context.open_positions.get(request.symbol)
+                if existing is not None and existing.side == PositionSide.LONG:
+                    reasons.append(
+                        f"one_way_mode_opposite_position: cannot open SHORT while LONG "
+                        f"position exists for {request.symbol}"
+                    )
+                # New short entry
+                self._evaluate_short_entry(request, context, reasons)
+
+        return RiskDecision(allowed=not reasons, reasons=tuple(reasons))
+
+    def assert_allowed(self, request: OrderRequest, context: RiskContext) -> None:
+        decision = self.evaluate_order(request, context)
+        if not decision.allowed:
+            raise RiskRejected("; ".join(decision.reasons))
+
+    def _check_abs_notional_cap(
+        self,
+        request: OrderRequest,
+        context: RiskContext,
+        mark_price: float,
+        reasons: List[str],
+    ) -> None:
+        """IMP-308 S1-2: leverage-독립 절대 notional 캡(equity×max_abs_notional_pct).
+
+        기존 leverage-비례 cap(0.25×lev → 10x=250%)·margin 기준 single-symbol cap 은 고레버리지
+        add-on 에서 느슨 → executor 신규진입은 _position_size 에서 abs cap 적용하나 **add-on/
+        pyramiding·직접 submit 경로는 RiskEngine 만 거쳐 우회**했다. 모든 진입 경로의 단일 chokepoint
+        인 evaluate_order 에 절대 캡을 둔다. add-on 은 **기존 동방향 포지션 + 신규 = 총 symbol notional**
+        기준. reduce-only/exit 은 _evaluate_entry 진입 전 차단되므로 본 helper 는 entry 경로만 탄다.
+        롤백: max_abs_notional_pct=0.
+        """
+        abs_pct = getattr(self._settings, "max_abs_notional_pct", 0.0) or 0.0
+        if abs_pct <= 0 or mark_price <= 0:
+            return
+        new_notional = request.quantity * mark_price
+        total_notional = new_notional
+        existing = context.open_positions.get(request.symbol)
+        # 동방향 add-on 이면 기존+신규 총합. (반대방향 non-reduce 는 one-way reason 이 별도 차단)
+        # ⚠️ OrderRequest.side(OrderSide BUY/SELL) ↔ Position.side(PositionSide LONG/SHORT)
+        #    다른 enum → 직접 == 비교 금지. long/short 방향으로 매핑해 비교(기존 코드 패턴 동일).
+        if existing is not None:
+            req_is_long = request.side == OrderSide.BUY
+            pos_is_long = getattr(existing, "side", None) == PositionSide.LONG
+            if req_is_long == pos_is_long:
+                existing_qty = abs(float(getattr(existing, "quantity", 0.0) or 0.0))
+                total_notional = existing_qty * mark_price + new_notional
+        cap = context.equity * abs_pct
+        if total_notional > cap + 1e-8:
+            reasons.append(
+                f"abs_notional_cap: total_notional={total_notional:.2f} > "
+                f"equity*{abs_pct:.2f}={cap:.2f}"
+            )
+
+    def _evaluate_entry(
+        self,
+        request: OrderRequest,
+        context: RiskContext,
+        reasons: List[str],
+    ) -> None:
+        if request.reduce_only:
+            reasons.append("Entry order cannot be reduce-only")
+
+        position_count = len(context.open_positions)
+        if request.symbol not in context.open_positions:
+            if position_count >= self._settings.max_open_positions:
+                reasons.append("Max open positions reached")
+
+        mark_price = context.mark_prices.get(request.symbol) or request.price
+        if mark_price is None or mark_price <= 0:
+            reasons.append("Missing positive mark price")
+            return
+
+        notional = request.quantity * mark_price
+        # 등급 차등 레버리지: notional cap을 leverage 비례로 확장
+        # max_order_notional_pct=0.25 × leverage(1~10x) → 25%~250% notional 허용
+        notional_cap_pct = self._settings.max_order_notional_pct * max(1, request.leverage)
+        max_notional = context.equity * notional_cap_pct
+        if notional > max_notional + 1e-8:
+            reasons.append("Order notional exceeds per-order risk cap")
+
+        # IMP-308 S1-2: leverage-독립 절대 notional 캡(add-on 총합 기준).
+        self._check_abs_notional_cap(request, context, mark_price, reasons)
+
+        # Phase D — 단일 symbol 최대 비중 (margin 기준 — leverage 보정)
+        # futures는 margin(notional/leverage)으로 실제 자본 투입량 비교
+        max_single_pct = getattr(self._settings, "max_single_symbol_pct", 0.0) or 0.0
+        if max_single_pct > 0:
+            single_cap = context.equity * max_single_pct
+            margin_used = notional / max(1, request.leverage)
+            if margin_used > single_cap + 1e-8:
+                reasons.append(
+                    f"single_symbol_concentration_cap: margin={margin_used:.2f} > "
+                    f"equity*{max_single_pct:.2f}={single_cap:.2f}"
+                )
+
+        if request.stop_loss is None:
+            reasons.append("Entry requires a stop loss")
+        elif request.stop_loss <= 0 or request.stop_loss >= mark_price:
+            reasons.append("Long stop loss must be below mark price")
+        else:
+            risk_amount = (mark_price - request.stop_loss) * request.quantity
+            # IMP-039: 심볼별 risk multiplier 적용 (포지션 cap 단계 상향용)
+            sym_mult = 1.0
+            if self._settings.symbol_risk_multiplier:
+                sym_mult = float(self._settings.symbol_risk_multiplier.get(
+                    request.symbol.upper(), 1.0
+                ))
+            max_risk = context.equity * self._settings.max_risk_per_trade_pct * sym_mult
+            if risk_amount > max_risk + 1e-8:
+                reasons.append("Order risk exceeds per-trade risk cap")
+
+        if request.leverage > 1:
+            liquidation_buffer = 1 / request.leverage
+            if liquidation_buffer < self._settings.min_liquidation_buffer_pct:
+                reasons.append("Approximate liquidation buffer is too small")
+
+    def _evaluate_short_entry(
+        self,
+        request: OrderRequest,
+        context: RiskContext,
+        reasons: List[str],
+    ) -> None:
+        if request.reduce_only:
+            reasons.append("Short entry order cannot be reduce-only")
+
+        position_count = len(context.open_positions)
+        if request.symbol not in context.open_positions:
+            if position_count >= self._settings.max_open_positions:
+                reasons.append("Max open positions reached")
+
+        mark_price = context.mark_prices.get(request.symbol) or request.price
+        if mark_price is None or mark_price <= 0:
+            reasons.append("Missing positive mark price")
+            return
+
+        notional = request.quantity * mark_price
+        # 등급 차등 레버리지: notional cap을 leverage 비례로 확장
+        # max_order_notional_pct=0.25 × leverage(1~10x) → 25%~250% notional 허용
+        notional_cap_pct = self._settings.max_order_notional_pct * max(1, request.leverage)
+        max_notional = context.equity * notional_cap_pct
+        if notional > max_notional + 1e-8:
+            reasons.append("Order notional exceeds per-order risk cap")
+
+        # IMP-308 S1-2: leverage-독립 절대 notional 캡(add-on 총합 기준).
+        self._check_abs_notional_cap(request, context, mark_price, reasons)
+
+        # Phase D — 단일 symbol 최대 비중 (short, margin 기준)
+        max_single_pct = getattr(self._settings, "max_single_symbol_pct", 0.0) or 0.0
+        if max_single_pct > 0:
+            single_cap = context.equity * max_single_pct
+            margin_used = notional / max(1, request.leverage)
+            if margin_used > single_cap + 1e-8:
+                reasons.append(
+                    f"single_symbol_concentration_cap: margin={margin_used:.2f} > "
+                    f"equity*{max_single_pct:.2f}={single_cap:.2f}"
+                )
+
+        if request.stop_loss is None:
+            reasons.append("Short entry requires a stop loss")
+        elif request.stop_loss <= 0 or request.stop_loss <= mark_price:
+            reasons.append("Short stop loss must be above mark price")
+        else:
+            risk_amount = (request.stop_loss - mark_price) * request.quantity
+            # IMP-039: 심볼별 risk multiplier 적용 (short entry도 동일)
+            sym_mult = 1.0
+            if self._settings.symbol_risk_multiplier:
+                sym_mult = float(self._settings.symbol_risk_multiplier.get(
+                    request.symbol.upper(), 1.0
+                ))
+            max_risk = context.equity * self._settings.max_risk_per_trade_pct * sym_mult
+            if risk_amount > max_risk + 1e-8:
+                reasons.append("Order risk exceeds per-trade risk cap")
+
+        if request.leverage > 1:
+            liquidation_buffer = 1 / request.leverage
+            if liquidation_buffer < self._settings.min_liquidation_buffer_pct:
+                reasons.append("Approximate liquidation buffer is too small")
+
+    def _evaluate_short_exit(
+        self,
+        request: OrderRequest,
+        context: RiskContext,
+        reasons: List[str],
+    ) -> None:
+        position = context.open_positions.get(request.symbol)
+        if position is None:
+            reasons.append("No open position to close with reduce-only buy")
+            return
+        if position.side != PositionSide.SHORT:
+            reasons.append("Reduce-only buy requires an open short position")
+            return
+        if request.quantity > position.quantity:
+            reasons.append("Short close quantity exceeds position size")
+
+    def _evaluate_long_exit(
+        self,
+        request: OrderRequest,
+        context: RiskContext,
+        reasons: List[str],
+    ) -> None:
+        position = context.open_positions.get(request.symbol)
+        if position is None:
+            reasons.append("No open position to close with reduce-only sell")
+            return
+        if position.side != PositionSide.LONG:
+            reasons.append("Reduce-only sell requires an open long position")
+            return
+        if request.quantity > position.quantity:
+            reasons.append("Long close quantity exceeds position size")

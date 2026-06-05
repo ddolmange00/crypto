@@ -1,0 +1,14 @@
+{
+  "round": "R5-A",
+  "task": "HTFSwingFailure 시그널 엔진",
+  "status": "완료",
+  "files_changed": [
+    "engine/signal/htf_swing_failure_signal.py (신규)",
+    "engine/backtest/engine_presets.py (ENGINE_HTF_SWING_FAILURE 상수 + HTF_HUNTER 프리셋 추가)",
+    "engine/backtest/simulator.py (HTFSwingFailureEngine import + base_engines 등록)",
+    "tests/test_htf_swing_failure_signal.py (신규)"
+  ],
+  "tests_result": "405 passed, 0 failed",
+  "import_check": "OK",
+  "notes": "swing_high/swing_low 윈도우를 [-lookback-2:-2]로 설정 — prev_4h(-2)와 current(-1) 모두 제외 후 lookback개 기준. 15m RSI 중립 조건(35~65)은 alternating candle 빌더로 테스트 검증. 브리핑 설계대로 trade_style=swing, engine_name=HTFSwingFailure 반환."
+}

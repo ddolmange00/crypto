@@ -1,0 +1,24 @@
+{
+  "작업목표": "운영 안정화 수정 4건: 문서 testnet-first 정렬 / risk_engine one-way 차단 / paper_broker one-way 차단 / binance_virtual opened_at 주입",
+  "변경파일": [
+    "README.md",
+    "AGENTS.md",
+    "docs/architecture/SYSTEM_ARCHITECTURE.md",
+    "engine/risk/risk_engine.py",
+    "engine/execution/paper_broker.py",
+    "engine/execution/binance_virtual.py"
+  ],
+  "핵심변경요약": "1) README/AGENTS/SYSTEM_ARCHITECTURE에서 'Long-only', '숏 없음', 'paper 기본 권장' 구 설명을 testnet-first 정책(binance_virtual 권장, paper는 smoke test용, 실거래 영구 차단)으로 정정. 2) risk_engine.evaluate_order에서 신규 BUY 시 같은 심볼 SHORT 포지션 존재 시, 신규 SELL 시 같은 심볼 LONG 포지션 존재 시 'one_way_mode_opposite_position' 사유로 차단. 3) paper_broker._preflight_rejection에서 동일 one-way 차단 로직 추가(REJECTED 반환). 4) binance_virtual._apply_local_position_update에서 롱 신규 진입 및 숏 신규 진입 시 Position(opened_at=self._clock()) 주입.",
+  "테스트결과": "python3 -m pytest tests/ → 370 passed in 5.00s (신규 회귀 0건). import 검증 3종 모두 OK.",
+  "D항목": [
+    "open_positions 타입을 파일에서 직접 읽어 Dict[str, Position] 확인 후 .get(symbol)/.side 접근 구현",
+    "RiskDecision 구조(allowed, reasons tuple) 실제 코드 기준 확인 후 reasons.append 방식 사용",
+    "paper_broker opened_at 주입 방식(datetime.now(timezone.utc))을 실제 코드에서 확인 후 binance_virtual에도 self._clock() 동일 패턴 적용",
+    "SYSTEM_ARCHITECTURE.md의 구 내용('long-only accounting', '숏 포지션 회계는 아직 없다', '숏 실행은 아직 열지 않았다') 모두 현재 코드 상태에 맞게 정정"
+  ],
+  "운영전확인사항": [
+    "risk_engine의 one-way 차단이 reduce_only 주문(청산 주문)에는 적용되지 않는지 확인 — 현재 구현은 not reduce_only 분기 이후에만 차단하므로 청산 주문은 영향 없음",
+    "paper_broker와 risk_engine 두 곳에서 모두 one-way 차단이 되어 이중 방어 구조인 점 확인",
+    "binance_virtual opened_at은 fill 확정 후 _apply_local_position_update에서 주입되므로 실제 체결 시각(self._clock())과 일치함 확인"
+  ]
+}

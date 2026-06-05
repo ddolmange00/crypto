@@ -1,0 +1,61 @@
+"""EXHAUSTION TP 하향(조기익절) 판정 검증.
+
+핵심 불변식:
+- RUNNER(추세정렬 AND giveback작음) → 하향 금지(승자컷 방지).
+- EXHAUSTION(추세죽음 OR giveback큼) AND 이익확보(fav≥lock_min) → 하향 제안.
+- 현재가 안쪽 금지(candidate가 mark 너머 유지). 실제 하향(candidate<old_tp)일 때만.
+"""
+from __future__ import annotations
+
+from engine.execution.tp_downward import evaluate_tp_downward
+
+
+def _ev(side="long", mark=105.0, atr=2.0, fav=1.5, peak=1.6, aligned=True, tp1=110.0, tp2=115.0):
+    return evaluate_tp_downward(
+        side=side, mark=mark, atr=atr, favorable_r=fav, max_favorable_r=peak,
+        trend_aligned=aligned, take_profit_1=tp1, take_profit_2=tp2)
+
+
+def test_runner_no_lower():
+    # 추세정렬 + giveback 작음(1.6-1.5=0.1) = RUNNER → 하향 금지.
+    d = _ev(aligned=True, fav=1.5, peak=1.6)
+    assert not d.should_lower and d.reason == "runner_no_lower"
+
+
+def test_exhaustion_trend_dead_lowers():
+    # 추세 미정렬(죽음) + 이익확보 → 하향. candidate=105+0.5*2=106 < tp1 110, > mark 105.
+    d = _ev(aligned=False, fav=1.5, peak=1.6)
+    assert d.should_lower and d.new_tp1 == 106.0 and d.new_tp2 == 106.0
+    assert "exhaustion" in d.reason
+
+
+def test_exhaustion_giveback_lowers():
+    # 추세정렬이어도 peak 대비 큰 되돌림(2.0-1.0=1.0>0.5) = EXHAUSTION → 하향.
+    d = _ev(aligned=True, fav=1.0, peak=2.0)
+    assert d.should_lower
+
+
+def test_not_enough_profit_no_lower():
+    # fav < lock_min(1.0) → 어설픈 조기익절 방지.
+    d = _ev(aligned=False, fav=0.5, peak=0.6)
+    assert not d.should_lower and "not_enough_profit" in d.reason
+
+
+def test_never_inside_mark():
+    # candidate(106)가 이미 tp1(105.5)보다 크면(=하향 아님) new_tp1 None. mark 안쪽 금지.
+    d = _ev(side="long", mark=105.0, atr=2.0, fav=1.5, peak=1.6, aligned=False, tp1=105.5, tp2=115.0)
+    # candidate 106 > tp1 105.5 → tp1 하향 아님(None). tp2 115 → 하향 OK.
+    assert d.new_tp1 is None and d.new_tp2 == 106.0
+
+
+def test_short_side_lowers_upward():
+    # SHORT: TP 는 mark 아래. candidate=mark-offset=95-1=94 > old_tp(90) → 하향(이익축소측).
+    d = evaluate_tp_downward(
+        side="short", mark=95.0, atr=2.0, favorable_r=1.5, max_favorable_r=1.6,
+        trend_aligned=False, take_profit_1=90.0, take_profit_2=85.0)
+    assert d.should_lower and d.new_tp1 == 94.0
+
+
+def test_no_atr_no_lower():
+    d = _ev(atr=None)
+    assert not d.should_lower and d.reason == "no_mark_or_atr"

@@ -1,0 +1,13 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "tribe-viz",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "viz/server.py"
+      ],
+      "port": 8787
+    }
+  ]
+}

@@ -1,0 +1,518 @@
+"""engine/signal/engine_profile.py — 매매 두뇌 키스톤 (L1 유형 프로필 + L3 진입 근거 로깅).
+
+⭐ 2026-05-30. 수학 학습 메타포(TRADING_BRAIN_ARCHITECTURE.md)의 토대.
+
+- **L1 EngineProfile**: 각 엔진="유형"이 어떤 *근거 조건*(key_conditions)에 의존하는지 선언.
+- **공유 조건 추출기**: 봉/거래량/이평/RSI/ADX 등 세부 관찰 → 조건 강도 0..1 ("배경지식" 피처).
+- **L3 EntryDecision**: 진입 시 *모든 근거(발화 엔진) + 각 조건강도 + conviction* 을 기록
+  (`data/entry_decisions.jsonl`). → L2 ConvictionSizer(여러 근거→비중) + L3 Attribution(계산실수 vs
+  잘못된 매칭) 의 입력.
+
+설계 원칙: 로깅은 **행동 무관**(진입 결정 불변, 기록만) → default ON. 추출 실패는 명시적 중립(0.5)/생략.
+새 유형 추가 시 `register_profile` 만 하면 자동 편입(미선언 엔진은 DEFAULT 프로필).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import uuid
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from engine.analysis.indicators import adx
+from engine.analysis.technical import rsi, trend_direction_from_candles
+from engine.time_utils import iso_now_kst
+
+logger = logging.getLogger("crypto.engine.signal.engine_profile")
+
+_LOG_PATH = Path("/Users/ljm/CRYPTO_PROJECT/data/entry_decisions.jsonl")
+
+
+def entry_decision_log_enabled() -> bool:
+    """진입 근거 로깅 활성. 행동 무관(기록만)이라 default ON."""
+    raw = os.environ.get("CRYPTO_ENTRY_DECISION_LOG_ENABLED")
+    if raw is None:
+        return True
+    return raw.strip().lower() not in ("0", "false", "no", "off", "")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 공유 조건 추출기 (세부 관찰 → signal side 지지 강도 0..1)
+# ─────────────────────────────────────────────────────────────────────────────
+def _candles(snapshot: Any, tf: str) -> list:
+    return list(getattr(snapshot, f"candles_{tf}", ()) or ())
+
+
+def _is_long(signal: Any) -> bool:
+    return str(getattr(signal, "side", "") or "").lower() in ("long", "buy")
+
+
+def _clamp01(v: float) -> float:
+    return max(0.0, min(1.0, v))
+
+
+def cond_trend_align(snapshot: Any, signal: Any) -> float:
+    """1h EMA20/50 추세가 signal side 와 일치하면 1.0, 반대 0.0, 미상 0.5."""
+    d = trend_direction_from_candles(_candles(snapshot, "1h"), 20, 50)
+    if d is None:
+        return 0.5
+    if (d == "bullish") == _is_long(signal):
+        return 1.0
+    return 0.0
+
+
+def cond_volume_surge(snapshot: Any, signal: Any) -> float:
+    """최근 15m 거래량 / 직전 20봉 평균. 1x→0, 2x+→1.0."""
+    c = _candles(snapshot, "15m")
+    if len(c) < 21:
+        return 0.5
+    vols = [float(getattr(x, "volume", 0.0) or 0.0) for x in c]
+    avg = sum(vols[-21:-1]) / 20.0
+    if avg <= 0:
+        return 0.5
+    return _clamp01((vols[-1] / avg) - 1.0)
+
+
+def cond_rsi_room(snapshot: Any, signal: Any) -> float:
+    """signal side 로 갈 여지 (롱: 과매수 아님 / 숏: 과매도 아님). 0..1."""
+    closes = [float(getattr(x, "close", 0.0) or 0.0) for x in _candles(snapshot, "15m")]
+    r = rsi(closes, 14)
+    if r is None:
+        return 0.5
+    return _clamp01((70.0 - r) / 40.0) if _is_long(signal) else _clamp01((r - 30.0) / 40.0)
+
+
+def cond_adx_strength(snapshot: Any, signal: Any) -> float:
+    """1h ADX 추세강도. 15→0, 40+→1.0 (추세형 유형의 근거)."""
+    c = _candles(snapshot, "1h")
+    if len(c) < 30:
+        return 0.5
+    a = adx([x.high for x in c], [x.low for x in c], [x.close for x in c], 14)
+    if a is None:
+        return 0.5
+    return _clamp01((a.adx - 15.0) / 25.0)
+
+
+# ── Step 2 심화 배치3 (IMP-259): 펀딩/센티 극단성 프리미티브 ──
+# 정규화는 각 엔진의 *검증된 발화 임계*에 앵커: 임계에서 0.5(=발화 신호는 항상 quality 통과,
+# over-block 없음), 임계의 2× 극단에서 1.0 → grade 변별. side-aware(contrarian 부호 정확).
+# 임계값(0.0005/2.5/0.4/20/80)은 calibration(엔진 코드와 동일) — 직관-중요도가 아님.
+_FUNDING_EXTREME_REF = 0.0005   # 표준 극단 펀딩(0.05%/8h) = FundingContrarian 임계
+_LSR_LONG_EXTREME = 0.4         # LSR 롱 진입 임계(숏 과열)
+_LSR_SHORT_EXTREME = 2.5        # LSR 숏 진입 임계(롱 과열)
+_FG_THRESH = 20.0               # FearGreed 극단 임계(공포≤20 / 탐욕≥80), 중립 50
+
+
+def cond_funding_extreme(snapshot: Any, signal: Any) -> float:
+    """signal side 유리 펀딩 극단성. short=양수펀딩(롱과열 fade)/long=음수펀딩(숏과열 fade).
+    임계 0.0005→0.5, 0.001→1.0, 반대부호→0. 미상 0.5."""
+    f = getattr(snapshot, "funding_rate", None)
+    if f is None:
+        return 0.5
+    favorable = float(f) if not _is_long(signal) else -float(f)
+    return _clamp01(favorable / (2.0 * _FUNDING_EXTREME_REF))
+
+
+def cond_lsr_extreme(snapshot: Any, signal: Any) -> float:
+    """롱숏비율 극단성. short=高LSR(롱과열)/long=低LSR(숏과열). 중립 1.0→0, 엔진 임계→0.5. 미상 0.5."""
+    lsr = getattr(snapshot, "long_short_ratio", None)
+    if lsr is None:
+        return 0.5
+    lsr = float(lsr)
+    if _is_long(signal):
+        return _clamp01((1.0 - lsr) / (2.0 * (1.0 - _LSR_LONG_EXTREME)))
+    return _clamp01((lsr - 1.0) / (2.0 * (_LSR_SHORT_EXTREME - 1.0)))
+
+
+def cond_fear_greed_extreme(snapshot: Any, signal: Any) -> float:
+    """공포탐욕 극단성. long=低(공포)/short=高(탐욕). 중립 50→0, 임계(20/80)→0.5. 미상 0.5."""
+    fg = getattr(snapshot, "fear_greed_index", None)
+    if fg is None:
+        return 0.5
+    fg = float(fg)
+    denom = 2.0 * (50.0 - _FG_THRESH)  # = 60
+    return _clamp01((50.0 - fg) / denom) if _is_long(signal) else _clamp01((fg - 50.0) / denom)
+
+
+CONDITION_EXTRACTORS: Dict[str, Callable[[Any, Any], float]] = {
+    "trend_align": cond_trend_align,
+    "volume_surge": cond_volume_surge,
+    "rsi_room": cond_rsi_room,
+    "adx_strength": cond_adx_strength,
+    "funding_extreme": cond_funding_extreme,
+    "lsr_extreme": cond_lsr_extreme,
+    "fear_greed_extreme": cond_fear_greed_extreme,
+}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# L1 EngineProfile + 레지스트리
+# ─────────────────────────────────────────────────────────────────────────────
+@dataclass(frozen=True)
+class EngineProfile:
+    name: str
+    tf: str                                  # scalp / day / swing
+    side_bias: str                           # long / short / both
+    key_conditions: Dict[str, float]         # {condition_name: weight}  (Σweight≈1 권장)
+    regime_affinity: Dict[str, float] = field(default_factory=dict)
+
+
+# 미선언 엔진 fallback — 4개 공유 조건 균등.
+_DEFAULT_PROFILE = EngineProfile(
+    name="DEFAULT", tf="scalp", side_bias="both",
+    key_conditions={"trend_align": 0.25, "volume_surge": 0.25, "rsi_room": 0.25, "adx_strength": 0.25},
+)
+
+# ⚠️ 2026-05-30 #1 감사 정정: 이전 key_conditions/regime_affinity 는 *직관추정*이라 엔진 실제
+# 로직과 어긋났음(adx 를 미사용 엔진에 부여, Scalp3m 역추세에 trend-following 부호반대 등).
+# → 각 엔진 evaluate() 를 *읽고 검증된* 조건만, 동일가중(상대중요도는 추측 안 함). regime_affinity 는
+# 미검증이라 비움(L0 scoping 소비 시점에 데이터로 결정). **한계**: 4개 generic 추출기
+# (trend_align/volume_surge/rsi_room/adx_strength)는 MACD·Stoch·BB·Supertrend·EMA-cross·pullback 을
+# 못 잡음 → 그 엔진은 검증가능 부분조건만 커버(근사). 완전 정확은 엔진-노출 조건(향후 리팩터) 필요.
+_PROFILES: Dict[str, EngineProfile] = {
+    # 1h EMA 추세(trend_align) + RSI 과매수아님(rsi_room). adx/volume_surge 미사용 → 제외.
+    "TrendPullback": EngineProfile("TrendPullback", "day", "both",
+        {"trend_align": 0.5, "rsi_room": 0.5}),
+    # 1h 하락추세 + RSI 과매도아님. adx/volume 미사용 → 제외.
+    "Breakdown": EngineProfile("Breakdown", "day", "short",
+        {"trend_align": 0.5, "rsi_room": 0.5}),
+    # 1h EMA 추세 + ADX≥20(실제 사용). volume_surge 미사용(MACD/Stoch 기반) → 제외.
+    "MomentumBurst": EngineProfile("MomentumBurst", "scalp", "both",
+        {"trend_align": 0.5, "adx_strength": 0.5}),
+    # volume 필터(≥1.5×)만 generic 추출기로 검증가능. EMA9/21·Stoch 는 미커버.
+    "Scalp1m": EngineProfile("Scalp1m", "scalp", "both", {"volume_surge": 1.0}),
+    # RSI 극단(역추세 BB 평균회귀). trend_align 부호반대·volume 미사용 → 제외.
+    "Scalp3m": EngineProfile("Scalp3m", "scalp", "both", {"rsi_room": 1.0}),
+    # IMP-329: Day5m 주신호=Supertrend flip(확정 trigger), 거래량 1.2배는 보조 확인.
+    # 기존 {volume_surge:1.0} 은 보조조건만 100% → vol_mult 1.2 라 clamp01 0.2 < cond_min
+    # 0.5 오차단(2026-05-30 #1 사고 잔재: 엔진 주신호 미반영). supertrend_flip(신호 시 1.0
+    # emit) + volume_confirm(vol_mult 정규화 emit) 으로 정합. 둘 다 generic extractor 없음
+    # → Day5m 이 setup_conditions 로 emit 필수(누락 시 weighted_condition_strength 에서 제외).
+    "Day5m": EngineProfile("Day5m", "day", "both", {"supertrend_flip": 1.0, "volume_confirm": 1.0}),
+    # 1h EMA20/50 정렬. adx/rsi 미사용 → 제외. pullback 은 미커버.
+    "Day15m": EngineProfile("Day15m", "day", "both", {"trend_align": 1.0}),
+    # ── Step 2 심화 (IMP-258, 2026-05-30): 각 evaluate() re-read 검증 → 동일가중(값 1.0=정규화 평균).
+    #    graded 프리미티브만; 이진 트리거(BB터치/크로스/돌파/골든포켓/펀딩·OI)는 변별력 없어 제외.
+    # BB 스퀴즈 돌파 — 1h 추세정렬 + 볼륨분출(≥1.5×) + RSI 여지(<78/>22).
+    "VolatilityContraction": EngineProfile("VolatilityContraction", "scalp", "both",
+        {"trend_align": 1.0, "volume_surge": 1.0, "rsi_room": 1.0}),
+    # 골든포켓 풀백 — 1h 추세정렬 + ADX≥25 + 볼륨(≥1.2×).
+    "FibonacciPullback": EngineProfile("FibonacciPullback", "scalp", "both",
+        {"trend_align": 1.0, "adx_strength": 1.0, "volume_surge": 1.0}),
+    # VWAP 추세 reclaim/rejection — 1h 추세정렬 + ADX≥25 + 볼륨(≥1.5×).
+    "VWAPReclaim": EngineProfile("VWAPReclaim", "scalp", "both",
+        {"trend_align": 1.0, "adx_strength": 1.0, "volume_surge": 1.0}),
+    # 중립펀딩+OI확장 추세 — 1h 추세정렬 + RSI 여지(<72/>28). 볼륨 0.7× 는 floor(분출 아님) → 제외.
+    "FundingFlow": EngineProfile("FundingFlow", "scalp", "both",
+        {"trend_align": 1.0, "rsi_room": 1.0}),
+    # ── Step 2 심화 배치2 (IMP-258) ──
+    # Donchian 채널 돌파(채널=이진) — 1h 추세정렬 + 볼륨분출(×mult) + RSI 여지(<long_max/>short_min).
+    "DonchianVolumeBreakout": EngineProfile("DonchianVolumeBreakout", "day", "both",
+        {"trend_align": 1.0, "volume_surge": 1.0, "rsi_room": 1.0}),
+    # 세션 레인지 돌파(레인지=이진) — 1h 추세정렬 + 볼륨분출 + RSI 여지.
+    "SessionRangeBreakout": EngineProfile("SessionRangeBreakout", "day", "both",
+        {"trend_align": 1.0, "volume_surge": 1.0, "rsi_room": 1.0}),
+    # CVD 다이버전스(divergence=이진 트리거) — 1h 추세정렬 + ADX≥min. 볼륨 0.75× floor → 제외.
+    "CVDDivergence": EngineProfile("CVDDivergence", "swing", "both",
+        {"trend_align": 1.0, "adx_strength": 1.0}),
+    # ALMA 돌파+Stoch(이진) — 볼륨(≥1.5×)만 graded.
+    "Scalp1mAlma": EngineProfile("Scalp1mAlma", "scalp", "both", {"volume_surge": 1.0}),
+    # ── Step 2 심화 배치3 (IMP-259): 펀딩/센티 극단성 (신규 프리미티브, 단일 core 차원) ──
+    # 펀딩 극단 fade — short=롱과열(+funding)/long=숏과열(−funding).
+    "FundingContrarian": EngineProfile("FundingContrarian", "scalp", "both",
+        {"funding_extreme": 1.0}),
+    # 롱숏비율 극단 fade — short=高LSR/long=低LSR.
+    "LongShortRatioExtreme": EngineProfile("LongShortRatioExtreme", "scalp", "both",
+        {"lsr_extreme": 1.0}),
+    # 공포탐욕 극단 contrarian — long=공포≤20/short=탐욕≥80.
+    "FearGreedExtreme": EngineProfile("FearGreedExtreme", "swing", "both",
+        {"fear_greed_extreme": 1.0}),
+    # ── Step 2 심화 배치4 (IMP-260) ──
+    # Elliott 3파 진입 — 1h 추세정렬(파동방향) + ADX≥min + 볼륨 회복(last.volume, cond 측정봉 일치). 파동/divergence 이진.
+    "ElliottWave": EngineProfile("ElliottWave", "swing", "both",
+        {"trend_align": 1.0, "adx_strength": 1.0, "volume_surge": 1.0}),
+    # ── Step 2 심화 배치5 (2026-05-31): engine-emitted setup_conditions (측정봉 일치) ──
+    # Wyckoff Spring(long)/UTAD(short) — spring/upthrust 봉의 거래량분출·리클레임감소·스윙침범깊이.
+    # generic 추출기는 [-1] 만 봐서 측정봉 불일치(spring 이 [-2]면 오측정) → 엔진이 직접 emit.
+    # setup_primitives.spring_bar_conditions 키. 동일가중(상대중요도 추측 안 함).
+    "WyckoffSpring": EngineProfile("WyckoffSpring", "swing", "long",
+        {"spring_volume_surge": 1.0, "reclaim_volume_drop": 1.0, "sweep_penetration": 1.0}),
+    "WyckoffUTAD": EngineProfile("WyckoffUTAD", "swing", "short",
+        {"spring_volume_surge": 1.0, "reclaim_volume_drop": 1.0, "sweep_penetration": 1.0}),
+    # KeltnerRSI (MR 하이브리드) — 밴드 밖→안 복귀 깊이 + RSI 50선 크로스 모멘텀.
+    # generic cond_rsi_room 은 "복귀"·"50 크로스"를 못 잡음 → 엔진이 emit (측정봉 [-1] 일치).
+    # setup_primitives.mr_band_conditions 키.
+    "KeltnerRSI": EngineProfile("KeltnerRSI", "scalp", "both",
+        {"mr_band_reclaim": 1.0, "rsi_50_momentum": 1.0}),
+    # HTFSwingFailure (4h reversal) — 스윙 침범깊이 + 회복강도 + reversal RSI 여지(부호 반대).
+    # generic cond_rsi_room 은 trend-following 부호라 reversal 엔진에 정반대 → 엔진 emit (측정봉 일치).
+    "HTFSwingFailure": EngineProfile("HTFSwingFailure", "swing", "both",
+        {"swing_penetration": 1.0, "reversal_close_strength": 1.0, "rsi_reversal_room": 1.0}),
+    # LiquidationRecover (청산 cascade reversal) — 청산규모 + 스탑헌트 sweep깊이 + 회복강도.
+    # generic 추출기엔 liquidation/sweep/recovery 차원이 전무 → 엔진 emit (측정봉 일치).
+    "LiquidationRecover": EngineProfile("LiquidationRecover", "scalp", "both",
+        {"liq_magnitude": 1.0, "sweep_depth": 1.0, "recovery_strength": 1.0}),
+    # CrowdedSqueeze (contrarian confluence) — 펀딩·LSR 극단을 *엔진 자기 임계 앵커*로 측정.
+    # generic cond_funding/lsr_extreme 은 다른 임계라 발화 신호를 over-block → 엔진 emit.
+    "CrowdedSqueeze": EngineProfile("CrowdedSqueeze", "scalp", "both",
+        {"funding_squeeze": 1.0, "lsr_squeeze": 1.0}),
+    # FVG (fair value gap) — gap 크기 + mid revisit 근접도. ⚠️ 런타임 engine_name="FVGSignal"
+    # (fvg_signal.py:347 실측 — _KNOWN_ENGINES 와도 정합). generic 추출기엔 gap 차원 전무 → emit.
+    "FVGSignal": EngineProfile("FVGSignal", "scalp", "both",
+        {"fvg_gap_size": 1.0, "fvg_mid_proximity": 1.0}),
+    # LiquidityGap (orderbook microstructure) — OBI 중앙 프리미티브 + gap 크기.
+    # generic 추출기엔 orderbook 차원 전무 → emit (orderbook 스냅샷 측정).
+    "LiquidityGap": EngineProfile("LiquidityGap", "scalp", "both",
+        {"obi_magnitude": 1.0, "gap_size": 1.0}),
+}
+# IMP-318 (2026-06-03, 검수 #6 = IMP-312 backlog): 미프로필 engine_name → get_profile 가
+# DEFAULT(generic 4조건) 반환 → conviction/attribution 이 *잘못된 조건*으로 계산(학습 오염).
+# ⚠️ _PROFILES 는 setup_quality_gate 자격을 **겸직**한다(executor.py 가 has_verified_profile
+# = (name in _PROFILES) 로 entry 게이팅 적용). 따라서 프로필 추가 = 그 엔진 entry 게이팅 변경
+# (behavioral) → 신규 프로필은 백테/검증 동반 별도 IMP. 그래서 "검증/백테 없이 DEFAULT 를
+# 의식적으로 쓰는" 엔진만 아래 _PROFILE_EXEMPT 에 명시(silent 누락 아님). drift 가드
+# (tests/test_engine_profile_coverage.py)가 runtime engine_name ⊆ (_PROFILES ∪ _PROFILE_EXEMPT)
+# 강제 → 신규 엔진의 silent DEFAULT 편입을 fail-closed 검출.
+_PROFILE_EXEMPT: frozenset = frozenset({
+    # 실엔진·발화(trade_log 有). trend_align+volume_surge 검증가능하나 프로필 추가 시
+    # setup_quality_gate 자동편입(entry 게이팅 변경) → 백테 동반 별도 behavioral IMP 로 분리.
+    "MTFConfluenceSwing",
+    # price-action 메타(2nd entry) — generic 추출기 미커버. 현재 미발화(trade_log 0). 발화 전 emitted setup_conditions.
+    "AlBrooks2ndEntry",
+    # Tier1 dispatcher 휴면(IMP-272 미배선, trade_log 0) — funding-cliff/OBI/liquidation 전용 차원, generic 미커버.
+    "Tier1FundingCliff", "Tier1OBIExtreme", "Tier1LiquidationReentry",
+})
+
+
+def register_profile(profile: EngineProfile) -> None:
+    """새 유형(엔진) 추가 시 프로필 등록. 주인님이 전략 줄 때 엔진과 함께 등록."""
+    _PROFILES[profile.name] = profile
+
+
+def get_profile(engine_name: str) -> EngineProfile:
+    return _PROFILES.get(engine_name or "", _DEFAULT_PROFILE)
+
+
+def extract_condition_evidence(engine_name: str, snapshot: Any, signal: Any) -> Dict[str, float]:
+    """엔진 프로필의 key_conditions → {condition: 강도 0..1}. 추출 실패는 중립(0.5).
+
+    심화 배치5: 엔진이 *자기 측정봉*에서 emit 한 `signal.setup_conditions` 가 있으면 그 키를
+    **우선 사용**(generic 추출기의 측정봉 불일치 해소). emit 안 한 조건만 generic fallback.
+    """
+    prof = get_profile(engine_name)
+    emitted = getattr(signal, "setup_conditions", None) or {}
+    out: Dict[str, float] = {}
+    for cond in prof.key_conditions:
+        # 1순위: 엔진이 emit 한 측정봉-정확 조건
+        if cond in emitted:
+            try:
+                out[cond] = round(float(emitted[cond]), 4)
+                continue
+            except (TypeError, ValueError):
+                pass
+        # 2순위: generic 추출기
+        fn = CONDITION_EXTRACTORS.get(cond)
+        if fn is None:
+            continue
+        try:
+            out[cond] = round(float(fn(snapshot, signal)), 4)
+        except Exception as exc:  # noqa: BLE001 — 조건 추출 실패는 중립 기록(거래 흐름 무영향)
+            logger.debug("[engine_profile] cond %s/%s fail: %s", engine_name, cond, exc)
+            out[cond] = 0.5
+    return out
+
+
+def weighted_condition_strength(engine_name: str, evidence: Dict[str, float]) -> float:
+    """근거 조건들의 가중 평균 강도 (프로필 weight 기준). 0..1."""
+    prof = get_profile(engine_name)
+    num = 0.0
+    den = 0.0
+    for cond, w in prof.key_conditions.items():
+        if cond in evidence:
+            num += w * evidence[cond]
+            den += w
+    return round(num / den, 4) if den > 0 else 0.5
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# L3 EntryDecision (진입 근거 기록) + conviction
+# ─────────────────────────────────────────────────────────────────────────────
+@dataclass
+class EntryDecision:
+    ts: str
+    symbol: str
+    side: str
+    chosen_engine: str
+    regime: Optional[str]
+    conviction: float          # 여러 근거 종합 확신도 (L2 ConvictionSizer 입력)
+    n_bases: int               # chosen side 에 동의한 근거(엔진) 수
+    bases: List[dict]          # [{engine, side, score, conditions:{name:strength}, strength}]
+    entry_price: float
+    stop_loss: float
+    take_profit_1: Optional[float] = None
+    grade: str = ""
+    trade_style: str = ""
+    # IMP-280 (3a): 신호→체결→대응→결과 join 키 + 시장 맥락(snapshot 순수 읽기, 추가 호출 0).
+    decision_id: str = ""
+    # IMP-280 (3d): 엔진 native SL basis 라벨(persona override 이전 = 엔진 의도). 미상 "".
+    sl_basis: str = ""
+    context: Optional[dict] = None
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def _build_decision_context(snapshot: Any, *, regime: Optional[str], symbol: str) -> dict:
+    """IMP-280: 진입 시점 시장 맥락 (build_entry_decision 이 이미 받은 snapshot 순수 읽기).
+
+    실재하는 필드만 — 없는 값은 None (날조 금지). 추가 시장 호출 없음.
+    """
+    ctx: dict = {"regime": regime}
+
+    def _g(name: str) -> Any:
+        return getattr(snapshot, name, None)
+
+    # 직접 필드 (MarketSnapshot)
+    ctx["funding_rate"] = _g("funding_rate")
+    ctx["oi_change_pct"] = _g("open_interest_change_pct")
+    ctx["long_short_ratio"] = _g("long_short_ratio")
+    ctx["fear_greed"] = _g("fear_greed_index")
+
+    # RS / 섹터강도 (IMP-274 객체 — 있을 때만)
+    rs = _g("relative_strength")
+    if rs is not None:
+        ctx["rs_percentile"] = getattr(rs, "percentile", None)
+        ctx["rs_vs_btc_pct"] = getattr(rs, "vs_btc_pct", None)
+        ctx["rs_outperforms_btc"] = getattr(rs, "outperforms_btc", None)
+    sec = _g("sector_strength")
+    if sec is not None:
+        ctx["sector"] = getattr(sec, "sector", None)
+        ctx["sector_percentile"] = getattr(sec, "percentile", None)
+
+    # 파생 (candles 순수 계산, fail-soft)
+    try:
+        from engine.analysis.technical import trend_direction_from_candles, wilder_atr
+        c1h = _g("candles_1h") or ()
+        c4h = _g("candles_4h") or ()
+        c15 = _g("candles_15m") or ()
+        ctx["trend_1h"] = trend_direction_from_candles(c1h) if len(c1h) >= 51 else None
+        ctx["trend_4h"] = trend_direction_from_candles(c4h) if len(c4h) >= 51 else None
+        mark = float(_g("mark_price") or 0.0)
+        if len(c15) >= 15 and mark > 0:
+            atr = wilder_atr(c15, 14)
+            ctx["atr_pct_15m"] = round(atr / mark * 100.0, 4) if atr else None
+            vols = [float(getattr(c, "volume", 0.0) or 0.0) for c in c15]
+            if len(vols) >= 21:
+                avg = sum(vols[-21:-1]) / 20.0
+                ctx["rvol_15m"] = round(vols[-1] / avg, 3) if avg > 0 else None
+    except Exception:  # noqa: BLE001 — 맥락 산출 실패는 진입 결정 무관
+        pass
+
+    try:
+        from engine.signal.tier_classifier import classify_symbol_tier
+        ctx["tier"] = classify_symbol_tier(symbol)
+    except Exception:  # noqa: BLE001
+        pass
+    return ctx
+
+
+_INDEP_DECAY = 0.5  # 같은 TF 중복 근거 할인율 (독립 근거가 더 가치)
+
+
+def compute_conviction(bases: List[dict], chosen_side: str) -> float:
+    """chosen side 에 동의한 근거들의 *독립성 가중* 강도 합 = 확신도.
+
+    개수만이 아니라 (a) 강도 가중 (b) **독립성 가중**: 같은 TF 의 중복 근거는 할인
+    (decay^rank), 서로 다른 TF(독립) 근거는 가산. 독립적·강한 근거가 많을수록 확신↑.
+    tf 미상 basis 는 독립 취급(할인 없음).
+    """
+    cs = (chosen_side or "").lower()
+    agree = [b for b in bases if str(b.get("side", "")).lower() == cs]
+    groups: Dict[str, List[float]] = {}
+    for i, b in enumerate(agree):
+        tf = b.get("tf") or f"_indep_{i}"   # tf 없으면 각자 독립 그룹
+        groups.setdefault(str(tf), []).append(float(b.get("strength", 0.0) or 0.0))
+    total = 0.0
+    for strengths in groups.values():
+        for rank, s in enumerate(sorted(strengths, reverse=True)):
+            total += s * (_INDEP_DECAY ** rank)
+    return round(total, 4)
+
+
+def build_entry_decision(
+    chosen_signal: Any,
+    candidates: List[Any],
+    snapshot: Any,
+    *,
+    regime: Optional[str] = None,
+) -> EntryDecision:
+    """선택된 신호 + 모든 발화 후보(근거) → EntryDecision (조건강도·conviction 포함)."""
+    bases: List[dict] = []
+    for c in candidates or []:
+        eng = str(getattr(c, "engine_name", "") or "")
+        ev = extract_condition_evidence(eng, snapshot, c)
+        bases.append({
+            "engine": eng,
+            "tf": get_profile(eng).tf,   # 독립성 가중용 (같은 TF 중복 근거 할인)
+            "side": str(getattr(c, "side", "") or "").lower(),
+            "score": int(getattr(c, "analysis_score", 0) or 0),
+            "conditions": ev,
+            "strength": weighted_condition_strength(eng, ev),
+            # IMP-318(#6): 이 엔진이 검증 프로필 보유(_PROFILES)인지. False 면 strength 가
+            # DEFAULT generic 조건으로 계산된 것 → 오프라인 attribution 이 calc_error/wrong_match
+            # 판정에서 제외(잘못된 조건으로 학습 방지). 추측 아닌 사실 라벨(additive).
+            "profile_verified": eng in _PROFILES,
+        })
+    chosen_side = str(getattr(chosen_signal, "side", "") or "").lower()
+    conviction = compute_conviction(bases, chosen_side)
+    n_bases = sum(1 for b in bases if b["side"] == chosen_side)
+    symbol = str(getattr(chosen_signal, "symbol", "") or "")
+    # IMP-280 (3a): decision_id 우선 신호에 실린 값 재사용(bot.py 가 executor 로 전달) → 없으면 신규.
+    decision_id = str(getattr(chosen_signal, "decision_id", "") or "") or uuid.uuid4().hex[:12]
+    chosen_engine = str(getattr(chosen_signal, "engine_name", "") or "")
+    # IMP-280 (3d): 엔진 native SL basis (persona override 이전 = 엔진 의도). 미상이면 "".
+    try:
+        from engine.signal.sl_basis_registry import resolve_sl_basis
+        sl_basis = resolve_sl_basis(chosen_engine)
+    except Exception:  # noqa: BLE001
+        sl_basis = ""
+    return EntryDecision(
+        ts=iso_now_kst(),
+        symbol=symbol,
+        side=chosen_side,
+        chosen_engine=chosen_engine,
+        regime=regime,
+        conviction=conviction,
+        n_bases=n_bases,
+        bases=bases,
+        entry_price=float(getattr(chosen_signal, "entry_price", 0.0) or 0.0),
+        stop_loss=float(getattr(chosen_signal, "stop_loss", 0.0) or 0.0),
+        take_profit_1=getattr(chosen_signal, "take_profit_1", None),
+        grade=str(getattr(chosen_signal, "grade", "") or ""),
+        trade_style=str(getattr(chosen_signal, "trade_style", "") or ""),
+        decision_id=decision_id,
+        sl_basis=sl_basis,
+        context=_build_decision_context(snapshot, regime=regime, symbol=symbol),
+    )
+
+
+def log_entry_decision(decision: EntryDecision, *, path: Optional[Path] = None) -> None:
+    """data/entry_decisions.jsonl append (fail-soft — 거래 흐름 무영향)."""
+    p = path or _LOG_PATH
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(decision.to_dict(), ensure_ascii=False, default=str) + "\n")
+    except OSError as exc:
+        logger.warning("[engine_profile] entry_decision log fail: %s", exc)
+
+
+__all__ = [
+    "EngineProfile", "EntryDecision", "CONDITION_EXTRACTORS",
+    "entry_decision_log_enabled", "register_profile", "get_profile",
+    "extract_condition_evidence", "weighted_condition_strength",
+    "compute_conviction", "build_entry_decision", "log_entry_decision",
+]

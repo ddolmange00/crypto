@@ -1,0 +1,229 @@
+from urllib.parse import parse_qs
+
+from config.settings import Settings
+from engine.execution.executor import ExecutionReport
+from engine.notify.telegram import TelegramNotifier
+from engine.signal.trend_pullback import TradeSignal
+
+
+def make_signal():
+    return TradeSignal(
+        symbol="BTCUSDT",
+        side="long",
+        entry_price=65000,
+        stop_loss=64000,
+        take_profit_1=66000,
+        take_profit_2=67000,
+        reason="test",
+        analysis_score=72,
+        analysis_verdict="ALLOW_LONG",
+        analysis_reasons=("Nasdaq/S&P risk-on impulse",),
+    )
+
+
+def test_telegram_notifier_skips_without_credentials():
+    settings = Settings().validate()
+    notifier = TelegramNotifier(settings)
+
+    result = notifier.send_entry_alert(
+        make_signal(),
+        ExecutionReport(status="filled", symbol="BTCUSDT", order_id="order-1"),
+        mode="paper",
+    )
+
+    assert not result.sent
+    assert result.skipped
+    assert "credentials" in result.reason
+
+
+def test_telegram_notifier_posts_entry_message_with_html_payload():
+    captured = {}
+
+    def fake_transport(request, timeout_seconds):
+        captured["url"] = request.full_url
+        captured["data"] = request.data.decode("utf-8")
+        captured["timeout"] = timeout_seconds
+        return b'{"ok": true, "result": {"message_id": 1}}'
+
+    settings = Settings(
+        telegram_bot_token="TOKEN",
+        telegram_chat_id="CHAT",
+    ).validate()
+    notifier = TelegramNotifier(settings, transport=fake_transport)
+
+    result = notifier.send_entry_alert(
+        make_signal(),
+        ExecutionReport(status="filled", symbol="BTCUSDT", order_id="order-1"),
+        mode="binance_virtual",
+    )
+
+    payload = parse_qs(captured["data"])
+    assert result.sent
+    assert captured["url"].endswith("/botTOKEN/sendMessage")
+    assert payload["chat_id"] == ["CHAT"]
+    assert payload["parse_mode"] == ["HTML"]
+    assert "LONG 진입" in payload["text"][0]
+    assert "BTCUSDT" in payload["text"][0]
+    assert "order-1" in payload["text"][0]
+
+
+def test_telegram_notifier_shows_report_leverage_and_roe_estimate():
+    captured = {}
+
+    def fake_transport(request, timeout_seconds):
+        captured["data"] = request.data.decode("utf-8")
+        return b'{"ok": true, "result": {"message_id": 1}}'
+
+    settings = Settings(
+        telegram_bot_token="TOKEN",
+        telegram_chat_id="CHAT",
+    ).validate()
+    notifier = TelegramNotifier(settings, transport=fake_transport)
+
+    result = notifier.send_entry_alert(
+        make_signal(),
+        ExecutionReport(status="filled", symbol="BTCUSDT", order_id="order-1", leverage=10),
+        mode="binance_virtual",
+    )
+
+    text = parse_qs(captured["data"])["text"][0]
+    assert result.sent
+    assert "레버리지: 10x" in text
+    assert "가격 +1.5%" in text
+    assert "10x≈+15.4% ROE" in text
+
+
+def test_entry_alert_prefers_broker_position_ssot():
+    """Track C: position 전달 시 변환 후 broker SL/TP/entry 를 표시 (signal fallback X)."""
+    from types import SimpleNamespace
+
+    captured = {}
+
+    def fake_transport(request, timeout_seconds):
+        captured["data"] = request.data.decode("utf-8")
+        return b'{"ok": true, "result": {"message_id": 1}}'
+
+    settings = Settings(
+        telegram_bot_token="TOKEN",
+        telegram_chat_id="CHAT",
+    ).validate()
+    notifier = TelegramNotifier(settings, transport=fake_transport)
+
+    # broker position 은 structural_stop/stop_floor 로 변환된 SL/TP 를 가짐.
+    broker_pos = SimpleNamespace(
+        entry_price=65010.0,   # 실제 체결가 (signal=65000 과 다름)
+        stop_loss=63500.0,     # 확장된 SL (signal=64000 과 다름)
+        take_profit_1=66500.0, # 스케일된 TP1 (signal=66000 과 다름)
+        take_profit_2=67500.0, # 스케일된 TP2 (signal=67000 과 다름)
+    )
+
+    result = notifier.send_entry_alert(
+        make_signal(),
+        ExecutionReport(status="filled", symbol="BTCUSDT", order_id="order-1"),
+        mode="binance_virtual",
+        position=broker_pos,
+    )
+
+    text = parse_qs(captured["data"])["text"][0]
+    assert result.sent
+    # broker 값 표시
+    assert "63,500" in text   # SL
+    assert "66,500" in text   # TP1
+    assert "67,500" in text   # TP2
+    assert "65,010" in text   # entry
+    # stale signal 값 미표시
+    assert "64,000" not in text
+    assert "66,000" not in text
+
+
+def test_entry_alert_falls_back_to_signal_without_position():
+    """Track C: position 미제공 시 기존 동작(signal 값) 유지 — 하위호환."""
+    captured = {}
+
+    def fake_transport(request, timeout_seconds):
+        captured["data"] = request.data.decode("utf-8")
+        return b'{"ok": true, "result": {"message_id": 1}}'
+
+    settings = Settings(
+        telegram_bot_token="TOKEN",
+        telegram_chat_id="CHAT",
+    ).validate()
+    notifier = TelegramNotifier(settings, transport=fake_transport)
+
+    result = notifier.send_entry_alert(
+        make_signal(),
+        ExecutionReport(status="filled", symbol="BTCUSDT", order_id="order-1"),
+        mode="binance_virtual",
+    )
+
+    text = parse_qs(captured["data"])["text"][0]
+    assert result.sent
+    assert "64,000" in text   # signal SL
+    assert "66,000" in text   # signal TP1
+
+
+def test_entry_alert_separates_trade_style_from_correction_label():
+    """2026-06-03: '스타일:'은 실제 trade_style 을, preset_name(persona/LLM 보정
+    경로 라벨)은 '보정:'으로 분리 표시. scalp 신호가 PERSONA_SWING_TREND 보정 라벨
+    때문에 스윙처럼 보이던 혼동(대표님 BNB 사례) 방지."""
+    captured = {}
+
+    def fake_transport(request, timeout_seconds):
+        captured["data"] = request.data.decode("utf-8")
+        return b'{"ok": true, "result": {"message_id": 1}}'
+
+    settings = Settings(
+        telegram_bot_token="TOKEN",
+        telegram_chat_id="CHAT",
+    ).validate()
+    notifier = TelegramNotifier(settings, transport=fake_transport)
+
+    signal = TradeSignal(
+        symbol="BNBUSDT",
+        side="short",
+        entry_price=669.59,
+        stop_loss=679.42,
+        take_profit_1=655.10,
+        take_profit_2=640.50,
+        reason="LSR=2.66; ADX 26",
+        trade_style="scalp",
+        engine_name="LongShortRatioExtreme",
+        preset_name="PERSONA_SWING_TREND+LLM_ENTRY_PARAMS",
+    )
+
+    result = notifier.send_entry_alert(
+        signal,
+        ExecutionReport(status="filled", symbol="BNBUSDT", order_id="order-1"),
+        mode="binance_virtual",
+    )
+
+    text = parse_qs(captured["data"])["text"][0]
+    assert result.sent
+    # 실제 거래 스타일이 '스타일:'에 표시됨 (/positions 의 'SCALP (단타)' 와 일관)
+    assert "스타일: SCALP (단타)" in text
+    # preset_name 은 '보정:'으로 분리 표시
+    assert "보정: PERSONA_SWING_TREND+LLM_ENTRY_PARAMS" in text
+    # 회귀 방지: 옛 버그(보정 라벨을 '스타일:'로 노출)가 재발하지 않아야 함
+    assert "스타일: PERSONA_SWING_TREND" not in text
+    # 엔진명은 여전히 노출
+    assert "LongShortRatioExtreme" in text
+
+
+def test_telegram_notifier_reports_api_failure():
+    def fake_transport(request, timeout_seconds):
+        return b'{"ok": false, "description": "chat not found"}'
+
+    settings = Settings(
+        telegram_bot_token="TOKEN",
+        telegram_chat_id="CHAT",
+    ).validate()
+    notifier = TelegramNotifier(settings, transport=fake_transport)
+
+    result = notifier.send_entry_alert(
+        make_signal(),
+        ExecutionReport(status="filled", symbol="BTCUSDT", order_id="order-1"),
+        mode="paper",
+    )
+
+    assert not result.sent
+    assert result.reason == "chat not found"

@@ -1,0 +1,299 @@
+# IMP-075 Tier × Style × Regime Threshold Matrix
+# ─────────────────────────────────────────────────────────────────────
+# 3 tier × 2 style × 3 regime = 18 cells.
+# Each cell defines the *full* set of signal-engine thresholds that the
+# resolver hands to engines at evaluation time.
+#
+# Tier  : btc / major_alt / small_alt  (engine.signal.tier_classifier)
+# Style : scalp (1m~15m fast) / swing (1h~4h hold)
+# Regime: on / neutral / off  (engine.analysis.dynamic_regime)
+#
+# Threshold keys (all engines read from these — no hardcode in code):
+#   rsi_long      [low, high]   — RSI 범위 (롱), 이탈 시 score 페널티
+#   rsi_short     [low, high]   — RSI 범위 (숏)
+#   ema_pullback_pct  float (%) — EMA20/50 풀백 허용 거리
+#   vol_mult      float         — 평균 거래량 대비 배수 (최소)
+#   atr_sl_mult   float         — SL = entry ± atr × N
+#   atr_tp1_mult  float         — TP1
+#   atr_tp2_mult  float         — TP2
+#   grade_min     int           — 진입 가능 최소 score (Grade C cutoff)
+#   adx_min       int           — ADX 최소값 (이하면 패널티/블록)
+#   adx_block     bool          — true면 adx_min 미만 시 하드블록
+#   confirm_candle bool         — 발화봉 close 대기 필요 여부
+#   max_open_per_tier int       — 이 tier에서 동시 보유 가능 포지션 수
+#   correlation_block_rho float — 같은 tier 내 ρ 이상이면 동시방향 차단
+#
+# 디자인 원칙:
+# - BTC: 변동성 낮음 → 임계 *완화*, 빈도 ↑
+# - Major-alt: 중간 — 표준
+# - Small-alt: 변동성 높음 → 임계 *강화*, false signal 거름
+# - regime ON  : 추세장 — 빠른 진입, RSI 범위 넓게
+# - regime NEUTRAL: 일반 — 표준
+# - regime OFF : 위험 — 보수, grade↑, vol↑
+
+btc:
+  scalp:
+    # 백테스트(BTC 2y CORE) 결과 기반 조정 2026-05-24:
+    #   pullback 0.30~0.50 너무 좁음 → false signal 증가 → OOS PF 0.80 → 1.0~1.5
+    #   조정 후: pullback 0.7~1.5 (이전 하드코딩 1.0% 근방 유지)
+    "on":
+      rsi_long:           [40, 75]
+      rsi_short:          [25, 60]
+      ema_pullback_pct:   0.70
+      vol_mult:           1.10
+      atr_sl_mult:        1.20
+      atr_tp1_mult:       1.30
+      atr_tp2_mult:       2.50
+      grade_min:          48
+      adx_min:            15
+      adx_block:          false
+      confirm_candle:     false
+      max_open_per_tier:  2
+      correlation_block_rho: 0.90
+    neutral:
+      rsi_long:           [45, 70]
+      rsi_short:          [30, 55]
+      ema_pullback_pct:   1.00
+      vol_mult:           1.20
+      atr_sl_mult:        1.50
+      atr_tp1_mult:       1.80
+      atr_tp2_mult:       3.00
+      grade_min:          50
+      adx_min:            18
+      adx_block:          false
+      confirm_candle:     false
+      max_open_per_tier:  2
+      correlation_block_rho: 0.85
+    "off":
+      rsi_long:           [50, 65]
+      rsi_short:          [35, 50]
+      ema_pullback_pct:   1.50
+      vol_mult:           1.50
+      atr_sl_mult:        1.80
+      atr_tp1_mult:       2.30
+      atr_tp2_mult:       3.50
+      grade_min:          65
+      adx_min:            22
+      adx_block:          true
+      confirm_candle:     true
+      max_open_per_tier:  1
+      correlation_block_rho: 0.80
+  swing:
+    "on":
+      rsi_long:           [35, 78]
+      rsi_short:          [22, 65]
+      ema_pullback_pct:   0.50
+      vol_mult:           1.10
+      atr_sl_mult:        1.30
+      atr_tp1_mult:       2.50
+      atr_tp2_mult:       4.50
+      grade_min:          50
+      adx_min:            18
+      adx_block:          false
+      confirm_candle:     false
+      max_open_per_tier:  2
+      correlation_block_rho: 0.90
+    neutral:
+      rsi_long:           [40, 72]
+      rsi_short:          [28, 60]
+      ema_pullback_pct:   0.80
+      vol_mult:           1.20
+      atr_sl_mult:        1.50
+      atr_tp1_mult:       3.00
+      atr_tp2_mult:       5.00
+      grade_min:          55
+      adx_min:            20
+      adx_block:          false
+      confirm_candle:     false
+      max_open_per_tier:  2
+      correlation_block_rho: 0.85
+    "off":
+      rsi_long:           [45, 68]
+      rsi_short:          [32, 55]
+      ema_pullback_pct:   1.20
+      vol_mult:           1.50
+      atr_sl_mult:        1.80
+      atr_tp1_mult:       3.50
+      atr_tp2_mult:       6.00
+      grade_min:          65
+      adx_min:            25
+      adx_block:          true
+      confirm_candle:     true
+      max_open_per_tier:  1
+      correlation_block_rho: 0.80
+
+major_alt:
+  scalp:
+    "on":
+      rsi_long:           [42, 75]
+      rsi_short:          [25, 58]
+      ema_pullback_pct:   0.50
+      vol_mult:           1.30
+      atr_sl_mult:        1.00
+      atr_tp1_mult:       1.30
+      atr_tp2_mult:       2.50
+      grade_min:          50
+      adx_min:            18
+      adx_block:          false
+      confirm_candle:     false
+      max_open_per_tier:  2
+      correlation_block_rho: 0.85
+    neutral:
+      rsi_long:           [48, 72]
+      rsi_short:          [30, 52]
+      ema_pullback_pct:   0.80
+      vol_mult:           1.40
+      atr_sl_mult:        1.30
+      atr_tp1_mult:       1.80
+      atr_tp2_mult:       3.00
+      grade_min:          52
+      adx_min:            20
+      adx_block:          false
+      confirm_candle:     false
+      max_open_per_tier:  2
+      correlation_block_rho: 0.80
+    "off":
+      rsi_long:           [55, 68]
+      rsi_short:          [35, 48]
+      ema_pullback_pct:   1.20
+      vol_mult:           1.80
+      atr_sl_mult:        1.60
+      atr_tp1_mult:       2.20
+      atr_tp2_mult:       3.80
+      grade_min:          68
+      adx_min:            25
+      adx_block:          true
+      confirm_candle:     true
+      max_open_per_tier:  1
+      correlation_block_rho: 0.75
+  swing:
+    "on":
+      rsi_long:           [38, 78]
+      rsi_short:          [22, 62]
+      ema_pullback_pct:   0.80
+      vol_mult:           1.30
+      atr_sl_mult:        1.50
+      atr_tp1_mult:       3.00
+      atr_tp2_mult:       5.50
+      grade_min:          52
+      adx_min:            20
+      adx_block:          false
+      confirm_candle:     false
+      max_open_per_tier:  2
+      correlation_block_rho: 0.85
+    neutral:
+      rsi_long:           [45, 72]
+      rsi_short:          [28, 55]
+      ema_pullback_pct:   1.20
+      vol_mult:           1.40
+      atr_sl_mult:        1.80
+      atr_tp1_mult:       3.50
+      atr_tp2_mult:       6.00
+      grade_min:          58
+      adx_min:            22
+      adx_block:          false
+      confirm_candle:     false
+      max_open_per_tier:  2
+      correlation_block_rho: 0.80
+    "off":
+      rsi_long:           [50, 65]
+      rsi_short:          [35, 50]
+      ema_pullback_pct:   1.80
+      vol_mult:           1.80
+      atr_sl_mult:        2.20
+      atr_tp1_mult:       4.50
+      atr_tp2_mult:       7.50
+      grade_min:          68
+      adx_min:            28
+      adx_block:          true
+      confirm_candle:     true
+      max_open_per_tier:  1
+      correlation_block_rho: 0.75
+
+small_alt:
+  scalp:
+    "on":
+      rsi_long:           [50, 80]
+      rsi_short:          [20, 50]
+      ema_pullback_pct:   1.00
+      vol_mult:           2.00
+      atr_sl_mult:        1.50
+      atr_tp1_mult:       2.00
+      atr_tp2_mult:       3.50
+      grade_min:          55
+      adx_min:            22
+      adx_block:          true
+      confirm_candle:     true
+      max_open_per_tier:  2
+      correlation_block_rho: 0.70
+    neutral:
+      rsi_long:           [55, 78]
+      rsi_short:          [22, 45]
+      ema_pullback_pct:   1.50
+      vol_mult:           2.50
+      atr_sl_mult:        1.80
+      atr_tp1_mult:       2.50
+      atr_tp2_mult:       4.50
+      grade_min:          58
+      adx_min:            25
+      adx_block:          true
+      confirm_candle:     true
+      max_open_per_tier:  1
+      correlation_block_rho: 0.65
+    "off":
+      rsi_long:           [60, 72]
+      rsi_short:          [28, 40]
+      ema_pullback_pct:   2.50
+      vol_mult:           3.50
+      atr_sl_mult:        2.20
+      atr_tp1_mult:       3.00
+      atr_tp2_mult:       5.00
+      grade_min:          75
+      adx_min:            30
+      adx_block:          true
+      confirm_candle:     true
+      max_open_per_tier:  1
+      correlation_block_rho: 0.60
+  swing:
+    "on":
+      rsi_long:           [45, 80]
+      rsi_short:          [20, 55]
+      ema_pullback_pct:   1.50
+      vol_mult:           1.80
+      atr_sl_mult:        1.80
+      atr_tp1_mult:       3.50
+      atr_tp2_mult:       6.50
+      grade_min:          58
+      adx_min:            22
+      adx_block:          true
+      confirm_candle:     false
+      max_open_per_tier:  2
+      correlation_block_rho: 0.70
+    neutral:
+      rsi_long:           [50, 75]
+      rsi_short:          [25, 50]
+      ema_pullback_pct:   2.00
+      vol_mult:           2.20
+      atr_sl_mult:        2.20
+      atr_tp1_mult:       4.20
+      atr_tp2_mult:       7.50
+      grade_min:          64
+      adx_min:            25
+      adx_block:          true
+      confirm_candle:     false
+      max_open_per_tier:  1
+      correlation_block_rho: 0.65
+    "off":
+      rsi_long:           [55, 70]
+      rsi_short:          [30, 45]
+      ema_pullback_pct:   3.00
+      vol_mult:           3.00
+      atr_sl_mult:        2.80
+      atr_tp1_mult:       5.00
+      atr_tp2_mult:       8.50
+      grade_min:          75
+      adx_min:            30
+      adx_block:          true
+      confirm_candle:     true
+      max_open_per_tier:  1
+      correlation_block_rho: 0.55

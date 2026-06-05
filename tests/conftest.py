@@ -1,0 +1,275 @@
+"""공유 픽스처 — 모든 테스트에서 킬스위치 디스크 파일을 격리한다."""
+from pathlib import Path
+
+import pytest
+
+import config.settings as settings_module
+import engine.risk.kill_switch as ks_module
+
+
+@pytest.fixture(autouse=True)
+def _isolate_kill_switch(monkeypatch, tmp_path):
+    """각 테스트마다 kill_switch 디스크 경로를 임시 디렉토리로 교체.
+
+    실운영 data/kill_switch.json 이 활성 상태더라도 테스트에 영향을 주지 않는다.
+    """
+    kill_file = tmp_path / "kill_switch.json"
+    freq_file = tmp_path / "freq_kill_cache.json"
+
+    monkeypatch.setattr(ks_module, "_KILL_PATH", str(kill_file))
+    monkeypatch.setattr(ks_module, "_FREQ_PATH", str(freq_file))
+    monkeypatch.setattr(ks_module, "_FREQ_LOADED", False)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_ai_native_persistent_logs(monkeypatch, tmp_path):
+    """IMP-373 (2026-06-06) — 어떤 테스트도 AI Native / review 의 *프로덕션* 영속
+    파일을 건드리지 못하게 per-test tmp 로 강제한다.
+
+    실사례(멀티에이전트+Codex 포렌식 확정): test_imp208_orchestrator.py 등이
+    `_MockPosition(entry=67500, sl=66800)` 로 실제 orchestrator.evaluate_position() 를
+    돌리는데 `CRYPTO_AINC_ACTION_JOURNAL` 격리를 안 해, action_executor.journal_path()
+    의 하드코딩 fallback(data/ai_native_actions.jsonl)으로 461 행이 누적 → /ai_status·
+    dashboard·daily_review·readiness·attribution 오염(학습루프 인접 S1). response_log.jsonl
+    에는 MagicMock join 키까지 누출됨. 본 fixture 가 env(저널)와 모듈 경로(response_log._PATH 등)
+    를 전부 tmp 로 돌려 차단한다. 명시적으로 tmp/override 를 넘기는 테스트는 그 값이 우선(무영향).
+    """
+    monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "ai_native_actions.jsonl"))
+    monkeypatch.setenv("CRYPTO_AINC_ENTRY_PARAMS_JOURNAL", str(tmp_path / "ai_native_entry_params.jsonl"))
+    monkeypatch.setenv("CRYPTO_AINC_ENTRY_PARAMS_LINKS_JOURNAL", str(tmp_path / "ai_native_entry_params_links.jsonl"))
+    monkeypatch.setenv("CRYPTO_AINC_EVOLUTION_HISTORY", str(tmp_path / "evolution_history.jsonl"))
+    monkeypatch.setenv("CRYPTO_WEAPON_WEIGHTS_PATH", str(tmp_path / "weapon_weights.json"))
+
+    # 모듈 상수 경로(env 미사용 writer) — 실재 확인된 속성만 패치.
+    import engine.review.response_log as _response_log
+    import engine.signal.engine_profile as _engine_profile
+    import engine.review.self_evolution_scheduler as _evo_scheduler
+
+    monkeypatch.setattr(_response_log, "_PATH", tmp_path / "response_log.jsonl", raising=True)
+    monkeypatch.setattr(_engine_profile, "_LOG_PATH", tmp_path / "entry_decisions.jsonl", raising=True)
+    monkeypatch.setattr(_evo_scheduler, "_STATE_PATH", tmp_path / "self_evolution_scheduler.json", raising=True)
+
+
+@pytest.fixture(autouse=True)
+def _disable_position_reconcile_in_tests(monkeypatch):
+    """IMP-100 — 테스트 중 reconcile/disk-persist 모두 OFF.
+
+    실 운영에서는 default ON. 테스트는 명시적으로 활성화 (재정의)하여 검증.
+    """
+    monkeypatch.setenv("CRYPTO_POSITION_RECONCILE_ENABLED", "0")
+
+
+@pytest.fixture(autouse=True)
+def _disable_paper_persist_in_tests(monkeypatch):
+    """IMP-353 — 테스트 중 PaperBroker 디스크 영속 OFF (공유 data/positions_paper.json
+    의 테스트 간 상태 누설 차단). 실 운영(bot paper 모드)에서는 default ON. paper 영속 자체
+    검증은 test_paper_broker.py 가 명시적으로 재활성화(setenv "1" + tmp 경로)한다."""
+    monkeypatch.setenv("CRYPTO_PAPER_PERSIST_ENABLED", "0")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_live_positions_path_in_tests(monkeypatch, tmp_path):
+    """IMP-353 보강 (2026-06-06) — 어떤 테스트도 라이브 봇 런타임 SSOT 포지션 파일
+    (data/positions_paper.json / data/positions_binance_virtual.json)을 절대 로드/저장하지
+    못하도록 *기본 경로 자체*를 per-test tmp 로 강제한다.
+
+    근거(실사례): bot.py 가 paper 포지션을 열면 디스크에 영속되는데, 테스트가
+    PaperBroker(Settings()) 처럼 기본 경로로 broker 를 만들면 그 라이브 stale 포지션을
+    로드 → duplicate_position_guard 오발동 → 비결정적 실패(test_executor_blocks_invalid_stop_loss
+    가 3674 passed 직후 라이브 BTCUSDT 진입으로 red 전환된 실사례).
+
+    1차 방어는 `_disable_paper_persist_in_tests`(persist OFF) + `_disable_position_reconcile_in_tests`
+    (reconcile OFF)로 디스크 로드 자체를 끄는 것이다. 본 fixture 는 그 둘을 명시적으로 재활성화
+    (persist/reconcile ON)하면서 tmp 경로 지정을 빠뜨린 (미래) 테스트까지 라이브 파일을 건드리지
+    못하게 막는 **경로 레벨 2차 방어**다. 명시적으로 paper_positions_path 를 넘기는 테스트는
+    그 값이 그대로 우선한다(override 무영향).
+
+    구현: Settings 는 frozen dataclass 라 클래스 속성 패치로는 `Settings()` 산출 기본값이
+    안 바뀐다(기본값이 생성 시점에 `__init__.__defaults__` 로 baked-in). 그래서 baked-in
+    기본값 튜플에서 라이브 SSOT Path 두 개만(파일명 매칭) tmp 로 치환한다 — 위치/순서 보존,
+    다른 기본값 무영향. 매매 로직은 무변경(테스트 격리 전용)."""
+    redirect = {
+        "positions_paper.json": tmp_path / "positions_paper.json",
+        "positions_binance_virtual.json": tmp_path / "positions_binance_virtual.json",
+    }
+    original = settings_module.Settings.__init__.__defaults__ or ()
+    patched = tuple(
+        redirect[d.name] if isinstance(d, Path) and d.name in redirect else d
+        for d in original
+    )
+    monkeypatch.setattr(settings_module.Settings.__init__, "__defaults__", patched)
+
+
+@pytest.fixture(autouse=True)
+def _disable_ledger_venue_filter_in_tests(monkeypatch):
+    """IMP-354 — 테스트 중 venue 필터 OFF (전체 ledger). 실 운영 default ON 이지만 test fixture
+    는 log_trade default mode='paper' 인데 active venue 는 'binance_virtual'(미설정)이라, 필터
+    ON 이면 fixture trade 가 전량 걸러진다. venue 필터 자체 검증은 전용 테스트가 명시적으로
+    재활성화(setenv "1" + CRYPTO_BROKER)한다. (실 운영은 라이브가 settings.mode 로 태깅해 정합.)"""
+    monkeypatch.setenv("CRYPTO_LEDGER_VENUE_FILTER_ENABLED", "0")
+
+
+@pytest.fixture(autouse=True)
+def _disable_mfe_path_observer_in_tests(monkeypatch):
+    """IMP-356 — 테스트 중 MFE-path observer OFF (실 운영 default ON). OFF 면 trade_logger 가
+    MAJOR_ALT 만 volatility_zone 저장하던 기존 동작 보존 + position_monitor hook skip(파일 미생성).
+    observer 자체 검증은 전용 테스트가 명시적으로 재활성화(setenv "1")한다."""
+    monkeypatch.setenv("CRYPTO_MFE_PATH_OBSERVER_ENABLED", "0")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_trading_mode_in_tests(monkeypatch):
+    """Phase 6 — trading_mode profile env 주입이 테스트 간 누설되지 않도록 격리.
+
+    apply_mode() 가 os.environ 에 변수를 inject 하므로, 다른 테스트가 추후
+    `if os.getenv("CRYPTO_VOLUME_GATE_MODE")` 같은 분기에서 오염된 값을 보게 됨.
+    각 테스트는 default OFF 상태에서 시작 — 페르소나/추매/percentile 등 명시 검증
+    테스트만 setenv 로 재활성.
+    """
+    monkeypatch.setenv("CRYPTO_TRADING_MODE", "")
+    monkeypatch.delenv("CRYPTO_PERSONA_ROUTER_ENABLED", raising=False)
+    monkeypatch.delenv("CRYPTO_ADDON_ENABLED", raising=False)
+    monkeypatch.delenv("CRYPTO_ADOPTION_ENABLED", raising=False)
+    monkeypatch.delenv("CRYPTO_ADOPTION_APPLY", raising=False)
+    monkeypatch.delenv("CRYPTO_ADOPTION_CONFIRM", raising=False)
+    monkeypatch.delenv("CRYPTO_VOLUME_GATE_MODE", raising=False)
+    monkeypatch.delenv("CRYPTO_VOLUME_GATE_PERCENTILE", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _disable_llm_in_tests(monkeypatch):
+    """테스트 중 LLM 호출 전부 비활성화 — Ollama 실행 여부와 무관하게 결정론적 동작 보장.
+
+    env var 만 설정한다. position_monitor._llm_exit_should_defer 는 os.environ 을
+    동적으로 읽으므로 env var 설정으로 충분 (모듈 수준 캐시 패치 불필요).
+    LLM 동작 자체를 테스트하는 파일(test_llm_exit_sanity_integration.py 등)은
+    자체적으로 monkeypatch.setenv("CRYPTO_LLM_EXIT_SANITY_ENABLED", "1") 로 재활성.
+    """
+    monkeypatch.setenv("CRYPTO_LLM_ENTRY_PC_ENABLED", "0")
+    monkeypatch.setenv("CRYPTO_LLM_EXIT_SANITY_ENABLED", "0")
+
+
+@pytest.fixture(autouse=True)
+def _disable_grade_sizing_in_tests(monkeypatch):
+    """Grade sizing 기본 OFF — import bot의 load_dotenv(override=True) env 오염 방어.
+
+    CRYPTO_GRADE_SIZING_ENABLED=1 이 os.environ 에 주입되면 A+ 등급 ×1.2 사이징이
+    활성화되어 notional=3600 > concentration_cap=3000 으로 blocked 반환.
+    executor/llm_executor 테스트 기본값을 보호. grade_sizing 자체 테스트는
+    monkeypatch.setenv("CRYPTO_GRADE_SIZING_ENABLED", "1") 으로 재활성.
+    """
+    monkeypatch.setenv("CRYPTO_GRADE_SIZING_ENABLED", "0")
+
+
+@pytest.fixture(autouse=True)
+def _disable_dynamic_slippage_in_tests(monkeypatch):
+    """Dynamic slippage 기본 OFF — IMP-119 회귀 fix (2026-05-26).
+
+    `.env` 의 `CRYPTO_DYNAMIC_SLIPPAGE_ENABLED=1` 가 settings load 경유로
+    os.environ 에 누적되면 ``compute_slippage_bps`` 가 tier × session multiplier
+    를 적용해서 base 1bps → 7bps 같은 변형이 발생. entry_distance_floor 처럼
+    base slippage 를 곧이곧대로 기대하는 테스트가 비결정적으로 fail. dynamic
+    slippage 자체 테스트는 monkeypatch.setenv 로 재활성.
+    """
+    monkeypatch.setenv("CRYPTO_DYNAMIC_SLIPPAGE_ENABLED", "0")
+
+
+@pytest.fixture(autouse=True)
+def _disable_be_fee_aware_in_tests(monkeypatch):
+    """IMP-BE-AWARE/IMP-121/IMP-123 운영 활성 env 격리 (2026-05-26).
+
+    `.env` 의 신규 토글 (`CRYPTO_BREAKEVEN_FEE_AWARE_ENABLED=1`,
+    `CRYPTO_TRAIL_DYNAMIC_MULT_ENABLED=1`, `CRYPTO_PERSONA_MTF_BLEND_ENABLED=1`
+    등) 이 settings load 경유로 os.environ 에 leak 되면 기존 IMP-061 BE-R
+    테스트(정확 entry 기대)와 chandelier/persona 단위테스트가 비결정적 fail.
+    각 IMP 자체 테스트는 monkeypatch.setenv 로 재활성.
+    """
+    for key in (
+        "CRYPTO_BREAKEVEN_FEE_AWARE_ENABLED",
+        "CRYPTO_BREAKEVEN_BUFFER_R",
+        "CRYPTO_BREAKEVEN_FEE_BUFFER_MULT",
+        "CRYPTO_TRAIL_DYNAMIC_MULT_ENABLED",
+        "CRYPTO_TRAIL_TIGHT_MIN",
+        "CRYPTO_TRAIL_TIGHT_MAX",
+        "CRYPTO_TRAIL_LOOSE_MIN",
+        "CRYPTO_TRAIL_LOOSE_MAX",
+        "CRYPTO_TRAIL_MULT_MIN",
+        "CRYPTO_TRAIL_MULT_MAX",
+        "CRYPTO_PERSONA_MTF_BLEND_ENABLED",
+        "CRYPTO_PERSONA_MTF_BLEND_FACTOR",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _disable_promotion_trend_gate_in_tests(monkeypatch):
+    """IMP-227 (2026-05-30) env 격리 — `.env` 의 `CRYPTO_PROMOTION_REQUIRE_TREND_FLIP=1`
+    이 import bot 의 load_dotenv(override=True) 로 os.environ 에 누출되면, profit-only
+    승격을 기대하는 기존 test_style_manager 가 추세게이트 ON 상태로 fail. 추세게이트
+    자체 동작은 test_promotion_trend_gate.py 가 monkeypatch.setenv 로 명시 검증한다.
+    """
+    monkeypatch.delenv("CRYPTO_PROMOTION_REQUIRE_TREND_FLIP", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _disable_mtf_swing_ab_in_tests(monkeypatch):
+    """IMP-273/274/275 (2026-05-31) env 격리 — 매매0건 대응 A+B 활성 플래그가
+    `.env` 의 load_dotenv(override=True) 로 os.environ 에 누출되면, persona 강등을
+    기대하는 기존 persona 테스트 / 옵션엔진 개수 테스트(test_b1_b2_b3) /
+    `test_disabled_by_default` 가 비결정적 fail. 각 IMP 자체 테스트는 monkeypatch.setenv
+    로 명시 재활성한다.
+    """
+    for key in (
+        "CRYPTO_PERSONA_PRESERVE_SWING_ENABLED",
+        "CRYPTO_PERSONA_PRESERVE_MIN_SCORE",
+        "CRYPTO_RS_ENABLED",
+        "CRYPTO_RS_LOOKBACK_BARS",
+        "CRYPTO_RS_TF",
+        "CRYPTO_MTF_SWING_ENABLED",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _disable_pre_tp_trail_in_tests(monkeypatch):
+    """IMP env 격리 — pre_tp_profit_trail(default ON)이 position_monitor 단위테스트의
+    SL 가정을 바꾸므로 isolation 테스트에선 OFF. 자체 동작은 test_pre_tp_profit_trail.py 검증."""
+    monkeypatch.setenv("CRYPTO_PRE_TP_PROFIT_TRAIL_ENABLED", "0")
+
+
+@pytest.fixture(autouse=True)
+def _disable_structural_stop_in_tests(monkeypatch):
+    """IMP-284 MVP① env 격리 — structural_stop(default ON)이 executor/fee_edge/stop_floor
+    단위테스트의 SL/qty/RR 가정을 바꾸므로, isolation 테스트에선 OFF. 구조SL 자체 동작은
+    test_structural_stop.py 가 monkeypatch.setenv 로 명시 ON 검증한다.
+    """
+    monkeypatch.setenv("CRYPTO_STRUCTURAL_STOP_ENABLED", "0")
+
+
+@pytest.fixture(autouse=True)
+def _disable_early_sl_guard_in_tests(monkeypatch):
+    """IMP-286 env 격리 — early-SL-guard(default ON)가 btc_fast_sl/action_executor/
+    position_monitor 의 '갓 진입 + tighten' 로직 단위테스트를 차단(가드 정상작동)하므로,
+    그 isolation 테스트에선 가드 OFF 로 기존 로직만 검증한다. 가드 자체 동작은
+    test_stop_tighten_guard.py 가 monkeypatch.setenv 로 명시 ON 검증한다.
+    """
+    monkeypatch.setenv("CRYPTO_EARLY_SL_GUARD_ENABLED", "0")
+
+
+@pytest.fixture(autouse=True)
+def _force_legacy_gate_mode_in_tests(monkeypatch):
+    """IMP-282 (P5) env 격리 — `.env` 의 `CRYPTO_GATE_MODE=data_gen` 이 import bot 의
+    load_dotenv(override=True) 로 os.environ 에 누출되면, legacy(기존 차단)를 기대하는
+    기존 fee_edge/seq/alt_gate executor 테스트(예: test_executor_blocks_when_gate_on)가
+    execute 전환으로 fail. data_gen 자체 동작은 test_gate_policy.py 가 monkeypatch.setenv
+    로 명시 검증한다. 경계 override env 도 함께 격리.
+    """
+    for key in (
+        "CRYPTO_GATE_MODE",
+        "CRYPTO_GATE_FEE_EXEC_CEILING",
+        "CRYPTO_GATE_FEE_DROP_FLOOR",
+        "CRYPTO_GATE_SEQ_EXEC_RR",
+        "CRYPTO_GATE_SEQ_DROP_RR",
+        "CRYPTO_GATE_SEQ_EXEC_SIZE_MULT",
+    ):
+        monkeypatch.delenv(key, raising=False)

@@ -1,0 +1,487 @@
+"""IMP-208 Orchestrator + EventCollector 단위테스트.
+
+LLM/broker 모두 mock.
+"""
+from __future__ import annotations
+
+import threading
+import time
+import json
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from unittest.mock import patch
+
+import pytest
+
+from engine.ai_native.event_collector import PositionView, _crossed_milestone, collect_events
+from engine.ai_native.orchestrator import (
+    AINativeOrchestrator,
+    get_default_orchestrator,
+    position_mgr_hook_enabled,
+    reset_default_orchestrator,
+    scenario_worker_interval_sec,
+)
+from engine.ai_native.schemas import (
+    LLMReviewResponse,
+    MarketContext,
+    MicroSnapshot,
+    TFState,
+)
+from engine.execution.base import OrderFill, OrderResult, OrderStatus, PositionSide
+
+
+# ── 헬퍼 ────────────────────────────────────────────────────────────────────
+
+
+def _view(side="LONG", entry=67500.0, current=68000.0, sl=66800.0, r=1.0, **kw) -> PositionView:
+    return PositionView(
+        symbol="BTCUSDT", side=side, entry=entry, current=current,
+        sl=sl, r_multiple=r, **kw,
+    )
+
+
+@dataclass
+class _MockPosition:
+    symbol: str
+    side: Any
+    quantity: float
+    entry_price: float
+    stop_loss: float
+    mark_price: float = 0.0
+    initial_quantity: float = 0.0
+    initial_stop_loss: float = 0.0
+    take_profit_1: float = 0.0
+    take_profit_2: float = 0.0
+    persona: str = "SCALP_BURST"
+    opened_at: datetime = None
+    pyramiding_legs: int = 0
+    initial_entry_price: float = 0.0
+
+    def __post_init__(self):
+        # 실 Position.__post_init__ 미러 — initial_* 미지정 시 진입값에서 복사(IMP-061/297).
+        if self.initial_stop_loss in (0.0, None) and self.stop_loss:
+            self.initial_stop_loss = self.stop_loss
+        if self.initial_entry_price in (0.0, None) and self.entry_price:
+            self.initial_entry_price = self.entry_price
+
+
+from typing import Any
+
+
+class _MockBroker:
+    def __init__(self):
+        self.submitted = []
+        self.positions: dict = {}
+
+    def submit_order(self, req, mp):
+        self.submitted.append(req)
+        return OrderResult(
+            order_id="m-1", status=OrderStatus.FILLED, request=req,
+            fill=OrderFill(symbol=req.symbol, side=req.side, quantity=req.quantity,
+                            price=mp, fee=0, slippage_bps=0,
+                            timestamp=datetime.now(timezone.utc), realized_pnl=0),
+            reason=None,
+        )
+
+
+def _ctx(scenario="TEST"):
+    return MarketContext(
+        scenario=scenario, confidence=0.8, weapon_weights={}, trigger_weights={},
+        tier_multipliers={"btc": 1.0}, style_preference="mixed", position_policy={},
+        ttl_until=datetime(2099, 1, 1, tzinfo=timezone.utc),
+        llm_model="qwen", llm_latency_ms=0.0,
+    )
+
+
+def _llm_resp(action="ADD_PARTIAL", params=None, conf=0.75):
+    return LLMReviewResponse(
+        action=action, confidence=conf, reasoning="t",
+        params=params or {"addon_qty_ratio": 0.4},
+        next_review_in_min=10, risk_flags=[],
+        llm_model="qwen+llama", llm_latency_ms=6000.0, fallback=False,
+    )
+
+
+# ── env ────────────────────────────────────────────────────────────────────
+
+
+def test_scenario_worker_interval_default(monkeypatch):
+    monkeypatch.delenv("CRYPTO_AINC_SCENARIO_WORKER_SEC", raising=False)
+    assert scenario_worker_interval_sec() == 600
+
+
+def test_scenario_worker_interval_clamps_low(monkeypatch):
+    monkeypatch.setenv("CRYPTO_AINC_SCENARIO_WORKER_SEC", "5")
+    assert scenario_worker_interval_sec() == 30  # 최소 30s
+
+
+def test_position_mgr_hook_disabled_default(monkeypatch):
+    monkeypatch.delenv("CRYPTO_AINC_POSITION_MGR_HOOK", raising=False)
+    assert position_mgr_hook_enabled() is False
+
+
+def test_position_mgr_hook_enabled(monkeypatch):
+    monkeypatch.setenv("CRYPTO_AINC_POSITION_MGR_HOOK", "1")
+    assert position_mgr_hook_enabled() is True
+
+
+# ── _crossed_milestone ─────────────────────────────────────────────────────
+
+
+def test_crossed_milestone_first_win():
+    out = _crossed_milestone(1.2, None, [0.5, 1.0, 2.0])
+    # 0.5 와 1.0 둘 다 도달했지만, sorted ascending 으로 0.5 가 먼저 매치
+    assert out == 0.5
+
+
+def test_crossed_milestone_no_cross():
+    out = _crossed_milestone(1.5, 1.5, [0.5, 1.0, 2.0])
+    assert out is None
+
+
+def test_crossed_milestone_loss_side():
+    out = _crossed_milestone(-0.7, 0.0, [-0.5, -0.8], descending=True)
+    assert out == -0.5
+
+
+def test_crossed_milestone_above_already_seen():
+    # 직전 1.0 도달 → 같은 봉 다시 1.0 → 새 도달 X
+    out = _crossed_milestone(1.0, 1.0, [0.5, 1.0])
+    assert out is None
+
+
+# ── collect_events ─────────────────────────────────────────────────────────
+
+
+def test_collect_events_empty():
+    v = _view(r=0.0, last_milestone_r=0.0)
+    out = collect_events(v)
+    # 입력 없음 → 이벤트 0
+    assert out == []
+
+
+def test_collect_events_atr_spike():
+    v = _view(r=0.0, last_milestone_r=0.0)
+    history = [1.0, 1.1, 0.9, 1.05, 1.0, 0.95, 1.1, 0.9, 1.0, 1.0,
+               1.05, 0.95, 1.0, 1.1, 0.9, 1.0, 1.0, 1.05, 0.95, 1.0]
+    out = collect_events(v, atr_history=history, last_atr=5.0)
+    assert any(e.name == "atr_spike" for e in out)
+
+
+def test_collect_events_rsi_extreme():
+    v = _view()
+    out = collect_events(v, rsi_5m=75.0)
+    assert any(e.name == "rsi_extreme" for e in out)
+
+
+def test_collect_events_opposite_signal():
+    v = _view()
+    out = collect_events(v, opposite_signal_score=80)
+    assert any(e.name == "opposite_signal" for e in out)
+
+
+def test_collect_events_signal_score_detail_includes_freshness_age():
+    v = _view()
+    out = collect_events(
+        v,
+        same_dir_signal_score=84,
+        same_dir_signal_age_sec=6.4,
+        opposite_signal_score=80,
+        opposite_signal_age_sec=12.0,
+    )
+
+    details = {e.name: e.detail for e in out}
+    assert details["same_dir_signal"] == "score=84 age=6s"
+    assert details["opposite_signal"] == "opposite score=80 age=12s"
+
+
+def test_collect_events_large_liquidation():
+    v = _view()
+    out = collect_events(v, recent_liquidation_usd_short=1_500_000.0)
+    assert any(e.name == "large_liquidation" for e in out)
+
+
+def test_collect_events_obi_flip_requires_prior_sign():
+    """첫 호출 — last_obi_sign=0 → flip 검출 X."""
+    v = _view(last_obi_sign=0)
+    out = collect_events(v, obi=0.6)
+    assert not any(e.name == "obi_flip" for e in out)
+
+
+def test_collect_events_obi_flip_detected():
+    v = _view(last_obi_sign=-1)
+    out = collect_events(v, obi=0.6)
+    assert any(e.name == "obi_flip" for e in out)
+
+
+def test_collect_events_heartbeat_30m():
+    v = _view(last_llm_call_seconds_ago=2000)
+    out = collect_events(v)
+    assert any(e.name == "heartbeat_30m" for e in out)
+
+
+def test_collect_events_heartbeat_10m_not_30m():
+    v = _view(last_llm_call_seconds_ago=700)
+    out = collect_events(v)
+    names = [e.name for e in out]
+    assert "heartbeat_10m" in names
+    assert "heartbeat_30m" not in names
+
+
+def test_collect_events_r_milestone_win():
+    v = _view(r=1.1, last_milestone_r=0.3)
+    out = collect_events(v)
+    assert any(e.name == "r_milestone_win" for e in out)
+
+
+# ── AINativeOrchestrator ────────────────────────────────────────────────────
+
+
+def test_orchestrator_no_op_when_disabled(monkeypatch):
+    monkeypatch.delenv("CRYPTO_AI_NATIVE_ENABLED", raising=False)
+    broker = _MockBroker()
+    orch = AINativeOrchestrator(broker)
+    pos = _MockPosition(
+        symbol="BTCUSDT", side=PositionSide.LONG, quantity=0.05,
+        entry_price=67500.0, stop_loss=66800.0, mark_price=68000.0, initial_quantity=0.05,
+    )
+    result = orch.evaluate_position(pos)
+    assert result is None
+
+
+def test_orchestrator_evaluates_when_enabled(monkeypatch, tmp_path):
+    monkeypatch.setenv("CRYPTO_AI_NATIVE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "ai_actions.jsonl"))
+    monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
+    broker = _MockBroker()
+    orch = AINativeOrchestrator(broker, kill_switch_check=lambda action: False)
+    # 강력 트리거 set
+    pos = _MockPosition(
+        symbol="BTCUSDT", side=PositionSide.LONG, quantity=0.05,
+        entry_price=67500.0, stop_loss=66800.0, mark_price=68000.0, initial_quantity=0.05,
+    )
+
+    def _mock_review(req):
+        return _llm_resp(action="HOLD", params={})
+
+    with patch("engine.ai_native.orchestrator.dual_review", _mock_review):
+        result = orch.evaluate_position(
+            pos,
+            opposite_signal_score=90,    # 트리거 강함
+            recent_liquidation_usd_long=2_000_000.0,
+        )
+    assert result is not None
+    assert result.action == "HOLD"
+    assert result.executed is True
+    record = json.loads((tmp_path / "ai_actions.jsonl").read_text().splitlines()[0])
+    assert record["context_meta"]["scenario"] == "BASELINE_FALLBACK"
+    assert record["context_meta"]["regime_metadata"]["current"] == "unknown"
+    assert record["context_meta"]["trigger_score"] >= 60
+
+
+def test_orchestrator_review_request_keeps_signal_score_freshness(monkeypatch, tmp_path):
+    monkeypatch.setenv("CRYPTO_AI_NATIVE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "ai_actions.jsonl"))
+    monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
+    broker = _MockBroker()
+    orch = AINativeOrchestrator(broker, kill_switch_check=lambda action: False)
+    pos = _MockPosition(
+        symbol="BTCUSDT", side=PositionSide.LONG, quantity=0.05,
+        entry_price=67500.0, stop_loss=66800.0, mark_price=68000.0, initial_quantity=0.05,
+    )
+    seen = {}
+
+    def _mock_review(req):
+        seen["triggers"] = list(req.triggers_fired)
+        return _llm_resp(action="HOLD", params={})
+
+    with patch("engine.ai_native.orchestrator.dual_review", _mock_review):
+        result = orch.evaluate_position(
+            pos,
+            opposite_signal_score=90,
+            opposite_signal_age_sec=8.0,
+        )
+
+    assert result is not None
+    assert any("opposite score=90 age=8s" in item for item in seen["triggers"])
+
+
+def test_orchestrator_initial_review_for_new_open_position(monkeypatch, tmp_path):
+    monkeypatch.setenv("CRYPTO_AI_NATIVE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "ai_actions.jsonl"))
+    monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
+    broker = _MockBroker()
+    orch = AINativeOrchestrator(broker, kill_switch_check=lambda action: False)
+    pos = _MockPosition(
+        symbol="ETHUSDT", side=PositionSide.SHORT, quantity=0.2,
+        entry_price=2100.0, stop_loss=2120.0, mark_price=2100.0,
+        initial_quantity=0.2, opened_at=datetime.now(timezone.utc),
+    )
+    seen = {}
+
+    def _mock_review(req):
+        seen["triggers"] = list(req.triggers_fired)
+        return _llm_resp(action="HOLD", params={})
+
+    with patch("engine.ai_native.orchestrator.dual_review", _mock_review):
+        result = orch.evaluate_position(pos)
+
+    assert result is not None
+    assert result.action == "HOLD"
+    assert any("last LLM" in item for item in seen["triggers"])
+
+
+def test_orchestrator_skips_when_score_below(monkeypatch, tmp_path):
+    monkeypatch.setenv("CRYPTO_AI_NATIVE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "ai.jsonl"))
+    monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
+    broker = _MockBroker()
+    orch = AINativeOrchestrator(broker, kill_switch_check=lambda action: False)
+    pos = _MockPosition(
+        symbol="BTCUSDT", side=PositionSide.LONG, quantity=0.05,
+        entry_price=67500.0, stop_loss=66800.0, mark_price=68000.0, initial_quantity=0.05,
+    )
+    # 트리거 없음 → score=0 → LLM 호출 X
+    with patch("engine.ai_native.orchestrator.dual_review") as mock_review:
+        result = orch.evaluate_position(pos)
+        mock_review.assert_not_called()
+    assert result is None
+
+
+def test_orchestrator_kill_switch_blocks(monkeypatch, tmp_path):
+    monkeypatch.setenv("CRYPTO_AI_NATIVE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "ai.jsonl"))
+    monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
+    broker = _MockBroker()
+    # ADD_PARTIAL 차단
+    orch = AINativeOrchestrator(
+        broker, kill_switch_check=lambda action: action == "ADD_PARTIAL",
+    )
+    pos = _MockPosition(
+        symbol="BTCUSDT", side=PositionSide.LONG, quantity=0.05,
+        entry_price=67500.0, stop_loss=66800.0, mark_price=68000.0, initial_quantity=0.05,
+    )
+
+    def _mock_review(req):
+        return _llm_resp(action="ADD_PARTIAL", params={"addon_qty_ratio": 0.5})
+
+    with patch("engine.ai_native.orchestrator.dual_review", _mock_review):
+        result = orch.evaluate_position(
+            pos, opposite_signal_score=90,
+        )
+    assert result.reason == "kill_switch_blocked"
+    assert broker.submitted == []
+
+
+def test_orchestrator_background_worker_lifecycle(monkeypatch):
+    monkeypatch.setenv("CRYPTO_AI_NATIVE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_AINC_SCENARIO_WORKER_SEC", "30")
+    broker = _MockBroker()
+    orch = AINativeOrchestrator(broker)
+
+    calls = {"n": 0}
+
+    def _provider():
+        calls["n"] += 1
+        return {"btc": {}}
+
+    with patch("engine.ai_native.scenario_analyzer.generate_json",
+               return_value=(None, {"model": "test", "latency_ms": 0, "role": "scenario", "fallback_reason": "x"})):
+        orch.start_background(_provider)
+        time.sleep(0.05)   # worker 가 시작되도록
+        orch.stop_background(timeout=2.0)
+    assert calls["n"] >= 1
+
+
+def test_get_default_orchestrator_singleton():
+    reset_default_orchestrator()
+    broker = _MockBroker()
+    a = get_default_orchestrator(broker)
+    b = get_default_orchestrator()
+    assert a is b
+    reset_default_orchestrator()
+
+
+def test_compute_r_multiple_long():
+    broker = _MockBroker()
+    orch = AINativeOrchestrator(broker)
+    pos = _MockPosition(
+        symbol="BTCUSDT", side=PositionSide.LONG, quantity=0.05,
+        entry_price=67500.0, stop_loss=66800.0, mark_price=68200.0,
+    )
+    # risk = 700, gain = 700 → R = 1.0
+    r = orch._compute_r_multiple(pos, current=68200.0)
+    assert abs(r - 1.0) < 1e-3
+
+
+def test_compute_r_multiple_short():
+    broker = _MockBroker()
+    orch = AINativeOrchestrator(broker)
+    pos = _MockPosition(
+        symbol="BTCUSDT", side=PositionSide.SHORT, quantity=0.05,
+        entry_price=67500.0, stop_loss=68200.0, mark_price=66800.0,
+    )
+    # risk = 700, gain = 700 (SHORT 가격 하락) → R = 1.0
+    r = orch._compute_r_multiple(pos, current=66800.0)
+    assert abs(r - 1.0) < 1e-3
+
+
+# ─── IMP(2026-06-01 S1) — LLM 현재가 주입(current_price) → 실제 R (0R 블라인드 수정) ───
+
+def test_compute_r_multiple_from_current():
+    """current=entry 면 0R(기존 버그=Position.mark_price 부재 → entry fallback),
+    current=실가면 실제 R. 이게 LLM 이 이익을 봐야 동적관리하는 근거."""
+    orch = AINativeOrchestrator(_MockBroker())
+    pos = _MockPosition(symbol="BTCUSDT", side=PositionSide.LONG, quantity=0.05,
+                        entry_price=67500.0, stop_loss=66800.0)  # risk 700
+    assert orch._compute_r_multiple(pos, 68500.0) == pytest.approx(1.4286, abs=1e-3)
+    assert orch._compute_r_multiple(pos, 67500.0) == 0.0  # current=entry → 0R(블라인드)
+
+
+def test_imp296_r_uses_initial_sl_not_ratcheted_sl():
+    """IMP-296: BE-R 이 SL→본절(entry) 로 옮긴 뒤에도 R 은 initial_stop_loss 기준.
+    기존 버그=current stop_loss 분모 → 본절 후 abs(entry-sl)≈0 → R=0.0 (LLM 블라인드)."""
+    orch = AINativeOrchestrator(_MockBroker())
+    # entry 67500, 초기 SL 66800 (risk 700). 이후 SL 이 본절(67500)로 ratchet 됨.
+    pos = _MockPosition(symbol="BTCUSDT", side=PositionSide.LONG, quantity=0.05,
+                        entry_price=67500.0, stop_loss=67500.0,  # 본절로 이동된 현재 SL
+                        initial_stop_loss=66800.0)               # 고정 R 기준선
+    # current=68900 → +1400/700 = 2.0R (initial_sl 기준). 구버그면 분모≈0 → 0.0.
+    assert orch._compute_r_multiple(pos, 68900.0) == pytest.approx(2.0, abs=1e-3)
+
+
+def test_imp296_r_falls_back_to_stop_loss_when_initial_missing():
+    """initial_stop_loss 미설정(0/None)이면 현재 stop_loss 로 fallback (회귀 안전)."""
+    orch = AINativeOrchestrator(_MockBroker())
+    pos = _MockPosition(symbol="BTCUSDT", side=PositionSide.LONG, quantity=0.05,
+                        entry_price=67500.0, stop_loss=66800.0, initial_stop_loss=0.0)
+    assert orch._compute_r_multiple(pos, 68200.0) == pytest.approx(1.0, abs=1e-3)
+
+
+def test_imp296_rollback_flag_uses_current_sl(monkeypatch):
+    """CRYPTO_ORCH_R_USE_INITIAL_SL=0 → 구 동작(current SL 분모)."""
+    monkeypatch.setenv("CRYPTO_ORCH_R_USE_INITIAL_SL", "0")
+    orch = AINativeOrchestrator(_MockBroker())
+    pos = _MockPosition(symbol="BTCUSDT", side=PositionSide.LONG, quantity=0.05,
+                        entry_price=67500.0, stop_loss=67000.0,  # 현재 SL risk=500
+                        initial_stop_loss=66800.0)               # 무시됨(flag OFF)
+    # current=68000 → +500/500 = 1.0R (current SL 기준)
+    assert orch._compute_r_multiple(pos, 68000.0) == pytest.approx(1.0, abs=1e-3)
+
+
+def test_evaluate_position_uses_injected_current_price(monkeypatch):
+    """Position 에 mark_price 없어도(=0) current_price 주입 시 그 값으로 R 계산(entry 아님)."""
+    monkeypatch.setenv("CRYPTO_AI_NATIVE_ENABLED", "1")
+    orch = AINativeOrchestrator(_MockBroker())
+    pos = _MockPosition(symbol="BTCUSDT", side=PositionSide.LONG, quantity=0.05,
+                        entry_price=67500.0, stop_loss=66800.0, mark_price=0.0,  # 실 Position 처럼
+                        opened_at=datetime.now(timezone.utc))
+    captured = {}
+    orig = orch._compute_r_multiple
+    monkeypatch.setattr(orch, "_compute_r_multiple",
+                        lambda p, c: captured.setdefault("current", c) or orig(p, c))
+    try:
+        orch.evaluate_position(pos, current_price=68500.0)
+    except Exception:
+        pass  # LLM/네트워크 경로 무관 — current 해석만 검증
+    assert captured.get("current") == pytest.approx(68500.0)  # entry(67500) 아님

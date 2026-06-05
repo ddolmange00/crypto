@@ -1,0 +1,79 @@
+"""IMP-284 MVP① — 구조적 SL (widen-only) 단위 테스트."""
+from __future__ import annotations
+
+import pytest
+
+from engine.execution.structural_stop import apply_structural_stop
+from engine.signal.trend_pullback import TradeSignal
+
+
+def _candle(high, low):
+    return type("C", (), {"high": high, "low": low})()
+
+
+def _sig(side="long", entry=100.0, sl=99.7, tp1=100.6, tp2=101.2):
+    return TradeSignal(symbol="BTCUSDT", side=side, entry_price=entry, stop_loss=sl,
+                       take_profit_1=tp1, take_profit_2=tp2, reason="t")
+
+
+@pytest.fixture(autouse=True)
+def _ss_env(monkeypatch):
+    monkeypatch.setenv("CRYPTO_STRUCTURAL_STOP_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_STRUCTURAL_STOP_LOOKBACK", "10")
+    monkeypatch.setenv("CRYPTO_STRUCTURAL_STOP_ATR_BUFFER", "0.0")  # 버퍼 0 = 스윙 정확
+    monkeypatch.setenv("CRYPTO_STRUCTURAL_STOP_MAX_PCT", "0.03")
+    monkeypatch.setenv("CRYPTO_STRUCTURAL_STOP_SCALE_TP", "1")
+
+
+def test_disabled_noop(monkeypatch):
+    monkeypatch.setenv("CRYPTO_STRUCTURAL_STOP_ENABLED", "0")
+    candles = [_candle(101, 99.0) for _ in range(10)]
+    out, detail = apply_structural_stop(_sig(sl=99.7), candles, atr=0.5)
+    assert detail is None and out.stop_loss == 99.7
+
+
+def test_long_widens_to_swing_low():
+    # entry100, 타이트 sl 99.7(0.3%). 스윙저점 99.0 → 구조 SL 99.0 (더 넓음=더 낮음)
+    candles = [_candle(101, 99.0 + i * 0.01) for i in range(10)]  # min low = 99.0
+    out, detail = apply_structural_stop(_sig(side="long", entry=100.0, sl=99.7), candles, atr=0.0)
+    assert detail is not None
+    assert out.stop_loss == pytest.approx(99.0)
+    assert out.sl_basis == "structural"
+    # TP R:R 보존: old_risk 0.3 → new_risk 1.0, factor≈3.33 → tp1 100.6→entry+0.6*3.33≈102.0
+    assert out.take_profit_1 == pytest.approx(100.0 + 0.6 * (1.0 / 0.3))
+
+
+def test_already_wide_noop():
+    # 현재 sl 98.5(1.5%)가 스윙저점 99.0 보다 이미 넓음(낮음) → no-op
+    candles = [_candle(101, 99.0) for _ in range(10)]
+    out, detail = apply_structural_stop(_sig(side="long", entry=100.0, sl=98.5), candles, atr=0.0)
+    assert detail is None and out.stop_loss == 98.5
+
+
+def test_short_widens_to_swing_high():
+    # 숏 entry100 sl100.3(타이트). 스윙고점 101.0 → 구조 SL 101.0(더 높음=더 넓음)
+    candles = [_candle(101.0 - i * 0.01, 99) for i in range(10)]  # max high = 101.0
+    out, detail = apply_structural_stop(_sig(side="short", entry=100.0, sl=100.3,
+                                             tp1=99.4, tp2=98.8), candles, atr=0.0)
+    assert detail is not None and out.stop_loss == pytest.approx(101.0)
+
+
+def test_cap_at_max_pct():
+    # 스윙저점 90(10% 광폭) → max_pct 3% 로 cap → sl=97.0
+    candles = [_candle(101, 90.0) for _ in range(10)]
+    out, detail = apply_structural_stop(_sig(side="long", entry=100.0, sl=99.7), candles, atr=0.0)
+    assert detail is not None and out.stop_loss == pytest.approx(97.0)
+
+
+def test_insufficient_candles_noop():
+    candles = [_candle(101, 99.0) for _ in range(5)]  # < lookback 10
+    out, detail = apply_structural_stop(_sig(), candles, atr=0.0)
+    assert detail is None
+
+
+def test_atr_buffer_applied(monkeypatch):
+    monkeypatch.setenv("CRYPTO_STRUCTURAL_STOP_ATR_BUFFER", "0.5")
+    candles = [_candle(101, 99.0) for _ in range(10)]
+    out, detail = apply_structural_stop(_sig(side="long", entry=100.0, sl=99.7), candles, atr=0.4)
+    # struct_sl = 99.0 - 0.5*0.4 = 98.8
+    assert out.stop_loss == pytest.approx(98.8)

@@ -1,0 +1,436 @@
+"""Tests for TradeLogger — BUY-SELL 페어 매칭, MFE/MAE 추적, P&L 계산."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from engine.review.trade_logger import TradeLogger
+
+
+def _logger(tmp_path: Path) -> TradeLogger:
+    return TradeLogger(log_path=tmp_path / "test_log.json")
+
+
+# ── 기본 BUY/SELL 로그 ────────────────────────────────────────────────────────
+
+def test_log_buy_creates_open(tmp_path):
+    """log_trade BUY(LONG 오픈) → pair_id=None 레코드 저장."""
+    tl = _logger(tmp_path)
+    trade_id = tl.log_trade(
+        symbol="BTCUSDT", side="BUY", direction="LONG",
+        qty=0.01, price=65000.0,
+    )
+    trades = tl.get_trades()
+    assert len(trades) == 1
+    record = trades[0]
+    assert record["id"] == trade_id
+    assert record["pair_id"] is None
+    assert record["side"] == "BUY"
+    assert record["direction"] == "LONG"
+
+
+def test_log_sell_closes_pair(tmp_path):
+    """BUY 후 SELL → pair_id 매칭 확인."""
+    tl = _logger(tmp_path)
+    buy_id = tl.log_trade(
+        symbol="BTCUSDT", side="BUY", direction="LONG",
+        qty=0.01, price=65000.0,
+    )
+    sell_id = tl.log_trade(
+        symbol="BTCUSDT", side="SELL", direction="LONG",
+        qty=0.01, price=66000.0,
+    )
+    trades = tl.get_trades(symbol="BTCUSDT")
+    opener = next(t for t in trades if t["id"] == buy_id)
+    closer = next(t for t in trades if t["id"] == sell_id)
+
+    assert opener["pair_id"] == sell_id  # opener.pair_id = closer.id
+    assert closer["pair_id"] == buy_id   # closer.pair_id = opener.id
+
+
+def test_build_id_stamped_on_every_trade(tmp_path, monkeypatch):
+    """Phase 2: 모든 매매 row(open+close)에 write 시점 build_id stamp (version_log SSOT)."""
+    monkeypatch.setenv("CRYPTO_BUILD_ID", "v-20260603-x")  # env override = 결정적
+    tl = _logger(tmp_path)
+    tl.log_trade(symbol="BTCUSDT", side="BUY", direction="LONG", qty=1.0, price=100.0)
+    tl.log_trade(symbol="BTCUSDT", side="SELL", direction="LONG", qty=1.0, price=110.0)
+    trades = tl.get_trades(symbol="BTCUSDT")
+    assert len(trades) == 2
+    assert all(t.get("build_id") == "v-20260603-x" for t in trades), \
+        "open·close 모든 row 에 build_id 가 stamp 되어야 함"
+
+
+def test_long_pnl_positive(tmp_path):
+    """entry=100, exit=110 → pnl_pct ≈ +10%."""
+    tl = _logger(tmp_path)
+    tl.log_trade(symbol="BTCUSDT", side="BUY", direction="LONG", qty=1.0, price=100.0)
+    tl.log_trade(symbol="BTCUSDT", side="SELL", direction="LONG", qty=1.0, price=110.0)
+
+    stats = tl.get_stats()
+    assert stats["n_closed"] == 1
+    closed = stats["closed_trades"][0]
+    assert abs(closed["pnl_pct"] - 10.0) < 0.01
+
+
+def test_long_pnl_negative(tmp_path):
+    """entry=100, exit=90 → pnl_pct ≈ -10%."""
+    tl = _logger(tmp_path)
+    tl.log_trade(symbol="BTCUSDT", side="BUY", direction="LONG", qty=1.0, price=100.0)
+    tl.log_trade(symbol="BTCUSDT", side="SELL", direction="LONG", qty=1.0, price=90.0)
+
+    stats = tl.get_stats()
+    closed = stats["closed_trades"][0]
+    assert abs(closed["pnl_pct"] - (-10.0)) < 0.01
+
+
+def test_short_pnl_positive(tmp_path):
+    """숏 entry=100, exit=90 → pnl_pct ≈ +10% (숏 익절)."""
+    tl = _logger(tmp_path)
+    # 숏 오픈: SELL
+    tl.log_trade(symbol="BTCUSDT", side="SELL", direction="SHORT", qty=1.0, price=100.0)
+    # 숏 청산: BUY
+    tl.log_trade(symbol="BTCUSDT", side="BUY", direction="SHORT", qty=1.0, price=90.0)
+
+    stats = tl.get_stats()
+    assert stats["n_closed"] == 1
+    closed = stats["closed_trades"][0]
+    # SHORT P&L = (open_price - close_price) / open_price * 100 = (100-90)/100*100 = +10%
+    assert abs(closed["pnl_pct"] - 10.0) < 0.01
+
+
+# ── MFE/MAE 추적 ──────────────────────────────────────────────────────────────
+
+def test_mfe_long_tracks_max(tmp_path):
+    """롱 MFE: update_position_price로 최고 수익률 추적."""
+    tl = _logger(tmp_path)
+    tl.log_trade(symbol="BTCUSDT", side="BUY", direction="LONG", qty=0.01, price=100.0)
+
+    tl.update_position_price("BTCUSDT", mark_price=105.0, side="long")  # +5%
+    tl.update_position_price("BTCUSDT", mark_price=110.0, side="long")  # +10%
+    tl.update_position_price("BTCUSDT", mark_price=108.0, side="long")  # +8%
+
+    snap = tl.get_open_position_excursions("BTCUSDT")
+    assert snap is not None
+    assert abs(snap["mfe_pct"] - 10.0) < 0.01  # 최고 +10%
+
+
+def test_mae_long_tracks_min(tmp_path):
+    """롱 MAE: 최저 역방향 움직임 추적 (mae_pct는 음수)."""
+    tl = _logger(tmp_path)
+    tl.log_trade(symbol="BTCUSDT", side="BUY", direction="LONG", qty=0.01, price=100.0)
+
+    tl.update_position_price("BTCUSDT", mark_price=98.0, side="long")   # -2%
+    tl.update_position_price("BTCUSDT", mark_price=95.0, side="long")   # -5%
+    tl.update_position_price("BTCUSDT", mark_price=97.0, side="long")   # -3%
+
+    snap = tl.get_open_position_excursions("BTCUSDT")
+    assert snap is not None
+    assert abs(snap["mae_pct"] - (-5.0)) < 0.01  # 최저 -5%
+
+
+def test_mfe_short_tracks_inverse(tmp_path):
+    """숏 MFE = (entry - mark) / entry * 100 로 계산."""
+    tl = _logger(tmp_path)
+    tl.log_trade(symbol="BTCUSDT", side="SELL", direction="SHORT", qty=0.01, price=100.0)
+
+    tl.update_position_price("BTCUSDT", mark_price=95.0, side="short")  # +5%
+    tl.update_position_price("BTCUSDT", mark_price=90.0, side="short")  # +10%
+    tl.update_position_price("BTCUSDT", mark_price=92.0, side="short")  # +8%
+
+    snap = tl.get_open_position_excursions("BTCUSDT")
+    assert snap is not None
+    assert abs(snap["mfe_pct"] - 10.0) < 0.01
+
+
+def test_no_open_position_update_skips(tmp_path):
+    """open position 없으면 update_position_price → 에러 없이 스킵."""
+    tl = _logger(tmp_path)
+    # 포지션 없는 상태에서 호출
+    tl.update_position_price("BTCUSDT", mark_price=65000.0, side="long")
+    # 예외 없이 통과하면 OK
+    snap = tl.get_open_position_excursions("BTCUSDT")
+    assert snap is None
+
+
+# ── MFE/MAE 청산 레코드에 기록 ────────────────────────────────────────────────
+
+def test_mfe_mae_embedded_in_close_record(tmp_path):
+    """청산 시 mfe_pct/mae_pct가 SELL 레코드에 포함된다."""
+    tl = _logger(tmp_path)
+    tl.log_trade(symbol="BTCUSDT", side="BUY", direction="LONG", qty=0.01, price=100.0)
+
+    tl.update_position_price("BTCUSDT", mark_price=110.0, side="long")  # MFE +10%
+    tl.update_position_price("BTCUSDT", mark_price=96.0, side="long")   # MAE -4%
+
+    tl.log_trade(symbol="BTCUSDT", side="SELL", direction="LONG", qty=0.01, price=105.0)
+
+    trades = tl.get_trades(symbol="BTCUSDT")
+    closer = next(t for t in trades if t["side"] == "SELL")
+    assert "mfe_pct" in closer
+    assert "mae_pct" in closer
+    assert abs(closer["mfe_pct"] - 10.0) < 0.01
+    assert abs(closer["mae_pct"] - (-4.0)) < 0.01
+
+
+def test_leverage_and_style_persisted(tmp_path):
+    """대시보드 청산내역 표시용 — leverage/trade_style 가 레코드에 저장된다."""
+    tl = _logger(tmp_path)
+    tl.log_trade(symbol="BTCUSDT", side="BUY", direction="LONG", qty=0.01, price=100.0,
+                 leverage=3, trade_style="scalp")
+    tl.log_trade(symbol="BTCUSDT", side="SELL", direction="LONG", qty=0.01, price=110.0,
+                 note="full_close", leverage=10, trade_style="swing")
+    trades = tl.get_trades(symbol="BTCUSDT")
+    opener = next(t for t in trades if t["side"] == "BUY")
+    closer = next(t for t in trades if t["side"] == "SELL")
+    assert opener["leverage"] == 3 and opener["trade_style"] == "scalp"
+    assert closer["leverage"] == 10 and closer["trade_style"] == "swing"
+    # 미전달 시 키 미생성 (과거 기록 호환)
+    tl.log_trade(symbol="ETHUSDT", side="BUY", direction="LONG", qty=1.0, price=50.0)
+    eth = next(t for t in tl.get_trades(symbol="ETHUSDT") if t["side"] == "BUY")
+    assert "leverage" not in eth and "trade_style" not in eth
+
+
+def test_exit_reason_persisted_for_btc_close(tmp_path):
+    """BTC close records must keep the monitor exit reason, not only major alts."""
+    tl = _logger(tmp_path)
+    tl.log_trade(
+        symbol="BTCUSDT",
+        side="BUY",
+        direction="LONG",
+        qty=0.01,
+        price=65000.0,
+        stop_loss=64900.0,
+    )
+
+    tl.log_trade(
+        symbol="BTCUSDT",
+        side="SELL",
+        direction="LONG",
+        qty=0.01,
+        price=65010.0,
+        exit_reason="HARD_SL_HIT",
+    )
+
+    closer = next(t for t in tl.get_trades("BTCUSDT") if t["side"] == "SELL")
+    assert closer["symbol_tier"] == "btc"
+    assert closer["exit_reason"] == "HARD_SL_HIT"
+
+
+# ── 복수 포지션 독립 추적 ─────────────────────────────────────────────────────
+
+def test_multiple_positions_independent(tmp_path):
+    """BTC + ETH 독립 추적 — 서로 간섭 없음."""
+    tl = _logger(tmp_path)
+
+    tl.log_trade(symbol="BTCUSDT", side="BUY", direction="LONG", qty=0.01, price=65000.0)
+    tl.log_trade(symbol="ETHUSDT", side="BUY", direction="LONG", qty=0.10, price=3200.0)
+
+    tl.update_position_price("BTCUSDT", mark_price=66000.0, side="long")  # BTC MFE +1.5%
+    tl.update_position_price("ETHUSDT", mark_price=3100.0, side="long")   # ETH MAE -3.1%
+
+    btc_snap = tl.get_open_position_excursions("BTCUSDT")
+    eth_snap = tl.get_open_position_excursions("ETHUSDT")
+
+    assert btc_snap is not None and btc_snap["mfe_pct"] > 0
+    assert eth_snap is not None and eth_snap["mae_pct"] < 0
+
+    # 서로 독립 확인
+    assert btc_snap["mae_pct"] == 0.0  # BTC는 하락 없음
+    assert eth_snap["mfe_pct"] == 0.0  # ETH는 상승 없음
+
+
+def test_major_alt_quality_schema_persisted_for_all_phase_2c_symbols(tmp_path):
+    """Phase 2-C: 4대 major-alt 각각 품질 스키마가 close 레코드에 저장된다."""
+    tl = _logger(tmp_path)
+
+    symbols = ("ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT")
+    for idx, symbol in enumerate(symbols, start=1):
+        entry = 100.0 + idx
+        tl.log_trade(
+            symbol=symbol,
+            side="BUY",
+            direction="LONG",
+            qty=1.0,
+            price=entry,
+            stop_loss=entry - 2.0,
+            signal="Phase2CTestEngine",
+            spread_bps=idx * 1.5,
+            slippage_bps=idx * 0.25,
+            volatility_atr_pct=idx * 0.75,
+            volatility_zone="normal",
+            entry_reason=f"{symbol} entry setup",
+        )
+        tl.update_position_price(symbol, mark_price=entry + 5.0, side="long")
+        tl.update_position_price(symbol, mark_price=entry - 1.0, side="long")
+        tl.log_trade(
+            symbol=symbol,
+            side="SELL",
+            direction="LONG",
+            qty=1.0,
+            price=entry + 3.0,
+            slippage_bps=idx * 0.35,
+            exit_reason="TP2_HIT",
+        )
+
+    trades = tl.get_trades()
+    closers = [t for t in trades if t["side"] == "SELL"]
+    assert {t["symbol"] for t in closers} == set(symbols)
+
+    for closer in closers:
+        assert closer["symbol_tier"] == "major_alt"
+        assert closer["quality_schema"] == "major_alt_quality_v1"
+        assert closer["quality_symbol"] == closer["symbol"]
+        assert closer["spread_bps"] is not None
+        assert closer["entry_slippage_bps"] is not None
+        assert closer["exit_slippage_bps"] is not None
+        assert closer["volatility_atr_pct"] is not None
+        assert closer["volatility_zone"] == "normal"
+        assert closer["entry_reason"].endswith("entry setup")
+        assert closer["exit_reason"] == "TP2_HIT"
+        assert closer["mfe_pct"] > 0
+        assert closer["mae_pct"] < 0
+        assert closer["outcome"] == "win"
+        assert closer["pnl_pct"] > 0
+        assert closer["r_multiple"] > 0
+
+
+def test_partial_close_keeps_major_alt_excursion_tracking(tmp_path):
+    """부분청산은 opener를 닫지 않고 MFE/MAE 추적을 유지해야 한다."""
+    tl = _logger(tmp_path)
+    tl.log_trade(
+        symbol="ETHUSDT",
+        side="BUY",
+        direction="LONG",
+        qty=2.0,
+        price=100.0,
+        stop_loss=95.0,
+        spread_bps=2.0,
+        slippage_bps=0.5,
+        volatility_atr_pct=1.2,
+        volatility_zone="normal",
+        entry_reason="initial entry",
+    )
+    tl.update_position_price("ETHUSDT", mark_price=104.0, side="long")
+    tl.log_trade(
+        symbol="ETHUSDT",
+        side="SELL",
+        direction="LONG",
+        qty=1.0,
+        price=104.0,
+        note="partial_close",
+        slippage_bps=0.6,
+        exit_reason="TP1_HIT",
+    )
+
+    snap = tl.get_open_position_excursions("ETHUSDT")
+    assert snap is not None
+    assert snap["mfe_pct"] == 4.0
+
+    tl.update_position_price("ETHUSDT", mark_price=108.0, side="long")
+    tl.log_trade(
+        symbol="ETHUSDT",
+        side="SELL",
+        direction="LONG",
+        qty=1.0,
+        price=108.0,
+        slippage_bps=0.7,
+        exit_reason="TP2_HIT",
+    )
+
+    trades = tl.get_trades("ETHUSDT")
+    opener = next(t for t in trades if t["side"] == "BUY")
+    partial = next(t for t in trades if t.get("exit_reason") == "TP1_HIT")
+    final = next(t for t in trades if t.get("exit_reason") == "TP2_HIT")
+
+    assert opener["pair_id"] == final["id"]
+    assert partial["pair_id"] == opener["id"]
+    assert final["mfe_pct"] == 8.0
+    assert tl.get_open_position_excursions("ETHUSDT") is None
+
+
+def test_close_records_trigger_and_fill_gap(tmp_path):
+    tl = _logger(tmp_path)
+    tl.log_trade(
+        symbol="BTCUSDT",
+        side="SELL",
+        direction="SHORT",
+        qty=1.0,
+        price=100.0,
+        stop_loss=105.0,
+    )
+
+    tl.log_trade(
+        symbol="BTCUSDT",
+        side="BUY",
+        direction="SHORT",
+        qty=0.5,
+        price=101.0,
+        note="partial_close",
+        trigger_price=100.0,
+        fill_vs_trigger_bps=100.0,
+        exit_reason="TP1_HIT",
+    )
+
+    close = next(t for t in tl.get_trades("BTCUSDT") if t.get("note") == "partial_close")
+    assert close["price"] == 101.0
+    assert close["trigger_price"] == 100.0
+    assert close["fill_vs_trigger_bps"] == 100.0
+
+
+def test_merge_addon_entry_updates_single_active_opener(tmp_path):
+    """Add-on fills should update the existing opener, not create duplicates."""
+    tl = _logger(tmp_path)
+    opener_id = tl.log_trade(
+        symbol="BTCUSDT",
+        side="SELL",
+        direction="SHORT",
+        qty=0.076,
+        price=77471.7,
+        stop_loss=77513.2509,
+        tp1=77295.104,
+        tp2=77200.2575,
+        signal="Scalp1m",
+        mode="binance_virtual",
+        fee=2.35513968,
+    )
+
+    merged_id = tl.merge_addon_entry(
+        symbol="BTCUSDT",
+        direction="SHORT",
+        added_qty=0.038,
+        added_price=77407.3,
+        stop_loss=77471.7,
+        tp1=77295.104,
+        tp2=77200.2575,
+        fee=1.17659096,
+        slippage_bps=0.0,
+    )
+
+    assert merged_id == opener_id
+    trades = tl.get_trades("BTCUSDT")
+    assert len(trades) == 1
+    opener = trades[0]
+    assert opener["pair_id"] is None
+    assert opener["qty"] == 0.114
+    assert opener["price"] == 77450.2333
+    assert opener["addon_count"] == 1
+    assert opener["addon_qty"] == 0.038
+    assert opener["last_addon_price"] == 77407.3
+    assert opener["fee"] == 3.53173064
+    assert opener["addon_fee"] == 1.17659096
+    assert opener["stop_loss"] == 77471.7
+
+
+def test_log_trade_stores_decision_id_and_seq_meta_on_open(tmp_path):
+    """IMP-280: open 레코드에 decision_id + entry_mode + size_mult 저장(경험 체인)."""
+    import json
+    tl = _logger(tmp_path)
+    tl.log_trade(
+        symbol="BTCUSDT", side="BUY", direction="LONG", qty=0.1, price=70000.0,
+        stop_loss=69500.0, tp1=71000.0, signal="Day15m", mode="binance_virtual",
+        decision_id="abc123def456", entry_mode="ENTER_LIMIT", size_mult=0.8,
+    )
+    rows = json.loads((tmp_path / "test_log.json").read_text())
+    rec = rows[-1]
+    assert rec["decision_id"] == "abc123def456"
+    assert rec["entry_mode"] == "ENTER_LIMIT"
+    assert rec["size_mult"] == 0.8

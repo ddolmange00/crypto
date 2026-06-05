@@ -1,0 +1,16 @@
+{
+  "round": "R5-C",
+  "task": "FearGreedExtreme 시그널 엔진 + 인프라",
+  "status": "완료",
+  "files_changed": [
+    "engine/scanner/fear_greed_client.py (신규)",
+    "engine/scanner/market_data.py (MarketSnapshot.fear_greed_index 추가 + LiveMarketDataClient 수정)",
+    "engine/signal/fear_greed_signal.py (신규)",
+    "engine/backtest/engine_presets.py (ENGINE_FEAR_GREED 상수 + CONTRARIAN_PACK 통합)",
+    "tests/test_fear_greed_client.py (신규)",
+    "tests/test_fear_greed_signal.py (신규)"
+  ],
+  "tests_result": "405 passed, 0 failed",
+  "import_check": "OK",
+  "notes": "simulator.py에 이미 FearGreedExtremeEngine import 및 등록이 선행되어 있었음(R5 선행 작업). CONTRARIAN_PACK에 ENGINE_FEAR_GREED 통합. StaticMarketDataClient는 fear_greed_index 기본값 None을 dataclass 기본값으로 처리(별도 코드 불필요)."
+}

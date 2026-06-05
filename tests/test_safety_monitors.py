@@ -1,0 +1,260 @@
+"""Step 16 안전망 모니터 (stablecoin / exchange incident) 단위 테스트.
+
+KillSwitch 자동 트리거 검증.
+conftest.py의 _isolate_kill_switch fixture가 자동 적용되어
+디스크 격리된 임시 파일에 KillSwitch state 저장.
+"""
+
+from __future__ import annotations
+
+from typing import Optional
+
+from engine.risk.kill_switch import is_kill_active, get_kill_info, reset_kill
+from engine.scanner.exchange_incident_monitor import (
+    ExchangeIncidentMonitor,
+    HealthSample,
+)
+from engine.scanner.stablecoin_monitor import StablecoinMonitor
+
+
+# ── Stablecoin Monitor ────────────────────────────────────────────────────
+
+def _make_fetcher(prices: dict):
+    """CoinGecko 응답 형식: {cg_id: {"usd": price}}"""
+    payload = {cg_id: {"usd": price} for cg_id, price in prices.items()}
+    return lambda: payload
+
+
+def test_stablecoin_normal_pegs_no_trigger():
+    """모든 stablecoin이 1.0 부근 → severity=ok, KillSwitch 미발동."""
+    fetcher = _make_fetcher({
+        "tether": 1.001, "usd-coin": 0.999, "dai": 1.0005, "first-digital-usd": 1.002,
+    })
+    monitor = StablecoinMonitor(fetcher=fetcher)
+    report = monitor.auto_trigger()
+    assert report is not None
+    assert report.severity == "ok"
+    assert is_kill_active() is False
+
+
+def test_stablecoin_warn_depeg_triggers_entry_only():
+    """USDT 1.5% depeg → entry_only 모드."""
+    fetcher = _make_fetcher({
+        "tether": 0.985, "usd-coin": 1.0, "dai": 1.0, "first-digital-usd": 1.0,
+    })
+    monitor = StablecoinMonitor(fetcher=fetcher)
+    report = monitor.auto_trigger()
+    assert report is not None
+    assert report.severity == "warn"
+    assert report.max_depeg_symbol == "USDT"
+    assert is_kill_active() is True
+    info = get_kill_info()
+    assert info["mode"] == "entry_only"
+    assert "stablecoin_depeg" in info["reason"]
+
+
+def test_stablecoin_critical_depeg_triggers_all_block():
+    """USDC 3% depeg → all_block 모드."""
+    fetcher = _make_fetcher({
+        "tether": 1.0, "usd-coin": 0.97, "dai": 1.0, "first-digital-usd": 1.0,
+    })
+    monitor = StablecoinMonitor(fetcher=fetcher)
+    report = monitor.auto_trigger()
+    assert report.severity == "critical"
+    assert report.max_depeg_symbol == "USDC"
+    info = get_kill_info()
+    assert info["mode"] == "all_block"
+
+
+def test_stablecoin_fetch_failure_returns_none():
+    """API 실패 → report None, KillSwitch 미변경."""
+    monitor = StablecoinMonitor(fetcher=lambda: None)
+    report = monitor.auto_trigger()
+    assert report is None
+    assert is_kill_active() is False
+
+
+def test_stablecoin_negative_depeg_above_dollar_also_triggered():
+    """1.0보다 높은 가격(차익 패닉)도 abs depeg로 측정."""
+    fetcher = _make_fetcher({
+        "tether": 1.025, "usd-coin": 1.0, "dai": 1.0, "first-digital-usd": 1.0,
+    })
+    monitor = StablecoinMonitor(fetcher=fetcher)
+    report = monitor.auto_trigger()
+    assert report.severity == "critical"   # 2.5% ≥ 2.0
+    assert report.max_depeg_symbol == "USDT"
+
+
+# ── Exchange Incident Monitor ─────────────────────────────────────────────
+
+def _const_pinger(success: bool, latency_ms: Optional[float]):
+    return lambda: HealthSample(timestamp=0.0, latency_ms=latency_ms, success=success)
+
+
+def test_exchange_normal_health_no_trigger():
+    """정상 latency 100ms → ok."""
+    monitor = ExchangeIncidentMonitor(pinger=_const_pinger(True, 100.0))
+    for _ in range(5):
+        monitor.sample_health()
+    report = monitor.check_health()
+    assert report.severity == "ok"
+
+
+def test_exchange_consecutive_fails_warn():
+    """연속 3회 실패 → warn → entry_only."""
+    monitor = ExchangeIncidentMonitor(pinger=_const_pinger(False, None))
+    monitor.auto_trigger()  # 1회
+    monitor.auto_trigger()  # 2회
+    monitor.auto_trigger()  # 3회
+    info = get_kill_info()
+    assert is_kill_active() is True
+    assert info["mode"] == "entry_only"
+    assert "consecutive_fails" in info["reason"]
+
+
+def test_exchange_consecutive_fails_critical():
+    """연속 5회 실패 → critical → all_block."""
+    monitor = ExchangeIncidentMonitor(pinger=_const_pinger(False, None))
+    for _ in range(5):
+        monitor.auto_trigger()
+    info = get_kill_info()
+    assert info["mode"] == "all_block"
+
+
+def test_exchange_high_latency_warn():
+    """평균 latency 2.5초 → warn."""
+    monitor = ExchangeIncidentMonitor(pinger=_const_pinger(True, 2500.0))
+    for _ in range(3):
+        monitor.sample_health()
+    report = monitor.check_health()
+    assert report.severity == "warn"
+
+
+def test_exchange_critical_latency():
+    monitor = ExchangeIncidentMonitor(pinger=_const_pinger(True, 6000.0))
+    for _ in range(3):
+        monitor.sample_health()
+    report = monitor.check_health()
+    assert report.severity == "critical"
+
+
+def test_exchange_announcement_keyword_triggers_all_block():
+    """공지 텍스트에 위험 키워드 → 무조건 all_block."""
+    monitor = ExchangeIncidentMonitor(pinger=_const_pinger(True, 100.0))
+    monitor.auto_trigger(
+        announcement_texts=["Binance trading halt scheduled for emergency maintenance"]
+    )
+    assert is_kill_active() is True
+    info = get_kill_info()
+    assert info["mode"] == "all_block"
+    # "trading halt" 키워드 매칭됨
+    assert "trading_halt" in info["reason"]
+
+
+def test_exchange_no_keyword_no_announcement_trigger():
+    monitor = ExchangeIncidentMonitor(pinger=_const_pinger(True, 100.0))
+    monitor.auto_trigger(announcement_texts=["BTC price hits new ATH today"])
+    assert is_kill_active() is False
+
+
+def test_exchange_recovery_resets_consecutive_fails():
+    """실패 후 성공이 들어오면 consecutive_fails는 0으로."""
+    monitor = ExchangeIncidentMonitor(history_size=10)
+    monitor._history.append(HealthSample(0.0, None, False))
+    monitor._history.append(HealthSample(0.0, None, False))
+    monitor._history.append(HealthSample(0.0, 100.0, True))  # 회복
+    report = monitor.check_health()
+    assert report.consecutive_fails == 0
+    assert report.severity == "ok"
+
+
+# ── IMP-291: incident-origin 트립 auto-recover ─────────────────────────────
+
+def _switching_pinger(samples):
+    """호출마다 다음 HealthSample 반환 (마지막값 유지)."""
+    state = {"i": 0}
+
+    def _ping():
+        i = min(state["i"], len(samples) - 1)
+        state["i"] += 1
+        success, latency = samples[i]
+        return HealthSample(timestamp=0.0, latency_ms=latency, success=success)
+
+    return _ping
+
+
+def test_imp291_auto_recover_after_ok_ticks(monkeypatch):
+    """outage 트립 후 health ok 가 N회 연속이면 킬스위치 자동 해제."""
+    monkeypatch.setenv("CRYPTO_INCIDENT_AUTO_RECOVER", "1")
+    monkeypatch.setenv("CRYPTO_INCIDENT_RECOVER_OK_TICKS", "3")
+    # 처음 5회 실패 → critical(all_block) 트립, 이후 ok
+    samples = [(False, None)] * 5 + [(True, 100.0)] * 5
+    monitor = ExchangeIncidentMonitor(pinger=_switching_pinger(samples), history_size=5)
+    for _ in range(5):
+        monitor.auto_trigger()
+    assert is_kill_active() is True
+    assert get_kill_info()["reason"].startswith("binance_outage")
+    # ok tick 누적 — history(size5)가 ok 로 충분히 채워져 severity ok 되어야 함
+    for _ in range(5):
+        monitor.auto_trigger()
+    assert is_kill_active() is False
+    assert "auto-recover" in get_kill_info()["reason"]
+
+
+def test_imp291_does_not_recover_non_health_reason(monkeypatch):
+    """수동/공지 등 health-origin 아닌 트립은 자동 해제 금지."""
+    monkeypatch.setenv("CRYPTO_INCIDENT_AUTO_RECOVER", "1")
+    monkeypatch.setenv("CRYPTO_INCIDENT_RECOVER_OK_TICKS", "2")
+    from engine.risk.kill_switch import set_kill
+    set_kill(active=True, reason="manual_admin_halt", mode="all_block")
+    monitor = ExchangeIncidentMonitor(pinger=_const_pinger(True, 100.0), history_size=5)
+    for _ in range(5):
+        monitor.auto_trigger()
+    # 수동 사유 → 그대로 유지
+    assert is_kill_active() is True
+    assert get_kill_info()["reason"] == "manual_admin_halt"
+
+
+def test_imp291_auto_recover_disabled(monkeypatch):
+    """플래그 OFF면 outage 트립이 자동 해제되지 않는다."""
+    monkeypatch.setenv("CRYPTO_INCIDENT_AUTO_RECOVER", "0")
+    samples = [(False, None)] * 5 + [(True, 100.0)] * 5
+    monitor = ExchangeIncidentMonitor(pinger=_switching_pinger(samples), history_size=5)
+    for _ in range(10):
+        monitor.auto_trigger()
+    assert is_kill_active() is True
+    assert get_kill_info()["reason"].startswith("binance_outage")
+
+
+def test_imp291_flapping_does_not_recover(monkeypatch):
+    """S2: ok/fail flapping 은 '연속 health ok' 충족 못 해 자동 해제 안 됨."""
+    monkeypatch.setenv("CRYPTO_INCIDENT_AUTO_RECOVER", "1")
+    monkeypatch.setenv("CRYPTO_INCIDENT_RECOVER_OK_TICKS", "3")
+    # 5연속 실패로 트립 → 이후 ok/fail 교대 (최근 샘플 실패 시 카운터 리셋되어 3 못 채움)
+    samples = [(False, None)] * 5 + [(True, 100.0), (False, None)] * 10
+    monitor = ExchangeIncidentMonitor(pinger=_switching_pinger(samples), history_size=3)
+    for _ in range(5):
+        monitor.auto_trigger()
+    assert is_kill_active() is True
+    for _ in range(20):
+        monitor.auto_trigger()
+    assert is_kill_active() is True  # flapping → 회복 자격 없음
+
+
+def test_imp291_reset_kill_if_reason_compare_and_clear():
+    """S1: reason 불일치 시 해제 안 함, 일치 시에만 해제 (TOCTOU 방지 핵심)."""
+    from engine.risk.kill_switch import set_kill, reset_kill_if_reason
+    set_kill(active=True, reason="binance_outage_consecutive_fails_5", mode="all_block")
+    # 다른 reason 으로는 해제 불가 (그 사이 fresh kill 로 바뀐 상황 모사)
+    assert reset_kill_if_reason("binance_outage_consecutive_fails_9") is False
+    assert is_kill_active() is True
+    # 정확히 일치할 때만 해제
+    assert reset_kill_if_reason("binance_outage_consecutive_fails_5") is True
+    assert is_kill_active() is False
+
+
+def test_imp291_reset_kill_if_reason_inactive_noop():
+    """비활성 상태면 compare-and-clear 는 no-op(False)."""
+    from engine.risk.kill_switch import reset_kill_if_reason, reset_kill
+    reset_kill(reason="clean")
+    assert reset_kill_if_reason("anything") is False

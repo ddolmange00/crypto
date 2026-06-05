@@ -1,0 +1,22 @@
+{
+  "작업목표": "IR-P1-6 Exchange 필터 (stepSize·minNotional)",
+  "변경파일": [
+    "engine/scanner/binance_live_client.py",
+    "engine/execution/binance_virtual.py"
+  ],
+  "핵심변경요약": "BinanceLiveClient에 get_symbol_filters() 추가 (클래스 변수 _filter_cache로 세션 내 영구 캐싱). binance_virtual.py에 apply_lot_size() 유틸 추가 및 _apply_exchange_filters() 메서드 구현. submit_order()에서 _preflight_rejection 통과 후 _apply_exchange_filters() 호출 — LOT_SIZE stepSize 적용, min_qty 미만 REJECTED, min_notional 미만 REJECTED, get_symbol_filters 실패 시 warning 후 필터 없이 진행. live_client 파라미터 추가로 테스트 시 mock 주입 가능.",
+  "테스트결과": "374 passed in 5.73s — 신규 회귀 0건. import 검증: BinanceLiveClient OK, BinanceFuturesVirtualBroker OK. apply_lot_size 동작 검증: stepSize=0.001/qty=0.0123456→0.012, stepSize=0.01/qty=0.159→0.15, stepSize=0→원본 반환.",
+  "D항목": [
+    "get_symbol_filters()는 /fapi/v1/exchangeInfo 공개 엔드포인트 사용 — API 키 불필요",
+    "MIN_NOTIONAL 필터: filterType==MIN_NOTIONAL의 notional 필드 사용 (Binance Futures 응답 구조 준수)",
+    "LOT_SIZE 필터: filterType==LOT_SIZE의 stepSize, minQty 필드 사용",
+    "_filter_cache는 클래스 변수 — 동일 프로세스 내 모든 인스턴스가 공유하여 중복 API 호출 방지",
+    "step_size <= 0 이면 apply_lot_size는 수량 그대로 반환 (division by zero 방지)",
+    "paper_broker.py는 실거래소 주문 없으므로 미수정 (설계 의도 유지)"
+  ],
+  "운영전확인사항": [
+    "실제 testnet 주문 시 BTCUSDT stepSize=0.001, ETHUSDT stepSize=0.001 등 심볼별 값이 exchangeInfo에서 정상 반환되는지 확인",
+    "MIN_NOTIONAL이 testnet과 mainnet exchangeInfo에서 다를 수 있으므로 testnet 실행 시 로그로 필터 값 모니터링 권장",
+    "get_symbol_filters 실패(네트워크 단절) 시 warning 로그 후 필터 없이 진행하므로, testnet 연결 불안정 환경에서도 주문 흐름은 유지됨"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "round": "R5-B",
+  "task": "LongShortRatioExtreme 시그널 엔진",
+  "status": "완료",
+  "files_changed": [
+    "engine/signal/long_short_ratio_signal.py (신규)",
+    "engine/backtest/engine_presets.py (ENGINE_LONG_SHORT_EXTREME 상수 추가, CONTRARIAN_PACK 프리셋 추가)",
+    "engine/backtest/simulator.py (LongShortRatioExtremeEngine, FearGreedExtremeEngine 등록)",
+    "tests/test_long_short_ratio_signal.py (신규)"
+  ],
+  "tests_result": "405 passed, 0 failed",
+  "import_check": "OK",
+  "notes": "linter가 engine_presets.py에 ENGINE_FEAR_GREED(FearGreedExtremeEngine)와 HTF_HUNTER 프리셋을 자동 추가하여 사전 실패가 발생했음. 두 엔진 모두 simulator에 등록하여 전체 PASS 회복. CONTRARIAN_PACK은 브리핑 명세(LSR+FundingContra+CVD+FearGreed 4종)로 최종 구성됨."
+}

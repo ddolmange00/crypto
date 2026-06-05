@@ -1,0 +1,90 @@
+//@version=6
+indicator("CRYPTO PROJECT Macro Bias Signals", overlay = true, max_labels_count = 500)
+
+// This TradingView indicator mirrors the bot's first-pass chart logic.
+// External events such as CPI, FOMC, earnings calls, or social shocks can be
+// reflected through the Manual market bias input until webhook syncing is added.
+
+manualBias = input.string(
+     "Auto",
+     "Market bias",
+     options = ["Auto", "Long favored", "Short favored", "Stand down", "Neutral"])
+higherTf = input.timeframe("60", "Higher timeframe")
+ndxSymbol = input.symbol("NASDAQ:NDX", "Nasdaq symbol")
+spxSymbol = input.symbol("SP:SPX", "S&P 500 symbol")
+vixSymbol = input.symbol("TVC:VIX", "VIX symbol")
+pullbackPct = input.float(1.2, "EMA pullback tolerance %", minval = 0.1, step = 0.1)
+rsiLongMin = input.float(45.0, "Long RSI min", minval = 1.0, maxval = 99.0)
+rsiShortMax = input.float(55.0, "Short RSI max", minval = 1.0, maxval = 99.0)
+showDashboard = input.bool(true, "Show dashboard")
+
+ema20 = ta.ema(close, 20)
+ema50 = ta.ema(close, 50)
+rsi14 = ta.rsi(close, 14)
+atr14 = ta.atr(14)
+
+htfClose = request.security(syminfo.tickerid, higherTf, close)
+htfEma20 = request.security(syminfo.tickerid, higherTf, ta.ema(close, 20))
+htfEma50 = request.security(syminfo.tickerid, higherTf, ta.ema(close, 50))
+
+ndxClose = request.security(ndxSymbol, timeframe.period, close, ignore_invalid_symbol = true)
+spxClose = request.security(spxSymbol, timeframe.period, close, ignore_invalid_symbol = true)
+vixClose = request.security(vixSymbol, timeframe.period, close, ignore_invalid_symbol = true)
+
+ndxChg = na(ndxClose[1]) ? 0.0 : (ndxClose / ndxClose[1] - 1.0) * 100.0
+spxChg = na(spxClose[1]) ? 0.0 : (spxClose / spxClose[1] - 1.0) * 100.0
+vixChg = na(vixClose[1]) ? 0.0 : (vixClose / vixClose[1] - 1.0) * 100.0
+
+autoLongFavored = ndxChg > 0.25 and spxChg > 0.15 and vixChg < 3.0
+autoShortFavored = ndxChg < -0.35 and spxChg < -0.20 and vixChg > 4.0
+standDown = manualBias == "Stand down"
+longFavored = manualBias == "Long favored" or (manualBias == "Auto" and autoLongFavored)
+shortFavored = manualBias == "Short favored" or (manualBias == "Auto" and autoShortFavored)
+neutralBias = manualBias == "Neutral" or (manualBias == "Auto" and not autoLongFavored and not autoShortFavored)
+
+trendLong = close > ema20 and ema20 > ema50 and htfClose > htfEma20 and htfEma20 > htfEma50
+trendShort = close < ema20 and ema20 < ema50 and htfClose < htfEma20 and htfEma20 < htfEma50
+pullbackReclaim = low[1] <= ema20[1] * (1.0 + pullbackPct / 100.0) and close > ema20 and close > high[1]
+pullbackReject = high[1] >= ema20[1] * (1.0 - pullbackPct / 100.0) and close < ema20 and close < low[1]
+
+longSignal = not standDown and not shortFavored and trendLong and pullbackReclaim and rsi14 >= rsiLongMin
+shortSignal = not standDown and not longFavored and trendShort and pullbackReject and rsi14 <= rsiShortMax
+
+longStop = close - atr14 * 1.5
+longTp1 = close + atr14 * 1.5
+shortStop = close + atr14 * 1.5
+shortTp1 = close - atr14 * 1.5
+
+plot(ema20, "EMA 20", color = color.new(color.teal, 0), linewidth = 2)
+plot(ema50, "EMA 50", color = color.new(color.orange, 0), linewidth = 2)
+plot(longSignal ? longStop : na, "Long SL", color = color.new(color.red, 0), style = plot.style_linebr)
+plot(longSignal ? longTp1 : na, "Long TP1", color = color.new(color.green, 0), style = plot.style_linebr)
+plot(shortSignal ? shortStop : na, "Short SL", color = color.new(color.red, 0), style = plot.style_linebr)
+plot(shortSignal ? shortTp1 : na, "Short TP1", color = color.new(color.green, 0), style = plot.style_linebr)
+
+plotshape(longSignal, title = "LONG", style = shape.labelup, location = location.belowbar,
+     color = color.new(color.lime, 0), text = "LONG", textcolor = color.black, size = size.small)
+plotshape(shortSignal, title = "SHORT", style = shape.labeldown, location = location.abovebar,
+     color = color.new(color.red, 0), text = "SHORT", textcolor = color.white, size = size.small)
+plotshape(standDown, title = "STAND DOWN", style = shape.xcross, location = location.top,
+     color = color.new(color.yellow, 0), text = "NO TRADE", textcolor = color.black, size = size.tiny)
+
+biasText = standDown ? "STAND DOWN" : longFavored ? "LONG FAVORED" : shortFavored ? "SHORT FAVORED" : "TWO-WAY"
+biasColor = standDown ? color.yellow : longFavored ? color.lime : shortFavored ? color.red : color.gray
+
+var table dash = table.new(position.top_right, 2, 5, border_width = 1)
+if showDashboard and barstate.islast
+    table.cell(dash, 0, 0, "Bias", bgcolor = color.new(biasColor, 10), text_color = color.black)
+    table.cell(dash, 1, 0, biasText, bgcolor = color.new(biasColor, 10), text_color = color.black)
+    table.cell(dash, 0, 1, "NDX %")
+    table.cell(dash, 1, 1, str.tostring(ndxChg, "#.##"))
+    table.cell(dash, 0, 2, "SPX %")
+    table.cell(dash, 1, 2, str.tostring(spxChg, "#.##"))
+    table.cell(dash, 0, 3, "VIX %")
+    table.cell(dash, 1, 3, str.tostring(vixChg, "#.##"))
+    table.cell(dash, 0, 4, "RSI")
+    table.cell(dash, 1, 4, str.tostring(rsi14, "#.##"))
+
+alertcondition(longSignal, title = "CRYPTO PROJECT LONG", message = "CRYPTO PROJECT LONG {{ticker}} close={{close}}")
+alertcondition(shortSignal, title = "CRYPTO PROJECT SHORT", message = "CRYPTO PROJECT SHORT {{ticker}} close={{close}}")
+alertcondition(standDown, title = "CRYPTO PROJECT STAND DOWN", message = "CRYPTO PROJECT STAND DOWN {{ticker}}")

@@ -1,0 +1,490 @@
+"""Application settings with real-trading guardrails."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Optional, Tuple
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PAPER_MODE = "paper"
+BINANCE_VIRTUAL_MODE = "binance_virtual"
+BINANCE_VIRTUAL_BASE_URL = "https://demo-fapi.binance.com"
+ALLOWED_BINANCE_VIRTUAL_BASE_URLS = (BINANCE_VIRTUAL_BASE_URL,)
+ALLOWED_MODES = (PAPER_MODE, BINANCE_VIRTUAL_MODE)
+
+
+class ConfigurationError(ValueError):
+    """Raised when configuration violates project safety rules."""
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        return float(raw)
+    except ValueError as exc:
+        raise ConfigurationError(f"{name} must be a float") from exc
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise ConfigurationError(f"{name} must be an integer") from exc
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        return default
+    return raw.strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _env_symbols(name: str, default: Tuple[str, ...]) -> Tuple[str, ...]:
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    symbols = tuple(part.strip().upper() for part in raw.split(",") if part.strip())
+    if not symbols:
+        raise ConfigurationError(f"{name} must contain at least one symbol")
+    return symbols
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Runtime settings.
+
+    Runtime entrypoints use ``load_settings()``, which defaults to
+    ``binance_virtual``. ``paper`` remains available for offline smoke tests.
+    Binance virtual mode is allowed only for USD-M Futures testnet endpoints.
+    Live/mainnet trading remains blocked.
+    """
+
+    mode: str = PAPER_MODE
+    symbols: Tuple[str, ...] = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT")
+    starting_balance_usdt: float = 10_000.0
+    quote_asset: str = "USDT"
+    # 고정밀 차등 매매 (2026-05-16):
+    # 시그널 등급/스타일별 차등 레버리지. 등급/스타일에 따라 시그널 엔진이 lev 결정.
+    # max_leverage는 절대 상한 (스캘프 A+ BTC만 10x까지). default는 일반 진입 기본값.
+    # 데모/페이퍼 환경 전용. CLAUDE.md §2 실거래 차단 정책 그대로 유지.
+    default_leverage: int = 3
+    max_leverage: int = 10
+    fee_rate: float = 0.0004
+    slippage_bps: float = 1.0
+    max_open_positions: int = 2
+    max_same_direction_positions: int = 1
+    max_order_notional_pct: float = 0.25
+    max_risk_per_trade_pct: float = 0.015
+    max_daily_loss_pct: float = 0.03
+    max_consecutive_losses: int = 3
+    min_liquidation_buffer_pct: float = 0.05
+    scan_interval_seconds: int = 30
+    monitor_interval_seconds: int = 5
+    data_dir: Path = PROJECT_ROOT / "data"
+    state_dir: Path = PROJECT_ROOT / "data" / "state"
+    reports_dir: Path = PROJECT_ROOT / "reports"
+    database_path: Path = PROJECT_ROOT / "data" / "crypto_project.sqlite3"
+    paper_order_log: Path = PROJECT_ROOT / "reports" / "paper_orders.jsonl"
+    binance_virtual_order_log: Path = (
+        PROJECT_ROOT / "reports" / "binance_virtual_orders.jsonl"
+    )
+    # IMP-100 (2026-05-24): 봇 재시작 시 거래소 reconcile + 디스크 metadata persist
+    binance_virtual_positions_path: Path = (
+        PROJECT_ROOT / "data" / "positions_binance_virtual.json"
+    )
+    # IMP-353 (2026-06-04): paper 브로커 전체 SSOT(포지션+현금) 영속 경로.
+    # paper 는 거래소 reconcile 부재 → 디스크가 유일 SSOT. binance_virtual 과 별도 파일.
+    paper_positions_path: Path = (
+        PROJECT_ROOT / "data" / "positions_paper.json"
+    )
+    journal_path: Path = PROJECT_ROOT / "reports" / "trade_journal.jsonl"
+    binance_virtual_base_url: str = BINANCE_VIRTUAL_BASE_URL
+    binance_recv_window_ms: int = 5000
+    telegram_enabled: bool = True
+    telegram_bot_token: Optional[str] = None
+    telegram_chat_id: Optional[str] = None
+    telegram_api_base_url: str = "https://api.telegram.org"
+    # CoinGecko Demo API key (header x-cg-demo-api-key). Step 5 BTC.D + 안전망 모니터에서 사용.
+    coingecko_api_key: Optional[str] = None
+
+    # ── 활성 시그널 엔진 프리셋 ──────────────────────────────────────────────
+    # engine_presets.py의 PRESETS 키 이름. None이면 전체 엔진 활성.
+    # R7~R8 검증 결과 기준 최강 조합: "TRIPLE_CROWN" (PF=2.00, MDD=3.0%, Sharpe=3.167)
+    # 변경: config/settings.py 이 필드만 수정하면 bot.py 엔진 구성 자동 반영.
+    active_preset: Optional[str] = "TRIPLE_CROWN"
+
+    # IMP-036: 심볼별 프리셋 매핑 (멀티 챔피언 동시 운영)
+    # None 또는 빈 dict → active_preset 단일값 사용 (기존 동작)
+    # 채워져 있으면 심볼별 매핑 우선. 매핑 없는 심볼은 active_preset로 fallback.
+    # 예: {"BTCUSDT": "TRIPLE_CROWN", "ETHUSDT": "ETH_CROWN"}
+    # 환경변수: PRESET_PER_SYMBOL='{"BTCUSDT":"TRIPLE_CROWN","ETHUSDT":"ETH_CROWN"}'
+    preset_per_symbol: Optional[dict] = None
+
+    # IMP-039: 심볼별 risk multiplier (포지션 cap 단계 상향용)
+    # None 또는 빈 dict → 모든 심볼 1.0 (기존 동작)
+    # 예: {"SOLUSDT": 0.5} → SOL은 max_risk_per_trade_pct × 0.5 적용 (cap 50%)
+    # 총괄 directive c55c32a7 (2026-05-18): SOL_CROWN 활성화 시 50%→75%→100% 단계 상향
+    symbol_risk_multiplier: Optional[dict] = None
+
+    # IMP-005: WebSocket aggTrade 기반 실시간 CVD 사용 여부 (default OFF)
+    # False/None: 기존 OHLCV 근사 CVD (engine/analysis/order_flow.py cvd_values)
+    # True: engine/scanner/cvd_accumulator.py 기반 정밀 CVD (15분/1시간 bucket)
+    # 활성화 조건: 봇이 binance_ws_client로 aggTrade 스트림 수신 중이어야 함
+    # paper monitoring 검증 후 default ON 결정 예정
+    use_websocket_cvd: bool = False
+
+    # Trade style parameters
+    scalp_tp1_qty_pct: float = 0.50              # 단타 TP1 부분 청산 비율 (50%)
+    swing_tp1_qty_pct: float = 0.33              # 스윙 TP1 부분 청산 비율 (33%)
+    scalp_to_swing_min_profit_pct: float = 1.5   # 단타→스윙 승격 최소 수익률 (%)
+    swing_pyramid_max_legs: int = 2              # 스윙 최대 추매 횟수
+    swing_pyramid_profit_pct: float = 1.0        # 추매 트리거 최소 수익률 (%)
+    swing_pyramid_pullback_pct: float = 0.5      # 추매 트리거 풀백 비율 (%)
+    swing_pyramid_leg1_qty_pct: float = 0.50     # 1차 추매 수량 비율 (초기 수량 대비)
+    swing_pyramid_leg2_qty_pct: float = 0.30     # 2차 추매 수량 비율 (초기 수량 대비)
+
+    # ── IMP-035: 시간대 기반 진입 차단 ───────────────────────────────────────
+    # UTC 시각 [start, end] (inclusive) 범위에서 신규 진입 차단.
+    # None이면 비활성 (default OFF — paper monitoring 후 활성화 결정).
+    # 5년 BTC 1h 백테스트(2026-05-17): UTC 18~21 차단 시
+    #   PF 2.00→2.04 / MDD 3.0%→2.5% / Sharpe 3.167→3.388 / 총P&L +$108
+    # 근거: 미국 동부 13~16 ET(점심 직후~종가 전), FOMC 발표 시각 포함
+    entry_block_utc_hour_start: Optional[int] = None
+    entry_block_utc_hour_end: Optional[int] = None
+    # IMP-082 (2026-05-24) — 시간대 차단 mode.
+    #   'hard' (default): block window 진입 완전 차단 (현행)
+    #   'soft': block window 진입 시 score -= entry_block_soft_penalty 만 적용
+    # soft 모드는 강시그널 통과 + 약시그널 자연 차단. penalty=0 이면 사실상 비활성.
+    entry_block_mode: str = "hard"
+    entry_block_soft_penalty: int = 0
+
+    # ── Phase D (2026-05-23) — Multi-symbol universe 확장 ────────────────
+    # config/universe.py + engine/scanner/universe_builder.py 와 연동.
+    # universe_tier=None 이면 기존 동작 (symbols 직접 사용).
+    # 채워져 있으면 bot.py / main.py 부팅 시 build_universe(tier) 로 symbols 재구성.
+    universe_tier: Optional[str] = None              # 'default' / 'extended' / 'custom'
+    custom_symbols: Optional[str] = None              # tier='custom' 시 ',' 구분
+    min_24h_volume_usdt: float = 100_000_000.0        # universe_builder 거래량 필터
+    # 신규 동시 진입 cap (max_open_positions 와 별개로 추가 차단).
+    # 0 이면 미적용. 양수면 min(max_open_positions, max_concurrent_positions).
+    max_concurrent_positions: int = 5
+    # 단일 symbol 최대 비중 (equity 대비). 0 < pct <= 1. 0 이면 미적용.
+    max_single_symbol_pct: float = 0.30
+    # IMP-225 (2026-05-29): leverage-독립 절대 notional 캡 (equity 대비).
+    # 기존 캡 2종(max_order_notional_pct, max_single_symbol_pct)은 모두 leverage 비례라
+    # 타이트 스탑 + 고레버리지 시 거대 notional 허용. 본 캡은 leverage 무관 절대 한도로
+    # 사이징 역전(타이트 스탑→수량 폭증)의 꼬리를 차단한다. 0 이면 미적용.
+    # 2026-05-29 주인님 지시 — 기존 출혈문제 해결책 default 반영. 0.50 = 단일 포지션
+    # notional 이 equity 의 50% 초과 금지(leverage 무관, 극단 꼬리만 차단). 값 튜닝은
+    # 깨끗한 데이터(IMP-222) 후 조정 — env CRYPTO_MAX_ABS_NOTIONAL_PCT 로 오버라이드.
+    max_abs_notional_pct: float = 0.50
+    # 고상관 종목 동시 진입 차단 임계 ρ. correlation_guard 모듈과 연동.
+    correlation_block_threshold: float = 0.80
+
+    # IMP-050: 포트폴리오 총 열관리 (Portfolio Heat Limit)
+    # total_heat = Σ(실제손실위험_i / equity) for all open positions.
+    # 0.0 이면 비활성 (default OFF). 예: 0.06 = 6% heat cap.
+    # 환경변수: CRYPTO_MAX_PORTFOLIO_HEAT (float, 0.0~1.0)
+    # 신규 진입 시 current_heat + new_trade_heat > max 이면 차단.
+    # Phase D 멀티심볼 운영 시 동시 고레버리지 포지션 MDD 방어 필수 안전장치.
+    max_portfolio_heat_pct: float = 0.0
+
+    # ── Codex 안전감사 강건화 (2026-06-05, IMP-362~365) ──────────────────────
+    # 전부 정합성/버그 수정 → default ON (CLAUDE.md: 버그수정은 ON 기본).
+    # OFF 면 각 항목 기존(취약) 동작으로 롤백.
+    # IMP-362 [S1]: equity<=0 에서 reduce_only 청산 면제 (포지션 갇힘 방지).
+    reduce_only_equity_exempt_enabled: bool = True
+    # IMP-363 [S1]: universe(symbols) 밖 reduce_only 청산 면제 (universe 축소/복원 포지션 갇힘 방지).
+    reduce_only_symbol_exempt_enabled: bool = True
+    # IMP-364 [S1]: portfolio heat 계산 시 mark 누락 포지션을 skip(과소계산) 대신
+    # 보수적 추적 extreme(long=recent_high/short=recent_low)로 포함, 그래도 불명이면
+    # fail-closed. (entry_price 는 상승 포지션 과소계산→cap 우회라 제외 — Codex F4.)
+    portfolio_heat_failclosed_enabled: bool = True
+    # IMP-365 [S1]: daily_pnl/연속손실 디스크 영속 → 재시작 후 당일 손실한도 보존.
+    risk_state_persist_enabled: bool = True
+    # IMP-367 [S1]: TP1 부분익절 멱등 영속. broker 가 reduce 처리 lock 안에서
+    # tp1_hit/partial_tp1_done 를 디스크 save 前에 세팅 → '줄어든 qty + flag' 원자 영속.
+    # OFF 면 기존(취약) 동작 = monitor 후세팅(broker 선저장↔후세팅 crash window 노출).
+    tp1_atomic_persist_enabled: bool = True
+    # IMP-372 [S1]: 진입 stale 체결가 → 가짜 0분 TP1 → 학습오염 수정. 진입 직전 live mark
+    # (context.mark_prices / snapshot.mark_price)로 drift 검사 + SL/TP re-anchor. 신호가
+    # (=15m 캔들 close)가 live mark 와 임계(price_divergence) 초과 괴리 시 진입 reject.
+    # OFF 면 기존(취약) 동작 = 신호가로 MARKET 체결(체결가≠평가가 desync 재발).
+    entry_live_mark_reprice_enabled: bool = True
+
+    def validate(self) -> "Settings":
+        mode = self.mode.lower()
+        if mode not in ALLOWED_MODES:
+            raise RuntimeError(
+                "Only paper or binance_virtual modes are enabled. Live trading is blocked."
+            )
+        base_url = self.binance_virtual_base_url.rstrip("/")
+        if base_url not in ALLOWED_BINANCE_VIRTUAL_BASE_URLS:
+            raise ConfigurationError("Binance virtual base URL must be an approved testnet URL")
+        if not self.symbols:
+            raise ConfigurationError("At least one symbol is required")
+        if self.starting_balance_usdt <= 0:
+            raise ConfigurationError("Starting balance must be positive")
+        if self.default_leverage < 1:
+            raise ConfigurationError("Default leverage must be at least 1x")
+        if self.max_leverage > 10:
+            raise ConfigurationError("Max leverage must not exceed 10x (scalp A+ only, paper/virtual)")
+        if self.default_leverage > self.max_leverage:
+            raise ConfigurationError("Default leverage cannot exceed max leverage")
+        if not 0 <= self.fee_rate < 0.01:
+            raise ConfigurationError("Fee rate must be between 0 and 1%")
+        if self.slippage_bps < 0:
+            raise ConfigurationError("Slippage cannot be negative")
+        if self.max_open_positions < 1:
+            raise ConfigurationError("Max open positions must be at least 1")
+        if not 0 < self.max_order_notional_pct <= 1:
+            raise ConfigurationError("Max order notional percent must be in (0, 1]")
+        if not 0 < self.max_risk_per_trade_pct < 1:
+            raise ConfigurationError("Max risk per trade percent must be in (0, 1)")
+        if self.max_risk_per_trade_pct > 0.05:
+            raise ConfigurationError("Max risk per trade must not exceed 5% (0.05)")
+        if not 0 < self.max_daily_loss_pct < 1:
+            raise ConfigurationError("Max daily loss percent must be in (0, 1)")
+        if self.max_consecutive_losses < 1:
+            raise ConfigurationError("Max consecutive losses must be at least 1")
+        if not 0 <= self.min_liquidation_buffer_pct <= 1:
+            raise ConfigurationError("Liquidation buffer percent must be in [0, 1]")
+        if self.binance_recv_window_ms <= 0:
+            raise ConfigurationError("Binance recv window must be positive")
+        if not 0 < self.swing_pyramid_leg1_qty_pct <= 1:
+            raise ConfigurationError("swing_pyramid_leg1_qty_pct must be in (0, 1]")
+        if not 0 < self.swing_pyramid_leg2_qty_pct <= 1:
+            raise ConfigurationError("swing_pyramid_leg2_qty_pct must be in (0, 1]")
+        # IMP-035 진입 차단 시간대: 둘 다 None이거나 둘 다 0~23 정수
+        ebs, ebe = self.entry_block_utc_hour_start, self.entry_block_utc_hour_end
+        if (ebs is None) != (ebe is None):
+            raise ConfigurationError(
+                "entry_block_utc_hour_start/end must both be set or both None"
+            )
+        if ebs is not None:
+            if not (0 <= ebs <= 23 and 0 <= ebe <= 23):
+                raise ConfigurationError("entry_block_utc_hours must be in 0~23")
+            if ebs > ebe:
+                raise ConfigurationError("entry_block_utc_hour_start must be <= end")
+        # Phase D — universe 옵션 검증
+        if self.universe_tier is not None:
+            tier_lc = self.universe_tier.strip().lower()
+            if tier_lc not in ("default", "extended", "custom"):
+                raise ConfigurationError(
+                    f"universe_tier must be default/extended/custom, got '{self.universe_tier}'"
+                )
+            if tier_lc == "custom" and not (self.custom_symbols and self.custom_symbols.strip()):
+                raise ConfigurationError(
+                    "universe_tier='custom' requires custom_symbols (comma-separated)"
+                )
+        if self.min_24h_volume_usdt < 0:
+            raise ConfigurationError("min_24h_volume_usdt must be >= 0")
+        if self.max_concurrent_positions < 0:
+            raise ConfigurationError("max_concurrent_positions must be >= 0")
+        if not 0 <= self.max_single_symbol_pct <= 1:
+            raise ConfigurationError("max_single_symbol_pct must be in [0, 1]")
+        if not 0 <= self.max_abs_notional_pct <= 1:
+            raise ConfigurationError("max_abs_notional_pct must be in [0, 1]")
+        if not 0 < self.correlation_block_threshold <= 1:
+            raise ConfigurationError("correlation_block_threshold must be in (0, 1]")
+        # IMP-050
+        if not 0 <= self.max_portfolio_heat_pct < 1:
+            raise ConfigurationError("max_portfolio_heat_pct must be in [0, 1)")
+        # IMP-036 심볼별 프리셋 매핑: None 또는 dict[str, str], dict 값은 PRESETS 키여야 함
+        if self.preset_per_symbol is not None:
+            if not isinstance(self.preset_per_symbol, dict):
+                raise ConfigurationError("preset_per_symbol must be a dict or None")
+            # PRESETS는 engine_presets에 정의 — 순환 import 회피 위해 지연 import
+            from engine.backtest.engine_presets import PRESETS  # noqa: WPS433
+            for sym, preset in self.preset_per_symbol.items():
+                if not isinstance(sym, str) or not isinstance(preset, str):
+                    raise ConfigurationError(
+                        "preset_per_symbol keys/values must be strings"
+                    )
+                if preset.upper() not in PRESETS:
+                    raise ConfigurationError(
+                        f"preset_per_symbol['{sym}']: unknown preset '{preset}'. "
+                        f"Available: {sorted(PRESETS.keys())}"
+                    )
+        # IMP-039 심볼별 risk multiplier: None 또는 dict[str, float in (0, 1]]
+        if self.symbol_risk_multiplier is not None:
+            if not isinstance(self.symbol_risk_multiplier, dict):
+                raise ConfigurationError("symbol_risk_multiplier must be a dict or None")
+            for sym, mult in self.symbol_risk_multiplier.items():
+                if not isinstance(sym, str):
+                    raise ConfigurationError("symbol_risk_multiplier keys must be strings")
+                try:
+                    mv = float(mult)
+                except (TypeError, ValueError) as exc:
+                    raise ConfigurationError(
+                        f"symbol_risk_multiplier['{sym}'] must be numeric"
+                    ) from exc
+                if not (0 < mv <= 1.0):
+                    raise ConfigurationError(
+                        f"symbol_risk_multiplier['{sym}']={mv} must be in (0, 1]"
+                    )
+        telegram_api_base_url = self.telegram_api_base_url.rstrip("/")
+        if not telegram_api_base_url.startswith("https://"):
+            raise ConfigurationError("Telegram API base URL must use https")
+        # IMP-372: 진입 reprice 플래그는 bool 만 허용 (env override 오타로 truthy str 주입 방지).
+        if not isinstance(self.entry_live_mark_reprice_enabled, bool):
+            raise ConfigurationError("entry_live_mark_reprice_enabled must be a bool")
+        return replace(
+            self,
+            mode=mode,
+            binance_virtual_base_url=base_url,
+            telegram_api_base_url=telegram_api_base_url,
+        )
+
+    def ensure_directories(self) -> None:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.reports_dir.mkdir(parents=True, exist_ok=True)
+
+
+def load_settings(mode: Optional[str] = None) -> Settings:
+    """Load settings from environment with an optional CLI mode override.
+
+    Trading-mode preset injection (2026-05-23):
+        CRYPTO_TRADING_MODE 환경변수가 있으면 그 모드의 권장 변수 dict 를
+        os.environ 에 *주입* (이미 사용자가 직접 set 한 변수는 그대로 보존).
+        이후 아래 _env_* helper 가 정상적으로 환경변수 → Settings 매핑.
+    """
+    # 1) Mode preset 주입 — 모든 _env_* read 이전에 실행.
+    try:
+        from config.trading_modes import apply_mode
+        apply_mode()
+    except Exception as _mode_exc:  # noqa: BLE001
+        # mode 시스템 장애는 봇 기동 차단 사유로 격상하지 않음.
+        import logging as _lg
+        _lg.getLogger(__name__).warning("trading_modes apply_mode failed: %s", _mode_exc)
+
+    selected_mode = (mode or os.getenv("BOT_MODE") or BINANCE_VIRTUAL_MODE).lower()
+    settings = Settings(
+        mode=selected_mode,
+        symbols=_env_symbols("SYMBOLS", ("BTCUSDT", "ETHUSDT")),
+        starting_balance_usdt=_env_float("STARTING_BALANCE_USDT", 10_000.0),
+        default_leverage=_env_int("DEFAULT_LEVERAGE", 3),
+        max_leverage=_env_int("MAX_LEVERAGE", 10),
+        fee_rate=_env_float("FEE_RATE", 0.0004),
+        slippage_bps=_env_float("SLIPPAGE_BPS", 1.0),
+        max_open_positions=_env_int("MAX_OPEN_POSITIONS", 2),
+        max_same_direction_positions=_env_int("MAX_SAME_DIRECTION_POSITIONS", 1),
+        max_order_notional_pct=_env_float("MAX_ORDER_NOTIONAL_PCT", 0.25),
+        max_risk_per_trade_pct=_env_float("MAX_RISK_PER_TRADE_PCT", 0.015),
+        max_daily_loss_pct=_env_float("MAX_DAILY_LOSS_PCT", 0.03),
+        max_consecutive_losses=_env_int("MAX_CONSECUTIVE_LOSSES", 3),
+        min_liquidation_buffer_pct=_env_float("MIN_LIQUIDATION_BUFFER_PCT", 0.05),
+        scan_interval_seconds=_env_int("SCAN_INTERVAL_SECONDS", 30),
+        monitor_interval_seconds=_env_int("MONITOR_INTERVAL_SECONDS", 5),
+        binance_virtual_base_url=os.getenv(
+            "BINANCE_VIRTUAL_BASE_URL", BINANCE_VIRTUAL_BASE_URL
+        ),
+        binance_recv_window_ms=_env_int("BINANCE_RECV_WINDOW_MS", 5000),
+        telegram_enabled=_env_bool("TELEGRAM_ENABLED", True),
+        telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN") or None,
+        telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID") or None,
+        coingecko_api_key=(os.getenv("COINGECKO_API_KEY") or os.getenv("COINGECKO_API") or None),
+        telegram_api_base_url=os.getenv(
+            "TELEGRAM_API_BASE_URL", "https://api.telegram.org"
+        ),
+        scalp_tp1_qty_pct=_env_float("SCALP_TP1_QTY_PCT", 0.50),
+        swing_tp1_qty_pct=_env_float("SWING_TP1_QTY_PCT", 0.33),
+        scalp_to_swing_min_profit_pct=_env_float("SCALP_TO_SWING_MIN_PROFIT_PCT", 1.5),
+        swing_pyramid_max_legs=_env_int("SWING_PYRAMID_MAX_LEGS", 2),
+        swing_pyramid_profit_pct=_env_float("SWING_PYRAMID_PROFIT_PCT", 1.0),
+        swing_pyramid_pullback_pct=_env_float("SWING_PYRAMID_PULLBACK_PCT", 0.5),
+        swing_pyramid_leg1_qty_pct=_env_float("SWING_PYRAMID_LEG1_QTY_PCT", 0.50),
+        swing_pyramid_leg2_qty_pct=_env_float("SWING_PYRAMID_LEG2_QTY_PCT", 0.30),
+        entry_block_utc_hour_start=(
+            _env_int("ENTRY_BLOCK_UTC_HOUR_START", -1)
+            if os.getenv("ENTRY_BLOCK_UTC_HOUR_START") else None
+        ),
+        entry_block_utc_hour_end=(
+            _env_int("ENTRY_BLOCK_UTC_HOUR_END", -1)
+            if os.getenv("ENTRY_BLOCK_UTC_HOUR_END") else None
+        ),
+        entry_block_mode=(
+            (os.getenv("CRYPTO_ENTRY_BLOCK_MODE") or "hard").strip().lower()
+        ),
+        entry_block_soft_penalty=_env_int("CRYPTO_ENTRY_BLOCK_SOFT_PENALTY", 0),
+        active_preset=(os.getenv("ACTIVE_PRESET") or "TRIPLE_CROWN"),
+        preset_per_symbol=_env_preset_per_symbol("PRESET_PER_SYMBOL"),
+        symbol_risk_multiplier=_env_symbol_risk_multiplier("SYMBOL_RISK_MULTIPLIER"),
+        use_websocket_cvd=_env_bool("USE_WEBSOCKET_CVD", False),
+        universe_tier=(os.getenv("CRYPTO_UNIVERSE_TIER") or None),
+        custom_symbols=(os.getenv("CRYPTO_CUSTOM_SYMBOLS") or None),
+        min_24h_volume_usdt=_env_float("CRYPTO_MIN_24H_VOLUME_USDT", 100_000_000.0),
+        max_concurrent_positions=_env_int("CRYPTO_MAX_CONCURRENT_POSITIONS", 5),
+        max_single_symbol_pct=_env_float("CRYPTO_MAX_SINGLE_SYMBOL_PCT", 0.30),
+        max_abs_notional_pct=_env_float("CRYPTO_MAX_ABS_NOTIONAL_PCT", 0.50),
+        correlation_block_threshold=_env_float(
+            "CRYPTO_CORRELATION_BLOCK_THRESHOLD", 0.80
+        ),
+        max_portfolio_heat_pct=_env_float("CRYPTO_MAX_PORTFOLIO_HEAT", 0.0),
+        # Codex 안전감사 강건화 (IMP-362~365) — default ON, OFF 로 롤백.
+        reduce_only_equity_exempt_enabled=_env_bool(
+            "CRYPTO_REDUCE_ONLY_EQUITY_EXEMPT_ENABLED", True
+        ),
+        reduce_only_symbol_exempt_enabled=_env_bool(
+            "CRYPTO_REDUCE_ONLY_SYMBOL_EXEMPT_ENABLED", True
+        ),
+        portfolio_heat_failclosed_enabled=_env_bool(
+            "CRYPTO_PORTFOLIO_HEAT_FAILCLOSED_ENABLED", True
+        ),
+        risk_state_persist_enabled=_env_bool(
+            "CRYPTO_RISK_STATE_PERSIST_ENABLED", True
+        ),
+        tp1_atomic_persist_enabled=_env_bool(
+            "CRYPTO_TP1_ATOMIC_PERSIST_ENABLED", True
+        ),
+        # IMP-372: 진입 stale 체결가 → live-mark reprice. default ON (correctness fix).
+        entry_live_mark_reprice_enabled=_env_bool(
+            "CRYPTO_ENTRY_LIVE_MARK_REPRICE_ENABLED", True
+        ),
+    )
+    return settings.validate()
+
+
+def _env_symbol_risk_multiplier(name: str) -> Optional[dict]:
+    """JSON 형식 환경변수 → dict[str, float]. 비어있거나 미설정이면 None."""
+    import json  # noqa: WPS433
+
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return None
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ConfigurationError(
+            f"{name} must be valid JSON dict (e.g. '{{\"SOLUSDT\":0.5}}')"
+        ) from exc
+    if not isinstance(parsed, dict):
+        raise ConfigurationError(f"{name} must decode to a JSON object/dict")
+    return {str(k).upper(): float(v) for k, v in parsed.items()}
+
+
+def _env_preset_per_symbol(name: str) -> Optional[dict]:
+    """JSON 형식 환경변수 → dict[str, str]. 비어있거나 미설정이면 None."""
+    import json  # noqa: WPS433
+
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return None
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ConfigurationError(
+            f"{name} must be valid JSON dict (e.g. '{{\"BTCUSDT\":\"TRIPLE_CROWN\"}}')"
+        ) from exc
+    if not isinstance(parsed, dict):
+        raise ConfigurationError(f"{name} must decode to a JSON object/dict")
+    return {str(k).upper(): str(v).upper() for k, v in parsed.items()}

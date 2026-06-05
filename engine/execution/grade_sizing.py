@@ -1,0 +1,81 @@
+"""IMP-012 — Grade-based position sizing differential.
+
+Multiplier applied to ``combined_mult`` chain inside Executor based on
+the signal's quality grade (from :mod:`engine.signal.grade`).
+
+Rationale
+---------
+Higher-grade signals (A+) have historically higher edge → allocate
+more risk per trade. Lower-grade (B) → allocate less. C is blocked
+upstream by :func:`classify_grade`.
+
+Default schedule
+----------------
+- A+ → 1.20  (+20% over base risk_pct)
+- A  → 1.00  (baseline)
+- B  → 0.75  (-25%)
+- C  → 0.00  (never reached — gate blocks C upstream)
+
+Default OFF (CLAUDE.md §0-C). Activate via
+``CRYPTO_GRADE_SIZING_ENABLED``. Tune individual tiers with
+``CRYPTO_GRADE_SIZE_A_PLUS`` / ``CRYPTO_GRADE_SIZE_A`` /
+``CRYPTO_GRADE_SIZE_B``.
+"""
+from __future__ import annotations
+
+import os
+from typing import Optional
+
+from engine.signal.grade import GRADE_A, GRADE_A_PLUS, GRADE_B, GRADE_C
+
+
+DEFAULT_A_PLUS = 1.20
+DEFAULT_A = 1.00
+DEFAULT_B = 0.75
+
+
+def is_enabled() -> bool:
+    return os.getenv("CRYPTO_GRADE_SIZING_ENABLED", "0").strip().lower() in (
+        "1", "true", "yes", "on",
+    )
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return default
+    if v < 0.0:
+        return default
+    # Soft cap to avoid runaway sizing in misconfigurations.
+    return min(v, 2.0)
+
+
+def get_multiplier(grade: Optional[str]) -> float:
+    """Resolve the multiplier for a grade. Returns 1.0 when disabled or
+    when grade is unrecognised (no-op fallback)."""
+    if not is_enabled():
+        return 1.0
+    if not grade:
+        return 1.0
+    if grade == GRADE_A_PLUS:
+        return _env_float("CRYPTO_GRADE_SIZE_A_PLUS", DEFAULT_A_PLUS)
+    if grade == GRADE_A:
+        return _env_float("CRYPTO_GRADE_SIZE_A", DEFAULT_A)
+    if grade == GRADE_B:
+        return _env_float("CRYPTO_GRADE_SIZE_B", DEFAULT_B)
+    if grade == GRADE_C:
+        return 0.0  # blocked upstream — defensive zero
+    return 1.0
+
+
+__all__ = (
+    "DEFAULT_A_PLUS",
+    "DEFAULT_A",
+    "DEFAULT_B",
+    "is_enabled",
+    "get_multiplier",
+)

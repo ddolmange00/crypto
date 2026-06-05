@@ -1,0 +1,26 @@
+# === 시크릿 (절대 커밋 금지) ===
+.env
+.env.*
+*.bak.*
+
+# === 런타임 상태 (서버 authoritative, 대용량 — 동기화 제외) ===
+data/
+reports/
+
+# === 대용량 에셋 (봇 배포 불필요) ===
+pets/
+
+# === Python ===
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# === OS / 에디터 ===
+.DS_Store
+*.log
+
+# === aibrain: 머신-로컬 락 (cross-machine 동기화 제외) ===
+.aibrain/state/locks/*.lock

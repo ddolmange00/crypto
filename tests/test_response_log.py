@@ -1,0 +1,91 @@
+"""IMP-280 3c — response_log 모듈 + TradeLogger.active_opener_keys 단위 테스트."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from engine.review import response_log as rl
+from engine.review.trade_logger import TradeLogger
+
+
+# ─── response_log ──────────────────────────────────────────────────────────
+
+def test_record_response_writes(tmp_path, monkeypatch):
+    monkeypatch.setenv("CRYPTO_RESPONSE_LOG_ENABLED", "1")
+    p = tmp_path / "response_log.jsonl"
+    rl.record_response(
+        source="static", symbol="BTCUSDT", side="LONG", signal_engine="Day15m",
+        action="BE_R", trigger="TP1 도달 → BE 이동", pair_id="abc12345",
+        decision_id="dddddddddddd", old_sl=69500.0, new_sl=70000.0,
+        price=70500.0, entry_price=70000.0, upnl_pct=0.71, hold_min=42, path=p,
+    )
+    rows = [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
+    assert len(rows) == 1
+    r = rows[0]
+    assert r["source"] == "static" and r["action"] == "BE_R"
+    assert r["pair_id"] == "abc12345" and r["decision_id"] == "dddddddddddd"
+    assert r["new_sl"] == 70000.0 and r["upnl_pct"] == 0.71
+    assert r["ts"]
+
+
+def test_record_response_disabled_noop(tmp_path, monkeypatch):
+    monkeypatch.setenv("CRYPTO_RESPONSE_LOG_ENABLED", "0")
+    p = tmp_path / "response_log.jsonl"
+    rl.record_response(source="static", symbol="BTCUSDT", action="BE_R", path=p)
+    assert not p.exists()
+
+
+def test_record_response_fail_soft(monkeypatch):
+    monkeypatch.setenv("CRYPTO_RESPONSE_LOG_ENABLED", "1")
+    # 쓰기 불가 경로 → 예외 없이 조용히 넘어감
+    rl.record_response(source="static", symbol="BTCUSDT", action="X",
+                       path=Path("/nonexistent_dir_xyz/sub/r.jsonl"))
+
+
+# ─── active_opener_keys ──────────────────────────────────────────────────
+
+def test_active_opener_keys_returns_open_position_keys(tmp_path):
+    tl = TradeLogger(log_path=tmp_path / "log.json")
+    tl.log_trade(symbol="BTCUSDT", side="BUY", direction="LONG", qty=0.1, price=70000.0,
+                 signal="Day15m", decision_id="deadbeef0001")
+    keys = tl.active_opener_keys("BTCUSDT", "LONG")
+    assert keys["decision_id"] == "deadbeef0001"
+    assert keys["pair_id"]  # opener id present
+
+
+def test_active_opener_keys_empty_when_none(tmp_path):
+    tl = TradeLogger(log_path=tmp_path / "log.json")
+    assert tl.active_opener_keys("ETHUSDT", "LONG") == {}
+
+
+def test_active_opener_keys_empty_after_close(tmp_path):
+    tl = TradeLogger(log_path=tmp_path / "log.json")
+    tl.log_trade(symbol="BTCUSDT", side="BUY", direction="LONG", qty=0.1, price=70000.0,
+                 signal="Day15m", decision_id="d1")
+    # 청산 → opener 의 pair_id 채워짐 → 더 이상 active opener 아님
+    tl.log_trade(symbol="BTCUSDT", side="SELL", direction="LONG", qty=0.1, price=71000.0,
+                 signal="Day15m", note="full_close")
+    assert tl.active_opener_keys("BTCUSDT", "LONG") == {}
+
+
+def test_record_response_via_monitor_method(tmp_path, monkeypatch):
+    """IMP-280 3c: PositionMonitor._record_response → response_log (join 키 포함)."""
+    monkeypatch.setenv("CRYPTO_RESPONSE_LOG_ENABLED", "1")
+    monkeypatch.setattr(rl, "_PATH", tmp_path / "rl.jsonl")
+    from engine.execution.position_monitor import PositionMonitor
+    from engine.execution.base import PositionSide
+    pm = PositionMonitor(broker=None, settings=None)
+    pos = type("P", (), {
+        "side": PositionSide.LONG, "entry_price": 70000.0,
+        "opened_at": None, "signal_engine": "Day15m",
+    })()
+    pm._record_response(
+        "BTCUSDT", pos, action="BE_R", trigger="BE-R (+R 도달)", mark=70500.0,
+        keys={"pair_id": "pp1", "decision_id": "dd1"}, old_sl=69500.0, new_sl=70000.0)
+    rows = [json.loads(l) for l in (tmp_path / "rl.jsonl").read_text().splitlines() if l.strip()]
+    assert len(rows) == 1
+    r = rows[0]
+    assert r["action"] == "BE_R" and r["source"] == "static"
+    assert r["pair_id"] == "pp1" and r["decision_id"] == "dd1"
+    assert r["side"] == "LONG" and r["signal_engine"] == "Day15m"
+    assert r["new_sl"] == 70000.0 and r["upnl_pct"] == 0.7143

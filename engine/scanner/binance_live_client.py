@@ -1,0 +1,488 @@
+"""Binance USD-M Futures public REST client for live market data.
+
+Uses only unauthenticated public endpoints — no API key required.
+Implements a 60-second per-symbol/per-endpoint TTL cache to avoid
+hammering Binance rate limits during multi-symbol scans.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+from engine.scanner.market_data import Candle
+
+BINANCE_FAPI_BASE = "https://fapi.binance.com"
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return default
+
+
+# Stale 임계 (코인은 24/7 → 본장 가드 없이 순수 시간차):
+#  - WARN: 5분 (API 폴링 stalled 의심)
+#  - BLOCK: 15분 (호출자가 차단/거부 권장)
+# 환경변수 override 가능 — `CRYPTO_STALE_PRICE_WARN_SEC` / `CRYPTO_STALE_PRICE_BLOCK_SEC`
+def _stale_warn_sec() -> int:
+    return _env_int("CRYPTO_STALE_PRICE_WARN_SEC", 300)
+
+
+def _stale_block_sec() -> int:
+    return _env_int("CRYPTO_STALE_PRICE_BLOCK_SEC", 900)
+
+
+def ticker_price_v2_enabled() -> bool:
+    """Symbol Price Ticker V2 사용 여부(codex S2 2026-06-04). V1(/fapi/v1/ticker/price)은
+    Binance deprecated. 실측: /fapi/v2/ticker/price 응답 schema 동일({symbol,price,time}),
+    testnet/mainnet 둘 다 200. CRYPTO_TICKER_PRICE_V2=0 으로 V1 즉시 롤백."""
+    raw = os.getenv("CRYPTO_TICKER_PRICE_V2", "1")
+    return raw.strip().lower() not in ("0", "", "false", "no", "off")
+
+
+def compute_staleness_meta(
+    response_time_ms: Optional[int],
+    now_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """API 응답 timestamp (ms) → stale 메타 dict.
+
+    Returns
+    -------
+    dict with keys:
+      - as_of_utc: ISO8601 응답 시각 (없으면 None)
+      - now_utc: ISO8601 현재 시각
+      - age_seconds: float (응답 ↔ 현재 차이)
+      - is_stale: bool (warn 초과)
+      - is_blocked: bool (block 초과)
+      - warn_threshold_sec / block_threshold_sec
+    """
+    now = now_utc or datetime.now(timezone.utc)
+    age: Optional[float] = None
+    as_of: Optional[str] = None
+    if response_time_ms is not None:
+        try:
+            t = float(response_time_ms) / 1000.0
+            as_of_dt = datetime.fromtimestamp(t, tz=timezone.utc)
+            as_of = as_of_dt.isoformat()
+            age = (now - as_of_dt).total_seconds()
+        except (TypeError, ValueError, OSError):
+            pass
+    warn = _stale_warn_sec()
+    block = _stale_block_sec()
+    # 응답에 timestamp 없으면 stale 판정 불가 → False (호출자 책임)
+    is_stale = age is not None and age >= warn
+    is_blocked = age is not None and age >= block
+    return {
+        "as_of_utc": as_of,
+        "now_utc": now.isoformat(),
+        "age_seconds": age,
+        "is_stale": is_stale,
+        "is_blocked": is_blocked,
+        "warn_threshold_sec": warn,
+        "block_threshold_sec": block,
+    }
+
+_INTERVAL_MINUTES: Dict[str, int] = {
+    "1m": 1, "3m": 3, "5m": 5, "15m": 15, "30m": 30,
+    "1h": 60, "2h": 120, "4h": 240, "6h": 360, "8h": 480,
+    "12h": 720, "1d": 1440, "3d": 4320, "1w": 10080,
+}
+
+_DEFAULT_TIMEOUT = 10
+
+
+class BinanceLiveClient:
+    """Unauthenticated Binance Futures public data client.
+
+    All methods return empty/None gracefully on network failure so that the
+    rest of the pipeline can degrade rather than crash.
+    """
+
+    _filter_cache: Dict[str, Dict[str, float]] = {}
+
+    def __init__(self, cache_ttl_seconds: int = 60) -> None:
+        self._cache_ttl = cache_ttl_seconds
+        self._cache: Dict[str, Tuple[float, Any]] = {}
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
+
+    def get_candles(
+        self, symbol: str, interval: str, limit: int = 100
+    ) -> List[Candle]:
+        key = f"klines:{symbol}:{interval}:{limit}"
+        cached = self._get_cache(key)
+        if cached is not None:
+            return cached
+        params = f"symbol={symbol}&interval={interval}&limit={limit}"
+        raw = self._get(f"/fapi/v1/klines?{params}")
+        if raw is None:
+            return []
+        candles = [self._parse_kline(row) for row in raw]
+        self._set_cache(key, candles)
+        return candles
+
+    def get_klines_range(
+        self,
+        symbol: str,
+        interval: str,
+        start_time: int,
+        end_time: int,
+        limit: int = 500,
+    ) -> Optional[List[Candle]]:
+        """Historical klines for an explicit ``[start_time, end_time]`` window (epoch ms).
+
+        Unlike :meth:`get_candles` (most-recent ``limit`` only), this passes
+        Binance's ``startTime``/``endTime`` params so callers can fetch klines
+        for a *past* window — required to reconstruct post-exit price action on
+        trades that closed beyond the recent-candle horizon.
+
+        Returns
+        -------
+        list[Candle] | None
+            Parsed candles whose openTime falls inside the window (ascending
+            from ``start_time``). Returns ``None`` on a network/HTTP failure so
+            the caller can tell a *fetch failure* apart from an *empty range*
+            (which returns ``[]``). Does not cache ``None`` (failures).
+        """
+        st, et, lim = int(start_time), int(end_time), int(limit)
+        key = f"klines_range:{symbol}:{interval}:{st}:{et}:{lim}"
+        cached = self._get_cache(key)
+        if cached is not None:
+            return cached
+        params = (
+            f"symbol={symbol}&interval={interval}"
+            f"&startTime={st}&endTime={et}&limit={lim}"
+        )
+        raw = self._get(f"/fapi/v1/klines?{params}")
+        if not isinstance(raw, list):
+            return None  # network/HTTP failure — caller distinguishes from empty []
+        candles = [self._parse_kline(row) for row in raw]
+        self._set_cache(key, candles)
+        return candles
+
+    def get_mark_price(self, symbol: str) -> Optional[float]:
+        raw = self._get_premium_index(symbol)
+        if raw is None:
+            return None
+        return float(raw.get("markPrice", 0) or 0)
+
+    def get_last_price(self, symbol: str) -> Optional[float]:
+        """최근 체결가 (/fapi/v2/ticker/price, V1 deprecated) — 차트 lastPrice. TP/SL 트리거용.
+
+        testnet markPrice(premiumIndex)가 유동성 얇아 lastPrice 와 괴리/튐 → 차트
+        기준가(체결가)로 발화하기 위함(IMP 2026-06-01, 주인님 결정).
+        엔드포인트 버전: V2 기본(ticker_price_v2_enabled). 응답 schema 는 V1/V2 동일.
+        """
+        # codex S3: 캐시 키에 endpoint version 포함 — 플래그 런타임 flip(v2↔v1) 시
+        # 직전 버전 캐시값이 TTL 동안 반환되는 롤백 경로 혼선 방지.
+        ver = "v2" if ticker_price_v2_enabled() else "v1"
+        key = f"lastprice:{ver}:{symbol}"
+        cached = self._get_cache(key)
+        if cached is not None:
+            return cached
+        raw = self._get(f"/fapi/{ver}/ticker/price?symbol={symbol}")
+        if raw is None:
+            return None
+        try:
+            price = float(raw.get("price", 0) or 0)
+        except (TypeError, ValueError):
+            return None
+        # codex S1(방어): NaN/Inf(API 가 'NaN'/'Infinity' 문자열 반환 시 float() 통과) 차단 —
+        # price<=0 가드는 NaN<=0==False 로 NaN 을 못 거름(0-C NaN 검증 의무).
+        if not math.isfinite(price) or price <= 0:
+            return None
+        self._set_cache(key, price)
+        return price
+
+    def get_mark_price_with_meta(self, symbol: str) -> Optional[Dict[str, Any]]:
+        """Mark price + stale 메타 (Phase C — 운영 안전성).
+
+        Returns
+        -------
+        dict with `value`, `is_stale`, `is_blocked`, `as_of_utc`, `age_seconds`
+        등. 호출 실패 시 None.
+
+        호출자는 `is_blocked=True` 시 진입 차단 권장.
+        코인은 24/7 라 본장 가드 X — 시간 차이만 검증.
+        """
+        raw = self._get_premium_index(symbol)
+        if raw is None:
+            return None
+        value = float(raw.get("markPrice", 0) or 0)
+        ts_ms = raw.get("time")
+        meta = compute_staleness_meta(ts_ms)
+        return {
+            "value": value,
+            "symbol": symbol,
+            **meta,
+        }
+
+    def get_premium_index_with_meta(self, symbol: str) -> Optional[Dict[str, Any]]:
+        """premiumIndex 전체 페이로드 + stale 메타.
+
+        funding_rate / markPrice 둘 다 stale 검증 필요 시 사용.
+        """
+        raw = self._get_premium_index(symbol)
+        if raw is None:
+            return None
+        ts_ms = raw.get("time")
+        meta = compute_staleness_meta(ts_ms)
+        return {
+            "data": raw,
+            "symbol": symbol,
+            **meta,
+        }
+
+    def get_funding_rate(self, symbol: str) -> Optional[float]:
+        raw = self._get_premium_index(symbol)
+        if raw is None:
+            return None
+        return float(raw.get("lastFundingRate", 0) or 0)
+
+    def _get_premium_index(self, symbol: str) -> Optional[dict]:
+        """Fetch /fapi/v1/premiumIndex with single shared cache key.
+
+        codex S2 점검(2026-06-04): /fapi/v2/premiumIndex 는 미존재(실측 HTTP 404) → V1 유지.
+        get_mark_price/get_funding_rate 모두 이 경로 공유(markPrice/lastFundingRate).
+        """
+        key = f"premium:{symbol}"
+        cached = self._get_cache(key)
+        if cached is not None:
+            return cached
+        raw = self._get(f"/fapi/v1/premiumIndex?symbol={symbol}")
+        if raw is None:
+            return None
+        self._set_cache(key, raw)
+        return raw
+
+    def get_open_interest(self, symbol: str) -> Optional[float]:
+        """Current open interest in coin units."""
+        key = f"oi:{symbol}"
+        cached = self._get_cache(key)
+        if cached is not None:
+            return cached
+        raw = self._get(f"/fapi/v1/openInterest?symbol={symbol}")
+        if raw is None:
+            return None
+        oi = float(raw.get("openInterest", 0) or 0)
+        self._set_cache(key, oi)
+        return oi
+
+    def get_open_interest_change_pct(
+        self, symbol: str, period: str = "1h"
+    ) -> Optional[float]:
+        """% change in OI over the specified period from history endpoint.
+
+        Parameters
+        ----------
+        symbol:
+            Trading pair, e.g. ``"BTCUSDT"``.
+        period:
+            Binance openInterestHist period string.
+            Supported: ``5m``, ``15m``, ``30m``, ``1h``, ``2h``, ``4h``,
+            ``6h``, ``12h``, ``1d``.  Defaults to ``"1h"``.
+
+        Returns
+        -------
+        float | None
+            % change between the two most recent OI data points for the given
+            period, or ``None`` if data is unavailable.
+        """
+        key = f"oi_chg:{symbol}:{period}"
+        cached = self._get_cache(key)
+        if cached is not None:
+            return cached
+        params = f"symbol={symbol}&period={period}&limit=2"
+        raw = self._get(f"/futures/data/openInterestHist?{params}")
+        if not raw or len(raw) < 2:
+            return None
+        prev_oi = float(raw[0].get("sumOpenInterest", 0) or 0)
+        curr_oi = float(raw[1].get("sumOpenInterest", 0) or 0)
+        if prev_oi == 0:
+            return None
+        change_pct = (curr_oi - prev_oi) / prev_oi * 100
+        self._set_cache(key, change_pct)
+        return change_pct
+
+    def get_long_short_ratio(self, symbol: str) -> Optional[float]:
+        key = f"lsr:{symbol}"
+        cached = self._get_cache(key)
+        if cached is not None:
+            return cached
+        params = f"symbol={symbol}&period=5m&limit=1"
+        raw = self._get(f"/futures/data/globalLongShortAccountRatio?{params}")
+        if not raw:
+            return None
+        ratio = float(raw[0].get("longShortRatio", 0) or 0)
+        self._set_cache(key, ratio)
+        return ratio
+
+    def get_symbol_filters(self, symbol: str) -> Dict[str, float]:
+        """Binance Futures exchangeInfo에서 symbol 필터를 반환한다.
+
+        Returns
+        -------
+        dict with keys:
+            ``step_size``    — LOT_SIZE stepSize (0.0 if unavailable)
+            ``min_qty``      — LOT_SIZE minQty   (0.0 if unavailable)
+            ``tick_size``    — PRICE_FILTER tickSize (0.0 if unavailable)
+            ``min_notional`` — MIN_NOTIONAL notional (0.0 if unavailable)
+
+        결과는 클래스 변수 ``_filter_cache``에 영구 캐싱된다
+        (exchangeInfo는 거의 변경되지 않으므로 세션 내 1회 조회로 충분).
+        """
+        if symbol in BinanceLiveClient._filter_cache:
+            return BinanceLiveClient._filter_cache[symbol]
+
+        raw = self._get("/fapi/v1/exchangeInfo")
+        result: Dict[str, float] = {
+            "step_size": 0.0,
+            "min_qty": 0.0,
+            "tick_size": 0.0,
+            "min_notional": 0.0,
+        }
+        if not isinstance(raw, dict):
+            return result
+
+        symbols_info = raw.get("symbols", [])
+        target = next(
+            (s for s in symbols_info if s.get("symbol") == symbol),
+            None,
+        )
+        if target is None:
+            return result
+
+        for f in target.get("filters", []):
+            ft = f.get("filterType", "")
+            if ft == "LOT_SIZE":
+                try:
+                    result["step_size"] = float(f.get("stepSize", 0) or 0)
+                    result["min_qty"] = float(f.get("minQty", 0) or 0)
+                except (TypeError, ValueError):
+                    pass
+            elif ft == "PRICE_FILTER":
+                try:
+                    result["tick_size"] = float(f.get("tickSize", 0) or 0)
+                except (TypeError, ValueError):
+                    pass
+            elif ft == "MIN_NOTIONAL":
+                try:
+                    result["min_notional"] = float(f.get("notional", 0) or 0)
+                except (TypeError, ValueError):
+                    pass
+
+        BinanceLiveClient._filter_cache[symbol] = result
+        return result
+
+    def get_orderbook(self, symbol: str, limit: int = 20) -> Optional[dict]:
+        key = f"book:{symbol}:{limit}"
+        cached = self._get_cache(key)
+        if cached is not None:
+            return cached
+        raw = self._get(f"/fapi/v1/depth?symbol={symbol}&limit={limit}")
+        if raw is None:
+            return None
+        try:
+            asks = raw.get("asks", [])
+            bids = raw.get("bids", [])
+            # Preserve up to `limit` levels (10+ supported) so OBI consumers
+            # can configure depth_level independent of legacy [:10] truncation.
+            book = {
+                "ticker": symbol,
+                "ask_prices": [float(row[0]) for row in asks[:limit]],
+                "ask_volumes": [float(row[1]) for row in asks[:limit]],
+                "bid_prices": [float(row[0]) for row in bids[:limit]],
+                "bid_volumes": [float(row[1]) for row in bids[:limit]],
+            }
+            self._set_cache(key, book)
+            return book
+        except (IndexError, TypeError, ValueError):
+            return None
+
+    def get_recent_trades(
+        self, symbol: str, limit: int = 100
+    ) -> Optional[List[Dict[str, Any]]]:
+        """Return recent public futures trades (key-less).
+
+        Hits ``/fapi/v1/trades?symbol=...&limit=...``. Each trade dict carries
+        Binance's ``isBuyerMaker`` flag — when ``False`` the **taker** was the
+        buyer (aggressive buy), when ``True`` the taker was the seller
+        (aggressive sell). That mapping is what lets us compute the Trade
+        Flow Imbalance (TFI).
+
+        Returns ``None`` on network/parse failure so callers can degrade.
+        """
+        key = f"trades:{symbol}:{limit}"
+        cached = self._get_cache(key)
+        if cached is not None:
+            return cached
+        raw = self._get(f"/fapi/v1/trades?symbol={symbol}&limit={limit}")
+        if raw is None or not isinstance(raw, list):
+            return None
+        try:
+            trades: List[Dict[str, Any]] = []
+            for row in raw:
+                trades.append({
+                    "price": float(row["price"]),
+                    "qty": float(row["qty"]),
+                    "quote_qty": float(row.get("quoteQty", 0.0) or 0.0),
+                    "time": int(row.get("time", 0) or 0),
+                    "is_buyer_maker": bool(row.get("isBuyerMaker", False)),
+                })
+            self._set_cache(key, trades)
+            return trades
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    # ------------------------------------------------------------------
+    # Internals
+    # ------------------------------------------------------------------
+
+    def _parse_kline(self, row: list) -> Candle:
+        ts_ms = int(row[0])
+        return Candle(
+            timestamp=datetime.fromtimestamp(ts_ms / 1000, tz=timezone.utc),
+            open=float(row[1]),
+            high=float(row[2]),
+            low=float(row[3]),
+            close=float(row[4]),
+            volume=float(row[5]),
+        )
+
+    def _get(self, path: str) -> Any:
+        url = f"{BINANCE_FAPI_BASE}{path}"
+        try:
+            req = urllib.request.Request(
+                url,
+                headers={"User-Agent": "CryptoProject/1.0"},
+            )
+            with urllib.request.urlopen(req, timeout=_DEFAULT_TIMEOUT) as resp:
+                return json.loads(resp.read().decode())
+        except (urllib.error.URLError, urllib.error.HTTPError, json.JSONDecodeError, OSError):
+            return None
+
+    def _get_cache(self, key: str) -> Any:
+        entry = self._cache.get(key)
+        if entry is None:
+            return None
+        ts, value = entry
+        if time.monotonic() - ts > self._cache_ttl:
+            del self._cache[key]
+            return None
+        return value
+
+    def _set_cache(self, key: str, value: Any) -> None:
+        self._cache[key] = (time.monotonic(), value)

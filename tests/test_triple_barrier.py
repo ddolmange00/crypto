@@ -1,0 +1,159 @@
+"""Tests for engine.execution.triple_barrier — Lopez de Prado (2018).
+
+⭐ 2026-05-23 cranky-wilbur Phase A.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from engine.execution.base import Position, PositionSide, TradeStyle
+from engine.execution.triple_barrier import (
+    evaluate_triple_barrier,
+    get_max_hold_minutes,
+    is_enabled,
+    ExitDecision,
+)
+
+
+def _make_position(
+    side: PositionSide = PositionSide.LONG,
+    tp1: float | None = 66000.0,
+    tp2: float | None = 67000.0,
+    tp1_hit: bool = False,
+    style: TradeStyle = TradeStyle.SCALP,
+    opened_at: datetime | None = None,
+) -> Position:
+    return Position(
+        symbol="BTCUSDT",
+        quantity=0.1,
+        entry_price=65000.0,
+        leverage=3,
+        side=side,
+        stop_loss=64000.0,
+        take_profit_1=tp1,
+        take_profit_2=tp2,
+        tp1_hit=tp1_hit,
+        trade_style=style,
+        opened_at=opened_at or datetime.now(timezone.utc),
+    )
+
+
+# ── TP1 ───────────────────────────────────────────────────────────────────────
+
+def test_tp1_hit_long():
+    """long: 현재가 ≥ TP1, tp1_hit=False → ExitDecision('tp1')."""
+    pos = _make_position(tp1_hit=False)
+    decision = evaluate_triple_barrier(pos, current_price=66100.0)
+    assert decision is not None
+    assert decision.reason == "tp1"
+    assert decision.full_exit is False
+
+
+def test_tp1_hit_short():
+    """short: 현재가 ≤ TP1 → 'tp1'."""
+    pos = _make_position(
+        side=PositionSide.SHORT,
+        tp1=64000.0, tp2=63000.0,
+    )
+    decision = evaluate_triple_barrier(pos, current_price=63900.0)
+    assert decision is not None
+    assert decision.reason == "tp1"
+
+
+def test_tp1_skipped_when_partial_done():
+    """partial_tp1_done=True → TP1 skip (중복 차단)."""
+    pos = _make_position(tp1_hit=False)
+    pos.partial_tp1_done = True
+    decision = evaluate_triple_barrier(pos, current_price=66100.0)
+    # TP2 평가 대상 아님 (tp1_hit=False) + TP1 skip → None
+    assert decision is None or decision.reason != "tp1"
+
+
+# ── TP2 ───────────────────────────────────────────────────────────────────────
+
+def test_tp2_hit_after_tp1():
+    """tp1_hit=True, 현재가 ≥ TP2 → 'tp2' full_exit."""
+    pos = _make_position(tp1_hit=True)
+    decision = evaluate_triple_barrier(pos, current_price=67100.0)
+    assert decision is not None
+    assert decision.reason == "tp2"
+    assert decision.full_exit is True
+
+
+def test_tp2_skipped_without_tp1():
+    """tp1_hit=False → TP2 평가 skip (TP1 우선)."""
+    pos = _make_position(tp1_hit=False)
+    decision = evaluate_triple_barrier(pos, current_price=67500.0)
+    # TP1 먼저 트리거 (66000 hit), TP2 아님
+    assert decision is not None
+    assert decision.reason == "tp1"
+
+
+# ── Time stop ─────────────────────────────────────────────────────────────────
+
+def test_time_stop_scalp_60min(monkeypatch):
+    """scalp 60min 초과 → 'time_stop' full_exit."""
+    monkeypatch.setenv("CRYPTO_MAX_HOLD_SCALP_MIN", "60")
+    opened = datetime.now(timezone.utc) - timedelta(minutes=65)
+    pos = _make_position(
+        style=TradeStyle.SCALP,
+        opened_at=opened,
+    )
+    # TP1 미달 가격
+    decision = evaluate_triple_barrier(pos, current_price=65100.0)
+    assert decision is not None
+    assert decision.reason == "time_stop"
+    assert decision.full_exit is True
+
+
+def test_time_stop_swing_1440min(monkeypatch):
+    """swing 1440min 임계값 적용."""
+    monkeypatch.setenv("CRYPTO_MAX_HOLD_SWING_MIN", "1440")
+    assert get_max_hold_minutes(TradeStyle.SWING) == 1440
+    opened = datetime.now(timezone.utc) - timedelta(minutes=1450)
+    pos = _make_position(
+        style=TradeStyle.SWING,
+        opened_at=opened,
+    )
+    decision = evaluate_triple_barrier(pos, current_price=65100.0)
+    assert decision is not None
+    assert decision.reason == "time_stop"
+
+
+def test_time_stop_not_triggered():
+    """보유시간 < max_hold → None (또는 TP1/TP2)."""
+    pos = _make_position(opened_at=datetime.now(timezone.utc))
+    # TP1 미달 가격
+    decision = evaluate_triple_barrier(pos, current_price=65100.0, holding_minutes=10)
+    assert decision is None
+
+
+def test_time_stop_explicit_holding_minutes():
+    """holding_minutes 인자로 직접 전달 시 opened_at 무시."""
+    pos = _make_position()
+    decision = evaluate_triple_barrier(
+        pos, current_price=65100.0, holding_minutes=120,
+    )
+    # 120 >= scalp 60 → time_stop
+    assert decision is not None
+    assert decision.reason == "time_stop"
+
+
+# ── Disabled ──────────────────────────────────────────────────────────────────
+
+def test_disabled(monkeypatch):
+    """CRYPTO_TRIPLE_BARRIER_ENABLED=0 → None."""
+    monkeypatch.setenv("CRYPTO_TRIPLE_BARRIER_ENABLED", "0")
+    assert is_enabled() is False
+    pos = _make_position()
+    decision = evaluate_triple_barrier(pos, current_price=67500.0)
+    assert decision is None
+
+
+def test_invalid_current_price():
+    """current_price <= 0 → None."""
+    pos = _make_position()
+    assert evaluate_triple_barrier(pos, current_price=0) is None
+    assert evaluate_triple_barrier(pos, current_price=-100) is None

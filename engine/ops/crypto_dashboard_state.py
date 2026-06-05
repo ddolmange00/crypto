@@ -1,0 +1,2997 @@
+"""IMP-277 — Crypto dashboard state producer + system-health/diagnostics engine.
+
+통합 대시보드(V3) 가 읽을 ``crypto_dashboard.v2`` JSON 1개를 export 한다.
+
+이 모듈은 두 갈래의 데이터를 한 contract 로 합친다.
+
+1. **status / analysis** — STOCKBOT_V2 ``web/backend/pnl_server.py`` 의 crypto 집계
+   로직을 *그대로* 포팅한 것이다. (``_parse_order_log`` / ``load_crypto_data`` /
+   ``_fetch_testnet_usdt_balance`` / paired trade log / entry-algorithm 통계 /
+   7개 분석 endpoint 의 data builder). V2 대시보드와 **동일 수치**를 보장한다.
+2. **system / diagnostics / alerts** — CRYPTO 의 관측·진단 소스(healthcheck /
+   kill_switch / regime_state / trade_journal 블록이벤트 / shadow ghosted)를 종합해
+   "지금 어떻게 돌아가는지, 뭘 손봐야 하는지" 를 health-alert 로 도출한다.
+
+설계 원칙
+---------
+- 순수 빌더(``build_*`` / ``load_crypto_*``)는 데이터/경로만 받아 contract 조각을
+  만든다(단위테스트 가능).
+- 파일 reader 는 방어적(없음/손상 → 안전 기본값, 절대 raise 안 함).
+- read-only — 주문/리스크/정책 변경 없음. 대시보드 export 전용.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import importlib.util
+import json
+import logging
+import math
+import os
+import re
+import time
+from collections import defaultdict, deque
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+from engine.scanner.binance_live_client import ticker_price_v2_enabled
+
+logger = logging.getLogger("crypto.dashboard_state")
+
+CRYPTO_DASHBOARD_SCHEMA = "crypto_dashboard.v2"
+
+_KST = timezone(timedelta(hours=9))
+KST = _KST  # V2 alias (포팅된 로직이 KST 이름 사용)
+
+
+# ─── project root + 데이터 파일 경로 (V2 pnl_server 미러) ────────────────────
+#   pnl_server 는 외부 서버이므로 _CRYPTO_PROJECT 하드코딩 절대경로를 썼지만, 본
+#   모듈은 CRYPTO_PROJECT *안* 에서 실행되므로 패키지 루트를 기준으로 잡는다.
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+@dataclass(frozen=True)
+class CryptoPaths:
+    """V2 가 읽는 crypto 데이터 파일 경로 묶음 (테스트시 override 용)."""
+
+    project_root: Path
+    log_paper: Path
+    log_virtual: Path
+    paired_log: Path
+    trade_journal: Path
+    ai_actions: Path
+    backtest_queue: Path
+    shadow_trades: Path
+    trade_reviews: Path
+    env_path: Path
+    tier_classifier: Path
+    policy_lab: Path
+    engine_presets: Path
+
+    @classmethod
+    def default(cls, project_root: Optional[Path] = None) -> "CryptoPaths":
+        root = Path(project_root) if project_root is not None else _PROJECT_ROOT
+        return cls(
+            project_root=root,
+            log_paper=root / "reports" / "paper_orders.jsonl",
+            log_virtual=root / "reports" / "binance_virtual_orders.jsonl",
+            paired_log=root / "data" / "trade_log.json",
+            trade_journal=root / "reports" / "trade_journal.jsonl",
+            ai_actions=root / "data" / "ai_native_actions.jsonl",
+            backtest_queue=root / "data" / "backtest_queue.jsonl",
+            shadow_trades=root / "data" / "shadow_trades.jsonl",
+            trade_reviews=root / "data" / "trade_reviews.jsonl",
+            env_path=root / ".env",
+            tier_classifier=root / "engine" / "signal" / "tier_classifier.py",
+            policy_lab=root / "engine" / "policy" / "shadow_policy_lab.py",
+            engine_presets=root / "engine" / "backtest" / "engine_presets.py",
+        )
+
+
+# ─── V2 engine-label 메타 (pnl_server 와 동일) ──────────────────────────────
+
+_CRYPTO_ENGINE_LABELS = {
+    "TrendPullbackSignalEngine": "TrendPullback",
+    "BreakdownSignalEngine": "Breakdown",
+    "VolatilityContractionSignalEngine": "Volatility",
+    "LiquidationRecoverSignalEngine": "LiquidationRecover",
+    "FundingFlowSignalEngine": "FundingFlow",
+    "FibonacciPullbackSignalEngine": "FibonacciPullback",
+    "MomentumBurstSignalEngine": "MomentumBurst",
+    "ElliottWaveSignalEngine": "ElliottWave",
+    "VWAPReclaimSignalEngine": "VWAPReclaim",
+    "CVDDivergenceSignalEngine": "CVDDivergence",
+    "FundingContrarianSignalEngine": "FundingContrarian",
+    "WyckoffSpringEngine": "WyckoffSpring",
+    "WyckoffUTADEngine": "WyckoffUTAD",
+    "FVGSignalEngine": "FVG",
+    "Scalp1mSignalEngine": "Scalp1m",
+    "Scalp3mSignalEngine": "Scalp3m",
+    "Day5mSignalEngine": "Day5m",
+    "Day15mSignalEngine": "Day15m",
+    "AlBrooksSecondEntryEngine": "AlBrooks2ndEntry",
+    "KeltnerRSISignalEngine": "KeltnerRSI",
+    "Scalp1mAlmaSignalEngine": "Scalp1mALMA",
+    "LiquidityGapSignalEngine": "LiquidityGap",
+    "CrowdedSqueezeSignalEngine": "CrowdedSqueeze",
+    "DonchianVolumeBreakoutSignalEngine": "DonchianVolumeBreakout",
+    "SessionRangeBreakoutSignalEngine": "SessionRangeBreakout",
+    "LongShortRatioExtremeEngine": "LongShortRatioExtreme",
+    "HTFSwingFailureEngine": "HTFSwingFailure",
+    "FearGreedExtremeEngine": "FearGreedExtreme",
+}
+_CRYPTO_ENGINE_DESCRIPTIONS = {
+    "TrendPullback": "추세 눌림 진입",
+    "Breakdown": "하락 이탈 숏",
+    "Volatility": "BB 스퀴즈 돌파",
+    "LiquidationRecover": "청산 후 회복 반등",
+    "FundingFlow": "중립 펀딩 + OI 확장",
+    "FibonacciPullback": "0.5~0.618 되돌림",
+    "MomentumBurst": "MACD/Stoch/거래량 모멘텀",
+    "ElliottWave": "1-2파 이후 3파 추세",
+    "VWAPReclaim": "VWAP 회복/거부",
+    "CVDDivergence": "CVD-가격 다이버전스",
+    "FundingContrarian": "극단 펀딩 역추세",
+    "WyckoffSpring": "스프링 반등",
+    "WyckoffUTAD": "상단 거짓 돌파 숏",
+    "FVG": "FVG 중간값 재방문",
+    "Scalp1m": "1분 EMA/Stoch 단타",
+    "Scalp3m": "3분 BB/RSI 평균회귀",
+    "Day5m": "5분 추세 전환",
+    "Day15m": "15분 HTF 정렬",
+    "AlBrooks2ndEntry": "손절 후 2차 진입",
+    "KeltnerRSI": "Keltner + RSI 평균회귀",
+    "Scalp1mALMA": "ALMA/Stoch 1분 단타",
+    "LiquidityGap": "유동성 갭 회귀/돌파",
+    "CrowdedSqueeze": "군중 쏠림 + 스퀴즈",
+    "DonchianVolumeBreakout": "Donchian 돌파 + 거래량",
+    "SessionRangeBreakout": "세션 범위 돌파",
+    "LongShortRatioExtreme": "롱숏 비율 극단",
+    "HTFSwingFailure": "상위TF 스윙 실패 반전",
+    "FearGreedExtreme": "공포탐욕 극단 역추세",
+    "ADOPTED": "거래소 기존 포지션 입양 기록",
+}
+_CRYPTO_RUNTIME_ENGINE_CLASSES = (
+    "LiquidationRecoverSignalEngine",
+    "TrendPullbackSignalEngine",
+    "BreakdownSignalEngine",
+    "FibonacciPullbackSignalEngine",
+    "MomentumBurstSignalEngine",
+    "ElliottWaveSignalEngine",
+    "VWAPReclaimSignalEngine",
+    "CVDDivergenceSignalEngine",
+    "FundingContrarianSignalEngine",
+    "VolatilityContractionSignalEngine",
+    "FundingFlowSignalEngine",
+    "WyckoffSpringEngine",
+    "WyckoffUTADEngine",
+    "FVGSignalEngine",
+    "Scalp1mSignalEngine",
+    "Scalp3mSignalEngine",
+    "Day5mSignalEngine",
+    "Day15mSignalEngine",
+    "AlBrooksSecondEntryEngine",
+)
+_CRYPTO_OPTIONAL_ENGINE_FLAGS = (
+    ("CRYPTO_KELTNER_RSI_ENABLED", "KeltnerRSISignalEngine"),
+    ("CRYPTO_ALMA_STOCH_ENABLED", "Scalp1mAlmaSignalEngine"),
+    ("CRYPTO_LIQUIDITY_GAP_ENABLED", "LiquidityGapSignalEngine"),
+    ("CRYPTO_CROWDED_SQUEEZE_ENABLED", "CrowdedSqueezeSignalEngine"),
+    ("CRYPTO_DONCHIAN_VOLUME_ENABLED", "DonchianVolumeBreakoutSignalEngine"),
+    ("CRYPTO_SESSION_RANGE_BREAKOUT_ENABLED", "SessionRangeBreakoutSignalEngine"),
+)
+_CRYPTO_OPTIONAL_ENGINE_FLAG_BY_CLASS = {
+    class_name: flag
+    for flag, class_name in _CRYPTO_OPTIONAL_ENGINE_FLAGS
+}
+_CRYPTO_CANDIDATE_ENGINE_CLASSES = {
+    "CrowdedSqueezeSignalEngine",
+    "DonchianVolumeBreakoutSignalEngine",
+    "SessionRangeBreakoutSignalEngine",
+}
+_CRYPTO_BACKTEST_ONLY_ENGINE_CLASSES = (
+    "LongShortRatioExtremeEngine",
+    "HTFSwingFailureEngine",
+    "FearGreedExtremeEngine",
+)
+_CRYPTO_IMPLEMENTED_ENGINE_CLASSES = tuple(dict.fromkeys(
+    _CRYPTO_RUNTIME_ENGINE_CLASSES
+    + tuple(class_name for _, class_name in _CRYPTO_OPTIONAL_ENGINE_FLAGS)
+    + _CRYPTO_BACKTEST_ONLY_ENGINE_CLASSES
+))
+_CRYPTO_ENGINE_CLASS_BY_LABEL = {
+    label: class_name
+    for class_name, label in _CRYPTO_ENGINE_LABELS.items()
+}
+_CRYPTO_SCOPE_LABELS = {
+    "runtime_core": "운영 후보",
+    "runtime_optional": "옵션",
+    "candidate_lab": "후보/랩",
+    "backtest_only": "백테스트",
+    "historical": "기록",
+}
+
+# tier_classifier / policy_lab 동적 로드 캐시
+_CRYPTO_TIER_FN: Any = None
+_CRYPTO_POLICY_LAB_MOD: Any = None
+
+CRYPTO_DEFAULT_RUNTIME_LOG = os.environ.get("CRYPTO_RUNTIME_LOG", "/tmp/cryptobot.log")
+
+
+# ─── 날짜 helper (pnl_server 와 동일) ────────────────────────────────────────
+
+def _now_kst_iso() -> str:
+    return datetime.now(KST).isoformat(timespec="seconds")
+
+
+def _iso_from_epoch(epoch, *, tz=KST) -> Optional[str]:
+    try:
+        e = float(epoch)
+        if e <= 0:
+            return None
+        if e > 10_000_000_000:
+            e /= 1000.0
+        return datetime.fromtimestamp(e, tz).isoformat()
+    except (TypeError, ValueError, OSError):
+        return None
+
+
+def _parse_iso_or_epoch(value) -> Optional[datetime]:
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        epoch = float(value)
+        if epoch > 10_000_000_000:
+            epoch /= 1000.0
+        return datetime.fromtimestamp(epoch, timezone.utc)
+    try:
+        s = str(value).strip()
+        if not s:
+            return None
+        if s.replace(".", "", 1).isdigit():
+            epoch = float(s)
+            if epoch > 10_000_000_000:
+                epoch /= 1000.0
+            return datetime.fromtimestamp(epoch, timezone.utc)
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=KST)
+        return dt
+    except (ValueError, TypeError, OSError):
+        return None
+
+
+def _to_kst_iso(value) -> str:
+    dt = _parse_iso_or_epoch(value)
+    if dt is None:
+        return str(value or "")
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=KST)
+    return dt.astimezone(KST).isoformat(timespec="seconds")
+
+
+def _date_key_kst(value) -> str:
+    dt = _parse_iso_or_epoch(value)
+    if dt is None:
+        return str(value or "")[:10]
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=KST)
+    return dt.astimezone(KST).strftime("%Y-%m-%d")
+
+
+# ─── env / engine label helper (pnl_server 미러) ────────────────────────────
+
+def _load_crypto_env(env_path: Path) -> dict:
+    """CRYPTO_PROJECT/.env 파싱 (단순 KEY=VALUE 라인)."""
+    env: dict = {}
+    try:
+        with open(env_path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, _, v = line.partition("=")
+                v = v.split("#", 1)[0].strip()
+                env[k.strip()] = v
+    except OSError:
+        pass
+    return env
+
+
+def _safe_float(value, default: float = 0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _short_text(value, max_len: int = 160) -> str:
+    text = str(value or "").strip()
+    if len(text) <= max_len:
+        return text
+    return text[: max_len - 1] + "…"
+
+
+def _crypto_engine_label(name: Optional[str]) -> str:
+    raw = str(name or "").strip()
+    if not raw:
+        return "unknown"
+    if raw in _CRYPTO_ENGINE_LABELS:
+        return _CRYPTO_ENGINE_LABELS[raw]
+    return raw.replace("SignalEngine", "").replace("Engine", "") or raw
+
+
+def _crypto_engine_class_name(name: Optional[str]) -> str:
+    raw = str(name or "").strip()
+    if not raw:
+        return ""
+    if raw in _CRYPTO_ENGINE_LABELS:
+        return raw
+    return _CRYPTO_ENGINE_CLASS_BY_LABEL.get(raw, raw)
+
+
+def _crypto_engine_scope(class_name: str) -> str:
+    if class_name in _CRYPTO_CANDIDATE_ENGINE_CLASSES:
+        return "candidate_lab"
+    if class_name in _CRYPTO_OPTIONAL_ENGINE_FLAG_BY_CLASS:
+        return "runtime_optional"
+    if class_name in _CRYPTO_RUNTIME_ENGINE_CLASSES:
+        return "runtime_core"
+    if class_name in _CRYPTO_BACKTEST_ONLY_ENGINE_CLASSES:
+        return "backtest_only"
+    return "historical"
+
+
+def _crypto_env_flag(env: dict, name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name, env.get(name))
+    if raw is None:
+        return default
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _load_crypto_engine_presets(paths: CryptoPaths) -> Tuple[dict, set]:
+    path = paths.engine_presets
+    if not path.exists():
+        return {}, set()
+    try:
+        spec = importlib.util.spec_from_file_location("_crypto_engine_presets", str(path))
+        if spec is None or spec.loader is None:
+            return {}, set()
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        presets = getattr(mod, "PRESETS", {})
+        always_on = getattr(mod, "ALWAYS_ON_META", set())
+        return dict(presets) if isinstance(presets, dict) else {}, set(always_on or set())
+    except Exception:
+        return {}, set()
+
+
+def _crypto_parse_preset_per_symbol(env: dict) -> Dict[str, str]:
+    raw = os.environ.get("PRESET_PER_SYMBOL", env.get("PRESET_PER_SYMBOL", ""))
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    return {
+        str(symbol).upper(): str(preset).upper()
+        for symbol, preset in parsed.items()
+        if symbol and preset
+    }
+
+
+def _crypto_preset_engines(preset: str, presets: dict, always_on: set) -> Tuple[set, str]:
+    key = str(preset or "TRIPLE_CROWN").upper()
+    if key not in presets:
+        return set(always_on), "unknown_preset"
+    raw = presets.get(key)
+    if raw is None:
+        engines: set = set()
+        for item in presets.values():
+            if isinstance(item, (set, list, tuple)):
+                engines.update(str(x) for x in item)
+        engines.update(always_on)
+        return engines, "all"
+    engines = {str(x) for x in raw}
+    engines.update(always_on)
+    return engines, "preset"
+
+
+# ─── order log parser (pnl_server _parse_order_log 그대로) ───────────────────
+
+def _parse_order_log(
+    path, mode_label: str, trades: list, daily: dict, daily_count: Optional[dict] = None
+) -> None:
+    """paper_orders.jsonl / binance_virtual_orders.jsonl 공통 파서.
+
+    IMP-302: **모든 fill 의 net(pnl−fee) 을 일별(daily) 합산** — 진입(pnl=0,−fee)·청산
+    (gross−fee) 대칭(진입 fee 롱/숏 모두 반영). 단 ``trades`` 히스토리·``daily_count`` 는
+    round-trip 청산(realized_pnl≠0)만 (진입 fill 은 거래 행 아님). fill=null(rejected) 무시.
+    """
+    p = Path(path)
+    if not p.exists():
+        return
+    with open(p, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            fill = r.get("fill")
+            if not fill or not isinstance(fill, dict):
+                continue  # rejected (fill=null)
+            side = fill.get("side", "")
+            pnl = float(fill.get("realized_pnl", 0.0))
+            ts_raw = fill.get("timestamp", "")
+            ts = _to_kst_iso(ts_raw)
+            date = _date_key_kst(ts_raw)
+            symbol = fill.get("symbol", "")
+            price = float(fill.get("price", 0.0))
+            qty = float(fill.get("quantity", 0.0))
+            fee = float(fill.get("fee", 0.0))
+            net = pnl - fee
+            # IMP-302: 일별 net = **모든 fill 의 (pnl−fee)** — 진입(pnl=0,−fee)·청산(gross−fee)
+            # 대칭 반영. 구버그: BUY 진입(pnl=0)은 skip 돼 **롱 진입 fee 누락**(롱 과대표시) +
+            # 숏 진입(sell,pnl=0)만 fee 행으로 새어 거래 히스토리 오염. 이제 양쪽 fee 모두 합산.
+            daily[date] = daily.get(date, 0.0) + net
+            # 매매 횟수·거래 히스토리는 round-trip 청산(pnl!=0)만 — 진입 fill 은 거래 행 아님
+            # (표시 노이즈·"진입에 수수료" 오해 차단). breakeven 청산(pnl=0)은 드물어 fee 만 일별 반영.
+            if pnl == 0.0:
+                continue
+            if daily_count is not None:
+                daily_count[date] = daily_count.get(date, 0) + 1
+            trades.append(
+                {
+                    "ts": ts,
+                    "symbol": symbol,
+                    "price": price,
+                    "qty": qty,
+                    "pnl": round(pnl, 4),
+                    "fee": round(fee, 4),
+                    "net_pnl": round(net, 4),
+                    "mode": mode_label,
+                }
+            )
+
+
+_BALANCE_CACHE: dict = {"ts": 0.0, "val": None}
+
+
+def _fetch_testnet_usdt_balance(env_path: Path) -> Optional[float]:
+    """Binance testnet /fapi/v2/balance — USDT walletBalance (30s TTL 캐시).
+
+    10초 고속 export 가 testnet API 를 폭주시키지 않도록 캐시
+    (env CRYPTO_DASHBOARD_BALANCE_TTL_SEC, default 30). 만료 시에만 실호출.
+    """
+    try:
+        ttl = float(os.getenv("CRYPTO_DASHBOARD_BALANCE_TTL_SEC", "30") or 30)
+    except (TypeError, ValueError):
+        ttl = 30.0
+    now = time.time()
+    if _BALANCE_CACHE["ts"] > 0 and (now - _BALANCE_CACHE["ts"]) < ttl:
+        return _BALANCE_CACHE["val"]
+    val = _fetch_testnet_usdt_balance_live(env_path)
+    _BALANCE_CACHE["ts"] = now
+    _BALANCE_CACHE["val"] = val
+    return val
+
+
+def _fetch_testnet_usdt_balance_live(env_path: Path) -> Optional[float]:
+    """실 HMAC 호출 (캐시 미적용)."""
+    env = _load_crypto_env(env_path)
+    api_key = env.get("BINANCE_TESTNET_API_KEY") or os.environ.get("BINANCE_TESTNET_API_KEY", "")
+    api_secret = env.get("BINANCE_TESTNET_SECRET_KEY") or os.environ.get("BINANCE_TESTNET_SECRET_KEY", "")
+    if not api_key or not api_secret:
+        return None
+    base = "https://testnet.binancefuture.com"
+    params = {"timestamp": int(time.time() * 1000), "recvWindow": 5000}
+    query = urlencode(params)
+    sig = hmac.new(api_secret.encode(), query.encode(), hashlib.sha256).hexdigest()
+    url = f"{base}/fapi/v2/balance?{query}&signature={sig}"
+    req = Request(url, headers={"X-MBX-APIKEY": api_key})
+    try:
+        with urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except (URLError, HTTPError, TimeoutError, OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, list):
+        return None
+    for row in data:
+        if isinstance(row, dict) and row.get("asset") == "USDT":
+            try:
+                return float(row.get("balance", 0.0))
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+_MARK_PRICE_CACHE: dict = {}  # symbol -> (ts, price|None)
+
+
+# IMP-353: venue 별 ticker base. paper(메인넷-가격) 는 mainnet, virtual 은 testnet.
+_TESTNET_TICKER_BASE = "https://testnet.binancefuture.com"
+_MAINNET_TICKER_BASE = "https://fapi.binance.com"
+
+
+def _fetch_ticker_last_price(
+    symbol: str, *, base_url: str, venue: str,
+) -> Optional[float]:
+    """Binance 공개 ticker lastPrice (미실현 PnL 계산용) — venue(base_url)별.
+
+    markPrice 는 testnet 유동성이 얇아 신뢰도가 낮아 lastPrice 를 쓴다(공개 endpoint,
+    인증 불필요). 10초 export 가 폭주하지 않도록 심볼별 짧은 TTL 캐시
+    (env CRYPTO_DASHBOARD_MARK_TTL_SEC, default 8). 캐시 키에 venue+ver 포함 →
+    testnet/mainnet·v1/v2 가격 혼선 차단. 실패 시 None.
+    """
+    try:
+        ttl = float(os.getenv("CRYPTO_DASHBOARD_MARK_TTL_SEC", "8") or 8)
+    except (TypeError, ValueError):
+        ttl = 8.0
+    now = time.time()
+    # ticker/price V2 통일(binance_live_client SSOT helper 재사용 — 두 경로 silent divergence 방지).
+    # V1 은 Binance deprecated. 캐시 키에 venue+ver 포함 → flip/venue 전환 시 직전 캐시 혼선 방지.
+    ver = "v2" if ticker_price_v2_enabled() else "v1"
+    cache_key = f"{venue}:{ver}:{symbol}"
+    cached = _MARK_PRICE_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < ttl:
+        return cached[1]
+    sym = re.sub(r"[^A-Z0-9]", "", str(symbol or "").upper())[:20]
+    if not sym:
+        return None
+    url = f"{base_url}/fapi/{ver}/ticker/price?symbol={sym}"
+    price: Optional[float] = None
+    try:
+        # timeout 3s — export daemon 의 심볼별 순차 blocking 호출 최악지연 방지 (Codex S3).
+        with urlopen(url, timeout=3) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        price = float(data.get("price"))
+        if not math.isfinite(price):  # NaN/Inf 방어(binance_live_client 정합, 0-C)
+            price = None
+    except (URLError, HTTPError, TimeoutError, OSError, json.JSONDecodeError, TypeError, ValueError):
+        price = None
+    _MARK_PRICE_CACHE[cache_key] = (now, price)
+    return price
+
+
+def _fetch_testnet_last_price(symbol: str) -> Optional[float]:
+    """Binance testnet 공개 ticker lastPrice (virtual venue 미실현 PnL용)."""
+    return _fetch_ticker_last_price(symbol, base_url=_TESTNET_TICKER_BASE, venue="test")
+
+
+def _fetch_mainnet_last_price(symbol: str) -> Optional[float]:
+    """IMP-353: Binance mainnet 공개 ticker lastPrice (paper venue — PnL 메인넷 좌표)."""
+    return _fetch_ticker_last_price(symbol, base_url=_MAINNET_TICKER_BASE, venue="main")
+
+
+def _load_open_position_state(project_root: Path) -> dict:
+    """data/state/position_state.json (broker-synced SSOT) → {symbol: record dict}.
+
+    봇이 broker.positions 와 sync(upsert/remove/boot-sync)하는 권위 있는 현재 보유 집합.
+    """
+    p = Path(project_root) / "data" / "state" / "position_state.json"
+    if not p.exists():
+        return {}
+    try:
+        payload = json.loads(p.read_text(encoding="utf-8") or "{}")
+    except (OSError, json.JSONDecodeError):
+        return {}
+    positions = payload.get("positions", {})
+    return positions if isinstance(positions, dict) else {}
+
+
+def _load_open_openers(paired_log: Path) -> dict:
+    """trade_log.json 의 미청산 opener(pair_id None, 진입측) → {(symbol, direction): opener}.
+
+    leverage/trade_style/signal(engine)/entry ts 메타 enrich 용. 같은 (심볼,방향) 복수면 최신 사용.
+    방향까지 키에 포함 — 같은 심볼의 반대방향 stale opener 가 오매핑되는 것을 차단(Codex S2).
+    """
+    out: dict = {}
+    try:
+        data = json.loads(Path(paired_log).read_text(encoding="utf-8") or "[]")
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(data, list):
+        return {}
+    for t in data:
+        if not isinstance(t, dict) or t.get("pair_id") is not None:
+            continue
+        d, s = t.get("direction"), t.get("side")
+        is_opener = (d == "LONG" and s == "BUY") or (d == "SHORT" and s == "SELL")
+        if is_opener and t.get("symbol"):
+            out[(t["symbol"], d)] = t  # later wins → latest opener (방향별)
+    return out
+
+
+def build_open_positions(paths: "CryptoPaths", *, fetch_prices: bool = True) -> list:
+    """현재 보유(미청산) 포지션 + 미실현 손익 (대시보드 '현재 보유 포지션' 패널용).
+
+    출처: position_state.json(broker SSOT) 권위 → 정확한 잔여수량/진입가/SL/TP.
+    leverage/trade_style/engine/entry ts 는 trade_log opener 로 enrich.
+    현재가(IMP-354): paper venue=mainnet ticker, binance_virtual=testnet ticker.
+    ``fetch_prices=False`` 면 가격 호출 생략.
+    flag: CRYPTO_DASHBOARD_OPEN_POS_ENABLED=0 이면 빈 리스트.
+    """
+    if os.getenv("CRYPTO_DASHBOARD_OPEN_POS_ENABLED", "1").strip().lower() in ("0", "false", "no", "off"):
+        return []
+    positions = _load_open_position_state(paths.project_root)
+    if not positions:
+        return []
+    # IMP-353: paper venue 는 mainnet ticker(PnL 메인넷 좌표), virtual 은 testnet ticker.
+    _paper = _is_paper_broker(paths.env_path)
+    _price_fn = _fetch_mainnet_last_price if _paper else _fetch_testnet_last_price
+    openers = _load_open_openers(paths.paired_log)
+    now_iso = datetime.now(KST).isoformat()
+    out = []
+    for sym in sorted(positions):
+        rec = positions[sym]
+        if not isinstance(rec, dict):
+            continue
+        side = str(rec.get("side") or "").lower()
+        try:
+            entry_f = float(rec.get("avg_entry"))
+            qty_f = float(rec.get("quantity"))
+        except (TypeError, ValueError):
+            continue
+        direction = "LONG" if side == "long" else "SHORT" if side == "short" else side.upper()
+        op = openers.get((sym, direction), {})  # symbol+방향 매칭 (Codex S2)
+        leverage = op.get("leverage")
+        trade_style = op.get("trade_style")
+        engine = op.get("signal")
+        entry_ts = op.get("ts")
+        mark = _price_fn(sym) if fetch_prices else None
+        upnl_pct = upnl_usdt = roe_pct = None
+        if mark is not None and entry_f > 0:
+            if side == "long":
+                upnl_pct = (mark - entry_f) / entry_f * 100.0
+                upnl_usdt = (mark - entry_f) * qty_f
+            elif side == "short":
+                upnl_pct = (entry_f - mark) / entry_f * 100.0
+                upnl_usdt = (entry_f - mark) * qty_f
+            if upnl_pct is not None and leverage:
+                try:
+                    roe_pct = upnl_pct * float(leverage)
+                except (TypeError, ValueError):
+                    roe_pct = None
+        out.append({
+            "symbol": sym,
+            "direction": direction,
+            "qty": round(qty_f, 6),
+            "entry_price": round(entry_f, 4),
+            "mark_price": round(mark, 4) if mark is not None else None,
+            "leverage": int(leverage) if leverage is not None else None,
+            "trade_style": trade_style,
+            "signal_engine": engine,
+            "stop_loss": rec.get("stop_loss"),
+            "take_profit_1": rec.get("take_profit_1"),
+            "take_profit_2": rec.get("take_profit_2"),
+            "unrealized_pnl_pct": round(upnl_pct, 4) if upnl_pct is not None else None,
+            "unrealized_pnl_usdt": round(upnl_usdt, 4) if upnl_usdt is not None else None,
+            "roe_pct": round(roe_pct, 2) if roe_pct is not None else None,
+            "hold_min": _hold_minutes(entry_ts, now_iso) if entry_ts else None,
+            "updated_at": rec.get("updated_at"),
+        })
+    return out
+
+
+def _load_paired_trade_log(paired_log: Path, *, venue: Optional[str] = None) -> dict:
+    """trade_log.json (BUY-SELL paired) 파싱 → id→record dict.
+
+    IMP-354: ``venue`` 지정 시 해당 venue(mode) 엔트리만(entry_algorithms/chart_markers 가
+    paper 활성 시 과거 binance_virtual 표시 혼입 방지). venue=None=전체(백compat)."""
+    try:
+        with open(paired_log, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(data, list):
+        return {}
+    if venue is not None:
+        from engine.review.ledger_venue import filter_trades_by_venue
+        data = filter_trades_by_venue(data, venue)
+    return {r["id"]: r for r in data if isinstance(r, dict) and "id" in r}
+
+
+def _is_crypto_opener(row: dict) -> bool:
+    return (
+        (row.get("direction") == "LONG" and row.get("side") == "BUY")
+        or (row.get("direction") == "SHORT" and row.get("side") == "SELL")
+    )
+
+
+def _is_crypto_closer(row: dict) -> bool:
+    return (
+        row.get("note") in {"full_close", "partial_close", "orphan_auto_close"}
+        and (
+            (row.get("direction") == "LONG" and row.get("side") == "SELL")
+            or (row.get("direction") == "SHORT" and row.get("side") == "BUY")
+        )
+    )
+
+
+def _crypto_close_pnl_pct(opener: dict, closer: dict) -> Optional[float]:
+    try:
+        if closer.get("pnl_pct") not in (None, ""):
+            return float(closer.get("pnl_pct"))
+        entry = float(opener.get("price"))
+        exit_price = float(closer.get("price"))
+        if entry <= 0:
+            return None
+        sign = 1.0 if opener.get("direction") == "LONG" else -1.0
+        return (exit_price - entry) / entry * sign * 100.0
+    except (TypeError, ValueError):
+        return None
+
+
+def _crypto_entry_algorithm_inventory(env: dict, paths: CryptoPaths) -> Tuple[List[dict], dict]:
+    presets, always_on = _load_crypto_engine_presets(paths)
+    active_preset = str(
+        os.environ.get("ACTIVE_PRESET", env.get("ACTIVE_PRESET", "TRIPLE_CROWN")) or "TRIPLE_CROWN"
+    ).upper()
+    preset_per_symbol = _crypto_parse_preset_per_symbol(env)
+    buckets: Dict[str, dict] = {}
+    preset_sources: List[dict] = []
+    runtime_classes = set(_CRYPTO_RUNTIME_ENGINE_CLASSES)
+    runtime_classes.update(
+        class_name
+        for flag, class_name in _CRYPTO_OPTIONAL_ENGINE_FLAGS
+        if _crypto_env_flag(env, flag, default=False)
+    )
+
+    def _bucket(class_name: str) -> dict:
+        class_name = _crypto_engine_class_name(class_name)
+        label = _crypto_engine_label(class_name)
+        if label not in buckets:
+            scope = _crypto_engine_scope(class_name)
+            buckets[label] = {
+                "engine": label,
+                "class_name": class_name,
+                "description": _CRYPTO_ENGINE_DESCRIPTIONS.get(label, ""),
+                "implemented": class_name in _CRYPTO_IMPLEMENTED_ENGINE_CLASSES,
+                "runtime_wired": class_name in runtime_classes,
+                "active": False,
+                "configured": False,
+                "configured_not_runtime": False,
+                "symbols": set(),
+                "observed_symbols": set(),
+                "presets": set(),
+                "source": "implemented",
+                "scope": scope,
+                "scope_label": _CRYPTO_SCOPE_LABELS.get(scope, scope),
+                "env_flag": _CRYPTO_OPTIONAL_ENGINE_FLAG_BY_CLASS.get(class_name),
+                "env_enabled": (
+                    _crypto_env_flag(env, _CRYPTO_OPTIONAL_ENGINE_FLAG_BY_CLASS[class_name], default=False)
+                    if class_name in _CRYPTO_OPTIONAL_ENGINE_FLAG_BY_CLASS
+                    else None
+                ),
+            }
+        return buckets[label]
+
+    for class_name in _CRYPTO_IMPLEMENTED_ENGINE_CLASSES:
+        _bucket(class_name)
+
+    def _mark_configured(class_name: str, symbol: str, preset: str, source: str) -> None:
+        b = _bucket(class_name)
+        b["configured"] = True
+        b["symbols"].add(symbol)
+        b["presets"].add(preset)
+        if b["class_name"] in runtime_classes:
+            b["active"] = True
+            b["source"] = "preset"
+        else:
+            b["configured_not_runtime"] = True
+            b["source"] = source
+
+    if preset_per_symbol:
+        for symbol, preset in sorted(preset_per_symbol.items()):
+            engines, source = _crypto_preset_engines(preset, presets, always_on)
+            preset_sources.append({"symbol": symbol, "preset": preset, "source": source})
+            for class_name in engines:
+                _mark_configured(class_name, symbol, preset, source)
+    else:
+        engines, source = _crypto_preset_engines(active_preset, presets, always_on)
+        preset_sources.append({"symbol": "전체", "preset": active_preset, "source": source})
+        for class_name in engines:
+            _mark_configured(class_name, "전체", active_preset, source)
+
+    for flag, class_name in _CRYPTO_OPTIONAL_ENGINE_FLAGS:
+        if not _crypto_env_flag(env, flag, default=False):
+            continue
+        b = _bucket(class_name)
+        b["symbols"].add("전체")
+        b["presets"].add(flag)
+        b["configured"] = True
+        b["active"] = True
+        b["runtime_wired"] = True
+        b["source"] = "env_optional"
+
+    algorithms = []
+    for item in buckets.values():
+        algorithms.append({
+            **item,
+            "symbols": sorted(item["symbols"]),
+            "observed_symbols": sorted(item["observed_symbols"]),
+            "presets": sorted(item["presets"]),
+        })
+    algorithms.sort(key=lambda x: (
+        not x["active"],
+        x.get("scope") != "runtime_core",
+        x["engine"].lower(),
+        x["class_name"],
+    ))
+    active_count = sum(1 for item in algorithms if item.get("active"))
+    implemented_count = sum(1 for item in algorithms if item.get("implemented"))
+    return algorithms, {
+        "active_preset": active_preset,
+        "preset_per_symbol": preset_sources,
+        "basis": "CRYPTO_PROJECT .env + engine_presets.py",
+        "performance_basis": "data/trade_log.json opener signal + paired close rows",
+        "implemented_count": implemented_count,
+        "active_count": active_count,
+    }
+
+
+def _crypto_entry_algorithm_stats(
+    paired: dict,
+    algorithm_inventory: List[dict],
+    recon_positions: Optional[List[Any]] = None,
+) -> List[dict]:
+    opener_map = {
+        str(row.get("id")): row
+        for row in paired.values()
+        if isinstance(row, dict) and _is_crypto_opener(row)
+    }
+    stats: Dict[str, dict] = {}
+
+    def _bucket(engine: str, class_name: str = "") -> dict:
+        resolved_class = _crypto_engine_class_name(class_name or engine)
+        label = _crypto_engine_label(resolved_class or engine)
+        if label not in stats:
+            implemented = resolved_class in _CRYPTO_IMPLEMENTED_ENGINE_CLASSES
+            scope = _crypto_engine_scope(resolved_class)
+            stats[label] = {
+                "engine": label,
+                "class_name": resolved_class,
+                "description": _CRYPTO_ENGINE_DESCRIPTIONS.get(label, ""),
+                "implemented": implemented,
+                "runtime_wired": False,
+                "active": False,
+                "configured": False,
+                "configured_not_runtime": False,
+                "symbols": set(),
+                "observed_symbols": set(),
+                "presets": set(),
+                "entry_count": 0,
+                "closed_trades": 0,
+                "wins": 0,
+                "losses": 0,
+                "win_rate": None,
+                "total_pnl_pct": 0.0,
+                "avg_pnl_pct": None,
+                "avg_r": None,
+                "avg_r_n": 0,
+                "last_entry_ts": None,
+                "last_close_ts": None,
+                "last_ts": None,
+                "source": "historical",
+                "scope": scope,
+                "scope_label": _CRYPTO_SCOPE_LABELS.get(scope, scope),
+                "env_flag": _CRYPTO_OPTIONAL_ENGINE_FLAG_BY_CLASS.get(resolved_class),
+                "env_enabled": None,
+                "status": "historical",
+                "status_label": "기록만",
+            }
+        return stats[label]
+
+    for item in algorithm_inventory:
+        b = _bucket(item.get("engine"), str(item.get("class_name") or ""))
+        b.update({
+            "description": item.get("description", b["description"]),
+            "implemented": bool(item.get("implemented", b["implemented"])),
+            "runtime_wired": bool(item.get("runtime_wired", b["runtime_wired"])),
+            "active": bool(item.get("active", False)),
+            "configured": bool(item.get("configured", False)),
+            "configured_not_runtime": bool(item.get("configured_not_runtime", False)),
+            "symbols": set(item.get("symbols") or []),
+            "observed_symbols": set(item.get("observed_symbols") or []),
+            "presets": set(item.get("presets") or []),
+            "source": item.get("source", "implemented"),
+            "scope": item.get("scope", b["scope"]),
+            "scope_label": item.get("scope_label", b["scope_label"]),
+            "env_flag": item.get("env_flag", b["env_flag"]),
+            "env_enabled": item.get("env_enabled", b["env_enabled"]),
+        })
+
+    r_lists: Dict[str, List[float]] = defaultdict(list)
+    for opener in sorted(opener_map.values(), key=lambda x: str(x.get("ts", ""))):
+        engine = opener.get("signal") or "unknown"
+        b = _bucket(engine)
+        b["entry_count"] += 1
+        symbol = str(opener.get("symbol") or "")
+        if symbol:
+            b["observed_symbols"].add(symbol)
+        b["last_entry_ts"] = _to_kst_iso(opener.get("ts") or "")
+        b["last_ts"] = b["last_entry_ts"]
+
+    for closer in sorted(paired.values(), key=lambda x: str(x.get("ts", ""))):
+        if not isinstance(closer, dict) or not _is_crypto_closer(closer):
+            continue
+        opener = opener_map.get(str(closer.get("pair_id") or ""))
+        if opener is None:
+            continue
+        engine = opener.get("signal") or closer.get("signal") or "unknown"
+        pnl_pct = _crypto_close_pnl_pct(opener, closer)
+        if pnl_pct is None:
+            continue
+        b = _bucket(engine)
+        b["closed_trades"] += 1
+        b["total_pnl_pct"] += pnl_pct
+        if pnl_pct > 0:
+            b["wins"] += 1
+        else:
+            b["losses"] += 1
+        symbol = str(closer.get("symbol") or opener.get("symbol") or "")
+        if symbol:
+            b["observed_symbols"].add(symbol)
+        b["last_close_ts"] = _to_kst_iso(closer.get("ts") or "")
+        b["last_ts"] = b["last_close_ts"]
+        try:
+            if closer.get("r_multiple") not in (None, ""):
+                r_lists[b["engine"]].append(float(closer.get("r_multiple")))
+        except (TypeError, ValueError):
+            pass
+
+    # per-engine avg_r 도 net-R SSOT(reconstructor) 로 통일. 기존 closer hand-join gross R 은
+    # 메모리 cohort 함정(+3.44 → net −0.34 로 뒤집힘) → net 가용 시 반드시 net 우선.
+    # key 정합: _bucket 과 *동일* label 변환(_crypto_engine_class_name→_crypto_engine_label)을
+    # 함수 내부에서 적용해야 stats key 와 어긋나지 않음(외부 변환 중복 금지).
+    net_r_lists: Dict[str, List[float]] = defaultdict(list)
+    if recon_positions is not None:
+        for p in recon_positions:
+            nr = getattr(p, "r_multiple_net", None)
+            if not isinstance(nr, (int, float)):
+                continue
+            sig = str(getattr(p, "signal", "") or "")
+            resolved = _crypto_engine_class_name(sig)
+            label = _crypto_engine_label(resolved or sig)
+            net_r_lists[label].append(float(nr))
+
+    out = []
+    for engine, b in stats.items():
+        n = int(b["closed_trades"])
+        entry_count = int(b["entry_count"])
+        total_pnl = float(b["total_pnl_pct"])
+        b["total_pnl_pct"] = round(total_pnl, 4)
+        b["avg_pnl_pct"] = round(total_pnl / n, 4) if n else None
+        b["win_rate"] = round(float(b["wins"]) / n * 100.0, 1) if n else None
+        if recon_positions is not None:
+            # net-only: net 표본 있으면 net 평균, 없으면 None(gross 둔갑 금지).
+            nl = net_r_lists.get(engine)
+            b["avg_r"] = round(sum(nl) / len(nl), 4) if nl else None
+            # Phase 1 S2: avg_r 표본수(net-R) 노출 — closed_trades(raw close-row)와 기준이
+            # 달라(예 net 산출불가 SL無 제외) 혼동 방지. 렌더러가 "avg_r (N건)" 표시.
+            b["avg_r_n"] = len(nl) if nl else 0
+        elif r_lists.get(engine):
+            # 무회귀 fallback: reconstructor 미가용(degraded) 시에만 legacy gross 유지.
+            b["avg_r"] = round(sum(r_lists[engine]) / len(r_lists[engine]), 4)
+            b["avg_r_n"] = len(r_lists[engine])
+        b["symbols"] = sorted(b["symbols"])
+        b["observed_symbols"] = sorted(b["observed_symbols"])
+        b["presets"] = sorted(b["presets"])
+        if b["active"]:
+            b["status"] = "active"
+            b["status_label"] = "반영"
+        elif n or entry_count:
+            b["status"] = "historical"
+            b["status_label"] = "기록만"
+        elif b["configured_not_runtime"]:
+            b["status"] = "configured_not_runtime"
+            b["status_label"] = "설정만"
+        elif b["scope"] == "candidate_lab":
+            b["status"] = "candidate_off"
+            b["status_label"] = "후보/꺼짐"
+        elif b["scope"] == "backtest_only":
+            b["status"] = "backtest_only"
+            b["status_label"] = "백테스트"
+        elif b["implemented"]:
+            b["status"] = "off"
+            b["status_label"] = "미반영"
+        out.append(b)
+
+    def _sort_key(item: dict) -> tuple:
+        status_rank = {
+            "active": 0,
+            "historical": 1,
+            "configured_not_runtime": 2,
+            "candidate_off": 3,
+            "off": 4,
+            "backtest_only": 5,
+        }.get(item.get("status"), 6)
+        return (
+            status_rank,
+            -(item.get("entry_count") or 0),
+            -(item.get("closed_trades") or 0),
+            item.get("engine", "").lower(),
+        )
+
+    out.sort(key=_sort_key)
+    return out
+
+
+def _hold_minutes(open_ts: Optional[str], close_ts: Optional[str]) -> Optional[int]:
+    """진입~청산 보유시간(분). 파싱 불가/누락 시 None."""
+    if not open_ts or not close_ts:
+        return None
+    try:
+        o = datetime.fromisoformat(open_ts)
+        c = datetime.fromisoformat(close_ts)
+    except (TypeError, ValueError):
+        return None
+    delta = (c - o).total_seconds()
+    if delta < 0:
+        return None
+    return int(delta / 60)
+
+
+def _rel_err(observed, ref) -> Optional[float]:
+    """|observed-ref|/|ref| 상대오차. 파싱불가·비유한·ref=0 이면 None (매칭 불가 신호)."""
+    try:
+        o = float(observed)
+        r = float(ref)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(o) or not math.isfinite(r) or r == 0.0:
+        return None
+    return abs(o - r) / abs(r)
+
+
+def _pair_match_score(trade: dict, close: dict) -> tuple:
+    """order-log fill ↔ trade_log 청산 레코드 근접도. 작을수록 좋은 매칭.
+
+    같은 (symbol, 분) 버킷에 청산 레코드가 2건 이상일 때 1:1 best-match 용.
+    동일 체결이면 price/qty/초단위 ts 가 모두 일치 → (0.0, 0.0) 반환.
+    price/qty 가 파싱불가·0·비유한이면 (inf, inf) — 유효 후보를 절대 밀어내지 않고,
+    NaN 을 반환하지 않아 min() 비교가 깨지지 않는다.
+    """
+    # 가격·수량 상대오차 (동일 체결이면 0). 청산 레코드 값을 기준으로 정규화.
+    price_rel = _rel_err(trade.get("price"), close.get("price"))
+    qty_rel = _rel_err(trade.get("qty"), close.get("qty"))
+    if price_rel is None or qty_rel is None:
+        return (float("inf"), float("inf"))
+    # 동률(price/qty 동일) 시 초단위 ts 근접도로 tie-break.
+    time_sec = float("inf")
+    try:
+        ct = datetime.fromisoformat(_to_kst_iso(close.get("ts", "")))
+        tt = datetime.fromisoformat(_to_kst_iso(trade.get("ts", "")))
+        time_sec = abs((ct - tt).total_seconds())
+    except (TypeError, ValueError):
+        time_sec = float("inf")
+    return (price_rel + qty_rel, time_sec)
+
+
+def _enrich_trades_with_pairs(trades: list, by_id: dict) -> list:
+    """recent_trades record 에 entry_price / direction / signal / close_type 매핑.
+
+    같은 (symbol, 분)에 청산 레코드가 2건 이상이면 단일 dict 덮어쓰기로 엉뚱한
+    레코드가 붙던 한계를 보완: 분 단위 버킷을 list 로 두고, order-log fill 의
+    price/qty/초단위 ts 근접도로 best-match 한 뒤 소비(consume)해 1:1 로 매칭한다.
+    """
+    close_records = [
+        r for r in by_id.values()
+        if r.get("note") in ("full_close", "partial_close", "orphan_auto_close")
+    ]
+    close_by_key: Dict[tuple, list] = {}
+    for r in close_records:
+        key = (r["symbol"], _to_kst_iso(r.get("ts", ""))[:16])
+        close_by_key.setdefault(key, []).append(r)
+
+    enriched = []
+    for t in trades:
+        close = None
+        # 실현 청산(pnl≠0) fill 만 청산 레코드와 매칭·소비한다.
+        # 숏 진입(side=sell·pnl=0)은 _parse_order_log 에서 trades 에 포함되므로,
+        # 같은 분의 진짜 청산을 가로채 소비(pop)해 진짜 청산 fill 을 매칭 누락시키는
+        # 회귀를 막기 위함. (breakeven 청산 pnl=0 은 기존부터 무시 — order log 주석 참조)
+        if t.get("pnl"):
+            key = (t["symbol"], _to_kst_iso(t.get("ts", ""))[:16])
+            candidates = close_by_key.get(key)
+            if candidates:
+                # 후보가 1건이면 그대로, 2건+ 면 근접도 최소 후보를 골라 소비.
+                best_idx = min(
+                    range(len(candidates)),
+                    key=lambda i: _pair_match_score(t, candidates[i]),
+                )
+                close = candidates.pop(best_idx)
+                if not candidates:
+                    del close_by_key[key]
+        entry_price = None
+        direction = None
+        signal_engine = None
+        close_type = None
+        leverage = None
+        trade_style = None
+        r_multiple = None
+        exit_reason = None
+        hold_min = None
+        # IMP-354 fix: 청산행 net_pnl 은 _parse_order_log 에서 (gross − 청산fee)만 — 진입 fee 는
+        # 별도 진입 fill 행에 분리 기록돼 청산행 표시에 누락 → KPI(reconstruct net, 양쪽 fee 반영)와
+        # 불일치(예: gross 1.53, 청산fee만 빼면 +0.53 이지만 진입fee 까지 빼면 −0.47=정직). 아래
+        # opener 매칭 시 진입 fee 를 청산 비율만큼 안분 차감해 양쪽 fee 반영 net 으로 교정한다.
+        net_pnl_full = t.get("net_pnl")
+        fee_full = t.get("fee")
+        if close:
+            direction = close.get("direction")
+            signal_engine = close.get("signal")
+            close_type = close.get("note")
+            # 청산 레코드에 저장된 레버리지·매매스타일(최종, 승격 반영) 우선.
+            leverage = close.get("leverage")
+            trade_style = close.get("trade_style")
+            # 청산 품질/사유 — trade_logger 가 청산 레코드에 산출/보존.
+            r_multiple = close.get("r_multiple")
+            exit_reason = close.get("exit_reason")
+            pair_id = close.get("pair_id")
+            if pair_id and pair_id in by_id:
+                opener = by_id[pair_id]
+                entry_price = opener.get("price")
+                # 청산 레코드에 없으면 opener(진입) 레코드 값으로 폴백.
+                if leverage is None:
+                    leverage = opener.get("leverage")
+                if not trade_style:
+                    trade_style = opener.get("trade_style")
+                # 보유시간(분) — opener ts → close ts.
+                hold_min = _hold_minutes(opener.get("ts"), close.get("ts"))
+                # IMP-354 fix: 진입 수수료를 청산 비율만큼 안분 차감 → 양쪽 fee 반영 net(=reconstruct).
+                # full_close 면 청산qty=진입qty → 진입 fee 전액, partial 이면 비례 안분(합산=reconstruct).
+                try:
+                    _gross = float(t.get("pnl", 0.0) or 0.0)
+                    _cfee = float(t.get("fee", 0.0) or 0.0)
+                    _ofee = float(opener.get("fee", 0.0) or 0.0)
+                    _oqty = float(opener.get("qty", 0.0) or 0.0)
+                    _cqty = float(t.get("qty", 0.0) or 0.0)
+                    _entry_fee_share = _ofee * (_cqty / _oqty) if _oqty > 0 else _ofee
+                    fee_full = round(_cfee + _entry_fee_share, 4)
+                    net_pnl_full = round(_gross - _cfee - _entry_fee_share, 4)
+                except (TypeError, ValueError):
+                    pass  # 파싱 실패 시 기존(청산fee만) 값 유지
+        enriched.append({
+            **t,
+            "entry_price": entry_price,
+            "exit_price": t["price"],
+            "direction": direction,
+            "signal_engine": signal_engine,
+            "close_type": close_type,
+            "r_multiple": r_multiple,
+            "exit_reason": exit_reason,
+            "hold_min": hold_min,
+            "leverage": leverage,
+            "trade_style": trade_style,
+            "net_pnl": net_pnl_full,  # IMP-354: 양쪽 수수료 반영 net (KPI/reconstruct 와 일치)
+            "fee": fee_full,          # IMP-354: 진입+청산 총 수수료
+        })
+    return enriched
+
+
+def _is_paper_broker(env_path: Path) -> bool:
+    """IMP-353: paper(메인넷-가격 PaperBroker) venue 인가? `.env CRYPTO_BROKER=paper`
+    (봇이 mode 를 명시 전달 → BOT_MODE 미설정일 수 있음) 또는 BOT_MODE=paper.
+    paper → 가격=mainnet ticker, 잔고=paper SSOT(positions_paper.json cash_balance)."""
+    env = _load_crypto_env(env_path)
+    if (env.get("CRYPTO_BROKER") or "").strip().lower() == "paper":
+        return True
+    return (env.get("BOT_MODE") or "").strip().lower() == "paper"
+
+
+def _fetch_paper_cash_balance(project_root: Path) -> Optional[float]:
+    """IMP-353: paper SSOT(data/positions_paper.json) 의 cash_balance(실현 현금).
+    없거나(거래 전) 손상 시 None → 호출부가 starting+total 추정으로 fallback."""
+    p = Path(project_root) / "data" / "positions_paper.json"
+    if not p.exists():
+        return None
+    try:
+        payload = json.loads(p.read_text(encoding="utf-8") or "{}")
+        cash = payload.get("cash_balance")
+        return float(cash) if cash is not None else None
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        return None
+
+
+def _active_modes(env_path: Path) -> set:
+    """현재 활성 봇 모드 기준 합산 대상 모드 set. (.env CRYPTO_BROKER=paper / BOT_MODE)."""
+    override = os.environ.get("CRYPTO_ACTIVE_MODES", "").strip()
+    if override:
+        return {m.strip() for m in override.split(",") if m.strip()}
+    # IMP-353: CRYPTO_BROKER=paper 도 paper venue 로 인식(BOT_MODE 미설정 시에도).
+    if _is_paper_broker(env_path):
+        return {"paper"}
+    return {"virtual"}
+
+
+def _fetch_btc_daily_closes(
+    series: List[dict],
+    *,
+    enabled: bool,
+) -> Dict[str, float]:
+    """성장차트 BTC 벤치마크용 일봉 종가 {KST date: close}. 보조 지표라 fail-soft.
+
+    enabled=False(테스트/오프라인) 또는 네트워크 실패 시 {} → 벤치마크선 생략(대시보드 무영향).
+    candle.timestamp(UTC 자정)를 KST date 로 환산해 일별 시계열(KST)과 정렬(경계 근사 — 알파
+    시각화용이지 정밀 귀속 아님).
+    """
+    if not enabled or not series:
+        return {}
+    try:
+        from engine.scanner.binance_live_client import BinanceLiveClient
+        client = BinanceLiveClient()
+        candles = client.get_candles("BTCUSDT", "1d", limit=min(1000, len(series) + 5))
+        out: Dict[str, float] = {}
+        for c in candles or []:
+            d = c.timestamp.astimezone(_KST).strftime("%Y-%m-%d")
+            out[d] = float(c.close)
+        return out
+    except Exception as exc:  # noqa: BLE001 — 벤치마크는 보조, 실패해도 대시보드 정상
+        logger.warning("[growth] BTC benchmark fetch fail-soft: %s", exc)
+        return {}
+
+
+def _continuous_curve_enabled() -> bool:
+    """IMP-355: status.daily 누적선 + growth(TWR/underwater) 를 전 venue(testnet+paper) 연속으로.
+
+    시각화 전용 — 학습/Kelly/per-engine net-R/win_rate 는 venue 분리(paper-clean) 유지(IMP-354).
+    default ON(검증된 표시 기능). OFF 면 기존 동작(paper-only 곡선) 그대로 — no-op 롤백.
+    """
+    return os.getenv("CRYPTO_DASHBOARD_CONTINUOUS_CURVE_ENABLED", "1").strip().lower() not in (
+        "0", "false", "no", "off",
+    )
+
+
+def _realized_include_partials_enabled() -> bool:
+    """IMP-368: 미청산 포지션의 부분익절(TP1 등) 실현분을 누적 수익실현 일별 net 에 가산.
+
+    배경(주인님 지적 2026-06-05): reconstruct_positions 는 미청산을 제외(P&L 미확정 — 학습엔
+    올바름)해, 부분익절로 이미 챙긴 실현분이 대시보드 누적 수익실현에 안 잡혀 '실시간 반영
+    안 됨'으로 보였다. ON 이면 open_partials(entry_fee 안분 net)를 daily/daily_full 에 가산
+    → total_usdt/today_usdt/성장곡선이 부분익절을 반영. win_rate/거래수/per-engine net-R/학습은
+    closed cohort 그대로(불변). default ON(정합성 수정). OFF=기존(완전청산 only) 롤백."""
+    return os.getenv("CRYPTO_DASHBOARD_REALIZED_INCLUDE_PARTIALS_ENABLED", "1").strip().lower() not in (
+        "0", "false", "no", "off",
+    )
+
+
+def _add_open_partials_to_daily(daily: dict, open_partials) -> None:
+    """IMP-368: open_partials(부분익절 leg) net 을 close_ts KST 날짜 버킷에 가산(in-place).
+
+    count 는 건드리지 않는다 — 부분익절은 완료된 round-trip 거래가 아니므로 거래수에 미포함
+    (PnL 만 반영). daily 는 net_pnl 일별 dict."""
+    for op in (open_partials or []):
+        d = _date_key_kst(getattr(op, "close_ts", ""))
+        if d:
+            daily[d] = daily.get(d, 0.0) + float(getattr(op, "net_realized", 0.0) or 0.0)
+
+
+def _daily_buckets_from_positions(positions) -> tuple:
+    """청산 position 리스트 → (일별 net_pnl dict, 일별 count dict, win 수). KST 날짜 버킷팅.
+
+    close_ts 는 +00:00/+09:00 혼재 → _date_key_kst 로 KST 날짜 환산(ISO slice 는 UTC 자정
+    부근 거래를 하루 밀어 일별 막대 왜곡). build_pnl_summary today 필터와 동일 SSOT.
+    """
+    rd: dict = {}
+    rc: dict = {}
+    wins = 0
+    for p in positions:
+        d = _date_key_kst(p.close_ts)
+        if d:
+            rd[d] = rd.get(d, 0.0) + p.net_pnl
+            rc[d] = rc.get(d, 0) + 1
+        if p.net_pnl > 0:
+            wins += 1
+    return rd, rc, wins
+
+
+def load_crypto_data(
+    paths: CryptoPaths, *, fetch_balance: bool = True, today_kst: Optional[str] = None
+) -> dict:
+    """V2 pnl_server.load_crypto_data 그대로 — status 블록 데이터.
+
+    ``fetch_balance=False`` 면 testnet API 호출을 건너뛰고 seed+total 추정만 사용
+    (단위테스트 / 오프라인용).
+
+    ``today_kst`` (KST ``%Y-%m-%d``) 주입 시 today_usdt 기준일로 사용한다. 미지정이면
+    ``datetime.now(KST)``. build_crypto_dashboard_state 가 build_pnl_summary 와 동일한
+    today_kst 를 주입해 status.today_usdt 와 pnl.today_realized_pct 의 "오늘" 기준일이
+    한 호출 안에서 일치하도록 한다(두 now() 호출이 자정을 가로지르는 불일치 차단).
+    """
+    trades: list = []
+    daily: dict = {}
+    daily_count: dict = {}
+
+    modes = _active_modes(paths.env_path)
+    if "paper" in modes:
+        _parse_order_log(paths.log_paper, "paper", trades, daily, daily_count)
+    if "virtual" in modes:
+        _parse_order_log(paths.log_virtual, "virtual", trades, daily, daily_count)
+
+    # 2026-06-01 fix (PnL 정합): 일별 실현손익 집계를 reconstructor SSOT(IMP-229/280)로
+    # 통일. 기존 order-log per-fill 집계(_parse_order_log)는 롱 진입 수수료 누락(line 434)
+    # + fill-ts 편차로 손실을 과소표시 → 텔레그램 /status(reconstructor full-net)와 괴리
+    # (누적 -370 vs 실제 -481). trade_log(=paired_log) 기반 close_ts 일별 net(진입+청산
+    # 수수료 전부 반영)으로 daily/daily_count 덮어씀. recent_trades(개별 fill 표시)는
+    # order-log 유지. reconstructor 실패/빈 결과면 order-log daily 유지(무회귀 fallback).
+    # win_rate/거래수도 동일 SSOT(round-trip) 로 통일 — order-log fill 기준이면 PnL 과
+    # 정의 불일치(거래수=fill, PnL=round-trip). None 이면 아래에서 order-log fallback.
+    recon_n_closed: Optional[int] = None
+    recon_wins: Optional[int] = None
+    recon_positions: Optional[List[Any]] = None  # per-engine net-R SSOT 용 (실패 시 None→gross fallback)
+    # IMP-355: 시각화 전용 연속 곡선용 full-venue(testnet+paper) 일별 집계. None 이면 paper-only fallback.
+    daily_full: Optional[dict] = None
+    daily_count_full: Optional[dict] = None
+    curve_transition_date: Optional[str] = None  # testnet→paper 경계(첫 paper 청산 KST 날짜) — V3 마커용
+    try:
+        from engine.review.position_reconstructor import reconstruct_positions
+        from engine.review.ledger_venue import resolve_active_venue, filter_trades_by_venue
+        _raw_all = (
+            json.loads(paths.paired_log.read_text(encoding="utf-8"))
+            if paths.paired_log.exists() else []
+        )
+        _active_venue = resolve_active_venue(paths.env_path)
+        # IMP-354: active venue 만(paper 활성 시 closed net-R/win_rate/epoch 에 과거 binance_virtual 미혼입).
+        _raw_tl = (
+            filter_trades_by_venue(_raw_all, _active_venue)
+            if isinstance(_raw_all, list) else _raw_all
+        )
+        if isinstance(_raw_tl, list) and _raw_tl:
+            _recon = reconstruct_positions(_raw_tl)
+            recon_positions = _recon.positions
+            _rd, _rc, _wins = _daily_buckets_from_positions(_recon.positions)
+            # IMP-368: 미청산 부분익절 실현분을 일별 net 에 가산(누적 수익실현 반영). closed
+            # cohort(win_rate/거래수/per-engine/학습)는 불변 — _rc/_wins/recon_positions 미변경.
+            if _realized_include_partials_enabled():
+                _add_open_partials_to_daily(_rd, _recon.open_partials)
+            if _rd:
+                # paper-clean 일별 net (today_usdt/total_usdt 헤드라인 + win_rate/거래수 SSOT)
+                daily = _rd
+                daily_count = _rc
+                recon_n_closed = len(_recon.positions)
+                recon_wins = _wins
+        # IMP-355: status.daily 누적선 + growth 곡선을 전 venue(필터 미적용) 로 연속화(시각화 전용).
+        # 학습/per-engine net-R/win_rate 는 위 paper-clean(recon_positions/daily) 그대로 — 오염 차단(IMP-354).
+        if _continuous_curve_enabled() and isinstance(_raw_all, list) and _raw_all:
+            _recon_all = reconstruct_positions(_raw_all)
+            _rdf, _rcf, _ = _daily_buckets_from_positions(_recon_all.positions)
+            # IMP-368: 연속곡선(전 venue)에도 부분익절 실현분 가산 (헤드라인 daily 와 일관).
+            if _realized_include_partials_enabled():
+                _add_open_partials_to_daily(_rdf, _recon_all.open_partials)
+            if _rdf:
+                daily_full = _rdf
+                daily_count_full = _rcf
+                # 경계 = paper venue 첫 청산일(KST). testnet=binance_virtual/untagged.
+                _paper_only = filter_trades_by_venue(_raw_all, "paper")
+                if isinstance(_paper_only, list) and _paper_only:
+                    _recon_paper = reconstruct_positions(_paper_only)
+                    _pdates = sorted(
+                        d for d in (_date_key_kst(p.close_ts) for p in _recon_paper.positions) if d
+                    )
+                    if _pdates:
+                        curve_transition_date = _pdates[0]
+    except Exception:  # noqa: BLE001 — 실패 시 order-log daily/win 유지(fallback, 무회귀)
+        pass
+
+    def _build_series(daily_map: dict, count_map: dict) -> list:
+        cum = 0.0
+        result = []
+        for d in sorted(daily_map):
+            cum += daily_map[d]
+            result.append({
+                "date": d,
+                "pnl": round(daily_map[d], 4),
+                "cumulative": round(cum, 4),
+                "count": int(count_map.get(d, 0)),
+            })
+        return result
+
+    if today_kst is None:
+        today_kst = datetime.now(KST).strftime("%Y-%m-%d")
+    # paper-clean series → total_usdt/today_usdt 헤드라인 + estimated balance fallback (성과 숫자).
+    series = _build_series(daily, daily_count)
+    total = series[-1]["cumulative"] if series else 0.0
+    # IMP-355: 시각화 곡선 — full-venue 연속(없으면 paper series fallback = OFF/실패 시 기존 동작).
+    series_viz = (
+        _build_series(daily_full, daily_count_full or {})
+        if daily_full else series
+    )
+
+    # IMP-354: entry_algorithms/recent_trades 도 active venue 만(상단 PnL/engines 와 일관).
+    paired = _load_paired_trade_log(paths.paired_log, venue=resolve_active_venue(paths.env_path))
+    enriched_trades = _enrich_trades_with_pairs(trades, paired)
+    env = _load_crypto_env(paths.env_path)
+    algorithm_inventory, algorithm_meta = _crypto_entry_algorithm_inventory(env, paths)
+    entry_algorithms = _crypto_entry_algorithm_stats(paired, algorithm_inventory, recon_positions)
+    algorithm_meta["observed_count"] = sum(
+        1 for item in entry_algorithms
+        if int(item.get("entry_count") or 0) > 0 or int(item.get("closed_trades") or 0) > 0
+    )
+    # 2026-06-01 fix: 거래수/승률도 reconstructor round-trip SSOT 로 통일 (PnL 과 동일 기준).
+    # reconstructor 가용 시 round-trip(closed position) 기준, 아니면 order-log fill fallback.
+    if recon_n_closed is not None:
+        total_trade_count = recon_n_closed
+        win_trade_count = recon_wins or 0
+    else:
+        total_trade_count = len(enriched_trades)
+        win_trade_count = sum(1 for trade in enriched_trades if float(trade.get("net_pnl", 0.0) or 0.0) > 0)
+    win_rate = round(win_trade_count / total_trade_count * 100.0, 1) if total_trade_count else 0.0
+
+    try:
+        starting_balance = float(env.get("STARTING_BALANCE_USDT", "10000"))
+    except (TypeError, ValueError):
+        starting_balance = 10000.0
+    # IMP-353: paper venue 는 testnet API 대신 paper SSOT(positions_paper.json) 의 실현 현금.
+    if not fetch_balance:
+        current_balance = None
+        balance_source = "estimated"
+    elif _is_paper_broker(paths.env_path):
+        current_balance = _fetch_paper_cash_balance(paths.project_root)
+        balance_source = "paper_ssot"
+    else:
+        current_balance = _fetch_testnet_usdt_balance(paths.env_path)
+        balance_source = "testnet_api"
+    if current_balance is None:
+        current_balance = starting_balance + total
+        balance_source = "estimated"
+
+    # Phase 3: 성장차트 시계열 (TWR/rolling net-R/underwater + BTC 벤치마크). 절대 USDT 곡선과
+    # 별개로 "발전 중인가"를 본다. net-R 은 reconstructor SSOT, BTC 는 best-effort(없으면 생략).
+    # IMP-355: TWR/underwater 는 series_viz(연속) 에서 파생 → 곡선 연속화 시 성장 패널도 자동 연속.
+    # rolling net-R 은 recon_positions(paper-clean) 그대로 — 오염 testnet net-R 미혼입(IMP-354).
+    from engine.review.growth_metrics import build_growth
+    btc_closes = _fetch_btc_daily_closes(series_viz, enabled=fetch_balance)
+    growth = build_growth(series_viz, starting_balance, recon_positions or [], btc_closes_by_date=btc_closes)
+
+    # Phase 4: epoch 성과 귀속 — in-place 변경(version_log flags) 단위로 net-R 비교 + 표본게이트.
+    # 새 엔진 ON 플래그(분리형)는 epoch 안 끊음. 완전한 목록 = dashboard SSOT 6개
+    # (_CRYPTO_OPTIONAL_ENGINE_FLAGS) + bot.py _build_optional_signal_engines_from_env 추가 4개.
+    # (Codex S0: 두 곳에 흩어진 optional 엔진 — 둘 다 포함해야 false epoch-cut 방지.)
+    # 미인식 엔진은 epoch 절단되되 unclassified_flags 로 노출 → owner 가 재분류(안전망).
+    from engine.review.epoch_metrics import build_epochs
+    from engine.review.version_log import load_version_log
+    _engine_enable_flags = tuple(flag for flag, _cls in _CRYPTO_OPTIONAL_ENGINE_FLAGS) + (
+        "CRYPTO_HTF_SWING_FAILURE_ENABLED",   # HTFSwingFailureEngine (bot.py)
+        "CRYPTO_LONG_SHORT_RATIO_ENABLED",    # LongShortRatioExtremeEngine
+        "CRYPTO_FEAR_GREED_ENABLED",          # FearGreedExtremeEngine
+        "CRYPTO_MTF_SWING_ENABLED",           # MTFConfluenceSwingSignal
+    )
+    epochs = build_epochs(
+        recon_positions or [], load_version_log(),
+        engine_enable_flags=_engine_enable_flags,
+    )
+
+    return {
+        "today_usdt": round(daily.get(today_kst, 0.0), 4),
+        "total_usdt": total,
+        "starting_balance": round(starting_balance, 4),
+        "current_balance": round(current_balance, 4),
+        "balance_source": balance_source,
+        # IMP-355: 시각화 곡선은 full-venue 연속(series_viz). 헤드라인 숫자(today/total_usdt,
+        # win_rate, 거래수)는 paper-clean(series/daily) — 오염 testnet net-R 미혼입(IMP-354).
+        "daily": series_viz,
+        # V3 마커용: testnet→paper 경계일(연속 곡선에 세로 가이드선) + 연속화 ON 여부.
+        "daily_curve_meta": {
+            "continuous": daily_full is not None,
+            "transition_date": curve_transition_date,
+        },
+        "growth": growth,
+        "epochs": epochs,
+        "total_trade_count": total_trade_count,
+        "win_trade_count": win_trade_count,
+        "win_rate": win_rate,
+        "entry_algorithms": entry_algorithms,
+        "entry_algorithm_meta": algorithm_meta,
+        # IMP-354: matched opener(entry_price≠None) 청산만 — orphan(진입가 없는 옛 order-log
+        # 잔재)을 '진입→청산' 테이블에서 제외(혼선 차단). 단 paired trade_log 부재(order-log only)면
+        # 전부 entry_price=None 이므로 그땐 전체 fallback(빈 테이블 방지).
+        "recent_trades": sorted(
+            ([t for t in enriched_trades if t.get("entry_price") is not None] or enriched_trades),
+            key=lambda x: x["ts"], reverse=True,
+        )[:30],
+        "open_positions": build_open_positions(paths, fetch_prices=fetch_balance),
+        "updated_at": _now_kst_iso(),
+    }
+
+
+# ─── analysis endpoints (pnl_server load_crypto_* 그대로) ────────────────────
+
+def _read_crypto_jsonl_tail(path, limit: int = 500) -> Tuple[List[dict], dict]:
+    """대시보드 관측용 JSONL tail reader. 파일 부재/손상 라인은 조용히 건너뛴다."""
+    p = Path(path)
+    meta = {
+        "path": str(p),
+        "exists": p.exists(),
+        "total_lines": 0,
+        "skipped_lines": 0,
+        "mtime": None,
+    }
+    if not p.exists():
+        return [], meta
+    try:
+        meta["mtime"] = _iso_from_epoch(p.stat().st_mtime)
+    except OSError:
+        pass
+    rows: deque = deque(maxlen=max(1, limit))
+    try:
+        with p.open(encoding="utf-8") as fh:
+            for line in fh:
+                meta["total_lines"] += 1
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    meta["skipped_lines"] += 1
+                    continue
+                if isinstance(obj, dict):
+                    rows.append(obj)
+    except OSError:
+        meta["exists"] = False
+        return [], meta
+    return list(rows), meta
+
+
+def _read_crypto_text_tail(path, limit: int = 1500) -> Tuple[List[str], dict]:
+    p = Path(path)
+    meta = {"path": str(p), "exists": p.exists(), "total_lines": 0, "mtime": None}
+    if not p.exists():
+        return [], meta
+    try:
+        meta["mtime"] = _iso_from_epoch(p.stat().st_mtime)
+    except OSError:
+        pass
+    lines: deque = deque(maxlen=max(1, limit))
+    try:
+        with p.open(encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                meta["total_lines"] += 1
+                lines.append(line.rstrip("\n"))
+    except OSError:
+        meta["exists"] = False
+        return [], meta
+    return list(lines), meta
+
+
+def _crypto_symbol_tier(symbol: str, paths: CryptoPaths) -> str:
+    """CRYPTO_PROJECT symbol tier (tier_classifier.classify_symbol_tier)."""
+    global _CRYPTO_TIER_FN
+    sym = str(symbol or "").strip().upper()
+    if not sym:
+        return ""
+    if _CRYPTO_TIER_FN is None and paths.tier_classifier.exists():
+        try:
+            spec = importlib.util.spec_from_file_location(
+                "_crypto_project_tier_classifier", str(paths.tier_classifier),
+            )
+            if spec is not None and spec.loader is not None:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                _CRYPTO_TIER_FN = getattr(mod, "classify_symbol_tier", None)
+        except Exception:
+            _CRYPTO_TIER_FN = False
+    if callable(_CRYPTO_TIER_FN):
+        try:
+            return str(_CRYPTO_TIER_FN(sym) or "")
+        except Exception:
+            pass
+    if sym == "BTCUSDT":
+        return "btc"
+    if sym in {"ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT"}:
+        return "major_alt"
+    return "small_alt"
+
+
+def _crypto_queue_tier(row: dict, paths: CryptoPaths) -> str:
+    tier = str(row.get("tier") or "").strip().lower()
+    if tier in {"btc", "major_alt", "small_alt", "all"}:
+        return tier
+    symbol = str(row.get("symbol") or "").strip().upper()
+    if symbol:
+        return _crypto_symbol_tier(symbol, paths)
+    text = " ".join(
+        str(row.get(k) or "")
+        for k in ("source", "env_var", "reasoning", "evidence")
+    ).upper()
+    if "SMALL_ALT" in text or "SMALLALT" in text:
+        return "small_alt"
+    if "MAJOR_ALT" in text or "MAJORALT" in text:
+        return "major_alt"
+    if "BTCUSDT" in text or re.search(r"\bBTC\b", text):
+        return "btc"
+    return "all"
+
+
+def _crypto_runtime_log_path(env_path: Path) -> str:
+    env = _load_crypto_env(env_path)
+    return (
+        os.environ.get("CRYPTO_LOG_FILE")
+        or env.get("CRYPTO_LOG_FILE")
+        or CRYPTO_DEFAULT_RUNTIME_LOG
+    )
+
+
+def _classify_journal_gate(event_type: str, payload: dict) -> Optional[str]:
+    event_type = str(event_type or "").lower()
+    reason = str(payload.get("reason", "") or "").lower()
+    grade = str(payload.get("grade", "") or "").upper()
+    if event_type == "signal_blocked":
+        if grade == "C" or "c (block)" in reason:
+            return "signal_grade_c"
+        return "signal_blocked"
+    if event_type == "duplicate_blocked":
+        return "duplicate_blocked"
+    if event_type == "seq_blocked":
+        return "sequence_blocked"
+    if "risk" in event_type and ("reject" in event_type or "block" in event_type):
+        return "risk_gate"
+    if "blocked" in event_type:
+        return event_type
+    return None
+
+
+_SYMBOL_RE = re.compile(r"\b([A-Z0-9]{2,20}USDT)\b")
+_SIDE_RE = re.compile(r"\b(long|short)\b", re.IGNORECASE)
+
+
+def _extract_log_reason(line: str) -> str:
+    if "—" in line:
+        return line.rsplit("—", 1)[1].strip()
+    if " - " in line:
+        return line.rsplit(" - ", 1)[1].strip()
+    return line.split(":", 1)[-1].strip()
+
+
+def _classify_log_gate(line: str) -> Optional[dict]:
+    lower = line.lower()
+    gate = None
+    reason = ""
+    if "[alt_gate]" in line and (" block " in lower or " skip " in lower):
+        reason = _extract_log_reason(line)
+        gate = reason.split(":", 1)[0].strip() or "alt_gate"
+    elif "[micro_gate]" in line and (" block " in lower or " skip " in lower):
+        reason = _extract_log_reason(line)
+        gate = "micro_gate"
+    elif "[imp-020]" in lower and ("blocked" in lower or "skip" in lower):
+        reason = _extract_log_reason(line)
+        gate = "cross_engine_block"
+    elif "entry blocked" in lower:
+        reason = _extract_log_reason(line)
+        gate = "entry_block"
+    elif ("risk_engine" in lower or "risk gate" in lower) and ("blocked" in lower or "reject" in lower):
+        reason = _extract_log_reason(line)
+        gate = "risk_gate"
+    elif "kill_switch" in lower and ("blocked" in lower or "reject" in lower):
+        reason = _extract_log_reason(line)
+        gate = "kill_switch"
+
+    if not gate:
+        return None
+    symbol_match = _SYMBOL_RE.search(line)
+    side_match = _SIDE_RE.search(line)
+    ts_raw = line[:19] if len(line) >= 19 and re.match(r"\d{4}-\d{2}-\d{2}", line[:10]) else None
+    ts = _to_kst_iso(ts_raw) if ts_raw else None
+    return {
+        "ts": ts,
+        "gate": gate,
+        "symbol": symbol_match.group(1) if symbol_match else "",
+        "side": side_match.group(1).lower() if side_match else "",
+        "score": None,
+        "reason": _short_text(reason or gate, 180),
+        "source": "runtime_log",
+    }
+
+
+def load_crypto_gates(paths: CryptoPaths, journal_limit: int = 2500, log_limit: int = 2500) -> dict:
+    """Crypto 진입 차단/gate 현황 요약."""
+    counts: Dict[str, int] = defaultdict(int)
+    reasons: Dict[str, int] = defaultdict(int)
+    symbols: Dict[str, int] = defaultdict(int)
+    tiers: Dict[str, int] = defaultdict(int)
+    recent: List[dict] = []
+
+    rows, journal_meta = _read_crypto_jsonl_tail(paths.trade_journal, limit=journal_limit)
+    for row in rows:
+        payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+        gate = _classify_journal_gate(row.get("event_type", ""), payload)
+        if not gate:
+            continue
+        reason = _short_text(payload.get("reason") or row.get("event_type") or gate, 180)
+        symbol = str(payload.get("symbol", "") or "")
+        tier = _crypto_symbol_tier(symbol, paths)
+        counts[gate] += 1
+        reasons[reason] += 1
+        if symbol:
+            symbols[symbol] += 1
+        if tier:
+            tiers[tier] += 1
+        recent.append({
+            "ts": _to_kst_iso(row.get("timestamp") or payload.get("ts") or ""),
+            "gate": gate,
+            "symbol": symbol,
+            "tier": tier,
+            "side": payload.get("side", ""),
+            "score": payload.get("score"),
+            "reason": reason,
+            "source": "trade_journal",
+        })
+
+    log_path = _crypto_runtime_log_path(paths.env_path)
+    log_lines, log_meta = _read_crypto_text_tail(log_path, limit=log_limit)
+    seen_log_blocks: set = set()
+    for line in log_lines:
+        item = _classify_log_gate(line)
+        if not item:
+            continue
+        key = (item.get("ts"), item.get("gate"), item.get("symbol"), item.get("side"), item.get("reason"))
+        if key in seen_log_blocks:
+            continue
+        seen_log_blocks.add(key)
+        gate = item["gate"]
+        reason = item["reason"]
+        symbol = item.get("symbol", "")
+        tier = _crypto_symbol_tier(symbol, paths)
+        counts[gate] += 1
+        reasons[reason] += 1
+        if symbol:
+            symbols[symbol] += 1
+        if tier:
+            tiers[tier] += 1
+        item["tier"] = tier
+        recent.append(item)
+
+    total = sum(counts.values())
+    counts_list = [
+        {
+            "gate": gate,
+            "count": count,
+            "share_pct": round((count / total * 100.0), 1) if total else 0.0,
+        }
+        for gate, count in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    ]
+    top_reasons = [
+        {"reason": reason, "count": count}
+        for reason, count in sorted(reasons.items(), key=lambda kv: (-kv[1], kv[0]))[:12]
+    ]
+    top_symbols = [
+        {"symbol": symbol, "tier": _crypto_symbol_tier(symbol, paths), "count": count}
+        for symbol, count in sorted(symbols.items(), key=lambda kv: (-kv[1], kv[0]))[:12]
+    ]
+    by_tier = [
+        {
+            "tier": tier,
+            "count": count,
+            "share_pct": round((count / total * 100.0), 1) if total else 0.0,
+        }
+        for tier, count in sorted(tiers.items(), key=lambda kv: (-kv[1], kv[0]))
+    ]
+    recent = list(reversed(recent[-40:]))
+
+    return {
+        "updated_at": _now_kst_iso(),
+        "total_blocks": total,
+        "counts": counts_list,
+        "by_tier": by_tier,
+        "top_reasons": top_reasons,
+        "top_symbols": top_symbols,
+        "recent": recent,
+        "sources": {
+            "trade_journal": journal_meta,
+            "runtime_log": log_meta,
+        },
+    }
+
+
+def load_crypto_ai_actions(paths: CryptoPaths, limit: int = 500) -> dict:
+    rows, meta = _read_crypto_jsonl_tail(paths.ai_actions, limit=limit)
+    by_action: Dict[str, dict] = defaultdict(lambda: {
+        "count": 0, "confidence_sum": 0.0, "confidence_n": 0, "success": 0, "fallback": 0,
+    })
+    by_symbol: Dict[str, int] = defaultdict(int)
+    by_tier: Dict[str, int] = defaultdict(int)
+    dry_run_counts = {"true": 0, "false": 0}
+    success_counts = {"true": 0, "false": 0}
+    fallback_counts = {"true": 0, "false": 0}
+
+    for row in rows:
+        action = str(row.get("action") or "UNKNOWN")
+        symbol = str(row.get("symbol") or "")
+        tier = _crypto_symbol_tier(symbol, paths)
+        confidence = row.get("confidence")
+        success = bool(row.get("success"))
+        fallback = bool(row.get("fallback"))
+        dry_run = bool(row.get("dry_run"))
+
+        by_action[action]["count"] += 1
+        if confidence is not None:
+            by_action[action]["confidence_sum"] += _safe_float(confidence)
+            by_action[action]["confidence_n"] += 1
+        if success:
+            by_action[action]["success"] += 1
+        if fallback:
+            by_action[action]["fallback"] += 1
+        if symbol:
+            by_symbol[symbol] += 1
+        if tier:
+            by_tier[tier] += 1
+        dry_run_counts[str(dry_run).lower()] += 1
+        success_counts[str(success).lower()] += 1
+        fallback_counts[str(fallback).lower()] += 1
+
+    by_action_rows = []
+    for action, agg in by_action.items():
+        count = agg["count"]
+        conf_n = agg["confidence_n"]
+        by_action_rows.append({
+            "action": action,
+            "count": count,
+            "avg_confidence": round(agg["confidence_sum"] / conf_n, 3) if conf_n else None,
+            "success_rate": round(agg["success"] / count * 100.0, 1) if count else 0.0,
+            "fallback_rate": round(agg["fallback"] / count * 100.0, 1) if count else 0.0,
+        })
+    by_action_rows.sort(key=lambda r: (-r["count"], r["action"]))
+
+    recent = []
+    for row in reversed(rows[-30:]):
+        symbol = row.get("symbol") or ""
+        recent.append({
+            "ts": _to_kst_iso(row.get("ts") or ""),
+            "symbol": symbol,
+            "tier": _crypto_symbol_tier(symbol, paths),
+            "action": row.get("action") or "",
+            "executed": bool(row.get("executed")),
+            "dry_run": bool(row.get("dry_run")),
+            "success": bool(row.get("success")),
+            "fallback": bool(row.get("fallback")),
+            "confidence": row.get("confidence"),
+            "reason": _short_text(row.get("reasoning") or row.get("reason") or "", 180),
+            "risk_flags": row.get("risk_flags") if isinstance(row.get("risk_flags"), list) else [],
+            "params": row.get("params") if isinstance(row.get("params"), dict) else {},
+        })
+
+    return {
+        "updated_at": _now_kst_iso(),
+        "total": len(rows),
+        "by_action": by_action_rows,
+        "by_tier": [
+            {"tier": tier, "count": count}
+            for tier, count in sorted(by_tier.items(), key=lambda kv: (-kv[1], kv[0]))
+        ],
+        "by_symbol": [
+            {"symbol": symbol, "tier": _crypto_symbol_tier(symbol, paths), "count": count}
+            for symbol, count in sorted(by_symbol.items(), key=lambda kv: (-kv[1], kv[0]))[:12]
+        ],
+        "dry_run": dry_run_counts,
+        "success": success_counts,
+        "fallback": fallback_counts,
+        "recent": recent,
+        "source": meta,
+    }
+
+
+def load_crypto_backtest_queue(paths: CryptoPaths, limit: int = 80) -> dict:
+    rows, meta = _read_crypto_jsonl_tail(paths.backtest_queue, limit=max(limit, 300))
+    status_counts: Dict[str, int] = defaultdict(int)
+    tier_counts: Dict[str, int] = defaultdict(int)
+    pending_ages: List[float] = []
+    now = datetime.now(timezone.utc)
+
+    for row in rows:
+        status = str(row.get("status") or "unknown")
+        status_counts[status] += 1
+        tier_counts[_crypto_queue_tier(row, paths)] += 1
+        if status == "pending":
+            dt = _parse_iso_or_epoch(row.get("ts"))
+            if dt is not None:
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                pending_ages.append(max(0.0, (now - dt.astimezone(timezone.utc)).total_seconds() / 60.0))
+
+    recent = []
+    for row in reversed(rows[-limit:]):
+        result = row.get("result") if isinstance(row.get("result"), dict) else {}
+        tier = _crypto_queue_tier(row, paths)
+        recent.append({
+            "id": row.get("id") or "",
+            "ts": _to_kst_iso(row.get("ts") or ""),
+            "source": row.get("source") or "",
+            "env_var": row.get("env_var") or "",
+            "tier": tier,
+            "current_value": row.get("current_value"),
+            "suggested_value": row.get("suggested_value"),
+            "confidence": row.get("confidence"),
+            "status": row.get("status") or "unknown",
+            "finished_at": _to_kst_iso(row.get("finished_at")) if row.get("finished_at") else None,
+            "result": {
+                "pf": result.get("pf"),
+                "wr": result.get("wr"),
+                "pnl": result.get("pnl"),
+                "mdd": result.get("mdd"),
+                "sharpe": result.get("sharpe"),
+            } if result else None,
+            "reasoning": _short_text(row.get("reasoning") or row.get("evidence") or "", 180),
+        })
+
+    return {
+        "updated_at": _now_kst_iso(),
+        "total": len(rows),
+        "status_counts": [
+            {"status": status, "count": count}
+            for status, count in sorted(status_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        ],
+        "by_tier": [
+            {"tier": tier, "count": count}
+            for tier, count in sorted(tier_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        ],
+        "pending_count": status_counts.get("pending", 0),
+        "oldest_pending_min": round(max(pending_ages), 1) if pending_ages else None,
+        "recent": recent,
+        "source": meta,
+    }
+
+
+def load_crypto_shadow_opportunities(paths: CryptoPaths, limit: int = 80) -> dict:
+    rows, meta = _read_crypto_jsonl_tail(paths.shadow_trades, limit=max(limit, 1000))
+    opportunities = [
+        row for row in rows
+        if row.get("shadow_kind") == "blocked_opportunity"
+        or str(row.get("preset_name", "")).startswith("blocked_")
+    ]
+    by_source: Dict[str, int] = defaultdict(int)
+    by_tier: Dict[str, int] = defaultdict(int)
+    by_symbol: Dict[str, int] = defaultdict(int)
+    closed = 0
+    wins = 0
+    total_pnl_pct = 0.0
+    pnl_n = 0
+
+    for row in opportunities:
+        source = str(row.get("source") or "unknown")
+        tier = str(row.get("tier") or _crypto_symbol_tier(row.get("symbol", ""), paths))
+        symbol = str(row.get("symbol") or "")
+        by_source[source] += 1
+        by_tier[tier] += 1
+        if symbol:
+            by_symbol[symbol] += 1
+        if row.get("status") == "closed":
+            closed += 1
+            pnl = _safe_float(row.get("would_pnl_pct"), 0.0)
+            total_pnl_pct += pnl
+            pnl_n += 1
+            if pnl > 0:
+                wins += 1
+
+    recent = []
+    for row in reversed(opportunities[-limit:]):
+        symbol = str(row.get("symbol") or "")
+        recent.append({
+            "id": row.get("id") or "",
+            "ts": _to_kst_iso(row.get("ts") or ""),
+            "closed_at": _to_kst_iso(row.get("closed_at")) if row.get("closed_at") else None,
+            "status": row.get("status") or "open",
+            "source": row.get("source") or "",
+            "block_reason": _short_text(row.get("block_reason") or "", 140),
+            "symbol": symbol,
+            "tier": row.get("tier") or _crypto_symbol_tier(symbol, paths),
+            "side": row.get("side") or "",
+            "score": row.get("score"),
+            "entry": row.get("would_entry_price"),
+            "exit": row.get("would_exit_price"),
+            "pnl_pct": row.get("would_pnl_pct"),
+            "close_reason": row.get("close_reason"),
+        })
+
+    return {
+        "updated_at": _now_kst_iso(),
+        "total": len(opportunities),
+        "open": sum(1 for row in opportunities if row.get("status") == "open"),
+        "closed": closed,
+        "wins": wins,
+        "win_rate": round(wins / closed * 100.0, 1) if closed else 0.0,
+        "avg_pnl_pct": round(total_pnl_pct / pnl_n, 3) if pnl_n else 0.0,
+        "by_source": [
+            {"source": source, "count": count}
+            for source, count in sorted(by_source.items(), key=lambda kv: (-kv[1], kv[0]))
+        ],
+        "by_tier": [
+            {"tier": tier, "count": count}
+            for tier, count in sorted(by_tier.items(), key=lambda kv: (-kv[1], kv[0]))
+        ],
+        "by_symbol": [
+            {"symbol": symbol, "tier": _crypto_symbol_tier(symbol, paths), "count": count}
+            for symbol, count in sorted(by_symbol.items(), key=lambda kv: (-kv[1], kv[0]))[:12]
+        ],
+        "recent": recent,
+        "source": meta,
+    }
+
+
+def _load_crypto_policy_lab_module(paths: CryptoPaths):
+    global _CRYPTO_POLICY_LAB_MOD
+    if _CRYPTO_POLICY_LAB_MOD is not None:
+        return _CRYPTO_POLICY_LAB_MOD
+    if not paths.policy_lab.exists():
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "_crypto_shadow_policy_lab", str(paths.policy_lab),
+        )
+        if spec is None or spec.loader is None:
+            return None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _CRYPTO_POLICY_LAB_MOD = mod
+        return mod
+    except Exception:
+        return None
+
+
+def load_crypto_policy_lab(paths: CryptoPaths, limit: int = 5000) -> dict:
+    rows, meta = _read_crypto_jsonl_tail(paths.shadow_trades, limit=limit)
+    mod = _load_crypto_policy_lab_module(paths)
+    if mod is None:
+        return {
+            "updated_at": _now_kst_iso(),
+            "authority": "read_only_no_execution_change",
+            "total": 0,
+            "open": 0,
+            "closed": 0,
+            "wins": 0,
+            "win_rate": 0.0,
+            "avg_pnl_pct": 0.0,
+            "criteria": {},
+            "candidates": [],
+            "keep_blocks": [],
+            "observe": [],
+            "by_symbol": [],
+            "by_source": [],
+            "next_actions": ["policy lab module unavailable"],
+            "source": meta,
+        }
+    data = mod.analyze_blocked_opportunities(rows)
+    data["source"] = meta
+    data["module"] = str(paths.policy_lab)
+    return data
+
+
+def load_crypto_reviews(paths: CryptoPaths, limit: int = 30) -> dict:
+    """IMP-094: trade_reviews.jsonl → 대시보드 매매 복기 패널."""
+    reviews_path = paths.trade_reviews
+    reviews: list = []
+    if reviews_path.exists():
+        try:
+            with reviews_path.open(encoding="utf-8") as fh:
+                for line in fh:
+                    try:
+                        reviews.append(json.loads(line))
+                    except json.JSONDecodeError:
+                        continue
+        except OSError:
+            pass
+
+    reviews = reviews[-limit:]
+    for r in reviews:
+        if isinstance(r, dict) and r.get("reviewed_at"):
+            r["reviewed_at"] = _to_kst_iso(r.get("reviewed_at"))
+
+    sig_agg: dict = defaultdict(lambda: {"n": 0, "pnl_sum": 0.0, "sq_sum": 0, "et_sum": 0})
+    for r in reviews:
+        sig = r.get("signal", "unknown")
+        rv = r.get("review", {}) or {}
+        sig_agg[sig]["n"] += 1
+        sig_agg[sig]["pnl_sum"] += float(r.get("pnl", 0) or 0)
+        try:
+            sig_agg[sig]["sq_sum"] += int(rv.get("signal_quality_score", 0))
+            sig_agg[sig]["et_sum"] += int(rv.get("exit_timing_score", 0))
+        except (TypeError, ValueError):
+            pass
+
+    aggregate = []
+    for sig, agg in sig_agg.items():
+        n = agg["n"]
+        aggregate.append({
+            "signal": sig,
+            "n": n,
+            "total_pnl": round(agg["pnl_sum"], 4),
+            "avg_signal_quality": round(agg["sq_sum"] / n, 1) if n else 0,
+            "avg_exit_timing": round(agg["et_sum"] / n, 1) if n else 0,
+        })
+    aggregate.sort(key=lambda x: -x["n"])
+
+    return {
+        "reviews": reviews,
+        "signal_aggregate": aggregate,
+        "n_total": len(reviews),
+        "updated_at": _now_kst_iso(),
+    }
+
+
+def build_crypto_analysis(paths: CryptoPaths) -> Dict[str, Any]:
+    """7개 분석 endpoint data builder 묶음 → analysis 블록."""
+    return {
+        "gates": load_crypto_gates(paths),
+        "ai": load_crypto_ai_actions(paths),
+        "queue": load_crypto_backtest_queue(paths),
+        "shadow": load_crypto_shadow_opportunities(paths),
+        "policy_lab": load_crypto_policy_lab(paths),
+        "reviews": load_crypto_reviews(paths),
+    }
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# 기존 system / diagnostics / alerts 로직 (유지 — 변경 없음)
+# ════════════════════════════════════════════════════════════════════════════
+
+@dataclass(frozen=True)
+class CryptoSystemStatus:
+    loop_running: bool
+    pid: Optional[int]
+    cpu_pct: Optional[float]
+    etime: Optional[str]
+    state_age_min: Optional[float]     # 상태 파일 staleness (분)
+    kill_switch_active: bool
+    kill_switch_reason: Optional[str]
+    kill_switch_mode: Optional[str]
+    trading_mode: str
+    active_preset: str
+    updated_at_utc: Optional[str]
+
+
+@dataclass(frozen=True)
+class CryptoPnLSummary:
+    balance_usdt: Optional[float]
+    seed_usdt: Optional[float]
+    cum_yield_pct: Optional[float]
+    today_realized_pct: float
+    total_realized_pct: float
+    total_closed: int
+    win_rate_pct: Optional[float]
+    avg_r: Optional[float]
+    open_positions: int
+
+
+@dataclass(frozen=True)
+class EngineStat:
+    engine: str
+    closed: int
+    win_rate_pct: Optional[float]
+    avg_pnl_pct: Optional[float]
+
+
+@dataclass(frozen=True)
+class CryptoDiagnostics:
+    block_counts: Dict[str, int]            # event_type → count (journal, recent window)
+    top_block_reasons: Tuple[Tuple[str, int], ...]
+    shadow_block_by_source: Dict[str, int]  # alt_gate 등 source → count
+    ghosted_pnl_pct: Optional[float]        # closed shadow would_net PnL 합 (놓친 EV)
+    ghosted_count: int
+    rs_leaders: Tuple[Dict[str, Any], ...]  # [{symbol,rank,percentile,vs_btc_pct}]
+    mtf_skip_reasons: Dict[str, int]        # htf_misalign/low_rvol/... (log best-effort)
+    regime_by_symbol: Dict[str, str]
+    window_desc: str
+    # IMP-278: geometry-무관 충실 edge (horizon 모드 closed shadow). None=표본 없음.
+    mean_mfe_pct: Optional[float] = None        # 평균 최대 유리변동 (방향 edge 상한)
+    mean_mae_pct: Optional[float] = None        # 평균 최대 불리변동
+    mean_horizon_return_pct: Optional[float] = None  # 평균 horizon 종료 수익률
+    horizon_sample_n: int = 0
+
+
+@dataclass(frozen=True)
+class HealthAlert:
+    severity: str    # "critical" | "warning" | "info"
+    code: str
+    message: str
+
+
+@dataclass(frozen=True)
+class ReviewTrigger:
+    """IMP-372: 데이터-게이트 검토 트리거. 누적 트레이드가 임계 도달 시 '검토 타이밍'."""
+    code: str
+    topic: str          # 사람이 읽는 검토 주제
+    metric: str         # "total_closed" | "engine_max_closed" | "exit_reason_closed"
+    threshold: int
+    hint: str           # 검토 시 무엇을 할지 (스크립트/IMP)
+    exit_reasons: Tuple[str, ...] = ()  # metric=="exit_reason_closed" 시 합산할 청산 사유
+
+
+# IMP-372: 검토 트리거 레지스트리. 새 검토 주제는 여기 한 줄 추가하면 대시보드 '검토 대기열'
+# 박스에 진행률 바 + ready 배지로 자동 표시된다. (데이터 N건 누적 → 어느 주제 검토 타이밍 알림)
+REVIEW_TRIGGERS: Tuple[ReviewTrigger, ...] = (
+    ReviewTrigger(
+        "seq_rr_dynamic_phase2",
+        "SEQ R:R 동적 문턱 (IMP-369 Phase 2)",
+        "total_closed", 50,
+        "regime_trend/volatility_zone별 실승률로 동적 문턱 검토 (scripts/analyze_mfe_path.py)",
+    ),
+    ReviewTrigger(
+        "mfe_enforce_ready",
+        "MFE giveback/조기청산 enforce (IMP-356~360)",
+        "engine_max_closed", 30,
+        "엔진별 표본 충분 — observe→enforce 임계 데이터 결정 (analyze_mfe_path.py / analyze_early_exit.py)",
+    ),
+    ReviewTrigger(
+        "seq_floor_revisit",
+        "SEQ 1.3 문턱 사후 검증 (IMP-369)",
+        "total_closed", 40,
+        "1.3 하향 후 모드분포/승률 변화 관측 — 추가 하향 또는 환원 판단",
+    ),
+    ReviewTrigger(
+        "postexit_drift_enforce",
+        "시간제한 연장(RUNNER) enforce — post-exit drift 표본 (IMP-356~360)",
+        "exit_reason_closed", 30,
+        "TIME_STOP post-exit favorable drift n≥30 → 연장이 이익(net) 늘리는지 결정 "
+        "(scripts/analyze_early_exit.py --with-postexit)",
+        exit_reasons=("TIME_STOP",),
+    ),
+)
+
+
+def _exit_reason_counts(paired_log: Path) -> Dict[str, int]:
+    """trade_log close 행의 exit_reason별 카운트 (전 venue, 네트워크 불필요).
+
+    post-exit drift enforce 표본 누적 추적용 — analyze_early_exit 의 close 기준
+    (exit_reason 존재 행)과 동일 의미. 대시보드 hot path 라 raw 카운트만(드리프트 fetch X).
+    파일 부재/파싱 실패는 빈 dict (검토 대기열은 current=0 으로 안전 degrade).
+    """
+    try:
+        raw = json.loads(Path(paired_log).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, ValueError):
+        return {}
+    rows = raw if isinstance(raw, list) else raw.get("trades", [])
+    counts: Dict[str, int] = defaultdict(int)
+    for t in rows:
+        if isinstance(t, dict) and t.get("exit_reason"):
+            counts[str(t["exit_reason"])] += 1
+    return dict(counts)
+
+
+def build_review_queue(
+    *, total_closed: int, engine_closed: Optional[Dict[str, int]] = None,
+    exit_reason_closed: Optional[Dict[str, int]] = None,
+) -> List[Dict[str, Any]]:
+    """IMP-372: 검토 트리거별 현재 진행률 + ready 여부. 대시보드 '검토 대기열' 박스용.
+
+    metric:
+      total_closed       → 총 청산 수 기준
+      engine_max_closed  → 엔진별 최대 청산 수 기준 (한 엔진이라도 임계 도달 시 ready)
+      exit_reason_closed → 트리거 exit_reasons 의 청산 사유별 카운트 합 기준
+                           (post-exit drift enforce 표본 누적 추적)
+    """
+    em = engine_closed or {}
+    erc = exit_reason_closed or {}
+    max_engine, max_engine_n = max(em.items(), key=lambda kv: kv[1], default=(None, 0))
+    out: List[Dict[str, Any]] = []
+    for t in REVIEW_TRIGGERS:
+        if t.metric == "engine_max_closed":
+            current = int(max_engine_n)
+            detail = f"최다 엔진 {max_engine}" if max_engine else "표본 없음"
+        elif t.metric == "exit_reason_closed":
+            current = int(sum(int(erc.get(r, 0)) for r in t.exit_reasons))
+            detail = "+".join(t.exit_reasons) if t.exit_reasons else ""
+        else:
+            current = int(total_closed)
+            detail = ""
+        thr = max(1, int(t.threshold))
+        out.append({
+            "code": t.code,
+            "topic": t.topic,
+            "current": current,
+            "threshold": int(t.threshold),
+            "progress_pct": min(100.0, round(current / thr * 100.0, 1)),
+            "ready": current >= t.threshold,
+            "remaining": max(0, t.threshold - current),
+            "detail": detail,
+            "hint": t.hint,
+        })
+    return out
+
+
+# ─── pure builders (단위테스트 대상) ──────────────────────────────────────
+
+def _closed_trades(trade_log: List[dict]) -> List[dict]:
+    """pnl_pct/outcome 가 있는 청산 레코드만."""
+    out = []
+    for t in trade_log or []:
+        if not isinstance(t, dict):
+            continue
+        if t.get("pnl_pct") is not None and t.get("outcome"):
+            out.append(t)
+    return out
+
+
+def build_pnl_summary(
+    trade_log: List[dict],
+    *,
+    seed_usdt: Optional[float],
+    balance_usdt: Optional[float],
+    open_positions: int,
+    today_kst: Optional[str] = None,
+) -> CryptoPnLSummary:
+    # 승률·청산수·실현%는 position_reconstructor(repaired SSOT) 기준으로 산출한다.
+    # 원본 trade_log 는 partial+final 청산을 *각각 독립 거래*로 기록해 승/패·표본을
+    # 왜곡한다 → reconstructor 가 같은 포지션의 partial+final 을 1포지션으로 병합한다.
+    # 이로써 매매현황 KPI(status.win_rate, 동일 reconstructor) 및 Telegram /status
+    # full-net 과 승률이 일치한다. (과거: _closed_trades 기준이라 핵심진단 alert 승률이
+    # 매매현황 KPI 와 불일치 — partial 중복집계로 부풀려짐.)
+    # reconstructor 가 빈 결과면(합성 레코드/실패) legacy _closed_trades fallback (무회귀).
+    positions = None
+    try:
+        from engine.review.position_reconstructor import reconstruct_positions
+        positions = reconstruct_positions(trade_log or []).positions
+    except Exception:  # noqa: BLE001
+        positions = None
+
+    today = today_kst
+    today_sum = 0.0
+    total_sum = 0.0
+    wins = 0
+    r_vals: List[float] = []
+    if positions:
+        for p in positions:
+            pnl = float(getattr(p, "pnl_pct", 0.0) or 0.0)
+            total_sum += pnl
+            # close_ts 를 KST 날짜로 환산 후 비교 (ISO 앞 10자 slice 는 +00:00 타임스탬프를
+            # 하루 밀어 today_realized_pct 왜곡 → status.today_usdt 와 괴리). daily 집계와
+            # 동일 _date_key_kst SSOT 라 두 지표 날짜 기준 일치.
+            if today and _date_key_kst(getattr(p, "close_ts", "")) == today:
+                today_sum += pnl
+            # 승 정의 = net_pnl>0 (status.win_rate 와 정확히 동일 기준).
+            if float(getattr(p, "net_pnl", 0.0) or 0.0) > 0:
+                wins += 1
+            # avg_r 은 net-R SSOT(r_multiple_net, fee 반영) 만 사용. gross r_multiple 은
+            # 수수료 착시(예: +0.1% 익절 반복이 본전~마이너스인데 +로 보임) → 금지.
+            # 학습신호(self_evolution/attribution)와 동일 기준. net 산출불가(SL無)면 표본 제외.
+            r = getattr(p, "r_multiple_net", None)
+            if isinstance(r, (int, float)):
+                r_vals.append(float(r))
+        n = len(positions)
+    else:
+        closed = _closed_trades(trade_log)
+        for t in closed:
+            pnl = float(t.get("pnl_pct") or 0.0)
+            total_sum += pnl
+            # primary(reconstructor) 경로와 동일 _date_key_kst SSOT — naive ts 를 KST 로
+            # 일관 환산(과거 _parse_ts_kst_date 는 naive 를 UTC 로 가정해 primary 와 불일치).
+            if today and _date_key_kst(t.get("ts")) == today:
+                today_sum += pnl
+            if str(t.get("outcome")) == "win":
+                wins += 1
+            # net-R SSOT 통일 (위 primary 경로와 동일). order-log close row 는 보통 net-R
+            # 미보유 → avg_r=None(정직). gross r_multiple 을 net 으로 둔갑시키지 않음.
+            r = t.get("r_multiple_net")
+            if isinstance(r, (int, float)):
+                r_vals.append(float(r))
+        n = len(closed)
+    win_rate = round(wins / n * 100.0, 1) if n else None
+    avg_r = round(sum(r_vals) / len(r_vals), 3) if r_vals else None
+    cum_yield = None
+    if balance_usdt is not None and seed_usdt:
+        cum_yield = round((balance_usdt / seed_usdt - 1.0) * 100.0, 2)
+    return CryptoPnLSummary(
+        balance_usdt=balance_usdt,
+        seed_usdt=seed_usdt,
+        cum_yield_pct=cum_yield,
+        today_realized_pct=round(today_sum, 4),
+        total_realized_pct=round(total_sum, 4),
+        total_closed=n,
+        win_rate_pct=win_rate,
+        avg_r=avg_r,
+        open_positions=open_positions,
+    )
+
+
+def build_engine_stats(trade_log: List[dict]) -> Tuple[EngineStat, ...]:
+    # 엔진별 통계도 position_reconstructor(repaired SSOT)로 통일한다. 원본 trade_log 는
+    # partial+final 청산을 *각각 독립 거래*로 기록해 엔진별 승률·평균PnL 을 왜곡한다
+    # (build_pnl_summary 통합 승률이 reconstructor 로 통일된 것과 동일 근거). reconstructor
+    # 가 같은 포지션의 partial+final 을 1포지션(CleanPosition.signal=엔진명)으로 병합 →
+    # 엔진별 집계도 round-trip 단위. 미완결(opener.pair_id=None)·격리 포지션은 reconstructor
+    # 가 제외(CLOSED 만 반환)하므로 자연히 빠진다.
+    # reconstructor 가 빈 결과면(합성 레코드/실패) legacy _closed_trades fallback (무회귀).
+    agg: Dict[str, Dict[str, Any]] = {}
+    positions = None
+    try:
+        from engine.review.position_reconstructor import reconstruct_positions
+        positions = reconstruct_positions(trade_log or []).positions
+    except Exception:  # noqa: BLE001
+        positions = None
+
+    if positions:
+        for p in positions:
+            eng = str(getattr(p, "signal", "") or "?")
+            a = agg.setdefault(eng, {"n": 0, "wins": 0, "pnl": 0.0})
+            a["n"] += 1
+            a["pnl"] += float(getattr(p, "pnl_pct", 0.0) or 0.0)
+            # 승 정의 = net_pnl>0 (build_pnl_summary / status.win_rate 와 정확히 동일 기준).
+            if float(getattr(p, "net_pnl", 0.0) or 0.0) > 0:
+                a["wins"] += 1
+    else:
+        for t in _closed_trades(trade_log):
+            eng = str(t.get("signal") or "?")
+            a = agg.setdefault(eng, {"n": 0, "wins": 0, "pnl": 0.0})
+            a["n"] += 1
+            a["pnl"] += float(t.get("pnl_pct") or 0.0)
+            if str(t.get("outcome")) == "win":
+                a["wins"] += 1
+    out = []
+    for eng, a in sorted(agg.items(), key=lambda kv: kv[1]["n"], reverse=True):
+        out.append(EngineStat(
+            engine=eng,
+            closed=a["n"],
+            win_rate_pct=round(a["wins"] / a["n"] * 100.0, 1) if a["n"] else None,
+            avg_pnl_pct=round(a["pnl"] / a["n"], 4) if a["n"] else None,
+        ))
+    return tuple(out)
+
+
+def build_diagnostics(
+    *,
+    journal_events: List[dict],
+    shadow_records: List[dict],
+    regime_by_symbol: Dict[str, str],
+    rs_leaders: Tuple[Dict[str, Any], ...] = (),
+    mtf_skip_reasons: Optional[Dict[str, int]] = None,
+    window_desc: str = "recent",
+) -> CryptoDiagnostics:
+    block_counts: Dict[str, int] = {}
+    reason_counts: Dict[str, int] = {}
+    for ev in journal_events or []:
+        et = ev.get("event_type") or ev.get("event")
+        if not et or not str(et).endswith("blocked"):
+            continue
+        block_counts[et] = block_counts.get(et, 0) + 1
+        reason = (ev.get("payload") or {}).get("reason")
+        if reason:
+            # 수치 제거해 사유 그룹화 (앞부분만)
+            key = re.sub(r"[0-9.+\-]+", "#", str(reason))[:60]
+            reason_counts[key] = reason_counts.get(key, 0) + 1
+
+    shadow_by_source: Dict[str, int] = {}
+    ghosted_sum = 0.0
+    ghosted_n = 0
+    mfe_vals: List[float] = []
+    mae_vals: List[float] = []
+    hr_vals: List[float] = []
+    for s in shadow_records or []:
+        src = str(s.get("source") or "?")
+        shadow_by_source[src] = shadow_by_source.get(src, 0) + 1
+        if s.get("status") == "closed":
+            net = s.get("would_net_pnl_pct")
+            if net is None:
+                net = s.get("would_pnl_pct")
+            if isinstance(net, (int, float)):
+                ghosted_sum += float(net)
+                ghosted_n += 1
+            # IMP-278: horizon 모드 충실 edge (geometry 무관). horizon_return 있는 것만.
+            hr = s.get("horizon_return_pct")
+            if isinstance(hr, (int, float)):
+                hr_vals.append(float(hr))
+                if isinstance(s.get("mfe_pct"), (int, float)):
+                    mfe_vals.append(float(s["mfe_pct"]))
+                if isinstance(s.get("mae_pct"), (int, float)):
+                    mae_vals.append(float(s["mae_pct"]))
+
+    def _mean(xs: List[float]) -> Optional[float]:
+        return round(sum(xs) / len(xs), 4) if xs else None
+
+    top_reasons = tuple(sorted(reason_counts.items(), key=lambda kv: kv[1], reverse=True)[:8])
+    return CryptoDiagnostics(
+        block_counts=block_counts,
+        top_block_reasons=top_reasons,
+        shadow_block_by_source=shadow_by_source,
+        ghosted_pnl_pct=round(ghosted_sum, 4) if ghosted_n else None,
+        ghosted_count=ghosted_n,
+        rs_leaders=tuple(rs_leaders),
+        mtf_skip_reasons=dict(mtf_skip_reasons or {}),
+        regime_by_symbol=dict(regime_by_symbol or {}),
+        window_desc=window_desc,
+        mean_mfe_pct=_mean(mfe_vals),
+        mean_mae_pct=_mean(mae_vals),
+        mean_horizon_return_pct=_mean(hr_vals),
+        horizon_sample_n=len(hr_vals),
+    )
+
+
+def derive_health_alerts(
+    system: CryptoSystemStatus,
+    pnl: CryptoPnLSummary,
+    diagnostics: CryptoDiagnostics,
+    *,
+    stale_min_threshold: float = 10.0,
+    fill_divergence_measured: Optional[int] = None,
+    fill_divergence_recalib_target: Optional[int] = None,
+) -> Tuple[HealthAlert, ...]:
+    """"뭘 손봐야 하는지" 도출 — 데이터 기반 규칙. (severity, code, message).
+
+    IMP-337: fill_divergence_measured/recalib_target 전달 시, measured(괴리 기록 close 행 수)가
+    재보정 임계 도달하면 "관측 조건 달성" info 알림 추가."""
+    alerts: List[HealthAlert] = []
+
+    if not system.loop_running:
+        alerts.append(HealthAlert("critical", "loop_down", "봇 루프 미가동 — 프로세스 확인 필요"))
+    if system.kill_switch_active:
+        alerts.append(HealthAlert(
+            "critical", "kill_switch",
+            f"킬스위치 활성({system.kill_switch_mode}): {system.kill_switch_reason}",
+        ))
+    if system.state_age_min is not None and system.state_age_min > stale_min_threshold:
+        alerts.append(HealthAlert(
+            "warning", "stale_state",
+            f"스캔 heartbeat {system.state_age_min:.1f}분 미갱신 (>{stale_min_threshold:.0f}분) — 스캔 정지 의심",
+        ))
+
+    # 매매 0건 + 차단 우세 → 진입이 게이트에 막히는 중
+    fee_blk = diagnostics.block_counts.get("fee_edge_blocked", 0)
+    seq_blk = diagnostics.block_counts.get("seq_blocked", 0)
+    if pnl.today_realized_pct == 0.0 and pnl.open_positions == 0 and (fee_blk + seq_blk) > 0:
+        alerts.append(HealthAlert(
+            "warning", "entries_gated",
+            f"금일 체결 0 — 진입이 게이트 차단 중 (fee_edge {fee_blk} / seq {seq_blk}). "
+            f"TP 대비 수수료 또는 R:R 임계 점검",
+        ))
+
+    # 놓친 EV 가 양수면 게이트가 과하게 막는 신호
+    if diagnostics.ghosted_pnl_pct is not None and diagnostics.ghosted_pnl_pct > 0.5:
+        alerts.append(HealthAlert(
+            "info", "ghosted_positive",
+            f"차단된 기회 net EV +{diagnostics.ghosted_pnl_pct:.2f}% ({diagnostics.ghosted_count}건) — 게이트 과보수 검토",
+        ))
+
+    # 승률/표본
+    if pnl.total_closed >= 20 and pnl.win_rate_pct is not None and pnl.win_rate_pct < 40.0:
+        alerts.append(HealthAlert(
+            "warning", "low_winrate",
+            f"승률 {pnl.win_rate_pct:.0f}% (표본 {pnl.total_closed}) — 엔진/임계 점검",
+        ))
+
+    # IMP-337: fill↔trigger 괴리 임계(50bps) 재보정 표본 도달 = "관측 조건 달성" 알림.
+    # measured(괴리 기록 close 행) 가 재보정 임계(기본 100) 이상이면 임계 재검토 권장.
+    if (fill_divergence_measured is not None and fill_divergence_recalib_target
+            and fill_divergence_measured >= fill_divergence_recalib_target):
+        alerts.append(HealthAlert(
+            "info", "fill_divergence_recalib_ready",
+            f"fill↔trigger 괴리 재보정 표본 도달 (measured {fill_divergence_measured}건 "
+            f"≥ {fill_divergence_recalib_target}) — 50bps 임계 재검토 권장 "
+            f"(scripts/fill_divergence_report.py)",
+        ))
+
+    if not alerts:
+        alerts.append(HealthAlert("info", "ok", "임계 알람 없음 — 정상 관측 중"))
+    return tuple(alerts)
+
+
+# ─── file readers (방어적) ────────────────────────────────────────────────
+
+def _safe_json(path: Path, default: Any) -> Any:
+    try:
+        if not path.exists():
+            return default
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        logger.debug("read json fail %s: %s", path, exc)
+        return default
+
+
+def _tail_jsonl(path: Path, limit: int) -> List[dict]:
+    try:
+        if not path.exists():
+            return []
+        lines = path.read_text(encoding="utf-8").splitlines()[-limit:]
+        out = []
+        for ln in lines:
+            ln = ln.strip()
+            if not ln:
+                continue
+            try:
+                out.append(json.loads(ln))
+            except ValueError:
+                continue
+        return out
+    except OSError as exc:
+        logger.debug("read jsonl fail %s: %s", path, exc)
+        return []
+
+
+def _read_healthcheck(path: Path) -> Tuple[Optional[int], Optional[float], Optional[str], Optional[float]]:
+    """healthcheck.log 마지막 블록 → (pid, cpu_pct, etime, state_age_min)."""
+    try:
+        if not path.exists():
+            return None, None, None, None
+        text = path.read_text(encoding="utf-8")[-2000:]
+    except OSError:
+        return None, None, None, None
+    pid = cpu = etime = age = None
+    m = re.search(r"PID\s+(\d+)\s*/\s*CPU\s+([\d.]+)%\s*/\s*etime\s+(\S+)", text)
+    if m:
+        pid = int(m.group(1))
+        cpu = float(m.group(2))
+        etime = m.group(3)
+    m2 = re.search(r"상태 파일 갱신:\s*([\d.]+)분", text)
+    if m2:
+        age = float(m2.group(1))
+    return pid, cpu, etime, age
+
+
+def _dash_loop_stale_min() -> float:
+    """IMP-354: loop_running 판정 임계(분). 봇 scan heartbeat 가 이보다 오래되면 '루프 정지'로 본다.
+    봇 scan interval(기본 ~5분)의 약 2배 — 1회 jitter 는 정상, 2회 미스는 정지 의심. env 조정 가능."""
+    try:
+        v = float(os.getenv("CRYPTO_DASH_LOOP_STALE_MIN", "12"))
+        return v if v > 0 else 12.0
+    except (TypeError, ValueError):
+        return 12.0
+
+
+def _scan_age_min(scan_heartbeat) -> Optional[float]:
+    """IMP-354 근본수정: 봇 자신의 scan heartbeat(_state.last_scan_at, ISO 문자열 또는 datetime)
+    → 현재까지 경과(분). 외부 healthcheck.log 대신 이 신호로 loop_running 을 판정해, healthcheck
+    프로세스 미가동 시 봇이 정상인데 '미가동' 오탐 나던 근본 원인을 제거한다. 파싱 실패/없음 → None."""
+    if not scan_heartbeat:
+        return None
+    try:
+        ts = scan_heartbeat
+        if hasattr(ts, "isoformat") and not isinstance(ts, str):
+            pass  # already datetime
+        else:
+            ts = datetime.fromisoformat(str(ts))
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        return max(0.0, (datetime.now(timezone.utc) - ts).total_seconds() / 60.0)
+    except (TypeError, ValueError):
+        return None
+
+
+def _read_regimes(regime_dir: Path) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    try:
+        if not regime_dir.is_dir():
+            return out
+        for f in regime_dir.glob("*.json"):
+            d = _safe_json(f, {})
+            name = (d.get("regime") or {}).get("name")
+            if name:
+                out[f.stem.upper()] = str(name)
+    except OSError:
+        pass
+    return out
+
+
+def _parse_rs_leaders_from_log(log_path: Optional[str]) -> Tuple[Tuple[Dict[str, Any], ...], Dict[str, int]]:
+    """best-effort: 로그에서 최신 [IMP-276 RS] 리더 + [MTF-Swing-observe] skip 사유 집계."""
+    leaders: Tuple[Dict[str, Any], ...] = ()
+    skips: Dict[str, int] = {}
+    if not log_path:
+        return leaders, skips
+    p = Path(log_path)
+    if not p.exists():
+        return leaders, skips
+    try:
+        text = p.read_text(encoding="utf-8", errors="ignore")[-200000:]
+    except OSError:
+        return leaders, skips
+    rs_lines = re.findall(r"\[IMP-276 RS\] leaders: ([^|]+)\|", text)
+    if rs_lines:
+        last = rs_lines[-1]
+        parsed = []
+        for m in re.finditer(r"([A-Z0-9]+USDT)\s+#(\d+)\(([\d.]+)p,vsBTC([+\-][\d.]+)%\)", last):
+            parsed.append({
+                "symbol": m.group(1), "rank": int(m.group(2)),
+                "percentile": float(m.group(3)), "vs_btc_pct": float(m.group(4)),
+            })
+        leaders = tuple(parsed)
+    for m in re.finditer(r"\[MTF-Swing-observe\] \S+ skip — (\w+)", text):
+        k = m.group(1)
+        skips[k] = skips.get(k, 0) + 1
+    return leaders, skips
+
+
+# ─── top-level producer ───────────────────────────────────────────────────
+
+def _build_system_diagnostics(
+    *,
+    data_dir: str,
+    reports_dir: str,
+    journal_tail: int,
+    shadow_tail: int,
+    generated: str,
+    today_kst: str,
+    log_path: Optional[str],
+    scan_heartbeat_iso: Optional[str] = None,
+    runtime_pid: Optional[int] = None,
+) -> Tuple[CryptoSystemStatus, CryptoPnLSummary, Tuple[EngineStat, ...], CryptoDiagnostics, Tuple[HealthAlert, ...]]:
+    """기존 system/pnl/engines/diagnostics/alerts 블록 (trade_log/journal/shadow 기반)."""
+    dd = Path(data_dir)
+    rd = Path(reports_dir)
+
+    trade_log = _safe_json(dd / "trade_log.json", [])
+    if not isinstance(trade_log, list):
+        trade_log = []
+    # IMP-354: active venue 만(paper 활성 시 pnl/engine-stats/closed net-R 에 과거 binance_virtual 미혼입).
+    from engine.review.ledger_venue import resolve_active_venue, filter_trades_by_venue
+    trade_log = filter_trades_by_venue(trade_log, resolve_active_venue(dd.parent / ".env"))
+    journal = _tail_jsonl(rd / "trade_journal.jsonl", journal_tail)
+    shadow = _tail_jsonl(dd / "shadow_trades.jsonl", shadow_tail)
+    kill = _safe_json(dd / "kill_switch.json", {}) or {}
+    pos_state = _safe_json(dd / "state" / "position_state.json", {}) or {}
+    regimes = _read_regimes(dd / "regime_state")
+    hc_pid, cpu, etime, hc_state_age = _read_healthcheck(dd / "healthcheck.log")
+    # IMP-354 근본수정: loop_running 을 봇 자신의 scan heartbeat 로 판정. 봇 export 가
+    # _state.last_scan_at + pid 를 주입(runtime). 미주입(standalone/test) 시 healthcheck.log fallback.
+    _scan_age = _scan_age_min(scan_heartbeat_iso)
+    if _scan_age is not None:
+        state_age = _scan_age
+    else:
+        state_age = hc_state_age
+    pid = runtime_pid or hc_pid  # 봇 주입 실제 pid 우선(healthcheck.log stale pid 회피)
+    rs_leaders, mtf_skips = _parse_rs_leaders_from_log(log_path or os.getenv("CRYPTO_LOG_FILE"))
+
+    open_positions = len((pos_state.get("positions") or {})) if isinstance(pos_state, dict) else 0
+
+    try:
+        seed = float(os.getenv("STARTING_BALANCE_USDT", "5000"))
+    except (TypeError, ValueError):
+        seed = None
+
+    system = CryptoSystemStatus(
+        loop_running=(state_age is not None and state_age < _dash_loop_stale_min()),
+        pid=pid, cpu_pct=cpu, etime=etime, state_age_min=state_age,
+        kill_switch_active=bool(kill.get("active")),
+        kill_switch_reason=kill.get("reason"),
+        kill_switch_mode=kill.get("mode"),
+        trading_mode=os.getenv("CRYPTO_TRADING_MODE", "unset"),
+        active_preset=os.getenv("CRYPTO_ACTIVE_PRESET", "TRIPLE_CROWN"),
+        updated_at_utc=generated,
+    )
+    pnl = build_pnl_summary(
+        trade_log, seed_usdt=seed, balance_usdt=None,
+        open_positions=open_positions, today_kst=today_kst,
+    )
+    engines = build_engine_stats(trade_log)
+    diagnostics = build_diagnostics(
+        journal_events=journal, shadow_records=shadow, regime_by_symbol=regimes,
+        rs_leaders=rs_leaders, mtf_skip_reasons=mtf_skips,
+        window_desc=f"journal tail {journal_tail} / shadow tail {shadow_tail}",
+    )
+    # IMP-337: fill↔trigger 괴리 임계 재보정 표본 도달 알림용 (measured close 행 수 vs 재보정 임계).
+    from engine.review.position_reconstructor import (
+        count_measured_fill_divergence_rows,
+        fill_divergence_recalib_min_samples,
+    )
+    alerts = derive_health_alerts(
+        system, pnl, diagnostics,
+        # IMP-354: stale 경고 임계를 loop_running 임계와 통일(10~12분 회색지대 — loop True 인데
+        # stale 경고 뜨던 불일치 제거).
+        stale_min_threshold=_dash_loop_stale_min(),
+        fill_divergence_measured=count_measured_fill_divergence_rows(trade_log),
+        fill_divergence_recalib_target=fill_divergence_recalib_min_samples(),
+    )
+    return system, pnl, engines, diagnostics, alerts
+
+
+def build_chart_markers(paths: CryptoPaths, *, per_symbol_cap: int = 250) -> Dict[str, list]:
+    """심볼별 진입/청산 마커 (캔들차트 오버레이용). trade_log.json paired 기반.
+
+    {SYMBOL: [{ts, role(entry/exit), direction(LONG/SHORT), price, signal, note}]}.
+    IMP-354: active venue 마커만(paper 활성 시 과거 binance_virtual 마커 제외).
+    """
+    from engine.review.ledger_venue import resolve_active_venue
+    paired = _load_paired_trade_log(paths.paired_log, venue=resolve_active_venue(paths.env_path))
+    out: Dict[str, list] = {}
+    for rec in paired.values():
+        if not isinstance(rec, dict):
+            continue
+        sym = str(rec.get("symbol") or "").upper()
+        if not sym:
+            continue
+        if _is_crypto_opener(rec):
+            role = "entry"
+        elif _is_crypto_closer(rec):
+            role = "exit"
+        else:
+            continue
+        try:
+            price = float(rec.get("price") or 0.0)
+        except (TypeError, ValueError):
+            price = 0.0
+        out.setdefault(sym, []).append({
+            "ts": rec.get("ts"),
+            "role": role,
+            "direction": rec.get("direction"),
+            "price": price,
+            "signal": rec.get("signal"),
+            "note": rec.get("note"),
+        })
+    for sym in list(out.keys()):
+        out[sym] = sorted(out[sym], key=lambda m: m.get("ts") or "")[-per_symbol_cap:]
+    return out
+
+
+def build_changelog(paths: CryptoPaths, *, recent: int = 50) -> Dict[str, Any]:
+    """변경일지(version_log) + build_id 별 매매 분포 → 대시보드 changelog 블록.
+
+    renderer 가 성장차트 하단 ▲ 마커(배포 시점) + 변경일지 표 + build_id 별 진입수 표시.
+    Phase 2 (project-pnl-attribution-overhaul). epoch 구간 비교는 Phase 4 별도.
+    """
+    from engine.review.version_log import current_build_id, load_version_log
+
+    entries = load_version_log()
+    # build_id 별 진입(opener) 수 — open+close 양쪽이 stamp 되므로 opener 만 세어 중복 차단.
+    counts: Dict[str, int] = {}
+    try:
+        raw = (
+            json.loads(paths.paired_log.read_text(encoding="utf-8"))
+            if paths.paired_log.exists() else []
+        )
+        if isinstance(raw, list):
+            for row in raw:
+                if isinstance(row, dict) and _is_crypto_opener(row):
+                    bid = str(row.get("build_id") or "")
+                    counts[bid] = counts.get(bid, 0) + 1
+    except (OSError, json.JSONDecodeError):
+        pass
+
+    return {
+        "current_build_id": current_build_id(),
+        "entries": [
+            {
+                "build_id": e.get("build_id"),
+                "date": e.get("date"),
+                "ts": e.get("ts"),
+                "note": e.get("note"),
+                "flags_changed": e.get("flags_changed") or [],
+                "trade_count": counts.get(str(e.get("build_id") or ""), 0),
+            }
+            for e in entries[-recent:]
+        ],
+        # version_log 도입 이전/미stamp 매매 (귀속 불가) — 정직 표시.
+        "unstamped_trade_count": counts.get("", 0) + counts.get("v-unset", 0),
+    }
+
+
+def build_gate_ab(paths: CryptoPaths, *, limit: int = 5000) -> Dict[str, Any]:
+    """게이트 기회비용 A/B (Phase 5a) — blocked_opportunity 로 게이트 과/올바른차단 판정.
+
+    shadow_trades 의 blocked_opportunity 차단 신호가 "진입했다면" net 손익을 게이트별로 집계.
+    """
+    from engine.policy.gate_opportunity_cost import analyze_gate_opportunity_cost
+    try:
+        rows, _meta = _read_crypto_jsonl_tail(paths.shadow_trades, limit=limit)
+    except Exception as exc:  # noqa: BLE001 — 보조 분석, 실패해도 대시보드 정상
+        logger.warning("[gate_ab] shadow read fail-soft: %s", exc)
+        rows = []
+    return analyze_gate_opportunity_cost(rows)
+
+
+def build_paired_ab(paths: CryptoPaths, *, limit: int = 8000) -> Dict[str, Any]:
+    """Paired challenger A/B (Phase 5b) — 같은 캔들 challenger vs champion delta.
+
+    challenger 미설정 시 0 페어(forward-looking). bot.py 라이브 훅이 paired_champion 을,
+    shadow_preset_runtime 이 ab_preset 을 로깅하면 페어가 쌓인다.
+    """
+    from engine.policy.paired_challenger import analyze_paired_challenger
+    try:
+        rows, _meta = _read_crypto_jsonl_tail(paths.shadow_trades, limit=limit)
+    except Exception as exc:  # noqa: BLE001 — 보조 분석, 실패해도 대시보드 정상
+        logger.warning("[paired_ab] shadow read fail-soft: %s", exc)
+        rows = []
+    return analyze_paired_challenger(rows)
+
+
+def build_crypto_dashboard_state(
+    *,
+    data_dir: str = "data",
+    reports_dir: str = "reports",
+    journal_tail: int = 3000,
+    shadow_tail: int = 3000,
+    now_utc: Optional[datetime] = None,
+    log_path: Optional[str] = None,
+    project_root: Optional[str] = None,
+    paths: Optional[CryptoPaths] = None,
+    fetch_balance: bool = True,
+    scan_heartbeat_iso: Optional[str] = None,   # IMP-354: 봇 _state.last_scan_at (loop_running 판정)
+    runtime_pid: Optional[int] = None,           # IMP-354: 봇 실제 pid
+) -> Dict[str, Any]:
+    """실제 파일을 읽어 ``crypto_dashboard.v2`` dict 를 생성한다.
+
+    status / analysis = V2 pnl_server 포팅 로직(테스트넷 잔고 라이브 fetch 포함).
+    system / diagnostics / alerts = 기존 health-alert 엔진.
+    """
+    generated = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
+    today_kst = (now_utc or datetime.now(timezone.utc)).astimezone(_KST).strftime("%Y-%m-%d")
+
+    if paths is None:
+        paths = CryptoPaths.default(Path(project_root) if project_root else None)
+
+    # V2-ported status + analysis
+    status = load_crypto_data(paths, fetch_balance=fetch_balance, today_kst=today_kst)
+    analysis = build_crypto_analysis(paths)
+
+    # 기존 system/diagnostics/alerts
+    system, pnl, engines, diagnostics, alerts = _build_system_diagnostics(
+        data_dir=data_dir, reports_dir=reports_dir,
+        journal_tail=journal_tail, shadow_tail=shadow_tail,
+        generated=generated, today_kst=today_kst, log_path=log_path,
+        scan_heartbeat_iso=scan_heartbeat_iso, runtime_pid=runtime_pid,
+    )
+
+    return {
+        "schema_version": CRYPTO_DASHBOARD_SCHEMA,
+        "generated_at_utc": generated,
+        "status": status,
+        "system": asdict(system),
+        "pnl": asdict(pnl),
+        "engines": [asdict(e) for e in engines],
+        "diagnostics": {
+            **asdict(diagnostics),
+            "top_block_reasons": [list(t) for t in diagnostics.top_block_reasons],
+            "rs_leaders": [dict(d) for d in diagnostics.rs_leaders],
+        },
+        "alerts": [asdict(a) for a in alerts],
+        # IMP-372: 데이터-게이트 검토 대기열 (N건 누적 → 검토 타이밍 알림, 진행률 바).
+        "review_queue": build_review_queue(
+            total_closed=pnl.total_closed,
+            engine_closed={e.engine: e.closed for e in engines},
+            exit_reason_closed=_exit_reason_counts(paths.paired_log),
+        ),
+        "analysis": analysis,
+        "chart_markers": build_chart_markers(paths),
+        "changelog": build_changelog(paths),
+        "gate_ab": build_gate_ab(paths),
+        "paired_ab": build_paired_ab(paths),
+    }
+
+
+def export_crypto_dashboard(out_path: str, **kwargs: Any) -> str:
+    """상태를 빌드해 out_path 에 atomic 기록. 기록 경로 반환."""
+    state = build_crypto_dashboard_state(**kwargs)
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(out.suffix + ".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(out)
+    return str(out)
+
+
+__all__ = (
+    "CRYPTO_DASHBOARD_SCHEMA",
+    "CryptoPaths",
+    "CryptoSystemStatus", "CryptoPnLSummary", "EngineStat",
+    "CryptoDiagnostics", "HealthAlert", "ReviewTrigger",
+    "build_pnl_summary", "build_engine_stats", "build_diagnostics",
+    "derive_health_alerts", "build_review_queue", "REVIEW_TRIGGERS",
+    "load_crypto_data", "build_crypto_analysis",
+    "load_crypto_gates", "load_crypto_ai_actions", "load_crypto_backtest_queue",
+    "load_crypto_shadow_opportunities", "load_crypto_policy_lab", "load_crypto_reviews",
+    "build_crypto_dashboard_state", "export_crypto_dashboard",
+)
+
+
+if __name__ == "__main__":
+    import argparse
+    ap = argparse.ArgumentParser(description="Export crypto_dashboard.v2 JSON")
+    ap.add_argument("--out", default="data/crypto_dashboard.json")
+    ap.add_argument("--data-dir", default="data")
+    ap.add_argument("--reports-dir", default="reports")
+    ap.add_argument("--no-balance-fetch", action="store_true",
+                    help="testnet 잔고 라이브 fetch 생략 (오프라인)")
+    args = ap.parse_args()
+    path = export_crypto_dashboard(
+        args.out, data_dir=args.data_dir, reports_dir=args.reports_dir,
+        fetch_balance=not args.no_balance_fetch,
+    )
+    print(f"wrote {path}")

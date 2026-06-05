@@ -1,0 +1,90 @@
+{
+  "작업목표": "H-02 RSI 70/30 회귀 검증 — 현재 78/22 → 70/30 변경 시 백테스트 성과 비교",
+  "실행일": "2026-05-17",
+  "조건": {
+    "symbol": "BTCUSDT",
+    "timeframe": "1h",
+    "years": 3,
+    "initial_balance": 10000,
+    "risk_pct": 0.015,
+    "leverage": 3,
+    "fee_rate": 0.0004
+  },
+  "기준선": {
+    "SWING_LORD_현재RSI78": {
+      "trades": 414,
+      "wr": 58.5,
+      "pf": 1.27,
+      "pnl_pct": 44.91,
+      "mdd_pct": 10.86,
+      "sharpe": 1.820,
+      "expectancy_r": 0.112,
+      "final_balance": 14491.47
+    },
+    "SWING_LORD_변경RSI70": {
+      "trades": 362,
+      "wr": 58.0,
+      "pf": 1.32,
+      "pnl_pct": 48.65,
+      "mdd_pct": 10.05,
+      "sharpe": 2.220,
+      "expectancy_r": 0.138,
+      "final_balance": 14865.00
+    },
+    "TREND_HUNTER_현재RSI78": {
+      "trades": 402,
+      "wr": 58.0,
+      "pf": 1.28,
+      "pnl_pct": 46.27,
+      "mdd_pct": 11.04,
+      "sharpe": 2.008,
+      "expectancy_r": 0.124,
+      "final_balance": 14627.15
+    },
+    "TREND_HUNTER_변경RSI70": {
+      "trades": 374,
+      "wr": 57.0,
+      "pf": 1.25,
+      "pnl_pct": 38.89,
+      "mdd_pct": 11.46,
+      "sharpe": 1.868,
+      "expectancy_r": 0.115,
+      "final_balance": 13888.66
+    }
+  },
+  "비교표": {
+    "SWING_LORD": {
+      "trades_변화": "414 → 362 (-52, -12.6%)",
+      "wr_변화": "58.5% → 58.0% (-0.5%p)",
+      "pf_변화": "1.27 → 1.32 (+0.05, +3.9%)",
+      "pnl_변화": "+44.91% → +48.65% (+3.74%p)",
+      "mdd_변화": "10.86% → 10.05% (-0.81%p, 개선)",
+      "sharpe_변화": "1.820 → 2.220 (+0.400, +22.0%)",
+      "판정": "RSI70으로 개선 — 거래수 감소하나 품질·리스크조정수익 모두 향상"
+    },
+    "TREND_HUNTER": {
+      "trades_변화": "402 → 374 (-28, -7.0%)",
+      "wr_변화": "58.0% → 57.0% (-1.0%p)",
+      "pf_변화": "1.28 → 1.25 (-0.03, -2.3%)",
+      "pnl_변화": "+46.27% → +38.89% (-7.38%p)",
+      "mdd_변화": "11.04% → 11.46% (+0.42%p, 악화)",
+      "sharpe_변화": "2.008 → 1.868 (-0.140, -7.0%)",
+      "판정": "RSI70으로 악화 — PF·PnL·Sharpe·MDD 전 지표 저하"
+    }
+  },
+  "분석": {
+    "엔진별_핵심관찰": [
+      "SWING_LORD: TrendPullbackSignalEngine이 RSI70 적용 시 359→153건으로 대폭 감소. 고RSI 추세 추격 차단이 효과적으로 작동함.",
+      "SWING_LORD: AlBrooksSecondEntryEngine이 RSI70 환경에서 오히려 기여도 상승 (없음→4950달러) — AlBrooks는 RSI 필터 미적용 엔진이므로 TrendPullback 거래 축소 빈 자리를 AlBrooks가 채운 구조.",
+      "TREND_HUNTER: TrendPullbackSignalEngine 182→166건, BreakdownSignalEngine은 동수(17건)이나 P&L 소폭 악화(-186→-195). 숏 RSI30 강화로 BreakdownSignal 진입 기회 추가 차단되어 손실 엔진에 더 노출.",
+      "SWING_LORD 포함 엔진셋(Fibonacci+Elliott+Trend)은 RSI70 수혜, TREND_HUNTER 포함 엔진셋(Breakdown+Elliott+Trend+VWAP)은 RSI70 피해"
+    ],
+    "결론": "프리셋별 결과가 엇갈림. SWING_LORD는 RSI70/30 전환이 명확히 유리(Sharpe +22%, MDD 개선, PF 상승). TREND_HUNTER는 RSI70/30 전환 시 역효과(PnL -7.38%p, Sharpe -7%). 전체 적용보다 엔진 선택적 적용 검토 필요."
+  },
+  "권고사항": "부분 승인 보류 — SWING_LORD 단독 적용 시 유의미한 개선이나, TREND_HUNTER에서 역효과 발생. BreakdownSignalEngine(숏 엔진)에 RSI30 하한 강화가 손실 엔진을 오히려 더 노출시키는 구조적 문제 확인. 전체 일괄 적용 전 엔진별 분리 검증(TrendPullback에만 RSI70 적용 + BreakdownSignal은 현행 22 유지) 추가 실험 권고.",
+  "최종상태": "코드원복완료",
+  "원복확인": {
+    "trend_pullback.py": "rsi14 > 78 (복원 grep 확인)",
+    "breakdown_signal.py": "rsi14 < 22 (복원 grep 확인)"
+  }
+}

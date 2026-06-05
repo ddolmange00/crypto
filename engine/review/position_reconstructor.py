@@ -1,0 +1,700 @@
+"""engine/review/position_reconstructor.py — Data Integrity Engine (Layer 3).
+
+⭐ 2026-05-30 자가발전 Step 0.5 — 외부 AI 협의 설계.
+배경: 원본 trade_log 는 partial+final 청산을 *각각 독립 거래*로 기록 → 승/패·손익
+이중집계(감사: 16건 중 11건), daily_self_review 는 수수료·qty 무시 별도 산식(8건 승패
+뒤집힘). 학습이 이 오염을 먹으면 "더 정교한 쓰레기"가 된다.
+
+원칙 (History Repair O / History Rewrite X):
+- **원본은 절대 수정하지 않는다 (immutable).** 본 모듈은 *읽기만* 하고 *깨끗한 파생
+  데이터셋*을 산출한다. 학습·통계는 이 파생본만 소비.
+- 허용(Repair): 같은 position 의 partial+final 을 **하나의 포지션 P&L 로 결정적 병합**,
+  수수료 정확 합산, R 을 초기 진입가·초기 SL 기준으로 산출.
+- 금지(Rewrite): 결과(승/패) 추측·변경 절대 금지. 복구 불가·불일치 데이터는 **격리
+  (quarantine)** 하고 학습에서 제외 (추측해서 끼워넣지 않는다).
+
+재구성 단위: opener 1행(addon 은 merge_addon_entry 로 이미 1행에 병합됨) + 그 opener 를
+가리키는(pair_id==opener.id) 모든 close-side 행(partial 들 + final).
+포지션 종료 판정: opener.pair_id 가 final closer id 로 채워졌으면 CLOSED.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import statistics
+from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass, field
+from typing import List, Optional
+
+from engine.execution.price_divergence import symbol_threshold_bps  # IMP-372
+from engine.review.ledger_venue import filter_trades_by_venue  # IMP-354
+
+_QTY_TOL = 1e-6
+_OVERCLOSE_TOL = 1.01  # 청산 합계가 opener qty 의 101% 초과면 불일치 → 격리
+_UNDERCLOSE_TOL = 0.99  # IMP-311: 청산 합계가 opener qty 의 99% 미만이면 불일치 → 격리 (over-close 와 대칭)
+
+
+@dataclass
+class CleanPosition:
+    symbol: str
+    direction: str            # LONG | SHORT
+    signal: str               # engine name (attribution key)
+    open_ts: str
+    close_ts: str
+    avg_entry_price: float     # opener.price (addon 가중평균)
+    total_qty: float
+    n_legs: int                # 청산 leg 수 (partial+final)
+    has_addon: bool
+    gross_pnl: float           # 가격×수량 (절대, 통화단위)
+    total_fee: float           # 진입 fee 1회 + 각 청산 fee
+    net_pnl: float             # gross - fee
+    pnl_pct: float             # net / (avg_entry × total_qty) × 100
+    outcome: str               # win | loss | breakeven
+    r_multiple: Optional[float]  # 초기 진입가·초기 SL 기준 (gross, 수수료 미반영). 산출불가 시 None
+    r_multiple_net: Optional[float] = None  # net_pnl / (초기risk × qty) — fee 반영 R (학습 신호). 산출불가 시 None
+    regime: Optional[str] = None  # 체결 시점 regime (Step1 에서 채워짐)
+    build_id: str = ""            # 진입 시점 코드 버전 (Phase 2 stamp) — epoch 귀속용(Phase 4)
+    # IMP-307: evidence watermark 용 식별자(자가발전 동일-데이터 재학습 차단). reconstruct 가 채움.
+    opener_id: str = ""
+    final_close_id: str = ""
+    closer_ids: tuple = ()
+    # IMP-337 (S1-4 P4): fill_vs_trigger 괴리 학습/Kelly 오염 가드용 metadata (additive).
+    # worst = 청산 leg 중 |fill_vs_trigger_bps| 최대(부호 보존) = 포지션 괴리 상한. None=미측정
+    # (legacy/trigger 미보유 — 0 아님). measured/missing = bps 보유/미보유 청산 leg 수.
+    worst_fill_vs_trigger_bps: Optional[float] = None
+    measured_close_legs: int = 0
+    missing_fill_bps_legs: int = 0
+    # IMP-372: 진입 stale 체결가 → 가짜 0분 TP1 win (학습오염). reconstruct 가 entry-side
+    # 괴리로 판정해 채움. True = 학습/Kelly 코호트에서 격리(표시/리포트는 현행 유지 — B+ 설계).
+    entry_stale_fake_win: bool = False
+
+
+@dataclass
+class OpenPartialRealized:
+    """IMP-368: 미청산 포지션의 부분익절(TP1 등) leg 별 실현 net.
+
+    reconstruct_positions 는 미청산(pair_id=None)을 학습/closed cohort 에서 제외한다
+    (P&L 미확정 — 올바름). 그러나 부분익절로 이미 '챙긴' 실현분은 대시보드 누적 수익실현
+    (=은행에 챙긴 돈)에 반영돼야 한다(주인님 지적 2026-06-05). net_realized 는 entry_fee 를
+    청산비율(cq/oqty)로 안분해 round-trip net 과 정합(완전청산 시 누적 total 이 튀지 않음).
+    학습/win_rate/per-engine 은 closed cohort(positions) 그대로 — 불변."""
+    symbol: str
+    direction: str
+    signal: str
+    close_ts: str
+    net_realized: float
+    closed_qty: float
+    opener_qty: float
+
+
+@dataclass
+class ReconResult:
+    positions: List[CleanPosition] = field(default_factory=list)  # CLOSED clean
+    quarantined: List[dict] = field(default_factory=list)         # {opener_id, reason, ...}
+    audit: List[str] = field(default_factory=list)
+    # IMP-368: 미청산 포지션의 부분익절 실현분(leg 별). closed cohort 와 분리(학습 불변).
+    open_partials: List[OpenPartialRealized] = field(default_factory=list)
+
+    def n_closed(self) -> int:
+        return len(self.positions)
+
+
+def _is_open_side(t: dict) -> bool:
+    d = t.get("direction"); s = t.get("side")
+    return (d == "LONG" and s == "BUY") or (d == "SHORT" and s == "SELL")
+
+
+def _is_close_side(t: dict) -> bool:
+    d = t.get("direction"); s = t.get("side")
+    return (d == "LONG" and s == "SELL") or (d == "SHORT" and s == "BUY")
+
+
+def _f(v, default=0.0) -> float:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return default
+
+
+# ── IMP-372: 진입 stale 체결가 → 가짜 0분 TP1 win 학습격리 ────────────────────────
+# 버그: 진입 MARKET 이 신호가(=15m 캔들 close, stale)로 체결 → live mark 가 이미 TP1 너머라
+# 진입 직후(≤window초) TP1 partial 발화 = 가짜 즉시익절. close-side fill_vs_trigger 가드
+# (IMP-337)는 close row bps≈1.0 이라 못 잡음(close fill≈close trigger). → entry-side 로 별도
+# 탐지: 최초 close leg 의 trigger_price(=발화 당시 live mark)가 이미 tp1 너머 + 진입가가 그
+# mark 와 symbol 임계(price_divergence) 초과 괴리. (실오염 건 opener a17d0fed: 163bps.)
+# ⚠️ 한계: 진입 시점 live mark 가 trade row 에 없어 최초 close trigger_price 를 proxy 로 쓴다
+# (≤window초라 시장 미동 가정). genuine 한 ≤60초 full-TP1 이동은 이 자산군에선 사실상 불가 →
+# window 가 1차 방어, geometry+bps 가 확증. 보수적 격리(추측 말고 제외 — 학습 위생).
+
+
+def entry_stale_guard_enabled() -> bool:
+    """진입 stale fake-win 학습격리 ON/OFF. 기본 ON(정합성 가드, testnet=검증환경).
+    fail-closed: 명시적 false 토큰(0/false/no/off)만 OFF. env ``CRYPTO_ENTRY_STALE_QUARANTINE_ENABLED``."""
+    raw = (os.environ.get("CRYPTO_ENTRY_STALE_QUARANTINE_ENABLED", "1") or "").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def entry_stale_fakewin_window_sec() -> float:
+    """opener→최초 close leg 최대 경과초(이 안에 TP1 = 가짜 즉시익절 후보). 기본 60.
+    <=0/오입력 → 60. env ``CRYPTO_ENTRY_STALE_FAKEWIN_WINDOW_SEC``."""
+    raw = os.environ.get("CRYPTO_ENTRY_STALE_FAKEWIN_WINDOW_SEC")
+    if raw is None or raw == "":
+        return 60.0
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return 60.0
+    return v if (math.isfinite(v) and v > 0) else 60.0
+
+
+def _detect_entry_stale_fake_win(
+    opener: dict, closers: List[dict], *, symbol: str, direction: str, entry: float,
+) -> bool:
+    """진입 stale 체결가로 인한 가짜 0분 TP1 win 인가 (학습격리 판정).
+
+    조건(전부 충족): ① 최초 close leg 가 opener 후 ≤window초 ② 그 leg 가 TP1 익절
+    (exit_reason 에 'TP1' 또는 note 에 'tp1'/'partial') ③ trigger_price(발화 live mark)가
+    이미 tp1 너머 + 진입이 favorable side (SHORT: trigger≤tp1 & entry>trigger / LONG: 반대)
+    ④ entry-side 괴리 |entry−trigger|/trigger×1e4 > symbol_threshold_bps.
+    """
+    if not closers or entry <= 0 or not math.isfinite(entry):
+        return False
+    tp1 = _f(opener.get("tp1"), 0.0)
+    if tp1 <= 0 or not math.isfinite(tp1):
+        return False
+    d = (direction or "").upper()
+    if d not in ("LONG", "SHORT"):
+        return False
+    open_dt = _parse_close_ts(str(opener.get("ts", "")))
+    if open_dt is None:
+        return False
+    # 최초(가장 이른 ts) close leg — 진입 직후 발화분.
+    earliest = None
+    earliest_dt = None
+    for c in closers:
+        cdt = _parse_close_ts(str(c.get("ts", "")))
+        if cdt is None:
+            continue
+        if earliest_dt is None or cdt < earliest_dt:
+            earliest_dt = cdt
+            earliest = c
+    if earliest is None or earliest_dt is None:
+        return False
+    if (earliest_dt - open_dt).total_seconds() > entry_stale_fakewin_window_sec():
+        return False
+    exit_reason = str(earliest.get("exit_reason", "") or "").upper()
+    note = str(earliest.get("note", "") or "").lower()
+    is_tp1 = ("TP1" in exit_reason) or ("tp1" in note) or ("partial" in note)
+    if not is_tp1:
+        return False
+    trig = _f(earliest.get("trigger_price"), 0.0)
+    if trig <= 0 or not math.isfinite(trig):
+        return False
+    if d == "SHORT":
+        born_past_tp1 = (trig <= tp1) and (entry > trig)
+    else:  # LONG
+        born_past_tp1 = (trig >= tp1) and (entry < trig)
+    if not born_past_tp1:
+        return False
+    entry_bps = abs(entry - trig) / trig * 10000.0
+    return entry_bps > symbol_threshold_bps(symbol)
+
+
+def reconstruct_positions(trades: List[dict], *, venue: Optional[str] = None) -> ReconResult:
+    """원본 trades(읽기 전용) → 깨끗한 CLOSED 포지션 + 격리 + audit.
+
+    원본은 mutate 하지 않는다.
+
+    IMP-354: ``venue`` 지정 시(예: "paper" / "binance_virtual") 해당 venue 의 엔트리만으로
+    페어링한다(엔트리 ``mode`` 태그 기준). opener 와 그 closer 는 같은 venue 런타임이라 mode
+    가 동일 → prefilter 가 페어링을 깨지 않는다. venue=None(기본)=전체(백compat·순수). env/flag
+    는 호출자(`ledger_venue.resolve_active_venue`)가 읽어 venue 를 명시 전달한다(이 함수는 순수).
+    """
+    res = ReconResult()
+    if not trades:
+        return res
+    if venue is not None:
+        trades = filter_trades_by_venue(trades, venue)
+        if not trades:
+            return res
+
+    openers = {t.get("id"): t for t in trades if _is_open_side(t) and t.get("id")}
+    # opener.id → [close-side rows] (partial + final)
+    closers_by_opener: dict = {}
+    for t in trades:
+        if not _is_close_side(t):
+            continue
+        pid = t.get("pair_id")
+        if pid is None:
+            continue
+        closers_by_opener.setdefault(pid, []).append(t)
+
+    # orphan closer (opener 없음) 격리
+    for pid, cs in closers_by_opener.items():
+        if pid not in openers:
+            res.quarantined.append({
+                "opener_id": pid, "reason": "orphan_closer_no_opener",
+                "n_closers": len(cs),
+            })
+
+    for oid, opener in openers.items():
+        closers = closers_by_opener.get(oid, [])
+        # CLOSED 판정: opener.pair_id 가 채워졌으면 종료. 아니면 미청산(스킵).
+        if opener.get("pair_id") is None:
+            # IMP-368: 미청산이라 closed cohort/학습엔 안 넣지만(P&L 미확정), 부분익절로
+            # 이미 '챙긴' 실현분은 별도 집계(open_partials) → 대시보드 누적 수익실현 반영.
+            # entry_fee 를 leg 청산비율(cq/oqty)로 안분해 round-trip net 과 정합(완전청산 시
+            # 누적 total 안 튐). closers 없으면 순수 오픈(부분익절 無) → 집계 안 함.
+            if closers:
+                _e = _f(opener.get("price")); _oq = _f(opener.get("qty"))
+                _efee = _f(opener.get("fee"))
+                # Codex S2: NaN/Inf opener 입력은 net=nan → daily PnL 오염 → opener 전체 skip.
+                if _e > 0 and _oq > 0 and math.isfinite(_e) and math.isfinite(_oq) and math.isfinite(_efee):
+                    _dir = opener.get("direction")
+                    # Codex S2: 유효 leg(가격·수량 양수 + 모두 유한)만 추출. over-close 게이트와
+                    # 집계를 **동일 집합**으로 통일 — 음수/비유한 leg 가 _cq_tot 합을 깎아 게이트를
+                    # 우회(positive leg 가 oqty 초과인데도 집계)하는 것을 차단.
+                    _valid = []
+                    for c in closers:
+                        cp = _f(c.get("price")); cq = _f(c.get("qty")); cf = _f(c.get("fee"))
+                        if cp > 0 and cq > 0 and math.isfinite(cp) and math.isfinite(cq) and math.isfinite(cf):
+                            _valid.append((c, cp, cq, cf))
+                    _cq_tot = sum(cq for (_c, _cp, cq, _cf) in _valid)
+                    # open 포지션은 보유량 초과 청산 불가 → 엄격히 oqty+ε 초과면 데이터 불일치
+                    # → 추측 말고 skip(closed cohort 의 1% over-tol 재사용 금지).
+                    if 0 < _cq_tot <= _oq + _QTY_TOL:
+                        for (c, cp, cq, cf) in _valid:
+                            _lg = (cp - _e) * cq if _dir == "LONG" else (_e - cp) * cq
+                            _lnet = _lg - cf - (cq / _oq) * _efee
+                            res.open_partials.append(OpenPartialRealized(
+                                symbol=str(opener.get("symbol", "")),
+                                direction=str(_dir or ""),
+                                signal=str(opener.get("signal", "") or ""),
+                                close_ts=str(c.get("ts", "")),
+                                net_realized=round(_lnet, 8),
+                                closed_qty=round(cq, 8),  # Codex S3: leg 별 기록 → leg qty
+                                opener_qty=round(_oq, 8),
+                            ))
+            continue  # still open — 학습 대상 아님 (P&L 미확정)
+        if not closers:
+            res.quarantined.append({
+                "opener_id": oid, "reason": "closed_flag_but_no_closers",
+            })
+            continue
+
+        entry = _f(opener.get("price"))
+        oqty = _f(opener.get("qty"))
+        if entry <= 0 or oqty <= 0:
+            res.quarantined.append({
+                "opener_id": oid, "reason": "invalid_opener_price_or_qty",
+                "entry": entry, "qty": oqty,
+            })
+            continue
+
+        direction = opener.get("direction")
+        closed_qty = sum(_f(c.get("qty")) for c in closers)
+        # 과청산(데이터 불일치) → 추측 말고 격리
+        if closed_qty > oqty * _OVERCLOSE_TOL + _QTY_TOL:
+            res.quarantined.append({
+                "opener_id": oid, "reason": "over_close_qty_mismatch",
+                "opener_qty": oqty, "closed_qty": closed_qty,
+            })
+            continue
+        if closed_qty <= 0:
+            res.quarantined.append({
+                "opener_id": oid, "reason": "nonpositive_closed_qty",
+            })
+            continue
+        # IMP-311: 미청산(데이터 불일치) → over-close 와 대칭 격리. opener.pair_id 가 채워져
+        # 마감 처리됐으나 청산 leg 합이 opener qty 의 99% 미만 = full_close under-fill 또는
+        # partial-only pairing(write-side 불일치). 이대로 두면 분자 net(closed leg 합)과
+        # 분모 risk_currency=risk×oqty(전체)가 불일치 → net_r 가 ~closed/oqty 배 희석되어
+        # 학습 신호 오염. 추측 말고 격리(1% 여유 = lot-size 반올림 허용). 근본(write-side) 별도 추적.
+        if closed_qty < oqty * _UNDERCLOSE_TOL - _QTY_TOL:
+            res.quarantined.append({
+                "opener_id": oid, "reason": "under_close_qty_mismatch",
+                "opener_qty": oqty, "closed_qty": closed_qty,
+            })
+            continue
+
+        # gross P&L = Σ (가격차 × leg qty) — 각 leg 자기 수량 사용 (이중집계 차단)
+        gross = 0.0
+        exit_notional = 0.0
+        for c in closers:
+            cp = _f(c.get("price")); cq = _f(c.get("qty"))
+            if direction == "LONG":
+                gross += (cp - entry) * cq
+            else:
+                gross += (entry - cp) * cq
+            exit_notional += cp * cq
+        # fee = 진입 fee 1회 + 각 청산 fee (entry fee 이중차감 차단)
+        total_fee = _f(opener.get("fee")) + sum(_f(c.get("fee")) for c in closers)
+        net = gross - total_fee
+        notional = entry * oqty
+        pnl_pct = (net / notional * 100.0) if notional > 0 else 0.0
+
+        if net > 0:
+            outcome = "win"
+        elif net < 0:
+            outcome = "loss"
+        else:
+            outcome = "breakeven"
+
+        # R-multiple: 초기 진입가·초기 SL 기준 (불변). 청산 가중평균가로 보상 측정.
+        # r_mult = gross(가격 R, 수수료 미반영) / r_mult_net = net_pnl/초기달러리스크 (fee 반영, 학습 신호).
+        r_mult: Optional[float] = None
+        r_mult_net: Optional[float] = None
+        init_entry = _f(opener.get("initial_entry_price", entry), entry) or entry
+        init_sl_raw = opener.get("initial_stop_loss", opener.get("stop_loss"))
+        if init_sl_raw is not None and closed_qty > 0:
+            init_sl = _f(init_sl_raw, 0.0)
+            risk = abs(init_entry - init_sl)
+            if risk > 0:
+                avg_exit = exit_notional / closed_qty
+                if direction == "LONG":
+                    r_mult = (avg_exit - init_entry) / risk
+                else:
+                    r_mult = (init_entry - avg_exit) / risk
+                # net R = net_pnl / (초기 risk_per_unit × 포지션 수량). 수수료 drag 반영.
+                risk_currency = risk * oqty
+                if risk_currency > 0:
+                    r_mult_net = net / risk_currency
+
+        n_legs = len(closers)
+        # IMP-337 (S1-4 P4): 청산 leg 별 fill_vs_trigger_bps 중 |값| 최대(부호 보존) = 포지션
+        # 괴리 상한. net P&L 은 leg 합산이므로 한 leg 의 큰 괴리도 보상 신호 오염 → max(|bps|).
+        # None(legacy/trigger 미보유)은 0 이 아니라 "미측정" → 집계 제외(_f 0-coercion 금지).
+        # NaN/Inf(손상 레코드) 도 거부. signed/qty-weighted 는 양·음 상쇄로 artifact 은폐 위험.
+        worst_bps: Optional[float] = None
+        measured_legs = 0
+        for c in closers:
+            raw = c.get("fill_vs_trigger_bps")
+            if raw is None:
+                continue
+            try:
+                b = float(raw)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(b):
+                continue
+            measured_legs += 1
+            if worst_bps is None or abs(b) > abs(worst_bps):
+                worst_bps = b
+        # IMP-372: 진입 stale 체결가 가짜 0분 TP1 win 판정 (entry-side, 학습격리용).
+        entry_stale = _detect_entry_stale_fake_win(
+            opener, closers,
+            symbol=str(opener.get("symbol", "")),
+            direction=str(direction or ""),
+            entry=entry,
+        )
+        res.positions.append(CleanPosition(
+            symbol=str(opener.get("symbol", "")),
+            direction=str(direction or ""),
+            signal=str(opener.get("signal", "") or ""),
+            open_ts=str(opener.get("ts", "")),
+            close_ts=str(max((c.get("ts", "") for c in closers), default=opener.get("ts", ""))),
+            avg_entry_price=round(entry, 8),
+            total_qty=round(oqty, 8),
+            n_legs=n_legs,
+            has_addon=int(_f(opener.get("addon_count"))) > 0,
+            gross_pnl=round(gross, 8),
+            total_fee=round(total_fee, 8),
+            net_pnl=round(net, 8),
+            pnl_pct=round(pnl_pct, 4),
+            outcome=outcome,
+            r_multiple=round(r_mult, 4) if r_mult is not None else None,
+            r_multiple_net=round(r_mult_net, 4) if r_mult_net is not None else None,
+            regime=opener.get("regime"),
+            build_id=str(opener.get("build_id", "") or ""),  # Phase 4: epoch 귀속 (진입 버전)
+            # IMP-307 watermark id: opener + 청산 leg 식별자(ts 최신=final). 동일 evidence digest 용.
+            opener_id=str(oid),
+            closer_ids=tuple(sorted(str(c.get("id", "")) for c in closers)),
+            # Codex S3: 동일 ts closer 시 입력순서로 digest 불안정 → (ts, id) 2차정렬로 결정적.
+            final_close_id=str(
+                max(closers, key=lambda c: (str(c.get("ts", "")), str(c.get("id", "")))).get("id", "")
+            ) if closers else "",
+            # IMP-337 (S1-4 P4): fill_artifact 가드 metadata (additive — 표시 경로 무영향).
+            worst_fill_vs_trigger_bps=round(worst_bps, 4) if worst_bps is not None else None,
+            measured_close_legs=measured_legs,
+            missing_fill_bps_legs=n_legs - measured_legs,
+            entry_stale_fake_win=entry_stale,  # IMP-372
+        ))
+        if n_legs > 1:
+            res.audit.append(
+                f"merged {n_legs} legs into 1 position: opener={oid} "
+                f"{opener.get('symbol')} {direction} net={net:.4f} outcome={outcome}"
+            )
+
+    return res
+
+
+# ── IMP-337 (S1-4 P4): fill_vs_trigger 괴리 학습/Kelly 오염 가드 (flag-gated) ─────────
+# 배경(IMP-335): trigger/valuation=mainnet public, 체결=binance_virtual(testnet). fill(testnet
+# avgPrice)이 trigger(mainnet)와 크게 괴리하면 realized P&L/R 이 testnet 체결 artifact → 학습기·
+# Kelly 사이징 오염(Codex 2026-06-04 S1). |worst_fill_vs_trigger_bps|>임계 포지션을 adaptive
+# 소비자(self_evolution·Kelly R-history)에서만 제외(fill_artifact). 표시/스크립트(/stats·dashboard·
+# cohort report)는 현행 유지(B+ 설계 — 별도 라벨 부여 전까지). 임계=32표본 bootstrap(미보정) —
+# measured close 100~200 누적 후 재보정 필요. ⚠️ 한계: entry-side 괴리는 미측정(close 행만 bps
+# 보유) → 본 가드 = exit artifact guard (entry artifact 는 S1 residual 로 별도 추적).
+
+
+def fill_divergence_guard_enabled() -> bool:
+    """fill_artifact 학습/Kelly 제외 가드 ON/OFF. 기본 ON(정합성 가드, testnet=검증환경).
+
+    fail-closed(Codex S1-2): 명시적 false 토큰(0/false/no/off)일 때만 OFF. 미설정·빈값·오타
+    (예 "2"/"garbage")는 ON 유지 — 오타 하나로 정합성 가드가 조용히 꺼지지 않게 한다.
+    env ``CRYPTO_FILL_DIVERGENCE_GUARD_ENABLED``."""
+    raw = (os.environ.get("CRYPTO_FILL_DIVERGENCE_GUARD_ENABLED", "1") or "").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def fill_divergence_threshold_bps() -> float:
+    """|fill_vs_trigger_bps| 제외 임계(bps). 기본 50.0 = 명백 tail artifact 만 제거
+    (32표본 bootstrap·미보정 — 데이터 축적 후 재보정). <=0/비유한 → 가드 no-op(제외 안 함).
+
+    env ``CRYPTO_FILL_DIVERGENCE_THRESHOLD_BPS``."""
+    raw = os.environ.get("CRYPTO_FILL_DIVERGENCE_THRESHOLD_BPS")
+    if raw is None or raw == "":
+        return 50.0
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return 50.0
+    return v if math.isfinite(v) else 50.0
+
+
+def is_fill_artifact(position: CleanPosition, threshold_bps: float) -> bool:
+    """포지션이 fill_artifact(괴리 과다)인가. worst None(미측정/legacy)→False(보존).
+    threshold<=0→False(no-op). 부호 무관 |값| 기준(price_metrics 산식은 signed)."""
+    if threshold_bps <= 0:
+        return False
+    w = position.worst_fill_vs_trigger_bps
+    if w is None:
+        return False
+    try:
+        wf = float(w)
+    except (TypeError, ValueError):
+        return False
+    if not math.isfinite(wf):  # S3 하드닝: 외부 구성 inf/nan(런타임 미발생) → 미측정=보존
+        return False
+    return abs(wf) > threshold_bps
+
+
+def exclude_fill_artifacts(
+    positions: List[CleanPosition], *, threshold_bps: float
+) -> List[CleanPosition]:
+    """|worst_fill_vs_trigger_bps| > threshold 포지션 제거(순수 함수). threshold<=0 → 원본 그대로."""
+    if threshold_bps <= 0:
+        return list(positions)
+    return [p for p in positions if not is_fill_artifact(p, threshold_bps)]
+
+
+def exclude_entry_stale_fake_wins(
+    positions: List[CleanPosition],
+) -> List[CleanPosition]:
+    """IMP-372: ``entry_stale_fake_win`` 포지션 제거(순수 함수)."""
+    return [p for p in positions if not getattr(p, "entry_stale_fake_win", False)]
+
+
+def apply_fill_artifact_guard(positions: List[CleanPosition]) -> List[CleanPosition]:
+    """adaptive 소비자(학습기·Kelly·self_evolution) 공용 진입점 — 학습 위생 가드 일괄 적용.
+
+    두 가드를 각자 독립 flag 로 chaining:
+      · IMP-337: fill_artifact(exit-side 괴리, |worst_fill_vs_trigger_bps|>임계) 제외.
+      · IMP-372: entry-stale fake-win(가짜 0분 TP1, entry-side 괴리) 제외.
+    둘 다 OFF → 원본 그대로. 두 가드는 직교(전자=close fill, 후자=entry stale)라 순서 무관.
+
+    ⚠️ 표시/리포트 경로에서는 호출하지 않는다(B+ 설계: 표시는 현행 유지)."""
+    out = list(positions)
+    if fill_divergence_guard_enabled():
+        out = exclude_fill_artifacts(out, threshold_bps=fill_divergence_threshold_bps())
+    if entry_stale_guard_enabled():
+        out = exclude_entry_stale_fake_wins(out)
+    return out
+
+
+# ── IMP-347: 학습/사이징 공용 코호트 SSOT (Kelly·self_evolution 단일화) ──────────
+def _parse_close_ts(ts: str):
+    """close_ts(ISO) → UTC aware datetime. 파싱 불가/빈값 → None.
+
+    self_evolution._parse_ts 와 동일 규약(혼합 TZ/naive→UTC 정규화) — 학습 window 의
+    단일 소스(SSOT)로 두 소비자가 동일 파싱을 쓰도록 통일(divergence 차단)."""
+    if not ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def filter_positions_by_close_ts(
+    positions: List[CleanPosition],
+    *,
+    lookback_days: int = 0,
+    min_ts: str = "",
+    now: Optional[datetime] = None,
+) -> List[CleanPosition]:
+    """close_ts 기준 시간창 필터 (순수·env 미참조). 둘 다 미설정(0/"")이면 원본 그대로.
+
+    각 소비자(self_evolution=CRYPTO_EVOLVE_*, Kelly=CRYPTO_KELLY_RHISTORY_*)가 자신의
+    env 로 파라미터를 주입한다 → window 로직은 단일 소스, env 결합은 소비자별 분리(Codex 권고).
+    cutoff = max(now-lookback, min_ts). 파싱 불가 close_ts 는 필터 활성 시 보수적으로 제외."""
+    cutoffs = []
+    if lookback_days and lookback_days > 0:
+        base = now if now is not None else datetime.now(timezone.utc)
+        cutoffs.append(base - timedelta(days=lookback_days))
+    if min_ts:
+        dt = _parse_close_ts(min_ts)
+        if dt is not None:
+            cutoffs.append(dt)
+    if not cutoffs:
+        return list(positions)
+    cutoff = max(cutoffs)
+    out = []
+    for p in positions:
+        dt = _parse_close_ts(getattr(p, "close_ts", "") or "")
+        if dt is not None and dt >= cutoff:
+            out.append(p)
+    return out
+
+
+def build_learning_positions(
+    trades: List[dict],
+    *,
+    venue: Optional[str] = None,
+    lookback_days: int = 0,
+    min_ts: str = "",
+    require_trade_style: bool = False,
+    apply_fill_guard: bool = True,
+    now: Optional[datetime] = None,
+) -> List[CleanPosition]:
+    """학습/사이징 공용 정화 코호트 빌더 (IMP-347).
+
+    파이프라인(IMP-354): (venue filter) → reconstruct → (close_ts window) → (require trade_style)
+    → (fill_artifact guard). Kelly(trade_logger)·self_evolution 이 동일 정화 경로를 쓰도록
+    단일화(계약 divergence 차단, Codex S1). 순수 함수에 가깝게 — env 는 호출자가 읽어 파라미터로
+    주입(여기선 fill guard 만 기존 env 게이트 재사용). ``venue`` 지정 시 reconstruct 전에 해당
+    venue 엔트리만으로 페어링(paper↔binance_virtual 성과 혼입 차단). require_trade_style=True 면
+    opener.trade_style 부여(계측) 포지션만 남긴다(레거시 미계측 제외 — default OFF: 켜면 표본
+    급감 가능, 소비자 판단)."""
+    positions = list(reconstruct_positions(trades, venue=venue).positions)
+    positions = filter_positions_by_close_ts(
+        positions, lookback_days=lookback_days, min_ts=min_ts, now=now,
+    )
+    if require_trade_style:
+        openers = {
+            t.get("id"): t for t in trades
+            if isinstance(t, dict) and t.get("id")
+        }
+        positions = [
+            p for p in positions
+            if (openers.get(getattr(p, "opener_id", "")) or {}).get("trade_style")
+        ]
+    if apply_fill_guard:
+        positions = apply_fill_artifact_guard(positions)
+    return positions
+
+
+def fill_divergence_recalib_min_samples() -> int:
+    """fill 괴리 임계(기본 50bps) 재보정 가능 최소 표본(measured close 행 수). 기본 100 —
+    32표본 bootstrap 을 벗어나 분포 꼬리가 안정화되는 보수적 1차 지점(데이터 축적 후 재보정).
+    env ``CRYPTO_FILL_DIVERGENCE_RECALIB_MIN``. <=0/오입력 → 100."""
+    raw = os.environ.get("CRYPTO_FILL_DIVERGENCE_RECALIB_MIN")
+    if raw is None or raw == "":
+        return 100
+    try:
+        v = int(float(raw))
+    except (TypeError, ValueError):
+        return 100
+    return v if v > 0 else 100
+
+
+def count_measured_fill_divergence_rows(trades: List[dict]) -> int:
+    """fill_vs_trigger_bps 가 기록된 close 행 수 = 괴리 임계 재보정 표본 크기
+    (scripts/fill_divergence_report.py 의 'measured' 와 동일 단위). 순수 카운트(가드/학습 무관)."""
+    n = 0
+    for t in trades or []:
+        if isinstance(t, dict) and t.get("fill_vs_trigger_bps") is not None:
+            n += 1
+    return n
+
+
+def clean_stats(positions: List[CleanPosition]) -> dict:
+    """깨끗한 포지션 리스트 → 통계 (학습/표시 공용 SSOT)."""
+    if not positions:
+        return {"n_closed": 0, "win_rate": 0.0, "profit_factor": 0.0,
+                "total_pnl_pct": 0.0, "total_net_pnl": 0.0, "avg_r": None, "avg_net_r": None,
+                "n_wins": 0, "n_losses": 0, "n_net_r": 0, "std_net_r": None}
+    wins = [p for p in positions if p.outcome == "win"]
+    losses = [p for p in positions if p.outcome == "loss"]
+    gross_profit = sum(p.net_pnl for p in wins)
+    gross_loss = abs(sum(p.net_pnl for p in losses))
+    decided = len(wins) + len(losses)
+    rs = [p.r_multiple for p in positions if p.r_multiple is not None]
+    net_rs = [p.r_multiple_net for p in positions if p.r_multiple_net is not None]
+    # IMP-307: net R 표본수 + 표준편차 — 학습기 LCB(avg − z·std/√n) 산출용.
+    # n<2 면 std 불가(1개=0.0, 0개=None) → 학습기는 std None/0 시 보수적으로 upweight 금지.
+    n_net_r = len(net_rs)
+    std_net_r = (round(statistics.stdev(net_rs), 6) if n_net_r >= 2
+                 else (0.0 if n_net_r == 1 else None))
+    return {
+        "n_closed": len(positions),
+        "win_rate": round(len(wins) / decided * 100, 1) if decided else 0.0,
+        "profit_factor": round(gross_profit / gross_loss, 3) if gross_loss > 0 else float("inf"),
+        "total_pnl_pct": round(sum(p.pnl_pct for p in positions), 4),
+        "total_net_pnl": round(sum(p.net_pnl for p in positions), 8),
+        "avg_r": round(sum(rs) / len(rs), 4) if rs else None,
+        "avg_net_r": round(sum(net_rs) / len(net_rs), 4) if net_rs else None,
+        "n_wins": len(wins), "n_losses": len(losses),
+        "n_net_r": n_net_r, "std_net_r": std_net_r,
+    }
+
+
+_UNKNOWN_REGIME = "_UNKNOWN_"
+
+
+def clean_stats_by_cell(
+    positions: List[CleanPosition],
+    *,
+    by_regime: bool = True,
+) -> dict:
+    """포지션을 ``signal[ × regime]`` 셀로 그룹화한 per-cell 통계.
+
+    ⭐ 자가발전 Step 2 학습기 입력 SSOT. 학습기는 이 함수가 반환한 셀별 통계
+    (net P&L / win_rate / avg_r / 표본수)를 보고 engine 가중치 델타를 산출한다.
+
+    Args:
+        positions: ``reconstruct_positions(...).positions`` (정화된 CLOSED 포지션).
+        by_regime: True → 셀 키 ``f"{signal}|{regime}"`` (regime 미상은 ``_UNKNOWN_``
+            버킷 — 조용한 누락이 아니라 명시적 미상; 학습기가 글로벌 풀로 처리).
+            False → 셀 키 ``signal`` (regime 무시, engine 단위 집계).
+
+    Returns:
+        ``{cell_key: clean_stats(cell_positions), ...}`` (cell_key 정렬).
+        각 셀 dict 에 ``signal`` / ``regime`` 분해 키도 부착.
+    """
+    cells: dict[str, List[CleanPosition]] = {}
+    meta: dict[str, tuple] = {}
+    for p in positions:
+        sig = p.signal or "UNKNOWN"
+        if by_regime:
+            reg = p.regime or _UNKNOWN_REGIME
+            key = f"{sig}|{reg}"
+        else:
+            reg = None
+            key = sig
+        cells.setdefault(key, []).append(p)
+        meta[key] = (sig, reg)
+
+    out: dict = {}
+    for key in sorted(cells):
+        stat = clean_stats(cells[key])
+        sig, reg = meta[key]
+        stat["signal"] = sig
+        stat["regime"] = reg
+        out[key] = stat
+    return out

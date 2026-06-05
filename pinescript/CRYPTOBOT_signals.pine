@@ -1,0 +1,503 @@
+// =================================================================
+// CRYPTOBOT Signals — TradingView Pine Script (v6)
+// =================================================================
+// 7개 시그널 엔진 + SL/TP 자동 그리기 + 장세 배경색
+//
+// 엔진 (봇의 11개 중 외부 데이터 의존 4개 제외 7개):
+//   1. TrendPullback   (롱, 1h 추세 + 15m EMA20 눌림)
+//   2. Breakdown       (숏, 1h 하락 + 15m EMA20 이탈)
+//   3. VolatilityContraction (양방향, BB squeeze 분출)
+//   4. FibonacciPullback (양방향, 0.5~0.618 golden pocket)
+//   5. MomentumBurst   (양방향, MACD 0선 + Stoch 골든크로스 + vol)
+//   6. ElliottWave (간이) (양방향, 1-2파 패턴 검출)
+//   7. VWAPReclaim    (양방향, VWAP 돌파 + 1h 추세 일치)
+//
+// 보조 가산: 장세 분류(ADX+EMA), 일목 양/음운, RSI 다이버전스
+//
+// 시각:
+//   - 진입 화살표 (롱 △ / 숏 ▽)
+//   - 라벨: "ENGINE LONG @ price"
+//   - SL/TP1/TP2 수평선 (entry 봉 우측 N봉만 표시)
+//   - 진입 박스 (위험=빨강, 익절=초록)
+//   - 배경: 장세 BULL=연초록 / RANGE=회색 / BEAR=연빨강
+//
+// 무료 TradingView 1슬롯에 모두 포함됩니다.
+// =================================================================
+//@version=6
+indicator("CRYPTOBOT Signals (v6)", overlay=true,
+  max_labels_count=500, max_lines_count=500, max_boxes_count=200)
+
+
+// ---------- INPUTS ----------
+grpPreset   = "🎯 무기 세트 (빠른 선택)"
+preset      = input.string("CUSTOM", "세트 프리셋",
+  options=["CUSTOM","ALL","TREND_HUNTER","SWING_LORD","SCALP_KING","DIVERGENCE_PACK","CORE"],
+  group=grpPreset, tooltip="CUSTOM이면 아래 개별 체크박스 사용. 그 외 세트는 자동으로 해당 엔진만 활성화됩니다.")
+
+grpEngines  = "엔진 활성화 (CUSTOM일 때만 적용)"
+useTrend    = input.bool(true,  "TrendPullback (롱 추세 눌림)",     group=grpEngines)
+useBreak    = input.bool(true,  "Breakdown (숏 추세 이탈)",          group=grpEngines)
+useVolBB    = input.bool(true,  "VolatilityContraction (BB 분출)",   group=grpEngines)
+useFib      = input.bool(true,  "FibonacciPullback (0.5~0.618)",     group=grpEngines)
+useMom      = input.bool(true,  "MomentumBurst (MACD+Stoch+vol)",    group=grpEngines)
+useElliott  = input.bool(true,  "ElliottWave 간이 (1-2-3파)",        group=grpEngines)
+useVWAP     = input.bool(true,  "VWAPReclaim (VWAP 돌파)",           group=grpEngines)
+
+// 프리셋 → 엔진 활성화 자동 결정 (CUSTOM이면 위 토글 그대로)
+isCustom        = preset == "CUSTOM"
+isALL           = preset == "ALL"
+isTrendHunter   = preset == "TREND_HUNTER"
+isSwingLord     = preset == "SWING_LORD"
+isScalpKing     = preset == "SCALP_KING"
+isDivPack       = preset == "DIVERGENCE_PACK"
+isCore          = preset == "CORE"
+
+useTrendEff   = isCustom ? useTrend   : (isALL or isTrendHunter or isSwingLord or isCore)
+useBreakEff   = isCustom ? useBreak   : (isALL or isTrendHunter or isCore)
+useVolBBEff   = isCustom ? useVolBB   : (isALL or isScalpKing)
+useFibEff     = isCustom ? useFib     : (isALL or isSwingLord or isDivPack)
+useMomEff     = isCustom ? useMom     : (isALL or isScalpKing or isDivPack)
+useElliottEff = isCustom ? useElliott : (isALL or isTrendHunter or isSwingLord)
+useVWAPEff    = isCustom ? useVWAP    : (isALL or isTrendHunter or isScalpKing)
+
+grpFilters  = "공통 필터"
+adxMin      = input.float(20.0, "최소 ADX (방향성)",  group=grpFilters)
+volMult     = input.float(1.2,  "거래량 평균 배수",   group=grpFilters)
+volPeriod   = input.int(20,     "거래량 평균 기간",   group=grpFilters)
+
+grpRisk     = "리스크 / TP"
+atrLen      = input.int(14,     "ATR 기간",            group=grpRisk)
+slAtrMult   = input.float(1.5,  "SL = ATR × N",        group=grpRisk)
+tp1RR       = input.float(1.5,  "TP1 = R:R 1:N",       group=grpRisk)
+tp2RR       = input.float(3.0,  "TP2 = R:R 1:N",       group=grpRisk)
+linesBars   = input.int(8,      "SL/TP 라인 길이 (봉)", group=grpRisk, minval=3, maxval=40)
+cooldownBars = input.int(5,     "같은 엔진 재발화 간격(봉)", group=grpRisk, minval=0, maxval=30)
+
+grpVisual   = "시각화"
+showLabels  = input.bool(true,  "엔진 라벨 표시",       group=grpVisual)
+showBoxes   = input.bool(true,  "진입 박스 표시 (옅게)", group=grpVisual)
+showRegime  = input.bool(false, "장세 배경색 (지저분 주의)",  group=grpVisual)
+showEMA20   = input.bool(false, "EMA20 표시",           group=grpVisual)
+showEMA50   = input.bool(true,  "EMA50 표시",           group=grpVisual)
+showBB      = input.bool(false, "Bollinger Band 표시",  group=grpVisual)
+showVWAP    = input.bool(false, "VWAP 표시",            group=grpVisual)
+showIchi    = input.bool(false, "일목구름 표시",        group=grpVisual)
+
+grpDash     = "📊 시장 흐름 대시보드"
+showDash    = input.bool(true,  "오른쪽 상단 대시보드", group=grpDash)
+showNDX     = input.bool(true,  "나스닥(NDX) 추세 포함", group=grpDash)
+dashPos     = input.string("top_right", "대시보드 위치",
+  options=["top_right","top_left","bottom_right","bottom_left","middle_right"], group=grpDash)
+
+grpTfHint   = "💡 TF별 추천 세트 메모"
+showTfHint  = input.bool(true,  "TF별 추천 세트 표시", group=grpTfHint)
+tfHintPos   = input.string("bottom_left", "메모 위치",
+  options=["bottom_left","bottom_right","top_left","middle_left","middle_right"], group=grpTfHint)
+
+
+// ---------- COMMON INDICATORS ----------
+ema5    = ta.ema(close, 5)
+ema20   = ta.ema(close, 20)
+ema50   = ta.ema(close, 50)
+ema60   = ta.ema(close, 60)
+ema120  = ta.ema(close, 120)
+rsi14   = ta.rsi(close, 14)
+atr14   = ta.atr(atrLen)
+volAvg  = ta.sma(volume, volPeriod)
+
+// MACD (12,26,9)
+[macdLine, signalLine, macdHist] = ta.macd(close, 12, 26, 9)
+
+// Stochastic %K/%D (14,3,3)
+stochK  = ta.sma(ta.stoch(close, high, low, 14), 3)
+stochD  = ta.sma(stochK, 3)
+
+// Bollinger Band (20, 2)
+bbBasis = ta.sma(close, 20)
+bbStd   = ta.stdev(close, 20)
+bbUpper = bbBasis + 2 * bbStd
+bbLower = bbBasis - 2 * bbStd
+bbWidth = (bbUpper - bbLower) / bbBasis
+
+// DMI / ADX
+[diPlus, diMinus, adx] = ta.dmi(14, 14)
+
+// VWAP (daily reset)
+vwapVal = ta.vwap(hlc3)
+
+// Ichimoku
+tenkan      = (ta.highest(high, 9)  + ta.lowest(low, 9))  / 2
+kijun       = (ta.highest(high, 26) + ta.lowest(low, 26)) / 2
+spanA       = (tenkan + kijun) / 2
+spanB       = (ta.highest(high, 52) + ta.lowest(low, 52)) / 2
+cloudTop    = math.max(spanA, spanB)
+cloudBottom = math.min(spanA, spanB)
+isBullCloud = spanA > spanB
+
+// 1h 추세 (현재 차트가 15m이면 1h 캔들 fetch)
+htf1h       = "60"
+ema20_1h    = request.security(syminfo.tickerid, htf1h, ta.ema(close, 20), lookahead=barmerge.lookahead_off)
+ema50_1h    = request.security(syminfo.tickerid, htf1h, ta.ema(close, 50), lookahead=barmerge.lookahead_off)
+trendBull1h = ema20_1h > ema50_1h
+trendBear1h = ema20_1h < ema50_1h
+
+
+// ---------- 장세 분류 (REGIME) ----------
+// 점수 -100~+100. ≥+50 BULL / ≤-50 BEAR / 그 외 RANGE
+regimeScore = 0
+regimeScore += close > ema50 ? 25 : -25
+slope5      = (ema50 - ema50[5]) / ema50 * 100
+regimeScore += slope5 > 0.5  ? 25 : slope5 < -0.5 ? -25 : 0
+regimeScore += adx >= 25 ? (diPlus > diMinus ? 30 : -30) : adx >= 20 ? (diPlus > diMinus ? 15 : -15) : 0
+isBullRegime  = regimeScore >= 50
+isBearRegime  = regimeScore <= -50
+isRangeRegime = not isBullRegime and not isBearRegime
+
+bgcolor(showRegime and isBullRegime  ? color.new(color.green, 92) : na)
+bgcolor(showRegime and isBearRegime  ? color.new(color.red,   92) : na)
+bgcolor(showRegime and isRangeRegime ? color.new(color.gray,  94) : na)
+
+
+// ---------- COMMON CONDITIONS ----------
+volOK   = volume >= volAvg * volMult
+adxOK   = adx >= adxMin
+bullCnd = close > open
+bearCnd = close < open
+
+
+// ---------- 1. TrendPullback (롱) ----------
+// 1h bull + 직전봉 ema20 부근 + 현재봉 종가 ema20 위로 reclaim
+pullDist  = math.abs(close[1] - ema20[1]) / close[1]
+isPullbk  = pullDist <= 0.010   // ±1% 이내
+reclaim   = close > ema20 and close > high[1] * 0.998
+sigTrend  = useTrendEff and trendBull1h and isPullbk and reclaim and volOK and not isBearRegime
+
+
+// ---------- 2. Breakdown (숏) ----------
+// 1h bear + 직전봉 ema20 부근 거부 + 현재봉 종가 ema20 아래 + 직전 저점 이탈
+rejectEma = high[1] >= ema20[1] and close[1] < ema20[1]
+breakdown = close < ema20 and close < low[1] * 1.002
+sigBreak  = useBreakEff and trendBear1h and rejectEma and breakdown and volOK and not isBullRegime
+
+
+// ---------- 3. VolatilityContraction (양방향 BB squeeze 분출) ----------
+bbWidthAvg  = ta.sma(bbWidth, 20)
+isSqueeze   = bbWidth < bbWidthAvg * 0.55
+volBurst    = volume >= volAvg * 1.5
+sigVolLong  = useVolBBEff and isSqueeze and close > bbUpper and volBurst and trendBull1h and rsi14 < 78
+sigVolShort = useVolBBEff and isSqueeze and close < bbLower and volBurst and trendBear1h and rsi14 > 22
+
+
+// ---------- 4. FibonacciPullback (간이) ----------
+// 최근 60봉 swing high/low → 0.5~0.618 영역 진입 + 추세 일치
+swingHigh = ta.highest(high, 60)
+swingLow  = ta.lowest(low, 60)
+fibRange  = swingHigh - swingLow
+fib500    = swingHigh - fibRange * 0.500
+fib618    = swingHigh - fibRange * 0.618
+fib500S   = swingLow + fibRange * 0.500
+fib618S   = swingLow + fibRange * 0.618
+
+inGoldenL = close >= fib618 * 0.995 and close <= fib500 * 1.005
+inGoldenS = close >= fib500S * 0.995 and close <= fib618S * 1.005
+
+sigFibL   = useFibEff and trendBull1h and inGoldenL and volOK and adxOK and diPlus > diMinus and bullCnd
+sigFibS   = useFibEff and trendBear1h and inGoldenS and volOK and adxOK and diMinus > diPlus and bearCnd
+
+
+// ---------- 5. MomentumBurst (MACD 0선 + Stoch 골든/데드 + vol) ----------
+macdCrossUp   = macdHist[1] < 0 and macdHist > 0
+macdCrossDn   = macdHist[1] > 0 and macdHist < 0
+stochCrossUp  = stochK[1] < stochD[1] and stochK > stochD and stochK > 20 and stochK < 80
+stochCrossDn  = stochK[1] > stochD[1] and stochK < stochD and stochK > 20 and stochK < 80
+momVolOK      = volume >= volAvg * 1.3
+
+sigMomLong  = useMomEff and trendBull1h and macdCrossUp and stochCrossUp and momVolOK and adxOK and diPlus > diMinus
+sigMomShort = useMomEff and trendBear1h and macdCrossDn and stochCrossDn and momVolOK and adxOK and diMinus > diPlus
+
+
+// ---------- 6. ElliottWave 간이 (1-2파 패턴) ----------
+// 직전 swing low(P0) → swing high(P1) → 50~78% 되돌림(P2) → 3파 진입 후보
+look = 30
+p1HighIdx = ta.highestbars(high, look)   // 현재로부터 N봉 전
+p0LowIdx  = ta.lowestbars(low, look)
+ehigh     = ta.highest(high, look)
+elow      = ta.lowest(low,  look)
+waveLen   = ehigh - elow
+
+retraceLong  = close <= ehigh - waveLen * 0.382 and close >= ehigh - waveLen * 0.786
+retraceShort = close >= elow  + waveLen * 0.382 and close <= elow  + waveLen * 0.786
+
+sigEllLong   = useElliottEff and trendBull1h and p0LowIdx < p1HighIdx and retraceLong and volOK and adxOK and bullCnd
+sigEllShort  = useElliottEff and trendBear1h and p1HighIdx < p0LowIdx and retraceShort and volOK and adxOK and bearCnd
+
+
+// ---------- 7. VWAPReclaim (양방향) ----------
+sigVWAPL = useVWAPEff and close[1] < vwapVal[1] and close > vwapVal and trendBull1h and adxOK and diPlus > diMinus and volOK
+sigVWAPS = useVWAPEff and close[1] > vwapVal[1] and close < vwapVal and trendBear1h and adxOK and diMinus > diPlus and volOK
+
+
+// ---------- 통합: 한 봉 최우선 1개만 채택 + 쿨다운 ----------
+// 추세 추격 우선 → 다이버전스/평균회귀 보조
+// 쿨다운: 직전 같은 엔진 발화로부터 N봉 안에 같은 엔진 재발화 차단 (지저분 방지)
+var int lastTrendBar = na
+var int lastBreakBar = na
+var int lastVolBar   = na
+var int lastFibBar   = na
+var int lastMomBar   = na
+var int lastEllBar   = na
+var int lastVwapBar  = na
+
+f_cd(_lastBar) => na(_lastBar) ? true : (bar_index - _lastBar) >= cooldownBars
+
+sigTrendOK    = sigTrend    and f_cd(lastTrendBar)
+sigBreakOK    = sigBreak    and f_cd(lastBreakBar)
+sigVolLongOK  = sigVolLong  and f_cd(lastVolBar)
+sigVolShortOK = sigVolShort and f_cd(lastVolBar)
+sigFibLOK     = sigFibL     and f_cd(lastFibBar)
+sigFibSOK     = sigFibS     and f_cd(lastFibBar)
+sigMomLongOK  = sigMomLong  and f_cd(lastMomBar)
+sigMomShortOK = sigMomShort and f_cd(lastMomBar)
+sigEllLongOK  = sigEllLong  and f_cd(lastEllBar)
+sigEllShortOK = sigEllShort and f_cd(lastEllBar)
+sigVWAPLOK    = sigVWAPL    and f_cd(lastVwapBar)
+sigVWAPSOK    = sigVWAPS    and f_cd(lastVwapBar)
+
+if sigTrendOK
+    lastTrendBar := bar_index
+if sigBreakOK
+    lastBreakBar := bar_index
+if sigVolLongOK or sigVolShortOK
+    lastVolBar := bar_index
+if sigFibLOK or sigFibSOK
+    lastFibBar := bar_index
+if sigMomLongOK or sigMomShortOK
+    lastMomBar := bar_index
+if sigEllLongOK or sigEllShortOK
+    lastEllBar := bar_index
+if sigVWAPLOK or sigVWAPSOK
+    lastVwapBar := bar_index
+
+longFired  = sigTrendOK   or sigVolLongOK  or sigFibLOK  or sigMomLongOK  or sigEllLongOK  or sigVWAPLOK
+shortFired = sigBreakOK   or sigVolShortOK or sigFibSOK  or sigMomShortOK or sigEllShortOK or sigVWAPSOK
+
+// 엔진 이름 우선순위 (라벨용, 짧게) — 한 줄 유지 (Pine 파싱)
+longName  = sigTrendOK ? "TR" : sigEllLongOK ? "EL" : sigFibLOK ? "FIB" : sigMomLongOK ? "MOM" : sigVolLongOK ? "BB" : sigVWAPLOK ? "VW" : ""
+shortName = sigBreakOK ? "BR" : sigEllShortOK ? "EL" : sigFibSOK ? "FIB" : sigMomShortOK ? "MOM" : sigVolShortOK ? "BB" : sigVWAPSOK ? "VW" : ""
+
+
+// ---------- 진입 화살표 + 라벨 ----------
+plotshape(longFired,  title="LONG",  style=shape.triangleup,   location=location.belowbar, color=color.lime,   size=size.small)
+plotshape(shortFired, title="SHORT", style=shape.triangledown, location=location.abovebar, color=color.red,    size=size.small)
+
+
+// ---------- SL / TP / 박스 그리기 ----------
+f_drawSetup(_isLong, _name) =>
+    _entry = close
+    _slDist = atr14 * slAtrMult
+    _sl  = _isLong ? _entry - _slDist : _entry + _slDist
+    _tp1 = _isLong ? _entry + _slDist * tp1RR : _entry - _slDist * tp1RR
+    _tp2 = _isLong ? _entry + _slDist * tp2RR : _entry - _slDist * tp2RR
+    _endBar = bar_index + linesBars
+    _slCol  = color.new(color.red,    40)
+    _tp1Col = color.new(color.green,  50)
+    _tp2Col = color.new(color.green,  30)
+    _enCol  = color.new(color.blue,   50)
+
+    // 진입 / SL / TP1 / TP2 라인 (모두 얇게)
+    line.new(bar_index, _entry, _endBar, _entry, color=_enCol,  width=1, style=line.style_solid,  extend=extend.none)
+    line.new(bar_index, _sl,    _endBar, _sl,    color=_slCol,  width=1, style=line.style_dotted, extend=extend.none)
+    line.new(bar_index, _tp1,   _endBar, _tp1,   color=_tp1Col, width=1, style=line.style_dotted, extend=extend.none)
+    line.new(bar_index, _tp2,   _endBar, _tp2,   color=_tp2Col, width=1, style=line.style_dotted, extend=extend.none)
+
+    // 위험 / 익절 박스 (기본 OFF, 켜도 매우 옅게)
+    if showBoxes
+        box.new(bar_index, _entry, _endBar, _sl,
+          bgcolor=color.new(color.red, 95), border_color=color.new(color.red, 80))
+        box.new(bar_index, _entry, _endBar, _tp2,
+          bgcolor=color.new(color.green, 96), border_color=color.new(color.green, 85))
+
+    // 라벨 (약어 + 가격, 작지만 읽힘)
+    if showLabels
+        _arrow = _isLong ? "▲" : "▼"
+        _side  = _isLong ? "L" : "S"
+        _txt   = _arrow + " " + _name + " " + _side + "\n" + str.tostring(_entry, format.mintick)
+        _labCol = _isLong ? color.new(color.green, 20) : color.new(color.red, 20)
+        _yloc   = _isLong ? yloc.belowbar : yloc.abovebar
+        label.new(bar_index, na, _txt,
+          color=_labCol, textcolor=color.white,
+          style=_isLong ? label.style_label_up : label.style_label_down,
+          yloc=_yloc, size=size.small)
+
+if longFired
+    f_drawSetup(true,  longName)
+if shortFired
+    f_drawSetup(false, shortName)
+
+
+// ---------- 보조 plot (기본 EMA50만 ON, 나머지 OFF) ----------
+plot(showEMA20 ? ema20 : na, "EMA20", color=color.new(color.orange, 30), linewidth=1)
+plot(showEMA50 ? ema50 : na, "EMA50", color=color.new(color.purple, 30), linewidth=1)
+
+plot(showBB   ? bbUpper : na, "BB Upper", color=color.new(color.blue, 60))
+plot(showBB   ? bbBasis : na, "BB Basis", color=color.new(color.blue, 50))
+plot(showBB   ? bbLower : na, "BB Lower", color=color.new(color.blue, 60))
+
+plot(showVWAP ? vwapVal : na, "VWAP", color=color.new(color.aqua, 0),   linewidth=2)
+
+plot(showIchi ? spanA  : na, "Span A", color=color.new(color.green, 60))
+plot(showIchi ? spanB  : na, "Span B", color=color.new(color.red, 60))
+fill(plot(showIchi ? spanA : na, display=display.none),
+     plot(showIchi ? spanB : na, display=display.none),
+     color = isBullCloud ? color.new(color.green, 90) : color.new(color.red, 90),
+     title="일목구름")
+
+
+// ---------- 📊 시장 흐름 대시보드 (오른쪽 상단 테이블) ----------
+f_trend(_close, _ema20, _ema50) =>
+    (_close > _ema20 and _ema20 > _ema50) ? "BULL" : (_close < _ema20 and _ema20 < _ema50) ? "BEAR" : "RANGE"
+
+f_color(_state) =>
+    _state == "BULL" ? color.new(color.green, 20) : _state == "BEAR" ? color.new(color.red, 20) : color.new(color.gray, 30)
+
+// 다중 TF 추세 (각 TF별 EMA20/50 비교)
+[c15m, e20_15m, e50_15m] = request.security(syminfo.tickerid, "15", [close, ta.ema(close, 20), ta.ema(close, 50)], lookahead=barmerge.lookahead_off)
+[c1h_ , e20_1h_, e50_1h_] = request.security(syminfo.tickerid, "60", [close, ta.ema(close, 20), ta.ema(close, 50)], lookahead=barmerge.lookahead_off)
+[c4h_ , e20_4h_, e50_4h_] = request.security(syminfo.tickerid, "240", [close, ta.ema(close, 20), ta.ema(close, 50)], lookahead=barmerge.lookahead_off)
+[c1d_ , e20_1d_, e50_1d_] = request.security(syminfo.tickerid, "D", [close, ta.ema(close, 20), ta.ema(close, 50)], lookahead=barmerge.lookahead_off)
+
+st15m = f_trend(c15m, e20_15m, e50_15m)
+st1h  = f_trend(c1h_, e20_1h_, e50_1h_)
+st4h  = f_trend(c4h_, e20_4h_, e50_4h_)
+st1d  = f_trend(c1d_, e20_1d_, e50_1d_)
+
+// 장세 (본 차트 시간봉 기준 — regimeScore 재활용)
+regimeName = isBullRegime ? "BULL" : isBearRegime ? "BEAR" : "RANGE"
+
+// NDX (나스닥 100) — 4h 기준 추세 + 등락률
+[ndxC, ndxE50, ndxC1] = request.security("NASDAQ:NDX", "240", [close, ta.ema(close, 50), close[1]], lookahead=barmerge.lookahead_off)
+ndxBull = ndxC > ndxE50
+ndxChg  = (ndxC - ndxC1) / ndxC1 * 100.0
+ndxState = ndxBull ? "BULL" : "BEAR"
+
+// 종합 롱/숏 우세 점수 (다중 TF + 장세 + DI + NDX)
+bullScore = 0
+bullScore += st15m == "BULL" ? 1 : st15m == "BEAR" ? -1 : 0
+bullScore += st1h  == "BULL" ? 2 : st1h  == "BEAR" ? -2 : 0
+bullScore += st4h  == "BULL" ? 3 : st4h  == "BEAR" ? -3 : 0
+bullScore += st1d  == "BULL" ? 3 : st1d  == "BEAR" ? -3 : 0
+bullScore += isBullRegime ? 2 : isBearRegime ? -2 : 0
+bullScore += diPlus > diMinus ? 1 : -1
+ndxBonus = showNDX ? (ndxBull ? 2 : -2) : 0
+bullScore += ndxBonus
+
+biasName = bullScore >= 6 ? "롱 강세" : bullScore >= 3 ? "롱 우세" : bullScore <= -6 ? "숏 강세" : bullScore <= -3 ? "숏 우세" : "중립"
+biasColor = bullScore >= 3 ? color.new(color.green, 10) : bullScore <= -3 ? color.new(color.red, 10) : color.new(color.gray, 20)
+
+f_posCode(_s) =>
+    _s == "top_right" ? position.top_right : _s == "top_left" ? position.top_left : _s == "bottom_right" ? position.bottom_right : _s == "bottom_left" ? position.bottom_left : position.middle_right
+
+var table dash = table.new(f_posCode(dashPos), 2, 10, border_width=1, frame_color=color.gray, frame_width=1)
+
+if showDash and barstate.islast
+    table.clear(dash, 0, 0, 1, 9)
+    // 헤더
+    table.cell(dash, 0, 0, "📊 CRYPTOBOT", bgcolor=color.new(color.navy, 10), text_color=color.white, text_size=size.normal)
+    table.cell(dash, 1, 0, biasName, bgcolor=biasColor, text_color=color.white, text_size=size.normal)
+
+    // 종합 점수
+    table.cell(dash, 0, 1, "종합 점수", bgcolor=color.new(color.gray, 60), text_color=color.white, text_size=size.small)
+    table.cell(dash, 1, 1, str.tostring(bullScore) + " / ±14", bgcolor=color.new(color.black, 80), text_color=color.white, text_size=size.small)
+
+    // 장세 (본 차트)
+    table.cell(dash, 0, 2, "장세 (현 TF)", bgcolor=color.new(color.gray, 60), text_color=color.white, text_size=size.small)
+    table.cell(dash, 1, 2, regimeName, bgcolor=f_color(regimeName), text_color=color.white, text_size=size.small)
+
+    // 시간봉별 추세
+    table.cell(dash, 0, 3, "15m 추세", bgcolor=color.new(color.gray, 70), text_color=color.white, text_size=size.small)
+    table.cell(dash, 1, 3, st15m, bgcolor=f_color(st15m), text_color=color.white, text_size=size.small)
+
+    table.cell(dash, 0, 4, "1h 추세", bgcolor=color.new(color.gray, 70), text_color=color.white, text_size=size.small)
+    table.cell(dash, 1, 4, st1h, bgcolor=f_color(st1h), text_color=color.white, text_size=size.small)
+
+    table.cell(dash, 0, 5, "4h 추세", bgcolor=color.new(color.gray, 70), text_color=color.white, text_size=size.small)
+    table.cell(dash, 1, 5, st4h, bgcolor=f_color(st4h), text_color=color.white, text_size=size.small)
+
+    table.cell(dash, 0, 6, "1d 추세", bgcolor=color.new(color.gray, 70), text_color=color.white, text_size=size.small)
+    table.cell(dash, 1, 6, st1d, bgcolor=f_color(st1d), text_color=color.white, text_size=size.small)
+
+    // ADX / DI
+    diBias = diPlus > diMinus ? "+DI 우세" : "−DI 우세"
+    diCol  = diPlus > diMinus ? color.new(color.green, 30) : color.new(color.red, 30)
+    table.cell(dash, 0, 7, "ADX " + str.tostring(adx, "#.0"), bgcolor=color.new(color.gray, 70), text_color=color.white, text_size=size.small)
+    table.cell(dash, 1, 7, diBias, bgcolor=diCol, text_color=color.white, text_size=size.small)
+
+    // NDX (나스닥)
+    if showNDX
+        ndxTxt = ndxState + " (" + str.tostring(ndxChg, "+0.00") + "%)"
+        table.cell(dash, 0, 8, "NDX 4h", bgcolor=color.new(color.gray, 70), text_color=color.white, text_size=size.small)
+        table.cell(dash, 1, 8, ndxTxt, bgcolor=f_color(ndxState), text_color=color.white, text_size=size.small)
+
+    // RSI
+    rsiTxt = str.tostring(rsi14, "#.0") + (rsi14 > 70 ? " 과매수" : rsi14 < 30 ? " 과매도" : "")
+    rsiCol = rsi14 > 70 ? color.new(color.red, 30) : rsi14 < 30 ? color.new(color.green, 30) : color.new(color.gray, 50)
+    table.cell(dash, 0, 9, "RSI(14)", bgcolor=color.new(color.gray, 70), text_color=color.white, text_size=size.small)
+    table.cell(dash, 1, 9, rsiTxt, bgcolor=rsiCol, text_color=color.white, text_size=size.small)
+
+
+// ---------- 💡 TF별 추천 세트 메모 (좌하단) ----------
+// 봇 5년 백테스트 결과 기반 추천. 현재 차트 TF는 강조.
+curTf = timeframe.period
+isCurTf(_tf) => curTf == _tf
+
+f_hl(_match) => _match ? color.new(color.yellow, 30) : color.new(color.gray, 70)
+
+var table tfHint = table.new(f_posCode(tfHintPos), 3, 8, border_width=1, frame_color=color.gray, frame_width=1)
+
+if showTfHint and barstate.islast
+    table.clear(tfHint, 0, 0, 2, 7)
+    // 헤더
+    table.cell(tfHint, 0, 0, "TF", bgcolor=color.new(color.navy, 10), text_color=color.white, text_size=size.small)
+    table.cell(tfHint, 1, 0, "추천 세트", bgcolor=color.new(color.navy, 10), text_color=color.white, text_size=size.small)
+    table.cell(tfHint, 2, 0, "백테스트", bgcolor=color.new(color.navy, 10), text_color=color.white, text_size=size.small)
+
+    // 5m (비추)
+    table.cell(tfHint, 0, 1, "5m",  bgcolor=f_hl(isCurTf("5")),  text_color=color.white, text_size=size.tiny)
+    table.cell(tfHint, 1, 1, "비추 ❌", bgcolor=color.new(color.red, 50), text_color=color.white, text_size=size.tiny)
+    table.cell(tfHint, 2, 1, "-24%", bgcolor=color.new(color.black, 70), text_color=color.white, text_size=size.tiny)
+
+    // 15m
+    table.cell(tfHint, 0, 2, "15m", bgcolor=f_hl(isCurTf("15")), text_color=color.white, text_size=size.tiny)
+    table.cell(tfHint, 1, 2, "노이즈 ⚠️", bgcolor=color.new(color.orange, 40), text_color=color.white, text_size=size.tiny)
+    table.cell(tfHint, 2, 2, "-10%", bgcolor=color.new(color.black, 70), text_color=color.white, text_size=size.tiny)
+
+    // 30m
+    table.cell(tfHint, 0, 3, "30m", bgcolor=f_hl(isCurTf("30")), text_color=color.white, text_size=size.tiny)
+    table.cell(tfHint, 1, 3, "노이즈 ⚠️", bgcolor=color.new(color.orange, 40), text_color=color.white, text_size=size.tiny)
+    table.cell(tfHint, 2, 3, "-3%", bgcolor=color.new(color.black, 70), text_color=color.white, text_size=size.tiny)
+
+    // 1h ⭐
+    table.cell(tfHint, 0, 4, "1h",  bgcolor=f_hl(isCurTf("60")), text_color=color.white, text_size=size.tiny)
+    table.cell(tfHint, 1, 4, "TREND_HUNTER ⭐", bgcolor=color.new(color.green, 20), text_color=color.white, text_size=size.tiny)
+    table.cell(tfHint, 2, 4, "+93% Sh 2.05", bgcolor=color.new(color.black, 70), text_color=color.white, text_size=size.tiny)
+
+    // 4h ⭐
+    table.cell(tfHint, 0, 5, "4h",  bgcolor=f_hl(isCurTf("240")), text_color=color.white, text_size=size.tiny)
+    table.cell(tfHint, 1, 5, "TREND_HUNTER ⭐", bgcolor=color.new(color.green, 20), text_color=color.white, text_size=size.tiny)
+    table.cell(tfHint, 2, 5, "+20% Sh 1.51", bgcolor=color.new(color.black, 70), text_color=color.white, text_size=size.tiny)
+
+    // 1d
+    table.cell(tfHint, 0, 6, "1d",  bgcolor=f_hl(isCurTf("D") or isCurTf("1D")), text_color=color.white, text_size=size.tiny)
+    table.cell(tfHint, 1, 6, "CORE (제한적)", bgcolor=color.new(color.gray, 30), text_color=color.white, text_size=size.tiny)
+    table.cell(tfHint, 2, 6, "+5% 거래45건", bgcolor=color.new(color.black, 70), text_color=color.white, text_size=size.tiny)
+
+    // 1w (참고)
+    table.cell(tfHint, 0, 7, "1w",  bgcolor=f_hl(isCurTf("W") or isCurTf("1W")), text_color=color.white, text_size=size.tiny)
+    table.cell(tfHint, 1, 7, "장기 참고", bgcolor=color.new(color.gray, 50), text_color=color.white, text_size=size.tiny)
+    table.cell(tfHint, 2, 7, "거래 희소", bgcolor=color.new(color.black, 70), text_color=color.white, text_size=size.tiny)
+
+
+// ---------- ALERT 조건 (선택) ----------
+// 무료 TradingView도 알람 1개는 만들 수 있어요 (Webhook은 유료지만 Sound/Push는 무료)
+alertcondition(longFired,  title="CRYPTOBOT LONG",  message="CRYPTOBOT LONG signal on {{ticker}} @ {{close}}")
+alertcondition(shortFired, title="CRYPTOBOT SHORT", message="CRYPTOBOT SHORT signal on {{ticker}} @ {{close}}")

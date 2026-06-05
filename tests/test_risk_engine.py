@@ -1,0 +1,665 @@
+from config.settings import Settings
+from engine.execution.base import OrderRequest, OrderSide, Position, PositionSide
+from engine.risk.kill_switch import KillSwitch
+from engine.risk.risk_engine import RiskContext, RiskEngine
+
+
+def make_context():
+    return RiskContext(equity=10_000, open_positions={}, mark_prices={"BTCUSDT": 65_000})
+
+
+def test_risk_engine_allows_small_paper_long():
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+    request = OrderRequest(
+        symbol="BTCUSDT",
+        side=OrderSide.BUY,
+        quantity=0.01,
+        stop_loss=64_000,
+    )
+
+    decision = risk.evaluate_order(request, make_context())
+
+    assert decision.allowed
+
+
+def test_risk_engine_blocks_leverage_above_cap():
+    """고정밀 차등 매매: max_leverage=10 → leverage 11은 차단되어야 함."""
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+    request = OrderRequest(
+        symbol="BTCUSDT",
+        side=OrderSide.BUY,
+        quantity=0.01,
+        leverage=11,
+        stop_loss=64_000,
+    )
+
+    decision = risk.evaluate_order(request, make_context())
+
+    assert not decision.allowed
+    assert any("Leverage exceeds" in reason for reason in decision.reasons)
+
+
+def test_risk_engine_allows_reduce_only_above_leverage_cap():
+    """reduce_only 청산 주문은 leverage cap 무관 — 옛 leverage 포지션 청산 차단 X.
+
+    버그 재현 시나리오: 봇 모드 변경 (ultra→aggressive)으로 max_leverage 10→5 하향.
+    기존 leverage=10 BTC 포지션의 TP1/SL 청산이 reject되어 영원히 hold 됐던 문제.
+    """
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+    # max_leverage cap = 10 인데 청산 주문 leverage=11 (모드 하향 시 옛 포지션 시나리오 모사)
+    request = OrderRequest(
+        symbol="BTCUSDT",
+        side=OrderSide.SELL,
+        quantity=0.01,
+        leverage=11,           # cap 초과
+        reduce_only=True,      # ← 청산이므로 skip 돼야 함
+    )
+
+    context = RiskContext(
+        equity=10_000,
+        open_positions={
+            "BTCUSDT": Position("BTCUSDT", 0.01, 65_000, 11, PositionSide.LONG),
+        },
+        mark_prices={"BTCUSDT": 65_000},
+    )
+
+    decision = risk.evaluate_order(request, context)
+
+    assert decision.allowed, f"reduce_only 청산이 leverage cap에 거부됨: {decision.reasons}"
+    assert not any("Leverage exceeds" in r for r in decision.reasons)
+
+
+def test_risk_engine_allows_reduce_only_after_loss_limits():
+    """daily/consecutive loss gates block new risk, not reduce-only risk reduction."""
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+    request = OrderRequest(
+        symbol="BTCUSDT",
+        side=OrderSide.BUY,
+        quantity=0.01,
+        reduce_only=True,
+    )
+
+    context = RiskContext(
+        equity=10_000,
+        open_positions={
+            "BTCUSDT": Position("BTCUSDT", 0.01, 65_000, 3, PositionSide.SHORT),
+        },
+        mark_prices={"BTCUSDT": 65_000},
+        daily_pnl=-10_000,
+        consecutive_losses=settings.max_consecutive_losses,
+    )
+
+    decision = risk.evaluate_order(request, context)
+
+    assert decision.allowed, f"reduce_only exit blocked by loss gates: {decision.reasons}"
+    assert not any("Daily loss limit" in r for r in decision.reasons)
+    assert not any("Consecutive loss limit" in r for r in decision.reasons)
+
+
+def test_risk_engine_blocks_long_reduce_only_without_position():
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+    request = OrderRequest(
+        symbol="BTCUSDT",
+        side=OrderSide.SELL,
+        quantity=0.01,
+        reduce_only=True,
+    )
+
+    decision = risk.evaluate_order(request, make_context())
+
+    assert not decision.allowed
+    assert any("No open position" in reason for reason in decision.reasons)
+
+
+def test_risk_engine_blocks_long_reduce_only_qty_above_position():
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+    context = RiskContext(
+        equity=10_000,
+        open_positions={
+            "BTCUSDT": Position("BTCUSDT", 0.01, 65_000, 1, PositionSide.LONG),
+        },
+        mark_prices={"BTCUSDT": 65_000},
+    )
+    request = OrderRequest(
+        symbol="BTCUSDT",
+        side=OrderSide.SELL,
+        quantity=0.02,
+        reduce_only=True,
+    )
+
+    decision = risk.evaluate_order(request, context)
+
+    assert not decision.allowed
+    assert any("Long close quantity exceeds" in reason for reason in decision.reasons)
+
+
+def test_risk_engine_blocks_when_kill_switch_is_tripped():
+    settings = Settings().validate()
+    kill_switch = KillSwitch()
+    kill_switch.trip("manual stop")
+    risk = RiskEngine(settings, kill_switch=kill_switch)
+    request = OrderRequest(
+        symbol="BTCUSDT",
+        side=OrderSide.BUY,
+        quantity=0.01,
+        stop_loss=64_000,
+    )
+
+    decision = risk.evaluate_order(request, make_context())
+
+    assert not decision.allowed
+    assert any("Kill switch active" in reason for reason in decision.reasons)
+
+
+def test_risk_engine_blocks_new_position_count_limit():
+    settings = Settings(max_open_positions=1).validate()
+    risk = RiskEngine(settings)
+    context = RiskContext(
+        equity=10_000,
+        open_positions={"ETHUSDT": Position("ETHUSDT", 1, 3_000, 1)},
+        mark_prices={"BTCUSDT": 65_000},
+    )
+    request = OrderRequest(
+        symbol="BTCUSDT",
+        side=OrderSide.BUY,
+        quantity=0.01,
+        stop_loss=64_000,
+    )
+
+    decision = risk.evaluate_order(request, context)
+
+    assert not decision.allowed
+    assert any("Max open positions" in reason for reason in decision.reasons)
+
+
+def test_risk_engine_blocks_entry_without_stop_loss():
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+    request = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.01)
+
+    decision = risk.evaluate_order(request, make_context())
+
+    assert not decision.allowed
+    assert any("requires a stop loss" in reason for reason in decision.reasons)
+
+
+def test_risk_engine_blocks_trade_risk_above_cap():
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+    request = OrderRequest(
+        symbol="BTCUSDT",
+        side=OrderSide.BUY,
+        quantity=1,
+        stop_loss=64_000,
+    )
+
+    decision = risk.evaluate_order(request, make_context())
+
+    assert not decision.allowed
+    assert any("per-trade risk cap" in reason for reason in decision.reasons)
+
+
+def test_risk_engine_blocks_second_long_correlation_risk():
+    """BTC 롱 보유 중 ETH 롱 신규 진입 → correlation risk 차단."""
+    settings = Settings(max_same_direction_positions=1).validate()
+    risk = RiskEngine(settings)
+    context = RiskContext(
+        equity=10_000,
+        open_positions={
+            "BTCUSDT": Position("BTCUSDT", 0.01, 65_000, 1, PositionSide.LONG),
+        },
+        mark_prices={"BTCUSDT": 65_000, "ETHUSDT": 3_000},
+    )
+    request = OrderRequest(
+        symbol="ETHUSDT",
+        side=OrderSide.BUY,
+        quantity=0.1,
+        stop_loss=2_900,
+    )
+
+    decision = risk.evaluate_order(request, context)
+
+    assert not decision.allowed
+    assert any("correlation risk" in reason for reason in decision.reasons)
+
+
+def test_risk_engine_allows_long_and_short_simultaneously():
+    """BTC 롱 보유 중 ETH 숏 진입 → 방향 다르므로 허용."""
+    settings = Settings(max_same_direction_positions=1).validate()
+    risk = RiskEngine(settings)
+    context = RiskContext(
+        equity=10_000,
+        open_positions={
+            "BTCUSDT": Position("BTCUSDT", 0.01, 65_000, 1, PositionSide.LONG),
+        },
+        mark_prices={"BTCUSDT": 65_000, "ETHUSDT": 3_000},
+    )
+    # 숏 진입: side=SELL, stop_loss는 mark_price 위
+    request = OrderRequest(
+        symbol="ETHUSDT",
+        side=OrderSide.SELL,
+        quantity=0.1,
+        stop_loss=3_200,
+    )
+
+    decision = risk.evaluate_order(request, context)
+
+    assert decision.allowed
+
+
+def test_risk_engine_correlation_risk_skips_reduce_only():
+    """reduce_only=True 청산 주문은 correlation risk 체크에서 제외."""
+    settings = Settings(max_same_direction_positions=1).validate()
+    risk = RiskEngine(settings)
+    context = RiskContext(
+        equity=10_000,
+        open_positions={
+            "BTCUSDT": Position("BTCUSDT", 0.01, 65_000, 1, PositionSide.LONG),
+            "ETHUSDT": Position("ETHUSDT", 0.1, 3_000, 1, PositionSide.LONG),
+        },
+        mark_prices={"BTCUSDT": 65_000, "ETHUSDT": 3_000},
+    )
+    # ETHUSDT 롱 포지션 청산 (reduce_only BUY — 숏 포지션 청산 경로)
+    # 여기서는 ETHUSDT 숏 포지션 청산을 시뮬레이션: reduce_only SELL
+    request = OrderRequest(
+        symbol="ETHUSDT",
+        side=OrderSide.SELL,
+        quantity=0.1,
+        reduce_only=True,
+    )
+
+    decision = risk.evaluate_order(request, context)
+
+    # correlation risk 사유가 포함되지 않아야 함
+    assert not any("correlation risk" in reason for reason in decision.reasons)
+
+
+# ---------------------------------------------------------------------------
+# record_trade_result 테스트
+# ---------------------------------------------------------------------------
+
+def test_daily_pnl_accumulates():
+    """여러 손실 기록 시 daily_pnl이 합산된다."""
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+
+    risk.record_trade_result(-100.0)
+    risk.record_trade_result(-50.0)
+
+    update = risk.get_risk_context_update()
+    assert update["daily_pnl"] == -150.0
+    assert update["consecutive_losses"] == 2
+
+
+def test_daily_pnl_resets_next_day():
+    """날짜가 바뀌면 daily_pnl이 0으로 리셋된다.
+
+    record_trade_result() 내부에서 date를 로컬 import하므로,
+    _daily_reset_date를 어제 날짜로 강제 설정한 뒤 record_trade_result()를
+    호출하면 리셋 로직이 발동된다.
+    """
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+
+    # 어제 날짜로 초기 손실 기록된 것처럼 상태 주입
+    risk._daily_pnl = -200.0
+    risk._consecutive_losses = 2
+    risk._daily_reset_date = "2026-05-15"
+
+    # 오늘 날짜(2026-05-16)로 새 기록 → 리셋 발동
+    risk.record_trade_result(-50.0)
+
+    update = risk.get_risk_context_update()
+    # 날짜 변경 후 리셋되므로 -50.0만 남아야 함
+    assert update["daily_pnl"] == -50.0
+    assert update["consecutive_losses"] == 1
+
+
+def test_consecutive_losses_resets_on_profit():
+    """손실 후 익절 시 consecutive_losses가 0으로 리셋된다."""
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+
+    risk.record_trade_result(-100.0)
+    risk.record_trade_result(-80.0)
+    assert risk.get_risk_context_update()["consecutive_losses"] == 2
+
+    risk.record_trade_result(50.0)  # 익절
+    assert risk.get_risk_context_update()["consecutive_losses"] == 0
+
+
+def test_risk_engine_blocks_on_daily_loss():
+    """daily_pnl이 한도(equity * max_daily_loss_pct)를 초과하면 evaluate_order가 차단한다."""
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+    request = OrderRequest(
+        symbol="BTCUSDT",
+        side=OrderSide.BUY,
+        quantity=0.01,
+        stop_loss=64_000,
+    )
+    # equity=10_000, max_daily_loss_pct=0.03 → 한도 300 USDT
+    # daily_pnl=-310 → 한도 초과
+    context = RiskContext(
+        equity=10_000,
+        open_positions={},
+        mark_prices={"BTCUSDT": 65_000},
+        daily_pnl=-310.0,
+        consecutive_losses=0,
+    )
+
+    decision = risk.evaluate_order(request, context)
+
+    assert not decision.allowed
+    assert any("Daily loss limit" in reason for reason in decision.reasons)
+
+
+def test_risk_engine_blocks_entry_on_consecutive_losses():
+    """consecutive loss gate still blocks new entries."""
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+    request = OrderRequest(
+        symbol="BTCUSDT",
+        side=OrderSide.BUY,
+        quantity=0.01,
+        stop_loss=64_000,
+    )
+    context = RiskContext(
+        equity=10_000,
+        open_positions={},
+        mark_prices={"BTCUSDT": 65_000},
+        consecutive_losses=settings.max_consecutive_losses,
+    )
+
+    decision = risk.evaluate_order(request, context)
+
+    assert not decision.allowed
+    assert any("Consecutive loss limit" in reason for reason in decision.reasons)
+
+
+# ── IMP-050: Portfolio Heat Limit 테스트 ─────────────────────────────────────
+
+def _make_settings_with_heat(heat_pct: float) -> Settings:
+    """max_portfolio_heat_pct 세팅된 Settings 생성."""
+    from dataclasses import replace
+    base = Settings().validate()
+    return replace(base, max_portfolio_heat_pct=heat_pct)
+
+
+def _make_long_position(symbol: str, entry: float, qty: float, sl: float) -> Position:
+    pos = Position(
+        symbol=symbol,
+        quantity=qty,
+        entry_price=entry,
+        leverage=3,
+        side=PositionSide.LONG,
+        stop_loss=sl,
+    )
+    return pos
+
+
+def _make_short_position(symbol: str, entry: float, qty: float, sl: float) -> Position:
+    pos = Position(
+        symbol=symbol,
+        quantity=qty,
+        entry_price=entry,
+        leverage=3,
+        side=PositionSide.SHORT,
+        stop_loss=sl,
+    )
+    return pos
+
+
+def test_portfolio_heat_disabled_by_default_allows_entry():
+    """max_portfolio_heat_pct=0.0 (default OFF) → heat 제한 없이 허용."""
+    settings = Settings().validate()
+    assert settings.max_portfolio_heat_pct == 0.0
+    risk = RiskEngine(settings)
+
+    # BTC 포지션이 이미 4% heat 차지 중 (고의적으로 큰 값)
+    btc_pos = _make_long_position("BTCUSDT", 60_000, 1.0, 57_600)  # heat = 2400/10000 = 24%
+    request = OrderRequest(
+        symbol="ETHUSDT",
+        side=OrderSide.BUY,
+        quantity=0.01,
+        stop_loss=2_900,
+    )
+    context = RiskContext(
+        equity=10_000,
+        open_positions={"BTCUSDT": btc_pos},
+        mark_prices={"BTCUSDT": 60_000, "ETHUSDT": 3_000},
+    )
+    decision = risk.evaluate_order(request, context)
+    # heat 비활성 → heat reason 없어야 함
+    assert not any("portfolio_heat_cap" in r for r in decision.reasons)
+
+
+def test_portfolio_heat_blocks_when_exceeded():
+    """current_heat + new_heat > max_portfolio_heat_pct → 진입 차단."""
+    settings = _make_settings_with_heat(0.05)  # 5% heat cap
+    risk = RiskEngine(settings)
+
+    # 기존 LONG BTC 포지션: mark=60000, SL=57000, qty=0.1
+    # heat_i = (60000 - 57000) * 0.1 / 10000 = 300 / 10000 = 0.03 (3%)
+    btc_pos = _make_long_position("BTCUSDT", 58_000, 0.1, 57_000)
+    # 신규 ETH 주문: mark=3000, SL=2850, qty=0.1
+    # new_heat = (3000 - 2850) * 0.1 / 10000 = 15 / 10000 = 0.0015
+    # current=0.03 + new=0.0015 = 0.0315 < 0.05 → 아직 통과
+    eth_request = OrderRequest(
+        symbol="ETHUSDT",
+        side=OrderSide.BUY,
+        quantity=0.1,
+        stop_loss=2_850,
+    )
+    context = RiskContext(
+        equity=10_000,
+        open_positions={"BTCUSDT": btc_pos},
+        mark_prices={"BTCUSDT": 60_000, "ETHUSDT": 3_000},
+    )
+    decision = risk.evaluate_order(eth_request, context)
+    assert not any("portfolio_heat_cap" in r for r in decision.reasons), \
+        f"3.15% < 5% → should pass. reasons={decision.reasons}"
+
+    # 더 큰 ETH 주문: qty=1.5 → new_heat = (3000-2850)*1.5/10000 = 225/10000 = 0.0225
+    # current=0.03 + new=0.0225 = 0.0525 > 0.05 → 차단
+    big_eth_request = OrderRequest(
+        symbol="ETHUSDT",
+        side=OrderSide.BUY,
+        quantity=1.5,
+        stop_loss=2_850,
+    )
+    decision2 = risk.evaluate_order(big_eth_request, context)
+    assert any("portfolio_heat_cap" in r for r in decision2.reasons), \
+        f"5.25% > 5% → should be blocked. reasons={decision2.reasons}"
+
+
+def test_portfolio_heat_short_position_counted():
+    """SHORT 포지션도 heat 계산에 포함된다."""
+    settings = _make_settings_with_heat(0.04)  # 4% cap
+    risk = RiskEngine(settings)
+
+    # 기존 SHORT ETH: mark=3000, SL=3150, qty=0.2
+    # heat_i = (3150 - 3000) * 0.2 / 10000 = 30 / 10000 = 0.003 (0.3%)
+    eth_short = _make_short_position("ETHUSDT", 3_100, 0.2, 3_150)
+
+    # 신규 SHORT BTC: mark=60000, SL=62000, qty=0.3
+    # new_heat = (62000 - 60000) * 0.3 / 10000 = 600/10000 = 0.06 → 이것만으로 4% 초과
+    btc_short_req = OrderRequest(
+        symbol="BTCUSDT",
+        side=OrderSide.SELL,
+        quantity=0.3,
+        stop_loss=62_000,
+    )
+    context = RiskContext(
+        equity=10_000,
+        open_positions={"ETHUSDT": eth_short},
+        mark_prices={"ETHUSDT": 3_000, "BTCUSDT": 60_000},
+    )
+    decision = risk.evaluate_order(btc_short_req, context)
+    assert any("portfolio_heat_cap" in r for r in decision.reasons), \
+        f"0.3%+6% > 4% → blocked. reasons={decision.reasons}"
+
+
+def test_portfolio_heat_be_position_zero_heat():
+    """SL이 entry(breakeven)로 이동된 포지션은 heat=0으로 계산된다."""
+    settings = _make_settings_with_heat(0.02)  # 2% cap
+    risk = RiskEngine(settings)
+
+    # BTC LONG: mark=60000, SL=60000 (breakeven) → heat = (60000-60000)*0.1 = 0
+    btc_be = _make_long_position("BTCUSDT", 58_000, 0.1, 60_000)
+
+    # 신규 ETH: new_heat = (3000-2850)*0.1/10000 = 0.0015 (0.15%) → 0 + 0.15% < 2%
+    eth_req = OrderRequest(
+        symbol="ETHUSDT",
+        side=OrderSide.BUY,
+        quantity=0.1,
+        stop_loss=2_850,
+    )
+    context = RiskContext(
+        equity=10_000,
+        open_positions={"BTCUSDT": btc_be},
+        mark_prices={"BTCUSDT": 60_000, "ETHUSDT": 3_000},
+    )
+    decision = risk.evaluate_order(eth_req, context)
+    assert not any("portfolio_heat_cap" in r for r in decision.reasons), \
+        f"BE position = 0 heat → should pass. reasons={decision.reasons}"
+
+
+def test_portfolio_heat_no_stop_loss_excluded():
+    """stop_loss=None 포지션은 heat 계산에서 제외 (안전 처리)."""
+    settings = _make_settings_with_heat(0.01)  # 1% cap — 매우 작게
+    risk = RiskEngine(settings)
+
+    # stop_loss 없는 BTC 포지션 (이론상 발생 안 하지만 방어 처리 확인)
+    btc_pos = Position(
+        symbol="BTCUSDT",
+        quantity=1.0,
+        entry_price=60_000,
+        leverage=3,
+        side=PositionSide.LONG,
+        stop_loss=None,  # 없음
+    )
+    eth_req = OrderRequest(
+        symbol="ETHUSDT",
+        side=OrderSide.BUY,
+        quantity=0.01,
+        stop_loss=2_900,
+    )
+    context = RiskContext(
+        equity=10_000,
+        open_positions={"BTCUSDT": btc_pos},
+        mark_prices={"BTCUSDT": 60_000, "ETHUSDT": 3_000},
+    )
+    decision = risk.evaluate_order(eth_req, context)
+    # SL 없는 BTC 포지션 무시 + ETH new_heat = (3000-2900)*0.01/10000 = 0.0001 < 0.01
+    assert not any("portfolio_heat_cap" in r for r in decision.reasons)
+
+
+def test_portfolio_heat_validate_rejects_negative():
+    """max_portfolio_heat_pct 음수 값은 validate()에서 거부된다."""
+    import pytest
+    from dataclasses import replace
+    from config.settings import ConfigurationError
+    base = Settings().validate()
+    with pytest.raises(ConfigurationError, match="max_portfolio_heat_pct"):
+        replace(base, max_portfolio_heat_pct=-0.01).validate()
+
+
+def test_portfolio_heat_validate_rejects_ge_one():
+    """max_portfolio_heat_pct >= 1.0은 validate()에서 거부된다."""
+    import pytest
+    from dataclasses import replace
+    from config.settings import ConfigurationError
+    base = Settings().validate()
+    with pytest.raises(ConfigurationError, match="max_portfolio_heat_pct"):
+        replace(base, max_portfolio_heat_pct=1.0).validate()
+
+
+# ── IMP-308 S1-2: 절대 notional cap (add-on/우회 경로 — RiskEngine 직접) ──────
+
+def _abs_cap_settings():
+    """abs cap 0.50, leverage cap 느슨(10x)하게 — abs cap 만 binding 되도록."""
+    from dataclasses import replace
+    return Settings().validate()
+
+
+def test_abs_notional_cap_blocks_new_entry():
+    """RiskEngine 직접: 신규 진입 notional > equity*0.50 → abs_notional_cap reject."""
+    risk = RiskEngine(Settings().validate())
+    # equity 10k, mark 100 → cap 5000. qty 60 → notional 6000 > 5000.
+    req = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=60,
+                       leverage=10, stop_loss=99.9)
+    ctx = RiskContext(equity=10_000, open_positions={}, mark_prices={"BTCUSDT": 100})
+    d = risk.evaluate_order(req, ctx)
+    assert not d.allowed
+    assert any("abs_notional_cap" in r for r in d.reasons)
+
+
+def test_abs_notional_cap_addon_total_blocks():
+    """동방향 add-on: 기존 49% + 신규 2% = 51% > 50% → 총합 기준 reject (단건은 통과할 값)."""
+    risk = RiskEngine(Settings().validate())
+    # 기존 LONG notional 4900(qty49@100), 신규 qty2(200) → total 5100 > 5000.
+    existing = Position("BTCUSDT", 49, 100, 10, PositionSide.LONG)
+    req = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=2,
+                       leverage=10, stop_loss=99.9)
+    ctx = RiskContext(equity=10_000, open_positions={"BTCUSDT": existing},
+                      mark_prices={"BTCUSDT": 100})
+    d = risk.evaluate_order(req, ctx)
+    assert not d.allowed
+    assert any("abs_notional_cap" in r for r in d.reasons)
+
+
+def test_abs_notional_cap_small_addon_passes_under_cap():
+    """기존 10% + 신규 5% = 15% < 50% → abs cap 통과(다른 reason 없으면 allowed)."""
+    risk = RiskEngine(Settings().validate())
+    existing = Position("BTCUSDT", 10, 100, 10, PositionSide.LONG)  # 1000
+    req = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=5,  # 500
+                       leverage=10, stop_loss=99.9)
+    ctx = RiskContext(equity=10_000, open_positions={"BTCUSDT": existing},
+                      mark_prices={"BTCUSDT": 100})
+    d = risk.evaluate_order(req, ctx)
+    assert not any("abs_notional_cap" in r for r in d.reasons)
+
+
+def test_abs_notional_cap_disabled_when_zero():
+    """max_abs_notional_pct=0 → abs cap 미적용(leverage cap 범위 내면 통과)."""
+    from dataclasses import replace
+    risk = RiskEngine(replace(Settings().validate(), max_abs_notional_pct=0.0))
+    req = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=60,
+                       leverage=10, stop_loss=99.9)
+    ctx = RiskContext(equity=10_000, open_positions={}, mark_prices={"BTCUSDT": 100})
+    d = risk.evaluate_order(req, ctx)
+    assert not any("abs_notional_cap" in r for r in d.reasons)
+
+
+def test_abs_notional_cap_opposite_side_no_abs_reason():
+    """반대방향 non-reduce(LONG 보유 중 SHORT) → one-way reason 이 차단, abs cap reason 무관."""
+    risk = RiskEngine(Settings().validate())
+    existing = Position("BTCUSDT", 49, 100, 10, PositionSide.LONG)
+    req = OrderRequest(symbol="BTCUSDT", side=OrderSide.SELL, quantity=2,
+                       leverage=10, stop_loss=100.1)
+    ctx = RiskContext(equity=10_000, open_positions={"BTCUSDT": existing},
+                      mark_prices={"BTCUSDT": 100})
+    d = risk.evaluate_order(req, ctx)
+    assert not d.allowed
+    assert any("one_way_mode_opposite_position" in r for r in d.reasons)
+    # 반대방향이라 total 합산 안 함 → 신규 단건 200 만 → abs cap reason 없어야(one-way 가 차단).
+    assert not any("abs_notional_cap" in r for r in d.reasons)
+
+
+def test_abs_notional_cap_reduce_only_exempt():
+    """reduce_only 청산은 abs cap 무관(기존 notional 초과여도 청산 허용)."""
+    risk = RiskEngine(Settings().validate())
+    existing = Position("BTCUSDT", 60, 100, 10, PositionSide.LONG)  # 6000 > cap
+    req = OrderRequest(symbol="BTCUSDT", side=OrderSide.SELL, quantity=60,
+                       leverage=10, reduce_only=True)
+    ctx = RiskContext(equity=10_000, open_positions={"BTCUSDT": existing},
+                      mark_prices={"BTCUSDT": 100})
+    d = risk.evaluate_order(req, ctx)
+    assert not any("abs_notional_cap" in r for r in d.reasons)

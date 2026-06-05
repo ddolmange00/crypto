@@ -1,0 +1,70 @@
+"""engine/execution/pending_maker_cancel.py — IMP-284 ③-C Slice4: pending maker 취소 트리거 판정(순수).
+
+working maker 주문(ladder leg2 / IMP-223B maker 진입)을 언제 취소할지 결정하는 **순수 함수**.
+GPT-Pro 권고 하이브리드 정책:
+- 즉시 취소: parent flat(=SL hit / full close) · parent side flip · TP1 도달 · kill switch.
+- 시간 취소: TTL 만료(ttl_deadline_ms; reserve 시점에 산정).
+- ⚠️ SL 이 leg2 보다 먼저 터지면 parent 가 flat → "parent_flat" 취소. leg1 thesis 무효화 후
+  leg2 가 체결되면 "계획된 분할진입"이 아니라 **고아 신규 진입(S0/S1)** 이 되므로 반드시 취소.
+
+본 모듈은 판정만 — 실제 cancel REST / registry write 는 lifecycle(호출자) 책임.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Optional
+
+from engine.execution.maker_order_registry import INTENT_LADDER_LEG2, MakerOrderRecord
+from engine.execution.pending_maker_finalizer import _same_side
+
+
+@dataclass(frozen=True)
+class CancelDecision:
+    should_cancel: bool
+    reason: str = ""
+
+
+def evaluate_cancel(
+    record: MakerOrderRecord,
+    *,
+    now_ms: int,
+    position_exists: bool,
+    position_side: Optional[Any],
+    tp1_hit: bool,
+    kill_block: bool,
+) -> CancelDecision:
+    """working maker 주문 취소 여부 판정(순수).
+
+    Args:
+        record: registry working record(intent/ttl_deadline_ms 보유).
+        now_ms: 현재 epoch ms (TTL 비교).
+        position_exists: 같은 symbol 의 local Position 존재 여부(ladder parent 생존).
+        position_side: 그 Position 의 side(없으면 None) — parent side flip 감지.
+        tp1_hit: 그 Position 이 TP1 도달했는가.
+        kill_block: kill switch 가 신규 진입 차단 상태인가.
+    """
+    # 1) kill switch — 신규 노출 전면 차단 → 모든 pending 진입주문 취소.
+    if kill_block:
+        return CancelDecision(True, "kill_switch")
+
+    # 2) TTL 만료.
+    ttl = record.ttl_deadline_ms
+    if ttl is not None and now_ms > int(ttl):
+        return CancelDecision(True, "ttl_expired")
+
+    intent = record.intent or "maker_entry"
+    # 3) ladder leg2 전용 parent 연동 취소(maker_entry 신규진입은 parent 없음 → TTL/kill 만).
+    if intent == INTENT_LADDER_LEG2:
+        if not position_exists:
+            # parent flat = SL hit / full close / 외부청산 → leg2 고아화 방지 즉시 취소.
+            return CancelDecision(True, "parent_flat")
+        if position_side is not None and not _same_side(position_side, record.side):
+            return CancelDecision(True, "parent_side_flip")
+        if tp1_hit:
+            # TP1 도달 = de-risk 국면 → 추가 진입 불필요.
+            return CancelDecision(True, "tp1_reached")
+
+    return CancelDecision(False, "")
+
+
+__all__ = ["CancelDecision", "evaluate_cancel"]

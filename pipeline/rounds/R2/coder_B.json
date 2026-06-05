@@ -1,0 +1,39 @@
+{
+  "작업목표": "D-8 진입 알림 재설계 + D-9 TP/SL 업데이트 알림",
+  "변경파일": [
+    "engine/signal/trend_pullback.py",
+    "engine/signal/breakdown_signal.py",
+    "engine/signal/fibonacci_pullback_signal.py",
+    "engine/signal/vwap_reclaim_signal.py",
+    "engine/signal/cvd_divergence_signal.py",
+    "engine/signal/momentum_burst_signal.py",
+    "engine/signal/volatility_contraction.py",
+    "engine/signal/wyckoff_spring_signal.py",
+    "engine/signal/wyckoff_utad_signal.py",
+    "engine/signal/al_brooks_second_entry_signal.py",
+    "engine/signal/elliott_wave_signal.py",
+    "engine/signal/funding_flow.py",
+    "engine/signal/funding_contrarian_signal.py",
+    "engine/signal/liquidation_recover.py",
+    "engine/execution/executor.py",
+    "engine/execution/position_monitor.py",
+    "engine/execution/base.py",
+    "engine/execution/paper_broker.py",
+    "engine/notify/telegram.py",
+    "tests/test_telegram_notifier.py"
+  ],
+  "핵심변경요약": "TradeSignal에 engine_name/preset_name/fired_engines/entry_factors/context_summary/leverage/grade 7개 필드 추가(frozen=True 유지). 14개 시그널 엔진 각각에 engine_name + entry_factors(실제 코드 변수 기반 2~4개) 주입. executor.py에서 grade·leverage·preset_name(=style)을 dataclasses.replace()로 주입. telegram.py _format_entry_message() 전면 재설계(무기/진입근거/컨텍스트/가격/SL·TP% 섹션 구조). PositionUpdate dataclass 정의 + position_monitor.py 3개 트리거(tp1_hit/style_promoted/pyramid_add)에 notifier 호출 추가. telegram.py send_position_update() + _format_position_update() 추가. Position.opened_at 필드 추가 + paper_broker.py에서 주입.",
+  "테스트결과": "python3 -m pytest tests/ -q → 370 passed in 5.87s (신규 회귀 0건)",
+  "D항목": [
+    "trailing_sl / sl_adjusted 트리거: position_monitor.py에 현재 해당 분기 코드 없음. Donchian 5봉 SL 추적 및 지지/저항 기반 SL 재조정 로직 자체가 미구현 상태. 총괄책임자 판단: 해당 2개 update_type의 트리거 포인트를 언제 구현할지 결정 필요.",
+    "context_summary 주입: executor.py에서 DailyBiasReport·regime·session 객체를 현재 접근하지 않음. execute_signal() 시그니처 변경(bias/session 파라미터 추가) 또는 상위 호출부(main.py/bot.py)에서 주입하는 방식 중 선택 필요. 현재는 entry_factors만 표시되고 context_summary 섹션은 비어 있음.",
+    "preset_name: 현재 'scalp' 또는 'swing' 문자열로 표시됨. 브리프에 명시된 'SWING_LORD' 같은 커스텀 preset 명칭은 preset 시스템 자체가 settings에 미구현 상태. 총괄책임자 판단: preset 명칭 시스템 구현 여부 결정 필요."
+  ],
+  "운영전확인사항": [
+    "bot.py에서 PositionMonitor 생성 시 notifier=notifier 전달 미추가 상태 — 실제 알림 수신하려면 bot.py line 424 수정 필요: PositionMonitor(broker, settings, risk_engine, notifier=notifier)",
+    "main.py에서도 PositionMonitor 생성 시 notifier 전달 여부 확인 필요 (현재 미전달)",
+    "send_entry_alert() 시그니처 변경 없음 — 기존 호출부 수정 불필요",
+    "Position.opened_at 기본값 None — binance_virtual 브로커에서도 Position 생성 시 opened_at 주입 여부 확인 필요 (paper_broker.py만 수정됨)",
+    "test_telegram_notifier.py의 'CRYPTO PROJECT ENTRY' 검사를 '진입 알림' 검사로 교체 완료 — 기존 어시션 의미 동일하게 유지"
+  ]
+}

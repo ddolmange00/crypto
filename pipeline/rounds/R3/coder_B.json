@@ -1,0 +1,20 @@
+{
+  "작업목표": "H-03 AlBrooks 2차 진입 엔진 0건 원인 파악 및 수정",
+  "변경파일": [
+    "engine/signal/al_brooks_second_entry_signal.py",
+    "tests/test_al_brooks_second_entry_signal.py"
+  ],
+  "핵심변경요약": "0건의 근본 원인은 simulator의 candidates 선택 로직에 있음. simulator는 analysis_score 내림차순 stable sort 후 최상위 1건을 선택하는데, AlBrooks가 inner engine과 동일한 analysis_score(chosen.analysis_score)를 반환하므로 inner engine이 candidates에 먼저 들어가 항상 inner가 선택되고 AlBrooks는 절대 선택되지 않았음. 수정: (1) AlBrooks 발동 시 analysis_score = chosen.analysis_score + 1 (+1 보너스) → 2차 진입 조건 충족 시 AlBrooks가 항상 우선 선택됨. (2) SECOND_ENTRY_WINDOW_BARS 10 → 20봉으로 확장 → SL 직후 방향 재확인 신호 포착 범위 확대. (3) 테스트 2건 갱신: score 기대값 60→61, 윈도우 경계 11봉→21봉.",
+  "테스트결과": "python3 -m pytest tests/ -q → 370 passed in 5.07s (신규 회귀 0건). python3 -c 'from engine.signal.al_brooks_second_entry_signal import AlBrooksSecondEntryEngine; print(\"OK\")' → OK. backtest --preset SWING_LORD --timeframes 1h --years 3 → AlBrooksSecondEntryEngine 199 trades WR=60% P&L=$+4335.46 (전체 389 trades, P&L +$5677.01).",
+  "D항목": [
+    "근본 원인: simulator candidates는 모든 엔진(inner + AlBrooks 포함)을 evaluate 후 analysis_score 내림차순 stable sort → 상위 1건 선택. AlBrooks는 inner signal을 래핑해 동일 score를 반환했으므로 stable sort 특성상 먼저 삽입된 inner engine이 항상 우선 선택됨. AlBrooks는 candidates 리스트 후반에 삽입되므로 동점 시 절대 선택 불가.",
+    "보조 원인: SECOND_ENTRY_WINDOW_BARS=10봉(15m 기준 150분, 1h 기준 10시간)이 너무 좁아 윈도우 내 inner 신호 발생 빈도 자체가 낮았음. 20봉으로 확장.",
+    "AlBrooks 발동 후 engine_id는 'AlBrooksSecondEntryEngine'으로 정상 집계됨 (simulator line 550 best_engine_id 기준). 리포트 집계 로직은 문제 없음.",
+    "inner engine 이중 호출 구조(simulator 루프에서 inner engines도 직접 평가 + AlBrooks 내부에서 inner engines 재평가)는 의도된 설계로, AlBrooks가 +1 보너스로 inner보다 항상 높은 score를 가지므로 inner의 독립 발동은 차단되고 AlBrooks로 흡수됨. 2차 진입 조건 미충족 시에는 inner가 정상 선택됨."
+  ],
+  "운영전확인사항": [
+    "live bot.py에서도 SL 청산 시 register_stop_out() 호출이 필요함 (backtest는 simulator.py에서 호출하지만 live는 별도 구현 필요). CLAUDE.md §3 아키텍처에 명시된 대로 broker SL 청산 콜백에서 호출해야 함.",
+    "+1 보너스는 classify_grade 로직에 영향을 줄 수 있음. 예: inner score=59(B등급 경계)일 때 AlBrooks score=60(A등급)이 되어 등급이 올라갈 수 있음. 실전 적용 전 등급 경계값 확인 필요.",
+    "SWING_LORD preset에서 AlBrooks 199건 발동 확인. ALL preset에서도 발동 여부 추가 검증 권장."
+  ]
+}

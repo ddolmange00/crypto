@@ -1,0 +1,57 @@
+{
+  "BOT_MODE": {
+    "safe": "binance_virtual",
+    "current_intent": "binance_virtual",
+    "note": "L4 절대 금지 — 'live' 등 메인넷 모드는 settings.validate()에서 RuntimeError로 차단"
+  },
+  "SYMBOLS": {
+    "safe": "BTCUSDT,ETHUSDT",
+    "current_intent": "BTCUSDT,SOLUSDT",
+    "note": "코드 default(2심볼)와 일치. 현재 운영은 BTC+SOL 멀티 챔피언 (대표 결정 c55c32a7)"
+  },
+  "ENTRY_BLOCK_UTC_HOUR_START": {
+    "safe": "",
+    "current_intent": "18",
+    "note": "IMP-035 UTC 18~21 진입 차단 (FOMC + 미국 점심후 변동성). 5yr 백테 PF 2.00→2.04"
+  },
+  "ENTRY_BLOCK_UTC_HOUR_END": {
+    "safe": "",
+    "current_intent": "21",
+    "note": "IMP-035 진입 차단 종료 시각"
+  },
+  "PRESET_PER_SYMBOL": {
+    "safe": "",
+    "current_intent": "{\"BTCUSDT\":\"TRIPLE_CROWN\",\"SOLUSDT\":\"SOL_CROWN\"}",
+    "note": "IMP-036 심볼별 챔피언 매핑. JSON 형식"
+  },
+  "SYMBOL_RISK_MULTIPLIER": {
+    "safe": "",
+    "current_intent": "{\"SOLUSDT\":0.5}",
+    "note": "IMP-039 포지션 cap 단계 상향. SOL 50% 시작 (대표 결정 c55c32a7 안전장치 3종)"
+  },
+  "MAX_LEVERAGE": {
+    "safe": "10",
+    "current_intent": "10",
+    "note": "L4 — 절대 상한 10x (스캘프 A+ BTC만). settings.validate() 강제. 변경 금지"
+  },
+  "MAX_RISK_PER_TRADE_PCT": {
+    "safe": "0.015",
+    "current_intent": "0.015",
+    "note": "거래당 위험 1.5% 상한. settings.validate() 5% 절대 상한 강제. L4 영역"
+  },
+  "MAX_DAILY_LOSS_PCT": {
+    "safe": "0.03",
+    "current_intent": "0.03",
+    "note": "일일 손실 한도 3%. kill_switch 자동 트리거 기준"
+  },
+  "MAX_CONSECUTIVE_LOSSES": {
+    "safe": "3",
+    "current_intent": "3",
+    "note": "연속 손실 3건 시 kill_switch 트리거. 운영 안전망"
+  },
+  "MAX_OPEN_POSITIONS": {
+    "safe": "2",
+    "current_intent": "2",
+    "note": "동시 보유 포지션 수 상한. 멀티심볼 운영 시 분산 효과 + 자본 보호"
+  }
+}
