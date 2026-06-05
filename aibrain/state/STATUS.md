@@ -18,21 +18,20 @@
 
 ## backlog 요약 (활성만)
 > ⚙️ 이 표는 generated view — `python3 scripts/aibrain_validate_state.py --fix-status` 로 재생성. 손으로 수정 금지.
-
 | id | title | status | pri |
 |---|---|---|---|
-| AB-0002 | 아키텍처 정리 — 대형 파일 분할 | backlog | P2 |
-| AB-0006 | net-R 재집계 | deferred | P1 |
-| AB-0007 | 서버 배포 | deferred | P3 |
-| AB-0009 | impact 메타 재감사 | backlog | P3 |
-| AB-0012 | 에이전트 참고 인덱스 | backlog | P2 |
-| AB-0013 | 자율 의사결정 기준 | backlog | P2 |
-| AB-0014 | 토큰 효율 라우팅 | backlog | P3 |
+| AB-0002 | 아키텍처 정리 — 대형 파일 분할 (behavior-prese | backlog | P2 |
+| AB-0006 | net-R 성능결론 오염 보정 (테스트넷 가짜 SL 제외 후  | deferred | P1 |
+| AB-0007 | 서버 배포 (오라클 24h 봇 + 하루 1~2회 진단패스) | deferred | P3 |
+| AB-0009 | 원자노트 impact 메타데이터 재감사 (마이그레이션 후속) | backlog | P3 |
+| AB-0012 | 에이전트 친화 참고 인덱스 | backlog | P2 |
+| AB-0013 | 자율 의사결정 기준 (튜닝/엔진/기능) | backlog | P2 |
+| AB-0014 | 토큰 효율 라우팅 강화 | backlog | P3 |
 | AB-0015 | 아이디어 파이프라인 자동화 | backlog | P3 |
-| AB-0017 | response_log/entry_params prune | deferred | P3 |
-| AB-0019 | 엔진 S-grade hardening | in-progress | P1 |
-> done: AB-0001/0003/0004/0005/0008/0010/0011/0016
+| AB-0017 | data_rollup prune에 response_log +  | deferred | P3 |
+| AB-0019 | 엔진 S-grade hardening — 불변식 강제 도구화 | in-progress | P1 |
 
+> done: AB-0001, AB-0003, AB-0004, AB-0005, AB-0008, AB-0010, AB-0011, AB-0016
 ## 엔진 등급 (검수 루프)
 - Codex 1차 감사(019e99f6): **B** (설계 좋음, 불변식이 선언뿐). → 강제 도구화 진행 중(AB-0019).
 - 적용: validator(aibrain_validate_state.py)·manifest·transaction/recovery·STATUS generated·P10 tier·events.jsonl hash-chain. 엔진 v0.4.0→0.5.0. **재감사 대기.**
