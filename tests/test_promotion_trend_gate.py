@@ -8,12 +8,22 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from engine.analysis.technical import ema, trend_direction_from_candles
 from engine.execution.base import PositionSide, TradeStyle
 from engine.execution.style_manager import (
     StyleManager,
     require_trend_flip_for_promotion,
 )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_trend_gate(monkeypatch):
+    """본 파일은 추세전환 게이트(Gap1) 전용 검증. IMP-374 최소-R floor 게이트
+    (default ON)는 별도(test_style_manager) 책임이라 끄고 격리한다(추세 게이트만 평가).
+    """
+    monkeypatch.setenv("CRYPTO_PROMOTION_SECURE_FLOOR_ENABLED", "0")
 
 
 # ── 추세 방향 헬퍼 ────────────────────────────────────────────────────────

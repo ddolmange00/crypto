@@ -212,6 +212,17 @@ def _disable_promotion_trend_gate_in_tests(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _disable_scalp_promotion_guard_in_tests(monkeypatch):
+    """IMP-366 env 격리 — `.env` 의 `CRYPTO_SCALP_PROMOTION_GUARD_MODE=enforce` 가
+    import bot 의 load_dotenv(override=True) 로 os.environ 에 누출되면, legacy widen
+    승격(promote_to_swing)을 기대하는 test_style_manager 가 enforce(스캘프 TP1 보존)
+    경로로 fail. enforce/observe/off 자체 동작은 test_style_manager 가 monkeypatch.setenv
+    로 명시 검증한다(코드 default=observe 로 복귀).
+    """
+    monkeypatch.delenv("CRYPTO_SCALP_PROMOTION_GUARD_MODE", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _disable_mtf_swing_ab_in_tests(monkeypatch):
     """IMP-273/274/275 (2026-05-31) env 격리 — 매매0건 대응 A+B 활성 플래그가
     `.env` 의 load_dotenv(override=True) 로 os.environ 에 누출되면, persona 강등을
