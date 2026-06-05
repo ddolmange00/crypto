@@ -35,7 +35,10 @@ VALID_STATUS = {"backlog", "designing", "in-progress", "awaiting-approval", "don
 VALID_PRIORITY = {"P0", "P1", "P2", "P3"}
 VALID_IMPACT = {"revenue", "safety", "code-quality", "infra", "docs", "learning", "execution"}
 VALID_CHECK = {"docs-only", "internal-logic", "signal/quant", "risk/safety", "learning-loop", "infra/config", "external/security"}
-REQUIRED = ["id", "title", "status", "priority", "impact_scope", "verification_required", "rollback"]
+REQUIRED = ["id", "title", "status", "priority", "impact_scope", "verification_required", "rollback", "approval_required", "touched_paths"]
+# APPROVAL 경계 (engine/APPROVAL.md = owner 승인: 외부API/시크릿/.env/보안/cron/deps). PROFILE protected(codex)와 구분.
+APPROVAL_PATH = re.compile(r"\.env|secret|credential|\.key|\.pem|/auth")
+APPROVAL_TAGS = {"cron", "deps", "external-api", "security", "secret", "deploy"}
 
 # impact → 허용 검증 class (max-risk wins). 교집합 비면 위반. code-quality/docs 무요구.
 IMPACT_ACCEPTABLE = {
@@ -247,6 +250,23 @@ def validate(items: dict) -> list[str]:
             if acc and not (vchecks & acc):
                 src = "declared" if imp in (fm.get("impact_scope") or []) else "derived"
                 errs.append(f"[verification] {name}: impact '{imp}'({src}) → {sorted(acc)} 중 하나 필요, 현재 {sorted(vchecks)}")
+        # APPROVAL 경계 강제 (Codex R5): .env/시크릿/cron/deps touch → owner 승인 필수
+        appr_req = str(fm.get("approval_required")).lower() == "true"
+        tpaths = " ".join(fm.get("touched_paths") or [])
+        tagset = set(fm.get("tags") or [])
+        on_boundary = bool(APPROVAL_PATH.search(tpaths)) or bool(tagset & APPROVAL_TAGS)
+        if on_boundary and not appr_req:
+            errs.append(f"[approval] {name}: APPROVAL 경계(.env/시크릿/cron/deps) touch 인데 approval_required=false → 우회")
+        if appr_req and st in ("in-progress", "done"):
+            ok = False
+            for p in (fm.get("evidence_links") or []):
+                fp = ROOT / p
+                if fp.exists():
+                    t = fp.read_text(encoding="utf-8", errors="ignore").lower()
+                    if "approval" in t and "owner" in t:
+                        ok = True
+            if not ok:
+                errs.append(f"[approval] {name}: approval_required+{st} 인데 evidence 에 'approval'+'owner' 기록 없음")
         # done evidence: 경로 존재 + verified journal (Codex R3 증거 제조 차단)
         if st == "done":
             ev = fm.get("evidence_links") or []
