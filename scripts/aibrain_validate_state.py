@@ -35,10 +35,16 @@ VALID_STATUS = {"backlog", "designing", "in-progress", "awaiting-approval", "don
 VALID_PRIORITY = {"P0", "P1", "P2", "P3"}
 VALID_IMPACT = {"revenue", "safety", "code-quality", "infra", "docs", "learning", "execution"}
 VALID_CHECK = {"docs-only", "internal-logic", "signal/quant", "risk/safety", "learning-loop", "infra/config", "external/security"}
-REQUIRED = ["id", "title", "status", "priority", "impact_scope", "verification_required", "rollback", "approval_required", "touched_paths"]
-# APPROVAL 경계 (engine/APPROVAL.md = owner 승인: 외부API/시크릿/.env/보안/cron/deps). PROFILE protected(codex)와 구분.
-APPROVAL_PATH = re.compile(r"\.env|secret|credential|\.key|\.pem|/auth")
-APPROVAL_TAGS = {"cron", "deps", "external-api", "security", "secret", "deploy"}
+REQUIRED = ["id", "title", "status", "priority", "impact_scope", "verification_required", "rollback", "approval_required", "touched_paths", "tags"]
+# APPROVAL.md STOP 전체 범위(Codex R7) = owner 승인. 파일 기반(불명확X) + action tag.
+APPROVAL_PATH = re.compile(
+    r"\.env|secret|credential|\.key|\.pem|/auth|"                       # 시크릿
+    r"requirements\.txt|pyproject\.toml|poetry\.lock|uv\.lock|package.*\.json|"  # deps
+    r"aibrain/AUTHORITY\.md|aibrain/engine/SYNC\.md|ENGINE_VERSION|"    # 권위/sync
+    r"scheduler|webhook|_publish|publish_|crontab"                       # 자동화/publish
+)
+APPROVAL_TAGS = {"cron", "deps", "external-api", "security", "secret", "deploy",
+                 "publish", "data-migration", "destructive", "authority-change", "notify-external"}
 
 # impact → 허용 검증 class (max-risk wins). 교집합 비면 위반. code-quality/docs 무요구.
 IMPACT_ACCEPTABLE = {
@@ -258,15 +264,16 @@ def validate(items: dict) -> list[str]:
         if on_boundary and not appr_req:
             errs.append(f"[approval] {name}: APPROVAL 경계(.env/시크릿/cron/deps) touch 인데 approval_required=false → 우회")
         if appr_req and st in ("in-progress", "done"):
+            iid = fm.get("id", name.replace(".md", ""))
             ok = False
             for p in (fm.get("evidence_links") or []):
                 fp = ROOT / p
                 if fp.exists():
-                    t = fp.read_text(encoding="utf-8", errors="ignore").lower()
-                    if "approval" in t and "owner" in t:
+                    t = fp.read_text(encoding="utf-8", errors="ignore")
+                    if iid in t and "approval" in t.lower() and "owner" in t.lower():
                         ok = True
             if not ok:
-                errs.append(f"[approval] {name}: approval_required+{st} 인데 evidence 에 'approval'+'owner' 기록 없음")
+                errs.append(f"[approval] {name}: approval_required+{st} 인데 evidence 에 'AB-id+approval+owner' 기록 없음")
         # done evidence: 경로 존재 + verified journal (Codex R3 증거 제조 차단)
         if st == "done":
             ev = fm.get("evidence_links") or []
