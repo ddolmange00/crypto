@@ -11,6 +11,7 @@
 순서대로 읽는다. 추측 금지 — 실제 파일을 읽는다.
 
 1. `aibrain/CHARTER.md` — 이 프로젝트가 추구하는 것·금지구역
+1.5 `aibrain/MISSION.md` (있으면) — 주인님이 건 상시 사명. "내 개입 최소"의 핵심: 매번 지시 없어도 이 사명을 향해 일한다.
 2. `aibrain/AUTHORITY.md` — 이 프로젝트의 active 권위 파일이 무엇인지
 3. `aibrain/PROFILE.yaml` — test 명령·protected path·source root
 4. `engine/POLICY.md`, `engine/APPROVAL.md` — 가드레일·승인 경계

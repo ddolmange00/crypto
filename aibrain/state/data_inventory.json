@@ -1,0 +1,4017 @@
+{
+  "scanned_at_epoch": 1780692674,
+  "categories": {
+    "active_log": [
+      {
+        "path": "data/entry_decisions.jsonl",
+        "mb": 59.64,
+        "age_days": 0.0
+      },
+      {
+        "path": "data/ai_native_entry_params.jsonl",
+        "mb": 21.7,
+        "age_days": 0.0
+      },
+      {
+        "path": "reports/trade_journal.jsonl",
+        "mb": 12.54,
+        "age_days": 0.0
+      },
+      {
+        "path": "data/response_log.jsonl",
+        "mb": 11.81,
+        "age_days": 0.0
+      },
+      {
+        "path": "reports/binance_virtual_orders.jsonl",
+        "mb": 3.51,
+        "age_days": 1.4
+      },
+      {
+        "path": "reports/price_divergence_events.jsonl",
+        "mb": 3.14,
+        "age_days": 0.9
+      },
+      {
+        "path": "data/shadow_trades.jsonl",
+        "mb": 1.0,
+        "age_days": 0.0
+      },
+      {
+        "path": "reports/paper_orders.jsonl",
+        "mb": 0.87,
+        "age_days": 0.0
+      },
+      {
+        "path": "data/llm_advice_log.jsonl",
+        "mb": 0.49,
+        "age_days": 0.0
+      },
+      {
+        "path": "data/ai_native_actions.jsonl",
+        "mb": 0.45,
+        "age_days": 0.0
+      },
+      {
+        "path": "data/universe_history.jsonl",
+        "mb": 0.14,
+        "age_days": 0.0
+      },
+      {
+        "path": "data/doc_location_history.jsonl",
+        "mb": 0.0,
+        "age_days": 19.1
+      },
+      {
+        "path": "data/department_kpi_history.jsonl",
+        "mb": 0.0,
+        "age_days": 19.1
+      },
+      {
+        "path": "data/auto_fix_history.jsonl",
+        "mb": 0.0,
+        "age_days": 18.0
+      },
+      {
+        "path": "data/inspection_history.jsonl",
+        "mb": 0.0,
+        "age_days": 19.1
+      },
+      {
+        "path": "data/evolution_history.jsonl",
+        "mb": 0.0,
+        "age_days": 0.2
+      },
+      {
+        "path": "data/external_audit_history.jsonl",
+        "mb": 0.0,
+        "age_days": 19.0
+      },
+      {
+        "path": "data/evaluation_history.jsonl",
+        "mb": 0.0,
+        "age_days": 19.0
+      },
+      {
+        "path": "data/alpha_validation_history.jsonl",
+        "mb": 0.0,
+        "age_days": 18.9
+      }
+    ],
+    "other": [
+      {
+        "path": "data/healthcheck.log",
+        "mb": 1.18,
+        "age_days": 0.0
+      },
+      {
+        "path": "data/backtest_enriched/ETHUSDT_15m.jsonl",
+        "mb": 0.68,
+        "age_days": 11.3
+      },
+      {
+        "path": "data/backtest_enriched/BTCUSDT_15m.jsonl",
+        "mb": 0.68,
+        "age_days": 11.3
+      },
+      {
+        "path": "reports/mfe_path.jsonl",
+        "mb": 0.68,
+        "age_days": 0.0
+      },
+      {
+        "path": "data/pending_actions.jsonl",
+        "mb": 0.6,
+        "age_days": 0.1
+      },
+      {
+        "path": "data/crypto_dashboard.json",
+        "mb": 0.2,
+        "age_days": 0.0
+      },
+      {
+        "path": "data/trade_log.bak_orphan_reconcile_20260601T111312.json",
+        "mb": 0.13,
+        "age_days": 4.8
+      },
+      {
+        "path": "reports/candidate_lab/phase4_1h_candidate_matrix_20260525_2358.json",
+        "mb": 0.12,
+        "age_days": 11.2
+      },
+      {
+        "path": "data/trade_reviews.jsonl",
+        "mb": 0.07,
+        "age_days": 4.3
+      },
+      {
+        "path": "data/us_indices_cache/2025-05-30_2026-05-16.json",
+        "mb": 0.05,
+        "age_days": 6.1
+      },
+      {
+        "path": "reports/combo_matrix_20260518.json",
+        "mb": 0.05,
+        "age_days": 19.0
+      },
+      {
+        "path": "reports/combo_matrix_20260517.json",
+        "mb": 0.05,
+        "age_days": 19.3
+      },
+      {
+        "path": "reports/archive/paper_orders_until_2026-05-15.jsonl",
+        "mb": 0.05,
+        "age_days": 21.2
+      },
+      {
+        "path": "reports/candidate_lab/phase4_eth_parameter_sensitivity_20260526_0200.json",
+        "mb": 0.05,
+        "age_days": 11.1
+      },
+      {
+        "path": "reports/candidate_lab/phase4_eth_donchian_wider_stop_20260526_0200.json",
+        "mb": 0.03,
+        "age_days": 11.1
+      },
+      {
+        "path": "reports/candidate_lab/phase4_eth_donchian_strict_20260526_0200.json",
+        "mb": 0.03,
+        "age_days": 11.1
+      },
+      {
+        "path": "reports/candidate_lab/phase4_eth_donchian_faster_20260526_0200.json",
+        "mb": 0.03,
+        "age_days": 11.1
+      },
+      {
+        "path": "reports/candidate_lab/phase4_eth_breakout_robustness_20260526_0016.json",
+        "mb": 0.03,
+        "age_days": 11.2
+      },
+      {
+        "path": "data/maker_shadow.jsonl",
+        "mb": 0.02,
+        "age_days": 0.2
+      },
+      {
+        "path": "data/ai_native_entry_params_links.jsonl",
+        "mb": 0.02,
+        "age_days": 1.0
+      },
+      {
+        "path": "data/rollups/2026-06-01.json",
+        "mb": 0.02,
+        "age_days": 4.2
+      },
+      {
+        "path": "reports/daily_review/2026-05-26.json",
+        "mb": 0.02,
+        "age_days": 9.4
+      },
+      {
+        "path": "reports/candidate_lab/phase4_eth_donchian_strict_4h_4y_20260526_0223.json",
+        "mb": 0.02,
+        "age_days": 11.1
+      },
+      {
+        "path": "reports/candidate_lab/phase4_eth_session_strict_20260526_0200.json",
+        "mb": 0.02,
+        "age_days": 11.1
+      },
+      {
+        "path": "reports/candidate_lab/phase4_eth_session_us_window_20260526_0200.json",
+        "mb": 0.02,
+        "age_days": 11.1
+      },
+      {
+        "path": "reports/candidate_lab/phase4_eth_session_wider_stop_20260526_0200.json",
+        "mb": 0.02,
+        "age_days": 11.1
+      },
+      {
+        "path": "reports/candidate_lab/phase4_eth_session_range_15m_20260526_0020.json",
+        "mb": 0.02,
+        "age_days": 11.2
+      },
+      {
+        "path": "data/.DS_Store",
+        "mb": 0.01,
+        "age_days": 6.9
+      },
+      {
+        "path": "data/rollups/2026-06-04.json",
+        "mb": 0.01,
+        "age_days": 1.2
+      },
+      {
+        "path": "data/rollups/2026-06-05.json",
+        "mb": 0.01,
+        "age_days": 0.2
+      },
+      {
+        "path": "data/rollups/2026-06-02.json",
+        "mb": 0.01,
+        "age_days": 3.2
+      },
+      {
+        "path": "data/rollups/2026-06-03.json",
+        "mb": 0.01,
+        "age_days": 2.2
+      },
+      {
+        "path": "data/rollups/2026-05-31.json",
+        "mb": 0.01,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/combo_3engine_20260518.json",
+        "mb": 0.01,
+        "age_days": 19.2
+      },
+      {
+        "path": "reports/.DS_Store",
+        "mb": 0.01,
+        "age_days": 6.9
+      },
+      {
+        "path": "reports/matrix_BTCUSDT_20260516_180131.json",
+        "mb": 0.01,
+        "age_days": 20.1
+      },
+      {
+        "path": "reports/combo_3engine_20260517.json",
+        "mb": 0.01,
+        "age_days": 19.5
+      },
+      {
+        "path": "reports/candidate_lab/20260525_150628_breakout_lab_SOLUSDT_1h_1y.json",
+        "mb": 0.01,
+        "age_days": 11.2
+      },
+      {
+        "path": "reports/candidate_lab/20260525_170111_breakout_lab_ETHUSDT_15m_4h_1d_lookback-30_rsi_long_max-72_rsi_short_min-28_vol_mult-1.8_8c520fa6_1y.json",
+        "mb": 0.01,
+        "age_days": 11.2
+      },
+      {
+        "path": "reports/candidate_lab/20260525_171256_session_range_lab_ETHUSDT_15m_atr_sl_mult-1.4_break_bps-2.0_rr_target-1.2_2d4db273_1y.json",
+        "mb": 0.01,
+        "age_days": 11.1
+      },
+      {
+        "path": "reports/candidate_lab/20260525_161943_session_range_lab_ETHUSDT_15m_1y.json",
+        "mb": 0.01,
+        "age_days": 11.2
+      },
+      {
+        "path": "reports/candidate_lab/20260525_161101_breakout_lab_ETHUSDT_15m_4h_1d_1y.json",
+        "mb": 0.01,
+        "age_days": 11.2
+      },
+      {
+        "path": "reports/candidate_lab/20260525_170111_breakout_lab_ETHUSDT_15m_4h_1d_atr_sl_mult-1.5_rr_target-1.3_2decb0f4_1y.json",
+        "mb": 0.01,
+        "age_days": 11.2
+      },
+      {
+        "path": "reports/candidate_lab/20260525_151206_session_range_lab_XRPUSDT_1h_1y.json",
+        "mb": 0.01,
+        "age_days": 11.2
+      },
+      {
+        "path": "reports/candidate_lab/20260525_170111_breakout_lab_ETHUSDT_15m_4h_1d_lookback-14_rr_target-1.5_vol_mult-1.6_4d355e94_1y.json",
+        "mb": 0.01,
+        "age_days": 11.2
+      },
+      {
+        "path": "reports/candidate_lab/20260525_150815_breakout_lab_XRPUSDT_1h_1y.json",
+        "mb": 0.01,
+        "age_days": 11.2
+      },
+      {
+        "path": "data/weapon_weights.json",
+        "mb": 0.0,
+        "age_days": 3.3
+      },
+      {
+        "path": "data/risk_state.json",
+        "mb": 0.0,
+        "age_days": 0.0
+      },
+      {
+        "path": "data/self_evolution_scheduler.json",
+        "mb": 0.0,
+        "age_days": 0.2
+      },
+      {
+        "path": "data/autonomy_state.json",
+        "mb": 0.0,
+        "age_days": 19.1
+      },
+      {
+        "path": "data/open_excursions.json",
+        "mb": 0.0,
+        "age_days": 0.0
+      },
+      {
+        "path": "data/data_rollup_state.json",
+        "mb": 0.0,
+        "age_days": 0.2
+      },
+      {
+        "path": "data/auto_fix_regression_patterns.jsonl",
+        "mb": 0.0,
+        "age_days": 19.1
+      },
+      {
+        "path": "data/pitfall_count.json",
+        "mb": 0.0,
+        "age_days": 19.1
+      },
+      {
+        "path": "data/sl_grid_results.jsonl",
+        "mb": 0.0,
+        "age_days": 12.3
+      },
+      {
+        "path": "data/cache/freq_kill_deque.json",
+        "mb": 0.0,
+        "age_days": 0.0
+      },
+      {
+        "path": "data/archive/weapon_weights.stale_pre_imp307_neutralize_20260602.json",
+        "mb": 0.0,
+        "age_days": 4.2
+      },
+      {
+        "path": "data/regime_state/AVAXUSDT.json",
+        "mb": 0.0,
+        "age_days": 0.0
+      },
+      {
+        "path": "data/regime_state/XRPUSDT.json",
+        "mb": 0.0,
+        "age_days": 0.0
+      },
+      {
+        "path": "data/regime_state/BNBUSDT.json",
+        "mb": 0.0,
+        "age_days": 0.0
+      },
+      {
+        "path": "data/regime_state/NEARUSDT.json",
+        "mb": 0.0,
+        "age_days": 0.0
+      },
+      {
+        "path": "data/regime_state/ADAUSDT.json",
+        "mb": 0.0,
+        "age_days": 0.0
+      },
+      {
+        "path": "data/regime_state/FILUSDT.json",
+        "mb": 0.0,
+        "age_days": 0.0
+      },
+      {
+        "path": "data/regime_state/SOLUSDT.json",
+        "mb": 0.0,
+        "age_days": 0.0
+      },
+      {
+        "path": "data/regime_state/ETHUSDT.json",
+        "mb": 0.0,
+        "age_days": 0.0
+      },
+      {
+        "path": "data/regime_state/BTCUSDT.json",
+        "mb": 0.0,
+        "age_days": 0.0
+      },
+      {
+        "path": "data/regime_state/LINKUSDT.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "data/regime_state/DOGEUSDT.json",
+        "mb": 0.0,
+        "age_days": 0.0
+      },
+      {
+        "path": "reports/matrix_BTCUSDT_20260516_163650.json",
+        "mb": 0.0,
+        "age_days": 20.2
+      },
+      {
+        "path": "reports/backtest_BTCUSDT_20260515.json",
+        "mb": 0.0,
+        "age_days": 21.0
+      },
+      {
+        "path": "reports/backtest_BTCUSDT_20260523.json",
+        "mb": 0.0,
+        "age_days": 13.4
+      },
+      {
+        "path": "reports/matrix_BTCUSDT_20260516_163313.json",
+        "mb": 0.0,
+        "age_days": 20.2
+      },
+      {
+        "path": "reports/scalp_matrix_20260517.json",
+        "mb": 0.0,
+        "age_days": 19.5
+      },
+      {
+        "path": "reports/backtest_BTCUSDT_20260516.json",
+        "mb": 0.0,
+        "age_days": 19.9
+      },
+      {
+        "path": "reports/backtest_BTCUSDT_20260517.json",
+        "mb": 0.0,
+        "age_days": 19.8
+      },
+      {
+        "path": "reports/daily_review_2026-06-03.md",
+        "mb": 0.0,
+        "age_days": 2.1
+      },
+      {
+        "path": "reports/journal/README.md",
+        "mb": 0.0,
+        "age_days": 20.0
+      },
+      {
+        "path": "reports/daily_review/2026-05-26.md",
+        "mb": 0.0,
+        "age_days": 9.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_130706.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_225047.json",
+        "mb": 0.0,
+        "age_days": 6.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_080242.json",
+        "mb": 0.0,
+        "age_days": 0.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_143044.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_172349.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_235047.json",
+        "mb": 0.0,
+        "age_days": 2.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_134712.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_225010.json",
+        "mb": 0.0,
+        "age_days": 6.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_055015.json",
+        "mb": 0.0,
+        "age_days": 1.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_101116.json",
+        "mb": 0.0,
+        "age_days": 4.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_080730.json",
+        "mb": 0.0,
+        "age_days": 2.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_204711.json",
+        "mb": 0.0,
+        "age_days": 4.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_175821.json",
+        "mb": 0.0,
+        "age_days": 3.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_213957.json",
+        "mb": 0.0,
+        "age_days": 2.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_162440.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_133254.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_213358.json",
+        "mb": 0.0,
+        "age_days": 3.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_135115.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_211213.json",
+        "mb": 0.0,
+        "age_days": 2.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_054242.json",
+        "mb": 0.0,
+        "age_days": 1.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_054757.json",
+        "mb": 0.0,
+        "age_days": 1.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_200431.json",
+        "mb": 0.0,
+        "age_days": 3.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_165942.json",
+        "mb": 0.0,
+        "age_days": 1.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_175942.json",
+        "mb": 0.0,
+        "age_days": 1.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_234640.json",
+        "mb": 0.0,
+        "age_days": 6.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_001036.json",
+        "mb": 0.0,
+        "age_days": 2.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_172800.json",
+        "mb": 0.0,
+        "age_days": 2.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_222318.json",
+        "mb": 0.0,
+        "age_days": 1.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_134550.json",
+        "mb": 0.0,
+        "age_days": 6.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260525_134659.json",
+        "mb": 0.0,
+        "age_days": 11.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260525_120533.json",
+        "mb": 0.0,
+        "age_days": 11.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_142142.json",
+        "mb": 0.0,
+        "age_days": 3.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_022658.json",
+        "mb": 0.0,
+        "age_days": 0.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_214251.json",
+        "mb": 0.0,
+        "age_days": 2.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_022208.json",
+        "mb": 0.0,
+        "age_days": 0.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_194224.json",
+        "mb": 0.0,
+        "age_days": 3.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_022526.json",
+        "mb": 0.0,
+        "age_days": 0.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_070610.json",
+        "mb": 0.0,
+        "age_days": 0.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_130130.json",
+        "mb": 0.0,
+        "age_days": 2.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_111544.json",
+        "mb": 0.0,
+        "age_days": 2.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_173132.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_061916.json",
+        "mb": 0.0,
+        "age_days": 6.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_231627.json",
+        "mb": 0.0,
+        "age_days": 1.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_200729.json",
+        "mb": 0.0,
+        "age_days": 4.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_141406.json",
+        "mb": 0.0,
+        "age_days": 3.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_101729.json",
+        "mb": 0.0,
+        "age_days": 5.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_020331.json",
+        "mb": 0.0,
+        "age_days": 0.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_114929.json",
+        "mb": 0.0,
+        "age_days": 1.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_175428.json",
+        "mb": 0.0,
+        "age_days": 2.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_125936.json",
+        "mb": 0.0,
+        "age_days": 4.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_041350.json",
+        "mb": 0.0,
+        "age_days": 2.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_064242.json",
+        "mb": 0.0,
+        "age_days": 0.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_164955.json",
+        "mb": 0.0,
+        "age_days": 1.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_054628.json",
+        "mb": 0.0,
+        "age_days": 1.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_141451.json",
+        "mb": 0.0,
+        "age_days": 7.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_125609.json",
+        "mb": 0.0,
+        "age_days": 4.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_050434.json",
+        "mb": 0.0,
+        "age_days": 0.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_175653.json",
+        "mb": 0.0,
+        "age_days": 5.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260526_045824.json",
+        "mb": 0.0,
+        "age_days": 10.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_101643.json",
+        "mb": 0.0,
+        "age_days": 4.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_173807.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_185721.json",
+        "mb": 0.0,
+        "age_days": 4.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_022513.json",
+        "mb": 0.0,
+        "age_days": 3.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_232302.json",
+        "mb": 0.0,
+        "age_days": 1.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_220153.json",
+        "mb": 0.0,
+        "age_days": 2.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_124526.json",
+        "mb": 0.0,
+        "age_days": 3.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_210859.json",
+        "mb": 0.0,
+        "age_days": 2.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_075417.json",
+        "mb": 0.0,
+        "age_days": 1.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_230446.json",
+        "mb": 0.0,
+        "age_days": 1.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_134821.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_172607.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_233127.json",
+        "mb": 0.0,
+        "age_days": 2.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_161325.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_201405.json",
+        "mb": 0.0,
+        "age_days": 0.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_060734.json",
+        "mb": 0.0,
+        "age_days": 0.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_014025.json",
+        "mb": 0.0,
+        "age_days": 0.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_172754.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_144235.json",
+        "mb": 0.0,
+        "age_days": 7.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260525_113859.json",
+        "mb": 0.0,
+        "age_days": 11.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_204307.json",
+        "mb": 0.0,
+        "age_days": 7.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_073428.json",
+        "mb": 0.0,
+        "age_days": 1.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_124901.json",
+        "mb": 0.0,
+        "age_days": 4.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_011834.json",
+        "mb": 0.0,
+        "age_days": 3.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_143925.json",
+        "mb": 0.0,
+        "age_days": 3.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_015344.json",
+        "mb": 0.0,
+        "age_days": 4.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_181919.json",
+        "mb": 0.0,
+        "age_days": 1.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_222425.json",
+        "mb": 0.0,
+        "age_days": 2.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_122855.json",
+        "mb": 0.0,
+        "age_days": 2.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_080331.json",
+        "mb": 0.0,
+        "age_days": 0.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_134622.json",
+        "mb": 0.0,
+        "age_days": 6.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_213520.json",
+        "mb": 0.0,
+        "age_days": 2.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_153239.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_011144.json",
+        "mb": 0.0,
+        "age_days": 5.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_074101.json",
+        "mb": 0.0,
+        "age_days": 5.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_220256.json",
+        "mb": 0.0,
+        "age_days": 2.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_081536.json",
+        "mb": 0.0,
+        "age_days": 0.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_041921.json",
+        "mb": 0.0,
+        "age_days": 2.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_185332.json",
+        "mb": 0.0,
+        "age_days": 2.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_122830.json",
+        "mb": 0.0,
+        "age_days": 6.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_225900.json",
+        "mb": 0.0,
+        "age_days": 1.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_213832.json",
+        "mb": 0.0,
+        "age_days": 2.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_040204.json",
+        "mb": 0.0,
+        "age_days": 0.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_131926.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_173606.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_020106.json",
+        "mb": 0.0,
+        "age_days": 0.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_134732.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_132012.json",
+        "mb": 0.0,
+        "age_days": 5.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_130908.json",
+        "mb": 0.0,
+        "age_days": 3.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_082823.json",
+        "mb": 0.0,
+        "age_days": 0.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_040340.json",
+        "mb": 0.0,
+        "age_days": 0.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_115730.json",
+        "mb": 0.0,
+        "age_days": 5.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_040252.json",
+        "mb": 0.0,
+        "age_days": 0.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260526_040543.json",
+        "mb": 0.0,
+        "age_days": 10.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_180047.json",
+        "mb": 0.0,
+        "age_days": 3.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_094910.json",
+        "mb": 0.0,
+        "age_days": 4.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_151706.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_125645.json",
+        "mb": 0.0,
+        "age_days": 4.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_061928.json",
+        "mb": 0.0,
+        "age_days": 5.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260525_134204.json",
+        "mb": 0.0,
+        "age_days": 11.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_135134.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260527_102135.json",
+        "mb": 0.0,
+        "age_days": 9.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_220216.json",
+        "mb": 0.0,
+        "age_days": 2.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_012947.json",
+        "mb": 0.0,
+        "age_days": 4.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_223537.json",
+        "mb": 0.0,
+        "age_days": 2.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_114733.json",
+        "mb": 0.0,
+        "age_days": 1.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_084442.json",
+        "mb": 0.0,
+        "age_days": 1.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_173451.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_094357.json",
+        "mb": 0.0,
+        "age_days": 4.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_131741.json",
+        "mb": 0.0,
+        "age_days": 2.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_030714.json",
+        "mb": 0.0,
+        "age_days": 3.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_022403.json",
+        "mb": 0.0,
+        "age_days": 0.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_022815.json",
+        "mb": 0.0,
+        "age_days": 0.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_175206.json",
+        "mb": 0.0,
+        "age_days": 3.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_025846.json",
+        "mb": 0.0,
+        "age_days": 0.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_195814.json",
+        "mb": 0.0,
+        "age_days": 3.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_023245.json",
+        "mb": 0.0,
+        "age_days": 0.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_152208.json",
+        "mb": 0.0,
+        "age_days": 0.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_095157.json",
+        "mb": 0.0,
+        "age_days": 4.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_025112.json",
+        "mb": 0.0,
+        "age_days": 0.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_185041.json",
+        "mb": 0.0,
+        "age_days": 2.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_154727.json",
+        "mb": 0.0,
+        "age_days": 1.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_131028.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_184607.json",
+        "mb": 0.0,
+        "age_days": 2.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_124154.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_185000.json",
+        "mb": 0.0,
+        "age_days": 2.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_090931.json",
+        "mb": 0.0,
+        "age_days": 5.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_205945.json",
+        "mb": 0.0,
+        "age_days": 2.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_061043.json",
+        "mb": 0.0,
+        "age_days": 6.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_060202.json",
+        "mb": 0.0,
+        "age_days": 6.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_114343.json",
+        "mb": 0.0,
+        "age_days": 1.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_133845.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_054214.json",
+        "mb": 0.0,
+        "age_days": 1.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_131553.json",
+        "mb": 0.0,
+        "age_days": 7.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260527_101806.json",
+        "mb": 0.0,
+        "age_days": 9.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_220205.json",
+        "mb": 0.0,
+        "age_days": 3.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_114814.json",
+        "mb": 0.0,
+        "age_days": 5.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_192302.json",
+        "mb": 0.0,
+        "age_days": 1.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260526_040037.json",
+        "mb": 0.0,
+        "age_days": 10.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_095025.json",
+        "mb": 0.0,
+        "age_days": 1.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_231431.json",
+        "mb": 0.0,
+        "age_days": 1.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_055151.json",
+        "mb": 0.0,
+        "age_days": 1.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_163751.json",
+        "mb": 0.0,
+        "age_days": 1.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_173559.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_001758.json",
+        "mb": 0.0,
+        "age_days": 2.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_172952.json",
+        "mb": 0.0,
+        "age_days": 2.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_155008.json",
+        "mb": 0.0,
+        "age_days": 1.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_063454.json",
+        "mb": 0.0,
+        "age_days": 3.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_213748.json",
+        "mb": 0.0,
+        "age_days": 3.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_165015.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_214127.json",
+        "mb": 0.0,
+        "age_days": 3.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_214051.json",
+        "mb": 0.0,
+        "age_days": 2.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_101510.json",
+        "mb": 0.0,
+        "age_days": 4.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_130803.json",
+        "mb": 0.0,
+        "age_days": 2.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_123823.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_172148.json",
+        "mb": 0.0,
+        "age_days": 2.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_173505.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_164434.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_073207.json",
+        "mb": 0.0,
+        "age_days": 2.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_122610.json",
+        "mb": 0.0,
+        "age_days": 1.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260526_042447.json",
+        "mb": 0.0,
+        "age_days": 10.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_074257.json",
+        "mb": 0.0,
+        "age_days": 1.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_013542.json",
+        "mb": 0.0,
+        "age_days": 5.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260526_031539.json",
+        "mb": 0.0,
+        "age_days": 10.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_220944.json",
+        "mb": 0.0,
+        "age_days": 1.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_015801.json",
+        "mb": 0.0,
+        "age_days": 4.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_163520.json",
+        "mb": 0.0,
+        "age_days": 1.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_230114.json",
+        "mb": 0.0,
+        "age_days": 1.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_001638.json",
+        "mb": 0.0,
+        "age_days": 4.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_214356.json",
+        "mb": 0.0,
+        "age_days": 3.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_081859.json",
+        "mb": 0.0,
+        "age_days": 0.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_202144.json",
+        "mb": 0.0,
+        "age_days": 3.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_022916.json",
+        "mb": 0.0,
+        "age_days": 0.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_214004.json",
+        "mb": 0.0,
+        "age_days": 7.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_125615.json",
+        "mb": 0.0,
+        "age_days": 4.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_055026.json",
+        "mb": 0.0,
+        "age_days": 2.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_074451.json",
+        "mb": 0.0,
+        "age_days": 1.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_040428.json",
+        "mb": 0.0,
+        "age_days": 0.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_030545.json",
+        "mb": 0.0,
+        "age_days": 3.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_134721.json",
+        "mb": 0.0,
+        "age_days": 7.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_134408.json",
+        "mb": 0.0,
+        "age_days": 3.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_170621.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_064524.json",
+        "mb": 0.0,
+        "age_days": 3.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_142626.json",
+        "mb": 0.0,
+        "age_days": 6.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260526_042538.json",
+        "mb": 0.0,
+        "age_days": 10.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_212049.json",
+        "mb": 0.0,
+        "age_days": 2.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_124546.json",
+        "mb": 0.0,
+        "age_days": 4.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_150407.json",
+        "mb": 0.0,
+        "age_days": 1.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_172545.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_125921.json",
+        "mb": 0.0,
+        "age_days": 7.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_064835.json",
+        "mb": 0.0,
+        "age_days": 0.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_174254.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_085740.json",
+        "mb": 0.0,
+        "age_days": 4.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_233610.json",
+        "mb": 0.0,
+        "age_days": 1.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_111221.json",
+        "mb": 0.0,
+        "age_days": 2.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_090756.json",
+        "mb": 0.0,
+        "age_days": 5.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_073947.json",
+        "mb": 0.0,
+        "age_days": 1.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_195926.json",
+        "mb": 0.0,
+        "age_days": 4.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_215630.json",
+        "mb": 0.0,
+        "age_days": 2.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_161026.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_124605.json",
+        "mb": 0.0,
+        "age_days": 7.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_104200.json",
+        "mb": 0.0,
+        "age_days": 4.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_204834.json",
+        "mb": 0.0,
+        "age_days": 6.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_222854.json",
+        "mb": 0.0,
+        "age_days": 2.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_142702.json",
+        "mb": 0.0,
+        "age_days": 6.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_065138.json",
+        "mb": 0.0,
+        "age_days": 3.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_140553.json",
+        "mb": 0.0,
+        "age_days": 6.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_194506.json",
+        "mb": 0.0,
+        "age_days": 1.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_212958.json",
+        "mb": 0.0,
+        "age_days": 6.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_124652.json",
+        "mb": 0.0,
+        "age_days": 7.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_201230.json",
+        "mb": 0.0,
+        "age_days": 3.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_090535.json",
+        "mb": 0.0,
+        "age_days": 4.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_214032.json",
+        "mb": 0.0,
+        "age_days": 3.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_220732.json",
+        "mb": 0.0,
+        "age_days": 1.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_201329.json",
+        "mb": 0.0,
+        "age_days": 4.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_102100.json",
+        "mb": 0.0,
+        "age_days": 4.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_234312.json",
+        "mb": 0.0,
+        "age_days": 2.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_161913.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_082812.json",
+        "mb": 0.0,
+        "age_days": 0.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_185139.json",
+        "mb": 0.0,
+        "age_days": 2.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_214208.json",
+        "mb": 0.0,
+        "age_days": 6.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_105240.json",
+        "mb": 0.0,
+        "age_days": 4.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_193231.json",
+        "mb": 0.0,
+        "age_days": 6.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_203918.json",
+        "mb": 0.0,
+        "age_days": 6.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_175849.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_090221.json",
+        "mb": 0.0,
+        "age_days": 4.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260525_113717.json",
+        "mb": 0.0,
+        "age_days": 11.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_172730.json",
+        "mb": 0.0,
+        "age_days": 3.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_141417.json",
+        "mb": 0.0,
+        "age_days": 6.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_042112.json",
+        "mb": 0.0,
+        "age_days": 4.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_171211.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_235743.json",
+        "mb": 0.0,
+        "age_days": 2.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_024055.json",
+        "mb": 0.0,
+        "age_days": 4.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_230420.json",
+        "mb": 0.0,
+        "age_days": 4.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_172622.json",
+        "mb": 0.0,
+        "age_days": 3.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_204635.json",
+        "mb": 0.0,
+        "age_days": 6.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_130001.json",
+        "mb": 0.0,
+        "age_days": 7.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_130845.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_024541.json",
+        "mb": 0.0,
+        "age_days": 4.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_213918.json",
+        "mb": 0.0,
+        "age_days": 3.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_050521.json",
+        "mb": 0.0,
+        "age_days": 0.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_173120.json",
+        "mb": 0.0,
+        "age_days": 3.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_022537.json",
+        "mb": 0.0,
+        "age_days": 0.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_090036.json",
+        "mb": 0.0,
+        "age_days": 1.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_154849.json",
+        "mb": 0.0,
+        "age_days": 1.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_053447.json",
+        "mb": 0.0,
+        "age_days": 1.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_130041.json",
+        "mb": 0.0,
+        "age_days": 7.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_233511.json",
+        "mb": 0.0,
+        "age_days": 6.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_125423.json",
+        "mb": 0.0,
+        "age_days": 4.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_090559.json",
+        "mb": 0.0,
+        "age_days": 4.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_061758.json",
+        "mb": 0.0,
+        "age_days": 5.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_125136.json",
+        "mb": 0.0,
+        "age_days": 4.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_200850.json",
+        "mb": 0.0,
+        "age_days": 4.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_104846.json",
+        "mb": 0.0,
+        "age_days": 4.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_195317.json",
+        "mb": 0.0,
+        "age_days": 4.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_030514.json",
+        "mb": 0.0,
+        "age_days": 4.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_062421.json",
+        "mb": 0.0,
+        "age_days": 2.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_160004.json",
+        "mb": 0.0,
+        "age_days": 1.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_043823.json",
+        "mb": 0.0,
+        "age_days": 0.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_172708.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_045816.json",
+        "mb": 0.0,
+        "age_days": 2.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_111818.json",
+        "mb": 0.0,
+        "age_days": 6.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_200651.json",
+        "mb": 0.0,
+        "age_days": 4.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_081857.json",
+        "mb": 0.0,
+        "age_days": 3.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_160712.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_140513.json",
+        "mb": 0.0,
+        "age_days": 6.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_161154.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260526_042333.json",
+        "mb": 0.0,
+        "age_days": 10.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_124930.json",
+        "mb": 0.0,
+        "age_days": 4.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_055021.json",
+        "mb": 0.0,
+        "age_days": 0.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_153033.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_194615.json",
+        "mb": 0.0,
+        "age_days": 4.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_191339.json",
+        "mb": 0.0,
+        "age_days": 4.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_114001.json",
+        "mb": 0.0,
+        "age_days": 1.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_231845.json",
+        "mb": 0.0,
+        "age_days": 2.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_090919.json",
+        "mb": 0.0,
+        "age_days": 1.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_211737.json",
+        "mb": 0.0,
+        "age_days": 2.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_230409.json",
+        "mb": 0.0,
+        "age_days": 2.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_094042.json",
+        "mb": 0.0,
+        "age_days": 4.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_094743.json",
+        "mb": 0.0,
+        "age_days": 5.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_231648.json",
+        "mb": 0.0,
+        "age_days": 2.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260526_032504.json",
+        "mb": 0.0,
+        "age_days": 10.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_180358.json",
+        "mb": 0.0,
+        "age_days": 1.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_044948.json",
+        "mb": 0.0,
+        "age_days": 2.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_175501.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_142959.json",
+        "mb": 0.0,
+        "age_days": 6.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_172947.json",
+        "mb": 0.0,
+        "age_days": 3.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_023900.json",
+        "mb": 0.0,
+        "age_days": 0.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_175748.json",
+        "mb": 0.0,
+        "age_days": 1.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_090105.json",
+        "mb": 0.0,
+        "age_days": 4.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_162348.json",
+        "mb": 0.0,
+        "age_days": 2.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_024046.json",
+        "mb": 0.0,
+        "age_days": 0.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_154328.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_173705.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_024449.json",
+        "mb": 0.0,
+        "age_days": 4.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_082308.json",
+        "mb": 0.0,
+        "age_days": 3.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_130441.json",
+        "mb": 0.0,
+        "age_days": 4.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_230302.json",
+        "mb": 0.0,
+        "age_days": 1.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_204005.json",
+        "mb": 0.0,
+        "age_days": 3.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_154955.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260525_135038.json",
+        "mb": 0.0,
+        "age_days": 11.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_174146.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_193958.json",
+        "mb": 0.0,
+        "age_days": 1.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_164927.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_143409.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_172838.json",
+        "mb": 0.0,
+        "age_days": 3.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_134922.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_052341.json",
+        "mb": 0.0,
+        "age_days": 0.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_125058.json",
+        "mb": 0.0,
+        "age_days": 3.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_152842.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_173338.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_230553.json",
+        "mb": 0.0,
+        "age_days": 1.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_220425.json",
+        "mb": 0.0,
+        "age_days": 2.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_220800.json",
+        "mb": 0.0,
+        "age_days": 1.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_023701.json",
+        "mb": 0.0,
+        "age_days": 0.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_094652.json",
+        "mb": 0.0,
+        "age_days": 4.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_074009.json",
+        "mb": 0.0,
+        "age_days": 0.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_111855.json",
+        "mb": 0.0,
+        "age_days": 6.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_053719.json",
+        "mb": 0.0,
+        "age_days": 1.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_013209.json",
+        "mb": 0.0,
+        "age_days": 6.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_132118.json",
+        "mb": 0.0,
+        "age_days": 6.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_193211.json",
+        "mb": 0.0,
+        "age_days": 3.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_062856.json",
+        "mb": 0.0,
+        "age_days": 2.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_051436.json",
+        "mb": 0.0,
+        "age_days": 4.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_023756.json",
+        "mb": 0.0,
+        "age_days": 0.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_232257.json",
+        "mb": 0.0,
+        "age_days": 4.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_154613.json",
+        "mb": 0.0,
+        "age_days": 1.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_175634.json",
+        "mb": 0.0,
+        "age_days": 2.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_175836.json",
+        "mb": 0.0,
+        "age_days": 2.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_155347.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_203054.json",
+        "mb": 0.0,
+        "age_days": 6.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_022216.json",
+        "mb": 0.0,
+        "age_days": 0.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_025753.json",
+        "mb": 0.0,
+        "age_days": 3.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_050257.json",
+        "mb": 0.0,
+        "age_days": 0.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_130842.json",
+        "mb": 0.0,
+        "age_days": 4.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_053632.json",
+        "mb": 0.0,
+        "age_days": 1.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_015124.json",
+        "mb": 0.0,
+        "age_days": 0.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_191834.json",
+        "mb": 0.0,
+        "age_days": 4.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_100109.json",
+        "mb": 0.0,
+        "age_days": 4.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_015808.json",
+        "mb": 0.0,
+        "age_days": 3.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_230934.json",
+        "mb": 0.0,
+        "age_days": 2.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_061844.json",
+        "mb": 0.0,
+        "age_days": 5.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260527_101730.json",
+        "mb": 0.0,
+        "age_days": 9.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_134130.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_015950.json",
+        "mb": 0.0,
+        "age_days": 4.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_114734.json",
+        "mb": 0.0,
+        "age_days": 5.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_135019.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_100758.json",
+        "mb": 0.0,
+        "age_days": 4.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_231614.json",
+        "mb": 0.0,
+        "age_days": 4.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_011746.json",
+        "mb": 0.0,
+        "age_days": 5.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_173946.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_165458.json",
+        "mb": 0.0,
+        "age_days": 1.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_051743.json",
+        "mb": 0.0,
+        "age_days": 0.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_031011.json",
+        "mb": 0.0,
+        "age_days": 0.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_145514.json",
+        "mb": 0.0,
+        "age_days": 1.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_020227.json",
+        "mb": 0.0,
+        "age_days": 0.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_080843.json",
+        "mb": 0.0,
+        "age_days": 3.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_093249.json",
+        "mb": 0.0,
+        "age_days": 1.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_124514.json",
+        "mb": 0.0,
+        "age_days": 7.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260525_151423.json",
+        "mb": 0.0,
+        "age_days": 11.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_144357.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_070139.json",
+        "mb": 0.0,
+        "age_days": 3.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_204508.json",
+        "mb": 0.0,
+        "age_days": 6.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_135846.json",
+        "mb": 0.0,
+        "age_days": 3.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_130231.json",
+        "mb": 0.0,
+        "age_days": 2.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_020215.json",
+        "mb": 0.0,
+        "age_days": 4.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_141839.json",
+        "mb": 0.0,
+        "age_days": 6.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260526_035923.json",
+        "mb": 0.0,
+        "age_days": 10.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_141253.json",
+        "mb": 0.0,
+        "age_days": 3.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_102544.json",
+        "mb": 0.0,
+        "age_days": 4.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_052957.json",
+        "mb": 0.0,
+        "age_days": 1.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260526_052326.json",
+        "mb": 0.0,
+        "age_days": 10.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_070403.json",
+        "mb": 0.0,
+        "age_days": 0.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_214853.json",
+        "mb": 0.0,
+        "age_days": 2.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_231542.json",
+        "mb": 0.0,
+        "age_days": 2.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_215621.json",
+        "mb": 0.0,
+        "age_days": 7.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_233059.json",
+        "mb": 0.0,
+        "age_days": 1.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_082336.json",
+        "mb": 0.0,
+        "age_days": 4.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260525_115643.json",
+        "mb": 0.0,
+        "age_days": 11.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_013343.json",
+        "mb": 0.0,
+        "age_days": 6.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_234740.json",
+        "mb": 0.0,
+        "age_days": 6.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_074609.json",
+        "mb": 0.0,
+        "age_days": 1.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_134653.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_110916.json",
+        "mb": 0.0,
+        "age_days": 2.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_142714.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_134742.json",
+        "mb": 0.0,
+        "age_days": 3.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_025847.json",
+        "mb": 0.0,
+        "age_days": 4.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_220241.json",
+        "mb": 0.0,
+        "age_days": 3.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_064229.json",
+        "mb": 0.0,
+        "age_days": 6.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_065643.json",
+        "mb": 0.0,
+        "age_days": 3.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_212929.json",
+        "mb": 0.0,
+        "age_days": 2.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_173644.json",
+        "mb": 0.0,
+        "age_days": 2.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_165338.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_141341.json",
+        "mb": 0.0,
+        "age_days": 6.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_053740.json",
+        "mb": 0.0,
+        "age_days": 1.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_200429.json",
+        "mb": 0.0,
+        "age_days": 4.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_172847.json",
+        "mb": 0.0,
+        "age_days": 1.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_221209.json",
+        "mb": 0.0,
+        "age_days": 1.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_013309.json",
+        "mb": 0.0,
+        "age_days": 4.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_182459.json",
+        "mb": 0.0,
+        "age_days": 3.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_024926.json",
+        "mb": 0.0,
+        "age_days": 0.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_180638.json",
+        "mb": 0.0,
+        "age_days": 1.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_235932.json",
+        "mb": 0.0,
+        "age_days": 4.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_132505.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_223222.json",
+        "mb": 0.0,
+        "age_days": 1.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_075825.json",
+        "mb": 0.0,
+        "age_days": 4.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_193002.json",
+        "mb": 0.0,
+        "age_days": 1.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_205605.json",
+        "mb": 0.0,
+        "age_days": 2.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_013222.json",
+        "mb": 0.0,
+        "age_days": 5.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_200038.json",
+        "mb": 0.0,
+        "age_days": 4.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_010421.json",
+        "mb": 0.0,
+        "age_days": 4.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_101851.json",
+        "mb": 0.0,
+        "age_days": 4.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_173232.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_055528.json",
+        "mb": 0.0,
+        "age_days": 4.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_054643.json",
+        "mb": 0.0,
+        "age_days": 2.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_011329.json",
+        "mb": 0.0,
+        "age_days": 3.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_135001.json",
+        "mb": 0.0,
+        "age_days": 3.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_143038.json",
+        "mb": 0.0,
+        "age_days": 6.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_055245.json",
+        "mb": 0.0,
+        "age_days": 2.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_115811.json",
+        "mb": 0.0,
+        "age_days": 5.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_113601.json",
+        "mb": 0.0,
+        "age_days": 1.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_133551.json",
+        "mb": 0.0,
+        "age_days": 6.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_085923.json",
+        "mb": 0.0,
+        "age_days": 4.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_131652.json",
+        "mb": 0.0,
+        "age_days": 7.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_231257.json",
+        "mb": 0.0,
+        "age_days": 6.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_194729.json",
+        "mb": 0.0,
+        "age_days": 4.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_112744.json",
+        "mb": 0.0,
+        "age_days": 4.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_230329.json",
+        "mb": 0.0,
+        "age_days": 6.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_215821.json",
+        "mb": 0.0,
+        "age_days": 3.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_184316.json",
+        "mb": 0.0,
+        "age_days": 2.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_232327.json",
+        "mb": 0.0,
+        "age_days": 1.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_124738.json",
+        "mb": 0.0,
+        "age_days": 7.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260526_040009.json",
+        "mb": 0.0,
+        "age_days": 10.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_030226.json",
+        "mb": 0.0,
+        "age_days": 0.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_234319.json",
+        "mb": 0.0,
+        "age_days": 4.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_105005.json",
+        "mb": 0.0,
+        "age_days": 6.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_053609.json",
+        "mb": 0.0,
+        "age_days": 1.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_174017.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_003900.json",
+        "mb": 0.0,
+        "age_days": 5.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_195118.json",
+        "mb": 0.0,
+        "age_days": 4.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_173910.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_214250.json",
+        "mb": 0.0,
+        "age_days": 6.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_124427.json",
+        "mb": 0.0,
+        "age_days": 7.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_050437.json",
+        "mb": 0.0,
+        "age_days": 2.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_123027.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260527_102058.json",
+        "mb": 0.0,
+        "age_days": 9.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_202635.json",
+        "mb": 0.0,
+        "age_days": 4.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_213159.json",
+        "mb": 0.0,
+        "age_days": 2.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_120950.json",
+        "mb": 0.0,
+        "age_days": 1.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_053913.json",
+        "mb": 0.0,
+        "age_days": 0.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_134535.json",
+        "mb": 0.0,
+        "age_days": 3.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_234046.json",
+        "mb": 0.0,
+        "age_days": 1.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_220455.json",
+        "mb": 0.0,
+        "age_days": 1.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_023742.json",
+        "mb": 0.0,
+        "age_days": 0.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_142100.json",
+        "mb": 0.0,
+        "age_days": 1.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_124512.json",
+        "mb": 0.0,
+        "age_days": 4.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_022714.json",
+        "mb": 0.0,
+        "age_days": 0.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_163019.json",
+        "mb": 0.0,
+        "age_days": 2.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_112224.json",
+        "mb": 0.0,
+        "age_days": 2.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_124050.json",
+        "mb": 0.0,
+        "age_days": 4.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_042922.json",
+        "mb": 0.0,
+        "age_days": 2.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_173234.json",
+        "mb": 0.0,
+        "age_days": 2.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_012031.json",
+        "mb": 0.0,
+        "age_days": 6.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_204728.json",
+        "mb": 0.0,
+        "age_days": 6.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_041502.json",
+        "mb": 0.0,
+        "age_days": 0.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_060715.json",
+        "mb": 0.0,
+        "age_days": 4.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_053222.json",
+        "mb": 0.0,
+        "age_days": 1.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_125950.json",
+        "mb": 0.0,
+        "age_days": 2.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_184404.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_050344.json",
+        "mb": 0.0,
+        "age_days": 0.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_190731.json",
+        "mb": 0.0,
+        "age_days": 4.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_232540.json",
+        "mb": 0.0,
+        "age_days": 1.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_101753.json",
+        "mb": 0.0,
+        "age_days": 3.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_025301.json",
+        "mb": 0.0,
+        "age_days": 0.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_075932.json",
+        "mb": 0.0,
+        "age_days": 2.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_111935.json",
+        "mb": 0.0,
+        "age_days": 6.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_181451.json",
+        "mb": 0.0,
+        "age_days": 2.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_114657.json",
+        "mb": 0.0,
+        "age_days": 5.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260526_035732.json",
+        "mb": 0.0,
+        "age_days": 10.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_100332.json",
+        "mb": 0.0,
+        "age_days": 6.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_174122.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_074305.json",
+        "mb": 0.0,
+        "age_days": 0.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_100457.json",
+        "mb": 0.0,
+        "age_days": 4.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_073849.json",
+        "mb": 0.0,
+        "age_days": 5.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_071527.json",
+        "mb": 0.0,
+        "age_days": 5.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_171717.json",
+        "mb": 0.0,
+        "age_days": 2.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_140202.json",
+        "mb": 0.0,
+        "age_days": 6.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_094509.json",
+        "mb": 0.0,
+        "age_days": 4.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_214722.json",
+        "mb": 0.0,
+        "age_days": 3.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_124454.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_104616.json",
+        "mb": 0.0,
+        "age_days": 5.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_163550.json",
+        "mb": 0.0,
+        "age_days": 2.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_032031.json",
+        "mb": 0.0,
+        "age_days": 0.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_213634.json",
+        "mb": 0.0,
+        "age_days": 3.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_052750.json",
+        "mb": 0.0,
+        "age_days": 1.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_031426.json",
+        "mb": 0.0,
+        "age_days": 0.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_140038.json",
+        "mb": 0.0,
+        "age_days": 3.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_030408.json",
+        "mb": 0.0,
+        "age_days": 3.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_233137.json",
+        "mb": 0.0,
+        "age_days": 4.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_173022.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_125534.json",
+        "mb": 0.0,
+        "age_days": 4.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_002702.json",
+        "mb": 0.0,
+        "age_days": 6.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_211219.json",
+        "mb": 0.0,
+        "age_days": 6.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_193803.json",
+        "mb": 0.0,
+        "age_days": 4.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_131528.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_013435.json",
+        "mb": 0.0,
+        "age_days": 5.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_133628.json",
+        "mb": 0.0,
+        "age_days": 6.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_173442.json",
+        "mb": 0.0,
+        "age_days": 2.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260525_135318.json",
+        "mb": 0.0,
+        "age_days": 11.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260525_141235.json",
+        "mb": 0.0,
+        "age_days": 11.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_141757.json",
+        "mb": 0.0,
+        "age_days": 6.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_140628.json",
+        "mb": 0.0,
+        "age_days": 7.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_205919.json",
+        "mb": 0.0,
+        "age_days": 6.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_171453.json",
+        "mb": 0.0,
+        "age_days": 2.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_123539.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_132150.json",
+        "mb": 0.0,
+        "age_days": 6.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_101047.json",
+        "mb": 0.0,
+        "age_days": 4.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_013717.json",
+        "mb": 0.0,
+        "age_days": 0.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_183523.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_114116.json",
+        "mb": 0.0,
+        "age_days": 1.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_103650.json",
+        "mb": 0.0,
+        "age_days": 4.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_123743.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_055502.json",
+        "mb": 0.0,
+        "age_days": 1.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_203748.json",
+        "mb": 0.0,
+        "age_days": 0.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_013321.json",
+        "mb": 0.0,
+        "age_days": 5.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_124431.json",
+        "mb": 0.0,
+        "age_days": 4.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_074121.json",
+        "mb": 0.0,
+        "age_days": 1.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_193301.json",
+        "mb": 0.0,
+        "age_days": 4.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_140540.json",
+        "mb": 0.0,
+        "age_days": 7.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_161405.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_124848.json",
+        "mb": 0.0,
+        "age_days": 2.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_171055.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_101241.json",
+        "mb": 0.0,
+        "age_days": 3.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_172445.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_022355.json",
+        "mb": 0.0,
+        "age_days": 0.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_230203.json",
+        "mb": 0.0,
+        "age_days": 1.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_211620.json",
+        "mb": 0.0,
+        "age_days": 2.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_120202.json",
+        "mb": 0.0,
+        "age_days": 1.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_015823.json",
+        "mb": 0.0,
+        "age_days": 6.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260525_120710.json",
+        "mb": 0.0,
+        "age_days": 11.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_025701.json",
+        "mb": 0.0,
+        "age_days": 0.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_025351.json",
+        "mb": 0.0,
+        "age_days": 0.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_183122.json",
+        "mb": 0.0,
+        "age_days": 2.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_230756.json",
+        "mb": 0.0,
+        "age_days": 4.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_023910.json",
+        "mb": 0.0,
+        "age_days": 3.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_075559.json",
+        "mb": 0.0,
+        "age_days": 0.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_130151.json",
+        "mb": 0.0,
+        "age_days": 4.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_082214.json",
+        "mb": 0.0,
+        "age_days": 4.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_014629.json",
+        "mb": 0.0,
+        "age_days": 4.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_205622.json",
+        "mb": 0.0,
+        "age_days": 2.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_072829.json",
+        "mb": 0.0,
+        "age_days": 5.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260526_040501.json",
+        "mb": 0.0,
+        "age_days": 10.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_180036.json",
+        "mb": 0.0,
+        "age_days": 2.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_125304.json",
+        "mb": 0.0,
+        "age_days": 4.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_123253.json",
+        "mb": 0.0,
+        "age_days": 1.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_143014.json",
+        "mb": 0.0,
+        "age_days": 1.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_131015.json",
+        "mb": 0.0,
+        "age_days": 4.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_121216.json",
+        "mb": 0.0,
+        "age_days": 2.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_125113.json",
+        "mb": 0.0,
+        "age_days": 4.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260526_051941.json",
+        "mb": 0.0,
+        "age_days": 10.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_093445.json",
+        "mb": 0.0,
+        "age_days": 1.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_003803.json",
+        "mb": 0.0,
+        "age_days": 5.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_042651.json",
+        "mb": 0.0,
+        "age_days": 0.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_032416.json",
+        "mb": 0.0,
+        "age_days": 0.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_125328.json",
+        "mb": 0.0,
+        "age_days": 4.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_165108.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_064928.json",
+        "mb": 0.0,
+        "age_days": 5.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_125851.json",
+        "mb": 0.0,
+        "age_days": 4.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_065922.json",
+        "mb": 0.0,
+        "age_days": 0.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_233802.json",
+        "mb": 0.0,
+        "age_days": 4.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_222108.json",
+        "mb": 0.0,
+        "age_days": 6.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_004000.json",
+        "mb": 0.0,
+        "age_days": 5.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_224930.json",
+        "mb": 0.0,
+        "age_days": 6.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_180234.json",
+        "mb": 0.0,
+        "age_days": 1.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_095138.json",
+        "mb": 0.0,
+        "age_days": 1.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_073742.json",
+        "mb": 0.0,
+        "age_days": 1.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_015453.json",
+        "mb": 0.0,
+        "age_days": 4.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_174854.json",
+        "mb": 0.0,
+        "age_days": 3.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_063508.json",
+        "mb": 0.0,
+        "age_days": 6.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_135334.json",
+        "mb": 0.0,
+        "age_days": 7.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_100533.json",
+        "mb": 0.0,
+        "age_days": 4.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_211318.json",
+        "mb": 0.0,
+        "age_days": 2.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_210038.json",
+        "mb": 0.0,
+        "age_days": 6.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_025517.json",
+        "mb": 0.0,
+        "age_days": 0.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_211557.json",
+        "mb": 0.0,
+        "age_days": 6.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_030200.json",
+        "mb": 0.0,
+        "age_days": 0.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_063717.json",
+        "mb": 0.0,
+        "age_days": 2.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_191140.json",
+        "mb": 0.0,
+        "age_days": 3.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260526_045542.json",
+        "mb": 0.0,
+        "age_days": 10.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_130717.json",
+        "mb": 0.0,
+        "age_days": 4.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_235611.json",
+        "mb": 0.0,
+        "age_days": 4.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_080430.json",
+        "mb": 0.0,
+        "age_days": 0.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_161449.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_185504.json",
+        "mb": 0.0,
+        "age_days": 3.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_001543.json",
+        "mb": 0.0,
+        "age_days": 4.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_151719.json",
+        "mb": 0.0,
+        "age_days": 0.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_140656.json",
+        "mb": 0.0,
+        "age_days": 5.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_002800.json",
+        "mb": 0.0,
+        "age_days": 4.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_140235.json",
+        "mb": 0.0,
+        "age_days": 6.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_015249.json",
+        "mb": 0.0,
+        "age_days": 6.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_100000.json",
+        "mb": 0.0,
+        "age_days": 6.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_050211.json",
+        "mb": 0.0,
+        "age_days": 0.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_142346.json",
+        "mb": 0.0,
+        "age_days": 1.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_030901.json",
+        "mb": 0.0,
+        "age_days": 3.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_151207.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_140953.json",
+        "mb": 0.0,
+        "age_days": 5.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_125201.json",
+        "mb": 0.0,
+        "age_days": 4.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_164626.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_135932.json",
+        "mb": 0.0,
+        "age_days": 7.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_055431.json",
+        "mb": 0.0,
+        "age_days": 1.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_172628.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_030040.json",
+        "mb": 0.0,
+        "age_days": 0.7
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_143414.json",
+        "mb": 0.0,
+        "age_days": 3.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_161111.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_173737.json",
+        "mb": 0.0,
+        "age_days": 0.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260531_161238.json",
+        "mb": 0.0,
+        "age_days": 5.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260525_114147.json",
+        "mb": 0.0,
+        "age_days": 11.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_144043.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_180517.json",
+        "mb": 0.0,
+        "age_days": 1.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_192403.json",
+        "mb": 0.0,
+        "age_days": 4.1
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_004433.json",
+        "mb": 0.0,
+        "age_days": 4.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_210130.json",
+        "mb": 0.0,
+        "age_days": 6.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_020426.json",
+        "mb": 0.0,
+        "age_days": 0.8
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_200205.json",
+        "mb": 0.0,
+        "age_days": 4.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_230633.json",
+        "mb": 0.0,
+        "age_days": 1.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_130843.json",
+        "mb": 0.0,
+        "age_days": 6.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260529_232353.json",
+        "mb": 0.0,
+        "age_days": 6.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260602_221343.json",
+        "mb": 0.0,
+        "age_days": 2.9
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_111843.json",
+        "mb": 0.0,
+        "age_days": 2.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_133113.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260605_123113.json",
+        "mb": 0.0,
+        "age_days": 0.3
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_205247.json",
+        "mb": 0.0,
+        "age_days": 4.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_081835.json",
+        "mb": 0.0,
+        "age_days": 4.5
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_160016.json",
+        "mb": 0.0,
+        "age_days": 1.2
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_060318.json",
+        "mb": 0.0,
+        "age_days": 4.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_054447.json",
+        "mb": 0.0,
+        "age_days": 1.6
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260604_102000.json",
+        "mb": 0.0,
+        "age_days": 1.4
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260530_211824.json",
+        "mb": 0.0,
+        "age_days": 6.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260601_204102.json",
+        "mb": 0.0,
+        "age_days": 4.0
+      },
+      {
+        "path": "reports/nightly/backtest_abc123_BTCUSDT_20260603_171254.json",
+        "mb": 0.0,
+        "age_days": 2.2
+      },
+      {
+        "path": "reports/candidate_lab/20260525_134951_crowded_squeeze_ETHUSDT.json",
+        "mb": 0.0,
+        "age_days": 11.3
+      },
+      {
+        "path": "reports/candidate_lab/20260525_171256_session_range_lab_ETHUSDT_15m_end_utc-16_start_utc-12_trade_end_utc-23_trade_start_utc-16_d1a1edeb_1y.json",
+        "mb": 0.0,
+        "age_days": 11.1
+      },
+      {
+        "path": "reports/candidate_lab/20260525_151036_session_range_lab_ETHUSDT_1h_1y.json",
+        "mb": 0.0,
+        "age_days": 11.2
+      },
+      {
+        "path": "reports/candidate_lab/20260525_134826_crowded_squeeze_BTCUSDT.json",
+        "mb": 0.0,
+        "age_days": 11.3
+      },
+      {
+        "path": "reports/candidate_lab/20260525_171256_session_range_lab_ETHUSDT_15m_break_bps-2.5_max_atr-2.0_rsi_long_max-72_rsi_short_min-28_v_2701b00f_1y.json",
+        "mb": 0.0,
+        "age_days": 11.1
+      },
+      {
+        "path": "reports/candidate_lab/20260525_150104_breakout_lab_BTCUSDT_1h_1y.json",
+        "mb": 0.0,
+        "age_days": 11.2
+      },
+      {
+        "path": "reports/candidate_lab/20260525_150956_session_range_lab_BTCUSDT_1h_1y.json",
+        "mb": 0.0,
+        "age_days": 11.2
+      },
+      {
+        "path": "reports/candidate_lab/20260525_150442_breakout_lab_ETHUSDT_1h_1y.json",
+        "mb": 0.0,
+        "age_days": 11.2
+      },
+      {
+        "path": "reports/candidate_lab/20260525_172226_breakout_lab_ETHUSDT_4h_lookback-30_rsi_long_max-72_rsi_short_min-28_vol_mult-1.8_8c520fa6_4y.json",
+        "mb": 0.0,
+        "age_days": 11.1
+      },
+      {
+        "path": "reports/candidate_lab/20260525_151123_session_range_lab_SOLUSDT_1h_1y.json",
+        "mb": 0.0,
+        "age_days": 11.2
+      },
+      {
+        "path": "reports/backtest/README.md",
+        "mb": 0.0,
+        "age_days": 20.0
+      },
+      {
+        "path": "reports/orders/README.md",
+        "mb": 0.0,
+        "age_days": 20.0
+      }
+    ],
+    "never_touch": [
+      {
+        "path": "data/trade_log.json",
+        "mb": 0.32,
+        "age_days": 0.0
+      },
+      {
+        "path": "data/trade_log.json.backup_pre_repair_20260601_203059",
+        "mb": 0.16,
+        "age_days": 4.4
+      },
+      {
+        "path": "data/trade_log.json.bak_ljmfix_20260601_221410",
+        "mb": 0.16,
+        "age_days": 4.3
+      },
+      {
+        "path": "data/kill_switch.json",
+        "mb": 0.0,
+        "age_days": 0.8
+      },
+      {
+        "path": "data/positions_binance_virtual.json",
+        "mb": 0.0,
+        "age_days": 1.4
+      },
+      {
+        "path": "data/positions_paper.json",
+        "mb": 0.0,
+        "age_days": 0.0
+      },
+      {
+        "path": "data/state/position_state.json",
+        "mb": 0.0,
+        "age_days": 0.0
+      }
+    ],
+    "archivable": [
+      {
+        "path": "data/backups/imp373_20260606_033550/response_log.jsonl",
+        "mb": 12.4,
+        "age_days": 0.1
+      },
+      {
+        "path": "data/backups/imp373_20260606_033550/ai_native_actions.jsonl",
+        "mb": 0.99,
+        "age_days": 0.1
+      },
+      {
+        "path": "data/trade_log.backup_20260604_2343_imp354_fakeSL_sol.json",
+        "mb": 0.28,
+        "age_days": 1.4
+      },
+      {
+        "path": "data/backup_2026-05-18/bot_placeholder/__init__.py",
+        "mb": 0.0,
+        "age_days": 18.8
+      }
+    ],
+    "already_gz": [
+      {
+        "path": "data/backups/critical/critical_backup_20260527_223754_KST.tar.gz",
+        "mb": 0.58,
+        "age_days": 9.3
+      },
+      {
+        "path": "data/archive/trade_journal.pruned_20260602.jsonl.gz",
+        "mb": 0.01,
+        "age_days": 4.2
+      },
+      {
+        "path": "data/archive/trade_journal.pruned_20260603.jsonl.gz",
+        "mb": 0.0,
+        "age_days": 3.2
+      }
+    ],
+    "regenerable": [
+      {
+        "path": "data/backtest_cache/BTCUSDT_5m.jsonl",
+        "mb": 48.42,
+        "age_days": 20.4
+      },
+      {
+        "path": "data/backtest_cache/BTCUSDT_15m.jsonl",
+        "mb": 16.23,
+        "age_days": 21.1
+      },
+      {
+        "path": "data/backtest_cache/ETHUSDT_15m.jsonl",
+        "mb": 16.13,
+        "age_days": 20.2
+      },
+      {
+        "path": "data/backtest_cache/BTCUSDT_30m.jsonl",
+        "mb": 8.14,
+        "age_days": 21.0
+      },
+      {
+        "path": "data/backtest_cache/BTCUSDT_1h.jsonl",
+        "mb": 4.08,
+        "age_days": 21.0
+      },
+      {
+        "path": "data/backtest_cache/ETHUSDT_1h.jsonl",
+        "mb": 4.06,
+        "age_days": 20.2
+      },
+      {
+        "path": "data/backtest_cache/XRPUSDT_1h.jsonl",
+        "mb": 3.92,
+        "age_days": 19.5
+      },
+      {
+        "path": "data/backtest_cache/SOLUSDT_1h.jsonl",
+        "mb": 3.85,
+        "age_days": 19.5
+      },
+      {
+        "path": "data/backtest_cache/BTCUSDT_4h.jsonl",
+        "mb": 1.03,
+        "age_days": 21.0
+      },
+      {
+        "path": "data/backtest_cache/ETHUSDT_4h.jsonl",
+        "mb": 1.02,
+        "age_days": 20.2
+      },
+      {
+        "path": "data/backtest_cache/XRPUSDT_4h.jsonl",
+        "mb": 0.99,
+        "age_days": 19.4
+      },
+      {
+        "path": "data/backtest_cache/SOLUSDT_4h.jsonl",
+        "mb": 0.97,
+        "age_days": 19.4
+      },
+      {
+        "path": "data/backtest_cache/BTCUSDT_1d.jsonl",
+        "mb": 0.17,
+        "age_days": 21.0
+      },
+      {
+        "path": "data/backtest_cache/ETHUSDT_1d.jsonl",
+        "mb": 0.17,
+        "age_days": 20.2
+      },
+      {
+        "path": "data/backtest_cache/XRPUSDT_1d.jsonl",
+        "mb": 0.17,
+        "age_days": 19.4
+      },
+      {
+        "path": "data/backtest_cache/SOLUSDT_1d.jsonl",
+        "mb": 0.16,
+        "age_days": 18.9
+      },
+      {
+        "path": "data/backtest_cache/ETHUSDT_1w.jsonl",
+        "mb": 0.02,
+        "age_days": 20.2
+      },
+      {
+        "path": "data/backtest_cache/BTCUSDT_1w.jsonl",
+        "mb": 0.02,
+        "age_days": 20.2
+      }
+    ]
+  }
+}
