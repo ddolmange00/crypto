@@ -21,7 +21,7 @@ updated: 2026-06-06
 
 ## 관련
 - [[IMP-XXX]] 와 연결
-- 활성화되면 → `.aibrain/state/backlog/AB-####` 로 승격
+- 활성화되면 → `aibrain/state/backlog/AB-####` 로 승격
 
 > 원자노트 1개 = 아이디어 1개. 거대 파일에 묻지 않는다.
 > frontmatter가 Dataview 자동 인덱스의 연료다 — status/phase/impact/tags 반드시 채울 것.

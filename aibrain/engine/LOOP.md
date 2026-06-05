@@ -10,9 +10,9 @@
 
 순서대로 읽는다. 추측 금지 — 실제 파일을 읽는다.
 
-1. `.aibrain/CHARTER.md` — 이 프로젝트가 추구하는 것·금지구역
-2. `.aibrain/AUTHORITY.md` — 이 프로젝트의 active 권위 파일이 무엇인지
-3. `.aibrain/PROFILE.yaml` — test 명령·protected path·source root
+1. `aibrain/CHARTER.md` — 이 프로젝트가 추구하는 것·금지구역
+2. `aibrain/AUTHORITY.md` — 이 프로젝트의 active 권위 파일이 무엇인지
+3. `aibrain/PROFILE.yaml` — test 명령·protected path·source root
 4. `engine/POLICY.md`, `engine/APPROVAL.md` — 가드레일·승인 경계
 5. `state/STATUS.md` — 지난 사이클이 어디서 멈췄나 (커서)
 6. `state/PITFALLS.md` 최근 항목 — 같은 실수 반복 방지
@@ -55,7 +55,7 @@
 - 선정 item 하나만. `engine/POLICY.md` 준수.
 - **single change = rollback plan**: runtime behavior는 flag, migration은 backup, docs/refactor는 revert plan을 함께 기록.
 - `PROFILE.yaml`의 `protected_paths`는 건드리지 않는다(닿으면 승인).
-- **엔진 파일(`.aibrain/engine/*`)은 절대 수정하지 않는다.** 개선 아이디어는 backlog item으로.
+- **엔진 파일(`aibrain/engine/*`)은 절대 수정하지 않는다.** 개선 아이디어는 backlog item으로.
 
 ### ⑤ VERIFY — 검증 (완료 선언 전 필수)
 - `CHECKS.md`에서 이 변경의 impact class에 해당하는 required checks를 **실제로 실행**한다.

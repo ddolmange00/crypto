@@ -33,6 +33,6 @@ updated: 2026-06-06
 4. **주기 점검** → [[Forgotten]]을 매번 봐서 묻힌 것 되살리거나 기각.
 
 ## 🔌 옵시디언 셋업 (주인님)
-- Vault 열기: 이 `.aibrain/` 폴더를 "Open folder as vault".
+- Vault 열기: 이 `aibrain/` 폴더를 "Open folder as vault".
 - 필수 플러그인: **Dataview** (커뮤니티 플러그인). 이게 자동 인덱스 엔진.
 - MCP 연결은 나중 — vault는 마크다운이라 지금도 작동.

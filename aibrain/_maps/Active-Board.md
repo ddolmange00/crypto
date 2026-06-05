@@ -6,7 +6,7 @@ updated: 2026-06-06
 
 # 🎯 Active Board (자동 — 손 갱신 0)
 
-> `.aibrain/state/backlog/`의 활성 item을 Dataview가 실시간 생성. stale 불가능.
+> `aibrain/state/backlog/`의 활성 item을 Dataview가 실시간 생성. stale 불가능.
 > (Dataview 플러그인 필요. 없으면 빈 표로 보임.)
 
 ## 진행 중 / 대기 (우선순위순)

@@ -1,6 +1,6 @@
 # SYNC — master ↔ project 엔진 동기화 프로토콜 (엔진 불변)
 
-> 패키지 매니저 없이 `~/aibrain/`(master)와 `<project>/.aibrain/engine`(copy)이
+> 패키지 매니저 없이 `~/aibrain/`(master)와 `<project>/aibrain/engine`(copy)이
 > 시간이 지나며 표류(divergence)하는 것을 통제한다.
 
 ---

@@ -7,17 +7,17 @@
 | 영역 | 권위 파일 | 비고 |
 |---|---|---|
 | 현재 Phase/커서 | pipeline/improvements/PHASE_STATUS.md | active Phase 유일 권위 |
-| **backlog SSOT** | **.aibrain/state/backlog/** ⭐ | 2026-06-06 cutover. 신규 SSOT |
+| **backlog SSOT** | **aibrain/state/backlog/** ⭐ | 2026-06-06 cutover. 신규 SSOT |
 | backlog 히스토리 | pipeline/improvements/REGISTRY.md | **동결(read-only archive)**. 신규 추가 금지 |
 | 세션 결과 | pipeline/results/session_* | append-only |
 | 도메인 독트린 | CLAUDE.md (reference) + .claude/rules/codex_delegation.md | POLICY와 충돌 시 명시 |
 | 파일 분류 | pipeline/improvements/PROJECT_FILE_INDEX.md | |
 
 ## backlog SSOT 결정 (2026-06-06)
-- 선택: **(b) .aibrain/state/backlog/로 이주.**
+- 선택: **(b) aibrain/state/backlog/로 이주.**
 - 이주 방식: REGISTRY(783줄·~388마커)는 **히스토리 아카이브로 동결**. 활성/대기(~122) item만
   정식 AB-#### 으로 이주. 전체 이주는 추적 backlog item(AB-0001)으로 Phase 1에서 검증과 함께.
-- 이중 SSOT 금지: cutover 이후 신규 backlog는 .aibrain/state/backlog/ 에만 생성.
+- 이중 SSOT 금지: cutover 이후 신규 backlog는 aibrain/state/backlog/ 에만 생성.
 
 ## CLAUDE.md 관계
 - aibrain POLICY.md = CLAUDE.md 0-A~0-F의 일반화. 중복 doctrine 신규 생성 X.
