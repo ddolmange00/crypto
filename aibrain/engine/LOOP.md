@@ -53,13 +53,16 @@
 - 후보를 고르되, 그 item이 **APPROVAL 경계**에 닿으면(외부API/시크릿/보안/파괴적/cron) → 실행하지 말고 `status: awaiting-approval`로 적고 주인님께 통보 후 **다음 안전한 item**으로.
 
 ### ④ ACT — 실행 (격리 원칙)
+- **Pre-flight 베이스라인 (착수 前, supergoal)**: 코드 변경 전 베이스라인 검증(테스트 등)이 **이미 green인지** 확인. red면 그 실패가 내 변경 탓이 아님을 알고, 깨진 토대 위에 쌓지 않는다(pre-existing이면 별 item으로). — *AB-0010 교훈*.
 - 선정 item 하나만. `engine/POLICY.md` 준수.
 - **single change = rollback plan**: runtime behavior는 flag, migration은 backup, docs/refactor는 revert plan을 함께 기록.
 - `PROFILE.yaml`의 `protected_paths`는 건드리지 않는다(닿으면 승인).
 - **엔진 파일(`aibrain/engine/*`)은 절대 수정하지 않는다.** 개선 아이디어는 backlog item으로.
+- **3-strike (supergoal)**: 한 item이 3회 시도에도 안 되면 thrash 금지 → 멈추고 backlog에 막힌 사유 기록 + 다음 안전 item 또는 주인님 handoff.
 
 ### ⑤ VERIFY — 검증 (완료 선언 전 필수)
 - `CHECKS.md`에서 이 변경의 impact class에 해당하는 required checks를 **실제로 실행**한다.
+- **Cleanliness grep (supergoal)**: 내 diff에 debug 잔재(`print`/TODO/FIXME/주석처리 코드/dead code/세션 임시물)가 없는지 grep. 있으면 제거 후 완료.
 - 통과 못 하면 "완료" 금지 → rollback plan으로 되돌리고 journal에 실패 기록.
 - 안전·위험 영역이면 독립 2차 검증(가능 시 Codex) S0/S1 게이트 통과까지.
 
@@ -68,11 +71,12 @@
 - 새 사실은 `state/MEMORY/`에 **재검증 메타와 함께**(source/last_verified_at/expires_at).
 
 ### ⑦ REFLECT — 반성 (사이클 종료 전)
-범용 자가점검(POLICY §자가점검). 하나라도 YES면 자가정정 + `PITFALLS.md` 등록:
-1. 오늘 추측을 단정으로 말한 적 있나?
-2. 에러를 근본추적 없이 우회/band-aid로 끝냈나?
-3. 검증 없이 "완료"를 썼나?
-4. APPROVAL 경계를 임의로 넘었나?
+- **Baseline-aware audit (supergoal)**: journal에 "했다"고 적은 변경이 **실제 diff에 배송됐는지** 대조(선언≠배송 차단). claimed == shipped 확인.
+- 범용 자가점검(POLICY §자가점검). 하나라도 YES면 자가정정 + `PITFALLS.md` 등록:
+  1. 오늘 추측을 단정으로 말한 적 있나?
+  2. 에러를 근본추적 없이 우회/band-aid로 끝냈나?
+  3. 검증 없이 "완료"를 썼나?
+  4. APPROVAL 경계를 임의로 넘었나?
 
 ---
 
