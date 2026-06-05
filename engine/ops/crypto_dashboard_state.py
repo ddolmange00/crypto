@@ -97,126 +97,23 @@ class CryptoPaths:
 
 # ─── V2 engine-label 메타 (pnl_server 와 동일) ──────────────────────────────
 
-_CRYPTO_ENGINE_LABELS = {
-    "TrendPullbackSignalEngine": "TrendPullback",
-    "BreakdownSignalEngine": "Breakdown",
-    "VolatilityContractionSignalEngine": "Volatility",
-    "LiquidationRecoverSignalEngine": "LiquidationRecover",
-    "FundingFlowSignalEngine": "FundingFlow",
-    "FibonacciPullbackSignalEngine": "FibonacciPullback",
-    "MomentumBurstSignalEngine": "MomentumBurst",
-    "ElliottWaveSignalEngine": "ElliottWave",
-    "VWAPReclaimSignalEngine": "VWAPReclaim",
-    "CVDDivergenceSignalEngine": "CVDDivergence",
-    "FundingContrarianSignalEngine": "FundingContrarian",
-    "WyckoffSpringEngine": "WyckoffSpring",
-    "WyckoffUTADEngine": "WyckoffUTAD",
-    "FVGSignalEngine": "FVG",
-    "Scalp1mSignalEngine": "Scalp1m",
-    "Scalp3mSignalEngine": "Scalp3m",
-    "Day5mSignalEngine": "Day5m",
-    "Day15mSignalEngine": "Day15m",
-    "AlBrooksSecondEntryEngine": "AlBrooks2ndEntry",
-    "KeltnerRSISignalEngine": "KeltnerRSI",
-    "Scalp1mAlmaSignalEngine": "Scalp1mALMA",
-    "LiquidityGapSignalEngine": "LiquidityGap",
-    "CrowdedSqueezeSignalEngine": "CrowdedSqueeze",
-    "DonchianVolumeBreakoutSignalEngine": "DonchianVolumeBreakout",
-    "SessionRangeBreakoutSignalEngine": "SessionRangeBreakout",
-    "LongShortRatioExtremeEngine": "LongShortRatioExtreme",
-    "HTFSwingFailureEngine": "HTFSwingFailure",
-    "FearGreedExtremeEngine": "FearGreedExtreme",
-}
-_CRYPTO_ENGINE_DESCRIPTIONS = {
-    "TrendPullback": "추세 눌림 진입",
-    "Breakdown": "하락 이탈 숏",
-    "Volatility": "BB 스퀴즈 돌파",
-    "LiquidationRecover": "청산 후 회복 반등",
-    "FundingFlow": "중립 펀딩 + OI 확장",
-    "FibonacciPullback": "0.5~0.618 되돌림",
-    "MomentumBurst": "MACD/Stoch/거래량 모멘텀",
-    "ElliottWave": "1-2파 이후 3파 추세",
-    "VWAPReclaim": "VWAP 회복/거부",
-    "CVDDivergence": "CVD-가격 다이버전스",
-    "FundingContrarian": "극단 펀딩 역추세",
-    "WyckoffSpring": "스프링 반등",
-    "WyckoffUTAD": "상단 거짓 돌파 숏",
-    "FVG": "FVG 중간값 재방문",
-    "Scalp1m": "1분 EMA/Stoch 단타",
-    "Scalp3m": "3분 BB/RSI 평균회귀",
-    "Day5m": "5분 추세 전환",
-    "Day15m": "15분 HTF 정렬",
-    "AlBrooks2ndEntry": "손절 후 2차 진입",
-    "KeltnerRSI": "Keltner + RSI 평균회귀",
-    "Scalp1mALMA": "ALMA/Stoch 1분 단타",
-    "LiquidityGap": "유동성 갭 회귀/돌파",
-    "CrowdedSqueeze": "군중 쏠림 + 스퀴즈",
-    "DonchianVolumeBreakout": "Donchian 돌파 + 거래량",
-    "SessionRangeBreakout": "세션 범위 돌파",
-    "LongShortRatioExtreme": "롱숏 비율 극단",
-    "HTFSwingFailure": "상위TF 스윙 실패 반전",
-    "FearGreedExtreme": "공포탐욕 극단 역추세",
-    "ADOPTED": "거래소 기존 포지션 입양 기록",
-}
-_CRYPTO_RUNTIME_ENGINE_CLASSES = (
-    "LiquidationRecoverSignalEngine",
-    "TrendPullbackSignalEngine",
-    "BreakdownSignalEngine",
-    "FibonacciPullbackSignalEngine",
-    "MomentumBurstSignalEngine",
-    "ElliottWaveSignalEngine",
-    "VWAPReclaimSignalEngine",
-    "CVDDivergenceSignalEngine",
-    "FundingContrarianSignalEngine",
-    "VolatilityContractionSignalEngine",
-    "FundingFlowSignalEngine",
-    "WyckoffSpringEngine",
-    "WyckoffUTADEngine",
-    "FVGSignalEngine",
-    "Scalp1mSignalEngine",
-    "Scalp3mSignalEngine",
-    "Day5mSignalEngine",
-    "Day15mSignalEngine",
-    "AlBrooksSecondEntryEngine",
+# IMP-351 Phase2: 엔진 분류(taxonomy) 상수·헬퍼를 crypto_engine_taxonomy 로 분리(behavior-preserving).
+# re-export 로 기존 _CRYPTO_* / _crypto_engine_* 참조·테스트 호출 보존(monkeypatch 표면 없음).
+from engine.ops.crypto_engine_taxonomy import (  # noqa: F401
+    _CRYPTO_ENGINE_LABELS,
+    _CRYPTO_ENGINE_DESCRIPTIONS,
+    _CRYPTO_RUNTIME_ENGINE_CLASSES,
+    _CRYPTO_OPTIONAL_ENGINE_FLAGS,
+    _CRYPTO_OPTIONAL_ENGINE_FLAG_BY_CLASS,
+    _CRYPTO_CANDIDATE_ENGINE_CLASSES,
+    _CRYPTO_BACKTEST_ONLY_ENGINE_CLASSES,
+    _CRYPTO_IMPLEMENTED_ENGINE_CLASSES,
+    _CRYPTO_ENGINE_CLASS_BY_LABEL,
+    _CRYPTO_SCOPE_LABELS,
+    _crypto_engine_label,
+    _crypto_engine_class_name,
+    _crypto_engine_scope,
 )
-_CRYPTO_OPTIONAL_ENGINE_FLAGS = (
-    ("CRYPTO_KELTNER_RSI_ENABLED", "KeltnerRSISignalEngine"),
-    ("CRYPTO_ALMA_STOCH_ENABLED", "Scalp1mAlmaSignalEngine"),
-    ("CRYPTO_LIQUIDITY_GAP_ENABLED", "LiquidityGapSignalEngine"),
-    ("CRYPTO_CROWDED_SQUEEZE_ENABLED", "CrowdedSqueezeSignalEngine"),
-    ("CRYPTO_DONCHIAN_VOLUME_ENABLED", "DonchianVolumeBreakoutSignalEngine"),
-    ("CRYPTO_SESSION_RANGE_BREAKOUT_ENABLED", "SessionRangeBreakoutSignalEngine"),
-)
-_CRYPTO_OPTIONAL_ENGINE_FLAG_BY_CLASS = {
-    class_name: flag
-    for flag, class_name in _CRYPTO_OPTIONAL_ENGINE_FLAGS
-}
-_CRYPTO_CANDIDATE_ENGINE_CLASSES = {
-    "CrowdedSqueezeSignalEngine",
-    "DonchianVolumeBreakoutSignalEngine",
-    "SessionRangeBreakoutSignalEngine",
-}
-_CRYPTO_BACKTEST_ONLY_ENGINE_CLASSES = (
-    "LongShortRatioExtremeEngine",
-    "HTFSwingFailureEngine",
-    "FearGreedExtremeEngine",
-)
-_CRYPTO_IMPLEMENTED_ENGINE_CLASSES = tuple(dict.fromkeys(
-    _CRYPTO_RUNTIME_ENGINE_CLASSES
-    + tuple(class_name for _, class_name in _CRYPTO_OPTIONAL_ENGINE_FLAGS)
-    + _CRYPTO_BACKTEST_ONLY_ENGINE_CLASSES
-))
-_CRYPTO_ENGINE_CLASS_BY_LABEL = {
-    label: class_name
-    for class_name, label in _CRYPTO_ENGINE_LABELS.items()
-}
-_CRYPTO_SCOPE_LABELS = {
-    "runtime_core": "운영 후보",
-    "runtime_optional": "옵션",
-    "candidate_lab": "후보/랩",
-    "backtest_only": "백테스트",
-    "historical": "기록",
-}
 
 # tier_classifier / policy_lab 동적 로드 캐시
 _CRYPTO_TIER_FN: Any = None
@@ -317,36 +214,6 @@ def _short_text(value, max_len: int = 160) -> str:
     if len(text) <= max_len:
         return text
     return text[: max_len - 1] + "…"
-
-
-def _crypto_engine_label(name: Optional[str]) -> str:
-    raw = str(name or "").strip()
-    if not raw:
-        return "unknown"
-    if raw in _CRYPTO_ENGINE_LABELS:
-        return _CRYPTO_ENGINE_LABELS[raw]
-    return raw.replace("SignalEngine", "").replace("Engine", "") or raw
-
-
-def _crypto_engine_class_name(name: Optional[str]) -> str:
-    raw = str(name or "").strip()
-    if not raw:
-        return ""
-    if raw in _CRYPTO_ENGINE_LABELS:
-        return raw
-    return _CRYPTO_ENGINE_CLASS_BY_LABEL.get(raw, raw)
-
-
-def _crypto_engine_scope(class_name: str) -> str:
-    if class_name in _CRYPTO_CANDIDATE_ENGINE_CLASSES:
-        return "candidate_lab"
-    if class_name in _CRYPTO_OPTIONAL_ENGINE_FLAG_BY_CLASS:
-        return "runtime_optional"
-    if class_name in _CRYPTO_RUNTIME_ENGINE_CLASSES:
-        return "runtime_core"
-    if class_name in _CRYPTO_BACKTEST_ONLY_ENGINE_CLASSES:
-        return "backtest_only"
-    return "historical"
 
 
 def _crypto_env_flag(env: dict, name: str, default: bool = False) -> bool:
