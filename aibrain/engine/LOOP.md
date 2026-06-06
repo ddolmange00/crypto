@@ -76,6 +76,7 @@
 ### ⑥ RECORD — 기록 (다음 세션이 이어받을 수 있게)
 - backlog item status 갱신, `state/JOURNAL/`에 이번 사이클 증거 append, `STATUS.md` 커서 갱신.
 - 새 사실은 `state/MEMORY/`에 **재검증 메타와 함께**(source/last_verified_at/expires_at).
+- **git 커밋+푸시 (백업/동기화 강제, 2026-06-07)**: 사이클 산출물(코드+state)을 `git add -A → 시크릿 검수 → commit → push`. 설계상 git=백업+크로스머신 동기화 SSOT이므로 **사이클 종료 전 미커밋 작업을 남기지 않는다**(17h 미커밋 사고 재발 방지). 시크릿(.env 등)은 .gitignore 로 제외 확인.
 
 ### ⑦ REFLECT — 반성 (사이클 종료 전)
 - **Baseline-aware audit (supergoal)**: journal에 "했다"고 적은 변경이 **실제 diff에 배송됐는지** 대조(선언≠배송 차단). claimed == shipped 확인.
