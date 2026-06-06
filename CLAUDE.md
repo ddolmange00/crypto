@@ -504,6 +504,17 @@ CRYPTO_MACRO_REGIME_RESOLVE_ENABLED=1        # engine.macro_regime_provider(SSOT
                                              # =0 이면 regime "neutral" 고정(롤백 = IMP-361 OFF 동작과 동일).
 # IMP-362: regime 은 이제 단일 provider(RLock+TTL 300s 캐시)에서만 산출 — scanner/signal 이중 산출 제거.
 # CRYPTO_REGIME_CACHE_TTL_SEC(기본 300) 가 provider 재조회 주기. scan 시작마다 force_refresh 로 사이클 freeze.
+
+# IMP-378 (2026-06-07) — combined_mult 무클램프 곱 ceiling/floor (position_sizing)
+CRYPTO_COMBINED_MULT_CAP=                     # combined_mult(ev·seq·kelly·damper·grade·lves·
+                                             # confluence·vol_target 곱) 상한. 미설정=무제한(기본 OFF).
+                                             # 여러 배수 동시 발화 시 곱이 2.5x 초과 가능 → 예: 2.5 로 천장.
+                                             # 하류 notional cap 은 실현 qty 만 묶고 곱 자체는 안 묶음.
+CRYPTO_COMBINED_MULT_FLOOR=                   # combined_mult 하한(양수 under-floor 만 들어올림). 미설정=OFF.
+                                             # 0(kelly no-entry skip)·음수(버그)는 절대 부활 안 시킴.
+                                             # 둘 다 미설정 시 byte-identical no-op(기존 사이징 불변).
+                                             # 모순 설정(floor>cap) 시 ceiling 이 항상 우선(runaway 방지).
+                                             # clamp 발동 시 journal 'combined_mult_clamp' 이벤트 기록.
 ```
 
 ---

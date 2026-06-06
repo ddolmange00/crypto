@@ -201,15 +201,60 @@ def update_position_sl_ratchet(position: Position, new_sl: float) -> bool:
         return False
 
 
+def _exit_vol_chandelier_mode() -> str:
+    """AB-0027 D6: off | observe | enforce. default off(무영향)."""
+    raw = os.environ.get("CRYPTO_EXIT_VOL_CHANDELIER_MODE", "off").strip().lower()
+    return raw if raw in ("off", "observe", "enforce") else "off"
+
+
+def _apply_vol_state_to_mult(
+    base_mult: float, vol_state: Optional[str], position: Position
+) -> float:
+    """D6: vol_state 배수를 chandelier mult 에 적용. off/observe → base 그대로(곱 라인 미실행=byte-identical).
+
+    enforce → base × chandelier_vol_factor(panic wider/calm tighter). 최종 clamp 는 호출부
+    resolve_position_mult([1.0,4.0])가 보장(defense-in-depth). vol_state None/factor 1.0 → 무변경.
+    """
+    mode = _exit_vol_chandelier_mode()
+    if mode == "off" or vol_state is None:
+        return base_mult
+    try:
+        from engine.signal.threshold_resolver import chandelier_vol_factor
+        factor = chandelier_vol_factor(vol_state)
+    except Exception:  # noqa: BLE001 — 실패 시 무변경(보수)
+        return base_mult
+    if not (factor == factor and factor > 0) or factor == 1.0:
+        return base_mult
+    # defense-in-depth clamp [TRAIL_MULT_MIN, TRAIL_MULT_MAX] — resolve_position_mult 는 LLM attr
+    # 경로에만 clamp 하므로(fallback 미클램프) 여기서 직접 bound (codex_required 위험 math).
+    adjusted = base_mult * factor
+    lo = _env_float("CRYPTO_TRAIL_MULT_MIN", 1.0)
+    hi = _env_float("CRYPTO_TRAIL_MULT_MAX", 4.0)
+    if lo > 0 and hi > lo:
+        adjusted = max(lo, min(hi, adjusted))
+    _sym = getattr(position, "symbol", "?")
+    if mode == "observe":
+        logger.info("[exit_vol] chandelier %s mult %.2f->%.2f vol=%s (observe, 무적용)",
+                    _sym, base_mult, adjusted, vol_state)
+        return base_mult   # observe: 무변경 (곱 라인 결과 미사용)
+    logger.info("[exit_vol] chandelier %s mult %.2f->%.2f vol=%s (enforce)",
+                _sym, base_mult, adjusted, vol_state)
+    return adjusted
+
+
 def apply_chandelier_trailing(
     position: Position,
     mark_price: float,
     atr: Optional[float],
     multiplier: Optional[float] = None,
+    vol_state: Optional[str] = None,
 ) -> bool:
     """1 cycle 실행 헬퍼: recent_extreme 갱신 + chandelier SL 산출 + ratchet 적용.
 
     Returns: True if SL was ratcheted this cycle.
+
+    ``vol_state`` (D6, AB-0027): off/observe → 무영향, enforce → trail mult 를 vol_state 배수로
+    조정(panic wider noise-stop 회피 / calm tighter). ratchet 단방향이라 loosening 도 SL 후퇴 없음.
     """
     if not is_enabled():
         return False
@@ -236,8 +281,11 @@ def apply_chandelier_trailing(
             )
         except Exception:  # noqa: BLE001 — 프로파일 실패는 env default(보수)
             pass
+    # D6 (AB-0027): vol_state 배수 — engine/style delta(위) 다음, LLM override/clamp(아래) 전.
+    # off/observe → 무변경. orthogonal: 위=signal축, 여기=macro-vol축.
+    fallback_mult = _apply_vol_state_to_mult(fallback_mult, vol_state, position)
     # IMP-121: LLM TRAIL action 이 setattr 한 position.trail_atr_mult 우선 사용
-    # (default OFF — env 토글 CRYPTO_TRAIL_DYNAMIC_MULT_ENABLED 필요).
+    # (default OFF — env 토글 CRYPTO_TRAIL_DYNAMIC_MULT_ENABLED 필요). [1.0,4.0] clamp 포함.
     mult = resolve_position_mult(position, fallback_mult)
     side_str = "long" if position.side == PositionSide.LONG else "short"
     extreme = position.recent_high if side_str == "long" else position.recent_low

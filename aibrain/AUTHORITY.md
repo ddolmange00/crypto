@@ -7,6 +7,7 @@
 | 영역 | 권위 파일 | 비고 |
 |---|---|---|
 | 현재 Phase/커서 | pipeline/improvements/PHASE_STATUS.md | active Phase 유일 권위 |
+| **활성화 상태** | **aibrain/state/ACTIVATION.md** ⭐ | observe→enforce 순차 추적(AB-0026~0031). 체커 `scripts/activation_readiness.py` |
 | **backlog SSOT** | **aibrain/state/backlog/** ⭐ | 2026-06-06 cutover. 신규 SSOT |
 | backlog 히스토리 | pipeline/improvements/REGISTRY.md | **동결(read-only archive)**. 신규 추가 금지 |
 | 세션 결과 | pipeline/results/session_* | append-only |

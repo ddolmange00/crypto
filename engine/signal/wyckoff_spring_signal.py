@@ -135,7 +135,7 @@ class WyckoffSpringEngine:
 
         # IMP-075: tier × style × regime 기반 동적 임계 (config/profiles YAML).
         try:
-            _th = _resolve_th(snapshot.symbol, "scalp", getattr(snapshot, "regime", "neutral"))
+            _th = _resolve_th(snapshot.symbol, "scalp", getattr(snapshot, "regime", "neutral"), vol_state=getattr(snapshot, "vol_state", None))
             _vol_mult = float(_th.get("vol_mult", _DEFAULT_VOL_MULT))
             # Wyckoff Spring 의 SL 은 ATR × 0.30 (고유 factor). resolver atr_sl_mult
             # 가 너무 크면 Wyckoff 의 타이트 SL 정신 깨짐 → factor 곱으로 비율 유지.

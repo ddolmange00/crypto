@@ -164,6 +164,7 @@ class PositionMonitor:
         atr_by_symbol: Optional[Dict[str, float]] = None,
         trend_by_symbol: Optional[Dict[str, str]] = None,
         divergence_state_by_symbol: Optional[Dict[str, object]] = None,
+        vol_state_by_symbol: Optional[Dict[str, str]] = None,
     ) -> List[str]:
         """Open positions를 mark_prices와 비교해 SL/TP 집행 + 스타일 관리.
 
@@ -932,8 +933,10 @@ class PositionMonitor:
                 _atr = atr_by_symbol.get(symbol)
                 if _atr is not None and _atr > 0:
                     _old_sl = position.stop_loss
+                    _vs = (vol_state_by_symbol.get(symbol)
+                           if vol_state_by_symbol is not None else None)  # D6: 현재 vol_state
                     _ratcheted = _chand.apply_chandelier_trailing(
-                        position, mark, _atr,
+                        position, mark, _atr, vol_state=_vs,
                     )
                     if _ratcheted and position.stop_loss is not None:
                         direction = "롱" if is_long else "숏"

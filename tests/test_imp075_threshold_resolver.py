@@ -257,8 +257,8 @@ def test_kwargs_spread_no_collision():
     def consumer(rsi_long, rsi_short, ema_pullback_pct, vol_mult,
                  atr_sl_mult, atr_tp1_mult, atr_tp2_mult, grade_min,
                  adx_min, adx_block, confirm_candle, max_open_per_tier,
-                 correlation_block_rho):
-        return grade_min  # 단순 검증
+                 correlation_block_rho, funding_extreme=None, **kwargs):
+        return grade_min  # 단순 검증 (AB-0027 D2: funding_extreme + **kwargs 미래 키 대비)
 
     result = consumer(**profile)
     assert result == 50  # BTC scalp neutral grade_min (YAML 튜닝 2026-05-24)

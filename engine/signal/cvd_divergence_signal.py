@@ -104,7 +104,7 @@ class CVDDivergenceSignalEngine:
 
         # IMP-075: tier × style × regime 임계
         try:
-            _th = _resolve_th(snapshot.symbol, "scalp", getattr(snapshot, "regime", "neutral"))
+            _th = _resolve_th(snapshot.symbol, "scalp", getattr(snapshot, "regime", "neutral"), vol_state=getattr(snapshot, "vol_state", None))
             _adx_min = float(_th.get("adx_min", _DEFAULT_ADX_MIN))
             _vol_min_mult = float(_th.get("vol_mult", _DEFAULT_VOL_MIN_MULT)) * 0.75
         except (ImportError, KeyError, ValueError, TypeError):

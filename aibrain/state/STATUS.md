@@ -2,6 +2,8 @@
 
 > SSOT는 backlog item들(aibrain/state/backlog/). 이 파일은 그 뷰 + 현재 위치.
 > 매 기동: CHARTER → MISSION → AUTHORITY → 이 STATUS → 최근 JOURNAL/PITFALLS.
+> ⭐ **활성화 상태(observe→enforce 순차)는 `aibrain/state/ACTIVATION.md` — 데이터 볼 때 먼저 확인.**
+>    체커: `python3 scripts/activation_readiness.py`. (AB-0026~0031 동적화/승률, 게이트 enforce 승격 조건 추적.)
 
 ## 현재 (2026-06-06) — 자가발전 뇌 운영 체크포인트
 - **VERIFY 게이트 green** (전체 회귀 0 fail). MISSION 활성(5기둥). git 원격. vault 306노트.
@@ -30,12 +32,10 @@
 | AB-0015 | 아이디어 파이프라인 자동화 | backlog | P3 |
 | AB-0017 | data_rollup prune에 response_log +  | deferred | P3 |
 | AB-0020 | 추세전환 단/장기 분류 엔진 + scalp 방어 (G-REVE | designing | P1 |
-| AB-0021 | 이벤트 → 시장 시나리오 즉시 재분석 배선 + 뉴스 트리거 ( | backlog | P2 |
-| AB-0022 | 보유 중 5초 fast-tier(무료 ollama) + 30분 | backlog | P2 |
-| AB-0023 | 지지선 역추세 dip-buy 롱 엔진 (G-DIPBUY) | backlog | P2 |
-| AB-0024 | 스윙 1차/2차 분할진입 차별화 + 피라미딩 활성화 (G-LA | backlog | P3 |
+| AB-0025 | 뉴스(IMP-C3) → force-refresh/reversa | backlog | P2 |
+| AB-0029 | 신규 고-엣지 엔진 스위트 (E1~E10) — VWAPBand | designing | P2 |
 
-> done: AB-0001, AB-0003, AB-0004, AB-0005, AB-0008, AB-0010, AB-0011, AB-0016, AB-0019
+> done: AB-0001, AB-0003, AB-0004, AB-0005, AB-0008, AB-0010, AB-0011, AB-0016, AB-0019, AB-0021, AB-0022, AB-0023, AB-0024, AB-0026, AB-0027, AB-0028, AB-0030, AB-0031
 
 ## 엔진 등급 (검수 루프) — ✅ **S-grade 달성** (Codex 9R, 2026-06-06)
 - 궤적: R1 **B** → R2~R4 **A** → R5~R8 **A+** → R9 **S** (thread 019e99f6).

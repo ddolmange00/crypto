@@ -222,6 +222,7 @@ def _build_snapshot(
     candles_4h = _higher_slice(tf_4h_key, 60)   # 4h 60봉 = 10일
     candles_1d = _higher_slice(tf_1d_key, 100)  # 일목 필요 78봉(52+26) + 여유
 
+    _bt_vs = _bt_vol_state_obj(candles_1h)  # AB-0026/0028 D1
     return MarketSnapshot(
         symbol=symbol,
         mark_price=current_bar.close,
@@ -242,7 +243,19 @@ def _build_snapshot(
         earnings_events=(),
         speech_events=(),
         social_events=(),
+        vol_state=_bt_vs.state,                       # AB-0026 D1: live/backtest parity (lookahead-safe slice)
+        vol_of_vol_high=_bt_vs.vol_of_vol_high,        # AB-0028
     )
+
+
+def _bt_vol_state_obj(candles_1h):
+    """AB-0026/0028 D1: backtest 1h 슬라이스(과거만) → VolState. 실패/부족 시 unknown."""
+    try:
+        from engine.analysis.vol_state import compute_vol_state
+        return compute_vol_state(list(candles_1h))
+    except Exception:  # noqa: BLE001
+        from engine.analysis.vol_state import VolState, UNKNOWN
+        return VolState(UNKNOWN, 0.0, 50.0, False, 0)
 
 
 def _find_candle_index_at_or_before(

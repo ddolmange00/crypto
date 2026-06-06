@@ -50,6 +50,7 @@ btc:
       confirm_candle:     false
       max_open_per_tier:  2
       correlation_block_rho: 0.90
+      funding_extreme:    0.0007
     neutral:
       rsi_long:           [45, 70]
       rsi_short:          [30, 55]
@@ -64,6 +65,7 @@ btc:
       confirm_candle:     false
       max_open_per_tier:  2
       correlation_block_rho: 0.85
+      funding_extreme:    0.0005
     "off":
       rsi_long:           [50, 65]
       rsi_short:          [35, 50]
@@ -78,6 +80,7 @@ btc:
       confirm_candle:     true
       max_open_per_tier:  1
       correlation_block_rho: 0.80
+      funding_extreme:    0.00035
   swing:
     "on":
       rsi_long:           [35, 78]
@@ -93,6 +96,7 @@ btc:
       confirm_candle:     false
       max_open_per_tier:  2
       correlation_block_rho: 0.90
+      funding_extreme:    0.0007
     neutral:
       rsi_long:           [40, 72]
       rsi_short:          [28, 60]
@@ -107,6 +111,7 @@ btc:
       confirm_candle:     false
       max_open_per_tier:  2
       correlation_block_rho: 0.85
+      funding_extreme:    0.0005
     "off":
       rsi_long:           [45, 68]
       rsi_short:          [32, 55]
@@ -121,6 +126,7 @@ btc:
       confirm_candle:     true
       max_open_per_tier:  1
       correlation_block_rho: 0.80
+      funding_extreme:    0.00035
 
 major_alt:
   scalp:
@@ -138,6 +144,7 @@ major_alt:
       confirm_candle:     false
       max_open_per_tier:  2
       correlation_block_rho: 0.85
+      funding_extreme:    0.00077
     neutral:
       rsi_long:           [48, 72]
       rsi_short:          [30, 52]
@@ -152,6 +159,7 @@ major_alt:
       confirm_candle:     false
       max_open_per_tier:  2
       correlation_block_rho: 0.80
+      funding_extreme:    0.00055
     "off":
       rsi_long:           [55, 68]
       rsi_short:          [35, 48]
@@ -166,6 +174,7 @@ major_alt:
       confirm_candle:     true
       max_open_per_tier:  1
       correlation_block_rho: 0.75
+      funding_extreme:    0.000385
   swing:
     "on":
       rsi_long:           [38, 78]
@@ -181,6 +190,7 @@ major_alt:
       confirm_candle:     false
       max_open_per_tier:  2
       correlation_block_rho: 0.85
+      funding_extreme:    0.00077
     neutral:
       rsi_long:           [45, 72]
       rsi_short:          [28, 55]
@@ -195,6 +205,7 @@ major_alt:
       confirm_candle:     false
       max_open_per_tier:  2
       correlation_block_rho: 0.80
+      funding_extreme:    0.00055
     "off":
       rsi_long:           [50, 65]
       rsi_short:          [35, 50]
@@ -209,6 +220,7 @@ major_alt:
       confirm_candle:     true
       max_open_per_tier:  1
       correlation_block_rho: 0.75
+      funding_extreme:    0.000385
 
 small_alt:
   scalp:
@@ -226,6 +238,7 @@ small_alt:
       confirm_candle:     true
       max_open_per_tier:  2
       correlation_block_rho: 0.70
+      funding_extreme:    0.00119
     neutral:
       rsi_long:           [55, 78]
       rsi_short:          [22, 45]
@@ -240,6 +253,7 @@ small_alt:
       confirm_candle:     true
       max_open_per_tier:  1
       correlation_block_rho: 0.65
+      funding_extreme:    0.00085
     "off":
       rsi_long:           [60, 72]
       rsi_short:          [28, 40]
@@ -254,6 +268,7 @@ small_alt:
       confirm_candle:     true
       max_open_per_tier:  1
       correlation_block_rho: 0.60
+      funding_extreme:    0.000595
   swing:
     "on":
       rsi_long:           [45, 80]
@@ -269,6 +284,7 @@ small_alt:
       confirm_candle:     false
       max_open_per_tier:  2
       correlation_block_rho: 0.70
+      funding_extreme:    0.00119
     neutral:
       rsi_long:           [50, 75]
       rsi_short:          [25, 50]
@@ -283,6 +299,7 @@ small_alt:
       confirm_candle:     false
       max_open_per_tier:  1
       correlation_block_rho: 0.65
+      funding_extreme:    0.00085
     "off":
       rsi_long:           [55, 70]
       rsi_short:          [30, 45]
@@ -297,3 +314,4 @@ small_alt:
       confirm_candle:     true
       max_open_per_tier:  1
       correlation_block_rho: 0.55
+      funding_extreme:    0.000595

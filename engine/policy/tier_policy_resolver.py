@@ -156,9 +156,10 @@ def _env_int(name: str, default: int, *, lo: int = 0, hi: int = 100) -> int:
         return default
 
 
-def _entry_score_min(symbol: str, style: str, regime: str, tier: str) -> int:
+def _entry_score_min(symbol: str, style: str, regime: str, tier: str, vol_state=None) -> int:
     try:
-        thresholds = resolve_thresholds(symbol, style, regime)
+        # AB-0026 D1: vol_state 전달 → panic 등 고변동서 grade_min 가산(진입 엄격). flag OFF면 무변경.
+        thresholds = resolve_thresholds(symbol, style, regime, vol_state=vol_state)
         base = int(thresholds.get("grade_min", 60))
     except Exception:  # noqa: BLE001
         base = 60
@@ -192,6 +193,7 @@ def resolve_tier_policy(
     symbol: str,
     style: str = "scalp",
     regime: str = "neutral",
+    vol_state=None,
 ) -> TierPolicy:
     safe_symbol = str(symbol or "").strip().upper()
     tier = classify_symbol_tier(safe_symbol)
@@ -210,7 +212,7 @@ def resolve_tier_policy(
         tier=tier,
         style=safe_style,
         regime=safe_regime,
-        entry_score_min=_entry_score_min(safe_symbol, safe_style, safe_regime, tier),
+        entry_score_min=_entry_score_min(safe_symbol, safe_style, safe_regime, tier, vol_state),
         allowed_actions=_allowed_actions(tier),
         max_addon_qty_ratio=_env_float(
             f"CRYPTO_POLICY_MAX_ADDON_RATIO_{suffix}",

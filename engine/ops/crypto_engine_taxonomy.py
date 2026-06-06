@@ -43,6 +43,10 @@ _CRYPTO_ENGINE_LABELS = {
     "LongShortRatioExtremeEngine": "LongShortRatioExtreme",
     "HTFSwingFailureEngine": "HTFSwingFailure",
     "FearGreedExtremeEngine": "FearGreedExtreme",
+    "SupportDipLongEngine": "SupportDipLong",
+    "VWAPBandReversionEngine": "VWAPBandReversion",
+    "NakedPOCRevisitEngine": "NakedPOCRevisit",
+    "BasisExtremeFadeEngine": "BasisExtremeFade",
 }
 _CRYPTO_ENGINE_DESCRIPTIONS = {
     "TrendPullback": "추세 눌림 진입",
@@ -73,6 +77,10 @@ _CRYPTO_ENGINE_DESCRIPTIONS = {
     "LongShortRatioExtreme": "롱숏 비율 극단",
     "HTFSwingFailure": "상위TF 스윙 실패 반전",
     "FearGreedExtreme": "공포탐욕 극단 역추세",
+    "SupportDipLong": "주요 지지선 역추세 dip-buy 롱",
+    "VWAPBandReversion": "VWAP ±2σ range 평균회귀 fade",
+    "NakedPOCRevisit": "미터치 POC 자석 회귀",
+    "BasisExtremeFade": "perp-spot 베이시스 극단 군집 fade",
     "ADOPTED": "거래소 기존 포지션 입양 기록",
 }
 _CRYPTO_RUNTIME_ENGINE_CLASSES = (
@@ -103,6 +111,10 @@ _CRYPTO_OPTIONAL_ENGINE_FLAGS = (
     ("CRYPTO_CROWDED_SQUEEZE_ENABLED", "CrowdedSqueezeSignalEngine"),
     ("CRYPTO_DONCHIAN_VOLUME_ENABLED", "DonchianVolumeBreakoutSignalEngine"),
     ("CRYPTO_SESSION_RANGE_BREAKOUT_ENABLED", "SessionRangeBreakoutSignalEngine"),
+    ("CRYPTO_SUPPORT_DIP_LONG_ENABLED", "SupportDipLongEngine"),
+    ("CRYPTO_VWAP_BAND_REVERSION_ENABLED", "VWAPBandReversionEngine"),
+    ("CRYPTO_NAKED_POC_ENABLED", "NakedPOCRevisitEngine"),
+    ("CRYPTO_BASIS_EXTREME_FADE_ENABLED", "BasisExtremeFadeEngine"),
 )
 _CRYPTO_OPTIONAL_ENGINE_FLAG_BY_CLASS = {
     class_name: flag

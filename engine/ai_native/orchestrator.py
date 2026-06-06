@@ -43,6 +43,44 @@ from engine.ai_native.schemas import (
 from engine.ai_native.trigger_scorer import TriggerEvent, TriggerScorer
 from engine.ai_native.weighted_aggregator import ai_native_enabled
 
+
+def _trend_reversal_enabled() -> bool:
+    """AB-0020: 추세전환 분류 실행 여부(분류+journal). default ON(순수·무위험)."""
+    return os.environ.get("CRYPTO_TREND_REVERSAL_ENABLED", "1").strip().lower() not in (
+        "0", "", "false", "no", "off",
+    )
+
+
+def _trend_reversal_enforce() -> bool:
+    """AB-0020: enforce 시 추세전환을 트리거 이벤트로 추가(LLM 리뷰 우선).
+
+    default=observe (행동 무변경, journal 만) — IMP-357 observe→enforce 패턴.
+    """
+    return os.environ.get("CRYPTO_TREND_REVERSAL_MODE", "observe").strip().lower() == "enforce"
+
+
+def _scenario_force_refresh_enabled() -> bool:
+    """AB-0021: 급변/이벤트 시 시장 시나리오 즉시 재분석(worker 조기 기상). default ON.
+
+    refresh() 가 min-interval(CRYPTO_AINC_SCENARIO_MIN_REFRESH_SEC, 기본 60s)로
+    self-throttle → 폭주 안전. 롤백 =0 시 worker 정기 주기(600s)만.
+    """
+    return os.environ.get("CRYPTO_SCENARIO_FORCE_REFRESH_ENABLED", "1").strip().lower() not in (
+        "0", "", "false", "no", "off",
+    )
+
+
+def _trend_reversal_min_emit_sec() -> float:
+    """AB-0020 (Codex S2): 동일 reversal 의 enforce 재발화 최소 간격(초). default 300.
+
+    같은 (horizon,direction,kind) reversal 이 지속되면 이 간격 내 재발화 억제 → 30초
+    cooldown 만으로 LLM 폭주하던 것 차단. fingerprint 변하면 즉시 재발화.
+    """
+    try:
+        return float(os.environ.get("CRYPTO_TREND_REVERSAL_MIN_EMIT_SEC", "300"))
+    except (TypeError, ValueError):
+        return 300.0
+
 logger = logging.getLogger("crypto.engine.ai_native.orchestrator")
 
 
@@ -50,10 +88,12 @@ logger = logging.getLogger("crypto.engine.ai_native.orchestrator")
 
 
 def scenario_worker_interval_sec() -> int:
+    # AB-0022: 주인님 설계 "30분마다 심층분석". G-FORCEREFRESH(AB-0021)가 급변/구조전환
+    # 시 즉시 재분석하므로 정기 주기는 30분으로 길게(쿼터 절약) + 이벤트 드리븐 결합.
     try:
-        return max(30, int(os.environ.get("CRYPTO_AINC_SCENARIO_WORKER_SEC", "600")))
+        return max(30, int(os.environ.get("CRYPTO_AINC_SCENARIO_WORKER_SEC", "1800")))
     except (TypeError, ValueError):
-        return 600
+        return 1800
 
 
 def position_mgr_hook_enabled() -> bool:
@@ -103,11 +143,14 @@ class AINativeOrchestrator:
         # 백그라운드 worker 상태
         self._worker_thread: Optional[threading.Thread] = None
         self._worker_stop = threading.Event()
+        self._force_refresh = threading.Event()  # AB-0021: 이벤트 기반 즉시 재분석 신호
 
         # 포지션별 last_llm_call_ts (heartbeat 계산용)
         self._last_llm_ts: dict[tuple[str, str], datetime] = {}
         self._last_obi_sign: dict[str, int] = {}
         self._last_milestone_r: dict[tuple[str, str], float] = {}
+        # AB-0020 (Codex S2): enforce 반복 발화 억제 — (symbol,side)→(fingerprint, ts)
+        self._last_reversal_emit: dict[tuple[str, str], tuple[tuple, datetime]] = {}
         # IMP-330: 비동기 LLM 평가 worker — propose(트리거+dual_review)를 monitor 빠른
         # 루프에서 분리. monitor enqueue(non-blocking) → worker propose → result,
         # monitor 가 pop_ready_proposal + apply_proposal(stale 검증)로 적용.
@@ -136,6 +179,9 @@ class AINativeOrchestrator:
             interval = scenario_worker_interval_sec()
             logger.info("[orchestrator] scenario worker started interval=%ds", interval)
             while not self._worker_stop.is_set():
+                # AB-0021: refresh 직전에 pending 신호 소비(clear-before-work) — refresh 중
+                # 도착한 force 요청은 set 유지되어 아래 대기에서 잡힘(유실 방지, Codex S2).
+                self._force_refresh.clear()
                 try:
                     if ai_native_enabled():
                         inputs = quant_inputs_provider()
@@ -143,15 +189,37 @@ class AINativeOrchestrator:
                             self._analyzer.refresh(inputs)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("[orchestrator] scenario worker cycle fail: %s", exc)
-                # 작은 단위로 sleep — stop event 빠른 반응
-                for _ in range(interval):
-                    if self._worker_stop.is_set():
-                        break
-                    time.sleep(1.0)
+                # interval 대기 — force_refresh 시 조기 기상. 단 min-interval 안이면 refresh()가
+                # 캐시만 반환(유실)하므로 실제 refresh 가능 시점(eta)까지 sleep 후 기상.
+                waited = 0.0
+                while waited < interval and not self._worker_stop.is_set():
+                    if self._force_refresh.wait(timeout=1.0):
+                        eta = self._analyzer.seconds_until_refresh_allowed()
+                        slept = 0.0
+                        while slept < eta and not self._worker_stop.is_set():
+                            time.sleep(1.0)
+                            slept += 1.0
+                        logger.info(
+                            "[orchestrator] scenario force-refresh — 이벤트 즉시 재분석(eta=%.0fs)", eta,
+                        )
+                        break  # → top: clear + 실제 refresh
+                    waited += 1.0
             logger.info("[orchestrator] scenario worker stopped")
 
         self._worker_thread = threading.Thread(target=_loop, name="ainc-scenario", daemon=True)
         self._worker_thread.start()
+
+    def request_scenario_refresh(self, reason: str = "") -> None:
+        """AB-0021: 이벤트 기반 즉시 시장 재분석 요청 — scenario worker 조기 기상.
+
+        무거운 LLM 호출은 worker 스레드에 유지(논블로킹). refresh() 가 min-interval
+        self-throttle → 폭주 안전. worker 미가동/flag OFF 면 no-op.
+        """
+        if not _scenario_force_refresh_enabled():
+            return
+        self._force_refresh.set()
+        if reason:
+            logger.debug("[orchestrator] scenario force-refresh requested: %s", reason)
 
     def stop_background(self, timeout: float = 5.0) -> None:
         if self._worker_thread is None:
@@ -247,6 +315,26 @@ class AINativeOrchestrator:
         if response is None:
             return None
         return self.apply_proposal(response, position)
+
+    def _classify_reversal(self, snapshot: Any) -> Optional[Any]:
+        """AB-0020: snapshot 캔들 → TrendReversalReport. snapshot 없거나 실패 시 None.
+
+        순수 분류기(engine.analysis.trend_reversal) — 부작용 없음. lazy import.
+        """
+        if snapshot is None:
+            return None
+        try:
+            from engine.analysis.trend_reversal import classify_trend_reversal
+            return classify_trend_reversal(
+                candles_5m=getattr(snapshot, "candles_5m", None),
+                candles_15m=getattr(snapshot, "candles_15m", None),
+                candles_1h=getattr(snapshot, "candles_1h", None),
+                candles_4h=getattr(snapshot, "candles_4h", None),
+                candles_1d=getattr(snapshot, "candles_1d", None),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[trend_reversal] classify fail: %s", exc)
+            return None
 
     def propose_position_action(
         self,
@@ -344,9 +432,57 @@ class AINativeOrchestrator:
             self._last_obi_sign[symbol] = 1 if obi > 0 else (-1 if obi < 0 else 0)
         self._update_milestone_state(key, r_multiple)
 
+        # AB-0020 G-REVERSAL: 추세전환 단/장기 분류 → observe(journal) / enforce(트리거 추가).
+        # 단기전환 + 보유 scalp = "주의"(LLM 리뷰 우선). 결정론 강제청산 아님(LLM 제안+safety clamp).
+        reversal_report = None
+        if _trend_reversal_enabled():
+            rev = self._classify_reversal(snapshot)
+            reversal_report = rev
+            if rev is not None and rev.is_active:
+                logger.info(
+                    "[trend_reversal] %s %s kind=%s horizon=%s dir=%s conf=%.2f ev=%s mode=%s",
+                    symbol, side, rev.kind, rev.horizon, rev.direction, rev.confidence,
+                    ";".join(rev.evidence), "enforce" if _trend_reversal_enforce() else "observe",
+                )
+                if _trend_reversal_enforce():
+                    # Codex S2: 동일 reversal fingerprint 지속 시 min-interval 내 재발화 억제.
+                    fp = (rev.horizon, rev.direction, rev.kind)
+                    prev_emit = self._last_reversal_emit.get(key)
+                    should_emit = (
+                        prev_emit is None
+                        or prev_emit[0] != fp
+                        or (now - prev_emit[1]).total_seconds() >= _trend_reversal_min_emit_sec()
+                    )
+                    if should_emit:
+                        self._last_reversal_emit[key] = (fp, now)
+                        if rev.is_short_term:
+                            events.append(TriggerEvent(
+                                "trend_reversal_short",
+                                detail=f"{rev.direction} {rev.kind} conf={rev.confidence:.2f}",
+                            ))
+                        if rev.is_long_term:
+                            events.append(TriggerEvent(
+                                "trend_reversal_long",
+                                detail=f"{rev.direction} {rev.kind} conf={rev.confidence:.2f}",
+                            ))
+
         # 2) 트리거 스코어
         ctx = self._analyzer.get_current()
         decision = self._scorer.evaluate(symbol, side, events, ctx=ctx, now=now)
+
+        # AB-0021 G-FORCEREFRESH: 급변(immediate 수준) 또는 confirmed 장기 추세전환 시
+        # 시장 시나리오 즉시 재분석 요청(worker 조기 기상, 논블로킹·self-throttle).
+        _long_structural = (
+            reversal_report is not None
+            and getattr(reversal_report, "is_long_term", False)
+            and getattr(reversal_report, "kind", "") == "confirmed"
+        )
+        if decision.immediate or _long_structural:
+            self.request_scenario_refresh(
+                reason=f"{symbol} score={decision.score} immediate={decision.immediate} "
+                       f"long_struct={_long_structural}"
+            )
+
         if not decision.should_call_llm:
             logger.debug(
                 "[orchestrator] %s %s no-LLM score=%d reason=%s",

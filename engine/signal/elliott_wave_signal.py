@@ -82,7 +82,7 @@ class ElliottWaveSignalEngine:
 
         # IMP-075: tier × style × regime 임계
         try:
-            _th = _resolve_th(snapshot.symbol, "scalp", getattr(snapshot, "regime", "neutral"))
+            _th = _resolve_th(snapshot.symbol, "scalp", getattr(snapshot, "regime", "neutral"), vol_state=getattr(snapshot, "vol_state", None))
             _adx_min = float(_th.get("adx_min", _DEFAULT_ADX_MIN))
             # M3 검수: 폴백 1.0 과 정상경로 정합화 — floor 0.9 (BTC neutral 1.2×0.75)
             _vol_min_mult = max(

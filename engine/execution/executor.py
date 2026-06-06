@@ -110,6 +110,77 @@ def _quality_metadata_from_snapshot(snapshot: Optional[object]) -> dict:
     return out
 
 
+def _resolve_combined_mult_clamp(mult: float) -> Tuple[float, bool, dict]:
+    """IMP-378: env-gated ceiling/floor on the final ``combined_mult`` (position_sizing).
+
+    ``combined_mult`` is an *unclamped product* of independent factors
+    (ev × seq × kelly × damper × grade × lves × confluence × vol_target). Several can size
+    up at once (ev 1.3 / grade A+ 1.20 / confluence 1.25 / kelly >1), so the product can run
+    past 2.5x when they fire together. The downstream notional/abs caps in ``_position_size``
+    bound the *realized* qty via ``min()`` but never the product itself — this adds an
+    optional bound on the product before it reaches ``_position_size``.
+
+    Default OFF — when **neither** ``CRYPTO_COMBINED_MULT_CAP`` nor
+    ``CRYPTO_COMBINED_MULT_FLOOR`` is set, returns ``mult`` unchanged (byte-identical
+    no-op; existing sizing is untouched until explicitly tuned).
+
+    Safety invariants:
+    - Non-finite (NaN/Inf) ``mult`` is returned unchanged regardless of env — the existing
+      ``_position_size`` sanitizer maps NaN/+Inf → 1.0 fallback. Clamping Inf → cap would
+      mask an upstream failure as a max-size entry (the exact runaway this prevents).
+    - The floor only lifts a **positive** under-floor product (``0 < mult < floor``). It
+      never resurrects an intentional skip (``mult == 0`` from kelly no-entry) nor a buggy
+      negative — both pass through so ``_position_size`` still returns 0 qty (skip).
+    - Malformed / non-positive env values are ignored (treated as unset for that bound).
+
+    Returns ``(clamped_mult, bound, info)``; ``bound`` is True only when the value actually
+    changed (used to emit a journal event for observability).
+    """
+    import os
+    cap_raw = (os.getenv("CRYPTO_COMBINED_MULT_CAP", "") or "").strip()
+    floor_raw = (os.getenv("CRYPTO_COMBINED_MULT_FLOOR", "") or "").strip()
+    if not cap_raw and not floor_raw:
+        return mult, False, {}                        # default OFF → byte-identical no-op
+
+    try:
+        m = float(mult)
+    except (TypeError, ValueError):
+        return mult, False, {}
+    if not isfinite(m):                               # NaN/Inf → leave for _position_size sanitizer
+        return mult, False, {}
+
+    ceil: Optional[float] = None
+    floor_v: Optional[float] = None
+    if cap_raw:
+        try:
+            c = float(cap_raw)
+            if isfinite(c) and c > 0:
+                ceil = c
+        except (TypeError, ValueError):
+            ceil = None
+    if floor_raw:
+        try:
+            f = float(floor_raw)
+            if isfinite(f) and f >= 0:
+                floor_v = f
+        except (TypeError, ValueError):
+            floor_v = None
+
+    original = m
+    # Floor first, ceiling last → the ceiling is the inviolable hard bound (runaway
+    # prevention). For any valid config (floor ≤ cap) this is byte-identical to either order;
+    # for a contradictory config (floor > cap) the cap wins instead of the floor silently
+    # lifting the product back above the ceiling.
+    if floor_v is not None and 0 < m < floor_v:       # lift only positive under-floor; never a 0/skip
+        m = floor_v
+    if ceil is not None and m > ceil:
+        m = ceil
+
+    bound = (m != original)
+    info = {"original": original, "clamped": m, "ceil": ceil, "floor": floor_v}
+    return m, bound, info
+
+
 @dataclass(frozen=True)
 class ExecutionReport:
     status: str
@@ -181,7 +252,72 @@ class Executor:
         _grade_regime = regime_from_bias_verdict(
             getattr(bias, "verdict", None) if bias else None
         )
-        tier_policy = resolve_tier_policy(signal.symbol, _grade_style, _grade_regime)
+        tier_policy = resolve_tier_policy(
+            signal.symbol, _grade_style, _grade_regime,
+            vol_state=getattr(snapshot, "vol_state", None),  # AB-0026 D1
+        )
+
+        # AB-0028 승률 메타게이트: vol-of-vol(레짐전이 fakeout) 구간 breakout/momentum 진입 동결.
+        # observe=journal만, enforce=차단. mean-reversion 면제. default off(무영향).
+        try:
+            from engine.signal.vol_of_vol_gate import evaluate_freeze as _vov_freeze
+            _freeze = _vov_freeze(snapshot, getattr(signal, "engine_name", ""))
+            if _freeze.would_freeze:
+                logger.info(
+                    "[vol_of_vol_freeze] %s engine=%s mode=%s reason=%s",
+                    signal.symbol, getattr(signal, "engine_name", ""), _freeze.mode, _freeze.reason,
+                )
+                if self._journal is not None:
+                    try:
+                        # Codex S2: observe 는 차단 메트릭 오염 금지 → 별도 이벤트명. enforce 만 signal_blocked.
+                        _evt = "signal_blocked" if _freeze.should_block else "vol_of_vol_freeze_observe"
+                        self._journal.append_event(_evt, {
+                            "symbol": signal.symbol, "side": signal.side,
+                            "block_layer": "vol_of_vol_freeze", "mode": _freeze.mode,
+                            "engine": getattr(signal, "engine_name", ""),
+                            "enforced": _freeze.should_block,
+                        })
+                    except Exception:  # noqa: BLE001
+                        pass
+                if _freeze.should_block:
+                    return ExecutionReport(
+                        status="blocked", symbol=signal.symbol,
+                        reason="vol_of_vol_freeze: regime transition (fakeout 회피)",
+                    )
+        except Exception:  # noqa: BLE001 — 게이트 실패 시 진입 막지 않음(fail-open)
+            pass
+
+        # AB-0031 승률 메타게이트: ADX×vol_state local regime 에 부적합한 엔진 진입 억제.
+        # trend엔진+range / MR엔진+trend 차단. observe=journal, enforce=skip. default off.
+        try:
+            from engine.signal.regime_engine_gate import evaluate_regime_fit as _rfit
+            _fit = _rfit(snapshot, getattr(signal, "engine_name", ""))
+            if _fit.suppress:
+                logger.info(
+                    "[regime_engine_gate] %s engine=%s class=%s mode=%s reason=%s",
+                    signal.symbol, getattr(signal, "engine_name", ""),
+                    _fit.engine_class, _fit.mode, _fit.reason,
+                )
+                if self._journal is not None:
+                    try:
+                        _evt = "signal_blocked" if _fit.should_block else "regime_engine_gate_observe"
+                        self._journal.append_event(_evt, {
+                            "symbol": signal.symbol, "side": signal.side,
+                            "block_layer": "regime_engine_gate", "mode": _fit.mode,
+                            "engine": getattr(signal, "engine_name", ""),
+                            "engine_class": _fit.engine_class, "reason": _fit.reason,
+                            "adx": _fit.adx_value, "vol_state": _fit.vol_state,
+                            "enforced": _fit.should_block,
+                        })
+                    except Exception:  # noqa: BLE001
+                        pass
+                if _fit.should_block:
+                    return ExecutionReport(
+                        status="blocked", symbol=signal.symbol,
+                        reason=f"regime_engine_gate: {_fit.reason}",
+                    )
+        except Exception:  # noqa: BLE001 — fail-open
+            pass
 
         # 자연흐름 untangle Step 1 (IMP-254): regime 기반 방향대칭 품질 게이트.
         # flag ON 시 추세추종 엔진+레짐정렬 신호는 favorability(롱=score / 숏=100−score)로 품질
@@ -878,11 +1014,68 @@ class Executor:
         except Exception:  # noqa: BLE001
             grade_factor = 1.0
 
+        # AB-0030: confluence 다엣지 정렬 → 차등 사이징 (off/observe=1.0, enforce=적용).
+        confluence_factor = 1.0
+        try:
+            from engine.signal.confluence_boost import (
+                get_confluence_size_mult as _conf_mult,
+                confluence_boost_mode as _conf_mode,
+            )
+            confluence_factor, _conf_res = _conf_mult(snapshot, signal.side)
+            if _conf_mode() != "off" and self._journal is not None and _conf_res.count != 2:
+                try:
+                    self._journal.append_event("confluence_boost", {
+                        "symbol": signal.symbol, "side": signal.side,
+                        "count": _conf_res.count, "edges": list(_conf_res.edges),
+                        "size_mult": _conf_res.size_mult, "applied": confluence_factor,
+                    })
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception:  # noqa: BLE001 — 실패 시 무영향(1.0)
+            confluence_factor = 1.0
+
+        # D5 (AB-0027): vol-targeting 사이징 — vol_state 이산 리스크예산 배수 (off/observe=1.0).
+        # 이중계산 회피: step function(버킷 라벨) → SL 의 연속 1/ATR 과 직교. enforce 기본 downside-only.
+        vol_target_factor = 1.0
+        try:
+            from engine.risk.vol_target_sizing import (
+                get_vol_target_factor as _vt_factor,
+                vol_target_sizing_mode as _vt_mode,
+            )
+            vol_target_factor, _vt_res = _vt_factor(snapshot)
+            if _vt_mode() != "off" and self._journal is not None and _vt_res.factor != 1.0:
+                try:
+                    self._journal.append_event("vol_target_sizing", {
+                        "symbol": signal.symbol, "vol_state": _vt_res.vol_state,
+                        "factor": _vt_res.factor, "applied": vol_target_factor,
+                        "mode": _vt_mode(),
+                    })
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception:  # noqa: BLE001 — 실패 시 무영향(1.0)
+            vol_target_factor = 1.0
+
         # IMP-357: low-vol size_down (enforce 시만 <1.0; observe/OFF/pass 면 1.0 = no-op).
         combined_mult = (
             ev_size_mult * seq_size_mult * kelly_factor * damper_factor * grade_factor
-            * lves_size_mult
+            * lves_size_mult * confluence_factor * vol_target_factor
         )
+        # IMP-378: env-gated ceiling/floor on the unclamped product (default OFF → no-op).
+        # The product of independent up-sizers (ev·grade·confluence·kelly·vol_target) can
+        # exceed 2.5x when several fire together; downstream notional caps bound realized qty
+        # but not the product. Opt-in via CRYPTO_COMBINED_MULT_CAP / CRYPTO_COMBINED_MULT_FLOOR.
+        combined_mult, _cm_bound, _cm_info = _resolve_combined_mult_clamp(combined_mult)
+        if _cm_bound and self._journal is not None:
+            try:
+                self._journal.append_event("combined_mult_clamp", {
+                    "symbol": signal.symbol, "side": signal.side,
+                    "original": _cm_info.get("original"),
+                    "clamped": _cm_info.get("clamped"),
+                    "ceil": _cm_info.get("ceil"),
+                    "floor": _cm_info.get("floor"),
+                })
+            except Exception:  # noqa: BLE001
+                pass
         quantity = self._position_size(
             signal, context, lev_decision.leverage,
             size_multiplier=combined_mult,

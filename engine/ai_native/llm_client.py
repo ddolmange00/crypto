@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import time
 from enum import Enum
 from typing import Any, Optional
@@ -161,6 +162,51 @@ def is_gemini_configured() -> bool:
 def gemini_shadow_enabled() -> bool:
     """Explicit Gemini shadow toggle. Default OFF."""
     return os.environ.get("CRYPTO_AINC_GEMINI_SHADOW_ENABLED", "0").strip() not in _FALSE_VALUES
+
+
+def _gemini_ollama_fallback_enabled() -> bool:
+    """AB-0022: Gemini 호출 실패 시 무료 ollama 1회 fallback. default ON.
+
+    "하루 리미트 한도있는 제미나이"가 한도 소진/장애여도 경로가 끊기지 않게.
+    롤백 =0 시 Gemini 실패 → None(기존 cache/baseline 동작).
+    """
+    return os.environ.get("CRYPTO_AINC_GEMINI_OLLAMA_FALLBACK_ENABLED", "1").strip() not in _FALSE_VALUES
+
+
+# ── AB-0022 (Codex S2-1): Gemini circuit breaker ──────────────────────────────
+# Gemini 장애/한도 소진 시 매 호출 45s timeout 을 반복하면 self-consistency n=3 ×
+# 다포지션 = 수백초 스톨 + ollama fallback 폭주(재포화). 최근 실패를 기억해 cooldown
+# 동안 Gemini 를 건너뛰고 바로 ollama 로 → timeout 반복·n배 폭주 차단.
+_gemini_breaker_lock = threading.Lock()
+_gemini_last_fail_ts = 0.0
+
+
+def _gemini_breaker_sec() -> float:
+    try:
+        return float(os.environ.get("CRYPTO_AINC_GEMINI_BREAKER_SEC", "60"))
+    except (TypeError, ValueError):
+        return 60.0
+
+
+def _gemini_breaker_open() -> bool:
+    """최근 Gemini 실패 후 cooldown 안이면 True(Gemini skip → 바로 ollama)."""
+    cooldown = _gemini_breaker_sec()
+    if cooldown <= 0:
+        return False
+    with _gemini_breaker_lock:
+        return (time.time() - _gemini_last_fail_ts) < cooldown
+
+
+def _gemini_breaker_trip() -> None:
+    global _gemini_last_fail_ts
+    with _gemini_breaker_lock:
+        _gemini_last_fail_ts = time.time()
+
+
+def _gemini_breaker_reset() -> None:
+    global _gemini_last_fail_ts
+    with _gemini_breaker_lock:
+        _gemini_last_fail_ts = 0.0
 
 
 # ── 핵심 호출 ────────────────────────────────────────────────────────────────
@@ -345,16 +391,52 @@ def generate_json_with_provider(
             _DEFAULT_NIGHTLY_TIMEOUT_S if role == ModelRole.NIGHTLY else _DEFAULT_TIMEOUT_S
         )
 
+    gemini_ollama_fellback = False
     if provider_enum == LLMProvider.GEMINI:
-        model = resolve_gemini_model(role)
-        raw, latency_ms = _gemini_generate_json(
-            model=model,
-            prompt=prompt,
-            timeout_s=timeout_s,
-            num_predict=num_predict,
-            temperature=temperature,
-        )
-        call_fail_reason = "gemini_call_fail"
+        fb_enabled = _gemini_ollama_fallback_enabled()
+        # Codex S2-1: circuit open(최근 Gemini 실패) 이면 timeout 반복 회피 위해 바로 ollama.
+        if fb_enabled and _gemini_breaker_open():
+            model = resolve_model(role)
+            raw, latency_ms = _ollama_generate_json(
+                model=model, prompt=prompt, timeout_s=timeout_s,
+                num_predict=num_predict, temperature=temperature,
+            )
+            provider_enum = LLMProvider.OLLAMA
+            call_fail_reason = "gemini_breaker_ollama_fail"
+            gemini_ollama_fellback = True
+        else:
+            model = resolve_gemini_model(role)
+            raw, latency_ms = _gemini_generate_json(
+                model=model,
+                prompt=prompt,
+                timeout_s=timeout_s,
+                num_predict=num_predict,
+                temperature=temperature,
+            )
+            call_fail_reason = "gemini_call_fail"
+            if raw is None:
+                # AB-0022: Gemini 실패(한도/네트워크/timeout) → circuit trip + 무료 ollama 1회 fallback.
+                if fb_enabled:
+                    _gemini_breaker_trip()
+                    o_model = resolve_model(role)
+                    logger.warning(
+                        "[ai_native.llm_client] gemini fail role=%s → ollama fallback model=%s",
+                        role.value, o_model,
+                    )
+                    raw, latency_ms = _ollama_generate_json(
+                        model=o_model,
+                        prompt=prompt,
+                        timeout_s=timeout_s,
+                        num_predict=num_predict,
+                        temperature=temperature,
+                    )
+                    call_fail_reason = "gemini_then_ollama_fail"
+                    if raw is not None:
+                        model = o_model
+                        provider_enum = LLMProvider.OLLAMA
+                        gemini_ollama_fellback = True
+            else:
+                _gemini_breaker_reset()  # Gemini 회복 → circuit close
     else:
         model = resolve_model(role)
         raw, latency_ms = _ollama_generate_json(
@@ -372,6 +454,7 @@ def generate_json_with_provider(
         "provider": provider_enum.value,
         "latency_ms": round(latency_ms, 1),
         "fallback_reason": None,
+        "gemini_ollama_fallback": gemini_ollama_fellback,
     }
 
     # L3: timeout / network fail

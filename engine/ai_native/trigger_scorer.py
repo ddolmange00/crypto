@@ -82,6 +82,9 @@ _BASE_WEIGHTS: dict[str, float] = {
     # 이벤트
     "fomc_close": 25.0,
     "btc_dom_flip": 20.0,
+    # 추세전환 (AB-0020 G-REVERSAL) — 단독 발화 안 되고 stress 동반 시 LLM 리뷰 우선
+    "trend_reversal_short": 30.0,   # 보유 scalp 주의 (단기 5m/15m 구조 전환)
+    "trend_reversal_long": 35.0,    # 장기 1h/4h/1d 구조 전환 (포지션 방어)
     # 시간 (anti-stale). 30m heartbeat must cross the default threshold by
     # itself so quiet open positions still receive periodic review evidence.
     "heartbeat_10m": 10.0,

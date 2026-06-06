@@ -76,7 +76,7 @@ class VWAPReclaimSignalEngine:
 
         # IMP-075: tier × style × regime 기반 동적 임계.
         try:
-            _th = _resolve_th(snapshot.symbol, "scalp", getattr(snapshot, "regime", "neutral"))
+            _th = _resolve_th(snapshot.symbol, "scalp", getattr(snapshot, "regime", "neutral"), vol_state=getattr(snapshot, "vol_state", None))
             _vol_mult = float(_th.get("vol_mult", _DEFAULT_VOL_MULT))
             # ADX trend min: resolver adx_min 사용 (BTC 18, Major 20 등)
             # 기존 25는 너무 까다로워 진입 빈도 적음 → tier 별로 완화.

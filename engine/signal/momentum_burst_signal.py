@@ -82,7 +82,7 @@ class MomentumBurstSignalEngine:
 
         # IMP-075: tier × style × regime 임계
         try:
-            _th = _resolve_th(snapshot.symbol, "scalp", getattr(snapshot, "regime", "neutral"))
+            _th = _resolve_th(snapshot.symbol, "scalp", getattr(snapshot, "regime", "neutral"), vol_state=getattr(snapshot, "vol_state", None))
             _vol_mult = float(_th.get("vol_mult", _DEFAULT_VOL_MULT))
             # H1 검수: MomentumBurst 의 ADX 는 분출 강도 판정 → 20 floor.
             _adx_min = max(

@@ -29,6 +29,16 @@ def _resolve_market_regime() -> str:
         return "neutral"
 
 
+def _compute_vol_state_obj(candles):
+    """AB-0026 D1: candles_1h → VolState 객체. 실패/부족 시 unknown(factor 중립)."""
+    try:
+        from engine.analysis.vol_state import compute_vol_state
+        return compute_vol_state(candles)
+    except Exception:  # noqa: BLE001
+        from engine.analysis.vol_state import VolState, UNKNOWN
+        return VolState(UNKNOWN, 0.0, 50.0, False, 0)
+
+
 @dataclass(frozen=True)
 class Candle:
     timestamp: datetime
@@ -73,6 +83,13 @@ class MarketSnapshot:
     # macro_bias.risk_regime 결과 주입. signal engine 들이 _resolve_th(..., regime)
     # 인자로 사용 → YAML 18 cell 중 on/off 셀까지 entry 조건 분기.
     regime: str = "neutral"
+    # AB-0026 / IMP-377 D1: per-symbol ATR 변동성 상태(calm/normal/elevated/panic/unknown).
+    # macro regime(글로벌 risk)에 직교. signal 엔진이 _resolve_th(..., vol_state=) 로 ATR
+    # geometry 동적화(키스톤). scanner 가 candles_1h 에서 compute_vol_state 로 주입.
+    vol_state: str = "unknown"
+    # AB-0028 D1후속: vol-of-vol 高(ATR% 분산 상위 = 레짐전이/fakeout 구간). vol_of_vol_gate 가
+    # breakout/momentum 신규진입 동결("거래 안 함도 엣지", 100/100 손절 방지)에 소비.
+    vol_of_vol_high: bool = False
     # IMP-274 (2026-05-31): universe-wide 상대강도/섹터강도 (A 엔진 입력).
     # bot.py 스캔 루프가 전 심볼 집합에서 1회 산출해 per-symbol 주입
     # (engine.analysis.relative_strength). 단일 종목 evaluate 로는 못 구하는
@@ -300,6 +317,13 @@ class LiveMarketDataClient:
 
         mark_price = self._binance.get_mark_price(symbol)
         funding_rate = self._binance.get_funding_rate(symbol)
+        # E7 (2026-06-06): perp-spot basis — premiumIndex(markPrice+indexPrice) 재사용,
+        # 추가 fetch 0. 휴면이던 basis_dislocation 이벤트리스크 + BasisExtremeFade 엔진 공급.
+        # 데이터 배관 완성(정합성) → default ON, rollback=CRYPTO_BASIS_WIRING_ENABLED=0.
+        _basis_on = _os_ltf.getenv(
+            "CRYPTO_BASIS_WIRING_ENABLED", "1"
+        ).strip() not in ("0", "false", "no", "off")
+        basis_pct = self._binance.get_basis_pct(symbol) if _basis_on else None
         oi_change_pct = self._binance.get_open_interest_change_pct(symbol, period="1h")
         long_short_ratio = self._binance.get_long_short_ratio(symbol)
         orderbook = self._binance.get_orderbook(symbol)
@@ -351,6 +375,7 @@ class LiveMarketDataClient:
                     liquidation_usdt = -_magnitude
                 # else: cascade_direction unknown → keep 0.0
 
+        _vol_state_obj = _compute_vol_state_obj(candles_1h)  # AB-0026/0028 D1: vol_state + vol_of_vol
         return MarketSnapshot(
             symbol=symbol,
             mark_price=mark_price,
@@ -365,7 +390,7 @@ class LiveMarketDataClient:
             open_interest_change_pct=oi_change_pct,
             long_short_ratio=long_short_ratio,
             liquidation_usdt=liquidation_usdt,
-            basis_pct=None,
+            basis_pct=basis_pct,
             orderbook=orderbook,
             us_indices=us_indices,
             macro_events=macro_events,
@@ -374,6 +399,8 @@ class LiveMarketDataClient:
             fear_greed_index=fear_greed_index,
             microstructure=microstructure,
             regime=_resolve_market_regime(),
+            vol_state=_vol_state_obj.state,
+            vol_of_vol_high=_vol_state_obj.vol_of_vol_high,
         )
 
     def scan(self, symbols: Iterable[str]) -> List[MarketSnapshot]:

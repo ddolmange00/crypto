@@ -31,6 +31,7 @@ from engine.analysis.divergence import (
     find_divergence,
 )
 from engine.analysis.indicators import rsi_series
+from engine.analysis.rvol_tod_provider import gate_volume_baseline
 from engine.analysis.technical import ema_series, rsi as calc_rsi, wilder_atr
 from engine.analysis.volatility import apply_sltp_multiplier
 from engine.scanner.market_data import Candle, MarketSnapshot
@@ -145,7 +146,14 @@ class VolatilityContractionSignalEngine:
 
         # Volume confirmation
         avg_vol = _avg_volume(snapshot.candles_15m)
-        if avg_vol <= 0 or last.volume < _VOL_MULT * avg_vol:
+        if avg_vol <= 0:
+            return None
+        # D3 (AB-0027): time-of-day baseline (시각·요일군 중앙값) — observe/enforce, default=avg20.
+        vol_baseline = gate_volume_baseline(
+            snapshot.symbol, snapshot.candles_15m, "15m", avg_vol, last.volume,
+            _VOL_MULT, "VolatilityContraction",
+        )
+        if last.volume < _VOL_MULT * vol_baseline:
             return None
 
         # RSI filter
@@ -218,7 +226,7 @@ class VolatilityContractionSignalEngine:
             rsi_note = f"; rsi={rsi14:.0f}" if rsi14 is not None else ""
             _factors_long = [
                 f"BB 스퀴즈 상향 돌파",
-                f"거래량 {last.volume / avg_vol:.1f}x 분출",
+                f"거래량 {last.volume / vol_baseline:.1f}x 분출",
             ]
             if rsi14 is not None:
                 _factors_long.append(f"RSI {rsi14:.0f}")
@@ -273,7 +281,7 @@ class VolatilityContractionSignalEngine:
             rsi_note = f"; rsi={rsi14:.0f}" if rsi14 is not None else ""
             _factors_short = [
                 f"BB 스퀴즈 하향 이탈",
-                f"거래량 {last.volume / avg_vol:.1f}x 분출",
+                f"거래량 {last.volume / vol_baseline:.1f}x 분출",
             ]
             if rsi14 is not None:
                 _factors_short.append(f"RSI {rsi14:.0f}")

@@ -102,12 +102,60 @@ def _llm_resp(action="ADD_PARTIAL", params=None, conf=0.75):
     )
 
 
+# ── AB-0020 추세전환 배선 헬퍼 ────────────────────────────────────────────────
+
+from types import SimpleNamespace  # noqa: E402
+from engine.scanner.market_data import Candle  # noqa: E402
+
+
+def _bear_reversal_candles():
+    """완만 상승 후 급락 → 단기(9/21) bearish EMA cross 유발."""
+    closes = [100.0 + 40.0 * i / 49 for i in range(50)] + [138.0 - 22.0 * i / 5 for i in range(6)]
+    t0 = datetime(2026, 6, 6, tzinfo=timezone.utc)
+    out = []
+    for i, c in enumerate(closes):
+        o = closes[i - 1] if i > 0 else c
+        out.append(Candle(timestamp=t0, open=o, high=c * 1.0015,
+                          low=c * 0.9985, close=c, volume=1000.0))
+    return out
+
+
+def _reversal_snapshot():
+    bear = _bear_reversal_candles()
+    return SimpleNamespace(
+        candles_5m=bear, candles_15m=bear,
+        candles_1h=(), candles_4h=(), candles_1d=(),
+    )
+
+
+def _long_confirmed_reversal_candles():
+    """zigzag(+drift, HH+HL) + 마지막 급락 → 장기(20/50) swing break bearish."""
+    import math
+    c = [100.0 + 0.4 * i + 4.0 * math.sin(i / 2.0) for i in range(60)]
+    c = c + [c[-1] - 8.0, c[-1] - 18.0]
+    t0 = datetime(2026, 6, 6, tzinfo=timezone.utc)
+    out = []
+    for i, px in enumerate(c):
+        o = c[i - 1] if i > 0 else px
+        out.append(Candle(timestamp=t0, open=o, high=px * 1.0015,
+                          low=px * 0.9985, close=px, volume=1000.0))
+    return out
+
+
+def _long_reversal_snapshot():
+    bars = _long_confirmed_reversal_candles()
+    return SimpleNamespace(
+        candles_5m=(), candles_15m=(),
+        candles_1h=bars, candles_4h=bars, candles_1d=bars,
+    )
+
+
 # ── env ────────────────────────────────────────────────────────────────────
 
 
 def test_scenario_worker_interval_default(monkeypatch):
     monkeypatch.delenv("CRYPTO_AINC_SCENARIO_WORKER_SEC", raising=False)
-    assert scenario_worker_interval_sec() == 600
+    assert scenario_worker_interval_sec() == 1800  # AB-0022: 주인님 설계 30분
 
 
 def test_scenario_worker_interval_clamps_low(monkeypatch):
@@ -277,6 +325,185 @@ def test_orchestrator_evaluates_when_enabled(monkeypatch, tmp_path):
     assert record["context_meta"]["scenario"] == "BASELINE_FALLBACK"
     assert record["context_meta"]["regime_metadata"]["current"] == "unknown"
     assert record["context_meta"]["trigger_score"] >= 60
+
+
+# ── AB-0020 G-REVERSAL 배선 ───────────────────────────────────────────────────
+
+
+def test_trend_reversal_enforce_adds_trigger(monkeypatch, tmp_path):
+    """enforce 모드: 단기 추세전환 감지 → triggers_fired 에 flip 마커 포함."""
+    monkeypatch.setenv("CRYPTO_AI_NATIVE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "a.jsonl"))
+    monkeypatch.setenv("CRYPTO_TREND_REVERSAL_MODE", "enforce")
+    monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
+    broker = _MockBroker()
+    orch = AINativeOrchestrator(broker, kill_switch_check=lambda action: False)
+    pos = _MockPosition(
+        symbol="BTCUSDT", side=PositionSide.LONG, quantity=0.05,
+        entry_price=67500.0, stop_loss=66800.0, mark_price=68000.0, initial_quantity=0.05,
+    )
+    seen = {}
+
+    def _mock_review(req):
+        seen["triggers"] = list(req.triggers_fired)
+        return _llm_resp(action="HOLD", params={})
+
+    with patch("engine.ai_native.orchestrator.dual_review", _mock_review):
+        result = orch.evaluate_position(
+            pos, snapshot=_reversal_snapshot(), opposite_signal_score=90,
+        )
+    assert result is not None
+    assert any("flip" in t for t in seen["triggers"])  # trend_reversal_* detail
+
+
+def test_trend_reversal_observe_default_no_behavior_change(monkeypatch, tmp_path):
+    """observe(기본): 분류는 돌지만 트리거 미추가 → triggers_fired 에 flip 없음."""
+    monkeypatch.setenv("CRYPTO_AI_NATIVE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "a.jsonl"))
+    monkeypatch.delenv("CRYPTO_TREND_REVERSAL_MODE", raising=False)  # default observe
+    monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
+    broker = _MockBroker()
+    orch = AINativeOrchestrator(broker, kill_switch_check=lambda action: False)
+    pos = _MockPosition(
+        symbol="BTCUSDT", side=PositionSide.LONG, quantity=0.05,
+        entry_price=67500.0, stop_loss=66800.0, mark_price=68000.0, initial_quantity=0.05,
+    )
+    seen = {}
+
+    def _mock_review(req):
+        seen["triggers"] = list(req.triggers_fired)
+        return _llm_resp(action="HOLD", params={})
+
+    with patch("engine.ai_native.orchestrator.dual_review", _mock_review):
+        # opposite(35)+large_liquidation(30)=65 → LLM 호출되지만 reversal 트리거는 미추가
+        result = orch.evaluate_position(
+            pos, snapshot=_reversal_snapshot(),
+            opposite_signal_score=90, recent_liquidation_usd_long=2_000_000.0,
+        )
+    assert result is not None
+    assert not any("flip" in t for t in seen["triggers"])
+
+
+def test_trend_reversal_enforce_dedup_suppresses_repeat(monkeypatch, tmp_path):
+    """Codex S2: 동일 reversal fingerprint 지속 시 min-interval 내 재발화 억제.
+
+    cooldown=0 으로 격리 — 1차는 opposite(35)+reversal_short(30)=65 발화,
+    2차는 reversal 억제로 35<60 → None(억제가 score 를 떨어뜨림).
+    """
+    monkeypatch.setenv("CRYPTO_AI_NATIVE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "a.jsonl"))
+    monkeypatch.setenv("CRYPTO_TREND_REVERSAL_MODE", "enforce")
+    monkeypatch.setenv("CRYPTO_TREND_REVERSAL_MIN_EMIT_SEC", "1000")
+    monkeypatch.setenv("CRYPTO_AINC_TRIGGER_COOLDOWN_SEC", "0")
+    monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
+    broker = _MockBroker()
+    orch = AINativeOrchestrator(broker, kill_switch_check=lambda action: False)
+    pos = _MockPosition(
+        symbol="BTCUSDT", side=PositionSide.LONG, quantity=0.05,
+        entry_price=67500.0, stop_loss=66800.0, mark_price=68000.0, initial_quantity=0.05,
+    )
+    snap = _reversal_snapshot()
+
+    with patch("engine.ai_native.orchestrator.dual_review",
+               lambda req: _llm_resp(action="HOLD", params={})):
+        r1 = orch.propose_position_action(pos, snapshot=snap, opposite_signal_score=90)
+        r2 = orch.propose_position_action(pos, snapshot=snap, opposite_signal_score=90)
+    assert r1 is not None            # 1차 발화 (reversal 가산)
+    assert r2 is None                # 2차 reversal 억제 → score 부족
+
+
+# ── AB-0021 G-FORCEREFRESH ────────────────────────────────────────────────────
+
+
+def test_seconds_until_refresh_allowed():
+    """Codex S2: min-interval 잔여 — force-refresh 가 실제 refresh 로 이어지게 worker 가 사용."""
+    from engine.ai_native.scenario_analyzer import MarketScenarioAnalyzer
+    an = MarketScenarioAnalyzer()
+    assert an.seconds_until_refresh_allowed() == 0.0  # 미refresh → 즉시 가능
+    an._last_refresh_ts = datetime.now(timezone.utc)
+    eta = an.seconds_until_refresh_allowed()
+    assert 0.0 < eta <= 60.0  # 방금 refresh → min-interval 잔여
+
+
+def test_request_scenario_refresh_sets_event(monkeypatch):
+    monkeypatch.delenv("CRYPTO_SCENARIO_FORCE_REFRESH_ENABLED", raising=False)  # default ON
+    orch = AINativeOrchestrator(_MockBroker())
+    assert not orch._force_refresh.is_set()
+    orch.request_scenario_refresh("test")
+    assert orch._force_refresh.is_set()
+
+
+def test_request_scenario_refresh_disabled_noop(monkeypatch):
+    monkeypatch.setenv("CRYPTO_SCENARIO_FORCE_REFRESH_ENABLED", "0")
+    orch = AINativeOrchestrator(_MockBroker())
+    orch.request_scenario_refresh("test")
+    assert not orch._force_refresh.is_set()
+
+
+def test_immediate_event_triggers_force_refresh(monkeypatch, tmp_path):
+    """급변(immediate score≥100) → 시장 시나리오 즉시 재분석 요청."""
+    monkeypatch.setenv("CRYPTO_AI_NATIVE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "a.jsonl"))
+    monkeypatch.delenv("CRYPTO_SCENARIO_FORCE_REFRESH_ENABLED", raising=False)
+    monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
+    orch = AINativeOrchestrator(_MockBroker(), kill_switch_check=lambda a: False)
+    pos = _MockPosition(
+        symbol="BTCUSDT", side=PositionSide.LONG, quantity=0.05,
+        entry_price=67500.0, stop_loss=66800.0, mark_price=68000.0, initial_quantity=0.05,
+    )
+    with patch("engine.ai_native.orchestrator.dual_review",
+               lambda req: _llm_resp(action="HOLD", params={})):
+        orch.propose_position_action(
+            pos, opposite_signal_score=90, recent_liquidation_usd_long=2_000_000.0,
+            oi_change_pct_5m=5.0, atr_history=[1.0] * 20, last_atr=10.0,
+        )
+    assert orch._force_refresh.is_set()  # immediate score → force-refresh
+
+
+def test_confirmed_long_reversal_triggers_force_refresh_observe(monkeypatch, tmp_path):
+    """observe 라도 confirmed 장기 추세전환이면 시장 재분석 요청(LLM 미호출이어도)."""
+    monkeypatch.setenv("CRYPTO_AI_NATIVE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "a.jsonl"))
+    monkeypatch.delenv("CRYPTO_TREND_REVERSAL_MODE", raising=False)  # observe
+    monkeypatch.delenv("CRYPTO_SCENARIO_FORCE_REFRESH_ENABLED", raising=False)
+    monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
+    orch = AINativeOrchestrator(_MockBroker(), kill_switch_check=lambda a: False)
+    pos = _MockPosition(
+        symbol="BTCUSDT", side=PositionSide.SHORT, quantity=0.05,
+        entry_price=67500.0, stop_loss=68200.0, mark_price=67000.0, initial_quantity=0.05,
+    )
+    with patch("engine.ai_native.orchestrator.dual_review",
+               lambda req: _llm_resp(action="HOLD", params={})):
+        orch.propose_position_action(pos, snapshot=_long_reversal_snapshot())
+    assert orch._force_refresh.is_set()
+
+
+def test_trend_reversal_disabled_flag(monkeypatch, tmp_path):
+    """CRYPTO_TREND_REVERSAL_ENABLED=0: 분류 자체 미실행(enforce여도 트리거 없음)."""
+    monkeypatch.setenv("CRYPTO_AI_NATIVE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "a.jsonl"))
+    monkeypatch.setenv("CRYPTO_TREND_REVERSAL_ENABLED", "0")
+    monkeypatch.setenv("CRYPTO_TREND_REVERSAL_MODE", "enforce")
+    monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
+    broker = _MockBroker()
+    orch = AINativeOrchestrator(broker, kill_switch_check=lambda action: False)
+    pos = _MockPosition(
+        symbol="BTCUSDT", side=PositionSide.LONG, quantity=0.05,
+        entry_price=67500.0, stop_loss=66800.0, mark_price=68000.0, initial_quantity=0.05,
+    )
+    seen = {}
+
+    def _mock_review(req):
+        seen["triggers"] = list(req.triggers_fired)
+        return _llm_resp(action="HOLD", params={})
+
+    with patch("engine.ai_native.orchestrator.dual_review", _mock_review):
+        result = orch.evaluate_position(
+            pos, snapshot=_reversal_snapshot(),
+            opposite_signal_score=90, recent_liquidation_usd_long=2_000_000.0,
+        )
+    assert result is not None
+    assert not any("flip" in t for t in seen["triggers"])
 
 
 def test_orchestrator_review_request_keeps_signal_score_freshness(monkeypatch, tmp_path):

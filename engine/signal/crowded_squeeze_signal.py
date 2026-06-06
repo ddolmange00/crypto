@@ -36,6 +36,10 @@ from engine.analysis.confluence import analyze_snapshot
 from engine.analysis.technical import ema_series, rsi as calc_rsi, wilder_atr
 from engine.analysis.volatility import apply_sltp_multiplier
 from engine.scanner.market_data import MarketSnapshot
+from engine.signal.threshold_resolver import (
+    resolve as _resolve_th,
+    funding_extreme_dynamic_enabled as _funding_dyn_on,
+)
 from engine.signal.trend_pullback import TradeSignal
 
 
@@ -161,15 +165,29 @@ class CrowdedSqueezeSignalEngine:
         funding = float(snapshot.funding_rate)
         oi_change = float(snapshot.open_interest_change_pct)
 
+        # AB-0027 D2: regime/tier/vol_state 동적 비율로 funding 임계 스케일(calibration 보존, flag OFF면 무변경).
+        funding_abs_min = self._funding_abs_min
+        if _funding_dyn_on():
+            try:
+                _fe = float(_resolve_th(
+                    snapshot.symbol, "scalp",
+                    getattr(snapshot, "regime", "neutral"),
+                    vol_state=getattr(snapshot, "vol_state", None),
+                ).get("funding_extreme", 0.0005))
+                if _fe > 0:
+                    funding_abs_min = self._funding_abs_min * (_fe / 0.0005)
+            except Exception:  # noqa: BLE001
+                pass
+
         long_setup = (
-            funding <= -self._funding_abs_min
+            funding <= -funding_abs_min
             and lsr <= self._short_lsr_max
             and latest.close > ema20
             and latest.close > previous.high
             and not analysis.block_long
         )
         short_setup = (
-            funding >= self._funding_abs_min
+            funding >= funding_abs_min
             and lsr >= self._long_lsr_min
             and latest.close < ema20
             and latest.close < previous.low
@@ -253,7 +271,7 @@ class CrowdedSqueezeSignalEngine:
         from engine.signal.setup_primitives import crowded_squeeze_conditions
         _setup_cond = crowded_squeeze_conditions(
             funding=funding,
-            funding_extreme=self._funding_abs_min,
+            funding_extreme=self._funding_abs_min,  # setup-quality 앵커는 엔진 calibration(entry gate만 D2 동적)
             lsr=lsr,
             lsr_high=self._long_lsr_min,
             lsr_low=self._short_lsr_max,

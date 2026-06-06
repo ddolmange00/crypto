@@ -61,7 +61,88 @@ _BASELINE_THRESHOLDS: Dict[str, Any] = {
     "confirm_candle":         False,
     "max_open_per_tier":      2,
     "correlation_block_rho":  0.80,
+    # AB-0027 D2: funding 극단 임계(|funding_rate| ≥ 이 값 = 과열). 3 funding 엔진 공용.
+    # YAML 셀이 regime/tier 동적 override, vol_state factor 가 변동성 동적. baseline=기존 하드코딩 0.0005.
+    "funding_extreme":        0.0005,
 }
+
+# ── AB-0026 / IMP-377 D1: ATR vol-state 곱연산 factor (키스톤) ──────────────
+# regime(on/neutral/off, macro risk) 에 **직교**하는 per-symbol 변동성 상태로 ATR geometry
+# 동적화. 핵심 안전이득 = atr_sl_mult: CALM 좁힘(노이즈 적음)·PANIC 넓힘(노이즈 손절 회피).
+# atr_tp 도 대체로 같은 방향 스케일 → R:R 과도왜곡 회피. grade_min 은 고변동서 가산(엄격).
+# ⚠️ 수치는 관측 전 placeholder(연구 D1 기반) — cohort 보정 전 default OFF(flag).
+_VOL_STATE_FACTORS: Dict[str, Dict[str, float]] = {
+    "calm":     {"atr_sl_mult": 0.85, "atr_tp1_mult": 0.90, "atr_tp2_mult": 0.90, "vol_mult": 0.90, "funding_extreme": 0.80, "grade_min_add": 0.0},
+    "normal":   {"atr_sl_mult": 1.00, "atr_tp1_mult": 1.00, "atr_tp2_mult": 1.00, "vol_mult": 1.00, "funding_extreme": 1.00, "grade_min_add": 0.0},
+    "elevated": {"atr_sl_mult": 1.30, "atr_tp1_mult": 1.20, "atr_tp2_mult": 1.30, "vol_mult": 1.15, "funding_extreme": 1.25, "grade_min_add": 3.0},
+    "panic":    {"atr_sl_mult": 1.60, "atr_tp1_mult": 1.50, "atr_tp2_mult": 1.60, "vol_mult": 1.30, "funding_extreme": 1.50, "grade_min_add": 8.0},
+}
+# 곱연산 후 안전 clamp (factor 폭주·음수 차단)
+_VOL_STATE_CLAMP: Dict[str, Tuple[float, float]] = {
+    "atr_sl_mult": (0.5, 3.0), "atr_tp1_mult": (0.5, 5.0),
+    "atr_tp2_mult": (0.5, 6.0), "vol_mult": (0.5, 3.0),
+    "funding_extreme": (0.0001, 0.01),
+}
+
+
+def vol_state_enabled() -> bool:
+    """D1 factor 적용 여부. default OFF — vol_state 태깅은 항상(observe), 적용만 gate."""
+    return os.environ.get("CRYPTO_VOL_STATE_ENABLED", "0").strip().lower() not in (
+        "0", "false", "no", "off", "",
+    )
+
+
+def chandelier_vol_factor(vol_state: Optional[str]) -> float:
+    """AB-0027 D6: chandelier trail ATR mult 의 vol_state 배수.
+
+    SSOT 재사용 — entry SL geometry 와 동종 수량이므로 ``_VOL_STATE_FACTORS[...]["atr_sl_mult"]``
+    factor 를 그대로(calm 0.85 tighter / panic 1.60 wider). entry/exit 레짐 일관성. CRYPTO_VOL_STATE_ENABLED
+    off or unknown/None → 1.0(identity). 적용 게이팅(off/observe/enforce)은 chandelier 측 mode 플래그.
+    """
+    if not vol_state_enabled():
+        return 1.0
+    st = str(vol_state or "").strip().lower()
+    factors = _VOL_STATE_FACTORS.get(st)
+    if not factors:
+        return 1.0
+    try:
+        f = float(factors.get("atr_sl_mult", 1.0))
+    except (TypeError, ValueError):
+        return 1.0
+    return f if (f == f and f > 0) else 1.0   # NaN/≤0 → identity
+
+
+def funding_extreme_dynamic_enabled() -> bool:
+    """AB-0027 D2: funding 엔진이 동적 funding_extreme(regime/tier/vol_state) 사용 여부.
+
+    default OFF — ON 전까지 엔진은 자기 static 임계(0.0005/0.0003) 유지(무변경, observe).
+    ON 시 resolve()["funding_extreme"](YAML 셀 regime/tier + vol_state factor) 사용.
+    """
+    return os.environ.get("CRYPTO_FUNDING_EXTREME_DYNAMIC_ENABLED", "0").strip().lower() not in (
+        "0", "false", "no", "off", "",
+    )
+
+
+def _apply_vol_state_factor(out: Dict[str, Any], vol_state: Optional[str]) -> Dict[str, Any]:
+    """resolved 임계 dict 에 vol_state 곱연산층 적용(flag ON 시만). 알 수 없는 state=무변경."""
+    if not vol_state or not vol_state_enabled():
+        return out
+    st = str(vol_state).strip().lower()
+    factors = _VOL_STATE_FACTORS.get(st)
+    if not factors:
+        return out
+    for key, (lo, hi) in _VOL_STATE_CLAMP.items():
+        val = out.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            scaled = float(val) * factors[key]
+            # Codex S2: funding_extreme 은 1e-5 정밀도 핵심 → 6자리. ATR mult 등은 4자리.
+            ndigits = 6 if key == "funding_extreme" else 4
+            out[key] = round(max(lo, min(hi, scaled)), ndigits)
+    gm = out.get("grade_min")
+    if isinstance(gm, (int, float)) and not isinstance(gm, bool):
+        out["grade_min"] = int(max(0.0, min(100.0, float(gm) + factors["grade_min_add"])))
+    return out
+
 
 # ── module state ──────────────────────────────────────────────────────
 _LOCK = threading.RLock()
@@ -215,8 +296,14 @@ def resolve_by_tier(
     tier: str,
     style: str = "scalp",
     regime: str = "neutral",
+    vol_state: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Return the full threshold dict for a *tier* (without symbol lookup)."""
+    """Return the full threshold dict for a *tier* (without symbol lookup).
+
+    AB-0026 D1: ``vol_state``(calm/normal/elevated/panic) 가 주어지고 flag ON 이면
+    ATR geometry(atr_sl/tp·vol_mult·grade_min)에 곱연산 factor 적용(키스톤 동적화).
+    None/flag OFF → 무변경(기존 동작 = backward compat).
+    """
     tier = normalize_tier(tier)
     style = normalize_style(style)
     regime = normalize_regime(regime)
@@ -235,6 +322,7 @@ def resolve_by_tier(
         value = _coerce(key, value)
         value = _override_from_env(key, value)
         out[key] = value
+    out = _apply_vol_state_factor(out, vol_state)  # AB-0026 D1
     return out
 
 
@@ -242,6 +330,7 @@ def resolve(
     symbol: str,
     style: str = "scalp",
     regime: str = "neutral",
+    vol_state: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Symbol-aware lookup — classifies tier via SSOT and resolves cell.
 
@@ -254,7 +343,7 @@ def resolve(
     """
     from engine.signal.tier_classifier import classify_symbol_tier
     tier = classify_symbol_tier(symbol)
-    return resolve_by_tier(tier, style, regime)
+    return resolve_by_tier(tier, style, regime, vol_state=vol_state)
 
 
 def resolve_meta(

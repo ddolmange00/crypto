@@ -28,6 +28,7 @@ import os
 from typing import Optional, Sequence
 
 from engine.analysis.confluence import analyze_snapshot
+from engine.analysis.rvol_tod_provider import gate_volume_baseline
 from engine.analysis.technical import ema_series, rsi as calc_rsi, wilder_atr
 from engine.analysis.volatility import apply_sltp_multiplier
 from engine.scanner.market_data import Candle, MarketSnapshot
@@ -159,7 +160,14 @@ class DonchianVolumeBreakoutSignalEngine:
         upper, lower = bounds
 
         avg_vol = _avg_volume(prior, period=20)
-        if avg_vol <= 0 or latest.volume < avg_vol * self._volume_mult:
+        if avg_vol <= 0:
+            return None
+        # D3 (AB-0027): time-of-day baseline (시각·요일군 중앙값) — observe/enforce, default=avg20.
+        vol_baseline = gate_volume_baseline(
+            snapshot.symbol, candles, "15m", avg_vol, latest.volume,
+            self._volume_mult, "DonchianVolumeBreakout",
+        )
+        if latest.volume < vol_baseline * self._volume_mult:
             return None
 
         closes_15m = [c.close for c in candles]
@@ -198,7 +206,7 @@ class DonchianVolumeBreakoutSignalEngine:
                 channel_break=upper,
                 atr=atr,
                 analysis=analysis,
-                volume_ratio=latest.volume / avg_vol,
+                volume_ratio=latest.volume / vol_baseline,
                 rsi14=rsi14,
             )
         if short_setup:
@@ -210,7 +218,7 @@ class DonchianVolumeBreakoutSignalEngine:
                 channel_break=lower,
                 atr=atr,
                 analysis=analysis,
-                volume_ratio=latest.volume / avg_vol,
+                volume_ratio=latest.volume / vol_baseline,
                 rsi14=rsi14,
             )
         return None

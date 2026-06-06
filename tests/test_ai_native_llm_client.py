@@ -15,6 +15,15 @@ from engine.ai_native.llm_client import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _reset_gemini_breaker():
+    """AB-0022: circuit breaker 전역상태 테스트 격리(오염 방지)."""
+    from engine.ai_native.llm_client import _gemini_breaker_reset
+    _gemini_breaker_reset()
+    yield
+    _gemini_breaker_reset()
+
+
 def test_generate_json_keeps_ollama_as_default(monkeypatch):
     calls = {"provider": None}
 
@@ -56,6 +65,8 @@ def test_generate_json_with_provider_uses_gemini_only_when_explicit(monkeypatch)
 def test_gemini_call_without_key_fails_closed(monkeypatch):
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    # AB-0022: fallback OFF 면 기존 fail-closed(gemini→None) 동작 보존.
+    monkeypatch.setenv("CRYPTO_AINC_GEMINI_OLLAMA_FALLBACK_ENABLED", "0")
 
     parsed, meta = generate_json_with_provider(
         "gemini",
@@ -66,6 +77,105 @@ def test_gemini_call_without_key_fails_closed(monkeypatch):
 
     assert parsed is None
     assert meta["provider"] == "gemini"
+    assert meta["fallback_reason"] == "gemini_call_fail"
+
+
+# ── AB-0022 G-CADENCE: Gemini→ollama fallback ─────────────────────────────────
+
+
+def test_gemini_fail_falls_back_to_ollama(monkeypatch):
+    """Gemini 실패(한도/장애) + fallback ON → 무료 ollama 로 graceful degrade."""
+    monkeypatch.delenv("CRYPTO_AINC_GEMINI_OLLAMA_FALLBACK_ENABLED", raising=False)  # default ON
+
+    def _fail_gemini(model, prompt, timeout_s, num_predict=1024, temperature=0.2):
+        return None, 0.0  # 한도 소진/네트워크 실패 시뮬
+
+    def _ok_ollama(model, prompt, timeout_s, num_predict=1024, temperature=0.2):
+        return '{"action":"HOLD","confidence":0.6}', 9.0
+
+    monkeypatch.setattr("engine.ai_native.llm_client._gemini_generate_json", _fail_gemini)
+    monkeypatch.setattr("engine.ai_native.llm_client._ollama_generate_json", _ok_ollama)
+
+    parsed, meta = generate_json_with_provider(
+        LLMProvider.GEMINI, ModelRole.POSITION_MANAGER, "prompt",
+        required_keys=("action", "confidence"),
+    )
+    assert parsed == {"action": "HOLD", "confidence": 0.6}
+    assert meta["provider"] == "ollama"        # 실제 사용 provider 반영
+    assert meta["gemini_ollama_fallback"] is True
+
+
+def test_gemini_and_ollama_both_fail(monkeypatch):
+    monkeypatch.delenv("CRYPTO_AINC_GEMINI_OLLAMA_FALLBACK_ENABLED", raising=False)
+    monkeypatch.setattr("engine.ai_native.llm_client._gemini_generate_json",
+                        lambda *a, **k: (None, 0.0))
+    monkeypatch.setattr("engine.ai_native.llm_client._ollama_generate_json",
+                        lambda *a, **k: (None, 0.0))
+    parsed, meta = generate_json_with_provider(
+        LLMProvider.GEMINI, ModelRole.POSITION_MANAGER, "prompt",
+    )
+    assert parsed is None
+    assert meta["fallback_reason"] == "gemini_then_ollama_fail"
+    assert meta["gemini_ollama_fallback"] is False
+
+
+def test_gemini_breaker_skips_gemini_after_fail(monkeypatch):
+    """Codex S2-1: circuit open — 첫 Gemini 실패 후 cooldown 안에서는 Gemini 미시도(바로 ollama)."""
+    monkeypatch.delenv("CRYPTO_AINC_GEMINI_OLLAMA_FALLBACK_ENABLED", raising=False)
+    monkeypatch.setenv("CRYPTO_AINC_GEMINI_BREAKER_SEC", "60")
+    gem_calls = {"n": 0}
+
+    def _fail_gem(*a, **k):
+        gem_calls["n"] += 1
+        return None, 0.0
+
+    monkeypatch.setattr("engine.ai_native.llm_client._gemini_generate_json", _fail_gem)
+    monkeypatch.setattr("engine.ai_native.llm_client._ollama_generate_json",
+                        lambda *a, **k: ('{"action":"HOLD","confidence":0.5}', 5.0))
+    p1, m1 = generate_json_with_provider(
+        LLMProvider.GEMINI, ModelRole.POSITION_MANAGER, "p", required_keys=("action",))
+    p2, m2 = generate_json_with_provider(
+        LLMProvider.GEMINI, ModelRole.POSITION_MANAGER, "p", required_keys=("action",))
+    assert gem_calls["n"] == 1                 # 2번째는 Gemini 안 부름(breaker open)
+    assert m2["provider"] == "ollama"
+    assert m2["gemini_ollama_fallback"] is True
+
+
+def test_gemini_breaker_resets_on_success(monkeypatch):
+    """Gemini 회복 → circuit close(다음 호출 다시 Gemini 시도)."""
+    monkeypatch.setenv("CRYPTO_AINC_GEMINI_BREAKER_SEC", "60")
+    from engine.ai_native.llm_client import _gemini_breaker_trip, _gemini_breaker_open
+    _gemini_breaker_trip()
+    assert _gemini_breaker_open() is True
+    monkeypatch.setattr("engine.ai_native.llm_client._gemini_generate_json",
+                        lambda *a, **k: ('{"action":"HOLD"}', 3.0))
+    # breaker open 이라 이번엔 ollama 로 가지만, 성공 경로 검증은 reset 후
+    from engine.ai_native.llm_client import _gemini_breaker_reset
+    _gemini_breaker_reset()
+    monkeypatch.setattr("engine.ai_native.llm_client._ollama_generate_json",
+                        lambda *a, **k: (None, 0.0))
+    p, m = generate_json_with_provider(
+        LLMProvider.GEMINI, ModelRole.POSITION_MANAGER, "p", required_keys=("action",))
+    assert m["provider"] == "gemini"           # reset 후 Gemini 시도
+    assert _gemini_breaker_open() is False      # 성공 → close 유지
+
+
+def test_gemini_fallback_disabled_no_ollama_attempt(monkeypatch):
+    monkeypatch.setenv("CRYPTO_AINC_GEMINI_OLLAMA_FALLBACK_ENABLED", "0")
+    called = {"ollama": False}
+
+    def _spy_ollama(model, prompt, timeout_s, num_predict=1024, temperature=0.2):
+        called["ollama"] = True
+        return '{"x":1}', 1.0
+
+    monkeypatch.setattr("engine.ai_native.llm_client._gemini_generate_json",
+                        lambda *a, **k: (None, 0.0))
+    monkeypatch.setattr("engine.ai_native.llm_client._ollama_generate_json", _spy_ollama)
+    parsed, meta = generate_json_with_provider(
+        LLMProvider.GEMINI, ModelRole.POSITION_MANAGER, "prompt",
+    )
+    assert parsed is None
+    assert called["ollama"] is False          # fallback OFF → ollama 미시도
     assert meta["fallback_reason"] == "gemini_call_fail"
 
 

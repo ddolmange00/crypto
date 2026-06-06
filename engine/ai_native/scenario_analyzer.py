@@ -53,6 +53,7 @@ _REQUIRED_KEYS: tuple[str, ...] = (
 # LLM weapon_weights 무력. 신규 엔진 추가 시 본 목록도 갱신 (drift 금지).
 _KNOWN_ENGINES: tuple[str, ...] = (
     "AlBrooks2ndEntry",
+    "BasisExtremeFade",
     "Breakdown",
     "CVDDivergence",
     "CrowdedSqueeze",
@@ -72,14 +73,17 @@ _KNOWN_ENGINES: tuple[str, ...] = (
     "LongShortRatioExtreme",
     "MTFConfluenceSwing",
     "MomentumBurst",
+    "NakedPOCRevisit",
     "Scalp1m",
     "Scalp1mAlma",
     "Scalp3m",
     "SessionRangeBreakout",
+    "SupportDipLong",
     "Tier1FundingCliff",
     "Tier1LiquidationReentry",
     "Tier1OBIExtreme",
     "TrendPullback",
+    "VWAPBandReversion",
     "VWAPReclaim",
     "VolatilityContraction",
     "WyckoffSpring",
@@ -94,6 +98,7 @@ _KNOWN_TRIGGERS: tuple[str, ...] = (
     "large_liquidation", "obi_flip",
     "r_milestone_win", "r_milestone_loss",
     "fomc_close", "btc_dom_flip",
+    "trend_reversal_short", "trend_reversal_long",  # AB-0020 G-REVERSAL
 )
 
 _REGIME_STATES: tuple[str, ...] = (
@@ -361,6 +366,17 @@ class MarketScenarioAnalyzer:
             if self._cache is None:
                 return False
             return self._cache.is_fresh()
+
+    def seconds_until_refresh_allowed(self) -> float:
+        """min-interval 기준 다음 *실제* refresh 까지 남은 초 (0=지금 가능).
+
+        AB-0021: force-refresh 요청이 min-interval 안에 와도 실제 재분석이
+        유실되지 않도록, worker 가 이 값만큼 대기 후 refresh 하게 한다.
+        """
+        if self._last_refresh_ts is None:
+            return 0.0
+        elapsed = (datetime.now(timezone.utc) - self._last_refresh_ts).total_seconds()
+        return max(0.0, _MIN_REFRESH_INTERVAL_SEC - elapsed)
 
     # ── 갱신 ────────────────────────────────────────────────────────────────
     def refresh(self, quant_inputs: dict[str, Any]) -> MarketContext:

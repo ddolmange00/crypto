@@ -22,9 +22,12 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Sequence, Tuple
 
 from engine.analysis.reversal_candle import detect_reversal_candles
-from engine.analysis.technical import candle_values, ema_series, rsi
+from engine.analysis.technical import ema_series, rsi
 
 logger = logging.getLogger("crypto.engine.analysis.trend_reversal")
+
+# reversal_candle 가 long/short 양쪽에서 반환하는 비방향 패턴 — evidence 에서 제외(Codex S2-2).
+_AMBIGUOUS_PATTERNS: Tuple[str, ...] = ("도지 캔들", "인사이드바")
 
 # ── 증거 가중치 (합 = 1.0) ────────────────────────────────────────────────────
 _W_EMA_CROSS = 0.40
@@ -98,6 +101,43 @@ class TrendReversalReport:
         return self.horizon in (HORIZON_LONG, HORIZON_BOTH)
 
 
+# ── 내부: OHLC 원자정렬 ───────────────────────────────────────────────────────
+
+
+def _to_float(value: object) -> Optional[float]:
+    """float 강제 + NaN 거부. 실패 시 None."""
+    try:
+        f = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if f != f:  # NaN
+        return None
+    return f
+
+
+def _aligned_ohlc(
+    candles: Sequence[object],
+) -> Tuple[List[float], List[float], List[float]]:
+    """close/high/low 를 캔들 단위로 원자 추출(Codex S2-4).
+
+    한 캔들의 어느 필드라도 결측/NaN 이면 그 캔들을 통째로 제외 → close/high/low
+    시계열 인덱스가 항상 동일 캔들을 가리키도록 정렬 보존(attr별 개별 필터 금지).
+    """
+    closes: List[float] = []
+    highs: List[float] = []
+    lows: List[float] = []
+    for cd in candles:
+        c = _to_float(getattr(cd, "close", None))
+        h = _to_float(getattr(cd, "high", None))
+        l = _to_float(getattr(cd, "low", None))
+        if c is None or h is None or l is None:
+            continue
+        closes.append(c)
+        highs.append(h)
+        lows.append(l)
+    return closes, highs, lows
+
+
 # ── 내부: 증거 산출 ───────────────────────────────────────────────────────────
 
 
@@ -148,58 +188,68 @@ def _find_pivots(
 def _swing_structure_flip(
     highs: Sequence[float], lows: Sequence[float], closes: Sequence[float]
 ) -> Optional[str]:
-    """직전 확정 swing 구조가 깨졌으면 flip 방향 반환.
+    """확립된 추세 구조가 깨졌으면 flip 방향 반환 (Codex S2-3: 전체 HH/HL·LH/LL 확인).
 
-    - 상승구조(최근 pivot low 들이 상승) 에서 종가가 직전 확정 swing low 아래로 마감 → bearish_flip
-    - 하락구조(최근 pivot high 들이 하락) 에서 종가가 직전 확정 swing high 위로 마감 → bullish_flip
+    range noise 오판 방지를 위해 high·low **양쪽** 구조가 같은 방향을 확인할 때만 인정:
+    - 상승추세(HH AND HL 확립) 에서 종가가 직전 확정 swing low 아래로 마감 → bearish_flip
+    - 하락추세(LH AND LL 확립) 에서 종가가 직전 확정 swing high 위로 마감 → bullish_flip
     """
     if not closes:
         return None
     pivot_highs, pivot_lows = _find_pivots(highs, lows)
+    if len(pivot_highs) < 2 or len(pivot_lows) < 2:
+        return None
     last_close = closes[-1]
+    last_high, prev_high = pivot_highs[-1][1], pivot_highs[-2][1]
+    last_low, prev_low = pivot_lows[-1][1], pivot_lows[-2][1]
 
-    # 상승추세 깨짐: 직전 확정 swing low 하향 이탈 + 그 전 pivot low 가 상승중이었음(HL)
-    if len(pivot_lows) >= 2:
-        prev_low_idx, prev_low = pivot_lows[-1]
-        older_low = pivot_lows[-2][1]
-        was_rising = prev_low > older_low  # HL chain
-        if was_rising and last_close < prev_low:
-            return BEARISH
+    highs_rising = last_high > prev_high   # HH
+    lows_rising = last_low > prev_low      # HL
+    highs_falling = last_high < prev_high  # LH
+    lows_falling = last_low < prev_low     # LL
 
-    # 하락추세 깨짐: 직전 확정 swing high 상향 돌파 + 그 전 pivot high 가 하락중이었음(LH)
-    if len(pivot_highs) >= 2:
-        prev_high_idx, prev_high = pivot_highs[-1]
-        older_high = pivot_highs[-2][1]
-        was_falling = prev_high < older_high  # LH chain
-        if was_falling and last_close > prev_high:
-            return BULLISH
-
+    # 상승추세(HH+HL) 확립 후 직전 swing low 하향 이탈
+    if highs_rising and lows_rising and last_close < last_low:
+        return BEARISH
+    # 하락추세(LH+LL) 확립 후 직전 swing high 상향 돌파
+    if highs_falling and lows_falling and last_close > last_high:
+        return BULLISH
     return None
 
 
 def _rsi_momentum_flip(closes: Sequence[float]) -> Optional[str]:
-    """RSI 50선 cross (직전봉→현재봉) 로 모멘텀 전환 방향 반환."""
-    if len(closes) < 16:  # rsi(14) 는 최소 15개; cross 위해 +1
+    """최근 _RECENT_BARS 안에서 RSI 가 50선을 교차했으면 모멘텀 전환 방향 반환.
+
+    tail lookback: rsi(now) vs rsi(_RECENT_BARS 전) 의 50 기준 부호 변화.
+    1봉만 보면 점진 추세전환을 놓치므로 EMA cross 와 동일한 lookback 폭을 쓴다.
+    """
+    if len(closes) < 15 + _RECENT_BARS:  # rsi(14)=최소 15개 + lookback
         return None
     rsi_now = rsi(closes, 14)
-    rsi_prev = rsi(closes[:-1], 14)
-    if rsi_now is None or rsi_prev is None:
+    rsi_back = rsi(closes[:-_RECENT_BARS], 14)
+    if rsi_now is None or rsi_back is None:
         return None
-    if rsi_prev < 50.0 <= rsi_now:
+    if rsi_back < 50.0 <= rsi_now:
         return BULLISH
-    if rsi_prev > 50.0 >= rsi_now:
+    if rsi_back > 50.0 >= rsi_now:
         return BEARISH
     return None
 
 
 def _reversal_candle_flip(candles: Sequence[object]) -> Optional[str]:
-    """반전 캔들 패턴 → flip 방향 (corroboration)."""
+    """반전 캔들 패턴 → flip 방향 (corroboration).
+
+    Codex S2-2: doji/inside bar 는 long/short 양쪽에서 반환되어 방향성이 없으므로
+    제외. 방향성 패턴이 한쪽에서만 나올 때만 인정(양쪽 동시 = 모호 → None).
+    """
     seq = list(candles)
     if len(seq) < 3:
         return None
-    if detect_reversal_candles(seq, "long"):
+    longp = [p for p in detect_reversal_candles(seq, "long") if p not in _AMBIGUOUS_PATTERNS]
+    shortp = [p for p in detect_reversal_candles(seq, "short") if p not in _AMBIGUOUS_PATTERNS]
+    if longp and not shortp:
         return BULLISH
-    if detect_reversal_candles(seq, "short"):
+    if shortp and not longp:
         return BEARISH
     return None
 
@@ -210,9 +260,7 @@ def _reversal_candle_flip(candles: Sequence[object]) -> Optional[str]:
 def _classify_tf(timeframe: str, candles: Sequence[object]) -> Optional[TFReversalSignal]:
     """한 TF 의 캔들 → TFReversalSignal. 데이터 부족이면 None."""
     fast, slow = _TF_EMA.get(timeframe, (20, 50))
-    closes = candle_values(candles, "close")
-    highs = candle_values(candles, "high")
-    lows = candle_values(candles, "low")
+    closes, highs, lows = _aligned_ohlc(candles)
     if len(closes) < slow + 1:
         return None
 
@@ -247,7 +295,7 @@ def _classify_tf(timeframe: str, candles: Sequence[object]) -> Optional[TFRevers
 
 
 def _aggregate_group(
-    signals: Sequence[TFReversalSignal], confirm_min: int
+    signals: Sequence[TFReversalSignal],
 ) -> Tuple[str, float, int]:
     """그룹(short/long) 내 동일방향 합의 → (direction, mean_strength, agree_count)."""
     active = [s for s in signals if s.direction != NONE]
@@ -299,8 +347,8 @@ def classify_trend_reversal(
     short_sigs = [s for s in per_tf if s.timeframe in _SHORT_TFS]
     long_sigs = [s for s in per_tf if s.timeframe in _LONG_TFS]
 
-    short_dir, short_strength, short_n = _aggregate_group(short_sigs, confirm_min=2)
-    long_dir, long_strength, long_n = _aggregate_group(long_sigs, confirm_min=2)
+    short_dir, short_strength, short_n = _aggregate_group(short_sigs)
+    long_dir, long_strength, long_n = _aggregate_group(long_sigs)
 
     short_active = short_dir != NONE
     long_active = long_dir != NONE
@@ -339,8 +387,10 @@ def classify_trend_reversal(
             direction, confidence = long_dir, long_strength
         else:
             direction, confidence = short_dir, short_strength
-        # both 면 합의 폭만큼 confidence 가산(상한 1.0)
-        confidence = min(1.0, round(confidence + 0.1 * min(short_n, long_n), 3))
+        # Codex S2-1: short·long 이 같은 방향일 때만 합의 폭만큼 가산(상한 1.0).
+        # 충돌(반대 방향)이면 우세 horizon 강도만 사용 — 반대 합의를 confidence 로 더하지 않음.
+        if short_dir == long_dir:
+            confidence = min(1.0, round(confidence + 0.1 * min(short_n, long_n), 3))
 
     evidence: List[str] = []
     for s in per_tf:

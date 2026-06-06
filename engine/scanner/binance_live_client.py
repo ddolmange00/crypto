@@ -10,9 +10,11 @@ from __future__ import annotations
 import json
 import math
 import os
+import threading
 import time
 import urllib.error
 import urllib.request
+from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -41,6 +43,17 @@ def _stale_warn_sec() -> int:
 
 def _stale_block_sec() -> int:
     return _env_int("CRYPTO_STALE_PRICE_BLOCK_SEC", 900)
+
+
+# In-memory response cache LRU cap (entries). The cache key for
+# ``get_klines_range`` embeds drifting startTime/endTime, so callers that sweep
+# changing windows (rvol_tod_provider D3, post-exit price reconstruction) write
+# a stream of distinct keys that are never re-read → never evicted by the
+# TTL-on-read path. An LRU cap bounds memory regardless of key churn, while the
+# stable-key methods (mark price / candles / funding / OI) keep being refreshed
+# on read so they stay resident. Override via ``CRYPTO_LIVE_CACHE_MAX_ENTRIES``.
+def _cache_max_entries() -> int:
+    return _env_int("CRYPTO_LIVE_CACHE_MAX_ENTRIES", 256)
 
 
 def ticker_price_v2_enabled() -> bool:
@@ -111,9 +124,22 @@ class BinanceLiveClient:
 
     _filter_cache: Dict[str, Dict[str, float]] = {}
 
-    def __init__(self, cache_ttl_seconds: int = 60) -> None:
+    def __init__(
+        self,
+        cache_ttl_seconds: int = 60,
+        cache_max_entries: Optional[int] = None,
+    ) -> None:
         self._cache_ttl = cache_ttl_seconds
-        self._cache: Dict[str, Tuple[float, Any]] = {}
+        if cache_max_entries is None:
+            cache_max_entries = _cache_max_entries()
+        # Floor at 1 so a stray non-positive override can't disable caching.
+        self._cache_max_entries = max(1, int(cache_max_entries))
+        self._cache: "OrderedDict[str, Tuple[float, Any]]" = OrderedDict()
+        # One client instance is shared across the parallel scan ThreadPool
+        # (market_data.get_snapshots_parallel). Guard the compound cache ops
+        # (get→move_to_end, set→move_to_end→popitem) so a concurrent eviction
+        # can't KeyError between two steps. Network _get() stays OUTSIDE the lock.
+        self._cache_lock = threading.Lock()
 
     # ------------------------------------------------------------------
     # Public API
@@ -251,6 +277,31 @@ class BinanceLiveClient:
         if raw is None:
             return None
         return float(raw.get("lastFundingRate", 0) or 0)
+
+    def get_basis_pct(self, symbol: str) -> Optional[float]:
+        """Perp-spot basis (%) — (markPrice - indexPrice) / indexPrice * 100.
+
+        추가 fetch 0: get_mark_price / get_funding_rate 와 동일한 캐시된
+        premiumIndex 페이로드를 재사용한다. ``indexPrice`` = Binance 공식 spot
+        index(가중). 단위는 ``basis_monitor.compute_basis`` (``/spot*100``) 및
+        ``events.score_crypto_event_risk`` (``>=1.5`` = 1.5%) 와 동일한 percent.
+        index 누락/0 또는 페이로드 없음 → None (소비처는 None=중립 처리).
+        """
+        raw = self._get_premium_index(symbol)
+        if raw is None:
+            return None
+        try:
+            mark = float(raw.get("markPrice", 0) or 0)
+            index = float(raw.get("indexPrice", 0) or 0)
+        except (TypeError, ValueError):
+            return None
+        # Codex S2: NaN 은 ``index <= 0`` 을 통과(NaN 비교는 모두 False) → 소비 gate 오염.
+        # get_last_price(line 205) 와 동일하게 finite 명시 검증.
+        if not (math.isfinite(mark) and math.isfinite(index)):
+            return None
+        if index <= 0:
+            return None
+        return (mark - index) / index * 100.0
 
     def _get_premium_index(self, symbol: str) -> Optional[dict]:
         """Fetch /fapi/v1/premiumIndex with single shared cache key.
@@ -475,14 +526,25 @@ class BinanceLiveClient:
             return None
 
     def _get_cache(self, key: str) -> Any:
-        entry = self._cache.get(key)
-        if entry is None:
-            return None
-        ts, value = entry
-        if time.monotonic() - ts > self._cache_ttl:
-            del self._cache[key]
-            return None
-        return value
+        with self._cache_lock:
+            entry = self._cache.get(key)
+            if entry is None:
+                return None
+            ts, value = entry
+            if time.monotonic() - ts > self._cache_ttl:
+                del self._cache[key]
+                return None
+            # LRU: a hit is "recently used" → move to the end so frequently-read
+            # stable keys aren't evicted by a churn of one-shot klines_range keys.
+            self._cache.move_to_end(key)
+            return value
 
     def _set_cache(self, key: str, value: Any) -> None:
-        self._cache[key] = (time.monotonic(), value)
+        with self._cache_lock:
+            self._cache[key] = (time.monotonic(), value)
+            # On an update of an existing key OrderedDict keeps its old slot —
+            # force the just-written entry to the most-recent end before evicting.
+            self._cache.move_to_end(key)
+            # LRU cap: drop the oldest (front) entries until within the bound.
+            while len(self._cache) > self._cache_max_entries:
+                self._cache.popitem(last=False)

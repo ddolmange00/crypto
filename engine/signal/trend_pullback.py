@@ -112,7 +112,7 @@ class TrendPullbackSignalEngine:
         # 이전 max(scalp, swing) 관대치 채택은 항상 swing 쪽으로 dilution →
         # entry 보수적 scalp 기준 유지, SL/TP 만 trade_style 결정 후 재조회.
         try:
-            _th_entry = _resolve_th(snapshot.symbol, "scalp", getattr(snapshot, "regime", "neutral"))
+            _th_entry = _resolve_th(snapshot.symbol, "scalp", getattr(snapshot, "regime", "neutral"), vol_state=getattr(snapshot, "vol_state", None))
             _rsi_arr = _th_entry.get("rsi_long") or [45, _DEFAULT_RSI_LONG_HIGH]
             _rsi_high = (
                 float(_rsi_arr[1])
@@ -212,7 +212,7 @@ class TrendPullbackSignalEngine:
         # swing 승격 시 swing 셀(atr_sl_mult 더 큼, atr_tp_mult 더 큼)을 사용해
         # YAML 의도(swing은 폭 넓게)와 실제 적용을 일치시킴.
         try:
-            _th_exec = _resolve_th(snapshot.symbol, trade_style, getattr(snapshot, "regime", "neutral"))
+            _th_exec = _resolve_th(snapshot.symbol, trade_style, getattr(snapshot, "regime", "neutral"), vol_state=getattr(snapshot, "vol_state", None))
             sl_mult = float(_th_exec.get("atr_sl_mult", _DEFAULT_ATR_SL_MULT_SCALP))
             tp1_mult = float(_th_exec.get("atr_tp1_mult", 1.5))
             tp2_mult = float(_th_exec.get("atr_tp2_mult", 3.0))

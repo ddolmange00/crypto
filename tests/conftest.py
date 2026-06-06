@@ -223,6 +223,74 @@ def _disable_scalp_promotion_guard_in_tests(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _disable_new_edge_engines_in_tests(monkeypatch):
+    """AB-0023/0029 env 격리 — `.env` 활성화 정책(독립·검증분=ON)으로 신규 optional
+    엔진 플래그(`CRYPTO_VWAP_BAND_REVERSION_ENABLED=1`, `CRYPTO_NAKED_POC_ENABLED=1` 등)가
+    import bot 의 load_dotenv(override=True) 로 os.environ 에 누출되면, 각 엔진의
+    `test_disabled_by_default` 와 `_build_optional_signal_engines_from_env() == []`
+    (test_b1_b2_b3) 가 fail. 코드 default(OFF) 로 복귀시킨다. 각 엔진 발화 테스트는
+    is_enabled() 비의존(evaluate 직접 호출)이라 영향 없음.
+    ⚠️ 신규 optional 엔진(taxonomy `_CRYPTO_OPTIONAL_ENGINE_FLAGS`) 추가 시 본 목록도 갱신.
+    """
+    for key in (
+        "CRYPTO_SUPPORT_DIP_LONG_ENABLED",
+        "CRYPTO_VWAP_BAND_REVERSION_ENABLED",
+        "CRYPTO_NAKED_POC_ENABLED",
+        "CRYPTO_BASIS_EXTREME_FADE_ENABLED",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _disable_rvol_tod_in_tests(monkeypatch):
+    """AB-0027 D3 env 격리 — `.env` 의 `CRYPTO_RVOL_TOD_ENABLED=1`(observe 활성화)가
+    import bot 의 load_dotenv(override=True) 로 os.environ 에 누출되면, 브레이크아웃 엔진
+    테스트(Donchian/SessionRange/VolContraction)가 rvol_tod_provider 를 활성화해 **실
+    네트워크 fetch**(get_klines_range) 를 타 느려지고/flaky. 코드 default(OFF) 로 복귀.
+    rvol_tod 자체 테스트는 monkeypatch.setenv + stub client 로 명시 검증한다.
+    """
+    for key in ("CRYPTO_RVOL_TOD_ENABLED", "CRYPTO_RVOL_TOD_ENFORCE"):
+        monkeypatch.delenv(key, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _disable_session_dynamic_in_tests(monkeypatch):
+    """D4 env 격리 — `.env` 의 `CRYPTO_SESSION_DYNAMIC_ENABLED=1`(observe 활성화)가
+    import bot 의 load_dotenv(override=True) 로 os.environ 에 누출되면, get_session_context
+    가 동적 레이어를 타 내부 macro_regime 조회(provider 호출) + observe 로깅이 발생하고,
+    정적 세션 동작을 기대하는 test_analysis 세션 테스트가 흔들린다. 코드 default(정적) 로 복귀.
+    D4 자체 테스트는 monkeypatch.setenv + regime override 로 명시 검증한다.
+    """
+    for key in ("CRYPTO_SESSION_DYNAMIC_ENABLED", "CRYPTO_SESSION_DYNAMIC_ENFORCE",
+                "CRYPTO_SESSION_DYNAMIC_UPGRADE_ENABLED", "CRYPTO_SESSION_EVENT_RESOLVE_ENABLED",
+                "CRYPTO_SESSION_RVOL_LOW", "CRYPTO_SESSION_RVOL_HIGH"):
+        monkeypatch.delenv(key, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _disable_vol_target_sizing_in_tests(monkeypatch):
+    """D5 env 격리 — `.env` 의 `CRYPTO_VOL_TARGET_SIZING_MODE=observe`(활성화)가 import bot 의
+    load_dotenv(override=True) 로 os.environ 에 누출되면, executor combined_mult 사이징 테스트가
+    vol_target_factor 경로를 타 (observe 면 1.0 이라 보통 무해하나 enforce 누출 시 사이즈 변동).
+    코드 default(off=1.0) 로 복귀. D5 자체 테스트는 monkeypatch.setenv 로 명시 검증한다.
+    """
+    monkeypatch.delenv("CRYPTO_VOL_TARGET_SIZING_MODE", raising=False)
+    monkeypatch.delenv("CRYPTO_VOL_TARGET_SIZE_UP_ENABLED", raising=False)
+    for st in ("CALM", "NORMAL", "ELEVATED", "PANIC", "UNKNOWN"):
+        monkeypatch.delenv(f"CRYPTO_VOL_TARGET_FACTOR_{st}", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _disable_exit_vol_chandelier_in_tests(monkeypatch):
+    """D6 env 격리 — `.env` 의 `CRYPTO_EXIT_VOL_CHANDELIER_MODE=observe`(활성화)가 import bot 의
+    load_dotenv(override=True) 로 os.environ 에 누출되면, chandelier trail 테스트가 vol_state factor
+    경로를 타 SL 산출이 흔들린다(observe 면 무변경이나 enforce 누출 시 trail mult 변동). 코드
+    default(off) 로 복귀. D6 자체 테스트는 monkeypatch.setenv 로 명시 검증한다.
+    """
+    monkeypatch.delenv("CRYPTO_EXIT_VOL_CHANDELIER_MODE", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _disable_mtf_swing_ab_in_tests(monkeypatch):
     """IMP-273/274/275 (2026-05-31) env 격리 — 매매0건 대응 A+B 활성 플래그가
     `.env` 의 load_dotenv(override=True) 로 os.environ 에 누출되면, persona 강등을
@@ -284,3 +352,18 @@ def _force_legacy_gate_mode_in_tests(monkeypatch):
         "CRYPTO_GATE_SEQ_EXEC_SIZE_MULT",
     ):
         monkeypatch.delenv(key, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_combined_mult_clamp_in_tests(monkeypatch):
+    """IMP-378 env 격리 — `CRYPTO_COMBINED_MULT_CAP` / `CRYPTO_COMBINED_MULT_FLOOR` 가
+    운영 `.env`(import bot 의 load_dotenv(override=True)) 또는 다른 경로로 os.environ 에
+    누출되면, `engine.execution.executor._resolve_combined_mult_clamp()` 가 combined_mult
+    에 ceiling/floor 를 적용 → executor 사이징 테스트(byte-identical no-op 가정)와 다른
+    엔진 사이징 단위테스트가 비결정적으로 흔들린다. 이 두 변수는 production 튜너블
+    (CLAUDE.md §4)이므로 다른 ~20개 CRYPTO_* 격리 픽스처와 동일한 hole 방지 대상이다.
+    각 테스트는 code default(둘 다 미설정 → no-op)에서 시작 — clamp 자체 동작은
+    test_imp378_combined_mult_clamp.py 가 monkeypatch.setenv 로 명시 재활성한다.
+    """
+    monkeypatch.delenv("CRYPTO_COMBINED_MULT_CAP", raising=False)
+    monkeypatch.delenv("CRYPTO_COMBINED_MULT_FLOOR", raising=False)

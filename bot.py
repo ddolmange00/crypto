@@ -659,6 +659,36 @@ def _build_optional_signal_engines_from_env() -> List[Any]:
         optional_engines.append(LongShortRatioExtremeEngine())
     if _opt_on("CRYPTO_FEAR_GREED_ENABLED"):
         optional_engines.append(FearGreedExtremeEngine())
+    # AB-0023 (2026-06-06): Support dip-buy 롱 (G-DIPBUY). 하락추세+과대낙폭+주요지지+반전캔들
+    # 역추세 진입. key_levels 소비. 역추세=고위험 → default OFF, paper 관측 후 활성.
+    from engine.signal.support_dip_long_signal import (
+        SupportDipLongEngine,
+        is_enabled as _support_dip_long_enabled,
+    )
+    if _support_dip_long_enabled():
+        optional_engines.append(SupportDipLongEngine())
+    # AB-0029 E10 (2026-06-06): VWAP ±2σ 평균회귀 fade (range-gated). default OFF, paper 관측.
+    from engine.signal.vwap_band_reversion_signal import (
+        VWAPBandReversionEngine,
+        is_enabled as _vwap_band_reversion_enabled,
+    )
+    if _vwap_band_reversion_enabled():
+        optional_engines.append(VWAPBandReversionEngine())
+    # AB-0029 E4 (2026-06-06): Naked POC 자석 회귀. default OFF, paper 관측.
+    from engine.signal.naked_poc_revisit_signal import (
+        NakedPOCRevisitEngine,
+        is_enabled as _naked_poc_enabled,
+    )
+    if _naked_poc_enabled():
+        optional_engines.append(NakedPOCRevisitEngine())
+    # AB-0029 E7 (2026-06-06): perp-spot basis 극단 fade (crowded positioning).
+    # basis 극단 + OI 군집 + 방향성 반전캔들 + non-panic. default OFF, paper 관측.
+    from engine.signal.basis_extreme_fade_signal import (
+        BasisExtremeFadeEngine,
+        is_enabled as _basis_extreme_fade_enabled,
+    )
+    if _basis_extreme_fade_enabled():
+        optional_engines.append(BasisExtremeFadeEngine())
     # IMP-275 (2026-05-31): Multi-TF Confluence Swing (A-1). 고확신 스윙 — 4H+1H
     # 추세정렬 + RS(주도주) + RVOL + 눌림/재개. trade_style="swing" → IMP-273 가
     # geometry 보존 → 큰 TP 로 fee_edge 통과. 전제: CRYPTO_RS_ENABLED=1 (RS 주입).
@@ -1618,11 +1648,17 @@ def _run_scan_once_impl() -> Optional[str]:
         logger.info("Daily bias STAND_DOWN — scan skipped")
         return None
 
-    # 세션 BLOCKED 게이팅
+    # 세션 BLOCKED 게이팅 (D4: regime×RVOL 동적 — flag off 면 정적, 추가 fetch 0)
     session = None
     try:
         from engine.analysis.session_risk_schedule import get_session_context
-        session = get_session_context()
+        _btc_rvol = None
+        if os.getenv("CRYPTO_SESSION_DYNAMIC_ENABLED", "0").strip().lower() not in (
+            "0", "false", "no", "off", ""
+        ):
+            from engine.analysis.rvol_tod_provider import market_rvol_ratio
+            _btc_rvol = market_rvol_ratio("BTCUSDT", "15m")  # bellwether, 실패=None=중립
+        session = get_session_context(btc_rvol_ratio=_btc_rvol, resolve_events=True)
         if session.entry_permission == "BLOCKED":
             logger.info("Session BLOCKED (%s) — scan skipped", session.reason)
             return None
@@ -3616,10 +3652,22 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
             except Exception as _trend_exc:  # noqa: BLE001
                 logger.debug("monitor trend build failed: %s", _trend_exc)
 
+            # D6 (AB-0027): 현재 vol_state 사이드카 — 같은 _snap_cache 에서 추출(추가 fetch 0).
+            # chandelier trail mult 의 vol_state 적응(off/observe/enforce)에 소비.
+            _vol_state_by_symbol: Dict[str, str] = {}
+            try:
+                for _snap in _monitor_snaps:
+                    _vs = getattr(_snap, "vol_state", None)
+                    if _vs and _vs != "unknown":
+                        _vol_state_by_symbol[str(_snap.symbol).upper()] = str(_vs)
+            except Exception as _vs_exc:  # noqa: BLE001
+                logger.debug("monitor vol_state build failed: %s", _vs_exc)
+
             actions = monitor.check_and_act(
                 mark_prices,
                 atr_by_symbol=_atr_by_symbol or None,
                 trend_by_symbol=_trend_by_symbol or None,
+                vol_state_by_symbol=_vol_state_by_symbol or None,
                 # H2: freeze/TP skip 은 authority=hybrid 일 때만(mark=testnet 좌표). 그 외 None.
                 divergence_state_by_symbol=(
                     _divergence_state_by_symbol if _price_authority() == "hybrid" else None

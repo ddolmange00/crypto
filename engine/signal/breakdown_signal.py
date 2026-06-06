@@ -88,7 +88,7 @@ class BreakdownSignalEngine:
         # min/max 관대치 채택은 항상 한쪽만 적용되는 dead-input 문제 →
         # entry 는 보수적 scalp 기준, trade_style 결정 후 SL/TP 만 재조회.
         try:
-            _th_entry = _resolve_th(snapshot.symbol, "scalp", getattr(snapshot, "regime", "neutral"))
+            _th_entry = _resolve_th(snapshot.symbol, "scalp", getattr(snapshot, "regime", "neutral"), vol_state=getattr(snapshot, "vol_state", None))
             _rsi_arr = _th_entry.get("rsi_short") or [_DEFAULT_RSI_SHORT_LOW, 55]
             _rsi_low = (
                 float(_rsi_arr[0])
@@ -183,7 +183,7 @@ class BreakdownSignalEngine:
 
         # IMP-075: SL/TP는 trade_style 결정 후 resolver 재조회.
         try:
-            _th_exec = _resolve_th(snapshot.symbol, trade_style, getattr(snapshot, "regime", "neutral"))
+            _th_exec = _resolve_th(snapshot.symbol, trade_style, getattr(snapshot, "regime", "neutral"), vol_state=getattr(snapshot, "vol_state", None))
             sl_mult = float(_th_exec.get("atr_sl_mult", _DEFAULT_ATR_SL_MULT_SCALP))
             tp1_mult = float(_th_exec.get("atr_tp1_mult", 1.8))
             tp2_mult = float(_th_exec.get("atr_tp2_mult", 3.0))

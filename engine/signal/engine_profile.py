@@ -284,6 +284,15 @@ _PROFILE_EXEMPT: frozenset = frozenset({
     "AlBrooks2ndEntry",
     # Tier1 dispatcher 휴면(IMP-272 미배선, trade_log 0) — funding-cliff/OBI/liquidation 전용 차원, generic 미커버.
     "Tier1FundingCliff", "Tier1OBIExtreme", "Tier1LiquidationReentry",
+    # AB-0023 SupportDipLong (신규 역추세 dip-buy, default OFF) — _PROFILES 편입 시 entry 게이팅
+    # 변경(behavioral)이라 백테 동반 별도 IMP 까지 generic DEFAULT 의식적 사용. paper 관측용.
+    "SupportDipLong",
+    # AB-0029 VWAPBandReversion (신규 range fade, default OFF) — 동일 사유 generic DEFAULT.
+    "VWAPBandReversion",
+    # AB-0029 NakedPOCRevisit (신규 POC 자석, default OFF) — 동일 사유 generic DEFAULT.
+    "NakedPOCRevisit",
+    # AB-0029 E7 BasisExtremeFade (신규 basis 군집 fade, default OFF) — 동일 사유 generic DEFAULT.
+    "BasisExtremeFade",
 })
 
 

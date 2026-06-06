@@ -1,0 +1,164 @@
+"""AB-0023 / IMP-375 — Support dip-buy 롱 엔진 단위 테스트 (G-DIPBUY)."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from unittest.mock import MagicMock, patch
+
+from engine.analysis.key_levels import KeyLevel
+from engine.scanner.market_data import Candle, MarketSnapshot
+from engine.signal.support_dip_long_signal import (
+    SupportDipLongEngine,
+    _nearest_strong_support,
+    is_enabled,
+)
+
+_NOW = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+_PATCH = "engine.signal.support_dip_long_signal.analyze_snapshot"
+
+
+def _mock_analysis(block_long=False, score=50, sltp_mult=1.0):
+    vol = MagicMock()
+    vol.sltp_multiplier = sltp_mult
+    a = MagicMock()
+    a.verdict = "NEUTRAL"
+    a.score = score
+    a.reasons = ()
+    a.volatility = vol
+    a.block_long = block_long
+    a.block_short = False
+    return a
+
+
+def _c15(*, hammer=True, oversold=True):
+    """하락 후 마지막 해머. oversold=False 면 상승(RSI 높음)."""
+    if oversold:
+        closes = [108 - (108 - 100.5) * i / 58 for i in range(59)]
+    else:
+        closes = [100 + (110 - 100) * i / 58 for i in range(59)]  # 상승 → RSI 높음
+    out = []
+    for i, px in enumerate(closes):
+        o = closes[i - 1] if i > 0 else px
+        out.append(Candle(_NOW - timedelta(minutes=15 * (70 - i)),
+                          o, max(o, px) + 0.05, min(o, px) - 0.05, px, 1000.0))
+    last_close = 100.3 if oversold else 110.0
+    if hammer:
+        # 해머: 긴 아래꼬리 + 작은 몸통 + 위꼬리 미미
+        out.append(Candle(_NOW, last_close + 0.2, last_close + 0.25,
+                          last_close - 1.3, last_close, 1000.0))
+    else:
+        # 평범한 봉 (반전캔들 아님)
+        out.append(Candle(_NOW, last_close, last_close + 0.6,
+                          last_close - 0.6, last_close - 0.5, 1000.0))
+    return out
+
+
+def _c1h(*, bearish=True):
+    if bearish:
+        closes = [120 - (120 - 100) * i / 59 for i in range(60)]
+    else:
+        closes = [100 + (120 - 100) * i / 59 for i in range(60)]
+    return [
+        Candle(_NOW - timedelta(hours=60 - i),
+               closes[i - 1] if i > 0 else px, px + 0.5, px - 0.5, px, 1000.0)
+        for i, px in enumerate(closes)
+    ]
+
+
+def _c1d(*, pdl=100.0):
+    closes = [130, 125, 120, 115, 110, 105, 103, 101]
+    out = []
+    for i, px in enumerate(closes):
+        lo = pdl if i == len(closes) - 2 else px - 3
+        out.append(Candle(_NOW - timedelta(days=8 - i), px + 1, px + 2, lo, px, 1000.0))
+    return out
+
+
+def _snapshot(c15=None, c1h=None, c1d=None):
+    c15 = c15 if c15 is not None else _c15()
+    c1h = c1h if c1h is not None else _c1h()
+    c1d = c1d if c1d is not None else _c1d()
+    return MarketSnapshot(
+        symbol="BTCUSDT", mark_price=c15[-1].close, funding_rate=0.0001,
+        candles_15m=c15, candles_1h=c1h, candles_4h=(), candles_1d=c1d,
+    )
+
+
+def _run(snap, block_long=False):
+    with patch(_PATCH, return_value=_mock_analysis(block_long=block_long)):
+        return SupportDipLongEngine().evaluate(snap)
+
+
+def test_is_disabled_by_default():
+    assert is_enabled() is False
+
+
+def test_fires_on_support_dip():
+    sig = _run(_snapshot())
+    assert sig is not None
+    assert sig.side == "long"
+    assert sig.engine_name == "SupportDipLong"
+    assert sig.trade_style == "scalp"
+    # 논리 검증: long SL<entry, TP1>entry
+    assert sig.stop_loss < sig.entry_price
+    assert sig.take_profit_1 > sig.entry_price
+    assert sig.take_profit_2 >= sig.take_profit_1
+
+
+def test_no_fire_when_uptrend():
+    assert _run(_snapshot(c1h=_c1h(bearish=False))) is None
+
+
+def test_no_fire_when_not_oversold():
+    assert _run(_snapshot(c15=_c15(oversold=False))) is None
+
+
+def test_no_fire_without_reversal_candle():
+    assert _run(_snapshot(c15=_c15(hammer=False))) is None
+
+
+def test_no_fire_without_strong_support():
+    # PDL 을 현재가에서 멀리(10%↑) → 근접 지지선 없음
+    assert _run(_snapshot(c1d=_c1d(pdl=85.0))) is None
+
+
+def test_no_fire_when_block_long():
+    assert _run(_snapshot(), block_long=True) is None
+
+
+def test_no_fire_insufficient_candles():
+    snap = _snapshot(c15=_c15()[:30])  # 60 미만
+    assert _run(snap) is None
+
+
+# ── Codex S2 수정 회귀 가드 ────────────────────────────────────────────────────
+
+def _report(levels):
+    r = MagicMock()
+    r.levels = tuple(levels)
+    return r
+
+
+def test_support_rejects_broken_support_above_price():
+    """Codex S2-1: 지지선이 현재가 위(이탈) → 제외."""
+    above = KeyLevel(101.0, "pdl", "1d", 4)
+    assert _nearest_strong_support(_report([above]), 100.3, 0.005) is None
+
+
+def test_support_accepts_level_at_or_below_price():
+    below = KeyLevel(100.0, "pdl", "1d", 4)
+    assert _nearest_strong_support(_report([below]), 100.3, 0.005) is below
+
+
+def test_support_rejects_weak_strength():
+    """강도 2(intraday swing)는 '주요 지지선' 아님 → 제외."""
+    swing = KeyLevel(100.0, "swing_low", "intraday", 2)
+    assert _nearest_strong_support(_report([swing]), 100.3, 0.005) is None
+
+
+def test_no_fire_on_doji_only_reversal():
+    """Codex S2-2: 도지만 있는 마지막 봉(방향성 없음) → 진입 안 함."""
+    c15 = _c15()
+    # 마지막 봉을 도지로 교체(작은 몸통, 대칭 꼬리 — 해머/핀바 아님)
+    px = c15[-1].close
+    c15[-1] = Candle(c15[-1].timestamp, px, px + 1.5, px - 1.5, px + 0.02, 1000.0)
+    assert _run(_snapshot(c15=c15)) is None

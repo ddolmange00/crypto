@@ -28,12 +28,16 @@ from engine.analysis.confluence import analyze_snapshot
 from engine.analysis.indicators import adx
 from engine.analysis.technical import ema_series, rsi as calc_rsi, wilder_atr
 from engine.scanner.market_data import MarketSnapshot
+from engine.signal.threshold_resolver import (
+    resolve as _resolve_th,
+    funding_extreme_dynamic_enabled as _funding_dyn_on,
+)
 from engine.signal.trend_pullback import TradeSignal
 
 logger = logging.getLogger(__name__)
 
 
-_FUNDING_OVERHEATED = 0.0005       # ≥0.05% = 극단치
+_FUNDING_OVERHEATED = 0.0005       # AB-0027 D2: baseline fallback (resolve() funding_extreme 가 동적 override)
 _ADX_TREND_LIMIT = 25.0            # 이 이상은 추세장 → contrarian 차단
 _RSI_LONG_MAX = 75.0
 _RSI_SHORT_MIN = 25.0
@@ -47,7 +51,18 @@ class FundingContrarianSignalEngine:
     def evaluate(self, snapshot: MarketSnapshot) -> Optional[TradeSignal]:
         if snapshot.funding_rate is None:
             return None
-        if abs(snapshot.funding_rate) < _FUNDING_OVERHEATED:
+        # AB-0027 D2: regime/tier/vol_state 동적 funding 극단 임계 (flag OFF면 static 0.0005=무변경).
+        _overheated = _FUNDING_OVERHEATED
+        if _funding_dyn_on():
+            try:
+                _overheated = float(_resolve_th(
+                    snapshot.symbol, "scalp",
+                    getattr(snapshot, "regime", "neutral"),
+                    vol_state=getattr(snapshot, "vol_state", None),
+                ).get("funding_extreme", _FUNDING_OVERHEATED))
+            except Exception:  # noqa: BLE001
+                _overheated = _FUNDING_OVERHEATED
+        if abs(snapshot.funding_rate) < _overheated:
             return None
         if len(snapshot.candles_15m) < _MIN_BARS_15M:
             return None
@@ -80,7 +95,7 @@ class FundingContrarianSignalEngine:
 
         # ── 롱 과열(funding +) + 추세 약화 → SHORT 진입 ──
         if (
-            snapshot.funding_rate >= _FUNDING_OVERHEATED
+            snapshot.funding_rate >= _overheated
             and ema20_1h <= ema50_1h * 1.005   # 1h 추세 약화 (강하지 X)
             and not analysis.block_short
         ):
@@ -117,7 +132,7 @@ class FundingContrarianSignalEngine:
 
         # ── 숏 과열(funding -) + 추세 강화 → LONG 진입 ──
         if (
-            snapshot.funding_rate <= -_FUNDING_OVERHEATED
+            snapshot.funding_rate <= -_overheated
             and ema20_1h >= ema50_1h * 0.995
             and not analysis.block_long
         ):

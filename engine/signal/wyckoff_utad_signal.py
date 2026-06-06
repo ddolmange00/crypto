@@ -128,7 +128,7 @@ class WyckoffUTADEngine:
         # IMP-256: Spring 미러링 — tier × style × regime 동적 임계(IMP-075). 이전엔 UTAD 만
         # 하드코딩이라 Spring(long)과 비대칭. BTC neutral 은 default(1.5/0.3)와 동일.
         try:
-            _th = _resolve_th(snapshot.symbol, "scalp", getattr(snapshot, "regime", "neutral"))
+            _th = _resolve_th(snapshot.symbol, "scalp", getattr(snapshot, "regime", "neutral"), vol_state=getattr(snapshot, "vol_state", None))
             _vol_mult = float(_th.get("vol_mult", _UPTHRUST_VOL_MULT))
             _resolved_sl_mult = float(_th.get("atr_sl_mult", 1.50))
             _sl_atr_factor = _SL_ATR_MULT * (_resolved_sl_mult / 1.50)
