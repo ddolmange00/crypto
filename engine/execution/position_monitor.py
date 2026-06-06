@@ -242,6 +242,14 @@ class PositionMonitor:
             is_long = (position.side == PositionSide.LONG)
             side_str = "LONG" if is_long else "SHORT"
 
+            # AB-0027 D6: 청산시점 vol_state — close 레코드 exit_vol_state 로 기록(관측 전용).
+            # D6 청산게이트(chandelier/partial/maxhold)가 보는 vol_state_by_symbol.get(symbol) 와
+            # 동일 소스 → enforce 방향 검증 가능. 사이징/리스크/실행엔 무영향(순수 관측 패스스루).
+            _exit_vol_state = (
+                vol_state_by_symbol.get(symbol)
+                if vol_state_by_symbol is not None else None
+            )
+
             # ── H2 하이브리드: testnet↔mainnet divergent tick 판정 ──────────────
             # divergent(testnet 이 mainnet 과 종목별 임계 초과)면 mark 기반 mutation 보류(freeze)
             # + TP 거짓익절 skip. SL 발화는 H2 그대로(H3 에서 bounded defer). mark=testnet 좌표.
@@ -348,6 +356,15 @@ class PositionMonitor:
                                 time_stop_max_hold = _ats.effective_max_hold
                 except Exception as _ats_exc:  # noqa: BLE001 — 적응형 실패는 기존 native(보수)
                     logger.debug("adaptive_time_stop skip %s: %s", symbol, _ats_exc)
+                # D6 slice3 (AB-0027): vol_state 시간제한 적응 — ats 합성(RUNNER 확장) 後 최종 hold 에
+                # 적용. **downside-only 기본**: panic/elevated 단축(RUNNER 확장도 cut 가능 — 고변동
+                # 노출↓이 우선), calm 연장은 서브플래그 OFF(기본)면 무시(치명방향 차단). off/observe=무변경.
+                try:
+                    _mhvs = (vol_state_by_symbol.get(symbol)
+                             if vol_state_by_symbol is not None else None)
+                    time_stop_max_hold = _tb.apply_vol_state_to_max_hold(time_stop_max_hold, _mhvs)
+                except Exception:  # noqa: BLE001 — 실패 시 기존 값(보수)
+                    pass
                 # IMP-290: fill grace — 체결 후 grace 분 미만이면 TIME_STOP 유예.
                 time_stop_due = (
                     time_stop_max_hold > 0
@@ -625,7 +642,8 @@ class PositionMonitor:
                         unrealized_pnl_pct, hold_minutes,
                     )):
                         continue
-                    if self._close_full(symbol, position, mark, exit_reason=exit_reason):
+                    if self._close_full(symbol, position, mark, exit_reason=exit_reason,
+                                        exit_vol_state=_exit_vol_state):
                         direction = "롱" if is_long else "숏"
                         style_tag = f"[{position.trade_style.upper()}]"
                         actions.append(
@@ -693,7 +711,8 @@ class PositionMonitor:
                         unrealized_pnl_pct, hold_minutes,
                     ):
                         continue
-                    if self._close_full(symbol, position, mark, exit_reason="TP2_HIT"):
+                    if self._close_full(symbol, position, mark, exit_reason="TP2_HIT",
+                                        exit_vol_state=_exit_vol_state):
                         direction = "롱" if is_long else "숏"
                         style_tag = f"[{position.trade_style.upper()}]"
                         actions.append(
@@ -710,7 +729,8 @@ class PositionMonitor:
             # SL/TP2 가 실제 발화했으면 위에서 continue 되어 여기 안 옴(정확 attribution).
             # defer 판정은 상단(ratchet 前)서 이미 1회 완료 → 여기선 재호출 안 함(PnL-neutral).
             if time_stop_due:
-                if self._close_full(symbol, position, mark, exit_reason="TIME_STOP"):
+                if self._close_full(symbol, position, mark, exit_reason="TIME_STOP",
+                                    exit_vol_state=_exit_vol_state):
                     direction = "롱" if is_long else "숏"
                     style_tag = f"[{position.trade_style.upper()}]"
                     actions.append(
@@ -749,6 +769,23 @@ class PositionMonitor:
                         if position.trade_style == TradeStyle.SWING
                         else self._settings.scalp_tp1_qty_pct
                     )
+                    # D6 slice2 (AB-0027): vol_state 로 partial pct 적응(panic 더 잠금/calm 덜).
+                    # off/observe → 무변경. 라이브 partial 경로(여기)에만 적용 — standalone
+                    # apply_partial_tp1 은 미사용(double-scale 방지). 현재 vol_state.
+                    try:
+                        from engine.execution.partial_exit import apply_vol_state_to_partial_pct
+                        _pvs = (vol_state_by_symbol.get(symbol)
+                                if vol_state_by_symbol is not None else None)
+                        tp1_ratio = apply_vol_state_to_partial_pct(tp1_ratio, _pvs)
+                    except Exception:  # noqa: BLE001 — 실패 시 무변경
+                        pass
+                    # Codex S1(D6): 라이브 partial pct 안전 가드 — settings(scalp/swing_tp1_qty_pct)
+                    # 가 미검증이라 오설정(NaN/≤0/≥1.0) 시 NaN qty·전량청산 가능. **partial 은 본질상
+                    # runner 를 남겨야** 하므로 ≥1.0 → 0.99(TP2 runner 보존 불변식). 정상 0.50/0.33 무영향.
+                    if not (math.isfinite(tp1_ratio) and tp1_ratio > 0):
+                        tp1_ratio = 0.30   # NaN/≤0 → 기본값
+                    elif tp1_ratio >= 1.0:
+                        tp1_ratio = 0.99   # 전량청산 masquerade 차단 — 최소 1% runner 보존
                     close_qty = position.quantity * tp1_ratio
                     old_sl = position.stop_loss
                     tp1_val = position.take_profit_1
@@ -768,6 +805,7 @@ class PositionMonitor:
                         symbol, position, mark, close_qty,
                         exit_reason="TP1_HIT", mark_partial_tp1=True,  # IMP-367 원자 영속
                         be_stop_loss=_be_sl,
+                        exit_vol_state=_exit_vol_state,
                     ):
                         position.tp1_hit = True
                         position.partial_tp1_done = True  # SSOT flag (cranky-wilbur Phase A)
@@ -947,7 +985,8 @@ class PositionMonitor:
                         )
                         self._record_response(
                             symbol, position, action="CHANDELIER", trigger="ATR trail",
-                            mark=mark, keys=_resp_keys, old_sl=_old_sl, new_sl=position.stop_loss)
+                            mark=mark, keys=_resp_keys, old_sl=_old_sl, new_sl=position.stop_loss,
+                            details={"vol_state": _vs} if _vs else None)  # D6: cohort 연결
 
         return actions
 
@@ -990,6 +1029,7 @@ class PositionMonitor:
         position,
         mark: float,
         exit_reason: str = "FULL_CLOSE",
+        exit_vol_state: str | None = None,  # AB-0027 D6: 청산시점 vol_state(관측 패스스루)
     ) -> bool:
         try:
             close_side = OrderSide.SELL if position.side == PositionSide.LONG else OrderSide.BUY
@@ -1016,7 +1056,8 @@ class PositionMonitor:
                 self._risk_engine.record_trade_result(result.fill.realized_pnl)
             # IMP-064a: trade_logger exit 후크 (full close).
             if ok and self._trade_logger is not None and result.fill is not None:
-                self._log_exit(symbol, position, result.fill, trigger_price=mark, exit_reason=exit_reason)
+                self._log_exit(symbol, position, result.fill, trigger_price=mark, exit_reason=exit_reason,
+                               exit_vol_state=exit_vol_state)
             return ok
         except Exception as exc:  # noqa: BLE001
             logger.error("close_full failed %s: %s", symbol, exc)
@@ -1031,6 +1072,7 @@ class PositionMonitor:
         exit_reason: str = "PARTIAL_CLOSE",
         mark_partial_tp1: bool = False,
         be_stop_loss: float | None = None,
+        exit_vol_state: str | None = None,  # AB-0027 D6: 청산시점 vol_state(관측 패스스루)
     ) -> bool:
         try:
             close_side = OrderSide.SELL if position.side == PositionSide.LONG else OrderSide.BUY
@@ -1070,6 +1112,7 @@ class PositionMonitor:
                     partial=True,
                     trigger_price=mark,
                     exit_reason=exit_reason,
+                    exit_vol_state=exit_vol_state,
                 )
             return ok
         except Exception as exc:  # noqa: BLE001
@@ -1084,8 +1127,12 @@ class PositionMonitor:
         partial: bool = False,
         trigger_price: float | None = None,
         exit_reason: str = "",
+        exit_vol_state: str | None = None,
     ) -> None:
         """IMP-064a: exit 측 trade_logger 기록.
+
+        AB-0027 D6: exit_vol_state(청산시점 vol_state) 를 close 레코드에 전달 — D6 청산게이트
+        enforce 방향 검증용 cohort 키(opener 의 entry-time vol_state 와 분리). 순수 관측 패스스루.
 
         signal=position.signal_engine 으로 저장하여 entry와 페어 매칭 시 동일
         engine_name 으로 집계 가능. 실패해도 거래 흐름 차단 X (warning만).
@@ -1115,6 +1162,7 @@ class PositionMonitor:
                 fee=getattr(fill, "fee", None),
                 slippage_bps=getattr(fill, "slippage_bps", None),
                 exit_reason=exit_reason or ("PARTIAL_CLOSE" if partial else "FULL_CLOSE"),
+                exit_vol_state=exit_vol_state,  # AB-0027 D6: 청산시점 vol_state(close 레코드 전용)
                 leverage=_lev,
                 trade_style=_style,
             )

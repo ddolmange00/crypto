@@ -69,11 +69,16 @@ def test_detect_empty_book_returns_none():
 
 # ── flag default OFF ────────────────────────────────────────────────────
 
-def test_engine_default_off():
+def test_engine_default_off(monkeypatch):
+    # 정책 2026-06-07(OFF금지): 검증 엔진 default ON. 명시 0 일 때만 OFF.
+    monkeypatch.delenv("CRYPTO_LIQUIDITY_GAP_ENABLED", raising=False)
+    assert is_enabled() is True
+    monkeypatch.setenv("CRYPTO_LIQUIDITY_GAP_ENABLED", "0")
     assert is_enabled() is False
 
 
-def test_engine_returns_none_when_disabled():
+def test_engine_returns_none_when_disabled(monkeypatch):
+    monkeypatch.setenv("CRYPTO_LIQUIDITY_GAP_ENABLED", "0")  # 정책 2026-06-07: default ON → 명시 0 으로 disabled 검증
     eng = LiquidityGapSignalEngine()
     snap = _snap_with_book({
         "ask_prices": [100.0, 100.5], "ask_volumes": [10, 10],

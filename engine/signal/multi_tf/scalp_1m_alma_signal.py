@@ -65,7 +65,7 @@ _STOCH_LOW = 20.0
 
 
 def is_enabled() -> bool:
-    raw = os.getenv("CRYPTO_ALMA_STOCH_ENABLED", "0")
+    raw = os.getenv("CRYPTO_ALMA_STOCH_ENABLED", "1")
     return raw.strip().lower() not in ("0", "false", "no", "off", "")
 
 

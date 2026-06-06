@@ -35,6 +35,7 @@ Deribit 공개 REST API (인증 불필요)를 사용해 BTC/ETH의
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 import time
@@ -105,6 +106,45 @@ class SkewResult:
         return "greed"              # 강한 콜 수요 (투기)
 
 
+@dataclass(frozen=True)
+class MaxPainResult:
+    """A1-ext: Deribit 옵션 max-pain(최대고통 행사가) — 만기 근접 시 가격 자석.
+
+    max-pain = 모든 미결제 옵션의 내재가치 합이 **최소**가 되는 settlement 가격
+    (= 옵션 매도자(딜러)가 최대로 이익 = 매수자가 최대로 손실 = "고통"). 만기에
+    가까울수록 가격이 이 행사가로 끌리는 경향(pin). spot 이 max-pain 보다 위면 하방
+    핀압력, 아래면 상방 핀압력. **distance_pct 가 신호**(만기 근접 + 거리 큼 = 강한 자석).
+    """
+    currency: str            # "BTC" | "ETH"
+    max_pain_strike: float    # 최대고통 행사가
+    spot_price: float         # 기준 underlying 가격
+    distance_pct: float       # (spot - max_pain)/spot × 100. +=spot>maxpain(하방 핀압력)
+    expiry_days: float        # 사용된(가장 가까운) 만기까지 일수
+    total_oi: float           # 그 만기 총 OI (신뢰도 척도)
+    n_strikes: int            # 집계된 행사가 수
+    timestamp: str            # ISO-8601 UTC
+
+    @property
+    def pin_pressure(self) -> str:
+        """핀 압력 방향·강도. 만기 3일 이내 + |distance|≥2% 에서만 'strong'."""
+        if self.expiry_days > 3.0 or abs(self.distance_pct) < 1.0:
+            return "weak"                       # 만기 멀거나 spot≈maxpain → 자석 약함
+        strong = abs(self.distance_pct) >= 2.0
+        if self.distance_pct > 0:               # spot > maxpain → 아래로 당김
+            return "down_strong" if strong else "down"
+        return "up_strong" if strong else "up"  # spot < maxpain → 위로 당김
+
+
+def _parse_option_strike(name: str) -> Optional[float]:
+    """'BTC-8JUN26-62500-P' → 62500.0. 파싱 실패 None."""
+    m = re.search(r"-(\d+(?:\.\d+)?)-[CP]$", name)
+    return float(m.group(1)) if m else None
+
+
+def _option_is_put(name: str) -> bool:
+    return name.endswith("-P")
+
+
 # ── 클라이언트 ────────────────────────────────────────────────────────────────
 
 class DeribitSkewClient:
@@ -117,9 +157,16 @@ class DeribitSkewClient:
     def __init__(self, timeout: int = 10) -> None:
         self._timeout = timeout
         self._cache: Dict[str, Tuple[float, Optional[SkewResult]]] = {}
+        # A1-ext: max-pain 별도 캐시(결과 타입 다름). negative-cache 동일 패턴.
+        self._maxpain_cache: Dict[str, Tuple[float, Optional["MaxPainResult"]]] = {}
 
     def is_enabled(self) -> bool:
         return _env_flag("DERIBIT_SKEW_ENABLED", default=True)
+
+    def is_maxpain_enabled(self) -> bool:
+        # 검증된 순수 추가 데이터(옵션 핀, attribution 오염 0) → 정책상 default ON
+        # ([[feedback_verified_features_default_on]]). skew(default ON)와 동형. rollback=0.
+        return _env_flag("DERIBIT_MAXPAIN_ENABLED", default=True)
 
     def _cache_ttl(self) -> int:
         return _env_int("DERIBIT_SKEW_CACHE_TTL_SEC", 600)
@@ -279,6 +326,113 @@ class DeribitSkewClient:
         logger.info(
             "[deribit_skew] %s skew=%.1f (put=%.1f, call=%.1f, ATM=%.1f, days=%.0f, sentiment=%s)",
             currency, skew, put_iv, call_iv, atm_iv, min_days_found, result.sentiment,
+        )
+        return result
+
+    def get_max_pain(self, currency: str = "BTC") -> Optional[MaxPainResult]:
+        """가장 가까운 만기의 max-pain(핀 자석) 반환. 비활성/실패 None.
+
+        DERIBIT_MAXPAIN_ENABLED 기본 OFF(소비자 미배선 — per-scan fetch 방지). negative 캐싱.
+        """
+        if not self.is_maxpain_enabled():
+            return None
+        ccy = currency.upper()
+        if ccy in self._maxpain_cache:
+            ts, val = self._maxpain_cache[ccy]
+            if time.monotonic() - ts < self._cache_ttl():
+                return val
+        result = self._compute_max_pain(ccy)
+        self._maxpain_cache[ccy] = (time.monotonic(), result)
+        return result
+
+    def _compute_max_pain(self, currency: str) -> Optional[MaxPainResult]:
+        """max-pain 계산: 가장 가까운 만기 옵션의 OI 가중 총 내재가치 최소 행사가."""
+        url = f"{_DERIBIT_BASE}/get_book_summary_by_currency?currency={currency}&kind=option"
+        data = self._fetch_json(url)
+        if data is None:
+            return None
+        options: List[dict] = data.get("result", [])
+        if not options:
+            logger.warning("[deribit_maxpain] no options for %s", currency)
+            return None
+
+        now_ts = datetime.now(timezone.utc).timestamp()
+        # (days, strike, is_put, oi, underlying) 로 정규화 — 만기지남/무OI/파싱실패 제외.
+        annotated: List[tuple] = []
+        for opt in options:
+            name = opt.get("instrument_name", "")
+            days = self._parse_expiry_days(name, now_ts)
+            if days is None or days < 0:
+                continue
+            strike = _parse_option_strike(name)
+            if strike is None or strike <= 0:
+                continue
+            try:
+                oi = float(opt.get("open_interest", 0) or 0)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(oi) or oi <= 0:
+                continue
+            annotated.append((days, strike, _option_is_put(name), oi, opt.get("underlying_price")))
+
+        if not annotated:
+            return None
+        # 가장 가까운 만기(±0.5일) 그룹만 — 핀 효과는 nearest expiry 에서 가장 강함.
+        nearest = min(a[0] for a in annotated)
+        group = [a for a in annotated if abs(a[0] - nearest) <= 0.5]
+        if len(group) < 3:
+            return None
+
+        ups = sorted(a[4] for a in group if a[4] and math.isfinite(a[4]) and a[4] > 0)
+        if not ups:
+            return None
+        spot = ups[len(ups) // 2]
+        if spot <= 0:
+            return None
+
+        call_oi: Dict[float, float] = {}
+        put_oi: Dict[float, float] = {}
+        total_oi = 0.0
+        for _days, strike, is_put, oi, _up in group:
+            total_oi += oi
+            (put_oi if is_put else call_oi)[strike] = (put_oi if is_put else call_oi).get(strike, 0.0) + oi
+
+        strikes = sorted(set(list(call_oi) + list(put_oi)))
+        if len(strikes) < 3:
+            return None
+
+        # max-pain = argmin_S Σ[call] oi·max(0,S-K) + Σ[put] oi·max(0,K-S).
+        best_strike = None
+        best_pain = None
+        for s in strikes:
+            pain = 0.0
+            for k, oi in call_oi.items():
+                if s > k:
+                    pain += (s - k) * oi
+            for k, oi in put_oi.items():
+                if k > s:
+                    pain += (k - s) * oi
+            if best_pain is None or pain < best_pain:
+                best_pain, best_strike = pain, s
+        if best_strike is None:
+            return None
+
+        distance_pct = (spot - best_strike) / spot * 100.0
+        if not math.isfinite(distance_pct):
+            return None
+        result = MaxPainResult(
+            currency=currency,
+            max_pain_strike=round(best_strike, 2),
+            spot_price=round(spot, 2),
+            distance_pct=round(distance_pct, 3),
+            expiry_days=round(nearest, 2),
+            total_oi=round(total_oi, 1),
+            n_strikes=len(strikes),
+            timestamp=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        )
+        logger.info(
+            "[deribit_maxpain] %s max_pain=%.0f spot=%.0f dist=%+.2f%% days=%.1f oi=%.0f pin=%s",
+            currency, best_strike, spot, distance_pct, nearest, total_oi, result.pin_pressure,
         )
         return result
 

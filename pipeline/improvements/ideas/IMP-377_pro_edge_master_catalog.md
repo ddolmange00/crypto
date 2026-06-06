@@ -17,9 +17,9 @@
 | D3 | ✅**RVOL time-of-day** | avg20 정적 → 동일UTC시각·요일군 중앙값 (실측 시즌성 4.6x). observe 활성, wave-1 3엔진. Codex S0/S1=0 | rvol_tod_provider(완료) + 브레이크아웃 엔진 | high |
 | D4 | ✅session entry_permission/liquidity | 시각 if-chain 정적 → regime×RVOL 동적 ±1(정적 ~20% 오류 실측). observe 활성, Codex S0/S1=0. 동적은 BLOCK X(이벤트만) | session_risk_schedule + bot 배선(완료) | high |
 | D5 | ✅vol-targeting 사이징 | vol_state 이산 리스크예산 배수(inverse-ATR 이중계산 회피=step function). observe 활성, downside-first, Codex S0/S1=0 | vol_target_sizing(완료)+executor combined_mult | high |
-| D6 | 적응형청산 vol-state | partial/chandelier/max_hold 고정 → signal×regime×vol_state | adaptive_exit 모듈 + threshold_resolver | medium |
+| D6 | ✅적응형청산 vol-state | partial/chandelier/max_hold → vol_state 적응. **3슬라이스 전부 observe 활성**(chandelier+partial+maxhold, SSOT 재사용·하드클램프·치명방향 2층차단·Codex S0/S1=0) | chandelier_stop+partial_exit+triple_barrier+threshold_resolver(완료) | medium |
 | D7 | OBI 임계 | \|OBI\|≥0.5 고정·항상 follow → depth정규화 + momentum/MR 모드 | Tier1OBIExtreme + regime | medium |
-| D8 | correlation/heat/cap | regime-static → regime별 heat·cap·ρ·전환윈도우 | risk_engine + correlation_guard | high |
+| D8 | 🔶correlation/heat/cap | regime별 heat·cap·ρ·전환윈도우. **slice1=concurrent+single_symbol observe 활성**(TIGHTEN-ONLY·루즈닝 4중게이트·Codex S0/S1=0). correlation 미터치(IMP-075). heat/window 후속 | risk_engine(완료) | high |
 | D9 | OI 동적 | change_pct만 → 절대 OI 시계열 + ΔOI 동적임계 | binance_live_client + snapshot | medium |
 
 ## 2. 신규 고-엣지 엔진 (evaluate→TradeSignal, default OFF, paper 관측)

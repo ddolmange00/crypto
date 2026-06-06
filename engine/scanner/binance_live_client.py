@@ -381,6 +381,61 @@ class BinanceLiveClient:
         self._set_cache(key, ratio)
         return ratio
 
+    def get_top_trader_long_short_ratio(
+        self, symbol: str, period: str = "5m"
+    ) -> Optional[float]:
+        """A5: **top-trader position** long/short ratio (`topLongShortPositionRatio`).
+
+        globalLongShortAccountRatio(get_long_short_ratio) 는 전체 계정수 기준 — 소액 군중.
+        topLongShortPositionRatio 는 **상위 트레이더의 포지션 규모** 기준 = "스마트머니" 노출.
+        둘의 괴리(군중 long ↔ 상위 short)가 crowded-positioning/squeeze 셋업의 핵심 신호.
+
+        반환: longShortRatio (>1 = 상위 트레이더 net-long). 데이터 없음/비유한 → None.
+        """
+        key = f"top_lsr:{symbol}:{period}"
+        cached = self._get_cache(key)
+        if cached is not None:
+            return cached
+        params = f"symbol={symbol}&period={period}&limit=1"
+        raw = self._get(f"/futures/data/topLongShortPositionRatio?{params}")
+        if not raw:
+            return None
+        ratio = float(raw[0].get("longShortRatio", 0) or 0)
+        if not math.isfinite(ratio) or ratio <= 0:
+            return None
+        self._set_cache(key, ratio)
+        return ratio
+
+    def get_taker_buy_sell_ratio(
+        self, symbol: str, period: str = "5m"
+    ) -> Optional[float]:
+        """A5: 공격적 taker buy/sell 비율 (`takerlongshortRatio`) — CVD proxy.
+
+        buySellRatio = takerBuyVol / takerSellVol. >1 = 능동 매수(시장가 buy) 우세,
+        <1 = 능동 매도 우세. 가짜돌파(숏커버 vs 신규매수) 구분·진입 타이밍 컨텍스트.
+
+        반환: buySellRatio (없으면 buyVol/sellVol 로 폴백 산출). 비유한/0분모 → None.
+        """
+        key = f"taker_bsr:{symbol}:{period}"
+        cached = self._get_cache(key)
+        if cached is not None:
+            return cached
+        params = f"symbol={symbol}&period={period}&limit=1"
+        raw = self._get(f"/futures/data/takerlongshortRatio?{params}")
+        if not raw:
+            return None
+        row = raw[0]
+        ratio = float(row.get("buySellRatio", 0) or 0)
+        if not math.isfinite(ratio) or ratio <= 0:
+            # 폴백: buyVol/sellVol 직접 산출(필드명 변동/0 방어).
+            buy = float(row.get("buyVol", 0) or 0)
+            sell = float(row.get("sellVol", 0) or 0)
+            if not math.isfinite(buy) or not math.isfinite(sell) or sell <= 0:
+                return None
+            ratio = buy / sell
+        self._set_cache(key, ratio)
+        return ratio
+
     def get_symbol_filters(self, symbol: str) -> Dict[str, float]:
         """Binance Futures exchangeInfo에서 symbol 필터를 반환한다.
 

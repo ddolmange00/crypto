@@ -66,7 +66,7 @@ def _sl_atr_factor() -> float:
 
 def is_enabled() -> bool:
     """default OFF — 신규 역추세 엔진. paper 관측 후 활성."""
-    return os.environ.get("CRYPTO_SUPPORT_DIP_LONG_ENABLED", "0").strip().lower() not in (
+    return os.environ.get("CRYPTO_SUPPORT_DIP_LONG_ENABLED", "1").strip().lower() not in (
         "0", "false", "no", "off", "",
     )
 

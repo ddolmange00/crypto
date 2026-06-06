@@ -263,6 +263,13 @@ class Settings:
             raise ConfigurationError("swing_pyramid_leg1_qty_pct must be in (0, 1]")
         if not 0 < self.swing_pyramid_leg2_qty_pct <= 1:
             raise ConfigurationError("swing_pyramid_leg2_qty_pct must be in (0, 1]")
+        # TP1 부분익절 비율: (0, 1) 개구간. >=1.0 은 전량청산 masquerade(runner 파괴),
+        # NaN/Inf 는 미정의 close qty. (not 0 < x < 1 관용구는 NaN/Inf 비교가 False라
+        # 자연히 reject — max_risk_per_trade_pct 등 기존 검증과 동일 스타일.)
+        if not 0 < self.scalp_tp1_qty_pct < 1:
+            raise ConfigurationError("scalp_tp1_qty_pct must be in (0, 1)")
+        if not 0 < self.swing_tp1_qty_pct < 1:
+            raise ConfigurationError("swing_tp1_qty_pct must be in (0, 1)")
         # IMP-035 진입 차단 시간대: 둘 다 None이거나 둘 다 0~23 정수
         ebs, ebe = self.entry_block_utc_hour_start, self.entry_block_utc_hour_end
         if (ebs is None) != (ebe is None):

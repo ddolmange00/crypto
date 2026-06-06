@@ -87,6 +87,17 @@ def test_mult_master_gate_off_is_base(monkeypatch):
     assert _apply_vol_state_to_mult(3.0, "panic", _P()) == 3.0   # factor 1.0 → base
 
 
+def test_clamp_hardcoded_immune_to_env_bounds(monkeypatch):
+    """Codex S1(2회): D6 mult 클램프는 **하드코딩 [1.0,4.0]** — 어떤 CRYPTO_TRAIL_MULT_* 도 못 뚫음."""
+    monkeypatch.setenv("CRYPTO_VOL_STATE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_EXIT_VOL_CHANDELIER_MODE", "enforce")
+    # 모든 오설정/widening 시도 → panic 4.8 은 항상 4.0 으로 clamp.
+    for mn, mx in [("5", "4"), ("1", "0"), ("0", "10"), ("nan", "10"), ("0.1", "10"), ("1", "10")]:
+        monkeypatch.setenv("CRYPTO_TRAIL_MULT_MIN", mn)
+        monkeypatch.setenv("CRYPTO_TRAIL_MULT_MAX", mx)
+        assert _apply_vol_state_to_mult(3.0, "panic", _P()) == pytest.approx(4.0), (mn, mx)
+
+
 # ── apply_chandelier_trailing 통합 ───────────────────────────────────
 def test_rollback_identity_off_equals_no_volstate(monkeypatch):
     """off mode + vol_state='panic' → vol_state 없이 호출한 것과 동일 SL(byte-identical)."""

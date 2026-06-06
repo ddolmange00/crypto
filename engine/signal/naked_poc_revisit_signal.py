@@ -51,7 +51,7 @@ def _min_dist_atr() -> float:
 
 
 def is_enabled() -> bool:
-    return os.environ.get("CRYPTO_NAKED_POC_ENABLED", "0").strip().lower() not in (
+    return os.environ.get("CRYPTO_NAKED_POC_ENABLED", "1").strip().lower() not in (
         "0", "false", "no", "off", "",
     )
 

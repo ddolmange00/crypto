@@ -55,6 +55,7 @@ _KNOWN_ENGINES: tuple[str, ...] = (
     "AlBrooks2ndEntry",
     "BasisExtremeFade",
     "Breakdown",
+    "CrowdFade",
     "CVDDivergence",
     "CrowdedSqueeze",
     "Day15m",

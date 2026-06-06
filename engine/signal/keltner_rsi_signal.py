@@ -77,7 +77,7 @@ def _env_flag(name: str, default: bool = False) -> bool:
 
 
 def is_enabled() -> bool:
-    return _env_flag("CRYPTO_KELTNER_RSI_ENABLED", default=False)
+    return _env_flag("CRYPTO_KELTNER_RSI_ENABLED", default=True)
 
 
 class KeltnerRSISignalEngine:

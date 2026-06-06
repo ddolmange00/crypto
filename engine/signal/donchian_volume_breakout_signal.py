@@ -68,7 +68,7 @@ def _env_int(name: str, default: int) -> int:
 
 
 def is_enabled() -> bool:
-    return _env_flag("CRYPTO_DONCHIAN_VOLUME_ENABLED", default=False)
+    return _env_flag("CRYPTO_DONCHIAN_VOLUME_ENABLED", default=True)
 
 
 def _avg_volume(candles: Sequence[Candle], period: int = 20) -> float:

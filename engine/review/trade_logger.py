@@ -107,6 +107,8 @@ def log_trade(
     fill_vs_trigger_bps: Optional[float] = None,
     volatility_atr_pct: Optional[float] = None,
     volatility_zone: Optional[str] = None,
+    vol_state: Optional[str] = None,
+    exit_vol_state: Optional[str] = None,
     entry_reason: str = "",
     exit_reason: str = "",
     regime: str = "",
@@ -211,6 +213,8 @@ def log_trade(
             slippage_bps=slippage_bps,
             volatility_atr_pct=volatility_atr_pct,
             volatility_zone=volatility_zone,
+            vol_state=vol_state,
+            exit_vol_state=exit_vol_state,
             entry_reason=entry_reason,
             exit_reason=exit_reason,
             opener=opener,
@@ -239,6 +243,8 @@ def _attach_quality_fields(
     slippage_bps: Optional[float] = None,
     volatility_atr_pct: Optional[float] = None,
     volatility_zone: Optional[str] = None,
+    vol_state: Optional[str] = None,
+    exit_vol_state: Optional[str] = None,
     entry_reason: str = "",
     exit_reason: str = "",
     opener: Optional[dict] = None,
@@ -276,6 +282,24 @@ def _attach_quality_fields(
                 if volatility_zone is not None and volatility_zone != ""
                 else inherited.get("volatility_zone", "")
             )
+        # AB-0026 D1: **진입시점** vol_state(calm/normal/elevated/panic). 전 심볼 기록
+        # (volatility_zone 과 동축) → cohort_performance_report --by vol_state 가능.
+        # ⚠️ 범위(Codex S2): 이건 entry-time 값 → **D5 사이징·AB-0031 진입게이트** 검증엔 정합.
+        # **D6 청산게이트**(chandelier/partial/maxhold)는 *청산시점* vol_state 를 보므로 이 필드로
+        # 검증 불가(별도 exit_vol_state 필요). D8 은 regime 기반(--by regime). opener 보유 시 close 상속.
+        _vs = (vol_state if vol_state else inherited.get("vol_state", ""))
+        if "vol_state" not in entry and _vs:
+            entry["vol_state"] = str(_vs)
+        # AB-0027 D6: **청산시점** vol_state(exit_vol_state) — close 레코드에만 기록.
+        # ⚠️ opener 상속 금지(이건 *청산 순간* 값, entry-time vol_state 와 별개). D6 청산게이트
+        # (chandelier/partial/maxhold)는 position_monitor.vol_state_by_symbol 의 청산시점 값을 보므로
+        # entry-time vol_state 로는 enforce 방향 검증 불가 → 별도 필드. cohort --by exit_vol_state.
+        # opener(진입)에는 exit_vol_state 가 None 으로만 들어와 미기록 → 진입/청산 분리 보존.
+        # Codex S3 하드닝: caller 규율(only _log_exit 가 전달)에 더해 callee 도 close-only 를 구조
+        # 강제 — exit_reason 부재(=opener/비청산)면 exit_vol_state 무시. _log_exit 는 모든 close
+        # 경로에서 exit_reason 을 non-empty(FULL_CLOSE/PARTIAL_CLOSE fallback)로 보장하므로 회귀 0.
+        if "exit_vol_state" not in entry and exit_vol_state and exit_reason:
+            entry["exit_vol_state"] = str(exit_vol_state)
 
     if symbol not in MAJOR_ALT_QUALITY_SYMBOLS:
         return
@@ -840,6 +864,8 @@ class TradeLogger:
         fill_vs_trigger_bps: Optional[float] = None,
         volatility_atr_pct: Optional[float] = None,
         volatility_zone: Optional[str] = None,
+        vol_state: Optional[str] = None,
+        exit_vol_state: Optional[str] = None,
         entry_reason: str = "",
         exit_reason: str = "",
         regime: str = "",
@@ -953,6 +979,8 @@ class TradeLogger:
                 slippage_bps=slippage_bps,
                 volatility_atr_pct=volatility_atr_pct,
                 volatility_zone=volatility_zone,
+                vol_state=vol_state,
+                exit_vol_state=exit_vol_state,
                 entry_reason=entry_reason,
                 exit_reason=exit_reason,
                 opener=opener,

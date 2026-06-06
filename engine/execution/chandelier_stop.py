@@ -24,6 +24,7 @@ env 게이트:
 from __future__ import annotations
 
 import logging
+import math
 import os
 from typing import Optional
 
@@ -33,6 +34,13 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_ATR_MULT = 3.0
 
+# 하드코딩 trail-mult 안전 천장/바닥 (env 로 못 뚫음 — fail-open 차단). 두 경로 공용:
+#   ① D6 vol-adjusted mult (_apply_vol_state_to_mult): vol factor 곱의 최종 clamp.
+#   ② LLM 동적 mult (resolve_position_mult): env bound(CRYPTO_TRAIL_MULT_*) 오설정 시
+#      fail-closed fallback. 둘 다 어떤 env 로도 이 범위를 벗어나지 못한다.
+_D6_MULT_FLOOR = 1.0
+_D6_MULT_CEIL = 4.0
+
 
 def _env_float(name: str, default: float) -> float:
     raw = os.getenv(name)
@@ -40,7 +48,7 @@ def _env_float(name: str, default: float) -> float:
         return default
     try:
         v = float(raw)
-        if v != v or v <= 0:  # NaN / <=0
+        if not math.isfinite(v) or v <= 0:  # NaN / ±inf / <=0
             return default
         return v
     except (TypeError, ValueError):
@@ -80,7 +88,8 @@ def resolve_position_mult(position: Position, fallback: float) -> float:
     - dynamic OFF 또는 attr 부재 → fallback
     - attr 값이 비양수/NaN → fallback (조용한 무시, 로그 1회)
     - attr 값이 안전 bound [CRYPTO_TRAIL_MULT_MIN, CRYPTO_TRAIL_MULT_MAX]
-      바깥이면 clamp 후 사용 (LLM 오작동 방어)
+      바깥이면 clamp 후 사용 (LLM 오작동 방어). bound env 오설정(MIN>=MAX 등)이면
+      하드코딩 [_D6_MULT_FLOOR, _D6_MULT_CEIL]=[1.0,4.0] 로 fail-closed clamp (fail-open 차단).
     """
     if not dynamic_mult_enabled():
         return fallback
@@ -91,13 +100,16 @@ def resolve_position_mult(position: Position, fallback: float) -> float:
         v = float(raw)
     except (TypeError, ValueError):
         return fallback
-    if v != v or v <= 0:  # NaN / non-positive
+    if not math.isfinite(v) or v <= 0:  # NaN / ±inf / non-positive
         return fallback
     lo = _env_float("CRYPTO_TRAIL_MULT_MIN", 1.0)
     hi = _env_float("CRYPTO_TRAIL_MULT_MAX", 4.0)
-    if lo > 0 and hi > lo:
-        return max(lo, min(hi, v))
-    return v
+    if not (lo > 0 and hi > lo):
+        # env bound 오설정(MIN>=MAX 역전 등) → 무클램프 반환 fail-OPEN 방지.
+        # 하드코딩 안전 bound 로 강등(fail-closed) — clamp 가 항상 적용됨을 보장.
+        # (D6 vol 경로와 동일 천장/바닥. _env_float 가 개별값 NaN/<=0 은 이미 default 로 치환.)
+        lo, hi = _D6_MULT_FLOOR, _D6_MULT_CEIL
+    return max(lo, min(hi, v))
 
 
 def compute_chandelier_sl(
@@ -130,7 +142,7 @@ def compute_chandelier_sl(
         return None
     if re <= 0 or a <= 0 or m <= 0:
         return None
-    if a != a or re != re or m != m:  # NaN 가드
+    if not (math.isfinite(re) and math.isfinite(a) and math.isfinite(m)):  # NaN/±inf 가드
         return None
     side_norm = str(side).lower()
     if side_norm == "long":
@@ -180,7 +192,7 @@ def update_position_sl_ratchet(position: Position, new_sl: float) -> bool:
         ns = float(new_sl)
     except (TypeError, ValueError):
         return False
-    if ns != ns or ns <= 0:  # NaN / <=0
+    if not math.isfinite(ns) or ns <= 0:  # NaN / ±inf / <=0
         return False
     is_long = position.side == PositionSide.LONG
     current = position.stop_loss
@@ -225,13 +237,12 @@ def _apply_vol_state_to_mult(
         return base_mult
     if not (factor == factor and factor > 0) or factor == 1.0:
         return base_mult
-    # defense-in-depth clamp [TRAIL_MULT_MIN, TRAIL_MULT_MAX] — resolve_position_mult 는 LLM attr
-    # 경로에만 clamp 하므로(fallback 미클램프) 여기서 직접 bound (codex_required 위험 math).
-    adjusted = base_mult * factor
-    lo = _env_float("CRYPTO_TRAIL_MULT_MIN", 1.0)
-    hi = _env_float("CRYPTO_TRAIL_MULT_MAX", 4.0)
-    if lo > 0 and hi > lo:
-        adjusted = max(lo, min(hi, adjusted))
+    # defense-in-depth clamp — **하드코딩 [1.0, 4.0]** (codex_required 위험 math 자기완결 안전).
+    # Codex S1(2회): env-tunable bound(CRYPTO_TRAIL_MULT_*) 재사용은 _env_float 의 raw-invalid
+    # 소실(MIN=0/nan→1.0 sanitize) + 오설정(MAX=10) 으로 vol-adjusted mult 가 4.8 통과하는 fail-open
+    # 경로가 남는다. D6 vol factor 의 안전 천장은 어떤 env 로도 못 뚫게 하드코딩(계획 §5 의도).
+    # 일반 trail bound(LLM override 경로)는 downstream resolve_position_mult 가 별도 관할.
+    adjusted = max(_D6_MULT_FLOOR, min(_D6_MULT_CEIL, base_mult * factor))
     _sym = getattr(position, "symbol", "?")
     if mode == "observe":
         logger.info("[exit_vol] chandelier %s mult %.2f->%.2f vol=%s (observe, 무적용)",

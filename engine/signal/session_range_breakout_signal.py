@@ -76,7 +76,7 @@ def _env_hour(name: str, default: int) -> int:
 
 
 def is_enabled() -> bool:
-    return _env_flag("CRYPTO_SESSION_RANGE_BREAKOUT_ENABLED", default=False)
+    return _env_flag("CRYPTO_SESSION_RANGE_BREAKOUT_ENABLED", default=True)
 
 
 def _as_utc(ts: datetime) -> datetime:

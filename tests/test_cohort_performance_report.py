@@ -17,12 +17,15 @@ def _opener(oid, *, qty=1.0, price=100.0, sl=98.0, tp1=103.0, tp2=106.0,
 
 
 def _closer(cid, oid, *, qty=1.0, price=102.0, exit_reason="TRAILING_SL_HIT",
-            mfe_pct=2.5, ts="2026-06-01T00:30:00+09:00"):
-    return {
+            mfe_pct=2.5, ts="2026-06-01T00:30:00+09:00", exit_vol_state=None):
+    rec = {
         "id": cid, "side": "SELL", "direction": "LONG", "pair_id": oid,
         "price": price, "qty": qty, "fee": 0.05, "exit_reason": exit_reason,
         "mfe_pct": mfe_pct, "ts": ts,
     }
+    if exit_vol_state is not None:
+        rec["exit_vol_state"] = exit_vol_state
+    return rec
 
 
 def test_tp_reach_logic():
@@ -101,3 +104,42 @@ def test_style_filter_and_engine_grouping():
     assert set(only_scalp["cohorts"]) == {"scalp/structural"}
     by_engine = build_cohorts(trades, group_by="engine", style_filter=None, since=None)
     assert set(by_engine["cohorts"]) == {"EngA", "EngB"}
+
+
+def test_exit_vol_state_grouping_uses_close_record():
+    # AB-0027 D6: --by exit_vol_state 는 close 레코드의 청산시점 vol_state 로 그룹.
+    # opener 의 trade_style/sl_basis 는 무관(close 필드 그룹 분기 검증).
+    trades = [
+        _opener("o1", ts="2026-06-01T00:00:00+09:00"),
+        _closer("c1", "o1", exit_vol_state="panic"),
+        _opener("o2", ts="2026-06-02T00:00:00+09:00"),
+        _closer("c2", "o2", ts="2026-06-02T00:30:00+09:00", exit_vol_state="calm"),
+    ]
+    rep = build_cohorts(trades, group_by="exit_vol_state", style_filter=None, since=None)
+    assert set(rep["cohorts"]) == {"panic", "calm"}
+    assert rep["cohorts"]["panic"]["n"] == 1
+    assert rep["cohorts"]["calm"]["n"] == 1
+
+
+def test_exit_vol_state_grouping_uses_final_close_on_partial():
+    # partial+full 병합 포지션은 **final** close(ts 최신)의 exit_vol_state 로 그룹.
+    trades = [
+        _opener("o1", qty=2.0),
+        _closer("c1", "o1", qty=1.0, price=102.0, exit_vol_state="normal",
+                ts="2026-06-01T00:20:00+09:00"),
+        _closer("c2", "o1", qty=1.0, price=104.0, exit_reason="TP1_HIT",
+                exit_vol_state="panic", ts="2026-06-01T00:40:00+09:00"),
+    ]
+    rep = build_cohorts(trades, group_by="exit_vol_state", style_filter=None, since=None)
+    assert rep["n_clean"] == 1
+    # final closer(c2, ts 최신)의 exit_vol_state="panic" 채택 (partial c1 의 normal 아님)
+    assert set(rep["cohorts"]) == {"panic"}
+    assert rep["cohorts"]["panic"]["n"] == 1
+
+
+def test_exit_vol_state_missing_falls_into_unknown_bucket():
+    # 관측 OFF 기간 등으로 exit_vol_state 미기록 close → "?" 버킷(누락 가시화).
+    trades = [_opener("o1"), _closer("c1", "o1")]  # exit_vol_state 없음
+    rep = build_cohorts(trades, group_by="exit_vol_state", style_filter=None, since=None)
+    assert set(rep["cohorts"]) == {"?"}
+    assert rep["cohorts"]["?"]["n"] == 1

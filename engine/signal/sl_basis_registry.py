@@ -69,6 +69,7 @@ SL_BASIS_BY_ENGINE: Dict[str, str] = {
     "VWAPBandReversion": "combined:vwap+atr",   # vwap 2σ 밴드 ± sl_atr_mult×atr  vwap_band_reversion_signal.py (AB-0029)
     "NakedPOCRevisit": "atr",                   # entry ∓ sl_atr_mult×atr (POC는 TP타깃)  naked_poc_revisit_signal.py (AB-0029)
     "BasisExtremeFade": "combined:swing+atr",   # max/min(entry∓sl_mult×atr, 신호캔들극단∓0.1×atr) — Codex S2: wick 길면 캔들극단(즉시 구조)이 지배 가능 → 둘 다 입력  basis_extreme_fade_signal.py (AB-0029 E7)
+    "CrowdFade": "combined:swing+atr",          # max/min(entry∓sl_mult×atr, 신호캔들극단∓0.1×atr) — BasisExtremeFade 와 동일 geometry  crowd_fade_signal.py (IMP-377 A5)
     "VolatilityContraction": "combined:swing+atr",  # max(recent_low, sl_atr, bb_mid) volatility_contraction.py:195-199,249-253
     # ── 기타 구조 ─────────────────────────────────────────────────
     "DonchianVolumeBreakout": "combined:donchian+atr",  # max(channel_bound, entry−mult×atr) donchian_volume_breakout_signal.py:236,248

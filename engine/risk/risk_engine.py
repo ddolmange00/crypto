@@ -14,6 +14,19 @@ from engine.time_utils import today_kst
 
 logger = logging.getLogger(__name__)
 
+# D8 (AB-0027): regime risk-OFF 시 한도 타이트닝(tighten-only). import 실패 → identity(정적값).
+try:
+    from engine.risk.regime_limits import (
+        resolve_concurrent_cap as _d8_concurrent_cap,
+        resolve_single_symbol_pct as _d8_single_symbol_pct,
+    )
+except Exception:  # noqa: BLE001
+    def _d8_concurrent_cap(static, regime, **_k):  # type: ignore[misc]
+        return static
+
+    def _d8_single_symbol_pct(static, regime, **_k):  # type: ignore[misc]
+        return static
+
 
 
 @dataclass(frozen=True)
@@ -237,6 +250,11 @@ class RiskEngine:
 
             # Phase D — max_concurrent_positions (multi-symbol 동시 진입 cap)
             max_concurrent = getattr(self._settings, "max_concurrent_positions", 0) or 0
+            # D8: regime risk-OFF 시 cap 타이트닝(tighten-only). off/observe → static(무변경).
+            max_concurrent = _d8_concurrent_cap(
+                max_concurrent, getattr(request, "regime", "neutral") or "neutral",
+                open_count=len(context.open_positions), symbol=request.symbol,
+            )
             if max_concurrent > 0:
                 # 신규 symbol 추가 시에만 cap 적용 (기존 symbol 증액은 통과)
                 if request.symbol not in context.open_positions:
@@ -467,6 +485,10 @@ class RiskEngine:
         # Phase D — 단일 symbol 최대 비중 (margin 기준 — leverage 보정)
         # futures는 margin(notional/leverage)으로 실제 자본 투입량 비교
         max_single_pct = getattr(self._settings, "max_single_symbol_pct", 0.0) or 0.0
+        max_single_pct = _d8_single_symbol_pct(  # D8: regime risk-OFF 타이트닝(tighten-only)
+            max_single_pct, getattr(request, "regime", "neutral") or "neutral",
+            symbol=request.symbol,
+        )
         if max_single_pct > 0:
             single_cap = context.equity * max_single_pct
             margin_used = notional / max(1, request.leverage)
@@ -529,6 +551,10 @@ class RiskEngine:
 
         # Phase D — 단일 symbol 최대 비중 (short, margin 기준)
         max_single_pct = getattr(self._settings, "max_single_symbol_pct", 0.0) or 0.0
+        max_single_pct = _d8_single_symbol_pct(  # D8: regime risk-OFF 타이트닝(tighten-only)
+            max_single_pct, getattr(request, "regime", "neutral") or "neutral",
+            symbol=request.symbol,
+        )
         if max_single_pct > 0:
             single_cap = context.equity * max_single_pct
             margin_used = notional / max(1, request.leverage)

@@ -166,3 +166,52 @@ def test_imp039_symbol_risk_multiplier_non_numeric_rejected():
 def test_imp039_symbol_risk_multiplier_invalid_type_rejected():
     with pytest.raises(ConfigurationError, match="must be a dict"):
         Settings(symbol_risk_multiplier="not a dict").validate()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# TP1 부분익절 비율 검증: (0, 1) 개구간 + finite. >=1.0 은 runner 파괴,
+# NaN/Inf 는 미정의 close qty. (D6 guard 가 소비지점에서 이미 clamp 하지만,
+# config-load fail-fast 가 위생상 우선.)
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def test_tp1_qty_pct_defaults_pass():
+    """기본값 0.50 / 0.33 은 통과."""
+    s = Settings().validate()
+    assert s.scalp_tp1_qty_pct == 0.50
+    assert s.swing_tp1_qty_pct == 0.33
+
+
+def test_scalp_tp1_qty_pct_rejects_ge_one():
+    """>=1.0 은 전량청산 masquerade — runner 파괴 → 거부."""
+    with pytest.raises(ConfigurationError, match="scalp_tp1_qty_pct must be in"):
+        Settings(scalp_tp1_qty_pct=1.5).validate()
+    with pytest.raises(ConfigurationError, match="scalp_tp1_qty_pct must be in"):
+        Settings(scalp_tp1_qty_pct=1.0).validate()
+
+
+def test_scalp_tp1_qty_pct_rejects_zero_and_negative():
+    with pytest.raises(ConfigurationError, match="scalp_tp1_qty_pct must be in"):
+        Settings(scalp_tp1_qty_pct=0).validate()
+    with pytest.raises(ConfigurationError, match="scalp_tp1_qty_pct must be in"):
+        Settings(scalp_tp1_qty_pct=-0.1).validate()
+
+
+def test_scalp_tp1_qty_pct_rejects_nan_and_inf():
+    with pytest.raises(ConfigurationError, match="scalp_tp1_qty_pct must be in"):
+        Settings(scalp_tp1_qty_pct=float("nan")).validate()
+    with pytest.raises(ConfigurationError, match="scalp_tp1_qty_pct must be in"):
+        Settings(scalp_tp1_qty_pct=float("inf")).validate()
+
+
+def test_swing_tp1_qty_pct_rejects_out_of_range_and_nonfinite():
+    for bad in (1.5, 1.0, 0, -0.1, float("nan"), float("inf")):
+        with pytest.raises(ConfigurationError, match="swing_tp1_qty_pct must be in"):
+            Settings(swing_tp1_qty_pct=bad).validate()
+
+
+def test_tp1_qty_pct_accepts_valid_fractions():
+    """0.50 / 0.33 명시 주입도 통과."""
+    s = Settings(scalp_tp1_qty_pct=0.50, swing_tp1_qty_pct=0.33).validate()
+    assert s.scalp_tp1_qty_pct == 0.50
+    assert s.swing_tp1_qty_pct == 0.33

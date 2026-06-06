@@ -107,6 +107,12 @@ def _quality_metadata_from_snapshot(snapshot: Optional[object]) -> dict:
         out["volatility_zone"] = report.zone
     except Exception as exc:  # noqa: BLE001
         logger.debug("quality volatility extraction failed: %s", exc)
+    # AB-0026 D1: 진입시점 vol_state(calm/normal/elevated/panic) — D5 사이징/AB-0031 진입게이트
+    # 와 동일 소스(executor 의 resolve_tier_policy 가 쓰는 그 snapshot.vol_state). trade_log opener
+    # 에 보존 → cohort --by vol_state(진입게이트 검증). D6 청산게이트는 청산시점 값이라 별도 필요.
+    _vs = getattr(snapshot, "vol_state", None)
+    if _vs:
+        out["vol_state"] = str(_vs)
     return out
 
 

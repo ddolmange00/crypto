@@ -59,7 +59,11 @@ def test_alma_responsiveness():
 
 # ── flag default OFF ────────────────────────────────────────────────────
 
-def test_default_off():
+def test_default_off(monkeypatch):
+    # 정책 2026-06-07(OFF금지): 검증 엔진 default ON. 명시 0 일 때만 OFF.
+    monkeypatch.delenv("CRYPTO_ALMA_STOCH_ENABLED", raising=False)
+    assert is_enabled() is True
+    monkeypatch.setenv("CRYPTO_ALMA_STOCH_ENABLED", "0")
     assert is_enabled() is False
 
 

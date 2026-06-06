@@ -119,3 +119,96 @@ def test_major_alt_volatility_zone_always_recorded(monkeypatch):
     _attach_quality_fields(entry, volatility_zone="normal", volatility_atr_pct=1.1, exit_reason="TIME_STOP")
     assert entry["volatility_zone"] == "normal"
     assert entry["quality_schema"]  # MAJOR_ALT quality 필드도 부여
+
+
+# ── AB-0026 D1 vol_state opener 기록 (cohort --by vol_state 데이터배관) ──────
+
+def test_vol_state_recorded_when_enabled(monkeypatch):
+    # entry-time vol_state 가 opener 에 보존 → D5/AB-0031 진입게이트 cohort 그룹키.
+    monkeypatch.setenv("CRYPTO_MFE_PATH_OBSERVER_ENABLED", "1")
+    entry = {"symbol": "BTCUSDT"}
+    _attach_quality_fields(entry, volatility_zone="elevated", vol_state="panic",
+                           volatility_atr_pct=2.1, entry_reason="breakout")
+    assert entry["vol_state"] == "panic"
+
+
+def test_vol_state_inherited_on_close(monkeypatch):
+    # close 레코드는 opener vol_state 상속(reconstructor 가 opener 필드로 그룹).
+    monkeypatch.setenv("CRYPTO_MFE_PATH_OBSERVER_ENABLED", "1")
+    opener = {"symbol": "BTCUSDT", "vol_state": "calm"}
+    close = {"symbol": "BTCUSDT"}
+    _attach_quality_fields(close, exit_reason="TIME_STOP", opener=opener)
+    assert close["vol_state"] == "calm"
+
+
+def test_vol_state_none_not_polluted(monkeypatch):
+    # vol_state 미지정(None) → 'None' 문자열 오염 없이 미기록.
+    monkeypatch.setenv("CRYPTO_MFE_PATH_OBSERVER_ENABLED", "1")
+    entry = {"symbol": "BTCUSDT"}
+    _attach_quality_fields(entry, volatility_zone="normal", vol_state=None, exit_reason="TIME_STOP")
+    assert "vol_state" not in entry
+
+
+def test_vol_state_absent_when_observer_disabled(monkeypatch):
+    # observer OFF + 비 MAJOR_ALT → 기존 동작 보존(vol_state 미기록).
+    monkeypatch.setenv("CRYPTO_MFE_PATH_OBSERVER_ENABLED", "0")
+    entry = {"symbol": "BTCUSDT"}
+    _attach_quality_fields(entry, vol_state="panic", exit_reason="TIME_STOP")
+    assert "vol_state" not in entry
+
+
+# ── AB-0027 D6 exit_vol_state 청산시점 기록 (cohort --by exit_vol_state 데이터배관) ──
+
+def test_exit_vol_state_recorded_on_close(monkeypatch):
+    # 청산시점 vol_state 가 close 레코드에 기록 → D6 청산게이트 enforce 검증 cohort 키.
+    monkeypatch.setenv("CRYPTO_MFE_PATH_OBSERVER_ENABLED", "1")
+    close = {"symbol": "BTCUSDT"}
+    _attach_quality_fields(close, exit_reason="TRAILING_SL_HIT", exit_vol_state="panic")
+    assert close["exit_vol_state"] == "panic"
+
+
+def test_exit_vol_state_not_inherited_from_opener(monkeypatch):
+    # exit_vol_state 는 *청산시점* 값 → opener 상속 금지. opener 에 vol_state 가 있어도
+    # exit_vol_state 미전달이면 close 에 exit_vol_state 부재(entry-time vol_state 만 상속).
+    monkeypatch.setenv("CRYPTO_MFE_PATH_OBSERVER_ENABLED", "1")
+    opener = {"symbol": "BTCUSDT", "vol_state": "calm"}
+    close = {"symbol": "BTCUSDT"}
+    _attach_quality_fields(close, exit_reason="TIME_STOP", opener=opener)
+    assert "exit_vol_state" not in close
+    assert close["vol_state"] == "calm"  # entry-time 은 상속(별개 필드)
+
+
+def test_exit_vol_state_coexists_with_inherited_entry_vol_state(monkeypatch):
+    # 진입(calm)→청산(panic) 변화가 두 필드로 분리 기록되어야 D6 검증 가능.
+    monkeypatch.setenv("CRYPTO_MFE_PATH_OBSERVER_ENABLED", "1")
+    opener = {"symbol": "BTCUSDT", "vol_state": "calm"}
+    close = {"symbol": "BTCUSDT"}
+    _attach_quality_fields(close, exit_reason="TIME_STOP", exit_vol_state="panic", opener=opener)
+    assert close["vol_state"] == "calm"        # entry-time (D5/AB-0031 진입게이트)
+    assert close["exit_vol_state"] == "panic"  # exit-time (D6 청산게이트)
+
+
+def test_exit_vol_state_none_not_polluted(monkeypatch):
+    # exit_vol_state 미지정(None) → 'None' 문자열 오염 없이 미기록.
+    monkeypatch.setenv("CRYPTO_MFE_PATH_OBSERVER_ENABLED", "1")
+    close = {"symbol": "BTCUSDT"}
+    _attach_quality_fields(close, exit_reason="TIME_STOP", exit_vol_state=None)
+    assert "exit_vol_state" not in close
+
+
+def test_exit_vol_state_absent_when_observer_disabled(monkeypatch):
+    # observer OFF → 기존 동작 보존(exit_vol_state 미기록).
+    monkeypatch.setenv("CRYPTO_MFE_PATH_OBSERVER_ENABLED", "0")
+    close = {"symbol": "BTCUSDT"}
+    _attach_quality_fields(close, exit_reason="TIME_STOP", exit_vol_state="panic")
+    assert "exit_vol_state" not in close
+
+
+def test_exit_vol_state_ignored_in_opener_context(monkeypatch):
+    # Codex S3 하드닝: opener 컨텍스트(exit_reason 부재 + entry_reason)면 exit_vol_state 전달돼도
+    # callee 가 close-only 구조강제로 미기록 — opener 비오염을 호출규율 아닌 구조로 보장.
+    monkeypatch.setenv("CRYPTO_MFE_PATH_OBSERVER_ENABLED", "1")
+    opener = {"symbol": "BTCUSDT"}
+    _attach_quality_fields(opener, entry_reason="breakout", vol_state="calm", exit_vol_state="panic")
+    assert "exit_vol_state" not in opener
+    assert opener["vol_state"] == "calm"  # entry-time 은 정상 기록

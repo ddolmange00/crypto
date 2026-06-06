@@ -203,6 +203,64 @@ def resolve_max_hold(position: Position, favorable_r: Optional[float] = None) ->
     return get_max_hold_minutes(position.trade_style)
 
 
+def _exit_vol_maxhold_mode() -> str:
+    """AB-0027 D6 slice3: off | observe | enforce. default off(무영향)."""
+    raw = os.environ.get("CRYPTO_EXIT_VOL_MAXHOLD_MODE", "off").strip().lower()
+    return raw if raw in ("off", "observe", "enforce") else "off"
+
+
+def _maxhold_lengthen_enabled() -> bool:
+    """enforce 내 calm 연장(factor>1.0) 허용 여부. **default OFF(downside-only)** — 첫 슬라이스는
+    단축만(panic/elevated cut).
+
+    ⚠️ Codex S2: lengthen ON 전 **ATS 엔진캡(_ENGINE_EXTEND_CAP) 보존** 필요. D6 는 ATS 적용 後
+    곱하므로 calm 1.25×ATS_cap 이 캡을 초과할 수 있다(예: 240→300). 연장 opt-in 시 final=min(엔진캡,
+    vol_adjusted) 합성 + 테스트 선결. (현재 default OFF 라 downside-only 경로 무영향.)"""
+    raw = os.environ.get("CRYPTO_EXIT_VOL_MAXHOLD_LENGTHEN_ENABLED")
+    if raw is None:
+        return False
+    return raw.strip().lower() not in ("0", "false", "no", "off", "")
+
+
+def apply_vol_state_to_max_hold(base_hold: int, vol_state: Optional[str]) -> int:
+    """D6 slice3: max_hold(분)을 vol_state 로 적응. off/observe → base 그대로(byte-identical).
+
+    enforce → base × max_hold_vol_factor. **downside-only 기본**: panic/elevated 단축(노출↓);
+    calm 연장(factor>1.0)은 lengthen 서브플래그 OFF(기본)면 무시 → 보유 연장 금지(치명방향 차단).
+    결과는 ≥1분(양수) 보장. vol_state None / factor 1.0 → 무변경.
+    """
+    # Codex S2: base_hold≤0 = time-stop 비활성(>0 게이트). D6 가 1분으로 뒤집지 않게 그대로 반환.
+    if base_hold is None or base_hold <= 0:
+        return base_hold
+    mode = _exit_vol_maxhold_mode()
+    if mode != "enforce" or vol_state is None:
+        if mode == "observe" and vol_state is not None:
+            try:
+                from engine.signal.threshold_resolver import max_hold_vol_factor
+                f = max_hold_vol_factor(vol_state)
+                if f != 1.0:
+                    logger.info("[exit_vol] max_hold %d->%d vol=%s (observe, 무적용)",
+                                base_hold, max(1, int(round(base_hold * f))), vol_state)
+            except Exception:  # noqa: BLE001
+                pass
+        return base_hold
+    try:
+        from engine.signal.threshold_resolver import max_hold_vol_factor
+        factor = max_hold_vol_factor(vol_state)
+    except Exception:  # noqa: BLE001 — 실패 시 무변경(보수)
+        return base_hold
+    if not (factor == factor and factor > 0) or factor == 1.0:
+        return base_hold
+    if factor > 1.0 and not _maxhold_lengthen_enabled():
+        return base_hold   # downside-only — calm 연장 무시
+    try:
+        adjusted = max(1, int(round(base_hold * factor)))
+    except (TypeError, ValueError, OverflowError):
+        return base_hold
+    logger.info("[exit_vol] max_hold %d->%d vol=%s (enforce)", base_hold, adjusted, vol_state)
+    return adjusted
+
+
 def get_max_hold_minutes(style: TradeStyle) -> int:
     """스타일별 max_hold (분)."""
     if style == TradeStyle.SWING:

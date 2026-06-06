@@ -112,7 +112,18 @@ def build_cohorts(trades: list[dict], *, group_by: str, style_filter: Optional[s
             continue
         basis = str(op.get("sl_basis") or "none")
         engine = str(op.get("signal") or p.signal or "?")
-        key = engine if group_by == "engine" else (style, basis)
+        if group_by == "engine":
+            key = engine
+        elif group_by == "style_basis":
+            key = (style, basis)
+        elif group_by == "exit_vol_state":
+            # AB-0027 D6: 청산시점 vol_state 는 **close 레코드**(final_close)에만 있다 — opener 가 아님.
+            # D6 청산게이트(chandelier/partial/maxhold) enforce 방향 검증용. opener 의 entry-time
+            # vol_state(--by vol_state)와 분리 측정. 미기록 close(관측 OFF 기간)는 "?" 버킷.
+            key = str(by_id.get(p.final_close_id, {}).get("exit_vol_state") or "?")
+        else:
+            # 임의 opener 필드 (volatility_zone / vol_state / regime …). D5/D8 enforce 검증용.
+            key = str(op.get(group_by) or "?")
 
         c = cohorts[key]
         c["n"] += 1
@@ -199,7 +210,7 @@ def _format_text(report: dict, group_by: str) -> str:
     if report["skipped_no_opener"]:
         lines.append(f"⚠ skipped_no_opener: {report['skipped_no_opener']}")
     lines.append("")
-    grp = "engine" if group_by == "engine" else "trade_style/sl_basis"
+    grp = {"engine": "engine", "style_basis": "trade_style/sl_basis"}.get(group_by, group_by)
     lines.append(f"{grp:28} {'n':>3} {'WR%':>5} {'meanR':>7} {'sumR':>7} {'95%CI':>17} {'TP1':>6} {'TP2':>6}")
     lines.append("-" * 90)
     for key in sorted(report["cohorts"]):
@@ -228,8 +239,12 @@ def _format_text(report: dict, group_by: str) -> str:
 def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Cohort 성과 리포트 (read-only, SSOT net-R)")
     ap.add_argument("--log-path", default=_DEFAULT_LOG_PATH)
-    ap.add_argument("--by", choices=["style_basis", "engine"], default="style_basis",
-                    help="그룹 기준 (default: trade_style × sl_basis)")
+    ap.add_argument("--by", choices=["style_basis", "engine", "volatility_zone",
+                                     "vol_state", "exit_vol_state", "regime"],
+                    default="style_basis",
+                    help="그룹 기준 (style_basis | engine | volatility_zone | vol_state | "
+                         "exit_vol_state | regime). vol_state(진입시점)=D5/AB-0031 진입게이트, "
+                         "exit_vol_state(청산시점, close 레코드)=D6 청산게이트, regime=D8 enforce 검증용.")
     ap.add_argument("--style", default=None, help="특정 trade_style 만 (예: scalp)")
     ap.add_argument("--since", default=None, help="open_ts ISO prefix 필터 (예: 2026-06-01)")
     ap.add_argument("--venue", default=None,

@@ -51,6 +51,18 @@ def _isolate_ai_native_persistent_logs(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_divergence_baseline(monkeypatch, tmp_path):
+    """A5 (2026-06-07) — 괴리 baseline 영속 파일을 per-test tmp 로 격리 + 싱글톤 리셋.
+
+    실운영 data/divergence_baseline.json 누적이 테스트에 누설되지 않게. 명시 path 를
+    넘기는 테스트(test_divergence_baseline.py)는 그 값 우선(무영향).
+    """
+    monkeypatch.setenv("CRYPTO_DIVERGENCE_BASELINE_PATH", str(tmp_path / "divergence_baseline.json"))
+    import engine.analysis.divergence_baseline as _div_base
+    _div_base.reset_default_provider()
+
+
+@pytest.fixture(autouse=True)
 def _disable_position_reconcile_in_tests(monkeypatch):
     """IMP-100 — 테스트 중 reconcile/disk-persist 모두 OFF.
 
@@ -288,6 +300,21 @@ def _disable_exit_vol_chandelier_in_tests(monkeypatch):
     default(off) 로 복귀. D6 자체 테스트는 monkeypatch.setenv 로 명시 검증한다.
     """
     monkeypatch.delenv("CRYPTO_EXIT_VOL_CHANDELIER_MODE", raising=False)
+    monkeypatch.delenv("CRYPTO_EXIT_VOL_PARTIAL_MODE", raising=False)
+    monkeypatch.delenv("CRYPTO_EXIT_VOL_MAXHOLD_MODE", raising=False)
+    monkeypatch.delenv("CRYPTO_EXIT_VOL_MAXHOLD_LENGTHEN_ENABLED", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _disable_d8_regime_limits_in_tests(monkeypatch):
+    """D8 env 격리 — `.env` 의 `CRYPTO_D8_DYNAMIC_LIMITS_ENABLED=1`(활성화)가 import bot 의
+    load_dotenv(override=True) 로 os.environ 에 누출되면, risk_engine 한도 테스트(concurrent/
+    single_symbol)가 regime 타이트닝을 타 비결정적. 코드 default(off=static) 로 복귀.
+    D8 자체 테스트는 monkeypatch.setenv 로 명시 검증한다.
+    """
+    monkeypatch.delenv("CRYPTO_D8_DYNAMIC_LIMITS_ENABLED", raising=False)
+    monkeypatch.delenv("CRYPTO_D8_DYNAMIC_LIMITS_ENFORCE", raising=False)
+    monkeypatch.delenv("CRYPTO_D8_ALLOW_LOOSEN", raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -367,3 +394,18 @@ def _isolate_combined_mult_clamp_in_tests(monkeypatch):
     """
     monkeypatch.delenv("CRYPTO_COMBINED_MULT_CAP", raising=False)
     monkeypatch.delenv("CRYPTO_COMBINED_MULT_FLOOR", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _disable_optional_signal_engines_in_tests(monkeypatch):
+    """주인님 OFF금지 정책(2026-06-07): optional 시그널 엔진 9종이 **prod default ON**으로
+    전환됨(paper 데이터 수집). 테스트는 결정성 위해 OFF 격리(기존 mfe/structural 패턴 동일).
+    각 엔진 자체 검증 테스트는 monkeypatch.setenv(flag,"1") 로 재활성한다."""
+    for flag in (
+        "CRYPTO_SUPPORT_DIP_LONG_ENABLED", "CRYPTO_VWAP_BAND_REVERSION_ENABLED",
+        "CRYPTO_NAKED_POC_ENABLED", "CRYPTO_BASIS_EXTREME_FADE_ENABLED",
+        "CRYPTO_CROWD_FADE_ENABLED", "CRYPTO_CROWDED_SQUEEZE_ENABLED",
+        "CRYPTO_DONCHIAN_VOLUME_ENABLED", "CRYPTO_KELTNER_RSI_ENABLED",
+        "CRYPTO_SESSION_RANGE_BREAKOUT_ENABLED", "CRYPTO_ALMA_STOCH_ENABLED", "CRYPTO_LIQUIDITY_GAP_ENABLED",
+    ):
+        monkeypatch.setenv(flag, "0")

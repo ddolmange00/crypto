@@ -12,6 +12,7 @@ from engine.execution.base import Position, PositionSide, TradeStyle
 from engine.execution.chandelier_stop import (
     apply_chandelier_trailing,
     compute_chandelier_sl,
+    resolve_position_mult,
     update_position_sl_ratchet,
     update_recent_extreme,
     is_enabled,
@@ -183,3 +184,82 @@ def test_apply_trailing_no_atr():
     ratcheted = apply_chandelier_trailing(pos, mark_price=66000.0, atr=None)
     assert ratcheted is False
     assert pos.stop_loss == 64000.0
+
+
+# ── resolve_position_mult — env bound 오설정 시 fail-closed clamp ─────────────
+
+def test_resolve_position_mult_fail_closed_on_bad_bounds(monkeypatch):
+    """LLM 동적 mult: env bound 오설정이어도 항상 [1.0,4.0] 로 clamp (fail-open 차단).
+
+    이전 버그: `if lo>0 and hi>lo` 가 거짓이면 raw mult 를 무클램프 반환 → MIN>=MAX 역전 시
+    임의 LLM mult 가 compute_chandelier_sl 까지 무제한 통과. 수정 후엔 하드코딩 [1.0,4.0] 강등.
+    """
+    monkeypatch.setenv("CRYPTO_TRAIL_DYNAMIC_MULT_ENABLED", "1")
+    pos = _make_position(PositionSide.LONG, entry=65000.0, sl=64000.0)
+    pos.trail_atr_mult = 10.0  # LLM 이 setattr 한 과도 mult
+
+    # MAX=0 (≤0 → _env_float 가 default 4.0 으로 치환), MIN=5/MAX=4 (역전),
+    # MIN=nan (_env_float default 1.0) — 어느 오설정이든 ceiling 4.0 으로 clamp.
+    for mn, mx in [(None, "0"), ("5", "4"), ("nan", None)]:
+        if mn is None:
+            monkeypatch.delenv("CRYPTO_TRAIL_MULT_MIN", raising=False)
+        else:
+            monkeypatch.setenv("CRYPTO_TRAIL_MULT_MIN", mn)
+        if mx is None:
+            monkeypatch.delenv("CRYPTO_TRAIL_MULT_MAX", raising=False)
+        else:
+            monkeypatch.setenv("CRYPTO_TRAIL_MULT_MAX", mx)
+        assert resolve_position_mult(pos, fallback=3.0) == pytest.approx(4.0), (mn, mx)
+
+    # 동일 오설정에서 floor 도 적용: 과소 mult 0.3 → 1.0 으로 들어올림 (역전 bound).
+    monkeypatch.setenv("CRYPTO_TRAIL_MULT_MIN", "5")
+    monkeypatch.setenv("CRYPTO_TRAIL_MULT_MAX", "4")
+    pos.trail_atr_mult = 0.3
+    assert resolve_position_mult(pos, fallback=3.0) == pytest.approx(1.0)
+
+
+def test_resolve_position_mult_rejects_non_finite(monkeypatch):
+    """Codex S1: ±inf 가 clamp 를 무력화하지 못한다 (fail-closed).
+
+    이전: `v != v`(NaN-only) 가드 + `_env_float` 의 NaN-only 가드로 inf 가 통과 →
+    CRYPTO_TRAIL_MULT_MAX=inf 가 bound 를 무한대로 만들거나 trail_atr_mult=inf 가
+    그대로 compute_chandelier_sl 에 도달. 수정 후엔 math.isfinite 로 차단.
+    """
+    monkeypatch.setenv("CRYPTO_TRAIL_DYNAMIC_MULT_ENABLED", "1")
+    pos = _make_position(PositionSide.LONG, entry=65000.0, sl=64000.0)
+
+    # ① trail_atr_mult=inf → 비유한 → fallback (clamp 우회 불가).
+    pos.trail_atr_mult = float("inf")
+    assert resolve_position_mult(pos, fallback=3.0) == pytest.approx(3.0)
+
+    # ② env MAX=inf 로 천장을 무한대로 만들려는 시도 → _env_float 가 default 4.0 으로
+    #    치환 → 유한 large mult 는 여전히 4.0 으로 clamp.
+    monkeypatch.setenv("CRYPTO_TRAIL_MULT_MAX", "inf")
+    pos.trail_atr_mult = 100.0
+    assert resolve_position_mult(pos, fallback=3.0) == pytest.approx(4.0)
+    # "1e309"(파싱 시 inf) 도 동일.
+    monkeypatch.setenv("CRYPTO_TRAIL_MULT_MAX", "1e309")
+    assert resolve_position_mult(pos, fallback=3.0) == pytest.approx(4.0)
+
+
+def test_compute_chandelier_sl_rejects_inf_multiplier():
+    """Codex S1: inf multiplier → None (비보호 SL=±inf 산출 차단)."""
+    assert compute_chandelier_sl("short", recent_extreme=100.0, atr=1.0,
+                                 multiplier=float("inf")) is None
+    assert compute_chandelier_sl("long", recent_extreme=100.0, atr=1.0,
+                                 multiplier=float("inf")) is None
+    # 비유한 recent_extreme / atr 도 차단.
+    assert compute_chandelier_sl("long", recent_extreme=float("inf"), atr=1.0,
+                                 multiplier=3.0) is None
+    assert compute_chandelier_sl("long", recent_extreme=100.0, atr=float("inf"),
+                                 multiplier=3.0) is None
+
+
+def test_sl_ratchet_rejects_inf():
+    """Codex S1: +inf SL → 거부 (stop_loss=+inf 비보호 stop 기록 차단)."""
+    pos = _make_position(PositionSide.SHORT, entry=65000.0, sl=None)
+    assert update_position_sl_ratchet(pos, float("inf")) is False
+    assert pos.stop_loss is None
+    pos_l = _make_position(PositionSide.LONG, entry=65000.0, sl=64000.0)
+    assert update_position_sl_ratchet(pos_l, float("inf")) is False
+    assert pos_l.stop_loss == 64000.0

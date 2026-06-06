@@ -66,6 +66,10 @@ class MarketSnapshot:
     candles_5m: List[Candle] = ()
     open_interest_change_pct: Optional[float] = None
     long_short_ratio: Optional[float] = None
+    # A5 (2026-06-07): 상위트레이더 포지션 LSR(스마트머니) + taker 능동 매수/매도(CVD proxy).
+    # 군중(long_short_ratio)↔스마트머니(top) 괴리 = crowded-positioning fade 신호. 미설정 None.
+    top_long_short_ratio: Optional[float] = None
+    taker_buy_sell_ratio: Optional[float] = None
     liquidation_usdt: Optional[float] = None
     basis_pct: Optional[float] = None
     news_sentiment: Optional[float] = None
@@ -121,6 +125,8 @@ class StaticMarketDataClient:
             candles_1h=candles_1h,
             open_interest_change_pct=1.2,
             long_short_ratio=1.05,
+            top_long_short_ratio=1.08,   # A5 stub: 군중≈스마트머니(괴리 미미한 결정적 값)
+            taker_buy_sell_ratio=0.92,   # A5 stub: 약한 매도우세
             liquidation_usdt=0.0,
             basis_pct=0.02,
             orderbook=self._make_balanced_orderbook(symbol, mark_price),
@@ -326,6 +332,20 @@ class LiveMarketDataClient:
         basis_pct = self._binance.get_basis_pct(symbol) if _basis_on else None
         oi_change_pct = self._binance.get_open_interest_change_pct(symbol, period="1h")
         long_short_ratio = self._binance.get_long_short_ratio(symbol)
+        # A5 (2026-06-07): top-trader LSR(스마트머니) + taker flow. 공개 무키 엔드포인트.
+        # 검증된 순수 추가 데이터(snapshot 필드, 소비자 없어도 attribution 오염 0) →
+        # 정책상 default ON([[feedback_verified_features_default_on]]). basis_pct 배선과 동형.
+        # baseline(z-score history)을 지금부터 누적 → 소비자 준비 시 즉시 가용.
+        # rollback=CRYPTO_A5_POSITIONING_ENABLED=0(얽힘 의심 시만 OFF).
+        _a5_on = _os_ltf.getenv(
+            "CRYPTO_A5_POSITIONING_ENABLED", "1"
+        ).strip() not in ("0", "false", "no", "off")
+        top_long_short_ratio = (
+            self._binance.get_top_trader_long_short_ratio(symbol) if _a5_on else None
+        )
+        taker_buy_sell_ratio = (
+            self._binance.get_taker_buy_sell_ratio(symbol) if _a5_on else None
+        )
         orderbook = self._binance.get_orderbook(symbol)
 
         # Fallback mark_price to last candle close if API fails
@@ -389,6 +409,8 @@ class LiveMarketDataClient:
             candles_5m=candles_5m,
             open_interest_change_pct=oi_change_pct,
             long_short_ratio=long_short_ratio,
+            top_long_short_ratio=top_long_short_ratio,
+            taker_buy_sell_ratio=taker_buy_sell_ratio,
             liquidation_usdt=liquidation_usdt,
             basis_pct=basis_pct,
             orderbook=orderbook,

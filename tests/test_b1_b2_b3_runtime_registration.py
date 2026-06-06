@@ -35,7 +35,13 @@ def _engine_class_names(engines):
     return [type(engine).__name__ for engine in engines]
 
 
-def test_optional_signal_engines_default_off():
+def test_optional_signal_engines_default_off(monkeypatch):
+    # 정책 2026-06-07(OFF금지): 엔진 default ON 전환. 명시 0 전부일 때만 [].
+    for _f in (
+        "CRYPTO_KELTNER_RSI_ENABLED", "CRYPTO_ALMA_STOCH_ENABLED", "CRYPTO_LIQUIDITY_GAP_ENABLED",
+        "CRYPTO_CROWDED_SQUEEZE_ENABLED", "CRYPTO_DONCHIAN_VOLUME_ENABLED", "CRYPTO_SESSION_RANGE_BREAKOUT_ENABLED",
+    ):
+        monkeypatch.setenv(_f, "0")
     assert bot._build_optional_signal_engines_from_env() == []
 
 
@@ -61,6 +67,12 @@ def test_optional_signal_engines_follow_independent_env_flags(monkeypatch):
 
 def test_optional_new_three_independent_flags(monkeypatch):
     """#16 신규 REST 3종 (HTFSwingFailure / LongShortRatio / FearGreed) 독립 플래그."""
+    # 정책 2026-06-07(OFF금지): default ON 엔진들을 명시 0 으로 격리해 3종만 검증.
+    for _f in (
+        "CRYPTO_KELTNER_RSI_ENABLED", "CRYPTO_ALMA_STOCH_ENABLED", "CRYPTO_LIQUIDITY_GAP_ENABLED",
+        "CRYPTO_CROWDED_SQUEEZE_ENABLED", "CRYPTO_DONCHIAN_VOLUME_ENABLED", "CRYPTO_SESSION_RANGE_BREAKOUT_ENABLED",
+    ):
+        monkeypatch.setenv(_f, "0")
     monkeypatch.setenv("CRYPTO_HTF_SWING_FAILURE_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_LONG_SHORT_RATIO_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_FEAR_GREED_ENABLED", "1")

@@ -293,6 +293,8 @@ _PROFILE_EXEMPT: frozenset = frozenset({
     "NakedPOCRevisit",
     # AB-0029 E7 BasisExtremeFade (신규 basis 군집 fade, default OFF) — 동일 사유 generic DEFAULT.
     "BasisExtremeFade",
+    # IMP-377 A5 CrowdFade (군중↔스마트머니 괴리 동적 z fade, default OFF) — 동일 사유 generic DEFAULT.
+    "CrowdFade",
 })
 
 

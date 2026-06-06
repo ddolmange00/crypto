@@ -65,7 +65,7 @@ def _env_float(name: str, default: float) -> float:
 
 
 def is_enabled() -> bool:
-    return _env_flag("CRYPTO_CROWDED_SQUEEZE_ENABLED", default=False)
+    return _env_flag("CRYPTO_CROWDED_SQUEEZE_ENABLED", default=True)
 
 
 class CrowdedSqueezeSignalEngine:

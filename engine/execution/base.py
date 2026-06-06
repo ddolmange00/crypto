@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import threading
 from dataclasses import dataclass
@@ -267,7 +268,7 @@ class Position:
             ns = float(new_sl)
         except (TypeError, ValueError):
             return False
-        if ns != ns or ns <= 0:  # NaN / <=0 거부
+        if not math.isfinite(ns) or ns <= 0:  # NaN / ±inf / <=0 거부
             return False
         with self._get_sl_lock():
             cur = self.stop_loss
@@ -280,7 +281,7 @@ class Position:
             except (TypeError, ValueError):
                 self.stop_loss = ns
                 return True
-            if cf <= 0 or cf != cf:
+            if not math.isfinite(cf) or cf <= 0:  # NaN / ±inf / <=0 → 비정상 current, 재설정 허용
                 self.stop_loss = ns
                 return True
             if allow_retreat:

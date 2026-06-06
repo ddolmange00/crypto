@@ -59,7 +59,7 @@ def _oi_min() -> float:
 
 
 def is_enabled() -> bool:
-    return os.environ.get("CRYPTO_BASIS_EXTREME_FADE_ENABLED", "0").strip().lower() not in (
+    return os.environ.get("CRYPTO_BASIS_EXTREME_FADE_ENABLED", "1").strip().lower() not in (
         "0", "false", "no", "off", "",
     )
 

@@ -116,6 +116,49 @@ def test_risk_engine_blocks_long_reduce_only_without_position():
     assert any("No open position" in reason for reason in decision.reasons)
 
 
+def _d8_context_4open():
+    opens = {f"SYM{i}USDT": Position(f"SYM{i}USDT", 0.01, 100.0, 1, PositionSide.LONG)
+             for i in range(4)}
+    marks = {f"SYM{i}USDT": 100.0 for i in range(4)}
+    marks["BTCUSDT"] = 65_000.0
+    return RiskContext(equity=1_000_000, open_positions=opens, mark_prices=marks)
+
+
+def test_d8_off_regime_tightens_concurrent_blocks_new_entry(monkeypatch):
+    """D8 통합: enforce + OFF → concurrent cap 5*0.6=3, 4 open ≥ 3 → 신규 진입 차단."""
+    monkeypatch.setenv("CRYPTO_D8_DYNAMIC_LIMITS_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_D8_DYNAMIC_LIMITS_ENFORCE", "1")
+    settings = Settings(max_concurrent_positions=5).validate()
+    risk = RiskEngine(settings)
+    request = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.001,
+                           stop_loss=64_000, regime="off")
+    decision = risk.evaluate_order(request, _d8_context_4open())
+    assert any("max_concurrent_positions cap reached" in r for r in decision.reasons), decision.reasons
+
+
+def test_d8_off_regime_observe_does_not_block(monkeypatch):
+    """D8 통합: observe(ENFORCE off) + OFF → 정적 cap 5, 4 open < 5 → concurrent 미차단(무변경)."""
+    monkeypatch.setenv("CRYPTO_D8_DYNAMIC_LIMITS_ENABLED", "1")   # observe (ENFORCE 미설정)
+    monkeypatch.delenv("CRYPTO_D8_DYNAMIC_LIMITS_ENFORCE", raising=False)
+    settings = Settings(max_concurrent_positions=5).validate()
+    risk = RiskEngine(settings)
+    request = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.001,
+                           stop_loss=64_000, regime="off")
+    decision = risk.evaluate_order(request, _d8_context_4open())
+    assert not any("max_concurrent_positions cap reached" in r for r in decision.reasons)
+
+
+def test_d8_off_regime_master_off_static(monkeypatch):
+    """D8 통합: master off(default) + OFF regime → 정적 cap 5, 미차단(byte-identical)."""
+    monkeypatch.delenv("CRYPTO_D8_DYNAMIC_LIMITS_ENABLED", raising=False)
+    settings = Settings(max_concurrent_positions=5).validate()
+    risk = RiskEngine(settings)
+    request = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.001,
+                           stop_loss=64_000, regime="off")
+    decision = risk.evaluate_order(request, _d8_context_4open())
+    assert not any("max_concurrent_positions cap reached" in r for r in decision.reasons)
+
+
 def test_risk_engine_blocks_long_reduce_only_qty_above_position():
     settings = Settings().validate()
     risk = RiskEngine(settings)

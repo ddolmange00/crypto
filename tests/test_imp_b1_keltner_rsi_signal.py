@@ -89,7 +89,11 @@ def _snapshot(symbol: str = "BTCUSDT", candles: List[Candle] = None) -> MarketSn
 
 # ── flag default OFF ─────────────────────────────────────────────────────
 
-def test_default_off():
+def test_default_off(monkeypatch):
+    # 정책 2026-06-07(OFF금지): 검증 엔진 default ON. 명시 0 일 때만 OFF.
+    monkeypatch.delenv("CRYPTO_KELTNER_RSI_ENABLED", raising=False)
+    assert is_enabled() is True
+    monkeypatch.setenv("CRYPTO_KELTNER_RSI_ENABLED", "0")
     assert is_enabled() is False
 
 

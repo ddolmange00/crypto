@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -179,6 +180,93 @@ def test_tp1_scalp_50pct(tmp_path):
     assert remaining.tp1_hit is True
     assert abs(remaining.stop_loss - remaining.entry_price) < 1.0, "SL이 entry로 이동"
     assert any("TP1 집행" in a for a in actions)
+
+
+def test_tp1_d6_vol_partial_off_is_identity(tmp_path, monkeypatch):
+    """D6 slice2: CRYPTO_EXIT_VOL_PARTIAL_MODE off(default) → 정적 50% 청산(byte-identical)."""
+    monkeypatch.delenv("CRYPTO_EXIT_VOL_PARTIAL_MODE", raising=False)
+    monkeypatch.setenv("CRYPTO_VOL_STATE_ENABLED", "1")
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.10, price=65000.0,
+               stop_loss=64000.0, take_profit=66000.0, take_profit_2=67000.0)
+    broker._positions["BTCUSDT"].trade_style = TradeStyle.SCALP
+    monitor = _make_monitor(broker, settings)
+    # vol_state=panic 전달해도 off 면 무영향 → 50% 청산(남은 0.05).
+    monitor.check_and_act({"BTCUSDT": 66100.0}, vol_state_by_symbol={"BTCUSDT": "panic"})
+    assert abs(broker.positions["BTCUSDT"].quantity - 0.05) < 0.001
+
+
+def test_tp1_d6_vol_partial_enforce_panic_takes_more(tmp_path, monkeypatch):
+    """D6 slice2: enforce + panic → scalp 0.50×1.5=0.75 청산(남은 ≈0.025)."""
+    monkeypatch.setenv("CRYPTO_VOL_STATE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_EXIT_VOL_PARTIAL_MODE", "enforce")
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.10, price=65000.0,
+               stop_loss=64000.0, take_profit=66000.0, take_profit_2=67000.0)
+    broker._positions["BTCUSDT"].trade_style = TradeStyle.SCALP
+    monitor = _make_monitor(broker, settings)
+    monitor.check_and_act({"BTCUSDT": 66100.0}, vol_state_by_symbol={"BTCUSDT": "panic"})
+    # 0.10 * 0.75 = 0.075 청산 → 남은 ≈ 0.025
+    assert abs(broker.positions["BTCUSDT"].quantity - 0.025) < 0.002
+
+
+def test_d6_maxhold_enforce_panic_cuts_time_stop(tmp_path, monkeypatch):
+    """D6 slice3: enforce + panic → max_hold 60*0.5=30 → 40분 보유 TIME_STOP 발화(off 면 60 미만 잔존)."""
+    monkeypatch.setenv("CRYPTO_VOL_STATE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_MAX_HOLD_SCALP_MIN", "60")
+    settings = _make_settings(tmp_path)
+    # off: max_hold 60 > 40분 보유 → TIME_STOP 미발화(포지션 잔존).
+    monkeypatch.delenv("CRYPTO_EXIT_VOL_MAXHOLD_MODE", raising=False)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.10, price=65000.0,
+               stop_loss=64000.0, take_profit=66000.0, take_profit_2=67000.0)
+    p = broker._positions["BTCUSDT"]
+    p.trade_style = TradeStyle.SCALP
+    p.opened_at = datetime.now(timezone.utc) - timedelta(minutes=40)
+    monitor = _make_monitor(broker, settings)
+    monitor.check_and_act({"BTCUSDT": 65500.0}, vol_state_by_symbol={"BTCUSDT": "panic"})
+    assert "BTCUSDT" in broker.positions, "off: 40<60 → TIME_STOP 미발화, 잔존"
+
+    # enforce: panic → max_hold 30 < 40분 → TIME_STOP 발화(전량청산).
+    monkeypatch.setenv("CRYPTO_EXIT_VOL_MAXHOLD_MODE", "enforce")
+    broker2 = PaperBroker(settings)
+    _open_long(broker2, "BTCUSDT", qty=0.10, price=65000.0,
+               stop_loss=64000.0, take_profit=66000.0, take_profit_2=67000.0)
+    p2 = broker2._positions["BTCUSDT"]
+    p2.trade_style = TradeStyle.SCALP
+    p2.opened_at = datetime.now(timezone.utc) - timedelta(minutes=40)
+    monitor2 = _make_monitor(broker2, settings)
+    monitor2.check_and_act({"BTCUSDT": 65500.0}, vol_state_by_symbol={"BTCUSDT": "panic"})
+    assert "BTCUSDT" not in broker2.positions, "enforce panic: max_hold 30<40 → TIME_STOP 전량청산"
+
+
+def test_tp1_d6_misconfig_nan_pct_guarded(tmp_path):
+    """Codex S1: settings pct 오설정(NaN — 미검증 settings)이어도 라이브 가드 finite→0.30 → NaN qty 차단.
+
+    validate() 는 이제 NaN tp1_qty_pct 를 fail-fast 로 reject 한다(config-load 위생).
+    이 테스트는 defense-in-depth(소비지점 D6 가드)를 검증하므로, validate 를 의도적으로
+    우회해 NaN 이 monitor 까지 도달하는 경로(런타임 apply_vol_state_to_partial_pct 등)를 흉내낸다.
+    """
+    settings = Settings(
+        paper_order_log=tmp_path / "orders.jsonl",
+        scalp_tp1_qty_pct=float("nan"),   # 오설정 — 가드 없으면 NaN close_qty(전량/미정의)
+        swing_tp1_qty_pct=0.33,
+        scalp_to_swing_min_profit_pct=1.5,
+        swing_pyramid_max_legs=2,
+        swing_pyramid_profit_pct=1.0,
+    )  # NOTE: .validate() 생략 — validate 는 이제 NaN 을 reject(아래 D6 가드가 2차 방어선)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.10, price=65000.0,
+               stop_loss=64000.0, take_profit=66000.0, take_profit_2=67000.0)
+    broker._positions["BTCUSDT"].trade_style = TradeStyle.SCALP
+    monitor = _make_monitor(broker, settings)
+    monitor.check_and_act({"BTCUSDT": 66100.0})   # NaN → guard 0.30 → 30% 청산
+    # NaN 차단 — 30% 청산 후 70% runner 잔존(전량청산/NaN qty 아님).
+    assert "BTCUSDT" in broker.positions, "NaN pct 가드 — 전량청산/NaN 금지"
+    rem = broker.positions["BTCUSDT"].quantity
+    assert rem == rem and abs(rem - 0.07) < 0.002, f"30% 청산 → 남은 ≈0.07 (got {rem})"
 
 
 def test_tp1_swing_33pct(tmp_path):

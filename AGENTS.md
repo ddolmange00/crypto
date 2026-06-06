@@ -93,6 +93,11 @@ When proposing ideas, reviewing another agent's work, or mining external materia
 
 ## Candidate Evaluation and Parameter Sensitivity
 
+> ⛔ **default-OFF 금지 (대표님 격노 2026-06-07, `aibrain/CHARTER.md` SSOT).** 구현+검증된 엔진/알고리즘은
+> **default ON** 으로 봇에 넣어 paper/testnet 에서 데이터를 쌓아 판단한다. "candidate 니까 / 백테 미승격이니까 OFF"
+> 라는 아래 옛 lifecycle 문구는 **폐기**. OFF 는 *다른 결과 측정에 간섭하는 것의 효과분리(A/B)* 때만. 저TF 는
+> 백테 무효(스윙 전용) → ON 관측이 곧 검증·승격 근거. 검증된 알고리즘을 OFF 박지 마라.
+
 For Phase 4 strategy/candidate work, do not treat a first failed backtest or
 robustness result as final candidate retirement.
 

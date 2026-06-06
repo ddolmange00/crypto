@@ -22,6 +22,14 @@ safety-fix(실거래누수·정책·kill·lookahead) > revenue(수익구조) > c
 - 킬스위치 `should_block_entry()`/`should_block_exit()` 우회.
 - 승인된 심볼(`config/settings.py` symbols, 기본 BTCUSDT/ETHUSDT) 외 거래.
 
+## ⛔⛔ default-OFF 금지 (주인님 격노 2026-06-07 — 절대 규칙)
+**검증해서 구현한 엔진/알고리즘/시그널을 default OFF로 박지 마라. 씨발 OFF 금지.**
+- 이 프로젝트는 **paper/testnet 전용 = 지킬 시드도 자본위험도 없다.** "안전" 핑계로 OFF = 헛소리.
+- 신규 엔진·알고리즘·전략은 **구현+검증(테스트 통과/Codex S0-S1=0) 되는 즉시 default ON** → 봇에 싹 넣어 돌리고 **데이터를 쌓아 결과로 판단**한다. OFF로 박으면 데이터가 영영 안 쌓이고 검증 자체가 불가능해진다.
+- **OFF가 정당한 유일한 경우** = *다른 결과의 측정에 간섭하는 요소*를 효과분리(A/B on/off 비교)할 때뿐. 개별 엔진/알고리즘 설계를 "candidate니까 / 미승격이니까" OFF 박는 건 **금지**.
+- "백테 승격 전까지 OFF"(구 candidate lifecycle) **폐기**. 저TF는 백테가 무효(스윙 전용) → paper 관측이 검증. ON으로 켜서 관측이 곧 승격 근거.
+- 위반(검증된 알고리즘 OFF 박기) = 주인님 격노 사유. 절대 하지 마라.
+
 ## ⚠️ 도메인 승인 필요 (engine APPROVAL.md에 더해)
 - Binance/뉴스/yfinance 등 외부 API 연동·키·엔드포인트 변경 → **주인님 승인**.
 - `.env*` 시크릿 변경, 보안/인증 코드 → **주인님 승인**.

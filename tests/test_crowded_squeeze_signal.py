@@ -76,7 +76,11 @@ def _snapshot(
     )
 
 
-def test_default_off():
+def test_default_off(monkeypatch):
+    # 정책 2026-06-07(OFF금지): 검증 엔진 default ON. 명시 0 일 때만 OFF.
+    monkeypatch.delenv("CRYPTO_CROWDED_SQUEEZE_ENABLED", raising=False)
+    assert is_enabled() is True
+    monkeypatch.setenv("CRYPTO_CROWDED_SQUEEZE_ENABLED", "0")
     assert is_enabled() is False
     assert CrowdedSqueezeSignalEngine().evaluate(_snapshot()) is None
 

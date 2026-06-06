@@ -51,7 +51,7 @@ def _climax_mult() -> float:
 
 
 def is_enabled() -> bool:
-    return os.environ.get("CRYPTO_VWAP_BAND_REVERSION_ENABLED", "0").strip().lower() not in (
+    return os.environ.get("CRYPTO_VWAP_BAND_REVERSION_ENABLED", "1").strip().lower() not in (
         "0", "false", "no", "off", "",
     )
 

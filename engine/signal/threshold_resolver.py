@@ -112,6 +112,56 @@ def chandelier_vol_factor(vol_state: Optional[str]) -> float:
     return f if (f == f and f > 0) else 1.0   # NaN/≤0 → identity
 
 
+# AB-0027 D6 slice3: max-hold 의 vol_state 배수. panic/elevated → 단축(노출↓·tail 회피),
+# calm → 연장(추세 태우기, lengthen 서브플래그 ON 시만). 전용 dict.
+_MAX_HOLD_VOL_FACTORS = {"calm": 1.25, "normal": 1.0, "elevated": 0.7, "panic": 0.5}
+_MAX_HOLD_FACTOR_CLAMP = (0.3, 1.5)
+
+
+def max_hold_vol_factor(vol_state: Optional[str]) -> float:
+    """D6: max_hold 의 vol_state 배수. CRYPTO_VOL_STATE_ENABLED off/unknown/None → 1.0.
+
+    ⚠️ 치명적 방향 안전(하드코딩): **panic/elevated 는 절대 연장 불가(≤1.0)** — 어떤 env override
+    도 못 뚫는다(긴 보유=fat-tail 노출 = 자본파괴). calm/normal 만 ≥1.0 가능(연장은 호출부 서브플래그 gate).
+    """
+    if not vol_state_enabled():
+        return 1.0
+    st = str(vol_state or "").strip().lower()
+    base = _MAX_HOLD_VOL_FACTORS.get(st)
+    if base is None:
+        return 1.0
+    env = os.environ.get(f"CRYPTO_MAX_HOLD_VOL_FACTOR_{st.upper()}")
+    if env:
+        try:
+            v = float(env)
+            if v == v and v > 0:
+                base = v
+        except (TypeError, ValueError):
+            pass
+    lo, hi = _MAX_HOLD_FACTOR_CLAMP
+    base = max(lo, min(hi, base))
+    if st in ("panic", "elevated"):   # 하드 안전: 고변동은 단축만(연장 절대 금지)
+        base = min(base, 1.0)
+    return base
+
+
+# AB-0027 D6 slice2: partial-TP pct 의 vol_state 배수 (전용 magnitudes — atr_sl_mult 와 분리).
+# panic/elevated → 일찍 더 잠금(fat-tail reversal 前 realize), calm → 덜(추세 태우기).
+# 데이터(15m elevated 평균회귀)와 정합. _VOL_STATE_FACTORS 매트릭스/spread 미오염(전용 dict).
+_PARTIAL_PCT_VOL_FACTORS = {"calm": 0.85, "normal": 1.0, "elevated": 1.25, "panic": 1.5}
+
+
+def partial_pct_vol_factor(vol_state: Optional[str]) -> float:
+    """D6: partial TP1 pct 의 vol_state 배수. CRYPTO_VOL_STATE_ENABLED off/unknown/None → 1.0."""
+    if not vol_state_enabled():
+        return 1.0
+    st = str(vol_state or "").strip().lower()
+    f = _PARTIAL_PCT_VOL_FACTORS.get(st)
+    if f is None:
+        return 1.0
+    return f if (f == f and f > 0) else 1.0
+
+
 def funding_extreme_dynamic_enabled() -> bool:
     """AB-0027 D2: funding 엔진이 동적 funding_extreme(regime/tier/vol_state) 사용 여부.
 

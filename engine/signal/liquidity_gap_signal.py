@@ -72,7 +72,7 @@ def _env_int(name: str, default: int) -> int:
 
 
 def is_enabled() -> bool:
-    raw = os.getenv("CRYPTO_LIQUIDITY_GAP_ENABLED", "0")
+    raw = os.getenv("CRYPTO_LIQUIDITY_GAP_ENABLED", "1")
     return raw.strip().lower() not in ("0", "false", "no", "off", "")
 
 

@@ -63,6 +63,43 @@ def get_partial_pct() -> float:
     return _env_float("CRYPTO_PARTIAL_TP1_PCT", DEFAULT_PARTIAL_PCT)
 
 
+# AB-0027 D6 slice2: partial-TP pct 의 vol_state 적응 (off/observe/enforce).
+# 하드코딩 안전 clamp — pct 가 절대 1.0 도달 못 하게(전량청산=TP2 runner 파괴 차단) + 최소 10% 보장.
+_PARTIAL_PCT_FLOOR = 0.10
+_PARTIAL_PCT_CEIL = 0.99
+
+
+def _exit_vol_partial_mode() -> str:
+    """off | observe | enforce. default off(무영향)."""
+    raw = os.environ.get("CRYPTO_EXIT_VOL_PARTIAL_MODE", "off").strip().lower()
+    return raw if raw in ("off", "observe", "enforce") else "off"
+
+
+def apply_vol_state_to_partial_pct(base_pct: float, vol_state: Optional[str]) -> float:
+    """D6: TP1 부분익절 pct 를 vol_state 로 적응. off/observe → base 그대로(곱 라인 미실행=byte-identical).
+
+    enforce → base × partial_pct_vol_factor(panic 더 잠금 / calm 덜), **하드코딩 clamp [0.10,0.99]**
+    (env-immune; pct≥1.0=전량청산 masquerade 차단, ≤0.10=TP1 무의미 방지). vol_state None/factor 1.0 → 무변경.
+    """
+    mode = _exit_vol_partial_mode()
+    if mode == "off" or vol_state is None:
+        return base_pct
+    try:
+        from engine.signal.threshold_resolver import partial_pct_vol_factor
+        factor = partial_pct_vol_factor(vol_state)
+    except Exception:  # noqa: BLE001 — 실패 시 무변경(보수)
+        return base_pct
+    if not (factor == factor and factor > 0) or factor == 1.0:
+        return base_pct
+    adjusted = max(_PARTIAL_PCT_FLOOR, min(_PARTIAL_PCT_CEIL, base_pct * factor))
+    if mode == "observe":
+        logger.info("[exit_vol] partial pct %.3f->%.3f vol=%s (observe, 무적용)",
+                    base_pct, adjusted, vol_state)
+        return base_pct   # observe: 무변경
+    logger.info("[exit_vol] partial pct %.3f->%.3f vol=%s (enforce)", base_pct, adjusted, vol_state)
+    return adjusted
+
+
 @dataclass(frozen=True)
 class ExitAction:
     """부분 청산 액션 — 호출자가 실제 broker.submit_order 실행 책임."""
