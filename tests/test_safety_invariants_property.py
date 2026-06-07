@@ -177,12 +177,19 @@ class _Sig:
 def test_rr_long_well_formed_is_positive_and_correct(entry, risk, reward):
     sig = _Sig("long", entry, entry - risk, entry + reward)
     rr = compute_rr(sig)
-    # The function rounds reward/risk to 4dp, so a sub-0.0001 ratio legitimately
-    # collapses to 0.0 (a near-zero-RR setup that should be blocked) — assert the
-    # exact contract always, and positivity only when the ratio survives rounding.
-    assert math.isclose(rr, round(reward / risk, 4), rel_tol=1e-6, abs_tol=1e-6)
-    if reward / risk >= 1e-3:
-        assert rr > 0
+    # compute_rr derives risk/reward from the signal's tp/entry/sl then round()s 4dp.
+    # The reference MUST use the SAME (FP-degraded) quantities: reconstructing from the
+    # original reward/risk diverges at 4dp rounding boundaries because tp-entry != reward
+    # in float (e.g. (1.0+1e-3)-1.0 = 9.999e-4 → ratio just under a half-ULP boundary).
+    cr_risk = sig.entry_price - sig.stop_loss
+    cr_reward = sig.take_profit_1 - sig.entry_price
+    if cr_risk <= 0 or cr_reward <= 0:
+        assert rr == 0.0
+    else:
+        expected = round(cr_reward / cr_risk, 4)
+        assert rr == expected            # 정확 일치(동일 FP 경로) — 경계 flake 제거
+        if expected > 0:
+            assert rr > 0
 
 
 @given(
