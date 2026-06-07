@@ -306,6 +306,24 @@ def reconstruct_positions(trades: List[dict], *, venue: Optional[str] = None) ->
 
         direction = opener.get("direction")
         closed_qty = sum(_f(c.get("qty")) for c in closers)
+        # nan-divzero sweep (2026-06-07, learning 오염 차단 · Codex S1 보강): gross/net/total_fee
+        # 의 **모든 입력**(opener entry/qty/fee + closer 각 price/qty/fee) 유한성 격리. open_partials
+        # 분기(위)엔 동일 isfinite 가드가 있으나 CLOSED 본경로엔 없어, 비유한 입력이 over/under-close
+        # 게이트(NaN 비교=항상 False)를 silent 통과해 gross/net/r_multiple_net=NaN 으로 학습 코호트를
+        # 오염시키던 비대칭. (entry≤0 게이트는 NaN≤0=False 라 NaN 을 못 막음 — isfinite 로 보강.)
+        # r_multiple_net 분모(risk_currency)의 NaN 은 기존 `risk_currency>0`=False → None 으로 처리됨.
+        if not (
+            math.isfinite(entry) and math.isfinite(oqty) and math.isfinite(_f(opener.get("fee")))
+            and math.isfinite(closed_qty)
+            and all(
+                math.isfinite(_f(c.get("price"))) and math.isfinite(_f(c.get("qty")))
+                and math.isfinite(_f(c.get("fee"))) for c in closers
+            )
+        ):
+            res.quarantined.append({
+                "opener_id": oid, "reason": "non_finite_closer",
+            })
+            continue
         # 과청산(데이터 불일치) → 추측 말고 격리
         if closed_qty > oqty * _OVERCLOSE_TOL + _QTY_TOL:
             res.quarantined.append({

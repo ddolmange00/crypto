@@ -257,3 +257,44 @@ def test_external_close_estimate_guard_off_keeps_all(monkeypatch):
     res = reconstruct_positions([O1, C1])
     guarded = apply_fill_artifact_guard(res.positions)
     assert {p.opener_id for p in guarded} == {"o1"}  # OFF → 미격리
+
+
+def test_non_finite_closer_quarantined():
+    """nan-divzero sweep (2026-06-07): 비유한(NaN) closer qty → 격리(non_finite_closer),
+    학습 코호트 미진입. NaN 비교(False)로 over/under-close 게이트를 silent 통과하던 것 차단."""
+    O = _open("o1", pair_id="c1")
+    C = _close("c1", "o1", price=110.0, qty=2.0)
+    C["qty"] = float("nan")  # 손상/외부주입 비유한 closer
+    res = reconstruct_positions([O, C])
+    assert res.n_closed() == 0
+    assert any(q.get("reason") == "non_finite_closer" for q in res.quarantined)
+
+
+def test_non_finite_closer_price_quarantined():
+    """비유한 closer price(NaN) 도 격리 — gross 루프 NaN 전파(r_multiple_net=NaN) 차단."""
+    O = _open("o2", pair_id="c2")
+    C = _close("c2", "o2", price=110.0, qty=2.0)
+    C["price"] = float("inf")  # 비유한 price
+    res = reconstruct_positions([O, C])
+    assert res.n_closed() == 0
+    assert any(q.get("reason") == "non_finite_closer" for q in res.quarantined)
+
+
+def test_non_finite_opener_fee_quarantined():
+    """Codex S1 보강: 비유한 opener fee(NaN) → net=NaN 차단(entry≤0 게이트는 NaN 못 막음)."""
+    O = _open("o3", pair_id="c3")
+    O["fee"] = float("nan")  # 비유한 opener fee
+    C = _close("c3", "o3", price=110.0, qty=2.0)
+    res = reconstruct_positions([O, C])
+    assert res.n_closed() == 0
+    assert any(q.get("reason") == "non_finite_closer" for q in res.quarantined)
+
+
+def test_non_finite_opener_entry_quarantined():
+    """Codex S1 보강: 비유한 opener entry(NaN) → gross/risk NaN 차단."""
+    O = _open("o4", pair_id="c4")
+    O["price"] = float("nan")  # entry≤0(NaN≤0=False)로 기존 게이트 통과 → isfinite 보강이 격리
+    C = _close("c4", "o4", price=110.0, qty=2.0)
+    res = reconstruct_positions([O, C])
+    assert res.n_closed() == 0
+    assert any(q.get("reason") == "non_finite_closer" for q in res.quarantined)

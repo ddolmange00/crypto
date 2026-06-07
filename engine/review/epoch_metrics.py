@@ -145,7 +145,10 @@ def epoch_stats(
     by_epoch: Dict[int, List[float]] = {}
     for p in positions:
         nr = getattr(p, "r_multiple_net", None)
-        if not isinstance(nr, (int, float)):
+        if not isinstance(nr, (int, float)) or not math.isfinite(nr):
+            # nan-divzero sweep (2026-06-07): isinstance(nan,float)==True 라 NaN/Inf 가 통과해
+            # mean/std/se 를 NaN 오염(→ epoch verdict silent 'inconclusive') 하던 것 차단.
+            # self_evolution(isfinite 가드 보유)과 대칭.
             continue
         bid = str(getattr(p, "build_id", "") or "")
         ep = epoch_map.get(bid, 0)
