@@ -339,8 +339,12 @@ YES 항목 발견 즉시:
 |---|---|
 | `paper` (PaperBroker) | ✅ 오프라인 smoke/test 경로로만 허용 |
 | `binance_virtual` (데모 테스트넷) | ✅ 권장 런타임. `main.py`는 이 모드로 고정 |
-| Binance 메인넷 실거래 발주 | ❌ **절대 금지** |
-| 실거래 연결 코드 추가 | ❌ **절대 금지** |
+| Binance 메인넷 **공개 마켓데이터 읽기** (GET klines/funding/OI/LSR, 무인증·무서명) | ✅ **허용** — read-only 가격·지표 소스. 주문/계좌/서명 경로 아님 (주인님 판정 2026-06-08) |
+| Binance 메인넷 **실거래 발주** (실계좌·주인님 자금 주문) | ❌ **절대 금지** |
+| 실거래(실계좌 주문) 연결 코드 추가 | ❌ **절대 금지** |
+
+> **경계 기준 (주인님 판정 2026-06-08):** 금지선은 *"실거래 계좌에서 주인님 돈으로 매매(주문 발주)"* 하나다.
+> mainnet 도메인(`fapi.binance.com`/`api.binance.com`)이라도 **인증·서명 없는 공개 GET 마켓데이터**(klines·funding·OI·LSR·max-pain 등)는 허용 — 가격/지표 읽기 전용이며 `/order`·`/account`·API-key·HMAC 경로가 아니다. 안전감사(Codex/워크플로)는 이 경계로 판정하며, 공개 마켓데이터 URL을 "mainnet 누수"로 재flag하지 않는다. (예: `taker_flow_client.py`, `spot_perp_cvd_signal` — 공개 klines GET.)
 
 ### 정책 2: 심볼 제한
 

@@ -18,7 +18,8 @@ safety-fix(실거래누수·정책·kill·lookahead) > revenue(수익구조) > c
 ```
 
 ## ⛔ 절대 금지 (승인으로도 불가 — CLAUDE.md §2 정책 불가침)
-- **Binance 메인넷 실거래 발주** / 실거래 연결 코드 추가. 제안조차 금지.
+- **Binance 메인넷 실거래 발주**(실계좌·주인님 자금 주문) / 실계좌 주문 연결 코드 추가. 제안조차 금지.
+  - 단 **mainnet 공개 마켓데이터 읽기**(무인증 GET klines/funding/OI/LSR 등)는 허용 — 금지선은 "실계좌 주문"뿐. 경계 기준 = CLAUDE.md §2 정책1 (주인님 판정 2026-06-08).
 - 킬스위치 `should_block_entry()`/`should_block_exit()` 우회.
 - 승인된 심볼(`config/settings.py` symbols, 기본 BTCUSDT/ETHUSDT) 외 거래.
 
