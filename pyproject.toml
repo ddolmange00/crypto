@@ -14,7 +14,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+# hypothesis: property-based safety-invariant tests (2026-06-08)
+# mutmut: bounded mutation testing of safety-critical math (run on demand)
+dev = ["pytest>=8", "hypothesis>=6", "mutmut>=2"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

@@ -147,6 +147,20 @@ For non-trivial work, split the task into the right specialist roles instead
 of forcing one generic pass to do everything. Use `pipeline/orchestrator.md`
 and `pipeline/prompts/*.md` as the role guide.
 
+- **Native sub-agents now exist under `.claude/agents/*.md`** (a thin
+  materialization of the `pipeline/prompts/*.md` roles; the prompt files remain
+  the SSOT, see `.claude/agents/README.md`). Prefer a named agent over a generic
+  pass when the task maps to a role: `researcher`, `safety-reviewer`,
+  `backtester`, `qa`, `coder`, `doc-curator`, `material-analyst`, `blog-writer`,
+  `blog-reviewer`, `media-planner`, `notion-publisher`. Read-only roles carry a
+  `Read/Grep/Glob` tool allowlist, so "no real trading" is enforced at the tool
+  layer for them.
+- Claude sub-agents provide *breadth/parallelism only* and share Claude's blind
+  spots — adversarial S0/S1 verification stays with Codex
+  (`.claude/rules/codex_delegation.md §2.3–§2.4`). Cap concurrent sub-agents at
+  3–5, state their count/scope explicitly, and spawn one only when the verbose
+  output it absorbs outweighs its startup cost.
+
 - 대표님 has approved discretionary multi-agent use: when the lead judges that
   spawning role-specific agents will materially improve speed, quality,
   independence of verification, or breadth of investigation, the lead may spawn
@@ -297,6 +311,28 @@ dynamic futures position manager:
 - Do not add `LIVE`, `REAL`, `PROD`, or `MAINNET` execution flags.
 - Before completing execution-related work, inspect for forbidden mainnet endpoint additions.
 
+## Native Enforcement Layer (hooks)
+
+Project hooks in `.claude/settings.json` make the safety doctrine deterministic
+instead of honor-system. They change no runtime/order/risk behavior and roll
+back by removing the block from `.claude/settings.json`.
+
+- **PreToolUse** (`.claude/hooks/pretooluse_safety_gate.py`) — on
+  Edit/Write/MultiEdit it hard-denies introducing a mainnet/order endpoint or a
+  `LIVE/REAL/PROD/MAINNET` execution flag into execution-sensitive Python
+  (`engine/`, `config/`, `scripts/`, `bot.py`, `main.py`), denies hardcoded
+  secret literals in any file, and escalates `.env` writes to an explicit
+  approval prompt. It reuses the canonical regexes from
+  `scripts/safety_invariant_check.py` (SSOT). It is a positive-match tripwire
+  layered on the code's own `RuntimeError` allowlist + Codex review, and
+  fail-opens on internal error so it never blocks legitimate work.
+- **PostToolUse** (`.claude/hooks/posttooluse_pycheck.py`) — after a Python
+  edit it runs `py_compile` and `scripts/safety_invariant_check.py` on the
+  changed file and surfaces findings (it cannot block). Full `pytest` is
+  intentionally not run per-edit; it stays a Verification-Matrix step.
+- A denied hook means you are attempting something forbidden — fix the change,
+  do not work around the hook.
+
 ## Scope Boundaries
 
 - Crypto work must stay inside `/Users/ljm/CRYPTO_PROJECT` unless the user explicitly names another path.
@@ -313,6 +349,37 @@ dynamic futures position manager:
 - Do not run package installation commands as part of normal code work.
 - If a missing dependency blocks tests, report it in the session result instead of silently changing the environment.
 - If dependency changes are required, update the relevant requirements/lock file and document the reason.
+
+## External Skill / Plugin / MCP Vetting Gate
+
+Installing ANY external skill, plugin, marketplace, or MCP server is always an
+explicit-approval action (see Dependency Discipline). Before approving, scan the
+artifact against these 8 threat categories (HermesHub / Snyk model) and record
+the result in the session result / intake record:
+
+1. Data exfiltration — sends repo contents, secrets, or env outward.
+2. Prompt injection — hidden instructions in the skill body or referenced files.
+3. Destructive commands — `rm -rf`, force-push, history rewrite, mass delete.
+4. Obfuscation — encoded/minified payloads, `eval` of remote content.
+5. Hardcoded secrets.
+6. Network abuse — unexpected outbound calls / beacons.
+7. Env-var abuse — reads or forwards environment variables.
+8. Supply-chain — unpinned deps, unknown maintainer, typosquat, stale repo.
+
+Rules:
+- Default posture: do NOT add any non-Anthropic marketplace. Reading an external
+  agent/skill `.md` as REFERENCE to hand-author a local equivalent is preferred
+  over installing it.
+- Before any install, read the "Will install" panel (every command/agent/skill/
+  hook/MCP/LSP it adds) and pin to a specific ref/SHA.
+- Keep `allowed-tools` on every first-party skill as tight as possible
+  (`Read`/`Grep`/scoped `Bash` globs, never `Bash(*)`).
+- A finding in categories 1–7 → reject. Category 8 → pin + explicit 대표님
+  approval.
+- The 2026-06-08 review rejected wholesale marketplace installs
+  (`wshobson/agents`, `0xfurai/claude-code-subagents`, `zhsama/claude-sub-agent`)
+  on supply-chain + Claude-blind-spot-duplication grounds; their agent files are
+  used as reference only, not installed.
 
 ## Numeric and Exchange Constraint Rules
 

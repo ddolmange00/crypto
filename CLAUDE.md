@@ -515,6 +515,45 @@ CRYPTO_COMBINED_MULT_FLOOR=                   # combined_mult 하한(양수 unde
                                              # 둘 다 미설정 시 byte-identical no-op(기존 사이징 불변).
                                              # 모순 설정(floor>cap) 시 ceiling 이 항상 우선(runaway 방지).
                                              # clamp 발동 시 journal 'combined_mult_clamp' 이벤트 기록.
+
+# QA (2026-06-07, Codex xhigh 안전감사 S1) — ghost-drop(외부/native disaster_stop·수동) 청산 회계
+CRYPTO_GHOST_DROP_ACCOUNTING_ENABLED=1            # 거래소 native STOP·외부·수동 청산으로 ghost-drop
+                                             # (reconcile_runtime 의 del _positions)된 포지션의 회계
+                                             # 반영 토글. ON(default=정합성/버그수정): 실현손익을
+                                             # userTrades(SSOT)로 산출해 risk_engine.record_trade_result
+                                             # (일손실/연속손실 킬스위치) + trade_logger(학습귀속)에
+                                             # 기록 — 그동안 native/외부 청산 손실이 누락 카운팅돼
+                                             # 리스크게이트가 우회되던 S1 갭 보강. =0 이면 회계 미반영
+                                             # (기존 동작=ghost-drop 알림만) 으로 byte-identical 롤백.
+                                             # 실현손익 SSOT=userTrades(잔량만 최근순 매칭 → TP1 등
+                                             # 과거 부분익절과 비중첩=이중카운트 0). userTrades 미가용/
+                                             # 모호 시에만 추정 폴백(risk 는 worst-of mark/SL/entry
+                                             # 보수적 ≤0 — stale mark 가짜이익 게이트 우회 차단).
+                                             # 알림(_notify_external_close)은 본 작업서 미변경.
+CRYPTO_GHOST_DROP_USERTRADES_GRACE_MS=10000        # 위 회계의 userTrades lookahead end-bound grace(ms).
+                                             # 탐지시각+grace 이후 체결은 매칭 제외(탐지 후 무관 체결이
+                                             # 손익/streak 오염 차단) — grace 는 거래소↔로컬 clock skew
+                                             # 흡수용.
+
+# 2026-06-08 — 결정-피드백 작업기억(LLMReviewRequest.history) 배선
+CRYPTO_AINC_HISTORY_LIMIT=3                   # AI Native 관리 LLM 의 history 슬롯에 주입할 직전
+                                             # 대응(response_log) 건수. _build_review_request 가
+                                             # load_recent_responses(symbol, side)로 최근순 N건을
+                                             # 'RECENT DECISION HISTORY' 프롬프트 슬롯에 주입(직전
+                                             # 결정 참조 = reward-guided working memory). None·
+                                             # plumbing키(symbol/pair_id/decision_id/details) 드롭.
+                                             # =0 이면 history=[] (기존 동작 byte-identical 롤백).
+                                             # compact 프롬프트(IMP-370)는 history 미렌더 = 자동 제외.
+                                             # history 소스=response_log(정적 관리액션 BE-R/TP/트레일
+                                             # source=static + LLM 액션 source=llm; 아래 S2-3 플래그).
+CRYPTO_AINC_LLM_RESPONSE_LOG_ENABLED=1        # S2-3 루프봉합 — 실행된 비-HOLD LLM 관리액션을
+                                             # response_log 에도 source='llm' 으로 기록(action_executor
+                                             # execute() 실행경로) → 다음 틱 history 에 'LLM 자신의 직전
+                                             # 결정'(reasoning 포함) 노출. record-only·fail-soft(기록 실패가
+                                             # 주문/실행 흐름 무영향). consumer-safe: p4_counterfactual 은
+                                             # response_log 를 source=='static' 으로 필터 + LLM 은
+                                             # ai_native_actions.jsonl 별도 read → double-count 0.
+                                             # =0 이면 LLM 액션 미기록(history 는 정적 액션만 = 기존 동작 롤백).
 ```
 
 ---

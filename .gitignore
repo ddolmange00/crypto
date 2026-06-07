@@ -31,3 +31,6 @@ aibrain/state/locks/*.lock
 # aibrain vault: 플러그인 설정은 공유, 워크스페이스/캐시는 머신-로컬
 aibrain/.obsidian/workspace*
 aibrain/.obsidian/cache
+.hypothesis/
+.mutmut-cache
+html/

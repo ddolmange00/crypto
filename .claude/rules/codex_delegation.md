@@ -127,6 +127,26 @@ Pro 쿼터 넉넉함. **품질·완성도·확신이 올라가는 토큰은 얼�
 
 ---
 
+### 2.4 네이티브 서브에이전트(`.claude/agents/`) + 라우팅 정밀화 (2026-06-08)
+
+> `pipeline/prompts/*.md` 11역할을 **네이티브 `.claude/agents/*.md`로 물질화**했다(SSOT는 여전히 prompts; agent는 thin wrapper). 역할에 맞는 작업이면 generic 보다 **named agent**를 우선한다 — 역할 도리 + tool allowlist가 자동 적용된다.
+
+**Explore vs general-purpose vs named agent 결정트리 (§2.3 보강):**
+1. 작업이 정의된 역할에 매핑되나(검증·백테·QA·문서·자료분석)? → **named agent**(researcher/safety-reviewer/backtester/qa/doc-curator/material-analyst…). read-only 역할은 도구레이어에서 mutation 불가 = "실거래 차단"이 참.
+2. 역할 무관 단발 탐색("X 어디 있나")? → **Explore**.
+3. 역할 무관 병렬 기계작업(N파일 동형)? → **general-purpose ×N**.
+4. 위험코드의 *내* 실수 잡기? → **Codex**(§2.3 #2 불변 — 서브에이전트는 맹점 공유라 부적합).
+
+**불변 규칙(중요):**
+- **병렬 캡 = 동시 3~5.** 그 이상은 조정·레이트리밋 오버헤드가 이득을 잡아먹는다(Anthropic/커뮤니티 실측). 프롬프트에 "Explore N개로 X/Y/Z" 식으로 **개수·범위 명시**(막연한 "병렬화" 금지).
+- **서브에이전트는 공짜가 아니다.** multi-agent는 단일대비 ~15x 토큰 + 상호의존 작업엔 *열위*. **흡수하는 verbose 출력 > 기동 오버헤드일 때만** 스폰(예: pytest/백테/대용량 로그 읽기 위임). 구현 자체·적대검증은 위임 X.
+- **artifact handoff 의무.** 각 서브에이전트는 결과를 `pipeline/results/ROLE_OUTPUT_CONTRACT.md` 형식의 구조화 산출(또는 result 파일)로 반환하고 lead가 병합한다. 자유서술 합치기 금지(=multi-agent 신뢰성 붕괴 지점).
+- **품질 게이트 = §4 S0/S1**, 외부 워크플로의 임의 퍼센트(zhsama 95/80% 류)를 들여오지 않는다. 매매-안전 도메인의 게이트는 severity 기반이다.
+- **xhigh 트리거(수치):** safety/risk/execution/learning_loop 파일 변경 **또는** 변경 ≥~300 LOC **또는** 구조/계약 감사(`/gpt-structure`) → `xhigh`. 그 외 substantive 검증 = `high`(전역 바닥). (§2.1 유지.)
+- **learning_loop 자동조건:** `data_rollup`·`shadow_runner`·`engine_profile`·`self_evolution`·`engine_params`·suppression·경험체인 변경 시 → `/codex-review` + `/codex-quant` **둘 다** 필수(§6). lead가 빠뜨리면 완료 금지.
+
+---
+
 ## 3. Codex 호출 기준 (수치화 — "귀찮으니 스킵" 방지)
 
 변경이 아래 영역을 **건드리면 Codex 검수 필수**(`codex_required`):
