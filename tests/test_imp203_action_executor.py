@@ -937,3 +937,97 @@ def test_imp316_partial_keys_only_present_written(monkeypatch, tmp_path):
     rec = _read_first_record(tmp_path)
     assert rec["pair_id"] == "p1"
     assert "decision_id" not in rec
+
+
+# ── S2-3: 실행된 LLM 액션 → response_log(source='llm') ──────────────────────
+
+
+def test_executed_llm_action_records_to_response_log(monkeypatch, tmp_path):
+    """실행된 비-HOLD LLM 액션이 response_log 에 source='llm'+reasoning+side 로 기록 →
+    다음 틱 history 에 LLM 자신의 직전 결정 노출."""
+    import engine.review.response_log as rl
+    monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "j.jsonl"))
+    monkeypatch.setenv("CRYPTO_RESPONSE_LOG_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_AINC_LLM_RESPONSE_LOG_ENABLED", "1")
+    monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
+    ex = ActionExecutor(_MockBroker(), kill_switch_check=lambda action: False)
+    result = ex.execute(_resp("TIGHTEN_SL", {"new_sl": 67200.0}, conf=0.71),
+                        _pos(side=PositionSide.LONG, sl=66800.0))
+    assert result.executed
+    recs = rl.load_recent_responses("BTCUSDT", side="LONG", limit=5)
+    assert len(recs) == 1
+    r = recs[0]
+    assert r["source"] == "llm" and r["action"] == "TIGHTEN_SL"
+    assert r["side"] == "LONG" and r["confidence"] == 0.71 and r["reasoning"] == "test"
+
+
+def test_hold_llm_action_not_recorded_to_response_log(monkeypatch, tmp_path):
+    """HOLD 는 response_log 미기록(history 스팸 회피)."""
+    import engine.review.response_log as rl
+    monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "j.jsonl"))
+    monkeypatch.setenv("CRYPTO_RESPONSE_LOG_ENABLED", "1")
+    monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
+    ex = ActionExecutor(_MockBroker(), kill_switch_check=lambda action: False)
+    ex.execute(_resp("HOLD"), _pos())
+    assert rl.load_recent_responses("BTCUSDT", limit=5) == []
+
+
+def test_blocked_llm_action_not_recorded_to_response_log(monkeypatch, tmp_path):
+    """kill_switch 차단(executed=False)·dry_run 은 response_log 미기록."""
+    import engine.review.response_log as rl
+    monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "j.jsonl"))
+    monkeypatch.setenv("CRYPTO_RESPONSE_LOG_ENABLED", "1")
+    monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
+    ex = ActionExecutor(_MockBroker(), kill_switch_check=lambda action: True)  # 전부 차단
+    result = ex.execute(_resp("TIGHTEN_SL", {"new_sl": 67200.0}), _pos())
+    assert not result.executed
+    assert rl.load_recent_responses("BTCUSDT", limit=5) == []
+
+
+def test_llm_response_log_flag_off_rolls_back(monkeypatch, tmp_path):
+    """CRYPTO_AINC_LLM_RESPONSE_LOG_ENABLED=0 → 실행돼도 LLM 액션 미기록(롤백)."""
+    import engine.review.response_log as rl
+    monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "j.jsonl"))
+    monkeypatch.setenv("CRYPTO_RESPONSE_LOG_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_AINC_LLM_RESPONSE_LOG_ENABLED", "0")
+    monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
+    ex = ActionExecutor(_MockBroker(), kill_switch_check=lambda action: False)
+    result = ex.execute(_resp("TIGHTEN_SL", {"new_sl": 67200.0}), _pos())
+    assert result.executed
+    assert rl.load_recent_responses("BTCUSDT", limit=5) == []
+
+
+def test_llm_response_log_failure_does_not_break_execute(monkeypatch, tmp_path):
+    """기록(record_response)이 raise 해도 execute() 는 정상 result 반환(주문/실행 흐름 무영향)."""
+    import engine.ai_native.action_executor as ae
+    monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "j.jsonl"))
+    monkeypatch.setenv("CRYPTO_RESPONSE_LOG_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_AINC_LLM_RESPONSE_LOG_ENABLED", "1")
+    monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
+
+    def _boom(**kw):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(ae, "record_response", _boom)
+    ex = ActionExecutor(_MockBroker(), kill_switch_check=lambda action: False)
+    pos = _pos(side=PositionSide.LONG, sl=66800.0)
+    result = ex.execute(_resp("TIGHTEN_SL", {"new_sl": 67200.0}), pos)
+    assert result.executed                 # 기록 실패에도 액션은 실행·반환
+    assert pos.stop_loss == 67200.0        # 실제 SL 변경 적용됨
+
+
+def test_llm_response_log_collapses_reasoning_newlines(monkeypatch, tmp_path):
+    """LLM free-form reasoning 의 newline/과공백을 단일행으로 정규화(naive YAML 블록 깨짐 방지)."""
+    import engine.review.response_log as rl
+    monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "j.jsonl"))
+    monkeypatch.setenv("CRYPTO_RESPONSE_LOG_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_AINC_LLM_RESPONSE_LOG_ENABLED", "1")
+    monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
+    resp = LLMReviewResponse(action="TIGHTEN_SL", confidence=0.7,
+                             reasoning="line1\nline2:  extra   spaces",
+                             params={"new_sl": 67200.0}, next_review_in_min=10)
+    ex = ActionExecutor(_MockBroker(), kill_switch_check=lambda action: False)
+    ex.execute(resp, _pos(side=PositionSide.LONG, sl=66800.0))
+    recs = rl.load_recent_responses("BTCUSDT", side="LONG", limit=5)
+    assert recs[0]["reasoning"] == "line1 line2: extra spaces"
+    assert "\n" not in recs[0]["reasoning"]

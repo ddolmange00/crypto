@@ -42,6 +42,7 @@ from engine.ai_native.schemas import (
 )
 from engine.ai_native.trigger_scorer import TriggerEvent, TriggerScorer
 from engine.ai_native.weighted_aggregator import ai_native_enabled
+from engine.review.response_log import load_recent_responses
 
 
 def _trend_reversal_enabled() -> bool:
@@ -109,6 +110,27 @@ def _orch_r_use_initial_sl() -> bool:
     return os.environ.get("CRYPTO_ORCH_R_USE_INITIAL_SL", "1").strip().lower() not in (
         "0", "false", "no", "off",
     )
+
+
+# 결정-피드백 작업기억(LLMReviewRequest.history)에서 제외할 plumbing/조인키.
+# symbol=현재 포지션과 중복 / pair_id·decision_id=불투명 조인키(시장신호 아님, 작은 ollama 잡음)
+# / details=free-form blob(프롬프트 비대화 위험). None 값과 함께 드롭 → 결정-관련 필드만 주입.
+_HISTORY_DROP_KEYS: frozenset = frozenset({"symbol", "pair_id", "decision_id", "details"})
+
+
+def _history_limit() -> int:
+    """결정-피드백 작업기억(LLMReviewRequest.history) 주입 건수. default 3.
+
+    response_log 의 직전 N개 대응(BE-R/트레일/TIME_STOP/TP/LLM액션)을 최근순으로 LLM
+    프롬프트 'RECENT DECISION HISTORY' 슬롯에 주입 → dlPFC reward-guided working memory
+    (직전 결정 참조, brain-design). record_response 의 역(read) = load_recent_responses.
+    - 0 = OFF(history=[] → 기존 동작 byte-identical 롤백; single change=rollback plan).
+    - compact 프롬프트(IMP-370)는 history 블록 미렌더 = 포화 완화 시 자동 제외(토큰 안전).
+    """
+    try:
+        return max(0, int(os.environ.get("CRYPTO_AINC_HISTORY_LIMIT", "3")))
+    except (TypeError, ValueError):
+        return 3
 
 
 # ── 메인 클래스 ─────────────────────────────────────────────────────────────
@@ -332,7 +354,17 @@ class AINativeOrchestrator:
                 candles_4h=getattr(snapshot, "candles_4h", None),
                 candles_1d=getattr(snapshot, "candles_1d", None),
             )
-        except Exception as exc:  # noqa: BLE001
+        except (NameError, AttributeError, ImportError, TypeError, KeyError) as exc:
+            # 코드버그(trend_reversal rename→ImportError, classify 계약 드리프트→AttributeError
+            # 등)는 ERROR 로 명시 표면화(0-A·per-case). classify_trend_reversal 은 데이터 부족
+            # TF 를 'if not candles: continue' 로 내부 skip(예외 X)하므로 이 except 엔 코드버그만
+            # 도달 = silent None → AB-0020/0021 동적시나리오 트리거가 영영 미발화(keystone 분류기
+            # 사망)되던 것 가시화. re-raise 는 안 함(per-case): 본 메서드는 position-mgmt
+            # (propose_position_action) 경로라 re-raise 가 monitor tick/exits 를 위협할 수 있어,
+            # 안전한 None(=전환 미감지) 동작을 보존하는 loud-graceful.
+            logger.error("[trend_reversal] CODE BUG (not data) — scenario trigger disabled: %s", exc)
+            return None
+        except Exception as exc:  # noqa: BLE001 — 예기치 못한 런타임 이상만 방어적 None(전환 미감지)
             logger.debug("[trend_reversal] classify fail: %s", exc)
             return None
 
@@ -701,13 +733,20 @@ class AINativeOrchestrator:
             pyramiding_legs=pyramiding_legs,
             max_pyramiding_legs=int(getattr(position, "max_pyramiding_legs", 3) or 3),
         )
+        # 결정-피드백 작업기억: 이 심볼·측의 직전 대응 N건(최근순)을 history 슬롯에 주입.
+        # load_recent_responses 는 fail-soft(파일없음/파싱오류 → []) → 관리흐름 무영향.
+        # 현재 결정은 실행 후 기록되므로 build 시점엔 직전 액션만 존재 = lookahead-clean.
+        history = [
+            {k: v for k, v in r.items() if v is not None and k not in _HISTORY_DROP_KEYS}
+            for r in load_recent_responses(symbol, side=side, limit=_history_limit())
+        ]
         return LLMReviewRequest(
             position=snap,
             market=ctx,
             multi_tf=multi_tf_state or {},
             micro=micro or MicroSnapshot(0.0, 0.0, 0.0, 0.0, 0.0),
             triggers_fired=triggers_fired,
-            history=[],
+            history=history,
             constraints=SafetyConstraints(),
             request_id=f"{symbol}-{int(time.time())}",
             ts=datetime.now(timezone.utc),

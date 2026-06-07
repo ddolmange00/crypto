@@ -712,3 +712,59 @@ def test_evaluate_position_uses_injected_current_price(monkeypatch):
     except Exception:
         pass  # LLM/네트워크 경로 무관 — current 해석만 검증
     assert captured.get("current") == pytest.approx(68500.0)  # entry(67500) 아님
+
+
+# ── 결정-피드백 작업기억 배선 (history slot ← response_log) ────────────────────
+
+
+def test_build_review_request_injects_recent_response_history(monkeypatch):
+    """_build_review_request 가 response_log 직전 대응을 history 슬롯에 최근순 주입 +
+    plumbing(symbol/pair_id/decision_id/details)·None 키 드롭."""
+    import engine.review.response_log as rl
+    monkeypatch.setenv("CRYPTO_RESPONSE_LOG_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_AINC_HISTORY_LIMIT", "3")
+    # 직전 대응 2건(BTCUSDT LONG) — TIGHTEN_SL 먼저(오래됨), PARTIAL_EXIT 나중(최근)
+    rl.record_response(source="static", symbol="BTCUSDT", side="LONG",
+                       action="TIGHTEN_SL", trigger="be_r", old_sl=66800.0, new_sl=67000.0,
+                       upnl_pct=0.5, pair_id="P1", decision_id="D1", details={"note": "x"})
+    rl.record_response(source="static", symbol="BTCUSDT", side="LONG",
+                       action="PARTIAL_EXIT", trigger="tp1", upnl_pct=1.2,
+                       pair_id="P1", decision_id="D2")
+    # 다른 심볼 — 섞이면 안 됨
+    rl.record_response(source="static", symbol="ETHUSDT", side="SHORT", action="HOLD")
+
+    orch = AINativeOrchestrator(_MockBroker(), kill_switch_check=lambda a: False)
+    pos = _MockPosition(symbol="BTCUSDT", side=PositionSide.LONG, quantity=0.05,
+                        entry_price=67500.0, stop_loss=66800.0, mark_price=68000.0,
+                        initial_quantity=0.05)
+    req = orch._build_review_request(
+        position=pos, current=68000.0, entry=67500.0, sl=66800.0,
+        r_multiple=1.0, ctx=_ctx(), multi_tf_state={}, micro=None, triggers_fired=["t"],
+    )
+    # 최근순 + BTC 2건만(ETH 제외)
+    assert [h["action"] for h in req.history] == ["PARTIAL_EXIT", "TIGHTEN_SL"]
+    # plumbing/조인키 전부 드롭 (None 이든 아니든 — details 는 non-None 이어도 드롭)
+    for h in req.history:
+        assert not ({"symbol", "pair_id", "decision_id", "details"} & set(h))
+    # None 값 드롭: PARTIAL_EXIT 엔 old_sl 미기록 → 키 자체 없음
+    assert "old_sl" not in req.history[0]
+    # 결정-관련 필드는 보존
+    assert req.history[1]["old_sl"] == 66800.0 and req.history[1]["new_sl"] == 67000.0
+    assert req.history[0]["upnl_pct"] == 1.2 and req.history[0]["action"] == "PARTIAL_EXIT"
+
+
+def test_build_review_request_history_limit_zero_rolls_back(monkeypatch):
+    """CRYPTO_AINC_HISTORY_LIMIT=0 → history=[] (byte-identical 롤백, 기존 동작)."""
+    import engine.review.response_log as rl
+    monkeypatch.setenv("CRYPTO_RESPONSE_LOG_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_AINC_HISTORY_LIMIT", "0")
+    rl.record_response(source="static", symbol="BTCUSDT", side="LONG", action="HOLD")
+    orch = AINativeOrchestrator(_MockBroker(), kill_switch_check=lambda a: False)
+    pos = _MockPosition(symbol="BTCUSDT", side=PositionSide.LONG, quantity=0.05,
+                        entry_price=67500.0, stop_loss=66800.0, mark_price=68000.0,
+                        initial_quantity=0.05)
+    req = orch._build_review_request(
+        position=pos, current=68000.0, entry=67500.0, sl=66800.0,
+        r_multiple=1.0, ctx=_ctx(), multi_tf_state={}, micro=None, triggers_fired=[],
+    )
+    assert req.history == []

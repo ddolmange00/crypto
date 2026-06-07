@@ -42,6 +42,44 @@ def test_record_response_fail_soft(monkeypatch):
                        path=Path("/nonexistent_dir_xyz/sub/r.jsonl"))
 
 
+# ─── load_recent_responses (decision-feedback 작업기억 read-side) ──────────────
+
+def test_load_recent_responses_newest_first_and_filters(tmp_path, monkeypatch):
+    monkeypatch.setenv("CRYPTO_RESPONSE_LOG_ENABLED", "1")
+    p = tmp_path / "response_log.jsonl"
+    seq = [("BTCUSDT", "LONG", "TIGHTEN_SL"), ("ETHUSDT", "SHORT", "HOLD"),
+           ("BTCUSDT", "LONG", "PARTIAL_EXIT"), ("BTCUSDT", "SHORT", "HOLD")]
+    for i, (sym, side, act) in enumerate(seq):
+        rl.record_response(source="static", symbol=sym, side=side, action=act,
+                           upnl_pct=float(i), path=p)
+    # 심볼+측 필터 + 최근순
+    btc_long = rl.load_recent_responses("BTCUSDT", side="long", limit=5, path=p)
+    assert [r["action"] for r in btc_long] == ["PARTIAL_EXIT", "TIGHTEN_SL"]
+    # 양방향(side="") — 가장 최근(BTCUSDT SHORT HOLD) 먼저, 총 3건
+    btc_all = rl.load_recent_responses("BTCUSDT", limit=5, path=p)
+    assert len(btc_all) == 3 and btc_all[0]["action"] == "HOLD" and btc_all[0]["side"] == "SHORT"
+    # limit
+    assert len(rl.load_recent_responses("BTCUSDT", limit=1, path=p)) == 1
+
+
+def test_load_recent_responses_fail_soft(tmp_path):
+    # 없는 파일 / 없는 심볼 / limit≤0 → [] (관리흐름 무영향)
+    assert rl.load_recent_responses("BTCUSDT", path=tmp_path / "nope.jsonl") == []
+    p = tmp_path / "rl.jsonl"
+    p.write_text('{"symbol":"BTCUSDT","side":"LONG","action":"HOLD"}\n발음안되는줄\n', encoding="utf-8")
+    assert len(rl.load_recent_responses("BTCUSDT", path=p)) == 1   # 깨진 줄 skip
+    assert rl.load_recent_responses("XRPUSDT", path=p) == []
+    assert rl.load_recent_responses("BTCUSDT", limit=0, path=p) == []
+
+
+def test_load_recent_responses_fail_soft_invalid_utf8(tmp_path):
+    # 외부 손상된 비-UTF8 jsonl → readlines 가 UnicodeDecodeError(OSError 아님) raise 해도
+    # [] 로 흡수(관리흐름 무영향). 유효 줄이 앞에 있어도 전체 read 실패 → [] 가 안전 동작.
+    p = tmp_path / "rl.jsonl"
+    p.write_bytes(b'{"symbol":"BTCUSDT","action":"HOLD"}\n\xff\xfe not utf8\n')
+    assert rl.load_recent_responses("BTCUSDT", path=p) == []
+
+
 # ─── active_opener_keys ──────────────────────────────────────────────────
 
 def test_active_opener_keys_returns_open_position_keys(tmp_path):

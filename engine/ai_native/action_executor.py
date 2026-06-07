@@ -35,6 +35,7 @@ from typing import Any, Optional
 
 from engine.ai_native.schemas import LLMReviewResponse
 from engine.policy.tier_policy_resolver import resolve_tier_policy
+from engine.review.response_log import record_response
 from engine.time_utils import iso_now_kst
 
 logger = logging.getLogger("crypto.engine.ai_native.action_executor")
@@ -111,6 +112,20 @@ def _action_link_enabled() -> bool:
     OFF 시 기존 동작(키 미기록) — 롤백용. 순수 additive(소비자 무영향)·fail-soft.
     """
     return os.environ.get("CRYPTO_AINC_ACTION_LINK_ENABLED", "1").strip().lower() not in (
+        "", "0", "false", "no", "off",
+    )
+
+
+def _llm_response_log_enabled() -> bool:
+    """S2-3 — 실행된 LLM 관리 액션을 response_log 에도 기록할지(source='llm').
+
+    default ON. response_log 는 결정-피드백 작업기억(LLMReviewRequest.history)의 소스이므로,
+    LLM 자신의 직전 결정이 history 에 보이게 해 피드백 루프를 닫는다(그동안 LLM 액션은
+    ai_native_actions.jsonl 로만 가 history 미반영 = 정적 관리액션만 보이던 절반-봉합).
+    record-only·fail-soft. p4_counterfactual 은 response_log 를 source=='static' 으로 필터 →
+    이 source='llm' 레코드는 static 집계에 무영향(double-count 0). OFF = 기존 동작(롤백).
+    """
+    return os.environ.get("CRYPTO_AINC_LLM_RESPONSE_LOG_ENABLED", "1").strip().lower() not in (
         "", "0", "false", "no", "off",
     )
 
@@ -384,6 +399,11 @@ class ActionExecutor:
         )
         self._counter.inc(action, executed=success)
         self._journal(symbol, action, response, result, link=link_keys)
+        # S2-3: 실행된 비-HOLD LLM 액션을 response_log 에도 기록(source='llm') → 다음 틱
+        # LLMReviewRequest.history 에 LLM 자신의 직전 결정 노출(피드백 루프 봉합). 기록은
+        # 실행 후이므로 현재 결정은 다음 build 전까지 history 미혼입 = lookahead-clean.
+        if result.executed and action != "HOLD":
+            self._record_response_log(symbol, position, response, result, link_keys)
         return result
 
     # ── dispatch ────────────────────────────────────────────────────────────
@@ -834,3 +854,45 @@ class ActionExecutor:
         if link:
             entry.update(link)
         append_journal(entry)
+
+    def _record_response_log(
+        self,
+        symbol: str,
+        position: Any,
+        response: LLMReviewResponse,
+        result: ActionResult,
+        link: Optional[dict] = None,
+    ) -> None:
+        """S2-3 — 실행된 LLM 관리 액션을 response_log 에 기록(source='llm').
+
+        결정-피드백 작업기억(LLMReviewRequest.history)에 LLM 자신의 직전 결정을 노출 →
+        피드백 루프 봉합. record-only·fail-soft(record_response 가 내부에서 쓰기실패 흡수 +
+        CRYPTO_RESPONSE_LOG_ENABLED 게이트). pair_id/decision_id 는 p4 귀속용(history projection
+        에서 drop). 정적 관리액션(position_monitor._record_response, source='static')과 동일 파일.
+        """
+        if not _llm_response_log_enabled():
+            return
+        # record-only·fail-soft·주문무영향: 본 기록은 execute() 실행 *후*라, 여기서 예외가 나
+        # apply_proposal 의 executor-except(orchestrator)로 전파되면 *이미 실행된* 액션이 실패로
+        # 오인돼 호출부 state 가 어긋난다. 정적 경로(position_monitor._record_response)와 동일하게
+        # 전체를 감싼다(loud fail-soft = 로그만, 흐름 무영향).
+        try:
+            _side_raw = getattr(position, "side", "")
+            side = str(getattr(_side_raw, "value", _side_raw) or "").upper()
+            # reasoning 은 LLM free-form → newline/과공백 제거해 단일행으로(naive YAML _scalar 가
+            # newline 미escape → 'RECENT DECISION HISTORY' 블록 깨짐 방지). [:200] 길이 cap.
+            reasoning = " ".join((response.reasoning or "").split())[:200]
+            link = link or {}
+            record_response(
+                source="llm",
+                symbol=symbol,
+                side=side,
+                action=result.action,
+                confidence=response.confidence,
+                reasoning=reasoning,
+                executed=result.executed,
+                pair_id=link.get("pair_id"),
+                decision_id=link.get("decision_id"),
+            )
+        except Exception as exc:  # noqa: BLE001 — record-only, 주문/관리 흐름 절대 무영향
+            logger.debug("[action_executor] llm response_log record fail %s: %s", symbol, exc)
