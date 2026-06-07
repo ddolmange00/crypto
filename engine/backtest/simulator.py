@@ -12,7 +12,7 @@ import logging
 import math
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Tuple
 
 from engine.backtest.data_loader import load_candles
@@ -777,7 +777,12 @@ class BacktestSimulator:
                 logger.info(
                     "dynamic_regime ON: US indices trading-days=%d", len(_us_indices_series)
                 )
-            except Exception as exc:  # noqa: BLE001 — US 데이터 없으면 BTC 추세만으로 regime
+            except (NameError, AttributeError, ImportError, TypeError):
+                # 코드버그(import 누락 등)는 graceful 마스킹 금지 — 즉시 표면화(0-A). 과거
+                # timedelta 미import NameError 가 'US indices unavailable' 로 위장돼 regime 이
+                # 조용히 BTC-추세-only 로 degrade 했던 것을 방지.
+                raise
+            except Exception as exc:  # noqa: BLE001 — US 데이터/네트워크 없으면 BTC 추세만으로 regime
                 logger.warning("dynamic_regime: US indices unavailable (%s); BTC-trend only", exc)
             _ref = str(config.regime_reference_symbol or "BTCUSDT").upper()
             try:
