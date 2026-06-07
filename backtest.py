@@ -175,6 +175,13 @@ def main() -> None:
         help="Disable simulator alt_gate filtering for raw-engine research only",
     )
     parser.add_argument(
+        "--dynamic-regime",
+        action="store_true",
+        help="per-bar regime 을 daily_bias verdict 에서 동적 산출(live SSOT) + 리포트에 "
+             "per-regime×side 성과 분해(regime별 숏 edge 측정용; IMP-091 데이터게이트). "
+             "default OFF=정적 config.regime(기존 동작).",
+    )
+    parser.add_argument(
         "--preset", type=str, default="ALL",
         help=f"무기 세트 — 활성화할 시그널 엔진 조합. 옵션: {', '.join(list_presets())}",
     )
@@ -236,6 +243,7 @@ def main() -> None:
             max_leverage=args.leverage, fee_rate=args.fee_rate,
             min_score=args.min_score, enabled_engines=enabled,
             apply_alt_gate=not args.no_alt_gate,
+            dynamic_regime=args.dynamic_regime,
         )
         for tf in timeframes
     ]

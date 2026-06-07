@@ -89,6 +89,36 @@ def print_report(
         print(f"    {eid:<40}: {total_e:>4} trades  WR={wr:.0f}%  P&L=${pnl_s}")
     print(thin)
 
+    # ---- Regime × side breakdown (regime별 long/short edge — IMP-091 데이터게이트) ----
+    # 각 (regime, side) 코호트별 PF/WR/meanR/P&L. dynamic_regime ON 시 per-bar regime(up/down trend·
+    # chop), OFF 시 'neutral' 1버킷. "숏이 down regime 에서 edge(PF>1) 있나"를 오프라인 측정.
+    from collections import defaultdict
+    rs: Dict[tuple, Dict[str, float]] = defaultdict(
+        lambda: {"n": 0, "win": 0, "pnl": 0.0, "gwin": 0.0, "gloss": 0.0, "sumr": 0.0}
+    )
+    for t in trades:
+        g = rs[(getattr(t, "regime", "neutral") or "neutral", t.side)]
+        g["n"] += 1
+        g["pnl"] += t.pnl_usdt
+        g["sumr"] += t.pnl_r
+        if t.pnl_usdt > 0:
+            g["win"] += 1
+            g["gwin"] += t.pnl_usdt
+        else:
+            g["gloss"] += abs(t.pnl_usdt)
+    print("  Regime × side breakdown (regime별 long/short edge):")
+    print(f"    {'regime':<12} {'side':<5} {'n':>4} {'WR%':>5} {'PF':>6} {'meanR':>8} {'P&L':>11}")
+    for key in sorted(rs.keys()):
+        g = rs[key]
+        n = int(g["n"])
+        wr = g["win"] / n * 100 if n else 0.0
+        pf = (g["gwin"] / g["gloss"]) if g["gloss"] > 0 else float("inf")
+        pf_s = f"{pf:.2f}" if pf != float("inf") else "inf"
+        mean_r = g["sumr"] / n if n else 0.0
+        print(f"    {key[0]:<12} {key[1]:<5} {n:>4} {wr:>5.0f} {pf_s:>6} "
+              f"{mean_r:>+8.3f} {g['pnl']:>+11.2f}")
+    print(thin)
+
     # ---- Recent trades ----
     recent = trades[-10:]
     print(f"  Recent {len(recent)} trades:")

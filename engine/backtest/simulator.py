@@ -156,6 +156,8 @@ class ClosedTrade:
     exit_reason: str         # "sl" | "tp1" | "tp2" | "end_of_data"
     engine_id: str
     analysis_score: int
+    regime: str = "neutral"  # 진입 bar 의 regime (dynamic_regime ON 시 per-bar, OFF 시 config.regime).
+                             # 백테 per-regime 성과 분해(regime별 숏 edge 측정)용. 기본 neutral.
 
 
 # ---------------------------------------------------------------------------
@@ -177,6 +179,7 @@ class _OpenPosition:
     initial_risk_usdt: float  # quantity * |entry - sl| at open
     grade: str = ""           # A+/A/B (Step 11)
     tp_policy: TPPolicy = None  # 등급별 TP 전략 (Step 12)
+    regime: str = "neutral"   # 진입 bar regime (per-regime 성과 분해용 — ClosedTrade 로 전달).
 
 
 def _engine_id(engine) -> str:
@@ -392,6 +395,7 @@ def _make_closed_trade(
         exit_reason=exit_reason,
         engine_id=pos.engine_id,
         analysis_score=pos.analysis_score,
+        regime=getattr(pos, "regime", "neutral"),
     )
 
 
@@ -1079,6 +1083,7 @@ class BacktestSimulator:
                 initial_risk_usdt=initial_risk_usdt,
                 grade=grade_decision.grade,
                 tp_policy=tp_policy,
+                regime=_bar_regime,
             )
 
             logger.debug(
