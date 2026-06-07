@@ -209,11 +209,18 @@ def _build_snapshot(
             # Same as primary — use primary slice
             return slot_primary[-count:]
         bars = higher_tf_data.get(tf_key, [])
-        # Only bars whose timestamp (open time) <= current_ts
-        # Binance open_time is the start of the bar; a bar is "closed" when
-        # the NEXT bar has started, i.e. its open_time < current_ts
-        # We use strict less-than to avoid including the currently-open bar.
-        eligible = [b for b in bars if b.timestamp < current_ts]
+        if not bars:
+            return []
+        # lookahead fix (2026-06-07 lookahead sweep, S0): HTF 바는 open+tf_duration 에 '닫힌다'.
+        # 과거 `b.timestamp < current_ts`(open time)는 current_ts 를 **포함하는 forming HTF 바**
+        # (종가=미래)를 끼워넣어 백테를 인플레했다 — 15m primary 의 3/4 바가 미완성 1h 바를 봄.
+        # live(_drop_forming_bar)는 닫힌 바만 쓰므로 parity 도 깨졌었다. tf_duration 을 바 간격으로
+        # 도출(문자열파싱 불필요)해 **닫힌 바만**(open+tf_delta ≤ current_ts) 포함.
+        if len(bars) >= 2:
+            tf_delta = bars[1].timestamp - bars[0].timestamp
+            eligible = [b for b in bars if b.timestamp + tf_delta <= current_ts]
+        else:
+            eligible = [b for b in bars if b.timestamp < current_ts]  # 단일 바 폴백
         return eligible[-count:] if eligible else []
 
     # Deduplicate slots that share the same TF key
@@ -276,15 +283,20 @@ def _closed_higher_slice(
     current_ts: datetime,
     count: int,
 ) -> List[Candle]:
-    """Last ``count`` higher-TF candles strictly closed before ``current_ts``.
+    """Last ``count`` higher-TF candles **closed** at or before ``current_ts``.
 
-    Strict ``<`` (open_time before current bar's open) — same lookahead guard as
-    ``_build_snapshot._higher_slice`` — so a currently-forming higher-TF bar is
-    never included. Used for task #9 dynamic-regime BTC trend reconstruction.
+    lookahead fix (2026-06-07): 바는 open+tf_duration 에 닫힌다. 과거 `bisect_left(ts<current_ts)`
+    는 _higher_slice 와 동일하게 **forming HTF 바**(open<current_ts but 미닫힘, 종가=미래)를
+    포함했다(주석 'never included' 는 거짓이었음). tf_duration 을 timestamp 간격으로 도출해
+    닫힌 바만(open+tf_delta ≤ current_ts). dynamic-regime BTC trend reconstruction 용.
     """
     if not timestamps:
         return []
-    idx = bisect_left(timestamps, current_ts)  # # of bars with ts < current_ts
+    if len(timestamps) >= 2:
+        tf_delta = timestamps[1] - timestamps[0]
+        idx = bisect_right(timestamps, current_ts - tf_delta)  # # bars closed by current_ts
+    else:
+        idx = bisect_left(timestamps, current_ts)
     if idx <= 0:
         return []
     return candles[max(0, idx - count): idx]
