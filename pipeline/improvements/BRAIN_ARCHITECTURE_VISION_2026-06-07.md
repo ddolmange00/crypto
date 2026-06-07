@@ -34,8 +34,13 @@
 - **장기기억**: regime-keyed 의미기억(engine×regime weapon weight) + Episodic k-NN 인출(pattern completion).
 - **추론**: 조건부 계획(if-then) 출력 — 전전두 다단계 계획.
 - **가치평가**: ConvictionSizer 부활 + 점수→확률 캘리브레이션 — OFC 가치-확률 보정.
+  > ⚠️ **2026-06-07 실증 정정**: conviction 이 net-R 을 거의 변별 못함(AUC 0.49) + 9개 집계 대안
+  > 전부 동전던지기 미달 = **집계(베이지안) 재설계 시기상조**(증거가 노이즈). 선결: 상류 증거품질
+  > (profile 59% generic 제거)+깨끗한 측정(IMP-352). `METACOGNITION_CALIBRATION_2026-06-07.md` 참조.
 - **운동**: Maker-first 적응형 진입 라우터(taker escalation) — 소뇌 feedforward+피드백.
 - **메타인지**: 확신 캘리브레이션 루프(Brier/meta-d') + 메타학습 감독자(학습률 자가조절) — 도파민성 메타-RL.
+  > ✅ **2026-06-07 측정 side 착수**: `confidence_calibration.py`(AUC/Spearman/reliability, OFFLINE) +
+  > estimator 실험 — 캘리브레이션 *측정* organ 가동(가치평가 enforce 전 선결 측정). 폐루프(자가조절)는 다음.
 
 ## 4. 사령 원칙 (뇌의 통합)
 세계최고는 기능 합이 아니라 **통합**이다: 지각(신뢰도)→주의(salience)→패턴(증거합의)→작업기억(맥락)
