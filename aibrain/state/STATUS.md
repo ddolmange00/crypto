@@ -30,12 +30,12 @@
 | AB-0013 | 자율 의사결정 기준 (튜닝/엔진/기능) | backlog | P2 |
 | AB-0014 | 토큰 효율 라우팅 강화 | backlog | P3 |
 | AB-0015 | 아이디어 파이프라인 자동화 | backlog | P3 |
+| AB-0016 | 지침 dedup/추가분리 — 0-A~0-F→POLICY SSO | deferred | P3 |
 | AB-0017 | data_rollup prune에 response_log +  | deferred | P3 |
-| AB-0020 | 추세전환 단/장기 분류 엔진 + scalp 방어 (G-REVE | designing | P1 |
 | AB-0025 | 뉴스(IMP-C3) → force-refresh/reversa | backlog | P2 |
-| AB-0029 | 신규 고-엣지 엔진 스위트 (E1~E10) — VWAPBand | designing | P2 |
+| AB-0029 | 신규 고-엣지 엔진 스위트 (E1~E10) — VWAPBand | backlog | P2 |
 
-> done: AB-0001, AB-0003, AB-0004, AB-0005, AB-0008, AB-0010, AB-0011, AB-0016, AB-0019, AB-0021, AB-0022, AB-0023, AB-0024, AB-0026, AB-0027, AB-0028, AB-0030, AB-0031
+> done: AB-0001, AB-0003, AB-0004, AB-0005, AB-0008, AB-0010, AB-0011, AB-0019, AB-0020, AB-0021, AB-0022, AB-0023, AB-0024, AB-0026, AB-0027, AB-0028, AB-0030, AB-0031
 
 ## 엔진 등급 (검수 루프) — ✅ **S-grade 달성** (Codex 9R, 2026-06-06)
 - 궤적: R1 **B** → R2~R4 **A** → R5~R8 **A+** → R9 **S** (thread 019e99f6).
