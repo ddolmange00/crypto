@@ -49,3 +49,12 @@
 ## 3. 진행 규칙
 - 한 Phase = 한 격리 변경 + 롤백. 각 Phase 후 pytest 회귀 0 + (라이브 변경 시) codex S0/S1=0 확인 후 다음.
 - 매 Phase 완료 시 본 문서 + aibrain JOURNAL 갱신. 라이브 변경(Phase2/3)은 관측 데이터 확인 후 enforce.
+
+## 4. 실행 로그
+- **Phase 0 ✅완료** (2026-06-07, commit 98ec3a1): drift 23→done + supersede 4→rejected. 카탈로그 정합(228→251 done).
+- **Phase 1 ✅완료 — SHORT_CHAMPION NO-GO** (2026-06-07): BTC 1h 5yr PF=1.05(+12.8% but 숏아닌 CVD/AlBrooks가 견인, 순수숏 Breakdown −$1047·WyckoffUTAD −$991 순손실) / ETH 1h 5yr PF=0.85(−30.4%). **PF≥1.2 게이트 양쪽 미달 → 배선 reject**(losing preset 미배선=정답). 함의: 5yr(상승편중) 숏 standalone edge 부재 → long-bias 부분정당.
+- **Phase 2 ⏸️DEFERRED** (2026-06-07 주인님 결정): Phase1 함의로 IMP-091(숏 더발화) 전제 불확실 → regime별 데이터로 재결정.
+  - **게이트**: regime(상승/하락/횡보)별 **숏 PF/net-R 이 favorable regime(down_trend/down_chop)에서 edge(CI가 0 제외)** 확인 시 → IMP-091 을 correctness+regime-gated observe 로 부활.
+  - **수집 인프라 = 이미 존재·가동**: 라이브 `trade_logger.regime` 태깅 + `cohort_performance_report.py --by regime`(현 193 clean). backtest `simulator.dynamic_regime`(CLI 미노출 — 빠른 read 원하면 노출 소규모 추가 가능).
+  - **현황(2026-06-07)**: 전 regime CI가 0 포함=통계적 inconclusive(down_trend n=106 meanR −0.039 break-even, down_chop n=3 무의미). → 보류 정당. 체결 누적(저변동 fill-starved 라 느림) 대기.
+- **Phase 3 ⛔REJECT**: SHORT_CHAMPION 배선 안 함(Phase1 NO-GO). 추후 preset 재설계 시 재백테.
