@@ -221,3 +221,39 @@ def test_net_r_none_without_stop():
     p = res.positions[0]
     assert p.r_multiple is None
     assert p.r_multiple_net is None
+
+
+def test_external_close_estimate_quarantined_from_learning(monkeypatch):
+    """ghost-drop S1 (Codex E-S1): 미검증 추정 외부청산(EXTERNAL_CLOSE_ESTIMATE)은 학습 코호트에서
+    격리, 검증청산(EXTERNAL_CLOSE/userTrades)은 실데이터라 유지."""
+    monkeypatch.setenv("CRYPTO_EXTERNAL_CLOSE_ESTIMATE_QUARANTINE_ENABLED", "1")
+    from engine.review.position_reconstructor import apply_fill_artifact_guard
+    # 추정 청산 — favorable mark 가짜 win(110 > entry 100)
+    O1 = _open("o1", pair_id="c1")
+    C1 = _close("c1", "o1", price=110.0)
+    C1["exit_reason"] = "EXTERNAL_CLOSE_ESTIMATE"
+    # 검증 청산(userTrades 실손익) — 동일 win 이지만 실데이터라 유지
+    O2 = _open("o2", pair_id="c2")
+    C2 = _close("c2", "o2", price=110.0)
+    C2["exit_reason"] = "EXTERNAL_CLOSE"
+    res = reconstruct_positions([O1, C1, O2, C2])
+    assert res.n_closed() == 2
+    by_id = {p.opener_id: p for p in res.positions}
+    assert by_id["o1"].external_close_estimate is True   # 추정 → 격리 플래그
+    assert by_id["o2"].external_close_estimate is False  # 검증 → 미플래그
+    guarded = apply_fill_artifact_guard(res.positions)
+    ids = {p.opener_id for p in guarded}
+    assert "o1" not in ids    # 추정 win = 학습 격리(가짜win 오염 차단)
+    assert "o2" in ids        # 검증 win = 학습 유지
+
+
+def test_external_close_estimate_guard_off_keeps_all(monkeypatch):
+    """롤백 플래그 OFF → 추정 외부청산도 학습 유지(byte-identical 기존 동작)."""
+    monkeypatch.setenv("CRYPTO_EXTERNAL_CLOSE_ESTIMATE_QUARANTINE_ENABLED", "0")
+    from engine.review.position_reconstructor import apply_fill_artifact_guard
+    O1 = _open("o1", pair_id="c1")
+    C1 = _close("c1", "o1", price=110.0)
+    C1["exit_reason"] = "EXTERNAL_CLOSE_ESTIMATE"
+    res = reconstruct_positions([O1, C1])
+    guarded = apply_fill_artifact_guard(res.positions)
+    assert {p.opener_id for p in guarded} == {"o1"}  # OFF → 미격리

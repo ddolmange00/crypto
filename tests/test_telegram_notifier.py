@@ -21,6 +21,48 @@ def make_signal():
     )
 
 
+def test_full_close_alert_renders_realized_pnl():
+    # QA(2026-06-07) S1: _close_full 청산 알림(update_type="closed") — 실현손익·사유 가독.
+    from engine.execution.position_monitor import PositionUpdate
+    settings = Settings().validate()
+    notifier = TelegramNotifier(settings)
+    msg = notifier._format_position_update(PositionUpdate(
+        symbol="BTCUSDT", side="LONG", update_type="closed",
+        old_sl=59000, new_sl=59000, old_tp1=61000, new_tp1=61000, old_tp2=62000, new_tp2=62000,
+        entry_price=60000, current_price=59000, unrealized_pnl_pct=-1.67, hold_minutes=42,
+        reason_title="청산 (HARD_SL_HIT)", reason_details=[]))
+    assert "포지션 청산" in msg and "BTCUSDT LONG" in msg
+    assert "HARD_SL_HIT" in msg and "실현" in msg and "-1.67%" in msg
+    assert "실현(추정)" not in msg  # 실 fill 경로(default) 는 추정 마커 없음 (byte-identical)
+    assert "🔴" in msg  # 손실 → 빨강
+
+
+def test_external_close_alert_marks_pnl_estimate():
+    # Codex S3(0-D): 외부/native(disaster_stop) 청산은 추정 청산가 기반 → '실현(추정)' 표기.
+    from engine.execution.position_monitor import PositionUpdate
+    notifier = TelegramNotifier(Settings().validate())
+    msg = notifier._format_position_update(PositionUpdate(
+        symbol="BTCUSDT", side="LONG", update_type="closed",
+        old_sl=64000, new_sl=64000, old_tp1=None, new_tp1=None, old_tp2=None, new_tp2=None,
+        entry_price=65000, current_price=63950, unrealized_pnl_pct=-1.62, hold_minutes=12,
+        reason_title="청산 (거래소 직접청산)",
+        reason_details=["청산가·실현손익은 추정치(마지막 mark 기준)"],
+        pnl_is_estimate=True))
+    assert "실현(추정)" in msg and "-1.62%" in msg
+    assert "거래소 직접청산" in msg and "추정치" in msg
+
+
+def test_full_close_alert_profit_green():
+    from engine.execution.position_monitor import PositionUpdate
+    notifier = TelegramNotifier(Settings().validate())
+    msg = notifier._format_position_update(PositionUpdate(
+        symbol="ETHUSDT", side="SHORT", update_type="closed",
+        old_sl=None, new_sl=None, old_tp1=None, new_tp1=None, old_tp2=None, new_tp2=None,
+        entry_price=3000, current_price=2940, unrealized_pnl_pct=2.0, hold_minutes=15,
+        reason_title="청산 (TP2_HIT)", reason_details=["TP2 도달"]))
+    assert "🟢" in msg and "+2.00%" in msg and "TP2 도달" in msg
+
+
 def test_telegram_notifier_skips_without_credentials():
     settings = Settings().validate()
     notifier = TelegramNotifier(settings)

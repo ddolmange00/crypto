@@ -373,6 +373,24 @@ class TelegramNotifier:
                 lines.append(f"   · {html.escape(d)}")
             lines.append(common_footer)
 
+        elif update.update_type == "closed":
+            # 완전 청산(SL/TP2/TIME_STOP 등). 실현손익 = 청산가 기준(미실현 footer 대신 자체 표기).
+            emoji = "🟢" if pnl >= 0 else "🔴"
+            # Codex S3(0-D): 외부/native 청산은 추정 청산가 기반 → '실현(추정)' 으로 정직 표기.
+            _realized_label = "실현(추정)" if getattr(update, "pnl_is_estimate", False) else "실현"
+            lines = [
+                f"{emoji} <b>포지션 청산 — {sym} {side}</b>",
+                "",
+                f"🔚 {html.escape(update.reason_title)}",
+                f"   진입 {_price(update.entry_price)} → 청산 <b>{_price(cur)}</b>",
+                f"   <b>{_realized_label} {pnl:+.2f}%</b>  · 보유 {hold}분",
+            ]
+            if update.reason_details:
+                lines.append("")
+                for d in update.reason_details:
+                    lines.append(f"   · {html.escape(d)}")
+            # 청산 메시지는 실현손익을 본문에 담아 common_footer(미실현) 미부착.
+
         else:
             lines = [
                 f"📐 <b>포지션 업데이트 — {sym} {side}</b>",

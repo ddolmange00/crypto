@@ -68,6 +68,11 @@ class CleanPosition:
     # IMP-372: 진입 stale 체결가 → 가짜 0분 TP1 win (학습오염). reconstruct 가 entry-side
     # 괴리로 판정해 채움. True = 학습/Kelly 코호트에서 격리(표시/리포트는 현행 유지 — B+ 설계).
     entry_stale_fake_win: bool = False
+    # ghost-drop S1 (2026-06-07, Codex E-S1): userTrades 미검증 외부/native 청산(추정 폴백).
+    # 추정 청산가는 favorable mark 면 가짜 win 을 만들 수 있어(risk_engine 은 보수 ≤0 반영하나
+    # learning 은 추정가로 net 재구성) 학습/Kelly 코호트에서 격리. closer 의 exit_reason 에
+    # EXTERNAL_CLOSE_ESTIMATE 가 있으면 True. 검증(EXTERNAL_CLOSE, userTrades 실손익)은 False(실데이터 유지).
+    external_close_estimate: bool = False
 
 
 @dataclass
@@ -132,6 +137,13 @@ def entry_stale_guard_enabled() -> bool:
     """진입 stale fake-win 학습격리 ON/OFF. 기본 ON(정합성 가드, testnet=검증환경).
     fail-closed: 명시적 false 토큰(0/false/no/off)만 OFF. env ``CRYPTO_ENTRY_STALE_QUARANTINE_ENABLED``."""
     raw = (os.environ.get("CRYPTO_ENTRY_STALE_QUARANTINE_ENABLED", "1") or "").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def external_close_estimate_guard_enabled() -> bool:
+    """ghost-drop 추정 외부청산 학습격리 ON/OFF. 기본 ON(정합성 가드, testnet=검증환경).
+    fail-closed: 명시적 false 토큰만 OFF. env ``CRYPTO_EXTERNAL_CLOSE_ESTIMATE_QUARANTINE_ENABLED``."""
+    raw = (os.environ.get("CRYPTO_EXTERNAL_CLOSE_ESTIMATE_QUARANTINE_ENABLED", "1") or "").strip().lower()
     return raw not in ("0", "false", "no", "off")
 
 
@@ -388,6 +400,11 @@ def reconstruct_positions(trades: List[dict], *, venue: Optional[str] = None) ->
             direction=str(direction or ""),
             entry=entry,
         )
+        # ghost-drop S1 (Codex E-S1): 미검증 추정 외부청산 close 판정 → 학습 격리(검증 close 는 유지).
+        ext_close_estimate = any(
+            "EXTERNAL_CLOSE_ESTIMATE" in str(c.get("exit_reason", "") or "").upper()
+            for c in closers
+        )
         res.positions.append(CleanPosition(
             symbol=str(opener.get("symbol", "")),
             direction=str(direction or ""),
@@ -419,6 +436,7 @@ def reconstruct_positions(trades: List[dict], *, venue: Optional[str] = None) ->
             measured_close_legs=measured_legs,
             missing_fill_bps_legs=n_legs - measured_legs,
             entry_stale_fake_win=entry_stale,  # IMP-372
+            external_close_estimate=ext_close_estimate,  # ghost-drop S1 (Codex E-S1)
         ))
         if n_legs > 1:
             res.audit.append(
@@ -497,13 +515,25 @@ def exclude_entry_stale_fake_wins(
     return [p for p in positions if not getattr(p, "entry_stale_fake_win", False)]
 
 
+def exclude_external_close_estimates(
+    positions: List[CleanPosition],
+) -> List[CleanPosition]:
+    """ghost-drop S1 (Codex E-S1): 미검증 추정 외부청산(``external_close_estimate``) 학습 격리(순수 함수).
+
+    userTrades 미가용 시 추정 청산가(favorable mark 가능)로 net 재구성된 가짜 win 이 학습/Kelly
+    귀속을 오염시키지 않게 제외. risk_engine 은 별도 보수(≤0) 반영(position_monitor) → 손실게이트
+    안전과 학습 무오염을 분리 보장. 검증(EXTERNAL_CLOSE/userTrades 실손익)은 실데이터라 유지."""
+    return [p for p in positions if not getattr(p, "external_close_estimate", False)]
+
+
 def apply_fill_artifact_guard(positions: List[CleanPosition]) -> List[CleanPosition]:
     """adaptive 소비자(학습기·Kelly·self_evolution) 공용 진입점 — 학습 위생 가드 일괄 적용.
 
-    두 가드를 각자 독립 flag 로 chaining:
+    세 가드를 각자 독립 flag 로 chaining:
       · IMP-337: fill_artifact(exit-side 괴리, |worst_fill_vs_trigger_bps|>임계) 제외.
       · IMP-372: entry-stale fake-win(가짜 0분 TP1, entry-side 괴리) 제외.
-    둘 다 OFF → 원본 그대로. 두 가드는 직교(전자=close fill, 후자=entry stale)라 순서 무관.
+      · ghost-drop S1(Codex E-S1): 미검증 추정 외부청산(EXTERNAL_CLOSE_ESTIMATE) 제외.
+    모두 OFF → 원본 그대로. 세 가드는 직교(close fill / entry stale / unverified external close)라 순서 무관.
 
     ⚠️ 표시/리포트 경로에서는 호출하지 않는다(B+ 설계: 표시는 현행 유지)."""
     out = list(positions)
@@ -511,6 +541,8 @@ def apply_fill_artifact_guard(positions: List[CleanPosition]) -> List[CleanPosit
         out = exclude_fill_artifacts(out, threshold_bps=fill_divergence_threshold_bps())
     if entry_stale_guard_enabled():
         out = exclude_entry_stale_fake_wins(out)
+    if external_close_estimate_guard_enabled():
+        out = exclude_external_close_estimates(out)  # ghost-drop S1 (Codex E-S1)
     return out
 
 

@@ -416,6 +416,31 @@ class BinanceFuturesClient:
                     return None
         return None
 
+    def get_user_trades(
+        self,
+        symbol: str,
+        *,
+        start_ms: Optional[int] = None,
+        limit: int = 500,
+    ) -> list:
+        """GET /fapi/v1/userTrades — 계정 체결 내역(실현손익 SSOT).
+
+        각 row: side("BUY"/"SELL"), price, qty, realizedPnl(commission 제외 gross),
+        commission, time(ms), id 등. ghost-drop(외부/native 청산) 회계의 실현손익 산출에 쓰인다
+        (positionRisk 는 청산 후 stale 가능 → userTrades 가 SSOT). limit 기본 500(체결多 포지션도
+        커버 — 잘려서 청산 체결 누락 시 회계는 coverage 부족→보수적 추정 폴백으로 안전 degrade).
+
+        fail-fast: ghost-drop 핸들링(monitor reconcile 경로)에서 호출되므로 429 시 60s
+        블로킹하지 않고 즉시 raise(retry_429_sleep=0.0) → 호출자(브로커 wrapper)가 None 처리.
+        """
+        params: Dict[str, Any] = {"symbol": symbol, "limit": max(1, min(int(limit), 1000))}
+        if start_ms is not None:
+            params["startTime"] = int(start_ms)
+        result = self.signed_request(
+            "GET", "/fapi/v1/userTrades", params, retry_429_sleep=0.0,
+        )
+        return result if isinstance(result, list) else []
+
     def create_listen_key(self) -> Optional[str]:
         """POST /fapi/v1/listenKey — user data stream 시작(API-key only, 서명 불필요).
         S1-4 C: ACCOUNT_UPDATE 실시간 포지션 수신용. 60분 유효(keepalive 로 연장)."""
@@ -930,6 +955,28 @@ class BinanceFuturesVirtualBroker(Broker):
                 float(wallet), prev, drift,
             )
         return True
+
+    def fetch_user_trades(
+        self,
+        symbol: str,
+        *,
+        start_ms: Optional[int] = None,
+        limit: int = 500,
+    ) -> Optional[list]:
+        """userTrades(실현손익 SSOT) 조회 wrapper — 실패 시 None(호출자가 추정 폴백).
+
+        ghost-drop(외부/native 청산) 회계 전용(engine/execution/external_close_accounting).
+        client.get_user_trades 가 raise(네트워크/429/서명/타임아웃) 하면 None 으로 정규화한다
+        (positionRisk reconcile wrapper 와 동일 fail-soft 계약). REST 자체는 lock 밖 —
+        monitor SL/TP 집행을 블로킹하지 않는다(get_user_trades 가 retry_429_sleep=0 fail-fast).
+        """
+        try:
+            return self._client.get_user_trades(symbol, start_ms=start_ms, limit=limit)
+        except (BinanceVirtualError, AttributeError) as exc:
+            logger.warning(
+                "userTrades fetch failed %s (start_ms=%s): %s", symbol, start_ms, exc,
+            )
+            return None
 
     def _reconcile_with_exchange(self, disk_meta: Dict[str, dict]) -> None:
         """거래소 positionRisk 응답을 SSOT로 _positions 재구성.

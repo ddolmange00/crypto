@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from config.settings import Settings
-from engine.execution.base import OrderRequest, OrderSide, TradeStyle
+from engine.execution.base import OrderRequest, OrderSide, PositionSide, TradeStyle
 from engine.execution.paper_broker import PaperBroker
 from engine.execution.position_monitor import PositionMonitor
 from engine.risk.risk_engine import RiskEngine
@@ -718,3 +718,398 @@ def test_kill_inactive_allows_sl(tmp_path, reset_kill_state):
 
     assert "BTCUSDT" not in broker.positions
     assert any("SL 집행" in a for a in actions)
+
+
+# ── 거래소 native(disaster_stop)·외부 청산 ghost-drop 알림 (QA 2026-06-07) ──────
+
+class _GhostDropBroker:
+    """reconcile_runtime 이 ghost-drop 으로 외부 청산을 감지하는 최소 broker 스텁.
+
+    실제 BinanceVirtualBroker 의 reconcile_runtime 은 거래소 positionRisk 에서 사라진
+    로컬 포지션을 _positions 에서 del 하고 그 symbol 리스트를 반환한다. 여기서는 첫 호출에
+    지정 symbol 을 드롭(거래소 native disaster_stop 발동 시뮬)하고 그 리스트를 반환한다.
+    """
+
+    def __init__(self, positions: dict, drop_symbols: list[str]):
+        self._positions = dict(positions)
+        self._drop = list(drop_symbols)
+        self.reconcile_calls = 0
+
+    @property
+    def positions(self) -> dict:
+        return dict(self._positions)
+
+    def reconcile_runtime(self, snapshot=None, *, allow_fetch=True,
+                          max_snapshot_age_sec=60.0) -> list[str]:
+        self.reconcile_calls += 1
+        dropped = [s for s in self._drop if s in self._positions]
+        for s in dropped:
+            del self._positions[s]
+        self._drop = []  # 1회만 드롭(다음 틱엔 이미 사라짐)
+        return dropped
+
+
+class _RecordingNotifier:
+    def __init__(self):
+        self.updates = []
+
+    def send_position_update(self, update):
+        self.updates.append(update)
+        return None
+
+
+def _ghost_position(symbol: str, side: PositionSide, entry: float, sl: float):
+    from engine.execution.base import Position
+    return Position(
+        symbol=symbol, quantity=0.01, entry_price=entry, leverage=5,
+        side=side, stop_loss=sl, take_profit_1=entry * 1.01,
+        take_profit_2=entry * 1.02,
+        opened_at=datetime.now(timezone.utc) - timedelta(minutes=12),
+    )
+
+
+def test_external_close_ghost_drop_notifies_once(tmp_path):
+    """거래소 native(disaster_stop)/외부 청산으로 ghost-drop → 'closed' 알림 1회 발송."""
+    settings = _make_settings(tmp_path)
+    pos = _ghost_position("BTCUSDT", PositionSide.LONG, entry=65000.0, sl=64000.0)
+    broker = _GhostDropBroker({"BTCUSDT": pos}, drop_symbols=["BTCUSDT"])
+    notifier = _RecordingNotifier()
+    monitor = PositionMonitor(broker, settings, RiskEngine(settings), notifier=notifier)
+
+    actions = monitor.check_and_act({"BTCUSDT": 63950.0})  # 마지막 mark = 추정 청산가
+
+    # ghost-drop action 기록 + closed 알림 정확히 1회
+    assert any("유령 포지션 제거" in a for a in actions)
+    assert len(notifier.updates) == 1
+    upd = notifier.updates[0]
+    assert upd.update_type == "closed"
+    assert upd.symbol == "BTCUSDT"
+    assert upd.side == "LONG"
+    assert upd.entry_price == 65000.0
+    assert upd.current_price == 63950.0       # mark 우선 폴백
+    # LONG entry 65000 → exit 63950 = 손실
+    assert upd.unrealized_pnl_pct < 0
+    assert "거래소 직접청산" in upd.reason_title
+    assert upd.pnl_is_estimate is True  # Codex S3: 추정 청산가 기반 → 정직 마커
+    # disaster_stop/외부·수동 + basis(mark) 는 details 에 정직 표기
+    assert any("disaster_stop" in d for d in upd.reason_details)
+    assert any("마지막 mark" in d for d in upd.reason_details)
+
+
+def test_external_close_uses_sl_when_mark_absent(tmp_path):
+    """mark 미제공 시 native STOP(=SL) 로 청산가 폴백."""
+    settings = _make_settings(tmp_path)
+    pos = _ghost_position("ETHUSDT", PositionSide.SHORT, entry=3000.0, sl=3100.0)
+    broker = _GhostDropBroker({"ETHUSDT": pos}, drop_symbols=["ETHUSDT"])
+    notifier = _RecordingNotifier()
+    monitor = PositionMonitor(broker, settings, RiskEngine(settings), notifier=notifier)
+
+    actions = monitor.check_and_act({})  # mark 없음 → SL 폴백
+
+    assert any("유령 포지션 제거" in a for a in actions)
+    assert len(notifier.updates) == 1
+    upd = notifier.updates[0]
+    assert upd.current_price == 3100.0        # SL 폴백
+    # SHORT entry 3000 → exit 3100 = 손실
+    assert upd.unrealized_pnl_pct < 0
+    # mark 없음 → basis 는 'native STOP(SL)' 로 정직 표기(0-D)
+    assert any("native STOP(SL)" in d for d in upd.reason_details)
+
+
+def test_external_close_no_double_notify_when_nothing_dropped(tmp_path):
+    """드롭 없음(거래소에 여전히 존재) → 알림 0건 (_close_full 와 비중첩 확인).
+
+    stop_loss=None 으로 두어 per-symbol 자동관리 루프 진입 전 early-continue(unmanaged)
+    되게 한다 — 본 테스트의 관심사는 'ghost-drop 0건이면 external-close 알림 0건' 검증.
+    """
+    settings = _make_settings(tmp_path)
+    pos = _ghost_position("BTCUSDT", PositionSide.LONG, entry=65000.0, sl=64000.0)
+    pos.stop_loss = None  # unmanaged → per-symbol 루프 early-continue
+    broker = _GhostDropBroker({"BTCUSDT": pos}, drop_symbols=[])
+    notifier = _RecordingNotifier()
+    monitor = PositionMonitor(broker, settings, RiskEngine(settings), notifier=notifier)
+
+    monitor.check_and_act({"BTCUSDT": 64500.0})
+
+    assert broker.reconcile_calls == 1
+    assert len(notifier.updates) == 0
+
+
+# ── ghost-drop 회계 반영: risk_engine + trade_logger (QA 2026-06-07 Codex S1) ──
+
+class _CountingRiskEngine(RiskEngine):
+    """record_trade_result 호출 횟수/값을 기록하는 spy(비중첩·이중카운트 검증용)."""
+
+    def __init__(self, settings):
+        super().__init__(settings)
+        self.recorded: list[float] = []
+
+    def record_trade_result(self, realized_pnl: float) -> None:
+        self.recorded.append(realized_pnl)
+        super().record_trade_result(realized_pnl)
+
+
+class _AccountingGhostBroker(_GhostDropBroker):
+    """ghost-drop + userTrades(fetch_user_trades) 지원 broker 스텁."""
+
+    def __init__(self, positions, drop_symbols, user_trades=None,
+                 fetch_returns_none: bool = False):
+        super().__init__(positions, drop_symbols)
+        self._user_trades = user_trades or {}
+        self._fetch_returns_none = fetch_returns_none
+        self.fetch_calls = 0
+
+    def fetch_user_trades(self, symbol, *, start_ms=None, limit=200):
+        self.fetch_calls += 1
+        if self._fetch_returns_none:
+            return None
+        return list(self._user_trades.get(symbol, []))
+
+
+def _ut(side, qty, price, realized, commission, time_ms):
+    return {
+        "side": side, "qty": str(qty), "price": str(price),
+        "realizedPnl": str(realized), "commission": str(commission), "time": time_ms,
+    }
+
+
+def _make_trade_logger(tmp_path):
+    from engine.review.trade_logger import TradeLogger
+    return TradeLogger(log_path=str(tmp_path / "trade_log.json"))
+
+
+def test_external_close_accounting_uses_usertrades_ssot(tmp_path):
+    """ghost-drop → userTrades(SSOT) 로 실현손익을 risk_engine + trade_logger 반영.
+
+    추정치(mark 기준 -10.5)와 다른 realizedPnl(-12.0)을 userTrades 로 주어, 회계가 추정이
+    아닌 거래소 SSOT 를 썼음을 증명한다.
+    """
+    settings = _make_settings(tmp_path)
+    pos = _ghost_position("BTCUSDT", PositionSide.LONG, entry=65000.0, sl=64000.0)
+    # userTrades: 잔량 0.01 전부 청산. realizedPnl = -12.0 (mark 기반 추정 -10.5 와 구분).
+    trades = {"BTCUSDT": [_ut("SELL", 0.01, 63900.0, -12.0, 0.0255, 5000)]}
+    broker = _AccountingGhostBroker({"BTCUSDT": pos}, ["BTCUSDT"], user_trades=trades)
+    risk = _CountingRiskEngine(settings)
+    tl = _make_trade_logger(tmp_path)
+    monitor = PositionMonitor(broker, settings, risk, trade_logger=tl)
+
+    monitor.check_and_act({"BTCUSDT": 63950.0})
+
+    # risk_engine: 정확히 1회, userTrades 실현손익(-12.0) 반영 + 연속손실 1.
+    assert broker.fetch_calls == 1
+    assert risk.recorded == [pytest.approx(-12.0)]
+    ctx = risk.get_risk_context_update()
+    assert ctx["daily_pnl"] == pytest.approx(-12.0)
+    assert ctx["consecutive_losses"] == 1
+    # trade_logger: EXTERNAL_CLOSE close 레코드(SELL/LONG) + userTrades 청산가/수수료.
+    rows = tl._load()
+    closes = [r for r in rows if r.get("exit_reason") == "EXTERNAL_CLOSE"]
+    assert len(closes) == 1
+    c = closes[0]
+    assert c["side"] == "SELL" and c["direction"] == "LONG"
+    assert c["price"] == pytest.approx(63900.0)
+    assert c["qty"] == pytest.approx(0.01)
+    assert c["fee"] == pytest.approx(0.0255)
+
+
+def test_external_close_skew_grace_excludes_post_detection_fill(tmp_path):
+    """C-S1 (Codex 2026-06-07): post-detection 무관 profit 체결이 skew-grace 상한(기본 2s) 밖이라
+    제외되어 verified streak reset 우회를 막는다. grace 10s→2s 축소 전: +5s 내 최신 +30 profit
+    이 손실 -12 를 최신순 매칭으로 대체 → 가짜 이익 reset. 후: 탐지 직전 실 close(-12)만 매칭."""
+    import time
+    settings = _make_settings(tmp_path)
+    pos = _ghost_position("BTCUSDT", PositionSide.LONG, entry=65000.0, sl=64000.0)
+    now_ms = int(time.time() * 1000)
+    trades = {"BTCUSDT": [
+        _ut("SELL", 0.01, 63900.0, -12.0, 0.0255, now_ms - 1000),   # 실 close(탐지 직전, 손실)
+        _ut("SELL", 0.01, 64500.0, 30.0, 0.0258, now_ms + 5000),    # 무관 profit(탐지 +5s, grace 2s 밖)
+    ]}
+    broker = _AccountingGhostBroker({"BTCUSDT": pos}, ["BTCUSDT"], user_trades=trades)
+    risk = _CountingRiskEngine(settings)
+    monitor = PositionMonitor(broker, settings, risk)
+
+    monitor.check_and_act({"BTCUSDT": 63950.0})
+
+    # grace(2s) 밖 +30 제외 → 탐지 직전 손실(-12)만 반영(streak reset 우회 차단).
+    assert risk.recorded == [pytest.approx(-12.0)]
+    assert risk.get_risk_context_update()["consecutive_losses"] == 1
+
+
+def test_external_close_skew_grace_includes_slightly_late_real_close(tmp_path):
+    """skew 흡수 유지: 실 close 가 탐지 직후(grace 내)여도 회계된다 + 과거 TP1 false-match 안 함.
+    (two-tier strict-first 가 skew 시 과거 TP1 을 잡던 회귀 방지 — 최신순이 실 close 우선)."""
+    import time
+    settings = _make_settings(tmp_path)
+    pos = _ghost_position("BTCUSDT", PositionSide.LONG, entry=65000.0, sl=64000.0)
+    now_ms = int(time.time() * 1000)
+    trades = {"BTCUSDT": [
+        _ut("SELL", 0.01, 70000.0, 50.0, 0.02, now_ms - 3_600_000),  # 과거 TP1(1시간 전, +50) — 잡으면 안 됨
+        _ut("SELL", 0.01, 63900.0, -12.0, 0.0255, now_ms + 800),     # 실 close(skew +0.8s, grace 내)
+    ]}
+    broker = _AccountingGhostBroker({"BTCUSDT": pos}, ["BTCUSDT"], user_trades=trades)
+    risk = _CountingRiskEngine(settings)
+    monitor = PositionMonitor(broker, settings, risk)
+
+    monitor.check_and_act({"BTCUSDT": 63950.0})
+
+    # 최신순 → skew 된 실 close(-12) 매칭(과거 TP1 +50 false-match 아님).
+    assert risk.recorded == [pytest.approx(-12.0)]
+
+
+def test_external_close_accounting_pairs_opener_for_net_r(tmp_path):
+    """trade_logger 에 opener 가 있으면 ghost-drop close 가 pair 를 닫는다(net-R 재구성 토대)."""
+    settings = _make_settings(tmp_path)
+    tl = _make_trade_logger(tmp_path)
+    # opener 먼저 기록(동일 venue/mode 로 pair 매칭).
+    mode = getattr(settings, "mode", "paper")
+    opener_id = tl.log_trade(
+        symbol="ETHUSDT", side="SELL", direction="SHORT", qty=0.1, price=3000.0,
+        signal="breakdown_signal", mode=mode,
+    )
+    pos = _ghost_position("ETHUSDT", PositionSide.SHORT, entry=3000.0, sl=3100.0)
+    pos.quantity = 0.1
+    pos.signal_engine = "breakdown_signal"
+    # SHORT 청산 = BUY. exit 3050 → realized = (3000-3050)*0.1 = -5.0.
+    trades = {"ETHUSDT": [_ut("BUY", 0.1, 3050.0, -5.0, 0.012, 6000)]}
+    broker = _AccountingGhostBroker({"ETHUSDT": pos}, ["ETHUSDT"], user_trades=trades)
+    risk = _CountingRiskEngine(settings)
+    monitor = PositionMonitor(broker, settings, risk, trade_logger=tl)
+
+    monitor.check_and_act({"ETHUSDT": 3050.0})
+
+    rows = tl._load()
+    opener = [r for r in rows if r["id"] == opener_id][0]
+    assert opener["pair_id"] is not None  # ghost-drop close 가 opener 를 닫음
+    assert risk.recorded == [pytest.approx(-5.0)]
+
+
+def test_external_close_accounting_estimate_fallback_when_no_fetch(tmp_path):
+    """브로커가 userTrades 미지원(fetch 없음) → 추정 폴백 + EXTERNAL_CLOSE_ESTIMATE."""
+    settings = _make_settings(tmp_path)
+    pos = _ghost_position("BTCUSDT", PositionSide.LONG, entry=65000.0, sl=64000.0)
+    broker = _GhostDropBroker({"BTCUSDT": pos}, ["BTCUSDT"])  # fetch_user_trades 없음
+    risk = _CountingRiskEngine(settings)
+    tl = _make_trade_logger(tmp_path)
+    monitor = PositionMonitor(broker, settings, risk, trade_logger=tl)
+
+    monitor.check_and_act({"BTCUSDT": 63950.0})  # mark 기반 추정 exit
+
+    # 추정 실현손익 = (63950-65000)*0.01 = -10.5.
+    assert risk.recorded == [pytest.approx(-10.5)]
+    rows = tl._load()
+    closes = [r for r in rows if r.get("exit_reason") == "EXTERNAL_CLOSE_ESTIMATE"]
+    assert len(closes) == 1
+    assert closes[0]["price"] == pytest.approx(63950.0)
+
+
+def test_external_close_accounting_estimate_fallback_when_fetch_returns_none(tmp_path):
+    """fetch_user_trades 가 None(조회 실패) → 추정 폴백."""
+    settings = _make_settings(tmp_path)
+    pos = _ghost_position("BTCUSDT", PositionSide.LONG, entry=65000.0, sl=64000.0)
+    broker = _AccountingGhostBroker(
+        {"BTCUSDT": pos}, ["BTCUSDT"], fetch_returns_none=True,
+    )
+    risk = _CountingRiskEngine(settings)
+    monitor = PositionMonitor(broker, settings, risk)
+
+    monitor.check_and_act({"BTCUSDT": 63950.0})
+
+    assert broker.fetch_calls == 1
+    assert risk.recorded == [pytest.approx(-10.5)]
+
+
+def test_external_close_estimate_profit_recorded_as_conservative_loss(tmp_path):
+    """Codex S1: stale-favorable mark 의 가짜 이익을 risk 게이트에 이익으로 박지 않는다.
+
+    LONG entry 65000, SL 64000 이 disaster_stop 으로 닫혔는데 mark 가 66000 으로 stale-상승 →
+    mark 추정만 보면 +이익. 하지만 risk 반영값은 worst-of(mark/SL/entry) 보수적 ≤0 →
+    SL 기반 -10.0 손실로 반영(손실게이트 안전 방향, 가짜 이익 reset 차단). trade_log 에는
+    EXTERNAL_CLOSE_ESTIMATE + mark 추정가(66000)로 기록(학습이 식별).
+    """
+    settings = _make_settings(tmp_path)
+    pos = _ghost_position("BTCUSDT", PositionSide.LONG, entry=65000.0, sl=64000.0)
+    broker = _GhostDropBroker({"BTCUSDT": pos}, ["BTCUSDT"])  # userTrades 미지원 → 추정
+    risk = _CountingRiskEngine(settings)
+    tl = _make_trade_logger(tmp_path)
+    monitor = PositionMonitor(broker, settings, risk, trade_logger=tl)
+
+    monitor.check_and_act({"BTCUSDT": 66000.0})  # stale-상승 mark → mark 추정은 이익
+
+    # risk: 가짜 이익이 아니라 worst-of SL 기반 보수적 손실 -10.0.
+    assert len(risk.recorded) == 1
+    assert risk.recorded[0] == pytest.approx((64000.0 - 65000.0) * 0.01)  # -10.0
+    assert risk.recorded[0] <= 0.0
+    # trade_log: 추정 마커 + mark 추정가.
+    rows = tl._load()
+    closes = [r for r in rows if r.get("exit_reason") == "EXTERNAL_CLOSE_ESTIMATE"]
+    assert len(closes) == 1
+    assert closes[0]["price"] == pytest.approx(66000.0)
+
+
+def test_external_close_verified_profit_is_recorded_to_risk(tmp_path):
+    """검증(userTrades) 경로의 이익은 정직하게 risk 에 반영(클램프 안 함)."""
+    settings = _make_settings(tmp_path)
+    pos = _ghost_position("BTCUSDT", PositionSide.LONG, entry=65000.0, sl=64000.0)
+    trades = {"BTCUSDT": [_ut("SELL", 0.01, 66000.0, 10.0, 0.0, 5000)]}  # 실현 이익 +10
+    broker = _AccountingGhostBroker({"BTCUSDT": pos}, ["BTCUSDT"], user_trades=trades)
+    risk = _CountingRiskEngine(settings)
+    monitor = PositionMonitor(broker, settings, risk)
+
+    monitor.check_and_act({"BTCUSDT": 66000.0})
+
+    assert risk.recorded == [pytest.approx(10.0)]  # 검증 이익은 반영
+
+
+def test_external_close_accounting_records_exactly_once_no_double(tmp_path):
+    """비중첩: ghost-drop 회계는 정확히 1회 — _close_full 과 중첩 기록 없음.
+
+    reconcile 가 per-symbol 루프보다 먼저 드롭 symbol 을 제거하므로 같은 틱 _close_full 미접촉.
+    """
+    settings = _make_settings(tmp_path)
+    pos = _ghost_position("BTCUSDT", PositionSide.LONG, entry=65000.0, sl=64000.0)
+    trades = {"BTCUSDT": [_ut("SELL", 0.01, 63900.0, -12.0, 0.0, 5000)]}
+    broker = _AccountingGhostBroker({"BTCUSDT": pos}, ["BTCUSDT"], user_trades=trades)
+    risk = _CountingRiskEngine(settings)
+    monitor = PositionMonitor(broker, settings, risk)
+
+    monitor.check_and_act({"BTCUSDT": 63950.0})
+    # 두 번째 틱: 이미 드롭됨 → 추가 회계 없음.
+    monitor.check_and_act({"BTCUSDT": 63950.0})
+
+    assert len(risk.recorded) == 1
+
+
+def test_external_close_accounting_dedup_same_identity(tmp_path):
+    """같은 청산 identity 재처리(재adopt→재드롭 race 모사) → dedup, 이중 기록 안 함."""
+    settings = _make_settings(tmp_path)
+    pos = _ghost_position("BTCUSDT", PositionSide.LONG, entry=65000.0, sl=64000.0)
+    trades = {"BTCUSDT": [_ut("SELL", 0.01, 63900.0, -12.0, 0.0, 5000)]}
+    broker = _AccountingGhostBroker({"BTCUSDT": pos}, [], user_trades=trades)
+    risk = _CountingRiskEngine(settings)
+    monitor = PositionMonitor(broker, settings, risk)
+
+    # 동일 position 으로 직접 2회 회계 → 2번째는 dedup-skip.
+    monitor._account_external_close("BTCUSDT", pos, {"BTCUSDT": 63950.0})
+    monitor._account_external_close("BTCUSDT", pos, {"BTCUSDT": 63950.0})
+
+    assert len(risk.recorded) == 1
+
+
+def test_external_close_accounting_flag_off_noop(tmp_path, monkeypatch):
+    """flag OFF → 회계 미반영(기존 동작 = 알림만). risk/trade_log 무변경."""
+    monkeypatch.setenv("CRYPTO_GHOST_DROP_ACCOUNTING_ENABLED", "0")
+    settings = _make_settings(tmp_path)
+    pos = _ghost_position("BTCUSDT", PositionSide.LONG, entry=65000.0, sl=64000.0)
+    trades = {"BTCUSDT": [_ut("SELL", 0.01, 63900.0, -12.0, 0.0, 5000)]}
+    broker = _AccountingGhostBroker({"BTCUSDT": pos}, ["BTCUSDT"], user_trades=trades)
+    risk = _CountingRiskEngine(settings)
+    tl = _make_trade_logger(tmp_path)
+    notifier = _RecordingNotifier()
+    monitor = PositionMonitor(broker, settings, risk, notifier=notifier, trade_logger=tl)
+
+    monitor.check_and_act({"BTCUSDT": 63950.0})
+
+    assert risk.recorded == []           # 회계 미반영
+    assert broker.fetch_calls == 0       # userTrades 조회조차 안 함
+    assert tl._load() == []              # trade_log 무변경
+    assert len(notifier.updates) == 1    # 알림은 기존대로 1회(미변경)

@@ -6,9 +6,11 @@ import math
 import os
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Callable, Dict, List, Optional, Tuple
 
 from engine.execution.base import (
+    OrderFill,
     OrderRequest,
     OrderSide,
     PositionSide,
@@ -16,6 +18,12 @@ from engine.execution.base import (
     order_has_fill,
     order_is_pending_without_fill,
     sl_mutation_lock_enabled,
+)
+from engine.execution.external_close_accounting import (
+    compute_external_close_pnl,
+    conservative_risk_pnl,
+    estimate_external_exit_price,
+    is_ghost_drop_accounting_enabled,
 )
 from engine.execution.risk_submit import submit_order_with_risk_gate
 from engine.policy.tier_policy_resolver import resolve_tier_policy
@@ -105,7 +113,7 @@ def _llm_exit_should_defer(
 class PositionUpdate:
     symbol: str
     side: str                      # "LONG" 또는 "SHORT"
-    update_type: str               # tp1_hit / trailing_sl / style_promoted / pyramid_add / sl_adjusted
+    update_type: str               # tp1_hit / trailing_sl / style_promoted / pyramid_add / sl_adjusted / closed
     old_sl: Optional[float]
     new_sl: Optional[float]
     old_tp1: Optional[float]
@@ -118,6 +126,10 @@ class PositionUpdate:
     hold_minutes: int
     reason_title: str
     reason_details: List[str]
+    # QA(2026-06-07 Codex S3): 외부/native(disaster_stop) 청산은 실제 fill 이 아니라 추정 청산가
+    # (mark→SL→entry 폴백) 기반이라 실현손익도 추정치다. True 면 렌더가 '실현(추정)' 으로 정직
+    # 표기(0-D). _close_full(실 fill) 등 기존 경로는 default False → 헤드라인 byte-identical 유지.
+    pnl_is_estimate: bool = False
 
 
 class PositionMonitor:
@@ -138,6 +150,14 @@ class PositionMonitor:
         self._on_sl_hit = on_sl_hit
         self._notifier = notifier
         self._trade_logger = trade_logger
+        # QA(2026-06-07 Codex S1/S2): ghost-drop(외부/native 청산) 회계 in-process dedup.
+        # 같은 청산을 한 프로세스 run 내에서 두 번 record_trade_result/_log_exit 하지 않게 마킹
+        # (예: 드롭→재adopt→재드롭 race). 키: 검증(userTrades) 경로는 `symbol|ut|terminal_trade_id`
+        # (심볼당 전역 유일 — 동일 entry/qty 별개 청산 충돌 방지), 추정/ id 미상 폴백은
+        # `symbol|est|opened_at|entry|qty`. cap(2000) 초과 시 clear(_account_external_close).
+        # 교차-재시작 중복(S2 stale disk restore)은 별도 — 본 set 은 미커버(잔여, 회계 범위 밖
+        # 알림은 미변경).
+        self._externally_closed_seen: set[str] = set()
 
     @staticmethod
     def _sl_exit_reason(position) -> str:
@@ -193,6 +213,10 @@ class PositionMonitor:
         style_mgr = StyleManager(self._settings)
 
         actions: List[str] = []
+        # QA(2026-06-07 Codex S2): ghost-drop 회계는 userTrades REST 를 부르므로 SL/TP 관리
+        # 루프 '이후'로 미룬다(5xx 5s sleep/timeout 이 다른 포지션 SL/TP 평가를 지연시키지 않게).
+        # 여기엔 (symbol, ghost-drop 직전 스냅샷 position) 만 모아두고 루프 끝에서 일괄 회계.
+        _ghost_accounting: List[Tuple[str, object]] = []
 
         # IMP-203 Sprint 4-C stub — AI Native hook 자리표시 (default OFF, no-op)
         if os.environ.get("CRYPTO_AI_NATIVE_ENABLED", "0") not in ("0", "", "false") \
@@ -211,10 +235,27 @@ class PositionMonitor:
             # 60s sleep)에 막히지 않음. OFF 면 기존 직접 fetch(하위호환).
             _bg_reconcile = os.getenv("CRYPTO_BG_RECONCILE_ENABLED", "0").strip().lower() \
                 not in ("0", "", "false", "no", "off")
+            # QA(2026-06-07): 거래소 native(disaster_stop)·외부·수동 청산은 _close_full 을 안
+            # 거쳐 그동안 사용자에 침묵(Codex S2 갭). ghost-drop 직전 포지션을 스냅샷해 두고(아래
+            # 알림에서 entry/side/추정 청산가 산출), 드롭된 symbol 마다 'closed' 알림을 1회 보낸다.
+            # _close_full 경로와 비중첩: reconcile 가 per-symbol 루프(아래)보다 먼저 실행되어
+            # 드롭 symbol 을 broker.positions 에서 제거하므로 같은 틱에 _close_full 이 안 닿는다.
+            _pre_drop = dict(self._broker.positions)
             try:
                 _ghosts = _reconcile(allow_fetch=False) if _bg_reconcile else _reconcile()
+                # lookahead 바운드(Codex S1): 탐지시각 — 회계 userTrades 매칭은 이 시각 이전
+                # 체결만 인정(탐지 후 발생 체결 배제). + grace 는 회계 시 적용.
+                _detected_ms = int(time.time() * 1000)
                 for _ghost in _ghosts:
                     actions.append(f"🧹 유령 포지션 제거(거래소 청산 확인): {_ghost}")
+                    self._notify_external_close(
+                        _ghost, _pre_drop.get(_ghost), mark_prices,
+                    )
+                    # QA(2026-06-07 Codex S1): 알림과 별개로 회계도 반영(record_trade_result +
+                    # trade_logger). 알림은 추정치지만 회계는 userTrades(SSOT)로 실현손익 산출.
+                    # 회계 자체는 REST(userTrades)를 부르므로 SL/TP 루프 이후로 미룬다(S2) —
+                    # 여기선 스냅샷 + 탐지시각만 수집.
+                    _ghost_accounting.append((_ghost, _pre_drop.get(_ghost), _detected_ms))
             except Exception as exc:  # noqa: BLE001
                 logger.warning("runtime reconcile failed: %s", exc)
 
@@ -988,6 +1029,12 @@ class PositionMonitor:
                             mark=mark, keys=_resp_keys, old_sl=_old_sl, new_sl=position.stop_loss,
                             details={"vol_state": _vs} if _vs else None)  # D6: cohort 연결
 
+        # QA(2026-06-07 Codex S1/S2): ghost-drop 회계 — SL/TP 관리 루프 이후 일괄 실행(위 수집).
+        # userTrades REST 가 다른 포지션 SL/TP 평가를 지연시키지 않게 루프 밖. 각 회계는 내부에서
+        # try/except 로 격리 — 한 건 실패가 나머지/리턴을 막지 않는다.
+        for _ghost, _ghost_pos, _detected_ms in _ghost_accounting:
+            self._account_external_close(_ghost, _ghost_pos, mark_prices, _detected_ms)
+
         return actions
 
     def _record_response(
@@ -1058,10 +1105,256 @@ class PositionMonitor:
             if ok and self._trade_logger is not None and result.fill is not None:
                 self._log_exit(symbol, position, result.fill, trigger_price=mark, exit_reason=exit_reason,
                                exit_vol_state=exit_vol_state)
+            # QA(2026-06-07): 완전 청산 텔레그램 알림 — _close_full 은 그동안 notify 누락이라 SL/TP2/
+            # TIME_STOP 청산이 사용자에 침묵(TP1·BE-R·승격은 통보하는데 정작 '닫힘'만 침묵 = S1).
+            # 실현손익·사유 통보. send 실패가 청산 회계/리턴을 막지 않게 try/except(기존 패턴 동일).
+            if ok and self._notifier is not None and result.fill is not None:
+                try:
+                    _entry = float(getattr(position, "entry_price", 0.0) or 0.0)
+                    _fill_px = float(getattr(result.fill, "price", mark) or mark)
+                    _is_long = position.side == PositionSide.LONG
+                    _pnl_pct = (((_fill_px - _entry) if _is_long else (_entry - _fill_px)) / _entry * 100.0
+                                if _entry > 0 else 0.0)
+                    _hold = (int((time.time() - position.opened_at.timestamp()) / 60)
+                             if getattr(position, "opened_at", None) is not None else 0)
+                    self._notifier.send_position_update(PositionUpdate(
+                        symbol=symbol, side="LONG" if _is_long else "SHORT", update_type="closed",
+                        old_sl=position.stop_loss, new_sl=position.stop_loss,
+                        old_tp1=position.take_profit_1, new_tp1=position.take_profit_1,
+                        old_tp2=position.take_profit_2, new_tp2=position.take_profit_2,
+                        entry_price=_entry, current_price=_fill_px,
+                        unrealized_pnl_pct=_pnl_pct, hold_minutes=_hold,
+                        reason_title=f"청산 ({exit_reason})", reason_details=[],
+                    ))
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("send_position_update(closed) failed: %s", exc)
             return ok
         except Exception as exc:  # noqa: BLE001
             logger.error("close_full failed %s: %s", symbol, exc)
             return False
+
+    def _notify_external_close(self, symbol: str, position, mark_prices) -> None:
+        """거래소 native(disaster_stop)·외부·수동 청산으로 ghost-drop 된 포지션을 사용자에게
+        1회 통보한다 (QA 2026-06-07, Codex S2 갭 보강).
+
+        disaster_stop 등 거래소에 걸린 native STOP 이 발동하면 봇의 _close_full 경로를
+        거치지 않고 reconcile_runtime 의 ghost-drop 으로만 감지된다 → 그동안 '닫힘' 알림이
+        누락됐다. 본 메서드는 *순수 알림*(실거래 무접촉)이며, 청산가/실현손익은 추정치
+        (마지막 mark → native STOP(=SL) → entry 순 폴백)임을 메시지에 명시한다.
+
+        notify 실패가 reconcile 회계/후속 청산 집행을 막지 않도록 전체 try/except 로 감싼다.
+        position 이 None(스냅샷에 없음)이거나 notifier 미주입이면 조용히 skip.
+        """
+        if self._notifier is None or position is None:
+            return
+        try:
+            is_long = getattr(position, "side", None) == PositionSide.LONG
+            entry = float(getattr(position, "entry_price", 0.0) or 0.0)
+            sl = getattr(position, "stop_loss", None)
+            # 추정 청산가: 마지막 관측 mark > native STOP(=SL) > entry 순 폴백(공유 SSOT 헬퍼).
+            # basis: 실제 사용한 기준을 메시지에 정직하게 표기(0-D 팩트 검수 — 폴백 시 'mark
+            # 기준'으로 단언하지 않음). 회계(_account_external_close)와 동일 추정 청산가를 쓰도록
+            # 공유한다(알림 문구·라벨은 byte-identical — 동작 보존 refactor).
+            exit_px, basis = estimate_external_exit_price(symbol, position, mark_prices)
+            pnl_pct = (
+                ((exit_px - entry) if is_long else (entry - exit_px)) / entry * 100.0
+                if entry > 0 else 0.0
+            )
+            opened_at = getattr(position, "opened_at", None)
+            hold = (
+                int((time.time() - opened_at.timestamp()) / 60)
+                if opened_at is not None else 0
+            )
+            self._notifier.send_position_update(PositionUpdate(
+                symbol=symbol, side="LONG" if is_long else "SHORT", update_type="closed",
+                old_sl=sl, new_sl=sl,
+                old_tp1=getattr(position, "take_profit_1", None),
+                new_tp1=getattr(position, "take_profit_1", None),
+                old_tp2=getattr(position, "take_profit_2", None),
+                new_tp2=getattr(position, "take_profit_2", None),
+                entry_price=entry, current_price=exit_px,
+                unrealized_pnl_pct=pnl_pct, hold_minutes=hold,
+                reason_title="청산 (거래소 직접청산)",
+                reason_details=[
+                    "봇 청산경로(_close_full) 미경유 — 거래소 native STOP(disaster_stop)/"
+                    "외부·수동 청산을 reconcile 이 감지",
+                    f"청산가·실현손익은 추정치({basis} 기준)",
+                ],
+                pnl_is_estimate=True,
+            ))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("send_position_update(external_close) failed %s: %s", symbol, exc)
+
+    @staticmethod
+    def _external_close_start_ms(opened_at) -> Optional[int]:
+        """userTrades startTime(ms) — 포지션 진입 직전부터 조회(잔량 청산-측 체결 포함).
+
+        opened_at 미상(adopted orphan 등)이면 None → 거래소가 최근 체결(limit)을 반환. 진입가
+        직전 1s 마진으로 시각 라운딩/클럭드리프트에 의한 첫 체결 누락을 방지한다.
+        """
+        if opened_at is None:
+            return None
+        try:
+            return max(0, int(opened_at.timestamp() * 1000) - 1000)
+        except (AttributeError, TypeError, ValueError):
+            return None
+
+    def _account_external_close(
+        self, symbol: str, position, mark_prices, detected_ms: Optional[int] = None,
+    ) -> None:
+        """ghost-drop(외부/native 청산) 회계 반영 — risk_engine + trade_logger (QA 2026-06-07).
+
+        거래소 native STOP(disaster_stop)·외부·수동 청산은 ``_close_full`` 을 안 거치고
+        reconcile_runtime 의 ghost-drop 으로만 감지된다 → 그동안 (1) ``record_trade_result``
+        미호출로 일손실/연속손실 킬스위치가 그 손실을 **누락 카운팅**(게이트 우회), (2)
+        ``trade_logger`` exit 미기록으로 학습 귀속이 그 거래를 놓쳤다(Codex xhigh 안전감사 S1).
+
+        실현손익 SSOT = userTrades(positionRisk 는 청산 후 stale 가능 —
+        [[feedback_exchange_position_ssot]]). ``_notify_external_close`` 의 추정치(mark→SL→
+        entry)를 risk_engine 에 박으면 손실한도가 부정확하므로, **잔량(qty)만큼 거래소 청산-측
+        체결을 최근순으로** 채워 실제 실현손익을 산출한다(과거 TP1 부분익절은 _close_partial 이
+        이미 record → 미접촉 = 이중카운트 회피). 조회 실패/모호 시에만 추정 폴백(보수적·명시 경고).
+
+        detected_ms: ghost-drop 탐지시각(ms). userTrades 매칭 lookahead 바운드 — 이 시각(+skew
+        grace) 이후 체결은 매칭에서 제외(탐지 후 발생한 무관 체결이 손익/streak 오염 차단, Codex
+        S1). None 이면 미적용.
+
+        비중첩: reconcile 가 per-symbol 루프보다 먼저 드롭 symbol 을 broker.positions 에서
+        제거하므로 같은 틱에 _close_full 이 안 닿는다(check_and_act). flag OFF / 회계 소비자
+        부재 시 no-op. 회계 실패가 청산 흐름을 막지 않게 전체 try/except.
+        """
+        if not is_ghost_drop_accounting_enabled() or position is None:
+            return
+        if self._risk_engine is None and self._trade_logger is None:
+            return  # 회계 소비자 없음 → no-op
+        try:
+            is_long = getattr(position, "side", None) == PositionSide.LONG
+            entry = float(getattr(position, "entry_price", 0.0) or 0.0)
+            qty = float(getattr(position, "quantity", 0.0) or 0.0)
+            if entry <= 0 or qty <= 0:
+                logger.warning(
+                    "[ghost_drop_acct] %s skip: entry/qty invalid (entry=%s qty=%s)",
+                    symbol, entry, qty,
+                )
+                return
+
+            opened_at = getattr(position, "opened_at", None)
+            sl = getattr(position, "stop_loss", None)
+            mark = mark_prices.get(symbol) if mark_prices else None
+            realized: Optional[float] = None
+            commission = 0.0
+            exit_px: Optional[float] = None
+            matched_qty = qty
+            trade_count = 0
+            terminal_id = 0
+            source = "estimate"
+            fetch = getattr(self._broker, "fetch_user_trades", None)
+            if callable(fetch):
+                # C-S1 (Codex 안전감사 2026-06-07): end_ms = detected_ms + skew-grace 상한(최신순 매칭).
+                # 최신순이 과거 TP1 보다 실 외부청산(최신)을 우선하므로 skew+TP1 케이스는 정상(strict
+                # 우선 2단은 skew 시 과거 TP1 을 false-match → 폐기). grace 는 거래소 fill 타임스탬프가
+                # 로컬 탐지시각보다 약간 뒤일 수 있는 clock-skew 만 흡수(기본 **2s** — 과거 10s 는
+                # post-detection 무관 체결 오염창이 과대). grace 초과 skew → cover shortfall → 추정폴백(보수).
+                # 잔존(S2, 봇 도달불가): detection 후 2s 내 同심볼 close-side 무관 realized 체결은 봇이
+                # ghost-drop 후 flat 이라 새 round-trip(entry+close) 2s 내 생성 불가 → 수동거래 한정(testnet
+                # 자동봇 범위 밖). 완전봉인은 userTrades 포지션경계(open-side gap) 재구성 = 후속.
+                end_ms = None
+                if detected_ms is not None:
+                    try:
+                        _grace = int(os.getenv("CRYPTO_GHOST_DROP_USERTRADES_GRACE_MS", "2000"))
+                    except ValueError:
+                        _grace = 2000
+                    # Codex S2: max-clamp 10s — 운영자가 env 로 재확대해도 post-detection 오염창 상한 고정.
+                    end_ms = detected_ms + min(max(0, _grace), 10000)
+                trades = fetch(symbol, start_ms=self._external_close_start_ms(opened_at))
+                if trades is not None:
+                    acct = compute_external_close_pnl(
+                        trades, is_long=is_long, target_qty=qty, end_ms=end_ms,
+                    )
+                    if acct is not None:
+                        realized = acct.realized_pnl
+                        commission = acct.commission
+                        exit_px = acct.exit_price
+                        matched_qty = acct.matched_qty
+                        trade_count = acct.trade_count
+                        terminal_id = acct.terminal_trade_id
+                        source = "userTrades"
+
+            verified = source == "userTrades"
+            if realized is None:
+                # 추정 폴백 — userTrades 미가용(브로커 미지원/조회 실패/커버 부족/모호) 한정.
+                # trade_logger 표시용 청산가/실현손익은 mark→SL→entry 추정(EXTERNAL_CLOSE_ESTIMATE
+                # 로 학습이 식별). risk_engine 반영값은 별도로 보수적(≤0, worst-of mark/SL/entry)
+                # 으로 산출 — stale-favorable mark 가 실손실을 0/이익으로 은폐하는 게이트 우회 차단.
+                exit_px, est_basis = estimate_external_exit_price(symbol, position, mark_prices)
+                realized = ((exit_px - entry) if is_long else (entry - exit_px)) * qty
+                logger.warning(
+                    "[ghost_drop_acct] %s userTrades 미가용 → ESTIMATE exit=%.4f realized=%.4f "
+                    "(basis=%s); risk 는 보수적(≤0) 반영", symbol, exit_px, realized, est_basis,
+                )
+            else:
+                logger.info(
+                    "[ghost_drop_acct] %s userTrades realized=%.4f exit=%.4f commission=%.6f "
+                    "qty=%.8f trades=%d", symbol, realized, exit_px, commission,
+                    matched_qty, trade_count,
+                )
+
+            # dedup — 같은 청산 identity 재회계 차단(드롭→재adopt→재드롭 race). userTrades 검증
+            # 시 terminal trade id(심볼당 전역 유일)를 키로 써 동일 entry/qty 별개 청산이 섞이는
+            # 충돌을 방지(Codex S2). 추정 폴백/ id 미상은 identity 키(잔여 충돌 위험 — opened_at
+            # 미상 adopted 포지션 한정; 추정 폴백 자체가 희귀).
+            if verified and terminal_id > 0:
+                dedup_key = f"{symbol}|ut|{terminal_id}"
+            else:
+                opened_key = opened_at.isoformat() if opened_at is not None else "?"
+                dedup_key = f"{symbol}|est|{opened_key}|{round(entry, 6)}|{round(qty, 8)}"
+            if dedup_key in self._externally_closed_seen:
+                logger.info(
+                    "[ghost_drop_acct] %s dedup skip (already accounted: %s)", symbol, dedup_key,
+                )
+                return
+
+            # (1) risk_engine SSOT — 일손실/연속손실 카운팅(킬스위치 게이트). _close_full 규약과
+            # 동일: realized==0(브레이크이븐)은 skip(연속손실 카운터 오염 방지). ⚠️ Codex 안전감사
+            # S1: 검증 안 된 추정치는 risk 게이트에 **이익으로 반영 금지** + stale-favorable mark
+            # 가 실손실을 은폐하지 못하게 worst-of(mark/SL/entry) 보수적 ≤0 으로 반영(손실게이트
+            # 안전 방향). 검증(userTrades) 경로는 실현손익 그대로(이익도 정직 반영, streak reset OK).
+            risk_realized = (
+                realized if verified
+                else conservative_risk_pnl(
+                    is_long=is_long, entry=entry, stop_loss=sl, mark=mark, qty=qty,
+                )
+            )
+            if self._risk_engine is not None and risk_realized != 0.0:
+                try:
+                    self._risk_engine.record_trade_result(risk_realized)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "[ghost_drop_acct] record_trade_result failed %s: %s", symbol, exc,
+                    )
+
+            # (2) trade_logger — 학습 귀속 + net-R 재구성 close 레코드. 합성 OrderFill 로
+            # _close_full/_close_partial 과 동일 _log_exit 경로 재사용(DRY). fill.realized_pnl 은
+            # _log_exit 가 읽지 않으나(규약: qty/price/fee 만) 정합성 위해 채워둔다.
+            if self._trade_logger is not None and exit_px is not None:
+                exit_reason = "EXTERNAL_CLOSE" if verified else "EXTERNAL_CLOSE_ESTIMATE"
+                close_side = OrderSide.SELL if is_long else OrderSide.BUY
+                fill = OrderFill(
+                    symbol=symbol, side=close_side, quantity=matched_qty, price=exit_px,
+                    fee=commission, slippage_bps=0.0,
+                    timestamp=datetime.now(timezone.utc), realized_pnl=realized,
+                )
+                self._log_exit(
+                    symbol, position, fill, trigger_price=exit_px, exit_reason=exit_reason,
+                )
+
+            # bound (Codex S2): ghost-drop 은 희귀하나 장기 run 무한증가 방지 — cap 초과 시 clear
+            # (best-effort dedup; history 소실은 희귀 재-account 위험뿐, 안전 불변식엔 무영향).
+            if len(self._externally_closed_seen) >= 2000:
+                self._externally_closed_seen.clear()
+            self._externally_closed_seen.add(dedup_key)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[ghost_drop_acct] external close accounting failed %s: %s", symbol, exc)
 
     def _close_partial(
         self,
