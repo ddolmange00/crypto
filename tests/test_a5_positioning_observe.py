@@ -75,6 +75,63 @@ def test_would_fade_short_logged(caplog):
     assert any("would=fade_short" in r.message for r in caplog.records)
 
 
+def test_cvd_observe_records_baseline(monkeypatch):
+    # A2: _observe_cvd 가 spot-perp 괴리를 cvd baseline 에 누적.
+    from unittest.mock import MagicMock
+    import engine.scanner.taker_flow_client as tfc
+    from engine.analysis.divergence_baseline import get_cvd_provider
+    from engine.review.a5_positioning_observe import _observe_cvd
+    client = MagicMock()
+    client.get_perp_taker_bars.return_value = [(100.0, 35.0)] * 60  # perp imb -0.3
+    client.get_spot_taker_bars.return_value = [(100.0, 65.0)] * 60  # spot imb +0.3
+    monkeypatch.setattr(tfc, "get_default_taker_client", lambda: client)
+    p = get_cvd_provider()
+    n0 = p.sample_count("BTCUSDT")
+    _observe_cvd("BTCUSDT")
+    assert p.sample_count("BTCUSDT") == n0 + 1  # div(+0.6) 1건 누적
+
+
+def test_would_action_journaled_on_transition_only(monkeypatch, tmp_path):
+    import json as _json
+    from engine.review import a5_positioning_observe as obs
+    jp = tmp_path / "edge.jsonl"
+    monkeypatch.setenv("CRYPTO_EDGE_OBSERVE_JOURNAL", str(jp))
+    obs._last_would.clear()
+    obs._maybe_journal_would("CrowdFade", "BTCUSDT", "fade_short", 2.5)   # 전이 → 기록
+    obs._maybe_journal_would("CrowdFade", "BTCUSDT", "fade_short", 2.6)   # 동일 지속 → skip
+    obs._maybe_journal_would("CrowdFade", "BTCUSDT", "none", None)         # 해제 → 미기록
+    obs._maybe_journal_would("CrowdFade", "BTCUSDT", "fade_short", 2.7)   # 재전이 → 기록
+    lines = jp.read_text().strip().splitlines()
+    assert len(lines) == 2  # 전이 2회만
+    assert _json.loads(lines[0])["would"] == "fade_short"
+    assert _json.loads(lines[0])["engine"] == "CrowdFade"
+
+
+def test_would_action_none_never_journaled(monkeypatch, tmp_path):
+    from engine.review import a5_positioning_observe as obs
+    jp = tmp_path / "edge.jsonl"
+    monkeypatch.setenv("CRYPTO_EDGE_OBSERVE_JOURNAL", str(jp))
+    obs._last_would.clear()
+    obs._maybe_journal_would("SpotPerpCVD", "ETHUSDT", "none", 0.3)
+    assert not jp.exists()  # none 은 절대 기록 안 함
+
+
+def test_journal_confluence_transition_and_gate(monkeypatch, tmp_path):
+    import json as _json
+    from engine.review import a5_positioning_observe as obs
+    jp = tmp_path / "edge.jsonl"
+    monkeypatch.setenv("CRYPTO_EDGE_OBSERVE_JOURNAL", str(jp))
+    obs._last_confluence.clear()
+    obs.journal_confluence("BTCUSDT", "short", "A", 3, ("positioning", "flow", "options"), ("a", "b", "c"))  # 기록
+    obs.journal_confluence("BTCUSDT", "short", "A", 3, (), ())   # 동일 → skip
+    obs.journal_confluence("BTCUSDT", "long", "B", 2, (), ())    # side 전이 → 기록
+    obs.journal_confluence("ETHUSDT", "short", "B", 1, (), ())   # n_groups<2 → skip
+    lines = jp.read_text().strip().splitlines()
+    assert len(lines) == 2
+    r0 = _json.loads(lines[0])
+    assert r0["type"] == "confluence" and r0["grade"] == "A" and r0["n_groups"] == 3
+
+
 def test_provider_autoflush(tmp_path):
     from engine.analysis.divergence_baseline import DivergenceBaselineProvider
     path = str(tmp_path / "div.json")

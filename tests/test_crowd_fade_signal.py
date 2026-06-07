@@ -46,11 +46,11 @@ def _plain():
     return Candle(_N + timedelta(minutes=15 * 40), 100.0, 100.6, 99.9, 100.5, 1000.0)
 
 
-def _seed_baseline(symbol="BTCUSDT", n=25):
-    """median≈0, MAD≈0.02 인 25 표본 → div~±0.5 는 |z|~17 극단."""
+def _seed_baseline(symbol="BTCUSDT", n=25, center=0.0):
+    """median≈center, MAD≈0.02 인 25 표본 → div 극단 시 |z| 큼."""
     p = get_default_provider()
     for i in range(n):
-        p.record(symbol, 0.02 * ((i % 5) - 2))  # -0.04..+0.04 비연속중복
+        p.record(symbol, center + 0.02 * ((i % 5) - 2))
     return p
 
 
@@ -130,6 +130,15 @@ def test_no_fire_in_panic():
 def test_no_fire_without_reversal_candle():
     _seed_baseline()
     assert _run(_snapshot(last=_plain())) is None
+
+
+def test_no_fire_when_div_and_z_sign_disagree():
+    # Codex S1 회귀: baseline median 높음(+0.6) → div=+0.4(crowd 과매수)지만 z<0(median 아래).
+    # 옛 코드(z<0→long)는 taker>1 게이트 통과해 *잘못된 방향*(군중추종 롱) 발화. 신코드는 skip.
+    _seed_baseline(center=0.6)
+    # crowd=1.49, top=1.0 → div=ln(1.49)≈0.4(>0) ; z=(0.4-0.6)/MAD<0 → 불일치.
+    sig = _run(_snapshot(crowd=1.49, top=1.0, taker=1.3, last=_hammer()))
+    assert sig is None  # 방향 모호 → 진입 안 함
 
 
 def test_zscore_read_does_not_pollute_baseline():

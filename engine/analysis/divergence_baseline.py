@@ -155,4 +155,34 @@ def reset_default_provider() -> None:
         _default_provider = None
 
 
-__all__ = ["DivergenceBaselineProvider", "get_default_provider", "reset_default_provider"]
+# A2: spot-perp CVD 괴리 전용 baseline(LSR 괴리와 분리 — 다른 metric·다른 분포).
+_cvd_provider: Optional[DivergenceBaselineProvider] = None
+
+
+def get_cvd_provider() -> DivergenceBaselineProvider:
+    """spot-perp CVD 괴리 rolling baseline 싱글톤(positioning 과 별도 파일·분포)."""
+    global _cvd_provider
+    with _LOCK:
+        if _cvd_provider is None:
+            path = os.environ.get(
+                "CRYPTO_CVD_BASELINE_PATH",
+                str(Path(__file__).resolve().parents[2] / "data" / "cvd_divergence_baseline.json"),
+            )
+            try:
+                _af = max(1, int(os.environ.get("CRYPTO_DIVERGENCE_BASELINE_AUTOFLUSH", "10")))
+            except (TypeError, ValueError):
+                _af = 10
+            _cvd_provider = DivergenceBaselineProvider(path=path, autoflush_every=_af)
+        return _cvd_provider
+
+
+def reset_cvd_provider() -> None:
+    global _cvd_provider
+    with _LOCK:
+        _cvd_provider = None
+
+
+__all__ = [
+    "DivergenceBaselineProvider", "get_default_provider", "reset_default_provider",
+    "get_cvd_provider", "reset_cvd_provider",
+]

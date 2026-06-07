@@ -215,8 +215,9 @@ def test_build_entry_decision_reuses_existing_decision_id():
 
 
 def test_imp318_build_entry_decision_records_profile_verified():
-    """IMP-318(#6): 각 base 에 profile_verified(= 검증 프로필 보유) 사실 기록."""
-    from engine.signal.engine_profile import build_entry_decision, _PROFILES
+    """IMP-318(#6): 각 base 에 profile_verified(= real 측정 프로필 보유) 사실 기록.
+    측정/게이팅 디커플 후 = has_measurement_profile (_PROFILES ∪ _MEASUREMENT_PROFILES)."""
+    from engine.signal.engine_profile import build_entry_decision, has_measurement_profile
 
     class _Sig:
         def __init__(self, eng, side="long"):
@@ -228,12 +229,80 @@ def test_imp318_build_entry_decision_records_profile_verified():
         symbol = "BTCUSDT"; mark_price = 100.0
         candles_15m = (); candles_1h = (); candles_4h = (); candles_1d = ()
 
-    chosen = _Sig("TrendPullback")            # 프로필 有
-    cand2 = _Sig("MTFConfluenceSwing")        # 프로필 無(면제)
-    dec = build_entry_decision(chosen, [chosen, cand2], _Snap(), regime="up_trend")
+    chosen = _Sig("TrendPullback")            # _PROFILES (게이팅+측정)
+    cand2 = _Sig("SupportDipLong")            # 면제·미매핑 → 측정 프로필 無
+    cand3 = _Sig("CrowdFade")                 # 면제(게이팅 無) + 측정 프로필 有 (디커플)
+    dec = build_entry_decision(chosen, [chosen, cand2, cand3], _Snap(), regime="up_trend")
     pv = {b["engine"]: b["profile_verified"] for b in dec.bases}
     assert pv["TrendPullback"] is True
-    assert pv["MTFConfluenceSwing"] is False
-    # 사실 라벨이 실제 _PROFILES 멤버십과 일치
-    assert pv["TrendPullback"] == ("TrendPullback" in _PROFILES)
-    assert pv["MTFConfluenceSwing"] == ("MTFConfluenceSwing" in _PROFILES)
+    assert pv["SupportDipLong"] is False
+    # 디커플 핵심: 측정 프로필만 보유(게이팅 _PROFILES 아님)해도 profile_verified=True
+    assert pv["CrowdFade"] is True
+    # 사실 라벨이 실제 측정-프로필 보유(has_measurement_profile)와 일치
+    assert pv["TrendPullback"] == has_measurement_profile("TrendPullback")
+    assert pv["SupportDipLong"] == has_measurement_profile("SupportDipLong")
+    assert pv["CrowdFade"] == has_measurement_profile("CrowdFade")
+
+
+# ── IMP-377 측정프로필 디커플 + setup_conditions emit (4 fade/swing 엔진) ──────
+
+
+def test_measurement_profiles_decoupled_from_gating():
+    """4 엔진: 측정 프로필 보유(has_measurement_profile)하되 entry 게이팅(has_verified_profile)은 불변."""
+    import engine.signal.engine_profile as ep
+    from engine.execution.setup_quality_gate import has_verified_profile
+    for e in ("CrowdFade", "SpotPerpCVD", "MaxPainPin", "MTFConfluenceSwing"):
+        assert ep.has_measurement_profile(e) is True          # 측정 = real conditions
+        assert has_verified_profile(e) is False               # 게이팅 = 불변(EXEMPT 유지)
+        assert e in ep._PROFILE_EXEMPT                         # drift guard 유지
+        assert e not in ep._PROFILES                           # _PROFILES(게이팅) 미편입
+
+
+def test_measurement_helper_keys_match_profiles():
+    """emit helper 키 == 측정 프로필 key_conditions → strength 가 0.5 generic fallback 안 됨."""
+    import engine.signal.engine_profile as ep
+    from engine.signal.setup_primitives import (
+        crowd_fade_conditions, spot_perp_cvd_conditions,
+        max_pain_pin_conditions, mtf_confluence_conditions)
+    cf = crowd_fade_conditions(z=3.0, thr=2.0, div=0.4, taker=0.7, side="short")
+    assert set(cf) == set(ep.get_measurement_profile("CrowdFade").key_conditions)
+    cvd = spot_perp_cvd_conditions(z=3.0, thr=2.0, div=0.15, perp_imb=0.4, side="short")
+    assert set(cvd) == set(ep.get_measurement_profile("SpotPerpCVD").key_conditions)
+    mpp = max_pain_pin_conditions(distance_pct=3.0, expiry_days=1.0, total_oi=150.0, min_oi=100.0)
+    assert set(mpp) == set(ep.get_measurement_profile("MaxPainPin").key_conditions)
+    mtf = mtf_confluence_conditions(proximity=0.005, pullback_tol=0.015, rvol=2.5,
+                                    min_rvol=1.5, rs_pct=85.0, rs_min_pct=60.0, side="long")
+    assert set(mtf) == set(ep.get_measurement_profile("MTFConfluenceSwing").key_conditions)
+    # strength 가 real(≠0.5 generic)
+    assert ep.weighted_condition_strength("CrowdFade", cf) != 0.5
+
+
+def test_fade_conditions_sign_correct_by_side():
+    """fade 엔진 부호: side 별 taker/perp_chase 가 올바른 방향으로 강해진다(부호 뒤집힘 차단)."""
+    from engine.signal.setup_primitives import crowd_fade_conditions, spot_perp_cvd_conditions
+    # CrowdFade short: taker<1 일수록 강 / long: taker>1 일수록 강
+    s_strong = crowd_fade_conditions(z=2.0, thr=2.0, div=0.1, taker=0.70, side="short")["taker_aggression"]
+    s_weak = crowd_fade_conditions(z=2.0, thr=2.0, div=0.1, taker=0.95, side="short")["taker_aggression"]
+    assert s_strong > s_weak
+    l_strong = crowd_fade_conditions(z=2.0, thr=2.0, div=0.1, taker=1.30, side="long")["taker_aggression"]
+    l_weak = crowd_fade_conditions(z=2.0, thr=2.0, div=0.1, taker=1.05, side="long")["taker_aggression"]
+    assert l_strong > l_weak
+    # SpotPerpCVD long fade: perp_imb<0(매도추격) 클수록 강 / short: perp_imb>0 클수록 강
+    lp = spot_perp_cvd_conditions(z=2.0, thr=2.0, div=0.1, perp_imb=-0.4, side="long")["perp_chase_imbalance"]
+    lp0 = spot_perp_cvd_conditions(z=2.0, thr=2.0, div=0.1, perp_imb=0.4, side="long")["perp_chase_imbalance"]
+    assert lp > 0 and lp0 == 0.0   # 반대부호(추종)는 0
+    sp = spot_perp_cvd_conditions(z=2.0, thr=2.0, div=0.1, perp_imb=0.4, side="short")["perp_chase_imbalance"]
+    assert sp > 0
+
+
+def test_measurement_helpers_denom_guards():
+    """env-misconfig 분모(thr/min_oi/pullback_tol/min_rvol/rs denom)=0 → 0.5 fallback(크래시 X)."""
+    from engine.signal.setup_primitives import (
+        crowd_fade_conditions, spot_perp_cvd_conditions,
+        max_pain_pin_conditions, mtf_confluence_conditions)
+    assert crowd_fade_conditions(z=1.0, thr=0.0, div=0.1, taker=0.9, side="short")["div_zscore_extreme"] == 0.5
+    assert spot_perp_cvd_conditions(z=1.0, thr=0.0, div=0.1, perp_imb=0.1, side="short")["cvd_div_zscore"] == 0.5
+    assert max_pain_pin_conditions(distance_pct=3.0, expiry_days=1.0, total_oi=150.0, min_oi=0.0)["oi_conviction"] == 0.5
+    g = mtf_confluence_conditions(proximity=0.01, pullback_tol=0.0, rvol=2.0, min_rvol=0.0,
+                                  rs_pct=None, rs_min_pct=100.0, side="long")
+    assert g["pullback_tightness"] == 0.5 and g["rvol_expansion"] == 0.5 and g["rs_leadership"] == 0.5

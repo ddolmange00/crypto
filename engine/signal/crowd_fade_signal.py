@@ -36,6 +36,7 @@ from engine.analysis.reversal_candle import detect_reversal_candles
 from engine.analysis.technical import wilder_atr
 from engine.analysis.volatility import apply_sltp_multiplier
 from engine.scanner.market_data import MarketSnapshot
+from engine.signal.setup_primitives import crowd_fade_conditions
 from engine.signal.threshold_resolver import resolve as _resolve_th
 from engine.signal.trend_pullback import TradeSignal
 
@@ -98,10 +99,17 @@ class CrowdFadeEngine:
         if abs(z) < thr:
             return None
 
-        # z 부호 → 군중 쏠림 → fade 방향
-        #   z>0: 군중이 스마트머니보다 과매수 → 숏 fade
-        #   z<0: 군중 과매도 → 롱 fade
-        side = "short" if z > 0 else "long"
+        # 방향 = **div(경제신호) 부호**, z 는 극단성 게이트 + div·z 동부호 요구.
+        # Codex S1: z=(div−median)/MAD 라 baseline median≠0 이면 z 부호≠div 부호 가능 →
+        # z 부호로 방향 잡으면 군중추종 재앙. 동부호 불일치(모호)는 skip.
+        #   div>0: 군중이 스마트머니보다 과매수 → 숏 fade
+        #   div<0: 군중 과매도 → 롱 fade
+        if div > 0 and z > 0:
+            side = "short"
+        elif div < 0 and z < 0:
+            side = "long"
+        else:
+            return None
 
         # 4a. non-panic
         vol_state = getattr(snapshot, "vol_state", "unknown")
@@ -182,6 +190,10 @@ class CrowdFadeEngine:
             f"방향성 반전캔들; vol_state={vol_state}, analysis={analysis.verdict}"
         )
 
+        # 결정-증거 품질(measurement): 트리거봉 정확 conditions emit → conviction/attribution 이
+        # generic DEFAULT 아닌 real edge(괴리 z·크기·taker)로 strength 측정 (engine_profile 측정프로필).
+        _setup_cond = crowd_fade_conditions(z=z, thr=thr, div=div, taker=taker, side=side)
+
         return TradeSignal(
             symbol=snapshot.symbol,
             side=side,
@@ -195,6 +207,7 @@ class CrowdFadeEngine:
             analysis_reasons=analysis.reasons,
             trade_style="scalp",
             engine_name="CrowdFade",
+            setup_conditions=_setup_cond,
             entry_factors=(
                 f"괴리 z={z:+.2f} 극단(|z|≥{thr:.1f}, {crowd_desc})",
                 f"crowd LSR {crowd:.2f} vs 스마트머니 {top:.2f}",

@@ -58,8 +58,27 @@ def _isolate_divergence_baseline(monkeypatch, tmp_path):
     넘기는 테스트(test_divergence_baseline.py)는 그 값 우선(무영향).
     """
     monkeypatch.setenv("CRYPTO_DIVERGENCE_BASELINE_PATH", str(tmp_path / "divergence_baseline.json"))
+    monkeypatch.setenv("CRYPTO_CVD_BASELINE_PATH", str(tmp_path / "cvd_divergence_baseline.json"))
+    monkeypatch.setenv("CRYPTO_EDGE_OBSERVE_JOURNAL", str(tmp_path / "edge_observe.jsonl"))
     import engine.analysis.divergence_baseline as _div_base
     _div_base.reset_default_provider()
+    _div_base.reset_cvd_provider()
+    import engine.review.a5_positioning_observe as _a5obs
+    _a5obs._last_would.clear()        # would-action 전이 dedup 상태 격리
+    _a5obs._last_confluence.clear()   # §3 confluence 전이 dedup 격리
+
+
+@pytest.fixture(autouse=True)
+def _no_taker_flow_network(monkeypatch):
+    """A2 (2026-06-07) — taker_flow 싱글톤이 테스트 중 실 네트워크(현물/선물 klines) 호출 못하게.
+
+    observe_cvd(local import) 등 싱글톤 사용처에 no-network stub 주입. 엔진 테스트는 명시적으로
+    get_default_taker_client 를 mock(우선), test_taker_flow_client 는 직접 인스턴스(무영향)."""
+    import engine.scanner.taker_flow_client as _tfc
+    _tfc._default_client = None
+    _stub = _tfc.TakerFlowClient()
+    monkeypatch.setattr(_stub, "_fetch", lambda *a, **k: None)  # 네트워크 차단
+    monkeypatch.setattr(_tfc, "get_default_taker_client", lambda: _stub)
 
 
 @pytest.fixture(autouse=True)
@@ -407,5 +426,21 @@ def _disable_optional_signal_engines_in_tests(monkeypatch):
         "CRYPTO_CROWD_FADE_ENABLED", "CRYPTO_CROWDED_SQUEEZE_ENABLED",
         "CRYPTO_DONCHIAN_VOLUME_ENABLED", "CRYPTO_KELTNER_RSI_ENABLED",
         "CRYPTO_SESSION_RANGE_BREAKOUT_ENABLED", "CRYPTO_ALMA_STOCH_ENABLED", "CRYPTO_LIQUIDITY_GAP_ENABLED",
+        "CRYPTO_MAX_PAIN_PIN_ENABLED", "CRYPTO_SPOT_PERP_CVD_ENABLED",
     ):
         monkeypatch.setenv(flag, "0")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_gemini_api_keys_in_tests(monkeypatch):
+    """다중키 Gemini(2026-06-07) env 격리 — 운영 `.env` 의 `GEMINI_API_KEY[_2.._5]` /
+    `GOOGLE_API_KEY` 가 import bot 의 load_dotenv(override=True) 로 os.environ 에 누출되면,
+    `_gemini_api_keys()` 키 풀이 비어있다고 가정하는 no-key 테스트(예:
+    test_gemini_call_without_key_fails_closed / _resolve_provider_gemini_no_key_falls_back_ollama /
+    generate_json_keeps_ollama_as_default)가 키 존재 탓에 fail-closed/ollama-fallback 분기를
+    못 타고 fail 한다. 키 풀 SSOT(`_GEMINI_KEY_ENV_NAMES`) 전체를 비워 모든 테스트가 no-key 에서
+    시작 — 키가 필요한 테스트는 monkeypatch.setenv 로 명시 설정(rotation/env_helpers 가 그렇게 함).
+    """
+    from engine.ai_native import llm_client as _lc
+    for name in _lc._GEMINI_KEY_ENV_NAMES:
+        monkeypatch.delenv(name, raising=False)

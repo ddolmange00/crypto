@@ -332,7 +332,7 @@ class DeribitSkewClient:
     def get_max_pain(self, currency: str = "BTC") -> Optional[MaxPainResult]:
         """가장 가까운 만기의 max-pain(핀 자석) 반환. 비활성/실패 None.
 
-        DERIBIT_MAXPAIN_ENABLED 기본 OFF(소비자 미배선 — per-scan fetch 방지). negative 캐싱.
+        DERIBIT_MAXPAIN_ENABLED 기본 ON(검증된 추가데이터 — MaxPainPin 엔진 소비). negative 캐싱.
         """
         if not self.is_maxpain_enabled():
             return None

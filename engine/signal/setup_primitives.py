@@ -253,6 +253,116 @@ def orderbook_gap_conditions(
     return out
 
 
+def crowd_fade_conditions(
+    *,
+    z: float,
+    thr: float,
+    div: float,
+    taker: float,
+    side: str,
+) -> Dict[str, float]:
+    """CrowdFade(군중↔스마트머니 LSR 괴리 fade) graded 품질 — 측정봉 정확 emit.
+
+    측정(엔진 evaluate 트리거봉 값):
+    - div_zscore_extreme: |z| / (2×thr). thr(=_z_threshold)→0.5, 2×thr→1.0. z·div 동부호 게이트라
+      |z| 가 양방향 fade 강도(부호는 side 가 이미 해소).
+    - div_magnitude: |div|(=|ln(crowd/top)|) / 0.5. 군중↔스마트머니 로그-비 갭 절대크기.
+    - taker_aggression: fade 측 taker 공격 전환 강도. short=(1−taker)/0.3, long=(taker−1)/0.3
+      (게이트가 short taker<1 / long taker>1 보장 → 발화 시 양수·단조).
+
+    generic 추출기엔 LSR/taker 차원이 전무 → 엔진 emit (engine_profile DEFAULT 회피).
+    """
+    out: Dict[str, float] = {}
+    out["div_zscore_extreme"] = _clamp01(abs(z) / (2.0 * thr)) if thr > 0 else 0.5
+    out["div_magnitude"] = _clamp01(abs(div) / 0.5)
+    if str(side).lower() == "short":
+        out["taker_aggression"] = _clamp01((1.0 - taker) / 0.3)
+    else:
+        out["taker_aggression"] = _clamp01((taker - 1.0) / 0.3)
+    return out
+
+
+def spot_perp_cvd_conditions(
+    *,
+    z: float,
+    thr: float,
+    div: float,
+    perp_imb: float,
+    side: str,
+) -> Dict[str, float]:
+    """SpotPerpCVD(spot-perp taker CVD 괴리 fade) graded 품질 — 측정봉 정확 emit.
+
+    측정(엔진 트리거봉 값):
+    - cvd_div_zscore: |z| / (2×thr). thr→0.5, 2×thr→1.0 (주 게이트, 부호는 side 해소).
+    - spot_perp_div_magnitude: |div|(=|spot_imb−perp_imb|, [-2,2]) / 0.20. 흡수 괴리 절대크기.
+    - perp_chase_imbalance: fade 반대편 perp 군중추격 강도. long=max(0,−perp_imb)/0.5,
+      short=max(0,perp_imb)/0.5 (게이트가 long perp_imb<0 / short perp_imb>0 보장).
+    weight 0.5/0.25/0.25 (z=주게이트, div·perp=보강). generic 추출기엔 CVD 차원 전무 → emit.
+    """
+    out: Dict[str, float] = {}
+    out["cvd_div_zscore"] = _clamp01(abs(z) / (2.0 * thr)) if thr > 0 else 0.5
+    out["spot_perp_div_magnitude"] = _clamp01(abs(div) / 0.20)
+    opposing = max(0.0, -perp_imb) if str(side).lower() == "long" else max(0.0, perp_imb)
+    out["perp_chase_imbalance"] = _clamp01(opposing / 0.50)
+    return out
+
+
+def max_pain_pin_conditions(
+    *,
+    distance_pct: float,
+    expiry_days: float,
+    total_oi: float,
+    min_oi: float,
+) -> Dict[str, float]:
+    """MaxPainPin(Deribit max-pain 핀 fade) graded 품질 — 옵션체인 차원(가격/지표와 직교).
+
+    측정(엔진 게이트 임계에 앵커 = 엔진-내부 상수):
+    - pin_distance: |distance_pct| / 4.0. strong 게이트 2%→0.5, 4%→1.0. 자석거리(부호=side).
+    - expiry_proximity: 1 − expiry_days/3.0. 게이트 ≤3d, 0d→1.0·3d→0.0 (가까울수록 강·역수).
+    - oi_conviction: total_oi / (2×min_oi). OI 게이트 floor→0.5, 2×→1.0 (자석 신뢰도).
+
+    generic 추출기엔 옵션 차원 전무 → 엔진 emit.
+    """
+    out: Dict[str, float] = {}
+    out["pin_distance"] = _clamp01(abs(distance_pct) / 4.0)
+    out["expiry_proximity"] = _clamp01(1.0 - expiry_days / 3.0)
+    out["oi_conviction"] = _clamp01(total_oi / (2.0 * min_oi)) if min_oi > 0 else 0.5
+    return out
+
+
+def mtf_confluence_conditions(
+    *,
+    proximity: float,
+    pullback_tol: float,
+    rvol: float,
+    min_rvol: float,
+    rs_pct: Optional[float],
+    rs_min_pct: float,
+    side: str,
+) -> Dict[str, float]:
+    """MTFConfluenceSwing(4H+1H EMA 정렬 눌림 재개) graded 품질 — 측정봉 정확 emit.
+
+    측정(엔진 게이트 임계 앵커 = 엔진-내부 env):
+    - pullback_tightness: 1 − (proximity/pullback_tol). EMA20 근접도(가까울수록 강·역수, 게이트 경계→0).
+    - rvol_expansion: rvol / (2×min_rvol). min_rvol→0.5, 2×→1.0 (트리거봉 거래량 확장).
+    - rs_leadership: side-aware 상대강도 percentile. long=(pct−rs_min_pct)/(100−rs_min_pct),
+      short=((100−pct)−rs_min_pct)/(100−rs_min_pct) — 게이트(long pct≥rs_min, short pct≤100−rs_min)와 정합.
+
+    htf_trend_separation 은 엔진이 EMA 부호만 쓰고 graded gap 미계산 → "이미 계산됨" 위반이라 제외(3-key).
+    """
+    out: Dict[str, float] = {}
+    out["pullback_tightness"] = (1.0 - _clamp01(proximity / pullback_tol)) if pullback_tol > 0 else 0.5
+    out["rvol_expansion"] = _clamp01(rvol / (2.0 * min_rvol)) if min_rvol > 0 else 0.5
+    denom = 100.0 - rs_min_pct
+    if rs_pct is None or denom <= 0:
+        out["rs_leadership"] = 0.5
+    elif str(side).lower() == "long":
+        out["rs_leadership"] = _clamp01((rs_pct - rs_min_pct) / denom)
+    else:
+        out["rs_leadership"] = _clamp01(((100.0 - rs_pct) - rs_min_pct) / denom)
+    return out
+
+
 __all__ = [
     "spring_bar_conditions",
     "mr_band_conditions",
@@ -261,4 +371,8 @@ __all__ = [
     "crowded_squeeze_conditions",
     "fvg_conditions",
     "orderbook_gap_conditions",
+    "crowd_fade_conditions",
+    "spot_perp_cvd_conditions",
+    "max_pain_pin_conditions",
+    "mtf_confluence_conditions",
 ]

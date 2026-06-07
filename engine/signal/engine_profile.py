@@ -293,8 +293,14 @@ _PROFILE_EXEMPT: frozenset = frozenset({
     "NakedPOCRevisit",
     # AB-0029 E7 BasisExtremeFade (신규 basis 군집 fade, default OFF) — 동일 사유 generic DEFAULT.
     "BasisExtremeFade",
-    # IMP-377 A5 CrowdFade (군중↔스마트머니 괴리 동적 z fade, default OFF) — 동일 사유 generic DEFAULT.
+    # ⬇ 아래 3종(+위 MTFConfluenceSwing)은 게이팅 EXEMPT 유지하되 _MEASUREMENT_PROFILES 에
+    #   real key_conditions 부여(엔진 setup_conditions emit) → strength 는 더 이상 generic DEFAULT 아님.
+    # IMP-377 A5 CrowdFade (군중↔스마트머니 괴리 동적 z fade) — 측정프로필 有(게이팅 EXEMPT).
     "CrowdFade",
+    # IMP-377 A1-ext MaxPainPin (Deribit max-pain 핀 fade, default ON) — 측정프로필 有(게이팅 EXEMPT).
+    "MaxPainPin",
+    # IMP-377 A2 SpotPerpCVD (spot-perp taker CVD 괴리 동적 z fade) — 측정프로필 有(게이팅 EXEMPT).
+    "SpotPerpCVD",
 })
 
 
@@ -307,13 +313,64 @@ def get_profile(engine_name: str) -> EngineProfile:
     return _PROFILES.get(engine_name or "", _DEFAULT_PROFILE)
 
 
+# ── 측정-전용 프로필(게이팅 디커플) ────────────────────────────────────────────
+# 문제: _PROFILES 멤버십이 (a) conviction/attribution *측정용* key_conditions 와
+# (b) setup_quality_gate *entry 게이팅 자격*(has_verified_profile)을 **겸직** → 미게이팅
+# 엔진(EXEMPT)은 measurement strength 도 generic DEFAULT(=가짜 증거)로 떨어져 conviction 변별을
+# 오염(generic 59%). 그렇다고 _PROFILES 에 넣으면 entry 게이팅이 바뀜(behavioral, 백테 필요).
+# 해결: 측정용 프로필을 별도 레지스트리로 분리. EXEMPT 엔진도 real key_conditions 로 strength 가
+# 측정되되(증거품질↑), has_verified_profile(게이팅)은 여전히 _PROFILES 만 봐서 entry 행동 불변.
+# conviction sizing 은 default OFF(observe) → 본 측정 개선은 live 진입행동 무영향(관측-안전).
+_MEASUREMENT_PROFILES: Dict[str, EngineProfile] = {
+    # IMP-377 신규 fade 엔진 — _PROFILE_EXEMPT(게이팅 미부여) 유지하되 측정용 real key_conditions
+    # 부여(엔진이 setup_conditions 로 emit, setup_primitives.*_conditions). 이전엔 DEFAULT generic
+    # 으로 strength 측정 = conviction generic-59% 오염원. conviction sizing OFF → 관측-안전.
+    # 각 dim·정규화·부호는 엔진 evaluate() 코드대조 + Codex(xhigh) 검증(fade 부호 뒤집힘 0).
+    "CrowdFade": EngineProfile(
+        "CrowdFade", "scalp", "both",
+        {"div_zscore_extreme": 1.0, "div_magnitude": 1.0, "taker_aggression": 1.0}),
+    "SpotPerpCVD": EngineProfile(
+        "SpotPerpCVD", "scalp", "both",
+        {"cvd_div_zscore": 0.5, "spot_perp_div_magnitude": 0.25, "perp_chase_imbalance": 0.25}),
+    "MaxPainPin": EngineProfile(
+        "MaxPainPin", "scalp", "both",
+        {"pin_distance": 1.0, "expiry_proximity": 1.0, "oi_conviction": 1.0}),
+    # MTFConfluenceSwing 3-key: htf_trend_separation 은 엔진이 EMA 부호만 쓰고 graded gap 미계산
+    # → "이미 계산됨" 위반이라 제외(별도 IMP 면 evaluate 에 gap 계산 추가 후 4-key).
+    "MTFConfluenceSwing": EngineProfile(
+        "MTFConfluenceSwing", "swing", "both",
+        {"pullback_tightness": 1.0, "rvol_expansion": 1.0, "rs_leadership": 1.0}),
+}
+
+
+def register_measurement_profile(engine_name: str, profile: EngineProfile) -> None:
+    """측정-전용 프로필 등록(게이팅 자격 미부여). EXEMPT 엔진의 conviction/attribution strength 를
+    real key_conditions 로 측정시키되 setup_quality_gate 진입게이팅은 변경하지 않는다."""
+    _MEASUREMENT_PROFILES[engine_name] = profile
+
+
+def get_measurement_profile(engine_name: str) -> EngineProfile:
+    """conviction/attribution **strength 측정용** 프로필. 우선순위: _PROFILES(게이팅 겸직) →
+    _MEASUREMENT_PROFILES(측정 전용) → DEFAULT. **게이팅(has_verified_profile)은 본 함수가 아닌
+    get_profile(=_PROFILES)만** 참조 = 측정/게이팅 디커플."""
+    name = engine_name or ""
+    return _PROFILES.get(name) or _MEASUREMENT_PROFILES.get(name) or _DEFAULT_PROFILE
+
+
+def has_measurement_profile(engine_name: str) -> bool:
+    """measurement strength 가 real key_conditions(=verified)로 산출되는지. False 면 DEFAULT
+    generic(=가짜 증거). profile_verified 라벨의 SSOT(게이팅 _PROFILES 와 분리)."""
+    name = engine_name or ""
+    return name in _PROFILES or name in _MEASUREMENT_PROFILES
+
+
 def extract_condition_evidence(engine_name: str, snapshot: Any, signal: Any) -> Dict[str, float]:
     """엔진 프로필의 key_conditions → {condition: 강도 0..1}. 추출 실패는 중립(0.5).
 
     심화 배치5: 엔진이 *자기 측정봉*에서 emit 한 `signal.setup_conditions` 가 있으면 그 키를
     **우선 사용**(generic 추출기의 측정봉 불일치 해소). emit 안 한 조건만 generic fallback.
     """
-    prof = get_profile(engine_name)
+    prof = get_measurement_profile(engine_name)   # 측정용(게이팅 디커플) — EXEMPT 도 real conditions
     emitted = getattr(signal, "setup_conditions", None) or {}
     out: Dict[str, float] = {}
     for cond in prof.key_conditions:
@@ -338,7 +395,7 @@ def extract_condition_evidence(engine_name: str, snapshot: Any, signal: Any) -> 
 
 def weighted_condition_strength(engine_name: str, evidence: Dict[str, float]) -> float:
     """근거 조건들의 가중 평균 강도 (프로필 weight 기준). 0..1."""
-    prof = get_profile(engine_name)
+    prof = get_measurement_profile(engine_name)   # 측정용(게이팅 디커플)
     num = 0.0
     den = 0.0
     for cond, w in prof.key_conditions.items():
@@ -467,15 +524,16 @@ def build_entry_decision(
         ev = extract_condition_evidence(eng, snapshot, c)
         bases.append({
             "engine": eng,
-            "tf": get_profile(eng).tf,   # 독립성 가중용 (같은 TF 중복 근거 할인)
+            "tf": get_measurement_profile(eng).tf,   # 독립성 가중용 (같은 TF 중복 근거 할인)
             "side": str(getattr(c, "side", "") or "").lower(),
             "score": int(getattr(c, "analysis_score", 0) or 0),
             "conditions": ev,
             "strength": weighted_condition_strength(eng, ev),
-            # IMP-318(#6): 이 엔진이 검증 프로필 보유(_PROFILES)인지. False 면 strength 가
-            # DEFAULT generic 조건으로 계산된 것 → 오프라인 attribution 이 calc_error/wrong_match
-            # 판정에서 제외(잘못된 조건으로 학습 방지). 추측 아닌 사실 라벨(additive).
-            "profile_verified": eng in _PROFILES,
+            # IMP-318(#6): strength 가 real key_conditions(verified)로 산출됐는지. False 면 DEFAULT
+            # generic 조건 → 오프라인 attribution 이 calc_error/wrong_match 판정에서 제외(잘못된
+            # 조건으로 학습 방지). 측정/게이팅 디커플 후 = _PROFILES ∪ _MEASUREMENT_PROFILES
+            # (has_measurement_profile). 추측 아닌 사실 라벨(additive).
+            "profile_verified": has_measurement_profile(eng),
         })
     chosen_side = str(getattr(chosen_signal, "side", "") or "").lower()
     conviction = compute_conviction(bases, chosen_side)
@@ -524,6 +582,7 @@ def log_entry_decision(decision: EntryDecision, *, path: Optional[Path] = None) 
 __all__ = [
     "EngineProfile", "EntryDecision", "CONDITION_EXTRACTORS",
     "entry_decision_log_enabled", "register_profile", "get_profile",
+    "register_measurement_profile", "get_measurement_profile", "has_measurement_profile",
     "extract_condition_evidence", "weighted_condition_strength",
     "compute_conviction", "build_entry_decision", "log_entry_decision",
 ]

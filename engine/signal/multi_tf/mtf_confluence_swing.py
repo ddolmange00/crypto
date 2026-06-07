@@ -43,6 +43,7 @@ from engine.signal.multi_tf._common import (
     env_flag,
     env_float,
 )
+from engine.signal.setup_primitives import mtf_confluence_conditions
 from engine.signal.trend_pullback import TradeSignal
 
 
@@ -247,6 +248,14 @@ class MTFConfluenceSwingSignal:
             f"트리거 재개; analysis={analysis.verdict}"
         )
 
+        # 결정-증거 품질(measurement): 트리거봉 정확 conditions emit → conviction/attribution 이
+        # generic DEFAULT 아닌 real edge(눌림타이트·RVOL확장·RS주도)로 strength 측정 (3-key, 게이트 임계 앵커).
+        _setup_cond = mtf_confluence_conditions(
+            proximity=proximity, pullback_tol=self._pullback_tol,
+            rvol=rvol, min_rvol=self._min_rvol,
+            rs_pct=rs_pct, rs_min_pct=self._rs_min_pct, side=side,
+        )
+
         return TradeSignal(
             symbol=snapshot.symbol,
             side=side,
@@ -260,6 +269,7 @@ class MTFConfluenceSwingSignal:
             analysis_reasons=analysis.reasons,
             trade_style="swing",
             engine_name="MTFConfluenceSwing",
+            setup_conditions=_setup_cond,
             entry_factors=(
                 f"4H+1H EMA 정배열 ({'bull' if is_long else 'bear'})",
                 f"1H EMA{_EMA_FAST} 눌림 {proximity * 100:.2f}%",
