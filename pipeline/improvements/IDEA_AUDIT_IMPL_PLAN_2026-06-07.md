@@ -57,4 +57,5 @@
   - **게이트**: regime(상승/하락/횡보)별 **숏 PF/net-R 이 favorable regime(down_trend/down_chop)에서 edge(CI가 0 제외)** 확인 시 → IMP-091 을 correctness+regime-gated observe 로 부활.
   - **수집 인프라 = 이미 존재·가동**: 라이브 `trade_logger.regime` 태깅 + `cohort_performance_report.py --by regime`(현 193 clean). backtest `simulator.dynamic_regime`(CLI 미노출 — 빠른 read 원하면 노출 소규모 추가 가능).
   - **현황(2026-06-07)**: 전 regime CI가 0 포함=통계적 inconclusive(down_trend n=106 meanR −0.039 break-even, down_chop n=3 무의미). → 보류 정당. 체결 누적(저변동 fill-starved 라 느림) 대기.
+  - ⭐**오프라인 regime 데이터 확보(2026-06-07, commit d48f88c)**: `backtest.py --dynamic-regime` + per-regime×side 분해 신설(라이브 대기 우회). SHORT_CHAMPION BTC 1h 5yr 실측: **숏은 regime-conditional** — neutral PF **1.24**(edge 있음, n=124) vs risk-ON PF **0.79**(손실, n=500). 롱은 risk-ON PF **1.80**. risk-OFF는 n=2(표본부족). → **함의: "숏 무조건 나쁘다"는 틀림 — risk-ON에서만 손실.** IMP-091을 **correctness+regime-gate(risk-ON 숏 억제)** 로 부활시킬 데이터 근거 확보. **단 IMP-091은 behavioral 진입변경이라 owner 재결정 필요**(주인님 보류 지시 존중) — 자율로 빌드 안 함. 깨어나시면 이 데이터로 재상신.
 - **Phase 3 ⛔REJECT**: SHORT_CHAMPION 배선 안 함(Phase1 NO-GO). 추후 preset 재설계 시 재백테.
