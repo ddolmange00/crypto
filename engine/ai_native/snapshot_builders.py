@@ -178,11 +178,12 @@ def _safe_float(v: Any, default: float = 0.0) -> float:
 def build_micro_snapshot(snapshot: Any) -> MicroSnapshot:
     """MarketSnapshot.microstructure → MicroSnapshot.
 
-    예시 dict 키:
-        "orderbook": {"obi": float}
+    producer fetch_all (microstructure_signal.py:532-541) 실 top-level 키:
+        "obi": {"value": float}              # OBI
         "funding": {"rate": float}
-        "oi": {"change_5m_pct": float}
-        "liquidation": {"long_usd": float, "short_usd": float}
+        "open_interest": {"delta_5m_pct": float}
+        "liquidations": {"cascade_direction": str, "strength": float, ...}
+    청산 USD 는 MarketSnapshot.liquidation_usdt(부호=방향, market_data.py:381) 를 쓴다.
     Missing 시 0.0.
     """
     if snapshot is None:
@@ -191,10 +192,15 @@ def build_micro_snapshot(snapshot: Any) -> MicroSnapshot:
     if not isinstance(micro, dict):
         micro = {}
 
+    # 키 정합 수정 (2026-06-07 brain-design sweep, S1 실확인): producer fetch_all
+    # (microstructure_signal.py:532-541) 실스키마와 일치. 과거 top-key 'orderbook'/'oi'/'liquidation'
+    # (단수) + inner 'obi'/'change_5m_pct'/'long_usd' 가 전부 미스 → LLM(AI Native)이 받는
+    # OBI/OI변화/청산이 영구 0.0(order-flow 에 눈감음). producer 는 'obi'.value / 'open_interest'.
+    # delta_5m_pct / 'liquidations'.cascade_direction+strength 를 emit.
     obi = 0.0
-    ob_data = micro.get("orderbook") or {}
+    ob_data = micro.get("obi") or {}
     if isinstance(ob_data, dict):
-        obi = _safe_float(ob_data.get("obi"))
+        obi = _safe_float(ob_data.get("value"))
 
     funding = 0.0
     f_data = micro.get("funding") or {}
@@ -204,16 +210,21 @@ def build_micro_snapshot(snapshot: Any) -> MicroSnapshot:
         funding = _safe_float(getattr(snapshot, "funding_rate", None))
 
     oi_change = 0.0
-    oi_data = micro.get("oi") or {}
+    oi_data = micro.get("open_interest") or {}
     if isinstance(oi_data, dict):
-        oi_change = _safe_float(oi_data.get("change_5m_pct"))
+        oi_change = _safe_float(oi_data.get("delta_5m_pct"))
 
+    # 청산: MarketSnapshot.liquidation_usdt(market_data.py:381) 가 부호있는 USD 추정 SSOT
+    # (양수=long청산·음수=short청산; vol×close×strength, alt_gate 부호정책 동일). 필드명(usd)·
+    # large_liquidation 500k 트리거(event_collector.py:63)와 정합하도록 0~1 strength 대신 이 USD
+    # 추정을 방향분리해 쓴다(Codex S2 보강). micro['liquidations'] 자체엔 USD 없음.
     liq_long = 0.0
     liq_short = 0.0
-    liq_data = micro.get("liquidation") or {}
-    if isinstance(liq_data, dict):
-        liq_long = _safe_float(liq_data.get("long_usd"))
-        liq_short = _safe_float(liq_data.get("short_usd"))
+    _liq_usd = _safe_float(getattr(snapshot, "liquidation_usdt", None))
+    if _liq_usd > 0:
+        liq_long = _liq_usd
+    elif _liq_usd < 0:
+        liq_short = -_liq_usd
 
     return MicroSnapshot(
         obi=obi,

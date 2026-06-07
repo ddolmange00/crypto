@@ -100,11 +100,13 @@ def _snapshot_to_dict(snap: Any) -> dict[str, Any]:
     micro_oi = None
     if isinstance(micro, dict):
         funding_obj = micro.get("funding") or {}
-        oi_obj = micro.get("oi") or {}
+        # 키 정합 수정 (2026-06-07 brain-design sweep): producer 는 'open_interest'.delta_5m_pct.
+        # 과거 'oi'.change_5m_pct 미스로 oi_change_pct 가 영구 None(LLM quant 입력 누락).
+        oi_obj = micro.get("open_interest") or {}
         if isinstance(funding_obj, dict):
             micro_funding = _safe_float(funding_obj.get("rate"))
         if isinstance(oi_obj, dict):
-            micro_oi = _safe_float(oi_obj.get("change_5m_pct"))
+            micro_oi = _safe_float(oi_obj.get("delta_5m_pct"))
 
     return {
         "price": _safe_float(getattr(snap, "mark_price", None)),

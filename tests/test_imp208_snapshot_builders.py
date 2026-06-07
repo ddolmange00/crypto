@@ -155,18 +155,21 @@ def test_build_micro_handles_none():
 
 
 def test_build_micro_parses_all_keys():
+    # 키 정합 수정 (brain-design sweep): producer fetch_all 실스키마(obi.value / open_interest.
+    # delta_5m_pct / liquidations.cascade_direction+strength). 과거 이 테스트가 consumer 와 동일한
+    # 오키(orderbook/oi/liquidation)를 mock 해 버그를 못 잡았던 것 — 실 producer 키로 교정.
     snap = _Snap(microstructure={
-        "orderbook": {"obi": 0.45},
+        "obi": {"value": 0.45},
         "funding": {"rate": 0.0002},
-        "oi": {"change_5m_pct": 1.3},
-        "liquidation": {"long_usd": 100000.0, "short_usd": 500000.0},
-    })
+        "open_interest": {"delta_5m_pct": 1.3},
+        "liquidations": {"cascade_direction": "short_liquidation", "strength": 0.6},
+    }, liquidation_usdt=-500000.0)  # 음수=short청산(market_data.py 부호정책)
     out = build_micro_snapshot(snap)
     assert out.obi == 0.45
     assert out.funding == 0.0002
     assert out.oi_change_5m_pct == 1.3
-    assert out.recent_liq_long_usd == 100000.0
-    assert out.recent_liq_short_usd == 500000.0
+    assert out.recent_liq_short_usd == 500000.0   # liquidation_usdt 음수 → short USD
+    assert out.recent_liq_long_usd == 0.0
 
 
 def test_build_micro_fallback_funding_attr():
@@ -231,3 +234,43 @@ def test_volume_history_produces_values():
     hist, last = volume_history_from_15m(snap, window=20)
     assert last is not None
     assert len(hist) >= 1
+
+
+# ── producer↔consumer 키 계약 (brain-design sweep S1 회귀차단) ─────────────────
+
+def test_micro_snapshot_consumer_keys_match_producer_schema():
+    """build_micro_snapshot 가 producer fetch_all 의 top-level 키(obi.value /
+    open_interest.delta_5m_pct / liquidations.cascade_direction+strength)를 정확히 읽어야 한다.
+    과거 'orderbook'/'oi'/'liquidation'(단수)·'obi'/'change_5m_pct'/'long_usd' 키 드리프트로
+    LLM 이 OBI/OI변화/청산을 영구 0.0 받던 버그 재발 방지(결정론적)."""
+    from types import SimpleNamespace
+    micro = {  # microstructure_signal.py fetch_all 실스키마
+        "funding": {"rate": 0.0005},
+        "open_interest": {"delta_5m_pct": 2.5},
+        "obi": {"value": 0.4},
+        "liquidations": {"cascade_direction": "long_liquidation", "strength": 0.7},
+    }
+    ms = build_micro_snapshot(SimpleNamespace(
+        microstructure=micro, funding_rate=0.0005, liquidation_usdt=120000.0))
+    assert ms.obi == 0.4                     # 'obi'.value (과거 'orderbook'.obi 미스)
+    assert ms.oi_change_5m_pct == 2.5        # 'open_interest'.delta_5m_pct (과거 'oi'.change_5m_pct)
+    assert ms.recent_liq_long_usd == 120000.0  # liquidation_usdt 양수 → long USD
+    assert ms.recent_liq_short_usd == 0.0
+    assert ms.funding == 0.0005
+
+
+def test_fetch_all_emits_keys_consumer_reads():
+    """producer fetch_all 이 consumer 가 읽는 top-level 키를 실제로 emit 하는지(producer 드리프트 차단)."""
+    from engine.microstructure_signal import MicrostructureSignal
+
+    class _Stub:  # 전부 None → neutral 이지만 top-level 키 구조는 동일
+        def get_funding_rate(self, s): return None
+        def get_open_interest(self, s): return None
+        def get_open_interest_change_pct(self, s, period="1h"): return None
+        def get_long_short_ratio(self, s): return None
+        def get_candles(self, s, interval, limit=12): return []
+        def get_orderbook(self, s, limit=10): return None
+        def get_recent_trades(self, s, limit=100): return []
+
+    micro = MicrostructureSignal(client=_Stub()).fetch_all("BTCUSDT")
+    assert {"obi", "open_interest", "liquidations", "funding"} <= set(micro)
