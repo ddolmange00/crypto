@@ -249,7 +249,12 @@ class ActionExecutor:
             return False
         except Exception as exc:  # noqa: BLE001
             logger.warning("[action_executor] kill_switch check fail: %s", exc)
-            return False
+            # fail 방향 (Codex sweep 2026-06-07 · Policy3 킬스위치 우선 · IMP-361 fail-CLOSED 정합):
+            # kill-switch 체크 자체가 터지면 entry-like(ADD/HEDGE)=fail-CLOSED(차단 — 신규리스크 금지),
+            # exit-like(PARTIAL/FULL_EXIT)=fail-OPEN(허용 — 리스크감축 청산은 막지 않음). 과거 무조건
+            # return False(=전부 fail-OPEN)는 IMP-361 이 should_block_entry 를 fail-CLOSED 로 강화한
+            # 의도를 되돌려, 체크 장애 시 kill 활성에도 신규진입이 새던 구멍이었음.
+            return action in ("ADD_PARTIAL", "HEDGE_SMALL")
 
     # ── 메인 진입점 ─────────────────────────────────────────────────────────
     def execute(

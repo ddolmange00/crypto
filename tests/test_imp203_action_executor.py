@@ -199,6 +199,22 @@ def test_hold_noop(monkeypatch, tmp_path):
     assert ex.counter.snapshot()["HOLD"] == 1
 
 
+def test_kill_blocks_fail_direction_on_check_error():
+    """Codex sweep 2026-06-07: kill_switch 체크 자체가 터지면 entry-like 는 fail-CLOSED(차단),
+    exit-like 는 fail-OPEN(허용). 과거 무조건 False(fail-OPEN)로 kill 활성에도 신규진입이 새던 구멍."""
+    def _throwing(action):
+        raise RuntimeError("kill check boom")
+    ex = ActionExecutor(_MockBroker(), kill_switch_check=_throwing)
+    # entry-like → fail-CLOSED (차단 — 신규리스크 금지)
+    assert ex._kill_blocks("ADD_PARTIAL") is True
+    assert ex._kill_blocks("HEDGE_SMALL") is True
+    # exit-like → fail-OPEN (허용 — 리스크감축 청산은 막지 않음)
+    assert ex._kill_blocks("PARTIAL_EXIT") is False
+    assert ex._kill_blocks("FULL_EXIT") is False
+    # kill-switch 무관 액션 → False(기존과 동일)
+    assert ex._kill_blocks("HOLD") is False
+
+
 # ── TIGHTEN_SL ────────────────────────────────────────────────────────────
 
 
