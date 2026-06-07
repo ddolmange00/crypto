@@ -106,7 +106,7 @@ def test_entry_parameter_policy_applies_clamped_llm_levels(monkeypatch, tmp_path
     assert "LLM_ENTRY_PARAMS" in out.preset_name
     assert out.stop_loss < out.entry_price < out.take_profit_1 < out.take_profit_2
     assert seen_kwargs["timeout_s"] == 20.0
-    assert seen_kwargs["num_predict"] == 96
+    assert seen_kwargs["num_predict"] == 160   # QA(2026-06-07): 96→160 (confidence truncation 방지)
     assert "already approved by non-LLM entry logic" in seen_prompt["text"]
     assert "Use apply=true when the context is usable" in seen_prompt["text"]
     assert (tmp_path / "entry_params.jsonl").read_text(encoding="utf-8")

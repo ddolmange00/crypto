@@ -265,7 +265,10 @@ def apply_llm_entry_parameters(
         ModelRole.REALTIME_A,
         prompt,
         timeout_s=timeout_s,
-        num_predict=_env_int("CRYPTO_AINC_ENTRY_PARAMS_NUM_PREDICT", 96),
+        # QA(2026-06-07): 96→160. 6키 JSON 에 96토큰은 빠듯 → 마지막 'confidence' 키가 truncate
+        # 되어 schema 거부(missing 'confidence' ~92%, 최근 90%) → LLM SL/TP 튜닝 유실. 160 헤드룸
+        # 확보(3b latency 영향 미미). 근본가설=truncation; 효과는 재시작 후 성공률로 검증.
+        num_predict=_env_int("CRYPTO_AINC_ENTRY_PARAMS_NUM_PREDICT", 160),
         temperature=_env_float("CRYPTO_AINC_ENTRY_PARAMS_TEMPERATURE", 0.2),
         required_keys=_REQUIRED_KEYS,
     )

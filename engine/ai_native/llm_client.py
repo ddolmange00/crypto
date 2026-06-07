@@ -25,7 +25,7 @@ import time
 from enum import Enum
 from typing import Any, Optional
 from urllib.parse import quote
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 logger = logging.getLogger("crypto.engine.ai_native.llm_client")
@@ -150,13 +150,61 @@ def resolve_provider(role: ModelRole) -> LLMProvider:
     return LLMProvider.OLLAMA
 
 
+_GEMINI_KEY_ENV_NAMES = (
+    "GEMINI_API_KEY", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3",
+    "GEMINI_API_KEY_4", "GEMINI_API_KEY_5", "GOOGLE_API_KEY",
+)
+
+
+def _gemini_api_keys() -> list[str]:
+    """Gemini 키 풀 — GEMINI_API_KEY[_2.._5] + GOOGLE_API_KEY. 순서보존·dedup·빈값 제외.
+
+    예비 키를 .env 에 추가하면(GEMINI_API_KEY_2=... 등) 즉시 회전 풀에 합류 → 한 키가 일일
+    쿼터(429) 소진돼도 다음 키로 전환(고빈도 진입을 Gemini 로 돌려도 쿼터 분산).
+    """
+    keys: list[str] = []
+    for name in _GEMINI_KEY_ENV_NAMES:
+        v = os.environ.get(name, "").strip()
+        if v and v not in keys:
+            keys.append(v)
+    return keys
+
+
 def _gemini_api_key() -> str:
-    return os.environ.get("GEMINI_API_KEY", "") or os.environ.get("GOOGLE_API_KEY", "")
+    """첫 키(backward-compat). 풀은 _gemini_api_keys()."""
+    keys = _gemini_api_keys()
+    return keys[0] if keys else ""
 
 
 def is_gemini_configured() -> bool:
-    """Return whether a Gemini API key is present without exposing the value."""
-    return bool(_gemini_api_key().strip())
+    """Return whether at least one Gemini API key is present (값 미노출)."""
+    return bool(_gemini_api_keys())
+
+
+# ── 다중키 쿼터 회전 (2026-06-07) ─────────────────────────────────────────────
+# 키별 429(쿼터 소진) 시 그 키를 cooldown 동안 건너뛰고 다음 키로. 호출 내(within-call)
+# 회전 + 후속호출 skip(exhausted). thread-safe(스캔/관리/진입 다중 스레드 동시호출).
+_gemini_key_lock = threading.Lock()
+_gemini_key_exhausted: dict[str, float] = {}   # key → exhausted-until (monotonic)
+
+
+def _gemini_key_cooldown_sec() -> float:
+    """429 후 그 키 skip 시간. 일일/분당 쿼터 혼재 → 보수 default 600s(10분 주기 재시도)."""
+    try:
+        return float(os.environ.get("CRYPTO_AINC_GEMINI_KEY_COOLDOWN_SEC", "600"))
+    except (TypeError, ValueError):
+        return 600.0
+
+
+def _available_gemini_keys() -> list[str]:
+    now = time.monotonic()
+    with _gemini_key_lock:
+        return [k for k in _gemini_api_keys() if _gemini_key_exhausted.get(k, 0.0) <= now]
+
+
+def _mark_gemini_key_exhausted(key: str) -> None:
+    with _gemini_key_lock:
+        _gemini_key_exhausted[key] = time.monotonic() + _gemini_key_cooldown_sec()
 
 
 def gemini_shadow_enabled() -> bool:
@@ -266,21 +314,17 @@ def _gemini_generate_json(
     API key is read from ``GEMINI_API_KEY`` or ``GOOGLE_API_KEY`` and is never
     logged. Failure returns ``(None, latency_ms)`` so callers fall back safely.
     """
-    api_key = _gemini_api_key().strip()
     started = time.time()
-    if not api_key:
+    keys = _available_gemini_keys()
+    if not keys:
+        # 미설정 또는 전 키 쿼터 소진(cooldown 중) → 실패(브레이커/ollama fallback 위임).
         return None, 0.0
 
     safe_model = quote(model, safe="-._~")
     url = f"{_GEMINI_BASE_URL}/models/{safe_model}:generateContent"
     body = json.dumps(
         {
-            "contents": [
-                {
-                    "role": "user",
-                    "parts": [{"text": prompt}],
-                }
-            ],
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {
                 "temperature": float(temperature),
                 "maxOutputTokens": int(num_predict),
@@ -288,41 +332,54 @@ def _gemini_generate_json(
             },
         }
     ).encode("utf-8")
-    req = Request(
-        url,
-        data=body,
-        headers={
-            "Content-Type": "application/json",
-            "x-goog-api-key": api_key,
-        },
-    )
-    try:
-        with urlopen(req, timeout=timeout_s) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-            latency_ms = (time.time() - started) * 1000.0
-    except (URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
-        latency_ms = (time.time() - started) * 1000.0
-        logger.warning(
-            "[ai_native.llm_client] gemini call fail model=%s err=%s latency=%.0fms",
-            model, exc, latency_ms,
-        )
-        return None, latency_ms
 
-    try:
-        parts = payload["candidates"][0]["content"]["parts"]
-        texts = [
-            str(part.get("text", ""))
-            for part in parts
-            if isinstance(part, dict) and part.get("text") is not None
-        ]
-        text = "".join(texts).strip()
-        return text, latency_ms
-    except (KeyError, IndexError, TypeError) as exc:
-        logger.warning(
-            "[ai_native.llm_client] gemini response parse fail model=%s err=%s",
-            model, exc,
+    latency_ms = 0.0
+    for api_key in keys:   # 429(쿼터) 시 다음 키로 회전 — 키 풀로 쿼터 분산
+        req = Request(
+            url, data=body,
+            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
         )
-        return None, (time.time() - started) * 1000.0
+        try:
+            with urlopen(req, timeout=timeout_s) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+            latency_ms = (time.time() - started) * 1000.0
+        except HTTPError as exc:   # URLError 의 서브클래스 → 먼저 잡아 429 분기
+            latency_ms = (time.time() - started) * 1000.0
+            if exc.code == 429:    # 쿼터 소진 → 이 키 cooldown 후 다음 키 시도
+                _mark_gemini_key_exhausted(api_key)
+                logger.warning(
+                    "[ai_native.llm_client] gemini 429(quota) → 키 회전(가용 %d개 남음)",
+                    len(_available_gemini_keys()),
+                )
+                continue
+            logger.warning(
+                "[ai_native.llm_client] gemini http err code=%s model=%s", exc.code, model)
+            return None, latency_ms   # 비-429 HTTP 에러 → 키 문제 아님, 회전 무의미
+        except (URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+            latency_ms = (time.time() - started) * 1000.0
+            logger.warning(
+                "[ai_native.llm_client] gemini call fail model=%s err=%s latency=%.0fms",
+                model, exc, latency_ms,
+            )
+            return None, latency_ms   # 네트워크/파싱 → 키 무관, 회전 안 함
+
+        # 성공 → 파싱
+        try:
+            parts = payload["candidates"][0]["content"]["parts"]
+            texts = [
+                str(part.get("text", ""))
+                for part in parts
+                if isinstance(part, dict) and part.get("text") is not None
+            ]
+            return "".join(texts).strip(), latency_ms
+        except (KeyError, IndexError, TypeError) as exc:
+            logger.warning(
+                "[ai_native.llm_client] gemini response parse fail model=%s err=%s", model, exc)
+            return None, latency_ms
+
+    # 전 키 429 소진 → ollama fallback 위임.
+    logger.warning("[ai_native.llm_client] gemini 전 키 쿼터 소진(429) — ollama fallback")
+    return None, latency_ms
 
 
 def _coerce_provider(provider: LLMProvider | str) -> LLMProvider:
