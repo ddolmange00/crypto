@@ -19,6 +19,7 @@ BRAIN = ROOT / "aibrain"
 STATUS = BRAIN / "state" / "STATUS.md"
 BACKLOG = BRAIN / "state" / "backlog"
 JOURNAL = BRAIN / "state" / "JOURNAL"
+MISSION = BRAIN / "MISSION.md"
 PHASE = ROOT / "pipeline" / "improvements" / "PHASE_STATUS.md"
 
 _STATUS_COLOR = {
@@ -70,14 +71,27 @@ def build() -> str:
     approvals = _section_bullets(smd, "승인 대기")
     grade = _section_bullets(smd, "엔진 등급")
 
-    # backlog 활성(비-done) + done 카운트
-    active, done = [], 0
+    # backlog 활성(비-done) + 완료 이력
+    active, done_items = [], []
     for f in sorted(BACKLOG.glob("AB-*.md")):
         fm = _fm(f.read_text(encoding="utf-8"))
         if fm.get("status") == "done":
-            done += 1
+            done_items.append(fm)
         else:
             active.append(fm)
+    done = len(done_items)
+
+    # 계획: MISSION 5기둥
+    pillars = []
+    if MISSION.exists():
+        on = False
+        for line in MISSION.read_text(encoding="utf-8").splitlines():
+            if line.startswith("## "):
+                on = "기둥" in line
+                continue
+            m = re.match(r"^\s*(\d)\.\s+\*\*(.+?)\*\*\s*[—-]?\s*(.*)$", line)
+            if on and m:
+                pillars.append((m.group(1), m.group(2), m.group(3)))
 
     # 최근 journal
     journals = []
@@ -119,6 +133,23 @@ def build() -> str:
         for s, t in journals
     )
 
+    # 계획 (MISSION 5기둥)
+    pillar_html = "".join(
+        f'<div class="pillar"><div class="pn">{html.escape(n)}</div>'
+        f'<div class="pt"><b>{html.escape(t)}</b><span>{_md_inline(d)[:90]}</span></div></div>'
+        for n, t, d in pillars
+    ) or '<div class="row muted">—</div>'
+
+    # 완료 이력 (done)
+    done_html = "".join(
+        f'<div class="done"><span class="did">{html.escape(fm.get("id",""))}</span>'
+        f'<span class="dt">{html.escape(str(fm.get("title",""))[:54])}</span></div>'
+        for fm in done_items
+    ) or '<div class="row muted">—</div>'
+
+    total = len(active) + done
+    pct = round(done / total * 100) if total else 0
+
     return f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>🧠 CRYPTO_PROJECT 뇌 대시보드</title>
@@ -147,21 +178,39 @@ td.id{{color:var(--mut);font-variant-numeric:tabular-nums}}
 .top{{display:flex;justify-content:space-between;align-items:flex-start}}
 .ts{{font-size:11.5px;color:var(--mut)}}
 .ok{{text-align:center;color:#0a7;padding:14px;font-weight:600}}
+.stat{{display:flex;gap:26px;align-items:center;flex-wrap:wrap}}
+.big{{font-size:30px;font-weight:800;line-height:1}}.big small{{font-size:13px;color:var(--mut);font-weight:600;margin-left:4px}}
+.bar{{flex:1;min-width:200px;height:10px;background:#eef0f4;border-radius:6px;overflow:hidden}}
+.bar>i{{display:block;height:100%;background:linear-gradient(90deg,#3b6df6,#0a7)}}
+.pillar{{display:flex;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}}.pillar:last-child{{border:0}}
+.pn{{width:24px;height:24px;border-radius:50%;background:#eef2fe;color:var(--accent);font-weight:700;font-size:12px;display:flex;align-items:center;justify-content:center;flex-shrink:0}}
+.pt b{{display:block;font-size:13.5px}}.pt span{{font-size:11.5px;color:var(--mut)}}
+.done{{display:flex;gap:10px;padding:7px 0;border-bottom:1px solid var(--line);font-size:13px}}.done:last-child{{border:0}}
+.did{{color:#0a7;font-weight:700;font-variant-numeric:tabular-nums;flex-shrink:0}}.dt{{color:var(--ink)}}
 @media(max-width:760px){{.grid{{grid-template-columns:1fr}}}}
 </style></head><body><div class="wrap">
 
 <div class="card"><div class="top">
 <h1>🧠 CRYPTO_PROJECT 운영 커서 <span class="path">aibrain/state/STATUS.md</span></h1>
 <span class="ts">생성 {now}</span></div>
+<div class="sec">진행 (어디까지 왔나)</div>
+<div class="row"><div class="stat"><div class="big">{pct}%<small>완료</small></div>
+<div class="bar"><i style="width:{pct}%"></i></div>
+<div style="font-size:13px;color:var(--mut)"><b style="color:#0a7">{done}</b> 완료 · <b style="color:var(--accent)">{len(active)}</b> 진행/대기 · 엔진 <b>S-grade</b></div></div></div>
 <div class="sec">현재 체크포인트</div>{card_list(checkpoint)}
 <div class="sec">다음 시드 (우선순위)</div>{card_list(seeds)}
 <div class="sec">승인 대기</div>{'<div class="ok">승인 대기 항목 없음 ✅</div>' if not approvals else card_list(approvals)}
 </div>
 
 <div class="card">
-<div class="sec">활성 backlog &nbsp;<span style="color:var(--mut);font-weight:400">({len(active)} active · {done} done)</span></div>
+<div class="sec">📋 계획 — MISSION 5기둥 (자가발전 로드맵)</div>{pillar_html}</div>
+
+<div class="grid">
+<div class="card"><div class="sec">✅ 지금까지 한 것 ({done})</div>{done_html}</div>
+<div class="card">
+<div class="sec">🔵 활성 backlog ({len(active)})</div>
 <table><thead><tr><th>id</th><th>title</th><th>status</th><th>pri</th></tr></thead><tbody>{rows}</tbody></table>
-</div>
+</div></div>
 
 <div class="grid">
 <div class="card"><div class="sec">⚙️ 엔진 등급</div>{card_list(grade)}
