@@ -59,7 +59,17 @@ def _scalar(v: Any) -> str:
     if isinstance(v, (int, float)):
         return str(v)
     s = str(v)
-    if any(c in s for c in (":", "#", "\n")):
+    # YAML double-quoted 래핑이 필요한 특수문자. 임베드 '"'/'\\'/제어문자가 있으면
+    # 표준 escape 없이 래핑하면 malformed YAML 이 됨(프롬프트 깨짐) → backslash 를 먼저
+    # 이스케이프한 뒤 quote·개행·탭을 escape (순서 중요: 우리가 넣는 backslash 가 재이스케이프 안 되게).
+    if any(c in s for c in (":", "#", "\n", "\r", "\t", '"', "\\")):
+        s = (
+            s.replace("\\", "\\\\")
+            .replace('"', '\\"')
+            .replace("\n", "\\n")
+            .replace("\r", "\\r")
+            .replace("\t", "\\t")
+        )
         return f'"{s}"'
     return s
 

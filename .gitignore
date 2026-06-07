@@ -34,3 +34,7 @@ aibrain/.obsidian/cache
 .hypothesis/
 .mutmut-cache
 html/
+
+# aibrain 생성 대시보드(재생성가능)
+aibrain/dashboard.html
+aibrain/.dash_serve/

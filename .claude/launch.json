@@ -2,12 +2,10 @@
   "version": "0.0.1",
   "configurations": [
     {
-      "name": "tribe-viz",
+      "name": "braindash",
       "runtimeExecutable": "python3",
-      "runtimeArgs": [
-        "viz/server.py"
-      ],
-      "port": 8787
+      "runtimeArgs": ["-m", "http.server", "8791", "--directory", "/Users/ljm/CRYPTO_PROJECT/aibrain/.dash_serve"],
+      "port": 8791
     }
   ]
 }
