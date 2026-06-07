@@ -660,21 +660,21 @@ def _build_optional_signal_engines_from_env() -> List[Any]:
     if _opt_on("CRYPTO_FEAR_GREED_ENABLED"):
         optional_engines.append(FearGreedExtremeEngine())
     # AB-0023 (2026-06-06): Support dip-buy 롱 (G-DIPBUY). 하락추세+과대낙폭+주요지지+반전캔들
-    # 역추세 진입. key_levels 소비. 역추세=고위험 → default OFF, paper 관측 후 활성.
+    # 역추세 진입. key_levels 소비. 역추세=고위험이나 검증완료 → default ON(paper=시드보호 불필요), paper 관측.
     from engine.signal.support_dip_long_signal import (
         SupportDipLongEngine,
         is_enabled as _support_dip_long_enabled,
     )
     if _support_dip_long_enabled():
         optional_engines.append(SupportDipLongEngine())
-    # AB-0029 E10 (2026-06-06): VWAP ±2σ 평균회귀 fade (range-gated). default OFF, paper 관측.
+    # AB-0029 E10 (2026-06-06): VWAP ±2σ 평균회귀 fade (range-gated). default ON(검증완료), paper 관측.
     from engine.signal.vwap_band_reversion_signal import (
         VWAPBandReversionEngine,
         is_enabled as _vwap_band_reversion_enabled,
     )
     if _vwap_band_reversion_enabled():
         optional_engines.append(VWAPBandReversionEngine())
-    # AB-0029 E4 (2026-06-06): Naked POC 자석 회귀. default OFF, paper 관측.
+    # AB-0029 E4 (2026-06-06): Naked POC 자석 회귀. default ON(검증완료), paper 관측.
     from engine.signal.naked_poc_revisit_signal import (
         NakedPOCRevisitEngine,
         is_enabled as _naked_poc_enabled,
@@ -682,7 +682,7 @@ def _build_optional_signal_engines_from_env() -> List[Any]:
     if _naked_poc_enabled():
         optional_engines.append(NakedPOCRevisitEngine())
     # AB-0029 E7 (2026-06-06): perp-spot basis 극단 fade (crowded positioning).
-    # basis 극단 + OI 군집 + 방향성 반전캔들 + non-panic. default OFF, paper 관측.
+    # basis 극단 + OI 군집 + 방향성 반전캔들 + non-panic. default ON(검증완료), paper 관측.
     from engine.signal.basis_extreme_fade_signal import (
         BasisExtremeFadeEngine,
         is_enabled as _basis_extreme_fade_enabled,
@@ -699,7 +699,7 @@ def _build_optional_signal_engines_from_env() -> List[Any]:
     if _crowd_fade_enabled():
         optional_engines.append(CrowdFadeEngine())
     # IMP-377 A1-ext (2026-06-07): Deribit max-pain 핀 fade (BTC/ETH, 옵션 딜러 자석).
-    # 강한 핀(만기근접+거리) + 방향성 반전캔들 + non-panic. default OFF, paper 관측.
+    # 강한 핀(만기근접+거리) + 방향성 반전캔들 + non-panic. default ON(검증완료), paper 관측.
     from engine.signal.max_pain_pin_signal import (
         MaxPainPinEngine,
         is_enabled as _max_pain_pin_enabled,
@@ -707,7 +707,7 @@ def _build_optional_signal_engines_from_env() -> List[Any]:
     if _max_pain_pin_enabled():
         optional_engines.append(MaxPainPinEngine())
     # IMP-377 A2 (2026-06-07): Spot-Perp CVD 괴리 fade. perp 추격 vs spot 흡수 동적 z-score.
-    # taker_flow_client(선물+현물 klines). default OFF, paper 관측(baseline 누적 후 발화).
+    # taker_flow_client(선물+현물 klines). default ON(검증완료), baseline 누적 후 발화.
     from engine.signal.spot_perp_cvd_signal import (
         SpotPerpCVDEngine,
         is_enabled as _spot_perp_cvd_enabled,

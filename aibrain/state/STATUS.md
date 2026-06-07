@@ -5,10 +5,11 @@
 > ⭐ **활성화 상태(observe→enforce 순차)는 `aibrain/state/ACTIVATION.md` — 데이터 볼 때 먼저 확인.**
 >    체커: `python3 scripts/activation_readiness.py`. (AB-0026~0031 동적화/승률, 게이트 enforce 승격 조건 추적.)
 
-## 현재 (2026-06-06) — 자가발전 뇌 운영 체크포인트
+## 현재 (2026-06-08) — 자가발전 뇌 운영 체크포인트 (엔진 v0.8.0)
 - **VERIFY 게이트 green** (전체 회귀 0 fail). MISSION 활성(5기둥). git 원격. vault 306노트.
 - 봇 paper 가동 중(표본 누적). 데이터 무한증식 통제 확인(data_rollup 14일 + 하우스키핑).
 - 지침 부트스트랩에 aibrain 연결됨(새 세션이 뇌 발견). CLAUDE.md 706→575줄 슬림.
+- **feat/decision-feedback-working-memory → main FF 병합 완료 (2026-06-08, 9커밋/94파일).** 검수: 워크플로 6차원 PASS(blocker 0) + Codex xhigh 독립감사 SAFE(채택 S0/S1=0).
 
 ## 다음 시드 (가용 — 우선순위)
 1. **AB-0017** (기둥2, codex-gated): response_log/ai_native_entry_params를 data_rollup prune에 추가. 소비처 window 확인 + Codex+Quant.
@@ -40,10 +41,12 @@
 ## 엔진 등급 (검수 루프) — ✅ **S-grade 달성** (Codex 9R, 2026-06-06)
 - 궤적: R1 **B** → R2~R4 **A** → R5~R8 **A+** → R9 **S** (thread 019e99f6).
 - per-dim: Completeness S / Coherence S / Robustness S- / Anti-gaming S- / Actionability S.
-- 강제 메커니즘(선언→기계): validator(스키마·lock TTL·STATUS drift·파생impact·verification max-risk·approval gate·meta hash chain·evidence 제조차단·도구 self-protection) + manifest 무결성. 엔진 v0.6.0.
+- 강제 메커니즘(선언→기계): validator(스키마·lock TTL·STATUS drift·파생impact·verification max-risk·approval gate·meta hash chain·evidence 제조차단·도구 self-protection) + manifest 무결성. 엔진 v0.8.0.
 - 도구: `scripts/aibrain_validate_state.py`(boot pre-flight + commit gate), `scripts/aibrain_manifest.py`. ~/aibrain/tools/ 이식.
 
-## 최근 사이클 (이번 턴)
-- 엔진 S-grade hardening: 불변식 강제 도구 2종 + 거버넌스 보강 (v0.5.0)
-- 외부자료 추출(P10+supergoal 4기법, v0.4.0)
-- AB-0010 red 5건 근본수정→green, 하우스키핑, taxonomy, 306 원자노트, vault+git
+## 최근 사이클 (v0.6.0 → v0.8.0)
+- v0.8.0: 라이브 뇌 대시보드 전면보강(Phase보드+날짜별 타임라인+MISSION 전문+자동갱신) + post-commit hook 자동재생성
+- v0.7.0: LOOP RECORD에 git 커밋+푸시 의무화(17h 미커밋 사고 재발방지), ghost-drop 회계, bugclass(except-masking) sweep
+- v0.6.0: default-OFF 금지 규칙(CHARTER) + 11엔진 default ON 전환(검증완료/paper=시드보호 불필요)
+- v0.5.0: 엔진 S-grade hardening — 불변식 강제 도구 2종 + 거버넌스 보강
+- 멀티세션 작업물 main FF 병합(검수 후, blocker 0)
