@@ -177,11 +177,24 @@ def _momentum_state(snapshot: Any) -> str:
     except (TypeError, ValueError):
         return "N/A"
 
-    if rsi > 50 and (ema20 is None or price > float(ema20)):
+    # ema 는 선택 입력 — malformed(비수치) 데이터는 해당 조건 미적용(데이터 실패, 코드버그
+    # 아님). rsi/price 와 동일하게 데이터-safe 변환해 float() 가 try 밖에서 TypeError 를 내
+    # 상류(executor SEQ 게이트)의 code-bug re-raise 로 데이터 hiccup 이 진입 crash 되는 것 차단.
+    def _opt_float(v: Any) -> Optional[float]:
+        if v is None:
+            return None
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return None
+    ema20 = _opt_float(ema20)
+    ema50 = _opt_float(ema50)
+
+    if rsi > 50 and (ema20 is None or price > ema20):
         return "Intact"
     if 40 <= rsi <= 50:
         return "Partial"
-    if rsi < 40 or (ema50 is not None and price < float(ema50)):
+    if rsi < 40 or (ema50 is not None and price < ema50):
         return "Broken"
     return "Partial"
 

@@ -2759,6 +2759,88 @@ def build_paired_ab(paths: CryptoPaths, *, limit: int = 8000) -> Dict[str, Any]:
     return analyze_paired_challenger(rows)
 
 
+def build_edge_observe(data_dir: str = "data") -> Dict[str, Any]:
+    """IMP-377 신규 차별화 엣지(CrowdFade/SpotPerpCVD/MaxPainPin) baseline 누적 + 구조편향.
+
+    동적 z-score 엔진은 심볼별 rolling 분포 대비 z 로만 발화 → 이 섹션이 (a) baseline 누적 깊이
+    (n/288 = '데이터 쌓이는 중' 진행률) (b) 심볼별 구조편향(median = 그 심볼 리테일 만성 쏠림 —
+    예: SOL +0.74 과롱, NEAR −0.34 과숏) (c) 발화준비(n≥20)를 보여준다. 페이퍼 데이터 누적 모니터.
+    파일(divergence_baseline.json·cvd_divergence_baseline.json) 부재/손상 시 빈 섹션(graceful).
+    """
+    import statistics as _st
+    _READY_N, _MAXLEN = 20, 288
+    out: Dict[str, Any] = {"baselines": {}, "engines": {}}
+    for label, fname in (("positioning", "divergence_baseline.json"),
+                         ("cvd", "cvd_divergence_baseline.json")):
+        syms: Dict[str, Any] = {}
+        try:
+            with open(os.path.join(data_dir, fname), encoding="utf-8") as f:
+                raw = json.load(f)
+        except (OSError, json.JSONDecodeError, ValueError):
+            raw = {}
+        if isinstance(raw, dict):
+            for s, h in raw.items():
+                vals = [float(v) for v in h if isinstance(v, (int, float))] if isinstance(h, list) else []
+                if vals:
+                    syms[s] = {
+                        "n": len(vals),
+                        "fill_pct": round(len(vals) / _MAXLEN * 100, 1),
+                        "median": round(_st.median(vals), 4),
+                        "ready": len(vals) >= _READY_N,
+                    }
+        out["baselines"][label] = syms
+
+    def _on(flag: str, default: str = "1") -> bool:
+        return os.environ.get(flag, default).strip().lower() not in ("0", "false", "no", "off", "")
+    out["engines"] = {
+        "CrowdFade": {"enabled": _on("CRYPTO_CROWD_FADE_ENABLED"), "group": "positioning",
+                      "thesis": "군중↔스마트머니 LSR 괴리 동적 z fade"},
+        "SpotPerpCVD": {"enabled": _on("CRYPTO_SPOT_PERP_CVD_ENABLED"), "group": "flow",
+                        "thesis": "spot 흡수 vs perp 청산 CVD 괴리 동적 z fade"},
+        "MaxPainPin": {"enabled": _on("CRYPTO_MAX_PAIN_PIN_ENABLED"), "group": "options",
+                       "thesis": "Deribit max-pain 핀 자석 회귀 fade (BTC/ETH)"},
+    }
+
+    # would-action 카운트(reports/edge_observe.jsonl 전이 저널) — 엔진이 "몇 번 발화했을지"(today/total).
+    # 엔진은 dormant(미enforce)지만 would-fire 빈도 = 엣지 활동성 신호(데이터 쌓이는 중 모니터).
+    jpath = os.environ.get("CRYPTO_EDGE_OBSERVE_JOURNAL", "reports/edge_observe.jsonl")
+    today = (datetime.now(timezone.utc)).strftime("%Y-%m-%d")
+    would: Dict[str, Dict[str, int]] = {}
+    confl: Dict[str, Dict[str, int]] = {}   # grade → {today,total}
+    try:
+        with open(jpath, encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                try:
+                    r = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                is_today = str(r.get("ts", ""))[:10] == today
+                rtype = str(r.get("type") or "would")   # 레거시(type 없음)=would
+                if rtype == "confluence":
+                    g = str(r.get("grade") or "?")
+                    slot = confl.setdefault(g, {"today": 0, "total": 0})
+                    slot["total"] += 1
+                    if is_today:
+                        slot["today"] += 1
+                else:
+                    eng = str(r.get("engine") or "?")
+                    slot = would.setdefault(eng, {"today": 0, "total": 0,
+                                                  "fade_long": 0, "fade_short": 0})
+                    slot["total"] += 1
+                    if is_today:
+                        slot["today"] += 1
+                    w = str(r.get("would") or "")
+                    if w in ("fade_long", "fade_short"):
+                        slot[w] += 1
+    except (OSError, ValueError):
+        pass
+    out["would_actions"] = would
+    out["confluence"] = confl
+    return out
+
+
 def build_crypto_dashboard_state(
     *,
     data_dir: str = "data",
@@ -2820,6 +2902,8 @@ def build_crypto_dashboard_state(
         "changelog": build_changelog(paths),
         "gate_ab": build_gate_ab(paths),
         "paired_ab": build_paired_ab(paths),
+        # IMP-377: 신규 차별화 엣지 baseline 누적 + 구조편향 모니터(데이터 쌓이는 중 관측).
+        "edge_observe": build_edge_observe(data_dir),
     }
 
 

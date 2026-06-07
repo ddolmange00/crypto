@@ -907,7 +907,15 @@ class BacktestSimulator:
                     continue
                 try:
                     sig = engine.evaluate(snapshot)
-                except Exception as exc:
+                except (NameError, AttributeError, ImportError, TypeError, KeyError) as exc:
+                    # 엔진 코드버그(evaluate 계약 드리프트·indicator signature·import rename)는
+                    # ERROR 로 표면화(0-A·per-case) — 과거 DEBUG 는 '엔진 미발화'로 위장돼 broken
+                    # 엔진이 backtest 에서 조용히 사라지고 결과가 그 엔진을 understate 했다. re-raise
+                    # 는 안 함: per-bar×per-engine 루프라 edge-data 1바 예외로 멀티이어 백테 전체를
+                    # abort 하지 않도록 graceful-continue(sig=None) 설계 보존 — 단 silent→loud 전환.
+                    logger.error("Engine %s CODE BUG at bar %d (signal dropped): %s", eid, i, exc)
+                    sig = None
+                except Exception as exc:  # noqa: BLE001 — edge-data 등(IndexError/0除算 등)은 기존 graceful
                     logger.debug("Engine %s raised exception at bar %d: %s", eid, i, exc)
                     sig = None
                 if sig is not None:
@@ -965,7 +973,26 @@ class BacktestSimulator:
                     )
                 try:
                     gate_result = evaluate_alt_gate(best_signal, snapshot, btc_snapshot)
-                except Exception as exc:  # noqa: BLE001
+                except (NameError, AttributeError, ImportError, TypeError, KeyError) as exc:
+                    # alt_gate 코드버그(evaluate_alt_gate 계약 드리프트·import rename 등)는 ERROR +
+                    # 별도 라벨('alt_gate_codebug:*')로 표면화(0-A·per-case) — 과거 WARNING +
+                    # 'alt_gate_error' gate-rejection 은 코드버그를 '정상 진입차단'처럼 보이게 해
+                    # backtest 진입수를 왜곡했다. gate-rejection 기록·continue 는 보존(백테 회계·
+                    # 흐름 유지), severity·라벨만 escalate(데이터 실패와 구분). re-raise 안 함
+                    # (per-bar 루프 — 1바 예외로 전체 백테 abort 금지).
+                    self._record_gate_rejection(
+                        symbol=best_signal.symbol,
+                        side=best_signal.side,
+                        tier="unknown",
+                        reason=f"alt_gate_codebug:{exc.__class__.__name__}",
+                        timestamp=candle.timestamp,
+                    )
+                    logger.error(
+                        "alt_gate CODE BUG at bar %d for %s: %s; entry skipped",
+                        i, config.symbol, exc,
+                    )
+                    continue
+                except Exception as exc:  # noqa: BLE001 — 데이터/기타는 기존 graceful(rejection + WARNING)
                     self._record_gate_rejection(
                         symbol=best_signal.symbol,
                         side=best_signal.side,

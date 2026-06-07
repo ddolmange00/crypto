@@ -375,7 +375,15 @@ class Executor:
                         grade="C",
                     )
                 _gate_score = _rs.effective_score
-        except Exception:  # noqa: BLE001 — 실패 시 legacy(raw score) 안전 폴백
+        except (NameError, AttributeError, ImportError, TypeError, KeyError):
+            # 코드버그(regime_side_gate/regime_cell rename→ImportError, 계약 드리프트→
+            # AttributeError 등)는 legacy(raw=long-bias) 폴백으로 마스킹 금지 — re-raise(0-A).
+            # evaluate_regime_side(→_resolve_trend)는 데이터 부족을 None/unknown 으로 흡수해
+            # 코드버그만 raise 하고, 주문 발주는 이 블록 뒤 → re-raise=진입 abort=fail-CLOSED.
+            # 조용한 raw 폴백 → 하락장 숏이 long-bias score 로 죽는 방향대칭 게이트 우회 방지
+            # (Codex S1 case-3: leaf narrow 을 실효화하는 caller 보강).
+            raise
+        except Exception:  # noqa: BLE001 — 예기치 못한 런타임 이상만 legacy(raw score) 방어 폴백
             _gate_score = float(signal.analysis_score)
 
         # 자연흐름 untangle Step 2 (IMP-255): setup_quality 독립 게이트.
@@ -433,7 +441,14 @@ class Executor:
                 # 통과 → 게이트 점수를 cond_sat 스케일로, 컷오프도 cond_min 스케일로 교체
                 _gate_score = _sq.cond_sat * 100.0
                 _q_cutoff = _sq_cmin() * 100.0
-        except Exception:  # noqa: BLE001 — 실패 시 직전 _gate_score / tier 컷오프 유지(폴백)
+        except (NameError, AttributeError, ImportError, TypeError, KeyError):
+            # 코드버그(setup_quality_gate/engine_profile rename→ImportError, 계약
+            # 드리프트→AttributeError 등)는 graceful 폴백 금지 — re-raise(0-A). 게이트
+            # 계산(has_verified_profile·evaluate_setup_quality)은 데이터를 내부에서 흡수해
+            # 코드버그만 raise 하고, 주문 발주는 이 블록 뒤이므로 re-raise=진입 abort=
+            # fail-CLOSED(안전). 조용한 skip → setup_quality 게이트 무력화 방지.
+            raise
+        except Exception:  # noqa: BLE001 — 예기치 못한 런타임 이상만 직전 _gate_score/tier 컷오프 유지(폴백)
             pass
 
         grade_decision = classify_grade(
@@ -649,7 +664,15 @@ class Executor:
                 decision_seq = decide_entry_mode(health)
                 seq_mode = decision_seq.mode
                 seq_size_mult = decision_seq.size_mult
-            except Exception:  # noqa: BLE001 — SEQ 장애 시 fail-open (보수)
+            except (NameError, AttributeError, ImportError, TypeError, KeyError):
+                # 코드버그(seq_quality rename→ImportError, SignalHealth/decision 계약
+                # 드리프트→AttributeError 등)는 fail-open(seq_mode None·size_mult 1.0)으로
+                # 마스킹 금지 — re-raise(0-A). compute_signal_health 는 데이터 부족/malformed 를
+                # 내부 try 로 흡수(data_complete=False)해 코드버그만 raise 하고, 주문 발주는
+                # 이 블록 뒤 → re-raise=진입 abort=fail-CLOSED. 조용한 fail-open → 품질·사이징
+                # 게이트(seq_size_mult) 무력화 방지.
+                raise
+            except Exception:  # noqa: BLE001 — 예기치 못한 런타임 이상만 SEQ fail-open(보수)
                 seq_mode = None
                 seq_size_mult = 1.0
 

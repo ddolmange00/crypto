@@ -49,7 +49,13 @@ def has_verified_profile(engine_name: str) -> bool:
     try:
         from engine.signal.engine_profile import get_profile
         return get_profile(engine_name or "").name != "DEFAULT"
-    except Exception:  # noqa: BLE001
+    except (NameError, AttributeError, ImportError, TypeError, KeyError):
+        # 코드버그(engine_profile rename→ImportError, EngineProfile.name 계약
+        # 드리프트→AttributeError 등)는 graceful 마스킹 금지 — 즉시 표면화(0-A).
+        # get_profile 은 순수 dict.get(default) 라 데이터로 raise 불가 = 코드버그만 도달.
+        # 조용한 False degrade → setup_quality 게이트 skip(품질검증 우회) 방지.
+        raise
+    except Exception:  # noqa: BLE001 — 예기치 못한 런타임 이상만 방어적 False
         return False
 
 

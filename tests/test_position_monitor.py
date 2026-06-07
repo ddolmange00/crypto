@@ -1113,3 +1113,53 @@ def test_external_close_accounting_flag_off_noop(tmp_path, monkeypatch):
     assert broker.fetch_calls == 0       # userTrades 조회조차 안 함
     assert tl._load() == []              # trade_log 무변경
     assert len(notifier.updates) == 1    # 알림은 기존대로 1회(미변경)
+
+
+# ── per-position 예외 격리 (2026-06-07 except-masking sweep, Codex S2 회귀) ──────
+
+class _RaisingClock:
+    """opened_at.timestamp() 에서 터지는 코드버그/계약 드리프트(AttributeError 등) 모사 sentinel."""
+
+    def timestamp(self):  # 의도적 예외 — 관리 루프 glue 가 한 포지션에서 터지는 상황.
+        raise RuntimeError("injected position-management bug")
+
+
+def test_per_position_isolation_protects_other_exits(tmp_path, caplog):
+    """한 포지션 관리 중 예외가 나도 같은 틱의 다른 포지션 SL 집행은 보호된다.
+
+    배경: check_and_act() for-loop body 를 per-iteration try/except 로 감쌌다(except-
+    masking sweep S1). bad 포지션(ETHUSDT)의 unguarded glue(opened_at.timestamp())가
+    터져도 good 포지션(BTCUSDT)의 SL 집행이 막히지 않아야 한다(exits partial fail-open 방지).
+    bad 포지션은 '그 틱만' skip 될 뿐 청산/가둠 되지 않고 다음 틱 재시도 가능해야 한다.
+    """
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+
+    # bad 포지션을 '먼저' 넣어, 앞선 포지션 실패가 뒤 포지션 집행을 막지 않음을 검증.
+    _open_long(broker, "ETHUSDT", qty=0.1, price=3000.0,
+               stop_loss=2900.0, take_profit=3100.0)
+    broker.positions["ETHUSDT"].opened_at = _RaisingClock()  # 관리 중 예외 주입
+
+    # good 포지션: mark < SL → 정상 SL 집행 대상.
+    _open_long(broker, "BTCUSDT", qty=0.01, price=65000.0,
+               stop_loss=64000.0, take_profit=66000.0)
+
+    monitor = _make_monitor(broker, settings)
+    with caplog.at_level("CRITICAL"):
+        # ETH mark > SL(미히트)이라, ETH 가 닫힌다면 그건 SL 이 아닌 버그 — 격리 검증에 무관.
+        actions = monitor.check_and_act({"ETHUSDT": 2950.0, "BTCUSDT": 63900.0})
+
+    # (a) 격리가 다른 포지션 exit 를 보호: good 포지션 SL 집행됨.
+    assert "BTCUSDT" not in broker.positions
+    assert any("SL 집행" in a and "BTCUSDT" in a for a in actions)
+
+    # (b) exit-trap 없음: bad 포지션은 가두지 않고 그 틱만 skip → 여전히 열려 다음 틱 재시도 가능.
+    assert "ETHUSDT" in broker.positions
+
+    # 코드버그 표면화: ETHUSDT 에 대해 CRITICAL 로그가 기록(exc_info 경로).
+    assert any(
+        r.levelname == "CRITICAL"
+        and "position management failed" in r.getMessage()
+        and "ETHUSDT" in r.getMessage()
+        for r in caplog.records
+    )

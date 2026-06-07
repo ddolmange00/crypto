@@ -25,7 +25,15 @@ def _resolve_market_regime() -> str:
     try:
         from engine.macro_regime_provider import get_macro_regime
         return get_macro_regime().threshold_regime
-    except Exception:  # noqa: BLE001
+    except (NameError, AttributeError, ImportError, TypeError, KeyError):
+        # 코드버그(provider 모듈 rename/이동→ImportError, .threshold_regime 계약
+        # 드리프트→AttributeError 등)는 graceful 마스킹 금지 — 즉시 표면화(0-A).
+        # 데이터/네트워크/parse 실패는 provider 가 내부에서 흡수해 neutral 스냅샷을
+        # 반환하므로(macro_regime_provider.get_macro_regime), 이 except 가 잡을 수
+        # 있는 것은 코드버그뿐이다. 과거 simulator timedelta NameError 가
+        # 'US indices unavailable' 로 위장돼 regime 이 조용히 degrade 한 것과 동형.
+        raise
+    except Exception:  # noqa: BLE001 — 예기치 못한 런타임 이상만 방어적 neutral
         return "neutral"
 
 

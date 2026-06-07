@@ -221,7 +221,18 @@ def analyze_snapshot(snapshot: object) -> CryptoAnalysisReport:
                             tier1_reasons.append(
                                 f"VWAP[{_tier_vwap}] {_pos_tag} {_vwap_gap_pct:+.2f}% → {_vwap_score:+d}pt"
                             )
-        except Exception:  # noqa: BLE001
+        except (NameError, AttributeError, ImportError):
+            # 코드버그(vwap/tier_classifier rename→ImportError, VWAPValue 계약 드리프트→
+            # AttributeError 등)는 ERROR 로 명시 표면화(0-A·per-case). re-raise 는 안 함:
+            # VWAP 는 confluence score 의 additive 컴포넌트라 re-raise 시 전체 score 빌더가
+            # 죽는다(컴포넌트-격리 설계 보존). ⚠️ TypeError/ValueError/ZeroDivisionError 는
+            # narrow 안 함 — compute_vwap/division 이 데이터(빈·0 vwap)에서 낼 수 있어 graceful.
+            # silent 0 degrade(VWAP 위치 score 누락)를 데이터 실패로 오분류하던 것 차단.
+            import logging
+            logging.getLogger(__name__).error(
+                "VWAP score CODE BUG (not data) — component dropped (silent 0)"
+            )
+        except Exception:  # noqa: BLE001 — 데이터/parse 실패(빈 vwap·0除算 등)는 graceful 0
             pass
 
     micro = getattr(snapshot, "microstructure", None)

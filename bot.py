@@ -689,6 +689,31 @@ def _build_optional_signal_engines_from_env() -> List[Any]:
     )
     if _basis_extreme_fade_enabled():
         optional_engines.append(BasisExtremeFadeEngine())
+    # IMP-377 A5 (2026-06-07): 군중↔스마트머니 괴리 fade (동적 z-score 파라미터화).
+    # 괴리 z-extreme(심볼 rolling 분포 대비) + taker fade측 + 반전캔들 + non-panic.
+    # baseline(observe 로거가 누적) 충분 전엔 z=None→무발화(safe). Codex xhigh S0/S1=0.
+    from engine.signal.crowd_fade_signal import (
+        CrowdFadeEngine,
+        is_enabled as _crowd_fade_enabled,
+    )
+    if _crowd_fade_enabled():
+        optional_engines.append(CrowdFadeEngine())
+    # IMP-377 A1-ext (2026-06-07): Deribit max-pain 핀 fade (BTC/ETH, 옵션 딜러 자석).
+    # 강한 핀(만기근접+거리) + 방향성 반전캔들 + non-panic. default OFF, paper 관측.
+    from engine.signal.max_pain_pin_signal import (
+        MaxPainPinEngine,
+        is_enabled as _max_pain_pin_enabled,
+    )
+    if _max_pain_pin_enabled():
+        optional_engines.append(MaxPainPinEngine())
+    # IMP-377 A2 (2026-06-07): Spot-Perp CVD 괴리 fade. perp 추격 vs spot 흡수 동적 z-score.
+    # taker_flow_client(선물+현물 klines). default OFF, paper 관측(baseline 누적 후 발화).
+    from engine.signal.spot_perp_cvd_signal import (
+        SpotPerpCVDEngine,
+        is_enabled as _spot_perp_cvd_enabled,
+    )
+    if _spot_perp_cvd_enabled():
+        optional_engines.append(SpotPerpCVDEngine())
     # IMP-275 (2026-05-31): Multi-TF Confluence Swing (A-1). 고확신 스윙 — 4H+1H
     # 추세정렬 + RS(주도주) + RVOL + 눌림/재개. trade_style="swing" → IMP-273 가
     # geometry 보존 → 큰 TP 로 fee_edge 통과. 전제: CRYPTO_RS_ENABLED=1 (RS 주입).
@@ -1662,7 +1687,15 @@ def _run_scan_once_impl() -> Optional[str]:
         if session.entry_permission == "BLOCKED":
             logger.info("Session BLOCKED (%s) — scan skipped", session.reason)
             return None
-    except Exception:  # noqa: BLE001
+    except (NameError, AttributeError, ImportError, TypeError, KeyError):
+        # 코드버그(session_risk_schedule/rvol_provider rename→ImportError, regime/세션
+        # 계약 드리프트→AttributeError 등)는 graceful pass 금지 — re-raise 해 스캔 사이클을
+        # abort(진입 fail-CLOSED) + _scan_loop(bot.py:3313)이 logger.error 로 표면화(0-A).
+        # 과거엔 leaf(_resolve_regime)가 code-bug 를 NEUTRAL 로 삼켰고 여기 `except: pass`
+        # 가 세션 BLOCKED 게이트를 통째로 skip(fail-OPEN)할 수 있었다(Codex S1). 데이터/
+        # 네트워크 실패(market_rvol_ratio None 등)는 callee 내부 흡수 → 이 except 미도달.
+        raise
+    except Exception:  # noqa: BLE001 — 예기치 못한 런타임 이상만 방어적 skip(세션 게이트 비차단)
         pass
 
     from engine.signal.trend_pullback import TrendPullbackSignalEngine
@@ -1763,11 +1796,12 @@ def _run_scan_once_impl() -> Optional[str]:
     # IMP-021: 레짐 기반 동적 프리셋 전환 (risk_regime=OFF 시 보수 프리셋 적용)
     _engines_per_symbol: Dict[str, List] = {}
     _preset_name_per_symbol: Dict[str, Optional[str]] = {}
-    try:
-        from engine.signal.regime_preset_selector import get_regime_adjusted_preset
-        _regime_fn = get_regime_adjusted_preset
-    except Exception:  # noqa: BLE001
-        _regime_fn = lambda sym, preset: preset  # noqa: E731
+    # IMP-021: 내부 모듈 직접 import — 과거 try/except 가 ImportError(모듈/심볼 rename
+    # = 코드버그)를 식별-람다로 마스킹해 risk-OFF→CORE preset 전환을 silent 비활성화할
+    # 위험이 있었다(0-A·timedelta 동형). 데이터/네트워크 실패는 함수 내부(_get_regime →
+    # provider)가 NEUTRAL 로 흡수하므로 이 import 의 graceful 폴백은 불필요(=코드버그 마스크).
+    from engine.signal.regime_preset_selector import get_regime_adjusted_preset
+    _regime_fn = get_regime_adjusted_preset
     if settings.preset_per_symbol:
         for sym in settings.symbols:
             sym_preset = settings.preset_per_symbol.get(sym.upper(), active_preset)
@@ -1917,7 +1951,16 @@ def _run_scan_once_impl() -> Optional[str]:
                         )
                 except Exception:  # noqa: BLE001
                     pass
-    except Exception as _exc:  # noqa: BLE001
+    except (NameError, AttributeError, ImportError, TypeError, KeyError) as _exc:
+        # 코드버그(position_adopter rename→ImportError, find_orphan/adopt 계약 드리프트→
+        # AttributeError 등)는 graceful 마스킹 금지 — re-raise(0-A). 이 블록의 `return None`
+        # 은 IMP-101 안전 불변식(미관리 orphan 잔존 시 신규진입 전면차단)이다. 코드버그를
+        # 삼키면 return None 을 건너뛰어 **orphan 위에 신규진입을 stacking(fail-OPEN)** —
+        # IMP-101 이 막으려는 바로 그 위험. re-raise=스캔 사이클 abort=신규진입 0=fail-CLOSED
+        # (불변식 보존) + _scan_loop logger.error 표면화. ⚠️ disk save 의 OSError 등 진짜 I/O
+        # 실패는 코드버그 아님 → 아래 graceful 유지(편입 알림/저장 실패가 스캔을 막지 않음).
+        raise
+    except Exception as _exc:  # noqa: BLE001 — disk I/O 등 비-코드버그 실패만 방어적 경고(스캔 지속)
         logger.warning("[IMP-101] adopt_orphan_positions failed: %s", _exc)
 
     filled_summaries: List[str] = []
@@ -2032,6 +2075,11 @@ def _run_scan_once_impl() -> Optional[str]:
 
         candidates = [e.evaluate(snapshot) for e in sym_signal_engines]
         candidates = [s for s in candidates if s is not None]
+        # IMP-377 A5: 괴리 baseline 누적 + would-action 관측. 신호 evaluate **후** 호출 —
+        # CrowdFade 가 z 를 읽은 뒤 현재 div 를 기록(lookahead 0). 매 스냅샷(candidates 무관)
+        # 이라 full 분포 누적. observe_positioning 은 내부 fail-soft(스캔 무영향).
+        from engine.review.a5_positioning_observe import observe_positioning
+        observe_positioning(snapshot)
         if not candidates:
             continue
 
@@ -2069,6 +2117,30 @@ def _run_scan_once_impl() -> Optional[str]:
                 candidates = [s for s in candidates if s.engine_name not in _mtf_engine_names]
                 if not candidates:
                     continue
+
+        # IMP-377 §3: 교차엔진 confluence 관측 — 여러 독립 엔진이 같은 방향 발화 시 직교 정보원
+        # 그룹 합의 등급(positioning+flow+options+basis…). observe-only(사이징 무변경, 차등
+        # conviction enforce 는 후속). n_groups≥2(다그룹 합의)만 로깅(단일 신호 spam 회피).
+        if os.environ.get("CRYPTO_CROSS_CONFLUENCE_OBSERVE", "1").strip().lower() not in (
+            "0", "false", "no", "off", "",
+        ):
+            try:
+                from engine.analysis.cross_engine_confluence import (
+                    evaluate_cross_engine_confluence as _eval_cec,
+                )
+                _cec = _eval_cec(candidates)
+                if _cec.n_groups >= 2:
+                    logger.info(
+                        "cross_engine_confluence symbol=%s side=%s grade=%s groups=%d(%s) engines=%d(%s)",
+                        snapshot.symbol, _cec.side, _cec.grade, _cec.n_groups,
+                        ",".join(_cec.groups), _cec.n_engines, ",".join(_cec.engines),
+                    )
+                    # 내구 저널(전이 dedup) → 대시보드 카운트 + §3 enforce 근거.
+                    from engine.review.a5_positioning_observe import journal_confluence as _jc
+                    _jc(snapshot.symbol, _cec.side, _cec.grade, _cec.n_groups,
+                        _cec.groups, _cec.engines)
+            except Exception:  # noqa: BLE001 — 관측이 스캔 깨지 않게
+                pass
 
         # IMP-202 (2026-05-24): AI Native weighted aggregator hook.
         # default OFF (CRYPTO_AI_NATIVE_ENABLED=0). ON 시 MarketContext 의
@@ -2277,7 +2349,15 @@ def _run_scan_once_impl() -> Optional[str]:
                     logger.debug("[rsi_filter] %s %s: %s", signal.symbol, signal.side, _rsi_reason)
                 if _adx_reason and not _adx_block:
                     logger.debug("[adx_filter] %s %s: %s", signal.symbol, signal.side, _adx_reason)
-        except Exception as _f059_exc:  # noqa: BLE001
+        except (NameError, AttributeError, ImportError, TypeError, KeyError):
+            # 코드버그(tier_entry_filter/tier_classifier rename→ImportError, 계약 드리프트→
+            # AttributeError 등)는 DEBUG-log-continue 로 마스킹 금지 — re-raise(0-A). check_adx_tier
+            # /score_rsi_tier/classify_symbol_tier 는 데이터 부족을 내부에서 (0,"")/None 으로
+            # 흡수해 코드버그만 전파하고, 주문 발주는 이 게이트 뒤 → re-raise=이 snapshot 진입
+            # abort=fail-CLOSED. 조용한 continue → BTC ADX<18 하드블록 우회(fail-open) 방지
+            # (leaf tier_entry_filter._compute_adx narrow 을 실효화하는 caller 보강).
+            raise
+        except Exception as _f059_exc:  # noqa: BLE001 — 데이터/parse 실패 등 예기치 못한 이상만 graceful
             logger.debug("[tier_entry_filter] raised: %s", _f059_exc)
 
         # IMP-C3 (2026-05-25): News/Sentiment gate runtime hook.
@@ -2927,8 +3007,16 @@ def _ws_kline_consumer() -> None:
                 logger.info("[WS-SCALP] kill switch active — skip %s", symbol)
                 _consume_entry_param_decision(symbol)
                 continue
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as _ks_exc:  # noqa: BLE001
+            # 킬스위치(정책3: 예외 없음)는 fail-OPEN 절대 금지. should_block_entry 는 디스크
+            # 손상도 내부 fail-CLOSED(True)로 흡수(kill_switch IMP-361 S0)하므로 이 except 엔
+            # 코드버그(kill_switch rename→ImportError 등)만 도달 — 과거 `pass` 는 코드버그 시
+            # 킬스위치를 통째 우회(fail-OPEN)했다. 안전하게 이 신호 진입 skip(fail-CLOSED) +
+            # ERROR 표면화(aa9be95 킬스위치 fail-direction 정합). 비-코드버그 예외도 킬스위치는
+            # 동일하게 fail-CLOSED skip(불확실 시 차단).
+            logger.error("[WS-SCALP] kill-switch check failed — fail-closed skip %s: %s", symbol, _ks_exc)
+            _consume_entry_param_decision(symbol)
+            continue
 
         # 등급 필터 — C등급(block) 제거
         if settings is not None:
@@ -2940,8 +3028,14 @@ def _ws_kline_consumer() -> None:
                     logger.info("[WS-SCALP] grade C block — skip %s score=%d", symbol, signal.analysis_score)
                     _consume_entry_param_decision(symbol)
                     continue
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as _grade_exc:  # noqa: BLE001
+                # classify_grade 는 순수 계산(점수/심볼/스타일/regime)이라 데이터 raise 없음 →
+                # 이 except 엔 코드버그(grade rename→ImportError, 계약 드리프트 등)만 도달.
+                # 과거 `pass` 는 코드버그 시 C등급(저품질) 차단을 우회(fail-OPEN)했다. 등급
+                # 미상 = 진입 안 함(fail-CLOSED skip) + ERROR 표면화(safety 게이트 보존).
+                logger.error("[WS-SCALP] grade check failed — fail-closed skip %s: %s", symbol, _grade_exc)
+                _consume_entry_param_decision(symbol)
+                continue
 
         # Gap1 (2026-06-04 codex-safety): orphan global entry-block — scan path(_run_scan_once
         # IMP-101)과 동일한 '미관리 orphan 잔존 시 신규 진입 차단' 불변식을 WS 경로에도 적용한다.
@@ -2966,8 +3060,19 @@ def _ws_kline_consumer() -> None:
                         )
                         _consume_entry_param_decision(symbol)
                         continue
-            except Exception:  # noqa: BLE001
-                pass
+            except (NameError, AttributeError, ImportError, TypeError, KeyError) as _orph_exc:
+                # orphan 진입차단 불변식(IMP-101 WS 경로)은 fail-OPEN 금지. find_orphan_position_symbols
+                # 는 broker.positions(in-memory)만 보므로 I/O/데이터 없음 → 이 except 엔 코드버그만
+                # 도달. 과거 `pass` 는 코드버그 시 orphan 가드를 우회해 미관리 orphan 위에 WS 신규진입을
+                # 허용(fail-OPEN, scan 경로 #12 와 동일 위험·Codex S1). orphan 상태 미확인 = 진입 안 함
+                # (fail-CLOSED skip) + ERROR 표면화.
+                logger.error("[WS-SCALP] orphan guard failed — fail-closed skip %s: %s", symbol, _orph_exc)
+                _consume_entry_param_decision(symbol)
+                continue
+            except Exception as _orph_exc:  # noqa: BLE001 — 그 외 예기치 못한 실패도 안전하게 skip(불변식 보존)
+                logger.warning("[WS-SCALP] orphan guard unexpected error — fail-closed skip %s: %s", symbol, _orph_exc)
+                _consume_entry_param_decision(symbol)
+                continue
 
         # 리스크 컨텍스트 + 실행
         if executor is None or broker is None or risk_engine is None:
@@ -3876,7 +3981,18 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
                 except Exception as _save_exc:  # noqa: BLE001
                     logger.warning("monitor broker SSOT persist failed: %s", _save_exc)
 
-        except Exception as exc:  # noqa: BLE001
+        except (NameError, AttributeError, ImportError, TypeError, KeyError) as exc:
+            # 코드버그(position_monitor 등 계약 드리프트·rename)는 transient 와 구분해 CRITICAL
+            # +traceback 으로 표면화 — 단 re-raise 는 절대 금지(monitor 데몬 사망 시 전 포지션
+            # SL/TP/TIME_STOP/trail 집행이 영구 정지 = 파국적 fail-OPEN on exits). 데몬은 살리되
+            # (다음 tick 재시도) 코드버그가 'Monitor loop error' 일시오류로 위장돼 묻히지 않게 한다.
+            # check_and_act 는 내부에 다수 granular try 로 대부분 격리되지만, 그 밖으로 탈출하는
+            # 코드버그를 이 backstop 이 CRITICAL 로 escalate(과거엔 generic ERROR 로 위장).
+            logger.critical(
+                "Monitor loop CODE BUG (exits at risk — fix immediately; daemon continues): %s",
+                exc, exc_info=True,
+            )
+        except Exception as exc:  # noqa: BLE001 — transient(네트워크/데이터)만 ERROR, 데몬 지속
             logger.error("Monitor loop error: %s", exc)
 
 

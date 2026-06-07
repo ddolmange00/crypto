@@ -8,11 +8,72 @@ from engine.ops.crypto_dashboard_state import (
     build_pnl_summary,
     build_engine_stats,
     build_diagnostics,
+    build_edge_observe,
     derive_health_alerts,
     build_crypto_dashboard_state,
     build_review_queue,
     REVIEW_TRIGGERS,
 )
+
+
+def test_edge_observe_reads_baselines(tmp_path):
+    import json as _json
+    (tmp_path / "divergence_baseline.json").write_text(_json.dumps({
+        "BTCUSDT": [0.5, 0.51, 0.52] * 10,   # 30 → ready (median≈0.51)
+        "NEARUSDT": [-0.3, -0.35, -0.34],    # 3 → not ready
+    }))
+    (tmp_path / "cvd_divergence_baseline.json").write_text(_json.dumps({"BTCUSDT": [-0.03] * 25}))
+    eo = build_edge_observe(str(tmp_path))
+    pos = eo["baselines"]["positioning"]
+    assert pos["BTCUSDT"]["n"] == 30 and pos["BTCUSDT"]["ready"] is True
+    assert abs(pos["BTCUSDT"]["median"] - 0.51) < 0.02
+    assert pos["NEARUSDT"]["ready"] is False  # n<20
+    assert eo["baselines"]["cvd"]["BTCUSDT"]["n"] == 25
+    assert set(eo["engines"].keys()) == {"CrowdFade", "SpotPerpCVD", "MaxPainPin"}
+
+
+def test_edge_observe_graceful_on_missing_files(tmp_path):
+    eo = build_edge_observe(str(tmp_path))   # 파일 없음
+    assert eo["baselines"]["positioning"] == {} and eo["baselines"]["cvd"] == {}
+    assert "CrowdFade" in eo["engines"]
+    assert eo["would_actions"] == {}
+
+
+def test_edge_observe_counts_would_actions(tmp_path, monkeypatch):
+    import json as _json
+    from datetime import datetime, timezone
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    jp = tmp_path / "edge_observe.jsonl"
+    jp.write_text("\n".join(_json.dumps(r) for r in [
+        {"ts": f"{today}T01:00:00+00:00", "engine": "CrowdFade", "would": "fade_short", "z": 2.4},
+        {"ts": f"{today}T02:00:00+00:00", "engine": "CrowdFade", "would": "fade_long", "z": -2.1},
+        {"ts": "2026-01-01T00:00:00+00:00", "engine": "CrowdFade", "would": "fade_short", "z": 2.9},  # 과거
+        {"ts": f"{today}T03:00:00+00:00", "engine": "SpotPerpCVD", "would": "fade_long", "z": 2.2},
+    ]))
+    monkeypatch.setenv("CRYPTO_EDGE_OBSERVE_JOURNAL", str(jp))
+    eo = build_edge_observe(str(tmp_path))
+    wa = eo["would_actions"]
+    assert wa["CrowdFade"]["total"] == 3 and wa["CrowdFade"]["today"] == 2
+    assert wa["CrowdFade"]["fade_short"] == 2 and wa["CrowdFade"]["fade_long"] == 1
+    assert wa["SpotPerpCVD"]["today"] == 1
+
+
+def test_edge_observe_counts_confluence_by_grade(tmp_path, monkeypatch):
+    import json as _json
+    from datetime import datetime, timezone
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    jp = tmp_path / "edge_observe.jsonl"
+    jp.write_text("\n".join(_json.dumps(r) for r in [
+        {"ts": f"{today}T01:00:00+00:00", "type": "confluence", "grade": "A", "n_groups": 3},
+        {"ts": f"{today}T02:00:00+00:00", "type": "confluence", "grade": "A", "n_groups": 3},
+        {"ts": "2026-01-01T00:00:00+00:00", "type": "confluence", "grade": "S", "n_groups": 4},
+        {"ts": f"{today}T03:00:00+00:00", "type": "would", "engine": "CrowdFade", "would": "fade_short"},
+    ]))
+    monkeypatch.setenv("CRYPTO_EDGE_OBSERVE_JOURNAL", str(jp))
+    eo = build_edge_observe(str(tmp_path))
+    assert eo["confluence"]["A"]["today"] == 2 and eo["confluence"]["A"]["total"] == 2
+    assert eo["confluence"]["S"]["total"] == 1 and eo["confluence"]["S"]["today"] == 0
+    assert eo["would_actions"]["CrowdFade"]["today"] == 1   # type 분리 정확
 
 
 def _closed(symbol, engine, pnl, outcome, r, ts="2026-05-31T10:00:00+09:00", r_net=None):

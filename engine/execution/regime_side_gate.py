@@ -69,7 +69,14 @@ def _resolve_trend(snapshot: Any) -> Optional[str]:
     try:
         from engine.analysis.regime_cell import classify_regime_cell
         cell, _ = classify_regime_cell(snapshot)
-    except Exception:  # noqa: BLE001
+    except (NameError, AttributeError, ImportError, TypeError, KeyError):
+        # 코드버그(regime_cell rename→ImportError, classify 내부 계약 드리프트→
+        # AttributeError/TypeError 등)는 graceful 마스킹 금지 — 즉시 표면화(0-A).
+        # 데이터 부족은 classify_regime_cell 이 예외가 아닌 "unknown" 반환으로 처리하므로
+        # 이 except 엔 코드버그만 도달한다. 조용한 None degrade → trend 미상 → legacy
+        # long-bias score 부활(방향대칭 favorability 상실) 방지.
+        raise
+    except Exception:  # noqa: BLE001 — 예기치 못한 런타임 이상만 방어적 None
         return None
     if not cell or cell == "unknown":
         return None

@@ -80,7 +80,13 @@ class RegimePresetSelector:
             self._cached_regime = snap.risk_regime
             self._last_reasons = snap.reasons
             return snap.risk_regime
-        except Exception as exc:  # noqa: BLE001
+        except (NameError, AttributeError, ImportError, TypeError, KeyError):
+            # 코드버그(provider rename→ImportError, .risk_regime/.reasons 계약
+            # 드리프트→AttributeError 등)는 graceful 마스킹 금지 — 즉시 표면화(0-A).
+            # 데이터/네트워크 실패는 provider 가 내부에서 NEUTRAL 로 흡수하므로 이 except
+            # 엔 코드버그만 도달한다. 조용한 NEUTRAL degrade → preset 스위칭 무력화 방지.
+            raise
+        except Exception as exc:  # noqa: BLE001 — 예기치 못한 런타임 이상만 방어적 NEUTRAL
             logger.warning("[regime_selector] provider failed: %s — NEUTRAL fallback", exc)
             return "NEUTRAL"
 

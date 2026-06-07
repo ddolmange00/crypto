@@ -70,27 +70,40 @@ def _env_flag(name: str, default: bool = True) -> bool:
 
 def _compute_rsi(candles: list) -> Optional[float]:
     """캔들 리스트 → RSI(14). 데이터 부족 시 None."""
+    # ImportError(technical 모듈 rename=코드버그)는 try 밖 → 표면화(0-A, _compute_adx 와 동일 split).
+    from engine.analysis.technical import rsi as calc_rsi
+    # float 변환만 graceful: malformed candle(close=None·비수치)은 데이터 실패 → None.
     try:
-        from engine.analysis.technical import rsi as calc_rsi
         closes = [float(c.close) for c in candles]
-        return calc_rsi(closes, 14)
-    except Exception:  # noqa: BLE001
+    except (TypeError, ValueError):
         return None
+    # calc_rsi 는 valid float 입력에선 raise 안 함(len<period+1→None, avg_loss<=0→100 가드:
+    # technical.py:97/115). 따라서 여기서 나는 예외(signature 드리프트 등)는 코드버그 → 표면화.
+    # (Codex S2: 과거 broad except 가 technical.rsi code-bug 를 None 으로 마스킹 → score_rsi_tier
+    # no-penalty soft-score fail-open 했음.)
+    return calc_rsi(closes, 14)
 
 
 def _compute_adx(candles: list) -> Optional[float]:
     """캔들 리스트 → ADX(14). 데이터 부족 시 None."""
     if len(candles) < _ADX_MIN_CANDLES:
         return None
+    # ImportError(indicators 모듈 rename=코드버그)는 try 밖 → 표면화(0-A·graceful 마스킹 금지).
+    from engine.analysis.indicators import adx
+    # float 변환만 graceful: malformed candle(high/low/close=None·비수치)은 데이터 실패 → None.
     try:
-        from engine.analysis.indicators import adx
         highs  = [float(c.high)  for c in candles]
         lows   = [float(c.low)   for c in candles]
         closes = [float(c.close) for c in candles]
-        result = adx(highs, lows, closes, period=_ADX_PERIOD)
-        return result.adx if result is not None else None
-    except Exception:  # noqa: BLE001
+    except (TypeError, ValueError):
         return None
+    # adx() 는 valid float 입력에선 raise 안 함(degenerate=None 반환: indicators.py n<2p+1·
+    # s_tr<=0·denom<=0 가드). 따라서 adx() 호출/result.adx 에서 나는 예외(signature 드리프트
+    # TypeError·반환계약 드리프트 AttributeError 등)는 **코드버그** → try 밖에 두어 표면화.
+    # (Codex S1: 과거 float 데이터-TypeError 와 adx() 코드버그-TypeError 가 같은 broad except
+    # 에 섞여, adx signature drift 가 None 으로 마스킹→BTC ADX<18 하드블록 fail-open 했음.)
+    result = adx(highs, lows, closes, period=_ADX_PERIOD)
+    return result.adx if result is not None else None
 
 
 # ── 공개: RSI 구간 스코어링 ────────────────────────────────────────────────────

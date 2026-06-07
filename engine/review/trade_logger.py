@@ -606,7 +606,22 @@ def _r_history_from_positions(
                 reconstruct_positions(trades, venue=venue).positions  # IMP-354
             )
             r_attr = "r_multiple"
-    except Exception:  # noqa: BLE001 — 실패 시 빈(안전: Kelly 가 min_sample 미충족으로 기본사이즈)
+    except (NameError, AttributeError, ImportError, TypeError, KeyError) as exc:
+        # 코드버그(position_reconstructor rename→ImportError, .positions/CleanPosition 계약
+        # 드리프트→AttributeError 등)는 ERROR 로 명시 표면화(0-A·per-case). reconstruct_positions
+        # /build_learning_positions 는 정상 trade 데이터를 .get/_f/isinstance/math.isfinite 로
+        # 내부 흡수하므로(데이터 부족은 빈 positions→[]) 이 except 엔 주로 코드버그가 도달한다.
+        # ⚠️ 단 _load() 가 row 의 dict 여부를 보장하진 않아 corrupt ledger(non-dict row)의
+        # AttributeError 도 드물게 들어올 수 있어 메시지는 "code bug or corrupt ledger" 로 정직히
+        # 표기(Codex S2). re-raise 는 안 함: []→Kelly min_sample 미충족→base size 는 안전한 설계
+        # 폴백이고, 히스토리 결함으로 전 엔진 진입을 abort 하는 건 과도(sizing enhancement,
+        # 안전게이트 아님). silent Kelly 전역 비활성을 ERROR 로 가시화하는 loud-graceful.
+        logger.error(
+            "[kelly_r_history] reconstruct failed (code bug or corrupt ledger row) — "
+            "Kelly disabled→base size: %s", exc,
+        )
+        return []
+    except Exception:  # noqa: BLE001 — 데이터/ts-parse 등 예기치 못한 이상만 방어적 빈(base size)
         return []
     sym_u = symbol.upper() if symbol else None
     rows = []

@@ -286,7 +286,13 @@ def _resolve_regime(override: Optional[str]) -> str:
         from engine.macro_regime_provider import get_macro_regime
         rr = get_macro_regime().risk_regime
         return rr if rr in ("ON", "OFF", "NEUTRAL") else "NEUTRAL"
-    except Exception:  # noqa: BLE001 — provider 실패는 절대 게이트로 전파 금지
+    except (NameError, AttributeError, ImportError, TypeError, KeyError):
+        # 코드버그(provider rename→ImportError, .risk_regime 계약 드리프트→
+        # AttributeError 등)는 graceful 마스킹 금지 — 즉시 표면화(0-A). 데이터/네트워크
+        # 실패는 provider 가 내부에서 NEUTRAL 로 흡수하므로 이 except 엔 코드버그만
+        # 도달한다. 조용한 NEUTRAL degrade → RVOL×regime 세션사다리 상실 방지.
+        raise
+    except Exception:  # noqa: BLE001 — 예기치 못한 런타임 이상만 방어적 NEUTRAL(게이트 전파 금지)
         return "NEUTRAL"
 
 

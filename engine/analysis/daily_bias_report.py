@@ -269,8 +269,21 @@ def generate_daily_bias(
                     reasons.append(f"{msg} (BTC.D {phase.btc_dominance_pct:.1f}%, 점수 {pts:+d})")
                 else:
                     reasons.append(f"BTC.D {phase.btc_dominance_pct:.1f}% — {phase.phase}")
-        except Exception as exc:
-            # 외부 API 실패는 무시 (graceful degradation)
+        except (NameError, ImportError) as exc:
+            # 코드버그(btc_dominance/coingecko 모듈·심볼 rename→ImportError, 상수 오타→
+            # NameError)는 외부데이터로 발생 불가 = 순수 코드버그 → ERROR 로 **명시 표면화**
+            # (과거 timedelta 동형, 'fetch skipped' 로 위장돼 BTC.D score 누락이 데이터
+            # 실패처럼 보이던 것 차단). ⚠️ 단 re-raise 는 안 한다(0-A·per-case·Codex S1):
+            # 이 블록은 generate_daily_bias 의 컴포넌트-격리 try 중 하나라 re-raise 시
+            # 리포트 전체가 죽고, _morning_bias_loop(bot.py:4057, 네트워크 보호용 정당
+            # broad)가 삼켜 daily_bias_verdict 가 stale/None → STAND_DOWN 진입게이트가
+            # fail-OPEN 된다. 컴포넌트 1개(BTC.D ±score) drop 이 게이트 상실보다 안전 →
+            # loud-graceful(crash X, 그러나 silent/오분류 X).
+            import logging
+            logging.getLogger(__name__).error(
+                "BTC dominance CODE BUG (not a data failure) — component dropped: %s", exc
+            )
+        except Exception as exc:  # noqa: BLE001 — 외부 API/데이터 실패는 무시 (graceful degradation)
             import logging
             logging.getLogger(__name__).warning("BTC dominance fetch skipped: %s", exc)
 
