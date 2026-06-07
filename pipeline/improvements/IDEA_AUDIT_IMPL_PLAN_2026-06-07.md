@@ -58,9 +58,10 @@
   - **수집 인프라 = 이미 존재·가동**: 라이브 `trade_logger.regime` 태깅 + `cohort_performance_report.py --by regime`(현 193 clean). backtest `simulator.dynamic_regime`(CLI 미노출 — 빠른 read 원하면 노출 소규모 추가 가능).
   - **현황(2026-06-07)**: 전 regime CI가 0 포함=통계적 inconclusive(down_trend n=106 meanR −0.039 break-even, down_chop n=3 무의미). → 보류 정당. 체결 누적(저변동 fill-starved 라 느림) 대기.
   - ⭐**오프라인 regime 데이터 확보(2026-06-07, commit d48f88c + 버그수정 cc032c2)**: `backtest.py --dynamic-regime` + per-regime×side 분해 신설(라이브 대기 우회). ⚠️ 초기 측정은 timedelta NameError 로 regime 이 BTC-추세-only degrade(off n=2 가짜) → **cc032c2 수정 후 US지수 정상(1243거래일)** 재측정.
-  - **확정 데이터(SHORT_CHAMPION BTC 1h 5yr, full-quality regime)**: **숏은 강하게 regime-conditional** —
-    · **risk-OFF(약세): 숏 PF 2.37**(n=39, meanR +0.394, +$1407) = **강한 edge**
-    · risk-ON(강세): 숏 PF 0.78(n=449, −$3357) **손실** / 롱 PF 1.60(+$2174) edge
-    · neutral: 숏 PF 0.90(n=125, slight loss) / 롱 PF 1.70
+  - ⚠️ **lookahead 보정(commit 69c65b4)**: HTF forming-bar lookahead(S0) 발견·수정 → 백테 재측정. 인플레는 modest(off/short PF 2.37→2.16), **regime-conditional 패턴 robust 유지**.
+  - **확정 데이터(SHORT_CHAMPION BTC 1h 5yr, full-quality regime + lookahead-clean)**: **숏은 강하게 regime-conditional** —
+    · **risk-OFF(약세): 숏 PF 2.16**(n=36, meanR +0.477, +$1264) = **강한 edge**
+    · risk-ON(강세): 숏 PF 0.86(n=462, −$2380) **손실** / 롱 PF 1.40(+$1864) edge
+    · neutral: 숏 PF 1.02(n=122, ~breakeven) / 롱 PF 1.30
   - → **함의: 숏은 risk-OFF 에서 강한 edge, risk-ON 에서 손실.** 현 long-bias 는 5yr 가 risk-ON(상승) 지배라 숏이 올바르게 억제된 결과(part earned). **IMP-091 = correctness(score 대칭화) + regime-gate(숏을 risk-OFF 위주로) 가 데이터로 정당화됨.** 단 behavioral 진입변경이라 **owner 재결정 필요**(보류 지시 존중) — 자율 빌드 안 함. 깨어나시면 이 데이터로 재상신.
 - **Phase 3 ⛔REJECT**: SHORT_CHAMPION 배선 안 함(Phase1 NO-GO). 추후 preset 재설계 시 재백테.
