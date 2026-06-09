@@ -108,6 +108,88 @@ def test_record_occurrence_fail_soft_empty_rec(tmp_path):
     assert ml.record_occurrence(None, "2026-06-08", path=p, enabled=True) is False  # type: ignore[arg-type]
 
 
+# ─── 학습 위생 가드 (fake-win/추정청산 제외) ────────────────────────────────
+
+def _artifact_rec(**flags):
+    """clean _sample_rec + 학습 hygiene 플래그 override."""
+    rec = _sample_rec()
+    rec.update(flags)
+    return rec
+
+
+def test_fake_event_entry_stale_fully_excluded(tmp_path):
+    # 가짜 0분 TP1(entry_stale_fake_win) = 가짜 이벤트 → occurrence 자체 제외(미기록).
+    p = tmp_path / "mistake_ledger.jsonl"
+    rec = _artifact_rec(entry_stale_fake_win=True, r_multiple_net=1.0012, outcome="win")
+    assert ml.record_occurrence(rec, "2026-06-05", path=p, enabled=True) is False
+    assert not p.exists()
+
+
+def test_unverified_pnl_external_close_keeps_occurrence_excludes_netr(tmp_path):
+    # 추정 외부청산(external_close_estimate) = 실제 청산이나 P&L 미검증 →
+    # occurrence(반복신호)는 보존, net_r/outcome 만 제외(mean_R/loss_rate 오염 차단).
+    p = tmp_path / "mistake_ledger.jsonl"
+    rec = _artifact_rec(external_close_estimate=True, r_multiple_net=-0.5, outcome="loss")
+    assert ml.record_occurrence(rec, "2026-06-05", path=p, enabled=True) is True
+    r = json.loads(p.read_text().splitlines()[0])
+    assert r["net_r"] is None and r["outcome"] is None
+    assert r["net_r_excluded"] == "external_close_estimate"
+    # summarize: occurrence 는 카운트되나 net_r 은 mean/loss 산식에서 제외(None skip).
+    summary = ml.summarize_ledger(p)
+    s = next(iter(summary.values()))
+    assert s["count"] == 1
+    assert s["mean_net_r"] is None and s["loss_rate"] is None
+
+
+def test_record_occurrence_records_clean_trade_with_flags_false(tmp_path):
+    # 플래그가 False/부재면 정상 기록 (control).
+    p = tmp_path / "mistake_ledger.jsonl"
+    rec = _artifact_rec(entry_stale_fake_win=False, external_close_estimate=False)
+    assert ml.record_occurrence(rec, "2026-06-08", path=p, enabled=True) is True
+    rows = [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
+    assert len(rows) == 1 and rows[0]["net_r"] == -1.18 and "net_r_excluded" not in rows[0]
+
+
+def test_hygiene_master_off_records_artifact_with_real_netr(tmp_path, monkeypatch):
+    # 마스터 롤백: CRYPTO_MISTAKE_LEDGER_HYGIENE_ENABLED=0 → artifact 도 실 net_r 로 기록(기존 동작).
+    monkeypatch.setenv("CRYPTO_MISTAKE_LEDGER_HYGIENE_ENABLED", "0")
+    p = tmp_path / "mistake_ledger.jsonl"
+    rec = _artifact_rec(entry_stale_fake_win=True, r_multiple_net=1.0012, outcome="win")
+    assert ml.record_occurrence(rec, "2026-06-05", path=p, enabled=True) is True
+    r = json.loads(p.read_text().splitlines()[0])
+    assert r["net_r"] == 1.0012 and "net_r_excluded" not in r
+
+
+def test_hygiene_inherits_reconstructor_flag_off(tmp_path, monkeypatch):
+    # per-artifact 정책 SSOT: reconstructor entry_stale 가드 OFF → fake-event 도 기록(실 net_r).
+    monkeypatch.setenv("CRYPTO_ENTRY_STALE_QUARANTINE_ENABLED", "0")
+    p = tmp_path / "mistake_ledger.jsonl"
+    rec = _artifact_rec(entry_stale_fake_win=True, r_multiple_net=1.0012, outcome="win")
+    assert ml.record_occurrence(rec, "2026-06-05", path=p, enabled=True) is True
+    r = json.loads(p.read_text().splitlines()[0])
+    assert r["net_r"] == 1.0012  # entry_stale 가드 OFF → 제외 안 함
+    # external_close 가드는 여전히 ON → occurrence 보존·net_r 제외.
+    p2 = tmp_path / "ml2.jsonl"
+    rec2 = _artifact_rec(external_close_estimate=True, r_multiple_net=-0.5, outcome="loss")
+    assert ml.record_occurrence(rec2, "2026-06-05", path=p2, enabled=True) is True
+    assert json.loads(p2.read_text().splitlines()[0])["net_r"] is None
+
+
+def test_learning_artifact_kind_helper(monkeypatch):
+    # 헬퍼 직접 검증 (default 가드 ON 가정).
+    monkeypatch.delenv("CRYPTO_MISTAKE_LEDGER_HYGIENE_ENABLED", raising=False)
+    monkeypatch.delenv("CRYPTO_ENTRY_STALE_QUARANTINE_ENABLED", raising=False)
+    monkeypatch.delenv("CRYPTO_EXTERNAL_CLOSE_ESTIMATE_QUARANTINE_ENABLED", raising=False)
+    assert ml._learning_artifact_kind({"entry_stale_fake_win": True}) == ml._ARTIFACT_FAKE_EVENT
+    assert ml._learning_artifact_kind({"external_close_estimate": True}) == ml._ARTIFACT_UNVERIFIED_PNL
+    assert ml._learning_artifact_kind({"entry_stale_fake_win": False}) is None
+    assert ml._learning_artifact_kind({}) is None
+    assert ml._learning_artifact_kind({"opener_id": "x"}) is None
+    # 마스터 OFF → 항상 None
+    monkeypatch.setenv("CRYPTO_MISTAKE_LEDGER_HYGIENE_ENABLED", "0")
+    assert ml._learning_artifact_kind({"entry_stale_fake_win": True}) is None
+
+
 # ─── summarize_ledger / recurring ───────────────────────────────────────────
 
 def test_summarize_and_recurring_multiday(tmp_path):

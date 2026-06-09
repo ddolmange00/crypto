@@ -76,6 +76,71 @@ def _load_pack_trades(date_kst: str) -> Optional[list[dict]]:
     return [t for t in trades if isinstance(t, dict)]
 
 
+def _rebuild_ledger() -> int:
+    """모든 pack date 를 위생 적용 재처리해 깨끗한 ledger 를 **atomic 재생성** (오염 청소).
+
+    record_occurrence 가 학습 artifact(가짜 0분TP1) 를 skip / 추정청산 net_r 을 제외하므로,
+    재빌드하면 기존 오염 행이 제거된 ledger 가 pack(SSOT)에서 재유도된다. observe/local-only.
+
+    안전(Codex S2): 기존 ledger 를 먼저 지우지 않는다 — temp 파일에 빌드 후 atomic replace.
+    중간 실패해도 기존 ledger 보존. ⚠️ M5 일일루틴과 동시 실행 금지(append/replace 레이스).
+    """
+    led_path = ml._PATH  # M5 런타임과 동일 canonical 경로
+    tmp_path = led_path.with_suffix(led_path.suffix + ".rebuild.tmp")
+
+    try:
+        date_dirs = sorted(
+            d.name for d in _REPORTS_DIR.iterdir()
+            if d.is_dir() and (d / "pack.json").exists()
+        )
+    except OSError as exc:
+        logger.warning("[update_mistake_ledger] rebuild: reports scan fail: %s", exc)
+        return 1
+    if not date_dirs:
+        logger.warning("[update_mistake_ledger] rebuild: no pack dates found — abort (기존 ledger 보존)")
+        return 1
+
+    try:
+        if tmp_path.exists():
+            tmp_path.unlink()
+    except OSError:
+        pass
+
+    total_recorded = 0
+    total_trades = 0
+    last_date: Optional[str] = None
+    for date_kst in date_dirs:
+        trades = _load_pack_trades(date_kst)
+        if not trades:
+            continue
+        for rec in trades:
+            total_trades += 1
+            if ml.record_occurrence(rec, date_kst, path=tmp_path):
+                total_recorded += 1
+        last_date = date_kst
+
+    # atomic replace — 빌드 성공분만 교체(중간 실패 시 기존 ledger 보존).
+    try:
+        led_path.parent.mkdir(parents=True, exist_ok=True)
+        if tmp_path.exists():
+            tmp_path.replace(led_path)
+        elif led_path.exists():
+            led_path.unlink()  # 0 occurrence(전부 artifact) → 빈 ledger
+    except OSError as exc:
+        logger.warning("[update_mistake_ledger] rebuild: atomic replace fail: %s", exc)
+        return 1
+
+    if last_date is not None:
+        _save_state({"last_processed_date": last_date})
+    logger.info(
+        "[update_mistake_ledger] REBUILD: %d date(s), recorded %d/%d occurrence(s) "
+        "(%d not recorded — fake-event skip / write-fail)",
+        len(date_dirs), total_recorded, total_trades, total_trades - total_recorded,
+    )
+    _print_recurring()
+    return 0
+
+
 def _print_recurring() -> None:
     rows = ml.recurring(min_days=2)
     if not rows:
@@ -94,7 +159,14 @@ def main(argv: Optional[list[str]] = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     parser = argparse.ArgumentParser(description="반복실수 cross-day ledger updater (observe/read-only)")
     parser.add_argument("--date", default=None, help="YYYY-MM-DD (미지정 시 어제 KST)")
+    parser.add_argument(
+        "--rebuild", action="store_true",
+        help="기존 ledger 비우고 모든 pack 재처리 (학습 artifact 제외 청소)",
+    )
     args = parser.parse_args(argv)
+
+    if args.rebuild:
+        return _rebuild_ledger()
 
     date_kst = args.date or _yesterday_kst()
 

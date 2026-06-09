@@ -609,6 +609,20 @@ CRYPTO_NEWS_REFRESH_MIN_IMPACT=70    # severity 임계(default 70=hack80/delist7
 CRYPTO_NEWS_REFRESH_DEDUP_TTL_SEC=180 # per-(symbol,headline) 재발화 차단 TTL(news_feed 캐시 TTL 정합).
                                      # 스캔 수초 주기 + news_feed TTL 재노출로 한 헤드라인이 매스캔 재발화하는 것
                                      # 차단(TTL 1회만). seen-set 은 하드캡(_SEEN_MAX=512, overflow 시 oldest 축출).
+
+# AB-0032 후속 (2026-06-09, learning_loop §6) — mistake_ledger 학습 위생 가드.
+# 반복실수 ledger(자가발전 판단 패널)가 가짜win/추정청산으로 오염되던 것 수정.
+CRYPTO_MISTAKE_LEDGER_HYGIENE_ENABLED=1  # default ON(정합성 가드). record_occurrence 가 pack trade 의
+                                     # 학습 hygiene 플래그로 artifact 판정(reconstructor SSOT 재사용):
+                                     # ① entry_stale_fake_win(가짜 0분 TP1=실제 트레이드 아님) → occurrence
+                                     #    전량 제외. ② external_close_estimate(실제 청산·P&L 미검증) →
+                                     #    occurrence 보존·net_r/outcome 만 제외(반복신호 보존+mean_R/loss_rate
+                                     #    오염 차단; 전량제외 시 손실 ghost-drop 편중 survivorship 편향 방지).
+                                     # per-artifact 정책은 CRYPTO_ENTRY_STALE_QUARANTINE_ENABLED·
+                                     # CRYPTO_EXTERNAL_CLOSE_ESTIMATE_QUARANTINE_ENABLED(reconstructor) 상속.
+                                     # =0 이면 기존 동작(artifact 도 실 net_r 기록=byte-identical 롤백).
+                                     # 기존 오염 청소: python3 scripts/update_mistake_ledger.py --rebuild
+                                     # (pack SSOT 재유도, atomic). Codex review+quant S0/S1=0(S2 과다제외 분리 반영).
 ```
 
 ---

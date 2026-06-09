@@ -58,6 +58,58 @@ def mistake_ledger_enabled() -> bool:
     )
 
 
+def _mistake_ledger_hygiene_enabled() -> bool:
+    """학습 위생 가드(가짜 win/추정청산 제외) ON/OFF. 기본 ON(정합성 가드).
+
+    fail-closed: 명시적 false 토큰(0/false/no/off)만 OFF. env ``CRYPTO_MISTAKE_LEDGER_HYGIENE_ENABLED``.
+    =0 이면 기존 동작(artifact 도 기록 = byte-identical 롤백).
+    """
+    return os.getenv("CRYPTO_MISTAKE_LEDGER_HYGIENE_ENABLED", "1").strip().lower() not in (
+        "0", "false", "no", "off",
+    )
+
+
+# 학습 위생 artifact 종류 (Codex 검증 — 두 artifact 는 의미가 달라 처리도 다르다):
+_ARTIFACT_FAKE_EVENT = "fake_event"          # 가짜 이벤트(실제 진입→청산 아님) → occurrence 전량 제외
+_ARTIFACT_UNVERIFIED_PNL = "unverified_pnl"  # 실제 청산이나 P&L 미검증 → occurrence 보존·net_r 만 제외
+
+
+def _learning_artifact_kind(rec: dict) -> Optional[str]:
+    """rec 가 어떤 학습 위생 artifact 인가. None=정상.
+
+    mistake_ledger 는 자가발전(self_evolution) 판단 패널이므로 Kelly/self_evolution 과 동일한
+    per-artifact 위생 flag 를 재사용한다(``reconstructor`` SSOT). 단 **두 artifact 는 의미가 달라
+    처리가 다르다**(Codex 2026-06-09 검증):
+      · IMP-372 ``entry_stale_fake_win`` → ``_ARTIFACT_FAKE_EVENT``: 가짜 0분 TP1(stale entry).
+        실제 진입→청산 트레이드가 아니므로 **occurrence 자체가 허구** → 전량 제외(record-skip).
+      · ghost-drop S1 ``external_close_estimate`` → ``_ARTIFACT_UNVERIFIED_PNL``: 실제 청산된
+        포지션이나 P&L 이 미검증(userTrades 미가용 추정). 시그니처는 **실제로 발생**했으므로
+        occurrence(반복신호)는 보존하되 ``net_r`` 만 제외 → loss_rate/mean_R 오염 차단(전량 제외 시
+        손실 ghost-drop 에 치우치면 survivorship/낙관 편향).
+    (IMP-337 fill_artifact(``worst_fill_vs_trigger_bps``)는 pack trade dict 에 미직렬화 → 범위 밖.
+     exit-side fill artifact 는 본 가드 미커버 — entry_stale/external_close 두 축만 닿는다.)
+
+    master rollback ``CRYPTO_MISTAKE_LEDGER_HYGIENE_ENABLED=0`` → 항상 None(기존 동작).
+    import 실패/non-dict → None(보존, 조용한 과다제외 방지).
+    """
+    if not _mistake_ledger_hygiene_enabled():
+        return None
+    if not isinstance(rec, dict):
+        return None
+    try:
+        from engine.review.position_reconstructor import (
+            entry_stale_guard_enabled,
+            external_close_estimate_guard_enabled,
+        )
+    except Exception:  # noqa: BLE001 — import 실패 시 기존 동작(제외 안 함)
+        return None
+    if entry_stale_guard_enabled() and bool(rec.get("entry_stale_fake_win")):
+        return _ARTIFACT_FAKE_EVENT
+    if external_close_estimate_guard_enabled() and bool(rec.get("external_close_estimate")):
+        return _ARTIFACT_UNVERIFIED_PNL
+    return None
+
+
 def _rvol_bucket(rvol_15m: Optional[float]) -> str:
     if rvol_15m is None:
         return "na"
@@ -121,10 +173,20 @@ def record_occurrence(
         return False
     if not isinstance(rec, dict):
         return False
+    artifact_kind = _learning_artifact_kind(rec)
+    if artifact_kind == _ARTIFACT_FAKE_EVENT:
+        # 가짜 0분 TP1(stale entry) — 실제 트레이드가 아님 → occurrence 자체 제외.
+        logger.debug(
+            "[mistake_ledger] skip fake-event artifact opener=%s", rec.get("opener_id")
+        )
+        return False
     ctx = rec.get("context") or {}
     if not isinstance(ctx, dict):
         ctx = {}
     side = str(rec.get("side", "") or "").upper()
+    # unverified_pnl(추정 외부청산): 시그니처는 실제 발생 → occurrence 보존, net_r/outcome 만
+    # 제외(summarize 가 None net_r 를 mean_R/loss_rate 에서 skip → P&L 오염 0, 반복신호 보존).
+    is_unverified = artifact_kind == _ARTIFACT_UNVERIFIED_PNL
     row: dict[str, Any] = {
         "ts": iso_now_kst(),
         "date_kst": date_kst,
@@ -136,9 +198,11 @@ def record_occurrence(
         "trend_misaligned": _trend_misaligned(side, ctx.get("trend_1h")),
         "n_bases": len(rec.get("bases") or []),
         "rvol_bucket": _rvol_bucket(ctx.get("rvol_15m")),
-        "net_r": rec.get("r_multiple_net"),
-        "outcome": rec.get("outcome"),
+        "net_r": None if is_unverified else rec.get("r_multiple_net"),
+        "outcome": None if is_unverified else rec.get("outcome"),
     }
+    if is_unverified:
+        row["net_r_excluded"] = "external_close_estimate"
     if lesson_excerpt:
         row["lesson_excerpt"] = lesson_excerpt
     p = path or _PATH
