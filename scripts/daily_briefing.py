@@ -41,6 +41,30 @@ def _parse_frontmatter(text: str) -> dict:
     return fm
 
 
+def _collect_mistakes(date_kst: str) -> dict:
+    """반복실수 cross-day ledger 요약(observe·fail-soft).
+
+    recurring = 여러 날(n_days>=2) 반복된 손실 시그니처(손실 우선 정렬), today = 그날
+    last_seen 시그니처. ledger(data/mistake_ledger.jsonl)가 비거나 import 실패해도 빈 결과로
+    degrade(브리핑 생성 자체는 막지 않음). 자가발전 advisory — 파라미터/주문 무변경.
+    """
+    try:
+        import sys
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from engine.review.mistake_ledger import recurring as _recurring, summarize_ledger
+        rec = _recurring(min_days=2)
+        summ = summarize_ledger()
+        today = sorted(
+            ({"mistake_id": mid, **st} for mid, st in summ.items()
+             if st.get("last_seen") == date_kst),
+            key=lambda d: (d.get("mean_net_r") if d.get("mean_net_r") is not None else 0.0),
+        )
+        return {"recurring": rec[:12], "today": today[:12]}
+    except Exception:
+        return {"recurring": [], "today": []}
+
+
 def collect_backlog() -> list:
     items = []
     for f in sorted(BACKLOG_DIR.glob("AB-*.md")):
@@ -69,6 +93,7 @@ def build(date_kst: str) -> dict:
         overview = m.get("_overview", "") if isinstance(m.get("_overview"), str) else ""
         plan = m.get("_today_plan", "") if isinstance(m.get("_today_plan"), str) else ""
     backlog = collect_backlog()
+    mistakes = _collect_mistakes(date_kst)
     # _briefing / _phase_progress are filled by the Claude briefing-author step.
     existing = {}
     bj = base / "briefing.json"
@@ -83,6 +108,8 @@ def build(date_kst: str) -> dict:
         "n_backlog_open": len(backlog),
         "retro_overview": overview,
         "retro_plan": plan,
+        "mistake_recurring": mistakes["recurring"],
+        "mistake_today": mistakes["today"],
         "_briefing": existing.get("_briefing", ""),
         "_phase_progress": existing.get("_phase_progress", ""),
     }

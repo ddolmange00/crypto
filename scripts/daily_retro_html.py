@@ -75,6 +75,35 @@ def _briefing_block(briefing: dict) -> str:
     )
 
 
+def _mistake_block(briefing: dict) -> str:
+    """반복실수 cross-day ledger 패널 — 같은 진입 시그니처가 여러 날 반복+손실인지(자가발전 advisory)."""
+    rec = (briefing or {}).get("mistake_recurring") or []
+    today = (briefing or {}).get("mistake_today") or []
+    if not rec and not today:
+        return ""
+
+    def _rows(items):
+        return "".join(
+            f'<tr><td>{_esc(it.get("n_days"))}</td><td>{_esc(it.get("count"))}</td>'
+            f'<td>{_esc(it.get("loss_rate"))}</td><td>{_fmt(it.get("mean_net_r"), 3)}</td>'
+            f'<td><code>{_esc(it.get("mistake_id"))}</code></td></tr>'
+            for it in items
+        )
+
+    hdr = ('<tr><th>n_days</th><th>count</th><th>loss_rate</th><th>mean_R</th>'
+           '<th>signature (engine|regime|side|trendmis|bases|rvol)</th></tr>')
+    rec_tab = (f'<table class="bl">{hdr}{_rows(rec)}</table>' if rec
+               else '<div class="muted">cross-day 반복 시그니처 없음 — ledger 누적 중(2일째부터 발현)</div>')
+    today_html = (f'<div style="margin-top:10px"><b>당일 시그니처</b>'
+                  f'<table class="bl">{hdr}{_rows(today)}</table></div>' if today else "")
+    return (
+        '<div class="bsec b2"><span class="blbl">🔁 반복실수 ledger (cross-day · advisory)</span>'
+        '<div class="muted" style="margin-bottom:6px">같은 진입 시그니처가 여러 날 반복되며 손실인지 추적 '
+        '— loss_rate↑ · mean_R&lt;0 · n_days↑ 일수록 구조적 반복실수. enforce 후보는 n≥30 · Codex · 승인 전 금지.</div>'
+        f'{rec_tab}{today_html}</div>'
+    )
+
+
 def _quant_block(s: dict) -> str:
     """Codex review A-P1/A-P0/B-P2: R-distribution, streak, session, fee-drag, mgmt-action effectiveness."""
     rd = s.get("r_distribution") or {}
@@ -221,6 +250,7 @@ def build_html(date_kst: str) -> Path:
 <title>매매 회고 {_esc(date_kst)}</title><style>{_CSS}</style></head><body><div class="wrap">
 <h1>🌅 데일리 브리핑 — {_esc(date_kst)}</h1>
 {_briefing_block(briefing)}
+{_mistake_block(briefing)}
 <h2 class="rh">📓 어제 매매 회고</h2>
 <div class="meta">venue={_esc(s.get('venue'))} · net-R(reconstructor) · 손실 학습순 정렬(worst→best)</div>
 <div class="summary"><div class="big">
