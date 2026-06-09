@@ -175,6 +175,13 @@ class BinanceLiveClient:
         for a *past* window — required to reconstruct post-exit price action on
         trades that closed beyond the recent-candle horizon.
 
+        ⚠️ **Raw range fetcher — forming(미완료) 봉을 드롭하지 않는다(의도적).** ``end_time`` 이
+        현재봉 openTime 이후면 Binance 가 *진행중 봉*을 마지막 원소로 포함하며, 그 high/low/close 는
+        provisional(봉 마감 전까지 변동)이다. **측정/학습 소비자는 forming 봉을 직접 가드해야 한다**
+        — 예: ``rvol_tod_provider`` 는 ``candles[-2]``(마지막 closed) 사용, ``analyze_early_exit``
+        ``_postexit_drift`` 는 horizon end≤now now-게이팅 + 윈도우를 ``openTime<=ex+H`` 로 바운드.
+        (검증 2026-06-10: 현 소비자 전부 가드됨 — 오염 없음.)
+
         Returns
         -------
         list[Candle] | None
