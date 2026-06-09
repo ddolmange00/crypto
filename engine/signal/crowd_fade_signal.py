@@ -17,7 +17,7 @@ robust z-score**(divergence_baseline provider)로 판정. 한산대/활황대 �
   4. 방향성 반전캔들(군중이 잡히는 turn 확인).
 
 Risk: ATR geometry(vol_state 동적 threshold_resolver), R-multiple TP(SL 확장돼도 R:R 보존),
-trade_style="scalp"(역추세 타이트). default OFF(`CRYPTO_CROWD_FADE_ENABLED`) → paper 관측.
+trade_style="scalp"(역추세 타이트). default ON·가동중(`CRYPTO_CROWD_FADE_ENABLED`) → paper 관측.
 A5 snapshot 배선(top_long_short_ratio/taker_buy_sell_ratio) + baseline 누적 선행 필요.
 
 스코프: "포지셔닝 괴리 fade" 테제만 — basis 가격괴리(E7 BasisExtremeFade)·청산 capitulation

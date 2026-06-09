@@ -13,7 +13,7 @@ perp 디스카운트(−basis)=공격적 숏 군집. 거기에 OI 가 동시 상
 
 Risk: ATR geometry(vol_state 동적, threshold_resolver). SL=신호캔들 극단 너머 atr_sl_mult×ATR,
 TP=R-multiple(atr_tp1/sl·atr_tp2/sl 비율 — SL 확장돼도 R:R 보존). trade_style="scalp"(역추세 타이트).
-default OFF(`CRYPTO_BASIS_EXTREME_FADE_ENABLED`) → paper 관측. basis_pct wiring(market_data) 선행 필요.
+default ON·가동중(`CRYPTO_BASIS_EXTREME_FADE_ENABLED`) → paper 관측. basis_pct wiring(market_data) 선행 필요.
 
 스코프: 본 엔진은 "군집 포지션 스퀴즈"(rising OI) 테제만 — 롱 청산 capitulation(falling OI)
 변종은 E6/E8 영역(중복 회피). regime trend-suppression 은 AB-0031 regime_engine_gate 가 별도 담당.

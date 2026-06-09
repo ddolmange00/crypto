@@ -11,7 +11,7 @@ naked. 현재가가 naked POC 1.x ATR 이내 접근 + POC 방향 반전캔들 �
   2. 접근 — |current − POC| ≤ _APPROACH_ATR × ATR(15m), 단 이미 도달(너무 가까움)은 제외.
   3. 방향 반전캔들 — POC 위면 bullish(롱)·아래면 bearish(숏) (도지/인사이드 제외).
 SL = POC 반대편 ATR×factor, TP1 = POC(자석 타깃), TP2 = 2R or POC 오버슈트.
-trade_style="scalp". default OFF(`CRYPTO_NAKED_POC_ENABLED`).
+trade_style="scalp". default ON·가동중(`CRYPTO_NAKED_POC_ENABLED`).
 """
 from __future__ import annotations
 

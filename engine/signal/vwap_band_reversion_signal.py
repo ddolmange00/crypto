@@ -10,7 +10,7 @@
   4. 반전캔들 — 방향성 패턴(도지/인사이드 제외).
 
 Risk: SL = 밴드 너머 ± ATR×factor(vol_state 동적), TP1 = VWAP(평균회귀 타깃), TP2 = 반대 1σ or 2.5R.
-trade_style="scalp"(역추세 타이트). default OFF(`CRYPTO_VWAP_BAND_REVERSION_ENABLED`) → paper 관측.
+trade_style="scalp"(역추세 타이트). default ON·가동중(`CRYPTO_VWAP_BAND_REVERSION_ENABLED`) → paper 관측.
 """
 from __future__ import annotations
 
