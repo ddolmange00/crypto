@@ -145,15 +145,30 @@ class RiskEngine:
             logger.warning("[IMP-365] risk state persist failed (ignored): %s", exc)
             return False
 
+    def _maybe_rollover_locked(self) -> bool:
+        """_state_lock 보유 가정. KST 거래일 경계를 넘었으면 일손실/연속손실 카운터를 리셋.
+
+        일손실·연속손실 한도는 '당일' 진입 브레이크다 — 날이 바뀌면 풀려야 한다. 기존엔 이 리셋이
+        record_trade_result(체결 시)에서만 일어나, 자정 이후 무체결(flat) 상태면 전일 한도가 신규
+        진입을 계속 차단(close 없음 → record_trade_result 미호출 → 영영 리셋 안 됨 = 재시작 전까지
+        데드락)했다. 그래서 *읽기 경로*(get_risk_context_update / evaluate_order)에서도 lazy 리셋한다.
+
+        리셋 발생 시 True, 같은 날이면 no-op False. 영속은 호출부 책임(record 는 항상 persist;
+        읽기 경로는 in-memory 만 — 디스크는 다음 record_trade_result 또는 재시작 load 가 정합화).
+        """
+        today = today_kst()  # Codex F2: KST 거래일 (host TZ 무관)
+        if self._daily_reset_date != today:
+            self._daily_pnl = 0.0
+            self._consecutive_losses = 0
+            self._daily_reset_date = today
+            return True
+        return False
+
     def record_trade_result(self, realized_pnl: float) -> None:
         """체결 후 손익 기록. Executor에서 호출."""
         # Codex F3: counter RMW + 영속을 락으로 직렬화 (동시 close 의 lost-update 차단).
         with self._state_lock:
-            today = today_kst()  # Codex F2: KST 거래일 (host TZ 무관)
-            if self._daily_reset_date != today:
-                self._daily_pnl = 0.0
-                self._consecutive_losses = 0
-                self._daily_reset_date = today
+            self._maybe_rollover_locked()  # 일 경계 리셋(같은 날이면 no-op)
             self._daily_pnl += realized_pnl
             if realized_pnl < 0:
                 self._consecutive_losses += 1
@@ -163,12 +178,21 @@ class RiskEngine:
             _saved = self._save_persisted_state()
             # Codex G1/H1: valid 상태를 **디스크에 실제로 재기록 성공한 경우에만** 손상 플래그
             # 해제. 저장 실패(disk full/권한)면 손상 파일이 그대로이므로 fail-closed 유지.
-            if _saved and self._persist_path:
-                self._risk_state_corrupt = False
+            if self._persist_path:
+                if _saved:
+                    self._risk_state_corrupt = False
+                else:
+                    # Codex(2026-06-08) S1: persist 활성인데 save 실패 → 방금 기록한 당일 손실이
+                    # 메모리에만 존재(디스크 미반영). 이 상태로 재시작하면 load 가 stale/old disk
+                    # state 를 읽어 당일 손실을 잃고 손실한도가 우회된다. fail-closed 표시 → 신규
+                    # 진입 차단(청산은 reduce_only 면제로 계속 가능 → 그 close 의 record 가 save 를
+                    # 재시도 → 디스크 회복 시 위 분기에서 corrupt 해제 = self-healing).
+                    self._risk_state_corrupt = True
 
     def get_risk_context_update(self) -> dict:
-        """현재 누적 손익/연속손실 반환."""
+        """현재 누적 손익/연속손실 반환. KST 일 경계가 지났으면 먼저 lazy 리셋(rollover gap 수정)."""
         with self._state_lock:
+            self._maybe_rollover_locked()  # 자정 이후 무체결 상태에서도 전일 한도 자동 해제
             return {
                 "daily_pnl": self._daily_pnl,
                 "consecutive_losses": self._consecutive_losses,
@@ -222,7 +246,10 @@ class RiskEngine:
             # 하거나 stale(같은 cycle 내 reverse-exit 손실 미반영) 하게 넘겨도 loss gate 가
             # 우회되지 않도록, 내부 SSOT(self._daily_pnl/_consecutive_losses)와 worst-case 병합.
             # Codex G2: 내부 카운터는 _state_lock 하에 원자 snapshot 으로 읽어 record 와 정합.
+            # rollover gap 수정: 읽기 직전 lazy 일경계 리셋 → 자정 이후 무체결(flat) 상태에서도
+            # 전일 한도가 신규 진입을 영구 차단(데드락)하지 않게 한다(같은 날이면 no-op).
             with self._state_lock:
+                self._maybe_rollover_locked()
                 _int_daily = self._daily_pnl
                 _int_consec = self._consecutive_losses
             _eff_daily = min(context.daily_pnl, _int_daily)
