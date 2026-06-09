@@ -3,7 +3,11 @@
 > 코드 근거 매핑 + 3 독립 적대검증(workflow `map-live-trading-system`, 9 mapper + 3 verifier).
 > 검증 결과: 9 스테이지 핸드오프 전부 코드상 실연결, 끊긴/발명 경로 0. 교정 3건 반영(alt_gate
 > live 경로·stop_floor default ON·BE-R aggressive ON). CLAUDE.md §3 아키텍처의 현행 갱신판.
-> ⚠️ 핵심: **현재 라이브는 결정론적 룰베이스 봇이다. LLM 동적관리(AI Native) 레이어는 배선됐으나 OFF.**
+> ⚠️ 핵심(2026-06-10 02:25 .env 교차확인 **정정**): **AI Native LLM 동적관리는 .env 상 ON·라이브 작동중**
+> (gemini-2.5-flash-lite, 5키 로테이션). 진입파라미터 정책은 실제 적용되나, **포지션 관리액션
+> (TIGHTEN_SL)은 최근 184건 100% `exec=False`(`missing_new_sl`)로 무효** — 켜졌으나 관리 가치가
+> 미착지. (워크플로 매퍼는 코드 `getenv` default(OFF)를 봤고 실제 `.env` override(ON)를 미반영 →
+> 본 문서 최초판 'dormant' 표기는 오류였음.) 시그널·게이트·청산관리 코어는 결정론 룰베이스로 가동.
 
 ## 작동 흐름 (entry → 발주 → 보유관리 → 학습 → 관측)
 
@@ -66,12 +70,12 @@
            ▼                                              ▼
 ┌───────────────────────────┐          ┌──────────────────────────────────────┐
 │ ⑦ AI NATIVE (LLM 동적관리) │          │ ⑧ LEARNING · OBSERVE                  │
-│  ⚠️ 현재 완전 DORMANT       │          │  LIVE 배선:                            │
-│   AI_NATIVE_ENABLED=OFF    │          │   trade_logger→reconstructor net-R     │
-│   +POSITION_MGR_HOOK=OFF   │          │   (SSOT) → Kelly R-history ──┐         │
-│  배선완료·대기:             │          │   data_rollup(일집계)         │feedback │
-│   self_consistency 리뷰     │          │  cron/offline(미배선):        │  ↓      │
-│   history 작업기억(직전결정) │          │   attribution·weekly_review·  │ ④사이징 │
+│  ✅ .env ON·작동중(gemini)  │          │  LIVE 배선:                            │
+│  진입파라미터정책=applied   │          │   trade_logger→reconstructor net-R     │
+│  ⚠️ 관리액션 TIGHTEN_SL:    │          │   (SSOT) → Kelly R-history ──┐         │
+│   184건 100% exec=False     │          │   data_rollup(일집계)         │feedback │
+│   (missing_new_sl)=무효     │          │  cron/offline(미배선):        │  ↓      │
+│   history작업기억=배선됨     │          │   attribution·weekly_review·  │ ④사이징 │
 │   trend_reversal=observe   │          │   confidence_calibration·     │         │
 │   news refresh=observe     │          │   mistake_ledger              │         │
 │  (LLM은 informs only —      │          │  self_evolution=scheduler OFF │         │
@@ -97,7 +101,7 @@
 | 진입게이트 | duplicate·stop_floor·structural_stop·SEQ·correlation·kill_switch | regime/reversal/SR/over_extension/fee_edge/IMP-282(전부 observe·shadow) |
 | 사이징 | Kelly(net-R R-history) | conviction sizing(OFF, 변별≈0 관측중) |
 | 청산관리 | BE-R·Chandelier·TIME_STOP·adaptive_RUNNER·TP1·ghost회계 | tp_downward·pre_tp_giveback·pre_tp_trail_defer(observe) |
-| **LLM 동적관리** | **없음(완전 dormant)** | **AI Native 전체** — orchestrator/리뷰/액션/history 배선됐으나 2플래그 OFF |
+| **LLM 동적관리** | **.env ON·작동중**: 진입파라미터 정책 applied | **관리액션 inert** — TIGHTEN_SL 184건 100% `missing_new_sl` 거부(action_executor.py:462). LLM이 new_sl 미전달 → 관리가치 미착지(차기 최우선 결함) |
 | 학습 | trade_log·reconstructor·data_rollup·Kelly feedback | attribution·weekly·calibration·mistake_ledger(cron/offline)·self_evolution(OFF) |
 
 ## 안전경계 (검증됨)
