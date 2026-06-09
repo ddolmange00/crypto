@@ -293,6 +293,12 @@ PRESETS: dict = {
         ENGINE_FUNDING_CONTRA,    # 극단 펀딩 contrarian
     },
 
+    # Task#17 (2026-06-08): Breakdown 단일엔진 — funding 게이트 A/B 격리용
+    # (CRYPTO_BREAKDOWN_FUNDING_MODE = current/doc_intent/off 비교). 다른 엔진 섞지 않음.
+    "BREAKDOWN_SOLO": {
+        ENGINE_BREAKDOWN,
+    },
+
     # Phase 4 candidate lab — default-off unless
     # CRYPTO_CROWDED_SQUEEZE_ENABLED=1. Built for backtest/shadow evaluation
     # while Phase 3 evidence accumulates.
