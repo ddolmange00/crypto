@@ -162,7 +162,10 @@ def build_prompt(req: LLMReviewRequest) -> str:
 
     if compact:
         # IMP-370: 토큰 절감 compact 본문. 안전 지시(no-retreat/constraints/prefer)는
-        # 보존하고, per-action 수치 스펙은 sanitize_response 서버측 강제에 위임.
+        # 보존하고, per-action 수치 *범위(bounds)* 는 sanitize_response 서버측 강제에 위임.
+        # 단 per-action 필수 param *키(key)* 계약은 반드시 명시한다 — sanitize 는 있는 값을
+        # 클램프할 뿐 누락된 키를 복구하지 못하므로(2026-06-10: 키 스펙 생략 시 약한 모델이
+        # new_sl 대신 'sl'/지표명을 발행 → TIGHTEN_SL 100% missing_new_sl 거부됨).
         return f"""You are a crypto futures position manager. Decide the next action from the state. Output strict JSON only.
 
 POSITION:
@@ -185,7 +188,16 @@ SAFETY CONSTRAINTS (you MUST NOT violate):
 
 ALLOWED ACTIONS: {actions_csv}
 
-OUTPUT strict JSON keys: "action"(one of allowed), "confidence"(0.0~1.0), "reasoning"(1 short sentence), "params"(object; derive from POSITION/MULTI_TF/MICRO — numeric bounds enforced server-side), "next_review_in_min"(1~60), "risk_flags"(array of short strings).
+OUTPUT strict JSON keys: "action"(one of allowed), "confidence"(0.0~1.0), "reasoning"(1 short sentence), "params"(object — see PARAMS BY ACTION; values from POSITION/MULTI_TF/MICRO, numeric bounds enforced server-side), "next_review_in_min"(1~60), "risk_flags"(array of short strings).
+PARAMS BY ACTION (use these EXACT key names — NOT "sl", NOT indicator names like "1m_rsi"; otherwise the action is rejected):
+- TIGHTEN_SL: {{"new_sl": <price>}}  (LONG: new_sl >= old SL; SHORT: new_sl <= old SL)
+- TRAIL_LOOSE / TRAIL_TIGHT: {{"trail_atr_mult": <float>}}
+- PARTIAL_EXIT: {{"exit_ratio": <0.0~1.0>}}
+- ADD_PARTIAL: {{"addon_qty_ratio": <0.0~1.0>}} (optional "new_sl")
+- EXTEND_HORIZON: {{"new_tp2": <price>}}
+- DOWNGRADE_HORIZON: {{"new_tp1": <price>}}
+- HEDGE_SMALL: {{"hedge_qty_ratio": <0.0~0.5>}}
+- HOLD / FULL_EXIT: {{}}
 RULES:
 - Output ONLY a JSON object, no markdown.
 - Never violate SAFETY CONSTRAINTS. Do not retreat SL from entry (LONG: SL must not decrease; SHORT: must not increase).
