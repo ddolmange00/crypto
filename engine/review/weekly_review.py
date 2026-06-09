@@ -109,8 +109,9 @@ def _derive_recommendations(engine_cells: dict, attribution: dict) -> List[Recom
 def build_weekly_review(trades: List[dict], decisions: List[dict]) -> WeeklyReview:
     from engine.review.attribution import attribution_report
     from engine.review.position_reconstructor import clean_stats_by_cell, reconstruct_positions
+    from engine.review.ledger_venue import resolve_active_venue, PROJECT_ENV_PATH
 
-    positions = reconstruct_positions(trades).positions
+    positions = reconstruct_positions(trades, venue=resolve_active_venue(PROJECT_ENV_PATH)).positions
     cells = clean_stats_by_cell(positions, by_regime=False)
     attribution = attribution_report(decisions, positions)
     engine_net_r = {k: v.get("avg_net_r") for k, v in cells.items()}

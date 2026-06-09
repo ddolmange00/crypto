@@ -192,6 +192,7 @@ def run_attribution(
     from pathlib import Path
 
     from engine.review.position_reconstructor import reconstruct_positions
+    from engine.review.ledger_venue import resolve_active_venue, PROJECT_ENV_PATH
 
     dpath = Path(decisions_path or "/Users/ljm/CRYPTO_PROJECT/data/entry_decisions.jsonl")
     tpath = Path(trades_path or "/Users/ljm/CRYPTO_PROJECT/data/trade_log.json")
@@ -213,7 +214,7 @@ def run_attribution(
             trades = raw if isinstance(raw, list) else []
         except (OSError, json.JSONDecodeError):
             trades = []
-    positions = reconstruct_positions(trades).positions
+    positions = reconstruct_positions(trades, venue=resolve_active_venue(PROJECT_ENV_PATH)).positions
 
     return attribution_report(decisions, positions)
 

@@ -270,7 +270,8 @@ def rollup_day(day_kst: str, *, data_dir: str = "data", reports_dir: str = "repo
         raw = json.loads((dd / "trade_log.json").read_text(encoding="utf-8"))
         if isinstance(raw, list):
             from engine.review.position_reconstructor import reconstruct_positions
-            all_positions = reconstruct_positions(raw).positions
+            from engine.review.ledger_venue import resolve_active_venue, PROJECT_ENV_PATH
+            all_positions = reconstruct_positions(raw, venue=resolve_active_venue(PROJECT_ENV_PATH)).positions
             # close_ts 는 KST(iso_now_kst, offset-aware) — 최종 청산일 기준 배정.
             tl_positions = [p for p in all_positions
                             if _kst_day(getattr(p, "close_ts", None)) == day_kst]

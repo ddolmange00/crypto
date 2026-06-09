@@ -49,8 +49,9 @@ def collect_trade_summary(n_recent: int = 50) -> dict[str, Any]:
     # IMP-305: reconstructor 병합 — partial+full 을 1포지션으로(이중집계 차단). pnl=net_pnl(fee반영).
     # 구버그: close(partial 포함)마다 pair → partial+full 2건 + final-leg-only pnl 로 통계 오도.
     from engine.review.position_reconstructor import reconstruct_positions
+    from engine.review.ledger_venue import resolve_active_venue, PROJECT_ENV_PATH
     positions = sorted(
-        reconstruct_positions(data).positions,
+        reconstruct_positions(data, venue=resolve_active_venue(PROJECT_ENV_PATH)).positions,
         key=lambda p: p.close_ts or "",
     )[-n_recent:]
     pairs = [

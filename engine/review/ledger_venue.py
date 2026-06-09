@@ -25,6 +25,12 @@ from typing import List, Optional
 PAPER = "paper"
 BINANCE_VIRTUAL = "binance_virtual"
 
+# 진입점(CLI/단독 리뷰)이 .env 를 os.environ 에 로드하지 않아도 active venue 를 일관 결정하기
+# 위한 기본 프로젝트 .env 경로. resolve_active_venue(PROJECT_ENV_PATH) 로 명시 전달하면
+# os.environ(CRYPTO_BROKER) 우선·없으면 이 .env 의 값을 읽는다 → 봇 데몬(os.environ 보유)은
+# 동작 불변, .env 미로드 CLI 는 binance_virtual 오판 대신 올바른 venue 로 정합(Codex S1 2026-06-09).
+PROJECT_ENV_PATH = Path(__file__).resolve().parents[2] / ".env"
+
 
 def ledger_venue_filter_enabled() -> bool:
     """IMP-354 venue 필터 토글. default ON. =0/false/no/off → 전체 ledger(롤백)."""
