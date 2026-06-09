@@ -3,7 +3,7 @@
 > CLAUDE.md auto-load 슬림화를 위해 분리. 블로그 작성 시에만 참조.
 
 
-> 블로그 양식 SSOT: `/Users/ljm/STOCKBOT_V2/pipeline/BLOG_TEMPLATE_GUIDE.md`
+> 블로그 양식 SSOT: `/Users/ljm/STOCKBOT_V2/pipeline/docs/BLOG_TEMPLATE_GUIDE.md`
 > 코인봇 개발일지 작성 시 반드시 해당 파일 전문 읽고 준수.
 
 ### 핵심 강제 규칙
@@ -33,7 +33,7 @@
 ### AI 호출 패턴
 
 ```
-다음 작업 내용을 /Users/ljm/STOCKBOT_V2/pipeline/BLOG_TEMPLATE_GUIDE.md 양식대로
+다음 작업 내용을 /Users/ljm/STOCKBOT_V2/pipeline/docs/BLOG_TEMPLATE_GUIDE.md 양식대로
 {YYYY-MM-DD} 날짜 블로그로 작성해줘:
 
 작업 내용:
@@ -113,4 +113,4 @@
 - 매매 로그: `data/trade_log.json` (JSON, BUY-SELL 쌍 매칭).
 - 이벤트 저널: `reports/trade_journal.jsonl` (JSONL, 전체 이벤트).
 - 실제 체결 없이 시그널만 보려면 `--no-execute` 플래그 사용.
-- 블로그 작성 양식 SSOT: `/Users/ljm/STOCKBOT_V2/pipeline/BLOG_TEMPLATE_GUIDE.md` (§8 참조).
+- 블로그 작성 양식 SSOT: `/Users/ljm/STOCKBOT_V2/pipeline/docs/BLOG_TEMPLATE_GUIDE.md` (§8 참조).

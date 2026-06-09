@@ -437,4 +437,4 @@ testnet 거래 → trade_logger → TradeAnalyzer
 | 구현 검수 | `docs/reviews/IMPLEMENTATION_REVIEW_2026-05-16.md` | P0·P1·P2 이슈 상세 |
 | 엔진 연구 | `docs/research/00_RESEARCH_SUMMARY.md` | 65개 후보 → P0 Top 7 |
 | 전략 레포트 | `docs/strategy/STRATEGY_EDGE_REPORT_2026-05-16.md` | 전략 방향성 상세 |
-| 블로그 SSOT | `/Users/ljm/STOCKBOT_V2/pipeline/BLOG_TEMPLATE_GUIDE.md` | 블로그 작성 지침 |
+| 블로그 SSOT | `/Users/ljm/STOCKBOT_V2/pipeline/docs/BLOG_TEMPLATE_GUIDE.md` | 블로그 작성 지침 |

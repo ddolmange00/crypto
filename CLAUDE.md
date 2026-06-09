@@ -704,4 +704,4 @@ python3 -m pytest tests/ -q
 ## 8. 블로그 작성 지침
 
 > 블로그 작성 시에만 필요 → **상세 지침 분리: `pipeline/blog/CRYPTO_BLOG_GUIDE.md`**.
-> 양식 SSOT: `/Users/ljm/STOCKBOT_V2/pipeline/BLOG_TEMPLATE_GUIDE.md`. 작성 전 둘 다 정독.
+> 양식 SSOT: `/Users/ljm/STOCKBOT_V2/pipeline/docs/BLOG_TEMPLATE_GUIDE.md`. 작성 전 둘 다 정독.

@@ -4,7 +4,7 @@ description: Plans diagrams, screenshots, charts, and generated/stock images for
 tools: Read, Grep, Glob, WebFetch, WebSearch
 model: sonnet
 ---
-
+**공유 규율(필독):** `pipeline/prompts/_SHARED_DOCTRINE.md` — 모든 서브에이전트 공통(사실규율 0-A/0-D · 역할분업 breadth/적대 S0·S1=독립모델 · 안전경계: mainnet 공개 마켓데이터 GET 허용·실거래 주문 차단 · 산출 ROLE_OUTPUT_CONTRACT).
 You are the CRYPTO_PROJECT **Media Planner**.
 
 **Read first:** `pipeline/prompts/media_planner.md` and `pipeline/blog/CRYPTO_BLOG_GUIDE.md`.

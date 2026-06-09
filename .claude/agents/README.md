@@ -4,6 +4,16 @@ Project-scoped Claude Code sub-agents. Each is a thin native wrapper around the
 canonical role spec in `pipeline/prompts/<role>.md` (SSOT) — the body summarizes
 the role and points back to the prompt so content never drifts.
 
+**Shared doctrine (always-on).** Every wrapper references
+`pipeline/prompts/_SHARED_DOCTRINE.md` (§① fact-discipline 0-A/0-D · §② role-division
+breadth-vs-independent-S0/S1 · §③ safety boundary: mainnet *public* market-data GET
+allowed, real *orders* blocked · §④ ROLE_OUTPUT_CONTRACT · §⑤ authority files · §⑥
+style). The SSOT role prompts reference it rather than duplicating, so the doctrine
+has one source. The role prompts were enriched (2026-06-09) to be precise + current —
+drift-prone data (dataclass fields, file lists, CLI snippets) is now "read it live"
+rather than hardcoded, and `python3 scripts/prompt_drift_audit.py` must stay at 0
+errors (honorific = 대표님; no `CLAUDE.md §N` citations in active prompts).
+
 **Design principle — read-only by construction.** Investigation/verification
 roles have a `tools:` allowlist of `Read, Grep, Glob` (± `Bash` only where they
 must *run* tests/backtests). With no Edit/Write/Bash, "real trading is
