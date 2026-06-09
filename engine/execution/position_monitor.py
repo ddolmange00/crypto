@@ -533,7 +533,7 @@ class PositionMonitor:
                                     hold_minutes=hold_minutes,
                                     reason_title="BE-R 발동 — SL을 손익분기점으로 이동",
                                     reason_details=[
-                                        f"수익 +R 도달 → 손실 역전 방어",
+                                        "수익 +R 도달 → 손실 역전 방어",
                                         f"SL {position.initial_stop_loss:.4f} → {position.stop_loss:.4f}",
                                     ],
                                 ))
@@ -602,6 +602,37 @@ class PositionMonitor:
                         self._record_response(
                             symbol, position, action="PRE_TP_TRAIL", trigger="favorable_r trail",
                             mark=mark, keys=_resp_keys, old_sl=_old_ptt_sl, new_sl=position.stop_loss)
+                        # AB(session_2230): 'trend-alive 보류' observe — 방금 트레일 tighten 이 추세
+                        # 살아있는 러너를 조기 절단했는지 측정(Day15m swing TRAILING_SL 14/18 이 본 게이트,
+                        # MFE 1.40%→실현 +0.33% = 1.07%p 반납, 청산후 +0.89% 추세지속 = winner 컷).
+                        # observe = 기록만(트레일 이미 실행 = 행동 무변경). enforce(미배선, cohort+Codex 후)
+                        # = trend-alive 면 skip. codex_required(SL 경로). reason='trend_alive_defer' = 러너컷.
+                        try:
+                            from engine.execution import pre_tp_trail_defer as _ptd
+                            if _ptd.is_enabled():
+                                from engine.execution.breakeven_r import compute_r_multiple as _ptd_crm
+                                try:
+                                    _ptd_fav = _ptd_crm(position, mark)
+                                except Exception:  # noqa: BLE001 — R 실패는 None(보수)
+                                    _ptd_fav = None
+                                _ptd_trend = (trend_by_symbol or {}).get(symbol)
+                                _ptd_aligned = None
+                                if _ptd_trend in ("bullish", "bearish"):
+                                    _ptd_aligned = ((_ptd_trend == "bullish") if is_long
+                                                    else (_ptd_trend == "bearish"))
+                                _ptd_dec = _ptd.evaluate_trail_defer(
+                                    trend_aligned=_ptd_aligned, favorable_r=_ptd_fav,
+                                    max_favorable_r=getattr(position, "max_favorable_r", None))
+                                self._record_response(
+                                    symbol, position, action="PRE_TP_TRAIL_DEFER_OBSERVE",
+                                    trigger=_ptd_dec.reason, mark=mark, keys=_resp_keys,
+                                    old_sl=_old_ptt_sl, new_sl=position.stop_loss, executed=False,
+                                    details={"would_defer": _ptd_dec.would_defer,
+                                             "giveback_r": _ptd_dec.giveback_r,
+                                             "favorable_r": _ptd_dec.favorable_r,
+                                             "trend_aligned": _ptd_aligned})
+                        except Exception as _ptd_exc:  # noqa: BLE001 — observe 실패 무해(트레일 이미 실행)
+                            logger.debug("pre_tp_trail_defer observe skip %s: %s", symbol, _ptd_exc)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("pre_tp_profit_trail failed %s: %s", symbol, exc)
 
