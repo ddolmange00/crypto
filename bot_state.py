@@ -10,7 +10,7 @@ bot.py 가 4500+ 줄로 비대해져 분할하는 과정의 키스톤. BotState 
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
 from engine.time_utils import iso_now_kst
@@ -38,6 +38,8 @@ class BotState:
     settings: Any = None
     risk_engine: Any = None
     executor: Any = None
+    journal: Any = None                          # TradeJournal 싱글톤 — executor 와 WS observe-게이트가
+                                                 # 공유(동일 인스턴스=동일 lock → 동시 append 결정적 안전)
     scanner: Any = None
     notifier: Any = None
     bot: Any = None

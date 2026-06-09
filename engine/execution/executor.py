@@ -29,6 +29,7 @@ from engine.risk.stop_floor import (
     is_stop_floor_enabled,
 )
 from engine.execution import low_vol_entry_gate
+from engine.execution import over_extension_gate
 from engine.execution.entry_reprice import (  # IMP-372
     evaluate_entry_reprice,
     is_enabled as entry_reprice_enabled,
@@ -44,9 +45,6 @@ from engine.risk.risk_engine import RiskContext, RiskDecision, RiskEngine
 from engine.policy.tier_policy_resolver import TierPolicy, resolve_tier_policy
 from engine.signal.grade import classify_grade, grade_resolves_to_style
 from engine.signal.seq_quality import (
-    ENTER_LIMIT,
-    ENTER_LIMIT_CONSERVATIVE,
-    ENTER_NOW,
     QUEUE_PULLBACK,
     SKIP,
     compute_signal_health,
@@ -385,6 +383,87 @@ class Executor:
             raise
         except Exception:  # noqa: BLE001 — 예기치 못한 런타임 이상만 legacy(raw score) 방어 폴백
             _gate_score = float(signal.analysis_score)
+
+        # G-REVERSAL 진입게이트 (주인님 2026-06-08): 신호 방향이 감지된 추세전환과 반대면 차단.
+        # 결정론(LLM무관, classify_trend_reversal). regime_side_gate(steady-state)가 못 잡는
+        # 전환 *초기*(아직 하락 라벨이나 bullish_flip 시작)에 숏 지속 → 큰 손실 교정. 보수적
+        # (confirmed+conf 임계). 모드 off/observe/enforce. ⚠️ 핵심 안전게이트와 달리 *additive
+        # 보호* → 게이트 버그가 전 진입을 멈추지 않게 fail-OPEN(loud ERROR + 진입 허용=게이트
+        # 이전 동작). 0-A: 조용한 마스킹 아님(ERROR 표면화). classify=결정론·테스트(데이터부족→allow).
+        try:
+            from engine.execution.reversal_entry_gate import (
+                reversal_entry_gate_mode as _rev_mode,
+                evaluate_reversal_entry_gate as _rev_eval,
+            )
+            if _rev_mode() != "off":
+                _rev = _rev_eval(signal, snapshot)
+                if _rev.would_block:
+                    _rev_ev = {
+                        "symbol": signal.symbol, "side": signal.side,
+                        "block_layer": "reversal_entry", "reason": _rev.reason,
+                        "direction": _rev.direction, "horizon": _rev.horizon,
+                        "kind": _rev.kind, "confidence": _rev.confidence,
+                        "enforced": _rev.blocks, "entry_price": signal.entry_price,
+                        "trade_style": signal.trade_style, "tier": tier_policy.tier,
+                    }
+                    if self._journal is not None:
+                        try:
+                            self._journal.append_event(
+                                "signal_blocked" if _rev.blocks else "reversal_gate_observe",
+                                _rev_ev,
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
+                    if _rev.blocks:
+                        self._log_blocked_shadow_opportunity(
+                            signal, reason=_rev.reason, source="reversal_entry_gate",
+                            grade="C", tier_policy=tier_policy, snapshot=snapshot,
+                        )
+                        return ExecutionReport(
+                            status="blocked", symbol=signal.symbol,
+                            reason=_rev.reason, grade="C",
+                        )
+        except Exception as _rev_exc:  # noqa: BLE001 — additive 보호: fail-OPEN(진입 허용)+loud
+            logger.error("[reversal_entry_gate] gate error (fail-open, entry allowed): %s", _rev_exc)
+
+        # S/R 인식 진입게이트 (주인님 2026-06-08): 주요 지지선에 숏(불트랩) / 주요 저항선에 롱
+        # 차단 = "지지선엔 롱, 저항선엔 숏"(고수). 검증된 key_levels(strength≥4=PDL/PWL 주요만).
+        # additive 보호 → fail-OPEN(게이트 버그가 전 진입 정지 금지). 0-A: ERROR 표면화.
+        try:
+            from engine.execution.support_resistance_gate import (
+                sr_entry_gate_mode as _sr_mode,
+                evaluate_sr_entry_gate as _sr_eval,
+            )
+            if _sr_mode() != "off":
+                _sr = _sr_eval(signal, snapshot)
+                if _sr.would_block:
+                    _sr_ev = {
+                        "symbol": signal.symbol, "side": signal.side,
+                        "block_layer": "sr_entry", "reason": _sr.reason,
+                        "level_type": _sr.level_type, "level_price": _sr.level_price,
+                        "distance_pct": _sr.distance_pct, "enforced": _sr.blocks,
+                        "entry_price": signal.entry_price, "trade_style": signal.trade_style,
+                        "tier": tier_policy.tier,
+                    }
+                    if self._journal is not None:
+                        try:
+                            self._journal.append_event(
+                                "signal_blocked" if _sr.blocks else "sr_gate_observe",
+                                _sr_ev,
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
+                    if _sr.blocks:
+                        self._log_blocked_shadow_opportunity(
+                            signal, reason=_sr.reason, source="support_resistance_gate",
+                            grade="C", tier_policy=tier_policy, snapshot=snapshot,
+                        )
+                        return ExecutionReport(
+                            status="blocked", symbol=signal.symbol,
+                            reason=_sr.reason, grade="C",
+                        )
+        except Exception as _sr_exc:  # noqa: BLE001 — additive 보호: fail-OPEN(진입 허용)+loud
+            logger.error("[support_resistance_gate] gate error (fail-open, entry allowed): %s", _sr_exc)
 
         # 자연흐름 untangle Step 2 (IMP-255): setup_quality 독립 게이트.
         # 검증 프로필 보유 엔진 → 게이트 점수를 셋업 조건충족도(cond_sat, side-neutral)로 교체 +
@@ -919,6 +998,54 @@ class Executor:
                     "low_vol_entry_gate eval failed %s: %s",
                     getattr(signal, "symbol", "?"), exc,
                 )
+
+        # ⭐ over_extension_gate (주인님 2026-06-08): FOMO 끝자락 진입 차단(2-factor: geometry×flow).
+        # ~175 시나리오 종합 — geometry 만으론 추세시작도 막힘 → flow(CVD/OI/RVOL/TFI/HTF) 동반판정.
+        # default ON observe(행동무변경, ext_score+컴포넌트 journal=calibration SSOT). enforce 는 cohort 후.
+        if over_extension_gate.is_enabled() and snapshot is not None:
+            try:
+                _oev = over_extension_gate.evaluate_from_signal(signal, snapshot)
+                if _oev is not None:
+                    _oe_mode = over_extension_gate.mode()
+                    if self._journal is not None:
+                        try:
+                            self._journal.append_event(
+                                "over_extension_observe",
+                                {
+                                    "symbol": signal.symbol,
+                                    "engine": getattr(signal, "engine_name", "") or "",
+                                    "trade_style": getattr(signal, "trade_style", "") or "",
+                                    "decision_id": getattr(signal, "decision_id", "") or "",
+                                    "side": signal.side,
+                                    "mode": _oe_mode,
+                                    "would_action": _oev.action,
+                                    "ext_score": round(_oev.ext_score, 4),
+                                    "flow_confirm": round(_oev.flow_confirm, 4),
+                                    "flow_strong": _oev.flow_strong,
+                                    "hardcap": _oev.hardcap,
+                                    "geometry": _oev.geometry_components,
+                                    "flow": _oev.flow_components,
+                                    "reason": _oev.reason,
+                                },
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
+                    # observe = 행동 무변경. enforce 일 때만 적용: block / (size_down|queue_pullback)=축소.
+                    if _oe_mode == "enforce":
+                        if _oev.action == "block":
+                            self._log_blocked_shadow_opportunity(
+                                signal, reason=_oev.reason, source="over_extension_gate",
+                                grade=grade_decision.grade, tier_policy=tier_policy, snapshot=snapshot,
+                            )
+                            return ExecutionReport(
+                                status="blocked", symbol=signal.symbol,
+                                reason=f"over_extension: {_oev.reason}", grade=grade_decision.grade,
+                            )
+                        if _oev.action in ("size_down", "queue_pullback"):
+                            lves_size_mult = min(lves_size_mult, _oev.size_mult)
+            except Exception as _oe_exc:  # noqa: BLE001 — additive: 실패해도 진입 흐름 무영향
+                logger.debug("over_extension_gate eval failed %s: %s",
+                             getattr(signal, "symbol", "?"), _oe_exc)
 
         # ⭐ P0 (2026-05-29) — Fee-adjusted 손익분기 승률 게이트.
         # 신호 RR + 수수료로 손익분기 승률 p* 산출, 상한 초과 시 진입 SKIP.

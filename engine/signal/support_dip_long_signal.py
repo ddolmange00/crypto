@@ -14,12 +14,14 @@ Risk:
   - TP2 = min(entry + 2.5R, nearest_resistance)   (R = entry − SL)
 
 trade_style="scalp" (역추세 = 타이트 관리). engine_name="SupportDipLong".
-default OFF (신규·미검증) — `CRYPTO_SUPPORT_DIP_LONG_ENABLED=1` 로 활성(paper 관측).
+default ON (코드) — `CRYPTO_SUPPORT_DIP_LONG_ENABLED` (paper 관측). 하락추세 block_long 면제
+(`CRYPTO_SUPPORT_DIP_BYPASS_BEAR_BLOCK` default ON, *방향성 bear 차단만* — 비방향 안전블록은 유지).
+capitulation(falling-knife) 진입은 별도 차단(Codex 2026-06-08, 5y 데이터).
 """
 from __future__ import annotations
 
 import os
-from typing import Any, List, Optional
+from typing import Any, Optional
 
 from engine.analysis.confluence import analyze_snapshot
 from engine.analysis.key_levels import analyze_key_levels
@@ -64,11 +66,50 @@ def _sl_atr_factor() -> float:
         return 0.5
 
 
+_FALSE_SET = ("0", "false", "no", "off", "")
+
+
 def is_enabled() -> bool:
-    """default OFF — 신규 역추세 엔진. paper 관측 후 활성."""
-    return os.environ.get("CRYPTO_SUPPORT_DIP_LONG_ENABLED", "1").strip().lower() not in (
-        "0", "false", "no", "off", "",
-    )
+    """default ON(코드) — 역추세 dip-buy. paper 관측 중. (docstring 과거 'OFF' = drift, 코드 기준 ON.)"""
+    return os.environ.get("CRYPTO_SUPPORT_DIP_LONG_ENABLED", "1").strip().lower() not in _FALSE_SET
+
+
+def _bypass_bear_block() -> bool:
+    """regime block_long(하락추세 차단) 면제 여부. default ON.
+
+    근본 버그(4-agent anatomy 2026-06-08 + 라이브 BTC/SOL 출혈): 이 엔진은 *하락추세+주요지지선
+    dip-buy* 가 목적인데, 기존 첫 줄 `if analysis.block_long: return None` 이 바로 그 하락추세
+    (confluence REGIME_BEAR high/med·MTF BEAR_ALIGNED/DEAD_CAT)에서 self-abort → 설계 목적 자체를
+    무력화. 즉 "진짜 롱자리(지지반등)인데 하락추세라 차단"되어 그 자리에 숏만 치던 원인.
+
+    안전: 이 엔진의 자체 4중 confluence(1h 하락추세 + 15m 과매도 + 주요지지 강도≥4 + 15m 반전캔들
+    확정) + SL<지지선 이 block_long 보다 *엄격한* 게이트다. 5y 데이터(지지반등 롱 하락장서도 +EV,
+    고품질셀 +0.5%/trade) 뒷받침. OFF=기존 동작(self-abort). gate_policy 변경 → Codex 검증·paper 관측."""
+    return os.environ.get("CRYPTO_SUPPORT_DIP_BYPASS_BEAR_BLOCK", "1").strip().lower() not in _FALSE_SET
+
+
+def _capitulation_guard_enabled() -> bool:
+    """과매도 dip-buy 가 1h capitulation(falling-knife)이면 진입 보류. default ON (Codex S2 2026-06-08)."""
+    return os.environ.get("CRYPTO_SUPPORT_DIP_CAPIT_GUARD", "1").strip().lower() not in _FALSE_SET
+
+
+def _has_safety_block(analysis: Any) -> bool:
+    """비방향(non-directional) *안전* 하드블록 — bypass 해도 절대 면제 안 함 (Codex S1 2026-06-08).
+
+    block_long = ①방향성 bear 차단(REGIME_BEAR·MTF BEAR_ALIGNED/DEAD_CAT·market_bias.block_long)
+    + ②비방향 안전차단(hard_block = volatility.block_entry·event_risk.block_entry[stablecoin_depeg·
+    exchange_halt·systemic_risk·major_hack 등]·stand_down). bypass 는 ①만 면제하고 ②는 *항상 유지*
+    — 시스템리스크/이벤트 전면차단 중 롱 진입 누수 차단(confluence.py:281 hard_block 대응)."""
+    vol = getattr(analysis, "volatility", None)
+    if vol is not None and bool(getattr(vol, "block_entry", False)):
+        return True
+    ev = getattr(analysis, "event_risk", None)
+    if ev is not None and bool(getattr(ev, "block_entry", False)):
+        return True
+    mb = getattr(analysis, "market_bias", None)
+    if mb is not None and str(getattr(mb, "posture", "")).lower() == "stand_down":
+        return True
+    return False
 
 
 def _nearest_strong_support(report: Any, current_price: float, proximity: float) -> Optional[Any]:
@@ -103,12 +144,31 @@ class SupportDipLongEngine:
             return None
 
         analysis = analyze_snapshot(snapshot)
+        # block_long 차단 처리: bypass OFF → 기존 self-abort. bypass ON → *방향성 bear 차단만* 면제
+        # (REGIME_BEAR/MTF BEAR/DEAD_CAT — 이 엔진의 목적인 하락추세 dip-buy). 단 비방향 *안전*
+        # 하드블록(event_risk/volatility/stand_down)은 bypass 여도 항상 유지(Codex S1).
         if analysis.block_long:
-            return None
+            if not _bypass_bear_block() or _has_safety_block(analysis):
+                return None
 
-        # 1. 하락추세 (1h EMA20<EMA50)
+        # 1. 하락추세 (1h EMA20<EMA50)  ← 이 엔진은 *하락추세에서만* 발화(역추세 dip-buy)
         if trend_direction_from_candles(candles_1h, 20, 50) != "bearish":
             return None
+
+        # Codex S2 (5y 데이터): 과매도 dip-buy 가 *capitulation*(고거래량 급락=falling knife)이면
+        # 반전캔들만으론 부족 — 76.9% 추가붕괴(net -0.23%). 1h capitulation(RSI<30+vol≥2x+급락)이면
+        # 진입 보류(=SR 게이트가 그 자리 숏을 허용하는 셀과 동일). default ON, env 로 off.
+        if _capitulation_guard_enabled():
+            try:
+                # decouple: 순수 탐지 함수 직접 호출(SR 게이트 예외 flag 와 분리, Codex S2).
+                from engine.execution.support_resistance_gate import detect_capitulation_breakdown
+                if detect_capitulation_breakdown(snapshot):
+                    return None
+            except Exception as _capit_exc:  # noqa: BLE001 — 가드 실패는 fail-soft(엔진 4중 confluence
+                # +반전캔들이 base 안전장치). 단 silent 아님 — 표면화(S3 관측).
+                import logging
+                logging.getLogger(__name__).debug(
+                    "[support_dip] capitulation guard failed (ignored): %s", _capit_exc)
 
         last = candles_15m[-1]
         current_price = float(last.close)
@@ -189,9 +249,9 @@ class SupportDipLongEngine:
             trade_style="scalp",   # 역추세 = 타이트 관리
             engine_name="SupportDipLong",
             entry_factors=(
-                f"하락추세 역진입(1h EMA20<EMA50)",
+                "하락추세 역진입(1h EMA20<EMA50)",
                 f"RSI {rsi_val:.0f} 과매도(과대낙폭)",
                 f"주요 지지선 {support.level_type} {support.price:.2f}(강도{support.strength})",
-                f"15m 반전캔들 확정",
+                "15m 반전캔들 확정",
             ),
         )

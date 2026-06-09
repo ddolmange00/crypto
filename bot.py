@@ -417,6 +417,11 @@ def _apply_llm_entry_parameters_to_signal(
                 routed.stop_loss,
                 routed.take_profit_1,
             )
+        elif meta.get("reason") == "entry_param_cooldown":
+            # 쿨다운 skip 은 "결정 안 함" no-op — symbol-global decision ts 를 건드리면
+            # 동시 스레드(WS scalp)가 막 remember 한 applied ts 를 pop 해 IMP-122 fill↔decision
+            # 링크가 유실될 수 있다(Codex S2). 상태 미교란 + 로그도 생략(매 스캔 발생).
+            pass
         else:
             _consume_entry_param_decision(getattr(signal, "symbol", ""))
             if meta.get("reason") not in {"disabled"}:
@@ -566,6 +571,267 @@ def _evaluate_news_entry_gate(
             logger.warning("[news_gate] evaluation failed; blocking entry: %s", exc)
             return True, f"news_gate_error:{exc.__class__.__name__}"
         return False, ""
+
+
+def _log_macro_metrics(snapshots: List[Any]) -> None:
+    """연속 매크로 컨텍스트 시계열 로깅(관측 foundation, 비행동, record-only).
+
+    설계 wy9mvysu7: 매크로 시계열이 없어 "매크로가 crypto 결과 예측하나"를 검증조차 못 함.
+    매 스캔 1회 market-wide 매크로 컨텍스트(NASDAQ/VIX/뉴스/방향)를 data/macro_metrics.jsonl 에
+    append → 후속 예측력 검증 substrate. fail-soft: 어떤 실패도 스캔에 무영향."""
+    try:
+        snap = next((s for s in snapshots if getattr(s, "us_indices", None)), None)
+        if snap is None:
+            return
+        from engine.analysis.market_macro_context import build_macro_context
+        ctx = build_macro_context(snap)
+        rec = {
+            "ts": iso_now_kst(),
+            "macro_direction": ctx.macro_direction, "macro_strength": ctx.macro_strength,
+            "risk_regime": ctx.risk_regime, "nasdaq_pct": ctx.nasdaq_pct,
+            "sp500_pct": ctx.sp500_pct, "vix_level": ctx.vix_level, "dxy_pct": ctx.dxy_pct,
+            "news_sentiment": ctx.news_sentiment, "session_us_open": ctx.session_us_open,
+            "source": ctx.source,
+        }
+        import json as _json
+        from config.settings import PROJECT_ROOT as _ROOT
+        _p = _ROOT / "data" / "macro_metrics.jsonl"
+        with open(_p, "a", encoding="utf-8") as _f:
+            _f.write(_json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception as exc:  # noqa: BLE001 — 관측 로깅 실패는 스캔/매매에 무영향(fail-soft)
+        logger.debug("[macro_metrics] log failed (ignored): %s", exc)
+
+
+_ws_observe_journal = None
+_ws_observe_journal_lock = threading.Lock()
+
+
+def _get_ws_observe_journal(settings: Any):
+    """WS observe-게이트 이벤트 저널 — executor 와 **동일 TradeJournal 인스턴스**(공유 lock).
+
+    Codex B(2026-06-08): 별도 인스턴스 2개가 같은 파일을 append 하면 각자 lock 이라 라인
+    인터리브가 코드상 확정 차단되지 않는다(O_APPEND/PIPE_BUF 는 regular file·Python buffer
+    계층에서 보장 아님). 따라서 _state.journal(=executor 가 받은 그 인스턴스)을 재사용해
+    **동일 threading.Lock** 으로 직렬화 → 동시 append 결정적 안전. _state.journal 미가용(이론상
+    execute=False 경로 등)일 때만 같은 경로의 fallback 인스턴스를 만든다(이 경우엔 WS 진입 자체가
+    없어 동시성 무관)."""
+    shared = getattr(_state, "journal", None)
+    if shared is not None:
+        return shared
+    global _ws_observe_journal
+    if _ws_observe_journal is None:
+        with _ws_observe_journal_lock:
+            if _ws_observe_journal is None:
+                from engine.review.trade_journal import TradeJournal
+                _ws_observe_journal = TradeJournal(settings.journal_path)
+    return _ws_observe_journal
+
+
+def _log_ws_gate_observe(signal: Any, ws_snap: Any, settings: Any) -> Optional[str]:
+    """WS-scalp 진입에 reversal/SR 진입게이트를 적용(observe 기록 + enforce 차단).
+
+    coverage 편향 해소(주인님 2026-06-08 #2): reversal/SR 게이트는 executor.execute_signal(snapshot)
+    *안에서만* 동작한다. WS-scalp 경로는 execute_signal 에 snapshot 을 안 넘겨(ctx만) 두 게이트가
+    통째 skip → observe 데이터가 'scan 경로 진입'만 담겨 편향된다(enforce 판정이 WS 진입을 못 봄).
+
+    이 헬퍼는 WS 경로에서 두 게이트를 executor 와 동일 포맷으로 직접 호출:
+      - would_block → observe/blocked 이벤트를 같은 journal 에 기록(source="ws_scalp" 마커로 경로 구분),
+      - enforce 모드에서 blocks → 차단 사유(str) 반환(scan 경로와 동일하게 WS 진입 skip),
+      - observe 모드 → 항상 None(기록만, 비행동) → 무편향 관측.
+
+    executor 와 동일한 *additive 보호*: 게이트 예외는 fail-OPEN(loud ERROR + 진입 허용). 즉 observe
+    모드에서는 byte-identical 무영향(로깅만), enforce 모드에서만 scan 경로와 정합하게 차단.
+    반환: 차단 사유(str) | None(허용)."""
+    journal = None
+    try:
+        journal = _get_ws_observe_journal(settings)
+    except Exception as exc:  # noqa: BLE001 — 저널 생성 실패해도 게이트 평가/차단은 계속
+        logger.debug("[WS-SCALP][gate-observe] journal init failed (ignored): %s", exc)
+
+    block_reason: Optional[str] = None
+
+    # G-REVERSAL (추세전환 역방향 진입 차단) — executor reversal_entry_gate 와 동일 포맷.
+    try:
+        from engine.execution.reversal_entry_gate import (
+            reversal_entry_gate_mode as _rev_mode,
+            evaluate_reversal_entry_gate as _rev_eval,
+        )
+        if _rev_mode() != "off":
+            _rev = _rev_eval(signal, ws_snap)
+            if _rev.would_block:
+                if journal is not None:
+                    try:
+                        journal.append_event(
+                            "signal_blocked" if _rev.blocks else "reversal_gate_observe",
+                            {
+                                "symbol": signal.symbol, "side": signal.side,
+                                "block_layer": "reversal_entry", "reason": _rev.reason,
+                                "direction": _rev.direction, "horizon": _rev.horizon,
+                                "kind": _rev.kind, "confidence": _rev.confidence,
+                                "enforced": _rev.blocks, "entry_price": signal.entry_price,
+                                "trade_style": getattr(signal, "trade_style", None),
+                                "source": "ws_scalp",
+                            },
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                if _rev.blocks:
+                    block_reason = _rev.reason
+    except Exception as _rev_exc:  # noqa: BLE001 — additive 보호: fail-OPEN(진입 허용)+loud
+        logger.error("[WS-SCALP][reversal_entry_gate] gate error (fail-open): %s", _rev_exc)
+
+    # reversal 이 enforce-block 이면 즉시 반환(executor 와 동일: 첫 차단에서 return).
+    if block_reason is not None:
+        return block_reason
+
+    # S/R 인식 진입게이트 — executor support_resistance_gate 와 동일 포맷.
+    try:
+        from engine.execution.support_resistance_gate import (
+            sr_entry_gate_mode as _sr_mode,
+            evaluate_sr_entry_gate as _sr_eval,
+        )
+        if _sr_mode() != "off":
+            _sr = _sr_eval(signal, ws_snap)
+            if _sr.would_block:
+                if journal is not None:
+                    try:
+                        journal.append_event(
+                            "signal_blocked" if _sr.blocks else "sr_gate_observe",
+                            {
+                                "symbol": signal.symbol, "side": signal.side,
+                                "block_layer": "sr_entry", "reason": _sr.reason,
+                                "level_type": _sr.level_type, "level_price": _sr.level_price,
+                                "distance_pct": _sr.distance_pct, "enforced": _sr.blocks,
+                                "entry_price": signal.entry_price,
+                                "trade_style": getattr(signal, "trade_style", None),
+                                "source": "ws_scalp",
+                            },
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                if _sr.blocks:
+                    block_reason = _sr.reason
+    except Exception as _sr_exc:  # noqa: BLE001 — additive 보호: fail-OPEN(진입 허용)+loud
+        logger.error("[WS-SCALP][support_resistance_gate] gate error (fail-open): %s", _sr_exc)
+
+    return block_reason
+
+
+_ws_alt_observe_tls = threading.local()
+
+
+class _WSAltObserveLogFilter(logging.Filter):
+    """WS aux-observe 중 *현재 스레드*의 alt_gate INFO BLOCK 로그를 억제.
+
+    Codex S2(2026-06-08): evaluate_alt_gate 는 차단 시 내부적으로 `[alt_gate] BLOCK` INFO 를
+    찍는다. WS observe 호출이 이를 트리거하면 로그기반 소비자(signal_block_funnel·dashboard
+    load_crypto_gates·threshold_advisor.collect_gate_stats)가 WS 관측을 *실제 scan 차단*으로
+    오인 카운트한다. 스레드로컬 플래그로 WS consumer 스레드의 관측 호출 동안만 억제 →
+    동시 실행되는 scan 스레드의 정상 alt_gate 로그는 영향 없음(스레드 격리)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:  # noqa: A003
+        return not getattr(_ws_alt_observe_tls, "active", False)
+
+
+_ws_alt_observe_filter_attached = False
+
+
+def _ensure_ws_alt_observe_filter() -> None:
+    global _ws_alt_observe_filter_attached
+    if not _ws_alt_observe_filter_attached:
+        logging.getLogger("engine.signal.alt_gate").addFilter(_WSAltObserveLogFilter())
+        _ws_alt_observe_filter_attached = True
+
+
+def _log_ws_aux_gate_observe(signal: Any, ws_snap: Any, settings: Any) -> None:
+    """WS-scalp 진입에 scan 경로 게이트(news/alt/micro/ADX)를 OBSERVE 적용 (주인님 2026-06-08 #3).
+
+    이 게이트들은 scan 진입루프(bot.py ~2380-2530)에선 enforce(차단)되지만 WS-scalp 경로엔 누락 →
+    WS 진입이 scan 이 막을 셋업을 통과해 engine_profile/conviction 학습을 오염시킨다(검증게이트
+    재감사 S2). #3 'observe 배선': WS 경로에서 각 게이트를 평가해 would-block 을 journal 에 기록
+    (source=ws_scalp)하되 *행동은 안 한다*(관측 데이터 수집 → 후속 enforce 판정 근거 = vetting 규율).
+
+    전부 fail-soft(관측 실패가 진입 흐름 무영향) + observe(절대 차단 안 함). cross_engine_filter 는
+    candidates(전체 신호셋) 필요 → WS 단일신호 경로엔 부적용(제외). reversal/SR 은 _log_ws_gate_observe
+    가 이미 커버."""
+    journal = None
+    try:
+        journal = _get_ws_observe_journal(settings)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[WS-SCALP][aux-observe] journal init failed (ignored): %s", exc)
+
+    def _emit(evt: str, payload: dict) -> None:
+        if journal is None:
+            return
+        try:
+            journal.append_event(evt, {**payload, "source": "ws_scalp"})
+        except Exception:  # noqa: BLE001
+            pass
+
+    _ep = getattr(signal, "entry_price", None)
+
+    # news gate (enabled 시에만 내부에서 would-block 판정; disabled 면 (False,""))
+    try:
+        _nb, _nr = _evaluate_news_entry_gate(signal)
+        if _nb:
+            _emit("news_gate_observe", {
+                "symbol": signal.symbol, "side": signal.side,
+                "block_layer": "news_gate", "reason": _nr, "entry_price": _ep,
+            })
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[WS-SCALP][news_gate observe] %s", exc)
+
+    # alt gate (BTC 기준 snapshot 필요 — 캐시에서 조회). Codex S2: 내부 [alt_gate] BLOCK INFO 로그가
+    # 로그기반 차단 카운터를 오염시키므로 이 스레드의 관측 호출 동안만 억제(스레드로컬).
+    try:
+        from engine.signal.alt_gate import evaluate_alt_gate
+        _ensure_ws_alt_observe_filter()
+        with _last_snapshots_lock:
+            _btc = _last_snapshots.get("BTCUSDT")
+        _ws_alt_observe_tls.active = True
+        try:
+            _ar = evaluate_alt_gate(signal, ws_snap, _btc)
+        finally:
+            _ws_alt_observe_tls.active = False
+        if not _ar.passed:
+            _emit("alt_gate_observe", {
+                "symbol": signal.symbol, "side": signal.side,
+                "block_layer": "alt_gate", "reason": getattr(_ar, "block_reason", ""),
+                "kind": getattr(_ar, "block_kind", ""), "tier": getattr(_ar, "tier", ""),
+                "entry_price": _ep,
+            })
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[WS-SCALP][alt_gate observe] %s", exc)
+
+    # micro hard-block
+    try:
+        _micro_data = getattr(ws_snap, "microstructure", None)
+        if _micro_data:
+            from engine.signal.tiered_micro_scorer import check_micro_hard_block
+            from engine.signal.tier_classifier import classify_symbol_tier
+            _mt = classify_symbol_tier(signal.symbol)
+            if check_micro_hard_block(_micro_data, _mt, signal.side):
+                _emit("micro_gate_observe", {
+                    "symbol": signal.symbol, "side": signal.side,
+                    "block_layer": "micro_gate", "tier": _mt,
+                    "reason": "OBI/funding reverse hardblock", "entry_price": _ep,
+                })
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[WS-SCALP][micro_gate observe] %s", exc)
+
+    # ADX 하드블록 (BTC 전용 등 tier-aware)
+    try:
+        from engine.signal.tier_entry_filter import check_adx_tier
+        from engine.signal.tier_classifier import classify_symbol_tier as _cts
+        _at = _cts(signal.symbol)
+        _ab, _asd, _arsn = check_adx_tier(ws_snap, _at)
+        if _ab:
+            _emit("adx_gate_observe", {
+                "symbol": signal.symbol, "side": signal.side,
+                "block_layer": "adx_gate", "tier": _at, "reason": _arsn, "entry_price": _ep,
+            })
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[WS-SCALP][adx_gate observe] %s", exc)
 
 
 def _ingest_news_gate_events_from_snapshots(snapshots: List[Any]) -> int:
@@ -940,7 +1206,7 @@ def handle_diagnose(_msg: dict) -> str:
     5. 데드락 감지 (1시간+ 매매 0 + 게이트 차단 ≥ N)
     """
     import os
-    from datetime import datetime, timezone, timedelta
+    from datetime import datetime, timezone
 
     lines = ["🔍 <b>시스템 진단</b>\n"]
     issues = []
@@ -962,7 +1228,7 @@ def handle_diagnose(_msg: dict) -> str:
                     r.get("symbol") for r in risk
                     if isinstance(r, dict) and abs(float(r.get("positionAmt", 0) or 0)) > 0
                 }
-                lines.append(f"<b>포지션 (메모리 vs testnet)</b>")
+                lines.append("<b>포지션 (메모리 vs testnet)</b>")
                 lines.append(f"• 메모리: {sorted(mem_syms) or '없음'}")
                 lines.append(f"• testnet: {sorted(live_syms) or '없음'}")
                 only_mem = mem_syms - live_syms
@@ -987,7 +1253,7 @@ def handle_diagnose(_msg: dict) -> str:
             live_bal = client.get_account_balance("USDT")
             mem_bal = broker.cash_balance
             lines.append("")
-            lines.append(f"<b>잔고</b>")
+            lines.append("<b>잔고</b>")
             lines.append(f"• 메모리: {mem_bal:,.2f} USDT")
             lines.append(f"• testnet: {live_bal:,.2f} USDT" if live_bal else "• testnet: 조회 실패")
             if live_bal and abs(mem_bal - live_bal) > 1.0:
@@ -1091,14 +1357,14 @@ def handle_gate_stats(_msg: dict) -> str:
             f"차단 0건 — 게이트 통과 정상 or 신호 자체 없음"
         )
 
-    out = [f"📊 <b>게이트 차단 통계</b>", f"(최근 {len(lines)} 라인 분석)\n"]
+    out = ["📊 <b>게이트 차단 통계</b>", f"(최근 {len(lines)} 라인 분석)\n"]
     total = sum(blocks.values())
     for gate, n in blocks.most_common(10):
         pct = n / total * 100
         out.append(f"• <code>{gate}</code>: <b>{n}건</b> ({pct:.0f}%)")
     out.append(f"\n총 차단: {total}건")
-    out.append(f"\n💡 통과율 높이려면 /ai_status 로 신호 빈도 확인 후 임계 조정 검토.")
-    out.append(f"   (임계값 변경은 §0-A 데이터 근거 필요 — IMP-097 트랙)")
+    out.append("\n💡 통과율 높이려면 /ai_status 로 신호 빈도 확인 후 임계 조정 검토.")
+    out.append("   (임계값 변경은 §0-A 데이터 근거 필요 — IMP-097 트랙)")
     return "\n".join(out)
 
 
@@ -1860,6 +2126,7 @@ def _run_scan_once_impl() -> Optional[str]:
 
     _refresh_shadow_opportunities(snapshots)
     _ingest_news_gate_events_from_snapshots(snapshots)
+    _log_macro_metrics(snapshots)   # 연속 매크로 시계열 관측(record-only, fail-soft)
 
     # IMP-223B Slice3: maker shadow pending → 최신 1m 캔들로 would_fill/expire backfill (측정 전용).
     try:
@@ -2799,7 +3066,6 @@ def _run_scan_once_impl() -> Optional[str]:
                 signal.symbol,
             )
 
-        from engine.execution.executor import Executor
         report = executor.execute_signal(
             signal, context,
             bias=daily_bias_report,
@@ -2875,7 +3141,6 @@ def _ws_kline_consumer() -> None:
     """
     import queue as _queue
     import dataclasses as _dc
-    from engine.ws.candle_buffer import WSCandleBuffer
     from engine.signal.multi_tf import Scalp1mSignalEngine, Scalp3mSignalEngine
     from engine.signal.multi_tf.scalp_1m_alma_signal import Scalp1mAlmaSignalEngine
     from engine.signal.multi_tf_confluence import combine_multi_tf_signals
@@ -3073,6 +3338,26 @@ def _ws_kline_consumer() -> None:
                 logger.warning("[WS-SCALP] orphan guard unexpected error — fail-closed skip %s: %s", symbol, _orph_exc)
                 _consume_entry_param_decision(symbol)
                 continue
+
+        # reversal/SR 진입게이트 (주인님 2026-06-08 #2): WS-scalp 는 execute_signal 에 snapshot 을
+        # 안 넘겨 두 게이트가 통째 skip → observe 데이터가 scan 진입만 담겨 편향된다. 여기서 직접
+        # 평가해 같은 journal 에 observe/blocked 기록(source="ws_scalp"). observe 모드면 비행동(로깅만,
+        # 무편향 관측), enforce 모드면 scan 경로와 정합하게 차단(skip). additive 보호=헬퍼 내부 fail-OPEN.
+        try:
+            _ws_gate_block = _log_ws_gate_observe(signal, ws_snap, settings)
+            if _ws_gate_block is not None:
+                logger.info("[WS-SCALP] entry-gate block — skip %s (%s)", symbol, _ws_gate_block)
+                _consume_entry_param_decision(symbol)
+                continue
+        except Exception as _ws_gate_exc:  # noqa: BLE001 — observe/additive: 실패해도 진입 흐름 무영향
+            logger.error("[WS-SCALP] entry-gate observe failed (ignored): %s", _ws_gate_exc)
+
+        # #3 (주인님 2026-06-08) observe 배선: scan 경로 게이트(news/alt/micro/ADX)를 WS 경로에도
+        # 관측 적용 → WS 진입이 scan 이 막을 셋업을 통과해 학습 오염시키는 갭의 데이터 수집(비차단).
+        try:
+            _log_ws_aux_gate_observe(signal, ws_snap, settings)
+        except Exception as _ws_aux_exc:  # noqa: BLE001 — observe-only: 실패해도 진입 무영향
+            logger.debug("[WS-SCALP] aux-gate observe failed (ignored): %s", _ws_aux_exc)
 
         # 리스크 컨텍스트 + 실행
         if executor is None or broker is None or risk_engine is None:
@@ -3885,7 +4170,9 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
                                     # (stale guard 엄격화=opened_at 대조는 2d 후속.)
                                     _proposal = _orch.pop_ready_proposal(_sym, _pside, _pos)
                                     _result = (
-                                        _orch.apply_proposal(_proposal, _pos)
+                                        # current_price=검증된 live mark(>0 보장, 3999-4001) →
+                                        # SL wrong-side 가드(S1)가 즉시청산 유발 SL 거부.
+                                        _orch.apply_proposal(_proposal, _pos, current_price=_cur_for_llm)
                                         if _proposal is not None else None
                                     )
                                     _orch.enqueue_position_eval(_pos, **_eval_kwargs)
@@ -4390,6 +4677,7 @@ def main() -> None:
 
     broker = None
     executor = None
+    journal = None
     risk_engine = None
     if execute:
         if _paper_mode:
@@ -4463,6 +4751,7 @@ def main() -> None:
         _state.broker = broker
         _state.risk_engine = risk_engine
         _state.executor = executor
+        _state.journal = journal   # WS observe-게이트가 executor 와 동일 TradeJournal 인스턴스 공유(공유 lock)
         _state.notifier = notifier
         _state.bot = bot
         _state.trade_logger = trade_logger_instance

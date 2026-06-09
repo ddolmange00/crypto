@@ -16,14 +16,21 @@ _NOW = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
 _PATCH = "engine.signal.support_dip_long_signal.analyze_snapshot"
 
 
-def _mock_analysis(block_long=False, score=50, sltp_mult=1.0):
+def _mock_analysis(block_long=False, score=50, sltp_mult=1.0, safety_block=False):
     vol = MagicMock()
     vol.sltp_multiplier = sltp_mult
+    vol.block_entry = safety_block
+    ev = MagicMock()
+    ev.block_entry = safety_block
+    mb = MagicMock()
+    mb.posture = "stand_down" if safety_block else "neutral"
     a = MagicMock()
     a.verdict = "NEUTRAL"
     a.score = score
     a.reasons = ()
     a.volatility = vol
+    a.event_risk = ev
+    a.market_bias = mb
     a.block_long = block_long
     a.block_short = False
     return a
@@ -83,8 +90,8 @@ def _snapshot(c15=None, c1h=None, c1d=None):
     )
 
 
-def _run(snap, block_long=False):
-    with patch(_PATCH, return_value=_mock_analysis(block_long=block_long)):
+def _run(snap, block_long=False, safety_block=False):
+    with patch(_PATCH, return_value=_mock_analysis(block_long=block_long, safety_block=safety_block)):
         return SupportDipLongEngine().evaluate(snap)
 
 
@@ -121,8 +128,24 @@ def test_no_fire_without_strong_support():
     assert _run(_snapshot(c1d=_c1d(pdl=85.0))) is None
 
 
-def test_no_fire_when_block_long():
+def test_block_long_bypassed_by_default(monkeypatch):
+    # 버그수정(2026-06-08): bypass default ON → 하락추세 block_long 이어도 자체 4중 confluence 로 발화
+    # (이 엔진의 목적=하락추세 지지반등 dip-buy. block_long self-abort 가 그 목적을 무력화하던 버그).
+    monkeypatch.delenv("CRYPTO_SUPPORT_DIP_BYPASS_BEAR_BLOCK", raising=False)
+    sig = _run(_snapshot(), block_long=True)
+    assert sig is not None and sig.side == "long"
+
+
+def test_block_long_honored_when_bypass_off(monkeypatch):
+    # 롤백 경로: bypass OFF → 기존 동작(block_long 이면 self-abort).
+    monkeypatch.setenv("CRYPTO_SUPPORT_DIP_BYPASS_BEAR_BLOCK", "0")
     assert _run(_snapshot(), block_long=True) is None
+
+
+def test_safety_hard_block_preserved_even_with_bypass(monkeypatch):
+    # Codex S1: bypass ON 이어도 비방향 안전블록(event_risk/volatility/stand_down)은 *유지* → self-abort.
+    monkeypatch.delenv("CRYPTO_SUPPORT_DIP_BYPASS_BEAR_BLOCK", raising=False)
+    assert _run(_snapshot(), block_long=True, safety_block=True) is None
 
 
 def test_no_fire_insufficient_candles():
