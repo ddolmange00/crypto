@@ -104,6 +104,59 @@ def _mistake_block(briefing: dict) -> str:
     )
 
 
+def _opportunity_miss_block(briefing: dict) -> str:
+    """기회 포착 미스 패널 — 차단 신호 중 '쳤으면 좋았을'(would net 양수) + 어느 기준값에 얼마나
+    부족 + borderline이면 배율↓/비중↓ 발전방향(advisory). read-only — 행동 무변경."""
+    om = (briefing or {}).get("opportunity_miss") or {}
+    if not om or not om.get("n_closed_blocked"):
+        return ""
+    nm = om.get("n_missed_profitable", 0)
+    ov = om.get("overall_verdict") or {}
+    verdict_kr = {
+        "over_blocking": "게이트가 수익 막는 경향(재검토 신호)",
+        "correct_block": "게이트가 손실 올바로 막음",
+        "inconclusive": "차단신호 평균 EV 통계적 +아님(개별 +EV는 −EV/tail 상쇄)",
+        "accumulating": "표본 부족(판정 보류)",
+    }.get(ov.get("verdict"), ov.get("verdict") or "?")
+
+    def _miss_rows(items):
+        rows = ""
+        for m in items[:8]:
+            mg = m.get("margin")
+            margin_txt = (f"{_esc(mg['value'])}&lt;{_esc(mg['threshold'])} "
+                          f"({_esc(mg['shortfall_pct'])}% 부족)") if mg else "—"
+            rstr = _fmt(m.get("net_r"), 2) + "R" if m.get("net_r") is not None else "—"
+            rows += (f'<tr><td>{_esc(m.get("symbol"))} {_esc(m.get("side"))}</td>'
+                     f'<td><code>{_esc(m.get("gate"))}</code></td><td>{margin_txt}</td>'
+                     f'<td>{_fmt(m.get("would_net_pnl_pct"), 2)}%</td><td>{rstr}</td></tr>')
+        return rows
+
+    miss_hdr = ('<tr><th>symbol/side</th><th>차단 게이트</th><th>기준 미달(값&lt;임계)</th>'
+                '<th>놓친 net%</th><th>net R</th></tr>')
+    miss_tab = (f'<table class="bl">{miss_hdr}{_miss_rows(om.get("top_misses") or [])}</table>'
+                if nm else '<div class="muted">당일 차단 신호 중 +EV 기회 0건 — 게이트가 손실 잘 막은 날</div>')
+
+    dev = om.get("dev_suggestions") or []
+    dev_html = ""
+    if dev:
+        items = "".join(f'<li><code>{_esc(d.get("gate"))}</code> [{_esc(d.get("action"))}] '
+                        f'{_esc(d.get("recommendation"))}</li>' for d in dev[:5])
+        dev_html = (f'<div style="margin-top:10px"><b>발전방향 (advisory — 자동변경 안 함)</b>'
+                    f'<ul class="muted">{items}</ul></div>')
+
+    summ = (f'놓친 +EV 기회 <b>{nm}</b>건 (합산 가정수익 {_fmt(om.get("sum_missed_net_pct"), 2)}%, '
+            f'분석표본 {_esc(om.get("n_closed_blocked"))}) · 전체 평결: <b>{_esc(verdict_kr)}</b> · '
+            f'borderline {_esc((om.get("borderline") or {}).get("n", 0))}건')
+    return (
+        '<div class="bsec b2"><span class="blbl">📉 기회 포착 미스 (차단된 +EV 기회 · advisory)</span>'
+        f'<div class="muted" style="margin-bottom:6px">{summ}</div>'
+        f'{miss_tab}{dev_html}'
+        '<div class="muted" style="margin-top:8px">⚠️ over_blocking은 재검토 신호지 완화 지시 아님'
+        '(게이트는 tail 손실·자본점유 보호, counterfactual 미반영). shadow=horizon 가정치(실 SL/TP '
+        '경로 아님)·미청산 제외. 임계 완화 enforce는 게이트 n≥30 · Codex · 승인 후에만.</div></div>'
+    )
+
+
 def _quant_block(s: dict) -> str:
     """Codex review A-P1/A-P0/B-P2: R-distribution, streak, session, fee-drag, mgmt-action effectiveness."""
     rd = s.get("r_distribution") or {}
@@ -251,6 +304,7 @@ def build_html(date_kst: str) -> Path:
 <h1>🌅 데일리 브리핑 — {_esc(date_kst)}</h1>
 {_briefing_block(briefing)}
 {_mistake_block(briefing)}
+{_opportunity_miss_block(briefing)}
 <h2 class="rh">📓 어제 매매 회고</h2>
 <div class="meta">venue={_esc(s.get('venue'))} · net-R(reconstructor) · 손실 학습순 정렬(worst→best)</div>
 <div class="summary"><div class="big">

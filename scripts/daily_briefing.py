@@ -65,6 +65,28 @@ def _collect_mistakes(date_kst: str) -> dict:
         return {"recurring": [], "today": []}
 
 
+def _collect_opportunity_miss(date_kst: str) -> dict:
+    """기회 포착 미스 — 그날 차단 신호 중 '쳤으면 좋았을'(would net 양수) 분석(observe·fail-soft).
+
+    data/shadow_trades.jsonl 의 blocked_opportunity(차단 신호+가상결과)를 게이트별로 모아
+    놓친 +EV 기회 + 어느 기준값에 얼마나 부족(margin) + borderline이면 배율↓/비중↓ 발전방향을
+    advisory 로 산출. read-only — 주문/파라미터 무변경. 빈 데이터/import 실패 시 {}로 degrade.
+    """
+    try:
+        import sys
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from scripts.daily_opportunity_miss import (
+            build_opportunity_miss, load_blocked_opportunities,
+        )
+        recs = load_blocked_opportunities(day_kst=date_kst)
+        if not recs:
+            return {}
+        return build_opportunity_miss(recs)
+    except Exception:
+        return {}
+
+
 def collect_backlog() -> list:
     items = []
     for f in sorted(BACKLOG_DIR.glob("AB-*.md")):
@@ -94,6 +116,7 @@ def build(date_kst: str) -> dict:
         plan = m.get("_today_plan", "") if isinstance(m.get("_today_plan"), str) else ""
     backlog = collect_backlog()
     mistakes = _collect_mistakes(date_kst)
+    opportunity_miss = _collect_opportunity_miss(date_kst)
     # _briefing / _phase_progress are filled by the Claude briefing-author step.
     existing = {}
     bj = base / "briefing.json"
@@ -110,6 +133,7 @@ def build(date_kst: str) -> dict:
         "retro_plan": plan,
         "mistake_recurring": mistakes["recurring"],
         "mistake_today": mistakes["today"],
+        "opportunity_miss": opportunity_miss,
         "_briefing": existing.get("_briefing", ""),
         "_phase_progress": existing.get("_phase_progress", ""),
     }
