@@ -10,6 +10,7 @@ Before planning or changing code in a new session:
 
 - **Read `aibrain/` first (2026-06-06 — current operating system).** Order: `aibrain/CHARTER.md` (goals/forbidden) → `aibrain/MISSION.md` (standing self-improvement mission) → `aibrain/AUTHORITY.md` (authority-file map) → `aibrain/state/STATUS.md` (cursor) → latest `aibrain/state/JOURNAL/`. Loop: `aibrain/engine/LOOP.md`; guardrails: `aibrain/engine/POLICY.md`; approval: `aibrain/engine/APPROVAL.md`.
 - **Active backlog SSOT = `aibrain/state/backlog/` (AB-####).** `REGISTRY.md` is a frozen archive. Obsidian vault = `aibrain/`.
+- **Orientation map (read once at bootstrap): `pipeline/SESSION_EXECUTION_FLOW.md`** — a one-screen diagram of how a session executes: what is auto-loaded, which sub-agents/MCP/skills auto-route per task type, what the PreToolUse/PostToolUse hooks enforce, and the completion/after steps. (The behaviors are active regardless; this is the map.)
 - Read `pipeline/improvements/PHASE_STATUS.md` for the operational Phase board and current next-task source (`aibrain/AUTHORITY.md` points to it as Phase authority).
 - Do not infer the active Phase from `REGISTRY.md`, `HANDOFF_CODEX.md`, `CLAUDE.md`, old round reports, or any file with historical "Phase" labels.
 - If Phase labels conflict, treat `pipeline/improvements/PHASE_STATUS.md` as authoritative and consult `pipeline/improvements/PHASE_FILE_INDEX.md` for which files are processed, reference-only, or backlog.

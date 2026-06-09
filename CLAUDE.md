@@ -558,6 +558,38 @@ CRYPTO_AINC_LLM_RESPONSE_LOG_ENABLED=1        # S2-3 루프봉합 — 실행된 
                                              # response_log 를 source=='static' 으로 필터 + LLM 은
                                              # ai_native_actions.jsonl 별도 read → double-count 0.
                                              # =0 이면 LLM 액션 미기록(history 는 정적 액션만 = 기존 동작 롤백).
+
+# 청산 게이트 정교화 (2026-06-09, session_2230) — pre-TP 이익트레일 'trend-alive 보류'
+CRYPTO_PRE_TP_TRAIL_DEFER_MODE=observe        # off|observe|enforce. default observe. 데이터(210 closes):
+                                             # Day15m swing TRAILING_SL 14/18 이 pre_tp_profit_trail(TP1전)
+                                             # 트레일에서 발생 — MFE 1.40%→실현 +0.33%(1.07%p 반납),청산후
+                                             # +0.89%(120m) 추세지속 = winner 조기절단. pre_tp_trail_defer
+                                             # 가 adaptive_time_stop RUNNER 판정(trend_aligned∧fav_r≥proof∧
+                                             # giveback≤cap) 이식해 트레일이 러너 조기절단하는지 판정.
+                                             # observe=PRE_TP_TRAIL_DEFER_OBSERVE 기록만(트레일 정상=행동
+                                             # 무변경, Codex S0/S1=0). enforce(미배선)=trend-alive 면 trail
+                                             # skip — cohort(n≥30)+Codex(청산=codex_required)+peak-provenance
+                                             # 가드 후에만. codex_required. reason='trend_alive_defer'=러너컷후보.
+CRYPTO_PRE_TP_TRAIL_DEFER_PROOF_R=0.5         # RUNNER 입증 최소 favorable_r (ats CRYPTO_ATS_PROOF_R 와 동일 기본).
+CRYPTO_PRE_TP_TRAIL_DEFER_GIVEBACK_R=0.5      # peak 대비 되돌림 허용(초과=EXHAUSTION=보류안함). ats 와 동일 기본.
+# (정합성 동시수정) load_recent_responses(LLM 작업기억 history)가 이제 executed=False(observe) 행 제외
+# — *_OBSERVE counterfactual 이 'RECENT DECISION HISTORY'로 새던 누설 차단(기존 PRE_TP_GIVEBACK_OBSERVE 포함).
+
+# 뉴스 매매 통합 (2026-06-09, WORK_news_trading_integration, observe-first) — session_0830
+CRYPTO_NEWS_FEED_ENABLED=0            # N1: LiveMarketDataClient.get_snapshot 이 news_feed.get_recent_news_cached
+                                     # (전역 pool 1회 fetch+심볼필터, TTL, fail-soft)로 snapshot.news(as_dict
+                                     # tuple) 채움 → 진입 컨텍스트(engine_profile)에 decision_id 와 기록(회고
+                                     # join). =1 켜야 동작. record-only(주문 무영향). news_sentiment(float)는
+                                     # 절대 미설정(events.py 진입 리스크게이트 도먼트 유지). =0 byte-identical.
+CRYPTO_NEWS_FEED_LIMIT=8             # 스냅샷에 실을 심볼별 뉴스 건수.
+CRYPTO_NEWS_FEED_TTL_SEC=180         # news_feed 캐시 TTL(전역 pool). per-tick·per-symbol fetch 폭주 차단.
+CRYPTO_AINC_NEWS_CONTEXT_ENABLED=0   # N2(codex_required): 관리 LLM 프롬프트에 snapshot.news 재사용 주입
+                                     # (추가 fetch 0). UNTRUSTED NEWS DATA 라벨+인젝션 방어로 렌더(full 본문만,
+                                     # compact 제외). 뉴스는 LLM 제안 informs만 — sanitize_response/Safety
+                                     # Constraints 가 모든 파라미터 클램프(SL후퇴·과대거리·addon cap 불변).
+                                     # provenance=context_meta.news_seen(compact 시 미기록=거짓 차단). 효과는
+                                     # 회고(M4) 채점 후 근거+Codex+승인 시에만 enforce. =0 byte-identical.
+CRYPTO_AINC_NEWS_LIMIT=5             # 관리 프롬프트에 실을 뉴스 건수.
 ```
 
 ---
