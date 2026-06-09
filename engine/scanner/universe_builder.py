@@ -160,6 +160,17 @@ def build_universe(
 
     base = resolve_universe(tier=tier, custom_symbols=custom_symbols)
 
+    # 공유 client 1회 생성(미주입 시) — 볼륨/펀딩 fetch 가 client 캐시·재시도(_get)를 재사용해
+    # 직접 urllib N회 대비 transient fetch 드롭(네트워크 블립 중 1심볼 누락) 감소(야간 감사 후속 2026-06-09).
+    # 실패 시 None → fetch_24h_quote_volume 의 직접 urllib fallback 으로 안전 강등.
+    if client is None:
+        try:
+            from engine.scanner.binance_live_client import BinanceLiveClient
+            client = BinanceLiveClient()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("universe build: BinanceLiveClient init failed: %s", exc)
+            client = None
+
     # IMP-080 — Percentile-mode pre-pass: base 전체 거래량 수집 후 cutoff 계산.
     percentile_cutoff: Optional[float] = None
     volume_cache: dict[str, Optional[float]] = {}

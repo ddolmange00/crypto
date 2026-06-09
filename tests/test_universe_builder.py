@@ -16,6 +16,50 @@ from config.universe import (
 )
 
 
+# ── get_24h_quote_volume (client 메서드, 야간 감사 후속) ─────────────────
+def test_client_get_24h_quote_volume_parses_and_caches():
+    from engine.scanner.binance_live_client import BinanceLiveClient
+    c = BinanceLiveClient()
+    calls = {"n": 0}
+
+    def fake_get(path):
+        calls["n"] += 1
+        return {"quoteVolume": "987654.3"} if "ticker/24hr" in path else None
+
+    c._get = fake_get
+    assert c.get_24h_quote_volume("BTCUSDT") == 987654.3
+    # 2회차는 캐시 → _get 추가 호출 없음
+    assert c.get_24h_quote_volume("BTCUSDT") == 987654.3
+    assert calls["n"] == 1
+
+
+def test_client_get_24h_quote_volume_none_and_bad():
+    from engine.scanner.binance_live_client import BinanceLiveClient
+    c = BinanceLiveClient()
+    c._get = lambda path: None
+    assert c.get_24h_quote_volume("X") is None          # _get None
+    c._get = lambda path: {"noVol": 1}
+    assert c.get_24h_quote_volume("Y") is None           # quoteVolume 키 부재
+    c._get = lambda path: {"quoteVolume": "notnum"}
+    assert c.get_24h_quote_volume("Z") is None           # 비숫자
+
+
+def test_fetch_24h_quote_volume_prefers_client_method():
+    """미주입 시 build_universe 가 생성한 client 의 get_24h_quote_volume 를 탄다(직접 urllib 아님)."""
+    import engine.scanner.universe_builder as ub
+
+    class _FakeClient:
+        def __init__(self):
+            self.hits = []
+        def get_24h_quote_volume(self, symbol):
+            self.hits.append(symbol)
+            return 5e8
+
+    fc = _FakeClient()
+    assert ub.fetch_24h_quote_volume("BTCUSDT", _client=fc) == 5e8
+    assert fc.hits == ["BTCUSDT"]   # 직접 urllib 우회, client 메서드 사용 확인
+
+
 # ── resolve_universe (tier dispatch) ────────────────────────────────────
 
 def test_resolve_universe_default_returns_ten():

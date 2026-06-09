@@ -332,6 +332,30 @@ class BinanceLiveClient:
         self._set_cache(key, oi)
         return oi
 
+    def get_24h_quote_volume(self, symbol: str) -> Optional[float]:
+        """24h quote volume (USDT) — ``/fapi/v1/ticker/24hr`` quoteVolume.
+
+        universe_builder 볼륨 필터용. client 캐시·재시도(_get)를 재사용 → universe_builder 의
+        직접 urllib fallback 대비 transient fetch 실패(예: 네트워크 블립 중 1심볼 드롭) 감소.
+        공개·무인증 GET (마켓데이터 읽기 — CLAUDE.md §2 허용).
+        """
+        key = f"qv24:{symbol}"
+        cached = self._get_cache(key)
+        if cached is not None:
+            return cached
+        raw = self._get(f"/fapi/v1/ticker/24hr?symbol={symbol}")
+        if raw is None:
+            return None
+        qv = raw.get("quoteVolume")
+        if qv is None:
+            return None
+        try:
+            qv = float(qv)
+        except (TypeError, ValueError):
+            return None
+        self._set_cache(key, qv)
+        return qv
+
     def get_open_interest_change_pct(
         self, symbol: str, period: str = "1h"
     ) -> Optional[float]:
