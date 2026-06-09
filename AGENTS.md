@@ -161,6 +161,13 @@ and `pipeline/prompts/*.md` as the role guide.
   (`.claude/rules/codex_delegation.md §2.3–§2.4`). Cap concurrent sub-agents at
   3–5, state their count/scope explicitly, and spawn one only when the verbose
   output it absorbs outweighs its startup cost.
+- **Operating mode (codex_delegation §2.5, 2026-06-09):** Codex's value is
+  *independence*, not superiority — do not make it a reflexive completion gate;
+  verify your own work first. Call the enriched named agents the moment a task maps
+  to a role (don't default to solo). Enriched sub-agents + Codex are *additive* —
+  use both. When Codex is unavailable, codex_required can be satisfied by a
+  role-diverse multi-lens sub-agent audit (≥2 distinct lenses + adversarial framing
+  + S0/S1 gate); flag high-risk items for a confirmatory Codex pass on recovery.
 
 - 대표님 has approved discretionary multi-agent use: when the lead judges that
   spawning role-specific agents will materially improve speed, quality,
