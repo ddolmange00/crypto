@@ -12,6 +12,7 @@ from engine.ops.crypto_dashboard_state import (
     derive_health_alerts,
     build_crypto_dashboard_state,
     build_review_queue,
+    newly_ready_review_items,
     REVIEW_TRIGGERS,
 )
 
@@ -136,6 +137,48 @@ def test_review_queue_exit_reason_closed_metric():
     assert pe["current"] == 35 and pe["ready"] is True
     assert pe["detail"] == "TIME_STOP"
     assert pe["progress_pct"] == 100.0
+
+
+# ── newly_ready_review_items (검토 타이밍 push fire-once 판정) ──────────────
+
+def test_newly_ready_filters_ready_and_unseen():
+    q = build_review_queue(
+        total_closed=66,                       # seq_rr_dynamic_phase2(50)·seq_floor_revisit(40) ready
+        engine_closed={"Scalp1m": 12},         # mfe_enforce_ready(30) 미달
+        exit_reason_closed={"TIME_STOP": 83},  # postexit_drift_enforce(30) ready
+    )
+    # 아무것도 알림 안 한 상태 → ready 3개만 반환 (mfe 제외).
+    newly = newly_ready_review_items(q, already_alerted=set())
+    codes = {it["code"] for it in newly}
+    assert codes == {"seq_rr_dynamic_phase2", "seq_floor_revisit", "postexit_drift_enforce"}
+    assert "mfe_enforce_ready" not in codes
+
+
+def test_newly_ready_excludes_already_alerted():
+    q = build_review_queue(total_closed=66, engine_closed={"Scalp1m": 1},
+                           exit_reason_closed={"TIME_STOP": 83})
+    # 2개 이미 알림됨 → 나머지 1개만 신규.
+    newly = newly_ready_review_items(
+        q, already_alerted={"seq_rr_dynamic_phase2", "seq_floor_revisit"})
+    assert {it["code"] for it in newly} == {"postexit_drift_enforce"}
+
+
+def test_newly_ready_none_when_nothing_ready():
+    q = build_review_queue(total_closed=5, engine_closed={"Scalp1m": 1})
+    assert newly_ready_review_items(q, already_alerted=set()) == []
+
+
+def test_newly_ready_robust_to_malformed_items():
+    # dict 아님 / code 없음 / ready 아님 → 모두 무시, 정상 1개만.
+    items = [
+        {"code": "ok", "ready": True},
+        {"ready": True},                # code 없음
+        {"code": "x", "ready": False},  # ready 아님
+        "not-a-dict",
+        None,
+    ]
+    out = newly_ready_review_items(items, already_alerted=[])
+    assert [it["code"] for it in out] == ["ok"]
 
 
 def test_review_queue_exit_reason_closed_below_and_missing():

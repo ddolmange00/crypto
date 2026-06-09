@@ -35,7 +35,7 @@ from collections import defaultdict, deque
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -2168,6 +2168,27 @@ def build_review_queue(
     return out
 
 
+def newly_ready_review_items(
+    review_queue: Iterable[Dict[str, Any]],
+    already_alerted: Iterable[str],
+) -> List[Dict[str, Any]]:
+    """검토 대기열 중 ready=True 이고 아직 알림 안 보낸 항목만 반환 (code 기준).
+
+    검토 타이밍 push 알림 fire-once 판정용 순수 함수 (I/O 없음 → 단위테스트 대상).
+    ``already_alerted`` 에 든 code 는 제외 → 같은 트리거 반복 알림 방지.
+    code 없는/ready 아닌 항목은 무시 (방어적 — 손상된 review_queue 도 안전 degrade).
+    """
+    seen = {str(c) for c in already_alerted}
+    out: List[Dict[str, Any]] = []
+    for it in review_queue:
+        if not isinstance(it, dict):
+            continue
+        code = it.get("code")
+        if it.get("ready") and code and str(code) not in seen:
+            out.append(it)
+    return out
+
+
 # ─── pure builders (단위테스트 대상) ──────────────────────────────────────
 
 def _closed_trades(trade_log: List[dict]) -> List[dict]:
@@ -2924,7 +2945,8 @@ __all__ = (
     "CryptoSystemStatus", "CryptoPnLSummary", "EngineStat",
     "CryptoDiagnostics", "HealthAlert", "ReviewTrigger",
     "build_pnl_summary", "build_engine_stats", "build_diagnostics",
-    "derive_health_alerts", "build_review_queue", "REVIEW_TRIGGERS",
+    "derive_health_alerts", "build_review_queue", "newly_ready_review_items",
+    "REVIEW_TRIGGERS",
     "load_crypto_data", "build_crypto_analysis",
     "load_crypto_gates", "load_crypto_ai_actions", "load_crypto_backtest_queue",
     "load_crypto_shadow_opportunities", "load_crypto_policy_lab", "load_crypto_reviews",
