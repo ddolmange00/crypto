@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -70,6 +71,49 @@ def news_refresh_min_impact() -> int:
     except (TypeError, ValueError):
         return _DEFAULT_MIN_IMPACT
     return v if v > 0 else _DEFAULT_MIN_IMPACT
+
+
+def _negative_filter_enabled() -> bool:
+    """defensive-news FP 필터 ON/OFF. 기본 ON(precision 개선, **force-refresh 경로 한정**).
+
+    env ``CRYPTO_NEWS_REFRESH_NEGATIVE_FILTER_ENABLED``. =0 면 기존 동작(필터 없음=byte-identical).
+    """
+    return os.getenv("CRYPTO_NEWS_REFRESH_NEGATIVE_FILTER_ENABLED", "1").strip().lower() not in (
+        "0", "false", "no", "off",
+    )
+
+
+# 위협이 *방어/무산/해결*됐음을 시사하는 키워드(고정밀 — FN 최소화 의도로 *좁게* 유지).
+# ⚠️ recovered/returns/secured/patched 는 일부러 *제외*: active-exploit 사후 문구("stolen funds
+#   recovered", "white hat returns funds after $Xm drained")와 충돌해 FN 을 키운다(독립 감사 2026-06-09).
+_DEFENSIVE_PATTERN = re.compile(
+    r"\b(rescues?|rescued|white[\s-]?hat|averted|thwart(?:ed|s)?|foil(?:ed|s)?)\b",
+    re.IGNORECASE,
+)
+
+
+def is_defensive_news(headline: str) -> bool:
+    """헤드라인이 위협 방어/무산 어휘(rescue/white-hat/averted/thwarted/foiled)를 담는가.
+
+    의도: force-refresh FP 제거 — AB-0025 enforce 채점 관측 "Yuga Labs **Rescues** Dozens of
+    Ethereum NFTs From **Exploit**" 가 hack/80 FP(라이브 feed precision ~33%, FP 2/3 rescue 패턴).
+
+    ⚠️ **알려진 recall hole(독립 감사 2026-06-09 반증):** 이 어휘는 *방어*만 시사하지 않는다 —
+    대형 exploit 의 지배적 표현이 부분복구형("white hat returns $200M but $100M still **drained**",
+    "exploit **averted** but $10M already **stolen**")이라 **real loss 인데도 필터됨 = FN**. 즉
+    "활성 위협은 이 단어를 안 쓴다"는 전제는 *틀렸다*.
+
+    이 FN 이 허용되는 이유는 필터가 안전해서가 *아니라* **경로가 risk-neutral 이기 때문**:
+    본 함수는 **force-refresh(observe) 경로 전용**이고 그 enforce 액션조차 ``request_scenario_refresh``
+    (scenario 재분석 worker 기상)뿐 — 주문/SL/포지션 0. 따라서 FN 비용 = *scenario 재분석 지연*뿐.
+    엔트리 게이트(``should_block_entry``)는 **공유 ``classify_headline``(미변경)만** 쓰므로 본 필터와
+    코드상 무관(= 엔트리 FN 위험은 "이 필터가 안전"이 아니라 "별개 경로"라서 0).
+
+    ⛔ **enforce 승격 전 필수:** M4 회고로 *실제 FP/FN 율*을 채점(이 recall hole 의 실빈도) — 키워드셋
+    확장(recovered/returns 류)은 FN 을 키우므로 금물. precision 의 주력 레버는 이 어휘셋이 아니라
+    impact≥임계 + dedup TTL 이다.
+    """
+    return bool(_DEFENSIVE_PATTERN.search(headline or ""))
 
 
 def _dedup_ttl_sec() -> float:
@@ -131,6 +175,7 @@ def evaluate_news_triggers(
     now_ts: Optional[float] = None,
     min_impact: Optional[int] = None,
     dedup: bool = True,
+    defensive_filter: Optional[bool] = None,
 ) -> List[NewsRefreshTrigger]:
     """snapshot.news 에서 high-severity 뉴스 트리거 후보 추출 (순수 평가, 부수효과 없음).
 
@@ -149,6 +194,7 @@ def evaluate_news_triggers(
         now_ts = time.time()
     threshold = min_impact if min_impact is not None else news_refresh_min_impact()
     ttl = _dedup_ttl_sec()
+    apply_defensive = _negative_filter_enabled() if defensive_filter is None else defensive_filter
 
     triggers: List[NewsRefreshTrigger] = []
     for snap in snapshots or ():
@@ -162,6 +208,11 @@ def evaluate_news_triggers(
                 continue
             impact, category = classify_headline(headline)
             if impact < threshold:
+                continue
+            # defensive-news FP 필터(force-refresh 전용): 위협 방어/무산/해결 헤드라인은 활성 위협이
+            # 아니므로 skip. dedup 前에 둬 FP 가 dedup 슬롯도 안 먹게 한다.
+            if apply_defensive and is_defensive_news(headline):
+                logger.debug("[news_refresh] defensive-news FP filtered (impact=%d): %s", impact, headline[:80])
                 continue
             norm = " ".join(headline.split())[:200]
             if dedup:
@@ -185,5 +236,6 @@ __all__ = (
     "news_refresh_mode",
     "news_refresh_min_impact",
     "evaluate_news_triggers",
+    "is_defensive_news",
     "reset_dedup",
 )

@@ -77,6 +77,53 @@ def test_no_keyword_no_trigger():
     assert evaluate_news_triggers(snaps, now_ts=1000.0) == []
 
 
+# ── defensive-news FP 필터 (AB-0025 enforce 채점 후속) ────────────────────────
+from engine.scanner.news_force_refresh import is_defensive_news
+
+
+def test_defensive_news_observed_FP_filtered():
+    # 관측된 FP: rescue/white-hat 헤드라인은 hack/exploit 키워드를 담아도 force-refresh skip.
+    snaps = [_FakeSnap("ETHUSDT", (
+        _news("Bored Ape Maker Yuga Labs Rescues Dozens of Ethereum NFTs From Exploit"),
+        _news("White hats rescue $500K from Flooring Protocol exploit"),
+    ))]
+    assert evaluate_news_triggers(snaps, now_ts=1000.0) == []
+
+
+def test_defensive_news_real_threat_still_triggers():
+    # 활성 위협(방어/무산 키워드 없음)은 그대로 발화.
+    snaps = [_FakeSnap("BTCUSDT", (
+        _news("Major exchange hacked, $50M drained from hot wallet"),
+    ))]
+    trigs = evaluate_news_triggers(snaps, now_ts=1000.0)
+    assert len(trigs) == 1 and trigs[0].category == "hack"
+
+
+def test_defensive_news_averted_thwarted():
+    snaps = [_FakeSnap("BTCUSDT", (_news("Security team thwarted exchange hack attempt"),))]
+    assert evaluate_news_triggers(snaps, now_ts=1000.0) == []
+    snaps2 = [_FakeSnap("ETHUSDT", (_news("Major exploit averted by white hat"),))]
+    assert evaluate_news_triggers(snaps2, now_ts=1000.0) == []
+
+
+def test_defensive_filter_off_rollback():
+    # flag OFF → FP 도 발화(기존 동작 byte-identical 롤백).
+    snaps = [_FakeSnap("ETHUSDT", (_news("Yuga Labs Rescues NFTs From Exploit"),))]
+    trigs = evaluate_news_triggers(snaps, now_ts=1000.0, defensive_filter=False)
+    assert len(trigs) == 1 and trigs[0].impact == 80
+
+
+def test_is_defensive_news_helper():
+    assert is_defensive_news("White hat rescues funds from exploit") is True
+    assert is_defensive_news("whitehat averted the hack") is True
+    assert is_defensive_news("attack thwarted") is True
+    assert is_defensive_news("plot foiled by team") is True
+    # 활성 위협 = 방어 키워드 없음 → False
+    assert is_defensive_news("Exchange hacked, funds drained") is False
+    assert is_defensive_news("Token delisted amid bankruptcy") is False
+    assert is_defensive_news("") is False
+
+
 # ── dedup (TTL) ──────────────────────────────────────────────────────────────
 def test_dedup_same_headline_within_ttl():
     snaps = [_FakeSnap("BTCUSDT", (_news("Exchange hack confirmed"),))]

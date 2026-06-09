@@ -611,6 +611,14 @@ CRYPTO_NEWS_REFRESH_DEDUP_TTL_SEC=21600 # per-(symbol,headline) 재발화 차단
                                      # 버그 — AB-0025 enforce 채점(2026-06-09)서 동일 헤드라인 57회/3h 재발화
                                      # (TTL≈스캔간격→매스캔 만료) 적발 → 6h 로 수정(enforce 시 LLM 폭주 방지).
                                      # 진짜 새 전개=새 헤드라인=새 키로 재발화. seen-set 하드캡(_SEEN_MAX=512).
+CRYPTO_NEWS_REFRESH_NEGATIVE_FILTER_ENABLED=1 # default ON. defensive-news FP 필터(force-refresh 전용):
+                                     # rescue/white-hat/averted/thwarted/foiled 어휘 헤드라인은 impact≥임계라도
+                                     # skip(관측 FP "Yuga Rescues...Exploit"=hack/80 제거). ⚠️**공유 classify_
+                                     # headline 미변경** — 엔트리 게이트 보수 차단 유지(필터는 observe 경로뿐).
+                                     # ⚠️알려진 recall hole(독립감사): 부분복구형("white hat returns $X but $Y
+                                     # drained")은 real loss 인데 필터됨=FN — 단 risk-neutral 경로라 FN=refresh
+                                     # 지연뿐. 키워드셋 확장(recovered/returns) 금물(FN↑). enforce 전 M4 FP/FN
+                                     # 채점 필수. =0 byte-identical 롤백.
 
 # AB-0032 후속 (2026-06-09, learning_loop §6) — mistake_ledger 학습 위생 가드.
 # 반복실수 ledger(자가발전 판단 패널)가 가짜win/추정청산으로 오염되던 것 수정.
