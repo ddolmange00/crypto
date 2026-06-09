@@ -14,7 +14,8 @@ Phase D (2026-05-23) — Multi-symbol 확장.
 상관 데이터
 - 정적 기본 매트릭스 (2026-05 기준 1y 일봉 수익률 ρ).
 - 운영 중 실시간 갱신은 별도 trigger (현재는 정적 fallback 만 사용).
-- 등록되지 않은 페어는 ρ=None → 보수적으로 동일 방향이면 0.5 가정 (차단 X 기본).
+- 등록되지 않은 페어는 ρ=None → **차단 안 함**(is_correlated_entry_blocked 는 rho is not None 일 때만
+  비교. 0.5 가정 같은 대체값 없음 — 미등록=보수적 무차단이 기본).
 
 근거
 - BTC/ETH ρ ≈ 0.85 (Coingecko 2024-2025 1y)

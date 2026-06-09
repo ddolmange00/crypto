@@ -250,7 +250,7 @@ class BreakdownSignalEngine:
         rsi_note = f"; rsi={rsi14:.0f}" if rsi14 is not None else ""
 
         _factors = [
-            "1h EMA20<EMA50 하락추세",
+            "1h close<EMA20 하락추세",
             "15m 데드캣 거부+이탈",
         ]
         if rsi14 is not None:

@@ -643,8 +643,9 @@ class AINativeOrchestrator:
         if action == "TIGHTEN_SL":
             old_sl = getattr(position, "stop_loss", None)  # 이미 갱신된 후
             new_sl = params.get("new_sl")
-            # action_executor 가 result 에 old_sl 넣어줌
-            r = getattr(result, "result", None) or {}
+            # action_executor 가 ActionResult.broker_meta 에 old_sl/new_sl 넣어줌
+            # (frozen dataclass — `.result` 속성 없음. 야간 감사 2026-06-09 키경로 정정).
+            r = getattr(result, "broker_meta", None) or {}
             if isinstance(r, dict):
                 old_sl = r.get("old_sl", old_sl)
                 new_sl = r.get("new_sl", new_sl)

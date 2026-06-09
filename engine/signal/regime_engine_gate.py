@@ -39,6 +39,8 @@ _MR_ENGINES = frozenset({
     "FearGreedExtreme", "VWAPBandReversion", "SupportDipLong",
     "NakedPOCRevisit", "WyckoffSpring", "WyckoffUTAD", "HTFSwingFailure",
     "LiquidationRecover", "CVDDivergence", "BasisExtremeFade",
+    # 신규 fade(MR) 엔진 3종 — 누락 시 observe regime-fit 이 'neutral' 로 오분류(야간 감사 2026-06-09).
+    "CrowdFade", "MaxPainPin", "SpotPerpCVD",
 })
 # 저TF(1m/3m) 엔진 — 1h ADX 부적합 → 항상 neutral(미억제).
 _TF_EXEMPT = frozenset({"Scalp1m", "Scalp1mAlma", "Scalp3m"})
