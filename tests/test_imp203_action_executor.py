@@ -5,18 +5,15 @@ Mock broker — 실제 거래소 / paper_broker 호출 X.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 
 from engine.ai_native.action_executor import (
     ActionCounter,
     ActionExecutor,
-    ActionResult,
     is_dry_run,
     journal_path,
 )
@@ -27,7 +24,6 @@ from engine.execution.base import (
     OrderResult,
     OrderSide,
     OrderStatus,
-    OrderType,
     PositionSide,
 )
 from engine.risk.risk_engine import RiskDecision
@@ -223,7 +219,7 @@ def test_tighten_sl_updates_position(monkeypatch, tmp_path):
     monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
     pos = _pos(sl=66800.0)
     ex = ActionExecutor(_MockBroker(), kill_switch_check=lambda action: False)
-    result = ex.execute(_resp("TIGHTEN_SL", {"new_sl": 67200.0}), pos)
+    result = ex.execute(_resp("TIGHTEN_SL", {"new_sl": 67200.0}), pos, current_price=68000.0)
     assert result.success is True
     assert pos.stop_loss == 67200.0
     assert result.broker_meta["old_sl"] == 66800.0
@@ -245,7 +241,7 @@ def test_tighten_sl_retreat_blocked_long(monkeypatch, tmp_path):
     monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
     pos = _pos(sl=66800.0)  # long
     ex = ActionExecutor(_MockBroker(), kill_switch_check=lambda action: False)
-    result = ex.execute(_resp("TIGHTEN_SL", {"new_sl": 66000.0}), pos)  # 후퇴(SL 낮춤)
+    result = ex.execute(_resp("TIGHTEN_SL", {"new_sl": 66000.0}), pos, current_price=68000.0)  # 후퇴(SL 낮춤)
     assert result.success is False
     assert result.reason == "tighten_retreat_blocked"
     assert pos.stop_loss == 66800.0  # 보호선 불변
@@ -257,9 +253,82 @@ def test_tighten_sl_advance_still_allowed(monkeypatch, tmp_path):
     monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
     pos = _pos(sl=66800.0)
     ex = ActionExecutor(_MockBroker(), kill_switch_check=lambda action: False)
-    result = ex.execute(_resp("TIGHTEN_SL", {"new_sl": 67200.0}), pos)  # 조임(SL 올림)
+    result = ex.execute(_resp("TIGHTEN_SL", {"new_sl": 67200.0}), pos, current_price=68000.0)  # 조임(SL 올림)
     assert result.success is True
     assert pos.stop_loss == 67200.0
+
+
+# ── TIGHTEN_SL wrong-side-of-live-price 가드 (Codex 2026-06-08 S1) ─────────
+
+
+def test_tighten_sl_wrong_side_long_rejected(monkeypatch, tmp_path):
+    """LONG: new_sl 가 현재가 *위*(즉시 청산되는 쪽)면 거부 + SL 불변. malformed LLM 값이
+    IMP-330(old_sl 기준 retreat) 가드를 통과해 즉시 강제청산 유발하는 것 차단."""
+    monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "j.jsonl"))
+    monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
+    pos = _pos(side=PositionSide.LONG, sl=66800.0)  # 현재가 68000
+    ex = ActionExecutor(_MockBroker(), kill_switch_check=lambda action: False)
+    # new_sl=68500 > 현재가 68000 (롱 SL 이 현재가 위 = 다음 틱 즉시 청산). old_sl 66800 대비론 '조임'.
+    result = ex.execute(_resp("TIGHTEN_SL", {"new_sl": 68500.0}), pos, current_price=68000.0)
+    assert result.success is False
+    assert result.broker_meta.get("reason") == "sl_wrong_side_of_price"
+    assert pos.stop_loss == 66800.0  # 불변
+
+
+def test_tighten_sl_wrong_side_short_rejected(monkeypatch, tmp_path):
+    """SHORT: new_sl 가 현재가 *아래*면 거부."""
+    monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "j.jsonl"))
+    monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
+    pos = _pos(side=PositionSide.SHORT, sl=68200.0, mark=67000.0)  # 현재가 67000
+    ex = ActionExecutor(_MockBroker(), kill_switch_check=lambda action: False)
+    # new_sl=66500 < 현재가 67000 (숏 SL 이 현재가 아래 = 즉시 청산). old_sl 68200 대비론 '조임'(하향).
+    result = ex.execute(_resp("TIGHTEN_SL", {"new_sl": 66500.0}), pos, current_price=67000.0)
+    assert result.success is False
+    assert result.broker_meta.get("reason") == "sl_wrong_side_of_price"
+    assert pos.stop_loss == 68200.0
+
+
+def test_tighten_sl_no_live_price_rejected(monkeypatch, tmp_path):
+    """current_price 미제공(검증된 live mark 없음) → side 검증 불가 → fail-closed 거부."""
+    monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "j.jsonl"))
+    monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
+    pos = _pos(side=PositionSide.LONG, sl=66800.0)
+    ex = ActionExecutor(_MockBroker(), kill_switch_check=lambda action: False)
+    result = ex.execute(_resp("TIGHTEN_SL", {"new_sl": 67200.0}), pos)  # current_price 없음
+    assert result.success is False
+    assert result.broker_meta.get("reason") == "sl_no_live_price"
+    assert pos.stop_loss == 66800.0
+
+
+def test_tighten_sl_valid_side_applies(monkeypatch, tmp_path):
+    """정상: 롱 new_sl 가 현재가 아래(entry 위여도 OK=break-even+ 트레일)면 적용."""
+    monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "j.jsonl"))
+    monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
+    pos = _pos(side=PositionSide.LONG, entry=67500.0, sl=66800.0, mark=68000.0)
+    ex = ActionExecutor(_MockBroker(), kill_switch_check=lambda action: False)
+    # new_sl=67700: entry(67500) 위지만 현재가(68000) 아래 = 유효한 break-even+ 트레일.
+    result = ex.execute(_resp("TIGHTEN_SL", {"new_sl": 67700.0}), pos, current_price=68000.0)
+    assert result.success is True
+    assert pos.stop_loss == 67700.0
+
+
+def test_add_partial_wrong_side_sl_skipped_addon_proceeds(monkeypatch, tmp_path):
+    """ADD_PARTIAL: wrong-side new_sl 는 SL 만 미적용(기존 SL 유지), add-on 주문은 진행."""
+    monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "j.jsonl"))
+    monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
+    monkeypatch.setenv("CRYPTO_ADDON_ENABLED", "1")
+    broker = _MockBroker()
+    pos = _pos(side=PositionSide.LONG, entry=67500.0, sl=66800.0, mark=68000.0)
+    ex = ActionExecutor(broker, kill_switch_check=lambda a: False, risk_engine=_RiskEngineStub())
+    # new_sl=68500 > 현재가 68000 = wrong-side. old_sl 66800 대비론 조임이라 retreat 가드 통과.
+    result = ex.execute(
+        _resp("ADD_PARTIAL", {"addon_qty_ratio": 0.5, "new_sl": 68500.0}),
+        pos, current_price=68000.0,
+    )
+    assert result.success is True            # add-on 자체는 진행
+    assert len(broker.submitted) == 1
+    assert pos.stop_loss == 66800.0          # SL 은 기존값 유지(wrong-side 미적용)
+    assert result.broker_meta.get("new_sl_apply_reason") == "wrong_side_of_price_skipped"
 
 
 # ── EXTEND_HORIZON / DOWNGRADE_HORIZON ────────────────────────────────────
@@ -434,7 +503,7 @@ def test_add_partial_post_call_sl_retreat_blocked_long(monkeypatch, tmp_path):
     # new_sl=67000 (현재 66800 대비 조임=pre-call 통과). REST 창 중 monitor 가 67300 으로 더 조임.
     broker = _TighteningBroker(pos, tighten_to=67300.0)
     ex = ActionExecutor(broker, kill_switch_check=lambda a: False, risk_engine=_RiskEngineStub())
-    result = ex.execute(_resp("ADD_PARTIAL", {"addon_qty_ratio": 0.5, "new_sl": 67000.0}), pos)
+    result = ex.execute(_resp("ADD_PARTIAL", {"addon_qty_ratio": 0.5, "new_sl": 67000.0}), pos, current_price=68000.0)
     assert result.success is True
     assert len(broker.submitted) == 1                      # add-on 주문 자체는 정상 체결
     assert pos.stop_loss == 67300.0                         # 후퇴 안 함 — 더 타이트한 현재값 유지
@@ -449,7 +518,7 @@ def test_add_partial_post_call_sl_retreat_blocked_short(monkeypatch, tmp_path):
     # new_sl=68000 (현재 68200 대비 조임=하향=pre-call 통과). REST 창 중 monitor 가 67700 으로 더 조임.
     broker = _TighteningBroker(pos, tighten_to=67700.0)
     ex = ActionExecutor(broker, kill_switch_check=lambda a: False, risk_engine=_RiskEngineStub())
-    result = ex.execute(_resp("ADD_PARTIAL", {"addon_qty_ratio": 0.5, "new_sl": 68000.0}), pos)
+    result = ex.execute(_resp("ADD_PARTIAL", {"addon_qty_ratio": 0.5, "new_sl": 68000.0}), pos, current_price=67000.0)
     assert result.success is True
     assert pos.stop_loss == 67700.0                         # 후퇴 안 함
     assert result.broker_meta["new_sl_apply_reason"] == "post_call_retreat_skipped"
@@ -462,7 +531,7 @@ def test_add_partial_post_call_sl_normal_update_applied_long(monkeypatch, tmp_pa
     pos = _pos(side=PositionSide.LONG, qty=0.05, entry=67500.0, sl=66800.0, mark=68000.0)
     broker = _MockBroker(OrderStatus.FILLED)                # SL 변이 없음
     ex = ActionExecutor(broker, kill_switch_check=lambda a: False, risk_engine=_RiskEngineStub())
-    result = ex.execute(_resp("ADD_PARTIAL", {"addon_qty_ratio": 0.5, "new_sl": 67000.0}), pos)
+    result = ex.execute(_resp("ADD_PARTIAL", {"addon_qty_ratio": 0.5, "new_sl": 67000.0}), pos, current_price=68000.0)
     assert result.success is True
     assert pos.stop_loss == 67000.0                         # 정상 조임 적용
     assert result.broker_meta["new_sl_applied"] == 67000.0
@@ -474,7 +543,7 @@ def test_add_partial_post_call_sl_normal_update_applied_short(monkeypatch, tmp_p
     pos = _pos(side=PositionSide.SHORT, qty=0.05, entry=67500.0, sl=68200.0, mark=67000.0)
     broker = _MockBroker(OrderStatus.FILLED)
     ex = ActionExecutor(broker, kill_switch_check=lambda a: False, risk_engine=_RiskEngineStub())
-    result = ex.execute(_resp("ADD_PARTIAL", {"addon_qty_ratio": 0.5, "new_sl": 68000.0}), pos)
+    result = ex.execute(_resp("ADD_PARTIAL", {"addon_qty_ratio": 0.5, "new_sl": 68000.0}), pos, current_price=67000.0)
     assert result.success is True
     assert pos.stop_loss == 68000.0
     assert result.broker_meta["new_sl_applied"] == 68000.0
@@ -486,7 +555,7 @@ def test_add_partial_post_call_guard_off_legacy_overwrite(monkeypatch, tmp_path)
     pos = _pos(side=PositionSide.LONG, qty=0.05, entry=67500.0, sl=66800.0, mark=68000.0)
     broker = _TighteningBroker(pos, tighten_to=67300.0)
     ex = ActionExecutor(broker, kill_switch_check=lambda a: False, risk_engine=_RiskEngineStub())
-    result = ex.execute(_resp("ADD_PARTIAL", {"addon_qty_ratio": 0.5, "new_sl": 67000.0}), pos)
+    result = ex.execute(_resp("ADD_PARTIAL", {"addon_qty_ratio": 0.5, "new_sl": 67000.0}), pos, current_price=68000.0)
     assert result.success is True
     assert pos.stop_loss == 67000.0                         # legacy: new_sl 로 덮어씀(후퇴)
     assert result.broker_meta["new_sl_applied"] == 67000.0
@@ -502,7 +571,7 @@ def test_add_partial_post_call_skip_logs_effective_sl_to_trade_logger(monkeypatc
         broker, kill_switch_check=lambda a: False, risk_engine=_RiskEngineStub(),
         trade_logger=spy,
     )
-    result = ex.execute(_resp("ADD_PARTIAL", {"addon_qty_ratio": 0.5, "new_sl": 67000.0}), pos)
+    result = ex.execute(_resp("ADD_PARTIAL", {"addon_qty_ratio": 0.5, "new_sl": 67000.0}), pos, current_price=68000.0)
     assert result.success is True
     assert len(spy.merged) == 1
     assert spy.merged[0]["stop_loss"] == 67300.0            # effective(현재값), not 67000(제안값)
@@ -808,7 +877,7 @@ def test_journal_records_decision(monkeypatch, tmp_path):
         "changed": True,
         "change_type": "range_to_trend",
     }
-    ex.execute(resp, _pos(sl=66800.0))
+    ex.execute(resp, _pos(sl=66800.0), current_price=68000.0)
     assert journal.exists()
     lines = journal.read_text().strip().split("\n")
     assert len(lines) == 1
@@ -952,7 +1021,7 @@ def test_executed_llm_action_records_to_response_log(monkeypatch, tmp_path):
     monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
     ex = ActionExecutor(_MockBroker(), kill_switch_check=lambda action: False)
     result = ex.execute(_resp("TIGHTEN_SL", {"new_sl": 67200.0}, conf=0.71),
-                        _pos(side=PositionSide.LONG, sl=66800.0))
+                        _pos(side=PositionSide.LONG, sl=66800.0), current_price=68000.0)
     assert result.executed
     recs = rl.load_recent_responses("BTCUSDT", side="LONG", limit=5)
     assert len(recs) == 1
@@ -992,7 +1061,7 @@ def test_llm_response_log_flag_off_rolls_back(monkeypatch, tmp_path):
     monkeypatch.setenv("CRYPTO_AINC_LLM_RESPONSE_LOG_ENABLED", "0")
     monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
     ex = ActionExecutor(_MockBroker(), kill_switch_check=lambda action: False)
-    result = ex.execute(_resp("TIGHTEN_SL", {"new_sl": 67200.0}), _pos())
+    result = ex.execute(_resp("TIGHTEN_SL", {"new_sl": 67200.0}), _pos(), current_price=68000.0)
     assert result.executed
     assert rl.load_recent_responses("BTCUSDT", limit=5) == []
 
@@ -1011,7 +1080,7 @@ def test_llm_response_log_failure_does_not_break_execute(monkeypatch, tmp_path):
     monkeypatch.setattr(ae, "record_response", _boom)
     ex = ActionExecutor(_MockBroker(), kill_switch_check=lambda action: False)
     pos = _pos(side=PositionSide.LONG, sl=66800.0)
-    result = ex.execute(_resp("TIGHTEN_SL", {"new_sl": 67200.0}), pos)
+    result = ex.execute(_resp("TIGHTEN_SL", {"new_sl": 67200.0}), pos, current_price=68000.0)
     assert result.executed                 # 기록 실패에도 액션은 실행·반환
     assert pos.stop_loss == 67200.0        # 실제 SL 변경 적용됨
 
@@ -1027,7 +1096,7 @@ def test_llm_response_log_collapses_reasoning_newlines(monkeypatch, tmp_path):
                              reasoning="line1\nline2:  extra   spaces",
                              params={"new_sl": 67200.0}, next_review_in_min=10)
     ex = ActionExecutor(_MockBroker(), kill_switch_check=lambda action: False)
-    ex.execute(resp, _pos(side=PositionSide.LONG, sl=66800.0))
+    ex.execute(resp, _pos(side=PositionSide.LONG, sl=66800.0), current_price=68000.0)
     recs = rl.load_recent_responses("BTCUSDT", side="LONG", limit=5)
     assert recs[0]["reasoning"] == "line1 line2: extra spaces"
     assert "\n" not in recs[0]["reasoning"]

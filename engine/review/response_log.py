@@ -171,6 +171,12 @@ def load_recent_responses(
             continue
         if side_l and str(rec.get("side", "")).strip().lower() != side_l:
             continue
+        # Codex S1: observe(would-have) 행은 *실제 한 결정*이 아니므로 LLM 작업기억(history)에서 제외.
+        # *_OBSERVE 게이트행(executed=False)이 'RECENT DECISION HISTORY'로 새면 zero-behavior-change
+        # 위반 + 의미오염(counterfactual 을 실결정으로 오인). 본 read 는 orchestrator history 전용(유일
+        # 소비처)이라 안전. executed 누락행은 기존대로 포함(default executed=True 의미).
+        if rec.get("executed") is False:
+            continue
         out.append(rec)
         if len(out) >= limit:
             break

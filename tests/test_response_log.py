@@ -62,6 +62,25 @@ def test_load_recent_responses_newest_first_and_filters(tmp_path, monkeypatch):
     assert len(rl.load_recent_responses("BTCUSDT", limit=1, path=p)) == 1
 
 
+def test_load_recent_responses_excludes_observe_rows(tmp_path, monkeypatch):
+    # Codex S1: observe(executed=False, *_OBSERVE) 행은 *실제 결정* 아니므로 LLM 작업기억에서 제외
+    # (zero-behavior-change). executed 누락행은 기존대로 포함.
+    monkeypatch.setenv("CRYPTO_RESPONSE_LOG_ENABLED", "1")
+    p = tmp_path / "response_log.jsonl"
+    rl.record_response(source="static", symbol="BTCUSDT", side="LONG", action="BE_R", path=p)
+    rl.record_response(source="static", symbol="BTCUSDT", side="LONG",
+                       action="PRE_TP_TRAIL_DEFER_OBSERVE", executed=False, path=p)
+    rl.record_response(source="static", symbol="BTCUSDT", side="LONG", action="TIGHTEN_SL", path=p)
+    rows = rl.load_recent_responses("BTCUSDT", side="long", limit=5, path=p)
+    acts = [r["action"] for r in rows]
+    assert "PRE_TP_TRAIL_DEFER_OBSERVE" not in acts          # observe 제외
+    assert acts == ["TIGHTEN_SL", "BE_R"]                     # executed=True 만, 최근순
+    # executed 필드 누락행은 포함(default executed=True 의미)
+    p2 = tmp_path / "rl2.jsonl"
+    p2.write_text('{"symbol":"BTCUSDT","side":"LONG","action":"HOLD"}\n', encoding="utf-8")
+    assert len(rl.load_recent_responses("BTCUSDT", path=p2)) == 1
+
+
 def test_load_recent_responses_fail_soft(tmp_path):
     # 없는 파일 / 없는 심볼 / limit≤0 → [] (관리흐름 무영향)
     assert rl.load_recent_responses("BTCUSDT", path=tmp_path / "nope.jsonl") == []

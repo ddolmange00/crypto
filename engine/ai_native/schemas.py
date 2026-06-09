@@ -122,6 +122,9 @@ class LLMReviewRequest:
     micro: MicroSnapshot
     triggers_fired: list[str] = field(default_factory=list)
     history: list = field(default_factory=list)        # 직전 LLMReviewResponse N건
+    # 뉴스 통합 N2 (WORK_news_trading_integration): 관리 LLM 이 참고할 최근 뉴스(compact dict, url 제외).
+    # additive·frozen-safe default. 비면 기존 동작 byte-identical. 프롬프트에 UNTRUSTED 라벨로 렌더.
+    news: list = field(default_factory=list)
     constraints: SafetyConstraints = field(default_factory=SafetyConstraints)
     request_id: str = ""
     ts: Optional[datetime] = None

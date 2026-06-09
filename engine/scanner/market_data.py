@@ -108,6 +108,11 @@ class MarketSnapshot:
     # 횡단 지표라 snapshot 에 실어 보낸다. None = 미산출(RS 미활성/데이터부족).
     relative_strength: Optional[object] = None   # RelativeStrengthInfo
     sector_strength: Optional[object] = None      # SectorStrengthInfo
+    # 뉴스 통합 N1 (WORK_news_trading_integration): news_feed.get_recent_news() 결과(as_dict).
+    # append-only default () → StaticMarketDataClient/backtest simulator byte-identical.
+    # CRYPTO_NEWS_FEED_ENABLED=1 일 때만 LiveMarketDataClient 가 채움. news_sentiment(float)는
+    # 절대 채우지 않음(events.py 도먼트 리스크게이트 비활성 유지 — 본 필드는 record/LLM-context 전용).
+    news: Tuple[dict, ...] = ()
 
 
 class StaticMarketDataClient:
@@ -404,6 +409,27 @@ class LiveMarketDataClient:
                 # else: cascade_direction unknown → keep 0.0
 
         _vol_state_obj = _compute_vol_state_obj(candles_1h)  # AB-0026/0028 D1: vol_state + vol_of_vol
+
+        # 뉴스 통합 N1: CRYPTO_NEWS_FEED_ENABLED(기본 OFF) gated + 캐시 + fail-soft.
+        # 켜질 때만 news_feed 캐시에서 심볼별 최근 뉴스 → snapshot.news(as_dict tuple). record/LLM-context
+        # 전용(news_sentiment float 는 미설정 → events.py 진입 리스크게이트 도먼트 유지).
+        _news_tuple: Tuple[dict, ...] = ()
+        if _os.getenv("CRYPTO_NEWS_FEED_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on"):
+            try:
+                from engine.scanner import news_feed as _nf
+                try:
+                    _nf_limit = int(_os.getenv("CRYPTO_NEWS_FEED_LIMIT", "8"))
+                except (TypeError, ValueError):
+                    _nf_limit = 8
+                try:
+                    _nf_ttl = float(_os.getenv("CRYPTO_NEWS_FEED_TTL_SEC", "180"))
+                except (TypeError, ValueError):
+                    _nf_ttl = 180.0
+                _items = _nf.get_recent_news_cached([symbol], limit=max(1, _nf_limit), ttl_sec=_nf_ttl)
+                _news_tuple = tuple(n.as_dict() for n in _items)
+            except Exception:  # noqa: BLE001 — 뉴스 fetch 실패는 흡수(스냅샷 흐름 무영향)
+                _news_tuple = ()
+
         return MarketSnapshot(
             symbol=symbol,
             mark_price=mark_price,
@@ -431,6 +457,7 @@ class LiveMarketDataClient:
             regime=_resolve_market_regime(),
             vol_state=_vol_state_obj.state,
             vol_of_vol_high=_vol_state_obj.vol_of_vol_high,
+            news=_news_tuple,
         )
 
     def scan(self, symbols: Iterable[str]) -> List[MarketSnapshot]:

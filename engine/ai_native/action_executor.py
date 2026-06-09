@@ -95,6 +95,36 @@ def _addon_sl_write_allowed(
     return pending_stop >= cur if is_long else pending_stop <= cur
 
 
+def _sl_wrong_side_reason(
+    is_long: bool, new_sl: Any, live_price: Optional[float],
+) -> Optional[str]:
+    """LLM 이 보낸 new_sl 이 *live price 의 반대편*(즉시 청산되는 쪽)인지 판정.
+
+    S1 (Codex 2026-06-08): TIGHTEN_SL/ADD_PARTIAL 의 기존 가드(IMP-286/330·_addon_sl_write_allowed)
+    는 전부 *old_sl 기준* no-retreat 만 본다. malformed/hallucinated LLM new_sl 이 롱인데 현재가
+    위 / 숏인데 아래면 그 가드들을 전부 통과(old_sl 대비 보호방향) → 다음 monitor 틱에 mark<=sl(롱)
+    즉시 강제청산 + 가짜 stop-out 으로 학습 attribution 오염. 그래서 live price 기준 side 검증 추가.
+
+    live price 없음/비정상(None/<=0/NaN)이면 side 검증 불가 → reason 반환(호출부가 fail-closed).
+    OK 면 None. (long: SL 은 현재가 *아래*여야 하므로 new_sl>=live = wrong; short 대칭.)"""
+    try:
+        nsl = float(new_sl)
+    except (TypeError, ValueError):
+        return "sl_invalid_new_sl"
+    if nsl != nsl:  # NaN
+        return "sl_invalid_new_sl"
+    lp = None
+    try:
+        lp = float(live_price) if live_price is not None else None
+    except (TypeError, ValueError):
+        lp = None
+    if lp is None or not (lp > 0):
+        return "sl_no_live_price"
+    if (is_long and nsl >= lp) or ((not is_long) and nsl <= lp):
+        return "sl_wrong_side_of_price"
+    return None
+
+
 def journal_path() -> Path:
     """LLM 액션 jsonl 저널 경로."""
     raw = os.environ.get(
@@ -276,8 +306,14 @@ class ActionExecutor:
         self,
         response: LLMReviewResponse,
         position: Any,
+        *,
+        current_price: Optional[float] = None,
     ) -> ActionResult:
-        """LLM 결정 → 실행. dry_run/kill_switch 단계적 처리."""
+        """LLM 결정 → 실행. dry_run/kill_switch 단계적 처리.
+
+        current_price: monitor/orchestrator 가 넘긴 *검증된 live mark*(IMP-289 lastPrice).
+        SL 변경 액션(TIGHTEN_SL/ADD_PARTIAL)의 wrong-side 가드(S1)가 사용 — 없으면 side 검증
+        불가 → SL 변경 fail-closed. None=legacy 경로(가드는 no-live-price 로 SL 변경 거부)."""
         ts = iso_now_kst()
         symbol = str(getattr(position, "symbol", "") or "")
         action = response.action
@@ -376,7 +412,7 @@ class ActionExecutor:
 
         # 실제 실행 dispatch
         try:
-            broker_meta = self._dispatch(action, response, position)
+            broker_meta = self._dispatch(action, response, position, current_price=current_price)
             success = bool(broker_meta.get("success", True))
             reason = "ok" if success else broker_meta.get("reason", "broker_fail")
         except Exception as exc:  # noqa: BLE001
@@ -412,9 +448,10 @@ class ActionExecutor:
         action: str,
         response: LLMReviewResponse,
         position: Any,
+        *,
+        current_price: Optional[float] = None,
     ) -> dict[str, Any]:
         params = dict(response.params or {})
-        symbol = str(getattr(position, "symbol", "") or "")
 
         if action == "HOLD":
             return {"success": True, "noop": True}
@@ -423,6 +460,16 @@ class ActionExecutor:
             new_sl = params.get("new_sl")
             if new_sl is None:
                 return {"success": False, "reason": "missing_new_sl"}
+            # S1 (Codex 2026-06-08): live price 반대편 SL 거부. 아래 IMP-286/330 가드는 전부
+            # old_sl 기준이라 롱인데 현재가 위 / 숏인데 아래인 malformed new_sl 을 통과시킨다 →
+            # 다음 monitor 틱 즉시 강제청산 + 가짜 stop-out 학습오염. current_price=monitor 가 넘긴
+            # 검증된 live mark. wrong-side/미상이면 fail-closed(기존 SL 유지, 이 액션 skip).
+            _tsl_long = str(
+                getattr(getattr(position, "side", ""), "value", getattr(position, "side", ""))
+            ).upper() in ("LONG", "BUY")
+            _tsl_reason = _sl_wrong_side_reason(_tsl_long, new_sl, current_price)
+            if _tsl_reason is not None:
+                return {"success": False, "reason": _tsl_reason, "blocked": True}
             old_sl = getattr(position, "stop_loss", None)
             # IMP-286: 조기 SL 조임 가드 — 진입 직후(min_hold 전) + 우호이동 부족 시 차단.
             # _dispatch 엔 live mark 없음 → mark=entry(우호 0 가정)로 hold-time 게이트 동작(보수).
@@ -545,7 +592,7 @@ class ActionExecutor:
 
         # ── broker 발주 액션 ────────────────────────────────────────────────
         if action in ("ADD_PARTIAL", "PARTIAL_EXIT", "FULL_EXIT", "HEDGE_SMALL"):
-            return self._submit_order(action, params, position)
+            return self._submit_order(action, params, position, current_price=current_price)
 
         return {"success": False, "reason": f"unknown_action: {action}"}
 
@@ -554,8 +601,12 @@ class ActionExecutor:
         action: str,
         params: dict,
         position: Any,
+        *,
+        current_price: Optional[float] = None,
     ) -> dict[str, Any]:
-        """ADD/EXIT/HEDGE 액션 → risk gate 통과 후 broker 호출."""
+        """ADD/EXIT/HEDGE 액션 → risk gate 통과 후 broker 호출.
+
+        current_price: 검증된 live mark — ADD_PARTIAL 의 new_sl wrong-side 가드(S1)에 사용."""
         from engine.execution.base import OrderRequest, OrderSide, OrderType, PositionSide
         from engine.execution.pyramiding_engine import is_addon_enabled
 
@@ -593,6 +644,7 @@ class ActionExecutor:
             order_side = OrderSide.BUY if is_long else OrderSide.SELL
             stop_loss = getattr(position, "stop_loss", None)
             new_sl_raw = params.get("new_sl")
+            _addon_wrong_side_skip = False  # 관측: wrong-side new_sl 로 SL 미적용됐는지
             if new_sl_raw is not None:
                 try:
                     new_sl = float(new_sl_raw)
@@ -606,18 +658,27 @@ class ActionExecutor:
                         return {"success": False, "reason": "sl_retreat_blocked"}
                     if not is_long and new_sl > current_sl:
                         return {"success": False, "reason": "sl_retreat_blocked"}
-                # IMP-286: 조기 SL 조임 가드 — add-on 의 new_sl 이 조기 손실측 조임이면
-                # SL 만 미적용(기존 SL 유지)하고 add-on 주문 자체는 진행. (mark=live 가용)
-                _sl_guard_ok = True
-                try:
-                    from engine.execution.stop_tighten_guard import allow_sl_tighten
-                    _sl_guard_ok, _ = allow_sl_tighten(position, new_sl, mark)
-                except Exception:  # noqa: BLE001 — 가드 실패는 간섭 안 함
+                # S1 (Codex 2026-06-08): live price 반대편 new_sl(롱인데 현재가 위/숏인데 아래)은
+                # TIGHTEN_SL 과 동일하게 즉시 강제청산 위험 — 단 ADD_PARTIAL 은 add-on 이 1차이고
+                # SL 은 2차라 *SL 만 미적용*(기존 SL 유지) 하고 add-on 은 진행(기존 graceful 패턴
+                # 재사용). current_price 미상이어도 side 검증 불가 → SL skip(fail-closed). 위
+                # mark 는 entry fallback(position.mark_price 부재)이라 live 가 아님 → current_price 사용.
+                if _sl_wrong_side_reason(is_long, new_sl, current_price) is not None:
+                    new_sl_raw = None  # wrong-side/미상 → SL 미적용(기존 SL 유지), add-on 은 진행
+                    _addon_wrong_side_skip = True
+                if new_sl_raw is not None:
+                    # IMP-286: 조기 SL 조임 가드 — add-on 의 new_sl 이 조기 손실측 조임이면
+                    # SL 만 미적용(기존 SL 유지)하고 add-on 주문 자체는 진행. (mark=live 가용)
                     _sl_guard_ok = True
-                if _sl_guard_ok:
-                    stop_loss = new_sl
-                else:
-                    new_sl_raw = None  # SL 조임 미적용 → 아래 position.stop_loss 갱신 skip
+                    try:
+                        from engine.execution.stop_tighten_guard import allow_sl_tighten
+                        _sl_guard_ok, _ = allow_sl_tighten(position, new_sl, mark)
+                    except Exception:  # noqa: BLE001 — 가드 실패는 간섭 안 함
+                        _sl_guard_ok = True
+                    if _sl_guard_ok:
+                        stop_loss = new_sl
+                    else:
+                        new_sl_raw = None  # SL 조임 미적용 → 아래 position.stop_loss 갱신 skip
             req = OrderRequest(
                 symbol=symbol, side=order_side, quantity=qty,
                 order_type=OrderType.MARKET, reduce_only=False,
@@ -630,6 +691,10 @@ class ActionExecutor:
                 regime="neutral",
             )
             meta = self._call_broker(req, mark, action)
+            if _addon_wrong_side_skip and isinstance(meta, dict):
+                # 관측(S3): wrong-side new_sl 라 SL 만 미적용(add-on 은 진행). 기존 SL 유지.
+                meta["new_sl_apply_reason"] = "wrong_side_of_price_skipped"
+                meta.setdefault("new_sl_applied", None)
             if bool(meta.get("success")) and new_sl_raw is not None:
                 # codex-safety 2026-06-04 S1 (IMP-ADDON-SLWB): post-call SL write-back no-retreat.
                 # pre-call no-retreat 검사(위 ~501)는 _call_broker REST 창 *전* 스냅샷 기준이라, 그 창

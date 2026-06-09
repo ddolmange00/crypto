@@ -149,3 +149,89 @@ def test_entry_parameter_policy_llm_failure_keeps_original(monkeypatch, tmp_path
     assert out is sig
     assert meta["applied"] is False
     assert meta["reason"] == "llm_unavailable"
+
+
+# ── entry-param LLM 재호출 쿨다운 (Gemini 일일쿼터 번 차단) ──────────────────────
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _clear_entry_param_cooldown():
+    """전역 (symbol,side) 쿨다운 ts 격리(테스트 간 오염 방지)."""
+    policy._last_entry_param_call_ts.clear()
+    yield
+    policy._last_entry_param_call_ts.clear()
+
+
+def _valid_llm():
+    def _gen(*a, **k):
+        return (
+            {"apply": True, "confidence": 0.9, "sl_atr_mult": 1.2,
+             "tp1_r": 1.5, "tp2_r": 2.5, "horizon_min": 30},
+            {"model": "test", "provider": "gemini", "latency_ms": 1.0, "fallback_reason": None},
+        )
+    return _gen
+
+
+def _counting_llm(counter):
+    def _gen(*a, **k):
+        counter["n"] += 1
+        return (
+            {"apply": True, "confidence": 0.9, "sl_atr_mult": 1.2,
+             "tp1_r": 1.5, "tp2_r": 2.5, "horizon_min": 30},
+            {"model": "test", "provider": "gemini", "latency_ms": 1.0, "fallback_reason": None},
+        )
+    return _gen
+
+
+def test_entry_param_cooldown_blocks_rapid_recall(monkeypatch, tmp_path):
+    monkeypatch.setenv("CRYPTO_AINC_ENTRY_PARAMS_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_AINC_ENTRY_PARAMS_COOLDOWN_SEC", "300")
+    monkeypatch.setenv("CRYPTO_AINC_ENTRY_PARAMS_JOURNAL", str(tmp_path / "ep.jsonl"))
+    cnt = {"n": 0}
+    monkeypatch.setattr(policy, "generate_json", _counting_llm(cnt))
+    out1, m1 = policy.apply_llm_entry_parameters(_signal(), _snapshot(), mode="binance_virtual")
+    out2, m2 = policy.apply_llm_entry_parameters(_signal(), _snapshot(), mode="binance_virtual")
+    assert cnt["n"] == 1                              # LLM 1회만 호출(2번째는 쿨다운)
+    assert m1.get("applied") is True
+    assert m2.get("reason") == "entry_param_cooldown"
+    assert m2.get("applied") is False
+
+
+def test_entry_param_cooldown_zero_disables_throttle(monkeypatch, tmp_path):
+    monkeypatch.setenv("CRYPTO_AINC_ENTRY_PARAMS_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_AINC_ENTRY_PARAMS_COOLDOWN_SEC", "0")   # 롤백=기존 동작
+    monkeypatch.setenv("CRYPTO_AINC_ENTRY_PARAMS_JOURNAL", str(tmp_path / "ep.jsonl"))
+    cnt = {"n": 0}
+    monkeypatch.setattr(policy, "generate_json", _counting_llm(cnt))
+    policy.apply_llm_entry_parameters(_signal(), _snapshot(), mode="binance_virtual")
+    policy.apply_llm_entry_parameters(_signal(), _snapshot(), mode="binance_virtual")
+    assert cnt["n"] == 2                              # throttle 없음 = 매 호출
+
+
+def test_entry_param_cooldown_is_per_side(monkeypatch, tmp_path):
+    monkeypatch.setenv("CRYPTO_AINC_ENTRY_PARAMS_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_AINC_ENTRY_PARAMS_COOLDOWN_SEC", "300")
+    monkeypatch.setenv("CRYPTO_AINC_ENTRY_PARAMS_JOURNAL", str(tmp_path / "ep.jsonl"))
+    cnt = {"n": 0}
+    monkeypatch.setattr(policy, "generate_json", _counting_llm(cnt))
+    import dataclasses as _dc
+    long_sig = _signal()
+    short_sig = _dc.replace(_signal(), side="short")
+    policy.apply_llm_entry_parameters(long_sig, _snapshot(), mode="binance_virtual")
+    policy.apply_llm_entry_parameters(short_sig, _snapshot(), mode="binance_virtual")
+    assert cnt["n"] == 2                              # (sym,long) 와 (sym,short) 별개 키
+
+
+def test_entry_param_cooldown_expires(monkeypatch, tmp_path):
+    monkeypatch.setenv("CRYPTO_AINC_ENTRY_PARAMS_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_AINC_ENTRY_PARAMS_COOLDOWN_SEC", "300")
+    monkeypatch.setenv("CRYPTO_AINC_ENTRY_PARAMS_JOURNAL", str(tmp_path / "ep.jsonl"))
+    cnt = {"n": 0}
+    monkeypatch.setattr(policy, "generate_json", _counting_llm(cnt))
+    policy.apply_llm_entry_parameters(_signal(), _snapshot(), mode="binance_virtual")
+    assert cnt["n"] == 1
+    # 쿨다운 경과 시뮬: 저장된 ts 를 과거로
+    policy._last_entry_param_call_ts[("ETHUSDT", "long")] -= 301.0
+    policy.apply_llm_entry_parameters(_signal(), _snapshot(), mode="binance_virtual")
+    assert cnt["n"] == 2                              # 경과 후 재호출 허용

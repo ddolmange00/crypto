@@ -10,6 +10,8 @@ import dataclasses
 import json
 import logging
 import os
+import threading
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -20,6 +22,15 @@ from engine.time_utils import iso_now_kst
 logger = logging.getLogger("crypto.engine.ai_native.entry_parameter_policy")
 
 _FALSE_VALUES = {"", "0", "false", "False", "no", "off"}
+
+# REALTIME_A entry-param LLM 재호출 throttle. persistent 후보(QUEUE_PULLBACK 미체결 등)가
+# 매 스캔(~30s) 동일 (symbol,side)로 LLM 을 재호출 → Gemini 일일쿼터 소진(실측 주범: XRP
+# 324콜/4h, 총 864콜→체결 ~3). (symbol,side) 쿨다운으로 윈도우 내 재호출 skip. 실패호출도
+# 쿨다운(다운된 LLM 30s 재시도 차단). 안전게이트(risk/kill/duplicate)는 불변 — 단
+# outcome-neutral 은 아님(Codex S2): 쿨다운 윈도우 동안 same (symbol,side) 진입은 LLM-refined
+# SL/TP 대신 엔진/floor baseline SL/TP 로 degrade(=AI refinement coverage 감소, 안전 regression 아님).
+_entry_param_cooldown_lock = threading.Lock()
+_last_entry_param_call_ts: dict[tuple[str, str], float] = {}
 _REQUIRED_KEYS = (
     "apply",
     "confidence",
@@ -233,6 +244,15 @@ def _levels_from_multiples(
     return sl, tp1, tp2
 
 
+def _entry_param_cooldown_sec() -> float:
+    """동일 (symbol,side) entry-param LLM 재호출 최소 간격(초). default 300(5분).
+    0 = 비활성(기존 동작: 매 호출). 롤백=0 → byte-identical."""
+    try:
+        return max(0.0, float(os.environ.get("CRYPTO_AINC_ENTRY_PARAMS_COOLDOWN_SEC", "300")))
+    except (TypeError, ValueError):
+        return 300.0
+
+
 def apply_llm_entry_parameters(
     signal: Any,
     snapshot: Any,
@@ -258,6 +278,19 @@ def apply_llm_entry_parameters(
     atr_val = _atr_from_snapshot(snapshot)
     if atr_val is None:
         return signal, {**base_meta, "reason": "missing_atr"}
+
+    # 재호출 throttle: 동일 (symbol,side) 가 쿨다운 내면 LLM 호출 skip(엔진 SL/TP 유지).
+    # 미체결 persistent 후보의 매-스캔 재호출이 Gemini 일일쿼터를 소진하던 것 차단. admit
+    # 시점에 ts 기록(lock 내) → 동시 스레드 중복호출·실패호출 재시도까지 쿨다운 적용.
+    _cd = _entry_param_cooldown_sec()
+    if _cd > 0.0:
+        _key = (getattr(signal, "symbol", ""), str(getattr(signal, "side", "") or "").lower())
+        _now = time.monotonic()
+        with _entry_param_cooldown_lock:
+            _last = _last_entry_param_call_ts.get(_key)   # None = 최초 호출(무조건 admit)
+            if _last is not None and (_now - _last) < _cd:
+                return signal, {**base_meta, "reason": "entry_param_cooldown"}
+            _last_entry_param_call_ts[_key] = _now
 
     timeout_s = _env_float("CRYPTO_AINC_ENTRY_PARAMS_TIMEOUT_SEC", 20.0)
     prompt = _build_prompt(signal, snapshot, atr_val=atr_val)

@@ -23,7 +23,6 @@ import os
 import queue
 import threading
 import time
-from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
@@ -131,6 +130,28 @@ def _history_limit() -> int:
         return max(0, int(os.environ.get("CRYPTO_AINC_HISTORY_LIMIT", "3")))
     except (TypeError, ValueError):
         return 3
+
+
+def _news_context_enabled() -> bool:
+    """뉴스 통합 N2: 관리 LLM 프롬프트에 뉴스 주입 여부. default OFF(observe).
+
+    ON 이면 snapshot.news(N1 이 채운 것 재사용 — 추가 fetch 0)를 LLMReviewRequest.news 로 주입 →
+    프롬프트에 UNTRUSTED 라벨로 렌더. OFF 면 news=[] → 기존 동작 byte-identical(single change=rollback).
+    효과 관측은 회고(M4)가 'LLM 이 뉴스 보고 무슨 결정'을 채점 → 근거+Codex+승인 후에만 enforce.
+    """
+    return os.environ.get("CRYPTO_AINC_NEWS_CONTEXT_ENABLED", "0").strip().lower() in (
+        "1", "true", "yes", "on")
+
+
+def _news_limit() -> int:
+    try:
+        return max(0, int(os.environ.get("CRYPTO_AINC_NEWS_LIMIT", "5")))
+    except (TypeError, ValueError):
+        return 5
+
+
+# 뉴스 compact dict 에서 LLM 프롬프트에 실을 키(url 제외 — 인젝션·토큰 절약).
+_NEWS_CONTEXT_KEYS = ("ts", "source", "provider", "headline", "summary", "symbols")
 
 
 # ── 메인 클래스 ─────────────────────────────────────────────────────────────
@@ -336,7 +357,10 @@ class AINativeOrchestrator:
         response = self.propose_position_action(position, **kwargs)
         if response is None:
             return None
-        return self.apply_proposal(response, position)
+        # current_price(검증된 live mark)를 SL wrong-side 가드로 전달(propose 와 동일 kwargs 소스).
+        return self.apply_proposal(
+            response, position, current_price=kwargs.get("current_price")
+        )
 
     def _classify_reversal(self, snapshot: Any) -> Optional[Any]:
         """AB-0020: snapshot 캔들 → TrendReversalReport. snapshot 없거나 실패 시 None.
@@ -530,6 +554,7 @@ class AINativeOrchestrator:
                 r_multiple=r_multiple, ctx=ctx,
                 multi_tf_state=multi_tf_state, micro=micro,
                 triggers_fired=[ev.detail or ev.name for ev in events],
+                news_raw=getattr(snapshot, "news", ()),
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("[orchestrator] build review request fail %s: %s", symbol, exc)
@@ -552,6 +577,7 @@ class AINativeOrchestrator:
         *,
         symbol: str = "",
         side: str = "",
+        current_price: Optional[float] = None,
     ) -> Optional[ActionResult]:
         """LLM 제안(response) → 실제 적용(ActionExecutor.execute + 알림).
 
@@ -565,9 +591,9 @@ class AINativeOrchestrator:
             _s = getattr(position, "side", "")
             side = (_s.value if hasattr(_s, "value") else str(_s)).upper()
 
-        # 4) ActionExecutor
+        # 4) ActionExecutor — current_price(검증된 live mark)를 SL wrong-side 가드(S1)에 전달.
         try:
-            result = self._executor.execute(response, position)
+            result = self._executor.execute(response, position, current_price=current_price)
         except Exception as exc:  # noqa: BLE001
             logger.exception("[orchestrator] executor fail %s %s: %s", symbol, response.action, exc)
             return None
@@ -705,6 +731,7 @@ class AINativeOrchestrator:
         multi_tf_state: Optional[dict[str, TFState]],
         micro: Optional[MicroSnapshot],
         triggers_fired: list[str],
+        news_raw: Any = (),
     ) -> LLMReviewRequest:
         symbol = str(getattr(position, "symbol", "") or "")
         side_attr = getattr(position, "side", "")
@@ -740,6 +767,18 @@ class AINativeOrchestrator:
             {k: v for k, v in r.items() if v is not None and k not in _HISTORY_DROP_KEYS}
             for r in load_recent_responses(symbol, side=side, limit=_history_limit())
         ]
+        # 뉴스 통합 N2: OFF(default)면 news=[] = byte-identical. ON 이면 snapshot.news(N1) 재사용해
+        # compact dict(url 제외) 로 주입. 추가 네트워크 fetch 0(LLM 포화 §8 정합). fail-soft.
+        news_ctx: list = []
+        if _news_context_enabled():
+            try:
+                _lim = _news_limit()
+                news_ctx = [
+                    {k: d[k] for k in _NEWS_CONTEXT_KEYS if k in d}
+                    for d in (news_raw or ()) if isinstance(d, dict)
+                ][:_lim]
+            except Exception:  # noqa: BLE001 — 뉴스 컨텍스트 실패는 흡수(관리흐름 무영향)
+                news_ctx = []
         return LLMReviewRequest(
             position=snap,
             market=ctx,
@@ -747,6 +786,7 @@ class AINativeOrchestrator:
             micro=micro or MicroSnapshot(0.0, 0.0, 0.0, 0.0, 0.0),
             triggers_fired=triggers_fired,
             history=history,
+            news=news_ctx,
             constraints=SafetyConstraints(),
             request_id=f"{symbol}-{int(time.time())}",
             ts=datetime.now(timezone.utc),
@@ -774,6 +814,21 @@ class AINativeOrchestrator:
             "trigger_reason": str(getattr(decision, "reason", ""))[:200],
             "triggers_fired": list(req.triggers_fired or [])[:20],
         }
+        # 뉴스 통합 N2-4 provenance: 관리가 *실제 본* 뉴스 digest 기록 → 회고(M4) join.
+        # Codex S2: compact 프롬프트는 뉴스 미렌더(context_builder) → req.news 있어도 LLM 은 못 봄.
+        # 따라서 *실제 렌더 조건*(news 有 AND not compact)일 때만 기록(거짓 provenance 차단).
+        try:
+            _news = req.news or []
+            if _news:
+                from engine.ai_native.context_builder import _mgmt_prompt_compact_enabled
+                if not _mgmt_prompt_compact_enabled():
+                    context_meta["news_seen"] = {
+                        "n": len(_news),
+                        "headlines": [str(d.get("headline", ""))[:120] for d in _news[:5]
+                                      if isinstance(d, dict)],
+                    }
+        except Exception:  # noqa: BLE001
+            pass
         # IMP-297 가드레일: naked r_multiple 학습 유입 차단 — dual-R 스냅샷 + basis 동반 기록.
         if position is not None and current and current > 0:
             try:
