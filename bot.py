@@ -854,6 +854,81 @@ def _ingest_news_gate_events_from_snapshots(snapshots: List[Any]) -> int:
         return 0
 
 
+def _maybe_news_force_refresh(snapshots: List[Any], settings: Any) -> int:
+    """AB-0025: high-severity 뉴스 → scenario force-refresh 트리거 (observe-first).
+
+    snapshot.news(N1) headline 을 severity 판정(news_force_refresh.evaluate_news_triggers)해
+    임계 이상이면:
+      - mode=off  : no-op.
+      - observe   : journal 기록만(행동 무변경 — 주문/SL/사이징 0, byte-identical).
+      - enforce   : orchestrator.request_scenario_refresh(reason) (AB-0021, risk-neutral=
+                    scenario cache 갱신; 주문/SL/사이징 무변경).
+
+    fail-soft: 어떤 실패도 스캔/실행 흐름에 영향 없음(외부 try/except). per-headline dedup 은
+    평가 모듈 내부(TTL). Returns: 트리거된(중복 제외) high-severity 뉴스 건수.
+    """
+    try:
+        from engine.scanner.news_force_refresh import (
+            news_refresh_mode,
+            evaluate_news_triggers,
+        )
+        mode = news_refresh_mode()
+        if mode == "off":
+            return 0
+        triggers = evaluate_news_triggers(snapshots)
+        if not triggers:
+            return 0
+
+        # observe: journal 기록(행동 무변경) — WS gate observe(_log_ws_gate_observe) 와 동일 패턴.
+        journal = None
+        try:
+            journal = _get_ws_observe_journal(settings)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[news_refresh] journal init failed (ignored): %s", exc)
+        for trig in triggers:
+            if journal is not None:
+                try:
+                    journal.append_event(
+                        "news_force_refresh" if mode == "enforce" else "news_force_refresh_observe",
+                        {
+                            "symbol": trig.symbol,
+                            "headline": trig.headline,
+                            "impact": trig.impact,
+                            "category": trig.category,
+                            "provider": trig.provider,
+                            "mode": mode,
+                            "enforced": mode == "enforce",
+                            "source": "news_gate",
+                        },
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+        top = triggers[0]
+        logger.info(
+            "[news_refresh] %d high-severity news %s (top: %s impact=%d cat=%s sym=%s) mode=%s",
+            len(triggers),
+            "→ force-refresh" if mode == "enforce" else "observe",
+            top.headline[:80], top.impact, top.category, top.symbol or "ALL", mode,
+        )
+
+        # enforce: scenario force-refresh (risk-neutral; 주문/SL/사이징 무변경).
+        if mode == "enforce":
+            try:
+                from engine.ai_native import get_default_orchestrator
+                orch = get_default_orchestrator()  # 무인자 = 기존 싱글톤 반환(미초기화면 None)
+                if orch is not None:
+                    orch.request_scenario_refresh(
+                        reason=f"news:{top.category}:{top.headline[:60]}"
+                    )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("[news_refresh] force-refresh trigger failed: %s", exc)
+
+        return len(triggers)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[news_refresh] failed: %s", exc)
+        return 0
+
+
 def _refresh_shadow_opportunities(snapshots: List[Any]) -> None:
     """Close shadow-only blocked opportunities with latest mark prices."""
     try:
@@ -2126,6 +2201,7 @@ def _run_scan_once_impl() -> Optional[str]:
 
     _refresh_shadow_opportunities(snapshots)
     _ingest_news_gate_events_from_snapshots(snapshots)
+    _maybe_news_force_refresh(snapshots, settings)  # AB-0025: 뉴스 high-severity → scenario force-refresh (observe)
     _log_macro_metrics(snapshots)   # 연속 매크로 시계열 관측(record-only, fail-soft)
 
     # IMP-223B Slice3: maker shadow pending → 최신 1m 캔들로 would_fill/expire backfill (측정 전용).

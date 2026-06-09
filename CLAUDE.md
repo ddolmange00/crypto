@@ -590,6 +590,25 @@ CRYPTO_AINC_NEWS_CONTEXT_ENABLED=0   # N2(codex_required): 관리 LLM 프롬프�
                                      # provenance=context_meta.news_seen(compact 시 미기록=거짓 차단). 효과는
                                      # 회고(M4) 채점 후 근거+Codex+승인 시에만 enforce. =0 byte-identical.
 CRYPTO_AINC_NEWS_LIMIT=5             # 관리 프롬프트에 실을 뉴스 건수.
+
+# AB-0025 (2026-06-09, codex_required) — 뉴스 high-severity → scenario force-refresh 트리거 (observe-first).
+# IMP-375 G-FORCEREFRESH 의 뉴스 갭: AB-0021(급변/구조전환 force-refresh)에 뉴스 경로 연결.
+CRYPTO_NEWS_FORCE_REFRESH_MODE=observe   # off|observe|enforce (default observe). _run_scan_once_impl 가
+                                     # _ingest_news_gate 직후 _maybe_news_force_refresh(snapshots,settings) 호출.
+                                     # snapshot.news(N1) headline → news_force_refresh.evaluate_news_triggers →
+                                     # news_sentiment_gate.classify_headline(severity) → impact>=MIN 트리거.
+                                     # observe=journal 이벤트('news_force_refresh_observe', source=news_gate)
+                                     # 기록만(행동 byte-identical, orchestrator 미호출). enforce=
+                                     # orchestrator.request_scenario_refresh(reason)(AB-0021, risk-neutral=
+                                     # _force_refresh Event set→scenario cache 갱신; 주문/SL/사이징 무변경).
+                                     # 안전: events.py news_sentiment 도먼트 유지(set 안 함)·should_block_entry
+                                     # 미변경. enforce 는 데이터 채점+Codex+승인 후에만. =off byte-identical.
+                                     # Codex review S0/S1=0(observe byte-identical·risk-neutral·fail-soft 확인).
+CRYPTO_NEWS_REFRESH_MIN_IMPACT=70    # severity 임계(default 70=hack80/delist75/halt70 tier). 진입게이트
+                                     # CRYPTO_NEWS_MIN_IMPACT(default 50)와 분리 — refresh 는 더 strict.
+CRYPTO_NEWS_REFRESH_DEDUP_TTL_SEC=180 # per-(symbol,headline) 재발화 차단 TTL(news_feed 캐시 TTL 정합).
+                                     # 스캔 수초 주기 + news_feed TTL 재노출로 한 헤드라인이 매스캔 재발화하는 것
+                                     # 차단(TTL 1회만). seen-set 은 하드캡(_SEEN_MAX=512, overflow 시 oldest 축출).
 ```
 
 ---
