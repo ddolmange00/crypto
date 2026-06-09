@@ -41,6 +41,21 @@
   → 후속: readiness metric 을 paper-clean 카운트로 정밀화하면 알림이 truly-actionable 시점에
   맞춰짐. (이번 push 는 기존 대시보드 신호를 충실히 미러 — 의미 변경 없이 push 만 추가.)
 
+## 6. WS watchdog 조사 → defer (정직한 결론, 변경 안 함)
+"데이터 쌓이는 동안" 후보 1순위였던 WS recv-timeout watchdog 을 read-only 조사한 결과
+**이미 다중 완화돼 있어 rushed apply-now 불가**(working 데이터 경로 churn 회피, 0-A):
+- `binance_ws_client._stream_loop`: recv timeout 30s→continue 는 정상(조용한 구간 spurious
+  reconnect 방지). dead 연결은 라이브러리 ping keepalive(ping_interval=180 + 기본 ping_timeout
+  20s)로 ~200s 내 ConnectionClosed→outer except→backoff 재연결.
+- **소비자 다중 가드**: ① default authority=`mainnet_public` 이라 WS price 경로 대부분 **우회**
+  (REST mainnet 사용, bot.py:1870). ② WS 사용 경로도 `get_mark_price_fresh`/
+  `get_last_trade_price_fresh`(max_age 5/10/15s)가 stale 거부→REST fallback. ③ 미가드
+  `get_mark_price()`(1875)는 non-default authority(binance_virtual/hybrid)에서만 발화.
+- 즉 stale WS = **데이터 손상 아님**(REST 폴백). staleness watchdog 은 per-stream-type 임계
+  (illiquid aggtrade 오탐 방지) 설계 필요 + 한계이득 → **designed backlog 로 defer**.
+  (개선 여지: ping_interval 180→하향으로 dead 연결 탐지 ~200s→~50s 단축은 1줄·저위험이나
+  Binance client-ping rate 검증 후. 아침 검토.)
+
 ## 5. 런타임 상태
 - 봇 PID **72498**(01:36 재시작), paper, 킬스위치 active:false, scan/monitor 정상, 에러 0.
 - git: `feat/decision-feedback-working-memory` 17c0bef. 회귀 4402.
