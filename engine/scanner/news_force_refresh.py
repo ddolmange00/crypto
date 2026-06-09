@@ -27,7 +27,8 @@ env:
     CRYPTO_NEWS_FORCE_REFRESH_MODE     off|observe|enforce  (default observe)
     CRYPTO_NEWS_REFRESH_MIN_IMPACT     int (default 70 = hack80/delist75/halt70 tier;
                                         entry-gate CRYPTO_NEWS_MIN_IMPACT 와 분리)
-    CRYPTO_NEWS_REFRESH_DEDUP_TTL_SEC  int (default 180 = news_feed 캐시 TTL 정합)
+    CRYPTO_NEWS_REFRESH_DEDUP_TTL_SEC  int (default 21600 = 6h 헤드라인 관련성 수명;
+                                        구 180s=news_feed 캐시 TTL 과 충돌→매 캐시주기 재발화 버그)
 """
 from __future__ import annotations
 
@@ -41,7 +42,11 @@ from typing import Any, List, Optional, Sequence
 logger = logging.getLogger(__name__)
 
 _DEFAULT_MIN_IMPACT = 70
-_DEFAULT_DEDUP_TTL_SEC = 180.0
+# dedup TTL: "고심각 헤드라인 1건당 force-refresh 1회"가 목표. 헤드라인은 news_feed 에 수 시간
+# 잔존(관측: 동일 헤드라인 3h+ 노출) → TTL 은 *fetch 캐시*(180s)가 아니라 *헤드라인 관련성 수명*에
+# 맞춰야 한다. (구 180s = AB-0025 enforce 채점에서 동일 헤드라인 57회/3h 재발화 = TTL≈스캔간격이라
+# 매 스캔 만료 → 영구 재발화 버그. enforce 였으면 LLM 폭주. 2026-06-09 observe 가 적발.)
+_DEFAULT_DEDUP_TTL_SEC = 21600.0  # 6h — 헤드라인 관련성 수명. 진짜 새 전개는 새 헤드라인=새 키로 재발화.
 _SEEN_MAX = 512
 
 

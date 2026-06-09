@@ -85,11 +85,25 @@ def test_dedup_same_headline_within_ttl():
     assert evaluate_news_triggers(snaps, now_ts=1100.0) == []
 
 
-def test_dedup_expires_after_ttl():
+def test_dedup_expires_after_ttl(monkeypatch):
+    # TTL 을 짧게(100s) 고정해 만료 동작을 결정적으로 검증(default 6h 와 무관).
+    monkeypatch.setenv("CRYPTO_NEWS_REFRESH_DEDUP_TTL_SEC", "100")
     snaps = [_FakeSnap("BTCUSDT", (_news("Exchange hack confirmed"),))]
     assert len(evaluate_news_triggers(snaps, now_ts=1000.0)) == 1
-    # 181s > 180 TTL → 재발화
-    assert len(evaluate_news_triggers(snaps, now_ts=1181.0)) == 1
+    # 50s < 100 TTL → 중복 차단
+    assert evaluate_news_triggers(snaps, now_ts=1050.0) == []
+    # 101s > 100 TTL → 재발화
+    assert len(evaluate_news_triggers(snaps, now_ts=1101.0)) == 1
+
+
+def test_dedup_default_ttl_is_6h():
+    # AB-0025 enforce 채점 수정: default TTL = 6h(헤드라인 1건당 ~1회 발화).
+    from engine.scanner.news_force_refresh import _DEFAULT_DEDUP_TTL_SEC
+    assert _DEFAULT_DEDUP_TTL_SEC == 21600.0
+    # default 하 동일 헤드라인은 3분 후에도(스캔 재노출) 재발화 안 함(구 180s 버그 회귀 방지).
+    snaps = [_FakeSnap("ETHUSDT", (_news("Exchange hack drains funds"),))]
+    assert len(evaluate_news_triggers(snaps, now_ts=2000.0)) == 1
+    assert evaluate_news_triggers(snaps, now_ts=2000.0 + 184) == []  # 구 버그면 여기서 재발화
 
 
 def test_dedup_per_symbol_scoped():

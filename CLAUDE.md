@@ -606,9 +606,11 @@ CRYPTO_NEWS_FORCE_REFRESH_MODE=observe   # off|observe|enforce (default observe)
                                      # Codex review S0/S1=0(observe byte-identical·risk-neutral·fail-soft 확인).
 CRYPTO_NEWS_REFRESH_MIN_IMPACT=70    # severity 임계(default 70=hack80/delist75/halt70 tier). 진입게이트
                                      # CRYPTO_NEWS_MIN_IMPACT(default 50)와 분리 — refresh 는 더 strict.
-CRYPTO_NEWS_REFRESH_DEDUP_TTL_SEC=180 # per-(symbol,headline) 재발화 차단 TTL(news_feed 캐시 TTL 정합).
-                                     # 스캔 수초 주기 + news_feed TTL 재노출로 한 헤드라인이 매스캔 재발화하는 것
-                                     # 차단(TTL 1회만). seen-set 은 하드캡(_SEEN_MAX=512, overflow 시 oldest 축출).
+CRYPTO_NEWS_REFRESH_DEDUP_TTL_SEC=21600 # per-(symbol,headline) 재발화 차단 TTL=**6h**(헤드라인 관련성 수명).
+                                     # 헤드라인 1건당 force-refresh ~1회 목표. ⚠️구 180s=fetch캐시 TTL 에 맞췄던
+                                     # 버그 — AB-0025 enforce 채점(2026-06-09)서 동일 헤드라인 57회/3h 재발화
+                                     # (TTL≈스캔간격→매스캔 만료) 적발 → 6h 로 수정(enforce 시 LLM 폭주 방지).
+                                     # 진짜 새 전개=새 헤드라인=새 키로 재발화. seen-set 하드캡(_SEEN_MAX=512).
 
 # AB-0032 후속 (2026-06-09, learning_loop §6) — mistake_ledger 학습 위생 가드.
 # 반복실수 ledger(자가발전 판단 패널)가 가짜win/추정청산으로 오염되던 것 수정.
