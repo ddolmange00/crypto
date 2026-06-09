@@ -82,6 +82,13 @@ def compose(date_kst: str):
     ]
     if one:
         lines.append(f"🎯 {one}")
+    om = briefing.get("opportunity_miss") or {}
+    if om.get("n_missed_profitable"):
+        _vk = {"over_blocking": "범위화 검토", "correct_block": "정상차단",
+               "inconclusive": "과차단 아님", "accumulating": "표본부족"}.get(
+            (om.get("overall_verdict") or {}).get("verdict"), "?")
+        lines.append(f"📉 기회미스 {om['n_missed_profitable']}건 "
+                     f"({_fmt(om.get('sum_missed_net_pct'))}%, 평결 {_vk})")
     lines.append("📄 상세: reports/daily_review/" + date_kst + "/index.html")
     text = "\n".join(lines)
 
