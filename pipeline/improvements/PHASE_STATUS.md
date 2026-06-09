@@ -135,7 +135,7 @@ This project is a testnet-safe, LLM-assisted futures position manager, not a sta
 | G-REVERSAL | 추세전환 단/장기 분류 + scalp 방어 (keystone) | AB-0020 | **observe-wired** | 분류기+wiring 완성, Codex S0/S1=0(2R), 28테스트. enforce는 관측 후 |
 | G-FORCEREFRESH | 이벤트→시장 시나리오 즉시 재분석 | AB-0021 | **done** | Codex S0/S1=0, force신호 유실 S2 수정. 뉴스경로=AB-0025 **observe-wired**(2026-06-09, news_force_refresh.py, Codex S0/S1=0) |
 | G-CADENCE | provider 정렬(Gemini유지+ollama fallback) + 30min cadence | AB-0022 | **done** | 주인님 결정: Gemini유지+fallback. circuit breaker. 5s점검은 이미 가동중 |
-| G-DIPBUY | 지지선 역추세 dip-buy 롱 엔진 | AB-0023 | **done** (default OFF) | Codex S0/S1=0, S2 4/5 수정. paper 관측 대기 `CRYPTO_SUPPORT_DIP_LONG_ENABLED` |
+| G-DIPBUY | 지지선 역추세 dip-buy 롱 엔진 | AB-0023 | **done** (**default ON·가동중**) | Codex S0/S1=0, S2 4/5 수정. ⚠️정정(2026-06-09 감사): `support_dip_long_signal.is_enabled()` 코드 default="1"(ON)·.env 미설정 → **paper 관측 중**(구 보드 'OFF/대기'는 stale). 롤백 `CRYPTO_SUPPORT_DIP_LONG_ENABLED=0` |
 | G-LADDER | 스윙 1차/2차 분할진입 (IMP-284 이미 완성) | AB-0024 | **done** (기구현) | IMP-284 ladder+leg_risk_budget+IMP-088. 빌드갭0, 활성화만 |
 
 검증 게이트(codex_delegation §3·§6): G-REVERSAL/G-DIPBUY=quant+safety, G-FORCEREFRESH/G-CADENCE=review. 회귀 0, observe→enforce 2단, rollback flag.
