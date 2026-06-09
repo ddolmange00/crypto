@@ -257,9 +257,11 @@ def test_fuzzy_rejects_future_decision():
     pos = [_Pos("BTCUSDT", "LONG", 100.0, "2026-06-01T00:00:00+00:00", 1.0)]
     future = _dec("2026-06-01T00:10:00+00:00", "BTCUSDT", "long", 100.0, 0.7)  # 10분 후
     assert join_predictions_to_outcomes([future], pos) == []
-    # grace(120s) 내 약간 후행(클럭 skew)은 허용
-    skew = _dec("2026-06-01T00:00:30+00:00", "BTCUSDT", "long", 100.0, 0.7)    # 30초 후
+    # grace(2s, clock-skew만) 내 약간 후행은 허용 — 30초後는 이제 거부(실후행=lookahead, audit S1).
+    skew = _dec("2026-06-01T00:00:01+00:00", "BTCUSDT", "long", 100.0, 0.7)    # 1초 후(clock skew)
     assert len(join_predictions_to_outcomes([skew], pos)) == 1
+    rejected = _dec("2026-06-01T00:00:30+00:00", "BTCUSDT", "long", 100.0, 0.7)  # 30초 後 = 거부
+    assert join_predictions_to_outcomes([rejected], pos) == []
 
 
 # ── breakeven 처리 (Codex S3 — net_r==0 win/loss 제외) ────────────────────────

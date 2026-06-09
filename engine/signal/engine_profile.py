@@ -484,6 +484,19 @@ def _build_decision_context(snapshot: Any, *, regime: Optional[str], symbol: str
         ctx["tier"] = classify_symbol_tier(symbol)
     except Exception:  # noqa: BLE001
         pass
+
+    # 뉴스 통합 N1-2 (WORK_news_trading_integration): 진입 결정 시점에 *실제 참고 가능했던* 뉴스를
+    # decision_id 와 함께 기록(forward-only, 회고 join용). url 제외·count cap. snapshot.news 비면 무영향.
+    try:
+        _news = getattr(snapshot, "news", ()) or ()
+        if _news:
+            _keys = ("ts", "source", "provider", "headline", "symbols")
+            ctx["news"] = [
+                {k: d[k] for k in _keys if k in d}
+                for d in _news[:8] if isinstance(d, dict)
+            ]
+    except Exception:  # noqa: BLE001 — 기록 실패는 흡수(진입 흐름 무영향)
+        pass
     return ctx
 
 

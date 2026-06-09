@@ -159,7 +159,7 @@ def join_predictions_to_outcomes(
     opener_decision_ids: Optional[dict[str, str]] = None,
     price_tol_frac: float = 0.0015,
     ts_lookback_sec: float = 1800.0,
-    ts_future_grace_sec: float = 120.0,
+    ts_future_grace_sec: float = 2.0,   # clock-skew만 허용(이전 120s=fill 2분後 decision 매칭=측정 lookahead, audit S1)
     drop_nonpositive_conviction: bool = True,
 ) -> list[MatchedPair]:
     """clean closed position(outcome) 각각에 conviction 예측을 1:1 매칭.
@@ -360,7 +360,7 @@ def calibrate(
     n_bins: int = 3,
     price_tol_frac: float = 0.0015,
     ts_lookback_sec: float = 1800.0,
-    ts_future_grace_sec: float = 120.0,
+    ts_future_grace_sec: float = 2.0,   # clock-skew만 허용(이전 120s=fill 2분後 decision 매칭=측정 lookahead, audit S1)
     drop_nonpositive_conviction: bool = True,
 ) -> CalibrationResult:
     """entry_decisions(conviction) ↔ clean positions(net-R) 캘리브레이션 진단 종합."""

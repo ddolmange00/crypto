@@ -17,7 +17,8 @@ TP2:       last close - 2 × risk_per_unit
 
 from __future__ import annotations
 
-from typing import Iterable, List, Optional, Tuple
+import os
+from typing import Optional
 
 from engine.analysis.confluence import analyze_snapshot
 from engine.analysis.divergence import (
@@ -48,6 +49,22 @@ _DEFAULT_RSI_SHORT_LOW = 30           # 이전 하드코딩 30 (과매도 컷, �
 from engine.signal.threshold_resolver import resolve as _resolve_th
 
 
+def _breakdown_funding_gate_mode() -> str:
+    """Breakdown 숏엔진 funding 게이트 모드 (백테 A/B + 향후 enforce 스위치).
+
+    - ``current`` (기본): ``funding_rate > +max → 차단`` = **기존 동작(byte-identical)**.
+      ⚠️ 검증게이트 재감사(2026-06-08)에서 *전략독트린과 역방향*으로 확인됨 — 양수 funding
+      (롱 과열 = 숏에 유리한 하락연료)을 차단하고 음수(숏 이미 crowded = 추격위험)는 미차단.
+    - ``doc_intent``: ``funding_rate < -max → 차단`` = 독트린(STRATEGY_EDGE_REPORT:317
+      "이미 숏이 crowded면 추격 금지") 정합. 백테로 우월성 입증 전엔 default 아님.
+    - ``off``: funding 필터 제거(게이트 영향 격리용).
+
+    검증(백테 PF/Sharpe/MDD/P&L 우월 + Codex quant)이 끝나기 전엔 절대 default 를 바꾸지 않는다
+    ([[feedback_trading_algo_vetting]] · [[feedback_short_edge_unproven]])."""
+    v = os.environ.get("CRYPTO_BREAKDOWN_FUNDING_MODE", "current").strip().lower()
+    return v if v in ("current", "doc_intent", "off") else "current"
+
+
 class BreakdownSignalEngine:
     """Short breakdown signal for BTC/ETH/SOL/XRP futures."""
 
@@ -67,8 +84,16 @@ class BreakdownSignalEngine:
         if analysis.block_short:
             return None
 
-        if snapshot.funding_rate > self._max_funding_rate:
-            return None
+        _fmode = _breakdown_funding_gate_mode()
+        if _fmode == "current":
+            # 기존 동작(byte-identical): 양수 과열 funding 차단.
+            if snapshot.funding_rate > self._max_funding_rate:
+                return None
+        elif _fmode == "doc_intent":
+            # 독트린 정합: 숏이 이미 crowded(funding 과도 음수)면 추격 금지.
+            if snapshot.funding_rate < -self._max_funding_rate:
+                return None
+        # _fmode == "off": funding 필터 없음(게이트 영향 격리)
 
         if self._require_bias and self._bias_verdict != "SHORT_FAVORED":
             return None
@@ -79,7 +104,6 @@ class BreakdownSignalEngine:
         # 1. 1h 하락추세 (완화: EMA20<EMA50 → 1h close < EMA20)
         closes_1h = [c.close for c in snapshot.candles_1h]
         ema20_1h = ema_series(closes_1h, 20)[-1]
-        ema50_1h = ema_series(closes_1h, 50)[-1]
         last_1h_close = closes_1h[-1]
         if last_1h_close > ema20_1h:
             return None
@@ -226,8 +250,8 @@ class BreakdownSignalEngine:
         rsi_note = f"; rsi={rsi14:.0f}" if rsi14 is not None else ""
 
         _factors = [
-            f"1h EMA20<EMA50 하락추세",
-            f"15m 데드캣 거부+이탈",
+            "1h EMA20<EMA50 하락추세",
+            "15m 데드캣 거부+이탈",
         ]
         if rsi14 is not None:
             _factors.append(f"RSI {rsi14:.0f}")
