@@ -623,6 +623,17 @@ CRYPTO_MISTAKE_LEDGER_HYGIENE_ENABLED=1  # default ON(정합성 가드). record_
                                      # =0 이면 기존 동작(artifact 도 실 net_r 기록=byte-identical 롤백).
                                      # 기존 오염 청소: python3 scripts/update_mistake_ledger.py --rebuild
                                      # (pack SSOT 재유도, atomic). Codex review+quant S0/S1=0(S2 과다제외 분리 반영).
+
+# AB-0033 (2026-06-09, observe) — 진입 컨텍스트 capitulation 환경 라벨 + ledger row 확장.
+CRYPTO_CAPITULATION_OBSERVE_ENABLED=1     # default ON(record-only). engine_profile._build_decision_context
+                                     # 가 진입 ctx 에 capitulation_1h(1h RSI<30+vol≥2x+급락, fail-soft→False)
+                                     # 기록 → ledger row + cohort stratify. ⚠️ **보조 환경맥락** — AB-0029
+                                     # 진입봉 confirmation 1차 instrument 는 rvol_15m(기존). quant 감사:
+                                     # 1h capitulation×15m Breakdown 진입=TF 불일치(15m capitulation ~35%
+                                     # 무변별, support_bounce_study) → enforce 단독근거 금지. 진입결정·
+                                     # conviction·attribution·mistake_id 무관(순수 ctx 기록). =0 byte-identical.
+                                     # (ledger row symbol/exit_reason/capitulation_1h additive=confound 추적;
+                                     # 독립 서브에이전트 감사 safety S0/S1=0·qa PASS, Codex 확인 Jun11 권장.)
 ```
 
 ---

@@ -195,9 +195,14 @@ def record_occurrence(
         "engine": rec.get("engine"),
         "regime": rec.get("regime"),
         "side": side,
+        # AB-0033: symbol/exit_reason additive — ledger 단독 confound 추적(tier/청산경로 분해)
+        # 용. mistake_id 시그니처는 미변경(과적합 방지) — 분석 stratify 용 메타 필드.
+        "symbol": rec.get("symbol"),
+        "exit_reason": rec.get("exit_reason"),
         "trend_misaligned": _trend_misaligned(side, ctx.get("trend_1h")),
         "n_bases": len(rec.get("bases") or []),
         "rvol_bucket": _rvol_bucket(ctx.get("rvol_15m")),
+        "capitulation_1h": ctx.get("capitulation_1h"),
         "net_r": None if is_unverified else rec.get("r_multiple_net"),
         "outcome": None if is_unverified else rec.get("outcome"),
     }

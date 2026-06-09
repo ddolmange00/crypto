@@ -79,6 +79,30 @@ def test_record_occurrence_writes_schema(tmp_path):
     assert "lesson_excerpt" not in r
 
 
+def test_record_occurrence_row_symbol_exit_reason_capit(tmp_path):
+    # AB-0033: symbol/exit_reason/capitulation_1h additive 메타 필드(confound 추적).
+    p = tmp_path / "mistake_ledger.jsonl"
+    rec = _sample_rec()
+    rec["symbol"] = "SOLUSDT"
+    rec["exit_reason"] = "HARD_SL_HIT"
+    rec["context"] = {"trend_1h": "bullish", "rvol_15m": 0.429, "capitulation_1h": True}
+    assert ml.record_occurrence(rec, "2026-06-08", path=p, enabled=True) is True
+    r = json.loads(p.read_text().splitlines()[0])
+    assert r["symbol"] == "SOLUSDT"
+    assert r["exit_reason"] == "HARD_SL_HIT"
+    assert r["capitulation_1h"] is True
+    # mistake_id 는 symbol/exit_reason 미포함(시그니처 폭발 방지)
+    assert "SOLUSDT" not in r["mistake_id"] and "HARD_SL" not in r["mistake_id"]
+
+
+def test_record_occurrence_row_meta_none_safe(tmp_path):
+    # symbol/exit_reason/capitulation 부재 → None (날조 금지).
+    p = tmp_path / "mistake_ledger.jsonl"
+    assert ml.record_occurrence(_sample_rec(), "2026-06-08", path=p, enabled=True) is True
+    r = json.loads(p.read_text().splitlines()[0])
+    assert r["symbol"] is None and r["exit_reason"] is None and r["capitulation_1h"] is None
+
+
 def test_record_occurrence_lesson_excerpt_optional(tmp_path):
     p = tmp_path / "mistake_ledger.jsonl"
     ml.record_occurrence(_sample_rec(), "2026-06-08", path=p, enabled=True,

@@ -433,6 +433,16 @@ class EntryDecision:
         return asdict(self)
 
 
+def _capitulation_observe_enabled() -> bool:
+    """AB-0033: 진입 컨텍스트에 capitulation_1h 관측 라벨 기록 ON/OFF. 기본 ON(record-only).
+
+    env ``CRYPTO_CAPITULATION_OBSERVE_ENABLED``. =0 이면 미기록(기존 동작 byte-identical).
+    """
+    return os.getenv("CRYPTO_CAPITULATION_OBSERVE_ENABLED", "1").strip().lower() not in (
+        "0", "false", "no", "off",
+    )
+
+
 def _build_decision_context(snapshot: Any, *, regime: Optional[str], symbol: str) -> dict:
     """IMP-280: 진입 시점 시장 맥락 (build_entry_decision 이 이미 받은 snapshot 순수 읽기).
 
@@ -478,6 +488,24 @@ def _build_decision_context(snapshot: Any, *, regime: Optional[str], symbol: str
                 ctx["rvol_15m"] = round(vols[-1] / avg, 3) if avg > 0 else None
     except Exception:  # noqa: BLE001 — 맥락 산출 실패는 진입 결정 무관
         pass
+
+    # AB-0033 (observe·record-only) — capitulation 환경 라벨(**1h** RSI<30+vol≥2x+급락).
+    # ⚠️ 보조 환경맥락 라벨이지 AB-0029 의 *15m 진입봉* 거래량확인 instrument 가 아니다(quant 감사
+    # 2026-06-09): project_support_bounce_study(Codex 검증)가 capitulation 변별력은 일/주 레벨 ~69%,
+    # **intraday 15m ~35%(거의 무변별)** 이라 입증 — 1h capitulation × 15m Breakdown 진입은 TF 불일치.
+    # AB-0029 의 진입봉 confirmation 1차 instrument 는 *이미 존재하는* `rvol_15m`(위 블록)이다. 본 라벨은
+    # ① 1h 환경맥락 보조 stratify ② 타 cohort(SupportDipLong capitulation 가드 등) 재사용용. enforce
+    # 판정 근거로 단독 사용 금지. 진입 결정·conviction·attribution 무관(신규 키, compute_mistake_id 미참조).
+    # detect_capitulation_breakdown 는 execution 모듈 순수 함수 → lazy import(signal→execution 레이어 smell,
+    # 향후 analysis/ 이전 검토. 부수효과 없음). 예외 시 False(키는 항상 존재 — None 모호성 제거, qa 감사).
+    if _capitulation_observe_enabled():
+        _capit = False
+        try:
+            from engine.execution.support_resistance_gate import detect_capitulation_breakdown
+            _capit = bool(detect_capitulation_breakdown(snapshot))
+        except Exception:  # noqa: BLE001 — 관측 라벨 산출 실패는 진입 결정 무관(False 유지)
+            _capit = False
+        ctx["capitulation_1h"] = _capit
 
     try:
         from engine.signal.tier_classifier import classify_symbol_tier
