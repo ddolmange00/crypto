@@ -110,6 +110,7 @@ class PullbackRecord:
     target_level: float     # 풀백 진입 목표가 (R-relative)
     runaway_level: float    # 이 너머로 가면 '달아남'(missed)
     ttl_min: float
+    decision_id: str = ""   # 경험체인 join 키 — 즉시진입(data_gen) 트레이드 net-R 와 forward-join 용
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -183,7 +184,8 @@ def _save(records: List[dict]) -> bool:
 
 
 def enqueue(symbol: str, side: str, engine: str, fire_price: float,
-            stop_loss: float, now: Optional[datetime] = None) -> Optional[PullbackRecord]:
+            stop_loss: float, now: Optional[datetime] = None,
+            decision_id: str = "") -> Optional[PullbackRecord]:
     """QUEUE_PULLBACK 신호를 큐에 기록(observe). 비활성/geometry 불가/중복 시 None.
 
     같은 (symbol, side, engine) 의 미해소 record 가 있으면 재기록 안 함(중복 방지 = 첫 발화 ts 보존).
@@ -199,6 +201,7 @@ def enqueue(symbol: str, side: str, engine: str, fire_price: float,
         enqueue_ts=(now or datetime.now(timezone.utc)).isoformat(),
         fire_price=float(fire_price), stop_loss=float(stop_loss),
         target_level=target, runaway_level=runaway, ttl_min=_ttl_min(),
+        decision_id=str(decision_id or ""),
     )
     with _cross_process_lock():
         records = _load()
@@ -275,6 +278,7 @@ def evaluate_pass(mark_price_fn: Callable[[str], Optional[float]],
                 "fire_price": r.get("fire_price"), "target_level": target,
                 "runaway_level": runaway, "stop_loss": stop,
                 "mark": mark if mark_ok else None,
+                "decision_id": r.get("decision_id", ""),
             })
         if outcomes:
             # save 실패 시 outcome 을 버림(커밋 안 함) → 다음 pass 재방출=이중카운트 차단.

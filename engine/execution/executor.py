@@ -784,7 +784,8 @@ class Executor:
                 try:
                     from engine.execution.pullback_queue import enqueue as _pbq_enqueue
                     _pbq_enqueue(signal.symbol, signal.side, getattr(signal, "engine_name", "") or "",
-                                 signal.entry_price, signal.stop_loss)
+                                 signal.entry_price, signal.stop_loss,
+                                 decision_id=getattr(signal, "decision_id", "") or "")
                 except Exception:  # noqa: BLE001 — observe 는 진입을 절대 깨지 않음
                     pass
 
