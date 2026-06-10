@@ -778,6 +778,16 @@ class Executor:
                 seq_mode = None
                 seq_size_mult = 1.0
 
+            # R3-② (2026-06-11) observe: QUEUE_PULLBACK 신호를 in-process 풀백 대기큐에 기록.
+            # 진입 흐름 무변경 — 큐는 "풀백 대기가 +EV 였나" 를 watcher 가 별도 관측(default OFF).
+            if seq_mode == QUEUE_PULLBACK:
+                try:
+                    from engine.execution.pullback_queue import enqueue as _pbq_enqueue
+                    _pbq_enqueue(signal.symbol, signal.side, getattr(signal, "engine_name", "") or "",
+                                 signal.entry_price, signal.stop_loss)
+                except Exception:  # noqa: BLE001 — observe 는 진입을 절대 깨지 않음
+                    pass
+
             if seq_mode in (SKIP, QUEUE_PULLBACK):
                 # IMP-282: 3단 분류 (legacy → 항상 shadow = 기존 차단동작 보존).
                 from engine.execution.gate_policy import (

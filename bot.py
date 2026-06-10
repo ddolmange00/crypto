@@ -929,6 +929,51 @@ def _maybe_news_force_refresh(snapshots: List[Any], settings: Any) -> int:
         return 0
 
 
+def _maybe_pullback_queue_pass(snapshots: List[Any], settings: Any) -> int:
+    """R3-② (2026-06-11): SEQ QUEUE_PULLBACK 풀백 대기큐 watcher pass (observe-first).
+
+    QUEUE_PULLBACK 분류된 신호(executor 가 enqueue)를 현재 mark 로 평가 → 풀백 도달(reached)/
+    반대로 달아남(runaway)/TTL 만료(expired) 판정. **observe = journal-only, 주문/진입 무변경**.
+    도달율·달아남율 코호트로 "풀백 대기가 +EV 였나" 를 데이터로 판정(enforce 는 별 트랙·Codex).
+
+    fail-soft: 어떤 실패도 스캔 흐름에 영향 없음. default OFF(CRYPTO_PULLBACK_QUEUE_ENABLED=0) 시 no-op.
+    Returns: 이번 pass 에 해소된 record 수.
+    """
+    try:
+        from engine.execution.pullback_queue import is_pullback_queue_enabled, evaluate_pass
+        if not is_pullback_queue_enabled():
+            return 0
+        marks = {}
+        for s in (snapshots or ()):
+            sym = getattr(s, "symbol", None)
+            mp = getattr(s, "mark_price", None)
+            if sym and mp:
+                marks[sym] = float(mp)
+        outcomes = evaluate_pass(lambda sym: marks.get(sym))
+        if not outcomes:
+            return 0
+        journal = None
+        try:
+            journal = _get_ws_observe_journal(settings)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[pullback_queue] journal init failed (ignored): %s", exc)
+        for oc in outcomes:
+            if journal is not None:
+                try:
+                    journal.append_event("pullback_queue_observe", oc)
+                except Exception:  # noqa: BLE001
+                    pass
+        reached = sum(1 for o in outcomes if o.get("outcome") == "reached")
+        runaway = sum(1 for o in outcomes if o.get("outcome") == "runaway")
+        expired = sum(1 for o in outcomes if o.get("outcome") == "expired")
+        logger.info("[pullback_queue] resolved %d (reached=%d runaway=%d expired=%d)",
+                    len(outcomes), reached, runaway, expired)
+        return len(outcomes)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[pullback_queue] pass failed: %s", exc)
+        return 0
+
+
 def _refresh_shadow_opportunities(snapshots: List[Any]) -> None:
     """Close shadow-only blocked opportunities with latest mark prices."""
     try:
@@ -2202,6 +2247,7 @@ def _run_scan_once_impl() -> Optional[str]:
     _refresh_shadow_opportunities(snapshots)
     _ingest_news_gate_events_from_snapshots(snapshots)
     _maybe_news_force_refresh(snapshots, settings)  # AB-0025: 뉴스 high-severity → scenario force-refresh (observe)
+    _maybe_pullback_queue_pass(snapshots, settings)  # R3-②: QUEUE_PULLBACK 풀백 대기큐 watcher (observe, default OFF)
     _log_macro_metrics(snapshots)   # 연속 매크로 시계열 관측(record-only, fail-soft)
 
     # IMP-223B Slice3: maker shadow pending → 최신 1m 캔들로 would_fill/expire backfill (측정 전용).
