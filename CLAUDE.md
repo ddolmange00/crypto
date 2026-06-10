@@ -559,6 +559,18 @@ CRYPTO_AINC_LLM_RESPONSE_LOG_ENABLED=1        # S2-3 루프봉합 — 실행된 
                                              # ai_native_actions.jsonl 별도 read → double-count 0.
                                              # =0 이면 LLM 액션 미기록(history 는 정적 액션만 = 기존 동작 롤백).
 
+# 2026-06-11 — LongShortRatioExtreme 절대임계 baseline-blind 교정(self-relative percentile observe)
+CRYPTO_LSR_PERCENTILE_ENABLED=1               # MarketSnapshot.long_short_ratio_pct(군중 LSR 의 자기
+                                             # 24h 분포 percentile) 적재 → entry_decisions context 에
+                                             # decision_id 동반 기록. 근본: 절대 2.5/0.4 임계가 심볼/레짐
+                                             # blind(군중 baseline BTC≈1.7~SOL≈3.4) → ETH median·SOL p10
+                                             # 을 '극단'으로 오발화(LSR-endorsed 숏 55k=전체 진입 35%,
+                                             # 100% short=0.4 롱쪽 사멸). percentile=symbol-adaptive '진짜
+                                             # 극단' 측정. 행동 무변경 observe(signal 은 여전히 절대 임계).
+                                             # enforce(절대→percentile 치환+episode dedup)는 pct cohort
+                                             # n>=30 + /codex-quant 후. analyzer=scripts/analyze_lsr_threshold.py.
+                                             # =0 이면 long_short_ratio_pct=None(byte-identical 기존동작).
+
 # 청산 게이트 정교화 (2026-06-09, session_2230) — pre-TP 이익트레일 'trend-alive 보류'
 CRYPTO_PRE_TP_TRAIL_DEFER_MODE=observe        # off|observe|enforce. default observe. 데이터(210 closes):
                                              # Day15m swing TRAILING_SL 14/18 이 pre_tp_profit_trail(TP1전)
