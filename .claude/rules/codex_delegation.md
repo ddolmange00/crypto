@@ -144,6 +144,7 @@ Pro 쿼터 넉넉함. **품질·완성도·확신이 올라가는 토큰은 얼�
 - **품질 게이트 = §4 S0/S1**, 외부 워크플로의 임의 퍼센트(zhsama 95/80% 류)를 들여오지 않는다. 매매-안전 도메인의 게이트는 severity 기반이다.
 - **xhigh 트리거(수치):** safety/risk/execution/learning_loop 파일 변경 **또는** 변경 ≥~300 LOC **또는** 구조/계약 감사(`/gpt-structure`) → `xhigh`. 그 외 substantive 검증 = `high`(전역 바닥). (§2.1 유지.)
 - **learning_loop 자동조건:** `data_rollup`·`shadow_runner`·`engine_profile`·`self_evolution`·`engine_params`·suppression·경험체인 변경 시 → `/codex-review` + `/codex-quant` **둘 다** 필수(§6). lead가 빠뜨리면 완료 금지.
+- **🛠️ deep-review 하니스(2026-06-11, STOCKBOT_V3 차용):** 손으로 띄우던 "general-purpose 적대검증 서브에이전트"의 **정형 하니스** = `.claude/workflows/deep-review.js`(슬래시 `/deep-review`). 다양 실패모드 렌즈 병렬 Attack → 독립 skeptic Refute(오탐 제거) → Completeness critic. **Codex 다운/쿼터소진 시 자급 검증 기본 스택**(맥락-독립). focus: `order-path`(execution/risk) / `learning-loop`(§6) / `signal-side`(signal·scanner·analysis) / `general`. severity=S0~S3(§4 정렬). 호출=`Workflow({scriptPath:".../deep-review.js", args:{files,context,design_refs,focus}})` (orchestration opt-in 필요). **정직 한계**: Claude 서브=맥락-독립이지 모델-독립 아님 → codex_required 최고위험 S0/S1 은 Codex 가용 시 교차 의무 가산, 불가 시 verdict 에 "no cross-model" + 채택 S0/S1 잔존 시 완료 금지(§4). Codex 의 *대체* 아닌 *기본+자급최대화*.
 
 ---
 
