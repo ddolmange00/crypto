@@ -89,6 +89,9 @@ _BASE_WEIGHTS: dict[str, float] = {
     # itself so quiet open positions still receive periodic review evidence.
     "heartbeat_10m": 10.0,
     "heartbeat_30m": 60.0,
+    # 시간청산 임박 (2026-06-11): 보유가 max_hold 임박 시 LLM 선제 리뷰 → 상황 판단 후
+    # EXTEND_HORIZON 으로 홀딩 가능. 단독으로 threshold(60) 교차 = 청산 전 1회 리뷰 보장.
+    "time_stop_imminent": 60.0,
 }
 
 

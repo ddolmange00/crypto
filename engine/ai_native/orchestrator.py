@@ -59,6 +59,37 @@ def _trend_reversal_enforce() -> bool:
     return os.environ.get("CRYPTO_TREND_REVERSAL_MODE", "observe").strip().lower() == "enforce"
 
 
+def _time_stop_trigger_enabled() -> bool:
+    """2026-06-11: 시간청산 임박 시 LLM 선제 리뷰 트리거. default ON.
+
+    보유가 max_hold 의 frac 이상이면 결정론 time-stop 청산 *전에* LLM 을 리뷰시켜,
+    상황 판단 후 EXTEND_HORIZON(swing 승격)으로 홀딩하게 한다(주인님 요청: 시간청산 임박 시
+    LLM 홀딩 결정). 손실 버티기 금지(feedback_high_return): r_multiple≥floor(비손실)만 트리거.
+    트리거는 LLM 리뷰만 유발 — 실제 연장은 LLM 의 EXTEND_HORIZON 이 기존 sanitize/risk/kill
+    gauntlet 통과 시에만. 롤백 =0 → 트리거 미발화(기존 동작, 청산 그대로).
+    """
+    return os.environ.get("CRYPTO_AINC_TIME_STOP_TRIGGER_ENABLED", "1").strip().lower() not in (
+        "0", "", "false", "no", "off",
+    )
+
+
+def _time_stop_trigger_frac() -> float:
+    """max_hold 대비 보유 비율 임계(이 이상이면 임박). default 0.8 — 7B 레이턴시 race 회피용 조기 트리거."""
+    try:
+        v = float(os.environ.get("CRYPTO_AINC_TIME_STOP_TRIGGER_FRAC", "0.8"))
+        return v if 0.0 < v <= 1.0 else 0.8
+    except (TypeError, ValueError):
+        return 0.8
+
+
+def _time_stop_trigger_r_floor() -> float:
+    """이 R 미만(손실)인 포지션은 임박 트리거 안 함(손실 버티기 금지). default 0.0=비손실만."""
+    try:
+        return float(os.environ.get("CRYPTO_AINC_TIME_STOP_TRIGGER_R_FLOOR", "0.0"))
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _scenario_force_refresh_enabled() -> bool:
     """AB-0021: 급변/이벤트 시 시장 시나리오 즉시 재분석(worker 조기 기상). default ON.
 
@@ -482,6 +513,25 @@ class AINativeOrchestrator:
             fomc_minutes_until=fomc_minutes_until,
             btc_dom_changed=btc_dom_changed,
         )
+
+        # 시간청산 임박 트리거 (2026-06-11): 보유가 max_hold 임박 + 비손실 → LLM 선제 리뷰.
+        # 결정론 time-stop 청산 전에 LLM 이 EXTEND_HORIZON 으로 상황 판단 홀딩 가능(주인님 요청).
+        # 손실 버티기 금지: r_multiple≥floor(default 0=비손실)만. 조기(frac=0.8) 트리거로 LLM
+        # 레이턴시 race 회피. 트리거=리뷰 유발만, 실제 연장은 EXTEND_HORIZON 이 gauntlet 통과 시.
+        if _time_stop_trigger_enabled():
+            try:
+                opened = getattr(position, "opened_at", None)
+                if opened is not None and r_multiple >= _time_stop_trigger_r_floor():
+                    from engine.execution.triple_barrier import resolve_max_hold
+                    max_hold = resolve_max_hold(position)
+                    hold_min = (time.time() - opened.timestamp()) / 60.0
+                    if max_hold and max_hold > 0 and hold_min >= _time_stop_trigger_frac() * max_hold:
+                        events.append(TriggerEvent(
+                            "time_stop_imminent",
+                            detail=f"hold={hold_min:.0f}/{int(max_hold)}min r={r_multiple:.2f}",
+                        ))
+            except Exception as _ts_exc:  # noqa: BLE001 — 트리거 실패는 리뷰 흐름을 깨지 않음
+                logger.debug("[time_stop_trigger] skip %s: %s", symbol, _ts_exc)
 
         # 다음 cycle 위해 상태 갱신 (obi sign / milestone)
         if obi is not None:
