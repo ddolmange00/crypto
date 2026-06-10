@@ -181,8 +181,10 @@ This project is a testnet-safe, LLM-assisted futures position manager, not a sta
 | **R4 레짐 정교화** (S++ 핵심 2) | ①단일 regime 스냅샷 소비 계약(엔진 geometry·grade·risk cap 동일값 — 이중 피드 해소) ②macro regime 히스테리시스 ③전환 방어체인 복원(`position.regime_changed` 생산자 배선→btc_fast_sl 소생, reverse_exit min_score 방향대칭 교정) ④횡보 특화(regime_engine_gate enforce+MR 엔진 가중) ⑤숏 edge regime-cohort 검증(bear-cell — 주인님 보류 결정의 데이터 해제 경로) | R2 ⑤와 연동 | 대기 |
 | **R5 학습 폐회로 확장** (S++ 핵심 3) | ①weapon weights shadow A/B→n≥50 도달 시 LEARNED=1(step4) ②engine_params holdout grid 주기실행→파일 적립→IMP-239 ON ③LLM 액션 p4 채점→confidence floor 자동 게이트(승인 후) ④funding 비용 net-R 반영(v3 operating variable 해소) ⑤conviction 재측정(real-cohort AUC>0.55 시 sizing 재검토) | per-engine n≥50(현 max 35) / paired n≥50(현 21) | 표본 누적 중 |
 | **R6 S++ 검증·승격** (장기) | golden parity 테스트(TA-Lib/TV 대조) / 캔들 무결성 observe 가드 / Bayesian·Bandit shadow(Phase 6 진입) / AI Native promotion causal evidence(event study/shadow holdout) / 5-L append-only ledger / 5-G risk governor / 5-W WS 스프린트(WS-scalp 게이트 패리티 선결) | R2~R5 + Phase 4/5 검증 | BLOCKED |
+| **R7 최종 마무리** (상시·최후) | 매매 핵심경로(R0~R6) 밖 잔여를 흡수·종결하는 catch-all. **R 진행 중 새로 발번되는 아이디어의 종착지**(시나리오 카탈로그 IMP-375/376/377 잔여 ~45종에서 R3/R4 가 꺼내 쓰고 남는 것 포함). 5범주: ①**위생/리팩터** AB-0002(대형파일 분할=IMP-351)·AB-0016(지침 dedup)·volatility.py/regime.py 임계 env 분리·kelly.py 중복 정리·doc-default 드리프트 ②**aibrain 메타** AB-0012(참고인덱스)·0013(자율의사결정 룰)·0014(토큰 라우팅)·0015(아이디어 파이프라인) ③**제품 기능** 일일회고 M2~M6(차트→텔레그램)·동적 TP1/TP2 하향 ④**owner-gated** AB-0007(오라클 배포)·Phase 7(.env 슬림·OpenAI 도입·7-Q observability) ⑤**아이디어 풀** IDEAS.md 7종·시나리오 카탈로그 잔여 발번 | R0~R6 안정 구간 또는 주인님 결정 시. 핵심경로 비차단(병렬 가능) | 상시 적재 |
 
-> 기존 Phase 0~7 보드는 유지(아래). R0~R6 은 Phase 3(ACTIVE) 내 실행 순서 + Phase 4/5/6 진입 경로를 재배열한 것.
+> 기존 Phase 0~7 보드는 유지(아래). R0~R6 은 Phase 3(ACTIVE) 내 실행 순서 + Phase 4/5/6 진입 경로를 재배열한 것이고, R7 은 그 밖 전부를 담는 종착 트랙.
+> **R7 운영 규칙**: R0~R6 진행 중 생기는 신규 아이디어·미발번 항목은 즉시 처리하지 않으면 **R7 로 적재**(REGISTRY 미분류 대기 + 본 행). R-트랙만 보면 프로젝트 잔여가 100% 추적됨(=흘리는 항목 0). R7 은 핵심경로를 막지 않으므로 위생/메타는 안정 구간에 병렬 소화, owner-gated 는 주인님 결정 대기.
 > 매 세션: R-트랙 위에서 "지금 게이트가 열린 최고가치 1개"를 집어 진행. enforce 일괄 승격 금지(ACTIVATION.md 한 턴 1개).
 
 ---

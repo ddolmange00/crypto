@@ -53,6 +53,8 @@ S3: suppression.py 완전 미배선(.env ON은 오신) / signal_cooldown 미배�
 
 R0 정합 복구(본 세션 ①~③ 완료, ④orphan env-key 린트 ⑤표기 정정 잔여) → R1 잔존 S1/S2 청산(Codex 복구 6/11 후 codex_required 진행) → R2 표본 게이트 해제(enforce 직렬: D3 rvol_tod→IMP-357→359→AB-0020→regime_engine_gate→vov→D8→선행진입 게이트) → R3 진입 타이밍 정밀화(SEQ 부활·실큐·maker·ladder) → R4 레짐 정교화(단일 스냅샷 계약·히스테리시스·전환 방어체인·숏 edge cohort) → R5 학습 폐회로 확장(weapon step4·engine_params·LLM 액션 채점 게이트·funding net-R·conviction 재측정) → R6 S++ 검증·승격(golden parity·Bayesian/Bandit shadow·promotion causal evidence·5-L/5-G/5-W).
 
+**R7 최종 마무리(2026-06-10 주인님 지시 추가)**: R0~R6(매매 핵심경로) 밖 잔여 + R 진행 중 신규 발번 아이디어의 종착 트랙. 5범주(위생/리팩터·aibrain 메타·제품기능·owner-gated·아이디어 풀). 핵심경로 비차단·병렬 소화. 운영규칙: 즉시 처리 안 하는 신규 항목은 R7 로 적재 → R-트랙만 보면 잔여 100% 추적(흘리는 항목 0). 상세 = PHASE_STATUS §Roadmap v4 R7 행.
+
 ## 7. 다음 세션 권장
 
 1. R0-④ orphan env-key 린트(safety_invariant_check 편입) — 이번 사고("기록=완료/트리=부재") 구조 재발 차단.
