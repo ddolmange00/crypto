@@ -19,6 +19,19 @@ DEFAULT_TARGETS = [
     "engine/ai_native",
 ]
 
+# R0-④ (2026-06-10): orphan env-key lint. Catches the "기록=완료 / 코드=부재" failure
+# mode — a CRYPTO_* key present in .env that no code path reads (feature claimed done
+# but consumer never landed/merged). Reported as a WARNING (env keys may be staged
+# ahead of code or rollback-only), not an error.
+ENV_FILE_DEFAULT = ".env"
+# Directories whose .py files count as "consumers". Excludes tests/aibrain/pipeline
+# (fixtures/docs, not runtime consumers) and build/vcs dirs.
+ENV_CONSUMER_EXCLUDE = ("/tests/", "/aibrain/", "/pipeline/", "/__pycache__/", "/.git/", "/.codex/")
+_ENV_KEY_LINE_RE = re.compile(r"^(CRYPTO_[A-Z0-9_]+)=")
+_ENV_LITERAL_USE_RE = re.compile(r"""["'](CRYPTO_[A-Z0-9_]+)["']""")
+# Dynamic key construction, e.g. f"CRYPTO_ATS_CAP_{engine}" -> prefix "CRYPTO_ATS_CAP_".
+_ENV_DYN_PREFIX_RE = re.compile(r"""f["'](CRYPTO_[A-Z0-9_]*?)\{""")
+
 
 @dataclass(frozen=True)
 class Issue:
@@ -160,6 +173,65 @@ def scan_paths(paths: Iterable[str], root: Path = ROOT) -> List[Dict[str, object
     return [issue.as_dict() for issue in issues]
 
 
+def collect_env_key_usage(root: Path = ROOT) -> tuple[set, set]:
+    """Return (literal_keys, dynamic_prefixes) read by runtime .py code."""
+    literal: set = set()
+    dyn_prefixes: set = set()
+    for path in root.rglob("*.py"):
+        posix = "/" + path.as_posix().split(root.as_posix() + "/", 1)[-1]
+        if any(x in posix for x in ENV_CONSUMER_EXCLUDE):
+            continue
+        if path.resolve() == Path(__file__).resolve():
+            continue  # this checker's own regexes are not consumers
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        literal.update(_ENV_LITERAL_USE_RE.findall(text))
+        dyn_prefixes.update(p for p in _ENV_DYN_PREFIX_RE.findall(text) if p)
+    return literal, dyn_prefixes
+
+
+def scan_orphan_env_keys(env_file: str = ENV_FILE_DEFAULT, root: Path = ROOT) -> List[Issue]:
+    """Flag CRYPTO_* keys declared in env_file that no runtime code path reads.
+
+    Missing env file is not an error (CI/clean checkouts have no .env) -> returns [].
+    """
+    env_path = Path(env_file)
+    if not env_path.is_absolute():
+        env_path = root / env_path
+    if not env_path.exists():
+        return []
+    literal, dyn_prefixes = collect_env_key_usage(root)
+    issues: List[Issue] = []
+    seen: set = set()
+    for line_no, line in enumerate(env_path.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1):
+        m = _ENV_KEY_LINE_RE.match(line)
+        if not m:
+            continue
+        key = m.group(1)
+        if key in seen:
+            continue
+        seen.add(key)
+        if key in literal:
+            continue
+        if any(key.startswith(pref) for pref in dyn_prefixes):
+            continue
+        issues.append(
+            Issue(
+                env_path.name,
+                line_no,
+                "warning",
+                "orphan_env_key",
+                f"{key} is set in .env but no runtime code path reads it "
+                "(feature flag without a consumer — verify the code landed, "
+                "or remove the stale key).",
+                line.strip(),
+            )
+        )
+    return issues
+
+
 def format_text(issues: Sequence[Dict[str, object]]) -> str:
     errors = [issue for issue in issues if issue["severity"] == "error"]
     warnings = [issue for issue in issues if issue["severity"] == "warning"]
@@ -244,6 +316,8 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--json", action="store_true", help="Emit JSON issue list")
     parser.add_argument("--self-test", action="store_true", help="Run built-in self-test")
     parser.add_argument("--strict-warnings", action="store_true", help="Exit nonzero on warnings too")
+    parser.add_argument("--env-file", default=ENV_FILE_DEFAULT, help="Path to .env for orphan env-key lint (default .env)")
+    parser.add_argument("--skip-env-keys", action="store_true", help="Skip the orphan env-key lint")
     return parser.parse_args(argv)
 
 
@@ -253,6 +327,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return run_self_test()
     paths = args.paths if args.paths else DEFAULT_TARGETS
     issues = scan_paths(paths)
+    if not args.skip_env_keys:
+        issues.extend(issue.as_dict() for issue in scan_orphan_env_keys(args.env_file))
     if args.json:
         print(json.dumps(issues, ensure_ascii=False, indent=2))
     else:
