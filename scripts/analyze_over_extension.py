@@ -103,6 +103,8 @@ def _ext_bucket(score):
         s = float(score)
     except (TypeError, ValueError):
         return "?"
+    if not math.isfinite(s):   # nan/inf 는 버킷 불가 → '?'
+        return "?"
     if s < 0.2:
         return "0.0-0.2"
     if s < 0.4:
