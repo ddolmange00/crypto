@@ -36,7 +36,20 @@ deep-review 가 RISK=0(observe-only)이나 **코호트 무결성 결함**(featur
 - **③ maker 실발주**: paper 구조적 불가(실증). maker_shadow(bot.py:2210, default ON)가 paper 의 올바른 측정 도구. 실발주는 testnet GTX + INTENT_MAKER_ENTRY submit 배선 1개(인프라 100% 완성) + order_execution/broker_adapter S1 → Codex 필요. **별 트랙**.
 - **⑤ 추매 단일화**: monitor %-경로 → evaluate_addon(R-기반) 위임 방향 명확하나, ADDON OFF라 observe 데이터 미수집 + enforce=SL raise 부호 S1 → Codex 필요. ADDON observe 배포가 선행돼야 가치.
 
-## 6. 다음
-- ②enforce 선결: 봇 가동하며 `pullback_queue_observe` 코호트(reached/invalidated/runaway/expired 율) 수집 → '풀백 대기 +EV' 판정 → Codex(/codex-safety, 재진입 게이트 재주행 S1) 후 enforce.
-- Codex 복구(9:26): ①②codex_required confirmatory + ③maker(testnet)·⑤추매 enforce 설계.
-- 분석 스크립트: pullback_queue_observe 코호트 집계기(reached vs runaway = 풀백대기 EV) 후속.
+## 6. ②enforce 선결 — EV 판정 파이프라인 구축 (커밋 e76c164)
+
+코호트 수집 → '풀백 대기가 +EV 인가' 판정 도구 완성:
+- **decision_id forward-join**: pullback 레코드+outcome 에 decision_id enrich(executor 가 signal.decision_id 전달). reconstruct_positions 의 opener_id → trade_log decision_id 환원으로 **즉시진입(data_gen) 트레이드 net-R 와 join**(paper 79 decision 가용 확인).
+- **EV 프레임** (`scripts/analyze_pullback_queue.py`): enforce('풀백 대기') vs baseline('즉시 진입') per-signal delta —
+  - reached → target 에서 진입: enforce_R = net-R + geometry 변환((exit−target)/(target−stop)). delta = enforce_R − baseline_R.
+  - invalidated/runaway/expired → 진입 안 함: delta = −baseline_R (손실회피 +, 놓침 −).
+  - 총 EV delta>0 이면 풀백 대기 enforce 가 +EV.
+- **enforce 게이트**: n≥30 + join coverage≥0.5 + EV≠0 (feedback_trading_algo_vetting 즉흥 enforce 금지 준수).
+- 신규 7테스트(geometry long/short·EV delta 수학·게이트·빈 journal). 전체 회귀 exit 0.
+- **현재 상태**: n=1(insufficient)·enforce_ready=False. 봇(PID 13026, decision_id enrich 라이브) 가동하며 누적.
+
+모니터: `python3 scripts/analyze_pullback_queue.py [--json]`. enforce_ready=true 도달 + EV>0 시 → Codex(/codex-safety, 재진입 게이트 재주행 S1 설계) 후 enforce 승격.
+
+## 7. 다음
+- ②enforce: 코호트 누적 → analyzer enforce_ready 도달 판정 → Codex 후 재진입 enforce 설계.
+- Codex 복구(9:26): ①②codex_required confirmatory + ③maker(testnet)·⑤추매 enforce.
