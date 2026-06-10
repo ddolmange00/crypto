@@ -457,6 +457,11 @@ def _build_decision_context(snapshot: Any, *, regime: Optional[str], symbol: str
     ctx["funding_rate"] = _g("funding_rate")
     ctx["oi_change_pct"] = _g("open_interest_change_pct")
     ctx["long_short_ratio"] = _g("long_short_ratio")
+    # LSR self-relative percentile(0~100, observe 2026-06-11): 절대 2.5/0.4 임계가 심볼/레짐 blind 라
+    # 군중 baseline(BTC≈1.7~SOL≈3.4) 차이를 '극단'으로 오발화(LongShortRatioExtreme 8,032=전체 70%).
+    # 자기분포 percentile 을 진입결정마다 기록 → entry_decisions cohort 로 baseline(저-pct) vs 진짜
+    # 극단(고-pct) net-R 비교(analyze_lsr_threshold.py). 미설정 None(byte-identical). enforce 는 cohort+codex 후.
+    ctx["long_short_ratio_pct"] = _g("long_short_ratio_pct")
     ctx["fear_greed"] = _g("fear_greed_index")
 
     # RS / 섹터강도 (IMP-274 객체 — 있을 때만)

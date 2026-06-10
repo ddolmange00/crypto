@@ -1084,48 +1084,6 @@ class Executor:
                 logger.debug("over_extension_gate eval failed %s: %s",
                              getattr(signal, "symbol", "?"), _oe_exc)
 
-        # ⭐ LSR 임계 self-relative observe (2026-06-11): LongShortRatioExtreme 의 절대 2.5/0.4 가
-        # 심볼/레짐 blind → 군중 baseline(BTC≈1.7~SOL≈3.4) 차이를 '극단'으로 오발화(8,032=전체 70%,
-        # 비-selective, median net-R 0.25R). LSR 절대극단이 진입 *방향*을 endorse 한 모든 진입을 포착한다
-        # (LSR 은 주로 confluence 로 발화 → 승자 engine_name 이 Breakdown 등일 수 있어 engine_name 매칭은
-        # 대부분 누락. 임계 selectivity 측정이 목적이라 engine 선택결과와 독립적으로 'LSR 임계가 이 방향을
-        # 지지했나'로 판정). 자기분포 percentile(snapshot 적재)을 decision_id 와 함께 기록 → 진입 cohort 를
-        # high-pct(진짜 극단) vs low-pct(baseline)로 나눠 forward net-R 비교. 행동 무변경 observe.
-        # enforce(percentile 치환 + episode dedup)는 cohort n≥30 + /codex-quant 후. analyzer=analyze_lsr_threshold.py.
-        if snapshot is not None and self._journal is not None:
-            _lsr_v = getattr(snapshot, "long_short_ratio", None)
-            if isinstance(_lsr_v, (int, float)):
-                try:
-                    from engine.signal.long_short_ratio_signal import (
-                        _LSR_LONG_EXTREME, _LSR_SHORT_EXTREME,
-                    )
-                    _abs_endorse = (
-                        (_lsr_v >= _LSR_LONG_EXTREME and signal.side == "short")
-                        or (_lsr_v <= _LSR_SHORT_EXTREME and signal.side == "long")
-                    )
-                    if _abs_endorse:
-                        _lsr_pct = getattr(snapshot, "long_short_ratio_pct", None)
-                        _would_rel = None
-                        if isinstance(_lsr_pct, (int, float)):
-                            # 군중 롱극단 fade(short)=자기분포 상위(>=90); 숏극단 fade(long)=하위(<=10).
-                            _would_rel = (_lsr_pct >= 90.0) if signal.side == "short" else (_lsr_pct <= 10.0)
-                        self._journal.append_event(
-                            "lsr_extreme_observe",
-                            {
-                                "symbol": signal.symbol,
-                                "engine": getattr(signal, "engine_name", "") or "",
-                                "lsr_engine_won": getattr(signal, "engine_name", "") == "LongShortRatioExtreme",
-                                "decision_id": getattr(signal, "decision_id", "") or "",
-                                "side": signal.side,
-                                "lsr": round(_lsr_v, 4),
-                                "lsr_pct": _lsr_pct,
-                                "would_fire_relative": _would_rel,
-                                "abs_threshold": _LSR_LONG_EXTREME if signal.side == "short" else _LSR_SHORT_EXTREME,
-                            },
-                        )
-                except Exception:  # noqa: BLE001 — additive observe, 실패해도 진입 흐름 무영향
-                    pass
-
         # ⭐ P0 (2026-05-29) — Fee-adjusted 손익분기 승률 게이트.
         # 신호 RR + 수수료로 손익분기 승률 p* 산출, 상한 초과 시 진입 SKIP.
         # 수수료가 얇은 엣지를 압살하는 음수기대 신호 원천 차단. default OFF.
