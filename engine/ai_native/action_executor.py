@@ -575,8 +575,12 @@ class ActionExecutor:
             try:
                 if new_tp2 is not None:
                     position.take_profit_2 = float(new_tp2)
-                position.trade_style = "swing"
-            except AttributeError:
+                # deep-review S1 (2026-06-11): raw str 대입은 Position.trade_style enum 불변식
+                # (base.py __post_init__)을 우회해 깨뜨림 → 청산 학습레코드의 .value 가 None →
+                # per-style 귀속 오염(learning_loop §6). canonical writer(style_manager) 처럼 enum 사용.
+                from engine.execution.base import TradeStyle
+                position.trade_style = TradeStyle.SWING
+            except (AttributeError, ValueError):
                 pass
             return {"success": True, "new_tp2": new_tp2, "trade_style": "swing"}
 
@@ -585,8 +589,9 @@ class ActionExecutor:
             try:
                 if new_tp1 is not None:
                     position.take_profit_1 = float(new_tp1)
-                position.trade_style = "scalp"
-            except AttributeError:
+                from engine.execution.base import TradeStyle
+                position.trade_style = TradeStyle.SCALP
+            except (AttributeError, ValueError):
                 pass
             return {"success": True, "new_tp1": new_tp1, "trade_style": "scalp"}
 

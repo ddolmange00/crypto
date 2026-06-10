@@ -1,0 +1,49 @@
+"""deep-review S1 (2026-06-11): EXTEND_HORIZON/DOWNGRADE_HORIZON 이 Position.trade_style
+enum 불변식을 raw str 로 깨뜨려 청산 학습레코드의 style 귀속이 None 으로 유실되던 결함 교정.
+
+핀: 실제 Position(enum) 에 EXTEND_HORIZON/DOWNGRADE_HORIZON 실행 후 trade_style 이 여전히
+TradeStyle enum 이고 .value 가 정상 동작(학습레코드 경로 position_monitor.py:1482 와 동일).
+"""
+import pytest
+
+from engine.ai_native.action_executor import ActionExecutor
+from engine.ai_native.schemas import LLMReviewResponse
+from engine.execution.base import Position, PositionSide, TradeStyle
+
+
+def _resp(action, params):
+    return LLMReviewResponse(
+        action=action, confidence=0.8, reasoning="t", params=params,
+        next_review_in_min=10, risk_flags=[], llm_model="m", llm_latency_ms=1.0, fallback=False,
+    )
+
+
+def _real_pos(style):
+    return Position(
+        symbol="BTCUSDT", quantity=0.01, entry_price=100000.0, leverage=5,
+        side=PositionSide.LONG, stop_loss=99000.0, take_profit_1=101000.0,
+        take_profit_2=102000.0, trade_style=style,
+    )
+
+
+@pytest.fixture
+def _ex(monkeypatch):
+    monkeypatch.setenv("CRYPTO_AINC_DRY_RUN", "0")
+    return ActionExecutor(broker=None, kill_switch_check=lambda action: False)
+
+
+def test_extend_horizon_keeps_trade_style_enum(_ex):
+    pos = _real_pos(TradeStyle.SCALP)
+    _ex.execute(_resp("EXTEND_HORIZON", {"new_tp2": 103000.0}), pos, current_price=100500.0)
+    # 핵심: raw str 'swing' 이 아니라 TradeStyle enum 이어야 .value 가 학습레코드에 보존됨.
+    assert isinstance(pos.trade_style, TradeStyle)
+    assert pos.trade_style == TradeStyle.SWING
+    assert getattr(getattr(pos, "trade_style", None), "value", None) == "swing"  # 학습레코드 경로
+
+
+def test_downgrade_horizon_keeps_trade_style_enum(_ex):
+    pos = _real_pos(TradeStyle.SWING)
+    _ex.execute(_resp("DOWNGRADE_HORIZON", {"new_tp1": 100800.0}), pos, current_price=100500.0)
+    assert isinstance(pos.trade_style, TradeStyle)
+    assert pos.trade_style == TradeStyle.SCALP
+    assert getattr(getattr(pos, "trade_style", None), "value", None) == "scalp"

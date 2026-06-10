@@ -90,8 +90,9 @@ _BASE_WEIGHTS: dict[str, float] = {
     "heartbeat_10m": 10.0,
     "heartbeat_30m": 60.0,
     # 시간청산 임박 (2026-06-11): 보유가 max_hold 임박 시 LLM 선제 리뷰 → 상황 판단 후
-    # EXTEND_HORIZON 으로 홀딩 가능. 단독으로 threshold(60) 교차 = 청산 전 1회 리뷰 보장.
-    "time_stop_imminent": 60.0,
+    # EXTEND_HORIZON 으로 홀딩 가능. threshold(60) 위 margin(70) — 시나리오 동적가중치가 mild
+    # 하향(×0.86까지)해도 단독으로 threshold 교차 유지(deep-review S3: '단독 교차 보장' 강건화).
+    "time_stop_imminent": 70.0,
 }
 
 
