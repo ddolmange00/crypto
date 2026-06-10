@@ -55,6 +55,15 @@ R0 정합 복구(본 세션 ①~③ 완료, ④orphan env-key 린트 ⑤표기 �
 
 **R7 최종 마무리(2026-06-10 주인님 지시 추가)**: R0~R6(매매 핵심경로) 밖 잔여 + R 진행 중 신규 발번 아이디어의 종착 트랙. 5범주(위생/리팩터·aibrain 메타·제품기능·owner-gated·아이디어 풀). 핵심경로 비차단·병렬 소화. 운영규칙: 즉시 처리 안 하는 신규 항목은 R7 로 적재 → R-트랙만 보면 잔여 100% 추적(흘리는 항목 0). 상세 = PHASE_STATUS §Roadmap v4 R7 행.
 
+## 6.5 R0 완료 (2026-06-11, 커밋 05d8372)
+
+R0 5단계 전부 완료:
+- ① ff-병합(d36fd58) ② 회귀 4417 PASS ③ 봇 재기동(paper·mainnet_public)
+- **④ orphan env-key lint** — `scripts/safety_invariant_check.py` 에 `orphan_env_key` 규칙 신설. `.env` CRYPTO_* 키를 전 repo 419파일(tests/aibrain/pipeline 제외, **utils/viz 포함**) literal+f-string dynamic-prefix 소비와 교차검사 → 소비자 0인 키 warning 표면화. missing .env=skip(CI 안전). 신규 4테스트. **FP 교훈**: 초기 스캔이 `utils/` 누락 → `CRYPTO_LLM_ENTRY_PC_ENABLED`(실소비 in utils/llm_async_check.py)를 가짜 orphan 판정. 전 repo 스캔으로 교정 — 불완전 스캔 기준 삭제 안 한 게 실토글 보존. stale orphan 3키(MAJOR_ALT_RS·LLM_REVIEW_MODEL/_ENABLED, 셋 다 no-op) .env 정리. PreToolUse hook 라이브 작동 확인(편집 시 자동 경고).
+- **⑤ 표기 정정** — PHASE_STATUS Runtime baseline 행: 현재 가동 venue=paper(IMP-353) 명시.
+
+→ Roadmap v4 R0 트랙 완료. 다음 = R1(Codex 복구 6/11 후 codex_required 진행) 또는 R2 enforce 직렬.
+
 ## 7. 다음 세션 권장
 
 1. R0-④ orphan env-key 린트(safety_invariant_check 편입) — 이번 사고("기록=완료/트리=부재") 구조 재발 차단.
