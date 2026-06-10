@@ -763,6 +763,9 @@ class Executor:
                                 "rvol": _h_rev.rvol, "live_rr": _h_rev.live_rr,
                                 "current_size_mult": seq_size_mult,
                                 "revived_size_mult": _d_rev.size_mult,
+                                # 선결(2026-06-11): forward net-R join 용 — 부활 3축이 '더 나은
+                                # 진입결정'인지 후일 decision_id→reconstruct net-R 로 판정 가능하게.
+                                "decision_id": getattr(signal, "decision_id", "") or "",
                             })
                     except Exception:  # noqa: BLE001 — observe 는 게이트를 절대 깨지 않음
                         pass
