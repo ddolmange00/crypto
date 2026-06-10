@@ -36,6 +36,9 @@ def test_compute_levels_long_and_short():
     assert t == 105.0 and r == 90.0
     # degenerate (entry==stop) → None.
     assert pbq.compute_levels("long", 100.0, 100.0, k=0.5, runaway_k=1.0) is None
+    # malformed SL direction (long stop above entry / short stop below) → None.
+    assert pbq.compute_levels("long", 100.0, 105.0, k=0.5, runaway_k=1.0) is None
+    assert pbq.compute_levels("short", 100.0, 95.0, k=0.5, runaway_k=1.0) is None
 
 
 def _enable(monkeypatch):
@@ -89,5 +92,56 @@ def test_duplicate_enqueue_preserves_first(monkeypatch):
 def test_mark_unavailable_holds_record(monkeypatch):
     _enable(monkeypatch)
     pbq.enqueue("BTCUSDT", "long", "Eng", 100.0, 90.0)
-    assert pbq.evaluate_pass(lambda s: None) == []   # held
+    assert pbq.evaluate_pass(lambda s: None) == []   # held (within TTL)
     assert pbq.evaluate_pass(lambda s: 95.0)[0]["outcome"] == "reached"
+
+
+# ── deep-review 2026-06-11 회귀 ──
+def test_crash_below_stop_is_invalidated_not_reached(monkeypatch):
+    # long entry 100 stop 90 → 폭락 85(stop 아래)는 'reached'(호기)가 아니라 'invalidated'.
+    _enable(monkeypatch)
+    pbq.enqueue("BTCUSDT", "long", "Eng", 100.0, 90.0)
+    out = pbq.evaluate_pass(lambda s: 85.0)
+    assert out[0]["outcome"] == "invalidated"
+    # short entry 100 stop 110 → 급등 115(stop 위)도 invalidated.
+    pbq.enqueue("ETHUSDT", "short", "Eng", 100.0, 110.0)
+    out = pbq.evaluate_pass(lambda s: 115.0)
+    assert out[0]["outcome"] == "invalidated"
+
+
+def test_ttl_fires_without_mark(monkeypatch):
+    # mark 영구부재여도 TTL 경과 시 expired 로 해소(무한증식 차단).
+    _enable(monkeypatch)
+    monkeypatch.setenv("CRYPTO_PULLBACK_QUEUE_TTL_MIN", "30")
+    past = datetime.now(timezone.utc) - timedelta(minutes=31)
+    pbq.enqueue("BTCUSDT", "long", "Eng", 100.0, 90.0, now=past)
+    out = pbq.evaluate_pass(lambda s: None)   # mark 부재
+    assert out[0]["outcome"] == "expired"
+    assert pbq.evaluate_pass(lambda s: None) == []  # 큐 비워짐
+
+
+def test_save_failure_does_not_emit_outcomes(monkeypatch):
+    # _save 실패 시 outcome 미커밋 → 다음 pass 재방출(이중카운트) 차단.
+    _enable(monkeypatch)
+    pbq.enqueue("BTCUSDT", "long", "Eng", 100.0, 90.0)
+    _real_save = pbq._save
+    pbq._save = lambda recs: False  # 저장 실패 시뮬
+    try:
+        assert pbq.evaluate_pass(lambda s: 95.0) == []   # save 실패 → outcome 버림
+    finally:
+        pbq._save = _real_save
+    # save 복구 후 record 가 여전히 살아있어 한 번만 집계됨(이중카운트 없음).
+    out = pbq.evaluate_pass(lambda s: 95.0)
+    assert len(out) == 1 and out[0]["outcome"] == "reached"
+
+
+def test_corrupt_ts_is_evicted(monkeypatch):
+    _enable(monkeypatch)
+    pbq.enqueue("BTCUSDT", "long", "Eng", 100.0, 90.0)
+    # 큐 파일의 ts 를 손상시킴.
+    import json as _json
+    recs = _json.loads(pbq._STATE_PATH.read_text())
+    recs[0]["enqueue_ts"] = "not-a-timestamp"
+    pbq._STATE_PATH.write_text(_json.dumps(recs))
+    out = pbq.evaluate_pass(lambda s: 100.0)  # no-man's mark
+    assert out[0]["outcome"] == "expired"  # corrupt → evict

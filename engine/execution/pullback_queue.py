@@ -22,14 +22,47 @@ from __future__ import annotations
 import json
 import os
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, List, Optional
+
+try:
+    import fcntl  # POSIX cross-process file lock (maker_order_registry 와 동일 패턴)
+    _HAS_FCNTL = True
+except ImportError:  # pragma: no cover - non-POSIX
+    _HAS_FCNTL = False
 
 _ROOT = Path(__file__).resolve().parents[2]
 _STATE_PATH = _ROOT / "data" / "state" / "pullback_queue.json"
-_LOCK = threading.RLock()
+_LOCK = threading.RLock()                       # 프로세스 내 스레드(스캔/모니터) 직렬화
+_LOCKFILE = _ROOT / "data" / "state" / "pullback_queue.lock"
+
+
+@contextmanager
+def _cross_process_lock():
+    """fcntl.flock 기반 cross-process 락 — main.py(enqueue)와 bot.py(watcher)가 동시
+    실행돼도 같은 JSON 의 read-modify-write lost-update 를 차단(maker_order_registry SSOT 정합).
+    fcntl 미가용(non-POSIX)이면 스레드락만(프로세스 내 안전).
+    """
+    with _LOCK:
+        if not _HAS_FCNTL:
+            yield
+            return
+        fh = None
+        try:
+            _LOCKFILE.parent.mkdir(parents=True, exist_ok=True)
+            fh = open(_LOCKFILE, "w")
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            yield
+        finally:
+            if fh is not None:
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                fh.close()
 
 
 def _env_flag(name: str, default: bool) -> bool:
@@ -83,16 +116,29 @@ class PullbackRecord:
 
 
 def compute_levels(side: str, entry: float, stop: float, k: float, runaway_k: float):
-    """풀백 target + 달아남 level 산출 (신호 geometry 기반). 반환 (target, runaway) 또는 None."""
+    """풀백 target + 달아남 level 산출 (신호 geometry 기반). 반환 (target, runaway) 또는 None.
+
+    side-aware SL 방향 검증(deep-review 2026-06-11): long 은 stop<entry, short 은 stop>entry
+    여야 한다. 방향이 틀린 malformed 신호(enqueue 는 risk_engine SL 검증 *이전*이라 도달 가능)는
+    None 반환해 큐 오염을 차단(abs() 가 무효 신호를 정상화하던 것 교정).
+    """
     try:
         entry = float(entry)
         stop = float(stop)
     except (TypeError, ValueError):
         return None
-    r = abs(entry - stop)
-    if not (entry > 0 and r > 0):
+    if not (entry > 0 and stop > 0):
         return None
-    if str(side).lower() == "short":
+    is_short = str(side).lower() == "short"
+    # SL 방향 검증: long→stop 아래, short→stop 위.
+    if is_short and not stop > entry:
+        return None
+    if not is_short and not stop < entry:
+        return None
+    r = abs(entry - stop)
+    if r <= 0:
+        return None
+    if is_short:
         # 숏: 가격이 위로 와야 더 좋은 진입(풀백), 아래로 달아나면 missed.
         return (entry + k * r, entry - runaway_k * r)
     return (entry - k * r, entry + runaway_k * r)
@@ -120,14 +166,20 @@ def _load() -> List[dict]:
         return []
 
 
-def _save(records: List[dict]) -> None:
+def _save(records: List[dict]) -> bool:
+    """records 를 atomic(tmp→replace) 저장. 성공 True / 실패 False.
+
+    실패를 반환값으로 노출 — caller(evaluate_pass)가 save 실패 시 outcome 을 커밋하지
+    않아 '디스크 잔존 record 재방출=observe 이중카운트'(deep-review S2)를 차단한다.
+    """
     try:
         _STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
         tmp = _STATE_PATH.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(records, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, _STATE_PATH)
+        return True
     except OSError:
-        pass
+        return False
 
 
 def enqueue(symbol: str, side: str, engine: str, fire_price: float,
@@ -143,12 +195,12 @@ def enqueue(symbol: str, side: str, engine: str, fire_price: float,
         return None
     target, runaway = levels
     rec = PullbackRecord(
-        symbol=symbol, side=str(side).lower(), engine=engine,
+        symbol=str(symbol).upper().strip(), side=str(side).lower(), engine=engine,
         enqueue_ts=(now or datetime.now(timezone.utc)).isoformat(),
         fire_price=float(fire_price), stop_loss=float(stop_loss),
         target_level=target, runaway_level=runaway, ttl_min=_ttl_min(),
     )
-    with _LOCK:
+    with _cross_process_lock():
         records = _load()
         for r in records:
             if (r.get("symbol") == rec.symbol and r.get("side") == rec.side
@@ -163,40 +215,57 @@ def evaluate_pass(mark_price_fn: Callable[[str], Optional[float]],
                   now: Optional[datetime] = None) -> List[dict]:
     """큐의 각 record 를 현재 mark 로 평가 → 해소된 것의 outcome 리스트 반환(caller 가 journal).
 
-    outcome: reached(풀백 도달=would_enter) / runaway(반대로 달아남=missed) / expired(TTL 만료).
-    해소된 record 는 큐에서 제거. mark 부재면 보류(다음 pass). 진입/주문은 절대 안 함(observe).
+    outcome 4종(deep-review 2026-06-11 교정):
+      - reached     : 풀백 target 도달 (stop 미돌파) = 더 좋은 진입 기회였음(would_enter)
+      - invalidated : stop 을 보호반대로 돌파(롱이 stop 아래 폭락 등) = 신호 무효, 진입 안 하길 잘함
+                      (이전엔 stop 아래 폭락도 'reached' 로 오라벨 → 코호트가 폭락을 호기로 집계하던 결함)
+      - runaway     : 신호 방향으로 달아남 = 기다렸으면 놓침(missed)
+      - expired     : TTL 초과, 풀백도 추세도 없음
+    해소 record 는 큐에서 제거. **TTL 은 mark 부재여도 검사**(mark 영구부재 record 무한증식 차단).
+    save 실패 시 outcome 미커밋(디스크 잔존 record 재방출=이중카운트 차단). 진입/주문 절대 안 함(observe).
     """
     if not is_pullback_queue_enabled():
         return []
     now = now or datetime.now(timezone.utc)
     outcomes: List[dict] = []
-    with _LOCK:
+    with _cross_process_lock():
         records = _load()
         survivors: List[dict] = []
         for r in records:
+            enq = _parse_ts(r.get("enqueue_ts", ""))
+            # ts 파싱 실패(손상) → corrupt record 는 즉시 expired 로 evict(immortal 차단).
+            ttl = float(r.get("ttl_min", _ttl_min()))
+            elapsed_min = ((now - enq).total_seconds() / 60.0) if enq else (ttl + 1.0)
             mark = None
             try:
                 mark = mark_price_fn(r.get("symbol", ""))
-            except Exception:  # noqa: BLE001 — mark 조회 실패는 보류
+            except Exception:  # noqa: BLE001 — mark 조회 실패는 None 취급
                 mark = None
-            if mark is None or mark != mark or mark <= 0:
-                survivors.append(r)
-                continue
-            enq = _parse_ts(r.get("enqueue_ts", ""))
-            elapsed_min = ((now - enq).total_seconds() / 60.0) if enq else 0.0
+            mark_ok = mark is not None and mark == mark and mark > 0
             side = r.get("side", "long")
             target = float(r.get("target_level", 0.0))
             runaway = float(r.get("runaway_level", 0.0))
-            ttl = float(r.get("ttl_min", _ttl_min()))
-            reached = (mark <= target) if side != "short" else (mark >= target)
-            ran = (mark >= runaway) if side != "short" else (mark <= runaway)
+            stop = float(r.get("stop_loss", 0.0))
             outcome = None
-            if reached:
-                outcome = "reached"        # 풀백 도달 — 더 좋은 진입 기회였음
-            elif ran:
-                outcome = "runaway"        # 반대로 달아남 — 기다렸으면 놓침
+            if mark_ok:
+                is_short = side == "short"
+                # stop 돌파(보호반대) = invalidated. 최우선(폭락/급등을 reached 와 분리).
+                invalidated = (mark <= stop) if not is_short else (mark >= stop)
+                ran = (mark >= runaway) if not is_short else (mark <= runaway)
+                # reached = target 도달하되 stop 미돌파(건강한 풀백 zone).
+                reached = ((stop < mark <= target) if not is_short
+                           else (target <= mark < stop))
+                if invalidated:
+                    outcome = "invalidated"
+                elif ran:
+                    outcome = "runaway"
+                elif reached:
+                    outcome = "reached"
+                elif elapsed_min >= ttl:
+                    outcome = "expired"
             elif elapsed_min >= ttl:
-                outcome = "expired"        # 시간 초과 — 풀백도 추세도 없음
+                # mark 부재라도 TTL 경과 시 expired 로 해소(무한증식 차단).
+                outcome = "expired"
             if outcome is None:
                 survivors.append(r)
                 continue
@@ -204,10 +273,13 @@ def evaluate_pass(mark_price_fn: Callable[[str], Optional[float]],
                 "symbol": r.get("symbol"), "side": side, "engine": r.get("engine"),
                 "outcome": outcome, "elapsed_min": round(elapsed_min, 2),
                 "fire_price": r.get("fire_price"), "target_level": target,
-                "runaway_level": runaway, "mark": mark,
+                "runaway_level": runaway, "stop_loss": stop,
+                "mark": mark if mark_ok else None,
             })
         if outcomes:
-            _save(survivors)
+            # save 실패 시 outcome 을 버림(커밋 안 함) → 다음 pass 재방출=이중카운트 차단.
+            if not _save(survivors):
+                return []
     return outcomes
 
 
