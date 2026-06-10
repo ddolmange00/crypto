@@ -15,7 +15,8 @@ def test_perp_bars_extracts_vol_and_taker_buy():
     rows = [_row(100.0, 60.0), _row(50.0, 20.0)]
     with patch("urllib.request.urlopen") as m:
         m.return_value.__enter__.return_value.read.return_value = __import__("json").dumps(rows).encode()
-        bars = c.get_perp_taker_bars("BTCUSDT", "15m", 2)
+        # drop_forming=False -> raw extraction (no forming-bar drop) for this assertion
+        bars = c.get_perp_taker_bars("BTCUSDT", "15m", 2, drop_forming=False)
     assert bars == [(100.0, 60.0), (50.0, 20.0)]
 
 
@@ -24,8 +25,30 @@ def test_spot_bars_uses_spot_base():
     rows = [_row(10.0, 7.0)]
     with patch("urllib.request.urlopen") as m:
         m.return_value.__enter__.return_value.read.return_value = __import__("json").dumps(rows).encode()
-        bars = c.get_spot_taker_bars("ETHUSDT", "15m", 1)
+        bars = c.get_spot_taker_bars("ETHUSDT", "15m", 1, drop_forming=False)
     assert bars == [(10.0, 7.0)]
+
+
+def test_forming_bar_dropped_by_default():
+    # F-1: default drops the last (forming) candle so consumers see only closed bars.
+    c = TakerFlowClient()
+    rows = [_row(100.0, 60.0), _row(50.0, 20.0), _row(99.0, 99.0)]  # last = forming
+    with patch("urllib.request.urlopen") as m:
+        m.return_value.__enter__.return_value.read.return_value = __import__("json").dumps(rows).encode()
+        bars = c.get_perp_taker_bars("BTCUSDT", "15m", 2)  # drop_forming defaults True
+    assert bars == [(100.0, 60.0), (50.0, 20.0)]  # forming (99,99) dropped
+
+
+def test_drop_forming_separate_cache_key():
+    # drop_forming True/False must not collide in the cache.
+    c = TakerFlowClient(cache_ttl_sec=60)
+    rows = [_row(1.0, 1.0), _row(2.0, 2.0)]
+    with patch("urllib.request.urlopen") as m:
+        m.return_value.__enter__.return_value.read.return_value = __import__("json").dumps(rows).encode()
+        keep = c.get_perp_taker_bars("BTCUSDT", "15m", 2, drop_forming=False)
+        drop = c.get_perp_taker_bars("BTCUSDT", "15m", 2, drop_forming=True)
+    assert keep == [(1.0, 1.0), (2.0, 2.0)]
+    assert drop == [(1.0, 1.0)]  # distinct result, not a cache hit of the keep call
 
 
 def test_cached_second_call_no_refetch():
@@ -49,5 +72,5 @@ def test_malformed_rows_skipped():
     rows = [_row(100.0, 60.0), [0, "1"], _row(50.0, 20.0)]  # 가운데 손상 row
     with patch("urllib.request.urlopen") as m:
         m.return_value.__enter__.return_value.read.return_value = __import__("json").dumps(rows).encode()
-        bars = c.get_perp_taker_bars("BTCUSDT", "15m", 3)
+        bars = c.get_perp_taker_bars("BTCUSDT", "15m", 3, drop_forming=False)
     assert bars == [(100.0, 60.0), (50.0, 20.0)]  # 손상 row 제외

@@ -31,8 +31,16 @@ class TakerFlowClient:
         self._ttl = cache_ttl_sec
         self._cache: Dict[str, Tuple[float, Optional[List[Bar]]]] = {}
 
-    def _fetch(self, base: str, symbol: str, interval: str, limit: int) -> Optional[List[Bar]]:
-        url = f"{base}?symbol={symbol}&interval={interval}&limit={int(limit)}"
+    def _fetch(self, base: str, symbol: str, interval: str, limit: int,
+               drop_forming: bool = True) -> Optional[List[Bar]]:
+        # F-1 (2026-06-11): Binance klines returns the current in-progress (forming)
+        # candle as the last row. Its partial taker volume both skews the current
+        # divergence and (via the rolling z-baseline) repaints it across intra-bar
+        # scans. Mirror IMP-250 (market_data forming-bar drop): over-fetch by one and
+        # drop the last row so consumers see only CLOSED bars, consistent with
+        # snapshot.candles_15m. Returns up to ``limit`` closed bars.
+        fetch_n = int(limit) + 1 if drop_forming else int(limit)
+        url = f"{base}?symbol={symbol}&interval={interval}&limit={fetch_n}"
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "crypto-bot/1.0"})
             with urllib.request.urlopen(req, timeout=self._timeout) as resp:
@@ -42,6 +50,8 @@ class TakerFlowClient:
             return None
         if not isinstance(rows, list):
             return None
+        if drop_forming and rows:
+            rows = rows[:-1]  # drop the forming (current) candle
         bars: List[Bar] = []
         for r in rows:
             try:
@@ -53,26 +63,27 @@ class TakerFlowClient:
             bars.append((total, taker_buy))
         return bars or None
 
-    def _cached(self, base: str, symbol: str, interval: str, limit: int) -> Optional[List[Bar]]:
-        key = f"{base}:{symbol}:{interval}:{limit}"
+    def _cached(self, base: str, symbol: str, interval: str, limit: int,
+                drop_forming: bool = True) -> Optional[List[Bar]]:
+        key = f"{base}:{symbol}:{interval}:{limit}:{int(drop_forming)}"
         with _LOCK:
             hit = self._cache.get(key)
             if hit is not None and time.monotonic() - hit[0] < self._ttl:
                 return hit[1]
-        val = self._fetch(base, symbol, interval, limit)
+        val = self._fetch(base, symbol, interval, limit, drop_forming)
         with _LOCK:
             self._cache[key] = (time.monotonic(), val)  # negative caching(실패도 TTL)
         return val
 
     def get_perp_taker_bars(self, symbol: str, interval: str = "15m",
-                            limit: int = 60) -> Optional[List[Bar]]:
-        """선물 (총vol, taker매수vol) 봉. symbol=USDT-perp(BTCUSDT)."""
-        return self._cached(_FAPI_BASE, symbol, interval, limit)
+                            limit: int = 60, drop_forming: bool = True) -> Optional[List[Bar]]:
+        """선물 (총vol, taker매수vol) **마감봉**. symbol=USDT-perp(BTCUSDT). drop_forming=False 시 forming 포함."""
+        return self._cached(_FAPI_BASE, symbol, interval, limit, drop_forming)
 
     def get_spot_taker_bars(self, symbol: str, interval: str = "15m",
-                            limit: int = 60) -> Optional[List[Bar]]:
-        """현물 (총vol, taker매수vol) 봉. symbol=spot pair(BTCUSDT)."""
-        return self._cached(_SPOT_BASE, symbol, interval, limit)
+                            limit: int = 60, drop_forming: bool = True) -> Optional[List[Bar]]:
+        """현물 (총vol, taker매수vol) **마감봉**. symbol=spot pair(BTCUSDT). drop_forming=False 시 forming 포함."""
+        return self._cached(_SPOT_BASE, symbol, interval, limit, drop_forming)
 
 
 _default_client: Optional[TakerFlowClient] = None

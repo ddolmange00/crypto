@@ -36,12 +36,53 @@ _TICKERS = {
     "yield_10y": "^TNX", # 10-year Treasury yield
 }
 
-# US market hours (UTC)
-# NYSE regular: 14:30 – 21:00 UTC
+# US market hours.
+# NYSE regular session in *local* (America/New_York) time: 09:30 – 16:00.
+# Computed via zoneinfo so DST is handled automatically (EDT summer = 13:30–20:00 UTC,
+# EST winter = 14:30–21:00 UTC). The UTC constants below are an EST-winter fallback used
+# only when zoneinfo/tzdata is unavailable (F-2 fix, 2026-06-11).
+_NYSE_OPEN_LOCAL_H = 9
+_NYSE_OPEN_LOCAL_M = 30
+_NYSE_CLOSE_LOCAL_H = 16
+_NYSE_CLOSE_LOCAL_M = 0
+# Fallback (EST winter, UTC) — kept for environments without tz database.
 _NYSE_OPEN_UTC_H = 14
 _NYSE_OPEN_UTC_M = 30
 _NYSE_CLOSE_UTC_H = 21
 _NYSE_CLOSE_UTC_M = 0
+
+try:
+    from zoneinfo import ZoneInfo as _ZoneInfo
+    _NY_TZ: Optional["_ZoneInfo"] = _ZoneInfo("America/New_York")
+except Exception:  # pragma: no cover - missing tzdata
+    _NY_TZ = None
+
+
+def _classify_session(now: datetime, local: bool) -> str:
+    """Pure session classifier. ``now`` is America/New_York-local when ``local`` else UTC.
+
+    Window semantics preserved from the original: regular 09:30–16:00 plus a 4-hour
+    pre-market and 4-hour after-hours band; weekends are closed.
+    """
+    total_minutes = now.hour * 60 + now.minute
+    weekday = now.weekday()  # 0=Mon, 6=Sun
+    if local:
+        open_min = _NYSE_OPEN_LOCAL_H * 60 + _NYSE_OPEN_LOCAL_M     # 570
+        close_min = _NYSE_CLOSE_LOCAL_H * 60 + _NYSE_CLOSE_LOCAL_M  # 960
+    else:
+        open_min = _NYSE_OPEN_UTC_H * 60 + _NYSE_OPEN_UTC_M    # 870
+        close_min = _NYSE_CLOSE_UTC_H * 60 + _NYSE_CLOSE_UTC_M  # 1260
+    pre_open = open_min - 240    # 4 hours before open = premarket start
+    after_end = close_min + 240  # 4 hours after close = after-hours end
+    if weekday >= 5:
+        return "closed"
+    if open_min <= total_minutes < close_min:
+        return "regular"
+    if pre_open <= total_minutes < open_min:
+        return "pre_market"
+    if close_min <= total_minutes < after_end:
+        return "after_hours"
+    return "closed"
 
 
 class USMarketClient:
@@ -390,23 +431,14 @@ class USMarketClient:
 
     @staticmethod
     def _current_session() -> str:
-        now_utc = datetime.now(timezone.utc)
-        hour, minute = now_utc.hour, now_utc.minute
-        total_minutes = hour * 60 + minute
-        open_min = _NYSE_OPEN_UTC_H * 60 + _NYSE_OPEN_UTC_M   # 870
-        close_min = _NYSE_CLOSE_UTC_H * 60 + _NYSE_CLOSE_UTC_M  # 1260
-        pre_open = open_min - 240   # 4 hours before open = premarket start
-        after_end = close_min + 240 # 4 hours after close = after-hours end
-        weekday = now_utc.weekday()  # 0=Mon, 6=Sun
-        if weekday >= 5:
-            return "closed"
-        if open_min <= total_minutes < close_min:
-            return "regular"
-        if pre_open <= total_minutes < open_min:
-            return "pre_market"
-        if close_min <= total_minutes < after_end:
-            return "after_hours"
-        return "closed"
+        """Classify the current US market session, DST-correct.
+
+        Uses America/New_York local time via zoneinfo (handles EDT/EST automatically).
+        Falls back to fixed EST-winter UTC offsets only if the tz database is missing.
+        """
+        if _NY_TZ is not None:
+            return _classify_session(datetime.now(_NY_TZ), local=True)
+        return _classify_session(datetime.now(timezone.utc), local=False)
 
     def _get_cache(self, key: str) -> Any:
         entry = self._cache.get(key)
