@@ -131,32 +131,45 @@ def _drift_quality(
     fire_price: Optional[float],
     current_price: Optional[float],
     rvol: Optional[float],
+    side: str = "long",
 ) -> str:
-    """가격 드리프트 × RVOL → 모멘텀의 질 판정."""
+    """가격 드리프트 × RVOL → 모멘텀의 질 판정 (side-aware).
+
+    drift 를 **포지션 방향 기준 favorable** 로 환산: long 은 상승, short 은 하락이 favorable.
+    favorable 이동(우리 방향) = 추격 zone(모멘텀 지속/얇은 추격), adverse 이동(반대) = 풀백 zone.
+    side='long' default → 기존 동작 보존. (deep-review 2026-06-11: side-blind 반전 결함 교정.)
+    """
     if (fire_price is None or current_price is None or rvol is None
             or fire_price <= 0 or current_price <= 0):
         return "N/A"
     drift = (current_price - fire_price) / fire_price
-    rising = drift > SEQ_DRIFT_THRESHOLD
-    falling = drift < -SEQ_DRIFT_THRESHOLD
+    # short 은 하락이 favorable → 부호 반전해 long 기준으로 통일.
+    fav_drift = drift if str(side).lower() != "short" else -drift
+    favorable = fav_drift > SEQ_DRIFT_THRESHOLD   # 우리 방향으로 이동(추격 zone)
+    adverse = fav_drift < -SEQ_DRIFT_THRESHOLD    # 반대 방향(풀백 zone)
 
-    if rising:
+    if favorable:
         if rvol > SEQ_RVOL_MOM_HIGH:
             return "모멘텀 지속"
         if rvol >= SEQ_RVOL_MOM_MID:
             return "보통 지속"
-        return "얇은 추격"        # 기관 매수 없는 가격 스파이크
-    if falling:
+        return "얇은 추격"        # 거래량 없는 가격 스파이크(추격)
+    if adverse:
         if rvol < 0.7:
             return "건강한 풀백"
         if rvol < 1.2:
             return "보통 풀백"
-        return "고거래량 하락"
+        return "고거래량 하락"     # 반대방향 고거래량(악성)
     return "보통 지속"
 
 
-def _momentum_state(snapshot: Any) -> str:
-    """snapshot(dict 또는 obj) 에서 RSI / mark_price / ema 로 모멘텀 판정."""
+def _momentum_state(snapshot: Any, side: str = "long") -> str:
+    """snapshot(dict 또는 obj) 에서 RSI / mark_price / ema 로 모멘텀 판정 (side-aware).
+
+    long: RSI>50·price>ema20 → Intact / RSI<40·price<ema50 → Broken.
+    short: 미러 — RSI<50·price<ema20 → Intact / RSI>60·price>ema50 → Broken.
+    side='long' default → 기존 동작 보존. (deep-review 2026-06-11: side-blind 반전 결함 교정.)
+    """
     # snapshot 은 dict 또는 obj (속성 접근) 둘 다 허용
     def _get(key: str) -> Any:
         if snapshot is None:
@@ -190,6 +203,15 @@ def _momentum_state(snapshot: Any) -> str:
     ema20 = _opt_float(ema20)
     ema50 = _opt_float(ema50)
 
+    if str(side).lower() == "short":
+        # 미러: 하락추세 정렬 = 건강한 숏. RSI 낮음·price<ema = Intact.
+        if rsi < 50 and (ema20 is None or price < ema20):
+            return "Intact"
+        if 50 <= rsi <= 60:
+            return "Partial"
+        if rsi > 60 or (ema50 is not None and price > ema50):
+            return "Broken"
+        return "Partial"
     if rsi > 50 and (ema20 is None or price > ema20):
         return "Intact"
     if 40 <= rsi <= 50:
@@ -208,7 +230,12 @@ def _derive_candle_inputs(snapshot: Any) -> dict:
 
     MarketSnapshot 에는 rsi/ema/rvol 직접 필드가 없어 momentum 이 항상 "N/A",
     drift 가 rvol 부재로 "N/A" → SEQ 4축 중 2축(끝자락 추격·모멘텀)이 사실상 죽어 있었다.
-    candles_15m 는 IMP-250 forming-drop 마감봉이므로 lookahead 없음. 표본부족/malformed→{}.
+
+    **lookahead 전제 (deep-review 2026-06-11 정정):** candles_15m 가 마감봉일 때만 lookahead 없음.
+    라이브 경로는 `CRYPTO_DROP_FORMING_BAR=1`(default) 로 forming 봉을 drop 하므로 그 전제 하에 성립.
+    그 env 를 OFF(='0') 하면 candles_15m[-1] 이 진행중 forming 봉이라 closes[-1]/vols[-1] 이 intrabar
+    repaint 될 수 있다(이 경로는 observe-only 라 게이트/학습 미반영). 표본부족/malformed→{}.
+    ema50 은 표본<50 이면 degenerate(짧은창 시드)라 산출하지 않음(momentum 은 ema20 만으로 판정).
     """
     candles = (snapshot.get("candles_15m") if isinstance(snapshot, dict)
                else getattr(snapshot, "candles_15m", None))
@@ -218,6 +245,10 @@ def _derive_candle_inputs(snapshot: Any) -> dict:
         closes = [float(c.close) for c in candles]
         vols = [float(getattr(c, "volume", 0.0) or 0.0) for c in candles]
     except (TypeError, ValueError, AttributeError):
+        return {}
+    # NaN/Inf close 차단(malformed 데이터 → degenerate 지표 방지, rvol 와 동일 위생).
+    import math as _math
+    if any(not _math.isfinite(x) for x in closes):
         return {}
     try:
         from engine.analysis.technical import rsi as _rsi_fn, ema as _ema_fn
@@ -230,9 +261,11 @@ def _derive_candle_inputs(snapshot: Any) -> dict:
     e20 = _ema_fn(closes, 20)
     if e20 is not None:
         out["ema20"] = e20
-    e50 = _ema_fn(closes, 50)
-    if e50 is not None:
-        out["ema50"] = e50
+    # ema50 은 표본 충분할 때만 — <50 은 짧은창 fallback 으로 통계 의미가 달라 Broken 오판 유발.
+    if len(closes) >= 50:
+        e50 = _ema_fn(closes, 50)
+        if e50 is not None:
+            out["ema50"] = e50
     out["price"] = closes[-1]
     # rvol = 마지막 마감봉 볼륨 / 직전 20봉 평균(마지막 제외) — closed-only 정합.
     prior = vols[-21:-1] if len(vols) >= 21 else vols[:-1]
@@ -340,7 +373,15 @@ def compute_signal_health(
         except (TypeError, ValueError, ZeroDivisionError):
             rr = None
 
-    drift = _drift_quality(fp, cur, rvol_f)
+    # signal side (drift/momentum side-aware 판정용) — default long. deep-review 2026-06-11.
+    if isinstance(signal, dict):
+        _sig_side = signal.get("side", "long")
+    elif signal is not None:
+        _sig_side = getattr(signal, "side", "long")
+    else:
+        _sig_side = "long"
+
+    drift = _drift_quality(fp, cur, rvol_f, _sig_side)
 
     # momentum: snapshot 에서 가져옴. signal 에 ema/rsi 가 있으면 우선.
     # R3: snapshot 직접 필드 부재 시 candle-derived 로 보강(직접 필드 우선).
@@ -350,9 +391,9 @@ def compute_signal_health(
             _v = _snap_get(_k)
             if _v is not None:
                 _mom_snap[_k] = _v
-        mom = _momentum_state(_mom_snap)
+        mom = _momentum_state(_mom_snap, _sig_side)
     else:
-        mom = _momentum_state(snapshot)
+        mom = _momentum_state(snapshot, _sig_side)
 
     complete = ts_complete and drift != "N/A" and mom != "N/A" and rr is not None
 
