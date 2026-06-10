@@ -31,10 +31,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:   # 스크립트 직접 실행 시 engine import 가능하게(forward-join 조용한 실패 차단)
+    sys.path.insert(0, str(ROOT))
 JOURNAL = ROOT / "reports" / "trade_journal.jsonl"
 _OUTCOMES = ("reached", "invalidated", "runaway", "expired")
 
