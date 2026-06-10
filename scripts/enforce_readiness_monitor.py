@@ -44,6 +44,18 @@ def collect(venue: str = "paper", min_n: int = 30):
         }
     except Exception as exc:  # noqa: BLE001
         out["tracks"]["pullback_queue"] = {"error": str(exc)}
+    # LSR 임계 (절대 2.5/0.4 → self-relative percentile 치환 +EV?)
+    try:
+        from scripts.analyze_lsr_threshold import analyze as lsr_analyze
+        lsr = lsr_analyze(venue=venue, min_n=min_n)
+        out["tracks"]["lsr_threshold"] = {
+            "events": lsr["n_total_events"], "joined": lsr["forward_join"]["joined"],
+            "fire_counts": lsr["fire_counts"],
+            "baseline_cohort": lsr["net_r_by_relative"]["false"],
+            "ready": lsr["enforce_percentile_ready"], "verdict": lsr["verdict"],
+        }
+    except Exception as exc:  # noqa: BLE001
+        out["tracks"]["lsr_threshold"] = {"error": str(exc)}
     # SEQ 3축 — 분석기 미작성(decision_id enrich 후 cohort 누적 대기). 현황만 보고.
     try:
         from collections import Counter

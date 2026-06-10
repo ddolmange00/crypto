@@ -74,6 +74,10 @@ class MarketSnapshot:
     candles_5m: List[Candle] = ()
     open_interest_change_pct: Optional[float] = None
     long_short_ratio: Optional[float] = None
+    # LSR self-relative percentile(0~100, observe): 절대 2.5/0.4 임계가 심볼/레짐 blind 라
+    # ETH median·SOL p10 을 '극단'으로 오분류(8,032 과발화). 자기분포 percentile 동반 적재 →
+    # enforce 전 cohort 로 high-pct(진짜 극단) vs low-pct(baseline) net-R 비교. 미설정 None.
+    long_short_ratio_pct: Optional[float] = None
     # A5 (2026-06-07): 상위트레이더 포지션 LSR(스마트머니) + taker 능동 매수/매도(CVD proxy).
     # 군중(long_short_ratio)↔스마트머니(top) 괴리 = crowded-positioning fade 신호. 미설정 None.
     top_long_short_ratio: Optional[float] = None
@@ -345,6 +349,17 @@ class LiveMarketDataClient:
         basis_pct = self._binance.get_basis_pct(symbol) if _basis_on else None
         oi_change_pct = self._binance.get_open_interest_change_pct(symbol, period="1h")
         long_short_ratio = self._binance.get_long_short_ratio(symbol)
+        # LSR self-relative percentile (observe, 2026-06-11): 절대 2.5/0.4 임계가 심볼/레짐 blind →
+        # 군중 baseline(BTC≈1.7~SOL≈3.4) 차이를 '극단'으로 오분류(8,032 과발화). 자기분포 percentile 을
+        # 함께 적재해 enforce 전 cohort 측정 가능화. signal 의 live 발화는 여전히 절대 임계(행동 무변경).
+        # rollback=CRYPTO_LSR_PERCENTILE_ENABLED=0 → None(byte-identical 기존동작).
+        _lsr_pct_on = _os_ltf.getenv(
+            "CRYPTO_LSR_PERCENTILE_ENABLED", "1"
+        ).strip() not in ("0", "false", "no", "off")
+        long_short_ratio_pct = (
+            self._binance.get_long_short_ratio_percentile(symbol, long_short_ratio)
+            if (_lsr_pct_on and long_short_ratio is not None) else None
+        )
         # A5 (2026-06-07): top-trader LSR(스마트머니) + taker flow. 공개 무키 엔드포인트.
         # 검증된 순수 추가 데이터(snapshot 필드, 소비자 없어도 attribution 오염 0) →
         # 정책상 default ON([[feedback_verified_features_default_on]]). basis_pct 배선과 동형.
@@ -443,6 +458,7 @@ class LiveMarketDataClient:
             candles_5m=candles_5m,
             open_interest_change_pct=oi_change_pct,
             long_short_ratio=long_short_ratio,
+            long_short_ratio_pct=long_short_ratio_pct,
             top_long_short_ratio=top_long_short_ratio,
             taker_buy_sell_ratio=taker_buy_sell_ratio,
             liquidation_usdt=liquidation_usdt,

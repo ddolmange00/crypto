@@ -68,3 +68,56 @@ def test_positioning_methods_cache_second_call():
         client.get_top_trader_long_short_ratio("BTCUSDT")
         client.get_top_trader_long_short_ratio("BTCUSDT")
         assert m.call_count == 1
+
+
+# --- LSR self-relative percentile (2026-06-11: 절대 2.5 baseline-blind 교정 observe 입력) ---
+
+def _lsr_hist_rows(values):
+    return [{"longShortRatio": str(v)} for v in values]
+
+
+def test_lsr_percentile_rank_within_own_distribution():
+    """current 가 자기 분포에서 차지하는 percentile(이하 표본 비율 ×100)."""
+    client = BinanceLiveClient(cache_ttl_seconds=60)
+    hist = list(range(1, 41))  # 1..40, 균등
+    with patch.object(client, "_get", return_value=_lsr_hist_rows(hist)):
+        # current=40(최대) → 40/40 = 100.0; current=20 → 20/40 = 50.0
+        assert client.get_long_short_ratio_percentile("ETHUSDT", 40.0) == 100.0
+        assert client.get_long_short_ratio_percentile("ETHUSDT", 20.0) == 50.0
+
+
+def test_lsr_percentile_baseline_vs_extreme_semantics():
+    """절대값은 같아도(2.6) 심볼 분포에 따라 baseline(낮은 pct) vs 극단(높은 pct) 으로 갈림."""
+    client = BinanceLiveClient(cache_ttl_seconds=60)
+    # SOL류: 분포가 통째로 높음(3.0~3.8) → 2.6 은 분포 아래 = 낮은 percentile(거의 0)
+    sol_hist = [3.0 + (i % 9) * 0.1 for i in range(40)]
+    with patch.object(client, "_get", return_value=_lsr_hist_rows(sol_hist)):
+        assert client.get_long_short_ratio_percentile("SOLUSDT", 2.6) == 0.0
+    # BTC류: 분포가 낮음(1.0~2.0) → 2.6 은 분포 위 = 100 percentile(진짜 극단)
+    btc_hist = [1.0 + (i % 11) * 0.1 for i in range(40)]
+    with patch.object(client, "_get", return_value=_lsr_hist_rows(btc_hist)):
+        assert client.get_long_short_ratio_percentile("BTCUSDT", 2.6) == 100.0
+
+
+def test_lsr_percentile_none_when_insufficient_sample():
+    """표본<30 → None(분포 추정 불가)."""
+    client = BinanceLiveClient(cache_ttl_seconds=60)
+    with patch.object(client, "_get", return_value=_lsr_hist_rows(list(range(1, 20)))):
+        assert client.get_long_short_ratio_percentile("ETHUSDT", 5.0) is None
+
+
+def test_lsr_percentile_none_on_nonfinite_current_or_empty():
+    client = BinanceLiveClient(cache_ttl_seconds=60)
+    assert client.get_long_short_ratio_percentile("ETHUSDT", None) is None
+    assert client.get_long_short_ratio_percentile("ETHUSDT", float("nan")) is None
+    with patch.object(client, "_get", return_value=None):
+        assert client.get_long_short_ratio_percentile("ETHUSDT", 2.5) is None
+
+
+def test_lsr_percentile_caches_history():
+    """history 두 번째 호출은 캐시 — _get 1회만(핫패스 fetch 최소화)."""
+    client = BinanceLiveClient(cache_ttl_seconds=60)
+    with patch.object(client, "_get", return_value=_lsr_hist_rows(list(range(1, 41)))) as m:
+        client.get_long_short_ratio_percentile("ETHUSDT", 20.0)
+        client.get_long_short_ratio_percentile("ETHUSDT", 30.0)
+        assert m.call_count == 1

@@ -412,6 +412,42 @@ class BinanceLiveClient:
         self._set_cache(key, ratio)
         return ratio
 
+    def get_long_short_ratio_percentile(
+        self, symbol: str, current: Optional[float],
+        period: str = "5m", limit: int = 288,
+    ) -> Optional[float]:
+        """현재 globalLongShortAccountRatio 가 *해당 심볼 자신의* 최근 분포에서 몇 percentile(0~100)인지.
+
+        절대 임계(LongShortRatioExtreme 의 2.5/0.4)는 심볼·레짐 blind 라, 군중 LSR 의 baseline 이
+        BTC≈1.7 ~ SOL≈3.4 로 크게 다른데도 동일 상수로 '극단'을 판정한다. 실측(2026-06-11):
+        BTC 는 max 2.31<2.5 라 영구 미발화, SOL 은 p10>2.5 라 매스캔 발화 → '극단'이 사실상
+        '이 심볼이 알트인가'를 잰다(8,032 과발화의 기전). self-relative percentile 은 그 baseline 을
+        제거해 '자기 분포 대비 진짜 극단'만 잡기 위한 observe 입력이다.
+
+        limit=288 × period=5m = 최근 24h 롤링 윈도. 표본<30 또는 current 비유한 → None.
+        반환: current 이하인 표본 비율 ×100 (높을수록 군중 롱 극단, 낮을수록 군중 숏 극단).
+        """
+        if current is None or not math.isfinite(current):
+            return None
+        key = f"lsr_hist:{symbol}:{period}:{limit}"
+        cached = self._get_cache(key)
+        if cached is not None:
+            hist = cached
+        else:
+            params = f"symbol={symbol}&period={period}&limit={limit}"
+            raw = self._get(f"/futures/data/globalLongShortAccountRatio?{params}")
+            if not raw:
+                return None
+            hist = [
+                v for v in (float(r.get("longShortRatio", 0) or 0) for r in raw)
+                if math.isfinite(v) and v > 0
+            ]
+            self._set_cache(key, hist)
+        if len(hist) < 30:
+            return None
+        below = sum(1 for h in hist if h <= current)
+        return round(100.0 * below / len(hist), 1)
+
     def get_top_trader_long_short_ratio(
         self, symbol: str, period: str = "5m"
     ) -> Optional[float]:

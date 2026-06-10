@@ -1084,6 +1084,36 @@ class Executor:
                 logger.debug("over_extension_gate eval failed %s: %s",
                              getattr(signal, "symbol", "?"), _oe_exc)
 
+        # ⭐ LSR 임계 self-relative observe (2026-06-11): LongShortRatioExtreme 의 절대 2.5/0.4 가
+        # 심볼/레짐 blind → 군중 baseline(BTC≈1.7~SOL≈3.4) 차이를 '극단'으로 오발화(8,032=전체 70%,
+        # 비-selective, median net-R 0.25R). 진입 LSR 신호에 자기분포 percentile(snapshot 적재)을
+        # decision_id 와 함께 기록 → 진입 cohort 를 high-pct(진짜 극단) vs low-pct(중앙값 baseline)로
+        # 나눠 forward net-R 비교(percentile 게이트가 +EV selectivity 인지 측정). 행동 무변경 observe.
+        # enforce(percentile 치환 + episode dedup)는 cohort n≥30 + /codex-quant 후. analyzer=analyze_lsr_threshold.py.
+        if (getattr(signal, "engine_name", "") == "LongShortRatioExtreme"
+                and snapshot is not None and self._journal is not None):
+            try:
+                _lsr_v = getattr(snapshot, "long_short_ratio", None)
+                _lsr_pct = getattr(snapshot, "long_short_ratio_pct", None)
+                _would_rel = None
+                if isinstance(_lsr_pct, (int, float)):
+                    # 군중 롱극단 fade(short) = 자기분포 상위(>=90); 군중 숏극단 fade(long) = 하위(<=10).
+                    _would_rel = (_lsr_pct >= 90.0) if signal.side == "short" else (_lsr_pct <= 10.0)
+                self._journal.append_event(
+                    "lsr_extreme_observe",
+                    {
+                        "symbol": signal.symbol,
+                        "decision_id": getattr(signal, "decision_id", "") or "",
+                        "side": signal.side,
+                        "lsr": round(_lsr_v, 4) if isinstance(_lsr_v, (int, float)) else None,
+                        "lsr_pct": _lsr_pct,
+                        "would_fire_relative": _would_rel,
+                        "abs_threshold": 2.5 if signal.side == "short" else 0.4,
+                    },
+                )
+            except Exception:  # noqa: BLE001 — additive observe, 실패해도 진입 흐름 무영향
+                pass
+
         # ⭐ P0 (2026-05-29) — Fee-adjusted 손익분기 승률 게이트.
         # 신호 RR + 수수료로 손익분기 승률 p* 산출, 상한 초과 시 진입 SKIP.
         # 수수료가 얇은 엣지를 압살하는 음수기대 신호 원천 차단. default OFF.
