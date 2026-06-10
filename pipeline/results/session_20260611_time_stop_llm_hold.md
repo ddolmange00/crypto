@@ -23,7 +23,14 @@ deep-review가 코드 변경(d4cae33)을 감지해 r_floor 관련 finding을 sta
 ## 검증
 - 전체 회귀 exit 0, safety PASS. 봇 재기동(PID 23802, paper, AI Native hook ON) — 트리거 라이브.
 
+## 갭② signal_cooldown 배선 — 주인님 판단으로 **보류**(2026-06-11)
+
+배선을 시작했다가(signal_cooldown 모듈 observe/enforce API + _close_full record, 미커밋) **주인님 지적으로 되돌림**:
+> "하락장에서 스탑 짧게잡아 손절했는데 같은 포지션·방향 재진입 차단 시간제한 걸리면 오히려 기회 날릴 수 있다. 테스트 구간에선 보류. 일단 진입을 제대로 해야 이걸 설정하는 게 의미 있다."
+
+**핵심 통찰(순서 교정)**: 재진입 이중수수료는 *부정확한 진입의 증상*이다([[feedback_early_exit_opportunity_cost]] "재진입은 증상" 정합). 진입이 부정밀한 단계에선 재진입이 **정답일 수 있다**(첫 진입이 타이밍만 나빴던 경우). 진입이 정밀해진 뒤에야 "타임아웃된 셋업의 재진입 = 진짜 중복"이 되어 쿨다운이 +EV가 된다. → **갭②는 R3 진입 타이밍 정밀화 완성 후로 보류.** 미커밋 작업트리 변경은 `git checkout HEAD`로 깨끗이 원복(signal_cooldown 다시 미배선, position_monitor clean).
+
 ## 다음
-- 갭② `signal_cooldown` 배선(재진입 이중수수료 직접 수정) — 별건, 주인님 결정 시.
+- **갭② 보류** — R3 진입 정밀화(SEQ 3축·풀백큐 enforce 등) 후 재검토. 성급한 쿨다운 enforce 금지.
 - Codex 복구(9:26): 시간청산 트리거 + trade_style S1 confirmatory(learning_loop/exit codex_required).
 - 관측: 포지션 보유 시 `time_stop_imminent` 트리거 발화 + LLM EXTEND_HORIZON 결정 로그.
