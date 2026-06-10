@@ -63,10 +63,15 @@ def _time_stop_trigger_enabled() -> bool:
     """2026-06-11: 시간청산 임박 시 LLM 선제 리뷰 트리거. default ON.
 
     보유가 max_hold 의 frac 이상이면 결정론 time-stop 청산 *전에* LLM 을 리뷰시켜,
-    상황 판단 후 EXTEND_HORIZON(swing 승격)으로 홀딩하게 한다(주인님 요청: 시간청산 임박 시
-    LLM 홀딩 결정). 손실 버티기 금지(feedback_high_return): r_multiple≥floor(비손실)만 트리거.
-    트리거는 LLM 리뷰만 유발 — 실제 연장은 LLM 의 EXTEND_HORIZON 이 기존 sanitize/risk/kill
-    gauntlet 통과 시에만. 롤백 =0 → 트리거 미발화(기존 동작, 청산 그대로).
+    상황 판단 후 EXTEND_HORIZON(swing 승격)으로 홀딩하게 한다(주인님 요청).
+
+    ⚠️ **손실/이익 무관 전 포지션 트리거** (주인님 교정 2026-06-11): "물렸다가 반등 직전
+    시간청산"이 최악이므로 **손실 중 포지션이야말로 LLM 이 가장 봐야 할 케이스**다. 손실
+    포지션을 제외하지 않는다. '손실 버티기 금지'(feedback_high_return)는 여기서 *제외*가
+    아니라 다음 3중 바운드로 보장된다: ①SL 여전히 활성(하방 bounded, 반등 없으면 SL 청산)
+    ②no-retreat(LLM 이 SL 후퇴 불가 = 무지성 버티기 차단) ③swing 천장 max_hold 1440(무한연장 불가).
+    트리거는 LLM 리뷰만 유발 — 실제 연장은 EXTEND_HORIZON 이 sanitize/risk/kill gauntlet 통과 시에만.
+    롤백 =0 → 트리거 미발화(기존 동작, 청산 그대로).
     """
     return os.environ.get("CRYPTO_AINC_TIME_STOP_TRIGGER_ENABLED", "1").strip().lower() not in (
         "0", "", "false", "no", "off",
@@ -80,14 +85,6 @@ def _time_stop_trigger_frac() -> float:
         return v if 0.0 < v <= 1.0 else 0.8
     except (TypeError, ValueError):
         return 0.8
-
-
-def _time_stop_trigger_r_floor() -> float:
-    """이 R 미만(손실)인 포지션은 임박 트리거 안 함(손실 버티기 금지). default 0.0=비손실만."""
-    try:
-        return float(os.environ.get("CRYPTO_AINC_TIME_STOP_TRIGGER_R_FLOOR", "0.0"))
-    except (TypeError, ValueError):
-        return 0.0
 
 
 def _scenario_force_refresh_enabled() -> bool:
@@ -514,14 +511,15 @@ class AINativeOrchestrator:
             btc_dom_changed=btc_dom_changed,
         )
 
-        # 시간청산 임박 트리거 (2026-06-11): 보유가 max_hold 임박 + 비손실 → LLM 선제 리뷰.
+        # 시간청산 임박 트리거 (2026-06-11): 보유가 max_hold 임박이면 손실/이익 무관 LLM 선제 리뷰.
         # 결정론 time-stop 청산 전에 LLM 이 EXTEND_HORIZON 으로 상황 판단 홀딩 가능(주인님 요청).
-        # 손실 버티기 금지: r_multiple≥floor(default 0=비손실)만. 조기(frac=0.8) 트리거로 LLM
-        # 레이턴시 race 회피. 트리거=리뷰 유발만, 실제 연장은 EXTEND_HORIZON 이 gauntlet 통과 시.
+        # ⚠️ 손실 포지션도 트리거(주인님 교정): "물렸다가 반등 직전 시간청산"이 최악 → loser 가
+        # 가장 봐야 할 케이스. 손실 버티기 차단은 SL(하방 bounded)+no-retreat+swing 천장 3중으로.
+        # 조기(frac=0.8) 트리거로 LLM 레이턴시 race 회피. 트리거=리뷰 유발만, 연장은 gauntlet 통과 시.
         if _time_stop_trigger_enabled():
             try:
                 opened = getattr(position, "opened_at", None)
-                if opened is not None and r_multiple >= _time_stop_trigger_r_floor():
+                if opened is not None:
                     from engine.execution.triple_barrier import resolve_max_hold
                     max_hold = resolve_max_hold(position)
                     hold_min = (time.time() - opened.timestamp()) / 60.0

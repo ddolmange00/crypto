@@ -31,9 +31,7 @@ def test_frac_default_and_bounds(monkeypatch):
     assert orch._time_stop_trigger_frac() == 0.5
 
 
-def test_r_floor_default_zero_no_holding_losers(monkeypatch):
-    # default 0.0 = 비손실 포지션만 트리거(손실 버티기 금지).
-    monkeypatch.delenv("CRYPTO_AINC_TIME_STOP_TRIGGER_R_FLOOR", raising=False)
-    assert orch._time_stop_trigger_r_floor() == 0.0
-    monkeypatch.setenv("CRYPTO_AINC_TIME_STOP_TRIGGER_R_FLOOR", "0.3")
-    assert orch._time_stop_trigger_r_floor() == 0.3
+def test_no_loser_exclusion_helper_removed():
+    # 주인님 교정 2026-06-11: 손실 포지션 제외 가드 제거 — '물렸다가 반등 직전 시간청산'이
+    # 최악이므로 loser 도 트리거해야 함. r_floor 헬퍼는 더 이상 존재하지 않는다.
+    assert not hasattr(orch, "_time_stop_trigger_r_floor")
