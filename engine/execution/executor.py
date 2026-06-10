@@ -743,6 +743,29 @@ class Executor:
                 decision_seq = decide_entry_mode(health)
                 seq_mode = decision_seq.mode
                 seq_size_mult = decision_seq.size_mult
+                # R3 (2026-06-11) observe: SEQ momentum/drift 축은 snapshot 에 rsi/rvol 필드가
+                # 없어 사실상 죽어 있었다(항상 N/A). candle-derived 로 부활시키면 진입모드가
+                # 어떻게 바뀔지 **기록만** 한다(게이트는 위 health 그대로 = 행동 불변). enforce 는
+                # 데이터 누적 + Codex quant 후. 롤백 CRYPTO_SEQ_HEALTH_OBSERVE_ENABLED=0.
+                import os as _os
+                if _os.getenv("CRYPTO_SEQ_HEALTH_OBSERVE_ENABLED", "1") not in ("0", "false", "False", ""):
+                    try:
+                        _h_rev = compute_signal_health(
+                            signal, snapshot, fire_ts=fire_ts,
+                            fire_price=original_entry_price, derive_from_candles=True,
+                        )
+                        _d_rev = decide_entry_mode(_h_rev)
+                        if _d_rev.mode != seq_mode and self._journal is not None:
+                            self._journal.append_event("seq_health_observe", {
+                                "symbol": signal.symbol, "side": signal.side,
+                                "current_mode": seq_mode, "revived_mode": _d_rev.mode,
+                                "momentum": _h_rev.momentum, "drift": _h_rev.drift_quality,
+                                "rvol": _h_rev.rvol, "live_rr": _h_rev.live_rr,
+                                "current_size_mult": seq_size_mult,
+                                "revived_size_mult": _d_rev.size_mult,
+                            })
+                    except Exception:  # noqa: BLE001 — observe 는 게이트를 절대 깨지 않음
+                        pass
             except (NameError, AttributeError, ImportError, TypeError, KeyError):
                 # 코드버그(seq_quality rename→ImportError, SignalHealth/decision 계약
                 # 드리프트→AttributeError 등)는 fail-open(seq_mode None·size_mult 1.0)으로

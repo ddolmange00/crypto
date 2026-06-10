@@ -202,6 +202,47 @@ def _momentum_state(snapshot: Any) -> str:
 # ─────────────────────────────────────────────────────────────────────────────
 # Public API
 # ─────────────────────────────────────────────────────────────────────────────
+def _derive_candle_inputs(snapshot: Any) -> dict:
+    """R3 (2026-06-11): SEQ momentum/drift 입력(rsi/ema20/ema50/price/rvol)을
+    ``snapshot.candles_15m`` 에서 계산.
+
+    MarketSnapshot 에는 rsi/ema/rvol 직접 필드가 없어 momentum 이 항상 "N/A",
+    drift 가 rvol 부재로 "N/A" → SEQ 4축 중 2축(끝자락 추격·모멘텀)이 사실상 죽어 있었다.
+    candles_15m 는 IMP-250 forming-drop 마감봉이므로 lookahead 없음. 표본부족/malformed→{}.
+    """
+    candles = (snapshot.get("candles_15m") if isinstance(snapshot, dict)
+               else getattr(snapshot, "candles_15m", None))
+    if not candles or len(candles) < 20:
+        return {}
+    try:
+        closes = [float(c.close) for c in candles]
+        vols = [float(getattr(c, "volume", 0.0) or 0.0) for c in candles]
+    except (TypeError, ValueError, AttributeError):
+        return {}
+    try:
+        from engine.analysis.technical import rsi as _rsi_fn, ema as _ema_fn
+    except ImportError:
+        return {}
+    out: dict = {}
+    r = _rsi_fn(closes, 14)
+    if r is not None:
+        out["rsi"] = r
+    e20 = _ema_fn(closes, 20)
+    if e20 is not None:
+        out["ema20"] = e20
+    e50 = _ema_fn(closes, 50)
+    if e50 is not None:
+        out["ema50"] = e50
+    out["price"] = closes[-1]
+    # rvol = 마지막 마감봉 볼륨 / 직전 20봉 평균(마지막 제외) — closed-only 정합.
+    prior = vols[-21:-1] if len(vols) >= 21 else vols[:-1]
+    if prior:
+        avg = sum(prior) / len(prior)
+        if avg > 0:
+            out["rvol"] = vols[-1] / avg
+    return out
+
+
 def compute_signal_health(
     signal: Any,
     snapshot: Any,
@@ -211,6 +252,7 @@ def compute_signal_health(
     live_rr: Optional[float] = None,
     rvol: Optional[float] = None,
     now: Optional[datetime] = None,
+    derive_from_candles: bool = False,
 ) -> SignalHealth:
     """시그널 건강도 평가 (Stage 1).
 
@@ -225,6 +267,9 @@ def compute_signal_health(
     """
     if now is None:
         now = datetime.now(timezone.utc)
+
+    # R3: snapshot 직접 필드 부재 시 candles_15m 에서 momentum/drift 입력 계산(default OFF).
+    _derived = _derive_candle_inputs(snapshot) if derive_from_candles else {}
 
     # Age
     dump_dt = _parse_ts(fire_ts)
@@ -264,6 +309,8 @@ def compute_signal_health(
     # rvol
     if rvol is None:
         rvol = _snap_get("rvol") or _snap_get("vol_ratio")
+    if rvol is None and _derived:
+        rvol = _derived.get("rvol")
     try:
         rvol_f = float(rvol) if rvol is not None else None
         if rvol_f is not None and (rvol_f != rvol_f or rvol_f < 0):
@@ -296,7 +343,16 @@ def compute_signal_health(
     drift = _drift_quality(fp, cur, rvol_f)
 
     # momentum: snapshot 에서 가져옴. signal 에 ema/rsi 가 있으면 우선.
-    mom = _momentum_state(snapshot)
+    # R3: snapshot 직접 필드 부재 시 candle-derived 로 보강(직접 필드 우선).
+    if _derived:
+        _mom_snap = dict(_derived)
+        for _k in ("rsi", "price", "mark_price", "ema20", "ema50"):
+            _v = _snap_get(_k)
+            if _v is not None:
+                _mom_snap[_k] = _v
+        mom = _momentum_state(_mom_snap)
+    else:
+        mom = _momentum_state(snapshot)
 
     complete = ts_complete and drift != "N/A" and mom != "N/A" and rr is not None
 
