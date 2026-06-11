@@ -524,3 +524,20 @@ maker +0.026R은 얇은수 sign-flip(shadow fill 낙관, strict_fill=false). ④
 **다음 첫 2스텝**: ①**F1+B1 동시**(ATS observe pin + regime hard-block 계측) — 가장 싸고 정보량 큰 2수,
 행동불변, /codex-review(키스톤 방향경로). ②**B2→B3**(zone map→entry_quality_observer) = 시스템이 진입시점에
 "움직일 room 있나"를 *드디어 보게* 하는 계측(−EV 근본 MFE 0.31R=room 없음 직접 측정).
+
+### 16-6. 구현 진척 (2026-06-11, B1→B3 라이브)
+- **F1(ATS observe pin) = REJECT**: ATS 는 runner 시간연장(M2 정합=winner 보호)이라 revert 가 오히려
+  악화. 감사 권고 ground-truth 반증(audit≠gospel). ATS enforce 유지.
+- ✅**B1 키스톤(커밋 c8254cf, observe)**: confluence.py:300-305 regime hard-block 계측. Codex S0/S1=0.
+  **라이브 첫 스캔: 롱차단 41 / 숏차단 0(전부 bear|long)** = 100%숏 코드근본 데이터 확정.
+  analyzer=analyze_regime_direction_block.py.
+- ✅**B2 ConfluenceZoneMap(커밋 7a319d8, observe)**: 다중소스(key_levels·fib·vpvr) 가격축 투영→ATR-tol
+  band. density=family 다양성(0-A, 가중치 하드코딩 0). 실데이터 검증 BTC 81019 band=round+swing+vpvr
+  density3. entry_decisions context 에 zone_support/resist_dist_atr·density·families 기록.
+- ✅**B3 expected_net_R(커밋 4a79f00·aec6de3, observe·#1레버)**: room_fav_r(다음 반대 zone 거리)·fee_r·
+  driftless null. Codex /codex-quant S0/S1=0(driftless≡−fee 검증·lookahead無·byte-identical). S2/S3
+  교정(room-gate suff 필수·fill-guard SSOT). 라이브 BNB long room_fav_r=1.76(sweet spot)·density3·fee_r=0.17.
+  analyzer=analyze_entry_quality.py(net-R by room_sufficient → 'room 없는 진입=−EV' 게이트).
+- **다음**: B5(approach character RSI+vol+속도 → break/hold) — room 단독은 M1 FAIL(driftless null), 엣지는
+  approach drift 가 줘야(곱셈). 그 후 DEMOTE(regime soft-prior, 100%숏 직접 처방, cohort+Codex+enforce).
+  순서: cohort 누적 → B5 → empirical p_hit → DEMOTE → 진입품질 검증 → (그다음) 청산/익절 깊이(주인님 시퀀스).
