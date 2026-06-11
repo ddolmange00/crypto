@@ -285,12 +285,19 @@ class ActionExecutor:
         try:
             if self._kill_check is not None:
                 return bool(self._kill_check(action))
-            from engine.risk.kill_switch import should_block_entry, should_block_exit
+            from engine.risk.kill_switch import (
+                should_block_entry, should_block_exit, protective_exit_carveout_enabled,
+            )
             if action in ("ADD_PARTIAL", "HEDGE_SMALL"):
                 return bool(should_block_entry())
             if action in ("PARTIAL_EXIT", "FULL_EXIT"):
                 return bool(should_block_exit())
-            # HOLD / TIGHTEN_SL / TRAIL_* / EXTEND_* / DOWNGRADE_* 는 kill-switch 무관
+            # F3 (G18, Codex S1): ALL_BLOCK(freeze) 중엔 관리 mutation(TIGHTEN_SL/TRAIL/EXTEND/DOWNGRADE)
+            # 도 차단 — 정적 보호 SL 만 발화시키는 freeze 일관성. should_block_exit True = ALL_BLOCK 한정
+            # (entry_only kill 에선 False → 통과 = 기존 동작). carve-out OFF 면 management 도 기존대로 통과(롤백).
+            if action in ("TIGHTEN_SL", "TRAIL_LOOSE", "TRAIL_TIGHT", "EXTEND_HORIZON", "DOWNGRADE_HORIZON"):
+                return bool(should_block_exit()) and protective_exit_carveout_enabled()
+            # HOLD 등 no-op 는 kill-switch 무관
             return False
         except Exception as exc:  # noqa: BLE001
             logger.warning("[action_executor] kill_switch check fail: %s", exc)

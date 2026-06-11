@@ -31,7 +31,7 @@ from engine.review.mfe_path_observer import (  # IMP-356: MFE-path 관측(순수
     mfe_path_observer_enabled,
     record_mfe_path_point,
 )
-from engine.risk.kill_switch import should_block_exit
+from engine.risk.kill_switch import should_block_exit, protective_exit_carveout_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -275,6 +275,24 @@ class PositionMonitor:
 
                 # ALL_BLOCK 모드에서는 자동 청산도 차단 (entry_only는 청산 허용)
                 if should_block_exit():
+                    # F3 (G18 생존갭): ALL_BLOCK 이어도 *보호 SL* 만은 발화시킨다(포지션을 SL 없이
+                    # 가두지 않음 = 파산선 사수). 관리(ratchet/trail/TP연장/ATS/LLM)·TP익절·신규진입은
+                    # 계속 차단. carve-out OFF 면 기존 blanket continue(byte-identical).
+                    if protective_exit_carveout_enabled() and position.stop_loss is not None:
+                        _ab_sl_hit = (
+                            (position.side == PositionSide.LONG and mark <= position.stop_loss)
+                            or (position.side == PositionSide.SHORT and mark >= position.stop_loss)
+                        )
+                        if _ab_sl_hit:
+                            _ab_reason = self._sl_exit_reason(position)
+                            if self._close_full(symbol, position, mark, exit_reason=_ab_reason,
+                                                protective_sl=True):
+                                actions.append(
+                                    f"🛡️ ALL_BLOCK 보호SL 발화(생존): {symbol} {_ab_reason} @ {mark:.4f}")
+                            else:
+                                logger.warning(
+                                    "ALL_BLOCK 보호SL %s 발화 시도 실패(차단/미체결) — 수동 개입 필요", symbol)
+                            continue
                     logger.warning(
                         "ALL_BLOCK 킬스위치 활성 — %s SL/TP 자동 청산 차단됨 (수동 개입 필요)",
                         symbol,
@@ -1134,6 +1152,7 @@ class PositionMonitor:
         mark: float,
         exit_reason: str = "FULL_CLOSE",
         exit_vol_state: str | None = None,  # AB-0027 D6: 청산시점 vol_state(관측 패스스루)
+        protective_sl: bool = False,        # F3: ALL_BLOCK 보호 SL 경로만 True → risk_engine 면제 표식
     ) -> bool:
         try:
             close_side = OrderSide.SELL if position.side == PositionSide.LONG else OrderSide.BUY
@@ -1143,6 +1162,7 @@ class PositionMonitor:
                 quantity=position.quantity,
                 leverage=position.leverage,
                 reduce_only=True,
+                protective_sl_exit=bool(protective_sl),
                 # IMP-222: exit 주문에도 attribution 전파 → 주문 로그 per-engine 분해 가능.
                 signal_engine=getattr(position, "signal_engine", "") or "",
                 trade_style=str(getattr(position, "trade_style", "scalp") or "scalp"),

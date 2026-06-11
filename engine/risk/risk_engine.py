@@ -9,7 +9,13 @@ from typing import Dict, List, Optional, Tuple
 
 from config.settings import Settings
 from engine.execution.base import OrderRequest, OrderSide, Position, PositionSide
-from engine.risk.kill_switch import KillSwitch, should_block_entry, should_block_exit, format_kill_status
+from engine.risk.kill_switch import (
+    KillSwitch,
+    should_block_entry,
+    should_block_exit,
+    protective_exit_carveout_enabled,
+    format_kill_status,
+)
 from engine.time_utils import today_kst
 
 logger = logging.getLogger(__name__)
@@ -211,7 +217,15 @@ class RiskEngine:
         if should_block_entry() and not request.reduce_only:
             label = format_kill_status(short=False) or "disk kill switch active"
             reasons.append(f"Disk kill switch: {label}")
-        if should_block_exit() and request.reduce_only:
+        # F3 (G18 생존갭): ALL_BLOCK 이어도 *정적 보호 SL*(protective_sl_exit 표식 reduce_only)만 통과
+        # = risk 축소·파산선 사수. event_reducer/reverse-exit/LLM 등 *다른* reduce_only 는 ALL_BLOCK 차단
+        # 유지(Codex S1: carve-out 을 SL 전용으로 좁힘 — reduce_only 전체 개방 금지). carve-out OFF→전부 차단.
+        _protective_sl_exempt = (
+            request.reduce_only
+            and getattr(request, "protective_sl_exit", False)
+            and protective_exit_carveout_enabled()
+        )
+        if should_block_exit() and request.reduce_only and not _protective_sl_exempt:
             reasons.append("Disk kill switch: 매매 전면 차단 (ALL_BLOCK)")
         # IMP-363 [S1]: universe(symbols) 밖이라도 reduce_only 청산은 면제.
         # (CRYPTO_UNIVERSE_TIER 동적 축소/복원 포지션이 현재 symbols 밖이면 청산이

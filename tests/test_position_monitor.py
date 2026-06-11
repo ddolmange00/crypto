@@ -647,8 +647,13 @@ def reset_kill_state(tmp_path, monkeypatch):
         kill_path.unlink()
 
 
-def test_all_block_kills_sl_execution(tmp_path, reset_kill_state):
-    """ALL_BLOCK 킬스위치 활성화 → SL 조건 충족해도 청산 실행 안 됨."""
+def test_all_block_kills_sl_execution(tmp_path, reset_kill_state, monkeypatch):
+    """F3 carve-out OFF → ALL_BLOCK 이 SL 청산까지 차단(기존 trap 동작 = 롤백 검증).
+
+    ⚠️ default(ON)에서는 보호 SL 이 발화한다(생존). 그 동작은
+    tests/test_f3_all_block_protective_sl.py::test_all_block_protective_sl_fires 가 핀.
+    """
+    monkeypatch.setenv("CRYPTO_ALL_BLOCK_PROTECTIVE_SL_CARVEOUT", "0")
     settings = _make_settings(tmp_path)
     broker = PaperBroker(settings)
     _open_long(broker, "BTCUSDT", qty=0.01, price=65000.0,
@@ -660,8 +665,8 @@ def test_all_block_kills_sl_execution(tmp_path, reset_kill_state):
     monitor = _make_monitor(broker, settings)
     actions = monitor.check_and_act({"BTCUSDT": 63900.0})  # mark < SL
 
-    # ALL_BLOCK → 청산 실행 안 됨
-    assert "BTCUSDT" in broker.positions, "ALL_BLOCK 모드에서 포지션이 청산되면 안 됨"
+    # carve-out OFF → ALL_BLOCK 청산 차단(기존 동작)
+    assert "BTCUSDT" in broker.positions, "carve-out OFF 면 ALL_BLOCK 에서 청산되면 안 됨"
     assert not any("SL 집행" in a for a in actions)
 
 

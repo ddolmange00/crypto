@@ -714,6 +714,18 @@ CRYPTO_EXIT_DEPTH_OBSERVE_ENABLED=1      # default ON(observe·record-only). eng
                                      # < MR×at = MR 은 TP@구조' 게이트). enforce(MR TP→구조 당김)는 cohort n≥30
                                      # + /codex-quant + backtest(post-exit drift=조기익절 승자컷 위험) 후에만.
                                      # =0 byte-identical(tp_* 키 미기록). Codex /codex-quant 2패스 S0/S1/S2=0.
+
+# F3 (2026-06-12) — ALL_BLOCK 보호 SL carve-out(G18 생존갭). 안전 빵꾸.
+CRYPTO_ALL_BLOCK_PROTECTIVE_SL_CARVEOUT=1 # default ON(생존 우선). ALL_BLOCK 킬스위치가 SL/TP 자동청산
+                                     # 까지 막아 **포지션을 SL 없이 가두던** 생존갭 교정(파산선 사수).
+                                     # ON: ALL_BLOCK 이어도 *정적 보호 SL*(OrderRequest.protective_sl_exit
+                                     # 표식 reduce_only)만 발화 — position_monitor 가 SL hit 시
+                                     # _close_full(protective_sl=True), risk_engine 이 그 표식만 면제.
+                                     # 신규진입·event_reducer/reverse-exit reduce_only·LLM 관리액션
+                                     # (TIGHTEN_SL/TRAIL/EXTEND/DOWNGRADE)·TP익절은 ALL_BLOCK freeze 유지.
+                                     # =0 byte-identical 롤백(기존 trap: ALL_BLOCK 이 보호 SL 까지 차단).
+                                     # codex_required. Codex /codex-safety xhigh 2패스 S0/S1=0(carve-out
+                                     # 을 protective_sl_exit 전용으로 좁힘[S1]·LLM freeze[S1]·테스트충돌 해소).
 ```
 
 ---

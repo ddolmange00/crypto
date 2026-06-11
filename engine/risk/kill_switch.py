@@ -243,6 +243,21 @@ def should_block_exit() -> bool:
     return is_kill_active() and get_kill_mode() == KillMode.ALL_BLOCK
 
 
+def protective_exit_carveout_enabled() -> bool:
+    """F3 (G18 생존갭): ALL_BLOCK 이어도 *보호 SL*(reduce_only=포지션·risk 축소)은 발화시킨다.
+
+    근본: ALL_BLOCK 은 SL/TP 자동청산까지 막아 **포지션을 SL 없이 가둔다** → 급변 시 무방비
+    (파산선 사수 위반). reduce_only 는 정의상 *risk 만 줄인다*(증액 불가) — IMP-362/363 이 이미
+    같은 이유로 reduce_only 를 equity/symbol 게이트에서 면제. 본 carve-out 은 그 면제를 ALL_BLOCK
+    에도 적용: **보호 SL 은 발화·신규진입과 관리(연장/TP/트레일/LLM)는 계속 차단**.
+
+    default ON(생존 우선). =0 이면 기존 blanket block(byte-identical 롤백). codex_required.
+    """
+    return os.getenv("CRYPTO_ALL_BLOCK_PROTECTIVE_SL_CARVEOUT", "1").strip().lower() not in (
+        "0", "false", "no", "off", "",
+    )
+
+
 def format_kill_status(short: bool = True) -> str:
     """Human-readable Korean kill switch label. Empty string when inactive."""
     info = get_kill_info()

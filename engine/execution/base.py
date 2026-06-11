@@ -85,6 +85,10 @@ class OrderRequest:
     price: Optional[float] = None
     leverage: int = 1
     reduce_only: bool = False
+    # F3 (G18 생존갭): ALL_BLOCK 킬스위치 중에도 발화 허용되는 *정적 보호 SL* 청산 표식.
+    # position_monitor 의 ALL_BLOCK 보호 SL 경로만 True 로 세팅 → risk_engine 이 ALL_BLOCK 에서
+    # *이 표식이 있는 reduce_only 만* 면제(event_reducer/reverse-exit/LLM 등 다른 reduce_only 는 계속 차단).
+    protective_sl_exit: bool = False
     # IMP-284 MVP③-C①: maker-only(post-only) LIMIT. True → Binance Futures TIF "GTX"
     # (Good-Till-Crossing: 즉시 체결되면 거부 = taker 방지). 기본 False(=GTC, 기존 동작).
     post_only: bool = False
