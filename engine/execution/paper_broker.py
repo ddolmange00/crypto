@@ -355,6 +355,11 @@ class PaperBroker(Broker):
                 trade_style=(request.trade_style if position_style_from_signal_enabled() else TradeStyle.SCALP),
                 opened_at=self._clock(),
                 signal_engine=getattr(request, "signal_engine", "") or "",
+                # Overhaul P3 (observe-only): zone 시나리오 구조좌표 복사(첫 진입만 — 아래 pyramid 는 current 만 변경).
+                structural_exit_target=getattr(request, "structural_exit_target", None),
+                structural_invalidation=getattr(request, "structural_invalidation", None),
+                exit_target_density=int(getattr(request, "exit_target_density", 0) or 0),
+                scenario_basis=getattr(request, "scenario_basis", "") or "",
             )
             return
 
@@ -391,6 +396,11 @@ class PaperBroker(Broker):
                 trade_style=(request.trade_style if position_style_from_signal_enabled() else TradeStyle.SCALP),
                 opened_at=self._clock(),
                 signal_engine=getattr(request, "signal_engine", "") or "",
+                # Overhaul P3 (observe-only): zone 시나리오 구조좌표 복사(첫 진입만 — 아래 pyramid 는 current 만 변경).
+                structural_exit_target=getattr(request, "structural_exit_target", None),
+                structural_invalidation=getattr(request, "structural_invalidation", None),
+                exit_target_density=int(getattr(request, "exit_target_density", 0) or 0),
+                scenario_basis=getattr(request, "scenario_basis", "") or "",
             )
             return
 
@@ -494,6 +504,11 @@ class PaperBroker(Broker):
                             "recent_high": getattr(p, "recent_high", None),
                             "recent_low": getattr(p, "recent_low", None),
                             "opened_at": p.opened_at.isoformat() if p.opened_at else None,
+                            # Overhaul P3 (observe-only): zone 구조좌표 persist(재시작 보존).
+                            "structural_exit_target": getattr(p, "structural_exit_target", None),
+                            "structural_invalidation": getattr(p, "structural_invalidation", None),
+                            "exit_target_density": getattr(p, "exit_target_density", 0),
+                            "scenario_basis": getattr(p, "scenario_basis", "") or "",
                         }
                         for sym, p in self._positions.items()
                     },
@@ -575,6 +590,11 @@ class PaperBroker(Broker):
             initial_entry_price=d.get("initial_entry_price"),
             pre_promotion_tp1=d.get("pre_promotion_tp1"),  # IMP-366
             max_favorable_r=d.get("max_favorable_r"),  # IMP-359
+            # Overhaul P3 (observe-only): zone 구조좌표 복원(구버전 디스크 → 키 없으면 default = 하위호환).
+            structural_exit_target=d.get("structural_exit_target"),
+            structural_invalidation=d.get("structural_invalidation"),
+            exit_target_density=int(d.get("exit_target_density", 0) or 0),
+            scenario_basis=d.get("scenario_basis", "") or "",
         )
 
     def _record_order(self, result: OrderResult) -> None:

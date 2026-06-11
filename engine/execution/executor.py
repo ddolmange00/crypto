@@ -19,6 +19,7 @@ from engine.execution.base import (
     order_has_fill,
     order_is_partial_fill,
     position_style_from_signal_enabled,
+    scenario_coord_observe_enabled,
 )
 from engine.risk.fee_edge_gate import (
     evaluate_fee_edge,
@@ -1377,6 +1378,27 @@ class Executor:
             trade_style=(style if position_style_from_signal_enabled() else _grade_style),
             regime=_grade_regime,
         )
+        # Overhaul P3 (2026-06-12, observe-only): zone 시나리오 구조좌표를 진입 request 에 동반 기록.
+        # **유일 populate 사이트** — risk gate(아래) 前·broker submit 前이라 Position 까지 persist 되되
+        # 어떤 SL/TP/주문/리스크 경로도 이 필드를 읽지 않는다(순수 기록). default OFF → build 미호출
+        # (byte-identical). build_zone_scenario None(zone 부재/무효)·예외 시 기존 좌표 default 유지
+        # (fail-soft — 관측 산출이 진입을 절대 막지 않음). 좌표=B2 band 경계(ATR 아님, 주인님 비전).
+        if scenario_coord_observe_enabled():
+            try:
+                from engine.analysis.zone_scenario import build_zone_scenario
+                _scn = build_zone_scenario(
+                    snapshot, signal.side, getattr(signal, "engine_name", "") or "",
+                )
+                if _scn is not None:
+                    request = dataclasses.replace(
+                        request,
+                        structural_exit_target=_scn.tp,
+                        structural_invalidation=_scn.structural_sl,
+                        exit_target_density=int(getattr(_scn, "density", 0) or 0),
+                        scenario_basis=f"zone_scenario:{_scn.engine}",
+                    )
+            except Exception:  # noqa: BLE001 — observe 좌표 산출 실패는 진입 무영향(순수 기록)
+                pass
         decision: RiskDecision = self._risk_engine.evaluate_order(request, context)
         if not decision.allowed:
             self._log_blocked_shadow_opportunity(

@@ -827,6 +827,11 @@ class BinanceFuturesVirtualBroker(Broker):
                             "promoted_at": p.promoted_at.isoformat() if getattr(p, "promoted_at", None) else None,
                             "trail_atr_mult": getattr(p, "trail_atr_mult", None),
                             "opened_at": p.opened_at.isoformat() if p.opened_at else None,
+                            # Overhaul P3 (observe-only): zone 구조좌표 persist(재시작 보존).
+                            "structural_exit_target": getattr(p, "structural_exit_target", None),
+                            "structural_invalidation": getattr(p, "structural_invalidation", None),
+                            "exit_target_density": getattr(p, "exit_target_density", 0),
+                            "scenario_basis": getattr(p, "scenario_basis", "") or "",
                         }
                         for sym, p in self._positions.items()
                     },
@@ -1052,6 +1057,11 @@ class BinanceFuturesVirtualBroker(Broker):
                     initial_entry_price=meta.get("initial_entry_price"),
                     pre_promotion_tp1=meta.get("pre_promotion_tp1"),  # IMP-366
                     max_favorable_r=meta.get("max_favorable_r"),  # IMP-359
+                    # Overhaul P3 (observe-only): zone 구조좌표 복원(구버전 → 키 없으면 default = 하위호환).
+                    structural_exit_target=meta.get("structural_exit_target"),
+                    structural_invalidation=meta.get("structural_invalidation"),
+                    exit_target_density=int(meta.get("exit_target_density", 0) or 0),
+                    scenario_basis=str(meta.get("scenario_basis", "") or ""),
                 )
             except (TypeError, ValueError) as exc:
                 logger.warning(
@@ -1111,6 +1121,11 @@ class BinanceFuturesVirtualBroker(Broker):
                     initial_entry_price=meta.get("initial_entry_price"),  # IMP-297
                     pre_promotion_tp1=meta.get("pre_promotion_tp1"),  # IMP-366
                     max_favorable_r=meta.get("max_favorable_r"),  # IMP-359
+                    # Overhaul P3 (observe-only): zone 구조좌표 복원(disk-only degraded 경로, 하위호환).
+                    structural_exit_target=meta.get("structural_exit_target"),
+                    structural_invalidation=meta.get("structural_invalidation"),
+                    exit_target_density=int(meta.get("exit_target_density", 0) or 0),
+                    scenario_basis=str(meta.get("scenario_basis", "") or ""),
                 )
             except (TypeError, ValueError) as exc:
                 logger.warning(
@@ -2420,6 +2435,11 @@ class BinanceFuturesVirtualBroker(Broker):
                             getattr(request, "trade_style", "scalp")
                             if position_style_from_signal_enabled() else "scalp"
                         ),
+                        # Overhaul P3 (observe-only): zone 구조좌표 복사(첫 진입만 — 아래 add 는 current 만 변경).
+                        structural_exit_target=getattr(request, "structural_exit_target", None),
+                        structural_invalidation=getattr(request, "structural_invalidation", None),
+                        exit_target_density=int(getattr(request, "exit_target_density", 0) or 0),
+                        scenario_basis=getattr(request, "scenario_basis", "") or "",
                     )
                 else:
                     total_quantity = current.quantity + request.quantity
@@ -2464,6 +2484,11 @@ class BinanceFuturesVirtualBroker(Broker):
                     getattr(request, "trade_style", "scalp")
                     if position_style_from_signal_enabled() else "scalp"
                 ),
+                # Overhaul P3 (observe-only): zone 구조좌표 복사(첫 진입만 — 아래 add 는 current 만 변경).
+                structural_exit_target=getattr(request, "structural_exit_target", None),
+                structural_invalidation=getattr(request, "structural_invalidation", None),
+                exit_target_density=int(getattr(request, "exit_target_density", 0) or 0),
+                scenario_basis=getattr(request, "scenario_basis", "") or "",
             )
             return
         if request.reduce_only:

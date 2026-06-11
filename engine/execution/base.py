@@ -57,6 +57,20 @@ def position_style_from_signal_enabled() -> bool:
     return raw.strip().lower() not in {"0", "false", "no", "off"}
 
 
+def scenario_coord_observe_enabled() -> bool:
+    """Overhaul P3 (2026-06-12) — 진입 시 zone 시나리오 구조좌표(structural_exit_target/
+    structural_invalidation/exit_target_density/scenario_basis)를 OrderRequest→Position 에
+    *기록*할지(observe-only).
+
+    배경: 신호엔진 SL/TP 는 ATR 배수 고정(고정 RR geometry). zone 시나리오(B2 ConfluenceZoneMap)는
+    구조(다음 반대 zone)에서 청산좌표를 산출하나 현재 진입에 *전달*되지 않는다. ON 이면 executor 가
+    build_zone_scenario 로 구조좌표를 산출해 Position 에 동반 기록(persist) — **실 SL/TP/주문/사이징은
+    불변**(순수 관측: 회고 cohort 가 "구조 SL/TP 였다면" 을 채점). P6 enforce(ATR고정→구조 청산)의
+    선결 측정. default OFF → build_zone_scenario 미호출(byte-identical). =1/true/yes/on 시에만 산출·기록.
+    """
+    return os.getenv("CRYPTO_SCENARIO_COORD_OBSERVE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def sl_mutation_lock_enabled() -> bool:
     """IMP-SLLOCK (codex-safety 2026-06-04 잔여 S2) — 공유 mutable Position.stop_loss 의
     no-retreat read-modify-write 를 ``Position.set_stop_loss()`` (per-position RLock + 단일
@@ -120,6 +134,13 @@ class OrderRequest:
     # 원자 영속. 없으면(None) 적용 안 함. 이게 없으면 crash 후 'tp1_hit=True + old SL' 로
     # 복원돼 TP1 블록 skip → BE 영구 미적용(Codex S1-A).
     be_stop_loss: Optional[float] = None
+    # Overhaul P3 (2026-06-12): zone 시나리오 구조좌표 운반(observe-only, default 미설정).
+    # executor 가 scenario_coord_observe_enabled() ON 일 때만 build_zone_scenario 로 채워 broker 가
+    # Position 으로 복사·persist. **어떤 SL/TP/주문/리스크 경로도 이 필드를 읽지 않는다**(순수 기록).
+    structural_exit_target: Optional[float] = None    # = ZoneScenario.tp (다음 반대 zone = 구조 익절)
+    structural_invalidation: Optional[float] = None   # = ZoneScenario.structural_sl (구조 SL, 반대 zone 너머)
+    exit_target_density: int = 0                       # = ZoneScenario.density (B2 target zone 다양성)
+    scenario_basis: str = ""                           # 출처 태그 e.g. "zone_scenario:<engine>"
 
     def __post_init__(self) -> None:
         if self.quantity <= 0:
@@ -205,6 +226,13 @@ class Position:
     # monitor 가 매 틱 max(prev, current_fav_r) 로 갱신. giveback(peak−현재 R) 판정 + 재시작
     # 보존(peak 소실 시 giveback 미발화 → 익절잠금 누락 방지)에 필요. [[feedback_promote_preserve_scalp_profit]]
     max_favorable_r: Optional[float] = None
+    # Overhaul P3 (2026-06-12): zone 시나리오 구조좌표(observe-only, persist). broker 가 진입 시
+    # OrderRequest 에서 복사(첫 진입만 — add-on/pyramid 는 current 만 변경하므로 leg1 좌표 보존).
+    # **청산/SL/TP/사이징 로직은 이 필드를 읽지 않는다**(순수 기록 — 회고 cohort 채점용, P6 선결).
+    structural_exit_target: Optional[float] = None    # = ZoneScenario.tp
+    structural_invalidation: Optional[float] = None   # = ZoneScenario.structural_sl
+    exit_target_density: int = 0                       # = ZoneScenario.density
+    scenario_basis: str = ""                           # 출처 태그 e.g. "zone_scenario:<engine>"
 
     def __post_init__(self) -> None:
         # IMP-SLLOCK: SL mutation 직렬화용 per-position RLock. dataclass field 가 아닌

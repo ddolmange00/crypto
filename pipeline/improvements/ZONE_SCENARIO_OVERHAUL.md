@@ -100,7 +100,7 @@ watcher-pass: WATCH ─mark가 zone 근접─▶ APPROACH_CONFIRM ─B5 approach
 | ~~**P0**~~ ✅ | `scenario_queue` backbone (즉발신호→큐 분리, pullback_queue 일반화) | observe(큐+journal) | — |
 | ~~**P1**~~ ✅ | `zone_scenario` planner + scan-pass 배선 (enter1/2/sl/tp=B2 band 경계, ATR아님) | observe(분포 기록) | P0 |
 | ~~**P2**~~ ✅ | watcher-pass 상태전이 + cohort analyzer (fire=no-op) | observe | P1 |
-| **P3** | Position 4-필드 구조좌표 운반 배관 | observe(persist만) | P1 |
+| ~~**P3**~~ ✅ | Position 4-필드 구조좌표 운반 배관 | observe(persist만) | P1 |
 | **P4** | WATCH→APPROACH approach 방향게이트 enforce | **enforce**(cohort n≥30+codex-quant) | P2 |
 | **P5** | ENTER_1/2 실발주 enforce (**분할진입 라이브**) | **enforce**(codex-safety) | P3+P4 |
 | **P6** | **구조 SL/TP enforce**(ATR고정·시간컷 폐기) | **enforce**(codex-safety) | P3+P5 |
@@ -187,7 +187,28 @@ S3: dead `field` import 제거(0-C). 테스트 += S1×2(save-fail no-double-fire
 *defer S3(doc 명시)*: gap-through(봉간 >k·ATR 점프) reach 과소계상=discrete-bar observe 한계 / MANAGE-evict 후
 dedup 무력화로 관리중 재적재(P5서 open-position 인지 필요) / `_touched(from_above)` dead param(docstring 정직).
 
-> **다음**: P3(Position 4-필드 구조좌표 운반 배관 — base.py Position/OrderRequest) → P4~P6(enforce 사다리).
+### 5f. P3 구현 완료 (2026-06-12, observe-only)
+✅**P3 구조좌표 운반 배관** (commit 대기): OrderRequest·Position 에 4-필드 추가 — `structural_exit_target`
+(=ZoneScenario.tp 다음 반대 zone), `structural_invalidation`(=structural_sl 구조 SL), `exit_target_density`
+(=B2 density), `scenario_basis`(="zone_scenario:<engine>"). **유일 populate 사이트** = executor.py
+`_execute_signal_locked`(request 생성 직후·risk gate 前) — `scenario_coord_observe_enabled()`(env
+CRYPTO_SCENARIO_COORD_OBSERVE) ON 일 때만 `build_zone_scenario` 로 산출해 `dataclasses.replace`,
+fail-soft(예외/None=좌표 default 유지). broker(paper·binance_virtual) 가 **첫 진입만** OrderRequest→Position
+복사(add-on/pyramid 는 current 만 변경=leg1 좌표 보존, clobber 0). persist(positions JSON)+reload 양 broker
+3경로(paper deserialize·binance reconcile·binance disk-only) — `.get()` default 로 구버전 JSON 하위호환.
+**불가침 안전**: 어떤 SL/TP/주문/리스크/사이징 경로도 이 필드를 읽지 않는다(순수 기록 — 회고 cohort 채점용,
+P6 ATR고정→구조청산 enforce 선결). default OFF → build_zone_scenario 미호출 = **행동 byte-identical**
+(주문/SL/TP/사이징 불변). 단 직렬화 산출물(positions JSON + order-log asdict)은 inert default 키 4개를
+*additive* 추가(backward-compat·기존 max_favorable_r/pre_promotion_tp1 등과 동일 패턴 — 행동 무관). 플랫폼
+매핑은 p3-plumbing-map workflow(5 에이전트)가 전 site first-hand 검증. 테스트 7(default-inert·flag-OFF·
+open-copy long/short·add-on 보존·persist→reload roundtrip·구버전 하위호환). 회귀 full PASS(exit 0).
+**codex_required 충족**: Codex(MCP, xhigh, **교차모델**) 적대검증 — A(행동 byte-identical)·B(어떤 risk/SL/TP/
+사이징도 신규필드 미독)·C(frozen replace fail-soft, SL/TP 불변)·D(add-on clobber 0·reduce_only 미populate)·
+E(하위호환·mainnet 경로 0) 전부 accepted. **S0=rejected·S1=rejected(잔존 none)**, S2=위 'literal byte-
+identical' 표현 정정(=본 문단). deep-review 교차는 rate-limit 로 무효(재시도 보류 — 교차모델 Codex 가 상위).
+
+> **다음**: P4(WATCH→APPROACH approach 방향게이트 enforce — cohort n≥30+codex-quant) → P5(분할진입 실발주
+> enforce) → P6(구조 SL/TP enforce — ATR고정·시간컷 폐기) → P7(엔진 흡수). P4~ 는 라이브 cohort 축적 필요.
 
 ### 오케스트레이션 역할분담
 - **Claude 서브에이전트(Explore/general)**: 엔진 전수 감사·다관점 설계·병렬 구현(넓이·속도).
