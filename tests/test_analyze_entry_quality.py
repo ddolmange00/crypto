@@ -51,6 +51,17 @@ def test_room_flat_means_need_approach(tmp_path, monkeypatch):
     assert res["room_gate_ready"] is False and "approach character" in res["verdict"]
 
 
+def test_not_ready_when_no_sufficient_cohort(tmp_path, monkeypatch):
+    # insufficient 만 40건(net-R<0), sufficient 0건 → 비교 불가 → not ready (Codex S2).
+    rows = [(f"i{i}", 0.3, False) for i in range(40)]
+    jp = tmp_path / "ed.jsonl"
+    _write(jp, rows)
+    monkeypatch.setattr(az, "_netr_by_decision", lambda v: {f"i{i}": -0.4 for i in range(40)})
+    res = az.analyze(jp, venue="paper", min_n=30)
+    assert res["net_r_by_room_sufficient"]["sufficient"]["n"] == 0
+    assert res["room_gate_ready"] is False   # suff 없으면 ROOM-GATE 과대판정 안 함
+
+
 def test_empty_safe(tmp_path, monkeypatch):
     jp = tmp_path / "e.jsonl"
     jp.write_text("")

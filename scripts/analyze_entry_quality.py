@@ -55,8 +55,10 @@ def _load(path: Path):
 
 
 def _netr_by_decision(venue: str):
+    # gate 후보 증거 → 학습 위생 SSOT(build_learning_positions: fill-artifact·stale·external-close 제외)
+    # 경유. bare reconstruct 가 우회하던 오염 차단(Codex S3, attribution 와 동일 교정).
     try:
-        from engine.review.position_reconstructor import reconstruct_positions
+        from engine.review.position_reconstructor import build_learning_positions
     except ImportError:
         return {}
     tl = ROOT / "data" / "trade_log.json"
@@ -73,11 +75,11 @@ def _netr_by_decision(venue: str):
         if tid and did:
             id_to_decision[str(tid)] = str(did)
     try:
-        result = reconstruct_positions(trades, venue=venue)
+        positions = build_learning_positions(trades, venue=venue, apply_fill_guard=True)
     except Exception:  # noqa: BLE001
         return {}
     out = {}
-    for pos in getattr(result, "positions", []) or []:
+    for pos in positions:
         did = id_to_decision.get(str(getattr(pos, "opener_id", "") or ""))
         nr = getattr(pos, "r_multiple_net", None)
         if did and nr is not None:
@@ -128,9 +130,10 @@ def analyze(path: Path = ENTRY_DECISIONS, venue: str = "paper", min_n: int = 30)
 
     suff = _stats(by_sufficient.get("sufficient", []))
     insuff = _stats(by_sufficient.get("insufficient", []))
-    # 게이트: insufficient cohort n>=min_n & mean<0 & suff 보다 나쁨 → room 게이트 +EV.
+    # 게이트: insufficient cohort n>=min_n & mean<0 & **suff cohort 존재** & suff 보다 나쁨 → room
+    # 게이트 +EV. (Codex S2: suff 표본 0 이면 비교불가 → ROOM-GATE 과대판정 차단.)
     ready = (insuff["n"] >= min_n and insuff["mean"] is not None and insuff["mean"] < 0
-             and (suff["mean"] is None or insuff["mean"] < suff["mean"]))
+             and suff["mean"] is not None and insuff["mean"] < suff["mean"])
     n_total = len(rows)
     if n_total == 0:
         verdict = "데이터 없음 — 봇 가동(B3 eqr context) 누적 대기"
