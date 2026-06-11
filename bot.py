@@ -974,6 +974,44 @@ def _maybe_pullback_queue_pass(snapshots: List[Any], settings: Any) -> int:
         return 0
 
 
+def _maybe_scenario_pass(snapshots: List[Any], settings: Any) -> int:
+    """Overhaul P2 (2026-06-12): zone 시나리오 watcher-pass (observe-first, fire=no-op).
+
+    scan-pass(engine_profile.maybe_enqueue_scenario)가 적재한 ZoneScenario 를 현재 mark 로
+    1-pass 전이(WATCH→APPROACH→ENTER_1/2→MANAGE / ABORT). **observe = fire_fn 미제공 = would_fire
+    journal 만(주문 0)**. evaluate_scenario_pass 가 transition 을 scenario_transitions.jsonl 에
+    self-journal 하므로 여기선 요약 로그만(SSOT 단일 journal). cohort(reach/abort) 는 analyzer 가 산출.
+
+    fail-soft: 어떤 실패도 스캔 흐름 무영향. default OFF(CRYPTO_SCENARIO_ENTRY_ENABLED=0) 시 no-op.
+    Returns: 이번 pass 의 전이 수. fire_fn=None → 실발주 0(P5 에서만 executor.execute_signal 주입).
+    """
+    try:
+        from engine.execution.scenario_queue import (
+            is_scenario_entry_enabled, evaluate_scenario_pass,
+        )
+        if not is_scenario_entry_enabled():
+            return 0
+        marks = {}
+        for s in (snapshots or ()):
+            sym = getattr(s, "symbol", None)
+            mp = getattr(s, "mark_price", None)
+            if sym and mp:
+                marks[sym] = float(mp)
+        # fire_fn=None: observe 단계 — ENTER 전이는 would_fire journal 만(실발주 0).
+        transitions = evaluate_scenario_pass(lambda sym: marks.get(sym), fire_fn=None)
+        if not transitions:
+            return 0
+        entered = sum(1 for t in transitions if t.get("to") in ("ENTER_1", "ENTER_2"))
+        aborted = sum(1 for t in transitions if t.get("to") == "ABORT")
+        managed = sum(1 for t in transitions if t.get("to") == "MANAGE")
+        logger.info("[scenario_queue] transitions=%d (entered=%d managed=%d aborted=%d, observe)",
+                    len(transitions), entered, managed, aborted)
+        return len(transitions)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[scenario_queue] pass failed: %s", exc)
+        return 0
+
+
 def _refresh_shadow_opportunities(snapshots: List[Any]) -> None:
     """Close shadow-only blocked opportunities with latest mark prices."""
     try:
@@ -2248,6 +2286,7 @@ def _run_scan_once_impl() -> Optional[str]:
     _ingest_news_gate_events_from_snapshots(snapshots)
     _maybe_news_force_refresh(snapshots, settings)  # AB-0025: 뉴스 high-severity → scenario force-refresh (observe)
     _maybe_pullback_queue_pass(snapshots, settings)  # R3-②: QUEUE_PULLBACK 풀백 대기큐 watcher (observe, default OFF)
+    _maybe_scenario_pass(snapshots, settings)        # Overhaul P2: zone 시나리오 watcher-pass (observe, fire=no-op, default OFF)
     _log_macro_metrics(snapshots)   # 연속 매크로 시계열 관측(record-only, fail-soft)
 
     # IMP-223B Slice3: maker shadow pending → 최신 1m 캔들로 would_fill/expire backfill (측정 전용).

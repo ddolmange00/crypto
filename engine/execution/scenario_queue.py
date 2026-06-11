@@ -29,7 +29,7 @@ import os
 import threading
 import uuid
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, List, Optional
@@ -231,6 +231,8 @@ def enqueue_scenario(scenario: ZoneScenario, now: Optional[datetime] = None) -> 
               "symbol": scenario.symbol, "side": scenario.side, "engine": scenario.engine,
               "enter1": scenario.enter1, "enter2": scenario.enter2,
               "structural_sl": scenario.structural_sl, "tp": scenario.tp,
+              "density": scenario.density, "room_sufficient": scenario.room_sufficient,
+              "room_fav_r": scenario.room_fav_r,
               "trade_style": scenario.trade_style})
     return scenario
 
@@ -260,8 +262,11 @@ def _next_state(rec: dict, mark: Optional[float], elapsed_min: float, state_elap
     atr = float(rec.get("atr", 0.0))
     mark_ok = mark is not None and mark == mark and mark > 0
 
-    # ABORT: SL 돌파(보호반대) = invalidated. mark 있을 때만.
-    if mark_ok and sl > 0:
+    # ABORT(**진입 전 한정** WATCH/APPROACH): SL 돌파=invalidated / thesis 반대 R배수=runaway.
+    # ⚠️ 진입 후(ENTER_1/ENTER_2)는 position_monitor 가 SL 을 소유 → 여기서 abort-evict 하면
+    # 라이브 포지션이 보호 없이 큐에서 사라져 *무보호 고아*가 된다(deep-review S1). 진입 후 SL
+    # 돌파는 아래 상태전진에서 MANAGE 로 인계(position_monitor 가 청산). runaway/TTL 과 대칭 가드.
+    if mark_ok and sl > 0 and state in (WATCH, APPROACH_CONFIRM):
         invalidated = (mark <= sl) if side == "long" else (mark >= sl)
         if invalidated:
             return ABORT, INVALIDATED
@@ -270,7 +275,7 @@ def _next_state(rec: dict, mark: Optional[float], elapsed_min: float, state_elap
         if r > 0:
             runaway_lvl = (enter1 + _runaway_k() * r) if side == "long" else (enter1 - _runaway_k() * r)
             ran = (mark >= runaway_lvl) if side == "long" else (mark <= runaway_lvl)
-            if ran and state in (WATCH, APPROACH_CONFIRM):
+            if ran:
                 return ABORT, RUNAWAY
     # TTL: 진입 전(WATCH/APPROACH) 에만 만료 evict(진입 후는 position_monitor 가 관리).
     if state in (WATCH, APPROACH_CONFIRM) and elapsed_min >= ttl:
@@ -291,6 +296,12 @@ def _next_state(rec: dict, mark: Optional[float], elapsed_min: float, state_elap
         if _touched(side, mark, enter1, from_above=(side == "long")):
             return ENTER_1, None
     elif state == ENTER_1:
+        # 진입 후 SL 영역 돌파 → position_monitor 인계(MANAGE). **deeper zone(enter2) 추격 금지**
+        # (붕괴 구조로 평단 추가 방지) + abort-evict 금지(무보호 고아 차단, deep-review S1). SL 검사를
+        # enter2 터치 검사보다 *먼저* — 불변(sl<enter2)상 mark<=sl 이면 mark<=enter2 도 참이라
+        # 순서를 바꾸면 SL 돌파가 ENTER_2(평단추가)로 오인됨.
+        if sl > 0 and ((mark <= sl) if side == "long" else (mark >= sl)):
+            return MANAGE, None
         # 2차: enter2(더 깊은 zone) 터치 → ENTER_2. enter2 미터치면 leg2 대기창 동안 ENTER_1 유지
         # (Codex S2: 즉시 MANAGE 면 2차 영영 못 침). 대기창 만료 OR enter2 없음 → single-leg MANAGE.
         if enter2 is not None and float(enter2) > 0 and _touched(side, mark, float(enter2), from_above=(side == "long")):
@@ -318,6 +329,7 @@ def evaluate_scenario_pass(mark_price_fn: Callable[[str], Optional[float]],
     now = now or datetime.now(timezone.utc)
     can_fire = is_scenario_execute_enabled() and fire_fn is not None
     transitions: List[dict] = []
+    to_fire: List[tuple] = []   # (record, leg, mark, ev) — fire-after-save(double-fire 차단, deep-review S1)
     with _cross_process_lock():
         records = _load()
         survivors: List[dict] = []
@@ -357,16 +369,19 @@ def evaluate_scenario_pass(mark_price_fn: Callable[[str], Optional[float]],
                 "elapsed_min": round(elapsed_min, 2),
                 "fired": False,
             }
-            # ENTER 전이 = would_fire(observe) 또는 실발주(P5)
+            # ENTER 전이 = would_fire(observe) 또는 실발주(P5). **fire 는 여기서 하지 않고 defer** —
+            # _save 커밋 *후*에만 발주(fire-after-save). 루프 안에서 fire 후 save 가 실패하면 state 미커밋
+            # → 다음 pass 가 같은 ENTER 를 재전이해 double-fire(deep-review S1). idempotency: 이미 fire 한
+            # leg(fired_legs)은 재발주 금지(crash/재실행 대비). fired_legs 는 state 와 같은 save 로 영속.
             if new_state in (ENTER_1, ENTER_2):
                 leg = "leg1" if new_state == ENTER_1 else "leg2"
-                if can_fire:
-                    try:
-                        fire_fn(r, leg, float(mark))
-                        ev["fired"] = True
-                    except Exception as exc:  # noqa: BLE001 — fire 실패는 흡수(다음 pass 재시도 가능)
-                        ev["fire_error"] = str(exc)[:120]
                 ev["leg"] = leg
+                already = leg in (r.get("fired_legs") or [])
+                if can_fire and not already:
+                    fl = r.setdefault("fired_legs", [])
+                    if leg not in fl:
+                        fl.append(leg)
+                    to_fire.append((r, leg, float(mark), ev))
             transitions.append(ev)
             # terminal(MANAGE/ABORT) evict, 그 외 survivor 로 state 갱신
             r["state"] = new_state
@@ -374,8 +389,19 @@ def evaluate_scenario_pass(mark_price_fn: Callable[[str], Optional[float]],
             if new_state not in (MANAGE, ABORT):
                 survivors.append(r)
         if transitions:
+            # fire-after-save: state+fired_legs 가 디스크에 커밋된 *후*에만 fire → save 실패 시 부작용 0
+            # (state 미커밋 → 다음 pass 재전이하나 fired_legs 미커밋이라 단일 발주). pullback_queue 의
+            # save-fail-discard 는 루프에 side-effect 0 이라 안전했으나, P0 은 fire 부작용이 있어 *순서*가
+            # 불변식이다(deep-review S1: double-fire on save-fail). fire 예외는 흡수(state 이미 커밋 →
+            # 재시도 안 함 = 안전방향, 누락은 fire_error 로 관측).
             if not _save(survivors):
-                return []   # save 실패 → 미커밋
+                return []   # save 실패 → fire 안 함(state·fired_legs 미커밋 = double-fire 차단)
+            for (r, leg, mk, ev) in to_fire:
+                try:
+                    fire_fn(r, leg, mk)
+                    ev["fired"] = True
+                except Exception as exc:  # noqa: BLE001 — fire 실패 흡수(재시도 안 함=중복방지 우선)
+                    ev["fire_error"] = str(exc)[:120]
             for ev in transitions:
                 _journal(ev)
     return transitions

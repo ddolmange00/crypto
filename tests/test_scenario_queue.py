@@ -175,6 +175,54 @@ def test_execute_fires(monkeypatch, tmp_path):
     assert t[0]["fired"] is True and calls == [("leg1", 99.0)]
 
 
+# ── deep-review S1: 진입 후 SL 돌파 = MANAGE 인계(고아 차단) ─────────────────────
+def test_post_entry_sl_breach_goes_manage_not_abort(monkeypatch, tmp_path):
+    # ENTER_1(진입 후) 에서 mark<=structural_sl → ABORT-evict 가 아니라 MANAGE 인계
+    # (position_monitor 가 SL 청산). ABORT 면 라이브 포지션이 무보호 고아가 됨(deep-review S1).
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
+    sq.enqueue_scenario(_scn())                       # enter1=99, structural_sl=95, enter2=96
+    sq.evaluate_scenario_pass(_mark(100.5))           # APPROACH
+    assert sq.evaluate_scenario_pass(_mark(99.0))[0]["to"] == ENTER_1
+    # mark=94 (< sl=95): 진입 후 SL 돌파 → MANAGE (ABORT/invalidated 아님, ENTER_2 평단추가 아님)
+    t = sq.evaluate_scenario_pass(_mark(94.0))
+    assert t[0]["to"] == MANAGE
+    assert t[0]["to"] != ABORT
+
+
+def test_post_entry_short_sl_breach_goes_manage(monkeypatch, tmp_path):
+    # short 대칭: ENTER_1 후 mark>=structural_sl → MANAGE
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
+    sq.enqueue_scenario(_scn(side="short", target_lo=100.0, target_hi=102.0, enter1=101.0,
+                             structural_sl=105.0, tp=90.0, enter2=104.0))
+    sq.evaluate_scenario_pass(_mark(101.5))           # APPROACH (band[100,102] near)
+    assert sq.evaluate_scenario_pass(_mark(101.0))[0]["to"] == ENTER_1
+    t = sq.evaluate_scenario_pass(_mark(106.0))       # > sl=105 → MANAGE
+    assert t[0]["to"] == MANAGE
+
+
+# ── deep-review S1: save 실패 시 double-fire 차단(fire-after-save) ───────────────
+def test_no_double_fire_on_save_fail(monkeypatch, tmp_path):
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_SCENARIO_EXECUTE_ENABLED", "1")
+    calls = []
+    fire = lambda r, leg, m: calls.append(leg)
+    sq.enqueue_scenario(_scn())
+    sq.evaluate_scenario_pass(_mark(100.5))           # APPROACH (committed)
+    # PASS1: _save 실패 시뮬 → fire 안 함(deferred), state 미커밋, return []
+    orig_save = sq._save
+    monkeypatch.setattr(sq, "_save", lambda survivors: False)
+    assert sq.evaluate_scenario_pass(_mark(99.0), fire_fn=fire) == []
+    assert calls == []                                # fire-after-save: save 실패 → fire 0
+    # PASS2: _save 복원 → 같은 ENTER 가 단 한 번만 발주(double-fire 차단)
+    monkeypatch.setattr(sq, "_save", orig_save)
+    t = sq.evaluate_scenario_pass(_mark(99.0), fire_fn=fire)
+    assert t[0]["to"] == ENTER_1 and t[0]["fired"] is True
+    assert calls == ["leg1"]                          # 정확히 1회(중복 발주 없음)
+
+
 # ── short 대칭 ────────────────────────────────────────────────────────────────
 def test_short_invalidated(monkeypatch, tmp_path):
     # short: sl 위(105), mark>=105 → invalidated

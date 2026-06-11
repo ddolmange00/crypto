@@ -99,7 +99,7 @@ watcher-pass: WATCH ─mark가 zone 근접─▶ APPROACH_CONFIRM ─B5 approach
 |---|---|---|---|
 | ~~**P0**~~ ✅ | `scenario_queue` backbone (즉발신호→큐 분리, pullback_queue 일반화) | observe(큐+journal) | — |
 | ~~**P1**~~ ✅ | `zone_scenario` planner + scan-pass 배선 (enter1/2/sl/tp=B2 band 경계, ATR아님) | observe(분포 기록) | P0 |
-| **P2** | watcher-pass 상태전이 + cohort analyzer (fire=no-op) | observe | P1 |
+| ~~**P2**~~ ✅ | watcher-pass 상태전이 + cohort analyzer (fire=no-op) | observe | P1 |
 | **P3** | Position 4-필드 구조좌표 운반 배관 | observe(persist만) | P1 |
 | **P4** | WATCH→APPROACH approach 방향게이트 enforce | **enforce**(cohort n≥30+codex-quant) | P2 |
 | **P5** | ENTER_1/2 실발주 enforce (**분할진입 라이브**) | **enforce**(codex-safety) | P3+P4 |
@@ -160,8 +160,34 @@ room_sufficient·room_fav_r emit. scan-pass hook = `engine_profile.build_entry_d
 (cohort 변별 — 기존엔 room_sufficient 만 전달). 테스트 6(long/short geometry·single-leg·no-opposite·bad-side·
 OFF no-op·room_fav_r 저장). 회귀 full PASS(exit 0).
 
-> **다음**: P2(watcher-pass `evaluate_scenario_pass` 를 bot.py 에 배선 + cohort analyzer, fire=no-op) →
-> P3(Position 4-필드 구조좌표 운반) → P4~P6(enforce 사다리).
+### 5e. P2 구현 완료 + Codex 검증 (2026-06-12)
+✅**P2 watcher-pass + cohort analyzer** (commit 대기): bot.py `_maybe_scenario_pass(snapshots, settings)` 가
+스캔마다 `evaluate_scenario_pass(mark_fn, fire_fn=None)` 1-pass 전이(observe — **fire_fn=None=주문 0**,
+ENTER 전이는 would_fire journal 만). `_maybe_pullback_queue_pass` 직후 호출(bot.py 스캔루프). default OFF
+(CRYPTO_SCENARIO_ENTRY_ENABLED=0)=no-op byte-identical, fail-soft(예외가 스캔 무영향). transition 은
+evaluate_scenario_pass 가 `reports/scenario_transitions.jsonl` 에 self-journal(SSOT 단일 journal — bot.py 는
+요약 로그만). enqueue journal 에 density·room_sufficient·room_fav_r 추가(cohort stratify).
+**cohort analyzer** = `scripts/analyze_scenario_cohort.py`(read-only): scenario_id 로 enqueue+transition 조인 →
+outcome(reached_enter / aborted_{invalidated,runaway,expired} / managed / open) 분류 + room/density/engine|side
+stratify + 병행 baseline net-R(즉시진입 decision_id join, reached vs aborted 분리). **정직 한계**: observe 는
+zone 터치 현실성(reach_rate)·abort 구성만 측정 — 실현 P&L 아님(fire=no-op). P4 게이트 방아쇠지 P5/P6 근거 아님.
+
+**deep-review(34 에이전트, order-path 6렌즈) 검증 + 백본 S1 경화**: S0 렌즈(mainnet-leak/kill-bypass/
+symbol-bypass) **could-not-break**(broker/risk import 0·fire_fn=None 하드코딩·default-OFF byte-identical·
+fail-soft 실증). 채택 후 *즉시 수정* — **S1×2(P5 선결, 라이브 무해이나 백본 결함)**:
+- **double-fire on save-fail**: fire_fn 이 `_save()` *전* 호출 → save 실패 시 state 미커밋 → 다음 pass 재발주.
+  → **fire-after-save 재배치 + `fired_legs` idempotency 마커**(save 커밋 후에만 fire, 실패 시 부작용 0).
+- **진입 후 orphan-on-abort**: ENTER_1/2 후 SL 돌파 시 ABORT-evict(무보호 고아) → `_next_state` 의 invalidated
+  가드에 `state in (WATCH,APPROACH_CONFIRM)` 추가(runaway/TTL 과 대칭) + ENTER_1 SL 돌파는 **MANAGE 인계**
+  (position_monitor SL 소유, deeper-zone 평단추가 금지).
+- **S2 reach_rate deflation**: ENTER 후 abort 가 aborted_* 로 집계돼 zone 터치율 과소 → `_outcome` 가
+  reached 패밀리(`reached_then_<reason>`)로 분류. corrupt reason 도 `aborted_corrupt` 자체 버킷(≠expired).
+S3: dead `field` import 제거(0-C). 테스트 += S1×2(save-fail no-double-fire·post-entry SL→MANAGE long/short)
++ reached_then·corrupt-bucket·real-enqueue-journal-roundtrip + bot-wiring(off/fire_fn=None/fail-soft). 회귀 full PASS.
+*defer S3(doc 명시)*: gap-through(봉간 >k·ATR 점프) reach 과소계상=discrete-bar observe 한계 / MANAGE-evict 후
+dedup 무력화로 관리중 재적재(P5서 open-position 인지 필요) / `_touched(from_above)` dead param(docstring 정직).
+
+> **다음**: P3(Position 4-필드 구조좌표 운반 배관 — base.py Position/OrderRequest) → P4~P6(enforce 사다리).
 
 ### 오케스트레이션 역할분담
 - **Claude 서브에이전트(Explore/general)**: 엔진 전수 감사·다관점 설계·병렬 구현(넓이·속도).
