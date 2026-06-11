@@ -41,7 +41,12 @@ if str(ROOT) not in sys.path:
 
 # backtest=스윙/고TF venue. 스캘프(1m/3m/5m)는 백테 검증 부적합 → 거부.
 _SCALP_TFS = {"1m", "3m", "5m"}
-_SWING_TFS = {"15m", "30m", "1h", "2h", "4h", "6h", "8h", "12h", "1d", "3d", "1w"}
+# simulator._TF_MAP 지원 TF 와 정확히 일치(Codex S3): 미지원 2h/6h/8h/12h/3d 는 guard 통과해도
+# simulator 가 거부 → allowlist 를 simulator 실지원 스윙/고TF 로 좁힘.
+_SWING_TFS = {"15m", "30m", "1h", "4h", "1d", "1w"}
+# persist 게이트 floor(Codex S2): --persist 시 holdout 임계를 정책 floor 미만으로 못 낮춘다.
+_PERSIST_FLOOR_PF = 1.2
+_PERSIST_FLOOR_N = 50
 
 
 def is_swing_tf(tf: str) -> bool:
@@ -63,6 +68,16 @@ def _parse_grid(s: str):
     return [float(x) for x in str(s).split(",") if x.strip()]
 
 
+def _persist_thresholds(pf: float, n: int, persist: bool):
+    """--persist 시 holdout 임계를 정책 floor(PF≥1.2·n≥50) 미만으로 못 낮춘다(Codex S2).
+    영속되는 파라미터는 항상 floor 통과분만. report-only(persist=False)는 탐색 위해 자유 임계 허용.
+    반환 (eff_pf, eff_n, clamped)."""
+    if not persist:
+        return pf, n, False
+    eff_pf, eff_n = max(pf, _PERSIST_FLOOR_PF), max(n, _PERSIST_FLOOR_N)
+    return eff_pf, eff_n, (eff_pf != pf or eff_n != n)
+
+
 def run_single(
     symbol: str, tf: str, key: str, grid, *,
     years: int = 2, select_metric: str = "expectancy_r",
@@ -77,10 +92,14 @@ def run_single(
     from engine.backtest.param_optimizer import make_backtest_fn, optimize_param
     make_fn = _make_fn or make_backtest_fn
     optimize = _optimize or optimize_param
+    eff_pf, eff_n, clamped = _persist_thresholds(min_holdout_pf, min_holdout_trades, persist)
+    if clamped:
+        print(f"WARN: --persist → holdout floor 강제(pf>={_PERSIST_FLOOR_PF}, n>={_PERSIST_FLOOR_N}); "
+              f"입력 pf={min_holdout_pf}/n={min_holdout_trades} 무시", file=sys.stderr)
     fn = make_fn(key, symbol=symbol, primary_tf=tf, years=years)
     result = optimize(
         key, grid, fn, select_metric=select_metric,
-        min_holdout_pf=min_holdout_pf, min_holdout_trades=min_holdout_trades,
+        min_holdout_pf=eff_pf, min_holdout_trades=eff_n,
     )
     persisted = False
     if persist:
@@ -102,10 +121,14 @@ def run_combo(
     keys = list(grids.keys())
     make_fn = _make_fn or make_backtest_fn_multi
     optimize = _optimize or optimize_params
+    eff_pf, eff_n, clamped = _persist_thresholds(min_holdout_pf, min_holdout_trades, persist)
+    if clamped:
+        print(f"WARN: --persist → holdout floor 강제(pf>={_PERSIST_FLOOR_PF}, n>={_PERSIST_FLOOR_N}); "
+              f"입력 pf={min_holdout_pf}/n={min_holdout_trades} 무시", file=sys.stderr)
     fn = make_fn(keys, symbol=symbol, primary_tf=tf, years=years)
     result = optimize(
         grids, fn, select_metric=select_metric,
-        min_holdout_pf=min_holdout_pf, min_holdout_trades=min_holdout_trades,
+        min_holdout_pf=eff_pf, min_holdout_trades=eff_n,
         max_combos=max_combos,
     )
     persisted = False
