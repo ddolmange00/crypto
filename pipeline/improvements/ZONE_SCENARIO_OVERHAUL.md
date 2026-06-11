@@ -207,8 +207,18 @@ open-copy long/short·add-on 보존·persist→reload roundtrip·구버전 하�
 E(하위호환·mainnet 경로 0) 전부 accepted. **S0=rejected·S1=rejected(잔존 none)**, S2=위 'literal byte-
 identical' 표현 정정(=본 문단). deep-review 교차는 rate-limit 로 무효(재시도 보류 — 교차모델 Codex 가 상위).
 
-> **다음**: P4(WATCH→APPROACH approach 방향게이트 enforce — cohort n≥30+codex-quant) → P5(분할진입 실발주
-> enforce) → P6(구조 SL/TP enforce — ATR고정·시간컷 폐기) → P7(엔진 흡수). P4~ 는 라이브 cohort 축적 필요.
+### 5g. P4-observe 계측 배선 (2026-06-12) — enforce 선결
+✅**P4 approach 방향성 observe** (commit 대기): `evaluate_scenario_pass(snapshot_fn=...)` 가 WATCH→
+APPROACH_CONFIRM(zone 근접) 전이 시 `classify_approach_character`(B5) 로 접근 성격(orderly/panic·hold/
+break·thesis_aligned)을 계측해 transition 에 기록. bot._maybe_scenario_pass 가 {symbol:snapshot} 맵으로
+snapshot_fn 공급. analyzer += `by_approach`(aligned/misaligned/unknown × reach_rate). **observe-only —
+게이트 안 함**(approach 는 _next_state 결정 *후* ev 키만 추가, 주문 0, fail-soft). 지금 누적되는 scenario 에
+approach 데이터를 *처음부터* 실어 P4 enforce cohort 준비. Codex(MCP 교차모델) S0/S1/S2=none, apply-now.
+테스트 += approach-recorded·failsoft-no-snapshot·by_approach-stratify. 회귀 full PASS.
+
+> **다음(enforce, 라이브 cohort 게이트)**: P4 enforce(APPROACH_CONFIRM→ENTER 를 thesis_aligned 로 게이트 —
+> by_approach cohort n≥30 + /codex-quant) → P5(분할진입 실발주 — fire_fn=executor.execute_signal, §5c 잔여
+> 교정) → P6(구조 SL/TP enforce — ATR고정·시간컷 폐기) → P7(엔진 흡수). P4~ 는 라이브 cohort 축적 필요(현재 n=0).
 
 ### 오케스트레이션 역할분담
 - **Claude 서브에이전트(Explore/general)**: 엔진 전수 감사·다관점 설계·병렬 구현(넓이·속도).

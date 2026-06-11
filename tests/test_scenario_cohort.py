@@ -124,6 +124,37 @@ def test_corrupt_reason_own_bucket(tmp_path):
     assert res["overall_counts"].get("aborted_expired", 0) == 0
 
 
+def test_by_approach_stratify(tmp_path):
+    # P4-observe: APPROACH 전이의 approach_thesis_aligned → aligned/misaligned/unknown 코호트.
+    recs = [
+        # s1: aligned approach → managed
+        {"event": "enqueue", "scenario_id": "s1", "decision_id": "d1", "symbol": "BTCUSDT",
+         "side": "long", "engine": "X", "density": 2, "room_sufficient": True, "room_fav_r": 1.0},
+        {"event": "transition", "scenario_id": "s1", "from": "WATCH", "to": "APPROACH_CONFIRM",
+         "reason": None, "approach_character": "orderly", "approach_thesis_aligned": True},
+        {"event": "transition", "scenario_id": "s1", "from": "APPROACH_CONFIRM", "to": "ENTER_1", "reason": None},
+        {"event": "transition", "scenario_id": "s1", "from": "ENTER_1", "to": "MANAGE", "reason": None},
+        # s2: misaligned approach → aborted
+        {"event": "enqueue", "scenario_id": "s2", "decision_id": "d2", "symbol": "ETHUSDT",
+         "side": "long", "engine": "X", "density": 2, "room_sufficient": False, "room_fav_r": 0.5},
+        {"event": "transition", "scenario_id": "s2", "from": "WATCH", "to": "APPROACH_CONFIRM",
+         "reason": None, "approach_character": "panic", "approach_thesis_aligned": False},
+        {"event": "transition", "scenario_id": "s2", "from": "APPROACH_CONFIRM", "to": "ABORT", "reason": "invalidated"},
+        # s3: no approach data → unknown
+        {"event": "enqueue", "scenario_id": "s3", "decision_id": "d3", "symbol": "SOLUSDT",
+         "side": "long", "engine": "X", "density": 1, "room_sufficient": True, "room_fav_r": 1.5},
+        {"event": "transition", "scenario_id": "s3", "from": "WATCH", "to": "ABORT", "reason": "expired"},
+    ]
+    res = a.analyze(_write(tmp_path, recs), venue="paper", min_n=1)
+    ba = res["by_approach"]
+    assert ba["aligned"]["counts"].get("managed") == 1
+    assert ba["misaligned"]["counts"].get("aborted_invalidated") == 1
+    assert ba["unknown"]["counts"].get("aborted_expired") == 1
+    # aligned reach_rate=1.0(managed), misaligned=0.0(aborted)
+    assert ba["aligned"]["reach_rate"] == 1.0
+    assert ba["misaligned"]["reach_rate"] == 0.0
+
+
 def test_empty_journal_insufficient(tmp_path):
     p = tmp_path / "empty.jsonl"
     p.write_text("", encoding="utf-8")

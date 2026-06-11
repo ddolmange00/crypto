@@ -316,11 +316,15 @@ def _next_state(rec: dict, mark: Optional[float], elapsed_min: float, state_elap
 
 def evaluate_scenario_pass(mark_price_fn: Callable[[str], Optional[float]],
                            now: Optional[datetime] = None,
-                           fire_fn: Optional[Callable[[dict, str, float], None]] = None) -> List[dict]:
+                           fire_fn: Optional[Callable[[dict, str, float], None]] = None,
+                           snapshot_fn: Optional[Callable[[str], Optional[object]]] = None) -> List[dict]:
     """큐의 각 시나리오를 현재 mark 로 1-pass 전이. 전이/해소 transition 리스트 반환(journal).
 
     fire_fn(rec, leg, mark): ENTER_1/ENTER_2 진입 발주(P5, enforce). **P0 은 fire_fn=None=would_fire
     journal 만(주문 0)**. is_scenario_execute_enabled() *그리고* fire_fn 제공 시에만 호출.
+    snapshot_fn(symbol)->snapshot: P4-observe — WATCH→APPROACH_CONFIRM 전이 시 그 심볼 snapshot 으로
+    approach_character(접근 성격 orderly/panic·hold/break·thesis_aligned) 계측해 transition 에 기록(observe,
+    행동 무변경 — 게이트 안 함). 미제공/None/예외 시 approach 필드 생략(fail-soft).
     MANAGE/ABORT = terminal(evict). save 실패 시 transition 미커밋(이중카운트 차단). 진입 전이는
     journal 'transition' 이벤트 의무 → 'why entered/aborted' 재구성(Codex D축).
     """
@@ -369,6 +373,21 @@ def evaluate_scenario_pass(mark_price_fn: Callable[[str], Optional[float]],
                 "elapsed_min": round(elapsed_min, 2),
                 "fired": False,
             }
+            # P4-observe: WATCH→APPROACH_CONFIRM(zone 근접) 시 접근 성격 계측 → transition 에 기록.
+            # observe-only(게이트 안 함). snapshot_fn 없거나 산출 불가 시 생략(fail-soft).
+            if new_state == APPROACH_CONFIRM and snapshot_fn is not None:
+                try:
+                    from engine.analysis.approach_character import classify_approach_character
+                    _snap = snapshot_fn(r.get("symbol", ""))
+                    if _snap is not None:
+                        _appr = classify_approach_character(_snap, r.get("side", ""))
+                        if _appr is not None:
+                            ev["approach_character"] = _appr.get("character")
+                            ev["approach_predicts"] = _appr.get("predicts")
+                            ev["approach_thesis_aligned"] = _appr.get("thesis_aligned")
+                            ev["approach_rsi_14"] = _appr.get("rsi_14")
+                except Exception:  # noqa: BLE001 — approach 계측 실패는 전이/관측 무영향
+                    pass
             # ENTER 전이 = would_fire(observe) 또는 실발주(P5). **fire 는 여기서 하지 않고 defer** —
             # _save 커밋 *후*에만 발주(fire-after-save). 루프 안에서 fire 후 save 가 실패하면 state 미커밋
             # → 다음 pass 가 같은 ENTER 를 재전이해 double-fire(deep-review S1). idempotency: 이미 fire 한

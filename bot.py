@@ -992,13 +992,20 @@ def _maybe_scenario_pass(snapshots: List[Any], settings: Any) -> int:
         if not is_scenario_entry_enabled():
             return 0
         marks = {}
+        snaps = {}
         for s in (snapshots or ()):
             sym = getattr(s, "symbol", None)
             mp = getattr(s, "mark_price", None)
             if sym and mp:
                 marks[sym] = float(mp)
+            if sym:
+                snaps[sym] = s
         # fire_fn=None: observe 단계 — ENTER 전이는 would_fire journal 만(실발주 0).
-        transitions = evaluate_scenario_pass(lambda sym: marks.get(sym), fire_fn=None)
+        # snapshot_fn: P4-observe — APPROACH 전이 시 접근 성격 계측(observe, 게이트 안 함).
+        transitions = evaluate_scenario_pass(
+            lambda sym: marks.get(sym), fire_fn=None,
+            snapshot_fn=lambda sym: snaps.get(sym),
+        )
         if not transitions:
             return 0
         entered = sum(1 for t in transitions if t.get("to") in ("ENTER_1", "ENTER_2"))

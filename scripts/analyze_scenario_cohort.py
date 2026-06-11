@@ -91,6 +91,23 @@ def _build_scenarios(events):
     return scenarios
 
 
+def _approach_aligned(sc) -> str:
+    """시나리오의 APPROACH 전이에 기록된 approach_thesis_aligned → 'aligned'/'misaligned'/'unknown'.
+
+    P4-observe: 접근 성격(orderly/panic)이 진입 thesis 방향과 일치했나. enforce(thesis_aligned 게이트)
+    전 cohort 변별용. 여러 APPROACH 전이가 있으면 첫(최초 근접)을 사용.
+    """
+    for t in sc["transitions"]:
+        if t.get("to") == "APPROACH_CONFIRM" and "approach_thesis_aligned" in t:
+            v = t.get("approach_thesis_aligned")
+            if v is True:
+                return "aligned"
+            if v is False:
+                return "misaligned"
+            return "unknown"   # thesis_aligned=None(neutral/ambiguous approach)
+    return "unknown"
+
+
 def _outcome(sc) -> str:
     """시나리오 terminal outcome. terminal transition 없으면 'open'.
 
@@ -169,6 +186,7 @@ def analyze(journal: Path = JOURNAL, venue: str = "paper", min_n: int = 30):
     by_cohort = defaultdict(Counter)        # engine|side -> outcome counts
     by_room = defaultdict(Counter)          # room_sufficient -> outcome
     by_density = defaultdict(Counter)       # density bucket -> outcome
+    by_approach = defaultdict(Counter)      # P4: thesis_aligned(aligned/misaligned/unknown) -> outcome
     # 병행 baseline net-R: scenario 가 zone 도달했나 vs abort 했나로 즉시진입 net-R 분리
     netr_reached, netr_aborted = [], []
 
@@ -182,6 +200,7 @@ def analyze(journal: Path = JOURNAL, venue: str = "paper", min_n: int = 30):
         room = "suff" if meta.get("room_sufficient") else "insuff"
         by_room[room][oc] += 1
         by_density[_density_bucket(meta.get("density"))][oc] += 1
+        by_approach[_approach_aligned(sc)][oc] += 1
 
         did = meta.get("decision_id") or ""
         if did and did in netr:
@@ -218,6 +237,7 @@ def analyze(journal: Path = JOURNAL, venue: str = "paper", min_n: int = 30):
         "by_cohort": _cohort_dict(by_cohort),
         "by_room": _cohort_dict(by_room),
         "by_density": _cohort_dict(by_density),
+        "by_approach": _cohort_dict(by_approach),   # P4: thesis_aligned reach_rate 변별(enforce 선결)
         "parallel_baseline_netr": {
             "reached_mean_R": _mean(netr_reached),
             "reached_n": len(netr_reached),
@@ -255,6 +275,9 @@ def main(argv=None):
         print(f"    {k}: n={d['n']} reach_rate={d['reach_rate']} counts={d['counts']}")
     print("  by density:")
     for k, d in sorted(res["by_density"].items()):
+        print(f"    {k}: n={d['n']} reach_rate={d['reach_rate']} counts={d['counts']}")
+    print("  by approach (P4 thesis_aligned):")
+    for k, d in sorted(res["by_approach"].items()):
         print(f"    {k}: n={d['n']} reach_rate={d['reach_rate']} counts={d['counts']}")
     print("  by cohort (engine|side):")
     for k, d in sorted(res["by_cohort"].items(), key=lambda kv: -kv[1]["n"]):

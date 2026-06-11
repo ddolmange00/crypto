@@ -223,6 +223,33 @@ def test_no_double_fire_on_save_fail(monkeypatch, tmp_path):
     assert calls == ["leg1"]                          # 정확히 1회(중복 발주 없음)
 
 
+# ── P4-observe: APPROACH 전이 시 접근 성격 계측 ────────────────────────────────
+def test_approach_character_recorded_on_approach(monkeypatch, tmp_path):
+    import types
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
+    # 22봉 snapshot(MIN_CANDLES=21 충족) — 완만한 하락(support 접근)
+    candles = [types.SimpleNamespace(close=103.0 - i * 0.1, volume=1000.0) for i in range(22)]
+    snap = types.SimpleNamespace(symbol="BTCUSDT", candles_15m=candles)
+    sq.enqueue_scenario(_scn())   # side=long, target[98,100]
+    # mark=101 → APPROACH_CONFIRM (dist=1 ≤ k·atr=1) → snapshot_fn 으로 approach 계측
+    t = sq.evaluate_scenario_pass(_mark(101.0), snapshot_fn=lambda sym: snap)
+    assert t[0]["to"] == APPROACH_CONFIRM
+    assert "approach_character" in t[0]                       # P4-observe 기록됨
+    assert t[0]["approach_character"] in ("orderly", "panic", "neutral")
+    assert "approach_thesis_aligned" in t[0]
+
+
+def test_approach_observe_failsoft_no_snapshot(monkeypatch, tmp_path):
+    # snapshot_fn 미제공 → approach 필드 생략(byte-identical 기존 동작), 전이는 정상
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
+    sq.enqueue_scenario(_scn())
+    t = sq.evaluate_scenario_pass(_mark(101.0))   # snapshot_fn 없음
+    assert t[0]["to"] == APPROACH_CONFIRM
+    assert "approach_character" not in t[0]
+
+
 # ── short 대칭 ────────────────────────────────────────────────────────────────
 def test_short_invalidated(monkeypatch, tmp_path):
     # short: sl 위(105), mark>=105 → invalidated
