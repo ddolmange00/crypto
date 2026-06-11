@@ -550,6 +550,17 @@ maker +0.026R은 얇은수 sign-flip(shadow fill 낙관, strict_fill=false). ④
   analyzer=`scripts/analyze_approach_character.py`(net-R by thesis_aligned/character + **§16 곱셈 cell
   aligned×room+** → `multiplicative_gate_ready` 가 enforce 후보의 진짜 조건; `direction_gate_ready`=단독
   필요조건). 라이브 데이터는 봇이 B5 코드 픽업 후 누적(현재 0행, netr_avail=83).
-- **다음**: **B4**(`structural_exit_observer.py` — m2 barrier 미러, 라이브/shadow 포지션 "held-to-structure
-  vs timed-out" net-R 측정 = 홀딩시간 instrument). 그 후 cohort 누적 → empirical p_hit → DEMOTE(regime
-  soft-prior, 100%숏 직접 처방, cohort+Codex+enforce) → 진입품질 검증 → 청산/익절 깊이(주인님 시퀀스).
+- ✅**B4 structural-exit(홀딩시간 cohort·§16 관리층, 2026-06-11)**: `scripts/analyze_structural_exit.py`
+  — m2_exit_timing barrier 미러를 **라이브 종료 트레이드**에 적용. 봇 SCALP **60분 TIME_STOP 지배**
+  (trade_log exit_reason: TIME_STOP 101·HARD_SL 67·TRAILING 45) → "구조(=B3 eqr_room_fav_r 다음 반대
+  zone)에 *도달 전* 시간컷으로 잘렸나" 측정. **pure-offline**(position_monitor 무변경 — 틱당 캔들 없어
+  zone 산출 불가 + 구조목표는 진입시 B3 가 이미 포착; codex_required 런타임 위험 0). 조인=reconstructor
+  (net-R SSOT)·entry_decisions(B3 room)·mfe_path(peak_r)·trade_log(exit_reason). 분류=reached_structure/
+  invalidated/**premature_cut**(timeout & peak<room & 미붕괴=winner 조기절단)/other. **Codex /codex-quant
+  xhigh 2패스 → S0/S1/S2=0**(2 S1[exit_reason join: decision_id=open行·exit_reason=close行 → opener_id/
+  final_close_id bridge / peak None→premature 오분류]+S2[BREAKEVEN_SL_HIT overmatch]+S3 발견·전부 해소).
+  실데이터 join 84/84·premature_cut 1건(room 1.74R 남기고 TIME_STOP 컷=§16 신호). 회귀 4571(B4 테스트 12).
+  ⚠️ **정직 한계**: hold *내* 실현만 측정(청산 후 지속=held-to-structure 가 정말 더 벌었을지는 라이브 미추적)
+  → backtest(m2)/shadow 가 입증. 게이트=premature net-R<reached(빈도/room/giveback 보고), enforce 아님.
+- **다음**: cohort 누적(봇 B3/B5 픽업 후 종료 트레이드) → empirical p_hit → **DEMOTE**(regime soft-prior,
+  100%숏 직접 처방, cohort+Codex+enforce) → 진입품질 검증 → backtest 로 구조청산/style-매칭 청산 입증(주인님 시퀀스).
