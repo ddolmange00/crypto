@@ -1427,6 +1427,29 @@ class Executor:
                     _regime_cell = _rc or ""
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("regime tag failed %s: %s", signal.symbol, exc)
+                # D2 (2026-06-11 전문가패널) — 역추세 숏 관측. regime net-R split 실측: up_trend 숏
+                # −0.19(n23)·up_chop 숏 −0.49(n12 유의 음수)=상승레짐에 숏쳐 역행으로 죽음. side=short ∧
+                # regime=up_* 면 counter-trend 숏으로 기록(decision_id 동반→net-R join, analyze_counter_
+                # trend_short.py). 행동 무변경 observe(record-only). enforce(진입블록)는 early-regime 배선
+                # + cohort(n≥30) + /codex-safety 후(regime label lag 검증 포함). default ON.
+                if (self._journal is not None and signal.side == "short"
+                        and isinstance(_regime_cell, str) and _regime_cell.startswith("up")):
+                    try:
+                        import os as _os
+                        if _os.getenv("CRYPTO_COUNTER_TREND_SHORT_OBSERVE_ENABLED", "1") not in (
+                            "0", "false", "False", ""
+                        ):
+                            self._journal.append_event(
+                                "counter_trend_short_observe",
+                                {
+                                    "symbol": signal.symbol,
+                                    "decision_id": getattr(signal, "decision_id", "") or "",
+                                    "regime": _regime_cell,
+                                    "engine": getattr(signal, "engine_name", "") or "",
+                                },
+                            )
+                    except Exception:  # noqa: BLE001 — additive observe, 실패해도 기록 흐름 무영향
+                        pass
                 trade_log_id = self._trade_logger.log_trade(
                     symbol=signal.symbol,
                     side=side_str,
