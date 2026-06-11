@@ -530,6 +530,30 @@ def _build_decision_context(
         except Exception:  # noqa: BLE001 — observe, 실패해도 진입 결정 무관
             pass
 
+    # B5 approach character observe (2026-06-11, §16 ②DIRECTION): 진입 시점 *접근의 성격*
+    # (RSI14·vol배수·6봉 속도 → orderly/panic → hold/break)을 기록. B3 room(=WHERE 거리)이 driftless
+    # null(엣지 0)인 걸 채울 *방향 drift* 측정 = "이 진입이 zone 을 hold/break 하는 쪽으로 갔나
+    # (appr_thesis_aligned)". support_bounce/resistance_reject study 양측 실증공식 포팅(임계 직관아님).
+    # 순수 read-only·행동 무변경(observe). B2 와 독립(zone_map 불요 — 접근성격은 순수 price-action).
+    # cohort=analyze_approach_character.py(thesis_aligned net-R 변별). enforce(방향게이트/regime DEMOTE)는
+    # cohort n≥30 + /codex-quant 후에만. rollback=CRYPTO_APPROACH_CHAR_OBSERVE_ENABLED=0(byte-identical).
+    if side and os.getenv("CRYPTO_APPROACH_CHAR_OBSERVE_ENABLED", "1").strip().lower() not in (
+        "0", "false", "no", "off", ""
+    ):
+        try:
+            from engine.analysis.approach_character import classify_approach_character
+            _ac = classify_approach_character(snapshot, side)
+            if _ac is not None:
+                ctx["appr_character"] = _ac["character"]
+                ctx["appr_predicts"] = _ac["predicts"]
+                ctx["appr_thesis_aligned"] = _ac["thesis_aligned"]
+                ctx["appr_approaching"] = _ac["approaching"]
+                ctx["appr_rsi_14"] = _ac["rsi_14"]
+                ctx["appr_vol_ratio"] = _ac["vol_ratio"]
+                ctx["appr_speed_pct"] = _ac["approach_speed_pct"]
+        except Exception:  # noqa: BLE001 — observe, 실패해도 진입 결정 무관
+            pass
+
     # AB-0033 (observe·record-only) — capitulation 환경 라벨(**1h** RSI<30+vol≥2x+급락).
     # ⚠️ 보조 환경맥락 라벨이지 AB-0029 의 *15m 진입봉* 거래량확인 instrument 가 아니다(quant 감사
     # 2026-06-09): project_support_bounce_study(Codex 검증)가 capitulation 변별력은 일/주 레벨 ~69%,

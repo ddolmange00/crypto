@@ -538,6 +538,18 @@ maker +0.026R은 얇은수 sign-flip(shadow fill 낙관, strict_fill=false). ④
   driftless null. Codex /codex-quant S0/S1=0(driftless≡−fee 검증·lookahead無·byte-identical). S2/S3
   교정(room-gate suff 필수·fill-guard SSOT). 라이브 BNB long room_fav_r=1.76(sweet spot)·density3·fee_r=0.17.
   analyzer=analyze_entry_quality.py(net-R by room_sufficient → 'room 없는 진입=−EV' 게이트).
-- **다음**: B5(approach character RSI+vol+속도 → break/hold) — room 단독은 M1 FAIL(driftless null), 엣지는
-  approach drift 가 줘야(곱셈). 그 후 DEMOTE(regime soft-prior, 100%숏 직접 처방, cohort+Codex+enforce).
-  순서: cohort 누적 → B5 → empirical p_hit → DEMOTE → 진입품질 검증 → (그다음) 청산/익절 깊이(주인님 시퀀스).
+- ✅**B5 approach character(observe·§16 ②DIRECTION, 2026-06-11)**: `engine/analysis/approach_character.py`
+  — 진입 시점 *접근의 성격*(RSI14·vol배수·6봉 속도)을 orderly/panic → hold/break → **thesis_aligned**(예측
+  방향이 진입 side 와 일치?)로 분류. support_bounce/resistance_reject **양측 실증공식 정확 포팅**(경계 포함성
+  까지: support panic<30·orderly≥45 / resistance panic≥70·orderly≤55 / sharp|speed|≥3%·vol panic≥2.0/
+  orderly<1.3). 순수 read-only·B2 와 독립(접근성격=price-action). engine_profile `_build_decision_context`
+  배선(`appr_*` 키, env `CRYPTO_APPROACH_CHAR_OBSERVE_ENABLED` default ON, byte-identical rollback).
+  진입 instrument **3층 완성**(WHERE B2 + QUALITY B3 + **DIRECTION B5**). **Codex /codex-quant xhigh
+  3패스 → S0/S1/S2=0**(lookahead clean·byte-identical observe·formula fidelity·cohort SSOT 전부 accepted;
+  2 S2[resistance panic 경계>→≥, gate vacuous-pass]+1 S3 발견·전부 해소). 회귀 4559(B5 테스트 17).
+  analyzer=`scripts/analyze_approach_character.py`(net-R by thesis_aligned/character + **§16 곱셈 cell
+  aligned×room+** → `multiplicative_gate_ready` 가 enforce 후보의 진짜 조건; `direction_gate_ready`=단독
+  필요조건). 라이브 데이터는 봇이 B5 코드 픽업 후 누적(현재 0행, netr_avail=83).
+- **다음**: **B4**(`structural_exit_observer.py` — m2 barrier 미러, 라이브/shadow 포지션 "held-to-structure
+  vs timed-out" net-R 측정 = 홀딩시간 instrument). 그 후 cohort 누적 → empirical p_hit → DEMOTE(regime
+  soft-prior, 100%숏 직접 처방, cohort+Codex+enforce) → 진입품질 검증 → 청산/익절 깊이(주인님 시퀀스).

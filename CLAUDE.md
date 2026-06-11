@@ -672,6 +672,23 @@ CRYPTO_CAPITULATION_OBSERVE_ENABLED=1     # default ON(record-only). engine_prof
                                      # conviction·attribution·mistake_id 무관(순수 ctx 기록). =0 byte-identical.
                                      # (ledger row symbol/exit_reason/capitulation_1h additive=confound 추적;
                                      # 독립 서브에이전트 감사 safety S0/S1=0·qa PASS, Codex 확인 Jun11 권장.)
+
+# §16 B5 (2026-06-11) — approach character(②DIRECTION) observe. 진입 instrument 3층 완성.
+CRYPTO_APPROACH_CHAR_OBSERVE_ENABLED=1   # default ON(record-only). engine_profile._build_decision_context
+                                     # 가 진입 ctx 에 appr_character(orderly/panic/neutral)·appr_predicts
+                                     # (hold/break)·appr_thesis_aligned(예측방향=진입 side?)·appr_approaching
+                                     # ·appr_rsi_14/vol_ratio/speed_pct 기록. 근본: B3 room(=WHERE 거리)이
+                                     # driftless null(엣지 0)인 걸 채울 *방향 drift* 측정 = "이 진입이 zone 을
+                                     # hold/break 하는 쪽으로 갔나". support_bounce_study/resistance_reject_study
+                                     # 양측 실증공식 정확 포팅(경계 포함성까지: support panic RSI<30·orderly≥45 /
+                                     # resistance panic≥70·orderly≤55 / sharp |6봉speed|≥3% / vol panic≥2.0·
+                                     # orderly<1.3). B2 와 독립(접근성격=순수 price-action, zone_map 불요). 행동
+                                     # 무변경 observe(진입결정·주문·사이징·conviction·attribution·mistake_id
+                                     # 무관). cohort=analyze_approach_character.py(net-R by thesis_aligned +
+                                     # §16 곱셈 cell aligned×room+ → multiplicative_gate_ready). enforce(방향
+                                     # 게이트/regime hard-block DEMOTE→soft-prior)는 곱셈 cell n≥30 + /codex-quant
+                                     # 후에만(단독 aligned 게이트 금지). Codex /codex-quant xhigh 3패스 S0/S1/S2=0.
+                                     # =0 byte-identical(appr_* 키 미기록). 임계는 study 실증치지 직관 아님(0-A).
 ```
 
 ---
