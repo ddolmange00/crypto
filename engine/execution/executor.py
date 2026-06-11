@@ -261,6 +261,33 @@ class Executor:
             vol_state=getattr(snapshot, "vol_state", None),  # AB-0026 D1
         )
 
+        # R4-① regime feed divergence observe (2026-06-11): 엔진 geometry/preset 는 snapshot.regime
+        # (macro_regime_provider, 5min intraday VIX/SPX)를, grade/risk-cap 은 _grade_regime
+        # (regime_from_bias_verdict(DailyBiasReport.verdict), 1×/day)를 소비 = 이중 피드. 둘이 같은 scan
+        # 서 불일치 가능(예: 엔진 off-cell인데 grade neutral). decision_id 동반 기록 → divergence 빈도·
+        # 방향·net-R 영향 측정(scripts/analyze_regime_feed_divergence.py). 행동 무변경 observe.
+        # 통합 vs 의도적 분리 결정은 cohort + Codex(+/gpt-structure 계약) 후. default ON(=관측).
+        if self._journal is not None and snapshot is not None:
+            try:
+                import os as _os
+                if _os.getenv("CRYPTO_REGIME_FEED_OBSERVE_ENABLED", "1") not in (
+                    "0", "false", "False", ""
+                ):
+                    _macro_reg = str(getattr(snapshot, "regime", "") or "").lower()
+                    _grade_reg = str(_grade_regime or "").lower()
+                    self._journal.append_event(
+                        "regime_feed_observe",
+                        {
+                            "symbol": signal.symbol,
+                            "decision_id": getattr(signal, "decision_id", "") or "",
+                            "macro_regime": _macro_reg,    # engine geometry/preset (5min)
+                            "grade_regime": _grade_reg,    # grade/risk-cap (daily verdict)
+                            "agree": _macro_reg == _grade_reg,
+                        },
+                    )
+            except Exception:  # noqa: BLE001 — additive observe, 실패해도 진입 흐름 무영향
+                pass
+
         # AB-0028 승률 메타게이트: vol-of-vol(레짐전이 fakeout) 구간 breakout/momentum 진입 동결.
         # observe=journal만, enforce=차단. mean-reversion 면제. default off(무영향).
         try:
