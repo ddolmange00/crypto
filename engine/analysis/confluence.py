@@ -37,6 +37,9 @@ class CryptoAnalysisReport:
     block_long: bool
     block_short: bool
     reasons: Tuple[str, ...]
+    # 비방향 *안전* 하드블록(volatility·event_risk·stand_down·tier1 event). block_long/short 의 안전
+    # 성분 = bypass 불가(§16 B5 direction_block.has_safety_block SSOT). 기존 구성자 호환 위해 default False.
+    hard_block: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -57,6 +60,7 @@ class CryptoAnalysisReport:
             "block_entry": self.block_entry,
             "block_long": self.block_long,
             "block_short": self.block_short,
+            "hard_block": self.hard_block,
             "reasons": list(self.reasons),
         }
 
@@ -401,6 +405,7 @@ def analyze_snapshot(snapshot: object) -> CryptoAnalysisReport:
         block_long=block_long,
         block_short=block_short,
         reasons=tuple(all_reasons),
+        hard_block=hard_block,   # §16 B5: 안전 하드블록 노출(tier1 event 포함 — has_safety_block SSOT)
     )
 
 

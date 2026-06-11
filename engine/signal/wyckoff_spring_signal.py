@@ -90,8 +90,16 @@ class WyckoffSpringEngine:
             return None
 
         analysis = analyze_snapshot(snapshot)
+        # block_long 처리: 기존=즉시 self-abort. §16 B5 reversal-bear-bypass shadow: *방향성* bear block
+        # (has_safety_block False)만 면제해 패턴 검출을 계속하되, 발화점에서 **shadow 기록 후 return None**
+        # (실발화 X = 행동 무변경). 비방향 *안전* 하드블록(volatility/event/stand_down)은 항상 self-abort.
+        _bypass_shadow = False
         if analysis.block_long:
-            return None
+            from engine.signal.direction_block import has_safety_block
+            from engine.review.reversal_bypass_shadow import reversal_bypass_shadow_enabled
+            if (not reversal_bypass_shadow_enabled()) or has_safety_block(analysis):
+                return None
+            _bypass_shadow = True   # 방향성 bear block_long — SHADOW would-fire 측정 위해 계속
 
         last = candles[-1]
         prev = candles[-2]
@@ -198,7 +206,7 @@ class WyckoffSpringEngine:
             vol_mult=_vol_mult,
         )
 
-        return TradeSignal(
+        signal = TradeSignal(
             symbol=snapshot.symbol,
             side="long",
             entry_price=entry,
@@ -218,3 +226,9 @@ class WyckoffSpringEngine:
             ),
             setup_conditions=_setup_cond,
         )
+        if _bypass_shadow:
+            # 방향성 bear block 으로 막혔을 would-fire — shadow 기록만 하고 실발화 X(observe).
+            from engine.review.reversal_bypass_shadow import record_reversal_bypass_would_fire
+            record_reversal_bypass_would_fire(snapshot, signal, engine="WyckoffSpring", analysis=analysis)
+            return None
+        return signal

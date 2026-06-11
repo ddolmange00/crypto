@@ -562,5 +562,20 @@ maker +0.026R은 얇은수 sign-flip(shadow fill 낙관, strict_fill=false). ④
   실데이터 join 84/84·premature_cut 1건(room 1.74R 남기고 TIME_STOP 컷=§16 신호). 회귀 4571(B4 테스트 12).
   ⚠️ **정직 한계**: hold *내* 실현만 측정(청산 후 지속=held-to-structure 가 정말 더 벌었을지는 라이브 미추적)
   → backtest(m2)/shadow 가 입증. 게이트=premature net-R<reached(빈도/room/giveback 보고), enforce 아님.
-- **다음**: cohort 누적(봇 B3/B5 픽업 후 종료 트레이드) → empirical p_hit → **DEMOTE**(regime soft-prior,
-  100%숏 직접 처방, cohort+Codex+enforce) → 진입품질 검증 → backtest 로 구조청산/style-매칭 청산 입증(주인님 시퀀스).
+- ✅**B5 후반 reversal bear-bypass shadow(observe·G9, 2026-06-12)**: reversal *롱* 엔진이 bear regime
+  block_long 으로 self-block 되어 라이브 0건인 걸 계측("reversal 셀 깨어있는 엔진 0", §16-5 EV누수 의심).
+  SupportDipLong 은 이미 directional bypass 실발화(검증 +EV)지만 **Wyckoff Spring·LiqRecover 는 하드
+  self-block** → 둘에 shadow 경로 배선: *방향성* bear block(has_safety_block False)만 면제해 패턴검출
+  계속 → would-fire 시 **shadow 기록 후 return None(실발화 X = real path byte-identical)**. 비방향 *안전*
+  하드블록(volatility/event/stand_down/**tier1 event**)은 절대 면제 안 함. 신규 `engine/signal/
+  direction_block.py`(has_safety_block SSOT — support_dip 리팩터 통합, confluence `hard_block` 노출로
+  tier1 event 커버) + `engine/review/reversal_bypass_shadow.py`(기존 `shadow_runner.log_blocked_opportunity`
+  재사용 → forward net-R 은 라이브 `refresh_open_shadow_signals` 자동청산, 별도 배관 0). env
+  `CRYPTO_REVERSAL_BEAR_BYPASS_SHADOW` default ON·byte-identical rollback. **Codex /codex-review xhigh
+  2패스 S0/S1=0**(real-path byte-identical·실발화 누수 0·liq>0/<0 상호배타 fall-through 안전·안전블록
+  불가침 확인; S2[has_safety_block tier1 gap→hard_block 노출]+S3[preset_name] 해소). 회귀 4591(테스트
+  +20: direction_block 9·shadow 4·wyckoff 4·liq 3). **진입 instrument 진짜 완결**(WHERE+QUALITY+
+  DIRECTION + reversal 셀 계측). enforce(실발화 bypass)는 shadow net-R cohort + /codex-quant 후에만.
+- **다음**: cohort 누적(봇 B3/B5 픽업 후 종료 트레이드 + reversal shadow blocked_opportunity) → empirical
+  p_hit → **DEMOTE**(regime soft-prior, 100%숏 직접 처방, cohort+Codex+enforce) → 진입품질 검증 →
+  backtest 로 구조청산/style-매칭 청산 입증(주인님 시퀀스).

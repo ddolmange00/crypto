@@ -638,6 +638,54 @@ class TestLiquidationRecoverSignalEngine:
         assert signal.stop_loss > signal.entry_price
         assert signal.take_profit_1 < signal.entry_price
 
+    # ── §16 B5 reversal-bear-bypass shadow (LiqRecover long) ────────────────
+    @staticmethod
+    def _clean_block_analysis(block_long=True, vol_block=False):
+        """has_safety_block 판정 가능한 완전 analysis (event_risk/market_bias 명시 — 진리값 함정 회피)."""
+        a = _mock_analysis(verdict="ALLOW_LONG", score=60, block_long=block_long)
+        a.volatility.block_entry = vol_block
+        a.event_risk = MagicMock(); a.event_risk.block_entry = False
+        a.market_bias = MagicMock(); a.market_bias.posture = "neutral"
+        return a
+
+    def _liq_long_snap(self):
+        base = 65000.0
+        return _base_snapshot(
+            mark_price=_make_liq_recover_candles_15m(base)[-1].close, funding_rate=0.0001,
+            candles_1h=_make_uptrend_candles_1h(base, 60),
+            candles_15m=_make_liq_recover_candles_15m(base), liquidation_usdt=300_000.0)
+
+    def test_liq_recover_shadow_on_directional_block(self):
+        # block_long(방향성) + shadow ON → long 실발화 None 이지만 would-fire shadow 기록.
+        engine = LiquidationRecoverSignalEngine(liq_threshold=200_000.0)
+        with patch("engine.signal.liquidation_recover.analyze_snapshot",
+                   return_value=self._clean_block_analysis(block_long=True)), \
+             patch("engine.review.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
+             patch.dict("os.environ", {"CRYPTO_REVERSAL_BEAR_BYPASS_SHADOW": "1"}):
+            signal = engine.evaluate(self._liq_long_snap())
+        assert signal is None                        # long 실발화 X
+        assert rec.call_count == 1
+        assert rec.call_args.kwargs.get("engine") == "LiquidationRecover"
+
+    def test_liq_recover_no_shadow_when_safety_block(self):
+        engine = LiquidationRecoverSignalEngine(liq_threshold=200_000.0)
+        with patch("engine.signal.liquidation_recover.analyze_snapshot",
+                   return_value=self._clean_block_analysis(block_long=True, vol_block=True)), \
+             patch("engine.review.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
+             patch.dict("os.environ", {"CRYPTO_REVERSAL_BEAR_BYPASS_SHADOW": "1"}):
+            signal = engine.evaluate(self._liq_long_snap())
+        assert signal is None and rec.call_count == 0
+
+    def test_liq_recover_real_long_unchanged_no_record(self):
+        # block_long False → 실발화(기존) + shadow 기록 안 함.
+        engine = LiquidationRecoverSignalEngine(liq_threshold=200_000.0)
+        with patch("engine.signal.liquidation_recover.analyze_snapshot",
+                   return_value=self._clean_block_analysis(block_long=False)), \
+             patch("engine.review.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
+             patch.dict("os.environ", {"CRYPTO_REVERSAL_BEAR_BYPASS_SHADOW": "1"}):
+            signal = engine.evaluate(self._liq_long_snap())
+        assert signal is not None and signal.side == "long" and rec.call_count == 0
+
     def test_liq_recover_short_rejects_positive_liq(self):
         """IMP-249 회귀: 양수 청산(=long 청산)인데 숏 가격패턴이면 부호 불일치 → None.
 

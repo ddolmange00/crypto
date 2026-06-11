@@ -153,6 +153,72 @@ def test_spring_blocked_by_analysis_block_long():
     assert sig is None
 
 
+def _clean_analysis(score=55, block_long=True, vol_block=False, ev_block=False, posture="neutral"):
+    """has_safety_block 판정 가능한 *완전* analysis mock (block_entry 등 명시 — MagicMock 진리값 함정 회피)."""
+    a = _mock_analysis(score=score, block_long=block_long)
+    a.volatility.block_entry = vol_block
+    a.event_risk = MagicMock(); a.event_risk.block_entry = ev_block
+    a.market_bias = MagicMock(); a.market_bias.posture = posture
+    return a
+
+
+def test_spring_shadow_records_on_directional_block():
+    # block_long(방향성, 안전블록 없음) + shadow ON → 실발화 None 이지만 would-fire shadow 기록.
+    candles = _make_spring_candles()
+    snap = _snapshot(candles)
+    engine = WyckoffSpringEngine()
+    with patch("engine.signal.wyckoff_spring_signal.analyze_snapshot",
+               return_value=_clean_analysis(block_long=True)), \
+         patch("engine.review.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
+         patch.dict("os.environ", {"CRYPTO_REVERSAL_BEAR_BYPASS_SHADOW": "1"}):
+        sig = engine.evaluate(snap)
+    assert sig is None                       # 실발화 X (행동 무변경)
+    assert rec.call_count == 1               # would-fire shadow 기록됨
+    assert rec.call_args.kwargs.get("engine") == "WyckoffSpring"
+
+
+def test_spring_no_shadow_when_safety_block():
+    # block_long + *안전* 하드블록(volatility) → bypass 금지 → None, shadow 기록 안 함.
+    candles = _make_spring_candles()
+    snap = _snapshot(candles)
+    engine = WyckoffSpringEngine()
+    with patch("engine.signal.wyckoff_spring_signal.analyze_snapshot",
+               return_value=_clean_analysis(block_long=True, vol_block=True)), \
+         patch("engine.review.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
+         patch.dict("os.environ", {"CRYPTO_REVERSAL_BEAR_BYPASS_SHADOW": "1"}):
+        sig = engine.evaluate(snap)
+    assert sig is None
+    assert rec.call_count == 0
+
+
+def test_spring_no_shadow_when_disabled():
+    # shadow OFF → byte-identical(기존 self-abort), 기록 안 함.
+    candles = _make_spring_candles()
+    snap = _snapshot(candles)
+    engine = WyckoffSpringEngine()
+    with patch("engine.signal.wyckoff_spring_signal.analyze_snapshot",
+               return_value=_clean_analysis(block_long=True)), \
+         patch("engine.review.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
+         patch.dict("os.environ", {"CRYPTO_REVERSAL_BEAR_BYPASS_SHADOW": "0"}):
+        sig = engine.evaluate(snap)
+    assert sig is None
+    assert rec.call_count == 0
+
+
+def test_spring_real_path_unchanged_no_record():
+    # block_long False(실발화) → 신호 반환 + shadow 기록 안 함(real path 무변경).
+    candles = _make_spring_candles()
+    snap = _snapshot(candles)
+    engine = WyckoffSpringEngine()
+    with patch("engine.signal.wyckoff_spring_signal.analyze_snapshot",
+               return_value=_clean_analysis(block_long=False)), \
+         patch("engine.review.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
+         patch.dict("os.environ", {"CRYPTO_REVERSAL_BEAR_BYPASS_SHADOW": "1"}):
+        sig = engine.evaluate(snap)
+    assert sig is not None and sig.side == "long"
+    assert rec.call_count == 0
+
+
 def test_spring_blocked_unsupported_symbol():
     candles = _make_spring_candles()
     snap = _snapshot(candles, symbol="DOGEUSDT")

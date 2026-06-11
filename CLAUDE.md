@@ -689,6 +689,19 @@ CRYPTO_APPROACH_CHAR_OBSERVE_ENABLED=1   # default ON(record-only). engine_profi
                                      # 게이트/regime hard-block DEMOTE→soft-prior)는 곱셈 cell n≥30 + /codex-quant
                                      # 후에만(단독 aligned 게이트 금지). Codex /codex-quant xhigh 3패스 S0/S1/S2=0.
                                      # =0 byte-identical(appr_* 키 미기록). 임계는 study 실증치지 직관 아님(0-A).
+
+# §16 B5 후반 (2026-06-12) — reversal bear-bypass shadow(G9). reversal 롱 self-block 계측.
+CRYPTO_REVERSAL_BEAR_BYPASS_SHADOW=1     # default ON(observe·record-only). Wyckoff Spring·LiqRecover 가
+                                     # bear regime block_long 으로 self-block 되어 라이브 0건인 걸 계측.
+                                     # *방향성* bear block(direction_block.has_safety_block False)만 면제해
+                                     # 패턴검출 계속 → would-fire 시 shadow 기록(shadow_runner.
+                                     # log_blocked_opportunity, source=reversal_bear_bypass:<engine>) 후
+                                     # **return None(실발화 X = real path byte-identical)**. 비방향 *안전*
+                                     # 하드블록(volatility/event/stand_down/tier1 event)은 절대 면제 안 함.
+                                     # forward net-R 은 라이브 refresh_open_shadow_signals 자동청산. SupportDip
+                                     # 은 이미 directional bypass 실발화(CRYPTO_SUPPORT_DIP_BYPASS_BEAR_BLOCK).
+                                     # enforce(실발화 bypass)는 shadow cohort net-R + /codex-quant 후에만.
+                                     # =0 완전 no-op(기존 self-abort = byte-identical 롤백). Codex S0/S1=0.
 ```
 
 ---

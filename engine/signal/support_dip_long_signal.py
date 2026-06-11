@@ -93,23 +93,9 @@ def _capitulation_guard_enabled() -> bool:
     return os.environ.get("CRYPTO_SUPPORT_DIP_CAPIT_GUARD", "1").strip().lower() not in _FALSE_SET
 
 
-def _has_safety_block(analysis: Any) -> bool:
-    """비방향(non-directional) *안전* 하드블록 — bypass 해도 절대 면제 안 함 (Codex S1 2026-06-08).
-
-    block_long = ①방향성 bear 차단(REGIME_BEAR·MTF BEAR_ALIGNED/DEAD_CAT·market_bias.block_long)
-    + ②비방향 안전차단(hard_block = volatility.block_entry·event_risk.block_entry[stablecoin_depeg·
-    exchange_halt·systemic_risk·major_hack 등]·stand_down). bypass 는 ①만 면제하고 ②는 *항상 유지*
-    — 시스템리스크/이벤트 전면차단 중 롱 진입 누수 차단(confluence.py:281 hard_block 대응)."""
-    vol = getattr(analysis, "volatility", None)
-    if vol is not None and bool(getattr(vol, "block_entry", False)):
-        return True
-    ev = getattr(analysis, "event_risk", None)
-    if ev is not None and bool(getattr(ev, "block_entry", False)):
-        return True
-    mb = getattr(analysis, "market_bias", None)
-    if mb is not None and str(getattr(mb, "posture", "")).lower() == "stand_down":
-        return True
-    return False
+# 안전블록 SSOT 는 engine/signal/direction_block.py 로 이전(§16 B5 — 전 reversal 엔진 공유).
+# 호환 alias 유지(behavior-identical, 호출부 무변경).
+from engine.signal.direction_block import has_safety_block as _has_safety_block
 
 
 def _nearest_strong_support(report: Any, current_price: float, proximity: float) -> Optional[Any]:

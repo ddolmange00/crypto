@@ -99,53 +99,69 @@ class LiquidationRecoverSignalEngine:
 
         # --- LONG: sweep below range, then recover above sweep high ---
         prior_range_low = min(c.low for c in prior_range)
-        if not analysis.block_long and liq > 0 and sweep.low < prior_range_low and recovery.close > sweep.high:
+        # §16 B5 reversal-bear-bypass shadow: not block_long → 실발화(기존). *방향성* bear block 이면
+        # SHADOW would-fire 만(실발화 X = real path byte-identical). 안전 하드블록/shadow off → long 차단(기존).
+        _long_geom = (liq > 0 and sweep.low < prior_range_low and recovery.close > sweep.high)
+        _long_shadow = False
+        if _long_geom and analysis.block_long:
+            from engine.signal.direction_block import has_safety_block
+            from engine.review.reversal_bypass_shadow import reversal_bypass_shadow_enabled
+            _long_shadow = reversal_bypass_shadow_enabled() and not has_safety_block(analysis)
+        if _long_geom and (not analysis.block_long or _long_shadow):
             stop_loss = sweep.low - sl_mult * atr_value
             risk_per_unit = recovery.close - stop_loss
             if risk_per_unit <= 0:
-                return None
-
-            take_profit_1 = recovery.close + risk_per_unit
-            take_profit_2 = recovery.close + 2 * risk_per_unit
-            # 심화 배치5 (IMP-266): liquidation graded 조건 emit (측정봉 snapshot/[-2]sweep/[-1]recovery).
-            from engine.signal.setup_primitives import liquidation_recover_conditions
-            _setup_cond = liquidation_recover_conditions(
-                liq_magnitude=abs(liq),
-                threshold=self._liq_threshold,
-                sweep_depth=prior_range_low - sweep.low,
-                recovery=recovery.close - prior_range_low,
-                atr=atr_value,
-            )
-            adjusted = apply_sltp_multiplier(
-                entry_price=recovery.close,
-                stop_loss=stop_loss,
-                take_profit_1=take_profit_1,
-                take_profit_2=take_profit_2,
-                multiplier=analysis.volatility.sltp_multiplier,
-            )
-            return TradeSignal(
-                symbol=snapshot.symbol,
-                side="long",
-                entry_price=recovery.close,
-                stop_loss=adjusted["stop_loss"] or stop_loss,
-                take_profit_1=adjusted["take_profit_1"] or take_profit_1,
-                take_profit_2=adjusted["take_profit_2"] or take_profit_2,
-                reason=(
-                    f"liquidation recover long; liq={liq:,.0f}USDT"
-                    f"; sweep_low={sweep.low:.2f} < range_low={prior_range_low:.2f}"
-                ),
-                analysis_score=analysis.score + 5,  # LiquidationRecover 이벤트 기반 최우선 보너스
-                analysis_verdict=analysis.verdict,
-                analysis_reasons=analysis.reasons,
-                trade_style="scalp",
-                engine_name="LiquidationRecover",
-                entry_factors=(
-                    f"청산 {liq:,.0f}USDT 발생",
-                    f"스위프 저가({sweep.low:.2f}) 회복",
-                    f"회복 거래량 {recovery.volume / avg_vol:.1f}x",
-                ),
-                setup_conditions=_setup_cond,
-            )
+                if not analysis.block_long:
+                    return None              # 기존 real 동작 보존(block_long False 일 때만)
+                # shadow: risk<=0 이면 would-fire 아님 → 아래 short 로 진행(liq>0 라 불성립)
+            else:
+                take_profit_1 = recovery.close + risk_per_unit
+                take_profit_2 = recovery.close + 2 * risk_per_unit
+                # 심화 배치5 (IMP-266): liquidation graded 조건 emit (측정봉 snapshot/[-2]sweep/[-1]recovery).
+                from engine.signal.setup_primitives import liquidation_recover_conditions
+                _setup_cond = liquidation_recover_conditions(
+                    liq_magnitude=abs(liq),
+                    threshold=self._liq_threshold,
+                    sweep_depth=prior_range_low - sweep.low,
+                    recovery=recovery.close - prior_range_low,
+                    atr=atr_value,
+                )
+                adjusted = apply_sltp_multiplier(
+                    entry_price=recovery.close,
+                    stop_loss=stop_loss,
+                    take_profit_1=take_profit_1,
+                    take_profit_2=take_profit_2,
+                    multiplier=analysis.volatility.sltp_multiplier,
+                )
+                _long_signal = TradeSignal(
+                    symbol=snapshot.symbol,
+                    side="long",
+                    entry_price=recovery.close,
+                    stop_loss=adjusted["stop_loss"] or stop_loss,
+                    take_profit_1=adjusted["take_profit_1"] or take_profit_1,
+                    take_profit_2=adjusted["take_profit_2"] or take_profit_2,
+                    reason=(
+                        f"liquidation recover long; liq={liq:,.0f}USDT"
+                        f"; sweep_low={sweep.low:.2f} < range_low={prior_range_low:.2f}"
+                    ),
+                    analysis_score=analysis.score + 5,  # LiquidationRecover 이벤트 기반 최우선 보너스
+                    analysis_verdict=analysis.verdict,
+                    analysis_reasons=analysis.reasons,
+                    trade_style="scalp",
+                    engine_name="LiquidationRecover",
+                    entry_factors=(
+                        f"청산 {liq:,.0f}USDT 발생",
+                        f"스위프 저가({sweep.low:.2f}) 회복",
+                        f"회복 거래량 {recovery.volume / avg_vol:.1f}x",
+                    ),
+                    setup_conditions=_setup_cond,
+                )
+                if not analysis.block_long:
+                    return _long_signal      # 실발화(기존)
+                # shadow: 기록만 하고 short 경로로 진행(liq>0 라 short 불성립 → None)
+                from engine.review.reversal_bypass_shadow import record_reversal_bypass_would_fire
+                record_reversal_bypass_would_fire(
+                    snapshot, _long_signal, engine="LiquidationRecover", analysis=analysis)
 
         # --- SHORT: spike above range, then drop below sweep low ---
         prior_range_high = max(c.high for c in prior_range)
