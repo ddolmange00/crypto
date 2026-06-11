@@ -494,6 +494,28 @@ def _build_decision_context(snapshot: Any, *, regime: Optional[str], symbol: str
     except Exception:  # noqa: BLE001 — 맥락 산출 실패는 진입 결정 무관
         pass
 
+    # B2 ConfluenceZoneMap observe (2026-06-11, §16): 진입 시점 가격이 confluence band(다중 source-family
+    # 겹침 구간)의 어디인가 기록. 핵심 측정: 숏이 발화했는데 *바로 아래 강한 지지 band* 가 있나(=ETH 패턴
+    # "전저점=4h 지지면 반등→숏 죽음"). nearest support/resistance 거리(ATR)·density(family 다양성)·family.
+    # 행동 무변경 record-only. break/hold(B5)·expected_net_R(B3)가 이 맥락을 소비. rollback=ENABLED=0.
+    if os.getenv("CRYPTO_ZONE_MAP_OBSERVE_ENABLED", "1").strip().lower() not in (
+        "0", "false", "no", "off", ""
+    ):
+        try:
+            from engine.analysis.confluence_zone_map import build_zone_map
+            _zm = build_zone_map(snapshot)
+            if _zm is not None:
+                _sup, _res = _zm.nearest_support, _zm.nearest_resistance
+                ctx["zone_support_dist_atr"] = _zm.dist_to_support_atr()
+                ctx["zone_resist_dist_atr"] = _zm.dist_to_resistance_atr()
+                ctx["zone_support_density"] = _sup.density if _sup else None
+                ctx["zone_resist_density"] = _res.density if _res else None
+                ctx["zone_support_families"] = list(_sup.families) if _sup else None
+                ctx["zone_resist_families"] = list(_res.families) if _res else None
+                ctx["zone_n"] = len(_zm.zones)
+        except Exception:  # noqa: BLE001 — observe, 실패해도 진입 결정 무관
+            pass
+
     # AB-0033 (observe·record-only) — capitulation 환경 라벨(**1h** RSI<30+vol≥2x+급락).
     # ⚠️ 보조 환경맥락 라벨이지 AB-0029 의 *15m 진입봉* 거래량확인 instrument 가 아니다(quant 감사
     # 2026-06-09): project_support_bounce_study(Codex 검증)가 capitulation 변별력은 일/주 레벨 ~69%,
