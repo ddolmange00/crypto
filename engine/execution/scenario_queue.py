@@ -147,6 +147,7 @@ class ZoneScenario:
     enter2: Optional[float] = None       # 2차(더 깊은 zone). None=single-leg
     density: int = 0                     # target zone family 다양성(B2)
     room_sufficient: bool = False        # B3 room > 2×fee
+    room_fav_r: Optional[float] = None   # B3 다음 반대 zone 거리(R) — cohort 변별용(Codex S2)
     trade_style: str = "scalp"           # TF 차등(scalp/swing) — 축4
     ttl_min: float = 0.0
     decision_id: str = ""                # 경험체인 join

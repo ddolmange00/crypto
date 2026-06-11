@@ -668,6 +668,18 @@ def build_entry_decision(
         sl_basis = resolve_sl_basis(chosen_engine)
     except Exception:  # noqa: BLE001
         sl_basis = ""
+    # P1 scan-pass(ZONE_SCENARIO_OVERHAUL): scenario_entry 켜졌으면 zone 시나리오 좌표 산출+enqueue
+    # (observe — 실 execute 와 *병행* 측정, 주문 0). default OFF → no-op(byte-identical). fail-soft.
+    try:
+        from engine.analysis.zone_scenario import maybe_enqueue_scenario
+        maybe_enqueue_scenario(
+            snapshot, chosen_side, chosen_engine,
+            decision_id=decision_id,
+            trade_style=str(getattr(chosen_signal, "trade_style", "") or "scalp"),
+        )
+    except Exception:  # noqa: BLE001 — scenario observe 실패는 진입 결정 무영향
+        pass
+
     return EntryDecision(
         ts=iso_now_kst(),
         symbol=symbol,

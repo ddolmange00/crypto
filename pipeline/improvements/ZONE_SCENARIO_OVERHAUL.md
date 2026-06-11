@@ -97,8 +97,8 @@ watcher-pass: WATCH ─mark가 zone 근접─▶ APPROACH_CONFIRM ─B5 approach
 ### 로드맵 (의존순, observe-first, 3-플래그 롤백 byte-identical)
 | P | 작업 | 모드 | dep |
 |---|---|---|---|
-| **P0** | `scenario_queue` backbone (즉발신호→큐 분리, pullback_queue 일반화) | observe(큐+journal) | — |
-| **P1** | `zone_scenario` planner + scan-pass 배선 (enter1/2/sl/tp=B2 band 경계, ATR아님) | observe(분포 기록) | P0 |
+| ~~**P0**~~ ✅ | `scenario_queue` backbone (즉발신호→큐 분리, pullback_queue 일반화) | observe(큐+journal) | — |
+| ~~**P1**~~ ✅ | `zone_scenario` planner + scan-pass 배선 (enter1/2/sl/tp=B2 band 경계, ATR아님) | observe(분포 기록) | P0 |
 | **P2** | watcher-pass 상태전이 + cohort analyzer (fire=no-op) | observe | P1 |
 | **P3** | Position 4-필드 구조좌표 운반 배관 | observe(persist만) | P1 |
 | **P4** | WATCH→APPROACH approach 방향게이트 enforce | **enforce**(cohort n≥30+codex-quant) | P2 |
@@ -149,8 +149,19 @@ demo allowlist, mainnet=공개 GET 읽기전용). Position 4-필드 추가=구�
 - fire_fn = **executor.execute_signal**(full gate path, §5b 교정1) — duplicate/fee_edge/SEQ/correlation/heat/
   kill 재검사. MARKET-only assert. scenario source cohort 전파(§5b 교정2).
 
-> **다음**: P1(zone_scenario planner — build_zone_scenario 가 B2 zone band 경계로 enter1/enter2/sl/tp 산출
-> + scan-pass 배선) → P2(watcher-pass cohort) → P3(Position 좌표 운반) → P4~P6(enforce 사다리).
+### 5d. P1 구현 완료 + Codex 검증 (2026-06-12)
+✅**P1 `zone_scenario.py`** (commit 대기): `build_zone_scenario(snapshot, side, engine)` 가 B2 ConfluenceZoneMap
+band 경계에서 좌표 산출 — long: enter1=nearest_support.hi, enter2=deeper_support.hi, structural_sl=floor_zone.lo−
+buf·ATR(structural_stop _ATR_BUFFER 정합), tp=nearest_resistance.lo. short=미러. **불변 검증**(long
+structural_sl<enter2<enter1<tp, 위반 시 None=큐 오염 차단). room(B3 compute_expected_net_r)로
+room_sufficient·room_fav_r emit. scan-pass hook = `engine_profile.build_entry_decision` 의 `maybe_enqueue_scenario`
+(default OFF=no-op, fail-soft, EntryDecision 반환 무영향). **Codex 검증: P1 채택 — S0/S1 잔존 0**
+(observe·broker 미import·default no-op byte-identical). 적발 S2 교정: room_fav_r 를 ZoneScenario 에 저장
+(cohort 변별 — 기존엔 room_sufficient 만 전달). 테스트 6(long/short geometry·single-leg·no-opposite·bad-side·
+OFF no-op·room_fav_r 저장). 회귀 full PASS(exit 0).
+
+> **다음**: P2(watcher-pass `evaluate_scenario_pass` 를 bot.py 에 배선 + cohort analyzer, fire=no-op) →
+> P3(Position 4-필드 구조좌표 운반) → P4~P6(enforce 사다리).
 
 ### 오케스트레이션 역할분담
 - **Claude 서브에이전트(Explore/general)**: 엔진 전수 감사·다관점 설계·병렬 구현(넓이·속도).
