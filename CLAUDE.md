@@ -571,6 +571,22 @@ CRYPTO_LSR_PERCENTILE_ENABLED=1               # MarketSnapshot.long_short_ratio_
                                              # n>=30 + /codex-quant 후. analyzer=scripts/analyze_lsr_threshold.py.
                                              # =0 이면 long_short_ratio_pct=None(byte-identical 기존동작).
 
+# R4-② (2026-06-11) — macro regime 히스테리시스(dwell 평활, observe-first)
+CRYPTO_MACRO_REGIME_HYSTERESIS_MIN=0          # dwell-time(분). default 0=OFF=byte-identical(원시 라벨).
+                                             # 근본: 원시 _classify_risk_regime(macro_bias.py)이 hard-
+                                             # threshold(VIX≥25·SPX≤-1%)라 입력 경계진동 시 OFF↔NEUTRAL↔ON
+                                             # whipsaw → preset/threshold cell 교란. >0 이면 기존
+                                             # RegimeStateStore(dwell) 로 min_duration 내 반대 flip 보류
+                                             # (직전 라벨 유지). dwell=wall-clock(_utc_now), 캐시 TTL=
+                                             # monotonic(분리=시계 desync 차단). degraded/error 는 dwell·
+                                             # 전이 우회(outage 가 dwell 오염 방지). store 실패=원시 fail-soft.
+                                             # observe(항상): emit 라벨 전이 시 logger(macro_regime_transition)
+                                             # → flip-rate cohort(scripts/analyze_macro_regime_transitions.py).
+                                             # enforce(>0)는 whipsaw 빈도 cohort + /codex-safety 후.
+                                             # ⚠️masking: enforce 시 genuine 전환을 최대 dwell window 만큼
+                                             # 지연(kill_switch 직접경로 무관, D8 tighten 지연 가능=bounded).
+# CRYPTO_MACRO_REGIME_HYSTERESIS_PATH         # (선택) dwell state 파일. 미설정=data/regime_state/_macro.json.
+
 # 청산 게이트 정교화 (2026-06-09, session_2230) — pre-TP 이익트레일 'trend-alive 보류'
 CRYPTO_PRE_TP_TRAIL_DEFER_MODE=observe        # off|observe|enforce. default observe. 데이터(210 closes):
                                              # Day15m swing TRAILING_SL 14/18 이 pre_tp_profit_trail(TP1전)
