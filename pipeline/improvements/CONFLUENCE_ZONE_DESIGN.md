@@ -585,7 +585,16 @@ maker +0.026R은 얇은수 sign-flip(shadow fill 낙관, strict_fill=false). ④
   (is_tp_extend_denied SSOT) → "MR×beyond < MR×at = MR 은 TP@구조" 게이트, 양 cohort n≥30). **Codex
   /codex-quant xhigh 2패스 S0/S1/S2=0**(room_fav_r=B3 동일소스·divergence無·lookahead無·byte-identical·
   vacuous-comparator 차단). 회귀 4604(테스트 +13). ⚠️ enforce(MR TP→구조 당김)는 cohort + /codex-quant +
-  **backtest**(B4 post-exit drift=조기익절 승자컷 위험) 후에만. 라이브 누적 중(봇 픽업).
+  **backtest**(B4 post-exit drift=조기익절 승자컷 위험) 후에만. **라이브 첫 cohort: 진입 TP 전부
+  beyond_structure**(tp1_r 1~2R 이 구조 너머) = 고정 RR TP 가 구조 무시 = §16-3 의심 직접 확인.
+- ✅**동적 TP 보정 analyzer(모멘텀축, 2026-06-12)**: `scripts/analyze_dynamic_tp.py` — dynamic_tp 공백①
+  (TP 고정 RR=모멘텀 무시). 진입 rvol 버킷(dry<1.0/normal/surge≥2.0)별 **도달가능 TP 깊이**(peak_r=mfe_path
+  MFE) 분위수 측정. **0-A: TP 깊이 인자 하드코딩 0 — 분포가 보정 SSOT.** join=entry_decisions(rvol)+
+  mfe_path(peak)+reconstructor(net_r). Codex /codex-quant xhigh 2패스 S0/S1/S2=0(lookahead無·인자 무하드코딩
+  ·survivorship[SL-out 제외] 투명화·edge 핀). 회귀 4613(테스트 +10). **라이브 실데이터 71건: dry p50=0.29R
+  (net −0.06)·normal 0.47R(net +0.07)·surge 0.31R(net −0.08)** = 도달깊이·net-R 모두 normal-rvol 최고,
+  양극단(dry/surge) 열위(surge=chasing) = 모멘텀이 깊이·품질 좌우 확인(surge n=7 누적 대기). enforce(모멘텀별
+  TP 깊이)=분포 보정 + backtest + codex 후. ⚠️ peak_r=도달 상한(post-exit drift 편향)·생존조건부.
 - **다음**: cohort 누적(봇 B3/B5 픽업 후 종료 트레이드 + reversal shadow + tp_vs_structure) → empirical
   p_hit → **DEMOTE**(regime soft-prior, 100%숏 직접 처방, cohort+Codex+enforce) → backtest 로 구조청산/
   style-매칭 청산(MR=TP@저항) 입증 → enforce 사다리(주인님 시퀀스).
