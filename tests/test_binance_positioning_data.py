@@ -121,3 +121,17 @@ def test_lsr_percentile_caches_history():
         client.get_long_short_ratio_percentile("ETHUSDT", 20.0)
         client.get_long_short_ratio_percentile("ETHUSDT", 30.0)
         assert m.call_count == 1
+
+
+def test_lsr_percentile_failsoft_on_malformed(monkeypatch):
+    """Codex S2: 에러 dict(truthy non-list)·malformed row 가 scan path 로 예외 전파 안 함."""
+    client = BinanceLiveClient(cache_ttl_seconds=60)
+    # non-list 200 body(에러 dict) → None (예외 X)
+    with patch.object(client, "_get", return_value={"code": -1130, "msg": "bad"}):
+        assert client.get_long_short_ratio_percentile("ETHUSDT", 2.5) is None
+    # malformed row(문자열/None 혼입) → 해당 row skip, 정상 row 만으로 percentile (예외 X)
+    good = _lsr_hist_rows(list(range(1, 41)))
+    bad = ["oops", None, {"longShortRatio": "nan"}] + good
+    with patch.object(client, "_get", return_value=bad):
+        client2 = BinanceLiveClient(cache_ttl_seconds=60)
+        assert client2.get_long_short_ratio_percentile("ETHUSDT", 40.0) == 100.0

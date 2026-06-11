@@ -436,12 +436,18 @@ class BinanceLiveClient:
         else:
             params = f"symbol={symbol}&period={period}&limit={limit}"
             raw = self._get(f"/futures/data/globalLongShortAccountRatio?{params}")
-            if not raw:
+            # fail-soft: 빈 응답·에러 dict(truthy)·malformed row 가 scan path 로 예외 전파 못 하게
+            # (Codex S2 2026-06-11). non-list → None, row 파싱 실패 → 해당 row skip.
+            if not isinstance(raw, list):
                 return None
-            hist = [
-                v for v in (float(r.get("longShortRatio", 0) or 0) for r in raw)
-                if math.isfinite(v) and v > 0
-            ]
+            hist = []
+            for r in raw:
+                try:
+                    v = float(r.get("longShortRatio", 0) or 0)
+                except (AttributeError, TypeError, ValueError):
+                    continue
+                if math.isfinite(v) and v > 0:
+                    hist.append(v)
             self._set_cache(key, hist)
         if len(hist) < 30:
             return None
