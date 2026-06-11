@@ -443,7 +443,10 @@ def _capitulation_observe_enabled() -> bool:
     )
 
 
-def _build_decision_context(snapshot: Any, *, regime: Optional[str], symbol: str) -> dict:
+def _build_decision_context(
+    snapshot: Any, *, regime: Optional[str], symbol: str,
+    entry_price: float = 0.0, stop_loss: float = 0.0, side: str = "",
+) -> dict:
     """IMP-280: 진입 시점 시장 맥락 (build_entry_decision 이 이미 받은 snapshot 순수 읽기).
 
     실재하는 필드만 — 없는 값은 None (날조 금지). 추가 시장 호출 없음.
@@ -513,6 +516,17 @@ def _build_decision_context(snapshot: Any, *, regime: Optional[str], symbol: str
                 ctx["zone_support_families"] = list(_sup.families) if _sup else None
                 ctx["zone_resist_families"] = list(_res.families) if _res else None
                 ctx["zone_n"] = len(_zm.zones)
+                # B3 expected_net_R 기하 (§16, #1 레버): 진입 entry/SL + zone map → room(다음 반대
+                # zone 까지)·fee·driftless null. ⚠️driftless exp≡−fee(zero-edge) — 진짜 엣지는 cohort
+                # empirical p_hit(MFE≥room 도달률)이 측정. uncalibrated p_hit 게이트 금지(observe).
+                if entry_price and stop_loss and side:
+                    from engine.analysis.entry_quality import compute_expected_net_r
+                    _eqr = compute_expected_net_r(entry_price, stop_loss, side, _zm)
+                    if _eqr is not None:
+                        ctx["eqr_room_fav_r"] = _eqr["room_fav_r"]
+                        ctx["eqr_fee_r"] = _eqr["fee_r"]
+                        ctx["eqr_p_hit_driftless"] = _eqr["p_hit_driftless"]
+                        ctx["eqr_room_sufficient"] = _eqr["room_sufficient"]
         except Exception:  # noqa: BLE001 — observe, 실패해도 진입 결정 무관
             pass
 
@@ -632,7 +646,12 @@ def build_entry_decision(
         trade_style=str(getattr(chosen_signal, "trade_style", "") or ""),
         decision_id=decision_id,
         sl_basis=sl_basis,
-        context=_build_decision_context(snapshot, regime=regime, symbol=symbol),
+        context=_build_decision_context(
+            snapshot, regime=regime, symbol=symbol,
+            entry_price=float(getattr(chosen_signal, "entry_price", 0.0) or 0.0),
+            stop_loss=float(getattr(chosen_signal, "stop_loss", 0.0) or 0.0),
+            side=chosen_side,
+        ),
     )
 
 
