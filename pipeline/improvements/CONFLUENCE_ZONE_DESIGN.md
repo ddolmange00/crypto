@@ -576,6 +576,16 @@ maker +0.026R은 얇은수 sign-flip(shadow fill 낙관, strict_fill=false). ④
   불가침 확인; S2[has_safety_block tier1 gap→hard_block 노출]+S3[preset_name] 해소). 회귀 4591(테스트
   +20: direction_block 9·shadow 4·wyckoff 4·liq 3). **진입 instrument 진짜 완결**(WHERE+QUALITY+
   DIRECTION + reversal 셀 계측). enforce(실발화 bypass)는 shadow net-R cohort + /codex-quant 후에만.
-- **다음**: cohort 누적(봇 B3/B5 픽업 후 종료 트레이드 + reversal shadow blocked_opportunity) → empirical
-  p_hit → **DEMOTE**(regime soft-prior, 100%숏 직접 처방, cohort+Codex+enforce) → 진입품질 검증 →
-  backtest 로 구조청산/style-매칭 청산 입증(주인님 시퀀스).
+- ✅**청산 깊이 observe(§16-3 관리층 'MR=TP@저항', 2026-06-12)**: `engine/analysis/exit_depth.py`
+  — 신호엔진 TP1/TP2 는 **고정 RR geometry**(Wyckoff +1.5R/+3R 등, 구조 무지) → MR 진입 TP 가 다음 구조
+  너머면 도달난망→시간컷(B4 premature_cut 진입측 원인). tp_vs_structure=beyond(tp1_r>room·1.2)/at(±tol)/
+  short_of 분류(room=B3 eqr_room_fav_r 동일소스). engine_profile 배선(`tp1_r`·`tp_room_ratio`·
+  `tp_vs_structure`, take_profit_1 인자 추가, env `CRYPTO_EXIT_DEPTH_OBSERVE_ENABLED` default ON byte-
+  identical). analyzer=`scripts/analyze_exit_depth.py`(net-R by tp_vs_structure × **MR/추세**
+  (is_tp_extend_denied SSOT) → "MR×beyond < MR×at = MR 은 TP@구조" 게이트, 양 cohort n≥30). **Codex
+  /codex-quant xhigh 2패스 S0/S1/S2=0**(room_fav_r=B3 동일소스·divergence無·lookahead無·byte-identical·
+  vacuous-comparator 차단). 회귀 4604(테스트 +13). ⚠️ enforce(MR TP→구조 당김)는 cohort + /codex-quant +
+  **backtest**(B4 post-exit drift=조기익절 승자컷 위험) 후에만. 라이브 누적 중(봇 픽업).
+- **다음**: cohort 누적(봇 B3/B5 픽업 후 종료 트레이드 + reversal shadow + tp_vs_structure) → empirical
+  p_hit → **DEMOTE**(regime soft-prior, 100%숏 직접 처방, cohort+Codex+enforce) → backtest 로 구조청산/
+  style-매칭 청산(MR=TP@저항) 입증 → enforce 사다리(주인님 시퀀스).

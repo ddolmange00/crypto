@@ -702,6 +702,18 @@ CRYPTO_REVERSAL_BEAR_BYPASS_SHADOW=1     # default ON(observe·record-only). Wyc
                                      # 은 이미 directional bypass 실발화(CRYPTO_SUPPORT_DIP_BYPASS_BEAR_BLOCK).
                                      # enforce(실발화 bypass)는 shadow cohort net-R + /codex-quant 후에만.
                                      # =0 완전 no-op(기존 self-abort = byte-identical 롤백). Codex S0/S1=0.
+
+# §16-3 청산 깊이 (2026-06-12) — 엔진 TP vs 구조 depth observe('MR=TP@저항' 검증).
+CRYPTO_EXIT_DEPTH_OBSERVE_ENABLED=1      # default ON(observe·record-only). engine_profile
+                                     # _build_decision_context 가 진입 ctx 에 tp_vs_structure(beyond/at/
+                                     # short_of_structure)·tp1_r·tp_room_ratio 기록. 근본: 신호엔진 TP1/TP2
+                                     # =고정 RR geometry(구조 무지) → MR 진입 TP 가 다음 구조(B3 eqr_room_fav_r
+                                     # =다음 반대 zone) 너머면 도달난망→시간컷(B4 premature_cut). room=B3 동일
+                                     # 소스. 행동 무변경(observe). cohort=analyze_exit_depth.py(net-R by
+                                     # tp_vs_structure × MR/추세[exit_profile.is_tp_extend_denied] → 'MR×beyond
+                                     # < MR×at = MR 은 TP@구조' 게이트). enforce(MR TP→구조 당김)는 cohort n≥30
+                                     # + /codex-quant + backtest(post-exit drift=조기익절 승자컷 위험) 후에만.
+                                     # =0 byte-identical(tp_* 키 미기록). Codex /codex-quant 2패스 S0/S1/S2=0.
 ```
 
 ---

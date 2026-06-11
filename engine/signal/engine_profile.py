@@ -446,6 +446,7 @@ def _capitulation_observe_enabled() -> bool:
 def _build_decision_context(
     snapshot: Any, *, regime: Optional[str], symbol: str,
     entry_price: float = 0.0, stop_loss: float = 0.0, side: str = "",
+    take_profit_1: float = 0.0,
 ) -> dict:
     """IMP-280: 진입 시점 시장 맥락 (build_entry_decision 이 이미 받은 snapshot 순수 읽기).
 
@@ -527,6 +528,19 @@ def _build_decision_context(
                         ctx["eqr_fee_r"] = _eqr["fee_r"]
                         ctx["eqr_p_hit_driftless"] = _eqr["p_hit_driftless"]
                         ctx["eqr_room_sufficient"] = _eqr["room_sufficient"]
+                # 청산 깊이 observe (§16-3 관리층, 2026-06-12): 엔진 TP1(고정 RR geometry) vs 구조
+                # room(다음 반대 zone). tp_vs_structure=beyond(구조 너머=MR 도달난망→시간컷 위험)/at
+                # (맞춤)/short(못 미침). "MR=TP@저항" 처방을 cohort 로 검증. 행동 무변경.
+                # rollback=CRYPTO_EXIT_DEPTH_OBSERVE_ENABLED=0. enforce(MR TP→구조)는 cohort+codex+백테 후.
+                if (entry_price and stop_loss and side and take_profit_1 and os.getenv(
+                    "CRYPTO_EXIT_DEPTH_OBSERVE_ENABLED", "1"
+                ).strip().lower() not in ("0", "false", "no", "off", "")):
+                    from engine.analysis.exit_depth import compute_tp_structure_fit
+                    _edf = compute_tp_structure_fit(entry_price, stop_loss, take_profit_1, side, _zm)
+                    if _edf is not None:
+                        ctx["tp1_r"] = _edf["tp1_r"]
+                        ctx["tp_room_ratio"] = _edf["tp_room_ratio"]
+                        ctx["tp_vs_structure"] = _edf["tp_vs_structure"]
         except Exception:  # noqa: BLE001 — observe, 실패해도 진입 결정 무관
             pass
 
@@ -675,6 +689,7 @@ def build_entry_decision(
             entry_price=float(getattr(chosen_signal, "entry_price", 0.0) or 0.0),
             stop_loss=float(getattr(chosen_signal, "stop_loss", 0.0) or 0.0),
             side=chosen_side,
+            take_profit_1=float(getattr(chosen_signal, "take_profit_1", 0.0) or 0.0),
         ),
     )
 
