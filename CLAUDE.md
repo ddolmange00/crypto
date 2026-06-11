@@ -726,6 +726,22 @@ CRYPTO_ALL_BLOCK_PROTECTIVE_SL_CARVEOUT=1 # default ON(생존 우선). ALL_BLOCK
                                      # =0 byte-identical 롤백(기존 trap: ALL_BLOCK 이 보호 SL 까지 차단).
                                      # codex_required. Codex /codex-safety xhigh 2패스 S0/S1=0(carve-out
                                      # 을 protective_sl_exit 전용으로 좁힘[S1]·LLM freeze[S1]·테스트충돌 해소).
+
+# §16-5 DEMOTE (2026-06-12) — regime 방향 hard-block → soft (키스톤 단일최대레버, 100%숏 해방).
+CRYPTO_REGIME_DIRECTION_SOFT=hard        # hard(default) | soft. ⚠️ **방향 게이트 키스톤** — 신중.
+                                     # 근본: regime 이 방향을 HARD-BLOCK(bear→block_long·bull→block_short,
+                                     # confluence.py 장세정책)해 라이브 롱차단 7149/숏0 = 100%숏 코드근본.
+                                     # support_bounce_study 5y(지지반등 롱 하락장 +EV +0.315%)·resistance_
+                                     # reject(저항 숏 +EV) = blanket regime 방향차단은 EV누수. hard(default)=
+                                     # 기존 동작(byte-identical 안전 롤백). **soft(enforce)=regime *단독*
+                                     # 방향차단만 해제** → reversal 롱(지지반등)이 bear 서도 발화 가능(양방향
+                                     # 해방). ⚠️ MTF(BEAR_ALIGNED/DEAD_CAT)·market_bias·safety hard_block 은
+                                     # *유지*(강한 추세·시스템리스크는 여전히 차단) — soft 는 regime 이 *추가*
+                                     # 하던 차단만 푼다(입력 block_* unblock 안 함). 정책=apply_regime_direction_
+                                     # policy(순수·테스트). observe log(B1)는 mode=hard/soft·enforced=T/F 기록
+                                     # (soft=would-suppress 구분). Codex /codex-safety xhigh S0/S1=0(byte-
+                                     # identical hard·soft 보존·대칭 bull/bear·순수). **go-live=env soft 전환**
+                                     # (운영 판단 — 데이터/백테 근거 충분하나 키스톤이라 명시 활성).
 ```
 
 ---

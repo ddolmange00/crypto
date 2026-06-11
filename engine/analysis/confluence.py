@@ -68,7 +68,7 @@ class CryptoAnalysisReport:
 logger = logging.getLogger(__name__)
 
 
-def _log_regime_direction_block(symbol: str, regime, suppressed_side: str) -> None:
+def _log_regime_direction_block(symbol: str, regime, suppressed_side: str, *, soft: bool = False) -> None:
     """B1 키스톤 observe (2026-06-11, §16): regime이 방향을 HARD-BLOCK(bear→block_long /
     bull→block_short, confluence.py 장세정책)하는 빈도·맥락 계측. **행동 불변**(block 은 그대로) —
     logger 만 추가. 이게 ~100% 숏의 코드근본(모든 zone/approach 게이트 상류서 방향강제)이라, demote
@@ -81,13 +81,47 @@ def _log_regime_direction_block(symbol: str, regime, suppressed_side: str) -> No
     ):
         return
     try:
+        # Codex S2: soft 모드면 방향이 *실제로 차단된 게 아니라 released*(would-suppress). enforced
+        # 필드로 구분 → analyzer 가 actual block(hard)과 would-block(soft) 혼동 없이 cohort 산출.
         logger.info(
-            "regime_direction_block symbol=%s regime=%s conf=%s suppressed=%s",
+            "regime_direction_block symbol=%s regime=%s conf=%s suppressed=%s mode=%s enforced=%s",
             symbol or "?", getattr(regime, "regime", "?"),
             getattr(regime, "confidence", "?"), suppressed_side,
+            "soft" if soft else "hard", (not soft),
         )
     except Exception:  # noqa: BLE001 — additive observe, 실패해도 분석 흐름 무영향
         pass
+
+
+def _regime_direction_soft_enabled() -> bool:
+    """§16-5 DEMOTE: regime 방향 hard-block 을 soft prior 로 강등.
+
+    default OFF(hard) — bull→숏차단·bear→롱차단(기존 100%숏 코드근본, byte-identical 롤백).
+    =soft/1 (enforce): regime *단독* 방향차단 해제 → reversal 롱(지지반등)이 bear 에서도 발화 가능.
+    ⚠️ MTF(BEAR_ALIGNED/DEAD_CAT)·market_bias·safety hard_block 은 *유지*(강한 추세·시스템리스크는
+    여전히 차단) — soft 는 regime *이 단독으로* 죽이던 방향만 살린다. 근거: B1 라이브 롱차단 7149/
+    숏0 + support_bounce_study 5y(지지반등 롱 하락장 +EV +0.315%)·resistance_reject(저항 숏 +EV).
+    codex_required(키스톤 방향게이트). enforce 활성=env flip(데이터·codex 후 운영 판단).
+    """
+    raw = os.getenv("CRYPTO_REGIME_DIRECTION_SOFT", "hard").strip().lower()
+    return raw in ("soft", "1", "true", "yes", "on")
+
+
+def apply_regime_direction_policy(regime, block_long: bool, block_short: bool, *, soft: bool):
+    """장세 방향정책(순수): hard=bull→숏차단·bear→롱차단 / soft(DEMOTE)=regime 단독 차단 해제.
+
+    반환 (block_long, block_short). **soft 여도 입력 block_*(MTF/market_bias/safety)는 보존** —
+    regime 이 *추가* 하던 방향차단만 조건부. confidence high/medium 일 때만 정책 적용(low/none 무관).
+    """
+    conf = getattr(regime, "confidence", None)
+    rgm = getattr(regime, "regime", None)
+    if conf not in ("high", "medium"):
+        return block_long, block_short
+    if rgm == REGIME_BULL and not soft:
+        block_short = True
+    elif rgm == REGIME_BEAR and not soft:
+        block_long = True
+    return block_long, block_short
 
 
 def analyze_snapshot(snapshot: object) -> CryptoAnalysisReport:
@@ -323,16 +357,18 @@ def analyze_snapshot(snapshot: object) -> CryptoAnalysisReport:
     )
     block_short = hard_block or market_bias.block_short or tier1_block_short
 
-    # 장세 정책 적용 (memory/feedback_high_return.md):
-    # - bull → 숏 추가 차단
-    # - bear → 롱 추가 차단
-    # - range → 양방향 허용 (기존 그대로)
+    # 장세 정책 (memory/feedback_high_return.md) + §16-5 DEMOTE(키스톤):
+    # - hard(default): bull→숏 추가차단 / bear→롱 추가차단 / range→양방향(기존 100%숏 코드근본).
+    # - soft(enforce): regime *단독* 방향차단 해제(MTF/market_bias/safety 는 유지) → reversal 롱이
+    #   bear 서도 발화 가능. 정책은 apply_regime_direction_policy(순수·테스트가능)로 분리.
+    _regime_soft = _regime_direction_soft_enabled()
+    block_long, block_short = apply_regime_direction_policy(
+        regime, block_long, block_short, soft=_regime_soft)
+    # observe(항상): regime 이 어느 방향을 죽이는지(또는 soft 로 살리는지) 계측 — B1 cohort 지속.
     if regime.regime == REGIME_BULL and regime.confidence in ("high", "medium"):
-        block_short = True
-        _log_regime_direction_block(symbol, regime, "short")   # B1 observe (행동 불변)
+        _log_regime_direction_block(symbol, regime, "short", soft=_regime_soft)
     elif regime.regime == REGIME_BEAR and regime.confidence in ("high", "medium"):
-        block_long = True
-        _log_regime_direction_block(symbol, regime, "long")    # B1 observe (행동 불변 — 100%숏 근본 계측)
+        _log_regime_direction_block(symbol, regime, "long", soft=_regime_soft)
 
     # block_entry는 양방향 모두 막힐 때만 True (하위 호환)
     block_entry = block_long and block_short
