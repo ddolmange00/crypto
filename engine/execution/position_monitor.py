@@ -467,6 +467,20 @@ class PositionMonitor:
                 # _freeze(divergent testnet mark)면 부정확 좌표라 skip(위 MFE/MAE update 와 동일 정책).
                 # LLM defer continue(아래) 前에 기록해 매 틱 궤적 보존.
                 if not _freeze and mfe_path_observer_enabled():
+                    # precedence SSOT observe (2026-06-12): 통합 RUNNER/EXHAUSTION/NEUTRAL 판정을
+                    # 매 틱 기록 → 기존 ats_runner 와 나란히 두고 임계 drift(독립 모듈 불일치) 측정.
+                    # 행동 무변경(기록만). enforce(ats/tp_downward/giveback 가 본 SSOT 소비)는 cohort+codex 후.
+                    _runner_state = ""
+                    try:
+                        from engine.execution.position_state import classify_runner_state
+                        _ps_trend = (trend_by_symbol or {}).get(symbol)
+                        _ps_aligned = None
+                        if _ps_trend in ("bullish", "bearish"):
+                            _ps_aligned = (_ps_trend == "bullish") if is_long else (_ps_trend == "bearish")
+                        _runner_state = classify_runner_state(
+                            _fav_r, getattr(position, "max_favorable_r", None), _ps_aligned)
+                    except Exception:  # noqa: BLE001 — 관측 라벨 산출 실패는 매매 무영향
+                        _runner_state = ""
                     try:
                         record_mfe_path_point(
                             symbol=symbol,
@@ -485,6 +499,7 @@ class PositionMonitor:
                             native_max_hold=_ats_native,
                             ats_runner=_ats_runner,
                             ats_reason=_ats_reason,
+                            runner_state=_runner_state,
                         )
                     except Exception:  # noqa: BLE001 — 관측 실패는 매매 무영향
                         pass

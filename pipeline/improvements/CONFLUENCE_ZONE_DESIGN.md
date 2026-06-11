@@ -595,6 +595,17 @@ maker +0.026R은 얇은수 sign-flip(shadow fill 낙관, strict_fill=false). ④
   (net −0.06)·normal 0.47R(net +0.07)·surge 0.31R(net −0.08)** = 도달깊이·net-R 모두 normal-rvol 최고,
   양극단(dry/surge) 열위(surge=chasing) = 모멘텀이 깊이·품질 좌우 확인(surge n=7 누적 대기). enforce(모멘텀별
   TP 깊이)=분포 보정 + backtest + codex 후. ⚠️ peak_r=도달 상한(post-exit drift 편향)·생존조건부.
+- ✅**청산 precedence SSOT observe(adaptive_exit Slice 5, 2026-06-12)**: `engine/execution/position_state.py`
+  `classify_runner_state→RUNNER/EXHAUSTION/NEUTRAL`. 근본: adaptive_time_stop(RUNNER→연장)·tp_downward
+  (EXHAUSTION→TP하향)·pre_tp_giveback(SL ratchet)이 같은 입력(trend·fav·giveback)으로 *각자* 판정 →
+  임계 env 분리(ATS_GIVEBACK_R vs TP_DOWN_GIVEBACK_R) drift 시 **한 cycle RUNNER∧EXHAUSTION 모순**(연장
+  하며 익절컷). SSOT 상태정의 = ats RUNNER 와 *정확히 동일*(fav≥proof0.5∧trend∧giveback≤cap0.5, peak
+  미상→non-runner). observe: position_monitor 가 매 틱 runner_state 를 mfe_path 에 기록(기존 ats_runner
+  와 나란히=drift 측정, 행동 무변경). **Codex /codex-review xhigh 2패스 S0/S1/S2=0**(observe 무변경·
+  lookahead無·SSOT≡ats 상태정의·additive schema). 회귀 4623(테스트 +10). ⚠️ runner_state=순수 *상태*,
+  ats_runner 는 *행동자격*(cap≤native) 추가 게이트=알려진 차(노이즈 X). enforce(3로직이 *상태*만 SSOT 로
+  통일, *행동* 경계 lock_min/trigger 는 유지) = drift cohort + codex 후. precedence: RUNNER→익절컷 보류·
+  연장허용 / EXHAUSTION→연장금지·익절확보 / 한 cycle TP 상↔하향 동시 금지.
 - **다음**: cohort 누적(봇 B3/B5 픽업 후 종료 트레이드 + reversal shadow + tp_vs_structure) → empirical
   p_hit → **DEMOTE**(regime soft-prior, 100%숏 직접 처방, cohort+Codex+enforce) → backtest 로 구조청산/
   style-매칭 청산(MR=TP@저항) 입증 → enforce 사다리(주인님 시퀀스).

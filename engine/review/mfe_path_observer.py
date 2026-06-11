@@ -122,6 +122,7 @@ def record_mfe_path_point(
     native_max_hold: Optional[int] = None,
     ats_runner: Optional[bool] = None,
     ats_reason: str = "",
+    runner_state: str = "",
     path: Optional[Path] = None,
     _now_mono: Optional[float] = None,
 ) -> bool:
@@ -182,6 +183,9 @@ def record_mfe_path_point(
             "native_max_hold": int(native_max_hold) if native_max_hold is not None else None,
             "ats_runner": bool(ats_runner) if ats_runner is not None else None,
             "ats_reason": str(ats_reason or ""),
+            # precedence SSOT(2026-06-12): 통합 RUNNER/EXHAUSTION/NEUTRAL 판정. ats_runner(bool)와
+            # 나란히 기록해 임계 drift(독립 모듈 불일치) 빈도 측정. "" = 미산출.
+            "runner_state": str(runner_state or ""),
         }
         _ensure_writer()
         target = path if isinstance(path, Path) else (Path(path) if path else _DEFAULT_PATH)
