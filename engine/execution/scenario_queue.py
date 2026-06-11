@@ -1,0 +1,398 @@
+"""engine/execution/scenario_queue.py — Zone 시나리오 진입 backbone (P0, observe·2026-06-12).
+
+ZONE_SCENARIO_OVERHAUL §5 P0. 즉발 신호(엔진 evaluate→같은 봉 발주)를 폐기하고, 진입을
+**scan-pass(plan 큐잉) ↔ watcher-pass(zone 도달 감지 후 발주)** 2-pass 비동기 상태머신으로 전환하는
+*backbone*. 본 모듈 = 큐 인프라 + 상태전이 driver(observe). plan 산출(build_zone_scenario)은 P1,
+실발주(fire_fn=executor.execute_signal)는 P5 — 본 P0 은 fire_fn 미제공=would_fire journal 만(주문 0).
+
+**`pullback_queue.py` 패턴 그대로 차용**(재발명 0): cross-process fcntl lock·atomic save(실패=bool로
+이중카운트 차단)·TTL evict(mark 부재도)·decision_id join·default OFF no-op. 추가 = 다단 *상태*(WATCH→
+APPROACH_CONFIRM→ENTER_1→ENTER_2→MANAGE / ABORT)와 진입 zone 절대좌표(enter1/enter2/structural_sl/tp).
+
+상태머신:
+  WATCH            ─ mark 가 target zone 근접(≤k·ATR) ─▶ APPROACH_CONFIRM
+  APPROACH_CONFIRM ─ mark 가 enter1 터치 ─▶ ENTER_1  (would_fire leg1; P4 가 approach==thesis 게이트 추가)
+  ENTER_1          ─ mark 가 enter2(더 깊은 동역할 zone) 터치 ∧ SL 미돌파 ─▶ ENTER_2  (would_fire leg2=평단)
+  ENTER_1/ENTER_2  ─▶ MANAGE  (position_monitor 인계 — terminal, evict)
+  any              ─ SL 돌파(invalidated) | thesis 반대 달아남(runaway) | TTL(expired) ─▶ ABORT (evict)
+
+⚠️ 임계(k·ttl·runaway_k·leg2_window)는 **placeholder(env)** — 라이브 분포(2차체결률·놓침률) 관측 전
+값 확정 불가(0-A 하드코딩 금지). enter1/enter2/sl/tp 는 *B2 zone band 경계*(P1 planner 산출, ATR배수 아님).
+
+Rollback: `CRYPTO_SCENARIO_ENTRY_ENABLED=0`(default) → enqueue/evaluate no-op, byte-identical.
+실발주는 `CRYPTO_SCENARIO_EXECUTE_ENABLED=1` *그리고* fire_fn 제공 시에만(P5). P0 은 둘 다 없음.
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import uuid
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable, List, Optional
+
+try:
+    import fcntl  # POSIX cross-process file lock (pullback_queue/maker_order_registry 와 동일 패턴)
+    _HAS_FCNTL = True
+except ImportError:  # pragma: no cover - non-POSIX
+    _HAS_FCNTL = False
+
+_ROOT = Path(__file__).resolve().parents[2]
+_STATE_PATH = _ROOT / "data" / "state" / "scenario_queue.json"
+_LOCKFILE = _ROOT / "data" / "state" / "scenario_queue.lock"
+_JOURNAL_PATH = _ROOT / "reports" / "scenario_transitions.jsonl"
+_LOCK = threading.RLock()
+
+# 상태 상수 (SSOT)
+WATCH = "WATCH"
+APPROACH_CONFIRM = "APPROACH_CONFIRM"
+ENTER_1 = "ENTER_1"
+ENTER_2 = "ENTER_2"
+MANAGE = "MANAGE"          # terminal — position_monitor 인계(observe 면 would_manage)
+ABORT = "ABORT"            # terminal — invalidated/runaway/expired
+
+# ABORT 사유
+INVALIDATED = "invalidated"
+RUNAWAY = "runaway"
+EXPIRED = "expired"
+
+
+@contextmanager
+def _cross_process_lock():
+    """fcntl.flock cross-process 락 — main.py(enqueue)·bot.py(watcher) 동시실행 lost-update 차단."""
+    with _LOCK:
+        if not _HAS_FCNTL:
+            yield
+            return
+        fh = None
+        try:
+            _LOCKFILE.parent.mkdir(parents=True, exist_ok=True)
+            fh = open(_LOCKFILE, "w")
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            yield
+        finally:
+            if fh is not None:
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                fh.close()
+
+
+def _env_flag(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        return default
+    return raw.strip().lower() not in ("0", "false", "no", "off")
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        v = float(raw)
+        return v if v == v and v > 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
+def is_scenario_entry_enabled() -> bool:
+    """scan-pass enqueue + watcher evaluate 활성. default OFF(byte-identical)."""
+    return _env_flag("CRYPTO_SCENARIO_ENTRY_ENABLED", False)
+
+
+def is_scenario_execute_enabled() -> bool:
+    """ENTER_1/2 *실발주* 게이트(P5). default OFF. fire_fn 도 제공돼야 실발주(P0 은 둘 다 없음)."""
+    return _env_flag("CRYPTO_SCENARIO_EXECUTE_ENABLED", False)
+
+
+def _approach_k() -> float:
+    return _env_float("CRYPTO_SCENARIO_APPROACH_K", 0.5)        # target zone 근접(×ATR)
+
+
+def _ttl_min() -> float:
+    return _env_float("CRYPTO_SCENARIO_TTL_MIN", 240.0)         # 시나리오 수명(분)
+
+
+def _runaway_k() -> float:
+    return _env_float("CRYPTO_SCENARIO_RUNAWAY_K", 1.5)         # thesis 반대 달아남(×R)
+
+
+def _leg2_window_min() -> float:
+    return _env_float("CRYPTO_SCENARIO_LEG2_WINDOW_MIN", 30.0)  # ENTER_1 후 enter2 대기창(분)
+
+
+@dataclass
+class ZoneScenario:
+    """진입 zone 절대좌표를 담은 시나리오 레코드. P1 planner(build_zone_scenario)가 산출.
+
+    enter1/enter2/structural_sl/tp 는 **B2 zone band 경계**(ATR배수 아님). enter2 = 더 깊은 동역할 zone
+    (long→더 낮은 지지 band / short→더 높은 저항 band). tp = 다음 반대 zone(B3 eqr_room_fav_r 동일소스).
+    """
+    symbol: str
+    side: str                    # "long" | "short"
+    engine: str                  # side-provider 엔진(attribution)
+    enqueue_ts: str              # ISO8601 UTC
+    target_lo: float             # 진입 target zone band [lo, hi]
+    target_hi: float
+    atr: float                   # 근접 판정 단위
+    enter1: float                # 1차 진입가(target band 경계)
+    structural_sl: float         # 구조 SL(반대 zone 너머) — enter2 산출 *전* 고정(no-retreat)
+    tp: float                    # 익절 = 다음 반대 zone
+    state: str = WATCH
+    enter2: Optional[float] = None       # 2차(더 깊은 zone). None=single-leg
+    density: int = 0                     # target zone family 다양성(B2)
+    room_sufficient: bool = False        # B3 room > 2×fee
+    trade_style: str = "scalp"           # TF 차등(scalp/swing) — 축4
+    ttl_min: float = 0.0
+    decision_id: str = ""                # 경험체인 join
+    scenario_id: str = ""                # 시나리오 고유 id(transition trace)
+    last_transition_ts: str = ""
+
+    def as_dict(self) -> dict:
+        return asdict(self)
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _parse_ts(ts: str) -> Optional[datetime]:
+    try:
+        dt = datetime.fromisoformat(ts)
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def _load() -> List[dict]:
+    if not _STATE_PATH.exists():
+        return []
+    try:
+        data = json.loads(_STATE_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, json.JSONDecodeError):
+        return []
+
+
+def _save(records: List[dict]) -> bool:
+    """atomic(tmp→replace). 실패=False → caller 가 transition 미커밋(이중카운트 차단, pullback 패턴)."""
+    try:
+        _STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _STATE_PATH.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(records, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, _STATE_PATH)
+        return True
+    except OSError:
+        return False
+
+
+def _journal(event: dict) -> None:
+    """scenario_transition 이벤트 append(fail-soft). 'why entered/aborted' 재구성용(Codex D축)."""
+    try:
+        _JOURNAL_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with _JOURNAL_PATH.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(event, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def enqueue_scenario(scenario: ZoneScenario, now: Optional[datetime] = None) -> Optional[ZoneScenario]:
+    """ZoneScenario 를 큐에 적재(observe). 비활성/중복 시 None. 주문 절대 X.
+
+    같은 (symbol, side, engine) 미해소 시나리오 있으면 재적재 안 함(첫 ts 보존, pullback 패턴).
+    """
+    if not is_scenario_entry_enabled():
+        return None
+    now = now or datetime.now(timezone.utc)
+    scenario.symbol = str(scenario.symbol).upper().strip()
+    scenario.side = str(scenario.side).lower()
+    scenario.enqueue_ts = scenario.enqueue_ts or now.isoformat()
+    scenario.ttl_min = scenario.ttl_min or _ttl_min()
+    scenario.scenario_id = scenario.scenario_id or uuid.uuid4().hex[:12]
+    scenario.state = WATCH
+    scenario.last_transition_ts = now.isoformat()
+    with _cross_process_lock():
+        records = _load()
+        for r in records:
+            if (r.get("symbol") == scenario.symbol and r.get("side") == scenario.side
+                    and r.get("engine") == scenario.engine):
+                return None
+        records.append(scenario.as_dict())
+        if not _save(records):
+            return None
+    _journal({"ts": now.isoformat(), "event": "enqueue", "state": WATCH,
+              "scenario_id": scenario.scenario_id, "decision_id": scenario.decision_id,
+              "symbol": scenario.symbol, "side": scenario.side, "engine": scenario.engine,
+              "enter1": scenario.enter1, "enter2": scenario.enter2,
+              "structural_sl": scenario.structural_sl, "tp": scenario.tp,
+              "trade_style": scenario.trade_style})
+    return scenario
+
+
+def _touched(side: str, mark: float, level: float, from_above: bool) -> bool:
+    """mark 가 level 을 *진입 방향*으로 도달했나. long 진입(지지)=아래로 내려와 터치(mark<=level),
+    short 진입(저항)=위로 올라와 터치(mark>=level). from_above 는 무시(side 가 방향 결정)."""
+    if level <= 0:
+        return False
+    return (mark <= level) if side == "long" else (mark >= level)
+
+
+def _next_state(rec: dict, mark: Optional[float], elapsed_min: float, state_elapsed_min: float = 0.0):
+    """현재 state + mark → (new_state, abort_reason|None). mark 부재 시 TTL 만 검사.
+
+    우선순위: ABORT(invalidated→runaway→expired) > 상태 전진. enter/abort 좌표는 모두 B2 절대좌표.
+    state_elapsed_min = 현 state 진입 후 경과(분) — ENTER_1 leg2 대기창 판정용(Codex S2).
+    """
+    side = rec.get("side", "long")
+    state = rec.get("state", WATCH)
+    ttl = float(rec.get("ttl_min", _ttl_min()))
+    sl = float(rec.get("structural_sl", 0.0))
+    enter1 = float(rec.get("enter1", 0.0))
+    enter2 = rec.get("enter2")
+    target_lo = float(rec.get("target_lo", 0.0))
+    target_hi = float(rec.get("target_hi", 0.0))
+    atr = float(rec.get("atr", 0.0))
+    mark_ok = mark is not None and mark == mark and mark > 0
+
+    # ABORT: SL 돌파(보호반대) = invalidated. mark 있을 때만.
+    if mark_ok and sl > 0:
+        invalidated = (mark <= sl) if side == "long" else (mark >= sl)
+        if invalidated:
+            return ABORT, INVALIDATED
+        # runaway: thesis 반대로 R 배수 달아남(진입 못하고 놓침). enter1 기준 R=|enter1−sl|.
+        r = abs(enter1 - sl)
+        if r > 0:
+            runaway_lvl = (enter1 + _runaway_k() * r) if side == "long" else (enter1 - _runaway_k() * r)
+            ran = (mark >= runaway_lvl) if side == "long" else (mark <= runaway_lvl)
+            if ran and state in (WATCH, APPROACH_CONFIRM):
+                return ABORT, RUNAWAY
+    # TTL: 진입 전(WATCH/APPROACH) 에만 만료 evict(진입 후는 position_monitor 가 관리).
+    if state in (WATCH, APPROACH_CONFIRM) and elapsed_min >= ttl:
+        return ABORT, EXPIRED
+
+    if not mark_ok:
+        return state, None  # mark 부재 → TTL 외 전진 없음
+
+    # 상태 전진
+    if state == WATCH:
+        # target zone 근접: band 까지 거리 ≤ k·ATR.
+        if atr > 0 and target_lo > 0 and target_hi > 0:
+            dist = max(0.0, (target_lo - mark) if mark < target_lo else (mark - target_hi) if mark > target_hi else 0.0)
+            if dist <= _approach_k() * atr:
+                return APPROACH_CONFIRM, None
+    elif state == APPROACH_CONFIRM:
+        # P0: mark 가 enter1 터치 → ENTER_1. (P4 가 여기 approach==thesis 게이트 추가.)
+        if _touched(side, mark, enter1, from_above=(side == "long")):
+            return ENTER_1, None
+    elif state == ENTER_1:
+        # 2차: enter2(더 깊은 zone) 터치 → ENTER_2. enter2 미터치면 leg2 대기창 동안 ENTER_1 유지
+        # (Codex S2: 즉시 MANAGE 면 2차 영영 못 침). 대기창 만료 OR enter2 없음 → single-leg MANAGE.
+        if enter2 is not None and float(enter2) > 0 and _touched(side, mark, float(enter2), from_above=(side == "long")):
+            return ENTER_2, None
+        if enter2 is None or float(enter2) <= 0 or state_elapsed_min >= _leg2_window_min():
+            return MANAGE, None   # single-leg 또는 leg2 대기창 만료 → 관리 인계
+        return state, None        # leg2 대기창 내 — ENTER_1 유지(enter2 도달 기다림)
+    elif state == ENTER_2:
+        return MANAGE, None
+    return state, None
+
+
+def evaluate_scenario_pass(mark_price_fn: Callable[[str], Optional[float]],
+                           now: Optional[datetime] = None,
+                           fire_fn: Optional[Callable[[dict, str, float], None]] = None) -> List[dict]:
+    """큐의 각 시나리오를 현재 mark 로 1-pass 전이. 전이/해소 transition 리스트 반환(journal).
+
+    fire_fn(rec, leg, mark): ENTER_1/ENTER_2 진입 발주(P5, enforce). **P0 은 fire_fn=None=would_fire
+    journal 만(주문 0)**. is_scenario_execute_enabled() *그리고* fire_fn 제공 시에만 호출.
+    MANAGE/ABORT = terminal(evict). save 실패 시 transition 미커밋(이중카운트 차단). 진입 전이는
+    journal 'transition' 이벤트 의무 → 'why entered/aborted' 재구성(Codex D축).
+    """
+    if not is_scenario_entry_enabled():
+        return []
+    now = now or datetime.now(timezone.utc)
+    can_fire = is_scenario_execute_enabled() and fire_fn is not None
+    transitions: List[dict] = []
+    with _cross_process_lock():
+        records = _load()
+        survivors: List[dict] = []
+        for r in records:
+            # Codex S2: record-level corrupt(ttl/sl/enter1 가 None/문자열 등)가 watcher 전체를
+            # 터뜨리지 않게 per-record 격리 — 손상 record 는 corrupt evict(immortal 차단).
+            try:
+                enq = _parse_ts(r.get("enqueue_ts", ""))
+                ttl = float(r.get("ttl_min", _ttl_min()) or _ttl_min())
+                elapsed_min = ((now - enq).total_seconds() / 60.0) if enq else (ttl + 1.0)
+                st = _parse_ts(r.get("last_transition_ts", "")) or enq
+                state_elapsed_min = ((now - st).total_seconds() / 60.0) if st else elapsed_min
+                mark = None
+                try:
+                    mark = mark_price_fn(r.get("symbol", ""))
+                except Exception:  # noqa: BLE001 — mark 조회 실패 None
+                    mark = None
+                old_state = r.get("state", WATCH)
+                new_state, abort_reason = _next_state(r, mark, elapsed_min, state_elapsed_min)
+            except (TypeError, ValueError):
+                transitions.append({"ts": now.isoformat(), "event": "transition",
+                                    "scenario_id": r.get("scenario_id", ""),
+                                    "decision_id": r.get("decision_id", ""),
+                                    "symbol": r.get("symbol"), "from": r.get("state"),
+                                    "to": ABORT, "reason": "corrupt", "fired": False})
+                continue   # corrupt record evict(survivor 미추가)
+            if new_state == old_state:
+                survivors.append(r)
+                continue
+            # 전이 기록
+            ev = {
+                "ts": now.isoformat(), "event": "transition",
+                "scenario_id": r.get("scenario_id", ""), "decision_id": r.get("decision_id", ""),
+                "symbol": r.get("symbol"), "side": r.get("side"), "engine": r.get("engine"),
+                "from": old_state, "to": new_state, "reason": abort_reason,
+                "mark": mark if (mark is not None and mark == mark) else None,
+                "elapsed_min": round(elapsed_min, 2),
+                "fired": False,
+            }
+            # ENTER 전이 = would_fire(observe) 또는 실발주(P5)
+            if new_state in (ENTER_1, ENTER_2):
+                leg = "leg1" if new_state == ENTER_1 else "leg2"
+                if can_fire:
+                    try:
+                        fire_fn(r, leg, float(mark))
+                        ev["fired"] = True
+                    except Exception as exc:  # noqa: BLE001 — fire 실패는 흡수(다음 pass 재시도 가능)
+                        ev["fire_error"] = str(exc)[:120]
+                ev["leg"] = leg
+            transitions.append(ev)
+            # terminal(MANAGE/ABORT) evict, 그 외 survivor 로 state 갱신
+            r["state"] = new_state
+            r["last_transition_ts"] = now.isoformat()
+            if new_state not in (MANAGE, ABORT):
+                survivors.append(r)
+        if transitions:
+            if not _save(survivors):
+                return []   # save 실패 → 미커밋
+            for ev in transitions:
+                _journal(ev)
+    return transitions
+
+
+def reset_state() -> None:
+    """테스트/모니터링용 — 큐 파일 제거."""
+    with _LOCK:
+        try:
+            if _STATE_PATH.exists():
+                _STATE_PATH.unlink()
+        except OSError:
+            pass
+
+
+__all__ = [
+    "ZoneScenario", "enqueue_scenario", "evaluate_scenario_pass", "reset_state",
+    "is_scenario_entry_enabled", "is_scenario_execute_enabled",
+    "WATCH", "APPROACH_CONFIRM", "ENTER_1", "ENTER_2", "MANAGE", "ABORT",
+    "INVALIDATED", "RUNAWAY", "EXPIRED",
+]

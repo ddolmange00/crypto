@@ -1,0 +1,159 @@
+# ZONE SCENARIO OVERHAUL — 즉발 신호 → zone 사전 시나리오 매매 전면 재설계
+
+> **SSOT for the overhaul (2026-06-12, 주인님 /goal 결심).** §16(`CONFLUENCE_ZONE_DESIGN.md`)이 깐
+> *측정 instrument*를 드디어 **매매 행동**으로 연결한다. §16 = WHERE/QUALITY/DIRECTION 측정. 본 문서 =
+> 그 위에 **진입 시나리오 + 구조 청산 + TF 추세 차등 + 분할 사이징**을 *enforce* 하는 행동층.
+> 멀티에이전트 설계(Workflow `zone-scenario-overhaul-design`) + Codex/GPT 검증으로 갈아엎는다.
+
+## 0. 주인님 결심 (불가침 목표)
+
+> "1~4까지 전부 차근차근 codex·gpt pro·전문 서브에이전트 역할분담으로, 기존엔진 겹치면 좋은점 추출해
+> 합치고, 싹 구현해 기존 시스템 갈아엎자. 큰 성과엔 큰 결심. 지금 이 시스템은 너무 형편없다."
+
+**5년 매매 비전 (불변):**
+1. TF별 지지/저항 **zone(겹침 band)** 을 먼저 그린다.
+2. **분할진입**: zone 도달 시 1차, 더 깊은 zone 도달 시 2차(평단 낮추기).
+3. regime 방향강제 X — **zone 이 방향 결정**(레인지=왕복, 추세=추종). *(DEMOTE soft 로 100%숏 해제 라이브.)*
+4. **구조 청산**: 손절=구조(지지/저항) 너머, 익절=다음 반대 zone. **시간컷·ATR 고정 폐기.**
+5. **사전 시나리오**: 엔진이 진입 *전에* "여기 1차·더 내리면 2차·여기 손절·저 zone 익절"을 미리 짠다.
+6. 저배율 고비중.
+
+## 1. 현 결함 (주인님 지적, 실코드 확인됨)
+
+| # | 결함 | 실상 |
+|---|---|---|
+| ① | 지지선 1차/2차 분할진입 미작동 | ladder(IMP-284/324, leg2=구조지지선) *구현은 됨*, but `CRYPTO_LADDER_EXECUTE` OFF + **PaperBroker 라 2차 resting LIMIT 불가** → single-leg 폴백 |
+| ② | TF 추세 단타/스윙 차등 약함 | threshold_resolver STYLES(scalp/swing) + persona MTF blend *부분* 있으나, "4h=장기→스윙 / 1h=중기 / 15m=단기" 명시 골격 약함 |
+| ③ | 손절/익절 ATR 배수 고정 | base SL/TP = `entry ± k×ATR` 지배. structural_stop = **widen-only**(구조로 *대체* 안 함) |
+| ④ | 엔진=즉발 신호(사전 시나리오 X) | 엔진은 "이번 봉 패턴 충족?" 즉발. MarketScenarioAnalyzer(IMP-201)는 *시장 narrative+가중치*지 진입 실행 시나리오 아님 |
+
+**근본 원인(자기진단):** observe-first 도그마 + paper 제약 → "측정장치 풍년, 행동 OFF". 측정만 하고
+주인님 핵심(zone 시나리오 매매)을 계속 미룸. → **이번 overhaul = 측정장치를 행동으로 연결하되,
+enforce 가능한 건 데이터+codex 후 *실제로 켠다*(미루는 함정 회피).**
+
+## 2. 재사용 토대 (이미 깔린 측정 instrument — 갈아엎되 *이건 살린다*)
+
+| 모듈 | 산출(계약) | overhaul 에서의 역할 |
+|---|---|---|
+| `confluence_zone_map.py` (B2) | `ZoneMap{nearest_support/resistance: Zone{center,lo,hi,density,families,role}}` | **zone 그리기 SSOT** — 시나리오 진입/청산의 가격 band |
+| `entry_quality.py` (B3) | `eqr_room_fav_r`(다음 반대 zone 거리R) | **구조 익절 목표** = 다음 반대 zone |
+| `exit_depth.py` | `tp_vs_structure`(TP 가 구조 너머?) | TP 깊이 보정 |
+| `approach_character.py` (B5) | orderly/panic → hold/break | **방향 판정**(레인지 왕복 vs 추세 돌파) — 5y study 입증 |
+| `position_state.py` | RUNNER/EXHAUSTION | 청산 precedence(추세 트레일 vs 반대 zone 익절) |
+| `structural_stop.py` | 구조 SL(widen-only observe) | → **구조-우선 SL 로 승격** |
+| `leg2_placement.py` | `Leg2Placement{price,strategy,reason}` + `passes_invariants` | **2차 진입 가격 산출**(구조 지지선) |
+| `leg_risk_budget.py` | leg1/leg2 risk 배분 | 분할 사이징 |
+| `multi_timeframe.py`·`threshold_resolver.py`(STYLES) | MTF verdict·style cell | TF 추세 차등 토대 |
+
+## 3. 4축 설계 (Workflow 합성 후 확정 — 현재 골격)
+
+- **축1 진입 시나리오**: 상태머신 `WATCH(zone 접근 대기) → APPROACH_CONFIRM(B5 접근성격) → ENTER_1(1차)
+  → ENTER_2(더 깊은 zone 도달 시 2차 평단) → MANAGE`. 분할 가격 = zone 거리(ATR 아님).
+- **축2 구조 청산**: SL = 반대 zone 너머(structural_stop 구조우선화), 익절 = 다음 반대 zone(B3),
+  시간컷 폐기 → 구조 invalidation 청산. RUNNER=트레일 / 레인지=반대 zone.
+- **축3 TF 추세 차등**: 4h=장기(스윙 방향·zone 우선순위) / 1h=중기(필터) / 15m=단기(타이밍·접근성격).
+- **축4 사이징·분할**: 저배율 고비중 + 1차/2차 risk 배분. conviction = density(B2)×approach(B5)×room(B3).
+
+> ⏳ 엔진 전수 처분(살림/합침/신호흡수/제거) + 의존순 로드맵 = **Workflow 합성 결과로 채움**(§5).
+
+## 4. 안전 불변식 (overhaul 내내 불가침)
+
+1. **실거래 차단** — paper/binance_virtual 데모 전용. mainnet 발주 누수 0.
+2. **기존 안전게이트 보존** — kill_switch·**F3 ALL_BLOCK 보호SL**·no-retreat SL·fee_edge·correlation/heat·dup_guard.
+3. **롤백 플래그** — 모든 행동 변경은 env 플래그(default 안전) + observe→enforce 사다리. 단 *측정만 하고
+   미루는 함정 회피*: 데이터+codex 충족 시 실제로 켠다.
+4. **디버그 가능 결합** — 거대 결합계 한번에 X. 한번에 하나, 격리, 단위 검증.
+5. **codex_required** — signal/risk/execution/learning 변경은 Codex(/GPT) 적대검증 후 완료.
+
+## 5. 엔진 처분 + 구현 로드맵 (Workflow 합성 확정, 2026-06-12)
+
+### 아키텍처 — 2-pass 비동기 상태머신
+즉발 신호 폐기 → **scan-pass(plan 산출/큐잉) ↔ watcher-pass(zone 도달 감지 후 발주)**. 핵심 통찰:
+**측정 instrument(B2/B3/B5/structural_stop/position_state/exit_depth)는 이미 라이브 observe 중**.
+빠진 것은 (1)plan 큐잉 backbone (2)진입 zone 절대좌표를 Position에 persist (3)watcher fire 배선 —
+즉 "새 로직 발명"이 아니라 **"측정된 구조좌표를 진입→관리로 운반 + 상태전이 driver"**.
+**`pullback_queue.py`(watcher-pass+4-outcome 큐)·`leg2_placement`·`leg_risk_budget`를 차용**(재발명 0).
+
+```
+scan-pass:   engine.evaluate→side(방향만) → build_zone_scenario(snapshot,side)
+             → ZoneScenario{enter1=zone경계, enter2=다음깊은zone, sl=structural, tp=반대zone(B3), state=WATCH}
+             → scenario_queue.enqueue (observe=journal만, 주문 X)
+watcher-pass: WATCH ─mark가 zone 근접─▶ APPROACH_CONFIRM ─B5 approach==thesis ∧ touch enter1─▶ ENTER_1(leg1)
+             ENTER_1 ─touch enter2 ∧ SL미돌파─▶ ENTER_2(leg2 평단) ─▶ MANAGE(position_monitor 인계)
+             any ─SL돌파|runaway|TTL─▶ ABORT  (pullback_queue 4-outcome 동형)
+```
+신규 모듈 5: `zone_scenario.py`(순수 planner)·`scenario_queue.py`(영속 driver)·`structural_tp.py`·
+`structural_exit.py` + Position/OrderRequest 4-필드(structural_exit_target/invalidation/density/scenario_basis).
+
+### 38엔진 전수 처분
+| 처분 | 엔진 | 비고 |
+|---|---|---|
+| **zone_core**(side-provider) | TrendPullback, Breakdown | RSI divergence edge 유일 보유 + reversal-aware. zone 시나리오 1차 방향공급 |
+| **merge**(구조 측정 흡수) | WyckoffSpring/UTAD, HTFSwingFailure, AlBrooksSecondEntry | definitive 구조(swing penetration→zone SL widen) |
+| **absorb_signal**(독립진입 박탈→입력) | MomentumBurst·Donchian·Session·FundingFlow / SupportDipLong·FibonacciPullback / FundingContrarian·LSR·CrowdFade·SpotPerpCVD·BasisExtremeFade | zone band/방향/타이밍/conf-weight 입력으로 강등 |
+| **keep**(독립 유지) | LiquidationRecover, FearGreedExtreme + 잔여 10(CVD·FVG·NakedPOC·Elliott·Keltner·LiquidityGap·MaxPain·VWAPBand·VWAPReclaim·VolContraction) | diversity 보존(feedback_signal_diversity) — 잔여 10은 후속 감사 |
+| **retire** | CrowdedSqueeze | edge 중복(Funding+LSR) |
+
+### 로드맵 (의존순, observe-first, 3-플래그 롤백 byte-identical)
+| P | 작업 | 모드 | dep |
+|---|---|---|---|
+| **P0** | `scenario_queue` backbone (즉발신호→큐 분리, pullback_queue 일반화) | observe(큐+journal) | — |
+| **P1** | `zone_scenario` planner + scan-pass 배선 (enter1/2/sl/tp=B2 band 경계, ATR아님) | observe(분포 기록) | P0 |
+| **P2** | watcher-pass 상태전이 + cohort analyzer (fire=no-op) | observe | P1 |
+| **P3** | Position 4-필드 구조좌표 운반 배관 | observe(persist만) | P1 |
+| **P4** | WATCH→APPROACH approach 방향게이트 enforce | **enforce**(cohort n≥30+codex-quant) | P2 |
+| **P5** | ENTER_1/2 실발주 enforce (**분할진입 라이브**) | **enforce**(codex-safety) | P3+P4 |
+| **P6** | **구조 SL/TP enforce**(ATR고정·시간컷 폐기) | **enforce**(codex-safety) | P3+P5 |
+| **P7** | 엔진 흡수 마이그레이션(38→zone-core, 점진 diversity 보존) | 점진 | P5+P6 |
+
+### Open questions (Codex/주인님 결정)
+- 잔여 10엔진(CVD/FVG/NakedPOC/Elliott/Keltner/LiquidityGap/MaxPain/VWAPBand/VWAPReclaim/VolContraction) zone_absorb 후속 감사.
+- WATCH→APPROACH 근접 k·tol_atr_mult = placeholder → 라이브 분포(2차체결률·놓침률)로 결정(하드코딩 금지 0-A).
+- enter2(더 깊은 zone) 도달율 충분한가 — 낮으면 분할이 single-leg 퇴화 → m5_ladder cohort 측정 후 조정.
+- 비동기 cross-process(main vs bot 큐) 디버그가능성 — decision_id join + scenario_transition journal, observe 실측 전 미확정.
+- P5/P6 enforce 전 codex_required = Codex confirmatory 권장(고위험).
+
+### 5b. Codex 독립검증 교정 (2026-06-12, xhigh — Claude 합성 맹점 교정)
+**P0(backbone) 착수 가능 — S0/S1 잔존 0**(observe-only·broker 미import·default no-op·pullback lock/atomic/TTL +
+scenario_id/decision_id/transition journal). 단 **P5/P6 enforce 전 아래 교정 필수**(채택 S1):
+1. **fire_fn = `executor.execute_signal`(full gate path) — `risk_submit` 직행 절대 금지.** duplicate_position_guard·
+   fee_edge·SEQ·low_vol·entry_reprice·maker_guard·trade_logger 가 *전부 executor.execute_signal 내부*(risk_submit
+   은 RiskEngine.evaluate_order 만). watcher 는 fire 시점에 scenario 좌표(enter/sl/tp)+신선 mark 로 executor 재진입.
+   (executor.py:603·1114·1380, risk_submit.py:44)
+2. **scenario source cohort 전파** — trade_log open row 에 source='scenario' 신규 필드 + reconstructor·Kelly cohort
+   분리. 현재 decision_id join 은 attribution 만 도움(cohort 분리 X). 학습오염 차단 위해 P5 전 배관.
+   (trade_logger.py:862·935, position_reconstructor.py:38, kelly_sizing.py:136)
+3. **구조 SL = 별도 계약** — structural_stop 은 widen-only *scan 보정*이지 post-entry 구조 SL 승격 엔진 아님(과장).
+   ENTER_2 는 structural_sl 을 *발주 전 고정*(no-retreat 정합, base.py:250). structural_exit 신규 모듈이 책임.
+4. **watcher ENTER_1/2 = MARKET-only assert** — binance_virtual LIMIT→GTC 경로 존재(binance_virtual.py:1536) →
+   fire 는 MARKET 강제(GTC limit 미사용 = 실거래정책·paper 우회 정합).
+5. **correlation/heat(RiskEngine) ↔ duplicate(executor-only) 둘 다** fire path 통과(설계의 "risk gate 후 전부보존"은
+   부정확 — duplicate 는 executor). → ①(fire=executor) 가 자동 해소.
+
+검증된 재사용(accepted): pullback_queue(4-outcome·fcntl lock·atomic save·decision_id, observe-only)·leg2_placement
+(select/passes_invariants too_close_to_sl)·ZoneMap·bot.py:932 watcher 패턴. 실거래 누수=현재 0(주문 paper/virtual
+demo allowlist, mainnet=공개 GET 읽기전용). Position 4-필드 추가=구조상 가능(소비계약 P3서 증명).
+
+### 5c. P0 구현 완료 + Codex 검증 (2026-06-12)
+✅**P0 `scenario_queue.py`**(commit 대기): ZoneScenario 레코드 + enqueue + evaluate_scenario_pass 상태머신
+(WATCH→APPROACH→ENTER_1→ENTER_2→MANAGE/ABORT) + scenario_transition journal. pullback_queue 패턴 차용
+(fcntl lock·atomic save·TTL evict·dedup). 3-플래그 default OFF=byte-identical. broker 미import. **Codex
+검증: P0 observe S0/S1 잔존 0**(broker 미import·fire_fn None=주문0·execute+fire_fn 둘다일때만 발주·롤백·
+큐무결성 accepted). 적발 S2 교정: ENTER_1 leg2 대기창(즉시 MANAGE→대기 후 MANAGE)·corrupt record evict.
+회귀 4655+(P0 테스트 13).
+
+**⚠️ P5(EXECUTE on) 전 필수(Codex S1 잠복):**
+- **fire_fn 을 `_save()` *후*에 호출**(현재 before — save 실패 시 주문 side-effect만 남고 state 미커밋=
+  중복 재시도). 또는 fire idempotency 가드(decision_id/scenario_id).
+- **fire exception 시 state advance 금지**(현재 ENTER 로 전진 — 실패면 유지·재시도). 
+- fire_fn = **executor.execute_signal**(full gate path, §5b 교정1) — duplicate/fee_edge/SEQ/correlation/heat/
+  kill 재검사. MARKET-only assert. scenario source cohort 전파(§5b 교정2).
+
+> **다음**: P1(zone_scenario planner — build_zone_scenario 가 B2 zone band 경계로 enter1/enter2/sl/tp 산출
+> + scan-pass 배선) → P2(watcher-pass cohort) → P3(Position 좌표 운반) → P4~P6(enforce 사다리).
+
+### 오케스트레이션 역할분담
+- **Claude 서브에이전트(Explore/general)**: 엔진 전수 감사·다관점 설계·병렬 구현(넓이·속도).
+- **Codex(gpt-5.5)**: 설계·구현 적대검증(독립 맹점)·안전감사(codex_required).
+- **GPT Pro 구조감사(xhigh)**: 아키텍처 오염·SSOT 침식·계약 드리프트.
+- **메인 Claude**: 구현 책임 + 합성 + 오케스트레이션.
