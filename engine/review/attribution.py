@@ -87,7 +87,10 @@ def attribute_loss(decision: dict, *, calc_error_min: float = _CALC_ERROR_MIN) -
     return {"mode": mode, "chosen_strength": round(float(s), 4), "weak_conditions": weak}
 
 
-def _matches(decision: dict, pos: Any, *, price_tol: float, ts_window_sec: float) -> bool:
+def _matches(
+    decision: dict, pos: Any, *,
+    price_tol: float, ts_lookback_sec: float, ts_future_grace_sec: float,
+) -> bool:
     if decision.get("symbol") != getattr(pos, "symbol", None):
         return False
     if (decision.get("chosen_engine") or "") != (getattr(pos, "signal", "") or ""):
@@ -101,7 +104,23 @@ def _matches(decision: dict, pos: Any, *, price_tol: float, ts_window_sec: float
     dts, pts = _parse_ts(decision.get("ts", "")), _parse_ts(getattr(pos, "open_ts", ""))
     if dts is None or pts is None:
         return False
-    return abs((dts - pts).total_seconds()) <= ts_window_sec
+    # 인과창(asymmetric): decision 은 체결 *이전*(또는 clock-skew grace 내)이어야 매칭.
+    # signed = (open_ts - decision_ts) > 0 → decision 이 체결 이전(정상). 체결 後 로깅된 미래
+    # decision(signed < -grace) 매칭 = 측정 lookahead → 차단(confidence_calibration 와 동일 가드).
+    signed = (pts - dts).total_seconds()
+    return -ts_future_grace_sec <= signed <= ts_lookback_sec
+
+
+def _build_link(decision: dict, pos: Any) -> dict:
+    return {
+        "decision": decision,
+        "symbol": getattr(pos, "symbol", ""),
+        "engine": getattr(pos, "signal", ""),
+        "conviction": float(decision.get("conviction", 0.0) or 0.0),
+        "outcome": getattr(pos, "outcome", ""),
+        "net_pnl": float(getattr(pos, "net_pnl", 0.0) or 0.0),
+        "r_multiple_net": getattr(pos, "r_multiple_net", None),
+    }
 
 
 def link_decisions_to_outcomes(
@@ -109,26 +128,61 @@ def link_decisions_to_outcomes(
     positions: List[Any],
     *,
     price_tol: float = 0.003,
-    ts_window_sec: float = 900.0,
+    ts_lookback_sec: float = 900.0,
+    ts_future_grace_sec: float = 2.0,
+    opener_decision_ids: Optional[Dict[str, str]] = None,
 ) -> dict:
-    """보수적 유니크 매칭. 모호(0/2+)는 미링크. Returns {linked, n_unlinked_positions}."""
+    """EXACT(decision_id) 우선 + FUZZY(인과창) fallback. 모호(0/2+)는 미링크.
+
+    confidence_calibration.join_predictions_to_outcomes 의 2-pass 패턴 이식(learning_loop §6):
+    ① **측정 lookahead 차단** — fuzzy 가 대칭 abs() 대신 인과창(decision 은 체결 이전만) 사용.
+    ② **권위키(decision_id) 우선** — opener_id→decision_id 가 있으면 EXACT 만 시도, 실패해도
+       fuzzy 로 *다른* decision 에 오배정하지 않고 미링크(audit S1: 오배정 차단).
+    Returns {linked, n_unlinked_positions}.
+    """
+    omap = opener_decision_ids or {}
+    by_id: Dict[str, dict] = {}
+    for d in decisions:
+        did = d.get("decision_id")
+        if did and str(did) not in by_id:
+            by_id[str(did)] = d
+
     linked: List[dict] = []
     unlinked = 0
+    used_ids: set = set()
+    pending: List[Any] = []
+
+    # ── pass 1: EXACT (opener_id → decision_id) ──
     for pos in positions:
-        cands = [d for d in decisions if _matches(d, pos, price_tol=price_tol, ts_window_sec=ts_window_sec)]
+        did = omap.get(str(getattr(pos, "opener_id", "") or ""))
+        if did:
+            # 권위키 보유 opener: EXACT 만(by_id 부재/중복소비면 미링크 — fuzzy 오배정 금지).
+            if did in by_id and did not in used_ids:
+                used_ids.add(did)
+                linked.append(_build_link(by_id[did], pos))
+            else:
+                unlinked += 1
+        else:
+            pending.append(pos)   # decision_id 없는 레거시(IMP-280 이전) opener → fuzzy 후보
+
+    # ── pass 2: FUZZY fallback (레거시 opener 만, 보수적 유니크 매칭 + 1:1 소비) ──
+    # 1:1 소비(used_fuzzy): 한 decision 이 여러 legacy position 에 재링크되어 conviction 통계가
+    # 이중카운트되는 것 차단(confidence_calibration 패턴, Codex S2). 입력순=reconstruct 결정론.
+    used_fuzzy: set = set()
+    for pos in pending:
+        cands = [
+            d for d in decisions
+            if str(d.get("decision_id") or "") not in used_ids   # exact 에 이미 소비된 decision 제외
+            and id(d) not in used_fuzzy                           # fuzzy 에 이미 소비된 decision 제외
+            and _matches(d, pos, price_tol=price_tol,
+                         ts_lookback_sec=ts_lookback_sec,
+                         ts_future_grace_sec=ts_future_grace_sec)
+        ]
         if len(cands) != 1:
             unlinked += 1            # 0개 or 2개+ → 추측 안 함
             continue
-        d = cands[0]
-        linked.append({
-            "decision": d,
-            "symbol": getattr(pos, "symbol", ""),
-            "engine": getattr(pos, "signal", ""),
-            "conviction": float(d.get("conviction", 0.0) or 0.0),
-            "outcome": getattr(pos, "outcome", ""),
-            "net_pnl": float(getattr(pos, "net_pnl", 0.0) or 0.0),
-            "r_multiple_net": getattr(pos, "r_multiple_net", None),
-        })
+        linked.append(_build_link(cands[0], pos))
+        used_fuzzy.add(id(cands[0]))
     return {"linked": linked, "n_unlinked_positions": unlinked}
 
 
@@ -157,9 +211,14 @@ def conviction_outcome_stats(linked: List[dict], *, tiers=(0.6, 1.0, 1.5)) -> di
     return out
 
 
-def attribution_report(decisions: List[dict], positions: List[Any]) -> dict:
+def attribution_report(
+    decisions: List[dict], positions: List[Any], *,
+    opener_decision_ids: Optional[Dict[str, str]] = None,
+) -> dict:
     """종합: conviction 검증 + 패배 2분류 + 엔진별. (자가발전 Loop C/D 입력)."""
-    link = link_decisions_to_outcomes(decisions, positions)
+    link = link_decisions_to_outcomes(
+        decisions, positions, opener_decision_ids=opener_decision_ids,
+    )
     linked = link["linked"]
     loss_modes: Counter = Counter()
     losses_detail: List[dict] = []
@@ -191,7 +250,8 @@ def run_attribution(
     import json
     from pathlib import Path
 
-    from engine.review.position_reconstructor import reconstruct_positions
+    from engine.review.position_reconstructor import build_learning_positions
+    from engine.review.confidence_calibration import build_opener_decision_ids
     from engine.review.ledger_venue import resolve_active_venue, PROJECT_ENV_PATH
 
     dpath = Path(decisions_path or "/Users/ljm/CRYPTO_PROJECT/data/entry_decisions.jsonl")
@@ -214,9 +274,14 @@ def run_attribution(
             trades = raw if isinstance(raw, list) else []
         except (OSError, json.JSONDecodeError):
             trades = []
-    positions = reconstruct_positions(trades, venue=resolve_active_venue(PROJECT_ENV_PATH)).positions
+    # 학습 SSOT(IMP-347/337/372): venue 필터 + fill-artifact guard(entry-stale fake-win·
+    # fill-divergence 제외) 경유 — bare reconstruct 가 우회하던 학습오염 차단(learning_loop §6).
+    venue = resolve_active_venue(PROJECT_ENV_PATH)
+    positions = build_learning_positions(trades, venue=venue, apply_fill_guard=True)
 
-    return attribution_report(decisions, positions)
+    return attribution_report(
+        decisions, positions, opener_decision_ids=build_opener_decision_ids(trades),
+    )
 
 
 __all__ = [

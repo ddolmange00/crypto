@@ -108,12 +108,19 @@ def _derive_recommendations(engine_cells: dict, attribution: dict) -> List[Recom
 
 def build_weekly_review(trades: List[dict], decisions: List[dict]) -> WeeklyReview:
     from engine.review.attribution import attribution_report
-    from engine.review.position_reconstructor import clean_stats_by_cell, reconstruct_positions
+    from engine.review.position_reconstructor import clean_stats_by_cell, build_learning_positions
+    from engine.review.confidence_calibration import build_opener_decision_ids
     from engine.review.ledger_venue import resolve_active_venue, PROJECT_ENV_PATH
 
-    positions = reconstruct_positions(trades, venue=resolve_active_venue(PROJECT_ENV_PATH)).positions
+    # 학습 SSOT(IMP-347/337/372): fill-artifact guard 경유 — bare reconstruct 가 우회하던
+    # entry-stale fake-win·fill-divergence 오염을 attribution·conviction·engine_net_r 입력에서 차단.
+    positions = build_learning_positions(
+        trades, venue=resolve_active_venue(PROJECT_ENV_PATH), apply_fill_guard=True,
+    )
     cells = clean_stats_by_cell(positions, by_regime=False)
-    attribution = attribution_report(decisions, positions)
+    attribution = attribution_report(
+        decisions, positions, opener_decision_ids=build_opener_decision_ids(trades),
+    )
     engine_net_r = {k: v.get("avg_net_r") for k, v in cells.items()}
     return WeeklyReview(
         n_positions=len(positions),
