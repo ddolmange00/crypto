@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import asdict, dataclass
 from typing import Mapping, Optional, Tuple
@@ -58,6 +59,31 @@ class CryptoAnalysisReport:
             "block_short": self.block_short,
             "reasons": list(self.reasons),
         }
+
+
+logger = logging.getLogger(__name__)
+
+
+def _log_regime_direction_block(symbol: str, regime, suppressed_side: str) -> None:
+    """B1 키스톤 observe (2026-06-11, §16): regime이 방향을 HARD-BLOCK(bear→block_long /
+    bull→block_short, confluence.py 장세정책)하는 빈도·맥락 계측. **행동 불변**(block 은 그대로) —
+    logger 만 추가. 이게 ~100% 숏의 코드근본(모든 zone/approach 게이트 상류서 방향강제)이라, demote
+    (soft prior화) 전에 "얼마나·어느 regime서 어느 방향을 죽이나"를 데이터로 확정한다. support-long 은
+    하락장도 +EV(+0.315%, support_bounce_study)라 blanket bear→block_long 은 EV 누수 의심.
+    analyzer=scripts/analyze_regime_direction_block.py. demote(soft prior)는 cohort+Codex 후 별도 enforce.
+    """
+    if os.getenv("CRYPTO_REGIME_DIRECTION_BLOCK_OBSERVE", "1").strip().lower() in (
+        "0", "false", "no", "off", ""
+    ):
+        return
+    try:
+        logger.info(
+            "regime_direction_block symbol=%s regime=%s conf=%s suppressed=%s",
+            symbol or "?", getattr(regime, "regime", "?"),
+            getattr(regime, "confidence", "?"), suppressed_side,
+        )
+    except Exception:  # noqa: BLE001 — additive observe, 실패해도 분석 흐름 무영향
+        pass
 
 
 def analyze_snapshot(snapshot: object) -> CryptoAnalysisReport:
@@ -299,8 +325,10 @@ def analyze_snapshot(snapshot: object) -> CryptoAnalysisReport:
     # - range → 양방향 허용 (기존 그대로)
     if regime.regime == REGIME_BULL and regime.confidence in ("high", "medium"):
         block_short = True
+        _log_regime_direction_block(symbol, regime, "short")   # B1 observe (행동 불변)
     elif regime.regime == REGIME_BEAR and regime.confidence in ("high", "medium"):
         block_long = True
+        _log_regime_direction_block(symbol, regime, "long")    # B1 observe (행동 불변 — 100%숏 근본 계측)
 
     # block_entry는 양방향 모두 막힐 때만 True (하위 호환)
     block_entry = block_long and block_short
