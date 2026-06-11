@@ -155,6 +155,24 @@ def test_by_approach_stratify(tmp_path):
     assert ba["misaligned"]["reach_rate"] == 0.0
 
 
+def test_runaway_breakdown_born_vs_drift(tmp_path):
+    # 진단: runaway 가 enqueue 후 <2분(born=도달불가) vs >=2분(drift=달아남) 분류.
+    recs = [
+        {"event": "enqueue", "scenario_id": "b1", "decision_id": "d1", "symbol": "BTCUSDT",
+         "side": "long", "engine": "X", "density": 2, "room_sufficient": True, "room_fav_r": 1.0},
+        {"event": "transition", "scenario_id": "b1", "from": "WATCH", "to": "ABORT",
+         "reason": "runaway", "elapsed_min": 0.3},   # born
+        {"event": "enqueue", "scenario_id": "d2", "decision_id": "d2", "symbol": "ETHUSDT",
+         "side": "long", "engine": "X", "density": 2, "room_sufficient": True, "room_fav_r": 1.0},
+        {"event": "transition", "scenario_id": "d2", "from": "WATCH", "to": "ABORT",
+         "reason": "runaway", "elapsed_min": 15.0},   # drift
+    ]
+    res = a.analyze(_write(tmp_path, recs), venue="paper", min_n=1)
+    rb = res["runaway_breakdown"]
+    assert rb["born"] == 1 and rb["drift"] == 1
+    assert rb["born_pct"] == 0.5
+
+
 def test_empty_journal_insufficient(tmp_path):
     p = tmp_path / "empty.jsonl"
     p.write_text("", encoding="utf-8")

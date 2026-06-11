@@ -106,6 +106,17 @@ watcher-pass: WATCH ─mark가 zone 근접─▶ APPROACH_CONFIRM ─B5 approach
 | **P6** | **구조 SL/TP enforce**(ATR고정·시간컷 폐기) | **enforce**(codex-safety) | P3+P5 |
 | **P7** | 엔진 흡수 마이그레이션(38→zone-core, 점진 diversity 보존) | 점진 | P5+P6 |
 
+### ⚠️ 라이브 관측 핵심발견 (2026-06-12, P0-P4-observe 가동 ~2h, n_terminal=118) — **설계 분기**
+**reach_rate 0.093 (zone 도달 9%) · aborted_runaway 90% 중 born_pct 0.963.** 즉 runaway 의 96%가 WATCH 에서
+<2분(median 20s) 즉시 발화 = **신호 발화가격이 이미 `enter1 + runaway_k·R` 너머라 zone 풀백진입이 도달불가
+('born-runaway')**. '풀백이 안 온 시장현상'이 아니라 **planner 가 momentum 신호(LiquidityGap short reach 2%,
+FearGreed long reach 9%)에 *먼 구조 zone*(>1.5R 풀백)을 진입좌표로 배정한 결과**. runaway 가드는 정상(먼 진입
+거부) — 드러난 건 *zone 풀백-진입 모델이 현 신호 대부분에 부적합*(신호가 zone 에서 이미 떠난 중에 발화).
+→ **설계 분기(주인님 결정 필요, directional)**: ⓐ entry-reachability filter(현재가 대비 진입 zone 이 X·R 이내일 때만
+enqueue) ⓑ engine-eligibility(zone-entry 는 mean-reversion/지지반등 엔진에만, momentum/breakout 은 즉발 유지) ⓒ
+runaway_k 완화. **셋 다 overhaul 적용범위를 재정의** → auto-구현 안 함(통보+결정 대기). 진단=`analyze_scenario_cohort.py`
+runaway_breakdown. (born/drift 분류 baked-in, 재현가능.)
+
 ### Open questions (Codex/주인님 결정)
 - 잔여 10엔진(CVD/FVG/NakedPOC/Elliott/Keltner/LiquidityGap/MaxPain/VWAPBand/VWAPReclaim/VolContraction) zone_absorb 후속 감사.
 - WATCH→APPROACH 근접 k·tol_atr_mult = placeholder → 라이브 분포(2차체결률·놓침률)로 결정(하드코딩 금지 0-A).

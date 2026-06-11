@@ -108,6 +108,26 @@ def _approach_aligned(sc) -> str:
     return "unknown"
 
 
+_BORN_RUNAWAY_MAX_MIN = 2.0   # runaway 가 enqueue 후 <2분(=1~2 watcher pass) = born-unreachable
+
+
+def _runaway_kind(sc) -> Optional[str]:
+    """aborted_runaway 시나리오의 runaway 전이가 'born'(enqueue 시 이미 runaway 너머=진입 도달불가)인지
+    'drift'(enqueue 후 가격이 thesis 방향으로 달아남)인지. runaway 아니면 None.
+
+    근본(라이브 진단 2026-06-12): runaway 의 96%가 WATCH 에서 <2분 즉시 발화 = 신호 발화가격이 이미
+    enter1+runaway_k·R 너머라 zone 풀백진입이 도달불가('born'). 이건 planner 가 momentum 신호에
+    구조 zone(먼 풀백)을 배정한 결과지 '풀백이 안 온' 시장현상 아님 — 설계 분기(reachability filter).
+    """
+    for t in sc["transitions"]:
+        if t.get("to") == "ABORT" and t.get("reason") == "runaway":
+            el = t.get("elapsed_min")
+            if not isinstance(el, (int, float)):
+                return "drift"
+            return "born" if el < _BORN_RUNAWAY_MAX_MIN else "drift"
+    return None
+
+
 def _outcome(sc) -> str:
     """시나리오 terminal outcome. terminal transition 없으면 'open'.
 
@@ -187,6 +207,7 @@ def analyze(journal: Path = JOURNAL, venue: str = "paper", min_n: int = 30):
     by_room = defaultdict(Counter)          # room_sufficient -> outcome
     by_density = defaultdict(Counter)       # density bucket -> outcome
     by_approach = defaultdict(Counter)      # P4: thesis_aligned(aligned/misaligned/unknown) -> outcome
+    runaway_kinds = Counter()               # born(도달불가) vs drift(달아남) — 진단(설계 reachability)
     # 병행 baseline net-R: scenario 가 zone 도달했나 vs abort 했나로 즉시진입 net-R 분리
     netr_reached, netr_aborted = [], []
 
@@ -194,6 +215,9 @@ def analyze(journal: Path = JOURNAL, venue: str = "paper", min_n: int = 30):
         meta = sc["meta"]
         oc = _outcome(sc)
         overall[oc] += 1
+        _rk = _runaway_kind(sc)
+        if _rk is not None:
+            runaway_kinds[_rk] += 1
         eng = meta.get("engine") or "?"
         side = meta.get("side") or "?"
         by_cohort[f"{eng}|{side}"][oc] += 1
@@ -238,6 +262,15 @@ def analyze(journal: Path = JOURNAL, venue: str = "paper", min_n: int = 30):
         "by_room": _cohort_dict(by_room),
         "by_density": _cohort_dict(by_density),
         "by_approach": _cohort_dict(by_approach),   # P4: thesis_aligned reach_rate 변별(enforce 선결)
+        "runaway_breakdown": {                        # 진단: born(진입 도달불가) vs drift(달아남)
+            "born": runaway_kinds.get("born", 0),
+            "drift": runaway_kinds.get("drift", 0),
+            "born_pct": (round(runaway_kinds.get("born", 0) / sum(runaway_kinds.values()), 3)
+                         if runaway_kinds else None),
+            "note": "born=enqueue 시 가격이 이미 enter1+runaway_k·R 너머(zone 풀백진입 도달불가) — "
+                    "planner 가 momentum 신호에 먼 구조 zone 배정한 결과. 높으면 reachability filter "
+                    "/ engine-eligibility 설계 분기 필요(주인님 결정). drift=enqueue 후 thesis 방향 이탈.",
+        },
         "parallel_baseline_netr": {
             "reached_mean_R": _mean(netr_reached),
             "reached_n": len(netr_reached),
@@ -282,6 +315,9 @@ def main(argv=None):
     print("  by cohort (engine|side):")
     for k, d in sorted(res["by_cohort"].items(), key=lambda kv: -kv[1]["n"]):
         print(f"    {k}: n={d['n']} reach_rate={d['reach_rate']} counts={d['counts']}")
+    rb = res["runaway_breakdown"]
+    print(f"  runaway breakdown: born={rb['born']} drift={rb['drift']} born_pct={rb['born_pct']} "
+          f"(born=진입 도달불가/먼 zone)")
     pb = res["parallel_baseline_netr"]
     print(f"  parallel baseline net-R: reached={pb['reached_mean_R']}(n={pb['reached_n']}) "
           f"aborted={pb['aborted_mean_R']}(n={pb['aborted_n']})")
