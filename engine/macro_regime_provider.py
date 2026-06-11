@@ -37,6 +37,8 @@ import os
 import threading
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -63,6 +65,34 @@ class MacroRegimeSnapshot:
 _LOCK = threading.RLock()
 _CACHE: Optional[MacroRegimeSnapshot] = None
 _US_CLIENT = None  # lazily-built shared USMarketClient (5min 하위 캐시 재사용)
+_LAST_REGIME = ""  # 직전 *emit* 된 risk_regime (전이 observe 로깅 기준, _LOCK 보호)
+
+
+def _utc_now() -> datetime:
+    """dwell 히스테리시스 기준 wall-clock (테스트 주입용 — monkeypatch 가능).
+
+    캐시 TTL 은 time.monotonic() 인데 RegimeStateStore dwell 은 wall-clock(ISO) 이므로
+    둘을 섞지 않게 dwell 에는 항상 이 함수의 wall-clock 을 쓴다(시계 desync 차단).
+    """
+    return datetime.now(timezone.utc)
+
+
+def _hysteresis_min() -> int:
+    """R4-② dwell-time(분). default 0 = OFF(byte-identical 원시 라벨). 음수/오입력 → 0."""
+    raw = os.getenv("CRYPTO_MACRO_REGIME_HYSTERESIS_MIN")
+    if raw is None or raw.strip() == "":
+        return 0
+    try:
+        return max(0, int(float(raw)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _hysteresis_store_path() -> Path:
+    raw = os.getenv("CRYPTO_MACRO_REGIME_HYSTERESIS_PATH")
+    if raw:
+        return Path(raw)
+    return Path("/Users/ljm/CRYPTO_PROJECT/data/regime_state/_macro.json")
 
 
 def _resolve_enabled() -> bool:
@@ -108,7 +138,7 @@ def get_macro_regime(force_refresh: bool = False) -> MacroRegimeSnapshot:
     캐시 TTL 내면 캐시 반환. 만료/``force_refresh`` 시 1회 재산출(RLock).
     플래그 OFF → "neutral" 고정. compute 실패/이상값 → "neutral" 폴백(미캐시).
     """
-    global _CACHE
+    global _CACHE, _LAST_REGIME
     if not _resolve_enabled():
         return _neutral_snapshot(source="disabled")
 
@@ -143,10 +173,51 @@ def get_macro_regime(force_refresh: bool = False) -> MacroRegimeSnapshot:
             return snap
 
         source = str((result or {}).get("source", "live"))
+        reasons = tuple((result or {}).get("reasons", ()) or ())
+
+        # R4-② macro regime 히스테리시스 (2026-06-11): 원시 _classify_risk_regime 은 hard-threshold
+        # (VIX≥25·SPX≤-1%·SPX≥0.5&VIX≤16 등, macro_bias.py:151-176)라 입력이 경계를 진동하면
+        # OFF↔NEUTRAL↔ON whipsaw → preset(regime_preset_selector)·threshold cell(threshold_resolver)
+        # 이 인접 스캔마다 교란된다. dwell-time 보류(기존 RegimeStateStore 재사용)로 평활:
+        # CRYPTO_MACRO_REGIME_HYSTERESIS_MIN(분) >0 이면 min_duration 내 반대 flip 보류(직전 라벨 유지),
+        # default 0=OFF → 원시 라벨 그대로(byte-identical). dwell 은 wall-clock(_utc_now), 캐시 TTL 은
+        # monotonic — 의도적 분리(시계 desync 차단). 평활 실패는 원시 라벨 fail-soft(행동 보존).
+        # 관측(항상, byte-identical): emit 라벨 *전이* 시 logger 기록 → flip-rate cohort
+        # (scripts/analyze_macro_regime_transitions.py). enforce(HYSTERESIS_MIN>0)는 cohort+Codex 후.
+        emit_upper = rr_upper
+        hyst_min = _hysteresis_min()
+        # degraded(데이터 일시중단 → transient NEUTRAL)는 dwell/전이에서 제외: 평활은 classifier
+        # whipsaw(live 결과)만 대상이고, 데이터 outage 가 dwell 상태를 오염(NEUTRAL pin)하면 안 된다.
+        if source != "degraded":
+            if hyst_min > 0:
+                try:
+                    from engine.state.regime_state import RegimeStateStore
+                    store = RegimeStateStore(_hysteresis_store_path(), min_duration_minutes=hyst_min)
+                    rec = store.propose(
+                        rr_upper, reason=(";".join(reasons) or "macro"), now=_utc_now())
+                    if rec.name in _VALID_UPPER:
+                        emit_upper = rec.name
+                    if emit_upper != rr_upper:
+                        logger.info(
+                            "[macro_regime] hysteresis held raw=%s emit=%s (dwell %dm)",
+                            rr_upper, emit_upper, hyst_min,
+                        )
+                except Exception as exc:  # noqa: BLE001 — 평활 실패=원시 라벨 fail-soft(행동 보존)
+                    logger.debug("[macro_regime] hysteresis propose failed: %s", exc)
+                    emit_upper = rr_upper
+
+            if emit_upper != _LAST_REGIME:
+                logger.info(
+                    "macro_regime_transition from=%s to=%s raw=%s hyst=%dm reasons=%s",
+                    _LAST_REGIME or "INIT", emit_upper, rr_upper, hyst_min,
+                    "|".join(reasons) or "-",
+                )
+                _LAST_REGIME = emit_upper
+
         snap = MacroRegimeSnapshot(
-            risk_regime=rr_upper,
-            threshold_regime=rr_upper.lower(),
-            reasons=tuple((result or {}).get("reasons", ()) or ()),
+            risk_regime=emit_upper,
+            threshold_regime=emit_upper.lower(),
+            reasons=reasons,
             source=source,
             as_of=time.monotonic(),
             error=None,
@@ -167,9 +238,10 @@ def reset_cache() -> None:
     (regime 재산출 시 같은 macro 입력 재사용 = scan-cycle 동일성에 유리). 외부 데이터
     강제 refetch 가 필요한 경우는 USMarketClient 를 직접 다뤄야 한다(이 함수 범위 밖).
     """
-    global _CACHE
+    global _CACHE, _LAST_REGIME
     with _LOCK:
         _CACHE = None
+        _LAST_REGIME = ""
 
 
 __all__ = ("MacroRegimeSnapshot", "get_macro_regime", "reset_cache")
