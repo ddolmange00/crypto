@@ -132,6 +132,6 @@ def test_lsr_percentile_failsoft_on_malformed(monkeypatch):
     # malformed row(문자열/None 혼입) → 해당 row skip, 정상 row 만으로 percentile (예외 X)
     good = _lsr_hist_rows(list(range(1, 41)))
     bad = ["oops", None, {"longShortRatio": "nan"}] + good
-    with patch.object(client, "_get", return_value=bad):
-        client2 = BinanceLiveClient(cache_ttl_seconds=60)
+    client2 = BinanceLiveClient(cache_ttl_seconds=60)
+    with patch.object(client2, "_get", return_value=bad):
         assert client2.get_long_short_ratio_percentile("ETHUSDT", 40.0) == 100.0

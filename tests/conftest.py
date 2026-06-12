@@ -51,6 +51,25 @@ def _isolate_ai_native_persistent_logs(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_ai_native_proposal_staleness_in_tests(monkeypatch):
+    """P3 (2026-06-12) env 격리 — `.env` 의 `CRYPTO_AINC_PROPOSAL_MAX_AGE_SEC=45`
+    (staleness window widen)이 import bot 의 load_dotenv(override=True) 로 os.environ 에
+    누출되면, orchestrator.apply_proposal 의 widen 가드(_proposal_max_age_sec()>15)가
+    활성화돼 current_price 미주입 단위테스트가 'no_live_price' 로 stale-drop(return None)
+    된다. 실사례: test_imp208_orchestrator.py::test_orchestrator_kill_switch_blocks 가
+    bot-import 테스트 뒤에 돌면 evaluate_position 이 kill_switch 단계 도달 전 None 반환 →
+    `result.reason` AttributeError(격리 단독 실행 시엔 PASS = 전형적 env-leak flaky).
+
+    코드 default(미설정 → 15 = byte-identical no-op widen) 로 복귀시킨다. widen/stale-price
+    재검증 자체 동작은 test_p3_llm_recovery.py 가 monkeypatch.setenv 로 명시 검증(test body
+    setenv 가 autouse 뒤에 실행되므로 우선). 다른 ~25개 CRYPTO_* 격리 픽스처와 동일한 hole
+    방지 — staleness window family(max_age + price_drift_cap) 둘 다 격리.
+    """
+    monkeypatch.delenv("CRYPTO_AINC_PROPOSAL_MAX_AGE_SEC", raising=False)
+    monkeypatch.delenv("CRYPTO_AINC_PROPOSAL_PRICE_DRIFT_CAP", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_divergence_baseline(monkeypatch, tmp_path):
     """A5 (2026-06-07) — 괴리 baseline 영속 파일을 per-test tmp 로 격리 + 싱글톤 리셋.
 
