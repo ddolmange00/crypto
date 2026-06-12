@@ -85,13 +85,15 @@ ENGINE_INSUFFICIENT = "insufficient"  # 표본 부족 → 미추적
 
 # ── env ─────────────────────────────────────────────────────────────────────
 def is_eligibility_observe_enabled() -> bool:
-    """진입 ctx 에 eligibility verdict 관측 기록 ON/OFF. **기본 OFF**(byte-identical) — 신규 관측층.
+    """진입 ctx 에 eligibility verdict 관측 기록 ON/OFF. **기본 ON**(record-only, 검증완료 관측층).
 
-    env ``CRYPTO_ENGINE_ELIGIBILITY_OBSERVE_ENABLED``. =1 켜면 ``engine_profile._build_decision_context``
-    가 진입 ctx 에 elig_verdict/elig_basis/elig_engine_net_r/elig_strength 를 기록(forward 감사 trail).
-    행동 무변경(어떤 소비자도 이 키를 읽지 않음 — regime_verdict 와 동일). default OFF = 기존 동작 동일.
+    env ``CRYPTO_ENGINE_ELIGIBILITY_OBSERVE_ENABLED``(미설정=ON). ``engine_profile._build_decision_context``
+    가 진입 ctx 에 elig_verdict/elig_basis/elig_engine_net_r/elig_strength 를 기록(forward 감사 trail —
+    *진입 시점 판정 영구 보존*, 맵 갱신돼도 과거 verdict 불변 = 진짜 forward OOS 측정). 행동 무변경(어떤
+    소비자도 이 키를 읽지 않음 — regime_verdict 와 동일). testnet=검증환경 도리상 검증된 record-only 는
+    ON 으로 관측한다(default-OFF 금지). **OFF(=0)로 끄면 byte-identical** — A/B 효과분리 시에만 사용.
     """
-    return os.getenv("CRYPTO_ENGINE_ELIGIBILITY_OBSERVE_ENABLED", "0").strip().lower() in (
+    return os.getenv("CRYPTO_ENGINE_ELIGIBILITY_OBSERVE_ENABLED", "1").strip().lower() in (
         "1", "true", "yes", "on",
     )
 

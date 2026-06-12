@@ -283,20 +283,22 @@ def _snap(funding=0.0):
     )
 
 
-def test_eligibility_observe_flag_default_off(monkeypatch):
+def test_eligibility_observe_flag_default_on(monkeypatch):
+    # default ON(검증완료 record-only 도리). 미설정 → 관측 켜짐.
     monkeypatch.delenv("CRYPTO_ENGINE_ELIGIBILITY_OBSERVE_ENABLED", raising=False)
-    assert ep._eligibility_observe_enabled() is False
+    assert ep._eligibility_observe_enabled() is True
 
 
-def test_eligibility_observe_flag_on(monkeypatch):
-    for v in ("1", "true", "yes", "on"):
+def test_eligibility_observe_flag_off(monkeypatch):
+    # 명시적 OFF(=0) → byte-identical (A/B 효과분리용).
+    for v in ("0", "false", "no", "off"):
         monkeypatch.setenv("CRYPTO_ENGINE_ELIGIBILITY_OBSERVE_ENABLED", v)
-        assert ep._eligibility_observe_enabled() is True
+        assert ep._eligibility_observe_enabled() is False
 
 
 def test_observe_absent_when_off(monkeypatch):
-    # flag OFF(기본) → elig_* 키 미기록 (byte-identical).
-    monkeypatch.delenv("CRYPTO_ENGINE_ELIGIBILITY_OBSERVE_ENABLED", raising=False)
+    # 명시적 flag OFF(=0) → elig_* 키 미기록 (byte-identical).
+    monkeypatch.setenv("CRYPTO_ENGINE_ELIGIBILITY_OBSERVE_ENABLED", "0")
     ctx = ep._build_decision_context(_snap(), regime="down_trend", symbol="BTCUSDT",
                                      side="short", engine="FG")
     assert "elig_verdict" not in ctx

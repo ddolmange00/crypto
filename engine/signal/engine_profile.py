@@ -457,13 +457,13 @@ def _regime_engine_observe_enabled() -> bool:
 
 
 def _eligibility_observe_enabled() -> bool:
-    """엔진 net-R eligibility observe 계측 ON/OFF. **기본 OFF**(byte-identical) — 신규 관측층(2026-06-12).
+    """엔진 net-R eligibility observe 계측 ON/OFF. **기본 ON**(record-only, 검증완료 — 2026-06-12).
 
-    env ``CRYPTO_ENGINE_ELIGIBILITY_OBSERVE_ENABLED``. =1 켜면 진입 ctx 에 elig_verdict/elig_basis/
-    elig_engine_net_r/elig_strength 기록(forward 감사 trail). cohort 분석기(``analyze_eligibility_cohort.py``)
-    는 raw context + 맵에서 verdict 를 *재유도* → 이 플래그 OFF 여도 측정 가능(기록 키는 교차검증 편의용).
+    env ``CRYPTO_ENGINE_ELIGIBILITY_OBSERVE_ENABLED``(미설정=ON). 진입 ctx 에 elig_verdict/elig_basis/
+    elig_engine_net_r/elig_strength 기록(진입 시점 판정 영구 보존 = forward OOS 측정 무결성). testnet=
+    검증환경 도리상 검증된 record-only 는 ON 관측(default-OFF 금지). OFF(=0)면 byte-identical(A/B 분리용).
     """
-    return os.getenv("CRYPTO_ENGINE_ELIGIBILITY_OBSERVE_ENABLED", "0").strip().lower() in (
+    return os.getenv("CRYPTO_ENGINE_ELIGIBILITY_OBSERVE_ENABLED", "1").strip().lower() in (
         "1", "true", "yes", "on",
     )
 

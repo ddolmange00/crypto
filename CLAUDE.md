@@ -761,7 +761,8 @@ CRYPTO_REGIME_ENGINE_OBSERVE_ENABLED=0   # **기본 OFF**(byte-identical). 근�
                                      # 임계는 §Part 2 실측치(직관 아님, 0-A) — Codex xhigh S0/S1=0. =0 byte-identical.
 
 # P1 — 엔진×조건 net-R eligibility 층 (2026-06-12, SYSTEM_DIAGNOSIS §Part 2 / §5 P1, codex_required)
-CRYPTO_ENGINE_ELIGIBILITY_OBSERVE_ENABLED=0  # **기본 OFF**(byte-identical). 근거(§2-1 leave-one-out·
+CRYPTO_ENGINE_ELIGIBILITY_OBSERVE_ENABLED=1  # **기본 ON**(record-only 검증완료 — testnet=검증환경 도리,
+                                     # default-OFF 금지). OFF(=0)면 byte-identical(A/B 분리용). 근거(§2-1 leave-one-out·
                                      # §2-2 조건별 net-R, 98 paper close): fade 2엔진(FearGreedExtreme+
                                      # LongShortRatioExtreme, n40)=손실 64%(−11.9R). 유일 +EV 포켓=
                                      # LSR×funding_flat(+0.010R/n11/win55%). =1 켜면 engine_profile.
@@ -782,7 +783,7 @@ CRYPTO_ENGINE_ELIGIBILITY_OBSERVE_ENABLED=0  # **기본 OFF**(byte-identical). �
                                      # ⚠️ 레짐 게이트(regime_classifier)와 49 suppress 중 40 중복(redundant)·
                                      # 9 P1단독(엔진별 −EV) — enforce layering 순서는 forward 측정 후. 임계는
                                      # §Part 2 실측치(직관 아님, 0-A). Codex xhigh 2패스 S0/S1=0. =0 byte-identical.
-# rollback: CRYPTO_ENGINE_ELIGIBILITY_OBSERVE_ENABLED=0 (.env 미설정=기본 OFF) → 봇 재시작. 맵 재빌드:
+# rollback: CRYPTO_ENGINE_ELIGIBILITY_OBSERVE_ENABLED=0 (.env 명시 OFF) → 봇 재시작. 맵 재빌드:
 #           python3 scripts/build_eligibility_map.py --venue paper (read-only 산출물, 봇 로직·.env 무변경).
 
 # P3 — AI Native LLM 관리층 복구 (2026-06-12, SYSTEM_DIAGNOSIS §3·§5 P3, codex_required)
