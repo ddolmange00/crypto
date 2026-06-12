@@ -182,6 +182,115 @@ def _news_limit() -> int:
 _NEWS_CONTEXT_KEYS = ("ts", "source", "provider", "headline", "summary", "symbols")
 
 
+# ── P3 (2026-06-12): 비동기 제안 staleness window env화 + 진단 계측 ───────────
+# 라이브 진단(2026-06-12): 관리 7b 호출이 단일 ollama 경합으로 45s 타임아웃(25/25) →
+# 제안이 아예 미생성 → 33h+ 0액션. + pop staleness 15s 가 2차 게이트. 그동안 모든 단계가
+# silent(DEBUG/없음)라 라이브서 근본을 못 봤음 → 아래 진단 계측으로 단계별 가시화.
+_LEGACY_PROPOSAL_MAX_AGE_SEC = 15.0
+
+
+def _proposal_max_age_sec() -> float:
+    """비동기 제안 stale-drop 임계(초). default 15(=byte-identical 레거시).
+
+    ollama-7b 관리 latency(라이브 warm 11s, 경합 시 더 김)를 고려해 7b 운영 시 45~60s 로
+    넓힐 수 있다. 단 widen = '오래된 LLM 판단을 현재가에 적용' 위험 → apply 직전 가격 재검증
+    (apply_proposal._stale_price_drop_reason)이 widen 시에만 활성화돼 stale-price 청산을 차단한다(S1).
+    0/음수/파싱실패 → 레거시 15 로 안전 복귀. 롤백 = 미설정/15 → 기존 동작 byte-identical.
+    """
+    try:
+        v = float(os.environ.get("CRYPTO_AINC_PROPOSAL_MAX_AGE_SEC", str(_LEGACY_PROPOSAL_MAX_AGE_SEC)))
+        return v if v > 0 else _LEGACY_PROPOSAL_MAX_AGE_SEC
+    except (TypeError, ValueError):
+        return _LEGACY_PROPOSAL_MAX_AGE_SEC
+
+
+def _proposal_price_drift_cap() -> float:
+    """widen 된 staleness window 에서 propose-시점가 대비 apply-시점가 허용 drift(비율).
+
+    default 0.005(0.5%). 0 = drift 검증 비활성(가격 미상만 차단). propose 시점 LLM 판단이
+    apply 시점 현재가와 이 이상 벌어지면 제안을 drop(stale-price SL/TP/exit 차단, Codex S1).
+    """
+    try:
+        v = float(os.environ.get("CRYPTO_AINC_PROPOSAL_PRICE_DRIFT_CAP", "0.005"))
+        return v if v >= 0 else 0.005
+    except (TypeError, ValueError):
+        return 0.005
+
+
+def _diag_interval_sec() -> float:
+    """진단 롤업 INFO 출력 주기(초). default 300(5분). 0 = 비활성."""
+    try:
+        return float(os.environ.get("CRYPTO_AINC_DIAG_INTERVAL_SEC", "300"))
+    except (TypeError, ValueError):
+        return 300.0
+
+
+class _OrchestratorDiag:
+    """AI Native 관리 파이프라인 단계별 진단 카운터 (record-only·thread-safe).
+
+    propose→trigger→LLM→stale-gate→apply 흐름의 각 분기를 카운트해 주기적으로 INFO 롤업.
+    그동안 silent(DEBUG/무로그)이던 단계(no-LLM skip·LLM fallback·stale-drop)를 라이브서
+    한 줄로 가시화 → '왜 액션 0인가'를 재시작 후 로그로 확정. 주문/실행에 무영향(순수 계측)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._counts: dict[str, int] = {}
+        self._lat_sum = 0.0
+        self._lat_max = 0.0
+        self._lat_n = 0
+        self._last_emit = time.monotonic()
+
+    def inc(self, key: str, n: int = 1) -> None:
+        try:
+            with self._lock:
+                self._counts[key] = self._counts.get(key, 0) + n
+        except Exception:  # noqa: BLE001 — 계측 실패가 거래 흐름을 깨지 않게
+            pass
+
+    def record_latency(self, ms: Any) -> None:
+        try:
+            v = float(ms)
+        except (TypeError, ValueError):
+            return
+        if v <= 0:
+            return
+        with self._lock:
+            self._lat_sum += v
+            self._lat_n += 1
+            if v > self._lat_max:
+                self._lat_max = v
+
+    def maybe_emit(self) -> None:
+        """주기 경과 시 윈도우 카운트를 INFO 로 출력하고 리셋(rolling window)."""
+        interval = _diag_interval_sec()
+        if interval <= 0:
+            return
+        now = time.monotonic()
+        with self._lock:
+            if now - self._last_emit < interval:
+                return
+            counts = dict(self._counts)
+            lat_n, lat_sum, lat_max = self._lat_n, self._lat_sum, self._lat_max
+            window = now - self._last_emit
+            self._counts.clear()
+            self._lat_sum = self._lat_max = 0.0
+            self._lat_n = 0
+            self._last_emit = now
+        if not counts and lat_n == 0:
+            return
+        avg = (lat_sum / lat_n) if lat_n else 0.0
+        logger.info(
+            "[ainc-diag] window=%.0fs propose=%d no_llm=%d generated=%d fallback=%d "
+            "stale_age=%d stale_opened=%d stale_price=%d applied=%d | mgmt_lat avg=%.0fms max=%.0fms n=%d",
+            window,
+            counts.get("propose", 0), counts.get("no_llm_skip", 0),
+            counts.get("proposal_generated", 0), counts.get("proposal_fallback", 0),
+            counts.get("stale_age_drop", 0), counts.get("stale_opened_at_drop", 0),
+            counts.get("stale_price_drop", 0), counts.get("applied", 0),
+            avg, lat_max, lat_n,
+        )
+
+
 # ── 메인 클래스 ─────────────────────────────────────────────────────────────
 
 
@@ -230,6 +339,8 @@ class AINativeOrchestrator:
         self._eval_results_lock = threading.Lock()
         self._eval_worker_thread: Optional[threading.Thread] = None
         self._eval_worker_stop = threading.Event()
+        # P3 (2026-06-12): 관리 파이프라인 단계별 진단 계측(record-only). 근본확정·복구검증용.
+        self._diag = _OrchestratorDiag()
 
     # ── 백그라운드 worker ─────────────────────────────────────────────────
     def start_background(
@@ -352,22 +463,28 @@ class AINativeOrchestrator:
             return False
 
     def pop_ready_proposal(
-        self, symbol: str, side: str, position: Any = None, *, max_age_sec: float = 15.0,
+        self, symbol: str, side: str, position: Any = None, *, max_age_sec: Optional[float] = None,
     ) -> Optional["LLMReviewResponse"]:
         """worker 가 생성한 제안을 1회성으로 꺼낸다. stale 시 drop:
         ① enqueue 후 max_age_sec 초과(S1-2: 완료 아닌 enqueue 시각=데이터 신선도)
         ② position.opened_at 이 worker 캡처 시점과 불일치(재진입/다른 포지션) → 옛 제안을
-        새 포지션에 적용하는 사고 차단(IMP-330 stale guard, codex S1)."""
+        새 포지션에 적용하는 사고 차단(IMP-330 stale guard, codex S1).
+
+        P3 (2026-06-12): max_age_sec=None 이면 env(CRYPTO_AINC_PROPOSAL_MAX_AGE_SEC, default 15)
+        에서 해소 → 명시 인자(테스트)는 그대로 우선. stale-drop 을 diag 로 계측(그동안 silent)."""
         with self._eval_results_lock:
             item = self._eval_results.pop((symbol, side), None)
         if item is None:
             return None
         response, captured_opened_at, enqueued_at = item
+        eff_max_age = max_age_sec if max_age_sec is not None else _proposal_max_age_sec()
         # IMP-330 S1-2: enqueue 후 경과 기준(완료 시각 아님) → backlog stale 데이터 차단.
-        if time.time() - enqueued_at > max_age_sec:
+        if time.time() - enqueued_at > eff_max_age:
+            self._diag.inc("stale_age_drop")
             return None
         if position is not None and captured_opened_at is not None:
             if getattr(position, "opened_at", None) != captured_opened_at:
+                self._diag.inc("stale_opened_at_drop")
                 return None  # 재진입/다른 포지션 — stale, 적용 안 함
         return response
 
@@ -458,6 +575,10 @@ class AINativeOrchestrator:
         side = (side_attr.value if hasattr(side_attr, "value") else str(side_attr)).upper()
         if not symbol or not side:
             return None
+
+        # P3 진단: propose 진입 카운트 + 주기 롤업(record-only).
+        self._diag.inc("propose")
+        self._diag.maybe_emit()
 
         key = (symbol, side)
         now = datetime.now(timezone.utc)
@@ -588,6 +709,7 @@ class AINativeOrchestrator:
             )
 
         if not decision.should_call_llm:
+            self._diag.inc("no_llm_skip")
             logger.debug(
                 "[orchestrator] %s %s no-LLM score=%d reason=%s",
                 symbol, side, decision.score, decision.reason,
@@ -614,6 +736,13 @@ class AINativeOrchestrator:
             logger.warning("[orchestrator] dual_review fail %s: %s", symbol, exc)
             return None
         response = self._attach_context_meta(response, req, decision, position=position, current=current)
+        # P3 진단: 실제 LLM 제안이 생성됐는지(generated) vs LLM 실패/무합의 fallback HOLD 인지 계측 +
+        # 관리 LLM latency 기록 → 라이브서 '7b 타임아웃으로 fallback 만 나오는가'를 한 줄 롤업으로 확정.
+        if getattr(response, "fallback", False):
+            self._diag.inc("proposal_fallback")
+        else:
+            self._diag.inc("proposal_generated")
+        self._diag.record_latency(getattr(response, "llm_latency_ms", 0.0))
         # IMP-330: propose 는 여기까지(LLM 제안 생성). execute/알림은 apply_proposal 담당 —
         # 동기 경로는 evaluate_position 래퍼가, 비동기는 monitor 빠른 루프가 stale 검증 후 호출.
         return response
@@ -639,6 +768,20 @@ class AINativeOrchestrator:
             _s = getattr(position, "side", "")
             side = (_s.value if hasattr(_s, "value") else str(_s)).upper()
 
+        # P3 (Codex S1): staleness window 를 레거시 15s 너머로 넓혔다면, propose-시점가와 apply-시점
+        # 현재가가 벌어진 '오래된 판단'을 현재가에 적용하는 위험이 생긴다 → apply 직전 가격 재검증.
+        # widen 안 됐으면(default 15) 이 블록은 no-op = byte-identical(executor 자체 SL wrong-side
+        # 가드는 항상 유지). HOLD(무위험)는 면제. drop 시 diag 계측 후 미적용(return None).
+        if _proposal_max_age_sec() > _LEGACY_PROPOSAL_MAX_AGE_SEC:
+            _drop = self._stale_price_drop_reason(response, current_price)
+            if _drop is not None:
+                self._diag.inc("stale_price_drop")
+                logger.info(
+                    "[orchestrator] %s %s stale-price drop(%s) action=%s — 미적용",
+                    symbol, side, _drop, getattr(response, "action", ""),
+                )
+                return None
+
         # 4) ActionExecutor — current_price(검증된 live mark)를 SL wrong-side 가드(S1)에 전달.
         try:
             result = self._executor.execute(response, position, current_price=current_price)
@@ -646,6 +789,8 @@ class AINativeOrchestrator:
             logger.exception("[orchestrator] executor fail %s %s: %s", symbol, response.action, exc)
             return None
 
+        if result.executed:
+            self._diag.inc("applied")
         logger.info(
             "[orchestrator] %s %s → %s exec=%s reason=%s",
             symbol, side, result.action, result.executed, result.reason,
@@ -663,6 +808,40 @@ class AINativeOrchestrator:
                 logger.warning("[orchestrator] notify fail %s: %s", symbol, exc)
 
         return result
+
+    def _stale_price_drop_reason(
+        self, response: "LLMReviewResponse", current_price: Optional[float],
+    ) -> Optional[str]:
+        """widen 된 staleness window 에서 propose-시점가 대비 apply-시점가의 stale 여부 판정.
+
+        반환 None = 적용 허용. 문자열 = drop 사유(stale-price 청산/관리 차단, Codex S1):
+        - HOLD: 무위험 no-op → 항상 허용(None).
+        - current_price 미상/<=0: widen 제안은 fresh 가격으로 재anchor 불가 → 비-HOLD drop
+          ('no_live_price'). 단 라이브 호출부(bot.py)는 검증가만 주입하므로 방어적 가드.
+        - propose_price(_attach_context_meta 가 기록한 propose-시점 current) 부재: drift 산출
+          불가 → executor 의 액션별 가드(SL wrong-side 등)에 위임(None).
+        - |apply_price − propose_price| / propose_price > cap: 'price_drift ...' drop.
+        """
+        if str(getattr(response, "action", "HOLD") or "HOLD") == "HOLD":
+            return None
+        try:
+            cur = float(current_price) if current_price is not None else 0.0
+        except (TypeError, ValueError):
+            cur = 0.0
+        if cur <= 0:
+            return "no_live_price"
+        pp_raw = (getattr(response, "context_meta", None) or {}).get("propose_price")
+        try:
+            pp = float(pp_raw) if pp_raw is not None else 0.0
+        except (TypeError, ValueError):
+            pp = 0.0
+        if pp <= 0:
+            return None  # propose 시점가 미상 → executor 액션별 가드에 위임
+        drift = abs(cur - pp) / pp
+        cap = _proposal_price_drift_cap()
+        if cap > 0 and drift > cap:
+            return f"price_drift {drift * 100:.2f}%>{cap * 100:.2f}%"
+        return None
 
     def _send_action_notification(
         self,
@@ -885,6 +1064,10 @@ class AINativeOrchestrator:
                 context_meta["r_basis"] = r_snapshot(position, current)
             except Exception:  # noqa: BLE001
                 pass
+        # P3 (Codex S1): apply 시점 stale-price 재검증(apply_proposal._stale_price_drop_reason)의
+        # 기준 anchor = 이 propose-시점 현재가. additive·journal-safe(소비자 하위호환).
+        if current and current > 0:
+            context_meta["propose_price"] = float(current)
         return _dc.replace(response, context_meta=context_meta)
 
 

@@ -630,6 +630,16 @@ class ActionExecutor:
         if mark <= 0:
             mark = float(getattr(position, "entry_price", 0.0) or 0.0)
 
+        # P3 (2026-06-12, Codex S1): risk gate / broker 의 market_price 는 *검증된 live current_price*
+        # 를 우선 사용한다. 실 Position dataclass(engine/execution/base.py)에는 mark_price 필드가
+        # 없어 위 `mark` 는 항상 entry_price 로 떨어졌고(=주문 notional/risk 를 진입가로 평가),
+        # staleness window 를 넓히면(CRYPTO_AINC_PROPOSAL_MAX_AGE_SEC) 더 오래된 주문 제안이 이
+        # entry-priced 게이트에 도달할 수 있었다. current_price 는 orchestrator/monitor 가 넘긴
+        # IMP-289 검증 lastPrice(>0 보장). 미상(None/<=0; 동기 경로·legacy)이면 기존 `mark` fallback
+        # = byte-identical. ⚠️ `mark` 자체는 IMP-286 allow_sl_tighten 의 보수 anchor("우호이동 0
+        # 가정 = entry")로 *그대로 유지* — gate_price 는 _call_broker(risk gate/체결가)에만 쓴다.
+        gate_price = float(current_price) if (current_price and current_price > 0) else mark
+
         is_long = pos_side == PositionSide.LONG
 
         if action == "ADD_PARTIAL":
@@ -702,7 +712,7 @@ class ActionExecutor:
                 trade_style=str(getattr(position, "trade_style", "scalp") or "scalp"),
                 regime="neutral",
             )
-            meta = self._call_broker(req, mark, action)
+            meta = self._call_broker(req, gate_price, action)
             if _addon_wrong_side_skip and isinstance(meta, dict):
                 # 관측(S3): wrong-side new_sl 라 SL 만 미적용(add-on 은 진행). 기존 SL 유지.
                 meta["new_sl_apply_reason"] = "wrong_side_of_price_skipped"
@@ -789,7 +799,7 @@ class ActionExecutor:
                 leverage=int(getattr(position, "leverage", 1) or 1),
                 signal_engine="AI_NATIVE_PARTIAL_EXIT",
             )
-            return self._call_broker(req, mark, action)
+            return self._call_broker(req, gate_price, action)
 
         if action == "FULL_EXIT":
             if pos_qty <= 0:
@@ -801,7 +811,7 @@ class ActionExecutor:
                 leverage=int(getattr(position, "leverage", 1) or 1),
                 signal_engine="AI_NATIVE_FULL_EXIT",
             )
-            return self._call_broker(req, mark, action)
+            return self._call_broker(req, gate_price, action)
 
         if action == "HEDGE_SMALL":
             policy = resolve_tier_policy(
@@ -824,7 +834,7 @@ class ActionExecutor:
                 trade_style=str(getattr(position, "trade_style", "scalp") or "scalp"),
                 regime="neutral",
             )
-            meta = self._call_broker(req, mark, action)
+            meta = self._call_broker(req, gate_price, action)
             meta["tier"] = policy.tier
             return meta
 

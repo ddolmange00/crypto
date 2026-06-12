@@ -759,6 +759,31 @@ CRYPTO_REGIME_ENGINE_OBSERVE_ENABLED=0   # **기본 OFF**(byte-identical). 근�
                                      # (verdict 를 raw 필드에서 *재유도* → 이 플래그 OFF 여도 측정됨). enforce
                                      # (verdict→진입차단)는 cohort n≥30 + /codex-quant 후 별도작업(범위 아님).
                                      # 임계는 §Part 2 실측치(직관 아님, 0-A) — Codex xhigh S0/S1=0. =0 byte-identical.
+
+# P3 — AI Native LLM 관리층 복구 (2026-06-12, SYSTEM_DIAGNOSIS §3·§5 P3, codex_required)
+# 라이브 근본확정: 관리 7b(POSITION_MANAGER)가 단일 ollama 경합으로 45s 타임아웃 25/25 →
+# 제안 미생성 → 33h+ 0액션. + 진입 3b 가 format='json' 에서 verbose reasoning 발행해
+# num_predict 예산 소진→confidence 키 truncate(106 missing). 처방=GBNF schema + staleness env + 진단계측.
+CRYPTO_AINC_GBNF_SCHEMA_ENABLED=1            # default ON. ollama /api/generate 의 format 에 'json'
+                                     # 대신 JSON Schema 객체를 실어 GBNF schema-constrained decoding →
+                                     # required 키 누락 0(진입 confidence·관리 action/confidence 구조강제).
+                                     # ⚠️ schema=*구문* 보장이지 런타임안전 대체 아님 — parse_response/
+                                     # sanitize_response/ActionExecutor clamp(가격·SL후퇴·tier·kill) 전부 유지.
+                                     # =0 롤백 → format='json' byte-identical(키 누락 가능 복귀).
+CRYPTO_AINC_PROPOSAL_MAX_AGE_SEC=15         # 비동기 LLM 제안 stale-drop 임계(초). default 15
+                                     # (=레거시 byte-identical). ollama-7b 관리 latency(warm 11s,
+                                     # 경합 시 ↑) 고려해 7b 운영 시 45~60 으로 넓힐 수 있음 — 단 widen=
+                                     # 오래된 판단을 현재가에 적용 위험 → apply 직전 가격재검증(아래)이
+                                     # widen 시에만 활성. 0/음수/파싱실패→15 복귀. ⚠️ widen=2-4(ollama
+                                     # 동시성) 결정과 함께(주인님 결정). 명시 max_age_sec 인자(테스트)는 우선.
+CRYPTO_AINC_PROPOSAL_PRICE_DRIFT_CAP=0.005  # widen 된 window 에서 propose-시점가 대비 apply-시점가
+                                     # 허용 drift(0.5%). 초과 시 비-HOLD 제안 drop(stale-price SL/TP/exit
+                                     # 차단, Codex S1). 0=drift 검증 비활성(가격 미상만 차단). HOLD 면제.
+                                     # default 15 window 에선 이 블록 자체 skip=byte-identical.
+CRYPTO_AINC_DIAG_INTERVAL_SEC=300           # 관리 파이프라인 진단 롤업 INFO 주기(초). default 300(5분).
+                                     # propose/no_llm_skip/generated/fallback/stale_age/stale_opened/
+                                     # stale_price/applied + mgmt_lat avg·max 를 한 줄 출력(그동안 silent
+                                     # 이던 단계 가시화→재시작 후 근본확정·복구검증). record-only. 0=비활성.
 ```
 
 ---

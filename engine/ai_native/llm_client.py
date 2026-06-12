@@ -221,6 +221,21 @@ def _gemini_ollama_fallback_enabled() -> bool:
     return os.environ.get("CRYPTO_AINC_GEMINI_OLLAMA_FALLBACK_ENABLED", "1").strip() not in _FALSE_VALUES
 
 
+def gbnf_schema_enabled() -> bool:
+    """P3 (2026-06-12): GBNF schema-constrained decoding 토글. default ON.
+
+    ON 이면 ollama ``/api/generate`` 의 ``format`` 에 'json' 문자열 대신 *JSON Schema 객체*를
+    실어 보낸다 → llama.cpp 가 GBNF 로 컴파일, 디코딩 단계에서 스키마 외 토큰 logit 을 마스킹
+    → required 키 누락 0(진입 3b 의 'missing confidence' 92% / 관리 키누락 구조적 제거).
+    호출부(entry_parameter_policy·llm_reviewer)가 이 플래그를 보고 role 별 schema 를 주입한다.
+
+    ⚠️ schema 는 *구문(키 존재·타입)* 보장이지 *런타임 안전*(가격·SL후퇴금지·tier·kill) 대체가
+    아니다 — parse_response/sanitize_response/ActionExecutor clamp 는 그대로 유지된다(GPT 구조감사).
+    =0(롤백) 시 호출부가 schema=None → ``format='json'`` 으로 byte-identical 기존 동작.
+    """
+    return os.environ.get("CRYPTO_AINC_GBNF_SCHEMA_ENABLED", "1").strip() not in _FALSE_VALUES
+
+
 # ── AB-0022 (Codex S2-1): Gemini circuit breaker ──────────────────────────────
 # Gemini 장애/한도 소진 시 매 호출 45s timeout 을 반복하면 self-consistency n=3 ×
 # 다포지션 = 수백초 스톨 + ollama fallback 폭주(재포화). 최근 실패를 기억해 cooldown
@@ -266,8 +281,13 @@ def _ollama_generate_json(
     timeout_s: float,
     num_predict: int = 1024,
     temperature: float = 0.2,
+    schema: Optional[dict[str, Any]] = None,
 ) -> tuple[Optional[str], float]:
-    """Ollama ``/api/generate`` 호출, ``format=json`` 강제.
+    """Ollama ``/api/generate`` 호출, JSON 강제.
+
+    ``schema`` 가 주어지면 ``format`` 에 JSON Schema 객체를 실어 GBNF schema-constrained
+    decoding(디코딩 단계 키/타입 강제, P3 2026-06-12)을 켠다. None 이면 기존 ``format='json'``
+    (느슨한 JSON 모드 — 키 누락 가능)으로 byte-identical 동작.
 
     Returns:
         (response_text, latency_ms) — 실패 시 (None, latency_ms)
@@ -278,7 +298,7 @@ def _ollama_generate_json(
             "model": model,
             "prompt": prompt,
             "stream": False,
-            "format": "json",
+            "format": schema if schema else "json",
             "keep_alive": _DEFAULT_KEEP_ALIVE,
             "options": {
                 "temperature": float(temperature),
@@ -399,11 +419,16 @@ def generate_json(
     num_predict: int = 1024,
     temperature: float = 0.2,
     required_keys: Optional[tuple[str, ...]] = None,
+    schema: Optional[dict[str, Any]] = None,
 ) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
     """role별 provider 라우팅 + JSON 강제 + schema 검증.
 
     IMP-328: provider 는 ``resolve_provider(role)`` 가 결정한다(env override,
     default OLLAMA). 기존 호출부는 그대로 — env 미설정 role 은 ollama 유지.
+
+    ``schema`` (P3): ollama 경로에서 GBNF schema-constrained decoding 을 켠다(키 누락 0).
+    None=기존 ``format='json'``. Gemini 경로에는 영향 없음(responseMimeType=json 유지). 어느
+    경우든 post-hoc ``required_keys`` 검증은 유지(defense-in-depth — schema-off/gemini 경로 커버).
     """
     return generate_json_with_provider(
         resolve_provider(role),
@@ -413,6 +438,7 @@ def generate_json(
         num_predict=num_predict,
         temperature=temperature,
         required_keys=required_keys,
+        schema=schema,
     )
 
 
@@ -425,6 +451,7 @@ def generate_json_with_provider(
     num_predict: int = 1024,
     temperature: float = 0.2,
     required_keys: Optional[tuple[str, ...]] = None,
+    schema: Optional[dict[str, Any]] = None,
 ) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
     """Provider routing + JSON 강제 + schema 검증.
 
@@ -437,6 +464,8 @@ def generate_json_with_provider(
         num_predict: 응답 토큰 cap
         temperature: 보수성 (낮을수록 결정적, 0.2 권장)
         required_keys: 응답 dict에 반드시 포함돼야 할 key (L1 schema)
+        schema: P3 — ollama GBNF schema-constrained decoding 용 JSON Schema 객체.
+          None=기존 ``format='json'``. Gemini 경로에는 전달 안 함(기존 JSON 모드 유지).
 
     Returns:
         (parsed_dict | None, meta) — meta = {model, latency_ms, fallback_reason}
@@ -448,6 +477,10 @@ def generate_json_with_provider(
             _DEFAULT_NIGHTLY_TIMEOUT_S if role == ModelRole.NIGHTLY else _DEFAULT_TIMEOUT_S
         )
 
+    # schema=None 이면 _ollama_generate_json 에 schema kwarg 를 *전달하지 않는다* →
+    # 기존 호출부/테스트 mock(schema 인자 없음)과 byte-identical(0-A 회귀 차단).
+    _ollama_schema_kw = {} if schema is None else {"schema": schema}
+
     gemini_ollama_fellback = False
     if provider_enum == LLMProvider.GEMINI:
         fb_enabled = _gemini_ollama_fallback_enabled()
@@ -457,6 +490,7 @@ def generate_json_with_provider(
             raw, latency_ms = _ollama_generate_json(
                 model=model, prompt=prompt, timeout_s=timeout_s,
                 num_predict=num_predict, temperature=temperature,
+                **_ollama_schema_kw,
             )
             provider_enum = LLMProvider.OLLAMA
             call_fail_reason = "gemini_breaker_ollama_fail"
@@ -486,6 +520,7 @@ def generate_json_with_provider(
                         timeout_s=timeout_s,
                         num_predict=num_predict,
                         temperature=temperature,
+                        **_ollama_schema_kw,
                     )
                     call_fail_reason = "gemini_then_ollama_fail"
                     if raw is not None:
@@ -502,6 +537,7 @@ def generate_json_with_provider(
             timeout_s=timeout_s,
             num_predict=num_predict,
             temperature=temperature,
+            **_ollama_schema_kw,
         )
         call_fail_reason = "ollama_call_fail"
 

@@ -25,8 +25,10 @@ import os
 import threading
 from typing import Optional
 
+from typing import Any
+
 from engine.ai_native.context_builder import build_prompt, parse_response
-from engine.ai_native.llm_client import ModelRole, generate_json
+from engine.ai_native.llm_client import ModelRole, gbnf_schema_enabled, generate_json
 from engine.ai_native.schemas import (
     ACTIONS,
     LLMReviewRequest,
@@ -95,6 +97,31 @@ def sc_temperature() -> float:
 
 
 _REQUIRED_KEYS: tuple[str, ...] = ("action", "confidence")
+
+
+def _mgmt_schema() -> dict[str, Any]:
+    """P3 (2026-06-12) 관리 LLM 응답 JSON Schema (GBNF schema-constrained decoding).
+
+    - ``action`` 은 ACTIONS enum 으로 제약(허용 외 액션 토큰 자체 차단). required = _REQUIRED_KEYS
+      (action·confidence) 파생 — parse_response 가 나머지(reasoning/params/next_review/risk_flags)를
+      안전 기본값으로 채우므로 누락 허용(optional).
+    - ``params`` 는 *free-form object*(``{"type":"object"}``) — 액션별 키(new_sl/trail_atr_mult/
+      exit_ratio 등)가 다르므로 schema 로 고정하지 않고, *값 검증·클램프는 sanitize_response 가
+      서버측 SSOT* 로 강제(GPT 구조감사: schema 는 구문 보장이지 런타임 안전 대체 아님). 즉 schema 는
+      "키 존재·action 유효성"만 보장하고, 가격/SL후퇴금지/tier/kill/거리cap 은 기존 clamp 가 유지.
+    """
+    return {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": list(ACTIONS)},
+            "confidence": {"type": "number"},
+            "reasoning": {"type": "string"},
+            "params": {"type": "object"},
+            "next_review_in_min": {"type": "integer"},
+            "risk_flags": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": list(_REQUIRED_KEYS),
+    }
 
 
 # ── L2 sanity ────────────────────────────────────────────────────────────────
@@ -264,7 +291,10 @@ def _call_one_model(
 ) -> None:
     """단일 모델 호출 — threading worker."""
     try:
-        parsed, meta = generate_json(role, prompt, required_keys=_REQUIRED_KEYS)
+        parsed, meta = generate_json(
+            role, prompt, required_keys=_REQUIRED_KEYS,
+            schema=_mgmt_schema() if gbnf_schema_enabled() else None,
+        )
         out[key] = (parsed, meta)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[llm_reviewer] worker fail role=%s err=%s", role.value, exc)
@@ -347,6 +377,8 @@ def self_consistency_review(
     prompt = build_prompt(req)
     responses: list[LLMReviewResponse] = []
     last_meta: dict = {}
+    # P3: GBNF schema-constrained decoding(키 누락 0). flag OFF → None=기존 format='json'.
+    _schema = _mgmt_schema() if gbnf_schema_enabled() else None
 
     for i in range(n):
         try:
@@ -355,6 +387,7 @@ def self_consistency_review(
                 prompt,
                 required_keys=_REQUIRED_KEYS,
                 temperature=temp,
+                schema=_schema,
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("[self_consistency] sample %d/%d fail: %s", i + 1, n, exc)

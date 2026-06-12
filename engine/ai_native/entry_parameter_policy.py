@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from engine.ai_native.llm_client import ModelRole, generate_json
+from engine.ai_native.llm_client import ModelRole, gbnf_schema_enabled, generate_json
 from engine.analysis.technical import wilder_atr
 from engine.time_utils import iso_now_kst
 
@@ -39,6 +39,33 @@ _REQUIRED_KEYS = (
     "tp2_r",
     "horizon_min",
 )
+
+# P3 (2026-06-12) GBNF schema-constrained decoding 용 JSON Schema.
+# 라이브 qwen2.5:3b 이 ``format='json'`` 에서 요청 안 한 verbose 'reasoning' 키를 먼저 발행해
+# num_predict(160) 예산을 소진 → 마지막 'confidence' 키가 truncate(missing confidence 92%, 실측).
+# schema 로 (a) required 6키 강제 (b) ``additionalProperties:false`` 로 군더더기 키(reasoning 등)
+# 차단 → 디코딩 단계에서 정확히 6키만 발행(키 누락·truncation 구조적 제거). type 만 강제하고 수치
+# 범위(confidence 0~1, sl/tp 범위)는 schema 가 아닌 기존 post-hoc clamp(_confidence_value/_clamp/
+# _levels_from_multiples)가 담당(GBNF 는 임의 numeric range 미강제 — 안전은 clamp 가 SSOT).
+# required 는 _REQUIRED_KEYS 에서 파생(중복 SSOT 제거, GPT 구조감사).
+_SCHEMA_TYPE_BY_KEY: dict[str, str] = {
+    "apply": "boolean",
+    "confidence": "number",
+    "sl_atr_mult": "number",
+    "tp1_r": "number",
+    "tp2_r": "number",
+    "horizon_min": "integer",
+}
+
+
+def _entry_schema() -> dict[str, Any]:
+    """진입 파라미터 응답 JSON Schema (required = _REQUIRED_KEYS 파생)."""
+    return {
+        "type": "object",
+        "properties": {k: {"type": _SCHEMA_TYPE_BY_KEY[k]} for k in _REQUIRED_KEYS},
+        "required": list(_REQUIRED_KEYS),
+        "additionalProperties": False,
+    }
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -300,10 +327,13 @@ def apply_llm_entry_parameters(
         timeout_s=timeout_s,
         # QA(2026-06-07): 96→160. 6키 JSON 에 96토큰은 빠듯 → 마지막 'confidence' 키가 truncate
         # 되어 schema 거부(missing 'confidence' ~92%, 최근 90%) → LLM SL/TP 튜닝 유실. 160 헤드룸
-        # 확보(3b latency 영향 미미). 근본가설=truncation; 효과는 재시작 후 성공률로 검증.
+        # 확보(3b latency 영향 미미). P3(2026-06-12): num_predict 만으론 truncation 미해결(라이브
+        # 106 missing 잔존) → GBNF schema 로 군더더기 키 차단해 구조적 해결(아래 schema=).
         num_predict=_env_int("CRYPTO_AINC_ENTRY_PARAMS_NUM_PREDICT", 160),
         temperature=_env_float("CRYPTO_AINC_ENTRY_PARAMS_TEMPERATURE", 0.2),
         required_keys=_REQUIRED_KEYS,
+        # P3: GBNF schema-constrained decoding(키 누락 0). flag OFF → None=기존 format='json'.
+        schema=_entry_schema() if gbnf_schema_enabled() else None,
     )
     if parsed is None:
         meta = {**base_meta, "reason": "llm_unavailable", "llm_meta": llm_meta}
