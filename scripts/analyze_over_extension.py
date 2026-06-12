@@ -98,6 +98,36 @@ def _stats(vals):
     return {"n": n, "mean": round(s / n, 4), "sum": round(s, 3), "win_rate": round(wins / n, 3)}
 
 
+def _welch_t(a, b):
+    """Welch t-stat for mean(a) − mean(b) (등분산 미가정). 반환 (t, df) 또는 (None, None).
+
+    t<0 = a 평균이 b 보다 낮음. 표본<2 또는 분산 0 이면 (None, None)(검정 불가).
+    scipy 미사용(stdlib statistics) — n≥30 양쪽이면 df 커서 normal 근사 유효."""
+    import statistics
+    a = [x for x in a if x is not None and math.isfinite(x)]
+    b = [x for x in b if x is not None and math.isfinite(x)]
+    na, nb = len(a), len(b)
+    if na < 2 or nb < 2:
+        return None, None
+    va, vb = statistics.variance(a), statistics.variance(b)
+    sea, seb = va / na, vb / nb
+    denom = sea + seb
+    if denom <= 0:
+        return None, None
+    t = (statistics.mean(a) - statistics.mean(b)) / math.sqrt(denom)
+    try:
+        df = denom ** 2 / ((sea ** 2 / (na - 1)) + (seb ** 2 / (nb - 1)))
+    except ZeroDivisionError:
+        df = None
+    return t, df   # raw(미반올림) — 게이트 비교는 raw, 표시만 반올림(Codex S2: round-before-compare 회피)
+
+
+# one-sided 95% t-critical (보수): enforce 는 n≥30 양쪽 강제 → Welch df ≥ min(n)−1 = 29.
+# t(df=29, one-sided .95)=1.699 > normal 1.645. df≥29 전 구간에서 임계가 단조감소하므로 1.70 이면
+# *모든* df≥29 에서 보수적으로 유효(작은 df 에서 normal 1.645 가 anti-conservative 던 것 교정, Codex S2).
+_WELCH_ONE_SIDED_95 = 1.70
+
+
 def _ext_bucket(score):
     try:
         s = float(score)
@@ -140,32 +170,85 @@ def analyze(journal: Path = JOURNAL, venue: str = "paper", min_n: int = 30):
     pass_stats = _stats(by_action.get("pass", []))
     size_down_stats = _stats(by_action.get("size_down", []))
 
-    # enforce 판정: would_block cohort 가 n≥min_n 이고 mean net-R 유의 음수면 → 막는 게 +EV.
-    block_n = block_stats["n"]
-    block_mean = block_stats["mean"]
-    enforce_block_ready = (block_n >= min_n and block_mean is not None and block_mean < 0)
+    # ── enforce 게이트 (task 2-1 기준 = "block net-R 이 pass 보다 *유의하게* 나쁨", n≥30 양쪽) ──
+    # ⚠️ 과거 기준(block<0 절대)은 task 게이트와 불일치 + marginal-negative false-positive:
+    #   게이트가 *least-bad* cohort 를 block 으로 잡고 *worst* cohort 를 pass 시키면(=ext_score 역전)
+    #   block<0 만 보면 "enforce +EV" 로 오green-light → 실은 better cohort 차단 + 진짜 손실원(pass) 방치.
+    #   → block<0(국소 EV: 막으면 손실회피) AND block<pass 유의(게이트 변별 유효) AND n≥30 양쪽 전부 충족 필요.
+    block_n, block_mean = block_stats["n"], block_stats["mean"]
+    pass_n, pass_mean = pass_stats["n"], pass_stats["mean"]
+    t_bp_raw, df_bp_raw = _welch_t(by_action.get("block", []), by_action.get("pass", []))
+    # block 이 pass 보다 *유의하게* 낮은가 — raw t 로 비교(round-before-compare 회피, Codex S2).
+    # 임계=df-aware 보수값(n≥30 양쪽→df≥29 보장→1.70 이 전 구간 유효).
+    block_sig_worse = (t_bp_raw is not None and t_bp_raw <= -_WELCH_ONE_SIDED_95)
+    t_bp = round(t_bp_raw, 3) if t_bp_raw is not None else None      # 표시용
+    df_bp = round(df_bp_raw, 1) if df_bp_raw is not None else None
+    both_n_ok = block_n >= min_n and pass_n >= min_n
+    block_loss = block_mean is not None and block_mean < 0
+    block_worse_than_pass = (block_mean is not None and pass_mean is not None and block_mean < pass_mean)
+    enforce_block_ready = bool(both_n_ok and block_loss and block_sig_worse)
 
     if enforce_block_ready:
-        verdict = (f"ENFORCE-BLOCK +EV: would_block 진입 {block_n}건 mean net-R={block_mean} (<0) "
-                   f"→ 끝자락 차단이 손실 회피. /codex-quant 후 enforce 승격 후보")
-    elif block_n >= min_n and block_mean is not None and block_mean >= 0:
-        verdict = (f"ENFORCE-BLOCK 비권장: would_block 진입 {block_n}건 mean net-R={block_mean} (>=0) "
+        verdict = (f"ENFORCE-BLOCK +EV: block 진입 {block_n}건 mean net-R={block_mean} < pass {pass_n}건 "
+                   f"{pass_mean} (Welch t={t_bp}, df={df_bp}) → 게이트가 손실원 변별 + 끝자락 차단 +EV. "
+                   f"/codex-quant 후 enforce 승격 후보")
+    elif both_n_ok and not block_worse_than_pass:
+        verdict = (f"ENFORCE 비권장(게이트 역전/비변별): block {block_n}건 mean net-R={block_mean} ≥ "
+                   f"pass {pass_n}건 {pass_mean} → 게이트가 *덜 나쁜* cohort 를 차단·*더 나쁜* cohort 통과. "
+                   f"막으면 better cohort 손실 + 진짜 손실원(pass) 방치. enforce 금지")
+    elif both_n_ok and block_worse_than_pass and not block_sig_worse:
+        verdict = (f"INSUFFICIENT(유의성): block {block_mean} < pass {pass_mean} 이나 Welch t={t_bp} "
+                   f"> −1.645(노이즈 미분리). 표본 누적 대기. 즉흥 enforce 금지")
+    elif both_n_ok and not block_loss:
+        verdict = (f"ENFORCE-BLOCK 비권장: block 진입 {block_n}건 mean net-R={block_mean} (>=0) "
                    f"→ 막으면 오히려 +EV 진입 손실(끝자락 차단 무효)")
     else:
-        verdict = (f"INSUFFICIENT: would_block join n={block_n} < {min_n} — 데이터 누적/매매빈도 대기 "
-                   f"(join_total={joined}/{n_total}). 즉흥 enforce 금지")
+        _dir = ""
+        if block_mean is not None and pass_mean is not None and not block_worse_than_pass:
+            _dir = (f" ⚠️ 현 방향성 = enforce thesis 와 *반대*(block {block_mean} ≥ pass {pass_mean}, "
+                    f"끝물이 덜 나쁨) — 표본 채워도 이 패턴 지속 시 enforce 불가")
+        verdict = (f"INSUFFICIENT(표본): block n={block_n}/pass n={pass_n} (< {min_n} 양쪽 필요) — "
+                   f"데이터 누적/매매빈도 대기 (join_total={joined}/{n_total}). 즉흥 enforce 금지{_dir}")
+
+    # ext_score 버킷 예측력 = 게이트 전제("끝물↑ → net-R↓") 검증. ext↑ 인데 net-R↑(또는 무관)이면 전제 미성립.
+    ext_buckets = {b: _stats(by_ext_bucket[b]) for b in sorted(by_ext_bucket)}
+    _bt = [(b, st["mean"]) for b, st in ext_buckets.items() if st["mean"] is not None and st["n"] >= 3]
+    ext_trend = None
+    if len(_bt) >= 2:
+        lo_mean, hi_mean = _bt[0][1], _bt[-1][1]  # 낮은 ext 버킷 vs 높은 ext 버킷 (key 오름차순)
+        # 게이트 전제 성립 = 높은 ext 버킷이 더 나쁨(net-R 낮음). 반대면 'inverted'(전제 반증).
+        ext_trend = {
+            "low_bucket": _bt[0][0], "low_mean": lo_mean,
+            "high_bucket": _bt[-1][0], "high_mean": hi_mean,
+            "premise_holds": bool(hi_mean < lo_mean),
+            "note": ("높은 ext 가 더 나쁨(전제 성립)" if hi_mean < lo_mean
+                     else "높은 ext 가 더 좋음/무관(전제 반증 — 끝물↑≠손실↑)"),
+        }
 
     return {
         "venue": venue, "min_n": min_n,
         "n_total_events": n_total,
         "forward_join": {"joined": joined, "coverage": round(joined / n_total, 4) if n_total else 0.0,
-                         "netr_decisions_available": len(netr)},
+                         "netr_decisions_available": len(netr),
+                         # Codex S2: over_extension_observe 는 fee/risk/fill 게이트 *전*에 기록 →
+                         # joined cohort = '체결·청산까지 생존한 subset'(survivorship). block 이 이 subset 에서
+                         # least-bad 라는 사실은 enforce 정당성을 *더* 약화(살아남은 끝물도 안 나쁨).
+                         "caveat": "joined=fill+close-surviving subset (observe fires pre-fee/risk/fill)"},
         "action_counts": dict(action_counts),
         "net_r_by_action": {
             "block": block_stats, "pass": pass_stats, "size_down": size_down_stats,
             "queue_pullback": _stats(by_action.get("queue_pullback", [])),
         },
-        "net_r_by_ext_bucket": {b: _stats(by_ext_bucket[b]) for b in sorted(by_ext_bucket)},
+        "net_r_by_ext_bucket": ext_buckets,
+        "block_vs_pass": {
+            "block_mean": block_mean, "pass_mean": pass_mean,
+            "delta": (round(block_mean - pass_mean, 4) if (block_mean is not None and pass_mean is not None)
+                      else None),
+            "welch_t": t_bp, "welch_df": df_bp,
+            "block_worse_than_pass": block_worse_than_pass, "significant": block_sig_worse,
+            "both_n_ok": both_n_ok,
+        },
+        "ext_score_premise": ext_trend,
         "enforce_block_ready": enforce_block_ready,
         "verdict": verdict,
     }
@@ -192,6 +275,12 @@ def main(argv=None):
     print("  net-R by ext_score bucket (게이트 점수 예측력):")
     for b, st in res["net_r_by_ext_bucket"].items():
         print(f"    {b}: {st}")
+    bvp = res["block_vs_pass"]
+    print(f"  block vs pass: delta={bvp['delta']} welch_t={bvp['welch_t']} "
+          f"worse={bvp['block_worse_than_pass']} sig={bvp['significant']} both_n_ok={bvp['both_n_ok']}")
+    prem = res["ext_score_premise"]
+    if prem:
+        print(f"  ext_score 전제(끝물↑→net-R↓): premise_holds={prem['premise_holds']} — {prem['note']}")
     print(f"  enforce_block_ready={res['enforce_block_ready']} — {res['verdict']}")
     return 0
 
