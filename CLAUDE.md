@@ -742,6 +742,23 @@ CRYPTO_REGIME_DIRECTION_SOFT=hard        # hard(default) | soft. ⚠️ **방향
                                      # (soft=would-suppress 구분). Codex /codex-safety xhigh S0/S1=0(byte-
                                      # identical hard·soft 보존·대칭 bull/bear·순수). **go-live=env soft 전환**
                                      # (운영 판단 — 데이터/백테 근거 충분하나 키스톤이라 명시 활성).
+
+# 레짐 엔진 observe (2026-06-12, SYSTEM_DIAGNOSIS §Part 2) — trend×vol×funding×OI → momentum verdict 계측.
+CRYPTO_REGIME_ENGINE_OBSERVE_ENABLED=0   # **기본 OFF**(byte-identical). 근거(§Part 2-2/2-3 실측 net-R,
+                                     # 97 paper close): 손실은 균일하지 않고 *특정 시장상태에 집중* —
+                                     # up_chop −0.49R(win25%)·funding_neg −0.36R·mid_rvol −0.31R·TF_mixed
+                                     # −0.25R 에서 출혈, OI상승 −0.04R(win67%)·trend정렬·고rvol·down_trend
+                                     # 에서 breakeven 근접. =1 켜면 engine_profile._build_decision_context 가
+                                     # regime_classifier.classify_regime(이미 기록된 ctx 스칼라 regime/
+                                     # trend_1h·4h/rvol_15m/funding_rate/oi_change_pct 를 analyze_conditional_ev
+                                     # 와 동일 버킷으로 *합성* — 재계산 아님)로 momentum_verdict(allow/block/
+                                     # neutral)를 산출해 진입 ctx 에 regime_verdict/regime_label/
+                                     # regime_block_reasons 기록. block(출혈) 우선 precedence(allow 동시성립도
+                                     # block). 행동 무변경 observe(진입결정·conviction·attribution·사이징·주문
+                                     # 무관 — 어떤 소비자도 이 키를 읽지 않음). cohort=analyze_regime_ev.py
+                                     # (verdict 를 raw 필드에서 *재유도* → 이 플래그 OFF 여도 측정됨). enforce
+                                     # (verdict→진입차단)는 cohort n≥30 + /codex-quant 후 별도작업(범위 아님).
+                                     # 임계는 §Part 2 실측치(직관 아님, 0-A) — Codex xhigh S0/S1=0. =0 byte-identical.
 ```
 
 ---

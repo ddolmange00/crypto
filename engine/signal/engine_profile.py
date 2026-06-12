@@ -443,6 +443,19 @@ def _capitulation_observe_enabled() -> bool:
     )
 
 
+def _regime_engine_observe_enabled() -> bool:
+    """레짐 엔진 observe 계측 ON/OFF. **기본 OFF**(byte-identical) — 신규·미검증 관측층(2026-06-12).
+
+    env ``CRYPTO_REGIME_ENGINE_OBSERVE_ENABLED``. =1 켜면 진입 ctx 에 regime_verdict/regime_label/
+    regime_block_reasons 기록(forward 감사 trail). ⚠️ analyzer(``scripts/analyze_regime_ev.py``)는
+    raw 필드(regime/trend_1h·4h/rvol_15m/funding/oi)에서 verdict 를 *재유도* → 이 플래그가 OFF 여도
+    cohort 측정에는 지장 없음(기록 키는 편의·교차검증용). default OFF 면 기존 동작 byte-identical.
+    """
+    return os.getenv("CRYPTO_REGIME_ENGINE_OBSERVE_ENABLED", "0").strip().lower() in (
+        "1", "true", "yes", "on",
+    )
+
+
 def _build_decision_context(
     snapshot: Any, *, regime: Optional[str], symbol: str,
     entry_price: float = 0.0, stop_loss: float = 0.0, side: str = "",
@@ -585,6 +598,32 @@ def _build_decision_context(
         except Exception:  # noqa: BLE001 — 관측 라벨 산출 실패는 진입 결정 무관(False 유지)
             _capit = False
         ctx["capitulation_1h"] = _capit
+
+    # 레짐 엔진 observe (2026-06-12, SYSTEM_DIAGNOSIS §Part 2): trend×vol×funding×OI 다요인을 단일
+    # momentum verdict(allow/block/neutral)로 *합성*해 기록. 근거(§2-2/2-3 실측 net-R): block(출혈집중)=
+    # up_chop −0.49R/mid_rvol −0.31R/TF_mixed −0.25R/funding_neg −0.36R; allow(breakeven근접)=trend_aligned
+    # ∩ OI_up ∩ (high_rvol ∨ funding_flat). regime_classifier 는 *재계산 아님* — 위에서 이미 산출된 ctx
+    # 스칼라(regime/trend_1h·4h/rvol_15m/funding_rate/oi_change_pct)를 analyze_conditional_ev 와 동일
+    # 버킷으로 합성(SSOT). 행동 무변경 observe(진입결정·conviction·attribution·사이징·주문 무관).
+    # enforce(verdict→진입차단)는 별도작업: cohort n≥30(analyze_regime_ev.py)+/codex-quant 후. **기본 OFF**
+    # (byte-identical) — analyzer 는 raw 필드에서 재유도하므로 이 키 없이도 측정. 임계는 §Part 2 실측치(직관 아님).
+    if _regime_engine_observe_enabled():
+        try:
+            from engine.analysis.regime_classifier import classify_regime
+            _rv = classify_regime(
+                regime_label=ctx.get("regime"),
+                trend_1h=ctx.get("trend_1h"),
+                trend_4h=ctx.get("trend_4h"),
+                rvol_15m=ctx.get("rvol_15m"),
+                funding_rate=ctx.get("funding_rate"),
+                oi_change_pct=ctx.get("oi_change_pct"),
+            )
+            if _rv is not None:
+                ctx["regime_verdict"] = _rv["momentum_verdict"]
+                ctx["regime_label"] = _rv["regime_label"]
+                ctx["regime_block_reasons"] = _rv["block_reasons"]
+        except Exception:  # noqa: BLE001 — observe, 실패해도 진입 결정 무관
+            pass
 
     try:
         from engine.signal.tier_classifier import classify_symbol_tier
