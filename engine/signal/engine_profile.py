@@ -456,10 +456,22 @@ def _regime_engine_observe_enabled() -> bool:
     )
 
 
+def _eligibility_observe_enabled() -> bool:
+    """엔진 net-R eligibility observe 계측 ON/OFF. **기본 OFF**(byte-identical) — 신규 관측층(2026-06-12).
+
+    env ``CRYPTO_ENGINE_ELIGIBILITY_OBSERVE_ENABLED``. =1 켜면 진입 ctx 에 elig_verdict/elig_basis/
+    elig_engine_net_r/elig_strength 기록(forward 감사 trail). cohort 분석기(``analyze_eligibility_cohort.py``)
+    는 raw context + 맵에서 verdict 를 *재유도* → 이 플래그 OFF 여도 측정 가능(기록 키는 교차검증 편의용).
+    """
+    return os.getenv("CRYPTO_ENGINE_ELIGIBILITY_OBSERVE_ENABLED", "0").strip().lower() in (
+        "1", "true", "yes", "on",
+    )
+
+
 def _build_decision_context(
     snapshot: Any, *, regime: Optional[str], symbol: str,
     entry_price: float = 0.0, stop_loss: float = 0.0, side: str = "",
-    take_profit_1: float = 0.0,
+    take_profit_1: float = 0.0, engine: str = "", ts: str = "",
 ) -> dict:
     """IMP-280: 진입 시점 시장 맥락 (build_entry_decision 이 이미 받은 snapshot 순수 읽기).
 
@@ -625,6 +637,40 @@ def _build_decision_context(
         except Exception:  # noqa: BLE001 — observe, 실패해도 진입 결정 무관
             pass
 
+    # 엔진 net-R eligibility observe (2026-06-12, §Part 2 / §5 P1): (engine, 현재 조건) → eligibility
+    # verdict(eligible/downsize/suppress)을 *기록만* 한다. 근거: fade 2엔진(FearGreed+LSR, n40)=손실 64%
+    # (§2-1), 유일 +EV 포켓=LSR×funding_flat(+0.010R/n11, §2-2). Kelly(글로벌 sizing)와 *겹치지 않는*
+    # 가치: ① 조건-aware(LSR funding_flat 포켓 보존 — Kelly 글로벌은 LSR 통째 차단) ② eligibility 층
+    # (candidate-selection/gate_policy 인접, sizing 아님). 맵=data/eligibility_map.json(net-R SSOT,
+    # build_eligibility_map.py). 행동 무변경 observe(진입결정·conviction·attribution·사이징·주문 무관 —
+    # 어떤 소비자도 이 키를 읽지 않음, regime_verdict 와 동일). **기본 OFF**(byte-identical) — 맵 부재
+    # 시에도 None(미기록). enforce(verdict→억제/축소)는 forward cohort n≥30(analyze_eligibility_cohort.py)
+    # + /codex-quant 후 별도. risk-monotonic(suppress 강도=−EV 깊이 비례) — blanket 아님.
+    if engine and _eligibility_observe_enabled():
+        try:
+            from engine.analysis.engine_eligibility import (
+                classify_eligibility,
+                feature_buckets_from_context,
+                load_eligibility_map,
+            )
+            _emap = load_eligibility_map()
+            if _emap is not None:
+                # ts = decision ts(caller 가 EntryDecision.ts 와 *동일* 값 주입) → 기록 verdict 의
+                # session 버킷이 cohort 재유도(persisted ts)와 일치(Codex S2: KST 경계 split 방지).
+                # 미주입 시 iso_now_kst() fallback. regime= top-level fallback(_features 정합).
+                _buckets = feature_buckets_from_context(
+                    ctx, symbol=symbol, side=side, ts=(ts or iso_now_kst()),
+                    regime=str(regime or ""),
+                )
+                _elig = classify_eligibility(engine, _buckets, _emap)
+                if _elig is not None:
+                    ctx["elig_verdict"] = _elig["verdict"]
+                    ctx["elig_basis"] = _elig["basis"]
+                    ctx["elig_engine_net_r"] = _elig["engine_net_r"]
+                    ctx["elig_strength"] = _elig["strength"]
+        except Exception:  # noqa: BLE001 — observe, 실패해도 진입 결정 무관
+            pass
+
     try:
         from engine.signal.tier_classifier import classify_symbol_tier
         ctx["tier"] = classify_symbol_tier(symbol)
@@ -701,6 +747,9 @@ def build_entry_decision(
     # IMP-280 (3a): decision_id 우선 신호에 실린 값 재사용(bot.py 가 executor 로 전달) → 없으면 신규.
     decision_id = str(getattr(chosen_signal, "decision_id", "") or "") or uuid.uuid4().hex[:12]
     chosen_engine = str(getattr(chosen_signal, "engine_name", "") or "")
+    # ts 를 한 번만 산출 — EntryDecision.ts 와 eligibility observe 의 session 버킷이 *동일* ts 를 쓰게
+    # (Codex S2: 별도 iso_now_kst() 면 KST 경계서 기록 verdict ≠ cohort 재유도). decision_ts SSOT.
+    decision_ts = iso_now_kst()
     # IMP-280 (3d): 엔진 native SL basis (persona override 이전 = 엔진 의도). 미상이면 "".
     try:
         from engine.signal.sl_basis_registry import resolve_sl_basis
@@ -720,7 +769,7 @@ def build_entry_decision(
         pass
 
     return EntryDecision(
-        ts=iso_now_kst(),
+        ts=decision_ts,
         symbol=symbol,
         side=chosen_side,
         chosen_engine=chosen_engine,
@@ -741,6 +790,7 @@ def build_entry_decision(
             stop_loss=float(getattr(chosen_signal, "stop_loss", 0.0) or 0.0),
             side=chosen_side,
             take_profit_1=float(getattr(chosen_signal, "take_profit_1", 0.0) or 0.0),
+            engine=chosen_engine, ts=decision_ts,
         ),
     )
 

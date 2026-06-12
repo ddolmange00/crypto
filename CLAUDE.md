@@ -760,6 +760,31 @@ CRYPTO_REGIME_ENGINE_OBSERVE_ENABLED=0   # **기본 OFF**(byte-identical). 근�
                                      # (verdict→진입차단)는 cohort n≥30 + /codex-quant 후 별도작업(범위 아님).
                                      # 임계는 §Part 2 실측치(직관 아님, 0-A) — Codex xhigh S0/S1=0. =0 byte-identical.
 
+# P1 — 엔진×조건 net-R eligibility 층 (2026-06-12, SYSTEM_DIAGNOSIS §Part 2 / §5 P1, codex_required)
+CRYPTO_ENGINE_ELIGIBILITY_OBSERVE_ENABLED=0  # **기본 OFF**(byte-identical). 근거(§2-1 leave-one-out·
+                                     # §2-2 조건별 net-R, 98 paper close): fade 2엔진(FearGreedExtreme+
+                                     # LongShortRatioExtreme, n40)=손실 64%(−11.9R). 유일 +EV 포켓=
+                                     # LSR×funding_flat(+0.010R/n11/win55%). =1 켜면 engine_profile.
+                                     # _build_decision_context 가 (chosen_engine, 현재 조건버킷) →
+                                     # engine_eligibility.classify_eligibility(맵=data/eligibility_map.json,
+                                     # net-R SSOT=build_learning_positions, build_eligibility_map.py 가 생성)로
+                                     # verdict(eligible/downsize/suppress) 산출해 진입 ctx 에 elig_verdict/
+                                     # elig_basis/elig_engine_net_r/elig_strength 기록. Kelly(글로벌 sizing)와
+                                     # *겹치지 않는* 가치: ① 조건-aware(LSR funding_flat 포켓 보존 — Kelly
+                                     # 글로벌은 LSR 통째 차단) ② eligibility 층(candidate-selection/gate_policy
+                                     # 인접, sizing 아님). 행동 무변경 observe(진입결정·conviction·attribution·
+                                     # 사이징·주문 무관 — 어떤 소비자도 이 키를 읽지 않음, regime_verdict 와 동일).
+                                     # 맵 부재/손상 → 미기록(fail-soft). risk-monotonic(suppress strength=−EV
+                                     # 깊이 비례, blanket 아님). cohort=analyze_eligibility_cohort.py(verdict 를
+                                     # raw context+맵에서 *재유도* → 플래그 OFF 여도 측정; gate=**forward/OOS
+                                     # cohort 전용** — in-sample 자명우위 배제, Codex S0). enforce(verdict→진입
+                                     # 억제/축소)는 forward cohort n≥30 + /codex-quant 후 별도작업(범위 아님).
+                                     # ⚠️ 레짐 게이트(regime_classifier)와 49 suppress 중 40 중복(redundant)·
+                                     # 9 P1단독(엔진별 −EV) — enforce layering 순서는 forward 측정 후. 임계는
+                                     # §Part 2 실측치(직관 아님, 0-A). Codex xhigh 2패스 S0/S1=0. =0 byte-identical.
+# rollback: CRYPTO_ENGINE_ELIGIBILITY_OBSERVE_ENABLED=0 (.env 미설정=기본 OFF) → 봇 재시작. 맵 재빌드:
+#           python3 scripts/build_eligibility_map.py --venue paper (read-only 산출물, 봇 로직·.env 무변경).
+
 # P3 — AI Native LLM 관리층 복구 (2026-06-12, SYSTEM_DIAGNOSIS §3·§5 P3, codex_required)
 # 라이브 근본확정: 관리 7b(POSITION_MANAGER)가 단일 ollama 경합으로 45s 타임아웃 25/25 →
 # 제안 미생성 → 33h+ 0액션. + 진입 3b 가 format='json' 에서 verbose reasoning 발행해
