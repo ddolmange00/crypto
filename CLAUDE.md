@@ -744,7 +744,8 @@ CRYPTO_REGIME_DIRECTION_SOFT=hard        # hard(default) | soft. ⚠️ **방향
                                      # (운영 판단 — 데이터/백테 근거 충분하나 키스톤이라 명시 활성).
 
 # 레짐 엔진 observe (2026-06-12, SYSTEM_DIAGNOSIS §Part 2) — trend×vol×funding×OI → momentum verdict 계측.
-CRYPTO_REGIME_ENGINE_OBSERVE_ENABLED=0   # **기본 OFF**(byte-identical). 근거(§Part 2-2/2-3 실측 net-R,
+CRYPTO_REGIME_ENGINE_OBSERVE_ENABLED=1   # **기본 ON**(record-only, testnet=검증환경 도리; =0 으로만
+                                     # 명시 OFF=byte-identical, A/B 분리용). 근거(§Part 2-2/2-3 실측 net-R,
                                      # 97 paper close): 손실은 균일하지 않고 *특정 시장상태에 집중* —
                                      # up_chop −0.49R(win25%)·funding_neg −0.36R·mid_rvol −0.31R·TF_mixed
                                      # −0.25R 에서 출혈, OI상승 −0.04R(win67%)·trend정렬·고rvol·down_trend

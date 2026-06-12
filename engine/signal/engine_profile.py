@@ -444,15 +444,16 @@ def _capitulation_observe_enabled() -> bool:
 
 
 def _regime_engine_observe_enabled() -> bool:
-    """레짐 엔진 observe 계측 ON/OFF. **기본 OFF**(byte-identical) — 신규·미검증 관측층(2026-06-12).
+    """레짐 엔진 observe 계측 ON/OFF. **기본 ON**(record-only, testnet=검증환경 도리, 2026-06-12).
 
-    env ``CRYPTO_REGIME_ENGINE_OBSERVE_ENABLED``. =1 켜면 진입 ctx 에 regime_verdict/regime_label/
-    regime_block_reasons 기록(forward 감사 trail). ⚠️ analyzer(``scripts/analyze_regime_ev.py``)는
-    raw 필드(regime/trend_1h·4h/rvol_15m/funding/oi)에서 verdict 를 *재유도* → 이 플래그가 OFF 여도
-    cohort 측정에는 지장 없음(기록 키는 편의·교차검증용). default OFF 면 기존 동작 byte-identical.
+    env ``CRYPTO_REGIME_ENGINE_OBSERVE_ENABLED``(미설정=ON). 진입 ctx 에 regime_verdict/regime_label/
+    regime_block_reasons 기록(forward 감사 trail). 행동 무변경(어떤 소비자도 이 키를 읽지 않음 — record-only)
+    = 켜도 byte-identical 거동. analyzer(``scripts/analyze_regime_ev.py``)는 raw 필드에서 verdict 를 *재유도*
+    하므로 cohort 측정은 ON/OFF 무관하나, 검증완료 record-only 는 ON 으로 라이브 기록을 남긴다(CHARTER
+    default-OFF 금지). **OFF(=0)로 끄면 byte-identical** — A/B 효과분리 시에만 사용.
     """
-    return os.getenv("CRYPTO_REGIME_ENGINE_OBSERVE_ENABLED", "0").strip().lower() in (
-        "1", "true", "yes", "on",
+    return os.getenv("CRYPTO_REGIME_ENGINE_OBSERVE_ENABLED", "1").strip().lower() not in (
+        "0", "false", "no", "off",
     )
 
 

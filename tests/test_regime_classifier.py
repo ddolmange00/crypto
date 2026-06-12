@@ -166,20 +166,21 @@ def _full_snap():
         relative_strength=None, sector_strength=None, news=())
 
 
-def test_observe_flag_default_off(monkeypatch):
+def test_observe_flag_default_on(monkeypatch):
+    # 검증완료 record-only → default ON(testnet=검증환경 도리, CHARTER default-OFF 금지).
     monkeypatch.delenv("CRYPTO_REGIME_ENGINE_OBSERVE_ENABLED", raising=False)
-    assert ep._regime_engine_observe_enabled() is False
+    assert ep._regime_engine_observe_enabled() is True
 
 
-def test_observe_flag_on(monkeypatch):
-    for v in ("1", "true", "yes", "on"):
+def test_observe_flag_off(monkeypatch):
+    for v in ("0", "false", "no", "off"):
         monkeypatch.setenv("CRYPTO_REGIME_ENGINE_OBSERVE_ENABLED", v)
-        assert ep._regime_engine_observe_enabled() is True
+        assert ep._regime_engine_observe_enabled() is False
 
 
 def test_wiring_disabled_byte_identical(monkeypatch):
-    # default OFF → regime_* 키 미기록(byte-identical). 기존 'regime' 키는 유지(verdict 키만 부재).
-    monkeypatch.delenv("CRYPTO_REGIME_ENGINE_OBSERVE_ENABLED", raising=False)
+    # 명시적 OFF(=0) → regime_* 키 미기록(byte-identical). 기존 'regime' 키는 유지(verdict 키만 부재).
+    monkeypatch.setenv("CRYPTO_REGIME_ENGINE_OBSERVE_ENABLED", "0")
     ctx = ep._build_decision_context(_full_snap(), regime="up_chop", symbol="BTCUSDT")
     assert ctx["regime"] == "up_chop"               # 기존 키 보존
     assert "regime_verdict" not in ctx
