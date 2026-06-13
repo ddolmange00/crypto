@@ -12,7 +12,6 @@ watch/keep)를 낸다. 운영자(또는 scripts/engine_health_report.py --apply)
 """
 from __future__ import annotations
 
-import json
 import math
 import os
 from collections import defaultdict
@@ -41,13 +40,9 @@ def _min_n() -> int:
 
 
 def _load_trades() -> List[dict]:
-    if not _TRADE_LOG.exists():
-        return []
-    try:
-        raw = json.loads(_TRADE_LOG.read_text(encoding="utf-8"))
-        return raw if isinstance(raw, list) else raw.get("trades", [])
-    except (OSError, json.JSONDecodeError):
-        return []
+    # R3 (2026-06-13): raw 읽기 SSOT 위임(과거 dict 'trades' 폴백은 dead — trade_logger 는 항상 list).
+    from engine.review.trade_log_reader import load_raw_trades
+    return load_raw_trades(_TRADE_LOG)
 
 
 def compute_engine_health(

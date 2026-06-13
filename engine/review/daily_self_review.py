@@ -105,14 +105,9 @@ class DailyReport:
 # Loaders (모두 read-only, 실패 시 빈 구조 반환 — silent fallback 명시)
 # ─────────────────────────────────────────────────────────────────────────────
 def _load_trades(path: Path = _TRADE_LOG) -> list[dict]:
-    if not path.exists():
-        return []
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
-    except (OSError, json.JSONDecodeError) as exc:
-        logger.warning("[daily_self_review] trade_log read fail: %s", exc)
-        return []
+    # R3 (2026-06-13): raw 읽기 SSOT 위임(동작 동일 = list-or-[]; 손상 시 warning→silent fail-soft).
+    from engine.review.trade_log_reader import load_raw_trades
+    return load_raw_trades(path)
 
 
 def _load_jsonl(path: Path) -> list[dict]:
