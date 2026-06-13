@@ -84,3 +84,20 @@ def test_coverage_discloses_exclusions():
     assert cov["open_excluded"] == 1
     assert cov["analyzed_with_net"] == 1
     assert cov["excluded_missing_net"] == 2   # net None + net 키 없음
+
+
+# 2026-06-13 근본 수정: 데이터오류 outlier(테스트 픽스처 entry=100 누수=60,000%) cohort 폭파 방어.
+def test_implausible_would_net_excluded():
+    rows = [_blocked("g", 0.5)] * 3 + [_blocked("g", 63747.8)]   # 60,000% = 데이터오류
+    res = analyze_gate_opportunity_cost(rows)
+    g = next(x for x in res["groups"] if x["group"] == "g")
+    assert g["n"] == 3                       # outlier 제외
+    assert g["avg_net_pnl_pct"] == 0.5       # 폭파 안 됨
+
+
+def test_data_error_flag_excluded():
+    rows = [_blocked("g", 0.5), {"shadow_kind": "blocked_opportunity", "status": "closed",
+            "source": "g", "would_net_pnl_pct": None, "data_error": "entry_mark_ratio_implausible"}]
+    res = analyze_gate_opportunity_cost(rows)
+    g = next(x for x in res["groups"] if x["group"] == "g")
+    assert g["n"] == 1                       # data_error row 제외

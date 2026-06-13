@@ -3102,6 +3102,10 @@ def build_observe_panel(data_dir: str = "data", tail: int = 800,
             d["pos_entry"] = _pos.get("entry_price")
             d["pos_mark"] = _pos.get("mark_price")        # 라이브 mark(포지션 패널과 동일 소스)
             d["pos_roe_pct"] = _pos.get("roe_pct")
+            # 근본 정합(2026-06-13): 보유 심볼의 status 는 *현실(보유중)* 을 반영한다. 그동안 status 가
+            # 새 eval 의 현재가↔zone(WAIT ENTRY)을 보여줘 "보유중인데 WAIT ENTRY" 모순이었음 — eval 은
+            # 중복가드로 발화 불가이므로 status=보유중 이 충실. (zone/EQS 는 ongoing 사고로 아래 유지.)
+            d["status"] = "보유중"
         # ② action 이 status·보유여부 반영(WAIT ENTRY→ARM / IN ZONE→ENTER NOW / 보유→HOLD).
         d["action"] = _panel_action(d.get("scenario_dominant"), d.get("eqs_grade"),
                                     status=d.get("status"), in_position=d["in_position"])

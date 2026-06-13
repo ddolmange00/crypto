@@ -246,3 +246,31 @@ def test_imp278_legacy_mode_still_closes_at_sl(monkeypatch):
     _mem_record(monkeypatch, sr._now_iso())
     closed = sr.refresh_open_shadow_signals({"BTCUSDT": 99.85})
     assert len(closed) == 1 and closed[0]["close_reason"] == "would_sl"
+
+
+# 2026-06-13 근본 수정: prod-write 가드 + entry/mark 미스매치 data_error(테스트 픽스처 누수 차단).
+def test_prod_write_guard_fires_under_pytest(monkeypatch):
+    # _SHADOW_PATH 가 prod 면(테스트가 격리 안 함) pytest 중 loud fail → prod 오염 backstop.
+    monkeypatch.setattr(sr, "_SHADOW_PATH", sr._PROD_SHADOW_PATH)
+    with pytest.raises(RuntimeError, match="PRODUCTION shadow"):
+        sr._write_all([{"x": 1}])
+
+
+def test_data_error_on_implausible_entry_mark_ratio():
+    # 심볼 미스매치(entry=100 vs mark=62000 = 620x) close → data_error 표식 + would_net None.
+    sr.log_blocked_opportunity(symbol="BTCUSDT", side="long", score=45, grade="C",
+                               would_entry_price=100.0, stop_loss=95.0, take_profit_1=105.0,
+                               block_reason="grade_too_low", source="grade_policy")
+    closed = sr.refresh_open_shadow_signals({"BTCUSDT": 62000.0})   # tp 초과 → close, 620x ratio
+    assert closed and closed[0].get("data_error") == "entry_mark_ratio_implausible"
+    assert closed[0].get("would_net_pnl_pct") is None               # cohort 제외
+
+
+def test_normal_ratio_keeps_would_net():
+    # 정상 비율(entry 100 → mark 103) → data_error 없음, would_net 정상.
+    sr.log_blocked_opportunity(symbol="ADAUSDT", side="long", score=60, grade="B",
+                               would_entry_price=100.0, stop_loss=95.0, take_profit_1=103.0,
+                               block_reason="alt_low", source="alt_gate")
+    closed = sr.refresh_open_shadow_signals({"ADAUSDT": 103.0})
+    assert closed and "data_error" not in closed[0]
+    assert isinstance(closed[0].get("would_net_pnl_pct"), (int, float))

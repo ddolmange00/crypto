@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import uuid
 from collections import defaultdict
 from datetime import datetime
@@ -27,6 +28,31 @@ logger = logging.getLogger("crypto.engine.review.shadow_runner")
 
 
 _SHADOW_PATH = Path("/Users/ljm/CRYPTO_PROJECT/data/shadow_trades.jsonl")
+# 가드 기준(monkeypatch 불변) — 테스트가 _SHADOW_PATH 를 tmp 로 안 바꾸고 쓰면 prod 오염 적발.
+_PROD_SHADOW_PATH = Path("/Users/ljm/CRYPTO_PROJECT/data/shadow_trades.jsonl")
+# 데이터 sanity: 같은 심볼 entry↔mark 비율 상한(초과=심볼/데이터 미스매치 = horizon 불가능 배수).
+_MAX_PRICE_RATIO = 5.0
+
+
+def _guard_pytest_prod_write() -> None:
+    """pytest 가 PROD shadow_trades.jsonl 에 쓰면 loud fail (mistake_ledger._guard_pytest_prod_write 패턴).
+
+    근본: shadow 테스트가 _SHADOW_PATH 를 tmp 로 monkeypatch 안 하면 prod shadow 에 테스트 픽스처
+    (entry=100/sl=95/tp=105 BTC blocked_opportunity)가 섞여 gate_ab 기회비용 cohort 를 폭파시켰다
+    (would_net=(63747−100)/100×100≈63,747% outlier). 본 가드가 그 누수를 backstop 으로 차단한다.
+    프로덕션 런타임(PYTEST_CURRENT_TEST 미설정)에선 no-op.
+    """
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        same = _SHADOW_PATH.expanduser().resolve(strict=False) == _PROD_SHADOW_PATH.resolve(strict=False)
+    except OSError:
+        same = False
+    if same:
+        raise RuntimeError(
+            "pytest attempted to write the PRODUCTION shadow_trades.jsonl; monkeypatch "
+            "shadow_runner._SHADOW_PATH to tmp_path (tests must never touch the prod shadow ledger)."
+        )
 
 
 def _round_trip_cost_pct() -> float:
@@ -95,6 +121,7 @@ def _read_all() -> list[dict]:
 
 def _write_all(items: list[dict]) -> bool:
     # 원자적 쓰기(tmp + replace) — 전체 rewrite 중 실패해도 원본 ledger 보존(손상 차단, Codex S0).
+    _guard_pytest_prod_write()   # 테스트가 prod shadow 오염 시 loud fail (root: gate_ab 폭파 차단)
     try:
         _SHADOW_PATH.parent.mkdir(parents=True, exist_ok=True)
         tmp = _SHADOW_PATH.with_suffix(_SHADOW_PATH.suffix + ".tmp")
@@ -381,10 +408,20 @@ def refresh_open_shadow_signals(mark_prices: dict[str, float]) -> list[dict]:
 
         it["would_exit_price"] = mark
         it["would_pnl"] = (mark - entry) * sign
-        it["would_pnl_pct"] = round(cur_pct, 4)
-        it["horizon_return_pct"] = round(cur_pct, 4)
-        # IMP-271: net = gross − 왕복비용. horizon 모드에선 would_pnl_pct = horizon 수익률(충실).
-        it["would_net_pnl_pct"] = round(cur_pct - cost, 4)
+        # 데이터 sanity(root): 같은 심볼 entry↔mark 가 5x 이상 벌어지면 심볼/데이터 미스매치
+        # (예: BTC entry=100 vs mark=62000 = 620x — 테스트 픽스처 누수). horizon 수익률은 한 horizon
+        # 안에서 그런 배수가 불가 → data_error 표식 + would_net 제외(None)해 cohort(gate_ab 등) 폭파 차단.
+        _ratio = (mark / entry) if entry > 0 else 0.0
+        if _ratio > _MAX_PRICE_RATIO or _ratio < (1.0 / _MAX_PRICE_RATIO):
+            it["data_error"] = "entry_mark_ratio_implausible"
+            it["would_pnl_pct"] = None
+            it["horizon_return_pct"] = None
+            it["would_net_pnl_pct"] = None   # isinstance 필터로 cohort 제외
+        else:
+            it["would_pnl_pct"] = round(cur_pct, 4)
+            it["horizon_return_pct"] = round(cur_pct, 4)
+            # IMP-271: net = gross − 왕복비용. horizon 모드에선 would_pnl_pct = horizon 수익률(충실).
+            it["would_net_pnl_pct"] = round(cur_pct - cost, 4)
         it["status"] = "closed"
         it["closed_at"] = _now_iso()
         it["close_reason"] = close_reason

@@ -159,6 +159,7 @@ def test_in_position_marks_and_holds(tmp_path):
     s = build_observe_panel(data_dir=str(tmp_path), open_positions=open_pos)["by_symbol"][0]
     assert s["in_position"] is True
     assert s["action"] == "HOLD (보유중)"          # 신규 ENTER/WATCH 아님 — 이미 보유
+    assert s["status"] == "보유중"                  # 근본 정합: WAIT ENTRY 모순 해소(현실 반영)
     assert s["pos_side"] == "SHORT" and s["pos_engine"] == "ZoneScenario"
     assert s["pos_mark"] == 67.36 and s["pos_entry"] == 67.279   # ① 라이브 mark 노출
 

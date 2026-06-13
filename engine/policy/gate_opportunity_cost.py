@@ -25,10 +25,17 @@ from typing import Any, Dict, List, Mapping, Sequence
 from engine.review.ci_stats import ci_z_bonferroni, mean_ci
 
 MIN_SAMPLE = 30
+# 데이터 sanity: unleveraged horizon 수익률 상한(초과=데이터오류, 예: entry=100 vs mark=62000
+# 테스트 픽스처 누수 → 60,000%). 유동 메이저/알트 horizon 은 이 배수 불가 → cohort 폭파 방어.
+_MAX_PLAUSIBLE_RETURN_PCT = 100.0
 
 
 def _closed_blocked(records: Sequence[Mapping[str, Any]]) -> List[dict]:
-    """청산된 blocked_opportunity 중 would_net_pnl_pct 보유분만(분석 가능 표본)."""
+    """청산된 blocked_opportunity 중 would_net_pnl_pct 보유분만(분석 가능 표본).
+
+    sanity: |would_net|>100% 또는 data_error 표식 = 데이터오류(심볼/entry 미스매치)로 제외
+    (gate_ab 기회비용 cohort 가 테스트 픽스처/오염 outlier 로 폭파되던 것 방어, defense-in-depth).
+    """
     out: List[dict] = []
     for r in records:
         if not isinstance(r, dict):
@@ -37,8 +44,14 @@ def _closed_blocked(records: Sequence[Mapping[str, Any]]) -> List[dict]:
             continue
         if r.get("status") != "closed":
             continue
-        if isinstance(r.get("would_net_pnl_pct"), (int, float)):
-            out.append(r)
+        if r.get("data_error"):                       # shadow_runner sanity 표식
+            continue
+        wn = r.get("would_net_pnl_pct")
+        if not isinstance(wn, (int, float)):
+            continue
+        if abs(float(wn)) > _MAX_PLAUSIBLE_RETURN_PCT:  # 데이터오류 outlier 제외
+            continue
+        out.append(r)
     return out
 
 
