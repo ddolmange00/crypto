@@ -284,6 +284,10 @@ def run_once(
         if _is_zone_once():
             print(f"[zone-style] {signal.symbol} 즉시진입 skip(--once) → zone watcher 경유 진입")
             continue
+        # R4-4 (2026-06-13 분석): --once 는 snapshot 전달(= 전 품질게이트 적용)·zone-style 존중·
+        # 손실한도 복원(IMP-365)·엔진 lifecycle/shadow 일관 → executor 핵심+품질게이트 parity 확보.
+        # 잔여 차이 = bot.py 의 *관리루프* pre-executor transform(persona[default-off]·addon[pyramiding
+        # 기존포지션]·reverse-exit)뿐 — one-shot 진입스캔엔 무관(의도적). 안전게이트 갭 없음.
         report = executor.execute_signal(signal, context, session=_session_ctx, snapshot=snapshot)
         executions.append(report)
         if report.status in {"filled", "partially_filled"}:
