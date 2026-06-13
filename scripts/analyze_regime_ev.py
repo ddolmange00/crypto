@@ -90,7 +90,8 @@ def _netr_by_decision(venue: str):
     if not tl.exists():
         return {}
     try:
-        raw = json.loads(tl.read_text(encoding="utf-8"))
+        from engine.review.trade_log_reader import load_raw_trades
+        raw = load_raw_trades(tl)
         trades = raw if isinstance(raw, list) else raw.get("trades", [])
     except (OSError, json.JSONDecodeError):
         return {}
