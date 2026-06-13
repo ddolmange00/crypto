@@ -111,13 +111,12 @@ def _learning_artifact_kind(rec: dict) -> Optional[str]:
 
 
 def _rvol_bucket(rvol_15m: Optional[float]) -> str:
-    if rvol_15m is None:
-        return "na"
-    if rvol_15m < 1.0:
-        return "lo"
-    if rvol_15m < 2.0:
-        return "mid"
-    return "hi"
+    # R4-6 (2026-06-13): rvol 버킷 SSOT 단일화 — regime_classifier.rvol_bucket(경계 0.8/1.5,
+    # 라벨 low/mid/high/?) 위임. 자체 1.0/2.0·lo/hi 버킷이 regime cohort(§Part2 net-R)와 달라
+    # cross-cohort 비교를 오염(S2)시키던 것 제거. **advisory/record-only** 라 결정 무영향 —
+    # mistake_id 그룹핑 키만 재라벨/재경계(rebuild: update_mistake_ledger.py --rebuild 로 재유도).
+    from engine.analysis.regime_classifier import rvol_bucket
+    return rvol_bucket(rvol_15m)
 
 
 def _trend_misaligned(side: str, trend_1h: Optional[str]) -> Optional[bool]:

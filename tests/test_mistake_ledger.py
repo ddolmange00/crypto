@@ -15,7 +15,11 @@ from engine.review import mistake_ledger as ml
 # ─── compute_mistake_id ─────────────────────────────────────────────────────
 
 def test_compute_mistake_id_dominant_0608_case():
-    """06-08 지배 손실 시그니처(LSR Extreme SHORT in up_trend, trend 역행, rvol lo)."""
+    """06-08 지배 손실 시그니처(LSR Extreme SHORT in up_trend, trend 역행, rvol low).
+
+    R4-6: rvol 버킷이 regime_classifier.rvol_bucket SSOT(경계 0.8/1.5·라벨 low/mid/high)로
+    단일화 — 0.429<0.8 → 'low'(구 'lo').
+    """
     rec = {
         "engine": "LongShortRatioExtreme",
         "regime": "up_trend",
@@ -25,25 +29,28 @@ def test_compute_mistake_id_dominant_0608_case():
     }
     assert (
         ml.compute_mistake_id(rec)
-        == "LongShortRatioExtreme|up_trend|SHORT|trendmis=True|bases1|rvol=lo"
+        == "LongShortRatioExtreme|up_trend|SHORT|trendmis=True|bases1|rvol=low"
     )
 
 
 def test_compute_mistake_id_none_safe_and_buckets():
-    # None context / 미상 trend → trendmis=None, rvol na
+    # None context / 미상 trend → trendmis=None, rvol ? (R4-6: regime_classifier SSOT 미상라벨)
     assert ml.compute_mistake_id({"engine": "E", "regime": "r", "side": "long"}) == (
-        "E|r|LONG|trendmis=None|bases0|rvol=na"
+        "E|r|LONG|trendmis=None|bases0|rvol=?"
     )
-    # LONG vs bearish 1h = 역행, rvol 경계: 1.0→mid, 2.0→hi
+    # LONG vs bearish 1h = 역행, rvol 경계(regime_classifier 0.8/1.5): 1.0→mid, 2.0→high
     rec = {"engine": "E", "regime": "r", "side": "LONG", "bases": [1, 2],
            "context": {"trend_1h": "bearish", "rvol_15m": 1.0}}
     assert ml.compute_mistake_id(rec) == "E|r|LONG|trendmis=True|bases2|rvol=mid"
     rec["context"]["rvol_15m"] = 2.0
-    assert ml.compute_mistake_id(rec) == "E|r|LONG|trendmis=True|bases2|rvol=hi"
-    # 추세 정합(SHORT in bearish) → trendmis=False
+    assert ml.compute_mistake_id(rec) == "E|r|LONG|trendmis=True|bases2|rvol=high"
+    # 경계 이동 입증(R4-6): 0.9 는 구버킷 'lo'(<1.0) → 신버킷 'mid'(≥0.8)
+    rec["context"]["rvol_15m"] = 0.9
+    assert ml.compute_mistake_id(rec) == "E|r|LONG|trendmis=True|bases2|rvol=mid"
+    # 추세 정합(SHORT in bearish) → trendmis=False, 0.5<0.8 → low
     rec2 = {"engine": "E", "regime": "r", "side": "SHORT",
             "context": {"trend_1h": "bearish", "rvol_15m": 0.5}}
-    assert ml.compute_mistake_id(rec2) == "E|r|SHORT|trendmis=False|bases0|rvol=lo"
+    assert ml.compute_mistake_id(rec2) == "E|r|SHORT|trendmis=False|bases0|rvol=low"
 
 
 # ─── record_occurrence ──────────────────────────────────────────────────────
@@ -72,9 +79,9 @@ def test_record_occurrence_writes_schema(tmp_path):
                 "side", "trend_misaligned", "n_bases", "rvol_bucket", "net_r", "outcome"):
         assert key in r, f"missing key {key}"
     assert r["date_kst"] == "2026-06-08"
-    assert r["mistake_id"] == "LongShortRatioExtreme|up_trend|SHORT|trendmis=True|bases1|rvol=lo"
+    assert r["mistake_id"] == "LongShortRatioExtreme|up_trend|SHORT|trendmis=True|bases1|rvol=low"
     assert r["net_r"] == -1.18 and r["outcome"] == "loss"
-    assert r["trend_misaligned"] is True and r["n_bases"] == 1 and r["rvol_bucket"] == "lo"
+    assert r["trend_misaligned"] is True and r["n_bases"] == 1 and r["rvol_bucket"] == "low"
     # lesson_excerpt 미전달 → 키 생략
     assert "lesson_excerpt" not in r
 
@@ -229,7 +236,7 @@ def test_summarize_and_recurring_multiday(tmp_path):
     ml.record_occurrence(other, "2026-06-08", path=p, enabled=True)
 
     summary = ml.summarize_ledger(p)
-    mid = "LongShortRatioExtreme|up_trend|SHORT|trendmis=True|bases1|rvol=lo"
+    mid = "LongShortRatioExtreme|up_trend|SHORT|trendmis=True|bases1|rvol=low"
     assert mid in summary
     s = summary[mid]
     assert s["count"] == 3
