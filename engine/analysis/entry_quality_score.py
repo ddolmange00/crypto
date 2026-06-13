@@ -60,10 +60,15 @@ def compute_rr(entry_price, stop_loss, take_profit_1, side) -> Optional[float]:
     """계획 진입가 기준 RR(reward/risk). 산출 불가 시 None. (SEQ rr 공식과 동형, 기준가만 entry).
 
     ⚠️ 알려진 중복(PIPELINE_RESTRUCTURE R3 "R:R 4중+1"): engine/execution/setup_quality_gate.py
-    compute_rr(signal) 가 *동일 진입가 RR 공식*을 계산(반환 0.0-on-fail·signal 인자). 현재 공식
-    동일 = 행동 드리프트 0. **R3 EntryGeometryMetrics(entry_rr/live_rr/breakeven_wr 명시분리)로
-    통합 시 본 함수가 entry_rr SSOT 가 되고 setup_quality_gate 가 위임**(None↔0.0 계약 번역).
-    그 전까지는 둘을 *동일 공식*으로 유지(분기 금지).
+    compute_rr(signal) 가 *동일 코어 비율식*을 계산. **단 코어 식만 동일 — 반환계약은 발산**:
+    본 함수=round 3·실패 None·side "long"/"short"만·finite/양수 가드 / setup_quality=round 4·
+    실패 0.0·"buy" alias·unknown→short·가드 없음. 따라서 "본 함수를 entry_rr SSOT 로 두고
+    setup_quality 가 위임(None↔0.0)" 식 *직접 통합은 byte-identical 이 아니라 라이브 rr_too_low
+    게이트 행동변경*이다 — round 4→3 경계 flip·side="buy"·unknown side·inf/nan 에서 게이트 결정이
+    뒤집힘(Codex xhigh 독립판정 2026-06-13, S2). 통합하려면 필드분리 EntryGeometryMetrics
+    (entry_rr/live_rr/breakeven_wr — live_rr=현재가·breakeven_wr=승률, 다른 메트릭이라 별도 필드)
+    + per-consumer wrapper(각자 기존 계약 주입)로만, forward 검증·승인 후. 그 전까지는 둘을
+    *동일 코어 식*으로 유지(분기 금지).
     """
     try:
         e = float(entry_price)

@@ -103,6 +103,24 @@ engine/
 | maker/ladder 가드 2사이트 | executor B10 ≡ bot.py:3171 add-on 가드 | registry 측 단일 helper | 진입 지도 ④ | 낮음 |
 | trade_log 직접 파서 15곳+ | self_evolution/dashboard/attribution/engine_health/scripts… | **단일 reader 모듈**(스키마 캡슐화) — 스키마 변경 내성 | 횡단 지도 ④ | 낮음(read-only) |
 
+### 5-R. R3 divergent-dedup 독립판정 결과 (Codex xhigh 2026-06-13, thread 019ec0cb)
+
+> **핵심: "R3 100%"=모든 후보 *병합*이 아니라 각 후보 *판정 완료*.** byte-identical 항목
+> (Kelly·favorable_r·trade_log reader·regime 패키지 결집/rename)은 **완료**. divergent 후보는
+> Codex 독립판정으로 아래처럼 종결 — **지금 byte-identical 안전 통합 가능한 항목 = 없음**.
+> 코드만으로 더 진행 불가(행동변경=forward 검증·승인 / 의도적 발산=병합 금지). 표시·기준=실코드 file:line.
+
+| 후보 | 판정 | 근거(Codex file:line) |
+|---|---|---|
+| **EntryGeometryMetrics (R:R 4중+1)** | **defer-behavior-change (S2)** | 코어 비율식만 동일·반환계약 발산(round 4 vs 3·0.0 vs None·side alias·가드). 직접 위임 통합 시 라이브 `rr_too_low` 게이트가 round 4→3 경계·`buy`·unknown side·inf/nan 4곳에서 flip(setup_quality_gate.py:73·101, entry_quality_score.py:59). byte-identical 하려면 파라미터화 코어+per-consumer 래퍼지만 **가치 음수**(공유 산술<추가 복잡도). live_rr·breakeven_wr은 entry_rr과 다른 메트릭=별도 필드 유지. → **직접 dedup 부적절, 필요시 필드분리 struct+승인 후** |
+| **indicators (EMA/ATR/ADX/swing)** | **B/C (S1)** | EMA init(SMA vs first-value)→alt-gate 임계 60/70/80 변경(alt_gate.py:490·499). **simple ATR vs Wilder ATR=의도적 다른 메트릭, 병합 금지**(technical.py:143·151). ADX 근사 vs canonical→BTC hard block 변경(tier_entry_filter.py:195). 수치 통합=행동변경 |
+| **trend 방향** | **C (S2)** + Alt/BTC 흡수만 B | primitive(technical.py:65) vs confluence 합성기(multi_timeframe.py:55)는 의도적 다른 계층. Alt/BTC 5m 휴리스틱(btc_alignment.py:12)을 btc_multitf_state로 흡수만 B(forward) |
+| **RS 3벌** | **B (S2)** | 같은 vs_btc 계열이나 출력계약·게이트소비 발산(relative_strength.py:103 vs alt_relative_strength.py:60). alt_gate 임계 전파(alt_gate.py:499) → forward 검증 |
+| **뉴스 2경로** | **B/C (S2)** | news_feed 재배선=adapter+forward(news_sentiment_gate.py:221 social schema 기대). social_events·news 같은 필드 합치기 부적절(다른 스키마) |
+
+> 부수 수정: entry_quality_score.compute_rr docstring 의 "행동 드리프트 0" 과장(S3)을 위 판정으로 교정
+> (직접 통합=행동변경 명시 — 미래 개발자의 unsafe 통합 유도 차단). docstring-only, byte-identical(회귀 28 PASS).
+
 ## 6. Phase R4 — 발견된 실결함 수정 (리팩터 아닌 버그/위생, 우선 처리 가능)
 
 | # | 결함 | 등급 후보 | 처방 |
