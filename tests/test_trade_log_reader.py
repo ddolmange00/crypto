@@ -31,6 +31,16 @@ def test_non_list_returns_empty(tmp_path):
     assert load_raw_trades(p) == []
 
 
+def test_invalid_utf8_returns_empty(tmp_path):
+    # 의도적 결정(Codex R3 검토): UnicodeDecodeError(⊂ ValueError)도 fail-soft [] 로 흡수.
+    # 기존 인라인 리더는 UTF-8 깨짐에 crash 했으나, raw SSOT 는 corrupt 전반을 silent [] 로
+    # 일관 처리(JSON-corrupt 도 기존부터 [] 였음). trade_logger 는 항상 valid UTF-8 기록 →
+    # 실발생 불가 입력의 graceful degradation(학습은 missing 과 동일하게 빈 결과).
+    p = tmp_path / "trade_log.json"
+    p.write_bytes(b"\xff\xfe\x00 not valid utf-8 \x80")
+    assert load_raw_trades(p) == []
+
+
 def test_default_path_is_data_trade_log():
     assert TRADE_LOG_PATH.name == "trade_log.json"
     assert TRADE_LOG_PATH.parent.name == "data"

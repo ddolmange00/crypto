@@ -175,13 +175,9 @@ def run_weekly_review(
                     decisions.append(json.loads(line))
                 except json.JSONDecodeError:
                     continue
-    trades = []
-    if tpath.exists():
-        try:
-            raw = json.loads(tpath.read_text(encoding="utf-8"))
-            trades = raw if isinstance(raw, list) else []
-        except (OSError, json.JSONDecodeError):
-            trades = []
+    # R3 (2026-06-13): raw 읽기 SSOT 위임(byte-identical list-or-[], read-only 리포팅).
+    from engine.review.trade_log_reader import load_raw_trades
+    trades = load_raw_trades(tpath)
 
     review = build_weekly_review(trades, decisions)
     md = format_markdown(review, week_label=week_label)
