@@ -449,11 +449,7 @@ def analyze_snapshot(snapshot: object) -> CryptoAnalysisReport:
 # Tier-1 free-stack helpers (microstructure / macro_bias / events)
 # ----------------------------------------------------------------------
 
-def _env_flag(name: str, default: bool = True) -> bool:
-    raw = os.getenv(name)
-    if raw is None:
-        return default
-    return raw.strip().lower() not in ("0", "false", "no", "off", "")
+from engine.common.env import env_flag as _env_flag  # R1: env commons SSOT (byte-identical)
 
 
 def _score_microstructure(

@@ -40,7 +40,6 @@ Phase 6-F IMP-097 Bayesian threshold 도입 시 페르소나 배수 자체가 on
 from __future__ import annotations
 
 import logging
-import os
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -70,21 +69,10 @@ _PERSONA_TO_ADOPTED = {
 }
 
 
-def _env_float(name: str, default: float) -> float:
-    raw = os.getenv(name)
-    if raw is None or raw == "":
-        return default
-    try:
-        return float(raw)
-    except (TypeError, ValueError):
-        return default
+from engine.common.env import env_float as _env_float  # R1: env commons SSOT (byte-identical)
 
 
-def _env_bool(name: str, default: bool) -> bool:
-    raw = os.getenv(name)
-    if raw is None or raw == "":
-        return default
-    return raw.strip().lower() not in {"0", "false", "no", "off"}
+from engine.common.env import env_bool as _env_bool  # R1: env commons SSOT (byte-identical)
 
 
 def is_orphan_position(position: Position) -> bool:

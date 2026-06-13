@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-import os
 from typing import Any, Optional, Tuple
 
 from engine.analysis.indicators import adx as compute_adx
@@ -51,21 +50,10 @@ PERSONA_SCALP_REVERT = "SCALP_REVERT"
 PERSONA_COUNTER_SCALP = "COUNTER_SCALP"
 
 
-def _env_float(name: str, default: float) -> float:
-    raw = os.getenv(name)
-    if raw is None or raw == "":
-        return default
-    try:
-        return float(raw)
-    except (TypeError, ValueError):
-        return default
+from engine.common.env import env_float as _env_float  # R1: env commons SSOT (byte-identical)
 
 
-def _env_bool(name: str, default: bool) -> bool:
-    raw = os.getenv(name)
-    if raw is None or raw == "":
-        return default
-    return raw.strip().lower() not in {"0", "false", "no", "off"}
+from engine.common.env import env_bool as _env_bool  # R1: env commons SSOT (byte-identical)
 
 
 def _clip(value: float, lo: float, hi: float) -> float:

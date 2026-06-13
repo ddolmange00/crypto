@@ -91,11 +91,7 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
-def _env_flag(name: str, default: bool = True) -> bool:
-    raw = os.getenv(name)
-    if raw is None:
-        return default
-    return raw.strip().lower() not in ("0", "false", "no", "off", "")
+from engine.common.env import env_flag as _env_flag  # R1: env commons SSOT (byte-identical)
 
 
 def _select_candles(snapshot: MarketSnapshot, tf: str) -> Sequence[Candle]:

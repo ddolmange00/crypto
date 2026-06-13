@@ -55,11 +55,7 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
-def _env_bool(name: str, default: bool) -> bool:
-    raw = os.getenv(name)
-    if raw is None or raw == "":
-        return default
-    return raw.strip().lower() not in {"0", "false", "no", "off"}
+from engine.common.env import env_bool as _env_bool  # R1: env commons SSOT (byte-identical)
 
 
 def is_enabled() -> bool:

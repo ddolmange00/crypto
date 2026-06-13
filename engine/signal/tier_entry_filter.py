@@ -22,7 +22,6 @@ ADX < 임계 → BTC만 하드블록, Major는 score 패널티.
 
 from __future__ import annotations
 
-import os
 from typing import Optional, Tuple
 
 from engine.signal.tier_classifier import TIER_BTC, TIER_MAJOR_ALT, TIER_SMALL_ALT
@@ -61,11 +60,7 @@ _ADX_PERIOD = 14
 _ADX_MIN_CANDLES = 2 * _ADX_PERIOD + 5   # ADX(14) 계산 최소 봉 수
 
 
-def _env_flag(name: str, default: bool = True) -> bool:
-    raw = os.getenv(name)
-    if raw is None:
-        return default
-    return raw.strip().lower() not in ("0", "false", "no", "off", "")
+from engine.common.env import env_flag as _env_flag  # R1: env commons SSOT (byte-identical)
 
 
 def _compute_rsi(candles: list) -> Optional[float]:
