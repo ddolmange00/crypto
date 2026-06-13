@@ -764,10 +764,14 @@ class Executor:
                 if is_pending_maker_lifecycle_enabled():
                     _lp_c = (tuple(getattr(snapshot, "candles_1h", ()) or ())
                              if snapshot is not None else ())
+                    # R4-5: ladder budget 도 sym_mult 적용(단일주문 _position_size 와 대칭) — 그동안
+                    # ladder 경로가 max_risk_per_trade_pct 만 써 listed symbol 의 reduced cap 의도를
+                    # 누락하던 잔여 비대칭(Codex S1) 봉합. risk_pct×sym_mult → leg1/leg2 budget 모두 축소.
                     _lp_x = build_ladder_plan(
                         signal=signal, structural_sl=signal.stop_loss,
                         equity=context.equity,
-                        risk_pct=self._settings.max_risk_per_trade_pct,
+                        risk_pct=(self._settings.max_risk_per_trade_pct
+                                  * self._symbol_risk_mult(signal.symbol)),
                         combined_mult=combined_mult, candles_1h=_lp_c,
                     )
                     if _lp_x.eligible and len(_lp_x.legs) == 2 and _lp_x.legs[0].qty > 0:
@@ -1897,6 +1901,21 @@ class Executor:
                 pass
         return combined_mult
 
+    def _symbol_risk_mult(self, symbol: str) -> float:
+        """R4-5: 심볼별 risk multiplier (RiskEngine validation[risk_engine:551/617]과 동일 lookup).
+
+        _position_size 와 ladder execute 양 사이징 경로가 같은 값을 쓰도록 단일화(드리프트 방지).
+        symbol_risk_multiplier 미설정(None/빈dict)·dict 부재 심볼 → 1.0(byte-identical). settings
+        validation 이 값을 (0,1] 로 제한하므로 risk-감소 방향만 가능.
+        """
+        m = getattr(self._settings, "symbol_risk_multiplier", None)
+        if not m:
+            return 1.0
+        try:
+            return float(m.get(str(symbol).upper(), 1.0))
+        except (TypeError, ValueError):
+            return 1.0
+
     def _position_size(
         self,
         signal: TradeSignal,
@@ -1937,7 +1956,13 @@ class Executor:
         if sm <= 0:                              # 의도된 no-size / 비정상 음수 → 진입 안 함
             return 0.0
 
-        risk_budget = context.equity * self._settings.max_risk_per_trade_pct * sm
+        # R4-5 (2026-06-13): 심볼별 risk multiplier 를 사이징에도 적용 — RiskEngine validation
+        # (risk_engine.py:554/620)과 대칭. 그동안 _position_size 가 sym_mult 를 몰라 ETH/SOL/XRP
+        # (.env SYMBOL_RISK_MULTIPLIER 0.8/0.8/0.7)를 full-risk 사이징 → validation cap(sym_mult 적용)
+        # 초과로 'risk exceeds cap' 거부되던 비대칭(R4-5) 봉합. 이제 설정 의도대로 *축소 사이징*
+        # (risk-감소 방향). symbol_risk_multiplier 미설정(None)·dict 부재 심볼(BTC)=1.0 → byte-identical.
+        risk_budget = (context.equity * self._settings.max_risk_per_trade_pct
+                       * sm * self._symbol_risk_mult(signal.symbol))
         # notional cap = risk_engine 과 동일한 공식 (grade/event 배수 제외)
         # risk_engine 이 nm 모르므로 executor도 동일 기준으로 계산해야 blocking 안 됨
         notional_cap_pct = self._settings.max_order_notional_pct * max(1, applied_leverage)
