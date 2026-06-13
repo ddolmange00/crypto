@@ -28,11 +28,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional, Tuple
 
-from engine.analysis.indicators import adx
-from engine.analysis.technical import trend_direction_from_candles
+# R3 (2026-06-13): indicators/technical 함수레벨 lazy(engine.analysis.__init__ eager confluence→regime
+# 순환 차단 — engine/regime/ 물리이동 대비). 동작 byte-identical.
 from engine.state.regime_state import RegimeStateStore
 
-logger = logging.getLogger("crypto.engine.analysis.regime_cell")
+logger = logging.getLogger("crypto.engine.regime.regime_cell")
 
 _DEFAULT_STATE_DIR = Path("/Users/ljm/CRYPTO_PROJECT/data/regime_state")
 
@@ -77,6 +77,8 @@ def classify_regime_cell(snapshot: object) -> Tuple[str, str]:
 
     cell_key ∈ {up,down,flat}_{trend,chop} 또는 'unknown'(데이터 부족/산출 불가).
     """
+    from engine.analysis.indicators import adx                       # R3 lazy(순환 차단)
+    from engine.analysis.technical import trend_direction_from_candles  # R3 lazy(순환 차단)
     candles = list(getattr(snapshot, "candles_1h", ()) or ())
     if len(candles) < _MIN_CANDLES:
         return "unknown", "insufficient_1h_candles"

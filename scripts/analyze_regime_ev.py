@@ -49,7 +49,7 @@ def _load(path: Path):
     verdict 는 raw context 에서 classify_momentum_verdict 으로 *재유도*(observe 기록 키 비의존). classify_momentum_verdict
     이 None(전 입력 미상) 인 행은 제외.
     """
-    from engine.analysis.regime_classifier import classify_momentum_verdict
+    from engine.regime.regime_classifier import classify_momentum_verdict
     if not path.exists():
         return []
     out = []

@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from engine.analysis.regime_cell import (
+from engine.regime.regime_cell import (
     classify_regime_cell,
     regime_tag_enabled,
     tag_regime,

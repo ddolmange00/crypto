@@ -172,7 +172,7 @@ class LongShortRatioFlatFundingEngine:
         self._base = LongShortRatioExtremeEngine()
 
     def evaluate(self, snapshot: MarketSnapshot) -> Optional[TradeSignal]:
-        from engine.analysis.regime_classifier import funding_sign
+        from engine.regime.regime_classifier import funding_sign
         if funding_sign(getattr(snapshot, "funding_rate", None)) != "flat":
             return None  # +EV 포켓(funding_flat) 아님 → 미발화
         sig = self._base.evaluate(snapshot)

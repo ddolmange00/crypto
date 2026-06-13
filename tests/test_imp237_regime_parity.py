@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from engine.analysis.regime_policy import VALID_REGIMES, regime_from_bias_verdict
+from engine.regime.regime_policy import VALID_REGIMES, regime_from_bias_verdict
 from engine.backtest.simulator import _closed_higher_slice
 from engine.backtest.us_indices_loader import USIndicesSeries
 from engine.scanner.market_data import Candle

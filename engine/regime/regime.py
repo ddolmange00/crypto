@@ -24,8 +24,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional, Sequence
 
-from engine.analysis.indicators import adx
-from engine.analysis.technical import ema_series
+# R3 (2026-06-13): engine.analysis.indicators/technical 는 *함수레벨 lazy import*. engine.analysis
+# 패키지 __init__ 이 confluence(→regime 의존)를 eager import 하므로, regime 이 engine.regime/ 로
+# 물리이동돼도 module-load 시 analysis.__init__ 을 트리거하지 않게 디커플(순환 차단). 동작 byte-identical.
 
 
 # 장세 상수
@@ -79,6 +80,7 @@ def _ema_slope_pct(closes: Sequence[float], period: int = 50, lookback: int = 5)
     """
     if len(closes) < period + lookback:
         return None
+    from engine.analysis.technical import ema_series   # R3 lazy(순환 차단)
     series = ema_series(list(closes), period)
     if len(series) < lookback + 1:
         return None
@@ -94,6 +96,8 @@ def classify_regime(snapshot: object) -> RegimeReport:
 
     1d 캔들이 부족하면 4h 캔들로 fallback.
     """
+    from engine.analysis.indicators import adx          # R3 lazy(순환 차단)
+    from engine.analysis.technical import ema_series     # R3 lazy(순환 차단)
     candles = list(getattr(snapshot, "candles_1d", ()) or ())
     if len(candles) < 65:
         # 1d 부족 → 4h로 fallback (4h 6개 ≈ 1d 1개)

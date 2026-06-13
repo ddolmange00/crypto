@@ -67,7 +67,7 @@ def _resolve_trend(snapshot: Any) -> Optional[str]:
     if snapshot is None:
         return None
     try:
-        from engine.analysis.regime_cell import classify_regime_cell
+        from engine.regime.regime_cell import classify_regime_cell
         cell, _ = classify_regime_cell(snapshot)
     except (NameError, AttributeError, ImportError, TypeError, KeyError):
         # 코드버그(regime_cell rename→ImportError, classify 내부 계약 드리프트→

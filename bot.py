@@ -510,7 +510,7 @@ def _maybe_log_blocked_opportunity(
         _regime_cell = None
         if snapshot is not None:
             try:
-                from engine.analysis.regime_cell import classify_regime_cell
+                from engine.regime.regime_cell import classify_regime_cell
                 _cell, _ = classify_regime_cell(snapshot)
                 _regime_cell = _cell if _cell and _cell != "unknown" else None
             except Exception:  # noqa: BLE001
@@ -2799,7 +2799,7 @@ def _run_scan_once_impl() -> Optional[str]:
                 log_entry_decision as _ed_log,
             )
             if _ed_enabled():
-                from engine.analysis.regime_cell import tag_regime as _ed_tag
+                from engine.regime.regime_cell import tag_regime as _ed_tag
                 _ed = _ed_build(signal, candidates, snapshot, regime=_ed_tag(snapshot, signal.symbol))
                 _ed_log(_ed)
                 # IMP-280: decision_id 를 signal 에 실어 executor→trade_log 로 전달(경험 체인).

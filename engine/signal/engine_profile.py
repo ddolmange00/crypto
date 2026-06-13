@@ -887,7 +887,7 @@ def _build_decision_context(
     # (byte-identical) — analyzer 는 raw 필드에서 재유도하므로 이 키 없이도 측정. 임계는 §Part 2 실측치(직관 아님).
     if _regime_engine_observe_enabled():
         try:
-            from engine.analysis.regime_classifier import classify_momentum_verdict
+            from engine.regime.regime_classifier import classify_momentum_verdict
             _rv = classify_momentum_verdict(
                 regime_label=ctx.get("regime"),
                 trend_1h=ctx.get("trend_1h"),

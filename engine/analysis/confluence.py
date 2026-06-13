@@ -14,7 +14,7 @@ from engine.analysis.ma_alignment import compute_ma_alignment
 from engine.analysis.market_bias import MarketBiasReport, evaluate_market_bias
 from engine.analysis.multi_timeframe import MultiTimeframeReport, analyze_multi_timeframe
 from engine.analysis.orderbook import OrderbookReport, analyze_orderbook
-from engine.analysis.regime import REGIME_BEAR, REGIME_BULL, REGIME_RANGE, RegimeReport, classify_regime
+from engine.regime.regime import REGIME_BEAR, REGIME_BULL, REGIME_RANGE, RegimeReport, classify_regime
 from engine.analysis.volatility import VolatilityReport, classify_volatility_regime
 from engine.analysis.volume_profile import compute_volume_profile
 

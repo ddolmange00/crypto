@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import types
 
-from engine.analysis.regime_classifier import (
+from engine.regime.regime_classifier import (
     classify_momentum_verdict,
     funding_sign,
     oi_sign,
@@ -199,7 +199,7 @@ def test_wiring_enabled_records_keys(monkeypatch):
 def test_wiring_enabled_failsoft(monkeypatch):
     # classify_momentum_verdict 이 예외를 던져도 진입 ctx 산출은 무영향(키 미기록, 예외 흡수).
     monkeypatch.setenv("CRYPTO_REGIME_ENGINE_OBSERVE_ENABLED", "1")
-    import engine.analysis.regime_classifier as rc
+    import engine.regime.regime_classifier as rc
 
     def _boom(**kwargs):
         raise RuntimeError("boom")

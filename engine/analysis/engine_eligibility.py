@@ -52,7 +52,7 @@ from typing import Any, Dict, List, Optional
 
 # 버킷 경계 SSOT 재사용 — regime_classifier 의 helper 는 analyze_conditional_ev._features 와
 # *동일 경계*로 문서·검증돼 있다(test_engine_eligibility 가 _features 와 일치 pin). 중복 구현 회피.
-from engine.analysis.regime_classifier import (
+from engine.regime.regime_classifier import (
     funding_sign,
     oi_sign,
     rvol_bucket,

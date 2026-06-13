@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import inspect
 
-import engine.analysis.regime_cell as rc
+import engine.regime.regime_cell as rc
 from engine.execution.regime_side_gate import (
     evaluate_regime_side,
     regime_side_gate_enabled,

@@ -773,7 +773,7 @@ class BacktestSimulator:
         _fomc_releases: List[datetime] = []
         if config.dynamic_regime:
             from engine.analysis.daily_bias_report import generate_daily_bias as _gen_daily_bias
-            from engine.analysis.regime_policy import regime_from_bias_verdict as _regime_from_verdict
+            from engine.regime.regime_policy import regime_from_bias_verdict as _regime_from_verdict
             # FOMC stand-down 윈도우(발표 4h 전~발표) → live §2 STAND_DOWN → off 재현.
             # _ALL_FOMC 하드코딩 재사용(새 데이터/네트워크 X). per-bar(장중) override.
             from engine.backtest.fomc_schedule import build_fomc_releases, fomc_macro_events_at

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Sequence
 
 from engine.analysis.indicators import adx
-from engine.analysis.regime import (
+from engine.regime.regime import (
     REGIME_BEAR,
     REGIME_BULL,
     REGIME_RANGE,

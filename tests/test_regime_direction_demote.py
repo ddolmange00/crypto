@@ -9,7 +9,7 @@ from engine.analysis.confluence import (
     apply_regime_direction_policy,
     _regime_direction_soft_enabled,
 )
-from engine.analysis.regime import REGIME_BEAR, REGIME_BULL
+from engine.regime.regime import REGIME_BEAR, REGIME_BULL
 
 
 def _rg(regime, conf):
