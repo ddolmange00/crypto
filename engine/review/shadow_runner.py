@@ -310,15 +310,18 @@ def close_shadow_signal(
             computed_pnl = (float(exit_price) - entry) * sign
             it["would_exit_price"] = float(exit_price)
             it["would_pnl"] = float(pnl) if pnl is not None else computed_pnl
-            _pct = (
-                ((float(exit_price) - entry) * sign / entry * 100.0)
-                if entry > 0 else None
-            )
-            it["would_pnl_pct"] = _pct
-            # IMP-271: net = gross − 왕복비용(수수료+슬리피지). cohort EV 정확도.
-            it["would_net_pnl_pct"] = (
-                round(_pct - _round_trip_cost_pct(), 4) if _pct is not None else None
-            )
+            # 데이터 sanity(root, refresh close 와 동일): entry↔exit 5x 괴리=심볼/데이터 미스매치 →
+            # data_error + None (cohort 폭파 차단). 정상 비율은 기존과 byte-identical.
+            _ratio = (float(exit_price) / entry) if entry > 0 else 0.0
+            if entry <= 0 or _ratio > _MAX_PRICE_RATIO or _ratio < (1.0 / _MAX_PRICE_RATIO):
+                it["data_error"] = "entry_mark_ratio_implausible"
+                it["would_pnl_pct"] = None
+                it["would_net_pnl_pct"] = None
+            else:
+                _pct = (float(exit_price) - entry) * sign / entry * 100.0
+                it["would_pnl_pct"] = _pct
+                # IMP-271: net = gross − 왕복비용(수수료+슬리피지). cohort EV 정확도.
+                it["would_net_pnl_pct"] = round(_pct - _round_trip_cost_pct(), 4)
             it["status"] = "closed"
             it["closed_at"] = _now_iso()
             it["close_reason"] = it.get("close_reason") or "manual"
