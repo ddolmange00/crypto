@@ -319,244 +319,34 @@ class Executor:
         except Exception:  # noqa: BLE001 — 게이트 실패 시 진입 막지 않음(fail-open)
             pass
 
-        # AB-0031 승률 메타게이트: ADX×vol_state local regime 에 부적합한 엔진 진입 억제.
-        # trend엔진+range / MR엔진+trend 차단. observe=journal, enforce=skip. default off.
-        try:
-            from engine.signal.regime_engine_gate import evaluate_regime_fit as _rfit
-            _fit = _rfit(snapshot, getattr(signal, "engine_name", ""))
-            if _fit.suppress:
-                logger.info(
-                    "[regime_engine_gate] %s engine=%s class=%s mode=%s reason=%s",
-                    signal.symbol, getattr(signal, "engine_name", ""),
-                    _fit.engine_class, _fit.mode, _fit.reason,
-                )
-                if self._journal is not None:
-                    try:
-                        _evt = "signal_blocked" if _fit.should_block else "regime_engine_gate_observe"
-                        self._journal.append_event(_evt, {
-                            "symbol": signal.symbol, "side": signal.side,
-                            "block_layer": "regime_engine_gate", "mode": _fit.mode,
-                            "engine": getattr(signal, "engine_name", ""),
-                            "engine_class": _fit.engine_class, "reason": _fit.reason,
-                            "adx": _fit.adx_value, "vol_state": _fit.vol_state,
-                            "enforced": _fit.should_block,
-                        })
-                    except Exception:  # noqa: BLE001
-                        pass
-                if _fit.should_block:
-                    return ExecutionReport(
-                        status="blocked", symbol=signal.symbol,
-                        reason=f"regime_engine_gate: {_fit.reason}",
-                    )
-        except Exception:  # noqa: BLE001 — fail-open
-            pass
+        # R2-B (2026-06-13): AB-0031 regime-engine 메타게이트 → _apply_regime_engine_gate 추출(fail-open).
+        _re_block = self._apply_regime_engine_gate(signal, snapshot)
+        if _re_block is not None:
+            return _re_block
 
-        # 자연흐름 untangle Step 1 (IMP-254): regime 기반 방향대칭 품질 게이트.
-        # flag ON 시 추세추종 엔진+레짐정렬 신호는 favorability(롱=score / 숏=100−score)로 품질
-        # 측정 → 하락장 숏이 long-bias score 때문에 죽는 구조적 차단 교정. 역추세/contrarian/regime
-        # 미상은 legacy(현행 score) 유지(무회귀). default OFF. snapshot 미주입/실패 시 자동 legacy.
-        _gate_score = float(signal.analysis_score)
-        try:
-            from engine.execution.regime_side_gate import (
-                regime_side_gate_enabled as _rsg_on,
-                evaluate_regime_side as _rsg_eval,
-            )
-            if _rsg_on():
-                _rs = _rsg_eval(signal, snapshot, cutoff=float(tier_policy.entry_score_min))
-                if _rs.reason == "side_permission_blocked":
-                    _rs_reason = (
-                        f"side_permission_blocked: trend={_rs.trend} "
-                        f"vs {signal.side} ({signal.engine_name})"
-                    )
-                    if self._journal is not None:
-                        try:
-                            self._journal.append_event(
-                                "signal_blocked",
-                                {
-                                    "symbol": signal.symbol,
-                                    "side": signal.side,
-                                    "score": signal.analysis_score,
-                                    "block_layer": "regime_side",
-                                    "reason": _rs_reason,
-                                    "regime_trend": _rs.trend,
-                                    "entry_price": signal.entry_price,
-                                    "trade_style": signal.trade_style,
-                                    "tier": tier_policy.tier,
-                                },
-                            )
-                        except Exception:  # noqa: BLE001
-                            pass
-                    self._log_blocked_shadow_opportunity(
-                        signal,
-                        reason="side_permission_blocked",
-                        source="regime_side_gate",
-                        grade="C",
-                        tier_policy=tier_policy,
-                    snapshot=snapshot,
-                    )
-                    return ExecutionReport(
-                        status="blocked",
-                        symbol=signal.symbol,
-                        reason=_rs_reason,
-                        grade="C",
-                    )
-                _gate_score = _rs.effective_score
-        except (NameError, AttributeError, ImportError, TypeError, KeyError):
-            # 코드버그(regime_side_gate/regime_cell rename→ImportError, 계약 드리프트→
-            # AttributeError 등)는 legacy(raw=long-bias) 폴백으로 마스킹 금지 — re-raise(0-A).
-            # evaluate_regime_side(→_resolve_trend)는 데이터 부족을 None/unknown 으로 흡수해
-            # 코드버그만 raise 하고, 주문 발주는 이 블록 뒤 → re-raise=진입 abort=fail-CLOSED.
-            # 조용한 raw 폴백 → 하락장 숏이 long-bias score 로 죽는 방향대칭 게이트 우회 방지
-            # (Codex S1 case-3: leaf narrow 을 실효화하는 caller 보강).
-            raise
-        except Exception:  # noqa: BLE001 — 예기치 못한 런타임 이상만 legacy(raw score) 방어 폴백
-            _gate_score = float(signal.analysis_score)
+        # R2-B (2026-06-13): regime 방향대칭 게이트 → _apply_regime_side_gate 추출(side-output
+        # gate_score + early-return + raise(fail-CLOSED) 보존). block 시 호출부 return.
+        _rs_block, _gate_score = self._apply_regime_side_gate(signal, snapshot, tier_policy)
+        if _rs_block is not None:
+            return _rs_block
 
-        # G-REVERSAL 진입게이트 (주인님 2026-06-08): 신호 방향이 감지된 추세전환과 반대면 차단.
-        # 결정론(LLM무관, classify_trend_reversal). regime_side_gate(steady-state)가 못 잡는
-        # 전환 *초기*(아직 하락 라벨이나 bullish_flip 시작)에 숏 지속 → 큰 손실 교정. 보수적
-        # (confirmed+conf 임계). 모드 off/observe/enforce. ⚠️ 핵심 안전게이트와 달리 *additive
-        # 보호* → 게이트 버그가 전 진입을 멈추지 않게 fail-OPEN(loud ERROR + 진입 허용=게이트
-        # 이전 동작). 0-A: 조용한 마스킹 아님(ERROR 표면화). classify=결정론·테스트(데이터부족→allow).
-        try:
-            from engine.execution.reversal_entry_gate import (
-                reversal_entry_gate_mode as _rev_mode,
-                evaluate_reversal_entry_gate as _rev_eval,
-            )
-            if _rev_mode() != "off":
-                _rev = _rev_eval(signal, snapshot)
-                if _rev.would_block:
-                    _rev_ev = {
-                        "symbol": signal.symbol, "side": signal.side,
-                        "block_layer": "reversal_entry", "reason": _rev.reason,
-                        "direction": _rev.direction, "horizon": _rev.horizon,
-                        "kind": _rev.kind, "confidence": _rev.confidence,
-                        "enforced": _rev.blocks, "entry_price": signal.entry_price,
-                        "trade_style": signal.trade_style, "tier": tier_policy.tier,
-                    }
-                    if self._journal is not None:
-                        try:
-                            self._journal.append_event(
-                                "signal_blocked" if _rev.blocks else "reversal_gate_observe",
-                                _rev_ev,
-                            )
-                        except Exception:  # noqa: BLE001
-                            pass
-                    if _rev.blocks:
-                        self._log_blocked_shadow_opportunity(
-                            signal, reason=_rev.reason, source="reversal_entry_gate",
-                            grade="C", tier_policy=tier_policy, snapshot=snapshot,
-                        )
-                        return ExecutionReport(
-                            status="blocked", symbol=signal.symbol,
-                            reason=_rev.reason, grade="C",
-                        )
-        except Exception as _rev_exc:  # noqa: BLE001 — additive 보호: fail-OPEN(진입 허용)+loud
-            logger.error("[reversal_entry_gate] gate error (fail-open, entry allowed): %s", _rev_exc)
+        # R2-B (2026-06-13): G-REVERSAL 진입게이트 → _apply_reversal_gate 추출(extract-method, fail-OPEN).
+        _rev_block = self._apply_reversal_gate(signal, snapshot, tier_policy)
+        if _rev_block is not None:
+            return _rev_block
 
-        # S/R 인식 진입게이트 (주인님 2026-06-08): 주요 지지선에 숏(불트랩) / 주요 저항선에 롱
-        # 차단 = "지지선엔 롱, 저항선엔 숏"(고수). 검증된 key_levels(strength≥4=PDL/PWL 주요만).
-        # additive 보호 → fail-OPEN(게이트 버그가 전 진입 정지 금지). 0-A: ERROR 표면화.
-        try:
-            from engine.execution.support_resistance_gate import (
-                sr_entry_gate_mode as _sr_mode,
-                evaluate_sr_entry_gate as _sr_eval,
-            )
-            if _sr_mode() != "off":
-                _sr = _sr_eval(signal, snapshot)
-                if _sr.would_block:
-                    _sr_ev = {
-                        "symbol": signal.symbol, "side": signal.side,
-                        "block_layer": "sr_entry", "reason": _sr.reason,
-                        "level_type": _sr.level_type, "level_price": _sr.level_price,
-                        "distance_pct": _sr.distance_pct, "enforced": _sr.blocks,
-                        "entry_price": signal.entry_price, "trade_style": signal.trade_style,
-                        "tier": tier_policy.tier,
-                    }
-                    if self._journal is not None:
-                        try:
-                            self._journal.append_event(
-                                "signal_blocked" if _sr.blocks else "sr_gate_observe",
-                                _sr_ev,
-                            )
-                        except Exception:  # noqa: BLE001
-                            pass
-                    if _sr.blocks:
-                        self._log_blocked_shadow_opportunity(
-                            signal, reason=_sr.reason, source="support_resistance_gate",
-                            grade="C", tier_policy=tier_policy, snapshot=snapshot,
-                        )
-                        return ExecutionReport(
-                            status="blocked", symbol=signal.symbol,
-                            reason=_sr.reason, grade="C",
-                        )
-        except Exception as _sr_exc:  # noqa: BLE001 — additive 보호: fail-OPEN(진입 허용)+loud
-            logger.error("[support_resistance_gate] gate error (fail-open, entry allowed): %s", _sr_exc)
+        # R2-B (2026-06-13): S/R 진입게이트 → _apply_sr_gate 추출(extract-method, 행동보존, fail-OPEN).
+        _sr_block = self._apply_sr_gate(signal, snapshot, tier_policy)
+        if _sr_block is not None:
+            return _sr_block
 
-        # 자연흐름 untangle Step 2 (IMP-255): setup_quality 독립 게이트.
-        # 검증 프로필 보유 엔진 → 게이트 점수를 셋업 조건충족도(cond_sat, side-neutral)로 교체 +
-        # RR 독립 게이트. long-bias score(또는 Step1 favorability) 대신 "이 셋업이 좋은가"로 판정.
-        # 미프로필/contrarian 은 legacy. default ON. cond_min/rr_min 은 임계(관측 튜닝, 가중 아님).
-        _q_cutoff = float(tier_policy.entry_score_min)
-        try:
-            from engine.execution.setup_quality_gate import (
-                setup_quality_gate_enabled as _sq_on,
-                has_verified_profile as _sq_has,
-                evaluate_setup_quality as _sq_eval,
-                cond_min as _sq_cmin,
-            )
-            if _sq_on() and _sq_has(signal.engine_name):
-                _sq = _sq_eval(signal, snapshot)
-                if not _sq.passes:
-                    _sq_reason = (
-                        f"{_sq.reason}: cond_sat={_sq.cond_sat:.2f} rr={_sq.rr:.2f} "
-                        f"({signal.engine_name})"
-                    )
-                    if self._journal is not None:
-                        try:
-                            self._journal.append_event(
-                                "signal_blocked",
-                                {
-                                    "symbol": signal.symbol,
-                                    "side": signal.side,
-                                    "score": signal.analysis_score,
-                                    "block_layer": "setup_quality_v2",
-                                    "reason": _sq_reason,
-                                    "cond_sat": _sq.cond_sat,
-                                    "rr": _sq.rr,
-                                    "entry_price": signal.entry_price,
-                                    "trade_style": signal.trade_style,
-                                    "tier": tier_policy.tier,
-                                },
-                            )
-                        except Exception:  # noqa: BLE001
-                            pass
-                    self._log_blocked_shadow_opportunity(
-                        signal,
-                        reason=_sq.reason,
-                        source="setup_quality_gate",
-                        grade="C",
-                        tier_policy=tier_policy,
-                    snapshot=snapshot,
-                    )
-                    return ExecutionReport(
-                        status="blocked",
-                        symbol=signal.symbol,
-                        reason=_sq_reason,
-                        grade="C",
-                    )
-                # 통과 → 게이트 점수를 cond_sat 스케일로, 컷오프도 cond_min 스케일로 교체
-                _gate_score = _sq.cond_sat * 100.0
-                _q_cutoff = _sq_cmin() * 100.0
-        except (NameError, AttributeError, ImportError, TypeError, KeyError):
-            # 코드버그(setup_quality_gate/engine_profile rename→ImportError, 계약
-            # 드리프트→AttributeError 등)는 graceful 폴백 금지 — re-raise(0-A). 게이트
-            # 계산(has_verified_profile·evaluate_setup_quality)은 데이터를 내부에서 흡수해
-            # 코드버그만 raise 하고, 주문 발주는 이 블록 뒤이므로 re-raise=진입 abort=
-            # fail-CLOSED(안전). 조용한 skip → setup_quality 게이트 무력화 방지.
-            raise
-        except Exception:  # noqa: BLE001 — 예기치 못한 런타임 이상만 직전 _gate_score/tier 컷오프 유지(폴백)
-            pass
+        # R2-B (2026-06-13): setup_quality 게이트 → _apply_setup_quality_gate 추출(3-출력
+        # block·gate_score[in/out]·q_cutoff + raise(fail-CLOSED) 보존). block 시 호출부 return.
+        _sq_block, _gate_score, _q_cutoff = self._apply_setup_quality_gate(
+            signal, snapshot, tier_policy, _gate_score,
+        )
+        if _sq_block is not None:
+            return _sq_block
 
         grade_decision = classify_grade(
             int(round(_gate_score)),
@@ -601,88 +391,11 @@ class Executor:
                 grade=grade_decision.grade,
             )
 
-        # ⭐ 2026-05-23 Phase B — Duplicate position guard (영구 중복 차단).
-        # broker.positions (property) 에 동일 symbol 미청산 position 존재 시 진입 skip.
-        if is_duplicate_guard_enabled():
-            try:
-                positions = self._broker.positions  # property — () 호출 금지
-            except Exception:  # noqa: BLE001 — broker 장애 시 보수: skip 안 함 (가드 fail-open)
-                positions = None
-            dup, dup_reason = is_duplicate_entry(signal.symbol, positions)
-            if dup:
-                if self._journal is not None:
-                    try:
-                        self._journal.append_event(
-                            "duplicate_blocked",
-                            {"symbol": signal.symbol, "reason": dup_reason},
-                        )
-                    except Exception:  # noqa: BLE001
-                        pass
-                return ExecutionReport(
-                    status="blocked",
-                    symbol=signal.symbol,
-                    reason=f"duplicate_position: {dup_reason}",
-                    grade=grade_decision.grade,
-                )
-
-        # ⭐ IMP-223B Slice2/선결#1·#3 — maker working-order 중복 차단(entry lock 내부, fail-CLOSED).
-        # 동일 symbol 에 미해소(working/ambiguous) maker 주문이 있으면 신규 진입 skip
-        # → resting maker order 와 신규 진입의 중복/orphan(IMP-287/292) 방지.
-        # 게이팅: maker 전역 OFF 면 skip(taker-only 운용 무영향). submit 경로는 Slice4 — 그 전까지
-        # registry 가 비어 healthy 면 no-op(기존 동작 불변).
-        # ⚠️ 선결 #1·#3: registry unhealthy/corrupt/예외 → **fail-closed(진입 차단)**. registry 가
-        # 거래소에 남았을 수 있는 fillable maker order 를 보호하므로, 불명 시 보수적으로 막는다.
-        # (조용한 taker fallback 금지 — maker 의도 진입은 skip.)
-        # IMP-284 ③-C Slice6 (Codex S1): ladder leg2 도 같은 registry 를 쓰므로, pending leg2 가
-        # 있으면 신규 진입도 차단해야 한다(중복/orphan 방지). maker_entry OFF + ladder ON 조합에서
-        # 가드가 안 걸리던 갭 → ladder execute + lifecycle ON 도 가드 발동.
-        _maker_guard_active = maker_entry_enabled()
-        if not _maker_guard_active:
-            try:
-                from engine.execution.ladder_plan import is_ladder_execute_enabled as _ile
-                from engine.execution.pending_maker_lifecycle import (
-                    is_pending_maker_lifecycle_enabled as _ipl,
-                )
-                _maker_guard_active = _ile() and _ipl()
-            except Exception:  # noqa: BLE001
-                _maker_guard_active = False
-        if _maker_guard_active:
-            try:
-                from engine.execution.maker_order_registry import (
-                    get_maker_working_order_registry,
-                )
-                _reg = get_maker_working_order_registry()
-                # 선결 #1·S2: unhealthy(corrupt/marker) 와 실제 working-order 차단을 사유 분리.
-                _health = _reg.health()
-                if not _health.healthy:
-                    logger.warning(
-                        "maker registry unhealthy (%s) → entry fail-closed for %s",
-                        _health.reason, signal.symbol,
-                    )
-                    _blocked = True
-                    _block_reason = f"maker_registry_unhealthy:{_health.reason}"
-                else:
-                    _blocked = _reg.has_blocking_entry(signal.symbol, fail_closed=True)
-                    _block_reason = "maker_working_order_pending"
-            except Exception as exc:  # noqa: BLE001 — registry 장애 → fail-closed(진입 차단)
-                logger.warning("maker working-order guard fail-closed: %s", exc)
-                _blocked = True
-                _block_reason = "maker_registry_unavailable"
-            if _blocked:
-                if self._journal is not None:
-                    try:
-                        self._journal.append_event(
-                            "maker_working_order_blocked",
-                            {"symbol": signal.symbol, "reason": _block_reason},
-                        )
-                    except Exception:  # noqa: BLE001
-                        pass
-                return ExecutionReport(
-                    status="blocked",
-                    symbol=signal.symbol,
-                    reason=_block_reason,
-                    grade=grade_decision.grade,
-                )
+        # R2-B (2026-06-13): 중복/maker working-order 가드 → _apply_entry_guards 추출(extract-method,
+        # 행동보존). block 시 호출부 return. fail-CLOSED(maker registry 불명) 보존.
+        _guard_block = self._apply_entry_guards(signal, grade_decision)
+        if _guard_block is not None:
+            return _guard_block
 
         # ⭐ IMP-372 (2026-06-06) — 진입 stale 체결가 → 가짜 0분 TP1 → 학습오염 수정.
         # 진입 MARKET 이 signal.entry_price(=15m 캔들 close, 신호가)로 체결되던 버그
@@ -755,162 +468,17 @@ class Executor:
                 original_entry_price, signal.entry_price,
             )
 
-        # ⭐ 2026-05-23 Phase B — SEQ 4-mode 진입 품질 게이트.
-        # 시그널 발화 후 age + drift + RVOL + R:R 4축 평가 → ENTER_NOW/LIMIT/QUEUE/SKIP.
-        # snapshot/fire_ts 미주입 시 SEQ 는 보수 통과 (data_complete=False → ENTER_LIMIT).
-        seq_size_mult = 1.0
-        seq_mode: Optional[str] = None
-        if is_seq_enabled():
-            try:
-                # IMP-372: re-anchor 후 signal.entry_price=live_ref 이므로 SEQ drift 계산은
-                # 원 신호가(original_entry_price)를 fire_price 로 명시 전달 (drift 의미 보존).
-                health = compute_signal_health(
-                    signal, snapshot, fire_ts=fire_ts,
-                    fire_price=original_entry_price,
-                )
-                decision_seq = decide_entry_mode(health)
-                seq_mode = decision_seq.mode
-                seq_size_mult = decision_seq.size_mult
-                # R3 (2026-06-11) observe: SEQ momentum/drift 축은 snapshot 에 rsi/rvol 필드가
-                # 없어 사실상 죽어 있었다(항상 N/A). candle-derived 로 부활시키면 진입모드가
-                # 어떻게 바뀔지 **기록만** 한다(게이트는 위 health 그대로 = 행동 불변). enforce 는
-                # 데이터 누적 + Codex quant 후. 롤백 CRYPTO_SEQ_HEALTH_OBSERVE_ENABLED=0.
-                import os as _os
-                if _os.getenv("CRYPTO_SEQ_HEALTH_OBSERVE_ENABLED", "1") not in ("0", "false", "False", ""):
-                    try:
-                        _h_rev = compute_signal_health(
-                            signal, snapshot, fire_ts=fire_ts,
-                            fire_price=original_entry_price, derive_from_candles=True,
-                        )
-                        _d_rev = decide_entry_mode(_h_rev)
-                        if _d_rev.mode != seq_mode and self._journal is not None:
-                            self._journal.append_event("seq_health_observe", {
-                                "symbol": signal.symbol, "side": signal.side,
-                                "current_mode": seq_mode, "revived_mode": _d_rev.mode,
-                                "momentum": _h_rev.momentum, "drift": _h_rev.drift_quality,
-                                "rvol": _h_rev.rvol, "live_rr": _h_rev.live_rr,
-                                "current_size_mult": seq_size_mult,
-                                "revived_size_mult": _d_rev.size_mult,
-                                # 선결(2026-06-11): forward net-R join 용 — 부활 3축이 '더 나은
-                                # 진입결정'인지 후일 decision_id→reconstruct net-R 로 판정 가능하게.
-                                "decision_id": getattr(signal, "decision_id", "") or "",
-                            })
-                    except Exception:  # noqa: BLE001 — observe 는 게이트를 절대 깨지 않음
-                        pass
-            except (NameError, AttributeError, ImportError, TypeError, KeyError):
-                # 코드버그(seq_quality rename→ImportError, SignalHealth/decision 계약
-                # 드리프트→AttributeError 등)는 fail-open(seq_mode None·size_mult 1.0)으로
-                # 마스킹 금지 — re-raise(0-A). compute_signal_health 는 데이터 부족/malformed 를
-                # 내부 try 로 흡수(data_complete=False)해 코드버그만 raise 하고, 주문 발주는
-                # 이 블록 뒤 → re-raise=진입 abort=fail-CLOSED. 조용한 fail-open → 품질·사이징
-                # 게이트(seq_size_mult) 무력화 방지.
-                raise
-            except Exception:  # noqa: BLE001 — 예기치 못한 런타임 이상만 SEQ fail-open(보수)
-                seq_mode = None
-                seq_size_mult = 1.0
+        # R2-B (2026-06-13): SEQ 4-mode 진입품질 게이트 → _apply_seq_gate 추출(extract-method, 행동보존).
+        # 다중출력(block·seq_size_mult·seq_mode) + raise(fail-CLOSED) 보존. block 시 호출부 return.
+        _seq_block, seq_size_mult, seq_mode = self._apply_seq_gate(
+            signal, snapshot, fire_ts, original_entry_price, grade_decision, tier_policy,
+        )
+        if _seq_block is not None:
+            return _seq_block
 
-            # R3-② (2026-06-11) observe: QUEUE_PULLBACK 신호를 in-process 풀백 대기큐에 기록.
-            # 진입 흐름 무변경 — 큐는 "풀백 대기가 +EV 였나" 를 watcher 가 별도 관측(default OFF).
-            if seq_mode == QUEUE_PULLBACK:
-                try:
-                    from engine.execution.pullback_queue import enqueue as _pbq_enqueue
-                    _pbq_enqueue(signal.symbol, signal.side, getattr(signal, "engine_name", "") or "",
-                                 signal.entry_price, signal.stop_loss,
-                                 decision_id=getattr(signal, "decision_id", "") or "")
-                except Exception:  # noqa: BLE001 — observe 는 진입을 절대 깨지 않음
-                    pass
-
-            if seq_mode in (SKIP, QUEUE_PULLBACK):
-                # IMP-282: 3단 분류 (legacy → 항상 shadow = 기존 차단동작 보존).
-                from engine.execution.gate_policy import (
-                    classify_seq, GATE_EXECUTE, GATE_SHADOW,
-                )
-                _seq_reason = decision_seq.reason if seq_mode else ""
-                _seq_verdict = classify_seq(
-                    seq_mode, getattr(health, "live_rr", None), _seq_reason)
-                if _seq_verdict.tier == GATE_EXECUTE:
-                    # data_gen: marginal SEQ → 테스트넷 체결 전환(자본보호 해제, 데이터 생성).
-                    # SKIP(size_mult 0.0) → 보수 양수로 강제해야 qty>0.
-                    seq_size_mult = _seq_verdict.size_mult
-                    if self._journal is not None:
-                        try:
-                            self._journal.append_event(
-                                "seq_data_gen_execute",
-                                {"symbol": signal.symbol, "mode": seq_mode,
-                                 "reason": _seq_reason, "verdict": _seq_verdict.reason,
-                                 "size_mult": seq_size_mult},
-                            )
-                        except Exception:  # noqa: BLE001
-                            pass
-                    logger.info(
-                        "[IMP-282] seq data_gen EXECUTE %s mode=%s rr=%s → size_mult=%.2f",
-                        signal.symbol, seq_mode,
-                        getattr(health, "live_rr", None), seq_size_mult)
-                    # fall through — 진입 진행
-                else:
-                    if self._journal is not None:
-                        try:
-                            self._journal.append_event(
-                                "seq_blocked",
-                                {
-                                    "symbol": signal.symbol,
-                                    "mode": seq_mode,
-                                    "reason": _seq_reason,
-                                    "tier": _seq_verdict.tier,
-                                },
-                            )
-                        except Exception:  # noqa: BLE001
-                            pass
-                    # shadow tier 만 shadow 기록 (drop = 미기록 = 데이터 위생).
-                    if _seq_verdict.tier == GATE_SHADOW:
-                        self._log_blocked_shadow_opportunity(
-                            signal,
-                            reason=_seq_reason,
-                            source="seq_gate",
-                            grade=grade_decision.grade,
-                            tier_policy=tier_policy,
-                            snapshot=snapshot,
-                        )
-                    return ExecutionReport(
-                        status="blocked",
-                        symbol=signal.symbol,
-                        reason=f"seq_{seq_mode.lower()}: {decision_seq.reason}",
-                        grade=grade_decision.grade,
-                    )
-
-        # ⭐ IMP-284 MVP① (2026-06-01) — 구조적 SL (widen-only). stop_floor *이전* 적용.
-        # 타이트 스탑을 최근 스윙 무효화 지점 너머로 확장(노이즈 밖) → 아래 sizing 이 넓어진
-        # SL 기준 qty 재계산 = risk% 자동보존. 이미 넓은(구조형) 엔진은 no-op.
-        try:
-            from engine.execution.structural_stop import (
-                apply_structural_stop, is_structural_stop_enabled,
-            )
-            if is_structural_stop_enabled():
-                _ss_candles = (
-                    tuple(getattr(snapshot, "candles_15m", ()) or ())
-                    if snapshot is not None else ()
-                )
-                _ss_atr = None
-                try:
-                    from engine.analysis.technical import wilder_atr
-                    if _ss_candles:
-                        _ss_atr = wilder_atr(_ss_candles, 14)
-                except Exception:  # noqa: BLE001
-                    _ss_atr = None
-                _struct_signal, _struct_detail = apply_structural_stop(signal, _ss_candles, _ss_atr)
-                if _struct_detail is not None:
-                    signal = _struct_signal
-                    if self._journal is not None:
-                        try:
-                            self._journal.append_event(
-                                "structural_stop_applied",
-                                {"symbol": signal.symbol, "detail": _struct_detail},
-                            )
-                        except Exception:  # noqa: BLE001
-                            pass
-                    logger.info("structural_stop %s: %s", signal.symbol, _struct_detail)
-        except Exception as exc:  # noqa: BLE001 — 구조SL 실패는 기존 흐름 유지(보수)
-            logger.warning("structural_stop failed %s: %s", getattr(signal, "symbol", "?"), exc)
+        # R2-B (2026-06-13): structural_stop stage → _apply_structural_stop_stage 추출(extract-method,
+        # 행동보존). signal 재할당(widen SL) 보존 = 반환값으로 받음.
+        signal = self._apply_structural_stop_stage(signal, snapshot)
 
         # ⭐ IMP-284 MVP③-B (2026-06-01) — 분할진입 plan OBSERVE (주문/사이징 무변경·parity).
         # 적격(눌림형) 엔진에만 LadderPlan 계산 + 저널링 — 라이브 신호로 leg2가격·qty비율 검증.
@@ -956,33 +524,8 @@ class Executor:
         except Exception as exc:  # noqa: BLE001 — observe 실패는 기존 흐름 무영향
             logger.debug("ladder_plan observe failed %s: %s", getattr(signal, "symbol", "?"), exc)
 
-        # ⭐ P1 (2026-05-29) — 최소 스탑 거리 플로어 (노이즈 사망 방지).
-        # 저TF scalp 엔진의 sub-노이즈 스탑(예: Scalp1m ATR×1.0 → 0.06%)을 floor 까지
-        # 확장 + TP 동일배율 확장(RR 보존). fee_edge_gate *이전* 적용. default OFF.
-        if is_stop_floor_enabled():
-            _floor_atr = None
-            try:
-                from engine.analysis.technical import wilder_atr
-                _candles = (
-                    tuple(getattr(snapshot, "candles_15m", ()) or ())
-                    if snapshot is not None else ()
-                )
-                if _candles:
-                    _floor_atr = wilder_atr(_candles, 14)
-            except Exception:  # noqa: BLE001
-                _floor_atr = None
-            floored_signal, floor_detail = apply_stop_floor(signal, atr=_floor_atr)
-            if floor_detail is not None:
-                signal = floored_signal
-                if self._journal is not None:
-                    try:
-                        self._journal.append_event(
-                            "stop_floor_applied",
-                            {"symbol": signal.symbol, "detail": floor_detail},
-                        )
-                    except Exception:  # noqa: BLE001
-                        pass
-                logger.info("stop_floor %s: %s", signal.symbol, floor_detail)
+        # R2-B (2026-06-13): stop_floor stage → _apply_stop_floor_stage 추출(extract-method, 행동보존).
+        signal = self._apply_stop_floor_stage(signal, snapshot)
 
         # ⭐ IMP-357 (2026-06-05) — Low-vol Entry Sufficiency Gate (observe-first).
         # stop_floor 후(최종 SL geometry 반영)·fee_edge 전. 저변동·압축 SL 로 왕복비용이
@@ -1180,123 +723,13 @@ class Executor:
         )
 
         # 4. 포지션 사이징 (leverage 비례 notional cap)
-        # ⭐ 2026-05-23 cranky-wilbur: event vol-catch size_multiplier 결선.
-        # event_calendar.entry_size_multiplier() 가 D+1h~D+7h 변동성 catch 구간 시
-        # 1.3 (default) 반환 → risk_budget 단계에 곱하여 진입 사이즈 확대.
-        # env CRYPTO_EVENT_GATE_ENABLED=0 시 비활성. 학술: 보고서 §4.2.2.
-        ev_size_mult = self._resolve_event_size_multiplier()
-
-        # ⭐ 2026-05-23 Phase B — Half Kelly 동적 risk_pct.
-        # 시그널별 과거 pnl_r_history 가 충분(>=20)하면 Kelly fraction × 0.5 로 risk_pct
-        # 동적 갱신. 부족 시 settings.max_risk_per_trade_pct fallback.
-        # base_risk = settings.max_risk_per_trade_pct → kelly_factor = kelly_risk / base.
-        kelly_factor = 1.0
-        if is_kelly_enabled():
-            try:
-                base = float(self._settings.max_risk_per_trade_pct)
-                kr = compute_kelly_size(
-                    signal_name=getattr(signal, "engine_name", "") or "unknown",
-                    equity=context.equity,
-                    pnl_r_history=pnl_r_history,
-                    fallback_pct=base,
-                )
-                if base > 0 and kr.risk_pct >= 0:
-                    kelly_factor = kr.risk_pct / base
-                    # safety clamp — Kelly 가 base 보다 큰 경우도 cap 안에서만 허용
-                    if kelly_factor != kelly_factor or kelly_factor < 0:  # NaN/음수 차단
-                        kelly_factor = 1.0
-                # IMP-347 (Codex S2 관측성): net-R/window 로 표본 부족(fallback) 또는 검증된
-                # 음수 엣지(no-entry, risk_pct=0)로 사이즈가 결정되면 silent 하지 않게 로깅.
-                if kr.used_fallback or kr.risk_pct == 0.0:
-                    logger.info(
-                        "[Kelly] %s n=%d factor=%.2f risk_pct=%.4f — %s",
-                        getattr(signal, "engine_name", "") or "unknown",
-                        kr.sample_size, kelly_factor, kr.risk_pct, kr.reason,
-                    )
-            except Exception:  # noqa: BLE001 — Kelly 장애 시 fallback (1.0)
-                kelly_factor = 1.0
-
-        # IMP-066 (2026-05-23): Drawdown Damper — 연속 손실 시 사이즈 단계 축소.
-        # default OFF (CRYPTO_DRAWDOWN_DAMPER_ENABLED). max_consecutive_losses 도달
-        # 전 중간 단계로서 위험 완화. context.consecutive_losses 활용.
-        damper_factor = 1.0
-        try:
-            from engine.risk.drawdown_damper import get_size_multiplier
-            damper_factor = get_size_multiplier(int(getattr(context, "consecutive_losses", 0)))
-        except Exception:  # noqa: BLE001
-            damper_factor = 1.0
-
-        # IMP-012 (2026-05-23): Grade-based sizing differential.
-        # A+ → 1.20 / A → 1.00 / B → 0.75 (default schedule). default OFF.
-        grade_factor = 1.0
-        try:
-            from engine.execution.grade_sizing import get_multiplier as _grade_mult
-            grade_factor = _grade_mult(grade_decision.grade)
-        except Exception:  # noqa: BLE001
-            grade_factor = 1.0
-
-        # AB-0030: confluence 다엣지 정렬 → 차등 사이징 (off/observe=1.0, enforce=적용).
-        confluence_factor = 1.0
-        try:
-            from engine.signal.confluence_boost import (
-                get_confluence_size_mult as _conf_mult,
-                confluence_boost_mode as _conf_mode,
-            )
-            confluence_factor, _conf_res = _conf_mult(snapshot, signal.side)
-            if _conf_mode() != "off" and self._journal is not None and _conf_res.count != 2:
-                try:
-                    self._journal.append_event("confluence_boost", {
-                        "symbol": signal.symbol, "side": signal.side,
-                        "count": _conf_res.count, "edges": list(_conf_res.edges),
-                        "size_mult": _conf_res.size_mult, "applied": confluence_factor,
-                    })
-                except Exception:  # noqa: BLE001
-                    pass
-        except Exception:  # noqa: BLE001 — 실패 시 무영향(1.0)
-            confluence_factor = 1.0
-
-        # D5 (AB-0027): vol-targeting 사이징 — vol_state 이산 리스크예산 배수 (off/observe=1.0).
-        # 이중계산 회피: step function(버킷 라벨) → SL 의 연속 1/ATR 과 직교. enforce 기본 downside-only.
-        vol_target_factor = 1.0
-        try:
-            from engine.risk.vol_target_sizing import (
-                get_vol_target_factor as _vt_factor,
-                vol_target_sizing_mode as _vt_mode,
-            )
-            vol_target_factor, _vt_res = _vt_factor(snapshot)
-            if _vt_mode() != "off" and self._journal is not None and _vt_res.factor != 1.0:
-                try:
-                    self._journal.append_event("vol_target_sizing", {
-                        "symbol": signal.symbol, "vol_state": _vt_res.vol_state,
-                        "factor": _vt_res.factor, "applied": vol_target_factor,
-                        "mode": _vt_mode(),
-                    })
-                except Exception:  # noqa: BLE001
-                    pass
-        except Exception:  # noqa: BLE001 — 실패 시 무영향(1.0)
-            vol_target_factor = 1.0
-
-        # IMP-357: low-vol size_down (enforce 시만 <1.0; observe/OFF/pass 면 1.0 = no-op).
-        combined_mult = (
-            ev_size_mult * seq_size_mult * kelly_factor * damper_factor * grade_factor
-            * lves_size_mult * confluence_factor * vol_target_factor
+        # R2-B (2026-06-13): 사이즈 배수 사슬을 _compute_combined_mult 로 추출(extract-method,
+        # 행동보존). 8 factor 곱 + IMP-378 clamp + journal 부수효과를 한 메서드로 캡슐화.
+        combined_mult = self._compute_combined_mult(
+            signal, context, snapshot, grade_decision,
+            seq_size_mult, lves_size_mult, pnl_r_history,
         )
-        # IMP-378: env-gated ceiling/floor on the unclamped product (default OFF → no-op).
-        # The product of independent up-sizers (ev·grade·confluence·kelly·vol_target) can
-        # exceed 2.5x when several fire together; downstream notional caps bound realized qty
-        # but not the product. Opt-in via CRYPTO_COMBINED_MULT_CAP / CRYPTO_COMBINED_MULT_FLOOR.
-        combined_mult, _cm_bound, _cm_info = _resolve_combined_mult_clamp(combined_mult)
-        if _cm_bound and self._journal is not None:
-            try:
-                self._journal.append_event("combined_mult_clamp", {
-                    "symbol": signal.symbol, "side": signal.side,
-                    "original": _cm_info.get("original"),
-                    "clamped": _cm_info.get("clamped"),
-                    "ceil": _cm_info.get("ceil"),
-                    "floor": _cm_info.get("floor"),
-                })
-            except Exception:  # noqa: BLE001
-                pass
+
         quantity = self._position_size(
             signal, context, lev_decision.leverage,
             size_multiplier=combined_mult,
@@ -1431,8 +864,120 @@ class Executor:
             self._risk_engine.record_trade_result(result.fill.realized_pnl)
 
         # IMP-064a (2026-05-23): trade_logger entry 후크.
-        # 발주 성공(FILLED) 후 trade_logger 가 주입된 경우에만 entry trade 기록.
-        # signal=engine_name 으로 저장 → exit 시 동일 키로 매칭 → 엔진별 PF/WR 집계 가능.
+        # R2-B (2026-06-13): learning_loop 부수효과 → _log_entry_trade 추출(trade_log_id 반환, fail-soft).
+        trade_log_id = self._log_entry_trade(
+            signal, result, snapshot, request, lev_decision, seq_mode, seq_size_mult)
+
+        # ⭐ IMP-284 ③-C Slice6 — leg1 체결 완료 → leg2 post-only LIMIT 발주.
+        # 실패는 leg1 유지(degraded, 롤백 금지). leg2 fill 은 executor 가 직접 merge 안 함(lifecycle 위임).
+        if _ladder_exec is not None and result.fill is not None:
+            self._submit_ladder_leg2(
+                _ladder_exec, signal, result, trade_log_id, lev_decision.leverage, context)
+
+        # ⭐ IMP-223B Slice3 — maker shadow(측정 전용, submit=0).
+        # R2-B (2026-06-13): 부수효과 → _log_maker_shadow 추출(거래소 미접촉, JSONL only, 동작 보존).
+        self._log_maker_shadow(signal, result, snapshot, side, trade_log_id)
+
+        # ⭐ 2026-05-23 LLM entry sanity (fire-and-forget) — latency 0 보장.
+        # R2-B (2026-06-13): 부수효과 → _run_entry_llm_sanity 추출(주문/report 무영향, fail-soft 보존).
+        self._run_entry_llm_sanity(signal, grade_decision, style, lev_decision, bias)
+
+        return ExecutionReport(
+            status=result.status.value,
+            symbol=signal.symbol,
+            order_id=result.order_id,
+            trade_log_id=trade_log_id,
+            executed_qty=getattr(result.fill, "quantity", None) if result.fill is not None else None,
+            partial_fill=order_is_partial_fill(result),
+            grade=grade_decision.grade,
+            leverage=lev_decision.leverage,
+        )
+
+    def _run_entry_llm_sanity(self, signal, grade_decision, style, lev_decision, bias) -> None:
+        """R2-B 추출: 진입 LLM sanity (fire-and-forget, daemon thread, latency 0).
+
+        Ollama 장애 / 비활성 / 예외 전부 흡수 — 매매 영향 0. env CRYPTO_LLM_ENTRY_PC_ENABLED=1 default.
+        주문 발주·ExecutionReport 와 독립(순수 부수효과) — 추출 전후 byte-identical 동작.
+        """
+        try:
+            from utils.llm_async_check import (
+                is_entry_post_check_enabled,
+                run_entry_post_check,
+            )
+            if is_entry_post_check_enabled():
+                signal_meta = {
+                    "side": signal.side,
+                    "entry_price": signal.entry_price,
+                    "stop_loss": signal.stop_loss,
+                    "take_profit_1": signal.take_profit_1,
+                    "take_profit_2": signal.take_profit_2,
+                    "grade": grade_decision.grade,
+                    "trade_style": style,
+                    "engine_name": getattr(signal, "engine_name", ""),
+                    "analysis_score": signal.analysis_score,
+                    "leverage": lev_decision.leverage,
+                }
+                # R:R 계산 (보호 처리 — division 안전).
+                try:
+                    if signal.side == "short":
+                        risk = float(signal.stop_loss) - float(signal.entry_price)
+                        reward = float(signal.entry_price) - float(signal.take_profit_1)
+                    else:
+                        risk = float(signal.entry_price) - float(signal.stop_loss)
+                        reward = float(signal.take_profit_1) - float(signal.entry_price)
+                    if risk > 0:
+                        signal_meta["rr_ratio"] = round(reward / risk, 3)
+                except Exception:  # noqa: BLE001
+                    pass
+                market_meta = {}
+                if bias is not None:
+                    market_meta["regime"] = getattr(bias, "verdict", "unknown")
+                run_entry_post_check(
+                    symbol=signal.symbol,
+                    signal_meta=signal_meta,
+                    market_meta=market_meta,
+                )
+        except Exception:  # noqa: BLE001 — wire-in 자체 실패 흡수 (매매 영향 0)
+            pass
+
+    def _log_maker_shadow(self, signal, result, snapshot, side, trade_log_id) -> None:
+        """R2-B 추출: maker shadow (측정 전용, submit=0).
+
+        실제 taker 체결이 난 진입에 대해 "maker 였다면" counterfactual 을 기록.
+        거래소 주문/취소/registry 일절 미접촉 — JSONL 로깅뿐(would_fill 은 스캔 루프가 backfill).
+        측정 실패는 매매에 영향 0(fail-soft). 추출 전후 byte-identical 동작.
+        """
+        _eng_name = getattr(signal, "engine_name", "") or ""
+        if result.fill is not None and _eng_name:
+            try:
+                from engine.review.maker_shadow import (
+                    log_would_submit,
+                    maker_shadow_engine_enabled,
+                )
+                if maker_shadow_engine_enabled(_eng_name):
+                    log_would_submit(
+                        symbol=signal.symbol,
+                        side=side,
+                        signal_side=signal.side,
+                        engine_name=_eng_name,
+                        decision_id=getattr(signal, "decision_id", "") or "",
+                        trade_log_id=trade_log_id,
+                        real_entry_price=result.fill.price,
+                        real_qty=result.fill.quantity,
+                        orderbook=getattr(snapshot, "orderbook", None),
+                    )
+            except Exception as exc:  # noqa: BLE001 — shadow 측정 실패는 매매에 영향 0
+                logger.debug("maker shadow log skipped %s: %s", signal.symbol, exc)
+
+    def _log_entry_trade(
+        self, signal, result, snapshot, request, lev_decision, seq_mode, seq_size_mult,
+    ) -> Optional[str]:
+        """R2-B 추출: trade_logger entry 후크 (learning_loop — 엔진별 PF/WR 귀속 join 키).
+
+        발주 성공(FILLED) 후 trade_logger 가 주입된 경우에만 entry trade 기록.
+        signal=engine_name 으로 저장 → exit 시 동일 키로 매칭 → 엔진별 PF/WR 집계 가능.
+        fail-soft(기록 실패가 주문/체결 흐름 무영향). 추출 전후 byte-identical 동작·반환(trade_log_id).
+        """
         trade_log_id: Optional[str] = None
         if self._trade_logger is not None and result.fill is not None:
             try:
@@ -1500,92 +1045,7 @@ class Executor:
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("trade_logger entry hook failed %s: %s", signal.symbol, exc)
-
-        # ⭐ IMP-284 ③-C Slice6 — leg1 체결 완료 → leg2 post-only LIMIT 발주.
-        # 실패는 leg1 유지(degraded, 롤백 금지). leg2 fill 은 executor 가 직접 merge 안 함(lifecycle 위임).
-        if _ladder_exec is not None and result.fill is not None:
-            self._submit_ladder_leg2(
-                _ladder_exec, signal, result, trade_log_id, lev_decision.leverage, context)
-
-        # ⭐ IMP-223B Slice3 — maker shadow(측정 전용, submit=0).
-        # 실제 taker 체결이 난 진입에 대해 "maker 였다면" counterfactual 을 기록.
-        # 거래소 주문/취소/registry 일절 미접촉 — JSONL 로깅뿐(would_fill 은 스캔 루프가 backfill).
-        _eng_name = getattr(signal, "engine_name", "") or ""
-        if result.fill is not None and _eng_name:
-            try:
-                from engine.review.maker_shadow import (
-                    log_would_submit,
-                    maker_shadow_engine_enabled,
-                )
-                if maker_shadow_engine_enabled(_eng_name):
-                    log_would_submit(
-                        symbol=signal.symbol,
-                        side=side,
-                        signal_side=signal.side,
-                        engine_name=_eng_name,
-                        decision_id=getattr(signal, "decision_id", "") or "",
-                        trade_log_id=trade_log_id,
-                        real_entry_price=result.fill.price,
-                        real_qty=result.fill.quantity,
-                        orderbook=getattr(snapshot, "orderbook", None),
-                    )
-            except Exception as exc:  # noqa: BLE001 — shadow 측정 실패는 매매에 영향 0
-                logger.debug("maker shadow log skipped %s: %s", signal.symbol, exc)
-
-        # ⭐ 2026-05-23 LLM entry sanity (fire-and-forget) — latency 0 보장.
-        # daemon thread 발사 후 즉시 return. Ollama 장애 / 비활성 / 예외 무시.
-        # env CRYPTO_LLM_ENTRY_PC_ENABLED=1 default.
-        try:
-            from utils.llm_async_check import (
-                is_entry_post_check_enabled,
-                run_entry_post_check,
-            )
-            if is_entry_post_check_enabled():
-                signal_meta = {
-                    "side": signal.side,
-                    "entry_price": signal.entry_price,
-                    "stop_loss": signal.stop_loss,
-                    "take_profit_1": signal.take_profit_1,
-                    "take_profit_2": signal.take_profit_2,
-                    "grade": grade_decision.grade,
-                    "trade_style": style,
-                    "engine_name": getattr(signal, "engine_name", ""),
-                    "analysis_score": signal.analysis_score,
-                    "leverage": lev_decision.leverage,
-                }
-                # R:R 계산 (보호 처리 — division 안전).
-                try:
-                    if signal.side == "short":
-                        risk = float(signal.stop_loss) - float(signal.entry_price)
-                        reward = float(signal.entry_price) - float(signal.take_profit_1)
-                    else:
-                        risk = float(signal.entry_price) - float(signal.stop_loss)
-                        reward = float(signal.take_profit_1) - float(signal.entry_price)
-                    if risk > 0:
-                        signal_meta["rr_ratio"] = round(reward / risk, 3)
-                except Exception:  # noqa: BLE001
-                    pass
-                market_meta = {}
-                if bias is not None:
-                    market_meta["regime"] = getattr(bias, "verdict", "unknown")
-                run_entry_post_check(
-                    symbol=signal.symbol,
-                    signal_meta=signal_meta,
-                    market_meta=market_meta,
-                )
-        except Exception:  # noqa: BLE001 — wire-in 자체 실패 흡수 (매매 영향 0)
-            pass
-
-        return ExecutionReport(
-            status=result.status.value,
-            symbol=signal.symbol,
-            order_id=result.order_id,
-            trade_log_id=trade_log_id,
-            executed_qty=getattr(result.fill, "quantity", None) if result.fill is not None else None,
-            partial_fill=order_is_partial_fill(result),
-            grade=grade_decision.grade,
-            leverage=lev_decision.leverage,
-        )
+        return trade_log_id
 
     def _log_blocked_shadow_opportunity(
         self,
@@ -1801,6 +1261,641 @@ class Executor:
         except Exception as exc:  # noqa: BLE001 — leg2 실패는 leg1 유지(degraded)
             logger.warning("[IMP-284] leg2 submission failed %s: %s (leg1 유지)",
                            getattr(signal, "symbol", "?"), exc)
+
+    def _apply_setup_quality_gate(self, signal, snapshot, tier_policy, gate_score):
+        """setup_quality 독립 게이트 (R2-B 추출, 2026-06-13 — extract-method, 행동보존).
+
+        IMP-255: 검증 프로필 엔진 → 게이트점수를 cond_sat(side-neutral)로 교체 + RR 독립 게이트.
+        3-출력 (block_or_None, gate_score, q_cutoff): 통과 시 gate_score=cond_sat*100·q_cutoff=cond_min*100.
+        gate_score 는 in(regime_side 산출)/out(setup 통과 시 교체). 코드버그 raise=fail-CLOSED. byte-identical.
+        """
+        _q_cutoff = float(tier_policy.entry_score_min)
+        _gate_score = gate_score
+        try:
+            from engine.execution.setup_quality_gate import (
+                setup_quality_gate_enabled as _sq_on,
+                has_verified_profile as _sq_has,
+                evaluate_setup_quality as _sq_eval,
+                cond_min as _sq_cmin,
+            )
+            if _sq_on() and _sq_has(signal.engine_name):
+                _sq = _sq_eval(signal, snapshot)
+                if not _sq.passes:
+                    _sq_reason = (
+                        f"{_sq.reason}: cond_sat={_sq.cond_sat:.2f} rr={_sq.rr:.2f} "
+                        f"({signal.engine_name})"
+                    )
+                    if self._journal is not None:
+                        try:
+                            self._journal.append_event(
+                                "signal_blocked",
+                                {
+                                    "symbol": signal.symbol,
+                                    "side": signal.side,
+                                    "score": signal.analysis_score,
+                                    "block_layer": "setup_quality_v2",
+                                    "reason": _sq_reason,
+                                    "cond_sat": _sq.cond_sat,
+                                    "rr": _sq.rr,
+                                    "entry_price": signal.entry_price,
+                                    "trade_style": signal.trade_style,
+                                    "tier": tier_policy.tier,
+                                },
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
+                    self._log_blocked_shadow_opportunity(
+                        signal,
+                        reason=_sq.reason,
+                        source="setup_quality_gate",
+                        grade="C",
+                        tier_policy=tier_policy,
+                        snapshot=snapshot,
+                    )
+                    return (
+                        ExecutionReport(
+                            status="blocked",
+                            symbol=signal.symbol,
+                            reason=_sq_reason,
+                            grade="C",
+                        ),
+                        _gate_score, _q_cutoff,
+                    )
+                # 통과 → 게이트 점수를 cond_sat 스케일로, 컷오프도 cond_min 스케일로 교체
+                _gate_score = _sq.cond_sat * 100.0
+                _q_cutoff = _sq_cmin() * 100.0
+        except (NameError, AttributeError, ImportError, TypeError, KeyError):
+            # 코드버그는 graceful 폴백 금지 — re-raise(0-A)=진입 abort(fail-CLOSED).
+            raise
+        except Exception:  # noqa: BLE001 — 예기치 못한 런타임 이상만 직전 gate_score/tier 컷오프 유지(폴백)
+            pass
+        return None, _gate_score, _q_cutoff
+
+    def _apply_regime_side_gate(self, signal, snapshot, tier_policy):
+        """regime 방향대칭 품질 게이트 (R2-B 추출, 2026-06-13 — extract-method, 행동보존).
+
+        IMP-254: 추세추종 엔진+레짐정렬 신호는 favorability(롱=score/숏=100−score)로 품질측정 →
+        하락장 숏이 long-bias score 로 죽는 구조차단 교정. 다중출력 (block_or_None, gate_score):
+        gate_score=effective(정렬) or raw(legacy/fallback). 코드버그 raise=fail-CLOSED 보존. byte-identical.
+        """
+        _gate_score = float(signal.analysis_score)
+        try:
+            from engine.execution.regime_side_gate import (
+                regime_side_gate_enabled as _rsg_on,
+                evaluate_regime_side as _rsg_eval,
+            )
+            if _rsg_on():
+                _rs = _rsg_eval(signal, snapshot, cutoff=float(tier_policy.entry_score_min))
+                if _rs.reason == "side_permission_blocked":
+                    _rs_reason = (
+                        f"side_permission_blocked: trend={_rs.trend} "
+                        f"vs {signal.side} ({signal.engine_name})"
+                    )
+                    if self._journal is not None:
+                        try:
+                            self._journal.append_event(
+                                "signal_blocked",
+                                {
+                                    "symbol": signal.symbol,
+                                    "side": signal.side,
+                                    "score": signal.analysis_score,
+                                    "block_layer": "regime_side",
+                                    "reason": _rs_reason,
+                                    "regime_trend": _rs.trend,
+                                    "entry_price": signal.entry_price,
+                                    "trade_style": signal.trade_style,
+                                    "tier": tier_policy.tier,
+                                },
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
+                    self._log_blocked_shadow_opportunity(
+                        signal,
+                        reason="side_permission_blocked",
+                        source="regime_side_gate",
+                        grade="C",
+                        tier_policy=tier_policy,
+                        snapshot=snapshot,
+                    )
+                    return (
+                        ExecutionReport(
+                            status="blocked",
+                            symbol=signal.symbol,
+                            reason=_rs_reason,
+                            grade="C",
+                        ),
+                        _gate_score,
+                    )
+                _gate_score = _rs.effective_score
+        except (NameError, AttributeError, ImportError, TypeError, KeyError):
+            # 코드버그는 legacy(raw=long-bias) 폴백 마스킹 금지 — re-raise(0-A)=진입 abort(fail-CLOSED).
+            raise
+        except Exception:  # noqa: BLE001 — 예기치 못한 런타임 이상만 legacy(raw score) 방어 폴백
+            _gate_score = float(signal.analysis_score)
+        return None, _gate_score
+
+    def _apply_regime_engine_gate(self, signal, snapshot):
+        """AB-0031 승률 메타게이트 (R2-B 추출, 2026-06-13 — extract-method, 행동보존).
+
+        ADX×vol_state local regime 에 부적합한 엔진 진입 억제(trend엔진+range / MR엔진+trend 차단).
+        fail-open. block 시 ExecutionReport, 통과 None. 원 인라인 byte-identical.
+        """
+        try:
+            from engine.signal.regime_engine_gate import evaluate_regime_fit as _rfit
+            _fit = _rfit(snapshot, getattr(signal, "engine_name", ""))
+            if _fit.suppress:
+                logger.info(
+                    "[regime_engine_gate] %s engine=%s class=%s mode=%s reason=%s",
+                    signal.symbol, getattr(signal, "engine_name", ""),
+                    _fit.engine_class, _fit.mode, _fit.reason,
+                )
+                if self._journal is not None:
+                    try:
+                        _evt = "signal_blocked" if _fit.should_block else "regime_engine_gate_observe"
+                        self._journal.append_event(_evt, {
+                            "symbol": signal.symbol, "side": signal.side,
+                            "block_layer": "regime_engine_gate", "mode": _fit.mode,
+                            "engine": getattr(signal, "engine_name", ""),
+                            "engine_class": _fit.engine_class, "reason": _fit.reason,
+                            "adx": _fit.adx_value, "vol_state": _fit.vol_state,
+                            "enforced": _fit.should_block,
+                        })
+                    except Exception:  # noqa: BLE001
+                        pass
+                if _fit.should_block:
+                    return ExecutionReport(
+                        status="blocked", symbol=signal.symbol,
+                        reason=f"regime_engine_gate: {_fit.reason}",
+                    )
+        except Exception:  # noqa: BLE001 — fail-open
+            pass
+        return None
+
+    def _apply_reversal_gate(self, signal, snapshot, tier_policy):
+        """G-REVERSAL 진입게이트 (R2-B 추출, 2026-06-13 — extract-method, 행동보존).
+
+        신호 방향이 감지된 추세전환(classify_trend_reversal 결정론)과 반대면 차단. additive 보호 →
+        fail-OPEN(게이트 버그가 전 진입 정지 금지, 0-A loud). block 시 ExecutionReport, 통과 None. byte-identical.
+        """
+        try:
+            from engine.execution.reversal_entry_gate import (
+                reversal_entry_gate_mode as _rev_mode,
+                evaluate_reversal_entry_gate as _rev_eval,
+            )
+            if _rev_mode() != "off":
+                _rev = _rev_eval(signal, snapshot)
+                if _rev.would_block:
+                    _rev_ev = {
+                        "symbol": signal.symbol, "side": signal.side,
+                        "block_layer": "reversal_entry", "reason": _rev.reason,
+                        "direction": _rev.direction, "horizon": _rev.horizon,
+                        "kind": _rev.kind, "confidence": _rev.confidence,
+                        "enforced": _rev.blocks, "entry_price": signal.entry_price,
+                        "trade_style": signal.trade_style, "tier": tier_policy.tier,
+                    }
+                    if self._journal is not None:
+                        try:
+                            self._journal.append_event(
+                                "signal_blocked" if _rev.blocks else "reversal_gate_observe",
+                                _rev_ev,
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
+                    if _rev.blocks:
+                        self._log_blocked_shadow_opportunity(
+                            signal, reason=_rev.reason, source="reversal_entry_gate",
+                            grade="C", tier_policy=tier_policy, snapshot=snapshot,
+                        )
+                        return ExecutionReport(
+                            status="blocked", symbol=signal.symbol,
+                            reason=_rev.reason, grade="C",
+                        )
+        except Exception as _rev_exc:  # noqa: BLE001 — additive 보호: fail-OPEN(진입 허용)+loud
+            logger.error("[reversal_entry_gate] gate error (fail-open, entry allowed): %s", _rev_exc)
+        return None
+
+    def _apply_sr_gate(self, signal, snapshot, tier_policy):
+        """S/R 인식 진입게이트 (R2-B 추출, 2026-06-13 — extract-method, 행동보존).
+
+        주요 지지선 숏(불트랩)/저항선 롱 차단(key_levels strength≥4). additive 보호 → fail-OPEN
+        (게이트 버그가 전 진입 정지 금지, 0-A loud). block 시 ExecutionReport, 통과 None. 원 인라인 byte-identical.
+        """
+        try:
+            from engine.execution.support_resistance_gate import (
+                sr_entry_gate_mode as _sr_mode,
+                evaluate_sr_entry_gate as _sr_eval,
+            )
+            if _sr_mode() != "off":
+                _sr = _sr_eval(signal, snapshot)
+                if _sr.would_block:
+                    _sr_ev = {
+                        "symbol": signal.symbol, "side": signal.side,
+                        "block_layer": "sr_entry", "reason": _sr.reason,
+                        "level_type": _sr.level_type, "level_price": _sr.level_price,
+                        "distance_pct": _sr.distance_pct, "enforced": _sr.blocks,
+                        "entry_price": signal.entry_price, "trade_style": signal.trade_style,
+                        "tier": tier_policy.tier,
+                    }
+                    if self._journal is not None:
+                        try:
+                            self._journal.append_event(
+                                "signal_blocked" if _sr.blocks else "sr_gate_observe",
+                                _sr_ev,
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
+                    if _sr.blocks:
+                        self._log_blocked_shadow_opportunity(
+                            signal, reason=_sr.reason, source="support_resistance_gate",
+                            grade="C", tier_policy=tier_policy, snapshot=snapshot,
+                        )
+                        return ExecutionReport(
+                            status="blocked", symbol=signal.symbol,
+                            reason=_sr.reason, grade="C",
+                        )
+        except Exception as _sr_exc:  # noqa: BLE001 — additive 보호: fail-OPEN(진입 허용)+loud
+            logger.error("[support_resistance_gate] gate error (fail-open, entry allowed): %s", _sr_exc)
+        return None
+
+    def _apply_entry_guards(self, signal, grade_decision):
+        """중복/maker working-order 진입 가드 (R2-B 추출, 2026-06-13 — extract-method, 행동보존).
+
+        block 시 ExecutionReport(blocked) 반환(호출부 return), 통과 시 None. journal 부수효과 보존.
+        ⚠️ maker registry unhealthy/장애 = fail-CLOSED(진입 차단) 보존. 원 인라인과 byte-identical.
+        """
+        # Duplicate position guard — 동일 symbol 미청산 position 시 진입 skip.
+        if is_duplicate_guard_enabled():
+            try:
+                positions = self._broker.positions  # property — () 호출 금지
+            except Exception:  # noqa: BLE001 — broker 장애 시 보수: skip 안 함 (가드 fail-open)
+                positions = None
+            dup, dup_reason = is_duplicate_entry(signal.symbol, positions)
+            if dup:
+                if self._journal is not None:
+                    try:
+                        self._journal.append_event(
+                            "duplicate_blocked",
+                            {"symbol": signal.symbol, "reason": dup_reason},
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                return ExecutionReport(
+                    status="blocked",
+                    symbol=signal.symbol,
+                    reason=f"duplicate_position: {dup_reason}",
+                    grade=grade_decision.grade,
+                )
+
+        # IMP-223B: maker working-order 중복 차단(fail-CLOSED). ladder leg2 도 같은 registry 사용.
+        _maker_guard_active = maker_entry_enabled()
+        if not _maker_guard_active:
+            try:
+                from engine.execution.ladder_plan import is_ladder_execute_enabled as _ile
+                from engine.execution.pending_maker_lifecycle import (
+                    is_pending_maker_lifecycle_enabled as _ipl,
+                )
+                _maker_guard_active = _ile() and _ipl()
+            except Exception:  # noqa: BLE001
+                _maker_guard_active = False
+        if _maker_guard_active:
+            try:
+                from engine.execution.maker_order_registry import (
+                    get_maker_working_order_registry,
+                )
+                _reg = get_maker_working_order_registry()
+                _health = _reg.health()
+                if not _health.healthy:
+                    logger.warning(
+                        "maker registry unhealthy (%s) → entry fail-closed for %s",
+                        _health.reason, signal.symbol,
+                    )
+                    _blocked = True
+                    _block_reason = f"maker_registry_unhealthy:{_health.reason}"
+                else:
+                    _blocked = _reg.has_blocking_entry(signal.symbol, fail_closed=True)
+                    _block_reason = "maker_working_order_pending"
+            except Exception as exc:  # noqa: BLE001 — registry 장애 → fail-closed(진입 차단)
+                logger.warning("maker working-order guard fail-closed: %s", exc)
+                _blocked = True
+                _block_reason = "maker_registry_unavailable"
+            if _blocked:
+                if self._journal is not None:
+                    try:
+                        self._journal.append_event(
+                            "maker_working_order_blocked",
+                            {"symbol": signal.symbol, "reason": _block_reason},
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                return ExecutionReport(
+                    status="blocked",
+                    symbol=signal.symbol,
+                    reason=_block_reason,
+                    grade=grade_decision.grade,
+                )
+        return None
+
+    def _apply_seq_gate(self, signal, snapshot, fire_ts, original_entry_price,
+                        grade_decision, tier_policy):
+        """SEQ 4-mode 진입품질 게이트 (R2-B 추출, 2026-06-13 — extract-method, 행동보존).
+
+        다중출력: (block_report_or_None, seq_size_mult, seq_mode). block_report 이 None 아니면 호출부가
+        return(진입 차단). seq_size_mult/seq_mode 는 하류(사이징·trade_logger)로 전달. ⚠️ 코드버그 raise
+        (fail-CLOSED)는 메서드 밖으로 전파 = 진입 abort 보존. 원 인라인과 byte-identical 로직.
+        """
+        seq_size_mult = 1.0
+        seq_mode: Optional[str] = None
+        if not is_seq_enabled():
+            return None, seq_size_mult, seq_mode
+        try:
+            # IMP-372: re-anchor 후 signal.entry_price=live_ref → drift 는 원 신호가(original_entry_price).
+            health = compute_signal_health(
+                signal, snapshot, fire_ts=fire_ts,
+                fire_price=original_entry_price,
+            )
+            decision_seq = decide_entry_mode(health)
+            seq_mode = decision_seq.mode
+            seq_size_mult = decision_seq.size_mult
+            import os as _os
+            if _os.getenv("CRYPTO_SEQ_HEALTH_OBSERVE_ENABLED", "1") not in ("0", "false", "False", ""):
+                try:
+                    _h_rev = compute_signal_health(
+                        signal, snapshot, fire_ts=fire_ts,
+                        fire_price=original_entry_price, derive_from_candles=True,
+                    )
+                    _d_rev = decide_entry_mode(_h_rev)
+                    if _d_rev.mode != seq_mode and self._journal is not None:
+                        self._journal.append_event("seq_health_observe", {
+                            "symbol": signal.symbol, "side": signal.side,
+                            "current_mode": seq_mode, "revived_mode": _d_rev.mode,
+                            "momentum": _h_rev.momentum, "drift": _h_rev.drift_quality,
+                            "rvol": _h_rev.rvol, "live_rr": _h_rev.live_rr,
+                            "current_size_mult": seq_size_mult,
+                            "revived_size_mult": _d_rev.size_mult,
+                            "decision_id": getattr(signal, "decision_id", "") or "",
+                        })
+                except Exception:  # noqa: BLE001 — observe 는 게이트를 절대 깨지 않음
+                    pass
+        except (NameError, AttributeError, ImportError, TypeError, KeyError):
+            # 코드버그는 fail-open 마스킹 금지 — re-raise(0-A) = 진입 abort(fail-CLOSED).
+            raise
+        except Exception:  # noqa: BLE001 — 예기치 못한 런타임 이상만 SEQ fail-open(보수)
+            seq_mode = None
+            seq_size_mult = 1.0
+
+        # R3-② observe: QUEUE_PULLBACK 신호를 in-process 풀백 대기큐에 기록(진입 흐름 무변경).
+        if seq_mode == QUEUE_PULLBACK:
+            try:
+                from engine.execution.pullback_queue import enqueue as _pbq_enqueue
+                _pbq_enqueue(signal.symbol, signal.side, getattr(signal, "engine_name", "") or "",
+                             signal.entry_price, signal.stop_loss,
+                             decision_id=getattr(signal, "decision_id", "") or "")
+            except Exception:  # noqa: BLE001 — observe 는 진입을 절대 깨지 않음
+                pass
+
+        if seq_mode in (SKIP, QUEUE_PULLBACK):
+            # IMP-282: 3단 분류 (legacy → 항상 shadow = 기존 차단동작 보존).
+            from engine.execution.gate_policy import (
+                classify_seq, GATE_EXECUTE, GATE_SHADOW,
+            )
+            _seq_reason = decision_seq.reason if seq_mode else ""
+            _seq_verdict = classify_seq(
+                seq_mode, getattr(health, "live_rr", None), _seq_reason)
+            if _seq_verdict.tier == GATE_EXECUTE:
+                # data_gen: marginal SEQ → 테스트넷 체결 전환. SKIP(0.0) → 보수 양수로 qty>0.
+                seq_size_mult = _seq_verdict.size_mult
+                if self._journal is not None:
+                    try:
+                        self._journal.append_event(
+                            "seq_data_gen_execute",
+                            {"symbol": signal.symbol, "mode": seq_mode,
+                             "reason": _seq_reason, "verdict": _seq_verdict.reason,
+                             "size_mult": seq_size_mult},
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                logger.info(
+                    "[IMP-282] seq data_gen EXECUTE %s mode=%s rr=%s → size_mult=%.2f",
+                    signal.symbol, seq_mode,
+                    getattr(health, "live_rr", None), seq_size_mult)
+                # fall through — 진입 진행
+            else:
+                if self._journal is not None:
+                    try:
+                        self._journal.append_event(
+                            "seq_blocked",
+                            {
+                                "symbol": signal.symbol,
+                                "mode": seq_mode,
+                                "reason": _seq_reason,
+                                "tier": _seq_verdict.tier,
+                            },
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                # shadow tier 만 shadow 기록 (drop = 미기록 = 데이터 위생).
+                if _seq_verdict.tier == GATE_SHADOW:
+                    self._log_blocked_shadow_opportunity(
+                        signal,
+                        reason=_seq_reason,
+                        source="seq_gate",
+                        grade=grade_decision.grade,
+                        tier_policy=tier_policy,
+                        snapshot=snapshot,
+                    )
+                return (
+                    ExecutionReport(
+                        status="blocked",
+                        symbol=signal.symbol,
+                        reason=f"seq_{seq_mode.lower()}: {decision_seq.reason}",
+                        grade=grade_decision.grade,
+                    ),
+                    seq_size_mult, seq_mode,
+                )
+        return None, seq_size_mult, seq_mode
+
+    def _apply_stop_floor_stage(self, signal, snapshot):
+        """최소 스탑거리 floor stage (R2-B 추출, 2026-06-13 — extract-method, 행동보존).
+
+        IMP-P1: 저TF scalp 의 sub-노이즈 스탑을 floor 까지 확장(+TP 동일배율). default OFF.
+        signal 재할당(floor 적용) → 반환. journal 보존. 원 인라인과 byte-identical.
+        """
+        if is_stop_floor_enabled():
+            _floor_atr = None
+            try:
+                from engine.analysis.technical import wilder_atr
+                _candles = (
+                    tuple(getattr(snapshot, "candles_15m", ()) or ())
+                    if snapshot is not None else ()
+                )
+                if _candles:
+                    _floor_atr = wilder_atr(_candles, 14)
+            except Exception:  # noqa: BLE001
+                _floor_atr = None
+            floored_signal, floor_detail = apply_stop_floor(signal, atr=_floor_atr)
+            if floor_detail is not None:
+                signal = floored_signal
+                if self._journal is not None:
+                    try:
+                        self._journal.append_event(
+                            "stop_floor_applied",
+                            {"symbol": signal.symbol, "detail": floor_detail},
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                logger.info("stop_floor %s: %s", signal.symbol, floor_detail)
+        return signal
+
+    def _apply_structural_stop_stage(self, signal, snapshot):
+        """구조적 SL(widen-only) stage (R2-B 추출, 2026-06-13 — extract-method, 행동보존).
+
+        IMP-284 MVP①: 타이트 스탑을 최근 스윙 무효화 지점 너머로 확장(노이즈 밖). zone scenario 진입은
+        이미 구조 SL 이라 skip. signal 재할당(widen) → 반환. journal 부수효과 보존. 원 인라인과 byte-identical.
+        """
+        try:
+            from engine.execution.structural_stop import (
+                apply_structural_stop, is_structural_stop_enabled,
+            )
+            _is_zone_entry = str(getattr(signal, "sl_basis", "") or "") == "zone_scenario"
+            if is_structural_stop_enabled() and not _is_zone_entry:
+                _ss_candles = (
+                    tuple(getattr(snapshot, "candles_15m", ()) or ())
+                    if snapshot is not None else ()
+                )
+                _ss_atr = None
+                try:
+                    from engine.analysis.technical import wilder_atr
+                    if _ss_candles:
+                        _ss_atr = wilder_atr(_ss_candles, 14)
+                except Exception:  # noqa: BLE001
+                    _ss_atr = None
+                _struct_signal, _struct_detail = apply_structural_stop(signal, _ss_candles, _ss_atr)
+                if _struct_detail is not None:
+                    signal = _struct_signal
+                    if self._journal is not None:
+                        try:
+                            self._journal.append_event(
+                                "structural_stop_applied",
+                                {"symbol": signal.symbol, "detail": _struct_detail},
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
+                    logger.info("structural_stop %s: %s", signal.symbol, _struct_detail)
+        except Exception as exc:  # noqa: BLE001 — 구조SL 실패는 기존 흐름 유지(보수)
+            logger.warning("structural_stop failed %s: %s", getattr(signal, "symbol", "?"), exc)
+        return signal
+
+    def _compute_combined_mult(
+        self, signal, context, snapshot, grade_decision,
+        seq_size_mult: float, lves_size_mult: float, pnl_r_history,
+    ) -> float:
+        """진입 사이즈 배수 사슬 (R2-B sizing 추출, 2026-06-13 — extract-method, 행동보존).
+
+        8 factor 곱(ev·seq·kelly·damper·grade·lves·confluence·vol_target) → IMP-378 clamp.
+        journal 부수효과(confluence/vol_target/clamp 이벤트) 보존. 원 인라인(_execute_signal_locked)
+        과 byte-identical 로직 — 위치만 메서드로 캡슐화(진입 검수 단위화).
+        """
+        # ⭐ 2026-05-23 cranky-wilbur: event vol-catch size_multiplier 결선.
+        ev_size_mult = self._resolve_event_size_multiplier()
+
+        # ⭐ 2026-05-23 Phase B — Half Kelly 동적 risk_pct.
+        kelly_factor = 1.0
+        if is_kelly_enabled():
+            try:
+                base = float(self._settings.max_risk_per_trade_pct)
+                kr = compute_kelly_size(
+                    signal_name=getattr(signal, "engine_name", "") or "unknown",
+                    equity=context.equity,
+                    pnl_r_history=pnl_r_history,
+                    fallback_pct=base,
+                )
+                if base > 0 and kr.risk_pct >= 0:
+                    kelly_factor = kr.risk_pct / base
+                    if kelly_factor != kelly_factor or kelly_factor < 0:  # NaN/음수 차단
+                        kelly_factor = 1.0
+                if kr.used_fallback or kr.risk_pct == 0.0:
+                    logger.info(
+                        "[Kelly] %s n=%d factor=%.2f risk_pct=%.4f — %s",
+                        getattr(signal, "engine_name", "") or "unknown",
+                        kr.sample_size, kelly_factor, kr.risk_pct, kr.reason,
+                    )
+            except Exception:  # noqa: BLE001 — Kelly 장애 시 fallback (1.0)
+                kelly_factor = 1.0
+
+        # IMP-066: Drawdown Damper — 연속 손실 시 사이즈 단계 축소(default OFF).
+        damper_factor = 1.0
+        try:
+            from engine.risk.drawdown_damper import get_size_multiplier
+            damper_factor = get_size_multiplier(int(getattr(context, "consecutive_losses", 0)))
+        except Exception:  # noqa: BLE001
+            damper_factor = 1.0
+
+        # IMP-012: Grade-based sizing differential (default OFF).
+        grade_factor = 1.0
+        try:
+            from engine.execution.grade_sizing import get_multiplier as _grade_mult
+            grade_factor = _grade_mult(grade_decision.grade)
+        except Exception:  # noqa: BLE001
+            grade_factor = 1.0
+
+        # AB-0030: confluence 다엣지 정렬 → 차등 사이징 (off/observe=1.0, enforce=적용).
+        confluence_factor = 1.0
+        try:
+            from engine.signal.confluence_boost import (
+                get_confluence_size_mult as _conf_mult,
+                confluence_boost_mode as _conf_mode,
+            )
+            confluence_factor, _conf_res = _conf_mult(snapshot, signal.side)
+            if _conf_mode() != "off" and self._journal is not None and _conf_res.count != 2:
+                try:
+                    self._journal.append_event("confluence_boost", {
+                        "symbol": signal.symbol, "side": signal.side,
+                        "count": _conf_res.count, "edges": list(_conf_res.edges),
+                        "size_mult": _conf_res.size_mult, "applied": confluence_factor,
+                    })
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception:  # noqa: BLE001 — 실패 시 무영향(1.0)
+            confluence_factor = 1.0
+
+        # D5 (AB-0027): vol-targeting 사이징 — vol_state 이산 리스크예산 배수 (off/observe=1.0).
+        vol_target_factor = 1.0
+        try:
+            from engine.risk.vol_target_sizing import (
+                get_vol_target_factor as _vt_factor,
+                vol_target_sizing_mode as _vt_mode,
+            )
+            vol_target_factor, _vt_res = _vt_factor(snapshot)
+            if _vt_mode() != "off" and self._journal is not None and _vt_res.factor != 1.0:
+                try:
+                    self._journal.append_event("vol_target_sizing", {
+                        "symbol": signal.symbol, "vol_state": _vt_res.vol_state,
+                        "factor": _vt_res.factor, "applied": vol_target_factor,
+                        "mode": _vt_mode(),
+                    })
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception:  # noqa: BLE001 — 실패 시 무영향(1.0)
+            vol_target_factor = 1.0
+
+        combined_mult = (
+            ev_size_mult * seq_size_mult * kelly_factor * damper_factor * grade_factor
+            * lves_size_mult * confluence_factor * vol_target_factor
+        )
+        # IMP-378: env-gated ceiling/floor on the unclamped product (default OFF → no-op).
+        combined_mult, _cm_bound, _cm_info = _resolve_combined_mult_clamp(combined_mult)
+        if _cm_bound and self._journal is not None:
+            try:
+                self._journal.append_event("combined_mult_clamp", {
+                    "symbol": signal.symbol, "side": signal.side,
+                    "original": _cm_info.get("original"),
+                    "clamped": _cm_info.get("clamped"),
+                    "ceil": _cm_info.get("ceil"),
+                    "floor": _cm_info.get("floor"),
+                })
+            except Exception:  # noqa: BLE001
+                pass
+        return combined_mult
 
     def _position_size(
         self,
