@@ -1,4 +1,4 @@
-"""regime_classifier.classify_regime (engine/analysis/regime_classifier.py) + observe 배선.
+"""regime_classifier.classify_momentum_verdict (engine/analysis/regime_classifier.py) + observe 배선.
 
 핀: §Part 2 block 트리거(up_chop/mid_rvol/tf_mixed/funding_neg) 각각 발화 · allow 조건(aligned∩
    OI_up∩(high_rvol∨funding_flat)) · block 우선 precedence · 버킷 경계(analyze_conditional_ev 동일) ·
@@ -10,7 +10,7 @@ from __future__ import annotations
 import types
 
 from engine.analysis.regime_classifier import (
-    classify_regime,
+    classify_momentum_verdict,
     funding_sign,
     oi_sign,
     rvol_bucket,
@@ -57,25 +57,25 @@ def test_trend_align():
 
 # ── block 트리거 (§2-2 손실 sink) — 각각 발화 ──────────────────────────────────────
 def test_block_up_chop():
-    r = classify_regime(regime_label="up_chop")
+    r = classify_momentum_verdict(regime_label="up_chop")
     assert r["momentum_verdict"] == "block"
     assert "up_chop" in r["block_reasons"]
 
 
 def test_block_mid_rvol():
-    r = classify_regime(rvol_15m=1.0)            # mid(횡보) = −0.31R
+    r = classify_momentum_verdict(rvol_15m=1.0)            # mid(횡보) = −0.31R
     assert r["momentum_verdict"] == "block"
     assert r["block_reasons"] == ["mid_rvol"]
 
 
 def test_block_tf_mixed():
-    r = classify_regime(trend_1h="bullish", trend_4h="bearish")
+    r = classify_momentum_verdict(trend_1h="bullish", trend_4h="bearish")
     assert r["momentum_verdict"] == "block"
     assert "tf_mixed" in r["block_reasons"]
 
 
 def test_block_funding_neg():
-    r = classify_regime(funding_rate=-0.0002)    # neg = −0.36R
+    r = classify_momentum_verdict(funding_rate=-0.0002)    # neg = −0.36R
     assert r["momentum_verdict"] == "block"
     assert "funding_neg" in r["block_reasons"]
 
@@ -83,7 +83,7 @@ def test_block_funding_neg():
 # ── allow (§2-3 좋은 환경) ─────────────────────────────────────────────────────────
 def test_allow_high_rvol_path():
     # trend_aligned ∩ OI_up ∩ high_rvol → allow (down_trend 라벨은 block 아님).
-    r = classify_regime(regime_label="down_trend", trend_1h="bearish", trend_4h="bearish",
+    r = classify_momentum_verdict(regime_label="down_trend", trend_1h="bearish", trend_4h="bearish",
                         rvol_15m=2.0, funding_rate=0.0, oi_change_pct=1.0)
     assert r["momentum_verdict"] == "allow"
     assert r["block_reasons"] == []
@@ -92,7 +92,7 @@ def test_allow_high_rvol_path():
 
 def test_allow_funding_flat_path():
     # trend_aligned ∩ OI_up ∩ funding_flat (rvol low=비-block) → allow.
-    r = classify_regime(regime_label="down_trend", trend_1h="bullish", trend_4h="bullish",
+    r = classify_momentum_verdict(regime_label="down_trend", trend_1h="bullish", trend_4h="bullish",
                         rvol_15m=0.5, funding_rate=0.0, oi_change_pct=1.0)
     assert r["momentum_verdict"] == "allow"
     assert r["block_reasons"] == []
@@ -101,7 +101,7 @@ def test_allow_funding_flat_path():
 # ── precedence: block 우선(allow 조건 동시성립이어도 block) ─────────────────────────
 def test_block_precedence_over_allow_via_funding_neg():
     # aligned ∩ OI_up ∩ high_rvol (=allow 조건) 이지만 funding_neg → block 우선.
-    r = classify_regime(regime_label="down_trend", trend_1h="bullish", trend_4h="bullish",
+    r = classify_momentum_verdict(regime_label="down_trend", trend_1h="bullish", trend_4h="bullish",
                         rvol_15m=2.0, funding_rate=-0.0003, oi_change_pct=1.0)
     assert r["momentum_verdict"] == "block"
     assert "funding_neg" in r["block_reasons"]
@@ -109,7 +109,7 @@ def test_block_precedence_over_allow_via_funding_neg():
 
 
 def test_block_precedence_over_allow_via_up_chop():
-    r = classify_regime(regime_label="up_chop", trend_1h="bullish", trend_4h="bullish",
+    r = classify_momentum_verdict(regime_label="up_chop", trend_1h="bullish", trend_4h="bullish",
                         rvol_15m=2.0, funding_rate=0.0, oi_change_pct=1.0)
     assert r["momentum_verdict"] == "block"
     assert "up_chop" in r["block_reasons"]
@@ -119,7 +119,7 @@ def test_block_precedence_over_allow_via_up_chop():
 # ── neutral / None ────────────────────────────────────────────────────────────────
 def test_neutral_when_no_block_no_allow():
     # aligned 이지만 OI flat → allow 아님, block 조건 없음 → neutral.
-    r = classify_regime(regime_label="down_trend", trend_1h="bullish", trend_4h="bullish",
+    r = classify_momentum_verdict(regime_label="down_trend", trend_1h="bullish", trend_4h="bullish",
                         rvol_15m=0.5, funding_rate=0.0, oi_change_pct=0.0)
     assert r["momentum_verdict"] == "neutral"
     assert r["block_reasons"] == []
@@ -127,26 +127,26 @@ def test_neutral_when_no_block_no_allow():
 
 
 def test_none_when_all_inputs_missing():
-    assert classify_regime() is None
-    assert classify_regime(regime_label=None, trend_1h=None, trend_4h=None,
+    assert classify_momentum_verdict() is None
+    assert classify_momentum_verdict(regime_label=None, trend_1h=None, trend_4h=None,
                            rvol_15m=None, funding_rate=None, oi_change_pct=None) is None
-    assert classify_regime(regime_label="?") is None    # '?' 미상 라벨
+    assert classify_momentum_verdict(regime_label="?") is None    # '?' 미상 라벨
 
 
 def test_none_when_all_inputs_malformed():
     # malformed scalar(문자열 등) → 버킷 '?' → 의미입력 0 → None (Codex S3 robustness).
-    assert classify_regime(funding_rate="garbage", oi_change_pct="x", rvol_15m="y") is None
+    assert classify_momentum_verdict(funding_rate="garbage", oi_change_pct="x", rvol_15m="y") is None
 
 
 def test_usable_with_only_label():
-    r = classify_regime(regime_label="down_trend")
+    r = classify_momentum_verdict(regime_label="down_trend")
     assert r is not None
     assert r["momentum_verdict"] == "neutral"           # down_trend 비-block + allow 미충족
     assert r["regime_label"] == "down_trend"
 
 
 def test_inputs_recorded():
-    r = classify_regime(regime_label="down_trend", trend_1h="bullish", trend_4h="bullish",
+    r = classify_momentum_verdict(regime_label="down_trend", trend_1h="bullish", trend_4h="bullish",
                         rvol_15m=2.0, funding_rate=0.0001, oi_change_pct=1.0)
     assert r["inputs"] == {"trend_align": "aligned", "rvol_bucket": "high",
                            "funding_sign": "pos", "oi_sign": "up"}
@@ -197,14 +197,14 @@ def test_wiring_enabled_records_keys(monkeypatch):
 
 
 def test_wiring_enabled_failsoft(monkeypatch):
-    # classify_regime 이 예외를 던져도 진입 ctx 산출은 무영향(키 미기록, 예외 흡수).
+    # classify_momentum_verdict 이 예외를 던져도 진입 ctx 산출은 무영향(키 미기록, 예외 흡수).
     monkeypatch.setenv("CRYPTO_REGIME_ENGINE_OBSERVE_ENABLED", "1")
     import engine.analysis.regime_classifier as rc
 
     def _boom(**kwargs):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(rc, "classify_regime", _boom)
+    monkeypatch.setattr(rc, "classify_momentum_verdict", _boom)
     ctx = ep._build_decision_context(_full_snap(), regime="up_chop", symbol="BTCUSDT")
     assert "regime_verdict" not in ctx
     assert ctx["regime"] == "up_chop"               # 기존 동작 무영향

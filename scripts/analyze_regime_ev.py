@@ -2,12 +2,12 @@
 """레짐 verdict cohort — "block 으로 판정된 진입이 allow 보다 net-R 이 나쁜가" 측정 (§Part 2 레짐 게이트).
 
 근거: ``pipeline/improvements/SYSTEM_DIAGNOSIS_REPORT_2026-06-12.md`` §Part 2. ``regime_classifier.
-classify_regime`` 이 진입 시점 시장상태(trend×vol×funding×OI)를 momentum verdict(allow/block/neutral)
+classify_momentum_verdict`` 이 진입 시점 시장상태(trend×vol×funding×OI)를 momentum verdict(allow/block/neutral)
 로 합성한다. 본 분석기는 forward net-R 을 그 verdict 로 stratify 해 **레짐 게이트가 손실을 줄였을지**를
 cohort 로 확정한다(enforce 전 검증).
 
 ## 중요 — verdict 는 *raw 필드에서 재유도* (engine_profile 의 observe 기록 키에 의존하지 않음)
-``regime_classifier.classify_regime`` 을 각 진입의 raw context(regime/trend_1h·4h/rvol_15m/funding_rate/
+``regime_classifier.classify_momentum_verdict`` 을 각 진입의 raw context(regime/trend_1h·4h/rvol_15m/funding_rate/
 oi_change_pct)에 적용해 verdict 를 *재계산*한다. 이 raw 필드들은 IMP-280 이래 전 진입에 기록돼 있으므로
 **``CRYPTO_REGIME_ENGINE_OBSERVE_ENABLED`` 가 OFF(기본)여도** 기존 진입 전부에서 cohort 측정이 된다.
 (observe 기록 키 regime_verdict 는 forward 편의·교차검증용이지 본 분석기의 의존성이 아니다.)
@@ -46,10 +46,10 @@ ENTRY_DECISIONS = ROOT / "data" / "entry_decisions.jsonl"
 def _load(path: Path):
     """entry_decisions → [{decision_id, verdict, regime_label, block_reasons, allow_met}].
 
-    verdict 는 raw context 에서 classify_regime 으로 *재유도*(observe 기록 키 비의존). classify_regime
+    verdict 는 raw context 에서 classify_momentum_verdict 으로 *재유도*(observe 기록 키 비의존). classify_momentum_verdict
     이 None(전 입력 미상) 인 행은 제외.
     """
-    from engine.analysis.regime_classifier import classify_regime
+    from engine.analysis.regime_classifier import classify_momentum_verdict
     if not path.exists():
         return []
     out = []
@@ -59,7 +59,7 @@ def _load(path: Path):
         except json.JSONDecodeError:
             continue
         ctx = r.get("context") or {}
-        rv = classify_regime(
+        rv = classify_momentum_verdict(
             regime_label=ctx.get("regime") or r.get("regime"),
             trend_1h=ctx.get("trend_1h"),
             trend_4h=ctx.get("trend_4h"),

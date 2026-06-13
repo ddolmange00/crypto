@@ -111,7 +111,7 @@ def trend_align(trend_1h, trend_4h) -> str:
     return _UNKNOWN
 
 
-def classify_regime(
+def classify_momentum_verdict(
     *,
     regime_label: Optional[str] = None,
     trend_1h: Optional[str] = None,
@@ -183,7 +183,7 @@ def classify_regime(
 
 
 __all__ = [
-    "classify_regime",
+    "classify_momentum_verdict",
     "funding_sign",
     "oi_sign",
     "rvol_bucket",
