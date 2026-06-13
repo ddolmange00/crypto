@@ -113,7 +113,10 @@ def evaluate_time_stop_extension(
         engine_name: position.signal_engine (연장 cap 결정).
         native_max_hold: triple_barrier.resolve_max_hold 결과(기존 native).
         favorable_r: 현재 unrealized R (compute_r_multiple). None → 입증 불가.
-        max_favorable_r: MFE peak R (giveback 판정). None → giveback 0 취급.
+        max_favorable_r: MFE peak R (giveback 판정). None → 연장 보류(unknown_peak,
+            non-runner — Codex S2 교정, line 140). ⚠️ 과거 "giveback 0 취급"이 아님(stale 주석
+            교정 2026-06-13): peak 미상이면 giveback 과소평가→가짜 RUNNER 방지로 보류한다.
+            이 상태판정은 position_state.classify_runner_state(peak None→EXHAUSTION)와 동일.
         trend_aligned: 추세가 포지션 방향과 정렬(bullish&long / bearish&short). None → 미상(보수적 False).
         hold_minutes: 현재 보유(분).
 

@@ -117,9 +117,12 @@ engine/
 | **trend 방향** | **C (S2)** + Alt/BTC 흡수만 B | primitive(technical.py:65) vs confluence 합성기(multi_timeframe.py:55)는 의도적 다른 계층. Alt/BTC 5m 휴리스틱(btc_alignment.py:12)을 btc_multitf_state로 흡수만 B(forward) |
 | **RS 3벌** | **B (S2)** | 같은 vs_btc 계열이나 출력계약·게이트소비 발산(relative_strength.py:103 vs alt_relative_strength.py:60). alt_gate 임계 전파(alt_gate.py:499) → forward 검증 |
 | **뉴스 2경로** | **B/C (S2)** | news_feed 재배선=adapter+forward(news_sentiment_gate.py:221 social schema 기대). social_events·news 같은 필드 합치기 부적절(다른 스키마) |
+| **RUNNER/EXHAUSTION 4벌** | **부분완료 + 잔여 B (concrete 검증 2026-06-13)** | **상태 SSOT classify_runner_state 이미 존재 + position_monitor.py:529 가 이미 사용**(부분 dedup 완료). ats 상태로직 == SSOT *정확히 일치*(line-by-line 검증: not_proven→NEUTRAL·trend/peak/giveback→EXHAUSTION·else→RUNNER, adaptive_time_stop.py:122-152). tp_downward 는 proof_r=1.0(state 0.5와 다른 floor, tp_downward.py:60). **잔여 3 소비처(ats·pre_tp_trail_defer·tp_downward) 라우팅 = ats 4개 granular reason(not_proven/trend_not_aligned/unknown_peak/exhaustion)이 SSOT 3-state 로 붕괴 = journal reason 출력변경(behavior change, cohort 파서 영향 가능)** 또는 per-consumer reason 재유도(=dedup 아님). → 잔여는 reason 보존 설계+downstream 의존 확인+Codex 후. peak-None 보수처리는 4벌 전부 동일(가짜RUNNER 방지) |
 
-> 부수 수정: entry_quality_score.compute_rr docstring 의 "행동 드리프트 0" 과장(S3)을 위 판정으로 교정
-> (직접 통합=행동변경 명시 — 미래 개발자의 unsafe 통합 유도 차단). docstring-only, byte-identical(회귀 28 PASS).
+> 부수 수정 2건(docstring-only, byte-identical): ① entry_quality_score.compute_rr "행동 드리프트 0" 과장(S3) →
+> 직접 통합=행동변경 명시(회귀 28 PASS). ② adaptive_time_stop.py:116 "None→giveback 0 취급" stale 주석(S3,
+> 실코드 line 140 은 "unknown_peak" 연장보류=정반대) → classify_runner_state 와 동일함을 명시 교정(import OK).
+> 둘 다 미래 개발자의 unsafe 통합 유도 차단. **R3 dedup 6종 전부 concrete 검증 완료 — byte-identical 안전 통합 가능=없음(잔여는 behavior-change/병합부적절).**
 
 ## 6. Phase R4 — 발견된 실결함 수정 (리팩터 아닌 버그/위생, 우선 처리 가능)
 
