@@ -41,15 +41,9 @@ _REQUIRED_KEYS = (
 
 
 def _load_trade_log() -> list[dict]:
-    """trade_log.json 로드. 실패 시 빈 list."""
-    if not _TRADE_LOG.exists():
-        return []
-    try:
-        data = json.loads(_TRADE_LOG.read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
-    except (OSError, json.JSONDecodeError) as exc:
-        logger.warning("[llm_trade_reviewer] trade_log read fail: %s", exc)
-        return []
+    """trade_log.json 로드. 실패 시 빈 list. (R3: raw 읽기 SSOT 위임 — list-or-[].)"""
+    from engine.review.trade_log_reader import load_raw_trades
+    return load_raw_trades(_TRADE_LOG)
 
 
 def _load_reviewed_ids() -> set[str]:
