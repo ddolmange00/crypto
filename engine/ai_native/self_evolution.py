@@ -551,15 +551,10 @@ def derive_weapon_deltas_from_cells(
 
 
 def _read_trade_log(path: Optional[Path] = None) -> list[dict]:
-    p = path or trade_log_path()
-    if not p.exists():
-        return []
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-        return data if isinstance(data, list) else []
-    except (OSError, json.JSONDecodeError) as exc:
-        logger.warning("[self_evolution] trade_log read fail %s: %s", p, exc)
-        return []
+    # R3 (2026-06-13): raw 읽기 SSOT 위임(byte-identical list-or-[]; trade_log_path() 의
+    # env override CRYPTO_AINC_TRADE_LOG 보존 — load_raw_trades 에 resolved path 전달).
+    from engine.review.trade_log_reader import load_raw_trades
+    return load_raw_trades(path or trade_log_path())
 
 
 def _filter_positions_by_window(positions: list) -> list:
