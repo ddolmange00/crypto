@@ -2880,14 +2880,31 @@ def _eqs_gauge(rr: Any) -> Optional[int]:
     return min(100, round(80 + (rr - 2.0) / 2.0 * 20))  # good 80-100
 
 
-def _panel_action(scenario: Any, grade: Any) -> str:
-    """시나리오 × 자리품질 → 표시용 추천 액션 (observe 합성, 매매 게이트 아님)."""
+def _panel_action(scenario: Any, grade: Any, status: Any = None,
+                  in_position: bool = False) -> str:
+    """시나리오 × 자리품질 × 진입상태 → 표시용 추천 액션 (observe 합성, 매매 게이트 아님).
+
+    2026-06-13 정합성: action 이 status(WAIT ENTRY/IN ZONE)·보유여부를 반영(그동안 시나리오×자리만
+    봐서 zone 밖[WAIT ENTRY]인데 'ENTER (zone)' 모순 표시 + 보유 심볼도 신규 'ENTER' 표시되던 갭).
+    - 보유중(in_position): 'HOLD (보유중)' — 중복가드로 신규진입 불가, 관리 대상.
+    - enter-후보(A_hold+good/fair)는 status 로 분기: IN ZONE→'ENTER NOW' / WAIT ENTRY→'ARM (zone 대기)'
+      / status 미상(zone 데이터 없음)→기존 'ENTER (zone)'(후방호환).
+    """
+    if in_position:
+        return "HOLD (보유중)"
     if scenario == "C_break":
         return "AVOID"
     if scenario == "B_sweep":
         return "WAIT SWEEP"
     if scenario == "A_hold":
-        return "ENTER (zone)" if grade in ("good", "fair") else "WAIT RETEST"
+        if grade not in ("good", "fair"):
+            return "WAIT RETEST"
+        # enter-후보 — 가격이 실제 zone 도달했는지(status)로 분기.
+        if status == "IN ZONE":
+            return "ENTER NOW"
+        if status == "WAIT ENTRY":
+            return "ARM (zone 대기)"
+        return "ENTER (zone)"      # zone 데이터 미상 → 후방호환
     return "WATCH"
 
 
@@ -2976,8 +2993,13 @@ def _panel_reason(row: Dict[str, Any]) -> list:
     return out
 
 
-def build_observe_panel(data_dir: str = "data", tail: int = 800) -> Dict[str, Any]:
+def build_observe_panel(data_dir: str = "data", tail: int = 800,
+                        open_positions: Optional[list] = None) -> Dict[str, Any]:
     """진입 '생각 과정' 패널 (Phase E, 2026-06-13) — 최근 entry_decisions 의 observe 신호 집계.
+
+    open_positions(status.open_positions): 보유 포지션 교차참조용(2026-06-13 정합성). 전달 시 이미
+    보유 중인 심볼을 표식(in_position+pos_*) → observe 카드가 '보유중'을 알리고 action 을 HOLD 로 합성
+    (중복가드로 신규진입 불가인 심볼을 새 ENTER 후보처럼 보이던 disconnect 해소). None=기존 동작.
 
     blueprint §0 대시보드: A/B/C 시나리오·EQS·Liquidity Trap·MSS·BTC 멀티-TF 추세를 한 패널로 surface
     (대표님 "왜 들고/진입하는지 보이게"). 순수 read-only(파일 없으면 빈 패널, fail-soft). 행동 무관 —
@@ -3054,16 +3076,36 @@ def build_observe_panel(data_dir: str = "data", tail: int = 800) -> Dict[str, An
             "btc_thesis_aligned": ctx.get("btc_thesis_aligned"),
             "btc_trend_confidence": ctx.get("btc_trend_confidence"),
         }
-    # 표시용 파생값 enrich(의사결정 순서: 시나리오→자리→액션→이유). 전부 grounded(직관 임계 없음).
+    # 보유 포지션 맵(symbol→pos) — ③ 교차참조용(전달 시).
+    pos_by_sym: Dict[str, dict] = {}
+    for p in (open_positions or []):
+        try:
+            psym = str((p or {}).get("symbol") or "").upper()
+        except (AttributeError, TypeError):
+            continue
+        if psym:
+            pos_by_sym[psym] = p
+    # 표시용 파생값 enrich(의사결정 순서: 시나리오→자리→진입상태→보유→액션→이유). 전부 grounded.
     for d in per_sym.values():
         d["eqs_score"] = _eqs_gauge(d.get("eqs_rr"))
-        d["action"] = _panel_action(d.get("scenario_dominant"), d.get("eqs_grade"))
-        d["reason"] = _panel_reason(d)
         bb = _btc_bias(d.get("btc_trend_confidence"))
         d["btc_bias"] = bb
         # Trade Thesis 파생: zone 진행률·진입상태·A 라벨·서술 논거
         d["zone_progress"] = _zone_progress(d.get("current"), d.get("enter1"), d.get("enter2"))
         d["status"] = _entry_status(d.get("current"), d.get("enter1"), d.get("enter2"))
+        # ③ 보유 포지션 교차참조 — 이미 보유 중이면 신규진입 불가(중복가드) → 표식 + 라이브 pos 정보.
+        _pos = pos_by_sym.get(str(d.get("symbol") or "").upper())
+        d["in_position"] = _pos is not None
+        if _pos is not None:
+            d["pos_side"] = _pos.get("direction")
+            d["pos_engine"] = _pos.get("signal_engine")
+            d["pos_entry"] = _pos.get("entry_price")
+            d["pos_mark"] = _pos.get("mark_price")        # 라이브 mark(포지션 패널과 동일 소스)
+            d["pos_roe_pct"] = _pos.get("roe_pct")
+        # ② action 이 status·보유여부 반영(WAIT ENTRY→ARM / IN ZONE→ENTER NOW / 보유→HOLD).
+        d["action"] = _panel_action(d.get("scenario_dominant"), d.get("eqs_grade"),
+                                    status=d.get("status"), in_position=d["in_position"])
+        d["reason"] = _panel_reason(d)
         d["hold_label"] = _hold_label(d.get("approaching"))
         d["thesis"] = _thesis(d, bb)
     scen_total = sum(scen.values())
@@ -3146,7 +3188,9 @@ def build_crypto_dashboard_state(
         # IMP-377: 신규 차별화 엣지 baseline 누적 + 구조편향 모니터(데이터 쌓이는 중 관측).
         "edge_observe": build_edge_observe(data_dir),
         # Phase E (2026-06-13): 진입 '생각 과정' 패널(A/B/C 시나리오·EQS·Trap·MSS·BTC추세 가시화).
-        "observe_panel": build_observe_panel(data_dir),
+        # status.open_positions 전달 → 보유 심볼 교차참조(in_position 표식·HOLD action, 정합성 수정).
+        "observe_panel": build_observe_panel(
+            data_dir, open_positions=(status or {}).get("open_positions")),
     }
 
 

@@ -123,3 +123,49 @@ def test_skips_malformed_lines(tmp_path):
     panel = build_observe_panel(data_dir=str(tmp_path))
     assert panel["n"] == 1
     assert panel["eqs_grade"]["good"] == 1
+
+
+# ── 2026-06-13 정합성 수정: ③ 보유 포지션 교차참조 + ② action⟷status 연동 ────────────
+def _zone_row(symbol, *, current, e1, e2, scen="A_hold", grade="good", rr=2.5):
+    return {"symbol": symbol, "side": "short", "chosen_engine": "Breakdown",
+            "entry_price": current, "context": {
+                "zs_enter1": e1, "zs_enter2": e2, "scenario_dominant": scen,
+                "eqs_grade": grade, "eqs_rr": rr}}
+
+
+def test_action_arm_when_wait_entry(tmp_path):
+    # enter-후보(A_hold+good)인데 가격이 zone 아래(WAIT ENTRY) → 'ENTER (zone)' 아니라 'ARM (zone 대기)'.
+    _write(tmp_path / "entry_decisions.jsonl", [_zone_row("DOTUSDT", current=0.98, e1=1.042, e2=1.099)])
+    s = build_observe_panel(data_dir=str(tmp_path))["by_symbol"][0]
+    assert s["status"] == "WAIT ENTRY"
+    assert s["action"] == "ARM (zone 대기)"        # ② status 반영(ENTER+WAIT 모순 해소)
+    assert s["in_position"] is False
+
+
+def test_action_enter_now_when_in_zone(tmp_path):
+    # 가격이 zone 안(IN ZONE) → 'ENTER NOW'.
+    _write(tmp_path / "entry_decisions.jsonl", [_zone_row("ADAUSDT", current=1.07, e1=1.042, e2=1.099)])
+    s = build_observe_panel(data_dir=str(tmp_path))["by_symbol"][0]
+    assert s["status"] == "IN ZONE"
+    assert s["action"] == "ENTER NOW"
+
+
+def test_in_position_marks_and_holds(tmp_path):
+    # ③ 보유 심볼(다른 엔진 ZoneScenario short 보유) → in_position 표식 + action=HOLD(중복가드로 신규 불가).
+    _write(tmp_path / "entry_decisions.jsonl",
+           [_zone_row("SOLUSDT", current=67.34, e1=67.49, e2=69.06, scen="neutral", grade="fair", rr=1.5)])
+    open_pos = [{"symbol": "SOLUSDT", "direction": "SHORT", "signal_engine": "ZoneScenario",
+                 "entry_price": 67.279, "mark_price": 67.36, "roe_pct": -0.4}]
+    s = build_observe_panel(data_dir=str(tmp_path), open_positions=open_pos)["by_symbol"][0]
+    assert s["in_position"] is True
+    assert s["action"] == "HOLD (보유중)"          # 신규 ENTER/WATCH 아님 — 이미 보유
+    assert s["pos_side"] == "SHORT" and s["pos_engine"] == "ZoneScenario"
+    assert s["pos_mark"] == 67.36 and s["pos_entry"] == 67.279   # ① 라이브 mark 노출
+
+
+def test_no_positions_arg_backward_identical(tmp_path):
+    # open_positions 미전달 → in_position=False(기존 동작 후방호환).
+    _write(tmp_path / "entry_decisions.jsonl", [_zone_row("XRPUSDT", current=1.0, e1=1.1, e2=1.2)])
+    s = build_observe_panel(data_dir=str(tmp_path))["by_symbol"][0]
+    assert s["in_position"] is False
+    assert "pos_side" not in s
