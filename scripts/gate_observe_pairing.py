@@ -123,7 +123,8 @@ def main(argv=None) -> int:
     jp = ROOT / args.journal if not Path(args.journal).is_absolute() else Path(args.journal)
     tl = ROOT / args.trade_log if not Path(args.trade_log).is_absolute() else Path(args.trade_log)
     events = _load_gate_events(jp)
-    trades = json.loads(tl.read_text())
+    from engine.review.trade_log_reader import load_raw_trades
+    trades = load_raw_trades(tl)
     trades = trades if isinstance(trades, list) else trades.get("trades", [])
     venue = None if str(args.venue).lower() in ("none", "all", "") else args.venue
     pos_idx = _pos_index(build_learning_positions(trades, venue=venue))

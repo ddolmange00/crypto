@@ -131,7 +131,8 @@ def analyze(
 ) -> dict:
     pts = _load_jsonl(path_jsonl or PATH_JSONL)
     _tl = trade_log or TRADE_LOG
-    trades = json.loads(_tl.read_text(encoding="utf-8")) if _tl.exists() else []
+    from engine.review.trade_log_reader import load_raw_trades
+    trades = load_raw_trades(_tl)
     if isinstance(trades, dict):
         trades = trades.get("trades", [])
 

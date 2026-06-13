@@ -72,7 +72,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     tl = ROOT / args.trade_log if not Path(args.trade_log).is_absolute() else Path(args.trade_log)
-    trades = json.loads(tl.read_text())
+    from engine.review.trade_log_reader import load_raw_trades
+    trades = load_raw_trades(tl)
     trades = trades if isinstance(trades, list) else trades.get("trades", [])
     venue = None if str(args.venue).lower() in ("none", "all", "") else args.venue
     positions = build_learning_positions(trades, venue=venue)
