@@ -34,8 +34,9 @@ def _load_netr(venue: str):
     # sibling 분석기(analyze_regime_ev / analyze_exit_depth / analyze_approach_character)와 동일.
     # bare reconstruct 는 fake-win/external-close artifact 가 cohort 에 섞임(Codex xhigh S2, 2026-06-12).
     from engine.review.position_reconstructor import build_learning_positions
-    tl = json.loads((ROOT / "data" / "trade_log.json").read_text(encoding="utf-8"))
-    trades = tl if isinstance(tl, list) else tl.get("trades", [])
+    from engine.review.trade_log_reader import load_raw_trades
+    # R3: raw 읽기 SSOT(list-or-[] fail-soft, 과거 dead dict-wrap 폴백 제거 + 부재시 crash→[]).
+    trades = load_raw_trades(ROOT / "data" / "trade_log.json")
     id2dec = {str(t.get("id")): str(t.get("decision_id"))
               for t in trades if t.get("id") and t.get("decision_id")}
     out = {}

@@ -63,8 +63,9 @@ ESTIMATORS = {
 
 
 def main() -> int:
-    trades = json.loads(Path("data/trade_log.json").read_text())
-    trades = trades if isinstance(trades, list) else trades.get("trades", [])
+    from engine.review.trade_log_reader import load_raw_trades
+    # R3: raw 읽기 SSOT(list-or-[] fail-soft, dead dict-wrap 제거 + 부재시 crash→[]).
+    trades = load_raw_trades("data/trade_log.json")
     decs = []
     for line in Path("data/entry_decisions.jsonl").read_text().splitlines():
         line = line.strip()
