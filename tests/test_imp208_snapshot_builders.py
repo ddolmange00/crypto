@@ -274,3 +274,50 @@ def test_fetch_all_emits_keys_consumer_reads():
 
     micro = MicrostructureSignal(client=_Stub()).fetch_all("BTCUSDT")
     assert {"obi", "open_interest", "liquidations", "funding"} <= set(micro)
+
+
+# ── R4-7 (2026-06-13): LLM 컨텍스트 ADX = 게이트 정본 indicators.adx 일원화 ──────────
+def _r47_candles(n=40):
+    """ADX 산출용 캔들(2*14+1=29 이상)."""
+    import random
+    random.seed(7)
+    out = []
+    base = 100.0
+    for i in range(n):
+        base += (0.6 if i % 4 else -0.5)
+        out.append(_Candle(open=base - 0.1, high=base + 1.0, low=base - 1.0, close=base, volume=100 + i))
+    return out
+
+
+def test_r47_canonical_adx_matches_gate_indicators():
+    """_canonical_adx == indicators.adx(.adx) (게이트와 동일 값) — R4-7 일원화 핵심."""
+    from engine.ai_native.snapshot_builders import _canonical_adx
+    from engine.analysis.indicators import adx as _gate_adx
+    cs = _r47_candles(40)
+    highs = [c.high for c in cs]; lows = [c.low for c in cs]; closes = [c.close for c in cs]
+    gate = _gate_adx(highs, lows, closes, period=14)
+    assert gate is not None
+    assert _canonical_adx(cs, 14) == float(gate.adx)   # LLM 이 게이트와 정확히 같은 ADX
+
+
+def test_r47_canonical_adx_insufficient_candles_none():
+    from engine.ai_native.snapshot_builders import _canonical_adx
+    assert _canonical_adx(_r47_candles(28), 14) is None   # 2*14+1=29 미만 → None(0.0 폴백)
+
+
+def test_r47_flag_default_on(monkeypatch):
+    from engine.ai_native.snapshot_builders import _canonical_adx_enabled
+    monkeypatch.delenv("CRYPTO_AINC_CANONICAL_ADX", raising=False)
+    assert _canonical_adx_enabled() is True
+    monkeypatch.setenv("CRYPTO_AINC_CANONICAL_ADX", "0")
+    assert _canonical_adx_enabled() is False
+
+
+def test_r47_tf_state_uses_canonical_when_on(monkeypatch):
+    """flag ON → TFState.adx == 정본; OFF → 기존 crude(_compute_adx)."""
+    from engine.ai_native.snapshot_builders import _build_tf_state, _canonical_adx, _compute_adx
+    cs = _r47_candles(40)
+    monkeypatch.setenv("CRYPTO_AINC_CANONICAL_ADX", "1")
+    assert _build_tf_state(cs, "1h").adx == float(_canonical_adx(cs, 14))
+    monkeypatch.setenv("CRYPTO_AINC_CANONICAL_ADX", "0")
+    assert _build_tf_state(cs, "1h").adx == float(_compute_adx(cs, 14))

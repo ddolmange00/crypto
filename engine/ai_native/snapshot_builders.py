@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import statistics
 from typing import Any, Optional
 
@@ -90,6 +91,44 @@ def _compute_adx(candles: list, period: int = 14) -> Optional[float]:
     return round(dx, 2)
 
 
+def _canonical_adx_enabled() -> bool:
+    """R4-7 (2026-06-13): LLM 컨텍스트 ADX 를 게이트와 동일한 정본(indicators.adx)으로 산출.
+    default ON(정합성 수정 — LLM 이 게이트와 다른 값 보던 갭). =0 이면 기존 _compute_adx 근사."""
+    return os.getenv("CRYPTO_AINC_CANONICAL_ADX", "1") not in ("0", "false", "False", "")
+
+
+def _canonical_adx(candles: list, period: int = 14) -> Optional[float]:
+    """R4-7: 게이트(regime_engine_gate 등)와 동일한 indicators.adx(Wilder smoothing) 산출.
+
+    기존 _compute_adx 는 *단일 DX 근사*(trailing mean 1회, smoothing 없음 — 'ADX' 라벨이나
+    실제 DX)라 게이트의 정본 ADX 와 LLM 이 다른 값을 봤다. 본 함수로 일원화. 캔들 부족
+    (정본은 2*period+1 필요)·추출 실패 시 None(호출측 0.0 폴백 = _compute_adx 와 동일 계약).
+    """
+    if not candles or len(candles) < 2 * period + 1:
+        return None
+    # 추출(float 변환 포함)·산출 전체를 fail-soft 로 감싼다(Codex S3: non-numeric 캔들의
+    # float() 실패도 None 반환 — 호출측 0.0 폴백, 매매 무영향).
+    try:
+        highs: list[float] = []
+        lows: list[float] = []
+        closes: list[float] = []
+        for c in candles:
+            h = getattr(c, "high", None)
+            h = h if h is not None else (c.get("high") if isinstance(c, dict) else None)
+            l = getattr(c, "low", None)
+            l = l if l is not None else (c.get("low") if isinstance(c, dict) else None)
+            cl = getattr(c, "close", None)
+            cl = cl if cl is not None else (c.get("close") if isinstance(c, dict) else None)
+            if h is None or l is None or cl is None:
+                return None
+            highs.append(float(h)); lows.append(float(l)); closes.append(float(cl))
+        from engine.analysis.indicators import adx as _indicators_adx
+        res = _indicators_adx(highs, lows, closes, period=period)
+        return float(res.adx) if res is not None else None
+    except Exception:  # noqa: BLE001 — 추출/정본 산출 실패는 None(0.0 폴백), 매매 무영향
+        return None
+
+
 # ── EMA / RSI (multi_timeframe 재활용) ─────────────────────────────────────
 
 
@@ -114,7 +153,9 @@ def _build_tf_state(candles: list, timeframe: str) -> TFState:
         if rsi_attr is not None:
             rsi_v = float(rsi_attr)
 
-    adx_v = _compute_adx(list(candles), period=14)
+    # R4-7: 게이트와 동일한 정본 ADX(default) — LLM 이 게이트와 다른 ADX 보던 갭 봉합.
+    adx_v = (_canonical_adx(list(candles), period=14) if _canonical_adx_enabled()
+             else _compute_adx(list(candles), period=14))
     if adx_v is None:
         adx_v = 0.0
 
