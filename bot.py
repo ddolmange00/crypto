@@ -3740,6 +3740,12 @@ def _ws_kline_consumer() -> None:
                 logger.info("[zone-style] WS-scalp %s 즉시진입 skip(진입은 zone watcher)", symbol)
                 _consume_entry_param_decision(symbol)
                 continue
+            # R4-3 (2026-06-13 분석): 이 즉시 WS-scalp 경로는 snapshot 미전달이라 snapshot-의존
+            # 품질게이트(over_extension·setup_quality cond·S/R·reversal)가 skip된다(의도적 fast-path
+            # latency tradeoff — ws_snap 은 candle 미포함, 풀 snapshot 빌드는 fast-path 무력화).
+            # ⚠️ 라이브 zone-style(CRYPTO_TRADING_STYLE=zone)에선 위에서 skip되어 도달 불가(dead) →
+            # 라이브 진입은 zone fire(snapshot ✓)·scan(snapshot ✓)만 = 전 진입경로 게이트 커버. 본
+            # 갭은 legacy-style 한정. kill/duplicate/fee/risk 핵심게이트는 snapshot 무관하게 항상 적용.
             report = executor.execute_signal(signal, ctx)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[WS-SCALP] execute failed %s: %s", symbol, exc)
