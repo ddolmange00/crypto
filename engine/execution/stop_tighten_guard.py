@@ -18,8 +18,13 @@ BE-R(+1R 트리거)·Chandelier(TP1 후)는 우호이동이 이미 커서 자연
 from __future__ import annotations
 
 import os
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, Optional, Tuple
+
+# R3 dedup(2026-06-13): _favorable_r verbatim copy → r_multiples SSOT 위임(inline 동작 보존).
+# ⚠️ 실 Position.side=PositionSide enum 이라 _side_str=="LONG" 이 _is_long(LONG/BUY)과 동일 결과
+# (BUY 는 OrderSide 전용 = position 엔 미발생 dead case). 회귀가 동일성 확인.
+from engine.execution.r_multiples import favorable_r as _favorable_r
 
 
 def _enabled() -> bool:
@@ -57,21 +62,6 @@ def _hold_seconds(position: Any, now: Optional[datetime]) -> Optional[float]:
         return (ref - opened).total_seconds()
     except (TypeError, ValueError):
         return None
-
-
-def _favorable_r(position: Any, mark: float) -> Optional[float]:
-    """현재 미실현 R (MFE proxy). 진입 대비 우호이동 / 초기 리스크."""
-    entry = getattr(position, "entry_price", None)
-    init_sl = getattr(position, "initial_stop_loss", None) or getattr(position, "stop_loss", None)
-    try:
-        entry = float(entry); init_sl = float(init_sl); mark = float(mark)
-    except (TypeError, ValueError):
-        return None
-    risk = abs(entry - init_sl)
-    if risk <= 0 or entry <= 0:
-        return None
-    fav = (mark - entry) if _is_long(position) else (entry - mark)
-    return fav / risk
 
 
 def allow_sl_tighten(

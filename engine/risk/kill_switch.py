@@ -26,6 +26,7 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Optional, Union
 
+from engine.common.atomic_io import atomic_write_json  # R1-4: atomic write SSOT (영속 동작 보존)
 from engine.time_utils import iso_now_kst
 
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -87,10 +88,7 @@ def _persist_freq_deque() -> None:
             {"ts": ts.isoformat(), "symbol": sym, "side": sd}
             for (ts, sym, sd) in _TRADE_FREQ
         ]
-        tmp = _FREQ_PATH + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False)
-        os.replace(tmp, _FREQ_PATH)
+        atomic_write_json(_FREQ_PATH, payload, indent=None)  # R1-4 SSOT (compact 보존)
     except Exception as exc:
         logger.debug("freq deque persist failed (ignored): %s", exc)
 
@@ -289,11 +287,7 @@ def set_kill(
         "mode": (mode_enum if active else _DEFAULT_MODE).value,
     }
     with _KILL_LOCK:
-        os.makedirs(os.path.dirname(_KILL_PATH), exist_ok=True)
-        tmp = _KILL_PATH + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, _KILL_PATH)
+        atomic_write_json(_KILL_PATH, data, indent=2)  # R1-4 SSOT (mkdir+tmp+replace 동일)
     action = "발동" if active else "해제"
     logger.warning("킬스위치 %s — %s (mode=%s)", action, reason or "-", data["mode"])
     return data

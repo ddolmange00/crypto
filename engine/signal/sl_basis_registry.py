@@ -42,6 +42,7 @@ SL_BASIS_BY_ENGINE: Dict[str, str] = {
     "FundingContrarian": "atr",          # entry ∓ 1.2×atr  funding_contrarian_signal.py:89,126
     "FundingFlow": "atr",                # close ∓ sl_mult×atr (1.3~2.0/symbol) funding_flow.py:117,166
     "LongShortRatioExtreme": "atr",      # entry ∓ 1.0×atr  long_short_ratio_signal.py:89,123
+    "LongShortRatioFlatFunding": "atr",  # Phase 4 포켓 — 원본 LSR 위임이라 동일 SL basis
     "MomentumBurst": "atr",              # entry ∓ 1.5×atr  momentum_burst_signal.py:123,163
     "TrendPullback": "atr",              # close ∓ sl_mult×atr (1.5 scalp/1.8 swing) trend_pullback.py:227,234
     "VWAPReclaim": "atr",                # entry ∓ 1.0×atr  vwap_reclaim_signal.py:120,156
@@ -79,6 +80,16 @@ SL_BASIS_BY_ENGINE: Dict[str, str] = {
     "Day5m": "combined:supertrend+atr",                 # min(st_line, entry−0.5×atr) day_5m_signal.py:234,243
     # ── 메타(승계) ────────────────────────────────────────────────
     "AlBrooks2ndEntry": "inherited",     # stop_loss = chosen(inner).stop_loss  al_brooks_second_entry_signal.py:216
+    # ── Phase 5 차트패턴(2026-06-13) — SL = 패턴 극단(swing) ± 0.25~0.5×atr buffer ─────────────
+    "DoubleBottom": "combined:swing+atr", "DoubleTop": "combined:swing+atr",
+    "HeadAndShoulders": "combined:swing+atr", "InverseHeadAndShoulders": "combined:swing+atr",
+    "AscendingTriangle": "combined:swing+atr", "DescendingTriangle": "combined:swing+atr",
+    "SymmetricalTriangle": "combined:swing+atr", "RangeBreakout": "combined:swing+atr",
+    "BullFlag": "combined:swing+atr", "BearFlag": "combined:swing+atr",
+    "RisingWedge": "combined:swing+atr", "FallingWedge": "combined:swing+atr",
+    "CupAndHandle": "combined:swing+atr",
+    # Phase 6 zone scenario-timed 진입 — SL = structural_sl(구조 너머). scenario_fire.py:65.
+    "ZoneScenario": "zone_scenario",
 }
 
 

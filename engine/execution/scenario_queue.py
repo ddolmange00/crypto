@@ -100,14 +100,25 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+def _zone_style() -> bool:
+    """매매 스타일 마스터(CRYPTO_TRADING_STYLE=zone)면 scenario 진입을 함의. fail-soft."""
+    try:
+        from engine.execution.trading_style import is_zone_style
+        return is_zone_style()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def is_scenario_entry_enabled() -> bool:
-    """scan-pass enqueue + watcher evaluate 활성. default OFF(byte-identical)."""
-    return _env_flag("CRYPTO_SCENARIO_ENTRY_ENABLED", False)
+    """scan-pass enqueue + watcher evaluate 활성. default OFF(byte-identical).
+    ⚠️ zone-style(CRYPTO_TRADING_STYLE=zone) 면 자동 ON(스타일이 진입을 zone 으로 단일화)."""
+    return _zone_style() or _env_flag("CRYPTO_SCENARIO_ENTRY_ENABLED", False)
 
 
 def is_scenario_execute_enabled() -> bool:
-    """ENTER_1/2 *실발주* 게이트(P5). default OFF. fire_fn 도 제공돼야 실발주(P0 은 둘 다 없음)."""
-    return _env_flag("CRYPTO_SCENARIO_EXECUTE_ENABLED", False)
+    """ENTER_1/2 *실발주* 게이트(P5). default OFF. fire_fn 도 제공돼야 실발주(P0 은 둘 다 없음).
+    ⚠️ zone-style 면 자동 ON(즉시진입 경로는 bot.py 가 skip → 중복 없음)."""
+    return _zone_style() or _env_flag("CRYPTO_SCENARIO_EXECUTE_ENABLED", False)
 
 
 def _approach_k() -> float:
@@ -183,10 +194,8 @@ def _load() -> List[dict]:
 def _save(records: List[dict]) -> bool:
     """atomic(tmp→replace). 실패=False → caller 가 transition 미커밋(이중카운트 차단, pullback 패턴)."""
     try:
-        _STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        tmp = _STATE_PATH.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(records, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, _STATE_PATH)
+        from engine.common.atomic_io import atomic_write_json  # R1-4 SSOT (byte-identical)
+        atomic_write_json(_STATE_PATH, records, indent=None)
         return True
     except OSError:
         return False

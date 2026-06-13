@@ -103,6 +103,34 @@ def _collect_levels(snapshot, current_price: float) -> List[Tuple[float, str]]:
         except Exception:  # noqa: BLE001
             pass
 
+    # Phase 1 (2026-06-13, 매매시스템 재설계 §다중TF 구조맵) — 주봉/월봉 swing high/low =
+    # 상위TF 주요 지지/저항을 구조맵에 합류(대표님 미션 "각 TF별 지지/저항 구간"). LTF 레벨과
+    # 겹치면 density↑(진짜 confluence). ⚠️ build_zone_map 소비자는 observe 둘뿐(zone_scenario·
+    # engine_profile B2 ctx) = live 진입 경로 0 → 행동변화 0(observe enrichment). find_swing_highs/
+    # lows(2,2) 재사용. ±30% 근접만(ancient far level 제외). rollback=CRYPTO_HTF_ZONE_LEVELS_ENABLED=0.
+    import os as _os_hz
+    if _os_hz.getenv("CRYPTO_HTF_ZONE_LEVELS_ENABLED", "1").strip().lower() not in (
+        "0", "false", "no", "off", ""
+    ) and current_price > 0:
+        try:
+            from engine.analysis.indicators import find_swing_highs, find_swing_lows
+            for _attr, _fam in (("candles_1w", "htf_w"), ("candles_1mo", "htf_mo")):
+                _cs = tuple(getattr(snapshot, _attr, ()) or ())
+                if len(_cs) < 5:
+                    continue
+                _hi = [float(getattr(c, "high", 0.0) or 0.0) for c in _cs]
+                _lo = [float(getattr(c, "low", 0.0) or 0.0) for c in _cs]
+                for _i in find_swing_highs(_hi, 2, 2):
+                    _p = _hi[_i]
+                    if _p > 0 and abs(_p - current_price) / current_price <= 0.30:
+                        out.append((_p, _fam))
+                for _i in find_swing_lows(_lo, 2, 2):
+                    _p = _lo[_i]
+                    if _p > 0 and abs(_p - current_price) / current_price <= 0.30:
+                        out.append((_p, _fam))
+        except Exception:  # noqa: BLE001 — 한 소스 실패가 map 전체를 깨지 않게
+            pass
+
     return out
 
 

@@ -72,6 +72,13 @@ class MarketSnapshot:
     candles_1m: List[Candle] = ()
     candles_3m: List[Candle] = ()
     candles_5m: List[Candle] = ()
+    # Phase 1 (2026-06-13, 매매시스템 재설계): BTC/알트 다중TF 구조맵용 상위TF 캔들.
+    # 30m(중간 구조) + 1w(주봉) + 1mo(월봉, interval="1M"). additive·default empty →
+    # backtest/static client·기존 소비자 backward-compat. LiveMarketDataClient 가
+    # CRYPTO_HTF_CANDLES_ENABLED=1(default) 시 적재. 1M 은 FAPI 직접 지원(실측 2026-06-13).
+    candles_30m: List[Candle] = ()
+    candles_1w: List[Candle] = ()
+    candles_1mo: List[Candle] = ()
     open_interest_change_pct: Optional[float] = None
     long_short_ratio: Optional[float] = None
     # LSR self-relative percentile(0~100, observe): 절대 2.5/0.4 임계가 심볼/레짐 blind 라
@@ -112,6 +119,10 @@ class MarketSnapshot:
     # 횡단 지표라 snapshot 에 실어 보낸다. None = 미산출(RS 미활성/데이터부족).
     relative_strength: Optional[object] = None   # RelativeStrengthInfo
     sector_strength: Optional[object] = None      # SectorStrengthInfo
+    # Phase 3 (2026-06-13 재설계): 통합 BTC 다중TF 컨텍스트 앵커(BtcMultiTFState). 스캔당 BTC
+    # 스냅샷에서 1회 산출 → 전 심볼 snapshot 에 동일 주입(RS 패턴). 알트=BTC 베타 → 방향 *맥락*.
+    # None = 미산출. ⚠️ 소프트 프라이어(가중치) 전용 — verdict/하드게이트 아님(소비자 계약).
+    btc_multitf_state: Optional[object] = None    # BtcMultiTFState
     # 뉴스 통합 N1 (WORK_news_trading_integration): news_feed.get_recent_news() 결과(as_dict).
     # append-only default () → StaticMarketDataClient/backtest simulator byte-identical.
     # CRYPTO_NEWS_FEED_ENABLED=1 일 때만 LiveMarketDataClient 가 채움. news_sentiment(float)는
@@ -338,6 +349,25 @@ class LiveMarketDataClient:
             candles_3m = []
             candles_5m = []
 
+        # Phase 1 (2026-06-13, 재설계): 상위TF 구조 캔들(30m/1w/1mo). BTC 다중TF 컨텍스트
+        # 코어 + 알트 구조맵 공급. additive — 소비자 default-empty 라 행동변화 0.
+        # rollback=CRYPTO_HTF_CANDLES_ENABLED=0 → empty(byte-identical 기존 동작).
+        _htf_enabled = _os_ltf.getenv(
+            "CRYPTO_HTF_CANDLES_ENABLED", "1"
+        ).strip() not in ("0", "false", "no", "off")
+        candles_30m = []
+        candles_1w = []
+        candles_1mo = []
+        if _htf_enabled:
+            # fail-soft (Codex S2): malformed kline payload(_parse_kline)가 스냅샷/스캔 흐름을
+            # 깨지 않게 흡수 — 실패 시 해당 TF 빈 리스트(소비자 default-empty 와 동일).
+            try:
+                candles_30m = self._closed_candles(symbol, "30m", 100)
+                candles_1w = self._closed_candles(symbol, "1w", 60)
+                candles_1mo = self._closed_candles(symbol, "1M", 36)
+            except Exception:  # noqa: BLE001 — 상위TF 적재 실패는 스냅샷 흐름 무영향
+                pass
+
         mark_price = self._binance.get_mark_price(symbol)
         funding_rate = self._binance.get_funding_rate(symbol)
         # E7 (2026-06-06): perp-spot basis — premiumIndex(markPrice+indexPrice) 재사용,
@@ -456,6 +486,9 @@ class LiveMarketDataClient:
             candles_1m=candles_1m,
             candles_3m=candles_3m,
             candles_5m=candles_5m,
+            candles_30m=candles_30m,
+            candles_1w=candles_1w,
+            candles_1mo=candles_1mo,
             open_interest_change_pct=oi_change_pct,
             long_short_ratio=long_short_ratio,
             long_short_ratio_pct=long_short_ratio_pct,

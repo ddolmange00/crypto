@@ -174,10 +174,8 @@ def _save(records: List[dict]) -> bool:
     않아 '디스크 잔존 record 재방출=observe 이중카운트'(deep-review S2)를 차단한다.
     """
     try:
-        _STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        tmp = _STATE_PATH.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(records, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, _STATE_PATH)
+        from engine.common.atomic_io import atomic_write_json  # R1-4 SSOT (byte-identical)
+        atomic_write_json(_STATE_PATH, records, indent=None)
         return True
     except OSError:
         return False

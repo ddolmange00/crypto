@@ -28,6 +28,8 @@ import os
 import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+
+from engine.common.atomic_io import atomic_write_json  # R1-4: atomic write SSOT
 from typing import Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -244,12 +246,8 @@ class BayesianThresholdAdvisor:
 
     def _save_locked(self) -> None:
         try:
-            self._state_path.parent.mkdir(parents=True, exist_ok=True)
             payload = {g: p.to_dict() for g, p in self._posteriors.items()}
-            tmp = str(self._state_path) + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(payload, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, self._state_path)
+            atomic_write_json(self._state_path, payload, indent=2)  # R1-4 SSOT
         except Exception as exc:  # noqa: BLE001
             logger.warning("[bayesian] save failed: %s", exc)
 

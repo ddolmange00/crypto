@@ -26,6 +26,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+from engine.common.atomic_io import atomic_write_json  # R1-4: atomic write SSOT
+
 logger = logging.getLogger("crypto.engine.ai_native.weapon_weights_store")
 
 
@@ -123,10 +125,7 @@ def save_weapon_weights(
     }
     if digest:
         payload["last_evidence_digest"] = digest
-    tmp = str(p) + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2, sort_keys=True)
-    os.replace(tmp, str(p))
+    atomic_write_json(p, payload, indent=2, sort_keys=True)  # R1-4 SSOT (mkdir+tmp+replace 동일)
 
 
 def apply_evolution_update(

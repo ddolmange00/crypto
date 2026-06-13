@@ -974,7 +974,7 @@ def _maybe_pullback_queue_pass(snapshots: List[Any], settings: Any) -> int:
         return 0
 
 
-def _maybe_scenario_pass(snapshots: List[Any], settings: Any) -> int:
+def _maybe_scenario_pass(snapshots: List[Any], settings: Any, *, bias: Any = None, session: Any = None) -> int:
     """Overhaul P2 (2026-06-12): zone 시나리오 watcher-pass (observe-first, fire=no-op).
 
     scan-pass(engine_profile.maybe_enqueue_scenario)가 적재한 ZoneScenario 를 현재 mark 로
@@ -1000,10 +1000,58 @@ def _maybe_scenario_pass(snapshots: List[Any], settings: Any) -> int:
                 marks[sym] = float(mp)
             if sym:
                 snaps[sym] = s
-        # fire_fn=None: observe 단계 — ENTER 전이는 would_fire journal 만(실발주 0).
+        # Phase 6 (2026-06-13 재설계): P5 실발주 — CRYPTO_SCENARIO_EXECUTE_ENABLED 켜지면 가격이 zone
+        # 좌표(enter1/enter2)로 *돌아왔을 때* MARKET 진입(born_pct 97% 근본치료 = 끝물 추격 아님).
+        # ⚠️ executor.execute_signal **full-gate 경유**(kill/duplicate/fee_edge/SEQ/risk) — risk_submit
+        # 직행 금지. broker=paper/binance_virtual(mainnet 누수 0). default OFF=fire_fn=None=observe(주문 0).
+        from engine.execution.scenario_queue import is_scenario_execute_enabled
+        _fire_fn = None
+        if is_scenario_execute_enabled():
+            from engine.execution.scenario_fire import build_scenario_signal as _bss
+            from engine.risk.risk_engine import RiskContext as _RC
+
+            def _fire_fn(rec, leg, mark):  # noqa: ANN001 — fire_fn(rec,leg,mark) 계약
+                try:
+                    _sig = _bss(rec, leg, mark)
+                    if _sig is None or not _sig.symbol:
+                        return
+                    _exec = _state.executor
+                    _brk = _state.broker
+                    _re = _state.risk_engine
+                    if _exec is None or _brk is None:
+                        return
+                    _cu = _re.get_risk_context_update() if _re is not None else {}
+                    _ctx = _RC(
+                        equity=_brk.cash_balance, open_positions=_brk.positions,
+                        mark_prices=_build_entry_mark_prices(_brk, {_sig.symbol: float(mark)}),
+                        daily_pnl=_cu.get("daily_pnl", 0.0),
+                        consecutive_losses=_cu.get("consecutive_losses", 0),
+                    )
+                    _rep = _exec.execute_signal(
+                        _sig, _ctx, bias=bias, session=session, snapshot=snaps.get(_sig.symbol))
+                    logger.info("[scenario_fire] %s %s %s @ %.6f → %s",
+                                _sig.symbol, _sig.side, leg, float(mark),
+                                getattr(_rep, "status", "?"))
+                    # Phase 6 overhaul (Codex S1): 체결 시 즉시진입 경로와 동일 post-fill bookkeeping —
+                    # execution_count·freq-kill(과발화 차단)·position_store SSOT. 누락 시 freq-kill 우회.
+                    if getattr(_rep, "status", "") in ("filled", "partially_filled"):
+                        try:
+                            from engine.risk.kill_switch import check_freq_kill
+                            check_freq_kill(_sig.symbol, "BUY" if _sig.side == "long" else "SELL")
+                            with _state_lock:
+                                _state.execution_count += 1
+                                _ps = _state.position_store
+                            _upsert_position_state_from_broker(
+                                position_store=_ps, broker=_brk, signal=_sig)
+                        except Exception as _bk_exc:  # noqa: BLE001 — bookkeeping 실패는 체결 무영향
+                            logger.debug("[scenario_fire] post-fill bookkeeping skip %s: %s",
+                                         _sig.symbol, _bk_exc)
+                except Exception as _f_exc:  # noqa: BLE001 — fire 실패 흡수(state 이미 커밋, 안전방향)
+                    logger.warning("[scenario_fire] %s %s fire fail: %s",
+                                   rec.get("symbol"), leg, _f_exc)
         # snapshot_fn: P4-observe — APPROACH 전이 시 접근 성격 계측(observe, 게이트 안 함).
         transitions = evaluate_scenario_pass(
-            lambda sym: marks.get(sym), fire_fn=None,
+            lambda sym: marks.get(sym), fire_fn=_fire_fn,
             snapshot_fn=lambda sym: snaps.get(sym),
         )
         if not transitions:
@@ -1065,7 +1113,10 @@ def _build_optional_signal_engines_from_env() -> List[Any]:
     # 2026-05-30 (#16): REST 평가 가능하나 미등록이던 3종 추가 (데이터 다양성/유형학습).
     # 모두 evaluate(snapshot)→TradeSignal, 데이터 가용(HTF=candles, LongShort/FearGreed=snapshot 필드).
     from engine.signal.htf_swing_failure_signal import HTFSwingFailureEngine
-    from engine.signal.long_short_ratio_signal import LongShortRatioExtremeEngine
+    from engine.signal.long_short_ratio_signal import (
+        LongShortRatioExtremeEngine,
+        LongShortRatioFlatFundingEngine,
+    )
     from engine.signal.fear_greed_signal import FearGreedExtremeEngine
 
     def _opt_on(env_name: str) -> bool:
@@ -1088,6 +1139,12 @@ def _build_optional_signal_engines_from_env() -> List[Any]:
         optional_engines.append(HTFSwingFailureEngine())
     if _opt_on("CRYPTO_LONG_SHORT_RATIO_ENABLED"):
         optional_engines.append(LongShortRatioExtremeEngine())
+    # Phase 4 (2026-06-13 재설계, D2): LSR funding_flat +EV 포켓 엔진 — 원본 LSR(전체 −EV)을
+    # 정비OFF 해도 유일 +EV 셀(eligibility §2-2: +0.010R/n11/win54.5%)을 보존. 다른 옵셔널 엔진과
+    # 동일 규약(코드 default-OFF + .env=1 로 활성). 원본 LSR 이 lifecycle DISABLED_MAINTENANCE 면
+    # 그건 평가 제외, 이 포켓 엔진만 funding_flat 발화(이중발화 0). rollback=.env 제거/=0.
+    if _opt_on("CRYPTO_LSR_FLAT_FUNDING_ENABLED"):
+        optional_engines.append(LongShortRatioFlatFundingEngine())
     if _opt_on("CRYPTO_FEAR_GREED_ENABLED"):
         optional_engines.append(FearGreedExtremeEngine())
     # AB-0023 (2026-06-06): Support dip-buy 롱 (G-DIPBUY). 하락추세+과대낙폭+주요지지+반전캔들
@@ -1151,6 +1208,31 @@ def _build_optional_signal_engines_from_env() -> List[Any]:
     if _opt_on("CRYPTO_MTF_SWING_ENABLED"):
         from engine.signal.multi_tf.mtf_confluence_swing import MTFConfluenceSwingSignal
         optional_engines.append(MTFConfluenceSwingSignal())
+    # Phase 5 (2026-06-13 재설계): 차트패턴 plug-in 엔진 — 전부 default-OFF, .env 로 1개씩 활성
+    # (forward cohort n≥30 + /codex-safety 후). anti-FOMO 계약은 base.ChartPatternEngine 강제.
+    _chart_pattern_specs = [
+        ("CRYPTO_CHART_DOUBLE_BOTTOM_ENABLED", "double_pattern", "DoubleBottomEngine"),
+        ("CRYPTO_CHART_DOUBLE_TOP_ENABLED", "double_pattern", "DoubleTopEngine"),
+        ("CRYPTO_CHART_HNS_ENABLED", "head_shoulders", "HeadAndShouldersEngine"),
+        ("CRYPTO_CHART_INV_HNS_ENABLED", "head_shoulders", "InverseHeadAndShouldersEngine"),
+        ("CRYPTO_CHART_ASC_TRIANGLE_ENABLED", "triangle", "AscendingTriangleEngine"),
+        ("CRYPTO_CHART_DESC_TRIANGLE_ENABLED", "triangle", "DescendingTriangleEngine"),
+        ("CRYPTO_CHART_SYM_TRIANGLE_ENABLED", "triangle", "SymmetricalTriangleEngine"),
+        ("CRYPTO_CHART_RANGE_BREAKOUT_ENABLED", "breakout_patterns", "RangeBreakoutEngine"),
+        ("CRYPTO_CHART_BULL_FLAG_ENABLED", "breakout_patterns", "BullFlagEngine"),
+        ("CRYPTO_CHART_BEAR_FLAG_ENABLED", "breakout_patterns", "BearFlagEngine"),
+        ("CRYPTO_CHART_RISING_WEDGE_ENABLED", "wedge_cup", "RisingWedgeEngine"),
+        ("CRYPTO_CHART_FALLING_WEDGE_ENABLED", "wedge_cup", "FallingWedgeEngine"),
+        ("CRYPTO_CHART_CUP_HANDLE_ENABLED", "wedge_cup", "CupAndHandleEngine"),
+    ]
+    for _flag, _mod, _cls in _chart_pattern_specs:
+        if _opt_on(_flag):
+            try:
+                import importlib
+                _m = importlib.import_module(f"engine.signal.chart_patterns.{_mod}")
+                optional_engines.append(getattr(_m, _cls)())
+            except Exception as _cp_exc:  # noqa: BLE001 — 한 패턴 로드 실패가 풀을 안 깸
+                logger.warning("[chart_pattern] %s load fail: %s", _cls, _cp_exc)
     return optional_engines
 
 
@@ -1163,6 +1245,61 @@ def _append_optional_signal_engines(engines: List[Any], optional_engines: List[A
         engine for engine in optional_engines
         if type(engine).__name__ not in existing
     ]
+
+
+def _lifecycle_active_engines(engines: List[Any]) -> List[Any]:
+    """Phase 2 (2026-06-13 재설계): 정비중(DISABLED_MAINTENANCE) 엔진을 평가에서 제외.
+
+    대표님 미션의 "엔진 on/off 정비용" 작동 지점 — engine_lifecycle 에서 DISABLED_MAINTENANCE
+    인 엔진은 매매가 참조 안 하게 평가 리스트에서 뺀다. **기본 lifecycle(전부 ACTIVE)에서는
+    아무것도 제외 안 됨 = byte-identical parity.** 필터 코어는 engine_registry.active_subset
+    (main.py --once 와 공용). rollback=CRYPTO_ENGINE_LIFECYCLE_FILTER_ENABLED=0.
+    """
+    try:
+        from engine.signal.engine_registry import active_subset
+        kept, excluded = active_subset(engines)
+        if excluded:
+            logger.info("[engine_lifecycle] 정비중 제외: %s", ", ".join(excluded))
+        return kept
+    except Exception as _lc_exc:  # noqa: BLE001 — 필터 실패 시 원본 그대로(매매 우선)
+        logger.debug("[engine_lifecycle] filter skipped: %s", _lc_exc)
+        return engines
+
+
+def _shadow_only_exec_filter(candidates: List[Any]) -> List[Any]:
+    """Phase 4 (2026-06-13 재설계): shadow-only(EXPERIMENTAL/AUTO_SUPPRESSED) 엔진 신호는
+    실행에서 제외 + shadow 기록. DISABLED_MAINTENANCE 는 평가 자체 제외(_lifecycle_active_engines)지만,
+    '평가는 하되 실발주만 막는' shadow 상태(복귀검증·net-R 자동억제 모니터링)는 여기서 분리한다.
+    기본 lifecycle(전부 ACTIVE)=shadow 0 → byte-identical parity. rollback=CRYPTO_ENGINE_SHADOW_EXEC_BLOCK_ENABLED=0.
+    """
+    if os.getenv("CRYPTO_ENGINE_SHADOW_EXEC_BLOCK_ENABLED", "1").strip().lower() in (
+        "0", "false", "no", "off"
+    ):
+        return candidates
+    try:
+        from engine.signal.engine_registry import partition_shadow
+        executable, shadow = partition_shadow(candidates)
+    except Exception:  # noqa: BLE001 — 분리 실패 시 원본 그대로(매매 우선)
+        return candidates
+    if shadow:
+        try:
+            from engine.review.shadow_runner import log_shadow_signal
+            for s in shadow:
+                log_shadow_signal(
+                    "lifecycle", s.symbol, s.side,
+                    int(getattr(s, "analysis_score", 0) or 0),
+                    would_entry_price=float(getattr(s, "entry_price", 0.0) or 0.0),
+                    source="lifecycle_shadow", shadow_kind="lifecycle_shadow",
+                    stop_loss=float(getattr(s, "stop_loss", 0.0) or 0.0) or None,
+                    take_profit_1=getattr(s, "take_profit_1", None),
+                    take_profit_2=getattr(s, "take_profit_2", None),
+                    engine_name=getattr(s, "engine_name", "") or "",
+                )
+            logger.info("[engine_lifecycle] shadow 실행제외(평가만): %s",
+                        ", ".join(getattr(s, "engine_name", "?") for s in shadow))
+        except Exception as _sh_exc:  # noqa: BLE001 — shadow 기록 실패는 흡수(실행 흐름 무영향)
+            logger.debug("[engine_lifecycle] shadow log skip: %s", _sh_exc)
+    return executable
 
 
 # ------------------------------------------------------------------
@@ -2274,6 +2411,16 @@ def _run_scan_once_impl() -> Optional[str]:
                 all_inner.add(id(e))
         _runtime_engine_pool = _all_engines + _optional_engines
         merged_inner = [e for e in _runtime_engine_pool if id(e) in all_inner] if _engines_per_symbol else _base_engines
+        # Phase 2 (2026-06-13 재설계, Codex S2): AlBrooks inner 엔진도 정비 lifecycle 반영 —
+        # 정비OFF 한 엔진이 AlBrooks 2차진입 소스로 우회 참조되는 것 차단(top-level 필터와 일관).
+        # 기본 lifecycle=parity. per-scan 호출이라 hot-reload(무재시작) 유효.
+        try:
+            from engine.signal.engine_registry import active_subset as _active_subset_inner
+            merged_inner, _inner_excluded = _active_subset_inner(merged_inner)
+            if _inner_excluded:
+                logger.info("[engine_lifecycle] AlBrooks inner 정비중 제외: %s", ", ".join(_inner_excluded))
+        except Exception:  # noqa: BLE001 — 필터 실패 시 원본 그대로(매매 우선)
+            pass
         second_entry_engine.attach_inner_engines(merged_inner)
         _signal_engines = _base_engines + [second_entry_engine]
     else:
@@ -2293,7 +2440,7 @@ def _run_scan_once_impl() -> Optional[str]:
     _ingest_news_gate_events_from_snapshots(snapshots)
     _maybe_news_force_refresh(snapshots, settings)  # AB-0025: 뉴스 high-severity → scenario force-refresh (observe)
     _maybe_pullback_queue_pass(snapshots, settings)  # R3-②: QUEUE_PULLBACK 풀백 대기큐 watcher (observe, default OFF)
-    _maybe_scenario_pass(snapshots, settings)        # Overhaul P2: zone 시나리오 watcher-pass (observe, fire=no-op, default OFF)
+    _maybe_scenario_pass(snapshots, settings, bias=daily_bias_report, session=session)  # Overhaul P2/P6: zone watcher-pass (+P5 실발주 시 bias/session)
     _log_macro_metrics(snapshots)   # 연속 매크로 시계열 관측(record-only, fail-soft)
 
     # IMP-223B Slice3: maker shadow pending → 최신 1m 캔들로 would_fill/expire backfill (측정 전용).
@@ -2457,6 +2604,30 @@ def _run_scan_once_impl() -> Optional[str]:
         except Exception as _rs_exc:  # noqa: BLE001
             logger.warning("[IMP-274] RS/sector compute failed: %s", _rs_exc)
 
+    # Phase 3 (2026-06-13 재설계): 통합 BTC 다중TF 앵커 — 스캔당 BTC 스냅샷에서 1회 산출 →
+    # 아래 루프에서 전 심볼 주입(알트=BTC 베타 → 방향 *맥락*). ⚠️ 소프트 프라이어(가중치) 전용,
+    # observe(어떤 소비자도 아직 안 읽음 = 행동 무변경). rollback=CRYPTO_BTC_MULTITF_STATE_ENABLED=0.
+    _btc_mtf_state = None
+    if os.getenv("CRYPTO_BTC_MULTITF_STATE_ENABLED", "1").strip().lower() not in (
+        "0", "false", "no", "off"
+    ):
+        try:
+            _btc_snap = next(
+                (s for s in snapshots if str(getattr(s, "symbol", "")).upper() == "BTCUSDT"),
+                None,
+            )
+            if _btc_snap is not None:
+                from engine.analysis.btc_multitf_state import build_btc_multitf_state
+                _btc_mtf_state = build_btc_multitf_state(_btc_snap)
+                if _btc_mtf_state is not None:
+                    logger.info(
+                        "[BTC-MTF] confidence=%+.2f align=%d trends=%s",
+                        _btc_mtf_state.trend_confidence, _btc_mtf_state.htf_align_score,
+                        _btc_mtf_state.per_tf_trend,
+                    )
+        except Exception as _btc_exc:  # noqa: BLE001 — observe, 스캔 흐름 무영향
+            logger.debug("[BTC-MTF] state compute failed: %s", _btc_exc)
+
     for snapshot in snapshots:
         if _entry_blocked:
             logger.debug(
@@ -2478,6 +2649,13 @@ def _run_scan_once_impl() -> Optional[str]:
                 )
             except Exception as _rs_inj_exc:  # noqa: BLE001
                 logger.debug("[IMP-274] RS inject failed %s: %s", snapshot.symbol, _rs_inj_exc)
+        # Phase 3 (재설계): BTC 다중TF 앵커 주입(RS 와 독립 — RS OFF 여도 적용). observe·행동 무변경.
+        if _btc_mtf_state is not None:
+            try:
+                from dataclasses import replace as _btc_replace
+                snapshot = _btc_replace(snapshot, btc_multitf_state=_btc_mtf_state)
+            except Exception as _btc_inj_exc:  # noqa: BLE001
+                logger.debug("[BTC-MTF] inject failed %s: %s", snapshot.symbol, _btc_inj_exc)
         # IMP-036: 심볼별 프리셋 매핑 적용
         # _engines_per_symbol에 매핑된 심볼은 전용 엔진, 그 외는 _signal_engines(active_preset)
         if _engines_per_symbol and snapshot.symbol in _engines_per_symbol:
@@ -2508,8 +2686,10 @@ def _run_scan_once_impl() -> Optional[str]:
             except Exception as _shadow_exc:  # noqa: BLE001
                 logger.debug("[shadow_ab] runtime hook failed %s: %s", snapshot.symbol, _shadow_exc)
 
-        candidates = [e.evaluate(snapshot) for e in sym_signal_engines]
+        candidates = [e.evaluate(snapshot) for e in _lifecycle_active_engines(sym_signal_engines)]
         candidates = [s for s in candidates if s is not None]
+        # Phase 4 (재설계): shadow-only(EXPERIMENTAL/AUTO_SUPPRESSED) 엔진 신호는 실행 제외 + shadow 기록.
+        candidates = _shadow_only_exec_filter(candidates)
         # IMP-377 A5: 괴리 baseline 누적 + would-action 관측. 신호 evaluate **후** 호출 —
         # CrowdFade 가 z 를 읽은 뒤 현재 div 를 기록(lookahead 0). 매 스냅샷(candidates 무관)
         # 이라 full 분포 누적. observe_positioning 은 내부 fail-soft(스캔 무영향).
@@ -3234,6 +3414,16 @@ def _run_scan_once_impl() -> Optional[str]:
                 signal.symbol,
             )
 
+        # Phase 6 overhaul (2026-06-13, 대표님 시스템 갈아엎기): zone-style 이면 *즉시진입 경로 OFF* —
+        # 진입은 scenario watcher 가 가격이 zone 좌표(enter1/enter2) 도달 시 발주(born_pct 97% 끝물진입
+        # 근본치료). scenario enqueue 는 build_entry_decision(상류)에서 이미 됨. 즉시 execute_signal 을
+        # skip 해 **이중진입(즉시+zone) 중복 제거** — 옛 스타일을 새 스타일로 *교체*(병렬 아님).
+        from engine.execution.trading_style import is_zone_style as _is_zone_style
+        if _is_zone_style():
+            logger.info("[zone-style] %s 즉시진입 skip → scenario 큐(zone 도달 시 진입)", signal.symbol)
+            _consume_entry_param_decision(signal.symbol)  # Codex S2: stale entry-param decision 정리
+            continue
+
         report = executor.execute_signal(
             signal, context,
             bias=daily_bias_report,
@@ -3544,6 +3734,12 @@ def _ws_kline_consumer() -> None:
                 daily_pnl=_ws_ctx_update.get("daily_pnl", 0.0),
                 consecutive_losses=_ws_ctx_update.get("consecutive_losses", 0),
             )
+            # Phase 6 overhaul: zone-style 면 WS-scalp 즉시진입도 OFF(진입 단일화=zone watcher).
+            from engine.execution.trading_style import is_zone_style as _is_zone_ws
+            if _is_zone_ws():
+                logger.info("[zone-style] WS-scalp %s 즉시진입 skip(진입은 zone watcher)", symbol)
+                _consume_entry_param_decision(symbol)
+                continue
             report = executor.execute_signal(signal, ctx)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[WS-SCALP] execute failed %s: %s", symbol, exc)
@@ -4499,6 +4695,7 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
                 if _event_reducer is None:
                     _event_reducer = EventPositionReducer(
                         broker, EventCalendarClient(), risk_engine=risk_engine,
+                        trade_logger=_state.trade_logger,  # R4-1: 청산 close 원장 기록
                     )
                 _reduce_results = _event_reducer.check_and_reduce(mark_prices)
                 for _rr in _reduce_results:

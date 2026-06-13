@@ -799,7 +799,12 @@ class ActionExecutor:
                 leverage=int(getattr(position, "leverage", 1) or 1),
                 signal_engine="AI_NATIVE_PARTIAL_EXIT",
             )
-            return self._call_broker(req, gate_price, action)
+            meta = self._call_broker(req, gate_price, action)
+            # Codex S1: exit_ratio≥1.0(llm_reviewer 허용)면 의도상 full close. intent_full 로 넘기되
+            # 실제 부분체결(remaining>0)이면 _log_ai_exit 가 partial 로 강등(잔량 opener 보존).
+            self._log_ai_exit(symbol, position, meta, is_long=is_long,
+                              intent_full=(ratio >= 1.0), exit_reason="AI_NATIVE_PARTIAL_EXIT")
+            return meta
 
         if action == "FULL_EXIT":
             if pos_qty <= 0:
@@ -811,7 +816,10 @@ class ActionExecutor:
                 leverage=int(getattr(position, "leverage", 1) or 1),
                 signal_engine="AI_NATIVE_FULL_EXIT",
             )
-            return self._call_broker(req, gate_price, action)
+            meta = self._call_broker(req, gate_price, action)
+            self._log_ai_exit(symbol, position, meta, is_long=is_long,
+                              intent_full=True, exit_reason="AI_NATIVE_FULL_EXIT")
+            return meta
 
         if action == "HEDGE_SMALL":
             policy = resolve_tier_policy(
@@ -884,6 +892,43 @@ class ActionExecutor:
             except (TypeError, ValueError):
                 pass
         return meta
+
+    def _log_ai_exit(self, symbol, position, meta, *, is_long: bool,
+                     intent_full: bool, exit_reason: str) -> None:
+        """R4-1: LLM FULL/PARTIAL_EXIT close 원장 기록(누락 봉합). 체결분만(success∧qty>0).
+
+        그동안 _call_broker 만 호출하고 trade_logger close 레코드를 안 써서 build_learning_positions
+        net-R cohort 에서 이 청산이 누락됐다 → exit_accounting SSOT 경유로 봉합. fail-soft(헬퍼 내부).
+
+        partial 판정 = 의도(intent_full) ∧ 실체결(부분체결 아님). intent_full 이어도 broker 가
+        부분체결(remaining>0)이면 partial 로 강등 → opener 잔량 보존(Codex residual S1: 비-paper
+        partial fill 시 잔량 남았는데 opener 조기 close 방지). event_reducer 와 동일 *실체결 기반* 규약.
+        """
+        if not (self._trade_logger is not None and meta and meta.get("success")):
+            return
+        from engine.execution.exit_accounting import log_position_exit, broker_mode
+        _style = getattr(getattr(position, "trade_style", None), "value", None)
+        try:
+            _remaining = float(meta.get("remaining_qty") or 0.0)
+        except (TypeError, ValueError):
+            _remaining = 0.0
+        broker_partial = bool(meta.get("partial_fill")) or _remaining > 0.0
+        partial = (not intent_full) or broker_partial
+        log_position_exit(
+            self._trade_logger,
+            symbol=symbol,
+            direction="LONG" if is_long else "SHORT",
+            qty=meta.get("executed_qty") or meta.get("fill_qty") or 0.0,
+            price=meta.get("fill_price") or 0.0,
+            mode=broker_mode(self._broker),
+            signal=getattr(position, "signal_engine", "") or "",
+            partial=partial,
+            fee=meta.get("fee"),
+            slippage_bps=meta.get("slippage_bps"),
+            exit_reason=exit_reason,
+            leverage=getattr(position, "leverage", None),
+            trade_style=_style,
+        )
 
     # ── Journal ─────────────────────────────────────────────────────────────
     def _capture_link_keys(self, symbol: str, position: Any) -> dict:

@@ -1,13 +1,13 @@
-# 작업지시 — 뉴스 기반 매매 통합 (N1 진입기록 + N2 관리 LLM 반영), observe-first
+# 작업지시 — 뉴스 기반 매매 통합 (N1 진입기록 + N2 관리 LLM 반영)
 
 > **다른 세션(coder/lead)이 이 문서를 그대로 실행한다.** 모든 연결 지점은 2026-06-08 read-only 리서치로 확정(file:line). 추정 금지(0-A): 착수 전 각 지점 실제 코드를 직접 읽고 확인.
-> **불변 정책:** 실거래 차단(testnet/paper) · 리스크게이트/킬스위치/SL후퇴 금지 우회 X · 자동 파라미터/weapon-weight 변경 X · observe-first(플래그 기본 OFF) · 뉴스=untrusted(프롬프트 인젝션 방어). **이 작업은 관리 LLM·학습체인 경유 → `codex_required`.**
+> **불변 정책:** 실거래 차단(testnet/paper) · 리스크게이트/킬스위치/SL후퇴 금지 우회 X · 자동 파라미터/weapon-weight 변경 X · 뉴스=untrusted(프롬프트 인젝션 방어). **이 작업은 관리 LLM·학습체인 경유 → `codex_required`.**
 
 ## 0. 목표 & 전략
 
 봇이 **뉴스를 매매에 활용**하게 한다. 단 *방향 (A)* — 뉴스를 실제 판단 입력으로 + 결정과 동시 기록 → 회고가 "그 순간 실제 참고한 뉴스"를 분석. **forward-only**(켜는 시점부터, 과거 소급/날조 금지).
 
-**검증할 매매 가설 (전부 observe-first, 회고로 평가 후 enforce):**
+**검증할 매매 가설:**
 1. **악재 속보 → 빠른 손절/홀딩금지:** 보유 중 강한 악재가 뜨고 손실 구간이면, 관리 LLM이 "버티기" 대신 청산을 정당화할 수 있게 한다. (대표님 예: "물렸을 때 뉴스 보고 홀딩→손절" 의 반대 = 악재면 빨리 끊기.)
 2. **호재 확인 → 익절권 홀딩/추매(불타기):** 이익 구간 + 강한 호재면 관리 LLM이 EXTEND_HORIZON/ADD_PARTIAL을 정당화(리스크 캡 내). 
 3. **역방향 속보 진입 회피:** 강한 반대방향 속보엔 신규 진입을 보수화(향후 enforce — 지금은 events.py 도먼트 유지, §3 주의).
@@ -31,9 +31,9 @@
 - 이미 `decision_id`로 `data/entry_decisions.jsonl`에 fail-soft 기록됨(build_entry_decision 543 / log_entry_decision 571) → **신규 파일 불필요.** bot.py:2444-2463 call site **수정 없음**(snapshot.news만 채워지면 자동).
 
 ## 3. ⛔ events.py 도먼트 훅 — 건드리지 말 것 (S1 리스크게이트)
-`engine/analysis/events.py:39,70-75`: `news_sentiment <= -0.7 → +20 'negative_news_shock'`, `>= 0.7 → -5`. 이 score는 `confluence.py:285-286 event_risk.block_entry → hard_block`(롱·숏 모두 차단)로 들어간다. **현재 `news_sentiment`가 None이라 도먼트.** observe-first 단계에선 **news_sentiment를 절대 채우지 말 것**(채우면 진입 리스크게이트가 자동 활성 = 동작 변경 + 과차단 위험). 진입측 영향(가설 3)은 *별도 IMP*로 근거 쌓은 뒤 enforce.
+`engine/analysis/events.py:39,70-75`: `news_sentiment <= -0.7 → +20 'negative_news_shock'`, `>= 0.7 → -5`. 이 score는 `confluence.py:285-286 event_risk.block_entry → hard_block`(롱·숏 모두 차단)로 들어간다. **현재 `news_sentiment`가 None이라 도먼트.** 이 작업 범위에선 **news_sentiment를 절대 채우지 말 것**(채우면 진입 리스크게이트가 자동 활성 = 동작 변경 + 과차단 위험). 진입측 영향(가설 3)은 *별도 IMP*로 근거 쌓은 뒤 enforce.
 
-## 4. N2 — 관리 LLM에 뉴스 주입 (codex_required, observe-first)
+## 4. N2 — 관리 LLM에 뉴스 주입 (codex_required)
 
 **4-1. 요청 스키마** — `engine/ai_native/schemas.py:116-127` `LLMReviewRequest`(frozen): `history` 다음(≈124)에 **`news: list = field(default_factory=list)`** 추가(additive·frozen-safe).
 

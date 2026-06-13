@@ -217,6 +217,25 @@ def _swing_structure_flip(
     return None
 
 
+def detect_structure_shift(candles: Optional[Sequence[object]]) -> Optional[str]:
+    """공개 MSS(Market Structure Shift) 래퍼 — 확립된 추세구조가 깨진 flip 방향. (Phase B2, blueprint §0).
+
+    "bullish_flip"(하락구조 LH+LL → 직전 swing high 상향 돌파) / "bearish_flip"(상승구조 HH+HL →
+    직전 swing low 하향 이탈) / None. blueprint §0 Structure Layer(추세와 독립 계층 — 추세보다 추세
+    *전환 순간*이 돈). _swing_structure_flip 재사용(lookahead-safe: _find_pivots 우측 _PIVOT_HALF
+    봉 제외). 데이터 부족/캔들 속성 추출 실패 시 None.
+    """
+    if not candles:
+        return None
+    try:
+        highs = [float(getattr(c, "high")) for c in candles]
+        lows = [float(getattr(c, "low")) for c in candles]
+        closes = [float(getattr(c, "close")) for c in candles]
+    except (TypeError, ValueError, AttributeError):
+        return None
+    return _swing_structure_flip(highs, lows, closes)
+
+
 def _rsi_momentum_flip(closes: Sequence[float]) -> Optional[str]:
     """최근 _RECENT_BARS 안에서 RSI 가 50선을 교차했으면 모멘텀 전환 방향 반환.
 

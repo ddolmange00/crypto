@@ -248,10 +248,9 @@ def _filter_day_jsonl(rows: List[dict], day_kst: str, ts_field: str, *, assume_u
 
 
 def _atomic_write_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(path)
+    # R1-4: atomic write SSOT 위임(내부 인터페이스 유지, 출력 byte-identical: indent=2·ensure_ascii=False).
+    from engine.common.atomic_io import atomic_write_json
+    atomic_write_json(path, data, indent=2)
 
 
 # ─── rollup ──────────────────────────────────────────────────────────────────

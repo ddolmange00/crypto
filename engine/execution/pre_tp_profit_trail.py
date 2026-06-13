@@ -21,6 +21,8 @@ from typing import Any, Optional
 
 from engine.execution.base import PositionSide
 from engine.execution.chandelier_stop import update_position_sl_ratchet
+# R3 dedup(2026-06-13): _favorable_r verbatim copy → r_multiples SSOT 위임(inline 동작 정확 보존).
+from engine.execution.r_multiples import favorable_r as _favorable_r
 
 
 def is_enabled() -> bool:
@@ -62,21 +64,6 @@ def _atr_mult(trade_style: str = "") -> float:
     except (TypeError, ValueError):
         return 2.0
     return v if v > 0 else 2.0
-
-
-def _favorable_r(position: Any, mark: float) -> Optional[float]:
-    entry = getattr(position, "entry_price", None)
-    init_sl = getattr(position, "initial_stop_loss", None) or getattr(position, "stop_loss", None)
-    try:
-        entry = float(entry); init_sl = float(init_sl); mark = float(mark)
-    except (TypeError, ValueError):
-        return None
-    risk = abs(entry - init_sl)
-    if risk <= 0 or entry <= 0:
-        return None
-    is_long = position.side == PositionSide.LONG
-    fav = (mark - entry) if is_long else (entry - mark)
-    return fav / risk
 
 
 def apply_pre_tp_profit_trail(position: Any, mark: float, atr: Optional[float]) -> bool:

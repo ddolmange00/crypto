@@ -79,6 +79,13 @@ start() {
     # Codex/desktop non-interactive shell 에서는 `nohup ... &` job 이 부모 shell 종료와
     # 함께 내려가는 케이스가 있어 macOS 기본 `screen` 을 우선 사용한다. screen 이 없으면
     # 기존 nohup 경로로 fallback.
+    # nohup 직접 기동 (재사용 — screen 실패 시 폴백). 봇 PID 를 echo.
+    _start_nohup() {
+        CRYPTO_LOG_FILE="$LOG_FILE" \
+            nohup "$PYTHON_BIN" -u bot.py > "$OUT_FILE" 2>&1 &
+        echo "$!"
+    }
+
     local new_pid
     if command -v screen >/dev/null 2>&1 && [ "${CRYPTO_BOT_USE_SCREEN:-1}" != "0" ]; then
         screen -S cryptobot -X quit >/dev/null 2>&1 || true
@@ -86,10 +93,16 @@ start() {
             "cd '$PROJECT_DIR'; ulimit -n 65536 >/dev/null 2>&1 || true; CRYPTO_LOG_FILE='$LOG_FILE' exec '$PYTHON_BIN' -u bot.py > '$OUT_FILE' 2>&1"
         sleep 2
         new_pid=$(pgrep -f "$BOT_PATTERN" | head -1 || true)
+        # 구식 screen(macOS 4.00.03 등)이 세션은 만들되 python 을 못 띄우는 케이스 →
+        # 봇 프로세스가 안 보이면 죽은 screen 정리 후 nohup 으로 자동 폴백.
+        if [ -z "${new_pid:-}" ]; then
+            echo "⚠️ screen 기동 실패 감지 — nohup 으로 폴백"
+            screen -S cryptobot -X quit >/dev/null 2>&1 || true
+            new_pid=$(_start_nohup)
+            sleep 2
+        fi
     else
-        CRYPTO_LOG_FILE="$LOG_FILE" \
-            nohup "$PYTHON_BIN" -u bot.py > "$OUT_FILE" 2>&1 &
-        new_pid=$!
+        new_pid=$(_start_nohup)
         sleep 2
     fi
     if [ -n "${new_pid:-}" ] && kill -0 "$new_pid" 2>/dev/null; then

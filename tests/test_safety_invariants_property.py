@@ -15,12 +15,12 @@ import math
 import os
 from contextlib import contextmanager
 
-from hypothesis import assume, given, settings
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from engine.execution.executor import _resolve_combined_mult_clamp
 from engine.execution.setup_quality_gate import compute_rr
-from engine.risk.kelly import compute_kelly, recommended_risk_pct
+from engine.risk.kelly_sizing import compute_kelly_size, kelly_max_pct
 
 
 # --------------------------------------------------------------------------- #
@@ -118,46 +118,6 @@ def test_clamp_nan_inf_pass_through_when_enabled(cap, floor):
 
 
 # --------------------------------------------------------------------------- #
-# Kelly sizing — engine/risk/kelly.py
-# --------------------------------------------------------------------------- #
-@given(
-    win_rate=st.floats(min_value=0.0, max_value=1.0),
-    avg_win=st.floats(min_value=1e-6, max_value=100.0),
-    avg_loss=st.floats(min_value=1e-6, max_value=100.0),
-)
-@settings(deadline=None)
-def test_kelly_half_is_full_over_two(win_rate, avg_win, avg_loss):
-    k = compute_kelly(win_rate, avg_win, avg_loss, sample_size=50)
-    assert k is not None
-    assert math.isclose(k.half_kelly, k.full_kelly / 2.0, rel_tol=1e-9, abs_tol=1e-12)
-    assert math.isclose(k.payoff_ratio, avg_win / avg_loss, rel_tol=1e-9)
-
-
-@given(
-    win_rate=st.floats(min_value=0.0, max_value=1.0),
-    avg_win=st.floats(min_value=1e-6, max_value=100.0),
-    avg_loss=st.floats(min_value=1e-6, max_value=100.0),
-    cap=st.floats(min_value=1e-4, max_value=0.5),
-)
-@settings(deadline=None)
-def test_recommended_risk_pct_always_within_zero_and_cap(win_rate, avg_win, avg_loss, cap):
-    k = compute_kelly(win_rate, avg_win, avg_loss, sample_size=50)
-    assume(k is not None)
-    r = recommended_risk_pct(k, cap_pct=cap)
-    assert 0.0 <= r <= cap
-
-
-@given(
-    win_rate=st.floats(min_value=1.1, max_value=5.0),
-    avg_win=st.floats(min_value=1e-6, max_value=100.0),
-    avg_loss=st.floats(min_value=1e-6, max_value=100.0),
-)
-@settings(deadline=None)
-def test_kelly_rejects_invalid_win_rate(win_rate, avg_win, avg_loss):
-    assert compute_kelly(win_rate, avg_win, avg_loss) is None
-
-
-# --------------------------------------------------------------------------- #
 # Reward/Risk — engine/execution/setup_quality_gate.py
 # --------------------------------------------------------------------------- #
 class _Sig:
@@ -215,27 +175,180 @@ def test_rr_is_never_negative(side, entry, sl, tp1):
 
 
 # --------------------------------------------------------------------------- #
-# Concrete-value regression tests — close gaps surfaced by mutation testing
-# (mutmut on engine/risk/kelly.py, 2026-06-08). The structural property tests
-# above did NOT pin the Kelly *formula value*: a `full = (b*p - q) / b -> * b`
-# mutant and a `b = aw/al -> aw*al` mutant survived. These pin the math so a
-# flipped operator in the sizing formula is caught.
+# Kelly LIVE sizer — engine/risk/kelly_sizing.py (compute_kelly_size)
+#
+# compute_kelly_size is the function the LIVE order path calls for position
+# sizing (executor.py imports it). These property + concrete tests pin its
+# safety invariants across the input space (CLAUDE.md §0-C / §2 position-sizing
+# safety) and the live formula value (kills b:/->* and full:/b->*b mutants on
+# the order path — gaps mutmut surfaced 2026-06-08).
+#
+# NOTE (PIPELINE_RESTRUCTURE R3, 2026-06-13): the former engine/risk/kelly.py
+# (compute_kelly / recommended_risk_pct) was *reference math with a DUPLICATE
+# Kelly formula and ZERO production consumers* (only tests imported it). Its
+# safety/formula coverage was therefore proving invariants on dead code. That
+# coverage now lives HERE on the live sizer, and kelly.py + test_kelly.py were
+# removed. Read-only additions: no engine behavior is modified.
 # --------------------------------------------------------------------------- #
-def test_kelly_formula_exact_value():
-    # payoff b = avg_win/avg_loss = 1.5, p = 0.6, q = 0.4
-    k = compute_kelly(0.6, 3.0, 2.0, sample_size=50)
-    assert k is not None
-    assert math.isclose(k.payoff_ratio, 1.5)                    # kills b: / -> *
-    assert math.isclose(k.full_kelly, (1.5 * 0.6 - 0.4) / 1.5)  # kills full: /b -> *b
-    assert math.isclose(k.half_kelly, k.full_kelly / 2.0)
+@contextmanager
+def _kelly_env(enabled="1", cap=None, fraction=None, min_sample=None):
+    keys = {
+        "CRYPTO_KELLY_ENABLED": enabled,
+        "CRYPTO_KELLY_MAX_PCT": cap,
+        "CRYPTO_KELLY_FRACTION": fraction,
+        "CRYPTO_KELLY_MIN_SAMPLE": min_sample,
+    }
+    saved = {k: os.environ.get(k) for k in keys}
+    try:
+        for k, v in keys.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = str(v)
+        yield
+    finally:
+        for k, old in saved.items():
+            if old is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = old
 
 
-def test_kelly_rejects_zero_avg_win_and_allows_full_win_rate():
-    assert compute_kelly(0.5, 0.0, 1.0) is None      # avg_win_r == 0 rejected (<= 0 boundary)
-    assert compute_kelly(1.0, 2.0, 1.0) is not None  # win_rate == 1.0 allowed (<= 1 boundary)
+@given(
+    # Mix finite [-10,10] with occasional inf/-inf/nan ON PURPOSE: the LIVE path is
+    # pnl_r_history (executor.py), and the master invariant must hold even when history
+    # carries corrupt elements (Codex S1 — sizing must never emit nan/crash on bad history).
+    history=st.lists(
+        st.one_of(
+            st.floats(min_value=-10.0, max_value=10.0, allow_nan=False, allow_infinity=False),
+            st.sampled_from([float("inf"), float("-inf"), float("nan")]),
+        ),
+        min_size=0, max_size=80,
+    ),
+    equity=st.floats(min_value=1.0, max_value=1e9, allow_nan=False, allow_infinity=False),
+    cap=st.floats(min_value=1e-3, max_value=0.5),
+)
+@settings(deadline=None)
+def test_live_sizer_risk_pct_always_within_zero_and_cap(history, equity, cap):
+    """MASTER invariant: live sizer never emits risk_pct outside [0, cap].
+
+    Drives the history-injection paths (small-sample fallback / history / negative
+    edge / zero-win no-entry / invalid-equity). The metrics-injection path is
+    pinned separately by the concrete + non-finite tests below.
+    """
+    with _kelly_env(enabled="1", cap=cap, fraction=0.5, min_sample=20):
+        res = compute_kelly_size("BTCUSDT", equity, pnl_r_history=history, fallback_pct=0.02)
+        c = kelly_max_pct()
+    assert not math.isnan(res.risk_pct)
+    assert 0.0 <= res.risk_pct <= c
 
 
-def test_recommended_risk_pct_default_cap_is_two_percent():
-    k = compute_kelly(0.9, 5.0, 1.0, sample_size=50)  # half_kelly ~0.44 >> default cap
-    assert k is not None
-    assert recommended_risk_pct(k) == 0.02            # pins default cap_pct = 0.02
+def test_live_sizer_nonfinite_history_no_nan_no_crash():
+    """Codex S1 (LIVE path): corrupt pnl_r_history (inf/nan) must NOT yield nan
+    risk_pct or ZeroDivisionError — non-finite elements are filtered out."""
+    with _kelly_env(enabled="1", cap=0.05, fraction=0.5, min_sample=20):
+        # inf wins among losses (was -> nan); -inf among wins (was -> ZeroDivisionError)
+        r1 = compute_kelly_size("BTCUSDT", 10000.0, pnl_r_history=[float("inf")] * 10 + [-1.0] * 25)
+        r2 = compute_kelly_size("BTCUSDT", 10000.0, pnl_r_history=[1.0] * 25 + [float("-inf")] * 10)
+        r3 = compute_kelly_size("BTCUSDT", 10000.0, pnl_r_history=[float("nan")] * 5 + [2.0, -1.0] * 15)
+        c = kelly_max_pct()
+    for res in (r1, r2, r3):
+        assert not math.isnan(res.risk_pct)
+        assert 0.0 <= res.risk_pct <= c
+
+
+@given(
+    equity=st.one_of(
+        st.floats(max_value=0.0, allow_nan=False, allow_infinity=False),  # <=0 incl -inf/-0
+        st.just(float("nan")),
+        st.just(float("inf")),
+    ),
+)
+@settings(deadline=None)
+def test_live_sizer_nonpositive_or_invalid_equity_is_zero(equity):
+    """equity <= 0 / NaN / +inf -> risk_pct 0.0 (no sizing on broken equity)."""
+    with _kelly_env(enabled="1", cap=0.05, fraction=0.5, min_sample=20):
+        res = compute_kelly_size("BTCUSDT", equity, pnl_r_history=[1.0] * 30)
+    assert res.risk_pct == 0.0
+
+
+@given(
+    losses=st.lists(
+        st.floats(min_value=-10.0, max_value=-1e-3, allow_nan=False, allow_infinity=False),
+        min_size=20, max_size=60,
+    ),
+)
+@settings(deadline=None)
+def test_live_sizer_zero_wins_sufficient_sample_is_no_entry(losses):
+    """Sufficient sample with zero wins = proven negative edge -> 0.0 (NOT fallback)."""
+    with _kelly_env(enabled="1", cap=0.05, fraction=0.5, min_sample=20):
+        res = compute_kelly_size("BTCUSDT", 10000.0, pnl_r_history=losses)
+    assert res.risk_pct == 0.0
+
+
+def test_live_sizer_positive_edge_capped_concrete():
+    # metrics p=0.6, aw=3 al=2 -> b=1.5, full_k=(1.5*0.6-0.4)/1.5=0.3333, half=0.1667, cap 0.05 -> 0.05
+    with _kelly_env(enabled="1", cap=0.05, fraction=0.5, min_sample=20):
+        res = compute_kelly_size(
+            "BTCUSDT", 10000.0, win_rate=0.6, avg_win_r=3.0, avg_loss_r=2.0, sample_size=50)
+    assert res.risk_pct == 0.05                       # capped at kelly_max_pct
+    assert res.full_kelly is not None and res.full_kelly > 0
+
+
+def test_live_sizer_negative_edge_concrete():
+    # p=0.3, aw=al=2 -> b=1.0, full_k=(1.0*0.3-0.7)/1.0 = -0.4 < 0 -> no entry 0.0
+    with _kelly_env(enabled="1", cap=0.05, fraction=0.5, min_sample=20):
+        res = compute_kelly_size(
+            "BTCUSDT", 10000.0, win_rate=0.3, avg_win_r=2.0, avg_loss_r=2.0, sample_size=50)
+    assert res.risk_pct == 0.0
+    assert res.full_kelly is not None and res.full_kelly <= 0
+
+
+def test_live_sizer_formula_exact_uncapped():
+    # cap high enough not to bind: b=1.5, full_k=(1.5*0.6-0.4)/1.5, half=full*0.5
+    # Pins the LIVE formula (kills b: /->* and full: /b->*b mutants on the order path).
+    with _kelly_env(enabled="1", cap=0.9, fraction=0.5, min_sample=20):
+        res = compute_kelly_size(
+            "BTCUSDT", 10000.0, win_rate=0.6, avg_win_r=3.0, avg_loss_r=2.0, sample_size=50)
+    full = (1.5 * 0.6 - 0.4) / 1.5
+    assert math.isclose(res.payoff_ratio, 1.5)
+    assert math.isclose(res.full_kelly, full)
+    assert math.isclose(res.risk_pct, full * 0.5)     # half-kelly, uncapped
+
+
+def test_live_sizer_zero_avg_win_falls_back_safely():
+    # avg_win_r == 0 (invalid metrics, <=0 boundary) -> fallback path; risk_pct stays in [0,cap].
+    with _kelly_env(enabled="1", cap=0.05, fraction=0.5, min_sample=20):
+        res = compute_kelly_size(
+            "BTCUSDT", 10000.0, win_rate=0.5, avg_win_r=0.0, avg_loss_r=1.0, sample_size=50)
+        c = kelly_max_pct()
+    assert res.used_fallback is True
+    assert 0.0 <= res.risk_pct <= c
+
+
+def test_live_sizer_full_win_rate_boundary_allowed():
+    # win_rate == 1.0 (<=1 boundary) accepted -> positive edge, sized > 0 within cap.
+    with _kelly_env(enabled="1", cap=0.05, fraction=0.5, min_sample=20):
+        res = compute_kelly_size(
+            "BTCUSDT", 10000.0, win_rate=1.0, avg_win_r=2.0, avg_loss_r=1.0, sample_size=50)
+        c = kelly_max_pct()
+    assert res.full_kelly is not None and res.full_kelly > 0
+    assert 0.0 < res.risk_pct <= c
+
+
+@given(
+    bad=st.sampled_from([float("inf"), float("-inf"), float("nan")]),
+    which=st.sampled_from(["win_rate", "avg_win_r", "avg_loss_r"]),
+)
+@settings(deadline=None)
+def test_live_sizer_nonfinite_metrics_falls_back_no_nan_no_crash(bad, which):
+    """Codex S1: non-finite metric (inf/-inf/nan) on the metrics path must NOT
+    produce risk_pct=nan or ZeroDivisionError — it falls back, staying in [0,cap]."""
+    kw = {"win_rate": 0.6, "avg_win_r": 3.0, "avg_loss_r": 2.0, "sample_size": 50}
+    kw[which] = bad
+    with _kelly_env(enabled="1", cap=0.05, fraction=0.5, min_sample=20):
+        res = compute_kelly_size("BTCUSDT", 10000.0, **kw)
+        c = kelly_max_pct()
+    assert not math.isnan(res.risk_pct)
+    assert 0.0 <= res.risk_pct <= c
+    assert res.used_fallback is True

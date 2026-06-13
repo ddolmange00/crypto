@@ -102,10 +102,12 @@ class EventPositionReducer:
         None 이면 broker.submit_order 직접 호출(테스트/페이퍼 smoke 경로).
     """
 
-    def __init__(self, broker, event_calendar, risk_engine=None) -> None:
+    def __init__(self, broker, event_calendar, risk_engine=None, trade_logger=None) -> None:
         self._broker = broker
         self._event_calendar = event_calendar
         self._risk_engine = risk_engine
+        # R4-1: 청산 close 원장 기록용(누락 봉합). None 이면 기록 skip(기존 동작).
+        self._trade_logger = trade_logger
         # dedup set: 축소 완료한 이벤트 key (event_key + YYYY-MM-DD)
         self._reduced_events: Set[str] = set()
 
@@ -281,6 +283,26 @@ class EventPositionReducer:
             realized = float(getattr(fill, "realized_pnl", 0.0) or 0.0)
             if self._risk_engine is not None and realized != 0.0:
                 self._risk_engine.record_trade_result(realized)
+
+            # R4-1: 청산 close 원장 기록(누락 봉합) — build_learning_positions net-R cohort 에
+            # event-reduce 청산 반영. fill 가격/수수료 SSOT. fail-soft(헬퍼 내부). pair_id 자동매칭.
+            if self._trade_logger is not None:
+                from engine.execution.exit_accounting import log_position_exit, broker_mode
+                log_position_exit(
+                    self._trade_logger,
+                    symbol=symbol,
+                    direction="LONG" if pos_side_val == "long" else "SHORT",
+                    qty=filled_qty,
+                    price=float(getattr(fill, "price", mark_price) or mark_price),
+                    mode=broker_mode(self._broker),
+                    signal=getattr(pos, "signal_engine", "") or "",
+                    partial=(remaining > 0),
+                    fee=getattr(fill, "fee", None),
+                    slippage_bps=getattr(fill, "slippage_bps", None),
+                    exit_reason=f"EVENT_REDUCE:{event_name}",
+                    leverage=getattr(pos, "leverage", None),
+                    trade_style=str(getattr(pos, "trade_style", "scalp") or "scalp"),
+                )
 
             logger.info(
                 "[event_reducer] %s %s reduced %.4f→%.4f (%.0f%%) for %s",

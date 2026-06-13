@@ -245,7 +245,7 @@ bypass 를 유발)이 1개라도 있으면 그 아이디어를 `apply now`/`back
 | Phase 6 | data-driven self-evolution, threshold tuning, Bayesian/Bandit — **n≥50 paired net-R + Phase 4/5 검증 후만**(BLOCKED) |
 | Phase 7 | cleanup, docs/tooling, deferred API adoption, optional infra (DEFERRED) |
 
-> enforce 승격은 PHASE_STATUS 의 v3 게이트(cohort+engine n≥30, observe→enforce 2단, rollback flag)를 명시.
+> enforce 승격은 PHASE_STATUS 의 v3 게이트(cohort+engine n≥30, rollback flag)를 명시.
 
 ---
 

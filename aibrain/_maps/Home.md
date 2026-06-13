@@ -15,16 +15,16 @@ updated: 2026-06-06
 - [[Idea-Index]] — 아이디어 280개 자동 분류
 
 ## 📂 구조
-| 폴더 | 내용 |
-|---|---|
-| `state/backlog/` | 활성 작업 (AB-####, frontmatter 원자노트) |
-| `state/JOURNAL/` | 사이클 기록 (append-only) |
-| `state/MEMORY/` | 영속 기억 (cache) |
-| `knowledge/ideas/` | 아이디어 원자노트 (IMP-###) |
-| `knowledge/phases/` | Phase 보드 노트 |
-| `knowledge/architecture/` | 설계 노트 |
-| `_inbox/` | 미분류 임시 — 태그+링크 붙기 전 못 나감 |
-| `engine/` | 루프·정책·거버넌스 (불변 코어) |
+| 폴더                        | 내용                                |
+| ------------------------- | --------------------------------- |
+| `state/backlog/`          | 활성 작업 (AB-####, frontmatter 원자노트) |
+| `state/JOURNAL/`          | 사이클 기록 (append-only)              |
+| `state/MEMORY/`           | 영속 기억 (cache)                     |
+| `knowledge/ideas/`        | 아이디어 원자노트 (IMP-###)               |
+| `knowledge/phases/`       | Phase 보드 노트                       |
+| `knowledge/architecture/` | 설계 노트                             |
+| `_inbox/`                 | 미분류 임시 — 태그+링크 붙기 전 못 나감          |
+| `engine/`                 | 루프·정책·거버넌스 (불변 코어)                |
 
 ## ⚙️ 작동 규칙 (anti-burial)
 1. **새 아이디어** → `_inbox/`에 던지고, 태그·phase·impact 붙으면 `knowledge/ideas/`로.

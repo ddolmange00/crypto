@@ -72,6 +72,7 @@ _KNOWN_ENGINES: tuple[str, ...] = (
     "LiquidationRecover",
     "LiquidityGap",
     "LongShortRatioExtreme",
+    "LongShortRatioFlatFunding",
     "MTFConfluenceSwing",
     "MaxPainPin",
     "MomentumBurst",
@@ -91,6 +92,12 @@ _KNOWN_ENGINES: tuple[str, ...] = (
     "VolatilityContraction",
     "WyckoffSpring",
     "WyckoffUTAD",
+    # Phase 5 (2026-06-13 재설계) — 차트패턴 엔진(default-OFF, 1개씩 활성)
+    "DoubleBottom", "DoubleTop", "HeadAndShoulders", "InverseHeadAndShoulders",
+    "AscendingTriangle", "DescendingTriangle", "SymmetricalTriangle",
+    "RangeBreakout", "BullFlag", "BearFlag", "RisingWedge", "FallingWedge", "CupAndHandle",
+    # Phase 6 (2026-06-13) — zone scenario-timed 진입(별도 cohort, learning 비오염)
+    "ZoneScenario",
 )
 
 # 알려진 트리거 이벤트 (IMP-203 §A)

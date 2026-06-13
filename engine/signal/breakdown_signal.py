@@ -65,6 +65,21 @@ def _breakdown_funding_gate_mode() -> str:
     return v if v in ("current", "doc_intent", "off") else "current"
 
 
+def _breakdown_orderly_gate_mode() -> str:
+    """Breakdown 숏 'orderly approach' 수술적 게이트 모드 (Phase 4, 2026-06-13 재설계, D2).
+
+    panic 으로 저항에 접근한 숏(=breakout 추격 FOMO)만 차단해 −EV 부분을 제거하되, orderly 숏·
+    capitulation 정렬숏은 보존(narrow 수술 — 완전 OFF 아님, win50% 보존). 근거=resistance_reject_study
+    (panic 저항접근 → breakout 69%). 판정=approach_character thesis_aligned 실증분류(직관 아님, 0-A).
+
+    - ``off`` (코드 기본): 게이트 없음 = byte-identical parity(테스트/롤백).
+    - ``enforce``: character=='panic' ∧ thesis_aligned is False(숏 반대 예측) 진입 차단.
+    접근성격 자체는 이미 entry_decisions 에 observe 기록(B5) → 본 게이트는 그 실증분류의 enforce.
+    .env CRYPTO_BREAKDOWN_ORDERLY_GATE_MODE=enforce 로 활성(대표님 D2 결정). rollback=off."""
+    v = os.environ.get("CRYPTO_BREAKDOWN_ORDERLY_GATE_MODE", "off").strip().lower()
+    return v if v in ("off", "enforce") else "off"
+
+
 class BreakdownSignalEngine:
     """Short breakdown signal for BTC/ETH/SOL/XRP futures."""
 
@@ -164,6 +179,20 @@ class BreakdownSignalEngine:
         short_quality = eval_short_setup_quality(snapshot.candles_15m, last.close)
         if not short_quality["healthy"] and not short_quality["candles"]:
             return None
+
+        # 7-b. Phase 4 (재설계, D2 — Breakdown 수술적 수정): panic 으로 저항에 접근한 숏
+        # (=breakout 추격 FOMO)만 차단. orderly 숏·capitulation 정렬숏은 보존(narrow). 근거=
+        # resistance_reject_study(panic 저항접근 → breakout 69%). 판정=approach_character 실증분류.
+        # off(기본)=parity, .env=enforce(D2 결정). 접근성격은 이미 entry ctx observe(B5).
+        if _breakdown_orderly_gate_mode() == "enforce":
+            try:
+                from engine.analysis.approach_character import classify_approach_character
+                _ac = classify_approach_character(snapshot, "short")
+                if (_ac is not None and _ac.get("character") == "panic"
+                        and _ac.get("thesis_aligned") is False):
+                    return None  # panic → 숏 반대(breakout) 예측 = FOMO 차단
+            except Exception:  # noqa: BLE001 — 게이트 실패 시 통과(매매 우선)
+                pass
 
         # 8. 1d EMA(20) 방향성 필터 — 진입 차단 없이 점수만 조정
         base_score = analysis.score

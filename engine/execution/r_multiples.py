@@ -69,6 +69,27 @@ def execution_r(position: Any, mark: float) -> Optional[float]:
     return _r_from(avg_entry, initial_sl, mark, _side_str(position))
 
 
+def favorable_r(position: Any, mark: float) -> Optional[float]:
+    """MFE proxy R (미실현 우호이동 / 초기리스크). pre_tp_profit_trail·stop_tighten_guard 공용 SSOT.
+
+    ⚠️ execution_r 과 의도적 차이(기존 inline _favorable_r 동작 정확 보존 — R3 dedup, _r_from 통일 아님):
+      ① initial_stop_loss 부재 시 현 stop_loss 폴백(execution_r 은 폴백 없음).
+      ② risk = abs(entry − sl) + entry>0 가드만(_r_from 의 signed-risk·mark/sl≤0 strict reject 아님).
+    즉 2개 verbatim copy 를 한 곳으로 모으되 edge 동작은 inline 그대로(byte-identical).
+    """
+    entry = getattr(position, "entry_price", None)
+    init_sl = getattr(position, "initial_stop_loss", None) or getattr(position, "stop_loss", None)
+    try:
+        entry = float(entry); init_sl = float(init_sl); mark = float(mark)
+    except (TypeError, ValueError):
+        return None
+    risk = abs(entry - init_sl)
+    if risk <= 0 or entry <= 0:
+        return None
+    fav = (mark - entry) if _side_str(position) == "LONG" else (entry - mark)
+    return fav / risk
+
+
 def r_snapshot(position: Any, mark: float) -> dict:
     """레코드용 dual-R 스냅샷 (naked r_multiple 금지 — 항상 basis 동반)."""
     s = strategy_r(position, mark)
@@ -83,4 +104,4 @@ def r_snapshot(position: Any, mark: float) -> dict:
     }
 
 
-__all__ = ["strategy_r", "execution_r", "r_snapshot", "R_BASIS_VERSION"]
+__all__ = ["strategy_r", "execution_r", "favorable_r", "r_snapshot", "R_BASIS_VERSION"]

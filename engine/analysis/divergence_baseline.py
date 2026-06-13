@@ -119,11 +119,8 @@ class DivergenceBaselineProvider:
             self._dirty = False
             self._since_flush = 0
         try:
-            os.makedirs(os.path.dirname(self._path), exist_ok=True)
-            tmp = self._path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(snapshot, f)
-            os.replace(tmp, self._path)
+            from engine.common.atomic_io import atomic_write_json  # R1-4 SSOT (ensure_ascii=True 보존)
+            atomic_write_json(self._path, snapshot, indent=None, ensure_ascii=True)
             return True
         except OSError:
             with _LOCK:

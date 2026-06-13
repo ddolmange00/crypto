@@ -230,8 +230,12 @@ def run_once(
         wyckoff_utad_engine,      # Wyckoff UTAD — swing high 거짓 돌파 숏
         fvg_engine,               # ICT Fair Value Gap mid-revisit (양방향, day-style)
     ]
-    # AlBrooks 2차 진입 메타 wrapper — 모든 base 엔진을 inner로 사용
-    second_entry_engine.attach_inner_engines(_base_engines)
+    # AlBrooks 2차 진입 메타 wrapper — 모든 base 엔진을 inner로 사용.
+    # Phase 4 (Codex S2): inner 엔진도 정비 lifecycle 반영(bot.py 와 일관 — 정비OFF 엔진이
+    # 2차진입 inner 소스로 우회 참조 차단). 기본 lifecycle=parity.
+    from engine.signal.engine_registry import active_subset as _active_subset_inner
+    _inner_engines, _ = _active_subset_inner(_base_engines)
+    second_entry_engine.attach_inner_engines(_inner_engines)
     _engines = _base_engines + [second_entry_engine]
 
     # 세션 컨텍스트 — run_once 진입 시 한 번만 계산 (스캔 루프와 달리 BLOCKED여도 계속 진행)
@@ -241,9 +245,23 @@ def run_once(
     except Exception:  # noqa: BLE001
         _session_ctx = None
 
+    # Phase 2 (2026-06-13 재설계): --once 도 엔진 정비 lifecycle 을 라이브 스캔과 일관 적용
+    # (engine_registry.active_subset 공용). 기본 lifecycle=parity. DISABLED_MAINTENANCE 만 제외.
+    from engine.signal.engine_registry import active_subset
+    _active_engines, _excluded = active_subset(_engines)
+    if _excluded:
+        print(f"[engine_lifecycle] 정비중 제외: {', '.join(_excluded)}")
+
     for snapshot in snapshots:
-        candidates = [e.evaluate(snapshot) for e in _engines]
+        candidates = [e.evaluate(snapshot) for e in _active_engines]
         candidates = [s for s in candidates if s is not None]
+        # Phase 4 (재설계, Codex S1): shadow-only(EXPERIMENTAL/AUTO_SUPPRESSED) 엔진 신호는 --once 도
+        # 실행 제외(bot.py 라이브와 일관 — 기본 lifecycle=parity). shadow 기록은 라이브 경로 전담.
+        try:
+            from engine.signal.engine_registry import partition_shadow
+            candidates, _shadow = partition_shadow(candidates)
+        except Exception:  # noqa: BLE001 — 분리 실패 시 원본 그대로(매매 우선)
+            pass
         if not candidates:
             continue
         signal = max(candidates, key=lambda s: s.analysis_score)
@@ -261,6 +279,11 @@ def run_once(
             daily_pnl=ctx_update.get("daily_pnl", 0.0),
             consecutive_losses=ctx_update.get("consecutive_losses", 0),
         )
+        # Phase 6 overhaul (Codex S1): zone-style 면 --once 도 즉시진입 OFF(진입 단일화=zone). bot 과 일관.
+        from engine.execution.trading_style import is_zone_style as _is_zone_once
+        if _is_zone_once():
+            print(f"[zone-style] {signal.symbol} 즉시진입 skip(--once) → zone watcher 경유 진입")
+            continue
         report = executor.execute_signal(signal, context, session=_session_ctx, snapshot=snapshot)
         executions.append(report)
         if report.status in {"filled", "partially_filled"}:

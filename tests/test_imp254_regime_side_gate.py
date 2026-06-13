@@ -100,14 +100,16 @@ def test_flag_default_on(monkeypatch):
 
 
 # 10. executor 배선 검증 — regime_side_gate 가 grade gate 앞에서 호출되고 effective_score 사용
+#     (R2-B 2026-06-13: gate 가 _apply_regime_side_gate 로 추출됨 — 호출 배선 + 메서드 내부로 검증).
 def test_executor_wires_regime_side_before_grade():
     from engine.execution import executor as _ex
     src = inspect.getsource(_ex.Executor._execute_signal_locked)
-    assert "regime_side_gate" in src
-    assert "side_permission_blocked" in src
+    # R2-B: regime_side gate 호출이 grade 앞에 배선되고 effective gate_score 를 grade 로 전달
+    assert "_apply_regime_side_gate" in src
     assert "_gate_score" in src
-    # classify_grade 가 raw 가 아니라 _gate_score(effective) 를 받는지
-    assert "classify_grade(\n            int(round(_gate_score))" in src or "int(round(_gate_score))" in src
-    # journal reason 분리
-    assert '"block_layer": "setup_quality"' in src
-    assert '"block_layer": "regime_side"' in src
+    assert "int(round(_gate_score))" in src   # classify_grade 가 raw 아닌 effective score 받음
+    assert '"block_layer": "setup_quality"' in src   # setup_quality 는 아직 인라인
+    # gate 내부 로직은 추출 메서드에 보존(side_permission_blocked + regime_side block_layer)
+    gate_src = inspect.getsource(_ex.Executor._apply_regime_side_gate)
+    assert "side_permission_blocked" in gate_src
+    assert '"block_layer": "regime_side"' in gate_src

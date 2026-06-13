@@ -48,6 +48,7 @@ _ENGINE_PROFILE = {
     # 역추세/평균회귀 — 가장 타이트
     "FundingContrarian": (1.5, 0.4),
     "LongShortRatioExtreme": (1.5, 0.4),
+    "LongShortRatioFlatFunding": (1.5, 0.4),  # Phase 4 포켓 — 원본 LSR 동일 청산 프로필(Codex S1)
     "CrowdedSqueeze": (1.5, 0.4),
     "KeltnerRSI": (1.5, 0.5),
 }
@@ -80,7 +81,8 @@ def resolve_chandelier_mult(engine_name: str, trade_style, default: float) -> fl
 # TP 상향(연장) 금지 엔진 — 역추세/평균회귀/초단타는 추세타기 대상 아님(GPT-Pro). 연장하면
 # 평균회귀 thesis 와 충돌(가격이 곧 되돌아옴). 추세형만 TP2 연장 허용.
 _TP_EXTEND_DENY = frozenset({
-    "FundingContrarian", "LongShortRatioExtreme", "CrowdedSqueeze", "KeltnerRSI",
+    "FundingContrarian", "LongShortRatioExtreme", "LongShortRatioFlatFunding",
+    "CrowdedSqueeze", "KeltnerRSI",
     "CounterScalp", "ScalpRevert", "Scalp1m", "Scalp1mAlma", "Scalp3m",
     "Tier1FundingCliff", "Tier1OBIExtreme", "Tier1LiquidationReentry",
 })

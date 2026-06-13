@@ -99,12 +99,10 @@ def load_state(path: Optional[Path] = None) -> SchedulerState:
 
 def save_state(state: SchedulerState, path: Optional[Path] = None) -> None:
     p = path or _STATE_PATH
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = str(p) + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"last_daily_date": state.last_daily_date,
-                   "last_weekly_label": state.last_weekly_label}, f)
-    os.replace(tmp, str(p))
+    from engine.common.atomic_io import atomic_write_json  # R1-4 SSOT (ensure_ascii=True 보존)
+    atomic_write_json(p, {"last_daily_date": state.last_daily_date,
+                          "last_weekly_label": state.last_weekly_label},
+                      indent=None, ensure_ascii=True)
 
 
 # ── 사이클 (실제 Loop A / Loop C 호출) ────────────────────────────────────────

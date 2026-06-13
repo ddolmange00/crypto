@@ -36,6 +36,18 @@ from engine.risk.kill_switch import should_block_exit, protective_exit_carveout_
 logger = logging.getLogger(__name__)
 
 
+def _max_loss_r_cap():
+    """Phase 6 MAX_LOSS_R 백스톱 cap(절대 R). env CRYPTO_MAX_LOSS_R_CAP 양수면 활성, 아니면 None(OFF)."""
+    raw = os.getenv("CRYPTO_MAX_LOSS_R_CAP", "").strip()
+    if not raw:
+        return None
+    try:
+        v = float(raw)
+        return v if v > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
 def _position_style(position) -> str:
     style = getattr(position, "trade_style", "scalp") or "scalp"
     return str(getattr(style, "value", style) or "scalp")
@@ -272,6 +284,25 @@ class PositionMonitor:
                 mark = mark_prices.get(symbol)
                 if mark is None or mark <= 0:
                     continue
+
+                # ── Phase 6 (2026-06-13 재설계): MAX_LOSS_R 백스톱 (최우선) ──────────
+                # SL 가격과 *독립*한 절대 R-cap. _fav_r ≤ -cap 이면 강제 protective 청산(파산선 사수).
+                # ⚠️ should_block_exit() *위*에 둬서 ALL_BLOCK 에서도 동작(protective_sl=True →
+                # F3 carve-out 으로 risk gate 면제). Codex S1: 기존엔 should_block_exit continue 아래라
+                # ALL_BLOCK+SL미hit 시 미발화였음. default OFF(미설정)=parity. testnet 튐 고려 cap 보수적.
+                _ml_cap = _max_loss_r_cap()
+                if _ml_cap is not None:
+                    try:
+                        from engine.execution.breakeven_r import compute_r_multiple as _mlr_crm
+                        _ml_fav = _mlr_crm(position, mark)
+                    except Exception:  # noqa: BLE001
+                        _ml_fav = None
+                    if _ml_fav is not None and _ml_fav <= -_ml_cap:
+                        if self._close_full(symbol, position, mark,
+                                            exit_reason="max_loss_r_backstop", protective_sl=True):
+                            logger.warning("[max_loss_r] %s 강제청산 fav_r=%.2f ≤ -%.2f",
+                                           symbol, _ml_fav, _ml_cap)
+                            continue
 
                 # ALL_BLOCK 모드에서는 자동 청산도 차단 (entry_only는 청산 허용)
                 if should_block_exit():

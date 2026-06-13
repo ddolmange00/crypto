@@ -31,6 +31,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from typing import List, Optional
@@ -202,12 +203,20 @@ def compute_kelly_size(
             wr = float(win_rate); aw = float(avg_win_r); al = float(avg_loss_r)
         except (TypeError, ValueError):
             wr = aw = al = float("nan")
-        if 0.0 <= wr <= 1.0 and aw > 0 and al > 0:
+        # 유한성 가드(Codex S1): aw=inf → full_kelly=nan(risk_pct nan, [0,cap] 위반),
+        # al=inf → b=0 ZeroDivisionError. non-finite metrics 는 invalid → fallback 으로 보냄.
+        if (math.isfinite(wr) and math.isfinite(aw) and math.isfinite(al)
+                and 0.0 <= wr <= 1.0 and aw > 0 and al > 0):
             b = aw / al
             q = 1.0 - wr
             full_k = (b * wr - q) / b
             p = wr
-            used_n = int(sample_size) if sample_size is not None else min_sample
+            # sample_size 계약은 Optional[int] 이나 inf/nan/str 오입력 시 int() crash(Codex S2)
+            # → 방어적으로 min_sample 폴백(type-contract 밖 입력에도 무중단).
+            try:
+                used_n = int(sample_size) if sample_size is not None else min_sample
+            except (TypeError, ValueError, OverflowError):
+                used_n = min_sample
         else:
             return KellySizeResult(
                 risk_pct=fb, fraction_applied=frac,
@@ -219,7 +228,15 @@ def compute_kelly_size(
 
     # ─── 경로 2: pnl_r_history
     elif pnl_r_history is not None:
-        n = len(pnl_r_history)
+        # 유한성 가드(Codex S1, live path): non-finite/비수치 원소(inf/nan/str)는
+        # _kelly_from_pnl_r 에서 risk_pct=nan 또는 ZeroDivisionError 유발. 손상 원소만
+        # 제거하고 정제 리스트로 산정(전체 무효화 대신 데이터 보존 — 정제 후 표본부족이면
+        # 아래 min_sample 분기가 fallback 처리). 전부 유한이면 clean==원본 = byte-identical.
+        clean_history = [
+            r for r in pnl_r_history
+            if isinstance(r, (int, float)) and not isinstance(r, bool) and math.isfinite(r)
+        ]
+        n = len(clean_history)
         if n < min_sample:
             return KellySizeResult(
                 risk_pct=fb, fraction_applied=frac,
@@ -227,7 +244,7 @@ def compute_kelly_size(
                 win_rate=None, payoff_ratio=None,
                 reason=f"sample {n} < min {min_sample} → fallback", used_fallback=True,
             )
-        full_k, p, b = _kelly_from_pnl_r(list(pnl_r_history))
+        full_k, p, b = _kelly_from_pnl_r(list(clean_history))
         used_n = n
         if full_k is None:
             # IMP-347 (Codex S1): full_k=None 은 (a) 승리 0건 또는 (b) 손실 0건.
@@ -235,7 +252,7 @@ def compute_kelly_size(
             # 이 아니라 **no entry(0%)**. (fallback 은 "데이터 부족"용이지 "검증된 손실"용 아님.
             # net-R 전환으로 fee 후 전손 cohort 가 실재화되며 이 경로가 도달가능해짐.)
             # 손실 0건(전부 승리, payoff 미정의)은 사이즈 산정 불가 → 보수적 fallback 유지.
-            has_win = any(r > 0 for r in pnl_r_history)
+            has_win = any(r > 0 for r in clean_history)
             if not has_win:
                 return KellySizeResult(
                     risk_pct=0.0, fraction_applied=frac,

@@ -25,6 +25,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+from engine.common.atomic_io import atomic_write_json  # R1-4: atomic write SSOT
+
 logger = logging.getLogger("crypto.engine.signal.engine_params_store")
 
 
@@ -90,10 +92,7 @@ def save_engine_params(
         "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "meta": meta or {},
     }
-    tmp = str(p) + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2, sort_keys=True)
-    os.replace(tmp, str(p))
+    atomic_write_json(p, payload, indent=2, sort_keys=True)  # R1-4 SSOT (mkdir+tmp+replace 동일)
 
 
 def get_override(key: str) -> Optional[Any]:

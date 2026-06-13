@@ -571,7 +571,7 @@ CRYPTO_LSR_PERCENTILE_ENABLED=1               # MarketSnapshot.long_short_ratio_
                                              # n>=30 + /codex-quant 후. analyzer=scripts/analyze_lsr_threshold.py.
                                              # =0 이면 long_short_ratio_pct=None(byte-identical 기존동작).
 
-# R4-② (2026-06-11) — macro regime 히스테리시스(dwell 평활, observe-first)
+# R4-② (2026-06-11) — macro regime 히스테리시스(dwell 평활)
 CRYPTO_MACRO_REGIME_HYSTERESIS_MIN=0          # dwell-time(분). default 0=OFF=byte-identical(원시 라벨).
                                              # 근본: 원시 _classify_risk_regime(macro_bias.py)이 hard-
                                              # threshold(VIX≥25·SPX≤-1%)라 입력 경계진동 시 OFF↔NEUTRAL↔ON
@@ -603,7 +603,7 @@ CRYPTO_PRE_TP_TRAIL_DEFER_GIVEBACK_R=0.5      # peak 대비 되돌림 허용(초
 # (정합성 동시수정) load_recent_responses(LLM 작업기억 history)가 이제 executed=False(observe) 행 제외
 # — *_OBSERVE counterfactual 이 'RECENT DECISION HISTORY'로 새던 누설 차단(기존 PRE_TP_GIVEBACK_OBSERVE 포함).
 
-# 뉴스 매매 통합 (2026-06-09, WORK_news_trading_integration, observe-first) — session_0830
+# 뉴스 매매 통합 (2026-06-09, WORK_news_trading_integration) — session_0830
 CRYPTO_NEWS_FEED_ENABLED=0            # N1: LiveMarketDataClient.get_snapshot 이 news_feed.get_recent_news_cached
                                      # (전역 pool 1회 fetch+심볼필터, TTL, fail-soft)로 snapshot.news(as_dict
                                      # tuple) 채움 → 진입 컨텍스트(engine_profile)에 decision_id 와 기록(회고
@@ -619,7 +619,7 @@ CRYPTO_AINC_NEWS_CONTEXT_ENABLED=0   # N2(codex_required): 관리 LLM 프롬프�
                                      # 회고(M4) 채점 후 근거+Codex+승인 시에만 enforce. =0 byte-identical.
 CRYPTO_AINC_NEWS_LIMIT=5             # 관리 프롬프트에 실을 뉴스 건수.
 
-# AB-0025 (2026-06-09, codex_required) — 뉴스 high-severity → scenario force-refresh 트리거 (observe-first).
+# AB-0025 (2026-06-09, codex_required) — 뉴스 high-severity → scenario force-refresh 트리거.
 # IMP-375 G-FORCEREFRESH 의 뉴스 갭: AB-0021(급변/구조전환 force-refresh)에 뉴스 경로 연결.
 CRYPTO_NEWS_FORCE_REFRESH_MODE=observe   # off|observe|enforce (default observe). _run_scan_once_impl 가
                                      # _ingest_news_gate 직후 _maybe_news_force_refresh(snapshots,settings) 호출.

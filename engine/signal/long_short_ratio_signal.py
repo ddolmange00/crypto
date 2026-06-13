@@ -151,3 +151,36 @@ class LongShortRatioExtremeEngine:
             )
 
         return None
+
+
+class LongShortRatioFlatFundingEngine:
+    """LSR 극단 × **funding_flat** = LSR 의 유일 +EV 포켓만 발화 (Phase 4, 2026-06-13 재설계).
+
+    근거(engine_eligibility §2-2): LSR 전체는 −EV(−5.28R/n20)지만 유일한 +EV 셀 =
+    ``LongShortRatioExtreme × funding_flat`` (+0.010R, n=11, win 54.5%). 원본 LSR 을 정비OFF
+    하면 이 포켓까지 죽으므로(대표님 D2), 포켓만 별도 엔진으로 *추출·보존*한다.
+
+    구현: 기존 LongShortRatioExtremeEngine 로직을 *그대로 재사용*(중복 아님) + funding_flat
+    게이트 추가 + 별도 논리명 'LongShortRatioFlatFunding'(독립 lifecycle/attribution).
+    funding_flat 경계 = regime_classifier.funding_sign 정본(±0.00005, eligibility 버킷과 동일).
+    funding 미가용(None)→'?'→미발화(가짜 포켓 차단).
+    """
+
+    engine_name = "LongShortRatioFlatFunding"
+
+    def __init__(self) -> None:
+        self._base = LongShortRatioExtremeEngine()
+
+    def evaluate(self, snapshot: MarketSnapshot) -> Optional[TradeSignal]:
+        from engine.analysis.regime_classifier import funding_sign
+        if funding_sign(getattr(snapshot, "funding_rate", None)) != "flat":
+            return None  # +EV 포켓(funding_flat) 아님 → 미발화
+        sig = self._base.evaluate(snapshot)
+        if sig is None:
+            return None
+        import dataclasses
+        return dataclasses.replace(
+            sig,
+            engine_name="LongShortRatioFlatFunding",
+            reason=sig.reason + "; funding_flat pocket(+EV)",
+        )

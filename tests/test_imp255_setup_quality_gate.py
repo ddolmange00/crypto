@@ -107,9 +107,11 @@ def test_flag_default_on(monkeypatch):
 
 
 def test_executor_wires_setup_quality():
+    # R2-B (2026-06-13): setup_quality gate 가 _apply_setup_quality_gate 로 추출 — 호출 배선 + 메서드 내부 검증.
     from engine.execution import executor as ex
     src = inspect.getsource(ex.Executor._execute_signal_locked)
-    assert "setup_quality_gate" in src
-    assert '"block_layer": "setup_quality_v2"' in src
+    assert "_apply_setup_quality_gate" in src              # 호출 배선
     assert "_q_cutoff" in src
-    assert "entry_score_min=int(round(_q_cutoff))" in src
+    assert "entry_score_min=int(round(_q_cutoff))" in src  # q_cutoff downstream 사용
+    gate_src = inspect.getsource(ex.Executor._apply_setup_quality_gate)
+    assert '"block_layer": "setup_quality_v2"' in gate_src

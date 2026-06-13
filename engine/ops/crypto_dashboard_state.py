@@ -1334,6 +1334,7 @@ def load_crypto_data(
     _engine_enable_flags = tuple(flag for flag, _cls in _CRYPTO_OPTIONAL_ENGINE_FLAGS) + (
         "CRYPTO_HTF_SWING_FAILURE_ENABLED",   # HTFSwingFailureEngine (bot.py)
         "CRYPTO_LONG_SHORT_RATIO_ENABLED",    # LongShortRatioExtremeEngine
+        "CRYPTO_LSR_FLAT_FUNDING_ENABLED",    # LongShortRatioFlatFundingEngine (Phase 4 포켓)
         "CRYPTO_FEAR_GREED_ENABLED",          # FearGreedExtremeEngine
         "CRYPTO_MTF_SWING_ENABLED",           # MTFConfluenceSwingSignal
     )
@@ -2862,6 +2863,225 @@ def build_edge_observe(data_dir: str = "data") -> Dict[str, Any]:
     return out
 
 
+def _eqs_gauge(rr: Any) -> Optional[int]:
+    """RR → 0~100 게이지(표시 전용). 밴드 경계 = SEQ 결정경계(1.0/1.3/2.0) = grade 밴드와 정합."""
+    if rr is None:
+        return None
+    try:
+        rr = float(rr)
+    except (TypeError, ValueError):
+        return None
+    if rr < 1.0:
+        return max(0, round(rr / 1.0 * 40))            # poor 0-40
+    if rr < 1.3:
+        return round(40 + (rr - 1.0) / 0.3 * 15)        # weak 40-55
+    if rr < 2.0:
+        return round(55 + (rr - 1.3) / 0.7 * 25)        # fair 55-80
+    return min(100, round(80 + (rr - 2.0) / 2.0 * 20))  # good 80-100
+
+
+def _panel_action(scenario: Any, grade: Any) -> str:
+    """시나리오 × 자리품질 → 표시용 추천 액션 (observe 합성, 매매 게이트 아님)."""
+    if scenario == "C_break":
+        return "AVOID"
+    if scenario == "B_sweep":
+        return "WAIT SWEEP"
+    if scenario == "A_hold":
+        return "ENTER (zone)" if grade in ("good", "fair") else "WAIT RETEST"
+    return "WATCH"
+
+
+def _btc_bias(conf: Any) -> Optional[Dict[str, Any]]:
+    """btc_trend_confidence[-1,+1] → {dir, pct} (표시용 BTC 강세/약세 압축)."""
+    if conf is None:
+        return None
+    try:
+        c = float(conf)
+    except (TypeError, ValueError):
+        return None
+    pct = round(abs(c) * 100)
+    if c > 0.05:
+        return {"dir": "bull", "pct": pct}
+    if c < -0.05:
+        return {"dir": "bear", "pct": pct}
+    return {"dir": "neutral", "pct": pct}
+
+
+def _zone_progress(current: Any, enter1: Any, enter2: Any) -> Optional[int]:
+    """현재가가 진입 zone[enter1,enter2] 의 어디인가(0~100%). zone 밖이면 0 또는 100 clamp."""
+    try:
+        c, e1, e2 = float(current), float(enter1), float(enter2)
+    except (TypeError, ValueError):
+        return None
+    lo, hi = min(e1, e2), max(e1, e2)
+    if hi <= lo:
+        return None
+    return max(0, min(100, round((c - lo) / (hi - lo) * 100)))
+
+
+def _entry_status(current: Any, enter1: Any, enter2: Any) -> str:
+    """진입 zone 도달 여부 → WAIT ENTRY(아직) / IN ZONE(도달, 진입 후보)."""
+    try:
+        c, e1, e2 = float(current), float(enter1), float(enter2)
+    except (TypeError, ValueError):
+        return "—"
+    lo, hi = min(e1, e2), max(e1, e2)
+    return "IN ZONE" if lo <= c <= hi else "WAIT ENTRY"
+
+
+def _hold_label(approaching: Any) -> str:
+    """approach 방향 → A 시나리오의 의미('HOLD' 모호 해소)."""
+    a = str(approaching or "").lower()
+    if a == "support":
+        return "지지 유지"
+    if a == "resistance":
+        return "저항 거부"
+    return "구조 유지"
+
+
+def _thesis(row: Dict[str, Any], btc_bias: Optional[Dict[str, Any]]) -> list:
+    """관측 신호 → 서술형 진입 논거(실제 수치). '왜/어디서/언제' 를 사람 언어로."""
+    out = []
+    appr = str(row.get("approaching") or "").lower()
+    char = str(row.get("appr_character") or "")
+    if appr in ("support", "resistance"):
+        where = "지지" if appr == "support" else "저항"
+        chk = {"orderly": "질서접근", "panic": "패닉접근"}.get(char, "")
+        out.append(f"{where} 근처{(' ('+chk+')') if chk else ''}")
+    if btc_bias:
+        out.append(f"BTC {'약세' if btc_bias['dir']=='bear' else ('강세' if btc_bias['dir']=='bull' else '중립')} {btc_bias['pct']}%")
+    if row.get("liq_trap_in_path") is not None:
+        out.append("청산자석 경로상(sweep 위험)" if row["liq_trap_in_path"] else "청산자석 경로밖")
+    if row.get("mss_aligned"):
+        out.append("구조전환(MSS) 정렬")
+    rr = row.get("eqs_rr")
+    if rr is not None:
+        out.append(f"RR {rr}")
+    return out
+
+
+def _panel_reason(row: Dict[str, Any]) -> list:
+    """관측 신호 → ✓/✗ 체크리스트('왜' 이 판단인가). 각 항목은 실제 기록된 boolean 근거."""
+    out = []
+    if row.get("mss_aligned") is not None:
+        out.append({"label": "MSS 정렬", "ok": bool(row["mss_aligned"])})
+    if row.get("scenario_dominant"):
+        out.append({"label": "지지/거부 우세", "ok": row["scenario_dominant"] == "A_hold"})
+    if row.get("liq_trap_in_path") is not None:
+        out.append({"label": "청산자석 경로밖", "ok": not row["liq_trap_in_path"]})
+    if row.get("eqs_grade"):
+        out.append({"label": "자리품질 양호", "ok": row["eqs_grade"] in ("good", "fair")})
+    if row.get("btc_thesis_aligned") is not None:
+        out.append({"label": "BTC 정렬", "ok": bool(row["btc_thesis_aligned"])})
+    return out
+
+
+def build_observe_panel(data_dir: str = "data", tail: int = 800) -> Dict[str, Any]:
+    """진입 '생각 과정' 패널 (Phase E, 2026-06-13) — 최근 entry_decisions 의 observe 신호 집계.
+
+    blueprint §0 대시보드: A/B/C 시나리오·EQS·Liquidity Trap·MSS·BTC 멀티-TF 추세를 한 패널로 surface
+    (대표님 "왜 들고/진입하는지 보이게"). 순수 read-only(파일 없으면 빈 패널, fail-soft). 행동 무관 —
+    V3 dashboard.app 가 렌더. 모든 신호는 observe(소비자 0) → 표시는 측정 가시화지 매매 결정 아님.
+    """
+    empty = {
+        "n": 0, "scenario": {}, "scenario_pct": {}, "eqs_grade": {}, "eqs_good_count": 0,
+        "liq_trap_in_path_rate": None, "mss_aligned_rate": None, "by_symbol": [],
+        "note": "데이터 누적 대기",
+    }
+    path = Path(data_dir) / "entry_decisions.jsonl"
+    if not path.exists():
+        return empty
+    try:
+        lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()[-tail:]
+    except OSError:
+        return empty
+    rows = []
+    for ln in lines:
+        try:
+            rows.append(json.loads(ln))
+        except (json.JSONDecodeError, ValueError):
+            continue
+    if not rows:
+        return empty
+
+    from collections import Counter, defaultdict
+    scen = Counter()
+    grade = Counter()
+    trap_in = trap_tot = 0
+    mss_al = mss_tot = 0
+    per_sym: Dict[str, dict] = {}
+    for r in rows:
+        ctx = r.get("context") or {}
+        sym = str(r.get("symbol") or "?")
+        if ctx.get("scenario_dominant") is not None:
+            scen[str(ctx["scenario_dominant"])] += 1
+        if ctx.get("eqs_grade") is not None:
+            grade[str(ctx["eqs_grade"])] += 1
+        if ctx.get("liq_trap_in_path") is not None:
+            trap_tot += 1
+            trap_in += 1 if ctx.get("liq_trap_in_path") else 0
+        if ctx.get("mss_aligned") is not None:
+            mss_tot += 1
+            mss_al += 1 if ctx.get("mss_aligned") else 0
+        # latest-per-symbol 관찰칸(가장 최근 결정 = 리스트 끝) — Trade Thesis 8단계 데이터
+        per_sym[sym] = {
+            "symbol": sym,
+            "side": r.get("side"),
+            "engine": r.get("chosen_engine"),            # 엔진 공개(왜 들어가나)
+            "trade_style": r.get("trade_style"),          # Style(어느 TF/스타일)
+            "grade": r.get("grade"),
+            "current": r.get("entry_price"),              # 최근 평가 시점가
+            "enter1": ctx.get("zs_enter1"),               # Entry Zone lo
+            "enter2": ctx.get("zs_enter2"),               # Entry Zone hi
+            "sl": ctx.get("zs_structural_sl") if ctx.get("zs_structural_sl") is not None else r.get("stop_loss"),
+            "tp1": ctx.get("zs_tp") if ctx.get("zs_tp") is not None else r.get("take_profit_1"),
+            "tp2": r.get("take_profit_2"),
+            "scenario_dominant": ctx.get("scenario_dominant"),
+            "scenario_p_hold": ctx.get("scenario_p_hold"),
+            "scenario_p_break": ctx.get("scenario_p_break"),
+            "scenario_sweep": ctx.get("scenario_sweep"),
+            "approaching": ctx.get("appr_approaching"),    # support/resistance → A 라벨
+            "appr_character": ctx.get("appr_character"),
+            "eqs_grade": ctx.get("eqs_grade"),
+            "eqs_rr": ctx.get("eqs_rr"),
+            "liq_trap_in_path": ctx.get("liq_trap_in_path"),
+            "mss_aligned": ctx.get("mss_aligned"),
+            "short_term_trend_align": ctx.get("short_term_trend_align_score"),
+            "htf_trend_align": ctx.get("htf_trend_align_score"),
+            "btc_trend_1h": ctx.get("btc_trend_1h"),
+            "btc_trend_4h": ctx.get("btc_trend_4h"),
+            "btc_trend_1d": ctx.get("btc_trend_1d"),
+            "btc_thesis_aligned": ctx.get("btc_thesis_aligned"),
+            "btc_trend_confidence": ctx.get("btc_trend_confidence"),
+        }
+    # 표시용 파생값 enrich(의사결정 순서: 시나리오→자리→액션→이유). 전부 grounded(직관 임계 없음).
+    for d in per_sym.values():
+        d["eqs_score"] = _eqs_gauge(d.get("eqs_rr"))
+        d["action"] = _panel_action(d.get("scenario_dominant"), d.get("eqs_grade"))
+        d["reason"] = _panel_reason(d)
+        bb = _btc_bias(d.get("btc_trend_confidence"))
+        d["btc_bias"] = bb
+        # Trade Thesis 파생: zone 진행률·진입상태·A 라벨·서술 논거
+        d["zone_progress"] = _zone_progress(d.get("current"), d.get("enter1"), d.get("enter2"))
+        d["status"] = _entry_status(d.get("current"), d.get("enter1"), d.get("enter2"))
+        d["hold_label"] = _hold_label(d.get("approaching"))
+        d["thesis"] = _thesis(d, bb)
+    scen_total = sum(scen.values())
+    scenario_pct = ({k: round(v / scen_total * 100) for k, v in scen.items()}
+                    if scen_total else {})
+    return {
+        "n": len(rows),
+        "scenario": dict(scen),
+        "scenario_pct": scenario_pct,            # 시장 레벨 시나리오 분포(%)
+        "eqs_grade": dict(grade),
+        "eqs_good_count": int(grade.get("good", 0)),
+        "liq_trap_in_path_rate": round(trap_in / trap_tot, 3) if trap_tot else None,
+        "mss_aligned_rate": round(mss_al / mss_tot, 3) if mss_tot else None,
+        "by_symbol": sorted(per_sym.values(), key=lambda d: str(d["symbol"])),
+        "note": "observe 측정 가시화 — 매매 결정 아님(enforce 는 cohort 후)",
+    }
+
+
 def build_crypto_dashboard_state(
     *,
     data_dir: str = "data",
@@ -2925,6 +3145,8 @@ def build_crypto_dashboard_state(
         "paired_ab": build_paired_ab(paths),
         # IMP-377: 신규 차별화 엣지 baseline 누적 + 구조편향 모니터(데이터 쌓이는 중 관측).
         "edge_observe": build_edge_observe(data_dir),
+        # Phase E (2026-06-13): 진입 '생각 과정' 패널(A/B/C 시나리오·EQS·Trap·MSS·BTC추세 가시화).
+        "observe_panel": build_observe_panel(data_dir),
     }
 
 

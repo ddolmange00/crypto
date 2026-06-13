@@ -36,6 +36,7 @@ _TREND_ENGINES = frozenset({
 # MR/reversal/contrarian 분류.
 _MR_ENGINES = frozenset({
     "CrowdedSqueeze", "KeltnerRSI", "FundingContrarian", "LongShortRatioExtreme",
+    "LongShortRatioFlatFunding",  # Phase 4 포켓 — 원본 LSR 동일 MR 분류(Codex S2)
     "FearGreedExtreme", "VWAPBandReversion", "SupportDipLong",
     "NakedPOCRevisit", "WyckoffSpring", "WyckoffUTAD", "HTFSwingFailure",
     "LiquidationRecover", "CVDDivergence", "BasisExtremeFade",

@@ -70,6 +70,27 @@ def _isolate_ai_native_proposal_staleness_in_tests(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_phase6_overhaul_flags_in_tests(monkeypatch):
+    """Phase 6 overhaul (2026-06-13) env 격리 — `.env` 의 매매 스타일 갈아엎기 플래그(zone-style/
+    scenario entry·execute/차트패턴 13/MAX_LOSS_R)가 import bot 의 load_dotenv(override=True) 로
+    os.environ 에 누출되면, default-off/parity 를 검증하는 단위테스트(test_scenario_queue/
+    test_bot_scenario_pass/test_zone_scenario/test_b1_b2_b3)가 깨진다. 테스트는 *코드 default*
+    (legacy·scenario off·차트 off)를 검증해야 하므로 격리. 실제 활성화 동작은 명시 setenv 테스트가 검증."""
+    for _k in (
+        "CRYPTO_TRADING_STYLE", "CRYPTO_SCENARIO_ENTRY_ENABLED", "CRYPTO_SCENARIO_EXECUTE_ENABLED",
+        "CRYPTO_MAX_LOSS_R_CAP",
+        "CRYPTO_CHART_DOUBLE_BOTTOM_ENABLED", "CRYPTO_CHART_DOUBLE_TOP_ENABLED",
+        "CRYPTO_CHART_HNS_ENABLED", "CRYPTO_CHART_INV_HNS_ENABLED",
+        "CRYPTO_CHART_ASC_TRIANGLE_ENABLED", "CRYPTO_CHART_DESC_TRIANGLE_ENABLED",
+        "CRYPTO_CHART_SYM_TRIANGLE_ENABLED", "CRYPTO_CHART_RANGE_BREAKOUT_ENABLED",
+        "CRYPTO_CHART_BULL_FLAG_ENABLED", "CRYPTO_CHART_BEAR_FLAG_ENABLED",
+        "CRYPTO_CHART_RISING_WEDGE_ENABLED", "CRYPTO_CHART_FALLING_WEDGE_ENABLED",
+        "CRYPTO_CHART_CUP_HANDLE_ENABLED",
+    ):
+        monkeypatch.delenv(_k, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_divergence_baseline(monkeypatch, tmp_path):
     """A5 (2026-06-07) — 괴리 baseline 영속 파일을 per-test tmp 로 격리 + 싱글톤 리셋.
 

@@ -227,6 +227,11 @@ _PROFILES: Dict[str, EngineProfile] = {
     # 롱숏비율 극단 fade — short=高LSR/long=低LSR.
     "LongShortRatioExtreme": EngineProfile("LongShortRatioExtreme", "scalp", "both",
         {"lsr_extreme": 1.0}),
+    # Phase 4 (2026-06-13): LSR funding_flat +EV 포켓 추출 엔진(원본 LSR 진입로직 위임 + funding_flat 게이트).
+    # key_conditions 는 원본 LSR 과 동일(lsr_extreme) — funding_flat 은 엔진 게이트지 setup-quality
+    # extractor 가 없어 profile 에 넣으면 미측정 skip(Codex S2). 게이트는 evaluate 가, 측정은 lsr_extreme.
+    "LongShortRatioFlatFunding": EngineProfile("LongShortRatioFlatFunding", "scalp", "both",
+        {"lsr_extreme": 1.0}),
     # 공포탐욕 극단 contrarian — long=공포≤20/short=탐욕≥80.
     "FearGreedExtreme": EngineProfile("FearGreedExtreme", "swing", "both",
         {"fear_greed_extreme": 1.0}),
@@ -301,7 +306,16 @@ _PROFILE_EXEMPT: frozenset = frozenset({
     "MaxPainPin",
     # IMP-377 A2 SpotPerpCVD (spot-perp taker CVD 괴리 동적 z fade) — 측정프로필 有(게이팅 EXEMPT).
     "SpotPerpCVD",
+    # Phase 5 차트패턴(2026-06-13, default-OFF) — setup-quality 는 패턴 geometry 자체(generic 추출기
+    # 미커버)라 EXEMPT. 발화 시 entry_factors 로 근거 제공. 1개씩 활성(forward cohort + codex 후).
+    "DoubleBottom", "DoubleTop", "HeadAndShoulders", "InverseHeadAndShoulders",
+    "AscendingTriangle", "DescendingTriangle", "SymmetricalTriangle",
+    "RangeBreakout", "BullFlag", "BearFlag", "RisingWedge", "FallingWedge", "CupAndHandle",
 })
+# 주: "ZoneScenario"(Phase 6 scenario-timed 진입 source 라벨)는 engine/signal 시그널 엔진이 아니라
+# engine/execution 실행층 라벨 → 시그널 엔진 _PROFILE_EXEMPT(signal-scan 대상)에 넣지 않는다
+# (test_exempt_entries_are_real_runtime_engines = signal-scan 대상만 허용). 학습/sl_basis 분리는
+# _KNOWN_ENGINES + SL_BASIS_BY_ENGINE 등록으로 충분(둘 다 superset 허용).
 
 
 def register_profile(profile: EngineProfile) -> None:
@@ -524,6 +538,107 @@ def _build_decision_context(
     except Exception:  # noqa: BLE001 — 맥락 산출 실패는 진입 결정 무관
         pass
 
+    # Phase 1 (2026-06-13, 매매시스템 재설계 §BTC다중TF) — 진입 심볼의 전 TF 추세 라벨 +
+    # HTF 정렬 스코어 observe. 대표님 미션 "각 TF별 추세 파악" 계측이자 BTC 다중TF 코어(Phase 3)의
+    # cohort 토대. trend_direction_from_candles(EMA 정배열, 봇 표준) 재사용 — 재계산 아님.
+    # 월봉(1mo)은 history<51(36봉)이라 단기 EMA(8/21)로 산출(정직 표기 — 50EMA 불가).
+    # ⚠️ 소프트 프라이어 *측정* 전용 — 어떤 진입결정·방향게이트·사이징도 이 키를 읽지 않음
+    #    (observe, byte-identical). 방향 게이트로 쓰는 것은 forward cohort + /codex-quant 후 별도.
+    # htf_trend_align_score ∈ [-4,+4] = {1h,4h,1d,1w} bullish(+1)/bearish(-1)/None(0) 합.
+    # rollback=CRYPTO_MTF_TREND_OBSERVE_ENABLED=0 → 신규 키 미기록(trend_1h/4h 만=기존 동작).
+    if os.getenv("CRYPTO_MTF_TREND_OBSERVE_ENABLED", "1").strip().lower() not in (
+        "0", "false", "no", "off", ""
+    ):
+        try:
+            from engine.analysis.technical import trend_direction_from_candles as _tdc
+            _tf_specs = (
+                ("trend_5m", "candles_5m", 20, 50),    # B1(2026-06-13): 분봉 단기추세 통합(Trend Layer 2층)
+                ("trend_3m", "candles_3m", 20, 50),
+                ("trend_1m", "candles_1m", 20, 50),
+                ("trend_15m", "candles_15m", 20, 50),
+                ("trend_30m", "candles_30m", 20, 50),
+                ("trend_1d", "candles_1d", 20, 50),
+                ("trend_1w", "candles_1w", 20, 50),
+                ("trend_1mo", "candles_1mo", 8, 21),  # 월봉 history<51 → 단기 EMA(정직 표기)
+            )
+            for _key, _attr, _fast, _slow in _tf_specs:
+                _cs = _g(_attr) or ()
+                ctx[_key] = _tdc(_cs, fast=_fast, slow=_slow) if len(_cs) >= _slow else None
+            _align = 0
+            for _t in (ctx.get("trend_1h"), ctx.get("trend_4h"),
+                       ctx.get("trend_1d"), ctx.get("trend_1w")):
+                if _t == "bullish":
+                    _align += 1
+                elif _t == "bearish":
+                    _align -= 1
+            ctx["htf_trend_align_score"] = _align
+            # B1: 분봉 단기추세 통합 점수(1m/3m/5m bullish+1/bearish-1) = 거시와 분리된 단기 추세 상태.
+            _st = 0
+            for _t in (ctx.get("trend_1m"), ctx.get("trend_3m"), ctx.get("trend_5m")):
+                if _t == "bullish":
+                    _st += 1
+                elif _t == "bearish":
+                    _st -= 1
+            ctx["short_term_trend_align_score"] = _st
+        except Exception:  # noqa: BLE001 — observe, 진입 결정 무관
+            pass
+
+    # Phase 3 (2026-06-13, 재설계 §BTC앵커) — BTC 다중TF 맥락 + 진입 정렬 observe → entry ctx.
+    # 대표님 thesis "BTC 방향이 1순위(알트=BTC 베타)" 를 *측정*: 이 (알트) 진입이 BTC 다중TF 추세와
+    # 정렬했나(btc_thesis_aligned: long↔confidence>0 / short↔confidence<0). cohort 로 'BTC-정렬 진입
+    # net-R vs 역행(반등) 진입 net-R' 비교 → BTC 게이트가 EV 인지 vs 반등롱이 살아있는지(양립) 검증.
+    # snapshot.btc_multitf_state 는 bot.py 가 스캔당 1회 주입(Phase 3-1). ⚠️ 측정 전용·소프트 — 어떤
+    # 진입결정/방향게이트/사이징도 이 키를 안 읽음(observe, 하드게이트 금지 불변). enforce(BTC 정렬을
+    # 가중치로)는 forward cohort n≥30 + /codex-quant 후. rollback=CRYPTO_BTC_ALIGN_OBSERVE_ENABLED=0.
+    if side and os.getenv("CRYPTO_BTC_ALIGN_OBSERVE_ENABLED", "1").strip().lower() not in (
+        "0", "false", "no", "off", ""
+    ):
+        try:
+            _bs = _g("btc_multitf_state")
+            if _bs is not None:
+                _conf = float(getattr(_bs, "trend_confidence", 0.0) or 0.0)
+                _sl = str(side).lower()
+                ctx["btc_trend_confidence"] = _conf
+                ctx["btc_htf_align_score"] = getattr(_bs, "htf_align_score", None)
+                # 진입 side 가 BTC 추세 방향과 정렬했나(soft). conf==0(혼조/미상) → None(강제 분류 안 함).
+                if _conf > 0:
+                    ctx["btc_thesis_aligned"] = (_sl == "long")
+                elif _conf < 0:
+                    ctx["btc_thesis_aligned"] = (_sl == "short")
+                else:
+                    ctx["btc_thesis_aligned"] = None
+                _ptf = getattr(_bs, "per_tf_trend", {}) or {}
+                ctx["btc_trend_1h"] = _ptf.get("1h")
+                ctx["btc_trend_4h"] = _ptf.get("4h")
+                ctx["btc_trend_1d"] = _ptf.get("1d")
+        except Exception:  # noqa: BLE001 — observe, 진입 결정 무관
+            pass
+
+    # Phase 3 (2026-06-13, 재설계 §상대강도) — RS per-TF observe → entry ctx.
+    # 대표님 "(메이저 알트가 BTC 를) 더 많이 따라가느냐 덜 따라가느냐" = TF별 상대강도. 같은 lookback·
+    # 같은 TF 에서 rs_tf = alt 수익률 − BTC 수익률(per_tf_return, P3-1 주입). >0 = 알트가 BTC 아웃퍼폼
+    # (주도). 기존 relative_strength.vs_btc_pct 규약 동형. ⚠️ 측정 전용·소프트 — 진입결정/사이징 무관
+    # (observe). ⚠️ '리더십 보너스(강한 알트 추격 가중)'는 FOMO 재발이라 *측정만*(대표님 결정 D3:
+    # 측정·가중치만, 리더십 보너스 제외). enforce 는 cohort + /codex-quant 후. rollback=CRYPTO_RS_PER_TF_OBSERVE_ENABLED=0.
+    if os.getenv("CRYPTO_RS_PER_TF_OBSERVE_ENABLED", "1").strip().lower() not in (
+        "0", "false", "no", "off", ""
+    ):
+        try:
+            _bs = _g("btc_multitf_state")
+            _btc_ret = getattr(_bs, "per_tf_return", None) if _bs is not None else None
+            if _btc_ret:
+                from engine.analysis.btc_multitf_state import pct_change_over as _pco, _rs_lookback
+                _lb = _rs_lookback()
+                for _tf, _attr in (("1h", "candles_1h"), ("4h", "candles_4h"), ("1d", "candles_1d")):
+                    _alt_ret = _pco(_g(_attr) or (), _lb)
+                    _br = _btc_ret.get(_tf)
+                    if _alt_ret is not None and _br is not None:
+                        _rs = _alt_ret - _br
+                        ctx[f"rs_{_tf}"] = round(_rs, 6)
+                        ctx[f"rs_{_tf}_outperforms"] = _rs > 0
+        except Exception:  # noqa: BLE001 — observe, 진입 결정 무관
+            pass
+
     # B2 ConfluenceZoneMap observe (2026-06-11, §16): 진입 시점 가격이 confluence band(다중 source-family
     # 겹침 구간)의 어디인가 기록. 핵심 측정: 숏이 발화했는데 *바로 아래 강한 지지 band* 가 있나(=ETH 패턴
     # "전저점=4h 지지면 반등→숏 죽음"). nearest support/resistance 거리(ATR)·density(family 다양성)·family.
@@ -543,6 +658,17 @@ def _build_decision_context(
                 ctx["zone_support_families"] = list(_sup.families) if _sup else None
                 ctx["zone_resist_families"] = list(_res.families) if _res else None
                 ctx["zone_n"] = len(_zm.zones)
+                # born_pct 직결(A1): 진입가가 지지↔저항 band 의 어디인가(0=지지 위 여유有,
+                # 1=저항 코앞=끝물 chase). long 은 낮을수록·short 은 높을수록 자리 좋음. EQS position.
+                if entry_price and _sup is not None and _res is not None:
+                    try:
+                        _lo = float(_sup.center)
+                        _hi = float(_res.center)
+                        if _hi > _lo:
+                            _pir = (float(entry_price) - _lo) / (_hi - _lo)
+                            ctx["zone_position_in_range"] = round(max(0.0, min(1.0, _pir)), 3)
+                    except (TypeError, ValueError):
+                        pass
                 # B3 expected_net_R 기하 (§16, #1 레버): 진입 entry/SL + zone map → room(다음 반대
                 # zone 까지)·fee·driftless null. ⚠️driftless exp≡−fee(zero-edge) — 진짜 엣지는 cohort
                 # empirical p_hit(MFE≥room 도달률)이 측정. uncalibrated p_hit 게이트 금지(observe).
@@ -570,6 +696,74 @@ def _build_decision_context(
         except Exception:  # noqa: BLE001 — observe, 실패해도 진입 결정 무관
             pass
 
+    # Phase A1 (2026-06-13, blueprint §0 자리품질) — EQS 단일 헤드라인 observe. 외부AI 보강 #1:
+    # "신호 좋아도 자리(RR) 나쁘면 차단" = born_pct 직접 치료. 분산된 자리품질 조각(SEQ rr · room ·
+    # position)을 *계획 진입가 기준 RR + grade* 단일 헤드라인으로 통합 — room/position 은 위 zone
+    # 블록이 이미 ctx 에 적재(eqr_room_fav_r/zone_position_in_range)하므로 주입 재사용(중복계산 0).
+    # grade 경계 = 검증된 SEQ 결정경계(SEQ_RR_ABS_MIN/LIVE_RR_MIN/RR_ENTER_NOW) import 재사용
+    # (직관 임계 금지, 0-A). ⚠️ observe 라벨일 뿐 게이트 아님 — enforce(나쁜자리 차단/size↓)는
+    # forward net-R cohort(scripts/analyze_eqs_cohort.py grade별 net-R) + /codex-quant 후 별도.
+    # rollback: 이 블록(eqs_rr/eqs_grade/eqs_components_complete)=CRYPTO_EQS_OBSERVE_ENABLED=0.
+    # ⚠️ zone_position_in_range 는 위 zone-map 블록 소속 → 그 롤백은 CRYPTO_ZONE_MAP_OBSERVE_ENABLED=0
+    # (Codex S2: A1 추가필드 전체 롤백은 두 플래그 모두 필요).
+    if (side and entry_price and stop_loss and take_profit_1 and os.getenv(
+        "CRYPTO_EQS_OBSERVE_ENABLED", "1"
+    ).strip().lower() not in ("0", "false", "no", "off", "")):
+        try:
+            from engine.analysis.entry_quality_score import compute_entry_quality_score
+            _eqs = compute_entry_quality_score(
+                entry_price, stop_loss, take_profit_1, side,
+                room_fav_r=ctx.get("eqr_room_fav_r"),
+                room_sufficient=ctx.get("eqr_room_sufficient"),
+                position_in_range=ctx.get("zone_position_in_range"),
+            )
+            if _eqs is not None:
+                ctx["eqs_rr"] = _eqs.rr
+                ctx["eqs_grade"] = _eqs.grade
+                ctx["eqs_components_complete"] = _eqs.components_complete
+        except Exception:  # noqa: BLE001 — observe, 진입 결정 무관
+            pass
+
+    # Phase A2 (2026-06-13, blueprint §0 Liquidity Layer) — Liquidity Trap Risk observe. 외부AI 보강 #2:
+    # 청산맵을 TP뿐 아니라 *진입 위험도*에도. 진입이 익절경로에서 반대-포지션 청산 자석(long→위 short-liq
+    # /short→아래 long-liq)을 통과하면 sweep-then-reverse 함정 위험. ⚠️liquidation_map=추정(보조) → raw
+    # 신호(거리·경로통과·자석수)만 기록(직관 점수 금지, 0-A). 행동 무변경 observe(소비자 0). cohort=
+    # analyze_liquidity_trap_cohort.py. enforce(size↓/보류)는 forward cohort + 실시간 청산 heatmap 후.
+    # rollback=CRYPTO_LIQ_TRAP_OBSERVE_ENABLED=0(byte-identical).
+    if (side and entry_price and take_profit_1 and os.getenv(
+        "CRYPTO_LIQ_TRAP_OBSERVE_ENABLED", "1"
+    ).strip().lower() not in ("0", "false", "no", "off", "")):
+        try:
+            from engine.analysis.liquidity_trap_risk import compute_liquidity_trap_risk
+            _ltr = compute_liquidity_trap_risk(side, entry_price, take_profit_1, snapshot)
+            if _ltr is not None:
+                ctx["liq_trap_distance_pct"] = _ltr["liq_trap_distance_pct"]
+                ctx["liq_trap_in_path"] = _ltr["liq_trap_in_path"]
+                ctx["liq_trap_cluster_count"] = _ltr["liq_trap_cluster_count"]
+        except Exception:  # noqa: BLE001 — observe, 진입 결정 무관
+            pass
+
+    # Phase B2 (2026-06-13, blueprint §0 Structure Layer) — MSS(Market Structure Shift) 독립 observe.
+    # 외부AI 보강 #3: 추세보다 추세*전환 순간*이 돈 → LL·LH→HL·HH 전환을 추세와 *별도 계층*으로 감지.
+    # detect_structure_shift(trend_reversal._swing_structure_flip 재사용, lookahead-safe) 로 1h/15m 의
+    # 구조 flip(bullish/bearish/None) + mss_aligned(flip 방향=진입 side?) 기록. 행동 무변경 observe
+    # (소비자 0). cohort=analyze_mss_cohort.py(fresh MSS-aligned 진입 net-R). enforce(MSS 가중치)는
+    # forward cohort + /codex-quant 후. rollback=CRYPTO_MSS_OBSERVE_ENABLED=0(byte-identical).
+    if (side and os.getenv("CRYPTO_MSS_OBSERVE_ENABLED", "1").strip().lower() not in (
+        "0", "false", "no", "off", ""
+    )):
+        try:
+            from engine.analysis.trend_reversal import detect_structure_shift
+            _side_dir = "bullish_flip" if str(side).lower() == "long" else "bearish_flip"
+            _mss_1h = detect_structure_shift(_g("candles_1h"))
+            _mss_15m = detect_structure_shift(_g("candles_15m"))
+            ctx["mss_flip_1h"] = _mss_1h
+            ctx["mss_flip_15m"] = _mss_15m
+            # aligned: 어느 TF든 진입 방향과 같은 구조전환이 막 일어났나(강한 confluence)
+            ctx["mss_aligned"] = bool(_mss_1h == _side_dir or _mss_15m == _side_dir)
+        except Exception:  # noqa: BLE001 — observe, 진입 결정 무관
+            pass
+
     # B5 approach character observe (2026-06-11, §16 ②DIRECTION): 진입 시점 *접근의 성격*
     # (RSI14·vol배수·6봉 속도 → orderly/panic → hold/break)을 기록. B3 room(=WHERE 거리)이 driftless
     # null(엣지 0)인 걸 채울 *방향 drift* 측정 = "이 진입이 zone 을 hold/break 하는 쪽으로 갔나
@@ -592,6 +786,77 @@ def _build_decision_context(
                 ctx["appr_vol_ratio"] = _ac["vol_ratio"]
                 ctx["appr_speed_pct"] = _ac["approach_speed_pct"]
         except Exception:  # noqa: BLE001 — observe, 실패해도 진입 결정 무관
+            pass
+
+    # Phase C (2026-06-13, blueprint §0 진입=확률시나리오) — A/B/C 확률 시나리오 observe. 외부AI 보강 #4:
+    # 단일 시나리오 금지 → A(hold/bounce)·B(sweep)·C(break) 확률을 *실시간 갱신*(=대표님이 원한 "LLM
+    # 생각 과정"). ⚠️확률=직관 아님 — P(hold)=approach_character 검증 study 실현율(orderly 0.74/panic
+    # 0.31)·B(sweep)=A2 liq 자석 qualifier(질량분할 발명 회피). appr_character(B5)·liq_trap_in_path(A2)
+    # 가 위에서 이미 산출 → 재사용(중복계산 0). 행동 무변경 observe(소비자 0). cohort=
+    # analyze_scenario_prob_cohort.py(P(hold) 캘리브레이션 + dominant별 net-R). enforce(시나리오 가중)는
+    # 캘리브레이션 + /codex-quant 후. rollback=CRYPTO_SCENARIO_PROB_OBSERVE_ENABLED=0(byte-identical).
+    if (side and ctx.get("appr_character") is not None and os.getenv(
+        "CRYPTO_SCENARIO_PROB_OBSERVE_ENABLED", "1"
+    ).strip().lower() not in ("0", "false", "no", "off", "")):
+        try:
+            from engine.analysis.scenario_probabilities import compute_zone_scenario_probabilities
+            _sp = compute_zone_scenario_probabilities(
+                ctx.get("appr_character"), ctx.get("liq_trap_in_path")
+            )
+            ctx["scenario_p_hold"] = _sp["scenario_p_hold"]
+            ctx["scenario_p_break"] = _sp["scenario_p_break"]
+            ctx["scenario_sweep"] = _sp["scenario_sweep"]
+            ctx["scenario_dominant"] = _sp["scenario_dominant"]
+        except Exception:  # noqa: BLE001 — observe, 진입 결정 무관
+            pass
+
+    # Phase 1 (2026-06-13, 재설계 §anti-FOMO) — over_extension(끝물 진입 정도) → entry ctx observe.
+    # born_pct 97%(끝물 FOMO) 근본을 *진입결정마다* 계측: ext_score(기하 과확장 0~1)·flow_confirm(흐름
+    # 동의)·would_action(pass/size_down/queue_pullback/block). 현재 executor journal(over_extension_observe)
+    # 에만 있어 entry_decisions cohort 와 join 불가 → 동일 산출(evaluate_from_signal — recompute 아님)을
+    # entry ctx 에도 적재. ⚠️측정 전용 — executor 의 enforce 경로(별개)와 무관, 행동 무변경.
+    # rollback=CRYPTO_OVER_EXT_OBSERVE_CTX_ENABLED=0.
+    if (side and entry_price and os.getenv(
+        "CRYPTO_OVER_EXT_OBSERVE_CTX_ENABLED", "1"
+    ).strip().lower() not in ("0", "false", "no", "off", "")):
+        try:
+            from types import SimpleNamespace as _SN
+            from engine.execution import over_extension_gate as _oeg
+            _oev = _oeg.evaluate_from_signal(_SN(side=side, entry_price=entry_price), snapshot)
+            if _oev is not None:
+                ctx["over_ext_score"] = round(_oev.ext_score, 4)
+                ctx["over_ext_flow_confirm"] = round(_oev.flow_confirm, 4)
+                ctx["over_ext_flow_strong"] = _oev.flow_strong
+                ctx["over_ext_action"] = _oev.action
+                ctx["over_ext_hardcap"] = _oev.hardcap
+        except Exception:  # noqa: BLE001 — observe, 진입 결정 무관
+            pass
+
+    # Phase 1 (2026-06-13, 재설계 §진입타이밍) — zone_scenario would-be 진입좌표 → entry ctx observe.
+    # 대표님 미션의 "얼마 오면 1차/2차 진입" 좌표를 *진입결정마다* 기록 + **zs_born_past_enter1_r**(실제
+    # 진입가가 이상적 zone 진입가 enter1 을 추세방향으로 얼마나 지나쳤나, R 단위)= born_pct 97% 끝물진입의
+    # per-decision 측정(>0=chase). build_zone_scenario(동일 planner 재사용) → enter1/enter2/sl/tp/room.
+    # ⚠️측정 전용 — scenario_queue 실발주(P5)는 별개, 행동 무변경. rollback=CRYPTO_ZONE_SCENARIO_OBSERVE_ENABLED=0.
+    if (side and os.getenv(
+        "CRYPTO_ZONE_SCENARIO_OBSERVE_ENABLED", "1"
+    ).strip().lower() not in ("0", "false", "no", "off", "")):
+        try:
+            from engine.analysis.zone_scenario import build_zone_scenario
+            _zs = build_zone_scenario(snapshot, side, engine)
+            if _zs is not None:
+                ctx["zs_enter1"] = _zs.enter1
+                ctx["zs_enter2"] = _zs.enter2
+                ctx["zs_structural_sl"] = _zs.structural_sl
+                ctx["zs_tp"] = _zs.tp
+                ctx["zs_room_fav_r"] = _zs.room_fav_r
+                ctx["zs_room_sufficient"] = _zs.room_sufficient
+                _risk = abs(_zs.enter1 - _zs.structural_sl)
+                if entry_price and _risk > 0:
+                    _past = ((entry_price - _zs.enter1)
+                             if str(side).lower() == "long"
+                             else (_zs.enter1 - entry_price))
+                    ctx["zs_born_past_enter1_r"] = round(_past / _risk, 3)
+        except Exception:  # noqa: BLE001 — observe, 진입 결정 무관
             pass
 
     # AB-0033 (observe·record-only) — capitulation 환경 라벨(**1h** RSI<30+vol≥2x+급락).

@@ -27,6 +27,8 @@ def _clear_imp_b_env(monkeypatch):
         "CRYPTO_HTF_SWING_FAILURE_ENABLED",
         "CRYPTO_LONG_SHORT_RATIO_ENABLED",
         "CRYPTO_FEAR_GREED_ENABLED",
+        # Phase 4 (2026-06-13) LSR funding_flat 포켓 엔진 — .env=1 잔존 격리
+        "CRYPTO_LSR_FLAT_FUNDING_ENABLED",
     ):
         monkeypatch.delenv(key, raising=False)
 

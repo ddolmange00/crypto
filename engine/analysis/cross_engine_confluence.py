@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Sequence, Tuple
 _ENGINE_GROUP: Dict[str, str] = {
     # positioning (포지셔닝/펀딩)
     "CrowdFade": "positioning", "LongShortRatioExtreme": "positioning",
+    "LongShortRatioFlatFunding": "positioning",  # Phase 4 포켓 — 원본 LSR 동일 그룹(Codex S3)
     "CrowdedSqueeze": "positioning", "FundingContrarian": "positioning",
     "Tier1FundingCliff": "positioning",
     # flow (오더플로/CVD)
