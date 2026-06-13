@@ -578,6 +578,16 @@ class ActionExecutor:
             }
 
         if action == "EXTEND_HORIZON":
+            # R4-2 (2026-06-13): 구조 TP 연장(dynamic_tp_reanchor:119)과 동일하게 deny-set(역추세/
+            # 평균회귀/초단타)은 LLM EXTEND_HORIZON 도 차단 — TP 연장 정책 일관성(추세타기 대상 아님).
+            # 그동안 구조 경로만 deny 해 LLM 이 deny 엔진 TP2 를 연장할 수 있던 갭(R4-2) 봉합.
+            try:
+                from engine.execution.exit_profile import is_tp_extend_denied
+                _eng = getattr(position, "signal_engine", "") or ""
+                if is_tp_extend_denied(_eng):
+                    return {"success": False, "reason": f"tp_extend_denied:{_eng}"}
+            except Exception:  # noqa: BLE001 — deny 조회 실패는 기존 동작(연장 허용) 유지
+                pass
             new_tp2 = params.get("new_tp2")
             try:
                 if new_tp2 is not None:
