@@ -3080,6 +3080,9 @@ def build_observe_panel(data_dir: str = "data", tail: int = 800,
             "sr_15m_sup": ctx.get("sr_15m_sup"), "sr_15m_res": ctx.get("sr_15m_res"),
             "sr_1h_sup": ctx.get("sr_1h_sup"), "sr_1h_res": ctx.get("sr_1h_res"),
             "sr_4h_sup": ctx.get("sr_4h_sup"), "sr_4h_res": ctx.get("sr_4h_res"),
+            # #dashboard(2026-06-15): 15m S/R 실 zone 폭(lo/hi) — 렌더러 band 가 ±0.12% 고정 대신 실폭 색칠.
+            "sr_15m_sup_lo": ctx.get("sr_15m_sup_lo"), "sr_15m_sup_hi": ctx.get("sr_15m_sup_hi"),
+            "sr_15m_res_lo": ctx.get("sr_15m_res_lo"), "sr_15m_res_hi": ctx.get("sr_15m_res_hi"),
             "trend_4h": ctx.get("trend_4h"),                     # 심볼 4h 추세(큰TF 배지)
             "trend_1h": ctx.get("trend_1h"),                     # 심볼 1h 추세(중간 다리 배지)
             "trend_15m": ctx.get("trend_15m"),                   # 심볼 15m 추세(진짜 단기 배지) — 4h·1h·15m 캐스케이드

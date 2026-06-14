@@ -546,10 +546,17 @@ def _build_decision_context(
                 from engine.analysis.sr_levels import select_directional_sr as _sdsr
                 for _tf in ("15m", "1h", "4h"):
                     _d = _sdsr(_srmap, (_tf,), mark)
-                    ctx["sr_" + _tf + "_sup"] = (float(_d.nearest_support.center)
-                                                 if _d.nearest_support is not None else None)
-                    ctx["sr_" + _tf + "_res"] = (float(_d.nearest_resistance.center)
-                                                 if _d.nearest_resistance is not None else None)
+                    _sz, _rz = _d.nearest_support, _d.nearest_resistance
+                    ctx["sr_" + _tf + "_sup"] = float(_sz.center) if _sz is not None else None
+                    ctx["sr_" + _tf + "_res"] = float(_rz.center) if _rz is not None else None
+                # #dashboard(2026-06-15): 15m S/R 실 zone 폭(lo/hi) — 렌더러가 ±0.12% *고정* band 대신
+                # 실제 zone 경계로 색칠(대표님 지적: 고정 % 색칠 금지). 15m 만(렌더러가 15m 만 band 표시).
+                _d15 = _sdsr(_srmap, ("15m",), mark)
+                _s15, _r15 = _d15.nearest_support, _d15.nearest_resistance
+                ctx["sr_15m_sup_lo"] = float(_s15.lo) if _s15 is not None else None
+                ctx["sr_15m_sup_hi"] = float(_s15.hi) if _s15 is not None else None
+                ctx["sr_15m_res_lo"] = float(_r15.lo) if _r15 is not None else None
+                ctx["sr_15m_res_hi"] = float(_r15.hi) if _r15 is not None else None
         if len(c15) >= 15 and mark > 0:
             atr = wilder_atr(c15, 14)
             ctx["atr_pct_15m"] = round(atr / mark * 100.0, 4) if atr else None
