@@ -2926,17 +2926,20 @@ def _run_scan_once_impl() -> Optional[str]:
                 entry_decision_log_enabled as _ed_enabled,
                 log_entry_decision as _ed_log,
             )
-            if _ed_enabled():
-                from engine.regime.regime_cell import tag_regime as _ed_tag
-                _ed = _ed_build(signal, candidates, snapshot, regime=_ed_tag(snapshot, signal.symbol))
+            # [15단계맵 P1 봉합 2026-06-15] 진입 enqueue(build_entry_decision 내부 maybe_enqueue_scenario)·
+            # decision_id 전파는 *로깅 플래그와 무관하게 항상* 수행 — 진입 메커니즘이지 로깅이 아니다.
+            # (구버그: enqueue 가 entry_decision_log_enabled 게이트 뒤라 =0 시 진입 전면 침묵중단=도리#6 위반.)
+            from engine.regime.regime_cell import tag_regime as _ed_tag
+            _ed = _ed_build(signal, candidates, snapshot, regime=_ed_tag(snapshot, signal.symbol))
+            # IMP-280: decision_id 를 signal 에 실어 executor→trade_log 로 전달(경험 체인).
+            _did = getattr(_ed, "decision_id", "")
+            if _did:
+                from dataclasses import replace as _dc_replace
+                signal = _dc_replace(signal, decision_id=_did)
+            if _ed_enabled():       # 로깅(JSONL 기록)만 플래그로 — 진입 enqueue 와 분리
                 _ed_log(_ed)
-                # IMP-280: decision_id 를 signal 에 실어 executor→trade_log 로 전달(경험 체인).
-                _did = getattr(_ed, "decision_id", "")
-                if _did:
-                    from dataclasses import replace as _dc_replace
-                    signal = _dc_replace(signal, decision_id=_did)
-        except Exception as _ed_exc:  # noqa: BLE001
-            logger.warning("[keystone] entry decision log fail: %s", _ed_exc)
+        except Exception as _ed_exc:  # noqa: BLE001 — build(enqueue)/log/decision_id 전파 전체 fail-soft
+            logger.warning("[keystone] entry decision build/enqueue/log fail: %s", _ed_exc)
 
         # Phase 5b: paired challenger — champion(live)을 challenger(ab_preset)와 동일 기준
         # (horizon shadow)으로 로깅. **관측 전용(진입 결정 불변), fail-soft.** challenger 가
