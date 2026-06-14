@@ -346,7 +346,48 @@ def select_directional_sr(srmap: SRLevelMap, sr_tfs: Sequence[str], mark: float)
     return StyleSR(tfs=tfs, nearest_support=nearest_support, nearest_resistance=nearest_resistance)
 
 
+# 표시용 significant 레벨 reach(×ATR_TF) — nearest 가 종종 minor swing 이라(prominence 0~25%ile) 진짜
+# 강한 구조를 숨김(대표님 지적). reach 안에서 prominence 상위를 뽑되 1d 연중 극단(+98%)은 제외.
+# ATR-비례 = TF별 자연 간격(15m~1.5%·1h~2.7%·4h~8%·1d~30%, 직관 아닌 변동성 스케일). 잠정 — forward 검증 대상.
+_SIG_REACH_ATR_MULT = 8.0
+
+
+def select_significant_sr(srmap: SRLevelMap, sr_tfs: Sequence[str], mark: float,
+                          top_n: int = 2, reach_atr_mult: float = _SIG_REACH_ATR_MULT
+                          ) -> dict:
+    """표시 전용 — 각 방향에서 *prominence 상위* 구조 레벨 top_n(nearest 미세스윙 아님).
+
+    대표님 지적: 표시가 select_directional_sr 의 nearest(현재가 최근접=종종 가장 약한 minor swing)만
+    그려 전 TF 가 현재가에 뭉치고 진짜 강한 HTF 구조를 숨김(실측: 4h nearest_sup prominence 0%ile 인데
+    같은 풀에 -3.91%/12.89ATR 강지지 존재). 여기선 reach(=reach_atr_mult×ATR_TF) 내에서 prominence_atr
+    내림차순(동률 touch_count→family_density)으로 강한 레벨을 뽑는다. **진입(select_style_sr nearest)과
+    무관 = 표시 전용**(거울: nearest 는 호출부가 별도로 같이 그림). center 기준 방향 분리(지지<mark<저항).
+    반환 {"supports": (top_n,), "resistances": (top_n,)} — prominence 강→약 순.
+    """
+    tfs = tuple(t for t in sr_tfs if t in (srmap.by_tf or {}))
+    sup: List[GradedZone] = []
+    res: List[GradedZone] = []
+    seen = set()
+    for t in tfs:
+        tl = srmap.by_tf[t]
+        reach = reach_atr_mult * float(tl.atr) if (tl.atr and tl.atr > 0) else None
+        for z in (tuple(tl.supports) + tuple(tl.resistances)):
+            if id(z) in seen:
+                continue
+            seen.add(id(z))
+            if reach is not None and abs(float(z.center) - mark) > reach:
+                continue            # 연중 극단(1d +98% 등) 제외 — 도달권 밖
+            (sup if z.center < mark else res).append(z)
+
+    def _key(z):  # prominence 1차, 동률 재테스트(touch)·family 다양성
+        return (float(z.prominence_atr), int(z.touch_count), int(z.family_density))
+    sup.sort(key=_key, reverse=True)
+    res.sort(key=_key, reverse=True)
+    return {"supports": tuple(sup[:max(0, top_n)]), "resistances": tuple(res[:max(0, top_n)])}
+
+
 __all__ = [
     "GradedZone", "TFLevels", "SRLevelMap", "StyleSR",
     "build_tf_levels", "build_sr_map", "select_style_sr", "select_directional_sr",
+    "select_significant_sr",
 ]

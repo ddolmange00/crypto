@@ -172,6 +172,44 @@ def test_directional_vs_style_straddle_difference():
     assert direc.nearest_resistance is not None and direc.nearest_support is None
 
 
+def test_select_significant_sr_ranks_by_prominence():
+    """표시용 select_significant_sr: nearest(미세스윙)가 아니라 prominence 상위 *구조* 레벨을 뽑는다.
+    대표님 지적 — 표시가 가장 약한 최근접만 그려 HTF 구조가 숨던 것 해소."""
+    from engine.analysis.sr_levels import select_significant_sr, select_directional_sr
+    mark = 100.0
+    # 지지 후보: 가까운 약한 것(99.5, prom 0.5) vs 먼 강한 것(96, prom 12). reach 안.
+    weak_near = _mk_gz_prom("1h", 99.4, 99.6, mark, prom=0.5)
+    strong_far = _mk_gz_prom("1h", 95.8, 96.2, mark, prom=12.0)
+    res = _mk_gz_prom("1h", 102, 103, mark, prom=8.0)
+    sm = _mk_srmap(mark, [weak_near, strong_far, res], atr=2.0)
+    sig = select_significant_sr(sm, ("1h",), mark, top_n=1, reach_atr_mult=8.0)
+    direc = select_directional_sr(sm, ("1h",), mark)
+    # significant = 강한 먼 지지(96), nearest = 약한 가까운 지지(99.5)
+    assert sig["supports"][0].center == strong_far.center
+    assert direc.nearest_support.center == weak_near.center
+    assert sig["supports"][0].center != direc.nearest_support.center  # 둘이 다름 = 뭉침 해소
+
+
+def test_select_significant_sr_reach_excludes_extreme():
+    """reach(×ATR_TF) 밖 극단(1d 연중고가류)은 제외 — 도달권 내 강한 것만."""
+    from engine.analysis.sr_levels import select_significant_sr
+    mark = 100.0
+    near_strong = _mk_gz_prom("1d", 95, 96, mark, prom=10.0)   # -4%, reach 안(8×ATR=16 @atr2)
+    extreme = _mk_gz_prom("1d", 70, 71, mark, prom=20.0)       # -29%, reach 밖(>16)
+    sm = _mk_srmap(mark, [near_strong, extreme], tf="1d", atr=2.0)
+    sig = select_significant_sr(sm, ("1d",), mark, top_n=2, reach_atr_mult=8.0)
+    centers = [z.center for z in sig["supports"]]
+    assert near_strong.center in centers
+    assert extreme.center not in centers   # prom 더 높아도 reach 밖이라 제외
+
+
+def _mk_gz_prom(tf, lo, hi, mark, prom):
+    role = "support" if hi < mark else ("resistance" if lo > mark else "straddle")
+    return GradedZone(tf=tf, center=(lo + hi) / 2.0, lo=float(lo), hi=float(hi), role=role,
+                      prominence_atr=float(prom), touch_count=2, volume_at_level=10.0,
+                      family_density=1, age_bars=1, width_atr=0.3, families=("swing",), n_levels=1)
+
+
 def test_cluster_chain_merge_capped():
     """⭐핵심 결함 회귀핀(2026-06-15): _cluster 가 인접 레벨을 무한 사슬병합(megaband)하지 않는다.
     구 single-linkage(`price-hi<=tol` 단독)는 각 gap 만 tol 이내면 끝없이 병합 → 고-ATR TF 에서

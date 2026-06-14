@@ -543,12 +543,21 @@ def _build_decision_context(
                 _srmap = None
             if _srmap is not None:
                 # 방향성 선택(지지=현재가 아래·저항=위) — straddle 양쪽노출 역전/겹침 차단(표시 명확).
-                from engine.analysis.sr_levels import select_directional_sr as _sdsr
+                from engine.analysis.sr_levels import (select_directional_sr as _sdsr,
+                                                       select_significant_sr as _sssr)
                 for _tf in ("15m", "1h", "4h"):
                     _d = _sdsr(_srmap, (_tf,), mark)
                     _sz, _rz = _d.nearest_support, _d.nearest_resistance
                     ctx["sr_" + _tf + "_sup"] = float(_sz.center) if _sz is not None else None
                     ctx["sr_" + _tf + "_res"] = float(_rz.center) if _rz is not None else None
+                    # #dashboard(2026-06-15): prominence 상위 *구조* 레벨(nearest 미세스윙과 별개). 표시가
+                    # nearest 만 그려 HTF 가 현재가에 뭉치고 진짜 강한 구조를 숨기던 것 해소(대표님 지적).
+                    # 표시 전용(진입 무관 — zone_scenario 는 nearest). reach 내 강한 1개.
+                    _sig = _sssr(_srmap, (_tf,), mark, top_n=1)
+                    _ssup = _sig["supports"][0] if _sig["supports"] else None
+                    _sres = _sig["resistances"][0] if _sig["resistances"] else None
+                    ctx["sr_" + _tf + "_sig_sup"] = float(_ssup.center) if _ssup is not None else None
+                    ctx["sr_" + _tf + "_sig_res"] = float(_sres.center) if _sres is not None else None
                 # #dashboard(2026-06-15): 15m S/R 실 zone 폭(lo/hi) — 렌더러가 ±0.12% *고정* band 대신
                 # 실제 zone 경계로 색칠(대표님 지적: 고정 % 색칠 금지). 15m 만(렌더러가 15m 만 band 표시).
                 _d15 = _sdsr(_srmap, ("15m",), mark)
