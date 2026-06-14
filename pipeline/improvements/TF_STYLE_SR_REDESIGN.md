@@ -1,0 +1,65 @@
+# 매매 코어 재설계 — TF / Trade-Style / S-R / SL-TP (SSOT)
+
+> 대표님 키스톤 지시(2026-06-14): 매매의 *가장 핵심*. 대시보드는 매매의 거울일 뿐 — 매매 코어를 옳게 만들면 대시보드는 자동 정합.
+> 작업방식: 퀀트/경제 박사 서브에이전트 + Codex 토론(9-에이전트 워크플로 + Codex 교차). 권위 = 본 문서. 메모리 [[project_tf_style_sr_redesign]].
+
+## 1. 진단 (실코드 매핑 — 9에이전트 검증)
+trade_style 이 **2단 체인 + 엉킴**:
+- **소유권 분열:** 신호엔진이 trade_style 발행(대부분 'scalp' 하드코딩; TrendPullback/Breakdown만 4h 기준 swing 동적승격) → executor 가 `grade_resolves_to_style`(grade.py:84-96)로 **재결정**: A+/A→swing, B→scalp, scalp신호=무조건 scalp 유지. ⇒ **B등급 swing-의도가 60분 scalp 로 조용히 강등.**
+- **'day' 소실:** 일부 엔진 'day' 발행하나 `TradeStyle` enum={SCALP,SWING}뿐(base.py:36-38) → 'day' 증발(grade가 정규화; per-engine 플래그 OFF면 dormant).
+- **타임스톱 4중 중첩:** style get_max_hold(scalp60/swing1440, triple_barrier.py:253) + per-engine 테이블(Scalp1m2/Day15m60, default OFF) + ATS RUNNER 연장 + vol factor + style_manager 승격. **엔진분류 테이블 3벌 따로** 동기화 부담.
+- **S/R 완전 TF-blind:** confluence_zone_map 전 TF 병합(15m fib·1h vpvr·1d swing·1w/1mo) + 단일 tol=0.5×ATR(15m) + 순수 price-proximity. "nearest"가 대부분 1d/주월봉. structural_sl=전TF supports 최저 → 먼 HTF blow-out 가능(min-SL 가드만, max 부재).
+- **스캘핑 60분 = 정의상 day**(대표님 지적 정확). 5개 'or scalp' fallback(engine_profile:1088·zone_scenario:158·scenario_fire:84·executor:253·paper recovery) = 미설정 시 조용한 scalp 60분컷 상속.
+
+## 2. 대표님 trade-style 재정의 (스펙 — 형식화 대상)
+- **스캘핑**: 장중 *갑작스런 신호*에 진짜 짧게(초~분, 작은 타겟) 먹고 즉시 이탈.
+- **단타(day)**: 장중 분~시간 보유.
+- **스윙(swing)**: 멀티데이 4h/1d 셋업, 일 단위 보유.
+
+## 3. 락된 결정 (대표님 2026-06-14)
+1. **스타일 소유권 = 신호엔진**(signal.trade_style = horizon 의도). `grade_resolves_to_style` collapse 폐기.
+2. **grade ↔ style 직교** — grade 는 **leverage/risk_pct 만**, style 과 무관. **grade 로 보정**: 스타일=보유시간/SR-TF 결정, B-grade swing 은 swing 관리 + *낮은* leverage/risk.
+3. **구현 순서: 스타일 정의/owner 먼저**(P0~P3) → per-TF S/R(P4~).
+4. **승격 모델: 단계 scalp→day→swing 지금**. *연속 horizon화*는 **마지막에 별도로 제대로 조사·연구**(미룸).
+
+## 4. 스타일별 파라미터 (값=실측 상수 or 데이터-도출, 직관 금지 0-A)
+| 축 | SCALP(초~분) | DAY(분~시간) | SWING(멀티데이) |
+|---|---|---|---|
+| 트리거 native TF | 1m/3m | 5m/15m | 1h/4h/1d |
+| S/R 참조 TF | 1m/5m/15m | 15m/1h(+4h맥락) | 4h/1d/1w |
+| max_hold native | 2~10분(Scalp1m2/3m10 실측; 정확값 TBD-data) | 20~240분(Day5m20/15m60 실측; day_min 240) | 1440분 |
+| RUNNER 연장 cap | 0 | 240 | 1440 |
+| SL basis | tight ATR | ATR/구조 혼합 | 구조 zone(HTF, **max-depth cap**) |
+| TP·partial | RR1.5·TP1 50% | RR≈2 | 구조 anchored·TP1 33% |
+| leverage·risk | grade가 결정(직교) | grade | grade |
+
+## 5. 구조 변경
+- `TradeStyle` 3-tier(DAY 1급화). 전 소비자(broker str→enum base.py:247·leverage·partial·promotion·persona) DAY 반영.
+- **단일 `resolve_trade_style(signal,snapshot,grade)->StyleSpec`** — style 결정 1곳. TrendPullback/Breakdown 동적승격 보존(4h EMA20>50 ∧ verdict ∧ score≥60). grade collapse 제거.
+- **5개 'or scalp' fallback 제거** → 미설정 시 ValueError(조용한 60분컷 차단). ⚠️ live=fail-closed(진입만 막힘) 보장.
+- **per-TF S/R**: confluence_zone_map `(price,family,tf)` re-thread + TF별 tol(0.5×ATR_TF) + 스타일 참조TF 필터 + structural_sl max-depth cap.
+- **타임스톱 단일 `resolve_effective_max_hold()`**: native→RUNNER cap→vol downside-only→final=min(cap,vol_adj). 3벌 테이블→1 StyleSpec registry.
+- 임계(max_hold 정확값·DAY leverage·SL/TP DAY cell·TF-tol·risk_pct)=reconstructor net-R + MFE-path cohort(n≥30 forward/OOS) 도출.
+
+## 6. 구현 단계 (락된 순서 — 스타일 먼저)
+- **P0** ✅(2026-06-14) 순수 StyleSpec + resolve_trade_style() 신설(NEW 로직, **unwired=byte-identical**). 테스트 8. 회귀 5044.
+- **P1** ✅(2026-06-14) TradeStyle.DAY enum 1급화 + leverage ("day",grade) 보간행(A+8/A6/B4, TBD-data P5) + 전 분기 DAY graceful(scalp 보수 분기). **byte-identical**: grade_resolves_to_style 가 scalp/swing 으로만 collapse → 'day' live 미유입; resolve_leverage 는 entry-only(recovery 재호출 X) → 보간행 dormant; 유일 도달=disk-recovery crash→graceful 정규화(strictly safer). 테스트 10(day_enum 6 + leverage_day 4). 회귀 5054. **Codex high S0=0/S1=0**(2 S1 diff-only-visibility 아티팩트 = 실코드 grep 으로 refute).
+- **P2** STYLE OWNER 전환(CRYPTO_STYLE_SSOT_ENABLED): executor 가 resolve_trade_style 사용, grade collapse 폐기. B-swing 60분강등 해소.
+- **P3** 타임스톱 SSOT `resolve_effective_max_hold` 단일화(4중→1, byte-identical 회귀테스트). 단일 `resolve_time_stop(style, thesis, volatility, market_state)` 한 곳에서만 결정(60/120/EOD/promotion 우선순위 충돌 봉합).
+- **P3.5** **ThesisType owner 분리**(대표님 2026-06-14 추가). **3축 직교 모델**: ①side(LONG/SHORT) ②style(SCALP/DAY/SWING=horizon) ③**thesis_type**(Breakout/SupportBounce/LiquiditySweep/TrendPullback/RangeReversal=셋업). thesis_type 이 owner style 을 가짐(예 TrendPullback→SWING·LiquiditySweep→DAY·SupportBounce_4H→SWING). ⚠️ LONG 은 style 아님(side 축). 이게 있어야 Projection/Scenario/Thesis-Invalidation(S_TIER)이 thesis_type 에 연결됨. enum ThesisType + 엔진→thesis_type→owner_style 레지스트리(P0 STYLE_SPECS 와 결합).
+- **P4** per-TF S/R observe(TF-blind vs TF-aware 좌표 diff 계측).
+- **P5** cohort 채점→enforce(max_hold/DAY leverage/SL-TP cell/TF-tol/risk_pct).
+- **P6** per-TF SL enforce(scenario_fire 라이브 좌표 TF-aware, min/max cap, 2경로 일관).
+- 전 단계 codex_required 게이트(S0/S1=0). 봇 LIVE → 플래그·롤백·회귀.
+
+## 7. 미룸/후속 (대표님)
+- **연속 horizon화**(고정 tier 없이 입증 점진 연장) = 단계승격 안정화 후 **별도 연구**.
+- enforce 데이터 정책(저빈도 cohort n≥30 대기 vs 기간후 backtest) = P5 착수 시 확정.
+
+## 8. 리스크 (Codex/전문가)
+- style 결정권 이동이 B-swing의 보유/청산 분포 즉시 변동 → 플래그 롤백 필수, byte-identical 불가.
+- DAY enum 이 broker str→enum(실거래누수 1순위) 등 다수 동시 영향 → P1 격리·회귀.
+- 직관 임계 재발(0-A 위반·학습오염) → 값은 데이터-도출, docstring 추정치 금지.
+- per-TF SL 라이브 변경(즉시손절/blow-out) → observe-first + min/max cap.
+- 타임스톱 단일화 precedence 역전 → winner 조기절단/overstay 회귀 → byte-identical 회귀테스트.
+- btc_multitf_state 하드 방향게이트 오용 → 100%숏 FOMO 재발 → 소프트 가중만.

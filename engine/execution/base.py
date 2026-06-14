@@ -34,7 +34,13 @@ class OrderStatus(str, Enum):
 
 
 class TradeStyle(str, Enum):
+    # 3-tier (TF_STYLE_SR_REDESIGN P1, 2026-06-14): scalp(초~분) / day(분~시간) / swing(멀티데이).
+    # DAY 1급화 = TradeStyle("day") 가 더 이상 ValueError 가 아님(disk-recovery paper_broker:578
+    # 등 raw 'day' 경로 crash-safe). ⚠️ P1 단계에선 grade_resolves_to_style 가 여전히
+    # scalp/swing 으로만 collapse → live 경로엔 'day' 미유입 = byte-identical. owner 전환(executor 가
+    # resolve_trade_style 사용)은 P2(CRYPTO_STYLE_SSOT_ENABLED). DAY 전용 보유/SR/타임스톱은 P2~P3.
     SCALP = "scalp"
+    DAY = "day"
     SWING = "swing"
 
 

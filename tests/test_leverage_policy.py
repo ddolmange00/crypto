@@ -103,6 +103,28 @@ def test_btc_scalp_b_is_5x():
     assert resolve_leverage(GRADE_B, "scalp", "BTCUSDT", 10).leverage == 5
 
 
+# ── day (TF_STYLE_SR_REDESIGN P1, scalp↔swing 보간 잠정값 A+8/A6/B4) ──
+def test_btc_day_a_plus_is_8x():
+    assert resolve_leverage(GRADE_A_PLUS, "day", "BTCUSDT", 10).leverage == 8
+
+
+def test_btc_day_a_is_6x():
+    assert resolve_leverage(GRADE_A, "day", "BTCUSDT", 10).leverage == 6
+
+
+def test_btc_day_b_is_4x():
+    assert resolve_leverage(GRADE_B, "day", "BTCUSDT", 10).leverage == 4
+
+
+def test_day_between_scalp_and_swing():
+    """day 레버리지는 scalp 와 swing 사이(보간) — 단조성 검증."""
+    for g in (GRADE_A_PLUS, GRADE_A, GRADE_B):
+        sc = resolve_leverage(g, "scalp", "BTCUSDT", 100).base_leverage
+        dy = resolve_leverage(g, "day", "BTCUSDT", 100).base_leverage
+        sw = resolve_leverage(g, "swing", "BTCUSDT", 100).base_leverage
+        assert sc > dy > sw, f"{g}: scalp {sc} > day {dy} > swing {sw} 위반"
+
+
 def test_btc_swing_a_plus_is_5x():
     assert resolve_leverage(GRADE_A_PLUS, "swing", "BTCUSDT", 10).leverage == 5
 

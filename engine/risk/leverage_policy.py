@@ -5,6 +5,7 @@
 | 스타일  | A+   | A   | B   |
 |---------|------|-----|-----|
 | scalp   | 10x  | 7x  | 5x  | (BTC 기준)
+| day     | 8x   | 6x  | 4x  | (BTC 기준, scalp↔swing 보간 잠정값 — TBD-data P5 cohort)
 | swing   | 5x   | 4x  | 3x  | (BTC 기준)
 
 심볼 계수:
@@ -26,10 +27,16 @@ from engine.signal.grade import GRADE_A, GRADE_A_PLUS, GRADE_B
 
 
 # 스타일 × 등급 → BTC 기준 레버리지
+# ⚠️ TF_STYLE_SR_REDESIGN P1: ("day", grade) 행 = scalp↔swing 보간 잠정값(A+8/A6/B4). 0-A 준수 —
+#    직관 아닌 인접 두 행의 산술 보간이며, day 스타일이 live 에 유입되는 P2 owner 전환 전까지 dormant.
+#    정확값은 P5 reconstructor net-R cohort(n≥30 forward/OOS) 도출 예정(TBD-data).
 _LEVERAGE_TABLE: dict = {
     ("scalp", GRADE_A_PLUS): 10,
     ("scalp", GRADE_A):       7,
     ("scalp", GRADE_B):       5,
+    ("day",   GRADE_A_PLUS):  8,   # TBD-data (scalp10↔swing5 보간)
+    ("day",   GRADE_A):       6,   # TBD-data (scalp7↔swing4 보간)
+    ("day",   GRADE_B):       4,   # TBD-data (scalp5↔swing3 보간)
     ("swing", GRADE_A_PLUS):  5,
     ("swing", GRADE_A):       4,
     ("swing", GRADE_B):       3,
@@ -63,7 +70,7 @@ def resolve_leverage(
 
     Args:
         grade: GRADE_A_PLUS / GRADE_A / GRADE_B (C는 진입 차단되므로 호출되지 않음)
-        style: "scalp" or "swing"
+        style: "scalp" / "day" / "swing"
         symbol: "BTCUSDT" 등
         max_leverage: settings.max_leverage 절대 상한
 
