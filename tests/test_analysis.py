@@ -130,7 +130,9 @@ def test_market_bias_stands_down_near_high_impact_macro_release():
     assert report.block_short
 
 
-def test_confluence_blocks_long_when_market_bias_favors_short():
+def test_confluence_market_bias_short_is_soft_not_block():
+    """[방향 재설계 2026-06-15, 도리#1] market_bias 가 숏 선호여도 block_long 안 함(방향 veto 폐기).
+    bias 는 confluence.score 소프트 가중(등급·우선순위)만 — block_long/short 는 안전 전용."""
     base = StaticMarketDataClient().get_snapshot("BTCUSDT")
     snapshot = replace(
         base,
@@ -144,10 +146,9 @@ def test_confluence_blocks_long_when_market_bias_favors_short():
 
     report = analyze_snapshot(snapshot)
 
-    assert report.block_long
+    assert not report.block_long      # 방향 veto 폐기 — bias 는 점수가중만
     assert not report.block_short
-    assert report.verdict == "BLOCK"
-    assert report.market_bias.preferred_side == "short"
+    assert report.market_bias.preferred_side == "short"  # 소프트 신호는 여전히 산출
 
 
 # ── SessionRiskSchedule 기본 테스트 ──────────────────────────────────────────

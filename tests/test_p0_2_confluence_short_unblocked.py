@@ -46,31 +46,19 @@ def _risk_off_snapshot(symbol: str = "BTCUSDT"):
     )
 
 
-def test_p0_2_risk_off_blocks_long_only_not_short():
-    """risk-off 환경: block_long=True 이지만 block_short=False, block_entry=False."""
+def test_p0_2_risk_off_does_not_block_direction():
+    """[방향 재설계 2026-06-15, 도리#1] risk-off(bearish market_bias)는 *방향을 veto 하지 않는다*.
+    block_long/short = 안전 전용(volatility/event/stand_down/tier1) — bias 는 confluence.score 소프트
+    가중만. 지지반등 롱은 risk-off 에서도 발화 가능. (구 'risk-off→block_long' 방향veto 폐기.)"""
     snapshot = _risk_off_snapshot()
 
     report = analyze_snapshot(snapshot)
 
-    assert report.block_long is True, (
-        "risk-off 환경에서 block_long=True 여야 한다 (market bias 가 short_favored)"
-    )
-    assert report.block_short is False, (
-        "P0-2 회귀: block_long=True 만으로 block_short 까지 켜지면 안 된다"
-    )
-    assert report.block_entry is False, (
-        "block_entry 는 양방향 모두 차단일 때만 True. short 가 살아있으므로 False."
-    )
-
-
-def test_p0_2_risk_off_verdict_block_does_not_imply_short_block():
-    """verdict='BLOCK' 은 long 기준 표시일 뿐, short 시그널 엔진 차단 근거가 아니어야 한다."""
-    snapshot = _risk_off_snapshot()
-    report = analyze_snapshot(snapshot)
-
-    # verdict 는 long 기준 ('BLOCK' 등) 인데 block_short 는 False 여야 한다.
-    assert report.verdict == "BLOCK"
+    assert report.block_long is False, "방향 veto 폐기 — bias 는 점수가중만, block_long 안 함"
     assert report.block_short is False
+    assert report.block_entry is False
+    # 소프트 신호(preferred_side)는 여전히 산출 → score 가중으로 등급·우선순위 반영
+    assert report.market_bias.preferred_side == "short"
 
 
 def test_p0_2_short_engine_passes_when_only_long_blocked():
