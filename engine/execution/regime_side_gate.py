@@ -8,20 +8,22 @@ side 무관하게 `score < cutoff` 로 차단 → 하락장에서 뜨는 추세�
 교정(최소·무회귀):
 - **추세추종 엔진 + 레짐 정렬** 신호 → 품질을 **방향대칭 favorability** 로 측정
   (롱 = score, 숏 = 100 − score). 하락장 추세숏 → 100−15 = 85 → 통과.
-- **레짐 반대 방향**(up_trend 추세숏 / down_trend 추세롱) → `side_permission_blocked`.
+- **레짐 반대 방향**(up_trend 추세숏 / down_trend 추세롱) → [site2 폐기] 더 이상 차단 안 함;
+  favorability 품질점수만 산출(역풍은 confluence.score 가중이 raw 를 낮춰 자연 반영).
 - **그 외 엔진**(역추세·contrarian·reversal·MR, 또는 regime 미상) → **legacy(현행 long-bias score)**
   유지 → 현재 잘 동작하는 contrarian 숏 무회귀.
 
 엔진 polarity 는 #2 감사(2026-05-30, 각 evaluate() 읽고 검증)에서 분류한 **명백한 추세추종**만
-포함(보수적). 모호/역추세 엔진은 legacy. flag CRYPTO_REGIME_SIDE_GATE_ENABLED **default OFF**.
+포함(보수적). 모호/역추세 엔진은 legacy.
+
+[방향 재설계 2026-06-15, 도리#1·#6] counter-trend hard-veto(side_permission_blocked)·
+CRYPTO_REGIME_SIDE_GATE_ENABLED 플래그 폐기 — 이제 favorability *품질점수*만 산출(방향 veto 아님,
+항상 켜짐). regime 방향영향은 confluence.score 소프트가중으로만(site1).
 """
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
 from typing import Any, Optional
-
-_FALSE = {"", "0", "false", "no", "off"}
 
 # #2 감사 근거 — '명백한 추세추종'(레짐 정렬 시 favorability 적용 대상)만 보수적으로 포함.
 # 모호(Fibonacci/Elliott/VWAPReclaim/FVG/VolatilityContraction)·역추세/reversal
@@ -42,14 +44,14 @@ _TREND_FOLLOWING = frozenset({
 })
 
 
-def regime_side_gate_enabled() -> bool:
-    return os.getenv("CRYPTO_REGIME_SIDE_GATE_ENABLED", "1").strip().lower() not in _FALSE
+# [방향 재설계 2026-06-15, 도리#6] regime_side_gate_enabled() 플래그 폐기 — favorability 품질측정은
+# 항상 켜짐(토글 없음). counter-trend hard-veto 도 제거(soft, 위). 거동 코드 고정.
 
 
 @dataclass(frozen=True)
 class RegimeSideResult:
     eligible: bool
-    reason: str            # ok / side_permission_blocked / setup_quality_blocked / legacy_pass
+    reason: str            # ok / setup_quality_blocked / legacy_pass (side_permission_blocked 폐기 site2)
     effective_score: float
     raw_score: float
     regime: Optional[str]  # e.g. "down_trend" / None
@@ -111,14 +113,13 @@ def evaluate_regime_side(signal: Any, snapshot: Any, *, cutoff: float) -> Regime
         )
 
     regime = f"{trend}_?"  # 표시용(정확 셀명은 journal 에서 별도)
-    # 추세추종 + 알려진 trend: 레짐 반대 방향이면 side permission 차단 (zone 포함 — 원엔진 polarity).
-    counter = (trend == "up" and side == "short") or (trend == "down" and side == "long")
-    if counter:
-        return RegimeSideResult(
-            False, "side_permission_blocked", raw, raw, regime, trend, polarity, side,
-        )
+    # [방향 재설계 2026-06-15, 도리#1 site2] counter-trend(up_trend+short / down_trend+long) HARD-VETO
+    # (side_permission_blocked) 폐기 — regime 은 방향을 막지 않는다. counter 도 아래 favorability→
+    # effective_score→grade(품질 게이트)로 흐른다. 역풍은 confluence.score 소프트가중(site1, MTF×12+
+    # bias×0.35)이 raw 를 낮춰 자연히 낮은 등급으로 반영(새 magic number 없음, 도리#2). 고품질 counter 는
+    # 통과(소프트=조건부), 저품질 counter 는 grade 품질차단(방향 veto 아님). zone 도 동일.
 
-    # 정렬(또는 flat): 방향대칭 favorability — 숏은 100 − long_bias_score.
+    # 정렬(또는 flat·counter): 방향대칭 favorability — 숏은 100 − long_bias_score.
     # ⚠️ zone 진입은 analysis_score 가 placeholder(55, scenario_fire)라 100−raw 변환이 *정렬된 숏*을
     # 거짓 차단한다 → zone 은 변환 skip, 구조 도달 자체가 품질근거로 pass(counter 차단은 위에서 이미 적용).
     # (zone 의 진짜 score/conviction 전파는 후속 1-8 — 그때 favorability 정상 적용.)
@@ -134,4 +135,4 @@ def evaluate_regime_side(signal: Any, snapshot: Any, *, cutoff: float) -> Regime
     )
 
 
-__all__ = ["regime_side_gate_enabled", "evaluate_regime_side", "RegimeSideResult"]
+__all__ = ["evaluate_regime_side", "RegimeSideResult"]

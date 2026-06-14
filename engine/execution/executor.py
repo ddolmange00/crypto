@@ -1357,61 +1357,19 @@ class Executor:
         return None, _gate_score, _q_cutoff
 
     def _apply_regime_side_gate(self, signal, snapshot, tier_policy):
-        """regime 방향대칭 품질 게이트 (R2-B 추출, 2026-06-13 — extract-method, 행동보존).
+        """regime 방향대칭 품질 *점수* 게이트 (R2-B 추출 / 방향 재설계 site2, 2026-06-15).
 
         IMP-254: 추세추종 엔진+레짐정렬 신호는 favorability(롱=score/숏=100−score)로 품질측정 →
-        하락장 숏이 long-bias score 로 죽는 구조차단 교정. 다중출력 (block_or_None, gate_score):
-        gate_score=effective(정렬) or raw(legacy/fallback). 코드버그 raise=fail-CLOSED 보존. byte-identical.
+        하락장 숏이 long-bias score 로 죽는 구조차단 교정. **[도리#1 site2] counter-trend 방향 hard-veto
+        폐기** — regime 은 방향을 막지 않는다. 이제 effective_score(품질점수)만
+        산출해 grade 게이트로 흘린다(soft; 역풍은 confluence.score 가중이 raw 를 낮춰 자연 반영). 플래그 폐기
+        (항상 켜짐). 다중출력 (None, gate_score). 코드버그 raise=fail-CLOSED 보존.
         """
         _gate_score = float(signal.analysis_score)
         try:
-            from engine.execution.regime_side_gate import (
-                regime_side_gate_enabled as _rsg_on,
-                evaluate_regime_side as _rsg_eval,
-            )
-            if _rsg_on():
-                _rs = _rsg_eval(signal, snapshot, cutoff=float(tier_policy.entry_score_min))
-                if _rs.reason == "side_permission_blocked":
-                    _rs_reason = (
-                        f"side_permission_blocked: trend={_rs.trend} "
-                        f"vs {signal.side} ({signal.engine_name})"
-                    )
-                    if self._journal is not None:
-                        try:
-                            self._journal.append_event(
-                                "signal_blocked",
-                                {
-                                    "symbol": signal.symbol,
-                                    "side": signal.side,
-                                    "score": signal.analysis_score,
-                                    "block_layer": "regime_side",
-                                    "reason": _rs_reason,
-                                    "regime_trend": _rs.trend,
-                                    "entry_price": signal.entry_price,
-                                    "trade_style": signal.trade_style,
-                                    "tier": tier_policy.tier,
-                                },
-                            )
-                        except Exception:  # noqa: BLE001
-                            pass
-                    self._log_blocked_shadow_opportunity(
-                        signal,
-                        reason="side_permission_blocked",
-                        source="regime_side_gate",
-                        grade="C",
-                        tier_policy=tier_policy,
-                        snapshot=snapshot,
-                    )
-                    return (
-                        ExecutionReport(
-                            status="blocked",
-                            symbol=signal.symbol,
-                            reason=_rs_reason,
-                            grade="C",
-                        ),
-                        _gate_score,
-                    )
-                _gate_score = _rs.effective_score
+            from engine.execution.regime_side_gate import evaluate_regime_side as _rsg_eval
+            _rs = _rsg_eval(signal, snapshot, cutoff=float(tier_policy.entry_score_min))
+            _gate_score = _rs.effective_score   # 방향 veto 없음 — 품질점수만 grade 로
         except (NameError, AttributeError, ImportError, TypeError, KeyError):
             # 코드버그는 legacy(raw=long-bias) 폴백 마스킹 금지 — re-raise(0-A)=진입 abort(fail-CLOSED).
             raise

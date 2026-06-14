@@ -9,10 +9,7 @@ from __future__ import annotations
 import inspect
 
 import engine.regime.regime_cell as rc
-from engine.execution.regime_side_gate import (
-    evaluate_regime_side,
-    regime_side_gate_enabled,
-)
+from engine.execution.regime_side_gate import evaluate_regime_side
 
 _CUTOFF = 50.0
 
@@ -59,18 +56,22 @@ def test_uptrend_trend_long_eligible(monkeypatch):
     assert r.eligible and r.effective_score == 55.0
 
 
-# 3. down_trend + 추세롱(레짐 반대) → side_permission_blocked
-def test_downtrend_trend_long_side_blocked(monkeypatch):
+# 3. [방향 재설계 site2] down_trend + 추세롱(counter) → hard-veto 폐기. favorability(long=raw) 로
+#    품질평가만 — counter 도 차단 안 함(soft). 역풍 패널티는 confluence.score 가중(site1)이 raw 를
+#    낮춰 반영(여기선 raw mock=70 → eff=70 통과 = 고품질 counter 는 통과하는 soft 거동).
+def test_downtrend_trend_long_counter_not_vetoed(monkeypatch):
     _mock_trend(monkeypatch, "down_trend")
     r = evaluate_regime_side(_Sig("long", "TrendPullback", 70), _Snap(), cutoff=_CUTOFF)
-    assert not r.eligible and r.reason == "side_permission_blocked"
+    assert r.reason != "side_permission_blocked"   # 방향 hard-veto 폐기
+    assert r.effective_score == 70.0 and r.eligible  # long favorability=raw, 품질만
 
 
-# 4. up_trend + 추세숏(레짐 반대) → side_permission_blocked
-def test_uptrend_trend_short_side_blocked(monkeypatch):
+# 4. [방향 재설계 site2] up_trend + 추세숏(counter) → hard-veto 폐기. favorability(short=100−raw).
+def test_uptrend_trend_short_counter_not_vetoed(monkeypatch):
     _mock_trend(monkeypatch, "up_trend")
     r = evaluate_regime_side(_Sig("short", "Breakdown", 15), _Snap(), cutoff=_CUTOFF)
-    assert r.reason == "side_permission_blocked"
+    assert r.reason != "side_permission_blocked"   # 방향 hard-veto 폐기
+    assert r.effective_score == 85.0               # 100−15 (favorability, 품질만)
 
 
 # 5. contrarian 엔진(역추세) → legacy 경로 (raw score 유지) → 무회귀 (가장 중요)
@@ -102,37 +103,35 @@ def test_snapshot_none_legacy(monkeypatch):
     assert r.effective_score == 15.0 and not r.eligible
 
 
-# 9. flag default ON (정합성 수정) / 명시 OFF 롤백
-def test_flag_default_on(monkeypatch):
-    monkeypatch.delenv("CRYPTO_REGIME_SIDE_GATE_ENABLED", raising=False)
-    assert regime_side_gate_enabled() is True
-    monkeypatch.setenv("CRYPTO_REGIME_SIDE_GATE_ENABLED", "0")
-    assert regime_side_gate_enabled() is False
+# 9. [방향 재설계 site2/도리#6] CRYPTO_REGIME_SIDE_GATE_ENABLED 플래그 폐기 — 항상 켜짐(토글 없음).
+#    flag 함수 자체 삭제(import 불가)로 회귀 보장. test_flag_default_on 제거.
 
 
-# 10. executor 배선 검증 — regime_side_gate 가 grade gate 앞에서 호출되고 effective_score 사용
-#     (R2-B 2026-06-13: gate 가 _apply_regime_side_gate 로 추출됨 — 호출 배선 + 메서드 내부로 검증).
+# 10. executor 배선 검증 — regime_side_gate 가 grade gate 앞에서 호출되고 effective_score 사용.
+#     [방향 재설계 site2] counter-trend hard-veto(side_permission_blocked/block_layer regime_side) 폐기 →
+#     gate 는 effective_score 만 산출(차단 없음), grade 로 전달.
 def test_executor_wires_regime_side_before_grade():
     from engine.execution import executor as _ex
     src = inspect.getsource(_ex.Executor._execute_signal_locked)
-    # R2-B: regime_side gate 호출이 grade 앞에 배선되고 effective gate_score 를 grade 로 전달
     assert "_apply_regime_side_gate" in src
     assert "_gate_score" in src
     assert "int(round(_gate_score))" in src   # classify_grade 가 raw 아닌 effective score 받음
     assert '"block_layer": "setup_quality"' in src   # setup_quality 는 아직 인라인
-    # gate 내부 로직은 추출 메서드에 보존(side_permission_blocked + regime_side block_layer)
+    # gate 는 effective_score 만 산출 — 방향 veto 코드 제거 확인(side_permission_blocked 잔존 0).
     gate_src = inspect.getsource(_ex.Executor._apply_regime_side_gate)
-    assert "side_permission_blocked" in gate_src
-    assert '"block_layer": "regime_side"' in gate_src
+    assert "side_permission_blocked" not in gate_src   # hard-veto 폐기
+    assert "effective_score" in gate_src
 
 
 # ── Phase 1-2 (2026-06-14): zone scenario 는 원엔진(source_engine) polarity 로 판정 ──
 
-# 11. zone 진입이라도 원엔진이 추세추종+역추세면 차단 (engine_name=ZoneScenario 우회 봉합)
-def test_zone_trend_following_counter_blocked(monkeypatch):
+# 11. [방향 재설계 site2] zone 진입(원엔진 추세추종)이 counter 여도 hard-veto 폐기 — is_zone 은
+#     favorability skip 으로 ok(품질차단 없음). polarity 는 여전히 원엔진(Breakdown)으로 판정.
+def test_zone_trend_following_counter_not_vetoed(monkeypatch):
     _mock_trend(monkeypatch, "up_trend")
     r = evaluate_regime_side(_ZoneSig("short", "Breakdown", 55), _Snap(), cutoff=_CUTOFF)
-    assert not r.eligible and r.reason == "side_permission_blocked"
+    assert r.reason != "side_permission_blocked"   # 방향 hard-veto 폐기
+    assert r.eligible
     assert r.polarity == "trend_following"  # 원엔진(Breakdown)으로 판정됨
 
 

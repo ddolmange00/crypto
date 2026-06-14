@@ -75,7 +75,8 @@ def build_zone_scenario(
     if side_l not in ("long", "short"):
         return None
     # S2 (2026-06-14 deep-review): 빈 engine = fire 시 regime_side polarity 판정 불가(eng='ZoneScenario'
-    # → legacy → counter-trend side_permission_blocked 우회) → 큐 오염 차단. 정상 producer 는 항상 채움(edge 가드).
+    # → legacy 오분류) → 큐 오염 차단. 정상 producer 는 항상 채움(edge 가드). (counter-trend hard-veto 는
+    # 방향 재설계 site2 에서 폐기 — polarity 는 이제 favorability 품질점수에만 영향.)
     if not str(engine or "").strip():
         return None
 
