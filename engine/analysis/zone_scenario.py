@@ -227,11 +227,13 @@ def refresh_fire_coords(rec: dict, mark: float, snapshot) -> Tuple[Optional[dict
     가까운 반대구조 형성 → D2 는 frozen tp 라 room 과대평가). 그것만 *반대측* fresh 구조로 검출(진입측
     straddle 함정 무관 — long 은 가격이 support 에 있어 resistance 는 멀리 위, 재분류 없음).
 
-    skip 게이트:
-      ① free-fall: 진입쪽 fresh 구조 전무(long nearest_support None / short nearest_resistance None)
-         = 가격이 모든 지지/저항 아래·위로 이탈(칼받기). (정상 fire 는 straddle 이 nearest_support 라 None 아님.)
+    skip 게이트(P2.5 2026-06-15 — center-routing-agnostic, selector list-멤버십 비의존):
+      ① free-fall: 진입측 구조 전무 = long 은 lo<=m 인 zone 이 *하나도* 없음 / short 은 hi>=m 인 zone 없음
+         = 가격이 모든 구조 아래·위로 이탈(칼받기). ⚠️ 구판은 select_style_sr.nearest_support None 으로
+         판정했는데 P0b center-routing 후 가격이 지지밴드 *하반부*(mark<center)면 그 밴드가 resistance 로
+         라우팅돼 None=false skip(Codex S2) → 전 zone pool 의 lo/hi 로 '진짜 모든 구조 이탈'만 검출.
       ② tp_room_blocked: frozen_tp 안쪽(현재가↔frozen_tp 사이)에 fresh 반대구조 형성
-         (long: m < nearest_resistance.lo < frozen_tp / short: frozen_tp < nearest_support.hi < m)
+         (long: m < zone.lo < frozen_tp / short: frozen_tp < zone.hi < m, 현재가 strictly 너머만)
          = 계획 TP 도달 전 새 저항/지지가 막음 = stale 낙관 TP → skip.
     검증불가(스타일 미상/srmap 결손/예외)=frozen 진행(G5 fail-soft, byte-identical; snapshot 결손은
     R0 keystone 이 _fire_fn 진입 전 이미 skip). 순수·read-only(rec 비파괴 — 좌표 미변경이라 사본 불요).
@@ -253,25 +255,27 @@ def refresh_fire_coords(rec: dict, mark: float, snapshot) -> Tuple[Optional[dict
         srmap = build_sr_map(snapshot, tfs=sr_tfs)
         if srmap is None or not srmap.by_tf:
             return None, None                    # 캔들결손/구조 전무=검증불가 → frozen 진행(byte-identical)
-        ssr = select_style_sr(srmap, sr_tfs, m)
-        # ⚠️ Codex 2차 교정(thread 019ec561): tp-room 검사에 ssr.nearest_resistance 를 쓰면 fire 시점
-        #   진입 straddle 밴드(lo<mark<hi)가 resistance 후보에도 들어가 nearest 를 차지(lo<mark) →
-        #   m<opp.lo 거짓 → 그 *위* 진짜 새 저항을 놓침(false-negative). 따라서 tp-측은 현재가 strictly
-        #   너머 구조만 본다(straddle self 제외): long=lo>m 저항 중 min(lo) / short=hi<m 지지 중 max(hi).
+        # P2.5(2026-06-15): free-fall 판정을 selector(list 멤버십) 대신 전 zone pool 의 lo/hi 로
+        #   center-routing-agnostic 하게. P0b 후 build_tf_levels 가 center 단일라우팅 → fire 시점 가격이
+        #   진입 지지밴드 *하반부*(mark<center)면 그 밴드가 resistance 로 라우팅돼 select_style_sr.
+        #   nearest_support=None → false "no_support"(Codex S2). 대신 '진입측 구조(lo<=m 인 zone)가
+        #   하나라도 있으면 catch 가능 = free-fall 아님'으로 판정 → 진짜 '모든 구조 아래로 이탈(칼받기)'만 skip.
+        all_zones = [z for t in sr_tfs if t in srmap.by_tf
+                     for z in (tuple(srmap.by_tf[t].supports) + tuple(srmap.by_tf[t].resistances))]
+        # tp-측: 현재가 strictly 너머 구조만(straddle self 제외) — lo>m 인 zone 은 center>m=저항뿐(P0b),
+        #   hi<m 인 zone 은 center<m=지지뿐 → all_zones 필터가 구 resistances/supports 필터와 동치.
         if side == "long":
-            # ① free-fall: 진입측 지지 전무(straddle 포함해도 None = 가격이 모든 지지 아래)
-            if ssr.nearest_support is None:
+            # ① free-fall: 진입측 지지 전무(lo<=m 인 zone 없음 = 가격이 모든 구조 아래로 이탈)
+            if not any(float(z.lo) <= m for z in all_zones):
                 return None, "no_support"
             # ② stale 낙관 TP: 현재가↔frozen_tp 사이 새 저항(현재가 strictly 위만)
-            overhead = [float(z.lo) for t in sr_tfs if t in srmap.by_tf
-                        for z in srmap.by_tf[t].resistances if float(z.lo) > m]
+            overhead = [float(z.lo) for z in all_zones if float(z.lo) > m]
             if overhead and min(overhead) < frozen_tp:
                 return None, "tp_room_blocked"
         else:  # short (미러)
-            if ssr.nearest_resistance is None:
+            if not any(float(z.hi) >= m for z in all_zones):
                 return None, "no_resistance"
-            underfoot = [float(z.hi) for t in sr_tfs if t in srmap.by_tf
-                         for z in srmap.by_tf[t].supports if float(z.hi) < m]
+            underfoot = [float(z.hi) for z in all_zones if float(z.hi) < m]
             if underfoot and max(underfoot) > frozen_tp:
                 return None, "tp_room_blocked"
         return None, None                        # 통과 → frozen 좌표 그대로 발주

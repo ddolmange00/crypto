@@ -331,6 +331,19 @@ def test_refresh_long_free_fall_no_support(monkeypatch):
     assert zs.refresh_fire_coords(_rec(), mark, _snap(mark)) == (None, "no_support")
 
 
+def test_refresh_long_no_false_skip_price_in_lower_band(monkeypatch):
+    """⭐P2.5 회귀핀(2026-06-15): fire 시점 가격이 진입 지지밴드 *하반부*(mark<center)면 P0b center-routing
+    이 그 밴드를 resistance 로만 라우팅 → 구 select_style_sr.nearest_support=None=false 'no_support' skip.
+    fix: 전 zone pool 의 lo<=m 로 free-fall 판정 → lo<mark 인 구조가 있으니 free-fall 아님 → SURVIVE."""
+    mark = 98.5  # 밴드 [98,100] 하반부 (center 99 > 98.5)
+    band = _gz("1h", 98, 100, mark)  # center=99>mark → production 은 resistances 로만 라우팅
+    sm = SRLevelMap(current_price=mark, by_tf={"1h": TFLevels(
+        tf="1h", atr=2.0, supports=(), resistances=(band,))})
+    monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: sm)
+    # supports 비어도 lo=98<=98.5 인 zone 이 있어 free-fall 아님 → frozen 진행
+    assert zs.refresh_fire_coords(_rec(tp=109.0), mark, _snap(mark)) == (None, None)
+
+
 def test_refresh_long_tp_room_blocked(monkeypatch):
     """stale 낙관 TP: 현재가↔frozen_tp 사이 새 저항 형성 → tp_room_blocked skip."""
     mark = 100.0
