@@ -1072,8 +1072,10 @@ def _maybe_scenario_pass(snapshots: List[Any], settings: Any, *, bias: Any = Non
                         logger.debug("[scenario_fire] %s thesis build skip: %s", _sig.symbol, _th_exc)
                     # ── B5C: zone fire-time 보조 진입게이트(alt/micro/adx) — zone 이 우회하던 scan-loop
                     # 게이트를 fire-시점 측정. v1=observe(journal 만, 차단 0=byte-identical). enforce 는
-                    # per-gate env + zone cohort 후. reversal 면제(source_engine), fail-OPEN. SR 은 별도
-                    # (executor._apply_sr_gate 이미 enforce). 설계=task wp33g4olm(verdict implement_with_caveats).
+                    # per-gate env + zone cohort 후. reversal 면제(source_engine), fail-OPEN.
+                    # ⚠️ SR 게이트(executor._apply_sr_gate)는 default observe(CRYPTO_SR_ENTRY_GATE_MODE,
+                    # support_resistance_gate.py:35) = 실차단 0(enforce 아님). + news 게이트는 fire 경로
+                    # 미커버(P0, PIPELINE_15STAGE_FLOWMAP). 설계=task wp33g4olm(verdict implement_with_caveats).
                     try:
                         from engine.execution.zone_entry_quality import evaluate_zone_aux_gates as _zaux
                         _zr = _zaux(_sig, _snap, snaps.get("BTCUSDT"))
@@ -3537,9 +3539,10 @@ def _run_scan_once_impl() -> Optional[str]:
 
         # B5(2026-06-15): zone-entry 단일 알고리즘 — 즉시진입(legacy execute_signal) 폐기. 진입 enqueue 는
         # 상류 build_entry_decision 에서 이미 됨 → scenario watcher 가 가격이 zone 좌표(enter1/enter2) 도달
-        # 시 _fire_fn 으로 발주(born_pct 끝물진입 근본치료). 체결 알림·freq_kill·position_store 갱신·
-        # entry_params 링크는 fire 경로(_fire_fn post-fill bookkeeping)가 담당. 여기선 stale entry-param
-        # decision 정리만. CRYPTO_TRADING_STYLE 토글 폐기(대표님 단일 알고리즘 지시).
+        # 시 _fire_fn 으로 발주(born_pct 끝물진입 근본치료). 체결 알림·freq_kill·position_store 갱신은
+        # fire 경로(_fire_fn post-fill bookkeeping)가 담당. ⚠️ IMP-122 entry_params 링크
+        # (link_entry_params_to_trade)는 현재 호출부 0=dead(B5 갭, PIPELINE_15STAGE_FLOWMAP E10) — fire
+        # 경로 미배선이라 entry_params↔체결 귀속 끊김(재배선=Phase E). 여기선 stale entry-param decision 정리만.
         _consume_entry_param_decision(signal.symbol)
         continue
 

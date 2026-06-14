@@ -161,7 +161,7 @@ class ZoneScenario:
     regime_block_reasons: list = field(default_factory=list)
     btc_thesis_aligned: Optional[bool] = None
     elig_verdict: str = ""               # eligible/downsize/suppress
-    elig_engine_net_r: Optional[float] = None   # D6 EV-first 입력
+    elig_engine_net_r: Optional[float] = None   # eligibility(D4) net-R. ⚠️ thesis D4=DEFER(observe, veto아님); D6=approach_panic(elig 아님). carry 되나 fire 미소비(dead carry, PIPELINE_15STAGE_FLOWMAP)
     elig_strength: float = 0.0
 
     def as_dict(self) -> dict:
