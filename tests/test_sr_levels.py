@@ -1,0 +1,166 @@
+"""tests/test_sr_levels.py — B1 TF-aware strength-graded S/R 생산자 (ENTRY_CORE_REBUILD §2)."""
+from __future__ import annotations
+
+import random
+from types import SimpleNamespace
+
+import pytest
+
+from engine.analysis.sr_levels import (
+    GradedZone, SRLevelMap, build_sr_map, build_tf_levels, select_style_sr,
+)
+
+
+def _candles(n, base, vol, seed=0):
+    random.seed(seed)
+    cs = []
+    p = base
+    for i in range(n):
+        ch = random.uniform(-vol, vol)
+        o = p
+        c = max(0.01, p + ch)
+        h = max(o, c) + random.uniform(0, vol * 0.5)
+        l = max(0.01, min(o, c) - random.uniform(0, vol * 0.5))
+        cs.append(SimpleNamespace(open=o, high=h, low=l, close=c,
+                                  volume=random.uniform(50, 150), timestamp=i))
+        p = c
+    return cs
+
+
+def _snap(mark=100.0):
+    return SimpleNamespace(
+        symbol="TESTUSDT", mark_price=mark,
+        candles_1m=_candles(120, mark, 0.15, 1), candles_3m=_candles(120, mark, 0.3, 2),
+        candles_5m=_candles(120, mark, 0.4, 3), candles_15m=_candles(100, mark, 0.6, 4),
+        candles_30m=_candles(100, mark, 0.9, 5), candles_1h=_candles(100, mark, 1.2, 6),
+        candles_4h=_candles(100, mark, 2.5, 7), candles_1d=_candles(60, mark, 4.0, 8),
+        candles_1w=_candles(60, mark, 7.0, 9), candles_1mo=_candles(36, mark, 12.0, 10),
+    )
+
+
+def test_build_tf_levels_basic():
+    tl = build_tf_levels(_candles(100, 100.0, 0.6, 4), "15m", 100.0)
+    assert tl is not None
+    assert tl.tf == "15m" and tl.atr > 0
+    assert tl.supports or tl.resistances
+    for z in tl.supports + tl.resistances:
+        assert isinstance(z, GradedZone)
+        assert z.lo <= z.center <= z.hi
+        assert z.prominence_atr >= 0 and z.touch_count >= 0
+        assert z.family_density == len(z.families) >= 1
+        assert z.role in ("support", "resistance", "straddle")
+
+
+def test_insufficient_candles_returns_none():
+    assert build_tf_levels([], "15m", 100.0) is None
+    assert build_tf_levels(_candles(10, 100, 0.5), "15m", 100.0) is None  # <15
+    assert build_tf_levels(_candles(100, 100, 0.5), "15m", 0.0) is None   # mark<=0
+
+
+def test_per_tf_tol_scales_with_atr():
+    """TF별 tol = k×ATR_of_TF — 큰 TF 일수록 band 가 넓다(단일 15m-ATR 폐기 검증)."""
+    snap = _snap()
+    m = build_sr_map(snap)
+    assert m is not None
+    a15 = m.by_tf["15m"].atr
+    a4h = m.by_tf["4h"].atr
+    assert a4h > a15  # 상위 TF ATR 가 더 큼 → tol 더 큼(과병합/과분할 아닌 TF-적정)
+
+
+def test_straddle_band_exposed_both_sides():
+    """현재가 관통 band(lo<price<hi)가 supports·resistances 양쪽 후보에 노출 (SEG2-F1 버그 수정)."""
+    snap = _snap(mark=100.0)
+    m = build_sr_map(snap)
+    found_straddle = False
+    for tf, tl in m.by_tf.items():
+        sup_ids = {id(z) for z in tl.supports}
+        for z in tl.resistances:
+            if z.role == "straddle" and id(z) in sup_ids:
+                found_straddle = True
+                assert z.lo < snap.mark_price < z.hi
+    assert found_straddle, "straddle band 이 양쪽에 노출되어야 함(가장 가까운 S/R 소실 방지)"
+
+
+def test_select_style_sr_uses_only_style_tfs():
+    snap = _snap()
+    m = build_sr_map(snap)
+    from engine.execution.trade_style_policy import get_style_spec
+    for style, expect in (("scalp", {"1m", "5m", "15m"}),
+                          ("day", {"15m", "1h"}),
+                          ("swing", {"4h", "1d", "1w"})):
+        spec = get_style_spec(style)
+        ssr = select_style_sr(m, spec.sr_tfs, snap.mark_price)
+        assert set(ssr.tfs).issubset(expect)
+        # 선택된 zone 의 TF 가 스타일 참조 TF 안
+        if ssr.nearest_support:
+            assert ssr.nearest_support.tf in expect
+        if ssr.nearest_resistance:
+            assert ssr.nearest_resistance.tf in expect
+
+
+def test_swing_and_scalp_get_different_tf_coords():
+    """재설계 핵심: scalp 와 swing 이 *다른 TF* 좌표를 받아야 함(merged 1h blind 해소)."""
+    snap = _snap()
+    m = build_sr_map(snap)
+    from engine.execution.trade_style_policy import get_style_spec
+    scalp = select_style_sr(m, get_style_spec("scalp").sr_tfs, snap.mark_price)
+    swing = select_style_sr(m, get_style_spec("swing").sr_tfs, snap.mark_price)
+    # scalp 은 저 TF(1m/5m/15m), swing 은 고 TF(4h/1d/1w) 에서 선택
+    if scalp.nearest_support and swing.nearest_support:
+        assert scalp.nearest_support.tf in ("1m", "5m", "15m")
+        assert swing.nearest_support.tf in ("4h", "1d", "1w")
+
+
+def test_build_sr_map_mark_guard():
+    assert build_sr_map(SimpleNamespace(mark_price=0.0)) is None
+    m = build_sr_map(_snap())
+    assert isinstance(m, SRLevelMap) and m.current_price == 100.0
+
+
+def test_gradedzone_density_alias():
+    """B3b S3: GradedZone.density == family_density (compute_expected_net_r duck-type 호환, silent 0 차단)."""
+    z = GradedZone(tf="1h", center=100, lo=99, hi=101, role="resistance", prominence_atr=1.0,
+                   touch_count=3, volume_at_level=50.0, family_density=4, age_bars=1,
+                   width_atr=0.2, families=("swing", "vpvr", "fib", "key"), n_levels=4)
+    assert z.density == 4 == z.family_density
+
+
+def _mk_gz(tf, lo, hi, mark, dens=2):
+    role = "support" if hi < mark else ("resistance" if lo > mark else "straddle")
+    return GradedZone(tf=tf, center=(lo + hi) / 2.0, lo=lo, hi=hi, role=role, prominence_atr=1.0,
+                      touch_count=2, volume_at_level=10.0, family_density=dens, age_bars=1,
+                      width_atr=0.2, families=("swing",) * dens, n_levels=dens)
+
+
+def _mk_srmap(mark, zones, tf="1h", atr=2.0):
+    from engine.analysis.sr_levels import TFLevels
+    sup = [z for z in zones if z.lo < mark]
+    res = [z for z in zones if z.hi > mark]
+    return SRLevelMap(current_price=mark, by_tf={tf: TFLevels(tf=tf, atr=atr,
+                      supports=tuple(sup), resistances=tuple(res))})
+
+
+def test_directional_sr_no_inversion_when_price_in_band():
+    """B4: 가격이 band 안(straddle)이어도 방향성 선택은 지지<mark<저항 보장(역전/겹침 차단)."""
+    from engine.analysis.sr_levels import select_directional_sr
+    mark = 99.0
+    # straddle [98,102](center 100>99→저항쪽) + 명확 지지 [95,97] + 명확 저항 [105,107]
+    sm = _mk_srmap(mark, [_mk_gz("1h", 98, 102, mark), _mk_gz("1h", 95, 97, mark),
+                          _mk_gz("1h", 105, 107, mark)])
+    d = select_directional_sr(sm, ("1h",), mark)
+    assert d.nearest_support is not None and d.nearest_support.center < mark   # 95~97 → 96
+    assert d.nearest_resistance is not None and d.nearest_resistance.center > mark  # straddle center 100
+    assert d.nearest_support is not d.nearest_resistance   # 겹침 없음
+
+
+def test_directional_vs_style_straddle_difference():
+    """select_style_sr 는 straddle 을 양쪽(겹침 가능), select_directional_sr 는 center 로 한쪽만."""
+    from engine.analysis.sr_levels import select_style_sr, select_directional_sr
+    mark = 100.0
+    sm = _mk_srmap(mark, [_mk_gz("1h", 98, 103, mark)])  # 유일 band = straddle(center 100.5>100)
+    style = select_style_sr(sm, ("1h",), mark)
+    direc = select_directional_sr(sm, ("1h",), mark)
+    # style: straddle 이 양쪽(같은 band) → 지지·저항 동일 객체(겹침)
+    assert style.nearest_support is style.nearest_resistance
+    # directional: center 100.5>100 → 저항만, 지지 None(겹침 없음)
+    assert direc.nearest_resistance is not None and direc.nearest_support is None

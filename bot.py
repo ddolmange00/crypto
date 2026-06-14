@@ -1030,6 +1030,32 @@ def _maybe_scenario_pass(snapshots: List[Any], settings: Any, *, bias: Any = Non
                             "[scenario_fire] %s snapshot 결손 → thesis 전체검증 불가, 발화 skip(defer)",
                             _sig.symbol)
                         return "skipped"
+                    # ── B3a: fire-시점 구조 생존 검증 (enqueue 좌표 최대 TTL 4h stale) ──────────
+                    # SL/TP 는 갱신 안 함(frozen → R_unit·sizing 불변). fresh build_sr_map 으로 구조
+                    # 소실/관통/지나간-TP 만 검출해 skip(발주 금지). 통과=byte-identical frozen 발주.
+                    # thesis veto *앞* 배치 = structure_gone 이면 thesis 재계산도 생략. fail-soft(검증불가
+                    # =frozen 진행). 설계=task wscrqny2w(verdict implement_with_caveats).
+                    try:
+                        from engine.analysis.zone_scenario import refresh_fire_coords as _rfc
+                        _upd, _skip = _rfc(rec, float(mark), _snap)
+                        if _skip:
+                            try:
+                                from datetime import datetime as _dt2, timezone as _tz2
+                                from engine.execution.scenario_queue import journal_event as _je2
+                                _je2({"ts": _dt2.now(_tz2.utc).isoformat(),
+                                      "event": "fire_coords_skip",
+                                      "scenario_id": rec.get("scenario_id", ""),
+                                      "decision_id": rec.get("decision_id", ""),
+                                      "symbol": _sig.symbol, "side": _sig.side, "leg": leg,
+                                      "mark": float(mark), "reason": _skip})
+                            except Exception:  # noqa: BLE001 — journal 실패는 skip 무영향
+                                pass
+                            logger.info("[scenario_fire] %s %s %s FIRE-COORDS SKIP @ %.6f → %s",
+                                        _sig.symbol, _sig.side, leg, float(mark), _skip)
+                            return "skipped"   # scenario_queue revert+retry(다음 pass)
+                    except Exception as _rfc_exc:  # noqa: BLE001 — 검증 helper 실패=frozen 진행(G5)
+                        logger.debug("[scenario_fire] %s refresh_fire_coords skip: %s",
+                                     _sig.symbol, _rfc_exc)
                     # ── S3 ThesisBuilder veto (키스톤: 생각 → 주문) ────────────────────────────
                     # 발화 직전 결정론 thesis 검증 — is_valid=False(D2 RR / D3 regime fresh-bleed,
                     # trend-following only / D6 approach panic / D7 over_ext)면 "blocked" 반환 →

@@ -63,6 +63,10 @@ trade_style 이 **2단 체인 + 엉킴**:
   - **측정결과(라이브 1,141행, 2026-06-14):** merged S/R 이 **1h 를 보편 추종**(스타일 무관) — scalp ⚠️(적정 15m, merged=1h, 15m 레벨 0.32% 거리)·swing ⚠️(적정 4h, merged=1h, **4h 레벨 1.21% 거리** = swing SL/TP 가 ~1.2% 과도하게 타이트)·day 만 정합. ⇒ 단일 ~1h merged S/R 을 전 스타일에 blind 적용 = 재설계 전제 라이브 입증. (봇이 이미 신규 키 기록 중 — 누적 활성.)
 - **P5** cohort 채점→enforce(max_hold/DAY leverage/SL-TP cell/TF-tol/risk_pct).
 - **P6** per-TF SL enforce(scenario_fire 라이브 좌표 TF-aware, min/max cap, 2경로 일관).
+- **[S/R 레벨-품질 축]** P4 가 *TF-선택* 결함을 측정했다면, **레벨-품질** 결함(fractal ±2 = micro-pivot;
+  라이브 검증 2026-06-14: 저TF S/R 밴드 0.1% 노이즈 — DOGE 15m 0.11%·BTC 15m 0.17%)의 교정 설계 =
+  **`SR_QUALITY_ENGINE_DESIGN.md`** (TF-aware strength-graded S/R 엔진 `engine/analysis/sr_levels.py`;
+  prominence·touch·volume·density raw emit → observe[Stage A] → cohort[P5] → enforce[P6, zone_scenario]).
 - 전 단계 codex_required 게이트(S0/S1=0). 봇 LIVE → 플래그·롤백·회귀.
 
 ## 7. 미룸/후속 (대표님)

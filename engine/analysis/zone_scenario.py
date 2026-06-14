@@ -18,9 +18,9 @@ from __future__ import annotations
 
 import math
 import os
-from typing import Optional
+from typing import Optional, Tuple
 
-from engine.analysis.confluence_zone_map import build_zone_map
+from engine.analysis.sr_levels import build_sr_map, select_style_sr
 from engine.execution.scenario_queue import ZoneScenario
 
 
@@ -56,9 +56,20 @@ def build_zone_scenario(
     trade_style: str = "scalp",
     carry: Optional[dict] = None,
 ) -> Optional[ZoneScenario]:
-    """B2 zone map → ZoneScenario 좌표. 산출 불가(zone 부재/좌표 무효) 시 None.
+    """ENTRY_CORE_REBUILD B2 — TF-aware strength-graded S/R(sr_levels) 에서 진입 시나리오 좌표 산출.
 
-    enter1/enter2/sl/tp 를 zone band 경계에서 산출. 불변(enter1>enter2>sl for long) 위반·room 미정의 시 None.
+    구식 build_zone_map(전 TF 무차별 병합·단일 15m-ATR tol·micro-pivot·role-by-center)을 폐기하고
+    **스타일 참조 TF(StyleSpec.sr_tfs)의** 단일 S/R 생산자(sr_levels)를 소비한다. scalp 진입이 1d/주월봉
+    좌표를 받던 TF 미스매치(조기청산 뿌리) 치료. ZoneScenario 계약은 보존(하류 scenario_fire/queue/thesis 무변경).
+
+    좌표(long; short 미러):
+      target=nearest_support(style TF), opposite=nearest_resistance(style TF).
+      enter1=target.hi, enter2=cross-TF 더깊은 지지.hi, structural_sl=floor_zone.lo − buf(floor zone TF ATR),
+      tp=opposite.lo. 불변 structural_sl<enter1<tp (∧ enter2 면 sl<enter2<enter1).
+    추가 가드(B2 설계 패널):
+      · D1 straddle: target 이 현재가 관통 band(role='straddle')거나 target is opposite → None(즉발 추격 차단).
+      · born_pct 불변: long enter1<mark / short enter1>mark 아니면 None — '되돌아옴 진입' 강제(끝물 FOMO 차단).
+    산출 불가(zone 부재/좌표 무효/스타일 미상) 시 None(큐 오염 차단).
     """
     side_l = str(side or "").lower()
     if side_l not in ("long", "short"):
@@ -67,39 +78,68 @@ def build_zone_scenario(
     # → legacy → counter-trend side_permission_blocked 우회) → 큐 오염 차단. 정상 producer 는 항상 채움(edge 가드).
     if not str(engine or "").strip():
         return None
-    zm = build_zone_map(snapshot)
-    if zm is None or zm.atr <= 0:
+
+    # D7 — trade_style → 참조 TF(StyleSpec.sr_tfs). normalize 미상은 explicit None(broad except 금지,
+    #   좌표불변 버그 마스킹 회피). maybe_enqueue 의 try/except 가 defense-in-depth 로 추가 감쌈.
+    from engine.execution.trade_style_policy import get_style_spec, normalize_style
+    _style = normalize_style(trade_style)
+    if _style is None:
         return None
-    atr = float(zm.atr)
-    buf = _sl_buffer_atr() * atr
+    sr_tfs = get_style_spec(_style).sr_tfs
+
+    mark = float(getattr(snapshot, "mark_price", 0.0) or 0.0)
+    if mark <= 0:
+        return None
+    srmap = build_sr_map(snapshot, tfs=sr_tfs)
+    if srmap is None:
+        return None
+    ssr = select_style_sr(srmap, sr_tfs, mark)
+    target = ssr.nearest_support if side_l == "long" else ssr.nearest_resistance
+    opposite = ssr.nearest_resistance if side_l == "long" else ssr.nearest_support
+    if target is None or opposite is None:
+        return None
+    # D1 — straddle(현재가가 zone 내부) = '되돌아옴 대기' 전제 붕괴(즉발 추격). target is opposite(동일
+    #   band) 도 동치. → 큐 미적재(fail-closed). opposite.role 단독 reject 는 불필요(enter1<tp 불변이 흡수).
+    if target is opposite or getattr(target, "role", "") == "straddle":
+        return None
+
+    # floor/ceil zone TF 의 ATR (구조 zone 스케일 반영 — 단일 15m ATR 폐기). 무효 시 target TF fallback.
+    def _atr_of(tf: str) -> float:
+        tl = srmap.by_tf.get(tf)
+        a = float(tl.atr) if tl is not None else 0.0
+        return a if (a > 0 and math.isfinite(a)) else 0.0
 
     if side_l == "long":
-        target = zm.nearest_support           # 진입 지지 band
-        opposite = zm.nearest_resistance       # tp = 다음 저항
-        if target is None or opposite is None:
+        enter1 = float(target.hi)
+        if not (enter1 < mark):                # born_pct 불변: 진입이 현재가 아래(되돌아옴)
             return None
-        # 다음 더 깊은(아래) 지지 = target.lo 아래 band 중 가장 가까운 것
-        deeper = [z for z in zm.zones if z.role == "support" and z.hi < target.lo]
+        # cross-TF 더깊은 지지 pool (단일 TF hi-desc 정렬이 합치면 깨지므로 max(key=hi) 재선택)
+        sup_pool = [z for t in sr_tfs if t in srmap.by_tf for z in srmap.by_tf[t].supports]
+        deeper = [z for z in sup_pool if z.hi < target.lo and getattr(z, "role", "") != "straddle"]
         deeper_zone = max(deeper, key=lambda z: z.hi) if deeper else None
-        enter1 = target.hi                     # band 상단(하락하며 첫 접촉)
-        enter2 = deeper_zone.hi if deeper_zone else None
+        enter2 = float(deeper_zone.hi) if deeper_zone is not None else None
         floor_zone = deeper_zone if deeper_zone is not None else target
-        structural_sl = floor_zone.lo - buf    # 최저 진입 zone 너머
-        tp = opposite.lo                       # 다음 저항 band 하단
-        density = int(getattr(target, "density", 0) or 0)
-    else:  # short (미러)
-        target = zm.nearest_resistance
-        opposite = zm.nearest_support
-        if target is None or opposite is None:
+        atr = _atr_of(floor_zone.tf) or _atr_of(target.tf)
+        if atr <= 0:
             return None
-        deeper = [z for z in zm.zones if z.role == "resistance" and z.lo > target.hi]
+        structural_sl = float(floor_zone.lo) - _sl_buffer_atr() * atr
+        tp = float(opposite.lo)
+    else:  # short (미러)
+        enter1 = float(target.lo)
+        if not (enter1 > mark):                # born_pct 불변(미러)
+            return None
+        res_pool = [z for t in sr_tfs if t in srmap.by_tf for z in srmap.by_tf[t].resistances]
+        deeper = [z for z in res_pool if z.lo > target.hi and getattr(z, "role", "") != "straddle"]
         deeper_zone = min(deeper, key=lambda z: z.lo) if deeper else None
-        enter1 = target.lo
-        enter2 = deeper_zone.lo if deeper_zone else None
+        enter2 = float(deeper_zone.lo) if deeper_zone is not None else None
         ceil_zone = deeper_zone if deeper_zone is not None else target
-        structural_sl = ceil_zone.hi + buf
-        tp = opposite.hi
-        density = int(getattr(target, "density", 0) or 0)
+        atr = _atr_of(ceil_zone.tf) or _atr_of(target.tf)
+        if atr <= 0:
+            return None
+        structural_sl = float(ceil_zone.hi) + _sl_buffer_atr() * atr
+        tp = float(opposite.hi)
+    # density = target band 의 family_density(GradedZone 엔 .density 없음 — 명시 매핑, cohort 강도신호 보존).
+    density = int(getattr(target, "family_density", 0) or 0)
 
     # 불변 검증 (좌표 무효 → None, 큐 오염 차단)
     coords = [enter1, structural_sl, tp]
@@ -132,7 +172,9 @@ def build_zone_scenario(
     room_sufficient = False
     try:
         from engine.analysis.entry_quality import compute_expected_net_r
-        eqr = compute_expected_net_r(enter1, structural_sl, side_l, zm)
+        # D4 parity: compute_expected_net_r 수식/시그니처 무변경 재사용. ssr(StyleSR)이
+        # .nearest_support/.nearest_resistance(GradedZone .lo/.hi)를 duck-type 노출 → adapter 불요.
+        eqr = compute_expected_net_r(enter1, structural_sl, side_l, ssr)
         if eqr is not None:
             room_fav_r = eqr["room_fav_r"]
             room_sufficient = bool(eqr["room_sufficient"])
@@ -155,7 +197,7 @@ def build_zone_scenario(
         density=density,
         room_sufficient=room_sufficient,
         room_fav_r=room_fav_r,
-        trade_style=str(trade_style or "scalp"),
+        trade_style=_style,
         decision_id=str(decision_id or ""),
         conviction=float(_c.get("conviction") or 0.0),
         n_bases=int(_c.get("n_bases") or 0),
@@ -167,6 +209,74 @@ def build_zone_scenario(
         elig_engine_net_r=_c.get("elig_engine_net_r"),
         elig_strength=float(_c.get("elig_strength") or 0.0),
     )
+
+
+def refresh_fire_coords(rec: dict, mark: float, snapshot) -> Tuple[Optional[dict], Optional[str]]:
+    """ENTRY_CORE_REBUILD B3a — fire-시점 stale-TP/free-fall 검증(enqueue 좌표 최대 TTL 4h stale).
+
+    설계 패널(task wscrqny2w) + Codex 교정(thread 019ec561): SL/TP 좌표를 *갱신하지 않는다*
+    (frozen 유지 → R_unit 불변 → kelly_sizing/qty 영향 0 = blow-out 경로 없음). 반환
+    (updates|None, skip_reason|None): (None,None)=frozen 그대로 발주 / (None,reason)=발주 금지
+    (_fire_fn 이 'skipped' → scenario_queue revert+retry).
+
+    ⚠️ Codex S2 교정: 원설계의 '진입쪽 fresh target.role==support' 게이트는 **버그** —
+    long fire 는 mark<=enter1=target.hi 라 fire 시점 가격이 *진입 support 밴드 안*(role 이 straddle
+    로 재분류) → 정상 fire 를 거의 다 structure_gone 으로 오차단. 또 'TP 추월'은 _coords_valid
+    (scenario_fire.py:46 sl<mark<tp)가 이미 잡고, 'SL 돌파'는 scenario_queue INVALIDATED·D2 RR 이
+    이미 잡음. 따라서 *기존 가드가 못 잡는 유일 갭* = **stale 낙관적 TP**(4h 사이 frozen_tp 안쪽에 더
+    가까운 반대구조 형성 → D2 는 frozen tp 라 room 과대평가). 그것만 *반대측* fresh 구조로 검출(진입측
+    straddle 함정 무관 — long 은 가격이 support 에 있어 resistance 는 멀리 위, 재분류 없음).
+
+    skip 게이트:
+      ① free-fall: 진입쪽 fresh 구조 전무(long nearest_support None / short nearest_resistance None)
+         = 가격이 모든 지지/저항 아래·위로 이탈(칼받기). (정상 fire 는 straddle 이 nearest_support 라 None 아님.)
+      ② tp_room_blocked: frozen_tp 안쪽(현재가↔frozen_tp 사이)에 fresh 반대구조 형성
+         (long: m < nearest_resistance.lo < frozen_tp / short: frozen_tp < nearest_support.hi < m)
+         = 계획 TP 도달 전 새 저항/지지가 막음 = stale 낙관 TP → skip.
+    검증불가(스타일 미상/srmap 결손/예외)=frozen 진행(G5 fail-soft, byte-identical; snapshot 결손은
+    R0 keystone 이 _fire_fn 진입 전 이미 skip). 순수·read-only(rec 비파괴 — 좌표 미변경이라 사본 불요).
+    임계 없음(0-A): 'frozen_tp 안쪽에 *어떤* 반대구조라도 있으면' 의 boolean — 강도 게이팅은 cohort 후.
+    """
+    try:
+        side = str(rec.get("side") or "").lower()
+        if side not in ("long", "short"):
+            return None, None                    # 무결성은 _bss/_bt 가 잡음 → frozen 진행
+        m = float(mark)
+        frozen_tp = float(rec.get("tp"))
+        if not (m > 0 and frozen_tp > 0):
+            return None, None
+        from engine.execution.trade_style_policy import get_style_spec, normalize_style
+        _style = normalize_style(rec.get("trade_style"))
+        if _style is None:
+            return None, None                    # 스타일 미상=검증불가 → frozen 진행
+        sr_tfs = get_style_spec(_style).sr_tfs
+        srmap = build_sr_map(snapshot, tfs=sr_tfs)
+        if srmap is None or not srmap.by_tf:
+            return None, None                    # 캔들결손/구조 전무=검증불가 → frozen 진행(byte-identical)
+        ssr = select_style_sr(srmap, sr_tfs, m)
+        # ⚠️ Codex 2차 교정(thread 019ec561): tp-room 검사에 ssr.nearest_resistance 를 쓰면 fire 시점
+        #   진입 straddle 밴드(lo<mark<hi)가 resistance 후보에도 들어가 nearest 를 차지(lo<mark) →
+        #   m<opp.lo 거짓 → 그 *위* 진짜 새 저항을 놓침(false-negative). 따라서 tp-측은 현재가 strictly
+        #   너머 구조만 본다(straddle self 제외): long=lo>m 저항 중 min(lo) / short=hi<m 지지 중 max(hi).
+        if side == "long":
+            # ① free-fall: 진입측 지지 전무(straddle 포함해도 None = 가격이 모든 지지 아래)
+            if ssr.nearest_support is None:
+                return None, "no_support"
+            # ② stale 낙관 TP: 현재가↔frozen_tp 사이 새 저항(현재가 strictly 위만)
+            overhead = [float(z.lo) for t in sr_tfs if t in srmap.by_tf
+                        for z in srmap.by_tf[t].resistances if float(z.lo) > m]
+            if overhead and min(overhead) < frozen_tp:
+                return None, "tp_room_blocked"
+        else:  # short (미러)
+            if ssr.nearest_resistance is None:
+                return None, "no_resistance"
+            underfoot = [float(z.hi) for t in sr_tfs if t in srmap.by_tf
+                         for z in srmap.by_tf[t].supports if float(z.hi) < m]
+            if underfoot and max(underfoot) > frozen_tp:
+                return None, "tp_room_blocked"
+        return None, None                        # 통과 → frozen 좌표 그대로 발주
+    except Exception:  # noqa: BLE001 — G5 검증 자체 실패=fail-soft frozen 진행(과차단·crash 금지)
+        return None, None
 
 
 def maybe_enqueue_scenario(snapshot, side: str, engine: str, *,
@@ -191,4 +301,4 @@ def maybe_enqueue_scenario(snapshot, side: str, engine: str, *,
     return None
 
 
-__all__ = ["build_zone_scenario", "maybe_enqueue_scenario"]
+__all__ = ["build_zone_scenario", "refresh_fire_coords", "maybe_enqueue_scenario"]

@@ -483,28 +483,11 @@ def _eligibility_observe_enabled() -> bool:
     )
 
 
-def _nearest_sr(candles, mark: float):
-    """#dashboard v2: find_swing 으로 mark 기준 nearest support(아래 swing low)·resistance(위 swing high).
-    TF별 정직 S/R(merged zone_map 의 near 는 대부분 1d/htf 라 15m/1h/4h 분리엔 부적합). lookahead-safe
-    (find_swing right=2 최근봉 제외). 산출 불가 시 (None, None)."""
-    cc = list(candles or [])
-    if len(cc) < 10 or not mark or mark <= 0:
-        return None, None
-    try:
-        from engine.analysis.indicators import find_swing_highs, find_swing_lows
-        hh = [float(getattr(c, "high", 0.0) or 0.0) for c in cc]
-        ll = [float(getattr(c, "low", 0.0) or 0.0) for c in cc]
-        res = min((hh[i] for i in find_swing_highs(hh) if hh[i] > mark), default=None)
-        sup = max((ll[i] for i in find_swing_lows(ll) if ll[i] < mark), default=None)
-        return sup, res
-    except Exception:  # noqa: BLE001 — 산출 실패는 S/R 미상(None)
-        return None, None
-
-
 def _build_decision_context(
     snapshot: Any, *, regime: Optional[str], symbol: str,
     entry_price: float = 0.0, stop_loss: float = 0.0, side: str = "",
     take_profit_1: float = 0.0, engine: str = "", ts: str = "",
+    trade_style: str = "",
 ) -> dict:
     """IMP-280: 진입 시점 시장 맥락 (build_entry_decision 이 이미 받은 snapshot 순수 읽기).
 
@@ -538,6 +521,8 @@ def _build_decision_context(
         ctx["sector_percentile"] = getattr(sec, "percentile", None)
 
     # 파생 (candles 순수 계산, fail-soft)
+    mark = 0.0          # 함수 스코프 — per-TF 사다리 + 아래 zone 블록 공유(B4)
+    _srmap = None       # B4: sr_levels 단일 SSOT(전 TF 1회 산출) — 구식 _nearest_sr·build_zone_map 대체
     try:
         from engine.analysis.technical import trend_direction_from_candles, wilder_atr
         c1h = _g("candles_1h") or ()
@@ -546,13 +531,25 @@ def _build_decision_context(
         ctx["trend_1h"] = trend_direction_from_candles(c1h) if len(c1h) >= 51 else None
         ctx["trend_4h"] = trend_direction_from_candles(c4h) if len(c4h) >= 51 else None
         mark = float(_g("mark_price") or 0.0)
-        # #dashboard v2 (2026-06-14): per-TF S/R (15m·1h·4h) TF별 스윙 nearest — 다중TF 사다리
-        # (15m band·1h line·4h chip)용. record-only(소비자 0 — 진입결정 무관).
+        # B4 (2026-06-14): per-TF S/R 사다리(15m/1h/4h)를 sr_levels(TF-aware strength-graded)로 통일 —
+        # 구식 _nearest_sr(micro-pivot ±2 = 0.1% 노이즈 밴드 겹침, 대표님 불만 직결) 폐기. 진입좌표
+        # (zone_scenario)와 동일 생산자 = 표시-코어 정합. record-only(소비자 0 — 진입결정 무관, 검증완료).
+        # 전 TF 1회 산출 → 아래 zone(near/major/room) 블록과 공유(중복 build 0).
         if mark > 0:
-            for _tf, _cc in (("15m", c15), ("1h", c1h), ("4h", c4h)):
-                _sp, _rs = _nearest_sr(_cc, mark)
-                ctx["sr_" + _tf + "_sup"] = _sp
-                ctx["sr_" + _tf + "_res"] = _rs
+            try:
+                from engine.analysis.sr_levels import build_sr_map as _bsm
+                _srmap = _bsm(snapshot)
+            except Exception:  # noqa: BLE001 — observe, 산출 실패는 진입 무관
+                _srmap = None
+            if _srmap is not None:
+                # 방향성 선택(지지=현재가 아래·저항=위) — straddle 양쪽노출 역전/겹침 차단(표시 명확).
+                from engine.analysis.sr_levels import select_directional_sr as _sdsr
+                for _tf in ("15m", "1h", "4h"):
+                    _d = _sdsr(_srmap, (_tf,), mark)
+                    ctx["sr_" + _tf + "_sup"] = (float(_d.nearest_support.center)
+                                                 if _d.nearest_support is not None else None)
+                    ctx["sr_" + _tf + "_res"] = (float(_d.nearest_resistance.center)
+                                                 if _d.nearest_resistance is not None else None)
         if len(c15) >= 15 and mark > 0:
             atr = wilder_atr(c15, 14)
             ctx["atr_pct_15m"] = round(atr / mark * 100.0, 4) if atr else None
@@ -672,28 +669,46 @@ def _build_decision_context(
         "0", "false", "no", "off", ""
     ):
         try:
-            from engine.analysis.confluence_zone_map import build_zone_map
-            _zm = build_zone_map(snapshot)
-            if _zm is not None:
-                _sup, _res = _zm.nearest_support, _zm.nearest_resistance
-                ctx["zone_support_dist_atr"] = _zm.dist_to_support_atr()
-                ctx["zone_resist_dist_atr"] = _zm.dist_to_resistance_atr()
+            # B4 (2026-06-14): zone near/major/room 을 sr_levels(전 TF _srmap, 위 per-TF 블록서 1회 산출)
+            # 단일 SSOT 로 통일 — 구식 build_zone_map(전TF 병합·단일15m-ATR·role-by-center) 폐기. near_* 는
+            # 진입좌표(zone_scenario)와 *동일* select_style_sr(style 참조 TF) = 표시-코어 정합(대표님 "거울").
+            # compute_expected_net_r/compute_tp_structure_fit 은 StyleSR 을 duck-type(.nearest_support/_resistance
+            # .lo/.hi/.density) 그대로 재사용(수식 무변경). record-only(소비자 0 — 진입결정·사이징 무관, 검증완료).
+            from engine.analysis.sr_levels import select_directional_sr as _sdsr2
+            from engine.execution.trade_style_policy import get_style_spec as _gss2, normalize_style as _nst2
+            _zstyle = _nst2(trade_style) or "day"     # 미상 시 day(15m/1h) 기본 ladder
+            _ztfs = _gss2(_zstyle).sr_tfs
+            if _srmap is not None and mark > 0:
+                # 방향성 선택(지지 아래/저항 위) — 표시·room 정합. 진입 zone 대기(straddle 양쪽)는
+                # zone_scenario(select_style_sr)가 별도 담당. near_*=방향성=역전/겹침 없음.
+                ssr = _sdsr2(_srmap, _ztfs, mark)
+                _sup, _res = ssr.nearest_support, ssr.nearest_resistance
+
+                def _atr_of(_z):
+                    _t = _srmap.by_tf.get(getattr(_z, "tf", "")) if _z is not None else None
+                    _a = float(_t.atr) if _t is not None else 0.0
+                    return _a if _a > 0 else 0.0
+                _sa, _ra = _atr_of(_sup), _atr_of(_res)
+                # dist = 현재가↔레벨(center) 거리/ATR_TF. 방향성 선택이라 지지 center<mark·저항 center>mark
+                # → 항상 양수(구식 ZoneMap.dist_to_*_atr 의 hi/lo edge 기준은 straddle 서 음수 났음).
+                ctx["zone_support_dist_atr"] = (round((mark - float(_sup.center)) / _sa, 3)
+                                                if (_sup is not None and _sa > 0) else None)
+                ctx["zone_resist_dist_atr"] = (round((float(_res.center) - mark) / _ra, 3)
+                                               if (_res is not None and _ra > 0) else None)
                 ctx["zone_support_density"] = _sup.density if _sup else None
                 ctx["zone_resist_density"] = _res.density if _res else None
                 ctx["zone_support_families"] = list(_sup.families) if _sup else None
                 ctx["zone_resist_families"] = list(_res.families) if _res else None
-                ctx["zone_n"] = len(_zm.zones)
-                # #dashboard(2026-06-14): S/R 절대가격 노출 — price-ladder viz 용. near=nearest band(_sup/_res),
-                # major=가장 깊은 지지/가장 높은 저항(outer 구조 경계). record-only(소비자 0 — 진입결정·사이징
-                # 무관), build_zone_map 결과 재사용이라 신규 compute 0(audit: cheap-already-computed).
+                _all = [z for _t in _srmap.by_tf.values() for z in (_t.supports + _t.resistances)]
+                ctx["zone_n"] = len(_all)
+                # #dashboard: S/R 절대가격 — near=style nearest(진입좌표와 동일), major=전TF outer 경계.
                 ctx["zone_support_price"] = float(_sup.center) if _sup is not None else None
                 ctx["zone_resist_price"] = float(_res.center) if _res is not None else None
-                _sup_zones = [z for z in _zm.zones if getattr(z, "role", "") == "support"]
-                _res_zones = [z for z in _zm.zones if getattr(z, "role", "") == "resistance"]
-                ctx["zone_major_support"] = min((float(z.center) for z in _sup_zones), default=None)
-                ctx["zone_major_resistance"] = max((float(z.center) for z in _res_zones), default=None)
-                # born_pct 직결(A1): 진입가가 지지↔저항 band 의 어디인가(0=지지 위 여유有,
-                # 1=저항 코앞=끝물 chase). long 은 낮을수록·short 은 높을수록 자리 좋음. EQS position.
+                _sc = [float(z.center) for _t in _srmap.by_tf.values() for z in _t.supports]
+                _rc = [float(z.center) for _t in _srmap.by_tf.values() for z in _t.resistances]
+                ctx["zone_major_support"] = min(_sc, default=None)
+                ctx["zone_major_resistance"] = max(_rc, default=None)
+                # born_pct 직결(A1): 진입가가 지지↔저항 band 의 어디인가(0=지지 위 여유有, 1=저항 코앞=끝물).
                 if entry_price and _sup is not None and _res is not None:
                     try:
                         _lo = float(_sup.center)
@@ -703,26 +718,23 @@ def _build_decision_context(
                             ctx["zone_position_in_range"] = round(max(0.0, min(1.0, _pir)), 3)
                     except (TypeError, ValueError):
                         pass
-                # B3 expected_net_R 기하 (§16, #1 레버): 진입 entry/SL + zone map → room(다음 반대
-                # zone 까지)·fee·driftless null. ⚠️driftless exp≡−fee(zero-edge) — 진짜 엣지는 cohort
-                # empirical p_hit(MFE≥room 도달률)이 측정. uncalibrated p_hit 게이트 금지(observe).
+                # B3 expected_net_R 기하 — room(다음 반대 zone)·fee·driftless null. driftless exp≡−fee
+                # (zero-edge) — 진짜 엣지는 cohort empirical p_hit. uncalibrated p_hit 게이트 금지(observe).
                 if entry_price and stop_loss and side:
                     from engine.analysis.entry_quality import compute_expected_net_r
-                    _eqr = compute_expected_net_r(entry_price, stop_loss, side, _zm)
+                    _eqr = compute_expected_net_r(entry_price, stop_loss, side, ssr)
                     if _eqr is not None:
                         ctx["eqr_room_fav_r"] = _eqr["room_fav_r"]
                         ctx["eqr_fee_r"] = _eqr["fee_r"]
                         ctx["eqr_p_hit_driftless"] = _eqr["p_hit_driftless"]
                         ctx["eqr_room_sufficient"] = _eqr["room_sufficient"]
-                # 청산 깊이 observe (§16-3 관리층, 2026-06-12): 엔진 TP1(고정 RR geometry) vs 구조
-                # room(다음 반대 zone). tp_vs_structure=beyond(구조 너머=MR 도달난망→시간컷 위험)/at
-                # (맞춤)/short(못 미침). "MR=TP@저항" 처방을 cohort 로 검증. 행동 무변경.
-                # rollback=CRYPTO_EXIT_DEPTH_OBSERVE_ENABLED=0. enforce(MR TP→구조)는 cohort+codex+백테 후.
+                # 청산 깊이 observe (§16-3): 엔진 TP1(고정 RR) vs 구조 room. tp_vs_structure=beyond/at/short.
+                # 행동 무변경. rollback=CRYPTO_EXIT_DEPTH_OBSERVE_ENABLED=0.
                 if (entry_price and stop_loss and side and take_profit_1 and os.getenv(
                     "CRYPTO_EXIT_DEPTH_OBSERVE_ENABLED", "1"
                 ).strip().lower() not in ("0", "false", "no", "off", "")):
                     from engine.analysis.exit_depth import compute_tp_structure_fit
-                    _edf = compute_tp_structure_fit(entry_price, stop_loss, take_profit_1, side, _zm)
+                    _edf = compute_tp_structure_fit(entry_price, stop_loss, take_profit_1, side, ssr)
                     if _edf is not None:
                         ctx["tp1_r"] = _edf["tp1_r"]
                         ctx["tp_room_ratio"] = _edf["tp_room_ratio"]
@@ -876,7 +888,9 @@ def _build_decision_context(
     ).strip().lower() not in ("0", "false", "no", "off", "")):
         try:
             from engine.analysis.zone_scenario import build_zone_scenario
-            _zs = build_zone_scenario(snapshot, side, engine)
+            # B3b(S2): 실 trade_style 전달 — scalp 기본 시 DAY/SWING 진입의 zs_* observe 가 scalp TF
+            # 좌표로 오염되던 것 교정. 미상 시 enqueue 경로(:1088)와 동일 'scalp' 폴백.
+            _zs = build_zone_scenario(snapshot, side, engine, trade_style=trade_style or "scalp")
             if _zs is not None:
                 ctx["zs_enter1"] = _zs.enter1
                 ctx["zs_enter2"] = _zs.enter2
@@ -1066,6 +1080,7 @@ def build_entry_decision(
         side=chosen_side,
         take_profit_1=float(getattr(chosen_signal, "take_profit_1", 0.0) or 0.0),
         engine=chosen_engine, ts=decision_ts,
+        trade_style=str(getattr(chosen_signal, "trade_style", "") or ""),
     )
     # P1 scan-pass(ZONE_SCENARIO_OVERHAUL): scenario_entry 켜졌으면 zone 시나리오 좌표 산출+enqueue
     # (observe — 실 execute 와 *병행* 측정, 주문 0). default OFF → no-op(byte-identical). fail-soft.

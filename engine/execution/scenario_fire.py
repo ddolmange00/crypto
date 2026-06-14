@@ -19,6 +19,16 @@ from engine.signal.trend_pullback import TradeSignal
 _TP2_EXTENSION = 0.5
 
 
+def _safe_score(v: Any, default: int = 55) -> int:
+    """carry analysis_score → 유효 양의 정수. 누락/0/음수/비숫자(corrupt rec) → default(=B 중립 기준점).
+    grade-gate 0점 자동탈락·음수/예외 전파(error→no-retry) 방지(B3b Codex S2)."""
+    try:
+        s = int(v)
+        return s if s > 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
 def build_scenario_signal(rec: Dict[str, Any], leg: str, mark: float) -> Optional[TradeSignal]:
     """scenario record(dict) + leg + 현재 mark → MARKET 진입 TradeSignal. 좌표 무효 시 None.
 
@@ -84,11 +94,11 @@ def build_scenario_signal(rec: Dict[str, Any], leg: str, mark: float) -> Optiona
         trade_style=str(rec.get("trade_style") or "scalp"),
         decision_id=str(rec.get("decision_id") or ""),
         sl_basis="zone_scenario",
-        # analysis_score (Codex S2): scenario 는 이미 진입결정서 선택된 chosen signal 에서 enqueue 됐고
-        # 가격이 구조 zone 에 도달해 트리거됨 → grade gate 에서 0점으로 자동탈락 안 되게 통과 기준점(55=B).
-        # ⚠️ deep-review S3 교정: S2 이후 rec 는 carried analysis_score 를 *보유*하나 여기선 55 placeholder
-        # 유지 — 실 score 사용(1-8)은 zone 진입의 grade-gate 통과여부를 바꾸는 *행동변경*이라 별도 검증 후.
-        analysis_score=55,
+        # analysis_score (B3b, 2026-06-14): enqueue 시 carry 된 chosen signal 의 *실 점수* 사용
+        # (zone_scenario.py carry analysis_score). 55 하드코딩 폐기 — grade(grade.py 가 analysis_score
+        # 임계 tier/style/regime별 grade_min 으로 산출)가 zone 진입에도 실 등급으로 변별(SEG3-F4/SEG5-F8).
+        # 누락/0/음수/비숫자(corrupt rec) → 55(중립 기준점, _safe_score: grade-gate 0점·예외전파 방지).
+        analysis_score=_safe_score(rec.get("analysis_score")),
         entry_factors=(
             f"scenario {leg} (가격이 zone 도달 — 끝물 추격 아님)",
             f"orig_engine={_orig_engine}",

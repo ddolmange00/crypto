@@ -1,147 +1,271 @@
-"""Overhaul P1 — zone_scenario planner (engine/analysis/zone_scenario.py).
+"""ENTRY_CORE_REBUILD B2 — zone_scenario planner (engine/analysis/zone_scenario.py).
 
-핀: enter1/enter2/sl/tp = zone band 경계(long/short 대칭) · 불변(enter1>enter2>sl long) · room(B3) ·
-   좌표 무효 None · scan-pass enqueue gate OFF=no-op.
+진입좌표 생산자가 sr_levels(TF-aware strength-graded S/R)를 소비. 핀:
+ · enter1/enter2/sl/tp = style TF S/R band 경계(long/short 대칭) · 불변(sl<enter1<tp) · room(B3 duck-type)
+ · straddle 가드(현재가 zone 내부=즉발) · born_pct 불변(enter1<mark long) · TF-correct ATR(floor zone TF)
+ · min_sl_pct/buffer parity · 좌표 무효/스타일 미상 None · scan-pass enqueue gate OFF=no-op
 """
 import types
+from collections import defaultdict
 
 import engine.analysis.zone_scenario as zs
-from engine.analysis.confluence_zone_map import Zone, ZoneMap
+from engine.analysis.sr_levels import GradedZone, SRLevelMap, StyleSR, TFLevels
 
 
-def _zone(center, lo, hi, role, density=2):
-    return Zone(center=center, lo=lo, hi=hi, families=("swing",) * density,
-                density=density, role=role, n_levels=density)
+def _gz(tf, lo, hi, mark, dens=2):
+    """GradedZone 헬퍼 — role 은 build_tf_levels 와 동일(hi<mark→support / lo>mark→resistance / else straddle)."""
+    role = "support" if hi < mark else ("resistance" if lo > mark else "straddle")
+    return GradedZone(
+        tf=tf, center=(lo + hi) / 2.0, lo=float(lo), hi=float(hi), role=role,
+        prominence_atr=1.0, touch_count=3, volume_at_level=100.0, family_density=dens,
+        age_bars=1, width_atr=0.5, families=("swing",) * max(1, dens), n_levels=dens,
+    )
 
 
-def _zm_long():
-    # 현재가 105: 지지 [98,100](nearest)·[93,95](deeper) / 저항 [109,111]
-    sup1 = _zone(99, 98, 100, "support", 3)
-    sup2 = _zone(94, 93, 95, "support", 2)
-    res1 = _zone(110, 109, 111, "resistance", 2)
-    zones = tuple(sorted([sup1, sup2, res1], key=lambda z: z.center))
-    return ZoneMap(current_price=105.0, atr=2.0, zones=zones,
-                   nearest_support=sup1, nearest_resistance=res1)
+def _srmap(mark, atr_by_tf, zones):
+    """zones → SRLevelMap (build_tf_levels 출력 모사: lo<mark→supports / hi>mark→resistances)."""
+    g = defaultdict(list)
+    for z in zones:
+        g[z.tf].append(z)
+    by_tf = {}
+    for tf, zz in g.items():
+        sup = sorted([z for z in zz if z.lo < mark], key=lambda z: z.hi, reverse=True)
+        res = sorted([z for z in zz if z.hi > mark], key=lambda z: z.lo)
+        by_tf[tf] = TFLevels(tf=tf, atr=float(atr_by_tf.get(tf, 2.0)),
+                             supports=tuple(sup), resistances=tuple(res))
+    return SRLevelMap(current_price=float(mark), by_tf=by_tf)
 
 
-def _snap():
-    return types.SimpleNamespace(symbol="BTCUSDT")
+def _snap(mark=105.0):
+    return types.SimpleNamespace(symbol="BTCUSDT", mark_price=float(mark))
 
 
-def test_long_coords(monkeypatch):
-    monkeypatch.setattr(zs, "build_zone_map", lambda s: _zm_long())
+def _patch(monkeypatch, srmap):
+    monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: srmap)
     monkeypatch.delenv("CRYPTO_SCENARIO_SL_BUFFER_ATR", raising=False)  # default 0.25
-    scn = zs.build_zone_scenario(_snap(), "long", "TrendPullback", decision_id="d1")
+    monkeypatch.delenv("CRYPTO_STOP_FLOOR_PCT", raising=False)          # default 0.0035
+
+
+# ── 좌표 산출 (long / short 대칭) ─────────────────────────────────────────────
+def test_long_coords(monkeypatch):
+    mark = 105.0
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 98, 100, mark, 3),   # nearest support (target)
+        _gz("1h", 93, 95, mark, 2),    # deeper support
+        _gz("1h", 109, 111, mark, 2),  # resistance (opposite/tp)
+    ])
+    _patch(monkeypatch, sm)
+    scn = zs.build_zone_scenario(_snap(mark), "long", "TrendPullback",
+                                 decision_id="d1", trade_style="day")
     assert scn is not None
-    assert scn.enter1 == 100.0          # target.hi
-    assert scn.enter2 == 95.0           # deeper support.hi
-    assert scn.structural_sl == 93.0 - 0.5   # deeper.lo − 0.25×ATR(2) = 92.5
-    assert scn.tp == 109.0              # resistance.lo
-    assert scn.density == 3
-    # 불변: sl < enter2 < enter1 < tp
+    assert scn.enter1 == 100.0            # target.hi
+    assert scn.enter2 == 95.0             # deeper support.hi
+    assert scn.structural_sl == 93.0 - 0.5  # deeper.lo − 0.25×ATR(1h=2.0)
+    assert scn.tp == 109.0                # resistance.lo
+    assert scn.density == 3               # target.family_density(명시 매핑)
     assert scn.structural_sl < scn.enter2 < scn.enter1 < scn.tp
-    # room_fav_r 저장(Codex S2) — enter1 기준 다음 반대 zone 거리(R), cohort 변별용
-    assert scn.room_fav_r is not None
     assert isinstance(scn.room_fav_r, float) and scn.room_fav_r > 0
 
 
 def test_short_coords(monkeypatch):
-    # 미러: 저항 [100,102](nearest)·[105,107](deeper) / 지지 [90,92]
-    res1 = _zone(101, 100, 102, "resistance", 3)
-    res2 = _zone(106, 105, 107, "resistance", 2)
-    sup1 = _zone(91, 90, 92, "support", 2)
-    zm = ZoneMap(current_price=95.0, atr=2.0,
-                 zones=tuple(sorted([res1, res2, sup1], key=lambda z: z.center)),
-                 nearest_support=sup1, nearest_resistance=res1)
-    monkeypatch.setattr(zs, "build_zone_map", lambda s: zm)
-    monkeypatch.delenv("CRYPTO_SCENARIO_SL_BUFFER_ATR", raising=False)
-    scn = zs.build_zone_scenario(_snap(), "short", "Breakdown")
-    assert scn.enter1 == 100.0          # target.lo (저항 하단)
-    assert scn.enter2 == 105.0          # deeper resistance.lo
+    mark = 95.0
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 100, 102, mark, 3),   # nearest resistance (target)
+        _gz("1h", 105, 107, mark, 2),   # deeper resistance
+        _gz("1h", 90, 92, mark, 2),     # support (opposite/tp)
+    ])
+    _patch(monkeypatch, sm)
+    scn = zs.build_zone_scenario(_snap(mark), "short", "Breakdown", trade_style="day")
+    assert scn.enter1 == 100.0           # target.lo
+    assert scn.enter2 == 105.0           # deeper resistance.lo
     assert scn.structural_sl == 107.0 + 0.5  # deeper.hi + 0.25×2
-    assert scn.tp == 92.0               # 지지 hi
+    assert scn.tp == 92.0                # support.hi
     assert scn.tp < scn.enter1 < scn.enter2 < scn.structural_sl
 
 
 def test_single_leg_no_deeper_zone(monkeypatch):
-    # deeper 지지 없음 → enter2=None, SL = target.lo − buf
-    sup1 = _zone(99, 98, 100, "support", 3)
-    res1 = _zone(110, 109, 111, "resistance", 2)
-    zm = ZoneMap(105.0, 2.0, tuple(sorted([sup1, res1], key=lambda z: z.center)), sup1, res1)
-    monkeypatch.setattr(zs, "build_zone_map", lambda s: zm)
-    scn = zs.build_zone_scenario(_snap(), "long", "X")
+    mark = 105.0
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 98, 100, mark, 3), _gz("1h", 109, 111, mark, 2),
+    ])
+    _patch(monkeypatch, sm)
+    scn = zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day")
     assert scn.enter2 is None and scn.structural_sl == 98.0 - 0.5
 
 
-# ── Phase 1-1b (2026-06-14): 최소 SL 거리 가드 (stop_floor carve-out 후 노이즈 즉시손절 방지) ──
+# ── B2 신규 가드: straddle / born_pct / TF-correct ATR ───────────────────────
+def test_straddle_target_rejected(monkeypatch):
+    """target 이 현재가 관통 band(role='straddle')면 None(즉발 추격 차단)."""
+    mark = 105.0
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 104, 106, mark, 2),   # straddle (mark 내부) — nearest_support 를 차지(hi 최대)
+        _gz("1h", 98, 100, mark, 3),
+        _gz("1h", 109, 111, mark, 2),
+    ])
+    _patch(monkeypatch, sm)
+    assert zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day") is None
+    # short 도 동일(저항측 straddle)
+    sm2 = _srmap(95.0, {"1h": 2.0}, [
+        _gz("1h", 94, 96, 95.0, 2), _gz("1h", 100, 102, 95.0, 2), _gz("1h", 88, 90, 95.0, 2),
+    ])
+    _patch(monkeypatch, sm2)
+    assert zs.build_zone_scenario(_snap(95.0), "short", "X", trade_style="day") is None
 
+
+def test_same_object_straddle_rejected(monkeypatch):
+    """nearest_support is nearest_resistance(동일 straddle band) → None."""
+    mark = 105.0
+    sm = _srmap(mark, {"1h": 2.0}, [_gz("1h", 104, 106, mark, 2)])  # 유일 band = straddle
+    _patch(monkeypatch, sm)
+    assert zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day") is None
+
+
+def test_born_pct_enter1_above_mark_rejected(monkeypatch):
+    """born_pct 불변: long enter1>=mark(끝물 즉발)면 None. select_style_sr 가 비정상 좌표를 줘도 가드.
+
+    (실 경로에선 clean support.hi<mark 라 straddle 가드가 1차 — 본 테스트는 born_pct 가드 자체를 핀)."""
+    mark = 100.0
+    # role='support' 인데 hi>=mark 인 비정상 zone 을 select_style_sr 가 반환하도록 직접 주입
+    bad_sup = GradedZone(tf="1h", center=101, lo=99, hi=102, role="support",
+                         prominence_atr=1.0, touch_count=1, volume_at_level=1.0,
+                         family_density=2, age_bars=1, width_atr=0.1, families=("swing",), n_levels=2)
+    res = _gz("1h", 109, 111, mark, 2)
+    sm = _srmap(mark, {"1h": 2.0}, [res])
+    monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: sm)
+    monkeypatch.setattr(zs, "select_style_sr",
+                        lambda srmap, tfs, m: StyleSR(tfs=("1h",), nearest_support=bad_sup,
+                                                      nearest_resistance=res))
+    assert zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day") is None
+
+
+def test_atr_uses_floor_zone_tf(monkeypatch):
+    """buffer 는 floor zone 의 *소속 TF* ATR 사용(target TF 아님) — 단일 15m-ATR 폐기 검증."""
+    mark = 105.0
+    sm = _srmap(mark, {"1h": 2.0, "15m": 4.0}, [
+        _gz("1h", 98, 100, mark, 3),    # target (1h, atr 2.0)
+        _gz("15m", 93, 95, mark, 2),    # deeper (15m, atr 4.0) → floor zone
+        _gz("1h", 109, 111, mark, 2),
+    ])
+    _patch(monkeypatch, sm)
+    scn = zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day")
+    assert scn.enter2 == 95.0
+    # buf = 0.25 × ATR(15m=4.0) = 1.0 → SL = 93 − 1.0 = 92.0 (1h ATR 2.0 였다면 92.5 — 다름)
+    assert scn.structural_sl == 92.0
+    assert scn.atr == 4.0               # floor zone TF ATR
+
+
+def test_density_maps_family_density(monkeypatch):
+    mark = 105.0
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 98, 100, mark, 4), _gz("1h", 109, 111, mark, 2),
+    ])
+    _patch(monkeypatch, sm)
+    scn = zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day")
+    assert scn.density == 4             # target.family_density (silent 0 아님)
+
+
+# ── min SL 거리 가드 (parity 보존) ──────────────────────────────────────────
 def test_enter2_glued_to_sl_drops_to_single_leg(monkeypatch):
-    """깊은 leg(enter2)가 SL 에 sub-floor 로 붙으면 enter2=None(단일-leg) — ADA falling-knife 회피."""
-    monkeypatch.delenv("CRYPTO_STOP_FLOOR_PCT", raising=False)          # 0.0035 = 0.35%
-    monkeypatch.delenv("CRYPTO_SCENARIO_SL_BUFFER_ATR", raising=False)  # 0.25
-    sup1 = _zone(99, 98, 100, "support", 3)
-    sup2 = _zone(94.05, 94.0, 94.1, "support", 2)   # 얇은 깊은 band(height 0.1) + 작은 ATR
-    res1 = _zone(110, 109, 111, "resistance", 2)
-    zm = ZoneMap(105.0, 0.01, tuple(sorted([sup1, sup2, res1], key=lambda z: z.center)), sup1, res1)
-    monkeypatch.setattr(zs, "build_zone_map", lambda s: zm)
-    scn = zs.build_zone_scenario(_snap(), "long", "X")
+    """깊은 leg(enter2)가 SL 에 sub-floor 로 붙으면 enter2=None(단일-leg)."""
+    mark = 105.0
+    sm = _srmap(mark, {"1h": 0.01}, [
+        _gz("1h", 98, 100, mark, 3),
+        _gz("1h", 94.0, 94.1, mark, 2),   # 얇은 깊은 band + 작은 ATR
+        _gz("1h", 109, 111, mark, 2),
+    ])
+    _patch(monkeypatch, sm)
+    scn = zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day")
     assert scn is not None
-    # enter2(94.1) − SL(94.0−0.0025=93.9975)=0.1025 < 0.35(=0.0035×enter1 100) → enter2 drop
-    assert scn.enter2 is None
-    assert scn.enter1 == 100.0   # 단일-leg 진입은 유지
-
-
-def test_enter1_glued_to_sl_rejects(monkeypatch):
-    """enter1 이 SL 에 sub-floor 로 붙은 저품질 zone 은 reject(None) — 진입이 자기 무효화에 밀착."""
-    monkeypatch.delenv("CRYPTO_STOP_FLOOR_PCT", raising=False)
-    monkeypatch.delenv("CRYPTO_SCENARIO_SL_BUFFER_ATR", raising=False)
-    sup1 = _zone(99.975, 99.95, 100.0, "support", 3)  # 얇은 nearest, deeper 없음, 작은 ATR
-    res1 = _zone(110, 109, 111, "resistance", 2)
-    zm = ZoneMap(105.0, 0.01, tuple(sorted([sup1, res1], key=lambda z: z.center)), sup1, res1)
-    monkeypatch.setattr(zs, "build_zone_map", lambda s: zm)
-    # enter1=100.0, SL=99.95−0.0025=99.9475 → enter1−SL=0.0525 < 0.35 → reject
-    assert zs.build_zone_scenario(_snap(), "long", "X") is None
-
-
-def test_none_when_no_opposite_zone(monkeypatch):
-    # 저항(tp) 없음 → None
-    sup1 = _zone(99, 98, 100, "support", 3)
-    zm = ZoneMap(105.0, 2.0, (sup1,), sup1, None)
-    monkeypatch.setattr(zs, "build_zone_map", lambda s: zm)
-    assert zs.build_zone_scenario(_snap(), "long", "X") is None
-
-
-def test_none_on_bad_side_or_no_zonemap(monkeypatch):
-    monkeypatch.setattr(zs, "build_zone_map", lambda s: _zm_long())
-    assert zs.build_zone_scenario(_snap(), "neutral", "X") is None
-    monkeypatch.setattr(zs, "build_zone_map", lambda s: None)
-    assert zs.build_zone_scenario(_snap(), "long", "X") is None
-
-
-def test_short_enter2_glued_drops_to_single_leg(monkeypatch):
-    """1-1b short 대칭(cov): 깊은 저항 leg(enter2)가 SL 에 sub-floor 면 enter2=None(단일-leg)."""
-    monkeypatch.delenv("CRYPTO_STOP_FLOOR_PCT", raising=False)
-    monkeypatch.delenv("CRYPTO_SCENARIO_SL_BUFFER_ATR", raising=False)
-    res1 = _zone(101, 100, 102, "resistance", 3)
-    res2 = _zone(105.05, 105.0, 105.1, "resistance", 2)   # 얇은 깊은 저항(height 0.1) + 작은 ATR
-    sup1 = _zone(91, 90, 92, "support", 2)
-    zm = ZoneMap(95.0, 0.01, tuple(sorted([res1, res2, sup1], key=lambda z: z.center)), sup1, res1)
-    monkeypatch.setattr(zs, "build_zone_map", lambda s: zm)
-    scn = zs.build_zone_scenario(_snap(), "short", "Breakdown")
-    assert scn is not None
-    # enter2(105.0) − SL(105.1+0.0025) = 0.1025 < 0.35(=0.0035×enter1 100) → enter2 drop
+    # enter2(94.1) − SL(94.0−0.0025) ≈ 0.10 < 0.35(=0.0035×100) → enter2 drop
     assert scn.enter2 is None and scn.enter1 == 100.0
 
 
-# ── Phase 1.5 S2 (2026-06-14): carry(ThesisBuilder 그룹 A 운반) 전파 ──────────────
+def test_enter1_glued_to_sl_rejects(monkeypatch):
+    """enter1 이 SL 에 sub-floor 로 붙은 저품질 zone 은 reject(None)."""
+    mark = 105.0
+    sm = _srmap(mark, {"1h": 0.01}, [
+        _gz("1h", 99.95, 100.0, mark, 3), _gz("1h", 109, 111, mark, 2),
+    ])
+    _patch(monkeypatch, sm)
+    assert zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day") is None
+
+
+def test_short_enter2_glued_drops_to_single_leg(monkeypatch):
+    mark = 95.0
+    sm = _srmap(mark, {"1h": 0.01}, [
+        _gz("1h", 100, 102, mark, 3),
+        _gz("1h", 105.0, 105.1, mark, 2),
+        _gz("1h", 90, 92, mark, 2),
+    ])
+    _patch(monkeypatch, sm)
+    scn = zs.build_zone_scenario(_snap(mark), "short", "Breakdown", trade_style="day")
+    assert scn is not None
+    assert scn.enter2 is None and scn.enter1 == 100.0
+
+
+# ── None 케이스 (좌표 무효 / 스타일 미상 / no-opposite / bad side) ──────────────
+def test_none_when_no_opposite_zone(monkeypatch):
+    mark = 105.0
+    sm = _srmap(mark, {"1h": 2.0}, [_gz("1h", 98, 100, mark, 3)])  # 저항 없음
+    _patch(monkeypatch, sm)
+    assert zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day") is None
+
+
+def test_none_on_bad_side_or_no_srmap(monkeypatch):
+    sm = _srmap(105.0, {"1h": 2.0}, [_gz("1h", 98, 100, 105.0, 3), _gz("1h", 109, 111, 105.0, 2)])
+    _patch(monkeypatch, sm)
+    assert zs.build_zone_scenario(_snap(), "neutral", "X", trade_style="day") is None
+    monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: None)
+    assert zs.build_zone_scenario(_snap(), "long", "X", trade_style="day") is None
+
+
+def test_invalid_trade_style_returns_none(monkeypatch):
+    """normalize_style 미상(예 'foo') → None(ValueError 가 maybe_enqueue 까지 안 샘, fail-soft)."""
+    sm = _srmap(105.0, {"1h": 2.0}, [_gz("1h", 98, 100, 105.0, 3), _gz("1h", 109, 111, 105.0, 2)])
+    _patch(monkeypatch, sm)
+    assert zs.build_zone_scenario(_snap(), "long", "X", trade_style="foo") is None
+    assert zs.build_zone_scenario(_snap(), "long", "X", trade_style="") is None
+
+
+def test_empty_engine_rejected(monkeypatch):
+    sm = _srmap(105.0, {"1h": 2.0}, [_gz("1h", 98, 100, 105.0, 3), _gz("1h", 109, 111, 105.0, 2)])
+    _patch(monkeypatch, sm)
+    assert zs.build_zone_scenario(_snap(), "long", "", trade_style="day") is None
+    assert zs.build_zone_scenario(_snap(), "long", "   ", trade_style="day") is None
+    assert zs.build_zone_scenario(_snap(), "long", "TrendPullback", trade_style="day") is not None
+
+
+def test_no_mark_price_returns_none(monkeypatch):
+    sm = _srmap(105.0, {"1h": 2.0}, [_gz("1h", 98, 100, 105.0, 3), _gz("1h", 109, 111, 105.0, 2)])
+    _patch(monkeypatch, sm)
+    assert zs.build_zone_scenario(types.SimpleNamespace(symbol="X", mark_price=0.0),
+                                  "long", "X", trade_style="day") is None
+
+
+# ── room (compute_expected_net_r duck-type 재사용) ──────────────────────────
+def test_room_uses_ssr_duck_type(monkeypatch):
+    mark = 105.0
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 98, 100, mark, 3), _gz("1h", 93, 95, mark, 2), _gz("1h", 109, 111, mark, 2),
+    ])
+    _patch(monkeypatch, sm)
+    scn = zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day")
+    # room_fav_r = (tp 109 − enter1 100)/(enter1 100 − sl 92.5) = 9/7.5 = 1.2
+    assert scn.room_fav_r is not None and abs(scn.room_fav_r - 1.2) < 0.01
+
+
+# ── carry 전파 (하류 계약 보존) ──────────────────────────────────────────────
 def test_carry_fields_propagated(monkeypatch):
-    """carry(decision-time 판단)가 ZoneScenario 필드로 전파 → fire 까지 보존(ADA 처방 입력)."""
-    monkeypatch.setattr(zs, "build_zone_map", lambda s: _zm_long())
+    mark = 105.0
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 98, 100, mark, 3), _gz("1h", 93, 95, mark, 2), _gz("1h", 109, 111, mark, 2),
+    ])
+    _patch(monkeypatch, sm)
     carry = {"conviction": 0.67, "n_bases": 2, "analysis_score": 80,
              "regime_verdict": "block", "regime_block_reasons": ["up_chop"],
              "btc_thesis_aligned": False, "elig_verdict": "suppress",
              "elig_engine_net_r": -0.3, "elig_strength": 0.5}
-    scn = zs.build_zone_scenario(_snap(), "long", "TrendPullback", carry=carry)
+    scn = zs.build_zone_scenario(_snap(mark), "long", "TrendPullback", trade_style="day", carry=carry)
     assert scn.conviction == 0.67 and scn.n_bases == 2 and scn.analysis_score == 80
     assert scn.regime_verdict == "block" and scn.regime_block_reasons == ["up_chop"]
     assert scn.btc_thesis_aligned is False
@@ -149,27 +273,31 @@ def test_carry_fields_propagated(monkeypatch):
 
 
 def test_carry_none_defaults(monkeypatch):
-    """carry 없으면 안전 기본값(행동 무변경, S3 전 미소비)."""
-    monkeypatch.setattr(zs, "build_zone_map", lambda s: _zm_long())
-    scn = zs.build_zone_scenario(_snap(), "long", "X")
+    mark = 105.0
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 98, 100, mark, 3), _gz("1h", 109, 111, mark, 2),
+    ])
+    _patch(monkeypatch, sm)
+    scn = zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day")
     assert scn.conviction == 0.0 and scn.regime_verdict == "" and scn.analysis_score == 55
     assert scn.btc_thesis_aligned is None and scn.elig_verdict == ""
 
 
 def test_carry_end_to_end_into_thesis(monkeypatch):
-    """S2 carry plumbing 보존(필드 전파)하되 D3 veto 는 **fire-시점 fresh recompute**(설계변경
-    2026-06-14 Option B) — stale carry 단독으로는 veto 안 함(staleness 제거). fresh=block 일 때만 차단."""
-    monkeypatch.setattr(zs, "build_zone_map", lambda s: _zm_long())
+    """carry 전파 보존 + thesis D3 veto 는 fire-시점 fresh recompute(stale carry 단독 veto 안 함)."""
+    mark = 105.0
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 98, 100, mark, 3), _gz("1h", 93, 95, mark, 2), _gz("1h", 109, 111, mark, 2),
+    ])
+    _patch(monkeypatch, sm)
     import engine.signal.thesis_builder as tb
     from engine.signal.thesis_builder import build_thesis
-    scn = zs.build_zone_scenario(_snap(), "long", "TrendPullback",
+    scn = zs.build_zone_scenario(_snap(mark), "long", "TrendPullback", trade_style="day",
                                  carry={"regime_verdict": "block"})
     rec = scn.as_dict()
-    assert rec["regime_verdict"] == "block"          # carry 전파는 보존(journal/표시용)
-    # stale carry 단독(snapshot=None) → veto 안 함(staleness 제거) — enter1=100,sl=92.5,tp=109 좌표 정합
-    th0, r0 = build_thesis(rec, "leg1", mark=100.0)
+    assert rec["regime_verdict"] == "block"
+    th0, r0 = build_thesis(rec, "leg1", mark=100.0)   # stale carry 단독 → veto 안 함
     assert th0.is_valid and "regime_block" not in r0
-    # fire-시점 fresh recompute=block + thesis 반대(4h) → Worst-Pocket veto (TrendPullback=추세추종)
     monkeypatch.setattr(tb, "_recompute_momentum_verdict",
                         lambda snap: {"momentum_verdict": "block", "block_reasons": ["up_chop"]})
     monkeypatch.setattr(tb, "_thesis_misaligned", lambda side, snap: True)
@@ -177,16 +305,136 @@ def test_carry_end_to_end_into_thesis(monkeypatch):
     assert not th.is_valid and "regime_block" in reasons
 
 
-def test_empty_engine_rejected(monkeypatch):
-    """S2(deep-review): 빈 engine 시나리오는 build 거부 → regime_side polarity 우회(역추세) 차단."""
-    monkeypatch.setattr(zs, "build_zone_map", lambda s: _zm_long())
-    assert zs.build_zone_scenario(_snap(), "long", "") is None
-    assert zs.build_zone_scenario(_snap(), "long", "   ") is None
-    assert zs.build_zone_scenario(_snap(), "long", "TrendPullback") is not None  # 정상 engine OK
-
-
 # ── scan-pass enqueue gate ────────────────────────────────────────────────────
 def test_maybe_enqueue_off_noop(monkeypatch):
-    monkeypatch.setattr(zs, "build_zone_map", lambda s: _zm_long())
+    sm = _srmap(105.0, {"1h": 2.0}, [_gz("1h", 98, 100, 105.0, 3), _gz("1h", 109, 111, 105.0, 2)])
+    _patch(monkeypatch, sm)
     monkeypatch.delenv("CRYPTO_SCENARIO_ENTRY_ENABLED", raising=False)  # default OFF
-    assert zs.maybe_enqueue_scenario(_snap(), "long", "X") is None      # no-op
+    monkeypatch.delenv("CRYPTO_TRADING_STYLE", raising=False)
+    assert zs.maybe_enqueue_scenario(_snap(), "long", "X", trade_style="day") is None
+
+
+# ── B3a: refresh_fire_coords (fire-시점 stale-TP/free-fall 검증, Codex 교정판) ─────
+def _rec(side="long", sl=92.5, tp=109.0, enter1=100.0, style="day"):
+    return {"side": side, "structural_sl": sl, "tp": tp, "enter1": enter1, "trade_style": style}
+
+
+def test_refresh_survive_price_inside_support_band(monkeypatch):
+    """⭐Codex S2 회귀 핀: fire 시점 가격이 진입 support 밴드 *안*(straddle)이어도 SURVIVE.
+    (원버그: role!='support' 로 정상 fire 를 거의 다 오차단했음)."""
+    mark = 99.0  # support [98,100] 안 → straddle 로 재분류되지만 정상 fire
+    sm = _srmap(mark, {"1h": 2.0}, [_gz("1h", 98, 100, mark, 3), _gz("1h", 109, 111, mark, 2)])
+    monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: sm)
+    assert zs.refresh_fire_coords(_rec(tp=109.0), mark, _snap(mark)) == (None, None)
+
+
+def test_refresh_long_free_fall_no_support(monkeypatch):
+    """long free-fall: 진입측 지지 전무(nearest_support None) → no_support skip."""
+    mark = 105.0
+    sm = _srmap(mark, {"1h": 2.0}, [_gz("1h", 109, 111, mark, 2)])  # 저항만, 지지 lo<mark 없음
+    monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: sm)
+    assert zs.refresh_fire_coords(_rec(), mark, _snap(mark)) == (None, "no_support")
+
+
+def test_refresh_long_tp_room_blocked(monkeypatch):
+    """stale 낙관 TP: 현재가↔frozen_tp 사이 새 저항 형성 → tp_room_blocked skip."""
+    mark = 100.0
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 97, 99, mark, 3),    # 지지(nearest_support 존재 — free-fall 아님)
+        _gz("1h", 102, 103, mark, 2),  # 새 저항(room 안: 100<102<109)
+        _gz("1h", 109, 111, mark, 2),  # 원 frozen_tp 근방
+    ])
+    monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: sm)
+    assert zs.refresh_fire_coords(_rec(tp=109.0), mark, _snap(mark)) == (None, "tp_room_blocked")
+
+
+def test_refresh_long_tp_blocked_through_straddle(monkeypatch):
+    """⭐Codex 2차 회귀 핀: 가격이 진입 straddle 밴드 안이어도, 그 *위* frozen_tp 안쪽 새 저항을
+    검출(straddle self 가 nearest_resistance 를 가려 false-negative 나던 것 교정)."""
+    mark = 99.0
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 98, 100, mark, 3),   # 진입 straddle(resistance 후보에도 들어감, lo98<99)
+        _gz("1h", 102, 103, mark, 2),  # 새 저항(현재가 위, room 안: 99<102<109)
+        _gz("1h", 109, 111, mark, 2),
+    ])
+    monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: sm)
+    assert zs.refresh_fire_coords(_rec(tp=109.0), mark, _snap(mark)) == (None, "tp_room_blocked")
+
+
+def test_refresh_empty_by_tf_frozen_proceed(monkeypatch):
+    """build_sr_map 가 빈 SRLevelMap(by_tf={}) 반환(캔들부족)=검증불가 → frozen 진행."""
+    from engine.analysis.sr_levels import SRLevelMap
+    monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: SRLevelMap(current_price=105.0, by_tf={}))
+    assert zs.refresh_fire_coords(_rec(), 105.0, _snap()) == (None, None)
+
+
+def test_refresh_long_survive_resistance_at_tp(monkeypatch):
+    """반대구조가 frozen_tp 이상(room 막힘 아님) → survive."""
+    mark = 100.0
+    sm = _srmap(mark, {"1h": 2.0}, [_gz("1h", 97, 99, mark, 3), _gz("1h", 109, 111, mark, 2)])
+    monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: sm)
+    # nearest_resistance.lo=109, frozen_tp=109 → 100<109<109 거짓 → survive
+    assert zs.refresh_fire_coords(_rec(tp=109.0), mark, _snap(mark)) == (None, None)
+
+
+def test_refresh_short_survive(monkeypatch):
+    """short 생존: nearest_resistance 존재 + frozen_tp 안쪽 새 지지 없음 → survive."""
+    mark = 100.0
+    sm = _srmap(mark, {"1h": 2.0}, [_gz("1h", 100, 102, mark, 3), _gz("1h", 90, 92, mark, 2)])
+    monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: sm)
+    # nearest_support.hi=92, frozen_tp=92 → 92<92<100 거짓 → survive
+    assert zs.refresh_fire_coords(_rec(side="short", sl=104.0, tp=92.0), mark, _snap(mark)) == (None, None)
+
+
+def test_refresh_short_free_fall_no_resistance(monkeypatch):
+    """short free-fall: 진입측 저항 전무(nearest_resistance None) → no_resistance skip."""
+    mark = 95.0
+    sm = _srmap(mark, {"1h": 2.0}, [_gz("1h", 88, 90, mark, 2)])  # 지지만, 저항 hi>mark 없음
+    monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: sm)
+    assert zs.refresh_fire_coords(_rec(side="short", sl=104.0, tp=92.0), mark, _snap(mark)) \
+        == (None, "no_resistance")
+
+
+def test_refresh_short_tp_room_blocked(monkeypatch):
+    """short stale TP: frozen_tp↔현재가 사이 새 지지 → tp_room_blocked."""
+    mark = 100.0
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 101, 103, mark, 3),  # 저항(nearest_resistance 존재)
+        _gz("1h", 97, 98, mark, 2),    # 새 지지(room 안: 92<98<100)
+        _gz("1h", 90, 92, mark, 2),
+    ])
+    monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: sm)
+    assert zs.refresh_fire_coords(_rec(side="short", sl=104.0, tp=92.0), mark, _snap(mark)) \
+        == (None, "tp_room_blocked")
+
+
+def test_refresh_srmap_none_frozen_proceed(monkeypatch):
+    monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: None)
+    assert zs.refresh_fire_coords(_rec(), 105.0, _snap()) == (None, None)
+
+
+def test_refresh_bad_style_frozen_proceed(monkeypatch):
+    monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: None)
+    assert zs.refresh_fire_coords(_rec(style="foo"), 105.0, _snap()) == (None, None)
+
+
+def test_refresh_exception_fail_soft(monkeypatch):
+    def _boom(s, tfs=None):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(zs, "build_sr_map", _boom)
+    assert zs.refresh_fire_coords(_rec(), 105.0, _snap()) == (None, None)
+
+
+def test_refresh_bad_side_frozen_proceed():
+    assert zs.refresh_fire_coords(_rec(side="neutral"), 105.0, _snap()) == (None, None)
+
+
+def test_refresh_does_not_mutate_rec(monkeypatch):
+    mark = 99.0
+    sm = _srmap(mark, {"1h": 2.0}, [_gz("1h", 98, 100, mark, 3), _gz("1h", 109, 111, mark, 2)])
+    monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: sm)
+    rec = _rec()
+    import copy
+    before = copy.deepcopy(rec)
+    zs.refresh_fire_coords(rec, mark, _snap(mark))
+    assert rec == before

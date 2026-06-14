@@ -64,3 +64,28 @@ def test_bad_side_or_missing_none():
     assert build_scenario_signal(_rec(side="flat"), "leg1", 104.0) is None
     assert build_scenario_signal({"side": "long"}, "leg1", 104.0) is None   # sl/tp 없음
     assert build_scenario_signal(_rec(), "leg1", mark=0.0) is None          # mark 0
+
+
+# ── B3b: analysis_score carry (55 하드코딩 폐기) ──────────────────────────────
+def test_analysis_score_carried():
+    """carry 된 실 score 사용(grade-gate 변별 복원, SEG3-F4/SEG5-F8)."""
+    rec = _rec("long", 100.0, 110.0)
+    rec["analysis_score"] = 82
+    assert build_scenario_signal(rec, "leg1", mark=104.0).analysis_score == 82
+
+
+def test_analysis_score_missing_defaults_55():
+    """carry 누락/0/비정상 → 55(=B, grade-gate 0점 자동탈락 방지)."""
+    rec = _rec("long", 100.0, 110.0)  # analysis_score 키 없음
+    assert build_scenario_signal(rec, "leg1", mark=104.0).analysis_score == 55
+    rec["analysis_score"] = 0
+    assert build_scenario_signal(rec, "leg1", mark=104.0).analysis_score == 55
+
+
+def test_analysis_score_corrupt_defaults_55():
+    """음수/비숫자(corrupt rec) → 55(예외 전파·grade 0점 방지, B3b Codex S2)."""
+    rec = _rec("long", 100.0, 110.0)
+    rec["analysis_score"] = -1
+    assert build_scenario_signal(rec, "leg1", mark=104.0).analysis_score == 55
+    rec["analysis_score"] = "abc"
+    assert build_scenario_signal(rec, "leg1", mark=104.0).analysis_score == 55

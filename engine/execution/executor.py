@@ -841,8 +841,11 @@ class Executor:
         if scenario_coord_observe_enabled():
             try:
                 from engine.analysis.zone_scenario import build_zone_scenario
+                # B3b(S2): 실 trade_style 전달 — scalp 기본 시 DAY/SWING 의 Position structural metadata 가
+                # scalp TF 좌표로 오염되던 것 교정(observe 전용, 주문/SL/사이징 무관).
                 _scn = build_zone_scenario(
                     snapshot, signal.side, getattr(signal, "engine_name", "") or "",
+                    trade_style=str(getattr(signal, "trade_style", "") or "scalp"),
                 )
                 if _scn is not None:
                     request = dataclasses.replace(

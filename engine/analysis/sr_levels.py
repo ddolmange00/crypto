@@ -1,0 +1,326 @@
+"""engine/analysis/sr_levels.py — TF-aware strength-graded S/R 단일 생산자 (B1, 2026-06-14).
+
+ENTRY_CORE_REBUILD §2. 기존 두 S/R 생산자
+  (A) engine_profile._nearest_sr   = per-TF micro-pivot(±2봉, 강도 미측정)
+  (B) confluence_zone_map.build_zone_map = 전 TF 한 축 병합 + 단일 tol=0.5×ATR(15m), role-by-center
+를 **하나**로 대체한다. 진입좌표·진입게이트·대시보드·2차소비자가 이 단일 SSOT 만 소비(B2~에서 배선).
+
+설계 원칙(ENTRY_CORE_REBUILD §2.1, 불가침):
+- **레벨 수식 재작성 금지** — 기존 생산자(find_swing·volume_profile·fibonacci·key_levels) 출력만 ingest.
+  본 모듈이 더하는 것 = (a) TF별 분리 (b) multi-scale 후보 (c) 강도 raw feature 측정 (d) TF별 tol
+  (e) straddle/price-relative role. 새 "레벨 공식"이 아니다.
+- **강도 = raw emit, 가중치 하드코딩 금지(0-A)** — prominence_atr·touch_count·volume_at_level·
+  family_density·age_bars·width_atr 를 *별도 raw 필드*로 낸다. 단일 strength score 합성·게이팅은
+  cohort(P5) 검증 후. 기존 key_levels.strength(타입별 하드코딩 1-5)는 무시(raw feature 가 대체).
+- **TF별 tol = k×ATR_of_that_TF** — 전 TF 단일 15m ATR 폐기(대시보드 겹침·과병합 근원).
+- **price-relative role + straddle** — band 가 현재가를 관통(lo<price<hi)하면 support·resistance 양쪽
+  후보에 자동 포함(선택 로직이 z.lo<mark / z.hi>mark 를 쓰므로). 기존 hi<price/lo>price 버그(가장
+  가까운 S/R 소실) 해소.
+
+순수 read-only. None-safe·div0/NaN 가드(0-C). 캔들 부족 TF 는 graceful skip.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from math import isfinite
+from typing import Dict, List, Optional, Sequence, Tuple
+
+from engine.analysis.indicators import find_swing_highs, find_swing_lows
+from engine.analysis.technical import wilder_atr
+
+# snapshot TF → 캔들 속성 (market_data.MarketSnapshot 와 정합)
+_TF_ATTR = {
+    "1m": "candles_1m", "3m": "candles_3m", "5m": "candles_5m", "15m": "candles_15m",
+    "30m": "candles_30m", "1h": "candles_1h", "4h": "candles_4h", "1d": "candles_1d",
+    "1w": "candles_1w", "1mo": "candles_1mo",
+}
+
+# multi-scale swing 후보 폭 (±N봉). micro-pivot(±2) 편향 완화 — 컷이 아니라 후보 확장.
+_SWING_SCALES: Tuple[int, ...] = (2, 3, 5)
+# band 병합 허용오차 계수 (×ATR_of_TF). 잠정 — 데이터-도출 대상(0-A, 직관 아님).
+_TOL_ATR_MULT = 0.5
+# prominence 측정 윈도(봉). swing 봉 양옆으로 이 폭 내 반대 극값 대비 솟은 정도.
+_PROM_WINDOW = 10
+# touch 판정: 레벨 band 를 이 비율(×ATR)만큼 확장해 봉 range 와 교차 검사.
+_TOUCH_TOL_ATR_MULT = 0.25
+_ATR_PERIOD = 14
+
+
+@dataclass(frozen=True)
+class GradedZone:
+    """한 TF 의 S/R band + 강도 raw feature (가중치 미적용 — cohort 가 변별)."""
+    tf: str
+    center: float
+    lo: float
+    hi: float
+    role: str                  # "support" | "resistance" | "straddle"(현재가 관통)
+    prominence_atr: float      # 주변 윈도 반대극값 대비 솟은 폭 / ATR_TF (swing 기여 max)
+    touch_count: int           # 가격이 band±tol 안으로 들어온 봉 수(재테스트 횟수)
+    volume_at_level: float     # touch 봉 거래량 합
+    family_density: int        # 서로 다른 source family 수(swing/vpvr/fib/key/round)
+    age_bars: int              # 마지막 touch 이후 경과 봉 수(작을수록 신선)
+    width_atr: float           # (hi-lo)/ATR_TF
+    families: Tuple[str, ...]
+    n_levels: int              # raw 기여 레벨 수
+
+    @property
+    def density(self) -> int:
+        """ZoneMap.Zone duck-type 소비자(compute_expected_net_r getattr(zone,'density',0)) 호환 별칭.
+        GradedZone 의 1차 신뢰도 = family_density. silent 0 degrade 차단(B3b S3)."""
+        return self.family_density
+
+
+@dataclass(frozen=True)
+class TFLevels:
+    tf: str
+    atr: float
+    supports: Tuple[GradedZone, ...]      # center 내림차순(가까운 순 아님 — 선택은 build 에서)
+    resistances: Tuple[GradedZone, ...]
+
+
+@dataclass(frozen=True)
+class SRLevelMap:
+    current_price: float
+    by_tf: Dict[str, TFLevels] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class StyleSR:
+    """스타일 참조 TF 들에서 고른 최근접 S/R (진입좌표·카드 SSOT)."""
+    tfs: Tuple[str, ...]
+    nearest_support: Optional[GradedZone]
+    nearest_resistance: Optional[GradedZone]
+
+
+def _f(x, default: float = 0.0) -> float:
+    try:
+        v = float(x)
+        return v if isfinite(v) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _candles(snapshot, tf: str) -> List[object]:
+    attr = _TF_ATTR.get(tf)
+    if not attr:
+        return []
+    return list(getattr(snapshot, attr, ()) or ())
+
+
+def _raw_swing_levels(highs: Sequence[float], lows: Sequence[float], atr: float
+                      ) -> List[Tuple[float, str, float]]:
+    """multi-scale fractal swing → [(price, family, prominence_atr)]. 레벨 수식 재작성 아님(find_swing 재사용)."""
+    out: List[Tuple[float, str, float]] = []
+    n = len(highs)
+    if n < 5 or atr <= 0:
+        return out
+    for scale in _SWING_SCALES:
+        for i in find_swing_highs(highs, scale, scale):
+            lo_w = max(0, i - _PROM_WINDOW)
+            hi_w = min(n, i + _PROM_WINDOW + 1)
+            base = min(lows[lo_w:hi_w]) if hi_w > lo_w else lows[i]
+            prom = max(0.0, (highs[i] - base) / atr)
+            if highs[i] > 0:
+                out.append((float(highs[i]), "swing", prom))
+        for i in find_swing_lows(lows, scale, scale):
+            lo_w = max(0, i - _PROM_WINDOW)
+            hi_w = min(n, i + _PROM_WINDOW + 1)
+            base = max(highs[lo_w:hi_w]) if hi_w > lo_w else highs[i]
+            prom = max(0.0, (base - lows[i]) / atr)
+            if lows[i] > 0:
+                out.append((float(lows[i]), "swing", prom))
+    return out
+
+
+def _raw_aux_levels(candles: Sequence[object], tf: str, mark: float
+                    ) -> List[Tuple[float, str, float]]:
+    """vpvr(POC/VAH/VAL)·fib(golden pocket)·(1d/1w 한정)key_levels(pdh/pdl/pwh/pwl/round).
+    전부 기존 생산자 재사용. prominence=0.0(swing 전용 측정; 강도는 touch/density 가 보완)."""
+    out: List[Tuple[float, str, float]] = []
+    # volume profile (그 TF 거래량 노드)
+    try:
+        from engine.analysis.volume_profile import compute_volume_profile
+        vp = compute_volume_profile(candles, buckets=20)
+        if vp is not None:
+            for p in (vp.poc, vp.vah, vp.val):
+                if isinstance(p, (int, float)) and p > 0:
+                    out.append((float(p), "vpvr", 0.0))
+    except Exception:  # noqa: BLE001 — 한 소스 실패가 map 을 깨지 않게
+        pass
+    # fibonacci golden pocket (그 TF swing)
+    try:
+        from engine.analysis.fibonacci import detect_fib_levels
+        lb = min(60, len(candles))
+        fib = detect_fib_levels(candles, lookback=lb) if lb >= 10 else None
+        if fib is not None:
+            for p in (fib.golden_pocket_low(), fib.golden_pocket_high()):
+                if isinstance(p, (int, float)) and p > 0:
+                    out.append((float(p), "fib", 0.0))
+    except Exception:  # noqa: BLE001
+        pass
+    # key_levels (일·주봉 구조 + round) — 1d/1w 에서만 의미
+    if tf in ("1d", "1w"):
+        try:
+            from engine.analysis.key_levels import analyze_key_levels
+            kl = analyze_key_levels(mark, candles, None)
+            for lv in kl.levels:
+                p = _f(getattr(lv, "price", 0.0))
+                lt = str(getattr(lv, "level_type", ""))
+                fam = "round" if lt == "round_number" else "key"
+                if p > 0:
+                    out.append((p, fam, 0.0))
+        except Exception:  # noqa: BLE001
+            pass
+    return out
+
+
+def _measure_touch(center: float, lo: float, hi: float, candles: Sequence[object],
+                   tol: float) -> Tuple[int, float, int]:
+    """band±tol 와 봉 range 교차 = touch. 반환 (touch_count, volume_sum, age_bars)."""
+    lo_b, hi_b = lo - tol, hi + tol
+    touches = 0
+    vol = 0.0
+    last_idx = -1
+    n = len(candles)
+    for idx, c in enumerate(candles):
+        c_lo = _f(getattr(c, "low", 0.0))
+        c_hi = _f(getattr(c, "high", 0.0))
+        if c_hi <= 0 or c_lo <= 0:
+            continue
+        if c_lo <= hi_b and c_hi >= lo_b:        # range 교차
+            touches += 1
+            vol += _f(getattr(c, "volume", 0.0))
+            last_idx = idx
+    age = (n - 1 - last_idx) if last_idx >= 0 else n
+    return touches, vol, age
+
+
+def _cluster(levels: List[Tuple[float, str, float]], tol: float
+             ) -> List[Tuple[float, float, List[str], int, float]]:
+    """가격정렬 후 tol 이내 병합 → [(lo, hi, families_raw, n_levels, prominence_max)]."""
+    if not levels:
+        return []
+    ordered = sorted(levels, key=lambda x: x[0])
+    bands: List[Tuple[float, float, List[str], int, float]] = []
+    lo, hi, fams, n, prom = ordered[0][0], ordered[0][0], [ordered[0][1]], 1, ordered[0][2]
+    for price, fam, p in ordered[1:]:
+        if price - hi <= tol:
+            hi = price
+            fams.append(fam)
+            n += 1
+            prom = max(prom, p)
+        else:
+            bands.append((lo, hi, fams, n, prom))
+            lo, hi, fams, n, prom = price, price, [fam], 1, p
+    bands.append((lo, hi, fams, n, prom))
+    return bands
+
+
+def build_tf_levels(candles: Sequence[object], tf: str, mark: float) -> Optional[TFLevels]:
+    """단일 TF → TFLevels(강도 raw feature 부착). 캔들/ATR 부족 시 None."""
+    cc = list(candles or [])
+    if len(cc) < 15 or mark <= 0:
+        return None
+    atr = _f(wilder_atr(cc, _ATR_PERIOD))
+    if atr <= 0:
+        return None
+    highs = [_f(getattr(c, "high", 0.0)) for c in cc]
+    lows = [_f(getattr(c, "low", 0.0)) for c in cc]
+
+    raw = _raw_swing_levels(highs, lows, atr) + _raw_aux_levels(cc, tf, mark)
+    raw = [(p, f, pr) for (p, f, pr) in raw if p > 0]
+    if not raw:
+        return None
+
+    tol = _TOL_ATR_MULT * atr
+    touch_tol = _TOUCH_TOL_ATR_MULT * atr
+    supports: List[GradedZone] = []
+    resistances: List[GradedZone] = []
+    for lo, hi, fams_raw, n, prom in _cluster(raw, tol):
+        center = (lo + hi) / 2.0
+        fams = tuple(sorted(set(fams_raw)))
+        tc, vol, age = _measure_touch(center, lo, hi, cc, touch_tol)
+        # price-relative role (straddle = 현재가 관통)
+        if hi < mark:
+            role = "support"
+        elif lo > mark:
+            role = "resistance"
+        else:
+            role = "straddle"
+        z = GradedZone(
+            tf=tf, center=center, lo=lo, hi=hi, role=role,
+            prominence_atr=round(prom, 4), touch_count=tc, volume_at_level=round(vol, 2),
+            family_density=len(fams), age_bars=age, width_atr=round((hi - lo) / atr, 4),
+            families=fams, n_levels=n,
+        )
+        # straddle 은 양쪽 후보(가장 가까운 S/R 소실 버그 SEG2-F1 해소).
+        if z.lo < mark:
+            supports.append(z)
+        if z.hi > mark:
+            resistances.append(z)
+
+    supports.sort(key=lambda z: z.hi, reverse=True)     # 위에서부터(가까운 지지 우선)
+    resistances.sort(key=lambda z: z.lo)                # 아래에서부터(가까운 저항 우선)
+    return TFLevels(tf=tf, atr=atr, supports=tuple(supports), resistances=tuple(resistances))
+
+
+def build_sr_map(snapshot, tfs: Optional[Sequence[str]] = None) -> Optional[SRLevelMap]:
+    """snapshot → 전(또는 지정) TF 의 SRLevelMap. mark 불가 시 None. TF별 graceful skip."""
+    mark = _f(getattr(snapshot, "mark_price", 0.0))
+    if mark <= 0:
+        return None
+    use_tfs = tuple(tfs) if tfs else tuple(_TF_ATTR.keys())
+    by_tf: Dict[str, TFLevels] = {}
+    for tf in use_tfs:
+        tl = build_tf_levels(_candles(snapshot, tf), tf, mark)
+        if tl is not None:
+            by_tf[tf] = tl
+    return SRLevelMap(current_price=mark, by_tf=by_tf)
+
+
+def select_style_sr(srmap: SRLevelMap, sr_tfs: Sequence[str], mark: float) -> StyleSR:
+    """스타일 참조 TF 들에서 최근접 S/R 선택. 가까운 경계(지지 hi / 저항 lo) 기준.
+
+    straddle band 는 supports·resistances 양쪽에 이미 들어가 있어 '가장 가까운 자리'로 자동 선택됨.
+    """
+    tfs = tuple(t for t in sr_tfs if t in (srmap.by_tf or {}))
+    sup_cands: List[GradedZone] = []
+    res_cands: List[GradedZone] = []
+    for t in tfs:
+        tl = srmap.by_tf[t]
+        sup_cands.extend(tl.supports)
+        res_cands.extend(tl.resistances)
+    nearest_support = max(sup_cands, key=lambda z: z.hi) if sup_cands else None
+    nearest_resistance = min(res_cands, key=lambda z: z.lo) if res_cands else None
+    return StyleSR(tfs=tfs, nearest_support=nearest_support, nearest_resistance=nearest_resistance)
+
+
+def select_directional_sr(srmap: SRLevelMap, sr_tfs: Sequence[str], mark: float) -> StyleSR:
+    """표시/room 용 **방향성** 최근접 — 지지=center<mark 중 최고, 저항=center>mark 중 최저.
+
+    select_style_sr(straddle 을 양쪽 노출=진입 zone *대기*용)와 달리 방향을 분리한다(지지는 항상
+    현재가 아래·저항은 항상 위). 가격이 band 안일 때 select_style_sr 가 같은 straddle 을 지지·저항
+    양쪽으로 줘 '지지>현재가·저항<현재가' 역전·겹침을 만들던 것(대시보드 표시 결함)을 차단. band 의
+    center 로 방향 분류(straddle 은 center 가 기우는 쪽). room(compute_expected_net_r)도 '다음 반대
+    구조'가 방향성이라 이걸 쓴다. 한 zone 이 supports·resistances 양쪽 리스트에 있어도 id dedup.
+    """
+    tfs = tuple(t for t in sr_tfs if t in (srmap.by_tf or {}))
+    sup_c: List[GradedZone] = []
+    res_c: List[GradedZone] = []
+    seen = set()
+    for t in tfs:
+        tl = srmap.by_tf[t]
+        for z in (tuple(tl.supports) + tuple(tl.resistances)):
+            if id(z) in seen:
+                continue
+            seen.add(id(z))
+            (sup_c if z.center < mark else res_c).append(z)
+    nearest_support = max(sup_c, key=lambda z: z.center) if sup_c else None
+    nearest_resistance = min(res_c, key=lambda z: z.center) if res_c else None
+    return StyleSR(tfs=tfs, nearest_support=nearest_support, nearest_resistance=nearest_resistance)
+
+
+__all__ = [
+    "GradedZone", "TFLevels", "SRLevelMap", "StyleSR",
+    "build_tf_levels", "build_sr_map", "select_style_sr", "select_directional_sr",
+]
