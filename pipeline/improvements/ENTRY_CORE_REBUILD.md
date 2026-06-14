@@ -99,7 +99,22 @@
 - **B3b ✅(2026-06-14)** 기계적 진입정확성 수정 3건: ④ `analysis_score=55` 하드코딩(scenario_fire)→carry 실값(`_safe_score`: 누락/0/음수/비숫자→55, grade-gate 변별 복원). ① observe-ctx TF 스레딩 — `_build_decision_context(trade_style="")` 시그니처+호출부+observe build_zone_scenario(:880)·executor.py:844 가 실 trade_style 전달(DAY/SWING zs_*·Position metadata scalp-TF 오염 제거). ② `GradedZone.density` property(=family_density) — compute_expected_net_r zone_density silent-0 차단(entry_quality 무수정). 테스트 +6(scenario_fire score 4·sr_levels density 1·corrupt 1). 회귀 5103. **Codex high S0/S1=0**(S2 fail-safe 음수/비숫자 강건화 적용·S3 주석 교정). ⚠️추적: threshold_resolver 가 'day'→'scalp' graceful fallback(crash 아님), DAY 전용 grade_min 미정의=재설계 P1 TBD(별도).
 - **B3c — 2차소비자 마이그레이션** (다음): btc_multitf/entry_quality room/approach/exit_depth/support_dip·support_resistance_gate 를 sr_levels 로(parity 회귀).
 - **B4 ✅(2026-06-14)** 대시보드 S/R 단일 SSOT 통일 — `_build_decision_context` 의 observe ctx(per-TF sr_15m/1h/4h·near_*=zone_*_price·zone_*_dist_atr/density/families·major_*·position_in_range·eqr_*·tp_*)를 구식 `_nearest_sr`(micro-pivot, 삭제)·`build_zone_map`(전TF 병합) → **sr_levels**(`build_sr_map` 1회 + `select_directional_sr`). **신설 `select_directional_sr`**(표시/room용 방향성: 지지=center<mark·저항=center>mark, id-dedup) — select_style_sr(straddle 양쪽=진입 zone 대기)가 표시에 쓰일 때 만들던 **역전(지지>현재가/저항<현재가)·겹침**(대표님 원 불만 재현) 차단(smoke 검증). compute_expected_net_r/compute_tp_structure_fit 는 StyleSR duck-type 재사용(수식 무변경). `_nearest_sr` dead 제거. **observe(진입 소비자 0 grep 검증 — gate/thesis/executor/sizing 미사용, byte-identical 진입)**. 테스트 +4(directional/density). 회귀 5105. **Codex high S0/S1=0**(S2: 미커밋 배송리스크·center==mark 경계 observe 라벨). 봇 재시작 시 대시보드 반영.
-- **B5 — 아키텍처 정리**(§4): legacy 즉시진입 삭제 + `CRYPTO_TRADING_STYLE`/scenario 토글 제거 + `build_zone_map`/`_nearest_sr`/ConfluenceZoneMap 삭제(전 소비자 이전·grep 참조 0 확인 후, 외부백업).
+- **B5 — 아키텍처 정리**(§4, 대표님 정책 승인 2026-06-15) — Codex xhigh 사전분석(thread 019ec6c5) 완료, 순서 확정.
+  외부백업 ✅ `~/CRYPTO_PROJECT_legacy_backup/2026-06-15_entry_core_b5/`(6파일). **S0/S1=0**(실거래누수·kill/risk 우회 없음; zone-entry=execute_signal full-gate 유지). 삭제 순서:
+  1. btc_multitf_state.py:174 build_zone_map → sr_levels(build_sr_map+select_directional_sr) 마이그레이션(마지막 런타임 소비자).
+  2. is_scenario_entry/execute_enabled 내부만 `True` 하드와이어(함수명 유지=호출부 파손 최소).
+  3. 즉시진입 3블록 삭제(main.py:282-291·bot.py:3516-3530·bot.py:3836-3848, 전부 is_zone_style skip=zone서 dead) + is_zone_style import 제거.
+  4. trading_style.py + .env(CRYPTO_TRADING_STYLE·SCENARIO_ENTRY/EXECUTE) 제거 + OFF-계약 테스트 갱신(test_scenario_queue:34/153·test_bot_scenario_pass:15·test_zone_scenario:309).
+  5. confluence_zone_map.py + test_confluence_zone_map.py 삭제(grep 참조 0 확인 후). _nearest_sr 이미 삭제(B4).
+  - ⚠️ **B5는 라이브 행동변경 아님**(zone 이 이미 .env 유일 경로, legacy 는 dead) — dead 레거시 + rollback 토글 제거. codex_required 최종 /codex-safety.
+- ⚠️ **B5 부분구현 → REVERT(2026-06-15)**: B5 착수 중 *치명적 선재결함* 발견 → green(B1~B4) 복원 후 대표님 판단 대기. (btc_multitf 마이그레이션·flag 하드와이어·즉시진입 3블록 삭제까지 했다가 전부 revert. 외부백업은 보존.)
+
+## ⛔ B5C — 단일 알고리즘 *완성* 키스톤 (B5 삭제보다 우선, 2026-06-15 발견·검증)
+**zone-entry(단일 알고리즘)가 scan-loop 진입 파이프라인을 통째 우회한다 — 현재 라이브(zone-style)부터 선재결함.**
+실코드 검증(0-D): scan 루프 순서 = `build_entry_decision`(zone **enqueue**, bot.py:2890) → persona(3270) → LLM 진입파라미터(3501) → alt/micro/adx/S-R 게이트(2956/3002/3026) → 즉시 execute(3526). enqueue 가 *상류*라 그 *하류* 의 전 변환·게이트가 zone enqueue 에 미반영. 즉시진입(legacy)에만 적용됐고 zone-style 에선 그 즉시진입이 skip → **변환·게이트 출력이 폐기**돼 왔다.
+- zone fire(execute_signal, bot.py:1103)가 적용하는 것: kill/duplicate/fee_edge/SEQ/risk + thesis veto(D2/D3/D6). **빠진 것**: ① **진입 품질 게이트 alt/micro/adx/S-R**(저품질 진입 *차단* — RELEVANT, 핵심) ② persona·LLM 진입파라미터·entry-floor(coord *조정* — zone 은 구조좌표라 영향 작음/무관).
+- **완성 = 진입 품질 게이트(alt/micro/adx/S-R)를 zone 경로(enqueue 직전 or execute_signal full-gate)에 배선.** 이게 "흠없는 진입"의 실질 핵심(B1~B4 좌표품질 + B5C 게이트커버 = 진입 완성). 이후 B5(legacy 삭제)는 마무리.
+- 부수: main.py --once enqueue 부재·WS-scalp enqueue 경로 부재·enqueue 가 CRYPTO_ENTRY_DECISION_LOG_ENABLED 결합.
 - **B6 — 다근거 합의·alt 앵커·키스톤 fail-closed**(P1) — 여력 시.
 
 > S-Tier 예측층(Projection N-path·Polarity Flip·Trap Detector = vision ②③⑦⑧, 전부 MISSING)은 진입 *좌표* 코어(B1~B5) 안정 후 — 같은 진입측이나 별도 단계(R5~R7). 본 세션은 좌표 흠결 제거가 목표.

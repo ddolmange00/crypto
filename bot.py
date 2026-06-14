@@ -1088,6 +1088,32 @@ def _maybe_scenario_pass(snapshots: List[Any], settings: Any, *, bias: Any = Non
                             return "skipped"   # 좌표 무효/필수결손(비-veto) → 무발주
                     except Exception as _th_exc:  # noqa: BLE001 — thesis 빌드 실패=fail-soft 통과(과차단 금지)
                         logger.debug("[scenario_fire] %s thesis build skip: %s", _sig.symbol, _th_exc)
+                    # ── B5C: zone fire-time 보조 진입게이트(alt/micro/adx) — zone 이 우회하던 scan-loop
+                    # 게이트를 fire-시점 측정. v1=observe(journal 만, 차단 0=byte-identical). enforce 는
+                    # per-gate env + zone cohort 후. reversal 면제(source_engine), fail-OPEN. SR 은 별도
+                    # (executor._apply_sr_gate 이미 enforce). 설계=task wp33g4olm(verdict implement_with_caveats).
+                    try:
+                        from engine.execution.zone_entry_quality import evaluate_zone_aux_gates as _zaux
+                        _zr = _zaux(_sig, _snap, snaps.get("BTCUSDT"))
+                        if _zr.get("observe"):
+                            try:
+                                from datetime import datetime as _dt3, timezone as _tz3
+                                from engine.execution.scenario_queue import journal_event as _je3
+                                _je3({"ts": _dt3.now(_tz3.utc).isoformat(),
+                                      "event": "zone_aux_gate_observe", "source": "zone_fire",
+                                      "scenario_id": rec.get("scenario_id", ""),
+                                      "decision_id": rec.get("decision_id", ""),
+                                      "symbol": _sig.symbol, "side": _sig.side, "leg": leg,
+                                      "source_engine": _zr.get("source_engine"), "tier": _zr.get("tier"),
+                                      "trend_follow": _zr.get("trend_follow"), "gates": _zr.get("observe")})
+                            except Exception:  # noqa: BLE001 — journal 실패는 무영향
+                                pass
+                        if _zr.get("block"):   # enforce 모드 게이트 하드블록(v1 전부 observe → 미발동)
+                            logger.info("[scenario_fire] %s %s %s ZONE-AUX BLOCK @ %.6f → %s",
+                                        _sig.symbol, _sig.side, leg, float(mark), _zr.get("block_reason"))
+                            return "blocked"   # scenario_queue revert+retry
+                    except Exception as _zaux_exc:  # noqa: BLE001 — fail-OPEN(진입 정지 금지·loud)
+                        logger.error("[scenario_fire] %s zone_aux_gate fail-open: %s", _sig.symbol, _zaux_exc)
                     _exec = _state.executor
                     _brk = _state.broker
                     _re = _state.risk_engine
