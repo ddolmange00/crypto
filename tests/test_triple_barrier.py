@@ -122,6 +122,38 @@ def test_time_stop_swing_1440min(monkeypatch):
     assert decision.reason == "time_stop"
 
 
+def test_max_hold_day_240min(monkeypatch):
+    """TF_STYLE_SR_REDESIGN P3: DAY → 240min (그동안 dead-code 였던 get_max_hold_day_minutes 배선).
+
+    DAY 가 scalp-60 을 상속하던 갭 해소 — day-leverage(8/6/4)와 타임스톱 정합.
+    """
+    monkeypatch.delenv("CRYPTO_MAX_HOLD_DAY_MIN", raising=False)
+    assert get_max_hold_minutes(TradeStyle.DAY) == 240
+    # env override 도 동작
+    monkeypatch.setenv("CRYPTO_MAX_HOLD_DAY_MIN", "180")
+    assert get_max_hold_minutes(TradeStyle.DAY) == 180
+
+
+def test_max_hold_scalp_swing_unchanged_by_day_wiring(monkeypatch):
+    """DAY 배선이 scalp/swing 매핑을 안 건드림(byte-identical)."""
+    monkeypatch.delenv("CRYPTO_MAX_HOLD_SCALP_MIN", raising=False)
+    monkeypatch.delenv("CRYPTO_MAX_HOLD_SWING_MIN", raising=False)
+    assert get_max_hold_minutes(TradeStyle.SCALP) == 60
+    assert get_max_hold_minutes(TradeStyle.SWING) == 1440
+
+
+def test_time_stop_day_uses_240(monkeypatch):
+    """DAY 포지션: 120분 보유 < 240 → time_stop 미발화(scalp 60 이었으면 발화했을 것)."""
+    monkeypatch.delenv("CRYPTO_MAX_HOLD_DAY_MIN", raising=False)
+    pos = _make_position(style=TradeStyle.DAY)
+    # 120분: scalp(60)이면 due, day(240)면 not-due — DAY 분기 확인
+    decision = evaluate_triple_barrier(pos, current_price=65100.0, holding_minutes=120)
+    assert decision is None or decision.reason != "time_stop"
+    # 250분: day(240) 초과 → due
+    decision2 = evaluate_triple_barrier(pos, current_price=65100.0, holding_minutes=250)
+    assert decision2 is not None and decision2.reason == "time_stop"
+
+
 def test_time_stop_not_triggered():
     """보유시간 < max_hold → None (또는 TP1/TP2)."""
     pos = _make_position(opened_at=datetime.now(timezone.utc))

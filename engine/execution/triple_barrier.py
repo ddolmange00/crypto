@@ -8,7 +8,7 @@
 
 단타 max_hold (env config):
   scalp = 60 min   (CRYPTO_MAX_HOLD_SCALP_MIN)
-  day   = 240 min  (CRYPTO_MAX_HOLD_DAY_MIN)    -- TradeStyle.SCALP 외 단타용
+  day   = 240 min  (CRYPTO_MAX_HOLD_DAY_MIN)    -- TradeStyle.DAY (P3 배선, SSOT ON 시 활성)
   swing = 1440 min (CRYPTO_MAX_HOLD_SWING_MIN)
 
 env 게이트:
@@ -251,9 +251,18 @@ def apply_vol_state_to_max_hold(base_hold: int, vol_state: Optional[str]) -> int
 
 
 def get_max_hold_minutes(style: TradeStyle) -> int:
-    """스타일별 max_hold (분)."""
+    """스타일별 max_hold (분). scalp 60 / day 240 / swing 1440.
+
+    TF_STYLE_SR_REDESIGN P3: DAY 를 style 맵에 배선(그동안 get_max_hold_day_minutes 가
+    정의됐으나 호출되지 않아 DAY 가 scalp-60 을 상속하던 dead-code 갭 해소). DAY 가 day-leverage
+    (8/6/4)와 scalp-60 타임스톱을 동시에 받던 비정합을 봉합 — DAY 는 이제 240분(CRYPTO_MAX_HOLD_DAY_MIN).
+    ⚠️ byte-identical 기본값: STYLE_SSOT OFF(default) 에선 DAY 포지션이 생성되지 않아(executor 가
+    scalp/swing 만 산출) 이 분기는 미도달 → scalp/swing 동작 불변. SSOT ON 일 때만 DAY 가 240 을 받음.
+    """
     if style == TradeStyle.SWING:
         return _env_int("CRYPTO_MAX_HOLD_SWING_MIN", 1440)
+    if style == TradeStyle.DAY:
+        return get_max_hold_day_minutes()
     # default scalp
     return _env_int("CRYPTO_MAX_HOLD_SCALP_MIN", 60)
 
