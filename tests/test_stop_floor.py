@@ -143,6 +143,43 @@ def test_invalid_floor_pct_falls_back(monkeypatch):
     assert abs(out.entry_price - out.stop_loss) == pytest.approx(0.35, rel=1e-6)
 
 
+# ── Phase 1-1 (2026-06-14): zone scenario carve-out (구조 SL/TP 보존) ──────────
+
+def test_zone_scenario_entry_skips_floor(monkeypatch):
+    """zone 진입(sl_basis=zone_scenario)은 stop_floor skip — 구조 SL/TP 그대로 보존.
+
+    ADA 재현: 구조 SL 0.18%(floor 0.35% 보다 tight) → carve-out 없으면 floor 가
+    SL 을 0.40% 로 넓히고 TP 를 0.1797→0.19+ 로 스케일(=실제 ADA 롱 버그)."""
+    monkeypatch.setenv("CRYPTO_STOP_FLOOR_ENABLED", "1")
+    monkeypatch.delenv("CRYPTO_STOP_FLOOR_PCT", raising=False)
+    from engine.signal.trend_pullback import TradeSignal
+    sig = TradeSignal(
+        symbol="ADAUSDT", side="long",
+        entry_price=0.1735, stop_loss=0.17319, take_profit_1=0.1797, take_profit_2=0.1850,
+        reason="zone scenario leg2", analysis_score=55, sl_basis="zone_scenario",
+    )
+    out, detail = apply_stop_floor(sig)
+    assert detail is None          # skip — 변경 없음
+    assert out is sig              # 동일 객체(구조 좌표 그대로)
+    assert out.stop_loss == 0.17319
+    assert out.take_profit_1 == 0.1797
+
+
+def test_non_zone_entry_still_floors(monkeypatch):
+    """대칭 회귀: sl_basis 가 zone 이 아니면 기존대로 floor 적용(carve-out 과대적용 방지)."""
+    monkeypatch.setenv("CRYPTO_STOP_FLOOR_ENABLED", "1")
+    monkeypatch.delenv("CRYPTO_STOP_FLOOR_PCT", raising=False)
+    from engine.signal.trend_pullback import TradeSignal
+    sig = TradeSignal(
+        symbol="ADAUSDT", side="long",
+        entry_price=0.1735, stop_loss=0.17319, take_profit_1=0.1797, take_profit_2=0.1850,
+        reason="atr engine", analysis_score=55, sl_basis="atr",
+    )
+    out, detail = apply_stop_floor(sig)
+    assert detail is not None       # floor 적용됨(zone 아님)
+    assert out is not sig
+
+
 # ── 통합: Executor.execute_signal 경로에서 floor 적용 (fee gate 이전) ──────────
 
 class _JournalStub:
@@ -179,6 +216,23 @@ def test_executor_applies_floor_when_on(monkeypatch, tmp_path):
     # journal 에 stop_floor_applied 이벤트 기록됨
     kinds = [k for k, _ in journal.events]
     assert "stop_floor_applied" in kinds
+
+
+def test_executor_zone_entry_skips_floor(monkeypatch, tmp_path):
+    """통합(Phase 1-1): zone scenario 진입(sl_basis=zone_scenario)은 executor 경로에서 stop_floor skip."""
+    monkeypatch.setenv("CRYPTO_STOP_FLOOR_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_FEE_EDGE_GATE_ENABLED", "0")
+    journal = _JournalStub()
+    ex, broker, ctx = _executor_ctx(tmp_path, journal)
+    from engine.signal.trend_pullback import TradeSignal
+    sig = TradeSignal(
+        symbol="BTCUSDT", side="long", entry_price=100.0, stop_loss=99.9,  # 0.1% 자살스탑
+        take_profit_1=100.6, take_profit_2=101.2, reason="zone", analysis_score=85,
+        sl_basis="zone_scenario",
+    )
+    ex.execute_signal(sig, ctx)
+    kinds = [k for k, _ in journal.events]
+    assert "stop_floor_applied" not in kinds   # zone carve-out → floor skip(구조 SL 보존)
 
 
 def test_executor_no_floor_when_off(monkeypatch, tmp_path):

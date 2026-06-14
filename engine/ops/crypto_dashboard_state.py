@@ -3106,6 +3106,17 @@ def build_observe_panel(data_dir: str = "data", tail: int = 800,
             # 새 eval 의 현재가↔zone(WAIT ENTRY)을 보여줘 "보유중인데 WAIT ENTRY" 모순이었음 — eval 은
             # 중복가드로 발화 불가이므로 status=보유중 이 충실. (zone/EQS 는 ongoing 사고로 아래 유지.)
             d["status"] = "보유중"
+            # 근본 정합(2026-06-14, 이 사건 발단 봉합): 보유 심볼 카드의 *헤더(side/engine/진입참조)* 를
+            # 실제 보유 포지션으로 덮어쓴다. 그동안 헤더가 '최신 스캔 후보'(중복가드로 발화 불가)를 보여줘
+            # "헤더 SHORT인데 포지션 LONG"·"평가가가 스캔 zone 밖" 모순이었다(주인님 최초 지적). pos_*=라이브
+            # SSOT(position_state.json). ongoing scenario/EQS/zone 은 현재 사고로 유지(아래 reason/thesis 도
+            # override 후 호출 → 보유와 일치). side 는 카드 포맷(소문자)에 맞춤.
+            if d.get("pos_side"):
+                d["side"] = str(d["pos_side"]).lower()
+            if d.get("pos_engine"):
+                d["engine"] = d["pos_engine"]
+            if d.get("pos_entry") is not None:
+                d["entry_ref"] = d["pos_entry"]   # 평가가 비교 기준 = 보유 진입가(스캔 zone 아님)
         # ② action 이 status·보유여부 반영(WAIT ENTRY→ARM / IN ZONE→ENTER NOW / 보유→HOLD).
         d["action"] = _panel_action(d.get("scenario_dominant"), d.get("eqs_grade"),
                                     status=d.get("status"), in_position=d["in_position"])

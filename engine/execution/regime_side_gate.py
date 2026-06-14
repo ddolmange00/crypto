@@ -86,7 +86,17 @@ def _resolve_trend(snapshot: Any) -> Optional[str]:
 def evaluate_regime_side(signal: Any, snapshot: Any, *, cutoff: float) -> RegimeSideResult:
     """레짐 정렬 + 방향대칭 품질로 진입 적격성 판정 (flag ON 시 executor 가 사용)."""
     side = _side(signal)
-    eng = str(getattr(signal, "engine_name", "") or "")
+    eng_name = str(getattr(signal, "engine_name", "") or "")
+    # Phase 1-2 (2026-06-14): zone scenario 는 engine_name="ZoneScenario"(학습 분리)라 polarity 판정엔
+    # *원엔진*(source_engine)을 쓴다 — 안 그러면 추세추종 엔진의 역추세 zone 진입이 legacy 로 빠져
+    # side_permission_blocked 를 우회한다(ADA Donchian 롱 = 이 우회의 피해). 반등/역추세 엔진은 여전히
+    # _TREND_FOLLOWING 밖 → legacy=무차단(반등보존, 블루프린트 정합). 비-scenario 신호는 source_engine=""
+    # → eng=eng_name 그대로(무회귀).
+    eng = str(getattr(signal, "source_engine", "") or "") or eng_name
+    is_zone = (
+        eng_name == "ZoneScenario"
+        or str(getattr(signal, "sl_basis", "") or "") == "zone_scenario"
+    )
     raw = float(getattr(signal, "analysis_score", 0) or 0)
     polarity = "trend_following" if eng in _TREND_FOLLOWING else "legacy"
 
@@ -101,14 +111,21 @@ def evaluate_regime_side(signal: Any, snapshot: Any, *, cutoff: float) -> Regime
         )
 
     regime = f"{trend}_?"  # 표시용(정확 셀명은 journal 에서 별도)
-    # 추세추종 + 알려진 trend: 레짐 반대 방향이면 side permission 차단
+    # 추세추종 + 알려진 trend: 레짐 반대 방향이면 side permission 차단 (zone 포함 — 원엔진 polarity).
     counter = (trend == "up" and side == "short") or (trend == "down" and side == "long")
     if counter:
         return RegimeSideResult(
             False, "side_permission_blocked", raw, raw, regime, trend, polarity, side,
         )
 
-    # 정렬(또는 flat): 방향대칭 favorability — 숏은 100 − long_bias_score
+    # 정렬(또는 flat): 방향대칭 favorability — 숏은 100 − long_bias_score.
+    # ⚠️ zone 진입은 analysis_score 가 placeholder(55, scenario_fire)라 100−raw 변환이 *정렬된 숏*을
+    # 거짓 차단한다 → zone 은 변환 skip, 구조 도달 자체가 품질근거로 pass(counter 차단은 위에서 이미 적용).
+    # (zone 의 진짜 score/conviction 전파는 후속 1-8 — 그때 favorability 정상 적용.)
+    if is_zone:
+        return RegimeSideResult(
+            True, "ok", raw, raw, regime, trend, polarity, side,
+        )
     eff = raw if side == "long" else (100.0 - raw)
     eligible = eff >= cutoff
     return RegimeSideResult(

@@ -52,6 +52,18 @@ def build_scenario_signal(rec: Dict[str, Any], leg: str, mark: float) -> Optiona
             return None
         tp2 = tp - _TP2_EXTENSION * (m - tp)
 
+    # Phase S2 (2026-06-14 deep-review): fire-시점 최소 SL 거리 가드. 1-1b 가드는 enqueue-time enter1
+    # 기준이고 stop_floor carve-out(1-1, zone=floor skip)으로 floor 도 안 타므로, fire mark 가 enter1 을
+    # overshoot 해 structural_sl 에 sub-floor 로 붙으면 노이즈 즉시손절이 노출된다. |mark−sl| 이 노이즈
+    # 플로어(_min_sl_pct=CRYPTO_STOP_FLOOR_PCT 동일 SSOT) 미만이면 발주 금지(None=좌표무효 동치 → 호출부
+    # _fire_fn 이 'skipped' 반환 → S1 revert 로 다음 pass 재시도). RR(D2)은 tight-TP 만 잡아 이 가드와 비중복.
+    try:
+        from engine.analysis.zone_scenario import _min_sl_pct
+        if abs(m - sl) < _min_sl_pct() * m:
+            return None
+    except Exception:  # noqa: BLE001 — 가드 산출 실패 시 좌표 무결성만으로 진행(import 실패는 비현실적)
+        pass
+
     _orig_engine = str(rec.get("engine") or "")
     return TradeSignal(
         symbol=symbol,
@@ -66,12 +78,16 @@ def build_scenario_signal(rec: Dict[str, Any], leg: str, mark: float) -> Optiona
         # 오염. 별도 엔진명으로 *전 consumer 일괄 분리*. 원 엔진은 reason/decision_id 로 scenario_
         # transitions 와 join 해 per-engine scenario 분석(cohort analyzer). 1개만 레지스트리 등록.
         engine_name="ZoneScenario",
+        # Phase 1-2 (2026-06-14): 원엔진을 source_engine 으로 전달 → regime_side_gate 가 polarity 를
+        # 원엔진으로 판정(추세추종 역추세 zone 진입 차단 복원). engine_name 은 학습분리 위해 ZoneScenario 유지.
+        source_engine=_orig_engine,
         trade_style=str(rec.get("trade_style") or "scalp"),
         decision_id=str(rec.get("decision_id") or ""),
         sl_basis="zone_scenario",
         # analysis_score (Codex S2): scenario 는 이미 진입결정서 선택된 chosen signal 에서 enqueue 됐고
         # 가격이 구조 zone 에 도달해 트리거됨 → grade gate 에서 0점으로 자동탈락 안 되게 통과 기준점(55=B).
-        # (원 signal score 는 rec 미보유 — 구조 도달 자체가 품질근거. enqueue 시 grade 전파는 후속.)
+        # ⚠️ deep-review S3 교정: S2 이후 rec 는 carried analysis_score 를 *보유*하나 여기선 55 placeholder
+        # 유지 — 실 score 사용(1-8)은 zone 진입의 grade-gate 통과여부를 바꾸는 *행동변경*이라 별도 검증 후.
         analysis_score=55,
         entry_factors=(
             f"scenario {leg} (가격이 zone 도달 — 끝물 추격 아님)",

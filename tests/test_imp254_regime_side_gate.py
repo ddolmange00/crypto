@@ -29,6 +29,17 @@ class _Snap:
     candles_1h = ()
 
 
+class _ZoneSig:
+    """Phase 1-2: zone scenario fire 신호 — engine_name=ZoneScenario, 원엔진은 source_engine."""
+    def __init__(self, side, source_engine, score=55, symbol="BTCUSDT"):
+        self.side = side
+        self.engine_name = "ZoneScenario"
+        self.source_engine = source_engine
+        self.sl_basis = "zone_scenario"
+        self.analysis_score = score
+        self.symbol = symbol
+
+
 def _mock_trend(monkeypatch, cell):
     monkeypatch.setattr(rc, "classify_regime_cell", lambda snap: (cell, "mock"))
 
@@ -113,3 +124,53 @@ def test_executor_wires_regime_side_before_grade():
     gate_src = inspect.getsource(_ex.Executor._apply_regime_side_gate)
     assert "side_permission_blocked" in gate_src
     assert '"block_layer": "regime_side"' in gate_src
+
+
+# ── Phase 1-2 (2026-06-14): zone scenario 는 원엔진(source_engine) polarity 로 판정 ──
+
+# 11. zone 진입이라도 원엔진이 추세추종+역추세면 차단 (engine_name=ZoneScenario 우회 봉합)
+def test_zone_trend_following_counter_blocked(monkeypatch):
+    _mock_trend(monkeypatch, "up_trend")
+    r = evaluate_regime_side(_ZoneSig("short", "Breakdown", 55), _Snap(), cutoff=_CUTOFF)
+    assert not r.eligible and r.reason == "side_permission_blocked"
+    assert r.polarity == "trend_following"  # 원엔진(Breakdown)으로 판정됨
+
+
+# 12. zone 정렬 진입은 placeholder score(55) favorability 변환 skip → 거짓차단 방지
+def test_zone_aligned_no_favorability_distortion(monkeypatch):
+    _mock_trend(monkeypatch, "down_trend")
+    r = evaluate_regime_side(_ZoneSig("short", "Breakdown", 55), _Snap(), cutoff=_CUTOFF)
+    assert r.eligible and r.reason == "ok"
+    assert r.effective_score == 55.0  # 100−55=45 변환 안 함(변환했으면 45<50 차단=회귀)
+
+
+# 13. zone 진입 원엔진이 반등/역추세(SupportDip)면 legacy=무차단 (반등보존, 블루프린트 정합)
+def test_zone_reversal_engine_preserved(monkeypatch):
+    _mock_trend(monkeypatch, "down_trend")
+    r = evaluate_regime_side(_ZoneSig("long", "SupportDipLong", 55), _Snap(), cutoff=_CUTOFF)
+    assert r.polarity == "legacy"
+    assert r.eligible  # down_trend 롱이라도 반등엔진 → 차단 안 함(반등보존)
+
+
+# 14. 회귀: source_engine 없는 일반 신호는 engine_name 으로 판정 (기존 favorability 그대로)
+def test_non_zone_unchanged_when_source_engine_empty(monkeypatch):
+    _mock_trend(monkeypatch, "down_trend")
+    r = evaluate_regime_side(_Sig("short", "Breakdown", 15), _Snap(), cutoff=_CUTOFF)
+    assert r.effective_score == 85.0 and r.eligible  # favorability 100−15=85 유지
+
+
+# 15. cov: is_zone 의 sl_basis-단독 arm(engine_name≠ZoneScenario·source_engine 빈값) — 정렬 zone favorability skip
+def test_is_zone_via_sl_basis_only_branch(monkeypatch):
+    _mock_trend(monkeypatch, "down_trend")
+
+    class _S:
+        side = "short"
+        engine_name = "Breakdown"     # ≠ ZoneScenario
+        source_engine = ""            # → eng=Breakdown(trend_following)
+        sl_basis = "zone_scenario"    # → is_zone True (sl_basis arm)
+        analysis_score = 55
+        symbol = "BTCUSDT"
+
+    r = evaluate_regime_side(_S(), _Snap(), cutoff=_CUTOFF)
+    # down_trend short=정렬, is_zone → favorability(100−55=45) skip → eff=raw 55 통과
+    assert r.eligible and r.effective_score == 55.0

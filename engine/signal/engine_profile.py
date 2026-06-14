@@ -1022,14 +1022,37 @@ def build_entry_decision(
         sl_basis = resolve_sl_basis(chosen_engine)
     except Exception:  # noqa: BLE001
         sl_basis = ""
+    # Phase 1.5 S2 (2026-06-14): decision context 를 enqueue *전*에 1회 산출 → ① scenario rec 운반
+    # (ThesisBuilder 그룹 A: regime_verdict/elig/btc 를 fire 까지 보존 = ADA 처방) ② EntryDecision 재사용.
+    # _build_decision_context 는 순수(부수효과 0 — env 읽기 + ctx 반환만, line 958)라 순서 당김 = byte-identical.
+    _ctx = _build_decision_context(
+        snapshot, regime=regime, symbol=symbol,
+        entry_price=float(getattr(chosen_signal, "entry_price", 0.0) or 0.0),
+        stop_loss=float(getattr(chosen_signal, "stop_loss", 0.0) or 0.0),
+        side=chosen_side,
+        take_profit_1=float(getattr(chosen_signal, "take_profit_1", 0.0) or 0.0),
+        engine=chosen_engine, ts=decision_ts,
+    )
     # P1 scan-pass(ZONE_SCENARIO_OVERHAUL): scenario_entry 켜졌으면 zone 시나리오 좌표 산출+enqueue
     # (observe — 실 execute 와 *병행* 측정, 주문 0). default OFF → no-op(byte-identical). fail-soft.
     try:
         from engine.analysis.zone_scenario import maybe_enqueue_scenario
+        _carry = {
+            "conviction": conviction,
+            "n_bases": n_bases,
+            "analysis_score": int(getattr(chosen_signal, "analysis_score", 55) or 55),
+            "regime_verdict": _ctx.get("regime_verdict", ""),
+            "regime_block_reasons": _ctx.get("regime_block_reasons", []),
+            "btc_thesis_aligned": _ctx.get("btc_thesis_aligned"),
+            "elig_verdict": _ctx.get("elig_verdict", ""),
+            "elig_engine_net_r": _ctx.get("elig_engine_net_r"),
+            "elig_strength": _ctx.get("elig_strength", 0.0),
+        }
         maybe_enqueue_scenario(
             snapshot, chosen_side, chosen_engine,
             decision_id=decision_id,
             trade_style=str(getattr(chosen_signal, "trade_style", "") or "scalp"),
+            carry=_carry,
         )
     except Exception:  # noqa: BLE001 — scenario observe 실패는 진입 결정 무영향
         pass
@@ -1050,14 +1073,7 @@ def build_entry_decision(
         trade_style=str(getattr(chosen_signal, "trade_style", "") or ""),
         decision_id=decision_id,
         sl_basis=sl_basis,
-        context=_build_decision_context(
-            snapshot, regime=regime, symbol=symbol,
-            entry_price=float(getattr(chosen_signal, "entry_price", 0.0) or 0.0),
-            stop_loss=float(getattr(chosen_signal, "stop_loss", 0.0) or 0.0),
-            side=chosen_side,
-            take_profit_1=float(getattr(chosen_signal, "take_profit_1", 0.0) or 0.0),
-            engine=chosen_engine, ts=decision_ts,
-        ),
+        context=_ctx,   # Phase 1.5 S2: enqueue 전 산출분 재사용(byte-identical)
     )
 
 

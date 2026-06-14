@@ -170,3 +170,22 @@ def test_no_positions_arg_backward_identical(tmp_path):
     s = build_observe_panel(data_dir=str(tmp_path))["by_symbol"][0]
     assert s["in_position"] is False
     assert "pos_side" not in s
+
+
+# ── ⭐ 이 사건 발단 봉합(2026-06-14): 헤더 side/engine 이 보유 포지션과 반대여도 *보유* 로 덮어씀 ──
+def test_in_position_header_overridden_to_position(tmp_path):
+    """ADA 회귀: 최신 스캔 후보(SHORT·LiquidityGap)가 보유(LONG·SupportDip)와 반대여도 카드 헤더는
+    보유 포지션으로 덮어쓴다 — '헤더 SHORT인데 포지션 LONG'·'평가가 scan zone 밖' 모순(최초 지적) 해소."""
+    _write(tmp_path / "entry_decisions.jsonl",
+           [{"symbol": "ADAUSDT", "side": "short", "chosen_engine": "LiquidityGap",
+             "entry_price": 0.1719, "context": {
+                 "zs_enter1": 0.1746, "zs_enter2": 0.1797,
+                 "scenario_dominant": "C_break", "eqs_grade": "poor"}}])
+    open_pos = [{"symbol": "ADAUSDT", "direction": "LONG", "signal_engine": "SupportDipLong",
+                 "entry_price": 0.17, "mark_price": 0.1719, "roe_pct": 1.1}]
+    s = build_observe_panel(data_dir=str(tmp_path), open_positions=open_pos)["by_symbol"][0]
+    assert s["in_position"] is True
+    assert s["side"] == "long"               # 헤더 = 보유(스캔 short 아님) → 정합
+    assert s["engine"] == "SupportDipLong"   # 보유 엔진(스캔 LiquidityGap 아님)
+    assert s["entry_ref"] == 0.17            # 평가가 비교 기준 = 보유 진입가(스캔 zone 아님)
+    assert s["status"] == "보유중"

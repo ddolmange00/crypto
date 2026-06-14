@@ -69,6 +69,10 @@ class TradeSignal:
     # IMP-280 (3d): 실집행 stop 의 정직한 basis 라벨 (atr/pct/liq/swing/combined:…/persona_atr).
     # persona 라우터(bot.py)가 override 여부 반영해 stamp. 기본 "" (미설정 무영향).
     sl_basis: str = ""
+    # Phase 1-2 (2026-06-14): zone scenario fire 의 엔진명은 "ZoneScenario"(학습 분리)로 찍히지만
+    # regime/방향 게이트는 *원엔진* polarity 로 판정해야 함(추세추종 역추세 차단 복원). scenario_fire 가
+    # 원엔진을 여기 실어 게이트가 읽는다. 기본 "" → 비-scenario 신호는 원래 엔진명 그대로 사용(무영향).
+    source_engine: str = ""
 
 
 class TrendPullbackSignalEngine:

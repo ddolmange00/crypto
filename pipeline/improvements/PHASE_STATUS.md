@@ -1,5 +1,7 @@
 # CRYPTO_PROJECT - Phase Status Board
 
+> 📂 **Phase 3뷰(2026-06-14)**: 한눈에=[phase/PROGRESS.md](phase/PROGRESS.md) · 완료=[phase/DONE.md](phase/DONE.md) · 디테일=[phase/DETAIL.md](phase/DETAIL.md).
+> **본 파일은 active phase 권위 SSOT 유지**(3뷰는 가리키는 인덱스 — 중복 SSOT 아님). 빠른 현황은 PROGRESS 부터.
 > Last updated: 2026-06-10 13:34 KST (전 분야 등급 감사 + feat 브랜치 42커밋 main 병합 + Roadmap v4 수립)
 > Role: operational Phase board and current next-task source.
 > Roadmap version: **v4 (2026-06-10, §Roadmap v4 — S++ 승격 로드맵)**. v3 critical path/게이트는 하부 호환 유지(아래 보존).

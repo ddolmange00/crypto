@@ -1010,16 +1010,51 @@ def _maybe_scenario_pass(snapshots: List[Any], settings: Any, *, bias: Any = Non
             from engine.execution.scenario_fire import build_scenario_signal as _bss
             from engine.risk.risk_engine import RiskContext as _RC
 
-            def _fire_fn(rec, leg, mark):  # noqa: ANN001 — fire_fn(rec,leg,mark) 계약
+            def _fire_fn(rec, leg, mark):  # noqa: ANN001 — fire_fn(rec,leg,mark) → status str
+                # Phase 1-6 (2026-06-14): 실체결 status 문자열을 반환 → scenario_queue 가 ev['fired'] 를
+                # *디스패치 성공*이 아니라 *실체결*로 기록한다(kill/duplicate/risk 차단도 ev['fired']=False
+                # 로 정직 → scenario cohort/reach-rate 오염 차단). 거래 행동·fired_legs 멱등은 불변.
                 try:
                     _sig = _bss(rec, leg, mark)
                     if _sig is None or not _sig.symbol:
-                        return
+                        return "skipped"
+                    # ── S3 ThesisBuilder veto (키스톤: 생각 → 주문) ────────────────────────────
+                    # 발화 직전 결정론 thesis 검증 — is_valid=False(D2 RR / D3 regime fresh-bleed,
+                    # trend-following only / D6 approach panic / D7 over_ext)면 "blocked" 반환 →
+                    # scenario_queue 가 leg revert+retry(무발주, 무orphan). G3: 발화 fresh snapshot 으로
+                    # 재계산(stale carry veto 0). G5: thesis 산출 실패는 fail-soft 통과(over-block·crash 금지);
+                    # risk_engine.kill_switch 는 여전히 veto *후* 하류 최종게이트(우회 불가). 결정론(LLM 0).
+                    try:
+                        from engine.signal.thesis_builder import build_thesis as _bt
+                        _th, _dq = _bt(rec, leg, float(mark), snapshot=snaps.get(_sig.symbol))
+                        if _th is not None and not _th.is_valid:
+                            try:
+                                from datetime import datetime as _dt, timezone as _tz
+                                from engine.execution.scenario_queue import journal_event as _je
+                                _je({"ts": _dt.now(_tz.utc).isoformat(), "event": "thesis_veto",
+                                     "scenario_id": rec.get("scenario_id", ""),
+                                     "decision_id": rec.get("decision_id", ""),
+                                     "symbol": _sig.symbol, "side": _sig.side, "leg": leg,
+                                     "mark": float(mark), "disqualifiers": list(_dq),
+                                     "regime_verdict_fire": getattr(_th, "regime_verdict_fire", ""),
+                                     # 대표님 cohort(blocked net-R·avoided-loss) 재구성용 — 차단된 진입의 좌표.
+                                     "structural_sl": getattr(_th, "sl", None),
+                                     "tp": (getattr(_th, "tp", None) or [None])[0],
+                                     "rr": getattr(_th, "rr", None)})
+                            except Exception:  # noqa: BLE001 — journal 실패는 veto 무영향(G6 fail-soft)
+                                pass
+                            logger.info("[scenario_fire] %s %s %s THESIS VETO @ %.6f → %s",
+                                        _sig.symbol, _sig.side, leg, float(mark), ",".join(_dq))
+                            return "blocked"   # revert+retry (일시 조건이면 다음 pass 재시도)
+                        if _th is None:
+                            return "skipped"   # 좌표 무효/필수결손(비-veto) → 무발주
+                    except Exception as _th_exc:  # noqa: BLE001 — thesis 빌드 실패=fail-soft 통과(과차단 금지)
+                        logger.debug("[scenario_fire] %s thesis build skip: %s", _sig.symbol, _th_exc)
                     _exec = _state.executor
                     _brk = _state.broker
                     _re = _state.risk_engine
                     if _exec is None or _brk is None:
-                        return
+                        return "skipped"
                     _cu = _re.get_risk_context_update() if _re is not None else {}
                     _ctx = _RC(
                         equity=_brk.cash_balance, open_positions=_brk.positions,
@@ -1029,12 +1064,12 @@ def _maybe_scenario_pass(snapshots: List[Any], settings: Any, *, bias: Any = Non
                     )
                     _rep = _exec.execute_signal(
                         _sig, _ctx, bias=bias, session=session, snapshot=snaps.get(_sig.symbol))
+                    _status = getattr(_rep, "status", "") or "unknown"
                     logger.info("[scenario_fire] %s %s %s @ %.6f → %s",
-                                _sig.symbol, _sig.side, leg, float(mark),
-                                getattr(_rep, "status", "?"))
+                                _sig.symbol, _sig.side, leg, float(mark), _status)
                     # Phase 6 overhaul (Codex S1): 체결 시 즉시진입 경로와 동일 post-fill bookkeeping —
                     # execution_count·freq-kill(과발화 차단)·position_store SSOT. 누락 시 freq-kill 우회.
-                    if getattr(_rep, "status", "") in ("filled", "partially_filled"):
+                    if _status in ("filled", "partially_filled"):
                         try:
                             from engine.risk.kill_switch import check_freq_kill
                             check_freq_kill(_sig.symbol, "BUY" if _sig.side == "long" else "SELL")
@@ -1046,9 +1081,11 @@ def _maybe_scenario_pass(snapshots: List[Any], settings: Any, *, bias: Any = Non
                         except Exception as _bk_exc:  # noqa: BLE001 — bookkeeping 실패는 체결 무영향
                             logger.debug("[scenario_fire] post-fill bookkeeping skip %s: %s",
                                          _sig.symbol, _bk_exc)
+                    return _status
                 except Exception as _f_exc:  # noqa: BLE001 — fire 실패 흡수(state 이미 커밋, 안전방향)
                     logger.warning("[scenario_fire] %s %s fire fail: %s",
                                    rec.get("symbol"), leg, _f_exc)
+                    return "error"
         # snapshot_fn: P4-observe — APPROACH 전이 시 접근 성격 계측(observe, 게이트 안 함).
         transitions = evaluate_scenario_pass(
             lambda sym: marks.get(sym), fire_fn=_fire_fn,
@@ -2266,6 +2303,24 @@ def _run_scan_once_impl() -> Optional[str]:
     except Exception:  # noqa: BLE001 — 예기치 못한 런타임 이상만 방어적 skip(세션 게이트 비차단)
         pass
 
+    # #2 Tradeability 통합 (observe, 2026-06-14) — 흩어진 상위 차단(bias/session/event/kill)을 단일
+    # 상태값으로 집계해 가시화. ⚠️ observe=행동 무변경(실제 차단은 위 bias STAND_DOWN·session BLOCKED
+    # early-return 이 이미 수행). 여기는 그 게이트 통과 후라 verdict 는 보통 NORMAL/CAUTIOUS — STAND_DOWN
+    # 케이스는 이미 위에서 return(통합 게이트화=enforce 는 별도 작업, 그땐 이 컴퓨트를 게이트 앞으로). fail-soft.
+    try:
+        from engine.analysis.tradeability import compute_tradeability
+        from engine.risk.kill_switch import should_block_entry as _ks_block
+        _trd = compute_tradeability(
+            bias_verdict=daily_bias_verdict,
+            session_permission=getattr(session, "entry_permission", None),
+            liquidity_score=getattr(session, "liquidity_score", None),
+            kill_block=_ks_block(),
+        )
+        logger.info("[tradeability] %s score=%d %s",
+                    _trd.verdict, _trd.score, ",".join(_trd.reasons) or "-")
+    except Exception as _trd_exc:  # noqa: BLE001 — observe, 스캔 흐름 무영향
+        logger.debug("tradeability observe skip: %s", _trd_exc)
+
     from engine.signal.trend_pullback import TrendPullbackSignalEngine
     from engine.signal.breakdown_signal import BreakdownSignalEngine
     from engine.signal.volatility_contraction import VolatilityContractionSignalEngine
@@ -3152,15 +3207,21 @@ def _run_scan_once_impl() -> Optional[str]:
                         full_close=_full_reverse_close,
                         trigger_price=_close_mark,  # IMP-310: 역청산 판단가 → 괴리 측정
                     )
-                if notifier is not None:
+                # 역신호 청산 알림 — TelegramCommandBot(.send) 사용.
+                # (과거 notifier.send() 호출은 TelegramNotifier 에 send() 가 없어
+                #  AttributeError 가 silent except 로 삼켜져 알림이 한 번도 안 나갔다.)
+                if bot is not None:
                     try:
-                        notifier.send(
+                        bot.send(
                             f"🔄 <b>역신호 조기 청산</b>\n"
                             f"{signal.symbol} {_rev_decision.existing_side.upper()} 청산\n"
                             f"이유: 반대 방향 score={signal.analysis_score} 진입 시그널"
                         )
-                    except Exception:  # noqa: BLE001
-                        pass
+                    except Exception as _notify_exc:  # noqa: BLE001
+                        logger.warning(
+                            "[IMP-069] reverse-exit 청산 알림 발송 실패 %s: %s",
+                            signal.symbol, _notify_exc,
+                        )
         except Exception as _rev_exc:  # noqa: BLE001
             logger.warning("[IMP-069] reverse-exit evaluation failed %s: %s",
                            signal.symbol, _rev_exc)
@@ -4520,11 +4581,25 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
             except Exception as _vs_exc:  # noqa: BLE001
                 logger.debug("monitor vol_state build failed: %s", _vs_exc)
 
+            # #3b (2026-06-14): 4H MSS 사이드카 — Position Thesis(Layer B) 무효화 observe.
+            # 모니터는 스냅샷이 없으므로 여기(스냅샷 보유)서 4H MSS flip 을 추출해 넘긴다(추가 fetch 0).
+            # position_monitor 가 포지션 side 와 결합해 would_thesis_exit 기록(실청산 X = observe).
+            _mss_4h_by_symbol: Dict[str, str] = {}
+            try:
+                from engine.analysis.position_thesis import mss_4h_from_snapshot
+                for _snap in _monitor_snaps:
+                    _mss = mss_4h_from_snapshot(_snap)
+                    if _mss:
+                        _mss_4h_by_symbol[str(_snap.symbol).upper()] = _mss
+            except Exception as _mss_exc:  # noqa: BLE001 — observe 사이드카, 모니터 무영향
+                logger.debug("monitor mss build failed: %s", _mss_exc)
+
             actions = monitor.check_and_act(
                 mark_prices,
                 atr_by_symbol=_atr_by_symbol or None,
                 trend_by_symbol=_trend_by_symbol or None,
                 vol_state_by_symbol=_vol_state_by_symbol or None,
+                mss_4h_by_symbol=_mss_4h_by_symbol or None,
                 # H2: freeze/TP skip 은 authority=hybrid 일 때만(mark=testnet 좌표). 그 외 None.
                 divergence_state_by_symbol=(
                     _divergence_state_by_symbol if _price_authority() == "hybrid" else None

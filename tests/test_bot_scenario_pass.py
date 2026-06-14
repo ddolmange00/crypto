@@ -47,3 +47,22 @@ def test_fail_soft(monkeypatch):
 
     monkeypatch.setattr(sq, "evaluate_scenario_pass", _boom)
     assert bot._maybe_scenario_pass([_snap("BTCUSDT", 100.0)], None) == 0
+
+
+# ── S3 (2026-06-14): ThesisBuilder veto 키스톤 배선 (생각 → 주문) ──────────────────
+def test_fire_fn_thesis_veto_wired_before_execute():
+    """_fire_fn 이 execute_signal *전* build_thesis 로 검증하고 is_valid=False 면 'blocked' 반환
+    (revert+retry, 무발주). fresh snapshot(snaps) 주입 + risk/kill 은 veto *후* 하류 게이트(우회 불가)."""
+    import inspect
+    src = inspect.getsource(bot._maybe_scenario_pass)
+    # build_thesis 가 _bss(신호 생성) 이후 · execute_signal 이전에 호출
+    assert "build_thesis" in src
+    i_bss = src.index("_bss(rec, leg, mark)")
+    i_thesis = src.index("build_thesis")
+    i_exec = src.index("_exec.execute_signal(")   # 실제 호출(docstring 의 executor.execute_signal 아님)
+    assert i_bss < i_thesis < i_exec, "veto 는 신호생성 후·execute 전 순서여야 함"
+    # veto 시 'blocked' 반환(scenario_queue revert 계약), fresh snapshot 주입, fail-soft
+    veto_region = src[i_thesis:i_exec]
+    assert 'return "blocked"' in veto_region
+    assert "snaps.get(_sig.symbol)" in veto_region   # G3 fresh snapshot
+    assert "is_valid" in veto_region

@@ -19,8 +19,10 @@ APPROACH_CONFIRM→ENTER_1→ENTER_2→MANAGE / ABORT)와 진입 zone 절대좌�
 ⚠️ 임계(k·ttl·runaway_k·leg2_window)는 **placeholder(env)** — 라이브 분포(2차체결률·놓침률) 관측 전
 값 확정 불가(0-A 하드코딩 금지). enter1/enter2/sl/tp 는 *B2 zone band 경계*(P1 planner 산출, ATR배수 아님).
 
-Rollback: `CRYPTO_SCENARIO_ENTRY_ENABLED=0`(default) → enqueue/evaluate no-op, byte-identical.
-실발주는 `CRYPTO_SCENARIO_EXECUTE_ENABLED=1` *그리고* fire_fn 제공 시에만(P5). P0 은 둘 다 없음.
+Rollback(정직 — deep-review S3 교정): legacy style(CRYPTO_TRADING_STYLE 미설정/legacy)에서만
+`CRYPTO_SCENARIO_ENTRY_ENABLED=0` → enqueue/evaluate no-op. ⚠️ **zone style(CRYPTO_TRADING_STYLE=zone,
+현재 .env)에선 is_scenario_entry/execute_enabled 가 _zone_style 과 OR 결합돼 항상 True** → 이 플래그로
+끌 수 없다(방식 고정; OR-coupling 제거는 Phase0 레거시정리에서). 실발주는 추가로 fire_fn 제공 시에만.
 """
 from __future__ import annotations
 
@@ -29,7 +31,7 @@ import os
 import threading
 import uuid
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, List, Optional
@@ -164,6 +166,18 @@ class ZoneScenario:
     decision_id: str = ""                # 경험체인 join
     scenario_id: str = ""                # 시나리오 고유 id(transition trace)
     last_transition_ts: str = ""
+    # Phase 1.5 S2 (2026-06-14): ThesisBuilder 그룹 A 운반 — decision-time 판단을 fire 까지 보존.
+    # enqueue 시 build_zone_scenario 가 carry 로 채움. **S3(ThesisBuilder fire 배선) 전까지 아무 소비자도
+    # 안 읽음 = 행동 무변경.** btc_thesis_aligned 등은 ADA 처방(regime block 운반) 입력.
+    conviction: float = 0.0
+    n_bases: int = 0
+    analysis_score: int = 55             # 원 신호 score(placeholder 55 대체) — regime_side favorability 입력
+    regime_verdict: str = ""             # engine_profile ctx: block/allow/neutral
+    regime_block_reasons: list = field(default_factory=list)
+    btc_thesis_aligned: Optional[bool] = None
+    elig_verdict: str = ""               # eligible/downsize/suppress
+    elig_engine_net_r: Optional[float] = None   # D6 EV-first 입력
+    elig_strength: float = 0.0
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -209,6 +223,12 @@ def _journal(event: dict) -> None:
             fh.write(json.dumps(event, ensure_ascii=False) + "\n")
     except OSError:
         pass
+
+
+def journal_event(event: dict) -> None:
+    """외부(bot.py _fire_fn)가 fire-시점 thesis veto 등 보조 이벤트를 동일 transition journal 에 append.
+    fail-soft. 'why blocked' 재구성 + 대시보드 scan↔fire 정합(decision_id join, G6)."""
+    _journal(event)
 
 
 def enqueue_scenario(scenario: ZoneScenario, now: Optional[datetime] = None) -> Optional[ZoneScenario]:
@@ -409,7 +429,9 @@ def evaluate_scenario_pass(mark_price_fn: Callable[[str], Optional[float]],
                     fl = r.setdefault("fired_legs", [])
                     if leg not in fl:
                         fl.append(leg)
-                    to_fire.append((r, leg, float(mark), ev))
+                    # old_state/old_last_ts 동봉 — fire 가 확정 차단(무주문) 시 revert 용(S1 수정).
+                    to_fire.append((r, leg, float(mark), ev, old_state,
+                                    r.get("last_transition_ts", "")))
             transitions.append(ev)
             # terminal(MANAGE/ABORT) evict, 그 외 survivor 로 state 갱신
             r["state"] = new_state
@@ -424,12 +446,39 @@ def evaluate_scenario_pass(mark_price_fn: Callable[[str], Optional[float]],
             # 재시도 안 함 = 안전방향, 누락은 fire_error 로 관측).
             if not _save(survivors):
                 return []   # save 실패 → fire 안 함(state·fired_legs 미커밋 = double-fire 차단)
-            for (r, leg, mk, ev) in to_fire:
+            _need_resave = False
+            for (r, leg, mk, ev, _old_state, _old_lts) in to_fire:
                 try:
-                    fire_fn(r, leg, mk)
-                    ev["fired"] = True
-                except Exception as exc:  # noqa: BLE001 — fire 실패 흡수(재시도 안 함=중복방지 우선)
+                    _res = fire_fn(r, leg, mk)
+                    # Phase 1-6: fire_fn 이 실체결 status 반환 → ev['fired'] 는 *실체결* 여부(디스패치 아님).
+                    # None(구계약/stub) → dispatched=fired(후방호환).
+                    if _res is None:
+                        ev["fired"] = True
+                    else:
+                        _status = str(_res)
+                        ev["fire_status"] = _status
+                        ev["fired"] = _status in ("filled", "partially_filled")
+                        # S1 수정 (2026-06-14 deep-review): 게이트 *확정* 차단(blocked/skipped/rejected =
+                        # broker 미발주, 무포지션)은 leg 를 revert(state→old_state·fired_legs 제거) → ① 일시
+                        # 게이트로 막힌 leg 가 zone 안에서 재시도 허용(기회 영구손실 차단) ② ENTER_2 는 ENTER_1
+                        # 에서만 전이되므로 leg1 미체결 시 state 가 ENTER_1 에 못 닿아 'leg2(평단) 단독발화'
+                        # 자동 차단(base 없는 deep-leg 불변식 보존). ⚠️ 'error'(예외 중 placed 가능성)는
+                        # revert 안 함(보수=재시도 안 함, 안전방향). 'filled/partially_filled' 는 유지(전진).
+                        if _status in ("blocked", "skipped", "rejected"):
+                            r["state"] = _old_state
+                            r["last_transition_ts"] = _old_lts
+                            _fl = r.get("fired_legs")
+                            if _fl and leg in _fl:
+                                _fl.remove(leg)
+                            ev["reverted"] = True
+                            _need_resave = True
+                except Exception as exc:  # noqa: BLE001 — fire 예외(uncertain) 흡수 → revert 안 함(중복방지 우선)
                     ev["fire_error"] = str(exc)[:120]
+            if _need_resave:
+                # 확정차단 leg 의 revert(state·fired_legs)를 영속 → 다음 pass 재시도. fire-after-save 불변:
+                # 이미 fire 시도 후이고 blocked=확정 무주문이라 double-fire 위험 0. 2차 save 실패=revert 미반영
+                # (다음 pass 재시도 안 됨 = 기존 동작, 안전방향).
+                _save(survivors)
             for ev in transitions:
                 _journal(ev)
     return transitions
@@ -447,6 +496,7 @@ def reset_state() -> None:
 
 __all__ = [
     "ZoneScenario", "enqueue_scenario", "evaluate_scenario_pass", "reset_state",
+    "journal_event",
     "is_scenario_entry_enabled", "is_scenario_execute_enabled",
     "WATCH", "APPROACH_CONFIRM", "ENTER_1", "ENTER_2", "MANAGE", "ABORT",
     "INVALIDATED", "RUNAWAY", "EXPIRED",

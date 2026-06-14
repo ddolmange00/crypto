@@ -214,6 +214,30 @@ def test_build_entry_decision_reuses_existing_decision_id():
     assert ed.decision_id == "feedfacecafe"                    # signal 에 실린 값 재사용
 
 
+def test_build_entry_decision_carries_decision_scalars(monkeypatch):
+    """Phase 1.5 S2 (ADA 처방 키스톤·learning_loop): build_entry_decision 이 decision-time 스칼라
+    (conviction/n_bases/analysis_score/regime_verdict/elig/btc)를 carry 로 maybe_enqueue_scenario 에 전파."""
+    import engine.analysis.zone_scenario as zsmod
+    captured = {}
+
+    def _capture(snapshot, side, engine, *, decision_id="", trade_style="scalp", carry=None):
+        captured["carry"] = carry
+        return None
+
+    monkeypatch.setattr(zsmod, "maybe_enqueue_scenario", _capture)
+    snap = _Snap(c1h=_uptrend_1h(), c15m=_flat_15m())
+    chosen = _Sig("BTCUSDT", "long", "TrendPullback", analysis_score=72)
+    build_entry_decision(chosen, [chosen], snap, regime="up_trend")
+    c = captured.get("carry")
+    assert c is not None
+    for k in ("conviction", "n_bases", "analysis_score", "regime_verdict",
+              "regime_block_reasons", "btc_thesis_aligned", "elig_verdict",
+              "elig_engine_net_r", "elig_strength"):
+        assert k in c, f"carry missing {k}"
+    assert c["analysis_score"] == 72                 # 원 signal score 전파
+    assert isinstance(c["n_bases"], int) and c["n_bases"] >= 1
+
+
 def test_imp318_build_entry_decision_records_profile_verified():
     """IMP-318(#6): 각 base 에 profile_verified(= real 측정 프로필 보유) 사실 기록.
     측정/게이팅 디커플 후 = has_measurement_profile (_PROFILES ∪ _MEASUREMENT_PROFILES)."""

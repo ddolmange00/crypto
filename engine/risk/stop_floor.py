@@ -96,6 +96,14 @@ def apply_stop_floor(
     if not is_stop_floor_enabled():
         return signal, None
 
+    # Phase 1-1 (2026-06-14, SYSTEM_REBUILD): zone scenario 진입은 *구조(zone)가 SL/TP 좌표를 정한다*는
+    # 설계 전제다 → 노이즈 % floor 가 구조 SL 을 덮어쓰거나(structural invalidation 상실) TP 를 구조 너머로
+    # 스케일하면 안 된다. structural_stop 의 sl_basis=="zone_scenario" carve-out(executor.py:1763)과 대칭.
+    # (zone SL 이 과도하게 tight 한 문제는 build_zone_scenario 거리가드에서 해결할 일 — stop_floor 우회로
+    #  덮는 건 근본 아님. ADA 롱 SL 0.1728/TP 0.1915 = 이 carve-out 부재가 구조좌표 0.17319/0.1797 덮어쓴 사례.)
+    if str(getattr(signal, "sl_basis", "") or "") == "zone_scenario":
+        return signal, None
+
     entry = _coerce_float(getattr(signal, "entry_price", None))
     sl = _coerce_float(getattr(signal, "stop_loss", None))
     if entry <= 0 or sl <= 0:

@@ -1,12 +1,14 @@
 """Position lifecycle monitor — SL/TP 자동 집행 + 스타일 기반 추매/승격."""
 from __future__ import annotations
 
+import json
 import logging
 import math
 import os
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
 from engine.execution.base import (
@@ -34,6 +36,22 @@ from engine.review.mfe_path_observer import (  # IMP-356: MFE-path 관측(순수
 from engine.risk.kill_switch import should_block_exit, protective_exit_carveout_enabled
 
 logger = logging.getLogger(__name__)
+
+
+_WOULD_THESIS_EXIT_JOURNAL = (
+    Path(__file__).resolve().parents[2] / "reports" / "would_thesis_exit.jsonl"
+)
+
+
+def _journal_would_thesis_exit(event: dict) -> None:
+    """#3b observe — Layer B 무효화(would_thesis_exit) 이벤트 append(fail-soft). cohort(청산후보 net-R·
+    조기컷 여부)용 — enforce(실청산) 전 'would-exit 가 실제로 +였나' 검증 데이터. 실청산 절대 안 함."""
+    try:
+        _WOULD_THESIS_EXIT_JOURNAL.parent.mkdir(parents=True, exist_ok=True)
+        with _WOULD_THESIS_EXIT_JOURNAL.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(event, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
 
 
 def _max_loss_r_cap():
@@ -170,6 +188,9 @@ class PositionMonitor:
         # 교차-재시작 중복(S2 stale disk restore)은 별도 — 본 set 은 미커버(잔여, 회계 범위 밖
         # 알림은 미변경).
         self._externally_closed_seen: set[str] = set()
+        # #3b: would_thesis_exit dedup — MSS flip 지속 시 매 tick 재기록(cohort 과대계산·hot-loop I/O)
+        # 방지. 키=symbol|side|entry|mss → invalidation episode 당 1회만 기록(Codex S2/S3). cap clear.
+        self._wte_seen: set[str] = set()
 
     @staticmethod
     def _sl_exit_reason(position) -> str:
@@ -197,6 +218,7 @@ class PositionMonitor:
         trend_by_symbol: Optional[Dict[str, str]] = None,
         divergence_state_by_symbol: Optional[Dict[str, object]] = None,
         vol_state_by_symbol: Optional[Dict[str, str]] = None,
+        mss_4h_by_symbol: Optional[Dict[str, str]] = None,
     ) -> List[str]:
         """Open positions를 mark_prices와 비교해 SL/TP 집행 + 스타일 관리.
 
@@ -389,6 +411,38 @@ class PositionMonitor:
                         _resp_keys = self._trade_logger.active_opener_keys(symbol, side_str)
                     except Exception:  # noqa: BLE001
                         _resp_keys = {}
+
+                # ── #3b Position Thesis(Layer B) 무효화 observe (실청산 X) ──────────────────
+                # 보유 논리(구조)가 깨졌나 — 4H MSS 가 포지션 *반대*로 flip(대표님 Layer B = "왜 들고 있나").
+                # ⚠️ **observe-only: would_thesis_exit 기록만, 어떤 청산도 안 함.** 조기컷 위험
+                # ([[feedback_early_exit_opportunity_cost]]) 때문에 enforce(실청산)는 cohort(would-exit
+                # net-R·조기컷 여부)+codex 검증 후 #3c. 순수 additive·fail-soft(청산/관리 흐름 무영향).
+                try:
+                    _mss = mss_4h_by_symbol.get(symbol) if mss_4h_by_symbol else None
+                    if _mss:
+                        from engine.analysis.position_thesis import invalidated_by_mss as _inval_mss
+                        _wte, _wte_reasons = _inval_mss("long" if is_long else "short", _mss)
+                        # dedup(Codex S2/S3): invalidation episode 당 1회만 — 매 tick 재기록 방지.
+                        _wte_key = f"{symbol}|{side_str}|{position.entry_price}|{_mss}"
+                        if _wte and _wte_key in self._wte_seen:
+                            _wte = False
+                        if _wte:
+                            if len(self._wte_seen) > 2000:
+                                self._wte_seen.clear()
+                            self._wte_seen.add(_wte_key)
+                            logger.info("[would_thesis_exit] %s %s mss=%s pnl=%.2f%% %s",
+                                        symbol, side_str, _mss, unrealized_pnl_pct,
+                                        ",".join(_wte_reasons))
+                            _journal_would_thesis_exit({
+                                "ts": datetime.now(timezone.utc).isoformat(),
+                                "symbol": symbol, "side": side_str, "mark": float(mark),
+                                "mss_4h": _mss, "reasons": list(_wte_reasons),
+                                "unrealized_pnl_pct": round(unrealized_pnl_pct, 4),
+                                "decision_id": _resp_keys.get("decision_id", ""),
+                                "entry_price": float(position.entry_price or 0.0),
+                            })
+                except Exception as _wte_exc:  # noqa: BLE001 — observe, 청산/관리 무영향
+                    logger.debug("would_thesis_exit observe skip %s: %s", symbol, _wte_exc)
 
                 # ── 0. Triple Barrier Time stop (Lopez de Prado 2018) ───────────
                 # IMP-306: **due 판정만 여기서**(close 는 SL/TP2 後·TP1 前 으로 이동).

@@ -175,6 +175,74 @@ def test_execute_fires(monkeypatch, tmp_path):
     assert t[0]["fired"] is True and calls == [("leg1", 99.0)]
 
 
+# ── Phase 1-6 (2026-06-14): ev['fired'] = 실체결 여부(디스패치 아님) ──────────────
+def test_fired_reflects_actual_fill_not_dispatch(monkeypatch, tmp_path):
+    # fire_fn 이 status 반환 → 게이트 차단(blocked)은 ev['fired']=False(+fire_status) 로 정직 기록
+    # (이전엔 예외만 없으면 fired=True → cohort/reach-rate 오염). fired_legs 멱등은 불변.
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_SCENARIO_EXECUTE_ENABLED", "1")
+    sq.enqueue_scenario(_scn())
+    sq.evaluate_scenario_pass(_mark(100.5))
+    t = sq.evaluate_scenario_pass(_mark(99.0), fire_fn=lambda r, leg, m: "blocked")
+    assert t[0]["to"] == ENTER_1
+    assert t[0]["fired"] is False               # 디스패치됐으나 게이트 차단 = 실체결 아님
+    assert t[0]["fire_status"] == "blocked"
+
+
+def test_fired_true_on_filled_status(monkeypatch, tmp_path):
+    # 대칭: status="filled" → fired=True
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_SCENARIO_EXECUTE_ENABLED", "1")
+    sq.enqueue_scenario(_scn())
+    sq.evaluate_scenario_pass(_mark(100.5))
+    t = sq.evaluate_scenario_pass(_mark(99.0), fire_fn=lambda r, leg, m: "filled")
+    assert t[0]["fired"] is True and t[0]["fire_status"] == "filled"
+
+
+# ── S1 수정 (2026-06-14 deep-review): 확정차단 leg revert → 재시도 + leg2-without-leg1 차단 ──
+def test_blocked_leg1_reverts_and_retries(monkeypatch, tmp_path):
+    """게이트 확정차단(blocked)된 leg1 은 revert(fired_legs 제거·state 미전진) → 다음 pass zone 안이면 재발주."""
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_SCENARIO_EXECUTE_ENABLED", "1")
+    sq.enqueue_scenario(_scn())
+    sq.evaluate_scenario_pass(_mark(100.5))            # WATCH→APPROACH_CONFIRM
+    calls = []
+
+    def fire_blocked(r, leg, m):
+        calls.append((leg, "blocked"))
+        return "blocked"
+
+    def fire_filled(r, leg, m):
+        calls.append((leg, "filled"))
+        return "filled"
+
+    t1 = sq.evaluate_scenario_pass(_mark(99.0), fire_fn=fire_blocked)   # ENTER_1 시도 → blocked
+    assert t1[0]["to"] == ENTER_1 and t1[0]["fired"] is False and t1[0].get("reverted") is True
+    # 게이트 풀림 + 가격 여전히 zone(99) → leg1 재발주(영구손실 아님)
+    t2 = sq.evaluate_scenario_pass(_mark(99.0), fire_fn=fire_filled)
+    assert t2[0]["to"] == ENTER_1 and t2[0]["fired"] is True
+    assert calls == [("leg1", "blocked"), ("leg1", "filled")]
+
+
+def test_leg2_not_standalone_when_leg1_blocked(monkeypatch, tmp_path):
+    """leg1 차단 시 state 가 ENTER_1 로 전진 안 함 → 가격이 enter2 로 가도 leg2 단독발화 X(leg1 먼저)."""
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_SCENARIO_EXECUTE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_SCENARIO_LEG2_WINDOW_MIN", "9999")
+    sq.enqueue_scenario(_scn())                        # enter1=99, enter2=96, sl=95
+    sq.evaluate_scenario_pass(_mark(100.5))            # APPROACH
+    sq.evaluate_scenario_pass(_mark(99.0), fire_fn=lambda r, leg, m: "blocked")   # leg1 blocked→revert
+    fired = []
+    t = sq.evaluate_scenario_pass(
+        _mark(96.0), fire_fn=lambda r, leg, m: (fired.append(leg), "filled")[1])  # 가격 enter2 까지
+    assert fired == ["leg1"]                           # leg2 아님 — base(leg1) 먼저
+    assert t[0]["leg"] == "leg1"
+
+
 # ── deep-review S1: 진입 후 SL 돌파 = MANAGE 인계(고아 차단) ─────────────────────
 def test_post_entry_sl_breach_goes_manage_not_abort(monkeypatch, tmp_path):
     # ENTER_1(진입 후) 에서 mark<=structural_sl → ABORT-evict 가 아니라 MANAGE 인계

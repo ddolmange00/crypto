@@ -6,7 +6,8 @@
 ## Active 권위 파일
 | 영역 | 권위 파일 | 비고 |
 |---|---|---|
-| 현재 Phase/커서 | pipeline/improvements/PHASE_STATUS.md | active Phase 유일 권위 |
+| 현재 Phase/커서 | pipeline/improvements/PHASE_STATUS.md | active Phase 유일 권위(SSOT). **3뷰(2026-06-14): phase/PROGRESS(한눈에)·DONE(완료)·DETAIL(디테일)는 가리키는 인덱스 — SSOT 아님** |
+| 외부시스템 운영 | ops/README.md | 대시보드·텔레그램 등 관리문서(코드는 engine/ 유지·인덱싱) |
 | **활성화 상태** | **aibrain/state/ACTIVATION.md** ⭐ | observe→enforce 순차 추적(AB-0026~0031). 체커 `scripts/activation_readiness.py` |
 | **backlog SSOT** | **aibrain/state/backlog/** ⭐ | 2026-06-06 cutover. 신규 SSOT |
 | backlog 히스토리 | pipeline/improvements/REGISTRY.md | **동결(read-only archive)**. 신규 추가 금지 |
