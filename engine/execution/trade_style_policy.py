@@ -17,6 +17,7 @@ grade_resolves_to_style 사용. CRYPTO_STYLE_SSOT_ENABLED ON 으로 owner 전환
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Any, Optional, Tuple
 
@@ -53,6 +54,22 @@ STYLE_SPECS = {
 }
 
 
+def style_ssot_enabled() -> bool:
+    """P2 — STYLE OWNER 전환 게이트(CRYPTO_STYLE_SSOT_ENABLED).
+
+    ON: executor 가 grade_resolves_to_style(collapse) 대신 resolve_trade_style(신호-owns)로 스타일
+    결정 → B등급 swing-의도가 더 이상 60분 scalp 로 강등되지 않음(declared horizon 보존).
+    OFF(**default**): 기존 grade collapse 유지 = **byte-identical**. ⚠️ §8 리스크 — owner 이동은
+    B-swing 보유/청산 분포를 즉시 바꾸므로 라이브는 OFF 로 랜딩 후 명시 활성(testnet 관측)이 안전.
+
+    env 미설정/'' → False(OFF). {'1','true','yes','on'} → True, 그 외 모두 False.
+    """
+    raw = os.getenv("CRYPTO_STYLE_SSOT_ENABLED")
+    if raw is None or raw == "":
+        return False
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
 def normalize_style(raw: Any) -> Optional[str]:
     """문자열 → 표준 스타일(소문자 trim). 미상은 None(호출부가 정책 결정 — fallback 자동삽입 금지)."""
     s = str(raw or "").lower().strip()
@@ -87,4 +104,5 @@ def get_style_spec(style: Any) -> StyleSpec:
 
 
 __all__ = ["StyleSpec", "STYLE_SPECS", "SCALP", "DAY", "SWING",
-           "normalize_style", "resolve_trade_style", "get_style_spec"]
+           "normalize_style", "resolve_trade_style", "get_style_spec",
+           "style_ssot_enabled"]

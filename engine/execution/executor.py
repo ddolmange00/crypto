@@ -31,6 +31,10 @@ from engine.risk.stop_floor import (
 )
 from engine.execution import low_vol_entry_gate
 from engine.execution import over_extension_gate
+from engine.execution.trade_style_policy import (  # TF_STYLE_SR_REDESIGN P2
+    resolve_trade_style,
+    style_ssot_enabled,
+)
 from engine.execution.entry_reprice import (  # IMP-372
     evaluate_entry_reprice,
     is_enabled as entry_reprice_enabled,
@@ -712,7 +716,24 @@ class Executor:
                     )
 
         # 2. 등급 + 시그널 trade_style → 최종 스타일
-        style = grade_resolves_to_style(grade_decision.grade, signal.trade_style)
+        # P2 (TF_STYLE_SR_REDESIGN, CRYPTO_STYLE_SSOT_ENABLED): OWNER 전환.
+        #  - OFF(default) → 기존 grade_resolves_to_style collapse(A+/A→swing, B→scalp) = byte-identical.
+        #  - ON → resolve_trade_style 가 signal.trade_style(horizon 의도)를 그대로 신뢰(grade 직교).
+        #    B등급 swing-의도가 60분 scalp 로 강등되던 정합성 버그 해소. 'day' 도 live 유입 가능
+        #    (P1 enum + day leverage 보간행). horizon 미선언(unset/invalid) 시 ValueError → 진입을
+        #    *차단하지 않고* legacy 로 fail-safe 복귀 + WARN(declared 의도만 보존이 목표; 미선언은 현행
+        #    known-good 유지하되 소스 엔진을 가시화). 라이브 진입 차단 회피.
+        if style_ssot_enabled():
+            try:
+                style = resolve_trade_style(signal, grade_decision.grade)
+            except ValueError:
+                style = grade_resolves_to_style(grade_decision.grade, signal.trade_style)
+                logger.warning(
+                    "[style-ssot] %s trade_style 미선언 → legacy fallback '%s' (소스 엔진 horizon 보강 필요)",
+                    getattr(signal, "symbol", "?"), style,
+                )
+        else:
+            style = grade_resolves_to_style(grade_decision.grade, signal.trade_style)
 
         # 3. 등급/스타일/심볼 → 레버리지 (max_leverage 상한 적용)
         lev_decision = resolve_leverage(
@@ -809,9 +830,10 @@ class Executor:
             signal_engine=getattr(signal, "engine_name", "") or "",
             # IMP-075 (11차): risk_engine 이 정확한 YAML cell 사용 — style/regime 전달.
             # 별건 IMP (2026-06-01): broker 가 Position.trade_style 을 신호기반으로 설정하도록
-            # grade-resolved `style`(scalp/swing) 전달. flag OFF 시 기존 raw `_grade_style`.
-            # resolved style 은 항상 enum-safe('scalp'/'swing') → broker passthrough 시
-            # 'day' 등 미지원 값으로 인한 Position enum ValueError 회피.
+            # resolved `style` 전달. flag OFF 시 기존 raw `_grade_style`.
+            # P2 (TF_STYLE_SR_REDESIGN): STYLE_SSOT OFF 면 style∈{scalp,swing}(legacy collapse);
+            # ON 이면 'day' 도 가능 — P1 의 TradeStyle.DAY 1급화로 broker→Position enum 변환이
+            # enum-safe(과거 'day' → ValueError 였던 게 해소됨). 둘 다 Position enum 변환 안전.
             trade_style=(style if position_style_from_signal_enabled() else _grade_style),
             regime=_grade_regime,
         )
