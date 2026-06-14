@@ -67,18 +67,21 @@ def test_per_tf_tol_scales_with_atr():
     assert a4h > a15  # 상위 TF ATR 가 더 큼 → tol 더 큼(과병합/과분할 아닌 TF-적정)
 
 
-def test_straddle_band_exposed_both_sides():
-    """현재가 관통 band(lo<price<hi)가 supports·resistances 양쪽 후보에 노출 (SEG2-F1 버그 수정)."""
+def test_straddle_band_routed_one_side():
+    """P0b(2026-06-15): 한 zone 은 supports·resistances 중 *한쪽만*(center 단일 라우팅).
+    구 straddle 이중계상(양쪽 노출)이 select_style_sr 를 SUP==RES 로 퇴화시키던 것 폐기.
+    라우팅 규칙: center<mark=지지 / center>=mark=저항 (select_directional_sr 와 동일)."""
     snap = _snap(mark=100.0)
     m = build_sr_map(snap)
-    found_straddle = False
+    assert m is not None and m.by_tf
     for tf, tl in m.by_tf.items():
         sup_ids = {id(z) for z in tl.supports}
+        res_ids = {id(z) for z in tl.resistances}
+        assert sup_ids.isdisjoint(res_ids), f"{tf}: 한 zone 이 양쪽 리스트에(이중계상 잔존)"
+        for z in tl.supports:
+            assert z.center < snap.mark_price, f"{tf}: support 인데 center>=mark"
         for z in tl.resistances:
-            if z.role == "straddle" and id(z) in sup_ids:
-                found_straddle = True
-                assert z.lo < snap.mark_price < z.hi
-    assert found_straddle, "straddle band 이 양쪽에 노출되어야 함(가장 가까운 S/R 소실 방지)"
+            assert z.center >= snap.mark_price, f"{tf}: resistance 인데 center<mark"
 
 
 def test_select_style_sr_uses_only_style_tfs():
@@ -154,10 +157,13 @@ def test_directional_sr_no_inversion_when_price_in_band():
 
 
 def test_directional_vs_style_straddle_difference():
-    """select_style_sr 는 straddle 을 양쪽(겹침 가능), select_directional_sr 는 center 로 한쪽만."""
+    """selector robustness — *수동 이중계상* map(레거시 degenerate 입력) 에서의 동작 차이.
+    ⚠️ P0b(2026-06-15) 이후 build_tf_levels 는 center 단일 라우팅이라 이런 이중계상 map 을 *생산하지
+    않는다*. 이 테스트는 _mk_srmap 이 인위로 양쪽에 넣은 입력에 대해 select_style_sr(경계기준)는
+    같은 straddle 을 양쪽으로, select_directional_sr(center기준)는 한쪽만 주는 selector 차이만 검증."""
     from engine.analysis.sr_levels import select_style_sr, select_directional_sr
     mark = 100.0
-    sm = _mk_srmap(mark, [_mk_gz("1h", 98, 103, mark)])  # 유일 band = straddle(center 100.5>100)
+    sm = _mk_srmap(mark, [_mk_gz("1h", 98, 103, mark)])  # 수동 이중계상: 유일 band = straddle(center 100.5>100)
     style = select_style_sr(sm, ("1h",), mark)
     direc = select_directional_sr(sm, ("1h",), mark)
     # style: straddle 이 양쪽(같은 band) → 지지·저항 동일 객체(겹침)

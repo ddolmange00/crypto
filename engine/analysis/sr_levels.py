@@ -12,10 +12,11 @@ ENTRY_CORE_REBUILD §2. 기존 두 S/R 생산자
 - **강도 = raw emit, 가중치 하드코딩 금지(0-A)** — prominence_atr·touch_count·volume_at_level·
   family_density·age_bars·width_atr 를 *별도 raw 필드*로 낸다. 단일 strength score 합성·게이팅은
   cohort(P5) 검증 후. 기존 key_levels.strength(타입별 하드코딩 1-5)는 무시(raw feature 가 대체).
-- **TF별 tol = k×ATR_of_that_TF** — 전 TF 단일 15m ATR 폐기(대시보드 겹침·과병합 근원).
-- **price-relative role + straddle** — band 가 현재가를 관통(lo<price<hi)하면 support·resistance 양쪽
-  후보에 자동 포함(선택 로직이 z.lo<mark / z.hi>mark 를 쓰므로). 기존 hi<price/lo>price 버그(가장
-  가까운 S/R 소실) 해소.
+- **TF별 tol = k×ATR_of_that_TF** + chain-merge 차단(width-cap) — 전 TF 단일 15m ATR 폐기 + 사슬병합
+  megaband 폐기(대시보드 겹침·과병합 근원, P0 2026-06-15).
+- **center 단일 라우팅(P0b 2026-06-15)** — 한 zone 은 supports·resistances 중 center 기준 *한쪽만*.
+  구 straddle 이중계상(lo<mark→지지 ∧ hi>mark→저항 양쪽)이 select_style_sr 를 SUP==RES 로 퇴화시키던
+  것 폐기. role 라벨(support/resistance/straddle)은 lo/hi 기준 유지(zone_scenario D1·deeper 가드용).
 
 순수 read-only. None-safe·div0/NaN 가드(0-C). 캔들 부족 TF 는 graceful skip.
 """
@@ -260,7 +261,7 @@ def build_tf_levels(candles: Sequence[object], tf: str, mark: float) -> Optional
         center = (lo + hi) / 2.0
         fams = tuple(sorted(set(fams_raw)))
         tc, vol, age = _measure_touch(center, lo, hi, cc, touch_tol)
-        # price-relative role (straddle = 현재가 관통)
+        # price-relative role 라벨(straddle = 현재가 관통 band — 표시·진입가드용).
         if hi < mark:
             role = "support"
         elif lo > mark:
@@ -273,13 +274,17 @@ def build_tf_levels(candles: Sequence[object], tf: str, mark: float) -> Optional
             family_density=len(fams), age_bars=age, width_atr=round((hi - lo) / atr, 4),
             families=fams, n_levels=n,
         )
-        # straddle 은 양쪽 후보(가장 가까운 S/R 소실 버그 SEG2-F1 해소).
-        if z.lo < mark:
+        # P0b(2026-06-15): center 단일 라우팅 — 한 zone 은 한 리스트만. 구 straddle 이중계상
+        # (z.lo<mark→supports ∧ z.hi>mark→resistances)이 한 band 를 지지·저항 양쪽에 넣어
+        # select_style_sr 가 SUP==RES 로 퇴화하던 것(진입좌표 마비) 폐기. center<mark=지지/이상=저항
+        # (select_directional_sr 와 동일 규칙 → 표시·진입 selector 정합). straddle(lo<mark<hi)은
+        # center 가 기우는 쪽 1개 리스트로(role='straddle' 라벨은 zone_scenario D1·deeper-pool 가드가 소비).
+        if z.center < mark:
             supports.append(z)
-        if z.hi > mark:
+        else:
             resistances.append(z)
 
-    supports.sort(key=lambda z: z.hi, reverse=True)     # 위에서부터(가까운 지지 우선)
+    supports.sort(key=lambda z: z.hi, reverse=True)     # 위에서부터(가까운 지지 우선; 진입 enter1=target.hi)
     resistances.sort(key=lambda z: z.lo)                # 아래에서부터(가까운 저항 우선)
     return TFLevels(tf=tf, atr=atr, supports=tuple(supports), resistances=tuple(resistances))
 
@@ -299,9 +304,11 @@ def build_sr_map(snapshot, tfs: Optional[Sequence[str]] = None) -> Optional[SRLe
 
 
 def select_style_sr(srmap: SRLevelMap, sr_tfs: Sequence[str], mark: float) -> StyleSR:
-    """스타일 참조 TF 들에서 최근접 S/R 선택. 가까운 경계(지지 hi / 저항 lo) 기준.
+    """스타일 참조 TF 들에서 최근접 S/R — 진입 경계(지지 hi / 저항 lo) 기준(enter1=target.hi 에 적합).
 
-    straddle band 는 supports·resistances 양쪽에 이미 들어가 있어 '가장 가까운 자리'로 자동 선택됨.
+    P0b(2026-06-15) 이후 build_tf_levels 가 center 단일 라우팅 → supports(center<mark)·resistances
+    (center>=mark)가 disjoint → nearest_support 와 nearest_resistance 가 같은 객체일 수 없음(구 straddle
+    이중계상 SUP==RES 퇴화 폐기). straddle 이 nearest 로 뽑혀도 zone_scenario born_pct·D1·불변식이 reject.
     """
     tfs = tuple(t for t in sr_tfs if t in (srmap.by_tf or {}))
     sup_cands: List[GradedZone] = []
@@ -318,11 +325,10 @@ def select_style_sr(srmap: SRLevelMap, sr_tfs: Sequence[str], mark: float) -> St
 def select_directional_sr(srmap: SRLevelMap, sr_tfs: Sequence[str], mark: float) -> StyleSR:
     """표시/room 용 **방향성** 최근접 — 지지=center<mark 중 최고, 저항=center>mark 중 최저.
 
-    select_style_sr(straddle 을 양쪽 노출=진입 zone *대기*용)와 달리 방향을 분리한다(지지는 항상
-    현재가 아래·저항은 항상 위). 가격이 band 안일 때 select_style_sr 가 같은 straddle 을 지지·저항
-    양쪽으로 줘 '지지>현재가·저항<현재가' 역전·겹침을 만들던 것(대시보드 표시 결함)을 차단. band 의
-    center 로 방향 분류(straddle 은 center 가 기우는 쪽). room(compute_expected_net_r)도 '다음 반대
-    구조'가 방향성이라 이걸 쓴다. 한 zone 이 supports·resistances 양쪽 리스트에 있어도 id dedup.
+    select_style_sr(경계 hi/lo 기준=진입용)와 달리 center 로 방향 분리(지지는 항상 현재가 아래·저항은
+    항상 위)해 표시/room 에 쓴다. room(compute_expected_net_r)도 '다음 반대 구조'가 방향성이라 이걸 쓴다.
+    P0b 이후 build_tf_levels 가 이미 center 단일 라우팅이라 한 zone 은 한 리스트에만 있으나, id dedup 은
+    수동 구성 map(테스트) 방어로 유지. straddle 은 center 가 기우는 쪽으로 분류(역전·겹침 구조적 불가).
     """
     tfs = tuple(t for t in sr_tfs if t in (srmap.by_tf or {}))
     sup_c: List[GradedZone] = []
