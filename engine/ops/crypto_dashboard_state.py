@@ -3070,6 +3070,20 @@ def build_observe_panel(data_dir: str = "data", tail: int = 800,
             "mss_aligned": ctx.get("mss_aligned"),
             "short_term_trend_align": ctx.get("short_term_trend_align_score"),
             "htf_trend_align": ctx.get("htf_trend_align_score"),
+            # #dashboard(2026-06-14) price-ladder viz: S/R 절대가격 + 심볼 자체 추세 + 위치.
+            "near_support": ctx.get("zone_support_price"),       # 단기 지지가
+            "near_resistance": ctx.get("zone_resist_price"),     # 단기 저항가
+            "major_support": ctx.get("zone_major_support"),      # 큰 지지가(outer)
+            "major_resistance": ctx.get("zone_major_resistance"),  # 큰 저항가(outer)
+            "zone_position_in_range": ctx.get("zone_position_in_range"),  # 현재가 지지↔저항 사이 위치(0~1)
+            # #dashboard v2: TF별 S/R(스윙) — 15m=band·1h=line·4h=chip/line 사다리.
+            "sr_15m_sup": ctx.get("sr_15m_sup"), "sr_15m_res": ctx.get("sr_15m_res"),
+            "sr_1h_sup": ctx.get("sr_1h_sup"), "sr_1h_res": ctx.get("sr_1h_res"),
+            "sr_4h_sup": ctx.get("sr_4h_sup"), "sr_4h_res": ctx.get("sr_4h_res"),
+            "trend_4h": ctx.get("trend_4h"),                     # 심볼 4h 추세(큰TF 배지)
+            "trend_1h": ctx.get("trend_1h"),                     # 심볼 1h 추세(중간 다리 배지)
+            "trend_15m": ctx.get("trend_15m"),                   # 심볼 15m 추세(진짜 단기 배지) — 4h·1h·15m 캐스케이드
+            "room_fav_r": ctx.get("eqr_room_fav_r"),             # 다음 반대 zone 까지 room(R) — entry plan
             "btc_trend_1h": ctx.get("btc_trend_1h"),
             "btc_trend_4h": ctx.get("btc_trend_4h"),
             "btc_trend_1d": ctx.get("btc_trend_1d"),

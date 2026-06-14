@@ -483,6 +483,24 @@ def _eligibility_observe_enabled() -> bool:
     )
 
 
+def _nearest_sr(candles, mark: float):
+    """#dashboard v2: find_swing 으로 mark 기준 nearest support(아래 swing low)·resistance(위 swing high).
+    TF별 정직 S/R(merged zone_map 의 near 는 대부분 1d/htf 라 15m/1h/4h 분리엔 부적합). lookahead-safe
+    (find_swing right=2 최근봉 제외). 산출 불가 시 (None, None)."""
+    cc = list(candles or [])
+    if len(cc) < 10 or not mark or mark <= 0:
+        return None, None
+    try:
+        from engine.analysis.indicators import find_swing_highs, find_swing_lows
+        hh = [float(getattr(c, "high", 0.0) or 0.0) for c in cc]
+        ll = [float(getattr(c, "low", 0.0) or 0.0) for c in cc]
+        res = min((hh[i] for i in find_swing_highs(hh) if hh[i] > mark), default=None)
+        sup = max((ll[i] for i in find_swing_lows(ll) if ll[i] < mark), default=None)
+        return sup, res
+    except Exception:  # noqa: BLE001 — 산출 실패는 S/R 미상(None)
+        return None, None
+
+
 def _build_decision_context(
     snapshot: Any, *, regime: Optional[str], symbol: str,
     entry_price: float = 0.0, stop_loss: float = 0.0, side: str = "",
@@ -528,6 +546,13 @@ def _build_decision_context(
         ctx["trend_1h"] = trend_direction_from_candles(c1h) if len(c1h) >= 51 else None
         ctx["trend_4h"] = trend_direction_from_candles(c4h) if len(c4h) >= 51 else None
         mark = float(_g("mark_price") or 0.0)
+        # #dashboard v2 (2026-06-14): per-TF S/R (15m·1h·4h) TF별 스윙 nearest — 다중TF 사다리
+        # (15m band·1h line·4h chip)용. record-only(소비자 0 — 진입결정 무관).
+        if mark > 0:
+            for _tf, _cc in (("15m", c15), ("1h", c1h), ("4h", c4h)):
+                _sp, _rs = _nearest_sr(_cc, mark)
+                ctx["sr_" + _tf + "_sup"] = _sp
+                ctx["sr_" + _tf + "_res"] = _rs
         if len(c15) >= 15 and mark > 0:
             atr = wilder_atr(c15, 14)
             ctx["atr_pct_15m"] = round(atr / mark * 100.0, 4) if atr else None
@@ -658,6 +683,15 @@ def _build_decision_context(
                 ctx["zone_support_families"] = list(_sup.families) if _sup else None
                 ctx["zone_resist_families"] = list(_res.families) if _res else None
                 ctx["zone_n"] = len(_zm.zones)
+                # #dashboard(2026-06-14): S/R 절대가격 노출 — price-ladder viz 용. near=nearest band(_sup/_res),
+                # major=가장 깊은 지지/가장 높은 저항(outer 구조 경계). record-only(소비자 0 — 진입결정·사이징
+                # 무관), build_zone_map 결과 재사용이라 신규 compute 0(audit: cheap-already-computed).
+                ctx["zone_support_price"] = float(_sup.center) if _sup is not None else None
+                ctx["zone_resist_price"] = float(_res.center) if _res is not None else None
+                _sup_zones = [z for z in _zm.zones if getattr(z, "role", "") == "support"]
+                _res_zones = [z for z in _zm.zones if getattr(z, "role", "") == "resistance"]
+                ctx["zone_major_support"] = min((float(z.center) for z in _sup_zones), default=None)
+                ctx["zone_major_resistance"] = max((float(z.center) for z in _res_zones), default=None)
                 # born_pct 직결(A1): 진입가가 지지↔저항 band 의 어디인가(0=지지 위 여유有,
                 # 1=저항 코앞=끝물 chase). long 은 낮을수록·short 은 높을수록 자리 좋음. EQS position.
                 if entry_price and _sup is not None and _res is not None:

@@ -189,3 +189,37 @@ def test_in_position_header_overridden_to_position(tmp_path):
     assert s["engine"] == "SupportDipLong"   # 보유 엔진(스캔 LiquidityGap 아님)
     assert s["entry_ref"] == 0.17            # 평가가 비교 기준 = 보유 진입가(스캔 zone 아님)
     assert s["status"] == "보유중"
+
+
+# ── #dashboard(2026-06-14): price-ladder viz 데이터(S/R 가격·심볼추세·위치) ctx→카드 노출 ──
+def test_price_ladder_fields_exposed(tmp_path):
+    _write(tmp_path / "entry_decisions.jsonl", [{
+        "symbol": "BTCUSDT", "side": "long", "chosen_engine": "TrendPullback",
+        "entry_price": 64000, "context": {
+            "zone_support_price": 63500, "zone_resist_price": 65000,
+            "zone_major_support": 61000, "zone_major_resistance": 68000,
+            "zone_position_in_range": 0.4, "trend_4h": "bearish", "trend_1h": "bullish",
+            "eqr_room_fav_r": 1.8, "zs_enter1": 63800, "zs_enter2": 63200,
+            "zs_structural_sl": 60800, "zs_tp": 65000,
+            "scenario_p_hold": 0.74, "scenario_p_break": 0.26}}])
+    s = build_observe_panel(data_dir=str(tmp_path))["by_symbol"][0]
+    assert s["near_support"] == 63500 and s["near_resistance"] == 65000
+    assert s["major_support"] == 61000 and s["major_resistance"] == 68000
+    assert s["zone_position_in_range"] == 0.4
+    assert s["trend_4h"] == "bearish" and s["trend_1h"] == "bullish"
+    assert s["room_fav_r"] == 1.8
+
+
+# ── #dashboard v2: per-TF S/R(15m/1h/4h) + approaching(방향성) 카드 노출 ──
+def test_per_tf_sr_and_approaching_exposed(tmp_path):
+    _write(tmp_path / "entry_decisions.jsonl", [{
+        "symbol": "BTCUSDT", "side": "short", "context": {
+            "sr_15m_sup": 64350, "sr_15m_res": 64700, "sr_1h_sup": 63800, "sr_1h_res": 65400,
+            "sr_4h_sup": 58000, "sr_4h_res": 72000, "appr_approaching": "resistance",
+            "scenario_p_hold": 0.74, "scenario_p_break": 0.26}}])
+    s = build_observe_panel(data_dir=str(tmp_path))["by_symbol"][0]
+    assert s["sr_15m_sup"] == 64350 and s["sr_15m_res"] == 64700
+    assert s["sr_1h_sup"] == 63800 and s["sr_1h_res"] == 65400
+    assert s["sr_4h_sup"] == 58000 and s["sr_4h_res"] == 72000
+    assert s["approaching"] == "resistance"   # 방향성 라벨 입력
+
