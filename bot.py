@@ -1039,11 +1039,11 @@ def _maybe_scenario_pass(snapshots: List[Any], settings: Any, *, bias: Any = Non
                         logger.debug("[scenario_fire] %s refresh_fire_coords skip: %s",
                                      _sig.symbol, _rfc_exc)
                     # ── S3 ThesisBuilder veto (키스톤: 생각 → 주문) ────────────────────────────
-                    # 발화 직전 결정론 thesis 검증 — is_valid=False(D2 RR / D3 regime fresh-bleed,
-                    # trend-following only / D6 approach panic / D7 over_ext)면 "blocked" 반환 →
-                    # scenario_queue 가 leg revert+retry(무발주, 무orphan). G3: 발화 fresh snapshot 으로
-                    # 재계산(stale carry veto 0). G5: thesis 산출 실패는 fail-soft 통과(over-block·crash 금지);
-                    # risk_engine.kill_switch 는 여전히 veto *후* 하류 최종게이트(우회 불가). 결정론(LLM 0).
+                    # 발화 직전 결정론 thesis 검증 — is_valid=False(D2 RR / D6 approach panic / D7 over_ext)면
+                    # "blocked" 반환 → scenario_queue 가 leg revert+retry(무발주, 무orphan). ⚠️[방향 재설계
+                    # 2026-06-15] D3 regime veto 폐기 — regime 은 방향을 막지 않는다(소프트 가중만, 도리#1).
+                    # G3: 발화 fresh snapshot 으로 재계산. G5: thesis 산출 실패는 fail-soft 통과(over-block·crash
+                    # 금지); risk_engine.kill_switch 는 여전히 veto *후* 하류 최종게이트(우회 불가). 결정론(LLM 0).
                     try:
                         from engine.signal.thesis_builder import build_thesis as _bt
                         _th, _dq = _bt(rec, leg, float(mark), snapshot=_snap)

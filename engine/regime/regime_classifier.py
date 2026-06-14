@@ -24,13 +24,11 @@ close 전수 join, ``scripts/analyze_conditional_ev.py``). 손실은 균일하�
 본 모듈(레짐 *verdict*)은 위 셋 중 어느 것도 산출하지 않던 **다요인 momentum allow/block 합성층**이다.
 
 ⚠️ 정직(0-A): 임계 구간은 §Part 2 의 *실측 net-R*(직관 하드코딩 아님)이나 표본 n=97(directional,
-통계 확정 아님). **라이브 cohort 재확인 전 잠정.** 본래 observe(기록 전용)였으나 —
-**2026-06-14 부터 ``classify_momentum_verdict`` 는 ``engine/signal/thesis_builder.py`` D3 가
-fire-시점 fresh-recompute 로 *소비하여 zone-scenario 진입을 veto*(주문 차단)한다 — 대표님 키스톤
-지시(생각→주문, ADA 처방)로 sanctioned-enforce 승격.** 즉 본 모듈은 더는 순수 observe 가 아니라
-*진입 게이트 입력*이다. (단 entry_decisions 기록 경로 자체는 여전히 observe; enforce 는 thesis_builder
-D3 가 추세추종 엔진+fresh snapshot 한정으로 적용.) verdict 임계 cohort 재확인은
-``scripts/analyze_regime_ev.py`` 로 계속.
+통계 확정 아님). ⚠️[방향 재설계 2026-06-15, 도리#1] 2026-06-14 thesis D3 veto 로 승격됐었으나,
+**2026-06-15 D3 regime veto 폐기**(regime 은 방향 막지 않음). classify_momentum_verdict 는 이제 다시
+*observe 전용* — thesis_builder 가 regime_verdict_fire 를 journal 기록만 하고 veto 안 함. regime
+방향영향은 confluence.score 소프트 가중으로만(site1). verdict cohort 재확인은
+``scripts/analyze_regime_ev.py`` 로 계속(데이터-게이팅 아닌 관측).
 
 precedence: **block(출혈) 우선** — allow 조건과 block 조건이 동시 성립할 수 있다(예: aligned∩OI_up∩
 high_rvol 이지만 funding_neg). 진단이 block 조건을 *손실 집중*으로 규정하므로 risk-first 로 block 을

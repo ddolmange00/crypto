@@ -9,18 +9,15 @@ EQS/approach…)가 주문경로(build_scenario_signal→execute_signal) 어디�
 ⚠️ **결정론 불변:** LLM 호출 0건. 이미 산출된 스칼라의 재배선/재산출만(AI Native 관리층과 무관).
 ⚠️ **이중평가 금지(설계 핵심):** zone fire 는 이미 executor.execute_signal 풀게이트(SEQ/fee_edge/
    regime_side/duplicate/kill/risk)를 통과한다 → ThesisBuilder 는 그것들을 *재평가하지 않는다*.
-   - regime momentum-block(D3) = **Worst-Pocket Eliminator(대표님 v1, 2026-06-14)**: "최악 거래 제거"
-     전용 hard veto(좋은 거래 선택 아님). **3-조건 AND** 일 때만 REJECT — ① trend-follow 엔진
-     (_TREND_FOLLOWING SSOT; reversal 면제=G2 반등보존) ② regime block(fire-시점 fresh-recompute, stale
-     carry 아님=G3; classify_regime_cell+momentum_verdict) ③ thesis 명백 반대(_thesis_misaligned: 진입
-     side 가 큰 4h 추세 반대 = ADA류). block *전체*를 hard veto 안 함(상승장 저항거부숏·하락장 지지반등롱
-     보존). 넓은 품질필터는 3~4주 cohort(blocked count/win/net-R/avoided-loss) 후 score component 로 강등.
+   - regime momentum-block(D3) = **[방향 재설계 site3, 도리#1] hard-veto 폐기**. 구 v1(Worst-Pocket:
+     trend-follow ∧ regime-block ∧ 4h 역행 → REJECT)은 regime 이 방향을 막는 것이라 폐기. 추세추종 counter-
+     trend 도 발화하고, regime_verdict_fire 는 journal/observe(소프트 컨텍스트)로만 fresh-recompute. regime
+     방향영향은 confluence.score 가중(site1)으로만.
    - 그룹 B(fire-시점 snapshot 재계산): EQS RR(fire mark)·approach_character·over_extension.
-   - eligibility(D4): **observe-only(veto 아님, defer)** — forward OOS cohort(n≥30)+/codex-quant 전
-     enforce 미검증(memory project_engine_eligibility_p1) + safety lens LSR×funding_flat +EV 포켓 거짓억제
-     위험. elig 필드는 Thesis 에 보존(journal/표시)하되 is_valid 미반영. 검증 후 별도작업서 veto 승격.
-   - 그룹 C(executor 가 이미 enforce): regime *방향* hard-block → **판정 금지**(이중차단 방지, G1).
-   ThesisBuilder veto(활성) = D2(RR geometry)+D3(Worst-Pocket: trend-follow∧regime-block∧thesis-반대)+D6(approach panic).
+   - eligibility(D4): **observe-only(veto 아님, defer)** — 데이터-게이팅 폐기(도리#2: 진입확립 전 데이터=쓰레기).
+     elig 필드는 Thesis 보존(journal/표시)하되 is_valid 미반영.
+   - regime *방향* hard-block: confluence(site1)·regime_side_gate(site2)·D3(site3) 전부 폐기 — regime 은 방향 veto 아님.
+   ThesisBuilder veto(활성) = D2(RR geometry)+D6(approach panic). (D3 regime·D4 elig·D5 conviction 은 veto 아님.)
    D7(over_ext)=**mode-gated**(over_extension_gate.mode() 존중, default observe=dormant — enforce 데이터
    반증이라 몰래 켜기 금지). D4(elig)=**defer**(observe-only, forward cohort 전 미enforce). D5(conviction)=OFF.
    ⚠️ D3/D6 는 각 분류기 docstring 의 'observe' 를 *대표님 키스톤 지시*(생각→주문)로 sanctioned-enforce 승격.
@@ -155,26 +152,8 @@ def _recompute_momentum_verdict(snapshot: Any) -> Optional[dict]:
     )
 
 
-def _thesis_misaligned(side: str, snapshot: Any) -> bool:
-    """Worst-Pocket: 진입 side 가 *큰 시간봉(4h) 전체추세*와 **명백히 반대**인가 (ADA: 4h bearish 인데 long).
-
-    True 는 4h 추세가 진입 반대일 때만 — flat/미상(<50봉)/정렬은 False(보수: '최악 포켓'만 제거,
-    aligned/모호 진입은 보존 = 대표님 철학 '하락장 지지반등롱·상승장 저항거부숏' 보존). 4h 가 '큰 시간봉'
-    SSOT(engine_profile 와 동일 trend_direction_from_candles). fresh(snapshot) — stale carry 아님(G3).
-    ⚠️ v1=심볼 자체 4h(알트는 BTC 동행). BTC-앵커 정렬(btc_multitf_state)은 그 레이어 enforce 시 보강."""
-    try:
-        from engine.analysis.technical import trend_direction_from_candles
-        c4h = list(getattr(snapshot, "candles_4h", ()) or ())
-        if len(c4h) < 51:
-            return False                       # 추세 미상 → 반대 아님(보수, 과차단 금지)
-        t4 = trend_direction_from_candles(c4h)  # bullish / bearish / None
-        if side == "long":
-            return t4 == "bearish"
-        if side == "short":
-            return t4 == "bullish"
-        return False
-    except Exception:  # noqa: BLE001 — 산출 실패는 '반대 아님'(fail-soft, 과차단 금지)
-        return False
+# [방향 재설계 site3, 도리#1] _thesis_misaligned 삭제 — D3 regime_block veto(유일 소비자) 폐기로 미사용.
+# 진입 side 가 4h 추세와 반대여도(추세추종 counter-trend) 더 이상 차단 안 함. regime/추세는 소프트 가중만.
 
 
 def build_thesis(
@@ -216,16 +195,11 @@ def build_thesis(
     if rr is None or eqs_grade == "poor":
         disq.append("eqs_poor")
 
-    # D3 — Worst-Pocket Eliminator (대표님 v1, 2026-06-14): "최악 거래 제거" 전용 hard veto.
-    #   역할 = *좋은 거래 선택이 아니라* ADA류(전체추세와 반대인데 trend-follow 진입)만 제거.
-    #   ⛔ 3-조건 AND 일 때만 REJECT:
-    #     ① engine_type == trend_follow  (_TREND_FOLLOWING SSOT — reversal/지지반등 면제 = G2 반등보존)
-    #     ② regime_verdict == block      (G3 fire-시점 fresh-recompute, stale carry 아님 — bleed bucket)
-    #     ③ thesis_aligned == false      (진입이 큰 4h 추세와 명백히 반대 = _thesis_misaligned)
-    #   block 전체를 hard veto 하지 않음(상승장 저항거부숏·하락장 지지반등롱 보존). 넓은 품질필터는
-    #   3~4주 cohort(blocked count/win/net-R/avoided-loss) 누적 후 score component 로 강등(별도 작업).
-    #   G1: momentum bleed-bucket(up_chop/funding_neg/mid_rvol/tf_mixed)만 — regime *방향*은 regime_side_gate
-    #       가 이미 fail-closed enforce(이중차단 금지). snapshot None → 미veto(fail-soft). 예외도 fail-soft(G5).
+    # D3 — [방향 재설계 site3, 도리#1] regime_block HARD-VETO 폐기. 구 v1 은 trend_follow ∧ momentum_block
+    #   ∧ thesis_misaligned(4h 역행)일 때 REJECT 했으나, regime 이 방향을 막는 것은 도리#1 위반 — 폐기.
+    #   추세추종 counter-trend(예: 하락장 trend-pullback 롱)도 발화하고, regime 방향영향은 confluence.score
+    #   소프트 가중(site1)으로만 반영(역풍이면 raw 낮아져 자연히 낮은 등급). regime_verdict_fire/block_reasons 는
+    #   journal/observe 로만 fresh-recompute(소프트 컨텍스트, veto 아님). reversal/지지반등은 원래 면제(무관).
     regime_verdict_fire = ""
     regime_block_reasons_fire: List[str] = []
     if snapshot is not None and _is_trend_following(str(rec.get("engine") or "")):
@@ -234,9 +208,10 @@ def build_thesis(
             if _rv is not None:
                 regime_verdict_fire = str(_rv.get("momentum_verdict") or "")
                 regime_block_reasons_fire = list(_rv.get("block_reasons") or [])
-                if regime_verdict_fire == "block" and _thesis_misaligned(side, snapshot):
-                    disq.append("regime_block")
-        except Exception:  # noqa: BLE001 — recompute 실패는 veto 미발화(fail-soft, over-block·crash 금지)
+                # [방향 재설계 site3, 도리#1] D3 regime_block HARD-VETO 폐기 — regime 은 방향을 막지 않는다.
+                # regime_verdict_fire/block_reasons 는 journal/observe(소프트 컨텍스트)로만 보존(Thesis 필드).
+                # 추세추종 counter-trend 도 발화하고, regime 방향영향은 confluence.score 가중(site1)으로만.
+        except Exception:  # noqa: BLE001 — recompute 실패는 fail-soft(journal 누락만, crash 금지)
             pass
 
     # D4 — eligibility=suppress: **DEFER(observe-only, veto 아님)**. eligibility 층은 forward OOS
@@ -271,7 +246,7 @@ def build_thesis(
         except Exception:  # noqa: BLE001
             pass
 
-    # 그룹 C(regime 방향 hard-block)는 executor.execute_signal 이 이미 enforce → 여기서 판정 안 함.
+    # [방향 재설계] regime 방향 hard-block 은 전 사이트(confluence/regime_side_gate/D3)서 폐기 — veto 없음.
 
     conviction = _safe_float(rec.get("conviction"), 0.0)   # Codex S2: try 밖 변환 fail-soft 화
     n_bases = _safe_int(rec.get("n_bases"), 0)

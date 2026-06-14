@@ -284,7 +284,8 @@ def test_carry_none_defaults(monkeypatch):
 
 
 def test_carry_end_to_end_into_thesis(monkeypatch):
-    """carry 전파 보존 + thesis D3 veto 는 fire-시점 fresh recompute(stale carry 단독 veto 안 함)."""
+    """carry(regime_verdict) 전파 보존. [방향 재설계 site3] regime 은 더 이상 veto 안 함 — fresh recompute
+    block 이어도 regime_verdict_fire 만 journal 기록(소프트), is_valid=True(발화)."""
     mark = 105.0
     sm = _srmap(mark, {"1h": 2.0}, [
         _gz("1h", 98, 100, mark, 3), _gz("1h", 93, 95, mark, 2), _gz("1h", 109, 111, mark, 2),
@@ -295,14 +296,15 @@ def test_carry_end_to_end_into_thesis(monkeypatch):
     scn = zs.build_zone_scenario(_snap(mark), "long", "TrendPullback", trade_style="day",
                                  carry={"regime_verdict": "block"})
     rec = scn.as_dict()
-    assert rec["regime_verdict"] == "block"
-    th0, r0 = build_thesis(rec, "leg1", mark=100.0)   # stale carry 단독 → veto 안 함
+    assert rec["regime_verdict"] == "block"          # carry 전파 보존
+    th0, r0 = build_thesis(rec, "leg1", mark=100.0)   # stale carry 단독 → veto 안 함(원래도)
     assert th0.is_valid and "regime_block" not in r0
+    # fresh recompute block 이어도 regime veto 폐기(site3) → 발화, regime_verdict_fire 는 journal 기록
     monkeypatch.setattr(tb, "_recompute_momentum_verdict",
                         lambda snap: {"momentum_verdict": "block", "block_reasons": ["up_chop"]})
-    monkeypatch.setattr(tb, "_thesis_misaligned", lambda side, snap: True)
     th, reasons = build_thesis(rec, "leg1", mark=100.0, snapshot=types.SimpleNamespace())
-    assert not th.is_valid and "regime_block" in reasons
+    assert th.is_valid and "regime_block" not in reasons   # 방향 veto 폐기
+    assert th.regime_verdict_fire == "block"               # journal 보존(소프트)
 
 
 # [B5 제거] test_maybe_enqueue_off_noop — CRYPTO_SCENARIO_ENTRY_ENABLED/CRYPTO_TRADING_STYLE OFF 계약

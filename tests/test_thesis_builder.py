@@ -56,26 +56,20 @@ def _bullish_4h():
 
 
 # ── D3 Worst-Pocket Eliminator: trend-follow ∧ regime block ∧ thesis 반대(4h) — 3-조건 AND ──
-def test_thesis_misaligned_helper():
-    """_thesis_misaligned: 진입이 큰 4h 추세 반대일 때만 True(ADA류). flat/미상/정렬은 False(보존)."""
-    from engine.signal.thesis_builder import _thesis_misaligned
-    assert _thesis_misaligned("long", SimpleNamespace(candles_4h=_bearish_4h())) is True   # long vs 하락=반대
-    assert _thesis_misaligned("short", SimpleNamespace(candles_4h=_bearish_4h())) is False  # short vs 하락=정렬
-    assert _thesis_misaligned("short", SimpleNamespace(candles_4h=_bullish_4h())) is True   # short vs 상승=반대
-    assert _thesis_misaligned("long", SimpleNamespace(candles_4h=_bullish_4h())) is False   # long vs 상승=정렬
-    assert _thesis_misaligned("long", SimpleNamespace(candles_4h=())) is False              # 미상=보존
+# [방향 재설계 site3] test_thesis_misaligned_helper 삭제 — _thesis_misaligned 함수 폐기(D3 veto 유일 소비자).
 
 
-def test_regime_block_fresh_recompute_blocks(monkeypatch):
-    """3-조건 충족(trend-follow Breakdown + regime block + 4h 반대) → veto."""
+def test_regime_block_recorded_but_not_vetoed(monkeypatch):
+    """[방향 재설계 site3, 도리#1] regime block + trend-follow + 4h 반대여도 *veto 안 함*. regime_verdict_fire
+    는 journal/observe 로만 기록(소프트 컨텍스트). 추세추종 counter-trend 도 발화(regime 영향=confluence.score 가중)."""
     import engine.signal.thesis_builder as tb
     monkeypatch.setattr(tb, "_recompute_momentum_verdict",
                         lambda snap: {"momentum_verdict": "block", "block_reasons": ["up_chop"]})
-    # long + 하락 4h = thesis 반대
+    # long + 하락 4h = 추세추종 counter-trend — 구 D3 면 veto, 이제 발화
     th, reasons = build_thesis(_rec(side="long", engine="Breakdown"), "leg1", mark=100.0,
                                snapshot=SimpleNamespace(candles_4h=_bearish_4h()))
-    assert not th.is_valid and "regime_block" in reasons
-    assert th.regime_verdict_fire == "block" and th.block_reasons == ["up_chop"]
+    assert th.is_valid and "regime_block" not in reasons   # 방향 veto 폐기
+    assert th.regime_verdict_fire == "block" and th.block_reasons == ["up_chop"]  # journal 보존(소프트)
 
 
 def test_regime_block_but_thesis_ALIGNED_not_blocked(monkeypatch):
@@ -174,20 +168,20 @@ def test_snapshot_none_skips_group_B(monkeypatch):
     assert th.is_valid and "approach_panic" not in reasons
 
 
-# ── ⭐ ADA 재현: fire-시점 fresh regime momentum block → 발사 차단 ─────────────
-def test_ada_regression_fresh_regime_block_vetoes(monkeypatch):
-    """ADA: 추세추종 엔진(Donchian류) 롱이 발화 시점 up_chop bleed 환경이면 fresh-recompute veto.
-    '생각(fire-시점 regime block)이 주문을 막는다' — stale carry 아닌 fresh 로(설계변경 Option B)."""
+# ── [방향 재설계 site3] ADA류 추세추종 counter-trend: regime veto 폐기 → 발화(소프트만) ──────
+def test_ada_style_counter_trend_not_vetoed_by_regime(monkeypatch):
+    """[도리#1] ADA류(추세추종 Donchian 롱, 4h bearish=counter)도 regime 으로 hard-veto 안 함 — 발화한다.
+    regime_verdict_fire 는 journal 기록(소프트). 품질 필터는 grade(score, 별도)가, regime 방향영향은
+    confluence.score 가중(site1)이 담당. ⚠️ 구 D3 veto(ADA 차단)는 도리#1·#2(이전데이터=쓰레기)로 폐기."""
     import engine.signal.thesis_builder as tb
     monkeypatch.setattr(tb, "_recompute_momentum_verdict",
                         lambda snap: {"momentum_verdict": "block", "block_reasons": ["up_chop"]})
     rec = _rec(side="long", sl=99.0, tp=103.0, engine="DonchianVolumeBreakout")
-    # ADA류: 4h bearish 인데 long = thesis 반대 (Worst-Pocket 3-조건 충족)
     th, reasons = build_thesis(rec, "leg1", mark=100.0,
                                snapshot=SimpleNamespace(candles_4h=_bearish_4h()))
-    assert not th.is_valid                  # 발주 보류
-    assert "regime_block" in reasons
-    assert isinstance(th, Thesis)           # journal 용 Thesis 는 반환됨
+    assert th.is_valid and "regime_block" not in reasons   # 방향 veto 폐기 → 발화
+    assert th.regime_verdict_fire == "block"               # journal 보존(소프트 컨텍스트)
+    assert isinstance(th, Thesis)
 
 
 # ── 실 recompute 경로 행동커버 (deep-review S3 cov: 키스톤 핵심로직이 전부 stub 였음) ──
@@ -215,14 +209,16 @@ def test_recompute_unknown_cell_returns_none(monkeypatch):
     assert _recompute_momentum_verdict(snap) is None
 
 
-def test_d3_real_recompute_blocks_trend_following(monkeypatch):
-    """D3 가 stub 아닌 실제 _recompute(cell=up_chop)+실제 _thesis_misaligned(4h 반대) 로 veto — end-to-end."""
+def test_d3_real_recompute_records_verdict_no_veto(monkeypatch):
+    """[방향 재설계 site3] 실제 _recompute(cell=up_chop)로 regime_verdict_fire='block' 기록되나 veto 안 함.
+    추세추종 counter-trend(4h 반대)도 발화 — regime 은 방향 막지 않음(도리#1). regime_verdict_fire=journal."""
     import engine.regime.regime_cell as rcell
     monkeypatch.setattr(rcell, "classify_regime_cell", lambda snap: ("up_chop", "mock"))
     snap = SimpleNamespace(candles_1h=(), candles_4h=_bearish_4h(), candles_15m=(),
                            funding_rate=0.0, open_interest_change_pct=0.0)
     th, reasons = build_thesis(_rec(side="long", engine="Breakdown"), "leg1", mark=100.0, snapshot=snap)
-    assert not th.is_valid and "regime_block" in reasons and th.regime_verdict_fire == "block"
+    assert th.is_valid and "regime_block" not in reasons   # veto 폐기
+    assert th.regime_verdict_fire == "block"               # journal 기록(소프트)
 
 
 def test_d3_real_recompute_reversal_exempt(monkeypatch):
