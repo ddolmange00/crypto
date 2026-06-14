@@ -42,6 +42,11 @@ trade_style 이 **2단 체인 + 엉킴**:
 - 임계(max_hold 정확값·DAY leverage·SL/TP DAY cell·TF-tol·risk_pct)=reconstructor net-R + MFE-path cohort(n≥30 forward/OOS) 도출.
 
 ## 6. 구현 단계 (락된 순서 — 스타일 먼저)
+
+> ⚠️ **작업순서 재확정(대표님 2026-06-14):** **진입 시스템 완성·확인이 먼저**, 포지션 관리(타임스톱/
+> 트레일/partial/SL 관리) 검수·정교화는 그 **후**. P3a(DAY 240)·hardwire 의 DAY 관리(swing 트레일·
+> partial)는 **미검증 잠정 + 관리 동결** — 봇은 진입 완성 후 재시작 → 그때까지 라이브 미발효(구코드 가동).
+> DAY 관리 정교화·검수 = 진입 완성 후 별도(아래 P5/관리검수 백로그). 지금은 진입에만 집중.
 - **P0** ✅(2026-06-14) 순수 StyleSpec + resolve_trade_style() 신설(NEW 로직, **unwired=byte-identical**). 테스트 8. 회귀 5044.
 - **P1** ✅(2026-06-14) TradeStyle.DAY enum 1급화 + leverage ("day",grade) 보간행(A+8/A6/B4, TBD-data P5) + 전 분기 DAY graceful(scalp 보수 분기). **byte-identical**: grade_resolves_to_style 가 scalp/swing 으로만 collapse → 'day' live 미유입; resolve_leverage 는 entry-only(recovery 재호출 X) → 보간행 dormant; 유일 도달=disk-recovery crash→graceful 정규화(strictly safer). 테스트 10(day_enum 6 + leverage_day 4). 회귀 5054. **Codex high S0=0/S1=0**(2 S1 diff-only-visibility 아티팩트 = 실코드 grep 으로 refute).
 - **P2** ✅(2026-06-14) STYLE OWNER 전환 → **HARDWIRE 고정**(대표님 재지시: 매매방식 env 토글 금지). 처음엔 CRYPTO_STYLE_SSOT_ENABLED default-OFF 로 랜딩했으나 대표님이 "방식 토글 금지·구식 삭제·신규 고정" 재지시 → **토글 폐기 + grade collapse 삭제(외부백업) + resolve_trade_style(신호-owns) 고정**.
