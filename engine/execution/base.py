@@ -34,33 +34,18 @@ class OrderStatus(str, Enum):
 
 
 class TradeStyle(str, Enum):
-    # 3-tier (TF_STYLE_SR_REDESIGN P1, 2026-06-14): scalp(초~분) / day(분~시간) / swing(멀티데이).
-    # DAY 1급화 = TradeStyle("day") 가 더 이상 ValueError 가 아님(disk-recovery paper_broker:578
-    # 등 raw 'day' 경로 crash-safe). ⚠️ P1 단계에선 grade_resolves_to_style 가 여전히
-    # scalp/swing 으로만 collapse → live 경로엔 'day' 미유입 = byte-identical. owner 전환(executor 가
-    # resolve_trade_style 사용)은 P2(CRYPTO_STYLE_SSOT_ENABLED). DAY 전용 보유/SR/타임스톱은 P2~P3.
+    # 3-tier (TF_STYLE_SR_REDESIGN, 2026-06-14): scalp(초~분) / day(분~시간) / swing(멀티데이).
+    # style 은 신호엔진이 소유(signal-owns, execution/trade_style_policy.resolve_trade_style) — 구식
+    # grade collapse 폐기. day 엔진(Day5m/Day15m)이 'day' 를 실유입 → DAY leverage(8/6/4)·타임스톱
+    # (240min)·swing-측 트레일 적용. broker→Position enum 변환 enum-safe(TradeStyle("day")=DAY).
     SCALP = "scalp"
     DAY = "day"
     SWING = "swing"
 
 
-def position_style_from_signal_enabled() -> bool:
-    """2026-06-01 (별건 IMP) — 진입 시 Position.trade_style 을 신호의
-    grade-resolved 스타일(scalp/swing)로 설정할지.
-
-    배경: 기존 brokers 는 신규 Position 을 항상 SCALP 로 만들어(paper 하드코딩 /
-    binance 미전달), swing 신호도 60min scalp time-stop·scalp TP1 비율을 받고
-    monitor 추매(SWING 필수)도 승격 전엔 막혔다. grade.py 의 설계 의도("A+/A→swing,
-    B→scalp, 시그널 scalp 면 scalp 유지")가 진입에 반영되지 않던 정합성 버그.
-
-    default ON (testnet=검증 환경 + 정합성 수정). OFF 시 기존 SCALP 고정으로 롤백.
-    주의: 전달값은 grade_resolves_to_style() 의 resolved 결과(항상 'scalp'/'swing')여야
-    한다 — raw signal.trade_style('day' 등)은 Position enum 변환에서 ValueError.
-    """
-    raw = os.getenv("CRYPTO_POSITION_STYLE_FROM_SIGNAL_ENABLED")
-    if raw is None or raw == "":
-        return True
-    return raw.strip().lower() not in {"0", "false", "no", "off"}
+# NOTE(2026-06-14, TF_STYLE_SR_REDESIGN): position_style_from_signal_enabled() 토글 폐기.
+# broker 는 항상 신호-owns resolved style(executor) 을 Position.trade_style 로 받는다(SCALP
+# 하드코딩 OFF 분기 삭제 — 매매방식 env 토글 금지). 'day' 도 enum-safe(TradeStyle.DAY, P1).
 
 
 def scenario_coord_observe_enabled() -> bool:

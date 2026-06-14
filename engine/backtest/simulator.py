@@ -45,7 +45,8 @@ from engine.signal.crowded_squeeze_signal import CrowdedSqueezeSignalEngine
 from engine.signal.donchian_volume_breakout_signal import DonchianVolumeBreakoutSignalEngine
 from engine.signal.session_range_breakout_signal import SessionRangeBreakoutSignalEngine
 from engine.signal.funding_flow import FundingFlowSignalEngine
-from engine.signal.grade import classify_grade, grade_resolves_to_style
+from engine.signal.grade import classify_grade
+from engine.execution.trade_style_policy import resolve_trade_style  # TF_STYLE_SR_REDESIGN
 from engine.signal.liquidation_recover import LiquidationRecoverSignalEngine
 from engine.signal.momentum_burst_signal import MomentumBurstSignalEngine
 from engine.signal.trend_pullback import TradeSignal, TrendPullbackSignalEngine
@@ -1068,7 +1069,13 @@ class BacktestSimulator:
             )
             if not grade_decision.allow_entry:
                 continue
-            style = grade_resolves_to_style(grade_decision.grade, best_signal.trade_style)
+            # TF_STYLE_SR_REDESIGN(2026-06-14): 신호-owns 고정 — live executor 와 **동일 경로+동일 분기**.
+            # 구식 grade_resolves_to_style collapse 폐기. 미선언/invalid horizon → live 와 같이 진입
+            # 스킵(fail-closed parity — Codex S1: 'scalp' degraded 는 백테에만 가짜 진입 생성하므로 폐기).
+            try:
+                style = resolve_trade_style(best_signal)
+            except ValueError:
+                continue
             lev_decision = resolve_leverage(
                 grade_decision.grade,
                 style,

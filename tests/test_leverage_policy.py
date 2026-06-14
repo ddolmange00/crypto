@@ -12,7 +12,6 @@ from engine.signal.grade import (
     GRADE_B,
     GRADE_C,
     classify_grade,
-    grade_resolves_to_style,
 )
 
 
@@ -62,30 +61,9 @@ def test_grade_c_zero_or_negative():
 
 
 # ── grade → style ─────────────────────────────────────────────────────────
-
-def test_a_plus_resolves_to_swing():
-    assert grade_resolves_to_style(GRADE_A_PLUS, None) == "swing"
-
-
-def test_a_resolves_to_swing():
-    assert grade_resolves_to_style(GRADE_A, None) == "swing"
-
-
-def test_b_resolves_to_scalp():
-    assert grade_resolves_to_style(GRADE_B, None) == "scalp"
-
-
-def test_explicit_scalp_overrides_grade():
-    """시그널이 scalp로 명시되면 등급 무관하게 scalp."""
-    assert grade_resolves_to_style(GRADE_A_PLUS, "scalp") == "scalp"
-    assert grade_resolves_to_style(GRADE_A, "scalp") == "scalp"
-
-
-def test_explicit_swing_with_b_grade():
-    """B 등급은 swing 시그널이라도 scalp로 (정책: B는 짧은 청산)."""
-    # 현재 구현: signal_trade_style != "scalp" 이면 등급에 따름
-    # B + swing 입력 → grade가 swing이 아니므로 scalp 반환
-    assert grade_resolves_to_style(GRADE_B, "swing") == "scalp"
+# TF_STYLE_SR_REDESIGN(2026-06-14): grade_resolves_to_style(구식 collapse) 폐기·삭제.
+# style 은 신호엔진 소유(resolve_trade_style, test_trade_style_policy.py), grade 는 leverage 만(직교).
+# 이 섹션의 collapse 단위테스트(A+/A→swing·B→scalp·scalp-override)는 제거됨(함수 부재).
 
 
 # ── leverage policy ───────────────────────────────────────────────────────

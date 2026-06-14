@@ -12,6 +12,7 @@ from engine.execution.trade_style_policy import (
     SCALP,
     SWING,
     STYLE_SPECS,
+    coerce_to_valid_style,
     get_style_spec,
     normalize_style,
     resolve_trade_style,
@@ -31,7 +32,7 @@ def test_resolve_trusts_signal():
 
 # ── grade 직교: 등급이 style 을 안 바꾼다(현 collapse 폐기) ──
 def test_grade_does_not_change_style():
-    # B등급 swing-의도 → swing 유지(현 grade_resolves_to_style 는 scalp 강등)
+    # B등급 swing-의도 → swing 유지(구 grade_resolves_to_style 는 scalp 강등했음 — 폐기됨)
     assert resolve_trade_style(_sig("swing"), grade="B") == SWING
     # A+ 등급 scalp-의도 → scalp 유지(grade 가 swing 으로 안 올림)
     assert resolve_trade_style(_sig("scalp"), grade="A+") == SCALP
@@ -72,3 +73,25 @@ def test_get_style_spec_invalid_raises():
 # ── 3-tier 전부 registry 존재 ──
 def test_all_styles_registered():
     assert set(STYLE_SPECS) == {SCALP, DAY, SWING}
+
+
+# ── broker 경계 방어(Codex S1): coerce_to_valid_style — invalid → scalp(+WARN), valid 보존 ──
+def test_coerce_valid_passthrough():
+    assert coerce_to_valid_style("swing") == SWING
+    assert coerce_to_valid_style("day") == DAY
+    assert coerce_to_valid_style(" SCALP ") == SCALP
+
+
+def test_coerce_invalid_to_scalp():
+    # executor 우회 호출의 invalid/None 이 Position enum crash 안 나게 — 결정 아닌 경계 방어.
+    for bad in (None, "", "  ", "intraday", "xxx"):
+        assert coerce_to_valid_style(bad) == SCALP
+
+
+def test_normalize_enum_safe():
+    # Codex S2: TradeStyle enum 멤버도 정규화돼야(.value) — coerce 가 enum 을 scalp 로 안 떨굼.
+    from engine.execution.base import TradeStyle
+    assert normalize_style(TradeStyle.SWING) == SWING
+    assert normalize_style(TradeStyle.DAY) == DAY
+    assert coerce_to_valid_style(TradeStyle.SWING) == SWING   # enum passthrough 보존
+    assert resolve_trade_style(SimpleNamespace(trade_style=TradeStyle.DAY)) == DAY

@@ -4,22 +4,25 @@ TF_STYLE_SR_REDESIGN.md P0. 매매 코어 재설계 1단계 — **스타일 결�
 
 대표님 결정(락):
  - 스타일 소유권 = **신호엔진**(signal.trade_style = horizon 의도). grade 는 style 과 **직교**(grade 는
-   leverage/risk_pct 만 — style 안 바꿈). 현 grade_resolves_to_style 의 collapse(A+/A→swing, B→scalp,
-   scalp 강제유지)를 폐기 대상으로 둔다.
+   leverage/risk_pct 만 — style 안 바꿈). 구식 grade_resolves_to_style collapse(A+/A→swing, B→scalp,
+   scalp 강제유지)는 **폐기·삭제**(외부백업) 완료.
  - 스타일 3-tier 재정의: SCALP(장중 갑작스런 신호, 초~분, 작은 타겟) / DAY(분~시간) / SWING(멀티데이).
    ⚠️ 현 CRYPTO_MAX_HOLD_SCALP_MIN=60분은 *정의상 day* — 진짜 SCALP 는 분봉 native(Scalp1m=2/3m=10).
 
-⚠️ **P0 = 순수 정책 모듈. 아직 어떤 호출부도 안 씀 = byte-identical(라이브 무영향).** executor 는 여전히
-grade_resolves_to_style 사용. CRYPTO_STYLE_SSOT_ENABLED ON 으로 owner 전환은 P2(별 작업).
+⚠️ **고정 배선(2026-06-14):** executor.execute_signal + backtest simulator 가 이 resolve_trade_style 를
+**유일 style 결정 경로**로 사용한다(구식 grade_resolves_to_style collapse 는 폐기·외부백업). 매매'방식'
+env 토글 없음(대표님 지시). 미선언/invalid horizon → ValueError → 호출부가 fail-closed 차단.
 
 ⚠️ 0-A: StyleSpec 의 max_hold/extend_cap 등 *값*은 기존 상수·per-engine 실측에서 가져오되, SCALP/DAY
 경계처럼 데이터-도출이 필요한 값은 'TBD-data' 로 명시(직관 박기 금지). 구조(sr_tfs/sl_basis)는 설계 근거.
 """
 from __future__ import annotations
 
-import os
+import logging
 from dataclasses import dataclass
 from typing import Any, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 # 3-tier 스타일 (TradeStyle enum 1급화는 P1 — 여기선 문자열 SSOT).
 SCALP = "scalp"
@@ -54,37 +57,26 @@ STYLE_SPECS = {
 }
 
 
-def style_ssot_enabled() -> bool:
-    """P2 — STYLE OWNER 전환 게이트(CRYPTO_STYLE_SSOT_ENABLED).
-
-    ON: executor 가 grade_resolves_to_style(collapse) 대신 resolve_trade_style(신호-owns)로 스타일
-    결정 → B등급 swing-의도가 더 이상 60분 scalp 로 강등되지 않음(declared horizon 보존).
-    OFF(**default**): 기존 grade collapse 유지 = **byte-identical**. ⚠️ §8 리스크 — owner 이동은
-    B-swing 보유/청산 분포를 즉시 바꾸므로 라이브는 OFF 로 랜딩 후 명시 활성(testnet 관측)이 안전.
-
-    env 미설정/'' → False(OFF). {'1','true','yes','on'} → True, 그 외 모두 False.
-    """
-    raw = os.getenv("CRYPTO_STYLE_SSOT_ENABLED")
-    if raw is None or raw == "":
-        return False
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
-
-
 def normalize_style(raw: Any) -> Optional[str]:
-    """문자열 → 표준 스타일(소문자 trim). 미상은 None(호출부가 정책 결정 — fallback 자동삽입 금지)."""
-    s = str(raw or "").lower().strip()
+    """문자열/Enum → 표준 스타일(소문자 trim). 미상은 None(호출부가 정책 결정 — fallback 자동삽입 금지).
+
+    enum-safe(Codex S2): TradeStyle(str,Enum) 멤버는 str(member)='TradeStyle.SWING' 라 그대로 lower
+    하면 미스. .value('swing') 우선 추출(pre_tp_profit_trail._uses_swing_trail 와 동일 패턴).
+    """
+    v = getattr(raw, "value", raw)
+    s = str(v or "").lower().strip()
     return s if s in _VALID else None
 
 
 def resolve_trade_style(signal: Any, grade: Optional[str] = None) -> str:
     """**스타일 결정 단일 진입점** — 신호엔진의 horizon 의도(signal.trade_style)를 그대로 신뢰.
 
-    grade 는 무시(직교 — leverage/risk_pct 는 별도 모듈이 grade 로 결정). 현 grade_resolves_to_style 의
-    collapse(B등급 swing-의도 → scalp 강등)를 *하지 않는다*. TrendPullback/Breakdown 의 4h 동적 swing
+    grade 는 무시(직교 — leverage/risk_pct 는 별도 모듈이 grade 로 결정). 구식 grade_resolves_to_style
+    collapse(B등급 swing-의도 → scalp 강등)를 *하지 않는다*(폐기됨). TrendPullback/Breakdown 의 4h 동적 swing
     승격은 *엔진 내부*에서 이미 signal.trade_style 에 반영되므로 여기선 그 값을 존중하면 됨.
 
-    ⚠️ 미설정/미상 → **ValueError**(조용한 'or scalp' 상속 = 60분 day-컷 오상속 차단, 5개 fallback 폐기).
-    P0 unwired 라 라이브 미도달; P2 wiring 이 fail-closed(진입만 차단)로 감싼다.
+    ⚠️ 미설정/미상 → **ValueError**(조용한 'or scalp' 상속 = 60분 day-컷 오상속 차단, fallback 폐기).
+    executor/simulator 가 이 ValueError 를 fail-closed(진입 차단·loud)로 감싼다.
     """
     style = normalize_style(getattr(signal, "trade_style", None))
     if style is None:
@@ -93,6 +85,22 @@ def resolve_trade_style(signal: Any, grade: Optional[str] = None) -> str:
             "(조용한 scalp 60분컷 상속 금지, TF_STYLE_SR_REDESIGN P0)"
         )
     return style
+
+
+def coerce_to_valid_style(raw: Any) -> str:
+    """broker 경계 방어(Codex S1) — Position 생성 직전 trade_style 정규화. invalid/None → 'scalp' + WARN.
+
+    executor 는 이미 fail-closed 로 invalid horizon 진입을 *상류 차단*하므로 라이브 broker 는 항상
+    valid 를 받는다. 이 함수는 executor 를 우회한 호출(tool/test/recovery)에서 invalid 가 broker 에
+    닿아 Position enum 변환 crash 하는 것을 막는 defense-in-depth — 조용한 *결정*이 아니라 경계 crash
+    방지(WARN 으로 가시화). style '결정'은 여전히 resolve_trade_style(신호-owns) 단일 소유.
+    """
+    s = normalize_style(raw)
+    if s is None:
+        logger.warning(
+            "invalid trade_style %r at broker boundary → 'scalp' fallback (executor 우회 호출?)", raw)
+        return "scalp"
+    return s
 
 
 def get_style_spec(style: Any) -> StyleSpec:
@@ -105,4 +113,4 @@ def get_style_spec(style: Any) -> StyleSpec:
 
 __all__ = ["StyleSpec", "STYLE_SPECS", "SCALP", "DAY", "SWING",
            "normalize_style", "resolve_trade_style", "get_style_spec",
-           "style_ssot_enabled"]
+           "coerce_to_valid_style"]

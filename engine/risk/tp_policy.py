@@ -121,10 +121,13 @@ _DEFAULT_POLICY = TPPolicy(
 def resolve_tp_policy(grade: str, trade_style: str = "scalp") -> TPPolicy:
     """등급 + trade_style → TPPolicy.
 
-    swing 스타일은 더 긴 trailing lookback으로 큰 추세를 최대한 추격.
-    scalp 스타일은 기존 정책 유지 (빠른 회수 우선).
+    swing/**day** 스타일은 더 긴 trailing lookback으로 추세를 최대한 추격(조기절단 방지).
+    scalp 스타일은 빠른 회수 우선.
+    TF_STYLE_SR_REDESIGN(2026-06-14): DAY tier(240min hold) live 유입 — scalp 0.5R 트레일은 day
+    보유시간 대비 조기절단 위험(대표님 핵심불만) → day 는 swing 측(긴 trail) 사용. partial(lock-half)은
+    별도(position_monitor: day→scalp 0.50).
     """
-    table = _SWING_POLICY if trade_style == "swing" else _SCALP_POLICY
+    table = _SWING_POLICY if trade_style in ("swing", "day") else _SCALP_POLICY
     return table.get(grade, _DEFAULT_POLICY)
 
 

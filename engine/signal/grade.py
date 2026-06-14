@@ -80,17 +80,7 @@ def classify_grade(
         return GradeDecision(GRADE_A, True, f"score {analysis_score} ≥ {_THRESHOLD_A} → A")
     return GradeDecision(GRADE_B, True, f"score {analysis_score} ≥ {cutoff} → B")
 
-
-def grade_resolves_to_style(grade: str, signal_trade_style: Optional[str]) -> str:
-    """등급 + 시그널의 trade_style → 최종 스타일.
-
-    A+ / A 등급 → swing 우선 (큰 추세 추격)
-    B 등급 → scalp 강제 (짧고 정확)
-
-    단, 시그널이 명시적으로 "scalp"면 등급과 무관하게 scalp 유지 (시그널 의도 존중).
-    """
-    if signal_trade_style == "scalp":
-        return "scalp"
-    if grade in (GRADE_A_PLUS, GRADE_A):
-        return "swing"
-    return "scalp"
+# NOTE(2026-06-14, TF_STYLE_SR_REDESIGN): grade_resolves_to_style(구식 collapse — A+/A→swing,
+# B→scalp 강등)는 폐기·삭제했다. style 은 신호엔진이 소유(engine/execution/trade_style_policy.
+# resolve_trade_style), grade 는 leverage/risk_pct 만 결정(직교). 구버전은 외부 백업 보관
+# (/Users/ljm/CRYPTO_PROJECT_legacy_backup/2026-06-14_style_owner_hardwire/).

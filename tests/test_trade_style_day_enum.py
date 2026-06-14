@@ -3,9 +3,8 @@
 핀:
  - DAY enum 존재 + value "day", TradeStyle("day")==TradeStyle.DAY (disk-recovery crash-fix).
  - Position(trade_style="day") 가 ValueError 없이 enum 정규화(base.py:248) — P0 이전엔 crash.
- - scalp/swing 불변(byte-identical) — DAY 추가가 기존 두 값을 안 건드림.
- - DAY 는 P1 단계에서 live 미유입(grade_resolves_to_style 가 scalp/swing 으로만 collapse) —
-   이 테스트는 enum 계약만 격리 검증(행동 변화 없음).
+ - scalp/swing 불변 — DAY 추가가 기존 두 값을 안 건드림.
+ - 이 테스트는 enum 계약만 격리 검증(이후 signal-owns 고정으로 day 엔진이 DAY 를 실유입).
 """
 import pytest
 

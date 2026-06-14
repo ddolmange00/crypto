@@ -955,6 +955,10 @@ class PositionMonitor:
                             unrealized_pnl_pct, hold_minutes,
                         ):
                             continue
+                        # TF_STYLE_SR_REDESIGN(2026-06-14): DAY 는 scalp 측 partial(lock-half 0.50)을
+                        # 의도적으로 사용 — day 관리=TP1 절반확보 후 나머지는 swing-측 *넓은 트레일*로
+                        # 추격(tp_policy/pre_tp_profit_trail 에서 day→swing trail). partial 과 trail 의
+                        # 비대칭이 day 매매논리(빠른 절반확보 + 추세 러너 보존). swing 만 0.33 partial.
                         tp1_ratio = (
                             self._settings.swing_tp1_qty_pct
                             if position.trade_style == TradeStyle.SWING

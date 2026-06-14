@@ -36,9 +36,9 @@ from engine.execution.base import (
     Position,
     PositionSide,
     TradeStyle,
-    position_style_from_signal_enabled,
     sl_mutation_lock_enabled,
 )
+from engine.execution.trade_style_policy import coerce_to_valid_style
 from engine.time_utils import now_kst
 
 
@@ -351,8 +351,9 @@ class PaperBroker(Broker):
                 stop_loss=request.stop_loss,
                 take_profit_1=request.take_profit,
                 take_profit_2=request.take_profit_2,
-                # 별건 IMP (2026-06-01): 신호기반 진입 스타일 (flag OFF 시 기존 SCALP 고정).
-                trade_style=(request.trade_style if position_style_from_signal_enabled() else TradeStyle.SCALP),
+                # TF_STYLE_SR_REDESIGN(2026-06-14): 신호-owns resolved style 고정(토글 폐기).
+                # coerce_to_valid_style = broker 경계 방어(executor 우회 호출의 invalid → scalp+WARN).
+                trade_style=coerce_to_valid_style(request.trade_style),
                 opened_at=self._clock(),
                 signal_engine=getattr(request, "signal_engine", "") or "",
                 # Overhaul P3 (observe-only): zone 시나리오 구조좌표 복사(첫 진입만 — 아래 pyramid 는 current 만 변경).
@@ -392,8 +393,9 @@ class PaperBroker(Broker):
                 stop_loss=request.stop_loss,
                 take_profit_1=request.take_profit,
                 take_profit_2=request.take_profit_2,
-                # 별건 IMP (2026-06-01): 신호기반 진입 스타일 (flag OFF 시 기존 SCALP 고정).
-                trade_style=(request.trade_style if position_style_from_signal_enabled() else TradeStyle.SCALP),
+                # TF_STYLE_SR_REDESIGN(2026-06-14): 신호-owns resolved style 고정(토글 폐기).
+                # coerce_to_valid_style = broker 경계 방어(executor 우회 호출의 invalid → scalp+WARN).
+                trade_style=coerce_to_valid_style(request.trade_style),
                 opened_at=self._clock(),
                 signal_engine=getattr(request, "signal_engine", "") or "",
                 # Overhaul P3 (observe-only): zone 시나리오 구조좌표 복사(첫 진입만 — 아래 pyramid 는 current 만 변경).

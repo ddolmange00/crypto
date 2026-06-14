@@ -29,18 +29,19 @@ def is_enabled() -> bool:
     return os.getenv("CRYPTO_PRE_TP_PROFIT_TRAIL_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
 
 
-def _is_swing(trade_style: Any) -> bool:
-    # enum-safe: 런타임 Position.trade_style 은 TradeStyle.SWING enum(base.py 정규화)이라
-    # str(enum)="TradeStyle.SWING" → 단순 비교는 swing 을 놓침. .value 우선(codex S1 fix).
+def _uses_swing_trail(trade_style: Any) -> bool:
+    # swing **및 day** = 긴 보유 → 넓은/늦은 트레일(조기절단 방지). scalp 만 빠른 0.5R/2.0x.
+    # TF_STYLE_SR_REDESIGN(2026-06-14): DAY tier(240min) live 유입 → swing 측 트레일로 묶음
+    # (대표님 핵심불만=조기절단). enum-safe: Position.trade_style 은 TradeStyle enum → .value 우선.
     v = getattr(trade_style, "value", trade_style)
-    return str(v or "").strip().lower() == "swing"
+    return str(v or "").strip().lower() in ("swing", "day")
 
 
 def _trigger_r(trade_style: str = "") -> float:
-    # IMP-331: 스윙은 더 늦게 trail — 작은 +R 에 본절로 당겨 노이즈 반등에 털리는 것 방지
-    # (ETH 사고: 0.99R 에서 본절 당김 → 반등 청산). 값 근거=breakeven 1R 일관. scalp/day 는
-    # 기존 0.5R 유지. env(_SWING) override 로 testnet 관측 후 조정.
-    if _is_swing(trade_style):
+    # IMP-331: 스윙/day 는 더 늦게 trail(1.0R) — 작은 +R 에 본절로 당겨 노이즈 반등에 털리는 것 방지
+    # (ETH 사고: 0.99R 에서 본절 당김 → 반등 청산). 값 근거=breakeven 1R 일관. scalp 만 0.5R.
+    # TF_STYLE_SR_REDESIGN: day(240min hold)는 swing 측(1.0R) — 짧은 0.5R 은 day move 조기절단.
+    if _uses_swing_trail(trade_style):
         try:
             return max(0.0, float(os.getenv("CRYPTO_PRE_TP_TRAIL_TRIGGER_R_SWING", "1.0")))
         except (TypeError, ValueError):
@@ -52,8 +53,8 @@ def _trigger_r(trade_style: str = "") -> float:
 
 
 def _atr_mult(trade_style: str = "") -> float:
-    # IMP-331: 스윙은 더 넓게 trail(추세 러너 살림). 값 근거=chandelier 3.0 일관. scalp 2.0 유지.
-    if _is_swing(trade_style):
+    # IMP-331: 스윙/day 는 더 넓게 trail(추세 러너 살림). 값 근거=chandelier 3.0 일관. scalp 2.0.
+    if _uses_swing_trail(trade_style):
         try:
             v = float(os.getenv("CRYPTO_PRE_TP_TRAIL_ATR_MULT_SWING", "3.0"))
         except (TypeError, ValueError):
@@ -89,7 +90,7 @@ def apply_pre_tp_profit_trail(position: Any, mark: float, atr: Optional[float]) 
         return False
 
     # IMP-331: trade_style 별 trigger/atr_mult (swing 은 늦게·넓게 → 노이즈 내성↑).
-    # enum/str 그대로 전달 — _is_swing 가 .value 처리(런타임 TradeStyle.SWING enum 대응).
+    # enum/str 그대로 전달 — _uses_swing_trail 가 .value 처리(런타임 TradeStyle enum 대응).
     _ts = getattr(position, "trade_style", "")
     fav_r = _favorable_r(position, mark_f)
     if fav_r is None or fav_r < _trigger_r(_ts):

@@ -43,9 +43,9 @@ from engine.execution.base import (
     OrderType,
     Position,
     PositionSide,
-    position_style_from_signal_enabled,
     sl_mutation_lock_enabled,
 )
+from engine.execution.trade_style_policy import coerce_to_valid_style
 # codex S3 (2026-06-03): price_metrics 는 math/typing 만 의존하는 neutral leaf 모듈
 # (engine import 0 → 순환 없음). _build_fill 함수-로컬 import 였으나 item 2 로 _build_fill
 # 이 _position_guard() 안에서 실행되면서 'lock 보유 중 import lock' 경로가 생겨 모듈 스코프로
@@ -2430,11 +2430,9 @@ class BinanceFuturesVirtualBroker(Broker):
                         take_profit_2=request.take_profit_2,
                         opened_at=self._clock(),
                         signal_engine=getattr(request, "signal_engine", "") or "",
-                        # 별건 IMP (2026-06-01): 신호기반 진입 스타일 (flag OFF 시 scalp 고정).
-                        trade_style=(
-                            getattr(request, "trade_style", "scalp")
-                            if position_style_from_signal_enabled() else "scalp"
-                        ),
+                        # TF_STYLE_SR_REDESIGN(2026-06-14): 신호-owns resolved style 고정(토글 폐기).
+                        # coerce_to_valid_style = broker 경계 방어(invalid → scalp+WARN).
+                        trade_style=coerce_to_valid_style(getattr(request, "trade_style", "scalp")),
                         # Overhaul P3 (observe-only): zone 구조좌표 복사(첫 진입만 — 아래 add 는 current 만 변경).
                         structural_exit_target=getattr(request, "structural_exit_target", None),
                         structural_invalidation=getattr(request, "structural_invalidation", None),
@@ -2479,11 +2477,9 @@ class BinanceFuturesVirtualBroker(Broker):
                 take_profit_2=request.take_profit_2,
                 opened_at=self._clock(),
                 signal_engine=getattr(request, "signal_engine", "") or "",
-                # 별건 IMP (2026-06-01): 신호기반 진입 스타일 (flag OFF 시 scalp 고정).
-                trade_style=(
-                    getattr(request, "trade_style", "scalp")
-                    if position_style_from_signal_enabled() else "scalp"
-                ),
+                # TF_STYLE_SR_REDESIGN(2026-06-14): 신호-owns resolved style 고정(토글 폐기).
+                # coerce_to_valid_style = broker 경계 방어(invalid → scalp+WARN).
+                trade_style=coerce_to_valid_style(getattr(request, "trade_style", "scalp")),
                 # Overhaul P3 (observe-only): zone 구조좌표 복사(첫 진입만 — 아래 add 는 current 만 변경).
                 structural_exit_target=getattr(request, "structural_exit_target", None),
                 structural_invalidation=getattr(request, "structural_invalidation", None),
