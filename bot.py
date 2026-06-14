@@ -1018,6 +1018,18 @@ def _maybe_scenario_pass(snapshots: List[Any], settings: Any, *, bias: Any = Non
                     _sig = _bss(rec, leg, mark)
                     if _sig is None or not _sig.symbol:
                         return "skipped"
+                    # ── R0 keystone 무결성 (2026-06-14): snapshot 결손 시 un-validated 발화 차단 ──
+                    # thesis veto 의 D3(worst-pocket=ADA 방지)/D6(approach panic)/D7(over_ext)은 snapshot
+                    # 의존 → 결손 시 silent-skip 되어 키스톤이 조용히 반쪽 작동(D2 RR 만 남음)할 수 있다.
+                    # 라이브 불변(snaps⊇marks, 동일 루프 994-1002; fire 는 mark 필요 ⟹ snap 존재)상 결손은
+                    # ~불가하나, 만약 결손되면 *발화 대신 skip*(다음 pass 재시도) — 키스톤이 결코 부분 작동
+                    # 으로 발주하지 않게 닫는다(fail-closed: 무발주=무손실·deferred, scenario 는 persistent).
+                    _snap = snaps.get(_sig.symbol)
+                    if _snap is None:
+                        logger.warning(
+                            "[scenario_fire] %s snapshot 결손 → thesis 전체검증 불가, 발화 skip(defer)",
+                            _sig.symbol)
+                        return "skipped"
                     # ── S3 ThesisBuilder veto (키스톤: 생각 → 주문) ────────────────────────────
                     # 발화 직전 결정론 thesis 검증 — is_valid=False(D2 RR / D3 regime fresh-bleed,
                     # trend-following only / D6 approach panic / D7 over_ext)면 "blocked" 반환 →
@@ -1026,7 +1038,7 @@ def _maybe_scenario_pass(snapshots: List[Any], settings: Any, *, bias: Any = Non
                     # risk_engine.kill_switch 는 여전히 veto *후* 하류 최종게이트(우회 불가). 결정론(LLM 0).
                     try:
                         from engine.signal.thesis_builder import build_thesis as _bt
-                        _th, _dq = _bt(rec, leg, float(mark), snapshot=snaps.get(_sig.symbol))
+                        _th, _dq = _bt(rec, leg, float(mark), snapshot=_snap)
                         if _th is not None and not _th.is_valid:
                             try:
                                 from datetime import datetime as _dt, timezone as _tz
@@ -1063,7 +1075,7 @@ def _maybe_scenario_pass(snapshots: List[Any], settings: Any, *, bias: Any = Non
                         consecutive_losses=_cu.get("consecutive_losses", 0),
                     )
                     _rep = _exec.execute_signal(
-                        _sig, _ctx, bias=bias, session=session, snapshot=snaps.get(_sig.symbol))
+                        _sig, _ctx, bias=bias, session=session, snapshot=_snap)
                     _status = getattr(_rep, "status", "") or "unknown"
                     logger.info("[scenario_fire] %s %s %s @ %.6f → %s",
                                 _sig.symbol, _sig.side, leg, float(mark), _status)

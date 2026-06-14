@@ -52,7 +52,7 @@ def test_fail_soft(monkeypatch):
 # ── S3 (2026-06-14): ThesisBuilder veto 키스톤 배선 (생각 → 주문) ──────────────────
 def test_fire_fn_thesis_veto_wired_before_execute():
     """_fire_fn 이 execute_signal *전* build_thesis 로 검증하고 is_valid=False 면 'blocked' 반환
-    (revert+retry, 무발주). fresh snapshot(snaps) 주입 + risk/kill 은 veto *후* 하류 게이트(우회 불가)."""
+    (revert+retry, 무발주). fresh snapshot(_snap=snaps) 주입 + risk/kill 은 veto *후* 하류 게이트(우회 불가)."""
     import inspect
     src = inspect.getsource(bot._maybe_scenario_pass)
     # build_thesis 가 _bss(신호 생성) 이후 · execute_signal 이전에 호출
@@ -64,5 +64,20 @@ def test_fire_fn_thesis_veto_wired_before_execute():
     # veto 시 'blocked' 반환(scenario_queue revert 계약), fresh snapshot 주입, fail-soft
     veto_region = src[i_thesis:i_exec]
     assert 'return "blocked"' in veto_region
-    assert "snaps.get(_sig.symbol)" in veto_region   # G3 fresh snapshot
+    assert "snapshot=_snap" in veto_region            # G3 fresh snapshot(R0: _snap=snaps.get 직전 할당)
     assert "is_valid" in veto_region
+
+
+# ── R0 (2026-06-14): keystone 무결성 — snapshot 결손 시 un-validated 발화 차단 ──
+def test_fire_fn_skips_when_snapshot_missing():
+    """_snap=snaps.get(...) 이 None 이면 발화 skip(defer) — thesis D3/D6/D7 silent-skip 채 발주 금지.
+    fresh snapshot 할당이 build_thesis *전*에 있고, None 가드가 thesis 호출 전에 위치."""
+    import inspect
+    src = inspect.getsource(bot._maybe_scenario_pass)
+    i_snap = src.index("_snap = snaps.get(_sig.symbol)")
+    i_thesis = src.index("build_thesis")
+    assert i_snap < i_thesis, "_snap 할당은 build_thesis 전(전체검증 보장)"
+    # None 가드: 결손 시 skip 반환이 thesis 호출 전
+    guard_region = src[i_snap:i_thesis]
+    assert "if _snap is None" in guard_region
+    assert 'return "skipped"' in guard_region

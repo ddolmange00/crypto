@@ -35,5 +35,29 @@ Market Map → Projection → Scenario Tree → Thesis → Action Policy
 4. **Thesis Invalidation enforce** → **Replay Learning** → **Dashboard Brain 반영**.
 - 전 단계 codex_required 게이트(S0/S1=0). 봇 LIVE → 관측→cohort→enforce. 임계=데이터-도출(0-A).
 
+## 진입 시스템 완성 로드맵 (2026-06-14 진단 — 4-에이전트 워크플로 w2lo4sut2)
+
+> 진단 결론: **진입 구조는 다 깔렸고 키스톤(생각→주문 veto)은 배선+실차단 확인**. 비전 ①~⑥ DONE,
+> ⑦ S-Tier 만 PARTIAL. 미완 본질 3가지 = (a) thesis veto 의 snapshot 약점, (b) 데이터 있는 게이트
+> (반등·끝물·regime)가 observe 에 머묾, (c) S-Tier 예측층(Polarity Flip/Trap/Projection N-path) 미구현.
+> 27단계 진입 파이프라인 맵·비전 대비표·결함목록 = task w2lo4sut2 output(전문). ⚠️ 포지션 관리(타임스톱/
+> 트레일/partial/SL)는 진입 완성 후 검수(대표님 작업순서). enforce 게이트는 전부 forward cohort n≥30 +
+> /codex-quant 후(0-A, 직관 임계 금지). 실거래 차단·kill_switch 는 thesis veto 후 최종게이트 불변.
+
+| R | 작업 | 의존 | 위험 | 상태 |
+|---|---|---|---|---|
+| **R0** | ThesisBuilder snapshot 약점 차단 — 결손 시 un-validated 발화 skip(defer)+WARN. 키스톤이 결코 반쪽(D2만)으로 발주 안 함 | none | S2(행동 무변경, 라이브 mark⟹snap 불변상 ~unreachable) | ✅구현+회귀 5070 / ⏳Codex 게이트 대기 |
+| R1 | reversal_entry_gate observe→enforce (반등 보존 정합, support_bounce_study 5y +0.315% 근거) | R0 | S1(추세전환 오탐→역추세롱) | 대기(cohort+codex) |
+| R2 | over_extension_gate observe→enforce — **blanket 금지**(over_extension_enforce_refuted 반증), ext×flow 2-factor 또는 size_down 만 | R0 | S1+반증이력 | 대기(block-vs-pass cohort+quant) |
+| R3 | regime_direction_soft(DEMOTE) forward 검증→done 승격 (롱차단 7149→0 해방 net-R 확정) | R1 | S1(키스톤, 코드무변경 관측) | 대기(cohort) |
+| R4 | vol_of_vol_freeze_gate observe→enforce 평가 | R2 | S2 | 대기 |
+| R5 | Projection Engine 확률형 N-path (현 평면 A/B/C 단일경로 → 서브분기 expected_net_R) | R3 | S2(과적합, reconstructor net-R SSOT) | 미착수 |
+| R6 | **Polarity Flip Engine** (코드0) — 저항돌파→지지 자동전환 zone 갱신 | R5 | S2(신규모듈, /gpt-structure) | 미착수 |
+| R7 | **Trap Detector** (코드0, 명시) — bull/bear trap·fakeout 감지 | R5 | S2(신규모듈) | 미착수 |
+| R8 | D4 eligibility veto 승격 (현 observe defer) — fade −EV 격리·+EV 포켓 보존, blanket 금지 | R0 | S1 | 대기 |
+| R9 | Replay Learning 경로-vs-실제 비교 루프 (learning_loop §6) | R5 | S1+learning(lookahead 엄격) | 미착수 |
+
+진입측 결함(진단): S1×1=scenario revert churn(설계상 correct, TTL 문서화 권장) / S2=snapshot 약점(R0 처리)·stop_floor sl_basis 문자열 결합 취약·D4 defer / S3=regime 이중평가(목적상이, 모순아님).
+
 ## 미룸/연구중
 - 연속 horizon화(TF_STYLE §7) = 별도 연구. 진행중 워크플로: scenario-prediction-research(패턴목표·역할전환·경우의수) → 본 §2·3·7·8 설계 채움. Codex 토대-검증 → §토대.
