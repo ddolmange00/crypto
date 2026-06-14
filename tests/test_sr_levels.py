@@ -164,3 +164,27 @@ def test_directional_vs_style_straddle_difference():
     assert style.nearest_support is style.nearest_resistance
     # directional: center 100.5>100 → 저항만, 지지 None(겹침 없음)
     assert direc.nearest_resistance is not None and direc.nearest_support is None
+
+
+def test_cluster_chain_merge_capped():
+    """⭐핵심 결함 회귀핀(2026-06-15): _cluster 가 인접 레벨을 무한 사슬병합(megaband)하지 않는다.
+    구 single-linkage(`price-hi<=tol` 단독)는 각 gap 만 tol 이내면 끝없이 병합 → 고-ATR TF 에서
+    가격의 60~120% 광폭밴드(BTC 1w 등). 누적폭 max_width 하드캡이 사슬을 물리적으로 끊는다."""
+    from engine.analysis.sr_levels import _cluster
+    merge_tol, max_width = 1.0, 3.0
+    # gap 0.9(<=merge_tol)로 촘촘한 21레벨 — 구 알고리즘은 한 밴드(폭 18)로 사슬병합.
+    levels = [(float(i) * 0.9, "swing", 1.0) for i in range(21)]
+    bands = _cluster(levels, merge_tol, max_width)
+    assert all((hi - lo) <= max_width + 1e-9 for lo, hi, *_ in bands), "밴드폭이 max_width 초과(사슬병합)"
+    assert len(bands) >= 6, "사슬병합 차단 실패 — 단일/소수 megaband 로 collapse"
+
+
+def test_build_tf_levels_band_width_bounded():
+    """validation #3: 실 캔들에서도 밴드폭(width_atr)이 max_width(_MAX_BAND_WIDTH_ATR) 이내.
+    chain-merge 가 megaband 를 만들면 width_atr 가 폭증(BTC 15m 라이브 10.9ATR 이던 결함)."""
+    from engine.analysis.sr_levels import _MAX_BAND_WIDTH_ATR
+    cs = _candles(300, 100.0, 1.5, seed=7)
+    tl = build_tf_levels(cs, "1h", cs[-1].close)
+    assert tl is not None
+    for z in tuple(tl.supports) + tuple(tl.resistances):
+        assert z.width_atr <= _MAX_BAND_WIDTH_ATR + 1e-6, f"width_atr={z.width_atr} > cap"

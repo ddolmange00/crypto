@@ -39,6 +39,16 @@ _TF_ATTR = {
 _SWING_SCALES: Tuple[int, ...] = (2, 3, 5)
 # band 병합 허용오차 계수 (×ATR_of_TF). 잠정 — 데이터-도출 대상(0-A, 직관 아님).
 _TOL_ATR_MULT = 0.5
+# MERGE_TOL %-상한 (×price). 고-ATR TF(1d/1w)에서 0.5×ATR 가 가격의 6~11%로 폭발 → 인접레벨 무한
+# 사슬병합(megaband)을 일으키던 것 차단. min(0.5×ATR, _TOL_PCT×price)로 HTF 는 %캡이 지배.
+# 잠정값 — forward 검증(P6) 대상(0-A, 직관 아님). 라이브 실측: LTF 1ATR=0.2~0.4%, 1w ATR=11~23%.
+_TOL_PCT = 0.004
+# 단일 밴드 폭 상한 (×ATR_TF). chain-merge 무한확장 차단(누적폭이 이를 넘으면 새 밴드). 잠정 — P6 검증.
+# 라이브: 정상 분리밴드 0.16~0.86ATR vs megaband 1.5~3.5+ATR → 1.0 이 정상/병합 경계.
+_MAX_BAND_WIDTH_ATR = 1.0
+# aux key_levels/round 거리캡 |p-mark|/mark. 무캡 시 저가코인 라운드(1.0/1.3 등)가 가격의 8~10배로
+# emit 돼 '비상식 major'(대표님 지적) 유발 → 이 비율 초과 레벨 drop. 잠정 — P6 검증.
+_AUX_DIST_CAP_PCT = 0.15
 # prominence 측정 윈도(봉). swing 봉 양옆으로 이 폭 내 반대 극값 대비 솟은 정도.
 _PROM_WINDOW = 10
 # touch 판정: 레벨 band 를 이 비율(×ATR)만큼 확장해 봉 range 와 교차 검사.
@@ -167,7 +177,9 @@ def _raw_aux_levels(candles: Sequence[object], tf: str, mark: float
                 p = _f(getattr(lv, "price", 0.0))
                 lt = str(getattr(lv, "level_type", ""))
                 fam = "round" if lt == "round_number" else "key"
-                if p > 0:
+                # P2 거리캡: key_levels/round 는 거리제한이 없어 저가코인서 가격의 8~10배 라운드를
+                # emit(비상식 major). |p-mark|/mark 초과분 drop(진입 nearest 엔 무관하나 표시 비상식 차단).
+                if p > 0 and mark > 0 and abs(p - mark) / mark <= _AUX_DIST_CAP_PCT:
                     out.append((p, fam, 0.0))
         except Exception:  # noqa: BLE001
             pass
@@ -195,16 +207,22 @@ def _measure_touch(center: float, lo: float, hi: float, candles: Sequence[object
     return touches, vol, age
 
 
-def _cluster(levels: List[Tuple[float, str, float]], tol: float
+def _cluster(levels: List[Tuple[float, str, float]], merge_tol: float, max_width: float
              ) -> List[Tuple[float, float, List[str], int, float]]:
-    """가격정렬 후 tol 이내 병합 → [(lo, hi, families_raw, n_levels, prominence_max)]."""
+    """가격정렬 후 병합 → [(lo, hi, families_raw, n_levels, prominence_max)].
+
+    chain-merge 차단(핵심 결함 교정): 인접 레벨은 ① 직전 hi 와의 gap ≤ merge_tol *그리고*
+    ② 누적 밴드폭(price-lo) ≤ max_width 둘 다 만족할 때만 병합. 구 single-linkage(`price-hi<=tol`
+    단독)는 각 gap 만 tol 이내면 무한 사슬병합돼 고-ATR TF 에서 가격의 60~120% 광폭 megaband 를
+    만들었다(166레벨→1밴드). width 하드캡이 사슬 길이를 물리적으로 제한 → megaband 생성 불가.
+    """
     if not levels:
         return []
     ordered = sorted(levels, key=lambda x: x[0])
     bands: List[Tuple[float, float, List[str], int, float]] = []
     lo, hi, fams, n, prom = ordered[0][0], ordered[0][0], [ordered[0][1]], 1, ordered[0][2]
     for price, fam, p in ordered[1:]:
-        if price - hi <= tol:
+        if (price - hi <= merge_tol) and (price - lo <= max_width):
             hi = price
             fams.append(fam)
             n += 1
@@ -232,11 +250,13 @@ def build_tf_levels(candles: Sequence[object], tf: str, mark: float) -> Optional
     if not raw:
         return None
 
-    tol = _TOL_ATR_MULT * atr
+    # MERGE_TOL: LTF 는 0.5×ATR, HTF 는 %캡(_TOL_PCT×price)이 지배 — 고-ATR TF chain-merge 폭발 차단.
+    merge_tol = min(_TOL_ATR_MULT * atr, _TOL_PCT * mark)
+    max_width = _MAX_BAND_WIDTH_ATR * atr
     touch_tol = _TOUCH_TOL_ATR_MULT * atr
     supports: List[GradedZone] = []
     resistances: List[GradedZone] = []
-    for lo, hi, fams_raw, n, prom in _cluster(raw, tol):
+    for lo, hi, fams_raw, n, prom in _cluster(raw, merge_tol, max_width):
         center = (lo + hi) / 2.0
         fams = tuple(sorted(set(fams_raw)))
         tc, vol, age = _measure_touch(center, lo, hi, cc, touch_tol)
