@@ -305,13 +305,8 @@ def test_carry_end_to_end_into_thesis(monkeypatch):
     assert not th.is_valid and "regime_block" in reasons
 
 
-# ── scan-pass enqueue gate ────────────────────────────────────────────────────
-def test_maybe_enqueue_off_noop(monkeypatch):
-    sm = _srmap(105.0, {"1h": 2.0}, [_gz("1h", 98, 100, 105.0, 3), _gz("1h", 109, 111, 105.0, 2)])
-    _patch(monkeypatch, sm)
-    monkeypatch.delenv("CRYPTO_SCENARIO_ENTRY_ENABLED", raising=False)  # default OFF
-    monkeypatch.delenv("CRYPTO_TRADING_STYLE", raising=False)
-    assert zs.maybe_enqueue_scenario(_snap(), "long", "X", trade_style="day") is None
+# [B5 제거] test_maybe_enqueue_off_noop — CRYPTO_SCENARIO_ENTRY_ENABLED/CRYPTO_TRADING_STYLE OFF 계약
+# 폐기(zone-entry 단일 = is_scenario_entry_enabled 항상 True → enqueue 항상 시도). OFF no-op 상태 없음.
 
 
 # ── B3a: refresh_fire_coords (fire-시점 stale-TP/free-fall 검증, Codex 교정판) ─────

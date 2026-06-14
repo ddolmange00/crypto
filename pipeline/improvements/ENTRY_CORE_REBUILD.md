@@ -99,15 +99,17 @@
 - **B3b ✅(2026-06-14)** 기계적 진입정확성 수정 3건: ④ `analysis_score=55` 하드코딩(scenario_fire)→carry 실값(`_safe_score`: 누락/0/음수/비숫자→55, grade-gate 변별 복원). ① observe-ctx TF 스레딩 — `_build_decision_context(trade_style="")` 시그니처+호출부+observe build_zone_scenario(:880)·executor.py:844 가 실 trade_style 전달(DAY/SWING zs_*·Position metadata scalp-TF 오염 제거). ② `GradedZone.density` property(=family_density) — compute_expected_net_r zone_density silent-0 차단(entry_quality 무수정). 테스트 +6(scenario_fire score 4·sr_levels density 1·corrupt 1). 회귀 5103. **Codex high S0/S1=0**(S2 fail-safe 음수/비숫자 강건화 적용·S3 주석 교정). ⚠️추적: threshold_resolver 가 'day'→'scalp' graceful fallback(crash 아님), DAY 전용 grade_min 미정의=재설계 P1 TBD(별도).
 - **B3c — 2차소비자 마이그레이션** (다음): btc_multitf/entry_quality room/approach/exit_depth/support_dip·support_resistance_gate 를 sr_levels 로(parity 회귀).
 - **B4 ✅(2026-06-14)** 대시보드 S/R 단일 SSOT 통일 — `_build_decision_context` 의 observe ctx(per-TF sr_15m/1h/4h·near_*=zone_*_price·zone_*_dist_atr/density/families·major_*·position_in_range·eqr_*·tp_*)를 구식 `_nearest_sr`(micro-pivot, 삭제)·`build_zone_map`(전TF 병합) → **sr_levels**(`build_sr_map` 1회 + `select_directional_sr`). **신설 `select_directional_sr`**(표시/room용 방향성: 지지=center<mark·저항=center>mark, id-dedup) — select_style_sr(straddle 양쪽=진입 zone 대기)가 표시에 쓰일 때 만들던 **역전(지지>현재가/저항<현재가)·겹침**(대표님 원 불만 재현) 차단(smoke 검증). compute_expected_net_r/compute_tp_structure_fit 는 StyleSR duck-type 재사용(수식 무변경). `_nearest_sr` dead 제거. **observe(진입 소비자 0 grep 검증 — gate/thesis/executor/sizing 미사용, byte-identical 진입)**. 테스트 +4(directional/density). 회귀 5105. **Codex high S0/S1=0**(S2: 미커밋 배송리스크·center==mark 경계 observe 라벨). 봇 재시작 시 대시보드 반영.
-- **B5 — 아키텍처 정리**(§4, 대표님 정책 승인 2026-06-15) — Codex xhigh 사전분석(thread 019ec6c5) 완료, 순서 확정.
-  외부백업 ✅ `~/CRYPTO_PROJECT_legacy_backup/2026-06-15_entry_core_b5/`(6파일). **S0/S1=0**(실거래누수·kill/risk 우회 없음; zone-entry=execute_signal full-gate 유지). 삭제 순서:
-  1. btc_multitf_state.py:174 build_zone_map → sr_levels(build_sr_map+select_directional_sr) 마이그레이션(마지막 런타임 소비자).
-  2. is_scenario_entry/execute_enabled 내부만 `True` 하드와이어(함수명 유지=호출부 파손 최소).
-  3. 즉시진입 3블록 삭제(main.py:282-291·bot.py:3516-3530·bot.py:3836-3848, 전부 is_zone_style skip=zone서 dead) + is_zone_style import 제거.
-  4. trading_style.py + .env(CRYPTO_TRADING_STYLE·SCENARIO_ENTRY/EXECUTE) 제거 + OFF-계약 테스트 갱신(test_scenario_queue:34/153·test_bot_scenario_pass:15·test_zone_scenario:309).
-  5. confluence_zone_map.py + test_confluence_zone_map.py 삭제(grep 참조 0 확인 후). _nearest_sr 이미 삭제(B4).
-  - ⚠️ **B5는 라이브 행동변경 아님**(zone 이 이미 .env 유일 경로, legacy 는 dead) — dead 레거시 + rollback 토글 제거. codex_required 최종 /codex-safety.
-- ⚠️ **B5 부분구현 → REVERT(2026-06-15)**: B5 착수 중 *치명적 선재결함* 발견 → green(B1~B4) 복원 후 대표님 판단 대기. (btc_multitf 마이그레이션·flag 하드와이어·즉시진입 3블록 삭제까지 했다가 전부 revert. 외부백업은 보존.)
+- **B5 ✅(2026-06-15) — 아키텍처 정리·단일 알고리즘 하드와이어**(§4, 대표님 정책 승인). 외부백업 ✅ `~/CRYPTO_PROJECT_legacy_backup/2026-06-15_entry_core_b5/`(6파일). 실행:
+  1. btc_multitf_state.py build_zone_map → sr_levels(build_sr_map+select_directional_sr, 1h/4h/1d, TF-correct ATR 거리) 마이그레이션(마지막 런타임 소비자).
+  2. is_scenario_entry/execute_enabled 내부만 `True` 하드와이어 + `_env_flag`/`_zone_style` 헬퍼 삭제(함수명 유지=호출부 계약 보존).
+  3. 즉시진입 3블록 삭제(main.py run_once·bot.py 스캔루프·bot.py WS-scalp) → 스캔/관측은 유지, 진입은 scenario watcher 단일화.
+  4. trading_style.py + .env(CRYPTO_TRADING_STYLE·SCENARIO_ENTRY/EXECUTE) 제거 + OFF-계약 테스트 6종 갱신/제거.
+  5. confluence_zone_map.py + test_confluence_zone_map.py 삭제(참조 0 확인).
+  - **parity 수정(Codex S2 → 적용)**: ① _fire_fn 에 Kelly R-history(`pnl_r_history`) 공급 복원 — 미공급 시 Half-Kelly 영구 static fallback(S1 사이징 회귀) 차단. engine_name="ZoneScenario"(학습분리 by-design)로 조회=설계정합. ② _fire_fn 에 텔레그램 진입알림 복원 — zone 진입 silent fire 회귀 보강(broker SSOT position 표시, fail-soft).
+  - **dead-code 정리(0-C)**: main.py(`Executor`/`RiskContext` import·`executor`·`entry_notifier`·`_session_ctx`·`notifier` 파라미터), bot.py(`_kelly_r_history` 즉시경로·`_send_ws_entry_alert` 함수·WS consumer의 `RiskContext`/`risk_engine`/`executor`/`notifier`/`bot_ref` locals).
+  - **Codex xhigh 2패스 S0/S1=0**(thread 019ec729): S1#1(Kelly engine_name)·S1#2(scan-gate bypass) 둘 다 rejected — 전자=ZoneScenario 학습분리 설계정합, 후자=enqueue 가 게이트 상류라 zone 진입은 원래부터 미적용(B5 신규회귀 아님=선재 갭). _state_lock deadlock·None·double-send 무이슈 confirm. **S0/S1 UNRESOLVED: NONE.** 회귀 5097.
+  - ⚠️ **라이브 행동변경 아님**(zone 이 이미 .env 유일 경로, legacy 는 dead) — dead 레거시 + rollback 토글 제거 + parity 보강. 봇 재시작 시 발효.
+  - **알려진 갭(후속, B5 범위 밖)**: ① WS-scalp 는 scenario enqueue 경로 없음 → 신규 진입 미발화(신호평가·관측은 지속, LLM entry-param 변환은 미실행이라 낭비) → WS→enqueue 배선 or 비활성 결정 필요. ② IMP-122 entry_params 링크 fire 경로 부재(decision_ts 가 scan 에서 consume → scenario carry 스레딩 필요). ③ enqueue 가 `CRYPTO_ENTRY_DECISION_LOG_ENABLED`(로깅 플래그) 뒤 결합 — default ON 이라 라이브 정상이나 디커플 권장.
 
 ## ⛔ B5C — 단일 알고리즘 *완성* 키스톤 (B5 삭제보다 우선, 2026-06-15 발견·검증)
 **zone-entry(단일 알고리즘)가 scan-loop 진입 파이프라인을 통째 우회한다 — 현재 라이브(zone-style)부터 선재결함.**

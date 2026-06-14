@@ -12,18 +12,11 @@ def _snap(sym, mark):
     return types.SimpleNamespace(symbol=sym, mark_price=mark)
 
 
-def test_off_noop(monkeypatch):
-    # CONTRACT ①: CRYPTO_SCENARIO_ENTRY_ENABLED unset → evaluate 호출 0, return 0
-    monkeypatch.delenv("CRYPTO_SCENARIO_ENTRY_ENABLED", raising=False)
-    called = []
-    monkeypatch.setattr(sq, "evaluate_scenario_pass", lambda *a, **k: called.append(1) or [])
-    assert bot._maybe_scenario_pass([_snap("BTCUSDT", 100.0)], None) == 0
-    assert called == []   # entry disabled → evaluate 미호출
+# [B5 제거] test_off_noop — CRYPTO_SCENARIO_ENTRY_ENABLED OFF 계약은 zone-entry 단일 알고리즘화로
+# 폐기(is_scenario_entry_enabled 항상 True 하드와이어). OFF 상태 없음.
 
-
-def test_passes_fire_fn_none(monkeypatch):
-    # CONTRACT ②: observe — evaluate_scenario_pass 에 fire_fn=None 전달(실발주 0)
-    monkeypatch.setattr(sq, "is_scenario_entry_enabled", lambda: True)
+def test_passes_fire_fn_provided(monkeypatch):
+    # B5: zone-entry 단일 알고리즘 — execute 항상 활성 → evaluate_scenario_pass 에 fire_fn(클로저) 전달.
     captured = {}
 
     def _stub(mark_fn, *a, **k):
@@ -34,8 +27,8 @@ def test_passes_fire_fn_none(monkeypatch):
     monkeypatch.setattr(sq, "evaluate_scenario_pass", _stub)
     n = bot._maybe_scenario_pass([_snap("BTCUSDT", 100.0)], None)
     assert n == 1
-    assert captured["fire_fn"] is None    # 실발주 경로 비활성(observe)
-    assert captured["mark"] == 100.0      # snapshot.mark_price 전달
+    assert captured["fire_fn"] is not None   # execute 항상 활성 → fire_fn 제공(실발주 경로)
+    assert captured["mark"] == 100.0         # snapshot.mark_price 전달
 
 
 def test_fail_soft(monkeypatch):

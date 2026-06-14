@@ -319,26 +319,8 @@ def _sync_position_state_from_broker(
         return False
 
 
-def _send_ws_entry_alert(
-    *,
-    notifier: Any,
-    bot_ref: Any,
-    settings: Any,
-    signal: Any,
-    report: Any,
-    fallback_message: str,
-    position: Any = None,
-) -> bool:
-    """Send WS entry alert through the same notifier contract as scan entries."""
-    if notifier is not None and hasattr(notifier, "send_entry_alert"):
-        mode = getattr(settings, "mode", "binance_virtual")
-        # Track C fix (2026-06-01): broker position SSOT 전달 (변환 후 SL/TP 표시).
-        notifier.send_entry_alert(signal, report, mode=mode, position=position)
-        return True
-    if bot_ref is not None and hasattr(bot_ref, "send"):
-        bot_ref.send(fallback_message)
-        return True
-    return False
+# [B5 제거] _send_ws_entry_alert — WS-scalp 즉시진입 폐기로 호출부 0(dead). zone 진입 알림은
+# _fire_fn 의 notifier.send_entry_alert 가 담당.
 
 
 def _apply_persona_router_to_signal(
@@ -982,8 +964,8 @@ def _maybe_scenario_pass(snapshots: List[Any], settings: Any, *, bias: Any = Non
     journal 만(주문 0)**. evaluate_scenario_pass 가 transition 을 scenario_transitions.jsonl 에
     self-journal 하므로 여기선 요약 로그만(SSOT 단일 journal). cohort(reach/abort) 는 analyzer 가 산출.
 
-    fail-soft: 어떤 실패도 스캔 흐름 무영향. default OFF(CRYPTO_SCENARIO_ENTRY_ENABLED=0) 시 no-op.
-    Returns: 이번 pass 의 전이 수. fire_fn=None → 실발주 0(P5 에서만 executor.execute_signal 주입).
+    fail-soft: 어떤 실패도 스캔 흐름 무영향. B5(단일 알고리즘): 방식 토글 폐기 → is_scenario_entry_enabled()
+    항상 True(no-op 상태 없음). Returns: 이번 pass 의 전이 수. fire_fn 은 zone-entry 에서 항상 제공(실발주 경로).
     """
     try:
         from engine.execution.scenario_queue import (
@@ -1000,10 +982,10 @@ def _maybe_scenario_pass(snapshots: List[Any], settings: Any, *, bias: Any = Non
                 marks[sym] = float(mp)
             if sym:
                 snaps[sym] = s
-        # Phase 6 (2026-06-13 재설계): P5 실발주 — CRYPTO_SCENARIO_EXECUTE_ENABLED 켜지면 가격이 zone
-        # 좌표(enter1/enter2)로 *돌아왔을 때* MARKET 진입(born_pct 97% 근본치료 = 끝물 추격 아님).
+        # Phase 6 (2026-06-13 재설계) → B5 단일화: P5 실발주 — 가격이 zone 좌표(enter1/enter2)로
+        # *돌아왔을 때* MARKET 진입(born_pct 97% 근본치료 = 끝물 추격 아님).
         # ⚠️ executor.execute_signal **full-gate 경유**(kill/duplicate/fee_edge/SEQ/risk) — risk_submit
-        # 직행 금지. broker=paper/binance_virtual(mainnet 누수 0). default OFF=fire_fn=None=observe(주문 0).
+        # 직행 금지. broker=paper/binance_virtual(mainnet 누수 0). is_scenario_execute_enabled() 항상 True.
         from engine.execution.scenario_queue import is_scenario_execute_enabled
         _fire_fn = None
         if is_scenario_execute_enabled():
@@ -1126,8 +1108,21 @@ def _maybe_scenario_pass(snapshots: List[Any], settings: Any, *, bias: Any = Non
                         daily_pnl=_cu.get("daily_pnl", 0.0),
                         consecutive_losses=_cu.get("consecutive_losses", 0),
                     )
+                    # B5(IMP-051 보존): 즉시진입 폐기 후 단일 fire 경로도 엔진별 R배수 이력을 공급해야
+                    # Half-Kelly 동적 사이징이 산다(미공급 시 compute_kelly_size fallback=static base). fail-soft.
+                    _kelly_hist = None
+                    try:
+                        with _state_lock:
+                            _tl = _state.trade_logger
+                        if _tl is not None and getattr(_sig, "engine_name", None):
+                            _kelly_hist = _tl.get_pnl_r_history_by_signal(
+                                _sig.engine_name, limit=200) or None
+                    except Exception as _kexc:  # noqa: BLE001 — Kelly 이력 실패 시 fallback(static)
+                        logger.debug("[scenario_fire] Kelly R-history fetch failed %s: %s",
+                                     _sig.symbol, _kexc)
                     _rep = _exec.execute_signal(
-                        _sig, _ctx, bias=bias, session=session, snapshot=_snap)
+                        _sig, _ctx, bias=bias, session=session, snapshot=_snap,
+                        pnl_r_history=_kelly_hist)
                     _status = getattr(_rep, "status", "") or "unknown"
                     logger.info("[scenario_fire] %s %s %s @ %.6f → %s",
                                 _sig.symbol, _sig.side, leg, float(mark), _status)
@@ -1145,6 +1140,18 @@ def _maybe_scenario_pass(snapshots: List[Any], settings: Any, *, bias: Any = Non
                         except Exception as _bk_exc:  # noqa: BLE001 — bookkeeping 실패는 체결 무영향
                             logger.debug("[scenario_fire] post-fill bookkeeping skip %s: %s",
                                          _sig.symbol, _bk_exc)
+                        # B5(Codex S2): 즉시진입 폐기로 빠졌던 텔레그램 진입알림 복원 — zone 진입이 silent
+                        # fire 되던 라이브 회귀 보강. broker position SSOT(변환 후 SL/TP)로 표시. fail-soft.
+                        try:
+                            _ntf = _state.notifier
+                            if _ntf is not None and hasattr(_ntf, "send_entry_alert"):
+                                _entry_pos = _brk.positions.get(_sig.symbol) if _brk is not None else None
+                                _ntf.send_entry_alert(
+                                    _sig, _rep, mode=getattr(settings, "mode", ""),
+                                    position=_entry_pos)
+                        except Exception as _na_exc:  # noqa: BLE001 — 알림 실패는 체결 무영향
+                            logger.debug("[scenario_fire] entry alert skip %s: %s",
+                                         _sig.symbol, _na_exc)
                     return _status
                 except Exception as _f_exc:  # noqa: BLE001 — fire 실패 흡수(state 이미 커밋, 안전방향)
                     logger.warning("[scenario_fire] %s %s fire fail: %s",
@@ -3146,18 +3153,7 @@ def _run_scan_once_impl() -> Optional[str]:
             consecutive_losses=ctx_update.get("consecutive_losses", 0),
         )
 
-        # IMP-051: trade_logger → Kelly 피드백 루프
-        # 엔진별 실제 R배수 이력을 executor에 전달 → Half Kelly 동적 sizing 활성화
-        _kelly_r_history = None
-        try:
-            with _state_lock:
-                _tl = _state.trade_logger
-            if _tl is not None and signal.engine_name:
-                _kelly_r_history = _tl.get_pnl_r_history_by_signal(
-                    signal.engine_name, limit=200
-                ) or None
-        except Exception as _kelly_exc:  # noqa: BLE001
-            logger.debug("[IMP-051] Kelly R-history fetch failed: %s", _kelly_exc)
+        # IMP-051 Kelly R-history fetch 는 B5 에서 fire 경로(_fire_fn)로 이동 — 즉시진입 폐기로 여기선 불필요.
 
         # IMP-054: Deribit 스큐 score 보정 (BTC 기준 전체 심볼 공통 적용)
         # graceful degradation — 실패 시 score 변경 없음
@@ -3539,79 +3535,13 @@ def _run_scan_once_impl() -> Optional[str]:
                 signal.symbol,
             )
 
-        # Phase 6 overhaul (2026-06-13, 대표님 시스템 갈아엎기): zone-style 이면 *즉시진입 경로 OFF* —
-        # 진입은 scenario watcher 가 가격이 zone 좌표(enter1/enter2) 도달 시 발주(born_pct 97% 끝물진입
-        # 근본치료). scenario enqueue 는 build_entry_decision(상류)에서 이미 됨. 즉시 execute_signal 을
-        # skip 해 **이중진입(즉시+zone) 중복 제거** — 옛 스타일을 새 스타일로 *교체*(병렬 아님).
-        from engine.execution.trading_style import is_zone_style as _is_zone_style
-        if _is_zone_style():
-            logger.info("[zone-style] %s 즉시진입 skip → scenario 큐(zone 도달 시 진입)", signal.symbol)
-            _consume_entry_param_decision(signal.symbol)  # Codex S2: stale entry-param decision 정리
-            continue
-
-        report = executor.execute_signal(
-            signal, context,
-            bias=daily_bias_report,
-            session=session,
-            snapshot=_persona_snap,
-            pnl_r_history=_kelly_r_history,
-        )
-        _entry_param_decision_ts = _consume_entry_param_decision(signal.symbol)
-
-        if report.status in {"filled", "partially_filled"}:
-            with _state_lock:
-                _state.execution_count += 1
-                _position_store = _state.position_store
-            # Freq-kill: record trade and auto-block if same symbol fires too often
-            from engine.risk.kill_switch import check_freq_kill
-            order_side = "BUY" if signal.side == "long" else "SELL"
-            check_freq_kill(signal.symbol, order_side)
-            # IMP-122 (2026-05-26): broker fill → entry_params decision 인과 매칭
-            # link (separate journal). 시간 윈도우 추측이 아니라 explicit ID 매칭.
-            try:
-                _trade_id = getattr(report, "trade_log_id", None)
-                if _trade_id and _entry_param_decision_ts:
-                    from engine.ai_native.entry_parameter_policy import (
-                        link_entry_params_to_trade as _link_ep,
-                    )
-                    _link_ep(
-                        signal.symbol,
-                        str(_trade_id),
-                        decision_ts=_entry_param_decision_ts,
-                    )
-                else:
-                    logger.debug(
-                        "[IMP-122] entry_params link skipped %s: missing_trade_log_id_or_decision_ts",
-                        signal.symbol,
-                    )
-            except Exception as _link_exc:  # noqa: BLE001
-                logger.debug(
-                    "[IMP-122] entry_params link skipped %s: %s",
-                    signal.symbol, _link_exc,
-                )
-            _upsert_position_state_from_broker(
-                position_store=_position_store,
-                broker=broker,
-                signal=signal,
-            )
-            # Track C fix (2026-06-01): broker position SSOT 로 진입 알림 표시.
-            # executor 내부 structural_stop/stop_floor 변환 후 값을 broker 가 저장 →
-            # 원본 signal(변환 전) 대신 broker 값으로 알림 = /positions 와 일치.
-            _entry_pos = broker.positions.get(signal.symbol) if broker is not None else None
-            if notifier:
-                notifier.send_entry_alert(
-                    signal, report, mode=settings.mode, position=_entry_pos,
-                )
-            _fs_entry = getattr(_entry_pos, "entry_price", None) or signal.entry_price
-            _fs_sl = getattr(_entry_pos, "stop_loss", None)
-            if _fs_sl is None:
-                _fs_sl = signal.stop_loss
-            side_emoji = "🟢" if signal.side == "long" else "🔴"
-            filled_summaries.append(
-                f"{side_emoji} <b>{signal.symbol} {signal.side.upper()} 체결</b>\n"
-                f"진입: <code>{_fs_entry:,.4f}</code> | "
-                f"SL: <code>{_fs_sl:,.4f}</code>"
-            )
+        # B5(2026-06-15): zone-entry 단일 알고리즘 — 즉시진입(legacy execute_signal) 폐기. 진입 enqueue 는
+        # 상류 build_entry_decision 에서 이미 됨 → scenario watcher 가 가격이 zone 좌표(enter1/enter2) 도달
+        # 시 _fire_fn 으로 발주(born_pct 끝물진입 근본치료). 체결 알림·freq_kill·position_store 갱신·
+        # entry_params 링크는 fire 경로(_fire_fn post-fill bookkeeping)가 담당. 여기선 stale entry-param
+        # decision 정리만. CRYPTO_TRADING_STYLE 토글 폐기(대표님 단일 알고리즘 지시).
+        _consume_entry_param_decision(signal.symbol)
+        continue
 
     return "\n\n".join(filled_summaries) if filled_summaries else None
 
@@ -3627,7 +3557,6 @@ def _ws_kline_consumer() -> None:
     from engine.signal.multi_tf import Scalp1mSignalEngine, Scalp3mSignalEngine
     from engine.signal.multi_tf.scalp_1m_alma_signal import Scalp1mAlmaSignalEngine
     from engine.signal.multi_tf_confluence import combine_multi_tf_signals
-    from engine.risk.risk_engine import RiskContext
     from engine.signal.grade import classify_grade
 
     scalp1m = Scalp1mSignalEngine()
@@ -3641,11 +3570,7 @@ def _ws_kline_consumer() -> None:
             kq = _state.ws_kline_queue
             buf = _state.ws_candle_buffer
             settings = _state.settings
-            broker = _state.broker
-            risk_engine = _state.risk_engine
-            executor = _state.executor
-            notifier = _state.notifier
-            bot_ref = _state.bot
+            broker = _state.broker   # B5: orphan 탐지에만 사용(WS-scalp 즉시진입 폐기 → risk/executor/notifier 불요)
         if shutdown:
             logger.info("WS kline consumer exiting")
             return
@@ -3842,101 +3767,11 @@ def _ws_kline_consumer() -> None:
         except Exception as _ws_aux_exc:  # noqa: BLE001 — observe-only: 실패해도 진입 무영향
             logger.debug("[WS-SCALP] aux-gate observe failed (ignored): %s", _ws_aux_exc)
 
-        # 리스크 컨텍스트 + 실행
-        if executor is None or broker is None or risk_engine is None:
-            continue
-        try:
-            # IMP-365 [S1] (Codex F1): WS 진입도 daily_pnl/consecutive_losses 를 채워
-            # loss-limit gate 우회 방지 (scan 경로와 동일). IMP-364: 전 포지션 mark 보강.
-            _ws_ctx_update = risk_engine.get_risk_context_update()
-            _ws_marks = _build_entry_mark_prices(
-                broker, {symbol.upper(): ws_snap.mark_price}
-            )
-            ctx = RiskContext(
-                equity=broker.cash_balance,
-                open_positions=broker.positions,
-                mark_prices=_ws_marks,
-                daily_pnl=_ws_ctx_update.get("daily_pnl", 0.0),
-                consecutive_losses=_ws_ctx_update.get("consecutive_losses", 0),
-            )
-            # Phase 6 overhaul: zone-style 면 WS-scalp 즉시진입도 OFF(진입 단일화=zone watcher).
-            from engine.execution.trading_style import is_zone_style as _is_zone_ws
-            if _is_zone_ws():
-                logger.info("[zone-style] WS-scalp %s 즉시진입 skip(진입은 zone watcher)", symbol)
-                _consume_entry_param_decision(symbol)
-                continue
-            # R4-3 (2026-06-13 분석): 이 즉시 WS-scalp 경로는 snapshot 미전달이라 snapshot-의존
-            # 품질게이트(over_extension·setup_quality cond·S/R·reversal)가 skip된다(의도적 fast-path
-            # latency tradeoff — ws_snap 은 candle 미포함, 풀 snapshot 빌드는 fast-path 무력화).
-            # ⚠️ 라이브 zone-style(CRYPTO_TRADING_STYLE=zone)에선 위에서 skip되어 도달 불가(dead) →
-            # 라이브 진입은 zone fire(snapshot ✓)·scan(snapshot ✓)만 = 전 진입경로 게이트 커버. 본
-            # 갭은 legacy-style 한정. kill/duplicate/fee/risk 핵심게이트는 snapshot 무관하게 항상 적용.
-            report = executor.execute_signal(signal, ctx)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[WS-SCALP] execute failed %s: %s", symbol, exc)
-            _consume_entry_param_decision(symbol)
-            continue
-        _entry_param_decision_ts_ws = _consume_entry_param_decision(symbol)
-
-        if report.status not in {"filled", "partially_filled"}:
-            logger.info("[WS-SCALP] %s not filled: %s", symbol, report.status)
-            continue
-
-        # IMP-122 (2026-05-26): WS-SCALP filled → entry_params link.
-        try:
-            _trade_id_ws = getattr(report, "trade_log_id", None)
-            if _trade_id_ws and _entry_param_decision_ts_ws:
-                from engine.ai_native.entry_parameter_policy import (
-                    link_entry_params_to_trade as _link_ep_ws,
-                )
-                _link_ep_ws(
-                    symbol,
-                    str(_trade_id_ws),
-                    decision_ts=_entry_param_decision_ts_ws,
-                )
-            else:
-                logger.debug(
-                    "[WS-SCALP][IMP-122] link skipped %s: missing_trade_log_id_or_decision_ts",
-                    symbol,
-                )
-        except Exception as _link_exc_ws:  # noqa: BLE001
-            logger.debug("[WS-SCALP][IMP-122] link skipped %s: %s", symbol, _link_exc_ws)
-
-        # Telegram 알림 + restart/audit state 동기화.
-        with _state_lock:
-            _state.execution_count += 1
-            position_store = _state.position_store
-        _upsert_position_state_from_broker(
-            position_store=position_store,
-            broker=broker,
-            signal=signal,
-            log_prefix="[WS-SCALP] PositionStateStore",
-        )
-        # Track C fix (2026-06-01): broker position SSOT (변환 후 SL/TP) 로 알림 표시.
-        _ws_entry_pos = broker.positions.get(signal.symbol) if broker is not None else None
-        _ws_entry = getattr(_ws_entry_pos, "entry_price", None) or signal.entry_price
-        _ws_sl = getattr(_ws_entry_pos, "stop_loss", None)
-        if _ws_sl is None:
-            _ws_sl = signal.stop_loss
-        side_emoji = "🟢" if signal.side == "long" else "🔴"
-        msg = (
-            f"{side_emoji} <b>[WS] {signal.symbol} {signal.side.upper()} 체결</b>\n"
-            f"진입: <code>{_ws_entry:,.4f}</code> | "
-            f"SL: <code>{_ws_sl:,.4f}</code>\n"
-            f"<i>score={signal.analysis_score} [{signal.engine_name}]</i>"
-        )
-        try:
-            _send_ws_entry_alert(
-                notifier=notifier,
-                bot_ref=bot_ref,
-                settings=settings,
-                signal=signal,
-                report=report,
-                fallback_message=msg,
-                position=_ws_entry_pos,
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[WS-SCALP] notify failed: %s", exc)
+        # B5(2026-06-15): zone-entry 단일 알고리즘 — WS-scalp 즉시진입(legacy execute) 폐기. WS-scalp 는
+        # scenario enqueue 경로가 없어 zone-only 에선 미발화(차기 zone 통합 시 enqueue 배선). 위 observe
+        # 게이트(reversal/SR/aux)는 무편향 관측 위해 유지(신호평가는 계속). CRYPTO_TRADING_STYLE 토글 폐기.
+        _consume_entry_param_decision(symbol)
+        continue
 
 
 def _heartbeat_loop(interval_seconds: int) -> None:

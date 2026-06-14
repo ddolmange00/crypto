@@ -124,49 +124,6 @@ def test_ws_kline_consumer_registers_alma_scalp_engine():
     assert "sig_alma = scalp_alma.evaluate(ws_snap)" in source
 
 
-def test_ws_kline_consumer_uses_persona_router_before_execution():
-    source = inspect.getsource(bot._ws_kline_consumer)
-
-    router_idx = source.index("_apply_persona_router_to_signal")
-    execute_idx = source.index("executor.execute_signal")
-    assert router_idx < execute_idx
-
-
-def test_ws_kline_consumer_uses_llm_entry_params_before_execution():
-    source = inspect.getsource(bot._ws_kline_consumer)
-
-    policy_idx = source.index("_apply_llm_entry_parameters_to_signal")
-    execute_idx = source.index("executor.execute_signal")
-    assert policy_idx < execute_idx
-
-
-def test_ws_kline_consumer_applies_entry_floor_before_execution():
-    source = inspect.getsource(bot._ws_kline_consumer)
-
-    policy_idx = source.index("_apply_llm_entry_parameters_to_signal")
-    floor_idx = source.index("_apply_entry_distance_floor_to_signal")
-    execute_idx = source.index("executor.execute_signal")
-    assert policy_idx < floor_idx < execute_idx
-
-
-def test_scan_runtime_uses_llm_entry_params_after_persona_before_execution():
-    source = inspect.getsource(bot._run_scan_once_impl)
-
-    persona_idx = source.index("_apply_persona_router_to_signal")
-    addon_idx = source.index("evaluate_addon")
-    policy_idx = source.index("_apply_llm_entry_parameters_to_signal")
-    floor_idx = source.index("_apply_entry_distance_floor_to_signal")
-    execute_idx = source.index("executor.execute_signal")
-    assert persona_idx < addon_idx < policy_idx < floor_idx < execute_idx
-    assert "_entry_param_existing is None" in source
-    assert "reason=existing_position" in source
-
-
-def test_ws_kline_consumer_skips_llm_entry_params_for_existing_positions():
-    source = inspect.getsource(bot._ws_kline_consumer)
-
-    existing_idx = source.index("_ws_existing_for_entry_params")
-    policy_idx = source.index("_apply_llm_entry_parameters_to_signal")
-    execute_idx = source.index("executor.execute_signal")
-    assert existing_idx < policy_idx < execute_idx
-    assert "reason=existing_position" in source
+# [B5 제거] persona/llm/floor "before execution" 순서 테스트 5종 삭제 — 즉시진입(execute_signal)
+# 경로가 zone-entry 단일화로 폐기됨(legacy). persona/llm/floor 변환은 zone-style 에선 dead-output
+# (선재) — zone 경로 배선/제거는 별도 followup. 엔진 등록 테스트(위)는 유지.

@@ -166,21 +166,31 @@ def build_btc_multitf_state(snapshot: Any) -> Optional[BtcMultiTFState]:
         elif t == "bearish":
             align -= 1
 
-    # 구조 zone(nearest support/resistance) — build_zone_map 재사용, 실패해도 추세는 유효(None).
+    # 구조 zone(nearest support/resistance) — B5: build_zone_map 폐기, sr_levels 단일 SSOT.
+    # BTC HTF(1h/4h/1d) 구조 컨텍스트. 방향성 선택(지지<mark<저항, 역전/겹침 차단). 실패해도 추세 유효(None).
     nearest_support = nearest_resistance = None
     support_dist = resist_dist = None
     n_zones = 0
     try:
-        from engine.analysis.confluence_zone_map import build_zone_map
-        zm = build_zone_map(snapshot)
-        if zm is not None:
-            n_zones = len(zm.zones)
-            if zm.nearest_support is not None:
-                nearest_support = float(zm.nearest_support.center)
-            if zm.nearest_resistance is not None:
-                nearest_resistance = float(zm.nearest_resistance.center)
-            support_dist = zm.dist_to_support_atr()
-            resist_dist = zm.dist_to_resistance_atr()
+        from engine.analysis.sr_levels import build_sr_map, select_directional_sr
+        _btf = ("1h", "4h", "1d")
+        srmap = build_sr_map(snapshot, tfs=_btf)
+        if srmap is not None and srmap.by_tf and float(mark) > 0:
+            n_zones = sum(len(t.supports) + len(t.resistances) for t in srmap.by_tf.values())
+            _d = select_directional_sr(srmap, _btf, float(mark))
+
+            def _atr_of(_z):
+                _t = srmap.by_tf.get(getattr(_z, "tf", "")) if _z is not None else None
+                _a = float(_t.atr) if _t is not None else 0.0
+                return _a if _a > 0 else 0.0
+            if _d.nearest_support is not None:
+                nearest_support = float(_d.nearest_support.center)
+                _sa = _atr_of(_d.nearest_support)
+                support_dist = round((float(mark) - nearest_support) / _sa, 3) if _sa > 0 else None
+            if _d.nearest_resistance is not None:
+                nearest_resistance = float(_d.nearest_resistance.center)
+                _ra = _atr_of(_d.nearest_resistance)
+                resist_dist = round((nearest_resistance - float(mark)) / _ra, 3) if _ra > 0 else None
     except Exception:  # noqa: BLE001 — zone 실패해도 추세 state 는 유효
         pass
 

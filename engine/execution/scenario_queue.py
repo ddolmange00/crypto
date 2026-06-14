@@ -19,10 +19,11 @@ APPROACH_CONFIRM→ENTER_1→ENTER_2→MANAGE / ABORT)와 진입 zone 절대좌�
 ⚠️ 임계(k·ttl·runaway_k·leg2_window)는 **placeholder(env)** — 라이브 분포(2차체결률·놓침률) 관측 전
 값 확정 불가(0-A 하드코딩 금지). enter1/enter2/sl/tp 는 *B2 zone band 경계*(P1 planner 산출, ATR배수 아님).
 
-Rollback(정직 — deep-review S3 교정): legacy style(CRYPTO_TRADING_STYLE 미설정/legacy)에서만
-`CRYPTO_SCENARIO_ENTRY_ENABLED=0` → enqueue/evaluate no-op. ⚠️ **zone style(CRYPTO_TRADING_STYLE=zone,
-현재 .env)에선 is_scenario_entry/execute_enabled 가 _zone_style 과 OR 결합돼 항상 True** → 이 플래그로
-끌 수 없다(방식 고정; OR-coupling 제거는 Phase0 레거시정리에서). 실발주는 추가로 fire_fn 제공 시에만.
+방식 토글 폐기(B5, 대표님 단일 알고리즘 지시): 즉발 진입 경로·CRYPTO_TRADING_STYLE/
+CRYPTO_SCENARIO_ENTRY_ENABLED/CRYPTO_SCENARIO_EXECUTE_ENABLED 플래그를 전부 삭제하고 zone-entry 를
+유일 진입 알고리즘으로 하드와이어했다. is_scenario_entry_enabled()/is_scenario_execute_enabled() 는
+호출부 계약 유지를 위해 함수명만 남기고 항상 True 반환(켜고 끄는 토글 아님). 실발주는 추가로
+fire_fn 제공 시에만(scan-pass=enqueue / watcher-pass=fire 의 2-pass 구조는 불변).
 """
 from __future__ import annotations
 
@@ -84,13 +85,6 @@ def _cross_process_lock():
                 fh.close()
 
 
-def _env_flag(name: str, default: bool) -> bool:
-    raw = os.getenv(name)
-    if raw is None or raw == "":
-        return default
-    return raw.strip().lower() not in ("0", "false", "no", "off")
-
-
 def _env_float(name: str, default: float) -> float:
     raw = os.getenv(name)
     if raw is None or raw == "":
@@ -102,25 +96,16 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
-def _zone_style() -> bool:
-    """매매 스타일 마스터(CRYPTO_TRADING_STYLE=zone)면 scenario 진입을 함의. fail-soft."""
-    try:
-        from engine.execution.trading_style import is_zone_style
-        return is_zone_style()
-    except Exception:  # noqa: BLE001
-        return False
-
-
 def is_scenario_entry_enabled() -> bool:
-    """scan-pass enqueue + watcher evaluate 활성. default OFF(byte-identical).
-    ⚠️ zone-style(CRYPTO_TRADING_STYLE=zone) 면 자동 ON(스타일이 진입을 zone 으로 단일화)."""
-    return _zone_style() or _env_flag("CRYPTO_SCENARIO_ENTRY_ENABLED", False)
+    """B5(2026-06-15): zone-entry 단일 알고리즘 — scan-pass enqueue + watcher evaluate 항상 활성.
+    CRYPTO_TRADING_STYLE/SCENARIO_* 방식 토글 폐기(대표님 단일 알고리즘 지시). 함수명 유지(호출부 계약)."""
+    return True
 
 
 def is_scenario_execute_enabled() -> bool:
-    """ENTER_1/2 *실발주* 게이트(P5). default OFF. fire_fn 도 제공돼야 실발주(P0 은 둘 다 없음).
-    ⚠️ zone-style 면 자동 ON(즉시진입 경로는 bot.py 가 skip → 중복 없음)."""
-    return _zone_style() or _env_flag("CRYPTO_SCENARIO_EXECUTE_ENABLED", False)
+    """B5: ENTER_1/2 실발주 항상 활성(실제 발주는 fire_fn 제공 시 — bot.py 라이브, --once/test 는 fire_fn
+    없어 observe). 방식 토글 폐기. 함수명 유지."""
+    return True
 
 
 def _approach_k() -> float:

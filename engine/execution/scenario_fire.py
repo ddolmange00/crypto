@@ -35,7 +35,8 @@ def build_scenario_signal(rec: Dict[str, Any], leg: str, mark: float) -> Optiona
     rec: ZoneScenario dict (symbol/side/engine/structural_sl/tp/trade_style/decision_id ...).
     leg: "leg1"|"leg2" (관측·attribution 라벨). mark: 현재가(MARKET 진입가).
     SL = structural_sl(구조 너머), TP1 = tp(다음 반대 zone), TP2 = tp 너머 확장.
-    엔진명은 원본 유지(attribution 보존) — scenario 여부는 decision_id 로 scenario_transitions 와 join.
+    engine_name="ZoneScenario"(학습분리 — 아래 본문 주석), 원엔진은 source_engine 보존. scenario 여부·원엔진은
+    decision_id/source_engine 으로 scenario_transitions 와 join(per-engine cohort analyzer).
     """
     side = str(rec.get("side") or "").lower()
     if side not in ("long", "short"):

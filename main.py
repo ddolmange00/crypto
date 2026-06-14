@@ -17,10 +17,10 @@ except ImportError:
 
 from config.settings import BINANCE_VIRTUAL_MODE, Settings, load_settings
 from engine.execution.binance_virtual import BinanceFuturesVirtualBroker
-from engine.execution.executor import ExecutionReport, Executor
+from engine.execution.executor import ExecutionReport
 from engine.notify.telegram import TelegramNotifier
 from engine.review.trade_journal import TradeJournal
-from engine.risk.risk_engine import RiskContext, RiskEngine
+from engine.risk.risk_engine import RiskEngine
 from engine.scanner.market_data import LiveMarketDataClient, StaticMarketDataClient
 from engine.signal.al_brooks_second_entry_signal import AlBrooksSecondEntryEngine
 from engine.signal.breakdown_signal import BreakdownSignalEngine
@@ -164,7 +164,6 @@ def run_once(
     settings: Settings,
     execute_signals: bool = True,
     use_live: bool = False,
-    notifier: TelegramNotifier = None,
 ) -> Dict[str, Any]:
     settings.ensure_directories()
     scanner = _build_scanner(use_live)
@@ -186,7 +185,6 @@ def run_once(
     journal = TradeJournal(settings.journal_path)
 
     broker = None
-    executor = None
     risk_engine_instance = None
     if execute_signals:
         broker = BinanceFuturesVirtualBroker(settings)
@@ -206,13 +204,14 @@ def run_once(
                     "[IMP-365] risk state persistence init failed (mode=%s): %s",
                     settings.mode, _rs_exc,
                 )
-        executor = Executor(settings, broker, risk_engine_instance, journal=journal)
+        # B5(2026-06-15): --once 즉시진입 폐기 → Executor 미사용(broker/risk 는 포지션 모니터 1회 점검용 유지).
 
     snapshots = scanner.scan(settings.symbols)
     signals: List[TradeSignal] = []
+    # B5: --once 는 진입 불가(zone-entry 단일 = 라이브 watcher 전용) → executions/notifications 항상 빈 리스트
+    # (반환 dict 계약 유지용). 진입·체결 알림은 bot.py scenario fire 경로 전담.
     executions: List[ExecutionReport] = []
     notifications: List[Dict[str, Any]] = []
-    entry_notifier = notifier or TelegramNotifier(settings)
 
     _base_engines = [
         liq_recover_engine,       # 이벤트 의존, 시간 민감 — 최우선
@@ -238,13 +237,6 @@ def run_once(
     second_entry_engine.attach_inner_engines(_inner_engines)
     _engines = _base_engines + [second_entry_engine]
 
-    # 세션 컨텍스트 — run_once 진입 시 한 번만 계산 (스캔 루프와 달리 BLOCKED여도 계속 진행)
-    from engine.analysis.session_risk_schedule import get_session_context
-    try:
-        _session_ctx = get_session_context()
-    except Exception:  # noqa: BLE001
-        _session_ctx = None
-
     # Phase 2 (2026-06-13 재설계): --once 도 엔진 정비 lifecycle 을 라이브 스캔과 일관 적용
     # (engine_registry.active_subset 공용). 기본 lifecycle=parity. DISABLED_MAINTENANCE 만 제외.
     from engine.signal.engine_registry import active_subset
@@ -268,43 +260,10 @@ def run_once(
 
         signals.append(signal)
 
-        if executor is None or broker is None:
-            continue
-
-        ctx_update = risk_engine_instance.get_risk_context_update() if risk_engine_instance is not None else {}
-        context = RiskContext(
-            equity=broker.cash_balance,
-            open_positions=broker.positions,
-            mark_prices={snapshot.symbol: snapshot.mark_price},
-            daily_pnl=ctx_update.get("daily_pnl", 0.0),
-            consecutive_losses=ctx_update.get("consecutive_losses", 0),
-        )
-        # Phase 6 overhaul (Codex S1): zone-style 면 --once 도 즉시진입 OFF(진입 단일화=zone). bot 과 일관.
-        from engine.execution.trading_style import is_zone_style as _is_zone_once
-        if _is_zone_once():
-            print(f"[zone-style] {signal.symbol} 즉시진입 skip(--once) → zone watcher 경유 진입")
-            continue
-        # R4-4 (2026-06-13 분석): --once 는 snapshot 전달(= 전 품질게이트 적용)·zone-style 존중·
-        # 손실한도 복원(IMP-365)·엔진 lifecycle/shadow 일관 → executor 핵심+품질게이트 parity 확보.
-        # 잔여 차이 = bot.py 의 *관리루프* pre-executor transform(persona[default-off]·addon[pyramiding
-        # 기존포지션]·reverse-exit)뿐 — one-shot 진입스캔엔 무관(의도적). 안전게이트 갭 없음.
-        report = executor.execute_signal(signal, context, session=_session_ctx, snapshot=snapshot)
-        executions.append(report)
-        if report.status in {"filled", "partially_filled"}:
-            notification = entry_notifier.send_entry_alert(
-                signal,
-                report,
-                mode=settings.mode,
-            )
-            notifications.append(
-                {
-                    "symbol": signal.symbol,
-                    "status": report.status,
-                    "sent": notification.sent,
-                    "skipped": notification.skipped,
-                    "reason": notification.reason,
-                }
-            )
+        # B5(2026-06-15): zone-entry 단일 알고리즘 — --once 즉시진입(legacy) 폐기. 진입은 라이브 봇
+        # (bot.py)의 scenario watcher 가 가격이 zone 좌표 도달 시 발주하므로, watcher 루프 없는 one-shot
+        # --once 는 진입 불가 = 스캔·신호·관측 전용(아래 포지션 모니터 1회 점검은 유지). CRYPTO_TRADING_STYLE
+        # 토글 폐기(대표님 단일 알고리즘 지시).
 
     # 포지션 모니터: 체결 직후 SL/TP 조건을 한 번 점검한다
     monitor_actions: List[str] = []

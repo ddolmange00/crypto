@@ -45,30 +45,8 @@ def test_entry_position_state_upsert_uses_broker_ssot(tmp_path):
     assert record.take_profit_2 == 86.04
 
 
-def test_ws_entry_alert_uses_entry_notifier_contract():
-    calls = []
-
-    class Notifier:
-        # Track C: contract 에 position 추가 (broker SSOT 표시용, optional).
-        def send_entry_alert(self, signal, report, *, mode, position=None):
-            calls.append((signal.symbol, report.status, mode, position))
-
-    signal = SimpleNamespace(symbol="SOLUSDT")
-    report = SimpleNamespace(status="filled")
-    settings = SimpleNamespace(mode="binance_virtual")
-    pos = SimpleNamespace(symbol="SOLUSDT")
-
-    assert bot._send_ws_entry_alert(
-        notifier=Notifier(),
-        bot_ref=None,
-        settings=settings,
-        signal=signal,
-        report=report,
-        fallback_message="fallback",
-        position=pos,
-    )
-
-    assert calls == [("SOLUSDT", "filled", "binance_virtual", pos)]
+# [B5 제거] test_ws_entry_alert_uses_entry_notifier_contract — _send_ws_entry_alert 함수 폐기(WS-scalp
+# 즉시진입 삭제로 dead). zone 진입 알림은 _fire_fn 의 notifier.send_entry_alert(동일 계약)가 담당.
 
 
 def test_position_state_sync_after_management_updates_remaining_qty(tmp_path):

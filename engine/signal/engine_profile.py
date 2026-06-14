@@ -1082,8 +1082,11 @@ def build_entry_decision(
         engine=chosen_engine, ts=decision_ts,
         trade_style=str(getattr(chosen_signal, "trade_style", "") or ""),
     )
-    # P1 scan-pass(ZONE_SCENARIO_OVERHAUL): scenario_entry 켜졌으면 zone 시나리오 좌표 산출+enqueue
-    # (observe — 실 execute 와 *병행* 측정, 주문 0). default OFF → no-op(byte-identical). fail-soft.
+    # P1 scan-pass(ZONE_SCENARIO_OVERHAUL) → B5 단일 알고리즘: zone 시나리오 좌표 산출+enqueue.
+    # is_scenario_entry_enabled() 항상 True(방식 토글 폐기) → 진입의 유일 큐잉 경로. fail-soft.
+    # ⚠️ 커플링: 이 호출은 build_entry_decision 안 = entry_decision_log_enabled() 게이트 뒤. 그 플래그는
+    # default ON 이라 라이브 정상이나, =0(로깅 끄기) 시 enqueue 도 같이 멎음(진입 침묵 중단). 디커플은
+    # 별도 followup(B5 범위는 레거시 삭제·단일화 — 로깅↔진입 분리는 구조 리팩터).
     try:
         from engine.analysis.zone_scenario import maybe_enqueue_scenario
         _carry = {

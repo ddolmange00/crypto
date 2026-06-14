@@ -30,13 +30,8 @@ def _mark(price):
     return lambda sym: price
 
 
-# ── default OFF byte-identical ────────────────────────────────────────────────
-def test_disabled_noop(monkeypatch, tmp_path):
-    _patch(monkeypatch, tmp_path)
-    monkeypatch.delenv("CRYPTO_SCENARIO_ENTRY_ENABLED", raising=False)  # default OFF
-    assert sq.enqueue_scenario(_scn()) is None
-    assert sq.evaluate_scenario_pass(_mark(99.0)) == []
-    assert not (tmp_path / "scenario_queue.json").exists()
+# [B5 제거] test_disabled_noop — CRYPTO_SCENARIO_ENTRY_ENABLED OFF 계약 폐기(zone-entry 단일
+# 알고리즘 = is_scenario_entry_enabled 항상 True). OFF byte-identical 상태 없음.
 
 
 # ── enqueue + dedup ───────────────────────────────────────────────────────────
@@ -150,17 +145,9 @@ def test_abort_expired_ttl(monkeypatch, tmp_path):
 
 
 # ── fire_fn observe vs execute ────────────────────────────────────────────────
-def test_observe_would_fire_no_execute(monkeypatch, tmp_path):
-    # execute OFF → ENTER 전이가 would_fire(fired=False), fire_fn 미호출
-    _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
-    monkeypatch.delenv("CRYPTO_SCENARIO_EXECUTE_ENABLED", raising=False)
-    calls = []
-    sq.enqueue_scenario(_scn())
-    sq.evaluate_scenario_pass(_mark(100.5))
-    t = sq.evaluate_scenario_pass(_mark(99.0), fire_fn=lambda r, leg, m: calls.append(leg))
-    assert t[0]["to"] == ENTER_1 and t[0]["fired"] is False
-    assert calls == []   # execute OFF → fire_fn 미호출
+# [B5 제거] test_observe_would_fire_no_execute — CRYPTO_SCENARIO_EXECUTE_ENABLED OFF 계약 폐기
+# (zone-entry 단일 = is_scenario_execute_enabled 항상 True). fire_fn=None 미제공 시 would-fire 는
+# evaluate_scenario_pass 내부 can_fire 가 여전히 처리(아래 test_execute_fires 가 ON 경로 커버).
 
 
 def test_execute_fires(monkeypatch, tmp_path):

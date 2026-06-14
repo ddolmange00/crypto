@@ -282,11 +282,11 @@ def refresh_fire_coords(rec: dict, mark: float, snapshot) -> Tuple[Optional[dict
 def maybe_enqueue_scenario(snapshot, side: str, engine: str, *,
                            decision_id: str = "", trade_style: str = "scalp",
                            carry: Optional[dict] = None):
-    """scan-pass observe hook: scenario_entry 켜졌으면 build+enqueue(실 execute 와 병행 측정).
+    """scan-pass entry hook (B5 단일 알고리즘): zone 시나리오 좌표 build+enqueue — 진입의 유일 큐잉 경로.
 
-    default OFF → 즉시 no-op(build 안 함=byte-identical). fail-soft — 스캔/매매 경로 무영향.
+    is_scenario_entry_enabled() 항상 True(방식 토글 폐기) → scn 산출되면 enqueue. fail-soft — 스캔 경로 무영향.
     carry(Phase 1.5 S2): ThesisBuilder 그룹 A 운반값(conviction/n_bases/analysis_score/regime_verdict/
-    elig/btc_thesis_aligned) — rec 에 실어 fire 까지 보존. S3 전 미소비(행동 무변경).
+    elig/btc_thesis_aligned) — rec 에 실어 fire 까지 보존(fire-시점 thesis veto 가 소비).
     """
     try:
         from engine.execution.scenario_queue import is_scenario_entry_enabled, enqueue_scenario
