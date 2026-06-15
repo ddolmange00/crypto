@@ -522,15 +522,15 @@ def _evaluate_news_entry_gate(
     *,
     now_ts: Optional[float] = None,
 ) -> tuple[bool, str]:
-    """IMP-C3: block entries when the runtime news gate has active events.
+    """News/Sentiment 안전게이트 — runtime news gate 에 활성 high-impact 이벤트면 진입 차단.
 
-    The gate is default OFF. If explicitly enabled and evaluation fails, block
-    conservatively because the operator asked for the safety gate to be active.
+    [방향 재설계 2026-06-15, 도리#6] enable 토글 폐기 — 항상 활성(news=방향무관 안전 레인).
+    평가 실패 시 보수 차단(fail-CLOSED, kill_switch 동급 — 평가불가=뉴스상태 불명=고변동 의심).
+    이벤트 0/window 밖(should_block_entry→(False,None))은 정상 통과(=fail-CLOSED 아님).
+    반환 (blocked: bool, reason: str). reason="" 이면 통과.
     """
     try:
-        from engine.risk.news_sentiment_gate import get_default_gate, is_enabled
-        if not is_enabled():
-            return False, ""
+        from engine.risk.news_sentiment_gate import get_default_gate
         blocked, event = get_default_gate().should_block_entry(
             now_ts=now_ts,
             symbol=getattr(signal, "symbol", None),
@@ -546,13 +546,9 @@ def _evaluate_news_entry_gate(
             f"symbol={symbol_part}:headline={headline}"
         )
         return True, reason
-    except Exception as exc:  # noqa: BLE001
-        enabled_raw = os.getenv("CRYPTO_NEWS_GATE_ENABLED", "0")
-        enabled = enabled_raw.strip().lower() not in ("0", "false", "no", "off", "")
-        if enabled:
-            logger.warning("[news_gate] evaluation failed; blocking entry: %s", exc)
-            return True, f"news_gate_error:{exc.__class__.__name__}"
-        return False, ""
+    except Exception as exc:  # noqa: BLE001 — 안전 레인 fail-CLOSED(평가실패=보수차단)
+        logger.warning("[news_gate] evaluation failed; blocking entry: %s", exc)
+        return True, f"news_gate_error:{exc.__class__.__name__}"
 
 
 def _log_macro_metrics(snapshots: List[Any]) -> None:
@@ -817,11 +813,11 @@ def _log_ws_aux_gate_observe(signal: Any, ws_snap: Any, settings: Any) -> None:
 
 
 def _ingest_news_gate_events_from_snapshots(snapshots: List[Any]) -> int:
-    """IMP-C3: bridge scanner social/news API output into NewsSentimentGate."""
+    """scanner social/news API output → NewsSentimentGate 적재(매 스캔).
+
+    [도리#6] enable 토글 폐기 — 항상 ingest(fire-시점 news 게이트의 데이터 선행조건)."""
     try:
-        from engine.risk.news_sentiment_gate import ingest_social_events, is_enabled
-        if not is_enabled():
-            return 0
+        from engine.risk.news_sentiment_gate import ingest_social_events
         social_events: List[dict] = []
         for snapshot in snapshots:
             social_events.extend(list(getattr(snapshot, "social_events", ()) or ()))
@@ -1076,8 +1072,9 @@ def _maybe_scenario_pass(snapshots: List[Any], settings: Any, *, bias: Any = Non
                     # 방향성(alt btc_misalign/orderflow/squeeze/funding·micro opposite-orderflow)=기록만
                     # (도리#1, soft 경로=confluence.score). reversal 면제(source_engine), fail-OPEN.
                     # ⚠️ 후속(동일 enforcement 층): SR/reversal 진입게이트(support_resistance_gate.py:33·
-                    # reversal_entry_gate.py:33)도 default observe = 도리#6 위반(별도 작업). news 게이트는
-                    # fire 경로 미커버(다음 단계, news_sentiment_gate enable+배선).
+                    # reversal_entry_gate.py:33)도 default observe = 도리#6 위반(별도 작업). news 안전게이트는
+                    # 여기(fire) 아닌 evaluate_scenario_pass 의 entry_gate_fn(pre-ENTER hold)에 배선됨
+                    # (churn 0·자연재개, 2026-06-15).
                     try:
                         from engine.execution.zone_entry_quality import evaluate_zone_aux_gates as _zaux
                         _zr = _zaux(_sig, _snap, snaps.get("BTCUSDT"))
@@ -1161,10 +1158,29 @@ def _maybe_scenario_pass(snapshots: List[Any], settings: Any, *, bias: Any = Non
                     logger.warning("[scenario_fire] %s %s fire fail: %s",
                                    rec.get("symbol"), leg, _f_exc)
                     return "error"
+        # entry_gate_fn: News/Sentiment 안전게이트(pre-ENTER hold) — window 안 high-impact 뉴스면
+        # ENTER 전이 보류(롱·숏 무관 변동성 차단, 방향 veto 아님=도리#1 안전레인). blocked-at-fire
+        # revert+retry churn 대신 보류(churn 0·자연재개/TTL만료, Codex S1 2026-06-15). 전엔진 적용
+        # (zone_aux 의 trend_follow 면제 복사 안 함 — 뉴스 패닉갭은 reversal 에 더 위험). fail-CLOSED.
+        def _news_entry_gate(rec, mark):
+            try:
+                from types import SimpleNamespace as _NS
+                _blocked, _reason = _evaluate_news_entry_gate(
+                    _NS(symbol=rec.get("symbol")), now_ts=time.time())
+            except Exception as _ng_exc:  # noqa: BLE001 — 안전 레인 fail-CLOSED(보류)
+                logger.error("[news_gate] entry_gate fail-closed %s: %s", rec.get("symbol"), _ng_exc)
+                return "news_gate_error"
+            if _blocked:
+                logger.debug("[news_gate] hold %s %s @ENTER → %s",
+                             rec.get("symbol"), rec.get("side"), _reason)
+                return _reason
+            return None
+
         # snapshot_fn: P4-observe — APPROACH 전이 시 접근 성격 계측(observe, 게이트 안 함).
         transitions = evaluate_scenario_pass(
             lambda sym: marks.get(sym), fire_fn=_fire_fn,
             snapshot_fn=lambda sym: snaps.get(sym),
+            entry_gate_fn=_news_entry_gate,
         )
         if not transitions:
             return 0

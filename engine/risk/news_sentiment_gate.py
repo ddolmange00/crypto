@@ -14,11 +14,13 @@
         - "approve", "approval", "ETF"           → impact 50  (긍정 신호도 변동성↑)
         - "delist", "bankruptcy"                 → impact 75
     4. ``should_block_entry(ts, symbol=None)`` → window 안 high-impact 이벤트 있으면 True.
-    5. 옵션 OFF 시 항상 False (게이트 비활성).
+       window 는 카테고리별 차등(_CATEGORY_WINDOW_MIN — 변동성 회복시간 논리: hack/delist=open-ended,
+       macro=point-in-time). caller 가 window_min 명시 시 그것 우선(시그니처 계약 불변).
+    5. [방향 재설계 2026-06-15, 도리#6] enable 토글 없음 — 게이트 항상 활성(데이터=항상 ingest).
+       mainnet 실거래만 차단. news=방향무관 안전 레인(롱·숏 무관 변동성 차단, 도리#1 enforce 허용).
 
-env:
-    CRYPTO_NEWS_GATE_ENABLED        (default 0)
-    CRYPTO_NEWS_BLOCK_WINDOW_MIN    (default 30)
+env (수치만 — enable 토글 아님):
+    CRYPTO_NEWS_BLOCK_WINDOW_MIN    (default 30, 카테고리 미매칭 fallback)
     CRYPTO_NEWS_MIN_IMPACT          (default 50)
 """
 from __future__ import annotations
@@ -33,12 +35,6 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
-
-
-def is_enabled() -> bool:
-    """IMP-C3: News gate 활성. default OFF (격리)."""
-    raw = os.getenv("CRYPTO_NEWS_GATE_ENABLED", "0")
-    return raw.strip().lower() not in ("0", "false", "no", "off", "")
 
 
 def _env_int(name: str, default: int) -> int:
@@ -58,6 +54,26 @@ def get_block_window_min() -> int:
 
 def get_min_impact() -> int:
     return _env_int("CRYPTO_NEWS_MIN_IMPACT", 50)
+
+
+# 카테고리별 차단 window(분) — 변동성 회복시간 *논리* 추정(데이터-게이팅 아님, 도리#2; 수치조정
+# 허용, 도리#6). point-in-time(macro/approval=발표직후 집중) vs open-ended(hack/delist=유동성
+# 영구증발, 시간~일). 미매칭 카테고리(external "social" 등)는 get_block_window_min() fallback.
+# caller 가 should_block_entry(window_min=...) 명시 시 그것이 우선(시그니처 계약 불변).
+_CATEGORY_WINDOW_MIN = {
+    "hack": 240,
+    "delist": 240,
+    "halt": 120,
+    "regulation": 120,
+    "macro": 30,
+    "approval": 30,
+}
+
+# 중복 dedup TTL(초) — 동일 normalized headline+symbol 재푸시(매 스캔 ingest)가 새 이벤트로 쌓여
+# block window 를 무한 연장하는 것 차단(특히 timestamp 누락→_coerce_event_ts 가 time.time() 으로
+# 매 스캔 달라지는 경우, Codex S2 2026-06-15 — ingest 항상-on 전환의 신뢰성 가드). 매칭 시 *최초*
+# occurrence 의 ts 보존(window=최초 발생 기준). max 카테고리 window(240분)보다 길게(6h).
+_DEDUP_TTL_SEC = 6 * 3600
 
 
 # Impact 키워드 매핑 — 순서 중요 (먼저 매칭되는 카테고리 우선)
@@ -132,9 +148,9 @@ class NewsSentimentGate:
                 if (
                     existing.headline == ev.headline
                     and existing.symbol == ev.symbol
-                    and abs(existing.ts - ev.ts) < 1.0
+                    and abs(existing.ts - ev.ts) < _DEDUP_TTL_SEC
                 ):
-                    return existing
+                    return existing   # 최초 occurrence 보존(window 연장 차단)
             self._events.append(ev)
             if len(self._events) > self._max_events:
                 # 오래된 이벤트 trim (FIFO)
@@ -163,11 +179,8 @@ class NewsSentimentGate:
         Returns:
             (block: bool, triggering_event: Optional[NewsEvent])
         """
-        if not is_enabled():
-            return False, None
         if now_ts is None:
             now_ts = time.time()
-        win_sec = (window_min if window_min is not None else get_block_window_min()) * 60
         threshold = min_impact if min_impact is not None else get_min_impact()
         target_sym = symbol.upper() if symbol else None
         # 최근 이벤트 우선 (역순 스캔)
@@ -179,7 +192,13 @@ class NewsSentimentGate:
                 continue
             if age < 0:
                 age = 0
-            if age > win_sec:
+            # 카테고리별 차단 window(분→초). caller override(window_min) 우선, 없으면 category map,
+            # 미매칭 카테고리는 get_block_window_min() fallback.
+            ev_win_sec = (
+                window_min if window_min is not None
+                else _CATEGORY_WINDOW_MIN.get(ev.category, get_block_window_min())
+            ) * 60
+            if age > ev_win_sec:
                 continue
             if ev.impact < threshold:
                 continue
@@ -316,7 +335,6 @@ def _extract_symbol(event: dict) -> Optional[str]:
 __all__ = (
     "NewsEvent",
     "NewsSentimentGate",
-    "is_enabled",
     "classify_headline",
     "ingest_social_events",
     "get_block_window_min",

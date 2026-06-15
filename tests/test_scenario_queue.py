@@ -188,6 +188,81 @@ def test_fired_true_on_filled_status(monkeypatch, tmp_path):
     assert t[0]["fired"] is True and t[0]["fire_status"] == "filled"
 
 
+# ── entry_gate_fn (pre-ENTER hold, news 안전게이트, 2026-06-15) ─────────────────
+def test_entry_gate_holds_at_approach_no_churn(monkeypatch, tmp_path):
+    """entry_gate_fn 차단 → ENTER 전이 보류(state 불변·transition 0·fire 0=churn 0). 해제 시 ENTER 재개."""
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_SCENARIO_EXECUTE_ENABLED", "1")
+    sq.enqueue_scenario(_scn())
+    assert sq.evaluate_scenario_pass(_mark(100.5))[0]["to"] == APPROACH_CONFIRM
+    fired = []
+    _fire = lambda r, leg, m: (fired.append(leg), "filled")[1]  # noqa: E731
+    # 게이트 차단: enter1(99) 터치해도 보류 → transition 0(churn 0)·fire 0
+    held = sq.evaluate_scenario_pass(_mark(99.0), fire_fn=_fire,
+                                     entry_gate_fn=lambda rec, mark: "news_block")
+    assert held == [] and fired == []
+    # 게이트 해제: 같은 mark 에서 ENTER_1 재개 + fire(자연재개)
+    t = sq.evaluate_scenario_pass(_mark(99.0), fire_fn=_fire,
+                                  entry_gate_fn=lambda rec, mark: None)
+    assert t and t[0]["to"] == ENTER_1 and fired == ["leg1"]
+
+
+def test_entry_gate_exception_holds_fail_closed(monkeypatch, tmp_path):
+    """entry_gate_fn 예외 → 보류(fail-CLOSED, 안전레인). fire 안 함."""
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_SCENARIO_EXECUTE_ENABLED", "1")
+    sq.enqueue_scenario(_scn())
+    sq.evaluate_scenario_pass(_mark(100.5))            # APPROACH
+
+    def _boom(rec, mark):
+        raise RuntimeError("gate boom")
+    fired = []
+    held = sq.evaluate_scenario_pass(_mark(99.0),
+                                     fire_fn=lambda r, leg, m: fired.append(leg) or "filled",
+                                     entry_gate_fn=_boom)
+    assert held == [] and fired == []
+
+
+def test_entry_gate_hold_does_not_extend_leg2_window(monkeypatch, tmp_path):
+    """Codex S1 2026-06-15: news hold on ENTER_2 가 leg2 대기창 연장 금지 — 창 만료 후 해제 시 stale
+    leg2 발화 차단(만료 검사가 enter2-touch 보다 먼저). leg1 은 정상, leg2 만 만료로 MANAGE."""
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_SCENARIO_EXECUTE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_SCENARIO_LEG2_WINDOW_MIN", "5")   # leg2 창 5분
+    now = datetime.now(timezone.utc)
+    sq.enqueue_scenario(_scn(), now=now)
+    sq.evaluate_scenario_pass(_mark(100.5), now=now)             # APPROACH
+    fired = []
+    _fire = lambda r, leg, m: fired.append(leg) or "filled"  # noqa: E731
+    sq.evaluate_scenario_pass(_mark(99.0), now=now, fire_fn=_fire)   # ENTER_1(leg1 fill)
+    assert fired == ["leg1"]
+    # enter2(96) 터치 + news hold → ENTER_2 보류(ENTER_1 유지, leg2 미발화)
+    sq.evaluate_scenario_pass(_mark(96.0), now=now + timedelta(minutes=1),
+                              fire_fn=_fire, entry_gate_fn=lambda rec, mark: "news_block")
+    assert fired == ["leg1"]   # leg2 보류
+    # news 해제 시점엔 leg2 창(5분) 이미 만료 → ENTER_2 아닌 MANAGE(stale leg2 차단)
+    t = sq.evaluate_scenario_pass(_mark(96.0), now=now + timedelta(minutes=10),
+                                  fire_fn=_fire, entry_gate_fn=lambda rec, mark: None)
+    assert t and t[0]["to"] == MANAGE
+    assert fired == ["leg1"]    # stale leg2 발화 안 함
+
+
+def test_entry_gate_held_still_expires_at_ttl(monkeypatch, tmp_path):
+    """보류 중에도 TTL 만료 정상 작동(ABORT EXPIRED) — 영구 점유 방지(_next_state TTL 우선)."""
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_SCENARIO_TTL_MIN", "10")
+    now = datetime.now(timezone.utc)
+    sq.enqueue_scenario(_scn(), now=now)
+    sq.evaluate_scenario_pass(_mark(100.5), now=now)   # APPROACH
+    t = sq.evaluate_scenario_pass(_mark(99.0), now=now + timedelta(minutes=11),
+                                  entry_gate_fn=lambda rec, mark: "news_block")
+    assert t and t[0]["to"] == ABORT and t[0]["reason"] == EXPIRED
+
+
 # ── S1 수정 (2026-06-14 deep-review): 확정차단 leg revert → 재시도 + leg2-without-leg1 차단 ──
 def test_blocked_leg1_reverts_and_retries(monkeypatch, tmp_path):
     """게이트 확정차단(blocked)된 leg1 은 revert(fired_legs 제거·state 미전진) → 다음 pass zone 안이면 재발주."""

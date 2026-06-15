@@ -316,13 +316,17 @@ def _next_state(rec: dict, mark: Optional[float], elapsed_min: float, state_elap
         # 순서를 바꾸면 SL 돌파가 ENTER_2(평단추가)로 오인됨.
         if sl > 0 and ((mark <= sl) if side == "long" else (mark >= sl)):
             return MANAGE, None
-        # 2차: enter2(더 깊은 zone) 터치 → ENTER_2. enter2 미터치면 leg2 대기창 동안 ENTER_1 유지
-        # (Codex S2: 즉시 MANAGE 면 2차 영영 못 침). 대기창 만료 OR enter2 없음 → single-leg MANAGE.
-        if enter2 is not None and float(enter2) > 0 and _touched(side, mark, float(enter2), from_above=(side == "long")):
-            return ENTER_2, None
+        # leg2 대기창 만료/enter2 없음 → single-leg MANAGE. **enter2 터치 검사보다 *먼저*** (Codex S1
+        # 2026-06-15): entry_gate_fn(news 안전게이트)가 ENTER_2 를 hold 하면 enter2 가 계속 '터치' 상태로
+        # 남아 터치검사가 만료검사를 short-circuit → 만료된 stale leg2 가 hold 해제 시 뒤늦게 발화. 만료를
+        # 먼저 처리해 차단. (정상 흐름 무변경: 미터치 채로 만료되면 이미 여기서 MANAGE 였고, 정상 터치는
+        # state_elapsed_min < window 이라 만료 false → 아래 터치분기 도달 = ENTER_2 동일.)
         if enter2 is None or float(enter2) <= 0 or state_elapsed_min >= _leg2_window_min():
             return MANAGE, None   # single-leg 또는 leg2 대기창 만료 → 관리 인계
-        return state, None        # leg2 대기창 내 — ENTER_1 유지(enter2 도달 기다림)
+        # 2차: 대기창 내 + enter2(더 깊은 zone) 터치 → ENTER_2. (즉시 MANAGE 면 2차 영영 못 침, Codex S2.)
+        if _touched(side, mark, float(enter2), from_above=(side == "long")):
+            return ENTER_2, None
+        return state, None        # leg2 대기창 내 미터치 — ENTER_1 유지(enter2 도달 기다림)
     elif state == ENTER_2:
         return MANAGE, None
     return state, None
@@ -331,7 +335,8 @@ def _next_state(rec: dict, mark: Optional[float], elapsed_min: float, state_elap
 def evaluate_scenario_pass(mark_price_fn: Callable[[str], Optional[float]],
                            now: Optional[datetime] = None,
                            fire_fn: Optional[Callable[[dict, str, float], None]] = None,
-                           snapshot_fn: Optional[Callable[[str], Optional[object]]] = None) -> List[dict]:
+                           snapshot_fn: Optional[Callable[[str], Optional[object]]] = None,
+                           entry_gate_fn: Optional[Callable[[dict, float], Optional[str]]] = None) -> List[dict]:
     """큐의 각 시나리오를 현재 mark 로 1-pass 전이. 전이/해소 transition 리스트 반환(journal).
 
     fire_fn(rec, leg, mark): ENTER_1/ENTER_2 진입 발주(P5, enforce). **P0 은 fire_fn=None=would_fire
@@ -339,6 +344,11 @@ def evaluate_scenario_pass(mark_price_fn: Callable[[str], Optional[float]],
     snapshot_fn(symbol)->snapshot: P4-observe — WATCH→APPROACH_CONFIRM 전이 시 그 심볼 snapshot 으로
     approach_character(접근 성격 orderly/panic·hold/break·thesis_aligned) 계측해 transition 에 기록(observe,
     행동 무변경 — 게이트 안 함). 미제공/None/예외 시 approach 필드 생략(fail-soft).
+    entry_gate_fn(rec, mark)->Optional[str]: **pre-ENTER 방향무관 안전게이트.** ENTER_1/ENTER_2 전이
+    시점에 호출 — block-reason(str) 반환 시 *전이 보류*(state 불변 → fire 안 함·journal/retry churn 0).
+    None/"" 반환 시 정상 진입. news 안전게이트(window 안 high-impact 뉴스=롱·숏 무관 변동성 차단)가 사용 —
+    blocked-at-fire(revert+retry churn, Codex S1 2026-06-15) 대신 보류로 churn 0 + 자연재개/TTL만료.
+    예외는 보류(fail-CLOSED, 안전레인). 미제공(None)=게이트 없음(byte-identical).
     MANAGE/ABORT = terminal(evict). save 실패 시 transition 미커밋(이중카운트 차단). 진입 전이는
     journal 'transition' 이벤트 의무 → 'why entered/aborted' 재구성(Codex D축).
     """
@@ -374,6 +384,18 @@ def evaluate_scenario_pass(mark_price_fn: Callable[[str], Optional[float]],
                                     "symbol": r.get("symbol"), "from": r.get("state"),
                                     "to": ABORT, "reason": "corrupt", "fired": False})
                 continue   # corrupt record evict(survivor 미추가)
+            # 진입 안전게이트(pre-transition hold) — ENTER 전이 시점에 방향무관 안전 차단(news 등) 검사.
+            # 차단이면 *전이 보류*(new_state→old_state) → 아래 unchanged 분기로 survivor(fire 안 함·
+            # journal/retry churn 0). news window 가 길어도(hack 240분) 보류만 하고 _next_state 의 TTL/
+            # invalidated/runaway 가드는 그대로 작동(보류 중 만료·SL돌파 자연 ABORT). news 해소 시 자연
+            # ENTER 재개. blocked-at-fire(revert+retry churn, Codex S1 2026-06-15) 대신 채택.
+            if new_state in (ENTER_1, ENTER_2) and entry_gate_fn is not None and mark is not None:
+                try:
+                    _hold_reason = entry_gate_fn(r, mark)
+                except Exception:  # noqa: BLE001 — 게이트 예외는 보류(fail-CLOSED, 안전레인)
+                    _hold_reason = "entry_gate_error"
+                if _hold_reason:
+                    new_state = old_state   # 전이 보류 — 아래 unchanged 분기에서 survivor(churn 0)
             if new_state == old_state:
                 survivors.append(r)
                 continue

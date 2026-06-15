@@ -1,4 +1,9 @@
-"""IMP-C3 — News / Sentiment 게이트 단위 테스트."""
+"""News / Sentiment 게이트 단위 테스트.
+
+[방향 재설계 2026-06-15, 도리#6] enable 토글(CRYPTO_NEWS_GATE_ENABLED) 폐기 → 게이트 항상 활성.
+카테고리별 차단 window(_CATEGORY_WINDOW_MIN: hack/delist=240·halt/regulation=120·macro/approval=30분).
+caller 가 window_min 명시 시 그것 우선(시그니처 계약 불변).
+"""
 from __future__ import annotations
 
 import time
@@ -12,30 +17,17 @@ from engine.risk.news_sentiment_gate import (
     classify_headline,
     get_default_gate,
     ingest_social_events,
-    is_enabled,
 )
 
 
 @pytest.fixture(autouse=True)
 def _clear_env(monkeypatch):
     for key in (
-        "CRYPTO_NEWS_GATE_ENABLED",
         "CRYPTO_NEWS_BLOCK_WINDOW_MIN",
         "CRYPTO_NEWS_MIN_IMPACT",
     ):
         monkeypatch.delenv(key, raising=False)
     get_default_gate().clear()
-
-
-# ── flag default OFF ────────────────────────────────────────────────────
-
-def test_default_off():
-    assert is_enabled() is False
-
-
-def test_env_on(monkeypatch):
-    monkeypatch.setenv("CRYPTO_NEWS_GATE_ENABLED", "1")
-    assert is_enabled() is True
 
 
 # ── classify_headline ──────────────────────────────────────────────────
@@ -111,19 +103,18 @@ def test_event_ringbuffer_caps_at_max():
     assert g.event_count == 5
 
 
-# ── should_block_entry ─────────────────────────────────────────────────
+# ── should_block_entry (게이트 항상 활성) ────────────────────────────────
 
-def test_block_disabled_by_default():
+def test_block_active_by_default():
+    """[도리#6] enable 토글 폐기 — 이벤트 등록되면 항상 평가/차단(과거 default OFF 반전)."""
     g = NewsSentimentGate()
     g.register_event("Massive hack")
-    # gate flag OFF → block 안함
     blocked, ev = g.should_block_entry()
-    assert blocked is False
-    assert ev is None
+    assert blocked is True
+    assert ev is not None
 
 
-def test_block_high_impact_within_window(monkeypatch):
-    monkeypatch.setenv("CRYPTO_NEWS_GATE_ENABLED", "1")
+def test_block_high_impact_within_window():
     g = NewsSentimentGate()
     now = time.time()
     g.register_event("Major hack reported", ts=now - 60)  # 1분 전
@@ -133,18 +124,54 @@ def test_block_high_impact_within_window(monkeypatch):
     assert "hack" in (ev.headline or "").lower()
 
 
-def test_no_block_after_window(monkeypatch):
-    monkeypatch.setenv("CRYPTO_NEWS_GATE_ENABLED", "1")
-    monkeypatch.setenv("CRYPTO_NEWS_BLOCK_WINDOW_MIN", "10")
+# ── 카테고리별 window (변동성 회복시간 차등) ───────────────────────────────
+
+def test_category_window_hack_open_ended():
+    """hack=240분 window: 200분 경과 여전히 차단, 250분 경과 해제."""
     g = NewsSentimentGate()
     now = time.time()
-    g.register_event("Major hack", ts=now - 30 * 60)  # 30 min 전 — window 10분 밖
-    blocked, _ = g.should_block_entry(now_ts=now)
-    assert blocked is False
+    g.register_event("Exchange hack", ts=now - 200 * 60)
+    assert g.should_block_entry(now_ts=now)[0] is True
+    g.clear()
+    g.register_event("Exchange hack", ts=now - 250 * 60)
+    assert g.should_block_entry(now_ts=now)[0] is False
 
 
-def test_small_future_clock_skew_still_blocks(monkeypatch):
-    monkeypatch.setenv("CRYPTO_NEWS_GATE_ENABLED", "1")
+def test_category_window_macro_point_in_time():
+    """macro=30분 window: 20분 경과 차단, 35분 경과 해제(point-in-time)."""
+    g = NewsSentimentGate()
+    now = time.time()
+    g.register_event("FOMC rate decision", ts=now - 20 * 60)
+    assert g.should_block_entry(now_ts=now)[0] is True
+    g.clear()
+    g.register_event("FOMC rate decision", ts=now - 35 * 60)
+    assert g.should_block_entry(now_ts=now)[0] is False
+
+
+def test_category_window_unmatched_uses_fallback(monkeypatch):
+    """카테고리 미매칭(explicit_category='social') → get_block_window_min() fallback(default 30)."""
+    g = NewsSentimentGate()
+    now = time.time()
+    g.register_event("opaque", ts=now - 35 * 60, explicit_impact=80, explicit_category="social")
+    assert g.should_block_entry(now_ts=now)[0] is False        # 35분 > 30분 fallback
+    monkeypatch.setenv("CRYPTO_NEWS_BLOCK_WINDOW_MIN", "60")
+    assert g.should_block_entry(now_ts=now)[0] is True          # fallback 60분 → 35분 차단
+
+
+def test_dedup_within_ttl_preserves_first_ts():
+    """[Codex S2 2026-06-15] 동일 headline+symbol 재푸시(ts 다름)는 *최초* occurrence 흡수 →
+    block window 무한연장 차단(ts 누락→매스캔 새 이벤트 가드). 항상-on ingest 신뢰성."""
+    g = NewsSentimentGate()
+    now = time.time()
+    g.register_event("BTC hack", ts=now - 100 * 60, symbol="BTCUSDT")   # 최초: 100분 전
+    g.register_event("BTC hack", ts=now, symbol="BTCUSDT")              # 재푸시(현재 ts)
+    assert g.event_count == 1                                           # 중복 흡수(새 이벤트 X)
+    # 최초 ts(100분 전) 보존 → window(hack 240분)는 최초 기준: +60분=160분<240 차단, +150분=250분>240 해제
+    assert g.should_block_entry(now_ts=now + 60 * 60, symbol="BTCUSDT")[0] is True
+    assert g.should_block_entry(now_ts=now + 150 * 60, symbol="BTCUSDT")[0] is False
+
+
+def test_small_future_clock_skew_still_blocks():
     g = NewsSentimentGate()
     now = time.time()
     g.register_event("Major hack", ts=now + 0.2)
@@ -152,50 +179,37 @@ def test_small_future_clock_skew_still_blocks(monkeypatch):
     assert blocked is True
 
 
-def test_no_block_low_impact_event(monkeypatch):
-    monkeypatch.setenv("CRYPTO_NEWS_GATE_ENABLED", "1")
+def test_no_block_low_impact_event():
     g = NewsSentimentGate()
     g.register_event("Regular market update", explicit_impact=10)
     blocked, _ = g.should_block_entry()
     assert blocked is False
 
 
-def test_symbol_specific_event_blocks_only_symbol(monkeypatch):
-    monkeypatch.setenv("CRYPTO_NEWS_GATE_ENABLED", "1")
+def test_symbol_specific_event_blocks_only_symbol():
     g = NewsSentimentGate()
     now = time.time()
     g.register_event("ETHUSDT hack", ts=now - 60, symbol="ETHUSDT")
-    # ETHUSDT blocked
-    blocked_eth, _ = g.should_block_entry(now_ts=now, symbol="ETHUSDT")
-    assert blocked_eth is True
-    # BTCUSDT not blocked (다른 심볼)
-    blocked_btc, _ = g.should_block_entry(now_ts=now, symbol="BTCUSDT")
-    assert blocked_btc is False
+    assert g.should_block_entry(now_ts=now, symbol="ETHUSDT")[0] is True
+    assert g.should_block_entry(now_ts=now, symbol="BTCUSDT")[0] is False
 
 
-def test_global_event_blocks_all_symbols(monkeypatch):
-    monkeypatch.setenv("CRYPTO_NEWS_GATE_ENABLED", "1")
+def test_global_event_blocks_all_symbols():
     g = NewsSentimentGate()
     now = time.time()
     g.register_event("SEC ban on all crypto", ts=now - 60)  # symbol=None
-    blocked_eth, _ = g.should_block_entry(now_ts=now, symbol="ETHUSDT")
-    blocked_btc, _ = g.should_block_entry(now_ts=now, symbol="BTCUSDT")
-    assert blocked_eth is True
-    assert blocked_btc is True
+    assert g.should_block_entry(now_ts=now, symbol="ETHUSDT")[0] is True
+    assert g.should_block_entry(now_ts=now, symbol="BTCUSDT")[0] is True
 
 
-def test_explicit_window_override(monkeypatch):
-    monkeypatch.setenv("CRYPTO_NEWS_GATE_ENABLED", "1")
-    monkeypatch.setenv("CRYPTO_NEWS_BLOCK_WINDOW_MIN", "60")  # default 60min
+def test_explicit_window_override():
+    """caller 의 window_min 명시는 카테고리 map 보다 우선(시그니처 계약 불변)."""
     g = NewsSentimentGate()
     now = time.time()
-    g.register_event("Hack", ts=now - 50 * 60)
-    # default window OK
-    blocked, _ = g.should_block_entry(now_ts=now)
-    assert blocked is True
-    # 명시적 5분 window → out of range
-    blocked2, _ = g.should_block_entry(now_ts=now, window_min=5)
-    assert blocked2 is False
+    g.register_event("Hack", ts=now - 50 * 60)   # category hack(240분) → 기본 차단
+    assert g.should_block_entry(now_ts=now)[0] is True
+    # 명시적 5분 window → category map 무시, out of range
+    assert g.should_block_entry(now_ts=now, window_min=5)[0] is False
 
 
 def test_default_gate_singleton():
@@ -212,8 +226,7 @@ def test_clear_removes_events():
     assert g.event_count == 0
 
 
-def test_ingest_social_events_from_existing_news_api_shape(monkeypatch):
-    monkeypatch.setenv("CRYPTO_NEWS_GATE_ENABLED", "1")
+def test_ingest_social_events_from_existing_news_api_shape():
     g = NewsSentimentGate()
     now = time.time()
     added = ingest_social_events(
@@ -234,8 +247,7 @@ def test_ingest_social_events_from_existing_news_api_shape(monkeypatch):
     assert ev.impact >= 60
 
 
-def test_ingest_social_events_deduplicates_cached_scan_payload(monkeypatch):
-    monkeypatch.setenv("CRYPTO_NEWS_GATE_ENABLED", "1")
+def test_ingest_social_events_deduplicates_cached_scan_payload():
     g = NewsSentimentGate()
     now = time.time()
     event = {
@@ -253,12 +265,11 @@ def test_ingest_social_events_deduplicates_cached_scan_payload(monkeypatch):
     assert ev.symbol == "BTCUSDT"
 
 
-# ── bot.py runtime hook ─────────────────────────────────────────────────
+# ── bot.py runtime hook (게이트 항상 활성) ───────────────────────────────
 
-def test_bot_news_gate_helper_blocks_registered_event(monkeypatch):
+def test_bot_news_gate_helper_blocks_registered_event():
     import bot
 
-    monkeypatch.setenv("CRYPTO_NEWS_GATE_ENABLED", "1")
     gate = get_default_gate()
     gate.clear()
     now = time.time()
@@ -272,10 +283,9 @@ def test_bot_news_gate_helper_blocks_registered_event(monkeypatch):
     assert "ETHUSDT" in reason
 
 
-def test_bot_ingests_snapshot_social_events_into_news_gate(monkeypatch):
+def test_bot_ingests_snapshot_social_events_into_news_gate():
     import bot
 
-    monkeypatch.setenv("CRYPTO_NEWS_GATE_ENABLED", "1")
     gate = get_default_gate()
     gate.clear()
     now = time.time()
@@ -303,10 +313,9 @@ def test_bot_ingests_snapshot_social_events_into_news_gate(monkeypatch):
     assert "news_gate:regulation" in reason
 
 
-def test_bot_news_gate_helper_allows_other_symbol(monkeypatch):
+def test_bot_news_gate_helper_allows_other_symbol():
     import bot
 
-    monkeypatch.setenv("CRYPTO_NEWS_GATE_ENABLED", "1")
     gate = get_default_gate()
     gate.clear()
     now = time.time()
@@ -319,7 +328,8 @@ def test_bot_news_gate_helper_allows_other_symbol(monkeypatch):
     assert reason == ""
 
 
-def test_bot_news_gate_helper_fail_closed_when_enabled(monkeypatch):
+def test_bot_news_gate_helper_fail_closed(monkeypatch):
+    """[도리#6] enable 토글 폐기 후 — 평가실패는 무조건 fail-CLOSED(안전 레인)."""
     import bot
     import engine.risk.news_sentiment_gate as ng
 
@@ -327,7 +337,6 @@ def test_bot_news_gate_helper_fail_closed_when_enabled(monkeypatch):
         def should_block_entry(self, **kwargs):  # noqa: ANN001, ARG002
             raise RuntimeError("boom")
 
-    monkeypatch.setenv("CRYPTO_NEWS_GATE_ENABLED", "1")
     monkeypatch.setattr(ng, "get_default_gate", lambda: _BrokenGate())
     blocked, reason = bot._evaluate_news_entry_gate(SimpleNamespace(symbol="BTCUSDT"))
     assert blocked is True
