@@ -124,6 +124,15 @@ def _leg2_window_min() -> float:
     return _env_float("CRYPTO_SCENARIO_LEG2_WINDOW_MIN", 30.0)  # ENTER_1 후 enter2 대기창(분)
 
 
+def _fire_block_abort_n() -> int:
+    """S3(2026-06-15): N회 *연속* fire-block(tp_room/게이트 확정차단) 시 시나리오 terminal abort.
+    구조적 doomed(stale TP·무공간)와 일시 drift 구분 — 1~2회=drift(가격 이동으로 해소 가능, retry 정당),
+    3회 연속=가격이 3 스캔사이클 움직였는데도 여전히 차단=구조적 → evict(churn 제거 + dedup 해방).
+    직관 최소화(scan 1회=1 pass). env CRYPTO_SCENARIO_FIRE_BLOCK_ABORT_N(기본 3). <1 → 3."""
+    v = int(_env_float("CRYPTO_SCENARIO_FIRE_BLOCK_ABORT_N", 3.0))
+    return v if v >= 1 else 3
+
+
 @dataclass
 class ZoneScenario:
     """진입 zone 절대좌표를 담은 시나리오 레코드. P1 planner(build_zone_scenario)가 산출.
@@ -472,13 +481,41 @@ def evaluate_scenario_pass(mark_price_fn: Callable[[str], Optional[float]],
                         # 자동 차단(base 없는 deep-leg 불변식 보존). ⚠️ 'error'(예외 중 placed 가능성)는
                         # revert 안 함(보수=재시도 안 함, 안전방향). 'filled/partially_filled' 는 유지(전진).
                         if _status in ("blocked", "skipped", "rejected"):
-                            r["state"] = _old_state
-                            r["last_transition_ts"] = _old_lts
-                            _fl = r.get("fired_legs")
-                            if _fl and leg in _fl:
-                                _fl.remove(leg)
-                            ev["reverted"] = True
-                            _need_resave = True
+                            _fbc = int(r.get("fire_block_count", 0) or 0) + 1
+                            if _fbc >= _fire_block_abort_n():
+                                # S3 (2026-06-15): N회 *연속* fire-block = 구조적 doomed(stale TP·무공간) →
+                                # terminal evict(survivor 제거 → 다음 pass 소멸). churn 제거 + dedup 해방.
+                                if r in survivors:
+                                    survivors.remove(r)
+                                ev["fire_status"] = _status
+                                ev["fired"] = False
+                                ev["fire_block_count"] = _fbc
+                                # ⚠️ leg 구분(Codex S1 2026-06-15): leg2(ENTER_2) 도달 = leg1 이미 *체결*
+                                # (revert 불변상 leg1 미체결이면 ENTER_2 못 닿음) = **포지션 有**. 이때 ABORT
+                                # evict 면 라이브 포지션이 큐에서 무보호 사라짐(:288 진입후 abort금지 위반).
+                                # → leg2 영구차단은 'leg2 포기 + 기존 leg1 포지션 MANAGE 인계'(position_monitor
+                                # 가 symbol 로 SL 소유). leg1(무포지션)만 ABORT evict.
+                                if leg == "leg2":
+                                    ev["to"] = MANAGE                  # leg1 포지션 인계(고아 0)
+                                    ev["reason"] = "leg2_fire_block_persistent"
+                                else:
+                                    ev["to"] = ABORT                   # leg1 무포지션 → terminal abort
+                                    ev["reason"] = "fire_block_persistent"
+                                _need_resave = True
+                            else:
+                                # 1~2회: drift 성 → revert(state→old·fired_legs 제거) + 카운트 누적 → 재시도
+                                r["fire_block_count"] = _fbc
+                                r["state"] = _old_state
+                                r["last_transition_ts"] = _old_lts
+                                _fl = r.get("fired_legs")
+                                if _fl and leg in _fl:
+                                    _fl.remove(leg)
+                                ev["reverted"] = True
+                                _need_resave = True
+                        elif _status in ("filled", "partially_filled"):
+                            if r.get("fire_block_count"):
+                                r["fire_block_count"] = 0   # 체결 성공 → 연속카운트 리셋
+                                _need_resave = True
                 except Exception as exc:  # noqa: BLE001 — fire 예외(uncertain) 흡수 → revert 안 함(중복방지 우선)
                     ev["fire_error"] = str(exc)[:120]
             if _need_resave:

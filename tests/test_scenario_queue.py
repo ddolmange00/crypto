@@ -250,6 +250,52 @@ def test_entry_gate_hold_does_not_extend_leg2_window(monkeypatch, tmp_path):
     assert fired == ["leg1"]    # stale leg2 발화 안 함
 
 
+def test_fire_block_persistent_abort(monkeypatch, tmp_path):
+    """S3(2026-06-15): N(3)회 *연속* fire-block → terminal abort(evict). 1~2회는 revert+retry(drift)."""
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_SCENARIO_EXECUTE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_SCENARIO_FIRE_BLOCK_ABORT_N", "3")
+    sq.enqueue_scenario(_scn())
+    sq.evaluate_scenario_pass(_mark(100.5))                                   # WATCH→APPROACH
+    _blk = lambda r, leg, m: "blocked"  # noqa: E731
+    sq.evaluate_scenario_pass(_mark(99.0), fire_fn=_blk)                      # ENTER_1 blocked count=1 revert
+    sq.evaluate_scenario_pass(_mark(99.0), fire_fn=_blk)                      # count=2 revert(아직 큐)
+    t3 = sq.evaluate_scenario_pass(_mark(99.0), fire_fn=_blk)                 # count=3 → abort
+    assert any(ev.get("to") == ABORT and ev.get("reason") == "fire_block_persistent" for ev in t3)
+    assert sq.evaluate_scenario_pass(_mark(99.0), fire_fn=_blk) == []         # evict 확인(다음 pass 무전이)
+
+
+def test_fire_block_leg2_persistent_goes_manage_not_abort(monkeypatch, tmp_path):
+    """Codex S1 2026-06-15: leg2(ENTER_2) 연속 block 시 leg1 포지션 보호 — ABORT(무보호 고아) 아닌
+    MANAGE 인계(position_monitor 가 leg1 symbol SL 소유). leg1 무포지션만 ABORT."""
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_SCENARIO_EXECUTE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_SCENARIO_FIRE_BLOCK_ABORT_N", "3")
+    sq.enqueue_scenario(_scn())
+    sq.evaluate_scenario_pass(_mark(100.5))                                    # APPROACH
+    sq.evaluate_scenario_pass(_mark(99.0), fire_fn=lambda r, leg, m: "filled") # ENTER_1 leg1 FILL(포지션)
+    _blk = lambda r, leg, m: "blocked"  # noqa: E731
+    sq.evaluate_scenario_pass(_mark(96.0), fire_fn=_blk)                       # ENTER_2 leg2 blocked count=1
+    sq.evaluate_scenario_pass(_mark(96.0), fire_fn=_blk)                       # count=2
+    t = sq.evaluate_scenario_pass(_mark(96.0), fire_fn=_blk)                   # count=3 → MANAGE(not ABORT)
+    assert any(ev.get("to") == MANAGE and ev.get("reason") == "leg2_fire_block_persistent" for ev in t)
+    assert not any(ev.get("to") == ABORT for ev in t)                          # leg1 포지션 보호(ABORT 금지)
+
+
+def test_fire_block_count_resets_on_fill(monkeypatch, tmp_path):
+    """체결 성공 시 연속 카운트 리셋 — 단발 block 후 체결은 abort 누적 안 함."""
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_SCENARIO_EXECUTE_ENABLED", "1")
+    sq.enqueue_scenario(_scn())
+    sq.evaluate_scenario_pass(_mark(100.5))
+    sq.evaluate_scenario_pass(_mark(99.0), fire_fn=lambda r, leg, m: "blocked")   # count=1 revert
+    t = sq.evaluate_scenario_pass(_mark(99.0), fire_fn=lambda r, leg, m: "filled")  # 체결 → reset
+    assert t[0]["fired"] is True and t[0]["to"] == ENTER_1
+
+
 def test_entry_gate_held_still_expires_at_ttl(monkeypatch, tmp_path):
     """보류 중에도 TTL 만료 정상 작동(ABORT EXPIRED) — 영구 점유 방지(_next_state TTL 우선)."""
     _patch(monkeypatch, tmp_path)
