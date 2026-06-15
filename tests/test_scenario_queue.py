@@ -40,7 +40,53 @@ def test_enqueue_and_dedup(monkeypatch, tmp_path):
     monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
     r = sq.enqueue_scenario(_scn())
     assert r is not None and r.state == WATCH and r.scenario_id
-    assert sq.enqueue_scenario(_scn()) is None   # 중복(같은 symbol/side/engine) → 첫 ts 보존
+    # [step1] 같은 (symbol,side,trade_style) 동률 score → active 보존(억제)
+    assert sq.enqueue_scenario(_scn()) is None
+
+
+def test_dedup_ignores_engine(monkeypatch, tmp_path):
+    """[step1] 같은 symbol/side/style 이면 engine 달라도 1개로 수렴(SOL×3 argmax-jitter 치료)."""
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
+    assert sq.enqueue_scenario(_scn(engine="TrendPullback")) is not None
+    assert sq.enqueue_scenario(_scn(engine="Breakdown")) is None       # engine 무관 억제
+    assert sq.enqueue_scenario(_scn(engine="MomentumBurst")) is None
+    assert len(sq._load()) == 1
+
+
+def test_dedup_style_coexist(monkeypatch, tmp_path):
+    """[step1] 다른 trade_style 은 정당 공존(scalp/swing 다른 sr_tfs=다른 좌표)."""
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
+    assert sq.enqueue_scenario(_scn(trade_style="scalp")) is not None
+    assert sq.enqueue_scenario(_scn(trade_style="swing")) is not None
+    assert len(sq._load()) == 2
+
+
+def test_dedup_replace_superior(monkeypatch, tmp_path):
+    """[step1] 진입前 active 보다 score 우월(+margin) → replace(식별 보존·좌표 갱신), margin 이하 → 억제."""
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_SCENARIO_REPLACE_MARGIN", "5")
+    r1 = sq.enqueue_scenario(_scn(analysis_score=60, enter1=99.0))
+    sid = r1.scenario_id
+    assert sq.enqueue_scenario(_scn(analysis_score=63, enter1=88.0)) is None   # +3 < 5 → 억제
+    r2 = sq.enqueue_scenario(_scn(analysis_score=70, enter1=88.0))             # +10 > 5 → replace
+    assert r2 is not None and r2.scenario_id == sid
+    recs = sq._load()
+    assert len(recs) == 1 and abs(recs[0]["enter1"] - 88.0) < 1e-9 and recs[0]["scenario_id"] == sid
+
+
+def test_dedup_no_replace_after_entry(monkeypatch, tmp_path):
+    """[step1] 진입후(ENTER_1) record 는 우월 후보여도 replace 금지(무보호 고아 차단 S1)."""
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_SCENARIO_REPLACE_MARGIN", "5")
+    sq.enqueue_scenario(_scn(analysis_score=60))
+    recs = sq._load(); recs[0]["state"] = sq.ENTER_1; sq._save(recs)   # active 진입후로 강제
+    assert sq.enqueue_scenario(_scn(analysis_score=90)) is None        # 우월이어도 억제
+    recs2 = sq._load()
+    assert len(recs2) == 1 and recs2[0]["state"] == sq.ENTER_1         # 미교체
 
 
 # ── 상태 전이 (long) ──────────────────────────────────────────────────────────

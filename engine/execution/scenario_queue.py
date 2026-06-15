@@ -133,6 +133,15 @@ def _fire_block_abort_n() -> int:
     return v if v >= 1 else 3
 
 
+def _replace_margin() -> float:
+    """step1(2026-06-15): dedup 동일키 active 가 있을 때 새 후보가 *교체*되려면 필요한 analysis_score
+    우월 마진. 단순 '>' 금지 — analysis_score 가 스캔마다 동적 boost(IMP-059 delta/skew)로 흔들려 두 엔진
+    교대우월 시 매스캔 replace 핑퐁 = 새 churn. margin 으로 빈도 억제. env CRYPTO_SCENARIO_REPLACE_MARGIN
+    (기본 5). <0 → 5(역마진 금지). ⚠️ 정확값 cohort 보정 대상(placeholder, 0-A weak_shadow_tune)."""
+    v = _env_float("CRYPTO_SCENARIO_REPLACE_MARGIN", 5.0)
+    return v if v >= 0 else 5.0
+
+
 @dataclass
 class ZoneScenario:
     """진입 zone 절대좌표를 담은 시나리오 레코드. P1 planner(build_zone_scenario)가 산출.
@@ -228,28 +237,68 @@ def journal_event(event: dict) -> None:
 def enqueue_scenario(scenario: ZoneScenario, now: Optional[datetime] = None) -> Optional[ZoneScenario]:
     """ZoneScenario 를 큐에 적재(observe). 비활성/중복 시 None. 주문 절대 X.
 
-    같은 (symbol, side, engine) 미해소 시나리오 있으면 재적재 안 함(첫 ts 보존, pullback 패턴).
+    [step1 2026-06-15] dedup 키 (symbol,side,engine)→**(symbol,side,trade_style)**. engine 제거 — chosen_engine
+    =argmax(스캔마다 흔들림)이 같은 symbol+side 를 engine별 별개 키로 통과시켜 다중적재(라이브 SOL long ×3
+    churn)하던 것 제거. scalp/swing 은 다른 sr_tfs=다른 좌표=정당 공존이라 trade_style 은 키에 유지. 같은 키
+    미해소 active 발견 시: 새 후보 analysis_score 가 active+margin 우월 ∧ active 진입前(WATCH/APPROACH)이면
+    replace(좌표·engine·score 갱신, 식별/상태/TTL/fire_block 보존=핑퐁 무해·진행 보존), 아니면 active 보존
+    (기존 '첫 ts 보존' 정신) → 억제. long↔short 는 키에 안 섞음(별도 conflict 게이트 범위). 진입후
+    (ENTER_1/2=포지션 有) record 는 replace 금지(무보호 고아, :288/:495 불변).
     """
     if not is_scenario_entry_enabled():
         return None
     now = now or datetime.now(timezone.utc)
     scenario.symbol = str(scenario.symbol).upper().strip()
     scenario.side = str(scenario.side).lower()
+    scenario.trade_style = str(scenario.trade_style or "scalp").lower()
     scenario.enqueue_ts = scenario.enqueue_ts or now.isoformat()
     scenario.ttl_min = scenario.ttl_min or _ttl_min()
     scenario.scenario_id = scenario.scenario_id or uuid.uuid4().hex[:12]
     scenario.state = WATCH
     scenario.last_transition_ts = now.isoformat()
+    _new_score = float(getattr(scenario, "analysis_score", 0) or 0)
+    _margin = _replace_margin()
+    _action = "enqueue"        # enqueue | replaced | suppressed
     with _cross_process_lock():
         records = _load()
-        for r in records:
+        _match_i = None
+        for _i, r in enumerate(records):
             if (r.get("symbol") == scenario.symbol and r.get("side") == scenario.side
-                    and r.get("engine") == scenario.engine):
+                    and str(r.get("trade_style") or "scalp").lower() == scenario.trade_style):
+                _match_i = _i
+                break
+        if _match_i is not None:
+            r = records[_match_i]
+            _pre_entry = r.get("state") in (WATCH, APPROACH_CONFIRM)
+            _active_score = float(r.get("analysis_score", 0) or 0)
+            if _pre_entry and _new_score > _active_score + _margin:
+                # 우월 후보 replace — 좌표/engine/score 갱신, 식별·상태·TTL·fire_block 보존(진행 무리셋)
+                _merged = scenario.as_dict()
+                for _k in ("enqueue_ts", "scenario_id", "state", "last_transition_ts",
+                           "ttl_min", "fire_block_count", "fired_legs"):
+                    if _k in r:
+                        _merged[_k] = r[_k]
+                scenario.scenario_id = _merged.get("scenario_id", scenario.scenario_id)
+                scenario.enqueue_ts = _merged.get("enqueue_ts", scenario.enqueue_ts)
+                scenario.state = _merged.get("state", scenario.state)
+                records[_match_i] = _merged
+                _action = "replaced"
+            else:
+                _action = "suppressed"      # active 보존(또는 진입후) — 재적재 안 함
+        else:
+            records.append(scenario.as_dict())
+        if _action != "suppressed":
+            if not _save(records):
                 return None
-        records.append(scenario.as_dict())
-        if not _save(records):
-            return None
-    _journal({"ts": now.isoformat(), "event": "enqueue", "state": WATCH,
+    if _action == "suppressed":
+        _journal({"ts": now.isoformat(), "event": "enqueue_suppressed",
+                  "scenario_id": scenario.scenario_id, "decision_id": scenario.decision_id,
+                  "symbol": scenario.symbol, "side": scenario.side, "engine": scenario.engine,
+                  "trade_style": scenario.trade_style, "analysis_score": _new_score})
+        return None
+    _journal({"ts": now.isoformat(),
+              "event": "enqueue_replaced" if _action == "replaced" else "enqueue",
+              "state": scenario.state,
               "scenario_id": scenario.scenario_id, "decision_id": scenario.decision_id,
               "symbol": scenario.symbol, "side": scenario.side, "engine": scenario.engine,
               "enter1": scenario.enter1, "enter2": scenario.enter2,
