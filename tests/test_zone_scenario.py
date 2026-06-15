@@ -549,3 +549,62 @@ def test_refresh_enter1_corrupt_frozen_proceed(monkeypatch):
         rec = _rec(tp=109.0)
         rec["enter1"] = bad
         assert zs.refresh_fire_coords(rec, mark, _snap(mark)) == (None, None)
+
+
+# ── step4 S1: #4 Resistance Breakout Retest Long (라우팅 + tight SL) ──────────────
+def test_breakout_retest_long_tight_sl(monkeypatch):
+    """⭐S1 #4: BREAKOUT 엔진 long → breakout-retest = MR 기하 + **tight SL**(broken zone 바로 아래) +
+    single-leg. MR(deep SL)이면 RR<1 reject 되던 셋업이 tight SL 로 통과(검증=STEP4 S1 정정)."""
+    mark = 105.0
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 100, 103, mark, 3),   # former resistance(돌파됨) → nearest_support(=retest level)
+        _gz("1h", 95, 97, mark, 2),     # 더 깊은 지지 (MR 이면 SL 여기, breakout-retest 는 무시)
+        _gz("1h", 108, 110, mark, 2),   # 다음 상위 저항 (tp)
+    ])
+    _patch(monkeypatch, sm)
+    scn = zs.build_zone_scenario(_snap(mark), "long", "DonchianVolumeBreakout", trade_style="day")
+    assert scn is not None
+    assert scn.scenario_type == "breakout_retest_long"
+    assert scn.enter1 == 103.0                # target.hi (retest level)
+    assert scn.structural_sl == 100.0 - 0.5   # target.lo − 0.25×ATR(tight, NOT deeper 95)
+    assert scn.enter2 is None                 # single-leg(평단추가 금지)
+    assert scn.tp == 108.0                    # overhead
+    assert scn.structural_sl < scn.enter1 < scn.tp
+
+
+def test_breakout_short_routes_to_mr(monkeypatch):
+    """S1: BREAKOUT+short(breakdown)는 아직 MR 폴백(S3 전). scenario_type='' = legacy deep 기하."""
+    mark = 95.0
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 100, 102, mark, 3),   # nearest resistance (target for short)
+        _gz("1h", 105, 107, mark, 2),   # deeper resistance (MR leg2)
+        _gz("1h", 90, 92, mark, 2),     # support (tp)
+    ])
+    _patch(monkeypatch, sm)
+    scn = zs.build_zone_scenario(_snap(mark), "short", "DonchianVolumeBreakout", trade_style="day")
+    assert scn is not None
+    assert scn.scenario_type == ""            # MR 폴백(breakdown 은 S3)
+    assert scn.enter2 == 105.0                # deep MR leg (tight 아님)
+
+
+def test_mr_scenario_type_default_empty(monkeypatch):
+    """MR 엔진 → scenario_type='' (byte-identical 라벨, 행동 동일)."""
+    mark = 105.0
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 98, 100, mark, 3), _gz("1h", 93, 95, mark, 2), _gz("1h", 109, 111, mark, 2),
+    ])
+    _patch(monkeypatch, sm)
+    scn = zs.build_zone_scenario(_snap(mark), "long", "TrendPullback", trade_style="day")
+    assert scn is not None and scn.scenario_type == ""
+
+
+def test_route_scenario_type():
+    """라우터: 구조-레벨 breakout 엔진+long→breakout-retest, 그 외→MR(""). 미등록→MR(0-A fail-safe)."""
+    assert zs._route_scenario_type("DonchianVolumeBreakout", "long") == "breakout_retest_long"
+    assert zs._route_scenario_type("BullFlag", "long") == "breakout_retest_long"   # 차트패턴 돌파
+    assert zs._route_scenario_type("DonchianVolumeBreakout", "short") == ""   # breakdown S3 전 MR
+    assert zs._route_scenario_type("MomentumBurst", "long") == ""             # BREAKOUT thesis 지만 momentum-impulse=제외(Codex S2)
+    assert zs._route_scenario_type("Scalp1m", "long") == ""                   # EMA교차 모멘텀=제외
+    assert zs._route_scenario_type("CrowdedSqueeze", "long") == ""            # broken S/R level 미보장=제외(Codex 재검수)
+    assert zs._route_scenario_type("SupportDipLong", "long") == ""            # SUPPORT_BOUNCE → MR
+    assert zs._route_scenario_type("UnknownEngineXYZ", "long") == ""          # 미등록 → MR

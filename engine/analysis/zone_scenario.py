@@ -21,7 +21,11 @@ import os
 from typing import Optional, Tuple
 
 from engine.analysis.sr_levels import build_sr_map, select_style_sr
-from engine.execution.scenario_queue import ZoneScenario
+from engine.execution.scenario_queue import (
+    ZoneScenario,
+    ST_MEAN_REVERSION,
+    ST_BREAKOUT_RETEST_LONG,
+)
 
 
 def _sl_buffer_atr() -> float:
@@ -58,15 +62,49 @@ def build_zone_scenario(
     carry: Optional[dict] = None,
 ) -> Optional[ZoneScenario]:
     """step4 디스패처(2026-06-16, STEP4_NAMED_SCENARIOS_DESIGN.md): scenario_type 별 진입 기하.
-    None/""/MR = legacy mean-reversion(_build_meanreversion, 현 기하 byte-identical). S1+ 가
-    _build_momentum(breakout-retest/breakdown) / _build_sweep(sweep-reclaim) 분기 추가.
-    현 모든 호출부는 scenario_type 미지정 → MR(현 동작 불변, 회귀 byte-identical).
+    scenario_type 미지정 시 _route_scenario_type(engine,side)로 결정: **구조-레벨 breakout 엔진+long
+    → breakout-retest(tight SL)**, 그 외 전부 legacy mean-reversion(_build_meanreversion, byte-identical).
+    즉 MR 엔진(SupportBounce/TrendPullback 등)·short·非구조breakout 은 현 동작 불변. S2 sweep / S3 breakdown 후속.
     """
-    # (S1+) st = scenario_type or _route_scenario_type(engine, side)
-    #       if st in (ST_BREAKOUT_RETEST_LONG, ST_SUPPORT_BREAKDOWN_SHORT): return _build_momentum(...)
-    #       if st in (ST_SWEEP_RECLAIM_LONG, ST_SWEEP_RECLAIM_SHORT): return _build_sweep(...)
+    st = scenario_type if scenario_type is not None else _route_scenario_type(engine, side)
+    if st == ST_BREAKOUT_RETEST_LONG:
+        # #4 저항 돌파 후 retest 롱(S1): MR 기하 재사용 + **tight SL**(broken zone 바로 아래=거짓돌파선,
+        #   single-leg). 상태기계 무변경 — MR 'return to level'(mark→enter1)이 곧 retest 진입, RUNAWAY=
+        #   retest 없이 달아남, INVALIDATED=거짓돌파(검증=STEP4 S1 정정: deep SL→RR<1 reject 였음).
+        return _build_meanreversion(snapshot, side, engine, decision_id=decision_id,
+                                    trade_style=trade_style, carry=carry,
+                                    sl_mode="tight", out_scenario_type=ST_BREAKOUT_RETEST_LONG)
+    # (S2) sweep-reclaim → _build_sweep / (S3) breakdown short → tight short. 그 외 = legacy MR.
     return _build_meanreversion(snapshot, side, engine, decision_id=decision_id,
                                 trade_style=trade_style, carry=carry)
+
+
+# step4 S1 (Codex S2 narrow): breakout-retest 는 *구조-레벨 돌파*(수평/패턴 레벨 = retest 존재) 엔진만.
+# ⚠️ thesis_type=BREAKOUT 는 너무 coarse — momentum-impulse(MomentumBurst MACD·Scalp1m EMA교차·Day5m
+# Supertrend·VolatilityContraction BB·LiquidityGap 오더북·FundingFlow EMA) 는 *구조레벨 돌파-retest 아님*
+# → tight-SL retest 기하 부적합. 아래는 thesis_type.py BREAKOUT 중 구조레벨 돌파(채널/레인지/차트패턴)만
+# 큐레이션(각 엔진 thesis 근거, 0-A). 데이터 검증 후 확장. (DoubleTop/H&S 는 bearish=long 라우팅 무관.)
+_BREAKOUT_RETEST_ENGINES = frozenset({
+    "DonchianVolumeBreakout", "SessionRangeBreakout", "RangeBreakout",  # 채널/레인지 돌파(양방향)
+    "AscendingTriangle", "SymmetricalTriangle",                          # 상방/양방향 패턴 돌파
+    "BullFlag", "FallingWedge", "CupAndHandle",                          # bullish 지속/반전 돌파
+    "DoubleBottom", "InverseHeadAndShoulders",                           # bullish 반전 돌파
+    # 제외(Codex S2 재검수): CrowdedSqueeze(broken S/R level 미보장=funding/OI squeeze) /
+    #   DescendingTriangle·BearFlag·RisingWedge(bearish=short-only, long 라우팅 무관). DoubleTop·H&S 도 bearish.
+})
+
+
+def _route_scenario_type(engine: str, side: str) -> str:
+    """engine + side → scenario_type. 미등록 → "" (legacy MR, 검증 경로 폴백, 0-A fail-safe).
+    S1: 구조-레벨 breakout 엔진(_BREAKOUT_RETEST_ENGINES) + long → breakout-retest. 그 외 전부 MR.
+    (S2 sweep-reclaim / S3 breakdown-short 은 후속 — 그 전까지 MR 폴백.) AlBrooks/MaxPain 등 비방향·
+    자석fade 래퍼는 allowlist 미포함 = 자동 MR(carve-out 정신 유지)."""
+    try:
+        if str(side or "").lower() == "long" and str(engine or "") in _BREAKOUT_RETEST_ENGINES:
+            return ST_BREAKOUT_RETEST_LONG
+    except Exception:  # noqa: BLE001 — 라우팅 실패=MR 폴백(검증 경로, fail-safe)
+        return ST_MEAN_REVERSION
+    return ST_MEAN_REVERSION
 
 
 def _build_meanreversion(
@@ -77,8 +115,14 @@ def _build_meanreversion(
     decision_id: str = "",
     trade_style: str = "scalp",
     carry: Optional[dict] = None,
+    sl_mode: str = "deep",
+    out_scenario_type: str = ST_MEAN_REVERSION,
 ) -> Optional[ZoneScenario]:
     """ENTRY_CORE_REBUILD B2 — TF-aware strength-graded S/R(sr_levels) 에서 진입 시나리오 좌표 산출.
+
+    sl_mode='deep'(기본=MR byte-identical): SL=cross-TF 더깊은 zone floor, enter2=평단 leg.
+    sl_mode='tight'(step4 #4 breakout-retest, S1): SL=진입(broken) zone 바로 아래, single-leg(평단추가 금지).
+    out_scenario_type: ZoneScenario.scenario_type 라벨(기본 ""=MR). 라우팅/cohort 귀속용(행동 동일).
 
     구식 build_zone_map(전 TF 무차별 병합·단일 15m-ATR tol·micro-pivot·role-by-center)을 폐기하고
     **스타일 참조 TF(StyleSpec.sr_tfs)의** 단일 S/R 생산자(sr_levels)를 소비한다. scalp 진입이 1d/주월봉
@@ -136,10 +180,13 @@ def _build_meanreversion(
         enter1 = float(target.hi)
         if not (enter1 < mark):                # born_pct 불변: 진입이 현재가 아래(되돌아옴)
             return None
-        # cross-TF 더깊은 지지 pool (단일 TF hi-desc 정렬이 합치면 깨지므로 max(key=hi) 재선택)
-        sup_pool = [z for t in sr_tfs if t in srmap.by_tf for z in srmap.by_tf[t].supports]
-        deeper = [z for z in sup_pool if z.hi < target.lo and getattr(z, "role", "") != "straddle"]
-        deeper_zone = max(deeper, key=lambda z: z.hi) if deeper else None
+        if sl_mode == "tight":
+            deeper_zone = None    # breakout-retest: 단일 leg(거짓돌파 위로 평단추가 금지) + SL=broken zone 바로 아래
+        else:
+            # cross-TF 더깊은 지지 pool (단일 TF hi-desc 정렬이 합치면 깨지므로 max(key=hi) 재선택)
+            sup_pool = [z for t in sr_tfs if t in srmap.by_tf for z in srmap.by_tf[t].supports]
+            deeper = [z for z in sup_pool if z.hi < target.lo and getattr(z, "role", "") != "straddle"]
+            deeper_zone = max(deeper, key=lambda z: z.hi) if deeper else None
         enter2 = float(deeper_zone.hi) if deeper_zone is not None else None
         floor_zone = deeper_zone if deeper_zone is not None else target
         atr = _atr_of(floor_zone.tf) or _atr_of(target.tf)
@@ -160,9 +207,12 @@ def _build_meanreversion(
         enter1 = float(target.lo)
         if not (enter1 > mark):                # born_pct 불변(미러)
             return None
-        res_pool = [z for t in sr_tfs if t in srmap.by_tf for z in srmap.by_tf[t].resistances]
-        deeper = [z for z in res_pool if z.lo > target.hi and getattr(z, "role", "") != "straddle"]
-        deeper_zone = min(deeper, key=lambda z: z.lo) if deeper else None
+        if sl_mode == "tight":
+            deeper_zone = None    # (S3 breakdown short 미러) 단일 leg + SL=broken zone 바로 위
+        else:
+            res_pool = [z for t in sr_tfs if t in srmap.by_tf for z in srmap.by_tf[t].resistances]
+            deeper = [z for z in res_pool if z.lo > target.hi and getattr(z, "role", "") != "straddle"]
+            deeper_zone = min(deeper, key=lambda z: z.lo) if deeper else None
         enter2 = float(deeper_zone.lo) if deeper_zone is not None else None
         ceil_zone = deeper_zone if deeper_zone is not None else target
         atr = _atr_of(ceil_zone.tf) or _atr_of(target.tf)
@@ -244,6 +294,7 @@ def _build_meanreversion(
         symbol=str(getattr(snapshot, "symbol", "") or ""),
         side=side_l,
         engine=str(engine or ""),
+        scenario_type=str(out_scenario_type or ST_MEAN_REVERSION),
         enqueue_ts="",
         target_lo=float(target.lo),
         target_hi=float(target.hi),

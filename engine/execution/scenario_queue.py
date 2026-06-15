@@ -398,6 +398,7 @@ def enqueue_scenario(scenario: ZoneScenario, now: Optional[datetime] = None) -> 
               "state": scenario.state,
               "scenario_id": scenario.scenario_id, "decision_id": scenario.decision_id,
               "symbol": scenario.symbol, "side": scenario.side, "engine": scenario.engine,
+              "scenario_type": scenario.scenario_type,   # step4: MR("")↔breakout_retest_long cohort 분리(Codex S2)
               "enter1": scenario.enter1, "enter2": scenario.enter2,
               "structural_sl": scenario.structural_sl, "tp": scenario.tp,
               "density": scenario.density, "room_sufficient": scenario.room_sufficient,
