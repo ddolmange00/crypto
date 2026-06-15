@@ -628,33 +628,32 @@ def _log_ws_gate_observe(signal: Any, ws_snap: Any, settings: Any) -> Optional[s
 
     block_reason: Optional[str] = None
 
-    # G-REVERSAL (추세전환 역방향 진입 차단) — executor reversal_entry_gate 와 동일 포맷.
+    # G-REVERSAL (추세전환 역방향 진입 차단) — executor reversal_entry_gate 와 동일 포맷. [재설계
+    # 2026-06-15] mode 토글 폐기 → 상시 enforce(도리#6). 반전/스윕/주요지지 엔진은 게이트 내부 명시 vetted 엔진셋 carve-out.
     try:
         from engine.execution.reversal_entry_gate import (
-            reversal_entry_gate_mode as _rev_mode,
             evaluate_reversal_entry_gate as _rev_eval,
         )
-        if _rev_mode() != "off":
-            _rev = _rev_eval(signal, ws_snap)
-            if _rev.would_block:
-                if journal is not None:
-                    try:
-                        journal.append_event(
-                            "signal_blocked" if _rev.blocks else "reversal_gate_observe",
-                            {
-                                "symbol": signal.symbol, "side": signal.side,
-                                "block_layer": "reversal_entry", "reason": _rev.reason,
-                                "direction": _rev.direction, "horizon": _rev.horizon,
-                                "kind": _rev.kind, "confidence": _rev.confidence,
-                                "enforced": _rev.blocks, "entry_price": signal.entry_price,
-                                "trade_style": getattr(signal, "trade_style", None),
-                                "source": "ws_scalp",
-                            },
-                        )
-                    except Exception:  # noqa: BLE001
-                        pass
-                if _rev.blocks:
-                    block_reason = _rev.reason
+        _rev = _rev_eval(signal, ws_snap)
+        if _rev.would_block:
+            if journal is not None:
+                try:
+                    journal.append_event(
+                        "signal_blocked" if _rev.blocks else "reversal_gate_observe",
+                        {
+                            "symbol": signal.symbol, "side": signal.side,
+                            "block_layer": "reversal_entry", "reason": _rev.reason,
+                            "direction": _rev.direction, "horizon": _rev.horizon,
+                            "kind": _rev.kind, "confidence": _rev.confidence,
+                            "enforced": _rev.blocks, "entry_price": signal.entry_price,
+                            "trade_style": getattr(signal, "trade_style", None),
+                            "source": "ws_scalp",
+                        },
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            if _rev.blocks:
+                block_reason = _rev.reason
     except Exception as _rev_exc:  # noqa: BLE001 — additive 보호: fail-OPEN(진입 허용)+loud
         logger.error("[WS-SCALP][reversal_entry_gate] gate error (fail-open): %s", _rev_exc)
 

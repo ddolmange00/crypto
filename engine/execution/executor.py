@@ -1417,42 +1417,41 @@ class Executor:
     def _apply_reversal_gate(self, signal, snapshot, tier_policy):
         """G-REVERSAL 진입게이트 (R2-B 추출, 2026-06-13 — extract-method, 행동보존).
 
-        신호 방향이 감지된 추세전환(classify_trend_reversal 결정론)과 반대면 차단. additive 보호 →
-        fail-OPEN(게이트 버그가 전 진입 정지 금지, 0-A loud). block 시 ExecutionReport, 통과 None. byte-identical.
+        신호 방향이 감지된 추세전환(classify_trend_reversal 결정론)과 반대면 차단. [재설계 2026-06-15]
+        mode 토글 폐기 → 상시 enforce(도리#6). 반전/스윕/주요지지 엔진은 게이트 내부 명시 vetted 엔진셋 carve-out 면제.
+        additive 보호 → fail-OPEN(게이트 버그가 전 진입 정지 금지, 0-A loud). block 시 ExecutionReport, 통과 None.
         """
         try:
             from engine.execution.reversal_entry_gate import (
-                reversal_entry_gate_mode as _rev_mode,
                 evaluate_reversal_entry_gate as _rev_eval,
             )
-            if _rev_mode() != "off":
-                _rev = _rev_eval(signal, snapshot)
-                if _rev.would_block:
-                    _rev_ev = {
-                        "symbol": signal.symbol, "side": signal.side,
-                        "block_layer": "reversal_entry", "reason": _rev.reason,
-                        "direction": _rev.direction, "horizon": _rev.horizon,
-                        "kind": _rev.kind, "confidence": _rev.confidence,
-                        "enforced": _rev.blocks, "entry_price": signal.entry_price,
-                        "trade_style": signal.trade_style, "tier": tier_policy.tier,
-                    }
-                    if self._journal is not None:
-                        try:
-                            self._journal.append_event(
-                                "signal_blocked" if _rev.blocks else "reversal_gate_observe",
-                                _rev_ev,
-                            )
-                        except Exception:  # noqa: BLE001
-                            pass
-                    if _rev.blocks:
-                        self._log_blocked_shadow_opportunity(
-                            signal, reason=_rev.reason, source="reversal_entry_gate",
-                            grade="C", tier_policy=tier_policy, snapshot=snapshot,
+            _rev = _rev_eval(signal, snapshot)
+            if _rev.would_block:
+                _rev_ev = {
+                    "symbol": signal.symbol, "side": signal.side,
+                    "block_layer": "reversal_entry", "reason": _rev.reason,
+                    "direction": _rev.direction, "horizon": _rev.horizon,
+                    "kind": _rev.kind, "confidence": _rev.confidence,
+                    "enforced": _rev.blocks, "entry_price": signal.entry_price,
+                    "trade_style": signal.trade_style, "tier": tier_policy.tier,
+                }
+                if self._journal is not None:
+                    try:
+                        self._journal.append_event(
+                            "signal_blocked" if _rev.blocks else "reversal_gate_observe",
+                            _rev_ev,
                         )
-                        return ExecutionReport(
-                            status="blocked", symbol=signal.symbol,
-                            reason=_rev.reason, grade="C",
-                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                if _rev.blocks:
+                    self._log_blocked_shadow_opportunity(
+                        signal, reason=_rev.reason, source="reversal_entry_gate",
+                        grade="C", tier_policy=tier_policy, snapshot=snapshot,
+                    )
+                    return ExecutionReport(
+                        status="blocked", symbol=signal.symbol,
+                        reason=_rev.reason, grade="C",
+                    )
         except Exception as _rev_exc:  # noqa: BLE001 — additive 보호: fail-OPEN(진입 허용)+loud
             logger.error("[reversal_entry_gate] gate error (fail-open, entry allowed): %s", _rev_exc)
         return None

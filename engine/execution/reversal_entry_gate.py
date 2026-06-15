@@ -8,7 +8,8 @@
 
 - LLM 무관(orchestrator scenario trigger 와 별개; 그건 CRYPTO_TREND_REVERSAL_MODE).
 - 보수적: ``confirmed`` 전환 + confidence ≥ 임계만 차단(early_warning·저신뢰는 미차단=과차단 방지).
-- 3-모드: off(no-op) / observe(would-be 차단 로깅, 진입 허용) / enforce(차단).
+- [재설계 2026-06-15, ② S0] mode 토글 폐기 → **상시 enforce**(도리#6: 방식 env 토글 금지). 단
+  분류기 lagging move 를 자기 thesis 로 fade/reverse 하는 명시 vetted 엔진셋만 carve-out 면제(아래 참조).
 - 안전: 분류기 데이터부족은 kind=none(allow). 게이트 자체는 broad-except 로 버그를 삼키지
   않는다(0-A) — classify 예외는 caller(executor)로 전파. ⚠️ executor 는 본 게이트를 *additive
   보호*로 보고 **fail-OPEN**(예외 시 loud ERROR + 진입 허용=게이트 이전 동작)으로 감싼다(핵심
@@ -29,11 +30,24 @@ from engine.analysis.trend_reversal import (
 
 _FALSE = {"", "0", "false", "no", "off"}
 
-
-def reversal_entry_gate_mode() -> str:
-    """off | observe | enforce. default observe(=차단 안 함, would-be 로깅)."""
-    raw = os.environ.get("CRYPTO_REVERSAL_ENTRY_GATE_MODE", "observe").strip().lower()
-    return raw if raw in ("off", "observe", "enforce") else "observe"
+# [재설계 2026-06-15, ② S0 — Codex 적대검수 후 수정] reversal 게이트 carve-out = *명시 vetted 엔진셋*.
+# ⚠️ 초안은 thesis_type 레지스트리(S_TIER projection 용)의 {SUPPORT_BOUNCE,LIQUIDITY_SWEEP} 를 재사용했으나
+# Codex S0 3건 적발(실코드 확인): 그 넓은 집합엔 자석/평균회귀(MaxPainPin·NakedPOCRevisit fade)와 방향-불문
+# 래퍼(AlBrooks2ndEntry — inner 가 trend 면 continuation)가 섞여 → 확정 bullish_flip 에 fade-short 가 면제되는
+# "계속 숏" 누수(대표님 직격 회귀). 따라서 carve-out 을 projection 레지스트리에서 **분리** — 여기엔
+# *분류기가 보고하는 lagging move 를 자기 thesis 로 fade/reverse 하는* 엔진만 둔다(각 evaluate() 대조).
+# leak(역전구간 계속 숏=손실) >> self-cancel(정당 진입 1건 놓침) → fail-safe: 미등록/의심 = enforce(차단).
+_REVERSAL_CARVEOUT_ENGINES = frozenset({
+    "WyckoffSpring",            # long: 거짓 하락돌파(spring)→반전상승 — 하락 lagging move 를 fade
+    "WyckoffUTAD",             # short: 거짓 상승돌파(upthrust)→반전하락 — 상승 lagging move 를 fade
+    "HTFSwingFailure",         # 4h swing penetrate→reclaim = 스윙실패 반전
+    "LiquidationRecover",      # 청산 cascade 스윕+회복 반전
+    "Tier1LiquidationReentry", # 청산 직후 역방향 = 반전
+    "SupportDipLong",          # 주요지지(strength≥4) 반등 = 구조적 반전상승(support_bounce_study 검증)
+    # ⚠️ 제외(=enforce, Codex S0): MaxPainPin/NakedPOCRevisit(자석 평균회귀 — 추세 fade 아님),
+    #   AlBrooks2ndEntry(방향-불문 래퍼: source_engine 미보존, inner 가 trend 면 continuation),
+    #   VWAPReclaim/Scalp3m/FVGSignal(동적레벨 bounce — 진짜 추세 거스를 수 있어 확정전환 시 차단이 옳음).
+})
 
 
 def _min_confidence() -> float:
@@ -63,14 +77,22 @@ _ALLOW = ReversalGateResult(False, False, "", "none", "none", "none", 0.0)
 
 
 def evaluate_reversal_entry_gate(signal: Any, snapshot: Any) -> ReversalGateResult:
-    """신호 방향이 감지된 추세전환과 반대면 차단(enforce) 또는 would-be 로깅(observe).
+    """신호 방향이 확정 추세전환과 반대면 차단(상시 enforce, 도리#6). 단 reversal/bounce 엔진은 면제.
 
+    [재설계 2026-06-15, ② S0] mode 토글 폐기 → 상시 enforce. carve-out: source_engine 이 명시 vetted
+    엔진셋(_REVERSAL_CARVEOUT_ENGINES — 거짓돌파/스윙실패/청산회복/주요지지 반등 = lagging move fade)이면
+    면제(self-cancel 방지). 자석 fade·방향-불문 래퍼·동적레벨 bounce·미등록 은 enforce(확정전환 거스르면
+    차단 = 대표님 "전환구간 계속 숏" 방지).
     데이터부족/전환없음/방향정렬 → allow. classify 예외는 전파(executor 가 fail-OPEN 처리)."""
-    mode = reversal_entry_gate_mode()
-    if mode == "off":
-        return _ALLOW
     side = str(getattr(signal, "side", "") or "").lower()
     if side not in ("long", "short"):
+        return _ALLOW
+    # carve-out: 분류기 lagging move 를 자기 thesis 로 fade/reverse 하는 엔진만 면제(명시 vetted 셋, projection
+    # 레지스트리와 분리 — Codex S0). source_engine 우선(zone fire 는 engine_name="ZoneScenario", source_engine=
+    # 원엔진). 미등록 = enforce(fail-safe 누수차단). AlBrooks 처럼 source_engine 미보존 래퍼는 engine_name 으로
+    # 떨어져 미등록=enforce(의도 — 래퍼는 inner 가 trend 면 continuation 이라 carve-out 부적합).
+    _engine = str(getattr(signal, "source_engine", "") or getattr(signal, "engine_name", "") or "")
+    if _engine in _REVERSAL_CARVEOUT_ENGINES:
         return _ALLOW
 
     report = classify_trend_reversal(
@@ -102,7 +124,7 @@ def evaluate_reversal_entry_gate(signal: Any, snapshot: Any) -> ReversalGateResu
         f"horizon={report.horizon} conf={report.confidence:.2f}"
     )
     return ReversalGateResult(
-        blocks=(mode == "enforce"),
+        blocks=True,                # 상시 enforce(mode 토글 폐기, 도리#6). carve-out 은 위에서 면제됨.
         would_block=True,
         reason=reason,
         direction=report.direction,
@@ -112,4 +134,4 @@ def evaluate_reversal_entry_gate(signal: Any, snapshot: Any) -> ReversalGateResu
     )
 
 
-__all__ = ["reversal_entry_gate_mode", "evaluate_reversal_entry_gate", "ReversalGateResult"]
+__all__ = ["evaluate_reversal_entry_gate", "ReversalGateResult"]

@@ -60,8 +60,8 @@ def _read(journal_path):
     return [json.loads(line) for line in journal_path.read_text().splitlines() if line.strip()]
 
 
-def _patch_rev(monkeypatch, mode, result):
-    monkeypatch.setattr(rev_gate, "reversal_entry_gate_mode", lambda: mode)
+def _patch_rev(monkeypatch, result):
+    # [재설계 2026-06-15] reversal 게이트 mode 토글 폐기 → 상시 enforce. result(would_block/blocks)가 구동.
     monkeypatch.setattr(rev_gate, "evaluate_reversal_entry_gate", lambda sig, snap: result)
 
 
@@ -71,7 +71,7 @@ def _patch_sr(monkeypatch, result):
 
 
 def test_observe_logs_but_does_not_block(monkeypatch, settings_stub, journal_path):
-    _patch_rev(monkeypatch, "observe", _rev_result(would_block=True, blocks=False))
+    _patch_rev(monkeypatch, _rev_result(would_block=True, blocks=False))
     _patch_sr(monkeypatch, _sr_result(would_block=False, blocks=False))
     out = bot._log_ws_gate_observe(_sig("short"), SimpleNamespace(), settings_stub)
     assert out is None  # observe = 비행동(진입 허용)
@@ -85,7 +85,7 @@ def test_observe_logs_but_does_not_block(monkeypatch, settings_stub, journal_pat
 
 
 def test_enforce_returns_block_reason(monkeypatch, settings_stub, journal_path):
-    _patch_rev(monkeypatch, "enforce", _rev_result(would_block=True, blocks=True))
+    _patch_rev(monkeypatch, _rev_result(would_block=True, blocks=True))
     _patch_sr(monkeypatch, _sr_result(would_block=False))
     out = bot._log_ws_gate_observe(_sig("short"), SimpleNamespace(), settings_stub)
     assert out == "bullish_reversal_short_block"  # enforce = 차단 사유 반환
@@ -97,7 +97,7 @@ def test_enforce_returns_block_reason(monkeypatch, settings_stub, journal_path):
 
 def test_reversal_enforce_short_circuits_sr(monkeypatch, settings_stub, journal_path):
     # reversal enforce-block 이면 SR 평가 안 함(executor 와 동일: 첫 차단 return).
-    _patch_rev(monkeypatch, "enforce", _rev_result(would_block=True, blocks=True))
+    _patch_rev(monkeypatch, _rev_result(would_block=True, blocks=True))
     _sr_called = {"hit": False}
 
     def _sr_eval(sig, snap):
@@ -112,7 +112,7 @@ def test_reversal_enforce_short_circuits_sr(monkeypatch, settings_stub, journal_
 
 def test_sr_block_logged_with_source(monkeypatch, settings_stub, journal_path):
     # [재설계] SR 상시 enforce — would_block→blocks → signal_blocked + 차단사유 반환.
-    _patch_rev(monkeypatch, "off", _rev_result(would_block=False))
+    _patch_rev(monkeypatch, _rev_result(would_block=False))
     _patch_sr(monkeypatch, _sr_result(would_block=True, blocks=True))
     out = bot._log_ws_gate_observe(_sig("short"), SimpleNamespace(), settings_stub)
     assert out == "short_into_major_support"
@@ -125,7 +125,7 @@ def test_sr_block_logged_with_source(monkeypatch, settings_stub, journal_path):
 
 def test_reversal_observe_then_sr_block(monkeypatch, settings_stub, journal_path):
     # reversal observe(비차단) → SR block(차단). 2 이벤트(reversal_gate_observe + signal_blocked), SR 사유 반환.
-    _patch_rev(monkeypatch, "observe", _rev_result(would_block=True, blocks=False))
+    _patch_rev(monkeypatch, _rev_result(would_block=True, blocks=False))
     _patch_sr(monkeypatch, _sr_result(would_block=True, blocks=True))
     out = bot._log_ws_gate_observe(_sig("short"), SimpleNamespace(), settings_stub)
     assert out == "short_into_major_support"
@@ -134,7 +134,7 @@ def test_reversal_observe_then_sr_block(monkeypatch, settings_stub, journal_path
 
 
 def test_no_block_no_events(monkeypatch, settings_stub, journal_path):
-    _patch_rev(monkeypatch, "off", _rev_result(would_block=False))
+    _patch_rev(monkeypatch, _rev_result(would_block=False))
     _patch_sr(monkeypatch, _sr_result(would_block=False))
     out = bot._log_ws_gate_observe(_sig("short"), SimpleNamespace(), settings_stub)
     assert out is None
@@ -146,7 +146,6 @@ def test_gate_exception_fail_open(monkeypatch, settings_stub, journal_path):
     def _boom(sig, snap):
         raise RuntimeError("classifier down")
 
-    monkeypatch.setattr(rev_gate, "reversal_entry_gate_mode", lambda: "enforce")
     monkeypatch.setattr(rev_gate, "evaluate_reversal_entry_gate", _boom)
     _patch_sr(monkeypatch, _sr_result(would_block=False))   # SR 도달 시 허용(reversal 예외 후)
     out = bot._log_ws_gate_observe(_sig("short"), SimpleNamespace(), settings_stub)
@@ -155,7 +154,7 @@ def test_gate_exception_fail_open(monkeypatch, settings_stub, journal_path):
 
 def test_would_block_false_logs_nothing(monkeypatch, settings_stub, journal_path):
     # 게이트가 충돌 미감지(would_block=False) → 이벤트 기록 안 함.
-    _patch_rev(monkeypatch, "observe", _rev_result(would_block=False))
+    _patch_rev(monkeypatch, _rev_result(would_block=False))
     _patch_sr(monkeypatch, _sr_result(would_block=False))
     out = bot._log_ws_gate_observe(_sig("short"), SimpleNamespace(), settings_stub)
     assert out is None
