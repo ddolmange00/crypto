@@ -11,10 +11,10 @@ from engine.analysis.sr_levels import GradedZone
 from engine.analysis import zone_score as zs
 
 
-def _zone(*, tf="1h", prominence_atr=1.0, touch_count=2, volume_at_level=1000.0,
+def _zone(*, tf="1h", center=100.0, prominence_atr=1.0, touch_count=2, volume_at_level=1000.0,
           family_density=2, age_bars=5, width_atr=0.3) -> GradedZone:
     return GradedZone(
-        tf=tf, center=100.0, lo=99.0, hi=101.0, role="support",
+        tf=tf, center=center, lo=center - 1.0, hi=center + 1.0, role="support",
         prominence_atr=prominence_atr, touch_count=touch_count,
         volume_at_level=volume_at_level, family_density=family_density,
         age_bars=age_bars, width_atr=width_atr, families=("swing",), n_levels=1,
@@ -150,3 +150,68 @@ def test_graded_zone_not_mutated():
     z = _zone(prominence_atr=1.5, touch_count=3)
     zs.compute_zone_features(z, vol_ref=1000.0)
     assert z.prominence_atr == 1.5 and z.touch_count == 3   # 불변
+
+
+# ── S1-rest: VP/VWAP/EMA proximity (ctx) ──────────────────────────────────────
+def test_proximity_none_without_ctx():
+    """ctx 없으면 proximity feature 전부 None (S1 backward-compat)."""
+    f = zs.compute_zone_features(_zone(), vol_ref=1000.0)
+    assert f.vp_proximity is None and f.vwap_proximity is None and f.ema_proximity is None
+    d = f.as_observe_dict()
+    assert "zf_vp_proximity" not in d and "zf_vwap_proximity" not in d
+
+
+def test_vp_proximity_poc_strongest():
+    """zone.center==POC → vp_proximity=1.0 (거리 0). 멀면 감쇠."""
+    ctx_at = zs.ZoneScoreContext(atr=1.0, poc=100.0, vah=110.0, val=90.0)
+    near = zs.compute_zone_features(_zone(center=100.0), ctx=ctx_at).vp_proximity
+    far = zs.compute_zone_features(_zone(center=105.0), ctx=ctx_at).vp_proximity
+    assert abs(near - 1.0) < 1e-9          # center==POC, dist 0
+    assert far < near
+
+
+def test_vp_va_weaker_than_poc():
+    """VAH 근접(×0.7) < POC 근접(×1.0) 같은 거리."""
+    # center=110 == VAH (dist 0 to VAH=0.7), POC=100 (dist 10 → 작음)
+    ctx = zs.ZoneScoreContext(atr=1.0, poc=100.0, vah=110.0, val=90.0)
+    f = zs.compute_zone_features(_zone(center=110.0), ctx=ctx).vp_proximity
+    assert abs(f - 0.7) < 1e-9             # VAH 정확 위, ×0.7
+
+
+def test_vwap_proximity():
+    ctx = zs.ZoneScoreContext(atr=1.0, vwap=100.0)
+    f = zs.compute_zone_features(_zone(center=100.0), ctx=ctx)
+    assert abs(f.vwap_proximity - 1.0) < 1e-9
+    # vwap 결측 → None
+    f2 = zs.compute_zone_features(_zone(center=100.0), ctx=zs.ZoneScoreContext(atr=1.0))
+    assert f2.vwap_proximity is None
+
+
+def test_ema_period_hierarchy():
+    """EMA200(×1.0) > EMA20(×0.70) 같은 거리(둘 다 center)."""
+    ctx200 = zs.ZoneScoreContext(atr=1.0, emas=((200, 100.0),))
+    ctx20 = zs.ZoneScoreContext(atr=1.0, emas=((20, 100.0),))
+    f200 = zs.compute_zone_features(_zone(center=100.0), ctx=ctx200).ema_proximity
+    f20 = zs.compute_zone_features(_zone(center=100.0), ctx=ctx20).ema_proximity
+    assert abs(f200 - 1.0) < 1e-9          # 200, dist 0, ×1.0
+    assert abs(f20 - 0.70) < 1e-9          # 20, dist 0, ×0.70
+    assert f200 > f20
+
+
+def test_ema_proximity_none_empty():
+    f = zs.compute_zone_features(_zone(center=100.0), ctx=zs.ZoneScoreContext(atr=1.0, emas=()))
+    assert f.ema_proximity is None
+
+
+def test_proximity_atr_zero_none():
+    """atr≤0 → proximity 전부 None(척도 무효)."""
+    ctx = zs.ZoneScoreContext(atr=0.0, poc=100.0, vwap=100.0, emas=((200, 100.0),))
+    f = zs.compute_zone_features(_zone(center=100.0), ctx=ctx)
+    assert f.vp_proximity is None and f.vwap_proximity is None and f.ema_proximity is None
+
+
+def test_proximity_in_observe_dict():
+    ctx = zs.ZoneScoreContext(atr=1.0, poc=100.0, vwap=100.0, emas=((200, 100.0),))
+    d = zs.compute_zone_features(_zone(center=100.0), vol_ref=1000.0, ctx=ctx).as_observe_dict()
+    for k in ("zf_vp_proximity", "zf_vwap_proximity", "zf_ema_proximity"):
+        assert k in d and 0.0 <= d[k] <= 1.0

@@ -572,16 +572,44 @@ def _build_decision_context(
                 # 어떤 진입결정·방향게이트·사이징도 zf_* 미소비(도리#6 토글없음, observe 는 grep=0 으로 보장).
                 # vol_ref=15m median bar volume(touch-bar 거래량 정규화 기준). 산출실패=진입 무관(observe).
                 try:
-                    from engine.analysis.zone_score import compute_zone_features as _czf
+                    from engine.analysis.zone_score import (compute_zone_features as _czf,
+                                                            ZoneScoreContext as _ZSC)
                     _vr = None
-                    if len(c15) >= 5:
+                    _zctx = None
+                    if len(c15) >= 10:
                         _vv = sorted(float(getattr(_c, "volume", 0.0) or 0.0) for _c in c15[-20:])
                         _vr = _vv[len(_vv) // 2] if _vv else None
+                        # S1-rest: VP/VWAP/EMA proximity 입력(15m, snapshot 1회 산출 — 재계산 아님).
+                        # 산출 실패 시 _zctx=None → proximity feature 만 None(6 feature 는 정상 emit).
+                        try:
+                            from engine.analysis.technical import (wilder_atr as _watr,
+                                                                   ema_series as _emaser)
+                            from engine.analysis.volume_profile import compute_volume_profile as _cvp
+                            from engine.analysis.vwap import compute_vwap as _cvw
+                            _atr15 = _watr(c15, 14) or 0.0
+                            if _atr15 > 0:
+                                _vp = _cvp(c15)
+                                _vw = _cvw(c15)
+                                _cl = [float(getattr(_c, "close", 0.0) or 0.0) for _c in c15]
+                                # Codex S2: period 만큼 워밍업된 EMA 만(15m snapshot=100봉 → EMA200 제외).
+                                # ema_series 는 len<period 도 값 반환(under-warmed) → IC 오염 방지로 len>=period 필터.
+                                _emas = tuple((_p, _emaser(_cl, _p)[-1]) for _p in (20, 50, 100, 200)
+                                              if len(_cl) >= _p)
+                                _zctx = _ZSC(
+                                    atr=_atr15,
+                                    poc=_vp.poc if _vp else None,
+                                    vah=_vp.vah if _vp else None,
+                                    val=_vp.val if _vp else None,
+                                    vwap=_vw.vwap if _vw else None,
+                                    emas=_emas,
+                                )
+                        except Exception:  # noqa: BLE001 — proximity ctx 산출 실패 = 6 feature 만
+                            _zctx = None
                     if _s15 is not None:
-                        for _zk, _zv in _czf(_s15, vol_ref=_vr).as_observe_dict().items():
+                        for _zk, _zv in _czf(_s15, vol_ref=_vr, ctx=_zctx).as_observe_dict().items():
                             ctx["zf_sup_" + _zk[3:]] = _zv      # zf_sup_pivot_prominence ...
                     if _r15 is not None:
-                        for _zk, _zv in _czf(_r15, vol_ref=_vr).as_observe_dict().items():
+                        for _zk, _zv in _czf(_r15, vol_ref=_vr, ctx=_zctx).as_observe_dict().items():
                             ctx["zf_res_" + _zk[3:]] = _zv      # zf_res_pivot_prominence ...
                 except Exception:  # noqa: BLE001 — observe, 산출 실패는 진입 무관
                     pass

@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 from engine.analysis.sr_levels import GradedZone
 
@@ -73,6 +73,15 @@ _RECENCY_FLOOR = 0.2         # weak_shadow_tune. old HTF 잔존 의미(완전소
 # _MAX_BAND_WIDTH_ATR=1.0(정상/megaband 경계) 재사용 = moderate.
 _WIDTH_REF_ATR = 1.0         # moderate(sr_levels._MAX_BAND_WIDTH_ATR 재사용)
 
+# S1-rest proximity component (VP/VWAP/EMA = 동적/거래량 레벨에 zone 이 얼마나 붙었나).
+# proximity = exp(-dist_atr / scale): dist=scale×ATR → e^-1≈0.37, dist=0 → 1.0. scale=weak_shadow_tune.
+_PROX_SCALE_ATR = 1.0        # weak_shadow_tune. 1×ATR 거리 → 0.37
+_VP_POC_MULT = 1.0           # established(POC=시장합의 fair value=최강 VP S/R, Auction Theory)
+_VP_VA_MULT = 0.7            # weak_shadow_tune(VAH/VAL=value area 경계, POC보다 약)
+# EMA period 위계(200>50>20>100)=이론확정, 정확계수=weak_shadow_tune(TF×period IC 후). 200=기관 watch 최강.
+_EMA_PERIOD_MULT = {200: 1.0, 50: 0.85, 20: 0.70, 100: 0.55}
+_EMA_PERIOD_MULT_DEFAULT = 0.5
+
 
 @dataclass(frozen=True)
 class ZoneFeatures:
@@ -89,6 +98,9 @@ class ZoneFeatures:
     family_diversity: float          # confluence (다중공선성 방어 축)
     recency: float                   # §6-10 Recency (age decay)
     width_precision: float           # zone 정밀도 (좁을수록 1)
+    vp_proximity: Optional[float] = None    # §6-2 VP (POC/VAH/VAL proximity; ctx 필요)
+    vwap_proximity: Optional[float] = None  # §6-3 VWAP line proximity (ctx 필요)
+    ema_proximity: Optional[float] = None   # §6-4 EMA 동적 S/R proximity (ctx 필요)
 
     def as_observe_dict(self) -> Dict[str, float]:
         """entry_decisions observe 기록용 (None 드롭 — 결측 키 미기록 = false 0 차단)."""
@@ -101,6 +113,12 @@ class ZoneFeatures:
         }
         if self.volume_at_level is not None:
             out["zf_volume_at_level"] = self.volume_at_level
+        if self.vp_proximity is not None:
+            out["zf_vp_proximity"] = self.vp_proximity
+        if self.vwap_proximity is not None:
+            out["zf_vwap_proximity"] = self.vwap_proximity
+        if self.ema_proximity is not None:
+            out["zf_ema_proximity"] = self.ema_proximity
         return out
 
 
@@ -168,17 +186,77 @@ def _norm_volume(volume_at_level: float, vol_ref: float) -> Optional[float]:
     return _clamp01(norm)
 
 
+@dataclass(frozen=True)
+class ZoneScoreContext:
+    """zone proximity component(VP/VWAP/EMA) 산출 입력 — snapshot 에서 1회 산출해 주입.
+    전부 Optional(결측 → 해당 feature None, S3 재정규화 흡수). atr>0 필수(proximity 척도)."""
+    atr: float
+    poc: Optional[float] = None
+    vah: Optional[float] = None
+    val: Optional[float] = None
+    vwap: Optional[float] = None
+    emas: Tuple[Tuple[int, float], ...] = ()   # (period, ema_value) — 예: ((20,v),(50,v),(200,v))
+
+
+def _prox(a: float, b: float, atr: float) -> float:
+    """가격 근접도 [0,1] = exp(-|a-b|/(scale×ATR)). atr≤0 → 0."""
+    if atr <= 0:
+        return 0.0
+    try:
+        return math.exp(-abs(float(a) - float(b)) / (_PROX_SCALE_ATR * atr))
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+
+
+def _norm_vp_proximity(center: float, poc, vah, val, atr: float) -> Optional[float]:
+    """VP proximity → [0,1]. POC(×1.0)/VAH·VAL(×0.7) 중 최강 근접. 입력 결측 → None."""
+    if atr <= 0 or center <= 0:
+        return None
+    cands = []
+    for lvl, mult in ((poc, _VP_POC_MULT), (vah, _VP_VA_MULT), (val, _VP_VA_MULT)):
+        if lvl and lvl > 0 and math.isfinite(lvl):
+            cands.append(_prox(center, lvl, atr) * mult)
+    return _clamp01(max(cands)) if cands else None
+
+
+def _norm_vwap_proximity(center: float, vwap, atr: float) -> Optional[float]:
+    """VWAP line proximity → [0,1]. zone 이 VWAP(기관 평단)에 붙을수록 강한 동적 S/R. 결측 → None."""
+    if atr <= 0 or center <= 0 or not vwap or vwap <= 0 or not math.isfinite(vwap):
+        return None
+    return _clamp01(_prox(center, vwap, atr))
+
+
+def _norm_ema_proximity(center: float, emas, atr: float) -> Optional[float]:
+    """EMA 동적 S/R proximity → [0,1]. period 위계(200>50>20>100) 가중 × 근접. 결측 → None."""
+    if atr <= 0 or center <= 0 or not emas:
+        return None
+    cands = []
+    for period, val in emas:
+        if val and val > 0 and math.isfinite(val):
+            mult = _EMA_PERIOD_MULT.get(int(period), _EMA_PERIOD_MULT_DEFAULT)
+            cands.append(_prox(center, val, atr) * mult)
+    return _clamp01(max(cands)) if cands else None
+
+
 def compute_zone_features(
     zone: GradedZone,
     *,
     vol_ref: Optional[float] = None,
+    ctx: Optional[ZoneScoreContext] = None,
 ) -> ZoneFeatures:
     """GradedZone → ZoneFeatures (정규화 [0,1], 가중치 미적용 = observe).
 
     순수 함수(부작용 0, GradedZone frozen 미변경). 소비자 = S2 IC 분석 / entry_decisions observe.
-    vol_ref = touch-bar 거래량 정규화 기준(median bar volume 등). None 이면 volume_at_level=None.
+    vol_ref = touch-bar 거래량 정규화 기준(median bar volume). None 이면 volume_at_level=None.
+    ctx = VP/VWAP/EMA proximity 산출 입력(ZoneScoreContext). None 또는 atr≤0 이면 proximity feature 전부 None.
     """
     tf = str(getattr(zone, "tf", "") or "")
+    center = float(getattr(zone, "center", 0.0) or 0.0)
+    vp = vwap = ema = None
+    if ctx is not None and getattr(ctx, "atr", 0.0) and ctx.atr > 0:
+        vp = _norm_vp_proximity(center, ctx.poc, ctx.vah, ctx.val, ctx.atr)
+        vwap = _norm_vwap_proximity(center, ctx.vwap, ctx.atr)
+        ema = _norm_ema_proximity(center, ctx.emas, ctx.atr)
     return ZoneFeatures(
         tf=tf,
         pivot_prominence=_norm_prominence(getattr(zone, "prominence_atr", 0.0)),
@@ -188,7 +266,10 @@ def compute_zone_features(
         family_diversity=_norm_family(getattr(zone, "family_density", 0)),
         recency=_norm_recency(getattr(zone, "age_bars", 0), tf),
         width_precision=_norm_width(getattr(zone, "width_atr", 0.0)),
+        vp_proximity=vp,
+        vwap_proximity=vwap,
+        ema_proximity=ema,
     )
 
 
-__all__ = ["ZoneFeatures", "compute_zone_features"]
+__all__ = ["ZoneFeatures", "ZoneScoreContext", "compute_zone_features"]
