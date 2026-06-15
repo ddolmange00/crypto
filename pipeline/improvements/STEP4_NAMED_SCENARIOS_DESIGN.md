@@ -57,6 +57,24 @@ short-edge-unproven 주의([[feedback_short_edge_unproven]]) → **최고위험�
 LiqRecover 가 이미 liquidation_usdt(whale-flow)를 sweep 트리거로 사용(배선됨). taker_flow/CVD divergence 를
 BROKEN→RECLAIMED observe-confluence 로 먼저 기록(evaluate_scenario_pass snapshot_fn 훅 재사용), cohort 후 gate.
 
+## ⭐ 검증 정정 (2026-06-16 S1 착수 전 verify-before-build) — 설계 대폭 단순화
+합성 테스트로 확인(돌파후 mark>former resistance, long): **MR 경로는 build→None 반환** — 근본=RR<1.
+MR 이 SL 을 *deeper structural support*(94.5)에 두는데 breakout-retest 는 *broken zone 바로 아래 tight
+SL*(99.5)이 맞음 → MR SL 로는 RR=(108-103)/(103-94.5)=0.59<1 reject. tight SL 이면 RR=5/3.5=1.43 통과.
+**정정된 핵심**:
+1. 진짜 mismatch = **SL placement**(deep vs tight) 이지 entry level 아님 — MR 이 broken resistance 를
+   nearest_support 로 이미 정확히 집음(center-routing). enter1=retest level 정확.
+2. **breakout-retest 는 상태기계 변경 불요**: MR "return to level"(mark 가 enter1 로 되돌아옴 → ENTER)이
+   곧 retest 진입. RUNAWAY=retest 없이 달아남, INVALIDATED=거짓돌파 — 둘 다 기존 처리. 신규 상태
+   (BROKEN/RETESTING/RECLAIMED)는 **sweep-reclaim(close-based reclaim 이벤트, S2)에만** 필요, S1 불요.
+→ **S1(#4) 축소**: 라우팅(thesis_type BREAKOUT+long) + `_build_momentum` = MR 기하 + **tight SL
+  (target.lo−buf, single-leg)** + tp overhead. _next_state 무변경. (breakdown short S3·sweep S2 는 별도.)
+**S1 구현 계획**: build_zone_scenario 디스패처가 `_route_scenario_type(engine,side)` 내부호출(BREAKOUT+long
+→ ST_BREAKOUT_RETEST_LONG → `_build_momentum`; 그 외 MR 폴백). _build_momentum 은 _build_meanreversion
+재사용하되 floor_zone=target(deeper 무시)·enter2=None·scenario_type 세팅. room/RR/invariant/tp앵커 재사용.
+codex_required(/codex-safety SL부호·고아불변식 무관(상태기계 불변)·/codex-quant tight SL RR·born_pct).
+⚠️ tight SL 이 _min_sl_pct floor·scenario_fire 좌표무결성 통과 확인. 임계(buf)=기존 _sl_buffer_atr 재사용.
+
 ## 미해결(추가 퀀트설계 필요 — 차트/경제 박사 패널)
 신규 momentum/sweep 의 정확한 retest/reclaim level 좌표공식(이탈 zone.lo vs ATR 되돌림 등) — sr_levels zone
 경계만으로 충분한지. 임계(retest 깊이·breakdown 확인 buffer·sweep wick 깊이)는 **데이터 결정**(0-A, 직관 하드코딩 금지).
