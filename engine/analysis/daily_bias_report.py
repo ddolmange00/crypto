@@ -55,6 +55,11 @@ class DailyBiasReport:
         return "\n".join(lines)
 
 
+# 뉴스/소셜의 daily_bias(추세) 기여 절대 캡 — verdict 가 regime/grade tier 에 영향하므로 뉴스가
+# 단독으로 추세 verdict 를 흔들지 못하게(도리#1: 뉴스=소프트 맥락). FAVORED 임계(±15)보다 작게.
+_NEWS_TREND_CAP = 10
+
+
 def generate_daily_bias(
     us_indices: Optional[Dict[str, Any]] = None,
     macro_events: Optional[List[Dict[str, Any]]] = None,
@@ -181,6 +186,7 @@ def generate_daily_bias(
     # ------------------------------------------------------------------
     if social_events:
         _MAX_SOCIAL_AGE_MINUTES = 90
+        _social_pts = 0
         for event in social_events:
             # TTL 만료 체크: timestamp 기준 90분 초과 이벤트 무시
             ts_str = event.get("timestamp")
@@ -205,15 +211,19 @@ def generate_daily_bias(
             headline = str(event.get("headline") or "")[:80]
 
             if direction == "risk_on" and abs(sentiment) >= 0.5:
-                pts = 6 + impact * 2
-                score += pts
-                components["social"] = components.get("social", 0) + pts
+                _social_pts += 6 + impact * 2
                 reasons.append(f"{speaker or '소셜'} 강세 발언: {headline}")
             elif direction == "risk_off" and abs(sentiment) >= 0.5:
-                pts = -(6 + impact * 2)
-                score += pts
-                components["social"] = components.get("social", 0) + pts
+                _social_pts -= 6 + impact * 2
                 reasons.append(f"{speaker or '소셜'} 약세 발언: {headline}")
+        # [뉴스 소비모델 2026-06-15, 도리#1] 뉴스/소셜의 추세(daily_bias) 기여를 ±_NEWS_TREND_CAP 로 캡.
+        # daily_bias.verdict 는 regime_from_bias_verdict→regime/grade tier 에 영향(진입 영향) → 뉴스가
+        # *단독으로* verdict 를 흔들면 안 됨(뉴스=소프트 추세맥락이지 방향 결정 아님). 캡<FAVORED 임계(±15)
+        # = 뉴스 단독으로 NEUTRAL↔FAVORED 못 넘김. 과거 무캡(다건 합산 ±48 가능)이 verdict 좌우 가능했음.
+        _social_pts = max(-_NEWS_TREND_CAP, min(_NEWS_TREND_CAP, _social_pts))
+        if _social_pts:
+            score += _social_pts
+            components["social"] = components.get("social", 0) + _social_pts
 
     # ------------------------------------------------------------------
     # 5. BTC chart trend (4h + 1d)

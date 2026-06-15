@@ -18,7 +18,12 @@ COMPONENT_WEIGHTS = {
     "macro_events": 1.00,
     "earnings": 0.80,
     "speech": 0.65,
-    "social": 0.55,
+    # [뉴스 소비모델 2026-06-15, 대표님 승인] social(뉴스) 방향 sentiment 는 *진입* 점수에서 제외(weight 0).
+    # 대표님 v2 모델: 뉴스=추세(daily_bias)+관리(adaptive exit/LLM)이지 진입 신호 아님(도리#1: 방향=S/R).
+    # ⚠️ weight 0 은 *score* 만 제외 — critical-topic(hack/depeg→stand_down) 안전블록은 aggregate 의
+    # `stand_down or component.stand_down`(weight 무관)으로 보존된다(news 재난 안전은 news_sentiment_gate
+    # +여기 stand_down 이 담당). speech(Powell/Trump/Musk 매크로 발언)는 별 컴포넌트라 영향 없음.
+    "social": 0.0,
     "liquidity": 0.65,
     "volatility_context": 0.70,
 }

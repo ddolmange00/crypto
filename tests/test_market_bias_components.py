@@ -52,10 +52,12 @@ def test_market_bias_ignores_stale_social_event_by_ttl():
         )
     )
 
-    assert active.score < 0
-    assert active.components["social_risk_off"] < 0
+    # [S2b 2026-06-15] social(뉴스) weight=0 → 진입 score 미반영(뉴스=추세+관리지 진입 아님).
+    # TTL 동작은 component 브레이크다운(social_risk_off 존재/부재)으로 검증(weight 무관 기록).
+    assert active.score == 0                              # 뉴스 단독은 진입 score 0
+    assert active.components["social_risk_off"] < 0       # 활성 이벤트는 브레이크다운에 기록
     assert stale.score == 0
-    assert "social_risk_off" not in stale.components
+    assert "social_risk_off" not in stale.components      # 만료 이벤트는 미기록(TTL 작동)
 
 
 def test_event_severity_hierarchy_blocks_fomc_flag():
