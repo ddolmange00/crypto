@@ -1070,12 +1070,14 @@ def _maybe_scenario_pass(snapshots: List[Any], settings: Any, *, bias: Any = Non
                             return "skipped"   # 좌표 무효/필수결손(비-veto) → 무발주
                     except Exception as _th_exc:  # noqa: BLE001 — thesis 빌드 실패=fail-soft 통과(과차단 금지)
                         logger.debug("[scenario_fire] %s thesis build skip: %s", _sig.symbol, _th_exc)
-                    # ── B5C: zone fire-time 보조 진입게이트(alt/micro/adx) — zone 이 우회하던 scan-loop
-                    # 게이트를 fire-시점 측정. v1=observe(journal 만, 차단 0=byte-identical). enforce 는
-                    # per-gate env + zone cohort 후. reversal 면제(source_engine), fail-OPEN.
-                    # ⚠️ SR 게이트(executor._apply_sr_gate)는 default observe(CRYPTO_SR_ENTRY_GATE_MODE,
-                    # support_resistance_gate.py:35) = 실차단 0(enforce 아님). + news 게이트는 fire 경로
-                    # 미커버(P0, PIPELINE_15STAGE_FLOWMAP). 설계=task wp33g4olm(verdict implement_with_caveats).
+                    # ── zone fire-time 보조 진입게이트(alt/micro/adx) — zone 이 우회하던 scan-loop
+                    # 게이트를 fire-시점 측정. [방향재설계 2026-06-15, 도리#1/#6] 토글 폐기 → 종류별 거동
+                    # 고정: 품질/추세강도(adx·alt liquidity/rvol/score/grade)=상시 enforce(하드블록),
+                    # 방향성(alt btc_misalign/orderflow/squeeze/funding·micro opposite-orderflow)=기록만
+                    # (도리#1, soft 경로=confluence.score). reversal 면제(source_engine), fail-OPEN.
+                    # ⚠️ 후속(동일 enforcement 층): SR/reversal 진입게이트(support_resistance_gate.py:33·
+                    # reversal_entry_gate.py:33)도 default observe = 도리#6 위반(별도 작업). news 게이트는
+                    # fire 경로 미커버(다음 단계, news_sentiment_gate enable+배선).
                     try:
                         from engine.execution.zone_entry_quality import evaluate_zone_aux_gates as _zaux
                         _zr = _zaux(_sig, _snap, snaps.get("BTCUSDT"))
@@ -1092,7 +1094,7 @@ def _maybe_scenario_pass(snapshots: List[Any], settings: Any, *, bias: Any = Non
                                       "trend_follow": _zr.get("trend_follow"), "gates": _zr.get("observe")})
                             except Exception:  # noqa: BLE001 — journal 실패는 무영향
                                 pass
-                        if _zr.get("block"):   # enforce 모드 게이트 하드블록(v1 전부 observe → 미발동)
+                        if _zr.get("block"):   # 품질 enforce 게이트(adx·alt 품질종류) 하드블록
                             logger.info("[scenario_fire] %s %s %s ZONE-AUX BLOCK @ %.6f → %s",
                                         _sig.symbol, _sig.side, leg, float(mark), _zr.get("block_reason"))
                             return "blocked"   # scenario_queue revert+retry
