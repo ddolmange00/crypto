@@ -16,6 +16,7 @@ def _patch(monkeypatch, tmp_path):
     monkeypatch.setattr(sq, "_STATE_PATH", tmp_path / "scenario_queue.json")
     monkeypatch.setattr(sq, "_LOCKFILE", tmp_path / "scenario_queue.lock")
     monkeypatch.setattr(sq, "_JOURNAL_PATH", tmp_path / "scenario_transitions.jsonl")
+    monkeypatch.setattr(sq, "_COOLDOWN_PATH", tmp_path / "scenario_cooldown.json")  # step2 격리
 
 
 def _scn(**kw):
@@ -87,6 +88,68 @@ def test_dedup_no_replace_after_entry(monkeypatch, tmp_path):
     assert sq.enqueue_scenario(_scn(analysis_score=90)) is None        # 우월이어도 억제
     recs2 = sq._load()
     assert len(recs2) == 1 and recs2[0]["state"] == sq.ENTER_1         # 미교체
+
+
+# ── step2: zone 실패 cooldown ─────────────────────────────────────────────────
+def test_cooldown_blocks_reenqueue_after_abort(monkeypatch, tmp_path):
+    """[step2] runaway/invalidated ABORT 후 동일 zone 재적재 차단."""
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_SCENARIO_FAIL_COOLDOWN_MIN", "30")
+    sq.enqueue_scenario(_scn(enter1=99.0, structural_sl=95.0))
+    # SL 돌파 → invalidated ABORT (진입前)
+    sq.evaluate_scenario_pass(_mark(94.0))
+    assert sq._load() == []                                    # ABORT evict
+    # 동일 zone(enter1 99.0) 재적재 → cooldown 차단
+    assert sq.enqueue_scenario(_scn(enter1=99.0, structural_sl=95.0)) is None
+
+
+def test_cooldown_bypassed_by_different_zone(monkeypatch, tmp_path):
+    """[step2] structure 변화(enter1 다른 버킷)면 cooldown 우회(mask 방지)."""
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_SCENARIO_FAIL_COOLDOWN_MIN", "30")
+    sq.enqueue_scenario(_scn(enter1=99.0, structural_sl=95.0))
+    sq.evaluate_scenario_pass(_mark(94.0))                     # invalidated ABORT
+    # 멀리 떨어진 zone(+2% = 다른 버킷) → cooldown 무관, 적재 허용
+    assert sq.enqueue_scenario(_scn(enter1=101.0, structural_sl=97.0)) is not None
+
+
+def test_cooldown_skip_preserves_existing_queue(monkeypatch, tmp_path):
+    """[step2 Codex S1] cooldown_skip 된 enqueue 가 기존 active 큐를 비우지 않음(전멸 방지)."""
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_SCENARIO_FAIL_COOLDOWN_MIN", "30")
+    sq.enqueue_scenario(_scn(symbol="ETHUSDT", enter1=50.0, structural_sl=48.0))   # 생존 대상
+    sq.enqueue_scenario(_scn(symbol="BTCUSDT", enter1=99.0, structural_sl=95.0))   # ABORT 대상
+    # per-symbol mark: BTC 94(<sl 95=invalidated ABORT→cooldown), ETH 50.5(enter1 근처=생존 WATCH/APPROACH)
+    sq.evaluate_scenario_pass(lambda s: 94.0 if s == "BTCUSDT" else 50.5)
+    assert "ETHUSDT" in {r["symbol"] for r in sq._load()}        # ETH 생존
+    # BTC 재적재(cooldown_skip) — ETH 보존돼야(큐 미전멸)
+    assert sq.enqueue_scenario(_scn(symbol="BTCUSDT", enter1=99.0, structural_sl=95.0)) is None
+    assert "ETHUSDT" in {r["symbol"] for r in sq._load()}        # cooldown_skip 후에도 보존(S1)
+
+
+def test_cooldown_disabled_when_zero(monkeypatch, tmp_path):
+    """[step2] CRYPTO_SCENARIO_FAIL_COOLDOWN_MIN=0 → cooldown 비활성(rollback)."""
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_SCENARIO_FAIL_COOLDOWN_MIN", "0")
+    sq.enqueue_scenario(_scn(enter1=99.0, structural_sl=95.0))
+    sq.evaluate_scenario_pass(_mark(94.0))                     # ABORT, cooldown 미기록
+    assert sq.enqueue_scenario(_scn(enter1=99.0, structural_sl=95.0)) is not None  # 재적재 허용
+
+
+def test_cooldown_expires(monkeypatch, tmp_path):
+    """[step2] cooldown 창 만료 후 재적재 허용(wall-clock until)."""
+    _patch(monkeypatch, tmp_path)
+    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_SCENARIO_FAIL_COOLDOWN_MIN", "30")
+    sq.enqueue_scenario(_scn(enter1=99.0, structural_sl=95.0))
+    sq.evaluate_scenario_pass(_mark(94.0))                     # ABORT → cooldown 30분
+    # 31분 후 enqueue → 만료 → 허용
+    future = datetime.now(timezone.utc) + timedelta(minutes=31)
+    assert sq.enqueue_scenario(_scn(enter1=99.0, structural_sl=95.0), now=future) is not None
 
 
 # ── 상태 전이 (long) ──────────────────────────────────────────────────────────

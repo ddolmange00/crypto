@@ -28,12 +28,13 @@ fire_fn 제공 시에만(scan-pass=enqueue / watcher-pass=fire 의 2-pass 구조
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 import uuid
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, List, Optional
 
@@ -140,6 +141,73 @@ def _replace_margin() -> float:
     (기본 5). <0 → 5(역마진 금지). ⚠️ 정확값 cohort 보정 대상(placeholder, 0-A weak_shadow_tune)."""
     v = _env_float("CRYPTO_SCENARIO_REPLACE_MARGIN", 5.0)
     return v if v >= 0 else 5.0
+
+
+# ── step2 (2026-06-15): zone 실패 cooldown — terminal ABORT 후 동일 zone 재적재 차단(815 tp_room +
+#    runaway 3234 churn 치료). enqueue→fail→ABORT→재enqueue 무한루프 차단. structure 변화(봉마감→enter1
+#    이동→다른 버킷)면 자동 우회(정당 새 기회 mask 방지). cooldown_until=wall-clock(재시작 stale-safe). ──
+_COOLDOWN_PATH = _ROOT / "data" / "state" / "scenario_cooldown.json"
+# zone 동일성 ≈ ±_COOLDOWN_TOL_PCT(0.4%, sr_levels._TOL_PCT 의미축 재사용). log-space 상대버킷 — 단순
+# round(enter1/(pct×enter1))=상수(버그) 회피. ⚠️ round 경계서 0.4% 이내도 다른 버킷 가능(jitter) → cooldown
+# *누락*(과차단 아님=churn 쪽 safe leakage, Codex S3). 폭/경계는 weak_shadow_tune(cohort 보정).
+_COOLDOWN_TOL_PCT = 0.004
+# structure-based 기본 cooldown(분) = style 진입 TF 1봉(무공간/runaway 실패는 봉마감 전엔 구조 불변).
+# env CRYPTO_SCENARIO_FAIL_COOLDOWN_MIN = global override(set 시 전 style; "0"=비활성 rollback).
+# N봉 정확값 weak_shadow_tune(cohort 보정). structure 근거는 high.
+_FAIL_COOLDOWN_MIN_BY_STYLE = {"scalp": 15.0, "day": 60.0, "swing": 240.0}
+
+
+def _fail_cooldown_min(style: Optional[str]) -> float:
+    raw = os.getenv("CRYPTO_SCENARIO_FAIL_COOLDOWN_MIN")
+    if raw is not None and str(raw).strip() != "":
+        try:
+            return max(0.0, float(raw))           # global override; 0 = 비활성(rollback)
+        except (TypeError, ValueError):
+            pass
+    return _FAIL_COOLDOWN_MIN_BY_STYLE.get(str(style or "scalp").lower(), 15.0)
+
+
+def _zone_bucket(enter1: float) -> Optional[int]:
+    """enter1 → log-space 상대버킷(±0.4% = 같은 버킷). enter1≤0/비유한 → None(좌표생략 fallback)."""
+    try:
+        e = float(enter1)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(e) or e <= 0:
+        return None
+    return round(math.log(e) / math.log(1.0 + _COOLDOWN_TOL_PCT))
+
+
+def _cooldown_key(symbol: str, side: str, style: str, enter1: float) -> str:
+    b = _zone_bucket(enter1)
+    base = f"{str(symbol).upper()}|{str(side).lower()}|{str(style or 'scalp').lower()}"
+    return base if b is None else f"{base}|{b}"
+
+
+def _cooldown_load() -> dict:
+    """{key: until_iso}. 호출자가 _cross_process_lock 보유(enqueue/evaluate 둘 다 lock 안)."""
+    try:
+        if _COOLDOWN_PATH.exists():
+            d = json.loads(_COOLDOWN_PATH.read_text(encoding="utf-8"))
+            return d if isinstance(d, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {}
+
+
+def _cooldown_save(d: dict) -> None:
+    # atomic(tmp→replace, _save 와 동일 SSOT) — 부분쓰기 시 JSON decode 실패→{}로 cooldown 풀리는 것 차단(Codex S2).
+    try:
+        from engine.common.atomic_io import atomic_write_json
+        _COOLDOWN_PATH.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(_COOLDOWN_PATH, d, indent=None)
+    except OSError:
+        pass
+
+
+def _cooldown_active(d: dict, key: str, now: datetime) -> bool:
+    ts = _parse_ts(d.get(key, "") or "")
+    return ts is not None and ts > now
 
 
 @dataclass
@@ -259,37 +327,50 @@ def enqueue_scenario(scenario: ZoneScenario, now: Optional[datetime] = None) -> 
     _new_score = float(getattr(scenario, "analysis_score", 0) or 0)
     _margin = _replace_margin()
     _action = "enqueue"        # enqueue | replaced | suppressed
+    _cd_key = _cooldown_key(scenario.symbol, scenario.side, scenario.trade_style, scenario.enter1)
     with _cross_process_lock():
-        records = _load()
-        _match_i = None
-        for _i, r in enumerate(records):
-            if (r.get("symbol") == scenario.symbol and r.get("side") == scenario.side
-                    and str(r.get("trade_style") or "scalp").lower() == scenario.trade_style):
-                _match_i = _i
-                break
-        if _match_i is not None:
-            r = records[_match_i]
-            _pre_entry = r.get("state") in (WATCH, APPROACH_CONFIRM)
-            _active_score = float(r.get("analysis_score", 0) or 0)
-            if _pre_entry and _new_score > _active_score + _margin:
-                # 우월 후보 replace — 좌표/engine/score 갱신, 식별·상태·TTL·fire_block 보존(진행 무리셋)
-                _merged = scenario.as_dict()
-                for _k in ("enqueue_ts", "scenario_id", "state", "last_transition_ts",
-                           "ttl_min", "fire_block_count", "fired_legs"):
-                    if _k in r:
-                        _merged[_k] = r[_k]
-                scenario.scenario_id = _merged.get("scenario_id", scenario.scenario_id)
-                scenario.enqueue_ts = _merged.get("enqueue_ts", scenario.enqueue_ts)
-                scenario.state = _merged.get("state", scenario.state)
-                records[_match_i] = _merged
-                _action = "replaced"
-            else:
-                _action = "suppressed"      # active 보존(또는 진입후) — 재적재 안 함
+        # step2: zone cooldown — 최근 terminal-ABORT 한 동일 zone 이면 재적재 거부(churn 차단).
+        # structure 변화(enter1 이동→다른 버킷)면 키 불일치=자동 우회(mask 방지).
+        if _cooldown_active(_cooldown_load(), _cd_key, now):
+            _action = "cooldown_skip"      # 큐 미접촉 — 아래 else 전체 skip(기존 큐 보존, save 안 함)
         else:
-            records.append(scenario.as_dict())
-        if _action != "suppressed":
-            if not _save(records):
-                return None
+            records = _load()
+            _match_i = None
+            for _i, r in enumerate(records):
+                if (r.get("symbol") == scenario.symbol and r.get("side") == scenario.side
+                        and str(r.get("trade_style") or "scalp").lower() == scenario.trade_style):
+                    _match_i = _i
+                    break
+            if _match_i is not None:
+                r = records[_match_i]
+                _pre_entry = r.get("state") in (WATCH, APPROACH_CONFIRM)
+                _active_score = float(r.get("analysis_score", 0) or 0)
+                if _pre_entry and _new_score > _active_score + _margin:
+                    # 우월 후보 replace — 좌표/engine/score 갱신, 식별·상태·TTL·fire_block 보존(진행 무리셋)
+                    _merged = scenario.as_dict()
+                    for _k in ("enqueue_ts", "scenario_id", "state", "last_transition_ts",
+                               "ttl_min", "fire_block_count", "fired_legs"):
+                        if _k in r:
+                            _merged[_k] = r[_k]
+                    scenario.scenario_id = _merged.get("scenario_id", scenario.scenario_id)
+                    scenario.enqueue_ts = _merged.get("enqueue_ts", scenario.enqueue_ts)
+                    scenario.state = _merged.get("state", scenario.state)
+                    records[_match_i] = _merged
+                    _action = "replaced"
+                else:
+                    _action = "suppressed"      # active 보존(또는 진입후) — 재적재 안 함
+            else:
+                records.append(scenario.as_dict())
+            if _action in ("enqueue", "replaced"):   # cooldown_skip/suppressed 은 큐 미저장(전멸 방지, Codex)
+                if not _save(records):
+                    return None
+    if _action == "cooldown_skip":
+        _journal({"ts": now.isoformat(), "event": "enqueue_cooldown_skip",
+                  "scenario_id": scenario.scenario_id, "decision_id": scenario.decision_id,
+                  "symbol": scenario.symbol, "side": scenario.side, "engine": scenario.engine,
+                  "trade_style": scenario.trade_style, "enter1": scenario.enter1,
+                  "cooldown_key": _cd_key})
+        return None
     if _action == "suppressed":
         _journal({"ts": now.isoformat(), "event": "enqueue_suppressed",
                   "scenario_id": scenario.scenario_id, "decision_id": scenario.decision_id,
@@ -419,6 +500,7 @@ def evaluate_scenario_pass(mark_price_fn: Callable[[str], Optional[float]],
     with _cross_process_lock():
         records = _load()
         survivors: List[dict] = []
+        _cd_marks: dict = {}        # step2: 이번 pass terminal-ABORT zone cooldown (key→until_iso)
         for r in records:
             # Codex S2: record-level corrupt(ttl/sl/enter1 가 None/문자열 등)가 watcher 전체를
             # 터뜨리지 않게 per-record 격리 — 손상 record 는 corrupt evict(immortal 차단).
@@ -503,6 +585,14 @@ def evaluate_scenario_pass(mark_price_fn: Callable[[str], Optional[float]],
             r["last_transition_ts"] = now.isoformat()
             if new_state not in (MANAGE, ABORT):
                 survivors.append(r)
+            # step2: 진입前 doomed ABORT(runaway/invalidated; expired 제외=정상 TTL 만료는 정당 재시도)
+            #   → zone cooldown 기록(재적재 churn 차단). 실측 runaway 가 지배적 churn.
+            elif new_state == ABORT and abort_reason in (RUNAWAY, INVALIDATED):
+                _w = _fail_cooldown_min(r.get("trade_style"))
+                if _w > 0:
+                    _cd_marks[_cooldown_key(r.get("symbol", ""), r.get("side", ""),
+                                            r.get("trade_style", ""), r.get("enter1") or 0)] = \
+                        (now + timedelta(minutes=_w)).isoformat()
         if transitions:
             # fire-after-save: state+fired_legs 가 디스크에 커밋된 *후*에만 fire → save 실패 시 부작용 0
             # (state 미커밋 → 다음 pass 재전이하나 fired_legs 미커밋이라 단일 발주). pullback_queue 의
@@ -550,6 +640,13 @@ def evaluate_scenario_pass(mark_price_fn: Callable[[str], Optional[float]],
                                 else:
                                     ev["to"] = ABORT                   # leg1 무포지션 → terminal abort
                                     ev["reason"] = "fire_block_persistent"
+                                    # step2: fire-block doomed leg1 ABORT → zone cooldown 기록(재적재 churn 차단)
+                                    _w = _fail_cooldown_min(r.get("trade_style"))
+                                    if _w > 0:
+                                        _cd_marks[_cooldown_key(
+                                            r.get("symbol", ""), r.get("side", ""),
+                                            r.get("trade_style", ""), r.get("enter1") or 0
+                                        )] = (now + timedelta(minutes=_w)).isoformat()
                                 _need_resave = True
                             else:
                                 # 1~2회: drift 성 → revert(state→old·fired_legs 제거) + 카운트 누적 → 재시도
@@ -572,6 +669,13 @@ def evaluate_scenario_pass(mark_price_fn: Callable[[str], Optional[float]],
                 # 이미 fire 시도 후이고 blocked=확정 무주문이라 double-fire 위험 0. 2차 save 실패=revert 미반영
                 # (다음 pass 재시도 안 됨 = 기존 동작, 안전방향).
                 _save(survivors)
+            # step2: 이번 pass 의 terminal-ABORT zone cooldown 기록(sidecar, _cross_process_lock 안).
+            # 만료 entry prune(무한증가 차단). enqueue 가 동일 zone 재적재를 cooldown 창 내 거부.
+            if _cd_marks:
+                _cd = _cooldown_load()
+                _cd.update(_cd_marks)
+                _cd = {_k: _v for _k, _v in _cd.items() if _cooldown_active({_k: _v}, _k, now)}
+                _cooldown_save(_cd)
             for ev in transitions:
                 _journal(ev)
     return transitions
@@ -580,11 +684,12 @@ def evaluate_scenario_pass(mark_price_fn: Callable[[str], Optional[float]],
 def reset_state() -> None:
     """테스트/모니터링용 — 큐 파일 제거."""
     with _LOCK:
-        try:
-            if _STATE_PATH.exists():
-                _STATE_PATH.unlink()
-        except OSError:
-            pass
+        for _p in (_STATE_PATH, _COOLDOWN_PATH):   # step2: cooldown sidecar 도 정리
+            try:
+                if _p.exists():
+                    _p.unlink()
+            except OSError:
+                pass
 
 
 __all__ = [
