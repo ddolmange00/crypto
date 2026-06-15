@@ -566,6 +566,25 @@ def _build_decision_context(
                 ctx["sr_15m_sup_hi"] = float(_s15.hi) if _s15 is not None else None
                 ctx["sr_15m_res_lo"] = float(_r15.lo) if _r15 is not None else None
                 ctx["sr_15m_res_hi"] = float(_r15.hi) if _r15 is not None else None
+                # [S/R zone_score S1, 2026-06-15] setup 대상 zone(지지/저항)의 정규화 feature
+                # (zone_score.compute_zone_features) record-only emit → S2 IC(feature_ic) 측정 토대.
+                # 가중합/등급 없음(연구 established: IC 후 S3). **소비자 0 = observe(byte-additive)** —
+                # 어떤 진입결정·방향게이트·사이징도 zf_* 미소비(도리#6 토글없음, observe 는 grep=0 으로 보장).
+                # vol_ref=15m median bar volume(touch-bar 거래량 정규화 기준). 산출실패=진입 무관(observe).
+                try:
+                    from engine.analysis.zone_score import compute_zone_features as _czf
+                    _vr = None
+                    if len(c15) >= 5:
+                        _vv = sorted(float(getattr(_c, "volume", 0.0) or 0.0) for _c in c15[-20:])
+                        _vr = _vv[len(_vv) // 2] if _vv else None
+                    if _s15 is not None:
+                        for _zk, _zv in _czf(_s15, vol_ref=_vr).as_observe_dict().items():
+                            ctx["zf_sup_" + _zk[3:]] = _zv      # zf_sup_pivot_prominence ...
+                    if _r15 is not None:
+                        for _zk, _zv in _czf(_r15, vol_ref=_vr).as_observe_dict().items():
+                            ctx["zf_res_" + _zk[3:]] = _zv      # zf_res_pivot_prominence ...
+                except Exception:  # noqa: BLE001 — observe, 산출 실패는 진입 무관
+                    pass
         if len(c15) >= 15 and mark > 0:
             atr = wilder_atr(c15, 14)
             ctx["atr_pct_15m"] = round(atr / mark * 100.0, 4) if atr else None
