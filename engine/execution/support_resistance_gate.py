@@ -10,7 +10,11 @@
     - 허용(좋은 셋업): 숏+저항, 롱+지지. (이 게이트는 *불리한 방향*만 막는다.)
 
 검증된 `engine.analysis.key_levels.analyze_key_levels` 재사용. "주요"=strength≥임계(PDL/PWL=4~5,
-intraday swing=2 제외). 보수: proximity_pct 내 + 주요 레벨만. 모드 off/observe/enforce.
+intraday swing=2 제외). [재설계 2026-06-15, ②] **상시 enforce**(mode 토글 폐기, 도리#6). zone-entry
+(engine_name=="ZoneScenario"/sl_basis=="zone_scenario")는 면제(zone 이 방향+room+RR 이미 강제, S3).
+short-into-support=불트랩 차단(proximity, 검증, capitulation 예외). long-into-resistance=room 휴리스틱
+(다음 주요저항<TP1=mark↔TP1 사이 저항이면 차단, binary 근접 아님). 소스=key_levels 유지(no-MERGE,
+Codex 판정: zone-skip 이 over-block 해소·MERGE 는 검증 무효화 위험).
 안전: 데이터부족/레벨없음/방향유리 → allow. additive 보호 → executor 가 fail-OPEN 으로 감쌈
 (게이트 버그가 전 진입 정지 금지). 게이트 자체는 broad-except 로 버그 마스킹 안 함(0-A).
 """
@@ -28,19 +32,6 @@ from engine.analysis.technical import rsi as _rsi
 logger = logging.getLogger(__name__)
 
 _FALSE = {"", "0", "false", "no", "off"}
-
-
-def sr_entry_gate_mode() -> str:
-    """off | observe | enforce. default observe(차단 안 함, would-be 로깅)."""
-    raw = os.environ.get("CRYPTO_SR_ENTRY_GATE_MODE", "observe").strip().lower()
-    return raw if raw in ("off", "observe", "enforce") else "observe"
-
-
-def _resistance_enforce() -> bool:
-    """롱-into-resistance 차단을 enforce 할지. default off(observe). Codex S2: 데이터연구는
-    *지지선(PDL/PWL)* 측만 검증됨 — 저항 대칭(롱-into-resistance)은 미검증이라 enforce 모드여도
-    이 플래그 전까진 관측만(would_block 로깅, 미차단). 저항측 별도 연구 통과 시 ON."""
-    return os.environ.get("CRYPTO_SR_RESISTANCE_ENFORCE", "0").strip().lower() not in _FALSE
 
 
 def _capit_enabled() -> bool:
@@ -164,10 +155,39 @@ def _nearest_strong(levels, current_price: float, want_support: bool,
     return best
 
 
+def _nearest_resistance_above(levels, ref_price: float, min_strength: int) -> Optional[Any]:
+    """기준가(mark) 위(price>ref)의 주요(strength≥min) 저항 중 가장 낮은(가까운) 것. (B) long room 용.
+    proximity 무관 — '다음 저항이 TP1 안쪽이냐(room)' 판정에 mark↔TP1 구간의 최저 저항이 필요."""
+    best = None
+    best_price = None
+    for lvl in levels or ():
+        price = float(getattr(lvl, "price", 0.0) or 0.0)
+        if price <= ref_price:
+            continue
+        if int(getattr(lvl, "strength", 0) or 0) < min_strength:
+            continue
+        if not bool(getattr(lvl, "is_resistance", lambda: False)()):
+            continue
+        if best_price is None or price < best_price:
+            best, best_price = lvl, price
+    return best
+
+
 def evaluate_sr_entry_gate(signal: Any, snapshot: Any) -> SRGateResult:
-    """신호 방향이 주요 S/R 과 불리(숏↔지지 / 롱↔저항)하면 차단(enforce)/로깅(observe)."""
-    mode = sr_entry_gate_mode()
-    if mode == "off":
+    """방향이 주요 S/R 과 불리하면 차단(상시 enforce, 도리#6). 소스=key_levels(PDL/PWL, 검증).
+
+    [재설계 2026-06-15, ② Codex 판정 no-MERGE] zone SSOT MERGE 안 함 — S3 zone-skip 이 over-block 을
+    해소하고, MERGE(→style sr_tfs)는 support_bounce_study 검증소스(1d/1w PDL/PWL)를 scalp(1m/5m/15m) 등
+    미검증 TF 로 바꿀 위험. 따라서 key_levels 유지.
+      - short-into-support(불트랩): 주요 지지선 근접 숏 차단(support_bounce_study 5y 검증). capitulation 예외.
+      - long-into-resistance: **room 휴리스틱**(대표님 B) — 다음 주요 저항이 signal.take_profit_1 안쪽
+        (저항<TP1)이면 TP 가 저항에 막힘 → 차단. binary '근접'(미검증 방향 veto) 아닌 room/geometry(zone
+        tp_room 동형). TP 미상 시 보수 통과.
+    """
+    # [S3 2026-06-15] zone-entry 면제: zone 셋업이 이미 방향(지지롱/저항숏)+room(tp_room)+RR 을 강제 →
+    # SR 게이트 방향 재판정은 중복(과차단·이중차단 근원). drift 는 refresh_fire_coords 가 zone SSOT 로 담당.
+    if (str(getattr(signal, "engine_name", "")) == "ZoneScenario"
+            or str(getattr(signal, "sl_basis", "")) == "zone_scenario"):
         return _ALLOW
     side = str(getattr(signal, "side", "") or "").lower()
     if side not in ("long", "short"):
@@ -177,57 +197,63 @@ def evaluate_sr_entry_gate(signal: Any, snapshot: Any) -> SRGateResult:
     if price <= 0 or not candles_1d:
         return _ALLOW
     candles_1h = getattr(snapshot, "candles_1h", None) or None
-
     report = analyze_key_levels(price, candles_1d, candles_1h, proximity_pct=_proximity_pct())
 
-    # 숏 → 주요 지지선 근접이면 불트랩 차단. 롱 → 주요 저항선 근접이면 거부 차단.
-    want_support = (side == "short")
-    lvl = _nearest_strong(report.levels, price, want_support, _proximity_pct(), _min_strength())
-    if lvl is None:
-        return _ALLOW
-
-    lvl_price = float(getattr(lvl, "price", 0.0) or 0.0)
-    dist = abs(price - lvl_price) / price if price > 0 else 0.0
-
-    # 붕괴(capitulation) 예외: 숏-at-support 인데 붕괴 시그니처(RSI<30+vol≥2x+급락)면 지지선이
-    # ~69% 무너짐(데이터) → 숏 정당 → 차단 안 함(불트랩이 아니라 진짜 breakdown). 롱-into-resistance
-    # 에는 미적용(연구 대상=지지선). default ON, env 로 off/튜닝.
-    if want_support and is_capitulation_breakdown(snapshot):
-        # Codex S3 관측: capitulation allow 는 would_block=False 라 journal 미기록 → 로그로 표면화.
-        logger.info(
-            "[sr_gate] capitulation breakdown — short allowed at %s %.6g (dist=%.2f%%)",
-            getattr(lvl, "level_type", "?"), lvl_price, dist * 100,
+    if side == "short":
+        # short-into-support 불트랩(5y 검증·enforce). capitulation 예외(붕괴 시 숏 허용).
+        lvl = _nearest_strong(report.levels, price, True, _proximity_pct(), _min_strength())
+        if lvl is None:
+            return _ALLOW
+        lvl_price = float(getattr(lvl, "price", 0.0) or 0.0)
+        dist = abs(price - lvl_price) / price if price > 0 else 0.0
+        if is_capitulation_breakdown(snapshot):
+            logger.info(
+                "[sr_gate] capitulation breakdown — short allowed at %s %.6g (dist=%.2f%%)",
+                getattr(lvl, "level_type", "?"), lvl_price, dist * 100,
+            )
+            return SRGateResult(
+                blocks=False, would_block=False,
+                reason=f"capitulation_breakdown_short_allowed: level={getattr(lvl,'level_type','?')} "
+                       f"price={lvl_price:.6g} dist={dist*100:.2f}%",
+                level_type=str(getattr(lvl, "level_type", "")),
+                level_price=lvl_price, distance_pct=round(dist * 100, 3),
+            )
+        reason = (
+            f"short_into_support_bulltrap: side=short level={getattr(lvl,'level_type','?')} "
+            f"price={lvl_price:.6g} strength={getattr(lvl,'strength',0)} dist={dist*100:.2f}%"
         )
         return SRGateResult(
-            blocks=False, would_block=False,
-            reason=f"capitulation_breakdown_short_allowed: level={getattr(lvl,'level_type','?')} "
-                   f"price={lvl_price:.6g} dist={dist*100:.2f}%",
+            blocks=True, would_block=True, reason=reason,
             level_type=str(getattr(lvl, "level_type", "")),
             level_price=lvl_price, distance_pct=round(dist * 100, 3),
         )
 
-    label = "short_into_support_bulltrap" if want_support else "long_into_resistance"
+    # long — (B) room 휴리스틱: 다음 주요 저항이 TP1 안쪽이면 차단(저항숏 thesis 를 room 으로 enforce).
+    # ⚠️ 기준가=mark(현재가, Codex S2 2026-06-15): SR 게이트는 live-mark reprice *전* 실행 → stale
+    # entry_price 로 판정하면 mark 가 이미 돌파한 저항을 'TP 안쪽'으로 오판해 과차단 → mark 위 저항만 본다.
+    tp1 = float(getattr(signal, "take_profit_1", 0.0) or 0.0)
+    if tp1 <= 0:
+        return _ALLOW   # TP 미상 → 판정 불가(보수 통과)
+    res = _nearest_resistance_above(report.levels, price, _min_strength())
+    if res is None:
+        return _ALLOW   # mark 위 주요 저항 없음 = room 충분
+    res_price = float(getattr(res, "price", 0.0) or 0.0)
+    if res_price >= tp1:
+        return _ALLOW   # 저항이 TP1 너머 = 도달 전 막힘 없음 = room 충분
+    # 저항이 mark↔TP1 사이 = TP 가 저항에 막힘 → room 부족 차단
+    dist = abs(res_price - price) / price if price > 0 else 0.0
     reason = (
-        f"{label}: side={side} level={getattr(lvl, 'level_type', '?')} "
-        f"price={lvl_price:.6g} strength={getattr(lvl, 'strength', 0)} dist={dist*100:.2f}%"
+        f"long_resistance_room_insufficient: side=long level={getattr(res,'level_type','?')} "
+        f"res={res_price:.6g} tp1={tp1:.6g} strength={getattr(res,'strength',0)} dist={dist*100:.2f}%"
     )
-    # Codex S2 scope: support/short 측만 데이터 검증됨 → enforce. resistance/long 측은 별도 검증
-    # 전까진 enforce 모드여도 관측만(would_block=True, blocks=False), CRYPTO_SR_RESISTANCE_ENFORCE 로 ON.
-    if want_support:
-        _blocks = (mode == "enforce")
-    else:
-        _blocks = (mode == "enforce" and _resistance_enforce())
     return SRGateResult(
-        blocks=_blocks,
-        would_block=True,
-        reason=reason,
-        level_type=str(getattr(lvl, "level_type", "")),
-        level_price=lvl_price,
-        distance_pct=round(dist * 100, 3),
+        blocks=True, would_block=True, reason=reason,
+        level_type=str(getattr(res, "level_type", "")),
+        level_price=res_price, distance_pct=round(dist * 100, 3),
     )
 
 
 __all__ = [
-    "sr_entry_gate_mode", "evaluate_sr_entry_gate", "SRGateResult",
+    "evaluate_sr_entry_gate", "SRGateResult",
     "is_capitulation_breakdown", "detect_capitulation_breakdown",
 ]

@@ -662,33 +662,32 @@ def _log_ws_gate_observe(signal: Any, ws_snap: Any, settings: Any) -> Optional[s
     if block_reason is not None:
         return block_reason
 
-    # S/R 인식 진입게이트 — executor support_resistance_gate 와 동일 포맷.
+    # S/R 인식 진입게이트 — executor support_resistance_gate 와 동일 포맷. [재설계 2026-06-15] mode
+    # 토글 폐기 → 상시 enforce(도리#6). zone-entry 는 게이트 내부서 면제(S3).
     try:
         from engine.execution.support_resistance_gate import (
-            sr_entry_gate_mode as _sr_mode,
             evaluate_sr_entry_gate as _sr_eval,
         )
-        if _sr_mode() != "off":
-            _sr = _sr_eval(signal, ws_snap)
-            if _sr.would_block:
-                if journal is not None:
-                    try:
-                        journal.append_event(
-                            "signal_blocked" if _sr.blocks else "sr_gate_observe",
-                            {
-                                "symbol": signal.symbol, "side": signal.side,
-                                "block_layer": "sr_entry", "reason": _sr.reason,
-                                "level_type": _sr.level_type, "level_price": _sr.level_price,
-                                "distance_pct": _sr.distance_pct, "enforced": _sr.blocks,
-                                "entry_price": signal.entry_price,
-                                "trade_style": getattr(signal, "trade_style", None),
-                                "source": "ws_scalp",
-                            },
-                        )
-                    except Exception:  # noqa: BLE001
-                        pass
-                if _sr.blocks:
-                    block_reason = _sr.reason
+        _sr = _sr_eval(signal, ws_snap)
+        if _sr.would_block:
+            if journal is not None:
+                try:
+                    journal.append_event(
+                        "signal_blocked" if _sr.blocks else "sr_gate_observe",
+                        {
+                            "symbol": signal.symbol, "side": signal.side,
+                            "block_layer": "sr_entry", "reason": _sr.reason,
+                            "level_type": _sr.level_type, "level_price": _sr.level_price,
+                            "distance_pct": _sr.distance_pct, "enforced": _sr.blocks,
+                            "entry_price": signal.entry_price,
+                            "trade_style": getattr(signal, "trade_style", None),
+                            "source": "ws_scalp",
+                        },
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            if _sr.blocks:
+                block_reason = _sr.reason
     except Exception as _sr_exc:  # noqa: BLE001 — additive 보호: fail-OPEN(진입 허용)+loud
         logger.error("[WS-SCALP][support_resistance_gate] gate error (fail-open): %s", _sr_exc)
 
