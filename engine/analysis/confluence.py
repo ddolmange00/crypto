@@ -196,11 +196,12 @@ def analyze_snapshot(snapshot: object) -> CryptoAnalysisReport:
         if intraday.score_long_bonus != 0 or intraday.is_weekend:
             intraday_reason = f"intraday {intraday.session}"
 
-    # ── Tier-1 무료 stack hooks (microstructure / macro_bias / events) ─
-    # 모두 snapshot 의 *선택적* attribute 로만 동작 — 미장착 시 no-op.
+    # ── Tier-1 무료 stack hooks (microstructure / events) ─
+    # snapshot 의 *선택적* attribute 로만 동작 — 미장착 시 no-op.
+    # [방향 재설계 2026-06-15, 도리#1] macro_bias 방향 tier1(block_long/short)은 폐기 — macro 는
+    # confluence.score 가중(evaluate_market_bias, 라인 92~106)으로만 영향(소프트 prior, veto 아님).
+    # 비방향 event 안전훅(tier1_block_entry_event)만 잔존(향후 배선 대비 확장점).
     tier1_reasons: list = []
-    tier1_block_long = False
-    tier1_block_short = False
     tier1_block_entry_event = False
 
     # IMP-057: VWAP 위치 → 계층별 score 가산 (BTC=±15, Major=±10, Small=±5)
@@ -258,18 +259,10 @@ def analyze_snapshot(snapshot: object) -> CryptoAnalysisReport:
         # 강한 micro side → 반대 방향 보조 차단은 하지 않는다 (스캘핑 양방향 유지).
         _ = ms_side_pref
 
-    # NOTE: macro_bias / events 훅 — MarketSnapshot에 해당 필드가 없으므로 항상 None.
-    # 향후 snapshot에 macro_bias: dict, events: list 필드 추가 시 자동 활성화되는 확장 포인트.
-    # (현재 macro_events·us_indices 등은 evaluate_market_bias()로 별도 처리됨 — 라인 92~106)
-    macro = getattr(snapshot, "macro_bias", None)
-    if macro and _env_flag("CRYPTO_MACRO_BIAS_ENABLED", default=True):
-        m_score_long, m_score_short, m_reason, m_block_long, m_block_short = _score_macro_bias(macro)
-        score += m_score_long  # confluence.score 는 롱 기준
-        if m_reason:
-            tier1_reasons.append(m_reason)
-        tier1_block_long = tier1_block_long or m_block_long
-        tier1_block_short = tier1_block_short or m_block_short
-
+    # NOTE: events 안전훅 — MarketSnapshot에 'events' 필드가 없으므로 현재 항상 None(no-op).
+    # 향후 snapshot에 events: list 필드 추가 시 자동 활성화되는 *비방향 이벤트 안전* 확장 포인트.
+    # (macro 방향 context 는 evaluate_market_bias()가 confluence.score 가중으로 처리 — 라인 92~106.
+    #  macro_bias 방향 tier1 veto 는 도리#1 로 폐기, 2026-06-15.)
     events_data = getattr(snapshot, "events", None)
     if events_data and _env_flag("CRYPTO_EVENT_GATE_ENABLED", default=True):
         ev_block, ev_size_mult, ev_reason = _score_events(events_data)
@@ -295,13 +288,14 @@ def analyze_snapshot(snapshot: object) -> CryptoAnalysisReport:
         or tier1_block_entry_event
     )
 
-    # [방향 재설계 2026-06-15, 도리#1] block_long/block_short = **안전 전용**(volatility/event/stand_down/
-    # tier1). 방향성분(regime/MTF BEAR_ALIGNED·DEAD_CAT/market_bias.block_*)은 veto 에서 제거 — 이들은
-    # confluence.score 가중(multi_timeframe.weighted_score·market_bias.score, :149-150 부근)으로만 영향
-    # (소프트 prior). 지지반등 롱은 bear 에서도·저항거부 숏은 bull 에서도 *발화*하고, regime/MTF/bias 는
-    # 등급·우선순위만 조절. regime 방향정책(apply_regime_direction_policy) 완전 폐기.
-    block_long = hard_block or tier1_block_long
-    block_short = hard_block or tier1_block_short
+    # [방향 재설계 2026-06-15, 도리#1] block_long/block_short = **안전 전용** = hard_block(volatility/
+    # event_risk/stand_down/tier1_block_entry_event). 방향성분(regime/MTF BEAR_ALIGNED·DEAD_CAT/
+    # market_bias.block_*/macro_bias)은 veto 에서 제거 — 이들은 confluence.score 가중
+    # (multi_timeframe.weighted_score·market_bias.score, :149-150 부근)으로만 영향(소프트 prior).
+    # 지지반등 롱은 bear 에서도·저항거부 숏은 bull 에서도 *발화*하고, regime/MTF/bias 는 등급·우선순위만
+    # 조절. regime 방향정책(apply_regime_direction_policy) + macro_bias 방향 tier1 완전 폐기.
+    block_long = hard_block
+    block_short = hard_block
 
     # block_entry는 양방향 모두 막힐 때만 True (하위 호환)
     block_entry = block_long and block_short
@@ -467,58 +461,6 @@ def _score_microstructure(
         side_pref = "long" if boost_extra > 0 else "short"
         return boost_extra, f"OBI/TFI confluence {side_pref}", side_pref
     return 0, "", "neutral"
-
-
-def _score_macro_bias(
-    macro: Mapping[str, object],
-) -> Tuple[int, int, str, bool, bool]:
-    """Map macro_bias dict to score deltas + soft block flags.
-
-    Returns ``(long_score_delta, short_score_delta, reason, block_long, block_short)``.
-
-    Policy:
-    * ``risk_regime == "OFF"``         → -5 long, +3 short, no hard block
-      (chart-level signals can still trade against the macro).
-    * ``risk_regime == "ON"``          → +5 long, -3 short.
-    * ``dxy_pressure == "STRONG_DOLLAR"`` → -3 long (crypto inverse to USD).
-    * ``dxy_pressure == "WEAK_DOLLAR"``   → +3 long.
-    * ``yield_pressure == "RISING"``      → -2 long.
-    * No hard block flags — macro is contextual only, never an entry kill.
-    """
-    risk_regime = str(macro.get("risk_regime", "NEUTRAL"))
-    dxy_pressure = str(macro.get("dxy_pressure", "NEUTRAL"))
-    yield_pressure = str(macro.get("yield_pressure", "NEUTRAL"))
-
-    long_delta = 0
-    short_delta = 0
-    parts: list = []
-
-    if risk_regime == "ON":
-        long_delta += 5
-        short_delta -= 3
-        parts.append("risk-on")
-    elif risk_regime == "OFF":
-        long_delta -= 5
-        short_delta += 3
-        parts.append("risk-off")
-
-    if dxy_pressure == "STRONG_DOLLAR":
-        long_delta -= 3
-        parts.append("DXY+")
-    elif dxy_pressure == "WEAK_DOLLAR":
-        long_delta += 3
-        parts.append("DXY-")
-
-    if yield_pressure == "RISING":
-        long_delta -= 2
-        parts.append("yields+")
-    elif yield_pressure == "FALLING":
-        long_delta += 1
-        parts.append("yields-")
-
-    reason = f"macro {' '.join(parts)}" if parts else ""
-    # Tier-1 macro never hard-blocks — it shifts probabilities.
-    return long_delta, short_delta, reason, False, False
 
 
 def _score_events(

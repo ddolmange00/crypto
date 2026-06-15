@@ -1,15 +1,18 @@
-"""Integration tests — Tier-1 (microstructure / macro_bias / events) hooked
-into confluence.analyze_snapshot.
+"""Integration tests — Tier-1 (microstructure / events) hooked into
+confluence.analyze_snapshot.
 
 Goal: confirm
 
 * P0-2 contract preserved — block_long / block_short / block_entry remain
   three independent fields with the same semantics in the absence of new
   hooks.
-* New optional ``snapshot.microstructure`` / ``.macro_bias`` / ``.events``
-  attributes alter the score and reasons additively.
+* New optional ``snapshot.microstructure`` / ``.events`` attributes alter the
+  score and reasons additively.
 * Event-gate "block" attribute toggles block_long AND block_short
   (it is a hard direction-agnostic block).
+
+⚠️ macro_bias tier1 훅은 [방향 재설계 2026-06-15, 도리#1]로 폐기 — macro 소프트프라이어는
+evaluate_market_bias()→confluence.score 가중이 담당(별도). 관련 테스트 제거됨.
 """
 
 from __future__ import annotations
@@ -50,24 +53,6 @@ def test_p0_2_block_fields_unchanged_when_no_tier1_inputs():
     assert report.block_entry == (report.block_long and report.block_short)
 
 
-def test_risk_off_macro_does_not_force_short_block():
-    """Macro risk-off should bias long-side score down but never force
-    block_short = True on its own (Tier-1 macro is soft only)."""
-    snap = _with_extra(
-        _base_snapshot(),
-        macro_bias={
-            "risk_regime": "OFF",
-            "dxy_pressure": "STRONG_DOLLAR",
-            "yield_pressure": "RISING",
-        },
-    )
-    report = analyze_snapshot(snap)
-    # Macro alone never sets block_short True.
-    assert report.block_short is False or any(
-        "macro" not in r for r in report.reasons
-    ), "block_short should not be triggered by macro alone"
-
-
 # ----------------------------------------------------------------------
 # Microstructure score impact
 # ----------------------------------------------------------------------
@@ -105,25 +90,6 @@ def test_microstructure_appears_in_reasons():
     )
     report = analyze_snapshot(snap)
     assert any("micro" in r for r in report.reasons)
-
-
-# ----------------------------------------------------------------------
-# Macro bias score impact
-# ----------------------------------------------------------------------
-
-def test_macro_bias_on_raises_long_score():
-    base_report = analyze_snapshot(_base_snapshot())
-    snap = _with_extra(
-        _base_snapshot(),
-        macro_bias={
-            "risk_regime": "ON",
-            "dxy_pressure": "WEAK_DOLLAR",
-            "yield_pressure": "FALLING",
-        },
-    )
-    boosted = analyze_snapshot(snap)
-    assert boosted.score >= base_report.score
-    assert any("macro" in r for r in boosted.reasons)
 
 
 # ----------------------------------------------------------------------
