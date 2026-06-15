@@ -44,6 +44,7 @@ def compute_expected_net_r(
     zone_map,
     *,
     fee_rate: Optional[float] = None,
+    fav_target: Optional[float] = None,
 ) -> Optional[dict]:
     """진입 기하 → expected_net_R 컴포넌트(observe). 산출 불가 시 None.
 
@@ -51,19 +52,35 @@ def compute_expected_net_r(
     반환 dict: room_fav_r / fee_r / p_hit_driftless / exp_net_r_driftless / room_sufficient.
     fee_rate=None(기본)이면 resolve_taker_fee_rate()(FEE_RATE env SSOT) — 모든 caller 가 override 추종
     (default 생략 footgun 차단, Codex S2; squeeze 와 동일 floor 보장). 명시 전달 시 그 값.
+    fav_target=None(기본)이면 favorable 거리를 zone_map(nearest 반대 zone)에서 유도(기존 동작 byte-identical).
+    명시 시(예: 구조 앵커 tp)는 그 가격까지의 거리로 room 산출 — producer 의 *실제 tp* 와 room_sufficient/
+    room_fav_r 를 정합시켜 enqueue tp↔room↔RR 3종을 동일 좌표로 통일(fire tp_room 과도 정합).
     """
     if fee_rate is None:
         fee_rate = resolve_taker_fee_rate()
     if not all(isinstance(x, (int, float)) for x in (entry_price, stop_loss)):
         return None
-    if entry_price <= 0 or stop_loss <= 0 or zone_map is None:
+    if entry_price <= 0 or stop_loss <= 0:
+        return None
+    if fav_target is None and zone_map is None:   # zone 유도 경로만 zone_map 필수(fav_target 경로는 불요)
         return None
     r_unit = abs(float(entry_price) - float(stop_loss))
     if r_unit <= 0 or not math.isfinite(r_unit):
         return None
 
     side_l = str(side or "").lower()
-    if side_l == "short":
+    if fav_target is not None:
+        # 명시 favorable 목표가(구조 앵커 tp) — zone_map 유도 대신 직접 사용(producer tp 와 room 정합).
+        if not isinstance(fav_target, (int, float)) or not math.isfinite(float(fav_target)) or fav_target <= 0:
+            return None
+        zone = None                               # density 미상(fav_target 경로) → zone_density=0
+        if side_l == "short":
+            fav_dist = entry_price - float(fav_target)   # 아래로 이동
+        elif side_l == "long":
+            fav_dist = float(fav_target) - entry_price    # 위로 이동
+        else:
+            return None
+    elif side_l == "short":
         zone = getattr(zone_map, "nearest_support", None)
         fav_dist = (entry_price - zone.hi) if zone is not None else None   # 아래로 이동
     elif side_l == "long":

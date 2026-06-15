@@ -475,3 +475,77 @@ def test_refresh_does_not_mutate_rec(monkeypatch):
     before = copy.deepcopy(rec)
     zs.refresh_fire_coords(rec, mark, _snap(mark))
     assert rec == before
+
+
+# ── tp 앵커 = enter1 위 최근접 구조 (panel 2026-06-16, fire tp_room 정합) ──────────
+def test_long_tp_anchors_to_nearest_structure_above_enter1(monkeypatch):
+    """⭐panel 2026-06-16: tp = enter1 위 *최근접* all_zones 구조(supports+resistances, fire overhead 동일
+    기준). P0b center-routing 으로 enter1~mark 사이 zone 이 supports 로 라우팅돼 nearest_resistance(opposite)
+    에서 누락돼도 tp 는 그 최근접 zone 을 집는다 — 구 tp=opposite.lo(먼 저항)는 fire 때 그 중간구조가
+    overhead 로 재출현해 tp_room_blocked churn(3129건) 유발. enter1 기준 통일로 enqueue tp ≡ fire overhead."""
+    mark = 105.0
+    target = _gz("1h", 99, 100, mark, 3)          # nearest_support → enter1=100
+    inter = _gz("1h", 102, 103, mark, 2)          # lo=102>enter1, hi<mark → supports 라우팅(opposite 누락)
+    far_res = _gz("1h", 109, 111, mark, 2)        # nearest_resistance(opposite) — 구 tp 소스
+    sm = SRLevelMap(current_price=mark, by_tf={"1h": TFLevels(
+        tf="1h", atr=2.0, supports=(target, inter), resistances=(far_res,))})
+    monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: sm)
+    monkeypatch.setattr(zs, "select_style_sr",
+                        lambda srmap, tfs, m: StyleSR(tfs=("1h",), nearest_support=target,
+                                                      nearest_resistance=far_res))
+    monkeypatch.delenv("CRYPTO_SCENARIO_SL_BUFFER_ATR", raising=False)
+    monkeypatch.delenv("CRYPTO_STOP_FLOOR_PCT", raising=False)
+    scn = zs.build_zone_scenario(_snap(mark), "long", "TrendPullback", trade_style="day")
+    assert scn is not None
+    assert scn.enter1 == 100.0
+    assert scn.tp == 102.0          # inter.lo (구코드면 far_res.lo=109.0) — fire overhead 와 정합
+    assert scn.structural_sl < scn.enter1 < scn.tp
+
+
+def test_short_tp_anchors_to_nearest_structure_below_enter1(monkeypatch):
+    """미러: short tp = enter1 아래 최근접 all_zones 구조(구 opposite.hi 먼 지지 아님)."""
+    mark = 95.0
+    target = _gz("1h", 100, 101, mark, 3)         # nearest_resistance → enter1=100
+    inter = _gz("1h", 97, 98, mark, 2)            # hi=98<enter1=100, lo>mark → resistances 라우팅
+    far_sup = _gz("1h", 89, 91, mark, 2)          # nearest_support(opposite) — 구 tp 소스
+    sm = SRLevelMap(current_price=mark, by_tf={"1h": TFLevels(
+        tf="1h", atr=2.0, supports=(far_sup,), resistances=(target, inter))})
+    monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: sm)
+    monkeypatch.setattr(zs, "select_style_sr",
+                        lambda srmap, tfs, m: StyleSR(tfs=("1h",), nearest_support=far_sup,
+                                                      nearest_resistance=target))
+    monkeypatch.delenv("CRYPTO_SCENARIO_SL_BUFFER_ATR", raising=False)
+    monkeypatch.delenv("CRYPTO_STOP_FLOOR_PCT", raising=False)
+    scn = zs.build_zone_scenario(_snap(mark), "short", "Breakdown", trade_style="day")
+    assert scn is not None
+    assert scn.enter1 == 100.0
+    assert scn.tp == 98.0           # inter.hi (구코드면 far_sup.hi=91.0)
+    assert scn.tp < scn.enter1 < scn.structural_sl
+
+
+# ── refresh_fire_coords: tp_room 기준 = enter1, free-fall = m (panel 2026-06-16) ──
+def test_refresh_long_tp_room_uses_enter1_not_mark(monkeypatch):
+    """⭐panel 2026-06-16: tp_room 기준=enter1(frozen 계획 진입가) 이지 live m 아님. fire 는 m<=enter1 라
+    m 기준이면 enter1~m 사이 *진입측* 구조(cheaper 진입, tp 장애물 아님)를 오집계해 정상 fire 를 과차단.
+    enter1 기준은 그 구조를 무시(통과) — 진짜 staleness(enter1 위 새 구조)만 잡는다."""
+    enter1 = 100.0
+    mark = 98.0  # 가격이 enter1 아래로 overshoot (fire 트리거 m<=enter1)
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 95, 97, mark, 3),       # 진입측 지지(lo<=m → free-fall 아님)
+        _gz("1h", 99, 99.5, mark, 2),     # enter1~m 사이 구조(lo=99 ∈ (98,100)) — m 기준이면 차단됨
+        _gz("1h", 109, 111, mark, 2),     # frozen_tp 근방 저항
+    ])
+    monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: sm)
+    # enter1=100 기준 overhead={109} (99<=100 제외) → min 109<109 거짓 → survive (구 m 기준이면 tp_room_blocked)
+    assert zs.refresh_fire_coords(_rec(tp=109.0, enter1=100.0), mark, _snap(mark)) == (None, None)
+
+
+def test_refresh_enter1_corrupt_frozen_proceed(monkeypatch):
+    """S2(panel 2026-06-16): 손상 enter1(None/0/str/음수) → 예외 없이 frozen 진행(fail-soft, broad except 비의존)."""
+    mark = 100.0
+    sm = _srmap(mark, {"1h": 2.0}, [_gz("1h", 97, 99, mark, 3), _gz("1h", 109, 111, mark, 2)])
+    monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: sm)
+    for bad in (None, 0, "x", -5):
+        rec = _rec(tp=109.0)
+        rec["enter1"] = bad
+        assert zs.refresh_fire_coords(rec, mark, _snap(mark)) == (None, None)

@@ -56,3 +56,32 @@ def test_none_on_bad_input():
     assert compute_expected_net_r(100.0, 100.0, "short", _zm(support_hi=94.0)) is None   # R_unit 0
     assert compute_expected_net_r(100.0, 102.0, "neutral", _zm(support_hi=94.0)) is None # side 불명
     assert compute_expected_net_r(100.0, 102.0, "short", None) is None                   # zone_map None
+
+
+# ── fav_target 경로 (panel 2026-06-16, 구조 앵커 tp 와 room 정합) ──────────────
+def test_fav_target_long_overrides_zone_map():
+    """fav_target 명시 시 zone_map 유도 대신 그 가격까지로 room 산출. long: entry 100, SL 98(R_unit=2),
+    fav_target=104 → fav_dist=4, room_fav_r=2.0 (zone_map.resist_lo=110 은 무시)."""
+    r = compute_expected_net_r(100.0, 98.0, "long", _zm(resist_lo=110.0), fav_target=104.0)
+    assert r is not None and r["room_fav_r"] == 2.0     # (104-100)/2, NOT (110-100)/2=5.0
+    assert r["zone_density"] == 0                        # fav_target 경로 → zone=None
+
+
+def test_fav_target_short_sign():
+    """short 부호: entry 100, SL 102(R_unit=2), fav_target=95 → fav_dist=5, room_fav_r=2.5."""
+    r = compute_expected_net_r(100.0, 102.0, "short", _zm(support_hi=90.0), fav_target=95.0)
+    assert r is not None and r["room_fav_r"] == 2.5
+
+
+def test_fav_target_allows_none_zone_map():
+    """fav_target 경로는 zone_map 불요(None 허용) — zone 유도 경로만 zone_map 필수."""
+    r = compute_expected_net_r(100.0, 98.0, "long", None, fav_target=105.0)
+    assert r is not None and r["room_fav_r"] == 2.5     # (105-100)/2
+
+
+def test_fav_target_rejects_bad_value():
+    """fav_target 비유한/≤0/wrong-side(fav_dist≤0) → None."""
+    assert compute_expected_net_r(100.0, 98.0, "long", None, fav_target=0.0) is None       # ≤0
+    assert compute_expected_net_r(100.0, 98.0, "long", None, fav_target=float("inf")) is None  # 비유한
+    assert compute_expected_net_r(100.0, 98.0, "long", None, fav_target=99.0) is None       # target<entry(long fav_dist≤0)
+    assert compute_expected_net_r(100.0, 102.0, "short", None, fav_target=101.0) is None    # target>entry(short fav_dist≤0)

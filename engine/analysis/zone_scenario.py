@@ -124,7 +124,16 @@ def build_zone_scenario(
         if atr <= 0:
             return None
         structural_sl = float(floor_zone.lo) - _sl_buffer_atr() * atr
-        tp = float(opposite.lo)
+        # tp = enter1 위 *최근접* 구조(all_zones — fire refresh_fire_coords 와 동일 pool·기준). 구
+        #   tp=opposite.lo(=select_style_sr.nearest_resistance, **mark 기준**)는 P0b center-라우팅으로
+        #   enter1~mark 사이 중간 저항(enqueue 때 mark 아래라 support 로 라우팅돼 res 후보서 누락)을 건너뛰어
+        #   tp 를 과대설정 → 가격이 enter1 로 하락하면 그 중간구조가 overhead 로 재출현 → fire tp_room_blocked
+        #   (3129건, 진입0 근본). enter1 기준 통일로 enqueue tp ≡ fire overhead → systematic churn 소멸.
+        #   thin-room 은 RR/room 게이트(아래)·fire thesis D2(현재가 RR)가 거름(tp 만 정합, 게이트는 불변).
+        overhead = [float(z.lo) for t in sr_tfs if t in srmap.by_tf
+                    for z in (tuple(srmap.by_tf[t].supports) + tuple(srmap.by_tf[t].resistances))
+                    if float(z.lo) > enter1]
+        tp = min(overhead) if overhead else float(opposite.lo)   # opposite.lo>mark>enter1 ∴ 항상 non-empty(가드)
     else:  # short (미러)
         enter1 = float(target.lo)
         if not (enter1 > mark):                # born_pct 불변(미러)
@@ -138,7 +147,12 @@ def build_zone_scenario(
         if atr <= 0:
             return None
         structural_sl = float(ceil_zone.hi) + _sl_buffer_atr() * atr
-        tp = float(opposite.hi)
+        # tp = enter1 아래 *최근접* 구조(미러 — fire underfoot 와 동일 pool·기준). 구 tp=opposite.hi(mark
+        #   기준 nearest_support)의 center-라우팅 과대설정 → fire tp_room_blocked 동일근본. enter1 기준 통일.
+        underfoot = [float(z.hi) for t in sr_tfs if t in srmap.by_tf
+                     for z in (tuple(srmap.by_tf[t].supports) + tuple(srmap.by_tf[t].resistances))
+                     if float(z.hi) < enter1]
+        tp = max(underfoot) if underfoot else float(opposite.hi)   # opposite.hi<mark<enter1 ∴ 항상 non-empty
     # density = target band 의 family_density(GradedZone 엔 .density 없음 — 명시 매핑, cohort 강도신호 보존).
     density = int(getattr(target, "family_density", 0) or 0)
 
@@ -178,8 +192,10 @@ def build_zone_scenario(
         # .nearest_support/.nearest_resistance(GradedZone .lo/.hi)를 duck-type 노출 → adapter 불요.
         # fee_rate=resolve_taker_fee_rate()(FEE_RATE env SSOT) 명시 전달 — squeeze(sr_levels)와 동일 소스로
         # room floor drift 0(Codex S1). 미전달 시 default(0.0004)라 FEE_RATE override 시 squeeze 와 어긋남.
+        # fav_target=tp(구조 앵커) — room_fav_r/room_sufficient 를 *실제 tp* 로 산출해 enqueue tp↔room↔RR
+        #   3종 좌표 통일(구: ssr.nearest_resistance 유도라 tp 와 어긋남). fee_rate=resolve(squeeze 동일 SSOT).
         eqr = compute_expected_net_r(enter1, structural_sl, side_l, ssr,
-                                     fee_rate=resolve_taker_fee_rate())
+                                     fee_rate=resolve_taker_fee_rate(), fav_target=tp)
         if eqr is not None:
             room_fav_r = eqr["room_fav_r"]
             room_sufficient = bool(eqr["room_sufficient"])
@@ -189,7 +205,8 @@ def build_zone_scenario(
     # ── S2 enqueue 게이트(2026-06-15, tp_room 진단 패널) — 무공간·RR<1 -EV 셋업을 *큐 진입 전* 차단 ──
     #   (그동안 fire 에서 tp_room_blocked/eqs_poor 로 거부되던 것을 상류로 앞당김 = churn 제거, 진입품질↑).
     # ① room 게이트: room 이 *산출됐는데* 부족(room_fav_r ≤ 2×fee_r)이면 컷. eqr=None(미산출/open-ended)은
-    #    통과(fail-soft 보수). tp=opposite.lo 와 동일 nearest_resistance 소스라 fire tp_room 과 정합(H3 통일).
+    #    통과(fail-soft 보수). room 은 fav_target=tp(=enter1 위 최근접 구조)로 산출 → enqueue tp ≡ room ≡
+    #    fire tp_room(enter1 기준 overhead) 3종 동일 좌표(panel 2026-06-16, center-routing churn 근본 정합).
     if eqr is not None and not room_sufficient:
         return None
     # ② RR 게이트: 계획 진입가(enter1) 기준 RR<SEQ_RR_ABS_MIN(=1.0)=수학적 -EV → 컷. fire D2(thesis
@@ -251,9 +268,12 @@ def refresh_fire_coords(rec: dict, mark: float, snapshot) -> Tuple[Optional[dict
          = 가격이 모든 구조 아래·위로 이탈(칼받기). ⚠️ 구판은 select_style_sr.nearest_support None 으로
          판정했는데 P0b center-routing 후 가격이 지지밴드 *하반부*(mark<center)면 그 밴드가 resistance 로
          라우팅돼 None=false skip(Codex S2) → 전 zone pool 의 lo/hi 로 '진짜 모든 구조 이탈'만 검출.
-      ② tp_room_blocked: frozen_tp 안쪽(현재가↔frozen_tp 사이)에 fresh 반대구조 형성
-         (long: m < zone.lo < frozen_tp / short: frozen_tp < zone.hi < m, 현재가 strictly 너머만)
-         = 계획 TP 도달 전 새 저항/지지가 막음 = stale 낙관 TP → skip.
+      ② tp_room_blocked: frozen_tp 안쪽(**enter1**↔frozen_tp 사이)에 fresh 반대구조 형성
+         (long: enter1 < zone.lo < frozen_tp / short: frozen_tp < zone.hi < enter1, enter1 strictly 너머만)
+         = 계획 TP 도달 전 새 저항/지지가 막음 = stale 낙관 TP → skip. ⚠️ 기준=enter1(계획 진입가) 이지
+         m 아님(panel 2026-06-16) — m<=enter1 이라 m 기준은 enter1~m 사이 *진입측* 구조까지 오집계해
+         정상 fire 과차단(tp_room_blocked 3129건 근본). enter1 기준 = build_zone_scenario tp 앵커
+         (min{z.lo>enter1})와 동일 정의 → 미변 시 통과, enqueue 후 *새* 구조만 차단(staleness 본의 복원).
     검증불가(스타일 미상/srmap 결손/예외)=frozen 진행(G5 fail-soft, byte-identical; snapshot 결손은
     R0 keystone 이 _fire_fn 진입 전 이미 skip). 순수·read-only(rec 비파괴 — 좌표 미변경이라 사본 불요).
     임계 없음(0-A): 'frozen_tp 안쪽에 *어떤* 반대구조라도 있으면' 의 boolean — 강도 게이팅은 cohort 후.
@@ -266,6 +286,12 @@ def refresh_fire_coords(rec: dict, mark: float, snapshot) -> Tuple[Optional[dict
         frozen_tp = float(rec.get("tp"))
         if not (m > 0 and frozen_tp > 0):
             return None, None
+        # S2(panel 2026-06-16): enter1 검증가드 — disk record 손상(enter1 None/str/0, scenario_queue.py:505
+        #   acknowledged) 시 broad except 에 의존해 silent frozen 진행하지 말고 명시 가드(side/m/frozen_tp 와
+        #   동일 스타일). enter1<=0 이면 'z.lo>enter1' 전부 참=가짜 tp_room_blocked, None 이면 TypeError.
+        enter1 = float(rec.get("enter1") or 0.0)
+        if not (enter1 > 0 and math.isfinite(enter1)):
+            return None, None                    # enter1 결손=검증불가 → frozen 진행(fail-soft)
         from engine.execution.trade_style_policy import get_style_spec, normalize_style
         _style = normalize_style(rec.get("trade_style"))
         if _style is None:
@@ -281,20 +307,23 @@ def refresh_fire_coords(rec: dict, mark: float, snapshot) -> Tuple[Optional[dict
         #   하나라도 있으면 catch 가능 = free-fall 아님'으로 판정 → 진짜 '모든 구조 아래로 이탈(칼받기)'만 skip.
         all_zones = [z for t in sr_tfs if t in srmap.by_tf
                      for z in (tuple(srmap.by_tf[t].supports) + tuple(srmap.by_tf[t].resistances))]
-        # tp-측: 현재가 strictly 너머 구조만(straddle self 제외) — lo>m 인 zone 은 center>m=저항뿐(P0b),
-        #   hi<m 인 zone 은 center<m=지지뿐 → all_zones 필터가 구 resistances/supports 필터와 동치.
+        # ② tp_room 의 기준 = **enter1**(frozen 계획 진입가), m 아님(panel 2026-06-16). fire 는 long 에서
+        #   m<=enter1 일 때 트리거(scenario_queue _touched)라 m 기준 overhead 는 enter1~m 사이 *진입측* 구조
+        #   (price 가 cheaper 진입 — tp 장애물 아님)까지 오집계해 정상 fire 과차단. enter1 기준이면 enqueue
+        #   tp 앵커(min(z.lo>enter1))와 동일 정의 → 미변 시 min==frozen_tp=통과, enqueue 후 *새* 구조만 차단
+        #   (= 본래 staleness 목적 정확 복원). ① free-fall 은 *live* 조건이라 m 유지(둘은 다른 질문).
         if side == "long":
-            # ① free-fall: 진입측 지지 전무(lo<=m 인 zone 없음 = 가격이 모든 구조 아래로 이탈)
+            # ① free-fall(live m): 진입측 지지 전무(lo<=m 인 zone 없음 = 가격이 모든 구조 아래로 이탈)
             if not any(float(z.lo) <= m for z in all_zones):
                 return None, "no_support"
-            # ② stale 낙관 TP: 현재가↔frozen_tp 사이 새 저항(현재가 strictly 위만)
-            overhead = [float(z.lo) for z in all_zones if float(z.lo) > m]
+            # ② stale 낙관 TP(enter1 기준): enter1↔frozen_tp 사이 새 저항(enter1 strictly 위만)
+            overhead = [float(z.lo) for z in all_zones if float(z.lo) > enter1]
             if overhead and min(overhead) < frozen_tp:
                 return None, "tp_room_blocked"
         else:  # short (미러)
             if not any(float(z.hi) >= m for z in all_zones):
                 return None, "no_resistance"
-            underfoot = [float(z.hi) for z in all_zones if float(z.hi) < m]
+            underfoot = [float(z.hi) for z in all_zones if float(z.hi) < enter1]
             if underfoot and max(underfoot) > frozen_tp:
                 return None, "tp_room_blocked"
         return None, None                        # 통과 → frozen 좌표 그대로 발주
