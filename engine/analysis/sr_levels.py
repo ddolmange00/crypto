@@ -22,6 +22,7 @@ ENTRY_CORE_REBUILD §2. 기존 두 S/R 생산자
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from math import isfinite
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -55,6 +56,21 @@ _PROM_WINDOW = 10
 # touch 판정: 레벨 band 를 이 비율(×ATR)만큼 확장해 봉 range 와 교차 검사.
 _TOUCH_TOL_ATR_MULT = 0.25
 _ATR_PERIOD = 14
+
+
+def _squeeze_tol(mark: float) -> float:
+    """압착대 판정 임계(절대가격) = pct × mark. 진입(지지hi)↔반대(저항lo) 인접 = 무공간 reject 용.
+    기본 pct=_TOL_PCT(0.004, '두 레벨이 사실상 같은 가격' 의미축 재사용 — 직관 신규임계 0, 0-A).
+    env CRYPTO_SR_SQUEEZE_TOL_PCT 로 수치만 조정(도리#6). 범위밖/파싱불가 → _TOL_PCT."""
+    raw = os.getenv("CRYPTO_SR_SQUEEZE_TOL_PCT", str(_TOL_PCT))
+    try:
+        pct = float(raw)
+        if not (0.0 <= pct < 0.1):
+            pct = _TOL_PCT
+    except (TypeError, ValueError):
+        pct = _TOL_PCT
+    m = float(mark) if mark else 0.0
+    return pct * m if m > 0 else 0.0
 
 
 @dataclass(frozen=True)
@@ -309,6 +325,14 @@ def select_style_sr(srmap: SRLevelMap, sr_tfs: Sequence[str], mark: float) -> St
     P0b(2026-06-15) 이후 build_tf_levels 가 center 단일 라우팅 → supports(center<mark)·resistances
     (center>=mark)가 disjoint → nearest_support 와 nearest_resistance 가 같은 객체일 수 없음(구 straddle
     이중계상 SUP==RES 퇴화 폐기). straddle 이 nearest 로 뽑혀도 zone_scenario born_pct·D1·불변식이 reject.
+
+    [S1 squeeze-reject 2026-06-15, tp_room 진단 패널] nearest_support.hi 와 nearest_resistance.lo 가
+    squeeze_tol 안으로 인접 = **압착대**(진입 바로 위/아래에 반대구조 = TP 공간 0). 이 셋업은 진입해도
+    즉시 tp_room_blocked → churn → 진입 0. 압착이면 *양방향* 진입후보 자격 박탈(둘 다 None →
+    build_zone_scenario:100 흡수, 큐 미적재). 무공간 인공물이 진입후보를 막던 근본(H1) 차단 — 진짜 room>0
+    구조에서만 셋업 공급. 임계=_TOL_PCT(같은 '두 레벨이 사실상 같은 가격' 의미축) 재사용(직관 신규임계 0,
+    0-A). env=CRYPTO_SR_SQUEEZE_TOL_PCT(수치만, 도리#6). display selector(select_directional/significant)는
+    불변(대시보드 S/R 표시 유지) — 진입 selector 만 압착 거부.
     """
     tfs = tuple(t for t in sr_tfs if t in (srmap.by_tf or {}))
     sup_cands: List[GradedZone] = []
@@ -319,6 +343,11 @@ def select_style_sr(srmap: SRLevelMap, sr_tfs: Sequence[str], mark: float) -> St
         res_cands.extend(tl.resistances)
     nearest_support = max(sup_cands, key=lambda z: z.hi) if sup_cands else None
     nearest_resistance = min(res_cands, key=lambda z: z.lo) if res_cands else None
+    # squeeze-reject: 진입(지지hi)과 반대(저항lo)가 인접하면 무공간 → 양방향 후보 박탈.
+    if nearest_support is not None and nearest_resistance is not None:
+        gap = float(nearest_resistance.lo) - float(nearest_support.hi)
+        if gap <= _squeeze_tol(mark):
+            return StyleSR(tfs=tfs, nearest_support=None, nearest_resistance=None)
     return StyleSR(tfs=tfs, nearest_support=nearest_support, nearest_resistance=nearest_resistance)
 
 

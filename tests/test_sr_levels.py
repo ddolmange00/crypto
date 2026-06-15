@@ -172,6 +172,29 @@ def test_directional_vs_style_straddle_difference():
     assert direc.nearest_resistance is not None and direc.nearest_support is None
 
 
+def test_select_style_sr_squeeze_reject():
+    """S1(2026-06-15): nearest_support.hi 와 nearest_resistance.lo 가 squeeze_tol(기본 0.4%) 안으로
+    인접 = 무공간(진입 바로 위/아래 반대구조) → 양방향 진입후보 박탈(둘 다 None). gap>tol 은 정상 공급."""
+    mark = 100.0
+    # squeeze: sup.hi 99.9 ↔ res.lo 100.1 → gap 0.2 < tol(0.4=0.004×100)
+    sq = select_style_sr(_mk_srmap(mark, [_mk_gz("1h", 98.0, 99.9, mark),
+                                          _mk_gz("1h", 100.1, 102.0, mark)]), ("1h",), mark)
+    assert sq.nearest_support is None and sq.nearest_resistance is None
+    # 정상: sup [95,97] ↔ res [103,105] → gap 6 > tol → room>0 공급
+    ok = select_style_sr(_mk_srmap(mark, [_mk_gz("1h", 95.0, 97.0, mark),
+                                          _mk_gz("1h", 103.0, 105.0, mark)]), ("1h",), mark)
+    assert ok.nearest_support is not None and ok.nearest_resistance is not None
+
+
+def test_squeeze_tol_env_override(monkeypatch):
+    """CRYPTO_SR_SQUEEZE_TOL_PCT 로 임계 조정(도리#6 수치만). gap 2.0: 기본0.4%→공급, 3%→reject."""
+    mark = 100.0
+    sm = _mk_srmap(mark, [_mk_gz("1h", 95.0, 99.0, mark), _mk_gz("1h", 101.0, 105.0, mark)])  # gap 2.0
+    assert select_style_sr(sm, ("1h",), mark).nearest_support is not None          # 0.4% → 공급
+    monkeypatch.setenv("CRYPTO_SR_SQUEEZE_TOL_PCT", "0.03")
+    assert select_style_sr(sm, ("1h",), mark).nearest_support is None              # 3% → squeeze reject
+
+
 def test_select_significant_sr_ranks_by_prominence():
     """표시용 select_significant_sr: nearest(미세스윙)가 아니라 prominence 상위 *구조* 레벨을 뽑는다.
     대표님 지적 — 표시가 가장 약한 최근접만 그려 HTF 구조가 숨던 것 해소."""
