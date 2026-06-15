@@ -1023,7 +1023,11 @@ def _maybe_scenario_pass(snapshots: List[Any], settings: Any, *, bias: Any = Non
                                       "scenario_id": rec.get("scenario_id", ""),
                                       "decision_id": rec.get("decision_id", ""),
                                       "symbol": _sig.symbol, "side": _sig.side, "leg": leg,
-                                      "mark": float(mark), "reason": _skip})
+                                      "mark": float(mark), "reason": _skip,
+                                      # 진단: enter1/tp 로 tp_room_blocked 가 genuine staleness(enqueue 후
+                                      # enter1↔tp 새 구조)인지 사후검증(enqueue tp=min overhead 였으므로
+                                      # 차단=구조 변화 확정, 단 re-clustering jitter 구분용). 좌표 무효 시 None.
+                                      "enter1": rec.get("enter1"), "tp": rec.get("tp")})
                             except Exception:  # noqa: BLE001 — journal 실패는 skip 무영향
                                 pass
                             logger.info("[scenario_fire] %s %s %s FIRE-COORDS SKIP @ %.6f → %s",
