@@ -52,6 +52,28 @@ def build_zone_scenario(
     side: str,
     engine: str,
     *,
+    scenario_type: Optional[str] = None,
+    decision_id: str = "",
+    trade_style: str = "scalp",
+    carry: Optional[dict] = None,
+) -> Optional[ZoneScenario]:
+    """step4 디스패처(2026-06-16, STEP4_NAMED_SCENARIOS_DESIGN.md): scenario_type 별 진입 기하.
+    None/""/MR = legacy mean-reversion(_build_meanreversion, 현 기하 byte-identical). S1+ 가
+    _build_momentum(breakout-retest/breakdown) / _build_sweep(sweep-reclaim) 분기 추가.
+    현 모든 호출부는 scenario_type 미지정 → MR(현 동작 불변, 회귀 byte-identical).
+    """
+    # (S1+) st = scenario_type or _route_scenario_type(engine, side)
+    #       if st in (ST_BREAKOUT_RETEST_LONG, ST_SUPPORT_BREAKDOWN_SHORT): return _build_momentum(...)
+    #       if st in (ST_SWEEP_RECLAIM_LONG, ST_SWEEP_RECLAIM_SHORT): return _build_sweep(...)
+    return _build_meanreversion(snapshot, side, engine, decision_id=decision_id,
+                                trade_style=trade_style, carry=carry)
+
+
+def _build_meanreversion(
+    snapshot,
+    side: str,
+    engine: str,
+    *,
     decision_id: str = "",
     trade_style: str = "scalp",
     carry: Optional[dict] = None,

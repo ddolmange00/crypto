@@ -58,10 +58,25 @@ ENTER_2 = "ENTER_2"
 MANAGE = "MANAGE"          # terminal — position_monitor 인계(observe 면 would_manage)
 ABORT = "ABORT"            # terminal — invalidated/runaway/expired
 
+# step4 (2026-06-16, STEP4_NAMED_SCENARIOS_DESIGN.md): momentum/liquidity 시나리오 전용 중간 상태.
+# 현 MR(mean-reversion) 경로는 위 6상태만 사용(byte-identical). 아래는 _next_state_momentum/_sweep(S1+)
+# 가 사용 — 진입 트리거는 모두 ENTER_1 로 수렴(fire/cooldown/dedup 인프라 재사용). S0=정의만(미사용).
+BROKEN = "BROKEN"          # zone 이탈 확정(breakdown 종가이탈 / sweep wick)
+RETESTING = "RETESTING"    # 이탈 후 되돌아와 재테스트(breakout-retest 진입 트리거)
+RECLAIMED = "RECLAIMED"    # sweep 후 zone 회복(sweep-reclaim 진입 트리거)
+
 # ABORT 사유
 INVALIDATED = "invalidated"
 RUNAWAY = "runaway"
 EXPIRED = "expired"
+
+# scenario_type (step4): "" = legacy mean-reversion(bounce/reject, 현 기하 byte-identical 기본).
+# 신규 4종은 build_zone_scenario 가 타입별 기하 생성, _next_state 가 타입별 전이 — S1+ 배선.
+ST_MEAN_REVERSION = ""                              # support_bounce / resistance_reject (현존)
+ST_BREAKOUT_RETEST_LONG = "breakout_retest_long"   # 저항 돌파 후 retest 롱 (S1)
+ST_SUPPORT_BREAKDOWN_SHORT = "support_breakdown_short"  # 지지 붕괴 숏 (S3, born_pct 역방향=최고위험)
+ST_SWEEP_RECLAIM_LONG = "sweep_reclaim_long"       # 지지 스윕 후 reclaim 롱 (S2)
+ST_SWEEP_RECLAIM_SHORT = "sweep_reclaim_short"     # 저항 스윕 후 reclaim 숏 (S2)
 
 
 @contextmanager
@@ -228,6 +243,7 @@ class ZoneScenario:
     structural_sl: float         # 구조 SL(반대 zone 너머) — enter2 산출 *전* 고정(no-retreat)
     tp: float                    # 익절 = 다음 반대 zone
     state: str = WATCH
+    scenario_type: str = ST_MEAN_REVERSION  # step4: ""=legacy MR(byte-identical). 신규=ST_* (S1+).
     enter2: Optional[float] = None       # 2차(더 깊은 zone). None=single-leg
     density: int = 0                     # target zone family 다양성(B2)
     room_sufficient: bool = False        # B3 room > 2×fee
@@ -399,7 +415,19 @@ def _touched(side: str, mark: float, level: float, from_above: bool) -> bool:
 
 
 def _next_state(rec: dict, mark: Optional[float], elapsed_min: float, state_elapsed_min: float = 0.0):
-    """현재 state + mark → (new_state, abort_reason|None). mark 부재 시 TTL 만 검사.
+    """step4 디스패처(2026-06-16): scenario_type 별 상태전이. "" / 미지원 = legacy MR(byte-identical 폴백).
+
+    S1+ 가 rec['scenario_type'] 분기로 _next_state_momentum(breakout-retest/breakdown) /
+    _next_state_sweep(sweep-reclaim) 추가. S0 = MR pass-through(현 동작 불변, 회귀 byte-identical).
+    """
+    # (S1+) st = str(rec.get("scenario_type", "") or "")
+    #       if st in (ST_BREAKOUT_RETEST_LONG, ST_SUPPORT_BREAKDOWN_SHORT): return _next_state_momentum(...)
+    #       if st in (ST_SWEEP_RECLAIM_LONG, ST_SWEEP_RECLAIM_SHORT): return _next_state_sweep(...)
+    return _next_state_meanreversion(rec, mark, elapsed_min, state_elapsed_min)
+
+
+def _next_state_meanreversion(rec: dict, mark: Optional[float], elapsed_min: float, state_elapsed_min: float = 0.0):
+    """현재 state + mark → (new_state, abort_reason|None). mark 부재 시 TTL 만 검사. (legacy MR 경로)
 
     우선순위: ABORT(invalidated→runaway→expired) > 상태 전진. enter/abort 좌표는 모두 B2 절대좌표.
     state_elapsed_min = 현 state 진입 후 경과(분) — ENTER_1 leg2 대기창 판정용(Codex S2).
