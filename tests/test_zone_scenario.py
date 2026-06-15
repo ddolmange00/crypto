@@ -83,6 +83,33 @@ def test_short_coords(monkeypatch):
     assert scn.tp < scn.enter1 < scn.enter2 < scn.structural_sl
 
 
+def test_s2_enqueue_rr_gate_rejects_low_rr(monkeypatch):
+    """S2(2026-06-15): RR<SEQ_RR_ABS_MIN(1.0) -EV 셋업은 enqueue 거부(None). 저항(tp)이 enter1 대비
+    너무 가까워 보상<리스크. (test_long_coords 의 RR=1.2 는 통과 — 대비.) S1 squeeze 와 별개(gap 충분)."""
+    mark = 105.0
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 98, 100, mark, 3),    # target support → enter1=100
+        _gz("1h", 93, 95, mark, 2),     # deeper support → SL=92.5
+        _gz("1h", 106, 108, mark, 2),   # resistance → tp=106, RR=(106-100)/(100-92.5)=0.8 <1
+    ])
+    _patch(monkeypatch, sm)
+    # gap(106-100=6) >> squeeze_tol(0.42) → S1 통과. RR 0.8<1 → S2 거부.
+    assert zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day") is None
+
+
+def test_s2_enqueue_room_gate_rejects_insufficient(monkeypatch):
+    """S2: room 산출됐는데 부족(room_sufficient=False)이면 RR≥1 이어도 enqueue 거부(None)."""
+    mark = 105.0
+    sm = _srmap(mark, {"1h": 2.0}, [   # test_long_coords geometry = RR 1.2(RR 게이트 통과)
+        _gz("1h", 98, 100, mark, 3), _gz("1h", 93, 95, mark, 2), _gz("1h", 109, 111, mark, 2),
+    ])
+    _patch(monkeypatch, sm)
+    import engine.analysis.entry_quality as eq
+    monkeypatch.setattr(eq, "compute_expected_net_r",
+                        lambda e, sl, side, ssr: {"room_fav_r": 0.1, "room_sufficient": False})
+    assert zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day") is None  # room 게이트 거부
+
+
 def test_single_leg_no_deeper_zone(monkeypatch):
     mark = 105.0
     sm = _srmap(mark, {"1h": 2.0}, [

@@ -171,6 +171,7 @@ def build_zone_scenario(
     # room(B3) — enter1 기준 다음 반대 zone 거리
     room_fav_r = None
     room_sufficient = False
+    eqr = None   # S2: room 산출여부 판별(None=미산출/open-ended=fail-soft 통과). except 시 None 유지.
     try:
         from engine.analysis.entry_quality import compute_expected_net_r
         # D4 parity: compute_expected_net_r 수식/시그니처 무변경 재사용. ssr(StyleSR)이
@@ -180,7 +181,21 @@ def build_zone_scenario(
             room_fav_r = eqr["room_fav_r"]
             room_sufficient = bool(eqr["room_sufficient"])
     except Exception:  # noqa: BLE001 — room 산출 실패해도 시나리오는 유효(room=None)
-        pass
+        eqr = None
+
+    # ── S2 enqueue 게이트(2026-06-15, tp_room 진단 패널) — 무공간·RR<1 -EV 셋업을 *큐 진입 전* 차단 ──
+    #   (그동안 fire 에서 tp_room_blocked/eqs_poor 로 거부되던 것을 상류로 앞당김 = churn 제거, 진입품질↑).
+    # ① room 게이트: room 이 *산출됐는데* 부족(room_fav_r ≤ 2×fee_r)이면 컷. eqr=None(미산출/open-ended)은
+    #    통과(fail-soft 보수). tp=opposite.lo 와 동일 nearest_resistance 소스라 fire tp_room 과 정합(H3 통일).
+    if eqr is not None and not room_sufficient:
+        return None
+    # ② RR 게이트: 계획 진입가(enter1) 기준 RR<SEQ_RR_ABS_MIN(=1.0)=수학적 -EV → 컷. fire D2(thesis
+    #    eqs_poor)와 *동일 SSOT*(compute_rr/grade_from_rr) — enqueue 가 그 거부를 앞당김(신규임계 0, 0-A).
+    #    ⚠️ 임계 1.0 고정(1.5 금지 — 현 큐 RR 0.17~0.96 전부 컷되어 진입 0 지속). 수학적 -EV 만 거부.
+    from engine.analysis.entry_quality_score import compute_rr, grade_from_rr
+    _entry_rr = compute_rr(enter1, structural_sl, tp, side_l)
+    if _entry_rr is None or grade_from_rr(_entry_rr) == "poor":
+        return None
 
     _c = carry or {}   # Phase 1.5 S2: ThesisBuilder 그룹 A 운반(decision-time 판단 보존). S3 전 미소비.
     return ZoneScenario(
