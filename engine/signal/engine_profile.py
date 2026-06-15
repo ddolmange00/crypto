@@ -483,6 +483,47 @@ def _eligibility_observe_enabled() -> bool:
     )
 
 
+_ZS_TF_CANDLE = {
+    "1m": "candles_1m", "3m": "candles_3m", "5m": "candles_5m", "15m": "candles_15m",
+    "30m": "candles_30m", "1h": "candles_1h", "2h": "candles_2h", "4h": "candles_4h",
+    "1d": "candles_1d", "1w": "candles_1w", "1mo": "candles_1mo",
+}
+
+
+def _zone_score_ctx(snapshot: Any, tf: str):
+    """zone_score proximity 입력(vol_ref, ZoneScoreContext) 을 *target zone 자체 TF* 캔들에서 산출.
+    Codex S1: 15m 고정이 아니라 zone TF 로 VP/VWAP/EMA/ATR 을 맞춰야 proximity 가 정합(예: 4h target zone
+    을 15m VP 로 재면 오염). 반환 (vol_ref, ctx). 데이터<10 또는 atr≤0 → ctx=None(proximity feature None)."""
+    try:
+        from engine.analysis.technical import wilder_atr, ema_series
+        from engine.analysis.volume_profile import compute_volume_profile
+        from engine.analysis.vwap import compute_vwap
+        from engine.analysis.zone_score import ZoneScoreContext
+    except Exception:  # noqa: BLE001
+        return None, None
+    # Codex S2: 본문 산출 예외를 여기서 흡수(ctx=None) — proximity 실패가 6 GradedZone feature emit 까지
+    # 날리지 않게(outer except 로 떨어지면 zf 통째 누락). proximity 실패 = (None,None) → 6 feature 만 emit.
+    try:
+        cs = list(getattr(snapshot, _ZS_TF_CANDLE.get(str(tf or ""), ""), ()) or ())
+        if len(cs) < 10:
+            return None, None
+        vols = sorted(float(getattr(c, "volume", 0.0) or 0.0) for c in cs[-20:])
+        vol_ref = vols[len(vols) // 2] if vols else None
+        atr = wilder_atr(cs, 14) or 0.0
+        if atr <= 0:
+            return vol_ref, None
+        vp = compute_volume_profile(cs)
+        vw = compute_vwap(cs)
+        closes = [float(getattr(c, "close", 0.0) or 0.0) for c in cs]
+        emas = tuple((p, ema_series(closes, p)[-1]) for p in (20, 50, 100, 200) if len(closes) >= p)
+        return vol_ref, ZoneScoreContext(
+            atr=atr, poc=vp.poc if vp else None, vah=vp.vah if vp else None,
+            val=vp.val if vp else None, vwap=vw.vwap if vw else None, emas=emas,
+        )
+    except Exception:  # noqa: BLE001 — proximity 산출 실패 = 6 feature 보존(ctx None)
+        return None, None
+
+
 def _build_decision_context(
     snapshot: Any, *, regime: Optional[str], symbol: str,
     entry_price: float = 0.0, stop_loss: float = 0.0, side: str = "",
@@ -566,51 +607,26 @@ def _build_decision_context(
                 ctx["sr_15m_sup_hi"] = float(_s15.hi) if _s15 is not None else None
                 ctx["sr_15m_res_lo"] = float(_r15.lo) if _r15 is not None else None
                 ctx["sr_15m_res_hi"] = float(_r15.hi) if _r15 is not None else None
-                # [S/R zone_score S1, 2026-06-15] setup 대상 zone(지지/저항)의 정규화 feature
-                # (zone_score.compute_zone_features) record-only emit → S2 IC(feature_ic) 측정 토대.
-                # 가중합/등급 없음(연구 established: IC 후 S3). **소비자 0 = observe(byte-additive)** —
-                # 어떤 진입결정·방향게이트·사이징도 zf_* 미소비(도리#6 토글없음, observe 는 grep=0 으로 보장).
-                # vol_ref=15m median bar volume(touch-bar 거래량 정규화 기준). 산출실패=진입 무관(observe).
+                # [S/R zone_score S1+rest, 2026-06-15] setup *target* zone(style-매칭) 정규화 feature
+                # record-only emit → S2 IC(feature_ic) 측정 토대. 가중합/등급 없음(연구 established: IC 후 S3).
+                # Codex S1: 15m 고정이 아니라 *실제 진입 target*(select_style_sr, signal style TF=zone_scenario
+                # 와 동일 SSOT) 을 스코어해야 S3 가중이 진입 zone 과 정합. proximity 도 target zone TF 로 산출
+                # (_zone_score_ctx). **소비자 0 = observe(byte-additive)** — 진입결정·방향·사이징 zf_* 미소비
+                # (도리#6 토글없음, grep=0 보장). 산출 실패=진입 무관(observe).
                 try:
-                    from engine.analysis.zone_score import (compute_zone_features as _czf,
-                                                            ZoneScoreContext as _ZSC)
-                    _vr = None
-                    _zctx = None
-                    if len(c15) >= 10:
-                        _vv = sorted(float(getattr(_c, "volume", 0.0) or 0.0) for _c in c15[-20:])
-                        _vr = _vv[len(_vv) // 2] if _vv else None
-                        # S1-rest: VP/VWAP/EMA proximity 입력(15m, snapshot 1회 산출 — 재계산 아님).
-                        # 산출 실패 시 _zctx=None → proximity feature 만 None(6 feature 는 정상 emit).
-                        try:
-                            from engine.analysis.technical import (wilder_atr as _watr,
-                                                                   ema_series as _emaser)
-                            from engine.analysis.volume_profile import compute_volume_profile as _cvp
-                            from engine.analysis.vwap import compute_vwap as _cvw
-                            _atr15 = _watr(c15, 14) or 0.0
-                            if _atr15 > 0:
-                                _vp = _cvp(c15)
-                                _vw = _cvw(c15)
-                                _cl = [float(getattr(_c, "close", 0.0) or 0.0) for _c in c15]
-                                # Codex S2: period 만큼 워밍업된 EMA 만(15m snapshot=100봉 → EMA200 제외).
-                                # ema_series 는 len<period 도 값 반환(under-warmed) → IC 오염 방지로 len>=period 필터.
-                                _emas = tuple((_p, _emaser(_cl, _p)[-1]) for _p in (20, 50, 100, 200)
-                                              if len(_cl) >= _p)
-                                _zctx = _ZSC(
-                                    atr=_atr15,
-                                    poc=_vp.poc if _vp else None,
-                                    vah=_vp.vah if _vp else None,
-                                    val=_vp.val if _vp else None,
-                                    vwap=_vw.vwap if _vw else None,
-                                    emas=_emas,
-                                )
-                        except Exception:  # noqa: BLE001 — proximity ctx 산출 실패 = 6 feature 만
-                            _zctx = None
-                    if _s15 is not None:
-                        for _zk, _zv in _czf(_s15, vol_ref=_vr, ctx=_zctx).as_observe_dict().items():
-                            ctx["zf_sup_" + _zk[3:]] = _zv      # zf_sup_pivot_prominence ...
-                    if _r15 is not None:
-                        for _zk, _zv in _czf(_r15, vol_ref=_vr, ctx=_zctx).as_observe_dict().items():
-                            ctx["zf_res_" + _zk[3:]] = _zv      # zf_res_pivot_prominence ...
+                    from engine.execution.trade_style_policy import get_style_spec, normalize_style
+                    from engine.analysis.sr_levels import select_style_sr as _ssel
+                    from engine.analysis.zone_score import compute_zone_features as _czf
+                    _style = normalize_style(trade_style)
+                    if _style:
+                        _ssr = _ssel(_srmap, get_style_spec(_style).sr_tfs, mark)
+                        for _pfx, _zt in (("zf_sup_", _ssr.nearest_support),
+                                          ("zf_res_", _ssr.nearest_resistance)):
+                            if _zt is None:
+                                continue
+                            _vr, _zc = _zone_score_ctx(snapshot, getattr(_zt, "tf", ""))
+                            for _zk, _zv in _czf(_zt, vol_ref=_vr, ctx=_zc).as_observe_dict().items():
+                                ctx[_pfx + _zk[3:]] = _zv      # zf_sup_pivot_prominence ...
                 except Exception:  # noqa: BLE001 — observe, 산출 실패는 진입 무관
                     pass
         if len(c15) >= 15 and mark > 0:
