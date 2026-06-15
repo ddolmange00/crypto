@@ -173,10 +173,13 @@ def build_zone_scenario(
     room_sufficient = False
     eqr = None   # S2: room 산출여부 판별(None=미산출/open-ended=fail-soft 통과). except 시 None 유지.
     try:
-        from engine.analysis.entry_quality import compute_expected_net_r
+        from engine.analysis.entry_quality import compute_expected_net_r, resolve_taker_fee_rate
         # D4 parity: compute_expected_net_r 수식/시그니처 무변경 재사용. ssr(StyleSR)이
         # .nearest_support/.nearest_resistance(GradedZone .lo/.hi)를 duck-type 노출 → adapter 불요.
-        eqr = compute_expected_net_r(enter1, structural_sl, side_l, ssr)
+        # fee_rate=resolve_taker_fee_rate()(FEE_RATE env SSOT) 명시 전달 — squeeze(sr_levels)와 동일 소스로
+        # room floor drift 0(Codex S1). 미전달 시 default(0.0004)라 FEE_RATE override 시 squeeze 와 어긋남.
+        eqr = compute_expected_net_r(enter1, structural_sl, side_l, ssr,
+                                     fee_rate=resolve_taker_fee_rate())
         if eqr is not None:
             room_fav_r = eqr["room_fav_r"]
             room_sufficient = bool(eqr["room_sufficient"])

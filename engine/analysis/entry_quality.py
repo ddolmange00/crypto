@@ -19,9 +19,22 @@ p_hit 으로 게이트 금지**(§16 정직평결). room_sufficient(R_fav > 2×f
 from __future__ import annotations
 
 import math
+import os
 from typing import Optional
 
 _DEFAULT_TAKER_FEE_RATE = 0.0004   # settings.fee_rate default(taker). maker 면 절반 → fee_R 절반.
+
+
+def resolve_taker_fee_rate() -> float:
+    """편도 taker fee_rate SSOT — FEE_RATE env(=settings.fee_rate 의 소스, settings.py:384)를 직접 읽는다.
+    load_settings()는 비캐시(매콜 재구성)라 hot path(room/squeeze 게이트) 부적합 → FEE_RATE env 직접 읽기로
+    동일 SSOT 추종(cheap). room_sufficient(squeeze 와 동일 fee floor)·squeeze 가 공유해 drift 0.
+    검증/fallback = _DEFAULT_TAKER_FEE_RATE(settings 와 동일 0≤fee<0.01 범위)."""
+    try:
+        v = float(os.getenv("FEE_RATE", _DEFAULT_TAKER_FEE_RATE))
+        return v if 0.0 <= v < 0.01 else _DEFAULT_TAKER_FEE_RATE
+    except (TypeError, ValueError):
+        return _DEFAULT_TAKER_FEE_RATE
 
 
 def compute_expected_net_r(
@@ -30,13 +43,17 @@ def compute_expected_net_r(
     side: str,
     zone_map,
     *,
-    fee_rate: float = _DEFAULT_TAKER_FEE_RATE,
+    fee_rate: Optional[float] = None,
 ) -> Optional[dict]:
     """진입 기하 → expected_net_R 컴포넌트(observe). 산출 불가 시 None.
 
     zone_map: B2 ZoneMap(nearest_support/nearest_resistance). 반대 zone 없으면(open-ended) None.
     반환 dict: room_fav_r / fee_r / p_hit_driftless / exp_net_r_driftless / room_sufficient.
+    fee_rate=None(기본)이면 resolve_taker_fee_rate()(FEE_RATE env SSOT) — 모든 caller 가 override 추종
+    (default 생략 footgun 차단, Codex S2; squeeze 와 동일 floor 보장). 명시 전달 시 그 값.
     """
+    if fee_rate is None:
+        fee_rate = resolve_taker_fee_rate()
     if not all(isinstance(x, (int, float)) for x in (entry_price, stop_loss)):
         return None
     if entry_price <= 0 or stop_loss <= 0 or zone_map is None:

@@ -105,8 +105,8 @@ def test_s2_enqueue_room_gate_rejects_insufficient(monkeypatch):
     ])
     _patch(monkeypatch, sm)
     import engine.analysis.entry_quality as eq
-    monkeypatch.setattr(eq, "compute_expected_net_r",
-                        lambda e, sl, side, ssr: {"room_fav_r": 0.1, "room_sufficient": False})
+    monkeypatch.setattr(eq, "compute_expected_net_r",   # **kw: fee_rate kwarg(SSOT 전달) 수용
+                        lambda e, sl, side, ssr, **kw: {"room_fav_r": 0.1, "room_sufficient": False})
     assert zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day") is None  # room 게이트 거부
 
 

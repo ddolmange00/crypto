@@ -58,19 +58,33 @@ _TOUCH_TOL_ATR_MULT = 0.25
 _ATR_PERIOD = 14
 
 
-def _squeeze_tol(mark: float) -> float:
-    """압착대 판정 임계(절대가격) = pct × mark. 진입(지지hi)↔반대(저항lo) 인접 = 무공간 reject 용.
-    기본 pct=_TOL_PCT(0.004, '두 레벨이 사실상 같은 가격' 의미축 재사용 — 직관 신규임계 0, 0-A).
-    env CRYPTO_SR_SQUEEZE_TOL_PCT 로 수치만 조정(도리#6). 범위밖/파싱불가 → _TOL_PCT."""
-    raw = os.getenv("CRYPTO_SR_SQUEEZE_TOL_PCT", str(_TOL_PCT))
+# [squeeze fee-relative 2026-06-16, 박사패널 w7str21ii] 구 _TOL_PCT(0.4%×mark 고정)는 TF-blind + 하류
+# room_sufficient floor(0.16%=4×fee_rate×entry)보다 2.5× strict → scalp(gap<0.4%) 100% 사멸(diagnose_zone_supply
+# no_sr 50%=모든 scalp). squeeze gap = nearest_res.lo−nearest_sup.hi = 진입(target.hi)~TP(opposite.lo) gross
+# reward(zone_scenario.py:114,127). 교정: squeeze 를 room 과 동일 fee-EV 의미축으로 통일.
+def _squeeze_env(key: str, default: float) -> float:
     try:
-        pct = float(raw)
-        if not (0.0 <= pct < 0.1):
-            pct = _TOL_PCT
+        v = float(os.getenv(key, str(default)))
+        return v if v >= 0 else default
     except (TypeError, ValueError):
-        pct = _TOL_PCT
+        return default
+
+
+def _squeeze_tol(mark: float) -> float:
+    """무공간(squeeze) 판정 절대거리 = **fee_floor**(fee 후 -EV gross reward). gap(=진입~TP gross reward)이
+    이 이하면 무공간(양방향 후보 박탈).
+    fee_floor = K_FEE × 왕복taker fee × mark = (기본)2.0×(2×fee_rate)×mark = 0.0016×mark = 0.16%(기본)
+      = entry_quality.room_sufficient floor(4×fee_rate×entry) 동일 의미축 → squeeze 가 room 보다 strict
+      하던 것(구 0.4% TF-blind) 교정. squeeze=좌표 산출 前 조기 fee-EV cut, 진짜 거부권위는 room/RR.
+    fee_rate = entry_quality.resolve_taker_fee_rate()(FEE_RATE env SSOT, room 과 동일 소스 → drift 0, Codex S1).
+    ⚠️ atr_floor(M_ATR×ATR_TF) 제거: swing TF ATR(8~30%)에 0.5× 면 swing gap(1.5~4.5%)까지 과대거부
+      (라이브 no_sr 61% 악화 적발) → fee_floor 단일(swing gap≫0.16% 라 통과, scalp 정당분리)이 옳음.
+    env(도리#6): CRYPTO_SR_SQUEEZE_FEE_K(기본2.0). 구 CRYPTO_SR_SQUEEZE_TOL_PCT(%-of-mark, TF-blind) 폐기."""
     m = float(mark) if mark else 0.0
-    return pct * m if m > 0 else 0.0
+    if m <= 0:
+        return 0.0
+    from engine.analysis.entry_quality import resolve_taker_fee_rate
+    return _squeeze_env("CRYPTO_SR_SQUEEZE_FEE_K", 2.0) * (2.0 * resolve_taker_fee_rate()) * m
 
 
 @dataclass(frozen=True)
@@ -326,13 +340,13 @@ def select_style_sr(srmap: SRLevelMap, sr_tfs: Sequence[str], mark: float) -> St
     (center>=mark)가 disjoint → nearest_support 와 nearest_resistance 가 같은 객체일 수 없음(구 straddle
     이중계상 SUP==RES 퇴화 폐기). straddle 이 nearest 로 뽑혀도 zone_scenario born_pct·D1·불변식이 reject.
 
-    [S1 squeeze-reject 2026-06-15, tp_room 진단 패널] nearest_support.hi 와 nearest_resistance.lo 가
-    squeeze_tol 안으로 인접 = **압착대**(진입 바로 위/아래에 반대구조 = TP 공간 0). 이 셋업은 진입해도
-    즉시 tp_room_blocked → churn → 진입 0. 압착이면 *양방향* 진입후보 자격 박탈(둘 다 None →
-    build_zone_scenario:100 흡수, 큐 미적재). 무공간 인공물이 진입후보를 막던 근본(H1) 차단 — 진짜 room>0
-    구조에서만 셋업 공급. 임계=_TOL_PCT(같은 '두 레벨이 사실상 같은 가격' 의미축) 재사용(직관 신규임계 0,
-    0-A). env=CRYPTO_SR_SQUEEZE_TOL_PCT(수치만, 도리#6). display selector(select_directional/significant)는
-    불변(대시보드 S/R 표시 유지) — 진입 selector 만 압착 거부.
+    [squeeze-reject 2026-06-16 fee-relative] nearest_support.hi 와 nearest_resistance.lo 의 gap(=진입~TP
+    gross reward)이 _squeeze_tol(=fee_floor, fee 후 -EV) 이하 = **무공간**(TP 공간 fee 후 0). 이 셋업은 진입해도
+    즉시 tp_room_blocked → churn → 진입 0. 무공간이면 *양방향* 진입후보 자격 박탈(둘 다 None →
+    build_zone_scenario 흡수, 큐 미적재). ⚠️ 구 임계 _TOL_PCT(0.4%×mark 고정, TF-blind)는 scalp(gap<0.4%)
+    100% 사멸(diagnose_zone_supply no_sr 50%) → **fee_floor(room_sufficient 와 동일 의미축, _squeeze_tol 참조)**로
+    교체. env=CRYPTO_SR_SQUEEZE_FEE_K(수치만, 도리#6). display selector(select_directional/significant)는
+    불변(대시보드 S/R 표시 유지) — 진입 selector 만 무공간 거부.
     """
     tfs = tuple(t for t in sr_tfs if t in (srmap.by_tf or {}))
     sup_cands: List[GradedZone] = []
@@ -343,7 +357,8 @@ def select_style_sr(srmap: SRLevelMap, sr_tfs: Sequence[str], mark: float) -> St
         res_cands.extend(tl.resistances)
     nearest_support = max(sup_cands, key=lambda z: z.hi) if sup_cands else None
     nearest_resistance = min(res_cands, key=lambda z: z.lo) if res_cands else None
-    # squeeze-reject: 진입(지지hi)과 반대(저항lo)가 인접하면 무공간 → 양방향 후보 박탈.
+    # squeeze-reject: 진입(지지hi)과 반대(저항lo) gap(=진입~TP gross reward)이 fee 후 -EV(fee_floor 0.16%)
+    # 이하면 무공간 → 양방향 후보 박탈. 구 0.4%-of-mark(TF-blind, scalp 100% 사멸) 폐기 → room floor 통일.
     if nearest_support is not None and nearest_resistance is not None:
         gap = float(nearest_resistance.lo) - float(nearest_support.hi)
         if gap <= _squeeze_tol(mark):

@@ -173,26 +173,37 @@ def test_directional_vs_style_straddle_difference():
 
 
 def test_select_style_sr_squeeze_reject():
-    """S1(2026-06-15): nearest_support.hi 와 nearest_resistance.lo 가 squeeze_tol(기본 0.4%) 안으로
-    인접 = 무공간(진입 바로 위/아래 반대구조) → 양방향 진입후보 박탈(둘 다 None). gap>tol 은 정상 공급."""
-    mark = 100.0
-    # squeeze: sup.hi 99.9 ↔ res.lo 100.1 → gap 0.2 < tol(0.4=0.004×100)
-    sq = select_style_sr(_mk_srmap(mark, [_mk_gz("1h", 98.0, 99.9, mark),
-                                          _mk_gz("1h", 100.1, 102.0, mark)]), ("1h",), mark)
+    """squeeze(2026-06-16 fee-relative): gap(=진입~TP gross reward)이 fee_floor(0.16%=2×왕복taker fee)
+    이하면 무공간(fee 후 -EV) → 양방향 후보 박탈. gap>floor 은 정상 공급. 구 0.4%-of-mark(TF-blind) 폐기."""
+    mark = 100.0  # fee_floor = 2.0×(2×0.0004)×100 = 0.16
+    # squeeze: sup.hi 99.95 ↔ res.lo 100.05 → gap 0.1 < floor 0.16 (fee 후 -EV)
+    sq = select_style_sr(_mk_srmap(mark, [_mk_gz("1h", 98.0, 99.95, mark),
+                                          _mk_gz("1h", 100.05, 102.0, mark)]), ("1h",), mark)
     assert sq.nearest_support is None and sq.nearest_resistance is None
-    # 정상: sup [95,97] ↔ res [103,105] → gap 6 > tol → room>0 공급
-    ok = select_style_sr(_mk_srmap(mark, [_mk_gz("1h", 95.0, 97.0, mark),
-                                          _mk_gz("1h", 103.0, 105.0, mark)]), ("1h",), mark)
+    # 정상: gap 0.2(>0.16) → 공급 복구(구 0.4% 면 이것도 부당거부했음 = scalp 사멸 근본)
+    ok = select_style_sr(_mk_srmap(mark, [_mk_gz("1h", 98.0, 99.9, mark),
+                                          _mk_gz("1h", 100.1, 102.0, mark)]), ("1h",), mark)
     assert ok.nearest_support is not None and ok.nearest_resistance is not None
 
 
-def test_squeeze_tol_env_override(monkeypatch):
-    """CRYPTO_SR_SQUEEZE_TOL_PCT 로 임계 조정(도리#6 수치만). gap 2.0: 기본0.4%→공급, 3%→reject."""
+def test_squeeze_tol_tracks_fee_rate_ssot(monkeypatch):
+    """[Codex S1] squeeze_tol 이 FEE_RATE env(settings.fee_rate SSOT)를 추종 — room 과 동일 fee floor."""
+    from engine.analysis import sr_levels as _sr
+    base = _sr._squeeze_tol(100.0)              # 기본 fee 0.0004 → 0.16
+    assert abs(base - 0.16) < 1e-9
+    monkeypatch.setenv("FEE_RATE", "0.0008")    # fee 2배 → squeeze floor 2배(0.32)
+    assert abs(_sr._squeeze_tol(100.0) - 0.32) < 1e-9
+    monkeypatch.setenv("FEE_RATE", "bad")       # invalid → fallback 0.0004 → 0.16
+    assert abs(_sr._squeeze_tol(100.0) - 0.16) < 1e-9
+
+
+def test_squeeze_fee_k_env_override(monkeypatch):
+    """CRYPTO_SR_SQUEEZE_FEE_K 로 fee_floor 배수 조정(도리#6 수치만). gap 2.0: 기본(floor 0.16)→공급, K=30(floor 2.4)→reject."""
     mark = 100.0
     sm = _mk_srmap(mark, [_mk_gz("1h", 95.0, 99.0, mark), _mk_gz("1h", 101.0, 105.0, mark)])  # gap 2.0
-    assert select_style_sr(sm, ("1h",), mark).nearest_support is not None          # 0.4% → 공급
-    monkeypatch.setenv("CRYPTO_SR_SQUEEZE_TOL_PCT", "0.03")
-    assert select_style_sr(sm, ("1h",), mark).nearest_support is None              # 3% → squeeze reject
+    assert select_style_sr(sm, ("1h",), mark).nearest_support is not None          # floor 0.16 → 공급
+    monkeypatch.setenv("CRYPTO_SR_SQUEEZE_FEE_K", "30")                            # floor=30×0.0008×100=2.4
+    assert select_style_sr(sm, ("1h",), mark).nearest_support is None              # gap 2.0<2.4 → reject
 
 
 def test_select_significant_sr_ranks_by_prominence():
