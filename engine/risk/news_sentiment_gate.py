@@ -1,23 +1,21 @@
-"""IMP-C3 (2026-05-25) — News / Sentiment 게이트.
+"""News 진입 안전게이트 — **재난-안전 전용**(뉴스 소비모델 재설계 2026-06-15, 대표님 승인).
 
-뉴스 키워드 매칭 + impact score 누적. high-impact 이벤트 ±N분 진입 차단.
+거래소 해킹·상장폐지·거래중지 같은 *예측불가 점프변동성* 이벤트 발생 시 ±N분 신규진입을 잠시 막는다
+(방향무관 안전레인, kill_switch 동급). 진입 시점 뉴스의 *방향* 예측력은 ≈0(priced-in/lag)이라 일반/
+긍정/규제/매크로 뉴스로 진입을 막지 않는다 — 호재/악재 *방향* 가치는 추세(daily_bias)·청산(adaptive
+exit/LLM 매니저)이 news_classifier 코어를 통해 소비.
 
-설계 단순화:
-    1. ``register_event(headline, ts, [symbol], [explicit_score])`` 으로 직접
-       이벤트 푸시.
-    2. ``ingest_social_events(...)`` 는 기존 ``SocialMonitorClient`` 출력
-       (NewsAPI / CryptoPanic / Nitter RSS)을 gate 이벤트로 변환한다.
-    3. 키워드 자동 분류:
-        - "hack", "exploit", "stolen"            → impact 80 (extreme)
-        - "SEC", "lawsuit", "regulat", "ban"     → impact 60
-        - "halt", "outage", "downtime"           → impact 70
-        - "approve", "approval", "ETF"           → impact 50  (긍정 신호도 변동성↑)
-        - "delist", "bankruptcy"                 → impact 75
-    4. ``should_block_entry(ts, symbol=None)`` → window 안 high-impact 이벤트 있으면 True.
-       window 는 카테고리별 차등(_CATEGORY_WINDOW_MIN — 변동성 회복시간 논리: hack/delist=open-ended,
-       macro=point-in-time). caller 가 window_min 명시 시 그것 우선(시그니처 계약 불변).
-    5. [방향 재설계 2026-06-15, 도리#6] enable 토글 없음 — 게이트 항상 활성(데이터=항상 ingest).
-       mainnet 실거래만 차단. news=방향무관 안전 레인(롱·숏 무관 변동성 차단, 도리#1 enforce 허용).
+설계:
+    1. ``register_event(headline, ts, [symbol], [impact])`` 직접 푸시.
+    2. ``ingest_social_events(...)`` = SocialMonitorClient(NewsAPI/CryptoPanic/Nitter) 출력 중
+       **disaster 카테고리(hack/delist/halt)만** 키워드 severity 로 등록(외부 relevance 미승격 = FP 근본해소).
+    3. 키워드 severity 분류(classify_headline): hack 80 · delist/bankruptcy 75 · halt/outage 70
+       (= disaster, 진입차단) / regulation 60 · macro 55 · approval 50 (= 비-disaster, 게이트 미등록,
+       추세/관리 소비자가 social_events 직접 소비).
+    4. ``should_block_entry(ts, symbol=None)`` → window 안 disaster 이벤트 있으면 True.
+       window 는 카테고리별 차등(_CATEGORY_WINDOW_MIN: hack/delist 240·halt 120분 — 회복시간 논리).
+       caller window_min 명시 시 그것 우선(시그니처 계약 불변).
+    5. [도리#6] enable 토글 없음 — 게이트 항상 활성(데이터=항상 ingest). mainnet 실거래만 차단.
 
 env (수치만 — enable 토글 아님):
     CRYPTO_NEWS_BLOCK_WINDOW_MIN    (default 30, 카테고리 미매칭 fallback)
@@ -60,13 +58,11 @@ def get_min_impact() -> int:
 # 허용, 도리#6). point-in-time(macro/approval=발표직후 집중) vs open-ended(hack/delist=유동성
 # 영구증발, 시간~일). 미매칭 카테고리(external "social" 등)는 get_block_window_min() fallback.
 # caller 가 should_block_entry(window_min=...) 명시 시 그것이 우선(시그니처 계약 불변).
+# disaster(진입차단) 카테고리만 — 비-disaster(regulation/macro/approval)는 게이트 미등록이라 dead.
 _CATEGORY_WINDOW_MIN = {
     "hack": 240,
     "delist": 240,
     "halt": 120,
-    "regulation": 120,
-    "macro": 30,
-    "approval": 30,
 }
 
 # 중복 dedup TTL(초) — 동일 normalized headline+symbol 재푸시(매 스캔 ingest)가 새 이벤트로 쌓여
@@ -74,6 +70,14 @@ _CATEGORY_WINDOW_MIN = {
 # 매 스캔 달라지는 경우, Codex S2 2026-06-15 — ingest 항상-on 전환의 신뢰성 가드). 매칭 시 *최초*
 # occurrence 의 ts 보존(window=최초 발생 기준). max 카테고리 window(240분)보다 길게(6h).
 _DEDUP_TTL_SEC = 6 * 3600
+
+# [뉴스 소비모델 재설계 2026-06-15, 대표님 승인] 이 게이트 = **재난-안전 전용**(진입 잠시차단).
+# 진입 시점 뉴스 예측력 ≈0(priced-in/lag) → 일반/긍정/규제/매크로 뉴스로 진입차단은 정당성 없음.
+# *예측불가 점프변동성* 이벤트(거래소 hack·상장폐지·거래중지)만 신규진입을 잠시 막는다(방향무관 안전레인,
+# kill_switch 동급, 도리#1: 방향 veto 아님). 매크로(FOMC/CPI)·규제·승인의 변동성은 daily_bias
+# (VIX/FOMC stand-down) + 추세/관리 소비자가 다룬다(news_classifier 코어). 호재/악재 *방향* 가치는
+# 진입게이트가 아니라 추세(daily_bias)·청산(adaptive exit/LLM 매니저)에서 소비.
+_DISASTER_CATEGORIES = frozenset({"hack", "delist", "halt"})
 
 
 # Impact 키워드 매핑 — 순서 중요 (먼저 매칭되는 카테고리 우선)
@@ -202,6 +206,10 @@ class NewsSentimentGate:
                 continue
             if ev.impact < threshold:
                 continue
+            # 재난-안전 전용(2026-06-15): hack/delist/halt(점프변동성)만 진입차단. ingest 가 이미
+            # disaster-only 지만, register_event 직접호출(테스트/외부)이 비-disaster 를 넣어도 차단 안 함.
+            if ev.category not in _DISASTER_CATEGORIES:
+                continue
             # symbol 매칭: 이벤트 symbol=None (전체 영향) 또는 target_sym 일치
             if ev.symbol is not None and target_sym is not None and ev.symbol != target_sym:
                 continue
@@ -242,11 +250,15 @@ def ingest_social_events(
     *,
     gate: Optional[NewsSentimentGate] = None,
 ) -> int:
-    """Ingest `SocialMonitorClient.get_social_events()` output into news gate.
+    """Ingest `SocialMonitorClient.get_social_events()` output into the news gate.
 
-    Existing social/news API clients use impact 1-5, while NewsSentimentGate
-    uses 0-100. We normalize 1-5 scores by multiplying by 20 and keep headline
-    keyword classification as an additional floor.
+    [재설계 2026-06-15] 게이트 = **재난-안전 전용** → *키워드 severity 분류*(classify_headline)가
+    disaster 카테고리(hack/delist/halt)로 판정한 이벤트만 등록한다. 외부 relevance(impact 1~5)는
+    severity 로 *승격하지 않는다*(과거 max(severity, relevance×20) 가 일반뉴스 "Starlink"(relevance3
+    →60)를 차단하던 FP 근본 — 제거). 호재/악재 *방향*·일반뉴스는 게이트를 거치지 않고 소비자(추세
+    daily_bias / 관리 adaptive exit·LLM 매니저)가 snapshot.social_events 를 직접 소비한다.
+    ⚠️ 알려진 잔여 FN(대표님 승인 trade-off): classify_headline 키워드를 못 맞히는 *novel 표현* 해킹은
+    미등록(=미차단). 안전레인이라 FN(놓친 차단)은 진입 허용=기회, 실거래 자금손실 아님(섀도우).
     """
     target = gate or get_default_gate()
     added = 0
@@ -256,38 +268,22 @@ def ingest_social_events(
         headline = str(raw.get("headline") or raw.get("title") or "").strip()
         if not headline:
             continue
-        classified_impact, classified_category = classify_headline(headline)
-        impact = max(classified_impact, _normalize_external_impact(raw.get("impact")))
-        if impact < get_min_impact():
+        severity, category = classify_headline(headline)   # 키워드 severity 만(외부 relevance 미승격)
+        if category not in _DISASTER_CATEGORIES:            # 재난-안전 전용: hack/delist/halt 만 등록
             continue
-        category = (
-            classified_category
-            if classified_category != "none"
-            else str(raw.get("topic") or raw.get("source") or "social")
-        )
+        if severity < get_min_impact():                     # disaster 는 항상 ≥70≥50, 방어적 floor
+            continue
         before = target.event_count
         target.register_event(
             headline,
             ts=_coerce_event_ts(raw.get("timestamp")),
             symbol=_extract_symbol(raw),
-            explicit_impact=impact,
+            explicit_impact=severity,
             explicit_category=category,
         )
         if target.event_count > before:
             added += 1
     return added
-
-
-def _normalize_external_impact(value: object) -> int:
-    try:
-        impact = float(value or 0)
-    except (TypeError, ValueError):
-        return 0
-    if impact <= 0:
-        return 0
-    if impact <= 5:
-        return int(round(impact * 20))
-    return int(round(min(100.0, impact)))
 
 
 def _coerce_event_ts(value: object) -> float:

@@ -137,25 +137,26 @@ def test_category_window_hack_open_ended():
     assert g.should_block_entry(now_ts=now)[0] is False
 
 
-def test_category_window_macro_point_in_time():
-    """macro=30분 window: 20분 경과 차단, 35분 경과 해제(point-in-time)."""
+def test_category_window_halt():
+    """halt=120분 window(disaster): 60분 경과 차단, 130분 경과 해제."""
     g = NewsSentimentGate()
     now = time.time()
-    g.register_event("FOMC rate decision", ts=now - 20 * 60)
+    g.register_event("Exchange halt trading", ts=now - 60 * 60)
     assert g.should_block_entry(now_ts=now)[0] is True
     g.clear()
-    g.register_event("FOMC rate decision", ts=now - 35 * 60)
+    g.register_event("Exchange halt trading", ts=now - 130 * 60)
     assert g.should_block_entry(now_ts=now)[0] is False
 
 
-def test_category_window_unmatched_uses_fallback(monkeypatch):
-    """카테고리 미매칭(explicit_category='social') → get_block_window_min() fallback(default 30)."""
+def test_non_disaster_categories_never_block():
+    """[재설계 2026-06-15] regulation/macro/approval(비-disaster)은 진입차단 안 함 — 게이트=재난전용.
+    (이들 변동성은 daily_bias VIX/FOMC stand-down + 추세/관리 소비자가 다룸.)"""
     g = NewsSentimentGate()
     now = time.time()
-    g.register_event("opaque", ts=now - 35 * 60, explicit_impact=80, explicit_category="social")
-    assert g.should_block_entry(now_ts=now)[0] is False        # 35분 > 30분 fallback
-    monkeypatch.setenv("CRYPTO_NEWS_BLOCK_WINDOW_MIN", "60")
-    assert g.should_block_entry(now_ts=now)[0] is True          # fallback 60분 → 35분 차단
+    for cat in ("regulation", "macro", "approval", "social", "none"):
+        g.clear()
+        g.register_event("x", ts=now - 60, explicit_impact=80, explicit_category=cat)
+        assert g.should_block_entry(now_ts=now)[0] is False, cat
 
 
 def test_dedup_within_ttl_preserves_first_ts():
@@ -197,7 +198,7 @@ def test_symbol_specific_event_blocks_only_symbol():
 def test_global_event_blocks_all_symbols():
     g = NewsSentimentGate()
     now = time.time()
-    g.register_event("SEC ban on all crypto", ts=now - 60)  # symbol=None
+    g.register_event("Major exchange hack drains funds", ts=now - 60)  # symbol=None, disaster
     assert g.should_block_entry(now_ts=now, symbol="ETHUSDT")[0] is True
     assert g.should_block_entry(now_ts=now, symbol="BTCUSDT")[0] is True
 
@@ -226,13 +227,13 @@ def test_clear_removes_events():
     assert g.event_count == 0
 
 
-def test_ingest_social_events_from_existing_news_api_shape():
+def test_ingest_social_events_disaster_registers_and_blocks():
     g = NewsSentimentGate()
     now = time.time()
     added = ingest_social_events(
         [
             {
-                "headline": "SEC files lawsuit against major crypto exchange",
+                "headline": "Major crypto exchange hacked, funds stolen",
                 "impact": 4,
                 "timestamp": datetime.fromtimestamp(now, timezone.utc).isoformat(),
                 "source": "newsapi",
@@ -244,7 +245,29 @@ def test_ingest_social_events_from_existing_news_api_shape():
     blocked, ev = g.should_block_entry(now_ts=now)
     assert blocked is True
     assert ev is not None
-    assert ev.impact >= 60
+    assert ev.impact >= 70 and ev.category == "hack"
+
+
+def test_ingest_skips_non_disaster_fp():
+    """[FP 근본해소 2026-06-15] 외부 relevance 높은 *일반/비-disaster* 뉴스는 게이트 미등록 → 진입 무차단.
+    과거 max(severity, relevance×20) 가 "Starlink"(relevance5→100)·"SEC lawsuit"(regulation) 를
+    차단하던 FP 제거. severity(키워드)만, disaster(hack/delist/halt) 카테고리만 등록."""
+    g = NewsSentimentGate()
+    now = time.time()
+    added = ingest_social_events(
+        [
+            {"headline": "Starlink connecting schools on remote islands", "impact": 5,
+             "timestamp": datetime.fromtimestamp(now, timezone.utc).isoformat()},
+            {"headline": "SEC files lawsuit against major crypto exchange", "impact": 5,
+             "timestamp": datetime.fromtimestamp(now, timezone.utc).isoformat()},   # regulation=비-disaster
+            {"headline": "BTC ETF approval imminent", "impact": 5,
+             "timestamp": datetime.fromtimestamp(now, timezone.utc).isoformat()},   # approval=비-disaster
+        ],
+        gate=g,
+    )
+    assert added == 0                                   # 비-disaster 전부 미등록
+    assert g.event_count == 0
+    assert g.should_block_entry(now_ts=now)[0] is False  # 진입 무차단(FP 해소)
 
 
 def test_ingest_social_events_deduplicates_cached_scan_payload():
@@ -294,7 +317,7 @@ def test_bot_ingests_snapshot_social_events_into_news_gate():
             SimpleNamespace(
                 social_events=(
                     {
-                        "headline": "SEC lawsuit against ETH protocol",
+                        "headline": "ETH protocol exploited, funds drained",
                         "impact": 4,
                         "timestamp": datetime.fromtimestamp(now, timezone.utc).isoformat(),
                         "source": "newsapi",
@@ -310,7 +333,7 @@ def test_bot_ingests_snapshot_social_events_into_news_gate():
         now_ts=now,
     )
     assert blocked is True
-    assert "news_gate:regulation" in reason
+    assert "news_gate:hack" in reason   # "exploited/drained" = hack(disaster)
 
 
 def test_bot_news_gate_helper_allows_other_symbol():
