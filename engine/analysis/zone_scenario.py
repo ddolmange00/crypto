@@ -25,6 +25,8 @@ from engine.execution.scenario_queue import (
     ZoneScenario,
     ST_MEAN_REVERSION,
     ST_BREAKOUT_RETEST_LONG,
+    ST_SWEEP_RECLAIM_LONG,
+    ST_SWEEP_RECLAIM_SHORT,
 )
 
 
@@ -62,19 +64,23 @@ def build_zone_scenario(
     carry: Optional[dict] = None,
 ) -> Optional[ZoneScenario]:
     """step4 디스패처(2026-06-16, STEP4_NAMED_SCENARIOS_DESIGN.md): scenario_type 별 진입 기하.
-    scenario_type 미지정 시 _route_scenario_type(engine,side)로 결정: **구조-레벨 breakout 엔진+long
-    → breakout-retest(tight SL)**, 그 외 전부 legacy mean-reversion(_build_meanreversion, byte-identical).
-    즉 MR 엔진(SupportBounce/TrendPullback 등)·short·非구조breakout 은 현 동작 불변. S2 sweep / S3 breakdown 후속.
+    scenario_type 미지정 시 _route_scenario_type(engine,side)로 결정. 신규 named 시나리오(non-MR)는 전부
+    동일 **MR retest 기하 + tight SL**(상태기계 불요 — anti-FOMO retest-entry 통일):
+      · 구조-레벨 breakout(_BREAKOUT_RETEST_ENGINES)+long → breakout-retest (S1)
+      · sweep-reclaim(_SWEEP_RECLAIM_ENGINES)+long/short → sweep-reclaim (S2)
+      · (S3 미배선) BREAKOUT structural+short → breakdown-short (short-edge 검토 후)
+    그 외(MR 엔진 SupportBounce/TrendPullback·미등록·제외 래퍼 AlBrooks/MaxPain) → legacy MR(byte-identical).
     """
     st = scenario_type if scenario_type is not None else _route_scenario_type(engine, side)
-    if st == ST_BREAKOUT_RETEST_LONG:
-        # #4 저항 돌파 후 retest 롱(S1): MR 기하 재사용 + **tight SL**(broken zone 바로 아래=거짓돌파선,
-        #   single-leg). 상태기계 무변경 — MR 'return to level'(mark→enter1)이 곧 retest 진입, RUNAWAY=
-        #   retest 없이 달아남, INVALIDATED=거짓돌파(검증=STEP4 S1 정정: deep SL→RR<1 reject 였음).
+    if st and st != ST_MEAN_REVERSION:
+        # 모든 신규 named 시나리오(breakout-retest/sweep-reclaim/breakdown) = **MR retest 기하 + tight SL**
+        #   (broken/swept zone 바로 너머=무효선, single-leg). ⭐핵심(verify-before-build): anti-FOMO 도리상
+        #   event-entry(돌파/reclaim 즉시) 대신 retest-entry 로 통일 → MR 'return to level'(mark→enter1)이
+        #   곧 retest 진입 = **7-상태기계 불요**(RUNAWAY=retest 없이 달아남, INVALIDATED=무효). 검증:
+        #   MR deep SL 은 이들을 RR<1 로 reject → tight SL 이 공급 복원(STEP4 S1/S2 합성테스트 확인).
         return _build_meanreversion(snapshot, side, engine, decision_id=decision_id,
                                     trade_style=trade_style, carry=carry,
-                                    sl_mode="tight", out_scenario_type=ST_BREAKOUT_RETEST_LONG)
-    # (S2) sweep-reclaim → _build_sweep / (S3) breakdown short → tight short. 그 외 = legacy MR.
+                                    sl_mode="tight", out_scenario_type=st)
     return _build_meanreversion(snapshot, side, engine, decision_id=decision_id,
                                 trade_style=trade_style, carry=carry)
 
@@ -93,15 +99,35 @@ _BREAKOUT_RETEST_ENGINES = frozenset({
     #   DescendingTriangle·BearFlag·RisingWedge(bearish=short-only, long 라우팅 무관). DoubleTop·H&S 도 bearish.
 })
 
+# step4 S2: sweep-reclaim 엔진 = thesis_type.LIQUIDITY_SWEEP(스톱헌트·스윕 후 reclaim/reject). swept zone 이
+# reclaim 후 held = 그 zone 바로 너머 tight SL(=sweep 재실패선). ⚠️ AlBrooks2ndEntry(직전 스톱아웃 재진입=
+# 방향불문 래퍼)·MaxPainPin(max-pain 자석fade=비구조)은 reversal carve-out 정신대로 *제외* → MR 폴백.
+_SWEEP_RECLAIM_ENGINES = frozenset({
+    "WyckoffSpring",            # swing_low 스프링(거짓 하락돌파 후 reclaim) — long
+    "WyckoffUTAD",              # swing_high upthrust(거짓 상승돌파 후 reject) — short
+    "HTFSwingFailure",          # 4h swing penetrate→reclaim — 양방향
+    "LiquidationRecover",       # 청산 cascade 스윕+회복 — 양방향(whale-flow=liquidation_usdt 트리거 내장)
+    "Tier1LiquidationReentry",  # 청산 60s 후 역방향 재진입
+})
+
 
 def _route_scenario_type(engine: str, side: str) -> str:
     """engine + side → scenario_type. 미등록 → "" (legacy MR, 검증 경로 폴백, 0-A fail-safe).
-    S1: 구조-레벨 breakout 엔진(_BREAKOUT_RETEST_ENGINES) + long → breakout-retest. 그 외 전부 MR.
-    (S2 sweep-reclaim / S3 breakdown-short 은 후속 — 그 전까지 MR 폴백.) AlBrooks/MaxPain 등 비방향·
-    자석fade 래퍼는 allowlist 미포함 = 자동 MR(carve-out 정신 유지)."""
+    모든 신규 named 시나리오는 디스패처에서 동일 tight-SL retest 기하로 처리(상태기계 불요). 라우팅:
+      · 구조-레벨 breakout(_BREAKOUT_RETEST_ENGINES) + long → breakout-retest (S1)
+      · sweep-reclaim(_SWEEP_RECLAIM_ENGINES) + long/short → sweep-reclaim (S2)
+      · (S3) BREAKOUT structural + short → breakdown-short (short-edge 검토 후 — 현재 미배선=MR)
+    AlBrooks/MaxPain 등 비방향·자석fade 래퍼는 allowlist 미포함 = 자동 MR(carve-out 정신 유지)."""
     try:
-        if str(side or "").lower() == "long" and str(engine or "") in _BREAKOUT_RETEST_ENGINES:
+        s = str(side or "").lower()
+        e = str(engine or "")
+        if e in _BREAKOUT_RETEST_ENGINES and s == "long":
             return ST_BREAKOUT_RETEST_LONG
+        if e in _SWEEP_RECLAIM_ENGINES:
+            if s == "long":
+                return ST_SWEEP_RECLAIM_LONG
+            if s == "short":
+                return ST_SWEEP_RECLAIM_SHORT
     except Exception:  # noqa: BLE001 — 라우팅 실패=MR 폴백(검증 경로, fail-safe)
         return ST_MEAN_REVERSION
     return ST_MEAN_REVERSION

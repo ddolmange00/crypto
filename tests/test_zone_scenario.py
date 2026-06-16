@@ -608,3 +608,46 @@ def test_route_scenario_type():
     assert zs._route_scenario_type("CrowdedSqueeze", "long") == ""            # broken S/R level 미보장=제외(Codex 재검수)
     assert zs._route_scenario_type("SupportDipLong", "long") == ""            # SUPPORT_BOUNCE → MR
     assert zs._route_scenario_type("UnknownEngineXYZ", "long") == ""          # 미등록 → MR
+    # S2 sweep-reclaim 라우팅
+    assert zs._route_scenario_type("WyckoffSpring", "long") == "sweep_reclaim_long"
+    assert zs._route_scenario_type("HTFSwingFailure", "short") == "sweep_reclaim_short"
+    assert zs._route_scenario_type("LiquidationRecover", "long") == "sweep_reclaim_long"
+    assert zs._route_scenario_type("AlBrooks2ndEntry", "long") == ""          # 방향불문 래퍼=제외(carve-out)
+    assert zs._route_scenario_type("MaxPainPin", "long") == ""                # 자석fade=제외
+
+
+def test_sweep_reclaim_long_tight_sl(monkeypatch):
+    """S2 #5: sweep 엔진(WyckoffSpring) long → sweep-reclaim = MR retest 기하 + tight SL(swept zone 바로 아래)."""
+    mark = 105.0
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 100, 103, mark, 3),   # swept-and-held support (retest level)
+        _gz("1h", 95, 97, mark, 2),     # 더 깊은 지지 (MR 이면 SL 여기 — sweep 은 무시)
+        _gz("1h", 108, 110, mark, 2),   # overhead (tp)
+    ])
+    _patch(monkeypatch, sm)
+    scn = zs.build_zone_scenario(_snap(mark), "long", "WyckoffSpring", trade_style="day")
+    assert scn is not None
+    assert scn.scenario_type == "sweep_reclaim_long"
+    assert scn.enter1 == 103.0
+    assert scn.structural_sl == 100.0 - 0.5   # tight (target.lo − buf)
+    assert scn.enter2 is None                 # single-leg
+    assert scn.tp == 108.0
+
+
+def test_sweep_reclaim_short_tight_sl(monkeypatch):
+    """S2 #6: sweep 엔진(HTFSwingFailure) short → sweep-reclaim short = MR retest 미러 + tight SL(swept zone 바로 위)."""
+    mark = 95.0
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 97, 100, mark, 3),    # swept-and-held resistance (retest level)
+        _gz("1h", 103, 105, mark, 2),   # 더 높은 저항 (MR leg, sweep 은 무시)
+        _gz("1h", 90, 92, mark, 2),     # support (tp)
+    ])
+    _patch(monkeypatch, sm)
+    scn = zs.build_zone_scenario(_snap(mark), "short", "HTFSwingFailure", trade_style="day")
+    assert scn is not None
+    assert scn.scenario_type == "sweep_reclaim_short"
+    assert scn.enter1 == 97.0                  # target.lo (retest level)
+    assert scn.structural_sl == 100.0 + 0.5    # tight (target.hi + buf)
+    assert scn.enter2 is None
+    assert scn.tp == 92.0
+    assert scn.tp < scn.enter1 < scn.structural_sl
