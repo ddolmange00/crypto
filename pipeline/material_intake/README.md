@@ -52,13 +52,23 @@ name.
    - Convert source observations into concrete project ideas.
    - Include affected modules, expected benefit, risk/safety concern, and
      verification needed.
-4. Decide routing:
+4. Cluster before promotion:
+   - Group related ideas into a **system-upgrade theme** before creating backlog
+     or IMP candidates.
+   - Name the shared layer and contract: `Observe`, `Scenario`, `Thesis`,
+     `Order`, `Manage`, `Risk`, `Learning`, `UI`; producer -> schema ->
+     consumer -> journal -> validation.
+   - Treat individual examples, liked posts, screenshots, strategy names, and
+     prompt snippets as evidence/test vectors inside that theme.
+   - Do not create one IMP per example unless the common contract already exists
+     and the IMP is a necessary implementation slice.
+5. Decide routing:
    - `Apply now`: fits the active task/Phase and does not increase execution
      risk.
    - `REGISTRY candidate`: useful but needs backlog tracking.
    - `Phase defer`: belongs to a later v2 Phase.
    - `Reject`: not applicable, unsafe, duplicate, or unsupported by evidence.
-5. Promote only verified ideas:
+6. Promote only verified ideas:
    - Update `pipeline/improvements/REGISTRY.md` only when the idea is concrete
      enough to track.
    - Create `pipeline/improvements/ideas/IMP-XXX_*.md` only when the idea needs
@@ -75,6 +85,9 @@ name.
   them rejected as out of scope.
 - Do not convert speculative trading claims into implementation tasks without
   evidence and a verification plan.
+- Do not turn source examples into new env-toggle trading modes. Env flags may
+  support rollback, diagnosis, effect separation, or opinion inclusion, but the
+  implementation target must be a shared system contract.
 - If a source suggests new thresholds, confidence floors, TP/SL distances,
   leverage, or universe changes, route it through backtest/shadow/review before
   any runtime activation.
