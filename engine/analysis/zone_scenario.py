@@ -27,7 +27,13 @@ from engine.execution.scenario_queue import (
     ST_BREAKOUT_RETEST_LONG,
     ST_SWEEP_RECLAIM_LONG,
     ST_SWEEP_RECLAIM_SHORT,
+    ST_SUPPORT_BREAKDOWN_SHORT,
 )
+
+# step4: tight-SL retest 기하로 가는 known scenario_type 화이트리스트(임의 문자열→MR 폴백, Codex S3 방어).
+_TIGHT_SCENARIO_TYPES = frozenset({
+    ST_BREAKOUT_RETEST_LONG, ST_SWEEP_RECLAIM_LONG, ST_SWEEP_RECLAIM_SHORT, ST_SUPPORT_BREAKDOWN_SHORT,
+})
 
 
 def _sl_buffer_atr() -> float:
@@ -68,11 +74,11 @@ def build_zone_scenario(
     동일 **MR retest 기하 + tight SL**(상태기계 불요 — anti-FOMO retest-entry 통일):
       · 구조-레벨 breakout(_BREAKOUT_RETEST_ENGINES)+long → breakout-retest (S1)
       · sweep-reclaim(_SWEEP_RECLAIM_ENGINES)+long/short → sweep-reclaim (S2)
-      · (S3 미배선) BREAKOUT structural+short → breakdown-short (short-edge 검토 후)
+      · 구조-레벨 breakdown(_BREAKDOWN_SHORT_ENGINES)+short → breakdown-short (S3)
     그 외(MR 엔진 SupportBounce/TrendPullback·미등록·제외 래퍼 AlBrooks/MaxPain) → legacy MR(byte-identical).
     """
     st = scenario_type if scenario_type is not None else _route_scenario_type(engine, side)
-    if st and st != ST_MEAN_REVERSION:
+    if st in _TIGHT_SCENARIO_TYPES:   # known constant 만 tight(임의 문자열→MR, Codex S3 방어)
         # 모든 신규 named 시나리오(breakout-retest/sweep-reclaim/breakdown) = **MR retest 기하 + tight SL**
         #   (broken/swept zone 바로 너머=무효선, single-leg). ⭐핵심(verify-before-build): anti-FOMO 도리상
         #   event-entry(돌파/reclaim 즉시) 대신 retest-entry 로 통일 → MR 'return to level'(mark→enter1)이
@@ -110,13 +116,24 @@ _SWEEP_RECLAIM_ENGINES = frozenset({
     "Tier1LiquidationReentry",  # 청산 60s 후 역방향 재진입
 })
 
+# step4 S3 (대표님 결정 2026-06-16): 지지 *붕괴* 숏 = 구조-레벨 하방 돌파 후 broken support 가 저항으로
+# 전환, retest 에서 숏. short-capable 구조-breakout 엔진만(_BREAKOUT_RETEST_ENGINES 의 short 미러).
+# ⚠️ short-edge-unproven([[feedback_short_edge_unproven]]) — 단 setup-driven(저항/breakdown→숏)은 대표님
+# 방향철학 부합 + shadow/paper(데이터 수집) + 기존 short 도 이미 MR 발화중(신규 방향 아님, tight SL 만 복원).
+# born_pct short(retest=enter1>mark) 합성테스트 확인. cohort 로 short edge 검증 후 유지/회수 판정.
+_BREAKDOWN_SHORT_ENGINES = frozenset({
+    "DonchianVolumeBreakout", "SessionRangeBreakout", "RangeBreakout", "SymmetricalTriangle",  # 양방향(하방)
+    "DescendingTriangle", "BearFlag", "RisingWedge",   # bearish 패턴 돌파
+    "DoubleTop", "HeadAndShoulders",                    # bearish 반전 돌파
+})
+
 
 def _route_scenario_type(engine: str, side: str) -> str:
     """engine + side → scenario_type. 미등록 → "" (legacy MR, 검증 경로 폴백, 0-A fail-safe).
     모든 신규 named 시나리오는 디스패처에서 동일 tight-SL retest 기하로 처리(상태기계 불요). 라우팅:
       · 구조-레벨 breakout(_BREAKOUT_RETEST_ENGINES) + long → breakout-retest (S1)
       · sweep-reclaim(_SWEEP_RECLAIM_ENGINES) + long/short → sweep-reclaim (S2)
-      · (S3) BREAKOUT structural + short → breakdown-short (short-edge 검토 후 — 현재 미배선=MR)
+      · 구조-레벨 breakdown(_BREAKDOWN_SHORT_ENGINES) + short → breakdown-short (S3, 대표님 결정 2026-06-16)
     AlBrooks/MaxPain 등 비방향·자석fade 래퍼는 allowlist 미포함 = 자동 MR(carve-out 정신 유지)."""
     try:
         s = str(side or "").lower()
@@ -128,6 +145,8 @@ def _route_scenario_type(engine: str, side: str) -> str:
                 return ST_SWEEP_RECLAIM_LONG
             if s == "short":
                 return ST_SWEEP_RECLAIM_SHORT
+        if e in _BREAKDOWN_SHORT_ENGINES and s == "short":   # S3: 지지 붕괴 숏(short-capable 구조 돌파)
+            return ST_SUPPORT_BREAKDOWN_SHORT
     except Exception:  # noqa: BLE001 — 라우팅 실패=MR 폴백(검증 경로, fail-safe)
         return ST_MEAN_REVERSION
     return ST_MEAN_REVERSION
