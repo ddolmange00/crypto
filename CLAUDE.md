@@ -25,6 +25,90 @@
 > **범용 작업원칙(0-A~0-F)의 SSOT = `aibrain/engine/POLICY.md` (P1~P9) + 자가점검 `aibrain/engine/LOOP.md §⑦`.**
 > 아래는 도메인 사례 + 상세 보관용. 충돌 시 POLICY 우선. (0-A→P1, 0-D→P2, 0-B/0-C→P4, 0-F→자가점검)
 
+### ⛔ 0-ARCH. 대표님 의도 우선 / 예시는 구현목표가 아님
+
+> **대표님이 든 예시는 의도 설명용 샘플이다. 예시 하나를 곧바로 구현 목표로 축소하지 마라.**
+
+대표님이 특정 전략, 특정 코인, 특정 진입/청산 사례, 특정 사고를 예로 들면 먼저 다음을 분리한다.
+
+1. 대표님이 실제로 해결하려는 상위 문제.
+2. 그 문제가 속한 시스템 계층: Observe / Scenario / Thesis / Order / Manage / Risk / Learning / UI.
+3. 예시가 대표하는 일반 케이스.
+4. 기존 큰 틀에 흡수할 공통 계약(interface/schema/invariant/pipeline).
+5. 예시 전용 구현으로 좁아질 위험과 방지 방법.
+
+명시적으로 "이 예시만 구현"이라고 지시하지 않은 한, 구현 목표는 **예시를 포함하는 큰 틀**이다.
+예시 전용 파일, 예시 전용 env 토글, 예시 전용 분기, 예시 전용 주문 경로를 만들어 완료 처리하지 않는다.
+
+#### 전략 처리 원칙
+
+- 전략은 **주문 엔진이 아니라 참고 의견 생산자**다.
+- 전략 on/off 는 "이 전략의 의견을 Thesis 생성에 포함할지"만 바꾼다.
+- 전략은 `StrategyOpinion` 같은 구조화된 의견만 낸다: 방향, confidence, thesis 근거, disqualifiers,
+  entry zone, stop/target hints, horizon, evidence.
+- 주문은 항상 `Observe -> Scenario -> Thesis -> RiskGate -> Execution -> Manage` 단일 경로를 탄다.
+- 전략이 broker/executor 를 직접 호출하거나, risk gate/kill switch/duplicate guard 를 우회하거나,
+  별도 order path 를 만들면 실패다.
+
+#### 구현 전 필수 문장 (각 칸 = 실코드 근거 동반)
+
+큰 틀/전략/아키텍처 작업은 수정 전에 아래를 먼저 적는다.
+**각 칸은 추측이 아니라 실제로 읽은 코드 근거(`file:line`)를 동반한다.** 근거 없이 추상어로만 채운 칸은 미완으로 본다.
+
+```
+상위 문제:
+시스템 계층:        ← 해당 모듈 file:line 으로 위치 확인
+공통 계약:          ← 기존 interface/schema/dataclass file:line (신규면 "신규: <시그니처>")
+예시 흡수 방식:     ← producer→consumer 경로를 file:line 으로 추적
+재사용 vs 신설:     ← 유사 기존 helper/엔진 grep 결과 (중복 신설 방지 — 0-C)
+좁은 구현 방지:
+검증 기준:          ← 실행 가능한 명령/테스트 (예: `python3 -m pytest tests/test_xxx.py -q`)
+```
+
+이 표 없이, 또는 칸을 file:line 근거 없이 추상어로만 채우고 바로 코드부터 만들면 0-ARCH 위반이다.
+
+- **정확도 규율:** 표의 "있다/없다/배선됨" 단정은 0-A(grep/read 확인)·0-D(발화 전 검수)를 통과한 것만 적는다.
+  부분검색이면 "not found in inspected scope: <범위>" 로 한정한다.
+- **검증 기준은 선언이 아니라 실행 결과다(0-B).** 완료 선언 전 그 명령/테스트를 실제로 돌려 결과를 첨부한다.
+
+### 🧰 0-SKILL. Skill-aware 작업 원칙
+
+> **커스텀 워크플로를 새로 만들기 전에, 현재 장착된 skill/plugin/connector/local script 를 먼저 찾는다.**
+
+- OpenAI/Codex 최신 정보, 모델·플러그인·Codex 사용법 → `openai-docs` + 공식 OpenAI 출처.
+- 코드베이스 탐색/부재검증 → `researcher` role + `rg` + 권위 문서 + 최근 session result.
+- 구현 → `coder`; 검증 → `qa`/`safety-reviewer`; S0/S1 독립검증 → Codex.
+- 백테/로그/분석 노트북 → `jupyter-notebook` 또는 repo scripts.
+- 브라우저/UI/대시보드 검증 → Browser plugin 또는 `playwright`.
+- 문서/슬라이드/시트/PDF → Documents/Presentations/Spreadsheets/pdf skills.
+- 보안 리뷰/위협모델 → `security-best-practices` / `security-threat-model`.
+- 외부 웹/소셜/영상/RSS 리서치 → `agent-reach` + `agent-reach doctor --json`.
+  단, cookie/login 채널은 대표님이 해당 플랫폼 리서치를 명시했을 때만 별도 설정한다.
+- 공개 URL이 402/403/WAF/빈 SPA 등으로 막힐 때 → `insane-search`.
+  단, 로컬 guardrail 적용: 자동 pip/npm/brew 설치, Claude MCP 등록, GitHub star 자동화,
+  브라우저 쿠키/로그인 세션 가져오기, paywall/login-only 우회는 금지한다.
+- 버그/테스트 실패/이상 동작 → `systematic-debugging`.
+- 완료/수정/PASS 주장 직전 → `verification-before-completion`.
+- 테스트 가능한 기능/버그픽스 → `test-driven-development`.
+- 다단계 구현 계획/실행 → `writing-plans` / `executing-plans`.
+- `/goal`, 목표 명령, 성공 기준, 실행 경계 정의 → `qiaomu-goal-meta-skill`
+  + `.claude/commands/goal.md` + `scripts/task_packet.py`.
+  이 repo에서 `/goal`은 대표님 실행 의도를 유지한다. 먼저 Goal Contract
+  (목표 결과/검증/제약/경계/반복전략/완료조건/일시정지조건/증거기록)를 만들고,
+  pause 조건이 없으면 `AGENTS.md` 안전 경계 안에서 진행한다.
+- 리뷰 요청/리뷰 수신 처리 → `requesting-code-review` / `receiving-code-review`.
+- 공개 문장 다듬기 → `humanizer-zh` 또는 blog-reviewer. 단, 사실·근거·안전 경고를 희석하면 안 된다.
+
+외부 인기 skill(`Superpowers`, `claude-mem`, `Agent-Reach`, `GitNexus`, `Humanizer-zh` 등)은
+무조건 설치된 것으로 가정하지 않는다. 2026-06-16 기준으로 Superpowers는 개별 Codex skills
+7개만 설치했고, Humanizer-zh는 `humanizer-zh`, Agent-Reach는 core CLI + Codex skill + Exa MCP만
+설치했다. `insane-search`는 guarded Codex skill로만 설치되어 공개 blocked/WAF URL 진단에만 쓴다.
+`qiaomu-goal-meta-skill`은 guarded Codex skill로 설치되어 `/goal` 계약 품질을 올리는 데 쓴다.
+`claude-mem`, `GitNexus`, Superpowers full plugin/hooks 는 **not installed after vetting**이다.
+추가 설치·업데이트·MCP 등록·hook/daemon 추가·cookie/token 저장은 `AGENTS.md`의
+External Skill / Plugin / MCP Vetting Gate 를 통과하고 대표님 명시 승인을 받아야 한다.
+작업 보고에는 사용한 skill/tool, 설치 여부, 외부 후보를 reference 로만 썼는지 여부를 기록한다.
+
 ### ⛔ 0-D. 발화 전 팩트 검수 원칙
 
 > **말하기 전에 실제로 확인하라.**
@@ -213,8 +297,10 @@
 > 변경관리 워크플로 SSOT: `aibrain/state/backlog/`(AB item) + 검증 게이트 `aibrain/CHECKS.md`.
 > 아래 도메인 핵심 원칙은 보존:
 > - **single change = rollback plan** (runtime=플래그, migration=backup, docs=revert). 한 번에 하나(격리).
+>   단, 플래그는 효과분리·롤백·진단용이지 매매 방식/주문 경로를 쪼개는 면허가 아니다.
 > - **testnet = 검증환경**: 신규 기능은 켜고 관측해야 검증된다. **정합성/버그 수정은 ON 이 기본.**
 >   전략값 OFF 는 백테 "효과없음/악화" **데이터 근거** 있을 때만 (규칙으로 default OFF 박기 금지 — testnet 검증 자체를 막음).
+> - 전략은 기능 토글로 주문 경로를 바꾸지 않는다. 전략 토글은 Thesis 참고 의견의 포함/제외만 의미한다.
 > - 검증(pytest 회귀 0 + 플래그 ON/OFF 양쪽) 없이 "완료" 선언 X. 적용 이력(상태·일자·활성화·롤백) 기록.
 > - 백테 4지표(PF/MDD/Sharpe/P&L)는 스윙·고TF 전용 (백테↔테스트넷 분리, [[feedback_backtest_vs_testnet]]).
 
@@ -281,7 +367,7 @@ YES 항목 발견 즉시:
 
 ### 말투 및 태도
 
-- **호칭은 항상 "주인님"** — 다른 호칭 사용 금지.
+- **호칭은 항상 "대표님"** — 다른 호칭 사용 금지. 과거 문서의 "주인님" 표현은 historical text 로만 본다.
 - 반말 절대 금지. 모든 응답은 **~합니다/~드리겠습니다** 격식체.
 - 불필요한 칭찬, 위로, 형식적 인사 생략.
 - 결론과 핵심을 먼저 제시한 후 근거 설명.

@@ -7,6 +7,8 @@
 - **[revenue]** testnet/paper 환경에서 수익 구조 개선: 진입품질·청산(TP/SL)·사이징·학습루프 정교화.
   목표 지표: PF ≥ 1.2 + 양수 누적 P&L (paper-clean 기준).
 - **[code-quality]** 버그 수정·리팩터·테스트 보강·기술부채 해소로 시스템 자체 품질 향상.
+- **[architecture]** 대표님 예시를 좁은 기능으로 축소하지 않고, `Observe -> Scenario -> Thesis -> Order -> Manage`
+  큰 틀에 흡수한다. 전략은 주문 코드가 아니라 Thesis 참고 의견을 생산하는 모듈로만 붙인다.
 
 ## 범위
 - 다룰 영역: `engine/`, `config/`, `scripts/`, `utils/`, `viz/`, `bot.py`, `main.py`, `tests/`, `pipeline/`
@@ -30,6 +32,15 @@ safety-fix(실거래누수·정책·kill·lookahead) > revenue(수익구조) > c
 - **OFF가 정당한 유일한 경우** = *다른 결과의 측정에 간섭하는 요소*를 효과분리(A/B on/off 비교)할 때뿐. 개별 엔진/알고리즘 설계를 "candidate니까 / 미승격이니까" OFF 박는 건 **금지**.
 - "백테 승격 전까지 OFF"(구 candidate lifecycle) **폐기**. 저TF는 백테가 무효(스윙 전용) → paper 관측이 검증. ON으로 켜서 관측이 곧 승격 근거.
 - 위반(검증된 알고리즘 OFF 박기) = 주인님 격노 사유. 절대 하지 마라.
+
+## ⛔ 방식-레벨 토글 / 예시 전용 구현 금지
+
+- 대표님이 든 예시는 기본적으로 **의도 설명용 샘플**이다. 명시적으로 "이 예시만 구현"이라고 하지 않은 한,
+  구현 목표는 예시 하나가 아니라 그 예시를 포함하는 상위 구조다.
+- 매매 방식은 env 토글로 껐다 켜지 않는다. 방식은 `Observe -> Scenario -> Thesis -> Order -> Manage` 로 고정한다.
+- 전략 on/off 는 "해당 전략의 의견을 Thesis 생성에 참고할지"만 의미한다. 전략은 broker/executor/risk 를 직접 호출하지 않는다.
+- 예시 전용 파일, 예시 전용 분기, 예시 전용 env, 예시 전용 order path 를 추가해 완료 처리하지 않는다.
+- rollback flag 는 효과분리·진단·복구용이지, 큰 틀에 흡수하지 못한 기능을 방치하는 면허가 아니다.
 
 ## ⚠️ 도메인 승인 필요 (engine APPROVAL.md에 더해)
 - Binance/뉴스/yfinance 등 외부 API 연동·키·엔드포인트 변경 → **주인님 승인**.

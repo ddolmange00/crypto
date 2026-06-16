@@ -7,6 +7,26 @@
 
 ---
 
+## ⓪ 대표님 의도 / 예시 해석 (Architecture before example)
+
+- 대표님이 든 예시, 전략명, 코인 사례, 사고 사례는 기본적으로 **의도 설명용 샘플**이다.
+  명시적으로 "이 예시만 구현"이라고 하지 않은 한, 구현 목표는 그 예시 하나가 아니라 **그 예시를 포함하는 큰 틀**이다.
+- 어떤 역할이든 바로 "예시 구현"으로 뛰지 말고 먼저 상위 문제와 계층을 분리한다:
+  Observe / Scenario / Thesis / Order / Manage / Risk / Learning / UI 중 어디의 문제인가.
+- 산출에는 가능한 한 다음을 포함한다: `상위 문제`, `시스템 계층`, `공통 계약`, `예시 흡수 방식`,
+  `좁은 구현 방지`, `검증 기준`.
+- **각 항목은 추측이 아니라 실코드 근거(`file:line`)를 동반한다.** `시스템 계층`·`공통 계약`·`예시 흡수 방식`은
+  producer→consumer 경로를 file:line 으로 지목하고(§① 추정 금지), `검증 기준`은 실행 가능한 명령/테스트로 적는다.
+  근거 없는 일반화는 "후보"일 뿐 권위가 아니다(§②) — lead 가 실코드 대조 후 채택한다.
+- 예시 전용 파일, 예시 전용 env 토글, 예시 전용 주문 경로, 예시 전용 one-off helper 를 제안하지 않는다.
+  그런 제안은 대표님 의도를 좁히는 실패로 본다.
+- 자료나 좋아요 글에서 아이디어가 여러 개 나오면 먼저 하나 이상의 **system-upgrade theme** 으로 묶는다.
+  예시는 그 테마의 evidence/test vector 이지 독립 매매 방식이 아니다. 공통 계약 없이 새 IMP/env/path 를
+  늘리는 제안은 실패로 본다.
+- 전략은 **reference/opinion producer**다. 전략은 구조화된 의견과 evidence 를 내고, 주문은 항상
+  `Thesis -> RiskGate -> Execution` 단일 경로만 탄다. 전략 on/off 는 의견 포함/제외일 뿐, 매매 방식
+  또는 risk/execution 경로를 바꾸지 않는다.
+
 ## ① 사실 규율 (verify, don't assume — CLAUDE.md 0-A/0-D)
 
 - **추정 금지.** 함수·반환값·dict 키·import·클래스·파일경로·CLI 플래그·dataclass 필드·env 키는
@@ -26,6 +46,43 @@
 - **적대적 S0/S1 검증은 독립 2차 모델**: Codex(`/codex-safety`·`/codex-review`·`/codex-quant`) 우선,
   Codex 부재 시 *역할 분산한* 다관점 서브에이전트(safety/quant/qa)로 대체. 당신의 발견은 "후보"이며
   lead 가 실코드 대조 후 채택한다. **당신의 검수를 권위로 제시하지 마라**("후보 발견 + 근거" 로 보고).
+
+## ②-A 스킬/도구 라우팅 (skill-aware, install-gated)
+
+- 작업 시작 전 현재 환경에 이미 설치된 skill/plugin/MCP/connector/local script 가 있는지 확인하고,
+  있으면 custom workflow 보다 먼저 쓴다. 대표적인 로컬 우선순위:
+  - 코드/아키텍처 탐색: `researcher` + `rg` + repo authority docs.
+  - 구현: `coder`, 검증: `qa`/`safety-reviewer` + Codex review.
+  - OpenAI/Codex 최신 정보: `openai-docs` + 공식 OpenAI 출처.
+  - 브라우저/UI: `playwright` 또는 Browser plugin.
+  - 문서/슬라이드/시트/PDF: Documents/Presentations/Spreadsheets/pdf skills.
+  - 보안: `security-best-practices` / `security-threat-model`.
+  - 외부 웹/소셜/영상/RSS 리서치: `agent-reach` + `agent-reach doctor --json`.
+  - 공개 URL이 402/403/WAF/빈 SPA 등으로 막힐 때: `insane-search` guarded Codex skill.
+    자동 dependency install, Claude MCP 등록, GitHub star 자동화, browser-cookie/login-session
+    import, paywall/login-only bypass 는 금지.
+  - `/goal`, 목표 명령, bounded execution contract: `qiaomu-goal-meta-skill`
+    + `.claude/commands/goal.md` + `scripts/task_packet.py`.
+- 설치된 외부-derived skills:
+  - Superpowers 개별 skills: `writing-plans`, `executing-plans`, `test-driven-development`,
+    `systematic-debugging`, `verification-before-completion`, `requesting-code-review`,
+    `receiving-code-review`.
+  - `humanizer-zh` for public prose cleanup only.
+- 설치된 Agent-Reach 범위는 core CLI + Codex skill + Exa MCP config 뿐이다. Twitter/Reddit/
+  Xiaohongshu/Xueqiu 같은 cookie/login 채널은 자동 설정하지 않는다.
+- 설치된 `insane-search` 범위는 `/Users/ljm/.codex/skills/insane-search` guarded Codex skill 뿐이다.
+  public blocked/WAF URL fetch-chain 진단용이며, full Claude plugin/marketplace flow 와 자동 설치/쿠키
+  우회는 사용하지 않는다.
+- 설치된 `qiaomu-goal-meta-skill` 범위는 `/Users/ljm/.codex/skills/qiaomu-goal-meta-skill`
+  guarded Codex skill 뿐이다. CRYPTO_PROJECT 에서는 `/goal` 실행 전 목표 결과/검증/제약/경계/
+  반복전략/완료조건/일시정지조건/증거기록을 명시하는 데 쓴다. 대표님이 진행을 요청한 `/goal`을
+  단순 draft-only 작업으로 약화하지 않는다.
+- 미설치 외부 도구(`claude-mem`, `GitNexus`, Superpowers full plugin/hooks)는 reference material 로만
+  취급한다.
+- 외부 skill/plugin/MCP 설치는 AGENTS.md의 8개 위협범주 검토와 대표님 명시 승인이 필요하다.
+  특히 cookie/token 저장, hook 설치, worker/daemon, MCP 등록, dependency install, repo/env 읽기 권한은
+  위험면을 먼저 보고한다.
+- 역할 산출물에는 사용한 skill/tool, 설치 여부, 설치하지 않은 후보를 reference 로만 썼는지 여부를 적는다.
 
 ## ③ 안전 경계 (불가침 — 2026-06-08 대표님 판정)
 

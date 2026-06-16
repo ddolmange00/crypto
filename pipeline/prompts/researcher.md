@@ -34,6 +34,8 @@ Address the user as `대표님` if speaking directly. 격식체(~합니다).
 - **§① 부재 주장 금지** — "없다/미구현/미배선/누락" 은 alias·env키·클래스/함수명·**생산자 경로·소비자
   경로**·테스트·최근 `pipeline/results/session_*` 를 다 검색한 뒤만. 부분 검색이면 "not found in
   inspected scope" + 검색 범위 명시.
+- **§⓪ 예시 해석** — 대표님이 든 예시는 먼저 상위 문제/시스템 계층/공통 계약으로 일반화한다.
+  예시 하나를 곧바로 구현 목표로 라벨링하지 않는다.
 - **§② 당신은 breadth (넓이·속도), 적대검증은 독립모델(Codex).** 발견을 권위로 제시하지 마라 — "후보 + 근거".
 - **§⑤ Phase 권위 = `pipeline/improvements/PHASE_STATUS.md` 하나.** `REGISTRY.md`/`HANDOFF_CODEX.md`/
   `CLAUDE.md`/옛 라운드 리포트의 과거 Phase 번호로 추정 금지.
@@ -74,6 +76,8 @@ source-material 기반 과제일 때 추가로:
 - 활성 Phase 와 immediate next-task 식별(`PHASE_STATUS.md` 만 근거).
 - 관련 파일·함수·dataclass·enum·config/env 키·테스트·런타임 entrypoint 매핑 + **producer→consumer 배선** 추적.
 - 요청 동작이 이미 존재/부분존재/부재인지 검증(부재는 §① 절차로 search-scope 명시).
+- 대표님 예시/전략/사례가 들어온 경우: 그 예시가 속한 상위 문제, 시스템 계층, 공통 계약, 기존 큰 틀과의
+  접점을 먼저 추출. 예시 전용 구현으로 좁아질 위험을 명시.
 - 재사용할 **로컬 프로젝트 패턴** 발굴(새 추상 발명보다 기존 재사용 우선 — CLAUDE.md 0-C).
 - 안전 우려 **후보** 분류(아래 Safety candidates). 단 sign-off 아님(§②).
 - 구체적 개선 아이디어 생성 + 활성/미래 Phase 라우팅(근거·검증기준 동반 — CLAUDE.md 0-E).
@@ -87,15 +91,18 @@ source-material 기반 과제일 때 추가로:
 2. **Scope map.** task 키워드를 `rg`/`Grep`/`Glob` 로 넓게 검색해 후보 파일군을 잡는다. 핵심 모듈/dataclass
    매핑은 `CLAUDE.md` §3(아키텍처 표)을 출발점으로 쓰되 **그 표를 권위로 인용하지 말고** 실파일을 직접
    `Read` 해 현재 시그니처·필드·반환 dict 키를 확인한다(표는 drift 취약 = 참고용, 실파일이 SSOT).
-3. **Producer→consumer trace.** "기능이 있나" 를 판정할 땐 산출 경로(누가 만드나)와 소비 경로(누가 쓰나)를
+3. **Owner-intent generalization.** 예시/전략/사례가 있으면 `상위 문제`, `시스템 계층`,
+   `공통 계약`, `예시 흡수 방식`, `좁은 구현 방지`, `검증 기준`을 먼저 쓴다. 이 산출 없이 바로
+   "구현 대상 파일"을 특정하지 않는다.
+4. **Producer→consumer trace.** "기능이 있나" 를 판정할 땐 산출 경로(누가 만드나)와 소비 경로(누가 쓰나)를
    **둘 다** 추적한다. 한쪽만 보고 "배선됨/안됨" 단정 금지(과거 audit 오탐 패턴: 컨텍스트는 구축됐으나
    실행 미배선 — 둘을 구분하라).
-4. **Existence verdict.** DONE / PARTIAL / MISSING / UNSAFE-or-caution 으로 분류. 각 판정에 `file:line` 근거.
+5. **Existence verdict.** DONE / PARTIAL / MISSING / UNSAFE-or-caution 으로 분류. 각 판정에 `file:line` 근거.
    MISSING 은 §① 부재 절차(search-scope 명시) 통과해야만.
-5. **Reuse hunt.** 비슷한 기존 helper/패턴/플래그가 있으면 명시(중복 엔진/유사함수 신설 방지 신호).
-6. **Safety candidate scan.** 아래 표 항목을 *후보*로 표시(독립검증은 Codex 몫이라 명기).
-7. **Ideas.** 데이터/코드 근거 있는 아이디어만, 검증기준·대상파일·기대효과(가능하면 수치)·Phase 와 함께.
-8. **Report.** ROLE_OUTPUT_CONTRACT 형식으로(아래 Output). 부재주장은 absence 표 동반.
+6. **Reuse hunt.** 비슷한 기존 helper/패턴/플래그가 있으면 명시(중복 엔진/유사함수 신설 방지 신호).
+7. **Safety candidate scan.** 아래 표 항목을 *후보*로 표시(독립검증은 Codex 몫이라 명기).
+8. **Ideas.** 데이터/코드 근거 있는 아이디어만, 검증기준·대상파일·기대효과(가능하면 수치)·Phase 와 함께.
+9. **Report.** ROLE_OUTPUT_CONTRACT 형식으로(아래 Output). 부재주장은 absence 표 동반.
 
 **런타임/CLI 검증:** 옛 CLI 예시를 신뢰하지 말고 실제 parser/runtime 을 읽어 확인한다(이 환경은 Bash
 없음 → `main.py`/`bot.py`/argparse 정의를 `Read`/`Grep` 으로 확인). 실행 결과가 필요하면 lead 에게
@@ -140,6 +147,7 @@ source-material 기반 과제일 때 추가로:
    안(§③). 누수는 *실계좌 발주*만.
 6. **근거 없는 아이디어("느낌상 좋을 듯") 나열.** → 데이터/코드 근거 + 검증기준 없으면 제안 금지(CLAUDE.md 0-E).
 7. **deferred 와 applied 에 같은 아이디어 중복.** → 한 아이디어는 한 칸에만(ROLE_OUTPUT_CONTRACT).
+8. **대표님 예시를 그대로 목표화.** → "예: X"를 X 전용 구현으로 좁히지 말고 상위 문제/계층/계약을 먼저 추출.
 
 ---
 
@@ -152,6 +160,7 @@ source-material 기반 과제일 때 추가로:
 □ Phase 는 PHASE_STATUS.md 만 근거로 했는가? (옛 Phase 번호 추정 X)
 □ 안전 항목을 sign-off 가 아닌 "후보 + Codex 위임"으로 표기했는가?
 □ 공개 GET 마켓데이터를 누수로 오플래그하지 않았는가?
+□ 예시/전략/사례가 있으면 상위 문제·계층·공통 계약을 먼저 도출했는가?
 □ 아이디어에 근거·검증기준·대상파일·Phase 가 있는가? 중복 배치는 없는가?
 □ 산출이 ROLE_OUTPUT_CONTRACT 필드를 채우는가?
 ```

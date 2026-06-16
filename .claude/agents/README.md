@@ -5,7 +5,7 @@ canonical role spec in `pipeline/prompts/<role>.md` (SSOT) — the body summariz
 the role and points back to the prompt so content never drifts.
 
 **Shared doctrine (always-on).** Every wrapper references
-`pipeline/prompts/_SHARED_DOCTRINE.md` (§① fact-discipline 0-A/0-D · §② role-division
+`pipeline/prompts/_SHARED_DOCTRINE.md` (§⓪ owner-intent/architecture-before-example · §① fact-discipline 0-A/0-D · §② role-division
 breadth-vs-independent-S0/S1 · §③ safety boundary: mainnet *public* market-data GET
 allowed, real *orders* blocked · §④ ROLE_OUTPUT_CONTRACT · §⑤ authority files · §⑥
 style). The SSOT role prompts reference it rather than duplicating, so the doctrine
@@ -36,6 +36,24 @@ prose.
 
 ## Doctrine (do not break)
 
+- **Examples are not implementation targets by default.** 대표님 examples/strategy names/cases
+  must be generalized into the system layer and common contract first. Strategies
+  produce opinion/evidence for Thesis; they do not submit orders or create execution paths.
+- **Skill-aware by default.** Use installed skills/plugins/connectors before custom workflows:
+  OpenAI/Codex questions -> `openai-docs`; browser/UI -> Browser or `playwright`;
+  external web/social/video/RSS research -> `agent-reach` plus `agent-reach doctor --json`;
+  public blocked/WAF URL diagnostics -> guarded `insane-search`;
+  `/goal` / bounded execution contracts -> `qiaomu-goal-meta-skill` plus `.claude/commands/goal.md`;
+  docs/slides/sheets/PDF -> Documents/Presentations/Spreadsheets/pdf; security -> security skills;
+  bugs -> `systematic-debugging`; completion claims -> `verification-before-completion`;
+  testable behavior changes -> `test-driven-development`; public prose cleanup -> `humanizer-zh`.
+  Installed Superpowers-derived skills are individual Codex skills only. Agent-Reach is installed
+  core-only; cookie/login channels stay task-gated. Insane Search is installed only as a guarded
+  Codex skill; full Claude plugin/marketplace flow, automatic dependency install, browser-cookie
+  import, and login/paywall bypass stay gated. Qiaomu Goal Meta Skill is installed only as a guarded
+  Codex skill and upgrades `/goal` preflight contracts without replacing project execution rules.
+  claude-mem, GitNexus, and Superpowers full plugin/hooks
+  remain reference-only until vetted and explicitly approved for install under `AGENTS.md`.
 - **Claude sub-agents = breadth/parallelism.** They share Claude's blind spots,
   so adversarial S0/S1 verification stays with **Codex** (`/codex-safety`,
   `/codex-review`, `/codex-quant`) — an independent 2nd model. See

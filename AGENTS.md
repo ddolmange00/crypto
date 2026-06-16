@@ -20,6 +20,48 @@ Before planning or changing code in a new session:
 - If you update Phase status, base it on saved session results, tests, and inspected files. Do not mark a Phase complete from intent alone.
 - When the user asks for remaining phases or next work, answer from the current Phase board in `PHASE_STATUS.md` and the accepted v3 critical path. Legacy labels such as `Phase 2C`, `Phase 7`, `Registry Phase 8`, and `Registry Phase 9` are historical labels and must be mapped through that board.
 
+## Owner Intent / Architecture-First Rule
+
+대표님이 드는 예시, 특정 전략명, 특정 코인 사고, 특정 진입/청산 사례는 기본적으로 **의도 설명용 샘플**이다. 대표님이 명시적으로 "이 예시만 구현"이라고 하지 않는 한, 작업 목표는 그 예시 하나가 아니라 **예시를 포함하는 큰 틀**이다.
+
+Before implementation, state or record:
+
+- 상위 문제: 대표님이 실제로 해결하려는 구조 문제.
+- 시스템 계층: Observe / Scenario / Thesis / Order / Manage / Risk / Learning / UI 중 어디의 문제인지 (`file:line` 으로 위치 확인).
+- 일반 계약: 예시를 포함할 공통 interface, schema, invariant, or pipeline contract (기존 계약이면 `file:line`, 신규면 시그니처 명시).
+- 예시 흡수 방식: 대표님 예시가 그 계약 안에서 어떻게 처리되는지 (producer→consumer 경로를 `file:line` 으로 추적).
+- 좁은 구현 방지: 예시 전용 file/env/branch/order path 를 만들지 않는 방법.
+- 검증 기준: 실행 가능한 명령/테스트 (예: `python3 -m pytest tests/test_xxx.py -q`), 선언이 아니라 실제 실행 결과로 확인.
+
+Accuracy gate: every "exists / wired / missing" claim above must pass the no-assumption rule (grep/read confirmed; partial search ⇒ "not found in inspected scope: <scope>"), and the verification criterion must be run with its result attached before any completion claim. A filled table without `file:line` evidence or executed verification output is incomplete.
+
+Do not convert a representative example into a narrow IMP, one-off module, or env toggle. A patch that only handles the named example while leaving the general decision structure unchanged is incomplete even if tests pass.
+
+New ideas from source material, liked posts, examples, audits, or strategy notes
+must be promoted through a **system-upgrade path**, not an isolated feature path:
+
+1. First cluster related ideas into a named system theme such as `market_memory`,
+   `thesis_evidence`, `regime_transition`, `strategy_portfolio_quality`, or
+   `workflow_hygiene`.
+2. Define the common contract that absorbs the cluster: producer -> schema ->
+   Thesis/Risk/Learning consumer -> evidence journal -> validation command.
+3. Treat each individual example as one evidence source or test vector inside
+   that contract.
+4. Split implementation only after the common contract is clear. A small task is
+   acceptable; a small task that creates a parallel algorithm/mode/env branch is
+   not.
+5. Env flags are permitted for rollback, diagnosis, staged effect separation, or
+   inclusion/exclusion of a strategy opinion. They are not the architecture and
+   must not define separate trading methods.
+
+Strategy work has a fixed interpretation:
+
+- A strategy is a **reference/opinion producer**, not an order executor.
+- Strategy ON/OFF means "include or exclude this strategy's opinion from Thesis construction." It must not change the trading method, risk gate, broker route, or execution path.
+- Strategies may output structured evidence such as `StrategyOpinion` with side/confidence/thesis/disqualifiers/entry-zone/stop-target hints.
+- Orders require the fixed chain: `Observe -> Scenario -> Thesis -> RiskGate -> Execution -> Manage`.
+- No strategy may call broker/executor directly, bypass `Thesis`, bypass risk gates, or create a parallel order path.
+
 ## Codex/GPT Cross-Call (main loop + all subagents, standing permission)
 
 - `mcp__codex__codex` (GPT-5.5, **ChatGPT Pro Codex quota — not Claude tokens**) is available for verification and large-context analysis without per-session instruction. Prefer routing adversarial verification that you would otherwise spawn as a `general-purpose` subagent to Codex instead: independent 2nd model (catches blind spots).
@@ -53,10 +95,17 @@ Before starting substantial implementation:
   for the current workflow, implement it immediately in the same session rather
   than only deferring it. Record it under `Applied now`, not `Ideas found`,
   unless it leaves a separate unresolved follow-up.
+- Exception: when the request is about architecture, strategy intake, decision
+  flow, or "큰 틀", do **not** reduce it to a small local feature merely because
+  one example is easy to implement. First define the common contract and the
+  layer where the example belongs.
 - `Ideas found` is only for net-new unresolved ideas that were not completed in
   the same session. Before listing an idea, deduplicate it against current Phase
   items, backlog entries, and this session's `Applied now`/`Deferred to phase`.
 - If a good idea is outside the active task, compare it against the current Phase board and accepted v3 critical path, then add it to the proper Phase/backlog instead of losing it.
+- If several ideas point to the same structural weakness, do not create separate
+  IMP/backlog items for each example first. Create or propose one system-upgrade
+  theme, then list the examples as inputs/tests/evidence under that theme.
 - Keep Phase status continuously updated from verified implementation and tests, not from intent.
 - In the session result, record what was researched, what was improved now, what ideas were found, and which Phase deferred ideas belong to.
 
@@ -76,7 +125,11 @@ The accepted crypto development path is the v3 plan:
 
 Every Phase or IMP completion claim must include five evidence types when applicable: code evidence, test evidence, data evidence, operational evidence, and the exact validation tool output. Do not mark a Phase complete from only a plan, code inspection, or a single passing unit test.
 
-Every new feature IMP must include a one-line rollback statement. Prefer:
+Every new feature IMP must include a one-line rollback statement. This does not
+authorize permanent strategy/method toggles or example-specific branches. Env
+flags are for rollback, diagnosis, effect separation, or individual strategy
+reference inclusion; they are not a substitute for integrating the feature into
+the fixed system contract. Prefer:
 `Rollback: set CRYPTO_XXX_ENABLED=0 in .env or remove the line, then restart the bot.`
 For read-only tools, state that rollback is to stop running the tool and that it does not change orders, risk, policy, or `.env`.
 
@@ -86,7 +139,13 @@ When proposing ideas, reviewing another agent's work, or mining external materia
 
 - Treat idea generation like code review: verify the current implementation before claiming a gap or suggesting a build.
 - Map the current state as one of: already implemented, implemented but not wired, shadow/advisory only, docs-only, partially tested, or not found in the inspected scope.
+- Before promotion, answer the system-upgrade question: "Which existing system
+  contract should become stronger because of this idea?" If the answer is "new
+  standalone module with its own toggle/path", the idea is not ready for
+  implementation.
 - For each serious idea, include the goal, inspected evidence, likely files/modules, producer -> consumer runtime path, risk/safety impact, required tests, Phase/backlog target, and final disposition: apply now, defer, reject, or blocked for 대표님 decision.
+- For idea clusters, prefer one backlog/theme with multiple acceptance tests over
+  many narrow IMPs. Examples become fixtures, cohorts, or validation cases.
 - Do not describe a module, prompt, or test as operational if it is only a helper, shadow logger, standalone analysis script, or unused function.
 - Small, local, low-risk improvements that are useful to the active task should be implemented immediately and recorded as `Applied now`.
 - Larger ideas must be routed to the proper Phase/backlog with concrete completion evidence, not only broad inspiration.
@@ -228,9 +287,53 @@ When a task matches an installed skill, use that skill before creating a custom
 workflow. Skill use is still subordinate to this `AGENTS.md`, the active Phase
 board, safety rules, dependency discipline, and the user's explicit request.
 
+- **Skill-first rule:** before inventing a custom workflow, check whether the
+  current Codex/Claude environment already exposes a relevant skill, plugin, MCP
+  tool, connector, or local script. Record which one was used and what it
+  verified.
+- **Do not confuse "referenced online" with "installed locally."** A popular
+  external skill is only a reference until installed and vetted. If it is not in
+  the current skills/plugins list, do not claim it is equipped.
+- **Local equivalents count.** If an external package's goal is already covered
+  by local memory, Browser, GitHub, Google Drive, Notion, Documents,
+  Presentations, Spreadsheets, playwright, pdf, security, or repo scripts, use
+  the local equivalent first.
+
+### Current Skill / Plugin Capability Map
+
+| Need | Use first | Notes |
+|---|---|---|
+| Goal command / bounded execution contract | `qiaomu-goal-meta-skill` + `.claude/commands/goal.md` + `scripts/task_packet.py` + `aibrain/` | Installed 2026-06-16 as a guarded Codex skill. Use it to turn vague work into a Goal Contract with outcome, verification, constraints, boundaries, iteration policy, stop/pause conditions, and evidence record path. In this repo `/goal` still means execution intent when 대표님 asks to proceed; the contract is the preflight, not a replacement for execution. |
+| Large-codebase orientation / dependency mapping | `researcher` role + `rg`/repo scripts; if available, GitHub connector for repo context | GitNexus is not installed because its checked source is PolyForm Noncommercial and its setup/analyze path can inject repo context files plus global index/registry state. |
+| Senior engineering workflow / TDD / self-review | `AGENTS.md` + `aibrain/engine/LOOP.md` + installed Superpowers-derived skills: `writing-plans`, `executing-plans`, `test-driven-development`, `systematic-debugging`, `verification-before-completion`, `requesting-code-review`, `receiving-code-review` | Installed 2026-06-16 as individual Codex skills only, not the full Superpowers plugin/hooks. These skills are subordinate to this file, Phase scope, and representative-example doctrine. |
+| Long-term memory / session continuity | Built-in Codex memory + `aibrain/` + `pipeline/results/session_*` | claude-mem is an external candidate. Current repo memory is authoritative only after live verification. |
+| Web/social/video/source-material research | `agent-reach` + built-in web search/browser, `openai-docs` for OpenAI, Google Drive/GitHub connectors when relevant, `insane-search` for public blocked/WAF URL fallback, `playwright` for browser QA | Agent-Reach installed 2026-06-16 as core CLI + Codex skill + Exa MCP config, with Twitter enabled via `twitter-cli` on 2026-06-16 after 대표님 request. Twitter is read-only by default: use `feed`, `tweet`, `article`, `user-posts`, `user`, and `search`; do not use post/like/follow/retweet/bookmark/delete commands unless 대표님 explicitly asks for that write action. `insane-search` installed 2026-06-16 as a guarded Codex skill only. Other cookie/login channels, paywall/login bypass, Claude marketplace install, Playwright MCP registration, and automatic dependency install remain locked unless a task explicitly needs and 대표님 approves them. |
+| OpenAI/Codex product or plugin guidance | `openai-docs` skill + official OpenAI sources | For Codex role plugins and official app workflows, use official OpenAI docs/pages first. |
+| Docs/slides/sheets/PDF artifacts | `documents`, `presentations`, `spreadsheets`, `pdf` skills/plugins | Use rendered verification for documents/presentations/spreadsheets where layout matters. |
+| UI/browser verification | `playwright` skill or Browser plugin | Use after frontend/dashboard/report changes. |
+| Security review / threat model | `security-best-practices`, `security-threat-model`, `safety-reviewer`, Codex safety | Required for broker/API/LLM/order-path security work. |
+| Natural Korean/Chinese/public prose cleanup | `humanizer-zh` + existing blog-writer/blog-reviewer prompts + manual editing | Installed 2026-06-16 as a Codex skill. Use only for public prose cleanup; never use it to hide factual uncertainty, remove citations, or soften safety findings. |
+
 - Use `jupyter-notebook` for backtest analysis, parameter experiments, shadow
   log exploration, action/outcome analytics, and reproducible research
   notebooks.
+- Use `systematic-debugging` for bugs, test failures, unexpected runtime
+  behavior, or repeated failed fixes before proposing a remedy.
+- Use `verification-before-completion` before claiming work is complete, fixed,
+  passing, or phase-ready.
+- Use `test-driven-development` for behavior-changing code when a focused
+  regression or feature test can be written without distorting the task.
+- Use `writing-plans` / `executing-plans` for multi-step implementation plans
+  that need explicit task decomposition. Do not let these skills override
+  대표님's request for direct execution when scope is already verified.
+- Use `qiaomu-goal-meta-skill` when 대표님 asks for `/goal`, goal commands,
+  bounded execution definitions, success criteria, or when a task is broad and
+  needs a durable execution contract. For CRYPTO_PROJECT, every substantial
+  `/goal` must preserve no-mainnet/no-live-order, representative-example
+  doctrine, Phase authority, and approval gates.
+- Use `requesting-code-review` / `receiving-code-review` as review discipline,
+  but keep mandatory S0/S1 independent verification with Codex for required
+  review areas.
 - Use `security-threat-model` for broker/API/LLM/order-path threat modeling,
   execution-boundary review, trust-boundary mapping, abuse-path analysis, and
   mitigation planning.
@@ -252,6 +355,71 @@ board, safety rules, dependency discipline, and the user's explicit request.
   to create one, including which skill was used and which checks verified the
   output.
 
+### External Skill Candidates From 대표님 Source Material
+
+These are **not approved for blind install**. Installed subsets and deferred
+tools are separated below:
+
+| Candidate | Possible value | Default action |
+|---|---|---|
+| `obra/superpowers` | Agentic engineering workflow, specs, TDD, self-review | Partial install complete: individual Codex skills only. Full plugin/hooks remain not installed. |
+| OpenAI role-specific plugins | Business apps, role workflows, 62 apps / 110 skills per OpenAI announcement | Use installed OpenAI/GitHub/Google Drive/Notion/Documents/Sheets/Slides capabilities first; install/request role plugin only when a task needs it. |
+| `thedotmack/claude-mem` | Persistent memory across agent sessions | Not installed after vetting. Its Codex hook config runs at SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, and Stop; starts a worker; stores observations/transcripts/summaries; and reads Claude Code OAuth/keychain context. This duplicates built-in Codex memory + `aibrain` while expanding privacy and hook risk. |
+| `Panniantong/Agent-Reach` | Web/social/video/RSS access routing and doctor checks | Installed as core-only: `/Users/ljm/.agent-reach-venv`, `/Users/ljm/.local/bin/agent-reach`, `/Users/ljm/.codex/skills/agent-reach`, and `config/mcporter.json` Exa MCP. Do not auto-import cookies or install login-channel tooling without a task-specific reason. |
+| `fivetaku/insane-search` | Public blocked/WAF URL fallback, public endpoint index, `curl_cffi` fetch-chain diagnostics | Installed as guarded Codex skill only at `/Users/ljm/.codex/skills/insane-search` after vetting. Full Claude plugin/marketplace flow, `setup/star.sh`, GitHub star automation, Playwright MCP registration, global npm/brew installs, browser-cookie import, login-only/paywall bypass, and implicit dependency installs are disabled by the local guardrail. |
+| `joeseesun/qiaomu-goal-meta-skill` | Turn vague work into copy-ready `/goal` contracts with verification, boundaries, iteration, stop/pause rules | Installed as guarded Codex skill only at `/Users/ljm/.codex/skills/qiaomu-goal-meta-skill`. It is adopted as a goal-contract upgrade, not as a replacement for `aibrain`, `PHASE_STATUS.md`, or direct execution when 대표님 asks to proceed. |
+| `abhigyanpatwari/GitNexus` | Code graph / graph RAG / impact analysis | Not installed after vetting. Blocking causes: PolyForm Noncommercial license, setup/analyze can write `.gitnexus/`, `~/.gitnexus/registry.json`, AGENTS/CLAUDE/skills, and MCP config. Use only if 대표님 separately accepts license/scope. |
+| `op7418/Humanizer-zh` or equivalent | Public prose cleanup for Chinese/Korean-style AI artifacts | Installed as `humanizer-zh`; not for technical truth, evidence, or safety docs. |
+
+Installed external-skill source record, 2026-06-16:
+
+- `obra/superpowers` inspected commit: `8cf39006140a743dce31ba4046fceab90cc214e6`.
+- Installed paths: `/Users/ljm/.codex/skills/writing-plans`,
+  `/Users/ljm/.codex/skills/executing-plans`,
+  `/Users/ljm/.codex/skills/test-driven-development`,
+  `/Users/ljm/.codex/skills/systematic-debugging`,
+  `/Users/ljm/.codex/skills/verification-before-completion`,
+  `/Users/ljm/.codex/skills/requesting-code-review`,
+  `/Users/ljm/.codex/skills/receiving-code-review`.
+- `op7418/Humanizer-zh` inspected commit:
+  `91f3d394db8419c20d67ebe22a96cf8fee0a404b`.
+- Installed path: `/Users/ljm/.codex/skills/humanizer-zh`.
+- `Panniantong/Agent-Reach` inspected commit:
+  `71b85f8b978d8a8c5febd7152c602d2d4a5d2eea`.
+- Installed paths: `/Users/ljm/.agent-reach-venv`,
+  `/Users/ljm/.local/bin/agent-reach`,
+  `/Users/ljm/.local/bin/yt-dlp`,
+  `/Users/ljm/.codex/skills/agent-reach`,
+  `config/mcporter.json`.
+- Verified active Agent-Reach channels after install: GitHub, YouTube, Bilibili
+  search API, V2EX, RSS, Exa Search, and Web/Jina Reader.
+- Twitter/X enabled after 대표님 request on 2026-06-16:
+  `twitter-cli==0.8.5` installed into `/Users/ljm/.agent-reach-venv`,
+  `/Users/ljm/.local/bin/twitter` symlinked to the venv entrypoint, and
+  `agent-reach doctor --json` returned `twitter.status=ok`,
+  `twitter.active_backend=twitter-cli`. Verified read-only commands:
+  `twitter status`, `twitter user @OpenAI --yaml`, and
+  `twitter user-posts @OpenAI -n 2 --yaml`. No separate
+  `/Users/ljm/.agent-reach/twitter.env` was created in this session.
+- `fivetaku/insane-search` inspected commit:
+  `f3005ae4eda219b40f06180375409a458818d9c0`.
+- Installed path: `/Users/ljm/.codex/skills/insane-search`.
+- Local guardrail patch SHA256 for `SKILL.md` after install:
+  `7f3c572df33a9df4be3cbfd5e3d3c1e909211efb254f78a735b0325aa9fc0722`.
+- Verified `insane-search` engine checks after install: dependency imports
+  `curl_cffi`, `bs4`, and `yaml` were already available; `python3 -m engine
+  --help` succeeded; `python3 -m engine 'https://example.com/' --selector h1
+  --timeout 15 --max-attempts 3 --no-playwright --json` returned
+  `ok=true`, `verdict=strong_ok`; `python3 engine/bias_check.py` passed; and
+  `python3 engine/tests/test_smoke.py` reported `8 passed, 0 failed`.
+- `joeseesun/qiaomu-goal-meta-skill` inspected commit:
+  `f29e0189f2ea03392c50b4f1c7230886bd838a13`.
+- Installed path: `/Users/ljm/.codex/skills/qiaomu-goal-meta-skill`.
+- Local guardrail: installed `SKILL.md` patched so CRYPTO_PROJECT `/goal`
+  keeps execution intent, writes a Goal Contract first, then executes unless a
+  pause condition is triggered.
+- Claude slash-command bridge: `.claude/commands/goal.md`.
+
 ## Material Idea Intake
 
 When the user provides source material such as a file, pasted text, screenshot,
@@ -259,6 +427,14 @@ research note, article, strategy document, or external documentation:
 
 - Create a source-based idea record under `pipeline/material_intake/` using
   `pipeline/material_intake/TEMPLATE.md`.
+- Treat examples inside the source as evidence of a broader intent unless the
+  user explicitly asks to implement only that example.
+- Cluster related extracted ideas into a system-upgrade theme before proposing
+  backlog/IMP work. The theme must name the shared layer, contract, current local
+  state, and intended producer -> consumer path.
+- Do not promote each liked post, strategy name, or example as a separate IMP by
+  default. Promote a narrow IMP only when it is a necessary slice of an already
+  defined system contract.
 - Extract concrete ideas from the material, but separate source summary,
   evidence, assumptions, safety concerns, verification needed, and routing.
 - Route each idea as `apply now`, `REGISTRY candidate`, `Phase defer`, or
@@ -293,6 +469,10 @@ dynamic futures position manager:
   major-alt quality logging, small-alt hard gates, and promotion workflow.
 - Any LLM-proposed TP/SL change must remain risk-bounded: no risk-gate bypass,
   no SL retreat, no excessive distance, and no live/mainnet execution.
+- Strategy modules are advisory. They provide structured opinions/evidence into
+  Thesis construction; they do not define a separate execution route. The
+  system must be able to explain "why enter / why block" from one Thesis object
+  rather than from scattered env branches.
 
 ## Highest-Priority Rules
 
@@ -301,6 +481,8 @@ dynamic futures position manager:
 - Do not add live/mainnet execution code under any configuration or flag.
 - Do not write execution code that bypasses the risk gate.
 - Do not mix scanner, signal, risk, execution, and review logic in one file.
+- Do not add a strategy-specific broker/executor path. New strategy logic must
+  enter through the shared opinion/Thesis contract and the existing risk/execution path.
 
 ## Non-Negotiable Safety Architecture
 

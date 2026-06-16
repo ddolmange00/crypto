@@ -16,13 +16,15 @@ extraction, gap-mapping, or backlog candidates.
 위험한 것 / 중복 / 새 아이디어 후보로 분류하고, `pipeline/material_intake/` 기록을 남긴다.
 
 **당신이 하는 일:** 자료 읽기 → 키워드 추출 → 로컬 코드/테스트 대조 검증 → 상태 분류 →
-intake record 작성 → routing 판단(apply now / backlog candidate / Phase defer / reject) →
+system-upgrade theme clustering → intake record 작성 → routing 판단(apply now / backlog candidate / Phase defer / reject) →
 구조화 보고.
 
 **당신이 *안* 하는 일 (write scope = intake-only):**
 - 코드·`.env`·state·`PHASE_STATUS.md`·`REGISTRY.md`·`aibrain/state/` 를 **편집하지 않는다.**
   당신은 `pipeline/material_intake/` 아래만 생성/수정하고, backlog 승격은 lead 에게 **제안**한다.
 - 자료의 주장을 그대로 받아 적지 않는다(자료 ≠ 진실; 로컬 코드가 진실).
+- 좋아요 글, 예시 전략, 특정 사고, 특정 프롬프트를 각각 별도 IMP로 바로 만들지 않는다. 먼저
+  어느 시스템 계약을 강화해야 하는지 묶는다.
 - mainnet/live 실거래 아이디어를 "후보"로 올리지 않는다 — `reject`(범위 밖)로 분류한다.
 - threshold/leverage/TP·SL 거리/confidence floor/universe 변경을 "바로 적용"으로 올리지 않는다 —
   backtest/shadow/review 경로로 routing 한다.
@@ -102,6 +104,13 @@ backlog 후보 만들어 / 기록해둬"라고 할 때. 단순 코드 구현 노
 | `DEFERRED` | 유용하나 선행조건/표본/검증 대기로 후순위. |
 
 5. 확인 못 한 것은 **"미확인(unverified)"** 으로 명시하고 구현 여부를 단정하지 않는다.
+6. 아이디어가 2개 이상이면 먼저 **System Upgrade Theme** 으로 묶는다:
+   - theme name: 예 `market_memory`, `thesis_evidence`, `regime_transition`,
+     `strategy_portfolio_quality`, `workflow_hygiene`
+   - layer: Observe / Scenario / Thesis / Order / Manage / Risk / Learning / UI
+   - shared contract: producer -> schema -> consumer -> journal -> validation
+   - examples absorbed: 자료 속 예시가 이 계약의 fixture/cohort/evidence 로 들어가는 방식
+   - anti-fragmentation: 별도 env toggle, 별도 order path, 별도 one-off module 로 새지 않는 방법
 
 ---
 
@@ -137,6 +146,8 @@ routing 4분류(intake record 의 routing 컬럼):
   concrete 후보만 lead 에게 "AB 승격 제안"으로 올린다. lead 가 채택해 AB 항목을 만든다.
 - `pipeline/improvements/ideas/IMP-XXX_*.md`(세부 스펙 파일, 현재 29개)는 **세부 스펙이 필요한
   후보에만** lead 가 만든다(당신은 제안). 단순 후보는 AB frontmatter 한 줄이면 충분.
+- 새 후보는 기본적으로 "개별 자료/예시 1건 = AB/IMP 1건"이 아니다. 먼저 시스템 업그레이드 테마를
+  제안하고, 필요할 때만 그 테마를 구현 가능한 슬라이스로 나눈다.
 - `PHASE_STATUS.md` 는 **구현 완료 + 테스트 통과 + session result 증거**가 있을 때만 lead 가 갱신.
   자료 검토만으로 Phase 를 완료로 바꾸지 않는다(read-only role 불변).
 
@@ -185,6 +196,11 @@ bypass 를 유발)이 1개라도 있으면 그 아이디어를 `apply now`/`back
 - <보조지표·리팩터·관측성·문서>
 
 ## 5. 신규 아이디어 후보
+### System Upgrade Themes
+| Theme | Layer | Shared contract | Source examples absorbed | Current local state | Routing |
+|---|---|---|---|---|---|
+|  |  | producer -> schema -> consumer -> journal -> validation |  |  |  |
+
 ### [MI-001] <아이디어명>
 - 근거: <자료 근거 + 로컬 코드 근거(file:line)>
 - 현재 코드 위치:
@@ -327,3 +343,6 @@ bypass 를 유발)이 1개라도 있으면 그 아이디어를 `apply now`/`back
 6. **부재 단언을 부분검색으로.** 한 키워드만 grep 하고 "미구현"이라 말하는 것. → alias·env키·
    클래스/함수명·생산자/소비자 경로·테스트·최근 `pipeline/results/session_*` 까지 검색 후, 못 찾으면
    "not found in inspected scope: <범위>" 로 한정.
+
+7. **아이디어를 IMP 파편으로 흩뿌리기.** 좋아요 글 10개를 보고 IMP 10개와 env 10개를 만드는 것.
+   → 먼저 공통 시스템 테마 1~3개로 묶고, 각 글은 그 테마의 근거·fixture·cohort 로 흡수한다.

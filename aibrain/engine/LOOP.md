@@ -19,6 +19,8 @@
 6. `state/PITFALLS.md` 최근 항목 — 같은 실수 반복 방지
 
 이걸 안 읽고 행동하면 0-A(추정 금지) 위반이다.
+특히 `POLICY.md P0`가 최상위 작업 해석 규칙이다. 대표님이 든 예시는 기본적으로 의도 설명용 샘플이며,
+구현 목표는 그 예시를 포함하는 상위 구조다. 예시 하나를 그대로 backlog item/IMP/env 토글로 축소하지 않는다.
 
 ### 0-A. 상태 검증 + 복구 (boot pre-flight — 강제, Codex S1-1/S1-2)
 부트 직후, 행동 전 **불변식 검증기**를 돌린다(선언 아닌 기계 강제):
@@ -47,6 +49,13 @@
 ### ② ORIENT — 진단
 - 관측에서 **신호**를 뽑는다: 실패 테스트, 회귀, 미달 지표, 막힌 dependency, 반복되는 pitfall.
 - 가설은 가설로 표기한다(0-D). 단정은 근거(파일:라인/수치) 있을 때만.
+- 대표님이 예시·사례·전략명을 제시했으면 먼저 **의도 해석표**를 만든다:
+  - 상위 문제:
+  - 해당 시스템 계층(Observe/Scenario/Thesis/Order/Manage/Risk/Learning/UI):
+  - 예시가 대표하는 일반 케이스:
+  - 기존 큰 틀에 흡수할 공통 계약:
+  - 예시 전용 구현으로 축소될 위험:
+  이 표가 없으면 구현 단계로 넘어가지 않는다.
 
 ### ③ DECIDE — 1건 선정 (상태 기반, 모델 직관 아님)
 선정은 **고정 우선순위**를 따른다. "흥미로운 개선"이 blocker를 밀어내지 못한다.
@@ -63,6 +72,9 @@
 - **Pre-flight 베이스라인 (착수 前, supergoal)**: 코드 변경 전 베이스라인 검증(테스트 등)이 **이미 green인지** 확인. red면 그 실패가 내 변경 탓이 아님을 알고, 깨진 토대 위에 쌓지 않는다(pre-existing이면 별 item으로). — *AB-0010 교훈*.
 - 선정 item 하나만. `engine/POLICY.md` 준수.
 - **single change = rollback plan**: runtime behavior는 flag, migration은 backup, docs/refactor는 revert plan을 함께 기록.
+- **Architecture-first gate**: 새 기능·전략·게이트·예시 구현은 먼저 공통 계약과 계층 배치를 확정한다.
+  전략은 `StrategyOpinion` 같은 의견만 생산하고, 주문은 `Thesis -> RiskGate -> Execution` 단일 경로만 탄다.
+  예시 전용 우회 경로, 방식-레벨 env 토글, 주문 직결 전략 구현은 금지다.
 - `PROFILE.yaml` 2-tier 보호: `owner_approval_paths`(.env/시크릿) 닿으면 **주인님 승인 필수**; `high_risk_review_paths`(broker/risk/settings/data) 닿으면 **codex risk/safety review 필수**(owner 승인 아님, 자율 가능). validator 가 전자=approval gate, 후자=derived-impact→risk/safety 로 강제.
 - **엔진 파일(`aibrain/engine/*`)은 절대 수정하지 않는다.** 개선 아이디어는 backlog item으로.
 - **3-strike (supergoal)**: 한 item이 3회 시도에도 안 되면 thrash 금지 → 멈추고 backlog에 막힌 사유 기록 + 다음 안전 item 또는 주인님 handoff.
