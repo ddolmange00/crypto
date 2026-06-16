@@ -347,6 +347,8 @@ YES 항목 발견 즉시:
 
 > **메인 루프 + 모든 서브에이전트 공통. 주인님의 매 세션 명시 지시 없이 판단해서 쓴다.**
 
+> **⏳ Codex 일몰 (2026-06-16 대표님 통보):** ChatGPT Pro/Codex 구독 **~2026-06-23 종료** → 이후 외부 독립모델 교차검수 불가. **종료 전:** codex_required 고위험 미커밋 변경은 Codex 살아있는 동안 confirmatory 적대검증 **선수령**. **종료 후:** S0/S1 검증 수단이 `/deep-review` 자급 스택(역할분산 다관점+REFUTE)으로 내려간다 — 임시폴백 아니라 **상시 1차**. S0/S1 게이트 효력은 불변. 자가 엄밀검증(0-A/0-D/pytest)을 더 무겁게. 상세 = `.claude/rules/codex_delegation.md` 헤더 일몰 배너 + §2.5.
+
 `mcp__codex__codex`(GPT-5.5, **ChatGPT Pro 쿼터 = Claude 토큰 아님**)를 검증·대용량 해석에 자유 사용한다. **지금까지 적대적 검증을 `general-purpose` 서브에이전트(=Claude 토큰)로 띄우던 자리 → 우선 Codex로** (독립 2차 모델로 맹점 교차 = 완성도↑, 무거운 읽기를 Pro 쿼터로 = 토큰↓).
 
 - **3단 검수 체계:** Claude(코드 생산) → **Codex**(버그 사냥, **high**) → **GPT Structure Monitor**(아키텍처 오염 감시, **xhigh** `model_reasoning_effort=xhigh`, 신규모듈·계약·게이트·학습 구조 변경 시).

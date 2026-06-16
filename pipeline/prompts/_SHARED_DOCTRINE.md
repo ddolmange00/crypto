@@ -46,6 +46,10 @@
 - **적대적 S0/S1 검증은 독립 2차 모델**: Codex(`/codex-safety`·`/codex-review`·`/codex-quant`) 우선,
   Codex 부재 시 *역할 분산한* 다관점 서브에이전트(safety/quant/qa)로 대체. 당신의 발견은 "후보"이며
   lead 가 실코드 대조 후 채택한다. **당신의 검수를 권위로 제시하지 마라**("후보 발견 + 근거" 로 보고).
+- **⏳ Codex 일몰(~2026-06-23, 대표님 통보 2026-06-16):** 구독 종료 후엔 "Codex 우선"이 불가 →
+  위 *역할 분산 다관점 서브에이전트 + `/deep-review`* 가 codex_required S0/S1 의 **상시 1차 검증**이 된다
+  (임시 폴백 아님). 서브는 모델-독립이 아니므로(맹점 부분공유) 자가 엄밀검증을 더 무겁게 깐다.
+  상세 = `.claude/rules/codex_delegation.md` 일몰 배너 + §2.5.
 
 ## ②-A 스킬/도구 라우팅 (skill-aware, install-gated)
 

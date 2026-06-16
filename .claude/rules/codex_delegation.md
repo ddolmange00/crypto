@@ -5,6 +5,12 @@
 
 > **운영 모드 (2026-06-01 주인님 지시):** 남은 실행작업은 **GPT-Pro(codex)와 상의해 자율 진행 + 주인님께 통보**(매 결정마다 묻지 않는다). 주인님 역할 = 큰 계획·방향 제시·시스템 질문·자료 투척. 따라서 실행 단계 결정·검증·리서치·아이디어는 GPT-Pro와 돌리고, 보고는 "통보" 형식. 단 **방향이 바뀌는 큰 갈림길·정책급 결정·실거래 정책 관련만** 주인님께 확인.
 
+> **⏳ Codex 일몰 — 외부 교차검수 종료 임박 (2026-06-16 대표님 통보):** ChatGPT Pro/Codex 구독이 **~2026-06-23 종료** 예정 → 이후 외부 독립모델(gpt-5.5) 교차검수 **불가**. 본 지침 전체(codex_required S0/S1 = Codex 적대검증 전제)는 그 날짜로 외부 팔이 끊긴다. 운영 전환:
+> - **종료 전(남은 1주):** `engine/execution`·`engine/risk`·`engine/scenario`·learning_loop 등 codex_required 미커밋 변경은 Codex 살아 있는 동안 confirmatory 적대검증을 **선(先)수령**한다(종료 후엔 못 받음 = front-load).
+> - **종료 후:** codex_required S0/S1의 **검증 수단이 `/deep-review` 자급 스택(§2.5: 역할분산 ≥2 distinct lens + REFUTE + 실코드 대조)으로 내려간다 — "임시 폴백"이 아니라 상시 1차 검증.** §4 S0/S1 severity 게이트 자체는 불변(완료 차단 효력 유지).
+> - **정직 한계:** Claude 서브에이전트는 *맥락-독립이지 모델-독립 아님*(lead와 맹점 부분 공유). 종료 후엔 자가 엄밀검증(0-A/0-D + pytest + 호출부/계약/부호/lookahead)을 더 무겁게 깐다.
+> - **자동 감지:** `mcp__codex__codex` 호출이 인증실패/쿼터0 반환 = 종료 신호 → 즉시 위 "종료 후" 모드로 전환(Codex 부재가 작업 마비 사유 아님, §2.5).
+
 ## 0. 한 줄 요약
 
 검증·대용량 해석을 **Codex(GPT-5.5, ChatGPT Pro 쿼터 = Claude 토큰 아님)**로 보낸다.
@@ -166,6 +172,10 @@ Pro 쿼터 넉넉함. **품질·완성도·확신이 올라가는 토큰은 얼�
   (safety-reviewer + quant/analysis 등) ②**적대 프레이밍(REFUTE)** ③결과 실코드 대조 후 채택 ④§4 S0/S1
   게이트. 단 서브는 lead와 모델 맹점을 *부분* 공유하므로 Codex 단독만큼 독립적이진 않다 → **고위험
   (safety/risk/learning_loop) 건은 Codex 복구 후 confirmatory 1패스 권장**("Codex 확인 대기(날짜)" 명시).
+- **⏳ 일몰 후 정정(2026-06-16):** 위 "Codex 복구 후 confirmatory" 는 **쿼터 일시소진**을 전제한 문구다.
+  구독 종료(~2026-06-23) 이후엔 *복구가 없다* → "복구 대기"로 미루지 말고 이 역할분산 다관점 감사가
+  **codex_required 의 상시 1차 검증**이 된다(위 헤더 Codex 일몰 배너 참조). 종료 전 남은 기간엔
+  고위험 미커밋 건의 Codex confirmatory 를 **선수령(front-load)** 한다.
 
 ---
 
