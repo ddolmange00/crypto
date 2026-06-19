@@ -162,7 +162,7 @@ clean cut = 다른 bot.py 함수 미호출 + bot_state/engine 만 의존.
 | 3 | `bot_commands_leaf.py` | 무호출 handler 13종 | zero | ✅ (Tier3) |
 | 4 | bot_status(start/status 합류) + `bot_background_admin.py` | start/status handler + admin 5 | zero | ✅ (Tier4) |
 | 5 | `bot_scan_helpers.py` + `bot_scan.py` | scan helper 23 + scan core(1238줄) | medium | ✅ 5a 1a09d93·5b 35f345f (bot.py 5740→2870) |
-| 6 | `bot_commands_scan.py` | handle_scan | zero | ⬜ |
+| 6 | bot_scan(handle_scan 합류) | handle_scan | zero | ✅ (Tier6) |
 | 7 | `bot_commands_state.py` | 상태변이 handler 4 | medium | ⬜ defer |
 | 8 | `bot_init.py` | main()+build_parser(610줄) | **high**(초기화순서·순환) | ⬜ 최종 |
 
