@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 import bot
+import bot_scan_helpers  # P8 Tier5a: _ws_observe_journal 폴백 싱글톤이 bot_scan_helpers 로 이동
 import engine.execution.reversal_entry_gate as rev_gate
 import engine.execution.support_resistance_gate as sr_gate
 from engine.review.trade_journal import TradeJournal
@@ -33,7 +34,7 @@ def settings_stub(journal_path):
 def _reset_ws_journal(monkeypatch, journal_path):
     # 헬퍼는 _state.journal(공유 인스턴스)을 우선 사용 → tmp 로 강제. 폴백 싱글톤도 tmp 로(격리).
     monkeypatch.setattr(bot._state, "journal", TradeJournal(journal_path))
-    monkeypatch.setattr(bot, "_ws_observe_journal", TradeJournal(journal_path))
+    monkeypatch.setattr(bot_scan_helpers, "_ws_observe_journal", TradeJournal(journal_path))
 
 
 def _sig(side="short"):
