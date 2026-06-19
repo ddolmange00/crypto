@@ -166,3 +166,23 @@ def test_btc_anchor_none_g6_macro_only():
 def test_btc_anchor_nan_safe():
     r = f(market_bias_score=20, btc_trend_confidence=float("nan"))
     assert r.group_scores["G6"] == pytest.approx(0.2, abs=1e-3)   # NaN btc 결측 → macro 만
+
+
+# ── 슬라이스 E-3 — funding self-relative percentile (G4) ──────────────────────
+def test_funding_percentile_preferred_contrarian():
+    # pct90(crowded long 극단) → G4 약세, pct10(crowded short) → 강세
+    assert f(funding_pct=90).group_scores["G4"] == pytest.approx(-0.8)
+    assert f(funding_pct=10).group_scores["G4"] == pytest.approx(0.8)
+    assert f(funding_pct=50).group_scores["G4"] == pytest.approx(0.0)
+
+
+def test_funding_percentile_fallback_to_absolute():
+    # pct None → 절대 funding_rate 폴백(invert, 2×extreme→-1)
+    assert f(funding_rate=0.006).group_scores["G4"] == pytest.approx(-1.0)
+    # pct 우선: pct 있으면 절대 무시
+    assert f(funding_pct=50, funding_rate=0.006).group_scores["G4"] == pytest.approx(0.0)
+
+
+def test_funding_both_none_g4_absent():
+    # funding 둘 다 None + 다른 G4 신호 없음 → G4 결측
+    assert "G4" not in f().group_scores

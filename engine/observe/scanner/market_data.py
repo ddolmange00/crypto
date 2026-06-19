@@ -85,6 +85,9 @@ class MarketSnapshot:
     # ETH median·SOL p10 을 '극단'으로 오분류(8,032 과발화). 자기분포 percentile 동반 적재 →
     # enforce 전 cohort 로 high-pct(진짜 극단) vs low-pct(baseline) net-R 비교. 미설정 None.
     long_short_ratio_pct: Optional[float] = None
+    # 슬라이스 E-3 (2026-06-20): funding self-relative percentile(0~100). 절대임계(EXTREME) baseline-blind
+    # 교정(설계 §6, LSR %ile 동형). market_state_score G4 가 percentile 우선(없으면 절대 funding_rate). 미설정 None.
+    funding_pct: Optional[float] = None
     # A5 (2026-06-07): 상위트레이더 포지션 LSR(스마트머니) + taker 능동 매수/매도(CVD proxy).
     # 군중(long_short_ratio)↔스마트머니(top) 괴리 = crowded-positioning fade 신호. 미설정 None.
     top_long_short_ratio: Optional[float] = None
@@ -390,6 +393,12 @@ class LiveMarketDataClient:
             self._binance.get_long_short_ratio_percentile(symbol, long_short_ratio)
             if (_lsr_pct_on and long_short_ratio is not None) else None
         )
+        # 슬라이스 E-3 (2026-06-20): funding self-relative percentile(설계 §6, 검증 observe → default ON·
+        # 무토글 [[feedback_verified_features_default_on]]). 공개 무키 GET(/fapi/v1/fundingRate) — fail-soft None.
+        funding_pct = (
+            self._binance.get_funding_rate_percentile(symbol, funding_rate)
+            if funding_rate is not None else None
+        )
         # A5 (2026-06-07): top-trader LSR(스마트머니) + taker flow. 공개 무키 엔드포인트.
         # 검증된 순수 추가 데이터(snapshot 필드, 소비자 없어도 attribution 오염 0) →
         # 정책상 default ON([[feedback_verified_features_default_on]]). basis_pct 배선과 동형.
@@ -491,6 +500,7 @@ class LiveMarketDataClient:
             open_interest_change_pct=oi_change_pct,
             long_short_ratio=long_short_ratio,
             long_short_ratio_pct=long_short_ratio_pct,
+            funding_pct=funding_pct,
             top_long_short_ratio=top_long_short_ratio,
             taker_buy_sell_ratio=taker_buy_sell_ratio,
             liquidation_usdt=liquidation_usdt,

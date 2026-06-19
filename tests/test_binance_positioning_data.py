@@ -135,3 +135,36 @@ def test_lsr_percentile_failsoft_on_malformed(monkeypatch):
     client2 = BinanceLiveClient(cache_ttl_seconds=60)
     with patch.object(client2, "_get", return_value=bad):
         assert client2.get_long_short_ratio_percentile("ETHUSDT", 40.0) == 100.0
+
+
+# --- funding self-relative percentile (슬라이스 E-3, LSR %ile 동형) ---
+
+def _funding_hist_rows(values):
+    return [{"fundingRate": str(v)} for v in values]
+
+
+def test_funding_percentile_rank_within_own_distribution():
+    client = BinanceLiveClient(cache_ttl_seconds=60)
+    hist = [(-20 + i) / 10000.0 for i in range(40)]   # -0.002..0.0019, 음수 포함
+    with patch.object(client, "_get", return_value=_funding_hist_rows(hist)):
+        assert client.get_funding_rate_percentile("ETHUSDT", hist[-1]) == 100.0   # 최대
+        assert client.get_funding_rate_percentile("ETHUSDT", hist[19]) == 50.0    # 중앙
+
+
+def test_funding_percentile_insufficient_or_invalid():
+    client = BinanceLiveClient(cache_ttl_seconds=60)
+    with patch.object(client, "_get", return_value=_funding_hist_rows([0.001] * 10)):
+        assert client.get_funding_rate_percentile("X", 0.001) is None    # 표본<30
+    with patch.object(client, "_get", return_value={"code": -1}):
+        assert client.get_funding_rate_percentile("X", 0.001) is None    # non-list
+    assert client.get_funding_rate_percentile("X", float("nan")) is None  # 비유한
+    assert client.get_funding_rate_percentile("X", None) is None
+
+
+def test_funding_percentile_skips_missing_fundingrate():
+    """Codex S3: fundingRate 누락 row 는 0 으로 안 넣고 skip(funding 음수가능 → 0 오염 차단)."""
+    client = BinanceLiveClient(cache_ttl_seconds=60)
+    rows = _funding_hist_rows([0.001] * 35) + [{"foo": "bar"}, {"fundingRate": ""}]  # 2 malformed
+    with patch.object(client, "_get", return_value=rows):
+        # 35 valid 만 분포에 → current 0.001(=전부와 동일) → 100.0 (0 들이 섞였으면 <100)
+        assert client.get_funding_rate_percentile("X", 0.001) == 100.0

@@ -114,6 +114,7 @@ def _safe_market_state(snapshot, multi_timeframe, market_bias, orderbook, loc) -
             vwap_gap_in_sigma=loc.get("_gap_in_sigma"),
             micro_score=loc.get("ms_score"),
             funding_rate=getattr(snapshot, "funding_rate", None),
+            funding_pct=getattr(snapshot, "funding_pct", None),
             long_short_ratio=getattr(snapshot, "long_short_ratio", None),
             basis_pct=getattr(snapshot, "basis_pct", None),
             market_bias_score=getattr(market_bias, "score", None),

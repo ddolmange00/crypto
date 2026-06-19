@@ -84,6 +84,15 @@ def _btc_anchor_z(v: object) -> Optional[float]:
     return None if f is None else _clamp_signed(f)
 
 
+def _funding_z(funding_pct: object, funding_rate: object) -> Optional[float]:
+    """funding G4 신호: self-relative percentile 우선(설계 §6 — baseline-aware), 없으면 절대 funding_rate.
+    percentile 100=자기-극단 양funding(crowded long)→contrarian bearish(invert). 50=중립→0. 둘 다 None→None."""
+    fp = _finite(funding_pct)
+    if fp is not None:
+        return _clamp_signed(-(fp - 50.0) / 50.0)   # 100→-1(crowded long, 약세), 0→+1(crowded short, 강세)
+    return _z_anchor(funding_rate, _FUND_EXTREME, invert=True)   # 폴백: 절대임계
+
+
 def _group_mean(zs: List[Optional[float]]) -> Optional[float]:
     """그룹내 denoise: present 신호 등가중 평균(IC₀ 동일→가중 상쇄). 전부 결측→None."""
     present = [z for z in zs if z is not None and math.isfinite(z)]
@@ -117,7 +126,8 @@ def compute_market_state_score(
     orderbook_signal: object = None,        # G3 — orderbook enum
     vwap_gap_in_sigma: object = None,       # G3 — VWAP 괴리(σ)
     micro_score: object = None,             # G3 — microstructure ±10
-    funding_rate: object = None,            # G4 — funding(contrarian, invert)
+    funding_rate: object = None,            # G4 — funding(contrarian, invert) — 절대 폴백
+    funding_pct: object = None,             # G4 — funding self-relative percentile(우선, 설계 §6)
     long_short_ratio: object = None,        # G4 — crowd LSR(contrarian, invert)
     basis_pct: object = None,               # G4 — perp-spot premium
     market_bias_score: object = None,       # G6 — market_bias.score [-100,100] (macro 합성)
@@ -138,7 +148,7 @@ def compute_market_state_score(
                _z_anchor(il - ish, _ICHI_REF) if (il or ish) else None],
         "G2": [_z_anchor(intraday_long_bonus, _INTRADAY_REF) if intraday_long_bonus is not None else None],
         "G3": [ob, _z_anchor(vwap_gap_in_sigma, _VWAP_SIGMA_REF), _z_anchor(micro_score, _MICRO_REF)],
-        "G4": [_z_anchor(funding_rate, _FUND_EXTREME, invert=True),
+        "G4": [_funding_z(funding_pct, funding_rate),   # percentile 우선, 절대 폴백(슬라이스 E-3)
                _z_anchor(lsr - 1.0, _LSR_REF, invert=True) if lsr is not None else None,
                _z_anchor(basis_pct, _BASIS_REF)],
         # G5 Options: producer 부재.

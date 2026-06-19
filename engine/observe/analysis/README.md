@@ -91,3 +91,12 @@ component 분해)·slice-E IC(per-engine 측정 IC)**.
 - **Codex S2×2 보완**: ①Hurst max_lag 적응(min(50,n//2)) — 기본 100은 200봉 요구라 live 100봉서 항상 None →
   ADX 단일축 fallback이던 것 실가동(2축 복원) ②NaN 캔들→adx nan finite 가드(JSONL NaN 오염 차단).
 - 슬라이스 E 잔여: basis+funding self-relative %ile·liq forward map·WS spot-perp CVD/OFI/microprice.
+
+### 2026-06-20 (슬라이스 E-3 — funding self-relative %ile)
+- **funding percentile**(설계 §6 "funding 절대임계 baseline-blind → LSR %ile 교훈 이식"). `binance_live_client.
+  get_funding_rate_percentile`(LSR %ile 동형, /fapi/v1/fundingRate 공개GET, funding 음수가능→v>0필터 없음)+
+  snapshot `funding_pct`(default ON 무토글)+market_state_score G4 `_funding_z`(percentile 우선: pct100=crowded
+  long→약세 -1 / pct0→강세 +1 / pct50=0, 없으면 절대 funding_rate 폴백). basis_pct 는 이미 G4 배선(슬라이스 C).
+- Codex S0/S1=0. S2(history 캐시=공유 scan TTL — LSR 선례와 동일, 운영 universe 요청량 한도내; per-key
+  long-TTL=LSR+funding 공통 후속) accept. S3 보완: malformed fundingRate 누락 row skip(0 분포오염 차단).
+- 슬라이스 E 잔여: liq forward map(OI×leverage)·WS spot-perp CVD/OFI/microprice.

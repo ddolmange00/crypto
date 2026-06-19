@@ -454,6 +454,45 @@ class BinanceLiveClient:
         below = sum(1 for h in hist if h <= current)
         return round(100.0 * below / len(hist), 1)
 
+    def get_funding_rate_percentile(
+        self, symbol: str, current: Optional[float], limit: int = 90,
+    ) -> Optional[float]:
+        """현재 funding 이 *해당 심볼 자신의* 최근 분포에서 몇 percentile(0~100)인지 (슬라이스 E-3).
+
+        절대 임계(EXTREME 0.3%/8h)는 심볼·레짐 blind(LSR 과 동일 한계, 설계 §6). funding 은 8h마다
+        realized → limit=90 ≈ 최근 30일 분포. self-relative percentile = '자기 분포 대비 진짜 극단'.
+        공개 무키 GET(/fapi/v1/fundingRate) — 정책 허용(마켓데이터 읽기). fail-soft: non-list/malformed
+        → None/skip(scan path 예외전파 차단, LSR percentile 과 동형). funding 은 음수 가능 → v>0 필터 없음.
+        표본<30 또는 current 비유한 → None. 반환: current 이하 표본 비율×100(높을수록 자기-극단 양funding=crowded long).
+        """
+        if current is None or not math.isfinite(current):
+            return None
+        key = f"funding_hist:{symbol}:{limit}"
+        cached = self._get_cache(key)
+        if cached is not None:
+            hist = cached
+        else:
+            raw = self._get(f"/fapi/v1/fundingRate?symbol={symbol}&limit={limit}")
+            if not isinstance(raw, list):
+                return None
+            hist = []
+            for r in raw:
+                # fundingRate 누락/빈값은 *skip*(0 으로 안 넣음 — funding 은 v>0 필터 없어 0 이 분포 오염, Codex S3).
+                raw_fr = r.get("fundingRate") if isinstance(r, dict) else None
+                if raw_fr in (None, ""):
+                    continue
+                try:
+                    v = float(raw_fr)
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(v):
+                    hist.append(v)
+            self._set_cache(key, hist)
+        if len(hist) < 30:
+            return None
+        below = sum(1 for h in hist if h <= current)
+        return round(100.0 * below / len(hist), 1)
+
     def get_top_trader_long_short_ratio(
         self, symbol: str, period: str = "5m"
     ) -> Optional[float]:
