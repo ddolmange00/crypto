@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Mapping, Optional, Tuple
 
 from engine.observe.analysis.events import EventRiskReport, score_crypto_event_risk
 from engine.observe.analysis.ichimoku import compute_ichimoku, ichimoku_score_bonus
 from engine.observe.analysis.intraday_pattern import compute_intraday_score
+from engine.observe.analysis.market_state_score import (
+    MarketStateResult,
+    compute_market_state_score,
+)
 from engine.observe.analysis.ma_alignment import compute_ma_alignment
 from engine.observe.analysis.market_bias import MarketBiasReport, evaluate_market_bias
 from engine.observe.analysis.multi_timeframe import MultiTimeframeReport, analyze_multi_timeframe
@@ -39,6 +43,16 @@ class CryptoAnalysisReport:
     # 비방향 *안전* 하드블록(volatility·event_risk·stand_down·tier1 event). block_long/short 의 안전
     # 성분 = bypass 불가(§16 B5 direction_block.has_safety_block SSOT). 기존 구성자 호환 위해 default False.
     hard_block: bool = False
+    # ── 슬라이스 C (2026-06-20) — OBSERVE-ONLY 6 직교그룹 시장상태 Score (market_state_score.py) ──
+    # 추가 진단 필드(전부 default). 라이브 .score/block_*/verdict/sizing 미소비(AUC>0.55 게이트, 설계 §9④).
+    # market_conviction ≠ learning_loop conviction(engine_profile, 슬라이스 D) — 별개 진단.
+    market_state_score: float = 0.0           # ∈[-1,1] sign=방향 |·|=강도
+    market_group_scores: Mapping[str, float] = field(default_factory=dict)  # present 그룹만
+    market_conviction: float = 0.0            # |Score|·√BR_eff·IC₀ (진단)
+    market_br_eff: float = 0.0
+    market_n_active: int = 0
+    market_rho_bar: float = 0.0
+    market_coverage: float = 0.0              # present_groups / 6
 
     def to_dict(self) -> dict:
         return {
@@ -61,6 +75,14 @@ class CryptoAnalysisReport:
             "block_short": self.block_short,
             "hard_block": self.hard_block,
             "reasons": list(self.reasons),
+            # 슬라이스 C observe(additive — 기존 key 불변, forward-IC 수집용). 라이브 게이트는 .score 만 소비.
+            "market_state_score": self.market_state_score,
+            "market_group_scores": dict(self.market_group_scores),
+            "market_conviction": self.market_conviction,
+            "market_br_eff": self.market_br_eff,
+            "market_n_active": self.market_n_active,
+            "market_rho_bar": self.market_rho_bar,
+            "market_coverage": self.market_coverage,
         }
 
 
@@ -68,6 +90,34 @@ class CryptoAnalysisReport:
 # _regime_direction_soft_enabled / _log_regime_direction_block 전부 삭제. regime 은 더 이상 방향을
 # 차단하지 않는다(소프트 컨텍스트=점수가중만, confluence.py:173-174 weighted_score). 방향은 setup
 # (지지존=롱·저항존=숏)이 결정(meta-labeling). hard/soft 토글(CRYPTO_REGIME_DIRECTION_SOFT) 폐기.
+
+
+def _safe_market_state(snapshot, multi_timeframe, market_bias, orderbook, loc) -> MarketStateResult:
+    """compute_market_state_score 방어적 호출 (슬라이스 C, observe).
+
+    조건부 정의 local(ichi_long_bonus·_gap_in_sigma·ms_score·intraday)을 loc(=locals()) 에서 안전 추출.
+    어떤 예외도 라이브 .score 빌더를 안 깨게 try/except → safe-default 폴백(코드버그만; 데이터 결측은 None-safe).
+    """
+    try:
+        intraday = loc.get("intraday")
+        return compute_market_state_score(
+            mtf_weighted_score=getattr(multi_timeframe, "weighted_score", None),
+            ichi_long_bonus=loc.get("ichi_long_bonus", 0) or 0,
+            ichi_short_bonus=loc.get("ichi_short_bonus", 0) or 0,
+            intraday_long_bonus=getattr(intraday, "score_long_bonus", None) if intraday is not None else None,
+            orderbook_signal=getattr(orderbook, "signal", None),
+            vwap_gap_in_sigma=loc.get("_gap_in_sigma"),
+            micro_score=loc.get("ms_score"),
+            funding_rate=getattr(snapshot, "funding_rate", None),
+            long_short_ratio=getattr(snapshot, "long_short_ratio", None),
+            basis_pct=getattr(snapshot, "basis_pct", None),
+            market_bias_score=getattr(market_bias, "score", None),
+        )
+    except Exception:  # noqa: BLE001 — observe 진단이 라이브 .score 를 절대 안 깨게(코드버그 safe-default)
+        logging.getLogger(__name__).error(
+            "market_state_score CODE BUG — observe field safe-default", exc_info=False
+        )
+        return MarketStateResult()   # fresh(공유 singleton mutable hazard 회피, Codex S2)
 
 
 def analyze_snapshot(snapshot: object) -> CryptoAnalysisReport:
@@ -354,6 +404,9 @@ def analyze_snapshot(snapshot: object) -> CryptoAnalysisReport:
     else:
         verdict = "AVOID"
 
+    # ── 슬라이스 C — OBSERVE-ONLY 6그룹 시장상태 Score (라이브 .score 불변, 방어적: 코드버그도 .score 안 깸) ──
+    _ms = _safe_market_state(snapshot, multi_timeframe, market_bias, orderbook, locals())
+
     return CryptoAnalysisReport(
         symbol=symbol,
         multi_timeframe=multi_timeframe,
@@ -369,6 +422,13 @@ def analyze_snapshot(snapshot: object) -> CryptoAnalysisReport:
         block_short=block_short,
         reasons=tuple(all_reasons),
         hard_block=hard_block,   # §16 B5: 안전 하드블록 노출(tier1 event 포함 — has_safety_block SSOT)
+        market_state_score=_ms.score,
+        market_group_scores=_ms.group_scores,
+        market_conviction=_ms.conviction,
+        market_br_eff=_ms.br_eff,
+        market_n_active=_ms.n_active,
+        market_rho_bar=_ms.rho_bar,
+        market_coverage=_ms.coverage,
     )
 
 

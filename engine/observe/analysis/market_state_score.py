@@ -1,0 +1,169 @@
+"""engine/observe/analysis/market_state_score.py — 6 직교그룹 시장상태 Score (순수, observe-only).
+
+시장분석(Observe) A→A' 슬라이스 C. 설계 SSOT = MARKET_ANALYSIS_OBSERVE_REDESIGN.md §2.2·§3.
+박사패널(퀀트+contract, 2026-06-20) 압박검증 합의.
+
+## 왜 (D1 결함)
+`confluence.analyze_snapshot` 의 라이브 `.score` 는 **수동 가산상수**(50 + multi_tf×12 + market_bias×0.35
++ orderbook±12 + ichimoku + vwap±15) = 설계 D1(임의 스케일 합산 → 큰 숫자 지배). 본 모듈은 같은 sub-신호를
+**정규화 → 6 직교그룹 → 그룹내 denoise / 그룹간 등가중(honest-cap) → |Score|·√BR_eff·shrunk_IC** 로 *옳게*
+합쳐 신규 observe 필드로 emit. **라이브 .score 는 불변**(20+ 시그널엔진이 .score→grade→leverage 로 소비 —
+AUC>0.55 검정 전까지 enforce 금지, 설계 §9④).
+
+## 도리 정합
+- **observe-only**: 어떤 소비자도 본 필드를 안 읽음(.score/block_*/sizing 무관). codex 확인 권장(결합 구조).
+- **market_conviction ≠ learning_loop conviction**: 본 conviction 은 *시장상태 진단*. engine_profile.
+  compute_conviction(슬라이스 D, learning_loop)와 별개 — 혼동·배선 금지.
+- per-snapshot(rolling 버퍼 없음) → **threshold-anchor 정규화**(rolling-z 는 후행 = signal_normalize 버퍼 필요).
+- 수치 = 문헌/규약 prior(0-A, IC-reweightable) — 각 ref 에 confidence 주석.
+- OI(open interest)는 **방향 부호 미정**(standalone) → 직관 부호 박지 않음(0-A) → 본 슬라이스 Score 제외(후행 IC).
+- market_bias.score(G6)는 macro+liquidity+vol 합성(부분 G4 이중계산) → 통째 G6 매핑(후행 component 분해, §1a).
+  ⚠️ **알려진 한계(Codex S2)**: market_bias 의 liquidity 부분이 funding/OI 라 G4 와 *부분 중복* → 같은 funding 이
+  G4·G6 양쪽 firing 으로 잡혀 **br_eff·coverage·n_active 진단이 약간 부풀려짐**(score 는 평균이라 희석=무해).
+  근본 해결 = slice-C2(market_bias.component_reports 를 G4/G6 로 분해). observe 단계라 accept, forward-IC 는
+  score 기준이라 breadth 인플레는 측정 본질에 무영향.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional
+
+from engine.observe.analysis.effective_breadth import br_eff, conviction as _conviction
+
+# ── 정규화 ref prior (문헌/규약 — forward-IC 보정 대상, 동결 아님) ────────────────────────────────
+_MTF_REF = 3.0          # established: multi_timeframe.weighted_score ∈ [-3,3]
+_ICHI_REF = 6.0         # weak_shadow_tune: ichimoku 단측 최대 bonus ~6
+_FUND_EXTREME = 0.003   # established: CRYPTO_EXTREME_FUNDING_THRESHOLD(0.3%/8h)
+_LSR_REF = 1.0          # weak_shadow_tune: crowd LSR 1.0=중립, ±1.0=극단(심볼별 baseline 상이→후행 percentile)
+_BASIS_REF = 0.001      # weak_shadow_tune: perp-spot 0.1% premium 앵커
+_MICRO_REF = 10.0       # established: micro_score ±10 cap
+_INTRADAY_REF = 3.0     # weak_shadow_tune: intraday session bonus 폭(약 IC, time-of-day)
+_VWAP_SIGMA_REF = 2.0   # established 형태: gap 2σ → z=1.0
+_MACRO_REF = 50.0       # weak_shadow_tune: market_bias.score ∈ [-100,100], 50=의미임계(2·50=100→z=1.0)
+
+_IC_PRIOR = 0.03        # 측정 전 등가중 prior(1/N). effective_breadth 동형.
+_RHO_INTRA_GROUP = 0.8  # 단일그룹 firing = 상관(보수).
+_RHO_CROSS_GROUP = 0.1  # ≥2 직교그룹 firing = ~직교.
+_N_GROUPS = 6           # G1~G6 (coverage 분모)
+
+# orderbook enum → signed [-1,1] (threshold-anchor: base=0.5, strong=1.0)
+_ORDERBOOK_MAP: Dict[str, float] = {
+    "strong_buy": 1.0, "buy": 0.5, "neutral": 0.0, "sell": -0.6, "strong_sell": -1.0,
+}
+
+
+def _finite(v: object) -> Optional[float]:
+    """float 변환 + None/NaN/inf → None(결측)."""
+    if v is None:
+        return None
+    try:
+        f = float(v)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _clamp_signed(v: float) -> float:
+    return max(-1.0, min(1.0, v))
+
+
+def _z_anchor(x: object, ref: float, *, invert: bool = False) -> Optional[float]:
+    """threshold-anchor signed: x=ref→±0.5, x=2·ref→±1.0, clip[-1,1]. None/NaN→None.
+    invert=True: 부호 반전(군중 극단=contrarian)."""
+    f = _finite(x)
+    if f is None or ref <= 0:
+        return None
+    z = _clamp_signed(f / (2.0 * ref))
+    return -z if invert else z
+
+
+def _group_mean(zs: List[Optional[float]]) -> Optional[float]:
+    """그룹내 denoise: present 신호 등가중 평균(IC₀ 동일→가중 상쇄). 전부 결측→None."""
+    present = [z for z in zs if z is not None and math.isfinite(z)]
+    if not present:
+        return None
+    return _clamp_signed(sum(present) / len(present))
+
+
+def _same_sign(z: float, s: float) -> bool:
+    return (z > 0 and s > 0) or (z < 0 and s < 0)
+
+
+@dataclass(frozen=True)
+class MarketStateResult:
+    """6그룹 결합 결과 (observe). 라이브 .score 와 별개 척도(∈[-1,1], 혼동 방지)."""
+    score: float = 0.0                  # ∈[-1,1] sign=방향 |·|=강도
+    group_scores: Dict[str, float] = field(default_factory=dict)  # present 그룹만 {"G1":..}
+    conviction: float = 0.0             # |Score|·√BR_eff·IC₀ (진단 — learning_loop conviction 아님)
+    br_eff: float = 0.0
+    n_active: int = 0
+    rho_bar: float = 0.0
+    coverage: float = 0.0               # present_groups / 6
+
+
+def compute_market_state_score(
+    *,
+    mtf_weighted_score: object = None,      # G1 — multi_timeframe.weighted_score [-3,3]
+    ichi_long_bonus: object = 0,            # G1 — ichimoku 롱 bonus
+    ichi_short_bonus: object = 0,           # G1 — ichimoku 숏 bonus
+    intraday_long_bonus: object = None,     # G2 — intraday session(약)
+    orderbook_signal: object = None,        # G3 — orderbook enum
+    vwap_gap_in_sigma: object = None,       # G3 — VWAP 괴리(σ)
+    micro_score: object = None,             # G3 — microstructure ±10
+    funding_rate: object = None,            # G4 — funding(contrarian, invert)
+    long_short_ratio: object = None,        # G4 — crowd LSR(contrarian, invert)
+    basis_pct: object = None,               # G4 — perp-spot premium
+    market_bias_score: object = None,       # G6 — market_bias.score [-100,100] (macro 합성)
+) -> MarketStateResult:
+    """sub-신호 primitive → 6그룹 시장상태 Score (순수, 부작용 0, 전 인자 None-safe).
+
+    G2 약함(intraday만)·G5 부재(옵션 producer 없음)·OI 제외(부호 미정) → honest-cap 흡수(coverage 보통 ~4-5/6).
+    라이브 .score 미변경.
+    """
+    il = _finite(ichi_long_bonus) or 0.0
+    ish = _finite(ichi_short_bonus) or 0.0
+    lsr = _finite(long_short_ratio)
+    ob = _ORDERBOOK_MAP.get(str(orderbook_signal or "").lower()) if orderbook_signal is not None else None
+
+    by_group: Dict[str, List[Optional[float]]] = {
+        "G1": [_z_anchor(mtf_weighted_score, _MTF_REF),
+               _z_anchor(il - ish, _ICHI_REF) if (il or ish) else None],
+        "G2": [_z_anchor(intraday_long_bonus, _INTRADAY_REF) if intraday_long_bonus is not None else None],
+        "G3": [ob, _z_anchor(vwap_gap_in_sigma, _VWAP_SIGMA_REF), _z_anchor(micro_score, _MICRO_REF)],
+        "G4": [_z_anchor(funding_rate, _FUND_EXTREME, invert=True),
+               _z_anchor(lsr - 1.0, _LSR_REF, invert=True) if lsr is not None else None,
+               _z_anchor(basis_pct, _BASIS_REF)],
+        # G5 Options: producer 부재.
+        "G6": [_z_anchor(market_bias_score, _MACRO_REF)],
+    }
+    group_means = {g: _group_mean(zs) for g, zs in by_group.items()}
+    present = {g: m for g, m in group_means.items() if m is not None}
+    if not present:
+        return MarketStateResult()   # fresh(공유 singleton mutable hazard 회피, Codex S2)
+    score = _clamp_signed(sum(present.values()) / len(present))
+    coverage = len(present) / _N_GROUPS
+
+    if abs(score) < 1e-9:
+        return MarketStateResult(score=0.0, group_scores={g: round(m, 4) for g, m in present.items()},
+                                 coverage=coverage)
+
+    all_z = [z for zs in by_group.values() for z in zs if z is not None and math.isfinite(z)]
+    n_active = sum(1 for z in all_z if _same_sign(z, score))
+    groups_firing = sum(
+        1 for zs in by_group.values()
+        if any(z is not None and math.isfinite(z) and _same_sign(z, score) for z in zs)
+    )
+    rho_bar = _RHO_CROSS_GROUP if groups_firing >= 2 else _RHO_INTRA_GROUP
+    return MarketStateResult(
+        score=score,
+        group_scores={g: round(m, 4) for g, m in present.items()},
+        conviction=_conviction(abs(score), n_active, rho_bar, _IC_PRIOR),
+        br_eff=br_eff(n_active, rho_bar),
+        n_active=n_active,
+        rho_bar=rho_bar,
+        coverage=coverage,
+    )
+
+
+__all__ = ["MarketStateResult", "compute_market_state_score"]

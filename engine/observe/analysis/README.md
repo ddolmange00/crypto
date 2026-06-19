@@ -30,7 +30,7 @@ raw 신호 계산은 유지, **결합 아키텍처 교체**: 정규화(winsor±3
 family-confluence `√N_eff`. 방향은 setup 소유(지지롱/저항숏), regime/MTF/BTC = 소프트 prior(veto 금지).
 척추수학 = `BR_eff = N/(1+(N−1)ρ̄)`(Buckle 2004) — 4-패널 전부 수렴.
 
-**빌드 순서**: A(✅)→B(✅)→**C(confluence 6그룹 Score, codex_required, 다음)**→D(conviction 교체, learning_loop)→
+**빌드 순서**: A(✅)→B(✅)→C(✅ market_state_score 6그룹 observe)→**D(conviction 교체, learning_loop, 다음)**→
 E(BTC anchor 배선·ADX-Hurst trend-range·basis+funding%ile·liq forward map·WS spot-perp CVD/OFI/microprice).
 
 ## 4. 목표
@@ -44,6 +44,7 @@ E(BTC anchor 배선·ADX-Hurst trend-range·basis+funding%ile·liq forward map·
 |---|---|---|---|
 | 토대 `effective_breadth.py`(BR_eff/N_eff/shrunk_ic/conviction) | 06-19 | 22 PASS, codex_optional(순수) | 2df1295 |
 | 슬라이스 A: `cross_engine_confluence` 카운트→√N_eff | 06-19 | 회귀 PASS, observe | 2df1295 |
+| 슬라이스 C: `market_state_score.py` 6직교그룹 Score(observe, 라이브 .score 불변) | 06-20 | 5397 PASS, Claude+Codex(S2×3 적발→보완) | (커밋중) |
 | 슬라이스 B: `zone_score` ZoneStrength 가중합(§4.1) | 06-19 | 108 PASS, Claude+**Codex 독립검수**(S2 적발→보완) | 808138c |
 
 ## 6. 자료조사·아이디어 (running log — 새 파일 금지, 여기 날짜로 누적)
@@ -54,3 +55,13 @@ E(BTC anchor 배선·ADX-Hurst trend-range·basis+funding%ile·liq forward map·
 - **MI-013 GEX(딜러 감마)** — G5 옵션 차원 업그레이드(max-pain→GEX, 크립토=Deribit OI). routing=Phase defer 슬라이스 E(G5).
 - **MI-014 overfit 검증법**(PBO/walk-forward/deflated-Sharpe) — forward-IC/OOS 도리 형식화. routing=⑦ 학습 defer.
 - zone-strength 박사패널 교정: noisy-OR 볼륨족·s_approach 분리 주입·width 강도서 제외·honest-cap·절대floor+분위 grade.
+
+### 2026-06-20
+- **슬라이스 C 박사패널(퀀트+contract)**: confluence `.score` 가산상수(D1) → 6그룹 Score `market_state_score.py`.
+  핵심 결정: ①라이브 `.score` 는 20+ 엔진이 grade→leverage 로 소비 → **observe 신규필드로 emit, .score 불변**
+  (AUC>0.55 전까지 enforce 금지) ②6그룹 매핑: G1=mtf/ichi · G3=orderbook/vwap/micro · G4=funding/LSR/basis(OI
+  부호미정 제외) · G6=market_bias(macro 합성) · G2 약함(intraday)·G5 부재 → honest-cap(coverage ~4-5/6)
+  ③per-snapshot라 threshold-anchor 정규화(rolling-z 후행 = signal_normalize 버퍼).
+- **Codex 독립검수 S2×3 보완**: ①safe-default singleton→fresh(mutable hazard) ②to_dict 직렬화 추가(forward-IC
+  수집 필수) ③G4↔G6 funding 부분중복→breadth 인플레 명시(score 무해, slice-C2 component 분해).
+- 후행: market_bias.component_reports 분해(slice-C2)·rolling-z 버퍼(signal_normalize)·G5 옵션(GEX, MI-013).
