@@ -159,7 +159,7 @@ clean cut = 다른 bot.py 함수 미호출 + bot_state/engine 만 의존.
 |---|---|---|---|---|
 | 1 | `bot_valuation.py` | 가격/valuation 6종 | zero | ✅ 55e31e8 |
 | 2 | `bot_status.py` | _build_pnl_summary·_build_status_message | zero(valuation 의존) | ✅ b84551c |
-| 3 | `bot_commands_leaf.py` | 무호출 handler 13종 | zero | ⬜ |
+| 3 | `bot_commands_leaf.py` | 무호출 handler 13종 | zero | ✅ (Tier3) |
 | 4 | `bot_commands_status.py` + `bot_background_admin.py` | start/status handler + admin loop 5 | zero | ⬜ |
 | 5 | `bot_scan_helpers.py` + `bot_scan.py` | scan helper 20 + scan core(1240줄) | medium | ⬜ |
 | 6 | `bot_commands_scan.py` | handle_scan | zero | ⬜ |
