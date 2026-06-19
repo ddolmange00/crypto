@@ -149,7 +149,7 @@ engine/thesis/            ← P3 신설 완료
 | **P5** ✅ | **A** P6기반 | scenario_queue·scenario_fire → `engine/scenario/` 합류(types 와 한집, 시나리오 상태머신 일원화) | 구조정리 | 중 | **완료 9fd0f6f** — pytest exit0·Codex xhigh S0/S1=0 |
 | **P6** ✅ | **B** 영향적음 | tier1_dispatcher(이벤트 발주 오케스트레이터) signal→execution 이동. ⚠️디텍터 3종은 signal 생산자라 잔류(원안 "tier1_* 전부 이동" 교정) | 구조정리 | 중 | **완료 8c0e284** — Codex xhigh S0/S1=0 |
 | **P7** | **C** 마지막 | risk→execution **의존 역전**(event_position_reducer) — **청산 경로 변경 = 유일한 High Risk** | **기능수정** | **높음** | **Codex 선검증 필수** |
-| **P8** | **B** 언제든 | 거대파일 split: bot.py main()→bot_init.py, dashboard_state 3114줄, common/__init__ 허브 | 구조정리 | 낮음 | behavior-preserving |
+| **P8** 진행중 | **B** 언제든 | 거대파일 split. **P8a ✅** dashboard fetcher 추출(0a689c9, Codex S0/S1/S2=0, 3114→3013줄). 남음: bot.py(5419줄, 라이브 진입점=map-first). common/__init__=이미 분리됨 | 구조정리 | 낮음 | behavior-preserving + Codex |
 
 각 단계: ① RED parity test → ② 이동 + re-export wrapper(호출부 무변경) → ③ pytest 회귀 0 → ④ safety_invariant_check → ⑤ codex_required 면 Codex/deep-review.
 
@@ -183,5 +183,6 @@ engine/market_context/
 - **완료**: P4(우선도 A, Manage 소유권 정렬) — `engine/manage/` 신설, position_monitor/style/persona/pyramiding/adopter/trail·exit 12종 이동, `engine/execution/*` legacy wrapper, production import 이동, 전체 pytest exit 0, Codex S0/S1=0.
 - **완료**: P5(우선도 A, Scenario 상태머신 일원화) — commit `9fd0f6f`. `scenario_queue`(676줄 상태머신)·`scenario_fire`(123줄 발화 어댑터) → `engine/scenario/` 이동, `engine/execution/*` legacy wrapper, `pipeline.py` import 를 engine.scenario.* 동일패키지로 마이그레이션(execution 역참조 제거), 안전핀 경로 갱신. 상태/저널 경로 불변(parents[2]=루트), 전체 pytest exit 0, Codex xhigh S0/S1=0.
 - **완료**: P6(우선도 B, Tier1 디스패처 소유권 정렬) — commit `8c0e284`. `tier1_dispatcher`(Executor 호출 오케스트레이터) signal→execution 이동, signal wrapper, stale docstring·안전핀 갱신. **디텍터 3종(funding_cliff·liquidation_reentry·obi_extreme)은 TradeSignal 생산자라 signal 잔류**(원안 "tier1_* 전부 이동" → 조사 후 디스패처만 이동으로 교정). 0-ARCH 위반(signal→executor 직접호출) 해소. 전체 pytest exit 0, Codex xhigh S0/S1=0.
-- **다음**: P7(risk→execution 의존역전, **기능수정·High Risk·별도승인·Codex 선검증**) → P8(거대파일 split).
+- **진행중**: P8(거대파일 split). **P8a ✅** commit `0a689c9` — dashboard fetcher → crypto_dashboard_fetch.py(테스트 네임스페이스 결합까지 정합 갱신), 전체 pytest exit 0, Codex xhigh S0/S1/S2=0. 증거 `pipeline/results/session_20260619_p8_filesplit.md`. 남음: bot.py(5419줄, 라이브 진입점=map-first 후 신중 분리).
+- **다음**: P7(risk→execution 의존역전, **기능수정·High Risk·별도승인·Codex 선검증**).
 - 실거래 차단·킬스위치·S0/S1 게이트 불변. P7(기능수정)은 P1~P6 완료 후 별도 승인·Codex 선검증.
