@@ -215,3 +215,169 @@ def test_proximity_in_observe_dict():
     d = zs.compute_zone_features(_zone(center=100.0), vol_ref=1000.0, ctx=ctx).as_observe_dict()
     for k in ("zf_vp_proximity", "zf_vwap_proximity", "zf_ema_proximity"):
         assert k in d and 0.0 <= d[k] <= 1.0
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# S3 (slice B) — ZoneStrength 결합 (§4.1, 박사패널 교정 반영)
+# ══════════════════════════════════════════════════════════════════════════════
+from engine.analysis.zone_score import (  # noqa: E402
+    ZoneFeatures, ZoneStrength, compute_zone_strength, grade_zones, _noisy_or,
+)
+
+
+def _feat(**kw) -> ZoneFeatures:
+    base = dict(tf="1h", pivot_prominence=0.5, retest=0.75, volume_at_level=0.6,
+                family_diversity=0.4, recency=0.8, width_precision=0.5,
+                vp_proximity=None, vwap_proximity=None, ema_proximity=None)
+    base.update(kw)
+    return ZoneFeatures(**base)
+
+
+# ── noisy-OR (볼륨족 결합) ──────────────────────────────────────────────────
+def test_noisy_or_combines_present():
+    # 1-(1-.6)(1-.5)=1-.2=.8
+    assert _noisy_or(0.6, 0.5) == 0.8
+    assert _noisy_or(0.6, None) == 0.6     # 1개만 present
+    assert _noisy_or(None, None) is None    # 전부 결측
+    assert _noisy_or(0.0, 0.0) == 0.0
+
+
+# ── honest-cap (결측 볼륨이 약 feature 승격 안 함) ────────────────────────────
+def test_missing_volume_honest_cap_not_renorm():
+    """볼륨 결측(vol_at_level·vp 둘 다 None) → q_base 는 full Σw 로 나눠 ≤0.65 (재정규화 승격 차단)."""
+    full = compute_zone_strength(_feat(volume_at_level=0.9, retest=1.0, pivot_prominence=1.0, recency=1.0))
+    novol = compute_zone_strength(_feat(volume_at_level=None, vp_proximity=None,
+                                        retest=1.0, pivot_prominence=1.0, recency=1.0))
+    # 볼륨 빠지면 0.35 가중 손실 → q_base 최대 0.65 (재정규화면 1.0 이 됐을 것)
+    assert novol.q_base <= 0.65 + 1e-9
+    assert novol.coverage == 0.65         # (0.25+0.20+0.20)/1.0
+    assert full.coverage == 1.0
+    assert novol.q_base < full.q_base      # 결측이 점수를 정직하게 깎음(승격 아님)
+
+
+def test_full_coverage_when_all_present():
+    z = compute_zone_strength(_feat())
+    assert z.coverage == 1.0
+
+
+# ── confluence multiplier ────────────────────────────────────────────────────
+def test_confluence_multiplier_raises_strength():
+    no_conf = compute_zone_strength(_feat(family_diversity=0.0, vwap_proximity=None, ema_proximity=None))
+    hi_conf = compute_zone_strength(_feat(family_diversity=1.0, vwap_proximity=0.9, ema_proximity=0.8))
+    assert hi_conf.s_conf > no_conf.s_conf
+    assert hi_conf.strength > no_conf.strength    # 곱셈 magnet
+
+
+def test_family_confluence_sqrt_neff_rewards_distinct_families():
+    one = compute_zone_strength(_feat(family_diversity=0.8, vwap_proximity=None, ema_proximity=None))
+    three = compute_zone_strength(_feat(family_diversity=0.8, vwap_proximity=0.8, ema_proximity=0.8))
+    # 3 직교 family → √N_eff 더 큼 → family_confluence 더 큼
+    assert three.family_confluence > one.family_confluence
+
+
+# ── approach_mod / mtf 주입 (클램프·가드) ────────────────────────────────────
+def test_approach_mod_clamped():
+    base = compute_zone_strength(_feat()).strength
+    panic = compute_zone_strength(_feat(), approach_mod=-0.20).strength
+    orderly = compute_zone_strength(_feat(), approach_mod=0.15).strength
+    assert panic < base < orderly
+    # 클램프: ±0.5 초과 입력도 [0.5,1.5] mult 안에서만
+    extreme = compute_zone_strength(_feat(), approach_mod=10.0).strength
+    assert extreme == compute_zone_strength(_feat(), approach_mod=0.5).strength
+
+
+def test_mtf_mult_guard():
+    base = compute_zone_strength(_feat()).strength
+    assert compute_zone_strength(_feat(), mtf_zone_mult=0.0).strength == base   # ≤0 → 1.0
+    assert compute_zone_strength(_feat(), mtf_zone_mult=float("nan")).strength == base
+    assert compute_zone_strength(_feat(), mtf_zone_mult=1.5).strength > base
+
+
+def test_strength_nan_safe():
+    z = compute_zone_strength(_feat(), approach_mod=float("nan"), mtf_zone_mult=float("inf"))
+    assert math.isfinite(z.strength)
+
+
+# ── 절대 floor ───────────────────────────────────────────────────────────────
+def test_floor_fails_on_zero_touch():
+    from engine.analysis.zone_score import _TOUCH_CURVE
+    z = compute_zone_strength(_feat(retest=_TOUCH_CURVE[0]))   # touch=0
+    assert z.floor_ok is False
+
+
+def test_floor_fails_on_micro_prominence():
+    assert compute_zone_strength(_feat(pivot_prominence=0.05)).floor_ok is False   # micro-pivot 노이즈
+
+
+def test_floor_passes_when_volume_missing_but_coverage_ok():
+    # 볼륨만 결측(coverage 0.65 ≥ 0.5) + touch/prom 충분 → floor 통과(볼륨 결측만으론 floor 실패 아님)
+    ok = compute_zone_strength(_feat(volume_at_level=None, vp_proximity=None))
+    assert ok.coverage == 0.65 and ok.floor_ok is True
+
+
+def test_floor_fails_when_coverage_below_threshold():
+    # coverage<0.5 강제(볼륨 가중 0.6 → 결측 시 coverage 0.4) → floor 실패
+    w = {"s_vol": 0.6, "retest": 0.2, "pivot_prominence": 0.1, "recency": 0.1}
+    z = compute_zone_strength(_feat(volume_at_level=None, vp_proximity=None), weights=w)
+    assert z.coverage < 0.5 and z.floor_ok is False
+
+
+# ── grade 하이브리드 ─────────────────────────────────────────────────────────
+def test_grade_tiny_population_neutral_B():
+    zs_list = [compute_zone_strength(_feat()) for _ in range(3)]
+    assert grade_zones(zs_list) == ["B", "B", "B"]
+    assert grade_zones([]) == []
+
+
+def test_grade_floor_fail_is_C():
+    # floor 실패(touch=0) zone 은 population 커도 'C'
+    from engine.analysis.zone_score import _TOUCH_CURVE
+    strong = [compute_zone_strength(_feat(family_diversity=1.0, vwap_proximity=0.9)) for _ in range(5)]
+    weak = compute_zone_strength(_feat(retest=_TOUCH_CURVE[0]))   # floor fail
+    grades = grade_zones(strong + [weak])
+    assert grades[-1] == "C"
+
+
+def test_grade_no_fake_S_on_weak_scan():
+    """약한 scan(전부 strength<0.5) → 분위 top10% 라도 'S' 안 나옴(절대 하한)."""
+    weak_zones = [compute_zone_strength(_feat(pivot_prominence=0.2, retest=0.45, recency=0.3,
+                                              volume_at_level=0.1, family_diversity=0.0))
+                  for _ in range(10)]
+    grades = grade_zones(weak_zones)
+    assert "S" not in grades          # 절대 strength<0.5 → 가짜 S 차단
+
+
+def test_grade_strong_population_has_S():
+    import random  # noqa: F401 — 결정적: strength 다양화로 분위 형성
+    zones = []
+    for i in range(10):
+        fd = i / 10.0
+        zones.append(compute_zone_strength(_feat(family_diversity=fd, vwap_proximity=0.9,
+                                                 ema_proximity=0.9, volume_at_level=0.9,
+                                                 retest=1.0, pivot_prominence=1.0, recency=1.0)))
+    grades = grade_zones(zones)
+    assert "S" in grades and "A" in grades    # 강한 population 은 S/A 분화
+
+
+# ── 2-pass 보완(Codex S2/S3) ─────────────────────────────────────────────────
+def test_grade_tiny_population_floor_fail_stays_C():
+    """Codex S2: n<4 라도 floor-fail 은 'B' 승격 금지 → 'C' (floor-fail→C 불변식)."""
+    from engine.analysis.zone_score import _TOUCH_CURVE
+    zs_list = [compute_zone_strength(_feat(retest=_TOUCH_CURVE[0])) for _ in range(3)]  # touch=0 floor-fail
+    assert grade_zones(zs_list) == ["C", "C", "C"]
+    # 혼합: 통과 1 + 실패 2
+    mixed = [compute_zone_strength(_feat()),
+             compute_zone_strength(_feat(retest=_TOUCH_CURVE[0])),
+             compute_zone_strength(_feat(pivot_prominence=0.05))]
+    assert grade_zones(mixed) == ["B", "C", "C"]
+
+
+def test_negative_weights_coverage_stays_bounded():
+    """Codex S3: 음수/비유한 가중 → coverage [0,1] 밖 안 나감(비음수 강제)."""
+    w = {"s_vol": -1.0, "retest": 1.0, "pivot_prominence": 1.0, "recency": 1.0}
+    z = compute_zone_strength(_feat(volume_at_level=None, vp_proximity=None), weights=w)
+    assert 0.0 <= z.coverage <= 1.0
+    assert 0.0 <= z.q_base <= 1.0
+    w2 = {"s_vol": float("nan"), "retest": 1.0, "pivot_prominence": 1.0, "recency": 1.0}
+    z2 = compute_zone_strength(_feat(), weights=w2)
+    assert 0.0 <= z2.coverage <= 1.0 and math.isfinite(z2.strength)

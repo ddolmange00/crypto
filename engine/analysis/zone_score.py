@@ -25,8 +25,9 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
+from engine.analysis.effective_breadth import br_eff_from_groups
 from engine.analysis.sr_levels import GradedZone
 
 
@@ -272,4 +273,188 @@ def compute_zone_features(
     )
 
 
-__all__ = ["ZoneFeatures", "ZoneScoreContext", "compute_zone_features"]
+# ══════════════════════════════════════════════════════════════════════════════════════════════
+# S3 (slice B, 2026-06-19) — ZoneStrength 결합 (§4.1, MARKET_ANALYSIS_OBSERVE_REDESIGN.md §4.1)
+# ══════════════════════════════════════════════════════════════════════════════════════════════
+# 박사패널(퀀트+TA, 2026-06-19) 압박검증 교정 반영:
+#   ① s_vol = volume_at_level ⊕ vp_proximity noisy-OR (1 볼륨족 — 이중카운트 차단, §4.3)
+#   ② s_approach = 분리 주입 modifier(approach_character.py 별도 모듈 — fired-entry signal, 레이어위반 방지)
+#   ③ width_precision = 강도에서 제외(실행 좌표 정밀도 관심사 — 강한 broad HVN shelf 벌점 방지)
+#   ④ 결측 볼륨 = honest-cap(full Σw 로 나눔 — present-mass 재정규화가 약 feature 승격하던 것 차단) + coverage
+#   ⑤ grade = 절대 floor + 분위 하이브리드(약한 scan 의 least-bad 가짜 S 차단)
+#   ⑥ mtf_zone_mult = 주입 placeholder(1.0) — cross-TF same-price matcher 부재 → 다음 슬라이스 defer
+# 도리 정합: 가중치=문헌 prior(0-A, IC-reweightable named dict)·observe-only(사이징 미연결, AUC>0.55 전까지)·
+# retest 역U 보존(§4.1 log 아님)·volume_at_POC 없음→vol_ref(median bar vol) 사용(GradedZone 미보유).
+
+# 결합 prior 가중(established 형태=승법 anchor×가법 base / weak_shadow_tune 계수 — IC 로 교체, 동결 아님).
+_BASE_PRIOR_WEIGHTS: Dict[str, float] = {
+    "s_vol": 0.35,              # 볼륨족(touch-bar vol ⊕ VP proximity) — 단일 최대(Auction Market Theory)
+    "retest": 0.25,            # touch 역U(코드 보존)
+    "pivot_prominence": 0.20,  # swing 규모
+    "recency": 0.20,           # age 감쇠
+}  # Σ=1.0. width_precision 제외(실행 관심사)·s_approach 제외(주입 modifier).
+
+_CONF_FAMILY_WEIGHTS: Dict[str, float] = {  # §4.3 family prior(multiplier 입력 — present family 만)
+    "struct": 0.50,   # family_diversity(source 다양성)
+    "value": 0.30,    # vwap_proximity(기관 평단 동적 S/R)
+    "dyn": 0.20,      # ema_proximity(EMA 동적 S/R)
+}
+
+_ZS_APPROACH_CLAMP = 0.5          # approach_mod 경계(±) → hold mult [0.5,1.5] (§4.4)
+_ZS_GRADE_MIN_POPULATION = 4      # 이하 = 분위 무의미 → 중립 'B'(false precision 차단)
+_ZS_FLOOR_COVERAGE = 0.5          # 절대floor: 데이터 coverage 하한
+_ZS_FLOOR_PROM = 0.10             # 절대floor: micro-pivot 노이즈 배제(prominence 정규화값)
+_ZS_S_GRADE_ABS_MIN = 0.50        # 'S' 절대 하한(약한 scan 가짜 S 차단)
+
+
+def _finite_or(v: object, default: float = 0.0) -> float:
+    """float 변환 + NaN/inf → default."""
+    try:
+        f = float(v)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    return f if math.isfinite(f) else default
+
+
+def _noisy_or(*vals: Optional[float]) -> Optional[float]:
+    """noisy-OR `1 − Π(1−q)` over present(non-None) 값. 같은 족 상관 증거 결합(가산 이중카운트 아님).
+    전부 None → None(결측). 1개만 present → 그 값."""
+    present = [_clamp01(v) for v in vals if v is not None]
+    if not present:
+        return None
+    prod = 1.0
+    for q in present:
+        prod *= (1.0 - q)
+    return _clamp01(1.0 - prod)
+
+
+@dataclass(frozen=True)
+class ZoneStrength:
+    """ZoneFeatures → 단일 강도 점수(§4.1). observe-only(사이징/게이팅 미연결).
+
+    strength = Q_base · (1+s_conf) · mtf_zone_mult · (1+approach_mod)  (전부 승법 magnet).
+    grade 는 population 분위라 grade_zones() 가 별도 산출(단일 zone 분위 불가).
+    """
+    strength: float            # 연속 강도(≥0)
+    q_base: float              # 가법 base [0,1] (honest-capped)
+    s_conf: float              # confluence multiplier 입력 [0,1]
+    coverage: float            # Σw_present/Σw_all (볼륨 결측 시 <1 = 데이터 불완전 신호)
+    family_confluence: float   # s_conf·√N_eff 진단(직교 family 수 보상, §4.3)
+    floor_ok: bool             # 절대floor 통과(touch≥1 ∧ prom≥micro ∧ coverage≥thr)
+
+    def as_observe_dict(self) -> Dict[str, float]:
+        return {
+            "zs_strength": self.strength, "zs_q_base": self.q_base, "zs_s_conf": self.s_conf,
+            "zs_coverage": self.coverage, "zs_family_confluence": self.family_confluence,
+            "zs_floor_ok": 1.0 if self.floor_ok else 0.0,
+        }
+
+
+def compute_zone_strength(
+    features: ZoneFeatures,
+    *,
+    approach_mod: float = 0.0,
+    mtf_zone_mult: float = 1.0,
+    weights: Optional[Dict[str, float]] = None,
+) -> ZoneStrength:
+    """ZoneFeatures → ZoneStrength (§4.1 승법 결합, observe-only). 순수 함수.
+
+    approach_mod = §4.4 hold/break(주입; +0.15 orderly / −0.20 panic / 0). [−0.5,0.5] 클램프.
+    mtf_zone_mult = §4.2 cross-TF magnet(주입; slice B 미산출 → 1.0). 비유한/≤0 → 1.0.
+    weights = base prior(None=_BASE_PRIOR_WEIGHTS). S3 IC 단계가 ic_weight(shrunk_ic) 로 교체.
+    """
+    w = weights or _BASE_PRIOR_WEIGHTS
+    # ① s_vol = 볼륨족 noisy-OR(touch-bar 거래량 ⊕ VP proximity) — 이중카운트 차단
+    s_vol = _noisy_or(features.volume_at_level, features.vp_proximity)
+    base_feats: Dict[str, Optional[float]] = {
+        "s_vol": s_vol,
+        "retest": features.retest,
+        "pivot_prominence": features.pivot_prominence,
+        "recency": features.recency,
+    }
+    # ④ honest-cap: 결측은 full Σw 로 나눔(present-mass 재정규화 금지 — 약 feature 승격 차단).
+    # 가중치는 비음수 강제(IC-reweight 확장점 — 음수/비유한 가중이 coverage 를 [0,1] 밖으로 내던 것 차단, Codex S3).
+    def _wt(k: str) -> float:
+        return max(0.0, _finite_or(w.get(k, 0.0), 0.0))
+    total_w = sum(_wt(k) for k in base_feats)
+    present_w = sum(_wt(k) for k, v in base_feats.items() if v is not None)
+    q_base = 0.0
+    if total_w > 0:
+        acc = sum(_wt(k) * _clamp01(v) for k, v in base_feats.items() if v is not None)
+        q_base = _clamp01(acc / total_w)
+    coverage = present_w / total_w if total_w > 0 else 0.0
+
+    # s_conf: family 별 q, 가중평균(present family 만). vp 는 s_vol 로 갔으므로 value=vwap, dyn=ema.
+    fam_q: Dict[str, Optional[float]] = {
+        "struct": features.family_diversity,
+        "value": features.vwap_proximity,
+        "dyn": features.ema_proximity,
+    }
+    cw = _CONF_FAMILY_WEIGHTS
+    conf_w = sum(cw[k] for k, v in fam_q.items() if v is not None)
+    s_conf = 0.0
+    if conf_w > 0:
+        s_conf = _clamp01(
+            sum(cw[k] * _clamp01(v) for k, v in fam_q.items() if v is not None) / conf_w
+        )
+    n_fam = sum(1 for v in fam_q.values() if v is not None)
+    family_confluence = s_conf * math.sqrt(max(0.0, br_eff_from_groups(n_fam, n_fam)))
+
+    # 곱셈 magnet stack
+    mtf = _finite_or(mtf_zone_mult, 1.0)
+    if mtf <= 0:
+        mtf = 1.0
+    amod = max(-_ZS_APPROACH_CLAMP, min(_ZS_APPROACH_CLAMP, _finite_or(approach_mod, 0.0)))
+    strength = q_base * (1.0 + s_conf) * mtf * (1.0 + amod)
+
+    # ⑤ 절대 floor(분위 전 게이트)
+    floor_ok = (
+        features.retest > _TOUCH_CURVE[0]               # touch≥1 (touch=0 → 정확히 0.20)
+        and features.pivot_prominence >= _ZS_FLOOR_PROM  # micro-pivot 노이즈 배제
+        and coverage >= _ZS_FLOOR_COVERAGE               # 데이터 불완전(볼륨 결측 등) 배제
+    )
+    return ZoneStrength(
+        strength=max(0.0, strength), q_base=q_base, s_conf=s_conf,
+        coverage=coverage, family_confluence=family_confluence, floor_ok=floor_ok,
+    )
+
+
+def grade_zones(zones: Sequence[ZoneStrength]) -> List[str]:
+    """population 분위 + 절대 floor 하이브리드 등급(§4.1 grade=quantile + TA 절대floor 교정).
+
+    floor 실패 → 'C'(분위 무관). floor 통과분 내에서만 분위(least-bad 가짜 S 차단).
+    population < _ZS_GRADE_MIN_POPULATION → 중립 'B'(분위 무의미, false precision 차단).
+    'S' 는 분위 top10% ∧ 절대 strength≥_ZS_S_GRADE_ABS_MIN 둘 다(약한 scan 가짜 S 차단).
+    """
+    n = len(zones)
+    if n == 0:
+        return []
+    if n < _ZS_GRADE_MIN_POPULATION:
+        # 분위 무의미 → 중립. 단 floor-fail 은 'C' 유지(floor-fail→C 불변식 우선, Codex S2).
+        return ["B" if z.floor_ok else "C" for z in zones]
+    passers = [z.strength for z in zones if z.floor_ok]
+    n_pass = len(passers)
+    grades: List[str] = []
+    for z in zones:
+        if not z.floor_ok:
+            grades.append("C")
+            continue
+        if n_pass < _ZS_GRADE_MIN_POPULATION:
+            grades.append("B")   # floor 통과했으나 분위 표본 부족 → 중립
+            continue
+        p = sum(1 for s in passers if s <= z.strength) / n_pass
+        if p >= 0.90 and z.strength >= _ZS_S_GRADE_ABS_MIN:
+            grades.append("S")
+        elif p >= 0.70:
+            grades.append("A")
+        elif p >= 0.40:
+            grades.append("B")
+        else:
+            grades.append("C")
+    return grades
+
+
+__all__ = [
+    "ZoneFeatures", "ZoneScoreContext", "compute_zone_features",
+    "ZoneStrength", "compute_zone_strength", "grade_zones",
+]
