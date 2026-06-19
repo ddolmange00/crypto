@@ -17,12 +17,25 @@ positioning+flow+options 처럼 **다른 정보원** 3개 동의가 훨씬 강�
 
 등급(직교 그룹 수): 1=single, 2=B, 3=A, 4+=S. observe 측정용(차등 사이징은 후속 enforce).
 순수 함수 — 부작용 0. 등급→배수는 호출부(executor)가 enforce 시 결정.
+
+## A' 승격 (2026-06-19, MARKET_ANALYSIS_OBSERVE_REDESIGN.md §4.3)
+직교 그룹 *수*(raw count)는 그룹 간 잔여 상관(ρ_cross≈0.1)을 할인하지 않는다. A' 은 effective_breadth.
+n_eff_from_corr 로 **상관 할인된 유효 독립 그룹 수**(`effective_groups`)와 `IR=IC·√N` 스케일
+(`strength = √effective_groups`)을 *추가* 한다(observe — 하류 sizing 배수 후보). 기존 `grade`(정수
+그룹수 라벨, 해석가능)는 보존 = observe 기록 의미 안정. strength 가 enforce 시 차등사이징의 연속 입력.
 """
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Sequence, Tuple
+
+from engine.analysis.effective_breadth import n_eff_from_corr
+
+# 그룹 간 페어 상관 prior — 직교 정보소스라 낮음(문헌/설계 prior, effective_breadth._RHO_CROSS_GROUP 동형).
+# forward-IC 보정 대상(추측 아닌 연구합의값). 그룹 자체도 완전직교 아님 → N_eff 가 raw count 보다 약간 낮음.
+_GROUP_CROSS_RHO = 0.1
 
 # engine_name → 직교 정보원 그룹. 미등록 엔진은 "price"(가격파생, 보수적 동일그룹).
 _ENGINE_GROUP: Dict[str, str] = {
@@ -57,14 +70,30 @@ def _grade(n_groups: int) -> str:
     return _GRADE_BY_GROUPS.get(max(0, n_groups), "none")
 
 
+def _effective_groups(n_groups: int) -> float:
+    """상관 할인된 유효 독립 그룹 수 = n_eff_from_corr(대각1, 비대각 ρ_cross) (설계 §4.3 √N_eff 의 N).
+
+    n_groups 개 ~직교 소스의 잔여 상관(ρ_cross)을 할인. 직교(ρ=0)면 = n_groups, 상관↑면 < n_groups.
+    n_groups≤1 → float(n_groups). 예: 2→1.82, 3→2.50, 4→3.08 (ρ_cross=0.1).
+    """
+    n = max(0, int(n_groups))
+    if n <= 1:
+        return float(n)
+    corr = [[1.0 if i == j else _GROUP_CROSS_RHO for j in range(n)] for i in range(n)]
+    return n_eff_from_corr(corr)
+
+
 @dataclass(frozen=True)
 class CrossEngineConfluence:
     side: str                       # 지배 방향 ("long"/"short"/"none")
-    n_groups: int                   # 그 방향 직교 그룹 수(=신호 강도)
+    n_groups: int                   # 그 방향 직교 그룹 수(=raw count 라벨)
     n_engines: int                  # 그 방향 발화 엔진 수
-    grade: str                      # none/single/B/A/S
+    grade: str                      # none/single/B/A/S (정수 그룹수 라벨 — 해석가능, observe 안정)
     groups: Tuple[str, ...] = field(default_factory=tuple)
     engines: Tuple[str, ...] = field(default_factory=tuple)
+    # A' 승격(설계 §4.3): 상관 할인된 연속 강도 — 하류 차등사이징 입력 후보(observe).
+    effective_groups: float = 0.0   # n_eff_from_corr(그룹 상관행렬) — ρ_cross 할인된 유효 독립 그룹 수
+    strength: float = 0.0           # √effective_groups (IR=IC·√N 스케일). enforce 시 sizing 배수 연속입력
 
 
 def evaluate_cross_engine_confluence(candidates: Sequence[Any]) -> CrossEngineConfluence:
@@ -96,9 +125,11 @@ def evaluate_cross_engine_confluence(candidates: Sequence[Any]) -> CrossEngineCo
     groups = sorted(by_side_groups[dom])
     engines = sorted(set(by_side_engines[dom]))
     n_groups = len(groups)
+    eff_groups = _effective_groups(n_groups)
     return CrossEngineConfluence(
         side=dom, n_groups=n_groups, n_engines=len(engines), grade=_grade(n_groups),
         groups=tuple(groups), engines=tuple(engines),
+        effective_groups=eff_groups, strength=math.sqrt(max(0.0, eff_groups)),
     )
 
 

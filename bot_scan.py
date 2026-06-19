@@ -633,9 +633,11 @@ def _run_scan_once_impl() -> Optional[str]:
                 _cec = _eval_cec(candidates)
                 if _cec.n_groups >= 2:
                     logger.info(
-                        "cross_engine_confluence symbol=%s side=%s grade=%s groups=%d(%s) engines=%d(%s)",
+                        "cross_engine_confluence symbol=%s side=%s grade=%s groups=%d(%s) "
+                        "engines=%d(%s) eff_groups=%.3f strength=%.3f",
                         snapshot.symbol, _cec.side, _cec.grade, _cec.n_groups,
                         ",".join(_cec.groups), _cec.n_engines, ",".join(_cec.engines),
+                        _cec.effective_groups, _cec.strength,
                     )
                     # 내구 저널(전이 dedup) → 대시보드 카운트 + §3 enforce 근거.
                     from engine.review.a5_positioning_observe import journal_confluence as _jc
