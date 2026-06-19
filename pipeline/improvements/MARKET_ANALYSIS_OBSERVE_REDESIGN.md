@@ -71,7 +71,7 @@
 | **G2 Momentum/MeanRev** | 모멘텀·과매수/매도 | RSI, Stoch, BB extension, reversal-candle | 라이브 |
 | **G3 Volume/Flow** | 매수/매도 압력 | VWAP, taker flow, **perp CVD**(+spot CVD=빈칸), OFI, OBI/microprice(빈칸) | 부분 |
 | **G4 Positioning/Derivs** | 포지셔닝·레버리지 | funding, OI change, LSR(crowd+top), liquidations(heuristic) | 부분 |
-| **G5 Options** | 옵션 자석 | max-pain pin, gamma, put/call | 부분 |
+| **G5 Options** | 옵션 자석 | max-pain pin, gamma, put/call · **GEX(딜러 감마, MI-013 후보)** | 부분 |
 | **G6 Macro/Cross-asset** | 거시·BTC beta | NDX/SPX/VIX/DXY, **BTC multi-TF anchor**(btc_multitf_state 계산만) | designed-unwired |
 
 > ⚠️ **시장구조 패널 collinearity 경고(중요)**: G3 안의 OFI·microprice·OBI·liq-sweep 은 **상호 고상관 단기 book-pressure** → 순진 합산하면 같은 압력을 3중카운트. *그룹内 denoise* 가 이걸 자동 처리.
