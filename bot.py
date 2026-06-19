@@ -187,7 +187,7 @@ from bot_scan_helpers import (  # noqa: E402
     _build_entry_mark_prices,
 )
 # [P8 2026-06-19 Tier5b] scan core 는 bot_scan 로 추출(_scan_loop·handle_scan 가 재노출 경유 호출).
-from bot_scan import _run_scan_once, _run_scan_once_impl  # noqa: E402
+from bot_scan import _run_scan_once, _run_scan_once_impl, handle_scan  # noqa: E402
 
 
 def _build_monitor_atr_by_symbol(
@@ -768,15 +768,6 @@ def handle_ai_status(_msg: dict) -> str:
     lines.append("<i>   AI Native 액션은 보유 중 포지션의 SL/TP/추매 결정 — 별개 레이어.</i>")
 
     return "\n".join(lines)
-
-
-def handle_scan(_msg: dict) -> str:
-    """수동으로 즉시 스캔 실행."""
-    # IMP-349: try_lock — 데몬 스캔과 겹치면 중복 전체 스캔 대신 안내(메인 스레드 블로킹 방지).
-    result = _run_scan_once(try_lock=True)
-    if result is None:
-        return "🔍 스캔 완료 — 조건 충족 시그널 없음 (또는 진행 중인 스캔과 중복되어 skip)"
-    return f"✅ 스캔 완료\n{result}"
 
 
 def handle_positions(_msg: dict) -> str:
