@@ -78,6 +78,12 @@ def _z_anchor(x: object, ref: float, *, invert: bool = False) -> Optional[float]
     return -z if invert else z
 
 
+def _btc_anchor_z(v: object) -> Optional[float]:
+    """BTC trend_confidence 는 이미 [-1,1] signed → ref 스케일 없이 clamp만. None/NaN→None."""
+    f = _finite(v)
+    return None if f is None else _clamp_signed(f)
+
+
 def _group_mean(zs: List[Optional[float]]) -> Optional[float]:
     """그룹내 denoise: present 신호 등가중 평균(IC₀ 동일→가중 상쇄). 전부 결측→None."""
     present = [z for z in zs if z is not None and math.isfinite(z)]
@@ -115,6 +121,7 @@ def compute_market_state_score(
     long_short_ratio: object = None,        # G4 — crowd LSR(contrarian, invert)
     basis_pct: object = None,               # G4 — perp-spot premium
     market_bias_score: object = None,       # G6 — market_bias.score [-100,100] (macro 합성)
+    btc_trend_confidence: object = None,    # G6 — BTC 다중TF anchor [-1,1] (cross-asset; 알트만, BTC 자신 제외)
 ) -> MarketStateResult:
     """sub-신호 primitive → 6그룹 시장상태 Score (순수, 부작용 0, 전 인자 None-safe).
 
@@ -135,7 +142,8 @@ def compute_market_state_score(
                _z_anchor(lsr - 1.0, _LSR_REF, invert=True) if lsr is not None else None,
                _z_anchor(basis_pct, _BASIS_REF)],
         # G5 Options: producer 부재.
-        "G6": [_z_anchor(market_bias_score, _MACRO_REF)],
+        # G6 Macro/Cross-asset: market_bias(macro 합성) + BTC anchor(다중TF, 이미 [-1,1] signed → 직접 clamp).
+        "G6": [_z_anchor(market_bias_score, _MACRO_REF), _btc_anchor_z(btc_trend_confidence)],
     }
     group_means = {g: _group_mean(zs) for g, zs in by_group.items()}
     present = {g: m for g, m in group_means.items() if m is not None}

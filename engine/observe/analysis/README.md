@@ -19,7 +19,7 @@
 | `zone_scenario.py` | zone → 진입 좌표(entry/SL/TP) | 🟢 라이브 |
 | `approach_character.py` | 접근 성격(orderly/panic → hold/break) | 🟢 observe |
 | `entry_quality.py` | expected_net_R(first-passage) | 🟢 observe |
-| `btc_multitf_state.py`·`btc_dominance.py` | BTC 다중TF anchor (G6) | 🟡 계산만(미배선) |
+| `btc_multitf_state.py`·`btc_dominance.py` | BTC 다중TF anchor (G6) | 🟢 G6 배선(슬라이스 E, 알트만·BTC 자기제외) |
 | `regime입력`(→ engine/observe/regime) | 레짐 verdict (소프트 prior) | 🟡 observe |
 | `cvd_imbalance·order_flow·orderbook·vwap·volume_profile·positioning` | G3 flow / G4 포지셔닝 신호 | 🟢 라이브(일부) |
 | `indicators·technical·ma_alignment·multi_timeframe·vol_state·divergence·fibonacci·ichimoku·elliott·hurst` | 지표·G1/G2 | 🟢 라이브 |
@@ -76,3 +76,10 @@ component 분해)·slice-E IC(per-engine 측정 IC)**.
 - **Codex S2 보완**: ①IC₀ 상수 제거(conviction [0,2.45] 보존 → attribution tier 0.6/1.0/1.5·thesis confidence
   degenerate 방지) ②malformed strength safe-float(진입경로 crash 방지). per-engine 측정 IC = slice E.
 - 소비자(`confidence_calibration`)는 rank-based(AUC/spearman/quantile) → 스케일 무관, 안전.
+
+### 2026-06-20 (슬라이스 E-1 — BTC anchor)
+- **BTC 다중TF anchor를 market_state_score G6(cross-asset) 배선**(설계 §6 "가장 싸고 high-value"). `BtcMultiTFState.
+  trend_confidence ∈ [-1,1]`(이미 signed → clamp만, ref 스케일 불요). G6 = [market_bias_z, btc_anchor_z]. **BTCUSDT
+  자기제외**(자신 trend=G1 중복 → 알트만 cross-asset). 이미 snapshot 주입됨(bot_scan) — 빠진 건 G6 배선뿐(설계 stale 정정).
+- Codex S0/S1=0(S3: G6는 market_bias 항상-present라 coverage 포함 — slice-C nuance). symbol guard `.strip().upper()` 방어.
+- 슬라이스 E 잔여: ADX-Hurst trend-range(`regime_classifier`)·basis+funding%ile·liq forward map·WS spot-perp CVD/OFI.

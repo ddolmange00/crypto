@@ -143,3 +143,26 @@ def test_report_to_dict_emits_market_fields():
     for k in ("market_state_score", "market_group_scores", "market_conviction",
               "market_br_eff", "market_n_active", "market_rho_bar", "market_coverage"):
         assert k in fields
+
+
+# ── 슬라이스 E — BTC anchor (G6 cross-asset) ──────────────────────────────────
+def test_btc_anchor_in_g6_with_macro():
+    # market_bias(z 0.2) + btc(0.8) → G6 mean 0.5
+    r = f(market_bias_score=20, btc_trend_confidence=0.8)
+    assert r.group_scores["G6"] == pytest.approx(0.5, abs=1e-3)
+
+
+def test_btc_anchor_already_signed_clamped():
+    # trend_confidence 는 이미 [-1,1] → 그대로(clamp), ref 스케일 없음
+    assert f(btc_trend_confidence=-0.6).group_scores["G6"] == pytest.approx(-0.6)
+    assert f(btc_trend_confidence=99).group_scores["G6"] == pytest.approx(1.0)   # clamp
+
+
+def test_btc_anchor_none_g6_macro_only():
+    r = f(market_bias_score=20, btc_trend_confidence=None)
+    assert r.group_scores["G6"] == pytest.approx(0.2, abs=1e-3)   # market_bias 만
+
+
+def test_btc_anchor_nan_safe():
+    r = f(market_bias_score=20, btc_trend_confidence=float("nan"))
+    assert r.group_scores["G6"] == pytest.approx(0.2, abs=1e-3)   # NaN btc 결측 → macro 만

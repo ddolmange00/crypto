@@ -100,6 +100,11 @@ def _safe_market_state(snapshot, multi_timeframe, market_bias, orderbook, loc) -
     """
     try:
         intraday = loc.get("intraday")
+        # G6 BTC anchor(cross-asset, 슬라이스 E): BTCUSDT 자신은 trend_confidence 가 G1 과 중복 → 제외(None).
+        _sym = str(getattr(snapshot, "symbol", "") or "").strip().upper()
+        _btc_state = getattr(snapshot, "btc_multitf_state", None)
+        _btc_tc = (getattr(_btc_state, "trend_confidence", None)
+                   if (_btc_state is not None and _sym != "BTCUSDT") else None)
         return compute_market_state_score(
             mtf_weighted_score=getattr(multi_timeframe, "weighted_score", None),
             ichi_long_bonus=loc.get("ichi_long_bonus", 0) or 0,
@@ -112,6 +117,7 @@ def _safe_market_state(snapshot, multi_timeframe, market_bias, orderbook, loc) -
             long_short_ratio=getattr(snapshot, "long_short_ratio", None),
             basis_pct=getattr(snapshot, "basis_pct", None),
             market_bias_score=getattr(market_bias, "score", None),
+            btc_trend_confidence=_btc_tc,
         )
     except Exception:  # noqa: BLE001 — observe 진단이 라이브 .score 를 절대 안 깨게(코드버그 safe-default)
         logging.getLogger(__name__).error(
