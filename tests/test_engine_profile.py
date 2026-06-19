@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import pytest
+
 from engine.decide.signal.engine_profile import (
     EngineProfile,
     build_entry_decision,
@@ -132,6 +134,7 @@ def test_weighted_condition_strength():
 # conviction (여러 근거 → 확신)
 # ─────────────────────────────────────────────────────────────────────────────
 def test_conviction_more_agreeing_bases_higher():
+    # 슬라이스 D: 같은 그룹이라도 근거 多 → br_eff↑ → conviction↑ (단조)
     one = [{"side": "long", "strength": 0.6}]
     three = [{"side": "long", "strength": 0.6}, {"side": "long", "strength": 0.5},
              {"side": "long", "strength": 0.7}]
@@ -139,19 +142,51 @@ def test_conviction_more_agreeing_bases_higher():
 
 
 def test_conviction_excludes_opposite_side():
+    # short 근거 제외 → long-only 와 동일(값 자체는 새 공식 |Score|·√BR_eff·IC₀)
     bases = [{"side": "long", "strength": 0.6}, {"side": "short", "strength": 0.9}]
-    assert compute_conviction(bases, "long") == 0.6  # short 근거 제외
+    long_only = [{"side": "long", "strength": 0.6}]
+    assert compute_conviction(bases, "long") == compute_conviction(long_only, "long")
 
 
-def test_conviction_independence_weighting():
-    """독립 근거(다른 TF)가 중복 근거(같은 TF)보다 확신↑."""
-    same_tf = [{"side": "long", "strength": 0.6, "tf": "scalp"},
-               {"side": "long", "strength": 0.5, "tf": "scalp"}]   # 0.6 + 0.5×0.5 = 0.85
-    diff_tf = [{"side": "long", "strength": 0.6, "tf": "scalp"},
-               {"side": "long", "strength": 0.5, "tf": "swing"}]   # 0.6 + 0.5 = 1.10
-    assert compute_conviction(same_tf, "long") == 0.85
-    assert compute_conviction(diff_tf, "long") == 1.10
-    assert compute_conviction(diff_tf, "long") > compute_conviction(same_tf, "long")
+def test_conviction_cross_group_beats_same_group():
+    """슬라이스 D 핵심(D4): 교차 직교그룹 합의 > 같은-소스 중복 (√BR_eff). 같은 strength."""
+    # 직교 3그룹(positioning/flow/options)
+    cross = [{"side": "long", "engine": "CrowdFade", "strength": 0.6},
+             {"side": "long", "engine": "SpotPerpCVD", "strength": 0.6},
+             {"side": "long", "engine": "MaxPainPin", "strength": 0.6}]
+    # 같은 price 그룹 3개
+    same = [{"side": "long", "engine": "MTFConfluenceSwing", "strength": 0.6},
+            {"side": "long", "engine": "TrendPullback", "strength": 0.6},
+            {"side": "long", "engine": "BreakdownSignal", "strength": 0.6}]
+    assert compute_conviction(cross, "long") > compute_conviction(same, "long")
+
+
+def test_conviction_empty_and_single():
+    assert compute_conviction([], "long") == 0.0
+    assert compute_conviction([{"side": "short", "strength": 0.9}], "long") == 0.0
+    # 단일 근거 = strength·√1 (IC₀ 생략, 슬라이스 D 보완)
+    single = compute_conviction([{"side": "long", "strength": 0.6}], "long")
+    assert single == pytest.approx(0.6)
+
+
+def test_conviction_profile_verified_hygiene():
+    """generic(profile_verified=False) strength 는 집계 제외 — 단 verified 0이면 fallback."""
+    # verified True 만 사용 (False 제외)
+    mixed = [{"side": "long", "engine": "CrowdFade", "strength": 0.8, "profile_verified": True},
+             {"side": "long", "engine": "X", "strength": 0.5, "profile_verified": False}]
+    v_only = [{"side": "long", "engine": "CrowdFade", "strength": 0.8, "profile_verified": True}]
+    assert compute_conviction(mixed, "long") == compute_conviction(v_only, "long")
+    # verified 0 → fallback(전부, 0.0 으로 drop 방지)
+    unv = [{"side": "long", "engine": "X", "strength": 0.5, "profile_verified": False}]
+    assert compute_conviction(unv, "long") > 0.0
+
+
+def test_conviction_nan_strength_filtered():
+    bases = [{"side": "long", "strength": float("nan")},
+             {"side": "long", "strength": 0.6}]
+    c = compute_conviction(bases, "long")
+    import math as _m
+    assert _m.isfinite(c) and c == pytest.approx(0.6)   # NaN 제외, 0.6 만
 
 
 # ─────────────────────────────────────────────────────────────────────────────

@@ -16,12 +16,16 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
+import statistics
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from engine.observe.analysis.cross_engine_confluence import _group_of
+from engine.observe.analysis.effective_breadth import br_eff_from_groups
 from engine.observe.analysis.indicators import adx
 from engine.observe.analysis.technical import rsi, trend_direction_from_candles
 from engine.time_utils import iso_now_kst
@@ -1085,27 +1089,55 @@ def _build_decision_context(
     return ctx
 
 
-_INDEP_DECAY = 0.5  # 같은 TF 중복 근거 할인율 (독립 근거가 더 가치)
+def _safe_strength(v: object) -> Optional[float]:
+    """strength → finite float 또는 None(malformed/NaN/inf). 진입경로 crash 방지(Codex S3)."""
+    try:
+        f = float(v if v is not None else 0.0)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
 
 
 def compute_conviction(bases: List[dict], chosen_side: str) -> float:
-    """chosen side 에 동의한 근거들의 *독립성 가중* 강도 합 = 확신도.
+    """A' conviction = |Score|·√BR_eff (effective-breadth 인식 — D4 fix, AUC 0.49 치료).
 
-    개수만이 아니라 (a) 강도 가중 (b) **독립성 가중**: 같은 TF 의 중복 근거는 할인
-    (decay^rank), 서로 다른 TF(독립) 근거는 가산. 독립적·강한 근거가 많을수록 확신↑.
-    tf 미상 basis 는 독립 취급(할인 없음).
+    슬라이스 D (2026-06-20). 설계 SSOT = MARKET_ANALYSIS_OBSERVE_REDESIGN.md §3.4 + effective_breadth.
+    구식(strength 단순합 + same-TF decay)은 상관 신호(같은 정보원)를 이중카운트해 net-R 무변별
+    (AUC 0.49, project_conviction_uninformative). A' 은:
+      (a) 동의 근거를 **직교 정보원 그룹**(`_group_of`, NOT tf)으로 묶고 그룹내 중복은 mean 으로
+          denoise(=같은-소스 redundancy 무보상),
+      (b) |Score| = mean(group_means) ∈ [0,1] (그룹수 무관 — breadth 는 √BR_eff 만 운반, 이중카운트 차단),
+      (c) `br_eff_from_groups(n_active, n_groups)` 로 교차-소스 합의를 √BR_eff 보상.
+    스케일 = `|Score|·√BR_eff` ∈ [0, ~√6≈2.45] (구식 strength-합 [0,2.4]과 동대역 → attribution tier·
+    thesis confidence 등 기존 소비자 호환). 설계 §3.4 의 ·mean_shrunk_IC 는 **per-engine 측정 IC** 라
+    forward 데이터 필요 → **slice E 로 연기**(현재 IC₀ 상수는 rank-invariant 라 곱하면 스케일만 축소 →
+    attribution 절대tier degenerate, Codex S2 → 생략). slice E 에서 mean(shrunk_ic per engine) 로 가산.
+    **증거품질 위생**: profile_verified=False(generic 0.5 strength=노이즈)는 집계 제외 — 단 verified 가
+    0이면 fallback(전부)해 미프로파일 엔진 thesis 가 통째 0.0 으로 drop(consumer 가 ≤0 버림)되는 것 방지
+    (feedback_learning_panel_hygiene). conviction→sizing 은 OFF 유지(관측-안전).
     """
     cs = (chosen_side or "").lower()
-    agree = [b for b in bases if str(b.get("side", "")).lower() == cs]
+    agree: List[dict] = []
+    for b in bases:
+        if str(b.get("side", "")).lower() != cs:
+            continue
+        s = _safe_strength(b.get("strength"))   # malformed(문자열 등)·NaN → None(제외, 진입경로 crash 방지)
+        if s is None:
+            continue
+        agree.append({"engine": b.get("engine"), "strength": s,
+                      "profile_verified": bool(b.get("profile_verified"))})
+    if not agree:
+        return 0.0
+    verified = [b for b in agree if b["profile_verified"]]
+    used = verified if verified else agree   # verified 0 → fallback(전부, drop 방지)
+
     groups: Dict[str, List[float]] = {}
-    for i, b in enumerate(agree):
-        tf = b.get("tf") or f"_indep_{i}"   # tf 없으면 각자 독립 그룹
-        groups.setdefault(str(tf), []).append(float(b.get("strength", 0.0) or 0.0))
-    total = 0.0
-    for strengths in groups.values():
-        for rank, s in enumerate(sorted(strengths, reverse=True)):
-            total += s * (_INDEP_DECAY ** rank)
-    return round(total, 4)
+    for b in used:
+        groups.setdefault(_group_of(b["engine"]), []).append(b["strength"])
+    group_means = [statistics.fmean(s) for s in groups.values()]   # 그룹내 denoise
+    score_abs = statistics.fmean(group_means)                      # |Score| ∈[0,1], 그룹수 무관
+    br = br_eff_from_groups(len(used), len(groups))                # 상관 할인 후 독립 베팅 수
+    return round(score_abs * math.sqrt(max(0.0, br)), 4)
 
 
 def build_entry_decision(

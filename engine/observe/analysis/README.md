@@ -30,8 +30,9 @@ raw 신호 계산은 유지, **결합 아키텍처 교체**: 정규화(winsor±3
 family-confluence `√N_eff`. 방향은 setup 소유(지지롱/저항숏), regime/MTF/BTC = 소프트 prior(veto 금지).
 척추수학 = `BR_eff = N/(1+(N−1)ρ̄)`(Buckle 2004) — 4-패널 전부 수렴.
 
-**빌드 순서**: A(✅)→B(✅)→C(✅ market_state_score 6그룹 observe)→**D(conviction 교체, learning_loop, 다음)**→
-E(BTC anchor 배선·ADX-Hurst trend-range·basis+funding%ile·liq forward map·WS spot-perp CVD/OFI/microprice).
+**빌드 순서**: A(✅)→B(✅)→C(✅)→D(✅ compute_conviction √BR_eff, learning_loop)→**E(다음): BTC anchor 배선·
+ADX-Hurst trend-range·basis+funding%ile·liq forward map·WS spot-perp CVD/OFI/microprice + slice-C2(market_bias
+component 분해)·slice-E IC(per-engine 측정 IC)**.
 
 ## 4. 목표
 - conviction net-R 변별 AUC **>0.55**(현재 0.49) — D 완료 + forward cohort 후 검정.
@@ -44,7 +45,8 @@ E(BTC anchor 배선·ADX-Hurst trend-range·basis+funding%ile·liq forward map·
 |---|---|---|---|
 | 토대 `effective_breadth.py`(BR_eff/N_eff/shrunk_ic/conviction) | 06-19 | 22 PASS, codex_optional(순수) | 2df1295 |
 | 슬라이스 A: `cross_engine_confluence` 카운트→√N_eff | 06-19 | 회귀 PASS, observe | 2df1295 |
-| 슬라이스 C: `market_state_score.py` 6직교그룹 Score(observe, 라이브 .score 불변) | 06-20 | 5397 PASS, Claude+Codex(S2×3 적발→보완) | (커밋중) |
+| 슬라이스 C: `market_state_score.py` 6직교그룹 Score(observe, 라이브 .score 불변) | 06-20 | 5397 PASS, Claude+Codex(S2×3 적발→보완) | a072804 |
+| 슬라이스 D: `engine_profile.compute_conviction` strength합→\|Score\|·√BR_eff(learning_loop, D4 AUC0.49 치료) | 06-20 | 5400 PASS, 박사+Codex(S2×2 IC₀제거·safe-strength) | (커밋중) |
 | 슬라이스 B: `zone_score` ZoneStrength 가중합(§4.1) | 06-19 | 108 PASS, Claude+**Codex 독립검수**(S2 적발→보완) | 808138c |
 
 ## 6. 자료조사·아이디어 (running log — 새 파일 금지, 여기 날짜로 누적)
@@ -65,3 +67,12 @@ E(BTC anchor 배선·ADX-Hurst trend-range·basis+funding%ile·liq forward map·
 - **Codex 독립검수 S2×3 보완**: ①safe-default singleton→fresh(mutable hazard) ②to_dict 직렬화 추가(forward-IC
   수집 필수) ③G4↔G6 funding 부분중복→breadth 인플레 명시(score 무해, slice-C2 component 분해).
 - 후행: market_bias.component_reports 분해(slice-C2)·rolling-z 버퍼(signal_normalize)·G5 옵션(GEX, MI-013).
+
+### 2026-06-20 (슬라이스 D — conviction)
+- **`engine.decide.signal.engine_profile.compute_conviction` 교체**(learning_loop): 구식 strength합+same-TF
+  decay(AUC 0.49, 상관 이중카운트) → **직교 엔진그룹(`_group_of`) denoise + |Score|=mean(group_means) + √BR_eff**.
+  교차-소스 합의 보상, 같은-소스 중복 무보상(D4 fix). 박사패널: mean-of-group-means(sum 아님 — breadth 이중계산
+  차단)·profile_verified 위생(generic 0.5 제외, verified 0 fallback)·fresh-data 무오염(봇 OFF).
+- **Codex S2 보완**: ①IC₀ 상수 제거(conviction [0,2.45] 보존 → attribution tier 0.6/1.0/1.5·thesis confidence
+  degenerate 방지) ②malformed strength safe-float(진입경로 crash 방지). per-engine 측정 IC = slice E.
+- 소비자(`confidence_calibration`)는 rank-based(AUC/spearman/quantile) → 스케일 무관, 안전.

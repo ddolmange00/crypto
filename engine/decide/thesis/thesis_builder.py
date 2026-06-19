@@ -88,7 +88,10 @@ def _coords_valid(side: str, mark: float, sl: float, tp: float) -> bool:
 
 def _compute_confidence(conviction: float, eqs_grade: Optional[str]) -> float:
     """순위신호(veto 아님). conviction(carried, S2~) 우선, 없으면 EQS rank 폴백. 새 가중치 직관 아님
-    (rank-only 표시용 — is_valid 은 disqualifier 로만 판정하므로 무해)."""
+    (rank-only 표시용 — is_valid 은 disqualifier 로만 판정하므로 무해).
+    슬라이스 D(2026-06-20): compute_conviction = |Score|·√BR_eff ∈[0,~2.45](구식 strength-합 [0,2.4]과
+    동대역 — IC₀ 상수 생략으로 스케일 보존, Codex S2). 여기 min(1.0,·) clamp 는 구식과 동일하게 작동.
+    confidence 는 veto-free rank-only 표시(절대임계 veto 없음, D-conf)."""
     base = float(conviction) if conviction and conviction > 0 else _GRADE_RANK.get(eqs_grade or "", 0.5)
     return round(max(0.0, min(1.0, base)), 4)
 
