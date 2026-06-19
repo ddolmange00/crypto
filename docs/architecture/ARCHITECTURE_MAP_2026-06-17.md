@@ -147,7 +147,7 @@ engine/thesis/            ← P3 신설 완료
 | **P3** | **A** 완료(2026-06-17) | **`engine/thesis/` 신설** + thesis_builder·thesis_type → 이동(opinion·disqualifier 흡수). 동시에 signal/ 의 Risk 게이트(seq_quality·direction_block·regime_engine_gate·adaptive_grade) → `engine/risk/` 이동. 전부 re-export | 구조정리 | 중 | parity import test + 전체 pytest + Codex S0/S1=0 |
 | **P4** | **A** 완료(2026-06-18) | `engine/manage/` 신설 + execution/ 의 Manage 묶음(position_monitor + trail/exit 12종 + style/persona/pyramiding/adopter) → 이동, legacy wrapper 유지 | 구조정리 | 중 | parity import test + 전체 pytest + safety_invariant_check + Codex S0/S1=0 |
 | **P5** ✅ | **A** P6기반 | scenario_queue·scenario_fire → `engine/scenario/` 합류(types 와 한집, 시나리오 상태머신 일원화) | 구조정리 | 중 | **완료 9fd0f6f** — pytest exit0·Codex xhigh S0/S1=0 |
-| **P6** | **B** 영향적음 | tier1_*(이벤트 발주) signal→execution 이동 | 구조정리 | 중 | codex_required |
+| **P6** ✅ | **B** 영향적음 | tier1_dispatcher(이벤트 발주 오케스트레이터) signal→execution 이동. ⚠️디텍터 3종은 signal 생산자라 잔류(원안 "tier1_* 전부 이동" 교정) | 구조정리 | 중 | **완료 8c0e284** — Codex xhigh S0/S1=0 |
 | **P7** | **C** 마지막 | risk→execution **의존 역전**(event_position_reducer) — **청산 경로 변경 = 유일한 High Risk** | **기능수정** | **높음** | **Codex 선검증 필수** |
 | **P8** | **B** 언제든 | 거대파일 split: bot.py main()→bot_init.py, dashboard_state 3114줄, common/__init__ 허브 | 구조정리 | 낮음 | behavior-preserving |
 
@@ -182,5 +182,6 @@ engine/market_context/
 - **완료**: P3(우선도 A, Thesis/Risk-gate 소유권 정렬) — `engine/thesis/{thesis_builder,thesis_type}.py`, `engine/risk/{seq_quality,direction_block,regime_engine_gate,adaptive_grade}.py`, `engine/signal/*` legacy wrapper, production import 이동, 전체 pytest exit 0, Codex S0/S1=0.
 - **완료**: P4(우선도 A, Manage 소유권 정렬) — `engine/manage/` 신설, position_monitor/style/persona/pyramiding/adopter/trail·exit 12종 이동, `engine/execution/*` legacy wrapper, production import 이동, 전체 pytest exit 0, Codex S0/S1=0.
 - **완료**: P5(우선도 A, Scenario 상태머신 일원화) — commit `9fd0f6f`. `scenario_queue`(676줄 상태머신)·`scenario_fire`(123줄 발화 어댑터) → `engine/scenario/` 이동, `engine/execution/*` legacy wrapper, `pipeline.py` import 를 engine.scenario.* 동일패키지로 마이그레이션(execution 역참조 제거), 안전핀 경로 갱신. 상태/저널 경로 불변(parents[2]=루트), 전체 pytest exit 0, Codex xhigh S0/S1=0.
-- **다음**: P6(`tier1_*` 이벤트 발주 signal→execution) → P7(risk→execution 의존역전, 기능수정·High Risk) → P8(거대파일 split).
+- **완료**: P6(우선도 B, Tier1 디스패처 소유권 정렬) — commit `8c0e284`. `tier1_dispatcher`(Executor 호출 오케스트레이터) signal→execution 이동, signal wrapper, stale docstring·안전핀 갱신. **디텍터 3종(funding_cliff·liquidation_reentry·obi_extreme)은 TradeSignal 생산자라 signal 잔류**(원안 "tier1_* 전부 이동" → 조사 후 디스패처만 이동으로 교정). 0-ARCH 위반(signal→executor 직접호출) 해소. 전체 pytest exit 0, Codex xhigh S0/S1=0.
+- **다음**: P7(risk→execution 의존역전, **기능수정·High Risk·별도승인·Codex 선검증**) → P8(거대파일 split).
 - 실거래 차단·킬스위치·S0/S1 게이트 불변. P7(기능수정)은 P1~P6 완료 후 별도 승인·Codex 선검증.
