@@ -1260,11 +1260,13 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
             try:
                 from engine.risk.event_position_reducer import EventPositionReducer
                 from engine.scanner.event_calendar_client import EventCalendarClient
+                from engine.execution.event_reduce_executor import execute_position_reduce
                 # loop 1회 생성·재사용 — dedup(_reduced_events) 보존 (위 _event_reducer 주석 참조).
                 if _event_reducer is None:
                     _event_reducer = EventPositionReducer(
                         broker, EventCalendarClient(), risk_engine=risk_engine,
                         trade_logger=_state.trade_logger,  # R4-1: 청산 close 원장 기록
+                        reduce_executor=execute_position_reduce,  # P7: 실행은 Execution 층 위임
                     )
                 _reduce_results = _event_reducer.check_and_reduce(mark_prices)
                 for _rr in _reduce_results:

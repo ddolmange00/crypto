@@ -21,7 +21,15 @@ from engine.execution.base import (
     Position,
     PositionSide,
 )
-from engine.risk.event_position_reducer import EventPositionReducer, ReduceResult
+from engine.risk.event_position_reducer import EventPositionReducer as _EPR, ReduceResult
+from engine.execution.event_reduce_executor import execute_position_reduce
+
+
+def EventPositionReducer(*args, **kwargs):  # noqa: N802
+    """P7: 테스트 전용 shadow — 실행 executor(Execution 층) 자동 주입.
+    (프로덕션은 bot_loops 가 reduce_executor=execute_position_reduce 주입.)"""
+    kwargs.setdefault("reduce_executor", execute_position_reduce)
+    return _EPR(*args, **kwargs)
 
 
 # ── 헬퍼 ─────────────────────────────────────────────────────────────────────

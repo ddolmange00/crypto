@@ -102,12 +102,14 @@ class EventPositionReducer:
         None 이면 broker.submit_order 직접 호출(테스트/페이퍼 smoke 경로).
     """
 
-    def __init__(self, broker, event_calendar, risk_engine=None, trade_logger=None) -> None:
+    def __init__(self, broker, event_calendar, risk_engine=None, trade_logger=None, reduce_executor=None) -> None:
         self._broker = broker
         self._event_calendar = event_calendar
         self._risk_engine = risk_engine
         # R4-1: 청산 close 원장 기록용(누락 봉합). None 이면 기록 skip(기존 동작).
         self._trade_logger = trade_logger
+        # P7: 축소 *실행* executor(Execution 층) 주입 — risk→execution 역방향 import 제거.
+        self._reduce_executor = reduce_executor
         # dedup set: 축소 완료한 이벤트 key (event_key + YYYY-MM-DD)
         self._reduced_events: Set[str] = set()
 
@@ -200,7 +202,6 @@ class EventPositionReducer:
         minutes_to: float,
     ) -> ReduceResult:
         """단일 포지션 축소 실행."""
-        from engine.execution.base import OrderRequest, OrderSide, order_has_fill
 
         original_qty = getattr(pos, "quantity", 0.0)
         if original_qty <= 0:
@@ -230,101 +231,27 @@ class EventPositionReducer:
                 reduce_pct=0.0, success=False, reason="reduce_qty rounds to 0",
             )
 
-        pos_side = getattr(pos, "side", None)
-        # PositionSide(str, Enum): .value == "long" or "short"
-        pos_side_val = pos_side.value if hasattr(pos_side, "value") else str(pos_side).lower()
-        # 롱 포지션 축소 = SELL / 숏 포지션 축소 = BUY
-        if pos_side_val == "long":
-            close_side = OrderSide.SELL
-        else:
-            close_side = OrderSide.BUY
-
-        try:
-            req = OrderRequest(
-                symbol=symbol,
-                side=close_side,
-                quantity=reduce_qty,
-                reduce_only=True,
-                leverage=getattr(pos, "leverage", 1),
-                # exit attribution 전파 (position_monitor 청산과 정합).
-                signal_engine=getattr(pos, "signal_engine", "") or "",
-                trade_style=str(getattr(pos, "trade_style", "scalp") or "scalp"),
-            )
-            # 청산은 다른 exit 경로(position_monitor SL/TP·action_executor)와 동일하게
-            # risk gate 를 거친다(reduce_only 는 entry/leverage/loss/correlation 게이트
-            # 면제 — ALL_BLOCK·심볼·equity 만 적용). risk_engine 미주입 시 broker 직접.
-            if self._risk_engine is not None:
-                from engine.execution.risk_submit import submit_order_with_risk_gate
-                result = submit_order_with_risk_gate(
-                    self._broker, self._risk_engine, req, mark_price,
-                )
-            else:
-                result = self._broker.submit_order(req, mark_price)
-
-            success = order_has_fill(result)
-            if not success:
-                reason = getattr(result, "reason", None) or "broker rejected reduce order"
-                return ReduceResult(
-                    symbol=symbol, event_name=event_name,
-                    minutes_to_event=minutes_to,
-                    original_qty=original_qty, reduced_qty=0.0,
-                    remaining_qty=original_qty,
-                    reduce_pct=0.0, success=False, reason=reason,
-                )
-
-            # 실제 체결 수량 기준(부분체결 가능 — binance partial fill) reduced/remaining 산출.
-            fill = getattr(result, "fill", None)
-            filled_qty = float(getattr(fill, "quantity", reduce_qty) or reduce_qty)
-            filled_qty = min(filled_qty, original_qty)
-            remaining = max(0.0, original_qty - filled_qty)
-            effective_pct = (filled_qty / original_qty) if original_qty > 0 else 0.0
-
-            # 체결 실현손익을 risk_engine 일손익에 반영(position_monitor 청산과 정합).
-            realized = float(getattr(fill, "realized_pnl", 0.0) or 0.0)
-            if self._risk_engine is not None and realized != 0.0:
-                self._risk_engine.record_trade_result(realized)
-
-            # R4-1: 청산 close 원장 기록(누락 봉합) — build_learning_positions net-R cohort 에
-            # event-reduce 청산 반영. fill 가격/수수료 SSOT. fail-soft(헬퍼 내부). pair_id 자동매칭.
-            if self._trade_logger is not None:
-                from engine.execution.exit_accounting import log_position_exit, broker_mode
-                log_position_exit(
-                    self._trade_logger,
-                    symbol=symbol,
-                    direction="LONG" if pos_side_val == "long" else "SHORT",
-                    qty=filled_qty,
-                    price=float(getattr(fill, "price", mark_price) or mark_price),
-                    mode=broker_mode(self._broker),
-                    signal=getattr(pos, "signal_engine", "") or "",
-                    partial=(remaining > 0),
-                    fee=getattr(fill, "fee", None),
-                    slippage_bps=getattr(fill, "slippage_bps", None),
-                    exit_reason=f"EVENT_REDUCE:{event_name}",
-                    leverage=getattr(pos, "leverage", None),
-                    trade_style=str(getattr(pos, "trade_style", "scalp") or "scalp"),
-                )
-
-            logger.info(
-                "[event_reducer] %s %s reduced %.4f→%.4f (%.0f%%) for %s",
-                symbol, pos_side, original_qty, remaining,
-                effective_pct * 100, event_name,
-            )
-            return ReduceResult(
-                symbol=symbol, event_name=event_name,
-                minutes_to_event=minutes_to,
-                original_qty=original_qty, reduced_qty=filled_qty,
-                remaining_qty=remaining,
-                reduce_pct=effective_pct, success=True, reason="",
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[event_reducer] %s reduce failed: %s", symbol, exc)
+        if self._reduce_executor is None:
             return ReduceResult(
                 symbol=symbol, event_name=event_name,
                 minutes_to_event=minutes_to,
                 original_qty=original_qty, reduced_qty=0.0,
                 remaining_qty=original_qty,
-                reduce_pct=0.0, success=False, reason=str(exc),
+                reduce_pct=0.0, success=False, reason="no reduce executor injected",
             )
+        # P7 의존역전: 실행(OrderRequest·submit·fill·record·log_exit)은 주입된 Execution 층 executor 에 위임.
+        return self._reduce_executor(
+            broker=self._broker,
+            risk_engine=self._risk_engine,
+            trade_logger=self._trade_logger,
+            symbol=symbol,
+            pos=pos,
+            mark_price=mark_price,
+            reduce_qty=reduce_qty,
+            original_qty=original_qty,
+            event_name=event_name,
+            minutes_to=minutes_to,
+        )
 
     def reset_for_testing(self) -> None:
         """단위 테스트용 — dedup 상태 초기화."""
