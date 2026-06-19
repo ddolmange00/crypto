@@ -10,7 +10,7 @@ from __future__ import annotations
 import threading
 import time
 
-import bot
+import bot_scan as bot  # P8 Tier5b: scan core(_run_scan_once/_impl)가 bot_scan 로 이동(patch 네임스페이스 정합)
 
 
 def test_pool_reuse_flag_default_on(monkeypatch):

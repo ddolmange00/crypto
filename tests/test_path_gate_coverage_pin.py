@@ -70,17 +70,23 @@ def test_extracted_stage_called(call):
 def test_entry_paths_route_through_execute_signal():
     """5 진입경로(scan/WS/Tier1/main.py/scenario)가 executor.execute_signal 또는 scenario_fire 경유."""
     paths = {
-        "bot.py": "scan + WS 1m",
+        "bot.py": "WS 1m + loops + 오케스트레이션",
+        "bot_scan.py": "scan core (→_maybe_scenario_pass→scenario 게이트)",  # P8 Tier5b: scan core 이동
         "engine/execution/tier1_dispatcher.py": "Tier1 fast-path",  # P6: signal→execution 이동
         "main.py": "--once CLI",
         "engine/scenario/scenario_fire.py": "zone scenario",  # P5: execution→scenario 이동
     }
+    # scan core 는 _maybe_scenario_pass 로 scenario 게이트(→build_scenario_signal/execute_signal)를 경유한다.
     for rel, desc in paths.items():
         p = ROOT / rel
         if not p.exists():
             continue
         src = p.read_text(encoding="utf-8", errors="ignore")
-        assert ("execute_signal" in src) or ("build_scenario_signal" in src), (
+        assert (
+            ("execute_signal" in src)
+            or ("build_scenario_signal" in src)
+            or ("_maybe_scenario_pass" in src)
+        ), (
             f"진입경로 {rel}({desc})가 execute_signal/scenario 관문을 경유하지 않음 — "
             f"게이트 우회 경로 위험."
         )
