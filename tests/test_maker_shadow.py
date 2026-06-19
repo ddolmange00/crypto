@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from engine.execution.base import OrderSide
-from engine.review import maker_shadow as ms
+from engine.execute.execution.base import OrderSide
+from engine.learn.review import maker_shadow as ms
 
 
 @pytest.fixture(autouse=True)
@@ -232,17 +232,17 @@ def test_executor_logs_shadow_without_touching_exchange_or_registry(tmp_path, mo
     _patch_tick(monkeypatch)
 
     from config.settings import Settings
-    from engine.execution.executor import Executor
-    from engine.execution.paper_broker import PaperBroker
-    from engine.risk.risk_engine import RiskContext, RiskEngine
-    from engine.scanner.market_data import MarketSnapshot
-    from engine.signal.trend_pullback import TradeSignal
+    from engine.execute.execution.executor import Executor
+    from engine.execute.execution.paper_broker import PaperBroker
+    from engine.risk.risk.risk_engine import RiskContext, RiskEngine
+    from engine.observe.scanner.market_data import MarketSnapshot
+    from engine.decide.signal.trend_pullback import TradeSignal
 
     settings = Settings(paper_order_log=tmp_path / "orders.jsonl").validate()
     broker = PaperBroker(settings)
 
     # registry write 금지 감시
-    import engine.execution.maker_order_registry as reg_mod
+    import engine.execute.execution.maker_order_registry as reg_mod
     calls = {"add": 0, "update": 0}
     monkeypatch.setattr(reg_mod.MakerWorkingOrderRegistry, "add",
                         lambda self, rec: calls.__setitem__("add", calls["add"] + 1))

@@ -10,8 +10,8 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from engine.backtest.simulator import ClosedTrade
-from engine.backtest.param_optimizer import (
+from engine.infra.backtest.simulator import ClosedTrade
+from engine.infra.backtest.param_optimizer import (
     make_backtest_fn,
     optimize_param,
     optimize_params,
@@ -115,7 +115,7 @@ def test_per_value_recorded():
 def test_make_backtest_fn_sets_and_restores_env(monkeypatch):
     monkeypatch.delenv("CRYPTO_TH__ATR_SL_MULT", raising=False)
     seen = {}
-    import engine.backtest.simulator as sim
+    import engine.infra.backtest.simulator as sim
 
     def fake_run(self, config):
         seen["env"] = os.environ.get("CRYPTO_TH__ATR_SL_MULT")
@@ -134,7 +134,7 @@ def test_make_backtest_fn_sets_and_restores_env(monkeypatch):
 
 def test_make_backtest_fn_restores_prior_env(monkeypatch):
     monkeypatch.setenv("CRYPTO_TH__ATR_SL_MULT", "0.9")
-    import engine.backtest.simulator as sim
+    import engine.infra.backtest.simulator as sim
     monkeypatch.setattr(sim.BacktestSimulator, "run", lambda self, config: [])
     fn = make_backtest_fn("atr_sl_mult", symbol="BTCUSDT", primary_tf="15m")
     fn(1.5)
@@ -182,7 +182,7 @@ def test_multi_explosion_guard_raises():
 
 
 def test_multi_persist_accepted_combo(tmp_path):
-    from engine.signal.engine_params_store import persist_accepted_combo, load_engine_params
+    from engine.decide.signal.engine_params_store import persist_accepted_combo, load_engine_params
     grids = {"atr_sl_mult": [1.5], "grade_min": [65]}
 
     def bt(combo):

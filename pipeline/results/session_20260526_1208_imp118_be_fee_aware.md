@@ -13,17 +13,17 @@
 주인님이 지적한 "BE가 수수료 생각 안 한 본절로스로 걸리고 한 틱에 계속 본절로스 걸린다"는 현상을 자연스럽게(하드코딩 없이 변동성·수수료·노이즈 인지) 해결한다. 5단계 IMP 표준 프로세스로 진행하되 default OFF로 안전 도입한다.
 
 2. Files inspected:
-- `engine/execution/breakeven_r.py` (line 92 — `position.stop_loss = position.entry_price` 수수료 미고려 본절 이동)
-- `engine/execution/persona_classifier.py` (페르소나 4분기, SCALP_REVERT TP1<SL 구조 확인)
-- `engine/backtest/simulator.py:358-359, 372-373` (동일 BE 결함 시뮬레이터에도 존재)
-- `engine/risk/tp_policy.py` (move_to_be_at_tp1=True 거의 모든 페르소나 기본값)
+- `engine/execute/execution/breakeven_r.py` (line 92 — `position.stop_loss = position.entry_price` 수수료 미고려 본절 이동)
+- `engine/execute/execution/persona_classifier.py` (페르소나 4분기, SCALP_REVERT TP1<SL 구조 확인)
+- `engine/infra/backtest/simulator.py:358-359, 372-373` (동일 BE 결함 시뮬레이터에도 존재)
+- `engine/risk/risk/tp_policy.py` (move_to_be_at_tp1=True 거의 모든 페르소나 기본값)
 - `config/settings.py:80-81, 206-209, 336-337` (fee_rate / slippage_bps SSOT + validate + env load)
 - `tests/test_imp061_breakeven_r.py` (기존 20 단위테스트)
 - `scripts/llm_entry_param_analytics.py:218-348` (matching 알고리즘 진단 — P0-3 별도 결론)
 - `data/ai_native_entry_params.jsonl` (810 records, side/entry_price 필드 누락 확인)
 
 3. Files changed:
-- `engine/execution/breakeven_r.py` — `compute_be_offset`, `fee_aware_enabled` 신규 함수 + `apply_breakeven_r` 분기 수정
+- `engine/execute/execution/breakeven_r.py` — `compute_be_offset`, `fee_aware_enabled` 신규 함수 + `apply_breakeven_r` 분기 수정
 - `tests/test_imp061_breakeven_r.py` — IMP-BE-AWARE 섹션 21 신규 단위테스트 추가
 - `pipeline/improvements/REGISTRY.md` — IMP-118 항목 등록 (IMP-061 다음 라인)
 - `pipeline/results/session_20260526_1208_imp118_be_fee_aware.md` (본 파일)
@@ -43,7 +43,7 @@
 5. Tests run and exact results:
 - `python3 -m pytest tests/test_imp061_breakeven_r.py -v` — **41 PASS** (기존 20 + 신규 21).
 - `python3 -m pytest tests/test_imp061_breakeven_r.py tests/test_position_monitor.py tests/test_executor.py tests/test_imp087_persona_router.py tests/test_imp101_position_adoption.py tests/test_imp088_pyramiding.py tests/test_executor_exit_integration.py -q` — **127 PASS** (회귀 0).
-- `python3 scripts/safety_invariant_check.py --paths engine/execution/breakeven_r.py tests/test_imp061_breakeven_r.py` — **PASS**.
+- `python3 scripts/safety_invariant_check.py --paths engine/execute/execution/breakeven_r.py tests/test_imp061_breakeven_r.py` — **PASS**.
 - `python3 scripts/prompt_drift_audit.py` — **PASS**.
 - `python3 scripts/crypto_ledger_audit.py --json` — **open_positions=0, all issues=0**.
 - Smoke 실증 (real BTC/ETH 가격대):
@@ -61,7 +61,7 @@
 
 7. Checks before next task:
 - 만약 활성화 결정 시: `.env` 추가 → `CRYPTO_BREAKEVEN_R_ENABLED=1` (IMP-061 dependency) + `CRYPTO_BREAKEVEN_FEE_AWARE_ENABLED=1` → PID 72840 재시작 → 다음 5건 BE-trigger 거래의 SL 값이 entry±offset인지 trade_log로 검증.
-- backtest simulator (engine/backtest/simulator.py:358-359, 372-373)의 동일 결함은 별도 follow-up — runtime/backtest 일관성 위해 default ON 결정 전후로 묶어서 적용 권장.
+- backtest simulator (engine/infra/backtest/simulator.py:358-359, 372-373)의 동일 결함은 별도 follow-up — runtime/backtest 일관성 위해 default ON 결정 전후로 묶어서 적용 권장.
 - 권장 검증 기준: 다음 10건 BE-trigger 거래의 평균 R-multiple ≥ +0.05R (한틱 본절로스 사라짐 증거).
 
 8. Phase impact:

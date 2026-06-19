@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from engine.signal.vol_of_vol_gate import evaluate_freeze, vol_of_vol_freeze_mode
+from engine.decide.signal.vol_of_vol_gate import evaluate_freeze, vol_of_vol_freeze_mode
 
 _HI = SimpleNamespace(vol_of_vol_high=True)
 _LO = SimpleNamespace(vol_of_vol_high=False)
@@ -64,7 +64,7 @@ class TestFreezeDecision:
 
 class TestSnapshotField:
     def test_snapshot_carries_vol_of_vol(self):
-        from engine.scanner.market_data import MarketSnapshot
+        from engine.observe.scanner.market_data import MarketSnapshot
         snap = MarketSnapshot(symbol="BTCUSDT", mark_price=1.0, funding_rate=0.0,
                               candles_15m=[], candles_1h=[])
         assert snap.vol_of_vol_high is False  # default

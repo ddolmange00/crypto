@@ -44,7 +44,7 @@ from typing import Any, Optional
 os.chdir(str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from engine.review.position_reconstructor import reconstruct_positions  # noqa: E402
+from engine.learn.review.position_reconstructor import reconstruct_positions  # noqa: E402
 
 _DEFAULT_LOG_PATH = os.environ.get(
     "CRYPTO_TRADE_LOG_PATH", "/Users/ljm/CRYPTO_PROJECT/data/trade_log.json"

@@ -11,8 +11,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
-from engine.scanner.market_data import Candle, MarketSnapshot
-from engine.signal.htf_swing_failure_signal import HTFSwingFailureEngine
+from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from engine.decide.signal.htf_swing_failure_signal import HTFSwingFailureEngine
 
 _NOW = datetime(2026, 5, 17, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -109,7 +109,7 @@ class TestHTFSwingFailureEngine:
         engine = HTFSwingFailureEngine()
 
         with patch(
-            "engine.signal.htf_swing_failure_signal.analyze_snapshot",
+            "engine.decide.signal.htf_swing_failure_signal.analyze_snapshot",
             return_value=_mock_analysis(verdict="ALLOW_SHORT", score=60, block_short=False),
         ):
             signal = engine.evaluate(snap)
@@ -141,7 +141,7 @@ class TestHTFSwingFailureEngine:
         snap = _base_snapshot(candles_4h=candles_4h, mark_price=last_close)
         engine = HTFSwingFailureEngine()
         with patch(
-            "engine.signal.htf_swing_failure_signal.analyze_snapshot",
+            "engine.decide.signal.htf_swing_failure_signal.analyze_snapshot",
             return_value=_mock_analysis(verdict="ALLOW_SHORT", score=60, block_short=False),
         ):
             first = engine.evaluate(snap)
@@ -172,7 +172,7 @@ class TestHTFSwingFailureEngine:
         engine = HTFSwingFailureEngine()
 
         with patch(
-            "engine.signal.htf_swing_failure_signal.analyze_snapshot",
+            "engine.decide.signal.htf_swing_failure_signal.analyze_snapshot",
             return_value=_mock_analysis(verdict="ALLOW_LONG", score=60, block_long=False),
         ):
             signal = engine.evaluate(snap)
@@ -195,7 +195,7 @@ class TestHTFSwingFailureEngine:
         engine = HTFSwingFailureEngine()
 
         with patch(
-            "engine.signal.htf_swing_failure_signal.analyze_snapshot",
+            "engine.decide.signal.htf_swing_failure_signal.analyze_snapshot",
             return_value=_mock_analysis(),
         ):
             signal = engine.evaluate(snap)
@@ -212,7 +212,7 @@ class TestHTFSwingFailureEngine:
 
         # analyze_snapshot은 호출되지 않아야 하지만 mock 유지
         with patch(
-            "engine.signal.htf_swing_failure_signal.analyze_snapshot",
+            "engine.decide.signal.htf_swing_failure_signal.analyze_snapshot",
             return_value=_mock_analysis(),
         ):
             signal = engine.evaluate(snap)

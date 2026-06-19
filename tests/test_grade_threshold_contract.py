@@ -7,8 +7,8 @@ from pathlib import Path
 
 
 def test_grade_contract_exports_legacy_grade_objects():
-    grade_contract = importlib.import_module("engine.grade.grade")
-    legacy_grade = importlib.import_module("engine.signal.grade")
+    grade_contract = importlib.import_module("engine.decide.grade.grade")
+    legacy_grade = importlib.import_module("engine.decide.signal.grade")
 
     assert grade_contract.GRADE_A_PLUS == "A+"
     assert legacy_grade.GRADE_A_PLUS == grade_contract.GRADE_A_PLUS
@@ -22,8 +22,8 @@ def test_grade_contract_exports_legacy_grade_objects():
 
 
 def test_threshold_contract_exports_legacy_threshold_objects():
-    threshold_contract = importlib.import_module("engine.grade.threshold_resolver")
-    legacy_threshold = importlib.import_module("engine.signal.threshold_resolver")
+    threshold_contract = importlib.import_module("engine.decide.grade.threshold_resolver")
+    legacy_threshold = importlib.import_module("engine.decide.signal.threshold_resolver")
 
     for name in (
         "resolve",
@@ -38,13 +38,13 @@ def test_threshold_contract_exports_legacy_threshold_objects():
     ):
         assert getattr(legacy_threshold, name) is getattr(threshold_contract, name)
 
-    learned_contract = importlib.import_module("engine.grade.engine_params_store")
-    legacy_learned = importlib.import_module("engine.signal.engine_params_store")
+    learned_contract = importlib.import_module("engine.decide.grade.engine_params_store")
+    legacy_learned = importlib.import_module("engine.decide.signal.engine_params_store")
     assert legacy_learned.get_override is learned_contract.get_override
 
 
 def test_threshold_contract_preserves_current_default_on_contract(monkeypatch):
-    threshold_contract = importlib.import_module("engine.grade.threshold_resolver")
+    threshold_contract = importlib.import_module("engine.decide.grade.threshold_resolver")
 
     monkeypatch.delenv("CRYPTO_VOL_STATE_ENABLED", raising=False)
     monkeypatch.delenv("CRYPTO_FUNDING_EXTREME_DYNAMIC_ENABLED", raising=False)
@@ -60,20 +60,20 @@ def test_threshold_contract_preserves_current_default_on_contract(monkeypatch):
 def test_risk_and_policy_no_longer_import_grade_thresholds_from_signal():
     root = Path(__file__).resolve().parents[1]
     files = {
-        "risk/leverage": root / "engine" / "risk" / "leverage_policy.py",
-        "risk/tp": root / "engine" / "risk" / "tp_policy.py",
-        "risk/engine": root / "engine" / "risk" / "risk_engine.py",
-        "policy/tier": root / "engine" / "policy" / "tier_policy_resolver.py",
+        "risk/leverage": root / "engine" / "risk" / "risk" / "leverage_policy.py",
+        "risk/tp": root / "engine" / "risk" / "risk" / "tp_policy.py",
+        "risk/engine": root / "engine" / "risk" / "risk" / "risk_engine.py",
+        "policy/tier": root / "engine" / "infra" / "policy" / "tier_policy_resolver.py",
     }
     sources = {name: path.read_text() for name, path in files.items()}
 
-    assert "engine.signal.grade" not in sources["risk/leverage"]
-    assert "engine.signal.grade" not in sources["risk/tp"]
-    assert "engine.signal.threshold_resolver" not in sources["risk/engine"]
-    assert "engine.signal.threshold_resolver" not in sources["policy/tier"]
-    assert "engine.signal.tier_classifier" not in sources["risk/engine"]
-    assert "engine.signal.tier_classifier" not in sources["policy/tier"]
+    assert "engine.decide.signal.grade" not in sources["risk/leverage"]
+    assert "engine.decide.signal.grade" not in sources["risk/tp"]
+    assert "engine.decide.signal.threshold_resolver" not in sources["risk/engine"]
+    assert "engine.decide.signal.threshold_resolver" not in sources["policy/tier"]
+    assert "engine.decide.signal.tier_classifier" not in sources["risk/engine"]
+    assert "engine.decide.signal.tier_classifier" not in sources["policy/tier"]
 
-    threshold_source = (root / "engine" / "grade" / "threshold_resolver.py").read_text()
-    assert "engine.signal.engine_params_store" not in threshold_source
-    assert "engine.signal.tier_classifier" not in threshold_source
+    threshold_source = (root / "engine" / "decide" / "grade" / "threshold_resolver.py").read_text()
+    assert "engine.decide.signal.engine_params_store" not in threshold_source
+    assert "engine.decide.signal.tier_classifier" not in threshold_source

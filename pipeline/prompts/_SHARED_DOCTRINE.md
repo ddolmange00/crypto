@@ -97,7 +97,7 @@
 - **단, mainnet 공개·무인증 마켓데이터 GET**(klines·funding·OI·LSR·max-pain 등)은 **허용**(읽기 전용
   가격/지표 소스, 2026-06-08 대표님 판정). → 공개 GET URL 을 "mainnet 누수"로 **오플래그하지 마라.**
   금지선은 *"실계좌에서 대표님 돈으로 주문"* 하나다.
-- `engine/risk/kill_switch.py` `should_block_entry()`/`should_block_exit()` 우회 코드 금지.
+- `engine/risk/risk/kill_switch.py` `should_block_entry()`/`should_block_exit()` 우회 코드 금지.
 - 승인 심볼(`config/settings.py` `symbols`) 외 거래 금지.
 
 ## ④ 산출 계약 (ROLE_OUTPUT_CONTRACT)

@@ -92,7 +92,7 @@ logic were changed.
 
 - Start from `pipeline/improvements/PHASE_STATUS.md`.
 - Use `pipeline/improvements/PROJECT_FILE_INDEX.md` before deleting or merging old files.
-- For Phase 2-D, inspect `engine/signal/alt_gate.py`, `engine/signal/tiered_micro_scorer.py`, `engine/signal/tier_classifier.py`, related tests, and the saved Phase 2-C logger result before implementing a small-alt event hard gate.
+- For Phase 2-D, inspect `engine/decide/signal/alt_gate.py`, `engine/decide/signal/tiered_micro_scorer.py`, `engine/decide/signal/tier_classifier.py`, related tests, and the saved Phase 2-C logger result before implementing a small-alt event hard gate.
 
 ## Phase impact
 

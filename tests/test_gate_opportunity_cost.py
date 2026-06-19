@@ -1,7 +1,7 @@
 """Phase 5a — 게이트 기회비용 A/B(gate_opportunity_cost) 단위 테스트."""
 from __future__ import annotations
 
-from engine.policy.gate_opportunity_cost import analyze_gate_opportunity_cost
+from engine.infra.policy.gate_opportunity_cost import analyze_gate_opportunity_cost
 
 
 def _blocked(source, would_net, status="closed", kind="blocked_opportunity"):

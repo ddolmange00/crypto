@@ -3,9 +3,9 @@
   "task": "HTFSwingFailure 시그널 엔진",
   "status": "완료",
   "files_changed": [
-    "engine/signal/htf_swing_failure_signal.py (신규)",
-    "engine/backtest/engine_presets.py (ENGINE_HTF_SWING_FAILURE 상수 + HTF_HUNTER 프리셋 추가)",
-    "engine/backtest/simulator.py (HTFSwingFailureEngine import + base_engines 등록)",
+    "engine/decide/signal/htf_swing_failure_signal.py (신규)",
+    "engine/infra/backtest/engine_presets.py (ENGINE_HTF_SWING_FAILURE 상수 + HTF_HUNTER 프리셋 추가)",
+    "engine/infra/backtest/simulator.py (HTFSwingFailureEngine import + base_engines 등록)",
     "tests/test_htf_swing_failure_signal.py (신규)"
   ],
   "tests_result": "405 passed, 0 failed",

@@ -179,9 +179,9 @@
   1. Alternative.me API 완전 무료, 키 불필요, 5분 캐시 (rate limit 부담 없음)
   2. 백테스트 근거 명확 (2018~2025 F&G ≤25 진입 +1,145%)
   3. 구현 난이도 최저: HTTP GET 1회 + 1d 캔들 반전 패턴 (engulfing/hammer) 결합
-  4. 기존 `engine/analysis/reversal_candle.py`와 자연스럽게 결합 가능
+  4. 기존 `engine/observe/analysis/reversal_candle.py`와 자연스럽게 결합 가능
   5. 일일 바이어스 레포트에도 가산 점수로 즉시 활용 가능
-- **구현 위치 제안**: `engine/scanner/fear_greed_client.py` 신규 + `engine/signal/fear_greed_extreme.py` 신규
+- **구현 위치 제안**: `engine/observe/scanner/fear_greed_client.py` 신규 + `engine/decide/signal/fear_greed_extreme.py` 신규
 
 ### Top 2. **FOMCBlackout / CPIBlackout (필터형 안전망)** — P0
 
@@ -191,7 +191,7 @@
   3. event_calendar_client 인프라 이미 존재 → 일정 조회 로직 재사용
   4. risk_engine에 게이트 추가만으로 구현 완료 (신규 시그널 엔진 없음)
   5. 모든 11개 기존 엔진이 자동 보호됨
-- **구현 위치 제안**: `engine/risk/event_blackout_gate.py` 신규 + risk_engine에서 호출
+- **구현 위치 제안**: `engine/risk/risk/event_blackout_gate.py` 신규 + risk_engine에서 호출
 
 ### Top 3. **DVOLContraction / DVOLSpikeRiskOff** — P1
 
@@ -201,7 +201,7 @@
   3. 기존 VolatilityContraction (BB 스퀴즈) 엔진과 자연스럽게 결합 (15m 가격 + 30d IV)
   4. SpikeRiskOff는 리스크 매니지먼트로 즉시 가치 발생 (포지션 사이즈 동적 축소)
   5. 추가 의존성 없음 (`requests` 만으로 호출 가능)
-- **구현 위치 제안**: `engine/scanner/deribit_dvol_client.py` 신규 + `engine/signal/dvol_contraction.py` 신규
+- **구현 위치 제안**: `engine/observe/scanner/deribit_dvol_client.py` 신규 + `engine/decide/signal/dvol_contraction.py` 신규
 
 ---
 
@@ -211,7 +211,7 @@
 - **graceful degradation**: 외부 API 실패 시 None 반환 (기존 social_monitor_client 패턴 유지).
 - **캐싱 필수**: Alternative.me 5분 / Deribit 1분 / FRED 1시간 / Google Trends 24시간.
 - **타임존**: FOMC = 미국 동부 14:00 ET = KST 04:00 (서머타임 시) / 03:00 (표준시). CPI = ET 08:30 = KST 22:30 (DST) / 21:30. 발표 시각 KST 변환 시 DST 여부 반드시 확인.
-- **킬스위치 통합**: BlackoutGate는 `engine/risk/kill_switch.py`의 `should_block_entry()`와 동일 레벨에서 동작하도록 통합.
+- **킬스위치 통합**: BlackoutGate는 `engine/risk/risk/kill_switch.py`의 `should_block_entry()`와 동일 레벨에서 동작하도록 통합.
 - **테스트**: `tests/` 디렉토리에 mock HTTP 응답 기반 단위 테스트 추가 (실 네트워크 의존 X).
 
 ---

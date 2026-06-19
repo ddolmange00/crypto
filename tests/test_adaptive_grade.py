@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.signal.adaptive_grade import (
+from engine.decide.signal.adaptive_grade import (
     GRADE_ORDER,
     compute_grade_cutoff,
     is_grade_allowed,

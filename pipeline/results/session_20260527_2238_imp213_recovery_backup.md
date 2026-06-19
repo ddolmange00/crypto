@@ -12,7 +12,7 @@
    - Preserve evidence files and avoid `.env`, runtime, broker, risk, endpoint, or order-path changes.
 
 2. Changed files:
-   - `engine/review/critical_data_backup.py`
+   - `engine/learn/review/critical_data_backup.py`
    - `scripts/backup_critical_data.py`
    - `scripts/restore_from_backup.py`
    - `tests/test_critical_data_backup.py`
@@ -42,7 +42,7 @@
    - Fixed detected live-file race by collecting file byte snapshots once and using the same bytes for both hash and archive content.
 
 4. Tests run and result:
-   - `python3 -m py_compile engine/review/critical_data_backup.py scripts/backup_critical_data.py scripts/restore_from_backup.py tests/test_critical_data_backup.py`
+   - `python3 -m py_compile engine/learn/review/critical_data_backup.py scripts/backup_critical_data.py scripts/restore_from_backup.py tests/test_critical_data_backup.py`
      - PASS
    - `python3 -m pytest tests/test_critical_data_backup.py -q`
      - PASS, 5 passed
@@ -59,7 +59,7 @@
    - Extracted-copy ledger audit:
      - `python3 scripts/crypto_ledger_audit.py --json --log "$RESTORE_DIR/data/trade_log.json" --state "$RESTORE_DIR/data/state/position_state.json" --broker-positions "$RESTORE_DIR/data/positions_binance_virtual.json"`
      - PASS, total_trades 155, open_positions 0, all issue counts 0
-   - `python3 scripts/safety_invariant_check.py --paths engine/review/critical_data_backup.py scripts/backup_critical_data.py scripts/restore_from_backup.py tests/test_critical_data_backup.py`
+   - `python3 scripts/safety_invariant_check.py --paths engine/learn/review/critical_data_backup.py scripts/backup_critical_data.py scripts/restore_from_backup.py tests/test_critical_data_backup.py`
      - PASS
    - `python3 scripts/prompt_drift_audit.py`
      - PASS

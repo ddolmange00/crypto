@@ -12,11 +12,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from config.settings import Settings
-from engine.execution.base import OrderRequest, OrderSide, TradeStyle
-from engine.execution.paper_broker import PaperBroker
-from engine.execution.position_monitor import PositionMonitor
-from engine.execution.price_divergence import build_divergence_state
-from engine.risk.risk_engine import RiskEngine
+from engine.execute.execution.base import OrderRequest, OrderSide, TradeStyle
+from engine.execute.execution.paper_broker import PaperBroker
+from engine.execute.execution.position_monitor import PositionMonitor
+from engine.execute.execution.price_divergence import build_divergence_state
+from engine.risk.risk.risk_engine import RiskEngine
 
 
 def _settings(tmp_path: Path) -> Settings:
@@ -194,7 +194,7 @@ def test_sl_fires_when_invalid_mainnet(tmp_path):
 def test_sl_invalid_skips_llm_defer(tmp_path, monkeypatch):
     """codex S1-2: invalid(mainnet 비교불가) SL 은 LLM exit defer 우회(손실 보호 즉시 발화).
     LLM 이 defer 하려 해도(_llm_exit_should_defer=True) _skip_llm_defer 로 호출 자체 skip."""
-    import engine.execution.position_monitor as pm
+    import engine.execute.execution.position_monitor as pm
     monkeypatch.setattr(pm, "_llm_exit_should_defer", lambda *a, **k: True)
     settings = _settings(tmp_path)
     broker = PaperBroker(settings)
@@ -210,7 +210,7 @@ def test_sl_invalid_skips_llm_defer(tmp_path, monkeypatch):
 def test_sl_h3_deferred_flag_skips_llm_on_later_fire(tmp_path, monkeypatch):
     """codex S1-1: H3 bounded defer 경험 position 은 이후(정상 tick 전환) SL 발화 시 LLM defer 중첩
     금지(_h3_sl_deferred flag). bounded(H3 N틱)+LLM 1틱 합산으로 bound 깨지는 것 방지."""
-    import engine.execution.position_monitor as pm
+    import engine.execute.execution.position_monitor as pm
     monkeypatch.setattr(pm, "_llm_exit_should_defer", lambda *a, **k: True)
     monkeypatch.setenv("CRYPTO_PRICE_DIVERGENCE_SL_CONFIRM_TICKS", "2")
     settings = _settings(tmp_path)
@@ -234,7 +234,7 @@ def test_sl_h3_deferred_flag_skips_llm_on_later_fire(tmp_path, monkeypatch):
 def test_sl_normal_keeps_llm_defer(tmp_path, monkeypatch):
     """대조군: 순수 정상 SL(non-hybrid, _div=None) 은 기존 LLM exit defer 유지(_skip_llm_defer=False).
     H3/invalid 가 아닌 일반 SL 의 LLM defer 동작이 보존되는지 회귀 방지."""
-    import engine.execution.position_monitor as pm
+    import engine.execute.execution.position_monitor as pm
     monkeypatch.setattr(pm, "_llm_exit_should_defer", lambda *a, **k: True)
     settings = _settings(tmp_path)
     broker = PaperBroker(settings)
@@ -249,7 +249,7 @@ def test_sl_normal_keeps_llm_defer(tmp_path, monkeypatch):
 def test_sl_fires_when_time_stop_due_despite_llm(tmp_path, monkeypatch):
     """codex S1(H3 최종): time_stop_due + SL hit 이면 상단(TIME_STOP) LLM defer 가 SL 발화를 막지
     않음(_sl_hit_now 로 skip). LLM 이 defer 하려 해도 즉시 발화 — 손실보호 우선·H3 bounded 보존."""
-    import engine.execution.position_monitor as pm
+    import engine.execute.execution.position_monitor as pm
     monkeypatch.setattr(pm, "_llm_exit_should_defer", lambda *a, **k: True)
     monkeypatch.setenv("CRYPTO_TRIPLE_BARRIER_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_MAX_HOLD_SCALP_MIN", "60")

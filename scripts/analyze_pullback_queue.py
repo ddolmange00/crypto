@@ -2,7 +2,7 @@
 """R3-② enforce 선결: pullback_queue_observe 코호트 집계 + '풀백 대기가 +EV 인가' 판정.
 
 배경: SEQ QUEUE_PULLBACK 신호는 현재(data_gen) 즉시 진입(0.5 size)된다. 풀백 대기큐(observe,
-engine/execution/pullback_queue.py)는 "만약 풀백을 기다렸다면" 의 결과를 journal
+engine/execute/execution/pullback_queue.py)는 "만약 풀백을 기다렸다면" 의 결과를 journal
 `pullback_queue_observe`(reports/trade_journal.jsonl)에 기록한다:
   - reached     : 풀백 target 도달(stop 미돌파) → enforce 시 target 에서 진입(더 좋은 가격)
   - invalidated : stop 돌파(폭락/급등) → enforce 시 진입 안 함(즉시진입이면 손절당함 = 회피)
@@ -66,14 +66,14 @@ def _netr_by_decision(venue: str):
     trade_log 의 (id → decision_id) 맵으로 opener_id 를 decision_id 로 환원해 join 한다.
     """
     try:
-        from engine.review.position_reconstructor import reconstruct_positions
+        from engine.learn.review.position_reconstructor import reconstruct_positions
     except ImportError:
         return {}
     tl = ROOT / "data" / "trade_log.json"
     if not tl.exists():
         return {}
     try:
-        from engine.review.trade_log_reader import load_raw_trades
+        from engine.learn.review.trade_log_reader import load_raw_trades
         raw = load_raw_trades(tl)
         trades = raw if isinstance(raw, list) else raw.get("trades", [])
     except (OSError, json.JSONDecodeError):

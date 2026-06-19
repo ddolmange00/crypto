@@ -11,19 +11,19 @@ local code, tests, safety rules, and Phase board.
 - `pipeline/improvements/REGISTRY.md`: Claude-added P0-P4 implementation claims.
 - `pipeline/material_intake/20260525_1003_claude_p0_p4_review.md`: source summary intake record.
 - `bot.py`: runtime engine registration, WS fast-path hook, live drawdown loop.
-- `engine/ws/fast_path_runner.py`: IMP-A1 runner behavior.
-- `engine/execution/triple_barrier.py`: IMP-A3 engine-specific max hold resolver.
-- `engine/execution/position_monitor.py`: time-stop call site.
-- `engine/execution/paper_broker.py`: IMP-A2 LIMIT and paper protection behavior.
-- `engine/execution/binance_virtual.py`: IMP-A2 LIMIT and native STOP/TP behavior.
-- `engine/execution/slippage_model.py`: IMP-C1 orderbook walk helper.
-- `engine/signal/alt_gate.py`: Phase 2-D small-alt hard gate.
-- `engine/signal/keltner_rsi_signal.py`: IMP-B1 signal engine.
-- `engine/signal/multi_tf/scalp_1m_alma_signal.py`: IMP-B2 signal engine.
-- `engine/signal/liquidity_gap_signal.py`: IMP-B3 signal engine.
-- `engine/risk/live_drawdown_monitor.py`: IMP-C2 drawdown monitor.
-- `engine/risk/news_sentiment_gate.py`: IMP-C3 news gate.
-- `engine/risk/bayesian_threshold.py`: IMP-C4 threshold advisor.
+- `engine/infra/ws/fast_path_runner.py`: IMP-A1 runner behavior.
+- `engine/execute/execution/triple_barrier.py`: IMP-A3 engine-specific max hold resolver.
+- `engine/execute/execution/position_monitor.py`: time-stop call site.
+- `engine/execute/execution/paper_broker.py`: IMP-A2 LIMIT and paper protection behavior.
+- `engine/execute/execution/binance_virtual.py`: IMP-A2 LIMIT and native STOP/TP behavior.
+- `engine/execute/execution/slippage_model.py`: IMP-C1 orderbook walk helper.
+- `engine/decide/signal/alt_gate.py`: Phase 2-D small-alt hard gate.
+- `engine/decide/signal/keltner_rsi_signal.py`: IMP-B1 signal engine.
+- `engine/decide/signal/multi_tf/scalp_1m_alma_signal.py`: IMP-B2 signal engine.
+- `engine/decide/signal/liquidity_gap_signal.py`: IMP-B3 signal engine.
+- `engine/risk/risk/live_drawdown_monitor.py`: IMP-C2 drawdown monitor.
+- `engine/risk/risk/news_sentiment_gate.py`: IMP-C3 news gate.
+- `engine/risk/risk/bayesian_threshold.py`: IMP-C4 threshold advisor.
 - Related tests under `tests/test_imp_*`, `tests/test_phase_2d_small_alt_hard_gate.py`, and core broker/monitor tests.
 
 ## Changed files
@@ -83,7 +83,7 @@ overstates runtime effect.
 
 ## Risk / safety checks
 
-- Mainnet endpoint inspection: no reviewed Claude P0-P4 file adds a mainnet execution path; existing `engine/execution/binance_filters.py` still has an unused mainnet default and was not part of this change set.
+- Mainnet endpoint inspection: no reviewed Claude P0-P4 file adds a mainnet execution path; existing `engine/execute/execution/binance_filters.py` still has an unused mainnet default and was not part of this change set.
 - Risk gate / reduce-only / duplicate guard impact: no direct risk-gate bypass found; native STOP/TP reduce-only is set, but stop/take-profit price tick-size normalization is missing.
 - Secrets or `.env` value changes: `.env` was not read or modified.
 - Dependency changes: none detected in reviewed files.

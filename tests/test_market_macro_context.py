@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import engine.macro_bias as macro_bias_mod
-from engine.analysis.market_macro_context import (
+from engine.observe.analysis.market_macro_context import (
     MarketMacroContext,
     build_macro_context,
 )

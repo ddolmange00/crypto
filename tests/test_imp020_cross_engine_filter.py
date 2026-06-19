@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from engine.execution import cross_engine_filter as cef
+from engine.execute.execution import cross_engine_filter as cef
 
 
 def _sig(engine, side="short", symbol="BTCUSDT", score=70):

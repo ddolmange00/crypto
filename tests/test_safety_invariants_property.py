@@ -18,13 +18,13 @@ from contextlib import contextmanager
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from engine.execution.executor import _resolve_combined_mult_clamp
-from engine.execution.setup_quality_gate import compute_rr
-from engine.risk.kelly_sizing import compute_kelly_size, kelly_max_pct
+from engine.execute.execution.executor import _resolve_combined_mult_clamp
+from engine.execute.execution.setup_quality_gate import compute_rr
+from engine.risk.risk.kelly_sizing import compute_kelly_size, kelly_max_pct
 
 
 # --------------------------------------------------------------------------- #
-# combined_mult clamp (IMP-378) — engine/execution/executor.py
+# combined_mult clamp (IMP-378) — engine/execute/execution/executor.py
 # --------------------------------------------------------------------------- #
 @contextmanager
 def _clamp_env(cap=None, floor=None):
@@ -118,7 +118,7 @@ def test_clamp_nan_inf_pass_through_when_enabled(cap, floor):
 
 
 # --------------------------------------------------------------------------- #
-# Reward/Risk — engine/execution/setup_quality_gate.py
+# Reward/Risk — engine/execute/execution/setup_quality_gate.py
 # --------------------------------------------------------------------------- #
 class _Sig:
     def __init__(self, side, entry_price, stop_loss, take_profit_1):
@@ -175,7 +175,7 @@ def test_rr_is_never_negative(side, entry, sl, tp1):
 
 
 # --------------------------------------------------------------------------- #
-# Kelly LIVE sizer — engine/risk/kelly_sizing.py (compute_kelly_size)
+# Kelly LIVE sizer — engine/risk/risk/kelly_sizing.py (compute_kelly_size)
 #
 # compute_kelly_size is the function the LIVE order path calls for position
 # sizing (executor.py imports it). These property + concrete tests pin its
@@ -183,7 +183,7 @@ def test_rr_is_never_negative(side, entry, sl, tp1):
 # safety) and the live formula value (kills b:/->* and full:/b->*b mutants on
 # the order path — gaps mutmut surfaced 2026-06-08).
 #
-# NOTE (PIPELINE_RESTRUCTURE R3, 2026-06-13): the former engine/risk/kelly.py
+# NOTE (PIPELINE_RESTRUCTURE R3, 2026-06-13): the former engine/risk/risk/kelly.py
 # (compute_kelly / recommended_risk_pct) was *reference math with a DUPLICATE
 # Kelly formula and ZERO production consumers* (only tests imported it). Its
 # safety/formula coverage was therefore proving invariants on dead code. That

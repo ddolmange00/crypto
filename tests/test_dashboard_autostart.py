@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from engine.ops.dashboard_autostart import maybe_start_dashboard_api
+from engine.infra.ops.dashboard_autostart import maybe_start_dashboard_api
 
 
 class _FakeProcess:

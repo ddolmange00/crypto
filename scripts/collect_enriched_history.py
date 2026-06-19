@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine.backtest.enriched_data_loader import cache_path, refresh_enriched_cache
+from engine.infra.backtest.enriched_data_loader import cache_path, refresh_enriched_cache
 
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:

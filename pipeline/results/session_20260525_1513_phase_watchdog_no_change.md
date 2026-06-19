@@ -55,7 +55,7 @@
    - Runtime process check: PASS. Existing `SCREEN -dmS cryptobot ... python3 -u bot.py` process is still present.
    - Position state check: PASS. Position file is still empty.
    - Log check: PASS. No new position add/remove event after the prior BTCUSDT SL cleanup was found in the inspected latest log slice. Latest AI Native warning in the grep scope was:
-     - `2026-05-25 15:09:49 [WARNING] crypto.engine.ai_native.llm_client: [ai_native.llm_client] ollama call fail model=qwen2.5:7b err=timed out latency=45002ms`
+     - `2026-05-25 15:09:49 [WARNING] crypto.engine.learn.ai_native.llm_client: [ai_native.llm_client] ollama call fail model=qwen2.5:7b err=timed out latency=45002ms`
 
 7. Risk/safety checks:
    - Did not modify `.env`, secrets, credentials, API keys, or machine-specific config.

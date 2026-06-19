@@ -7,7 +7,7 @@ import os
 
 import pytest
 
-from engine.signal import base as eng_base
+from engine.decide.signal import base as eng_base
 
 
 # ── base.py — Protocol & 논리명 resolution ─────────────────────────
@@ -38,7 +38,7 @@ def test_engine_logical_name_priority():
 
 def test_real_engine_conforms_protocol():
     # 실제 엔진(수정 없이) 구조적 적합 — 상속 불요(PEP 544)
-    from engine.signal.fear_greed_signal import FearGreedExtremeEngine
+    from engine.decide.signal.fear_greed_signal import FearGreedExtremeEngine
     assert isinstance(FearGreedExtremeEngine(), eng_base.SignalEngineProtocol)
     # ⚠️ 현실: 대다수 엔진은 인스턴스/모듈에 engine_name 을 안 노출(논리명은 TradeSignal 에만).
     # → helper 는 안정적 식별자인 클래스명 fallback. 논리명(FearGreedExtreme) 매핑은 registry(P2-2)
@@ -50,7 +50,7 @@ def test_real_engine_conforms_protocol():
 @pytest.fixture()
 def lifecycle(tmp_path, monkeypatch):
     monkeypatch.setenv("CRYPTO_ENGINE_LIFECYCLE_PATH", str(tmp_path / "lc.json"))
-    import engine.signal.engine_lifecycle as lc
+    import engine.decide.signal.engine_lifecycle as lc
     importlib.reload(lc)
     lc._reset_for_test()
     yield lc
@@ -131,18 +131,18 @@ def test_hot_reload_on_external_change(lifecycle, tmp_path):
 
 # ── engine_registry.py ─────────────────────────────────────────────
 def test_resolve_logical_name_suffix_strip():
-    from engine.signal.engine_registry import resolve_logical_name
+    from engine.decide.signal.engine_registry import resolve_logical_name
     assert resolve_logical_name(_StubSignalEngine()) == "StubLogical"  # 속성 우선
     assert resolve_logical_name(_NoNameEngine()) == "_NoName"          # "Engine" strip
 
 
 def test_resolve_logical_name_real_engines():
     """suffix-strip 이 실제 엔진의 논리명(signal engine_name)과 일치하는지 현실 검증."""
-    from engine.signal.engine_registry import resolve_logical_name
-    from engine.signal.fear_greed_signal import FearGreedExtremeEngine
-    from engine.signal.long_short_ratio_signal import LongShortRatioExtremeEngine
-    from engine.signal.trend_pullback import TrendPullbackSignalEngine
-    from engine.signal.breakdown_signal import BreakdownSignalEngine
+    from engine.decide.signal.engine_registry import resolve_logical_name
+    from engine.decide.signal.fear_greed_signal import FearGreedExtremeEngine
+    from engine.decide.signal.long_short_ratio_signal import LongShortRatioExtremeEngine
+    from engine.decide.signal.trend_pullback import TrendPullbackSignalEngine
+    from engine.decide.signal.breakdown_signal import BreakdownSignalEngine
     assert resolve_logical_name(FearGreedExtremeEngine()) == "FearGreedExtreme"
     assert resolve_logical_name(LongShortRatioExtremeEngine()) == "LongShortRatioExtreme"
     assert resolve_logical_name(TrendPullbackSignalEngine()) == "TrendPullback"
@@ -151,16 +151,16 @@ def test_resolve_logical_name_real_engines():
 
 def test_resolve_logical_name_irregular_overrides():
     """suffix-strip 이 틀리는 irregular 엔진은 override map 으로 실제 논리명 보장(Codex S2)."""
-    from engine.signal.engine_registry import resolve_logical_name
-    from engine.signal.fvg_signal import FVGSignalEngine
-    from engine.signal.al_brooks_second_entry_signal import AlBrooksSecondEntryEngine
+    from engine.decide.signal.engine_registry import resolve_logical_name
+    from engine.decide.signal.fvg_signal import FVGSignalEngine
+    from engine.decide.signal.al_brooks_second_entry_signal import AlBrooksSecondEntryEngine
     assert resolve_logical_name(FVGSignalEngine()) == "FVGSignal"            # strip→FVG 교정
     assert resolve_logical_name(AlBrooksSecondEntryEngine()) == "AlBrooks2ndEntry"  # 교정
 
 
 def test_registry_default_parity(lifecycle):
     """기본 lifecycle(전부 ACTIVE) → active_instances == 등록 전체(parity)."""
-    from engine.signal.engine_registry import EngineRegistry
+    from engine.decide.signal.engine_registry import EngineRegistry
     reg = EngineRegistry()
     a, b, c = _StubSignalEngine(), _NoNameEngine(), _StubSignalEngine()
     reg.register(a, logical_name="A")
@@ -171,7 +171,7 @@ def test_registry_default_parity(lifecycle):
 
 
 def test_registry_maintenance_excludes(lifecycle):
-    from engine.signal.engine_registry import EngineRegistry
+    from engine.decide.signal.engine_registry import EngineRegistry
     lc = lifecycle
     reg = EngineRegistry()
     reg.register(_StubSignalEngine(), logical_name="Keep")
@@ -199,12 +199,12 @@ class _NeedsCandlesEngine:
 
 
 def test_safe_evaluate_isolates_exception():
-    from engine.signal.engine_registry import EngineRegistry
+    from engine.decide.signal.engine_registry import EngineRegistry
     assert EngineRegistry.safe_evaluate(_BoomEngine(), object()) is None  # 예외 격리
 
 
 def test_safe_evaluate_data_requirements_skip():
-    from engine.signal.engine_registry import EngineRegistry
+    from engine.decide.signal.engine_registry import EngineRegistry
     from types import SimpleNamespace
     snap_empty = SimpleNamespace(candles_1w=())
     snap_full = SimpleNamespace(candles_1w=[1, 2, 3])
@@ -222,14 +222,14 @@ class _NamedEngine:
 
 
 def test_active_subset_parity_default(lifecycle):
-    from engine.signal.engine_registry import active_subset
+    from engine.decide.signal.engine_registry import active_subset
     engines = [_NamedEngine("E1"), _NamedEngine("E2"), _NamedEngine("E3")]
     kept, excluded = active_subset(engines)
     assert kept == engines and excluded == []  # 기본=parity, 순서·동일성 보존
 
 
 def test_active_subset_excludes_maintenance(lifecycle):
-    from engine.signal.engine_registry import active_subset
+    from engine.decide.signal.engine_registry import active_subset
     lc = lifecycle
     engines = [_NamedEngine("Keep1"), _NamedEngine("Fixme"), _NamedEngine("Keep2")]
     lc.set_state("Fixme", lc.DISABLED_MAINTENANCE)
@@ -239,7 +239,7 @@ def test_active_subset_excludes_maintenance(lifecycle):
 
 
 def test_active_subset_flag_off_returns_all(lifecycle, monkeypatch):
-    from engine.signal.engine_registry import active_subset
+    from engine.decide.signal.engine_registry import active_subset
     lc = lifecycle
     lc.set_state("Fixme", lc.DISABLED_MAINTENANCE)
     monkeypatch.setenv("CRYPTO_ENGINE_LIFECYCLE_FILTER_ENABLED", "0")

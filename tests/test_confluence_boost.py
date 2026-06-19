@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from engine.signal.confluence_boost import (
+from engine.decide.signal.confluence_boost import (
     confluence_boost_mode, evaluate_confluence, get_confluence_size_mult,
 )
 

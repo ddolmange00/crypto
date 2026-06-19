@@ -7,8 +7,8 @@ computes those inputs from snapshot.candles_15m (forming-dropped closed bars).
 These tests pin: (a) default (derive_from_candles=False) preserves the current
 N/A behavior exactly — no gate behavior change; (b) derive=True populates the axes.
 """
-from engine.signal.seq_quality import _derive_candle_inputs, compute_signal_health
-from engine.scanner.market_data import Candle, MarketSnapshot
+from engine.decide.signal.seq_quality import _derive_candle_inputs, compute_signal_health
+from engine.observe.scanner.market_data import Candle, MarketSnapshot
 
 
 def _candles(n=60, start=100.0, step=0.3, last_vol=1000.0, vol=1000.0):
@@ -80,7 +80,7 @@ def test_direct_snapshot_fields_take_priority_over_candles():
 
 
 # ── deep-review 2026-06-11: SEQ momentum/drift side-blind 반전 결함 교정 ──
-from engine.signal.seq_quality import _momentum_state, _drift_quality
+from engine.decide.signal.seq_quality import _momentum_state, _drift_quality
 
 
 def test_momentum_short_side_is_mirrored_not_inverted():
@@ -126,10 +126,10 @@ def test_nan_close_returns_empty():
 # ── deep-review S2: executor observe block must NOT mutate sizing (no-mutation contract) ──
 def test_observe_block_does_not_mutate_sizing(tmp_path, monkeypatch):
     from config.settings import Settings
-    from engine.execution.executor import Executor
-    from engine.execution.paper_broker import PaperBroker
-    from engine.risk.risk_engine import RiskContext, RiskEngine
-    from engine.signal.trend_pullback import TradeSignal
+    from engine.execute.execution.executor import Executor
+    from engine.execute.execution.paper_broker import PaperBroker
+    from engine.risk.risk.risk_engine import RiskContext, RiskEngine
+    from engine.decide.signal.trend_pullback import TradeSignal
 
     class _FakeJournal:
         def __init__(self):

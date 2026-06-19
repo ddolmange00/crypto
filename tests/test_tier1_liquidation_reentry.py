@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.signal.tier1_liquidation_reentry import (
+from engine.decide.signal.tier1_liquidation_reentry import (
     LiquidationEvent,
     Tier1LiquidationReentrySignal,
 )

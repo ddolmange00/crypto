@@ -7,9 +7,9 @@ persist per-symbol quality fields for later threshold divergence review.
 
 ## Changed files
 
-- `engine/review/trade_logger.py`: added Phase 2-C major-alt quality schema fields, close outcome fields, and partial-close-safe pairing.
-- `engine/execution/executor.py`: extracts entry spread and volatility metadata from the execution snapshot and passes entry slippage/reason to `TradeLogger`.
-- `engine/execution/position_monitor.py`: updates MFE/MAE before exit checks and passes exit reason/slippage to `TradeLogger`.
+- `engine/learn/review/trade_logger.py`: added Phase 2-C major-alt quality schema fields, close outcome fields, and partial-close-safe pairing.
+- `engine/execute/execution/executor.py`: extracts entry spread and volatility metadata from the execution snapshot and passes entry slippage/reason to `TradeLogger`.
+- `engine/execute/execution/position_monitor.py`: updates MFE/MAE before exit checks and passes exit reason/slippage to `TradeLogger`.
 - `tests/test_trade_logger.py`: added schema coverage for all four major-alt symbols and partial-close tracking.
 - `tests/test_imp064a_signal_attribution.py`: verifies monitor exit reason, slippage, and pre-exit mark update.
 - `pipeline/improvements/PHASE_STATUS.md`: marked Phase 2-C done and advanced the immediate next task to Phase 2-D.
@@ -27,7 +27,7 @@ tracking state.
 
 ## Tests run and result
 
-- Command: `python3 -m py_compile engine/review/trade_logger.py engine/execution/executor.py engine/execution/position_monitor.py`
+- Command: `python3 -m py_compile engine/learn/review/trade_logger.py engine/execute/execution/executor.py engine/execute/execution/position_monitor.py`
 - Result: passed.
 - Command: `python3 -m pytest tests/test_trade_logger.py tests/test_imp064a_signal_attribution.py tests/test_position_monitor.py tests/test_tier_policy_resolver.py -q`
 - Result: passed, 52 tests.

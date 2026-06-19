@@ -8,7 +8,7 @@
 """
 import pytest
 
-from engine.execution.base import Position, PositionSide, TradeStyle
+from engine.execute.execution.base import Position, PositionSide, TradeStyle
 
 
 # ── enum 계약 ──

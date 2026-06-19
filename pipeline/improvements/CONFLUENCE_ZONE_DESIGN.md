@@ -45,11 +45,11 @@ zone 구간에 사다리(분할)로 진입한다. **regime은 방향을 강제�
 
 | 종류 | 성질 | 재료 | 코드 위치(이미 있음) |
 |---|---|---|---|
-| **가격축 (Geometry)** | 각 TF의 *정해진 가격 숫자* → zone에 포함 | 피보나치 | `engine/analysis/fibonacci.py`, `leg2_placement.py` |
+| **가격축 (Geometry)** | 각 TF의 *정해진 가격 숫자* → zone에 포함 | 피보나치 | `engine/observe/analysis/fibonacci.py`, `leg2_placement.py` |
 | | | 청산맵 | `setup_primitives.py`, `liquidation_recover.py` |
-| | | 스윙 고저점/PDH·PDL | `engine/analysis/key_levels.py` ⭐ 씨앗 |
+| | | 스윙 고저점/PDH·PDL | `engine/observe/analysis/key_levels.py` ⭐ 씨앗 |
 | | | 이평선/VWAP | `ma_alignment.py`, `vwap_*` |
-| | | 거래량 밀집(VPVR) | `engine/analysis/volume_profile.py` |
+| | | 거래량 밀집(VPVR) | `engine/observe/analysis/volume_profile.py` |
 | **맥락축 (Bias)** | 가격선 아닌 *상태 수치* → hold/break 판단 | 접근의 성격(RSI·속도·vol) | `support_bounce_study.py` ✅ 데이터 |
 | | | 펀비/CVD | `positioning.py`, `cvd_divergence_signal.py` |
 | | | regime(나스닥·매크로 포함) | `macro_regime_provider`, `events.py` |
@@ -369,7 +369,7 @@ zone 구간에 사다리(분할)로 진입한다. **regime은 방향을 강제�
   - favorable barrier = `min(TP1, 다음 반대 zone, +1R)` / adverse = `SL 또는 invalidation zone` / vertical = N bars
   - `p_hit = P(favorable 먼저 도달)`, baseline = drift/vol Brownian first-passage, 실판단 = 과거 event 라벨 calibration
   - → **expected_net_R** 산출. "가까운 지지라 숏 금지"(차단)가 아니라 **"이 숏은 기대 이동공간이 수수료/SL 대비 음수"**(정량 판정).
-- **우리 진단(MFE<0.3R = 갈 공간 없음)을 가장 직접 측정.** 이미 인프라 절반 보유: `engine/execution/triple_barrier.py`(barrier 라벨) + `reports/mfe_path.jsonl`(calibration 데이터).
+- **우리 진단(MFE<0.3R = 갈 공간 없음)을 가장 직접 측정.** 이미 인프라 절반 보유: `engine/execute/execution/triple_barrier.py`(barrier 라벨) + `reports/mfe_path.jsonl`(calibration 데이터).
 
 ### 8-3. 새 피처 3종 (우리 2-layer 에 없던 것 — 검증 후 채택)
 
@@ -447,7 +447,7 @@ zone 구간에 사다리(분할)로 진입한다. **regime은 방향을 강제�
 
 ### 16-1. 🔴 키스톤 발견 = regime이 방향을 HARD-BLOCK (100% 숏의 코드근본)
 
-`engine/analysis/confluence.py:300-303`: `REGIME_BULL→block_short=True`, `REGIME_BEAR→block_long=True`
+`engine/observe/analysis/confluence.py:300-303`: `REGIME_BULL→block_short=True`, `REGIME_BEAR→block_long=True`
 (comment: feedback_high_return "장세 정책"). **이게 모든 zone/approach 게이트보다 *상류*에서 방향을
 강제** → bear에서 롱 전면차단 = ~100% 숏 제조. **본 문서 설계철학("regime=soft prior, zone+approach가
 방향결정")과 코드가 정반대.** 데이터 반증: support-long은 **하락장에서도 +0.315% +EV**(§9) → blanket
@@ -538,7 +538,7 @@ maker +0.026R은 얇은수 sign-flip(shadow fill 낙관, strict_fill=false). ④
   driftless null. Codex /codex-quant S0/S1=0(driftless≡−fee 검증·lookahead無·byte-identical). S2/S3
   교정(room-gate suff 필수·fill-guard SSOT). 라이브 BNB long room_fav_r=1.76(sweet spot)·density3·fee_r=0.17.
   analyzer=analyze_entry_quality.py(net-R by room_sufficient → 'room 없는 진입=−EV' 게이트).
-- ✅**B5 approach character(observe·§16 ②DIRECTION, 2026-06-11)**: `engine/analysis/approach_character.py`
+- ✅**B5 approach character(observe·§16 ②DIRECTION, 2026-06-11)**: `engine/observe/analysis/approach_character.py`
   — 진입 시점 *접근의 성격*(RSI14·vol배수·6봉 속도)을 orderly/panic → hold/break → **thesis_aligned**(예측
   방향이 진입 side 와 일치?)로 분류. support_bounce/resistance_reject **양측 실증공식 정확 포팅**(경계 포함성
   까지: support panic<30·orderly≥45 / resistance panic≥70·orderly≤55 / sharp|speed|≥3%·vol panic≥2.0/
@@ -567,16 +567,16 @@ maker +0.026R은 얇은수 sign-flip(shadow fill 낙관, strict_fill=false). ④
   SupportDipLong 은 이미 directional bypass 실발화(검증 +EV)지만 **Wyckoff Spring·LiqRecover 는 하드
   self-block** → 둘에 shadow 경로 배선: *방향성* bear block(has_safety_block False)만 면제해 패턴검출
   계속 → would-fire 시 **shadow 기록 후 return None(실발화 X = real path byte-identical)**. 비방향 *안전*
-  하드블록(volatility/event/stand_down/**tier1 event**)은 절대 면제 안 함. 신규 `engine/signal/
+  하드블록(volatility/event/stand_down/**tier1 event**)은 절대 면제 안 함. 신규 `engine/decide/signal/
   direction_block.py`(has_safety_block SSOT — support_dip 리팩터 통합, confluence `hard_block` 노출로
-  tier1 event 커버) + `engine/review/reversal_bypass_shadow.py`(기존 `shadow_runner.log_blocked_opportunity`
+  tier1 event 커버) + `engine/learn/review/reversal_bypass_shadow.py`(기존 `shadow_runner.log_blocked_opportunity`
   재사용 → forward net-R 은 라이브 `refresh_open_shadow_signals` 자동청산, 별도 배관 0). env
   `CRYPTO_REVERSAL_BEAR_BYPASS_SHADOW` default ON·byte-identical rollback. **Codex /codex-review xhigh
   2패스 S0/S1=0**(real-path byte-identical·실발화 누수 0·liq>0/<0 상호배타 fall-through 안전·안전블록
   불가침 확인; S2[has_safety_block tier1 gap→hard_block 노출]+S3[preset_name] 해소). 회귀 4591(테스트
   +20: direction_block 9·shadow 4·wyckoff 4·liq 3). **진입 instrument 진짜 완결**(WHERE+QUALITY+
   DIRECTION + reversal 셀 계측). enforce(실발화 bypass)는 shadow net-R cohort + /codex-quant 후에만.
-- ✅**청산 깊이 observe(§16-3 관리층 'MR=TP@저항', 2026-06-12)**: `engine/analysis/exit_depth.py`
+- ✅**청산 깊이 observe(§16-3 관리층 'MR=TP@저항', 2026-06-12)**: `engine/observe/analysis/exit_depth.py`
   — 신호엔진 TP1/TP2 는 **고정 RR geometry**(Wyckoff +1.5R/+3R 등, 구조 무지) → MR 진입 TP 가 다음 구조
   너머면 도달난망→시간컷(B4 premature_cut 진입측 원인). tp_vs_structure=beyond(tp1_r>room·1.2)/at(±tol)/
   short_of 분류(room=B3 eqr_room_fav_r 동일소스). engine_profile 배선(`tp1_r`·`tp_room_ratio`·
@@ -595,7 +595,7 @@ maker +0.026R은 얇은수 sign-flip(shadow fill 낙관, strict_fill=false). ④
   (net −0.06)·normal 0.47R(net +0.07)·surge 0.31R(net −0.08)** = 도달깊이·net-R 모두 normal-rvol 최고,
   양극단(dry/surge) 열위(surge=chasing) = 모멘텀이 깊이·품질 좌우 확인(surge n=7 누적 대기). enforce(모멘텀별
   TP 깊이)=분포 보정 + backtest + codex 후. ⚠️ peak_r=도달 상한(post-exit drift 편향)·생존조건부.
-- ✅**청산 precedence SSOT observe(adaptive_exit Slice 5, 2026-06-12)**: `engine/execution/position_state.py`
+- ✅**청산 precedence SSOT observe(adaptive_exit Slice 5, 2026-06-12)**: `engine/execute/execution/position_state.py`
   `classify_runner_state→RUNNER/EXHAUSTION/NEUTRAL`. 근본: adaptive_time_stop(RUNNER→연장)·tp_downward
   (EXHAUSTION→TP하향)·pre_tp_giveback(SL ratchet)이 같은 입력(trend·fav·giveback)으로 *각자* 판정 →
   임계 env 분리(ATS_GIVEBACK_R vs TP_DOWN_GIVEBACK_R) drift 시 **한 cycle RUNNER∧EXHAUSTION 모순**(연장

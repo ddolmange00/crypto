@@ -9,12 +9,12 @@
 ## Applied Now
 
 1. `CRYPTO_PULLBACK_QUEUE_ENABLED` absorbed into system default.
-   - `engine/execution/pullback_queue.py` now defaults ON for journal-only queue observation.
+   - `engine/execute/execution/pullback_queue.py` now defaults ON for journal-only queue observation.
    - Explicit rollback remains `CRYPTO_PULLBACK_QUEUE_ENABLED=0`.
    - No order path exists in `pullback_queue.evaluate_pass`; it returns outcomes only.
 
 2. `CRYPTO_SCENARIO_COORD_OBSERVE` absorbed into system default.
-   - `engine/execution/base.py` now defaults ON for structure-coordinate transport.
+   - `engine/execute/execution/base.py` now defaults ON for structure-coordinate transport.
    - The coordinates are metadata on `OrderRequest`/`Position`; no SL/TP/order/risk consumer was found in the inspected paths.
    - Explicit rollback remains `CRYPTO_SCENARIO_COORD_OBSERVE=0`.
 
@@ -27,7 +27,7 @@
    - Backup sha256: `625415f27606d1c393d8be5a59d7af6624f8237dd8bf5d945b472137f7587111`
 
 4. Env governance strengthened.
-   - `engine/ops/crypto_env_governance.py` now rejects the removed system-default observe keys if they reappear in active `.env`.
+   - `engine/infra/ops/crypto_env_governance.py` now rejects the removed system-default observe keys if they reappear in active `.env`.
    - `tests/test_crypto_env_governance.py` covers `CRYPTO_MFE_PATH_OBSERVER_ENABLED`, `CRYPTO_PULLBACK_QUEUE_ENABLED`, `CRYPTO_SCENARIO_COORD_OBSERVE`, and `CRYPTO_SCENARIO_PROB_OBSERVE_ENABLED` as disallowed env-surface keys.
 
 5. Stale references corrected.
@@ -56,7 +56,7 @@
   - `python3 -m pytest tests/test_scenario_coord_transport.py tests/test_pullback_queue.py tests/test_crypto_env_governance.py tests/test_scenario_queue.py tests/test_scenario_cohort.py tests/test_bot_scenario_pass.py tests/test_zone_scenario.py tests/test_analyze_mfe_path.py -q`
   - Result: 131 passed.
 - Compile:
-  - `python3 -m py_compile bot.py engine/execution/base.py engine/execution/pullback_queue.py engine/execution/executor.py engine/execution/scenario_queue.py engine/ops/crypto_env_governance.py scripts/analyze_mfe_path.py tests/test_scenario_coord_transport.py tests/test_pullback_queue.py tests/test_crypto_env_governance.py tests/test_scenario_queue.py tests/test_scenario_cohort.py tests/test_bot_scenario_pass.py tests/test_zone_scenario.py`
+  - `python3 -m py_compile bot.py engine/execute/execution/base.py engine/execute/execution/pullback_queue.py engine/execute/execution/executor.py engine/execute/execution/scenario_queue.py engine/infra/ops/crypto_env_governance.py scripts/analyze_mfe_path.py tests/test_scenario_coord_transport.py tests/test_pullback_queue.py tests/test_crypto_env_governance.py tests/test_scenario_queue.py tests/test_scenario_cohort.py tests/test_bot_scenario_pass.py tests/test_zone_scenario.py`
   - Result: exit 0.
 - Safety:
   - `python3 scripts/safety_invariant_check.py --json`
@@ -65,7 +65,7 @@
   - `python3 scripts/prompt_drift_audit.py`
   - Result: `prompt drift audit: PASS`.
 - Whitespace:
-  - `git diff --check -- .env bot.py engine/execution/base.py engine/execution/pullback_queue.py engine/execution/executor.py engine/execution/scenario_queue.py engine/ops/crypto_env_governance.py scripts/analyze_mfe_path.py tests/test_scenario_coord_transport.py tests/test_pullback_queue.py tests/test_crypto_env_governance.py tests/test_scenario_queue.py tests/test_scenario_cohort.py tests/test_bot_scenario_pass.py tests/test_zone_scenario.py`
+  - `git diff --check -- .env bot.py engine/execute/execution/base.py engine/execute/execution/pullback_queue.py engine/execute/execution/executor.py engine/execute/execution/scenario_queue.py engine/infra/ops/crypto_env_governance.py scripts/analyze_mfe_path.py tests/test_scenario_coord_transport.py tests/test_pullback_queue.py tests/test_crypto_env_governance.py tests/test_scenario_queue.py tests/test_scenario_cohort.py tests/test_bot_scenario_pass.py tests/test_zone_scenario.py`
   - Result: exit 0.
 - Env governance:
   - Active `.env` CRYPTO key count: 154.

@@ -19,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from engine.review.engine_health import compute_engine_health  # noqa: E402
+from engine.learn.review.engine_health import compute_engine_health  # noqa: E402
 
 
 def main(argv=None):
@@ -48,7 +48,7 @@ def main(argv=None):
                   f"mean={h['net_r_mean']:+.3f} win={wr:>4s}  → {h['recommendation']}")
 
     if args.apply:
-        from engine.signal import engine_lifecycle as lc
+        from engine.decide.signal import engine_lifecycle as lc
         excl = set(args.exclude)
         applied = []
         for eng, h in health.items():

@@ -8,50 +8,50 @@
 
 ## Current Connection Map
 
-- Observe: `engine/scanner`, `engine/ws`, Binance market clients, `MarketSnapshot`, BTC/multi-TF/regime observation helpers.
-- Scenario: `engine/analysis/zone_scenario.py`, `engine/execution/scenario_queue.py`, `engine/execution/pullback_queue.py`, scenario transition journals.
-- Thesis: `engine/signal/engine_profile.py`, `engine/signal/thesis_builder.py`, `engine/analysis/position_thesis.py`, signal engine profiles and carry metadata.
-- Risk: `engine/risk/risk_engine.py`, entry gates in `engine/execution/*gate.py`, kill switch, duplicate guard, stale/news/entry-quality filters.
-- Execution: `engine/execution/executor.py`, `engine/execution/base.py`, `engine/execution/scenario_fire.py`, broker adapters including `binance_virtual`.
-- Manage: `engine/execution/position_monitor.py`, trailing/partial/reverse/pyramid/pre-TP modules.
-- Learning: `engine/review`, `engine/ai_native`, trade logger, MFE path observer, attribution/cohort/engine-health scripts.
-- UI/Ops: `engine/ops`, dashboard state/export helpers, env governance, session/aibrain scripts.
+- Observe: `engine/observe/scanner`, `engine/infra/ws`, Binance market clients, `MarketSnapshot`, BTC/multi-TF/regime observation helpers.
+- Scenario: `engine/observe/analysis/zone_scenario.py`, `engine/execute/execution/scenario_queue.py`, `engine/execute/execution/pullback_queue.py`, scenario transition journals.
+- Thesis: `engine/decide/signal/engine_profile.py`, `engine/decide/signal/thesis_builder.py`, `engine/observe/analysis/position_thesis.py`, signal engine profiles and carry metadata.
+- Risk: `engine/risk/risk/risk_engine.py`, entry gates in `engine/execute/execution/*gate.py`, kill switch, duplicate guard, stale/news/entry-quality filters.
+- Execution: `engine/execute/execution/executor.py`, `engine/execute/execution/base.py`, `engine/execute/execution/scenario_fire.py`, broker adapters including `binance_virtual`.
+- Manage: `engine/execute/execution/position_monitor.py`, trailing/partial/reverse/pyramid/pre-TP modules.
+- Learning: `engine/learn/review`, `engine/learn/ai_native`, trade logger, MFE path observer, attribution/cohort/engine-health scripts.
+- UI/Ops: `engine/infra/ops`, dashboard state/export helpers, env governance, session/aibrain scripts.
 
 ## Applied Now
 
 1. Scenario data contract split.
-   - Added `engine/scenario/types.py`.
-   - Added `engine/scenario/__init__.py`.
-   - Moved `ZoneScenario`, queue state labels, abort reasons, and named scenario type labels out of `engine/execution/scenario_queue.py`.
+   - Added `engine/decide/scenario/types.py`.
+   - Added `engine/decide/scenario/__init__.py`.
+   - Moved `ZoneScenario`, queue state labels, abort reasons, and named scenario type labels out of `engine/execute/execution/scenario_queue.py`.
    - `scenario_queue` now imports and re-exports the shared contract for backward compatibility.
 
 2. Planner no longer depends on execution queue for scenario types.
-   - `engine/analysis/zone_scenario.py` now imports `ZoneScenario` and scenario type constants from `engine.scenario.types`.
+   - `engine/observe/analysis/zone_scenario.py` now imports `ZoneScenario` and scenario type constants from `engine.decide.scenario.types`.
    - This removes one analysis -> execution type dependency without changing enqueue/fire behavior.
 
 3. Boundary regression test added.
    - `tests/test_scenario_contract_boundary.py` verifies planner contract imports and `scenario_queue` compatibility re-export.
 
 4. Shared scenario policy threshold split.
-   - Added `engine/scenario/policy.py`.
+   - Added `engine/decide/scenario/policy.py`.
    - Moved `CRYPTO_STOP_FLOOR_PCT` scenario minimum-SL parsing to `scenario_min_sl_pct()`.
-   - `engine/analysis/zone_scenario.py` keeps `_min_sl_pct()` as a compatibility wrapper.
-   - `engine/execution/scenario_fire.py` now imports the neutral policy module instead of analysis internals.
+   - `engine/observe/analysis/zone_scenario.py` keeps `_min_sl_pct()` as a compatibility wrapper.
+   - `engine/execute/execution/scenario_fire.py` now imports the neutral policy module instead of analysis internals.
 
 5. Scenario enqueue orchestration owner split.
-   - Added `engine/scenario/pipeline.py`.
-   - `engine/signal/engine_profile.py` now calls `engine.scenario.pipeline.maybe_enqueue_scenario()`.
-   - `engine/analysis/zone_scenario.py` keeps `maybe_enqueue_scenario()` only as a compatibility wrapper.
+   - Added `engine/decide/scenario/pipeline.py`.
+   - `engine/decide/signal/engine_profile.py` now calls `engine.decide.scenario.pipeline.maybe_enqueue_scenario()`.
+   - `engine/observe/analysis/zone_scenario.py` keeps `maybe_enqueue_scenario()` only as a compatibility wrapper.
    - `tests/test_engine_profile.py` now patches the scenario pipeline owner.
 
 6. Scenario pre-entry gate callback owner split.
-   - Added `engine.scenario.pipeline.build_news_entry_gate()`.
+   - Added `engine.decide.scenario.pipeline.build_news_entry_gate()`.
    - `bot._maybe_scenario_pass()` now asks the scenario pipeline to build the news/sentiment pre-ENTER hold callback.
    - Behavior preserved: block reason returns as-is, allow returns `None`, evaluator errors fail closed as `"news_gate_error"`.
    - Added `tests/test_scenario_pipeline.py` and updated `tests/test_bot_scenario_pass.py`.
 
 7. Scenario fire runtime context seam.
-   - Added `engine.scenario.pipeline.ScenarioFireContext`.
+   - Added `engine.decide.scenario.pipeline.ScenarioFireContext`.
    - `bot._maybe_scenario_pass()` constructs the context once and `_fire_fn` uses it for snapshots, BTC snapshot,
      runtime components, risk context, Kelly history, position-state upsert, and entry alert.
    - The actual `executor.execute_signal(...)` call and fill bookkeeping order remain in `bot.py`.
@@ -59,7 +59,7 @@
 
 8. Scenario fire precheck extraction.
    - Added `ScenarioFirePrecheckResult`.
-   - Added `engine.scenario.pipeline.evaluate_scenario_fire_prechecks()`.
+   - Added `engine.decide.scenario.pipeline.evaluate_scenario_fire_prechecks()`.
    - Moved missing-snapshot skip, `refresh_fire_coords()` skip, thesis veto, missing-thesis skip,
      zone-aux observe journaling, and zone-aux blocking out of `bot._maybe_scenario_pass()`.
    - `bot._maybe_scenario_pass()` now calls the helper after `build_scenario_signal()` and before
@@ -69,7 +69,7 @@
 
 9. Scenario fire order submission extraction.
    - Added `ScenarioFireOrderResult`.
-   - Added `engine.scenario.pipeline.execute_scenario_fire_order()`.
+   - Added `engine.decide.scenario.pipeline.execute_scenario_fire_order()`.
    - Moved risk-context construction, Kelly R-history fetch, and `executor.execute_signal(...)` submission out of
      `bot._maybe_scenario_pass()`.
    - `bot.py` still owns filled-status bookkeeping: frequency kill, execution count, position-state upsert, and entry alert.
@@ -77,27 +77,27 @@
 10. Scenario fire post-fill extraction.
    - Added `ScenarioFireContext.execution_count_increment`.
    - Added `ScenarioFireContext.increment_execution_count()`.
-   - Added `engine.scenario.pipeline.handle_scenario_fire_post_fill()`.
+   - Added `engine.decide.scenario.pipeline.handle_scenario_fire_post_fill()`.
    - Moved filled/partially-filled bookkeeping out of `bot._maybe_scenario_pass()`.
    - The injected execution-count callback keeps `_state.execution_count += 1` under `_state_lock`.
    - Post-fill order remains `check_freq_kill -> execution_count++ -> position_state upsert -> entry alert`.
 
 11. Scenario fire callback factory.
-   - Added `engine.scenario.pipeline.build_scenario_fire_callback()`.
+   - Added `engine.decide.scenario.pipeline.build_scenario_fire_callback()`.
    - `bot._maybe_scenario_pass()` no longer defines `def _fire_fn`; it prepares `ScenarioFireContext` and asks the
      pipeline for the callback.
    - The factory composes signal building, prechecks, order submission, and post-fill handling in the same order.
    - Existing `fire_fn(rec, leg, mark) -> status` contract for `scenario_queue.evaluate_scenario_pass()` is preserved.
 
 12. Scenario watcher-runner extraction.
-   - Added `engine.scenario.pipeline.build_scenario_watcher_maps()`.
-   - Added `engine.scenario.pipeline.run_scenario_watcher_pass()`.
+   - Added `engine.decide.scenario.pipeline.build_scenario_watcher_maps()`.
+   - Added `engine.decide.scenario.pipeline.run_scenario_watcher_pass()`.
    - Moved `evaluate_scenario_pass(...)` wiring, mark/snapshot lookup callbacks, and transition summary logging out of
      `bot._maybe_scenario_pass()`.
    - `bot._maybe_scenario_pass()` now prepares runtime context and delegates the watcher pass to the scenario pipeline.
 
 13. Scenario execute-enable callback boundary.
-   - Added `engine.scenario.pipeline.build_scenario_fire_callback_if_enabled()`.
+   - Added `engine.decide.scenario.pipeline.build_scenario_fire_callback_if_enabled()`.
    - Removed direct `is_scenario_entry_enabled` / `is_scenario_execute_enabled` policy imports from `bot._maybe_scenario_pass()`.
    - Scenario queue entry-enable behavior remains owned by `evaluate_scenario_pass(...)`; execute-enable behavior is checked
      by the scenario pipeline helper before building a fire callback.
@@ -109,7 +109,7 @@
    - No trading runtime, `.env`, broker, risk, order, or data state changed.
 
 15. Scenario runtime-pass builder extraction.
-   - Added `engine.scenario.pipeline.run_scenario_runtime_pass()`.
+   - Added `engine.decide.scenario.pipeline.run_scenario_runtime_pass()`.
    - Moved mark/snapshot map construction, `ScenarioFireContext` construction, execute-enabled fire callback creation,
      news entry-gate creation, and watcher-runner call composition out of `bot._maybe_scenario_pass()`.
    - `bot._maybe_scenario_pass()` now snapshots runtime dependencies under `_state_lock`, injects project callbacks, and
@@ -117,15 +117,15 @@
    - No trading runtime, `.env`, broker, risk, order route, or mainnet policy changed.
 
 16. Removed analysis-layer scenario enqueue compatibility wrapper.
-   - Removed `engine.analysis.zone_scenario.maybe_enqueue_scenario()`.
+   - Removed `engine.observe.analysis.zone_scenario.maybe_enqueue_scenario()`.
    - `zone_scenario.__all__` now exports only planner/fire-coordinate helpers: `build_zone_scenario` and
      `refresh_fire_coords`.
-   - The only production enqueue owner remains `engine.scenario.pipeline.maybe_enqueue_scenario()`, called by
-     `engine.signal.engine_profile`.
+   - The only production enqueue owner remains `engine.decide.scenario.pipeline.maybe_enqueue_scenario()`, called by
+     `engine.decide.signal.engine_profile`.
    - This closes the analysis -> scenario enqueue compatibility surface without changing queue/fire behavior.
 
 17. Entry gate pipeline facade contract.
-   - Added `engine/execution/entry_pipeline.py`.
+   - Added `engine/execute/execution/entry_pipeline.py`.
    - Added `run_entry_gate_stages(context, *, stages=...)` as a pure ordered short-circuit runner.
    - Added `tests/test_entry_pipeline_facade.py` to pin ordered stage execution and allow-through behavior.
    - Accepted sub-agent S3 clarity finding and renamed the test away from claiming real executor gate order before
@@ -143,7 +143,7 @@
      post-fill bookkeeping order were not moved.
 
 19. Executor early gate runner wiring.
-   - `engine/execution/executor.py` now imports `run_entry_gate_stages`.
+   - `engine/execute/execution/executor.py` now imports `run_entry_gate_stages`.
    - `_execute_signal_locked()` routes only the existing early extracted gates through the runner:
      `regime_engine -> regime_side -> reversal -> support_resistance -> setup_quality`.
    - `_gate_score` and `_q_cutoff` are preserved through a local state dict before grade classification.
@@ -181,7 +181,7 @@
      grade usage.
 
 23. Entry pipeline support type ownership.
-   - Moved initial gate support contracts into `engine/execution/entry_pipeline.py`:
+   - Moved initial gate support contracts into `engine/execute/execution/entry_pipeline.py`:
      `InitialEntryGateState` and `InitialEntryGateResult`.
    - `executor.py` now imports those public contracts as private aliases for internal use.
    - Added `tests/test_entry_pipeline_facade.py::test_entry_pipeline_exports_initial_gate_state_contract`.
@@ -201,7 +201,7 @@
 
 - `bot.py` remains the main orchestration hub and directly coordinates Observe, Scenario, Thesis, Risk, Execution, Manage, Learning, and UI/Ops side effects.
 - `zone_scenario.maybe_enqueue_scenario()` is now a compatibility wrapper. Once old imports disappear, it can be removed from the analysis planner public surface.
-- Entry gates are scattered between `bot.py`, `executor.py`, `engine/execution/*gate.py`, and scenario queue callbacks. A future `entry_pipeline` facade should only coordinate existing gates, not create a new trading method.
+- Entry gates are scattered between `bot.py`, `executor.py`, `engine/execute/execution/*gate.py`, and scenario queue callbacks. A future `entry_pipeline` facade should only coordinate existing gates, not create a new trading method.
 - The main scenario fire function body still lives inside `bot._maybe_scenario_pass()`. It should be moved only after a safer fire-context seam is defined, because it touches executor, risk context, broker state, Kelly history, kill-switch bookkeeping, position store, and notifications.
 - A safer fire-context seam now exists. Next extraction should be limited to one sub-block at a time:
   first fire-coordinate/thesis/aux-gate prechecks, then risk-context/execute, then post-fill bookkeeping.
@@ -228,20 +228,20 @@
 - Initial gate state is now typed and fail-closed for incomplete internal wiring. Next slice can consider extracting a
   named stage tuple/builder, but should still avoid moving duplicate/reprice/SEQ/risk/broker paths.
 - Initial gate stage construction is now a named builder. Next slice can consider moving the initial-gate support types
-  into `engine.execution.entry_pipeline` if that reduces executor coupling, but do not move additional gates yet.
-- Initial gate support types now live in `engine.execution.entry_pipeline`. Next slice can consider moving the
+  into `engine.execute.execution.entry_pipeline` if that reduces executor coupling, but do not move additional gates yet.
+- Initial gate support types now live in `engine.execute.execution.entry_pipeline`. Next slice can consider moving the
   incomplete-state finalization helper into `entry_pipeline`, but still do not move additional executor gates.
-- Env cleanup should continue through `engine/ops/crypto_env_governance.py`; no new strategy/method env toggles should be added.
+- Env cleanup should continue through `engine/infra/ops/crypto_env_governance.py`; no new strategy/method env toggles should be added.
 
 ## Verification
 
 - RED:
   - `python3 -m pytest tests/test_scenario_contract_boundary.py -q`
-  - Result: failed before `engine.scenario` existed.
+  - Result: failed before `engine.decide.scenario` existed.
   - `python3 -m pytest tests/test_scenario_contract_boundary.py -q`
   - Result: failed while `scenario_fire.py` imported analysis internals for `_min_sl_pct`.
   - `python3 -m pytest tests/test_scenario_contract_boundary.py tests/test_engine_profile.py::test_build_entry_decision_carries_decision_scalars -q`
-  - Result: failed while analysis still imported execution queue behavior and before `engine.scenario.pipeline` existed.
+  - Result: failed while analysis still imported execution queue behavior and before `engine.decide.scenario.pipeline` existed.
   - `python3 -m pytest tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py::test_news_entry_gate_callback_owned_by_scenario_pipeline -q`
   - Result: failed before `build_news_entry_gate()` existed and while `_maybe_scenario_pass()` still defined `_news_entry_gate`.
   - `python3 -m pytest tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py::test_fire_fn_skips_when_snapshot_missing -q`
@@ -261,9 +261,9 @@
   - `python3 -m pytest tests/test_scenario_pipeline.py::test_run_scenario_runtime_pass_builds_context_hooks_and_runs_watcher tests/test_bot_scenario_pass.py::test_runtime_pass_builder_owned_by_scenario_pipeline -q`
   - Result: failed before `run_scenario_runtime_pass()` existed.
   - `python3 -m pytest tests/test_scenario_contract_boundary.py::test_zone_scenario_no_longer_exports_enqueue_wrapper -q`
-  - Result: failed while `engine.analysis.zone_scenario.maybe_enqueue_scenario()` still existed.
+  - Result: failed while `engine.observe.analysis.zone_scenario.maybe_enqueue_scenario()` still existed.
   - `python3 -m pytest tests/test_entry_pipeline_facade.py -q`
-  - Result: failed before `engine.execution.entry_pipeline` existed.
+  - Result: failed before `engine.execute.execution.entry_pipeline` existed.
   - `python3 -m pytest tests/test_scenario_pipeline.py::test_build_scenario_fire_callback_routes_precheck_block_through_entry_runner -q`
   - Result: failed before `build_scenario_fire_callback(...)` accepted `entry_stage_runner`.
   - `python3 -m pytest tests/test_executor_entry_pipeline.py::test_executor_initial_entry_gates_run_through_entry_stage_runner -q`
@@ -303,16 +303,16 @@
   - Result: passed.
   - `python3 -m pytest tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py tests/test_scenario_queue.py tests/test_scenario_contract_boundary.py tests/test_scenario_cohort.py tests/test_zone_scenario.py tests/test_scenario_fire.py tests/test_engine_profile.py -q`
   - Result: passed.
-  - `python3 -m py_compile bot.py engine/scenario/pipeline.py tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py`
+  - `python3 -m py_compile bot.py engine/decide/scenario/pipeline.py tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py`
   - Result: passed.
   - `python3 -m pytest tests/test_scenario_contract_boundary.py::test_zone_scenario_no_longer_exports_enqueue_wrapper -q`
   - Result: passed.
   - `python3 -m pytest tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py tests/test_scenario_queue.py tests/test_scenario_contract_boundary.py tests/test_scenario_cohort.py tests/test_zone_scenario.py tests/test_scenario_fire.py tests/test_engine_profile.py -q`
   - Result: passed.
-  - `python3 -m py_compile engine/analysis/zone_scenario.py engine/scenario/pipeline.py engine/signal/engine_profile.py tests/test_scenario_contract_boundary.py`
+  - `python3 -m py_compile engine/observe/analysis/zone_scenario.py engine/decide/scenario/pipeline.py engine/decide/signal/engine_profile.py tests/test_scenario_contract_boundary.py`
   - Result: passed.
   - `rg -n "from engine\\.analysis\\.zone_scenario import .*maybe_enqueue_scenario|zone_scenario\\.maybe_enqueue_scenario|def maybe_enqueue_scenario|__all__ = .*maybe_enqueue_scenario" engine tests bot.py scripts -g '*.py'`
-  - Result: only `engine/scenario/pipeline.py:def maybe_enqueue_scenario` and the boundary test assertion remain.
+  - Result: only `engine/decide/scenario/pipeline.py:def maybe_enqueue_scenario` and the boundary test assertion remain.
   - `python3 scripts/aibrain_validate_state.py --fix-status`
   - Result: regenerated `STATUS.md` and passed.
   - `python3 scripts/aibrain_validate_state.py`
@@ -323,13 +323,13 @@
   - Result: `prompt drift audit: PASS`.
   - `python3 scripts/aibrain_manifest.py --verify`
   - Result: engine manifest OK.
-  - `git diff --check -- bot.py engine/scenario/pipeline.py tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py docs/superpowers/plans/2026-06-16-system-cleanup.md pipeline/results/session_20260616_system_architecture_refactor.md aibrain/state/STATUS.md aibrain/state/backlog/AB-0006.md aibrain/state/backlog/AB-0025.md aibrain/state/backlog/AB-0032.md aibrain/state/backlog/AB-0033.md aibrain/state/JOURNAL/2026-06-16_backlog_validator_reconcile.md`
+  - `git diff --check -- bot.py engine/decide/scenario/pipeline.py tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py docs/superpowers/plans/2026-06-16-system-cleanup.md pipeline/results/session_20260616_system_architecture_refactor.md aibrain/state/STATUS.md aibrain/state/backlog/AB-0006.md aibrain/state/backlog/AB-0025.md aibrain/state/backlog/AB-0032.md aibrain/state/backlog/AB-0033.md aibrain/state/JOURNAL/2026-06-16_backlog_validator_reconcile.md`
   - Result: passed.
   - `python3 -m pytest tests/test_scenario_pipeline.py::test_run_scenario_runtime_pass_builds_context_hooks_and_runs_watcher tests/test_bot_scenario_pass.py::test_runtime_pass_builder_owned_by_scenario_pipeline -q`
   - Result: passed.
   - `python3 -m pytest tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py tests/test_scenario_queue.py tests/test_scenario_contract_boundary.py tests/test_scenario_cohort.py tests/test_zone_scenario.py tests/test_scenario_fire.py tests/test_engine_profile.py -q`
   - Result: passed.
-  - `python3 -m py_compile bot.py engine/scenario/pipeline.py tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py`
+  - `python3 -m py_compile bot.py engine/decide/scenario/pipeline.py tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py`
   - Result: passed.
   - `python3 -m pytest tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py::test_execute_signal_submission_owned_by_scenario_pipeline tests/test_bot_scenario_pass.py::test_fire_fn_thesis_veto_wired_before_execute tests/test_bot_scenario_pass.py::test_fire_fn_skips_when_snapshot_missing -q`
   - Result: passed.
@@ -339,7 +339,7 @@
   - Result: passed.
   - `python3 -m pytest tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py::test_fire_callback_owned_by_scenario_pipeline tests/test_bot_scenario_pass.py::test_fire_fn_thesis_veto_wired_before_execute tests/test_bot_scenario_pass.py::test_fire_fn_skips_when_snapshot_missing -q`
   - Result: passed.
-  - `python3 -m py_compile bot.py engine/scenario/pipeline.py engine/scenario/policy.py engine/scenario/types.py engine/execution/scenario_queue.py engine/execution/scenario_fire.py engine/analysis/zone_scenario.py engine/signal/engine_profile.py tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py tests/test_scenario_contract_boundary.py tests/test_engine_profile.py`
+  - `python3 -m py_compile bot.py engine/decide/scenario/pipeline.py engine/decide/scenario/policy.py engine/decide/scenario/types.py engine/execute/execution/scenario_queue.py engine/execute/execution/scenario_fire.py engine/observe/analysis/zone_scenario.py engine/decide/signal/engine_profile.py tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py tests/test_scenario_contract_boundary.py tests/test_engine_profile.py`
   - Result: passed.
   - `python3 scripts/safety_invariant_check.py --json`
   - Result: `[]`.
@@ -361,7 +361,7 @@
   - Result: passed.
   - `python3 -m pytest tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py tests/test_scenario_queue.py tests/test_scenario_contract_boundary.py tests/test_scenario_cohort.py tests/test_zone_scenario.py tests/test_scenario_fire.py tests/test_engine_profile.py tests/test_entry_pipeline_facade.py -q`
   - Result: passed.
-  - `python3 -m py_compile engine/scenario/pipeline.py engine/execution/entry_pipeline.py tests/test_scenario_pipeline.py tests/test_entry_pipeline_facade.py`
+  - `python3 -m py_compile engine/decide/scenario/pipeline.py engine/execute/execution/entry_pipeline.py tests/test_scenario_pipeline.py tests/test_entry_pipeline_facade.py`
   - Result: passed.
   - `python3 -m pytest tests/test_executor_entry_pipeline.py -q`
   - Result: passed.
@@ -369,7 +369,7 @@
   - Result: passed.
   - `python3 -m pytest tests/test_executor.py tests/test_executor_entry_pipeline.py tests/test_entry_pipeline_facade.py tests/test_regime_engine_gate.py tests/test_reversal_entry_gate.py tests/test_support_resistance_gate.py tests/test_imp254_regime_side_gate.py tests/test_imp255_setup_quality_gate.py tests/test_path_gate_coverage_pin.py -q`
   - Result: passed.
-  - `python3 -m py_compile engine/execution/executor.py engine/execution/entry_pipeline.py tests/test_executor_entry_pipeline.py`
+  - `python3 -m py_compile engine/execute/execution/executor.py engine/execute/execution/entry_pipeline.py tests/test_executor_entry_pipeline.py`
   - Result: passed.
   - `python3 -m pytest tests/test_executor_entry_pipeline.py -q`
   - Result: passed after helper extraction and no-submit/q-cutoff test strengthening.
@@ -394,12 +394,12 @@
 
 ## Rollback
 
-- Revert this session's changes to `engine/scenario/`, `engine/execution/scenario_queue.py`,
-  `engine/execution/scenario_fire.py`, `engine/analysis/zone_scenario.py`,
-  `engine/signal/engine_profile.py`, `tests/test_engine_profile.py`,
+- Revert this session's changes to `engine/decide/scenario/`, `engine/execute/execution/scenario_queue.py`,
+  `engine/execute/execution/scenario_fire.py`, `engine/observe/analysis/zone_scenario.py`,
+  `engine/decide/signal/engine_profile.py`, `tests/test_engine_profile.py`,
   `tests/test_bot_scenario_pass.py`, `tests/test_scenario_pipeline.py`,
-  `tests/test_scenario_contract_boundary.py`, `engine/execution/entry_pipeline.py`,
-  `tests/test_entry_pipeline_facade.py`, `engine/execution/executor.py`,
+  `tests/test_scenario_contract_boundary.py`, `engine/execute/execution/entry_pipeline.py`,
+  `tests/test_entry_pipeline_facade.py`, `engine/execute/execution/executor.py`,
   `tests/test_executor_entry_pipeline.py`, `tests/test_imp254_regime_side_gate.py`,
   `tests/test_imp255_setup_quality_gate.py`, and this result file.
 - No `.env`, broker, risk, order, dashboard runtime, or live process rollback is needed because none was changed.

@@ -70,7 +70,7 @@ Implement the second process/agent-operations bundle:
   - Result: PASS, output `safety invariant check self-test: PASS`.
 - Command: `python3 scripts/impact_scope.py scripts/impact_scope.py scripts/task_packet.py scripts/safety_invariant_check.py --json`
   - Result: PASS; classified the touched scripts as `scripts`, with no backtest or safety review required.
-- Command: `python3 scripts/task_packet.py --goal "Phase 2-D small-alt event gate" --paths engine/signal/tier_classifier.py engine/risk/risk_engine.py`
+- Command: `python3 scripts/task_packet.py --goal "Phase 2-D small-alt event gate" --paths engine/decide/signal/tier_classifier.py engine/risk/risk/risk_engine.py`
   - Result: PASS; generated a task packet requiring Researcher, Coder, QA, Execution/Safety Reviewer, and Backtester for signal+risk work.
 
 ## Risk / safety checks

@@ -6,7 +6,7 @@
 
 ## 동기
 
-기존 `engine/analysis/order_flow.py`의 `cvd_values()`는 OHLCV 캔들 기반 근사:
+기존 `engine/observe/analysis/order_flow.py`의 `cvd_values()`는 OHLCV 캔들 기반 근사:
 - 양봉: +volume / 음봉: -volume / 도지: 0
 
 **캔들 내부의 실제 매수/매도 비율 무시** → CVD 시그널의 실제 edge 의심.
@@ -19,7 +19,7 @@
 
 ## 설계
 
-### 1. CVD Accumulator (`engine/scanner/cvd_accumulator.py` 신규)
+### 1. CVD Accumulator (`engine/observe/scanner/cvd_accumulator.py` 신규)
 
 - Binance aggTrade WebSocket stream에서 tick-by-tick CVD 정밀 계산
 - `is_buyer_maker=False` → taker buy → CVD += qty
@@ -52,13 +52,13 @@ default OFF이므로 기존 동작 변경 없음.
 ## 적용 위치
 
 ### 신규 파일
-- `engine/scanner/cvd_accumulator.py` — CvdAccumulator + 글로벌 싱글톤
+- `engine/observe/scanner/cvd_accumulator.py` — CvdAccumulator + 글로벌 싱글톤
 - `tests/test_cvd_accumulator.py` — 16 단위 테스트
 
 ### 변경 파일
-- `engine/scanner/binance_ws_client.py` — aggTrade 핸들러에 accumulator 누적
-- `engine/analysis/order_flow.py` — cvd_values() 옵션 추가
-- `engine/signal/cvd_divergence_signal.py` — settings 옵션 분기
+- `engine/observe/scanner/binance_ws_client.py` — aggTrade 핸들러에 accumulator 누적
+- `engine/observe/analysis/order_flow.py` — cvd_values() 옵션 추가
+- `engine/decide/signal/cvd_divergence_signal.py` — settings 옵션 분기
 - `config/settings.py` — `use_websocket_cvd: bool = False` + env `USE_WEBSOCKET_CVD`
 
 ---

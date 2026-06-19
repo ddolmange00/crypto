@@ -59,11 +59,11 @@ def test_valuation_skips_testnet_ws_under_mainnet(monkeypatch):
     monkeypatch.setattr(bot._state, "ws_client", _WS())
     # REST(mainnet) 네트워크 차단 — None 반환
     monkeypatch.setattr(
-        "engine.scanner.binance_live_client.BinanceLiveClient.get_last_price",
+        "engine.observe.scanner.binance_live_client.BinanceLiveClient.get_last_price",
         lambda self, s: None,
     )
     monkeypatch.setattr(
-        "engine.scanner.binance_live_client.BinanceLiveClient.get_mark_price",
+        "engine.observe.scanner.binance_live_client.BinanceLiveClient.get_mark_price",
         lambda self, s: None,
     )
     bot._get_valuation_price("BTCUSDT")

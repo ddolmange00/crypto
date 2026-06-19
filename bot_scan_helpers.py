@@ -44,7 +44,7 @@ def _signal_engine_pool_reuse_enabled() -> bool:
 def _record_ai_native_signal_scores(candidates: List[Any]) -> int:
     """Phase 3-A: cache latest scanner/WS signal pressure for position LLM."""
     try:
-        from engine.ai_native import record_signal_candidates
+        from engine.learn.ai_native import record_signal_candidates
         return record_signal_candidates(candidates)
     except Exception as exc:  # noqa: BLE001
         logger.debug("[Phase3A] signal-score cache update failed: %s", exc)
@@ -70,7 +70,7 @@ def _log_reverse_exit_fill(
     if fill is None:
         return
     try:
-        from engine.execution.base import PositionSide
+        from engine.execute.execution.base import PositionSide
 
         direction = "LONG" if position.side == PositionSide.LONG else "SHORT"
         side_str = "SELL" if direction == "LONG" else "BUY"
@@ -111,7 +111,7 @@ def _upsert_position_state_from_broker(
     if position_store is None or broker is None or signal is None:
         return False
     try:
-        from engine.state.position_state import PositionRecord
+        from engine.infra.state.position_state import PositionRecord
 
         broker_pos = broker.positions.get(signal.symbol)
         real_qty = (
@@ -159,7 +159,7 @@ def _apply_persona_router_to_signal(
 ) -> Any:
     """Apply the IMP-087 SL/TP router consistently across entry paths."""
     try:
-        from engine.manage.persona_classifier import apply_persona_to_signal
+        from engine.manage.manage.persona_classifier import apply_persona_to_signal
 
         routed, applied_persona = apply_persona_to_signal(signal, snapshot)
         if applied_persona:
@@ -177,7 +177,7 @@ def _apply_persona_router_to_signal(
         # 이후 LLM 진입파라미터/거리플로어가 SL 을 또 바꾸면 그 헬퍼가 재스탬프(last writer 소유).
         # fail-soft — 라벨 부착 실패가 진입 흐름을 막지 않는다.
         try:
-            from engine.signal.sl_basis_registry import executed_sl_basis
+            from engine.decide.signal.sl_basis_registry import executed_sl_basis
             from dataclasses import replace as _slb_replace
             _basis = executed_sl_basis(
                 getattr(routed, "engine_name", "") or "", bool(applied_persona))
@@ -199,14 +199,14 @@ def _apply_llm_entry_parameters_to_signal(
 ) -> Any:
     """Apply bounded LLM SL/TP parameter policy for binance_virtual entries."""
     try:
-        from engine.ai_native.entry_parameter_policy import apply_llm_entry_parameters
+        from engine.learn.ai_native.entry_parameter_policy import apply_llm_entry_parameters
 
         mode = getattr(settings, "mode", None)
         routed, meta = apply_llm_entry_parameters(signal, snapshot, mode=mode)
         if meta.get("applied"):
             # IMP-280 (3d): LLM 이 SL 을 sl_atr_mult 로 재산출 → sl_basis 재스탬프(last writer).
             try:
-                from engine.signal.sl_basis_registry import override_basis
+                from engine.decide.signal.sl_basis_registry import override_basis
                 from dataclasses import replace as _slb_replace
                 _b = override_basis("llm")
                 if _b:
@@ -254,7 +254,7 @@ def _apply_entry_distance_floor_to_signal(
 ) -> Any:
     """Apply final deterministic minimum SL/TP distances before execution."""
     try:
-        from engine.execution.entry_distance_floor import enforce_entry_distance_floor
+        from engine.execute.execution.entry_distance_floor import enforce_entry_distance_floor
 
         routed, meta = enforce_entry_distance_floor(signal, settings=settings)
         if meta.get("applied"):
@@ -264,7 +264,7 @@ def _apply_entry_distance_floor_to_signal(
             # TP-only floor 는 SL basis 불변 → 재스탬프 안 함.
             if "sl_floor" in _flags:
                 try:
-                    from engine.signal.sl_basis_registry import override_basis
+                    from engine.decide.signal.sl_basis_registry import override_basis
                     from dataclasses import replace as _slb_replace
                     _b = override_basis("floor")
                     if _b:
@@ -304,8 +304,8 @@ def _maybe_log_blocked_opportunity(
 ) -> None:
     """Record blocked small-alt signals as ledger-only shadow opportunities."""
     try:
-        from engine.policy.tier_policy_resolver import resolve_tier_policy
-        from engine.review.shadow_runner import log_blocked_opportunity
+        from engine.infra.policy.tier_policy_resolver import resolve_tier_policy
+        from engine.learn.review.shadow_runner import log_blocked_opportunity
         policy = resolve_tier_policy(
             getattr(signal, "symbol", ""),
             getattr(signal, "trade_style", "scalp") or "scalp",
@@ -317,7 +317,7 @@ def _maybe_log_blocked_opportunity(
         _regime_cell = None
         if snapshot is not None:
             try:
-                from engine.regime.regime_cell import classify_regime_cell
+                from engine.observe.regime.regime_cell import classify_regime_cell
                 _cell, _ = classify_regime_cell(snapshot)
                 _regime_cell = _cell if _cell and _cell != "unknown" else None
             except Exception:  # noqa: BLE001
@@ -354,7 +354,7 @@ def _evaluate_news_entry_gate(
     반환 (blocked: bool, reason: str). reason="" 이면 통과.
     """
     try:
-        from engine.risk.news_sentiment_gate import get_default_gate
+        from engine.risk.risk.news_sentiment_gate import get_default_gate
         blocked, event = get_default_gate().should_block_entry(
             now_ts=now_ts,
             symbol=getattr(signal, "symbol", None),
@@ -384,7 +384,7 @@ def _log_macro_metrics(snapshots: List[Any]) -> None:
         snap = next((s for s in snapshots if getattr(s, "us_indices", None)), None)
         if snap is None:
             return
-        from engine.analysis.market_macro_context import build_macro_context
+        from engine.observe.analysis.market_macro_context import build_macro_context
         ctx = build_macro_context(snap)
         rec = {
             "ts": iso_now_kst(),
@@ -418,7 +418,7 @@ def _get_ws_observe_journal(settings: Any):
     if _ws_observe_journal is None:
         with _ws_observe_journal_lock:
             if _ws_observe_journal is None:
-                from engine.review.trade_journal import TradeJournal
+                from engine.learn.review.trade_journal import TradeJournal
                 _ws_observe_journal = TradeJournal(settings.journal_path)
     return _ws_observe_journal
 
@@ -427,7 +427,7 @@ def _ingest_news_gate_events_from_snapshots(snapshots: List[Any]) -> int:
 
     [도리#6] enable 토글 폐기 — 항상 ingest(fire-시점 news 게이트의 데이터 선행조건)."""
     try:
-        from engine.risk.news_sentiment_gate import ingest_social_events
+        from engine.risk.risk.news_sentiment_gate import ingest_social_events
         social_events: List[dict] = []
         for snapshot in snapshots:
             social_events.extend(list(getattr(snapshot, "social_events", ()) or ()))
@@ -455,7 +455,7 @@ def _maybe_news_force_refresh(snapshots: List[Any], settings: Any) -> int:
     평가 모듈 내부(TTL). Returns: 트리거된(중복 제외) high-severity 뉴스 건수.
     """
     try:
-        from engine.scanner.news_force_refresh import (
+        from engine.observe.scanner.news_force_refresh import (
             news_refresh_mode,
             evaluate_news_triggers,
         )
@@ -501,7 +501,7 @@ def _maybe_news_force_refresh(snapshots: List[Any], settings: Any) -> int:
         # enforce: scenario force-refresh (risk-neutral; 주문/SL/사이징 무변경).
         if mode == "enforce":
             try:
-                from engine.ai_native import get_default_orchestrator
+                from engine.learn.ai_native import get_default_orchestrator
                 orch = get_default_orchestrator()  # 무인자 = 기존 싱글톤 반환(미초기화면 None)
                 if orch is not None:
                     orch.request_scenario_refresh(
@@ -526,7 +526,7 @@ def _maybe_pullback_queue_pass(snapshots: List[Any], settings: Any) -> int:
     Returns: 이번 pass 에 해소된 record 수.
     """
     try:
-        from engine.execution.pullback_queue import is_pullback_queue_enabled, evaluate_pass
+        from engine.execute.execution.pullback_queue import is_pullback_queue_enabled, evaluate_pass
         if not is_pullback_queue_enabled():
             return 0
         marks = {}
@@ -577,8 +577,8 @@ def _maybe_scenario_pass(snapshots: List[Any], settings: Any, *, bias: Any = Non
         # *돌아왔을 때* MARKET 진입(born_pct 97% 근본치료 = 끝물 추격 아님).
         # ⚠️ executor.execute_signal **full-gate 경유**(kill/duplicate/fee_edge/SEQ/risk) — risk_submit
         # 직행 금지. broker=paper/binance_virtual(mainnet 누수 0).
-        from engine.risk.risk_engine import RiskContext as _RC
-        from engine.scenario.pipeline import run_scenario_runtime_pass
+        from engine.risk.risk.risk_engine import RiskContext as _RC
+        from engine.decide.scenario.pipeline import run_scenario_runtime_pass
 
         def _increment_scenario_execution_count():
             with _state_lock:
@@ -618,7 +618,7 @@ def _maybe_scenario_pass(snapshots: List[Any], settings: Any, *, bias: Any = Non
 def _refresh_shadow_opportunities(snapshots: List[Any]) -> None:
     """Close shadow-only blocked opportunities with latest mark prices."""
     try:
-        from engine.review.shadow_runner import refresh_open_shadow_signals
+        from engine.learn.review.shadow_runner import refresh_open_shadow_signals
         marks = {
             str(getattr(s, "symbol", "")).upper(): float(getattr(s, "mark_price", 0.0) or 0.0)
             for s in snapshots
@@ -633,13 +633,13 @@ def _refresh_shadow_opportunities(snapshots: List[Any]) -> None:
 
 def _build_entry_signal_plugins_from_registry() -> List[Any]:
     """Build enabled entry signal plugins from the registry."""
-    from engine.ops.crypto_entry_plugins import build_entry_signal_plugins_from_registry
+    from engine.infra.ops.crypto_entry_plugins import build_entry_signal_plugins_from_registry
 
     return build_entry_signal_plugins_from_registry()
 
 def _append_entry_signal_plugins(engines: List[Any], plugins: List[Any]) -> List[Any]:
     """Append entry signal plugins without duplicating an engine class."""
-    from engine.ops.crypto_entry_plugins import append_entry_signal_plugins
+    from engine.infra.ops.crypto_entry_plugins import append_entry_signal_plugins
 
     return append_entry_signal_plugins(engines, plugins)
 
@@ -648,7 +648,7 @@ def _entry_engine_class_name(engine: Any) -> str:
 
 def _evaluate_entry_facade_candidates(snapshot: Any, engines: Any) -> List[Any]:
     """Evaluate scan engines through the entry pipeline and return TradeSignal handoff objects."""
-    from engine.entry.pipeline import evaluate_entry_plans
+    from engine.execute.entry.pipeline import evaluate_entry_plans
 
     result = evaluate_entry_plans(snapshot, engines)
     return [
@@ -666,7 +666,7 @@ def _lifecycle_active_engines(engines: List[Any]) -> List[Any]:
     (main.py --once 와 공용). rollback=CRYPTO_ENGINE_LIFECYCLE_FILTER_ENABLED=0.
     """
     try:
-        from engine.signal.engine_registry import active_subset
+        from engine.decide.signal.engine_registry import active_subset
         kept, excluded = active_subset(engines)
         if excluded:
             logger.info("[engine_lifecycle] 정비중 제외: %s", ", ".join(excluded))
@@ -686,13 +686,13 @@ def _shadow_only_exec_filter(candidates: List[Any]) -> List[Any]:
     ):
         return candidates
     try:
-        from engine.signal.engine_registry import partition_shadow
+        from engine.decide.signal.engine_registry import partition_shadow
         executable, shadow = partition_shadow(candidates)
     except Exception:  # noqa: BLE001 — 분리 실패 시 원본 그대로(매매 우선)
         return candidates
     if shadow:
         try:
-            from engine.review.shadow_runner import log_shadow_signal
+            from engine.learn.review.shadow_runner import log_shadow_signal
             for s in shadow:
                 log_shadow_signal(
                     "lifecycle", s.symbol, s.side,

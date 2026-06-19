@@ -44,8 +44,8 @@ if obi 방향 불일치: grade → B 하향 또는 차단
 
 ## 구현 위치
 
-- `engine/scanner/binance_live_client.py`에 `get_orderbook_imbalance()` 추가
-- `engine/execution/executor.py` 또는 신호 필터 단계에서 호출
+- `engine/observe/scanner/binance_live_client.py`에 `get_orderbook_imbalance()` 추가
+- `engine/execute/execution/executor.py` 또는 신호 필터 단계에서 호출
 
 ---
 

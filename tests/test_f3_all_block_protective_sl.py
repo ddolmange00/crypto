@@ -8,16 +8,16 @@ from __future__ import annotations
 from pathlib import Path
 
 from config.settings import Settings
-from engine.execution.base import OrderRequest, OrderSide, Position, PositionSide
-from engine.execution.paper_broker import PaperBroker
-from engine.execution.position_monitor import PositionMonitor
-import engine.risk.kill_switch as ks
-from engine.risk.kill_switch import (
+from engine.execute.execution.base import OrderRequest, OrderSide, Position, PositionSide
+from engine.execute.execution.paper_broker import PaperBroker
+from engine.execute.execution.position_monitor import PositionMonitor
+import engine.risk.risk.kill_switch as ks
+from engine.risk.risk.kill_switch import (
     protective_exit_carveout_enabled,
     set_kill,
     should_block_exit,
 )
-from engine.risk.risk_engine import RiskContext, RiskEngine
+from engine.risk.risk.risk_engine import RiskContext, RiskEngine
 
 
 def _patch_kill(monkeypatch, tmp_path: Path):
@@ -151,7 +151,7 @@ def test_all_block_blocks_llm_management(monkeypatch, tmp_path):
     # ALL_BLOCK(freeze) 중 LLM 관리 mutation 은 차단(정적 보호 SL 만 발화).
     _patch_kill(monkeypatch, tmp_path)
     monkeypatch.delenv("CRYPTO_ALL_BLOCK_PROTECTIVE_SL_CARVEOUT", raising=False)  # ON
-    from engine.ai_native.action_executor import ActionExecutor
+    from engine.learn.ai_native.action_executor import ActionExecutor
     ex = ActionExecutor(None)
     set_kill(True, reason="test", mode="all_block")
     try:
@@ -166,7 +166,7 @@ def test_all_block_carveout_off_allows_llm_management(monkeypatch, tmp_path):
     # carve-out OFF → 기존 동작(management 는 kill 무관 통과 = 롤백).
     _patch_kill(monkeypatch, tmp_path)
     monkeypatch.setenv("CRYPTO_ALL_BLOCK_PROTECTIVE_SL_CARVEOUT", "0")
-    from engine.ai_native.action_executor import ActionExecutor
+    from engine.learn.ai_native.action_executor import ActionExecutor
     ex = ActionExecutor(None)
     set_kill(True, reason="test", mode="all_block")
     try:
@@ -179,7 +179,7 @@ def test_entry_only_allows_llm_management(monkeypatch, tmp_path):
     # entry_only kill(비 ALL_BLOCK) → management 무관(byte-identical, should_block_exit False).
     _patch_kill(monkeypatch, tmp_path)
     monkeypatch.delenv("CRYPTO_ALL_BLOCK_PROTECTIVE_SL_CARVEOUT", raising=False)
-    from engine.ai_native.action_executor import ActionExecutor
+    from engine.learn.ai_native.action_executor import ActionExecutor
     ex = ActionExecutor(None)
     set_kill(True, reason="test", mode="entry_only")
     try:

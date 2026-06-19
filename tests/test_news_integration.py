@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from engine.ai_native.context_builder import build_prompt
-from engine.ai_native.schemas import (
+from engine.learn.ai_native.context_builder import build_prompt
+from engine.learn.ai_native.schemas import (
     LLMReviewRequest, MarketContext, MicroSnapshot, PositionSnapshot,
     SafetyConstraints, TFState,
 )
@@ -16,7 +16,7 @@ from engine.ai_native.schemas import (
 
 # ── ① news_feed TTL 캐시 ──────────────────────────────────────────────────────
 def test_news_feed_cache_hit_and_failsoft(monkeypatch):
-    import engine.scanner.news_feed as nf
+    import engine.observe.scanner.news_feed as nf
     nf._news_cache.clear()
     calls = {"n": 0}
 
@@ -46,7 +46,7 @@ def test_news_feed_cache_hit_and_failsoft(monkeypatch):
 # ── ①b Finnhub 다중 키 rate-limit 폴백 로테이션 ──────────────────────────────
 def test_finnhub_key_rotation(monkeypatch):
     import importlib
-    import engine.scanner.news_feed as nf
+    import engine.observe.scanner.news_feed as nf
     monkeypatch.setenv("FINNHUB_API_KEY", "primaryKEY")
     monkeypatch.setenv("FINNHUB_API_KEY_2", "backupKEY")
     monkeypatch.delenv("FINNHUB_API_KEYS", raising=False)
@@ -70,7 +70,7 @@ def test_finnhub_key_rotation(monkeypatch):
 
 # ── ② MarketSnapshot.news append-only default ─────────────────────────────────
 def test_market_snapshot_news_default():
-    from engine.scanner.market_data import MarketSnapshot
+    from engine.observe.scanner.market_data import MarketSnapshot
     f = MarketSnapshot.__dataclass_fields__
     assert "news" in f and f["news"].default == ()
     # news_sentiment 은 여전히 None default (events.py 도먼트 게이트 유지)
@@ -79,7 +79,7 @@ def test_market_snapshot_news_default():
 
 # ── ③ orchestrator 뉴스 헬퍼 default ON ───────────────────────────────────────
 def test_news_context_helpers_default_on(monkeypatch):
-    import engine.ai_native.orchestrator as O
+    import engine.learn.ai_native.orchestrator as O
     monkeypatch.delenv("CRYPTO_AINC_NEWS_CONTEXT_ENABLED", raising=False)
     monkeypatch.delenv("CRYPTO_AINC_NEWS_LIMIT", raising=False)
     assert O._news_context_enabled() is True

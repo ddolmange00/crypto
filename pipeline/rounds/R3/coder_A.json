@@ -4,9 +4,9 @@
     "README.md",
     "AGENTS.md",
     "docs/architecture/SYSTEM_ARCHITECTURE.md",
-    "engine/risk/risk_engine.py",
-    "engine/execution/paper_broker.py",
-    "engine/execution/binance_virtual.py"
+    "engine/risk/risk/risk_engine.py",
+    "engine/execute/execution/paper_broker.py",
+    "engine/execute/execution/binance_virtual.py"
   ],
   "핵심변경요약": "1) README/AGENTS/SYSTEM_ARCHITECTURE에서 'Long-only', '숏 없음', 'paper 기본 권장' 구 설명을 testnet-first 정책(binance_virtual 권장, paper는 smoke test용, 실거래 영구 차단)으로 정정. 2) risk_engine.evaluate_order에서 신규 BUY 시 같은 심볼 SHORT 포지션 존재 시, 신규 SELL 시 같은 심볼 LONG 포지션 존재 시 'one_way_mode_opposite_position' 사유로 차단. 3) paper_broker._preflight_rejection에서 동일 one-way 차단 로직 추가(REJECTED 반환). 4) binance_virtual._apply_local_position_update에서 롱 신규 진입 및 숏 신규 진입 시 Position(opened_at=self._clock()) 주입.",
   "테스트결과": "python3 -m pytest tests/ → 370 passed in 5.00s (신규 회귀 0건). import 검증 3종 모두 OK.",

@@ -17,8 +17,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from engine.execution import triple_barrier as _tb
-from engine.execution.base import Position, PositionSide, TradeStyle
+from engine.execute.execution import triple_barrier as _tb
+from engine.execute.execution.base import Position, PositionSide, TradeStyle
 
 
 def _make_pos(

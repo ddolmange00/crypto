@@ -4,7 +4,7 @@
 """
 import json
 
-from engine.review.trade_log_reader import TRADE_LOG_PATH, load_raw_trades
+from engine.learn.review.trade_log_reader import TRADE_LOG_PATH, load_raw_trades
 
 
 def test_loads_list(tmp_path):

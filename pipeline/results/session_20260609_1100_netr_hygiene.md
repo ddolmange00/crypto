@@ -11,12 +11,12 @@ AB-0006(net-R 성능결론 오염 보정). 선행 AB-0003/0004(메인넷-가격 
 ## 2. Changed files (6)
 | 파일 | 경로 성격 | 변경 |
 |---|---|---|
-| `engine/review/ledger_venue.py` | venue boundary | `PROJECT_ENV_PATH` 상수 추가(동작 0) — entrypoint 무관 일관 venue 해석(Codex S1) |
-| `engine/review/daily_self_review.py` | 회고/일일리뷰 | venue 필터 + opened/closed 정합(S2) + helper 메타맵 정합(S3) |
-| `engine/review/attribution.py:217` | Loop D advisory (weekly 소비) | `reconstruct_positions(trades, venue=resolve_active_venue(PROJECT_ENV_PATH))` |
-| `engine/review/weekly_review.py:114` | 주간 리뷰 advisory | 동일 |
-| `engine/ai_native/threshold_advisor.py:54` | 임계 advisory | 동일 |
-| `engine/review/data_rollup.py:274` | 데몬 집계 (display) | 동일 |
+| `engine/learn/review/ledger_venue.py` | venue boundary | `PROJECT_ENV_PATH` 상수 추가(동작 0) — entrypoint 무관 일관 venue 해석(Codex S1) |
+| `engine/learn/review/daily_self_review.py` | 회고/일일리뷰 | venue 필터 + opened/closed 정합(S2) + helper 메타맵 정합(S3) |
+| `engine/learn/review/attribution.py:217` | Loop D advisory (weekly 소비) | `reconstruct_positions(trades, venue=resolve_active_venue(PROJECT_ENV_PATH))` |
+| `engine/learn/review/weekly_review.py:114` | 주간 리뷰 advisory | 동일 |
+| `engine/learn/ai_native/threshold_advisor.py:54` | 임계 advisory | 동일 |
+| `engine/learn/review/data_rollup.py:274` | 데몬 집계 (display) | 동일 |
 
 - **S1(Codex round1, 차단) 교정:** 무인자 `resolve_active_venue()`는 `.env` 미로드 CLI에서 `os.environ` 부재 → `binance_virtual` 오판(목적과 반대). `PROJECT_ENV_PATH`(=`parents[2]/.env`) 명시 전달 → os.environ 우선·없으면 .env fallback = **데몬 byte-identical / CLI paper 정합**. 실측: CLI `resolve_active_venue(PROJECT_ENV_PATH)`=paper(무인자=binance_virtual).
 - **S2 교정:** `collect_day_metrics` opened/closed 를 동일 venue 기준(이전 opened=전체·closed=paper 불일치). CLI n_opened 19/n_closed 17(회고 17건 정합).

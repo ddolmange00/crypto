@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """over_extension_gate enforce 판정: 끝자락(FOMO/overextended) 회피가 +EV 인가 데이터로 판정.
 
-배경: over_extension_gate(engine/execution/over_extension_gate.py)는 진입 geometry(끝자락 신장)
+배경: over_extension_gate(engine/execute/execution/over_extension_gate.py)는 진입 geometry(끝자락 신장)
 ×flow(추격 확인) 2-factor 로 would_action(pass/block/size_down/queue_pullback)을 산출하나 현재
 **observe**(executor.py:1039-1082, 임계 placeholder). observe 라 would_block 후보도 실제 진입됨 →
 그 진입의 forward net-R 을 보면 "막았어야 했나"를 데이터로 판정할 수 있다(주인님 도리: PF 레버=
@@ -59,14 +59,14 @@ def _load_events(journal: Path):
 def _netr_by_decision(venue: str):
     """decision_id → 진입 트레이드 net-R (reconstruct SSOT, opener_id→trade_log decision_id 환원)."""
     try:
-        from engine.review.position_reconstructor import reconstruct_positions
+        from engine.learn.review.position_reconstructor import reconstruct_positions
     except ImportError:
         return {}
     tl = ROOT / "data" / "trade_log.json"
     if not tl.exists():
         return {}
     try:
-        from engine.review.trade_log_reader import load_raw_trades
+        from engine.learn.review.trade_log_reader import load_raw_trades
         raw = load_raw_trades(tl)
         trades = raw if isinstance(raw, list) else raw.get("trades", [])
     except (OSError, json.JSONDecodeError):

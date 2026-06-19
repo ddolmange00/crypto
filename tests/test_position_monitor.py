@@ -8,11 +8,11 @@ from pathlib import Path
 import pytest
 
 from config.settings import Settings
-from engine.execution.base import OrderRequest, OrderSide, PositionSide, TradeStyle
-from engine.execution.paper_broker import PaperBroker
-from engine.execution.position_monitor import PositionMonitor
-from engine.risk.risk_engine import RiskEngine
-import engine.risk.kill_switch as ks
+from engine.execute.execution.base import OrderRequest, OrderSide, PositionSide, TradeStyle
+from engine.execute.execution.paper_broker import PaperBroker
+from engine.execute.execution.position_monitor import PositionMonitor
+from engine.risk.risk.risk_engine import RiskEngine
+import engine.risk.risk.kill_switch as ks
 
 
 # ── 공통 픽스처 ────────────────────────────────────────────────────────────────
@@ -766,7 +766,7 @@ class _RecordingNotifier:
 
 
 def _ghost_position(symbol: str, side: PositionSide, entry: float, sl: float):
-    from engine.execution.base import Position
+    from engine.execute.execution.base import Position
     return Position(
         symbol=symbol, quantity=0.01, entry_price=entry, leverage=5,
         side=side, stop_loss=sl, take_profit_1=entry * 1.01,
@@ -881,7 +881,7 @@ def _ut(side, qty, price, realized, commission, time_ms):
 
 
 def _make_trade_logger(tmp_path):
-    from engine.review.trade_logger import TradeLogger
+    from engine.learn.review.trade_logger import TradeLogger
     return TradeLogger(log_path=str(tmp_path / "trade_log.json"))
 
 

@@ -1,7 +1,7 @@
 """tests/test_weekly_review.py — Loop C 소견 주간문서 (규칙기반 권고 + 사람 승인 체크리스트)."""
 from __future__ import annotations
 
-from engine.review.weekly_review import (
+from engine.learn.review.weekly_review import (
     Recommendation,
     WeeklyReview,
     _derive_recommendations,
@@ -57,7 +57,7 @@ def test_run_weekly_review_empty_files(tmp_path):
 
 
 def test_run_weekly_review_saves(tmp_path):
-    import engine.review.weekly_review as wr
+    import engine.learn.review.weekly_review as wr
     wr._REVIEW_DIR = tmp_path / "reviews"
     r = run_weekly_review(decisions_path=str(tmp_path / "d.jsonl"),
                           trades_path=str(tmp_path / "t.json"),
@@ -68,7 +68,7 @@ def test_run_weekly_review_saves(tmp_path):
 # ── IMP-300 (A): P4 카운터팩추얼 review-only 섹션 ──────────────────────────
 
 import json as _json
-from engine.review.weekly_review import _format_p4_section
+from engine.learn.review.weekly_review import _format_p4_section
 
 
 def test_p4_section_present_and_review_only(tmp_path):

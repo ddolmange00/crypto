@@ -5,7 +5,7 @@ Assembles, for one KST day, ONE structured record per CLOSED trade joining every
 data source on the universal key ``opener.id`` (== CleanPosition.opener_id ==
 pair_id in mfe_path/response_log; entry side joins on ``decision_id``):
 
-  {entry: engine/regime/conviction/bases+conditions/entry/SL/TP/context,
+  {entry: engine/observe/regime/conviction/bases+conditions/entry/SL/TP/context,
    outcome: net_r / outcome / exit_reason / hold / fees,
    path:    MFE_r / giveback / reach,
    mgmt:    [LLM + static management actions w/ reasoning]}
@@ -36,8 +36,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine.review.position_reconstructor import reconstruct_positions  # noqa: E402
-from engine.review.archive_jsonl import load_jsonl_with_archives  # noqa: E402
+from engine.learn.review.position_reconstructor import reconstruct_positions  # noqa: E402
+from engine.learn.review.archive_jsonl import load_jsonl_with_archives  # noqa: E402
 
 KST = timezone(timedelta(hours=9))
 TRADE_LOG = ROOT / "data" / "trade_log.json"

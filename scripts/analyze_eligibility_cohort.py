@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """eligibility verdict cohort — "suppress 로 막았을 진입이 실제 −EV 였나" 측정 (P1 §5, enforce 전 검증).
 
-근거: ``pipeline/improvements/SYSTEM_DIAGNOSIS_REPORT_2026-06-12.md`` §Part 2 / §5 P1.
-``engine/analysis/engine_eligibility`` 가 (engine, 조건) → verdict(eligible/downsize/suppress)을 산출.
+근거: ``pipeline/improvements/reports/SYSTEM_DIAGNOSIS_REPORT_2026-06-12.md`` §Part 2 / §5 P1.
+``engine/observe/analysis/engine_eligibility`` 가 (engine, 조건) → verdict(eligible/downsize/suppress)을 산출.
 본 분석기는 forward net-R 을 그 verdict 로 stratify 해 **eligibility 층이 손실을 줄였을지**를 cohort
 로 확정한다(enforce 전 검증).
 
@@ -57,7 +57,7 @@ def _load_rows(path: Path, emap: dict, forward_after: str = ""):
 
     verdict 는 raw context + 맵에서 classify_eligibility 로 재유도(observe 기록 키 비의존).
     """
-    from engine.analysis.engine_eligibility import (
+    from engine.observe.analysis.engine_eligibility import (
         classify_eligibility,
         feature_buckets_from_context,
     )
@@ -98,14 +98,14 @@ def _load_rows(path: Path, emap: dict, forward_after: str = ""):
 
 def _netr_by_decision(venue: str):
     try:
-        from engine.review.position_reconstructor import build_learning_positions
+        from engine.learn.review.position_reconstructor import build_learning_positions
     except ImportError:
         return {}
     tl = ROOT / "data" / "trade_log.json"
     if not tl.exists():
         return {}
     try:
-        from engine.review.trade_log_reader import load_raw_trades
+        from engine.learn.review.trade_log_reader import load_raw_trades
         raw = load_raw_trades(tl)
         trades = raw if isinstance(raw, list) else raw.get("trades", [])
     except (OSError, json.JSONDecodeError):
@@ -140,7 +140,7 @@ def _stats(vals):
 
 def analyze(path: Path = ENTRY_DECISIONS, venue: str = "paper", min_n: int = 30,
             forward_only: bool = False):
-    from engine.analysis.engine_eligibility import load_eligibility_map
+    from engine.observe.analysis.engine_eligibility import load_eligibility_map
     emap = load_eligibility_map()
     if emap is None:
         return {"venue": venue, "error": "eligibility_map 없음 — build_eligibility_map.py 먼저 실행"}

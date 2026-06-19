@@ -18,7 +18,7 @@
 | position_monitor LLM 훅 | **stub(사문)** — 실제 context build·propose는 bot.py orchestrator | `position_monitor.py:182-200` |
 | 시장 시나리오 분석 | `MarketScenarioAnalyzer` 백그라운드 worker, 기본 600s, TTL 10분, regime_metadata(changed/change_type) 산출 | `scenario_analyzer.py:37,344,366` |
 | scenario force-refresh | **없음** — `get_current()` 조회전용, `refresh()`는 worker만. min-interval 60s 가드 | `scenario_analyzer.py:352-357,366-412` |
-| key_levels(지지/저항) | `analyze_key_levels()` 완성된 순수함수(nearest_support/at_support/confluence_bonus) — **소비 엔진 0** | `engine/analysis/key_levels.py:55-129` |
+| key_levels(지지/저항) | `analyze_key_levels()` 완성된 순수함수(nearest_support/at_support/confluence_bonus) — **소비 엔진 0** | `engine/observe/analysis/key_levels.py:55-129` |
 | LLM 액션 enum | HOLD/TIGHTEN_SL/TRAIL_LOOSE/TRAIL_TIGHT/ADD_PARTIAL/PARTIAL_EXIT/FULL_EXIT/EXTEND_HORIZON/DOWNGRADE_HORIZON/HEDGE_SMALL (10종, wired) | `action_executor.py:13-24` |
 | 추세전환 단/장기 분류 | **완전 부재** (`trend_reversal`/`short_term`/`long_term` 0건) | grep 0 hits |
 
@@ -168,7 +168,7 @@
 
 ## 4. 갭별 엔진 설계 (요지 — 상세는 각 AB)
 
-### G-REVERSAL — `engine/analysis/trend_reversal.py` (신규 순수 모듈)
+### G-REVERSAL — `engine/observe/analysis/trend_reversal.py` (신규 순수 모듈)
 - **입력**: candles_5m/15m/1h/4h/1d (보유분), 현재가, (선택)ATR.
 - **산출**: `TrendReversalReport(kind, direction, horizon, confidence, evidence)`:
   - `kind`: NONE / EARLY_WARNING / CONFIRMED
@@ -194,7 +194,7 @@
 - Gemini 일일 한도 근접 시 자동 ollama 강등(provider 라우팅 fallback 명시).
 - ⚠️ 5초 고빈도는 LLM 매틱 호출이 아니라 **결정론 trigger-score 점검을 5초로, LLM 호출은 트리거 충족 시만**(비용/포화 안전). 주인님 "5초마다 호출"의 안전 구현.
 
-### G-DIPBUY — `engine/signal/support_dip_long_signal.py` (신규 엔진)
+### G-DIPBUY — `engine/decide/signal/support_dip_long_signal.py` (신규 엔진)
 - `analyze_key_levels` 소비 + 하락추세 + 과대낙폭(RSI 과매도/ATR 확장) + `at_support`(주요 강도 4~5 레벨) + 반전캔들(reversal_candle.py) → 역추세 롱(보수 사이즈·타이트 SL=지지선 하단).
 - trade_style=scalp 고정(역추세=고위험) + key_level confluence_bonus 진입 점수 반영.
 

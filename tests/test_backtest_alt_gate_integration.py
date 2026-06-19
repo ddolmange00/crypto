@@ -7,13 +7,13 @@ from typing import List
 
 import pytest
 
-from engine.backtest import simulator as sim_mod
-from engine.backtest.metrics import compute_metrics
-from engine.backtest.report import print_report
-from engine.backtest.simulator import BacktestConfig, BacktestSimulator
-from engine.scanner.market_data import Candle
-from engine.signal.alt_gate import AltGateResult
-from engine.signal.trend_pullback import TradeSignal
+from engine.infra.backtest import simulator as sim_mod
+from engine.infra.backtest.metrics import compute_metrics
+from engine.infra.backtest.report import print_report
+from engine.infra.backtest.simulator import BacktestConfig, BacktestSimulator
+from engine.observe.scanner.market_data import Candle
+from engine.decide.signal.alt_gate import AltGateResult
+from engine.decide.signal.trend_pullback import TradeSignal
 
 
 _START = datetime(2026, 1, 1, tzinfo=timezone.utc)

@@ -1,4 +1,4 @@
-"""regime_classifier.classify_momentum_verdict (engine/analysis/regime_classifier.py) + observe 배선.
+"""regime_classifier.classify_momentum_verdict (engine/observe/analysis/regime_classifier.py) + observe 배선.
 
 핀: §Part 2 block 트리거(up_chop/mid_rvol/tf_mixed/funding_neg) 각각 발화 · allow 조건(aligned∩
    OI_up∩(high_rvol∨funding_flat)) · block 우선 precedence · 버킷 경계(analyze_conditional_ev 동일) ·
@@ -9,14 +9,14 @@ from __future__ import annotations
 
 import types
 
-from engine.regime.regime_classifier import (
+from engine.observe.regime.regime_classifier import (
     classify_momentum_verdict,
     funding_sign,
     oi_sign,
     rvol_bucket,
     trend_align,
 )
-from engine.signal import engine_profile as ep
+from engine.decide.signal import engine_profile as ep
 
 
 # ── 버킷 경계 (analyze_conditional_ev._features 와 동일) ──────────────────────────
@@ -199,7 +199,7 @@ def test_wiring_enabled_records_keys(monkeypatch):
 def test_wiring_enabled_failsoft(monkeypatch):
     # classify_momentum_verdict 이 예외를 던져도 진입 ctx 산출은 무영향(키 미기록, 예외 흡수).
     monkeypatch.setenv("CRYPTO_REGIME_ENGINE_OBSERVE_ENABLED", "1")
-    import engine.regime.regime_classifier as rc
+    import engine.observe.regime.regime_classifier as rc
 
     def _boom(**kwargs):
         raise RuntimeError("boom")

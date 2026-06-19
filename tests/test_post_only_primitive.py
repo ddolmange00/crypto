@@ -1,8 +1,8 @@
 """IMP-284 MVP③-C① — post_only primitive + binance_virtual GTX 번역 테스트."""
 from __future__ import annotations
 
-from engine.execution.base import OrderRequest, OrderSide, OrderType
-from engine.execution.binance_virtual import BinanceFuturesVirtualBroker
+from engine.execute.execution.base import OrderRequest, OrderSide, OrderType
+from engine.execute.execution.binance_virtual import BinanceFuturesVirtualBroker
 
 
 def _bp(request):

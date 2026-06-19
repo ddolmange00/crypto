@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from engine.risk.vol_target_sizing import (
+from engine.risk.risk.vol_target_sizing import (
     evaluate_vol_target, get_vol_target_factor, vol_target_sizing_mode,
 )
 

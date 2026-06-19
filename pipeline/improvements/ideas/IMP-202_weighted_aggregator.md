@@ -10,8 +10,8 @@
 
 ## 변경 지점
 
-- `engine/signal/confluence.py` 가중치 합산 부분만 hook으로 분리
-- `engine/ai_native/weighted_aggregator.py` 신규
+- `engine/decide/signal/confluence.py` 가중치 합산 부분만 hook으로 분리
+- `engine/learn/ai_native/weighted_aggregator.py` 신규
 - AND-gate 제거 — 누적 31개 게이트 → 점수 임계 1개 + L4 kill-switch만
 - 진입 결정: `score ≥ MarketContext.min_score_to_enter` (default 60, 동적 조정)
 
@@ -53,7 +53,7 @@ AggregatedDecision(
 
 ### 신규 파일
 
-- `engine/ai_native/weighted_aggregator.py` — 가중치 적용 모듈
+- `engine/learn/ai_native/weighted_aggregator.py` — 가중치 적용 모듈
   - `ai_native_enabled()` — env 토글
   - `compute_boosted_score(base, engine, tier, ctx, max_boost)` — 핵심 산식: `base × clamp(weapon_w × tier_w, 0, max_boost)` → clamp 0~100
   - `apply_to_signal(signal, ctx, tier)` — frozen dataclass에 `dataclasses.replace`로 보정 점수 적용. 변화 없으면 원본 그대로 반환 (allocation 절약).

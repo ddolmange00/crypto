@@ -17,23 +17,23 @@ from typing import List, Optional
 
 import pytest
 
-from engine.execution.executor import ExecutionReport
-from engine.risk.risk_engine import RiskContext
-from engine.signal.tier1_dispatcher import Tier1Dispatcher
-from engine.signal.tier1_funding_cliff import (
+from engine.execute.execution.executor import ExecutionReport
+from engine.risk.risk.risk_engine import RiskContext
+from engine.decide.signal.tier1_dispatcher import Tier1Dispatcher
+from engine.decide.signal.tier1_funding_cliff import (
     MarkPriceEvent,
     Tier1FundingCliffSignal,
 )
-from engine.signal.tier1_liquidation_reentry import (
+from engine.decide.signal.tier1_liquidation_reentry import (
     LiquidationEvent,
     Tier1LiquidationReentrySignal,
 )
-from engine.signal.tier1_obi_extreme import (
+from engine.decide.signal.tier1_obi_extreme import (
     DepthEvent,
     Tier1OBIExtremeSignal,
     TradeFlowSample,
 )
-from engine.signal.trend_pullback import TradeSignal
+from engine.decide.signal.trend_pullback import TradeSignal
 
 
 # ─── fakes ──────────────────────────────────────────────────────────────

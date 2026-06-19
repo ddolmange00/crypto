@@ -15,10 +15,10 @@ Investigate the BTCUSDT short TP1/partial-close anomaly reported on 2026-06-02 K
 - `data/trade_log.json`
 - `data/positions_binance_virtual.json`
 - `reports/binance_virtual_orders.jsonl`
-- `engine/execution/binance_virtual.py`
-- `engine/execution/position_monitor.py`
-- `engine/review/trade_logger.py`
-- `engine/execution/trigger_price.py`
+- `engine/execute/execution/binance_virtual.py`
+- `engine/execute/execution/position_monitor.py`
+- `engine/learn/review/trade_logger.py`
+- `engine/execute/execution/trigger_price.py`
 - `bot.py`
 - `tests/test_binance_virtual_broker.py`
 - `tests/test_exit_attribution.py`
@@ -38,13 +38,13 @@ Investigate the BTCUSDT short TP1/partial-close anomaly reported on 2026-06-02 K
 
 ## Files changed
 
-- `engine/execution/binance_virtual.py`
+- `engine/execute/execution/binance_virtual.py`
   - Changed realized PnL calculation so SELL realizes PnL only on reduce-only long closes.
   - Non-reduce SELL short entries/add-ons now keep `fill.realized_pnl=0.0`.
-- `engine/execution/position_monitor.py`
+- `engine/execute/execution/position_monitor.py`
   - Passes the monitor trigger price into close logging.
   - Computes signed `fill_vs_trigger_bps` from actual fill price vs trigger price.
-- `engine/review/trade_logger.py`
+- `engine/learn/review/trade_logger.py`
   - Accepts and persists `trigger_price` and `fill_vs_trigger_bps` on close records.
 - `tests/test_binance_virtual_broker.py`
   - Added regression test for short add-on not reporting realized loss.
@@ -57,11 +57,11 @@ Investigate the BTCUSDT short TP1/partial-close anomaly reported on 2026-06-02 K
 
 ## Tests run
 
-- `python3 -m py_compile engine/execution/binance_virtual.py engine/execution/position_monitor.py engine/review/trade_logger.py`
+- `python3 -m py_compile engine/execute/execution/binance_virtual.py engine/execute/execution/position_monitor.py engine/learn/review/trade_logger.py`
   - Result: pass.
 - `python3 -m pytest tests/test_binance_virtual_broker.py tests/test_exit_attribution.py tests/test_log_trade_signature_guard.py tests/test_trade_logger.py -q`
   - Result: `33 passed`.
-- `python3 scripts/safety_invariant_check.py --paths engine/execution/binance_virtual.py engine/execution/position_monitor.py engine/review/trade_logger.py`
+- `python3 scripts/safety_invariant_check.py --paths engine/execute/execution/binance_virtual.py engine/execute/execution/position_monitor.py engine/learn/review/trade_logger.py`
   - Result: `safety invariant check: PASS`.
 - `codex exec --skip-git-repo-check -C /Users/ljm/CRYPTO_PROJECT -s read-only -c approval_policy="never" ...`
   - Result: Codex review found no S0/S1 findings in the scoped files.

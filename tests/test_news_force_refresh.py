@@ -1,6 +1,6 @@
 """AB-0025 — 뉴스 high-severity → scenario force-refresh 트리거 테스트.
 
-순수 평가 모듈(engine.scanner.news_force_refresh) + bot.py 배선(observe/enforce/off)을 검증.
+순수 평가 모듈(engine.observe.scanner.news_force_refresh) + bot.py 배선(observe/enforce/off)을 검증.
 핵심 안전 주장: observe 모드는 journal 기록만 하고 orchestrator(force-refresh)를 호출하지 않는다.
 """
 from dataclasses import dataclass, field
@@ -8,7 +8,7 @@ from typing import Tuple
 
 import pytest
 
-from engine.scanner.news_force_refresh import (
+from engine.observe.scanner.news_force_refresh import (
     NewsRefreshTrigger,
     evaluate_news_triggers,
     news_refresh_min_impact,
@@ -78,7 +78,7 @@ def test_no_keyword_no_trigger():
 
 
 # ── defensive-news FP 필터 (AB-0025 enforce 채점 후속) ────────────────────────
-from engine.scanner.news_force_refresh import is_defensive_news
+from engine.observe.scanner.news_force_refresh import is_defensive_news
 
 
 def test_defensive_news_observed_FP_filtered():
@@ -145,7 +145,7 @@ def test_dedup_expires_after_ttl(monkeypatch):
 
 def test_dedup_default_ttl_is_6h():
     # AB-0025 enforce 채점 수정: default TTL = 6h(헤드라인 1건당 ~1회 발화).
-    from engine.scanner.news_force_refresh import _DEFAULT_DEDUP_TTL_SEC
+    from engine.observe.scanner.news_force_refresh import _DEFAULT_DEDUP_TTL_SEC
     assert _DEFAULT_DEDUP_TTL_SEC == 21600.0
     # default 하 동일 헤드라인은 3분 후에도(스캔 재노출) 재발화 안 함(구 180s 버그 회귀 방지).
     snaps = [_FakeSnap("ETHUSDT", (_news("Exchange hack drains funds"),))]
@@ -166,7 +166,7 @@ def test_dedup_per_symbol_scoped():
 
 def test_dedup_seen_set_hard_capped():
     # Codex S2 수정 검증: TTL 내 유니크 헤드라인이 cap 초과해도 seen-set 이 하드캡됨.
-    from engine.scanner import news_force_refresh as nfr
+    from engine.observe.scanner import news_force_refresh as nfr
     # 600개 유니크 high-severity 헤드라인을 같은 now_ts(전부 비만료)로 주입.
     snaps = [
         _FakeSnap(f"SYM{i}USDT", (_news(f"exchange hack incident number {i}"),))
@@ -265,7 +265,7 @@ def test_min_impact_env_parsing(monkeypatch):
 # ── bot.py 배선 (observe=무행동·enforce=force-refresh·off=no-op) ─────────────
 def test_bot_wiring_observe_records_no_orchestrator(monkeypatch):
     import bot_scan_helpers as bot  # P8 Tier5a: _maybe_news_force_refresh/_get_ws_observe_journal 이동
-    import engine.ai_native as ain
+    import engine.learn.ai_native as ain
     monkeypatch.setenv("CRYPTO_NEWS_FORCE_REFRESH_MODE", "observe")
 
     events = []
@@ -297,7 +297,7 @@ def test_bot_wiring_observe_records_no_orchestrator(monkeypatch):
 
 def test_bot_wiring_enforce_calls_orchestrator(monkeypatch):
     import bot_scan_helpers as bot  # P8 Tier5a: _maybe_news_force_refresh/_get_ws_observe_journal 이동
-    import engine.ai_native as ain
+    import engine.learn.ai_native as ain
     monkeypatch.setenv("CRYPTO_NEWS_FORCE_REFRESH_MODE", "enforce")
 
     events = []
@@ -327,7 +327,7 @@ def test_bot_wiring_enforce_calls_orchestrator(monkeypatch):
 
 def test_bot_wiring_off_noop(monkeypatch):
     import bot_scan_helpers as bot  # P8 Tier5a: _maybe_news_force_refresh/_get_ws_observe_journal 이동
-    import engine.ai_native as ain
+    import engine.learn.ai_native as ain
     monkeypatch.setenv("CRYPTO_NEWS_FORCE_REFRESH_MODE", "off")
 
     refresh_calls = []
@@ -347,7 +347,7 @@ def test_bot_wiring_off_noop(monkeypatch):
 def test_bot_wiring_enforce_orchestrator_none_safe(monkeypatch):
     # 싱글톤 미초기화(None) 면 enforce 라도 fail-soft(예외 없음, count 반환).
     import bot_scan_helpers as bot  # P8 Tier5a: _maybe_news_force_refresh/_get_ws_observe_journal 이동
-    import engine.ai_native as ain
+    import engine.learn.ai_native as ain
     monkeypatch.setenv("CRYPTO_NEWS_FORCE_REFRESH_MODE", "enforce")
 
     class _J:

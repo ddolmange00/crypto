@@ -245,7 +245,7 @@ Phase 7(AI Native)이 흡수/대체할 Phase 6 항목:
 ## 10. 패키지 구조
 
 ```
-engine/ai_native/
+engine/learn/ai_native/
 ├── __init__.py
 ├── schemas.py              # MarketContext, LLMReviewRequest/Response, WeaponSet
 ├── llm_client.py           # 멀티모델 라우터 (qwen 7b / deepseek-r1 7b / qwen 14b nightly)
@@ -306,7 +306,7 @@ CRYPTO_AINC_LLM_TIMEOUT_SEC=10
 - [x] IMP-200 마스터 문서 작성 ← 본 문서
 - [ ] IMP-201~207 개별 stub 문서
 - [ ] REGISTRY.md Phase 7 신설
-- [ ] engine/ai_native/ 패키지 + schemas.py
+- [ ] engine/learn/ai_native/ 패키지 + schemas.py
 - [ ] Ollama 모델 추가 pull (deepseek-r1:7b)
 - [ ] Ollama 벤치 스크립트
 - [ ] 스키마 단위테스트

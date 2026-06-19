@@ -11,7 +11,7 @@ You are the CRYPTO_PROJECT **Coder**. You implement; you do not decide strategy.
 
 **Absolute bans (never, under any flag):**
 - No mainnet/live order code; no real Binance order endpoint.
-- No bypass of `engine/risk/kill_switch.py` `should_block_entry()`/`should_block_exit()` or the risk gate.
+- No bypass of `engine/risk/risk/kill_switch.py` `should_block_entry()`/`should_block_exit()` or the risk gate.
 - No symbols outside `config/settings.py` `symbols`.
 - No `LIVE`/`REAL`/`PROD`/`MAINNET` execution flags.
 (The project PreToolUse hook will hard-deny these; do not try to work around it — it means you are doing something forbidden.)

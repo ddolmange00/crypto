@@ -9,8 +9,8 @@ Continue Phase 4 by testing whether the ETH/XRP 1h `review_candidate` rows survi
 - `pipeline/results/session_20260526_0015_phase4_candidate_evidence.md`
 - `pipeline/results/session_20260526_0120_entry_tp_sl_diagnosis.md`
 - `scripts/algorithm_candidate_lab.py`
-- `engine/signal/donchian_volume_breakout_signal.py`
-- `engine/signal/session_range_breakout_signal.py`
+- `engine/decide/signal/donchian_volume_breakout_signal.py`
+- `engine/decide/signal/session_range_breakout_signal.py`
 - `data/backtest_cache/`
 - `reports/candidate_lab/`
 
@@ -29,7 +29,7 @@ Continue Phase 4 by testing whether the ETH/XRP 1h `review_candidate` rows survi
 - Updated Phase 4 status notes to reflect that ETH review candidates failed robustness under current defaults, require parameter sensitivity before final retirement, and XRP remains unproven beyond 1h.
 
 5. Tests run and exact results:
-- `python3 scripts/task_packet.py --goal "Phase 4 ETH/XRP candidate multi-timeframe robustness validation" --paths pipeline/improvements/PHASE_STATUS.md pipeline/improvements/ALGORITHM_CANDIDATES.md scripts/algorithm_candidate_lab.py engine/backtest/data_loader.py reports/candidate_lab data/backtest_cache` - PASS.
+- `python3 scripts/task_packet.py --goal "Phase 4 ETH/XRP candidate multi-timeframe robustness validation" --paths pipeline/improvements/PHASE_STATUS.md pipeline/improvements/ALGORITHM_CANDIDATES.md scripts/algorithm_candidate_lab.py engine/infra/backtest/data_loader.py reports/candidate_lab data/backtest_cache` - PASS.
 - `python3 scripts/algorithm_candidate_lab.py --candidate breakout_lab --symbols ETHUSDT --timeframes 15m,4h,1d --years 1 --local-cache-only --timeout-sec 1800 --out reports/candidate_lab/phase4_eth_breakout_robustness_20260526_0016.json --json` - PASS, `reject_or_rework`, all rows `promotion_allowed=false`.
   - Best timeframe: `4h`, PF 1.162, MDD 12.682, Sharpe 0.102, 29 trades.
   - `15m`: PF 0.947, MDD 12.006, Sharpe -0.980, 344 trades.

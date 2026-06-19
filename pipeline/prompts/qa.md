@@ -86,13 +86,13 @@ python3 -m pytest tests/ -q 2>&1 | tail -15
 ```bash
 cd /Users/ljm/CRYPTO_PROJECT
 python3 -c "
-from engine.signal.trend_pullback import TrendPullbackSignalEngine
-from engine.signal.breakdown_signal import BreakdownSignalEngine
-from engine.risk.risk_engine import RiskEngine
-from engine.execution.executor import Executor
-from engine.execution.paper_broker import PaperBroker
-from engine.execution.binance_virtual import BinanceFuturesVirtualBroker
-from engine.risk.kill_switch import should_block_entry, should_block_exit
+from engine.decide.signal.trend_pullback import TrendPullbackSignalEngine
+from engine.decide.signal.breakdown_signal import BreakdownSignalEngine
+from engine.risk.risk.risk_engine import RiskEngine
+from engine.execute.execution.executor import Executor
+from engine.execute.execution.paper_broker import PaperBroker
+from engine.execute.execution.binance_virtual import BinanceFuturesVirtualBroker
+from engine.risk.risk.kill_switch import should_block_entry, should_block_exit
 print('import OK')
 "
 ```
@@ -105,8 +105,8 @@ print('import OK')
 **시그널 엔진 변경 시** (sync — asyncio 없음):
 ```bash
 python3 -c "
-from engine.scanner.market_data import StaticMarketDataClient
-from engine.signal.trend_pullback import TrendPullbackSignalEngine  # ← 변경 엔진/클래스로 교체
+from engine.observe.scanner.market_data import StaticMarketDataClient
+from engine.decide.signal.trend_pullback import TrendPullbackSignalEngine  # ← 변경 엔진/클래스로 교체
 client = StaticMarketDataClient()
 snap = client.get_snapshot('BTCUSDT')           # sync — await 금지
 engine = TrendPullbackSignalEngine()
@@ -119,8 +119,8 @@ print('signal=', result)
 **리스크 모듈 변경 시** (현재 API — `evaluate_order(OrderRequest, RiskContext)`):
 ```bash
 python3 -c "
-from engine.risk.risk_engine import RiskEngine, RiskContext
-from engine.execution.base import OrderRequest, OrderSide, OrderType
+from engine.risk.risk.risk_engine import RiskEngine, RiskContext
+from engine.execute.execution.base import OrderRequest, OrderSide, OrderType
 from config.settings import load_settings            # ← load_settings (NOT get_settings)
 settings = load_settings()
 engine = RiskEngine(settings)
@@ -139,13 +139,13 @@ print('allowed=', decision.allowed, 'reasons=', decision.reasons)
 ```
 판정: `RiskDecision` 반환 정상(`allowed=False, reasons=('Entry requires a stop loss',)` 류는 게이트 정상 작동 — FAIL 아님). 예외/None 이면 FAIL.
 
-> `RiskContext`/`OrderRequest` 의 정확한 필드는 코드가 SSOT다 — `RiskContext` 는 `engine/risk/risk_engine.py`, `OrderRequest`/`OrderSide`/`OrderType` 는 `engine/execution/base.py` 에서 **그 순간 read**. 위 필드 목록이 import/생성 에러를 내면 그 파일을 읽어 교정.
+> `RiskContext`/`OrderRequest` 의 정확한 필드는 코드가 SSOT다 — `RiskContext` 는 `engine/risk/risk/risk_engine.py`, `OrderRequest`/`OrderSide`/`OrderType` 는 `engine/execute/execution/base.py` 에서 **그 순간 read**. 위 필드 목록이 import/생성 에러를 내면 그 파일을 읽어 교정.
 
 ### 4-4. kill_switch 정상 + 상태 무변경 확인
 
 ```bash
 python3 -c "
-from engine.risk import kill_switch
+from engine.risk.risk import kill_switch
 print('entry_blocked:', kill_switch.should_block_entry())   # no-arg
 print('exit_blocked:', kill_switch.should_block_exit())     # no-arg
 "
@@ -208,7 +208,7 @@ print('exit_blocked:', kill_switch.should_block_exit())     # no-arg
   "smoke검증": "OK | WARNING: [내용] | FAIL: [내용]",
   "kill_switch_touched": false,
   "findings": [
-    {"severity": "S2", "file_line": "engine/signal/x.py:45", "note": "...", "class": "accepted|rejected|uncertain"}
+    {"severity": "S2", "file_line": "engine/decide/signal/x.py:45", "note": "...", "class": "accepted|rejected|uncertain"}
   ],
   "S0_S1_미해소": false,
   "발견이슈": ["수정 필요하나 현재 작업 범위 밖 (file:line + 근거)"],

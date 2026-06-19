@@ -20,7 +20,7 @@
    - Added a read-only crypto entry-engine inventory built from inspected local facts:
      - runtime engine pool constants based on `bot.py`
      - optional engine env flags
-     - candidate/backtest-only engine classes from `engine/backtest/engine_presets.py`
+     - candidate/backtest-only engine classes from `engine/infra/backtest/engine_presets.py`
      - current `.env` `PRESET_PER_SYMBOL`
      - `data/trade_log.json` opener/paired-close records
    - The API now includes inactive implemented engines, candidate/off engines, and backtest-only engines instead of dropping them from the table.

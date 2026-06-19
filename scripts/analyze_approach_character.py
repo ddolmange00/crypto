@@ -62,14 +62,14 @@ def _netr_by_decision(venue: str):
     # 학습 위생 SSOT(build_learning_positions: fill-artifact·stale·external-close 제외) 경유
     # (analyze_entry_quality 와 동일 — bare reconstruct 오염 차단).
     try:
-        from engine.review.position_reconstructor import build_learning_positions
+        from engine.learn.review.position_reconstructor import build_learning_positions
     except ImportError:
         return {}
     tl = ROOT / "data" / "trade_log.json"
     if not tl.exists():
         return {}
     try:
-        from engine.review.trade_log_reader import load_raw_trades
+        from engine.learn.review.trade_log_reader import load_raw_trades
         raw = load_raw_trades(tl)
         trades = raw if isinstance(raw, list) else raw.get("trades", [])
     except (OSError, json.JSONDecodeError):

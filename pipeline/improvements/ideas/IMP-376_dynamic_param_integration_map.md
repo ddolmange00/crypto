@@ -8,13 +8,13 @@
 
 | 레이어 | 파일 | 역할 | 동적화 상태 |
 |---|---|---|---|
-| **threshold_resolver** ⭐ | `engine/signal/threshold_resolver.py` + `config/profiles/tier_thresholds.yaml` | `resolve(symbol, style, regime)→profile`(vol_mult/atr_sl_mult/rsi_long/grade_min 등). YAML SSOT. `CRYPTO_TH__<KEY>` env override | ✅ 가동 — 단 **regime 3셀(on/neutral/off)**만 |
+| **threshold_resolver** ⭐ | `engine/decide/signal/threshold_resolver.py` + `config/profiles/tier_thresholds.yaml` | `resolve(symbol, style, regime)→profile`(vol_mult/atr_sl_mult/rsi_long/grade_min 등). YAML SSOT. `CRYPTO_TH__<KEY>` env override | ✅ 가동 — 단 **regime 3셀(on/neutral/off)**만 |
 | macro_regime_provider | `engine/macro_regime_provider.py` | regime SSOT, `MacroRegimeSnapshot`(7-state: risk_on/off/range/trend_up/down/high_vol/low_vol) | ✅ 7-state 산출 |
-| snapshot.regime 주입 | `engine/scanner/market_data.py:376` `_resolve_market_regime()`, `bot.py:527` | 엔진이 받는 regime cell | **7-state→3셀 축약**(granularity 손실) |
+| snapshot.regime 주입 | `engine/observe/scanner/market_data.py:376` `_resolve_market_regime()`, `bot.py:527` | 엔진이 받는 regime cell | **7-state→3셀 축약**(granularity 손실) |
 | 엔진 소비 | breakdown/cvd/vwap/momentum/elliott/wyckoff 등 `_resolve_th(symbol, style, getattr(snapshot,'regime','neutral'))` | 동적 임계 적용 | ✅ 다수 엔진 사용 |
-| scenario LLM | `engine/ai_native/scenario_analyzer.py` | regime별 weapon_weights/trigger_weights/tier_multipliers | ✅ LLM 동적 |
+| scenario LLM | `engine/learn/ai_native/scenario_analyzer.py` | regime별 weapon_weights/trigger_weights/tier_multipliers | ✅ LLM 동적 |
 | 적응형 청산 | IMP-356~360: pre_tp_giveback/tp_downward/adaptive_time_stop/chandelier/dynamic_tp_reanchor | 보유 중 동적 SL/TP | ✅ (일부 observe) |
-| regime preset 전환 | `engine/signal/regime_preset_selector.py` (IMP-021/099) | regime별 엔진 프리셋 스위칭 | ✅ |
+| regime preset 전환 | `engine/decide/signal/regime_preset_selector.py` (IMP-021/099) | regime별 엔진 프리셋 스위칭 | ✅ |
 
 > ⚠️ 정확성 보정(직독): 시스템은 **이미 상당히 동적** — `threshold_regime`(macro_regime_provider 가 7-state→3셀 축약 노출) × **12 파라미터**(rsi_long/short·ema_pullback·vol_mult·atr_sl/tp1/tp2·grade_min·adx_min·adx_block·confirm_candle·max_open·corr_rho) × 3tier × 2style = **216 동적값**(`tier_thresholds.yaml`). 따라서 갭은 "정적→동적"이 아니라 **추가 동적축·신규 엣지·승률게이트**(아래).
 

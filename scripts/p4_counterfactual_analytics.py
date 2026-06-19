@@ -14,7 +14,7 @@
   ② original SL/TP2 unique-barrier baseline (MFE/MAE touch 판정) → management_value_add
   ③ SL 조임 액션의 stop_delta_r = R(new_sl) − R(old_sl)
   ④ censored(관리가 exit 를 만든) 라벨링 — 값 판단 금지
-  ⑤ action/trigger/engine/regime 별 clean-only 집계
+  ⑤ action/trigger/engine/observe/regime 별 clean-only 집계
 
 tick/candle path 필요(미래, 본 MVP 미주장):
   · SL·TP 둘 다 touch 시 선후 · 액션 이후 MFE/MAE · stop-out 후 회복 · per-action full ablation
@@ -45,7 +45,7 @@ from scripts.llm_tp_sl_outcome_analytics import (
     build_trade_windows,
     _safe_float,
 )
-from engine.review.archive_jsonl import load_jsonl_with_archives
+from engine.learn.review.archive_jsonl import load_jsonl_with_archives
 
 _DEFAULT_TRADE_LOG = Path("data") / "trade_log.json"
 _DEFAULT_RESPONSE_LOG = Path("data") / "response_log.jsonl"

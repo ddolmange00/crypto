@@ -21,7 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from engine.review.feature_ic import categorical_net_r, ic_verdict, spearman_ic  # noqa: E402
+from engine.learn.review.feature_ic import categorical_net_r, ic_verdict, spearman_ic  # noqa: E402
 
 # 연속형 feature(context 기록 스칼라) — 없는 키는 None→자동 제외(robust).
 NUMERIC = [
@@ -38,8 +38,8 @@ CATEGORICAL = [
 
 
 def _load_netr(venue: str) -> dict:
-    from engine.review.position_reconstructor import build_learning_positions
-    from engine.review.trade_log_reader import load_raw_trades
+    from engine.learn.review.position_reconstructor import build_learning_positions
+    from engine.learn.review.trade_log_reader import load_raw_trades
     trades = load_raw_trades(ROOT / "data" / "trade_log.json")
     id2dec = {str(t.get("id")): str(t.get("decision_id"))
               for t in trades if t.get("id") and t.get("decision_id")}

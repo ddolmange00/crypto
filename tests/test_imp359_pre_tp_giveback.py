@@ -15,8 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine.execution.base import Position, PositionSide  # noqa: E402
-from engine.execution import pre_tp_giveback as G  # noqa: E402
+from engine.execute.execution.base import Position, PositionSide  # noqa: E402
+from engine.execute.execution import pre_tp_giveback as G  # noqa: E402
 
 
 def _long(entry=100.0, sl=98.0, tp1_hit=False):
@@ -142,7 +142,7 @@ def test_mode_default_observe(monkeypatch):
 # ── max_favorable_r 영속 round-trip ─────────────────────────────────────────
 
 def test_max_favorable_r_persist_paper():
-    from engine.execution.paper_broker import PaperBroker
+    from engine.execute.execution.paper_broker import PaperBroker
     d = {"symbol": "BTCUSDT", "quantity": 1.0, "entry_price": 100.0, "leverage": 3,
          "side": "long", "stop_loss": 98.0, "max_favorable_r": 1.25}
     pos = PaperBroker._deserialize_position(d)

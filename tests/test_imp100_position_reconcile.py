@@ -10,8 +10,8 @@ import json
 import pytest
 
 from config.settings import BINANCE_VIRTUAL_MODE, Settings
-from engine.execution.base import OrderRequest, OrderSide
-from engine.execution.binance_virtual import (
+from engine.execute.execution.base import OrderRequest, OrderSide
+from engine.execute.execution.binance_virtual import (
     BinanceFuturesVirtualBroker,
     BinanceVirtualError,
 )
@@ -162,7 +162,7 @@ def test_reconcile_restores_promoted_swing_trade_style(monkeypatch, tmp_path):
     버그: trade_style 미영속 → 복원 시 SCALP 퇴행 → swing 포지션이 60min
     time-stop 으로 조기청산. 디스크에 trade_style="swing" 이면 SWING 복원 확인.
     """
-    from engine.execution.base import TradeStyle
+    from engine.execute.execution.base import TradeStyle
 
     monkeypatch.setenv("CRYPTO_POSITION_RECONCILE_ENABLED", "1")
     settings = _settings(tmp_path)
@@ -186,7 +186,7 @@ def test_reconcile_restores_promoted_swing_trade_style(monkeypatch, tmp_path):
 
 def test_reconcile_missing_trade_style_defaults_scalp(monkeypatch, tmp_path):
     """Track D fix 하위호환: trade_style 키 없는 구버전 디스크 → SCALP 기본."""
-    from engine.execution.base import TradeStyle
+    from engine.execute.execution.base import TradeStyle
 
     monkeypatch.setenv("CRYPTO_POSITION_RECONCILE_ENABLED", "1")
     settings = _settings(tmp_path)
@@ -209,7 +209,7 @@ def test_reconcile_missing_trade_style_defaults_scalp(monkeypatch, tmp_path):
 
 def test_promoted_swing_trade_style_persisted_to_disk(monkeypatch, tmp_path):
     """Track D fix: 포지션 trade_style 을 SWING 으로 승격하면 디스크에 'swing' 기록."""
-    from engine.execution.base import TradeStyle
+    from engine.execute.execution.base import TradeStyle
 
     monkeypatch.setenv("CRYPTO_POSITION_RECONCILE_ENABLED", "1")
     settings = _settings(tmp_path)

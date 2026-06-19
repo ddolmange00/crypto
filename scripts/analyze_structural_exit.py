@@ -101,7 +101,7 @@ def _join_positions(venue: str, trades):
     id→exit_reason(close). net-R 은 build_learning_positions SSOT(fill-artifact/stale/external 제외).
     """
     try:
-        from engine.review.position_reconstructor import build_learning_positions
+        from engine.learn.review.position_reconstructor import build_learning_positions
     except ImportError:
         return []
     id_to_decision = {str(t.get("id")): str(t.get("decision_id"))

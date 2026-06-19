@@ -7,9 +7,9 @@ from typing import List
 
 import pytest
 
-from engine.analysis.technical import alma, alma_series
-from engine.scanner.market_data import Candle, MarketSnapshot
-from engine.signal.multi_tf.scalp_1m_alma_signal import (
+from engine.observe.analysis.technical import alma, alma_series
+from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from engine.decide.signal.multi_tf.scalp_1m_alma_signal import (
     Scalp1mAlmaSignalEngine,
     is_enabled,
 )
@@ -133,7 +133,7 @@ def test_bull_breakout_signal(monkeypatch):
         assert sig.engine_name == "Scalp1mAlma"
         # IMP-329: 1m volume_surge emit (Scalp1m 동일 form) → cond_sat 측정봉 정합.
         assert sig.setup_conditions and "volume_surge" in sig.setup_conditions
-        from engine.execution.setup_quality_gate import condition_satisfaction, cond_min
+        from engine.execute.execution.setup_quality_gate import condition_satisfaction, cond_min
         assert condition_satisfaction(sig, snap) >= cond_min()
 
 

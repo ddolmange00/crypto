@@ -1,6 +1,6 @@
 """Binance futures microstructure signal aggregator (Tier 1, scalping-first).
 
-Wraps the existing :class:`engine.scanner.binance_live_client.BinanceLiveClient`
+Wraps the existing :class:`engine.observe.scanner.binance_live_client.BinanceLiveClient`
 public REST endpoints (key-less) to expose four normalized micro-features used
 as the primary alpha input on the 5-minute cycle:
 
@@ -27,8 +27,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Dict, Optional, Tuple
 
-from engine.scanner.binance_live_client import BinanceLiveClient
-from engine.scanner.market_data import Candle
+from engine.observe.scanner.binance_live_client import BinanceLiveClient
+from engine.observe.scanner.market_data import Candle
 
 
 # Thresholds — tuned for crypto futures scalping defaults.

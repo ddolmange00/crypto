@@ -11,12 +11,12 @@
 
 | 컴포넌트 | 상태 | 한 줄 (상세=엔진 README) |
 |---|---|---|
-| **① 시장분석 (Observe)** ← **활성** | 🔄 진행 | A' 결합 재설계. 토대+슬라이스 A·B ✅ → **C(confluence 6그룹, 다음)**. [engine/analysis](../../../engine/analysis/README.md) |
-| ② 차트패턴 (Scenario) | ⏳ 대기 | 방향=setup SSOT 확정, 시그널엔진 34. [engine/signal](../../../engine/signal/) |
+| **① 시장분석 (Observe)** ← **활성** | 🔄 진행 | A' 결합 재설계. 토대+슬라이스 A·B ✅ → **C(confluence 6그룹, 다음)**. [engine/observe/analysis](../../../engine/observe/analysis/README.md) |
+| ② 차트패턴 (Scenario) | ⏳ 대기 | 방향=setup SSOT 확정, 시그널엔진 34. [engine/decide/signal](../../../engine/decide/signal/) |
 | ③ 지지/저항 | 🟢 성숙 | TF_STYLE_SR P0~P4 라이브 관측 → P5 cohort. (analysis 내) |
-| ④ 진입발주 (Execution) | ⏳ 대기 | 6시나리오 S0/S1 검증완료. [engine/execution](../../../engine/execution/)·scenario·thesis |
-| ⑤ 포지션관리 (Manage) | 🔴 빈칸 | 전용 설계 없음. [engine/manage](../../../engine/manage/) |
-| ⑦ 학습 (Learning) | 🟡 부분 | Loop A 라이브, B/C 미가동. [engine/review](../../../engine/review/) |
+| ④ 진입발주 (Execution) | ⏳ 대기 | 6시나리오 S0/S1 검증완료. [engine/execute/execution](../../../engine/execute/execution/)·scenario·thesis |
+| ⑤ 포지션관리 (Manage) | 🔴 빈칸 | 전용 설계 없음. [engine/manage/manage](../../../engine/manage/manage/) |
+| ⑦ 학습 (Learning) | 🟡 부분 | Loop A 라이브, B/C 미가동. [engine/learn/review](../../../engine/learn/review/) |
 
 **자율 빌드 루프**: 각 컴포넌트를 박사패널 2-pass 사이클(연구→구현→검수→보완→재검수)로 완성 후 다음.
 

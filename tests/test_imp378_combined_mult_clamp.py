@@ -1,6 +1,6 @@
 """tests/test_imp378_combined_mult_clamp.py — combined_mult env-gated clamp.
 
-`engine.execution.executor._resolve_combined_mult_clamp()` + its use right before
+`engine.execute.execution.executor._resolve_combined_mult_clamp()` + its use right before
 `_position_size()` in `Executor.execute()`.
 
 배경: `combined_mult` 은 독립 배수들의 *무클램프 곱*
@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 
 def _mk_signal(side="long", entry=50000.0, sl=49000.0):
-    from engine.signal.trend_pullback import TradeSignal
+    from engine.decide.signal.trend_pullback import TradeSignal
     return TradeSignal(
         symbol="BTCUSDT", side=side,
         entry_price=entry, stop_loss=sl,
@@ -29,12 +29,12 @@ def _mk_signal(side="long", entry=50000.0, sl=49000.0):
 
 
 def _mk_ctx(equity=10000.0):
-    from engine.risk.risk_engine import RiskContext
+    from engine.risk.risk.risk_engine import RiskContext
     return RiskContext(equity=equity, open_positions={}, mark_prices={})
 
 
 def _mk_engine():
-    from engine.execution.executor import Executor
+    from engine.execute.execution.executor import Executor
     from config.settings import Settings
     engine = object.__new__(Executor)
     engine._settings = Settings()
@@ -42,7 +42,7 @@ def _mk_engine():
 
 
 def _clamp(*args, **kwargs):
-    from engine.execution.executor import _resolve_combined_mult_clamp
+    from engine.execute.execution.executor import _resolve_combined_mult_clamp
     return _resolve_combined_mult_clamp(*args, **kwargs)
 
 

@@ -10,9 +10,9 @@ DENY (permissionDecision=deny):
     appearing in a Bash command (e.g. curl to a live order endpoint).
   * a LIVE/REAL/PROD/MAINNET execution flag in execution-sensitive Python.
   * a mainnet *base* host (https://fapi.binance.com / https://api.binance.com)
-    in a strict execution path (config/settings.py, engine/execution/binance_virtual.py).
+    in a strict execution path (config/settings.py, engine/execute/execution/binance_virtual.py).
     The bare host is allowed elsewhere — it is the public market-data base URL
-    used legitimately by engine/scanner (PostToolUse still warns on it).
+    used legitimately by engine/observe/scanner (PostToolUse still warns on it).
   * a hardcoded secret literal in any file or Bash command.
 ASK (permissionDecision=ask):
   * any write to a .env file (explicit-approval policy).
@@ -40,7 +40,7 @@ import sys
 
 STRICT_EXECUTION_PATHS = {
     "config/settings.py",
-    "engine/execution/binance_virtual.py",
+    "engine/execute/execution/binance_virtual.py",
 }
 CODE_SCOPE_PREFIXES = ("engine/", "config/", "scripts/")
 CODE_SCOPE_FILES = ("bot.py", "main.py")

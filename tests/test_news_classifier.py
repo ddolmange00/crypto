@@ -3,11 +3,11 @@
 핀: relevance ⊥ severity ⊥ direction 직교 분리 · 호재/악재 방향(social _classify_headline 충실 이식) ·
    severity 재사용(classify_headline) · FP("Starlink" relevance↑·severity0) · batch · graceful.
 """
-from engine.scanner.news_classifier import (
+from engine.observe.scanner.news_classifier import (
     NewsAssessment, assess_headline, assess_batch, _classify_direction,
 )
-from engine.scanner import social_monitor_client as smc
-from engine.risk.news_sentiment_gate import classify_headline
+from engine.observe.scanner import social_monitor_client as smc
+from engine.risk.risk.news_sentiment_gate import classify_headline
 
 
 # ── 직교 3축 분리 (FP 근본해소) ────────────────────────────────────────────

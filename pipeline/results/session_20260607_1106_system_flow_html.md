@@ -22,17 +22,17 @@ Create an animated HTML page that explains the currently verified CRYPTO_PROJECT
 - `README.md`: runtime baseline and current scope.
 - `main.py`: one-shot scan/signal/risk/execution/monitor flow.
 - `bot.py`: long-running runtime boot, scan loop, WS scalp path, and thread wiring.
-- `engine/execution/executor.py`: entry chokepoint and entry-side gates.
-- `engine/risk/risk_engine.py`: risk gate, kill switch, caps, heat, and reduce-only validation.
-- `engine/execution/risk_submit.py`: risk-checked order helper for non-Executor paths.
-- `engine/execution/base.py`: shared order, position, stop-loss mutation contract.
-- `engine/ai_native/entry_parameter_policy.py`: bounded LLM entry SL/TP adjustment.
-- `engine/ai_native/orchestrator.py`: scenario worker and position-management LLM flow.
-- `engine/ai_native/scenario_analyzer.py`: scenario cache, LLM schema, weight output.
-- `engine/ai_native/llm_reviewer.py`: response sanitation and fallback logic.
-- `engine/ai_native/action_executor.py`: LLM action execution, tier policy, confidence, dry-run, risk-gated broker calls.
-- `engine/execution/position_monitor.py`: reconcile, SL/TP, BE-R, TP1, time stop, style promotion, add-on, trailing flow.
-- `engine/review/trade_logger.py`: trade log, pair matching, quality fields.
+- `engine/execute/execution/executor.py`: entry chokepoint and entry-side gates.
+- `engine/risk/risk/risk_engine.py`: risk gate, kill switch, caps, heat, and reduce-only validation.
+- `engine/execute/execution/risk_submit.py`: risk-checked order helper for non-Executor paths.
+- `engine/execute/execution/base.py`: shared order, position, stop-loss mutation contract.
+- `engine/learn/ai_native/entry_parameter_policy.py`: bounded LLM entry SL/TP adjustment.
+- `engine/learn/ai_native/orchestrator.py`: scenario worker and position-management LLM flow.
+- `engine/learn/ai_native/scenario_analyzer.py`: scenario cache, LLM schema, weight output.
+- `engine/learn/ai_native/llm_reviewer.py`: response sanitation and fallback logic.
+- `engine/learn/ai_native/action_executor.py`: LLM action execution, tier policy, confidence, dry-run, risk-gated broker calls.
+- `engine/execute/execution/position_monitor.py`: reconcile, SL/TP, BE-R, TP1, time stop, style promotion, add-on, trailing flow.
+- `engine/learn/review/trade_logger.py`: trade log, pair matching, quality fields.
 - `docs/architecture/system_overview.html`: existing visual reference style.
 
 ## Changed files

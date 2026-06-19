@@ -4,7 +4,7 @@
    - Verify 대표님's manual `bot.py` restart loaded the reduce-only loss-gate patch and resolved the stuck BTCUSDT exit path.
 
 2. Files inspected:
-   - `engine/risk/risk_engine.py`
+   - `engine/risk/risk/risk_engine.py`
    - `data/positions_binance_virtual.json`
    - `data/state/position_state.json`
    - `data/ai_native_actions.jsonl`
@@ -23,7 +23,7 @@
      - `SCREEN` PID `31359`
      - Python `bot.py` PID `31363`
      - started at `Mon May 25 15:59:33 2026`
-   - Confirmed `engine/risk/risk_engine.py` was patched earlier at `May 25 15:30:21 2026`, so the new runtime loaded the patched risk gate.
+   - Confirmed `engine/risk/risk/risk_engine.py` was patched earlier at `May 25 15:30:21 2026`, so the new runtime loaded the patched risk gate.
    - Startup logs show exchange reconciliation found one BTCUSDT position:
      - `IMP-100 — reconciled 1 position(s) from exchange: ['BTCUSDT']`
      - `PositionStateStore sync from broker: added=[BTCUSDT] updated=[] removed=[]`
@@ -45,7 +45,7 @@
    - `date '+%Y%m%d_%H%M %Y-%m-%dT%H:%M:%S%z'`
    - `pgrep -fl 'python3.*bot.py|python.*bot.py|CRYPTO_AINC|ai_native'`
    - `ps -axo pid,ppid,lstart,etime,command | rg 'bot.py|cryptobot|31359|31362|31363'`
-   - `stat -f '%Sm %z %N' engine/risk/risk_engine.py`
+   - `stat -f '%Sm %z %N' engine/risk/risk/risk_engine.py`
    - `sed -n '1,220p' data/positions_binance_virtual.json`
    - `sed -n '1,220p' data/state/position_state.json`
    - `tail -220 /tmp/cryptobot.out`

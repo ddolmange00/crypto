@@ -8,7 +8,7 @@ behavior using America/New_York local time so DST is handled correctly.
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from engine.scanner.us_market_client import _classify_session
+from engine.observe.scanner.us_market_client import _classify_session
 
 NY = ZoneInfo("America/New_York")
 

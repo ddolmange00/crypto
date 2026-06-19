@@ -10,14 +10,14 @@ import math
 
 def test_imports_smoke():
     """모듈이 정상 임포트되는지 확인."""
-    from engine.analysis import indicators  # noqa: F401
-    from engine.analysis import divergence  # noqa: F401
+    from engine.observe.analysis import indicators  # noqa: F401
+    from engine.observe.analysis import divergence  # noqa: F401
 
 
 # ── Bollinger Band ─────────────────────────────────────────────────────────
 
 def test_bollinger_band_constant_input_zero_std():
-    from engine.analysis.indicators import bollinger_band
+    from engine.observe.analysis.indicators import bollinger_band
     values = [100.0] * 20
     bb = bollinger_band(values, period=20, num_std=2.0)
     assert bb is not None
@@ -27,7 +27,7 @@ def test_bollinger_band_constant_input_zero_std():
 
 def test_bollinger_band_known_value():
     """순열 1~20 입력 시 중앙=10.5, std≈5.766281297..."""
-    from engine.analysis.indicators import bollinger_band
+    from engine.observe.analysis.indicators import bollinger_band
     values = list(range(1, 21))  # 1..20
     bb = bollinger_band(values, period=20, num_std=2.0)
     assert bb is not None
@@ -39,7 +39,7 @@ def test_bollinger_band_known_value():
 
 
 def test_bollinger_band_insufficient_data():
-    from engine.analysis.indicators import bollinger_band
+    from engine.observe.analysis.indicators import bollinger_band
     assert bollinger_band([1, 2, 3], period=20) is None
 
 
@@ -47,7 +47,7 @@ def test_bollinger_band_insufficient_data():
 
 def test_rsi_series_all_gains_returns_100():
     """단조 상승 입력 → RSI = 100 (avg_loss=0)."""
-    from engine.analysis.indicators import rsi_series
+    from engine.observe.analysis.indicators import rsi_series
     values = list(range(1, 30))
     result = rsi_series(values, period=14)
     assert result
@@ -56,7 +56,7 @@ def test_rsi_series_all_gains_returns_100():
 
 def test_rsi_series_alternating_pattern():
     """진동 입력에서 RSI 50 근처."""
-    from engine.analysis.indicators import rsi_series
+    from engine.observe.analysis.indicators import rsi_series
     values = [100.0 + (1 if i % 2 == 0 else -1) for i in range(30)]
     result = rsi_series(values, period=14)
     assert result
@@ -65,7 +65,7 @@ def test_rsi_series_alternating_pattern():
 
 
 def test_rsi_series_length():
-    from engine.analysis.indicators import rsi_series
+    from engine.observe.analysis.indicators import rsi_series
     values = list(range(1, 30))
     result = rsi_series(values, period=14)
     # len(values)=29, gains 길이 28, 첫 RSI는 14번째 gain 사용, 이후 14개 → 총 15
@@ -75,7 +75,7 @@ def test_rsi_series_length():
 # ── MACD ────────────────────────────────────────────────────────────────────
 
 def test_macd_constant_input_zero():
-    from engine.analysis.indicators import macd
+    from engine.observe.analysis.indicators import macd
     values = [100.0] * 60
     result = macd(values, fast=12, slow=26, signal=9)
     assert result is not None
@@ -87,7 +87,7 @@ def test_macd_constant_input_zero():
 
 def test_macd_uptrend_positive():
     """단조 상승 → fast EMA > slow EMA → MACD > 0."""
-    from engine.analysis.indicators import macd
+    from engine.observe.analysis.indicators import macd
     values = [float(i) for i in range(1, 80)]
     result = macd(values)
     assert result is not None
@@ -95,7 +95,7 @@ def test_macd_uptrend_positive():
 
 
 def test_macd_insufficient_data():
-    from engine.analysis.indicators import macd
+    from engine.observe.analysis.indicators import macd
     assert macd([1.0] * 10) is None
 
 
@@ -103,7 +103,7 @@ def test_macd_insufficient_data():
 
 def test_stochastic_at_top_range():
     """종가가 항상 high에 가까우면 %K가 100에 근접."""
-    from engine.analysis.indicators import stochastic
+    from engine.observe.analysis.indicators import stochastic
     highs = [100.0 + i for i in range(30)]
     lows = [90.0 + i for i in range(30)]
     closes = [100.0 + i for i in range(30)]  # 항상 최고가 = close
@@ -113,7 +113,7 @@ def test_stochastic_at_top_range():
 
 
 def test_stochastic_at_bottom_range():
-    from engine.analysis.indicators import stochastic
+    from engine.observe.analysis.indicators import stochastic
     highs = [100.0 - i for i in range(30)]
     lows = [90.0 - i for i in range(30)]
     closes = [90.0 - i for i in range(30)]  # 항상 최저가 = close
@@ -124,7 +124,7 @@ def test_stochastic_at_bottom_range():
 
 def test_stochastic_flat_range_no_div_by_zero():
     """HH = LL인 구간에서 ZeroDivisionError 없이 안전한 fallback."""
-    from engine.analysis.indicators import stochastic
+    from engine.observe.analysis.indicators import stochastic
     highs = [100.0] * 30
     lows = [100.0] * 30
     closes = [100.0] * 30
@@ -138,7 +138,7 @@ def test_stochastic_flat_range_no_div_by_zero():
 
 def test_parabolic_sar_uptrend():
     """단조 상승에서 SAR이 항상 가격 아래, trend=long 유지."""
-    from engine.analysis.indicators import parabolic_sar
+    from engine.observe.analysis.indicators import parabolic_sar
     highs = [100.0 + i for i in range(30)]
     lows = [99.0 + i for i in range(30)]
     series = parabolic_sar(highs, lows)
@@ -149,7 +149,7 @@ def test_parabolic_sar_uptrend():
 
 
 def test_parabolic_sar_downtrend():
-    from engine.analysis.indicators import parabolic_sar
+    from engine.observe.analysis.indicators import parabolic_sar
     highs = [100.0 - i for i in range(30)]
     lows = [99.0 - i for i in range(30)]
     series = parabolic_sar(highs, lows)
@@ -160,7 +160,7 @@ def test_parabolic_sar_downtrend():
 
 def test_parabolic_sar_trend_reversal():
     """상승 후 강한 하락 → SAR 침범으로 short 전환."""
-    from engine.analysis.indicators import parabolic_sar
+    from engine.observe.analysis.indicators import parabolic_sar
     highs = [100.0 + i for i in range(10)] + [100.0 + 10 - i * 2 for i in range(10)]
     lows = [99.0 + i for i in range(10)] + [99.0 + 10 - i * 2 - 1 for i in range(10)]
     series = parabolic_sar(highs, lows)
@@ -175,7 +175,7 @@ def test_parabolic_sar_trend_reversal():
 
 def test_divergence_bullish_regular():
     """가격 LL + 지표 HL → bullish regular."""
-    from engine.analysis.divergence import find_divergence, DIV_BULLISH_REGULAR
+    from engine.observe.analysis.divergence import find_divergence, DIV_BULLISH_REGULAR
 
     # 가격: 100 → 95 (swing low) → 100 → 90 (더 낮은 swing low) → 95
     prices = [100, 98, 95, 97, 100, 98, 90, 92, 95, 97, 100] + [99] * 60
@@ -194,7 +194,7 @@ def test_divergence_bullish_regular():
 
 def test_divergence_returns_none_when_aligned():
     """가격과 지표가 같은 방향 → 다이버전스 없음."""
-    from engine.analysis.divergence import find_divergence
+    from engine.observe.analysis.divergence import find_divergence
 
     n = 80
     prices = [100.0 + math.sin(i * 0.5) * 5 + i * 0.5 for i in range(n)]
@@ -209,5 +209,5 @@ def test_divergence_returns_none_when_aligned():
 
 
 def test_divergence_insufficient_data():
-    from engine.analysis.divergence import find_divergence
+    from engine.observe.analysis.divergence import find_divergence
     assert find_divergence([1, 2, 3], [1, 2, 3], lookback=60) is None

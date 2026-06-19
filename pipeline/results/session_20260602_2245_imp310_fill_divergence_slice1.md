@@ -14,7 +14,7 @@
 
 ## Files Changed (code evidence)
 
-- `engine/review/trade_logger.py`: ① `import math` ② 순수 helper `compute_fill_vs_trigger_bps(fill_price, trigger_price)`(SSOT, NaN/Inf→None) ③ 두 `log_trade`(모듈함수 + `TradeLogger` 메서드) 가 `is_close & trigger_price>0 & fill_vs_trigger_bps None` 일 때 auto-derive(명시값 존중, open 미발화, additive no-op).
+- `engine/learn/review/trade_logger.py`: ① `import math` ② 순수 helper `compute_fill_vs_trigger_bps(fill_price, trigger_price)`(SSOT, NaN/Inf→None) ③ 두 `log_trade`(모듈함수 + `TradeLogger` 메서드) 가 `is_close & trigger_price>0 & fill_vs_trigger_bps None` 일 때 auto-derive(명시값 존중, open 미발화, additive no-op).
 - `bot.py`: `_log_reverse_exit_fill` 에 `trigger_price` 파라미터 추가 + log_trade 전달; 호출부(2313) `trigger_price=_close_mark` 배선.
 - `scripts/fill_divergence_report.py`(신규, read-only): 분포 / 임계버킷 / exit_reason·engine·symbol 그룹 / coverage / flagged. `--json` 지원.
 - `tests/test_imp310_fill_divergence.py`(신규 11건) + `tests/test_imp069_reverse_exit.py`(기존 kwargs 테스트 trigger_price=None 갱신 + 신규 1건).
@@ -47,10 +47,10 @@
 
 ## Slice 4 — binance_virtual fill slippage 실측 (추가 완료)
 
-- **Change**: `engine/execution/binance_virtual.py` `_build_fill` `slippage_bps=0.0` 하드코딩 → side-aware **adverse nonnegative** 실측(`+ import math`). 규약 = `slippage_model.walk_slippage_bps` 일치(BUY fill>ref / SELL fill<ref adverse, 유리방향 0클램프, ref=`market_price`=제출 레퍼런스). entry+exit fill execution-noise 측정 → R 양끝 완성. avgPrice 결측 시 price=fallback → 0.
+- **Change**: `engine/execute/execution/binance_virtual.py` `_build_fill` `slippage_bps=0.0` 하드코딩 → side-aware **adverse nonnegative** 실측(`+ import math`). 규약 = `slippage_model.walk_slippage_bps` 일치(BUY fill>ref / SELL fill<ref adverse, 유리방향 0클램프, ref=`market_price`=제출 레퍼런스). entry+exit fill execution-noise 측정 → R 양끝 완성. avgPrice 결측 시 price=fallback → 0.
 - **Consumer safety (검증)**: `fill.slippage_bps` 소비자 = position_monitor:854/918 · executor:793 · action_executor:522/623 · trade_logger merge → 전부 informational(quality field/meta). 런타임 BE(`apply_breakeven_r`/`ratchet_breakeven_stop`)는 slippage_bps 미수령(`compute_be_offset_raw` 만 받고 backtest+ENV). 즉 0.0→실측은 **수식 무영향, 로그 필드만 truthful화**.
 - **Verification**: 신규 3테스트(BUY adverse ≈+10bps / BUY favorable→0 클램프 / SELL adverse ≈+15bps) + 전체 회귀 **rc=0**.
-- **Codex high 적대검증 (동일 스레드, 5축)**: consumer-safety·close parity·mainnet·order-logic·semantics 전부 rejected → **S0/S1=0**. **S2(field 의미 불일치) 해소** — signed→adverse nonnegative 로 `walk_slippage_bps` 규약 통일(부호 괴리는 close 의 `fill_vs_trigger_bps` 가 별도 보유). **S3 defer**: `_positive_float` inf 미차단(pre-existing) / bps 공식 3중복 → neutral helper(`engine/execution/price_metrics.py`) 추출 후속.
+- **Codex high 적대검증 (동일 스레드, 5축)**: consumer-safety·close parity·mainnet·order-logic·semantics 전부 rejected → **S0/S1=0**. **S2(field 의미 불일치) 해소** — signed→adverse nonnegative 로 `walk_slippage_bps` 규약 통일(부호 괴리는 close 의 `fill_vs_trigger_bps` 가 별도 보유). **S3 defer**: `_positive_float` inf 미차단(pre-existing) / bps 공식 3중복 → neutral helper(`engine/execute/execution/price_metrics.py`) 추출 후속.
 
 ## Rollback
 

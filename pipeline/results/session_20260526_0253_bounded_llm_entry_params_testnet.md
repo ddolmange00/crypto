@@ -14,19 +14,19 @@ Apply the user's direction to move faster on poor current testnet PnL, but do it
 - `pipeline/improvements/PHASE_STATUS.md`
 - `pipeline/results/session_20260526_0221_eth_parameter_sweeps.md`
 - `bot.py`
-- `engine/execution/persona_classifier.py`
-- `engine/ai_native/llm_client.py`
-- `engine/ai_native/schemas.py`
-- `engine/ai_native/context_builder.py`
-- `engine/ai_native/llm_reviewer.py`
-- `engine/ai_native/action_executor.py`
+- `engine/execute/execution/persona_classifier.py`
+- `engine/learn/ai_native/llm_client.py`
+- `engine/learn/ai_native/schemas.py`
+- `engine/learn/ai_native/context_builder.py`
+- `engine/learn/ai_native/llm_reviewer.py`
+- `engine/learn/ai_native/action_executor.py`
 - `scripts/session_bootstrap.py`
 - `scripts/task_packet.py`
 - `/tmp/cryptobot.log`
 - `/tmp/cryptobot.out`
 
 3. Files changed:
-- `engine/ai_native/entry_parameter_policy.py`
+- `engine/learn/ai_native/entry_parameter_policy.py`
 - `bot.py`
 - `tests/test_ai_native_entry_parameter_policy.py`
 - `tests/test_b1_b2_b3_runtime_registration.py`
@@ -35,7 +35,7 @@ Apply the user's direction to move faster on poor current testnet PnL, but do it
 - `data/ai_native_entry_params.jsonl` (runtime-generated evidence row)
 
 4. Implementation summary:
-- Added `engine/ai_native/entry_parameter_policy.py`.
+- Added `engine/learn/ai_native/entry_parameter_policy.py`.
 - The policy is enabled only when runtime mode is exactly `binance_virtual` and `CRYPTO_AINC_ENTRY_PARAMS_ENABLED` is not false.
 - The LLM call uses the existing Ollama path through `generate_json(ModelRole.REALTIME_A, ...)`.
 - Required response keys are `apply`, `confidence`, `sl_atr_mult`, `tp1_r`, `tp2_r`, `horizon_min`.
@@ -55,10 +55,10 @@ Apply the user's direction to move faster on poor current testnet PnL, but do it
 
 5. Tests run and exact results:
 - `python3 scripts/session_bootstrap.py` - PASS; active board loaded, runtime baseline `binance_virtual`, mainnet blocked.
-- `python3 scripts/task_packet.py --goal "Evaluate direct testnet bounded LLM entry parameter application" --paths bot.py engine/ai_native engine/execution engine/signal config tests pipeline/improvements/PHASE_STATUS.md` - PASS.
-- `python3 -m py_compile bot.py engine/ai_native/entry_parameter_policy.py tests/test_ai_native_entry_parameter_policy.py tests/test_b1_b2_b3_runtime_registration.py` - PASS after final timeout/prompt/confidence changes.
+- `python3 scripts/task_packet.py --goal "Evaluate direct testnet bounded LLM entry parameter application" --paths bot.py engine/learn/ai_native engine/execute/execution engine/decide/signal config tests pipeline/improvements/PHASE_STATUS.md` - PASS.
+- `python3 -m py_compile bot.py engine/learn/ai_native/entry_parameter_policy.py tests/test_ai_native_entry_parameter_policy.py tests/test_b1_b2_b3_runtime_registration.py` - PASS after final timeout/prompt/confidence changes.
 - `python3 -m pytest tests/test_ai_native_entry_parameter_policy.py tests/test_b1_b2_b3_runtime_registration.py -q` - PASS, 12 tests passed after final timeout/prompt/confidence changes.
-- `python3 scripts/safety_invariant_check.py --paths bot.py engine/ai_native/entry_parameter_policy.py tests/test_ai_native_entry_parameter_policy.py tests/test_b1_b2_b3_runtime_registration.py` - PASS after final timeout/prompt/confidence changes.
+- `python3 scripts/safety_invariant_check.py --paths bot.py engine/learn/ai_native/entry_parameter_policy.py tests/test_ai_native_entry_parameter_policy.py tests/test_b1_b2_b3_runtime_registration.py` - PASS after final timeout/prompt/confidence changes.
 - `python3 -m pytest tests/test_imp087_persona_router.py tests/test_executor.py tests/test_b1_b2_b3_runtime_registration.py tests/test_ai_native_entry_parameter_policy.py -q` - PASS, 31 tests passed after final timeout/prompt/confidence changes.
 - `python3 scripts/crypto_ledger_audit.py --json` before restart - PASS; `total_trades=120`, `open_positions=1`, `position_state_records=1`, `broker_position_records=1`, all issue counts 0.
 - `bash scripts/restart_bot.sh --status` before restart - PASS; one running bot PID 2884.

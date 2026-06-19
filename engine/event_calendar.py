@@ -6,7 +6,7 @@ Consolidates two sources of upcoming events that meaningfully move BTC/ETH:
    ``MSTR``, ``COIN``, ``MARA``, ``RIOT``. MSTR especially front-runs BTC
    on positioning days.
 2. **Hardcoded FOMC dates + FRED macro release proxies** (CPI / NFP / Core PCE)
-   reused from :mod:`engine.scanner.event_calendar_client`.
+   reused from :mod:`engine.observe.scanner.event_calendar_client`.
 
 Each upcoming event returns ::
 
@@ -46,7 +46,7 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from engine.scanner.event_calendar_client import _ALL_FOMC
+from engine.observe.scanner.event_calendar_client import _ALL_FOMC
 
 
 _FINNHUB_BASE = "https://finnhub.io/api/v1"
@@ -122,7 +122,7 @@ class EventCalendar:
     def _fomc_events(
         self, ref: datetime, window_hours: float
     ) -> List[Dict[str, Any]]:
-        from engine.analysis.session_risk_schedule import _is_us_dst
+        from engine.observe.analysis.session_risk_schedule import _is_us_dst
 
         out: List[Dict[str, Any]] = []
         for date_str in _ALL_FOMC:

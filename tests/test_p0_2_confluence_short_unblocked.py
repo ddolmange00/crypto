@@ -27,10 +27,10 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from engine.analysis.confluence import analyze_snapshot
-from engine.scanner.market_data import StaticMarketDataClient
-from engine.signal.breakdown_signal import BreakdownSignalEngine
-from engine.signal.wyckoff_utad_signal import WyckoffUTADEngine
+from engine.observe.analysis.confluence import analyze_snapshot
+from engine.observe.scanner.market_data import StaticMarketDataClient
+from engine.decide.signal.breakdown_signal import BreakdownSignalEngine
+from engine.decide.signal.wyckoff_utad_signal import WyckoffUTADEngine
 
 
 def _risk_off_snapshot(symbol: str = "BTCUSDT"):

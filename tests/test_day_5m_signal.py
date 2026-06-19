@@ -6,8 +6,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from engine.scanner.market_data import Candle, MarketSnapshot
-from engine.signal.multi_tf.day_5m_signal import Day5mSignalEngine, _supertrend
+from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from engine.decide.signal.multi_tf.day_5m_signal import Day5mSignalEngine, _supertrend
 
 
 _NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -87,7 +87,7 @@ def test_bull_supertrend_flip_long():
     candles = _build_st_bull_flip_series()
     snap = _snapshot(candles)
     engine = Day5mSignalEngine()
-    with patch("engine.signal.multi_tf.day_5m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.day_5m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is not None
@@ -101,7 +101,7 @@ def test_bear_supertrend_flip_short():
     candles = _build_st_bear_flip_series()
     snap = _snapshot(candles)
     engine = Day5mSignalEngine()
-    with patch("engine.signal.multi_tf.day_5m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.day_5m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60, verdict="ALLOW_SHORT")):
         sig = engine.evaluate(snap)
     assert sig is not None
@@ -117,7 +117,7 @@ def test_volume_below_threshold_rejects_flip():
     candles[-1] = _candle(last.timestamp, last.open, last.high, last.low, last.close, 1000.0)
     snap = _snapshot(candles)
     engine = Day5mSignalEngine()
-    with patch("engine.signal.multi_tf.day_5m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.day_5m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -133,7 +133,7 @@ def test_no_flip_returns_none():
         candles.append(_candle(ts, p - 0.2, p + 0.3, p - 0.4, p, base_vol))
     snap = _snapshot(candles)
     engine = Day5mSignalEngine()
-    with patch("engine.signal.multi_tf.day_5m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.day_5m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -143,7 +143,7 @@ def test_block_long_vetos_bull_flip():
     candles = _build_st_bull_flip_series()
     snap = _snapshot(candles)
     engine = Day5mSignalEngine()
-    with patch("engine.signal.multi_tf.day_5m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.day_5m_signal.analyze_snapshot",
                return_value=_mock_analysis(block_long=True)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -154,7 +154,7 @@ def test_env_flag_disables(monkeypatch):
     monkeypatch.setenv("CRYPTO_DAY_5M_ENABLED", "0")
     snap = _snapshot(candles)
     engine = Day5mSignalEngine()
-    with patch("engine.signal.multi_tf.day_5m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.day_5m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -167,7 +167,7 @@ def test_imp329_emits_setup_conditions_and_passes_cond_sat():
     candles = _build_st_bull_flip_series()
     snap = _snapshot(candles)
     engine = Day5mSignalEngine()
-    with patch("engine.signal.multi_tf.day_5m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.day_5m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is not None
@@ -176,14 +176,14 @@ def test_imp329_emits_setup_conditions_and_passes_cond_sat():
     assert sc["supertrend_flip"] == 1.0          # 신호 발생 = flip 확정
     assert 0.0 <= sc["volume_confirm"] <= 1.0    # vol_mult 정규화 강도
     # 측정봉 정합 → cond_sat ≥ cond_min(0.5) 통과
-    from engine.execution.setup_quality_gate import condition_satisfaction, cond_min
+    from engine.execute.execution.setup_quality_gate import condition_satisfaction, cond_min
     assert condition_satisfaction(sig, snap) >= cond_min()
 
 
 def test_imp329_day5m_profile_uses_supertrend_flip():
     """Day5m key_conditions 가 보조조건 volume_surge 단일이 아니라 주신호
     supertrend_flip 을 반영하도록 재설계됐는지 가드."""
-    from engine.signal.engine_profile import get_profile
+    from engine.decide.signal.engine_profile import get_profile
     prof = get_profile("Day5m")
     assert "supertrend_flip" in prof.key_conditions
     assert "volume_confirm" in prof.key_conditions

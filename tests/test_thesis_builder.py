@@ -7,9 +7,9 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import engine.analysis.approach_character as ac
-import engine.execution.over_extension_gate as oeg
-from engine.thesis.thesis_builder import Thesis, build_thesis
+import engine.observe.analysis.approach_character as ac
+import engine.execute.execution.over_extension_gate as oeg
+from engine.decide.thesis.thesis_builder import Thesis, build_thesis
 
 
 def _rec(side="long", sl=99.0, tp=103.0, target_lo=99.5, target_hi=100.5,
@@ -62,7 +62,7 @@ def _bullish_4h():
 def test_regime_block_recorded_but_not_vetoed(monkeypatch):
     """[방향 재설계 site3, 도리#1] regime block + trend-follow + 4h 반대여도 *veto 안 함*. regime_verdict_fire
     는 journal/observe 로만 기록(소프트 컨텍스트). 추세추종 counter-trend 도 발화(regime 영향=confluence.score 가중)."""
-    import engine.thesis.thesis_builder as tb
+    import engine.decide.thesis.thesis_builder as tb
     monkeypatch.setattr(tb, "_recompute_momentum_verdict",
                         lambda snap: {"momentum_verdict": "block", "block_reasons": ["up_chop"]})
     # long + 하락 4h = 추세추종 counter-trend — 구 D3 면 veto, 이제 발화
@@ -75,7 +75,7 @@ def test_regime_block_recorded_but_not_vetoed(monkeypatch):
 def test_regime_block_but_thesis_ALIGNED_not_blocked(monkeypatch):
     """대표님 보존 철학: regime block + trend-follow 라도 thesis 정렬(4h 같은 방향)이면 veto 안 함.
     (block 전체를 hard veto 하지 않음 = 상승장 저항거부숏·하락장 지지반등롱 보존)."""
-    import engine.thesis.thesis_builder as tb
+    import engine.decide.thesis.thesis_builder as tb
     monkeypatch.setattr(tb, "_recompute_momentum_verdict",
                         lambda snap: {"momentum_verdict": "block", "block_reasons": ["up_chop"]})
     # long + 상승 4h = thesis 정렬 → 최악 포켓 아님 → 통과
@@ -93,7 +93,7 @@ def test_regime_block_carry_alone_does_NOT_veto():
 
 def test_regime_block_reversal_engine_exempt(monkeypatch):
     """G2: reversal/support-bounce 엔진(_TREND_FOLLOWING 밖)은 momentum-block 면제(반등보존, 100%숏 회귀차단)."""
-    import engine.thesis.thesis_builder as tb
+    import engine.decide.thesis.thesis_builder as tb
     monkeypatch.setattr(tb, "_recompute_momentum_verdict",
                         lambda snap: {"momentum_verdict": "block", "block_reasons": ["up_chop"]})
     th, reasons = build_thesis(_rec(engine="SupportDipLong"), "leg1", mark=100.0,
@@ -173,7 +173,7 @@ def test_ada_style_counter_trend_not_vetoed_by_regime(monkeypatch):
     """[도리#1] ADA류(추세추종 Donchian 롱, 4h bearish=counter)도 regime 으로 hard-veto 안 함 — 발화한다.
     regime_verdict_fire 는 journal 기록(소프트). 품질 필터는 grade(score, 별도)가, regime 방향영향은
     confluence.score 가중(site1)이 담당. ⚠️ 구 D3 veto(ADA 차단)는 도리#1·#2(이전데이터=쓰레기)로 폐기."""
-    import engine.thesis.thesis_builder as tb
+    import engine.decide.thesis.thesis_builder as tb
     monkeypatch.setattr(tb, "_recompute_momentum_verdict",
                         lambda snap: {"momentum_verdict": "block", "block_reasons": ["up_chop"]})
     rec = _rec(side="long", sl=99.0, tp=103.0, engine="DonchianVolumeBreakout")
@@ -192,18 +192,18 @@ def _snap_for_recompute():
 
 
 def test_recompute_real_up_chop_returns_block(monkeypatch):
-    import engine.regime.regime_cell as rcell
+    import engine.observe.regime.regime_cell as rcell
     monkeypatch.setattr(rcell, "classify_regime_cell", lambda snap: ("up_chop", "mock"))
-    from engine.thesis.thesis_builder import _recompute_momentum_verdict
+    from engine.decide.thesis.thesis_builder import _recompute_momentum_verdict
     out = _recompute_momentum_verdict(_snap_for_recompute())
     assert out is not None and out["momentum_verdict"] == "block" and "up_chop" in out["block_reasons"]
 
 
 def test_recompute_unknown_cell_returns_none(monkeypatch):
     """unknown-sentinel: cell='unknown' → label None 정규화 → 전입력 미상 → None(거짓 verdict 누수 차단)."""
-    import engine.regime.regime_cell as rcell
+    import engine.observe.regime.regime_cell as rcell
     monkeypatch.setattr(rcell, "classify_regime_cell", lambda snap: ("unknown", "insufficient"))
-    from engine.thesis.thesis_builder import _recompute_momentum_verdict
+    from engine.decide.thesis.thesis_builder import _recompute_momentum_verdict
     snap = SimpleNamespace(candles_1h=(), candles_4h=(), candles_15m=(),
                            funding_rate=None, open_interest_change_pct=None)
     assert _recompute_momentum_verdict(snap) is None
@@ -212,7 +212,7 @@ def test_recompute_unknown_cell_returns_none(monkeypatch):
 def test_d3_real_recompute_records_verdict_no_veto(monkeypatch):
     """[방향 재설계 site3] 실제 _recompute(cell=up_chop)로 regime_verdict_fire='block' 기록되나 veto 안 함.
     추세추종 counter-trend(4h 반대)도 발화 — regime 은 방향 막지 않음(도리#1). regime_verdict_fire=journal."""
-    import engine.regime.regime_cell as rcell
+    import engine.observe.regime.regime_cell as rcell
     monkeypatch.setattr(rcell, "classify_regime_cell", lambda snap: ("up_chop", "mock"))
     snap = SimpleNamespace(candles_1h=(), candles_4h=_bearish_4h(), candles_15m=(),
                            funding_rate=0.0, open_interest_change_pct=0.0)
@@ -223,7 +223,7 @@ def test_d3_real_recompute_records_verdict_no_veto(monkeypatch):
 
 def test_d3_real_recompute_reversal_exempt(monkeypatch):
     """G2: 실제 up_chop block 이어도 reversal 엔진(_TREND_FOLLOWING 밖)은 면제(반등보존)."""
-    import engine.regime.regime_cell as rcell
+    import engine.observe.regime.regime_cell as rcell
     monkeypatch.setattr(rcell, "classify_regime_cell", lambda snap: ("up_chop", "mock"))
     th, reasons = build_thesis(_rec(engine="SupportDipLong"), "leg1", mark=100.0,
                                snapshot=_snap_for_recompute())
@@ -242,7 +242,7 @@ def test_malformed_rec_failsoft_no_crash():
 def test_trend_following_sssot_resolves(monkeypatch):
     """deep-review S3: _is_trend_following 이 execution._TREND_FOLLOWING(cross-module SSOT)에 의존 —
     rename/이동 시 except→False 로 D3 가 *조용히 전면 무력화*된다. 이 테스트가 그 드리프트를 시끄럽게 잡는다."""
-    from engine.thesis.thesis_builder import _is_trend_following
+    from engine.decide.thesis.thesis_builder import _is_trend_following
     assert _is_trend_following("Breakdown") is True        # 추세추종 → D3 대상
     assert _is_trend_following("DonchianVolumeBreakout") is True
     assert _is_trend_following("SupportDipLong") is False   # reversal → 면제

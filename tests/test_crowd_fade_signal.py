@@ -9,12 +9,12 @@ import math
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
-from engine.analysis.divergence_baseline import get_default_provider
-from engine.scanner.market_data import Candle, MarketSnapshot
-from engine.signal.crowd_fade_signal import CrowdFadeEngine, is_enabled
+from engine.observe.analysis.divergence_baseline import get_default_provider
+from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from engine.decide.signal.crowd_fade_signal import CrowdFadeEngine, is_enabled
 
 _N = datetime(2026, 1, 1, tzinfo=timezone.utc)
-_PATCH = "engine.signal.crowd_fade_signal.analyze_snapshot"
+_PATCH = "engine.decide.signal.crowd_fade_signal.analyze_snapshot"
 
 
 def _mock_analysis(block_long=False, block_short=False):

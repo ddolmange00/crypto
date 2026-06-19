@@ -4,10 +4,10 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
-from engine.review import shadow_preset_runtime as spr
-from engine.review import shadow_runner as sr
-from engine.scanner.market_data import Candle, MarketSnapshot
-from engine.signal.trend_pullback import TradeSignal
+from engine.learn.review import shadow_preset_runtime as spr
+from engine.learn.review import shadow_runner as sr
+from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from engine.decide.signal.trend_pullback import TradeSignal
 
 
 def _snapshot(symbol: str = "BTCUSDT") -> MarketSnapshot:

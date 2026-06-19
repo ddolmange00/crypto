@@ -15,7 +15,7 @@ locked-profit 위치로 ratchet → "이미 난 이익을 확실히 챙김". 기
 
 | 파일 | 변경 |
 |---|---|
-| **신규** `engine/execution/pre_tp_giveback.py` | `evaluate_giveback(position, mark, peak_r, fav_r) -> GivebackDecision`(NONE/RATCHET). peak≥trigger_R + giveback(peak−fav) 절대R/fraction 초과 → would_sl = entry ± (peak×keep)×initial_risk. no-retreat + fee-aware(min_net_profit_r) + crossed-stop 가드. `is_enabled`/`mode`(off/observe/enforce, **default observe**). |
+| **신규** `engine/execute/execution/pre_tp_giveback.py` | `evaluate_giveback(position, mark, peak_r, fav_r) -> GivebackDecision`(NONE/RATCHET). peak≥trigger_R + giveback(peak−fav) 절대R/fraction 초과 → would_sl = entry ± (peak×keep)×initial_risk. no-retreat + fee-aware(min_net_profit_r) + crossed-stop 가드. `is_enabled`/`mode`(off/observe/enforce, **default observe**). |
 | `base.py` | Position `max_favorable_r` 필드(peak 추적·재시작 보존) |
 | `position_monitor.py` | ①`_fav_r` 직후 peak 갱신(finite·오염정화) ②pre_tp_profit_trail 후·SL 체크 前 giveback 배선: observe=`_record_response(PRE_TP_GIVEBACK_OBSERVE, executed=False)`(행동 무변경), enforce=`update_position_sl_ratchet`(no-retreat) |
 | paper/binance_virtual | `max_favorable_r` 영속(4지점) |

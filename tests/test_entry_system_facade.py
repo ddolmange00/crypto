@@ -3,15 +3,15 @@ from __future__ import annotations
 import inspect
 import types
 
-from engine.entry.adapters import signal_engine_to_function, trade_signal_to_signal_result
-from engine.entry.context import build_market_context
-from engine.entry.entry_engine import EntryEngine
-from engine.entry.entry_plan import EntryPlanBuilder
-from engine.entry.pipeline import evaluate_entry_plans
-from engine.entry.scenario_generator import ScenarioGenerator
-from engine.entry.signal_registry import build_signal_functions, evaluate_trade_signals
-from engine.entry.types import EntryScenario, MarketContext, SignalResult
-from engine.signal.trend_pullback import TradeSignal
+from engine.execute.entry.adapters import signal_engine_to_function, trade_signal_to_signal_result
+from engine.execute.entry.context import build_market_context
+from engine.execute.entry.entry_engine import EntryEngine
+from engine.execute.entry.entry_plan import EntryPlanBuilder
+from engine.execute.entry.pipeline import evaluate_entry_plans
+from engine.execute.entry.scenario_generator import ScenarioGenerator
+from engine.execute.entry.signal_registry import build_signal_functions, evaluate_trade_signals
+from engine.execute.entry.types import EntryScenario, MarketContext, SignalResult
+from engine.decide.signal.trend_pullback import TradeSignal
 
 
 def _trade_signal(
@@ -329,11 +329,11 @@ def test_bot_scan_candidate_evaluation_returns_entry_plan_signals():
 
 
 def test_entry_facade_modules_do_not_import_order_or_risk_submit():
-    import engine.entry.adapters as adapters
-    import engine.entry.entry_engine as entry_engine
-    import engine.entry.entry_plan as entry_plan
-    import engine.entry.pipeline as entry_pipeline
-    import engine.entry.scenario_generator as scenario_generator
+    import engine.execute.entry.adapters as adapters
+    import engine.execute.entry.entry_engine as entry_engine
+    import engine.execute.entry.entry_plan as entry_plan
+    import engine.execute.entry.pipeline as entry_pipeline
+    import engine.execute.entry.scenario_generator as scenario_generator
 
     joined = "\n".join(
         inspect.getsource(module)
@@ -346,7 +346,7 @@ def test_entry_facade_modules_do_not_import_order_or_risk_submit():
 
 
 def test_entry_system_registry_maps_repo_files_to_single_owner_flow():
-    from engine.entry.system_registry import (
+    from engine.execute.entry.system_registry import (
         ENTRY_SYSTEM_STAGE_ORDER,
         components_by_stage,
         entry_system_components,
@@ -358,7 +358,7 @@ def test_entry_system_registry_maps_repo_files_to_single_owner_flow():
     assert tuple(by_stage) == ENTRY_SYSTEM_STAGE_ORDER
     assert any(
         component.stage == "market_context"
-        and component.module_path == "engine.entry.context"
+        and component.module_path == "engine.execute.entry.context"
         for component in components
     )
     assert any(
@@ -370,22 +370,22 @@ def test_entry_system_registry_maps_repo_files_to_single_owner_flow():
     )
     assert any(
         component.stage == "scenario_generator"
-        and component.module_path == "engine.entry.scenario_generator"
+        and component.module_path == "engine.execute.entry.scenario_generator"
         for component in components
     )
     assert any(
         component.kind == "pipeline_orchestrator"
-        and component.module_path == "engine.entry.pipeline"
+        and component.module_path == "engine.execute.entry.pipeline"
         for component in components
     )
     assert any(
         component.stage == "entry_plan_builder"
-        and component.module_path == "engine.entry.entry_plan"
+        and component.module_path == "engine.execute.entry.entry_plan"
         for component in components
     )
     assert any(
         component.stage == "entry_engine"
-        and component.module_path == "engine.entry.entry_engine"
+        and component.module_path == "engine.execute.entry.entry_engine"
         for component in components
     )
     assert any(component.stage == "risk_router" for component in components)

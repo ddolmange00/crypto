@@ -8,11 +8,11 @@
    - `pipeline/improvements/PHASE_STATUS.md`
    - `pipeline/results/session_20260525_1712_phase_3_metadata_qualified_readiness.md`
    - `bot.py`
-   - `engine/ai_native/orchestrator.py`
-   - `engine/ai_native/trigger_scorer.py`
-   - `engine/ai_native/action_executor.py`
-   - `engine/execution/position_monitor.py`
-   - `engine/review/boot_audit_hook.py`
+   - `engine/learn/ai_native/orchestrator.py`
+   - `engine/learn/ai_native/trigger_scorer.py`
+   - `engine/learn/ai_native/action_executor.py`
+   - `engine/execute/execution/position_monitor.py`
+   - `engine/learn/review/boot_audit_hook.py`
    - `scripts/ai_native_shadow_readiness.py`
    - `scripts/llm_action_ledger.py`
    - `scripts/llm_tp_sl_outcome_analytics.py`
@@ -28,8 +28,8 @@
 
 3. Files changed:
    - `bot.py`
-   - `engine/ai_native/orchestrator.py`
-   - `engine/ai_native/trigger_scorer.py`
+   - `engine/learn/ai_native/orchestrator.py`
+   - `engine/learn/ai_native/trigger_scorer.py`
    - `tests/test_imp069_reverse_exit.py`
    - `tests/test_imp203_trigger_scorer.py`
    - `tests/test_imp208_orchestrator.py`
@@ -48,9 +48,9 @@
    - Restarted the `binance_virtual` runtime with `scripts/restart_bot.sh --force`; new PID is `85706`.
 
 5. Tests run:
-   - `python3 -m py_compile bot.py engine/ai_native/orchestrator.py engine/ai_native/trigger_scorer.py tests/test_imp069_reverse_exit.py tests/test_imp203_trigger_scorer.py tests/test_imp208_orchestrator.py tests/test_crypto_ledger_audit.py scripts/ai_native_shadow_readiness.py scripts/llm_action_ledger.py scripts/llm_tp_sl_outcome_analytics.py`
+   - `python3 -m py_compile bot.py engine/learn/ai_native/orchestrator.py engine/learn/ai_native/trigger_scorer.py tests/test_imp069_reverse_exit.py tests/test_imp203_trigger_scorer.py tests/test_imp208_orchestrator.py tests/test_crypto_ledger_audit.py scripts/ai_native_shadow_readiness.py scripts/llm_action_ledger.py scripts/llm_tp_sl_outcome_analytics.py`
    - `python3 -m pytest tests/test_imp069_reverse_exit.py tests/test_crypto_ledger_audit.py tests/test_imp203_trigger_scorer.py tests/test_imp208_orchestrator.py tests/test_llm_action_ledger.py tests/test_ai_native_shadow_readiness.py tests/test_llm_tp_sl_outcome_analytics.py tests/test_trade_logger.py -q`
-   - `python3 scripts/safety_invariant_check.py --paths bot.py engine/ai_native/orchestrator.py engine/ai_native/trigger_scorer.py tests/test_imp069_reverse_exit.py tests/test_imp203_trigger_scorer.py tests/test_imp208_orchestrator.py tests/test_crypto_ledger_audit.py scripts/ai_native_shadow_readiness.py scripts/llm_action_ledger.py scripts/llm_tp_sl_outcome_analytics.py`
+   - `python3 scripts/safety_invariant_check.py --paths bot.py engine/learn/ai_native/orchestrator.py engine/learn/ai_native/trigger_scorer.py tests/test_imp069_reverse_exit.py tests/test_imp203_trigger_scorer.py tests/test_imp208_orchestrator.py tests/test_crypto_ledger_audit.py scripts/ai_native_shadow_readiness.py scripts/llm_action_ledger.py scripts/llm_tp_sl_outcome_analytics.py`
    - `python3 -m json.tool data/trade_log.json`
    - `python3 scripts/crypto_ledger_audit.py --json`
    - `python3 scripts/ai_native_shadow_readiness.py --json`
@@ -84,7 +84,7 @@
    - Re-run `python3 scripts/crypto_ledger_audit.py --json` before using fresh Phase 3 evidence counts.
    - Re-run `python3 scripts/ai_native_shadow_readiness.py --json` and confirm the active evidence mode before interpreting journal rows.
    - Watch for fresh non-HOLD management actions with `context_meta.regime_metadata`; current new metadata records are HOLD reviews only.
-   - Inspect `bot.py`, `engine/ai_native/orchestrator.py`, `engine/ai_native/trigger_scorer.py`, and `engine/ai_native/action_executor.py` before any further Phase 3 behavior change.
+   - Inspect `bot.py`, `engine/learn/ai_native/orchestrator.py`, `engine/learn/ai_native/trigger_scorer.py`, and `engine/learn/ai_native/action_executor.py` before any further Phase 3 behavior change.
 
 9. Phase impact:
    - Phase 3 remains ACTIVE/PARTIAL.

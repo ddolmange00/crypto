@@ -21,12 +21,12 @@
   - #6 (S1) runtime `engine_name` ↔ `engine_profile` registry 누락(MTFConfluenceSwing·일부 Tier1 → DEFAULT profile) → **attribution 오염**.
   - #7 (S2) under-close **write-side producer** 원인(trade_logger 단독 아님 — execution/state/restart/legacy 경로).
   - #8 (S2) quarantine 관측성 부족(reason/engine/symbol 별 rate 없음) — unfreeze 판단 리스크.
-  - #9 (S2) bps 공식 3중복 → neutral helper(`engine/execution/price_metrics.py`) 추출 (IMP-310 인지).
+  - #9 (S2) bps 공식 3중복 → neutral helper(`engine/execute/execution/price_metrics.py`) 추출 (IMP-310 인지).
   - #10 (S2) execution↔review 양방향 import 경계오염.
 
 ## IMP-311 — under-close 격리 (완료)
 
-- **Change**: `engine/review/position_reconstructor.py` — `_UNDERCLOSE_TOL=0.99` + over-close 대칭 quarantine 브랜치(`closed_qty < oqty*0.99 - _QTY_TOL` → `under_close_qty_mismatch`).
+- **Change**: `engine/learn/review/position_reconstructor.py` — `_UNDERCLOSE_TOL=0.99` + over-close 대칭 quarantine 브랜치(`closed_qty < oqty*0.99 - _QTY_TOL` → `under_close_qty_mismatch`).
 - **근거(실데이터)**: 145 clean 중 9건 under-close(50/66.7/75%). numerator `net`=closed leg / denominator `risk×oqty`=전체 → net_r ~closed/oqty 배 희석 = 학습 신호 오염(현재 freeze 로 잠재).
 - **영향**: clean 145→137, win_rate 23.1→24.8 / avg_net_r −0.35→−0.34 / PF 0.295→0.337.
 - **Verification**: 신규 2테스트(격리 / 99.5% keep 경계) + 전체 회귀 **rc=0**.

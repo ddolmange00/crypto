@@ -3,9 +3,9 @@
 "현재 시장 macro risk regime" 이라는 **단일 사실**을 한 곳에서 산출/캐시한다.
 두 소비자가 이 provider 만 의존한다:
 
-* scanner — ``engine.scanner.market_data._resolve_market_regime()`` →
+* scanner — ``engine.observe.scanner.market_data._resolve_market_regime()`` →
   ``MarketSnapshot.regime`` → signal ``_resolve_th`` (threshold cell 선택)
-* signal  — ``engine.signal.regime_preset_selector`` → 활성 엔진 preset 선택
+* signal  — ``engine.decide.signal.regime_preset_selector`` → 활성 엔진 preset 선택
 
 근본 원인(고친 것)
 ------------------
@@ -127,7 +127,7 @@ def _get_us_client():
     """공유 USMarketClient (5분 캐시). compute 호출에 주입해 중복 fetch 방지."""
     global _US_CLIENT
     if _US_CLIENT is None:
-        from engine.scanner.us_market_client import USMarketClient
+        from engine.observe.scanner.us_market_client import USMarketClient
         _US_CLIENT = USMarketClient(cache_ttl_seconds=300)
     return _US_CLIENT
 
@@ -191,7 +191,7 @@ def get_macro_regime(force_refresh: bool = False) -> MacroRegimeSnapshot:
         if source != "degraded":
             if hyst_min > 0:
                 try:
-                    from engine.state.regime_state import RegimeStateStore
+                    from engine.infra.state.regime_state import RegimeStateStore
                     store = RegimeStateStore(_hysteresis_store_path(), min_duration_minutes=hyst_min)
                     rec = store.propose(
                         rr_upper, reason=(";".join(reasons) or "macro"), now=_utc_now())

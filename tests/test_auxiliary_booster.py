@@ -8,9 +8,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from engine.scanner.market_data import Candle, MarketSnapshot
-from engine.signal.auxiliary_booster import compute_auxiliary_boost
-from engine.signal.trend_pullback import TradeSignal
+from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from engine.decide.signal.auxiliary_booster import compute_auxiliary_boost
+from engine.decide.signal.trend_pullback import TradeSignal
 
 _NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
 _BASE = 65_000.0
@@ -190,13 +190,13 @@ class TestBoosterPresetIntegration:
     """BOOSTER_SET 프리셋이 engine_presets에 정상 등록됐는지 확인."""
 
     def test_booster_set_exists_in_presets(self):
-        from engine.backtest.engine_presets import PRESETS
+        from engine.infra.backtest.engine_presets import PRESETS
         assert "BOOSTER_SET" in PRESETS
         assert len(PRESETS["BOOSTER_SET"]) >= 2
 
     def test_booster_set_engines_in_simulator(self):
-        from engine.backtest.engine_presets import PRESETS
-        from engine.backtest.simulator import BacktestSimulator
+        from engine.infra.backtest.engine_presets import PRESETS
+        from engine.infra.backtest.simulator import BacktestSimulator
         sim = BacktestSimulator()
         actual_ids = {type(e).__name__ for e in sim._engines}
         for eid in PRESETS["BOOSTER_SET"]:

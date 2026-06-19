@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Analyze rvol_tod observe-mode logs to inform the D3 enforce decision (R2).
 
-The rvol_tod provider (engine/analysis/rvol_tod_provider.py) runs in observe mode
+The rvol_tod provider (engine/observe/analysis/rvol_tod_provider.py) runs in observe mode
 (`CRYPTO_RVOL_TOD_ENABLED=1`, `CRYPTO_RVOL_TOD_ENFORCE` unset). In observe it logs a
 `rvol_tod_observe` line ONLY when the time-of-day (tod) baseline and the flat avg20
 baseline would produce a DIFFERENT volume-gate decision for one of the breakout

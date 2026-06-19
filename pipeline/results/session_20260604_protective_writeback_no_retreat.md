@@ -2,7 +2,7 @@
 
 ## Scope
 
-`engine/execution/binance_virtual.py` 의 `place_protective_orders()` REST 후 metadata write-back race 강건화. 2026-06-04 codex-safety 감사가 지적한 **pre-existing S1**(SL 후퇴)이며, 같은 날 같은 함수의 (a) S2 metadata-write race 수정, (b) S1 orphan-cancel(다른 세션 동시 진행)과 **분리된 항목**. 제약: 실거래(mainnet) 완전 차단 불가침, testnet/binance_virtual·paper 전용.
+`engine/execute/execution/binance_virtual.py` 의 `place_protective_orders()` REST 후 metadata write-back race 강건화. 2026-06-04 codex-safety 감사가 지적한 **pre-existing S1**(SL 후퇴)이며, 같은 날 같은 함수의 (a) S2 metadata-write race 수정, (b) S1 orphan-cancel(다른 세션 동시 진행)과 **분리된 항목**. 제약: 실거래(mainnet) 완전 차단 불가침, testnet/binance_virtual·paper 전용.
 
 ## 핵심 결론
 
@@ -21,7 +21,7 @@ broker `positions` getter 는 공유 mutable `Position` 을 반환하고, `posit
 - `position_monitor.py` 에 `_save_positions` 호출 없음 → monitor SL tighten 은 자체 디스크 영속 경로가 없음(finding 6 의 근거).
 - 정당한 SL 확대 경로 없음(모든 진입/추매 no-retreat 의도; `promote_to_swing` 의 SL 확대는 프로젝트가 P0 위반으로 간주 — PHASE_STATUS 2026-05-26).
 
-## 변경 (`engine/execution/binance_virtual.py`)
+## 변경 (`engine/execute/execution/binance_virtual.py`)
 
 ### 신규 헬퍼
 - `is_protective_writeback_guard_enabled()` — env `CRYPTO_PROTECTIVE_WRITEBACK_GUARD_ENABLED`, default ON. 단일 플래그가 SL no-retreat + TP no-clobber 를 함께 가드(효과분리/롤백).

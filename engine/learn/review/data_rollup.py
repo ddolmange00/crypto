@@ -1,0 +1,406 @@
+"""IMP-279 — 일일 데이터 롤업 + raw prune (경험·학습 데이터 라이프사이클).
+
+배경(2026-05-31 토론): entry_decisions ~7,300/일, trade_journal 25K줄/6.5MB 등 raw가
+한 파일에 무한 누적 → export 성능 저하 + 후처리 골치. 매 KST 일경계에 그날 raw를
+*집계*로 압축(영구 보존)하고, raw 는 N일 후 gzip 아카이브 후 prune.
+
+설계 원칙:
+- **멱등 전체 재계산**: 매번 그날 raw 에서 집계를 재계산해 덮어쓴다(증분 아님 → 중복 불가).
+- **파일별 tz**: entry_decisions/shadow=KST `ts`, journal=KST `timestamp`, trade_log=KST `ts`
+  (writer `trade_logger.iso_now_kst` — 적대적 검증으로 정정, 모두 offset-aware).
+  → 각 파일 자기 tz 로 파싱해 KST 일자로 버킷팅.
+- **안전 prune**: gzip 아카이브 후 atomic `.tmp`+os.replace 필터 재작성. entry_decisions/shadow/
+  **journal** prune(consumer write/recent-only + critical_backup/gzip 아카이브 보존). **trade_log 만
+  prune 금지**(자가발전 paired-trade 진실원).
+- 순수 집계 함수(`aggregate_*`)는 이미 로드된 rows 만 받음(단위테스트 가능).
+
+플래그: CRYPTO_DATA_ROLLUP_ENABLED(default 1) / CRYPTO_ROLLUP_RETAIN_DAYS(14) / CRYPTO_ROLLUP_HOUR(0).
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import logging
+import os
+from collections import defaultdict
+from datetime import datetime, timedelta
+from pathlib import Path
+from statistics import median
+from typing import Any, Dict, List, Optional, Tuple
+
+from engine.time_utils import KST, now_kst
+
+logger = logging.getLogger("crypto.data_rollup")
+
+
+# ─── env ───────────────────────────────────────────────────────────────────
+
+def rollup_enabled() -> bool:
+    return os.getenv("CRYPTO_DATA_ROLLUP_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def retain_days() -> int:
+    try:
+        v = int(float(os.getenv("CRYPTO_ROLLUP_RETAIN_DAYS", "14")))
+        return v if v >= 1 else 14
+    except (TypeError, ValueError):
+        return 14
+
+
+def rollup_hour() -> int:
+    try:
+        v = int(float(os.getenv("CRYPTO_ROLLUP_HOUR", "0")))
+        return v if 0 <= v <= 23 else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+# ─── paths ─────────────────────────────────────────────────────────────────
+
+def _round_trip_cost() -> float:
+    try:
+        from engine.learn.review.shadow_runner import _round_trip_cost_pct
+        return _round_trip_cost_pct()
+    except Exception:  # noqa: BLE001
+        return 0.13
+
+
+def _kst_day(ts: Any, *, assume_utc: bool = False) -> Optional[str]:
+    """ts(iso) → KST 'YYYY-MM-DD'. naive 면 assume_utc 로 tz 부여."""
+    if not isinstance(ts, str) or not ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(ts)
+    except (ValueError, TypeError):
+        return None
+    if dt.tzinfo is None:
+        from datetime import timezone as _tz
+        dt = dt.replace(tzinfo=(_tz.utc if assume_utc else KST))
+    return dt.astimezone(KST).strftime("%Y-%m-%d")
+
+
+def _pct_buckets(values: List[float]) -> Dict[str, Optional[float]]:
+    if not values:
+        return {"n": 0, "p50": None, "p90": None, "mean": None}
+    s = sorted(values)
+    p90 = s[min(len(s) - 1, int(round(0.9 * (len(s) - 1))))]
+    return {
+        "n": len(s),
+        "p50": round(median(s), 4),
+        "p90": round(p90, 4),
+        "mean": round(sum(s) / len(s), 4),
+    }
+
+
+# ─── pure aggregators (rows already filtered to the target KST day) ──────────
+
+def aggregate_entry_decisions(rows: List[dict]) -> Dict[str, Any]:
+    by: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"count": 0, "conviction_sum": 0.0, "n_bases_sum": 0})
+    for r in rows:
+        key = f"{r.get('chosen_engine','?')}|{r.get('regime','?')}|{r.get('trade_style','?')}|{r.get('side','?')}"
+        b = by[key]
+        b["count"] += 1
+        try:
+            b["conviction_sum"] += float(r.get("conviction") or 0.0)
+            b["n_bases_sum"] += int(r.get("n_bases") or 0)
+        except (TypeError, ValueError):
+            pass
+    out = {}
+    for k, b in by.items():
+        n = b["count"]
+        out[k] = {
+            "count": n,
+            "mean_conviction": round(b["conviction_sum"] / n, 4) if n else None,
+            "mean_n_bases": round(b["n_bases_sum"] / n, 2) if n else None,
+        }
+    return {"total": len(rows), "by_engine_regime_style_side": out}
+
+
+def _block_reason_prefix(reason: Any) -> str:
+    s = str(reason or "")
+    return s.split(":", 1)[0].strip()[:48] if s else "?"
+
+
+def aggregate_shadow(rows: List[dict]) -> Dict[str, Any]:
+    cost = _round_trip_cost()
+    by: Dict[str, Dict[str, Any]] = defaultdict(
+        lambda: {"count": 0, "wins": 0, "net": [], "horizon": [], "mfe": [], "mae": [],
+                 "touched_sl": 0, "touched_tp": 0}
+    )
+    reasons: Dict[str, int] = defaultdict(int)
+    for r in rows:
+        if r.get("status") != "closed":
+            continue
+        key = f"{r.get('preset_name','?')}|{r.get('tier','?')}|{r.get('side','?')}|{_block_reason_prefix(r.get('block_reason'))}"
+        b = by[key]
+        b["count"] += 1
+        reasons[_block_reason_prefix(r.get("block_reason"))] += 1
+        wp = r.get("would_pnl_pct")
+        if isinstance(wp, (int, float)):
+            if wp > 0 or r.get("close_reason") == "would_tp1":
+                b["wins"] += 1
+            b["net"].append(round(float(wp) - cost, 4))
+        for fld, key2 in (("horizon_return_pct", "horizon"), ("mfe_pct", "mfe"), ("mae_pct", "mae")):
+            v = r.get(fld)
+            if isinstance(v, (int, float)):
+                b[key2].append(float(v))
+        if r.get("touched_sl"):
+            b["touched_sl"] += 1
+        if r.get("touched_tp"):
+            b["touched_tp"] += 1
+    out = {}
+    for k, b in by.items():
+        n = b["count"]
+        out[k] = {
+            "count": n,
+            "win_rate_pct": round(b["wins"] / n * 100.0, 1) if n else None,
+            "net_pnl_pct": _pct_buckets(b["net"]),
+            "horizon_return_pct": _pct_buckets(b["horizon"]),
+            "mfe_pct": _pct_buckets(b["mfe"]),
+            "mae_pct": _pct_buckets(b["mae"]),
+            "touched_sl_rate": round(b["touched_sl"] / n, 3) if n else None,
+            "touched_tp_rate": round(b["touched_tp"] / n, 3) if n else None,
+        }
+    closed = sum(1 for r in rows if r.get("status") == "closed")
+    return {"total": len(rows), "closed": closed,
+            "by_preset_tier_side_reason": out, "block_reason_dist": dict(reasons)}
+
+
+def aggregate_journal(rows: List[dict]) -> Dict[str, Any]:
+    by_event: Dict[str, int] = defaultdict(int)
+    block_reasons: Dict[str, int] = defaultdict(int)
+    for r in rows:
+        et = r.get("event_type") or r.get("event") or "?"
+        by_event[et] += 1
+        if str(et).endswith("blocked"):
+            reason = (r.get("payload") or {}).get("reason")
+            if reason:
+                import re as _re
+                block_reasons[_re.sub(r"[0-9.+\-]+", "#", str(reason))[:60]] += 1
+    top = dict(sorted(block_reasons.items(), key=lambda kv: kv[1], reverse=True)[:15])
+    return {"total": len(rows), "by_event_type": dict(by_event), "top_block_reasons": top}
+
+
+def aggregate_trade_log_positions(positions: List[Any]) -> Dict[str, Any]:
+    """signal×direction 집계 — **SSOT `CleanPosition` 입력**(IMP-318 / 검수 #3).
+
+    구 `aggregate_trade_log(arr)`(row-level)는 ①partial close 를 closer row 마다 이중카운트
+    ②gross row pnl_pct ③날짜컷이 한 포지션을 close-day 별로 분할 → cross-day/partial 불일치.
+    → `position_reconstructor`(opener당 1포지션 병합·net-R·fee반영) 결과만 받아 집계한다.
+    포지션의 final-close 가 그 날에 속하는지(날짜 배정)는 호출자가 필터한다.
+    pnl_pct = CleanPosition.pnl_pct(=net/notional·fee반영), net-R = r_multiple_net.
+    """
+    by: Dict[str, Dict[str, Any]] = defaultdict(
+        lambda: {"count": 0, "wins": 0, "pnl_sum": 0.0, "fee_sum": 0.0, "net_r": []})
+    for p in positions:
+        signal = getattr(p, "signal", None) or "?"
+        direction = getattr(p, "direction", None) or "?"
+        b = by[f"{signal}|{direction}"]
+        b["count"] += 1
+        if str(getattr(p, "outcome", "")) == "win":
+            b["wins"] += 1
+        try:
+            b["pnl_sum"] += float(getattr(p, "pnl_pct", 0.0) or 0.0)
+            b["fee_sum"] += float(getattr(p, "total_fee", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            pass
+        nr = getattr(p, "r_multiple_net", None)
+        if nr is not None:
+            b["net_r"].append(float(nr))
+    out = {}
+    for k, b in by.items():
+        n = b["count"]
+        nr = b["net_r"]
+        out[k] = {
+            "count": n,
+            "win_rate_pct": round(b["wins"] / n * 100.0, 1) if n else None,
+            "sum_pnl_pct": round(b["pnl_sum"], 4),
+            "sum_fee": round(b["fee_sum"], 4),
+            # IMP-318(#3): fee 반영 net-R(학습 신호) — gross 대비 신뢰.
+            "sum_net_r": round(sum(nr), 4) if nr else 0.0,
+            "mean_net_r": round(sum(nr) / len(nr), 4) if nr else None,
+            "n_net_r": len(nr),
+        }
+    return {"closed": len(positions), "by_signal_direction": out}
+
+
+# ─── file IO ─────────────────────────────────────────────────────────────────
+
+def _read_jsonl(path: Path) -> List[dict]:
+    try:
+        out = []
+        for ln in path.read_text(encoding="utf-8").splitlines():
+            ln = ln.strip()
+            if not ln:
+                continue
+            try:
+                out.append(json.loads(ln))
+            except ValueError:
+                continue
+        return out
+    except OSError:
+        return []
+
+
+def _filter_day_jsonl(rows: List[dict], day_kst: str, ts_field: str, *, assume_utc: bool = False) -> List[dict]:
+    return [r for r in rows if _kst_day(r.get(ts_field), assume_utc=assume_utc) == day_kst]
+
+
+def _atomic_write_json(path: Path, data: Any) -> None:
+    # R1-4: atomic write SSOT 위임(내부 인터페이스 유지, 출력 byte-identical: indent=2·ensure_ascii=False).
+    from engine.infra.common.atomic_io import atomic_write_json
+    atomic_write_json(path, data, indent=2)
+
+
+# ─── rollup ──────────────────────────────────────────────────────────────────
+
+def rollup_day(day_kst: str, *, data_dir: str = "data", reports_dir: str = "reports") -> Dict[str, Any]:
+    """그날(KST) raw 를 읽어 집계 dict 생성 (멱등·재계산)."""
+    dd, rd = Path(data_dir), Path(reports_dir)
+    ed = _filter_day_jsonl(_read_jsonl(dd / "entry_decisions.jsonl"), day_kst, "ts")
+    sh = _filter_day_jsonl(_read_jsonl(dd / "shadow_trades.jsonl"), day_kst, "ts")
+    jr = _filter_day_jsonl(_read_jsonl(rd / "trade_journal.jsonl"), day_kst, "timestamp")
+    # trade_log: IMP-318(#3) — full 집합을 SSOT 재구성(opener당 1포지션·net-R) 후 **final-close
+    # KST day** 로 배정. 구 방식(row 단위 ts 날짜컷 + closer row 집계)은 partial 이중카운트 +
+    # cross-day 포지션 분할이라 폐기. 전체를 한 번 재구성해야 경계 걸친 opener/closer 가 안 끊긴다.
+    tl_positions: List[Any] = []
+    try:
+        raw = json.loads((dd / "trade_log.json").read_text(encoding="utf-8"))
+        if isinstance(raw, list):
+            from engine.learn.review.position_reconstructor import reconstruct_positions
+            from engine.learn.review.ledger_venue import resolve_active_venue, PROJECT_ENV_PATH
+            all_positions = reconstruct_positions(raw, venue=resolve_active_venue(PROJECT_ENV_PATH)).positions
+            # close_ts 는 KST(iso_now_kst, offset-aware) — 최종 청산일 기준 배정.
+            tl_positions = [p for p in all_positions
+                            if _kst_day(getattr(p, "close_ts", None)) == day_kst]
+    except (OSError, ValueError):
+        tl_positions = []
+    return {
+        "schema": "rollup.v1",
+        "day_kst": day_kst,
+        "generated_at": now_kst().isoformat(),
+        "entry_decisions": aggregate_entry_decisions(ed),
+        "shadow": aggregate_shadow(sh),
+        "journal": aggregate_journal(jr),
+        "trade_log": aggregate_trade_log_positions(tl_positions),
+    }
+
+
+def write_rollup(day_kst: str, agg: Dict[str, Any], *, data_dir: str = "data") -> str:
+    out = Path(data_dir) / "rollups" / f"{day_kst}.json"
+    _atomic_write_json(out, agg)
+    return str(out)
+
+
+# ─── prune (entry_decisions / shadow only — atomic + gzip archive) ───────────
+
+def prune_raw_jsonl(
+    path: Path, *, ts_field: str, retain: int, now: datetime, archive_dir: Path, assume_utc: bool = False,
+) -> Tuple[int, int]:
+    """retain 일보다 오래된 레코드를 gzip 아카이브 후 atomic 재작성. (removed, kept) 반환."""
+    if not path.exists():
+        return (0, 0)
+    rows = _read_jsonl(path)
+    if not rows:
+        return (0, 0)
+    cutoff = (now.astimezone(KST) - timedelta(days=retain)).strftime("%Y-%m-%d")
+    kept, removed = [], []
+    for r in rows:
+        day = _kst_day(r.get(ts_field), assume_utc=assume_utc)
+        (removed if (day is not None and day < cutoff) else kept).append(r)
+    if not removed:
+        return (0, len(kept))
+    # Data-loss guard: archive removed rows before rewriting the active file.
+    # If archive writing fails, raise and leave the active JSONL untouched.
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    arc = archive_dir / f"{path.stem}.pruned_{now.astimezone(KST).strftime('%Y%m%d')}.jsonl.gz"
+    with gzip.open(arc, "at", encoding="utf-8") as gz:
+        for r in removed:
+            gz.write(json.dumps(r, ensure_ascii=False) + "\n")
+    # Item6(race 완화): archive success → tmp write→os.replace.
+    # 동시쓰기 race 는 일경계(00:00) 단일 실행 + 좁은 창으로 최소화(testnet 데이터위생, 잔여 risk 수용).
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with tmp.open("w", encoding="utf-8") as f:
+        for r in kept:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    tmp.replace(path)
+    logger.info("prune %s: removed=%d kept=%d (archived → %s)", path.name, len(removed), len(kept), arc.name)
+    return (len(removed), len(kept))
+
+
+# ─── scheduler gate (idempotent, dedicated state) ───────────────────────────
+
+def _state_path(data_dir: str) -> Path:
+    return Path(data_dir) / "data_rollup_state.json"
+
+
+def _load_state(data_dir: str) -> Dict[str, Any]:
+    try:
+        return json.loads(_state_path(data_dir).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_state(data_dir: str, state: Dict[str, Any]) -> None:
+    _atomic_write_json(_state_path(data_dir), state)
+
+
+def should_run_daily(now: datetime, state: Dict[str, Any]) -> Optional[str]:
+    """롤업할 '어제'(KST) 반환, 아니면 None. last_rollup_date != today AND hour>=rollup_hour."""
+    today = now.astimezone(KST).strftime("%Y-%m-%d")
+    if state.get("last_rollup_date") == today:
+        return None
+    if now.astimezone(KST).hour < rollup_hour():
+        return None
+    yesterday = (now.astimezone(KST) - timedelta(days=1)).strftime("%Y-%m-%d")
+    return yesterday
+
+
+def run_daily_rollup(now: Optional[datetime] = None, *, data_dir: str = "data", reports_dir: str = "reports") -> Optional[dict]:
+    """일일 gate: 어제 롤업(멱등) → 오래된 raw prune → state 갱신. 미실행 시 None."""
+    if not rollup_enabled():
+        return None
+    now = now or now_kst()
+    state = _load_state(data_dir)
+    day = should_run_daily(now, state)
+    if day is None:
+        return None
+    try:
+        agg = rollup_day(day, data_dir=data_dir, reports_dir=reports_dir)
+        path = write_rollup(day, agg, data_dir=data_dir)
+        # prune: entry_decisions(KST append) + shadow(KST). trade_log/journal 보존.
+        archive = Path(data_dir) / "archive"
+        pruned = {}
+        rd_days = retain_days()
+        pruned["entry_decisions"] = prune_raw_jsonl(
+            Path(data_dir) / "entry_decisions.jsonl", ts_field="ts", retain=rd_days, now=now, archive_dir=archive)
+        pruned["shadow"] = prune_raw_jsonl(
+            Path(data_dir) / "shadow_trades.jsonl", ts_field="ts", retain=rd_days, now=now, archive_dir=archive)
+        # journal: 최대 무한증가 파일. consumer 는 write/recent-tail 만(>14일 과거 미사용) +
+        # critical_backup 아카이브 존재 → prune 안전(ts_field=timestamp). trade_log 은 자가발전
+        # 진실원이라 계속 보존(아카이브만).
+        pruned["journal"] = prune_raw_jsonl(
+            Path(reports_dir) / "trade_journal.jsonl", ts_field="timestamp", retain=rd_days, now=now, archive_dir=archive)
+        # AB-0017: review consumers now read data/archive/*.jsonl.gz transparently
+        # before these learning-adjacent logs are bounded.
+        pruned["response_log"] = prune_raw_jsonl(
+            Path(data_dir) / "response_log.jsonl", ts_field="ts", retain=rd_days, now=now, archive_dir=archive)
+        pruned["ai_native_entry_params"] = prune_raw_jsonl(
+            Path(data_dir) / "ai_native_entry_params.jsonl", ts_field="ts", retain=rd_days, now=now, archive_dir=archive)
+        state["last_rollup_date"] = now.astimezone(KST).strftime("%Y-%m-%d")
+        state["last_rolled_day"] = day
+        _save_state(data_dir, state)
+        logger.info("daily rollup done day=%s → %s, pruned=%s", day, path, pruned)
+        return {"day": day, "rollup_path": path, "pruned": pruned}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("daily rollup failed for %s: %s", day, exc)
+        return None
+
+
+__all__ = (
+    "rollup_enabled", "retain_days", "rollup_hour",
+    "aggregate_entry_decisions", "aggregate_shadow", "aggregate_journal", "aggregate_trade_log_positions",
+    "rollup_day", "write_rollup", "prune_raw_jsonl",
+    "should_run_daily", "run_daily_rollup",
+)

@@ -36,7 +36,7 @@
 ### 1-C. 신규 분석 헬퍼 모듈
 
 ```
-engine/analysis/
+engine/observe/analysis/
 ├── indicators.py        # 신규: RSI/MACD/Stochastic/SAR/BB 통합 계산기
 ├── ichimoku.py          # 신규: 일목 9요소 + 호전/역전/구름대 판별
 ├── fibonacci.py         # 신규: 자동 피보 레벨 + 1:1 비율
@@ -84,8 +84,8 @@ engine/analysis/
 PF 1.10 이하로 떨어지면 그 단계 변경 롤백.
 
 ### ✅ Step 1: 공통 인디케이터 라이브러리 (의존성 토대) — 완료 (2026-05-16)
-- `engine/analysis/indicators.py` 신규 (~280줄) — BollingerBand / rsi_series / MACD / Stochastic / Parabolic SAR + swing 검출
-- `engine/analysis/divergence.py` 신규 (~110줄) — 일반/히든 4종 다이버전스 검출
+- `engine/observe/analysis/indicators.py` 신규 (~280줄) — BollingerBand / rsi_series / MACD / Stochastic / Parabolic SAR + swing 검출
+- `engine/observe/analysis/divergence.py` 신규 (~110줄) — 일반/히든 4종 다이버전스 검출
 - `tests/test_indicators.py` 신규 — 19개 테스트 PASS
 - pytest 전체 165개 PASS (회귀 없음)
 
@@ -113,7 +113,7 @@ PF 1.10 이하로 떨어지면 그 단계 변경 롤백.
 
 ### ✅ Step 9: 리스크/레버리지 상향 — 완료 (2026-05-16)
 - `config/settings.py`: `max_leverage` 2→3 (상한 5), `max_risk_per_trade_pct` 0.5%→1.5%, `default_leverage` 1→2
-- `engine/backtest/simulator.py`: notional cap을 leverage 비례로 확장 (`max_order_notional_pct × leverage`)
+- `engine/infra/backtest/simulator.py`: notional cap을 leverage 비례로 확장 (`max_order_notional_pct × leverage`)
 - `backtest.py`: `--leverage` CLI 옵션 추가
 - 관련 테스트 4개 갱신, pytest 165개 PASS
 - **4h 백테스트 결과 (min_score=60, 5년):**
@@ -132,14 +132,14 @@ PF 1.10 이하로 떨어지면 그 단계 변경 롤백.
 - 5년 +12.35% = 연 약 2.4% — 아직 부족. 시그널 자체 개선(Step 4~7) 후 합산 효과 기대.
 
 ### ✅ Step 9-B: 등급/스타일 차등 레버리지 시스템 — 완료 (2026-05-16)
-- `engine/signal/grade.py` 신규 — `classify_grade(score) → A+/A/B/C`
+- `engine/decide/signal/grade.py` 신규 — `classify_grade(score) → A+/A/B/C`
   - A+ ≥80, A ≥70, B ≥60, C <60(차단)
-- `engine/risk/leverage_policy.py` 신규 — `(grade, style, symbol, max_lev) → LeverageDecision`
+- `engine/risk/risk/leverage_policy.py` 신규 — `(grade, style, symbol, max_lev) → LeverageDecision`
   - BTC scalp: A+=10x, A=7x, B=5x / swing: 5x/4x/3x
   - ETH ×0.8, SOL/XRP ×0.6
-- `engine/execution/executor.py` 수정 — leverage_policy 통합, ExecutionReport에 grade/leverage 필드
-- `engine/backtest/simulator.py` 수정 — 등급별 leverage 자동 결정
-- `engine/risk/risk_engine.py` 수정 — notional cap을 leverage 비례로 확장
+- `engine/execute/execution/executor.py` 수정 — leverage_policy 통합, ExecutionReport에 grade/leverage 필드
+- `engine/infra/backtest/simulator.py` 수정 — 등급별 leverage 자동 결정
+- `engine/risk/risk/risk_engine.py` 수정 — notional cap을 leverage 비례로 확장
 - `tests/test_leverage_policy.py` 신규 — 26개 테스트
 - pytest 192개 PASS
 - **백테스트 결과 (4h, 5년, leverage=10x 상한):**
@@ -152,12 +152,12 @@ PF 1.10 이하로 떨어지면 그 단계 변경 롤백.
 - **차등 효과 진가는 Step 12 (TP 동적)와 결합 시 발휘 예정.**
 
 ### ✅ Step 11: 장세 판별 시스템 (3장세 대응) — 완료 (2026-05-16)
-- `engine/analysis/indicators.py` 확장 — ADX/DMI(+DI/-DI) Wilder smoothing
-- `engine/analysis/regime.py` 신규 — `classify_regime(snapshot) → RegimeReport`
+- `engine/observe/analysis/indicators.py` 확장 — ADX/DMI(+DI/-DI) Wilder smoothing
+- `engine/observe/analysis/regime.py` 신규 — `classify_regime(snapshot) → RegimeReport`
   - 판별 4요소: close vs EMA50 + EMA50 기울기(5봉 %) + ADX + +DI/-DI
   - 점수 -100~+100: ≥+50 bull / ≤-50 bear / 사이 range
   - confidence: high(≥70) / medium(≥50) / low
-- `engine/analysis/confluence.py` 통합 — bull→숏 차단, bear→롱 차단 (range는 양방향)
+- `engine/observe/analysis/confluence.py` 통합 — bull→숏 차단, bear→롱 차단 (range는 양방향)
 - `tests/test_regime.py` 신규 — 11개 테스트
 - pytest 203개 PASS
 - **백테스트 결과 (5년, min_score=60, 등급 차등):**
@@ -169,11 +169,11 @@ PF 1.10 이하로 떨어지면 그 단계 변경 롤백.
 - **목표 달성:** 4h Sharpe 1.0 돌파, 1d Sharpe 2.07. 1h 60배 개선 (장세 역행 진입 차단 효과).
 
 ### ✅ Step 12: TP 동적 전략 (등급별 차등) — 완료 (2026-05-16)
-- `engine/risk/tp_policy.py` 신규 — 등급별 TPPolicy + Donchian trailing 헬퍼
+- `engine/risk/risk/tp_policy.py` 신규 — 등급별 TPPolicy + Donchian trailing 헬퍼
   - A+: TP1 50% + Donchian 5봉 trailing (큰 추세 추격)
   - A: TP1 50% + BE 이동 + TP2 청산 (균형)
   - B: TP1 100% 단일 청산 (욕심 X, 빠른 회수)
-- `engine/backtest/simulator.py` — 등급별 _OpenPosition + trailing SL 갱신
+- `engine/infra/backtest/simulator.py` — 등급별 _OpenPosition + trailing SL 갱신
 - `tests/test_tp_policy.py` 신규 — 10개 테스트
 - pytest 213개 PASS
 - **백테스트 결과 (5년, min_score=60):**
@@ -193,8 +193,8 @@ PF 1.10 이하로 떨어지면 그 단계 변경 롤백.
 - **목표:** 거래 빈도 낮지만 평균 R ≥ +0.5 노림
 
 ### ✅ Step 4: 피보나치 0.618 진입 + 1.618 확장 TP — 완료 (2026-05-16)
-- `engine/analysis/fibonacci.py` 신규 — swing high/low 자동 검출 + 5개 retracement + 5개 extension
-- `engine/signal/fibonacci_pullback_signal.py` 신규 — Golden Pocket (0.5~0.618) 진입
+- `engine/observe/analysis/fibonacci.py` 신규 — swing high/low 자동 검출 + 5개 retracement + 5개 extension
+- `engine/decide/signal/fibonacci_pullback_signal.py` 신규 — Golden Pocket (0.5~0.618) 진입
   - 필터: 1h EMA 추세 + ADX≥25 + 거래량 1.2배 + 반전 양/음봉 + +DI/-DI 방향
   - SL: 0.786 fib + ATR×0.3 buffer / TP1: swing(1.0) / TP2: 1.618 확장
 - simulator + main.py 엔진 리스트 통합
@@ -209,15 +209,15 @@ PF 1.10 이하로 떨어지면 그 단계 변경 롤백.
 - **진단:** 피보 시그널이 점수 경쟁에서 기존 TrendPullback과 충돌 → 4h/1d 일부 양도. P1 다른 Step과 합산 효과 기대.
 
 ### ✅ Step 5: 자금순환 알트시즌 포착 — 완료 (2026-05-16)
-- `engine/scanner/coingecko_client.py` 신규 — CoinGecko 공통 API 클라이언트
+- `engine/observe/scanner/coingecko_client.py` 신규 — CoinGecko 공통 API 클라이언트
   - Demo API key 자동 헤더 (x-cg-demo-api-key)
   - `fetch_global()` → BTC.D / ETH.D / 전체 시총
-- `engine/analysis/btc_dominance.py` 신규 — PDF §4.4 4단계 분류
+- `engine/observe/analysis/btc_dominance.py` 신규 — PDF §4.4 4단계 분류
   - BTC.D ≥60: 1단계 (BTC 강세, BTC long +5)
   - BTC.D 55~60: 2단계 (ETH 강세, BTC +2, ETH +3)
   - BTC.D 50~55: 3단계 (메이저 알트, ETH +3, altcoin_favored)
   - BTC.D <50: 4단계 (알트시즌, BTC -3, ETH +2)
-- `engine/analysis/daily_bias_report.py` 통합 — phase에 따라 daily bias 가산 ±10
+- `engine/observe/analysis/daily_bias_report.py` 통합 — phase에 따라 daily bias 가산 ±10
 - `tests/test_btc_dominance.py` 신규 — 9개 테스트
 - pytest 268개 PASS
 - **실시간 호출 검증:** BTC.D 58.3% → ETH 강세 2단계 → daily bias +4
@@ -225,7 +225,7 @@ PF 1.10 이하로 떨어지면 그 단계 변경 롤백.
 - 1h 5년 +102.42% / 4h 5년 +14.53% 유지 ✅
 
 ### ✅ Step 6: MACD + Stochastic 모멘텀 결합 — 완료 (2026-05-16)
-- `engine/signal/momentum_burst_signal.py` 신규 — MACD 히스토그램 0선 돌파 + Stoch 골든/데드크로스 + 거래량 1.3×
+- `engine/decide/signal/momentum_burst_signal.py` 신규 — MACD 히스토그램 0선 돌파 + Stoch 골든/데드크로스 + 거래량 1.3×
 - 필터: ADX ≥20, +DI/-DI 방향 일치, Stoch 중립영역(20~80) 회피
 - SL 1.5×ATR, R:R 1:1 / 1:2 (TP1/TP2), trade_style=scalp
 - simulator + main.py 통합
@@ -239,10 +239,10 @@ PF 1.10 이하로 떨어지면 그 단계 변경 롤백.
 - **진단:** 1h/4h 모두 회복. 모멘텀 시그널이 짧은 TF에서 강함. 1d는 모멘텀이 노이즈로 변환 가능성.
 
 ### ✅ Step 7: 엘리어트 3파 진입 — 완료 (2026-05-16) ⭐⭐⭐ 최대 효과
-- `engine/analysis/elliott.py` 신규 — 1파-2파 패턴 검출 + 절대규칙 #1 검증
+- `engine/observe/analysis/elliott.py` 신규 — 1파-2파 패턴 검출 + 절대규칙 #1 검증
   - 2파 retracement 0.382~0.786 범위
   - 3파 표준 목표: P1 + 1파길이 × 1.618 (TP2), 0.618 (TP1)
-- `engine/signal/elliott_wave_signal.py` 신규
+- `engine/decide/signal/elliott_wave_signal.py` 신규
   - 진입: 2파 zone + 1h 추세 + ADX≥25 + 거래량 + RSI 다이버전스(가산)
   - SL: P0(1파 시작) + ATR buffer
   - trade_style=swing → A+ 등급 시 trailing
@@ -258,7 +258,7 @@ PF 1.10 이하로 떨어지면 그 단계 변경 롤백.
 - **핵심:** 짧은~중간 TF에서 엘리어트 패턴 효과 폭발. 4h에서 WR 59%, Sharpe 1.41 신기록.
 
 ### ✅ Step 8: 일목균형표 보조 필터 — 완료 (2026-05-16) ⭐⭐⭐ 폭발적
-- `engine/analysis/ichimoku.py` 신규 — 9요소 계산 + score_bonus
+- `engine/observe/analysis/ichimoku.py` 신규 — 9요소 계산 + score_bonus
   - 전환선/기준선/선행스팬1·2/후행스팬/구름대/양운·음운/호전·역전
   - 가격 > 양운 + 호전: long +5
   - 가격 < 음운 + 역전: short +5
@@ -276,17 +276,17 @@ PF 1.10 이하로 떨어지면 그 단계 변경 롤백.
 - **핵심:** 1h 5년 +102% (연 ~14.9%) Sharpe 1.99 달성. 4h/1d는 일목 가산이 시그널 진입에 부작용.
 
 ### Step 9: 리스크/레버리지 상향 + 트레일링 스톱
-- `engine/risk/risk_engine.py` 수정:
+- `engine/risk/risk/risk_engine.py` 수정:
   - `max_risk_per_trade_pct`: 0.5% → **1.0%** (옵션으로 1.5%까지)
   - `max_leverage`: 2x → **3x** (PDF 권장 범위 내, kill switch는 그대로 유지)
-- `engine/execution/position_monitor.py` 확장:
+- `engine/execute/execution/position_monitor.py` 확장:
   - TP1 부분 익절 후 **ATR trailing stop** (직전 N봉 저점/SAR 활용)
   - 추세장 R:R 1:5 추구 가능
 - 일손실 한도(2%) · kill switch · BTC/ETH 심볼 제한은 유지 (안전망)
 
 ### ✅ Step 10: MA 정·역배열 + Volume Profile — 완료 (2026-05-16, 정보 표시)
-- `engine/analysis/ma_alignment.py` 신규 — EMA(5,20,60,120) 정배열·역배열·부분배열 분류 + 밀집도(%)
-- `engine/analysis/volume_profile.py` 신규 — POC/VAH/VAL 계산, 가격 위치 분류 (above_vah/in_value/below_val)
+- `engine/observe/analysis/ma_alignment.py` 신규 — EMA(5,20,60,120) 정배열·역배열·부분배열 분류 + 밀집도(%)
+- `engine/observe/analysis/volume_profile.py` 신규 — POC/VAH/VAL 계산, 가격 위치 분류 (above_vah/in_value/below_val)
 - `confluence.py` 통합 — **score 가산 없음**, reasons에만 표시
   - 가산점 적용 시 1h 백테스트 회귀 발생 (+102→+75) — 다른 가산과 중복/충돌
   - 정보 표시만으로 운영 시 시그널 품질 판단에 활용 (텔레그램 reason 메시지)
@@ -296,14 +296,14 @@ PF 1.10 이하로 떨어지면 그 단계 변경 롤백.
 - **흡수 Ref:** #82 Volume Profile
 
 ### ✅ Step 13: CVD / OFI / Liquidation Map — 완료 (2026-05-16)
-- `engine/analysis/order_flow.py` 신규
+- `engine/observe/analysis/order_flow.py` 신규
   - `compute_cvd_series()` — 캔들 기반 간이 CVD (양봉 +vol, 음봉 -vol 누적)
   - `compute_simple_ofi()` — 매수/매도 압력 비율 [-1, +1]
   - 실제 tick CVD는 향후 WS 통합 (Step 18) 시 정확화
-- `engine/analysis/liquidation_map.py` 신규
+- `engine/observe/analysis/liquidation_map.py` 신규
   - 시장 흔한 레버리지(5x~100x) 기반 청산 zone 추정
   - `nearest_long/short_liq_distance_pct()` 헬퍼
-- `engine/signal/cvd_divergence_signal.py` 신규 — **10번째 시그널 엔진**
+- `engine/decide/signal/cvd_divergence_signal.py` 신규 — **10번째 시그널 엔진**
   - CVD-가격 다이버전스(regular bull/bear) + 1h 추세 + ADX≥20 + +DI/-DI 일치
   - SL 1.2×ATR, TP1 1.5R, TP2 3R, trade_style=swing
 - `tests/test_order_flow.py` 신규 — 14개 테스트
@@ -319,7 +319,7 @@ PF 1.10 이하로 떨어지면 그 단계 변경 롤백.
 - **흡수 Ref:** ✅ #95 CVD / ⚠️ #35~42, #96, #97 (간이 흡수, 실제 LOB은 Step 18)
 
 ### ✅ Step 14: Intraday 시간대 패턴 — 완료 (2026-05-16)
-- `engine/analysis/intraday_pattern.py` 신규 — 7개 세션 분류 + 가산점
+- `engine/observe/analysis/intraday_pattern.py` 신규 — 7개 세션 분류 + 가산점
   - US_CORE (KST 00:30~04:00): +5 (추세 추격 최적)
   - US_OPEN_BURST (KST 23:30~00:30): +4 (변동성 폭발)
   - PREMARKET (KST 22:00~23:30): +2
@@ -327,7 +327,7 @@ PF 1.10 이하로 떨어지면 그 단계 변경 롤백.
   - OVERNIGHT (KST 06:00~09:00): -2 (유동성 부족)
   - US_CLOSE_WARN (KST 04:00~04:30): -3 (청산 압력)
   - 주말 추가 -2
-- `engine/analysis/confluence.py` 통합 — score에 자동 가산
+- `engine/observe/analysis/confluence.py` 통합 — score에 자동 가산
 - `tests/test_intraday_pattern.py` 신규 — 9개 테스트
 - pytest 246개 PASS
 - **5년 백테스트 (vs Step 6):**
@@ -339,8 +339,8 @@ PF 1.10 이하로 떨어지면 그 단계 변경 롤백.
 - **핵심:** 1h가 시간대 영향 가장 큼. 4h/1d는 영향 적음 (긴 TF는 세션 간 평균화).
 
 ### ✅ Step 15: VWAP 신규 시그널 엔진 — 완료 (2026-05-16)
-- `engine/analysis/vwap.py` 신규 — 세션 VWAP + 1σ/2σ 밴드
-- `engine/signal/vwap_reclaim_signal.py` 신규 (시그널 다양성 정책)
+- `engine/observe/analysis/vwap.py` 신규 — 세션 VWAP + 1σ/2σ 밴드
+- `engine/decide/signal/vwap_reclaim_signal.py` 신규 (시그널 다양성 정책)
   - 추세장 reclaim/rejection: VWAP 돌파 + 1h 추세 일치 + ADX≥25 + +DI/-DI 일치
   - 거래량 1.5× 필수
   - SL 1.0×ATR, TP1 1.5R, TP2 2σ 또는 2.5R
@@ -358,10 +358,10 @@ PF 1.10 이하로 떨어지면 그 단계 변경 롤백.
 - **흡수 Ref:** ✅ #79 VWAP / #83 Market Profile (Volume Profile 대체)
 
 ### ✅ Step 16: 안전망 확장 — Stablecoin/Exchange 사고 차단 — 완료 (2026-05-16)
-- `engine/scanner/stablecoin_monitor.py` 신규
+- `engine/observe/scanner/stablecoin_monitor.py` 신규
   - USDT/USDC/DAI/FDUSD CoinGecko 가격 모니터
   - ≥1% depeg → entry_only / ≥2% → all_block (KillSwitch)
-- `engine/scanner/exchange_incident_monitor.py` 신규
+- `engine/observe/scanner/exchange_incident_monitor.py` 신규
   - Binance Futures ping latency + 연속 실패 카운트
   - 평균 ≥2000ms 또는 연속 3회 실패 → entry_only
   - 평균 ≥5000ms 또는 연속 5회 실패 → all_block
@@ -372,11 +372,11 @@ PF 1.10 이하로 떨어지면 그 단계 변경 롤백.
 - **운영 통합 (다음 세션):** `bot.py` 백그라운드 스레드에 주기적 호출 추가 필요
 
 ### ✅ Step 17: 차익 / 교차거래소 모니터 — 완료 (2026-05-16)
-- `engine/scanner/basis_monitor.py` 신규 (#98)
+- `engine/observe/scanner/basis_monitor.py` 신규 (#98)
   - Binance Futures premiumIndex vs Spot ticker → basis %
   - 분류: overheated(>+1%) / warm(+0.3%) / normal / cool(-0.3%) / panic(<-0.5%)
   - 가산: overheated → long -10, panic → long +5 (단기 반등)
-- `engine/scanner/cross_exchange.py` 신규 (#99)
+- `engine/observe/scanner/cross_exchange.py` 신규 (#99)
   - Coinbase USD + Binance USDT + Upbit KRW + USD/KRW 환율
   - 김프 ≥5%: 한국 과열 → short +5 / ≤-1%: 역프 → long +5
   - Coinbase premium ±0.5%: ±2
@@ -387,7 +387,7 @@ PF 1.10 이하로 떨어지면 그 단계 변경 롤백.
 - **흡수 Ref:** ✅ #98 Basis trade, ✅ #99 Cross-exchange premium
 
 ### ✅ Step 18: 실시간 WebSocket — 완료 (2026-05-16)
-- `engine/scanner/binance_ws_client.py` 신규 (#1, #6, #9)
+- `engine/observe/scanner/binance_ws_client.py` 신규 (#1, #6, #9)
   - asyncio 기반 WS 백그라운드 데몬 스레드 + thread-safe 캐시(`_LatestCache`)
   - 동기 인터페이스: `get_mark_price()`, `get_funding_rate()`, `get_recent_trades()`
   - 자동 재연결 (exponential backoff 1/2/5/10/30s)
@@ -404,7 +404,7 @@ PF 1.10 이하로 떨어지면 그 단계 변경 롤백.
 
 ### ✅ Step 19a: 무기 세트 시스템 — 완료 (2026-05-16) ⭐⭐⭐ 정책 핵심
 - 정책 (memory/feedback_weapon_sets.md): 시그널 엔진 = 무기, 조합 = 세트
-- `engine/backtest/engine_presets.py` 신규 — 8개 사전 정의 세트
+- `engine/infra/backtest/engine_presets.py` 신규 — 8개 사전 정의 세트
   - ALL / CORE / TREND_HUNTER / DIVERGENCE_PACK / SCALP_KING / SWING_LORD / EVENT_HUNTER / TOP5_1H
 - `BacktestConfig.enabled_engines` 필드 + simulator 필터링
 - `backtest.py --preset <name>` CLI 옵션 + `--list-presets`
@@ -423,10 +423,10 @@ PF 1.10 이하로 떨어지면 그 단계 변경 롤백.
   - ALL 대비 +13.63% 우위 — "전부 켜기"보다 좋은 무기만 골라쓰기가 강함
 
 ### ✅ Step 19b: 100 ref 잔여 흡수 — 완료 (2026-05-16)
-- `engine/risk/kelly.py` 신규 (#64) — Kelly criterion 헬퍼 (Full/Half, recommended_risk_pct)
-- `engine/analysis/reversal_candle.py` 확장 (#70, #76) — Pin Bar(상승/하락) + Inside Bar 추가
-- `engine/signal/funding_contrarian_signal.py` 신규 (#27, #29) — **11번째 시그널 엔진** (극단 펀딩 → contrarian)
-- `engine/scanner/social_monitor_client.py` 강화 (#89, #90) — SEC/CFTC/Fed 키워드 22개 추가
+- `engine/risk/risk/kelly.py` 신규 (#64) — Kelly criterion 헬퍼 (Full/Half, recommended_risk_pct)
+- `engine/observe/analysis/reversal_candle.py` 확장 (#70, #76) — Pin Bar(상승/하락) + Inside Bar 추가
+- `engine/decide/signal/funding_contrarian_signal.py` 신규 (#27, #29) — **11번째 시그널 엔진** (극단 펀딩 → contrarian)
+- `engine/observe/scanner/social_monitor_client.py` 강화 (#89, #90) — SEC/CFTC/Fed 키워드 22개 추가
   - 우호: SEC 승인/ETF/Clarity Act/Powell dovish 등
   - 적대: Wells notice/SEC lawsuit/Powell hawkish/QT 등
 - `engine_presets.py` — `EVENT_HUNTER`에 contrarian 추가, `MEAN_REVERT` 신규 세트

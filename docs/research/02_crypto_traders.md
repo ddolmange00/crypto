@@ -175,7 +175,7 @@ CTO 출신, BitMEX 시절부터 활동한 트레이더. 펀딩비와 청산 데�
 
 ## 5. 추가 권장 사항 (주인님 검토 요청)
 
-1. **F&G API 무료 호출** — 키 불필요, 일 1회 호출로 충분. `engine/scanner/`에 `fear_greed_client.py` 신규 모듈 권장.
+1. **F&G API 무료 호출** — 키 불필요, 일 1회 호출로 충분. `engine/observe/scanner/`에 `fear_greed_client.py` 신규 모듈 권장.
 2. **BTC.D 데이터 소스** — CoinGecko `global` 엔드포인트(`/api/v3/global`) 활용 권장. `market_cap_percentage.btc` 필드.
 3. **OI 데이터** — Binance Futures `/fapi/v1/openInterest` 기본 호출 가능. `binance_live_client.py` 확장 권장.
 4. **Stablecoin 인플로우** — CryptoQuant 유료. 대안: Binance USDT 잔고 변화 polling (불완전하지만 무료).

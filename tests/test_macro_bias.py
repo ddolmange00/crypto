@@ -46,7 +46,7 @@ def test_risk_regime_on_when_spx_up_and_vix_low(monkeypatch):
     # deribit skew 는 compute_macro_bias 내부 live 호출 → fearful 시장(skew>15)이면 ON→NEUTRAL
     # 강등되어 flaky. test 는 indices/fred 만 통제하므로 skew 도 None 으로 고정(deterministic).
     monkeypatch.setattr(
-        "engine.scanner.deribit_skew_client.DeribitSkewClient.get_skew",
+        "engine.observe.scanner.deribit_skew_client.DeribitSkewClient.get_skew",
         lambda self, sym: None,
     )
     fred = _FakeFred(pct=0.0)

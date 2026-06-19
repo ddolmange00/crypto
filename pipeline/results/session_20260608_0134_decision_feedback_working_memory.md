@@ -7,15 +7,15 @@
 ## 1. 무엇을 했나
 
 직전 세션에서 작성·테스트만 끝나 있던 read-side 헬퍼 `load_recent_responses`
-(engine/review/response_log.py) 를 실제 소비부에 배선. 그동안 `_build_review_request`
-(engine/ai_native/orchestrator.py) 의 `history=[]` 가 하드코딩이라 LLM 이 직전 대응을
+(engine/learn/review/response_log.py) 를 실제 소비부에 배선. 그동안 `_build_review_request`
+(engine/learn/ai_native/orchestrator.py) 의 `history=[]` 가 하드코딩이라 LLM 이 직전 대응을
 전혀 못 보던 슬롯을 채움.
 
 ### 변경 파일 (194 insertions)
-- `engine/ai_native/orchestrator.py` (+43): import + `_history_limit()` 헬퍼
+- `engine/learn/ai_native/orchestrator.py` (+43): import + `_history_limit()` 헬퍼
   (env `CRYPTO_AINC_HISTORY_LIMIT`, default 3, 0=롤백) + `_HISTORY_DROP_KEYS` +
   `_build_review_request` 내 history 배선(projection 포함).
-- `engine/review/response_log.py` (+60): read-side 헬퍼(직전 세션 작성분) + **S2-1 fail-soft 경화**
+- `engine/learn/review/response_log.py` (+60): read-side 헬퍼(직전 세션 작성분) + **S2-1 fail-soft 경화**
   (`except OSError` → `(OSError, UnicodeDecodeError)`; 후자는 ValueError 계열이라 미포착이었음).
 - tests: orchestrator history 배선 2건 + utf8 fail-soft 1건 추가.
 
@@ -72,11 +72,11 @@
 
 ## 6. S2-3 루프 완전봉합 — 완료 (같은 세션 추가작업, 주인님 "둘 다 순차" 지시)
 LLM 액션을 response_log 에도 기록해 history 에 "LLM 자신의 직전 결정" 노출 → 피드백 루프 봉합.
-- `engine/ai_native/action_executor.py`: `_llm_response_log_enabled()`(env
+- `engine/learn/ai_native/action_executor.py`: `_llm_response_log_enabled()`(env
   `CRYPTO_AINC_LLM_RESPONSE_LOG_ENABLED`, default ON, 0=롤백) + `_record_response_log` 메서드 +
   execute() 실행경로 `if result.executed and action!="HOLD"` 게이트 호출. side 도출(_capture_link_keys
   미러), reasoning[:200] 단일행 정규화, link keys.
-- `engine/review/response_log.py`: `record_response` 에 `reasoning` kwarg 추가(빈값=None→정적
+- `engine/learn/review/response_log.py`: `record_response` 에 `reasoning` kwarg 추가(빈값=None→정적
   레코드 null-drop).
 - tests: action_executor 6건(기록/HOLD제외/blocked제외/flag OFF/fail-soft raise/reasoning 정규화).
 - **Codex xhigh 2라운드(codex-reply)**: double-count OK(p4 source 분리집계), lookahead OK,

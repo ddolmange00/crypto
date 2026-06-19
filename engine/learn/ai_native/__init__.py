@@ -1,0 +1,227 @@
+"""AI Native Core (IMP-200) — LLM 전략 레이어 + 봇 전술 레이어 분업.
+
+SSOT: pipeline/improvements/IMP-200_AI_NATIVE_CORE.md
+
+핵심 원칙:
+- LLM = 전략 레이어 (5~15분 주기), 봇 = 전술 레이어 (매 틱)
+- AND-gate 폐기, weighted scoring
+- 포지션 관리는 LLM 동적 판단 (트리거 임계 통과 시만 호출)
+- 자가진화 (Nightly LLM 복기 → 가중치 갱신)
+- 안전망 L1~L4 (schema / sanity / timeout / kill-switch)
+"""
+
+from engine.learn.ai_native.llm_client import (
+    LLMProvider,
+    ModelRole,
+    generate_json,
+    generate_json_with_provider,
+    generate_shadow_json,
+    gemini_shadow_enabled,
+    is_gemini_configured,
+    is_ollama_available,
+    resolve_gemini_model,
+    resolve_model,
+)
+from engine.learn.ai_native.quant_collector import collect_inputs
+from engine.learn.ai_native.scenario_analyzer import (
+    MarketScenarioAnalyzer,
+    get_default_analyzer,
+)
+from engine.learn.ai_native.action_executor import (
+    ActionCounter,
+    ActionExecutor,
+    ActionResult,
+    append_journal,
+    is_dry_run,
+    journal_path,
+)
+from engine.learn.ai_native.snapshot_builders import (
+    atr_history_from_15m,
+    build_micro_snapshot,
+    build_multi_tf_state,
+    volume_history_from_15m,
+)
+from engine.learn.ai_native.event_collector import (
+    PositionView,
+    collect_events,
+)
+from engine.learn.ai_native.signal_score_cache import (
+    SignalScoreCache,
+    SignalScorePressure,
+    SignalScoreRecord,
+    get_signal_pressure,
+    get_signal_pressure_detail,
+    normalize_signal_side,
+    record_signal_candidates,
+    reset_signal_score_cache,
+    signal_score_ttl_sec,
+)
+from engine.learn.ai_native.orchestrator import (
+    AINativeOrchestrator,
+    get_default_orchestrator,
+    position_mgr_hook_enabled,
+    reset_default_orchestrator,
+    scenario_worker_interval_sec,
+)
+from engine.learn.ai_native.dynamic_universe import (
+    Candidate,
+    DynamicUniverseDiscoverer,
+    DynamicWhitelist,
+    ScoredSymbol,
+    anchor_symbols,
+    discover,
+    get_default_discoverer,
+    rule_filter,
+    score_candidate,
+)
+from engine.learn.ai_native.self_evolution import (
+    ActionStats,
+    EvolutionUpdate,
+    aggregate_action_stats,
+    derive_persona_deltas,
+    derive_trigger_deltas,
+    derive_weapon_deltas,
+    derive_weapon_deltas_from_cells,
+    load_clean_engine_cells,
+    load_recent_actions,
+    run_evolution,
+    run_evolution_from_trades,
+)
+from engine.learn.ai_native.context_builder import (
+    build_prompt as build_review_prompt,
+    parse_response as parse_review_response,
+)
+from engine.learn.ai_native.llm_reviewer import (
+    conservative_action_on_disagreement,
+    dual_review,
+    min_agree_confidence,
+    sanitize_response,
+)
+from engine.learn.ai_native.trigger_scorer import (
+    TriggerCooldown,
+    TriggerDecision,
+    TriggerEvent,
+    TriggerScorer,
+    base_weight,
+    compute_score,
+    get_default_scorer,
+    trigger_cooldown_sec,
+    trigger_immediate_threshold,
+    trigger_threshold,
+)
+from engine.learn.ai_native.weighted_aggregator import (
+    ai_native_enabled,
+    aggregator_max_boost,
+    aggregator_min_score,
+    apply_to_candidates,
+    apply_to_signal,
+    compute_boosted_score,
+    explain,
+    passes_min_score,
+)
+from engine.learn.ai_native.schemas import (
+    ACTIONS,
+    LLMReviewRequest,
+    LLMReviewResponse,
+    MarketContext,
+    MicroSnapshot,
+    PositionSnapshot,
+    SafetyConstraints,
+    TFState,
+    WeaponSet,
+)
+
+__all__ = [
+    "ACTIONS",
+    "AINativeOrchestrator",
+    "ActionCounter",
+    "ActionExecutor",
+    "ActionResult",
+    "ActionStats",
+    "Candidate",
+    "DynamicUniverseDiscoverer",
+    "DynamicWhitelist",
+    "EvolutionUpdate",
+    "LLMReviewRequest",
+    "LLMReviewResponse",
+    "MarketContext",
+    "MarketScenarioAnalyzer",
+    "MicroSnapshot",
+    "PositionView",
+    "ModelRole",
+    "LLMProvider",
+    "ScoredSymbol",
+    "PositionSnapshot",
+    "SafetyConstraints",
+    "SignalScoreCache",
+    "SignalScorePressure",
+    "SignalScoreRecord",
+    "TFState",
+    "TriggerCooldown",
+    "TriggerDecision",
+    "TriggerEvent",
+    "TriggerScorer",
+    "WeaponSet",
+    "aggregate_action_stats",
+    "ai_native_enabled",
+    "anchor_symbols",
+    "append_journal",
+    "atr_history_from_15m",
+    "build_micro_snapshot",
+    "build_multi_tf_state",
+    "collect_events",
+    "aggregator_max_boost",
+    "aggregator_min_score",
+    "apply_to_candidates",
+    "apply_to_signal",
+    "base_weight",
+    "build_review_prompt",
+    "collect_inputs",
+    "conservative_action_on_disagreement",
+    "dual_review",
+    "compute_boosted_score",
+    "compute_score",
+    "derive_persona_deltas",
+    "derive_trigger_deltas",
+    "derive_weapon_deltas",
+    "derive_weapon_deltas_from_cells",
+    "load_clean_engine_cells",
+    "run_evolution_from_trades",
+    "discover",
+    "explain",
+    "generate_json",
+    "generate_json_with_provider",
+    "generate_shadow_json",
+    "get_default_analyzer",
+    "get_default_discoverer",
+    "get_default_orchestrator",
+    "get_default_scorer",
+    "get_signal_pressure",
+    "get_signal_pressure_detail",
+    "is_dry_run",
+    "is_gemini_configured",
+    "is_ollama_available",
+    "journal_path",
+    "load_recent_actions",
+    "min_agree_confidence",
+    "parse_review_response",
+    "passes_min_score",
+    "position_mgr_hook_enabled",
+    "normalize_signal_side",
+    "record_signal_candidates",
+    "reset_default_orchestrator",
+    "reset_signal_score_cache",
+    "sanitize_response",
+    "resolve_model",
+    "resolve_gemini_model",
+    "gemini_shadow_enabled",
+    "scenario_worker_interval_sec",
+    "signal_score_ttl_sec",
+    "rule_filter",
+    "run_evolution",
+    "score_candidate",
+    "trigger_cooldown_sec",
+    "trigger_immediate_threshold",
+    "trigger_threshold",
+    "volume_history_from_15m",
+]

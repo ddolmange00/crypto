@@ -1,0 +1,609 @@
+"""Scenario orchestration hooks.
+
+Analysis modules build scenario coordinates; execution modules own queue/firing
+behavior. This module coordinates the two without making analysis import
+execution internals.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+from typing import Any, Callable, Mapping, Optional
+
+from engine.observe.analysis.zone_scenario import build_zone_scenario
+from engine.execute.execution.entry_pipeline import run_entry_gate_stages
+from engine.decide.scenario.scenario_queue import enqueue_scenario, is_scenario_entry_enabled
+
+
+@dataclass
+class ScenarioFireContext:
+    """Runtime dependencies needed by the scenario fire path.
+
+    This is a behavior-preserving seam: it groups existing runtime objects and
+    tiny fail-soft helpers before the larger fire function is moved out of
+    ``bot.py``.
+    """
+
+    snapshots: Mapping[str, Any] = field(default_factory=dict)
+    settings: Any = None
+    bias: Any = None
+    session: Any = None
+    executor: Any = None
+    broker: Any = None
+    risk_engine: Any = None
+    trade_logger: Any = None
+    position_store: Any = None
+    notifier: Any = None
+    mark_price_builder: Optional[Callable[[Any, dict], dict]] = None
+    position_state_upsert: Optional[Callable[..., Any]] = None
+    execution_count_increment: Optional[Callable[[], Any]] = None
+
+    def snapshot_for(self, symbol: str) -> Any:
+        return self.snapshots.get(symbol)
+
+    def btc_snapshot(self) -> Any:
+        return self.snapshot_for("BTCUSDT")
+
+    def build_risk_context(self, risk_context_cls, symbol: str, mark: float) -> Any:
+        if self.broker is None:
+            return None
+        current_update = self.risk_engine.get_risk_context_update() if self.risk_engine is not None else {}
+        mark_builder = self.mark_price_builder or (lambda _broker, base_marks: dict(base_marks))
+        return risk_context_cls(
+            equity=self.broker.cash_balance,
+            open_positions=self.broker.positions,
+            mark_prices=mark_builder(self.broker, {symbol: float(mark)}),
+            daily_pnl=current_update.get("daily_pnl", 0.0),
+            consecutive_losses=current_update.get("consecutive_losses", 0),
+        )
+
+    def kelly_history_for(self, engine_name: str, *, logger=None, symbol: str = "", limit: int = 200):
+        if self.trade_logger is None or not engine_name:
+            return None
+        try:
+            return self.trade_logger.get_pnl_r_history_by_signal(engine_name, limit=limit) or None
+        except Exception as exc:  # noqa: BLE001 - Kelly history failure falls back to static sizing
+            if logger is not None:
+                logger.debug("[scenario_fire] Kelly R-history fetch failed %s: %s", symbol, exc)
+            return None
+
+    def upsert_position_state(self, signal) -> None:
+        if self.position_state_upsert is None:
+            return
+        self.position_state_upsert(
+            position_store=self.position_store,
+            broker=self.broker,
+            signal=signal,
+        )
+
+    def increment_execution_count(self) -> None:
+        if self.execution_count_increment is not None:
+            self.execution_count_increment()
+
+    def send_entry_alert(self, signal, report) -> None:
+        if self.notifier is None or not hasattr(self.notifier, "send_entry_alert"):
+            return
+        position = self.broker.positions.get(signal.symbol) if self.broker is not None else None
+        self.notifier.send_entry_alert(
+            signal,
+            report,
+            mode=getattr(self.settings, "mode", ""),
+            position=position,
+        )
+
+
+@dataclass(frozen=True)
+class ScenarioFirePrecheckResult:
+    status: str
+    snapshot: Any = None
+
+
+@dataclass(frozen=True)
+class ScenarioFireOrderResult:
+    status: str
+    report: Any = None
+    risk_context: Any = None
+    pnl_r_history: Any = None
+
+
+def _utc_iso(now_fn=None) -> str:
+    if now_fn is not None:
+        return now_fn().isoformat()
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat()
+
+
+def evaluate_scenario_fire_prechecks(
+    fire_context: ScenarioFireContext,
+    rec: dict,
+    leg: str,
+    mark: float,
+    signal: Any,
+    logger,
+    *,
+    refresh_fire_coords_fn=None,
+    build_thesis_fn=None,
+    evaluate_zone_aux_gates_fn=None,
+    journal_event_fn=None,
+    now_fn=None,
+) -> ScenarioFirePrecheckResult:
+    """Run scenario fire prechecks before executor submission.
+
+    Returns ``ready`` when execution may continue, ``skipped`` for defer/no-order,
+    and ``blocked`` for a hard precheck block that should let scenario_queue
+    revert and retry according to its existing contract.
+    """
+    snapshot = fire_context.snapshot_for(signal.symbol)
+    if snapshot is None:
+        logger.warning(
+            "[scenario_fire] %s snapshot 결손 → thesis 전체검증 불가, 발화 skip(defer)",
+            signal.symbol,
+        )
+        return ScenarioFirePrecheckResult("skipped", None)
+
+    if journal_event_fn is None:
+        from engine.decide.scenario.scenario_queue import journal_event as journal_event_fn
+
+    if refresh_fire_coords_fn is None:
+        from engine.observe.analysis.zone_scenario import refresh_fire_coords as refresh_fire_coords_fn
+
+    try:
+        _updates, skip_reason = refresh_fire_coords_fn(rec, float(mark), snapshot)
+        if skip_reason:
+            try:
+                journal_event_fn({
+                    "ts": _utc_iso(now_fn),
+                    "event": "fire_coords_skip",
+                    "scenario_id": rec.get("scenario_id", ""),
+                    "decision_id": rec.get("decision_id", ""),
+                    "symbol": signal.symbol,
+                    "side": signal.side,
+                    "leg": leg,
+                    "mark": float(mark),
+                    "reason": skip_reason,
+                    "enter1": rec.get("enter1"),
+                    "tp": rec.get("tp"),
+                })
+            except Exception:  # noqa: BLE001 - journal failure must not affect skip
+                pass
+            logger.info(
+                "[scenario_fire] %s %s %s FIRE-COORDS SKIP @ %.6f → %s",
+                signal.symbol,
+                signal.side,
+                leg,
+                float(mark),
+                skip_reason,
+            )
+            return ScenarioFirePrecheckResult("skipped", snapshot)
+    except Exception as exc:  # noqa: BLE001 - verification helper failure falls through frozen
+        logger.debug("[scenario_fire] %s refresh_fire_coords skip: %s", signal.symbol, exc)
+
+    if build_thesis_fn is None:
+        from engine.decide.thesis.thesis_builder import build_thesis as build_thesis_fn
+
+    try:
+        thesis, disqualifiers = build_thesis_fn(rec, leg, float(mark), snapshot=snapshot)
+        if thesis is not None and not thesis.is_valid:
+            try:
+                journal_event_fn({
+                    "ts": _utc_iso(now_fn),
+                    "event": "thesis_veto",
+                    "scenario_id": rec.get("scenario_id", ""),
+                    "decision_id": rec.get("decision_id", ""),
+                    "symbol": signal.symbol,
+                    "side": signal.side,
+                    "leg": leg,
+                    "mark": float(mark),
+                    "disqualifiers": list(disqualifiers),
+                    "regime_verdict_fire": getattr(thesis, "regime_verdict_fire", ""),
+                    "structural_sl": getattr(thesis, "sl", None),
+                    "tp": (getattr(thesis, "tp", None) or [None])[0],
+                    "rr": getattr(thesis, "rr", None),
+                })
+            except Exception:  # noqa: BLE001 - journal failure must not affect veto
+                pass
+            logger.info(
+                "[scenario_fire] %s %s %s THESIS VETO @ %.6f → %s",
+                signal.symbol,
+                signal.side,
+                leg,
+                float(mark),
+                ",".join(disqualifiers),
+            )
+            return ScenarioFirePrecheckResult("blocked", snapshot)
+        if thesis is None:
+            return ScenarioFirePrecheckResult("skipped", snapshot)
+    except Exception as exc:  # noqa: BLE001 - thesis failure remains fail-soft
+        logger.debug("[scenario_fire] %s thesis build skip: %s", signal.symbol, exc)
+
+    if evaluate_zone_aux_gates_fn is None:
+        from engine.execute.execution.zone_entry_quality import evaluate_zone_aux_gates as evaluate_zone_aux_gates_fn
+
+    try:
+        aux_result = evaluate_zone_aux_gates_fn(signal, snapshot, fire_context.btc_snapshot())
+        if aux_result.get("observe"):
+            try:
+                journal_event_fn({
+                    "ts": _utc_iso(now_fn),
+                    "event": "zone_aux_gate_observe",
+                    "source": "zone_fire",
+                    "scenario_id": rec.get("scenario_id", ""),
+                    "decision_id": rec.get("decision_id", ""),
+                    "symbol": signal.symbol,
+                    "side": signal.side,
+                    "leg": leg,
+                    "source_engine": aux_result.get("source_engine"),
+                    "tier": aux_result.get("tier"),
+                    "trend_follow": aux_result.get("trend_follow"),
+                    "gates": aux_result.get("observe"),
+                })
+            except Exception:  # noqa: BLE001 - journal failure must not affect fire
+                pass
+        if aux_result.get("block"):
+            logger.info(
+                "[scenario_fire] %s %s %s ZONE-AUX BLOCK @ %.6f → %s",
+                signal.symbol,
+                signal.side,
+                leg,
+                float(mark),
+                aux_result.get("block_reason"),
+            )
+            return ScenarioFirePrecheckResult("blocked", snapshot)
+    except Exception as exc:  # noqa: BLE001 - hardblock evaluator failure must not allow fire
+        logger.error("[scenario_fire] %s zone_aux_gate fail-closed: %s", signal.symbol, exc)
+        return ScenarioFirePrecheckResult("blocked", snapshot)
+
+    return ScenarioFirePrecheckResult("ready", snapshot)
+
+
+def execute_scenario_fire_order(
+    fire_context: ScenarioFireContext,
+    signal: Any,
+    snapshot: Any,
+    leg: str,
+    mark: float,
+    risk_context_cls,
+    logger,
+) -> ScenarioFireOrderResult:
+    """Build risk context and submit the scenario fire order through Executor."""
+    executor = fire_context.executor
+    broker = fire_context.broker
+    if executor is None or broker is None:
+        return ScenarioFireOrderResult("skipped")
+
+    risk_context = fire_context.build_risk_context(risk_context_cls, signal.symbol, float(mark))
+    if risk_context is None:
+        return ScenarioFireOrderResult("skipped")
+
+    pnl_r_history = fire_context.kelly_history_for(
+        getattr(signal, "engine_name", None),
+        logger=logger,
+        symbol=signal.symbol,
+    )
+    entry_plan = getattr(signal, "entry_plan", None)
+    execute_entry_plan = getattr(executor, "execute_entry_plan", None)
+    if entry_plan is not None and callable(execute_entry_plan):
+        report = execute_entry_plan(
+            entry_plan,
+            risk_context,
+            bias=fire_context.bias,
+            session=fire_context.session,
+            snapshot=snapshot,
+            pnl_r_history=pnl_r_history,
+        )
+    else:
+        report = executor.execute_signal(
+            signal,
+            risk_context,
+            bias=fire_context.bias,
+            session=fire_context.session,
+            snapshot=snapshot,
+            pnl_r_history=pnl_r_history,
+        )
+    status = getattr(report, "status", "") or "unknown"
+    logger.info(
+        "[scenario_fire] %s %s %s @ %.6f → %s",
+        signal.symbol,
+        signal.side,
+        leg,
+        float(mark),
+        status,
+    )
+    return ScenarioFireOrderResult(status, report, risk_context, pnl_r_history)
+
+
+def handle_scenario_fire_post_fill(
+    fire_context: ScenarioFireContext,
+    signal: Any,
+    report: Any,
+    logger,
+    *,
+    check_freq_kill_fn=None,
+) -> bool:
+    """Run post-fill bookkeeping for a scenario fire result."""
+    status = getattr(report, "status", "") or ""
+    if status not in ("filled", "partially_filled"):
+        return False
+
+    try:
+        if check_freq_kill_fn is None:
+            from engine.risk.risk.kill_switch import check_freq_kill as check_freq_kill_fn
+        check_freq_kill_fn(signal.symbol, "BUY" if signal.side == "long" else "SELL")
+        fire_context.increment_execution_count()
+        fire_context.upsert_position_state(signal)
+    except Exception as exc:  # noqa: BLE001 - bookkeeping failure must not affect a fill
+        logger.debug("[scenario_fire] post-fill bookkeeping skip %s: %s", signal.symbol, exc)
+
+    try:
+        fire_context.send_entry_alert(signal, report)
+    except Exception as exc:  # noqa: BLE001 - alert failure must not affect a fill
+        logger.debug("[scenario_fire] entry alert skip %s: %s", signal.symbol, exc)
+
+    return True
+
+
+def build_scenario_fire_callback(
+    fire_context: ScenarioFireContext,
+    risk_context_cls,
+    logger,
+    *,
+    build_scenario_signal_fn=None,
+    precheck_fn=evaluate_scenario_fire_prechecks,
+    entry_stage_runner=run_entry_gate_stages,
+    execute_order_fn=execute_scenario_fire_order,
+    post_fill_fn=handle_scenario_fire_post_fill,
+):
+    """Build the scenario_queue fire callback used by the watcher pass."""
+    if build_scenario_signal_fn is None:
+        from engine.decide.scenario.scenario_fire import build_scenario_signal as build_scenario_signal_fn
+
+    def _fire(rec, leg, mark):
+        try:
+            signal = build_scenario_signal_fn(rec, leg, mark)
+            if signal is None or not getattr(signal, "symbol", ""):
+                return "skipped"
+            precheck_holder = {}
+
+            def _precheck_gate_stage(_ctx):
+                precheck = precheck_fn(fire_context, rec, leg, float(mark), signal, logger)
+                precheck_holder["precheck"] = precheck
+                if precheck.status != "ready":
+                    return precheck.status
+                return None
+
+            blocked_status = entry_stage_runner(fire_context, stages=(_precheck_gate_stage,))
+            if blocked_status is not None:
+                return blocked_status
+            precheck = precheck_holder["precheck"]
+            order = execute_order_fn(
+                fire_context,
+                signal,
+                precheck.snapshot,
+                leg,
+                float(mark),
+                risk_context_cls,
+                logger,
+            )
+            if order.status == "skipped":
+                return "skipped"
+            post_fill_fn(fire_context, signal, order.report, logger)
+            return order.status
+        except Exception as exc:  # noqa: BLE001 - fire failure is absorbed after scenario state commit
+            logger.warning("[scenario_fire] %s %s fire fail: %s", rec.get("symbol"), leg, exc)
+            return "error"
+
+    return _fire
+
+
+def build_scenario_fire_callback_if_enabled(
+    fire_context: ScenarioFireContext,
+    risk_context_cls,
+    logger,
+    *,
+    execute_enabled_fn=None,
+    **callback_kwargs,
+):
+    """Return a scenario fire callback when scenario execution is enabled."""
+    if execute_enabled_fn is None:
+        from engine.decide.scenario.scenario_queue import is_scenario_execute_enabled as execute_enabled_fn
+    if not execute_enabled_fn():
+        return None
+    return build_scenario_fire_callback(
+        fire_context,
+        risk_context_cls,
+        logger,
+        **callback_kwargs,
+    )
+
+
+def build_scenario_watcher_maps(snapshots) -> tuple[dict[str, float], dict[str, Any]]:
+    """Build mark and snapshot lookup maps for the scenario watcher pass."""
+    marks: dict[str, float] = {}
+    snaps: dict[str, Any] = {}
+    for snapshot in snapshots or ():
+        symbol = getattr(snapshot, "symbol", None)
+        mark_price = getattr(snapshot, "mark_price", None)
+        if symbol and mark_price:
+            marks[symbol] = float(mark_price)
+        if symbol:
+            snaps[symbol] = snapshot
+    return marks, snaps
+
+
+def run_scenario_watcher_pass(
+    marks: Mapping[str, float],
+    snapshots: Mapping[str, Any],
+    *,
+    fire_fn=None,
+    entry_gate_fn=None,
+    logger,
+    evaluate_pass_fn=None,
+) -> int:
+    """Run scenario_queue one-pass evaluation and log transition summary."""
+    if evaluate_pass_fn is None:
+        from engine.decide.scenario.scenario_queue import evaluate_scenario_pass as evaluate_pass_fn
+
+    transitions = evaluate_pass_fn(
+        lambda symbol: marks.get(symbol),
+        fire_fn=fire_fn,
+        snapshot_fn=lambda symbol: snapshots.get(symbol),
+        entry_gate_fn=entry_gate_fn,
+    )
+    if not transitions:
+        return 0
+
+    entered = sum(1 for transition in transitions if transition.get("to") in ("ENTER_1", "ENTER_2"))
+    aborted = sum(1 for transition in transitions if transition.get("to") == "ABORT")
+    managed = sum(1 for transition in transitions if transition.get("to") == "MANAGE")
+    logger.info(
+        "[scenario_queue] transitions=%d (entered=%d managed=%d aborted=%d, observe)",
+        len(transitions),
+        entered,
+        managed,
+        aborted,
+    )
+    return len(transitions)
+
+
+def run_scenario_runtime_pass(
+    snapshots,
+    *,
+    settings=None,
+    bias=None,
+    session=None,
+    executor=None,
+    broker=None,
+    risk_engine=None,
+    trade_logger=None,
+    position_store=None,
+    notifier=None,
+    mark_price_builder=None,
+    position_state_upsert=None,
+    execution_count_increment=None,
+    risk_context_cls=None,
+    evaluate_news_entry_gate=None,
+    logger,
+    now_fn=None,
+    build_fire_callback_fn=None,
+    build_entry_gate_fn=None,
+    run_watcher_fn=run_scenario_watcher_pass,
+) -> int:
+    """Build scenario runtime dependencies and execute one watcher pass."""
+    marks, snaps = build_scenario_watcher_maps(snapshots)
+    fire_context = ScenarioFireContext(
+        snapshots=snaps,
+        settings=settings,
+        bias=bias,
+        session=session,
+        executor=executor,
+        broker=broker,
+        risk_engine=risk_engine,
+        trade_logger=trade_logger,
+        position_store=position_store,
+        notifier=notifier,
+        mark_price_builder=mark_price_builder,
+        position_state_upsert=position_state_upsert,
+        execution_count_increment=execution_count_increment,
+    )
+
+    if build_fire_callback_fn is None:
+        build_fire_callback_fn = build_scenario_fire_callback_if_enabled
+    fire_fn = None
+    if risk_context_cls is not None:
+        fire_fn = build_fire_callback_fn(fire_context, risk_context_cls, logger)
+
+    entry_gate_fn = None
+    if evaluate_news_entry_gate is not None:
+        if build_entry_gate_fn is None:
+            build_entry_gate_fn = build_news_entry_gate
+        entry_gate_fn = build_entry_gate_fn(
+            evaluate_news_entry_gate,
+            logger,
+            now_fn=now_fn,
+        )
+
+    return run_watcher_fn(
+        marks,
+        snaps,
+        fire_fn=fire_fn,
+        entry_gate_fn=entry_gate_fn,
+        logger=logger,
+    )
+
+
+def maybe_enqueue_scenario(
+    snapshot,
+    side: str,
+    engine: str,
+    *,
+    decision_id: str = "",
+    trade_style: str = "scalp",
+    carry: Optional[dict] = None,
+):
+    """Build and enqueue a zone scenario from the scan-pass entry hook."""
+    try:
+        if not is_scenario_entry_enabled():
+            return None
+        scenario = build_zone_scenario(
+            snapshot,
+            side,
+            engine,
+            decision_id=decision_id,
+            trade_style=trade_style,
+            carry=carry,
+        )
+        if scenario is not None:
+            return enqueue_scenario(scenario)
+    except Exception:  # noqa: BLE001 - scenario observe failure must not break scanning
+        return None
+    return None
+
+
+def build_news_entry_gate(evaluate_news_entry_gate, logger, *, now_fn=None):
+    """Create the scenario pre-ENTER news/sentiment safety gate callback.
+
+    The callback is passed to ``evaluate_scenario_pass``. A blocked result holds
+    the transition before ENTER; evaluator failures fail closed to avoid firing
+    without the safety check.
+    """
+    if now_fn is None:
+        import time
+        now_fn = time.time
+
+    def _news_entry_gate(rec, mark):
+        try:
+            blocked, reason = evaluate_news_entry_gate(
+                SimpleNamespace(symbol=rec.get("symbol")),
+                now_ts=now_fn(),
+            )
+        except Exception as exc:  # noqa: BLE001 - safety lane fails closed
+            logger.error("[news_gate] entry_gate fail-closed %s: %s", rec.get("symbol"), exc)
+            return "news_gate_error"
+        if blocked:
+            logger.debug(
+                "[news_gate] hold %s %s @ENTER → %s",
+                rec.get("symbol"),
+                rec.get("side"),
+                reason,
+            )
+            return reason
+        return None
+
+    return _news_entry_gate
+
+
+__all__ = [
+    "ScenarioFireContext",
+    "ScenarioFireOrderResult",
+    "ScenarioFirePrecheckResult",
+    "build_scenario_fire_callback_if_enabled",
+    "build_scenario_watcher_maps",
+    "build_scenario_fire_callback",
+    "execute_scenario_fire_order",
+    "evaluate_scenario_fire_prechecks",
+    "handle_scenario_fire_post_fill",
+    "maybe_enqueue_scenario",
+    "build_news_entry_gate",
+    "run_scenario_runtime_pass",
+    "run_scenario_watcher_pass",
+]

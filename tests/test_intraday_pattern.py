@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from engine.analysis.intraday_pattern import (
+from engine.observe.analysis.intraday_pattern import (
     SESSION_ASIA,
     SESSION_OVERNIGHT,
     SESSION_PREMARKET,

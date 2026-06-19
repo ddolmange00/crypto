@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.risk.drawdown_damper import (
+from engine.risk.risk.drawdown_damper import (
     DEFAULT_SCHEDULE,
     get_schedule,
     get_size_multiplier,

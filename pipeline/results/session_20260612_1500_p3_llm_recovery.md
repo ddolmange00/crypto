@@ -19,11 +19,11 @@ SYSTEM_DIAGNOSIS_REPORT_2026-06-12 §3·§5 P3: 33h+ 사망한 AI Native LLM 관
 ## 3. Changed files
 | 파일 | 변경 |
 |---|---|
-| `engine/ai_native/llm_client.py` | `gbnf_schema_enabled()`(default ON) + `_ollama_generate_json(schema=)`→`body['format']=schema or 'json'`. `generate_json[_with_provider]`에 schema thread(조건부 kwarg=기존 mock 보존). Gemini 경로 schema 미전달. required_keys 검증 유지. |
-| `engine/ai_native/entry_parameter_policy.py` | `_entry_schema()`(6키 required=`_REQUIRED_KEYS` 파생, additionalProperties:false) 주입. clamp 전부 유지. |
-| `engine/ai_native/llm_reviewer.py` | `_mgmt_schema()`(action=ACTIONS enum, params free-form, required=action/confidence) → self_consistency + dual 양경로 주입. sanitize/parse 유지. |
-| `engine/ai_native/orchestrator.py` | (a) `pop_ready_proposal` max_age_sec→env `CRYPTO_AINC_PROPOSAL_MAX_AGE_SEC`(default 15 byte-identical, 명시인자 우선). (b) `apply_proposal` widen 시 `_stale_price_drop_reason`(propose_price↔current_price drift cap, HOLD 면제, no-live-price fail-closed). (c) `_attach_context_meta` propose_price 기록. (d) `_OrchestratorDiag` 단계 카운터 + 주기 INFO 롤업. |
-| `engine/ai_native/action_executor.py` | **Codex S1 수정**: `_submit_order` 의 risk gate/broker market_price 를 `gate_price=current_price(검증 live) or mark` 로 — 실 Position 엔 mark_price 없어 entry 로 떨어지던 것 보강. ⚠️ IMP-286 `allow_sl_tighten` 의 보수 mark(entry) anchor 는 *불변*. |
+| `engine/learn/ai_native/llm_client.py` | `gbnf_schema_enabled()`(default ON) + `_ollama_generate_json(schema=)`→`body['format']=schema or 'json'`. `generate_json[_with_provider]`에 schema thread(조건부 kwarg=기존 mock 보존). Gemini 경로 schema 미전달. required_keys 검증 유지. |
+| `engine/learn/ai_native/entry_parameter_policy.py` | `_entry_schema()`(6키 required=`_REQUIRED_KEYS` 파생, additionalProperties:false) 주입. clamp 전부 유지. |
+| `engine/learn/ai_native/llm_reviewer.py` | `_mgmt_schema()`(action=ACTIONS enum, params free-form, required=action/confidence) → self_consistency + dual 양경로 주입. sanitize/parse 유지. |
+| `engine/learn/ai_native/orchestrator.py` | (a) `pop_ready_proposal` max_age_sec→env `CRYPTO_AINC_PROPOSAL_MAX_AGE_SEC`(default 15 byte-identical, 명시인자 우선). (b) `apply_proposal` widen 시 `_stale_price_drop_reason`(propose_price↔current_price drift cap, HOLD 면제, no-live-price fail-closed). (c) `_attach_context_meta` propose_price 기록. (d) `_OrchestratorDiag` 단계 카운터 + 주기 INFO 롤업. |
+| `engine/learn/ai_native/action_executor.py` | **Codex S1 수정**: `_submit_order` 의 risk gate/broker market_price 를 `gate_price=current_price(검증 live) or mark` 로 — 실 Position 엔 mark_price 없어 entry 로 떨어지던 것 보강. ⚠️ IMP-286 `allow_sl_tighten` 의 보수 mark(entry) anchor 는 *불변*. |
 | `tests/test_p3_llm_recovery.py` | 신규 30 케이스(schema thread·clamp 보존·staleness env·가격재검증·diag·gate_price). |
 | `CLAUDE.md` | 신규 4 env 문서화. |
 

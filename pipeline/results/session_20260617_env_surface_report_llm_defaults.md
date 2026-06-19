@@ -4,13 +4,13 @@ Date: 2026-06-17 KST
 
 ## Scope
 
-- Added an env surface report/registry to `engine.ops.crypto_env_governance`.
+- Added an env surface report/registry to `engine.infra.ops.crypto_env_governance`.
 - Used that report to remove approved `.env` false overrides for LLM entry/exit sanity checks.
 - Did not change API keys, tokens, provider URLs, model names, broker routes, risk gates, order submit, mainnet policy, or runtime process.
 
 ## Files Changed
 
-- `engine/ops/crypto_env_governance.py`
+- `engine/infra/ops/crypto_env_governance.py`
 - `tests/test_crypto_env_governance.py`
 - `.env`
 - `docs/superpowers/plans/2026-06-16-system-cleanup.md`
@@ -65,7 +65,7 @@ Passed:
 
 - `python3 -m pytest tests/test_crypto_env_governance.py::test_env_governance_scans_crypto_env_usage_defaults tests/test_crypto_env_governance.py::test_env_surface_report_classifies_operator_system_and_review_candidates tests/test_crypto_env_governance.py::test_active_env_has_no_disallowed_crypto_toggles -q`
 - `python3 -m pytest tests/test_crypto_env_governance.py tests/test_llm_executor_integration.py tests/test_llm_exit_sanity_integration.py tests/test_llm_async_check.py -q`
-- `python3 -m py_compile engine/ops/crypto_env_governance.py tests/test_crypto_env_governance.py utils/llm_async_check.py engine/execution/position_monitor.py engine/execution/executor.py`
+- `python3 -m py_compile engine/infra/ops/crypto_env_governance.py tests/test_crypto_env_governance.py utils/llm_async_check.py engine/execute/execution/position_monitor.py engine/execute/execution/executor.py`
 
 ## Safety
 

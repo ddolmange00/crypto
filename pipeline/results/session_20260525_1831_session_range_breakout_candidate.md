@@ -8,19 +8,19 @@
    - `pipeline/improvements/PHASE_STATUS.md`
    - `pipeline/improvements/ALGORITHM_CANDIDATES.md`
    - `pipeline/results/session_20260525_1755_scalping_research_candidates.md`
-   - `engine/signal/donchian_volume_breakout_signal.py`
+   - `engine/decide/signal/donchian_volume_breakout_signal.py`
    - `tests/test_donchian_volume_breakout_signal.py`
    - `bot.py`
-   - `engine/backtest/simulator.py`
-   - `engine/backtest/engine_presets.py`
+   - `engine/infra/backtest/simulator.py`
+   - `engine/infra/backtest/engine_presets.py`
    - `tests/test_b1_b2_b3_runtime_registration.py`
    - `tests/test_engine_presets.py`
 
 3. Files changed:
-   - `engine/signal/session_range_breakout_signal.py`
+   - `engine/decide/signal/session_range_breakout_signal.py`
    - `bot.py`
-   - `engine/backtest/simulator.py`
-   - `engine/backtest/engine_presets.py`
+   - `engine/infra/backtest/simulator.py`
+   - `engine/infra/backtest/engine_presets.py`
    - `tests/test_session_range_breakout_signal.py`
    - `tests/test_b1_b2_b3_runtime_registration.py`
    - `tests/test_engine_presets.py`
@@ -49,10 +49,10 @@
    - Coder/QA/Execution-Safety/Documentation Curator: performed as lead-session passes.
 
 7. Tests run:
-   - `python3 -m py_compile engine/signal/session_range_breakout_signal.py engine/signal/donchian_volume_breakout_signal.py bot.py engine/backtest/simulator.py engine/backtest/engine_presets.py tests/test_session_range_breakout_signal.py tests/test_donchian_volume_breakout_signal.py tests/test_b1_b2_b3_runtime_registration.py tests/test_engine_presets.py`
+   - `python3 -m py_compile engine/decide/signal/session_range_breakout_signal.py engine/decide/signal/donchian_volume_breakout_signal.py bot.py engine/infra/backtest/simulator.py engine/infra/backtest/engine_presets.py tests/test_session_range_breakout_signal.py tests/test_donchian_volume_breakout_signal.py tests/test_b1_b2_b3_runtime_registration.py tests/test_engine_presets.py`
    - `python3 -m pytest tests/test_session_range_breakout_signal.py tests/test_donchian_volume_breakout_signal.py tests/test_b1_b2_b3_runtime_registration.py tests/test_engine_presets.py tests/test_preset_safety.py -q`
    - Synthetic simulator smoke with `CRYPTO_SESSION_RANGE_BREAKOUT_ENABLED=1` and `enabled_engines={ENGINE_SESSION_RANGE}`
-   - `python3 scripts/safety_invariant_check.py --paths engine/signal/session_range_breakout_signal.py engine/signal/donchian_volume_breakout_signal.py bot.py engine/backtest/simulator.py engine/backtest/engine_presets.py tests/test_session_range_breakout_signal.py tests/test_donchian_volume_breakout_signal.py tests/test_b1_b2_b3_runtime_registration.py tests/test_engine_presets.py pipeline/improvements/ALGORITHM_CANDIDATES.md pipeline/improvements/PHASE_STATUS.md`
+   - `python3 scripts/safety_invariant_check.py --paths engine/decide/signal/session_range_breakout_signal.py engine/decide/signal/donchian_volume_breakout_signal.py bot.py engine/infra/backtest/simulator.py engine/infra/backtest/engine_presets.py tests/test_session_range_breakout_signal.py tests/test_donchian_volume_breakout_signal.py tests/test_b1_b2_b3_runtime_registration.py tests/test_engine_presets.py pipeline/improvements/ALGORITHM_CANDIDATES.md pipeline/improvements/PHASE_STATUS.md`
    - `python3 scripts/prompt_drift_audit.py`
 
 8. Exact test results:
@@ -69,7 +69,7 @@
    - `rg` check found no forbidden mainnet endpoint/domain additions in changed paths.
 
 10. Checks before next task:
-   - For continued candidate work, inspect `pipeline/improvements/ALGORITHM_CANDIDATES.md`, `engine/backtest/simulator.py`, `engine/backtest/engine_presets.py`, and candidate tests first.
+   - For continued candidate work, inspect `pipeline/improvements/ALGORITHM_CANDIDATES.md`, `engine/infra/backtest/simulator.py`, `engine/infra/backtest/engine_presets.py`, and candidate tests first.
    - Do not promote `SESSION_RANGE_LAB` or `BREAKOUT_LAB` without real backtest/shadow evidence and simulator `alt_gate` integration.
 
 11. Phase impact:

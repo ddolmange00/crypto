@@ -234,8 +234,8 @@ CRYPTOBOT 팀장 → 총괄책임자 (메인 클로드)
 | ID | 파일 | 문제 | 처리 상태 |
 |---|---|---|---|
 | **IR-P0-1** | `AGENTS.md`, `README.md`, `SYSTEM_ARCHITECTURE.md` | "default paper" 잔류 → testnet-first 정책 불일치 | ✅ 완료 (2026-05-23) — 문서 testnet-first 명시 + `tests/test_p0_1_testnet_first_policy.py` 4건 회귀 가드 |
-| **IR-P0-2** | `engine/analysis/confluence.py` | `block_long` verdct가 SHORT 시그널도 차단 — 숏 유리 구간에서 숏 진입 막힘 | ✅ 완료 (2026-05-23) — `block_long`/`block_short` 분리, signal 엔진 자기방향 flag만 참조 + `tests/test_p0_2_confluence_short_unblocked.py` 4건 회귀 가드 |
-| **IR-P0-3** | `engine/execution/binance_virtual.py` | SHORT entry 시 `PositionSide.SHORT` 미설정 → local state 불일치 | ✅ 완료 (2026-05-23) — `_apply_local_position_update` SELL/non-reduce 에 `side=PositionSide.SHORT` 명시 + one-way preflight + `tests/test_p0_3_binance_virtual_short_side.py` 5건 회귀 가드 |
+| **IR-P0-2** | `engine/observe/analysis/confluence.py` | `block_long` verdct가 SHORT 시그널도 차단 — 숏 유리 구간에서 숏 진입 막힘 | ✅ 완료 (2026-05-23) — `block_long`/`block_short` 분리, signal 엔진 자기방향 flag만 참조 + `tests/test_p0_2_confluence_short_unblocked.py` 4건 회귀 가드 |
+| **IR-P0-3** | `engine/execute/execution/binance_virtual.py` | SHORT entry 시 `PositionSide.SHORT` 미설정 → local state 불일치 | ✅ 완료 (2026-05-23) — `_apply_local_position_update` SELL/non-reduce 에 `side=PositionSide.SHORT` 명시 + one-way preflight + `tests/test_p0_3_binance_virtual_short_side.py` 5건 회귀 가드 |
 
 **IR-P0-2 상세**: `block_long=True` 환경(리스크오프)에서 숏 엔진도 `verdict=="BLOCK"`으로 None 반환.
 시스템 목표인 "숏이 유리한 날 숏 진입"이 완전히 깨져 있음. 심각도 CRITICAL.
@@ -258,7 +258,7 @@ CRYPTOBOT 팀장 → 총괄책임자 (메인 클로드)
 | ID | 파일 | 문제 | 처리 상태 |
 |---|---|---|---|
 | IR-P1-4 | `position_monitor.py` | SL/TP 청산이 risk gate 우회 → ALL_BLOCK 킬스위치 무효화 가능 | ⏳ 라운드 3 |
-| IR-P1-5 | `engine/state/*`, `bot.py` | 런타임 state store 실행 루프 미연결 → 재시작 후 포지션 소실 | ⏳ 라운드 3 |
+| IR-P1-5 | `engine/infra/state/*`, `bot.py` | 런타임 state store 실행 루프 미연결 → 재시작 후 포지션 소실 | ⏳ 라운드 3 |
 | IR-P1-6 | `executor.py`, `binance_virtual.py` | Exchange filter (stepSize·minNotional) 없음 → testnet order reject | ⏳ 라운드 3 |
 
 ---
@@ -313,15 +313,15 @@ CRYPTOBOT 팀장 → 총괄책임자 (메인 클로드)
 ━━━ PHASE 4: 자가학습 ━━━
 
 라운드 8 (TradeAnalyzer + AdaptationEngine):
-  - engine/review/trade_analyzer.py 구현
-  - engine/review/adaptation_engine.py 구현 (제안만, 자동 적용 X)
+  - engine/learn/review/trade_analyzer.py 구현
+  - engine/learn/review/adaptation_engine.py 구현 (제안만, 자동 적용 X)
   - Telegram /stats, /adapt_report 명령어 추가
   → testnet 가동 중 데이터 축적 시작
 
 라운드 9 (testnet 100건 도달 후):
-  - engine/review/training_data_builder.py
+  - engine/learn/review/training_data_builder.py
     (testnet 실데이터 + backtest 시뮬레이션 병행)
-  - engine/signal/signal_scorer.py
+  - engine/decide/signal/signal_scorer.py
     (Logistic Regression 필터, 100건 기준)
   → ML 레이어 기존 시그널 상단에 탑재
 
@@ -369,11 +369,11 @@ AlBrooksSecondEntry, WyckoffSpring, WyckoffUTAD, HTFSwingFailure 일부
 
 | 모듈 | 위치 | 역할 |
 |---|---|---|
-| TradeAnalyzer | `engine/review/trade_analyzer.py` | 엔진별·세션별·레짐별 성과 집계 |
-| AdaptationEngine | `engine/review/adaptation_engine.py` | 파라미터 조정 제안 생성 (자동 적용 X) |
-| AdaptationState | `engine/state/adaptation_state.py` | 제안 이력 디스크 영속 |
-| TrainingDataBuilder | `engine/review/training_data_builder.py` | testnet + backtest 데이터 통합 |
-| SignalScorer | `engine/signal/signal_scorer.py` | Logistic Regression ML 필터 (100건 후) |
+| TradeAnalyzer | `engine/learn/review/trade_analyzer.py` | 엔진별·세션별·레짐별 성과 집계 |
+| AdaptationEngine | `engine/learn/review/adaptation_engine.py` | 파라미터 조정 제안 생성 (자동 적용 X) |
+| AdaptationState | `engine/infra/state/adaptation_state.py` | 제안 이력 디스크 영속 |
+| TrainingDataBuilder | `engine/learn/review/training_data_builder.py` | testnet + backtest 데이터 통합 |
+| SignalScorer | `engine/decide/signal/signal_scorer.py` | Logistic Regression ML 필터 (100건 후) |
 
 **작동 흐름:**
 ```

@@ -6,8 +6,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from engine.scanner.market_data import Candle, MarketSnapshot
-from engine.signal.multi_tf.day_15m_signal import Day15mSignalEngine
+from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from engine.decide.signal.multi_tf.day_15m_signal import Day15mSignalEngine
 
 
 _NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -96,7 +96,7 @@ def test_bull_htf_align_pullback_breakout_long():
     candles_1h = _htf_bull_1h()
     snap = _snapshot(candles_15m, candles_1h)
     engine = Day15mSignalEngine()
-    with patch("engine.signal.multi_tf.day_15m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.day_15m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is not None
@@ -111,7 +111,7 @@ def test_bear_htf_align_pullback_breakdown_short():
     candles_1h = _htf_bear_1h()
     snap = _snapshot(candles_15m, candles_1h)
     engine = Day15mSignalEngine()
-    with patch("engine.signal.multi_tf.day_15m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.day_15m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60, verdict="ALLOW_SHORT")):
         sig = engine.evaluate(snap)
     assert sig is not None
@@ -125,7 +125,7 @@ def test_htf_misaligned_rejects_long():
     candles_1h = _htf_bear_1h()  # bear HTF
     snap = _snapshot(candles_15m, candles_1h)
     engine = Day15mSignalEngine()
-    with patch("engine.signal.multi_tf.day_15m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.day_15m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     # HTF bear → engine looks for short signal but 15m has no breakdown.
@@ -147,7 +147,7 @@ def test_no_pullback_no_signal():
     candles_15m.append(_candle(ts, 131.0, 132.0, 130.5, 131.5, 3000.0))
     snap = _snapshot(candles_15m, candles_1h)
     engine = Day15mSignalEngine()
-    with patch("engine.signal.multi_tf.day_15m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.day_15m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -158,7 +158,7 @@ def test_atr_based_sl_long():
     candles_1h = _htf_bull_1h()
     snap = _snapshot(candles_15m, candles_1h)
     engine = Day15mSignalEngine(rr_target=2.0)
-    with patch("engine.signal.multi_tf.day_15m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.day_15m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is not None
@@ -173,7 +173,7 @@ def test_block_long_vetos_bull_signal():
     candles_1h = _htf_bull_1h()
     snap = _snapshot(candles_15m, candles_1h)
     engine = Day15mSignalEngine()
-    with patch("engine.signal.multi_tf.day_15m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.day_15m_signal.analyze_snapshot",
                return_value=_mock_analysis(block_long=True)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -185,7 +185,7 @@ def test_env_flag_disables(monkeypatch):
     monkeypatch.setenv("CRYPTO_DAY_15M_ENABLED", "0")
     snap = _snapshot(candles_15m, candles_1h)
     engine = Day15mSignalEngine()
-    with patch("engine.signal.multi_tf.day_15m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.day_15m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is None

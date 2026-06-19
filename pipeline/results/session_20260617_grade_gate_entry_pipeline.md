@@ -11,8 +11,8 @@ Date: 2026-06-17 KST
 
 ## Files Changed
 
-- `engine/execution/entry_pipeline.py`
-- `engine/execution/executor.py`
+- `engine/execute/execution/entry_pipeline.py`
+- `engine/execute/execution/executor.py`
 - `tests/test_entry_pipeline_facade.py`
 - `tests/test_executor_entry_pipeline.py`
 - `tests/test_imp254_regime_side_gate.py`
@@ -42,10 +42,10 @@ Passed:
 
 - `python3 -m pytest tests/test_executor_entry_pipeline.py::test_executor_blocks_missing_initial_entry_grade_before_downstream_gates tests/test_executor_entry_pipeline.py::test_executor_grade_c_from_initial_pipeline_blocks_before_downstream_gates tests/test_executor_entry_pipeline.py::test_executor_preserves_downstream_order_after_initial_pipeline_grade -q`
 - `python3 -m pytest tests/test_executor.py tests/test_executor_entry_pipeline.py tests/test_entry_pipeline_facade.py tests/test_regime_engine_gate.py tests/test_reversal_entry_gate.py tests/test_support_resistance_gate.py tests/test_imp254_regime_side_gate.py tests/test_imp255_setup_quality_gate.py tests/test_path_gate_coverage_pin.py -q`
-- `python3 -m py_compile engine/execution/executor.py engine/execution/entry_pipeline.py tests/test_executor_entry_pipeline.py tests/test_entry_pipeline_facade.py tests/test_imp254_regime_side_gate.py tests/test_imp255_setup_quality_gate.py`
-- `python3 scripts/safety_invariant_check.py --paths engine/execution/executor.py engine/execution/entry_pipeline.py tests/test_executor_entry_pipeline.py tests/test_entry_pipeline_facade.py tests/test_imp254_regime_side_gate.py tests/test_imp255_setup_quality_gate.py`
+- `python3 -m py_compile engine/execute/execution/executor.py engine/execute/execution/entry_pipeline.py tests/test_executor_entry_pipeline.py tests/test_entry_pipeline_facade.py tests/test_imp254_regime_side_gate.py tests/test_imp255_setup_quality_gate.py`
+- `python3 scripts/safety_invariant_check.py --paths engine/execute/execution/executor.py engine/execute/execution/entry_pipeline.py tests/test_executor_entry_pipeline.py tests/test_entry_pipeline_facade.py tests/test_imp254_regime_side_gate.py tests/test_imp255_setup_quality_gate.py`
 - `python3 scripts/aibrain_validate_state.py && python3 scripts/aibrain_manifest.py --verify`
-- `git diff --check -- engine/execution/executor.py engine/execution/entry_pipeline.py tests/test_executor_entry_pipeline.py tests/test_entry_pipeline_facade.py tests/test_imp254_regime_side_gate.py tests/test_imp255_setup_quality_gate.py docs/superpowers/plans/2026-06-16-system-cleanup.md`
+- `git diff --check -- engine/execute/execution/executor.py engine/execute/execution/entry_pipeline.py tests/test_executor_entry_pipeline.py tests/test_entry_pipeline_facade.py tests/test_imp254_regime_side_gate.py tests/test_imp255_setup_quality_gate.py docs/superpowers/plans/2026-06-16-system-cleanup.md`
 
 Runtime validator:
 
@@ -57,9 +57,9 @@ Runtime validator:
 
 - Sub-agent: Execution/Safety reviewer.
 - S0/S1 findings: none.
-- Accepted S2: `engine/execution/entry_pipeline.py` is a runtime import target and must be included with `executor.py` in any commit/deployment bundle.
+- Accepted S2: `engine/execute/execution/entry_pipeline.py` is a runtime import target and must be included with `executor.py` in any commit/deployment bundle.
 - Accepted S3: plan documentation had stopped at Task 24; fixed by adding Task 25 and this session result.
 
 ## Rollback
 
-- This is a behavior-preserving refactor of initial entry decision ownership. To rollback, revert this session's changes to `engine/execution/executor.py`, `engine/execution/entry_pipeline.py`, the related tests, and this documentation/result file. No `.env`, order route, risk rule, or broker route was changed.
+- This is a behavior-preserving refactor of initial entry decision ownership. To rollback, revert this session's changes to `engine/execute/execution/executor.py`, `engine/execute/execution/entry_pipeline.py`, the related tests, and this documentation/result file. No `.env`, order route, risk rule, or broker route was changed.

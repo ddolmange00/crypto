@@ -5,8 +5,8 @@ import math
 
 import pytest
 
-from engine.risk import correlation_guard as cg
-from engine.risk import rolling_correlation as rc
+from engine.risk.risk import correlation_guard as cg
+from engine.risk.risk import rolling_correlation as rc
 
 
 class _C:

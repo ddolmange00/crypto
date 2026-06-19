@@ -9,12 +9,12 @@ from __future__ import annotations
 
 from typing import Optional
 
-from engine.risk.kill_switch import is_kill_active, get_kill_info, reset_kill
-from engine.scanner.exchange_incident_monitor import (
+from engine.risk.risk.kill_switch import is_kill_active, get_kill_info, reset_kill
+from engine.observe.scanner.exchange_incident_monitor import (
     ExchangeIncidentMonitor,
     HealthSample,
 )
-from engine.scanner.stablecoin_monitor import StablecoinMonitor
+from engine.observe.scanner.stablecoin_monitor import StablecoinMonitor
 
 
 # ── Stablecoin Monitor ────────────────────────────────────────────────────
@@ -205,7 +205,7 @@ def test_imp291_does_not_recover_non_health_reason(monkeypatch):
     """수동/공지 등 health-origin 아닌 트립은 자동 해제 금지."""
     monkeypatch.setenv("CRYPTO_INCIDENT_AUTO_RECOVER", "1")
     monkeypatch.setenv("CRYPTO_INCIDENT_RECOVER_OK_TICKS", "2")
-    from engine.risk.kill_switch import set_kill
+    from engine.risk.risk.kill_switch import set_kill
     set_kill(active=True, reason="manual_admin_halt", mode="all_block")
     monitor = ExchangeIncidentMonitor(pinger=_const_pinger(True, 100.0), history_size=5)
     for _ in range(5):
@@ -243,7 +243,7 @@ def test_imp291_flapping_does_not_recover(monkeypatch):
 
 def test_imp291_reset_kill_if_reason_compare_and_clear():
     """S1: reason 불일치 시 해제 안 함, 일치 시에만 해제 (TOCTOU 방지 핵심)."""
-    from engine.risk.kill_switch import set_kill, reset_kill_if_reason
+    from engine.risk.risk.kill_switch import set_kill, reset_kill_if_reason
     set_kill(active=True, reason="binance_outage_consecutive_fails_5", mode="all_block")
     # 다른 reason 으로는 해제 불가 (그 사이 fresh kill 로 바뀐 상황 모사)
     assert reset_kill_if_reason("binance_outage_consecutive_fails_9") is False
@@ -255,6 +255,6 @@ def test_imp291_reset_kill_if_reason_compare_and_clear():
 
 def test_imp291_reset_kill_if_reason_inactive_noop():
     """비활성 상태면 compare-and-clear 는 no-op(False)."""
-    from engine.risk.kill_switch import reset_kill_if_reason, reset_kill
+    from engine.risk.risk.kill_switch import reset_kill_if_reason, reset_kill
     reset_kill(reason="clean")
     assert reset_kill_if_reason("anything") is False

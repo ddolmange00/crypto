@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """레짐 verdict cohort — "block 으로 판정된 진입이 allow 보다 net-R 이 나쁜가" 측정 (§Part 2 레짐 게이트).
 
-근거: ``pipeline/improvements/SYSTEM_DIAGNOSIS_REPORT_2026-06-12.md`` §Part 2. ``regime_classifier.
+근거: ``pipeline/improvements/reports/SYSTEM_DIAGNOSIS_REPORT_2026-06-12.md`` §Part 2. ``regime_classifier.
 classify_momentum_verdict`` 이 진입 시점 시장상태(trend×vol×funding×OI)를 momentum verdict(allow/block/neutral)
 로 합성한다. 본 분석기는 forward net-R 을 그 verdict 로 stratify 해 **레짐 게이트가 손실을 줄였을지**를
 cohort 로 확정한다(enforce 전 검증).
@@ -49,7 +49,7 @@ def _load(path: Path):
     verdict 는 raw context 에서 classify_momentum_verdict 으로 *재유도*(observe 기록 키 비의존). classify_momentum_verdict
     이 None(전 입력 미상) 인 행은 제외.
     """
-    from engine.regime.regime_classifier import classify_momentum_verdict
+    from engine.observe.regime.regime_classifier import classify_momentum_verdict
     if not path.exists():
         return []
     out = []
@@ -83,14 +83,14 @@ def _netr_by_decision(venue: str):
     # 학습 위생 SSOT(build_learning_positions: fill-artifact·stale·external-close 제외) 경유
     # (analyze_exit_depth / analyze_approach_character 와 동일 — bare reconstruct 오염 차단).
     try:
-        from engine.review.position_reconstructor import build_learning_positions
+        from engine.learn.review.position_reconstructor import build_learning_positions
     except ImportError:
         return {}
     tl = ROOT / "data" / "trade_log.json"
     if not tl.exists():
         return {}
     try:
-        from engine.review.trade_log_reader import load_raw_trades
+        from engine.learn.review.trade_log_reader import load_raw_trades
         raw = load_raw_trades(tl)
         trades = raw if isinstance(raw, list) else raw.get("trades", [])
     except (OSError, json.JSONDecodeError):

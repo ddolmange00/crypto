@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from engine.review import backtest_queue as bq
-from engine.review.policy_experiment_queue import (
+from engine.learn.review import backtest_queue as bq
+from engine.learn.review.policy_experiment_queue import (
     enqueue_policy_lab_experiments,
     queueable_suggestions,
 )

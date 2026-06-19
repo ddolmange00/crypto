@@ -92,7 +92,7 @@ def handle_diagnose(_msg: dict) -> str:
 
     # 3. Ollama health
     try:
-        from engine.ai_native.llm_client import is_ollama_available
+        from engine.learn.ai_native.llm_client import is_ollama_available
         ok = is_ollama_available()
         lines.append("")
         lines.append(f"<b>Ollama</b>: {'🟢 응답' if ok else '🔴 응답 없음'}")
@@ -175,7 +175,7 @@ def handle_ai_status(_msg: dict) -> str:
 
     # 2) 현재 시나리오
     try:
-        from engine.ai_native.scenario_analyzer import MarketScenarioAnalyzer
+        from engine.learn.ai_native.scenario_analyzer import MarketScenarioAnalyzer
         analyzer = MarketScenarioAnalyzer()
         ctx = analyzer.get_current()
         lines.append("")
@@ -205,7 +205,7 @@ def handle_ai_status(_msg: dict) -> str:
 
     # 4) 액션 카운터 (메모리)
     try:
-        from engine.ai_native import get_default_orchestrator
+        from engine.learn.ai_native import get_default_orchestrator
         with _state_lock:
             risk_engine = _state.risk_engine
             trade_logger = _state.trade_logger
@@ -320,7 +320,7 @@ def handle_positions(_msg: dict) -> str:
         return (price - entry) / entry * 100 if is_long else (entry - price) / entry * 100
 
     try:
-        from engine.manage.pyramiding_engine import is_addon_enabled as _addon_on
+        from engine.manage.manage.pyramiding_engine import is_addon_enabled as _addon_on
         _addon_enabled = _addon_on()
     except Exception:  # noqa: BLE001
         _addon_enabled = False
@@ -372,7 +372,7 @@ def handle_positions(_msg: dict) -> str:
             _cur_pct_txt = f" ({cur_pct:+.2f}%)" if cur_pct is not None else ""
             upnl_str = f"\n  {upnl_emoji} 미실현: <b>{upnl:+,.2f} USDT</b>{_cur_pct_txt}"
             try:
-                from engine.manage.breakeven_r import compute_r_multiple
+                from engine.manage.manage.breakeven_r import compute_r_multiple
                 r = compute_r_multiple(pos, mark)
                 if r is not None:
                     r_str = f" ({r:+.2f}R)"

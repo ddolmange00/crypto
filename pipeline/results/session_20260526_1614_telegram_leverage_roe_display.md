@@ -11,7 +11,7 @@
 Clarify whether Telegram entry alert `SL/TP +0.x%` means price movement or leverage-adjusted return, and patch the alert so 대표님 can see applied leverage and approximate ROE directly.
 
 2. Changed files:
-- `engine/notify/telegram.py`
+- `engine/infra/notify/telegram.py`
 - `tests/test_telegram_notifier.py`
 - `pipeline/results/session_20260526_1614_telegram_leverage_roe_display.md`
 
@@ -25,14 +25,14 @@ Clarify whether Telegram entry alert `SL/TP +0.x%` means price movement or lever
 - Added a regression test proving a filled report with `leverage=10` produces `레버리지: 10x` and approximate ROE text.
 
 4. Tests run and result:
-- `python3 -m py_compile engine/notify/telegram.py tests/test_telegram_notifier.py` — PASS.
+- `python3 -m py_compile engine/infra/notify/telegram.py tests/test_telegram_notifier.py` — PASS.
 - `python3 -m pytest tests/test_telegram_notifier.py -q` — PASS (`4 passed`).
-- `python3 scripts/safety_invariant_check.py --paths engine/notify/telegram.py tests/test_telegram_notifier.py` — PASS.
+- `python3 scripts/safety_invariant_check.py --paths engine/infra/notify/telegram.py tests/test_telegram_notifier.py` — PASS.
 - `python3 scripts/crypto_ledger_audit.py --json` — PASS: `open_positions=0`, broker/local records `0`, all issue counts `0`.
 
 5. Checks before next task:
 - On the next real `binance_virtual` entry, inspect Telegram alert text and confirm it includes applied leverage and ROE estimate.
-- If 대표님 wants TP/SL levels themselves to be leverage-targeted, patch `engine/execution/entry_distance_floor.py` or the entry-parameter policy separately; this session only fixed display ambiguity.
+- If 대표님 wants TP/SL levels themselves to be leverage-targeted, patch `engine/execute/execution/entry_distance_floor.py` or the entry-parameter policy separately; this session only fixed display ambiguity.
 
 6. Phase impact:
 - Phase 3 runtime observability improved. No Phase promotion status changed.

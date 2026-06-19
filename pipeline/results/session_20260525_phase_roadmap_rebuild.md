@@ -51,7 +51,7 @@ quality logger.
 ## Checks before next task
 
 - Start with `pipeline/improvements/PHASE_STATUS.md`.
-- For Phase 2-C inspect `engine/review/trade_logger.py`, `bot.py`, `engine/execution/position_monitor.py`, and `engine/signal/tier_classifier.py`.
+- For Phase 2-C inspect `engine/learn/review/trade_logger.py`, `bot.py`, `engine/execute/execution/position_monitor.py`, and `engine/decide/signal/tier_classifier.py`.
 - Do not mark Phase 2-C complete without persisted logger schema tests for `ETHUSDT`, `SOLUSDT`, `XRPUSDT`, and `BNBUSDT`.
 - Keep Binance mainnet/live blocked and stock-side files out of scope.
 

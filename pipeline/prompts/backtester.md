@@ -55,16 +55,16 @@
 ### 0-1. BACKTEST_REQUIRED — 변경 시 반드시 백테 (live 로 존재 확인됨, 2026-06-09)
 
 ```
-engine/signal/*.py
-engine/analysis/indicators.py
-engine/analysis/technical.py
-engine/analysis/confluence.py
-engine/analysis/regime.py
-engine/risk/risk_engine.py
-engine/risk/leverage_policy.py
-engine/risk/tp_policy.py
-engine/execution/executor.py
-engine/backtest/simulator.py        # 시뮬레이터 자체 (zero-lookahead 불변)
+engine/decide/signal/*.py
+engine/observe/analysis/indicators.py
+engine/observe/analysis/technical.py
+engine/observe/analysis/confluence.py
+engine/observe/analysis/regime.py
+engine/risk/risk/risk_engine.py
+engine/risk/risk/leverage_policy.py
+engine/risk/risk/tp_policy.py
+engine/execute/execution/executor.py
+engine/infra/backtest/simulator.py        # 시뮬레이터 자체 (zero-lookahead 불변)
 config/settings.py
 ```
 
@@ -111,7 +111,7 @@ python3 backtest.py --symbol BTCUSDT --preset TRIPLE_CROWN --years 5
 
 ### Preset 목록 (live 로 읽어라 — 하드코딩 금지)
 
-> preset 정의 SSOT = `engine/backtest/engine_presets.py` 의 `PRESETS` dict. **실행 전
+> preset 정의 SSOT = `engine/infra/backtest/engine_presets.py` 의 `PRESETS` dict. **실행 전
 > `python3 backtest.py --list-presets`** 로 현재 roster·엔진 구성을 확인한다(과거 프롬프트가 박아둔
 > "14개"·엔진 매핑은 stale 했음 — 2026-06-09 시점 30 preset, `ALL=None`=필터 우회).
 >
@@ -144,7 +144,7 @@ python3 backtest.py --symbol ETHUSDT --preset ETH_CROWN    --years 5
 - **테스트넷 net-R 직접 관찰도 가짜 SL(테스트넷 가격 스파이크)로 오염 가능** → 성능 결론은 메인넷-가격
   페이퍼로만. net-R 결론은 보류가 기본(IMP-352).
 - **성과 SSOT = position_reconstructor 의 net R**, close-row hand-join gross R 아님
-  (`engine/review/position_reconstructor.py` `reconstruct_positions(trades, venue=...)`).
+  (`engine/learn/review/position_reconstructor.py` `reconstruct_positions(trades, venue=...)`).
   gross +3.44 → net −0.34 로 뒤집힌 실사고 있음(memory: cohort_stats_use_reconstructor).
   fee/slippage 반영된 net 으로 보고한다.
 
@@ -158,7 +158,7 @@ python3 backtest.py --symbol ETHUSDT --preset ETH_CROWN    --years 5
 | `sharpe_ratio` | ≥ 1.5 | 통과 |
 | `total_trades` | ≥ 30 | 통계적 유의성(미만이면 BASELINE_ESTABLISHED, 판정 보류) |
 
-> report 지표 키는 `engine/backtest/metrics.py` `BacktestMetrics` 가 정의(드리프트 시 거기서 읽어라).
+> report 지표 키는 `engine/infra/backtest/metrics.py` `BacktestMetrics` 가 정의(드리프트 시 거기서 읽어라).
 > JSON 직렬화 키는 `backtest.py` `_metrics_to_dict()` — **`total_pnl_usdt`**(USD 아님), `total_pnl_pct`,
 > `expectancy_r`, `trades_by_exit`, `trades_by_engine` 등 포함. `profit_factor` 는 무손실 시 `null`(inf).
 

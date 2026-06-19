@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-from engine.monitor.preset_safety import (
+from engine.manage.monitor.preset_safety import (
     SAFETY_MIN_TRADES_FOR_SHARPE,
     SafetyVerdict,
     _compute_sharpe,
@@ -49,7 +49,7 @@ def test_insufficient_data():
     for i in range(5):
         trades.extend(_make_pair(100, 101, 1, f"p{i}", now - timedelta(days=i)))
 
-    with patch("engine.monitor.preset_safety.get_trades", return_value=trades):
+    with patch("engine.manage.monitor.preset_safety.get_trades", return_value=trades):
         v = evaluate_preset_safety("SOLUSDT", now=now)
 
     assert v.status == "INSUFFICIENT_DATA"
@@ -65,7 +65,7 @@ def test_ok_status_when_healthy():
     for i in range(15):
         trades.extend(_make_pair(100, 100.5, 1, f"p{i}", now - timedelta(days=i)))
 
-    with patch("engine.monitor.preset_safety.get_trades", return_value=trades):
+    with patch("engine.manage.monitor.preset_safety.get_trades", return_value=trades):
         v = evaluate_preset_safety("SOLUSDT", now=now)
 
     # 모든 거래가 동일 P&L이라 std=0 → Sharpe None → 충분 데이터지만 측정 불가
@@ -84,7 +84,7 @@ def test_stop_when_cumulative_loss_below_floor():
         ts = now - timedelta(days=i if i < 7 else (i + 7))
         trades.extend(_make_pair(100, 99, 1, f"p{i}", ts))
 
-    with patch("engine.monitor.preset_safety.get_trades", return_value=trades):
+    with patch("engine.manage.monitor.preset_safety.get_trades", return_value=trades):
         v = evaluate_preset_safety("SOLUSDT", now=now)
 
     # 7일 이내 7건 × -1% = -7% < -3%
@@ -121,7 +121,7 @@ def test_unmatched_pairs_excluded():
         # opener만 있음 (pair_id=None)
         _make_trade("BUY", "LONG", 100, 1, None, now - timedelta(days=2)),
     ]
-    with patch("engine.monitor.preset_safety.get_trades", return_value=trades):
+    with patch("engine.manage.monitor.preset_safety.get_trades", return_value=trades):
         v = evaluate_preset_safety("SOLUSDT", now=now)
     # 정상 쌍 1건만 카운트 → INSUFFICIENT
     assert v.metrics["trade_count_30d"] == 1

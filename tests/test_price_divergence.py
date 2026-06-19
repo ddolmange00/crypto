@@ -6,7 +6,7 @@ import logging
 
 import pytest
 
-from engine.execution import price_divergence as pd
+from engine.execute.execution import price_divergence as pd
 
 
 def test_symbol_threshold_defaults():
@@ -144,7 +144,7 @@ def test_invalid_frequency_alert(tmp_path, monkeypatch, caplog):
     monkeypatch.setenv("CRYPTO_PRICE_DIVERGENCE_INVALID_ALERT_COOLDOWN_SEC", "0")
     monkeypatch.setattr(pd, "_LOG_PATH", tmp_path / "div.jsonl")
     pd._reset_invalid_tracker()
-    with caplog.at_level(logging.WARNING, logger="engine.execution.price_divergence"):
+    with caplog.at_level(logging.WARNING, logger="engine.execute.execution.price_divergence"):
         pd.log_divergence_event("BTCUSDT", 67000.0, None)  # tick1: len1<3 → no alert
         pd.log_divergence_event("BTCUSDT", 67000.0, None)  # tick2: len2<3 → no alert
         pd.log_divergence_event("BTCUSDT", 67000.0, None)  # tick3: len3,cnt3≥2 → alert
@@ -161,7 +161,7 @@ def test_invalid_frequency_no_alert_when_valid_dominates(tmp_path, monkeypatch, 
     monkeypatch.setenv("CRYPTO_PRICE_DIVERGENCE_INVALID_ALERT_COOLDOWN_SEC", "0")
     monkeypatch.setattr(pd, "_LOG_PATH", tmp_path / "div.jsonl")
     pd._reset_invalid_tracker()
-    with caplog.at_level(logging.WARNING, logger="engine.execution.price_divergence"):
+    with caplog.at_level(logging.WARNING, logger="engine.execute.execution.price_divergence"):
         pd.log_divergence_event("BTCUSDT", 67000.0, None)    # invalid
         pd.log_divergence_event("BTCUSDT", 100.0, 100.0)     # valid
         pd.log_divergence_event("BTCUSDT", 67000.0, None)    # invalid → cnt=2<3

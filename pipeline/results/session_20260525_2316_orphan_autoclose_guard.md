@@ -5,11 +5,11 @@ Clarify why orphan auto-close/adoption was enabled, prevent trade-log overwrite 
 
 2. Files inspected:
 - `pipeline/improvements/PHASE_STATUS.md`
-- `engine/execution/binance_virtual.py`
-- `engine/execution/position_adopter.py`
-- `engine/execution/position_monitor.py`
-- `engine/review/orphan_closer.py`
-- `engine/review/boot_audit_hook.py`
+- `engine/execute/execution/binance_virtual.py`
+- `engine/execute/execution/position_adopter.py`
+- `engine/execute/execution/position_monitor.py`
+- `engine/learn/review/orphan_closer.py`
+- `engine/learn/review/boot_audit_hook.py`
 - `config/trading_modes.py`
 - `bot.py`
 - `tests/test_imp101_position_adoption.py`
@@ -26,10 +26,10 @@ Clarify why orphan auto-close/adoption was enabled, prevent trade-log overwrite 
 - `pipeline/improvements/PHASE_STATUS.md`
 - `bot.py`
 - `config/trading_modes.py`
-- `engine/execution/binance_virtual.py`
-- `engine/execution/position_adopter.py`
-- `engine/execution/position_monitor.py`
-- `engine/review/orphan_closer.py`
+- `engine/execute/execution/binance_virtual.py`
+- `engine/execute/execution/position_adopter.py`
+- `engine/execute/execution/position_monitor.py`
+- `engine/learn/review/orphan_closer.py`
 - `tests/conftest.py`
 - `tests/test_imp101_position_adoption.py`
 - `tests/test_position_monitor.py`
@@ -60,11 +60,11 @@ Clarify why orphan auto-close/adoption was enabled, prevent trade-log overwrite 
   - Final error message: `부팅 정합성 에러발생` when server comparison still leaves unfixable ledger mismatches.
 
 5. Tests run and exact results:
-- `python3 -m py_compile config/trading_modes.py engine/execution/position_adopter.py engine/execution/position_monitor.py engine/execution/binance_virtual.py engine/review/boot_audit_hook.py bot.py engine/review/orphan_closer.py tests/test_imp101_position_adoption.py tests/test_trading_modes.py tests/test_position_monitor.py tests/test_singleton_guard_and_orphan_closer.py tests/test_boot_audit_hook.py tests/conftest.py` - PASS.
+- `python3 -m py_compile config/trading_modes.py engine/execute/execution/position_adopter.py engine/execute/execution/position_monitor.py engine/execute/execution/binance_virtual.py engine/learn/review/boot_audit_hook.py bot.py engine/learn/review/orphan_closer.py tests/test_imp101_position_adoption.py tests/test_trading_modes.py tests/test_position_monitor.py tests/test_singleton_guard_and_orphan_closer.py tests/test_boot_audit_hook.py tests/conftest.py` - PASS.
 - `python3 -m pytest tests/test_imp101_position_adoption.py tests/test_trading_modes.py tests/test_position_monitor.py tests/test_singleton_guard_and_orphan_closer.py tests/test_boot_audit_hook.py tests/test_crypto_ledger_audit.py -q --disable-warnings` - PASS, 112 tests collected, exit code 0.
 - `python3 -m pytest tests/test_imp101_position_adoption.py tests/test_trading_modes.py tests/test_position_monitor.py tests/test_singleton_guard_and_orphan_closer.py tests/test_boot_audit_hook.py tests/test_crypto_ledger_audit.py --collect-only -q` - PASS, 112 tests collected.
 - `python3 scripts/crypto_ledger_audit.py --json` - PASS, `orphan_position=0`, `stale_position=0`, `duplicate_active_position=0`, `mode_mismatch=0`, `size_mismatch=0`; latest snapshot had `open_positions=1`, `position_state_records=1`, `broker_position_records=1`.
-- `python3 scripts/safety_invariant_check.py --paths .env config/trading_modes.py engine/execution/position_adopter.py engine/execution/position_monitor.py engine/execution/binance_virtual.py engine/review/boot_audit_hook.py bot.py engine/review/orphan_closer.py tests/test_imp101_position_adoption.py tests/test_trading_modes.py tests/test_position_monitor.py tests/test_singleton_guard_and_orphan_closer.py tests/test_boot_audit_hook.py tests/conftest.py` - PASS.
+- `python3 scripts/safety_invariant_check.py --paths .env config/trading_modes.py engine/execute/execution/position_adopter.py engine/execute/execution/position_monitor.py engine/execute/execution/binance_virtual.py engine/learn/review/boot_audit_hook.py bot.py engine/learn/review/orphan_closer.py tests/test_imp101_position_adoption.py tests/test_trading_modes.py tests/test_position_monitor.py tests/test_singleton_guard_and_orphan_closer.py tests/test_boot_audit_hook.py tests/conftest.py` - PASS.
 - `python3 scripts/prompt_drift_audit.py` - PASS.
 - `bash scripts/restart_bot.sh --status` - PASS, current status reports a running bot as PID 71140. This session did not issue a stop/restart command.
 

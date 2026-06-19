@@ -43,25 +43,25 @@
    - 후보 중 `analysis_score`가 가장 높은 신호 하나를 선택한다.
    - 실행이 켜져 있으면 `Executor -> RiskEngine -> BinanceFuturesVirtualBroker`로 주문한다.
 
-2. `engine/scanner/market_data.py`
+2. `engine/observe/scanner/market_data.py`
    - `MarketSnapshot` 표준 schema를 제공한다.
    - live mode에서는 Binance public data, 미국 지수, 이벤트, 실적, 소셜 이벤트를 결합한다.
 
-3. `engine/analysis/confluence.py`
+3. `engine/observe/analysis/confluence.py`
    - MTF, volatility, event risk, market bias, orderbook을 합산한다.
    - 현재는 `block_long`, `block_short`가 분리되어 롱/숏 엔진이 각자 자기 방향 차단 여부를 본다.
 
-4. `engine/signal/*`
+4. `engine/decide/signal/*`
    - `TrendPullback`: 상승 추세 눌림 롱.
    - `Breakdown`: 하락 추세 데드캣 이탈 숏.
    - `VolatilityContraction`: BB squeeze 이후 방향성 확장.
    - `LiquidationRecover`: stop hunt + liquidation sweep 이후 되돌림.
    - `FundingFlow`: 중립 펀딩 + OI 확장 + 추세 정렬.
 
-5. `engine/risk/risk_engine.py`
+5. `engine/risk/risk/risk_engine.py`
    - 손절 필수, 레버리지 cap, 일일 손실, 연속 손실, 같은 방향 포지션 제한을 확인한다.
 
-6. `engine/execution/binance_virtual.py`
+6. `engine/execute/execution/binance_virtual.py`
    - Binance USD-M Futures demo/testnet URL만 허용한다.
    - 주문 전 isolated margin / leverage 설정을 시도한다.
 
@@ -577,7 +577,7 @@ Orderbook은 조작 가능성이 크다. 따라서:
 
 추가 파일 후보:
 
-- `engine/execution/binance_filters.py`
+- `engine/execute/execution/binance_filters.py`
 
 역할:
 
@@ -669,9 +669,9 @@ Orderbook은 조작 가능성이 크다. 따라서:
 
 파일 후보:
 
-- `engine/signal/router.py`
-- `engine/signal/entry_quality.py`
-- `engine/signal/types.py`
+- `engine/decide/signal/router.py`
+- `engine/decide/signal/entry_quality.py`
+- `engine/decide/signal/types.py`
 
 작업:
 
@@ -685,8 +685,8 @@ Orderbook은 조작 가능성이 크다. 따라서:
 
 파일:
 
-- `engine/scanner/binance_live_client.py`
-- `engine/scanner/market_data.py`
+- `engine/observe/scanner/binance_live_client.py`
+- `engine/observe/scanner/market_data.py`
 
 작업:
 
@@ -703,8 +703,8 @@ Orderbook은 조작 가능성이 크다. 따라서:
 
 파일 후보:
 
-- `engine/review/performance_attribution.py`
-- `engine/review/strategy_metrics.py`
+- `engine/learn/review/performance_attribution.py`
+- `engine/learn/review/strategy_metrics.py`
 
 작업:
 

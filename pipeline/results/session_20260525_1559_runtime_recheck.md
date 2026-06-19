@@ -7,7 +7,7 @@
    - `data/ai_native_actions.jsonl`
    - `data/positions_binance_virtual.json`
    - `/tmp/cryptobot.out`
-   - `engine/risk/risk_engine.py`
+   - `engine/risk/risk/risk_engine.py`
 
 3. Files changed:
    - `pipeline/results/session_20260525_1559_runtime_recheck.md`
@@ -17,7 +17,7 @@
    - Active Phase remains `Phase 3 - LLM dynamic position manager operationalization`.
    - Immediate next task remains `Phase 3 paper-shadow dry-run evidence collection`.
    - The running `bot.py` process is still active as PID `5328`, started at `Mon May 25 06:47:49 2026`.
-   - The patched `engine/risk/risk_engine.py` was modified at `May 25 15:30:21 2026`, so the running process predates the patch and has not loaded it.
+   - The patched `engine/risk/risk/risk_engine.py` was modified at `May 25 15:30:21 2026`, so the running process predates the patch and has not loaded it.
    - `data/positions_binance_virtual.json` still shows an open BTCUSDT short opened at `2026-05-25T15:20:00.326993+09:00`.
    - `/tmp/cryptobot.out` still shows repeated `close_full blocked/rejected BTCUSDT: risk_gate: Consecutive loss limit reached` and reverse-exit rejection warnings through `2026-05-25 15:59:03`.
 
@@ -28,7 +28,7 @@
    - `sed -n '1,220p' data/positions_binance_virtual.json`
    - `tail -180 /tmp/cryptobot.out`
    - `ps -p 5328 -o pid,lstart,etime,command`
-   - `stat -f '%Sm %z %N' engine/risk/risk_engine.py`
+   - `stat -f '%Sm %z %N' engine/risk/risk/risk_engine.py`
    - `stat -f '%Sm %z %N' data/positions_binance_virtual.json`
    - `rg -n 'risk_gate: Consecutive loss limit reached|reverse-exit blocked/rejected|close_full blocked/rejected|close_partial blocked/rejected' /tmp/cryptobot.out`
 

@@ -1,7 +1,7 @@
 import pytest
 from config.settings import Settings
-from engine.execution.base import OrderRequest, OrderSide, OrderStatus
-from engine.execution.paper_broker import PaperBroker
+from engine.execute.execution.base import OrderRequest, OrderSide, OrderStatus
+from engine.execute.execution.paper_broker import PaperBroker
 
 
 def test_paper_broker_fills_long_and_writes_log(tmp_path):

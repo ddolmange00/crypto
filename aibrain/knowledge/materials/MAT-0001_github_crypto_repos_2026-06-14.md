@@ -3,7 +3,7 @@ material: MAT-0001
 title: GitHub 크립토 매매 자료 수집 (9주제·29 적용가능)
 source_type: research
 origin: self
-target_modules: [engine/learning, engine/risk, engine/execution, engine/analysis, engine/scenario]
+target_modules: [engine/learning, engine/risk/risk, engine/execute/execution, engine/observe/analysis, engine/decide/scenario]
 target_systems: []
 classification: idea-source
 derived_ideas: []
@@ -22,12 +22,12 @@ updated: 2026-06-14
 ## 타깃 매핑 — 어떤 모듈에 무엇
 | 후보 | 타깃 모듈 | 적용 아이디어 | 비고 |
 |---|---|---|---|
-| A 증거결합/conviction 정직화 | engine/learning · engine/scenario | TradingAgents 디베이트·LLM_trader Reflection·MonteCarlo null-test → **ThesisBuilder**(의미론만, LLM머신X) | codex_required §6 |
-| B 포트폴리오 상관 | engine/risk | PyPortfolioOpt covariance-shrinkage/HRP·KellyPortfolio 다변량·quantstats CVaR | Phase4+ |
-| C 체결 미시구조 | engine/execution | hftbacktest 큐체결확률·microprice·Avellaneda-Stoikov imbalance→reservation | maker, codex_required |
-| D 오더플로우 zone | engine/analysis · engine/scenario | footprint/HVN 체결량 클러스터링 → confluence_zone_map | Phase3 |
-| E backtest↔live 결정론 | engine/execution(아키텍처) | nautilus event-bus 패리티(의미론만) | 재설계 전체 |
-| F HMM "진입만막고청산허용" 등 | engine/regime · engine/execution | carve-out 철학(1-1/F3 이미 적용)·denoising·changepoint·talipp O(1) | 산발 |
+| A 증거결합/conviction 정직화 | engine/learning · engine/decide/scenario | TradingAgents 디베이트·LLM_trader Reflection·MonteCarlo null-test → **ThesisBuilder**(의미론만, LLM머신X) | codex_required §6 |
+| B 포트폴리오 상관 | engine/risk/risk | PyPortfolioOpt covariance-shrinkage/HRP·KellyPortfolio 다변량·quantstats CVaR | Phase4+ |
+| C 체결 미시구조 | engine/execute/execution | hftbacktest 큐체결확률·microprice·Avellaneda-Stoikov imbalance→reservation | maker, codex_required |
+| D 오더플로우 zone | engine/observe/analysis · engine/decide/scenario | footprint/HVN 체결량 클러스터링 → confluence_zone_map | Phase3 |
+| E backtest↔live 결정론 | engine/execute/execution(아키텍처) | nautilus event-bus 패리티(의미론만) | 재설계 전체 |
+| F HMM "진입만막고청산허용" 등 | engine/observe/regime · engine/execute/execution | carve-out 철학(1-1/F3 이미 적용)·denoising·changepoint·talipp O(1) | 산발 |
 
 ## 차용 가능/금지 (정직)
 - 가능: 패턴/의미론만(디베이트 구조·reflection·footprint·shrinkage·event-bus 패리티).

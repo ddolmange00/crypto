@@ -13,17 +13,17 @@
 외부 AI 패치 검수에서 확인된 동적 TP/SL, 본절, trailing, add-on, entry-parameter linking 결함을 실제 코드 구현과 runtime 소비 경로까지 패치한다. 동시에 추가 결함/아이디어를 계속 점검하여 작은 보강은 같은 세션에서 적용한다.
 
 2. Changed files:
-- `engine/execution/base.py`
-- `engine/execution/breakeven_r.py`
-- `engine/execution/partial_exit.py`
-- `engine/execution/position_monitor.py`
-- `engine/execution/executor.py`
-- `engine/execution/pyramiding_engine.py`
-- `engine/execution/binance_virtual.py`
-- `engine/state/position_state.py`
-- `engine/ai_native/action_executor.py`
-- `engine/ai_native/orchestrator.py`
-- `engine/ai_native/entry_parameter_policy.py`
+- `engine/execute/execution/base.py`
+- `engine/execute/execution/breakeven_r.py`
+- `engine/execute/execution/partial_exit.py`
+- `engine/execute/execution/position_monitor.py`
+- `engine/execute/execution/executor.py`
+- `engine/execute/execution/pyramiding_engine.py`
+- `engine/execute/execution/binance_virtual.py`
+- `engine/infra/state/position_state.py`
+- `engine/learn/ai_native/action_executor.py`
+- `engine/learn/ai_native/orchestrator.py`
+- `engine/learn/ai_native/entry_parameter_policy.py`
 - `bot.py`
 - `main.py`
 - `tests/test_imp061_breakeven_r.py`
@@ -48,11 +48,11 @@
 - Sub-agent use: read-only QA sub-agent `Kepler` independently inspected the same P0/P1 paths. Its findings were applied or converted into tests in this patch.
 
 4. Tests run and result:
-- `python3 -m py_compile engine/execution/base.py engine/execution/breakeven_r.py engine/execution/partial_exit.py engine/execution/position_monitor.py engine/execution/executor.py engine/execution/pyramiding_engine.py engine/execution/binance_virtual.py engine/state/position_state.py engine/ai_native/action_executor.py engine/ai_native/orchestrator.py engine/ai_native/entry_parameter_policy.py bot.py main.py tests/test_imp061_breakeven_r.py tests/test_position_monitor.py tests/test_partial_exit.py tests/test_executor.py tests/test_imp203_action_executor.py tests/test_imp100_position_reconcile.py tests/test_imp119_to_123_p0_patch.py` — PASS.
+- `python3 -m py_compile engine/execute/execution/base.py engine/execute/execution/breakeven_r.py engine/execute/execution/partial_exit.py engine/execute/execution/position_monitor.py engine/execute/execution/executor.py engine/execute/execution/pyramiding_engine.py engine/execute/execution/binance_virtual.py engine/infra/state/position_state.py engine/learn/ai_native/action_executor.py engine/learn/ai_native/orchestrator.py engine/learn/ai_native/entry_parameter_policy.py bot.py main.py tests/test_imp061_breakeven_r.py tests/test_position_monitor.py tests/test_partial_exit.py tests/test_executor.py tests/test_imp203_action_executor.py tests/test_imp100_position_reconcile.py tests/test_imp119_to_123_p0_patch.py` — PASS.
 - `python3 -m pytest tests/test_imp061_breakeven_r.py tests/test_position_monitor.py tests/test_partial_exit.py tests/test_executor.py tests/test_imp203_action_executor.py tests/test_imp100_position_reconcile.py tests/test_chandelier_stop.py tests/test_imp088_pyramiding.py -q` — PASS.
 - `python3 -m pytest tests/test_imp119_to_123_p0_patch.py tests/test_ai_native_entry_parameter_policy.py tests/test_imp208_orchestrator.py -q` — PASS.
 - `python3 -m pytest tests/ -q --disable-warnings` — PASS.
-- `python3 scripts/safety_invariant_check.py --paths engine/execution/base.py engine/execution/breakeven_r.py engine/execution/partial_exit.py engine/execution/position_monitor.py engine/execution/executor.py engine/execution/pyramiding_engine.py engine/execution/binance_virtual.py engine/state/position_state.py engine/ai_native/action_executor.py engine/ai_native/orchestrator.py engine/ai_native/entry_parameter_policy.py bot.py main.py` — PASS.
+- `python3 scripts/safety_invariant_check.py --paths engine/execute/execution/base.py engine/execute/execution/breakeven_r.py engine/execute/execution/partial_exit.py engine/execute/execution/position_monitor.py engine/execute/execution/executor.py engine/execute/execution/pyramiding_engine.py engine/execute/execution/binance_virtual.py engine/infra/state/position_state.py engine/learn/ai_native/action_executor.py engine/learn/ai_native/orchestrator.py engine/learn/ai_native/entry_parameter_policy.py bot.py main.py` — PASS.
 - `python3 scripts/prompt_drift_audit.py` — PASS.
 - `python3 scripts/crypto_ledger_audit.py --json` — PASS: total_trades=134, open_positions=1, position_state_records=1, broker_position_records=1, all issue counts=0.
 - `python3 scripts/llm_entry_param_analytics.py --json --max-rows 5` — PASS execution; current historical data still has 788 unmatched applied rows because old decisions/links were recorded before this patch.

@@ -3,7 +3,7 @@
 검수 대상: `WyckoffSpringEngine`, `WyckoffUTADEngine`, `AlBrooksSecondEntryEngine`
 (P0 신규 3종) 의 실제 백테스트 성능 측정 및 TF / 메타 효과 진단.
 
-> 본 보고서는 코드 수정 없이 `engine/backtest/simulator.py`를 직접 호출하는
+> 본 보고서는 코드 수정 없이 `engine/infra/backtest/simulator.py`를 직접 호출하는
 > 측정 전용 러너(`/tmp/round_a_bt/run_matrix.py`)로 BTCUSDT 캐시 데이터에 대해
 > 실측한 결과만을 기록합니다. CLAUDE.md §0-D 적용.
 

@@ -1,4 +1,4 @@
-"""B5 approach_character.classify_approach_character (engine/analysis/approach_character.py).
+"""B5 approach_character.classify_approach_character (engine/observe/analysis/approach_character.py).
 
 핀: orderly/panic 분류(양측 대칭) · hold/break predicts · thesis_aligned 진실표 · vol 게이트 ·
    side 불명 → thesis None · 캔들 부족/더러운 데이터 → None.
@@ -6,7 +6,7 @@
 """
 import types
 
-from engine.analysis.approach_character import classify_approach_character
+from engine.observe.analysis.approach_character import classify_approach_character
 
 
 def _c(close, volume=100.0):
@@ -126,7 +126,7 @@ def _full_snap(closes, vols=None):
 def test_wiring_disabled_byte_identical(monkeypatch):
     # CRYPTO_APPROACH_CHAR_OBSERVE_ENABLED=0 → appr_* 키 미기록(byte-identical 롤백).
     monkeypatch.setenv("CRYPTO_APPROACH_CHAR_OBSERVE_ENABLED", "0")
-    from engine.signal.engine_profile import _build_decision_context
+    from engine.decide.signal.engine_profile import _build_decision_context
     closes = [100.0 + i for i in range(19)] + [118.5, 118.3, 118.1, 117.9, 117.7, 117.5]
     ctx = _build_decision_context(_full_snap(closes), regime="bear", symbol="BTCUSDT",
                                   entry_price=117.5, stop_loss=119.0, side="long")
@@ -135,7 +135,7 @@ def test_wiring_disabled_byte_identical(monkeypatch):
 
 def test_wiring_enabled_records_keys(monkeypatch):
     monkeypatch.setenv("CRYPTO_APPROACH_CHAR_OBSERVE_ENABLED", "1")
-    from engine.signal.engine_profile import _build_decision_context
+    from engine.decide.signal.engine_profile import _build_decision_context
     closes = [100.0 + i for i in range(19)] + [118.5, 118.3, 118.1, 117.9, 117.7, 117.5]
     ctx = _build_decision_context(_full_snap(closes), regime="bear", symbol="BTCUSDT",
                                   entry_price=117.5, stop_loss=119.0, side="long")

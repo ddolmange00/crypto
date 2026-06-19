@@ -12,7 +12,7 @@ import ast
 import inspect
 from pathlib import Path
 
-import engine.review.trade_logger as tl
+import engine.learn.review.trade_logger as tl
 
 
 def _allowed_param_names() -> set:

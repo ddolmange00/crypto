@@ -14,7 +14,7 @@
 - `scripts/daily_briefing.py` — backlog(aibrain AB frontmatter) 파싱 + 회고 pull → briefing.json.
 - `scripts/daily_retro_html.py` — 한 문서 조립(🎯브리핑 + 📈Phase + 🧩backlog + 📊정량 + 🛠관리액션 + 📓매매별 회고/차트).
 - `scripts/daily_retro_notify.py` — 텔레그램 핵심요약+최고/최악 차트(sendMessage/sendPhoto, 토큰 .env-only).
-- `engine/scanner/news_feed.py` — (뉴스 작업 선행) Finnhub+RSS 인제스천+sanitize(read-only).
+- `engine/observe/scanner/news_feed.py` — (뉴스 작업 선행) Finnhub+RSS 인제스천+sanitize(read-only).
 - `pipeline/prompts/WORK_news_trading_integration.md` — 뉴스 매매통합 작업지시서(다른 세션).
 - `pipeline/DAILY_RETRO_PLAN.md` — 설계+Codex검수 기록.
 - 등록: `~/.claude/scheduled-tasks/crypto-daily-retro/` (cron `32 10 * * *` KST).

@@ -6,8 +6,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from engine.signal.tier_entry_filter import score_rsi_tier, check_adx_tier
-from engine.signal.tier_classifier import TIER_BTC, TIER_MAJOR_ALT, TIER_SMALL_ALT
+from engine.decide.signal.tier_entry_filter import score_rsi_tier, check_adx_tier
+from engine.decide.signal.tier_classifier import TIER_BTC, TIER_MAJOR_ALT, TIER_SMALL_ALT
 
 
 # ── 헬퍼 ─────────────────────────────────────────────────────────────────────
@@ -42,14 +42,14 @@ class TestScoreRsiTier:
 
     def test_disabled_returns_zero(self, monkeypatch):
         monkeypatch.setenv("CRYPTO_RSI_TIER_FILTER_ENABLED", "0")
-        with patch("engine.signal.tier_entry_filter._compute_rsi", return_value=80.0):
+        with patch("engine.decide.signal.tier_entry_filter._compute_rsi", return_value=80.0):
             delta, reason = score_rsi_tier(_snapshot_with_rsi(80), TIER_BTC, "long")
         assert delta == 0
 
     def test_btc_long_optimal_zone_no_penalty(self, monkeypatch):
         """BTC 롱, RSI=55 (45~68 구간) → 패널티 없음."""
         monkeypatch.setenv("CRYPTO_RSI_TIER_FILTER_ENABLED", "1")
-        with patch("engine.signal.tier_entry_filter._compute_rsi", return_value=55.0):
+        with patch("engine.decide.signal.tier_entry_filter._compute_rsi", return_value=55.0):
             delta, reason = score_rsi_tier(_snapshot_with_rsi(55), TIER_BTC, "long")
         assert delta == 0
         assert reason == ""
@@ -57,7 +57,7 @@ class TestScoreRsiTier:
     def test_btc_long_overbought_penalty(self, monkeypatch):
         """BTC 롱, RSI=80 (>68) → 패널티 발생."""
         monkeypatch.setenv("CRYPTO_RSI_TIER_FILTER_ENABLED", "1")
-        with patch("engine.signal.tier_entry_filter._compute_rsi", return_value=80.0):
+        with patch("engine.decide.signal.tier_entry_filter._compute_rsi", return_value=80.0):
             delta, reason = score_rsi_tier(_snapshot_with_rsi(80), TIER_BTC, "long")
         assert delta < 0
         assert "overbought" in reason
@@ -66,7 +66,7 @@ class TestScoreRsiTier:
     def test_btc_long_oversold_penalty(self, monkeypatch):
         """BTC 롱, RSI=30 (<45) → 패널티 발생."""
         monkeypatch.setenv("CRYPTO_RSI_TIER_FILTER_ENABLED", "1")
-        with patch("engine.signal.tier_entry_filter._compute_rsi", return_value=30.0):
+        with patch("engine.decide.signal.tier_entry_filter._compute_rsi", return_value=30.0):
             delta, reason = score_rsi_tier(_snapshot_with_rsi(30), TIER_BTC, "long")
         assert delta < 0
         assert "oversold" in reason
@@ -74,21 +74,21 @@ class TestScoreRsiTier:
     def test_btc_short_optimal_zone_no_penalty(self, monkeypatch):
         """BTC 숏, RSI=44 (32~55) → 패널티 없음."""
         monkeypatch.setenv("CRYPTO_RSI_TIER_FILTER_ENABLED", "1")
-        with patch("engine.signal.tier_entry_filter._compute_rsi", return_value=44.0):
+        with patch("engine.decide.signal.tier_entry_filter._compute_rsi", return_value=44.0):
             delta, reason = score_rsi_tier(_snapshot_with_rsi(44), TIER_BTC, "short")
         assert delta == 0
 
     def test_btc_short_rsi_too_high_penalty(self, monkeypatch):
         """BTC 숏, RSI=70 (>55) → 패널티."""
         monkeypatch.setenv("CRYPTO_RSI_TIER_FILTER_ENABLED", "1")
-        with patch("engine.signal.tier_entry_filter._compute_rsi", return_value=70.0):
+        with patch("engine.decide.signal.tier_entry_filter._compute_rsi", return_value=70.0):
             delta, reason = score_rsi_tier(_snapshot_with_rsi(70), TIER_BTC, "short")
         assert delta < 0
 
     def test_major_alt_long_optimal_no_penalty(self, monkeypatch):
         """Major alt 롱, RSI=60 (48~72) → 패널티 없음."""
         monkeypatch.setenv("CRYPTO_RSI_TIER_FILTER_ENABLED", "1")
-        with patch("engine.signal.tier_entry_filter._compute_rsi", return_value=60.0):
+        with patch("engine.decide.signal.tier_entry_filter._compute_rsi", return_value=60.0):
             delta, reason = score_rsi_tier(_snapshot_with_rsi(60), TIER_MAJOR_ALT, "long")
         assert delta == 0
 
@@ -96,16 +96,16 @@ class TestScoreRsiTier:
         """RSI 동일 이탈 시 Major 패널티 < BTC 패널티 (BTC가 더 엄격)."""
         monkeypatch.setenv("CRYPTO_RSI_TIER_FILTER_ENABLED", "1")
         rsi = 80.0
-        with patch("engine.signal.tier_entry_filter._compute_rsi", return_value=rsi):
+        with patch("engine.decide.signal.tier_entry_filter._compute_rsi", return_value=rsi):
             delta_btc, _ = score_rsi_tier(_snapshot_with_rsi(rsi), TIER_BTC, "long")
-        with patch("engine.signal.tier_entry_filter._compute_rsi", return_value=rsi):
+        with patch("engine.decide.signal.tier_entry_filter._compute_rsi", return_value=rsi):
             delta_major, _ = score_rsi_tier(_snapshot_with_rsi(rsi), TIER_MAJOR_ALT, "long")
         assert abs(delta_btc) >= abs(delta_major)
 
     def test_small_alt_long_wide_range(self, monkeypatch):
         """Small alt 롱, RSI=75 (50~80 허용) → 패널티 없음."""
         monkeypatch.setenv("CRYPTO_RSI_TIER_FILTER_ENABLED", "1")
-        with patch("engine.signal.tier_entry_filter._compute_rsi", return_value=75.0):
+        with patch("engine.decide.signal.tier_entry_filter._compute_rsi", return_value=75.0):
             delta, reason = score_rsi_tier(_snapshot_with_rsi(75), TIER_SMALL_ALT, "long")
         assert delta == 0
 
@@ -123,7 +123,7 @@ class TestCheckAdxTier:
 
     def test_disabled_no_block(self, monkeypatch):
         monkeypatch.setenv("CRYPTO_ADX_TIER_FILTER_ENABLED", "0")
-        with patch("engine.signal.tier_entry_filter._compute_adx", return_value=5.0):
+        with patch("engine.decide.signal.tier_entry_filter._compute_adx", return_value=5.0):
             hard_block, delta, reason = check_adx_tier(_snapshot_with_adx(5), TIER_BTC)
         assert hard_block is False
         assert delta == 0
@@ -131,7 +131,7 @@ class TestCheckAdxTier:
     def test_btc_adx_below_threshold_hard_block(self, monkeypatch):
         """BTC ADX=12 < 18 → 하드블록."""
         monkeypatch.setenv("CRYPTO_ADX_TIER_FILTER_ENABLED", "1")
-        with patch("engine.signal.tier_entry_filter._compute_adx", return_value=12.0):
+        with patch("engine.decide.signal.tier_entry_filter._compute_adx", return_value=12.0):
             hard_block, delta, reason = check_adx_tier(_snapshot_with_adx(12), TIER_BTC)
         assert hard_block is True
         assert "btc" in reason
@@ -140,7 +140,7 @@ class TestCheckAdxTier:
     def test_btc_adx_above_threshold_pass(self, monkeypatch):
         """BTC ADX=25 ≥ 18 → 통과."""
         monkeypatch.setenv("CRYPTO_ADX_TIER_FILTER_ENABLED", "1")
-        with patch("engine.signal.tier_entry_filter._compute_adx", return_value=25.0):
+        with patch("engine.decide.signal.tier_entry_filter._compute_adx", return_value=25.0):
             hard_block, delta, reason = check_adx_tier(_snapshot_with_adx(25), TIER_BTC)
         assert hard_block is False
         assert delta == 0
@@ -148,7 +148,7 @@ class TestCheckAdxTier:
     def test_major_adx_below_threshold_soft_penalty(self, monkeypatch):
         """Major alt ADX=14 < 20 → 하드블록 없음, -5pt 패널티."""
         monkeypatch.setenv("CRYPTO_ADX_TIER_FILTER_ENABLED", "1")
-        with patch("engine.signal.tier_entry_filter._compute_adx", return_value=14.0):
+        with patch("engine.decide.signal.tier_entry_filter._compute_adx", return_value=14.0):
             hard_block, delta, reason = check_adx_tier(_snapshot_with_adx(14), TIER_MAJOR_ALT)
         assert hard_block is False
         assert delta == -5
@@ -157,7 +157,7 @@ class TestCheckAdxTier:
     def test_major_adx_above_threshold_no_penalty(self, monkeypatch):
         """Major alt ADX=22 ≥ 20 → 패널티 없음."""
         monkeypatch.setenv("CRYPTO_ADX_TIER_FILTER_ENABLED", "1")
-        with patch("engine.signal.tier_entry_filter._compute_adx", return_value=22.0):
+        with patch("engine.decide.signal.tier_entry_filter._compute_adx", return_value=22.0):
             hard_block, delta, reason = check_adx_tier(_snapshot_with_adx(22), TIER_MAJOR_ALT)
         assert hard_block is False
         assert delta == 0
@@ -165,7 +165,7 @@ class TestCheckAdxTier:
     def test_small_alt_no_filter(self, monkeypatch):
         """Small alt → ADX 필터 없음 (폭발형은 ADX 무시)."""
         monkeypatch.setenv("CRYPTO_ADX_TIER_FILTER_ENABLED", "1")
-        with patch("engine.signal.tier_entry_filter._compute_adx", return_value=5.0):
+        with patch("engine.decide.signal.tier_entry_filter._compute_adx", return_value=5.0):
             hard_block, delta, reason = check_adx_tier(_snapshot_with_adx(5), TIER_SMALL_ALT)
         assert hard_block is False
         assert delta == 0
@@ -181,6 +181,6 @@ class TestCheckAdxTier:
     def test_adx_none_graceful(self, monkeypatch):
         """ADX 계산 실패 → 차단 안 함."""
         monkeypatch.setenv("CRYPTO_ADX_TIER_FILTER_ENABLED", "1")
-        with patch("engine.signal.tier_entry_filter._compute_adx", return_value=None):
+        with patch("engine.decide.signal.tier_entry_filter._compute_adx", return_value=None):
             hard_block, delta, reason = check_adx_tier(_snapshot_with_adx(0), TIER_BTC)
         assert hard_block is False

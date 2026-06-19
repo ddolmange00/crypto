@@ -1,4 +1,4 @@
-"""Tests for engine.execution.partial_exit — Van Tharp position sizing.
+"""Tests for engine.execute.execution.partial_exit — Van Tharp position sizing.
 
 ⭐ 2026-05-23 cranky-wilbur Phase A.
 """
@@ -8,8 +8,8 @@ from datetime import datetime, timezone
 
 import pytest
 
-from engine.execution.base import Position, PositionSide, TradeStyle
-from engine.execution.partial_exit import (
+from engine.execute.execution.base import Position, PositionSide, TradeStyle
+from engine.execute.execution.partial_exit import (
     apply_partial_tp1,
     mark_partial_tp1_done,
     get_partial_pct,

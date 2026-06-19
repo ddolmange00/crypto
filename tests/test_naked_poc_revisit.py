@@ -4,11 +4,11 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
-from engine.scanner.market_data import Candle, MarketSnapshot
-from engine.signal.naked_poc_revisit_signal import NakedPOCRevisitEngine, is_enabled
+from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from engine.decide.signal.naked_poc_revisit_signal import NakedPOCRevisitEngine, is_enabled
 
 _N = datetime(2026, 1, 1, tzinfo=timezone.utc)
-_PATCH = "engine.signal.naked_poc_revisit_signal.analyze_snapshot"
+_PATCH = "engine.decide.signal.naked_poc_revisit_signal.analyze_snapshot"
 
 
 def _mock_analysis(block_long=False, block_short=False):

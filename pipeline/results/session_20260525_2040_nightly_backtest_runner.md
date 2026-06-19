@@ -10,12 +10,12 @@
    - `pipeline/results/session_20260525_2018_imp114_duplicate_race_guard.md`
    - `pipeline/results/session_20260525_1848_simulator_alt_gate_integration.md`
    - `scripts/nightly_backtest.py`
-   - `engine/review/backtest_queue.py`
+   - `engine/learn/review/backtest_queue.py`
    - `backtest.py`
-   - `engine/backtest/report.py`
-   - `engine/backtest/metrics.py`
-   - `engine/backtest/data_loader.py`
-   - `engine/backtest/engine_presets.py`
+   - `engine/infra/backtest/report.py`
+   - `engine/infra/backtest/metrics.py`
+   - `engine/infra/backtest/data_loader.py`
+   - `engine/infra/backtest/engine_presets.py`
    - `tests/test_backtest_queue.py`
    - `tests/test_small_alt_promotion.py`
    - `tests/test_backtest_alt_gate_integration.py`
@@ -23,7 +23,7 @@
 3. Files changed:
    - `scripts/nightly_backtest.py`
    - `backtest.py`
-   - `engine/review/backtest_queue.py`
+   - `engine/learn/review/backtest_queue.py`
    - `tests/test_nightly_backtest.py`
    - `pipeline/improvements/PHASE_STATUS.md`
    - `pipeline/improvements/REGISTRY.md`
@@ -41,10 +41,10 @@
    - Confirmed current operational queue has no pending backtest items, so no live queue item was consumed during this session.
 
 5. Tests run:
-   - `python3 -m py_compile backtest.py scripts/nightly_backtest.py engine/review/backtest_queue.py tests/test_nightly_backtest.py tests/test_backtest_queue.py`
+   - `python3 -m py_compile backtest.py scripts/nightly_backtest.py engine/learn/review/backtest_queue.py tests/test_nightly_backtest.py tests/test_backtest_queue.py`
    - `python3 -m pytest tests/test_nightly_backtest.py tests/test_backtest_queue.py -q`
    - `python3 -m pytest tests/test_nightly_backtest.py tests/test_backtest_queue.py tests/test_small_alt_promotion.py tests/test_backtest_alt_gate_integration.py -q`
-   - `python3 scripts/safety_invariant_check.py --paths backtest.py scripts/nightly_backtest.py engine/review/backtest_queue.py tests/test_nightly_backtest.py tests/test_backtest_queue.py`
+   - `python3 scripts/safety_invariant_check.py --paths backtest.py scripts/nightly_backtest.py engine/learn/review/backtest_queue.py tests/test_nightly_backtest.py tests/test_backtest_queue.py`
    - `python3 scripts/nightly_backtest.py --dry-run --limit 1`
    - `python3 backtest.py --symbol BTCUSDT --timeframes 15m --years 1 --preset SESSION_RANGE_LAB --report-out /tmp/crypto_nightly_backtest_smoke.json`
    - `python3 -c "from pathlib import Path; from scripts.nightly_backtest import parse_report; import json; print(json.dumps(parse_report(Path('/tmp/crypto_nightly_backtest_smoke.json')), ensure_ascii=False, sort_keys=True))"`

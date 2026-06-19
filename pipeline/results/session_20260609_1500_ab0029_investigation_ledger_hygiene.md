@@ -59,6 +59,6 @@ self-verify 보강** — 리팩터는 Codex 권고 직접 구현.
 - AB-0025 observe(뉴스 force-refresh)는 라이브 누적 중. exit-gate enforce 표본대기 계속.
 
 ## 4. 핵심 파일
-- 조사: workflow `ws5bsuc23` 결과 + Codex thread 019eaad0 / engine/signal/breakdown_signal.py
-- 수정: engine/review/mistake_ledger.py · scripts/update_mistake_ledger.py · tests/test_mistake_ledger.py
-- 측정 SSOT: engine/review/position_reconstructor.py(apply_fill_artifact_guard) · daily_retro_pack.py(B+ raw)
+- 조사: workflow `ws5bsuc23` 결과 + Codex thread 019eaad0 / engine/decide/signal/breakdown_signal.py
+- 수정: engine/learn/review/mistake_ledger.py · scripts/update_mistake_ledger.py · tests/test_mistake_ledger.py
+- 측정 SSOT: engine/learn/review/position_reconstructor.py(apply_fill_artifact_guard) · daily_retro_pack.py(B+ raw)

@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from engine.notify.telegram_bot import TelegramCommandBot
+from engine.infra.notify.telegram_bot import TelegramCommandBot
 
 
 _KEYBOARD = {"keyboard": [[{"text": "📊 상태"}]], "is_persistent": True, "resize_keyboard": True}

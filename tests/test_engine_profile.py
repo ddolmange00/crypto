@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from engine.signal.engine_profile import (
+from engine.decide.signal.engine_profile import (
     EngineProfile,
     build_entry_decision,
     compute_conviction,
@@ -217,7 +217,7 @@ def test_build_entry_decision_reuses_existing_decision_id():
 def test_build_entry_decision_carries_decision_scalars(monkeypatch):
     """Phase 1.5 S2 (ADA 처방 키스톤·learning_loop): build_entry_decision 이 decision-time 스칼라
     (conviction/n_bases/analysis_score/regime_verdict/elig/btc)를 carry 로 maybe_enqueue_scenario 에 전파."""
-    import engine.scenario.pipeline as scenario_pipeline
+    import engine.decide.scenario.pipeline as scenario_pipeline
     captured = {}
 
     def _capture(snapshot, side, engine, *, decision_id="", trade_style="scalp", carry=None):
@@ -241,7 +241,7 @@ def test_build_entry_decision_carries_decision_scalars(monkeypatch):
 def test_imp318_build_entry_decision_records_profile_verified():
     """IMP-318(#6): 각 base 에 profile_verified(= real 측정 프로필 보유) 사실 기록.
     측정/게이팅 디커플 후 = has_measurement_profile (_PROFILES ∪ _MEASUREMENT_PROFILES)."""
-    from engine.signal.engine_profile import build_entry_decision, has_measurement_profile
+    from engine.decide.signal.engine_profile import build_entry_decision, has_measurement_profile
 
     class _Sig:
         def __init__(self, eng, side="long"):
@@ -273,8 +273,8 @@ def test_imp318_build_entry_decision_records_profile_verified():
 
 def test_measurement_profiles_decoupled_from_gating():
     """4 엔진: 측정 프로필 보유(has_measurement_profile)하되 entry 게이팅(has_verified_profile)은 불변."""
-    import engine.signal.engine_profile as ep
-    from engine.execution.setup_quality_gate import has_verified_profile
+    import engine.decide.signal.engine_profile as ep
+    from engine.execute.execution.setup_quality_gate import has_verified_profile
     for e in ("CrowdFade", "SpotPerpCVD", "MaxPainPin", "MTFConfluenceSwing"):
         assert ep.has_measurement_profile(e) is True          # 측정 = real conditions
         assert has_verified_profile(e) is False               # 게이팅 = 불변(EXEMPT 유지)
@@ -284,8 +284,8 @@ def test_measurement_profiles_decoupled_from_gating():
 
 def test_measurement_helper_keys_match_profiles():
     """emit helper 키 == 측정 프로필 key_conditions → strength 가 0.5 generic fallback 안 됨."""
-    import engine.signal.engine_profile as ep
-    from engine.signal.setup_primitives import (
+    import engine.decide.signal.engine_profile as ep
+    from engine.decide.signal.setup_primitives import (
         crowd_fade_conditions, spot_perp_cvd_conditions,
         max_pain_pin_conditions, mtf_confluence_conditions)
     cf = crowd_fade_conditions(z=3.0, thr=2.0, div=0.4, taker=0.7, side="short")
@@ -303,7 +303,7 @@ def test_measurement_helper_keys_match_profiles():
 
 def test_fade_conditions_sign_correct_by_side():
     """fade 엔진 부호: side 별 taker/perp_chase 가 올바른 방향으로 강해진다(부호 뒤집힘 차단)."""
-    from engine.signal.setup_primitives import crowd_fade_conditions, spot_perp_cvd_conditions
+    from engine.decide.signal.setup_primitives import crowd_fade_conditions, spot_perp_cvd_conditions
     # CrowdFade short: taker<1 일수록 강 / long: taker>1 일수록 강
     s_strong = crowd_fade_conditions(z=2.0, thr=2.0, div=0.1, taker=0.70, side="short")["taker_aggression"]
     s_weak = crowd_fade_conditions(z=2.0, thr=2.0, div=0.1, taker=0.95, side="short")["taker_aggression"]
@@ -321,7 +321,7 @@ def test_fade_conditions_sign_correct_by_side():
 
 def test_measurement_helpers_denom_guards():
     """env-misconfig 분모(thr/min_oi/pullback_tol/min_rvol/rs denom)=0 → 0.5 fallback(크래시 X)."""
-    from engine.signal.setup_primitives import (
+    from engine.decide.signal.setup_primitives import (
         crowd_fade_conditions, spot_perp_cvd_conditions,
         max_pain_pin_conditions, mtf_confluence_conditions)
     assert crowd_fade_conditions(z=1.0, thr=0.0, div=0.1, taker=0.9, side="short")["div_zscore_extreme"] == 0.5

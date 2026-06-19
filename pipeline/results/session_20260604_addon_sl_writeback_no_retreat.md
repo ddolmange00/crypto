@@ -2,7 +2,7 @@
 
 ## Scope
 
-`engine/ai_native/action_executor.py` 의 ADD_PARTIAL(추매) 핸들러 post-call SL write-back 후퇴(TOCTOU) 강건화. 2026-06-04 codex-safety 감사가 지적한 **S1**(`action_executor.py:531` 무가드 post-call write)이며, 같은 날 완료된 `binance_virtual.py` `place_protective_orders` 의 write-back no-retreat 수정(IMP-PWBG, `session_20260604_protective_writeback_no_retreat.md` line 57·65)이 **별건으로 spawn 한 항목**이다(다른 모듈·다른 함수, 동일 클래스의 retreat 벡터). 제약: 실거래(mainnet) 완전 차단 불가침, testnet/binance_virtual·paper 전용. **수정 범위 = action_executor.py 단일 파일**(binance_virtual.py 미수정 — 동시 세션 편집 중).
+`engine/learn/ai_native/action_executor.py` 의 ADD_PARTIAL(추매) 핸들러 post-call SL write-back 후퇴(TOCTOU) 강건화. 2026-06-04 codex-safety 감사가 지적한 **S1**(`action_executor.py:531` 무가드 post-call write)이며, 같은 날 완료된 `binance_virtual.py` `place_protective_orders` 의 write-back no-retreat 수정(IMP-PWBG, `session_20260604_protective_writeback_no_retreat.md` line 57·65)이 **별건으로 spawn 한 항목**이다(다른 모듈·다른 함수, 동일 클래스의 retreat 벡터). 제약: 실거래(mainnet) 완전 차단 불가침, testnet/binance_virtual·paper 전용. **수정 범위 = action_executor.py 단일 파일**(binance_virtual.py 미수정 — 동시 세션 편집 중).
 
 ## 핵심 결론
 
@@ -23,7 +23,7 @@ ADD_PARTIAL 의 pre-call no-retreat 검사(`action_executor.py` add-on `sl_retre
 - monitor SL 변이 4경로 중 breakeven/chandelier/pre_tp 는 보호방향 ratchet only. `promote_to_swing`(`style_manager.py:124`)만 SL 확대(scalp→swing) — 프로젝트가 P0 위반으로 간주(PHASE_STATUS 2026-05-26). 가드는 확대값을 보존하지 않고 add-on 타이트 SL 로 덮어 P0 정책과 정합(Codex 축 C PASS).
 - TIGHTEN_SL(`action_executor.py:359`)은 검사(346-355)-write(359) 사이 broker 호출 없음 → 동일 REST TOCTOU 부재(Codex 축 F PASS).
 
-## 변경 (`engine/ai_native/action_executor.py` 단일 파일)
+## 변경 (`engine/learn/ai_native/action_executor.py` 단일 파일)
 
 ### 신규 헬퍼/플래그
 - `is_addon_sl_writeback_guard_enabled()` — env `CRYPTO_ADDON_SL_WRITEBACK_GUARD_ENABLED`, default ON. IMP-PWBG 의 `CRYPTO_PROTECTIVE_WRITEBACK_GUARD_ENABLED`(다른 모듈·다른 함수)와 분리 — 효과분리/롤백(단일 IMP=단일 플래그).

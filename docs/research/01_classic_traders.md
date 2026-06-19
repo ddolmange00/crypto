@@ -120,7 +120,7 @@
 | 11 | **OpeningRangeBreakoutEngine** | KST 09:00 / UTC 00:00 / 미장 22:30 KST 등 핵심 세션 시작 후 첫 30분 high/low. 그 후 close가 OR 돌파 + 거래량 ≥ 직전 5봉 평균 ×1.5 | OR 반대편 | OR 폭 × 1 | OR 폭 × 2 | X | 신규 (VWAPReclaim과 다름. VWAP은 누적가격, ORB는 세션 초기 범위) | **P1** |
 | 12 | **ThreeBarReversalEngine** | 봉1 추세 / 봉2 반대 강한 봉 / 봉3 종가가 봉1·봉2 극단 돌파 (반대 방향) | 봉2 반대극단 | 1R | 2R | X | 신규 (MomentumBurst는 MACD+Stoch, 이것은 순수 캔들 3봉 패턴) | P2 |
 
-> 봇 정책 부합 검증: 모든 후보가 (a) 외부 데이터 의존 X (모두 가격/거래량만) (b) 15m/1h/4h/1d 적용 가능 (c) paper/binance_virtual 호환 (d) `engine/signal/` 하위에 단일 모듈로 구현 가능.
+> 봇 정책 부합 검증: 모든 후보가 (a) 외부 데이터 의존 X (모두 가격/거래량만) (b) 15m/1h/4h/1d 적용 가능 (c) paper/binance_virtual 호환 (d) `engine/decide/signal/` 하위에 단일 모듈로 구현 가능.
 
 ---
 
@@ -139,7 +139,7 @@
 
 **선정 사유**
 - 신규 진입 패턴이 아닌 **기존 11개 엔진 위에 얹는 wrapper**. 각 엔진의 첫 시그널이 실패한 직후 동일 방향 2차 시그널 발생 시 진입 → 통계적으로 2차 진입 승률이 1차보다 높음(Al Brooks).
-- 구현 부담 적음 (`engine/signal/_base.py`에 last_signal_failed 플래그 + 10봉 윈도우 추적 로직 추가).
+- 구현 부담 적음 (`engine/decide/signal/_base.py`에 last_signal_failed 플래그 + 10봉 윈도우 추적 로직 추가).
 - 모든 엔진의 승률을 평균적으로 끌어올리는 효과 → ROI 대비 코드량 최소.
 - Mark Douglas의 "메커닉 시스템 + 표본의 확률" 철학과 부합 (단일 진입 의존 X, 2회 룰).
 
@@ -184,7 +184,7 @@
 
 ## 5. 다음 단계 권고
 
-1. **WyckoffSpringEngine / WyckoffUTADEngine** 우선 구현 → `engine/signal/wyckoff_spring.py`, `engine/signal/wyckoff_utad.py`.
-2. **AlBrooksSecondEntryEngine** 은 `engine/signal/_meta_second_entry.py` 로 별도 모듈, 기존 엔진의 시그널을 감시하는 래퍼 구조.
-3. **TDSequential13Engine** 은 `engine/signal/td_sequential.py` — Buy/Sell Countdown 별도 함수.
+1. **WyckoffSpringEngine / WyckoffUTADEngine** 우선 구현 → `engine/decide/signal/wyckoff_spring.py`, `engine/decide/signal/wyckoff_utad.py`.
+2. **AlBrooksSecondEntryEngine** 은 `engine/decide/signal/_meta_second_entry.py` 로 별도 모듈, 기존 엔진의 시그널을 감시하는 래퍼 구조.
+3. **TDSequential13Engine** 은 `engine/decide/signal/td_sequential.py` — Buy/Sell Countdown 별도 함수.
 4. 각 엔진은 paper 모드 1주 격리 운영 → 표본 ≥ 30 확보 후 binance_virtual 승급 (Mark Douglas의 mechanical edge 원칙 적용).

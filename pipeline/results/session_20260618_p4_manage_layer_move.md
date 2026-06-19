@@ -3,12 +3,12 @@
 ## Scope
 
 - Source authority: `docs/architecture/ARCHITECTURE_MAP_2026-06-17.md` P4.
-- Goal: create `engine/manage/` and move the Manage-owned bundle out of `engine/execution/` while preserving legacy imports and runtime behavior.
+- Goal: create `engine/manage/manage/` and move the Manage-owned bundle out of `engine/execute/execution/` while preserving legacy imports and runtime behavior.
 - Safety boundary: no `.env` changes, no broker route changes, no Binance mainnet enablement, no kill-switch/risk-gate bypass.
 
 ## Applied
 
-- Added `engine/manage/` as the owner package for:
+- Added `engine/manage/manage/` as the owner package for:
   - `position_monitor`
   - `style_manager`
   - `persona_classifier`
@@ -26,22 +26,22 @@
   - `adaptive_time_stop`
   - `stop_tighten_guard`
   - `reverse_exit`
-- Replaced the corresponding `engine/execution/*` modules with legacy import wrappers that alias to `engine.manage.*` in `sys.modules`.
-- Moved production imports for the P4 targets to `engine.manage.*` in `bot.py`, `main.py`, `engine/ai_native/*`, `engine/backtest/simulator.py`, `engine/notify/telegram.py`, and `scripts/trail_defer_backtest.py`.
-- Updated internal Manage peer imports so `engine/manage/*` does not depend on legacy `engine.execution.<P4 target>` wrappers.
+- Replaced the corresponding `engine/execute/execution/*` modules with legacy import wrappers that alias to `engine.manage.manage.*` in `sys.modules`.
+- Moved production imports for the P4 targets to `engine.manage.manage.*` in `bot.py`, `main.py`, `engine/learn/ai_native/*`, `engine/infra/backtest/simulator.py`, `engine/infra/notify/telegram.py`, and `scripts/trail_defer_backtest.py`.
+- Updated internal Manage peer imports so `engine/manage/manage/*` does not depend on legacy `engine.execute.execution.<P4 target>` wrappers.
 - Added `tests/test_p4_manage_contract.py` to pin:
   - legacy execution import identity
   - representative export parity
   - production caller import direction
   - Manage package not importing legacy wrappers
-- Updated `tests/test_exit_reason_taxonomy_pin.py` so the exit-reason source pin follows the new owner path: `engine/manage/position_monitor.py`.
+- Updated `tests/test_exit_reason_taxonomy_pin.py` so the exit-reason source pin follows the new owner path: `engine/manage/manage/position_monitor.py`.
 - Updated `docs/architecture/ARCHITECTURE_MAP_2026-06-17.md` to mark P4 complete and set P5 as next.
 
 ## Evidence
 
 - RED first:
-  - `python3 -m pytest tests/test_p4_manage_contract.py -q` failed before `engine/manage` existed.
-  - After adding `reverse_exit` to the P4 target list, the P4 contract failed until `engine/manage/reverse_exit.py`, the wrapper, and production import were aligned.
+  - `python3 -m pytest tests/test_p4_manage_contract.py -q` failed before `engine/manage/manage` existed.
+  - After adding `reverse_exit` to the P4 target list, the P4 contract failed until `engine/manage/manage/reverse_exit.py`, the wrapper, and production import were aligned.
 - Targeted GREEN:
   - `python3 -m pytest tests/test_p4_manage_contract.py tests/test_imp069_reverse_exit.py -q` passed.
   - Full related Manage/exit suite passed:
@@ -52,7 +52,7 @@
 - Static/import checks:
   - `python3 -m py_compile ...` passed for all P4 Manage modules, legacy wrappers, and changed tests.
   - `python3 scripts/safety_invariant_check.py --paths ...` passed with `safety invariant check: PASS`.
-  - `rg` found no production imports of the moved P4 modules through `engine.execution.<target>` outside legacy wrappers/tests.
+  - `rg` found no production imports of the moved P4 modules through `engine.execute.execution.<target>` outside legacy wrappers/tests.
 
 ## Codex Review
 
@@ -71,15 +71,15 @@
 ## Safety Notes
 
 - Reverse-exit remains advisory; `bot.py` submits its close through `submit_order_with_risk_gate` with `reduce_only=True`.
-- `engine/manage/position_monitor.py` still uses `submit_order_with_risk_gate` and `should_block_exit`; the move did not create a direct broker submission path.
-- `engine/manage/*` may still import execution infrastructure such as `base`, `risk_submit`, `r_multiples`, `exit_profile`, maker lifecycle, and price metrics. Those are not P4 legacy wrappers and remain the current execution/runtime boundary.
+- `engine/manage/manage/position_monitor.py` still uses `submit_order_with_risk_gate` and `should_block_exit`; the move did not create a direct broker submission path.
+- `engine/manage/manage/*` may still import execution infrastructure such as `base`, `risk_submit`, `r_multiples`, `exit_profile`, maker lifecycle, and price metrics. Those are not P4 legacy wrappers and remain the current execution/runtime boundary.
 - The worktree was already dirty before P4. This session did not revert unrelated files.
 
 ## Rollback
 
-- Revert the P4 diff: remove `engine/manage/`, restore the moved `engine/execution/*` module bodies, and restore production imports to `engine.execution.*`.
+- Revert the P4 diff: remove `engine/manage/manage/`, restore the moved `engine/execute/execution/*` module bodies, and restore production imports to `engine.execute.execution.*`.
 - No `.env` rollback is required because P4 did not change runtime configuration.
 
 ## Next
 
-- P5: move `scenario_queue.py` and `scenario_fire.py` into `engine/scenario/` with RED parity tests, legacy wrappers, full regression, safety invariant check, and Codex/deep-review because the path is execution-adjacent.
+- P5: move `scenario_queue.py` and `scenario_fire.py` into `engine/decide/scenario/` with RED parity tests, legacy wrappers, full regression, safety invariant check, and Codex/deep-review because the path is execution-adjacent.

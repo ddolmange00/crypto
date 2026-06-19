@@ -10,8 +10,8 @@ logging.disable(logging.CRITICAL)
 os.chdir(str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from engine.backtest.simulator import BacktestSimulator, BacktestConfig
-from engine.backtest.metrics import compute_metrics
+from engine.infra.backtest.simulator import BacktestSimulator, BacktestConfig
+from engine.infra.backtest.metrics import compute_metrics
 
 ENGINES = {'ElliottWaveSignalEngine', 'MomentumBurstSignalEngine', 'BreakdownSignalEngine'}
 SYMBOL = 'BTCUSDT'

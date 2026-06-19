@@ -6,10 +6,10 @@ Finish the remaining Phase 4 enriched historical validation path for `CrowdedSqu
 2. Files inspected:
 - `pipeline/improvements/PHASE_STATUS.md`
 - `pipeline/improvements/ALGORITHM_CANDIDATES.md`
-- `engine/backtest/data_loader.py`
-- `engine/backtest/simulator.py`
-- `engine/scanner/binance_live_client.py`
-- `engine/signal/crowded_squeeze_signal.py`
+- `engine/infra/backtest/data_loader.py`
+- `engine/infra/backtest/simulator.py`
+- `engine/observe/scanner/binance_live_client.py`
+- `engine/decide/signal/crowded_squeeze_signal.py`
 - `scripts/algorithm_candidate_lab.py`
 - `scripts/nightly_backtest.py`
 - `backtest.py`
@@ -20,8 +20,8 @@ Finish the remaining Phase 4 enriched historical validation path for `CrowdedSqu
 - Official Binance USD-M docs for `openInterestHist`, `globalLongShortAccountRatio`, and `fundingRate`.
 
 3. Files changed:
-- `engine/backtest/enriched_data_loader.py`
-- `engine/backtest/simulator.py`
+- `engine/infra/backtest/enriched_data_loader.py`
+- `engine/infra/backtest/simulator.py`
 - `backtest.py`
 - `scripts/collect_enriched_history.py`
 - `scripts/nightly_backtest.py`
@@ -51,14 +51,14 @@ Finish the remaining Phase 4 enriched historical validation path for `CrowdedSqu
 - `CrowdedSqueeze` remains default-off and is not promoted.
 
 5. Tests run:
-- `python3 -m py_compile engine/backtest/enriched_data_loader.py engine/backtest/simulator.py backtest.py scripts/nightly_backtest.py scripts/algorithm_candidate_lab.py scripts/collect_enriched_history.py tests/test_backtest_enriched_data_loader.py tests/test_backtest_enriched_snapshot.py tests/test_algorithm_candidate_lab.py tests/test_nightly_backtest.py tests/test_crowded_squeeze_signal.py`
+- `python3 -m py_compile engine/infra/backtest/enriched_data_loader.py engine/infra/backtest/simulator.py backtest.py scripts/nightly_backtest.py scripts/algorithm_candidate_lab.py scripts/collect_enriched_history.py tests/test_backtest_enriched_data_loader.py tests/test_backtest_enriched_snapshot.py tests/test_algorithm_candidate_lab.py tests/test_nightly_backtest.py tests/test_crowded_squeeze_signal.py`
 - `python3 -m pytest tests/test_backtest_enriched_data_loader.py tests/test_backtest_enriched_snapshot.py tests/test_algorithm_candidate_lab.py tests/test_nightly_backtest.py tests/test_crowded_squeeze_signal.py -q`
 - `python3 scripts/collect_enriched_history.py --symbol BTCUSDT --period 15m --days 29 --json`
 - `python3 scripts/collect_enriched_history.py --symbol ETHUSDT --period 15m --days 29 --json`
 - `python3 scripts/algorithm_candidate_lab.py --candidate crowded_squeeze --symbols BTCUSDT --timeframes 15m --years 1 --json`
 - `python3 scripts/algorithm_candidate_lab.py --candidate crowded_squeeze --symbols ETHUSDT --timeframes 15m --years 1 --json`
 - `python3 -m pytest tests/test_backtest_enriched_data_loader.py tests/test_backtest_enriched_snapshot.py tests/test_algorithm_candidate_lab.py tests/test_nightly_backtest.py tests/test_crowded_squeeze_signal.py tests/test_backtest_alt_gate_integration.py -q`
-- `python3 scripts/safety_invariant_check.py --paths engine/backtest/enriched_data_loader.py engine/backtest/simulator.py backtest.py scripts/nightly_backtest.py scripts/algorithm_candidate_lab.py scripts/collect_enriched_history.py tests/test_backtest_enriched_data_loader.py tests/test_backtest_enriched_snapshot.py tests/test_algorithm_candidate_lab.py tests/test_nightly_backtest.py tests/test_crowded_squeeze_signal.py`
+- `python3 scripts/safety_invariant_check.py --paths engine/infra/backtest/enriched_data_loader.py engine/infra/backtest/simulator.py backtest.py scripts/nightly_backtest.py scripts/algorithm_candidate_lab.py scripts/collect_enriched_history.py tests/test_backtest_enriched_data_loader.py tests/test_backtest_enriched_snapshot.py tests/test_algorithm_candidate_lab.py tests/test_nightly_backtest.py tests/test_crowded_squeeze_signal.py`
 
 6. Exact test results:
 - `py_compile`: PASS

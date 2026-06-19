@@ -84,7 +84,7 @@ def _peak_r_by_decision(path: Path):
 
 def _netr_by_decision(venue: str):
     try:
-        from engine.review.position_reconstructor import build_learning_positions
+        from engine.learn.review.position_reconstructor import build_learning_positions
     except ImportError:
         return {}
     if not TRADE_LOG.exists():

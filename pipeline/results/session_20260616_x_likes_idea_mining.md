@@ -19,8 +19,8 @@
 - `aibrain/knowledge/_material_template.md`: aibrain material 기록 형식 확인.
 - `aibrain/knowledge/materials/MAT-0001_github_crypto_repos_2026-06-14.md`: TradingAgents/conviction 관련 기존 자료와 중복 확인.
 - `aibrain/research/github_2026-06-14/09_rl_ml_trading.md`: Bull/Bear debate와 local gap 근거 확인.
-- `engine/signal/thesis_builder.py`: 현재 ThesisBuilder 계약과 disqualifier 구조 확인.
-- `engine/signal/thesis_type.py`: thesis_type 축과 breakout/range/reversal 분류 확인.
+- `engine/decide/signal/thesis_builder.py`: 현재 ThesisBuilder 계약과 disqualifier 구조 확인.
+- `engine/decide/signal/thesis_type.py`: thesis_type 축과 breakout/range/reversal 분류 확인.
 
 ## Changed files
 

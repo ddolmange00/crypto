@@ -7,7 +7,7 @@ from typing import Tuple
 
 import pytest
 
-from engine.execution.persona_classifier import (
+from engine.execute.execution.persona_classifier import (
     PERSONA_COUNTER_SCALP,
     PERSONA_SCALP_BURST,
     PERSONA_SCALP_REVERT,
@@ -16,7 +16,7 @@ from engine.execution.persona_classifier import (
     classify_persona,
     derive_levels,
 )
-from engine.signal.trend_pullback import TradeSignal
+from engine.decide.signal.trend_pullback import TradeSignal
 
 
 @dataclass

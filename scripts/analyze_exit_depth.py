@@ -33,7 +33,7 @@ ENTRY_DECISIONS = ROOT / "data" / "entry_decisions.jsonl"
 def _is_mr(engine: str) -> bool:
     """MR/역추세/초단타(=TP@구조 처방 대상) 여부 — exit_profile SSOT 재사용."""
     try:
-        from engine.execution.exit_profile import is_tp_extend_denied
+        from engine.execute.execution.exit_profile import is_tp_extend_denied
         return bool(is_tp_extend_denied(engine))
     except Exception:  # noqa: BLE001
         return False
@@ -62,14 +62,14 @@ def _load(path: Path):
 
 def _netr_by_decision(venue: str):
     try:
-        from engine.review.position_reconstructor import build_learning_positions
+        from engine.learn.review.position_reconstructor import build_learning_positions
     except ImportError:
         return {}
     tl = ROOT / "data" / "trade_log.json"
     if not tl.exists():
         return {}
     try:
-        from engine.review.trade_log_reader import load_raw_trades
+        from engine.learn.review.trade_log_reader import load_raw_trades
         raw = load_raw_trades(tl)
         trades = raw if isinstance(raw, list) else raw.get("trades", [])
     except (OSError, json.JSONDecodeError):

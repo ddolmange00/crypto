@@ -1,4 +1,4 @@
-"""engine/ws/event_dispatcher.py 단위 테스트.
+"""engine/infra/ws/event_dispatcher.py 단위 테스트.
 
 asyncio.Queue 백프레셔 + tier 분류 + handler 라우팅 + drop policy 검증.
 pytest-asyncio 미설치 → asyncio.run() 래퍼 패턴.
@@ -10,8 +10,8 @@ import asyncio
 
 import pytest
 
-from engine.ws.binance_ws_client import StreamEvent, StreamType
-from engine.ws.event_dispatcher import (
+from engine.infra.ws.binance_ws_client import StreamEvent, StreamType
+from engine.infra.ws.event_dispatcher import (
     DispatchedEvent,
     DropPolicy,
     EventDispatcher,

@@ -12,9 +12,9 @@
 - `scripts/safety_invariant_check.py`
 - `scripts/activation_readiness.py`
 - `bot.py`
-- `engine/ops/crypto_engine_taxonomy.py`
-- `engine/ops/crypto_dashboard_state.py`
-- `engine/review/epoch_metrics.py`
+- `engine/infra/ops/crypto_engine_taxonomy.py`
+- `engine/infra/ops/crypto_dashboard_state.py`
+- `engine/learn/review/epoch_metrics.py`
 - `tests/test_b1_b2_b3_runtime_registration.py`
 - `tests/test_epoch_metrics.py`
 - `tests/test_crypto_dashboard_state.py`
@@ -25,13 +25,13 @@
 - `.env` contains 170 `CRYPTO_*` keys.
 - Runtime source contains 801 literal `CRYPTO_*` keys.
 - `python3 scripts/safety_invariant_check.py --json` returned `[]`; no orphan `.env` `CRYPTO_*` key was found in the inspected runtime scope.
-- Largest Python files in this pass: `bot.py` 5740 lines, `engine/ops/crypto_dashboard_state.py` 3272, `engine/execution/binance_virtual.py` 2744, `engine/execution/executor.py` 1956, `engine/execution/position_monitor.py` 1743, `engine/review/trade_logger.py` 1432.
+- Largest Python files in this pass: `bot.py` 5740 lines, `engine/infra/ops/crypto_dashboard_state.py` 3272, `engine/execute/execution/binance_virtual.py` 2744, `engine/execute/execution/executor.py` 1956, `engine/execute/execution/position_monitor.py` 1743, `engine/learn/review/trade_logger.py` 1432.
 - Deletion candidates identified but not deleted: `.env.bak.newskey.20260603_2211`, `.env.bak.20260524_1917`, `.env.bak.2026-05-23`, `docs/.DS_Store`, `docs/architecture/.DS_Store`.
 
 ## Changed files
 
-- `engine/ops/crypto_engine_taxonomy.py`: expanded optional engine taxonomy so newer runtime optional engines, MTF engine, LSR pocket, crowd/options/CVD engines, and chart-pattern flags are represented in the same registry.
-- `engine/ops/crypto_dashboard_state.py`: removed hardcoded extra optional-engine flags from epoch classification; it now consumes `_CRYPTO_OPTIONAL_ENGINE_FLAGS` as the SSOT.
+- `engine/infra/ops/crypto_engine_taxonomy.py`: expanded optional engine taxonomy so newer runtime optional engines, MTF engine, LSR pocket, crowd/options/CVD engines, and chart-pattern flags are represented in the same registry.
+- `engine/infra/ops/crypto_dashboard_state.py`: removed hardcoded extra optional-engine flags from epoch classification; it now consumes `_CRYPTO_OPTIONAL_ENGINE_FLAGS` as the SSOT.
 - `tests/test_b1_b2_b3_runtime_registration.py`: added coverage proving taxonomy includes current runtime optional flags.
 - `tests/test_epoch_metrics.py`: changed separable optional-engine flag test to consume taxonomy instead of a stale hardcoded tuple.
 - `docs/superpowers/plans/2026-06-16-system-cleanup.md`: added the continuing cleanup plan.
@@ -94,4 +94,4 @@ No order path, broker path, risk gate, `.env` value, or runtime process was chan
 
 ## Rollback
 
-Revert the diff in `engine/ops/crypto_engine_taxonomy.py`, `engine/ops/crypto_dashboard_state.py`, `tests/test_b1_b2_b3_runtime_registration.py`, `tests/test_epoch_metrics.py`, and remove the new cleanup plan/result files. Runtime trading behavior is unchanged.
+Revert the diff in `engine/infra/ops/crypto_engine_taxonomy.py`, `engine/infra/ops/crypto_dashboard_state.py`, `tests/test_b1_b2_b3_runtime_registration.py`, `tests/test_epoch_metrics.py`, and remove the new cleanup plan/result files. Runtime trading behavior is unchanged.

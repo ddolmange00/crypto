@@ -15,7 +15,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-from engine.review.critical_data_backup import PROJECT_ROOT, extract_to_directory, validate_backup_archive
+from engine.learn.review.critical_data_backup import PROJECT_ROOT, extract_to_directory, validate_backup_archive
 
 
 def main() -> int:

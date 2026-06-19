@@ -12,7 +12,7 @@ import json
 from dataclasses import dataclass
 from decimal import Decimal
 
-from engine.execution.maker_order_registry import (
+from engine.execute.execution.maker_order_registry import (
     INTENT_LADDER_LEG2,
     MakerOrderRecord,
     MakerWorkingOrderRegistry,
@@ -20,9 +20,9 @@ from engine.execution.maker_order_registry import (
     STATUS_WORKING,
     TERMINAL_STATUSES,
 )
-from engine.execution.order_query import OrderQueryResult
-from engine.execution.pending_maker_lifecycle import run_pending_maker_fill_pass
-from engine.review.trade_logger import TradeLogger
+from engine.execute.execution.order_query import OrderQueryResult
+from engine.execute.execution.pending_maker_lifecycle import run_pending_maker_fill_pass
+from engine.learn.review.trade_logger import TradeLogger
 
 
 @dataclass
@@ -166,9 +166,9 @@ def test_pass_terminal_query_but_not_absorbed_not_pruned(tmp_path):
 def test_pyramid_add_blocked_by_pending_leg2(monkeypatch):
     # IMP-284 Slice6: pending leg2(working maker) 존재 시 monitor 추매 fail-closed skip.
     import types
-    import engine.execution.position_monitor as pm
-    import engine.execution.pending_maker_lifecycle as pml
-    import engine.execution.maker_order_registry as mor
+    import engine.execute.execution.position_monitor as pm
+    import engine.execute.execution.pending_maker_lifecycle as pml
+    import engine.execute.execution.maker_order_registry as mor
 
     monkeypatch.setattr(pml, "is_pending_maker_lifecycle_enabled", lambda: True)
 

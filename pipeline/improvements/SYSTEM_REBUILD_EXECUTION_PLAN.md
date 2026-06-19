@@ -71,7 +71,7 @@ Manage    (동적 청산)
 | Structure (MSS 정렬·zone density) | **10%** | MSS layer / zone_map density |
 | Volatility (vol_state 적합) | **10%** | `vol_state` / ATR |
 
-> 가중치는 **코드 SSOT(`engine/analysis/entry_quality_score.py`)에 상수로 박제** — "EQS 80인데 왜 80?"이 항상 추적 가능해야 함. 현재는 RR 단독(M4 확인) → 이 5요소로 확장(Phase 3-3). 가중치 수치 자체는 cohort 검증 후 튜닝(직관 박제 금지, 0-A — 초기값은 대표님 제시값으로 시작).
+> 가중치는 **코드 SSOT(`engine/observe/analysis/entry_quality_score.py`)에 상수로 박제** — "EQS 80인데 왜 80?"이 항상 추적 가능해야 함. 현재는 RR 단독(M4 확인) → 이 5요소로 확장(Phase 3-3). 가중치 수치 자체는 cohort 검증 후 튜닝(직관 박제 금지, 0-A — 초기값은 대표님 제시값으로 시작).
 
 ---
 
@@ -106,7 +106,7 @@ RESTRUCTURE R0 채택. 이동/삭제 등가성 증명 기준선 없으면 "같�
 
 | 작업 | file:line | 처리 |
 |---|---|---|
-| 0-1 trading_style.py 삭제 | `engine/execution/trading_style.py:1-30` 전체 | 백업→제거. import 5곳(main.py:283·bot.py:3427·3744·scenario_queue.py:106) 동반 정리 |
+| 0-1 trading_style.py 삭제 | `engine/execute/execution/trading_style.py:1-30` 전체 | 백업→제거. import 5곳(main.py:283·bot.py:3427·3744·scenario_queue.py:106) 동반 정리 |
 | 0-2 scan 즉시진입 삭제 | `bot.py:3423-3497` (zone-skip 가드 + execute_signal 콜 + post-fill bookkeeping) | 삭제. zone bookkeeping은 fire_fn(`bot.py:1035-1048`)에 이미 복제됨 → 기능손실 0. 반환계약(`:3497` filled_summaries) 정리 |
 | 0-3 WS 즉시진입 삭제 | `bot.py:3743-3821` | 삭제(코드주석도 dead 인정 `:3752`). ⚠️ **갭 D2: WS 1m scalp는 zone enqueue 미배선 → 삭제 시 1m 진입 0건.** 재배선 설계 필요 |
 | 0-4 --once 즉시진입 삭제 | `main.py:282-291` | 삭제. ⚠️ **갭 D3: --once는 watcher 없음 → "enqueue만 하고 끝".** --once 의미 재정의 필요 |
@@ -135,7 +135,7 @@ RESTRUCTURE R0 채택. 이동/삭제 등가성 증명 기준선 없으면 "같�
 
 ### Phase 1.5 — ThesisBuilder (Observe → Thesis → Order) ⭐ 대표님 보완 #1 (최우선)
 **ADA 사고의 직접 해법.** 주문 직전에 모든 인식을 구조화된 Thesis 로 합성하고, 주문은 유효 Thesis 없이는 못 나간다.
-- **신설 `engine/signal/thesis_builder.py`** — 입력: scenario rec(zone 좌표·A/B/C) + observe 신호(regime_verdict·btc_thesis_aligned·approach_character·EQS·liquidity·MSS). 출력: §1.5 Thesis 계약 객체.
+- **신설 `engine/decide/signal/thesis_builder.py`** — 입력: scenario rec(zone 좌표·A/B/C) + observe 신호(regime_verdict·btc_thesis_aligned·approach_character·EQS·liquidity·MSS). 출력: §1.5 Thesis 계약 객체.
   - `thesis[]` = 통과한 근거(구조 사실), `disqualifiers[]` = regime_verdict=block · thesis_aligned=False · BTC 역행 · conviction/eqs 미달 등 "막아야 할 이유".
 - **Order 강제 배선:** `scenario_fire.build_scenario_signal`(현재 좌표만으로 signal 생성, `scenario_fire.py:22`) → ThesisBuilder 경유로 교체. `disqualifiers` 비고 임계 통과 시에만 TradeSignal 반환, 아니면 None(발사 안 함) + 사유 journal.
 - 1-3(생각게이트)·1-4(방향일관성 = D6 resolver)·1-2(원엔진 polarity)가 여기로 수렴 = 단일 진실의 "진입 두뇌".
@@ -149,7 +149,7 @@ RESTRUCTURE R0 채택. 이동/삭제 등가성 증명 기준선 없으면 "같�
 - **검증:** 발사 1건이 대시보드 Thesis ↔ trade_log 와 decision_id 로 1:1 일치하는지 라이브 확인.
 
 ### Phase 2 — 진입 모듈 분해 (검수 단위) — 매핑 M3 + RESTRUCTURE R2-B
-`executor._execute_signal_locked`(1,354줄) + bot.py pre-executor 게이트 → `engine/execution/entry/` 6모듈:
+`executor._execute_signal_locked`(1,354줄) + bot.py pre-executor 게이트 → `engine/execute/execution/entry/` 6모듈:
 1. `quality_gates.py` — vol_of_vol/regime/reversal/SR/setup/grade + (bot)cross_engine/alt/micro/adx/news/confirm. **gate_score 누산 순서 보존**.
 2. `guards.py` — duplicate/maker (`executor.py:1524`).
 3. `seq_gate.py` — SEQ + gate_policy 3단(fee_edge/alt).
@@ -157,7 +157,7 @@ RESTRUCTURE R0 채택. 이동/삭제 등가성 증명 기준선 없으면 "같�
 5. `sizing.py` — 8-factor combined_mult + clamp + qty + cap(`sizing_caps.py` 단일화). `sm<=0`=의도된 no-size(0→1.0 금지).
 6. `submit.py` — OrderRequest→`risk_engine.evaluate_order`→`broker.submit_order`→기록→leg2/shadow + post-fill bookkeeping 단일화(scan/WS/fire 3중복 제거).
 - **EngineRegistry SSOT** — 엔진 plug-in 등록·호출(블루프린트). 5경로 게이트 통일(§4 비대칭 해소).
-- **검수 매핑:** "진입 검수" = `engine/execution/entry/` + `risk_engine.py`만 읽으면 닫힘.
+- **검수 매핑:** "진입 검수" = `engine/execute/execution/entry/` + `risk_engine.py`만 읽으면 닫힘.
 - **불변:** 행동 무변경 리팩터(이동+위임), 단계마다 회귀 PASS + `/codex-review`. 공유 lock(`_entry_lock_for`)은 orchestrator 단일 보유.
 
 ### Phase 3 — 차트패턴 조사 + 다중 TF + S/R RR (방식의 진입 두뇌) — 매핑 M4
@@ -165,7 +165,7 @@ RESTRUCTURE R0 채택. 이동/삭제 등가성 증명 기준선 없으면 "같�
 - **3-2 미구현 패턴 보강 조사**: pennant·triple top/bottom·rounding bottom·diamond·broadening·하모닉(피보 인프라는 있음).
 - **3-3 S/R 기반 RR 게이트 명시 배선**: 단타 시그널이 진입 전 큰/단기 S/R로 RR 판단(EQS `entry_quality_score.py` + SEQ + zone_map). 블루프린트 EQS 단일게이트 통합.
 - **3-4 시그널×S/R 돌파판단**: 롱 시그널인데 위에 저항 → 돌파가능성 판단 후 진입 / 숏인데 아래 지지 → 동일 (블루프린트 §0.1 핵심 미충족점).
-- **3-5 MSS Layer (Market Structure Shift)** ⭐ 대표님 보완 #5 — 패턴보다 중요한 *구조전환*. LL·LH → HL·HH (하락구조→상승구조) 전환을 **독립 계층**으로 감지. 현재 `trend_reversal.py:188 _swing_structure_flip` 에 묻혀 있음(블루프린트 §0.2 #3 "PARTIAL → 독립 승격") → `engine/analysis/mss_layer.py` 로 승격, swing pivot(lookahead-safe `_find_pivots` 표준) 기반 구조 라벨 산출. ThesisBuilder 의 `thesis[]`/Structure(EQS 10%) 입력 + 대시보드 표시. 차트패턴(3-1)과 별개 계층.
+- **3-5 MSS Layer (Market Structure Shift)** ⭐ 대표님 보완 #5 — 패턴보다 중요한 *구조전환*. LL·LH → HL·HH (하락구조→상승구조) 전환을 **독립 계층**으로 감지. 현재 `trend_reversal.py:188 _swing_structure_flip` 에 묻혀 있음(블루프린트 §0.2 #3 "PARTIAL → 독립 승격") → `engine/observe/analysis/mss_layer.py` 로 승격, swing pivot(lookahead-safe `_find_pivots` 표준) 기반 구조 라벨 산출. ThesisBuilder 의 `thesis[]`/Structure(EQS 10%) 입력 + 대시보드 표시. 차트패턴(3-1)과 별개 계층.
 - **3-6 Scenario Outcome** ⭐ 대표님 보완 #2 — A/B/C 를 확률만이 아니라 *결과목표가*까지: `A_hold 74% → 2460` / `B_sweep 18% → 2410` / `C_break 8% → 2300`. `scenario_probabilities.py` + zone_map 의 다음 구조레벨로 각 분기 target 산출 → Thesis.scenario 필드(§1.5) + 대시보드("A HOLD 74% if true: 2460"). 시장구조를 설명하는 시나리오.
 - **검증:** observe 측정 → cohort n≥30 + `/codex-quant` 후 enforce. 패턴별 토글(B)로 정비. MSS/EQS 가중치는 cohort 후 튜닝.
 
@@ -196,7 +196,7 @@ RESTRUCTURE R0 채택. 이동/삭제 등가성 증명 기준선 없으면 "같�
 - **D3 → 해소: `--once` = 스캔→enqueue→1-pass scenario evaluate(이미 zone 내면 발사)→리포트.** 즉시진입 콜 제거, enqueue + 단일 evaluate_scenario_pass 로 zone 방식 일관. 진단용 1회 실행 의미 보존.
 - **D4 → 해소: leg2 carve-out(2-leg 평단 살림).** "저항 마지막구간 2차" = 대표님 비전 핵심. dup_guard 를 *같은 scenario_id 의 leg2(자기 포지션 추가)*만 carve-out(ladder leg2 패턴 미러, OrderRequest scenario_leg2 표식). ⚠️ 반대방향·타 scenario 신규는 절대 carve-out 안 함(tight). 단 leg2 falling-knife 문제는 1-1(구조SL 복원)+1-5(구조관리)로 동시 치료해야 안전. Phase 1-7.
 - **D5 → 해소: 13종 ON 유지(하류 Thesis/EQS/scenario 가 품질 게이트) + 패턴×TF net-R cohort 측정 → 패배 패턴만 개별 OFF.** 지금 끄지 않음(observe 측정 먼저). Phase 3-1.
-- **D6 → 해소: resolver 기본 = EV-first(데이터 근거), 순서 configurable + A/B 측정.** 순서: ① **Expected Value(eligibility_map net-R)** → ② Conviction → ③ Recent Cohort → ④ Priority(tiebreak). ⚠️ 대표님 제시는 conviction-first 였으나 conviction AUC 0.49(변별력 없음, project_conviction_uninformative 실증) 근거로 **EV-first 를 기본값 채택** — 원하시면 1줄로 conviction-first 전환 가능(env/상수). `engine/execution/direction_resolver.py` 신설, ThesisBuilder 호출. Phase 1-4/1.5.
+- **D6 → 해소: resolver 기본 = EV-first(데이터 근거), 순서 configurable + A/B 측정.** 순서: ① **Expected Value(eligibility_map net-R)** → ② Conviction → ③ Recent Cohort → ④ Priority(tiebreak). ⚠️ 대표님 제시는 conviction-first 였으나 conviction AUC 0.49(변별력 없음, project_conviction_uninformative 실증) 근거로 **EV-first 를 기본값 채택** — 원하시면 1줄로 conviction-first 전환 가능(env/상수). `engine/execute/execution/direction_resolver.py` 신설, ThesisBuilder 호출. Phase 1-4/1.5.
 
 > **루프 중 추가 아이디어(보완):** ⓐ ThesisBuilder 는 **fire 시점 재검증**(enqueue 후 240min TTL 동안 regime/BTC/구조 변하면 disqualifier 재평가 → 무효면 발사 보류) = 좌표 staleness(S2)+방향 flip(S1)+observe-게이트-미차단을 *한 곳에서* 동시 치료. ⓑ 대시보드 "왜 안 들어갔나" = disqualifier 사유 journal → 막힌 진입 가시화. ⓒ thesis_quality_score(EQS+confidence+n_bases) → Kelly 사이징 연결(증거품질→비중).
 
@@ -233,14 +233,14 @@ R0 안전망(pin/golden test)
 
 - **2026-06-14 섹터 1 — D1~D6 결정 해소** ✅ (§5 박제). 추가 아이디어 3개(fire-시점 재검증·disqualifier journal·thesis_quality_score).
 - **2026-06-14 섹터 2 — Phase 1-1 stop_floor zone carve-out** ✅ **완료**.
-  - 변경: `engine/risk/stop_floor.py` `apply_stop_floor()` 에 `sl_basis=="zone_scenario"` early-return 추가(모듈 레벨, structural_stop:1763 과 대칭). zone 진입은 구조 SL/TP 보존(노이즈 floor·TP 스케일 skip).
+  - 변경: `engine/risk/risk/stop_floor.py` `apply_stop_floor()` 에 `sl_basis=="zone_scenario"` early-return 추가(모듈 레벨, structural_stop:1763 과 대칭). zone 진입은 구조 SL/TP 보존(노이즈 floor·TP 스케일 skip).
   - 테스트: `tests/test_stop_floor.py` +2(ADA 재현 carve-out · 비-zone 대칭 회귀). 전체 회귀 **exit 0(실패/에러 0)**.
   - 검증: Codex xhigh→high 독립 안전감사 **S0/S1 잔존 0**. sl_basis 보존(reprice 미변경·structural skip)·무보호 아님·과대적용 없음·단일 호출부 확인.
   - **신규 후속 1-1b(Codex S2 격상):** `build_zone_scenario` 가 과도하게 tight 한 structural_sl(예 0.18%)을 *최소 거리 가드* 또는 *저품질 zone skip* 으로 처리해야 함(floor 우회 제거 후 노출). 감사 "enter2 micro-stop, 거리 cap 부재"와 동일 — 설계 fork(widen vs reject) 별도 섹터. 라이브 미반영이라 시급도 낮음.
 - **2026-06-14 섹터 3 — Phase 1-2 regime_side_gate 원엔진 polarity** ✅ **완료**.
   - 변경: ① `TradeSignal.source_engine` 필드 추가(trend_pullback.py, 기본 "") ② `scenario_fire` 가 원엔진을 source_engine 으로 전달(engine_name="ZoneScenario" 학습분리 유지) ③ `regime_side_gate` polarity 를 `source_engine or engine_name` 으로 판정 — 추세추종 원엔진의 *역추세* zone 진입이 이제 `side_permission_blocked`(이전 engine_name=ZoneScenario 우회 봉합). 정렬 zone 은 placeholder score(55) favorability 변환 skip(거짓차단 방지).
   - 반등보존: 반등/역추세 엔진(SupportDip 등)은 `_TREND_FOLLOWING` 밖 → zone 이어도 legacy=무차단(블루프린트 정합).
-  - 테스트: test_imp254 +4(counter 차단·정렬 distortion 회피·반등보존·비-zone 회귀), test_scenario_fire +1(source_engine 전파). 전체 회귀 **exit 0**(주석 regex 충돌 1건 자가발견·교정: `engine/signal` 주석의 `engine_name="..."` 리터럴이 _runtime_engine_names regex 에 매칭 → 주석 표현 수정).
+  - 테스트: test_imp254 +4(counter 차단·정렬 distortion 회피·반등보존·비-zone 회귀), test_scenario_fire +1(source_engine 전파). 전체 회귀 **exit 0**(주석 regex 충돌 1건 자가발견·교정: `engine/decide/signal` 주석의 `engine_name="..."` 리터럴이 _runtime_engine_names regex 에 매칭 → 주석 표현 수정).
   - 검증: Codex high 독립 안전감사 **S0/S1 잔존 0**. A~F 전부 의도대로 확인. S2 1건(zone record engine 필드 훼손 시 우회 — 엣지, defer)·S3 보강(test 추가 완료).
   - **defer (S2):** scenario record `engine` 필드 무결성(빈값 시 legacy 우회) — 정상 producer는 채우므로 엣지. zone record 무결성 가드와 함께 후속.
 - **2026-06-14 섹터 4 — Phase 1-1b zone 최소 SL 거리 가드** ✅ **완료**(codex 확인 deferred).
@@ -258,7 +258,7 @@ R0 안전망(pin/golden test)
 - **codex batch 대기:** Phase 1-1b/1-6 (+ ThesisBuilder 구현분) → **커밋·봇재시작 전** codex foreground(tight) 또는 /deep-review 일괄 확인(전부 미커밋·라이브 미반영이라 commit gate 로 충분, §2.5).
 - **2026-06-14 ThesisBuilder 설계 Workflow 완료**(5에이전트, tasks/wwrgxga16.output). 핵심: ADA 처방=decision-time 스칼라(_build_decision_context 30여개, 주문에 안 전달되던)를 rec 운반(그룹A)+fire 재계산(그룹B)으로 잇기. **이중평가 금지**: regime *방향* hard-block(그룹C)은 executor.execute_signal 이 이미 enforce → ThesisBuilder 판정 금지. disqualifier D1좌표/D2 EQS poor(RR<1 SEQ SSOT)/D3 regime_verdict=block(운반)/D4 elig=suppress(운반)/D6 approach panic(재계산)/D7 over_ext block(재계산). D5 conviction=OFF(AUC0.49 무변별). 임계 전부 기존 캘리브값. 단계 S1→S2(rec운반)→S3(fire veto 배선)→S4(D6 resolver, 후속).
 - **2026-06-14 섹터 7 — Phase 1.5 S1(thesis_builder.py 골격 + 그룹B disqualifier)** ✅ **완료**.
-  - 신설 `engine/signal/thesis_builder.py`(Thesis dataclass + build_thesis, 순수·LLM 0·**미배선=행동무변경**). 그룹B(snapshot 재계산: D2/D6/D7) 즉시동작, 그룹A(D3/D4 rec운반)는 rec.get default 로 S2 전 미발화.
+  - 신설 `engine/decide/signal/thesis_builder.py`(Thesis dataclass + build_thesis, 순수·LLM 0·**미배선=행동무변경**). 그룹B(snapshot 재계산: D2/D6/D7) 즉시동작, 그룹A(D3/D4 rec운반)는 rec.get default 로 S2 전 미발화.
   - 테스트 `tests/test_thesis_builder.py` 12개(disqualifier 전수 + 그룹C 미평가 + ADA 재현). 전체 회귀 **exit 0**.
 - **⚠️ 키스톤 열린결정(S3 enforce 배선 전 대표님 확인 — 안전 default 제시):** D-conf(confidence 절대veto?→**순위만** 권고)·D-d5(conviction veto?→**off**)·D-side(regime방향 그룹C executor 소유 확인)·D-ev(D6 EV-first lookahead→**forward-only**)·D-style(zone style 강제 scalp 60min→**Phase4 defer**).
 - **2026-06-14 섹터 8 — Phase 1.5 S2(rec 운반)** ✅ **완료**.
@@ -334,7 +334,7 @@ R0 안전망(pin/golden test)
 
 ### 섹터 17 — #2 Tradeability State 통합 ✅ (2026-06-14, observe)
 - 대표님 설계: Tradeability = 새 엔진 아니라 **흩어진 상위 차단기를 단일 상태값으로 모으기**. 실코드 확인: daily_bias STAND_DOWN·session entry_permission(ALLOWED/CAUTIOUS/BLOCKED)·event_hierarchy severity≥85·vol_state·kill_switch 가 *제각각* 차단 중.
-- 구현: `engine/analysis/tradeability.py` `compute_tradeability(...)` → **TradeabilityState{verdict(NORMAL/CAUTIOUS/STAND_DOWN)·score(0-100)·reasons}**. precedence STAND_DOWN>CAUTIOUS>NORMAL. verdict 범주=SSOT(session/bias/event_hierarchy.STAND_DOWN_SEVERITY=85/kill — 직관 아님), vol=보조 caution, score=verdict-capped liquidity rollup(표시용). 순수·fail-soft.
+- 구현: `engine/observe/analysis/tradeability.py` `compute_tradeability(...)` → **TradeabilityState{verdict(NORMAL/CAUTIOUS/STAND_DOWN)·score(0-100)·reasons}**. precedence STAND_DOWN>CAUTIOUS>NORMAL. verdict 범주=SSOT(session/bias/event_hierarchy.STAND_DOWN_SEVERITY=85/kill — 직관 아님), vol=보조 caution, score=verdict-capped liquidity rollup(표시용). 순수·fail-soft.
 - bot 배선: scan 세션 해소 직후 fail-soft observe 로그(`[tradeability] verdict score reasons`). **행동 무변경**(실제 차단은 기존 bias/session early-return·confluence·kill 이 수행 — 본 모듈 아무것도 안 막음). enforce(단일 canonical 상단게이트로 흩어진 차단 *대체*)는 별도 작업(codex_required gate_policy).
 - 검증: 회귀 5017(+12 tradeability 테스트). hard–soft–hard 의 상단 HARD 가시화 첫 조각.
 - ⚠️ 정직: v1 observe 는 게이트 *통과 후* 지점서 계산 → 로그 verdict 는 보통 NORMAL/CAUTIOUS(STAND_DOWN 은 이미 early-return). 통합 게이트화(컴퓨트를 게이트 앞으로 이동, 흩어진 return 대체) = enforce 작업.
@@ -342,7 +342,7 @@ R0 안전망(pin/golden test)
 ---
 
 ### 섹터 18 — #3a Position Thesis(Layer B) 무효화 감지 ✅ (2026-06-14, /loop)
-- 대표님 Layer A/B 분리(Entry vs Position Thesis) 구현 시작. `engine/analysis/position_thesis.py`
+- 대표님 Layer A/B 분리(Entry vs Position Thesis) 구현 시작. `engine/observe/analysis/position_thesis.py`
   `check_position_thesis(side, snapshot)` → `{invalidated, reasons, mss_4h}`. **구조 무효화만**(allowed list):
   long=4H bearish_flip·short=4H bullish_flip(detect_structure_shift SSOT). noise(RSI/MACD/5m/vol) 금지(조기컷 회피).
 - fresh-recompute(D3 철학, stale 저장 X). 순수·fail-soft. 6 테스트 + 회귀 5023.
@@ -356,7 +356,7 @@ R0 안전망(pin/golden test)
 - **다음 #4:** Feature Registry/IC 측정 analyzer(read-only, 봇 무변경). #3c Thesis-Exit *enforce* 는 would_thesis_exit cohort(net-R·조기컷 여부)+codex 후.
 
 ### 섹터 20 — #4 Feature Registry / IC 측정 ✅ (2026-06-14, /loop, read-only)
-- `engine/review/feature_ic.py`(순수 Spearman IC + categorical net-R spread, 8 테스트) + `scripts/feature_ic_registry.py`(net-R SSOT[build_learning_positions] × entry_decisions join, 전 feature 통합 IC 랭킹). 원칙 2(Feature→IC→Score) 토대. 회귀 5034.
+- `engine/learn/review/feature_ic.py`(순수 Spearman IC + categorical net-R spread, 8 테스트) + `scripts/feature_ic_registry.py`(net-R SSOT[build_learning_positions] × entry_decisions join, 전 feature 통합 IC 랭킹). 원칙 2(Feature→IC→Score) 토대. 회귀 5034.
 - **실데이터 발견(n=132 paper, in-sample 잠정):** ⚠️eqs_rr IC=−0.35(n18 thin, 역방향 → EQS RR 40% 가중 재고 신호) · conviction IC=+0.07 DROP(AUC0.49 재확인) · atr_pct_15m IC=+0.24(유일 견고 양+) · chosen_engine spread+0.68·regime spread+0.47(최대 레버, up_chop−0.61/LSR fade−0.69 최악) · 전 net-R 음수(시스템 net-negative 확인).
 - **🚦 데이터 게이트:** #5 EQS·#6 EV·#7 Score·#3c enforce 는 IC/cohort 가 forward 검증돼야 — thin·in-sample 로 Score 박으면 PBO. **Score 계층 = 데이터 누적(수일) 대기.** 머신러리(Feature Registry·would_thesis_exit·thesis_veto cohort) 전부 배치 완료·수집 중.
 - **다음 안전 사터:** 대시보드 fire-thesis 노출(이 사건 발단 = 대시보드≠주문 봉합, layer 10·G6). 비데이터게이트·display.
@@ -368,7 +368,7 @@ R0 안전망(pin/golden test)
 ---
 
 ## 🏁 빌드 페이즈 종합 (2026-06-14 /loop, 섹터 16~21)
-**완료·검증(회귀 5035, 봇 LIVE):** #1 Worst-Pocket veto(키스톤, Codex REFUTE S0/S1=0) · #2 Tradeability 통합(observe) · #3a/#3b Position Thesis(Layer B) observe(Codex CONFIRM) · #4 Feature Registry/IC(실측: eqs_rr IC−0.35·conviction DROP·atr+0.24·engine/regime 최대레버·net-negative) · 대시보드 발단 봉합. TARGET_ARCHITECTURE.md=북극성 SSOT.
+**완료·검증(회귀 5035, 봇 LIVE):** #1 Worst-Pocket veto(키스톤, Codex REFUTE S0/S1=0) · #2 Tradeability 통합(observe) · #3a/#3b Position Thesis(Layer B) observe(Codex CONFIRM) · #4 Feature Registry/IC(실측: eqs_rr IC−0.35·conviction DROP·atr+0.24·engine/observe/regime 최대레버·net-negative) · 대시보드 발단 봉합. TARGET_ARCHITECTURE.md=북극성 SSOT.
 **🚦 데이터 게이트(수일 대기):** #5 EQS·#6 EV·#7 Score·#3c Thesis-Exit enforce = forward IC/cohort 검증 후(원칙 2, thin·in-sample 과적합 방지). 머신러리·cohort 수집기 전부 배치·가동 중.
 **잔존 안전 비데이터게이트(재개 시 후보):** Tradeability enforce(흩어진 차단→단일 canonical 상단게이트, gate_policy codex_required) · 대시보드 would_thesis_exit/thesis_veto 노출 · 통합 avoided-loss analyzer.
 **⚠️ 위생:** 봇이 uncommitted 코드로 LIVE. running≠disk≠git. **검증된 상태 커밋 권장(주인님 OK 대기).**

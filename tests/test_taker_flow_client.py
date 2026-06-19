@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
-from engine.scanner.taker_flow_client import TakerFlowClient
+from engine.observe.scanner.taker_flow_client import TakerFlowClient
 
 # kline row: [openTime, o,h,l,c, volume, closeTime, qVol, trades, takerBuyBase, takerBuyQuote, ignore]
 def _row(vol, taker_buy):

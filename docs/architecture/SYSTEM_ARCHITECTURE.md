@@ -88,7 +88,7 @@ flowchart TD
 - `config/settings.py`
   - `Settings` dataclass는 `paper` 값을 보존하지만, 런타임 entrypoint의 `load_settings()` 기본값은 `binance_virtual`
   - paper order log path 정의
-- `engine/execution/paper_broker.py`
+- `engine/execute/execution/paper_broker.py`
   - in-memory bidirectional paper broker (long/short)
   - 롱·숏 양방향 포지션 회계
   - fee/slippage 반영
@@ -110,7 +110,7 @@ flowchart TD
   - `BINANCE_VIRTUAL_MODE = "binance_virtual"`
   - `BINANCE_VIRTUAL_BASE_URL = "https://demo-fapi.binance.com"`
   - mainnet URL 차단
-- `engine/execution/binance_virtual.py`
+- `engine/execute/execution/binance_virtual.py`
   - Binance signed request
   - `POST /fapi/v1/marginType`
   - `POST /fapi/v1/leverage`
@@ -190,7 +190,7 @@ flowchart TD
 - 현재는 정적 scanner지만, 미래에는 Binance public futures data, 미국 지수, 경제 이벤트, 뉴스/소셜 이벤트 provider가 여기에 연결된다.
 
 파일:
-1. `engine/scanner/market_data.py`
+1. `engine/observe/scanner/market_data.py`
    - `Candle`
    - `MarketSnapshot`
    - `StaticMarketDataClient`
@@ -219,7 +219,7 @@ flowchart TD
 - 네트워크 오류는 snapshot 생성 실패와 구분해서 기록해야 한다.
 
 미래 추가 후보:
-1. `engine/scanner/binance_futures_data.py`
+1. `engine/observe/scanner/binance_futures_data.py`
    - klines
    - mark price
    - funding
@@ -228,19 +228,19 @@ flowchart TD
    - liquidation stream 또는 aggregate liquidation
    - orderbook snapshot
 
-2. `engine/scanner/us_market_data.py`
+2. `engine/observe/scanner/us_market_data.py`
    - Nasdaq/NDX 또는 QQQ
    - S&P500/SPX 또는 SPY
    - VIX
    - DXY 또는 dollar proxy
    - US10Y yield proxy
 
-3. `engine/scanner/event_data.py`
+3. `engine/observe/scanner/event_data.py`
    - CPI/FOMC/NFP/PPI calendar
    - major earnings calendar
    - speech calendar
 
-4. `engine/scanner/social_news_data.py`
+4. `engine/observe/scanner/social_news_data.py`
    - Trump/Musk/Fed/regulator headlines
    - market shock keywords
    - social sentiment
@@ -253,7 +253,7 @@ flowchart TD
 - signal engine은 가능하면 analysis 결과를 소비하고, 복잡한 macro/event 판단을 중복 구현하지 않는다.
 
 파일:
-1. `engine/analysis/technical.py`
+1. `engine/observe/analysis/technical.py`
    - dependency-free technical primitives
    - `sma`
    - `ema`
@@ -263,7 +263,7 @@ flowchart TD
    - `rolling_atr_pct`
    - `candle_values`
 
-2. `engine/analysis/multi_timeframe.py`
+2. `engine/observe/analysis/multi_timeframe.py`
    - `TimeframeReport`
    - `MultiTimeframeReport`
    - 15m/1h trend scoring
@@ -278,7 +278,7 @@ flowchart TD
      - 장기 강세 + 단기 조정이면 pullback 후보
      - 장기 약세면 long 회피
 
-3. `engine/analysis/volatility.py`
+3. `engine/observe/analysis/volatility.py`
    - `VolatilityReport`
    - ATR percentile 기반 volatility zone
    - zone:
@@ -290,7 +290,7 @@ flowchart TD
    - SL/TP multiplier 산출
    - crisis volatility entry block
 
-4. `engine/analysis/orderbook.py`
+4. `engine/observe/analysis/orderbook.py`
    - `OrderbookReport`
    - orderbook imbalance
    - weighted imbalance
@@ -305,7 +305,7 @@ flowchart TD
      - `sell`
      - `strong_sell`
 
-5. `engine/analysis/event_hierarchy.py`
+5. `engine/observe/analysis/event_hierarchy.py`
    - market-impact event severity table
    - event TTL policy
    - event key normalization
@@ -321,7 +321,7 @@ flowchart TD
      - `trump_tweet`: 30
      - `musk_tweet`: 30
 
-6. `engine/analysis/events.py`
+6. `engine/observe/analysis/events.py`
    - `EventRiskReport`
    - crypto-specific event risk scoring
    - funding spike
@@ -336,9 +336,9 @@ flowchart TD
      - `NORMAL`
      - `WATCH`
      - `BLOCK`
-   - `engine/analysis/event_hierarchy.py`의 severity를 사용해 FOMC급 이상 이벤트는 stand-down/block 후보로 취급한다.
+   - `engine/observe/analysis/event_hierarchy.py`의 severity를 사용해 FOMC급 이상 이벤트는 stand-down/block 후보로 취급한다.
 
-7. `engine/analysis/market_bias/`
+7. `engine/observe/analysis/market_bias/`
    - `MarketBiasReport`
    - component-based directional posture
    - 입력:
@@ -373,7 +373,7 @@ flowchart TD
      - `short_favored`면 long block
      - `stand_down`이면 양방향 block
 
-8. `engine/analysis/confluence.py`
+8. `engine/observe/analysis/confluence.py`
    - `CryptoAnalysisReport`
    - analysis 통합 판단
    - multi-timeframe, volatility, event risk, market bias, orderbook을 한 결과로 합친다.
@@ -387,7 +387,7 @@ flowchart TD
      - `AVOID`
    - 현재 `TrendPullbackSignalEngine`의 주요 gate로 사용된다.
 
-9. `engine/analysis/__init__.py`
+9. `engine/observe/analysis/__init__.py`
    - 외부 import entrypoint
    - 새 analysis module을 추가하면 여기도 갱신한다.
 
@@ -398,7 +398,7 @@ flowchart TD
 - signal은 주문이 아니다. signal은 risk engine과 execution을 통과해야만 주문이 된다.
 
 파일:
-1. `engine/signal/trend_pullback.py`
+1. `engine/decide/signal/trend_pullback.py`
    - `TradeSignal`
    - `TrendPullbackSignalEngine`
    - 현재 구현:
@@ -426,15 +426,15 @@ flowchart TD
 - 실제 exchange OCO/bracket order는 아직 없다.
 
 미래 추가 후보:
-1. `engine/signal/short_breakdown.py`
+1. `engine/decide/signal/short_breakdown.py`
    - short-favored macro regime에서만 활성화
    - bear trend + failed reclaim + orderbook sell pressure
 
-2. `engine/signal/event_reaction.py`
+2. `engine/decide/signal/event_reaction.py`
    - CPI/FOMC/earnings 결과 이후 방향성 확정 후 진입
    - 발표 직전 stand-down, 발표 후 impulse/fade 분기
 
-3. `engine/signal/range_breakout.py`
+3. `engine/decide/signal/range_breakout.py`
    - 미국 지수 동조 + BTC/ETH range breakout
 
 ## 4.5 Risk
@@ -444,7 +444,7 @@ flowchart TD
 - 모든 execution 전에 반드시 통과해야 한다.
 
 파일:
-1. `engine/risk/risk_engine.py`
+1. `engine/risk/risk/risk_engine.py`
    - `RiskContext`
    - `RiskDecision`
    - `RiskRejected`
@@ -463,7 +463,7 @@ flowchart TD
      - per-trade risk cap
      - reduce-only sell constraint
 
-2. `engine/risk/kill_switch.py`
+2. `engine/risk/risk/kill_switch.py`
    - manual/automatic kill switch state
    - `trip(reason)`
    - `reset()`
@@ -488,7 +488,7 @@ flowchart TD
 - execution coordinator는 risk를 우회하지 않는다.
 
 파일:
-1. `engine/execution/base.py`
+1. `engine/execute/execution/base.py`
    - shared models:
      - `OrderSide`
      - `OrderType`
@@ -504,7 +504,7 @@ flowchart TD
      - `PARTIALLY_FILLED`
      - `REJECTED`
 
-2. `engine/execution/executor.py`
+2. `engine/execute/execution/executor.py`
    - `ExecutionReport`
    - `Executor`
    - signal -> position size -> `OrderRequest`
@@ -517,13 +517,13 @@ flowchart TD
      - min(risk size, notional size)
      - quantity는 8자리 아래 방향 절삭
 
-3. `engine/execution/paper_broker.py`
+3. `engine/execute/execution/paper_broker.py`
    - local paper fill
    - fee/slippage
    - 롱·숏 양방향 accounting
    - JSONL paper order log
 
-4. `engine/execution/binance_virtual.py`
+4. `engine/execute/execution/binance_virtual.py`
    - Binance testnet signed client
    - margin type setup
    - leverage setup
@@ -532,7 +532,7 @@ flowchart TD
    - raw response logging
    - local position mirror
 
-5. `engine/execution/__init__.py`
+5. `engine/execute/execution/__init__.py`
    - execution package marker
 
 현재 한계:
@@ -542,18 +542,18 @@ flowchart TD
 - partial fill follow-up poller 없음
 
 미래 추가 후보:
-1. `engine/execution/binance_filters.py`
+1. `engine/execute/execution/binance_filters.py`
    - lot size
    - step size
    - min notional
    - tick size
 
-2. `engine/execution/bracket_orders.py`
+2. `engine/execute/execution/bracket_orders.py`
    - stop market
    - take profit market
    - reduce-only exits
 
-3. `engine/execution/fill_poller.py`
+3. `engine/execute/execution/fill_poller.py`
    - `NEW`/`PARTIALLY_FILLED` 추적
    - timeout cancel
    - stuck order handling
@@ -566,35 +566,35 @@ flowchart TD
 - 현재는 JSON-backed store 골격이며, 실행 루프와 완전 결합은 다음 단계에서 진행한다.
 
 파일:
-1. `engine/state/position_state.py`
+1. `engine/infra/state/position_state.py`
    - `PositionRecord`
    - `PositionStateStore`
    - active position, average entry, SL/TP, realized PnL, stop moved 여부 저장
 
-2. `engine/state/exposure_state.py`
+2. `engine/infra/state/exposure_state.py`
    - `ExposureRecord`
    - `ExposureStateStore`
    - symbol별 notional/risk exposure 저장
    - `total_notional()`
    - `total_risk()`
 
-3. `engine/state/cooldown_state.py`
+3. `engine/infra/state/cooldown_state.py`
    - `CooldownRecord`
    - `CooldownStateStore`
    - 연속 손실, 반복 rejection, revenge entry 방지용 cooldown 저장
 
-4. `engine/state/regime_state.py`
+4. `engine/infra/state/regime_state.py`
    - `RegimeRecord`
    - `RegimeStateStore`
    - 기본 minimum regime duration 15분 정책
    - market bias/regime이 몇 분 단위로 흔들리는 것을 방지
 
-5. `engine/state/session_state.py`
+5. `engine/infra/state/session_state.py`
    - `SessionRecord`
    - `SessionStateStore`
    - run id, mode, heartbeat 저장
 
-6. `engine/state/__init__.py`
+6. `engine/infra/state/__init__.py`
    - state package public exports
 
 저장 위치:
@@ -612,7 +612,7 @@ flowchart TD
 - 현재는 Telegram entry alert만 있다.
 
 파일:
-1. `engine/notify/telegram.py`
+1. `engine/infra/notify/telegram.py`
    - `TelegramNotifier`
    - `NotificationResult`
    - Telegram `sendMessage`
@@ -620,7 +620,7 @@ flowchart TD
    - credentials 없으면 no-op skip
    - HTTP/network/API 오류를 execution 실패로 전파하지 않음
 
-2. `engine/notify/__init__.py`
+2. `engine/infra/notify/__init__.py`
    - notification package entrypoint
 
 연결 위치:
@@ -687,7 +687,7 @@ flowchart TD
 - 외부 AI가 성능을 분석할 때 가장 먼저 봐야 할 기록이다.
 
 파일:
-1. `engine/review/trade_journal.py`
+1. `engine/learn/review/trade_journal.py`
    - JSONL journal
    - `append_event(event_type, payload)`
    - `read_events()`
@@ -720,18 +720,18 @@ flowchart TD
 - 실전과 백테스트 입력 구조가 갈라지면서 검증 신뢰도가 무너지는 것을 막는다.
 
 파일:
-1. `engine/backtest/replay.py`
+1. `engine/infra/backtest/replay.py`
    - `ReplayFrame`
    - `ReplayResult`
    - `SnapshotReplayRunner`
    - `MarketSnapshot`을 그대로 받아 live signal path인 `TrendPullbackSignalEngine`으로 통과시킨다.
    - optional journal hook으로 replay completion event를 남길 수 있다.
 
-2. `engine/backtest/__init__.py`
+2. `engine/infra/backtest/__init__.py`
    - replay public exports
 
 원칙:
-- live, replay, backtest 모두 `engine/scanner/market_data.py`의 `MarketSnapshot` schema를 공유한다.
+- live, replay, backtest 모두 `engine/observe/scanner/market_data.py`의 `MarketSnapshot` schema를 공유한다.
 - backtest-only snapshot field를 만들지 않는다.
 - indicator timing 차이를 만들 수 있는 ad hoc 변환은 금지한다.
 
@@ -902,7 +902,7 @@ short를 열기 전 필수 작업:
 - 코인 자체 시장 구조를 실시간/준실시간으로 넣는다.
 
 예정 파일:
-- `engine/scanner/binance_futures_data.py`
+- `engine/observe/scanner/binance_futures_data.py`
 
 예정 기능:
 1. klines:
@@ -932,7 +932,7 @@ short를 열기 전 필수 작업:
 - 코인 선물의 risk-on/risk-off 방향성을 잡는다.
 
 예정 파일:
-- `engine/scanner/us_market_data.py`
+- `engine/observe/scanner/us_market_data.py`
 
 입력 후보:
 1. Nasdaq:
@@ -966,7 +966,7 @@ short를 열기 전 필수 작업:
 - 발표 후 surprise 방향성 반영
 
 예정 파일:
-- `engine/scanner/economic_calendar.py`
+- `engine/observe/scanner/economic_calendar.py`
 
 이벤트:
 1. CPI
@@ -1004,7 +1004,7 @@ macro event schema 예시:
 - 빅테크 실적이 risk assets와 crypto에 주는 영향을 반영한다.
 
 예정 파일:
-- `engine/scanner/earnings_events.py`
+- `engine/observe/scanner/earnings_events.py`
 
 대상:
 - NVDA
@@ -1042,7 +1042,7 @@ event schema 예시:
 - 트럼프, 일론 머스크, Fed, SEC, CFTC, Binance/Coinbase 관련 발언을 반영한다.
 
 예정 파일:
-- `engine/scanner/social_news_events.py`
+- `engine/observe/scanner/social_news_events.py`
 
 출력:
 - `snapshot.speech_events`
@@ -1077,35 +1077,35 @@ critical flags:
 
 아래 규칙은 외부 AI가 코드를 수정할 때 반드시 지킨다.
 
-1. `engine/scanner/*`
+1. `engine/observe/scanner/*`
    - 데이터 수집/정규화만 한다.
    - 주문하지 않는다.
    - 리스크 판단하지 않는다.
 
-2. `engine/analysis/*`
+2. `engine/observe/analysis/*`
    - 판단/점수화/방향성 bias를 만든다.
    - 주문하지 않는다.
    - API key를 직접 다루지 않는다.
 
-3. `engine/signal/*`
+3. `engine/decide/signal/*`
    - trade candidate를 만든다.
    - 주문하지 않는다.
    - risk rejection을 대신하지 않는다.
 
-4. `engine/risk/*`
+4. `engine/risk/risk/*`
    - 주문 허용/거절 판단만 한다.
    - exchange API를 호출하지 않는다.
 
-5. `engine/execution/*`
+5. `engine/execute/execution/*`
    - 주문 요청과 broker adapter만 담당한다.
    - risk engine을 우회하지 않는다.
    - live/mainnet 주문을 추가하지 않는다.
 
-6. `engine/notify/*`
+6. `engine/infra/notify/*`
    - 알림 전송만 한다.
    - 주문 성공/실패 판단을 바꾸지 않는다.
 
-7. `engine/review/*`
+7. `engine/learn/review/*`
    - 로그와 회고 데이터만 다룬다.
 
 8. `tradingview/*`
@@ -1277,25 +1277,25 @@ CRYPTO_PROJECT/
 2026-05-15 구조 감사에서 지적된 장기 리스크에 대해 현재 반영한 항목:
 
 1. Market Bias component split
-   - `engine/analysis/market_bias/` 패키지로 분리했다.
+   - `engine/observe/analysis/market_bias/` 패키지로 분리했다.
    - macro, earnings, social/speech, liquidity, volatility를 독립 component로 평가한다.
    - `aggregator.py`가 weighted score, preferred side, posture, block flags를 만든다.
 
 2. Event Priority Hierarchy + TTL
-   - `engine/analysis/event_hierarchy.py`에 severity와 TTL 정책을 둔다.
+   - `engine/observe/analysis/event_hierarchy.py`에 severity와 TTL 정책을 둔다.
    - stale timestamp가 있는 social/event 입력은 TTL 이후 bias에서 제외한다.
    - FOMC급 이상 severity는 event risk block 후보가 된다.
 
 3. State Persistence Layer
-   - `engine/state/`에 position, exposure, cooldown, regime, session store를 추가했다.
+   - `engine/infra/state/`에 position, exposure, cooldown, regime, session store를 추가했다.
    - `RegimeStateStore`는 기본 15분 minimum duration으로 flip-flop을 줄인다.
 
 4. Replay Architecture
-   - `engine/backtest/replay.py`는 live `MarketSnapshot` schema를 그대로 사용한다.
+   - `engine/infra/backtest/replay.py`는 live `MarketSnapshot` schema를 그대로 사용한다.
    - backtest 전용 snapshot schema를 만들지 않는 것을 원칙으로 한다.
 
 5. Orderbook Weight 제한
-   - `engine/analysis/confluence.py`의 `MAX_ORDERBOOK_SCORE_IMPACT = 12`.
+   - `engine/observe/analysis/confluence.py`의 `MAX_ORDERBOOK_SCORE_IMPACT = 12`.
    - orderbook은 timing/confidence 보조 신호이며 단독 directional bias가 아니다.
 
 다음 우선순위:

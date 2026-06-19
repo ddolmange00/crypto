@@ -6,12 +6,12 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from engine.analysis.vwap import (
+from engine.observe.analysis.vwap import (
     IncrementalVWAP,
     clear_vwap_cache,
     compute_vwap,
 )
-from engine.scanner.market_data import Candle
+from engine.observe.scanner.market_data import Candle
 
 
 _T0 = datetime(2026, 5, 23, 12, 0, 0, tzinfo=timezone.utc)

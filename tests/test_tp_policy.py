@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from engine.risk.tp_policy import (
+from engine.risk.risk.tp_policy import (
     TRAIL_DONCHIAN,
     TRAIL_NONE,
     compute_donchian_trail_long,
     compute_donchian_trail_short,
     resolve_tp_policy,
 )
-from engine.signal.grade import GRADE_A, GRADE_A_PLUS, GRADE_B
+from engine.decide.signal.grade import GRADE_A, GRADE_A_PLUS, GRADE_B
 
 
 def test_a_plus_policy_uses_trailing():

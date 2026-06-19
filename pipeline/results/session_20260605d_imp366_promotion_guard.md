@@ -22,11 +22,11 @@
 
 | 파일 | 변경 |
 |---|---|
-| `engine/execution/base.py` | Position `pre_promotion_tp1: Optional[float]` 필드 |
-| `engine/execution/style_manager.py` | `scalp_promotion_guard_mode()`(`CRYPTO_SCALP_PROMOTION_GUARD_MODE`=off/observe/enforce, default observe) + `promote_to_swing` enforce 분기(TP1=스캘핑 TP1 유지, TP2 swing) + bool 반환 |
-| `engine/execution/paper_broker.py` | 저장 payload + `_deserialize_position` 에 `pre_promotion_tp1` |
-| `engine/execution/binance_virtual.py` | 저장 + 복원 2지점(long/short)에 `pre_promotion_tp1` |
-| `engine/execution/position_monitor.py` | 승격 블록을 `if promote_to_swing():` 로 감쌈(성공 시에만 로그/알림) |
+| `engine/execute/execution/base.py` | Position `pre_promotion_tp1: Optional[float]` 필드 |
+| `engine/execute/execution/style_manager.py` | `scalp_promotion_guard_mode()`(`CRYPTO_SCALP_PROMOTION_GUARD_MODE`=off/observe/enforce, default observe) + `promote_to_swing` enforce 분기(TP1=스캘핑 TP1 유지, TP2 swing) + bool 반환 |
+| `engine/execute/execution/paper_broker.py` | 저장 payload + `_deserialize_position` 에 `pre_promotion_tp1` |
+| `engine/execute/execution/binance_virtual.py` | 저장 + 복원 2지점(long/short)에 `pre_promotion_tp1` |
+| `engine/execute/execution/position_monitor.py` | 승격 블록을 `if promote_to_swing():` 로 감쌈(성공 시에만 로그/알림) |
 | `tests/test_style_manager.py` | IMP-366 테스트 11건 |
 
 **동작**:

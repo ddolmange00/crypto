@@ -1,11 +1,11 @@
-"""§16-3 exit_depth.compute_tp_structure_fit (engine/analysis/exit_depth.py).
+"""§16-3 exit_depth.compute_tp_structure_fit (engine/observe/analysis/exit_depth.py).
 
 핀: beyond/at/short_of_structure 분류(long/short) · tp1_r/room_fav_r/ratio · 반대 zone 없거나 bad
    input → None · 배선 byte-identical(env OFF).
 """
 import types
 
-from engine.analysis.exit_depth import compute_tp_structure_fit
+from engine.observe.analysis.exit_depth import compute_tp_structure_fit
 
 
 def _zm(res_lo=None, sup_hi=None):
@@ -69,7 +69,7 @@ def _full_snap(closes):
 
 def test_wiring_disabled_byte_identical(monkeypatch):
     monkeypatch.setenv("CRYPTO_EXIT_DEPTH_OBSERVE_ENABLED", "0")
-    from engine.signal.engine_profile import _build_decision_context
+    from engine.decide.signal.engine_profile import _build_decision_context
     closes = [100.0 + i for i in range(19)] + [118.5, 118.3, 118.1, 117.9, 117.7, 117.5]
     ctx = _build_decision_context(_full_snap(closes), regime="bear", symbol="BTCUSDT",
                                   entry_price=117.5, stop_loss=116.0, side="long", take_profit_1=125.0)

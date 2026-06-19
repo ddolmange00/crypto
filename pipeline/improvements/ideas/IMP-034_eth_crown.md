@@ -51,7 +51,7 @@ IMP-015에서 TRIPLE_CROWN이 BTC 전용임을 확인:
 },
 ```
 
-위치: `engine/backtest/engine_presets.py`
+위치: `engine/infra/backtest/engine_presets.py`
 
 ---
 
@@ -94,5 +94,5 @@ active_preset: Optional[str] = "ETH_CROWN"  # ETH 단독 운영 시
 
 ## 롤백 방법
 
-`engine/backtest/engine_presets.py`에서 ETH_CROWN 블록 제거.
+`engine/infra/backtest/engine_presets.py`에서 ETH_CROWN 블록 제거.
 다른 코드 변경 없음 (프리셋만 추가, 사용은 active_preset 변경 시).

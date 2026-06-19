@@ -5,15 +5,15 @@
 
 2. Files inspected:
    - `pipeline/improvements/PHASE_STATUS.md`
-   - `engine/execution/executor.py`
-   - `engine/risk/duplicate_position_guard.py`
-   - `engine/execution/risk_submit.py`
-   - `engine/execution/base.py`
-   - `engine/execution/paper_broker.py`
-   - `engine/execution/binance_virtual.py`
-   - `engine/risk/risk_engine.py`
-   - `engine/review/trade_logger.py`
-   - `engine/state/position_state.py`
+   - `engine/execute/execution/executor.py`
+   - `engine/risk/risk/duplicate_position_guard.py`
+   - `engine/execute/execution/risk_submit.py`
+   - `engine/execute/execution/base.py`
+   - `engine/execute/execution/paper_broker.py`
+   - `engine/execute/execution/binance_virtual.py`
+   - `engine/risk/risk/risk_engine.py`
+   - `engine/learn/review/trade_logger.py`
+   - `engine/infra/state/position_state.py`
    - `bot.py`
    - `scripts/crypto_ledger_audit.py`
    - `tests/test_executor.py`
@@ -27,8 +27,8 @@
    - `/tmp/cryptobot.log`
 
 3. Files changed:
-   - `engine/execution/executor.py`
-   - `engine/review/trade_logger.py`
+   - `engine/execute/execution/executor.py`
+   - `engine/learn/review/trade_logger.py`
    - `bot.py`
    - `tests/test_executor.py`
    - `tests/test_trade_logger.py`
@@ -47,11 +47,11 @@
    - Restarted `binance_virtual` runtime so patched code is loaded; current PID is `4243`.
 
 5. Tests run:
-   - `python3 -m py_compile bot.py engine/execution/executor.py engine/review/trade_logger.py tests/test_executor.py tests/test_trade_logger.py tests/test_duplicate_position_guard.py engine/risk/duplicate_position_guard.py engine/execution/risk_submit.py scripts/crypto_ledger_audit.py`
+   - `python3 -m py_compile bot.py engine/execute/execution/executor.py engine/learn/review/trade_logger.py tests/test_executor.py tests/test_trade_logger.py tests/test_duplicate_position_guard.py engine/risk/risk/duplicate_position_guard.py engine/execute/execution/risk_submit.py scripts/crypto_ledger_audit.py`
    - `python3 -m pytest tests/test_executor.py tests/test_duplicate_position_guard.py -q`
    - `python3 -m pytest tests/test_executor.py tests/test_duplicate_position_guard.py tests/test_trade_logger.py tests/test_imp088_pyramiding.py -q`
    - `python3 -m pytest tests/test_executor.py tests/test_duplicate_position_guard.py tests/test_trade_logger.py tests/test_imp088_pyramiding.py tests/test_paper_broker.py tests/test_binance_virtual_broker.py tests/test_risk_engine.py tests/test_llm_executor_integration.py tests/test_crypto_ledger_audit.py -q`
-   - `python3 scripts/safety_invariant_check.py --paths bot.py engine/execution/executor.py engine/review/trade_logger.py tests/test_executor.py tests/test_trade_logger.py tests/test_duplicate_position_guard.py engine/risk/duplicate_position_guard.py engine/execution/risk_submit.py scripts/crypto_ledger_audit.py`
+   - `python3 scripts/safety_invariant_check.py --paths bot.py engine/execute/execution/executor.py engine/learn/review/trade_logger.py tests/test_executor.py tests/test_trade_logger.py tests/test_duplicate_position_guard.py engine/risk/risk/duplicate_position_guard.py engine/execute/execution/risk_submit.py scripts/crypto_ledger_audit.py`
    - `python3 -m json.tool data/trade_log.json`
    - `python3 scripts/crypto_ledger_audit.py --json`
    - `python3 scripts/ai_native_shadow_readiness.py --json`
@@ -82,7 +82,7 @@
 
 8. Checks before next task:
    - Before interpreting Phase 3 evidence, run `python3 scripts/crypto_ledger_audit.py --json`; evidence should not be reviewed when duplicate or size mismatch exists.
-   - For further duplicate/idempotency work, inspect `engine/execution/risk_submit.py`, `engine/execution/binance_virtual.py`, and broker intent metadata before adding a broader reservation layer.
+   - For further duplicate/idempotency work, inspect `engine/execute/execution/risk_submit.py`, `engine/execute/execution/binance_virtual.py`, and broker intent metadata before adding a broader reservation layer.
    - Do not add broker-level same-side blocking unless entry/add-on/exit intent is explicit, or approved add-ons can be broken.
 
 9. Phase impact:

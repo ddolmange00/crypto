@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from engine.signal.momentum_burst_signal import MomentumBurstSignalEngine
+from engine.decide.signal.momentum_burst_signal import MomentumBurstSignalEngine
 
 
 def test_engine_instantiates():

@@ -16,8 +16,8 @@ Correct Phase 4 candidate evaluation so failed default-parameter robustness bloc
 - `pipeline/improvements/PHASE_STATUS.md`
 - `pipeline/results/session_20260526_0123_phase4_robustness_followup.md`
 - `scripts/algorithm_candidate_lab.py`
-- `engine/signal/donchian_volume_breakout_signal.py`
-- `engine/signal/session_range_breakout_signal.py`
+- `engine/decide/signal/donchian_volume_breakout_signal.py`
+- `engine/decide/signal/session_range_breakout_signal.py`
 - `tests/test_algorithm_candidate_lab.py`
 
 3. Files changed:

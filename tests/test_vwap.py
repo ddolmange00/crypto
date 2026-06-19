@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from engine.analysis.vwap import compute_vwap
-from engine.signal.vwap_reclaim_signal import VWAPReclaimSignalEngine
+from engine.observe.analysis.vwap import compute_vwap
+from engine.decide.signal.vwap_reclaim_signal import VWAPReclaimSignalEngine
 
 
 @dataclass

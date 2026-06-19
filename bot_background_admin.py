@@ -27,7 +27,7 @@ def _maybe_export_crypto_dashboard() -> None:
     if os.getenv("CRYPTO_DASHBOARD_EXPORT_ENABLED", "1").strip().lower() in ("0", "false", "no", "off"):
         return
     try:
-        from engine.ops.crypto_dashboard_state import export_crypto_dashboard
+        from engine.infra.ops.crypto_dashboard_state import export_crypto_dashboard
         # IMP-354 근본수정: 봇 자신의 scan heartbeat(_state.last_scan_at) + 실제 pid 주입 →
         # dashboard loop_running 이 외부 healthcheck.log 대신 실제 scan 루프 신선도로 판정
         # (healthcheck 프로세스 미가동 시 봇 정상인데 '봇 루프 미가동' 오탐 제거).
@@ -105,7 +105,7 @@ def _maybe_alert_review_readiness() -> None:
         review_queue = dash.get("review_queue") or []
         if not review_queue:
             return
-        from engine.ops.crypto_dashboard_state import newly_ready_review_items
+        from engine.infra.ops.crypto_dashboard_state import newly_ready_review_items
         alert_path = os.getenv("CRYPTO_ENFORCE_READY_ALERT_PATH", _ENFORCE_READY_ALERT_PATH)
         already = _load_alerted_review_codes(alert_path)
         newly = newly_ready_review_items(review_queue, already)

@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from engine.ai_native.context_builder import build_prompt
-from engine.ai_native.schemas import (
+from engine.learn.ai_native.context_builder import build_prompt
+from engine.learn.ai_native.schemas import (
     LLMReviewRequest,
     MarketContext,
     MicroSnapshot,

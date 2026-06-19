@@ -27,7 +27,7 @@
 
 ## 변경 파일
 
-- `engine/execution/binance_virtual.py`
+- `engine/execute/execution/binance_virtual.py`
   - `_ALGO_ORDER_ENABLED_ENV` 상수 + `is_binance_algo_order_enabled()` (env `CRYPTO_BINANCE_ALGO_ORDER_ENABLED`, **default ON**).
   - 저수준 `BinanceFuturesClient`: `new_algo_order`(POST /fapi/v1/algoOrder), `cancel_algo_order`
     (DELETE /fapi/v1/algoOrder, algoId|clientAlgoId, symbol 없음), `cancel_all_algo_orders`

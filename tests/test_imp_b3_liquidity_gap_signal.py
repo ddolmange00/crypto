@@ -5,9 +5,9 @@ from datetime import datetime, timezone
 
 import pytest
 
-from engine.analysis.orderbook import detect_liquidity_gap
-from engine.scanner.market_data import Candle, MarketSnapshot
-from engine.signal.liquidity_gap_signal import (
+from engine.observe.analysis.orderbook import detect_liquidity_gap
+from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from engine.decide.signal.liquidity_gap_signal import (
     LiquidityGapSignalEngine,
     is_enabled,
 )
@@ -128,7 +128,7 @@ def test_macro_block_long_suppresses_long(monkeypatch):
     m.block_long = True
     m.block_short = False
     eng = LiquidityGapSignalEngine()
-    with patch("engine.signal.liquidity_gap_signal.analyze_snapshot", return_value=m):
+    with patch("engine.decide.signal.liquidity_gap_signal.analyze_snapshot", return_value=m):
         sig = eng.evaluate(_snap_with_book(ob))
     assert sig is None
 

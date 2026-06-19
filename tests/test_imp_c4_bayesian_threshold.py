@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from engine.risk.bayesian_threshold import (
+from engine.risk.risk.bayesian_threshold import (
     BayesianThresholdAdvisor,
     BetaPosterior,
     GRADE_ORDER,

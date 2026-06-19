@@ -11,11 +11,11 @@
    - `pipeline/results/session_20260525_1755_scalping_research_candidates.md`
    - `pipeline/results/session_20260525_1831_session_range_breakout_candidate.md`
    - `pipeline/results/session_20260525_2040_nightly_backtest_runner.md`
-   - `engine/backtest/simulator.py`
-   - `engine/backtest/engine_presets.py`
-   - `engine/signal/crowded_squeeze_signal.py`
-   - `engine/signal/donchian_volume_breakout_signal.py`
-   - `engine/signal/session_range_breakout_signal.py`
+   - `engine/infra/backtest/simulator.py`
+   - `engine/infra/backtest/engine_presets.py`
+   - `engine/decide/signal/crowded_squeeze_signal.py`
+   - `engine/decide/signal/donchian_volume_breakout_signal.py`
+   - `engine/decide/signal/session_range_breakout_signal.py`
    - `scripts/nightly_backtest.py`
    - `tests/test_engine_presets.py`
    - `tests/test_crowded_squeeze_signal.py`

@@ -41,7 +41,7 @@ EvolutionUpdate(
 
 ## 구현
 
-- `engine/ai_native/evolution_loop.py`
+- `engine/learn/ai_native/evolution_loop.py`
 - cron 또는 봇 백그라운드 daemon (매일 03:00 KST)
 - 결과 Telegram 요약 발송
 

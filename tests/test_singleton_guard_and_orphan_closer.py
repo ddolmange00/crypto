@@ -12,13 +12,13 @@ from pathlib import Path
 
 import pytest
 
-from engine.review.orphan_closer import (
+from engine.learn.review.orphan_closer import (
     auto_close_orphans,
     find_open_orphans,
     is_apply_enabled as orphan_apply_enabled,
     is_enabled as orphan_enabled,
 )
-from engine.state.singleton_guard import (
+from engine.infra.state.singleton_guard import (
     _pid_alive,
     _read_lock,
     _write_lock_atomic,

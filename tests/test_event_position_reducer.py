@@ -3,7 +3,7 @@
 2026-06-05 수정: 기존 테스트는 broker.execute(req) (존재하지 않는 메서드)를 MagicMock
 으로 가짜 제공해 통과하던 가짜-인터페이스 테스트였다. 실 broker(PaperBroker /
 BinanceFuturesVirtualBroker)는 Broker protocol 의 submit_order(request, market_price)
-만 노출한다(engine/execution/base.py). 본 테스트는 그 실제 인터페이스로 교체하고,
+만 노출한다(engine/execute/execution/base.py). 본 테스트는 그 실제 인터페이스로 교체하고,
 실 PaperBroker + 실 RiskEngine 으로 포지션 qty 가 실제 줄어드는지 증명한다.
 """
 from __future__ import annotations
@@ -13,7 +13,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from engine.execution.base import (
+from engine.execute.execution.base import (
     OrderFill,
     OrderResult,
     OrderSide,
@@ -21,8 +21,8 @@ from engine.execution.base import (
     Position,
     PositionSide,
 )
-from engine.risk.event_position_reducer import EventPositionReducer as _EPR, ReduceResult
-from engine.execution.event_reduce_executor import execute_position_reduce
+from engine.risk.risk.event_position_reducer import EventPositionReducer as _EPR, ReduceResult
+from engine.execute.execution.event_reduce_executor import execute_position_reduce
 
 
 def EventPositionReducer(*args, **kwargs):  # noqa: N802
@@ -352,7 +352,7 @@ class TestEventReducerRealBroker:
 
     def _paper_broker(self, tmp_path, monkeypatch):
         from config.settings import Settings
-        from engine.execution.paper_broker import PaperBroker
+        from engine.execute.execution.paper_broker import PaperBroker
         # 디스크 영속 OFF — 테스트 격리(이전 런의 data/positions_paper.json 미로드).
         monkeypatch.setenv("CRYPTO_PAPER_PERSIST_ENABLED", "0")
         settings = Settings(
@@ -368,7 +368,7 @@ class TestEventReducerRealBroker:
         monkeypatch.setenv("CRYPTO_EVENT_REDUCE_MINUTES_BEFORE", "30")
         monkeypatch.setenv("CRYPTO_EVENT_REDUCE_PCT", "0.5")
         monkeypatch.setenv("CRYPTO_EVENT_REDUCE_MIN_IMPACT", "4")
-        from engine.execution.base import OrderRequest
+        from engine.execute.execution.base import OrderRequest
 
         _settings, broker = self._paper_broker(tmp_path, monkeypatch)
         broker.submit_order(
@@ -395,9 +395,9 @@ class TestEventReducerRealBroker:
         monkeypatch.setenv("CRYPTO_EVENT_REDUCE_MINUTES_BEFORE", "30")
         monkeypatch.setenv("CRYPTO_EVENT_REDUCE_PCT", "0.5")
         monkeypatch.setenv("CRYPTO_EVENT_REDUCE_MIN_IMPACT", "4")
-        from engine.execution.base import OrderRequest
-        from engine.risk.risk_engine import RiskEngine
-        import engine.risk.risk_engine as re_mod
+        from engine.execute.execution.base import OrderRequest
+        from engine.risk.risk.risk_engine import RiskEngine
+        import engine.risk.risk.risk_engine as re_mod
 
         # disk 킬스위치 의존성 제거 — 결정적 테스트 (in-memory KillSwitch 는 기본 untripped).
         monkeypatch.setattr(re_mod, "should_block_exit", lambda: False)
@@ -433,7 +433,7 @@ class TestEventReducerRealBroker:
         monkeypatch.setenv("CRYPTO_EVENT_REDUCE_MINUTES_BEFORE", "30")
         monkeypatch.setenv("CRYPTO_EVENT_REDUCE_PCT", "0.5")
         monkeypatch.setenv("CRYPTO_EVENT_REDUCE_MIN_IMPACT", "4")
-        from engine.execution.base import OrderRequest
+        from engine.execute.execution.base import OrderRequest
 
         _settings, broker = self._paper_broker(tmp_path, monkeypatch)
         broker.submit_order(
@@ -465,7 +465,7 @@ class TestEventReducerRealBroker:
         monkeypatch.setenv("CRYPTO_EVENT_REDUCE_MINUTES_BEFORE", "30")
         monkeypatch.setenv("CRYPTO_EVENT_REDUCE_PCT", "0.5")
         monkeypatch.setenv("CRYPTO_EVENT_REDUCE_MIN_IMPACT", "4")
-        from engine.execution.base import OrderRequest
+        from engine.execute.execution.base import OrderRequest
 
         _settings, broker = self._paper_broker(tmp_path, monkeypatch)
         assert not hasattr(broker, "execute")  # 실 broker 인터페이스에 execute 없음

@@ -1,6 +1,6 @@
 """tests/test_regime_cell.py — 자가발전 Step 1.
 
-engine/analysis/regime_cell.py (학습 regime 셀 + 히스테리시스) +
+engine/observe/analysis/regime_cell.py (학습 regime 셀 + 히스테리시스) +
 trade_logger 의 regime 기록 단위 테스트.
 
 원칙: 실제 데이터/네트워크 의존 X. 모든 입력 명시 주입.
@@ -12,12 +12,12 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from engine.regime.regime_cell import (
+from engine.observe.regime.regime_cell import (
     classify_regime_cell,
     regime_tag_enabled,
     tag_regime,
 )
-from engine.review.trade_logger import TradeLogger
+from engine.learn.review.trade_logger import TradeLogger
 
 
 # ─────────────────────────────────────────────────────────────────────────────

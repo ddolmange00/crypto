@@ -5,12 +5,12 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from engine.scanner.market_data import Candle
-from engine.analysis.vol_state import (
+from engine.observe.scanner.market_data import Candle
+from engine.observe.analysis.vol_state import (
     CALM, ELEVATED, NORMAL, PANIC, UNKNOWN,
     compute_vol_state, _percentile_rank,
 )
-from engine.signal.threshold_resolver import resolve
+from engine.decide.signal.threshold_resolver import resolve
 
 _N = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
@@ -117,14 +117,14 @@ class TestExecutorGradeWiring:
     """Codex S2-1: grade_min_add 가 executor entry cutoff(resolve_tier_policy)까지 도달."""
 
     def test_panic_raises_entry_score_min(self, monkeypatch):
-        from engine.policy.tier_policy_resolver import resolve_tier_policy
+        from engine.infra.policy.tier_policy_resolver import resolve_tier_policy
         monkeypatch.setenv("CRYPTO_VOL_STATE_ENABLED", "1")
         base = resolve_tier_policy("BTCUSDT", "scalp", "neutral")
         panic = resolve_tier_policy("BTCUSDT", "scalp", "neutral", vol_state="panic")
         assert panic.entry_score_min > base.entry_score_min
 
     def test_flag_off_no_cutoff_change(self, monkeypatch):
-        from engine.policy.tier_policy_resolver import resolve_tier_policy
+        from engine.infra.policy.tier_policy_resolver import resolve_tier_policy
         monkeypatch.setenv("CRYPTO_VOL_STATE_ENABLED", "0")
         base = resolve_tier_policy("BTCUSDT", "scalp", "neutral")
         panic = resolve_tier_policy("BTCUSDT", "scalp", "neutral", vol_state="panic")

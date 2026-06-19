@@ -6,7 +6,7 @@
 
 - Modified active `.env`.
 - Added governance helper/test:
-  - `engine/ops/crypto_env_governance.py`
+  - `engine/infra/ops/crypto_env_governance.py`
   - `tests/test_crypto_env_governance.py`
 - Did not print secret values.
 - Did not start/restart runtime.
@@ -24,7 +24,7 @@
 - RED command:
   - `python3 -m pytest tests/test_crypto_env_governance.py -q`
 - RED result:
-  - failed before implementation because `engine.ops.crypto_env_governance` did not exist.
+  - failed before implementation because `engine.infra.ops.crypto_env_governance` did not exist.
 - Intermediate result:
   - after helper implementation, active `.env` had 31 disallowed keys under the initial strict classifier.
   - after preserving current behavior-sensitive engine/gate/app categories, 13 redundant/disallowed default-equivalent keys remained.
@@ -77,7 +77,7 @@ Behavior-sensitive keys that would change next-restart behavior were not removed
   - PASS: 2 tests.
 - `python3 -m pytest tests/test_crypto_env_governance.py tests/test_b1_b2_b3_runtime_registration.py tests/test_epoch_metrics.py tests/test_crypto_dashboard_state.py -q`
   - PASS: 94 tests.
-- `python3 -m py_compile engine/ops/crypto_env_governance.py tests/test_crypto_env_governance.py`
+- `python3 -m py_compile engine/infra/ops/crypto_env_governance.py tests/test_crypto_env_governance.py`
   - PASS.
 - `python3 scripts/safety_invariant_check.py --json`
   - PASS: `[]`.
@@ -87,7 +87,7 @@ Behavior-sensitive keys that would change next-restart behavior were not removed
   - PASS: engine manifest OK.
 - `python3 - <<'PY' ... classify_env(...)`
   - Result: `crypto_keys 157`, `disallowed 0`, `app 16`, `engine 43`, `fixed 65`, `gate 33`.
-- `git diff --check -- .env engine/ops/crypto_env_governance.py tests/test_crypto_env_governance.py docs/superpowers/plans/2026-06-16-system-cleanup.md pipeline/results/session_20260616_env_surface_prune.md`
+- `git diff --check -- .env engine/infra/ops/crypto_env_governance.py tests/test_crypto_env_governance.py docs/superpowers/plans/2026-06-16-system-cleanup.md pipeline/results/session_20260616_env_surface_prune.md`
   - PASS.
 
 ## Safety review

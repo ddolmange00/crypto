@@ -16,11 +16,11 @@ Kelly(글로벌 sizing)가 음수엔진을 차단하나 (a) 조건-blind → +EV
 → **−EV 조건만 억제하고 +EV 포켓은 보존하는 조건-aware eligibility 층**(observe-first, net-R SSOT, gate_policy 인접).
 
 ## 2. Changed files
-- **NEW** `engine/analysis/engine_eligibility.py` — 순수: `build_eligibility_map` / `classify_eligibility` / `load_eligibility_map`(cached·fail-soft) / `feature_buckets_from_context`(regime_classifier 버킷 helper 재사용). net-R SSOT-adjacent analysis 층.
+- **NEW** `engine/observe/analysis/engine_eligibility.py` — 순수: `build_eligibility_map` / `classify_eligibility` / `load_eligibility_map`(cached·fail-soft) / `feature_buckets_from_context`(regime_classifier 버킷 helper 재사용). net-R SSOT-adjacent analysis 층.
 - **NEW** `scripts/build_eligibility_map.py` — net-R SSOT join(analyze_conditional_ev `_load_netr` 재사용) → `data/eligibility_map.json` 생성. read-only(봇 무영향).
 - **NEW** `scripts/analyze_eligibility_cohort.py` — verdict별 forward(OOS) net-R cohort 검증. 게이트=forward-only(in-sample 자명우위 배제).
 - **NEW** `tests/test_engine_eligibility.py` — 58 tests(맵빌드·분류·포켓보존·risk-monotonic·_features 일치 pin·fail-soft·observe byte-identical·timezone-aware forward·cohort 게이트).
-- **MOD** `engine/signal/engine_profile.py` — `_build_decision_context`에 `engine`/`ts` kwarg + flag-gated eligibility observe 블록(regime_verdict 패턴 모방, default OFF byte-identical). `_eligibility_observe_enabled()` helper. `build_entry_decision` decision_ts SSOT 단일화.
+- **MOD** `engine/decide/signal/engine_profile.py` — `_build_decision_context`에 `engine`/`ts` kwarg + flag-gated eligibility observe 블록(regime_verdict 패턴 모방, default OFF byte-identical). `_eligibility_observe_enabled()` helper. `build_entry_decision` decision_ts SSOT 단일화.
 - **MOD** `CLAUDE.md` — env SSOT 에 `CRYPTO_ENGINE_ELIGIBILITY_OBSERVE_ENABLED` 문서화 + rollback.
 - **DATA** `data/eligibility_map.json` — 생성 산출물(read-only, 재빌드 가능).
 
@@ -41,7 +41,7 @@ Kelly(글로벌 sizing)가 음수엔진을 차단하나 (a) 조건-blind → +EV
 → §2-2 진단 정확 재현. **LSR funding_flat 포켓 보존**(classify_eligibility 가 그 조건만 eligible, funding_neg sink suppress).
 
 ### eligibility 층 위치 (gate_policy 인접·net-R SSOT)
-- 분류 로직 = `engine/analysis/engine_eligibility.py`(analysis 순수층). ❌ risk_engine/engine_profile 에 게이팅 미삽입(observe 기록만 engine_profile, regime_verdict 와 동일 패턴).
+- 분류 로직 = `engine/observe/analysis/engine_eligibility.py`(analysis 순수층). ❌ risk_engine/engine_profile 에 게이팅 미삽입(observe 기록만 engine_profile, regime_verdict 와 동일 패턴).
 - net-R SSOT = `build_learning_positions(apply_fill_guard=True)` `r_multiple_net`(gross PnL 아님). 기존 `engine/suppression.py`(gross·미배선)와 분리.
 
 ### observe byte-identical 근거

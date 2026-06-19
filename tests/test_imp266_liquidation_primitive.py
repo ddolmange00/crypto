@@ -1,14 +1,14 @@
 """Step 2 심화 배치5 — liquidation-recover primitive (LiquidationRecover) tests."""
 from __future__ import annotations
 
-from engine.signal.setup_primitives import liquidation_recover_conditions
-from engine.signal.engine_profile import (
+from engine.decide.signal.setup_primitives import liquidation_recover_conditions
+from engine.decide.signal.engine_profile import (
     extract_condition_evidence,
     get_profile,
     weighted_condition_strength,
 )
-from engine.execution.setup_quality_gate import has_verified_profile
-from engine.signal.trend_pullback import TradeSignal
+from engine.execute.execution.setup_quality_gate import has_verified_profile
+from engine.decide.signal.trend_pullback import TradeSignal
 
 
 def test_liq_strong():

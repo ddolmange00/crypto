@@ -1,7 +1,7 @@
 """tests/test_known_engines_alignment.py — _KNOWN_ENGINES drift 방지 (IMP-234 후속).
 
 scenario_analyzer._KNOWN_ENGINES 는 aggregator 가 lookup 하는 runtime engine_name
-(각 engine/signal/*.py 의 engine_name="...") 과 일치해야 한다. 어긋나면 LLM weapon_weights
+(각 engine/decide/signal/*.py 의 engine_name="...") 과 일치해야 한다. 어긋나면 LLM weapon_weights
 가 전부 1.0 no-op 이 된다. 신규 엔진 추가 시 _KNOWN_ENGINES 갱신 누락을 자동 검출.
 """
 from __future__ import annotations
@@ -9,9 +9,9 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from engine.ai_native.scenario_analyzer import _KNOWN_ENGINES
+from engine.learn.ai_native.scenario_analyzer import _KNOWN_ENGINES
 
-_SIGNAL_DIR = Path(__file__).resolve().parent.parent / "engine" / "signal"
+_SIGNAL_DIR = Path(__file__).resolve().parent.parent / "engine" / "decide" / "signal"
 _PAT = re.compile(r'engine_name\s*=\s*"([A-Za-z0-9_]+)"')
 
 
@@ -30,7 +30,7 @@ def test_all_runtime_engine_names_are_known():
     known = set(_KNOWN_ENGINES)
     missing = runtime - known
     assert not missing, (
-        f"engine/signal 의 runtime engine_name 이 _KNOWN_ENGINES 에 누락됨: {sorted(missing)}. "
+        f"engine/decide/signal 의 runtime engine_name 이 _KNOWN_ENGINES 에 누락됨: {sorted(missing)}. "
         f"scenario_analyzer._KNOWN_ENGINES 에 추가하라 (없으면 LLM weapon_weights no-op)."
     )
 

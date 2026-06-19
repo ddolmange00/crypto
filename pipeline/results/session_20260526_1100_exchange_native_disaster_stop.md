@@ -14,13 +14,13 @@
    - 기존 dynamic/local SL 관리값은 유지하고, 서버측 fail-safe stop만 기존 SL보다 바깥쪽으로 둘 수 있게 한다.
 
 2. Changed files:
-   - `engine/execution/binance_virtual.py`
+   - `engine/execute/execution/binance_virtual.py`
    - `tests/test_imp_a2_limit_and_native_protection.py`
    - `pipeline/results/session_20260526_1100_exchange_native_disaster_stop.md`
    - `pipeline/improvements/PHASE_STATUS.md`
 
 3. Summary:
-   - `engine/execution/binance_virtual.py`에 default-off disaster stop 설정을 추가했다:
+   - `engine/execute/execution/binance_virtual.py`에 default-off disaster stop 설정을 추가했다:
      - `CRYPTO_EXCHANGE_NATIVE_DISASTER_STOP_ENABLED`
      - `CRYPTO_EXCHANGE_NATIVE_DISASTER_STOP_BUFFER_BPS`
    - buffer는 기존 strategy SL에서 더 바깥쪽으로 적용된다:
@@ -40,19 +40,19 @@
    - 현재 `data/kill_switch.json`의 `all_block` 문제는 이 작업 범위 밖이며 해제하지 않았다.
 
 4. Tests run and result:
-   - `python3 scripts/task_packet.py --goal "Phase 5 exchange-native disaster stop hardening" --paths engine/execution/binance_virtual.py engine/execution/paper_broker.py tests/test_imp_a2_limit_and_native_protection.py pipeline/improvements/PHASE_STATUS.md`
+   - `python3 scripts/task_packet.py --goal "Phase 5 exchange-native disaster stop hardening" --paths engine/execute/execution/binance_virtual.py engine/execute/execution/paper_broker.py tests/test_imp_a2_limit_and_native_protection.py pipeline/improvements/PHASE_STATUS.md`
      - Result: passed; active Phase 3, runtime baseline `binance_virtual`, execution/safety review required.
-   - `python3 -m py_compile engine/execution/binance_virtual.py engine/execution/paper_broker.py tests/test_imp_a2_limit_and_native_protection.py`
+   - `python3 -m py_compile engine/execute/execution/binance_virtual.py engine/execute/execution/paper_broker.py tests/test_imp_a2_limit_and_native_protection.py`
      - Result: passed.
    - `python3 -m pytest tests/test_imp_a2_limit_and_native_protection.py -q`
      - Result: passed, 33 tests.
    - `python3 -m pytest tests/test_imp_a2_limit_and_native_protection.py tests/test_binance_virtual_broker.py tests/test_p0_3_binance_virtual_short_side.py tests/test_executor.py tests/test_executor_exit_integration.py -q`
      - Result: passed, 59 tests.
-   - `python3 scripts/safety_invariant_check.py --paths engine/execution/binance_virtual.py engine/execution/paper_broker.py tests/test_imp_a2_limit_and_native_protection.py pipeline/improvements/PHASE_STATUS.md`
+   - `python3 scripts/safety_invariant_check.py --paths engine/execute/execution/binance_virtual.py engine/execute/execution/paper_broker.py tests/test_imp_a2_limit_and_native_protection.py pipeline/improvements/PHASE_STATUS.md`
      - Result: PASS.
    - `python3 scripts/prompt_drift_audit.py`
      - Result: PASS.
-   - `python3 scripts/safety_invariant_check.py --paths engine/execution/binance_virtual.py engine/execution/paper_broker.py tests/test_imp_a2_limit_and_native_protection.py pipeline/improvements/PHASE_STATUS.md pipeline/results/session_20260526_1100_exchange_native_disaster_stop.md`
+   - `python3 scripts/safety_invariant_check.py --paths engine/execute/execution/binance_virtual.py engine/execute/execution/paper_broker.py tests/test_imp_a2_limit_and_native_protection.py pipeline/improvements/PHASE_STATUS.md pipeline/results/session_20260526_1100_exchange_native_disaster_stop.md`
      - Result: PASS.
    - Session result required-field check with `rg`
      - Result: passed.

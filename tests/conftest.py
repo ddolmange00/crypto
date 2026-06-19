@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 import config.settings as settings_module
-import engine.risk.kill_switch as ks_module
+import engine.risk.risk.kill_switch as ks_module
 
 
 @pytest.fixture(autouse=True)
@@ -41,9 +41,9 @@ def _isolate_ai_native_persistent_logs(monkeypatch, tmp_path):
     monkeypatch.setenv("CRYPTO_WEAPON_WEIGHTS_PATH", str(tmp_path / "weapon_weights.json"))
 
     # 모듈 상수 경로(env 미사용 writer) — 실재 확인된 속성만 패치.
-    import engine.review.response_log as _response_log
-    import engine.signal.engine_profile as _engine_profile
-    import engine.review.self_evolution_scheduler as _evo_scheduler
+    import engine.learn.review.response_log as _response_log
+    import engine.decide.signal.engine_profile as _engine_profile
+    import engine.learn.review.self_evolution_scheduler as _evo_scheduler
 
     monkeypatch.setattr(_response_log, "_PATH", tmp_path / "response_log.jsonl", raising=True)
     monkeypatch.setattr(_engine_profile, "_LOG_PATH", tmp_path / "entry_decisions.jsonl", raising=True)
@@ -100,10 +100,10 @@ def _isolate_divergence_baseline(monkeypatch, tmp_path):
     monkeypatch.setenv("CRYPTO_DIVERGENCE_BASELINE_PATH", str(tmp_path / "divergence_baseline.json"))
     monkeypatch.setenv("CRYPTO_CVD_BASELINE_PATH", str(tmp_path / "cvd_divergence_baseline.json"))
     monkeypatch.setenv("CRYPTO_EDGE_OBSERVE_JOURNAL", str(tmp_path / "edge_observe.jsonl"))
-    import engine.analysis.divergence_baseline as _div_base
+    import engine.observe.analysis.divergence_baseline as _div_base
     _div_base.reset_default_provider()
     _div_base.reset_cvd_provider()
-    import engine.review.a5_positioning_observe as _a5obs
+    import engine.learn.review.a5_positioning_observe as _a5obs
     _a5obs._last_would.clear()        # would-action 전이 dedup 상태 격리
     _a5obs._last_confluence.clear()   # §3 confluence 전이 dedup 격리
 
@@ -114,7 +114,7 @@ def _no_taker_flow_network(monkeypatch):
 
     observe_cvd(local import) 등 싱글톤 사용처에 no-network stub 주입. 엔진 테스트는 명시적으로
     get_default_taker_client 를 mock(우선), test_taker_flow_client 는 직접 인스턴스(무영향)."""
-    import engine.scanner.taker_flow_client as _tfc
+    import engine.observe.scanner.taker_flow_client as _tfc
     _tfc._default_client = None
     _stub = _tfc.TakerFlowClient()
     monkeypatch.setattr(_stub, "_fetch", lambda *a, **k: None)  # 네트워크 차단
@@ -444,7 +444,7 @@ def _force_legacy_gate_mode_in_tests(monkeypatch):
 def _isolate_combined_mult_clamp_in_tests(monkeypatch):
     """IMP-378 env 격리 — `CRYPTO_COMBINED_MULT_CAP` / `CRYPTO_COMBINED_MULT_FLOOR` 가
     운영 `.env`(import bot 의 load_dotenv(override=True)) 또는 다른 경로로 os.environ 에
-    누출되면, `engine.execution.executor._resolve_combined_mult_clamp()` 가 combined_mult
+    누출되면, `engine.execute.execution.executor._resolve_combined_mult_clamp()` 가 combined_mult
     에 ceiling/floor 를 적용 → executor 사이징 테스트(byte-identical no-op 가정)와 다른
     엔진 사이징 단위테스트가 비결정적으로 흔들린다. 이 두 변수는 production 튜너블
     (CLAUDE.md §4)이므로 다른 ~20개 CRYPTO_* 격리 픽스처와 동일한 hole 방지 대상이다.
@@ -481,6 +481,6 @@ def _isolate_gemini_api_keys_in_tests(monkeypatch):
     못 타고 fail 한다. 키 풀 SSOT(`_GEMINI_KEY_ENV_NAMES`) 전체를 비워 모든 테스트가 no-key 에서
     시작 — 키가 필요한 테스트는 monkeypatch.setenv 로 명시 설정(rotation/env_helpers 가 그렇게 함).
     """
-    from engine.ai_native import llm_client as _lc
+    from engine.learn.ai_native import llm_client as _lc
     for name in _lc._GEMINI_KEY_ENV_NAMES:
         monkeypatch.delenv(name, raising=False)

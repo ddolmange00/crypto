@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import math
 
-from engine.analysis.sr_levels import GradedZone
-from engine.analysis import zone_score as zs
+from engine.observe.analysis.sr_levels import GradedZone
+from engine.observe.analysis import zone_score as zs
 
 
 def _zone(*, tf="1h", center=100.0, prominence_atr=1.0, touch_count=2, volume_at_level=1000.0,
@@ -220,7 +220,7 @@ def test_proximity_in_observe_dict():
 # ══════════════════════════════════════════════════════════════════════════════
 # S3 (slice B) — ZoneStrength 결합 (§4.1, 박사패널 교정 반영)
 # ══════════════════════════════════════════════════════════════════════════════
-from engine.analysis.zone_score import (  # noqa: E402
+from engine.observe.analysis.zone_score import (  # noqa: E402
     ZoneFeatures, ZoneStrength, compute_zone_strength, grade_zones, _noisy_or,
 )
 
@@ -300,7 +300,7 @@ def test_strength_nan_safe():
 
 # ── 절대 floor ───────────────────────────────────────────────────────────────
 def test_floor_fails_on_zero_touch():
-    from engine.analysis.zone_score import _TOUCH_CURVE
+    from engine.observe.analysis.zone_score import _TOUCH_CURVE
     z = compute_zone_strength(_feat(retest=_TOUCH_CURVE[0]))   # touch=0
     assert z.floor_ok is False
 
@@ -331,7 +331,7 @@ def test_grade_tiny_population_neutral_B():
 
 def test_grade_floor_fail_is_C():
     # floor 실패(touch=0) zone 은 population 커도 'C'
-    from engine.analysis.zone_score import _TOUCH_CURVE
+    from engine.observe.analysis.zone_score import _TOUCH_CURVE
     strong = [compute_zone_strength(_feat(family_diversity=1.0, vwap_proximity=0.9)) for _ in range(5)]
     weak = compute_zone_strength(_feat(retest=_TOUCH_CURVE[0]))   # floor fail
     grades = grade_zones(strong + [weak])
@@ -362,7 +362,7 @@ def test_grade_strong_population_has_S():
 # ── 2-pass 보완(Codex S2/S3) ─────────────────────────────────────────────────
 def test_grade_tiny_population_floor_fail_stays_C():
     """Codex S2: n<4 라도 floor-fail 은 'B' 승격 금지 → 'C' (floor-fail→C 불변식)."""
-    from engine.analysis.zone_score import _TOUCH_CURVE
+    from engine.observe.analysis.zone_score import _TOUCH_CURVE
     zs_list = [compute_zone_strength(_feat(retest=_TOUCH_CURVE[0])) for _ in range(3)]  # touch=0 floor-fail
     assert grade_zones(zs_list) == ["C", "C", "C"]
     # 혼합: 통과 1 + 실패 2

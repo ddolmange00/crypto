@@ -5,9 +5,9 @@ chandelier apply 가 프로파일 배수를 소비하는지 통합 확인.
 """
 from __future__ import annotations
 
-from engine.execution.base import Position, PositionSide, TradeStyle
-from engine.execution.exit_profile import resolve_chandelier_mult, resolve_be_trigger_r
-from engine.execution import chandelier_stop as cs
+from engine.execute.execution.base import Position, PositionSide, TradeStyle
+from engine.execute.execution.exit_profile import resolve_chandelier_mult, resolve_be_trigger_r
+from engine.execute.execution import chandelier_stop as cs
 
 
 def test_profile_default_on_without_env(monkeypatch):
@@ -68,7 +68,7 @@ def test_chandelier_uses_profile_mult_when_enabled(monkeypatch):
 
 
 def test_tp_extend_deny_counter_trend():
-    from engine.execution.exit_profile import is_tp_extend_denied
+    from engine.execute.execution.exit_profile import is_tp_extend_denied
     # 역추세/평균회귀/초단타 = TP 연장 금지.
     assert is_tp_extend_denied("FundingContrarian") is True
     assert is_tp_extend_denied("Scalp1m") is True
@@ -79,7 +79,7 @@ def test_tp_extend_deny_counter_trend():
 
 
 def test_tp_extend_deny_env_override(monkeypatch):
-    from engine.execution.exit_profile import is_tp_extend_denied
+    from engine.execute.execution.exit_profile import is_tp_extend_denied
     monkeypatch.setenv("CRYPTO_TP_EXTEND_DENY_ENGINES", "TrendPullback")
     assert is_tp_extend_denied("TrendPullback") is True
     assert is_tp_extend_denied("Scalp1m") is False  # override 시 기본 deny set 미적용
@@ -91,7 +91,7 @@ def test_be_trigger_profile_via_should_move(monkeypatch):
     monkeypatch.setenv("CRYPTO_BREAKEVEN_R_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_BREAKEVEN_R_MULTIPLE", "1.0")  # env default 1.0
     monkeypatch.delenv("CRYPTO_BREAKEVEN_FEE_AWARE_ENABLED", raising=False)
-    import engine.execution.breakeven_r as ber
+    import engine.execute.execution.breakeven_r as ber
     # Scalp1m 빠른 BE(0.4R): R=0.5 면 발동(0.5≥0.4)이어야. entry 100, sl 90(R=10), mark 105(R=0.5).
     p = Position(symbol="BTCUSDT", quantity=1.0, entry_price=100.0, leverage=1,
                  side=PositionSide.LONG, stop_loss=90.0, signal_engine="Scalp1m",

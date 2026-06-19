@@ -3,9 +3,9 @@
   "task": "LongShortRatioExtreme 시그널 엔진",
   "status": "완료",
   "files_changed": [
-    "engine/signal/long_short_ratio_signal.py (신규)",
-    "engine/backtest/engine_presets.py (ENGINE_LONG_SHORT_EXTREME 상수 추가, CONTRARIAN_PACK 프리셋 추가)",
-    "engine/backtest/simulator.py (LongShortRatioExtremeEngine, FearGreedExtremeEngine 등록)",
+    "engine/decide/signal/long_short_ratio_signal.py (신규)",
+    "engine/infra/backtest/engine_presets.py (ENGINE_LONG_SHORT_EXTREME 상수 추가, CONTRARIAN_PACK 프리셋 추가)",
+    "engine/infra/backtest/simulator.py (LongShortRatioExtremeEngine, FearGreedExtremeEngine 등록)",
     "tests/test_long_short_ratio_signal.py (신규)"
   ],
   "tests_result": "405 passed, 0 failed",

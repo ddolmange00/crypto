@@ -16,22 +16,22 @@
 - **IMP-273 (B) persona 강등방지**: `persona_classifier.apply_persona_to_signal` 초입에 가드 —
   `trade_style=="swing"` 또는 `analysis_score≥CRYPTO_PERSONA_PRESERVE_MIN_SCORE(75)` 신호는
   persona override 면제(원본 geometry 보존). 플래그 `CRYPTO_PERSONA_PRESERVE_SWING_ENABLED`.
-- **IMP-274 RS/섹터 인프라**: 신규 `engine/analysis/relative_strength.py` (순수) —
+- **IMP-274 RS/섹터 인프라**: 신규 `engine/observe/analysis/relative_strength.py` (순수) —
   `compute_relative_strength`(유니버스 횡단 수익률 순위+vs_btc) / `compute_sector_strength`.
   bot.py 스캔루프 universe-wide 1회 산출 → `dataclasses.replace` 로 snapshot 에 per-symbol 주입
   (`MarketSnapshot.relative_strength`/`sector_strength` 신규 Optional 필드). 플래그 `CRYPTO_RS_ENABLED`.
-- **IMP-275 (A) MTF Confluence Swing**: 신규 `engine/signal/multi_tf/mtf_confluence_swing.py` —
+- **IMP-275 (A) MTF Confluence Swing**: 신규 `engine/decide/signal/multi_tf/mtf_confluence_swing.py` —
   4H+1H EMA20/50 정렬 + RS 주도주 게이트 + 1h RVOL≥1.5 + 1H EMA20 눌림 + 트리거 재개.
   SL 1.8×ATR / TP 2.5R·3.5R, `trade_style="swing"`(→B가 보존). majors 4종. 플래그 `CRYPTO_MTF_SWING_ENABLED`.
   `_build_optional_signal_engines_from_env` 등록 + `_KNOWN_ENGINES` 추가.
 
 ## 3. 변경 파일
-- `engine/execution/persona_classifier.py` (B)
-- `engine/analysis/relative_strength.py` (신규, IMP-274)
-- `engine/scanner/market_data.py` (MarketSnapshot 2필드 추가)
+- `engine/execute/execution/persona_classifier.py` (B)
+- `engine/observe/analysis/relative_strength.py` (신규, IMP-274)
+- `engine/observe/scanner/market_data.py` (MarketSnapshot 2필드 추가)
 - `bot.py` (RS 산출+주입 배선, A 엔진 등록)
-- `engine/signal/multi_tf/mtf_confluence_swing.py` (신규, A)
-- `engine/ai_native/scenario_analyzer.py` (_KNOWN_ENGINES +MTFConfluenceSwing)
+- `engine/decide/signal/multi_tf/mtf_confluence_swing.py` (신규, A)
+- `engine/learn/ai_native/scenario_analyzer.py` (_KNOWN_ENGINES +MTFConfluenceSwing)
 - `tests/`: test_relative_strength(10) + test_mtf_confluence_swing(9) + test_imp087_persona_router(+5) + conftest 격리 픽스처
 - `.env`: 3 플래그 활성
 

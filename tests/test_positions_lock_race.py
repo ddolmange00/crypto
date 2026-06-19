@@ -22,9 +22,9 @@ import time
 import pytest
 
 from config.settings import BINANCE_VIRTUAL_MODE, Settings
-from engine.execution.base import OrderRequest, OrderSide, PositionSide, Position
-from engine.execution import binance_virtual as bv
-from engine.execution.binance_virtual import (
+from engine.execute.execution.base import OrderRequest, OrderSide, PositionSide, Position
+from engine.execute.execution import binance_virtual as bv
+from engine.execute.execution.binance_virtual import (
     BinanceFuturesVirtualBroker,
     BinanceVirtualError,
 )

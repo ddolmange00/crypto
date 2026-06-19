@@ -1,0 +1,162 @@
+"""engine/execute/execution/adaptive_time_stop.py — 적응형 시간제한(RUNNER 보유 연장, 순수).
+
+문제(실사건): XRP 숏이 60분 TIME_STOP 에 MFE 1.27%·추세 살아있는 채 전량 청산 → 더 큰 이익 놓침.
+근본원인: triple_barrier.resolve_max_hold 의 연장조건이 `trade_style==SWING` 일 때만 작동 →
+신규=SCALP 진입은 favorable_r 무시하고 native(60분) 하드컷.
+
+해법(GPT-Pro 전략): "favorable+추세 살아있음(RUNNER)"이면 SCALP 도 연장하되, **진입유형별 hard cap +
+trend proof** 로 제한(Scalp1m 초단타는 연장 금지, 무한보유 방지). trend_alive 는 favorable_r 단독이
+아니라 **추세 정렬 AND favorable_r≥proof AND peak 대비 giveback 작음**(새 극값 근처 = 추세 살아있음).
+추세 죽으면(giveback 큼 / 추세 역전) native 로 컷 → 기존 TIME_STOP/트레일 청산.
+
+순수 함수 — 부작용 0. 호출자(position_monitor)가 native_max_hold/favorable_r/peak/trend 주입.
+실거래 무관(청산 타이밍 정책).
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from typing import Optional
+
+
+def adaptive_time_stop_mode() -> str:
+    """off | observe | enforce. default enforce — XRP 같은 추세 winner 의 시간컷 방지(testnet 검증환경).
+
+    observe = would-extend 만 기록(행동 무변경). enforce = 실제 연장. off = 기존 동작(연장 안 함).
+    """
+    raw = os.getenv("CRYPTO_ADAPTIVE_TIME_STOP_MODE", "enforce").strip().lower()
+    return raw if raw in ("off", "observe", "enforce") else "enforce"
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+
+# 진입유형(엔진)별 연장 상한(분). RUNNER 입증 시 native→이 cap 까지 연장. 미등재 엔진은
+# _DEFAULT_EXTEND_CAP. 0 = 연장 금지(초단타·역추세). env override: CRYPTO_ATS_CAP_<ENGINE>.
+_ENGINE_EXTEND_CAP = {
+    # 추세형 — 넉넉히 (추세타기)
+    "Breakdown": 240,
+    "TrendPullback": 240,
+    "MomentumBurst": 240,
+    "DonchianVolumeBreakout": 240,
+    "SessionRangeBreakout": 240,
+    "VWAPReclaim": 180,
+    # 진짜 스윙 — swing horizon
+    "MTFConfluenceSwing": 1440,
+    "Day15m": 1440,
+    "Day5m": 240,
+    # 구조형 reversal — proof 후 제한
+    "FibonacciPullback": 240,
+    "WyckoffSpring": 240,
+    "WyckoffUTAD": 240,
+    "HTFSwingFailure": 360,
+    "ElliottWave": 240,
+    # 초단타 — 연장 금지(스캘프 edge 는 짧아야)
+    "Scalp1m": 0,
+    "Scalp1mAlma": 0,
+    "Scalp3m": 0,
+    # 역추세/평균회귀 — 연장 금지(추세타기 대상 아님)
+    "CounterScalp": 0,
+    "ScalpRevert": 0,
+    "KeltnerRSI": 0,
+    "FundingContrarian": 0,
+    "LongShortRatioExtreme": 0,
+    "CrowdedSqueeze": 0,
+}
+# Codex S2: 미등재 엔진은 연장 금지(cap=0) — allowlist 엔진만 명시 연장. trend 정렬만으로 검증
+# 안 된 진입유형까지 보유 변질 방지. allowlist 외(LiquidityGap/FVG/CVD 등) = 기존 native 컷.
+_DEFAULT_EXTEND_CAP = 0
+
+
+def _extend_cap_for_engine(engine_name: str) -> int:
+    eng = str(engine_name or "")
+    env = os.getenv(f"CRYPTO_ATS_CAP_{eng.upper()}")
+    if env is not None:
+        try:
+            return max(0, int(env))
+        except (TypeError, ValueError):
+            pass
+    return _ENGINE_EXTEND_CAP.get(eng, _DEFAULT_EXTEND_CAP)
+
+
+@dataclass(frozen=True)
+class TimeStopDecision:
+    effective_max_hold: int   # 적용할 max_hold(분) — 연장 시 cap, 아니면 native
+    extended: bool            # native 대비 연장됐나
+    runner: bool              # RUNNER(추세 살아있음) 판정
+    reason: str
+
+
+def evaluate_time_stop_extension(
+    *,
+    engine_name: str,
+    native_max_hold: int,
+    favorable_r: Optional[float],
+    max_favorable_r: Optional[float],
+    trend_aligned: Optional[bool],
+    hold_minutes: int,
+) -> TimeStopDecision:
+    """RUNNER(추세 winner)면 native_max_hold 를 엔진별 cap 까지 연장.
+
+    Args:
+        engine_name: position.signal_engine (연장 cap 결정).
+        native_max_hold: triple_barrier.resolve_max_hold 결과(기존 native).
+        favorable_r: 현재 unrealized R (compute_r_multiple). None → 입증 불가.
+        max_favorable_r: MFE peak R (giveback 판정). None → 연장 보류(unknown_peak,
+            non-runner — Codex S2 교정, line 140). ⚠️ 과거 "giveback 0 취급"이 아님(stale 주석
+            교정 2026-06-13): peak 미상이면 giveback 과소평가→가짜 RUNNER 방지로 보류한다.
+            이 상태판정은 position_state.classify_runner_state(peak None→EXHAUSTION)와 동일.
+        trend_aligned: 추세가 포지션 방향과 정렬(bullish&long / bearish&short). None → 미상(보수적 False).
+        hold_minutes: 현재 보유(분).
+
+    RUNNER = trend_aligned AND favorable_r≥proof_r AND (peak−fav)≤giveback_cap.
+    연장: RUNNER AND cap>native AND hold<cap → effective=cap. 아니면 native(컷).
+    """
+    cap = _extend_cap_for_engine(engine_name)
+    proof_r = _env_float("CRYPTO_ATS_PROOF_R", 0.5)
+    giveback_cap = _env_float("CRYPTO_ATS_GIVEBACK_R", 0.5)
+
+    # cap 이 native 이하(연장 금지 엔진/짧은 cap) → 연장 없음.
+    if cap <= native_max_hold:
+        return TimeStopDecision(native_max_hold, False, False, f"no_extend:cap={cap}<=native")
+
+    fav = favorable_r if favorable_r is not None else None
+    if fav is None or fav < proof_r:
+        return TimeStopDecision(
+            native_max_hold, False, False,
+            f"not_proven:fav={fav}<proof={proof_r}")
+    if trend_aligned is not True:
+        return TimeStopDecision(native_max_hold, False, False, "trend_not_aligned")
+    # Codex S2: peak 미상(max_favorable_r None — 재시작/legacy 첫 tick)이면 giveback 과소평가 →
+    # 연장 보류(다음 tick peak 세팅 후 재판정). enforce 연장은 peak 확정 후에만.
+    if max_favorable_r is None:
+        return TimeStopDecision(native_max_hold, False, False, "unknown_peak")
+    giveback = max(0.0, float(max_favorable_r) - float(fav))
+    if giveback > giveback_cap:
+        # peak 대비 많이 되돌림 = 추세 죽음(EXHAUSTION) → 연장 안 함(native 컷).
+        return TimeStopDecision(
+            native_max_hold, False, False,
+            f"exhaustion:giveback={giveback:.2f}>{giveback_cap}")
+
+    # RUNNER 확정. hard cap 도달 전까지 연장(무한보유 방지: hold≥cap 이면 native 반환=컷).
+    if hold_minutes >= cap:
+        return TimeStopDecision(cap, False, True, f"runner_but_cap_reached:cap={cap}")
+    return TimeStopDecision(cap, True, True, f"runner_extend:{native_max_hold}->{cap}")
+
+
+__all__ = [
+    "adaptive_time_stop_mode",
+    "TimeStopDecision",
+    "evaluate_time_stop_extension",
+]

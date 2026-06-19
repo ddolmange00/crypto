@@ -1,8 +1,8 @@
-"""#4 Feature IC 수학 검증 (engine/review/feature_ic.py).
+"""#4 Feature IC 수학 검증 (engine/learn/review/feature_ic.py).
 
 핀: Spearman 정확성(완전+1/-1/무상관~0/tie)·verdict 경계·categorical spread. 순수 수학.
 """
-from engine.review.feature_ic import categorical_net_r, ic_verdict, spearman_ic
+from engine.learn.review.feature_ic import categorical_net_r, ic_verdict, spearman_ic
 
 
 # ── Spearman: 완전 단조 증가 → +1 ──

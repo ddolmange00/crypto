@@ -7,7 +7,7 @@
 - Outcome: optional engine builder 를 taxonomy registry spec 기반으로 통합하고 trading behavior 는 바꾸지 않는다.
 - Verification: RED/GREEN targeted pytest, legacy order parity test, py_compile, safety invariant, prompt drift audit, aibrain manifest verify.
 - Constraints: no mainnet/live order, no `.env` or credential edit, no risk-gate/kill-switch/duplicate-guard bypass, no stock-side changes, no strategy-specific execution path.
-- Boundary: allowed writes were `engine/ops/crypto_engine_taxonomy.py`, `bot.py`, `tests/test_b1_b2_b3_runtime_registration.py`, `docs/superpowers/plans/2026-06-16-system-cleanup.md`, and this result file. Prior Task 1 files remained in scope for validation.
+- Boundary: allowed writes were `engine/infra/ops/crypto_engine_taxonomy.py`, `bot.py`, `tests/test_b1_b2_b3_runtime_registration.py`, `docs/superpowers/plans/2026-06-16-system-cleanup.md`, and this result file. Prior Task 1 files remained in scope for validation.
 
 ## Skills / workflow used
 
@@ -19,7 +19,7 @@
 
 ## Files changed
 
-- `engine/ops/crypto_engine_taxonomy.py`: added data-only `OptionalEngineSpec` and `_CRYPTO_OPTIONAL_ENGINE_SPECS`, preserving the prior `bot.py` optional engine evaluation order and enablement semantics. `_CRYPTO_OPTIONAL_ENGINE_FLAGS` is now derived from the spec tuple.
+- `engine/infra/ops/crypto_engine_taxonomy.py`: added data-only `OptionalEngineSpec` and `_CRYPTO_OPTIONAL_ENGINE_SPECS`, preserving the prior `bot.py` optional engine evaluation order and enablement semantics. `_CRYPTO_OPTIONAL_ENGINE_FLAGS` is now derived from the spec tuple.
 - `bot.py`: replaced the optional-engine import/if block with lazy registry iteration. Modules with `is_enabled()` still use their module function; older direct env flags still use the same false-set logic; chart-pattern engines remain fail-soft.
 - `tests/test_b1_b2_b3_runtime_registration.py`: added tests proving builder source consumes taxonomy specs and preserves the legacy first-10 optional engine order, including `LongShortRatioFlatFundingEngine`.
 - `docs/superpowers/plans/2026-06-16-system-cleanup.md`: marked Task 2 complete and recorded verification evidence.
@@ -39,11 +39,11 @@
 
 - `python3 -m pytest tests/test_b1_b2_b3_runtime_registration.py tests/test_epoch_metrics.py tests/test_crypto_dashboard_state.py -q`
   - PASS: 90 tests.
-- `python3 -m py_compile engine/ops/crypto_engine_taxonomy.py bot.py tests/test_b1_b2_b3_runtime_registration.py tests/test_epoch_metrics.py engine/ops/crypto_dashboard_state.py`
+- `python3 -m py_compile engine/infra/ops/crypto_engine_taxonomy.py bot.py tests/test_b1_b2_b3_runtime_registration.py tests/test_epoch_metrics.py engine/infra/ops/crypto_dashboard_state.py`
   - PASS.
-- `python3 scripts/safety_invariant_check.py --paths engine/ops/crypto_engine_taxonomy.py bot.py tests/test_b1_b2_b3_runtime_registration.py tests/test_epoch_metrics.py engine/ops/crypto_dashboard_state.py`
+- `python3 scripts/safety_invariant_check.py --paths engine/infra/ops/crypto_engine_taxonomy.py bot.py tests/test_b1_b2_b3_runtime_registration.py tests/test_epoch_metrics.py engine/infra/ops/crypto_dashboard_state.py`
   - WARNING: 0 errors, 1 warning.
-  - Warning: `engine/ops/crypto_dashboard_state.py:393` contains `_MAINNET_TICKER_BASE = "https://fapi.binance.com"`.
+  - Warning: `engine/infra/ops/crypto_dashboard_state.py:393` contains `_MAINNET_TICKER_BASE = "https://fapi.binance.com"`.
   - Disposition: not introduced by this Task 2 diff; it is a read-only dashboard ticker base string, not an order endpoint edit in this slice.
 - `python3 scripts/safety_invariant_check.py --json`
   - PASS: `[]`.
@@ -68,7 +68,7 @@
 
 ## Applied now
 
-- Merged optional-engine build metadata into `engine/ops/crypto_engine_taxonomy.py`.
+- Merged optional-engine build metadata into `engine/infra/ops/crypto_engine_taxonomy.py`.
 - Replaced `bot.py` optional-engine hardcoded if/import block with a registry loop.
 - Added parity tests that prevent future registry drift.
 - Updated cleanup plan Task 2 evidence.
@@ -81,4 +81,4 @@
 
 ## Rollback
 
-Revert the Task 2 diff in `engine/ops/crypto_engine_taxonomy.py`, `bot.py`, `tests/test_b1_b2_b3_runtime_registration.py`, and `docs/superpowers/plans/2026-06-16-system-cleanup.md`; remove this result file. No `.env`, order route, broker, risk, or runtime state was changed.
+Revert the Task 2 diff in `engine/infra/ops/crypto_engine_taxonomy.py`, `bot.py`, `tests/test_b1_b2_b3_runtime_registration.py`, and `docs/superpowers/plans/2026-06-16-system-cleanup.md`; remove this result file. No `.env`, order route, broker, risk, or runtime state was changed.

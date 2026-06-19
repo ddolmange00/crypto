@@ -9,10 +9,10 @@
    - `pipeline/results/session_20260525_1602_runtime_restart_validation.md`
    - `pipeline/results/session_20260525_1211_phase_3_paper_shadow_validator.md`
    - `bot.py`
-   - `engine/ai_native/orchestrator.py`
-   - `engine/ai_native/action_executor.py`
-   - `engine/ai_native/llm_reviewer.py`
-   - `engine/ai_native/signal_score_cache.py`
+   - `engine/learn/ai_native/orchestrator.py`
+   - `engine/learn/ai_native/action_executor.py`
+   - `engine/learn/ai_native/llm_reviewer.py`
+   - `engine/learn/ai_native/signal_score_cache.py`
    - `scripts/llm_action_ledger.py`
    - `scripts/restart_bot.sh`
    - `data/ai_native_actions.jsonl`

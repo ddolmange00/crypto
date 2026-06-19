@@ -1,7 +1,7 @@
 # S/R 산출 알고리즘 재설계 (SSOT)
 
 > 발단: 대표님(2026-06-15) — "대시보드 S/R 이 차트(15m/1h/4h/주봉 육안)와 안 맞는다. 경제/퀀트/차트 박사
-> 소환해 제대로 된 알고리즘 설계하라." 진입좌표 SSOT = `engine/analysis/sr_levels.py`. codex_required.
+> 소환해 제대로 된 알고리즘 설계하라." 진입좌표 SSOT = `engine/observe/analysis/sr_levels.py`. codex_required.
 > 설계 근거 = 박사 3렌즈 패널(workflow waa969y9s) + chartist ground-truth + Codex 교차검증.
 
 ## 0. 진단 (라이브 100% 재현 — 공개 GET fapi.binance.com, 4심볼×5TF)

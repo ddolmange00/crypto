@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from engine.execution.ladder_plan import build_ladder_plan, is_ladder_eligible
-from engine.signal.trend_pullback import TradeSignal
+from engine.execute.execution.ladder_plan import build_ladder_plan, is_ladder_eligible
+from engine.decide.signal.trend_pullback import TradeSignal
 
 
 def _sig(engine="FibonacciPullback", side="long", entry=100.0):
@@ -88,9 +88,9 @@ def test_leg2_fraction_env(monkeypatch):
 def _exec_report(tmp_path, ladder_on, monkeypatch, tag):
     monkeypatch.setenv("CRYPTO_LADDER_ENTRY_ENABLED", "1" if ladder_on else "0")
     from config.settings import Settings
-    from engine.execution.executor import Executor
-    from engine.execution.paper_broker import PaperBroker
-    from engine.risk.risk_engine import RiskContext, RiskEngine
+    from engine.execute.execution.executor import Executor
+    from engine.execute.execution.paper_broker import PaperBroker
+    from engine.risk.risk.risk_engine import RiskContext, RiskEngine
     settings = Settings(paper_order_log=tmp_path / f"o_{tag}.jsonl").validate()
     broker = PaperBroker(settings)
     ex = Executor(settings, broker, RiskEngine(settings))
@@ -125,7 +125,7 @@ class _FL:
 
 def test_leg2_uses_structural_fib_when_candles_present(monkeypatch):
     """구조 후보(피보 골든포켓) 존재 → leg2 = 피보 레벨(고정 0.33 아님). priority 상 구조 우선."""
-    import engine.analysis.fibonacci as fib
+    import engine.observe.analysis.fibonacci as fib
     # uptrend 골든포켓 0.618=99.34? 명확히 구분되게 0.618=99.0(불변식 통과), 0.5=99.6
     monkeypatch.setattr(fib, "detect_fib_levels", lambda *a, **k: _FL("uptrend", {0.5: 99.6, 0.618: 99.0}))
     candles = tuple(_Candle(100, 100, 100) for _ in range(60))

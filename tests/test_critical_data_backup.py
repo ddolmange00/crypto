@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from engine.review.critical_data_backup import (
+from engine.learn.review.critical_data_backup import (
     ARCHIVE_PREFIX,
     ARCHIVE_SUFFIX,
     DEFAULT_TARGETS,

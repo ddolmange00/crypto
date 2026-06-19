@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.execution.leg_risk_budget import allocate_leg_risk
+from engine.execute.execution.leg_risk_budget import allocate_leg_risk
 
 
 def test_single_leg_parity_with_position_size():

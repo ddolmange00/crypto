@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from engine.execution import gate_policy as gp
-from engine.risk.fee_edge_gate import compute_breakeven_wr
+from engine.execute.execution import gate_policy as gp
+from engine.risk.risk.fee_edge_gate import compute_breakeven_wr
 
 
 @pytest.fixture(autouse=True)
@@ -150,7 +150,7 @@ def test_compute_breakeven_wr_degenerate_returns_none():
 # ─── executor end-to-end: data_gen execute 전환이 진입 차단을 해제하는지 ──────
 
 def _signal(entry, tp1, sl, score=85):
-    from engine.signal.trend_pullback import TradeSignal
+    from engine.decide.signal.trend_pullback import TradeSignal
     return TradeSignal(symbol="BTCUSDT", side="long", entry_price=entry,
                        stop_loss=sl, take_profit_1=tp1, take_profit_2=tp1 + (tp1 - entry),
                        reason="gate-test", analysis_score=score)
@@ -158,9 +158,9 @@ def _signal(entry, tp1, sl, score=85):
 
 def _executor_and_context(tmp_path):
     from config.settings import Settings
-    from engine.execution.executor import Executor
-    from engine.execution.paper_broker import PaperBroker
-    from engine.risk.risk_engine import RiskContext, RiskEngine
+    from engine.execute.execution.executor import Executor
+    from engine.execute.execution.paper_broker import PaperBroker
+    from engine.risk.risk.risk_engine import RiskContext, RiskEngine
     settings = Settings(paper_order_log=tmp_path / "orders.jsonl").validate()
     broker = PaperBroker(settings)
     executor = Executor(settings, broker, RiskEngine(settings))
@@ -203,7 +203,7 @@ def test_executor_data_gen_still_drops_garbage_fee_edge(monkeypatch, tmp_path):
 # ─── alt_gate 3단 (block_kind 분류 + tier 매핑) ─────────────────────────────
 
 def test_alt_block_kind_classification():
-    from engine.signal.alt_gate import _classify_block_kind as ck
+    from engine.decide.signal.alt_gate import _classify_block_kind as ck
     assert ck("phase_2d_hard_gate: rvol 1.2x < min 3.0x") == "rvol_low"
     assert ck("phase_2d_hard_gate: quote_vol 5e5 < min 1e6 USDT (1h)") == "liquidity"
     assert ck("phase_2d_hard_gate: spread 0.30% > max 0.10%") == "liquidity"

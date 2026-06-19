@@ -4,8 +4,8 @@ from __future__ import annotations
 import math
 from unittest.mock import MagicMock
 
-import engine.analysis.baseline_warmstart as bw
-from engine.analysis.divergence_baseline import DivergenceBaselineProvider
+import engine.observe.analysis.baseline_warmstart as bw
+from engine.observe.analysis.divergence_baseline import DivergenceBaselineProvider
 
 
 def test_warmstart_positioning_aligns_and_seeds(monkeypatch, tmp_path):

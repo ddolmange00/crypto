@@ -13,7 +13,7 @@ import pytest
 
 import engine.macro_bias as macro_bias
 import engine.macro_regime_provider as provider
-from engine.scanner.market_data import _resolve_market_regime
+from engine.observe.scanner.market_data import _resolve_market_regime
 
 
 @pytest.fixture(autouse=True)

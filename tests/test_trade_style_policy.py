@@ -1,4 +1,4 @@
-"""P0 — trade_style SSOT (engine/execution/trade_style_policy.py).
+"""P0 — trade_style SSOT (engine/execute/execution/trade_style_policy.py).
 
 핀: 신호-owns(grade 직교)·3-tier·미설정 ValueError(조용한 scalp 상속 폐기)·SCALP≠60분(옛 60=day)·StyleSpec.
 P0 unwired = byte-identical(어떤 실행경로도 아직 미사용) — 본 테스트는 정책 로직만 격리 검증.
@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from engine.execution.trade_style_policy import (
+from engine.execute.execution.trade_style_policy import (
     DAY,
     SCALP,
     SWING,
@@ -90,7 +90,7 @@ def test_coerce_invalid_to_scalp():
 
 def test_normalize_enum_safe():
     # Codex S2: TradeStyle enum 멤버도 정규화돼야(.value) — coerce 가 enum 을 scalp 로 안 떨굼.
-    from engine.execution.base import TradeStyle
+    from engine.execute.execution.base import TradeStyle
     assert normalize_style(TradeStyle.SWING) == SWING
     assert normalize_style(TradeStyle.DAY) == DAY
     assert coerce_to_valid_style(TradeStyle.SWING) == SWING   # enum passthrough 보존

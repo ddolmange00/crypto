@@ -6,7 +6,7 @@
 """
 from __future__ import annotations
 
-from engine.execution.ladder_weights import compute_dynamic_leg_weights
+from engine.execute.execution.ladder_weights import compute_dynamic_leg_weights
 
 
 def _w(strategy="fib_golden_pocket", level="fib_0.618", entry=100.0, sl=95.0,

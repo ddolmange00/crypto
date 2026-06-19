@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import inspect
 
-import engine.regime.regime_cell as rc
-from engine.execution.regime_side_gate import evaluate_regime_side
+import engine.observe.regime.regime_cell as rc
+from engine.execute.execution.regime_side_gate import evaluate_regime_side
 
 _CUTOFF = 50.0
 
@@ -111,7 +111,7 @@ def test_snapshot_none_legacy(monkeypatch):
 #     [방향 재설계 site2] counter-trend hard-veto(side_permission_blocked/block_layer regime_side) 폐기 →
 #     gate 는 effective_score 만 산출(차단 없음), grade 로 전달.
 def test_executor_wires_regime_side_before_grade():
-    from engine.execution import executor as _ex
+    from engine.execute.execution import executor as _ex
     helper_src = inspect.getsource(_ex.Executor._build_initial_entry_gate_stages)
     runner_src = inspect.getsource(_ex.Executor._run_initial_entry_gates)
     execute_src = inspect.getsource(_ex.Executor._execute_signal_locked)

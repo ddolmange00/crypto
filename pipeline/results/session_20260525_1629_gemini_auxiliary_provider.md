@@ -10,14 +10,14 @@
    - `pipeline/prompts/researcher.md`
    - `pipeline/prompts/blog_writer.md`
    - `pipeline/prompts/blog_reviewer.md`
-   - `engine/ai_native/llm_client.py`
-   - `engine/ai_native/__init__.py`
-   - `engine/ai_native/llm_reviewer.py`
-   - `engine/ai_native/orchestrator.py`
-   - `engine/ai_native/action_executor.py`
-   - `engine/ai_native/context_builder.py`
-   - `engine/review/llm_trade_reviewer.py`
-   - `engine/ai_native/threshold_advisor.py`
+   - `engine/learn/ai_native/llm_client.py`
+   - `engine/learn/ai_native/__init__.py`
+   - `engine/learn/ai_native/llm_reviewer.py`
+   - `engine/learn/ai_native/orchestrator.py`
+   - `engine/learn/ai_native/action_executor.py`
+   - `engine/learn/ai_native/context_builder.py`
+   - `engine/learn/review/llm_trade_reviewer.py`
+   - `engine/learn/ai_native/threshold_advisor.py`
    - `scripts/request_blog_post.py`
    - `scripts/blog_review.py`
    - `data/positions_binance_virtual.json`
@@ -25,8 +25,8 @@
    - Google Gemini API official docs for `generateContent`, API key handling, rate limits, and pricing.
 
 3. Files changed:
-   - `engine/ai_native/llm_client.py`
-   - `engine/ai_native/__init__.py`
+   - `engine/learn/ai_native/llm_client.py`
+   - `engine/learn/ai_native/__init__.py`
    - `scripts/gemini_auxiliary.py`
    - `tests/test_ai_native_llm_client.py`
    - `tests/test_gemini_auxiliary.py`
@@ -40,7 +40,7 @@
 
 4. Summary:
    - Kept `generate_json()` as the Ollama primary path.
-   - Added `LLMProvider`, Gemini model routing, `generate_json_with_provider()`, and `generate_shadow_json()` to `engine/ai_native/llm_client.py`.
+   - Added `LLMProvider`, Gemini model routing, `generate_json_with_provider()`, and `generate_shadow_json()` to `engine/learn/ai_native/llm_client.py`.
    - Gemini reads keys only from `GEMINI_API_KEY` or `GOOGLE_API_KEY`; no key values are written to code or logs by the new code.
    - Gemini calls use the official `generateContent` REST shape with `x-goog-api-key` and JSON response mode.
    - Added `scripts/gemini_auxiliary.py` for sanitized research/blog helper calls. It refuses external calls unless `--allow-external` is passed.
@@ -48,11 +48,11 @@
    - Updated Phase 7 backlog to show Gemini auxiliary provider as PARTIAL/default-off while keeping external LLM replacement deferred.
 
 5. Tests run:
-   - `python3 -m py_compile engine/ai_native/llm_client.py engine/ai_native/__init__.py scripts/gemini_auxiliary.py tests/test_ai_native_llm_client.py tests/test_gemini_auxiliary.py`
+   - `python3 -m py_compile engine/learn/ai_native/llm_client.py engine/learn/ai_native/__init__.py scripts/gemini_auxiliary.py tests/test_ai_native_llm_client.py tests/test_gemini_auxiliary.py`
    - `python3 -m pytest tests/test_ai_native_llm_client.py tests/test_gemini_auxiliary.py tests/test_imp201_scenario_analyzer.py tests/test_imp203_llm_reviewer.py tests/test_llm_advisor.py tests/test_llm_async_check.py -q`
    - `python3 -m pytest tests/test_ai_native_llm_client.py tests/test_gemini_auxiliary.py tests/test_imp201_scenario_analyzer.py tests/test_imp203_llm_reviewer.py tests/test_llm_advisor.py tests/test_llm_async_check.py --tb=short`
    - `python3 scripts/gemini_auxiliary.py --role research`
-   - `python3 scripts/safety_invariant_check.py --paths engine/ai_native/llm_client.py engine/ai_native/__init__.py scripts/gemini_auxiliary.py tests/test_ai_native_llm_client.py tests/test_gemini_auxiliary.py AGENTS.md pipeline/orchestrator.md pipeline/prompts/researcher.md pipeline/prompts/blog_writer.md pipeline/prompts/blog_reviewer.md pipeline/improvements/PHASE_STATUS.md`
+   - `python3 scripts/safety_invariant_check.py --paths engine/learn/ai_native/llm_client.py engine/learn/ai_native/__init__.py scripts/gemini_auxiliary.py tests/test_ai_native_llm_client.py tests/test_gemini_auxiliary.py AGENTS.md pipeline/orchestrator.md pipeline/prompts/researcher.md pipeline/prompts/blog_writer.md pipeline/prompts/blog_reviewer.md pipeline/improvements/PHASE_STATUS.md`
    - `python3 scripts/prompt_drift_audit.py`
    - `python3 scripts/ai_native_shadow_readiness.py --json`
    - `python3 scripts/llm_action_ledger.py --path data/ai_native_actions.jsonl --paper-shadow --min-dry-run-records 30 --max-dry-run-age-hours 24 --json`

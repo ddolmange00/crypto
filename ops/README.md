@@ -9,8 +9,8 @@
 
 | 시스템 | 역할 | 관리문서 | 코드 위치(SSOT) | 실행 |
 |---|---|---|---|---|
-| 대시보드 | 상태/PnL/생각과정 시각화 | [dashboard.md](dashboard.md) | `engine/ops/crypto_dashboard_state.py`(JSON export) · 웹UI=STOCKBOT_V3(9101) | `dashboard_autostart.py` / 봇 재시작 시 JSON 갱신 |
-| 텔레그램 | 체결알림·명령봇 | [telegram.md](telegram.md) | `engine/notify/telegram.py`·`telegram_bot.py` | `python3 bot.py` |
+| 대시보드 | 상태/PnL/생각과정 시각화 | [dashboard.md](dashboard.md) | `engine/infra/ops/crypto_dashboard_state.py`(JSON export) · 웹UI=STOCKBOT_V3(9101) | `dashboard_autostart.py` / 봇 재시작 시 JSON 갱신 |
+| 텔레그램 | 체결알림·명령봇 | [telegram.md](telegram.md) | `engine/infra/notify/telegram.py`·`telegram_bot.py` | `python3 bot.py` |
 | aibrain | 자율 OODA 뇌·자료분류·backlog SSOT | [aibrain.md](aibrain.md) | `aibrain/`(별도 루프) | `aibrain/engine/LOOP.md` |
 
 ## 운영 경계 (불가침)

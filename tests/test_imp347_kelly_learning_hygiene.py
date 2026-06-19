@@ -12,12 +12,12 @@ from __future__ import annotations
 
 import pytest
 
-from engine.review.position_reconstructor import (
+from engine.learn.review.position_reconstructor import (
     build_learning_positions,
     filter_positions_by_close_ts,
     reconstruct_positions,
 )
-from engine.review.trade_logger import (
+from engine.learn.review.trade_logger import (
     _r_history_from_positions,
     get_pnl_r_history_status_by_signal,
 )
@@ -174,7 +174,7 @@ def test_rhistory_lookback_knob(monkeypatch):
 # ── 관측성 status ─────────────────────────────────────────────────────────────
 def test_status_keys_and_counts(monkeypatch, tmp_path):
     trades = _fee_trades(3)
-    import engine.review.trade_logger as tl
+    import engine.learn.review.trade_logger as tl
     monkeypatch.setattr(tl, "_load", lambda: trades)
     monkeypatch.setenv("CRYPTO_KELLY_RHISTORY_HYGIENE_ENABLED", "1")
     st = get_pnl_r_history_status_by_signal("Scalp3m")
@@ -190,7 +190,7 @@ def test_status_keys_and_counts(monkeypatch, tmp_path):
 # ── self_evolution 위임 거동 보존 ──────────────────────────────────────────────
 def test_self_evolution_window_delegation(monkeypatch):
     """_filter_positions_by_window 가 공유 primitive 로 위임돼도 거동 동일."""
-    from engine.ai_native.self_evolution import _filter_positions_by_window
+    from engine.learn.ai_native.self_evolution import _filter_positions_by_window
     trades = [
         _open("old", ts="2026-05-01T00:00:00+09:00"),
         _close("oc", "old", ts="2026-05-01T01:00:00+09:00"),

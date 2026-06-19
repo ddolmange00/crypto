@@ -9,7 +9,7 @@ from __future__ import annotations
 import threading
 import time
 
-from engine.scanner.binance_ws_client import (
+from engine.observe.scanner.binance_ws_client import (
     BinanceWSClient,
     _AggTrade,
     _LatestCache,

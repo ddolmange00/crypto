@@ -13,7 +13,7 @@ Proceed after bounded testnet LLM entry-parameter activation by making the resul
 2. Files inspected:
 - `pipeline/improvements/PHASE_STATUS.md`
 - `pipeline/results/session_20260526_0253_bounded_llm_entry_params_testnet.md`
-- `engine/ai_native/entry_parameter_policy.py`
+- `engine/learn/ai_native/entry_parameter_policy.py`
 - `scripts/llm_tp_sl_outcome_analytics.py`
 - `scripts/llm_action_ledger.py`
 - `data/ai_native_entry_params.jsonl`
@@ -23,7 +23,7 @@ Proceed after bounded testnet LLM entry-parameter activation by making the resul
 3. Files changed:
 - `scripts/llm_entry_param_analytics.py`
 - `tests/test_llm_entry_param_analytics.py`
-- `engine/ai_native/entry_parameter_policy.py`
+- `engine/learn/ai_native/entry_parameter_policy.py`
 - `tests/test_ai_native_entry_parameter_policy.py`
 - `pipeline/improvements/PHASE_STATUS.md`
 - `pipeline/results/session_20260526_0321_entry_param_analytics_and_prompt.md`
@@ -40,21 +40,21 @@ Proceed after bounded testnet LLM entry-parameter activation by making the resul
   - latency and confidence summary
   - future `applied=true` rows matched to later trade outcomes.
 - Added tests for summary counts, applied-entry outcome matching, and malformed JSON issue collection.
-- Updated `engine/ai_native/entry_parameter_policy.py` prompt:
+- Updated `engine/learn/ai_native/entry_parameter_policy.py` prompt:
   - The LLM is told entry eligibility is already decided by non-LLM logic.
   - The LLM's job is bounded numeric SL/TP selection, not broad trade veto.
   - `apply=false` is reserved for unusable, stale, severely contradictory, or non-credible numeric contexts.
 - Restarted the monitored `binance_virtual` bot after prompt correction. New PID: 36421.
 
 5. Tests run and exact results:
-- `python3 scripts/task_packet.py --goal "Build read-only analytics for LLM entry parameter decisions" --paths engine/ai_native/entry_parameter_policy.py data/ai_native_entry_params.jsonl data/trade_log.json scripts tests pipeline/improvements/PHASE_STATUS.md` - PASS.
+- `python3 scripts/task_packet.py --goal "Build read-only analytics for LLM entry parameter decisions" --paths engine/learn/ai_native/entry_parameter_policy.py data/ai_native_entry_params.jsonl data/trade_log.json scripts tests pipeline/improvements/PHASE_STATUS.md` - PASS.
 - `python3 -m py_compile scripts/llm_entry_param_analytics.py tests/test_llm_entry_param_analytics.py` - PASS.
 - `python3 -m pytest tests/test_llm_entry_param_analytics.py -q` - PASS, 3 tests passed.
 - `python3 scripts/safety_invariant_check.py --paths scripts/llm_entry_param_analytics.py tests/test_llm_entry_param_analytics.py` - PASS.
 - `python3 scripts/llm_entry_param_analytics.py --json --max-rows 5` - PASS.
-- `python3 -m py_compile engine/ai_native/entry_parameter_policy.py tests/test_ai_native_entry_parameter_policy.py scripts/llm_entry_param_analytics.py tests/test_llm_entry_param_analytics.py` - PASS.
+- `python3 -m py_compile engine/learn/ai_native/entry_parameter_policy.py tests/test_ai_native_entry_parameter_policy.py scripts/llm_entry_param_analytics.py tests/test_llm_entry_param_analytics.py` - PASS.
 - `python3 -m pytest tests/test_ai_native_entry_parameter_policy.py tests/test_llm_entry_param_analytics.py tests/test_b1_b2_b3_runtime_registration.py -q` - PASS, 15 tests passed.
-- `python3 scripts/safety_invariant_check.py --paths engine/ai_native/entry_parameter_policy.py scripts/llm_entry_param_analytics.py tests/test_ai_native_entry_parameter_policy.py tests/test_llm_entry_param_analytics.py tests/test_b1_b2_b3_runtime_registration.py` - PASS.
+- `python3 scripts/safety_invariant_check.py --paths engine/learn/ai_native/entry_parameter_policy.py scripts/llm_entry_param_analytics.py tests/test_ai_native_entry_parameter_policy.py tests/test_llm_entry_param_analytics.py tests/test_b1_b2_b3_runtime_registration.py` - PASS.
 - `python3 -m pytest tests/test_imp087_persona_router.py tests/test_executor.py tests/test_b1_b2_b3_runtime_registration.py tests/test_ai_native_entry_parameter_policy.py tests/test_llm_entry_param_analytics.py -q` - PASS, 34 tests passed.
 - `bash scripts/restart_bot.sh --force` - PASS; new bot PID 36421.
 - `bash scripts/restart_bot.sh --status` after observation - PASS; one running bot PID 36421.

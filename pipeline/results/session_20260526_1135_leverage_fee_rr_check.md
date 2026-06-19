@@ -14,14 +14,14 @@
 2. Files inspected:
    - `pipeline/improvements/PHASE_STATUS.md`
    - `config/settings.py`
-   - `engine/execution/binance_virtual.py`
-   - `engine/execution/executor.py`
-   - `engine/risk/risk_engine.py`
-   - `engine/execution/entry_distance_floor.py`
-   - `engine/execution/breakeven_r.py`
-   - `engine/review/trade_logger.py`
-   - `engine/backtest/simulator.py`
-   - `engine/review/shadow_runner.py`
+   - `engine/execute/execution/binance_virtual.py`
+   - `engine/execute/execution/executor.py`
+   - `engine/risk/risk/risk_engine.py`
+   - `engine/execute/execution/entry_distance_floor.py`
+   - `engine/execute/execution/breakeven_r.py`
+   - `engine/learn/review/trade_logger.py`
+   - `engine/infra/backtest/simulator.py`
+   - `engine/learn/review/shadow_runner.py`
    - `scripts/llm_entry_param_analytics.py`
    - `tests/test_entry_distance_floor.py`
    - `tests/test_imp061_breakeven_r.py`

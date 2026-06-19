@@ -33,7 +33,7 @@ DynamicWhitelist(
 
 ## 구현
 
-- `engine/ai_native/universe_discovery.py`
+- `engine/learn/ai_native/universe_discovery.py`
 - bot.py 스캔 루프에서 화이트리스트 룩업 (정적 SYMBOLS 폐기)
 - 진입 중 심볼은 화이트리스트에서 빠져도 유지 (이탈만 X)
 - `/universe` 텔레그램 명령어

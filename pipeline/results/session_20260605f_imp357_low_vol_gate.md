@@ -12,7 +12,7 @@ SL(`volatility.py` quiet sltp_mult 0.85)이 왕복비용 대비 R 이 얇아 ±0
 score 가산 + SL/TP 압축만(block=False) → fee-drag 근본 = 진입 단계.
 
 ## 2. 구현 (observe-first, 단일 플래그)
-- **신규** `engine/execution/low_vol_entry_gate.py`:
+- **신규** `engine/execute/execution/low_vol_entry_gate.py`:
   - `evaluate_entry_sufficiency(side, entry, sl, tp1, zone, atr_pct, percentile, fee, slip)`:
     - `sl_risk_pct = |entry-SL|/entry`, `tp1_r = (|TP1-entry|/entry)/sl_risk_pct`,
     - **핵심 `cost_r = round_trip_cost_pct/sl_risk_pct`** = 왕복비용이 1R 의 몇 배인가
@@ -22,7 +22,7 @@ score 가산 + SL/TP 압축만(block=False) → fee-drag 근본 = 진입 단계.
     `mode()`(`_MODE`=observe|enforce, default observe, unknown→observe).
   - 임계 env COST_R_BLOCK(0.35)/SIZE_DOWN(0.22)/SIZE_DOWN_MULT(0.5,(0,1]클램프)/ZONES(quiet)
     — **placeholder, mfe_path cohort 보정 전 enforce 금지(0-A)**.
-- `engine/execution/executor.py` `_execute_signal_locked` stop_floor 후·fee_edge 전 배선:
+- `engine/execute/execution/executor.py` `_execute_signal_locked` stop_floor 후·fee_edge 전 배선:
   - observe: journal `low_vol_entry_sufficiency`(zone/cost_r/tp1_r/would_action) 기록만,
     **행동 무변경**(`lves_size_mult`=1.0).
   - enforce: block→ExecutionReport(blocked)+shadow 기록 / size_down→`lves_size_mult` combined_mult 결선.

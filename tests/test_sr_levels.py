@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from engine.analysis.sr_levels import (
+from engine.observe.analysis.sr_levels import (
     GradedZone, SRLevelMap, build_sr_map, build_tf_levels, select_style_sr,
 )
 
@@ -87,7 +87,7 @@ def test_straddle_band_routed_one_side():
 def test_select_style_sr_uses_only_style_tfs():
     snap = _snap()
     m = build_sr_map(snap)
-    from engine.execution.trade_style_policy import get_style_spec
+    from engine.execute.execution.trade_style_policy import get_style_spec
     for style, expect in (("scalp", {"1m", "5m", "15m"}),
                           ("day", {"15m", "1h"}),
                           ("swing", {"4h", "1d", "1w"})):
@@ -105,7 +105,7 @@ def test_swing_and_scalp_get_different_tf_coords():
     """재설계 핵심: scalp 와 swing 이 *다른 TF* 좌표를 받아야 함(merged 1h blind 해소)."""
     snap = _snap()
     m = build_sr_map(snap)
-    from engine.execution.trade_style_policy import get_style_spec
+    from engine.execute.execution.trade_style_policy import get_style_spec
     scalp = select_style_sr(m, get_style_spec("scalp").sr_tfs, snap.mark_price)
     swing = select_style_sr(m, get_style_spec("swing").sr_tfs, snap.mark_price)
     # scalp 은 저 TF(1m/5m/15m), swing 은 고 TF(4h/1d/1w) 에서 선택
@@ -136,7 +136,7 @@ def _mk_gz(tf, lo, hi, mark, dens=2):
 
 
 def _mk_srmap(mark, zones, tf="1h", atr=2.0):
-    from engine.analysis.sr_levels import TFLevels
+    from engine.observe.analysis.sr_levels import TFLevels
     sup = [z for z in zones if z.lo < mark]
     res = [z for z in zones if z.hi > mark]
     return SRLevelMap(current_price=mark, by_tf={tf: TFLevels(tf=tf, atr=atr,
@@ -145,7 +145,7 @@ def _mk_srmap(mark, zones, tf="1h", atr=2.0):
 
 def test_directional_sr_no_inversion_when_price_in_band():
     """B4: 가격이 band 안(straddle)이어도 방향성 선택은 지지<mark<저항 보장(역전/겹침 차단)."""
-    from engine.analysis.sr_levels import select_directional_sr
+    from engine.observe.analysis.sr_levels import select_directional_sr
     mark = 99.0
     # straddle [98,102](center 100>99→저항쪽) + 명확 지지 [95,97] + 명확 저항 [105,107]
     sm = _mk_srmap(mark, [_mk_gz("1h", 98, 102, mark), _mk_gz("1h", 95, 97, mark),
@@ -161,7 +161,7 @@ def test_directional_vs_style_straddle_difference():
     ⚠️ P0b(2026-06-15) 이후 build_tf_levels 는 center 단일 라우팅이라 이런 이중계상 map 을 *생산하지
     않는다*. 이 테스트는 _mk_srmap 이 인위로 양쪽에 넣은 입력에 대해 select_style_sr(경계기준)는
     같은 straddle 을 양쪽으로, select_directional_sr(center기준)는 한쪽만 주는 selector 차이만 검증."""
-    from engine.analysis.sr_levels import select_style_sr, select_directional_sr
+    from engine.observe.analysis.sr_levels import select_style_sr, select_directional_sr
     mark = 100.0
     sm = _mk_srmap(mark, [_mk_gz("1h", 98, 103, mark)])  # 수동 이중계상: 유일 band = straddle(center 100.5>100)
     style = select_style_sr(sm, ("1h",), mark)
@@ -188,7 +188,7 @@ def test_select_style_sr_squeeze_reject():
 
 def test_squeeze_tol_tracks_fee_rate_ssot(monkeypatch):
     """[Codex S1] squeeze_tol 이 FEE_RATE env(settings.fee_rate SSOT)를 추종 — room 과 동일 fee floor."""
-    from engine.analysis import sr_levels as _sr
+    from engine.observe.analysis import sr_levels as _sr
     base = _sr._squeeze_tol(100.0)              # 기본 fee 0.0004 → 0.16
     assert abs(base - 0.16) < 1e-9
     monkeypatch.setenv("FEE_RATE", "0.0008")    # fee 2배 → squeeze floor 2배(0.32)
@@ -209,7 +209,7 @@ def test_squeeze_fee_k_env_override(monkeypatch):
 def test_select_significant_sr_ranks_by_prominence():
     """표시용 select_significant_sr: nearest(미세스윙)가 아니라 prominence 상위 *구조* 레벨을 뽑는다.
     대표님 지적 — 표시가 가장 약한 최근접만 그려 HTF 구조가 숨던 것 해소."""
-    from engine.analysis.sr_levels import select_significant_sr, select_directional_sr
+    from engine.observe.analysis.sr_levels import select_significant_sr, select_directional_sr
     mark = 100.0
     # 지지 후보: 가까운 약한 것(99.5, prom 0.5) vs 먼 강한 것(96, prom 12). reach 안.
     weak_near = _mk_gz_prom("1h", 99.4, 99.6, mark, prom=0.5)
@@ -226,7 +226,7 @@ def test_select_significant_sr_ranks_by_prominence():
 
 def test_select_significant_sr_reach_excludes_extreme():
     """reach(×ATR_TF) 밖 극단(1d 연중고가류)은 제외 — 도달권 내 강한 것만."""
-    from engine.analysis.sr_levels import select_significant_sr
+    from engine.observe.analysis.sr_levels import select_significant_sr
     mark = 100.0
     near_strong = _mk_gz_prom("1d", 95, 96, mark, prom=10.0)   # -4%, reach 안(8×ATR=16 @atr2)
     extreme = _mk_gz_prom("1d", 70, 71, mark, prom=20.0)       # -29%, reach 밖(>16)
@@ -248,7 +248,7 @@ def test_cluster_chain_merge_capped():
     """⭐핵심 결함 회귀핀(2026-06-15): _cluster 가 인접 레벨을 무한 사슬병합(megaband)하지 않는다.
     구 single-linkage(`price-hi<=tol` 단독)는 각 gap 만 tol 이내면 끝없이 병합 → 고-ATR TF 에서
     가격의 60~120% 광폭밴드(BTC 1w 등). 누적폭 max_width 하드캡이 사슬을 물리적으로 끊는다."""
-    from engine.analysis.sr_levels import _cluster
+    from engine.observe.analysis.sr_levels import _cluster
     merge_tol, max_width = 1.0, 3.0
     # gap 0.9(<=merge_tol)로 촘촘한 21레벨 — 구 알고리즘은 한 밴드(폭 18)로 사슬병합.
     levels = [(float(i) * 0.9, "swing", 1.0) for i in range(21)]
@@ -260,7 +260,7 @@ def test_cluster_chain_merge_capped():
 def test_build_tf_levels_band_width_bounded():
     """validation #3: 실 캔들에서도 밴드폭(width_atr)이 max_width(_MAX_BAND_WIDTH_ATR) 이내.
     chain-merge 가 megaband 를 만들면 width_atr 가 폭증(BTC 15m 라이브 10.9ATR 이던 결함)."""
-    from engine.analysis.sr_levels import _MAX_BAND_WIDTH_ATR
+    from engine.observe.analysis.sr_levels import _MAX_BAND_WIDTH_ATR
     cs = _candles(300, 100.0, 1.5, seed=7)
     tl = build_tf_levels(cs, "1h", cs[-1].close)
     assert tl is not None

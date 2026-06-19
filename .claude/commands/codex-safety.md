@@ -7,11 +7,11 @@ description: Codex에게 매매 안전 감사를 위임한다(실거래차단·k
 > **추론 강도(2026-06-01 상시 high/xhigh):** 안전감사는 `config: {"model_reasoning_effort": "xhigh"}` (Bash: `-c model_reasoning_effort=xhigh`)로 호출한다. medium 이하 금지.
 
 ## 감사 범위 (기본)
-- `engine/risk/risk_engine.py` — kill_switch·leverage cap·daily/consecutive loss·correlation·portfolio heat·symbol universe·duplicate 게이트
-- `engine/risk/kill_switch.py` — should_block_entry/should_block_exit, freq-kill, 디스크 영속
-- `engine/execution/executor.py` — gate policy(IMP-282 fee_edge/seq/alt 3단)·grade·position sizing·order 제출
-- `engine/execution/position_monitor.py` — 청산/관리 액션(SL/TP/BE/trail/time-stop), 청산이 막히는 경로
-- `engine/execution/binance_virtual.py` — **testnet 발주 전용인가, mainnet 엔드포인트/키로 샐 경로 없는가**
+- `engine/risk/risk/risk_engine.py` — kill_switch·leverage cap·daily/consecutive loss·correlation·portfolio heat·symbol universe·duplicate 게이트
+- `engine/risk/risk/kill_switch.py` — should_block_entry/should_block_exit, freq-kill, 디스크 영속
+- `engine/execute/execution/executor.py` — gate policy(IMP-282 fee_edge/seq/alt 3단)·grade·position sizing·order 제출
+- `engine/execute/execution/position_monitor.py` — 청산/관리 액션(SL/TP/BE/trail/time-stop), 청산이 막히는 경로
+- `engine/execute/execution/binance_virtual.py` — **testnet 발주 전용인가, mainnet 엔드포인트/키로 샐 경로 없는가**
 $ARGUMENTS
 
 ## 실행

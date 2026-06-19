@@ -60,8 +60,8 @@ elif signal.engine == "Elliott":
 
 ## 구현 위치
 
-- `engine/analysis/confluence.py`에 `breakdown_agreement_score()` 추가
-- `engine/execution/executor.py` 또는 시그널 생성 단계에서 점수 반영
+- `engine/observe/analysis/confluence.py`에 `breakdown_agreement_score()` 추가
+- `engine/execute/execution/executor.py` 또는 시그널 생성 단계에서 점수 반영
 
 ---
 

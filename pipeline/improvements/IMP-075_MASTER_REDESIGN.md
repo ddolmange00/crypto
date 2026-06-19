@@ -87,8 +87,8 @@ small_alt:
 |---|---|---|
 | 1.1 | 마스터 설계 문서 | ✅ |
 | 1.2 | `config/profiles/tier_thresholds.yaml` (18셀, on/off 따옴표 처리) | ✅ |
-| 1.3 | `engine/signal/threshold_resolver.py` (resolve + resolve_meta 분리) | ✅ |
-| 1.4 | `engine/analysis/dynamic_regime.py` — 기존 macro_bias 재사용으로 대체 | ⏸ Phase 4 통합 |
+| 1.3 | `engine/decide/signal/threshold_resolver.py` (resolve + resolve_meta 분리) | ✅ |
+| 1.4 | `engine/observe/analysis/dynamic_regime.py` — 기존 macro_bias 재사용으로 대체 | ⏸ Phase 4 통합 |
 | 1.5 | 회귀 1271 PASS (1228 baseline + 43 신규) | ✅ |
 | 1.6 | 1차 AI 검수 — 조건부 PASS (H2 _meta dict 오염, H4 마스터 §3 수정) → 즉시 수정 | ✅ |
 | 1.7 | 2차 AI 검수 — H-A symbol None-guard, M-C list 길이 검증 → 수정 | ✅ |

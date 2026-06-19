@@ -49,7 +49,7 @@ f* = (WR × RR - (1 - WR)) / RR
 
 ## 구현 포인트
 
-- `engine/risk/leverage_policy.py` 또는 `risk_engine.py`
+- `engine/risk/risk/leverage_policy.py` 또는 `risk_engine.py`
 - `grade_decision.grade` → `risk_pct` 매핑 테이블 추가
 - `settings.py`에 `grade_risk_a_plus`, `grade_risk_a`, `grade_risk_b` 필드 추가
   (환경변수 오버라이드 가능하게)

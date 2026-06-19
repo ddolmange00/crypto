@@ -143,7 +143,7 @@ def _postexit_drift(closes: list, client=None) -> dict:
     """
     if client is None:
         try:
-            from engine.scanner.binance_live_client import BinanceLiveClient
+            from engine.observe.scanner.binance_live_client import BinanceLiveClient
             client = BinanceLiveClient()
         except Exception as exc:  # noqa: BLE001
             return {"error": f"client init 실패: {exc}"}

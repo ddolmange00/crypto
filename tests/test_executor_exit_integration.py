@@ -16,10 +16,10 @@ from pathlib import Path
 import pytest
 
 from config.settings import Settings
-from engine.execution.base import OrderRequest, OrderSide, TradeStyle, PositionSide
-from engine.execution.paper_broker import PaperBroker
-from engine.execution.position_monitor import PositionMonitor
-from engine.risk.risk_engine import RiskEngine
+from engine.execute.execution.base import OrderRequest, OrderSide, TradeStyle, PositionSide
+from engine.execute.execution.paper_broker import PaperBroker
+from engine.execute.execution.position_monitor import PositionMonitor
+from engine.risk.risk.risk_engine import RiskEngine
 
 
 def _make_settings(tmp_path: Path) -> Settings:

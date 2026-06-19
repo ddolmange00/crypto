@@ -52,7 +52,7 @@ def _collect_mistakes(date_kst: str) -> dict:
         import sys
         if str(ROOT) not in sys.path:
             sys.path.insert(0, str(ROOT))
-        from engine.review.mistake_ledger import recurring as _recurring, summarize_ledger
+        from engine.learn.review.mistake_ledger import recurring as _recurring, summarize_ledger
         rec = _recurring(min_days=2)
         summ = summarize_ledger()
         today = sorted(

@@ -11,7 +11,7 @@ grading claim(이중 피드·btc_fast_sl 사장)을 곧이곧대로 안 하고 *
 ## 2. ② 구현 (커밋 cd04b92, observe-first)
 **근본**: 원시 `_classify_risk_regime`(macro_bias.py:151-176)이 hard-threshold(VIX≥25·SPX≤-1%)라 입력
 경계진동 시 OFF↔NEUTRAL↔ON whipsaw → preset(regime_preset_selector)·threshold cell(threshold_resolver)
-인접 스캔마다 교란. 15m dwell `RegimeStateStore`(engine/state/regime_state.py)는 repo 에 있으나 **학습
+인접 스캔마다 교란. 15m dwell `RegimeStateStore`(engine/infra/state/regime_state.py)는 repo 에 있으나 **학습
 라벨(regime_cell, 행동무관)에만 배선** = 결정경로 미사용.
 **수정**: macro_regime_provider.get_macro_regime 에 dwell 배선.
 - `CRYPTO_MACRO_REGIME_HYSTERESIS_MIN`(분, default 0=OFF=byte-identical). >0 이면 dwell 내 반대 flip 보류.

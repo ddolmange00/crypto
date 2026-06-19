@@ -20,12 +20,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from engine.review.confidence_calibration import (  # noqa: E402
+from engine.learn.review.confidence_calibration import (  # noqa: E402
     build_opener_decision_ids,
     compute_auc,
     spearman,
 )
-from engine.review.position_reconstructor import build_learning_positions  # noqa: E402
+from engine.learn.review.position_reconstructor import build_learning_positions  # noqa: E402
 
 
 def _agree(bases, side):
@@ -63,7 +63,7 @@ ESTIMATORS = {
 
 
 def main() -> int:
-    from engine.review.trade_log_reader import load_raw_trades
+    from engine.learn.review.trade_log_reader import load_raw_trades
     # R3: raw 읽기 SSOT(list-or-[] fail-soft, dead dict-wrap 제거 + 부재시 crash→[]).
     trades = load_raw_trades("data/trade_log.json")
     decs = []

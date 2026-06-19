@@ -17,7 +17,7 @@ from urllib.error import HTTPError
 import pytest
 
 from config.settings import BINANCE_VIRTUAL_BASE_URL, BINANCE_VIRTUAL_MODE, Settings
-from engine.execution.binance_virtual import (
+from engine.execute.execution.binance_virtual import (
     BinanceFuturesClient,
     BinanceFuturesVirtualBroker,
     BinanceVirtualError,
@@ -228,7 +228,7 @@ def test_s1_4_request_429_fast_fail_fast_no_sleep(monkeypatch):
         base_url=BINANCE_VIRTUAL_BASE_URL, transport=_raise_429,
     )
     slept: list = []
-    monkeypatch.setattr("engine.execution.binance_virtual.time.sleep", lambda s: slept.append(s))
+    monkeypatch.setattr("engine.execute.execution.binance_virtual.time.sleep", lambda s: slept.append(s))
     with pytest.raises(BinanceVirtualError):
         client.get_position_risk(fast=True)
     assert slept == []  # fail-fast — 60s 블로킹 없음(monitor hot path 무차단)
@@ -244,7 +244,7 @@ def test_s1_4_request_429_default_sleeps_60(monkeypatch):
         base_url=BINANCE_VIRTUAL_BASE_URL, transport=_raise_429,
     )
     slept: list = []
-    monkeypatch.setattr("engine.execution.binance_virtual.time.sleep", lambda s: slept.append(s))
+    monkeypatch.setattr("engine.execute.execution.binance_virtual.time.sleep", lambda s: slept.append(s))
     with pytest.raises(BinanceVirtualError):
         client.get_position_risk()  # fast=False → 60s sleep 후 재시도
     assert 60 in slept
@@ -354,7 +354,7 @@ def test_exchange_qty_gt_local_no_adopt_when_off(monkeypatch, tmp_path):
 
 # ── IMP-292: side / entry_price / leverage drift sync ──────────────────────
 
-from engine.execution.base import PositionSide
+from engine.execute.execution.base import PositionSide
 
 
 def test_imp292_side_mismatch_rebuilds_from_exchange(monkeypatch, tmp_path):

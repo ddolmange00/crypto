@@ -17,15 +17,15 @@ from typing import List, Optional
 
 import pytest
 
-from engine.scanner.market_data import Candle, MarketSnapshot
-from engine.signal.alt_gate import (
+from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from engine.decide.signal.alt_gate import (
     _compute_obi,
     _compute_recent_quote_volume,
     _evaluate_small_alt_hard_gate,
     _is_phase_2d_hard_gate_enabled,
     evaluate_alt_gate,
 )
-from engine.signal.trend_pullback import TradeSignal
+from engine.decide.signal.trend_pullback import TradeSignal
 
 
 @pytest.fixture(autouse=True)

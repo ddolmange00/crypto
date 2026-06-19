@@ -8,10 +8,10 @@ from pathlib import Path
 import pytest
 
 from config.settings import Settings
-from engine.execution.base import (
+from engine.execute.execution.base import (
     OrderRequest, OrderSide, Position, PositionSide, scenario_coord_observe_enabled,
 )
-from engine.execution.paper_broker import PaperBroker
+from engine.execute.execution.paper_broker import PaperBroker
 
 
 def _settings(tmp_path: Path) -> Settings:

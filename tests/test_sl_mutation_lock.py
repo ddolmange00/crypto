@@ -11,7 +11,7 @@ import threading
 
 import pytest
 
-from engine.execution.base import (
+from engine.execute.execution.base import (
     Position,
     PositionSide,
     TradeStyle,
@@ -186,7 +186,7 @@ def _promote_position():
 
 
 def _run_promote():
-    from engine.execution.style_manager import StyleManager
+    from engine.execute.execution.style_manager import StyleManager
     sm = StyleManager(settings=None)  # promote_to_swing 은 settings 미사용
     p = _promote_position()
     sm.promote_to_swing(p, mark_price=112.0)  # mark > new_sl 라 클램프 없이 95 시도
@@ -215,7 +215,7 @@ def test_promote_widen_allowed_when_flag_off(monkeypatch):
 # ── 플래그 분기: chandelier ratchet 위임 경로 ────────────────────────────────
 
 def test_chandelier_ratchet_delegates_and_no_retreats(monkeypatch):
-    from engine.execution.chandelier_stop import update_position_sl_ratchet
+    from engine.execute.execution.chandelier_stop import update_position_sl_ratchet
     monkeypatch.setenv("CRYPTO_SL_MUTATION_LOCK_ENABLED", "1")
     p = _long(100.0)
     assert update_position_sl_ratchet(p, 105.0) is True   # set_stop_loss 위임

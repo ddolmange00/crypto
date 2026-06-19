@@ -6,8 +6,8 @@
 ## 코드 위치 (SSOT)
 | 조각 | 파일 |
 |---|---|
-| 알림(체결/바이어스) | `engine/notify/telegram.py` (`TelegramNotifier`) |
-| 명령봇 엔진(폴링) | `engine/notify/telegram_bot.py` (`TelegramCommandBot`) |
+| 알림(체결/바이어스) | `engine/infra/notify/telegram.py` (`TelegramNotifier`) |
+| 명령봇 엔진(폴링) | `engine/infra/notify/telegram_bot.py` (`TelegramCommandBot`) |
 | 러너 | `bot.py` (메인 — 봇 polling 기동) |
 
 ## 실행

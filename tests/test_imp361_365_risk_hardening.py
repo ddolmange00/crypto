@@ -13,10 +13,10 @@ import json
 from pathlib import Path
 
 from config.settings import Settings
-from engine.execution.base import OrderRequest, OrderSide, Position, PositionSide
-import engine.risk.kill_switch as ks_module
-from engine.risk.kill_switch import should_block_entry, should_block_exit, set_kill
-from engine.risk.risk_engine import RiskContext, RiskEngine
+from engine.execute.execution.base import OrderRequest, OrderSide, Position, PositionSide
+import engine.risk.risk.kill_switch as ks_module
+from engine.risk.risk.kill_switch import should_block_entry, should_block_exit, set_kill
+from engine.risk.risk.risk_engine import RiskContext, RiskEngine
 
 
 def _patch_kill_path(monkeypatch, tmp_path: Path) -> Path:
@@ -142,7 +142,7 @@ def test_imp363_broker_preflight_exempts_reduce_only():
 
     Codex F5: 플래그는 env 직접이 아니라 settings(SSOT) 에서 읽는다 → risk_engine 과 정합.
     """
-    from engine.execution.paper_broker import PaperBroker
+    from engine.execute.execution.paper_broker import PaperBroker
     req = OrderRequest(symbol="DOGEUSDT", side=OrderSide.SELL, quantity=100.0, reduce_only=True)
 
     # ON(default): universe 검사 면제 → universe 사유로는 거부되지 않음 (포지션 부재 등

@@ -14,8 +14,8 @@ from decimal import Decimal
 import pytest
 
 from config.settings import BINANCE_VIRTUAL_BASE_URL
-from engine.execution.binance_virtual import BinanceFuturesClient, BinanceVirtualError
-from engine.execution.order_query import (
+from engine.execute.execution.binance_virtual import BinanceFuturesClient, BinanceVirtualError
+from engine.execute.execution.order_query import (
     OrderQueryResult,
     classify_order_query_error,
     error_result,

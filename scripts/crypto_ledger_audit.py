@@ -37,7 +37,7 @@ python3 scripts/crypto_ledger_audit.py --json
 
 ## 영구 차단
 
-봇 startup 시 `engine.review.boot_audit_hook.run_boot_audit()` 가 본 모듈의
+봇 startup 시 `engine.learn.review.boot_audit_hook.run_boot_audit()` 가 본 모듈의
 `run_audit()` 를 호출하여 이상 감지 시 Telegram alert 발송 + 옵션부 자동 수정.
 """
 from __future__ import annotations
@@ -495,7 +495,7 @@ def run_audit(
     # IMP-354: active venue 의 trade 만 cross-check — paper 활성 시 과거 binance_virtual
     # 미청산 opener 가 paper broker 포지션과 안 맞아 false orphan 으로 잡히는 것 차단.
     try:
-        from engine.review.ledger_venue import resolve_active_venue, filter_trades_by_venue
+        from engine.learn.review.ledger_venue import resolve_active_venue, filter_trades_by_venue
         _env_path = Path(log_path).resolve().parent.parent / ".env"
         trades = filter_trades_by_venue(trades, resolve_active_venue(_env_path))
     except Exception:  # noqa: BLE001 — 필터 실패는 audit 자체를 막지 않음(전체 trade 로 진행)

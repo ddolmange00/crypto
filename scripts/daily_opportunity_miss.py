@@ -9,7 +9,7 @@
   gate_opportunity_cost(review-only)만 소비한다.
 - **새 측정기 0개**: 차단 신호의 가상결과(would_net_pnl_pct/mfe/horizon)는 이미
   ``data/shadow_trades.jsonl``(shadow_kind='blocked_opportunity')에 쌓이고,
-  ``engine.policy.gate_opportunity_cost``가 게이트별 over_blocking 평결을 낸다 — 재사용만.
+  ``engine.infra.policy.gate_opportunity_cost``가 게이트별 over_blocking 평결을 낸다 — 재사용만.
 - **발전방향 = advisory only**: "고정값→범위 / borderline이면 배율↓·비중↓"은 *제안 텍스트*다.
   자동 파라미터 변경 절대 금지. enforce 는 n≥30 + Codex + 대표님 승인 후에만.
 - gate_opportunity_cost 의 해석 가드를 그대로 전파: over_blocking 은 **재검토 신호지
@@ -157,7 +157,7 @@ def build_opportunity_miss(
     top_n: int = 8,
 ) -> Dict[str, Any]:
     """'기회 포착 미스' 구조화 산출. read-only — 행동 무변경."""
-    from engine.policy.gate_opportunity_cost import analyze_gate_opportunity_cost
+    from engine.infra.policy.gate_opportunity_cost import analyze_gate_opportunity_cost
 
     closed = [r for r in records
               if isinstance(r, dict) and r.get("status") == "closed"

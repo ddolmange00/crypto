@@ -58,14 +58,14 @@ def _netr_by_decision(venue: str):
     # gate 후보 증거 → 학습 위생 SSOT(build_learning_positions: fill-artifact·stale·external-close 제외)
     # 경유. bare reconstruct 가 우회하던 오염 차단(Codex S3, attribution 와 동일 교정).
     try:
-        from engine.review.position_reconstructor import build_learning_positions
+        from engine.learn.review.position_reconstructor import build_learning_positions
     except ImportError:
         return {}
     tl = ROOT / "data" / "trade_log.json"
     if not tl.exists():
         return {}
     try:
-        from engine.review.trade_log_reader import load_raw_trades
+        from engine.learn.review.trade_log_reader import load_raw_trades
         raw = load_raw_trades(tl)
         trades = raw if isinstance(raw, list) else raw.get("trades", [])
     except (OSError, json.JSONDecodeError):

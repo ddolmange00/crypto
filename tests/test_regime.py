@@ -6,8 +6,8 @@ import math
 from dataclasses import dataclass
 from typing import Sequence
 
-from engine.analysis.indicators import adx
-from engine.regime.regime import (
+from engine.observe.analysis.indicators import adx
+from engine.observe.regime.regime import (
     REGIME_BEAR,
     REGIME_BULL,
     REGIME_RANGE,

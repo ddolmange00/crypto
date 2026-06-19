@@ -11,14 +11,14 @@
    - `data/state/position_state.json`
    - `data/ai_native_actions.jsonl`
    - `bot.py`
-   - `engine/execution/position_monitor.py`
-   - `engine/review/trade_logger.py`
+   - `engine/execute/execution/position_monitor.py`
+   - `engine/learn/review/trade_logger.py`
    - `tests/test_trade_logger.py`
    - `tests/test_imp064a_signal_attribution.py`
    - `tests/test_executor_exit_integration.py`
 
 3. Files changed:
-   - `engine/review/trade_logger.py`
+   - `engine/learn/review/trade_logger.py`
    - `bot.py`
    - `tests/test_trade_logger.py`
    - `pipeline/results/session_20260525_2215_btc_sl_alert_check.md`
@@ -35,9 +35,9 @@
    - Fixed misleading state cleanup logging so SL closes no longer also log `PositionStateStore remove (TP)`.
 
 5. Tests run:
-   - `python3 -m py_compile bot.py engine/review/trade_logger.py tests/test_trade_logger.py`
+   - `python3 -m py_compile bot.py engine/learn/review/trade_logger.py tests/test_trade_logger.py`
    - `python3 -m pytest tests/test_trade_logger.py tests/test_imp064a_signal_attribution.py tests/test_executor_exit_integration.py -q`
-   - `python3 scripts/safety_invariant_check.py --paths bot.py engine/review/trade_logger.py tests/test_trade_logger.py`
+   - `python3 scripts/safety_invariant_check.py --paths bot.py engine/learn/review/trade_logger.py tests/test_trade_logger.py`
    - `python3 scripts/crypto_ledger_audit.py --json`
    - `python3 scripts/prompt_drift_audit.py`
    - trailing whitespace check on changed files
@@ -85,13 +85,13 @@
    - Correct the misleading `HARD_SL_HIT` reason for stops that fire after SL has moved to breakeven.
 
 2. Files inspected:
-   - `engine/execution/position_monitor.py`
-   - `engine/execution/breakeven_r.py`
-   - `engine/execution/base.py`
+   - `engine/execute/execution/position_monitor.py`
+   - `engine/execute/execution/breakeven_r.py`
+   - `engine/execute/execution/base.py`
    - `tests/test_imp064a_signal_attribution.py`
 
 3. Files changed:
-   - `engine/execution/position_monitor.py`
+   - `engine/execute/execution/position_monitor.py`
    - `tests/test_imp064a_signal_attribution.py`
    - `pipeline/results/session_20260525_2215_btc_sl_alert_check.md`
 
@@ -105,9 +105,9 @@
    - Added regression coverage for a breakeven stop close.
 
 5. Tests run and result:
-   - `python3 -m py_compile engine/execution/position_monitor.py tests/test_imp064a_signal_attribution.py`: PASS
+   - `python3 -m py_compile engine/execute/execution/position_monitor.py tests/test_imp064a_signal_attribution.py`: PASS
    - `python3 -m pytest tests/test_imp064a_signal_attribution.py tests/test_trade_logger.py tests/test_executor_exit_integration.py tests/test_llm_async_check.py -q`: `44 passed`
-   - `python3 scripts/safety_invariant_check.py --paths engine/execution/position_monitor.py tests/test_imp064a_signal_attribution.py`: PASS
+   - `python3 scripts/safety_invariant_check.py --paths engine/execute/execution/position_monitor.py tests/test_imp064a_signal_attribution.py`: PASS
    - trailing whitespace check: PASS
    - conflict-marker check: PASS
 

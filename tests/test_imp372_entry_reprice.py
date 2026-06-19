@@ -12,7 +12,7 @@
 import pytest
 
 from config.settings import Settings
-from engine.execution.entry_reprice import (
+from engine.execute.execution.entry_reprice import (
     REPRICE_DISABLED,
     REPRICE_OK,
     REPRICE_REANCHORED,
@@ -22,14 +22,14 @@ from engine.execution.entry_reprice import (
     reanchor_to_live,
     resolve_live_entry_ref,
 )
-from engine.execution.executor import Executor
-from engine.execution.paper_broker import PaperBroker
-from engine.review.position_reconstructor import (
+from engine.execute.execution.executor import Executor
+from engine.execute.execution.paper_broker import PaperBroker
+from engine.learn.review.position_reconstructor import (
     apply_fill_artifact_guard,
     reconstruct_positions,
 )
-from engine.risk.risk_engine import RiskContext, RiskEngine
-from engine.signal.trend_pullback import TradeSignal
+from engine.risk.risk.risk_engine import RiskContext, RiskEngine
+from engine.decide.signal.trend_pullback import TradeSignal
 
 
 def _sig(side, entry, sl, tp1, tp2, symbol="BTCUSDT", score=85, engine=""):

@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from engine.ai_native.dynamic_universe import (
+from engine.learn.ai_native.dynamic_universe import (
     Candidate,
     DynamicUniverseDiscoverer,
     DynamicWhitelist,
@@ -164,7 +164,7 @@ def test_discover_with_llm_mock():
             {"model": "qwen2.5:7b", "role": role.value, "latency_ms": 1234.0},
         )
 
-    with patch("engine.ai_native.dynamic_universe.generate_json", _mock_llm):
+    with patch("engine.learn.ai_native.dynamic_universe.generate_json", _mock_llm):
         out = discover(cs, top=2, use_llm=True, anchors=())
     assert out.llm_used is True
     assert out.llm_model == "qwen2.5:7b"
@@ -182,7 +182,7 @@ def test_discover_llm_fail_falls_back_to_rule():
     def _mock_fail(role, prompt, **kwargs):
         return None, {"model": "qwen2.5:7b", "role": role.value, "latency_ms": 60000.0, "fallback_reason": "timeout"}
 
-    with patch("engine.ai_native.dynamic_universe.generate_json", _mock_fail):
+    with patch("engine.learn.ai_native.dynamic_universe.generate_json", _mock_fail):
         out = discover(cs, top=2, use_llm=True, anchors=())
     # 룰 점수 기반으로 유지
     assert out.llm_used is False
@@ -199,7 +199,7 @@ def test_discover_llm_ignores_fabricated_symbols():
             {"model": "qwen2.5:7b", "role": role.value, "latency_ms": 100.0},
         )
 
-    with patch("engine.ai_native.dynamic_universe.generate_json", _mock):
+    with patch("engine.learn.ai_native.dynamic_universe.generate_json", _mock):
         out = discover(cs, top=5, use_llm=True, anchors=())
     syms = [s.symbol for s in out.scored]
     assert "FAKEUSDT" not in syms

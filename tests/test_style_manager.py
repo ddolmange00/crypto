@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from config.settings import Settings
-from engine.execution.base import Position, PositionSide, TradeStyle
-from engine.execution.style_manager import StyleManager, _SWING_SL_ATR_MULT, _SWING_TP1_RR, _SWING_TP2_RR
+from engine.execute.execution.base import Position, PositionSide, TradeStyle
+from engine.execute.execution.style_manager import StyleManager, _SWING_SL_ATR_MULT, _SWING_TP1_RR, _SWING_TP2_RR
 
 
 def _make_settings() -> Settings:

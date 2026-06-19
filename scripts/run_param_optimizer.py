@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """R5-② Loop B production runner — engine_params holdout-grid 정교화를 실제로 돌린다.
 
-배경: `engine/backtest/param_optimizer.py`(optimizer)와 `engine/signal/threshold_resolver.py`
+배경: `engine/infra/backtest/param_optimizer.py`(optimizer)와 `engine/decide/signal/threshold_resolver.py`
 (consumer)는 code-complete 인데 둘을 잇는 **production runner 가 없어** `data/engine_params.json` 이
 영영 비어 있었다(= Loop B 미가동, "폐회로가 사실상 Kelly 1개"의 한 원인). 이 스크립트가 그 공백을
 메운다: backtest grid → walk-forward holdout → 통과 시 `persist_accepted` 로 영속.
@@ -89,7 +89,7 @@ def run_single(
 
     _optimize/_make_fn/_persist_fn 은 테스트 주입용(없으면 실 optimizer/store)."""
     _require_swing_tf(tf)
-    from engine.backtest.param_optimizer import make_backtest_fn, optimize_param
+    from engine.infra.backtest.param_optimizer import make_backtest_fn, optimize_param
     make_fn = _make_fn or make_backtest_fn
     optimize = _optimize or optimize_param
     eff_pf, eff_n, clamped = _persist_thresholds(min_holdout_pf, min_holdout_trades, persist)
@@ -103,7 +103,7 @@ def run_single(
     )
     persisted = False
     if persist:
-        from engine.signal.engine_params_store import persist_accepted
+        from engine.decide.signal.engine_params_store import persist_accepted
         persisted = (_persist_fn or persist_accepted)(result)
     return result, persisted
 
@@ -117,7 +117,7 @@ def run_combo(
 ):
     """다중 threshold 키 cartesian combo sweep. 반환 (MultiOptimizeResult, persisted)."""
     _require_swing_tf(tf)
-    from engine.backtest.param_optimizer import make_backtest_fn_multi, optimize_params
+    from engine.infra.backtest.param_optimizer import make_backtest_fn_multi, optimize_params
     keys = list(grids.keys())
     make_fn = _make_fn or make_backtest_fn_multi
     optimize = _optimize or optimize_params
@@ -133,7 +133,7 @@ def run_combo(
     )
     persisted = False
     if persist:
-        from engine.signal.engine_params_store import persist_accepted_combo
+        from engine.decide.signal.engine_params_store import persist_accepted_combo
         persisted = (_persist_fn or persist_accepted_combo)(result)
     return result, persisted
 

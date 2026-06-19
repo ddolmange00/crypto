@@ -12,8 +12,8 @@
 ## 1. 무엇이 built인가 (검증 완료, 0-A)
 | 조각 | 상태 | 증거 |
 |---|---|---|
-| A′ 순수 가격산정+crossing 가드 | ✅ built + 14 tests | `engine/execution/maker_entry.py` (compute_maker_entry_price) |
-| Slice3 **shadow 측정(submit=0)** | ✅ built·**default ON**·라이브 가동 | `engine/review/maker_shadow.py`, bot.py:1855 배선 → `data/maker_shadow.jsonl` |
+| A′ 순수 가격산정+crossing 가드 | ✅ built + 14 tests | `engine/execute/execution/maker_entry.py` (compute_maker_entry_price) |
+| Slice3 **shadow 측정(submit=0)** | ✅ built·**default ON**·라이브 가동 | `engine/learn/review/maker_shadow.py`, bot.py:1855 배선 → `data/maker_shadow.jsonl` |
 | 진입 가드(working order 있으면 신규진입 차단) | ✅ built | executor.py:506-544 (fail-closed) |
 | pending-maker lifecycle(취소/체결 패스) | ✅ built(ladder leg2가 사용) | `pending_maker_*.py`, bot.py:3400 데몬(default OFF) |
 

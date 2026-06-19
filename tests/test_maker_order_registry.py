@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from engine.execution.maker_order_registry import (
+from engine.execute.execution.maker_order_registry import (
     BLOCKING_STATUSES,
     TERMINAL_STATUSES,
     MakerOrderRecord,
@@ -33,7 +33,7 @@ from engine.execution.maker_order_registry import (
     map_order_query_to_registry_status,
     reset_maker_working_order_registry_singleton,
 )
-from engine.execution.order_query import normalize_order_response, error_result
+from engine.execute.execution.order_query import normalize_order_response, error_result
 
 
 def _rec(coid="cpv-1", symbol="BTCUSDT", side="BUY", status=STATUS_WORKING, **kw):
@@ -219,7 +219,7 @@ def test_atomic_save_no_tmp_left(tmp_path):
 # ── executor 진입 게이트 통합(maker ON 시 working order 차단) ───────────────
 
 def _make_long_signal():
-    from engine.signal.trend_pullback import TradeSignal
+    from engine.decide.signal.trend_pullback import TradeSignal
     return TradeSignal(
         symbol="BTCUSDT", side="long", entry_price=100, stop_loss=95,
         take_profit_1=105, take_profit_2=110, reason="test", analysis_score=85,
@@ -228,9 +228,9 @@ def _make_long_signal():
 
 def _make_executor(tmp_path):
     from config.settings import Settings
-    from engine.execution.executor import Executor
-    from engine.execution.paper_broker import PaperBroker
-    from engine.risk.risk_engine import RiskContext, RiskEngine
+    from engine.execute.execution.executor import Executor
+    from engine.execute.execution.paper_broker import PaperBroker
+    from engine.risk.risk.risk_engine import RiskContext, RiskEngine
     settings = Settings(paper_order_log=tmp_path / "orders.jsonl").validate()
     broker = PaperBroker(settings)
     executor = Executor(settings, broker, RiskEngine(settings))
@@ -535,7 +535,7 @@ def test_qty_delta_filled_below_min_notional_not_manageable():
 
 def test_ladder_finalize_meta_roundtrip(tmp_path):
     """intent/parent snapshot/applied_executed_qty 가 디스크 라운드트립에서 Decimal canonical 보존."""
-    from engine.execution.maker_order_registry import INTENT_LADDER_LEG2
+    from engine.execute.execution.maker_order_registry import INTENT_LADDER_LEG2
     path = tmp_path / "maker_orders.json"
     MakerWorkingOrderRegistry(path).add(_rec(
         coid="leg2-1", intent=INTENT_LADDER_LEG2,

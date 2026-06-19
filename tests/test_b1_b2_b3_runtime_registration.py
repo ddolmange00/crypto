@@ -7,15 +7,15 @@ import importlib
 import pytest
 
 import bot
-import engine.ops.crypto_engine_taxonomy as engine_taxonomy
-from engine.ops.crypto_engine_taxonomy import _CRYPTO_ENTRY_PLUGIN_FLAGS
-from engine.entry.plugins import EntrySignalPlugin
-from engine.signal.crowded_squeeze_signal import CrowdedSqueezeSignalEngine
-from engine.signal.donchian_volume_breakout_signal import DonchianVolumeBreakoutSignalEngine
-from engine.signal.keltner_rsi_signal import KeltnerRSISignalEngine
-from engine.signal.liquidity_gap_signal import LiquidityGapSignalEngine
-from engine.signal.multi_tf.scalp_1m_alma_signal import Scalp1mAlmaSignalEngine
-from engine.signal.session_range_breakout_signal import SessionRangeBreakoutSignalEngine
+import engine.infra.ops.crypto_engine_taxonomy as engine_taxonomy
+from engine.infra.ops.crypto_engine_taxonomy import _CRYPTO_ENTRY_PLUGIN_FLAGS
+from engine.execute.entry.plugins import EntrySignalPlugin
+from engine.decide.signal.crowded_squeeze_signal import CrowdedSqueezeSignalEngine
+from engine.decide.signal.donchian_volume_breakout_signal import DonchianVolumeBreakoutSignalEngine
+from engine.decide.signal.keltner_rsi_signal import KeltnerRSISignalEngine
+from engine.decide.signal.liquidity_gap_signal import LiquidityGapSignalEngine
+from engine.decide.signal.multi_tf.scalp_1m_alma_signal import Scalp1mAlmaSignalEngine
+from engine.decide.signal.session_range_breakout_signal import SessionRangeBreakoutSignalEngine
 
 
 @pytest.fixture(autouse=True)
@@ -66,7 +66,7 @@ def test_entry_plugin_taxonomy_covers_runtime_plugin_flags():
 
 
 def test_entry_plugin_builder_uses_taxonomy_registry_specs():
-    plugin_builder = importlib.import_module("engine.ops.crypto_entry_plugins")
+    plugin_builder = importlib.import_module("engine.infra.ops.crypto_entry_plugins")
     assert hasattr(engine_taxonomy, "_CRYPTO_ENTRY_PLUGIN_SPECS")
     specs = engine_taxonomy._CRYPTO_ENTRY_PLUGIN_SPECS
     assert [(spec.flag, spec.class_name) for spec in specs] == list(_CRYPTO_ENTRY_PLUGIN_FLAGS)

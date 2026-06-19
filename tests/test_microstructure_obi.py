@@ -20,9 +20,9 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
-from engine.analysis.confluence import _score_microstructure, analyze_snapshot
+from engine.observe.analysis.confluence import _score_microstructure, analyze_snapshot
 from engine.microstructure_signal import MicrostructureSignal
-from engine.scanner.market_data import StaticMarketDataClient
+from engine.observe.scanner.market_data import StaticMarketDataClient
 
 
 # ----------------------------------------------------------------------

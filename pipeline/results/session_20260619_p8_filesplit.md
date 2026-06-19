@@ -5,9 +5,9 @@
 
 ## P8a — dashboard 공개 마켓데이터 fetcher 추출 ✅ (commit 0a689c9)
 
-**대상**: `engine/ops/crypto_dashboard_state.py`(3114줄, read-only UI/Ops 집계기).
+**대상**: `engine/infra/ops/crypto_dashboard_state.py`(3114줄, read-only UI/Ops 집계기).
 
-**추출**: 가격/잔고 fetcher → `engine/ops/crypto_dashboard_fetch.py`(135줄).
+**추출**: 가격/잔고 fetcher → `engine/infra/ops/crypto_dashboard_fetch.py`(135줄).
 - `_fetch_testnet_usdt_balance`, `_fetch_testnet_usdt_balance_live`, `_fetch_ticker_last_price`,
   `_fetch_testnet_last_price`, `_fetch_mainnet_last_price` + `_BALANCE_CACHE`/`_MARK_PRICE_CACHE`/
   `_TESTNET_TICKER_BASE`/`_MAINNET_TICKER_BASE`.

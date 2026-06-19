@@ -73,8 +73,8 @@ IMP-201(MarketScenarioAnalyzer) + IMP-203(TriggerScorer/LLMReviewer/ActionExecut
 
 ### 신규 파일
 
-- `engine/ai_native/event_collector.py` — `PositionView` + `collect_events(...)` — 정적 임계 기반 TriggerEvent 추출 (atr/vol/oi z-score / RSI extreme / ema_cross / macd_divergence / same+opposite signal / large liquidation / obi flip / R-milestone win+loss / fomc_close / btc_dom_flip / heartbeat 10m+30m). `_crossed_milestone` 마일스톤 추적 — 새 도달 시만 이벤트.
-- `engine/ai_native/orchestrator.py` — `AINativeOrchestrator(broker)`. 진입점 2종:
+- `engine/learn/ai_native/event_collector.py` — `PositionView` + `collect_events(...)` — 정적 임계 기반 TriggerEvent 추출 (atr/vol/oi z-score / RSI extreme / ema_cross / macd_divergence / same+opposite signal / large liquidation / obi flip / R-milestone win+loss / fomc_close / btc_dom_flip / heartbeat 10m+30m). `_crossed_milestone` 마일스톤 추적 — 새 도달 시만 이벤트.
+- `engine/learn/ai_native/orchestrator.py` — `AINativeOrchestrator(broker)`. 진입점 2종:
   - `start_background(quant_inputs_provider)` — 5~15분 주기 ScenarioAnalyzer worker (daemon thread, stop 가능). interval clamp 최소 30s.
   - `evaluate_position(position, snapshot, multi_tf, micro, ...)` — 이벤트 수집 → TriggerScorer.evaluate → should_call_llm 시 LLMReviewRequest 빌드 → `dual_review` → `ActionExecutor.execute` → ActionResult. 모든 단계 try/except fail-soft. ai_native_enabled=False 시 즉시 None 반환.
 - `bot.py` `main()` — `bias_thread.start()` 다음 hook 추가: `ai_native_enabled()` 시 orchestrator init + `start_background(provider)` 부착. provider 는 `_last_snapshots` dict → `collect_inputs(snaps)` 변환. 실패 시 logger.warning 만, 봇 정상 동작.
@@ -97,8 +97,8 @@ IMP-201(MarketScenarioAnalyzer) + IMP-203(TriggerScorer/LLMReviewer/ActionExecut
 
 ### ✅ 2단계 코드 완료 (2026-05-24, default OFF)
 
-**신규 파일**: `engine/ai_native/snapshot_builders.py`
-- `build_multi_tf_state(snapshot)` — 1m/3m/5m/15m/1h/4h 중 존재하는 TF만 → `TFState(ema_align, rsi, adx, vol_z)`. `engine.analysis.multi_timeframe.analyze_timeframe` 재활용 + `_compute_adx` Wilder 14 + `_vol_z_from_candles` (quant_collector).
+**신규 파일**: `engine/learn/ai_native/snapshot_builders.py`
+- `build_multi_tf_state(snapshot)` — 1m/3m/5m/15m/1h/4h 중 존재하는 TF만 → `TFState(ema_align, rsi, adx, vol_z)`. `engine.observe.analysis.multi_timeframe.analyze_timeframe` 재활용 + `_compute_adx` Wilder 14 + `_vol_z_from_candles` (quant_collector).
 - `build_micro_snapshot(snapshot)` — `snapshot.microstructure` dict + `funding_rate` fallback. NaN/inf 거부.
 - `atr_history_from_15m(snapshot, period=14, window=20)` — (history list, last_atr).
 - `volume_history_from_15m(snapshot, window=20)` — (history, last).

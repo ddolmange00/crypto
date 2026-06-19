@@ -138,15 +138,15 @@ The helper requires explicit `--allow-external` and reads the key only from
 ### 백테스트 의존 핵심 모듈 (변경 시 BACKTEST_REQUIRED)
 
 ```
-engine/signal/*.py          — 모든 시그널 엔진
-engine/analysis/indicators.py
-engine/analysis/technical.py
-engine/analysis/regime.py
-engine/analysis/confluence.py
-engine/risk/risk_engine.py
-engine/risk/leverage_policy.py
-engine/risk/tp_policy.py
-engine/execution/executor.py
+engine/decide/signal/*.py          — 모든 시그널 엔진
+engine/observe/analysis/indicators.py
+engine/observe/analysis/technical.py
+engine/observe/analysis/regime.py
+engine/observe/analysis/confluence.py
+engine/risk/risk/risk_engine.py
+engine/risk/risk/leverage_policy.py
+engine/risk/risk/tp_policy.py
+engine/execute/execution/executor.py
 config/settings.py
 ```
 
@@ -154,7 +154,7 @@ config/settings.py
 
 | scope | 조건 | backtest_matrix 처리 |
 |---|---|---|
-| `signal` | `engine/signal/*.py` 또는 `indicators.py` 변경 | BACKTEST_REQUIRED |
+| `signal` | `engine/decide/signal/*.py` 또는 `indicators.py` 변경 | BACKTEST_REQUIRED |
 | `risk` | `risk_engine.py`, `leverage_policy.py`, `tp_policy.py` 변경 | BACKTEST_REQUIRED |
 | `execution` | `executor.py`, `paper_broker.py`, `binance_virtual.py` 변경 | BACKTEST_REQUIRED (PnL 관련) |
 | `analysis` | `confluence.py`, `regime.py` 변경 | BACKTEST_REQUIRED |
@@ -292,9 +292,9 @@ revalidated against `PHASE_STATUS.md` and current code before reuse.
 
 | 영역 A | 영역 B | 충돌 위험 |
 |---|---|---|
-| `engine/signal/*` | `engine/risk/*` | 없음 — 분리 OK |
-| `engine/signal/*` | `engine/analysis/*` | 없음 — 분리 OK |
-| `engine/execution/*` | `engine/risk/*` | 없음 — 분리 OK |
+| `engine/decide/signal/*` | `engine/risk/risk/*` | 없음 — 분리 OK |
+| `engine/decide/signal/*` | `engine/observe/analysis/*` | 없음 — 분리 OK |
+| `engine/execute/execution/*` | `engine/risk/risk/*` | 없음 — 분리 OK |
 | `bot.py` | `engine/*` | 없음 — 분리 OK |
 | `config/settings.py` | 다른 파일 | 충돌 위험 — 단일 코더만 |
-| `engine/signal/trend_pullback.py` | `engine/signal/breakdown_signal.py` | 없음 — 분리 OK |
+| `engine/decide/signal/trend_pullback.py` | `engine/decide/signal/breakdown_signal.py` | 없음 — 분리 OK |

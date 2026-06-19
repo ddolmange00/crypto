@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from engine.scanner.fear_greed_client import FearGreedClient
+from engine.observe.scanner.fear_greed_client import FearGreedClient
 
 
 def _make_response(value: int) -> MagicMock:

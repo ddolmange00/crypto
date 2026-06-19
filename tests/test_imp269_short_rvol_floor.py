@@ -17,7 +17,7 @@ def ag(monkeypatch):
     # 기본 long floor = 1.2 고정
     monkeypatch.setenv("CRYPTO_PHASE_2D_MIN_RVOL", "1.2")
     monkeypatch.delenv("CRYPTO_PHASE_2D_MIN_RVOL_SHORT", raising=False)
-    import engine.signal.alt_gate as m
+    import engine.decide.signal.alt_gate as m
     importlib.reload(m)
     return m
 
@@ -54,14 +54,14 @@ def test_override_helper_returns_none_when_unset(ag):
 
 # ── IMP-270: shadow_runner regime 파라미터 ────────────────────────────────────
 def test_shadow_runner_has_regime_param():
-    import engine.review.shadow_runner as sr
+    import engine.learn.review.shadow_runner as sr
     sig = inspect.signature(sr.log_blocked_opportunity)
     assert "regime" in sig.parameters
     assert sig.parameters["regime"].default is None
 
 
 def test_shadow_record_persists_regime(tmp_path, monkeypatch):
-    import engine.review.shadow_runner as sr
+    import engine.learn.review.shadow_runner as sr
     importlib.reload(sr)
     p = tmp_path / "shadow.jsonl"
     monkeypatch.setattr(sr, "_SHADOW_PATH", p)
@@ -78,7 +78,7 @@ def test_shadow_record_persists_regime(tmp_path, monkeypatch):
 
 
 def test_shadow_record_regime_defaults_none(tmp_path, monkeypatch):
-    import engine.review.shadow_runner as sr
+    import engine.learn.review.shadow_runner as sr
     importlib.reload(sr)
     p = tmp_path / "shadow2.jsonl"
     monkeypatch.setattr(sr, "_SHADOW_PATH", p)

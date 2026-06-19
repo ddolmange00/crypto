@@ -5,12 +5,12 @@ from scripts.task_packet import build_task_packet, parse_phase_status
 def test_classify_paths_routes_execution_and_prompt_work():
     result = classify_paths(
         [
-            "engine/execution/binance_virtual.py",
+            "engine/execute/execution/binance_virtual.py",
             "pipeline/orchestrator.md",
         ]
     )
 
-    assert result["file_scopes"]["engine/execution/binance_virtual.py"] == ["execution"]
+    assert result["file_scopes"]["engine/execute/execution/binance_virtual.py"] == ["execution"]
     assert result["file_scopes"]["pipeline/orchestrator.md"] == ["prompt"]
     assert result["backtest_required"] is True
     assert result["safety_review_required"] is True
@@ -43,7 +43,7 @@ def test_parse_phase_status_reads_current_phase_table():
 def test_task_packet_includes_roles_checks_and_safety_boundaries():
     packet = build_task_packet(
         "Review execution safety",
-        ["engine/execution/binance_virtual.py"],
+        ["engine/execute/execution/binance_virtual.py"],
         "Keep changes testnet-only.",
     )
 

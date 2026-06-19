@@ -7,10 +7,10 @@ from __future__ import annotations
 
 import pytest
 
-from engine.execution.triple_barrier import (
+from engine.execute.execution.triple_barrier import (
     apply_vol_state_to_max_hold, _exit_vol_maxhold_mode,
 )
-from engine.signal.threshold_resolver import max_hold_vol_factor
+from engine.decide.signal.threshold_resolver import max_hold_vol_factor
 
 
 @pytest.fixture(autouse=True)

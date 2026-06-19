@@ -5,8 +5,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from engine.scanner.market_data import Candle, MarketSnapshot
-from engine.signal.crowded_squeeze_signal import (
+from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from engine.decide.signal.crowded_squeeze_signal import (
     CrowdedSqueezeSignalEngine,
     is_enabled,
 )
@@ -94,7 +94,7 @@ def test_long_signal_requires_short_crowd_and_price_confirmation():
     snap = _snapshot(direction="long")
     engine = CrowdedSqueezeSignalEngine(enabled=True, rsi_long_max=100.0)
 
-    with patch("engine.signal.crowded_squeeze_signal.analyze_snapshot", return_value=_analysis()):
+    with patch("engine.decide.signal.crowded_squeeze_signal.analyze_snapshot", return_value=_analysis()):
         sig = engine.evaluate(snap)
 
     assert sig is not None
@@ -112,7 +112,7 @@ def test_short_signal_requires_long_crowd_and_price_confirmation():
     )
     engine = CrowdedSqueezeSignalEngine(enabled=True, rsi_short_min=0.0)
 
-    with patch("engine.signal.crowded_squeeze_signal.analyze_snapshot", return_value=_analysis()):
+    with patch("engine.decide.signal.crowded_squeeze_signal.analyze_snapshot", return_value=_analysis()):
         sig = engine.evaluate(snap)
 
     assert sig is not None
@@ -125,7 +125,7 @@ def test_no_signal_when_only_price_breaks_without_crowd_inputs():
     snap = _snapshot(direction="long", funding_rate=-0.0005, long_short_ratio=1.05)
     engine = CrowdedSqueezeSignalEngine(enabled=True, rsi_long_max=100.0)
 
-    with patch("engine.signal.crowded_squeeze_signal.analyze_snapshot", return_value=_analysis()):
+    with patch("engine.decide.signal.crowded_squeeze_signal.analyze_snapshot", return_value=_analysis()):
         assert engine.evaluate(snap) is None
 
 
@@ -133,14 +133,14 @@ def test_no_signal_without_oi_expansion():
     snap = _snapshot(direction="long", open_interest_change_pct=None)
     engine = CrowdedSqueezeSignalEngine(enabled=True, rsi_long_max=100.0)
 
-    with patch("engine.signal.crowded_squeeze_signal.analyze_snapshot", return_value=_analysis()):
+    with patch("engine.decide.signal.crowded_squeeze_signal.analyze_snapshot", return_value=_analysis()):
         assert engine.evaluate(snap) is None
 
 
 def test_no_signal_without_lsr_or_funding_context():
     engine = CrowdedSqueezeSignalEngine(enabled=True, rsi_long_max=100.0)
 
-    with patch("engine.signal.crowded_squeeze_signal.analyze_snapshot", return_value=_analysis()):
+    with patch("engine.decide.signal.crowded_squeeze_signal.analyze_snapshot", return_value=_analysis()):
         assert engine.evaluate(_snapshot(direction="long", long_short_ratio=None)) is None
         assert engine.evaluate(_snapshot(direction="long", long_short_ratio=0.0)) is None
         assert engine.evaluate(_snapshot(direction="long", funding_rate=None)) is None
@@ -151,7 +151,7 @@ def test_confluence_block_is_respected():
     engine = CrowdedSqueezeSignalEngine(enabled=True, rsi_long_max=100.0)
 
     with patch(
-        "engine.signal.crowded_squeeze_signal.analyze_snapshot",
+        "engine.decide.signal.crowded_squeeze_signal.analyze_snapshot",
         return_value=_analysis(block_long=True),
     ):
         assert engine.evaluate(snap) is None

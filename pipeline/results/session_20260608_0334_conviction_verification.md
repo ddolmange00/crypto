@@ -128,7 +128,7 @@ sizing OFF 유지.**
 - Dropped(정상동작/오탐): entry-drift guard(IMP-372), abs_notional_cap reject(리스크게이트), dashboard mainnet 상수(브리핑 3순위 오탐 확정), MTFConfluence 4th dim(의도적 보류).
 
 ### 수정 #1 — P3 (landed)
-`engine/ai_native/context_builder.py:_scalar` — double-quote 래핑 시 embedded `"`/`\`/제어문자 미escape → malformed YAML(프롬프트 깨짐). 표준 YAML escape(backslash 먼저→quote→\n/\r/\t) 적용. 신규 테스트 `tests/test_context_builder_scalar.py`(8) — quote+backslash+colon+newline 복합 입력 yaml.safe_load round-trip. **회귀 4222 passed.** codex_required 영역 아님 + round-trip 결정 증명 → Codex 생략(재위임 낭비 회피). 저위험 → 재시작은 배치(cohort 축적 비방해).
+`engine/learn/ai_native/context_builder.py:_scalar` — double-quote 래핑 시 embedded `"`/`\`/제어문자 미escape → malformed YAML(프롬프트 깨짐). 표준 YAML escape(backslash 먼저→quote→\n/\r/\t) 적용. 신규 테스트 `tests/test_context_builder_scalar.py`(8) — quote+backslash+colon+newline 복합 입력 yaml.safe_load round-trip. **회귀 4222 passed.** codex_required 영역 아님 + round-trip 결정 증명 → Codex 생략(재위임 낭비 회피). 저위험 → 재시작은 배치(cohort 축적 비방해).
 
 ### 시도→revert #1 — P1 doomed-ollama skip (Codex S1 차단)
 가설: confidence-요구 ollama 폴백 0/288 → doomed skip = outcome-neutral + GPU 포화완화. flag(`CRYPTO_AINC_OLLAMA_FALLBACK_SKIP_ON_SCHEMA`, default OFF) + 가드 + 테스트4 구현.
@@ -211,7 +211,7 @@ entry-param 28콜/57분 ≈ 0.5/분 vs 재시작 전 3.2/분 = **~6배 감소** 
 
 ### ③ 추세전환(하락→상승) 대응 — NEW G-REVERSAL 진입게이트 ⭐
 주인님 핵심 페인: 하락→상승 전환에 계속 숏쳐서 큰 손실(= keystone에서 Breakdown 숏이 #1 주범과 일치). 근본: 검증된 결정론 분류기 `trend_reversal.classify_trend_reversal`가 AI-native orchestrator(scenario, LLM의존+observe)에만 배선 — **결정론 entry 차단엔 미배선**. regime_side_gate(steady-state)는 *전환 초기*(아직 하락 라벨)를 못 잡음.
-**신규**: `engine/execution/reversal_entry_gate.py` — 신호방향이 감지된 추세전환과 반대면 차단(숏↔bullish_flip / 롱↔bearish_flip). 보수: confirmed+conf≥0.5. 모드 off/observe/enforce. executor 배선(regime_side_gate 뒤, additive 보호라 fail-OPEN). **Codex xhigh: S0/S1=0, 방향반전 없음 확인**(핵심). S2(horizon-blind: long_term이 scalp 차단 가능→observe검증), S3(doc·test)는 즉시 정정. 테스트 10종 + 회귀 **4236 passed**. `.env CRYPTO_REVERSAL_ENTRY_GATE_MODE=enforce`(주인님 지시). 라이브 확인: enforce 로드됨. block-rate 모니터(Task #12).
+**신규**: `engine/execute/execution/reversal_entry_gate.py` — 신호방향이 감지된 추세전환과 반대면 차단(숏↔bullish_flip / 롱↔bearish_flip). 보수: confirmed+conf≥0.5. 모드 off/observe/enforce. executor 배선(regime_side_gate 뒤, additive 보호라 fail-OPEN). **Codex xhigh: S0/S1=0, 방향반전 없음 확인**(핵심). S2(horizon-blind: long_term이 scalp 차단 가능→observe검증), S3(doc·test)는 즉시 정정. 테스트 10종 + 회귀 **4236 passed**. `.env CRYPTO_REVERSAL_ENTRY_GATE_MODE=enforce`(주인님 지시). 라이브 확인: enforce 로드됨. block-rate 모니터(Task #12).
 
 ### 적용
 재시작 3회(consec→reversal→news). 최종 PID 76xxx, 클린 부팅 0 traceback. 전부 .env flag-gated 롤백가능. 불변(실거래차단·kill_switch·conviction sizing OFF) 유지.
@@ -222,7 +222,7 @@ entry-param 28콜/57분 ≈ 0.5/분 vs 재시작 전 3.2/분 = **~6배 감소** 
 
 주인님 핵심 전략 비판: "하락추세 단타라도 *주요 지지선*에 숏 → 불트랩 → 매매 망침. 지지선 닿으면 롱이 고수. 지금은 개미 매매." + 뉴스/매크로 연속 컨텍스트(NASDAQ·트럼프, 포지션 보유중 방향 안맞을때도).
 
-### 신규: `engine/execution/support_resistance_gate.py` ⭐
+### 신규: `engine/execute/execution/support_resistance_gate.py` ⭐
 검증된 `key_levels.analyze_key_levels`(PDL/PWL strength≥4=주요) 재사용. 신호방향이 주요 S/R과 불리면 차단: **숏↔주요지지(불트랩) / 롱↔주요저항(거부)**. 허용(고수 셋업): 숏↔저항, 롱↔지지. role-flip 과차단 방지(돌파/이탈은 허용 — 가격위치 필터). 모드 off/observe/enforce. executor 배선(reversal gate 뒤, fail-OPEN). **Codex xhigh S0/S1=0, 방향반전 없음 확인**. S2 2건: ①WS-scalp no-op(snapshot 미전달, Task #13) ②role-flip 과차단→즉시수정(가격위치 필터+테스트). 테스트 11종 + 회귀 **4247 passed**. `.env CRYPTO_SR_ENTRY_GATE_MODE=enforce`.
 
 ### "지지선 롱" 측면
@@ -268,7 +268,7 @@ observe 이벤트(차단됐을 진입은 observe라 실제 진입)↔reconstruct
 설계 워크플로(wy9mvysu7, 6 agents) → BUILD_NOW(비행동 측정) vs VET_BEFORE_ENFORCE(행동) 분리. 핵심: **매크로 시계열 자체가 없어 예측력 검증 불가** → foundation = 그 substrate 구축.
 
 ### 신규(비행동, 프로세스 면제 — 측정):
-- **`engine/analysis/market_macro_context.py`** (SSOT): MarketMacroContext(macro_direction/strength/nasdaq/vix/dxy/news_sentiment/session_us_open). 방향=기존 `compute_macro_bias` risk_regime 재사용(4번째 스코어러 금지=conviction오염 교훈). fail-soft. conflicts_with(side) 관측 판정. 테스트 8종.
+- **`engine/observe/analysis/market_macro_context.py`** (SSOT): MarketMacroContext(macro_direction/strength/nasdaq/vix/dxy/news_sentiment/session_us_open). 방향=기존 `compute_macro_bias` risk_regime 재사용(4번째 스코어러 금지=conviction오염 교훈). fail-soft. conflicts_with(side) 관측 판정. 테스트 8종.
 - **`data/macro_metrics.jsonl`** per-scan 로깅(bot.py `_log_macro_metrics`, record-only fail-soft) — 매 스캔 매크로 컨텍스트 시계열 → 예측력 검증 substrate("지금 시작"=long-pole). **라이브 확인**: bearish/NASDAQ -4.77%/VIX21.5/risk-off 기록 시작.
 - 회귀 4255 passed. 클린 부팅.
 

@@ -6,9 +6,9 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from engine.backtest.metrics import compute_metrics
-from engine.backtest.report import print_report
-from engine.backtest.simulator import BacktestConfig, ClosedTrade
+from engine.infra.backtest.metrics import compute_metrics
+from engine.infra.backtest.report import print_report
+from engine.infra.backtest.simulator import BacktestConfig, ClosedTrade
 
 _BASE = datetime(2026, 1, 1)
 

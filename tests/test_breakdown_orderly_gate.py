@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from engine.signal.breakdown_signal import BreakdownSignalEngine, _breakdown_orderly_gate_mode
+from engine.decide.signal.breakdown_signal import BreakdownSignalEngine, _breakdown_orderly_gate_mode
 from tests.test_signal_engines import (
     _make_downtrend_candles_1h,
     _make_deadcat_breakdown_15m,
@@ -34,9 +34,9 @@ def _eval_with_approach(monkeypatch, mode, approach):
         monkeypatch.setenv("CRYPTO_BREAKDOWN_ORDERLY_GATE_MODE", mode)
     engine = BreakdownSignalEngine(max_funding_rate=0.0005)
     snap = _breakdown_snapshot()
-    with patch("engine.signal.breakdown_signal.analyze_snapshot",
+    with patch("engine.decide.signal.breakdown_signal.analyze_snapshot",
                return_value=_mock_analysis(verdict="AVOID", score=40)), \
-         patch("engine.analysis.approach_character.classify_approach_character",
+         patch("engine.observe.analysis.approach_character.classify_approach_character",
                return_value=approach):
         return engine.evaluate(snap)
 

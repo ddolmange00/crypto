@@ -325,7 +325,7 @@ def main() -> None:
     # ⭐ 2026-05-24 신설 — 다중 봇 가동 차단 (근본 원인 수정).
     # orphan/duplicate ledger 사고(SOLUSDT SHORT 4건 동시 발주) 영구 방지.
     # 기존 봇 가동 중이면 즉시 abort. env CRYPTO_SINGLETON_GUARD_ENABLED=0 으로 비활성 가능.
-    from engine.state.singleton_guard import acquire_or_exit as _singleton_acquire
+    from engine.infra.state.singleton_guard import acquire_or_exit as _singleton_acquire
     _singleton_acquire()
 
     # 환경변수 확인
@@ -347,11 +347,11 @@ def main() -> None:
     # IMP-353: 브로커 venue 선택 — default binance_virtual(현행 라이브 경로, 무영향).
     # CRYPTO_BROKER=paper → 메인넷-가격 PaperBroker(testnet 가짜 SL 오염 제거, PnL 메인넷 좌표).
     from config.settings import BINANCE_VIRTUAL_MODE, PAPER_MODE, load_settings
-    from engine.execution.binance_virtual import BinanceFuturesVirtualBroker
-    from engine.execution.executor import Executor
-    from engine.risk.risk_engine import RiskEngine
-    from engine.scanner.market_data import LiveMarketDataClient
-    from engine.notify.telegram import TelegramNotifier
+    from engine.execute.execution.binance_virtual import BinanceFuturesVirtualBroker
+    from engine.execute.execution.executor import Executor
+    from engine.risk.risk.risk_engine import RiskEngine
+    from engine.observe.scanner.market_data import LiveMarketDataClient
+    from engine.infra.notify.telegram import TelegramNotifier
 
     _broker_choice = os.getenv("CRYPTO_BROKER", "binance_virtual").strip().lower()
     _paper_mode = _broker_choice == "paper"
@@ -372,7 +372,7 @@ def main() -> None:
     settings = load_settings(mode=PAPER_MODE if _paper_mode else BINANCE_VIRTUAL_MODE)
 
     try:
-        from engine.ops.dashboard_autostart import maybe_start_dashboard_api
+        from engine.infra.ops.dashboard_autostart import maybe_start_dashboard_api
         _dash = maybe_start_dashboard_api()
         if not _dash.enabled:
             logger.info("Dashboard API autostart disabled")
@@ -393,7 +393,7 @@ def main() -> None:
     # IMP-075 (8차 검수 — 결함 8): tier_thresholds.yaml 부팅 시 검증.
     # 누락/오타 시 silent baseline degrade 차단 — 운영자에게 즉시 알림.
     try:
-        from engine.signal.threshold_resolver import validate_yaml_at_startup
+        from engine.decide.signal.threshold_resolver import validate_yaml_at_startup
         _yaml_ok, _yaml_msg = validate_yaml_at_startup()
         if _yaml_ok:
             logger.info(_yaml_msg)
@@ -408,7 +408,7 @@ def main() -> None:
     if settings.universe_tier is not None:
         try:
             from dataclasses import replace as _dc_replace
-            from engine.scanner.universe_builder import build_universe
+            from engine.observe.scanner.universe_builder import build_universe
             built = build_universe(
                 tier=settings.universe_tier,
                 custom_symbols=settings.custom_symbols,
@@ -441,7 +441,7 @@ def main() -> None:
         if _paper_mode:
             # IMP-353: 메인넷-가격 PaperBroker — submit_order(market_price=signal.entry_price)
             # 가 메인넷 캔들 기반 가격으로 체결 → PnL 메인넷 좌표(testnet 가짜 SL 오염 제거).
-            from engine.execution.paper_broker import PaperBroker
+            from engine.execute.execution.paper_broker import PaperBroker
             broker = PaperBroker(settings)
             logger.info("✅ PaperBroker (메인넷-가격 paper) 초기화 완료 — IMP-353")
         else:
@@ -458,10 +458,10 @@ def main() -> None:
                 )
             except Exception as _rs_exc:  # noqa: BLE001
                 logger.warning("[IMP-365] risk state persistence init failed: %s", _rs_exc)
-        from engine.review.trade_journal import TradeJournal
+        from engine.learn.review.trade_journal import TradeJournal
         journal = TradeJournal(settings.journal_path)
         # IMP-064a: trade_logger 싱글톤을 Executor 생성 *전* 으로 이동 → entry 후크 활성화.
-        from engine.review.trade_logger import TradeLogger
+        from engine.learn.review.trade_logger import TradeLogger
         trade_logger_instance = TradeLogger()
         executor = Executor(
             settings, broker, risk_engine,
@@ -470,17 +470,17 @@ def main() -> None:
         )
 
     # Telegram 봇 초기화
-    from engine.notify.telegram_bot import TelegramCommandBot
+    from engine.infra.notify.telegram_bot import TelegramCommandBot
     bot = TelegramCommandBot(token, chat_id)
 
     # AlBrooks 2차 진입 메타 엔진 싱글톤 — stop-out 상태 유지를 위해 main에서 1회 생성
-    from engine.signal.al_brooks_second_entry_signal import AlBrooksSecondEntryEngine
+    from engine.decide.signal.al_brooks_second_entry_signal import AlBrooksSecondEntryEngine
     second_entry_engine_instance = AlBrooksSecondEntryEngine()
     # inner engines는 _run_scan_once() 첫 호출 시 매 스캔마다 attach (엔진 인스턴스 갱신 대응)
     logger.info("AlBrooksSecondEntryEngine initialized")
 
     # PositionStateStore 초기화 — SL/TP 메타데이터 디스크 영속화 (재시작 후 참조용)
-    from engine.state.position_state import PositionStateStore
+    from engine.infra.state.position_state import PositionStateStore
     _pos_store_path = settings.state_dir / "position_state.json"
     position_store_instance = PositionStateStore(_pos_store_path)
     # ⭐ 2026-05-24 — broker 와 sync (IMP-100 reconcile 결과 반영).
@@ -556,7 +556,7 @@ def main() -> None:
 
     # 봇 시작 시 daily_bias 즉시 초기화 (STAND_DOWN 게이팅 초기값 설정)
     try:
-        from engine.analysis.daily_bias_report import generate_daily_bias
+        from engine.observe.analysis.daily_bias_report import generate_daily_bias
         _initial_bias = generate_daily_bias(
             us_indices=None,
             macro_events=[],
@@ -575,7 +575,7 @@ def main() -> None:
     # Phase C (2026-05-23): boot path audit hook — ledger 정합성 검증.
     # `CRYPTO_BOOT_AUDIT_ENABLED=0` 으로 비활성 가능. autofix 는 default OFF.
     try:
-        from engine.review.boot_audit_hook import run_boot_audit
+        from engine.learn.review.boot_audit_hook import run_boot_audit
         _broker_pos = broker.positions if broker is not None else None
         _audit_summary = run_boot_audit(
             notifier=bot,           # TelegramCommandBot 의 send() 사용
@@ -665,7 +665,7 @@ def main() -> None:
     # IMP-284 ③-C Slice3: pending maker(ladder leg2 / 223B) 주문 lifecycle 데몬.
     # working maker 주문 폴링 → 체결 흡수 확인 → ledger 귀속 + registry 종결. default OFF —
     # leg2/maker 실주문 배선(Slice5/6) 전까지 registry 가 비어 inert.
-    from engine.execution.pending_maker_lifecycle import is_pending_maker_lifecycle_enabled
+    from engine.execute.execution.pending_maker_lifecycle import is_pending_maker_lifecycle_enabled
     if is_pending_maker_lifecycle_enabled():
         _pml_interval = int(os.getenv("CRYPTO_PENDING_MAKER_LIFECYCLE_INTERVAL_SEC", "45") or "45")
         pml_thread = threading.Thread(
@@ -690,7 +690,7 @@ def main() -> None:
     # 주간 Loop C(소견 문서). 멱등(디스크 영속 KST 날짜/주, 부등식 게이트 — 재시작·시계점프 견고),
     # fail-soft. default OFF (CRYPTO_SELF_EVOLUTION_SCHEDULER_ENABLED) — 자가 게이트.
     def _self_evolution_scheduler_loop() -> None:
-        from engine.review.self_evolution_scheduler import (
+        from engine.learn.review.self_evolution_scheduler import (
             load_state, save_state, scheduler_enabled, tick,
         )
         if not scheduler_enabled():
@@ -720,7 +720,7 @@ def main() -> None:
     # IMP-C2 (2026-05-25): Live Drawdown Monitor — equity peak vs current 추적.
     # default OFF (CRYPTO_LIVE_DD_MONITOR_ENABLED). ON 시 60s 주기 모니터링.
     try:
-        from engine.risk.live_drawdown_monitor import (
+        from engine.risk.risk.live_drawdown_monitor import (
             LiveDrawdownMonitor,
             is_enabled as _live_dd_on,
             get_interval_sec as _live_dd_interval,
@@ -747,7 +747,7 @@ def main() -> None:
                     state.dd_pct * 100, state.peak, state.current,
                 )
                 try:
-                    from engine.risk.kill_switch import set_kill
+                    from engine.risk.risk.kill_switch import set_kill
                     set_kill(True, reason="live_dd_kill", mode="entry_only")
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("[IMP-C2] kill_switch activation failed: %s", exc)
@@ -790,7 +790,7 @@ def main() -> None:
     # 백그라운드 갱신 → bot.py 메인 루프에 영향 X (캐시 룩업만).
     # position 평가 hook 도 기본 시스템값으로 켜져 있으며 명시적 OFF 는 rollback/진단용.
     try:
-        from engine.ai_native import (
+        from engine.learn.ai_native import (
             ai_native_enabled as _ainc_on,
             get_default_orchestrator as _ainc_get_orch,
             collect_inputs as _ainc_collect,
@@ -836,8 +836,8 @@ def main() -> None:
     elif os.environ.get("CRYPTO_WS_ENABLED", "1").strip() not in ("0", "false", "False", ""):
         try:
             import queue as _queue
-            from engine.scanner.binance_ws_client import BinanceWSClient
-            from engine.ws.candle_buffer import WSCandleBuffer, parse_kline_candle
+            from engine.observe.scanner.binance_ws_client import BinanceWSClient
+            from engine.infra.ws.candle_buffer import WSCandleBuffer, parse_kline_candle
 
             ws_symbols = [s.lower() for s in settings.symbols]
             ws_stream_types = ["markprice", "aggtrade"]
@@ -907,7 +907,7 @@ def main() -> None:
                 and hasattr(_uds_client, "create_listen_key")
                 and hasattr(_uds_broker, "update_reconcile_snapshot_from_user_stream")
             ):
-                from engine.ws.user_data_stream import UserDataStreamClient
+                from engine.infra.ws.user_data_stream import UserDataStreamClient
 
                 def _fetch_user_stream_baseline():
                     """REST positionRisk(fast) → user stream baseline 형식. 연결/재연결마다
@@ -945,7 +945,7 @@ def main() -> None:
     # default OFF (CRYPTO_WS_FAST_PATH_ENABLED). 5분 polling 과 격리된 별도 경로.
     # 신호 발화 시 텔레그램 알림 + 로깅만 — executor 직결은 paper monitoring 후 별도 IMP.
     try:
-        from engine.ws.fast_path_runner import (
+        from engine.infra.ws.fast_path_runner import (
             is_fast_path_enabled as _fpr_enabled,
             start_fast_path_thread as _start_fpr,
         )

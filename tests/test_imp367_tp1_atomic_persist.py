@@ -16,13 +16,13 @@ import json
 import pytest
 
 from config.settings import Settings
-from engine.execution.base import (
+from engine.execute.execution.base import (
     OrderRequest,
     OrderSide,
     OrderStatus,
     PositionSide,
 )
-from engine.execution.paper_broker import PaperBroker
+from engine.execute.execution.paper_broker import PaperBroker
 
 
 @pytest.fixture(autouse=True)

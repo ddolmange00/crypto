@@ -12,16 +12,16 @@ from datetime import datetime, timezone
 
 import pytest
 
-from engine.execution.base import (
+from engine.execute.execution.base import (
     OrderFill, OrderRequest, OrderResult, OrderSide, OrderStatus, OrderType,
     Position, PositionSide,
 )
-from engine.execution.maker_order_registry import (
+from engine.execute.execution.maker_order_registry import (
     STATUS_WORKING, get_maker_working_order_registry,
     reset_maker_working_order_registry_singleton,
 )
-from engine.risk.risk_engine import RiskContext, RiskEngine
-from engine.signal.trend_pullback import TradeSignal
+from engine.risk.risk.risk_engine import RiskContext, RiskEngine
+from engine.decide.signal.trend_pullback import TradeSignal
 
 
 class _FakeVirtualBroker:
@@ -70,8 +70,8 @@ def _ladder_exec_env(tmp_path, monkeypatch):
 
 def _executor(tmp_path, mode):
     from config.settings import Settings
-    from engine.execution.executor import Executor
-    from engine.review.trade_logger import TradeLogger
+    from engine.execute.execution.executor import Executor
+    from engine.learn.review.trade_logger import TradeLogger
     # ladder 총 notional(leg1+leg2)은 단일진입보다 큼(leg2 가 SL 근접→같은 risk 로 더 많은 qty).
     # success 경로 검증 위해 notional cap 을 충분히 높임(실운영 cap 결합은 codex 검토 사항).
     settings = Settings(
@@ -116,7 +116,7 @@ def test_pending_leg2_blocks_new_entry(tmp_path, _ladder_exec_env):
     # Codex S1-2: pending leg2 working 이 있는데 포지션은 없는 edge(포지션 닫혔으나 leg2 resting)
     # → maker working-order 가드가 신규 진입 차단(duplicate guard 백스톱). ladder ON 에서 가드 발동.
     from decimal import Decimal
-    from engine.execution.maker_order_registry import MakerOrderRecord, STATUS_WORKING
+    from engine.execute.execution.maker_order_registry import MakerOrderRecord, STATUS_WORKING
     ex, broker = _executor(tmp_path, "binance_virtual")
     reg = get_maker_working_order_registry()
     reg.add(MakerOrderRecord(
@@ -130,8 +130,8 @@ def test_pending_leg2_blocks_new_entry(tmp_path, _ladder_exec_env):
 def test_leg2_clipped_to_notional_cap_not_rejected(tmp_path, _ladder_exec_env):
     # 품질개선: 기본 notional cap(abs 0.5)에서 leg2 가 reject(degraded) 대신 cap 에 맞게 축소 발주.
     from config.settings import Settings
-    from engine.execution.executor import Executor
-    from engine.review.trade_logger import TradeLogger
+    from engine.execute.execution.executor import Executor
+    from engine.learn.review.trade_logger import TradeLogger
     settings = Settings(mode="binance_virtual", paper_order_log=tmp_path / "o.jsonl").validate()
     broker = _FakeVirtualBroker()
     tl = TradeLogger(log_path=str(tmp_path / "trade_log.json"))

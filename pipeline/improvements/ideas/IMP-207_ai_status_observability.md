@@ -31,7 +31,7 @@ AI Native 봇이 "지금 무엇을 생각하고 있는지" 사람이 1초 안에
 
 ## 구현
 
-- `engine/ai_native/observability.py`
+- `engine/learn/ai_native/observability.py`
 - bot.py Telegram handler 통합
 
 ## 검증

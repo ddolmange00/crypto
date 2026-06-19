@@ -13,14 +13,14 @@ facade, and without adding env toggles as the architecture.
 
 - Existing REST scan still evaluates candidates directly in `bot.py`.
 - Existing order path remains `Executor.execute_signal(...)`.
-- Existing pre-order gate runner lives in `engine/execution/entry_pipeline.py`.
+- Existing pre-order gate runner lives in `engine/execute/execution/entry_pipeline.py`.
 - Existing signal engines already share the structural contract
   `evaluate(snapshot) -> Optional[TradeSignal]`.
 
 ## Tasks
 
 1. [done] Add RED tests for the entry facade contract.
-2. [done] Add `engine/entry` pure modules:
+2. [done] Add `engine/execute/entry` pure modules:
    - `types.py`
    - `context.py`
    - `adapters.py`
@@ -48,5 +48,5 @@ update those tests to assert default-system ON behavior and use explicit
 
 ## Rollback
 
-Revert the `engine/entry` package, the new tests, and the single `bot.py`
+Revert the `engine/execute/entry` package, the new tests, and the single `bot.py`
 candidate-evaluation helper wiring.

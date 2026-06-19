@@ -1,20 +1,20 @@
 from dataclasses import replace
 from datetime import datetime, timezone, timedelta
 
-from engine.analysis.confluence import analyze_snapshot
-from engine.analysis.daily_bias_report import generate_daily_bias
-from engine.analysis.events import score_crypto_event_risk
-from engine.analysis.market_bias import evaluate_market_bias
-from engine.analysis.orderbook import analyze_orderbook
-from engine.analysis.reversal_candle import (
+from engine.observe.analysis.confluence import analyze_snapshot
+from engine.observe.analysis.daily_bias_report import generate_daily_bias
+from engine.observe.analysis.events import score_crypto_event_risk
+from engine.observe.analysis.market_bias import evaluate_market_bias
+from engine.observe.analysis.orderbook import analyze_orderbook
+from engine.observe.analysis.reversal_candle import (
     detect_reversal_candles,
     eval_pullback_quality,
     eval_short_setup_quality,
 )
-from engine.analysis.session_risk_schedule import get_session_context
-from engine.analysis.volatility import apply_sltp_multiplier
-from engine.scanner.market_data import Candle, StaticMarketDataClient
-from engine.signal.trend_pullback import TrendPullbackSignalEngine
+from engine.observe.analysis.session_risk_schedule import get_session_context
+from engine.observe.analysis.volatility import apply_sltp_multiplier
+from engine.observe.scanner.market_data import Candle, StaticMarketDataClient
+from engine.decide.signal.trend_pullback import TrendPullbackSignalEngine
 
 
 def test_confluence_allows_static_pullback_snapshot():

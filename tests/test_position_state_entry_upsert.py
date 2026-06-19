@@ -1,8 +1,8 @@
 from types import SimpleNamespace
 
 import bot
-from engine.execution.base import PositionSide
-from engine.state.position_state import PositionStateStore
+from engine.execute.execution.base import PositionSide
+from engine.infra.state.position_state import PositionStateStore
 
 
 def test_entry_position_state_upsert_uses_broker_ssot(tmp_path):

@@ -1,7 +1,7 @@
 from config.settings import Settings
-from engine.execution.base import OrderRequest, OrderSide, Position, PositionSide
-from engine.risk.kill_switch import KillSwitch
-from engine.risk.risk_engine import RiskContext, RiskEngine
+from engine.execute.execution.base import OrderRequest, OrderSide, Position, PositionSide
+from engine.risk.risk.kill_switch import KillSwitch
+from engine.risk.risk.risk_engine import RiskContext, RiskEngine
 
 
 def make_context():

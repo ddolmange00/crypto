@@ -5,7 +5,7 @@
 > (차트패턴/엔진/시그널)만." 이번 세션 = **진입까지만**(포지션 관리는 진입 완성 후).
 > 상위 SSOT = [[TF_STYLE_SR_REDESIGN]] / [[S_TIER_ARCHITECTURE]]. 본 문서가 진입 좌표 재구축의 실행 권위.
 > 근거 = 7세그먼트 전수 적대검증(57 에이전트, task w3tzq3498, 결과 `pipeline/results/session_20260614_entry_pipeline_audit.json`) + 직접 재검증.
-> SR_QUALITY_ENGINE_DESIGN.md 는 본 문서에 **흡수**(아래 §3가 정정·확장판) — 단독 참조 금지.
+> superseded/SR_QUALITY_ENGINE_DESIGN.md 는 본 문서에 **흡수**(아래 §3가 정정·확장판) — 단독 참조 금지.
 
 ---
 
@@ -44,7 +44,7 @@
 
 ## 2. 처방 = 단일 TF-aware strength-graded S/R 생산자 (구조 교체, env 토글 아님)
 
-`engine/analysis/sr_levels.py`(NEW) 가 `_nearest_sr`(micro)·`build_zone_map`(merged) **두 생산자를 하나로 대체**. 진입좌표·진입게이트·대시보드가 **이 단일 SSOT** 만 소비. 기존 두 경로(engine_profile.py:552-555 sr_* + :689-690 zone_*)는 제거(외부 백업).
+`engine/observe/analysis/sr_levels.py`(NEW) 가 `_nearest_sr`(micro)·`build_zone_map`(merged) **두 생산자를 하나로 대체**. 진입좌표·진입게이트·대시보드가 **이 단일 SSOT** 만 소비. 기존 두 경로(engine_profile.py:552-555 sr_* + :689-690 zone_*)는 제거(외부 백업).
 
 ### 2.1 알고리즘
 1. **TF별 레벨 풀**: 각 TF(1m/5m/15m/1h/4h/1d/1w)에서 그 TF 캔들로 레벨 생산(swing·vpvr·fib·key_levels·round). 한 축 투하 금지.
@@ -93,7 +93,7 @@
 > ⚠️ 설계 패널(task wz3q867qa, 4렌즈+교차비평) staging 정밀화: **B2 = build_zone_scenario(진입좌표)만.**
 > support_resistance_gate·2차소비자·삭제는 B3~B5 분리(ZoneScenario 계약 보존 시 하류 무변경=blast radius 최소).
 
-- **B1 ✅(2026-06-14)** `engine/analysis/sr_levels.py` 신설 — TF별 레벨·tol=k×ATR_TF·multi-scale(±2/3/5)·strength raw feature·straddle role(§2.1). 테스트 7. 회귀 5077.
+- **B1 ✅(2026-06-14)** `engine/observe/analysis/sr_levels.py` 신설 — TF별 레벨·tol=k×ATR_TF·multi-scale(±2/3/5)·strength raw feature·straddle role(§2.1). 테스트 7. 회귀 5077.
 - **B2 ✅(2026-06-14)** `build_zone_scenario` 내부만 `build_zone_map`→`sr_levels`(select_style_sr) 전환. **신설 불변: born_pct(long enter1<mark/short enter1>mark)** + straddle 가드(target.role=='straddle'∨target is opposite→None) + cross-TF deeper pool + **TF-correct ATR**(floor/ceil zone 소속 TF) + parity(_min_sl_pct/_sl_buffer_atr/compute_expected_net_r 무변경 재사용, ssr duck-type). ZoneScenario 계약 보존(하류 무변경). 테스트 21(마이그레이션+신규 S1: straddle/born_pct/atr-floor-tf/density). 회귀 5085. **Codex xhigh S0/S1=0**(accepted S2 1=observe-ctx TF·S3 1=zone_density degrade → B3 이월). ⚠️라이브 진입좌표 변경=봇 재시작 시 발효(대표님 결정).
 - **B3a ✅(2026-06-14)** fire-시점 stale-TP/free-fall 게이트 — `refresh_fire_coords(rec,mark,snapshot)` 신설, bot.py _fire_fn 배선(R0 가드 직후·thesis 직전). **SL/TP 미갱신(frozen → R_unit·sizing 불변=blow-out 경로 없음)**, fresh build_sr_map 으로 ①free-fall(진입측 구조 전무) ②tp_room_blocked(현재가 strictly 너머 frozen_tp 안쪽 새 반대구조)만 skip. born_pct(enqueue용)는 fire 부적용. 설계=4렌즈 패널 task wscrqny2w(verdict implement_with_caveats). **⚠️Codex 2라운드 교정**: 원 role 게이트가 정상 fire 과차단(straddle 재분류) → 반대측 검사로 전환; straddle self false-negative → strictly-past-mark pool 로 재교정. 테스트 35(refresh_* 14 incl straddle-through/empty-by_tf 회귀핀). 회귀 5099. **Codex xhigh 3패스 S0/S1/S2=0**(S3=lock-hold build_sr_map 비용 bounded·monitor). 설계상세=`pipeline/results/session_20260614_b3a_fire_fresh_design.json`.
 - **B3b ✅(2026-06-14)** 기계적 진입정확성 수정 3건: ④ `analysis_score=55` 하드코딩(scenario_fire)→carry 실값(`_safe_score`: 누락/0/음수/비숫자→55, grade-gate 변별 복원). ① observe-ctx TF 스레딩 — `_build_decision_context(trade_style="")` 시그니처+호출부+observe build_zone_scenario(:880)·executor.py:844 가 실 trade_style 전달(DAY/SWING zs_*·Position metadata scalp-TF 오염 제거). ② `GradedZone.density` property(=family_density) — compute_expected_net_r zone_density silent-0 차단(entry_quality 무수정). 테스트 +6(scenario_fire score 4·sr_levels density 1·corrupt 1). 회귀 5103. **Codex high S0/S1=0**(S2 fail-safe 음수/비숫자 강건화 적용·S3 주석 교정). ⚠️추적: threshold_resolver 가 'day'→'scalp' graceful fallback(crash 아님), DAY 전용 grade_min 미정의=재설계 P1 TBD(별도).

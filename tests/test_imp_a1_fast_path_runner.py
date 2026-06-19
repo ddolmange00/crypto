@@ -24,12 +24,12 @@ from typing import List
 
 import pytest
 
-from engine.signal.tier1_funding_cliff import Tier1FundingCliffSignal
-from engine.signal.tier1_liquidation_reentry import Tier1LiquidationReentrySignal
-from engine.signal.tier1_obi_extreme import Tier1OBIExtremeSignal
-from engine.signal.trend_pullback import TradeSignal
-from engine.ws.binance_ws_client import StreamEvent, StreamType
-from engine.ws.fast_path_runner import (
+from engine.decide.signal.tier1_funding_cliff import Tier1FundingCliffSignal
+from engine.decide.signal.tier1_liquidation_reentry import Tier1LiquidationReentrySignal
+from engine.decide.signal.tier1_obi_extreme import Tier1OBIExtremeSignal
+from engine.decide.signal.trend_pullback import TradeSignal
+from engine.infra.ws.binance_ws_client import StreamEvent, StreamType
+from engine.infra.ws.fast_path_runner import (
     FastPathRunner,
     _SymbolTfiState,
     is_fast_path_enabled,

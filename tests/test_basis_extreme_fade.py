@@ -9,12 +9,12 @@ import math
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
-from engine.scanner.binance_live_client import BinanceLiveClient
-from engine.scanner.market_data import Candle, MarketSnapshot
-from engine.signal.basis_extreme_fade_signal import BasisExtremeFadeEngine, is_enabled
+from engine.observe.scanner.binance_live_client import BinanceLiveClient
+from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from engine.decide.signal.basis_extreme_fade_signal import BasisExtremeFadeEngine, is_enabled
 
 _N = datetime(2026, 1, 1, tzinfo=timezone.utc)
-_PATCH = "engine.signal.basis_extreme_fade_signal.analyze_snapshot"
+_PATCH = "engine.decide.signal.basis_extreme_fade_signal.analyze_snapshot"
 
 
 def _mock_analysis(block_long=False, block_short=False):

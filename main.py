@@ -16,27 +16,27 @@ except ImportError:
     pass
 
 from config.settings import BINANCE_VIRTUAL_MODE, Settings, load_settings
-from engine.execution.binance_virtual import BinanceFuturesVirtualBroker
-from engine.execution.executor import ExecutionReport
-from engine.notify.telegram import TelegramNotifier
-from engine.review.trade_journal import TradeJournal
-from engine.risk.risk_engine import RiskEngine
-from engine.scanner.market_data import LiveMarketDataClient, StaticMarketDataClient
-from engine.signal.al_brooks_second_entry_signal import AlBrooksSecondEntryEngine
-from engine.signal.breakdown_signal import BreakdownSignalEngine
-from engine.signal.cvd_divergence_signal import CVDDivergenceSignalEngine
-from engine.signal.elliott_wave_signal import ElliottWaveSignalEngine
-from engine.signal.fibonacci_pullback_signal import FibonacciPullbackSignalEngine
-from engine.signal.fvg_signal import FVGSignalEngine
-from engine.signal.funding_contrarian_signal import FundingContrarianSignalEngine
-from engine.signal.funding_flow import FundingFlowSignalEngine
-from engine.signal.liquidation_recover import LiquidationRecoverSignalEngine
-from engine.signal.momentum_burst_signal import MomentumBurstSignalEngine
-from engine.signal.trend_pullback import TradeSignal, TrendPullbackSignalEngine
-from engine.signal.volatility_contraction import VolatilityContractionSignalEngine
-from engine.signal.vwap_reclaim_signal import VWAPReclaimSignalEngine
-from engine.signal.wyckoff_spring_signal import WyckoffSpringEngine
-from engine.signal.wyckoff_utad_signal import WyckoffUTADEngine
+from engine.execute.execution.binance_virtual import BinanceFuturesVirtualBroker
+from engine.execute.execution.executor import ExecutionReport
+from engine.infra.notify.telegram import TelegramNotifier
+from engine.learn.review.trade_journal import TradeJournal
+from engine.risk.risk.risk_engine import RiskEngine
+from engine.observe.scanner.market_data import LiveMarketDataClient, StaticMarketDataClient
+from engine.decide.signal.al_brooks_second_entry_signal import AlBrooksSecondEntryEngine
+from engine.decide.signal.breakdown_signal import BreakdownSignalEngine
+from engine.decide.signal.cvd_divergence_signal import CVDDivergenceSignalEngine
+from engine.decide.signal.elliott_wave_signal import ElliottWaveSignalEngine
+from engine.decide.signal.fibonacci_pullback_signal import FibonacciPullbackSignalEngine
+from engine.decide.signal.fvg_signal import FVGSignalEngine
+from engine.decide.signal.funding_contrarian_signal import FundingContrarianSignalEngine
+from engine.decide.signal.funding_flow import FundingFlowSignalEngine
+from engine.decide.signal.liquidation_recover import LiquidationRecoverSignalEngine
+from engine.decide.signal.momentum_burst_signal import MomentumBurstSignalEngine
+from engine.decide.signal.trend_pullback import TradeSignal, TrendPullbackSignalEngine
+from engine.decide.signal.volatility_contraction import VolatilityContractionSignalEngine
+from engine.decide.signal.vwap_reclaim_signal import VWAPReclaimSignalEngine
+from engine.decide.signal.wyckoff_spring_signal import WyckoffSpringEngine
+from engine.decide.signal.wyckoff_utad_signal import WyckoffUTADEngine
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -92,7 +92,7 @@ def _build_monitor_atr_by_symbol(
     wanted = {str(s).upper() for s in (symbols or []) if str(s or "").strip()}
     atr_by_symbol: Dict[str, float] = {}
     try:
-        from engine.analysis.technical import wilder_atr
+        from engine.observe.analysis.technical import wilder_atr
     except Exception:
         return atr_by_symbol
     for snap in snapshots or []:
@@ -114,7 +114,7 @@ def run_daily_bias(
     use_live: bool = False,
     notifier: TelegramNotifier = None,
 ) -> Dict[str, Any]:
-    from engine.analysis.daily_bias_report import generate_daily_bias
+    from engine.observe.analysis.daily_bias_report import generate_daily_bias
 
     us_indices = None
     macro_events = []
@@ -124,11 +124,11 @@ def run_daily_bias(
     btc_1d = []
 
     if use_live:
-        from engine.scanner.us_market_client import USMarketClient
-        from engine.scanner.event_calendar_client import EventCalendarClient
-        from engine.scanner.earnings_calendar_client import EarningsCalendarClient
-        from engine.scanner.social_monitor_client import SocialMonitorClient
-        from engine.scanner.binance_live_client import BinanceLiveClient
+        from engine.observe.scanner.us_market_client import USMarketClient
+        from engine.observe.scanner.event_calendar_client import EventCalendarClient
+        from engine.observe.scanner.earnings_calendar_client import EarningsCalendarClient
+        from engine.observe.scanner.social_monitor_client import SocialMonitorClient
+        from engine.observe.scanner.binance_live_client import BinanceLiveClient
 
         us_indices = USMarketClient().get_live_snapshot()
         macro_events = EventCalendarClient().get_macro_events()
@@ -232,14 +232,14 @@ def run_once(
     # AlBrooks 2차 진입 메타 wrapper — 모든 base 엔진을 inner로 사용.
     # Phase 4 (Codex S2): inner 엔진도 정비 lifecycle 반영(bot.py 와 일관 — 정비OFF 엔진이
     # 2차진입 inner 소스로 우회 참조 차단). 기본 lifecycle=parity.
-    from engine.signal.engine_registry import active_subset as _active_subset_inner
+    from engine.decide.signal.engine_registry import active_subset as _active_subset_inner
     _inner_engines, _ = _active_subset_inner(_base_engines)
     second_entry_engine.attach_inner_engines(_inner_engines)
     _engines = _base_engines + [second_entry_engine]
 
     # Phase 2 (2026-06-13 재설계): --once 도 엔진 정비 lifecycle 을 라이브 스캔과 일관 적용
     # (engine_registry.active_subset 공용). 기본 lifecycle=parity. DISABLED_MAINTENANCE 만 제외.
-    from engine.signal.engine_registry import active_subset
+    from engine.decide.signal.engine_registry import active_subset
     _active_engines, _excluded = active_subset(_engines)
     if _excluded:
         print(f"[engine_lifecycle] 정비중 제외: {', '.join(_excluded)}")
@@ -250,7 +250,7 @@ def run_once(
         # Phase 4 (재설계, Codex S1): shadow-only(EXPERIMENTAL/AUTO_SUPPRESSED) 엔진 신호는 --once 도
         # 실행 제외(bot.py 라이브와 일관 — 기본 lifecycle=parity). shadow 기록은 라이브 경로 전담.
         try:
-            from engine.signal.engine_registry import partition_shadow
+            from engine.decide.signal.engine_registry import partition_shadow
             candidates, _shadow = partition_shadow(candidates)
         except Exception:  # noqa: BLE001 — 분리 실패 시 원본 그대로(매매 우선)
             pass
@@ -268,7 +268,7 @@ def run_once(
     # 포지션 모니터: 체결 직후 SL/TP 조건을 한 번 점검한다
     monitor_actions: List[str] = []
     if broker is not None and broker.positions:
-        from engine.manage.position_monitor import PositionMonitor
+        from engine.manage.manage.position_monitor import PositionMonitor
         mark_prices = {
             snap.symbol: snap.mark_price
             for snap in snapshots
@@ -291,7 +291,7 @@ def run_once(
             # Gap1: 1h EMA 추세 → scalp→swing 추세전환 승격 게이트용.
             trend_by_symbol = {}
             try:
-                from engine.analysis.technical import trend_direction_from_candles
+                from engine.observe.analysis.technical import trend_direction_from_candles
                 for snap in snapshots:
                     _t = trend_direction_from_candles(getattr(snap, "candles_1h", ()) or ())
                     if _t:
@@ -332,7 +332,7 @@ def main(argv: List[str] = None) -> int:
         if settings.universe_tier is not None:
             try:
                 from dataclasses import replace as _dc_replace
-                from engine.scanner.universe_builder import build_universe
+                from engine.observe.scanner.universe_builder import build_universe
                 built = build_universe(
                     tier=settings.universe_tier,
                     custom_symbols=settings.custom_symbols,

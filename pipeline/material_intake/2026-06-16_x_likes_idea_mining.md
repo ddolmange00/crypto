@@ -1,4 +1,7 @@
-# Material Intake - X likes idea mining
+# Material Intake — X likes idea mining (RUNNING LOG)
+
+> **이것이 X 좋아요 마이닝의 단일 running 파일이다. 새 좋아요 마이닝은 여기에 날짜 섹션으로
+> append 한다 — 매번 새 파일 만들지 않는다(대표님 2026-06-19).** 최신 세션이 아래에 누적된다.
 
 ## Source
 
@@ -24,7 +27,7 @@
 ## Project Relevance
 
 - Active Phase fit: R7 workflow/tooling hygiene, R3 entry timing, R4 regime behavior, R5 learning/conviction loop. No direct runtime apply.
-- Affected modules or docs: `engine/signal/thesis_builder.py`, `engine/signal/thesis_type.py`, `engine/regime/`, `engine/learning/`, `engine/ai_native/`, `.claude/workflows/deep-review.js`, `pipeline/SESSION_EXECUTION_FLOW.md`, `aibrain/knowledge/materials/`.
+- Affected modules or docs: `engine/decide/signal/thesis_builder.py`, `engine/decide/signal/thesis_type.py`, `engine/observe/regime/`, `engine/learning/`, `engine/learn/ai_native/`, `.claude/workflows/deep-review.js`, `pipeline/SESSION_EXECUTION_FLOW.md`, `aibrain/knowledge/materials/`.
 - Existing local pattern to reuse:
   - Fixed architecture: `Observe -> Scenario -> Thesis -> RiskGate -> Execution -> Manage`.
   - Strategy as reference/opinion producer only.
@@ -67,8 +70,8 @@
   - `pipeline/material_intake/TEMPLATE.md`
   - `aibrain/knowledge/materials/MAT-0001_github_crypto_repos_2026-06-14.md`
   - `aibrain/research/github_2026-06-14/09_rl_ml_trading.md`
-  - `engine/signal/thesis_builder.py`
-  - `engine/signal/thesis_type.py`
+  - `engine/decide/signal/thesis_builder.py`
+  - `engine/decide/signal/thesis_type.py`
 - Files to change:
   - `pipeline/material_intake/2026-06-16_x_likes_idea_mining.md`
   - `aibrain/knowledge/materials/MAT-0003_x_likes_project_ideas_2026-06-16.md`
@@ -125,3 +128,26 @@
 - IMP detail file created: `no`
 - PHASE_STATUS updated: `no`
 - Session result referencing this intake: `pipeline/results/session_20260616_x_likes_idea_mining.md`
+
+---
+
+# 2026-06-19 추가 마이닝 (net-new — Observe 캠페인 매핑)
+
+- Source: `twitter likes ddolmange00 -n 40 --json` (40건). 위 06-16 165건(MI-001~012)과 대조 — 동일테마
+  재포착 금지. net-new + 현재 ①시장분석 A' 캠페인 직접 매핑만 기록. 원문덤프 미커밋.
+- **자기검증**: 오늘 구현(effective_breadth √N_eff)이 선행 MI-004(uncorrelated strategies)의 실현 —
+  좋아요 테마가 캠페인 방향과 수렴 = 방향 타당성 외부 교차확인.
+
+| ID | Idea | 캠페인 매핑 | Routing |
+|---|---|---|---|
+| MI-013 | **GEX(딜러 감마 노출)** — MM 강제 매수/매도 레벨=자석/변동성 구조 | Observe **G5 옵션** 업그레이드(max-pain→GEX, 크립토=Deribit OI). 자석↔방향 혼동 금지 | **Phase defer → Observe 슬라이스 E(G5)** |
+| MI-014 | **overfit 검증법**(PBO/walk-forward/deflated-Sharpe) "1000전략 중 999는 계좌 비움" | 우리 forward-IC/OOS 도리 *형식화*(설계 §7) | **Phase defer → ⑦ 학습** (reinforce) |
+| MI-015 | TimesFM 시계열 foundation model | setup-주도 철학 상충(블랙박스 방향예측) | **reject** |
+| MI-016 | DevSpace "2x Codex 한도"(ChatGPT웹↔로컬 MCP 터널) | Codex 종료(~06-23) 매력적이나 ngrok+로컬fs 공개노출 | **defer-vet → 기본 reject**(보안). 대안=Exa+deep-research 자급 |
+| MI-017 | 워크플로 위생(thinking-skills/12 CLAUDE.md 규칙/headroom) | 도리 이미 성숙 | `already captured`(MI-008/009) |
+| MI-018 | 무료/로컬 LLM | ollama 보유 | **reject**(중복) |
+| MI-019 | 스윙셋업 차트(Qullamaggie/Denis Hamel) | ②차트패턴 참고(주식→크립토 일반화 주의) | **Phase defer → ②** |
+
+- 외부 Claude-사용법 6종 정독 vet(2026-06-19, [[project_claude_efficiency_setup]]): 대부분 hype("41/11/3%"·
+  "Karpathy 90%"=조작), 신규채택 0(도리 커버), 외부설치 0(Superpowers/headroom/Firecrawl 보안 reject).
+- 안전: install/credential/.env/MCP 변경 0. 실거래차단·killswitch·예시일반화 불변.

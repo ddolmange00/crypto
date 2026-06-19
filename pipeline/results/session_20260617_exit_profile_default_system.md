@@ -10,7 +10,7 @@ Date: 2026-06-17 KST
 
 ## Files Changed
 
-- `engine/execution/exit_profile.py`
+- `engine/execute/execution/exit_profile.py`
 - `tests/test_exit_profile.py`
 - `docs/superpowers/plans/2026-06-16-system-cleanup.md`
 - `pipeline/results/session_20260617_exit_profile_default_system.md`
@@ -38,13 +38,13 @@ Date: 2026-06-17 KST
 Passed:
 
 - `python3 -m pytest tests/test_exit_profile.py tests/test_extend_horizon_trade_style_enum.py -q`
-- `python3 -m py_compile engine/execution/exit_profile.py tests/test_exit_profile.py`
+- `python3 -m py_compile engine/execute/execution/exit_profile.py tests/test_exit_profile.py`
 - `python3 -m pytest tests/test_exit_profile.py tests/test_extend_horizon_trade_style_enum.py tests/test_crypto_env_governance.py -q`
-- `python3 -m py_compile engine/execution/exit_profile.py tests/test_exit_profile.py engine/ops/crypto_env_governance.py tests/test_crypto_env_governance.py`
-- `python3 scripts/safety_invariant_check.py --paths engine/execution/exit_profile.py tests/test_exit_profile.py engine/ops/crypto_env_governance.py tests/test_crypto_env_governance.py docs/superpowers/plans/2026-06-16-system-cleanup.md pipeline/results/session_20260617_exit_profile_default_system.md`
+- `python3 -m py_compile engine/execute/execution/exit_profile.py tests/test_exit_profile.py engine/infra/ops/crypto_env_governance.py tests/test_crypto_env_governance.py`
+- `python3 scripts/safety_invariant_check.py --paths engine/execute/execution/exit_profile.py tests/test_exit_profile.py engine/infra/ops/crypto_env_governance.py tests/test_crypto_env_governance.py docs/superpowers/plans/2026-06-16-system-cleanup.md pipeline/results/session_20260617_exit_profile_default_system.md`
 - `python3 scripts/aibrain_validate_state.py`
 - `python3 scripts/aibrain_manifest.py --verify`
-- `git diff --check -- engine/execution/exit_profile.py tests/test_exit_profile.py docs/superpowers/plans/2026-06-16-system-cleanup.md pipeline/results/session_20260617_exit_profile_default_system.md`
+- `git diff --check -- engine/execute/execution/exit_profile.py tests/test_exit_profile.py docs/superpowers/plans/2026-06-16-system-cleanup.md pipeline/results/session_20260617_exit_profile_default_system.md`
 
 ## Deferred
 

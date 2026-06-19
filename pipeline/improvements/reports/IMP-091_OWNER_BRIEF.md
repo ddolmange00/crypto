@@ -4,7 +4,7 @@
 > 재결정용. 결론: **"무작정 숏 더 켜기"는 X, "score 정확성 교정 + regime-gate(숏을 risk-OFF 위주)"는 데이터로 정당.**
 
 ## 1. 문제 (코드-레벨 근본)
-`engine/analysis/confluence.py` score 가 **구조적 롱-편향**: line 172/246/339 `score는 롱 기준`.
+`engine/observe/analysis/confluence.py` score 가 **구조적 롱-편향**: line 172/246/339 `score는 롱 기준`.
 숏 엔진(`breakdown_signal.py:145`)이 그 롱-편향 score 를 base 로 쓰고 `analysis.score ≥ 60` 요구 →
 **숏이 롱 점수 바를 넘어야 발화.** = 현 long-bias(IMP-110: Day15m 75% 롱)의 코드 원인.
 

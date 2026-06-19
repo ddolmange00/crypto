@@ -1,9 +1,9 @@
 from urllib.parse import parse_qs
 
 from config.settings import Settings
-from engine.execution.executor import ExecutionReport
-from engine.notify.telegram import TelegramNotifier
-from engine.signal.trend_pullback import TradeSignal
+from engine.execute.execution.executor import ExecutionReport
+from engine.infra.notify.telegram import TelegramNotifier
+from engine.decide.signal.trend_pullback import TradeSignal
 
 
 def make_signal():
@@ -23,7 +23,7 @@ def make_signal():
 
 def test_full_close_alert_renders_realized_pnl():
     # QA(2026-06-07) S1: _close_full 청산 알림(update_type="closed") — 실현손익·사유 가독.
-    from engine.execution.position_monitor import PositionUpdate
+    from engine.execute.execution.position_monitor import PositionUpdate
     settings = Settings().validate()
     notifier = TelegramNotifier(settings)
     msg = notifier._format_position_update(PositionUpdate(
@@ -39,7 +39,7 @@ def test_full_close_alert_renders_realized_pnl():
 
 def test_external_close_alert_marks_pnl_estimate():
     # Codex S3(0-D): 외부/native(disaster_stop) 청산은 추정 청산가 기반 → '실현(추정)' 표기.
-    from engine.execution.position_monitor import PositionUpdate
+    from engine.execute.execution.position_monitor import PositionUpdate
     notifier = TelegramNotifier(Settings().validate())
     msg = notifier._format_position_update(PositionUpdate(
         symbol="BTCUSDT", side="LONG", update_type="closed",
@@ -53,7 +53,7 @@ def test_external_close_alert_marks_pnl_estimate():
 
 
 def test_full_close_alert_profit_green():
-    from engine.execution.position_monitor import PositionUpdate
+    from engine.execute.execution.position_monitor import PositionUpdate
     notifier = TelegramNotifier(Settings().validate())
     msg = notifier._format_position_update(PositionUpdate(
         symbol="ETHUSDT", side="SHORT", update_type="closed",

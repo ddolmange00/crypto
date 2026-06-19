@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from engine.execution.pre_tp_profit_trail import apply_pre_tp_profit_trail
-from engine.execution.base import PositionSide
+from engine.execute.execution.pre_tp_profit_trail import apply_pre_tp_profit_trail
+from engine.execute.execution.base import PositionSide
 
 
 def _pos(side=PositionSide.LONG, entry=100.0, sl=99.0, init_sl=99.0, tp1_hit=False):
@@ -66,7 +66,7 @@ def test_imp331_swing_enum_runtime_recognized():
     """codex S1 회귀방지: 런타임 Position.trade_style 은 TradeStyle.SWING **enum**.
     str(enum)='TradeStyle.SWING'≠'swing' 라 enum 미인식 시 scalp 0.5R 로 빠져 swing
     보호가 런타임에서 안 먹는 버그였음 — enum 도 차등 적용되는지 박제."""
-    from engine.execution.base import TradeStyle
+    from engine.execute.execution.base import TradeStyle
     p = _pos(entry=100.0, sl=99.0, init_sl=99.0)
     p.trade_style = TradeStyle.SWING  # 런타임 실제 enum
     # 0.8R < swing 1.0 → 미발동 (enum 미인식이면 scalp 0.5 로 발동했을 것)

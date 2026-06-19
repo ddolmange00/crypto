@@ -12,7 +12,7 @@
    - 리스크/킬스위치/중복/거래소 제약은 우회하지 않는다.
 
 2. Changed files:
-   - `engine/signal/tiered_micro_scorer.py`
+   - `engine/decide/signal/tiered_micro_scorer.py`
    - `config/profiles/tier_thresholds.yaml`
    - `.env`
    - `tests/test_tiered_micro_scorer.py`
@@ -42,11 +42,11 @@
      - ETH passed through to `[AINC-ENTRY] applied`; DOGE/LINK/ADA remained blocked because current RVOL was only 0.12-0.20x.
 
 4. Tests run and result:
-   - `python3 -m py_compile engine/signal/tiered_micro_scorer.py engine/policy/tier_policy_resolver.py bot.py tests/test_tiered_micro_scorer.py tests/test_tier_policy_resolver.py tests/test_phase_2d_small_alt_hard_gate.py`
+   - `python3 -m py_compile engine/decide/signal/tiered_micro_scorer.py engine/infra/policy/tier_policy_resolver.py bot.py tests/test_tiered_micro_scorer.py tests/test_tier_policy_resolver.py tests/test_phase_2d_small_alt_hard_gate.py`
      - PASS
    - `python3 -m pytest tests/test_tiered_micro_scorer.py tests/test_tier_policy_resolver.py tests/test_phase_2d_small_alt_hard_gate.py -q`
      - PASS, 60 passed
-   - `python3 scripts/safety_invariant_check.py --paths engine/signal/tiered_micro_scorer.py config/profiles/tier_thresholds.yaml .env tests/test_tiered_micro_scorer.py tests/test_tier_policy_resolver.py`
+   - `python3 scripts/safety_invariant_check.py --paths engine/decide/signal/tiered_micro_scorer.py config/profiles/tier_thresholds.yaml .env tests/test_tiered_micro_scorer.py tests/test_tier_policy_resolver.py`
      - PASS
    - `python3 scripts/crypto_ledger_audit.py --json`
      - PASS, total_trades=155, open_positions=0, all issue counts 0

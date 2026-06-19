@@ -22,13 +22,13 @@
 
 ## 3. 다음 트랙 AB-0025 상세 인계 (구현 직전)
 **전부 기존자산 재사용, 신규 ~1 helper + 1 call site + 2 env. observe-first.**
-- **severity 재사용**: `engine/risk/news_sentiment_gate.py:74 classify_headline(headline)→(impact,category)` (hack80/delist75/halt70/regulation60/approval50/macro55 키워드, 이미 존재). N1 `snapshot.news` 는 텍스트만이라 이걸로 판정.
-- **트리거 재사용**: `engine/ai_native/orchestrator.py:255 request_scenario_refresh(reason)` (AB-0021 done, **risk-neutral**=scenario cache 갱신·주문/SL/사이징 무변경). 현 유일 caller=in-position(`:536`).
+- **severity 재사용**: `engine/risk/risk/news_sentiment_gate.py:74 classify_headline(headline)→(impact,category)` (hack80/delist75/halt70/regulation60/approval50/macro55 키워드, 이미 존재). N1 `snapshot.news` 는 텍스트만이라 이걸로 판정.
+- **트리거 재사용**: `engine/learn/ai_native/orchestrator.py:255 request_scenario_refresh(reason)` (AB-0021 done, **risk-neutral**=scenario cache 갱신·주문/SL/사이징 무변경). 현 유일 caller=in-position(`:536`).
 - **wiring**: `bot.py:2128` `_ingest_news_gate_events_from_snapshots(snapshots)` 직후 → 신규 `_maybe_news_force_refresh(snapshots)`(fail-soft, `_ingest_…` 와 동일 스타일).
 - **env(신규 2)**: `CRYPTO_NEWS_FORCE_REFRESH_MODE=off|observe|enforce`(default **observe**) + `CRYPTO_NEWS_REFRESH_MIN_IMPACT`(default 70=hack/halt/delist tier, entry-gate `CRYPTO_NEWS_MIN_IMPACT`와 분리).
 - **dedup/폭주가드**: per-headline seen-set(TTL 180s) 신규 + 기존 다층(news_feed TTL + scenario worker 60s throttle `scenario_analyzer.py:38` + AB-0022 breaker).
 - ⚠️ **구현 시 배관 정리**: journal(`_emit`=bot.py 로컬 nested 함수, 모듈 헬퍼서 불가) · orchestrator(`get_default_orchestrator(broker, risk_engine=, trade_logger=)` 인자 필요, 정의 `orchestrator.py:847`)를 `_run_scan_once`(2128 호출부)가 직접 참조 안 함 → 헬퍼에 인자 전달 or 싱글톤 접근 정리. observe(journal만)는 journal 접근만, enforce 는 orchestrator 접근 필요.
-- **안전 불변**: `engine/analysis/events.py:39,70 news_sentiment` 도먼트 유지(절대 set 금지), 진입 news-block 게이트(`should_block_entry`) 미변경.
+- **안전 불변**: `engine/observe/analysis/events.py:39,70 news_sentiment` 도먼트 유지(절대 set 금지), 진입 news-block 게이트(`should_block_entry`) 미변경.
 - **검증 게이트**: codex_required(관리경로·LLM) → 완료 전 `/codex-review`. observe-first 배포(enforce=데이터+Codex+승인 후, [[feedback_trading_algo_vetting]]).
 - 대표님 결정 대기: severity 컷(70 strict 권장)·source scope(N1 only 권장).
 
@@ -46,7 +46,7 @@
 - 실거래 차단 불변. ledger·뉴스·게이트 전부 observe(파라미터/주문 무변경). mainnet 공개 마켓데이터 읽기만 허용.
 
 ## 7. 핵심 파일 (다음 세션 참조)
-- 측정 SSOT: `engine/review/position_reconstructor.py` · venue boundary `engine/review/ledger_venue.py`(PROJECT_ENV_PATH)
-- ledger: `engine/review/mistake_ledger.py` · `scripts/update_mistake_ledger.py` · 배선 `scripts/daily_briefing.py`/`daily_retro_html.py`
-- AB-0025: `engine/risk/news_sentiment_gate.py`(classify_headline) · `engine/ai_native/orchestrator.py`(request_scenario_refresh) · `bot.py:2128`(wiring)
+- 측정 SSOT: `engine/learn/review/position_reconstructor.py` · venue boundary `engine/learn/review/ledger_venue.py`(PROJECT_ENV_PATH)
+- ledger: `engine/learn/review/mistake_ledger.py` · `scripts/update_mistake_ledger.py` · 배선 `scripts/daily_briefing.py`/`daily_retro_html.py`
+- AB-0025: `engine/risk/risk/news_sentiment_gate.py`(classify_headline) · `engine/learn/ai_native/orchestrator.py`(request_scenario_refresh) · `bot.py:2128`(wiring)
 - backlog SSOT: `aibrain/state/backlog/AB-0025.md`(설계) · `AB-0006.md`/`AB-0032.md`(완료)

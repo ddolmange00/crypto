@@ -5,7 +5,7 @@ trade_log 실현 expectancy(net R) 기반 weapon weight 학습기 검증.
 """
 from __future__ import annotations
 
-from engine.ai_native.self_evolution import (
+from engine.learn.ai_native.self_evolution import (
     derive_weapon_deltas_from_cells,
     load_clean_engine_cells,
     run_evolution_from_trades,
@@ -160,7 +160,7 @@ def test_run_evolution_from_trades_below_gate_no_learn(monkeypatch, tmp_path):
 
 def test_run_evolution_persists_on_apply(monkeypatch, tmp_path):
     """Step3 배선: applied(non-dry) 시 weapon_weights.json 에 절대 가중치 영속."""
-    from engine.ai_native.weapon_weights_store import load_weapon_weights
+    from engine.learn.ai_native.weapon_weights_store import load_weapon_weights
 
     monkeypatch.setenv("CRYPTO_AINC_EVOLVE_MIN_CELL_SAMPLES", "30")
     monkeypatch.setenv("CRYPTO_WEAPON_WEIGHTS_PATH", str(tmp_path / "w.json"))
@@ -177,7 +177,7 @@ def test_run_evolution_persists_on_apply(monkeypatch, tmp_path):
 
 def test_run_evolution_dry_run_does_not_persist(monkeypatch, tmp_path):
     """dry_run 시 영속 X (관측만)."""
-    from engine.ai_native.weapon_weights_store import load_weapon_weights
+    from engine.learn.ai_native.weapon_weights_store import load_weapon_weights
 
     monkeypatch.setenv("CRYPTO_AINC_EVOLVE_MIN_CELL_SAMPLES", "30")
     monkeypatch.setenv("CRYPTO_WEAPON_WEIGHTS_PATH", str(tmp_path / "w.json"))
@@ -332,7 +332,7 @@ def test_watermark_blocks_same_evidence_recompound(monkeypatch, tmp_path):
     wpath = tmp_path / "weapon_weights.json"
     monkeypatch.setenv("CRYPTO_WEAPON_WEIGHTS_PATH", str(wpath))
     import importlib
-    import engine.ai_native.weapon_weights_store as wws
+    import engine.learn.ai_native.weapon_weights_store as wws
     importlib.reload(wws)
     trades = []
     for i in range(35):
@@ -357,7 +357,7 @@ def test_watermark_new_evidence_allows_mutation(monkeypatch, tmp_path):
     wpath = tmp_path / "weapon_weights.json"
     monkeypatch.setenv("CRYPTO_WEAPON_WEIGHTS_PATH", str(wpath))
     import importlib
-    import engine.ai_native.weapon_weights_store as wws
+    import engine.learn.ai_native.weapon_weights_store as wws
     importlib.reload(wws)
     trades = []
     for i in range(35):
@@ -375,8 +375,8 @@ def test_watermark_new_evidence_allows_mutation(monkeypatch, tmp_path):
 def test_watermark_digest_ignores_no_stop_positions():
     """Codex S1-2: r_multiple_net=None(stop 없는) 포지션 추가는 usable evidence 불변 →
     digest 불변(재mutation 차단). digest 는 net-R 포지션만 순회."""
-    from engine.ai_native.self_evolution import _evidence_digest
-    from engine.review.position_reconstructor import CleanPosition
+    from engine.learn.ai_native.self_evolution import _evidence_digest
+    from engine.learn.review.position_reconstructor import CleanPosition
 
     def _pos(coid, rnet):
         return CleanPosition(
@@ -401,7 +401,7 @@ def test_watermark_dry_run_never_persists(monkeypatch, tmp_path):
     wpath = tmp_path / "weapon_weights.json"
     monkeypatch.setenv("CRYPTO_WEAPON_WEIGHTS_PATH", str(wpath))
     import importlib
-    import engine.ai_native.weapon_weights_store as wws
+    import engine.learn.ai_native.weapon_weights_store as wws
     importlib.reload(wws)
     trades = []
     for i in range(35):

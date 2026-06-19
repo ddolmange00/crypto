@@ -11,7 +11,7 @@
    BTCUSDT가 TP/SL 0.1%대 폭으로 진입한 원인을 검증하고, 엔진/페르소나/LLM 실패 조합에서도 진입 직후 SL/TP가 수수료와 슬리피지 대비 너무 좁게 남지 않도록 수정한다.
 
 2. Changed files:
-   - `engine/execution/entry_distance_floor.py`
+   - `engine/execute/execution/entry_distance_floor.py`
    - `bot.py`
    - `tests/test_entry_distance_floor.py`
    - `tests/test_b1_b2_b3_runtime_registration.py`
@@ -26,10 +26,10 @@
    - 새 가드는 주문을 직접 제출하지 않고, 보정된 신호를 기존 `Executor`에 넘긴다. 기존 포지션 사이징, 리스크 게이트, kill switch, duplicate guard가 그대로 최종 권한을 가진다.
 
 4. Tests run and result:
-   - `python3 -m py_compile bot.py engine/execution/entry_distance_floor.py tests/test_entry_distance_floor.py tests/test_b1_b2_b3_runtime_registration.py` - PASS.
+   - `python3 -m py_compile bot.py engine/execute/execution/entry_distance_floor.py tests/test_entry_distance_floor.py tests/test_b1_b2_b3_runtime_registration.py` - PASS.
    - `python3 -m pytest tests/test_entry_distance_floor.py tests/test_b1_b2_b3_runtime_registration.py tests/test_imp087_persona_router.py tests/test_ai_native_entry_parameter_policy.py -q` - PASS, 33 tests passed.
    - `python3 -m pytest tests/test_executor.py tests/test_risk_engine.py tests/test_paper_broker.py tests/test_binance_virtual_broker.py -q` - PASS, 43 tests passed.
-   - `python3 scripts/safety_invariant_check.py --paths bot.py engine/execution/entry_distance_floor.py tests/test_entry_distance_floor.py tests/test_b1_b2_b3_runtime_registration.py` - PASS.
+   - `python3 scripts/safety_invariant_check.py --paths bot.py engine/execute/execution/entry_distance_floor.py tests/test_entry_distance_floor.py tests/test_b1_b2_b3_runtime_registration.py` - PASS.
    - `python3 scripts/crypto_ledger_audit.py --json` - PASS, `open_positions=1`, `position_state_records=1`, `broker_position_records=1`, all issue counts 0.
    - `python3 scripts/llm_entry_param_analytics.py --json --max-rows 5` - PASS, `total_decisions=93`, `applied_true=11`, `llm_unavailable=55`, issues empty.
    - Deterministic replay of the BTC screenshot levels through `enforce_entry_distance_floor()` - PASS, flags `sl_floor`, `tp1_floor`, `tp2_floor`.

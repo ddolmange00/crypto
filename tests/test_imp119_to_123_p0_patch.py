@@ -21,7 +21,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from engine.execution.base import Position, PositionSide
+from engine.execute.execution.base import Position, PositionSide
 
 
 # ────────────────────────────────────────────────────────────────────────
@@ -30,7 +30,7 @@ from engine.execution.base import Position, PositionSide
 
 def test_imp119_compute_be_offset_raw_explicit_disabled(monkeypatch):
     monkeypatch.setenv("CRYPTO_BREAKEVEN_FEE_AWARE_ENABLED", "0")
-    from engine.execution.breakeven_r import compute_be_offset_raw
+    from engine.execute.execution.breakeven_r import compute_be_offset_raw
 
     # OFF → 0.0 always (legacy entry preserved in simulator)
     assert compute_be_offset_raw(100.0, 98.0) == 0.0
@@ -42,7 +42,7 @@ def test_imp119_compute_be_offset_raw_with_explicit_fee(monkeypatch):
     monkeypatch.delenv("CRYPTO_BREAKEVEN_BUFFER_R", raising=False)
     monkeypatch.delenv("CRYPTO_BREAKEVEN_FEE_BUFFER_MULT", raising=False)
     monkeypatch.delenv("SLIPPAGE_BPS", raising=False)
-    from engine.execution.breakeven_r import compute_be_offset_raw
+    from engine.execute.execution.breakeven_r import compute_be_offset_raw
 
     # entry=100, sl=98, risk=2; fee_rate explicit=0.001 (=0.1%)
     # fee_pct = 2·0.001 + 2·(1bps/10000) = 0.0022; fee_offset = 0.0022·100·1.0 = 0.22
@@ -52,7 +52,7 @@ def test_imp119_compute_be_offset_raw_with_explicit_fee(monkeypatch):
 
 def _sim_pos(side: str, entry: float, sl: float, tp1: float, tp2: float):
     """Build a SimpleNamespace mimicking simulator's _OpenPosition for BE tests."""
-    from engine.risk.tp_policy import TPPolicy, TRAIL_NONE
+    from engine.risk.risk.tp_policy import TPPolicy, TRAIL_NONE
 
     return SimpleNamespace(
         symbol="BTCUSDT",
@@ -82,7 +82,7 @@ def _sim_pos(side: str, entry: float, sl: float, tp1: float, tp2: float):
 def test_imp119_simulator_long_tp1_uses_offset(monkeypatch):
     """Validate _handle_long_tp1 BE branch uses compute_be_offset_raw."""
     monkeypatch.setenv("CRYPTO_BREAKEVEN_FEE_AWARE_ENABLED", "1")
-    from engine.backtest.simulator import _handle_long_tp1
+    from engine.infra.backtest.simulator import _handle_long_tp1
 
     pos = _sim_pos("long", entry=100.0, sl=98.0, tp1=102.0, tp2=104.0)
     candle = SimpleNamespace(
@@ -98,7 +98,7 @@ def test_imp119_simulator_long_tp1_uses_offset(monkeypatch):
 
 def test_imp119_simulator_short_tp1_uses_offset(monkeypatch):
     monkeypatch.setenv("CRYPTO_BREAKEVEN_FEE_AWARE_ENABLED", "1")
-    from engine.backtest.simulator import _handle_short_tp1
+    from engine.infra.backtest.simulator import _handle_short_tp1
 
     pos = _sim_pos("short", entry=100.0, sl=102.0, tp1=98.0, tp2=96.0)
     candle = SimpleNamespace(
@@ -112,7 +112,7 @@ def test_imp119_simulator_short_tp1_uses_offset(monkeypatch):
 def test_imp119_simulator_long_tp1_legacy_when_explicit_disabled(monkeypatch):
     """Explicit OFF → simulator preserves exact-entry BE (legacy behaviour)."""
     monkeypatch.setenv("CRYPTO_BREAKEVEN_FEE_AWARE_ENABLED", "0")
-    from engine.backtest.simulator import _handle_long_tp1
+    from engine.infra.backtest.simulator import _handle_long_tp1
 
     pos = _sim_pos("long", entry=100.0, sl=98.0, tp1=102.0, tp2=104.0)
     candle = SimpleNamespace(
@@ -142,7 +142,7 @@ def _make_pos(side: PositionSide = PositionSide.LONG, entry: float = 100.0,
 
 def test_imp121_dynamic_mult_explicit_off(monkeypatch):
     monkeypatch.setenv("CRYPTO_TRAIL_DYNAMIC_MULT_ENABLED", "0")
-    from engine.execution.chandelier_stop import dynamic_mult_enabled, resolve_position_mult
+    from engine.execute.execution.chandelier_stop import dynamic_mult_enabled, resolve_position_mult
 
     p = _make_pos()
     p.trail_atr_mult = 1.0  # LLM set, but explicit toggle OFF
@@ -152,7 +152,7 @@ def test_imp121_dynamic_mult_explicit_off(monkeypatch):
 
 def test_imp121_dynamic_mult_uses_position_attr(monkeypatch):
     monkeypatch.setenv("CRYPTO_TRAIL_DYNAMIC_MULT_ENABLED", "1")
-    from engine.execution.chandelier_stop import resolve_position_mult
+    from engine.execute.execution.chandelier_stop import resolve_position_mult
 
     p = _make_pos()
     p.trail_atr_mult = 1.5
@@ -164,7 +164,7 @@ def test_imp121_dynamic_mult_clamped_to_bound(monkeypatch):
     monkeypatch.setenv("CRYPTO_TRAIL_DYNAMIC_MULT_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_TRAIL_MULT_MIN", "1.0")
     monkeypatch.setenv("CRYPTO_TRAIL_MULT_MAX", "4.0")
-    from engine.execution.chandelier_stop import resolve_position_mult
+    from engine.execute.execution.chandelier_stop import resolve_position_mult
 
     p = _make_pos()
     # LLM tried 10.0 — clamp to 4.0
@@ -177,7 +177,7 @@ def test_imp121_dynamic_mult_clamped_to_bound(monkeypatch):
 
 def test_imp121_dynamic_mult_falls_back_on_invalid(monkeypatch):
     monkeypatch.setenv("CRYPTO_TRAIL_DYNAMIC_MULT_ENABLED", "1")
-    from engine.execution.chandelier_stop import resolve_position_mult
+    from engine.execute.execution.chandelier_stop import resolve_position_mult
 
     p = _make_pos()
     p.trail_atr_mult = None
@@ -190,8 +190,8 @@ def test_imp121_dynamic_mult_falls_back_on_invalid(monkeypatch):
 
 def test_imp121_action_executor_clamps_trail_tight(monkeypatch):
     """TRAIL_TIGHT raw=10 → clamped to 1.5 (default tight max)."""
-    from engine.ai_native.action_executor import ActionExecutor
-    from engine.ai_native.schemas import LLMReviewResponse
+    from engine.learn.ai_native.action_executor import ActionExecutor
+    from engine.learn.ai_native.schemas import LLMReviewResponse
 
     monkeypatch.delenv("CRYPTO_TRAIL_TIGHT_MIN", raising=False)
     monkeypatch.delenv("CRYPTO_TRAIL_TIGHT_MAX", raising=False)
@@ -213,8 +213,8 @@ def test_imp121_action_executor_clamps_trail_tight(monkeypatch):
 
 def test_imp121_action_executor_clamps_trail_loose(monkeypatch):
     """TRAIL_LOOSE raw=0.5 → clamped to 2.5 (default loose min)."""
-    from engine.ai_native.action_executor import ActionExecutor
-    from engine.ai_native.schemas import LLMReviewResponse
+    from engine.learn.ai_native.action_executor import ActionExecutor
+    from engine.learn.ai_native.schemas import LLMReviewResponse
 
     monkeypatch.delenv("CRYPTO_TRAIL_LOOSE_MIN", raising=False)
     monkeypatch.delenv("CRYPTO_TRAIL_LOOSE_MAX", raising=False)
@@ -238,7 +238,7 @@ def test_imp121_action_executor_clamps_trail_loose(monkeypatch):
 # ────────────────────────────────────────────────────────────────────────
 
 def test_imp122_link_returns_none_when_journal_missing(tmp_path):
-    from engine.ai_native.entry_parameter_policy import link_entry_params_to_trade
+    from engine.learn.ai_native.entry_parameter_policy import link_entry_params_to_trade
     src = tmp_path / "missing_src.jsonl"
     links = tmp_path / "links.jsonl"
     out = link_entry_params_to_trade(
@@ -251,7 +251,7 @@ def test_imp122_link_returns_none_when_journal_missing(tmp_path):
 
 
 def test_imp122_link_matches_recent_applied(tmp_path):
-    from engine.ai_native.entry_parameter_policy import link_entry_params_to_trade
+    from engine.learn.ai_native.entry_parameter_policy import link_entry_params_to_trade
 
     src = tmp_path / "src.jsonl"
     links = tmp_path / "links.jsonl"
@@ -277,7 +277,7 @@ def test_imp122_link_matches_recent_applied(tmp_path):
 
 
 def test_imp122_link_matches_explicit_decision_ts_not_latest(tmp_path):
-    from engine.ai_native.entry_parameter_policy import link_entry_params_to_trade
+    from engine.learn.ai_native.entry_parameter_policy import link_entry_params_to_trade
 
     src = tmp_path / "src.jsonl"
     links = tmp_path / "links.jsonl"
@@ -304,7 +304,7 @@ def test_imp122_link_matches_explicit_decision_ts_not_latest(tmp_path):
 
 
 def test_imp122_link_skips_already_linked(tmp_path):
-    from engine.ai_native.entry_parameter_policy import link_entry_params_to_trade
+    from engine.learn.ai_native.entry_parameter_policy import link_entry_params_to_trade
 
     src = tmp_path / "src.jsonl"
     links = tmp_path / "links.jsonl"
@@ -332,7 +332,7 @@ def test_imp122_link_skips_already_linked(tmp_path):
 
 
 def test_imp122_link_skips_when_out_of_window(tmp_path):
-    from engine.ai_native.entry_parameter_policy import link_entry_params_to_trade
+    from engine.learn.ai_native.entry_parameter_policy import link_entry_params_to_trade
 
     src = tmp_path / "src.jsonl"
     links = tmp_path / "links.jsonl"
@@ -353,7 +353,7 @@ def test_imp122_link_skips_when_out_of_window(tmp_path):
 
 
 def test_imp122_link_skips_unapplied(tmp_path):
-    from engine.ai_native.entry_parameter_policy import link_entry_params_to_trade
+    from engine.learn.ai_native.entry_parameter_policy import link_entry_params_to_trade
 
     src = tmp_path / "src.jsonl"
     links = tmp_path / "links.jsonl"
@@ -391,7 +391,7 @@ def _candles(values, base_ts: datetime, step_min: int):
 
 def test_imp123_mtf_blend_default_off(monkeypatch):
     monkeypatch.delenv("CRYPTO_PERSONA_MTF_BLEND_ENABLED", raising=False)
-    from engine.execution.persona_classifier import _compute_atr_mtf_blend
+    from engine.execute.execution.persona_classifier import _compute_atr_mtf_blend
 
     snap = SimpleNamespace(candles_1h=_candles([100] * 20, datetime.now(timezone.utc), 60))
     # OFF → return atr_15m unchanged
@@ -401,7 +401,7 @@ def test_imp123_mtf_blend_default_off(monkeypatch):
 def test_imp123_mtf_blend_lifts_squeeze_atr(monkeypatch):
     monkeypatch.setenv("CRYPTO_PERSONA_MTF_BLEND_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_PERSONA_MTF_BLEND_FACTOR", "0.25")
-    from engine.execution.persona_classifier import _compute_atr_mtf_blend
+    from engine.execute.execution.persona_classifier import _compute_atr_mtf_blend
 
     # 1h candle close oscillates wider → ATR_1h ~= 2
     closes_1h = [100 + (i % 2) * 4 for i in range(20)]  # alternating ±4
@@ -416,7 +416,7 @@ def test_imp123_mtf_blend_lifts_squeeze_atr(monkeypatch):
 def test_imp123_mtf_blend_keeps_15m_when_15m_already_larger(monkeypatch):
     monkeypatch.setenv("CRYPTO_PERSONA_MTF_BLEND_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_PERSONA_MTF_BLEND_FACTOR", "0.25")
-    from engine.execution.persona_classifier import _compute_atr_mtf_blend
+    from engine.execute.execution.persona_classifier import _compute_atr_mtf_blend
 
     snap = SimpleNamespace(
         candles_1h=_candles([100, 100.5, 100, 100.5] * 5, datetime.now(timezone.utc), 60),
@@ -427,7 +427,7 @@ def test_imp123_mtf_blend_keeps_15m_when_15m_already_larger(monkeypatch):
 
 def test_imp123_mtf_blend_safe_when_1h_missing(monkeypatch):
     monkeypatch.setenv("CRYPTO_PERSONA_MTF_BLEND_ENABLED", "1")
-    from engine.execution.persona_classifier import _compute_atr_mtf_blend
+    from engine.execute.execution.persona_classifier import _compute_atr_mtf_blend
 
     snap = SimpleNamespace(candles_1h=())  # empty
     assert _compute_atr_mtf_blend(snap, atr_15m=0.5, atr_period=14) == 0.5

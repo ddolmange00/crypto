@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from engine.risk.news_sentiment_gate import (
+from engine.risk.risk.news_sentiment_gate import (
     NewsSentimentGate,
     classify_headline,
     get_default_gate,
@@ -354,7 +354,7 @@ def test_bot_news_gate_helper_allows_other_symbol():
 def test_bot_news_gate_helper_fail_closed(monkeypatch):
     """[도리#6] enable 토글 폐기 후 — 평가실패는 무조건 fail-CLOSED(안전 레인)."""
     import bot
-    import engine.risk.news_sentiment_gate as ng
+    import engine.risk.risk.news_sentiment_gate as ng
 
     class _BrokenGate:
         def should_block_entry(self, **kwargs):  # noqa: ANN001, ARG002

@@ -5,7 +5,7 @@ fib 의존 테스트는 detect_fib_levels 를 monkeypatch — fibonacci 의 swin
 fibonacci 자체는 별도 테스트 보유.
 """
 import pytest
-from engine.execution.leg2_placement import (
+from engine.execute.execution.leg2_placement import (
     Leg2PlacementContext, passes_invariants, select_leg2_placement,
     strat_fib_golden_pocket, strat_fixed_fraction,
 )
@@ -28,7 +28,7 @@ class _FL:
 
 
 def _patch_fib(monkeypatch, fl):
-    import engine.analysis.fibonacci as fib
+    import engine.observe.analysis.fibonacci as fib
     monkeypatch.setattr(fib, "detect_fib_levels", lambda *a, **k: fl)
 
 

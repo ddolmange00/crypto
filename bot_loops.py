@@ -61,7 +61,7 @@ def _build_monitor_atr_by_symbol(
     wanted = {str(s).upper() for s in (symbols or []) if str(s or "").strip()}
     atr_by_symbol: Dict[str, float] = {}
     try:
-        from engine.analysis.technical import wilder_atr
+        from engine.observe.analysis.technical import wilder_atr
     except Exception as exc:  # noqa: BLE001
         logger.debug("monitor ATR builder import failed: %s", exc)
         return atr_by_symbol
@@ -87,7 +87,7 @@ def _lookup_ai_native_signal_scores(
 ) -> tuple[Optional[int], Optional[int], Optional[float], Optional[float]]:
     """Return fresh same/opposite scores; missing/stale scores stay safe as None."""
     try:
-        from engine.ai_native import get_signal_pressure_detail
+        from engine.learn.ai_native import get_signal_pressure_detail
         pressure = get_signal_pressure_detail(symbol, position_side)
         return (
             pressure.same_dir_signal_score,
@@ -149,7 +149,7 @@ def _log_ws_gate_observe(signal: Any, ws_snap: Any, settings: Any) -> Optional[s
     # G-REVERSAL (추세전환 역방향 진입 차단) — executor reversal_entry_gate 와 동일 포맷. [재설계
     # 2026-06-15] mode 토글 폐기 → 상시 enforce(도리#6). 반전/스윕/주요지지 엔진은 게이트 내부 명시 vetted 엔진셋 carve-out.
     try:
-        from engine.execution.reversal_entry_gate import (
+        from engine.execute.execution.reversal_entry_gate import (
             evaluate_reversal_entry_gate as _rev_eval,
         )
         _rev = _rev_eval(signal, ws_snap)
@@ -182,7 +182,7 @@ def _log_ws_gate_observe(signal: Any, ws_snap: Any, settings: Any) -> Optional[s
     # S/R 인식 진입게이트 — executor support_resistance_gate 와 동일 포맷. [재설계 2026-06-15] mode
     # 토글 폐기 → 상시 enforce(도리#6). zone-entry 는 게이트 내부서 면제(S3).
     try:
-        from engine.execution.support_resistance_gate import (
+        from engine.execute.execution.support_resistance_gate import (
             evaluate_sr_entry_gate as _sr_eval,
         )
         _sr = _sr_eval(signal, ws_snap)
@@ -225,7 +225,7 @@ class _WSAltObserveLogFilter(logging.Filter):
 def _ensure_ws_alt_observe_filter() -> None:
     global _ws_alt_observe_filter_attached
     if not _ws_alt_observe_filter_attached:
-        logging.getLogger("engine.signal.alt_gate").addFilter(_WSAltObserveLogFilter())
+        logging.getLogger("engine.decide.signal.alt_gate").addFilter(_WSAltObserveLogFilter())
         _ws_alt_observe_filter_attached = True
 
 def _log_ws_aux_gate_observe(signal: Any, ws_snap: Any, settings: Any) -> None:
@@ -269,7 +269,7 @@ def _log_ws_aux_gate_observe(signal: Any, ws_snap: Any, settings: Any) -> None:
     # alt gate (BTC 기준 snapshot 필요 — 캐시에서 조회). Codex S2: 내부 [alt_gate] BLOCK INFO 로그가
     # 로그기반 차단 카운터를 오염시키므로 이 스레드의 관측 호출 동안만 억제(스레드로컬).
     try:
-        from engine.signal.alt_gate import evaluate_alt_gate
+        from engine.decide.signal.alt_gate import evaluate_alt_gate
         _ensure_ws_alt_observe_filter()
         with _last_snapshots_lock:
             _btc = _last_snapshots.get("BTCUSDT")
@@ -292,8 +292,8 @@ def _log_ws_aux_gate_observe(signal: Any, ws_snap: Any, settings: Any) -> None:
     try:
         _micro_data = getattr(ws_snap, "microstructure", None)
         if _micro_data:
-            from engine.signal.tiered_micro_scorer import check_micro_hard_block
-            from engine.signal.tier_classifier import classify_symbol_tier
+            from engine.decide.signal.tiered_micro_scorer import check_micro_hard_block
+            from engine.decide.signal.tier_classifier import classify_symbol_tier
             _mt = classify_symbol_tier(signal.symbol)
             if check_micro_hard_block(_micro_data, _mt, signal.side):
                 _emit("micro_gate_observe", {
@@ -306,8 +306,8 @@ def _log_ws_aux_gate_observe(signal: Any, ws_snap: Any, settings: Any) -> None:
 
     # ADX 하드블록 (BTC 전용 등 tier-aware)
     try:
-        from engine.signal.tier_entry_filter import check_adx_tier
-        from engine.signal.tier_classifier import classify_symbol_tier as _cts
+        from engine.decide.signal.tier_entry_filter import check_adx_tier
+        from engine.decide.signal.tier_classifier import classify_symbol_tier as _cts
         _at = _cts(signal.symbol)
         _ab, _asd, _arsn = check_adx_tier(ws_snap, _at)
         if _ab:
@@ -326,10 +326,10 @@ def _ws_kline_consumer() -> None:
     """
     import queue as _queue
     import dataclasses as _dc
-    from engine.signal.multi_tf import Scalp1mSignalEngine, Scalp3mSignalEngine
-    from engine.signal.multi_tf.scalp_1m_alma_signal import Scalp1mAlmaSignalEngine
-    from engine.signal.multi_tf_confluence import combine_multi_tf_signals
-    from engine.signal.grade import classify_grade
+    from engine.decide.signal.multi_tf import Scalp1mSignalEngine, Scalp3mSignalEngine
+    from engine.decide.signal.multi_tf.scalp_1m_alma_signal import Scalp1mAlmaSignalEngine
+    from engine.decide.signal.multi_tf_confluence import combine_multi_tf_signals
+    from engine.decide.signal.grade import classify_grade
 
     scalp1m = Scalp1mSignalEngine()
     scalp3m = Scalp3mSignalEngine()
@@ -430,7 +430,7 @@ def _ws_kline_consumer() -> None:
         # 토론 결정(2026-05-29): 발표 순간 자동 스캘프는 EV 음수 → 기본 차단.
         # 재량 기회는 CRYPTO_WS_SCALP_EVENT_GUARD=0 으로 opt-out (주인님 수동 판단 시).
         try:
-            from engine.risk.entry_danger_guard import (
+            from engine.risk.risk.entry_danger_guard import (
                 entry_danger_block_reason,
                 is_ws_scalp_event_guard_enabled,
             )
@@ -447,7 +447,7 @@ def _ws_kline_consumer() -> None:
 
         # kill switch 체크 — 우회 절대 금지 (CLAUDE.md §2)
         try:
-            from engine.risk.kill_switch import should_block_entry
+            from engine.risk.risk.kill_switch import should_block_entry
             if should_block_entry():
                 logger.info("[WS-SCALP] kill switch active — skip %s", symbol)
                 _consume_entry_param_decision(symbol)
@@ -490,7 +490,7 @@ def _ws_kline_consumer() -> None:
         # 수행 → 관리되면 자동 해제. default ON(CRYPTO_WS_ORPHAN_ENTRY_BLOCK), OFF 시 기존 동작.
         if broker is not None:
             try:
-                from engine.manage.position_adopter import (
+                from engine.manage.manage.position_adopter import (
                     find_orphan_position_symbols,
                     is_entry_block_on_orphan_enabled,
                 )
@@ -652,7 +652,7 @@ def _freq_kill_prune_loop(interval_seconds: int = 60) -> None:
             return
         time.sleep(interval_seconds)
         try:
-            from engine.risk.kill_switch import prune_freq_kill
+            from engine.risk.risk.kill_switch import prune_freq_kill
             prune_freq_kill()
         except Exception as exc:  # noqa: BLE001
             logger.warning("freq-kill prune loop iteration failed: %s", exc)
@@ -694,7 +694,7 @@ def _data_rollup_loop(interval_seconds: int = 60) -> None:
             return
         time.sleep(interval_seconds)
         try:
-            from engine.review.data_rollup import run_daily_rollup
+            from engine.learn.review.data_rollup import run_daily_rollup
             result = run_daily_rollup()
             if result:
                 logger.info("[IMP-279] daily rollup: %s", result)
@@ -760,12 +760,12 @@ def _pending_maker_lifecycle_loop(interval_seconds: int = 45) -> None:
     default OFF(CRYPTO_PENDING_MAKER_LIFECYCLE_ENABLED). 데몬은 예외로 죽지 않는다(다음 tick 재시도).
     """
     import types as _types
-    from engine.execution.binance_virtual import BinanceVirtualError
-    from engine.execution.maker_order_registry import get_maker_working_order_registry
-    from engine.execution.pending_maker_lifecycle import (
+    from engine.execute.execution.binance_virtual import BinanceVirtualError
+    from engine.execute.execution.maker_order_registry import get_maker_working_order_registry
+    from engine.execute.execution.pending_maker_lifecycle import (
         run_pending_maker_cancel_pass, run_pending_maker_fill_pass,
     )
-    from engine.risk.kill_switch import should_block_entry
+    from engine.risk.risk.kill_switch import should_block_entry
     from engine.time_utils import iso_now_kst
 
     # Slice4 preflight: ladder leg2 귀속은 trade_logger 필요. 없으면 ladder finalize 영구 defer →
@@ -892,8 +892,8 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
             if broker is None or not broker.positions:
                 continue
 
-            from engine.manage.position_monitor import PositionMonitor
-            from engine.scanner.binance_live_client import BinanceLiveClient
+            from engine.manage.manage.position_monitor import PositionMonitor
+            from engine.observe.scanner.binance_live_client import BinanceLiveClient
             from datetime import datetime, timezone as _tz
 
             # 청산 전 포지션 목록 스냅샷 — SL/TP 집행 후 제거된 심볼 감지용
@@ -919,14 +919,14 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
                 # parent flat 후 leg2 가 체결되면 "계획된 분할"이 아닌 고아 신규진입(S0/S1) → 다음
                 # 데몬 tick 대기 없이 즉시 취소. binance_virtual + lifecycle ON 일 때만(default OFF).
                 try:
-                    from engine.execution.pending_maker_lifecycle import (
+                    from engine.execute.execution.pending_maker_lifecycle import (
                         cancel_symbol_working_orders, is_pending_maker_lifecycle_enabled,
                     )
                     _cl = getattr(broker, "_client", None)
                     if is_pending_maker_lifecycle_enabled() and _cl is not None \
                             and hasattr(_cl, "cancel_order"):
-                        from engine.execution.binance_virtual import BinanceVirtualError
-                        from engine.execution.maker_order_registry import (
+                        from engine.execute.execution.binance_virtual import BinanceVirtualError
+                        from engine.execute.execution.maker_order_registry import (
                             get_maker_working_order_registry,
                         )
                         from engine.time_utils import iso_now_kst as _iso
@@ -973,7 +973,7 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
                     # testnet markPrice 가 lastPrice 와 괴리/튐 → 차트 안 간 가격에 TP/SL 오발화
                     # (BNB 716 실증) 방지. transient glitch(gross outlier 1틱)=그 틱 skip,
                     # sustained(연속 confirm_ticks)=실제 급변 accept(SL 발화 보장).
-                    from engine.execution.trigger_price import resolve_trigger_price
+                    from engine.execute.execution.trigger_price import resolve_trigger_price
                     # WS fresh 우선, 없으면(stale/미수신) REST fallback
                     _last_px = _ws_px.get_last_trade_price_fresh(sym) if _ws_px is not None else None
                     if _last_px is None:
@@ -999,7 +999,7 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
                         # 만들어 기존 fail-closed(TP skip/freeze) 보호를 보존해야 하므로 skip 하지 않음
                         # (Codex S2 edge): paper 만 skip, binance_virtual/hybrid 는 기존 관측 유지.
                         if _ws_client_ref is not None or _price_authority() == "hybrid":
-                            from engine.execution.price_divergence import (
+                            from engine.execute.execution.price_divergence import (
                                 log_divergence_event, build_divergence_state,
                             )
                             _tn_div = _ws_client_ref.get_last_trade_price_fresh(sym)
@@ -1050,7 +1050,7 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
             # Gap1: 1h EMA 정배열 기반 추세 → scalp→swing 추세전환 승격 게이트용.
             _trend_by_symbol: Dict[str, str] = {}
             try:
-                from engine.analysis.technical import trend_direction_from_candles
+                from engine.observe.analysis.technical import trend_direction_from_candles
                 for _snap in _monitor_snaps:
                     _t = trend_direction_from_candles(getattr(_snap, "candles_1h", ()) or ())
                     if _t:
@@ -1074,7 +1074,7 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
             # position_monitor 가 포지션 side 와 결합해 would_thesis_exit 기록(실청산 X = observe).
             _mss_4h_by_symbol: Dict[str, str] = {}
             try:
-                from engine.analysis.position_thesis import mss_4h_from_snapshot
+                from engine.observe.analysis.position_thesis import mss_4h_from_snapshot
                 for _snap in _monitor_snaps:
                     _mss = mss_4h_from_snapshot(_snap)
                     if _mss:
@@ -1115,7 +1115,7 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
             # ON 조건: CRYPTO_AI_NATIVE_ENABLED=1 + CRYPTO_AINC_POSITION_MGR_HOOK=1.
             # 정적 룰이 청산한 position 은 broker.positions 에서 이미 빠짐 → 자동 skip.
             try:
-                from engine.ai_native import (
+                from engine.learn.ai_native import (
                     ai_native_enabled as _ainc_on,
                     position_mgr_hook_enabled as _ainc_pos_on,
                     get_default_orchestrator as _ainc_get_orch,
@@ -1258,9 +1258,9 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
 
             # IMP-049: FOMC/CPI 이벤트 전 포지션 자동 축소
             try:
-                from engine.risk.event_position_reducer import EventPositionReducer
-                from engine.scanner.event_calendar_client import EventCalendarClient
-                from engine.execution.event_reduce_executor import execute_position_reduce
+                from engine.risk.risk.event_position_reducer import EventPositionReducer
+                from engine.observe.scanner.event_calendar_client import EventCalendarClient
+                from engine.execute.execution.event_reduce_executor import execute_position_reduce
                 # loop 1회 생성·재사용 — dedup(_reduced_events) 보존 (위 _event_reducer 주석 참조).
                 if _event_reducer is None:
                     _event_reducer = EventPositionReducer(
@@ -1328,8 +1328,8 @@ def _safety_monitor_loop(
         "Safety monitor started (stablecoin=%ds, exchange=%ds)",
         stablecoin_interval_sec, exchange_interval_sec,
     )
-    from engine.scanner.exchange_incident_monitor import ExchangeIncidentMonitor
-    from engine.scanner.stablecoin_monitor import StablecoinMonitor
+    from engine.observe.scanner.exchange_incident_monitor import ExchangeIncidentMonitor
+    from engine.observe.scanner.stablecoin_monitor import StablecoinMonitor
 
     stable = StablecoinMonitor()
     exchange = ExchangeIncidentMonitor()
@@ -1372,7 +1372,7 @@ def _safety_monitor_loop(
 
         # KillSwitch 상태 변화 알림 (활성↔해제)
         try:
-            from engine.risk.kill_switch import is_kill_active, get_kill_info
+            from engine.risk.risk.kill_switch import is_kill_active, get_kill_info
             cur_active = is_kill_active()
             if cur_active != prev_kill_active and bot_ref:
                 info = get_kill_info()
@@ -1398,12 +1398,12 @@ def _morning_bias_loop(bot_ref_getter) -> None:
         now = datetime.now(timezone.utc)
         if now.hour == _bias_hour and now.minute == _bias_minute and now.date() != last_sent_date:
             try:
-                from engine.analysis.daily_bias_report import generate_daily_bias
-                from engine.scanner.binance_live_client import BinanceLiveClient
-                from engine.scanner.us_market_client import USMarketClient
-                from engine.scanner.event_calendar_client import EventCalendarClient
-                from engine.scanner.earnings_calendar_client import EarningsCalendarClient
-                from engine.scanner.social_monitor_client import SocialMonitorClient
+                from engine.observe.analysis.daily_bias_report import generate_daily_bias
+                from engine.observe.scanner.binance_live_client import BinanceLiveClient
+                from engine.observe.scanner.us_market_client import USMarketClient
+                from engine.observe.scanner.event_calendar_client import EventCalendarClient
+                from engine.observe.scanner.earnings_calendar_client import EarningsCalendarClient
+                from engine.observe.scanner.social_monitor_client import SocialMonitorClient
 
                 us = USMarketClient().get_live_snapshot()
                 macro = EventCalendarClient().get_macro_events()

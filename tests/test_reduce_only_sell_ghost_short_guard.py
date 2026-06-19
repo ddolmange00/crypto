@@ -36,13 +36,13 @@ from __future__ import annotations
 import pytest
 
 from config.settings import BINANCE_VIRTUAL_MODE, Settings
-from engine.execution.base import (
+from engine.execute.execution.base import (
     OrderRequest,
     OrderSide,
     OrderStatus,
     PositionSide,
 )
-from engine.execution.binance_virtual import BinanceFuturesVirtualBroker
+from engine.execute.execution.binance_virtual import BinanceFuturesVirtualBroker
 
 
 class _FakeClient:

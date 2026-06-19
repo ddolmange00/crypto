@@ -6,8 +6,8 @@ Implement Phase 2C-A so BTC, major-alt, and small-alt AI actions have explicit, 
 
 ## Changed files
 
-- `engine/policy/tier_policy_resolver.py`: added tier/action confidence floors, env overrides, and confidence rejection reasons.
-- `engine/ai_native/action_executor.py`: enforced confidence floor before dry-run, risk, or broker dispatch.
+- `engine/infra/policy/tier_policy_resolver.py`: added tier/action confidence floors, env overrides, and confidence rejection reasons.
+- `engine/learn/ai_native/action_executor.py`: enforced confidence floor before dry-run, risk, or broker dispatch.
 - `tests/test_tier_policy_resolver.py`: added resolver tests for major-alt stricter `ADD_PARTIAL`, floor rejection, defensive action safety, and env override.
 - `tests/test_imp203_action_executor.py`: added executor tests proving low-confidence major-alt `ADD_PARTIAL` is blocked before risk/broker and floor-level confidence proceeds.
 - `pipeline/improvements/PHASE_STATUS.md`: marked Phase 2C-A done and moved next candidate to Phase 2C-B.
@@ -25,7 +25,7 @@ Defensive and exit actions keep a 0.0 floor so risk reduction is not blocked by 
 
 ## Tests run and result
 
-- `python3 -m py_compile engine/policy/tier_policy_resolver.py engine/ai_native/action_executor.py` — PASS.
+- `python3 -m py_compile engine/infra/policy/tier_policy_resolver.py engine/learn/ai_native/action_executor.py` — PASS.
 - `python3 -m pytest tests/test_tier_policy_resolver.py tests/test_imp203_action_executor.py -q` — 41 PASS.
 
 ## Remaining concerns

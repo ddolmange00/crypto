@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import pytest
 
-from engine.signal.multi_tf_confluence import (
+from engine.decide.signal.multi_tf_confluence import (
     MultiTFConfluence,
     combine_multi_tf_signals,
 )
-from engine.signal.trend_pullback import TradeSignal
+from engine.decide.signal.trend_pullback import TradeSignal
 
 
 def _sig(engine_name: str, side: str = "long", score: int = 60, symbol: str = "BTCUSDT") -> TradeSignal:

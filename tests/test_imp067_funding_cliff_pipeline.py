@@ -4,10 +4,10 @@ Project has two funding-cliff implementations:
 
   A) engine.microstructure_signal.fetch_funding_rate — REST-based,
      wired into LiveMarketDataClient.get_snapshot() through the
-     `microstructure` field, scored by engine.analysis.confluence.
+     `microstructure` field, scored by engine.observe.analysis.confluence.
      ✅ Connected.
 
-  B) engine.signal.tier1_funding_cliff.Tier1FundingCliffSignal —
+  B) engine.decide.signal.tier1_funding_cliff.Tier1FundingCliffSignal —
      WS-event-driven, requires asyncio EventDispatcher; NOT wired into
      bot.py / main.py. Tracked separately as IMP-070.
 
@@ -21,7 +21,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from engine.scanner.market_data import Candle, LiveMarketDataClient
+from engine.observe.scanner.market_data import Candle, LiveMarketDataClient
 
 
 _NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)

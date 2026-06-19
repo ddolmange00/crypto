@@ -17,7 +17,7 @@
 
 ## 수정 사항
 
-### 1. `engine/risk/tp_policy.py` — swing 전용 정책 추가
+### 1. `engine/risk/risk/tp_policy.py` — swing 전용 정책 추가
 
 ```
 trade_style = "swing":
@@ -33,7 +33,7 @@ trade_style = "scalp": (기존 유지)
 
 `resolve_tp_policy(grade, trade_style="scalp")` 서명에 trade_style 추가.
 
-### 2. `engine/backtest/simulator.py` — TP2 고정 ceiling 제거
+### 2. `engine/infra/backtest/simulator.py` — TP2 고정 ceiling 제거
 
 swing trailing 모드 시:
 ```

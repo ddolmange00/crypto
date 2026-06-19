@@ -9,13 +9,13 @@ import math
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
-from engine.analysis.divergence_baseline import get_cvd_provider
-from engine.scanner.market_data import Candle, MarketSnapshot
-from engine.signal.spot_perp_cvd_signal import SpotPerpCVDEngine, is_enabled
+from engine.observe.analysis.divergence_baseline import get_cvd_provider
+from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from engine.decide.signal.spot_perp_cvd_signal import SpotPerpCVDEngine, is_enabled
 
 _N = datetime(2026, 1, 1, tzinfo=timezone.utc)
-_AN = "engine.signal.spot_perp_cvd_signal.analyze_snapshot"
-_CLIENT = "engine.signal.spot_perp_cvd_signal.get_default_taker_client"
+_AN = "engine.decide.signal.spot_perp_cvd_signal.analyze_snapshot"
+_CLIENT = "engine.decide.signal.spot_perp_cvd_signal.get_default_taker_client"
 
 
 def _mock_analysis(block_long=False, block_short=False):

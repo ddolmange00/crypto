@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from engine.time_utils import KST
-from engine.review import data_rollup as dr
+from engine.learn.review import data_rollup as dr
 
 
 # ─── pure aggregators ────────────────────────────────────────────────────
@@ -76,7 +76,7 @@ def _closer(cid, oid, direction, *, price, qty=1.0, note="full_close",
 
 def test_aggregate_trade_log_positions_ssot():
     """IMP-318(#3): SSOT CleanPosition 입력 → signal×direction 집계 + net-R."""
-    from engine.review.position_reconstructor import reconstruct_positions
+    from engine.learn.review.position_reconstructor import reconstruct_positions
     trades = [
         _opener("o1", "Day15m", "LONG", price=100.0, sl=95.0),
         _closer("c1", "o1", "LONG", price=105.0),     # win (net>0)
@@ -95,7 +95,7 @@ def test_aggregate_trade_log_positions_ssot():
 
 def test_aggregate_trade_log_positions_partial_not_double_counted():
     """핵심 #3 수정: partial+final 청산 한 포지션 → count=1 (row-level 이중카운트 차단)."""
-    from engine.review.position_reconstructor import reconstruct_positions
+    from engine.learn.review.position_reconstructor import reconstruct_positions
     trades = [
         _opener("o1", "Scalp3m", "LONG", price=100.0, qty=2.0, sl=95.0),
         _closer("c1", "o1", "LONG", price=104.0, qty=1.0, note="partial_close",
@@ -169,7 +169,7 @@ def test_prune_keeps_active_file_when_archive_write_fails(tmp_path, monkeypatch)
 
 def test_archive_reader_skips_rows_still_present_in_active_file(tmp_path):
     """Failed active rewrite after archive append must not double-count identical rows."""
-    from engine.review.archive_jsonl import load_jsonl_with_archives
+    from engine.learn.review.archive_jsonl import load_jsonl_with_archives
 
     active = tmp_path / "data" / "response_log.jsonl"
     archive_dir = active.parent / "archive"

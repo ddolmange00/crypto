@@ -70,14 +70,14 @@ def _load(path: Path):
 def _netr_by_decision(venue: str):
     """decision_id → r_multiple_net (build_learning_positions SSOT). exit_depth/eligibility 와 동형."""
     try:
-        from engine.review.position_reconstructor import build_learning_positions
+        from engine.learn.review.position_reconstructor import build_learning_positions
     except ImportError:
         return {}
     tl = ROOT / "data" / "trade_log.json"
     if not tl.exists():
         return {}
     try:
-        from engine.review.trade_log_reader import load_raw_trades
+        from engine.learn.review.trade_log_reader import load_raw_trades
         raw = load_raw_trades(tl)
         trades = raw if isinstance(raw, list) else raw.get("trades", [])
     except (OSError, json.JSONDecodeError):
@@ -98,7 +98,7 @@ def _netr_by_decision(venue: str):
 
 
 def analyze(path: Path = ENTRY_DECISIONS, venue: str = "paper", min_n: int = 20):
-    from engine.review.feature_ic import spearman_ic, ic_verdict
+    from engine.learn.review.feature_ic import spearman_ic, ic_verdict
 
     rows = _load(path)
     netr = _netr_by_decision(venue)

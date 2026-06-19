@@ -19,7 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from engine.signal.seq_quality import (
+from engine.decide.signal.seq_quality import (
     ENTER_LIMIT,
     ENTER_LIMIT_CONSERVATIVE,
     ENTER_NOW,
@@ -140,7 +140,7 @@ def test_decide_fresh_low_rr_queue():
 # IMP-369: LIVE_RR_MIN 1.5→1.3 하향 — 1.3~1.5 최선 진입을 QUEUE 강등에서 풀어 사이즈 승격.
 def test_decide_fresh_imp369_promotes_1p4_to_conservative():
     # 구(1.5) 문턱이면 QUEUE_PULLBACK, 신(1.3) 문턱이면 ENTER_LIMIT_CONSERVATIVE 로 승격.
-    from engine.signal.seq_quality import SEQ_LIVE_RR_MIN
+    from engine.decide.signal.seq_quality import SEQ_LIVE_RR_MIN
     assert SEQ_LIVE_RR_MIN == 1.3  # 기본 하향 적용 확인
     d = decide_entry_mode(_health(label="Fresh", rr=1.4))
     assert d.mode == ENTER_LIMIT_CONSERVATIVE

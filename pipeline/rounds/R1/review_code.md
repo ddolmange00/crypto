@@ -80,7 +80,7 @@ Wyckoff Spring/UTAD가 inner로 동작할 때, 같은 봉에서 다른 엔진 + 
 | 항목 | 기존 (trend_pullback / breakdown / vwap_reclaim 등) | 신규 3개 |
 |---|---|---|
 | `_ALLOWED_SYMBOLS` 상수 | ✅ {BTC,ETH,SOL,XRP} | ✅ 동일 |
-| `from engine.signal.trend_pullback import TradeSignal` | ✅ | ✅ |
+| `from engine.decide.signal.trend_pullback import TradeSignal` | ✅ | ✅ |
 | `analyze_snapshot(snapshot)` + `block_long`/`block_short` 게이트 | ✅ | ✅ (Spring/UTAD) — AlBrooks는 의도적으로 inner에 위임 |
 | `apply_sltp_multiplier` 사용 | ✅ | ✅ (Spring/UTAD). AlBrooks는 inner SL을 그대로 사용 (1.5R/3R만 재정규화) — 의도 명확 |
 | `adjusted[...] or stop_loss` 폴백 | ✅ | ✅ |

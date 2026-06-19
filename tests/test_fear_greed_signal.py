@@ -7,8 +7,8 @@ from unittest.mock import patch, MagicMock
 
 import pytest
 
-from engine.scanner.market_data import Candle, MarketSnapshot
-from engine.signal.fear_greed_signal import FearGreedExtremeEngine
+from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from engine.decide.signal.fear_greed_signal import FearGreedExtremeEngine
 
 _NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
 _BASE = 65_000.0
@@ -79,7 +79,7 @@ class TestFearGreedExtremeEngine:
         engine = FearGreedExtremeEngine()
         snap = _make_snapshot(fear_greed=15)
         mock_analysis = _make_analysis_mock(block_long=False, block_short=False)
-        with patch("engine.signal.fear_greed_signal.analyze_snapshot", return_value=mock_analysis):
+        with patch("engine.decide.signal.fear_greed_signal.analyze_snapshot", return_value=mock_analysis):
             result = engine.evaluate(snap)
         assert result is not None
         assert result.side == "long"
@@ -93,7 +93,7 @@ class TestFearGreedExtremeEngine:
         # 평탄 캔들에서 ema20 ≈ ema50이므로 ema20 < ema50*1.02 통과
         snap = _make_snapshot(fear_greed=85)
         mock_analysis = _make_analysis_mock(block_long=False, block_short=False)
-        with patch("engine.signal.fear_greed_signal.analyze_snapshot", return_value=mock_analysis):
+        with patch("engine.decide.signal.fear_greed_signal.analyze_snapshot", return_value=mock_analysis):
             result = engine.evaluate(snap)
         assert result is not None
         assert result.side == "short"
@@ -105,7 +105,7 @@ class TestFearGreedExtremeEngine:
         engine = FearGreedExtremeEngine()
         snap = _make_snapshot(fear_greed=50)
         mock_analysis = _make_analysis_mock()
-        with patch("engine.signal.fear_greed_signal.analyze_snapshot", return_value=mock_analysis):
+        with patch("engine.decide.signal.fear_greed_signal.analyze_snapshot", return_value=mock_analysis):
             result = engine.evaluate(snap)
         assert result is None
 
@@ -122,7 +122,7 @@ class TestFearGreedExtremeEngine:
         strong_1h = _make_trend_candles_1h(_BASE, count=60)
         snap = _make_snapshot(fear_greed=15, candles_1h=strong_1h)
         mock_analysis = _make_analysis_mock(block_long=False)
-        with patch("engine.signal.fear_greed_signal.analyze_snapshot", return_value=mock_analysis):
+        with patch("engine.decide.signal.fear_greed_signal.analyze_snapshot", return_value=mock_analysis):
             result = engine.evaluate(snap)
         # ADX가 높으면 차단되어 None 반환
         assert result is None
@@ -132,8 +132,8 @@ class TestFearGreedExtremeEngine:
         engine = FearGreedExtremeEngine()
         snap = _make_snapshot(fear_greed=15)
         mock_analysis = _make_analysis_mock(block_long=False)
-        with patch("engine.signal.fear_greed_signal.analyze_snapshot", return_value=mock_analysis), \
-             patch("engine.signal.fear_greed_signal.adx", return_value=None):
+        with patch("engine.decide.signal.fear_greed_signal.analyze_snapshot", return_value=mock_analysis), \
+             patch("engine.decide.signal.fear_greed_signal.adx", return_value=None):
             result = engine.evaluate(snap)
         assert result is None
 
@@ -142,7 +142,7 @@ class TestFearGreedExtremeEngine:
         engine = FearGreedExtremeEngine()
         snap = _make_snapshot(fear_greed=10)
         mock_analysis = _make_analysis_mock(block_long=True, block_short=False)
-        with patch("engine.signal.fear_greed_signal.analyze_snapshot", return_value=mock_analysis):
+        with patch("engine.decide.signal.fear_greed_signal.analyze_snapshot", return_value=mock_analysis):
             result = engine.evaluate(snap)
         assert result is None
 
@@ -151,7 +151,7 @@ class TestFearGreedExtremeEngine:
         engine = FearGreedExtremeEngine()
         snap = _make_snapshot(fear_greed=90)
         mock_analysis = _make_analysis_mock(block_long=False, block_short=True)
-        with patch("engine.signal.fear_greed_signal.analyze_snapshot", return_value=mock_analysis):
+        with patch("engine.decide.signal.fear_greed_signal.analyze_snapshot", return_value=mock_analysis):
             result = engine.evaluate(snap)
         assert result is None
 
@@ -175,7 +175,7 @@ class TestFearGreedExtremeEngine:
         engine = FearGreedExtremeEngine()
         snap = _make_snapshot(fear_greed=15)
         mock_analysis = _make_analysis_mock(block_long=False)
-        with patch("engine.signal.fear_greed_signal.analyze_snapshot", return_value=mock_analysis):
+        with patch("engine.decide.signal.fear_greed_signal.analyze_snapshot", return_value=mock_analysis):
             result = engine.evaluate(snap)
         if result is not None:
             assert result.entry_price > result.stop_loss
@@ -187,7 +187,7 @@ class TestFearGreedExtremeEngine:
         engine = FearGreedExtremeEngine()
         snap = _make_snapshot(fear_greed=85)
         mock_analysis = _make_analysis_mock(block_short=False)
-        with patch("engine.signal.fear_greed_signal.analyze_snapshot", return_value=mock_analysis):
+        with patch("engine.decide.signal.fear_greed_signal.analyze_snapshot", return_value=mock_analysis):
             result = engine.evaluate(snap)
         if result is not None:
             assert result.stop_loss > result.entry_price
@@ -199,7 +199,7 @@ class TestFearGreedExtremeEngine:
         engine = FearGreedExtremeEngine()
         snap = _make_snapshot(fear_greed=20)
         mock_analysis = _make_analysis_mock(block_long=False)
-        with patch("engine.signal.fear_greed_signal.analyze_snapshot", return_value=mock_analysis):
+        with patch("engine.decide.signal.fear_greed_signal.analyze_snapshot", return_value=mock_analysis):
             result = engine.evaluate(snap)
         assert result is not None
         assert result.side == "long"
@@ -209,7 +209,7 @@ class TestFearGreedExtremeEngine:
         engine = FearGreedExtremeEngine()
         snap = _make_snapshot(fear_greed=80)
         mock_analysis = _make_analysis_mock(block_short=False)
-        with patch("engine.signal.fear_greed_signal.analyze_snapshot", return_value=mock_analysis):
+        with patch("engine.decide.signal.fear_greed_signal.analyze_snapshot", return_value=mock_analysis):
             result = engine.evaluate(snap)
         assert result is not None
         assert result.side == "short"
@@ -219,7 +219,7 @@ class TestFearGreedExtremeEngine:
         engine = FearGreedExtremeEngine()
         snap = _make_snapshot(fear_greed=21)
         mock_analysis = _make_analysis_mock()
-        with patch("engine.signal.fear_greed_signal.analyze_snapshot", return_value=mock_analysis):
+        with patch("engine.decide.signal.fear_greed_signal.analyze_snapshot", return_value=mock_analysis):
             result = engine.evaluate(snap)
         assert result is None
 
@@ -228,6 +228,6 @@ class TestFearGreedExtremeEngine:
         engine = FearGreedExtremeEngine()
         snap = _make_snapshot(fear_greed=79)
         mock_analysis = _make_analysis_mock()
-        with patch("engine.signal.fear_greed_signal.analyze_snapshot", return_value=mock_analysis):
+        with patch("engine.decide.signal.fear_greed_signal.analyze_snapshot", return_value=mock_analysis):
             result = engine.evaluate(snap)
         assert result is None

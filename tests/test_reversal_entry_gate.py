@@ -10,8 +10,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from engine.execution import reversal_entry_gate as gate
-from engine.analysis.trend_reversal import TrendReversalReport
+from engine.execute.execution import reversal_entry_gate as gate
+from engine.observe.analysis.trend_reversal import TrendReversalReport
 
 
 def _report(direction="bullish_flip", kind="confirmed", confidence=0.8, horizon="short_term"):

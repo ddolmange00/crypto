@@ -1,11 +1,11 @@
-"""B3 entry_quality.compute_expected_net_r (engine/analysis/entry_quality.py).
+"""B3 entry_quality.compute_expected_net_r (engine/observe/analysis/entry_quality.py).
 
 핀: room_fav_r(short→support·long→resistance) · fee_r · driftless exp≡−fee_r(null) ·
    room_sufficient · 반대 zone 없거나 bad input → None.
 """
 import types
 
-from engine.analysis.entry_quality import compute_expected_net_r
+from engine.observe.analysis.entry_quality import compute_expected_net_r
 
 
 def _zm(support_hi=None, support_density=2, resist_lo=None, resist_density=2):

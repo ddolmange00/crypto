@@ -84,7 +84,7 @@ def _run_scan_once_impl() -> Optional[str]:
 
     # freq_kill 데큐 prune — 거래가 없어도 윈도우 만료 시 자동 해제.
     try:
-        from engine.risk.kill_switch import prune_freq_kill
+        from engine.risk.risk.kill_switch import prune_freq_kill
         prune_freq_kill()
     except Exception:  # noqa: BLE001
         pass
@@ -111,12 +111,12 @@ def _run_scan_once_impl() -> Optional[str]:
     # 세션 BLOCKED 게이팅 (D4: regime×RVOL 동적 — flag off 면 정적, 추가 fetch 0)
     session = None
     try:
-        from engine.analysis.session_risk_schedule import get_session_context
+        from engine.observe.analysis.session_risk_schedule import get_session_context
         _btc_rvol = None
         if os.getenv("CRYPTO_SESSION_DYNAMIC_ENABLED", "1").strip().lower() not in (
             "0", "false", "no", "off", ""
         ):
-            from engine.analysis.rvol_tod_provider import market_rvol_ratio
+            from engine.observe.analysis.rvol_tod_provider import market_rvol_ratio
             _btc_rvol = market_rvol_ratio("BTCUSDT", "15m")  # bellwether, 실패=None=중립
         session = get_session_context(btc_rvol_ratio=_btc_rvol, resolve_events=True)
         if session.entry_permission == "BLOCKED":
@@ -138,8 +138,8 @@ def _run_scan_once_impl() -> Optional[str]:
     # early-return 이 이미 수행). 여기는 그 게이트 통과 후라 verdict 는 보통 NORMAL/CAUTIOUS — STAND_DOWN
     # 케이스는 이미 위에서 return(통합 게이트화=enforce 는 별도 작업, 그땐 이 컴퓨트를 게이트 앞으로). fail-soft.
     try:
-        from engine.analysis.tradeability import compute_tradeability
-        from engine.risk.kill_switch import should_block_entry as _ks_block
+        from engine.observe.analysis.tradeability import compute_tradeability
+        from engine.risk.risk.kill_switch import should_block_entry as _ks_block
         _trd = compute_tradeability(
             bias_verdict=daily_bias_verdict,
             session_permission=getattr(session, "entry_permission", None),
@@ -151,29 +151,29 @@ def _run_scan_once_impl() -> Optional[str]:
     except Exception as _trd_exc:  # noqa: BLE001 — observe, 스캔 흐름 무영향
         logger.debug("tradeability observe skip: %s", _trd_exc)
 
-    from engine.signal.trend_pullback import TrendPullbackSignalEngine
-    from engine.signal.breakdown_signal import BreakdownSignalEngine
-    from engine.signal.volatility_contraction import VolatilityContractionSignalEngine
-    from engine.signal.liquidation_recover import LiquidationRecoverSignalEngine
-    from engine.signal.funding_flow import FundingFlowSignalEngine
-    from engine.signal.fibonacci_pullback_signal import FibonacciPullbackSignalEngine
-    from engine.signal.momentum_burst_signal import MomentumBurstSignalEngine
-    from engine.signal.elliott_wave_signal import ElliottWaveSignalEngine
-    from engine.signal.vwap_reclaim_signal import VWAPReclaimSignalEngine
-    from engine.signal.cvd_divergence_signal import CVDDivergenceSignalEngine
-    from engine.signal.funding_contrarian_signal import FundingContrarianSignalEngine
-    from engine.signal.wyckoff_spring_signal import WyckoffSpringEngine
-    from engine.signal.wyckoff_utad_signal import WyckoffUTADEngine
-    from engine.signal.fvg_signal import FVGSignalEngine
-    from engine.signal.multi_tf import (
+    from engine.decide.signal.trend_pullback import TrendPullbackSignalEngine
+    from engine.decide.signal.breakdown_signal import BreakdownSignalEngine
+    from engine.decide.signal.volatility_contraction import VolatilityContractionSignalEngine
+    from engine.decide.signal.liquidation_recover import LiquidationRecoverSignalEngine
+    from engine.decide.signal.funding_flow import FundingFlowSignalEngine
+    from engine.decide.signal.fibonacci_pullback_signal import FibonacciPullbackSignalEngine
+    from engine.decide.signal.momentum_burst_signal import MomentumBurstSignalEngine
+    from engine.decide.signal.elliott_wave_signal import ElliottWaveSignalEngine
+    from engine.decide.signal.vwap_reclaim_signal import VWAPReclaimSignalEngine
+    from engine.decide.signal.cvd_divergence_signal import CVDDivergenceSignalEngine
+    from engine.decide.signal.funding_contrarian_signal import FundingContrarianSignalEngine
+    from engine.decide.signal.wyckoff_spring_signal import WyckoffSpringEngine
+    from engine.decide.signal.wyckoff_utad_signal import WyckoffUTADEngine
+    from engine.decide.signal.fvg_signal import FVGSignalEngine
+    from engine.decide.signal.multi_tf import (
         Scalp1mSignalEngine,
         Scalp3mSignalEngine,
         Day5mSignalEngine,
         Day15mSignalEngine,
     )
-    from engine.signal.multi_tf_confluence import combine_multi_tf_signals
-    from engine.risk.risk_engine import RiskContext
-    from engine.backtest.engine_presets import resolve_preset, ALWAYS_ON_META
+    from engine.decide.signal.multi_tf_confluence import combine_multi_tf_signals
+    from engine.risk.risk.risk_engine import RiskContext
+    from engine.infra.backtest.engine_presets import resolve_preset, ALWAYS_ON_META
 
     # AlBrooks 2차 진입 메타 엔진 — _state에 싱글톤으로 보관하여 stop-out 상태 유지
     with _state_lock:
@@ -253,7 +253,7 @@ def _run_scan_once_impl() -> Optional[str]:
     # = 코드버그)를 식별-람다로 마스킹해 risk-OFF→CORE preset 전환을 silent 비활성화할
     # 위험이 있었다(0-A·timedelta 동형). 데이터/네트워크 실패는 함수 내부(_get_regime →
     # provider)가 NEUTRAL 로 흡수하므로 이 import 의 graceful 폴백은 불필요(=코드버그 마스크).
-    from engine.signal.regime_preset_selector import get_regime_adjusted_preset
+    from engine.decide.signal.regime_preset_selector import get_regime_adjusted_preset
     _regime_fn = get_regime_adjusted_preset
     if settings.preset_per_symbol:
         for sym in settings.symbols:
@@ -300,7 +300,7 @@ def _run_scan_once_impl() -> Optional[str]:
         # 정비OFF 한 엔진이 AlBrooks 2차진입 소스로 우회 참조되는 것 차단(top-level 필터와 일관).
         # 기본 lifecycle=parity. per-scan 호출이라 hot-reload(무재시작) 유효.
         try:
-            from engine.signal.engine_registry import active_subset as _active_subset_inner
+            from engine.decide.signal.engine_registry import active_subset as _active_subset_inner
             merged_inner, _inner_excluded = _active_subset_inner(merged_inner)
             if _inner_excluded:
                 logger.info("[engine_lifecycle] AlBrooks inner 정비중 제외: %s", ", ".join(_inner_excluded))
@@ -330,7 +330,7 @@ def _run_scan_once_impl() -> Optional[str]:
 
     # IMP-223B Slice3: maker shadow pending → 최신 1m 캔들로 would_fill/expire backfill (측정 전용).
     try:
-        from engine.review.maker_shadow import refresh_maker_shadow_from_snapshots
+        from engine.learn.review.maker_shadow import refresh_maker_shadow_from_snapshots
         refresh_maker_shadow_from_snapshots(snapshots)
     except Exception as _exc:  # noqa: BLE001
         logger.warning("maker shadow refresh failed: %s", _exc)
@@ -344,7 +344,7 @@ def _run_scan_once_impl() -> Optional[str]:
     # correlation_guard.get_correlation() 가 동적 ρ 우선 사용 → ETH-SOL 같은
     # 정적 ρ 0.82 페어가 실시간 시장 상황 따라 통과/차단 결정되도록 변경.
     try:
-        from engine.risk import rolling_correlation as _rc
+        from engine.risk.risk import rolling_correlation as _rc
         if _rc.is_dynamic_enabled():
             for _snap in snapshots:
                 _rc.update_closes(_snap.symbol, getattr(_snap, "candles_1d", ()))
@@ -363,7 +363,7 @@ def _run_scan_once_impl() -> Optional[str]:
             _resync = getattr(broker, "resync_cash_balance_with_exchange", None)
             if callable(_resync):
                 _resync()  # broker 내부 default 간격으로 self-throttle
-            from engine.execution.binance_virtual import (
+            from engine.execute.execution.binance_virtual import (
                 _reconcile_adopt_orphans_enabled as _adopt_orphans_on,
             )
             if _adopt_orphans_on() and not broker.positions:
@@ -380,7 +380,7 @@ def _run_scan_once_impl() -> Optional[str]:
     # open/close 기록은 여기서 추정해서 쓰지 않는다.
     try:
         if broker is not None and broker.positions:
-            from engine.manage.position_adopter import (
+            from engine.manage.manage.position_adopter import (
                 adopt_orphan_positions,
                 find_orphan_position_symbols,
                 is_apply_enabled as _adoption_apply_enabled,
@@ -453,7 +453,7 @@ def _run_scan_once_impl() -> Optional[str]:
     _shadow_preset_cfg = None
     _run_shadow_presets_for_snapshot = None
     try:
-        from engine.review.shadow_preset_runtime import (
+        from engine.learn.review.shadow_preset_runtime import (
             load_shadow_preset_config as _load_shadow_preset_config,
             run_shadow_presets_for_snapshot as _run_shadow_presets_for_snapshot,
         )
@@ -468,7 +468,7 @@ def _run_scan_once_impl() -> Optional[str]:
     _sector_strength_map: Dict[str, Any] = {}
     if os.getenv("CRYPTO_RS_ENABLED", "1").strip().lower() in ("1", "true", "yes", "on"):
         try:
-            from engine.analysis.relative_strength import (
+            from engine.observe.analysis.relative_strength import (
                 compute_relative_strength as _compute_rs,
                 compute_sector_strength as _compute_sector,
             )
@@ -502,7 +502,7 @@ def _run_scan_once_impl() -> Optional[str]:
                 None,
             )
             if _btc_snap is not None:
-                from engine.analysis.btc_multitf_state import build_btc_multitf_state
+                from engine.observe.analysis.btc_multitf_state import build_btc_multitf_state
                 _btc_mtf_state = build_btc_multitf_state(_btc_snap)
                 if _btc_mtf_state is not None:
                     logger.info(
@@ -524,7 +524,7 @@ def _run_scan_once_impl() -> Optional[str]:
         if _rs_map or _sector_strength_map:
             try:
                 from dataclasses import replace as _rs_replace
-                from engine.analysis.relative_strength import (
+                from engine.observe.analysis.relative_strength import (
                     symbol_sector_strength as _sym_sector,
                 )
                 snapshot = _rs_replace(
@@ -580,7 +580,7 @@ def _run_scan_once_impl() -> Optional[str]:
         # IMP-377 A5: 괴리 baseline 누적 + would-action 관측. 신호 evaluate **후** 호출 —
         # CrowdFade 가 z 를 읽은 뒤 현재 div 를 기록(lookahead 0). 매 스냅샷(candidates 무관)
         # 이라 full 분포 누적. observe_positioning 은 내부 fail-soft(스캔 무영향).
-        from engine.review.a5_positioning_observe import observe_positioning
+        from engine.learn.review.a5_positioning_observe import observe_positioning
         observe_positioning(snapshot)
         if not candidates:
             continue
@@ -627,7 +627,7 @@ def _run_scan_once_impl() -> Optional[str]:
             "0", "false", "no", "off", "",
         ):
             try:
-                from engine.analysis.cross_engine_confluence import (
+                from engine.observe.analysis.cross_engine_confluence import (
                     evaluate_cross_engine_confluence as _eval_cec,
                 )
                 _cec = _eval_cec(candidates)
@@ -640,7 +640,7 @@ def _run_scan_once_impl() -> Optional[str]:
                         _cec.effective_groups, _cec.strength,
                     )
                     # 내구 저널(전이 dedup) → 대시보드 카운트 + §3 enforce 근거.
-                    from engine.review.a5_positioning_observe import journal_confluence as _jc
+                    from engine.learn.review.a5_positioning_observe import journal_confluence as _jc
                     _jc(snapshot.symbol, _cec.side, _cec.grade, _cec.n_groups,
                         _cec.groups, _cec.engines)
             except Exception:  # noqa: BLE001 — 관측이 스캔 깨지 않게
@@ -651,12 +651,12 @@ def _run_scan_once_impl() -> Optional[str]:
         # weapon_weights × tier_multipliers 를 시그널 점수에 즉시 적용 → max() 가
         # 가중치 반영된 후보를 선택. LLM 호출 0 (캐시 룩업만).
         try:
-            from engine.ai_native import (
+            from engine.learn.ai_native import (
                 ai_native_enabled as _ainc_enabled,
                 apply_to_candidates as _ainc_apply,
                 get_default_analyzer as _ainc_analyzer,
             )
-            from engine.signal.tier_classifier import classify_symbol_tier as _ainc_tier
+            from engine.decide.signal.tier_classifier import classify_symbol_tier as _ainc_tier
             if _ainc_enabled() and candidates:
                 _ainc_ctx = _ainc_analyzer().get_current()
                 candidates = _ainc_apply(candidates, _ainc_ctx, _ainc_tier)
@@ -668,8 +668,8 @@ def _run_scan_once_impl() -> Optional[str]:
         # 후보 점수에 boost (tier 중립 → 순수 weapon_weight). AI_NATIVE 와 독립.
         # default OFF (CRYPTO_WEAPON_WEIGHTS_LEARNED_ENABLED=1 시 활성). 비활성 시 no-op.
         try:
-            from engine.ai_native.weapon_weights_store import apply_learned_weights_to_candidates
-            from engine.signal.tier_classifier import classify_symbol_tier as _lw_tier
+            from engine.learn.ai_native.weapon_weights_store import apply_learned_weights_to_candidates
+            from engine.decide.signal.tier_classifier import classify_symbol_tier as _lw_tier
             candidates = apply_learned_weights_to_candidates(candidates, _lw_tier)
         except Exception as _lw_exc:  # noqa: BLE001
             logger.warning("[Step3] learned weapon weight hook fail: %s", _lw_exc)
@@ -682,7 +682,7 @@ def _run_scan_once_impl() -> Optional[str]:
         # 행동 무관(기록만, 진입 결정 불변). L2 ConvictionSizer + L3 Attribution(계산실수 vs
         # 잘못된 매칭) 의 입력. default ON, fail-soft. data/entry_decisions.jsonl.
         try:
-            from engine.signal.engine_profile import (
+            from engine.decide.signal.engine_profile import (
                 build_entry_decision as _ed_build,
                 entry_decision_log_enabled as _ed_enabled,
                 log_entry_decision as _ed_log,
@@ -690,7 +690,7 @@ def _run_scan_once_impl() -> Optional[str]:
             # [15단계맵 P1 봉합 2026-06-15] 진입 enqueue(build_entry_decision 내부 maybe_enqueue_scenario)·
             # decision_id 전파는 *로깅 플래그와 무관하게 항상* 수행 — 진입 메커니즘이지 로깅이 아니다.
             # (구버그: enqueue 가 entry_decision_log_enabled 게이트 뒤라 =0 시 진입 전면 침묵중단=도리#6 위반.)
-            from engine.regime.regime_cell import tag_regime as _ed_tag
+            from engine.observe.regime.regime_cell import tag_regime as _ed_tag
             _ed = _ed_build(signal, candidates, snapshot, regime=_ed_tag(snapshot, signal.symbol))
             # IMP-280: decision_id 를 signal 에 실어 executor→trade_log 로 전달(경험 체인).
             _did = getattr(_ed, "decision_id", "")
@@ -711,7 +711,7 @@ def _run_scan_once_impl() -> Optional[str]:
                     not in ("0", "false", "no", "off", "")
                     and _shadow_preset_cfg is not None
                     and getattr(_shadow_preset_cfg, "enabled", False)):
-                from engine.review.shadow_runner import log_shadow_signal as _log_champ
+                from engine.learn.review.shadow_runner import log_shadow_signal as _log_champ
                 _log_champ(
                     _preset_name_per_symbol.get(snapshot.symbol.upper(), active_preset),
                     signal.symbol, signal.side, int(signal.analysis_score),
@@ -733,7 +733,7 @@ def _run_scan_once_impl() -> Optional[str]:
         # default OFF. ON 시 BreakdownSignal 등 target 엔진은 다른 엔진 1+
         # 동의(같은 방향) 없으면 진입 차단.
         try:
-            from engine.execution import cross_engine_filter as _cef
+            from engine.execute.execution import cross_engine_filter as _cef
             if not _cef.passes(signal, candidates):
                 logger.info(
                     "[IMP-020] %s %s blocked — cross-engine confirms < %d",
@@ -752,11 +752,11 @@ def _run_scan_once_impl() -> Optional[str]:
 
         # IMP-052: 3-tier Alt-gate — BTC / Major-alt / Small-alt 전략 분기
         try:
-            from engine.signal.alt_gate import evaluate_alt_gate
+            from engine.decide.signal.alt_gate import evaluate_alt_gate
             _gate_result = evaluate_alt_gate(signal, snapshot, _btc_snapshot)
             if not _gate_result.passed:
                 # IMP-282: 3단 분류 (legacy → 항상 shadow = 기존 차단동작 보존).
-                from engine.execution.gate_policy import (
+                from engine.execute.execution.gate_policy import (
                     classify_alt_gate, GATE_EXECUTE, GATE_SHADOW,
                 )
                 _alt_verdict = classify_alt_gate(
@@ -802,8 +802,8 @@ def _run_scan_once_impl() -> Optional[str]:
         _micro_data = getattr(snapshot, "microstructure", None)
         if _micro_data:
             try:
-                from engine.signal.tiered_micro_scorer import check_micro_hard_block
-                from engine.signal.tier_classifier import classify_symbol_tier
+                from engine.decide.signal.tiered_micro_scorer import check_micro_hard_block
+                from engine.decide.signal.tier_classifier import classify_symbol_tier
                 _micro_tier = classify_symbol_tier(signal.symbol)
                 if check_micro_hard_block(_micro_data, _micro_tier, signal.side):
                     _reason = f"tier={_micro_tier} OBI/펀딩 역방향 하드블록"
@@ -824,8 +824,8 @@ def _run_scan_once_impl() -> Optional[str]:
 
         # IMP-059: Tier-aware RSI 범위 스코어 + ADX 추세 강도 필터
         try:
-            from engine.signal.tier_entry_filter import score_rsi_tier, check_adx_tier
-            from engine.signal.tier_classifier import classify_symbol_tier as _cts059
+            from engine.decide.signal.tier_entry_filter import score_rsi_tier, check_adx_tier
+            from engine.decide.signal.tier_classifier import classify_symbol_tier as _cts059
             _f059_tier = _cts059(signal.symbol)
 
             # ADX 하드블록 (BTC 전용) + Major score 패널티
@@ -904,7 +904,7 @@ def _run_scan_once_impl() -> Optional[str]:
                 )
             continue
 
-        from engine.risk.risk_engine import RiskContext
+        from engine.risk.risk.risk_engine import RiskContext
         ctx_update = risk_engine.get_risk_context_update() if risk_engine is not None else {}
         # IMP-364: portfolio heat 정확 계산 위해 전 오픈 포지션 mark 를 _last_snapshots
         # 캐시로 채움 (후보 mark 만 넣으면 기존 포지션 heat 누락 → cap 우회).
@@ -924,7 +924,7 @@ def _run_scan_once_impl() -> Optional[str]:
         # IMP-054: Deribit 스큐 score 보정 (BTC 기준 전체 심볼 공통 적용)
         # graceful degradation — 실패 시 score 변경 없음
         try:
-            from engine.scanner.deribit_skew_client import get_default_client as _deribit_client, score_options_skew
+            from engine.observe.scanner.deribit_skew_client import get_default_client as _deribit_client, score_options_skew
             _skew_result = _deribit_client().get_skew("BTC")
             _skew_bonus = int(score_options_skew(_skew_result, signal.side))
             if _skew_bonus != 0:
@@ -947,7 +947,7 @@ def _run_scan_once_impl() -> Optional[str]:
         # IMP-013 (2026-05-23): 확인봉 게이트 — false breakout 필터.
         # 발화 봉 close + 다음 봉 재발화 시에만 진입 허용. default OFF.
         try:
-            from engine.execution import confirmation_candle as _cc
+            from engine.execute.execution import confirmation_candle as _cc
             if not _cc.evaluate(signal, snapshot):
                 logger.info("[IMP-013] %s %s deferred — awaiting confirmation candle",
                             signal.symbol, signal.side)
@@ -960,8 +960,8 @@ def _run_scan_once_impl() -> Optional[str]:
         # 보유 중인 *반대* 방향 포지션 + 신규 시그널 score ≥ threshold → 조기 청산 후
         # 신규 진입 진행. default OFF (CRYPTO_REVERSE_EXIT_ENABLED).
         try:
-            from engine.manage import reverse_exit as _rev
-            from engine.execution.base import (
+            from engine.manage.manage import reverse_exit as _rev
+            from engine.execute.execution.base import (
                 OrderRequest,
                 OrderSide,
                 PositionSide,
@@ -986,7 +986,7 @@ def _run_scan_once_impl() -> Optional[str]:
                     getattr(_existing_pos, "quantity", 0.0) or 0.0
                 )
                 _close_mark = _get_valuation_price(signal.symbol) or signal.entry_price  # IMP-295
-                from engine.execution.risk_submit import submit_order_with_risk_gate
+                from engine.execute.execution.risk_submit import submit_order_with_risk_gate
                 _close_result = submit_order_with_risk_gate(
                     broker,
                     risk_engine,
@@ -1064,18 +1064,18 @@ def _run_scan_once_impl() -> Optional[str]:
         # 추매 트리거 시 broker._pyramid_add 발주 + SL raise + 신규 진입 skip.
         # default OFF (env CRYPTO_ADDON_ENABLED=1 활성화).
         try:
-            from engine.manage.pyramiding_engine import evaluate_addon
+            from engine.manage.manage.pyramiding_engine import evaluate_addon
             _existing = _entry_param_existing
             if _existing is not None:
                 # IMP-284 ③-C Slice6: pending leg2(working maker)면 추매 skip(fail-closed) — add-on
                 # qty 증가가 leg2 finalizer over_expected FAIL_CLOSED 유발 방지(Codex S1-2).
                 _maker_blocked = False
                 try:
-                    from engine.execution.pending_maker_lifecycle import (
+                    from engine.execute.execution.pending_maker_lifecycle import (
                         is_pending_maker_lifecycle_enabled,
                     )
                     if is_pending_maker_lifecycle_enabled():
-                        from engine.execution.maker_order_registry import (
+                        from engine.execute.execution.maker_order_registry import (
                             get_maker_working_order_registry,
                         )
                         _mreg = get_maker_working_order_registry()
@@ -1093,7 +1093,7 @@ def _run_scan_once_impl() -> Optional[str]:
                 # IMP-372: add-on 도 동일 stale 버그 — signal.entry_price(=15m 캔들 close)
                 # 대신 live mark(context.mark_prices/snapshot.mark_price)로 평가·발주한다.
                 # flag ON + live mark 부재 → fail-closed skip(신호가 fallback 금지 = 재발).
-                from engine.execution.entry_reprice import (
+                from engine.execute.execution.entry_reprice import (
                     is_enabled as _entry_reprice_enabled,
                     resolve_live_entry_ref as _resolve_live_ref,
                 )
@@ -1116,14 +1116,14 @@ def _run_scan_once_impl() -> Optional[str]:
                     _addon.reason, _addon.persona,
                 )
                 if _addon.should_add:
-                    from engine.execution.base import (
+                    from engine.execute.execution.base import (
                         OrderRequest,
                         OrderSide,
                         order_has_fill,
                         order_is_pending_without_fill,
                     )
-                    from engine.execution.risk_submit import submit_order_with_risk_gate
-                    from engine.policy.tier_policy_resolver import resolve_tier_policy
+                    from engine.execute.execution.risk_submit import submit_order_with_risk_gate
+                    from engine.infra.policy.tier_policy_resolver import resolve_tier_policy
                     _trade_style = getattr(_existing, "trade_style", "scalp") or "scalp"
                     _trade_style = str(getattr(_trade_style, "value", _trade_style) or "scalp")
                     _tier_policy = resolve_tier_policy(signal.symbol, _trade_style, "neutral")
@@ -1187,7 +1187,7 @@ def _run_scan_once_impl() -> Optional[str]:
                         _existing.pyramid_legs += 1
                         if _addon.new_stop_loss is not None:
                             # IMP-SLLOCK: add-on SL 갱신도 락 하 no-retreat. OFF/stub → legacy.
-                            from engine.execution.base import sl_mutation_lock_enabled
+                            from engine.execute.execution.base import sl_mutation_lock_enabled
                             if sl_mutation_lock_enabled() and hasattr(_existing, "set_stop_loss"):
                                 _existing.set_stop_loss(_addon.new_stop_loss)
                             else:
@@ -1229,7 +1229,7 @@ def _run_scan_once_impl() -> Optional[str]:
                                         slippage_bps=getattr(_add_result.fill, "slippage_bps", None),
                                     )
                                 if _addon_position_store is not None and _addon_pos is not None:
-                                    from engine.state.position_state import PositionRecord
+                                    from engine.infra.state.position_state import PositionRecord
                                     _addon_side_obj = getattr(_addon_pos, "side", None)
                                     _addon_side = (
                                         _addon_side_obj.value

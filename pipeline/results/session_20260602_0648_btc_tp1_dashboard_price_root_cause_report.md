@@ -68,11 +68,11 @@ When public futures data and demo/testnet orderbook data diverge, Telegram and d
 - `bot.py:3100-3104` calls `resolve_trigger_price(last_price=live.get_last_price(sym), mark_price=live.get_mark_price(sym), ...)`.
 - `bot.py:3107-3110` writes the resolved trigger price into `mark_prices[sym]`.
 
-`engine/scanner/binance_live_client.py` is public market data:
+`engine/observe/scanner/binance_live_client.py` is public market data:
 
-- `engine/scanner/binance_live_client.py:20` sets `BINANCE_FAPI_BASE = "https://fapi.binance.com"`.
-- `engine/scanner/binance_live_client.py:134-144` gets last price from `/fapi/v1/ticker/price`.
-- `engine/scanner/binance_live_client.py:407-415` builds the URL from `BINANCE_FAPI_BASE` and performs unauthenticated public REST calls.
+- `engine/observe/scanner/binance_live_client.py:20` sets `BINANCE_FAPI_BASE = "https://fapi.binance.com"`.
+- `engine/observe/scanner/binance_live_client.py:134-144` gets last price from `/fapi/v1/ticker/price`.
+- `engine/observe/scanner/binance_live_client.py:407-415` builds the URL from `BINANCE_FAPI_BASE` and performs unauthenticated public REST calls.
 
 Conclusion:
 
@@ -81,7 +81,7 @@ Conclusion:
 
 ### TP1 Decision Path
 
-`engine/execution/position_monitor.py`:
+`engine/execute/execution/position_monitor.py`:
 
 - `position_monitor.py:501-503` defines TP1 hit:
   - long: `mark >= take_profit_1`
@@ -92,8 +92,8 @@ Conclusion:
 
 Telegram formatting:
 
-- `engine/notify/telegram.py:282` reads `cur = update.current_price`.
-- `engine/notify/telegram.py:291-292` formats the footer as `현재가 ${cur}`.
+- `engine/infra/notify/telegram.py:282` reads `cur = update.current_price`.
+- `engine/infra/notify/telegram.py:291-292` formats the footer as `현재가 ${cur}`.
 
 Conclusion:
 
@@ -107,7 +107,7 @@ Conclusion:
 - `settings.py:15` allowlists only that demo/testnet URL.
 - `settings.py:201-203` rejects any non-approved Binance virtual URL.
 
-`engine/execution/binance_virtual.py`:
+`engine/execute/execution/binance_virtual.py`:
 
 - `binance_virtual.py:75-98` creates a Binance Futures testnet client and refuses non-testnet base URLs.
 - `binance_virtual.py:365-373` requires `binance_virtual` mode and uses the configured demo/testnet URL.
@@ -213,7 +213,7 @@ Interpretation:
 
 ### Dashboard Path
 
-`engine/ops/crypto_dashboard_state.py`:
+`engine/infra/ops/crypto_dashboard_state.py`:
 
 - `_parse_order_log` reads each order-log fill.
 - `crypto_dashboard_state.py:431-441` reads `fill`, `side`, `realized_pnl`, `timestamp`, `symbol`, `price`, `quantity`, `fee`.

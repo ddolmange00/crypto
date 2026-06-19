@@ -9,7 +9,7 @@
 - Authority docs: `AGENTS.md`, `pipeline/improvements/PHASE_STATUS.md`, `pipeline/improvements/PHASE_FILE_INDEX.md`, `pipeline/improvements/PROJECT_FILE_INDEX.md`.
 - Latest session results: `pipeline/results/session_20260604_binance_virtual_ssot_gaps.md`, `pipeline/results/session_20260604_reduce_only_sell_ghost_short.md`, `pipeline/results/session_20260604_place_protective_disaster_orphan_cancel.md`, `pipeline/results/session_20260604_protective_writeback_no_retreat.md`, `pipeline/results/session_20260603_phase3_promotion_review.md`.
 - Runtime/source structure: root entrypoints, `config/**`, `engine/**`, `scripts/**`, `tests/**`, `data/**`, `reports/**`, `pipeline/**`, `docs/**`.
-- Key runtime code: `bot.py`, `engine/execution/binance_virtual.py`, `engine/execution/executor.py`, `engine/execution/position_monitor.py`, `engine/ai_native/action_executor.py`, `engine/review/trade_logger.py`, `scripts/restart_bot.sh`, `scripts/cryptobot_healthcheck.py`, `scripts/session_bootstrap.py`.
+- Key runtime code: `bot.py`, `engine/execute/execution/binance_virtual.py`, `engine/execute/execution/executor.py`, `engine/execute/execution/position_monitor.py`, `engine/learn/ai_native/action_executor.py`, `engine/learn/review/trade_logger.py`, `scripts/restart_bot.sh`, `scripts/cryptobot_healthcheck.py`, `scripts/session_bootstrap.py`.
 
 ## Commands / Results
 
@@ -25,10 +25,10 @@
 ## Structural Findings
 
 1. The project has a usable source hierarchy and explicit authority chain, but the operational truth is distributed across code, runtime JSON/JSONL, reports, and session results. Treating source files alone as truth is unsafe.
-2. Core behavior is concentrated in large files: `bot.py` 4453 lines, `engine/execution/binance_virtual.py` 2436 lines, `engine/ops/crypto_dashboard_state.py` 2649 lines, `engine/review/trade_logger.py` 1152 lines, `engine/execution/position_monitor.py` 1032 lines. This is the main maintainability risk.
+2. Core behavior is concentrated in large files: `bot.py` 4453 lines, `engine/execute/execution/binance_virtual.py` 2436 lines, `engine/infra/ops/crypto_dashboard_state.py` 2649 lines, `engine/learn/review/trade_logger.py` 1152 lines, `engine/execute/execution/position_monitor.py` 1032 lines. This is the main maintainability risk.
 3. Current runtime health is better than the old dashboard/healthcheck path suggests. `restart_bot.sh` uses a strict Python command regex and correctly identifies PID 63264; `cryptobot_healthcheck.py` can match unrelated Codex helper processes because it scans any `ps` line containing `bot.py` and `python`.
 4. Recent 2026-06-04 execution work shows the right engineering direction: multiple pre-existing broker/SSOT race and orphan-order issues were fixed with tests and safety review. The negative signal is that these critical issues were still concentrated in one adapter, so the adapter is carrying too many responsibilities.
-5. `engine/ai_native/action_executor.py` contains the `IMP-ADDON-SLWB` add-on post-call SL write-back guard and tests now pass. The latest session result found during this pass still describes that issue as a separate follow-up, so documentation/session evidence is behind current disk state.
+5. `engine/learn/ai_native/action_executor.py` contains the `IMP-ADDON-SLWB` add-on post-call SL write-back guard and tests now pass. The latest session result found during this pass still describes that issue as a separate follow-up, so documentation/session evidence is behind current disk state.
 6. Phase 3 promotion is correctly deferred. Count gates are met, but quality/causal evidence is not sufficient: paired-trade net-R is negative, TP/SL outcome attribution remains confounded, and post-reload Phase 3-R evidence is still partial.
 7. `data/**` is large and operationally central: 175M versus 2.9M for `engine/**`. Generated/runtime files, backups, logs, caches, and critical state coexist, so cleanup or repair must be evidence-preserving and targeted.
 

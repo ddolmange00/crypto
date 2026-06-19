@@ -41,7 +41,7 @@ A는 숫자(진실), B는 해석(회고). 분리해야 LLM이 죽어도(=project
 
 ## 3. 만들 컴포넌트 (얇게)
 
-- **C1 (정합성 수정, 우선):** `engine/review/daily_self_review.py`의 `reconstruct_positions(trades)`(≈line 180·615)에 `venue=resolve_active_venue()` 주입 → paper/testnet 혼합 제거. ⚠️ **codex_required(리뷰·학습데이터 경로)** — Codex+Quant 검증 후 적용.
+- **C1 (정합성 수정, 우선):** `engine/learn/review/daily_self_review.py`의 `reconstruct_positions(trades)`(≈line 180·615)에 `venue=resolve_active_venue()` 주입 → paper/testnet 혼합 제거. ⚠️ **codex_required(리뷰·학습데이터 경로)** — Codex+Quant 검증 후 적용.
 - **C2 (aggregator, read-only):** `scripts/daily_retro.py` — `generate_daily_report` + §2~§8 진단들을 호출해 `reports/daily_review/<date>_retro.{md,json}` 한 장으로 묶음. **새 분석 0**(기존 함수 호출만). 수동 실행부터 검증.
 - **C3 (스케줄러):** `bot.py` 데몬 `_daily_retro_loop` — `self_evolution_scheduler`의 멱등 패턴(디스크 KST last-run + 부등호 게이트 + fail-soft) 복제. `CRYPTO_DAILY_RETRO_ENABLED`/`_INTERVAL_SEC`. KST 리셋 후(예 ≥02:10) 전일자 1회.
 - **C4 (회고 레이어, 선택):** A 리포트 → Gemini(SCENARIO/리뷰 역할, 쿼터부활) 또는 aibrain LOOP가 내러티브 생성 → JOURNAL. LLM 실패 시 결정론 리포트만(폴백).

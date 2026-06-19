@@ -1,7 +1,7 @@
 # Session Result — reduce_only SELL ghost-short fail-closed (IMP-343)
 
 - 일자: 2026-06-04
-- 영역: `engine/execution/binance_virtual.py` (broker_adapter, codex_required)
+- 영역: `engine/execute/execution/binance_virtual.py` (broker_adapter, codex_required)
 - 분류: directed task — 2026-06-03 codex-safety accepted S1 수정
 - 상태: ✅ 완료 (도달가능 S0/S1=0, gate 통과)
 

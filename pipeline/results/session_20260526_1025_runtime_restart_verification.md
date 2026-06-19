@@ -73,7 +73,7 @@
      - Next action reported by script: `wait_for_or_create_testnet_position_before_collection`.
    - `rg -n "\\[ENTRY-FLOOR\\]|Bot started|Traceback|CRITICAL|ERROR|RuntimeError|execute_signal|진입|filled|FILLED|order" /tmp/cryptobot.out | tail -80`
      - Result: no fatal error markers found in this search; only `Bot started in binance_virtual mode, execute=True` matched.
-   - `python3 -c 'from engine.risk.kill_switch import get_kill_info, should_block_entry, should_block_exit, format_kill_status; ...'`
+   - `python3 -c 'from engine.risk.risk.kill_switch import get_kill_info, should_block_entry, should_block_exit, format_kill_status; ...'`
      - Result after escalation: `mode=all_block`, `should_block_entry=True`, `should_block_exit=True`, status `매매 전면 차단 (긴급정지)`.
    - `curl -sS -m 8 -w ... https://fapi.binance.com/fapi/v1/ping`
      - Result: HTTP 200, body `{}`, total time 0.112s.

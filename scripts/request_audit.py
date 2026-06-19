@@ -71,7 +71,7 @@ python3 scripts/verify_doc_locations.py
 grep -nB5 "_running\\.add" bot/cogs/*.py
 
 # Pitfall 9 (데이터 계약) — scan 결과에 price 누락 여부
-grep -nE "results\\.append\\(" engine/scanner.py | head -30
+grep -nE "results\\.append\\(" engine/observe/scanner.py | head -30
 grep -nE "price_at_signal|price_added|price_signal" utils/alpha_tracker.py engine/scan_pipeline.py
 
 # Pitfall 10 (as_completed timeout 부재)

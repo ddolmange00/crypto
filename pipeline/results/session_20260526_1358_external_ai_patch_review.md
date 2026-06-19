@@ -16,8 +16,8 @@
 - `pipeline/results/session_20260526_1358_external_ai_patch_review.md` (본 검수 결과 기록)
 
 3. Summary:
-- BE-R 자체(`engine/execution/breakeven_r.py`)는 fee-aware ON에서 LONG `entry+offset`, SHORT `entry-offset`으로 수익 방향 이동한다.
-- 그러나 runtime TP1 partial path(`engine/execution/position_monitor.py`)는 여전히 `position.stop_loss = position.entry_price`를 직접 대입한다. 같은 루프에서 BE-R이 먼저 보호 SL을 올려도 TP1이 정확 entry로 후퇴시킬 수 있다.
+- BE-R 자체(`engine/execute/execution/breakeven_r.py`)는 fee-aware ON에서 LONG `entry+offset`, SHORT `entry-offset`으로 수익 방향 이동한다.
+- 그러나 runtime TP1 partial path(`engine/execute/execution/position_monitor.py`)는 여전히 `position.stop_loss = position.entry_price`를 직접 대입한다. 같은 루프에서 BE-R이 먼저 보호 SL을 올려도 TP1이 정확 entry로 후퇴시킬 수 있다.
 - Simulator TP1 path는 `compute_be_offset_raw()`를 쓰지만 runtime TP1 path와 다르므로 "simulator/runtime 일관성 완료" 주장은 아직 성립하지 않는다.
 - TRAIL action은 `position.trail_atr_mult`를 저장하고 Chandelier consumer도 생겼지만, 실제 `bot.py`/`main.py` monitor call이 `atr_by_symbol`을 넘기지 않아 runtime Chandelier가 실행되지 않는다.
 - entry_params link는 실제 `links_loaded=1`까지 생성됐지만 `trade_id=cpv-edfd7c31d060`이 `trade_log.json` internal id와 매칭되지 않아 analytics에서 `linked_trade_id_not_found`로 떨어졌다. broker order id와 trade_log id namespace mismatch다.
@@ -26,10 +26,10 @@
 - Runtime PID 보고는 최신 상태와 다르다. session 13:27은 PID 56467이라고 적었지만 검수 시점 현재 살아있는 봇은 `SCREEN` 하위 `bot.py` PID 81849였다.
 
 4. Tests run and result:
-- `python3 -m py_compile engine/execution/breakeven_r.py engine/backtest/simulator.py engine/execution/position_monitor.py engine/execution/chandelier_stop.py engine/ai_native/action_executor.py engine/ai_native/entry_parameter_policy.py engine/execution/persona_classifier.py scripts/llm_entry_param_analytics.py bot.py` — PASS.
+- `python3 -m py_compile engine/execute/execution/breakeven_r.py engine/infra/backtest/simulator.py engine/execute/execution/position_monitor.py engine/execute/execution/chandelier_stop.py engine/learn/ai_native/action_executor.py engine/learn/ai_native/entry_parameter_policy.py engine/execute/execution/persona_classifier.py scripts/llm_entry_param_analytics.py bot.py` — PASS.
 - `python3 -m pytest tests/test_imp061_breakeven_r.py tests/test_imp119_to_123_p0_patch.py tests/test_position_monitor.py tests/test_imp203_action_executor.py tests/test_chandelier_stop.py tests/test_imp088_pyramiding.py -q` — PASS (157 tests).
 - `python3 -m pytest tests/ -q --disable-warnings` — PASS (exit code 0).
-- `python3 scripts/safety_invariant_check.py --paths bot.py engine/ai_native/action_executor.py engine/ai_native/entry_parameter_policy.py engine/backtest/simulator.py engine/execution/breakeven_r.py engine/execution/chandelier_stop.py engine/execution/persona_classifier.py engine/execution/position_monitor.py scripts/llm_entry_param_analytics.py` — PASS.
+- `python3 scripts/safety_invariant_check.py --paths bot.py engine/learn/ai_native/action_executor.py engine/learn/ai_native/entry_parameter_policy.py engine/infra/backtest/simulator.py engine/execute/execution/breakeven_r.py engine/execute/execution/chandelier_stop.py engine/execute/execution/persona_classifier.py engine/execute/execution/position_monitor.py scripts/llm_entry_param_analytics.py` — PASS.
 - `python3 scripts/prompt_drift_audit.py` — PASS.
 - `python3 scripts/crypto_ledger_audit.py --json` — PASS: total_trades=132, open_positions=1, position_state_records=1, broker_position_records=1, all issue counts=0.
 - `python3 scripts/llm_entry_param_analytics.py --json --max-rows 5` — PASS execution; report showed `links_loaded=1`, `matched_closed=1`, `matched_open=2`, `unmatched=757`, and one linked row had `linked_trade_id_not_found`.

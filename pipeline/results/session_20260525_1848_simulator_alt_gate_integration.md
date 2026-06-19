@@ -6,21 +6,21 @@ Implement Phase 4-A so backtest threshold results apply the same `alt_gate` entr
 2. Files inspected:
 - `pipeline/improvements/PHASE_STATUS.md`
 - `pipeline/improvements/REGISTRY.md`
-- `engine/signal/alt_gate.py`
+- `engine/decide/signal/alt_gate.py`
 - `bot.py`
-- `engine/backtest/simulator.py`
-- `engine/backtest/report.py`
+- `engine/infra/backtest/simulator.py`
+- `engine/infra/backtest/report.py`
 - `backtest.py`
-- `engine/scanner/market_data.py`
-- `engine/backtest/data_loader.py`
+- `engine/observe/scanner/market_data.py`
+- `engine/infra/backtest/data_loader.py`
 - `tests/test_alt_gate.py`
 - `tests/test_phase_2d_small_alt_hard_gate.py`
 - `tests/test_auxiliary_booster.py`
 - `tests/test_engine_presets.py`
 
 3. Files changed:
-- `engine/backtest/simulator.py`
-- `engine/backtest/report.py`
+- `engine/infra/backtest/simulator.py`
+- `engine/infra/backtest/report.py`
 - `backtest.py`
 - `bot.py`
 - `tests/test_backtest_alt_gate_integration.py`
@@ -41,11 +41,11 @@ Implement Phase 4-A so backtest threshold results apply the same `alt_gate` entr
 - Cleared stale `IMP-115` prerequisite wording from Phase 6 backlog entries after implementation evidence existed.
 
 5. Tests run:
-- `python3 -m py_compile engine/backtest/simulator.py engine/backtest/report.py backtest.py bot.py tests/test_backtest_alt_gate_integration.py`
+- `python3 -m py_compile engine/infra/backtest/simulator.py engine/infra/backtest/report.py backtest.py bot.py tests/test_backtest_alt_gate_integration.py`
 - `python3 -m pytest tests/test_backtest_alt_gate_integration.py -q`
 - `python3 -m pytest tests/test_alt_gate.py tests/test_phase_2d_small_alt_hard_gate.py tests/test_engine_presets.py tests/test_auxiliary_booster.py tests/test_backtest_alt_gate_integration.py -q`
 - `python3 -m pytest tests/test_alt_gate.py tests/test_phase_2d_small_alt_hard_gate.py tests/test_engine_presets.py tests/test_auxiliary_booster.py tests/test_backtest_alt_gate_integration.py --collect-only -q`
-- `python3 scripts/safety_invariant_check.py --paths engine/backtest/simulator.py engine/backtest/report.py backtest.py bot.py tests/test_backtest_alt_gate_integration.py`
+- `python3 scripts/safety_invariant_check.py --paths engine/infra/backtest/simulator.py engine/infra/backtest/report.py backtest.py bot.py tests/test_backtest_alt_gate_integration.py`
 - `python3 scripts/prompt_drift_audit.py`
 - `python3 backtest.py --help`
 
@@ -67,7 +67,7 @@ Implement Phase 4-A so backtest threshold results apply the same `alt_gate` entr
 - BTC reference snapshot alignment uses `timestamp <= current symbol timestamp`, preserving zero-lookahead behavior.
 
 8. Checks before next task:
-- If continuing Phase 4, inspect `scripts/nightly_backtest.py`, `engine/backtest/backtest_queue.py`, `engine/policy/shadow_runner.py`, duplicate-order guard tests, and any historical OI/LSR loader before implementation.
+- If continuing Phase 4, inspect `scripts/nightly_backtest.py`, `engine/infra/backtest/backtest_queue.py`, `engine/infra/policy/shadow_runner.py`, duplicate-order guard tests, and any historical OI/LSR loader before implementation.
 - If returning to the active Phase 3 evidence task, run `python3 scripts/ai_native_shadow_readiness.py --json` and inspect `data/ai_native_actions.jsonl` plus `data/trade_log.json`.
 
 9. Phase impact:

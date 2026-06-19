@@ -5,7 +5,7 @@ For each trade in a daily retro pack (scripts/daily_retro_pack.py output), fetch
 the candles spanning entry->exit (mainnet PUBLIC klines GET, read-only/allowed)
 and render a mplfinance candlestick PNG annotated with:
   - entry / stop-loss / take-profit lines (so "why these levels" is visible)
-  - support/resistance from engine.analysis.key_levels (recomputed as-of entry,
+  - support/resistance from engine.observe.analysis.key_levels (recomputed as-of entry,
     no lookahead)
   - entry & exit time markers
 
@@ -33,8 +33,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine.scanner.binance_live_client import BinanceLiveClient, _INTERVAL_MINUTES  # noqa: E402
-from engine.analysis.key_levels import analyze_key_levels  # noqa: E402
+from engine.observe.scanner.binance_live_client import BinanceLiveClient, _INTERVAL_MINUTES  # noqa: E402
+from engine.observe.analysis.key_levels import analyze_key_levels  # noqa: E402
 
 KST = timezone(timedelta(hours=9))
 

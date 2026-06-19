@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.risk.kelly_sizing import (
+from engine.risk.risk.kelly_sizing import (
     compute_kelly_size,
     is_kelly_enabled,
     kelly_fraction,

@@ -7,10 +7,10 @@
 
 ### IMP-246 잔여 — WS 이벤트형 2종 fast_path 배선 ✅ gate CLEAN
 
-**목표**: REGISTRY IMP-246 "남음" 항목 — Tier1FundingCliff(`evaluate(MarkPriceEvent)`)·Tier1LiquidationReentry(`on_event(LiquidationEvent)` + `poll`) 를 `engine/ws/fast_path_runner.py` WS 경로에 배선. 신호 엔진/Tier1Dispatcher 는 이미 구현·테스트 완료 상태였고, **WS 인입 경로(파싱 + 라우팅 + poll loop)만 부재**였음.
+**목표**: REGISTRY IMP-246 "남음" 항목 — Tier1FundingCliff(`evaluate(MarkPriceEvent)`)·Tier1LiquidationReentry(`on_event(LiquidationEvent)` + `poll`) 를 `engine/infra/ws/fast_path_runner.py` WS 경로에 배선. 신호 엔진/Tier1Dispatcher 는 이미 구현·테스트 완료 상태였고, **WS 인입 경로(파싱 + 라우팅 + poll loop)만 부재**였음.
 
 **변경 파일**:
-- `engine/ws/fast_path_runner.py` (구현)
+- `engine/infra/ws/fast_path_runner.py` (구현)
 - `tests/test_imp_a1_fast_path_runner.py` (테스트 +15건)
 
 **배선 내용**:

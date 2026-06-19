@@ -69,7 +69,7 @@ engine: TRAILING_SL = **Day15m 18(최다)**·Breakdown6. TIME_STOP = Breakdown19
 ## 5. ★ 구현 (observe-first, 2026-06-09) — /goal 실행
 **귀속 확정**: Day15m swing TRAILING_SL_HIT 18건 중 **14건이 TP1 전 = `pre_tp_profit_trail`**(실현 +0.33% = SL 이익구간 ratchet = breakeven_r 아님). 나머지 4건 = TP1 후 chandelier.
 
-**신규 `engine/execution/pre_tp_trail_defer.py`** (순수, observe default):
+**신규 `engine/execute/execution/pre_tp_trail_defer.py`** (순수, observe default):
 - adaptive_time_stop RUNNER 판정 이식: `would_defer = trend_aligned ∧ favorable_r≥proof(0.5) ∧ giveback(peak−fav)≤cap(0.5)`. 추세 살아있으면 트레일 tighten '보류' 권고. exhaustion(giveback 큼)/미정렬/미입증/peak미상/NaN → 보류 안 함(트레일 정상).
 - `position_monitor` pre_tp_profit_trail 호출부에 observe 배선: 트레일 ratchet 직후 `PRE_TP_TRAIL_DEFER_OBSERVE`(executed=False, details={would_defer,giveback_r,favorable_r,trend_aligned}) 기록. **행동 무변경**(트레일 이미 실행). enforce(미배선)=cohort+Codex 후.
 

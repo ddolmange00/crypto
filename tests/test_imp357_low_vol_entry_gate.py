@@ -7,15 +7,15 @@ helper 결정 로직 + executor 배선(observe no-op / enforce block·size_down 
 import pytest
 
 from config.settings import Settings
-from engine.execution import low_vol_entry_gate as gate
-from engine.execution.low_vol_entry_gate import (
+from engine.execute.execution import low_vol_entry_gate as gate
+from engine.execute.execution.low_vol_entry_gate import (
     EntrySufficiencyVerdict,
     evaluate_entry_sufficiency,
 )
-from engine.execution.executor import Executor
-from engine.execution.paper_broker import PaperBroker
-from engine.risk.risk_engine import RiskContext, RiskEngine
-from engine.signal.trend_pullback import TradeSignal
+from engine.execute.execution.executor import Executor
+from engine.execute.execution.paper_broker import PaperBroker
+from engine.risk.risk.risk_engine import RiskContext, RiskEngine
+from engine.decide.signal.trend_pullback import TradeSignal
 
 
 # ────────────────────────── helper 단위 테스트 ──────────────────────────

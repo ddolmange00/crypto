@@ -1,10 +1,10 @@
 {
   "작업목표": "크리티컬 버그 5건 수정 (C-03, IR-P0-2, IR-P0-3, H-01, H-05)",
   "변경파일": [
-    "engine/execution/binance_virtual.py"
+    "engine/execute/execution/binance_virtual.py"
   ],
   "핵심변경요약": "브리프 5건 중 실제 버그가 존재한 항목은 IR-P0-3 1건이었으며, 나머지 4건은 현재 코드에 이미 수정 완료 상태임.\n\n[C-03] ADX None guard — 5개 파일 전체 실제 코드 확인 결과, 모두 'if adx_v is None: return None' 또는 'if adx_v is None or adx_v.adx < N: return None' 패턴이 이미 적용되어 있음. 브리프 기술과 달리 현재 코드에 버그 없음.\n\n[IR-P0-2] confluence.py SHORT 차단 버그 — confluence.py에 이미 block_long/block_short 필드가 분리 구현되어 있고(line 35-37), 5개 시그널 엔진 모두 analysis.block_long / analysis.block_short를 직접 참조함. 버그 없음.\n\n[IR-P0-3] binance_virtual.py SHORT PositionSide 미설정 — _apply_local_position_update의 SELL 신규 진입 분기(line 410-421)에는 이미 PositionSide.SHORT가 명시됨. 그러나 _preflight_rejection에 one-way mode 대비 반대 방향 포지션 차단 로직이 누락되어 있었음. 신규 진입 요청 시 같은 심볼에 반대 방향 포지션이 이미 있으면 명시적으로 REJECTED하도록 추가.\n\n[H-01] paper_broker.py docstring — 현재 클래스 docstring이 이미 '양방향(롱·숏) 페이퍼 브로커 — JSONL 주문 로그 기록'으로 정확하게 기술되어 있음. 'Long-only paper broker' 문구는 코드에 없음. 수정 불필요.\n\n[H-05] executor.py Grade C 차단 미로깅 — executor.py line 43-58에 이미 grade_decision.allow_entry == False 시 journal.append_event('signal_blocked', {...}) 호출이 구현되어 있음. 버그 없음.",
-  "테스트결과": "python3 -m pytest tests/ -q → 370 passed in 6.73s (신규 회귀 0건)\npython3 -c 'from engine.analysis.confluence import analyze_snapshot; print(\"OK\")' → OK\npython3 -c 'from engine.signal.fibonacci_pullback_signal import FibonacciPullbackSignalEngine; print(\"OK\")' → OK\npython3 -c 'from engine.execution.binance_virtual import BinanceFuturesVirtualBroker; print(\"OK\")' → OK",
+  "테스트결과": "python3 -m pytest tests/ -q → 370 passed in 6.73s (신규 회귀 0건)\npython3 -c 'from engine.observe.analysis.confluence import analyze_snapshot; print(\"OK\")' → OK\npython3 -c 'from engine.decide.signal.fibonacci_pullback_signal import FibonacciPullbackSignalEngine; print(\"OK\")' → OK\npython3 -c 'from engine.execute.execution.binance_virtual import BinanceFuturesVirtualBroker; print(\"OK\")' → OK",
   "D항목": [
     "브리프에 기술된 5건 버그 중 4건(C-03, IR-P0-2, H-01, H-05)은 현재 코드에 이미 수정 완료 상태입니다. 이전 세션에서 별도 수정된 것인지, 브리프가 구버전 코드 기준으로 작성된 것인지 확인이 필요합니다. 총괄 책임자 판단 요청.",
     "IR-P0-3에서 one-way mode 반대 방향 차단을 _preflight_rejection에 추가했습니다. 다만 risk_engine.py의 correlation risk 로직(line 88-101)은 '같은 방향 동시 포지션 수 제한'이며 반대 방향 차단과 다른 개념입니다. risk_engine에도 동일한 반대 방향 차단 규칙을 추가할지 여부는 총괄 책임자 결정 필요.",

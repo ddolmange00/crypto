@@ -7,7 +7,7 @@
 
 ## 1. 진단 (0-D 실측)
 - 데이터 파이프라인은 **정상**: `data/crypto_dashboard.json` 10초 재생성(generated_at 전진), V3(9101 `dashboard.app`) `/api/crypto` passthrough 실시간 반영. V2(9000)도 동일 값.
-- **근본원인**: `engine/review/position_reconstructor.reconstruct_positions` 가 미청산(opener.pair_id=None)을 통째로 skip([:156] `continue`) — 학습/net-R 엔 올바름(P&L 미확정). 그러나 **TP1 부분익절로 이미 챙긴 실현분이 누락**.
+- **근본원인**: `engine/learn/review/position_reconstructor.reconstruct_positions` 가 미청산(opener.pair_id=None)을 통째로 skip([:156] `continue`) — 학습/net-R 엔 올바름(P&L 미확정). 그러나 **TP1 부분익절로 이미 챙긴 실현분이 누락**.
 - 실데이터: ETHUSDT SHORT(entry 1698.12, qty 1.277) 15:23 TP1 부분익절 0.421 @ 1642.53 = **+22.86 USDT 실현**, 그러나 포지션 오픈 → 누적 수익실현 5.8462 에 미반영(cash 5028 이 방증). 완전청산돼야만 반영되던 구조.
 
 ## 2. 수정 (주인님 선택 = 헤드라인 포함)

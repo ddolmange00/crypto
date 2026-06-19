@@ -6,8 +6,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from engine.scanner.market_data import Candle, MarketSnapshot
-from engine.signal.multi_tf.scalp_3m_signal import Scalp3mSignalEngine
+from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from engine.decide.signal.multi_tf.scalp_3m_signal import Scalp3mSignalEngine
 
 
 _NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -91,7 +91,7 @@ def test_bb_lower_touch_rsi_oversold_long():
     candles = _build_bb_lower_touch_series()
     snap = _snapshot(candles)
     engine = Scalp3mSignalEngine()
-    with patch("engine.signal.multi_tf.scalp_3m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.scalp_3m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=55)):
         sig = engine.evaluate(snap)
     assert sig is not None, "BB lower touch + RSI < 35 should fire long"
@@ -102,7 +102,7 @@ def test_bb_lower_touch_rsi_oversold_long():
     # IMP-329: 3m rsi_room 강도 emit → setup_quality 가 generic 15m RSI 대신 사용 →
     # cond_sat 측정봉 정합 통과(3m 극단신호인데 15m 중립이라 0.49 오차단되던 문제 해소).
     assert sig.setup_conditions and "rsi_room" in sig.setup_conditions
-    from engine.execution.setup_quality_gate import condition_satisfaction, cond_min
+    from engine.execute.execution.setup_quality_gate import condition_satisfaction, cond_min
     assert condition_satisfaction(sig, snap) >= cond_min()
 
 
@@ -110,7 +110,7 @@ def test_bb_upper_touch_rsi_overbought_short():
     candles = _build_bb_upper_touch_series()
     snap = _snapshot(candles)
     engine = Scalp3mSignalEngine()
-    with patch("engine.signal.multi_tf.scalp_3m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.scalp_3m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=55, verdict="ALLOW_SHORT")):
         sig = engine.evaluate(snap)
     assert sig is not None
@@ -125,7 +125,7 @@ def test_band_touch_without_rsi_extreme_rejected():
     snap = _snapshot(candles)
     # Force RSI above ceiling by passing a tight rsi_low to the engine.
     engine = Scalp3mSignalEngine(rsi_low=1.0)  # impossible RSI floor
-    with patch("engine.signal.multi_tf.scalp_3m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.scalp_3m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=55)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -135,7 +135,7 @@ def test_atr_sl_calculation_long():
     candles = _build_bb_lower_touch_series()
     snap = _snapshot(candles)
     engine = Scalp3mSignalEngine(rr_target=1.5)
-    with patch("engine.signal.multi_tf.scalp_3m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.scalp_3m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=55)):
         sig = engine.evaluate(snap)
     assert sig is not None
@@ -149,7 +149,7 @@ def test_block_long_vetos_long_signal():
     candles = _build_bb_lower_touch_series()
     snap = _snapshot(candles)
     engine = Scalp3mSignalEngine()
-    with patch("engine.signal.multi_tf.scalp_3m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.scalp_3m_signal.analyze_snapshot",
                return_value=_mock_analysis(block_long=True)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -162,7 +162,7 @@ def test_flat_series_no_signal():
         candles.append(_candle(ts, 100.0, 100.3, 99.7, 100.0, 1000.0))
     snap = _snapshot(candles)
     engine = Scalp3mSignalEngine()
-    with patch("engine.signal.multi_tf.scalp_3m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.scalp_3m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=55)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -173,7 +173,7 @@ def test_env_flag_disables(monkeypatch):
     monkeypatch.setenv("CRYPTO_SCALP_3M_ENABLED", "0")
     snap = _snapshot(candles)
     engine = Scalp3mSignalEngine()
-    with patch("engine.signal.multi_tf.scalp_3m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.scalp_3m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=55)):
         sig = engine.evaluate(snap)
     assert sig is None

@@ -16,16 +16,16 @@
   'qty<initial & tp1_hit=False' 가 **정상 상태** → false-positive 시 실제 TP1 skip 역버그.
 
 ## 2. 수정 (원자 영속 — Codex 권고 "broker 저장 前 flag 세팅"의 가장 tight 버전)
-- `engine/execution/base.py` — OrderRequest(frozen) 에 `partial_tp1: bool=False`(lifecycle 마커) +
+- `engine/execute/execution/base.py` — OrderRequest(frozen) 에 `partial_tp1: bool=False`(lifecycle 마커) +
   `be_stop_loss: Optional[float]=None`(BE 타깃) 추가. default 로 전 호출부 무영향.
 - `config/settings.py` — `tp1_atomic_persist_enabled: bool=True` + env `CRYPTO_TP1_ATOMIC_PERSIST_ENABLED`.
-- `engine/execution/position_monitor.py` — `_close_partial(..., mark_partial_tp1, be_stop_loss)`.
+- `engine/execute/execution/position_monitor.py` — `_close_partial(..., mark_partial_tp1, be_stop_loss)`.
   TP1 호출부만 `mark_partial_tp1=True`. BE 를 partial **前** `ratchet_breakeven_stop`(qty-독립)로
   계산(**값만·미적용** = 체결실패 시 SL 조기 타이트닝 차단)해 동봉. 체결 성공 후 monitor 가
   set_stop_loss 로 재적용(idempotent; OFF 경로 primary).
-- `engine/execution/paper_broker.py` — `_fill_locked` reduce 후(lock 안·save 前) 마커 True+flag ON 시
+- `engine/execute/execution/paper_broker.py` — `_fill_locked` reduce 후(lock 안·save 前) 마커 True+flag ON 시
   `tp1_hit/partial_tp1_done` + `set_stop_loss(be_stop_loss)`(no-retreat) 세팅.
-- `engine/execution/binance_virtual.py` — `_apply_local_position_update_locked` 양 reduce_only 분기
+- `engine/execute/execution/binance_virtual.py` — `_apply_local_position_update_locked` 양 reduce_only 분기
   (숏청산 BUY / 롱청산 SELL)에 동일 적용. **+ `_save_lock`(Lock) 추가**, `_save_positions_to_disk`
   전체(snapshot+write+replace) 직렬화(S1-B).
 

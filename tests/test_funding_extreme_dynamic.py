@@ -1,7 +1,7 @@
 """AB-0027 / IMP-377 D2 — funding_extreme 동적 임계 테스트."""
 from __future__ import annotations
 
-from engine.signal.threshold_resolver import (
+from engine.decide.signal.threshold_resolver import (
     resolve, funding_extreme_dynamic_enabled,
 )
 

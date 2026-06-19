@@ -18,7 +18,7 @@
 |---|---|---|---|
 | 1 | Binance USD-M Futures WebSocket API — 실시간 주문/연결 구조 | ✅ | `binance_ws_client.py` (Step 18) — markPrice + aggTrade + 자동 재연결 |
 | 2 | Binance Open Interest API — OI 수집용 | ✅ | `binance_live_client.py` 내 OI 수집 |
-| 3 | Binance Futures Demo Trading 가이드 — 모의투자/testnet | ✅ | `engine/execution/binance_virtual.py` |
+| 3 | Binance Futures Demo Trading 가이드 — 모의투자/testnet | ✅ | `engine/execute/execution/binance_virtual.py` |
 | 4 | Binance API 메인 문서 — API 키/거래 연결 개요 | ✅ | `binance_virtual.py`, `.env`로 키 관리 |
 | 5 | Binance Futures Change Log — API 변경 추적 | 📚 | 운영 시 수동 점검 |
 | 6 | Binance Futures WebSocket 업그레이드 공지 | ✅ | `binance_ws_client.py` (Step 18) |
@@ -40,7 +40,7 @@
 
 | # | 자료 | 상태 | 매핑 |
 |---|---|---|---|
-| 15 | vectorbt 공식 문서 — 대량 시그널 테스트 | 📚 | 자체 `engine/backtest/` 사용. 파라미터 sweep 필요 시 도입 후보 |
+| 15 | vectorbt 공식 문서 — 대량 시그널 테스트 | 📚 | 자체 `engine/infra/backtest/` 사용. 파라미터 sweep 필요 시 도입 후보 |
 | 16 | vectorbt GitHub — 병렬 백테스트 | 📚 | 위와 동일 |
 | 17 | vectorbt fundamentals — 벡터화 백테스트 | 📚 | 위와 동일 |
 | 18 | Freqtrade 공식 문서 — 코인봇 구조 | 📚 | 자체 구조 사용. 텔레그램 제어/로깅 참고 가능 |
@@ -132,7 +132,7 @@
 |---|---|---|---|
 | 69 | Development of Crypto Bot Report (dry-run, Telegram) | ✅ | paper/binance_virtual + `bot.py` Telegram |
 | 70 | Trading Bot Based on Smart Price Action | ✅ | `reversal_candle.py` 확장 (해머/도지/엔걸핑/스타/핀바/인사이드바) Step 19b |
-| 71 | Adaptive Trading Strategies for Crypto | ✅ | `engine/analysis/regime.py` (Step 11) |
+| 71 | Adaptive Trading Strategies for Crypto | ✅ | `engine/observe/analysis/regime.py` (Step 11) |
 | 72 | Freqtrade Strategies Repository | 📚 | 전략 샘플 |
 | 73 | Backtrader Guide | 📚 | — |
 | 74 | CryptoDataDownload + Backtrader | 📚 | — |

@@ -2,7 +2,7 @@
 
 Combines two free data sources:
 
-* yfinance via :class:`engine.scanner.us_market_client.USMarketClient`
+* yfinance via :class:`engine.observe.scanner.us_market_client.USMarketClient`
   for SPX / NDX / VIX / DXY / 10Y intraday levels and % changes.
 * FRED public REST API for daily macro series (DGS10) used to confirm
   multi-day yield pressure that cannot be derived from a single
@@ -42,7 +42,7 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Dict, Mapping, Optional, Tuple
 
-from engine.scanner.us_market_client import USMarketClient
+from engine.observe.scanner.us_market_client import USMarketClient
 
 
 _FRED_BASE = "https://api.fred.stlouisfed.org/series/observations"
@@ -255,7 +255,7 @@ def compute_macro_bias(
     try:
         # 싱글톤 사용(Codex S2): 매번 새 client 면 negative 캐시가 호출 간 미유지 →
         # 네트워크 실패 시 재fetch·로그 스팸. bot.py 신호경로와 동일 싱글톤으로 캐시 공유.
-        from engine.scanner.deribit_skew_client import get_default_client
+        from engine.observe.scanner.deribit_skew_client import get_default_client
         _skew = get_default_client().get_skew("BTC")
         if _skew is not None:
             options_skew_btc = _skew.skew_25d

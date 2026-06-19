@@ -6,8 +6,8 @@ Implement Phase 2C-B so BTC has an explicit fast stop-loss tightening policy for
 
 ## Changed files
 
-- `engine/execution/btc_fast_sl.py`: new BTC-only fast SL policy module.
-- `engine/execution/position_monitor.py`: added a pre-SL-check hook that applies BTC fast SL without submitting orders.
+- `engine/execute/execution/btc_fast_sl.py`: new BTC-only fast SL policy module.
+- `engine/execute/execution/position_monitor.py`: added a pre-SL-check hook that applies BTC fast SL without submitting orders.
 - `tests/test_btc_fast_sl.py`: new unit tests for disabled default, long/short tightening, non-BTC ignore, and no-widen behavior.
 - `tests/test_position_monitor.py`: added integration coverage for BTC fast SL inside `PositionMonitor`.
 - `.env`: added default-off BTC fast SL operating comments and example toggle lines.
@@ -29,7 +29,7 @@ Phase 2C-B is complete. BTC now has a default-off fast SL policy:
 
 ## Tests run and result
 
-- `python3 -m py_compile engine/policy/tier_policy_resolver.py engine/ai_native/action_executor.py engine/execution/btc_fast_sl.py engine/execution/position_monitor.py` — PASS.
+- `python3 -m py_compile engine/infra/policy/tier_policy_resolver.py engine/learn/ai_native/action_executor.py engine/execute/execution/btc_fast_sl.py engine/execute/execution/position_monitor.py` — PASS.
 - `python3 -m pytest tests/test_tier_policy_resolver.py tests/test_imp203_action_executor.py tests/test_btc_fast_sl.py tests/test_position_monitor.py tests/test_executor_exit_integration.py -q` — 76 PASS.
 
 ## Remaining concerns

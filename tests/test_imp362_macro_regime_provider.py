@@ -13,8 +13,8 @@ import pytest
 
 import engine.macro_bias as macro_bias
 import engine.macro_regime_provider as provider
-from engine.signal.regime_preset_selector import RegimePresetSelector
-from engine.scanner.market_data import _resolve_market_regime
+from engine.decide.signal.regime_preset_selector import RegimePresetSelector
+from engine.observe.scanner.market_data import _resolve_market_regime
 
 
 @pytest.fixture(autouse=True)

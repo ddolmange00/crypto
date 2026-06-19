@@ -17,7 +17,7 @@
 - 옵션 IV (Deribit, 이미 연결됨)
 - 뉴스 헤드라인 N건 (NewsAPI/CryptoPanic)
 
-## 출력 (engine.ai_native.schemas.MarketContext)
+## 출력 (engine.learn.ai_native.schemas.MarketContext)
 
 ```python
 MarketContext(
@@ -36,7 +36,7 @@ MarketContext(
 
 ## 구현 순서
 
-1. `engine/ai_native/scenario_analyzer.py` 신규
+1. `engine/learn/ai_native/scenario_analyzer.py` 신규
 2. 정량 수치 수집기 (기존 macro_bias / deribit_skew / liquidation heatmap 재사용)
 3. LLM 프롬프트 템플릿 (JSON 응답 강제)
 4. 비동기 worker (threading + 5~15분 sleep)
@@ -57,9 +57,9 @@ MarketContext(
 
 ### 신규 파일
 
-- `engine/ai_native/llm_client.py` — Ollama HTTP 호출 라우터. `ModelRole` enum(SCENARIO/REALTIME_A/REALTIME_B/UNIVERSE/NIGHTLY) + `generate_json(role, prompt, required_keys)` + L1~L3 안전망(schema/timeout/fallback). Ollama `format=json` 옵션 활용. role별 env override 가능 (`CRYPTO_AINC_MODEL_*`).
-- `engine/ai_native/quant_collector.py` — `collect_inputs(snapshots, macro, session)` — MarketSnapshot iterable + macro_bias dict 받아서 LLM 입력 표준 dict 출력. BTC/major_alt 분류 + ATR%/vol_z 산출.
-- `engine/ai_native/scenario_analyzer.py` — `MarketScenarioAnalyzer` 클래스. TTL 캐시(default 10분) + min refresh interval(60초) + 스레드 안전(refresh_lock 비차단). LLM 실패 시 직전 캐시 → baseline fallback.
+- `engine/learn/ai_native/llm_client.py` — Ollama HTTP 호출 라우터. `ModelRole` enum(SCENARIO/REALTIME_A/REALTIME_B/UNIVERSE/NIGHTLY) + `generate_json(role, prompt, required_keys)` + L1~L3 안전망(schema/timeout/fallback). Ollama `format=json` 옵션 활용. role별 env override 가능 (`CRYPTO_AINC_MODEL_*`).
+- `engine/learn/ai_native/quant_collector.py` — `collect_inputs(snapshots, macro, session)` — MarketSnapshot iterable + macro_bias dict 받아서 LLM 입력 표준 dict 출력. BTC/major_alt 분류 + ATR%/vol_z 산출.
+- `engine/learn/ai_native/scenario_analyzer.py` — `MarketScenarioAnalyzer` 클래스. TTL 캐시(default 10분) + min refresh interval(60초) + 스레드 안전(refresh_lock 비차단). LLM 실패 시 직전 캐시 → baseline fallback.
 
 ### 환경변수
 

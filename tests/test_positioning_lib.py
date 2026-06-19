@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import math
 
-from engine.analysis.positioning import (
+from engine.observe.analysis.positioning import (
     FlowQuadrant,
     classify_taker_flow,
     compute_divergence,

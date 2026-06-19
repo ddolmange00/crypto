@@ -10,11 +10,11 @@
 - `pipeline/improvements/PHASE_GATE_CHECKLISTS.md`
 - `pipeline/results/session_20260525_1201_phase_3a_signal_score_hook.md`
 - `bot.py`
-- `engine/ai_native/signal_score_cache.py`
-- `engine/ai_native/orchestrator.py`
-- `engine/ai_native/event_collector.py`
-- `engine/ai_native/action_executor.py`
-- `engine/ai_native/llm_reviewer.py`
+- `engine/learn/ai_native/signal_score_cache.py`
+- `engine/learn/ai_native/orchestrator.py`
+- `engine/learn/ai_native/event_collector.py`
+- `engine/learn/ai_native/action_executor.py`
+- `engine/learn/ai_native/llm_reviewer.py`
 - `scripts/llm_action_ledger.py`
 - `tests/test_llm_action_ledger.py`
 - `data/ai_native_actions.jsonl`
@@ -37,15 +37,15 @@
 - Documentation Curator pass added a Phase 3 paper-shadow checklist and updated stale Phase 3-A next-task wording in active Phase docs.
 
 5. Tests run:
-- `python3 -m py_compile bot.py engine/ai_native/signal_score_cache.py engine/ai_native/__init__.py engine/ai_native/orchestrator.py engine/ai_native/event_collector.py engine/ai_native/schemas.py tests/test_phase_3a_signal_score_cache.py tests/test_imp208_orchestrator.py` — PASS
+- `python3 -m py_compile bot.py engine/learn/ai_native/signal_score_cache.py engine/learn/ai_native/__init__.py engine/learn/ai_native/orchestrator.py engine/learn/ai_native/event_collector.py engine/learn/ai_native/schemas.py tests/test_phase_3a_signal_score_cache.py tests/test_imp208_orchestrator.py` — PASS
 - `python3 -m pytest tests/test_phase_3a_signal_score_cache.py tests/test_imp208_orchestrator.py tests/test_imp208_snapshot_builders.py tests/test_imp203_trigger_scorer.py tests/test_imp203_llm_reviewer.py tests/test_imp203_action_executor.py tests/test_llm_executor_integration.py tests/test_llm_exit_sanity_integration.py tests/test_llm_async_check.py -q` — PASS, reached `[100%]`
-- `python3 scripts/safety_invariant_check.py --paths bot.py engine/ai_native/signal_score_cache.py engine/ai_native/__init__.py engine/ai_native/orchestrator.py engine/ai_native/event_collector.py engine/ai_native/schemas.py tests/test_phase_3a_signal_score_cache.py tests/test_imp208_orchestrator.py tests/test_imp203_trigger_scorer.py tests/test_imp203_llm_reviewer.py tests/test_imp203_action_executor.py tests/test_llm_executor_integration.py tests/test_llm_exit_sanity_integration.py tests/test_llm_async_check.py` — PASS
+- `python3 scripts/safety_invariant_check.py --paths bot.py engine/learn/ai_native/signal_score_cache.py engine/learn/ai_native/__init__.py engine/learn/ai_native/orchestrator.py engine/learn/ai_native/event_collector.py engine/learn/ai_native/schemas.py tests/test_phase_3a_signal_score_cache.py tests/test_imp208_orchestrator.py tests/test_imp203_trigger_scorer.py tests/test_imp203_llm_reviewer.py tests/test_imp203_action_executor.py tests/test_llm_executor_integration.py tests/test_llm_exit_sanity_integration.py tests/test_llm_async_check.py` — PASS
 - `python3 scripts/llm_action_ledger.py --path data/ai_native_actions.jsonl --json` — PASS; 46 records, 8 dry-run, 38 non-dry-run, no schema issues
 - `python3 scripts/llm_action_ledger.py --path data/ai_native_actions.jsonl --strict` — PASS; no validation issues
 - `python3 -m py_compile scripts/llm_action_ledger.py tests/test_llm_action_ledger.py` — PASS
 - `python3 -m pytest tests/test_llm_action_ledger.py tests/test_imp203_action_executor.py tests/test_phase_3a_signal_score_cache.py tests/test_imp208_orchestrator.py -q` — PASS, reached `[100%]`
 - `python3 scripts/llm_action_ledger.py --path data/ai_native_actions.jsonl --paper-shadow --min-dry-run-records 30 --max-dry-run-age-hours 24 --json` — PASS command execution; validation output reports `paper_shadow_min_records_not_met` because only 8 dry-run records exist
-- `python3 scripts/safety_invariant_check.py --paths scripts/llm_action_ledger.py tests/test_llm_action_ledger.py engine/ai_native/action_executor.py engine/ai_native/orchestrator.py bot.py` — PASS
+- `python3 scripts/safety_invariant_check.py --paths scripts/llm_action_ledger.py tests/test_llm_action_ledger.py engine/learn/ai_native/action_executor.py engine/learn/ai_native/orchestrator.py bot.py` — PASS
 
 6. Exact test results:
 - Phase 3-A regression command exited 0 and reached 100%.

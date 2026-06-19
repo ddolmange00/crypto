@@ -6,8 +6,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from engine.scanner.market_data import Candle, MarketSnapshot
-from engine.signal.long_short_ratio_signal import LongShortRatioExtremeEngine
+from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from engine.decide.signal.long_short_ratio_signal import LongShortRatioExtremeEngine
 
 _NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
 _BASE = 65_000.0
@@ -98,11 +98,11 @@ class TestLongShortRatioExtremeEngine:
 
         with (
             patch(
-                "engine.signal.long_short_ratio_signal.analyze_snapshot",
+                "engine.decide.signal.long_short_ratio_signal.analyze_snapshot",
                 return_value=_mock_analysis(block_short=False),
             ),
             patch(
-                "engine.signal.long_short_ratio_signal.adx",
+                "engine.decide.signal.long_short_ratio_signal.adx",
                 return_value=_mock_adx_low(),
             ),
         ):
@@ -122,11 +122,11 @@ class TestLongShortRatioExtremeEngine:
 
         with (
             patch(
-                "engine.signal.long_short_ratio_signal.analyze_snapshot",
+                "engine.decide.signal.long_short_ratio_signal.analyze_snapshot",
                 return_value=_mock_analysis(block_long=False, verdict="ALLOW_LONG"),
             ),
             patch(
-                "engine.signal.long_short_ratio_signal.adx",
+                "engine.decide.signal.long_short_ratio_signal.adx",
                 return_value=_mock_adx_low(),
             ),
         ):
@@ -146,11 +146,11 @@ class TestLongShortRatioExtremeEngine:
 
         with (
             patch(
-                "engine.signal.long_short_ratio_signal.analyze_snapshot",
+                "engine.decide.signal.long_short_ratio_signal.analyze_snapshot",
                 return_value=_mock_analysis(),
             ),
             patch(
-                "engine.signal.long_short_ratio_signal.adx",
+                "engine.decide.signal.long_short_ratio_signal.adx",
                 return_value=_mock_adx_low(),
             ),
         ):
@@ -174,11 +174,11 @@ class TestLongShortRatioExtremeEngine:
 
         with (
             patch(
-                "engine.signal.long_short_ratio_signal.analyze_snapshot",
+                "engine.decide.signal.long_short_ratio_signal.analyze_snapshot",
                 return_value=_mock_analysis(block_short=False),
             ),
             patch(
-                "engine.signal.long_short_ratio_signal.adx",
+                "engine.decide.signal.long_short_ratio_signal.adx",
                 return_value=_mock_adx_high(),  # ADX=35 → 강한 추세장
             ),
         ):

@@ -59,14 +59,14 @@
 
 ### 코드 근거
 
-- `engine/signal/long_short_ratio_signal.py`
+- `engine/decide/signal/long_short_ratio_signal.py`
   - 이 엔진 문서/코드상 `trade_style = "scalp"`이다.
   - 숏 진입 반환부에서도 `trade_style="scalp"`, `engine_name="LongShortRatioExtreme"`로 반환한다.
-- `engine/notify/telegram.py`
+- `engine/infra/notify/telegram.py`
   - 텔레그램 진입 알림의 `스타일:`은 `signal.trade_style`이 아니라 `signal.preset_name.upper()`를 출력한다.
-- `engine/execution/persona_classifier.py`
+- `engine/execute/execution/persona_classifier.py`
   - 페르소나 적용 시 `preset_name`에 `+PERSONA_{persona}`를 붙인다.
-- `engine/ai_native/entry_parameter_policy.py`
+- `engine/learn/ai_native/entry_parameter_policy.py`
   - LLM entry parameter 적용 시 `preset_name`에 `+LLM_ENTRY_PARAMS`를 붙인다.
 
 ### 원인
@@ -132,7 +132,7 @@
 
 ### 코드 근거
 
-- `engine/execution/structural_stop.py`
+- `engine/execute/execution/structural_stop.py`
   - default ON: `CRYPTO_STRUCTURAL_STOP_ENABLED` 기본값 1
   - widen-only: 더 넓은 구조적 SL일 때만 적용
   - 구조 레벨: 최근 N봉 스윙 고/저점 + ATR buffer
@@ -158,7 +158,7 @@
 
 ### 코드 근거
 
-- `engine/execution/stop_tighten_guard.py`
+- `engine/execute/execution/stop_tighten_guard.py`
   - default ON: `CRYPTO_EARLY_SL_GUARD_ENABLED`
   - 기본 최소 보유시간: 180초
   - 기본 최소 우호 이동: 0.5R
@@ -325,12 +325,12 @@ BNB는 `LongShortRatioExtreme` 엔진의 허용 상한인 ADX 28 미만과 페�
 - `pipeline/improvements/PHASE_STATUS.md`
 - `.env`
 - `bot.py`
-- `engine/notify/telegram.py`
-- `engine/signal/long_short_ratio_signal.py`
-- `engine/execution/persona_classifier.py`
-- `engine/ai_native/entry_parameter_policy.py`
-- `engine/execution/structural_stop.py`
-- `engine/execution/stop_tighten_guard.py`
+- `engine/infra/notify/telegram.py`
+- `engine/decide/signal/long_short_ratio_signal.py`
+- `engine/execute/execution/persona_classifier.py`
+- `engine/learn/ai_native/entry_parameter_policy.py`
+- `engine/execute/execution/structural_stop.py`
+- `engine/execute/execution/stop_tighten_guard.py`
 - `data/trade_log.json`
 - `reports/binance_virtual_orders.jsonl`
 - `/tmp/cryptobot.out`

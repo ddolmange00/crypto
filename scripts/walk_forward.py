@@ -34,9 +34,9 @@ from typing import List, Tuple
 # allow `python3 scripts/walk_forward.py` from project root
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from engine.backtest.engine_presets import list_presets, resolve_preset
-from engine.backtest.metrics import BacktestMetrics, compute_metrics
-from engine.backtest.simulator import (
+from engine.infra.backtest.engine_presets import list_presets, resolve_preset
+from engine.infra.backtest.metrics import BacktestMetrics, compute_metrics
+from engine.infra.backtest.simulator import (
     BacktestConfig,
     BacktestSimulator,
     ClosedTrade,

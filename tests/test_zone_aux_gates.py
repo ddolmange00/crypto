@@ -8,8 +8,8 @@
 """
 from types import SimpleNamespace
 
-import engine.execution.zone_entry_quality as zq
-from engine.execution.regime_side_gate import _TREND_FOLLOWING
+import engine.execute.execution.zone_entry_quality as zq
+from engine.execute.execution.regime_side_gate import _TREND_FOLLOWING
 
 _TF_ENGINE = sorted(_TREND_FOLLOWING)[0]   # 추세추종 엔진 1개
 
@@ -26,9 +26,9 @@ def _snap(symbol="BTCUSDT"):
 def _patch_gates(monkeypatch, *, alt_block=False, alt_kind="score_low", alt_reason=None,
                  micro_block=False, adx_block=False):
     monkeypatch.setattr(zq, "_is_trend_following", lambda e: e in _TREND_FOLLOWING)
-    import engine.signal.alt_gate as ag
-    import engine.signal.tiered_micro_scorer as ms
-    import engine.signal.tier_entry_filter as tf
+    import engine.decide.signal.alt_gate as ag
+    import engine.decide.signal.tiered_micro_scorer as ms
+    import engine.decide.signal.tier_entry_filter as tf
     _reason = alt_reason if alt_reason is not None else alt_kind   # 기본 reason=kind
     monkeypatch.setattr(ag, "evaluate_alt_gate",
                         lambda s, sn, btc: SimpleNamespace(passed=not alt_block,
@@ -124,7 +124,7 @@ def test_alt_evaluated_for_reversal_source(monkeypatch):
 def test_gate_raises_fail_open(monkeypatch):
     """게이트 예외 → fail-OPEN(no-block, loud). 진입 정지 금지."""
     monkeypatch.setattr(zq, "_is_trend_following", lambda e: True)
-    import engine.signal.tier_entry_filter as tf
+    import engine.decide.signal.tier_entry_filter as tf
 
     def _boom(snap, tier):
         raise RuntimeError("boom")

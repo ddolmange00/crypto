@@ -14,7 +14,7 @@ SpotPerpCVD(98)** + MaxPainPin(신규 임박). historical Breakdown 21393 등은
 근본 장애: `_PROFILES` 멤버십이 (a) conviction 측정 key_conditions 와 (b) setup_quality_gate
 entry 게이팅(`has_verified_profile`)을 **겸직** → 프로필 추가 = entry 행동 변경(백테 필요).
 **해결**: 측정-전용 레지스트리 분리.
-- `engine/signal/engine_profile.py`: `_MEASUREMENT_PROFILES` + `register_measurement_profile` +
+- `engine/decide/signal/engine_profile.py`: `_MEASUREMENT_PROFILES` + `register_measurement_profile` +
   `get_measurement_profile`(=_PROFILES ∪ _MEASUREMENT_PROFILES ∪ DEFAULT) + `has_measurement_profile`.
 - 측정 소비처(extract_condition_evidence·weighted_condition_strength·build_entry_decision tf·
   profile_verified)를 `get_measurement_profile`/`has_measurement_profile`로 전환.

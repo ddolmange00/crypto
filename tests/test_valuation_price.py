@@ -49,7 +49,7 @@ def _patch_live(monkeypatch, last=None, mark=None):
         def get_mark_price(self, s):
             return mark
 
-    import engine.scanner.binance_live_client as blc
+    import engine.observe.scanner.binance_live_client as blc
     monkeypatch.setattr(blc, "BinanceLiveClient", _Live)
 
 

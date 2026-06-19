@@ -50,7 +50,7 @@ def test_classify_other_partial_tp():
 # ── _join_positions id-bridge (Codex S1-1 lock) ─────────────────────────────
 def test_join_positions_bridges_ids(monkeypatch):
     # decision_id 는 open row, exit_reason 은 close row → reconstructor opener_id/final_close_id 로 bridge.
-    from engine.review import position_reconstructor as pr
+    from engine.learn.review import position_reconstructor as pr
     fake = [types.SimpleNamespace(opener_id="O1", final_close_id="C1", r_multiple_net=0.3)]
     monkeypatch.setattr(pr, "build_learning_positions",
                         lambda trades, venue, apply_fill_guard: fake)

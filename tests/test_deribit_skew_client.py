@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from engine.scanner.deribit_skew_client import (
+from engine.observe.scanner.deribit_skew_client import (
     DeribitSkewClient,
     SkewResult,
     score_options_skew,

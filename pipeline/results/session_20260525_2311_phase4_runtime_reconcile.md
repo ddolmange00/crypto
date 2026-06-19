@@ -8,16 +8,16 @@ Continue remaining Phase 4 work by completing enriched historical validation for
 - `pipeline/improvements/PHASE_STATUS.md`
 - `pipeline/improvements/ALGORITHM_CANDIDATES.md`
 - `pipeline/results/session_20260525_2251_phase4_enriched_validation.md`
-- `engine/backtest/simulator.py`
-- `engine/backtest/enriched_data_loader.py`
+- `engine/infra/backtest/simulator.py`
+- `engine/infra/backtest/enriched_data_loader.py`
 - `backtest.py`
 - `scripts/nightly_backtest.py`
 - `scripts/algorithm_candidate_lab.py`
 - `scripts/collect_enriched_history.py`
 - `bot.py`
-- `engine/execution/binance_virtual.py`
-- `engine/execution/position_monitor.py`
-- `engine/state/position_state.py`
+- `engine/execute/execution/binance_virtual.py`
+- `engine/execute/execution/position_monitor.py`
+- `engine/infra/state/position_state.py`
 - `scripts/crypto_ledger_audit.py`
 - `scripts/ai_native_shadow_readiness.py`
 - `data/positions_binance_virtual.json`
@@ -25,8 +25,8 @@ Continue remaining Phase 4 work by completing enriched historical validation for
 - `/tmp/cryptobot.out`
 
 3. Files changed:
-- `engine/backtest/enriched_data_loader.py`
-- `engine/backtest/simulator.py`
+- `engine/infra/backtest/enriched_data_loader.py`
+- `engine/infra/backtest/simulator.py`
 - `backtest.py`
 - `scripts/collect_enriched_history.py`
 - `scripts/nightly_backtest.py`
@@ -39,7 +39,7 @@ Continue remaining Phase 4 work by completing enriched historical validation for
 - `pipeline/improvements/ALGORITHM_CANDIDATES.md`
 - `pipeline/improvements/PHASE_STATUS.md`
 - `bot.py`
-- `engine/execution/binance_virtual.py`
+- `engine/execute/execution/binance_virtual.py`
 - `scripts/crypto_ledger_audit.py`
 - `tests/test_position_state_entry_upsert.py`
 - `tests/test_binance_virtual_broker.py`
@@ -60,8 +60,8 @@ Continue remaining Phase 4 work by completing enriched historical validation for
 
 5. Tests run:
 - `python3 -m py_compile bot.py tests/test_position_state_entry_upsert.py`
-- `python3 -m py_compile engine/execution/binance_virtual.py tests/test_binance_virtual_broker.py scripts/crypto_ledger_audit.py tests/test_crypto_ledger_audit.py`
-- `python3 -m py_compile engine/backtest/enriched_data_loader.py engine/backtest/simulator.py backtest.py scripts/nightly_backtest.py scripts/algorithm_candidate_lab.py scripts/collect_enriched_history.py tests/test_backtest_enriched_data_loader.py tests/test_backtest_enriched_snapshot.py tests/test_algorithm_candidate_lab.py tests/test_nightly_backtest.py tests/test_crowded_squeeze_signal.py`
+- `python3 -m py_compile engine/execute/execution/binance_virtual.py tests/test_binance_virtual_broker.py scripts/crypto_ledger_audit.py tests/test_crypto_ledger_audit.py`
+- `python3 -m py_compile engine/infra/backtest/enriched_data_loader.py engine/infra/backtest/simulator.py backtest.py scripts/nightly_backtest.py scripts/algorithm_candidate_lab.py scripts/collect_enriched_history.py tests/test_backtest_enriched_data_loader.py tests/test_backtest_enriched_snapshot.py tests/test_algorithm_candidate_lab.py tests/test_nightly_backtest.py tests/test_crowded_squeeze_signal.py`
 - `python3 -m pytest tests/test_position_state_entry_upsert.py tests/test_imp069_reverse_exit.py tests/test_b1_b2_b3_runtime_registration.py -q`
 - `python3 -m pytest tests/test_position_state_entry_upsert.py tests/test_position_monitor.py tests/test_executor_exit_integration.py -q`
 - `python3 -m pytest tests/test_binance_virtual_broker.py tests/test_p0_3_binance_virtual_short_side.py tests/test_crypto_ledger_audit.py -q`

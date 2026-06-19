@@ -5,8 +5,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from engine.scanner.market_data import Candle, MarketSnapshot
-from engine.signal.session_range_breakout_signal import (
+from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from engine.decide.signal.session_range_breakout_signal import (
     SessionRangeBreakoutSignalEngine,
     is_enabled,
 )
@@ -140,8 +140,8 @@ def test_env_on(monkeypatch):
 
 def test_long_breakout_inside_trade_window():
     with (
-        patch("engine.signal.session_range_breakout_signal.analyze_snapshot", return_value=_analysis()),
-        patch("engine.signal.session_range_breakout_signal.calc_rsi", return_value=55.0),
+        patch("engine.decide.signal.session_range_breakout_signal.analyze_snapshot", return_value=_analysis()),
+        patch("engine.decide.signal.session_range_breakout_signal.calc_rsi", return_value=55.0),
     ):
         sig = _engine().evaluate(_snapshot(direction="long"))
 
@@ -154,8 +154,8 @@ def test_long_breakout_inside_trade_window():
 
 def test_short_breakout_inside_trade_window():
     with (
-        patch("engine.signal.session_range_breakout_signal.analyze_snapshot", return_value=_analysis()),
-        patch("engine.signal.session_range_breakout_signal.calc_rsi", return_value=45.0),
+        patch("engine.decide.signal.session_range_breakout_signal.analyze_snapshot", return_value=_analysis()),
+        patch("engine.decide.signal.session_range_breakout_signal.calc_rsi", return_value=45.0),
     ):
         sig = _engine().evaluate(_snapshot(direction="short"))
 
@@ -167,24 +167,24 @@ def test_short_breakout_inside_trade_window():
 
 def test_no_signal_outside_trade_window():
     with (
-        patch("engine.signal.session_range_breakout_signal.analyze_snapshot", return_value=_analysis()),
-        patch("engine.signal.session_range_breakout_signal.calc_rsi", return_value=55.0),
+        patch("engine.decide.signal.session_range_breakout_signal.analyze_snapshot", return_value=_analysis()),
+        patch("engine.decide.signal.session_range_breakout_signal.calc_rsi", return_value=55.0),
     ):
         assert _engine().evaluate(_snapshot(direction="long", latest_hour=6, latest_minute=45)) is None
 
 
 def test_no_signal_when_volume_does_not_confirm():
     with (
-        patch("engine.signal.session_range_breakout_signal.analyze_snapshot", return_value=_analysis()),
-        patch("engine.signal.session_range_breakout_signal.calc_rsi", return_value=55.0),
+        patch("engine.decide.signal.session_range_breakout_signal.analyze_snapshot", return_value=_analysis()),
+        patch("engine.decide.signal.session_range_breakout_signal.calc_rsi", return_value=55.0),
     ):
         assert _engine().evaluate(_snapshot(direction="long", volume=1100.0)) is None
 
 
 def test_no_signal_when_range_atr_filter_rejects():
     with (
-        patch("engine.signal.session_range_breakout_signal.analyze_snapshot", return_value=_analysis()),
-        patch("engine.signal.session_range_breakout_signal.calc_rsi", return_value=55.0),
+        patch("engine.decide.signal.session_range_breakout_signal.analyze_snapshot", return_value=_analysis()),
+        patch("engine.decide.signal.session_range_breakout_signal.calc_rsi", return_value=55.0),
     ):
         assert _engine(max_range_atr=0.5).evaluate(_snapshot(direction="long")) is None
 
@@ -192,9 +192,9 @@ def test_no_signal_when_range_atr_filter_rejects():
 def test_confluence_block_is_respected():
     with (
         patch(
-            "engine.signal.session_range_breakout_signal.analyze_snapshot",
+            "engine.decide.signal.session_range_breakout_signal.analyze_snapshot",
             return_value=_analysis(block_long=True),
         ),
-        patch("engine.signal.session_range_breakout_signal.calc_rsi", return_value=55.0),
+        patch("engine.decide.signal.session_range_breakout_signal.calc_rsi", return_value=55.0),
     ):
         assert _engine().evaluate(_snapshot(direction="long")) is None

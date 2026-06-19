@@ -4,9 +4,9 @@
 # Each cell defines the *full* set of signal-engine thresholds that the
 # resolver hands to engines at evaluation time.
 #
-# Tier  : btc / major_alt / small_alt  (engine.signal.tier_classifier)
+# Tier  : btc / major_alt / small_alt  (engine.decide.signal.tier_classifier)
 # Style : scalp (1m~15m fast) / swing (1h~4h hold)
-# Regime: on / neutral / off  (engine.analysis.dynamic_regime)
+# Regime: on / neutral / off  (engine.observe.analysis.dynamic_regime)
 #
 # Threshold keys (all engines read from these — no hardcode in code):
 #   rsi_long      [low, high]   — RSI 범위 (롱), 이탈 시 score 페널티

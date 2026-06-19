@@ -1,7 +1,7 @@
 """Tier policy resolver tests."""
 from __future__ import annotations
 
-from engine.policy.tier_policy_resolver import resolve_tier_policy
+from engine.infra.policy.tier_policy_resolver import resolve_tier_policy
 
 
 def test_btc_policy_allows_growth_actions():

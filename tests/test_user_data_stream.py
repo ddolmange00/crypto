@@ -1,4 +1,4 @@
-"""engine/ws/user_data_stream — S1-4 C: ACCOUNT_UPDATE 파싱/baseline/ghost 검증.
+"""engine/infra/ws/user_data_stream — S1-4 C: ACCOUNT_UPDATE 파싱/baseline/ghost 검증.
 
 WS 연결 없이 _handle_message 를 직접 호출(가짜 listenKey 콜백)해 parse/delta/flat-drop/
 callback/listenKeyExpired 동작을 단위 검증.
@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import time
 
-from engine.ws.user_data_stream import UserDataStreamClient
+from engine.infra.ws.user_data_stream import UserDataStreamClient
 
 
 def _uds(on_update=None) -> UserDataStreamClient:

@@ -2,7 +2,7 @@
 
 ## Scope
 
-`engine/execution/binance_virtual.py` 의 런타임 거래소-SSOT 정합 갭 2건 검토/강건화. 2026-06-03 codex-safety 감사가 지적한 **pre-existing** 항목이며, 같은 날 ghost-SHORT(reduce_only SELL fail-closed, `binance_virtual.py:1773`) 수정에서 분리해 추적. 제약: 실거래(mainnet) 완전 차단 불가침, testnet/binance_virtual·paper 전용.
+`engine/execute/execution/binance_virtual.py` 의 런타임 거래소-SSOT 정합 갭 2건 검토/강건화. 2026-06-03 codex-safety 감사가 지적한 **pre-existing** 항목이며, 같은 날 ghost-SHORT(reduce_only SELL fail-closed, `binance_virtual.py:1773`) 수정에서 분리해 추적. 제약: 실거래(mainnet) 완전 차단 불가침, testnet/binance_virtual·paper 전용.
 
 ## 핵심 결론
 
@@ -38,7 +38,7 @@
 
 - **Role/goal**: 독립 2차 모델(gpt-5.5) 적대검증 — 설계 → 구현 safety+quant → S1 수정 검증.
 - **Inspected scope**: binance_virtual(reconcile/cash/submit_order/_apply), position_monitor, position_adopter, risk_submit, risk_engine, executor, reverse_exit, bot.py(scan/_ws_kline_consumer), live_drawdown_monitor.
-- **Files changed**: `engine/execution/binance_virtual.py`, `engine/execution/position_adopter.py`, `bot.py`, `tests/test_runtime_reconcile_orphan_adopt.py`(신규), `tests/test_cash_resync.py`(신규).
+- **Files changed**: `engine/execute/execution/binance_virtual.py`, `engine/execute/execution/position_adopter.py`, `bot.py`, `tests/test_runtime_reconcile_orphan_adopt.py`(신규), `tests/test_cash_resync.py`(신규).
 - **Findings**:
   - **S1 accepted→해소**: (a) cash double-count race(stamp 가 `_apply` 내부라 new_order~stamp 창 무방비) → inflight 카운터로 해소. (b) WS 경로 orphan 진입차단 누락 → WS 가드로 해소.
   - **S2 accepted→defer**: ①wallet≤0 런타임 처리(보수적 skip) ②multi-asset(USDT-only) ③lock-OFF 가드 약화. (아래 잔여)

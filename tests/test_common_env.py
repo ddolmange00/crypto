@@ -1,13 +1,13 @@
 """tests/test_common_env.py — env 파서 commons SSOT (R1, 2026-06-13).
 
-engine/common/env.py 가 흡수한 cluster#0(AST-동일) 의미를 핀. 세 함수는 의미가 다르므로
+engine/infra/common/env.py 가 흡수한 cluster#0(AST-동일) 의미를 핀. 세 함수는 의미가 다르므로
 (특히 "" 빈문자열 처리) 별개임을 고정 — 미래 변경이 발산 변종과 섞이지 않게.
 """
 from __future__ import annotations
 
 import pytest
 
-from engine.common.env import env_bool, env_flag, env_float
+from engine.infra.common.env import env_bool, env_flag, env_float
 
 
 @pytest.fixture(autouse=True)
@@ -54,7 +54,7 @@ def test_env_float(monkeypatch):
 
 def test_migrated_modules_alias_to_commons():
     # cluster#0 멤버가 commons 함수를 가리키는지(드리프트 방지 pin).
-    from engine.execution import position_adopter as pa
-    from engine.analysis import confluence as cf
+    from engine.execute.execution import position_adopter as pa
+    from engine.observe.analysis import confluence as cf
     assert pa._env_bool is env_bool and pa._env_float is env_float
     assert cf._env_flag is env_flag

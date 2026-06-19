@@ -1,4 +1,4 @@
-"""engine/ws/binance_ws_client.py 단위 테스트.
+"""engine/infra/ws/binance_ws_client.py 단위 테스트.
 
 실제 Binance WS 서버에는 접속하지 않습니다. 가짜 websockets 모듈을 DI로 주입하여
 재연결 backoff / symbol add-remove / 이벤트 dispatch / heartbeat-timeout 등을 검증.
@@ -14,7 +14,7 @@ from typing import List
 
 import pytest
 
-from engine.ws.binance_ws_client import (
+from engine.infra.ws.binance_ws_client import (
     BinanceWSClient,
     StreamEvent,
     StreamType,

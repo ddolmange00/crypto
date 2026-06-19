@@ -18,12 +18,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from engine.ai_native import llm_client as lc
-from engine.ai_native import entry_parameter_policy as ep
-from engine.ai_native import llm_reviewer as lr
-from engine.ai_native.action_executor import ActionResult
-from engine.ai_native.orchestrator import AINativeOrchestrator
-from engine.ai_native.schemas import ACTIONS, LLMReviewResponse
+from engine.learn.ai_native import llm_client as lc
+from engine.learn.ai_native import entry_parameter_policy as ep
+from engine.learn.ai_native import llm_reviewer as lr
+from engine.learn.ai_native.action_executor import ActionResult
+from engine.learn.ai_native.orchestrator import AINativeOrchestrator
+from engine.learn.ai_native.schemas import ACTIONS, LLMReviewResponse
 
 
 # ── llm_client: schema → ollama body['format'] ───────────────────────────────
@@ -53,7 +53,7 @@ def _capture_ollama_body(monkeypatch, response_json: str = '{"action":"HOLD","co
         seen["body"] = json.loads(req.data.decode("utf-8"))
         return _Resp({"response": response_json})
 
-    monkeypatch.setattr("engine.ai_native.llm_client.urlopen", _fake_urlopen)
+    monkeypatch.setattr("engine.learn.ai_native.llm_client.urlopen", _fake_urlopen)
     return seen
 
 
@@ -96,7 +96,7 @@ def test_required_keys_still_enforced_with_schema(monkeypatch):
 
 
 def _entry_signal():
-    from engine.signal.trend_pullback import TradeSignal
+    from engine.decide.signal.trend_pullback import TradeSignal
     return TradeSignal(
         symbol="BTCUSDT", side="long", entry_price=100.0, stop_loss=99.0,
         take_profit_1=102.0, take_profit_2=103.0, reason="test",
@@ -218,7 +218,7 @@ def test_mgmt_schema_off_passes_none(monkeypatch):
 
 
 def _review_request():
-    from engine.ai_native.schemas import (
+    from engine.learn.ai_native.schemas import (
         LLMReviewRequest, MarketContext, MicroSnapshot, PositionSnapshot, SafetyConstraints,
     )
     from datetime import datetime, timezone, timedelta
@@ -364,7 +364,7 @@ def test_apply_widened_within_cap_executes(monkeypatch):
 
 
 def test_diag_inc_and_emit_resets(monkeypatch, caplog):
-    from engine.ai_native.orchestrator import _OrchestratorDiag
+    from engine.learn.ai_native.orchestrator import _OrchestratorDiag
     monkeypatch.setenv("CRYPTO_AINC_DIAG_INTERVAL_SEC", "300")
     d = _OrchestratorDiag()
     d.inc("propose", 5)
@@ -375,14 +375,14 @@ def test_diag_inc_and_emit_resets(monkeypatch, caplog):
     d.maybe_emit()
     # 주기 경과 강제
     d._last_emit = time.monotonic() - 9999.0
-    with caplog.at_level("INFO", logger="crypto.engine.ai_native.orchestrator"):
+    with caplog.at_level("INFO", logger="crypto.engine.learn.ai_native.orchestrator"):
         d.maybe_emit()
     msgs = " ".join(r.message for r in caplog.records)
     assert "ainc-diag" in msgs and "propose=5" in msgs and "fallback=3" in msgs
     # 리셋됐는지 (재emit 시 빈 카운트 → no-op)
     d._last_emit = time.monotonic() - 9999.0
     caplog.clear()
-    with caplog.at_level("INFO", logger="crypto.engine.ai_native.orchestrator"):
+    with caplog.at_level("INFO", logger="crypto.engine.learn.ai_native.orchestrator"):
         d.maybe_emit()
     assert not any("ainc-diag" in r.message for r in caplog.records)
 
@@ -392,7 +392,7 @@ def test_diag_inc_and_emit_resets(monkeypatch, caplog):
 
 def _exec_pos():
     """실 Position 처럼 mark_price 필드 없음 → mark fallback=entry_price 경로 재현."""
-    from engine.execution.base import PositionSide
+    from engine.execute.execution.base import PositionSide
     return SimpleNamespace(
         symbol="BTCUSDT", side=PositionSide.LONG, entry_price=100.0, quantity=1.0,
         initial_quantity=1.0, leverage=1, stop_loss=98.0, take_profit_1=None, take_profit_2=None,
@@ -401,7 +401,7 @@ def _exec_pos():
 
 
 def test_submit_order_uses_live_current_price_for_gate(monkeypatch):
-    from engine.ai_native.action_executor import ActionExecutor
+    from engine.learn.ai_native.action_executor import ActionExecutor
     ex = ActionExecutor(MagicMock(), risk_engine=MagicMock())
     captured = {}
 
@@ -417,7 +417,7 @@ def test_submit_order_uses_live_current_price_for_gate(monkeypatch):
 
 def test_submit_order_falls_back_to_entry_when_no_current_price(monkeypatch):
     """current_price 미상(동기/legacy) → 기존 entry fallback = byte-identical."""
-    from engine.ai_native.action_executor import ActionExecutor
+    from engine.learn.ai_native.action_executor import ActionExecutor
     ex = ActionExecutor(MagicMock(), risk_engine=MagicMock())
     captured = {}
 
@@ -431,7 +431,7 @@ def test_submit_order_falls_back_to_entry_when_no_current_price(monkeypatch):
 
 
 def test_diag_interval_zero_disables(monkeypatch):
-    from engine.ai_native.orchestrator import _OrchestratorDiag
+    from engine.learn.ai_native.orchestrator import _OrchestratorDiag
     monkeypatch.setenv("CRYPTO_AINC_DIAG_INTERVAL_SEC", "0")
     d = _OrchestratorDiag()
     d.inc("propose")

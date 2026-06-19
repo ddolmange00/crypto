@@ -1,6 +1,6 @@
 """IMP-326 (#9) price_metrics — bps 공식 SSOT 값보존 + 안전."""
 import pytest
-from engine.execution.price_metrics import fill_vs_trigger_bps, adverse_slippage_bps
+from engine.execute.execution.price_metrics import fill_vs_trigger_bps, adverse_slippage_bps
 
 
 def test_fill_vs_trigger_matches_legacy():
@@ -26,7 +26,7 @@ def test_adverse_slippage_side_aware_and_clamp():
 
 
 def test_adverse_slippage_orderside_enum():
-    from engine.execution.base import OrderSide
+    from engine.execute.execution.base import OrderSide
     assert adverse_slippage_bps(100.5, 100.0, OrderSide.BUY) == pytest.approx(50.0)
     assert adverse_slippage_bps(99.5, 100.0, OrderSide.SELL) == pytest.approx(50.0)
 

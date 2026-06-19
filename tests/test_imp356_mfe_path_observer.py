@@ -9,8 +9,8 @@ import json
 
 import pytest
 
-from engine.review import mfe_path_observer as obs
-from engine.review.trade_logger import _attach_quality_fields
+from engine.learn.review import mfe_path_observer as obs
+from engine.learn.review.trade_logger import _attach_quality_fields
 
 
 @pytest.fixture(autouse=True)

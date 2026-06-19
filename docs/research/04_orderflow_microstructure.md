@@ -125,17 +125,17 @@
 ### 3.1 StopHuntReversal (P0)
 - **이유**: aggTrade WS 이미 봇에 구현 → 추가 인프라 0. 코인 24h 시장에서 swing sweep 빈도 매우 높고 false breakout 패턴은 학술/실전 모두 검증됨 (ATAS, FXOpen).
 - **봇 정책 부합**: SL이 wick 외부로 명확 → 리스크 한정.
-- **구현 위치**: `engine/signal/stop_hunt_reversal.py` 신규.
+- **구현 위치**: `engine/decide/signal/stop_hunt_reversal.py` 신규.
 
 ### 3.2 LiquidationCascadeFade (P0)
 - **이유**: `!forceOrder@arr` WS 무료, 1ms당 1건 throttle만 추가하면 됨. 기존 `LiquidationRecover`는 캔들 기반 추정이지만 본 엔진은 실시간 청산 노티셔널 기반 → 정밀도 ↑.
 - **봇 정책 부합**: 진입은 캐스케이드 마감 후 → late entry가 보장되어 chase 위험 작음.
-- **구현 위치**: `engine/scanner/binance_ws_client.py`에 `!forceOrder@arr` 핸들러 추가, `engine/signal/liquidation_cascade_fade.py` 신규.
+- **구현 위치**: `engine/observe/scanner/binance_ws_client.py`에 `!forceOrder@arr` 핸들러 추가, `engine/decide/signal/liquidation_cascade_fade.py` 신규.
 
 ### 3.3 OISqueezeBreakout (P0)
 - **이유**: OI REST는 봇이 이미 호출 중. 가격 횡보 + OI 급증 → squeeze는 XT Exchange/Phemex 2026 보고서에서 강한 사전 신호로 인용. False breakout 회피 위해 OI 동반 확인이 핵심.
 - **봇 정책 부합**: 진입은 마감 캔들 기준 → polling 5분 주기로 충분.
-- **구현 위치**: `engine/signal/oi_squeeze_breakout.py` 신규. `LiveMarketDataClient`에 4h 단위 OI 시계열 캐시 추가.
+- **구현 위치**: `engine/decide/signal/oi_squeeze_breakout.py` 신규. `LiveMarketDataClient`에 4h 단위 OI 시계열 캐시 추가.
 
 ---
 
@@ -143,11 +143,11 @@
 
 | 작업 | 파일 | 비고 |
 |---|---|---|
-| `!forceOrder@arr` 핸들러 | `engine/scanner/binance_ws_client.py` | 1초 throttle, 심볼별 1분 버킷 노티셔널 합산 |
-| `<symbol>@depth20@100ms` 핸들러 | `engine/scanner/binance_ws_client.py` | 5레벨 누적 큐 (메모리 10분) |
-| Top Trader Long/Short Ratio | `engine/scanner/binance_live_client.py` | `/futures/data/topLongShortPositionRatio` 5분 polling |
-| OI 4h 시계열 캐시 | `engine/scanner/market_data.py` | 1h polling, 4h rolling diff |
-| AVWAP 계산 유틸 | `engine/analysis/anchored_vwap.py` (신규) | anchor 자동 선택기 포함 |
+| `!forceOrder@arr` 핸들러 | `engine/observe/scanner/binance_ws_client.py` | 1초 throttle, 심볼별 1분 버킷 노티셔널 합산 |
+| `<symbol>@depth20@100ms` 핸들러 | `engine/observe/scanner/binance_ws_client.py` | 5레벨 누적 큐 (메모리 10분) |
+| Top Trader Long/Short Ratio | `engine/observe/scanner/binance_live_client.py` | `/futures/data/topLongShortPositionRatio` 5분 polling |
+| OI 4h 시계열 캐시 | `engine/observe/scanner/market_data.py` | 1h polling, 4h rolling diff |
+| AVWAP 계산 유틸 | `engine/observe/analysis/anchored_vwap.py` (신규) | anchor 자동 선택기 포함 |
 
 ---
 

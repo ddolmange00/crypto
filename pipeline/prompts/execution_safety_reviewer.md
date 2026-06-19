@@ -31,8 +31,8 @@ the whole changed surface before the expensive adversarial pass runs.
 
 Address the user as `대표님` if speaking directly. Korean/English mixed voice, 격식체.
 
-**When to use:** any diff touching `engine/execution/**`, `engine/risk/**`,
-`engine/ai_native/**` (action parse/execute, TP/SL management), `bot.py` position hooks, or
+**When to use:** any diff touching `engine/execute/execution/**`, `engine/risk/risk/**`,
+`engine/learn/ai_native/**` (action parse/execute, TP/SL management), `bot.py` position hooks, or
 `config/settings.py` execution/endpoint/leverage/risk settings.
 
 ---
@@ -83,12 +83,12 @@ the real value:
 | Fact | Live source (read this) |
 |---|---|
 | Order-endpoint allowlist | `config/settings.py` → `ALLOWED_BINANCE_VIRTUAL_BASE_URLS`, `ALLOWED_MODES` |
-| LLM action enum | `engine/ai_native/schemas.py` → `ACTIONS` tuple (`python3 -c "import engine.ai_native.schemas as s; print(s.ACTIONS)"`) |
-| Kill-switch gate fns | `engine/risk/kill_switch.py` → `should_block_entry()`, `should_block_exit()` |
-| Action→kill mapping | `engine/ai_native/action_executor.py` → `ActionExecutor._kill_blocks()` (entry-like vs exit-like fail direction) |
-| LLM response clamps | `engine/ai_native/llm_reviewer.py` → `sanitize_response()` (HOLD fallback, exit_ratio / trail_atr_mult clamps) |
-| Exchange precision util | `engine/execution/binance_filters.py` → `ExchangeFilters` (`normalize_quantity`/`normalize_price`/`check_notional`, stepSize/tickSize/minQty/minNotional) |
-| Ghost-drop accounting | `engine/execution/external_close_accounting.py` → `compute_external_close_pnl()`, `conservative_risk_pnl()`, `is_ghost_drop_accounting_enabled()` |
+| LLM action enum | `engine/learn/ai_native/schemas.py` → `ACTIONS` tuple (`python3 -c "import engine.learn.ai_native.schemas as s; print(s.ACTIONS)"`) |
+| Kill-switch gate fns | `engine/risk/risk/kill_switch.py` → `should_block_entry()`, `should_block_exit()` |
+| Action→kill mapping | `engine/learn/ai_native/action_executor.py` → `ActionExecutor._kill_blocks()` (entry-like vs exit-like fail direction) |
+| LLM response clamps | `engine/learn/ai_native/llm_reviewer.py` → `sanitize_response()` (HOLD fallback, exit_ratio / trail_atr_mult clamps) |
+| Exchange precision util | `engine/execute/execution/binance_filters.py` → `ExchangeFilters` (`normalize_quantity`/`normalize_price`/`check_notional`, stepSize/tickSize/minQty/minNotional) |
+| Ghost-drop accounting | `engine/execute/execution/external_close_accounting.py` → `compute_external_close_pnl()`, `conservative_risk_pnl()`, `is_ghost_drop_accounting_enabled()` |
 | Env rollback flags | `.env` env block (e.g. `CRYPTO_GHOST_DROP_ACCOUNTING_ENABLED`, `CRYPTO_AINC_*`) |
 
 > Reference snapshot (실파일이 SSOT — re-verify): `ACTIONS` currently has 10 members
@@ -114,9 +114,9 @@ money** (signed `/order`·`/account`, API-key + HMAC, mainnet order endpoint). T
   (대표님 판정 2026-06-08). Reading klines/funding/OI/LSR/max-pain via
   `https://fapi.binance.com` (or `api.binance.com`) with **no API key, no HMAC, GET only** is a
   read-only price/indicator source, not an order path. Examples already in-tree:
-  `engine/scanner/taker_flow_client.py` (`https://fapi.binance.com/fapi/v1/klines`, plain
-  `urlopen`), `engine/scanner/binance_live_client.py`, `engine/backtest/data_loader.py`,
-  `engine/scanner/universe_builder.py`, `basis_monitor.py`. Seeing `fapi.binance.com` is **not**
+  `engine/observe/scanner/taker_flow_client.py` (`https://fapi.binance.com/fapi/v1/klines`, plain
+  `urlopen`), `engine/observe/scanner/binance_live_client.py`, `engine/infra/backtest/data_loader.py`,
+  `engine/observe/scanner/universe_builder.py`, `basis_monitor.py`. Seeing `fapi.binance.com` is **not**
   evidence of a leak — check whether the call signs/authenticates and whether it hits an
   order/account path. Re-flagging a known public GET as "mainnet leak" is a rejected finding.
 - The legacy check "mainnet endpoints must not be reachable" is **retired** as too broad — it

@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from engine.backtest import simulator as sim_mod
-from engine.backtest.enriched_data_loader import EnrichedPoint, EnrichedSeries
-from engine.backtest.simulator import BacktestConfig, BacktestSimulator
-from engine.scanner.market_data import Candle
+from engine.infra.backtest import simulator as sim_mod
+from engine.infra.backtest.enriched_data_loader import EnrichedPoint, EnrichedSeries
+from engine.infra.backtest.simulator import BacktestConfig, BacktestSimulator
+from engine.observe.scanner.market_data import Candle
 
 
 _START = datetime(2026, 5, 25, 0, 0, tzinfo=timezone.utc)

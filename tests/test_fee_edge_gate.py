@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.risk.fee_edge_gate import evaluate_fee_edge, is_fee_edge_gate_enabled
+from engine.risk.risk.fee_edge_gate import evaluate_fee_edge, is_fee_edge_gate_enabled
 
 
 class _Sig:
@@ -135,7 +135,7 @@ def test_invalid_ceiling_falls_back(monkeypatch):
 # ── 통합: 실제 Executor.execute_signal 경로에서 게이트 작동 검증 ──────────────
 
 def _tier1_like_signal():
-    from engine.signal.trend_pullback import TradeSignal
+    from engine.decide.signal.trend_pullback import TradeSignal
     # tier1 funding_cliff 기하: reward 0.6% / risk 0.4% → p*≈0.53 > ceiling 0.45
     return TradeSignal(
         symbol="BTCUSDT", side="long", entry_price=100.0,
@@ -146,9 +146,9 @@ def _tier1_like_signal():
 
 def _executor_and_context(tmp_path):
     from config.settings import Settings
-    from engine.execution.executor import Executor
-    from engine.execution.paper_broker import PaperBroker
-    from engine.risk.risk_engine import RiskContext, RiskEngine
+    from engine.execute.execution.executor import Executor
+    from engine.execute.execution.paper_broker import PaperBroker
+    from engine.risk.risk.risk_engine import RiskContext, RiskEngine
     settings = Settings(paper_order_log=tmp_path / "orders.jsonl").validate()
     broker = PaperBroker(settings)
     executor = Executor(settings, broker, RiskEngine(settings))

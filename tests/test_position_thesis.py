@@ -1,12 +1,12 @@
-"""#3a Position Thesis(Layer B) 무효화 감지 검증 (engine/analysis/position_thesis.py).
+"""#3a Position Thesis(Layer B) 무효화 감지 검증 (engine/observe/analysis/position_thesis.py).
 
 핀: 구조 무효화만(4H MSS flip against side)·noise 금지·fail-soft(산출불가=무효화아님)·순수.
 detect_structure_shift 는 trend_reversal 자체 테스트가 검증 → 여기선 side×mss 매핑 로직만 격리(mock).
 """
 from types import SimpleNamespace
 
-import engine.analysis.trend_reversal as tr
-from engine.analysis.position_thesis import (
+import engine.observe.analysis.trend_reversal as tr
+from engine.observe.analysis.position_thesis import (
     check_position_thesis,
     invalidated_by_mss,
     mss_4h_from_snapshot,
@@ -80,7 +80,7 @@ def test_mss_4h_from_snapshot_passthrough(monkeypatch):
 def test_position_monitor_observe_wired_no_close():
     """#3b: position_monitor check_and_act 가 would_thesis_exit 를 observe(기록)하되 *청산은 안 함*."""
     import inspect
-    from engine.execution import position_monitor as _pm
+    from engine.execute.execution import position_monitor as _pm
     src = inspect.getsource(_pm.PositionMonitor.check_and_act)
     assert "mss_4h_by_symbol" in src                 # 사이드카 수신
     assert "invalidated_by_mss" in src               # SSOT side-logic 사용

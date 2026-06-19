@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.execution.trigger_price import resolve_trigger_price
+from engine.execute.execution.trigger_price import resolve_trigger_price
 
 
 @pytest.fixture(autouse=True)

@@ -274,7 +274,7 @@ def calibrate_aggtrades(symbol: str, n_anchors: int = 40, window_sec: int = 120,
 
     # ⚠️ POLICY BOUNDARY (CLAUDE.md §2, 주인님 판정 2026-06-08): 메인넷 *공개·무인증·무서명 GET
     # 마켓데이터*(aggTrades)는 허용 — read-only 가격 소스. /order·/account·API-key·HMAC 아님.
-    # 실거래 발주 경로 아님(주문 0). 선례: engine/scanner/taker_flow_client.py(공개 klines GET).
+    # 실거래 발주 경로 아님(주문 0). 선례: engine/observe/scanner/taker_flow_client.py(공개 klines GET).
     base = "https://fapi.binance.com/fapi/v1/aggTrades"  # public GET, no-auth (allowed marketdata)
 
     def fetch(start_ms: int, end_ms: int) -> List[dict]:

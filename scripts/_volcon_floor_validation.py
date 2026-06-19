@@ -12,8 +12,8 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-from engine.backtest.simulator import BacktestConfig, BacktestSimulator  # noqa: E402
-from engine.backtest.metrics import compute_metrics  # noqa: E402
+from engine.infra.backtest.simulator import BacktestConfig, BacktestSimulator  # noqa: E402
+from engine.infra.backtest.metrics import compute_metrics  # noqa: E402
 
 SYMBOL = os.getenv("VC_SYMBOL", "BTCUSDT")
 TF = os.getenv("VC_TF", "15m")

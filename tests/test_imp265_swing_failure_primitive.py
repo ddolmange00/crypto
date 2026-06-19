@@ -1,22 +1,22 @@
 """Step 2 심화 배치5 — swing-failure primitive (HTFSwingFailure) + 死 RSI 필터 제거 tests."""
 from __future__ import annotations
 
-from engine.signal.setup_primitives import swing_failure_conditions
-from engine.signal.engine_profile import (
+from engine.decide.signal.setup_primitives import swing_failure_conditions
+from engine.decide.signal.engine_profile import (
     extract_condition_evidence,
     get_profile,
     weighted_condition_strength,
 )
-from engine.execution.setup_quality_gate import has_verified_profile
-from engine.signal.trend_pullback import TradeSignal
+from engine.execute.execution.setup_quality_gate import has_verified_profile
+from engine.decide.signal.trend_pullback import TradeSignal
 
 
 def test_htf_emit_wiring_present():
     """HTFSwingFailure 의 SHORT/LONG 두 분기가 모두 setup_conditions 를 emit 하는지."""
-    raw = open("engine/signal/htf_swing_failure_signal.py", "rb").read()
+    raw = open("engine/decide/signal/htf_swing_failure_signal.py", "rb").read()
     assert raw.count(b"setup_conditions=_setup_cond") == 2  # SHORT + LONG
     assert raw.count(
-        b"from engine.signal.setup_primitives import swing_failure_conditions"
+        b"from engine.decide.signal.setup_primitives import swing_failure_conditions"
     ) == 2
 
 

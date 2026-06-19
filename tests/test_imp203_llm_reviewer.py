@@ -9,8 +9,8 @@ from unittest.mock import patch
 
 import pytest
 
-from engine.ai_native.context_builder import build_prompt, parse_response
-from engine.ai_native.llm_reviewer import (
+from engine.learn.ai_native.context_builder import build_prompt, parse_response
+from engine.learn.ai_native.llm_reviewer import (
     _consensus_from_pair,
     _pick_safer_params,
     conservative_action_on_disagreement,
@@ -18,7 +18,7 @@ from engine.ai_native.llm_reviewer import (
     min_agree_confidence,
     sanitize_response,
 )
-from engine.ai_native.schemas import (
+from engine.learn.ai_native.schemas import (
     LLMReviewRequest,
     LLMReviewResponse,
     MarketContext,
@@ -526,7 +526,7 @@ def test_dual_review_uses_threading_mock_agree(monkeypatch):
             {"model": model, "role": role.value, "latency_ms": 6000.0},
         )
 
-    with patch("engine.ai_native.llm_reviewer.generate_json", _gen):
+    with patch("engine.learn.ai_native.llm_reviewer.generate_json", _gen):
         out = dual_review(_request())
     assert out.action == "ADD_PARTIAL"
     assert out.params["addon_qty_ratio"] == 0.4   # safer
@@ -546,7 +546,7 @@ def test_dual_review_one_fails_other_proceeds(monkeypatch):
             )
         return None, {"model": "llama3.1:8b", "role": role.value, "latency_ms": 60000.0, "fallback_reason": "timeout"}
 
-    with patch("engine.ai_native.llm_reviewer.generate_json", _gen):
+    with patch("engine.learn.ai_native.llm_reviewer.generate_json", _gen):
         out = dual_review(_request())
     assert out.action == "TIGHTEN_SL"
     assert out.fallback is True
@@ -558,7 +558,7 @@ def test_dual_review_both_fail_hold(monkeypatch):
     def _gen(role, prompt, **kwargs):
         return None, {"model": "", "role": role.value, "latency_ms": 0, "fallback_reason": "fail"}
 
-    with patch("engine.ai_native.llm_reviewer.generate_json", _gen):
+    with patch("engine.learn.ai_native.llm_reviewer.generate_json", _gen):
         out = dual_review(_request())
     assert out.action == "HOLD"
     assert out.fallback is True
@@ -570,19 +570,19 @@ def test_dual_review_both_fail_hold(monkeypatch):
 
 def test_sc_mode_default_is_self_consistency(monkeypatch):
     monkeypatch.delenv("CRYPTO_AINC_REVIEW_MODE", raising=False)
-    from engine.ai_native.llm_reviewer import review_mode
+    from engine.learn.ai_native.llm_reviewer import review_mode
     assert review_mode() == "self_consistency"
 
 
 def test_sc_n_samples_default(monkeypatch):
     monkeypatch.delenv("CRYPTO_AINC_SC_N_SAMPLES", raising=False)
-    from engine.ai_native.llm_reviewer import sc_n_samples
+    from engine.learn.ai_native.llm_reviewer import sc_n_samples
     assert sc_n_samples() == 3
 
 
 def test_sc_n_samples_clamped(monkeypatch):
     # IMP-370: min clamp 하한 2→1 (단일 ollama relief 로 n=1 허용)
-    from engine.ai_native.llm_reviewer import sc_n_samples
+    from engine.learn.ai_native.llm_reviewer import sc_n_samples
     monkeypatch.setenv("CRYPTO_AINC_SC_N_SAMPLES", "1")
     assert sc_n_samples() == 1  # IMP-370: n=1 now allowed
     monkeypatch.setenv("CRYPTO_AINC_SC_N_SAMPLES", "0")
@@ -612,7 +612,7 @@ def test_sc_review_majority_executes(monkeypatch):
         calls["n"] += 1
         return samples[i]
 
-    with patch("engine.ai_native.llm_reviewer.generate_json", _gen):
+    with patch("engine.learn.ai_native.llm_reviewer.generate_json", _gen):
         out = dual_review(_request())
 
     assert out.action == "ADD_PARTIAL"
@@ -636,7 +636,7 @@ def test_sc_review_n1_single_sample_executes(monkeypatch):
             {"model": "qwen2.5:3b", "role": "realtime_a", "latency_ms": 3400.0},
         )
 
-    with patch("engine.ai_native.llm_reviewer.generate_json", _gen):
+    with patch("engine.learn.ai_native.llm_reviewer.generate_json", _gen):
         out = dual_review(_request())
 
     assert calls["n"] == 1            # 단 1회 LLM 호출 (3배 절감)
@@ -665,7 +665,7 @@ def test_sc_review_no_majority_falls_back_hold(monkeypatch):
         calls["n"] += 1
         return samples[i]
 
-    with patch("engine.ai_native.llm_reviewer.generate_json", _gen):
+    with patch("engine.learn.ai_native.llm_reviewer.generate_json", _gen):
         out = dual_review(_request())
 
     assert out.action == "HOLD"
@@ -693,7 +693,7 @@ def test_sc_review_no_majority_picks_tighten_sl_safer(monkeypatch):
         calls["n"] += 1
         return samples[i]
 
-    with patch("engine.ai_native.llm_reviewer.generate_json", _gen):
+    with patch("engine.learn.ai_native.llm_reviewer.generate_json", _gen):
         out = dual_review(_request())
 
     assert out.action == "TIGHTEN_SL"
@@ -709,7 +709,7 @@ def test_sc_review_all_fail_holds(monkeypatch):
     def _gen(role, prompt, **kwargs):
         return None, {"model": "", "role": "realtime_a", "latency_ms": 0, "fallback_reason": "timeout"}
 
-    with patch("engine.ai_native.llm_reviewer.generate_json", _gen):
+    with patch("engine.learn.ai_native.llm_reviewer.generate_json", _gen):
         out = dual_review(_request())
 
     assert out.action == "HOLD"
@@ -738,7 +738,7 @@ def test_sc_review_low_avg_confidence_falls_back(monkeypatch):
         calls["n"] += 1
         return samples[i]
 
-    with patch("engine.ai_native.llm_reviewer.generate_json", _gen):
+    with patch("engine.learn.ai_native.llm_reviewer.generate_json", _gen):
         out = dual_review(_request())
 
     assert out.action == "HOLD"

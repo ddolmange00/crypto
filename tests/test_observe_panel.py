@@ -4,7 +4,7 @@
 """
 import json
 
-from engine.ops.crypto_dashboard_state import build_observe_panel
+from engine.infra.ops.crypto_dashboard_state import build_observe_panel
 
 
 def _write(path, rows):

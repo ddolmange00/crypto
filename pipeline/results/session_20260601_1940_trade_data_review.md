@@ -17,9 +17,9 @@ Review current trading data and identify evidence-backed improvement priorities 
 - `data/shadow_trades.jsonl`: blocked-opportunity shadow outcomes.
 - `reports/binance_virtual_orders.jsonl`: broker order evidence for missing BNBUSDT close.
 - `/tmp/cryptobot.out`: live runtime evidence and warning logs.
-- `engine/execution/position_monitor.py`: static close logging path.
-- `engine/review/trade_logger.py`: trade log schema and `log_trade()` signature.
-- `engine/ai_native/action_executor.py`: AI Native post-entry exit path.
+- `engine/execute/execution/position_monitor.py`: static close logging path.
+- `engine/learn/review/trade_logger.py`: trade log schema and `log_trade()` signature.
+- `engine/learn/ai_native/action_executor.py`: AI Native post-entry exit path.
 
 ## Changed files
 
@@ -56,7 +56,7 @@ Agents / specialist roles used: none in this turn.
 - Result: not found in inspected scope.
 
 - Claim: AI Native `FULL_EXIT` / `PARTIAL_EXIT` writes `trade_log` close rows.
-- Search scope: `engine/ai_native/action_executor.py`, `engine/execution/position_monitor.py`, `engine/review/trade_logger.py`.
+- Search scope: `engine/learn/ai_native/action_executor.py`, `engine/execute/execution/position_monitor.py`, `engine/learn/review/trade_logger.py`.
 - Evidence: `ActionExecutor` builds reduce-only orders and calls `_call_broker()` for those actions, but the inspected path does not call `trade_logger.log_trade()` for close rows. Static `PositionMonitor` does log close rows.
 - Result: not found in inspected scope.
 

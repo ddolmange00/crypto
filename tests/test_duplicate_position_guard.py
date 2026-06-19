@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from engine.risk.duplicate_position_guard import (
+from engine.risk.risk.duplicate_position_guard import (
     is_duplicate_entry,
     is_duplicate_guard_enabled,
 )

@@ -28,9 +28,9 @@ Tier1 이벤트형 신호(liquidation re-entry / OBI extreme / funding cliff)의
 
 | 컴포넌트 | 상태 |
 |---|---|
-| `FastPathRunner` (engine/ws/fast_path_runner.py) | **이미 bot.py:3539~ 배선됨**. `CRYPTO_WS_FAST_PATH_ENABLED` default OFF. depth→EventDispatcher→**Tier1OBIExtreme만** evaluate |
-| `Tier1Dispatcher` (engine/signal/tier1_dispatcher.py) | **미배선** — bot.py가 import 안 함. liquidation/funding 포함 3종 통합 디스패처인데 죽어있음 |
-| `EventDispatcher` (engine/ws/event_dispatcher.py) | FastPathRunner 안에서만 사용. tier 분류+백프레셔 정상 |
+| `FastPathRunner` (engine/infra/ws/fast_path_runner.py) | **이미 bot.py:3539~ 배선됨**. `CRYPTO_WS_FAST_PATH_ENABLED` default OFF. depth→EventDispatcher→**Tier1OBIExtreme만** evaluate |
+| `Tier1Dispatcher` (engine/decide/signal/tier1_dispatcher.py) | **미배선** — bot.py가 import 안 함. liquidation/funding 포함 3종 통합 디스패처인데 죽어있음 |
+| `EventDispatcher` (engine/infra/ws/event_dispatcher.py) | FastPathRunner 안에서만 사용. tier 분류+백프레셔 정상 |
 
 → 즉 OBI extreme만 (OFF 상태로) 배선됐고, **liquidation re-entry / funding cliff는 완전 휴면**.
 
@@ -57,8 +57,8 @@ Tier1 이벤트형 신호(liquidation re-entry / OBI extreme / funding cliff)의
 - `fast_path_runner._tfi_state` "dead write" 의심 → **아님**. `_on_agg_trade`가 state.add 후 `state.tfi()`를 evaluator에 push (정상 사용). `on_depth_uses_tfi=false`는 정상(depth는 OBI만, TFI는 aggTrade 경로).
 
 ### 아직 안 읽은 파일 (다음 세션 우선)
-- `engine/signal/tier1_obi_extreme.py` — OBI evaluate 로직, TFI confluence, lookahead/측정봉 여부 미검증.
-- `engine/signal/tier1_funding_cliff.py` — funding spike 발화 조건, 부호, stale mark price 여부 미검증.
+- `engine/decide/signal/tier1_obi_extreme.py` — OBI evaluate 로직, TFI confluence, lookahead/측정봉 여부 미검증.
+- `engine/decide/signal/tier1_funding_cliff.py` — funding spike 발화 조건, 부호, stale mark price 여부 미검증.
 - 이 둘을 읽어야 "결함 전체" 조사 완료.
 
 ---

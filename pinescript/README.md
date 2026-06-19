@@ -198,7 +198,7 @@ CUSTOM 선택 시 아래 7개 개별 토글이 활성화됩니다.
 ## 봇 ↔ Pine Script 이중 유지보수
 
 봇의 시그널 룰이 바뀌면 Pine Script도 따로 수정 필요. 변경 시:
-- `engine/signal/*.py` 룰 수정 → 백테스트 회귀 검증
+- `engine/decide/signal/*.py` 룰 수정 → 백테스트 회귀 검증
 - 같은 룰을 [CRYPTOBOT_signals.pine](CRYPTOBOT_signals.pine) 해당 섹션에 반영
 - TradingView Pine Editor에서 저장 → 차트 새로고침
 
@@ -206,12 +206,12 @@ CUSTOM 선택 시 아래 7개 개별 토글이 활성화됩니다.
 
 | Pine Script 엔진 | 봇 원본 모듈 |
 |---|---|
-| TrendPullback | `engine/signal/trend_pullback.py` |
-| Breakdown | `engine/signal/breakdown_signal.py` |
-| VolatilityContraction | `engine/signal/volatility_contraction.py` |
-| FibonacciPullback | `engine/signal/fibonacci_pullback_signal.py` |
-| MomentumBurst | `engine/signal/momentum_burst_signal.py` |
-| ElliottWave | `engine/signal/elliott_wave_signal.py` |
-| VWAPReclaim | `engine/signal/vwap_reclaim_signal.py` |
+| TrendPullback | `engine/decide/signal/trend_pullback.py` |
+| Breakdown | `engine/decide/signal/breakdown_signal.py` |
+| VolatilityContraction | `engine/decide/signal/volatility_contraction.py` |
+| FibonacciPullback | `engine/decide/signal/fibonacci_pullback_signal.py` |
+| MomentumBurst | `engine/decide/signal/momentum_burst_signal.py` |
+| ElliottWave | `engine/decide/signal/elliott_wave_signal.py` |
+| VWAPReclaim | `engine/decide/signal/vwap_reclaim_signal.py` |
 
 봇 룰 변경 시 위 파일과 Pine Script 동기화 필요.

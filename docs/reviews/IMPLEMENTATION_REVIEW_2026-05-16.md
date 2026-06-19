@@ -48,11 +48,11 @@
 ### 2. Short signal이 short-favored 환경에서 차단될 수 있다
 
 파일:
-- `engine/analysis/confluence.py:121-137`
-- `engine/signal/breakdown_signal.py:69-71`
-- `engine/signal/volatility_contraction.py`
-- `engine/signal/liquidation_recover.py`
-- `engine/signal/funding_flow.py`
+- `engine/observe/analysis/confluence.py:121-137`
+- `engine/decide/signal/breakdown_signal.py:69-71`
+- `engine/decide/signal/volatility_contraction.py`
+- `engine/decide/signal/liquidation_recover.py`
+- `engine/decide/signal/funding_flow.py`
 
 현상:
 - `confluence.py`는 `market_bias.block_long`이면 reason을 추가하고 `verdict="BLOCK"`으로 만든다.
@@ -75,10 +75,10 @@
 ### 3. Binance virtual broker의 short/exit local state가 불안정하다
 
 파일:
-- `engine/execution/binance_virtual.py:280-288`
-- `engine/execution/binance_virtual.py:340-387`
-- `engine/risk/risk_engine.py:103-115`
-- `engine/risk/risk_engine.py:163-200`
+- `engine/execute/execution/binance_virtual.py:280-288`
+- `engine/execute/execution/binance_virtual.py:340-387`
+- `engine/risk/risk/risk_engine.py:103-115`
+- `engine/risk/risk/risk_engine.py:163-200`
 
 현상:
 - SELL short entry 시 `Position(... side=PositionSide.SHORT)`를 넣지 않아 기본값 LONG으로 저장된다.
@@ -102,8 +102,8 @@
 ### 4. PositionMonitor가 SL/TP 청산을 risk gate 없이 broker에 직접 보낸다
 
 파일:
-- `engine/execution/position_monitor.py:119-152`
-- `engine/execution/position_monitor.py:172-192`
+- `engine/execute/execution/position_monitor.py:119-152`
+- `engine/execute/execution/position_monitor.py:172-192`
 
 현상:
 - `_pyramid_add()`는 risk engine을 확인한다.
@@ -124,10 +124,10 @@
 ### 5. Runtime state store가 실행 루프에 아직 연결되지 않았다
 
 파일:
-- `engine/state/*`
+- `engine/infra/state/*`
 - `main.py`
 - `bot.py`
-- `engine/execution/binance_virtual.py`
+- `engine/execute/execution/binance_virtual.py`
 
 현상:
 - position/exposure/cooldown/regime/session store는 존재하지만, 실행 루프와 broker reconciliation에 연결되어 있지 않다.
@@ -150,8 +150,8 @@
 ### 6. Exchange filter layer가 아직 없다
 
 파일:
-- `engine/execution/executor.py:75-87`
-- `engine/execution/binance_virtual.py`
+- `engine/execute/execution/executor.py:75-87`
+- `engine/execute/execution/binance_virtual.py`
 
 현상:
 - quantity는 8자리 floor만 적용한다.
@@ -162,7 +162,7 @@
 - reject가 전략 실패인지 exchange filter 실패인지 구분하기 어렵다.
 
 권장 수정:
-- `engine/execution/binance_filters.py` 추가
+- `engine/execute/execution/binance_filters.py` 추가
 - exchangeInfo public endpoint를 캐시한다.
 - executor가 `OrderRequest` 생성 전에 quantity/price를 symbol filter에 맞춰 정규화한다.
 - 테스트:
@@ -177,7 +177,7 @@
 파일:
 - `bot.py:331-348`
 - `bot.py:423-432`
-- `engine/review/trade_logger.py`
+- `engine/learn/review/trade_logger.py`
 
 현상:
 - `_run_scan_once()`에서 execution 성공 후 `trade_logger.log_trade()`를 호출하지 않는다.
@@ -196,7 +196,7 @@
 ### 8. TrendPullback swing 조건이 현재 verdict 체계와 맞지 않는다
 
 파일:
-- `engine/signal/trend_pullback.py:143-155`
+- `engine/decide/signal/trend_pullback.py:143-155`
 
 현상:
 - swing 조건이 `analysis.verdict == "GO"`를 요구한다.
@@ -214,8 +214,8 @@
 파일:
 - `bot.py:628-641`
 - `bot.py:438-484`
-- `engine/analysis/session_risk_schedule.py`
-- `engine/analysis/daily_bias_report.py`
+- `engine/observe/analysis/session_risk_schedule.py`
+- `engine/observe/analysis/daily_bias_report.py`
 
 현상:
 - bot 시작 시 daily bias는 live data 없이 빈 입력으로 초기화된다.

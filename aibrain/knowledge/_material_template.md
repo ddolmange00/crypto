@@ -35,8 +35,8 @@ updated: 2026-06-XX
 > 따로 놀지 않게 한다. 거대 원문은 source_path 로 가리키고 여기엔 *분류·매핑*만.
 >
 > ## 통제어휘 (target_modules / target_systems — 일관 분류용, 직관 자유어 금지)
-> **modules:** `engine/signal`(엔진·차트패턴) · `engine/scenario`(zone_scenario·ThesisBuilder) ·
-> `engine/execution`(executor·scenario_queue/fire·gates) · `engine/risk`(kelly·sizing·kill·correlation) ·
-> `engine/regime` · `engine/analysis`(confluence_zone·EQS·liquidation_map) ·
+> **modules:** `engine/decide/signal`(엔진·차트패턴) · `engine/decide/scenario`(zone_scenario·ThesisBuilder) ·
+> `engine/execute/execution`(executor·scenario_queue/fire·gates) · `engine/risk/risk`(kelly·sizing·kill·correlation) ·
+> `engine/observe/regime` · `engine/observe/analysis`(confluence_zone·EQS·liquidation_map) ·
 > `engine/learning`(engine_profile·conviction·attribution·eligibility·self_evolution) · `infra/backtest` · `infra/data`
 > **systems:** `system/dashboard` · `system/telegram` · `system/aibrain`

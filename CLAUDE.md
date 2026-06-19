@@ -77,7 +77,7 @@
 
 ### 정책 3: 킬스위치 우선
 
-- `engine/risk/kill_switch.py`의 `should_block_entry()` / `should_block_exit()` 체크를 우회하는 코드 추가 금지.
+- `engine/risk/risk/kill_switch.py`의 `should_block_entry()` / `should_block_exit()` 체크를 우회하는 코드 추가 금지.
 - 킬스위치 활성 시 모든 신규 진입 차단 — 예외 없음.
 
 ---
@@ -100,36 +100,36 @@ LiveMarketDataClient (Binance + yfinance + 뉴스)
 
 | 모듈 | 역할 |
 |---|---|
-| `engine/scanner/binance_live_client.py` | Binance 공개 API (캔들/마크프라이스/펀딩/OI) |
-| `engine/scanner/us_market_client.py` | yfinance NDX/SPX/VIX/DXY/10Y |
-| `engine/scanner/event_calendar_client.py` | FOMC 하드코딩 + FRED API |
-| `engine/scanner/earnings_calendar_client.py` | yfinance 어닝 캘린더 |
-| `engine/scanner/social_monitor_client.py` | NewsAPI / CryptoPanic / Nitter RSS |
-| `engine/scanner/market_data.py` | LiveMarketDataClient (위 5개 통합) |
-| `engine/analysis/daily_bias_report.py` | LONG_FAVORED / SHORT_FAVORED / NEUTRAL / STAND_DOWN |
-| `engine/analysis/session_risk_schedule.py` | KST 세션별 ALLOWED / CAUTIOUS / BLOCKED |
-| `engine/analysis/reversal_candle.py` | 반전 캔들 패턴 감지 + 눌림목 품질 평가 |
-| `engine/signal/trend_pullback.py` | 롱 시그널 (EMA 눌림 + 거래량) |
-| `engine/signal/breakdown_signal.py` | 숏 시그널 (1h 하락추세 + 15m 데드캣 이탈) |
-| `engine/risk/risk_engine.py` | 리스크 게이트 (킬스위치 + 레버리지 + 일손실 한도) |
-| `engine/risk/kill_switch.py` | KillMode 킬스위치 (디스크 영속 + freq-kill) |
-| `engine/risk/kelly_sizing.py` | **Phase B (2026-05-23)**: Half Kelly 동적 risk_pct (Thorp 1962, ×0.5 + max 5% cap) |
-| `engine/risk/duplicate_position_guard.py` | **Phase B (2026-05-23)**: 동일 symbol 미청산 position 영구 차단 |
-| `engine/risk/correlation_guard.py` | **Phase D (2026-05-23)**: 고상관 (ρ≥0.80) 동시 방향 진입 차단 (`is_correlated_entry_blocked`) |
+| `engine/observe/scanner/binance_live_client.py` | Binance 공개 API (캔들/마크프라이스/펀딩/OI) |
+| `engine/observe/scanner/us_market_client.py` | yfinance NDX/SPX/VIX/DXY/10Y |
+| `engine/observe/scanner/event_calendar_client.py` | FOMC 하드코딩 + FRED API |
+| `engine/observe/scanner/earnings_calendar_client.py` | yfinance 어닝 캘린더 |
+| `engine/observe/scanner/social_monitor_client.py` | NewsAPI / CryptoPanic / Nitter RSS |
+| `engine/observe/scanner/market_data.py` | LiveMarketDataClient (위 5개 통합) |
+| `engine/observe/analysis/daily_bias_report.py` | LONG_FAVORED / SHORT_FAVORED / NEUTRAL / STAND_DOWN |
+| `engine/observe/analysis/session_risk_schedule.py` | KST 세션별 ALLOWED / CAUTIOUS / BLOCKED |
+| `engine/observe/analysis/reversal_candle.py` | 반전 캔들 패턴 감지 + 눌림목 품질 평가 |
+| `engine/decide/signal/trend_pullback.py` | 롱 시그널 (EMA 눌림 + 거래량) |
+| `engine/decide/signal/breakdown_signal.py` | 숏 시그널 (1h 하락추세 + 15m 데드캣 이탈) |
+| `engine/risk/risk/risk_engine.py` | 리스크 게이트 (킬스위치 + 레버리지 + 일손실 한도) |
+| `engine/risk/risk/kill_switch.py` | KillMode 킬스위치 (디스크 영속 + freq-kill) |
+| `engine/risk/risk/kelly_sizing.py` | **Phase B (2026-05-23)**: Half Kelly 동적 risk_pct (Thorp 1962, ×0.5 + max 5% cap) |
+| `engine/risk/risk/duplicate_position_guard.py` | **Phase B (2026-05-23)**: 동일 symbol 미청산 position 영구 차단 |
+| `engine/risk/risk/correlation_guard.py` | **Phase D (2026-05-23)**: 고상관 (ρ≥0.80) 동시 방향 진입 차단 (`is_correlated_entry_blocked`) |
 | `config/universe.py` | **Phase D (2026-05-23)**: Universe tier (default 10 / extended 15 / custom) + symbol 메타 (leverage_max/min_notional/tick_size/price_precision) |
-| `engine/scanner/universe_builder.py` | **Phase D (2026-05-23)**: `build_universe(tier)` — 24h volume + extreme funding 필터 적용 |
-| `engine/signal/seq_quality.py` | **Phase B (2026-05-23)**: SEQ 4-mode 진입 품질 (ENTER_NOW / ENTER_LIMIT / QUEUE_PULLBACK / SKIP) |
-| `engine/signal/multi_tf/scalp_1m_signal.py` | **2026-05-23**: 1m scalp — EMA(9/21) cross + Stoch %K + 거래량(prev-5 ×1.5+) |
-| `engine/signal/multi_tf/scalp_3m_signal.py` | **2026-05-23**: 3m scalp — BB(20,2σ) 역추세 + RSI 35/65 극단 |
-| `engine/signal/multi_tf/day_5m_signal.py` | **2026-05-23**: 5m day — Supertrend(10,3) flip + 거래량(prev-10 ×1.2+) |
-| `engine/signal/multi_tf/day_15m_signal.py` | **2026-05-23**: 15m day — 1h HTF (EMA20/50) 정렬 + 15m EMA20 풀백 + breakout 트리거 |
-| `engine/signal/multi_tf_confluence.py` | **2026-05-23**: 4-TF 동시 발화 등급 (D/B/A/S) + score boost (+5/+12/+20/+30) |
-| `engine/execution/paper_broker.py` | 페이퍼 브로커 (롱/숏 회계) |
-| `engine/execution/binance_virtual.py` | Binance 테스트넷 브로커 |
-| `engine/notify/telegram.py` | 체결 알림 / 바이어스 알림 |
-| `engine/notify/telegram_bot.py` | Telegram long polling 봇 엔진 |
-| `engine/review/trade_logger.py` | JSON 매매 로그 (BUY-SELL 쌍 매칭 + P&L) |
-| `engine/review/trade_journal.py` | JSONL 이벤트 저널 |
+| `engine/observe/scanner/universe_builder.py` | **Phase D (2026-05-23)**: `build_universe(tier)` — 24h volume + extreme funding 필터 적용 |
+| `engine/decide/signal/seq_quality.py` | **Phase B (2026-05-23)**: SEQ 4-mode 진입 품질 (ENTER_NOW / ENTER_LIMIT / QUEUE_PULLBACK / SKIP) |
+| `engine/decide/signal/multi_tf/scalp_1m_signal.py` | **2026-05-23**: 1m scalp — EMA(9/21) cross + Stoch %K + 거래량(prev-5 ×1.5+) |
+| `engine/decide/signal/multi_tf/scalp_3m_signal.py` | **2026-05-23**: 3m scalp — BB(20,2σ) 역추세 + RSI 35/65 극단 |
+| `engine/decide/signal/multi_tf/day_5m_signal.py` | **2026-05-23**: 5m day — Supertrend(10,3) flip + 거래량(prev-10 ×1.2+) |
+| `engine/decide/signal/multi_tf/day_15m_signal.py` | **2026-05-23**: 15m day — 1h HTF (EMA20/50) 정렬 + 15m EMA20 풀백 + breakout 트리거 |
+| `engine/decide/signal/multi_tf_confluence.py` | **2026-05-23**: 4-TF 동시 발화 등급 (D/B/A/S) + score boost (+5/+12/+20/+30) |
+| `engine/execute/execution/paper_broker.py` | 페이퍼 브로커 (롱/숏 회계) |
+| `engine/execute/execution/binance_virtual.py` | Binance 테스트넷 브로커 |
+| `engine/infra/notify/telegram.py` | 체결 알림 / 바이어스 알림 |
+| `engine/infra/notify/telegram_bot.py` | Telegram long polling 봇 엔진 |
+| `engine/learn/review/trade_logger.py` | JSON 매매 로그 (BUY-SELL 쌍 매칭 + P&L) |
+| `engine/learn/review/trade_journal.py` | JSONL 이벤트 저널 |
 | `bot.py` | Telegram 봇 메인 러너 |
 | `main.py` | CLI 진입점 (--once / --health / --daily-bias) |
 | `config/settings.py` | 전체 설정 SSOT |
@@ -138,12 +138,12 @@ LiveMarketDataClient (Binance + yfinance + 뉴스)
 
 | 구조체 | 정의 위치 | 주요 필드 |
 |---|---|---|
-| `Candle` | `engine/scanner/market_data.py` | timestamp, open, high, low, close, volume |
-| `MarketSnapshot` | `engine/scanner/market_data.py` | symbol, mark_price, funding_rate, candles_15m, candles_1h, candles_4h, candles_1d |
-| `TradeSignal` | `engine/signal/trend_pullback.py` | symbol, side, entry_price, stop_loss, take_profit_1/2, reason |
-| `RiskContext` | `engine/risk/risk_engine.py` | equity, open_positions, mark_prices, daily_pnl |
-| `DailyBiasReport` | `engine/analysis/daily_bias_report.py` | verdict, confidence, score, reasons |
-| `SessionContext` | `engine/analysis/session_risk_schedule.py` | session, entry_permission, liquidity_score |
+| `Candle` | `engine/observe/scanner/market_data.py` | timestamp, open, high, low, close, volume |
+| `MarketSnapshot` | `engine/observe/scanner/market_data.py` | symbol, mark_price, funding_rate, candles_15m, candles_1h, candles_4h, candles_1d |
+| `TradeSignal` | `engine/decide/signal/trend_pullback.py` | symbol, side, entry_price, stop_loss, take_profit_1/2, reason |
+| `RiskContext` | `engine/risk/risk/risk_engine.py` | equity, open_positions, mark_prices, daily_pnl |
+| `DailyBiasReport` | `engine/observe/analysis/daily_bias_report.py` | verdict, confidence, score, reasons |
+| `SessionContext` | `engine/observe/analysis/session_risk_schedule.py` | session, entry_permission, liquidity_score |
 
 ---
 
@@ -258,7 +258,7 @@ python3 -m pytest tests/ -q
 |---|---|---|
 | 1 | ~~Telegram 봇 토큰/챗ID 설정 및 실제 연결 테스트~~ ✅ 완료 (2026-05-16) | ~~높음~~ |
 | 2 | ~~Binance 데모 API 키 연동 검증 (binance_virtual 실행)~~ ✅ 완료 (2026-05-23) — API 인증 OK, 잔고 USDT 5000/USDC 5000/BTC 0.01, canTrade=True | ~~높음~~ |
-| 3 | ~~`engine/review/trade_logger.py` → bot.py `/positions` 명령어 연동~~ ✅ 완료 (2026-05-23) — engine_name(IMP-064a) + MFE/MAE(trade_logger) + 보유시간 + R-multiple(IMP-061) 표시 | ~~중간~~ |
+| 3 | ~~`engine/learn/review/trade_logger.py` → bot.py `/positions` 명령어 연동~~ ✅ 완료 (2026-05-23) — engine_name(IMP-064a) + MFE/MAE(trade_logger) + 보유시간 + R-multiple(IMP-061) 표시 | ~~중간~~ |
 | 4 | ~~킬스위치 freq-kill prune 주기 스케줄러 (bot.py 백그라운드)~~ ✅ 완료 (2026-05-23) — `_freq_kill_prune_loop` daemon thread, 60초 주기, `CRYPTO_FREQ_KILL_PRUNE_INTERVAL_SEC` 조정 | ~~중간~~ |
 
 > **참고:** STOCKBOT_V2와 토큰 충돌로 CRYPTO_PROJECT 전용 봇 별도 생성 완료. deleteWebhook 선행 호출로 409 Conflict 예방 적용됨.

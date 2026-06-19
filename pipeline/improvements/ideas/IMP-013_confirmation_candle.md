@@ -43,7 +43,7 @@
 
 ## 구현 포인트
 
-- `engine/backtest/simulator.py`의 진입 로직에 delay 옵션 추가
+- `engine/infra/backtest/simulator.py`의 진입 로직에 delay 옵션 추가
 - 실시간 봇(`bot.py`)에서는 scan_interval이 이미 30초 → 봉 마감 확인 가능
 
 ---

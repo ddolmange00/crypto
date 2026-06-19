@@ -12,14 +12,14 @@
    - `data/ai_native_actions.jsonl`
    - `data/positions_binance_virtual.json`
    - `/tmp/cryptobot.out`
-   - `engine/risk/risk_engine.py`
-   - `engine/execution/risk_submit.py`
-   - `engine/execution/position_monitor.py`
+   - `engine/risk/risk/risk_engine.py`
+   - `engine/execute/execution/risk_submit.py`
+   - `engine/execute/execution/position_monitor.py`
    - `tests/test_risk_engine.py`
    - `tests/test_position_monitor.py`
 
 3. Files changed:
-   - `engine/risk/risk_engine.py`
+   - `engine/risk/risk/risk_engine.py`
    - `tests/test_risk_engine.py`
    - `tests/test_position_monitor.py`
    - `pipeline/improvements/PHASE_STATUS.md`
@@ -36,9 +36,9 @@
      - PositionMonitor TP1 partial reduce-only exit is not blocked by the consecutive-loss entry gate.
 
 5. Tests run:
-   - `python3 -m py_compile engine/risk/risk_engine.py engine/execution/position_monitor.py`
+   - `python3 -m py_compile engine/risk/risk/risk_engine.py engine/execute/execution/position_monitor.py`
    - `python3 -m pytest tests/test_risk_engine.py tests/test_position_monitor.py -q`
-   - `python3 scripts/safety_invariant_check.py --paths engine/risk/risk_engine.py tests/test_risk_engine.py tests/test_position_monitor.py`
+   - `python3 scripts/safety_invariant_check.py --paths engine/risk/risk/risk_engine.py tests/test_risk_engine.py tests/test_position_monitor.py`
    - `python3 -m pytest tests/test_executor_exit_integration.py tests/test_imp203_action_executor.py tests/test_llm_exit_sanity_integration.py -q`
    - `python3 scripts/prompt_drift_audit.py`
    - `python3 scripts/llm_action_ledger.py --path data/ai_native_actions.jsonl --paper-shadow --min-dry-run-records 30 --max-dry-run-age-hours 24 --json`
@@ -49,8 +49,8 @@
    - `tail -180 /tmp/cryptobot.out`
    - `rg -n 'PositionStateStore add|PositionStateStore remove|Position monitor:|ai_native|scenario_analyzer|LLM fail|dry_run|orchestrator' /tmp/cryptobot.out`
    - `python3 scripts/prompt_drift_audit.py` after `PHASE_STATUS.md` update
-   - `python3 scripts/safety_invariant_check.py --paths engine/risk/risk_engine.py tests/test_risk_engine.py tests/test_position_monitor.py pipeline/improvements/PHASE_STATUS.md` after `PHASE_STATUS.md` update
-   - `python3 -m py_compile engine/risk/risk_engine.py engine/execution/position_monitor.py` after `PHASE_STATUS.md` update
+   - `python3 scripts/safety_invariant_check.py --paths engine/risk/risk/risk_engine.py tests/test_risk_engine.py tests/test_position_monitor.py pipeline/improvements/PHASE_STATUS.md` after `PHASE_STATUS.md` update
+   - `python3 -m py_compile engine/risk/risk/risk_engine.py engine/execute/execution/position_monitor.py` after `PHASE_STATUS.md` update
    - `python3 -m pytest tests/test_risk_engine.py tests/test_position_monitor.py -q` after `PHASE_STATUS.md` update
 
 6. Exact test results:

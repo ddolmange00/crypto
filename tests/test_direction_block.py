@@ -1,10 +1,10 @@
-"""§16 B5 direction_block SSOT (engine/signal/direction_block.py).
+"""§16 B5 direction_block SSOT (engine/decide/signal/direction_block.py).
 
 핀: has_safety_block(volatility/event/stand_down=True, 그 외 False) · is_directional_block_long.
 """
 import types
 
-from engine.signal.direction_block import has_safety_block, is_directional_block_long
+from engine.decide.signal.direction_block import has_safety_block, is_directional_block_long
 
 
 def _analysis(*, block_long=False, vol_block=False, ev_block=False, posture="neutral"):

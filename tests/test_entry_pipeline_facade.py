@@ -1,9 +1,9 @@
-from engine.execution.entry_pipeline import (
+from engine.execute.execution.entry_pipeline import (
     InitialEntryGateResult,
     InitialEntryGateState,
     run_entry_gate_stages,
 )
-from engine.execution.executor import ExecutionReport
+from engine.execute.execution.executor import ExecutionReport
 
 
 def test_entry_pipeline_exports_initial_gate_state_contract():

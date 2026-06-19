@@ -53,7 +53,7 @@ IMP-014(이벤트 기반 강제 청산) 기각 과정에서 발견:
 - `config/settings.py` `validate()`: 범위·페어 체크
 - `config/settings.py` `load_settings()`: `ENTRY_BLOCK_UTC_HOUR_START/END` 환경변수 지원
 - `bot.py` 진입 평가 직전: `_entry_blocked` 체크 → skip
-- `engine/backtest/simulator.py`: `BacktestConfig.block_entry_utc_hours` 옵션 (Tuple)
+- `engine/infra/backtest/simulator.py`: `BacktestConfig.block_entry_utc_hours` 옵션 (Tuple)
 
 ### 테스트
 - `tests/test_settings.py`: 5건 신규 (default / valid / partial / range / order)

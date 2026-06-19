@@ -18,7 +18,7 @@ task #18 Tier1 이벤트형 신호(liquidation/OBI/funding) **휴면 결함 정�
 → 실코드 수정 대상은 liquidation 1건뿐. 나머지는 "배선 규율"이지 휴면 자체 버그 아님.
 
 ## 3. 변경 파일
-- `engine/signal/tier1_liquidation_reentry.py`
+- `engine/decide/signal/tier1_liquidation_reentry.py`
   - env 리더 2개 추가: `liquidation_pending_ttl_sec()`(default 300), `liquidation_max_pending_per_symbol()`(default 100).
   - 생성자에 `pending_ttl_sec`/`max_pending_per_symbol` 주입 파라미터 + `_ttl_ms`/`_max_pending`.
   - `_prune_expired(symbol, now_ms)`: `now > ready_ts+ttl` 폐기. `_enforce_cap(symbol)`: 초과분 oldest drop.

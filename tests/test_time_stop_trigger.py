@@ -5,8 +5,8 @@
 """
 import pytest
 
-from engine.ai_native.trigger_scorer import TriggerEvent, compute_score, trigger_threshold
-from engine.ai_native import orchestrator as orch
+from engine.learn.ai_native.trigger_scorer import TriggerEvent, compute_score, trigger_threshold
+from engine.learn.ai_native import orchestrator as orch
 
 
 def test_time_stop_imminent_crosses_threshold_alone():

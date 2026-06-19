@@ -4,16 +4,16 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
-from engine.analysis.key_levels import KeyLevel
-from engine.scanner.market_data import Candle, MarketSnapshot
-from engine.signal.support_dip_long_signal import (
+from engine.observe.analysis.key_levels import KeyLevel
+from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from engine.decide.signal.support_dip_long_signal import (
     SupportDipLongEngine,
     _nearest_strong_support,
     is_enabled,
 )
 
 _NOW = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
-_PATCH = "engine.signal.support_dip_long_signal.analyze_snapshot"
+_PATCH = "engine.decide.signal.support_dip_long_signal.analyze_snapshot"
 
 
 def _mock_analysis(block_long=False, score=50, sltp_mult=1.0, safety_block=False):

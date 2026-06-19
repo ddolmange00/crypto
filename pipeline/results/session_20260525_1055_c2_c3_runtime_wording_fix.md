@@ -13,8 +13,8 @@
 - `pipeline/improvements/PHASE_STATUS.md`
 - `pipeline/improvements/REGISTRY.md`
 - `bot.py`
-- `engine/risk/live_drawdown_monitor.py`
-- `engine/risk/news_sentiment_gate.py`
+- `engine/risk/risk/live_drawdown_monitor.py`
+- `engine/risk/risk/news_sentiment_gate.py`
 - `tests/test_imp_c2_live_drawdown_monitor.py`
 - `tests/test_imp_c3_news_sentiment_gate.py`
 - `tests/test_command_smoke_2026_05_18.py`
@@ -27,7 +27,7 @@
 
 3. Changed files:
 - `bot.py`
-- `engine/risk/live_drawdown_monitor.py`
+- `engine/risk/risk/live_drawdown_monitor.py`
 - `tests/test_imp_c3_news_sentiment_gate.py`
 - `pipeline/improvements/REGISTRY.md`
 - `pipeline/results/session_20260525_1055_c2_c3_runtime_wording_fix.md`
@@ -42,11 +42,11 @@
 - Initial REGISTRY wording from this pass understated the C3 data path. Follow-up audit `pipeline/results/session_20260525_1104_news_api_bridge_audit.md` verified existing NewsAPI/CryptoPanic/Nitter polling in `SocialMonitorClient` and connected scanner `social_events` into the gate.
 
 5. Tests run and result:
-- `python3 -m py_compile bot.py engine/risk/live_drawdown_monitor.py engine/risk/news_sentiment_gate.py tests/test_imp_c2_live_drawdown_monitor.py tests/test_imp_c3_news_sentiment_gate.py` — PASS
+- `python3 -m py_compile bot.py engine/risk/risk/live_drawdown_monitor.py engine/risk/risk/news_sentiment_gate.py tests/test_imp_c2_live_drawdown_monitor.py tests/test_imp_c3_news_sentiment_gate.py` — PASS
 - `python3 -m pytest tests/test_imp_c2_live_drawdown_monitor.py tests/test_imp_c3_news_sentiment_gate.py -q` — 39 PASS
 - `python3 -m pytest tests/test_command_smoke_2026_05_18.py tests/test_b1_b2_b3_runtime_registration.py tests/test_imp_c2_live_drawdown_monitor.py tests/test_imp_c3_news_sentiment_gate.py -q` — 56 PASS
 - `python3 -m pytest tests/test_risk_engine.py tests/test_kill_switch.py tests/test_shadow_runner.py tests/test_shadow_policy_lab.py tests/test_backtest_queue.py -q` — 71 PASS
-- `python3 scripts/safety_invariant_check.py --paths bot.py engine/risk/live_drawdown_monitor.py engine/risk/news_sentiment_gate.py tests/test_imp_c2_live_drawdown_monitor.py tests/test_imp_c3_news_sentiment_gate.py pipeline/improvements/REGISTRY.md` — PASS
+- `python3 scripts/safety_invariant_check.py --paths bot.py engine/risk/risk/live_drawdown_monitor.py engine/risk/risk/news_sentiment_gate.py tests/test_imp_c2_live_drawdown_monitor.py tests/test_imp_c3_news_sentiment_gate.py pipeline/improvements/REGISTRY.md` — PASS
 - `python3 scripts/prompt_drift_audit.py` — PASS
 
 6. Risk/safety checks:

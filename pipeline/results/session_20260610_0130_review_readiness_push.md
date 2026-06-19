@@ -7,7 +7,7 @@
 ## 1. 빈틈 (조사 사실)
 - `crypto_dashboard_state.build_review_queue` 가 10초마다 `data/crypto_dashboard.json`
   `review_queue` 에 트리거별 `ready` 를 기록(IMP-372) → 대시보드 박스엔 표시됨.
-- 그러나 `bot.py`/`engine/notify/` 전체 grep 결과 **readiness/enforce 텔레그램 push 0건**.
+- 그러나 `bot.py`/`engine/infra/notify/` 전체 grep 결과 **readiness/enforce 텔레그램 push 0건**.
 - 라이브 JSON 확인 시점 **3개 트리거가 이미 ready** 인데 아무 알림 없었음:
   - seq_rr_dynamic_phase2 66/50 ✅
   - seq_floor_revisit 66/40 ✅

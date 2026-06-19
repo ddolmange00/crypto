@@ -6,7 +6,7 @@ import random
 
 import pytest
 
-from engine.analysis.hurst import classify_hurst, hurst_exponent
+from engine.observe.analysis.hurst import classify_hurst, hurst_exponent
 
 
 def test_hurst_returns_none_when_data_short():

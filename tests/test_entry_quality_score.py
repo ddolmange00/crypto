@@ -4,13 +4,13 @@
 """
 import pytest
 
-from engine.analysis.entry_quality_score import (
+from engine.observe.analysis.entry_quality_score import (
     EntryQualityScore,
     compute_entry_quality_score,
     compute_rr,
     grade_from_rr,
 )
-from engine.signal.seq_quality import (
+from engine.decide.signal.seq_quality import (
     SEQ_RR_ABS_MIN,
     SEQ_LIVE_RR_MIN,
     SEQ_RR_ENTER_NOW,

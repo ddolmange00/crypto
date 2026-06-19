@@ -6,7 +6,7 @@
 > **운영 모드 (2026-06-01 주인님 지시):** 남은 실행작업은 **GPT-Pro(codex)와 상의해 자율 진행 + 주인님께 통보**(매 결정마다 묻지 않는다). 주인님 역할 = 큰 계획·방향 제시·시스템 질문·자료 투척. 따라서 실행 단계 결정·검증·리서치·아이디어는 GPT-Pro와 돌리고, 보고는 "통보" 형식. 단 **방향이 바뀌는 큰 갈림길·정책급 결정·실거래 정책 관련만** 주인님께 확인.
 
 > **⏳ Codex 일몰 — 외부 교차검수 종료 임박 (2026-06-16 대표님 통보):** ChatGPT Pro/Codex 구독이 **~2026-06-23 종료** 예정 → 이후 외부 독립모델(gpt-5.5) 교차검수 **불가**. 본 지침 전체(codex_required S0/S1 = Codex 적대검증 전제)는 그 날짜로 외부 팔이 끊긴다. 운영 전환:
-> - **종료 전(남은 1주):** `engine/execution`·`engine/risk`·`engine/scenario`·learning_loop 등 codex_required 미커밋 변경은 Codex 살아 있는 동안 confirmatory 적대검증을 **선(先)수령**한다(종료 후엔 못 받음 = front-load).
+> - **종료 전(남은 1주):** `engine/execute/execution`·`engine/risk/risk`·`engine/decide/scenario`·learning_loop 등 codex_required 미커밋 변경은 Codex 살아 있는 동안 confirmatory 적대검증을 **선(先)수령**한다(종료 후엔 못 받음 = front-load).
 > - **종료 후 부피 검증:** codex_required S0/S1의 **수단이 `/deep-review` 자급 스택(§2.5: 역할분산 ≥2 distinct lens + REFUTE + 실코드 대조)으로 내려간다 — "임시 폴백"이 아니라 상시 1차 검증.** §4 S0/S1 severity 게이트 자체는 불변(완료 차단 효력 유지).
 > - **모델-독립 채널은 살아있음(수동, 2026-06-16 대표님 정정):** 구독 종료 후에도 *programmatic codex 자동호출*만 끊긴다. 대표님이 **ChatGPT 웹(무료/유료)에 핵심 파일을 직접 붙여** 검수·아이디어를 받는 모델-독립 경로는 유지된다(throughput 낮고 수동마찰·무료한도↓). → 운영: **진짜 필요한 최고위험 파일만**(codex_required S0/S1 핫스팟) 이 수동 채널로 올리고, 나머지 검증 부피는 `/deep-review` 자급 스택이 처리. 즉 "모델-독립 확인 = 소수 정예에만, 나머지는 자급". lead 는 그 소수를 **명시 선별**해 대표님께 "이 파일만 GPT 웹 검수 권장" 으로 통보한다(귀찮음 최소화).
 > - **정직 한계:** Claude 서브에이전트는 *맥락-독립이지 모델-독립 아님*(lead와 맹점 부분 공유). 종료 후엔 자가 엄밀검증(0-A/0-D + pytest + 호출부/계약/부호/lookahead)을 더 무겁게 깐다.
@@ -186,8 +186,8 @@ Pro 쿼터 넉넉함. **품질·완성도·확신이 올라가는 토큰은 얼�
 
 ```yaml
 codex_required:
-  order_execution: true        # engine/execution/executor.py, binance_virtual.py
-  risk_engine: true            # engine/risk/risk_engine.py
+  order_execution: true        # engine/execute/execution/executor.py, binance_virtual.py
+  risk_engine: true            # engine/risk/risk/risk_engine.py
   position_sizing: true        # kelly_sizing, gate execute size_mult, qty 산출
   liquidation_logic: true      # position_monitor 청산/관리 액션
   stop_loss_logic: true        # SL 산출·persona·stop_floor·sl_basis

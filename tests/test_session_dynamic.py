@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-import engine.analysis.session_risk_schedule as S
+import engine.observe.analysis.session_risk_schedule as S
 
 _MON = lambda h, m=0: datetime(2026, 1, 5, h, m, tzinfo=timezone.utc)   # 월요일(weekday)
 _ASIA = _MON(10)        # 10:00 UTC → asia (CAUTIOUS, liq 40)
@@ -204,7 +204,7 @@ def test_resolve_events_on_detects_fomc(monkeypatch):
     _enable(monkeypatch, enforce=True)
     monkeypatch.setenv("CRYPTO_SESSION_EVENT_RESOLVE_ENABLED", "1")
     # _ALL_FOMC 의 실제 날짜 사용 (2026-01-28 = FOMC).
-    from engine.scanner.event_calendar_client import _ALL_FOMC
+    from engine.observe.scanner.event_calendar_client import _ALL_FOMC
     assert "2026-01-28" in _ALL_FOMC, "테스트 전제: 2026-01-28 ∈ _ALL_FOMC"
     fomc_date = datetime(2026, 1, 28, 19, 0, tzinfo=timezone.utc)
     c = S.get_session_context(fomc_date, regime="NEUTRAL", resolve_events=True)

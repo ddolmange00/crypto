@@ -12,11 +12,11 @@
 
 ## 변경 파일
 
-- `engine/review/position_reconstructor.py`: `_parse_close_ts` + 순수 window primitive `filter_positions_by_close_ts(positions,*,lookback_days,min_ts,now)` + 공용 코호트 빌더 `build_learning_positions(trades,*,lookback_days,min_ts,require_trade_style,apply_fill_guard,now)` (reconstruct→window→require_trade_style→fill_artifact guard).
-- `engine/review/trade_logger.py`: Kelly hygiene 플래그 4종 + `_r_history_from_positions` 가 hygiene ON(default) 시 `build_learning_positions` + **net-R(r_multiple_net)**, OFF 시 legacy gross. 관측성 `get_pnl_r_history_status_by_signal()`.
-- `engine/ai_native/self_evolution.py`: `_filter_positions_by_window` → 공유 primitive 위임(거동 보존, CRYPTO_EVOLVE_* env 유지, window 로직 단일 소스화 = divergence 차단).
-- `engine/risk/kelly_sizing.py` (**Codex S1 must-fix**): 표본 충분(n≥min_sample) + **승리 0건** = 검증된 음수 엣지 → fallback(base) 이 아니라 **no entry(risk_pct=0, used_fallback=False)**. 손실 0건(전부 승리·payoff 미정의)은 보수적 fallback 유지.
-- `engine/execution/executor.py` (**Codex S2 관측성**): Kelly fallback/no-entry 시 `[Kelly]` INFO 로그(silent 방지).
+- `engine/learn/review/position_reconstructor.py`: `_parse_close_ts` + 순수 window primitive `filter_positions_by_close_ts(positions,*,lookback_days,min_ts,now)` + 공용 코호트 빌더 `build_learning_positions(trades,*,lookback_days,min_ts,require_trade_style,apply_fill_guard,now)` (reconstruct→window→require_trade_style→fill_artifact guard).
+- `engine/learn/review/trade_logger.py`: Kelly hygiene 플래그 4종 + `_r_history_from_positions` 가 hygiene ON(default) 시 `build_learning_positions` + **net-R(r_multiple_net)**, OFF 시 legacy gross. 관측성 `get_pnl_r_history_status_by_signal()`.
+- `engine/learn/ai_native/self_evolution.py`: `_filter_positions_by_window` → 공유 primitive 위임(거동 보존, CRYPTO_EVOLVE_* env 유지, window 로직 단일 소스화 = divergence 차단).
+- `engine/risk/risk/kelly_sizing.py` (**Codex S1 must-fix**): 표본 충분(n≥min_sample) + **승리 0건** = 검증된 음수 엣지 → fallback(base) 이 아니라 **no entry(risk_pct=0, used_fallback=False)**. 손실 0건(전부 승리·payoff 미정의)은 보수적 fallback 유지.
+- `engine/execute/execution/executor.py` (**Codex S2 관측성**): Kelly fallback/no-entry 시 `[Kelly]` INFO 로그(silent 방지).
 
 ## 플래그 (Codex 권고 = 분리)
 

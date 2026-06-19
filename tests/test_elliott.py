@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from engine.analysis.elliott import (
+from engine.observe.analysis.elliott import (
     WAVE2_MAX_PCT,
     WAVE2_MIN_PCT,
     detect_wave_pattern,

@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine.backtest.data_loader import _cache_is_valid, _cache_path
+from engine.infra.backtest.data_loader import _cache_is_valid, _cache_path
 from scripts.nightly_backtest import parse_report
 
 

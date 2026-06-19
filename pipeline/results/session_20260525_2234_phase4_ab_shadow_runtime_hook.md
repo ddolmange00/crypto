@@ -11,14 +11,14 @@ Phase 4 remaining work: connect A/B shadow preset validation to the runtime scan
 - `pipeline/results/session_20260525_2040_nightly_backtest_runner.md`
 - `pipeline/results/session_20260525_1848_simulator_alt_gate_integration.md`
 - `bot.py`
-- `engine/review/shadow_runner.py`
-- `engine/review/shadow_preset_runtime.py`
-- `engine/backtest/engine_presets.py`
-- `engine/signal/crowded_squeeze_signal.py`
-- `engine/signal/donchian_volume_breakout_signal.py`
-- `engine/signal/session_range_breakout_signal.py`
-- `engine/signal/long_short_ratio_signal.py`
-- `engine/scanner/market_data.py`
+- `engine/learn/review/shadow_runner.py`
+- `engine/learn/review/shadow_preset_runtime.py`
+- `engine/infra/backtest/engine_presets.py`
+- `engine/decide/signal/crowded_squeeze_signal.py`
+- `engine/decide/signal/donchian_volume_breakout_signal.py`
+- `engine/decide/signal/session_range_breakout_signal.py`
+- `engine/decide/signal/long_short_ratio_signal.py`
+- `engine/observe/scanner/market_data.py`
 - `tests/test_shadow_runner.py`
 - `tests/test_shadow_preset_runtime.py`
 - `tests/test_b1_b2_b3_runtime_registration.py`
@@ -26,8 +26,8 @@ Phase 4 remaining work: connect A/B shadow preset validation to the runtime scan
 
 3. Files changed:
 - `bot.py`
-- `engine/review/shadow_runner.py`
-- `engine/review/shadow_preset_runtime.py`
+- `engine/learn/review/shadow_runner.py`
+- `engine/learn/review/shadow_preset_runtime.py`
 - `tests/test_shadow_runner.py`
 - `tests/test_shadow_preset_runtime.py`
 - `pipeline/improvements/PHASE_STATUS.md`
@@ -36,7 +36,7 @@ Phase 4 remaining work: connect A/B shadow preset validation to the runtime scan
 
 4. Summary of implementation:
 - Added a default-off Phase 4 A/B shadow preset hook in `bot.py`.
-- Added `engine/review/shadow_preset_runtime.py` to load `CRYPTO_AB_SHADOW_ENABLED`, `CRYPTO_AB_SHADOW_PRESETS`, score floor, horizon, and dedup settings.
+- Added `engine/learn/review/shadow_preset_runtime.py` to load `CRYPTO_AB_SHADOW_ENABLED`, `CRYPTO_AB_SHADOW_PRESETS`, score floor, horizon, and dedup settings.
 - The hook evaluates alternate presets per snapshot, skips the active preset, applies `alt_gate`, and records only would-enter rows through `shadow_runner`.
 - The hook never appends shadow candidates to the live `candidates` list and never calls executor, broker, risk submit, or order placement.
 - Default-off candidate engines for `SQUEEZE_LAB`, `BREAKOUT_LAB`, and `SESSION_RANGE_LAB` are forced on only inside the shadow evaluator, so `.env` live runtime flags do not need to be enabled.
@@ -45,10 +45,10 @@ Phase 4 remaining work: connect A/B shadow preset validation to the runtime scan
 - Updated Phase and candidate docs to document the runtime hook, default-off controls, evidence limits, and remaining enriched OI/LSR validation gap.
 
 5. Tests run:
-- `python3 -m py_compile bot.py engine/review/shadow_runner.py engine/review/shadow_preset_runtime.py tests/test_shadow_runner.py tests/test_shadow_preset_runtime.py`
+- `python3 -m py_compile bot.py engine/learn/review/shadow_runner.py engine/learn/review/shadow_preset_runtime.py tests/test_shadow_runner.py tests/test_shadow_preset_runtime.py`
 - `python3 -m pytest tests/test_shadow_runner.py tests/test_shadow_preset_runtime.py -q`
 - `python3 -m pytest tests/test_shadow_runner.py tests/test_shadow_preset_runtime.py tests/test_b1_b2_b3_runtime_registration.py tests/test_backtest_alt_gate_integration.py -q`
-- `python3 scripts/safety_invariant_check.py --paths bot.py engine/review/shadow_runner.py engine/review/shadow_preset_runtime.py tests/test_shadow_runner.py tests/test_shadow_preset_runtime.py pipeline/improvements/PHASE_STATUS.md pipeline/improvements/ALGORITHM_CANDIDATES.md`
+- `python3 scripts/safety_invariant_check.py --paths bot.py engine/learn/review/shadow_runner.py engine/learn/review/shadow_preset_runtime.py tests/test_shadow_runner.py tests/test_shadow_preset_runtime.py pipeline/improvements/PHASE_STATUS.md pipeline/improvements/ALGORITHM_CANDIDATES.md`
 - `python3 scripts/prompt_drift_audit.py`
 - `python3 scripts/crypto_ledger_audit.py --json`
 - `python3 scripts/ai_native_shadow_readiness.py --json`

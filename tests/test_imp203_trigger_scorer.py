@@ -5,8 +5,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from engine.ai_native import MarketContext
-from engine.ai_native.trigger_scorer import (
+from engine.learn.ai_native import MarketContext
+from engine.learn.ai_native.trigger_scorer import (
     TriggerCooldown,
     TriggerDecision,
     TriggerEvent,

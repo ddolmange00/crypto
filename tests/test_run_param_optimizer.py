@@ -6,7 +6,7 @@
 import pytest
 
 from scripts import run_param_optimizer as rp
-from engine.backtest.param_optimizer import OptimizeResult, MultiOptimizeResult
+from engine.infra.backtest.param_optimizer import OptimizeResult, MultiOptimizeResult
 
 
 def _accepted_single():

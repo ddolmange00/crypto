@@ -1,7 +1,7 @@
 import logging
 import types
 
-from engine.scenario.pipeline import (
+from engine.decide.scenario.pipeline import (
     ScenarioFireContext,
     ScenarioFireOrderResult,
     ScenarioFirePrecheckResult,

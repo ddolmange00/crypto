@@ -19,8 +19,8 @@ work by saying something is missing without proving the search scope.
 - `tests/test_prompt_drift_audit.py`: audit regression tests.
 - `tests/test_phase_gate_and_bootstrap.py`: bootstrap helper regression tests.
 - `bot.py`: current C3 runtime bridge from snapshot social events to news gate.
-- `engine/risk/news_sentiment_gate.py`: current C3 ingest bridge and gate behavior.
-- `engine/scanner/social_monitor_client.py`: existing NewsAPI/CryptoPanic/Nitter client.
+- `engine/risk/risk/news_sentiment_gate.py`: current C3 ingest bridge and gate behavior.
+- `engine/observe/scanner/social_monitor_client.py`: existing NewsAPI/CryptoPanic/Nitter client.
 - `tests/test_imp_c3_news_sentiment_gate.py`: C3 ingestion and runtime hook tests.
 - `pipeline/improvements/REGISTRY.md`: current IMP-C3 status.
 - `pipeline/results/session_20260525_1055_c2_c3_runtime_wording_fix.md`: stale C3 absence claim source.
@@ -56,17 +56,17 @@ before saying something is missing.
 - The session first found C3 had a gate module but no `bot.py` hook, then later
   claimed NewsAPI/CryptoPanic polling adapter was absent.
 - After 대표님 challenged that claim, the same session found
-  `engine/scanner/social_monitor_client.py` and acknowledged that NewsAPI,
+  `engine/observe/scanner/social_monitor_client.py` and acknowledged that NewsAPI,
   CryptoPanic, and Nitter support already existed.
 - Current code now has `bot._ingest_news_gate_events_from_snapshots()` and
-  `engine.risk.news_sentiment_gate.ingest_social_events()`.
+  `engine.risk.risk.news_sentiment_gate.ingest_social_events()`.
 - Current REGISTRY and `session_20260525_1104_news_api_bridge_audit.md` reflect
   scanner API -> bot runtime hook connection for C3.
 
 ## Absence / missing-implementation claims checked
 
 - Claim: `NewsAPI/CryptoPanic polling adapter is absent`.
-- Search scope: target session log, current `bot.py`, `engine/risk/news_sentiment_gate.py`, `engine/scanner/social_monitor_client.py`, `engine/scanner/market_data.py`, C3 tests, REGISTRY, and prior session results.
+- Search scope: target session log, current `bot.py`, `engine/risk/risk/news_sentiment_gate.py`, `engine/observe/scanner/social_monitor_client.py`, `engine/observe/scanner/market_data.py`, C3 tests, REGISTRY, and prior session results.
 - Evidence: `SocialMonitorClient` already reads `NEWS_API_KEY` and `CRYPTOPANIC_API_KEY`; `MarketSnapshot.social_events` carries those events; current `bot.py` ingests snapshot social events into `NewsSentimentGate`.
 - Result: `implemented elsewhere`; the earlier absence claim was incomplete and is now superseded.
 

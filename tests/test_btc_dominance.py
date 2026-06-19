@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from engine.analysis.btc_dominance import (
+from engine.observe.analysis.btc_dominance import (
     PHASE_ALT_SEASON,
     PHASE_BTC_STRONG,
     PHASE_ETH_STRONG,

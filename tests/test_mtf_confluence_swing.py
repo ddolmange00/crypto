@@ -7,12 +7,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from engine.analysis.relative_strength import RelativeStrengthInfo, SectorStrengthInfo
-from engine.scanner.market_data import Candle, MarketSnapshot
-from engine.signal.multi_tf.mtf_confluence_swing import MTFConfluenceSwingSignal
+from engine.observe.analysis.relative_strength import RelativeStrengthInfo, SectorStrengthInfo
+from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from engine.decide.signal.multi_tf.mtf_confluence_swing import MTFConfluenceSwingSignal
 
 _NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
-_PATCH = "engine.signal.multi_tf.mtf_confluence_swing.analyze_snapshot"
+_PATCH = "engine.decide.signal.multi_tf.mtf_confluence_swing.analyze_snapshot"
 
 
 def _candle(ts, o, h, l, c, v):

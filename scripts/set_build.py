@@ -25,7 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from engine.review.version_log import (  # noqa: E402
+from engine.learn.review.version_log import (  # noqa: E402
     append_version,
     current_build_id,
     load_version_log,

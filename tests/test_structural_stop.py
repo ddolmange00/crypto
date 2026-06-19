@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from engine.execution.structural_stop import apply_structural_stop
-from engine.signal.trend_pullback import TradeSignal
+from engine.execute.execution.structural_stop import apply_structural_stop
+from engine.decide.signal.trend_pullback import TradeSignal
 
 
 def _candle(high, low):

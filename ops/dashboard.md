@@ -7,10 +7,10 @@ export → 웹 UI가 passthrough 렌더.
 ## 코드 위치 (SSOT)
 | 조각 | 파일 |
 |---|---|
-| JSON 빌더(권위) | `engine/ops/crypto_dashboard_state.py` (`build_crypto_dashboard_state`) |
-| 엔진 taxonomy | `engine/ops/crypto_engine_taxonomy.py` |
+| JSON 빌더(권위) | `engine/infra/ops/crypto_dashboard_state.py` (`build_crypto_dashboard_state`) |
+| 엔진 taxonomy | `engine/infra/ops/crypto_engine_taxonomy.py` |
 | 산출물 | `data/crypto_dashboard.json` (봇 스캔마다 재생성) |
-| 자동기동 | `engine/ops/dashboard_autostart.py` · `scripts/aibrain_dashboard.py` · `scripts/install_dashboard_hook.sh` |
+| 자동기동 | `engine/infra/ops/dashboard_autostart.py` · `scripts/aibrain_dashboard.py` · `scripts/install_dashboard_hook.sh` |
 | 웹 UI | **STOCKBOT_V3 (9101, `dashboard.app`)** 가 crypto JSON passthrough 렌더 |
 | observe_panel 렌더 | STOCKBOT_V3 `dashboard/templates/index.html` `observePanelCard` |
 

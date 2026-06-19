@@ -3,10 +3,10 @@
   "task": "FearGreedExtreme 시그널 엔진 + 인프라",
   "status": "완료",
   "files_changed": [
-    "engine/scanner/fear_greed_client.py (신규)",
-    "engine/scanner/market_data.py (MarketSnapshot.fear_greed_index 추가 + LiveMarketDataClient 수정)",
-    "engine/signal/fear_greed_signal.py (신규)",
-    "engine/backtest/engine_presets.py (ENGINE_FEAR_GREED 상수 + CONTRARIAN_PACK 통합)",
+    "engine/observe/scanner/fear_greed_client.py (신규)",
+    "engine/observe/scanner/market_data.py (MarketSnapshot.fear_greed_index 추가 + LiveMarketDataClient 수정)",
+    "engine/decide/signal/fear_greed_signal.py (신규)",
+    "engine/infra/backtest/engine_presets.py (ENGINE_FEAR_GREED 상수 + CONTRARIAN_PACK 통합)",
     "tests/test_fear_greed_client.py (신규)",
     "tests/test_fear_greed_signal.py (신규)"
   ],

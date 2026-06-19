@@ -10,9 +10,9 @@
 
 ## 변경 파일
 
-- `engine/risk/kill_switch.py` — IMP-361
-- `engine/risk/risk_engine.py` — IMP-362/363/364/365 + Codex F1/G1/G2/G3/H1
-- `engine/execution/paper_broker.py`, `engine/execution/binance_virtual.py` — IMP-363 broker preflight (F5: settings SSOT)
+- `engine/risk/risk/kill_switch.py` — IMP-361
+- `engine/risk/risk/risk_engine.py` — IMP-362/363/364/365 + Codex F1/G1/G2/G3/H1
+- `engine/execute/execution/paper_broker.py`, `engine/execute/execution/binance_virtual.py` — IMP-363 broker preflight (F5: settings SSOT)
 - `config/settings.py` — 플래그 4종 + _env_bool 오버라이드
 - `bot.py` — scan/WS 진입 컨텍스트 producer mark 보강 + WS daily_pnl(F1) + `_build_entry_mark_prices`/`_entry_mark_cache`(H2) + risk_engine.enable_persistence 배선(IMP-365)
 - `main.py` — IMP-365 enable_persistence 배선 + 실패 경고(F6)

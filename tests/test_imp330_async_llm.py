@@ -9,7 +9,7 @@ from __future__ import annotations
 import time
 from unittest.mock import MagicMock
 
-from engine.ai_native.orchestrator import AINativeOrchestrator
+from engine.learn.ai_native.orchestrator import AINativeOrchestrator
 
 
 def _orch() -> AINativeOrchestrator:

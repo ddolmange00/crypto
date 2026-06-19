@@ -24,12 +24,12 @@ from pathlib import Path
 # 프로젝트 루트 import 경로
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from engine.review.confidence_calibration import (  # noqa: E402
+from engine.learn.review.confidence_calibration import (  # noqa: E402
     build_opener_decision_ids,
     calibrate,
     format_report,
 )
-from engine.review.position_reconstructor import build_learning_positions  # noqa: E402
+from engine.learn.review.position_reconstructor import build_learning_positions  # noqa: E402
 
 
 def _load_trades(path: Path) -> list[dict]:

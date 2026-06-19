@@ -12,8 +12,8 @@ CRYPTO_PROJECT 의 5개 데이터 소스 (`trade_log.json` / `ai_native_actions.
 
 | 파일 | LOC | 역할 |
 |---|---|---|
-| `engine/review/daily_self_review.py` | 388 | 데이터 수집 + 엔진별/LLM/entry_param 분석 + anomaly 감지 |
-| `engine/review/improvement_proposer.py` | 335 | DailyReport → Improvement 변환 + Telegram/Markdown/REGISTRY 포맷터 |
+| `engine/learn/review/daily_self_review.py` | 388 | 데이터 수집 + 엔진별/LLM/entry_param 분석 + anomaly 감지 |
+| `engine/learn/review/improvement_proposer.py` | 335 | DailyReport → Improvement 변환 + Telegram/Markdown/REGISTRY 포맷터 |
 | `scripts/daily_self_review.py` | 170 | CLI 진입점 (`--date`, `--json`, `--markdown`, `--save-report`, `--llm`, `--telegram`) |
 | `tests/test_daily_self_review.py` | 245 | 단위 테스트 20건 |
 
@@ -21,7 +21,7 @@ CRYPTO_PROJECT 의 5개 데이터 소스 (`trade_log.json` / `ai_native_actions.
 
 ## 핵심 변경 요약
 
-### 1. 데이터 수집 ([engine/review/daily_self_review.py](engine/review/daily_self_review.py))
+### 1. 데이터 수집 ([engine/learn/review/daily_self_review.py](engine/learn/review/daily_self_review.py))
 
 - `collect_day_metrics(date_kst)` — 그날 closed pair 통계 (n_opened, n_closed, win_rate, best/worst, total_pnl)
 - `analyze_engines(closed)` — 엔진별 n_trades / win_rate / total_pnl / PF (NaN/Inf 보호)
@@ -29,7 +29,7 @@ CRYPTO_PROJECT 의 5개 데이터 소스 (`trade_log.json` / `ai_native_actions.
 - `analyze_entry_params(date_kst)` — entry param 결정 + applied ratio + LLM unavailable
 - `detect_anomalies(...)` — 5종 anomaly: loss_streak / kill_switch / hold_ratio / llm_fallback / engine_underperform
 
-### 2. 개선 제안 ([engine/review/improvement_proposer.py](engine/review/improvement_proposer.py))
+### 2. 개선 제안 ([engine/learn/review/improvement_proposer.py](engine/learn/review/improvement_proposer.py))
 
 - `propose_improvements(report) -> list[Improvement]` — anomaly별 dispatch + overall metric 메타 제안
 - 각 Improvement 는 `category / title / rationale / direction / expected_effect / phase / priority` 7요소 포함 (CLAUDE.md §0-E)
@@ -93,7 +93,7 @@ $ python3 scripts/daily_self_review.py --date 2026-05-26 --save-report
 
 1. **본 모듈은 진단만, 자동 적용 X** — Phase 6 BLOCKED 정책 준수. 다만 향후 Bayesian threshold (IMP-C4) 와 결합 시 자동 grade cutoff 조정이 가능할 수도 있으나, 30+ paired trade 누적 후만.
 2. **bot.py daemon 통합 미진행** — 별도 follow-up. 현재는 cron 또는 수동 호출 필요.
-3. **LLM pairwise 복기 (--llm)** 는 기존 `engine/review/llm_trade_reviewer.py` 호출 — Ollama 가용성 의존.
+3. **LLM pairwise 복기 (--llm)** 는 기존 `engine/learn/review/llm_trade_reviewer.py` 호출 — Ollama 가용성 의존.
 4. **entry_params analytics 가 2122건 / 1일** — `data/ai_native_entry_params.jsonl` 의 stale `cpv-...` broker id 정리 작업 (별도 P0) 진행 권장.
 
 ## 운영 전에 확인해야 할 점
@@ -109,12 +109,12 @@ $ python3 scripts/daily_self_review.py --date 2026-05-26 --save-report
 ## Phase 영향
 
 - **Phase 3 (ACTIVE / PARTIAL)** — 직접적 evidence 누적 가속은 아니지만, 다음 작업의 진단 도구 제공 → 의사결정 속도 ↑.
-- **Phase 6 (BLOCKED)** — 자동 정책 조정의 토대. 30~50 paired trade 누적 후 본 모듈의 진단을 `engine/risk/bayesian_threshold.py` 로 자동 적용 검토 가능.
+- **Phase 6 (BLOCKED)** — 자동 정책 조정의 토대. 30~50 paired trade 누적 후 본 모듈의 진단을 `engine/risk/risk/bayesian_threshold.py` 로 자동 적용 검토 가능.
 
 ## Applied Now
 
-- `engine/review/daily_self_review.py` 신규
-- `engine/review/improvement_proposer.py` 신규
+- `engine/learn/review/daily_self_review.py` 신규
+- `engine/learn/review/improvement_proposer.py` 신규
 - `scripts/daily_self_review.py` 신규
 - `tests/test_daily_self_review.py` 신규 (20 PASS)
 - `reports/daily_review/` 디렉터리 신설

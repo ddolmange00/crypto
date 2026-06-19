@@ -55,13 +55,13 @@ def test_smoke_import_settings():
 
 def test_smoke_import_signal_engines():
     """주요 시그널 엔진 import (TRIPLE_CROWN + ETH_CROWN + SOL_CROWN)."""
-    from engine.signal.elliott_wave_signal import ElliottWaveSignalEngine
-    from engine.signal.momentum_burst_signal import MomentumBurstSignalEngine
-    from engine.signal.breakdown_signal import BreakdownSignalEngine
-    from engine.signal.wyckoff_spring_signal import WyckoffSpringEngine
-    from engine.signal.trend_pullback import TrendPullbackSignalEngine
-    from engine.signal.vwap_reclaim_signal import VWAPReclaimSignalEngine
-    from engine.signal.cvd_divergence_signal import CVDDivergenceSignalEngine
+    from engine.decide.signal.elliott_wave_signal import ElliottWaveSignalEngine
+    from engine.decide.signal.momentum_burst_signal import MomentumBurstSignalEngine
+    from engine.decide.signal.breakdown_signal import BreakdownSignalEngine
+    from engine.decide.signal.wyckoff_spring_signal import WyckoffSpringEngine
+    from engine.decide.signal.trend_pullback import TrendPullbackSignalEngine
+    from engine.decide.signal.vwap_reclaim_signal import VWAPReclaimSignalEngine
+    from engine.decide.signal.cvd_divergence_signal import CVDDivergenceSignalEngine
     # 인스턴스화 + evaluate 메서드 존재
     for cls in [
         ElliottWaveSignalEngine, MomentumBurstSignalEngine, BreakdownSignalEngine,
@@ -74,23 +74,23 @@ def test_smoke_import_signal_engines():
 
 def test_smoke_import_risk_modules():
     """risk_engine + kill_switch import."""
-    from engine.risk.risk_engine import RiskEngine, RiskContext
-    from engine.risk.kill_switch import is_kill_active, should_block_entry
+    from engine.risk.risk.risk_engine import RiskEngine, RiskContext
+    from engine.risk.risk.kill_switch import is_kill_active, should_block_entry
     assert callable(is_kill_active)
     assert callable(should_block_entry)
 
 
 def test_smoke_import_execution():
     """paper_broker + binance_virtual import."""
-    from engine.execution.paper_broker import PaperBroker
-    from engine.execution.binance_virtual import BinanceFuturesVirtualBroker
+    from engine.execute.execution.paper_broker import PaperBroker
+    from engine.execute.execution.binance_virtual import BinanceFuturesVirtualBroker
     assert PaperBroker is not None
     assert BinanceFuturesVirtualBroker is not None
 
 
 def test_smoke_import_monitor():
     """IMP-034 안전장치 monitor 모듈."""
-    from engine.monitor.preset_safety import (
+    from engine.manage.monitor.preset_safety import (
         evaluate_preset_safety, SafetyVerdict
     )
     assert callable(evaluate_preset_safety)
@@ -103,7 +103,7 @@ def test_smoke_import_monitor():
 
 def test_smoke_all_presets_resolvable():
     """모든 사전 정의 프리셋이 resolve_preset()으로 해결되어야 함."""
-    from engine.backtest.engine_presets import PRESETS, resolve_preset
+    from engine.infra.backtest.engine_presets import PRESETS, resolve_preset
     for name in PRESETS:
         result = resolve_preset(name)
         # None 또는 set 둘 다 valid
@@ -114,7 +114,7 @@ def test_smoke_all_presets_resolvable():
 
 def test_smoke_active_champions_defined():
     """현재 운영 챔피언 3종이 정의되어 있어야 함."""
-    from engine.backtest.engine_presets import resolve_preset
+    from engine.infra.backtest.engine_presets import resolve_preset
     triple = resolve_preset("TRIPLE_CROWN")
     eth = resolve_preset("ETH_CROWN")
     sol = resolve_preset("SOL_CROWN")

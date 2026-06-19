@@ -5,8 +5,8 @@ import json
 
 import pytest
 
-from engine.signal import sl_basis_registry as slb
-from engine.review.trade_logger import TradeLogger
+from engine.decide.signal import sl_basis_registry as slb
+from engine.learn.review.trade_logger import TradeLogger
 
 
 @pytest.fixture(autouse=True)
@@ -55,7 +55,7 @@ def test_registry_covers_all_runtime_engine_names():
     """모든 런타임 engine_name 리터럴이 레지스트리에 매핑돼야 (미상 라벨 방지)."""
     import re
     from pathlib import Path
-    root = Path(__file__).resolve().parent.parent / "engine" / "signal"
+    root = Path(__file__).resolve().parent.parent / "engine" / "decide" / "signal"
     names = set()
     for p in list(root.glob("*.py")) + list((root / "multi_tf").glob("*.py")):
         for m in re.finditer(r'engine_name="([^"]+)"', p.read_text(encoding="utf-8")):
@@ -90,13 +90,13 @@ def test_trade_log_omits_empty_sl_basis(tmp_path):
 def test_persona_router_stamps_native_when_not_applied(monkeypatch):
     """persona 미적용 → signal.sl_basis = 엔진 native."""
     import bot
-    from engine.signal.trend_pullback import TradeSignal
+    from engine.decide.signal.trend_pullback import TradeSignal
     sig = TradeSignal(symbol="BTCUSDT", side="long", entry_price=70000.0,
                       stop_loss=69000.0, take_profit_1=72000.0, take_profit_2=73000.0,
                       reason="x", engine_name="WyckoffSpring")
     # apply_persona_to_signal 가 (signal, None) 반환하도록 강제 → 미적용
     monkeypatch.setattr(
-        "engine.execution.persona_classifier.apply_persona_to_signal",
+        "engine.execute.execution.persona_classifier.apply_persona_to_signal",
         lambda s, snap: (s, None))
     out = bot._apply_persona_router_to_signal(sig, snapshot=None)
     assert out.sl_basis == "combined:swing+atr"
@@ -105,7 +105,7 @@ def test_persona_router_stamps_native_when_not_applied(monkeypatch):
 def test_persona_router_stamps_persona_atr_when_applied(monkeypatch):
     """persona 적용(override) → signal.sl_basis = persona_atr (native 아님)."""
     import bot
-    from engine.signal.trend_pullback import TradeSignal
+    from engine.decide.signal.trend_pullback import TradeSignal
     sig = TradeSignal(symbol="BTCUSDT", side="long", entry_price=70000.0,
                       stop_loss=69000.0, take_profit_1=72000.0, take_profit_2=73000.0,
                       reason="x", engine_name="WyckoffSpring")
@@ -116,7 +116,7 @@ def test_persona_router_stamps_persona_atr_when_applied(monkeypatch):
         return routed, "SCALP_BURST"
 
     monkeypatch.setattr(
-        "engine.execution.persona_classifier.apply_persona_to_signal", _fake)
+        "engine.execute.execution.persona_classifier.apply_persona_to_signal", _fake)
     out = bot._apply_persona_router_to_signal(sig, snapshot=None)
     assert out.sl_basis == "persona_atr"
 
@@ -136,7 +136,7 @@ def test_override_basis_disabled(monkeypatch):
 
 
 def _sig(engine="WyckoffSpring", sl_basis="combined:swing+atr"):
-    from engine.signal.trend_pullback import TradeSignal
+    from engine.decide.signal.trend_pullback import TradeSignal
     return TradeSignal(symbol="BTCUSDT", side="long", entry_price=70000.0,
                        stop_loss=69000.0, take_profit_1=72000.0, take_profit_2=73000.0,
                        reason="x", engine_name=engine, sl_basis=sl_basis)
@@ -149,7 +149,7 @@ def test_llm_helper_restamps_llm_atr(monkeypatch):
     sig = _sig(sl_basis="persona_atr")
     routed = dataclasses.replace(sig, stop_loss=68800.0)
     monkeypatch.setattr(
-        "engine.ai_native.entry_parameter_policy.apply_llm_entry_parameters",
+        "engine.learn.ai_native.entry_parameter_policy.apply_llm_entry_parameters",
         lambda s, snap, mode=None: (routed, {"applied": True, "ts": "t", "confidence": 0.9}))
     out = bot._apply_llm_entry_parameters_to_signal(sig, snapshot=None, settings=None)
     assert out.sl_basis == "llm_atr"
@@ -160,7 +160,7 @@ def test_llm_helper_no_restamp_when_skipped(monkeypatch):
     import bot
     sig = _sig(sl_basis="persona_atr")
     monkeypatch.setattr(
-        "engine.ai_native.entry_parameter_policy.apply_llm_entry_parameters",
+        "engine.learn.ai_native.entry_parameter_policy.apply_llm_entry_parameters",
         lambda s, snap, mode=None: (sig, {"applied": False, "reason": "disabled"}))
     out = bot._apply_llm_entry_parameters_to_signal(sig, snapshot=None, settings=None)
     assert out.sl_basis == "persona_atr"
@@ -173,7 +173,7 @@ def test_floor_helper_restamps_floor_only_when_sl_floored(monkeypatch):
     sig = _sig(sl_basis="atr")
     routed = dataclasses.replace(sig, stop_loss=69500.0)
     monkeypatch.setattr(
-        "engine.execution.entry_distance_floor.enforce_entry_distance_floor",
+        "engine.execute.execution.entry_distance_floor.enforce_entry_distance_floor",
         lambda s, settings=None: (routed, {"applied": True, "flags": ["sl_floor"],
                                            "new_levels": {"stop_loss": 69500.0}}))
     out = bot._apply_entry_distance_floor_to_signal(sig, settings=None)
@@ -187,7 +187,7 @@ def test_floor_helper_no_restamp_for_tp_only(monkeypatch):
     sig = _sig(sl_basis="atr")
     routed = dataclasses.replace(sig, take_profit_1=72500.0)
     monkeypatch.setattr(
-        "engine.execution.entry_distance_floor.enforce_entry_distance_floor",
+        "engine.execute.execution.entry_distance_floor.enforce_entry_distance_floor",
         lambda s, settings=None: (routed, {"applied": True, "flags": ["tp1_floor"],
                                            "new_levels": {"tp1": 72500.0}}))
     out = bot._apply_entry_distance_floor_to_signal(sig, settings=None)
@@ -201,7 +201,7 @@ def test_stop_floor_restamps_sl_basis_when_fired(monkeypatch):
     monkeypatch.setenv("CRYPTO_SL_BASIS_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_STOP_FLOOR_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_STOP_FLOOR_PCT", "0.01")  # 1% 플로어 → 0.3% 스탑 강제 확장
-    from engine.risk.stop_floor import apply_stop_floor
+    from engine.risk.risk.stop_floor import apply_stop_floor
     sig = _sig(sl_basis="persona_atr")  # entry 70000, sl 69000 → 1.43% (>1% 라 미발화)
     import dataclasses
     tight = dataclasses.replace(sig, stop_loss=69790.0)  # 0.3% → 1% 플로어 발화
@@ -216,7 +216,7 @@ def test_stop_floor_noop_keeps_label(monkeypatch):
     """스탑이 이미 충분히 넓으면 no-op → 라벨/스탑 불변."""
     monkeypatch.setenv("CRYPTO_STOP_FLOOR_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_STOP_FLOOR_PCT", "0.0035")
-    from engine.risk.stop_floor import apply_stop_floor
+    from engine.risk.risk.stop_floor import apply_stop_floor
     sig = _sig(sl_basis="persona_atr")  # 1.43% > 0.35% → no-op
     floored, detail = apply_stop_floor(sig, atr=None)
     assert detail is None and floored is sig

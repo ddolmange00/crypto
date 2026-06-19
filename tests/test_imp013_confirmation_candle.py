@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from engine.execution import confirmation_candle as cc
+from engine.execute.execution import confirmation_candle as cc
 
 
 @pytest.fixture(autouse=True)

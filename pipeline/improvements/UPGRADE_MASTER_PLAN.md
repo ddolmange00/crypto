@@ -32,11 +32,11 @@
 
 | # | 컴포넌트 / 계층 | 현황 | 재사용 설계(권위) | 빈칸·다음 |
 |---|---|---|---|---|
-| **①** | **시장분석 (Observe)** ← **1순위** | 🟡 지표·레짐·뉴스 수집 OK. **zone geometry 엔진 0** | CONFLUENCE_ZONE_DESIGN(비전), TF_STYLE_SR(P4 per-TF observe) | multi-source/multi-TF 합류 zone 엔진 신설(코드 없음) + IC 기반 신호 결합 |
+| **①** | **시장분석 (Observe)** ← **1순위** | 🟡 지표·레짐·뉴스·zone-geometry 다 있음(아래 실태 2026-06-19) | CONFLUENCE_ZONE_DESIGN·TF_STYLE_SR(P4)·sr_levels·zone_scenario(라이브) | **stale 정정**: zone geometry는 *이미 존재·라이브*(sr_levels→zone_scenario). 진짜 빈칸=①두 confluence 세계 분단(라이브 confluence.py 수동가산 ↔ 신규 zone 스택 미연결) ②zone_score IC→가중 미구현(raw observe만) ③cross_engine_confluence(상관-aware) observe만 ④WS 실데이터 미투입(청산=heuristic, 오더북=REST) ⑤계산했으나 미사용 데이터(btc_multitf_state·top_LSR·taker) |
 | **②** | **차트패턴/방향 (Scenario/Thesis)** | 🟢 방향=setup SSOT 확정, 시그널엔진 34 | DIRECTION_LOGIC_REDESIGN(locked), SIGNAL_ENGINE_REDESIGN, IMP-075(tier) | regime soft-prior 잔여 site, zone 라우팅 |
 | **③** | **지지/저항** | 🟢 설계 성숙(P0~P4 라이브 관측) | **TF_STYLE_SR_REDESIGN(authority)**, SR_ALGORITHM, SR_QUALITY | P5 cohort(강도채점)→P6 enforce(TF별 SL) |
 | **④** | **진입시그널·발주 (Execution)** | 🟢 6시나리오 S0·S1 검증완료 | STEP4_NAMED_SCENARIOS, ANTICIPATORY_ENTRY, ENTRY_CORE_REBUILD | S1+ 시나리오 구현, maker-entry fill cohort, over_extension_gate |
-| **⑤** | **포지션관리 (Manage)** | 🔴 **전용 설계 없음**(DAY 240분 타임캡만) | — (engine/manage/ 코드만 존재) | 청산/트레일/부분익절/회복 오케스트레이션 설계 = 빈칸 |
+| **⑤** | **포지션관리 (Manage)** | 🔴 **전용 설계 없음**(DAY 240분 타임캡만) | — (engine/manage/manage/ 코드만 존재) | 청산/트레일/부분익절/회복 오케스트레이션 설계 = 빈칸 |
 | **⑦** | **학습 (Learning)** | 🟡 Loop A 라이브, B/C 미가동 | SELF_EVOLUTION_ARCHITECTURE | Loop B(파라미터 그리드+walk-forward) 운영화 |
 
 **우선순위(대표님 결정 2026-06-19): ① 시장분석(Observe)부터.** 상류가 깨끗해야 하류(②③④⑤)가 그 위에 얹힘.
@@ -55,24 +55,31 @@
 
 ---
 
-## 3. 문서 정리 (이 통합으로 폐기/보존)
+## 3. 문서 정리 — 종류별 폴더 구조 (2026-06-19 정리)
 
-> 본 마스터가 메타-로드맵/비전 문서들을 **흡수**(핵심은 §0~§1에 통합). 상세 컴포넌트 설계는 **보존**(본 표가 가리킴).
+> 대표님 2026-06-19: "보고서 파일 종류마다 폴더로 정리, 겹치는 내용은 하나로, 자료정리마다 새 파일 만들지 말 것."
+> `pipeline/improvements/` 를 **종류별 서브폴더**로 정리. 권위/인덱스 + 코드 docstring 참조 문서는 루트 고정
+> (참조 깨짐 방지), 그 외는 종류 폴더로. 참조 안전성 검증 = 2026-06-19 reorg 조사(서브에이전트, file:line).
 
-**보존(권위·현행 설계 — 업그레이드가 직접 재사용):**
-PHASE_STATUS·REGISTRY(동결)·ARCHITECTURE_MAP·PROJECT/PHASE_FILE_INDEX(권위/인덱스) /
-TF_STYLE_SR_REDESIGN·DIRECTION_LOGIC_REDESIGN·STEP4_NAMED_SCENARIOS·ANTICIPATORY_ENTRY·
-CONFLUENCE_ZONE_DESIGN·SELF_EVOLUTION_ARCHITECTURE·ENTRY_CORE_REBUILD·ZONE_SCENARIO_OVERHAUL·
-SR_ALGORITHM_REDESIGN(현행 컴포넌트 설계).
+**루트 고정(권위/인덱스 + 런타임/코드 참조 — 이동 시 참조 깨짐):**
+PHASE_STATUS·REGISTRY(동결)·PROJECT/PHASE_FILE_INDEX·README·PHASE_GATE_CHECKLISTS(`scripts/phase_gate_checklist.py`
+하드코딩)·UPGRADE_MASTER_PLAN·ENV_FLAGS_HISTORY(CLAUDE.md 포인터) / 활성 컴포넌트 설계(code docstring 참조):
+TF_STYLE_SR_REDESIGN·MARKET_ANALYSIS_OBSERVE_REDESIGN·DIRECTION_LOGIC_REDESIGN·STEP4_NAMED_SCENARIOS·
+CONFLUENCE_ZONE_DESIGN·ENTRY_CORE_REBUILD·ZONE_SCENARIO_OVERHAUL·SR_ALGORITHM_REDESIGN·SELF_EVOLUTION_ARCHITECTURE·
+TRADING_BRAIN_ARCHITECTURE·TARGET_ARCHITECTURE·S_TIER_ARCHITECTURE / 전략·실행 SSOT(라이브 참조 — **삭제 금지**):
+TRADING_SYSTEM_REDESIGN_BLUEPRINT(전략 SSOT, `ops/`·`phase/` 참조)·SYSTEM_REBUILD_EXECUTION_PLAN(실행순서 SSOT,
+`ops/`·`phase/`·MAT 참조) / 비전: BRAIN_ARCHITECTURE_VISION·PIPELINE_15STAGE_FLOWMAP.
 
-**폐기(참조 0 확인 — 코드·권위문서 인용 없음, 핵심은 본 마스터 §0~§2로 흡수, git 복구가능):**
-중복 메타-로드맵/비전: `TRADING_SYSTEM_REDESIGN_BLUEPRINT`·`SYSTEM_REBUILD_EXECUTION_PLAN`·
-`UNIFIED_IMPLEMENTATION_PLAN`·`PIPELINE_RESTRUCTURE_PLAN`(P1~P8로 이미 실행됨)·`INTEGRATED_ROADMAP_R10`·
-`SYSTEM_FLOW_2026-06-10`. stale 리포트/스윕: `STOCKBOT_PORTING_REPORT`·`SELF_EVOLUTION_DATAFLOW`·
-`SCENARIO_VETTING_PROGRAM`·`METACOGNITION_CALIBRATION_2026-06-07`·`LOOKAHEAD_SWEEP_2026-06-07`·
-`EXCEPT_MASKING_SWEEP_2026-06-07`·`ALGORITHM_CANDIDATES`·`IDEA_AUDIT_IMPL_PLAN_2026-06-07`·
-`IMPLEMENTATION_PLAN_2026-06-08` (총 15개).
-> ⚠️ **코드/문서가 인용하는 것은 보존**: TARGET_ARCHITECTURE·S_TIER_ARCHITECTURE·SYSTEM_DIAGNOSIS_REPORT·
-> ZONE_SCENARIO_OVERHAUL·TRADING_BRAIN_ARCHITECTURE·BRAIN_ARCHITECTURE_VISION·PIPELINE_15STAGE_FLOWMAP·
-> STRATEGY_EDGE_REPORT·ENGINE_AUDIT·PHASE_GATE_CHECKLISTS (engine docstring/env-flag 주석이 참조 → 고아화 방지).
-> 삭제분은 본 통합 직전 커밋에서 git 복구 가능.
+**`reports/` (점검·감사·오너브리프 — 코드 docstring 참조는 경로 갱신됨):**
+SYSTEM_DIAGNOSIS_REPORT_2026-06-12 · ENGINE_AUDIT_2026-05-30 · IMP-091_OWNER_BRIEF · IMP-223_MAKER_ENTRY_OWNER_BRIEF.
+
+**`superseded/` (흡수·대체됨 — 단독 참조 금지):**
+SR_QUALITY_ENGINE_DESIGN(→ ENTRY_CORE_REBUILD §3 에 흡수).
+
+**`ideas/` (IMP-XXX 개별 스펙) · `phase/` (PROGRESS/DONE/DETAIL)** — 기존 유지.
+
+> ⚠️ **이전 §3 stale 정정(2026-06-19)**: 구 버전이 BLUEPRINT·SYSTEM_REBUILD_EXECUTION_PLAN 을 "참조 0 폐기"로
+> 분류했으나 **둘 다 `ops/README`·`ops/dashboard`·`phase/*`·MAT 가 라이브 참조** → 보존 확정(루트 고정). 2026-06-16
+> 커밋 6531077 이 실제 삭제한 것은 참조 0 인 13개(UNIFIED_IMPLEMENTATION_PLAN·PIPELINE_RESTRUCTURE_PLAN·
+> INTEGRATED_ROADMAP_R10·SYSTEM_FLOW·STOCKBOT_PORTING_REPORT 등)뿐 — git 복구 가능.
+> **신규 문서는 종류 폴더에 만들고, 같은 종류·소스의 기존 문서가 있으면 거기에 합친다(새 파일 남발 금지).**

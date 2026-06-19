@@ -55,19 +55,19 @@
 
    | 시그널 | 기본 SL | 파일 |
    |---|---|---|
-   | `tier1_funding_cliff` | **0.4%** (`CRYPTO_FUNDING_CLIFF_SL_PCT=0.004`) | `engine/signal/tier1_funding_cliff.py:58, 135, 139` |
-   | `tier1_obi_extreme` | **0.4%** (`CRYPTO_OBI_SL_PCT=0.004`) | `engine/signal/tier1_obi_extreme.py:63, 151, 155` |
-   | `tier1_liquidation_reentry` | **1.0%** (`CRYPTO_LIQUIDATION_SL_PCT=0.01`) | `engine/signal/tier1_liquidation_reentry.py:78` |
+   | `tier1_funding_cliff` | **0.4%** (`CRYPTO_FUNDING_CLIFF_SL_PCT=0.004`) | `engine/decide/signal/tier1_funding_cliff.py:58, 135, 139` |
+   | `tier1_obi_extreme` | **0.4%** (`CRYPTO_OBI_SL_PCT=0.004`) | `engine/decide/signal/tier1_obi_extreme.py:63, 151, 155` |
+   | `tier1_liquidation_reentry` | **1.0%** (`CRYPTO_LIQUIDATION_SL_PCT=0.01`) | `engine/decide/signal/tier1_liquidation_reentry.py:78` |
 
    → 산식: `stop = entry × (1 − sl_pct)` — **ATR(변동성) 완전 무시.**
 
-2. **변동성 multiplier가 추가 압축**: `engine/analysis/volatility.py:50-68`
+2. **변동성 multiplier가 추가 압축**: `engine/observe/analysis/volatility.py:50-68`
    - quiet(<25 pct) → **0.85배**, normal → 1.0, elevated → 1.25, extreme → 1.6, crisis → 2.0
    - `apply_sltp_multiplier`(`volatility.py:86`)가 SL 거리에 곱함: `entry − distance × multiplier`
    - 0.4% × 0.85 ≈ **0.34%** → 측정 median 0.28%와 일치.
 
 3. **ATR 기반 시그널은 정상** (범인 아님):
-   - 예: `funding_flow`는 `wilder_atr(candles_15m, 14) × 1.5` (`engine/signal/funding_flow.py:98, 117`) ≈ 1%+ 스탑.
+   - 예: `funding_flow`는 `wilder_atr(candles_15m, 14) × 1.5` (`engine/decide/signal/funding_flow.py:98, 117`) ≈ 1%+ 스탑.
    - 즉 문제는 **고정-% tier1 스캘프 시그널**에 국한됨(고빈도라 fill을 지배).
 
 ### 기각된 용의자

@@ -1,4 +1,4 @@
-"""ENTRY_CORE_REBUILD B2 — zone_scenario planner (engine/analysis/zone_scenario.py).
+"""ENTRY_CORE_REBUILD B2 — zone_scenario planner (engine/observe/analysis/zone_scenario.py).
 
 진입좌표 생산자가 sr_levels(TF-aware strength-graded S/R)를 소비. 핀:
  · enter1/enter2/sl/tp = style TF S/R band 경계(long/short 대칭) · 불변(sl<enter1<tp) · room(B3 duck-type)
@@ -8,8 +8,8 @@
 import types
 from collections import defaultdict
 
-import engine.analysis.zone_scenario as zs
-from engine.analysis.sr_levels import GradedZone, SRLevelMap, StyleSR, TFLevels
+import engine.observe.analysis.zone_scenario as zs
+from engine.observe.analysis.sr_levels import GradedZone, SRLevelMap, StyleSR, TFLevels
 
 
 def _gz(tf, lo, hi, mark, dens=2):
@@ -104,7 +104,7 @@ def test_s2_enqueue_room_gate_rejects_insufficient(monkeypatch):
         _gz("1h", 98, 100, mark, 3), _gz("1h", 93, 95, mark, 2), _gz("1h", 109, 111, mark, 2),
     ])
     _patch(monkeypatch, sm)
-    import engine.analysis.entry_quality as eq
+    import engine.observe.analysis.entry_quality as eq
     monkeypatch.setattr(eq, "compute_expected_net_r",   # **kw: fee_rate kwarg(SSOT 전달) 수용
                         lambda e, sl, side, ssr, **kw: {"room_fav_r": 0.1, "room_sufficient": False})
     assert zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day") is None  # room 게이트 거부
@@ -318,8 +318,8 @@ def test_carry_end_to_end_into_thesis(monkeypatch):
         _gz("1h", 98, 100, mark, 3), _gz("1h", 93, 95, mark, 2), _gz("1h", 109, 111, mark, 2),
     ])
     _patch(monkeypatch, sm)
-    import engine.thesis.thesis_builder as tb
-    from engine.thesis.thesis_builder import build_thesis
+    import engine.decide.thesis.thesis_builder as tb
+    from engine.decide.thesis.thesis_builder import build_thesis
     scn = zs.build_zone_scenario(_snap(mark), "long", "TrendPullback", trade_style="day",
                                  carry={"regime_verdict": "block"})
     rec = scn.as_dict()
@@ -400,7 +400,7 @@ def test_refresh_long_tp_blocked_through_straddle(monkeypatch):
 
 def test_refresh_empty_by_tf_frozen_proceed(monkeypatch):
     """build_sr_map 가 빈 SRLevelMap(by_tf={}) 반환(캔들부족)=검증불가 → frozen 진행."""
-    from engine.analysis.sr_levels import SRLevelMap
+    from engine.observe.analysis.sr_levels import SRLevelMap
     monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: SRLevelMap(current_price=105.0, by_tf={}))
     assert zs.refresh_fire_coords(_rec(), 105.0, _snap()) == (None, None)
 

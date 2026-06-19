@@ -55,7 +55,7 @@ MomentumBurst 단독 5년 성과: PF=2.55, WR=58.3% — 최고 PF 엔진.
 
 ## 조사 항목
 
-`engine/signal/momentum_burst_signal.py` 진입 조건 확인:
+`engine/decide/signal/momentum_burst_signal.py` 진입 조건 확인:
 - 볼륨 조건 임계값 (현재: ?)
 - RSI 조건 (현재: ?)
 - 모멘텀 강도 임계값 (현재: ?)
@@ -67,7 +67,7 @@ MomentumBurst 단독 5년 성과: PF=2.55, WR=58.3% — 최고 PF 엔진.
 ### Step 1: 현재 조건 기록
 ```bash
 # 파일 읽고 임계값 목록화
-grep -n "threshold\|>= \|<= \|> \|< " engine/signal/momentum_burst_signal.py
+grep -n "threshold\|>= \|<= \|> \|< " engine/decide/signal/momentum_burst_signal.py
 ```
 
 ### Step 2: 파라미터 grid search

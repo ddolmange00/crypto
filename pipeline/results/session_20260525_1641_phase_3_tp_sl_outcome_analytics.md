@@ -9,10 +9,10 @@ later trade outcomes.
 - `pipeline/improvements/PHASE_STATUS.md`
 - `scripts/llm_action_ledger.py`
 - `scripts/ai_native_shadow_readiness.py`
-- `engine/ai_native/action_executor.py`
-- `engine/ai_native/schemas.py`
-- `engine/review/trade_logger.py`
-- `engine/review/trade_journal.py`
+- `engine/learn/ai_native/action_executor.py`
+- `engine/learn/ai_native/schemas.py`
+- `engine/learn/review/trade_logger.py`
+- `engine/learn/review/trade_journal.py`
 - `data/ai_native_actions.jsonl`
 - `data/trade_log.json`
 - `data/trade_reviews.jsonl`

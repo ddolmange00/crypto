@@ -4,7 +4,7 @@ flow 다이버전스면 끝자락(차단). 주인님 우려("FOMO 막다가 추�
 순수 함수(geometry/flow/evaluate)만 단위검증 — snapshot 추출은 fail-soft wrapper(별도)."""
 from __future__ import annotations
 
-from engine.execution import over_extension_gate as g
+from engine.execute.execution import over_extension_gate as g
 
 
 def _flow(side, cvd, oi, rvol, tfi, htf):

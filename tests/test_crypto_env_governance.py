@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from engine.ops.crypto_env_governance import (
+from engine.infra.ops.crypto_env_governance import (
     DEFAULT_SYSTEM_ENV_VALUES,
     build_env_surface_report,
     classify_crypto_env_key,

@@ -48,7 +48,7 @@ ENTRY_DECISIONS = ROOT / "data" / "entry_decisions.jsonl"
 
 # 절대 임계 = 신호 모듈 SSOT(매직넘버 드리프트 방지). import 실패 시 실측 상수 폴백.
 try:
-    from engine.signal.long_short_ratio_signal import (
+    from engine.decide.signal.long_short_ratio_signal import (
         _LSR_LONG_EXTREME as LSR_LONG_EXTREME,
         _LSR_SHORT_EXTREME as LSR_SHORT_EXTREME,
     )
@@ -99,14 +99,14 @@ def _load_records(path: Path):
 def _netr_by_decision(venue: str):
     """decision_id → 진입 트레이드 net-R (reconstruct SSOT, opener_id→trade_log decision_id 환원)."""
     try:
-        from engine.review.position_reconstructor import reconstruct_positions
+        from engine.learn.review.position_reconstructor import reconstruct_positions
     except ImportError:
         return {}
     tl = ROOT / "data" / "trade_log.json"
     if not tl.exists():
         return {}
     try:
-        from engine.review.trade_log_reader import load_raw_trades
+        from engine.learn.review.trade_log_reader import load_raw_trades
         raw = load_raw_trades(tl)
         trades = raw if isinstance(raw, list) else raw.get("trades", [])
     except (OSError, json.JSONDecodeError):

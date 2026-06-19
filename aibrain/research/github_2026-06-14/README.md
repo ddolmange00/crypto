@@ -97,7 +97,7 @@ applicable_total: 29
 
 - **검증 수준**: 자료 대부분 `verified=true`(GitHub 페이지 fetch 확인). 별수는 수집 시점 근사치 — 절대값 아님. ⚠️미검증 표시된 항목은 검색 스니펫 기반이니 채택 전 직접 확인.
 - **0-A 준수**: 외부 repo의 임계·파라미터(예 PIP, A-S 감마, denoising 필터 계수)는 README 미공개분이 많음 → **코드 직접 독해 후에만 채택**, 직관 추정 박기 금지.
-- **우리코드 매핑 신뢰도**: grep 근거 기반이나 경로 표기 경미한 오차 가능(예 `scenario_queue.py`는 `engine/execution/`). 채택 전 실파일 재확인.
+- **우리코드 매핑 신뢰도**: grep 근거 기반이나 경로 표기 경미한 오차 가능(예 `scenario_queue.py`는 `engine/execute/execution/`). 채택 전 실파일 재확인.
 - **백테↔테스트넷 분리**: 백테 기반 제안(vectorbt 스윕 등)은 스윙/고TF 전용, 분/스캘프는 테스트넷 관측 전 보류(`[[feedback_backtest_vs_testnet]]`).
 - **다음 단계(제안)**: 위 A~E 중 우선순위는 **A(conviction 정직화)** = 학습루프 근본이라 임팩트 최대. 단 codex_required → Codex/quant 감사 후 착수. 실제 적용은 별도 IMP/AB로 승격.
 

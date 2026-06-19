@@ -27,10 +27,10 @@ def _build_pnl_summary(broker, trade_logger) -> str:
     직접 PnL 계산 금지(IMP-229). 실패해도 /status 가 깨지지 않게 fail-soft("" 반환).
     """
     try:
-        from engine.review.position_reconstructor import (
+        from engine.learn.review.position_reconstructor import (
             clean_stats, reconstruct_positions,
         )
-        from engine.review.ledger_venue import resolve_active_venue
+        from engine.learn.review.ledger_venue import resolve_active_venue
         from engine.time_utils import today_kst
 
         realized_today = 0.0
@@ -117,8 +117,8 @@ def _build_status_message() -> str:
     sym_count = len(settings.symbols) if settings else 0
     trading_mode = os.getenv("CRYPTO_TRADING_MODE", "unset")
 
-    from engine.analysis.session_risk_schedule import get_session_context
-    from engine.risk.kill_switch import is_kill_active, format_kill_status
+    from engine.observe.analysis.session_risk_schedule import get_session_context
+    from engine.risk.risk.kill_switch import is_kill_active, format_kill_status
     session = get_session_context()
     session_emoji = {"ALLOWED": "✅", "CAUTIOUS": "⚠️", "BLOCKED": "🚫"}.get(
         session.entry_permission, "❓"

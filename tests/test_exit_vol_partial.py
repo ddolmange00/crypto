@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import pytest
 
-from engine.execution.partial_exit import apply_vol_state_to_partial_pct, _exit_vol_partial_mode
-from engine.signal.threshold_resolver import partial_pct_vol_factor
+from engine.execute.execution.partial_exit import apply_vol_state_to_partial_pct, _exit_vol_partial_mode
+from engine.decide.signal.threshold_resolver import partial_pct_vol_factor
 
 
 @pytest.fixture(autouse=True)

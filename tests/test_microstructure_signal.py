@@ -8,7 +8,7 @@ from typing import List, Optional
 import pytest
 
 from engine.microstructure_signal import MicrostructureSignal
-from engine.scanner.market_data import Candle
+from engine.observe.scanner.market_data import Candle
 
 
 class _FakeClient:

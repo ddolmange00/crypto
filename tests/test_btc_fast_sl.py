@@ -5,8 +5,8 @@ from dataclasses import dataclass
 
 import pytest
 
-from engine.execution.base import PositionSide
-from engine.execution.btc_fast_sl import apply_btc_fast_sl
+from engine.execute.execution.base import PositionSide
+from engine.execute.execution.btc_fast_sl import apply_btc_fast_sl
 
 
 @dataclass

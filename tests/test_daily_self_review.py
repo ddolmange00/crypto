@@ -1,6 +1,6 @@
 """tests/test_daily_self_review.py — 2026-05-27 신규.
 
-engine/review/daily_self_review.py + engine/review/improvement_proposer.py 단위 테스트.
+engine/learn/review/daily_self_review.py + engine/learn/review/improvement_proposer.py 단위 테스트.
 
 원칙
 - 실제 데이터 파일에 의존 X — 모든 입력은 명시적 주입
@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from engine.review.daily_self_review import (
+from engine.learn.review.daily_self_review import (
     Anomaly,
     analyze_ai_native_actions,
     analyze_engines,
@@ -24,7 +24,7 @@ from engine.review.daily_self_review import (
     detect_anomalies,
     generate_daily_report,
 )
-from engine.review.improvement_proposer import (
+from engine.learn.review.improvement_proposer import (
     format_for_markdown,
     format_for_registry,
     format_for_telegram,
@@ -300,7 +300,7 @@ def test_analyze_entry_params():
 
 def test_analyze_entry_params_reads_pruned_archive(tmp_path, monkeypatch):
     """AB-0017: daily self-review must still see archived entry-param decisions."""
-    from engine.review import daily_self_review as dsr
+    from engine.learn.review import daily_self_review as dsr
 
     active = tmp_path / "data" / "ai_native_entry_params.jsonl"
     archive_dir = active.parent / "archive"

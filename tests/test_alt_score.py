@@ -1,12 +1,12 @@
 """알트코인 전용 스코어링 시스템 테스트."""
 
 import pytest
-from engine.signal.alt_specific.alt_score import (
+from engine.decide.signal.alt_specific.alt_score import (
     AltSignalResult,
     compute_alt_score,
 )
-from engine.signal.alt_specific.btc_alignment import get_btc_direction
-from engine.signal.alt_specific.sector_map import get_sector
+from engine.decide.signal.alt_specific.btc_alignment import get_btc_direction
+from engine.decide.signal.alt_specific.sector_map import get_sector
 
 
 # ---------------------------------------------------------------------------

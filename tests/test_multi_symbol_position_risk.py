@@ -7,12 +7,12 @@ import os
 import pytest
 
 from config.settings import Settings
-from engine.execution.base import OrderRequest, OrderSide, Position, PositionSide
-from engine.risk.correlation_guard import (
+from engine.execute.execution.base import OrderRequest, OrderSide, Position, PositionSide
+from engine.risk.risk.correlation_guard import (
     get_correlation,
     is_correlated_entry_blocked,
 )
-from engine.risk.risk_engine import RiskContext, RiskEngine
+from engine.risk.risk.risk_engine import RiskContext, RiskEngine
 
 
 # ── Settings field defaults ─────────────────────────────────────────────

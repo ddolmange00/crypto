@@ -25,7 +25,7 @@ shadow 가 raw sl/tp(허구)로 조기청산하던 것 → **horizon 기반 MFE/
 **문제(실측)**: `entry_decisions.jsonl` **7,300/일**(4.5MB), `trade_journal.jsonl` 25K줄/6.5MB, `shadow_trades.jsonl` 249/일. 무한 누적 + export가 10초마다 6.5MB tail = 성능 악취 + 후처리 골치.
 
 **구현**:
-- 신규 `engine/review/data_rollup.py`:
+- 신규 `engine/learn/review/data_rollup.py`:
   - `rollup_daily(date_kst)` — 그날 raw(entry_decisions/shadow/journal blocks)를 **집계**로 압축:
     - 엔진×레짐×tier×side 별: count, win%, mean horizon_return, MFE/MAE 분포(p25/50/75), block 사유 분포.
   - 출력: `data/rollup/daily_YYYY-MM-DD.json` (작은 집계, **영구 보존**).
@@ -64,7 +64,7 @@ shadow 가 raw sl/tp(허구)로 조기청산하던 것 → **horizon 기반 MFE/
 
 **핵심 원칙**: 시나리오를 **저장하지 않고 롤업 때 계산**. → 무제한 탐색 + 유한 저장.
 
-**구현** `engine/review/counterfactual.py`:
+**구현** `engine/learn/review/counterfactual.py`:
 - 일일 롤업 시, 각 경험 레코드에 대해:
   1. **klines 재현**: entry_ts+symbol+horizon 으로 testnet/mainnet klines fetch (당일 실행=신선).
   2. **시나리오 그리드 계산**(경로에서 해석적, 저장 X):
@@ -113,7 +113,7 @@ shadow 가 raw sl/tp(허구)로 조기청산하던 것 → **horizon 기반 MFE/
 ## 6.5 [IMP-286] early-SL-guard — 진입 직후 조기 SL 래칫 차단 (HARD_SL 출혈 근본수정) ⭐선행
 
 > **2026-06-01 신설.** 밤사이 testnet 64건 실집계: **HARD_SL_HIT 24건 0%WR -4.98% = 손실 전부**(승자 R은 건강). 원인=타점 아니라 **진입 minute-0 손실측 SL 조임**. 데이터 확정: BTC_FAST_SL 24/24 손실측(`regime_changed` 면 우호이동 없어도 통과), LLM TIGHTEN_SL 44건(`action_executor.py:316` 무가드 직접대입). BE_R(336, 무손실측)·CHANDELIER(23, 이익측)는 HARD_SL 직접원인 아님(GPT 검증). **둘 다 S1.**
-**구현**: 공통 helper `engine/execution/stop_tighten_guard.py` 신설. 기준=조임(롱 SL↑/숏 SL↓)이면 **min_hold(180s) OR favorable_r(0.5R) 중 하나 충족 전엔 차단**(둘 다 미충족=조기+우호無 → block). 플래그 `CRYPTO_EARLY_SL_GUARD_ENABLED`(default ON)/`_MIN_HOLD_SEC`/`_MIN_FAVORABLE_R`. **✅ 구현완료(2026-06-01)**: 손실 주범 3경로 배선 — btc_fast_sl(short/long candidate 직전, mark 가용), action_executor TIGHTEN_SL(mark=entry fallback=hold-게이트), action_executor **ADD_PARTIAL new_sl**(codex 적발 S1 누락경로, mark 가용, 차단시 SL만 미적용·add-on 진행). BE_R/Chandelier 미배선(이익측·우호이동 커 자연통과). **검증**: 신규 9 가드테스트 + conftest 격리(단위테스트 guard OFF) + 전체 **2637 passed rc=0**(회귀0). **Codex 안전감사 2라운드**: (1) 로직정합·fail-soft·legacy동작동일 + S1 적발(ADD_PARTIAL 누락) (2) S1 수정 확인 → **accepted S0/S1=0, 완료 게이트 통과**. defer(S2): LLM TIGHTEN mark=entry over-block(180s 전 정당 +R tighten도 차단 가능 — 보수·testnet 수용). **이 min_hold/MFE 창이 곧 IMP-284 leg2 지정가 대기창** = 한 정책. ⚠️ **봇 재시작 필요**(margin 핫픽스·early-SL-guard 모두 미반영 — 라이브봇 출혈 진행중).
+**구현**: 공통 helper `engine/execute/execution/stop_tighten_guard.py` 신설. 기준=조임(롱 SL↑/숏 SL↓)이면 **min_hold(180s) OR favorable_r(0.5R) 중 하나 충족 전엔 차단**(둘 다 미충족=조기+우호無 → block). 플래그 `CRYPTO_EARLY_SL_GUARD_ENABLED`(default ON)/`_MIN_HOLD_SEC`/`_MIN_FAVORABLE_R`. **✅ 구현완료(2026-06-01)**: 손실 주범 3경로 배선 — btc_fast_sl(short/long candidate 직전, mark 가용), action_executor TIGHTEN_SL(mark=entry fallback=hold-게이트), action_executor **ADD_PARTIAL new_sl**(codex 적발 S1 누락경로, mark 가용, 차단시 SL만 미적용·add-on 진행). BE_R/Chandelier 미배선(이익측·우호이동 커 자연통과). **검증**: 신규 9 가드테스트 + conftest 격리(단위테스트 guard OFF) + 전체 **2637 passed rc=0**(회귀0). **Codex 안전감사 2라운드**: (1) 로직정합·fail-soft·legacy동작동일 + S1 적발(ADD_PARTIAL 누락) (2) S1 수정 확인 → **accepted S0/S1=0, 완료 게이트 통과**. defer(S2): LLM TIGHTEN mark=entry over-block(180s 전 정당 +R tighten도 차단 가능 — 보수·testnet 수용). **이 min_hold/MFE 창이 곧 IMP-284 leg2 지정가 대기창** = 한 정책. ⚠️ **봇 재시작 필요**(margin 핫픽스·early-SL-guard 모두 미반영 — 라이브봇 출혈 진행중).
 
 ---
 
@@ -128,13 +128,13 @@ shadow 가 raw sl/tp(허구)로 조기청산하던 것 → **horizon 기반 MFE/
 > - **pyramiding(IMP-088, 이긴뒤 불타기=리스크증가)과 별개·정반대** — 충돌 없음, Position 평단병합·risk gate·trade_logger merge 일부만 재사용.
 > - **MVP 순서**(GPT-Pro 재우선순위 2026-06-01, 근본원인=스탑구조라 grade gate보다 선행): ① **구조적 SL 단발 MVP** ② risk-budget SSOT helper ③ 2-leg lifecycle.
 >
-> **✅ MVP① 완료(2026-06-01) — 구조적 SL 단발**: 신규 `engine/execution/structural_stop.py` — 최근 N봉(10) 스윙(롱 min low/숏 max high) ∓ ATR버퍼 → struct_sl. **widen-only**(타이트 스탑만 확장, 이미 넓은 구조형 엔진 no-op), max_pct(3%) cap, TP R:R 보존, 적용시 `sl_basis="structural"`. executor stop_floor *직전*(sizing 前) 배선 → 넓어진 SL→qty 재계산=risk% 자동보존. 플래그 `CRYPTO_STRUCTURAL_STOP_ENABLED`(default ON)/`_LOOKBACK`/`_ATR_BUFFER`/`_MAX_PCT`/`_SCALE_TP`. **검증**: 신규 7테스트 + conftest 격리 + 전체 **2644 passed rc=0**(회귀0). **Codex 안전감사**: widen-only 부호정합·risk% 보존(structural→stop_floor→fee_edge→sizing 순서)·fail-soft·legacy no-op 전부 SAFE, **S0/S1=0 완료게이트 통과**. S2 정리(반영): "RR improved" 주석 정정·sl_basis 통제어휘에 structural 추가. **✅ 재시작 반영(2026-06-01 08:19 PID29653).**
+> **✅ MVP① 완료(2026-06-01) — 구조적 SL 단발**: 신규 `engine/execute/execution/structural_stop.py` — 최근 N봉(10) 스윙(롱 min low/숏 max high) ∓ ATR버퍼 → struct_sl. **widen-only**(타이트 스탑만 확장, 이미 넓은 구조형 엔진 no-op), max_pct(3%) cap, TP R:R 보존, 적용시 `sl_basis="structural"`. executor stop_floor *직전*(sizing 前) 배선 → 넓어진 SL→qty 재계산=risk% 자동보존. 플래그 `CRYPTO_STRUCTURAL_STOP_ENABLED`(default ON)/`_LOOKBACK`/`_ATR_BUFFER`/`_MAX_PCT`/`_SCALE_TP`. **검증**: 신규 7테스트 + conftest 격리 + 전체 **2644 passed rc=0**(회귀0). **Codex 안전감사**: widen-only 부호정합·risk% 보존(structural→stop_floor→fee_edge→sizing 순서)·fail-soft·legacy no-op 전부 SAFE, **S0/S1=0 완료게이트 통과**. S2 정리(반영): "RR improved" 주석 정정·sl_basis 통제어휘에 structural 추가. **✅ 재시작 반영(2026-06-01 08:19 PID29653).**
 >
-> **✅ MVP② 완료(2026-06-01) — 레그 합산 risk SSOT(S1 차단조건)**: 신규 `engine/execution/leg_risk_budget.py` `allocate_leg_risk` 순수계산기 — budget=equity×risk%×sanitize(mult), leg_qty=(budget×w)/|entry−sl|, **불변식 Σ(qty×|entry−sl|)==budget**. 단발=executor `_position_size` parity, sanitize 동일, wrong-side sl invalid. 라이브 미배선(MVP③ 소비). 신규 8테스트+2652 passed. **Codex 퀀트검증 S0/S1=0**. MVP③ 주의: floor후 actual qty로 Σ≤budget 재검증 / 부분체결시 새 plan 재계산(자동재배분 X).
+> **✅ MVP② 완료(2026-06-01) — 레그 합산 risk SSOT(S1 차단조건)**: 신규 `engine/execute/execution/leg_risk_budget.py` `allocate_leg_risk` 순수계산기 — budget=equity×risk%×sanitize(mult), leg_qty=(budget×w)/|entry−sl|, **불변식 Σ(qty×|entry−sl|)==budget**. 단발=executor `_position_size` parity, sanitize 동일, wrong-side sl invalid. 라이브 미배선(MVP③ 소비). 신규 8테스트+2652 passed. **Codex 퀀트검증 S0/S1=0**. MVP③ 주의: floor후 actual qty로 Σ≤budget 재검증 / 부분체결시 새 plan 재계산(자동재배분 X).
 >
 > **MVP③ 분해(GPT 확정, 회귀위험 최소순)**: A 순수 LadderPlan 생성기 → B leg1 즉시집행(parity) → C leg2 pending lifecycle(신규 실행시스템). ⚠️ **현재 repo 에 pending open-order reconcile 부재 → leg2 GTC LIMIT 실제 제출+나중체결 기대 시 S1**(GPT). C 까지 leg2 실주문 금지.
 >
-> **✅ MVP③-A 완료(2026-06-01) — 순수 LadderPlan 생성기**: 신규 `engine/execution/ladder_plan.py` `build_ladder_plan(...)` — whitelist(DEFAULT Scalp3m·Fib·Wyckoff + env `CRYPTO_LADDER_ENTRY_ENGINES`) 적격 + `CRYPTO_LADDER_ENTRY_ENABLED`(default OFF) 시 leg2=entry∓(entry−sl)×frac(`_LEG2_RISK_FRACTION` 0.33 잠정·검증필요) → `allocate_leg_risk`(MVP②) → LadderPlan(legs/total_risk==budget). **순수·주문0·라이브누수0**(codex grep 확인, 자동호출자 없음). 신규 7테스트(불변식·leg2가·short·wrong-side·env) + 2659 passed. **Codex S0/S1=0 완료게이트 통과**. **MVP③-B 주의(codex)**: leg1.qty(weight 0.5)=반쪽budget → 단발 parity로 쓰면 표본오염, single-leg parity 모드 별도 필요.
+> **✅ MVP③-A 완료(2026-06-01) — 순수 LadderPlan 생성기**: 신규 `engine/execute/execution/ladder_plan.py` `build_ladder_plan(...)` — whitelist(DEFAULT Scalp3m·Fib·Wyckoff + env `CRYPTO_LADDER_ENTRY_ENGINES`) 적격 + `CRYPTO_LADDER_ENTRY_ENABLED`(default OFF) 시 leg2=entry∓(entry−sl)×frac(`_LEG2_RISK_FRACTION` 0.33 잠정·검증필요) → `allocate_leg_risk`(MVP②) → LadderPlan(legs/total_risk==budget). **순수·주문0·라이브누수0**(codex grep 확인, 자동호출자 없음). 신규 7테스트(불변식·leg2가·short·wrong-side·env) + 2659 passed. **Codex S0/S1=0 완료게이트 통과**. **MVP③-B 주의(codex)**: leg1.qty(weight 0.5)=반쪽budget → 단발 parity로 쓰면 표본오염, single-leg parity 모드 별도 필요.
 >
 > **✅ MVP③-B 완료(2026-06-01) — LadderPlan OBSERVE 배선(parity)**: executor structural_stop 직후 적격엔진에 `build_ladder_plan` 계산 + journal `ladder_plan_observed`(leg2가격·qty비율·total_risk) + log. **주문/사이징/SL/signal 전혀 무변경**(observe only, `_lp` 다운스트림 미사용) — 라이브 신호로 plan 검증용. 전체 try/except·default OFF inert. **검증**: parity 테스트(ladder ON/OFF 동일 status) + 2660 passed. **Codex S0/S1=0**(순수관찰·주문누수0·예외안전 확인). 가치: ③-C 실주문 전 라이브 신호로 leg2 plan 버그 선검출.
 >
@@ -147,7 +147,7 @@ shadow 가 raw sl/tp(허구)로 조기청산하던 것 → **horizon 기반 MFE/
 > **grade gate 3단 = IMP-284 뒤로 연기**(구조SL 전 marginal 더 체결=오염 표본↑). `classify_grade_gate(value,threshold)` 설계메모(alt margin 패턴 재사용)만 남기고 실행전환 보류.
 
 **구현** (거래소 지정가 primitive 이미 있음 — 오케스트레이션만):
-- `engine/execution/ladder_entry.py`(신규): 진입 구간에 **POST_ONLY(maker) 지정가 레그 N개** 배치.
+- `engine/execute/execution/ladder_entry.py`(신규): 진입 구간에 **POST_ONLY(maker) 지정가 레그 N개** 배치.
 - **공유 구조 SL**: 구간 무효화 지점(스윙/매물대/donchian) — ATR 타이트 X.
 - **레그 합산 리스크 사전배분**: 풀 체결 시 손절 손실 = `equity×risk%` 고정.
 - **lifecycle**: 부분체결 추적 / 평단·수량 갱신 / 셋업 무효화·타임아웃 시 미체결 레그 취소 / 공유 SL 집행.

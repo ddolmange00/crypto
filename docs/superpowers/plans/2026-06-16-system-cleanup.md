@@ -22,11 +22,11 @@
 - `python3 scripts/activation_readiness.py --json` shows observe/enforce gates are actively tracked by `aibrain/state/ACTIVATION.md`.
 - Largest Python modules found in this pass:
   - `bot.py`: 5740 lines.
-  - `engine/ops/crypto_dashboard_state.py`: 3272 lines.
-  - `engine/execution/binance_virtual.py`: 2744 lines.
-  - `engine/execution/executor.py`: 1956 lines.
-  - `engine/execution/position_monitor.py`: 1743 lines.
-  - `engine/review/trade_logger.py`: 1432 lines.
+  - `engine/infra/ops/crypto_dashboard_state.py`: 3272 lines.
+  - `engine/execute/execution/binance_virtual.py`: 2744 lines.
+  - `engine/execute/execution/executor.py`: 1956 lines.
+  - `engine/execute/execution/position_monitor.py`: 1743 lines.
+  - `engine/learn/review/trade_logger.py`: 1432 lines.
 - Deletion candidates found, not deleted:
   - `.env.bak.newskey.20260603_2211`
   - `.env.bak.20260524_1917`
@@ -45,8 +45,8 @@
 ## Task 1: Optional Engine Registry SSOT
 
 **Files:**
-- Modify: `engine/ops/crypto_engine_taxonomy.py`
-- Modify: `engine/ops/crypto_dashboard_state.py`
+- Modify: `engine/infra/ops/crypto_engine_taxonomy.py`
+- Modify: `engine/infra/ops/crypto_dashboard_state.py`
 - Modify: `tests/test_b1_b2_b3_runtime_registration.py`
 - Modify: `tests/test_epoch_metrics.py`
 
@@ -64,11 +64,11 @@ Expected before implementation: FAIL because `CRYPTO_HTF_SWING_FAILURE_ENABLED`,
 
 - [x] **Step 2: Expand taxonomy**
 
-Move all known optional runtime engine flag/class pairs into `engine/ops/crypto_engine_taxonomy.py`, including LSR, FearGreed, crowd/option/CVD/MTF, and chart-pattern engines.
+Move all known optional runtime engine flag/class pairs into `engine/infra/ops/crypto_engine_taxonomy.py`, including LSR, FearGreed, crowd/option/CVD/MTF, and chart-pattern engines.
 
 - [x] **Step 3: Remove dashboard hardcoded append**
 
-Change `engine/ops/crypto_dashboard_state.py` so epoch separable engine flags come only from `_CRYPTO_OPTIONAL_ENGINE_FLAGS`.
+Change `engine/infra/ops/crypto_dashboard_state.py` so epoch separable engine flags come only from `_CRYPTO_OPTIONAL_ENGINE_FLAGS`.
 
 - [x] **Step 4: Make tests consume the registry**
 
@@ -87,7 +87,7 @@ Expected after implementation: all selected tests pass.
 ## Task 2: Optional Engine Builder Consolidation
 
 **Files:**
-- Modify: `engine/ops/crypto_engine_taxonomy.py`
+- Modify: `engine/infra/ops/crypto_engine_taxonomy.py`
 - Modify: `bot.py`
 - Modify: `tests/test_b1_b2_b3_runtime_registration.py`
 
@@ -144,8 +144,8 @@ Verified 2026-06-16:
 - `python3 -m pytest tests/test_b1_b2_b3_runtime_registration.py::test_optional_engine_builder_uses_taxonomy_registry_specs -q` failed before implementation and passed after implementation.
 - `python3 -m pytest tests/test_b1_b2_b3_runtime_registration.py::test_optional_engine_builder_preserves_legacy_order -q` passed.
 - `python3 -m pytest tests/test_b1_b2_b3_runtime_registration.py tests/test_epoch_metrics.py tests/test_crypto_dashboard_state.py -q` passed: 90 tests.
-- `python3 -m py_compile engine/ops/crypto_engine_taxonomy.py bot.py tests/test_b1_b2_b3_runtime_registration.py tests/test_epoch_metrics.py engine/ops/crypto_dashboard_state.py` passed.
-- `python3 scripts/safety_invariant_check.py --paths engine/ops/crypto_engine_taxonomy.py bot.py tests/test_b1_b2_b3_runtime_registration.py tests/test_epoch_metrics.py engine/ops/crypto_dashboard_state.py` returned 0 errors and 1 pre-existing warning for `engine/ops/crypto_dashboard_state.py:393` ticker URL string.
+- `python3 -m py_compile engine/infra/ops/crypto_engine_taxonomy.py bot.py tests/test_b1_b2_b3_runtime_registration.py tests/test_epoch_metrics.py engine/infra/ops/crypto_dashboard_state.py` passed.
+- `python3 scripts/safety_invariant_check.py --paths engine/infra/ops/crypto_engine_taxonomy.py bot.py tests/test_b1_b2_b3_runtime_registration.py tests/test_epoch_metrics.py engine/infra/ops/crypto_dashboard_state.py` returned 0 errors and 1 pre-existing warning for `engine/infra/ops/crypto_dashboard_state.py:393` ticker URL string.
 - `python3 scripts/safety_invariant_check.py --json` returned `[]`.
 - `python3 scripts/prompt_drift_audit.py` returned `PASS`.
 - `python3 scripts/aibrain_manifest.py --verify` returned engine manifest OK.
@@ -203,8 +203,8 @@ Verified 2026-06-16:
 
 **Files:**
 - Candidate modify: `bot.py`
-- Candidate modify: `engine/ops/crypto_dashboard_state.py`
-- Candidate modify: `engine/execution/binance_virtual.py`
+- Candidate modify: `engine/infra/ops/crypto_dashboard_state.py`
+- Candidate modify: `engine/execute/execution/binance_virtual.py`
 
 - [x] **Step 1: Split only pure/data helpers first**
 
@@ -220,17 +220,17 @@ Move pure registry/data helpers before behaviorful paths:
 
 Completed 2026-06-16:
 
-- `bot.py` optional engine builder/append core moved to `engine/ops/crypto_optional_engines.py`.
+- `bot.py` optional engine builder/append core moved to `engine/infra/ops/crypto_optional_engines.py`.
 - `bot.py` keeps private compatibility wrappers so existing call sites remain stable.
-- read-only dashboard env parsing / venue mode helpers moved to `engine/ops/crypto_dashboard_env.py`.
-- `engine/ops/crypto_dashboard_state.py` keeps private compatibility wrappers for dashboard tests and callers.
-- dashboard algorithm inventory / preset helpers moved to `engine/ops/crypto_dashboard_algorithms.py`.
-- `engine/ops/crypto_dashboard_state.py` keeps private compatibility wrappers for algorithm inventory helpers.
+- read-only dashboard env parsing / venue mode helpers moved to `engine/infra/ops/crypto_dashboard_env.py`.
+- `engine/infra/ops/crypto_dashboard_state.py` keeps private compatibility wrappers for dashboard tests and callers.
+- dashboard algorithm inventory / preset helpers moved to `engine/infra/ops/crypto_dashboard_algorithms.py`.
+- `engine/infra/ops/crypto_dashboard_state.py` keeps private compatibility wrappers for algorithm inventory helpers.
 - No order submission, risk gates, position mutation, broker state, `.env`, or runtime process changed.
 
 Excluded from this low-risk split:
 
-- `engine/execution/binance_virtual.py` execution-path splitting. It owns broker/execution behavior and needs a separate high-caution safety-reviewed task, not this low-risk helper pass.
+- `engine/execute/execution/binance_virtual.py` execution-path splitting. It owns broker/execution behavior and needs a separate high-caution safety-reviewed task, not this low-risk helper pass.
 
 - [x] **Step 3: Verify**
 
@@ -238,33 +238,33 @@ Run targeted tests for each moved area and `python3 scripts/safety_invariant_che
 
 Verified 2026-06-16 for the first Task 4 slice:
 
-- RED: `python3 -m pytest tests/test_b1_b2_b3_runtime_registration.py::test_optional_engine_builder_uses_taxonomy_registry_specs tests/test_b1_b2_b3_runtime_registration.py::test_bot_optional_engine_helpers_delegate_to_ops_module -q` failed before `engine/ops/crypto_optional_engines.py` existed.
+- RED: `python3 -m pytest tests/test_b1_b2_b3_runtime_registration.py::test_optional_engine_builder_uses_taxonomy_registry_specs tests/test_b1_b2_b3_runtime_registration.py::test_bot_optional_engine_helpers_delegate_to_ops_module -q` failed before `engine/infra/ops/crypto_optional_engines.py` existed.
 - GREEN: the same command passed after extraction: 2 tests.
 - `python3 -m pytest tests/test_b1_b2_b3_runtime_registration.py tests/test_epoch_metrics.py tests/test_crypto_dashboard_state.py -q` passed: 91 tests.
-- `python3 -m py_compile engine/ops/crypto_engine_taxonomy.py engine/ops/crypto_optional_engines.py bot.py tests/test_b1_b2_b3_runtime_registration.py tests/test_epoch_metrics.py engine/ops/crypto_dashboard_state.py` passed.
-- `python3 scripts/safety_invariant_check.py --paths engine/ops/crypto_engine_taxonomy.py engine/ops/crypto_optional_engines.py bot.py tests/test_b1_b2_b3_runtime_registration.py tests/test_epoch_metrics.py engine/ops/crypto_dashboard_state.py` returned 0 errors and 1 pre-existing warning for `engine/ops/crypto_dashboard_state.py:393`.
+- `python3 -m py_compile engine/infra/ops/crypto_engine_taxonomy.py engine/infra/ops/crypto_optional_engines.py bot.py tests/test_b1_b2_b3_runtime_registration.py tests/test_epoch_metrics.py engine/infra/ops/crypto_dashboard_state.py` passed.
+- `python3 scripts/safety_invariant_check.py --paths engine/infra/ops/crypto_engine_taxonomy.py engine/infra/ops/crypto_optional_engines.py bot.py tests/test_b1_b2_b3_runtime_registration.py tests/test_epoch_metrics.py engine/infra/ops/crypto_dashboard_state.py` returned 0 errors and 1 pre-existing warning for `engine/infra/ops/crypto_dashboard_state.py:393`.
 - `python3 scripts/safety_invariant_check.py --json` returned `[]`.
 - `python3 scripts/prompt_drift_audit.py` returned `PASS`.
 - `python3 scripts/aibrain_manifest.py --verify` returned engine manifest OK.
 
 Verified 2026-06-16 for the third Task 4 slice:
 
-- RED: `python3 -m pytest tests/test_crypto_dashboard_state.py::test_entry_algorithm_inventory_delegates_to_ops_module -q` failed before `engine/ops/crypto_dashboard_algorithms.py` existed.
+- RED: `python3 -m pytest tests/test_crypto_dashboard_state.py::test_entry_algorithm_inventory_delegates_to_ops_module -q` failed before `engine/infra/ops/crypto_dashboard_algorithms.py` existed.
 - GREEN: the same command passed after extraction.
 - `python3 -m pytest tests/test_b1_b2_b3_runtime_registration.py tests/test_epoch_metrics.py tests/test_crypto_dashboard_state.py -q` passed: 92 tests.
-- `python3 -m py_compile engine/ops/crypto_engine_taxonomy.py engine/ops/crypto_optional_engines.py engine/ops/crypto_dashboard_env.py engine/ops/crypto_dashboard_algorithms.py engine/ops/crypto_dashboard_state.py bot.py tests/test_b1_b2_b3_runtime_registration.py tests/test_epoch_metrics.py tests/test_crypto_dashboard_state.py` passed.
-- `python3 scripts/safety_invariant_check.py --paths engine/ops/crypto_engine_taxonomy.py engine/ops/crypto_optional_engines.py engine/ops/crypto_dashboard_env.py engine/ops/crypto_dashboard_algorithms.py engine/ops/crypto_dashboard_state.py bot.py tests/test_b1_b2_b3_runtime_registration.py tests/test_epoch_metrics.py tests/test_crypto_dashboard_state.py` returned 0 errors and 3 pre-existing read-only ticker URL warnings in dashboard code/tests.
+- `python3 -m py_compile engine/infra/ops/crypto_engine_taxonomy.py engine/infra/ops/crypto_optional_engines.py engine/infra/ops/crypto_dashboard_env.py engine/infra/ops/crypto_dashboard_algorithms.py engine/infra/ops/crypto_dashboard_state.py bot.py tests/test_b1_b2_b3_runtime_registration.py tests/test_epoch_metrics.py tests/test_crypto_dashboard_state.py` passed.
+- `python3 scripts/safety_invariant_check.py --paths engine/infra/ops/crypto_engine_taxonomy.py engine/infra/ops/crypto_optional_engines.py engine/infra/ops/crypto_dashboard_env.py engine/infra/ops/crypto_dashboard_algorithms.py engine/infra/ops/crypto_dashboard_state.py bot.py tests/test_b1_b2_b3_runtime_registration.py tests/test_epoch_metrics.py tests/test_crypto_dashboard_state.py` returned 0 errors and 3 pre-existing read-only ticker URL warnings in dashboard code/tests.
 - `python3 scripts/safety_invariant_check.py --json` returned `[]`.
 - `python3 scripts/prompt_drift_audit.py` returned `PASS`.
 - `python3 scripts/aibrain_manifest.py --verify` returned engine manifest OK.
 
 Verified 2026-06-16 for the second Task 4 slice:
 
-- RED: `python3 -m pytest tests/test_crypto_dashboard_state.py::test_is_paper_broker_and_active_modes_from_crypto_broker -q` failed before `engine/ops/crypto_dashboard_env.py` existed.
+- RED: `python3 -m pytest tests/test_crypto_dashboard_state.py::test_is_paper_broker_and_active_modes_from_crypto_broker -q` failed before `engine/infra/ops/crypto_dashboard_env.py` existed.
 - GREEN: the same command passed after extraction.
 - `python3 -m pytest tests/test_b1_b2_b3_runtime_registration.py tests/test_epoch_metrics.py tests/test_crypto_dashboard_state.py -q` passed: 91 tests.
-- `python3 -m py_compile engine/ops/crypto_engine_taxonomy.py engine/ops/crypto_optional_engines.py engine/ops/crypto_dashboard_env.py engine/ops/crypto_dashboard_state.py bot.py tests/test_b1_b2_b3_runtime_registration.py tests/test_epoch_metrics.py tests/test_crypto_dashboard_state.py` passed.
-- `python3 scripts/safety_invariant_check.py --paths engine/ops/crypto_engine_taxonomy.py engine/ops/crypto_optional_engines.py engine/ops/crypto_dashboard_env.py engine/ops/crypto_dashboard_state.py bot.py tests/test_b1_b2_b3_runtime_registration.py tests/test_epoch_metrics.py tests/test_crypto_dashboard_state.py` returned 0 errors and 3 pre-existing read-only ticker URL warnings in dashboard code/tests.
+- `python3 -m py_compile engine/infra/ops/crypto_engine_taxonomy.py engine/infra/ops/crypto_optional_engines.py engine/infra/ops/crypto_dashboard_env.py engine/infra/ops/crypto_dashboard_state.py bot.py tests/test_b1_b2_b3_runtime_registration.py tests/test_epoch_metrics.py tests/test_crypto_dashboard_state.py` passed.
+- `python3 scripts/safety_invariant_check.py --paths engine/infra/ops/crypto_engine_taxonomy.py engine/infra/ops/crypto_optional_engines.py engine/infra/ops/crypto_dashboard_env.py engine/infra/ops/crypto_dashboard_state.py bot.py tests/test_b1_b2_b3_runtime_registration.py tests/test_epoch_metrics.py tests/test_crypto_dashboard_state.py` returned 0 errors and 3 pre-existing read-only ticker URL warnings in dashboard code/tests.
 - `python3 scripts/safety_invariant_check.py --json` returned `[]`.
 - `python3 scripts/prompt_drift_audit.py` returned `PASS`.
 - `python3 scripts/aibrain_manifest.py --verify` returned engine manifest OK.
@@ -325,14 +325,14 @@ Run additional targeted pytest commands for any touched runtime module.
 analysis/planner, execution/queue, learning/UI consumers 가 같은 타입을 참조하게 한다.
 
 **Files:**
-- Add: `engine/scenario/__init__.py`
-- Add: `engine/scenario/policy.py`
-- Add: `engine/scenario/pipeline.py`
-- Add: `engine/scenario/types.py`
-- Modify: `engine/execution/scenario_queue.py`
-- Modify: `engine/execution/scenario_fire.py`
-- Modify: `engine/analysis/zone_scenario.py`
-- Modify: `engine/signal/engine_profile.py`
+- Add: `engine/decide/scenario/__init__.py`
+- Add: `engine/decide/scenario/policy.py`
+- Add: `engine/decide/scenario/pipeline.py`
+- Add: `engine/decide/scenario/types.py`
+- Modify: `engine/execute/execution/scenario_queue.py`
+- Modify: `engine/execute/execution/scenario_fire.py`
+- Modify: `engine/observe/analysis/zone_scenario.py`
+- Modify: `engine/decide/signal/engine_profile.py`
 - Modify: `tests/test_engine_profile.py`
 - Add: `tests/test_scenario_contract_boundary.py`
 
@@ -340,23 +340,23 @@ analysis/planner, execution/queue, learning/UI consumers 가 같은 타입을 �
 
 RED verified 2026-06-16:
 
-- `python3 -m pytest tests/test_scenario_contract_boundary.py -q` failed before `engine.scenario` existed.
+- `python3 -m pytest tests/test_scenario_contract_boundary.py -q` failed before `engine.decide.scenario` existed.
 
 - [x] **Step 2: Move scenario data contract**
 
 Moved `ZoneScenario`, queue state labels, abort reasons, and named scenario type labels to
-`engine/scenario/types.py`.
+`engine/decide/scenario/types.py`.
 
 Compatibility preserved:
 
-- `engine.execution.scenario_queue.ZoneScenario` still re-exports the same class.
+- `engine.execute.execution.scenario_queue.ZoneScenario` still re-exports the same class.
 - Existing tests and call sites that import from `scenario_queue` keep working.
 - No queue state-machine, fire behavior, risk gate, broker route, `.env`, or runtime process changed.
 
 - [x] **Step 3: Make planner consume the contract module**
 
-`engine/analysis/zone_scenario.py` now imports `ZoneScenario` and scenario type constants from
-`engine.scenario.types`, not from `engine.execution.scenario_queue`.
+`engine/observe/analysis/zone_scenario.py` now imports `ZoneScenario` and scenario type constants from
+`engine.decide.scenario.types`, not from `engine.execute.execution.scenario_queue`.
 
 Remaining known boundary issue, intentionally not changed in this slice:
 
@@ -375,14 +375,14 @@ Verified 2026-06-16:
 RED verified 2026-06-16:
 
 - `python3 -m pytest tests/test_scenario_contract_boundary.py -q` failed while
-  `engine/execution/scenario_fire.py` imported `engine.analysis.zone_scenario._min_sl_pct`.
+  `engine/execute/execution/scenario_fire.py` imported `engine.observe.analysis.zone_scenario._min_sl_pct`.
 
 Implemented:
 
-- Added `engine/scenario/policy.py`.
+- Added `engine/decide/scenario/policy.py`.
 - Moved `CRYPTO_STOP_FLOOR_PCT` scenario minimum-SL parsing to `scenario_min_sl_pct()`.
-- Kept `engine.analysis.zone_scenario._min_sl_pct()` as a compatibility wrapper.
-- Updated `engine/execution/scenario_fire.py` to import the neutral scenario policy instead of analysis internals.
+- Kept `engine.observe.analysis.zone_scenario._min_sl_pct()` as a compatibility wrapper.
+- Updated `engine/execute/execution/scenario_fire.py` to import the neutral scenario policy instead of analysis internals.
 
 Verified 2026-06-16:
 
@@ -393,14 +393,14 @@ Verified 2026-06-16:
 RED verified 2026-06-16:
 
 - `python3 -m pytest tests/test_scenario_contract_boundary.py tests/test_engine_profile.py::test_build_entry_decision_carries_decision_scalars -q`
-  failed while `zone_scenario.py` still imported `engine.execution.scenario_queue`, and before `engine.scenario.pipeline` existed.
+  failed while `zone_scenario.py` still imported `engine.execute.execution.scenario_queue`, and before `engine.decide.scenario.pipeline` existed.
 
 Implemented:
 
-- Added `engine/scenario/pipeline.py`.
-- `engine.signal.engine_profile.build_entry_decision()` now imports `maybe_enqueue_scenario()` from
-  `engine.scenario.pipeline`.
-- `engine.analysis.zone_scenario.maybe_enqueue_scenario()` remains only as a compatibility wrapper.
+- Added `engine/decide/scenario/pipeline.py`.
+- `engine.decide.signal.engine_profile.build_entry_decision()` now imports `maybe_enqueue_scenario()` from
+  `engine.decide.scenario.pipeline`.
+- `engine.observe.analysis.zone_scenario.maybe_enqueue_scenario()` remains only as a compatibility wrapper.
 - `tests/test_engine_profile.py` now patches the scenario pipeline owner instead of the analysis planner.
 
 Verified 2026-06-16:
@@ -414,7 +414,7 @@ Verified 2026-06-16:
 
 **Files:**
 - Modify: `.env`
-- Add: `engine/ops/crypto_env_governance.py`
+- Add: `engine/infra/ops/crypto_env_governance.py`
 - Add: `tests/test_crypto_env_governance.py`
 - Create: `pipeline/results/session_YYYYMMDD_env_surface_prune.md`
 
@@ -422,7 +422,7 @@ Verified 2026-06-16:
 
 RED verified 2026-06-16:
 
-- `python3 -m pytest tests/test_crypto_env_governance.py -q` failed before `engine/ops/crypto_env_governance.py` existed.
+- `python3 -m pytest tests/test_crypto_env_governance.py -q` failed before `engine/infra/ops/crypto_env_governance.py` existed.
 
 - [x] **Step 2: Add env governance classifier**
 
@@ -465,11 +465,11 @@ Verified 2026-06-16:
 ## Task 8: Scenario Entry-Gate Orchestration Boundary
 
 **Goal:** `bot.py`가 scenario watcher의 세부 callback shape를 직접 소유하지 않도록, behavior-preserving
-orchestration helper를 `engine.scenario.pipeline`으로 이동한다. 이 단계는 news/sentiment pre-ENTER safety
+orchestration helper를 `engine.decide.scenario.pipeline`으로 이동한다. 이 단계는 news/sentiment pre-ENTER safety
 gate callback만 이동하며, 주문·리스크·브로커·fire function 본체는 변경하지 않는다.
 
 **Files:**
-- Modify: `engine/scenario/pipeline.py`
+- Modify: `engine/decide/scenario/pipeline.py`
 - Modify: `bot.py`
 - Add: `tests/test_scenario_pipeline.py`
 - Modify: `tests/test_bot_scenario_pass.py`
@@ -485,7 +485,7 @@ RED verified 2026-06-16:
 
 Implemented:
 
-- Added `engine.scenario.pipeline.build_news_entry_gate()`.
+- Added `engine.decide.scenario.pipeline.build_news_entry_gate()`.
 - `bot._maybe_scenario_pass()` now supplies `_evaluate_news_entry_gate`, `logger`, and `time.time` to the pipeline helper.
 - The helper preserves the existing behavior:
   - blocked evaluator result returns the block reason.
@@ -506,7 +506,7 @@ Verified 2026-06-16:
 순서를 바꾸지 않는다.
 
 **Files:**
-- Modify: `engine/scenario/pipeline.py`
+- Modify: `engine/decide/scenario/pipeline.py`
 - Modify: `bot.py`
 - Modify: `tests/test_scenario_pipeline.py`
 - Modify: `tests/test_bot_scenario_pass.py`
@@ -522,7 +522,7 @@ RED verified 2026-06-16:
 
 Implemented:
 
-- Added `ScenarioFireContext` in `engine.scenario.pipeline`.
+- Added `ScenarioFireContext` in `engine.decide.scenario.pipeline`.
 - Context owns these behavior-preserving helpers:
   - `snapshot_for(symbol)`
   - `btc_snapshot()`
@@ -545,19 +545,19 @@ Verified 2026-06-16:
 
 - `python3 -m pytest tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py::test_fire_fn_skips_when_snapshot_missing -q` passed.
 - `python3 -m pytest tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py tests/test_scenario_queue.py tests/test_scenario_contract_boundary.py tests/test_scenario_cohort.py tests/test_zone_scenario.py tests/test_scenario_fire.py tests/test_engine_profile.py -q` passed.
-- `python3 -m py_compile bot.py engine/scenario/pipeline.py engine/scenario/policy.py engine/scenario/types.py engine/execution/scenario_queue.py engine/execution/scenario_fire.py engine/analysis/zone_scenario.py engine/signal/engine_profile.py tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py tests/test_scenario_contract_boundary.py tests/test_engine_profile.py` passed.
+- `python3 -m py_compile bot.py engine/decide/scenario/pipeline.py engine/decide/scenario/policy.py engine/decide/scenario/types.py engine/execute/execution/scenario_queue.py engine/execute/execution/scenario_fire.py engine/observe/analysis/zone_scenario.py engine/decide/signal/engine_profile.py tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py tests/test_scenario_contract_boundary.py tests/test_engine_profile.py` passed.
 - `python3 scripts/safety_invariant_check.py --json` returned `[]`.
 - `python3 scripts/prompt_drift_audit.py` returned `PASS`.
 - `python3 scripts/aibrain_manifest.py --verify` returned engine manifest OK.
 
 ## Task 10: Scenario Fire Precheck Boundary
 
-**Goal:** `_fire_fn` 안의 발화 전 차단/보류 판단을 `engine.scenario.pipeline`으로 이동한다.
+**Goal:** `_fire_fn` 안의 발화 전 차단/보류 판단을 `engine.decide.scenario.pipeline`으로 이동한다.
 이 단계는 `build_scenario_signal()` 이후, `executor.execute_signal()` 이전 precheck만 이동하며
 risk-context construction, executor submission, post-fill bookkeeping은 그대로 둔다.
 
 **Files:**
-- Modify: `engine/scenario/pipeline.py`
+- Modify: `engine/decide/scenario/pipeline.py`
 - Modify: `bot.py`
 - Modify: `tests/test_scenario_pipeline.py`
 - Modify: `tests/test_bot_scenario_pass.py`
@@ -597,19 +597,19 @@ Verified 2026-06-16:
 
 - `python3 -m pytest tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py::test_fire_fn_thesis_veto_wired_before_execute tests/test_bot_scenario_pass.py::test_fire_fn_skips_when_snapshot_missing -q` passed.
 - `python3 -m pytest tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py tests/test_scenario_queue.py tests/test_scenario_contract_boundary.py tests/test_scenario_cohort.py tests/test_zone_scenario.py tests/test_scenario_fire.py tests/test_engine_profile.py -q` passed.
-- `python3 -m py_compile bot.py engine/scenario/pipeline.py engine/scenario/policy.py engine/scenario/types.py engine/execution/scenario_queue.py engine/execution/scenario_fire.py engine/analysis/zone_scenario.py engine/signal/engine_profile.py tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py tests/test_scenario_contract_boundary.py tests/test_engine_profile.py` passed.
+- `python3 -m py_compile bot.py engine/decide/scenario/pipeline.py engine/decide/scenario/policy.py engine/decide/scenario/types.py engine/execute/execution/scenario_queue.py engine/execute/execution/scenario_fire.py engine/observe/analysis/zone_scenario.py engine/decide/signal/engine_profile.py tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py tests/test_scenario_contract_boundary.py tests/test_engine_profile.py` passed.
 - `python3 scripts/safety_invariant_check.py --json` returned `[]`.
 - `python3 scripts/prompt_drift_audit.py` returned `PASS`.
 - `python3 scripts/aibrain_manifest.py --verify` returned engine manifest OK.
 
 ## Task 11: Scenario Fire Order Submission Boundary
 
-**Goal:** `_fire_fn` 안의 risk-context construction + executor submission 을 `engine.scenario.pipeline`
+**Goal:** `_fire_fn` 안의 risk-context construction + executor submission 을 `engine.decide.scenario.pipeline`
 helper로 이동한다. 이 단계는 order submission helper만 이동하며, post-fill bookkeeping은 그대로 `bot.py`
 에 둔다.
 
 **Files:**
-- Modify: `engine/scenario/pipeline.py`
+- Modify: `engine/decide/scenario/pipeline.py`
 - Modify: `bot.py`
 - Modify: `tests/test_scenario_pipeline.py`
 - Modify: `tests/test_bot_scenario_pass.py`
@@ -648,19 +648,19 @@ Verified 2026-06-16:
 
 - `python3 -m pytest tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py::test_execute_signal_submission_owned_by_scenario_pipeline tests/test_bot_scenario_pass.py::test_fire_fn_thesis_veto_wired_before_execute tests/test_bot_scenario_pass.py::test_fire_fn_skips_when_snapshot_missing -q` passed.
 - `python3 -m pytest tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py tests/test_scenario_queue.py tests/test_scenario_contract_boundary.py tests/test_scenario_cohort.py tests/test_zone_scenario.py tests/test_scenario_fire.py tests/test_engine_profile.py -q` passed.
-- `python3 -m py_compile bot.py engine/scenario/pipeline.py engine/scenario/policy.py engine/scenario/types.py engine/execution/scenario_queue.py engine/execution/scenario_fire.py engine/analysis/zone_scenario.py engine/signal/engine_profile.py tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py tests/test_scenario_contract_boundary.py tests/test_engine_profile.py` passed.
+- `python3 -m py_compile bot.py engine/decide/scenario/pipeline.py engine/decide/scenario/policy.py engine/decide/scenario/types.py engine/execute/execution/scenario_queue.py engine/execute/execution/scenario_fire.py engine/observe/analysis/zone_scenario.py engine/decide/signal/engine_profile.py tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py tests/test_scenario_contract_boundary.py tests/test_engine_profile.py` passed.
 - `python3 scripts/safety_invariant_check.py --json` returned `[]`.
 - `python3 scripts/prompt_drift_audit.py` returned `PASS`.
 - `python3 scripts/aibrain_manifest.py --verify` returned engine manifest OK.
 
 ## Task 12: Scenario Fire Post-Fill Boundary
 
-**Goal:** `_fire_fn` 안의 filled/partially_filled 후처리 bookkeeping 을 `engine.scenario.pipeline`
+**Goal:** `_fire_fn` 안의 filled/partially_filled 후처리 bookkeeping 을 `engine.decide.scenario.pipeline`
 helper로 이동한다. 이 단계는 post-fill helper만 이동하며, `_fire_fn`의 outer fail-soft wrapper와
 scenario_queue callback contract는 그대로 둔다.
 
 **Files:**
-- Modify: `engine/scenario/pipeline.py`
+- Modify: `engine/decide/scenario/pipeline.py`
 - Modify: `bot.py`
 - Modify: `tests/test_scenario_pipeline.py`
 - Modify: `tests/test_bot_scenario_pass.py`
@@ -701,7 +701,7 @@ Verified 2026-06-16:
 
 - `python3 -m pytest tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py::test_post_fill_bookkeeping_owned_by_scenario_pipeline -q` passed.
 - `python3 -m pytest tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py tests/test_scenario_queue.py tests/test_scenario_contract_boundary.py tests/test_scenario_cohort.py tests/test_zone_scenario.py tests/test_scenario_fire.py tests/test_engine_profile.py -q` passed.
-- `python3 -m py_compile bot.py engine/scenario/pipeline.py engine/scenario/policy.py engine/scenario/types.py engine/execution/scenario_queue.py engine/execution/scenario_fire.py engine/analysis/zone_scenario.py engine/signal/engine_profile.py tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py tests/test_scenario_contract_boundary.py tests/test_engine_profile.py` passed.
+- `python3 -m py_compile bot.py engine/decide/scenario/pipeline.py engine/decide/scenario/policy.py engine/decide/scenario/types.py engine/execute/execution/scenario_queue.py engine/execute/execution/scenario_fire.py engine/observe/analysis/zone_scenario.py engine/decide/signal/engine_profile.py tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py tests/test_scenario_contract_boundary.py tests/test_engine_profile.py` passed.
 - `python3 scripts/safety_invariant_check.py --json` returned `[]`.
 - `python3 scripts/prompt_drift_audit.py` returned `PASS`.
 - `python3 scripts/aibrain_manifest.py --verify` returned engine manifest OK.
@@ -709,11 +709,11 @@ Verified 2026-06-16:
 ## Task 13: Scenario Fire Callback Factory Boundary
 
 **Goal:** `bot._maybe_scenario_pass()`가 fire callback 본체를 직접 정의하지 않도록
-`build_scenario_fire_callback()` factory를 `engine.scenario.pipeline`에 둔다. 이 단계는 기존 helper들을
+`build_scenario_fire_callback()` factory를 `engine.decide.scenario.pipeline`에 둔다. 이 단계는 기존 helper들을
 조합하는 factory만 추가하며, fire 내부 순서는 바꾸지 않는다.
 
 **Files:**
-- Modify: `engine/scenario/pipeline.py`
+- Modify: `engine/decide/scenario/pipeline.py`
 - Modify: `bot.py`
 - Modify: `tests/test_scenario_pipeline.py`
 - Modify: `tests/test_bot_scenario_pass.py`
@@ -755,7 +755,7 @@ Verified 2026-06-16:
 
 - `python3 -m pytest tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py::test_fire_callback_owned_by_scenario_pipeline tests/test_bot_scenario_pass.py::test_fire_fn_thesis_veto_wired_before_execute tests/test_bot_scenario_pass.py::test_fire_fn_skips_when_snapshot_missing -q` passed.
 - `python3 -m pytest tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py tests/test_scenario_queue.py tests/test_scenario_contract_boundary.py tests/test_scenario_cohort.py tests/test_zone_scenario.py tests/test_scenario_fire.py tests/test_engine_profile.py -q` passed.
-- `python3 -m py_compile bot.py engine/scenario/pipeline.py engine/scenario/policy.py engine/scenario/types.py engine/execution/scenario_queue.py engine/execution/scenario_fire.py engine/analysis/zone_scenario.py engine/signal/engine_profile.py tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py tests/test_scenario_contract_boundary.py tests/test_engine_profile.py` passed.
+- `python3 -m py_compile bot.py engine/decide/scenario/pipeline.py engine/decide/scenario/policy.py engine/decide/scenario/types.py engine/execute/execution/scenario_queue.py engine/execute/execution/scenario_fire.py engine/observe/analysis/zone_scenario.py engine/decide/signal/engine_profile.py tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py tests/test_scenario_contract_boundary.py tests/test_engine_profile.py` passed.
 - `python3 scripts/safety_invariant_check.py --json` returned `[]`.
 - `python3 scripts/prompt_drift_audit.py` returned `PASS`.
 - `python3 scripts/aibrain_manifest.py --verify` returned engine manifest OK.
@@ -765,10 +765,10 @@ Verified 2026-06-16:
 ## Task 14: Scenario Watcher Runner Boundary
 
 **Goal:** `bot._maybe_scenario_pass()`가 `evaluate_scenario_pass(...)` wiring과 transition summary를 직접
-소유하지 않도록 watcher-runner를 `engine.scenario.pipeline`로 이동한다.
+소유하지 않도록 watcher-runner를 `engine.decide.scenario.pipeline`로 이동한다.
 
 **Files:**
-- Modify: `engine/scenario/pipeline.py`
+- Modify: `engine/decide/scenario/pipeline.py`
 - Modify: `bot.py`
 - Modify: `tests/test_scenario_pipeline.py`
 - Modify: `tests/test_bot_scenario_pass.py`
@@ -801,15 +801,15 @@ Verified 2026-06-16:
 
 - `python3 -m pytest tests/test_scenario_pipeline.py::test_build_scenario_watcher_maps_extracts_marks_and_snapshots tests/test_scenario_pipeline.py::test_run_scenario_watcher_pass_wires_eval_and_logs_summary tests/test_bot_scenario_pass.py::test_watcher_runner_owned_by_scenario_pipeline -q` passed.
 - `python3 -m pytest tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py tests/test_scenario_queue.py tests/test_scenario_contract_boundary.py tests/test_scenario_cohort.py tests/test_zone_scenario.py tests/test_scenario_fire.py tests/test_engine_profile.py -q` passed.
-- `python3 -m py_compile bot.py engine/scenario/pipeline.py tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py` passed.
+- `python3 -m py_compile bot.py engine/decide/scenario/pipeline.py tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py` passed.
 
 ## Task 15: Scenario Queue Enable Policy Boundary
 
 **Goal:** `bot._maybe_scenario_pass()`가 scenario queue enable/execute policy 함수를 직접 import하지 않도록
-execute-enable callback builder를 `engine.scenario.pipeline`에 둔다.
+execute-enable callback builder를 `engine.decide.scenario.pipeline`에 둔다.
 
 **Files:**
-- Modify: `engine/scenario/pipeline.py`
+- Modify: `engine/decide/scenario/pipeline.py`
 - Modify: `bot.py`
 - Modify: `tests/test_scenario_pipeline.py`
 - Modify: `tests/test_bot_scenario_pass.py`
@@ -840,7 +840,7 @@ Verified 2026-06-16:
 
 - `python3 -m pytest tests/test_scenario_pipeline.py::test_build_scenario_fire_callback_if_enabled_returns_none_when_execute_disabled tests/test_scenario_pipeline.py::test_build_scenario_fire_callback_if_enabled_builds_when_execute_enabled tests/test_bot_scenario_pass.py::test_scenario_queue_enable_policy_owned_by_scenario_pipeline -q` passed.
 - `python3 -m pytest tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py tests/test_scenario_queue.py tests/test_scenario_contract_boundary.py tests/test_scenario_cohort.py tests/test_zone_scenario.py tests/test_scenario_fire.py tests/test_engine_profile.py -q` passed.
-- `python3 -m py_compile bot.py engine/scenario/pipeline.py tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py` passed.
+- `python3 -m py_compile bot.py engine/decide/scenario/pipeline.py tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py` passed.
 - `python3 scripts/safety_invariant_check.py --json` returned `[]`.
 - `python3 scripts/prompt_drift_audit.py` returned `PASS`.
 - `python3 scripts/aibrain_manifest.py --verify` returned engine manifest OK.
@@ -850,10 +850,10 @@ Verified 2026-06-16:
 ## Task 16: Scenario Runtime Pass Builder Boundary
 
 **Goal:** `bot._maybe_scenario_pass()`가 `ScenarioFireContext`, fire callback, news entry gate, watcher runner
-조립을 직접 소유하지 않도록 `run_scenario_runtime_pass()`를 `engine.scenario.pipeline`에 둔다.
+조립을 직접 소유하지 않도록 `run_scenario_runtime_pass()`를 `engine.decide.scenario.pipeline`에 둔다.
 
 **Files:**
-- Modify: `engine/scenario/pipeline.py`
+- Modify: `engine/decide/scenario/pipeline.py`
 - Modify: `bot.py`
 - Modify: `tests/test_scenario_pipeline.py`
 - Modify: `tests/test_bot_scenario_pass.py`
@@ -885,15 +885,15 @@ Verified 2026-06-16:
 
 - `python3 -m pytest tests/test_scenario_pipeline.py::test_run_scenario_runtime_pass_builds_context_hooks_and_runs_watcher tests/test_bot_scenario_pass.py::test_runtime_pass_builder_owned_by_scenario_pipeline -q` passed.
 - `python3 -m pytest tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py tests/test_scenario_queue.py tests/test_scenario_contract_boundary.py tests/test_scenario_cohort.py tests/test_zone_scenario.py tests/test_scenario_fire.py tests/test_engine_profile.py -q` passed.
-- `python3 -m py_compile bot.py engine/scenario/pipeline.py tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py` passed.
+- `python3 -m py_compile bot.py engine/decide/scenario/pipeline.py tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py` passed.
 
 ## Task 17: Remove Analysis Enqueue Compatibility Wrapper
 
-**Goal:** `engine.analysis.zone_scenario`가 scenario enqueue public surface를 더 이상 제공하지 않게 하고,
-enqueue owner를 `engine.scenario.pipeline` 하나로 고정한다.
+**Goal:** `engine.observe.analysis.zone_scenario`가 scenario enqueue public surface를 더 이상 제공하지 않게 하고,
+enqueue owner를 `engine.decide.scenario.pipeline` 하나로 고정한다.
 
 **Files:**
-- Modify: `engine/analysis/zone_scenario.py`
+- Modify: `engine/observe/analysis/zone_scenario.py`
 - Modify: `tests/test_scenario_contract_boundary.py`
 
 - [x] **Step 1: Add RED test**
@@ -907,13 +907,13 @@ RED verified 2026-06-16:
 
 Implemented:
 
-- Removed `engine.analysis.zone_scenario.maybe_enqueue_scenario()`.
+- Removed `engine.observe.analysis.zone_scenario.maybe_enqueue_scenario()`.
 - Updated `zone_scenario.__all__` to export only `build_zone_scenario` and `refresh_fire_coords`.
-- Confirmed the only remaining production enqueue function is `engine.scenario.pipeline.maybe_enqueue_scenario()`.
+- Confirmed the only remaining production enqueue function is `engine.decide.scenario.pipeline.maybe_enqueue_scenario()`.
 
 Preserved:
 
-- `engine.signal.engine_profile` already imports enqueue from `engine.scenario.pipeline`.
+- `engine.decide.signal.engine_profile` already imports enqueue from `engine.decide.scenario.pipeline`.
 - no `.env`, broker route, risk rule, order route, mainnet policy, or runtime process changed.
 
 - [x] **Step 3: Verify**
@@ -922,7 +922,7 @@ Verified 2026-06-16:
 
 - `python3 -m pytest tests/test_scenario_contract_boundary.py::test_zone_scenario_no_longer_exports_enqueue_wrapper -q` passed.
 - `python3 -m pytest tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py tests/test_scenario_queue.py tests/test_scenario_contract_boundary.py tests/test_scenario_cohort.py tests/test_zone_scenario.py tests/test_scenario_fire.py tests/test_engine_profile.py -q` passed.
-- `python3 -m py_compile engine/analysis/zone_scenario.py engine/scenario/pipeline.py engine/signal/engine_profile.py tests/test_scenario_contract_boundary.py` passed.
+- `python3 -m py_compile engine/observe/analysis/zone_scenario.py engine/decide/scenario/pipeline.py engine/decide/signal/engine_profile.py tests/test_scenario_contract_boundary.py` passed.
 - `rg -n "from engine\\.analysis\\.zone_scenario import .*maybe_enqueue_scenario|zone_scenario\\.maybe_enqueue_scenario|def maybe_enqueue_scenario|__all__ = .*maybe_enqueue_scenario" engine tests bot.py scripts -g '*.py'` showed no analysis wrapper or caller remains.
 
 ## Task 18: Entry Gate Pipeline Facade Contract
@@ -931,7 +931,7 @@ Verified 2026-06-16:
 entry gate stages. This creates the coordination shape without changing broker, risk, order, or executor behavior.
 
 **Files:**
-- Create: `engine/execution/entry_pipeline.py`
+- Create: `engine/execute/execution/entry_pipeline.py`
 - Create: `tests/test_entry_pipeline_facade.py`
 
 - [x] **Step 1: Add RED tests**
@@ -939,7 +939,7 @@ entry gate stages. This creates the coordination shape without changing broker, 
 RED verified 2026-06-16:
 
 - `python3 -m pytest tests/test_entry_pipeline_facade.py -q`
-  failed with `ModuleNotFoundError: No module named 'engine.execution.entry_pipeline'`.
+  failed with `ModuleNotFoundError: No module named 'engine.execute.execution.entry_pipeline'`.
 
 - [x] **Step 2: Add pure stage runner**
 
@@ -977,7 +977,7 @@ Sub-agent review 2026-06-16:
 risk evaluation, broker routing, or post-fill bookkeeping.
 
 **Files:**
-- Modify: `engine/scenario/pipeline.py`
+- Modify: `engine/decide/scenario/pipeline.py`
 - Modify: `tests/test_scenario_pipeline.py`
 
 - [x] **Step 1: Add RED test**
@@ -992,7 +992,7 @@ RED verified 2026-06-16:
 Implemented:
 
 - `build_scenario_fire_callback(...)` now accepts `entry_stage_runner`, defaulting to
-  `engine.execution.entry_pipeline.run_entry_gate_stages`.
+  `engine.execute.execution.entry_pipeline.run_entry_gate_stages`.
 - Only precheck block/allow semantics pass through the runner.
 - The ready precheck snapshot is preserved for the existing `execute_scenario_fire_order(...)` call.
 - Added a ready-path test proving the precheck snapshot survives the runner boundary and reaches `execute_order_fn`.
@@ -1009,7 +1009,7 @@ Verified 2026-06-16:
 
 - `python3 -m pytest tests/test_scenario_pipeline.py::test_build_scenario_fire_callback_routes_precheck_block_through_entry_runner tests/test_scenario_pipeline.py::test_build_scenario_fire_callback_preserves_ready_precheck_snapshot_through_entry_runner tests/test_scenario_pipeline.py::test_build_scenario_fire_callback_runs_pipeline_in_order -q` passed.
 - `python3 -m pytest tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py tests/test_scenario_queue.py tests/test_scenario_contract_boundary.py tests/test_scenario_cohort.py tests/test_zone_scenario.py tests/test_scenario_fire.py tests/test_engine_profile.py tests/test_entry_pipeline_facade.py -q` passed.
-- `python3 -m py_compile engine/scenario/pipeline.py engine/execution/entry_pipeline.py tests/test_scenario_pipeline.py tests/test_entry_pipeline_facade.py` passed.
+- `python3 -m py_compile engine/decide/scenario/pipeline.py engine/execute/execution/entry_pipeline.py tests/test_scenario_pipeline.py tests/test_entry_pipeline_facade.py` passed.
 
 Sub-agent review 2026-06-16:
 
@@ -1024,7 +1024,7 @@ Sub-agent review 2026-06-16:
 order and state propagation before grade. This is a behavior-preserving step toward a single entry pipeline facade.
 
 **Files:**
-- Modify: `engine/execution/executor.py`
+- Modify: `engine/execute/execution/executor.py`
 - Create: `tests/test_executor_entry_pipeline.py`
 
 - [x] **Step 1: Add RED test**
@@ -1039,7 +1039,7 @@ RED verified 2026-06-16:
 
 Implemented:
 
-- Imported `run_entry_gate_stages` in `engine/execution/executor.py`.
+- Imported `run_entry_gate_stages` in `engine/execute/execution/executor.py`.
 - Wrapped only the existing early extracted gates:
   `regime_engine -> regime_side -> reversal -> support_resistance -> setup_quality`.
 - Preserved `_gate_score` from regime-side into setup-quality.
@@ -1062,7 +1062,7 @@ Verified 2026-06-16:
 - `python3 -m pytest tests/test_executor_entry_pipeline.py -q` passed.
 - `python3 -m pytest tests/test_entry_pipeline_facade.py tests/test_executor_entry_pipeline.py tests/test_imp254_regime_side_gate.py::test_executor_wires_regime_side_before_grade tests/test_imp255_setup_quality_gate.py::test_executor_wires_setup_quality tests/test_path_gate_coverage_pin.py -q` passed.
 - `python3 -m pytest tests/test_executor.py tests/test_executor_entry_pipeline.py tests/test_entry_pipeline_facade.py tests/test_regime_engine_gate.py tests/test_reversal_entry_gate.py tests/test_support_resistance_gate.py tests/test_imp254_regime_side_gate.py tests/test_imp255_setup_quality_gate.py tests/test_path_gate_coverage_pin.py -q` passed.
-- `python3 -m py_compile engine/execution/executor.py engine/execution/entry_pipeline.py tests/test_executor_entry_pipeline.py` passed.
+- `python3 -m py_compile engine/execute/execution/executor.py engine/execute/execution/entry_pipeline.py tests/test_executor_entry_pipeline.py` passed.
 
 Sub-agent review 2026-06-16:
 
@@ -1070,7 +1070,7 @@ Sub-agent review 2026-06-16:
   no-submit assertion; `assert broker.positions == {}` was added.
 - Execution/Safety reviewer reported no S0/S1 code logic findings. Accepted S2 q-cutoff coverage suggestion and added
   the q-cutoff regression test.
-- Deployment note: `engine/execution/entry_pipeline.py` and `tests/test_executor_entry_pipeline.py` are new files and
+- Deployment note: `engine/execute/execution/entry_pipeline.py` and `tests/test_executor_entry_pipeline.py` are new files and
   must be included with `executor.py`; otherwise `executor.py` imports a missing module.
 
 ## Task 21: Executor Initial Gate Helper Boundary
@@ -1079,7 +1079,7 @@ Sub-agent review 2026-06-16:
 executor gates. This reduces `_execute_signal_locked()` coupling without changing trading behavior.
 
 **Files:**
-- Modify: `engine/execution/executor.py`
+- Modify: `engine/execute/execution/executor.py`
 - Modify: `tests/test_executor_entry_pipeline.py`
 - Modify: `tests/test_imp254_regime_side_gate.py`
 - Modify: `tests/test_imp255_setup_quality_gate.py`
@@ -1118,7 +1118,7 @@ Verified 2026-06-16:
   failed before implementation and passed after implementation.
 - `python3 -m pytest tests/test_executor_entry_pipeline.py -q` passed.
 - `python3 -m pytest tests/test_executor.py tests/test_executor_entry_pipeline.py tests/test_entry_pipeline_facade.py tests/test_regime_engine_gate.py tests/test_reversal_entry_gate.py tests/test_support_resistance_gate.py tests/test_imp254_regime_side_gate.py tests/test_imp255_setup_quality_gate.py tests/test_path_gate_coverage_pin.py -q` passed.
-- `python3 -m py_compile engine/execution/executor.py engine/execution/entry_pipeline.py tests/test_executor_entry_pipeline.py` passed.
+- `python3 -m py_compile engine/execute/execution/executor.py engine/execute/execution/entry_pipeline.py tests/test_executor_entry_pipeline.py` passed.
 
 Sub-agent review 2026-06-16:
 
@@ -1133,7 +1133,7 @@ Sub-agent review 2026-06-16:
 `None -> round(None)` failure mode if future refactors accidentally skip state-producing stages.
 
 **Files:**
-- Modify: `engine/execution/executor.py`
+- Modify: `engine/execute/execution/executor.py`
 - Modify: `tests/test_executor_entry_pipeline.py`
 - Modify: `tests/test_imp254_regime_side_gate.py`
 - Modify: `tests/test_imp255_setup_quality_gate.py`
@@ -1174,7 +1174,7 @@ Verified 2026-06-16:
 
 - `python3 -m pytest tests/test_executor_entry_pipeline.py -q` passed.
 - `python3 -m pytest tests/test_executor.py tests/test_executor_entry_pipeline.py tests/test_entry_pipeline_facade.py tests/test_regime_engine_gate.py tests/test_reversal_entry_gate.py tests/test_support_resistance_gate.py tests/test_imp254_regime_side_gate.py tests/test_imp255_setup_quality_gate.py tests/test_path_gate_coverage_pin.py -q` passed.
-- `python3 -m py_compile engine/execution/executor.py engine/execution/entry_pipeline.py tests/test_executor_entry_pipeline.py` passed.
+- `python3 -m py_compile engine/execute/execution/executor.py engine/execute/execution/entry_pipeline.py tests/test_executor_entry_pipeline.py` passed.
 
 Sub-agent review 2026-06-16:
 
@@ -1189,7 +1189,7 @@ Sub-agent review 2026-06-16:
 gate membership explicit before any future gate is added to the entry pipeline facade.
 
 **Files:**
-- Modify: `engine/execution/executor.py`
+- Modify: `engine/execute/execution/executor.py`
 - Modify: `tests/test_executor_entry_pipeline.py`
 - Modify: `tests/test_imp254_regime_side_gate.py`
 - Modify: `tests/test_imp255_setup_quality_gate.py`
@@ -1226,23 +1226,23 @@ Verified 2026-06-16:
 - `python3 -m pytest tests/test_executor_entry_pipeline.py::test_executor_initial_gate_runner_uses_stage_builder -q` failed before implementation and passed after implementation.
 - `python3 -m pytest tests/test_executor_entry_pipeline.py -q` passed.
 - `python3 -m pytest tests/test_executor.py tests/test_executor_entry_pipeline.py tests/test_entry_pipeline_facade.py tests/test_regime_engine_gate.py tests/test_reversal_entry_gate.py tests/test_support_resistance_gate.py tests/test_imp254_regime_side_gate.py tests/test_imp255_setup_quality_gate.py tests/test_path_gate_coverage_pin.py -q` passed.
-- `python3 -m py_compile engine/execution/executor.py engine/execution/entry_pipeline.py tests/test_executor_entry_pipeline.py tests/test_imp254_regime_side_gate.py tests/test_imp255_setup_quality_gate.py` passed.
+- `python3 -m py_compile engine/execute/execution/executor.py engine/execute/execution/entry_pipeline.py tests/test_executor_entry_pipeline.py tests/test_imp254_regime_side_gate.py tests/test_imp255_setup_quality_gate.py` passed.
 
 Sub-agent review 2026-06-16:
 
 - QA reported coverage is sufficient and no additional focused test is needed.
 - Execution/Safety reviewer reported no S0/S1 findings. Only S2 is the standing deployment-scope issue:
-  `engine/execution/entry_pipeline.py`, `tests/test_entry_pipeline_facade.py`, and `tests/test_executor_entry_pipeline.py`
+  `engine/execute/execution/entry_pipeline.py`, `tests/test_entry_pipeline_facade.py`, and `tests/test_executor_entry_pipeline.py`
   remain untracked and must be included with `executor.py` in any commit/deployment bundle.
 
 ## Task 24: Entry Pipeline Support Type Ownership
 
 **Goal:** move the initial entry gate state/result support types out of `executor.py` and into
-`engine.execution.entry_pipeline`, so the entry pipeline facade owns its shared contracts.
+`engine.execute.execution.entry_pipeline`, so the entry pipeline facade owns its shared contracts.
 
 **Files:**
-- Modify: `engine/execution/entry_pipeline.py`
-- Modify: `engine/execution/executor.py`
+- Modify: `engine/execute/execution/entry_pipeline.py`
+- Modify: `engine/execute/execution/executor.py`
 - Modify: `tests/test_entry_pipeline_facade.py`
 - Modify: `tests/test_executor_entry_pipeline.py`
 
@@ -1252,14 +1252,14 @@ RED verified 2026-06-16:
 
 - `python3 -m pytest tests/test_entry_pipeline_facade.py::test_entry_pipeline_exports_initial_gate_state_contract -q`
   failed with `ImportError` because `InitialEntryGateState` and `InitialEntryGateResult` were not exported from
-  `engine.execution.entry_pipeline`.
+  `engine.execute.execution.entry_pipeline`.
 
 - [x] **Step 2: Move support type ownership**
 
 Implemented:
 
-- Added `InitialEntryGateState` to `engine/execution/entry_pipeline.py`.
-- Added `InitialEntryGateResult` to `engine/execution/entry_pipeline.py`.
+- Added `InitialEntryGateState` to `engine/execute/execution/entry_pipeline.py`.
+- Added `InitialEntryGateResult` to `engine/execute/execution/entry_pipeline.py`.
 - `executor.py` imports these public contracts as private aliases to minimize churn inside executor internals.
 - Updated executor focused tests to expect the public type name `InitialEntryGateState`.
 
@@ -1278,13 +1278,13 @@ Verified 2026-06-16:
 - `python3 -m pytest tests/test_entry_pipeline_facade.py::test_entry_pipeline_exports_initial_gate_state_contract -q` failed before implementation and passed after implementation.
 - `python3 -m pytest tests/test_entry_pipeline_facade.py tests/test_executor_entry_pipeline.py -q` passed.
 - `python3 -m pytest tests/test_executor.py tests/test_executor_entry_pipeline.py tests/test_entry_pipeline_facade.py tests/test_regime_engine_gate.py tests/test_reversal_entry_gate.py tests/test_support_resistance_gate.py tests/test_imp254_regime_side_gate.py tests/test_imp255_setup_quality_gate.py tests/test_path_gate_coverage_pin.py -q` passed.
-- `python3 -m py_compile engine/execution/entry_pipeline.py engine/execution/executor.py tests/test_entry_pipeline_facade.py tests/test_executor_entry_pipeline.py tests/test_imp254_regime_side_gate.py tests/test_imp255_setup_quality_gate.py` passed.
+- `python3 -m py_compile engine/execute/execution/entry_pipeline.py engine/execute/execution/executor.py tests/test_entry_pipeline_facade.py tests/test_executor_entry_pipeline.py tests/test_imp254_regime_side_gate.py tests/test_imp255_setup_quality_gate.py` passed.
 
 Sub-agent review 2026-06-16:
 
 - QA reported no additional focused test is needed.
 - Execution/Safety reviewer reported no S0/S1. Only S2 is the standing deployment-scope issue: the untracked runtime
-  module `engine/execution/entry_pipeline.py` must be included with `executor.py` in any commit/deployment bundle.
+  module `engine/execute/execution/entry_pipeline.py` must be included with `executor.py` in any commit/deployment bundle.
 
 ## Task 25: Grade Decision Ownership in Initial Entry Pipeline
 
@@ -1293,8 +1293,8 @@ downstream order: `setup_quality -> grade -> duplicate/maker guard -> entry_repr
 and order submit paths remain outside this refactor.
 
 **Files:**
-- Modify: `engine/execution/entry_pipeline.py`
-- Modify: `engine/execution/executor.py`
+- Modify: `engine/execute/execution/entry_pipeline.py`
+- Modify: `engine/execute/execution/executor.py`
 - Modify: `tests/test_entry_pipeline_facade.py`
 - Modify: `tests/test_executor_entry_pipeline.py`
 - Modify: `tests/test_imp254_regime_side_gate.py`
@@ -1344,10 +1344,10 @@ Verified 2026-06-17:
 
 - `python3 -m pytest tests/test_executor_entry_pipeline.py::test_executor_blocks_missing_initial_entry_grade_before_downstream_gates tests/test_executor_entry_pipeline.py::test_executor_grade_c_from_initial_pipeline_blocks_before_downstream_gates tests/test_executor_entry_pipeline.py::test_executor_preserves_downstream_order_after_initial_pipeline_grade -q` passed.
 - `python3 -m pytest tests/test_executor.py tests/test_executor_entry_pipeline.py tests/test_entry_pipeline_facade.py tests/test_regime_engine_gate.py tests/test_reversal_entry_gate.py tests/test_support_resistance_gate.py tests/test_imp254_regime_side_gate.py tests/test_imp255_setup_quality_gate.py tests/test_path_gate_coverage_pin.py -q` passed.
-- `python3 -m py_compile engine/execution/executor.py engine/execution/entry_pipeline.py tests/test_executor_entry_pipeline.py tests/test_entry_pipeline_facade.py tests/test_imp254_regime_side_gate.py tests/test_imp255_setup_quality_gate.py` passed.
-- `python3 scripts/safety_invariant_check.py --paths engine/execution/executor.py engine/execution/entry_pipeline.py tests/test_executor_entry_pipeline.py tests/test_entry_pipeline_facade.py tests/test_imp254_regime_side_gate.py tests/test_imp255_setup_quality_gate.py` passed.
+- `python3 -m py_compile engine/execute/execution/executor.py engine/execute/execution/entry_pipeline.py tests/test_executor_entry_pipeline.py tests/test_entry_pipeline_facade.py tests/test_imp254_regime_side_gate.py tests/test_imp255_setup_quality_gate.py` passed.
+- `python3 scripts/safety_invariant_check.py --paths engine/execute/execution/executor.py engine/execute/execution/entry_pipeline.py tests/test_executor_entry_pipeline.py tests/test_entry_pipeline_facade.py tests/test_imp254_regime_side_gate.py tests/test_imp255_setup_quality_gate.py` passed.
 - `python3 scripts/aibrain_validate_state.py && python3 scripts/aibrain_manifest.py --verify` passed.
-- `git diff --check -- engine/execution/executor.py engine/execution/entry_pipeline.py tests/test_executor_entry_pipeline.py tests/test_entry_pipeline_facade.py tests/test_imp254_regime_side_gate.py tests/test_imp255_setup_quality_gate.py docs/superpowers/plans/2026-06-16-system-cleanup.md` passed.
+- `git diff --check -- engine/execute/execution/executor.py engine/execute/execution/entry_pipeline.py tests/test_executor_entry_pipeline.py tests/test_entry_pipeline_facade.py tests/test_imp254_regime_side_gate.py tests/test_imp255_setup_quality_gate.py docs/superpowers/plans/2026-06-16-system-cleanup.md` passed.
 - `python3 scripts/phase_3r_validate.py --json` completed with verdict `partial`: one bot process, post-patch process,
   clean ledger, controls ready, and entry-floor evidence were present; entry-link, secured-BE, and trail-ratchet
   evidence were not present.
@@ -1355,19 +1355,19 @@ Verified 2026-06-17:
 Sub-agent review 2026-06-17:
 
 - Execution/Safety reviewer reported no S0/S1 findings.
-- S2 deployment-scope finding remains: include `engine/execution/entry_pipeline.py` with `executor.py` in any
+- S2 deployment-scope finding remains: include `engine/execute/execution/entry_pipeline.py` with `executor.py` in any
   commit/deployment bundle.
 - S3 documentation drift was addressed by this Task 25 entry and the session result.
 
 ## Task 26: Env Governance Parser and Flag Semantics SSOT
 
 **Goal:** continue shrinking env sprawl by moving `.env` parsing and boolean flag interpretation into
-`engine.ops.crypto_env_governance`, and by preventing generic `_ENABLED` keys from being hidden as fixed numeric
+`engine.infra.ops.crypto_env_governance`, and by preventing generic `_ENABLED` keys from being hidden as fixed numeric
 parameters.
 
 **Files:**
-- Modify: `engine/ops/crypto_env_governance.py`
-- Modify: `engine/ops/crypto_dashboard_env.py`
+- Modify: `engine/infra/ops/crypto_env_governance.py`
+- Modify: `engine/infra/ops/crypto_dashboard_env.py`
 - Modify: `tests/test_crypto_env_governance.py`
 
 - [x] **Step 1: Add RED tests**
@@ -1376,7 +1376,7 @@ RED verified 2026-06-17:
 
 - `python3 -m pytest tests/test_crypto_env_governance.py::test_env_governance_does_not_hide_enabled_flags_as_fixed_parameters tests/test_crypto_env_governance.py::test_env_governance_owns_env_parser_and_flag_semantics -q`
   failed before implementation with `ImportError` because `crypto_env_flag` was not exported by
-  `engine.ops.crypto_env_governance`.
+  `engine.infra.ops.crypto_env_governance`.
 
 - [x] **Step 2: Move parser and flag semantics into governance**
 
@@ -1384,7 +1384,7 @@ Implemented:
 
 - Added `load_crypto_env(...)` as the governance-owned `.env` parser alias for `load_env_key_values(...)`.
 - Added `crypto_env_flag(...)` with runtime `os.environ` override semantics and explicit true/false token handling.
-- Changed `engine.ops.crypto_dashboard_env` to import and re-export the governance-owned parser and flag helper instead
+- Changed `engine.infra.ops.crypto_dashboard_env` to import and re-export the governance-owned parser and flag helper instead
   of keeping a separate implementation.
 
 - [x] **Step 3: Tighten `_ENABLED` classification**
@@ -1411,7 +1411,7 @@ Verified 2026-06-17:
 - `python3 -m pytest tests/test_crypto_env_governance.py::test_env_governance_does_not_hide_enabled_flags_as_fixed_parameters tests/test_crypto_env_governance.py::test_env_governance_owns_env_parser_and_flag_semantics -q` passed.
 - `python3 -m pytest tests/test_crypto_env_governance.py tests/test_crypto_dashboard_state.py::test_is_paper_broker_and_active_modes_from_crypto_broker -q` passed.
 - `python3 -m pytest tests/test_crypto_env_governance.py tests/test_crypto_dashboard_state.py -q` passed.
-- `python3 -m py_compile engine/ops/crypto_env_governance.py engine/ops/crypto_dashboard_env.py engine/ops/crypto_dashboard_state.py engine/ops/crypto_dashboard_algorithms.py tests/test_crypto_env_governance.py tests/test_crypto_dashboard_state.py` passed.
+- `python3 -m py_compile engine/infra/ops/crypto_env_governance.py engine/infra/ops/crypto_dashboard_env.py engine/infra/ops/crypto_dashboard_state.py engine/infra/ops/crypto_dashboard_algorithms.py tests/test_crypto_env_governance.py tests/test_crypto_dashboard_state.py` passed.
 - Active `.env` classification check: 191 parsed keys, 0 disallowed; categories changed to app 31, engine 43,
   fixed 18, gate 62, non_crypto 37.
 
@@ -1422,16 +1422,16 @@ Known non-code verification note:
 
 Rollback:
 
-- Revert this task's changes to `engine/ops/crypto_env_governance.py`, `engine/ops/crypto_dashboard_env.py`, and
+- Revert this task's changes to `engine/infra/ops/crypto_env_governance.py`, `engine/infra/ops/crypto_dashboard_env.py`, and
   `tests/test_crypto_env_governance.py`. No `.env` rollback is needed because `.env` values were not changed.
 
 ## Task 27: Env Surface Report Registry and LLM Default-On Absorption
 
-**Goal:** add an automatic env surface report/registry to `engine.ops.crypto_env_governance`, then remove approved
+**Goal:** add an automatic env surface report/registry to `engine.infra.ops.crypto_env_governance`, then remove approved
 false `.env` overrides that were blocking code-default ON LLM sanity checks.
 
 **Files:**
-- Modify: `engine/ops/crypto_env_governance.py`
+- Modify: `engine/infra/ops/crypto_env_governance.py`
 - Modify: `tests/test_crypto_env_governance.py`
 - Modify: `.env` (not staged because it contains secrets)
 - Modify: `docs/superpowers/plans/2026-06-16-system-cleanup.md`
@@ -1442,7 +1442,7 @@ RED verified 2026-06-17:
 
 - `python3 -m pytest tests/test_crypto_env_governance.py::test_env_governance_scans_crypto_env_usage_defaults tests/test_crypto_env_governance.py::test_env_surface_report_classifies_operator_system_and_review_candidates -q`
   failed before implementation because `build_env_surface_report` and `collect_crypto_env_usages_from_text` were not
-  exported by `engine.ops.crypto_env_governance`.
+  exported by `engine.infra.ops.crypto_env_governance`.
 
 - [x] **Step 2: Implement env usage scanner and report registry**
 
@@ -1468,7 +1468,7 @@ Implemented:
 
 - Included `_truthy_env(...)` in the scanner reader allowlist.
 - `CRYPTO_ORPHAN_AUTO_CLOSE` now reports as `review_required` with a real consumer in
-  `engine/review/orphan_closer.py`, not as consumer-missing removal.
+  `engine/learn/review/orphan_closer.py`, not as consumer-missing removal.
 
 - [x] **Step 4: Remove approved false LLM env overrides**
 
@@ -1491,7 +1491,7 @@ Verified 2026-06-17:
 
 - `python3 -m pytest tests/test_crypto_env_governance.py::test_env_governance_scans_crypto_env_usage_defaults tests/test_crypto_env_governance.py::test_env_surface_report_classifies_operator_system_and_review_candidates tests/test_crypto_env_governance.py::test_active_env_has_no_disallowed_crypto_toggles -q` passed.
 - `python3 -m pytest tests/test_crypto_env_governance.py tests/test_llm_executor_integration.py tests/test_llm_exit_sanity_integration.py tests/test_llm_async_check.py -q` passed.
-- `python3 -m py_compile engine/ops/crypto_env_governance.py tests/test_crypto_env_governance.py utils/llm_async_check.py engine/execution/position_monitor.py engine/execution/executor.py` passed.
+- `python3 -m py_compile engine/infra/ops/crypto_env_governance.py tests/test_crypto_env_governance.py utils/llm_async_check.py engine/execute/execution/position_monitor.py engine/execute/execution/executor.py` passed.
 - Active report check after `.env` edit:
   `CRYPTO_LLM_ENTRY_PC_ENABLED` and `CRYPTO_LLM_EXIT_SANITY_ENABLED` are absent from `.env`, bucket
   `system_default`, default state `true`; false-like crypto keys remaining are
@@ -1508,7 +1508,7 @@ Rollback:
 of the default trading system.
 
 **Files:**
-- Modify: `engine/execution/exit_profile.py`
+- Modify: `engine/execute/execution/exit_profile.py`
 - Modify: `tests/test_exit_profile.py`
 - Modify: `docs/superpowers/plans/2026-06-16-system-cleanup.md`
 
@@ -1538,7 +1538,7 @@ Preserved:
 Verified 2026-06-17:
 
 - `python3 -m pytest tests/test_exit_profile.py tests/test_extend_horizon_trade_style_enum.py -q` passed.
-- `python3 -m py_compile engine/execution/exit_profile.py tests/test_exit_profile.py` passed.
+- `python3 -m py_compile engine/execute/execution/exit_profile.py tests/test_exit_profile.py` passed.
 - Env surface report now classifies `CRYPTO_EXIT_PROFILE_ENABLED` as `system_default`, absent from `.env`,
   default state `true`, usage count 1.
 
@@ -1552,8 +1552,8 @@ Rollback:
 values into code defaults, remove the `.env` override lines, and keep explicit OFF only as temporary rollback.
 
 **Files:**
-- Modify: `engine/ops/crypto_env_governance.py`
-- Modify: `engine/ops/crypto_optional_engines.py`
+- Modify: `engine/infra/ops/crypto_env_governance.py`
+- Modify: `engine/infra/ops/crypto_optional_engines.py`
 - Modify: default-owning execution/risk/signal/AI modules
 - Modify: focused tests for the changed defaults
 - Modify: `.env`

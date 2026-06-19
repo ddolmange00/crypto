@@ -4,9 +4,9 @@
 - Normalize IMP-A2 Binance virtual LIMIT and exchange-native protective STOP/TP prices to Binance `PRICE_FILTER.tickSize` without adding any live/mainnet order path.
 
 2. Changed files:
-- `engine/execution/binance_virtual.py`
-- `engine/execution/binance_filters.py`
-- `engine/scanner/binance_live_client.py`
+- `engine/execute/execution/binance_virtual.py`
+- `engine/execute/execution/binance_filters.py`
+- `engine/observe/scanner/binance_live_client.py`
 - `tests/test_imp_a2_limit_and_native_protection.py`
 - `tests/test_binance_stale_meta.py`
 - `pipeline/results/session_20260525_1031_a2_tick_size_normalization.md`
@@ -22,15 +22,15 @@
   - SHORT SL: floor, so risk is not widened.
   - SHORT TP: ceil, so TP is not made more ambitious.
 - Successful native protective order placement now syncs local `position.stop_loss` / `position.take_profit_1` to the normalized exchange price and persists metadata.
-- Execution/Safety pass removed the mainnet default from `engine/execution/binance_filters.py` by switching its default base URL to `BINANCE_VIRTUAL_BASE_URL`.
+- Execution/Safety pass removed the mainnet default from `engine/execute/execution/binance_filters.py` by switching its default base URL to `BINANCE_VIRTUAL_BASE_URL`.
 
 4. Tests run and result:
-- `python3 -m py_compile engine/execution/binance_virtual.py engine/execution/binance_filters.py engine/scanner/binance_live_client.py tests/test_imp_a2_limit_and_native_protection.py tests/test_binance_stale_meta.py` — PASS
+- `python3 -m py_compile engine/execute/execution/binance_virtual.py engine/execute/execution/binance_filters.py engine/observe/scanner/binance_live_client.py tests/test_imp_a2_limit_and_native_protection.py tests/test_binance_stale_meta.py` — PASS
 - `python3 -m pytest tests/test_imp_a2_limit_and_native_protection.py tests/test_binance_stale_meta.py -q` — 36 PASS
 - `python3 -m pytest tests/test_imp_a2_limit_and_native_protection.py tests/test_binance_stale_meta.py tests/test_settings.py -q` — 58 PASS
 - `python3 -m pytest tests/test_command_smoke_2026_05_18.py tests/test_settings.py tests/test_executor_exit_integration.py tests/test_imp100_position_reconcile.py tests/test_imp_a2_limit_and_native_protection.py -q` — 80 PASS
-- `python3 scripts/safety_invariant_check.py --paths engine/execution/binance_virtual.py engine/execution/binance_filters.py tests/test_imp_a2_limit_and_native_protection.py` — PASS
-- `python3 scripts/safety_invariant_check.py --paths engine/execution/binance_virtual.py engine/execution/binance_filters.py engine/scanner/binance_live_client.py tests/test_imp_a2_limit_and_native_protection.py tests/test_binance_stale_meta.py` — WARNING only: existing public market-data URL in `engine/scanner/binance_live_client.py`; 0 errors.
+- `python3 scripts/safety_invariant_check.py --paths engine/execute/execution/binance_virtual.py engine/execute/execution/binance_filters.py tests/test_imp_a2_limit_and_native_protection.py` — PASS
+- `python3 scripts/safety_invariant_check.py --paths engine/execute/execution/binance_virtual.py engine/execute/execution/binance_filters.py engine/observe/scanner/binance_live_client.py tests/test_imp_a2_limit_and_native_protection.py tests/test_binance_stale_meta.py` — WARNING only: existing public market-data URL in `engine/observe/scanner/binance_live_client.py`; 0 errors.
 - `python3 -m pytest tests/ --ignore=tests/test_bot_multi_symbol_cycle.py -q` — exit 0; collected runnable test count under this filter: 1917.
 
 5. Checks before next task:

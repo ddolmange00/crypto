@@ -13,7 +13,7 @@
 
 ## 2. ② QUEUE_PULLBACK in-process 풀백 대기큐 구현 (커밋 60ff507)
 
-- `engine/execution/pullback_queue.py`: QUEUE_PULLBACK 신호를 JSON 영속 큐 기록 + watcher(evaluate_pass)가 현재 mark 로 판정. target=신호 geometry 기반(entry 에서 stop 방향 k×R 되돌림, 직관 하드코딩 금지).
+- `engine/execute/execution/pullback_queue.py`: QUEUE_PULLBACK 신호를 JSON 영속 큐 기록 + watcher(evaluate_pass)가 현재 mark 로 판정. target=신호 geometry 기반(entry 에서 stop 방향 k×R 되돌림, 직관 하드코딩 금지).
 - executor.py SEQ 블록: seq_mode==QUEUE_PULLBACK 시 enqueue(observe — 진입흐름 무변경, fail-soft).
 - bot.py: 스캔말미 `_maybe_pullback_queue_pass` watcher → journal `pullback_queue_observe`(fail-soft).
 - observe = journal-only, default OFF. 8 신규 테스트.

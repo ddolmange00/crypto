@@ -1,9 +1,9 @@
-"""precedence SSOT (engine/execution/position_state.py).
+"""precedence SSOT (engine/execute/execution/position_state.py).
 
 핀: RUNNER/EXHAUSTION/NEUTRAL 경계 — proof_r(0.5)·giveback_cap(0.5) · peak None · 비유한 안전.
 ats/tp_downward 의 RUNNER 정의(trend∧fav≥proof∧giveback≤cap)와 일치.
 """
-from engine.execution.position_state import (
+from engine.execute.execution.position_state import (
     EXHAUSTION,
     NEUTRAL,
     RUNNER,

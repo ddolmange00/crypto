@@ -19,9 +19,9 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from engine.signal.engine_profile import _PROFILES, _PROFILE_EXEMPT
+from engine.decide.signal.engine_profile import _PROFILES, _PROFILE_EXEMPT
 
-_SIGNAL_DIR = Path(__file__).resolve().parent.parent / "engine" / "signal"
+_SIGNAL_DIR = Path(__file__).resolve().parent.parent / "engine" / "decide" / "signal"
 _PAT = re.compile(r'engine_name\s*=\s*"([A-Za-z0-9_]+)"')
 
 
@@ -53,7 +53,7 @@ def test_exempt_entries_are_real_runtime_engines():
     stale = set(_PROFILE_EXEMPT) - runtime
     assert not stale, (
         f"_PROFILE_EXEMPT 에 runtime 에 없는 engine_name (오타/제거된 엔진?): {sorted(stale)}. "
-        f"실제 engine/signal/*.py 의 engine_name 과 대조하라."
+        f"실제 engine/decide/signal/*.py 의 engine_name 과 대조하라."
     )
 
 

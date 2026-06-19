@@ -78,7 +78,7 @@ zone_map/zone_scenario 는 대체로 observe. ⇒ 대시보드 S/R 과 *실제 �
 
 ---
 
-## 4. 엔진 스펙 — `engine/analysis/sr_levels.py` (NEW)
+## 4. 엔진 스펙 — `engine/observe/analysis/sr_levels.py` (NEW)
 
 기존 `_nearest_sr`(micro-pivot)·merged nearest(TF-blind) 둘을 대체할 **단일 TF-aware strength-graded S/R 생산자**.
 
@@ -181,7 +181,7 @@ SRLevelMap(by_tf: {tf: TFLevels})   # 전 TF
 ---
 
 ## 9. 산출물 (구현 시)
-- NEW `engine/analysis/sr_levels.py` (+ tests).
+- NEW `engine/observe/analysis/sr_levels.py` (+ tests).
 - engine_profile ctx emit (Stage A) / zone_scenario enforce (Stage C).
 - crypto_dashboard_state 패널 키 + V3 렌더.
 - `scripts/analyze_sr_quality.py` (Stage B).

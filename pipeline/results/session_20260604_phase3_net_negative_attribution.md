@@ -6,7 +6,7 @@
 
 ## 도구 / SSOT
 
-- `engine/review/position_reconstructor.reconstruct_positions(trades)` (net-R SSOT, `r_multiple`=gross, `r_multiple_net`=gross−fee; **funding 미포함**, slippage 는 fill가 반영분만).
+- `engine/learn/review/position_reconstructor.reconstruct_positions(trades)` (net-R SSOT, `r_multiple`=gross, `r_multiple_net`=gross−fee; **funding 미포함**, slippage 는 fill가 반영분만).
 - `scripts/cohort_performance_report.py --by style_basis` (cohort SSOT).
 - `scripts/paired_trade_status.py --json` (headline). 데이터 `data/trade_log.json` (374 rows, 161 clean closed).
 

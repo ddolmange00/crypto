@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from engine.analysis.ichimoku import (
+from engine.observe.analysis.ichimoku import (
     KIJUN_PERIOD,
     SENKOU_B_PERIOD,
     SHIFT,

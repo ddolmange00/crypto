@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 import bot
-from engine.execution import reverse_exit as rx
-from engine.execution.base import Position, PositionSide
+from engine.execute.execution import reverse_exit as rx
+from engine.execute.execution.base import Position, PositionSide
 
 
 # ── env toggles ──────────────────────────────────────────────────────

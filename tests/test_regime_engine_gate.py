@@ -5,8 +5,8 @@ import math
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from engine.scanner.market_data import Candle
-from engine.signal.regime_engine_gate import (
+from engine.observe.scanner.market_data import Candle
+from engine.decide.signal.regime_engine_gate import (
     _classify, evaluate_regime_fit, regime_engine_gate_mode,
 )
 

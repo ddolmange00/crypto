@@ -5,14 +5,14 @@ from datetime import datetime, timezone
 
 import pytest
 
-from engine.execution.base import Position, PositionSide
-from engine.execution.persona_classifier import (
+from engine.execute.execution.base import Position, PositionSide
+from engine.execute.execution.persona_classifier import (
     PERSONA_COUNTER_SCALP,
     PERSONA_SCALP_BURST,
     PERSONA_SCALP_REVERT,
     PERSONA_SWING_TREND,
 )
-from engine.execution.pyramiding_engine import AddonDecision, evaluate_addon
+from engine.execute.execution.pyramiding_engine import AddonDecision, evaluate_addon
 
 
 def _pos(*, symbol="BTCUSDT", side=PositionSide.LONG, entry=100.0, qty=1.0, initial_qty=1.0,

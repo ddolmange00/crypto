@@ -7,11 +7,11 @@
 - `pipeline/improvements/PHASE_STATUS.md`
 - `pipeline/improvements/PHASE_GATE_CHECKLISTS.md`
 - `pipeline/improvements/REGISTRY.md`
-- `engine/signal/alt_gate.py`
-- `engine/signal/alt_specific/alt_score.py`
-- `engine/signal/tier_classifier.py`
-- `engine/policy/tier_policy_resolver.py`
-- `engine/execution/executor.py`
+- `engine/decide/signal/alt_gate.py`
+- `engine/decide/signal/alt_specific/alt_score.py`
+- `engine/decide/signal/tier_classifier.py`
+- `engine/infra/policy/tier_policy_resolver.py`
+- `engine/execute/execution/executor.py`
 - `bot.py`
 - `tests/test_phase_2d_small_alt_hard_gate.py`
 - `tests/test_alt_gate.py`
@@ -19,7 +19,7 @@
 - `tests/test_tier_policy_resolver.py`
 
 3. Changed files:
-- `engine/signal/alt_gate.py`
+- `engine/decide/signal/alt_gate.py`
 - `tests/test_phase_2d_small_alt_hard_gate.py`
 - `tests/test_alt_gate.py`
 - `tests/test_imp056_058.py`
@@ -41,9 +41,9 @@
 - Documentation Curator pass updated `PHASE_STATUS.md` and `REGISTRY.md` from saved evidence: Phase 2-D is now `DONE`, and Phase 2-E promotion workflow is the next Phase 2 task.
 
 5. Tests run and result:
-- `python3 -m py_compile engine/signal/alt_gate.py tests/test_phase_2d_small_alt_hard_gate.py tests/test_alt_gate.py tests/test_imp056_058.py` — PASS
+- `python3 -m py_compile engine/decide/signal/alt_gate.py tests/test_phase_2d_small_alt_hard_gate.py tests/test_alt_gate.py tests/test_imp056_058.py` — PASS
 - `python3 -m pytest tests/test_phase_2d_small_alt_hard_gate.py tests/test_alt_gate.py tests/test_imp056_058.py tests/test_tier_policy_resolver.py -q` — 69 PASS
-- `python3 scripts/safety_invariant_check.py --paths engine/signal/alt_gate.py tests/test_phase_2d_small_alt_hard_gate.py tests/test_alt_gate.py tests/test_imp056_058.py` — PASS
+- `python3 scripts/safety_invariant_check.py --paths engine/decide/signal/alt_gate.py tests/test_phase_2d_small_alt_hard_gate.py tests/test_alt_gate.py tests/test_imp056_058.py` — PASS
 - `python3 -m pytest tests/test_command_smoke_2026_05_18.py tests/test_threshold_advisor.py tests/test_shadow_runner.py tests/test_shadow_policy_lab.py tests/test_backtest_queue.py -q` — 48 PASS
 - `python3 -m pytest tests/ --ignore=tests/test_bot_multi_symbol_cycle.py -q` — exit 0; collected runnable test count under this filter: 1921.
 - `python3 scripts/prompt_drift_audit.py` — PASS

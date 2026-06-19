@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
-from engine.signal.regime_preset_selector import RegimePresetSelector, get_regime_adjusted_preset
+from engine.decide.signal.regime_preset_selector import RegimePresetSelector, get_regime_adjusted_preset
 
 
 # ── 헬퍼 ─────────────────────────────────────────────────────────────────────
@@ -175,7 +175,7 @@ class TestModuleLevelFunction:
         """모듈 싱글톤 함수도 동일하게 동작."""
         monkeypatch.setenv("CRYPTO_REGIME_SWITCHING_ENABLED", "1")
         monkeypatch.setenv("CRYPTO_REGIME_OFF_PRESET", "CORE")
-        from engine.signal import regime_preset_selector as rps
+        from engine.decide.signal import regime_preset_selector as rps
         rps._selector.reset_cache()
         with patch("engine.macro_bias.compute_macro_bias",
                    return_value=_mock_macro("OFF")):

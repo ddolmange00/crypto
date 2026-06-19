@@ -21,13 +21,13 @@ Binance 선물 testnet은 주문 수량에 **stepSize**(LOT_SIZE 필터)와
 ### Step 1: 파일 읽기
 
 반드시 전체 읽기:
-- `engine/scanner/binance_live_client.py` — 현재 API 호출 방식 파악
-- `engine/execution/binance_virtual.py` — 주문 생성 흐름 파악
-- `engine/execution/executor.py` — 수량 계산 위치 파악
+- `engine/observe/scanner/binance_live_client.py` — 현재 API 호출 방식 파악
+- `engine/execute/execution/binance_virtual.py` — 주문 생성 흐름 파악
+- `engine/execute/execution/executor.py` — 수량 계산 위치 파악
 
 ### Step 2: BinanceLiveClient에 exchange_info 메서드 추가
 
-`engine/scanner/binance_live_client.py`에 추가:
+`engine/observe/scanner/binance_live_client.py`에 추가:
 
 ```python
 def get_symbol_filters(self, symbol: str) -> dict:
@@ -62,7 +62,7 @@ def get_symbol_filters(self, symbol: str) -> dict:
 
 ### Step 3: 수량 보정 유틸 함수 추가
 
-`engine/execution/binance_virtual.py` 또는 별도 유틸에 추가:
+`engine/execute/execution/binance_virtual.py` 또는 별도 유틸에 추가:
 
 ```python
 import math
@@ -131,8 +131,8 @@ GET https://fapi.binance.com/fapi/v1/exchangeInfo
 ## 완료 조건
 
 1. `python3 -m pytest tests/ -q` → 전체 PASS (신규 회귀 0건)
-2. `python3 -c "from engine.scanner.binance_live_client import BinanceLiveClient; print('OK')"` → OK
-3. `python3 -c "from engine.execution.binance_virtual import BinanceFuturesVirtualBroker; print('OK')"` → OK
+2. `python3 -c "from engine.observe.scanner.binance_live_client import BinanceLiveClient; print('OK')"` → OK
+3. `python3 -c "from engine.execute.execution.binance_virtual import BinanceFuturesVirtualBroker; print('OK')"` → OK
 
 ---
 

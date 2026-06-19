@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import types
 
-from engine.signal import engine_profile as ep
+from engine.decide.signal import engine_profile as ep
 
 
 def _candles(n, close=100.0, vol=10.0):
@@ -63,7 +63,7 @@ def test_capitulation_label_failsoft_short_candles(monkeypatch):
 
 def test_capitulation_label_failsoft_on_exception(monkeypatch):
     # detect 가 예외를 던져도 키는 present + False (qa 감사: None 모호성 제거).
-    import engine.execution.support_resistance_gate as srg
+    import engine.execute.execution.support_resistance_gate as srg
 
     def _boom(snapshot):
         raise RuntimeError("boom")

@@ -10,24 +10,24 @@
 - `pipeline/improvements/README.md`
 - `pipeline/results/session_20260525_1127_phase_2e_small_alt_promotion.md`
 - `pipeline/results/session_20260525_1042_phase_2d_small_alt_hard_gate.md`
-- `engine/signal/alt_gate.py`
+- `engine/decide/signal/alt_gate.py`
 - `tests/test_phase_2d_small_alt_hard_gate.py`
 - `tests/test_alt_gate.py`
-- `engine/review/small_alt_promotion.py`
+- `engine/learn/review/small_alt_promotion.py`
 - `tests/test_small_alt_promotion.py`
-- `engine/review/backtest_queue.py`
+- `engine/learn/review/backtest_queue.py`
 - `tests/test_backtest_queue.py`
-- `engine/review/policy_experiment_queue.py`
+- `engine/learn/review/policy_experiment_queue.py`
 - `tests/test_policy_experiment_queue.py`
-- `engine/policy/shadow_policy_lab.py`
+- `engine/infra/policy/shadow_policy_lab.py`
 - `tests/test_shadow_policy_lab.py`
-- `engine/review/shadow_runner.py`
+- `engine/learn/review/shadow_runner.py`
 - `tests/test_shadow_runner.py`
-- `engine/execution/executor.py`
+- `engine/execute/execution/executor.py`
 - `bot.py`
 
 3. Changed files:
-- `engine/signal/alt_gate.py`
+- `engine/decide/signal/alt_gate.py`
 - `tests/test_phase_2d_small_alt_hard_gate.py`
 - `pipeline/improvements/PHASE_STATUS.md`
 - `pipeline/improvements/PHASE_FILE_INDEX.md`
@@ -36,7 +36,7 @@
 
 4. Implementation summary:
 - Researcher pass confirmed the current active board now has Phase 2 marked `DONE`, Phase 3 active, and Phase 3-A as the next task.
-- Phase 2-E audit confirmed the dedicated small-alt promotion workflow exists in `engine/review/small_alt_promotion.py` and records `shadow_winner`, `backtest_queued`, `reviewed_candidate`, and `manual_approval` ledger stages.
+- Phase 2-E audit confirmed the dedicated small-alt promotion workflow exists in `engine/learn/review/small_alt_promotion.py` and records `shadow_winner`, `backtest_queued`, `reviewed_candidate`, and `manual_approval` ledger stages.
 - Phase 2-E audit confirmed promotion records are review-only: `live_policy_change=False`, `policy_relaxation_applied=False`, and `execution_boundary=offline_review_only`.
 - `/policy_enqueue` now routes through `queue_shadow_winner_experiments()` and reports that execution policy is unchanged.
 - Phase 2-D audit confirmed the small-alt hard gate covers RVOL, quote volume, spread stability, orderflow alignment, liquidation risk, and tier-policy approval.
@@ -45,10 +45,10 @@
 - Documentation Curator pass found and corrected stale `PHASE_FILE_INDEX.md` and `pipeline/improvements/README.md` wording that still described Phase 2 as active and Phase 2-D as next work.
 
 5. Tests run:
-- `python3 -m py_compile engine/signal/alt_gate.py tests/test_phase_2d_small_alt_hard_gate.py engine/review/small_alt_promotion.py tests/test_small_alt_promotion.py` — PASS
+- `python3 -m py_compile engine/decide/signal/alt_gate.py tests/test_phase_2d_small_alt_hard_gate.py engine/learn/review/small_alt_promotion.py tests/test_small_alt_promotion.py` — PASS
 - `python3 -m pytest tests/test_phase_2d_small_alt_hard_gate.py tests/test_alt_gate.py tests/test_imp056_058.py tests/test_tier_policy_resolver.py tests/test_imp062_liquidation_estimate.py -q` — PASS, reached `[100%]`; one non-failing `urllib3` LibreSSL warning from the local Python environment.
 - `python3 -m pytest tests/test_shadow_runner.py tests/test_shadow_policy_lab.py tests/test_backtest_queue.py tests/test_policy_experiment_queue.py tests/test_small_alt_promotion.py -q` — 35 PASS
-- `python3 scripts/safety_invariant_check.py --paths engine/signal/alt_gate.py tests/test_phase_2d_small_alt_hard_gate.py engine/review/small_alt_promotion.py tests/test_small_alt_promotion.py pipeline/improvements/PHASE_STATUS.md pipeline/improvements/PHASE_FILE_INDEX.md pipeline/improvements/README.md pipeline/results/session_20260525_1139_phase_2_audit_hardening.md` — PASS
+- `python3 scripts/safety_invariant_check.py --paths engine/decide/signal/alt_gate.py tests/test_phase_2d_small_alt_hard_gate.py engine/learn/review/small_alt_promotion.py tests/test_small_alt_promotion.py pipeline/improvements/PHASE_STATUS.md pipeline/improvements/PHASE_FILE_INDEX.md pipeline/improvements/README.md pipeline/results/session_20260525_1139_phase_2_audit_hardening.md` — PASS
 - `python3 scripts/prompt_drift_audit.py` — PASS after Phase-status documentation sync.
 - `python3 scripts/session_bootstrap.py --json` — PASS; active phase resolves to Phase 3 and immediate next task to Phase 3-A.
 - `python3 scripts/phase_gate_checklist.py --phase 2-E` — checklist reviewed against inspected implementation.
@@ -68,7 +68,7 @@
 - The Phase 2-E workflow remains ledger-only and cannot apply policy relaxation.
 
 8. Checks before next task:
-- Phase 3-A should begin from `bot.py`, `engine/ai_native/orchestrator.py`, `engine/ai_native/event_collector.py`, `engine/ai_native/schemas.py`, and related `tests/test_imp208_*` / `tests/test_imp203_*` files.
+- Phase 3-A should begin from `bot.py`, `engine/learn/ai_native/orchestrator.py`, `engine/learn/ai_native/event_collector.py`, `engine/learn/ai_native/schemas.py`, and related `tests/test_imp208_*` / `tests/test_imp203_*` files.
 - Verify missing or stale same/opposite signal scores fall back safely before marking Phase 3-A complete.
 
 9. Phase impact:

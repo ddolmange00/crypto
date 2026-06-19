@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
-from engine.scanner.binance_live_client import BinanceLiveClient
+from engine.observe.scanner.binance_live_client import BinanceLiveClient
 
 _TOP_LSR_ROW = [{"symbol": "BTCUSDT", "longAccount": "0.5323",
                  "longShortRatio": "1.1383", "shortAccount": "0.4677",

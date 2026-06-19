@@ -23,7 +23,7 @@
 | 코드 규모 | bot.py 2345 L · main.py 324 L · backtest.py 277 L · config/settings.py 426 L |
 | Git | **미설정** (git repo 아님 — `.git` 없음) |
 | Trading mode SSOT | `config/trading_modes.py` 5 profile + `.env` 단일 `CRYPTO_TRADING_MODE=...` |
-| Preset SSOT | `config/settings.py:active_preset` + `engine/backtest/engine_presets.py:PRESETS` |
+| Preset SSOT | `config/settings.py:active_preset` + `engine/infra/backtest/engine_presets.py:PRESETS` |
 | Universe SSOT | `config/universe.py:DEFAULT_UNIVERSE/EXTENDED_UNIVERSE` |
 
 ---
@@ -34,7 +34,7 @@
 
 1. **실거래 차단** — `config/settings.py:ALLOWED_MODES = ("paper", "binance_virtual")`. `BINANCE_VIRTUAL_BASE_URL = "https://demo-fapi.binance.com"` 만 허용. `validate()` 에서 강제.
 2. **레버리지 cap** — `settings.max_leverage <= 10`. `validate()` 가 ConfigurationError 발생.
-3. **킬스위치 우회 금지** — `engine/risk/kill_switch.py` `should_block_entry()` / `should_block_exit()` 모든 발주 경로에서 체크. Disk persist (`data/kill_switch.json`) + freq-kill deque (`data/cache/freq_kill_deque.json`).
+3. **킬스위치 우회 금지** — `engine/risk/risk/kill_switch.py` `should_block_entry()` / `should_block_exit()` 모든 발주 경로에서 체크. Disk persist (`data/kill_switch.json`) + freq-kill deque (`data/cache/freq_kill_deque.json`).
 4. **추정 금지 / fallback 자동 삽입 금지** — `try/except` 로 silent fail 금지. 실패는 `logger.warning` + reasons 명시.
 
 ---
@@ -46,22 +46,22 @@
    │
    ▼ python3 bot.py
 [ main() : bot.py L1960 ]
-   ├── singleton_guard (engine/state/singleton_guard.py) — /tmp/cryptobot.lock O_EXCL
+   ├── singleton_guard (engine/infra/state/singleton_guard.py) — /tmp/cryptobot.lock O_EXCL
    ├── load_dotenv (.env override=True) — IMP-040
    ├── load_settings(BINANCE_VIRTUAL_MODE) [config/settings.py L310]
    │     └── config.trading_modes.apply_mode() — CRYPTO_TRADING_MODE → env 주입
-   ├── BinanceFuturesVirtualBroker [engine/execution/binance_virtual.py L226]
+   ├── BinanceFuturesVirtualBroker [engine/execute/execution/binance_virtual.py L226]
    │     ├── BinanceFuturesClient (REST: positionRisk / order / account)
    │     ├── BinanceLiveClient (공개 API: candles / mark / funding / OI)
    │     ├── _reconcile_with_exchange()  ← IMP-100 (positionRisk SSOT 복원)
    │     ├── _reconcile_cash_balance_with_exchange()  ← testnet wallet
    │     └── _load_positions_metadata_from_disk()  ← SL/TP/signal_engine 보조
-   ├── RiskEngine [engine/risk/risk_engine.py L33] + KillSwitch
-   ├── Executor [engine/execution/executor.py L60]
+   ├── RiskEngine [engine/risk/risk/risk_engine.py L33] + KillSwitch
+   ├── Executor [engine/execute/execution/executor.py L60]
    │     └── trade_logger 주입 (IMP-064a: entry 시 log)
-   ├── PositionMonitor [engine/execution/position_monitor.py L103]
+   ├── PositionMonitor [engine/execute/execution/position_monitor.py L103]
    │     └── trade_logger 주입 (exit 시 log)
-   ├── TelegramCommandBot [engine/notify/telegram_bot.py] + 14 handler register
+   ├── TelegramCommandBot [engine/infra/notify/telegram_bot.py] + 14 handler register
    ├── 5 daemon threads:
    │     ├── scan_loop (L1538)           ─ SCAN_INTERVAL_SECONDS
    │     ├── heartbeat (L1484)           ─ CRYPTO_HEARTBEAT_HOUR (0=비활성)
@@ -232,7 +232,7 @@ CRYPTO_PROJECT/
 
 ## 4. 핵심 데이터 구조 (frozen dataclass 정확한 필드)
 
-### 4-1. `Candle` (`engine/scanner/market_data.py:32`)
+### 4-1. `Candle` (`engine/observe/scanner/market_data.py:32`)
 ```python
 @dataclass(frozen=True)
 class Candle:
@@ -241,7 +241,7 @@ class Candle:
     volume: float
 ```
 
-### 4-2. `MarketSnapshot` (`engine/scanner/market_data.py:42`)
+### 4-2. `MarketSnapshot` (`engine/observe/scanner/market_data.py:42`)
 ```python
 @dataclass(frozen=True)
 class MarketSnapshot:
@@ -272,7 +272,7 @@ class MarketSnapshot:
     regime:                   str              = "neutral"  # IMP-075 — "on"/"neutral"/"off"
 ```
 
-### 4-3. `TradeSignal` (`engine/signal/trend_pullback.py:42`) — **모든 엔진 공통 SSOT**
+### 4-3. `TradeSignal` (`engine/decide/signal/trend_pullback.py:42`) — **모든 엔진 공통 SSOT**
 ```python
 @dataclass(frozen=True)
 class TradeSignal:
@@ -296,7 +296,7 @@ class TradeSignal:
     grade: str              = ""         # A+/A/B/C — executor 주입
 ```
 
-### 4-4. `OrderRequest` (`engine/execution/base.py:39`)
+### 4-4. `OrderRequest` (`engine/execute/execution/base.py:39`)
 ```python
 @dataclass(frozen=True)
 class OrderRequest:
@@ -316,7 +316,7 @@ class OrderRequest:
     regime: str        = "neutral"
 ```
 
-### 4-5. `Position` (`engine/execution/base.py:94`) — **mutable**
+### 4-5. `Position` (`engine/execute/execution/base.py:94`) — **mutable**
 ```python
 @dataclass   # NOT frozen — in-place 갱신
 class Position:
@@ -341,7 +341,7 @@ class Position:
     signal_engine: str = ""              # IMP-064a — OrderRequest에서 복사
 ```
 
-### 4-6. `RiskContext` (`engine/risk/risk_engine.py:15`)
+### 4-6. `RiskContext` (`engine/risk/risk/risk_engine.py:15`)
 ```python
 @dataclass(frozen=True)
 class RiskContext:
@@ -352,7 +352,7 @@ class RiskContext:
     consecutive_losses: int    = 0
 ```
 
-### 4-7. `MultiTFConfluence` (`engine/signal/multi_tf_confluence.py:65`)
+### 4-7. `MultiTFConfluence` (`engine/decide/signal/multi_tf_confluence.py:65`)
 ```python
 @dataclass(frozen=True)
 class MultiTFConfluence:
@@ -365,7 +365,7 @@ class MultiTFConfluence:
     contributing_signals: Tuple[TradeSignal, ...]
 ```
 
-### 4-8. `SignalHealth` + `EntryModeDecision` (`engine/signal/seq_quality.py:71, 85`)
+### 4-8. `SignalHealth` + `EntryModeDecision` (`engine/decide/signal/seq_quality.py:71, 85`)
 ```python
 @dataclass(frozen=True)
 class SignalHealth:
@@ -387,7 +387,7 @@ class EntryModeDecision:
     reason: str
 ```
 
-### 4-9. `KellySizeResult` (`engine/risk/kelly_sizing.py:97`)
+### 4-9. `KellySizeResult` (`engine/risk/risk/kelly_sizing.py:97`)
 ```python
 @dataclass(frozen=True)
 class KellySizeResult:
@@ -401,7 +401,7 @@ class KellySizeResult:
     used_fallback: bool
 ```
 
-### 4-10. AI Native 데이터 구조 (`engine/ai_native/schemas.py`)
+### 4-10. AI Native 데이터 구조 (`engine/learn/ai_native/schemas.py`)
 - `MarketContext` — scenario_analyzer 출력 (10분 TTL)
 - `TFState` — multi-TF state (multi_timeframe.analyze_timeframe + ADX + vol_z)
 - `MicroSnapshot` — microstructure dict + funding_rate
@@ -412,7 +412,7 @@ class KellySizeResult:
 
 ---
 
-## 5. Executor combined_mult 체인 (`engine/execution/executor.py:74~382`)
+## 5. Executor combined_mult 체인 (`engine/execute/execution/executor.py:74~382`)
 
 `execute_signal()` 호출 순서 (모두 직접 코드 확인):
 
@@ -439,7 +439,7 @@ class KellySizeResult:
 
 ---
 
-## 6. RiskEngine.evaluate_order 검증 항목 (`engine/risk/risk_engine.py:66~229`)
+## 6. RiskEngine.evaluate_order 검증 항목 (`engine/risk/risk/risk_engine.py:66~229`)
 
 직접 코드 검증한 게이트 (라인 번호 표시):
 
@@ -685,7 +685,7 @@ FRED_API_KEY / NEWS_API_KEY / CRYPTOPANIC_API_KEY / NITTER_BASE_URL
 | **IMP-090-B** | 💡 대기 | SHORT_CHAMPION 백테스트 검증 `backtest.py --preset SHORT_CHAMPION --years 1` PF≥1.2 통과 시 preset_per_symbol 적용 |
 | **IMP-081-B** | 💡 대기 | adaptive_grade bot.py 진입 게이트 — trade_log grade 필드 매핑 + `is_grade_allowed` |
 | **IMP-098-B** | 💡 대기 | shadow_runner bot.py hook — 신규 preset 평가 → log_shadow_signal. A/B 검증 인프라 |
-| **IMP-085-B** | 💡 대기 | tier risk multiplier executor 곱셈 — engine/execution/executor.py 사이징 단계. 기존 symbol_risk_multiplier 와 곱셈 호환 |
+| **IMP-085-B** | 💡 대기 | tier risk multiplier executor 곱셈 — engine/execute/execution/executor.py 사이징 단계. 기존 symbol_risk_multiplier 와 곱셈 호환 |
 | **IMP-082-B** | 💡 대기 | entry_block soft penalty 실 적용 — bot.py signal score 산출 후 차감 |
 | **IMP-095-B + IMP-096-B** | 💡 대기 | nightly_backtest.py subprocess 실행 — backtest.py 호출 + 결과 parse → mark_status |
 | **IMP-207-B** | 💡 대기 | /shadow + /queue 텔레그램 명령어 |
@@ -716,17 +716,17 @@ REGISTRY.md L387~410 직접 인용. 모두 default OFF + 단위테스트 PASS, *
 | ID | 인프라 파일 | 미연결 hook 위치 |
 |---|---|---|
 | IMP-016 | `scripts/sl_grid_search.py` | signal engine SL 산출 시 CRYPTO_SL_MULT_OVERRIDE env 적용 |
-| IMP-024 | `engine/analysis/hurst.py` (R/S analysis) | regime_preset_selector + alt_gate에 classify_hurst 통합 |
-| IMP-030 | `engine/risk/signal_cooldown.py` | bot.py 진입 직전 is_blocked + 체결 후 record_entry |
-| IMP-081 | `engine/signal/adaptive_grade.py` | trade_log grade 필드 매핑 + bot.py 진입 게이트 |
+| IMP-024 | `engine/observe/analysis/hurst.py` (R/S analysis) | regime_preset_selector + alt_gate에 classify_hurst 통합 |
+| IMP-030 | `engine/risk/risk/signal_cooldown.py` | bot.py 진입 직전 is_blocked + 체결 후 record_entry |
+| IMP-081 | `engine/decide/signal/adaptive_grade.py` | trade_log grade 필드 매핑 + bot.py 진입 게이트 |
 | IMP-082 | Settings.entry_block_mode (soft/hard) | signal score 산출 위치에서 penalty 차감 |
 | IMP-083 | universe_builder.py contrarian mode | FundingContrarianSignalEngine 발화 + score +bonus |
 | IMP-085 | `tier_classifier.tier_risk_multiplier` | executor 또는 risk_engine risk_pct × tier_multiplier |
 | IMP-090 | `engine_presets.py:SHORT_CHAMPION` preset | 백테스트 검증 → preset_per_symbol 적용 |
 | IMP-092 | `DominancePhase.short_bonus_for()` | confluence.py 또는 alt_gate.py SHORT side score hook |
-| IMP-095 | `engine/review/backtest_queue.py` (enqueue) | threshold_advisor + llm_trade_reviewer 출력 자동 enqueue |
+| IMP-095 | `engine/learn/review/backtest_queue.py` (enqueue) | threshold_advisor + llm_trade_reviewer 출력 자동 enqueue |
 | IMP-096 | `scripts/nightly_backtest.py` stub | subprocess backtest.py + 결과 parse + mark_status |
-| IMP-098 | `engine/review/shadow_runner.py` | bot.py 신호 처리 시 신규 preset 평가 → log_shadow_signal |
+| IMP-098 | `engine/learn/review/shadow_runner.py` | bot.py 신호 처리 시 신규 preset 평가 → log_shadow_signal |
 | IMP-099 | regime_preset_selector 4-regime stub | event_calendar 연결 + `_is_event_window` 실 구현 |
 | IMP-094 | dashboard.html | persona heatmap + 오늘의 개선 후보 3건 카드 |
 
@@ -794,7 +794,7 @@ REGISTRY.md L387~410 직접 인용. 모두 default OFF + 단위테스트 PASS, *
 7. **Singleton lock** — `/tmp/cryptobot.lock` O_EXCL. 이상 종료 시 stale 자동 정리. SIGTERM/atexit 시에만 해제.
 8. **IMP-101 페르소나 4종** — SWING_TREND / COUNTER_SCALP / SCALP_REVERT / SCALP_BURST. 컴포넌트는 `persona_classifier.py`. ADX(15m) + EMA50(1h) 정렬 + tier 보정. **env는 안전 bound only** — 페르소나 로직 자체는 env override 없음.
 9. **TRIPLE_CROWN preset은 BTC 전용** — IMP-015 검증 결과 ETH/SOL/XRP는 별도 챔피언. SOL_CROWN/ETH_CROWN 모두 walk-forward 통과.
-10. **kill switch 우회 금지** — `engine/risk/kill_switch.py:should_block_entry/exit` 는 disk + freq deque 모두 확인. reduce_only 청산은 ENTRY_ONLY 모드에서 통과. ALL_BLOCK에서는 청산도 차단 (수동 개입).
+10. **kill switch 우회 금지** — `engine/risk/risk/kill_switch.py:should_block_entry/exit` 는 disk + freq deque 모두 확인. reduce_only 청산은 ENTRY_ONLY 모드에서 통과. ALL_BLOCK에서는 청산도 차단 (수동 개입).
 11. **CRYPTO_AINC_DRY_RUN=1** — broker 발주 X / journal만. paper shadow 운영용. **production 실행 전 반드시 확인**.
 12. **threshold_auto_apply.py** — 보존 모듈. 자동 적용 보류 결정 (주인님 결정 — Claude 종합 → 주인님 승인 → 수동 적용 흐름).
 
@@ -816,7 +816,7 @@ python3 backtest.py --list-presets
 python3 backtest.py --list-cache
 ```
 
-PRESETS: `engine/backtest/engine_presets.py:PRESETS` dict. 알려진 키:
+PRESETS: `engine/infra/backtest/engine_presets.py:PRESETS` dict. 알려진 키:
 TRIPLE_CROWN (BTC, PF 2.00), ETH_CROWN (Elliott+WyckoffSpring), SOL_CROWN (TrendPullback+WyckoffSpring), CORE, BOOSTER_SET, SCALP_MTF, DAY_MTF, ALL_MTF, SHORT_CHAMPION (1단계, **검증 미실행**).
 
 기타 명령:
@@ -916,7 +916,7 @@ CLAUDE.md §0-B 검증 미흡 금지: **현재 회귀 0건, 1674 PASS 직접 실
 - **CRYPTO_BINANCE_WS_ENABLED** — `bot.py:L2296` 부근 `ws_kline_consumer thread` 활성 조건. 직접 read 필요.
 - **`scripts/`의 운영용 vs 개발용 분류** — 45 .py. 직접 책임이 명확한 것: `crypto_ledger_audit.py` (운영), `walk_forward.py`, `sl_grid_search.py`, `nightly_backtest.py`. 나머지 `bot_ctl.sh`, `cryptobot_healthcheck.py`, `team_comm.py` 등은 운영 도구.
 - **`alt_specific/`의 알트 전용 시그널 엔진** — 4 파일 (직접 read 미실행). 알트 전용 발화 패턴 파악 시 필요.
-- **`engine/analysis/market_bias/` 하위 패키지** — daily_bias_report 외 내부 구조 미확인.
+- **`engine/observe/analysis/market_bias/` 하위 패키지** — daily_bias_report 외 내부 구조 미확인.
 - **IMP-016 / IMP-017 / IMP-018 / IMP-019 백테스트 결과 적용 위치** — 보류 상태 (Phase 9).
 
 ---

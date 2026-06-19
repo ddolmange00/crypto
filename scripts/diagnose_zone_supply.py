@@ -26,8 +26,8 @@ _CORE = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT",
 
 def _reason(snapshot, side: str, style: str) -> str:
     """build_zone_scenario 게이트 시퀀스 재현 → 첫 실패 게이트(OK = 시나리오 생성 가능)."""
-    from engine.execution.trade_style_policy import get_style_spec, normalize_style
-    from engine.analysis.sr_levels import build_sr_map, select_style_sr
+    from engine.execute.execution.trade_style_policy import get_style_spec, normalize_style
+    from engine.observe.analysis.sr_levels import build_sr_map, select_style_sr
     side_l = side.lower()
     _style = normalize_style(style)
     if _style is None:
@@ -61,7 +61,7 @@ def _reason(snapshot, side: str, style: str) -> str:
         structural_sl = float(target.hi) + 0.25 * float(srmap.by_tf.get(target.tf).atr if srmap.by_tf.get(target.tf) else 0)
     # RR (compute_rr SSOT) — born_pct 통과분의 room/rr 만 근사(deeper-zone SL 정밀치는 build_zone_scenario)
     try:
-        from engine.analysis.entry_quality_score import compute_rr, grade_from_rr
+        from engine.observe.analysis.entry_quality_score import compute_rr, grade_from_rr
         rr = compute_rr(enter1, structural_sl, tp, side_l)
         if rr is None or grade_from_rr(rr) == "poor":
             return "rr_poor"
@@ -75,7 +75,7 @@ def main(argv=None):
     ap.add_argument("--symbols", default=",".join(_CORE))
     args = ap.parse_args(argv)
     syms = [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
-    from engine.scanner.market_data import LiveMarketDataClient
+    from engine.observe.scanner.market_data import LiveMarketDataClient
     cli = LiveMarketDataClient()
     dist = Counter()
     rows = []

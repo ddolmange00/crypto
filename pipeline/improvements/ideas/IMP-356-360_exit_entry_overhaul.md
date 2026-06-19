@@ -24,10 +24,10 @@
 
 ### 핵심 진단 (Codex + Claude 실코드 검증 완료)
 
-1. **저변동 진입을 막지 않음** — `engine/analysis/volatility.py:49-52`: percentile<25 → `zone="quiet"`, sltp_mult=0.85, **`block=False`**. `engine/analysis/confluence.py:126-127`: quiet → **`score += 3`**. 즉 저변동을 막기는커녕 점수 가산 + SL/TP 거리만 압축. **fee-drag 근본 = 진입 단계.** ✅ 실코드 확인.
+1. **저변동 진입을 막지 않음** — `engine/observe/analysis/volatility.py:49-52`: percentile<25 → `zone="quiet"`, sltp_mult=0.85, **`block=False`**. `engine/observe/analysis/confluence.py:126-127`: quiet → **`score += 3`**. 즉 저변동을 막기는커녕 점수 가산 + SL/TP 거리만 압축. **fee-drag 근본 = 진입 단계.** ✅ 실코드 확인.
 2. **큰 손절 회피 장치가 "이익 난 후"에만 작동** — BE(1.0R)/pre-TP trail(0.5R)/Chandelier(TP1)는 MFE가 트리거에 닿아야 발화. MFE 0.33R이면 전부 대기 → 원래(먼) SL 또는 TIME_STOP까지 노출.
 3. **익절 확보 계층(pre-TP)이 trend 전제** — 0.5R/1.0R 트리거는 추세장엔 맞지만 quiet/range엔 너무 늦음. "MFE 도달 후 되돌림 시 익절"(giveback capture) 부재.
-4. **관측 데이터 갭** — `engine/review/trade_logger.py:260` `if symbol not in MAJOR_ALT_QUALITY_SYMBOLS: return` → **BTC는 volatility_zone 미기록**. time-bucketed favorable_r 궤적(언제 +R 닿고 얼마 되돌렸나)도 없음. ✅ 실코드 확인.
+4. **관측 데이터 갭** — `engine/learn/review/trade_logger.py:260` `if symbol not in MAJOR_ALT_QUALITY_SYMBOLS: return` → **BTC는 volatility_zone 미기록**. time-bucketed favorable_r 궤적(언제 +R 닿고 얼마 되돌렸나)도 없음. ✅ 실코드 확인.
 
 > 결론: "진입 자체가 문제일 가능성이 가장 크다"(Codex). 청산만 손봐선 부족하고, **진입 게이트 + swing 리스크 단계화 + giveback 익절 + 저품질 조기컷**의 4갈래 + 선행 관측 인프라.
 
@@ -48,7 +48,7 @@
 ### IMP-357 — Low-vol Entry Sufficiency Gate (★1순위 enforce 후보)
 - **목적**: "이 구간이 거래비용 대비 충분히 움직일 것인가"를 진입 전단에서 직접 판정 → 저변동 fee-drag 차단.
 - **플래그**: `CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_ENABLED` + `..._MODE=observe|enforce`.
-- **삽입 위치**: `engine/execution/executor.py` — structural_stop/stop_floor 산정 **이후**, fee_edge_gate **이전** (최종 SL/TP geometry 반영된 뒤). *(구현 착수 시 정밀 라인 재확인 — Codex 추정 ~558-586.)*
+- **삽입 위치**: `engine/execute/execution/executor.py` — structural_stop/stop_floor 산정 **이후**, fee_edge_gate **이전** (최종 SL/TP geometry 반영된 뒤). *(구현 착수 시 정밀 라인 재확인 — Codex 추정 ~558-586.)*
 - **구조(지금 가능)**: snapshot volatility_zone + engine + style + regime + entry-SL risk + TP1_R + cost를 입력으로 `pass / block / size_down / observe_only` 결정 함수 골격.
 - **임계(데이터)**: cell별 expected MFE_R(P50/P25) vs roundtrip cost-R 비교 기준, quiet/range action 매핑 → IMP-356 분포로 채움. 측정 전엔 observe.
 - **회귀 위험**: 과도 block → 표본 감소·엔진 학습 저해. observe 선행 필수.
@@ -168,7 +168,7 @@ regime = 학습 regime(trend/range) + volatility quiet overlay. 셀=현재 코�
 - **post-exit drift fetch 25h 캡 결함 수정** — `scripts/analyze_early_exit.py` `_postexit_drift` 가
   `get_candles(limit=1500)`(최근 25h)만 받아 25h 이전 청산 **158/175건(90%) join=0** 누락이던 것을,
   청산별 `[ts, ts+120min]` historical 1m kline 윈도우 fetch 로 교정. **join 17→175(전건)**.
-  - 신규 `engine/scanner/binance_live_client.get_klines_range(sym, interval, start_time, end_time, limit)`
+  - 신규 `engine/observe/scanner/binance_live_client.get_klines_range(sym, interval, start_time, end_time, limit)`
     — startTime/endTime(epoch ms) 기반. **None=네트워크/HTTP 실패, []=빈 range** 구분(조용한 skip 제거).
   - `_compute_drift`(pure fn) 분리 + fetch_stats 버킷 명시 출력(fetch_failed/empty_range/no_post_window/
     incomplete_recent/incomplete_horizon_drops/skipped_parse).
@@ -176,7 +176,7 @@ regime = 학습 regime(trend/range) + volatility quiet overlay. 셀=현재 코�
     accepted S1(최근 청산 partial-window 편향) → **now 게이팅으로 미경과 horizon 제외**(해소).
     S2(1m 경계 해상도)·S3(drift=gross·fee미차감) → docstring/출력 공시 후 defer.
   - 신규 단위 테스트 4 + 전체 회귀 exit0.
-- **대시보드 표본 누적 추적** — `engine/ops/crypto_dashboard_state.py` REVIEW_TRIGGERS(IMP-372)에
+- **대시보드 표본 누적 추적** — `engine/infra/ops/crypto_dashboard_state.py` REVIEW_TRIGGERS(IMP-372)에
   `postexit_drift_enforce` 트리거 추가(metric=`exit_reason_closed`, TIME_STOP n≥30).
   `_exit_reason_counts`(네트워크 불필요, hot path 안전) 배선. **현재 TIME_STOP=55 → ready=True(100%)**.
   → 대시보드 '검토 대기열'에서 enforce 결정 타이밍을 표본 누적으로 자동 알림.

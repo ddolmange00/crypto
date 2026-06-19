@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """엔진×조건 net-R eligibility 맵 빌더 (P1, §Part 2 / §5 P1).
 
-``engine/analysis/engine_eligibility.build_eligibility_map`` 에 net-R SSOT rows 를 먹여
+``engine/observe/analysis/engine_eligibility.build_eligibility_map`` 에 net-R SSOT rows 를 먹여
 ``data/eligibility_map.json`` (per-engine 글로벌 net-R + +EV 포켓 + sink + verdict) 을 생성한다.
 런타임 observe(``engine_profile._build_decision_context``)와 cohort 분석기(``analyze_eligibility_cohort.py``)
 가 이 맵을 로드한다.
@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine.analysis.engine_eligibility import (  # noqa: E402
+from engine.observe.analysis.engine_eligibility import (  # noqa: E402
     build_eligibility_map,
     feature_buckets_from_context,
 )

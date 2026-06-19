@@ -18,12 +18,12 @@ Check 대표님's observation that current entry TP/SL distances are too short, 
 - `config/settings.py`
 - `config/trading_modes.py`
 - `config/profiles/tier_thresholds.yaml`
-- `engine/execution/executor.py`
-- `engine/execution/persona_classifier.py`
-- `engine/signal/trend_pullback.py`
-- `engine/signal/multi_tf/scalp_1m_signal.py`
-- `engine/signal/multi_tf/scalp_3m_signal.py`
-- `engine/analysis/volatility.py`
+- `engine/execute/execution/executor.py`
+- `engine/execute/execution/persona_classifier.py`
+- `engine/decide/signal/trend_pullback.py`
+- `engine/decide/signal/multi_tf/scalp_1m_signal.py`
+- `engine/decide/signal/multi_tf/scalp_3m_signal.py`
+- `engine/observe/analysis/volatility.py`
 - `tests/test_imp087_persona_router.py`
 - `tests/test_b1_b2_b3_runtime_registration.py`
 - `tests/test_imp101_position_adoption.py`
@@ -32,7 +32,7 @@ Check 대표님's observation that current entry TP/SL distances are too short, 
 
 3. Files changed:
 - `bot.py`
-- `engine/execution/persona_classifier.py`
+- `engine/execute/execution/persona_classifier.py`
 - `tests/test_imp087_persona_router.py`
 - `tests/test_b1_b2_b3_runtime_registration.py`
 - `pipeline/results/session_20260526_0120_entry_tp_sl_diagnosis.md`
@@ -47,11 +47,11 @@ Check 대표님's observation that current entry TP/SL distances are too short, 
 - Kept `position_adopter` behavior unchanged by leaving bare `derive_levels()` default behavior as before unless `min_tp1_r` is explicitly passed.
 
 5. Tests run and exact results:
-- `python3 -m py_compile bot.py engine/execution/persona_classifier.py tests/test_imp087_persona_router.py tests/test_b1_b2_b3_runtime_registration.py` - PASS.
+- `python3 -m py_compile bot.py engine/execute/execution/persona_classifier.py tests/test_imp087_persona_router.py tests/test_b1_b2_b3_runtime_registration.py` - PASS.
 - `python3 -m pytest tests/test_imp087_persona_router.py tests/test_b1_b2_b3_runtime_registration.py -q` - PASS, 20 tests passed.
 - Initial broader run `python3 -m pytest tests/test_imp101_position_adoption.py tests/test_imp088_pyramiding.py tests/test_executor.py -q` - FAIL, 1 failure because the first implementation also changed adoption TP1 behavior.
 - After scoping the min-TP1-R guard to `apply_persona_to_signal()`: `python3 -m pytest tests/test_imp087_persona_router.py tests/test_b1_b2_b3_runtime_registration.py tests/test_imp101_position_adoption.py tests/test_imp088_pyramiding.py tests/test_executor.py -q` - PASS, 61 tests passed.
-- `python3 scripts/safety_invariant_check.py --paths bot.py engine/execution/persona_classifier.py tests/test_imp087_persona_router.py tests/test_b1_b2_b3_runtime_registration.py` - PASS.
+- `python3 scripts/safety_invariant_check.py --paths bot.py engine/execute/execution/persona_classifier.py tests/test_imp087_persona_router.py tests/test_b1_b2_b3_runtime_registration.py` - PASS.
 - `python3 scripts/crypto_ledger_audit.py --json` - PASS, `open_positions=0`, `position_state_records=0`, `broker_position_records=0`, and zero orphan/stale/duplicate/mode/size issues.
 - `python3 scripts/ai_native_shadow_readiness.py --json` - PASS as read-only diagnostic; readiness remains false because there is no open position and evidence floors are not met.
 - `python3 scripts/llm_tp_sl_outcome_analytics.py --json` - PASS as read-only diagnostic; `management_actions_analyzed=23`, `closed_matches=20`, `unmatched_actions=3`, no issues.

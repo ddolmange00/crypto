@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from engine.execution import support_resistance_gate as gate
-from engine.analysis.key_levels import KeyLevel, KeyLevelsReport
+from engine.execute.execution import support_resistance_gate as gate
+from engine.observe.analysis.key_levels import KeyLevel, KeyLevelsReport
 
 
 def _report(levels):

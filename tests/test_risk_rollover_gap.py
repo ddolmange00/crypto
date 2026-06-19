@@ -6,10 +6,10 @@ record 미호출 → 리셋 안 됨 = 재시작 전까지 데드락). 수정: �
 evaluate_order)도 _maybe_rollover_locked() 로 lazy 리셋. today_kst 를 patch 해 날짜 경계를 모사."""
 from __future__ import annotations
 
-import engine.risk.risk_engine as risk_mod
+import engine.risk.risk.risk_engine as risk_mod
 from config.settings import Settings
-from engine.execution.base import OrderRequest, OrderSide
-from engine.risk.risk_engine import RiskContext, RiskEngine
+from engine.execute.execution.base import OrderRequest, OrderSide
+from engine.risk.risk.risk_engine import RiskContext, RiskEngine
 
 
 def _entry_req():

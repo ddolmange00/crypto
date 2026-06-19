@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-from engine.scanner.binance_live_client import (
+from engine.observe.scanner.binance_live_client import (
     BinanceLiveClient,
     compute_staleness_meta,
 )

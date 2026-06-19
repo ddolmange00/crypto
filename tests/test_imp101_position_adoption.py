@@ -11,8 +11,8 @@ from typing import Tuple
 
 import pytest
 
-from engine.execution.base import Position, PositionSide
-from engine.execution.position_adopter import (
+from engine.execute.execution.base import Position, PositionSide
+from engine.execute.execution.position_adopter import (
     PERSONA_COUNTER_SCALP,
     PERSONA_SCALP_BURST,
     PERSONA_SCALP_REVERT,

@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from engine.scanner.market_data import LiveMarketDataClient, MarketSnapshot
+from engine.observe.scanner.market_data import LiveMarketDataClient, MarketSnapshot
 
 
 @pytest.fixture

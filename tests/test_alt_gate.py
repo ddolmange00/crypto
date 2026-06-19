@@ -7,8 +7,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from engine.scanner.market_data import Candle, MarketSnapshot
-from engine.signal.alt_gate import (
+from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from engine.decide.signal.alt_gate import (
     AltGateResult,
     _classify_tier,
     _compute_rvol,
@@ -18,7 +18,7 @@ from engine.signal.alt_gate import (
     _get_btc_direction_from_snapshot,
     evaluate_alt_gate,
 )
-from engine.signal.trend_pullback import TradeSignal
+from engine.decide.signal.trend_pullback import TradeSignal
 
 _NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
 _BASE = 65_000.0
@@ -174,7 +174,7 @@ class TestHelpers:
         prev_close = candles[-2].close
         new_close = prev_close * 1.005  # +0.5%
         last = candles[-1]
-        from engine.scanner.market_data import Candle as _C
+        from engine.observe.scanner.market_data import Candle as _C
         candles[-1] = _C(last.timestamp, last.open, last.high, last.low, new_close, last.volume)
         snap = MarketSnapshot(
             symbol="BTCUSDT",
@@ -219,7 +219,7 @@ class TestEvaluateAltGate:
         btc_candles = _make_candles(base=_BASE)
         prev_close = btc_candles[-2].close
         new_close = prev_close * 1.005
-        from engine.scanner.market_data import Candle as _C
+        from engine.observe.scanner.market_data import Candle as _C
         last = btc_candles[-1]
         btc_candles[-1] = _C(last.timestamp, last.open, last.high, last.low, new_close, last.volume)
         btc_snap = MarketSnapshot(
@@ -242,7 +242,7 @@ class TestEvaluateAltGate:
         btc_candles = _make_candles(base=_BASE)
         prev_close = btc_candles[-2].close
         new_close = prev_close * 0.995  # -0.5%
-        from engine.scanner.market_data import Candle as _C
+        from engine.observe.scanner.market_data import Candle as _C
         last = btc_candles[-1]
         btc_candles[-1] = _C(last.timestamp, last.open, last.high, last.low, new_close, last.volume)
         btc_snap = MarketSnapshot(
@@ -268,7 +268,7 @@ class TestEvaluateAltGate:
         btc_candles = _make_candles(base=_BASE)
         prev_close = btc_candles[-2].close
         new_close = prev_close * 0.995
-        from engine.scanner.market_data import Candle as _C
+        from engine.observe.scanner.market_data import Candle as _C
         last = btc_candles[-1]
         btc_candles[-1] = _C(last.timestamp, last.open, last.high, last.low, new_close, last.volume)
         btc_snap = MarketSnapshot(

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
-from engine.scanner.binance_live_client import BinanceLiveClient
+from engine.observe.scanner.binance_live_client import BinanceLiveClient
 
 # _parse_kline 이 요구하는 최소 row: [openTime, open, high, low, close, volume]
 _FAKE_KLINE_ROWS = [[0, "1.0", "2.0", "0.5", "1.5", "100.0"]]
@@ -77,7 +77,7 @@ def test_ttl_on_read_eviction_preserved():
     """기존 TTL-on-read 동작 보존: 만료된 엔트리는 read 시 evict 되고 None 반환."""
     client = BinanceLiveClient(cache_ttl_seconds=60, cache_max_entries=256)
 
-    with patch("engine.scanner.binance_live_client.time.monotonic") as mono:
+    with patch("engine.observe.scanner.binance_live_client.time.monotonic") as mono:
         mono.return_value = 1000.0
         client._set_cache("premium:BTCUSDT", 123.4)
         assert client._get_cache("premium:BTCUSDT") == 123.4

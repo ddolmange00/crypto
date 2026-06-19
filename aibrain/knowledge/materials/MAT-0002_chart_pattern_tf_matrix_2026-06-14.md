@@ -3,7 +3,7 @@ material: MAT-0002
 title: 차트패턴 × 타임프레임 최적성 매트릭스 (Phase 3-1 조사)
 source_type: research
 origin: self
-target_modules: [engine/signal]
+target_modules: [engine/decide/signal]
 target_systems: []
 classification: idea-source
 derived_ideas: []

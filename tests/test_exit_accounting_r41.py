@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from engine.execution.exit_accounting import log_position_exit, broker_mode
+from engine.execute.execution.exit_accounting import log_position_exit, broker_mode
 
 
 class _FakeLogger:
@@ -80,8 +80,8 @@ def test_broker_mode_default():
 
 # ── ⭐ 핵심: leak 봉합 데이터 증명 (opener + helper close → CLOSED 재구성) ─────
 def test_r41_helper_close_reconstructs_as_closed(tmp_path):
-    from engine.review.trade_logger import TradeLogger
-    from engine.review.position_reconstructor import build_learning_positions
+    from engine.learn.review.trade_logger import TradeLogger
+    from engine.learn.review.position_reconstructor import build_learning_positions
 
     tl = TradeLogger(log_path=tmp_path / "trade_log.json")
     # opener (LONG 진입) — mode 일치 필수(pair_id 매칭)
@@ -112,10 +112,10 @@ def test_r41_helper_close_reconstructs_as_closed(tmp_path):
 from dataclasses import dataclass as _dc
 from datetime import datetime as _dt, timezone as _tz
 
-from engine.execution.base import (
+from engine.execute.execution.base import (
     OrderFill, OrderRequest, OrderResult, OrderStatus, PositionSide,
 )
-from engine.risk.risk_engine import RiskDecision
+from engine.risk.risk.risk_engine import RiskDecision
 
 
 @_dc
@@ -155,7 +155,7 @@ class _RiskOK:
 
 
 def _ae(tmp_path, monkeypatch, tl):
-    from engine.ai_native.action_executor import ActionExecutor
+    from engine.learn.ai_native.action_executor import ActionExecutor
     monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "j.jsonl"))
     monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
     return ActionExecutor(_FillBroker(), kill_switch_check=lambda a: False,
@@ -163,7 +163,7 @@ def _ae(tmp_path, monkeypatch, tl):
 
 
 def _resp(action, params=None):
-    from engine.ai_native.schemas import LLMReviewResponse
+    from engine.learn.ai_native.schemas import LLMReviewResponse
     return LLMReviewResponse(
         action=action, confidence=0.8, reasoning="t", params=params or {},
         next_review_in_min=10, risk_flags=[], llm_model="m", llm_latency_ms=1.0, fallback=False,
@@ -181,7 +181,7 @@ def _trades(tmp_path):
 
 
 def test_ae_full_exit_logs_close(tmp_path, monkeypatch):
-    from engine.review.trade_logger import TradeLogger
+    from engine.learn.review.trade_logger import TradeLogger
     tl = TradeLogger(log_path=tmp_path / "trade_log.json")
     pos = _open_and_positions(tmp_path, tl)
     ex = _ae(tmp_path, monkeypatch, tl)
@@ -195,7 +195,7 @@ def test_ae_full_exit_logs_close(tmp_path, monkeypatch):
 
 def test_ae_partial_exit_full_ratio_is_full_close(tmp_path, monkeypatch):
     """Codex S1: exit_ratio=1.0 PARTIAL_EXIT → full_close 로 기록(opener 매칭)."""
-    from engine.review.trade_logger import TradeLogger
+    from engine.learn.review.trade_logger import TradeLogger
     tl = TradeLogger(log_path=tmp_path / "trade_log.json")
     pos = _open_and_positions(tmp_path, tl)
     ex = _ae(tmp_path, monkeypatch, tl)
@@ -223,8 +223,8 @@ class _PartialFillBroker:
 
 def test_ae_full_ratio_but_broker_partial_fill_stays_open(tmp_path, monkeypatch):
     """Codex residual S1: intent_full 이어도 broker 부분체결이면 partial_close → opener 보존."""
-    from engine.ai_native.action_executor import ActionExecutor
-    from engine.review.trade_logger import TradeLogger
+    from engine.learn.ai_native.action_executor import ActionExecutor
+    from engine.learn.review.trade_logger import TradeLogger
     tl = TradeLogger(log_path=tmp_path / "trade_log.json")
     pos = _open_and_positions(tmp_path, tl)
     monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "j.jsonl"))
@@ -240,7 +240,7 @@ def test_ae_full_ratio_but_broker_partial_fill_stays_open(tmp_path, monkeypatch)
 
 
 def test_ae_partial_exit_half_ratio_stays_open(tmp_path, monkeypatch):
-    from engine.review.trade_logger import TradeLogger
+    from engine.learn.review.trade_logger import TradeLogger
     tl = TradeLogger(log_path=tmp_path / "trade_log.json")
     pos = _open_and_positions(tmp_path, tl)
     ex = _ae(tmp_path, monkeypatch, tl)

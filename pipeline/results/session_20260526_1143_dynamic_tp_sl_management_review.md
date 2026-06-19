@@ -41,10 +41,10 @@
 | 항목 | 확인 내용 | 증거 |
 |---|---|---|
 | Runtime boundary | Phase 3 ACTIVE, `binance_virtual`, live/mainnet blocked | `pipeline/improvements/PHASE_STATUS.md` |
-| LLM action authority 구조 | `bot.py` -> `AINativeOrchestrator.evaluate_position()` -> `dual_review()` -> `ActionExecutor.execute()` -> risk-gated broker order | `bot.py:2478-2531`, `engine/ai_native/orchestrator.py:262-272`, `engine/ai_native/action_executor.py:464-473` |
-| 거래소 수수료 산식 | `binance_virtual` fill fee는 `quantity * price * fee_rate`, leverage를 다시 곱하지 않음 | `engine/execution/binance_virtual.py:1093-1122` |
-| entry SL/TP floor | 신규 진입 전 deterministic floor가 fee/slippage notional cost에서 SL/TP 최소거리 산출 | `engine/execution/entry_distance_floor.py:62-88`, `99-207` |
-| 일부 안전 clamp | LLM reviewer는 `new_sl` 후퇴, SL 거리 cap, TP 거리 cap, addon/exit/hedge ratio clamp를 수행 | `engine/ai_native/llm_reviewer.py:100-232` |
+| LLM action authority 구조 | `bot.py` -> `AINativeOrchestrator.evaluate_position()` -> `dual_review()` -> `ActionExecutor.execute()` -> risk-gated broker order | `bot.py:2478-2531`, `engine/learn/ai_native/orchestrator.py:262-272`, `engine/learn/ai_native/action_executor.py:464-473` |
+| 거래소 수수료 산식 | `binance_virtual` fill fee는 `quantity * price * fee_rate`, leverage를 다시 곱하지 않음 | `engine/execute/execution/binance_virtual.py:1093-1122` |
+| entry SL/TP floor | 신규 진입 전 deterministic floor가 fee/slippage notional cost에서 SL/TP 최소거리 산출 | `engine/execute/execution/entry_distance_floor.py:62-88`, `99-207` |
+| 일부 안전 clamp | LLM reviewer는 `new_sl` 후퇴, SL 거리 cap, TP 거리 cap, addon/exit/hedge ratio clamp를 수행 | `engine/learn/ai_native/llm_reviewer.py:100-232` |
 
 ### 🚨 P0 - 오류/위험
 
@@ -55,8 +55,8 @@
 코드 증거:
 
 - `PositionMonitor.check_and_act(mark_prices, atr_by_symbol=None)`는 ATR을 선택 인자로 받는다.
-- BTC fast SL은 `atr_by_symbol`에서 ATR을 가져오며 ATR이 없으면 `missing_atr_or_mark`로 no-op이다. 증거: `engine/execution/position_monitor.py:294-332`, `engine/execution/btc_fast_sl.py:84-127`.
-- Chandelier도 `position.tp1_hit and atr_by_symbol is not None`일 때만 동작한다. 증거: `engine/execution/position_monitor.py:520-538`.
+- BTC fast SL은 `atr_by_symbol`에서 ATR을 가져오며 ATR이 없으면 `missing_atr_or_mark`로 no-op이다. 증거: `engine/execute/execution/position_monitor.py:294-332`, `engine/execute/execution/btc_fast_sl.py:84-127`.
+- Chandelier도 `position.tp1_hit and atr_by_symbol is not None`일 때만 동작한다. 증거: `engine/execute/execution/position_monitor.py:520-538`.
 - 실제 `bot.py` 호출은 `monitor.check_and_act(mark_prices)`뿐이다. 증거: `bot.py:2470`.
 - `main.py` 단회 실행 경로도 `monitor.check_and_act(mark_prices)`뿐이다. 증거: `main.py:240-260`.
 
@@ -82,10 +82,10 @@ Phase:
 
 코드 증거:
 
-- `binance_virtual`은 `OrderStatus.PARTIALLY_FILLED`도 executedQty 기준으로 fill을 만들고 `_apply_local_position_update()`를 호출한다. 증거: `engine/execution/binance_virtual.py:662-689`.
-- `PositionMonitor._close_partial()`은 `filled/new`만 성공으로 본다. 증거: `engine/execution/position_monitor.py:578-609`.
-- `PositionMonitor._close_full()`도 `filled/new`만 성공으로 본다. 증거: `engine/execution/position_monitor.py:543-573`.
-- `ActionExecutor._call_broker()`도 `filled`만 성공으로 본다. 증거: `engine/ai_native/action_executor.py:478-492`.
+- `binance_virtual`은 `OrderStatus.PARTIALLY_FILLED`도 executedQty 기준으로 fill을 만들고 `_apply_local_position_update()`를 호출한다. 증거: `engine/execute/execution/binance_virtual.py:662-689`.
+- `PositionMonitor._close_partial()`은 `filled/new`만 성공으로 본다. 증거: `engine/execute/execution/position_monitor.py:578-609`.
+- `PositionMonitor._close_full()`도 `filled/new`만 성공으로 본다. 증거: `engine/execute/execution/position_monitor.py:543-573`.
+- `ActionExecutor._call_broker()`도 `filled`만 성공으로 본다. 증거: `engine/learn/ai_native/action_executor.py:478-492`.
 
 영향:
 
@@ -111,9 +111,9 @@ Phase:
 
 코드 증거:
 
-- LONG: `new_sl = entry - current_risk * 1.5`. 기존 SL보다 아래로 이동한다. 증거: `engine/execution/style_manager.py:48-58`.
-- SHORT: `new_sl = entry + current_risk * 1.5`. 기존 SL보다 위로 이동한다. 증거: `engine/execution/style_manager.py:70-80`.
-- 이후 `position.stop_loss = new_sl`로 그대로 반영한다. 증거: `engine/execution/style_manager.py:92-100`.
+- LONG: `new_sl = entry - current_risk * 1.5`. 기존 SL보다 아래로 이동한다. 증거: `engine/execute/execution/style_manager.py:48-58`.
+- SHORT: `new_sl = entry + current_risk * 1.5`. 기존 SL보다 위로 이동한다. 증거: `engine/execute/execution/style_manager.py:70-80`.
+- 이후 `position.stop_loss = new_sl`로 그대로 반영한다. 증거: `engine/execute/execution/style_manager.py:92-100`.
 - 테스트도 이 후퇴를 기대값으로 고정한다. 증거: `tests/test_style_manager.py:115-156`.
 
 영향:
@@ -138,9 +138,9 @@ Phase:
 
 코드 증거:
 
-- `pyramiding_engine.evaluate_addon()`은 `CRYPTO_ADDON_ENABLED` default OFF와 same-side signal re-fire를 요구한다. 증거: `engine/execution/pyramiding_engine.py:132-241`.
-- 반면 `PositionMonitor`는 매 loop에서 `style_mgr.check_pyramid(position, mark)`를 호출한다. 증거: `engine/execution/position_monitor.py:478-519`.
-- `StyleManager.check_pyramid()`는 swing, max legs, TP1 미도달, profit pct만 확인한다. 증거: `engine/execution/style_manager.py:102-133`.
+- `pyramiding_engine.evaluate_addon()`은 `CRYPTO_ADDON_ENABLED` default OFF와 same-side signal re-fire를 요구한다. 증거: `engine/execute/execution/pyramiding_engine.py:132-241`.
+- 반면 `PositionMonitor`는 매 loop에서 `style_mgr.check_pyramid(position, mark)`를 호출한다. 증거: `engine/execute/execution/position_monitor.py:478-519`.
+- `StyleManager.check_pyramid()`는 swing, max legs, TP1 미도달, profit pct만 확인한다. 증거: `engine/execute/execution/style_manager.py:102-133`.
 - `Settings` 기본값은 `swing_pyramid_max_legs=2`, `swing_pyramid_profit_pct=1.0`, leg ratios 0.50/0.30이다. 증거: `config/settings.py:139-147`.
 - 테스트도 swing 포지션 +1.2%에서 자동 추매를 기대한다. 증거: `tests/test_position_monitor.py:355-382`.
 
@@ -166,10 +166,10 @@ Phase:
 
 코드 증거:
 
-- BE-R은 `position.stop_loss = position.entry_price`. 증거: `engine/execution/breakeven_r.py:85-94`.
-- TP1 후 monitor도 `position.stop_loss = position.entry_price`. 증거: `engine/execution/position_monitor.py:398-435`.
-- standalone partial exit도 `position.stop_loss = position.entry_price`. 증거: `engine/execution/partial_exit.py:136-141`.
-- backtest simulator도 TP1 후 `pos.stop_loss = pos.entry_price`. 증거: `engine/backtest/simulator.py:353-377`.
+- BE-R은 `position.stop_loss = position.entry_price`. 증거: `engine/execute/execution/breakeven_r.py:85-94`.
+- TP1 후 monitor도 `position.stop_loss = position.entry_price`. 증거: `engine/execute/execution/position_monitor.py:398-435`.
+- standalone partial exit도 `position.stop_loss = position.entry_price`. 증거: `engine/execute/execution/partial_exit.py:136-141`.
+- backtest simulator도 TP1 후 `pos.stop_loss = pos.entry_price`. 증거: `engine/infra/backtest/simulator.py:353-377`.
 
 외부 기준:
 
@@ -192,10 +192,10 @@ Phase:
 
 코드 증거:
 
-- `trade_logger._compute_pnl_pct()`는 fee를 빼지만 entry notional 기준이다. margin/ROE가 아니다. 증거: `engine/review/trade_logger.py:275-294`.
-- `trade_logger._compute_r_multiple()`는 fee/slippage/leverage 없는 gross price-distance R이다. 증거: `engine/review/trade_logger.py:411-442`.
-- backtest `pnl_r`는 fee를 뺀 net R이다. 증거: `engine/backtest/simulator.py:316-350`.
-- shadow `would_pnl_pct`는 단순 가격 이동률이다. 증거: `engine/review/shadow_runner.py:240`, `engine/review/shadow_runner.py:311`.
+- `trade_logger._compute_pnl_pct()`는 fee를 빼지만 entry notional 기준이다. margin/ROE가 아니다. 증거: `engine/learn/review/trade_logger.py:275-294`.
+- `trade_logger._compute_r_multiple()`는 fee/slippage/leverage 없는 gross price-distance R이다. 증거: `engine/learn/review/trade_logger.py:411-442`.
+- backtest `pnl_r`는 fee를 뺀 net R이다. 증거: `engine/infra/backtest/simulator.py:316-350`.
+- shadow `would_pnl_pct`는 단순 가격 이동률이다. 증거: `engine/learn/review/shadow_runner.py:240`, `engine/learn/review/shadow_runner.py:311`.
 
 현재 analytics 확인:
 
@@ -222,10 +222,10 @@ Phase:
 
 코드 증거:
 
-- reviewer sanitize는 존재한다. 증거: `engine/ai_native/llm_reviewer.py:100-232`.
-- 그러나 `ActionExecutor`는 `TIGHTEN_SL`에서 `float(new_sl)`를 그대로 `position.stop_loss`에 대입한다. 증거: `engine/ai_native/action_executor.py:308-318`.
-- `EXTEND_HORIZON`은 `new_tp2`를 그대로 반영한다. 증거: `engine/ai_native/action_executor.py:328-336`.
-- `DOWNGRADE_HORIZON`은 `new_tp1`을 그대로 반영한다. 증거: `engine/ai_native/action_executor.py:338-346`.
+- reviewer sanitize는 존재한다. 증거: `engine/learn/ai_native/llm_reviewer.py:100-232`.
+- 그러나 `ActionExecutor`는 `TIGHTEN_SL`에서 `float(new_sl)`를 그대로 `position.stop_loss`에 대입한다. 증거: `engine/learn/ai_native/action_executor.py:308-318`.
+- `EXTEND_HORIZON`은 `new_tp2`를 그대로 반영한다. 증거: `engine/learn/ai_native/action_executor.py:328-336`.
+- `DOWNGRADE_HORIZON`은 `new_tp1`을 그대로 반영한다. 증거: `engine/learn/ai_native/action_executor.py:338-346`.
 
 영향:
 
@@ -246,9 +246,9 @@ Phase:
 
 확인 결과:
 
-- `ActionExecutor`는 `position.trail_atr_mult` 속성만 세팅한다. 증거: `engine/ai_native/action_executor.py:320-326`.
+- `ActionExecutor`는 `position.trail_atr_mult` 속성만 세팅한다. 증거: `engine/learn/ai_native/action_executor.py:320-326`.
 - inspected scope에서 이 속성을 읽어 Chandelier/BTC fast SL/monitor ratchet에 반영하는 runtime consumer는 찾지 못했다.
-- `engine/risk/tp_policy.py`에는 policy field로 `trail_atr_mult`가 있지만, LLM action result의 dynamic attr 소비 경로는 확인되지 않았다.
+- `engine/risk/risk/tp_policy.py`에는 policy field로 `trail_atr_mult`가 있지만, LLM action result의 dynamic attr 소비 경로는 확인되지 않았다.
 
 개선:
 
@@ -260,9 +260,9 @@ Phase:
 
 코드 증거:
 
-- scan add-on 경로는 `TradeLogger.merge_addon_entry()`를 호출해 weighted avg와 fee를 반영한다. 증거: `bot.py:1979-1992`, `engine/review/trade_logger.py:769-852`.
-- `PositionMonitor._pyramid_add()`는 order submit만 하고 inspected scope에서 trade_logger merge 호출이 보이지 않았다. 증거: `engine/execution/position_monitor.py:647-683`.
-- `ActionExecutor.ADD_PARTIAL` journal broker meta는 fill price/qty만 저장하고 fee/slippage는 저장하지 않는다. 증거: `engine/ai_native/action_executor.py:488-492`.
+- scan add-on 경로는 `TradeLogger.merge_addon_entry()`를 호출해 weighted avg와 fee를 반영한다. 증거: `bot.py:1979-1992`, `engine/learn/review/trade_logger.py:769-852`.
+- `PositionMonitor._pyramid_add()`는 order submit만 하고 inspected scope에서 trade_logger merge 호출이 보이지 않았다. 증거: `engine/execute/execution/position_monitor.py:647-683`.
+- `ActionExecutor.ADD_PARTIAL` journal broker meta는 fill price/qty만 저장하고 fee/slippage는 저장하지 않는다. 증거: `engine/learn/ai_native/action_executor.py:488-492`.
 
 개선:
 
@@ -369,11 +369,11 @@ Phase:
 다음 패치 전 확인 순서:
 
 1. `bot.py`, `main.py`: `PositionMonitor.check_and_act()`에 ATR 전달 경로 추가.
-2. `engine/execution/position_monitor.py`: `PARTIALLY_FILLED` success semantics, TP1 partial state, static pyramiding gate.
-3. `engine/execution/style_manager.py`: promotion no-retreat clamp.
-4. `engine/execution/breakeven_r.py`, `engine/execution/partial_exit.py`, `engine/backtest/simulator.py`: fee/slippage-aware BE 통일.
-5. `engine/ai_native/action_executor.py`: final SL/TP validator, trail action wiring/advisory 처리, add-on fee/slippage journal.
-6. `engine/review/trade_logger.py`, analytics scripts: gross/net/margin return schema 추가.
+2. `engine/execute/execution/position_monitor.py`: `PARTIALLY_FILLED` success semantics, TP1 partial state, static pyramiding gate.
+3. `engine/execute/execution/style_manager.py`: promotion no-retreat clamp.
+4. `engine/execute/execution/breakeven_r.py`, `engine/execute/execution/partial_exit.py`, `engine/infra/backtest/simulator.py`: fee/slippage-aware BE 통일.
+5. `engine/learn/ai_native/action_executor.py`: final SL/TP validator, trail action wiring/advisory 처리, add-on fee/slippage journal.
+6. `engine/learn/review/trade_logger.py`, analytics scripts: gross/net/margin return schema 추가.
 7. Run targeted tests plus safety invariant:
    - `python3 -m pytest tests/test_position_monitor.py tests/test_style_manager.py tests/test_imp061_breakeven_r.py tests/test_imp203_action_executor.py`
    - `python3 -m pytest tests/test_executor_exit_integration.py tests/test_chandelier_stop.py tests/test_btc_fast_sl.py`

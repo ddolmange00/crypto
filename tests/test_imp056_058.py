@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from engine.signal.alt_specific.alt_relative_strength import (
+from engine.decide.signal.alt_specific.alt_relative_strength import (
     AltBtcRsResult,
     compute_alt_btc_rs,
 )
@@ -156,7 +156,7 @@ class TestSmallAltVolGate:
         monkeypatch.setenv("CRYPTO_SMALL_ALT_VOL_GATE_ENABLED", "1")
         monkeypatch.setenv("CRYPTO_SMALL_ALT_VOL_MIN_RVOL", "3.0")
         monkeypatch.setenv("CRYPTO_SMALL_ALT_SHORT_GUARD_ENABLED", "0")
-        from engine.signal.alt_gate import evaluate_alt_gate
+        from engine.decide.signal.alt_gate import evaluate_alt_gate
         snap = self._make_snapshot(rvol=1.5)
         result = evaluate_alt_gate(self._make_signal(), snap, self._make_btc_snapshot())
         assert result.passed is False
@@ -167,7 +167,7 @@ class TestSmallAltVolGate:
         monkeypatch.setenv("CRYPTO_SMALL_ALT_VOL_GATE_ENABLED", "1")
         monkeypatch.setenv("CRYPTO_SMALL_ALT_VOL_MIN_RVOL", "3.0")
         monkeypatch.setenv("CRYPTO_SMALL_ALT_SHORT_GUARD_ENABLED", "0")
-        from engine.signal.alt_gate import evaluate_alt_gate
+        from engine.decide.signal.alt_gate import evaluate_alt_gate
         snap = self._make_snapshot(rvol=4.0)
         result = evaluate_alt_gate(self._make_signal(score=80), snap, self._make_btc_snapshot())
         # vol_gate block_reason이 없어야 함 (통과)
@@ -177,7 +177,7 @@ class TestSmallAltVolGate:
         """CRYPTO_SMALL_ALT_VOL_GATE_ENABLED=0 → 거래량 체크 안 함."""
         monkeypatch.setenv("CRYPTO_SMALL_ALT_VOL_GATE_ENABLED", "0")
         monkeypatch.setenv("CRYPTO_SMALL_ALT_SHORT_GUARD_ENABLED", "0")
-        from engine.signal.alt_gate import evaluate_alt_gate
+        from engine.decide.signal.alt_gate import evaluate_alt_gate
         snap = self._make_snapshot(rvol=0.5)  # 극단 낮음이지만 게이트 비활성
         result = evaluate_alt_gate(self._make_signal(score=80), snap, self._make_btc_snapshot())
         assert "vol_gate" not in result.block_reason
@@ -187,7 +187,7 @@ class TestSmallAltVolGate:
         monkeypatch.setenv("CRYPTO_SMALL_ALT_VOL_GATE_ENABLED", "1")
         monkeypatch.setenv("CRYPTO_SMALL_ALT_VOL_MIN_RVOL", "3.0")
         monkeypatch.setenv("CRYPTO_SMALL_ALT_SHORT_GUARD_ENABLED", "1")
-        from engine.signal.alt_gate import evaluate_alt_gate
+        from engine.decide.signal.alt_gate import evaluate_alt_gate
         snap = self._make_snapshot(rvol=6.0)
         btc = self._make_btc_snapshot()
         # BTC 중립 (close 같음 → neutral)
@@ -199,7 +199,7 @@ class TestSmallAltVolGate:
         """CRYPTO_SMALL_ALT_SHORT_GUARD_ENABLED=0 → 숏 스퀴즈 체크 안 함."""
         monkeypatch.setenv("CRYPTO_SMALL_ALT_VOL_GATE_ENABLED", "0")
         monkeypatch.setenv("CRYPTO_SMALL_ALT_SHORT_GUARD_ENABLED", "0")
-        from engine.signal.alt_gate import evaluate_alt_gate
+        from engine.decide.signal.alt_gate import evaluate_alt_gate
         snap = self._make_snapshot(rvol=10.0)
         result = evaluate_alt_gate(self._make_signal(side="short", score=80), snap, self._make_btc_snapshot())
         assert "short_squeeze" not in result.block_reason

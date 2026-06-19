@@ -13,10 +13,10 @@ and LLM action ledger review.
 - `pipeline/orchestrator.md`: role routing, delegation rules, and verification hooks.
 - `pipeline/results/SESSION_RESULT_TEMPLATE.md`: saved result format and blocker-only reporting fields.
 - `pipeline/improvements/PROJECT_FILE_INDEX.md`: active file authority index.
-- `engine/ai_native/action_executor.py`: existing AI Native action journal behavior.
-- `engine/ai_native/schemas.py`: existing LLM action enum/schema authority.
-- `engine/ai_native/llm_reviewer.py`: existing LLM review path.
-- `engine/ai_native/orchestrator.py`: existing AI Native orchestration path.
+- `engine/learn/ai_native/action_executor.py`: existing AI Native action journal behavior.
+- `engine/learn/ai_native/schemas.py`: existing LLM action enum/schema authority.
+- `engine/learn/ai_native/llm_reviewer.py`: existing LLM review path.
+- `engine/learn/ai_native/orchestrator.py`: existing AI Native orchestration path.
 - `scripts/session_briefing.py`: existing session briefing helper shape.
 
 ## Changed files
@@ -46,7 +46,7 @@ history can be reviewed through a dedicated ledger tool.
 
 - Active Phase remained Phase 2 with next task Phase 2-D.
 - Existing LLM action journal path was confirmed through `ActionExecutor`.
-- Existing LLM action/schema authority was confirmed under `engine/ai_native/`.
+- Existing LLM action/schema authority was confirmed under `engine/learn/ai_native/`.
 - Task packet was used for this operating-process work.
 - Specialist agent used: explorer `019e5c9a-d3cc-7903-b24a-b66b4aadc127`.
 - Role output contract used: `pipeline/results/ROLE_OUTPUT_CONTRACT.md`.

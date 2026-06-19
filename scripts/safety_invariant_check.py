@@ -15,8 +15,8 @@ from typing import Dict, Iterable, List, Optional, Sequence
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TARGETS = [
     "config/settings.py",
-    "engine/execution/binance_virtual.py",
-    "engine/ai_native",
+    "engine/execute/execution/binance_virtual.py",
+    "engine/learn/ai_native",
 ]
 
 # R0-④ (2026-06-10): orphan env-key lint. Catches the "기록=완료 / 코드=부재" failure
@@ -96,7 +96,7 @@ def _rel(path: Path, root: Path = ROOT) -> str:
 
 
 def _is_strict_execution_path(rel_path: str) -> bool:
-    return rel_path in {"config/settings.py", "engine/execution/binance_virtual.py"}
+    return rel_path in {"config/settings.py", "engine/execute/execution/binance_virtual.py"}
 
 
 def scan_file(path: Path, root: Path = ROOT) -> List[Issue]:
@@ -141,7 +141,7 @@ def scan_file(path: Path, root: Path = ROOT) -> List[Issue]:
                     stripped,
                 )
             )
-        if rel_path.startswith(("engine/execution/", "engine/risk/", "engine/ai_native/")) and ROUND_ORDER_RE.search(line):
+        if rel_path.startswith(("engine/execute/execution/", "engine/risk/risk/", "engine/learn/ai_native/")) and ROUND_ORDER_RE.search(line):
             issues.append(
                 Issue(
                     rel_path,
@@ -152,7 +152,7 @@ def scan_file(path: Path, root: Path = ROOT) -> List[Issue]:
                     stripped,
                 )
             )
-        if rel_path.startswith("engine/ai_native/") and LLM_FREEFORM_ACTION_RE.search(line):
+        if rel_path.startswith("engine/learn/ai_native/") and LLM_FREEFORM_ACTION_RE.search(line):
             issues.append(
                 Issue(
                     rel_path,
@@ -249,7 +249,7 @@ def format_text(issues: Sequence[Dict[str, object]]) -> str:
 
 
 def run_self_test() -> int:
-    bad_path = Path("engine/execution/binance_virtual.py")
+    bad_path = Path("engine/execute/execution/binance_virtual.py")
     bad = (
         'BASE = "https://fapi.binance.com"\n'
         'parser.add_argument("--live")\n'
@@ -296,7 +296,7 @@ def scan_text_line(path: Path, line_no: int, line: str) -> List[Issue]:
                 stripped,
             )
         )
-    if rel_path.startswith(("engine/execution/", "engine/risk/", "engine/ai_native/")) and ROUND_ORDER_RE.search(line):
+    if rel_path.startswith(("engine/execute/execution/", "engine/risk/risk/", "engine/learn/ai_native/")) and ROUND_ORDER_RE.search(line):
         issues.append(
             Issue(
                 rel_path,

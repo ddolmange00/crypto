@@ -1,10 +1,10 @@
 import ast
 import inspect
 
-from engine.analysis import zone_scenario
-from engine.execution import scenario_queue
-from engine.execution import scenario_fire
-from engine.scenario import types as scenario_types
+from engine.observe.analysis import zone_scenario
+from engine.execute.execution import scenario_queue
+from engine.execute.execution import scenario_fire
+from engine.decide.scenario import types as scenario_types
 
 
 def test_zone_scenario_uses_scenario_contract_not_execution_queue():
@@ -21,12 +21,12 @@ def test_zone_scenario_uses_scenario_contract_not_execution_queue():
     queue_contract_imports = [
         alias.name
         for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom) and node.module == "engine.execution.scenario_queue"
+        if isinstance(node, ast.ImportFrom) and node.module == "engine.execute.execution.scenario_queue"
         for alias in node.names
         if alias.name in forbidden_names
     ]
 
-    assert "engine.execution.scenario_queue" not in source
+    assert "engine.execute.execution.scenario_queue" not in source
     assert queue_contract_imports == []
     assert scenario_queue.ZoneScenario is scenario_types.ZoneScenario
     assert scenario_queue.ST_BREAKOUT_RETEST_LONG == scenario_types.ST_BREAKOUT_RETEST_LONG
@@ -36,7 +36,7 @@ def test_zone_scenario_uses_scenario_contract_not_execution_queue():
 def test_scenario_fire_uses_neutral_policy_not_analysis_internals():
     source = inspect.getsource(scenario_fire)
 
-    assert "from engine.analysis.zone_scenario import _min_sl_pct" not in source
+    assert "from engine.observe.analysis.zone_scenario import _min_sl_pct" not in source
 
 
 def test_zone_scenario_no_longer_exports_enqueue_wrapper():

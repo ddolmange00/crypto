@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from engine.signal import threshold_resolver as tr
+from engine.decide.signal import threshold_resolver as tr
 
 
 # Every key the resolver must always return.

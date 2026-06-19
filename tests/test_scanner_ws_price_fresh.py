@@ -1,4 +1,4 @@
-"""engine/scanner/binance_ws_client — S1-4 B: monitor trigger 가격 WS fresh 검증.
+"""engine/observe/scanner/binance_ws_client — S1-4 B: monitor trigger 가격 WS fresh 검증.
 
 cache 를 직접 조작(WS 연결 없이)해 fresh hit / stale None / no-data None 을 검증한다.
 monitor TP/SL trigger 가 stale WS 가격에 발화하지 않고 REST fallback 으로 빠지는 근거.
@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import time
 
-from engine.scanner.binance_ws_client import BinanceWSClient, _AggTrade
+from engine.observe.scanner.binance_ws_client import BinanceWSClient, _AggTrade
 
 
 def _client() -> BinanceWSClient:

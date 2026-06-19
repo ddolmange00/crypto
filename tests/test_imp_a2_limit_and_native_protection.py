@@ -24,7 +24,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from config.settings import BINANCE_VIRTUAL_BASE_URL, BINANCE_VIRTUAL_MODE, PAPER_MODE, Settings
-from engine.execution.base import (
+from engine.execute.execution.base import (
     OrderRequest,
     OrderSide,
     OrderStatus,
@@ -32,7 +32,7 @@ from engine.execution.base import (
     Position,
     PositionSide,
 )
-from engine.execution.paper_broker import (
+from engine.execute.execution.paper_broker import (
     PaperBroker,
     is_exchange_native_protection_enabled,
     is_limit_order_enabled,
@@ -92,7 +92,7 @@ def test_protection_env_on(monkeypatch):
 
 
 def test_disaster_stop_default_on():
-    from engine.execution.binance_virtual import (
+    from engine.execute.execution.binance_virtual import (
         get_exchange_native_disaster_stop_buffer_bps,
         is_exchange_native_disaster_stop_enabled,
     )
@@ -102,7 +102,7 @@ def test_disaster_stop_default_on():
 
 
 def test_disaster_stop_env_on(monkeypatch):
-    from engine.execution.binance_virtual import (
+    from engine.execute.execution.binance_virtual import (
         get_exchange_native_disaster_stop_buffer_bps,
         is_exchange_native_disaster_stop_enabled,
     )
@@ -228,7 +228,7 @@ def test_paper_protective_orders_updates_position(tmp_path):
 # ── BinanceFuturesClient — protective methods ─────────────────────────
 
 def test_futures_client_place_stop_market_payload():
-    from engine.execution.binance_virtual import BinanceFuturesClient
+    from engine.execute.execution.binance_virtual import BinanceFuturesClient
 
     captured: Dict[str, Any] = {}
 
@@ -272,7 +272,7 @@ def test_futures_client_place_stop_market_legacy_when_flag_off(monkeypatch):
     """IMP-346: CRYPTO_BINANCE_ALGO_ORDER_ENABLED=0 → legacy /fapi/v1/order path
     (diagnostic rollback; Binance rejects with -4120, but the request shape must
     revert to stopPrice/newClientOrderId for clean rollback parity)."""
-    from engine.execution.binance_virtual import BinanceFuturesClient
+    from engine.execute.execution.binance_virtual import BinanceFuturesClient
 
     monkeypatch.setenv("CRYPTO_BINANCE_ALGO_ORDER_ENABLED", "0")
     captured: Dict[str, Any] = {}
@@ -303,7 +303,7 @@ def test_futures_client_place_stop_market_legacy_when_flag_off(monkeypatch):
 def test_futures_client_algo_response_aliases_ids(monkeypatch):
     """IMP-346: real algo response carries algoId/clientAlgoId; we alias to
     orderId/clientOrderId so legacy id consumers stay unchanged."""
-    from engine.execution.binance_virtual import BinanceFuturesClient
+    from engine.execute.execution.binance_virtual import BinanceFuturesClient
 
     def fake_signed_request(method, path, params):
         # Mimic the real algo response shape (no orderId/clientOrderId).
@@ -324,7 +324,7 @@ def test_futures_client_algo_response_aliases_ids(monkeypatch):
 
 
 def test_futures_client_cancel_algo_order_payload():
-    from engine.execution.binance_virtual import (
+    from engine.execute.execution.binance_virtual import (
         BinanceFuturesClient,
         BinanceVirtualError,
     )
@@ -354,7 +354,7 @@ def test_futures_client_cancel_algo_order_payload():
 
 
 def test_futures_client_place_take_profit_market_payload():
-    from engine.execution.binance_virtual import BinanceFuturesClient
+    from engine.execute.execution.binance_virtual import BinanceFuturesClient
 
     captured: Dict[str, Any] = {}
 
@@ -373,7 +373,7 @@ def test_futures_client_place_take_profit_market_payload():
 
 
 def test_futures_client_cancel_order_requires_id():
-    from engine.execution.binance_virtual import (
+    from engine.execute.execution.binance_virtual import (
         BinanceFuturesClient,
         BinanceVirtualError,
     )
@@ -385,7 +385,7 @@ def test_futures_client_cancel_order_requires_id():
 
 
 def test_futures_client_cancel_order_passes_client_id():
-    from engine.execution.binance_virtual import BinanceFuturesClient
+    from engine.execute.execution.binance_virtual import BinanceFuturesClient
 
     captured: Dict[str, Any] = {}
 
@@ -406,7 +406,7 @@ def test_futures_client_cancel_order_passes_client_id():
 # ── BinanceFuturesVirtualBroker — LIMIT + protective ───────────────────
 
 def _make_virtual_broker(tmp_path, fake_client) -> "BinanceFuturesVirtualBroker":
-    from engine.execution.binance_virtual import (
+    from engine.execute.execution.binance_virtual import (
         BinanceFuturesVirtualBroker,
     )
     settings = _virtual_settings(tmp_path)
@@ -1023,7 +1023,7 @@ def test_imp327_addon_cancels_old_stop_before_replacing(tmp_path, monkeypatch):
 def test_imp327_cancel_failure_warns_but_still_places(tmp_path, monkeypatch, caplog):
     """검수 S1 #2: 기존 STOP cancel 이 실패해도 place 는 진행(중복 STOP < 무방비)하고
     경고를 남긴다. cancel 반환 False 를 무시하면 안 된다."""
-    from engine.execution.binance_virtual import BinanceVirtualError
+    from engine.execute.execution.binance_virtual import BinanceVirtualError
     monkeypatch.setenv("CRYPTO_EXCHANGE_NATIVE_DISASTER_STOP_ENABLED", "1")
     fake_client = MagicMock()
     fake_client.new_order.return_value = {

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-_EXECUTOR = ROOT / "engine" / "execution" / "executor.py"
+_EXECUTOR = ROOT / "engine" / "execute" / "execution" / "executor.py"
 
 # executor.execute_signal 진입 경로가 적용해야 하는 게이트(드롭=자본/파산선 위험).
 ENTRY_GATES = {
@@ -72,9 +72,9 @@ def test_entry_paths_route_through_execute_signal():
     paths = {
         "bot.py": "WS 1m + loops + 오케스트레이션",
         "bot_scan.py": "scan core (→_maybe_scenario_pass→scenario 게이트)",  # P8 Tier5b: scan core 이동
-        "engine/execution/tier1_dispatcher.py": "Tier1 fast-path",  # P6: signal→execution 이동
+        "engine/execute/execution/tier1_dispatcher.py": "Tier1 fast-path",  # P6: signal→execution 이동
         "main.py": "--once CLI",
-        "engine/scenario/scenario_fire.py": "zone scenario",  # P5: execution→scenario 이동
+        "engine/decide/scenario/scenario_fire.py": "zone scenario",  # P5: execution→scenario 이동
     }
     # scan core 는 _maybe_scenario_pass 로 scenario 게이트(→build_scenario_signal/execute_signal)를 경유한다.
     for rel, desc in paths.items():

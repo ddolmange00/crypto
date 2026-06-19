@@ -8,7 +8,7 @@ description: Codex에게 퀀트 로직 독립검증을 위임한다(수식·과�
 
 ## 대상
 $ARGUMENTS
-(예: `engine/signal/*` 진입 수식, `engine/risk/fee_edge_gate.py` breakeven_wr, `engine/signal/seq_quality.py` live_rr, `engine/risk/kelly_sizing.py` Half Kelly, ATR(Wilder)/EMA/RSI/Supertrend/BB, gate_policy 3단 경계, 백테스트/롤업 집계)
+(예: `engine/decide/signal/*` 진입 수식, `engine/risk/risk/fee_edge_gate.py` breakeven_wr, `engine/decide/signal/seq_quality.py` live_rr, `engine/risk/risk/kelly_sizing.py` Half Kelly, ATR(Wilder)/EMA/RSI/Supertrend/BB, gate_policy 3단 경계, 백테스트/롤업 집계)
 
 ## 실행
 `mcp__codex__codex` 호출: `cwd=/Users/ljm/CRYPTO_PROJECT`, `sandbox=read-only`, `approval-policy=never`.

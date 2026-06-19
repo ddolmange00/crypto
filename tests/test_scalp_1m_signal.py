@@ -6,8 +6,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from engine.scanner.market_data import Candle, MarketSnapshot
-from engine.signal.multi_tf.scalp_1m_signal import Scalp1mSignalEngine
+from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from engine.decide.signal.multi_tf.scalp_1m_signal import Scalp1mSignalEngine
 
 
 _NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -105,7 +105,7 @@ def test_bull_ema_cross_with_volume_and_stoch_long():
 
     snap = _snapshot(candles)
     engine = Scalp1mSignalEngine()
-    with patch("engine.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is not None
@@ -115,7 +115,7 @@ def test_bull_ema_cross_with_volume_and_stoch_long():
     # IMP-329: 1m volume_surge 강도 emit → setup_quality 가 generic 15m 대신 사용 →
     # cond_sat 측정봉 정합 통과(15m 오차단 해소).
     assert sig.setup_conditions and "volume_surge" in sig.setup_conditions
-    from engine.execution.setup_quality_gate import condition_satisfaction, cond_min
+    from engine.execute.execution.setup_quality_gate import condition_satisfaction, cond_min
     assert condition_satisfaction(sig, snap) >= cond_min()
     assert sig.stop_loss < sig.entry_price < sig.take_profit_1 <= sig.take_profit_2
 
@@ -127,7 +127,7 @@ def test_bear_ema_cross_with_volume_short():
 
     snap = _snapshot(candles)
     engine = Scalp1mSignalEngine()
-    with patch("engine.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=55, verdict="ALLOW_SHORT")):
         sig = engine.evaluate(snap)
     assert sig is not None
@@ -143,7 +143,7 @@ def test_volume_below_threshold_rejected():
 
     snap = _snapshot(candles)
     engine = Scalp1mSignalEngine()
-    with patch("engine.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -154,7 +154,7 @@ def test_no_cross_returns_none():
     # Flat series → no EMA cross.
     snap = _snapshot(candles)
     engine = Scalp1mSignalEngine()
-    with patch("engine.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -167,7 +167,7 @@ def test_atr_sl_calculation_long():
 
     snap = _snapshot(candles)
     engine = Scalp1mSignalEngine(rr_target=1.5)
-    with patch("engine.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is not None
@@ -185,7 +185,7 @@ def test_block_long_vetos_signal():
 
     snap = _snapshot(candles)
     engine = Scalp1mSignalEngine()
-    with patch("engine.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
                return_value=_mock_analysis(block_long=True)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -195,7 +195,7 @@ def test_unsupported_symbol_rejected():
     candles = _build_bull_cross_series()
     snap = _snapshot(candles, symbol="DOGEUSDT")
     engine = Scalp1mSignalEngine()
-    with patch("engine.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -209,7 +209,7 @@ def test_env_flag_disables(monkeypatch):
 
     snap = _snapshot(candles)
     engine = Scalp1mSignalEngine()
-    with patch("engine.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
+    with patch("engine.decide.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is None

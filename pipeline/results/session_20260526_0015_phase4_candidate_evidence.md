@@ -12,8 +12,8 @@ Continue Phase 4 remaining work by strengthening offline candidate-evidence coll
 - `pipeline/improvements/ALGORITHM_CANDIDATES.md`
 - `scripts/algorithm_candidate_lab.py`
 - `scripts/collect_enriched_history.py`
-- `engine/backtest/data_loader.py`
-- `engine/backtest/simulator.py`
+- `engine/infra/backtest/data_loader.py`
+- `engine/infra/backtest/simulator.py`
 - `backtest.py`
 - `tests/test_algorithm_candidate_lab.py`
 - `tests/test_backtest_data_loader.py`
@@ -26,7 +26,7 @@ Continue Phase 4 remaining work by strengthening offline candidate-evidence coll
 - `pipeline/orchestrator.md`
 - `pipeline/results/ROLE_OUTPUT_CONTRACT.md`
 - `pipeline/improvements/PHASE_FILE_INDEX.md`
-- `engine/backtest/data_loader.py`
+- `engine/infra/backtest/data_loader.py`
 - `scripts/algorithm_candidate_lab.py`
 - `tests/test_algorithm_candidate_lab.py`
 - `tests/test_backtest_data_loader.py`
@@ -40,18 +40,18 @@ Continue Phase 4 remaining work by strengthening offline candidate-evidence coll
 - Applied QA sub-agent findings by adding `Material Idea Analyst` to `ROLE_OUTPUT_CONTRACT.md` and correcting stale paper-shadow-only Phase 3 wording in `PHASE_FILE_INDEX.md`.
 - Added timeframe/year to candidate report filenames so multi-timeframe evidence does not become ambiguous.
 - Added `--local-cache-only` to `scripts/algorithm_candidate_lab.py`.
-- Added `CRYPTO_BACKTEST_LOCAL_CACHE_ONLY` handling in `engine/backtest/data_loader.py`, so child backtests refuse Binance public kline downloads when the candidate lab guard is enabled.
+- Added `CRYPTO_BACKTEST_LOCAL_CACHE_ONLY` handling in `engine/infra/backtest/data_loader.py`, so child backtests refuse Binance public kline downloads when the candidate lab guard is enabled.
 - Updated candidate documentation with the current local-cache-safe matrix and no-go cache gaps.
 - Ran a 1h local-cache candidate matrix for `breakout_lab` and `session_range_lab` across BTCUSDT, ETHUSDT, SOLUSDT, and XRPUSDT.
 
 5. Tests run and exact results:
-- `python3 -m py_compile engine/backtest/data_loader.py scripts/algorithm_candidate_lab.py tests/test_algorithm_candidate_lab.py tests/test_backtest_data_loader.py` - PASS.
+- `python3 -m py_compile engine/infra/backtest/data_loader.py scripts/algorithm_candidate_lab.py tests/test_algorithm_candidate_lab.py tests/test_backtest_data_loader.py` - PASS.
 - `python3 -m pytest tests/test_algorithm_candidate_lab.py tests/test_backtest_data_loader.py -q` - PASS, 14 tests passed.
 - `python3 scripts/algorithm_candidate_lab.py --candidate breakout_lab --symbols SOLUSDT --timeframes 15m --years 1 --local-cache-only --timeout-sec 60 --json` - PASS, returned `local_cache_unavailable` before subprocess execution because `data/backtest_cache/SOLUSDT_15m.jsonl` is absent.
 - `python3 scripts/algorithm_candidate_lab.py --candidate breakout_lab --symbols BTCUSDT --timeframes 1h --years 1 --local-cache-only --dry-run --json` - PASS, dry-run command matrix emitted with `local_cache_only=true`.
 - `python3 scripts/algorithm_candidate_lab.py --candidate breakout_lab --candidate session_range_lab --symbols BTCUSDT,ETHUSDT,SOLUSDT,XRPUSDT --timeframes 1h --years 1 --timeout-sec 900 --out reports/candidate_lab/phase4_1h_candidate_matrix_20260525_2358.json --json` - PASS. Summary: 4 `review_candidate`, 4 `reject_or_rework`, all `promotion_allowed=false`.
 - `python3 -m pytest tests/test_algorithm_candidate_lab.py tests/test_backtest_data_loader.py tests/test_backtest_enriched_data_loader.py tests/test_backtest_enriched_snapshot.py tests/test_nightly_backtest.py tests/test_crowded_squeeze_signal.py tests/test_backtest_alt_gate_integration.py -q` - PASS, 38 tests passed.
-- `python3 scripts/safety_invariant_check.py --paths engine/backtest/data_loader.py scripts/algorithm_candidate_lab.py tests/test_algorithm_candidate_lab.py tests/test_backtest_data_loader.py AGENTS.md pipeline/orchestrator.md pipeline/results/ROLE_OUTPUT_CONTRACT.md pipeline/improvements/PHASE_FILE_INDEX.md pipeline/improvements/ALGORITHM_CANDIDATES.md pipeline/improvements/PHASE_STATUS.md` - WARNING, 0 errors and 1 warning for the existing Binance public kline URL in `engine/backtest/data_loader.py`; this is public market-data, not an order endpoint.
+- `python3 scripts/safety_invariant_check.py --paths engine/infra/backtest/data_loader.py scripts/algorithm_candidate_lab.py tests/test_algorithm_candidate_lab.py tests/test_backtest_data_loader.py AGENTS.md pipeline/orchestrator.md pipeline/results/ROLE_OUTPUT_CONTRACT.md pipeline/improvements/PHASE_FILE_INDEX.md pipeline/improvements/ALGORITHM_CANDIDATES.md pipeline/improvements/PHASE_STATUS.md` - WARNING, 0 errors and 1 warning for the existing Binance public kline URL in `engine/infra/backtest/data_loader.py`; this is public market-data, not an order endpoint.
 - `python3 scripts/prompt_drift_audit.py` - PASS.
 - `python3 scripts/phase_gate_checklist.py --phase "Phase 4"` - PASS as a read-only checklist print; it returned the Phase 4-A checklist and no status was changed.
 - `python3 scripts/crypto_ledger_audit.py --json` - PASS, `open_positions=2`, `position_state_records=2`, `broker_position_records=2`, and zero orphan/stale/duplicate/mode/size issues.

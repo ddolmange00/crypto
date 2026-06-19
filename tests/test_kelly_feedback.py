@@ -9,7 +9,7 @@ from typing import List
 
 import pytest
 
-from engine.review.trade_logger import (
+from engine.learn.review.trade_logger import (
     TradeLogger,
     _compute_r_multiple,
     get_pnl_r_history_by_signal,
@@ -126,7 +126,7 @@ class TestGetPnlRHistoryBySignal:
 
     def _write_trades(self, tmpdir: Path, trades: list) -> None:
         """임시 trade_log.json 작성."""
-        from engine.review import trade_logger as tl_module
+        from engine.learn.review import trade_logger as tl_module
         self._orig_path = tl_module._LOG_PATH
         log_path = str(tmpdir / "trade_log.json")
         (tmpdir / "data").mkdir(exist_ok=True)
@@ -137,7 +137,7 @@ class TestGetPnlRHistoryBySignal:
             json.dump(trades, f)
 
     def _restore(self) -> None:
-        from engine.review import trade_logger as tl_module
+        from engine.learn.review import trade_logger as tl_module
         tl_module._LOG_PATH = self._orig_path
 
     def test_returns_r_list_for_matching_signal(self, tmp_path):
@@ -243,7 +243,7 @@ class TestPartialFullNoDoubleCount:
     """IMP-304: partial+full 청산 1포지션 = R 1샘플 (Kelly 이중계상 차단)."""
 
     def _write(self, tmp_path, trades):
-        from engine.review import trade_logger as tl
+        from engine.learn.review import trade_logger as tl
         self._orig = tl._LOG_PATH
         import os, json
         os.makedirs(str(tmp_path / "data"), exist_ok=True)
@@ -252,7 +252,7 @@ class TestPartialFullNoDoubleCount:
             json.dump(trades, f)
 
     def _restore(self):
-        from engine.review import trade_logger as tl
+        from engine.learn.review import trade_logger as tl
         tl._LOG_PATH = self._orig
 
     def test_partial_plus_full_yields_single_r(self, tmp_path):

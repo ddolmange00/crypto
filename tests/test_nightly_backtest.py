@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from engine.review import backtest_queue as bq
+from engine.learn.review import backtest_queue as bq
 from scripts import nightly_backtest as nb
 
 

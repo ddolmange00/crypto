@@ -2,7 +2,7 @@
 
 ## 결론
 
-`engine/execution/binance_virtual.py` 의 `place_protective_orders` / `place_disaster_stop_order` 에 존재하던 **pre-existing S1(orphan reduce-only STOP/TP 미정리)** 을 해소했다. 2026-06-04 codex-safety 에서 place_protective S2 metadata-write race fix(identity-only write-back)와 분리 추적되던 **별건**이다. 전체 `pytest tests/ -q` exit 0(회귀 0), **Codex safety 2라운드 게이트 통과 — 채택 S0/S1 잔존 0건**. Codex 가 1라운드에서 추가로 잡은 S1 2건(symbol-wide cancel 오취소 위험 / disaster snapshot 부분 불일치)도 같은 세션에서 해소·재검증 완료.
+`engine/execute/execution/binance_virtual.py` 의 `place_protective_orders` / `place_disaster_stop_order` 에 존재하던 **pre-existing S1(orphan reduce-only STOP/TP 미정리)** 을 해소했다. 2026-06-04 codex-safety 에서 place_protective S2 metadata-write race fix(identity-only write-back)와 분리 추적되던 **별건**이다. 전체 `pytest tests/ -q` exit 0(회귀 0), **Codex safety 2라운드 게이트 통과 — 채택 S0/S1 잔존 0건**. Codex 가 1라운드에서 추가로 잡은 S1 2건(symbol-wide cancel 오취소 위험 / disaster snapshot 부분 불일치)도 같은 세션에서 해소·재검증 완료.
 
 ---
 
@@ -15,7 +15,7 @@
 
 ---
 
-## 변경 (engine/execution/binance_virtual.py)
+## 변경 (engine/execute/execution/binance_virtual.py)
 
 ### 1. orphan-cancel (write-back skip / disaster identity 깨짐)
 - `place_protective_orders`: write-back skip(identity 깨짐) 분기에서 `orphan_cancel_needed=True` → `_position_guard()` **밖**에서 정밀 취소.
@@ -58,7 +58,7 @@
 
 ## Files changed
 
-- `engine/execution/binance_virtual.py` (place_protective_orders, place_disaster_stop_order, 신규 `_cancel_orphan_protective_orders`, `_compute_disaster_stop_price`/`_validate_disaster_stop_price` 시그니처).
+- `engine/execute/execution/binance_virtual.py` (place_protective_orders, place_disaster_stop_order, 신규 `_cancel_orphan_protective_orders`, `_compute_disaster_stop_price`/`_validate_disaster_stop_price` 시그니처).
 - `tests/test_positions_lock_race.py` (섹션 G 신규 10테스트 + `_ProtectiveReconcileClient` cancel_order 추적 + `BinanceVirtualError` import).
 
 ## 롤백

@@ -17,7 +17,7 @@
 - **Performance SSOT = net R via the position reconstructor**, not close-row
   hand-join gross R (gross +3.44 flipped to net −0.34 once). Always report
   fee/slippage-aware `net_r`. (memory: cohort stats use reconstructor.)
-- **Simulator must stay zero-lookahead** (`engine/backtest/simulator.py`).
+- **Simulator must stay zero-lookahead** (`engine/infra/backtest/simulator.py`).
 
 ## 1. Bias prevention (must verify before trusting a result)
 

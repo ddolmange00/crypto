@@ -104,7 +104,7 @@ def test_store_failure_failsoft_to_raw(monkeypatch):
 
         def propose(self, *a, **k):
             raise RuntimeError("disk fail")
-    import engine.state.regime_state as rs
+    import engine.infra.state.regime_state as rs
     monkeypatch.setattr(rs, "RegimeStateStore", _BoomStore)
     s = provider.get_macro_regime(force_refresh=True)
     assert s.risk_regime == "OFF"                               # 예외에도 원시 라벨

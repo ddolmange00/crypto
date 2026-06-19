@@ -59,28 +59,28 @@
 > ⚠️ 시그널 엔진·실행·리스크 모듈은 **수십 개이고 계속 추가된다.** 아래 "전체 목록"을 외워 박으면
 > 즉시 stale 해진다. **그 순간의 진짜 목록은 `ls`/`Grep` 으로 확인하라:**
 > ```bash
-> ls engine/signal/*.py engine/signal/multi_tf/*.py   # 시그널 엔진 (~50개, 계속 증가)
-> ls engine/analysis/*.py                              # 지표·게이트·레짐·바이어스
-> ls engine/risk/*.py                                  # 리스크 게이트·사이징·킬스위치·가드
-> ls engine/execution/*.py                             # 실행·청산·SL/TP·브로커·게이트
-> ls engine/scanner/*.py                               # 데이터·캔들·뉴스·OI·LSR·CVD
-> ls engine/review/*.py engine/backtest/*.py           # 로깅·저널·백테
+> ls engine/decide/signal/*.py engine/decide/signal/multi_tf/*.py   # 시그널 엔진 (~50개, 계속 증가)
+> ls engine/observe/analysis/*.py                              # 지표·게이트·레짐·바이어스
+> ls engine/risk/risk/*.py                                  # 리스크 게이트·사이징·킬스위치·가드
+> ls engine/execute/execution/*.py                             # 실행·청산·SL/TP·브로커·게이트
+> ls engine/observe/scanner/*.py                               # 데이터·캔들·뉴스·OI·LSR·CVD
+> ls engine/learn/review/*.py engine/infra/backtest/*.py           # 로깅·저널·백테
 > ```
 
 영역별 핵심 진입점(참고 — 실파일이 SSOT):
 
 | 영역 | 대표 진입점 | 역할 |
 |---|---|---|
-| 시그널 | `engine/signal/<engine>.py`, `engine/signal/multi_tf/<tf>_signal.py` | 각 엔진 `evaluate()` → `TradeSignal` 후보 |
-| 시그널 메타 | `engine/signal/grade.py`(A+/A/B/C), `multi_tf_confluence.py`, `seq_quality.py`, `engine_profile.py` | 등급·confluence·진입품질·학습귀속 |
-| 분석 | `engine/analysis/indicators.py`·`technical.py`·`confluence.py`·`reversal_candle.py`·`vwap.py`·`key_levels.py`·`divergence.py` | 지표·통합게이트·패턴 |
-| 레짐 (2종 — 혼동 금지) | `engine/analysis/regime.py`(bull/bear/range TA 분류) **vs** `engine/macro_regime_provider.py`(macro risk on/neutral/off **SSOT**, IMP-362; `engine/analysis/` 아님) | 둘은 **다른 개념**. 직접 `compute_macro_bias` 호출 금지 — provider 경유 |
+| 시그널 | `engine/decide/signal/<engine>.py`, `engine/decide/signal/multi_tf/<tf>_signal.py` | 각 엔진 `evaluate()` → `TradeSignal` 후보 |
+| 시그널 메타 | `engine/decide/signal/grade.py`(A+/A/B/C), `multi_tf_confluence.py`, `seq_quality.py`, `engine_profile.py` | 등급·confluence·진입품질·학습귀속 |
+| 분석 | `engine/observe/analysis/indicators.py`·`technical.py`·`confluence.py`·`reversal_candle.py`·`vwap.py`·`key_levels.py`·`divergence.py` | 지표·통합게이트·패턴 |
+| 레짐 (2종 — 혼동 금지) | `engine/observe/analysis/regime.py`(bull/bear/range TA 분류) **vs** `engine/macro_regime_provider.py`(macro risk on/neutral/off **SSOT**, IMP-362; `engine/observe/analysis/` 아님) | 둘은 **다른 개념**. 직접 `compute_macro_bias` 호출 금지 — provider 경유 |
 | 바이어스/세션 | `daily_bias_report.py`, `session_risk_schedule.py` | 일일 방향·세션 진입허가 |
 | 리스크 | `risk_engine.py`·`kill_switch.py`·`leverage_policy.py`·`tp_policy.py`·`correlation_guard.py`·`duplicate_position_guard.py`·`stop_floor.py`·`drawdown_damper.py` | 게이트·킬·가드 |
-| 사이징 (2종 — 혼동 금지) | `engine/risk/kelly_sizing.py`(**활성** — executor 가 `compute_kelly_size`/`is_kelly_enabled` import) **vs** `engine/risk/kelly.py`(헬퍼 전용, executor 미배선) | 동적 사이징은 `kelly_sizing.py`. `kelly.py` 는 순수 헬퍼 |
-| 실행 | `engine/execution/executor.py`(grade→style→leverage→sizing→order 파이프라인), `paper_broker.py`, `binance_virtual.py`(테스트넷 브로커), `position_monitor.py`(SL/TP 라이브 관리), `gate_policy.py` | 실거래 누수 1순위 영역 |
-| 스캐너/데이터 | `engine/scanner/market_data.py`(LiveMarketDataClient), `binance_live_client.py`·`binance_ws_client.py`·`news_feed.py`·`taker_flow_client.py`·`us_market_client.py` | 데이터 통합·공개 GET |
-| 리뷰/백테 | `engine/review/trade_logger.py`·`trade_journal.py`, `engine/backtest/simulator.py`(zero-lookahead)·`report.py`·`engine_presets.py` | 로깅·저널·백테 |
+| 사이징 (2종 — 혼동 금지) | `engine/risk/risk/kelly_sizing.py`(**활성** — executor 가 `compute_kelly_size`/`is_kelly_enabled` import) **vs** `engine/risk/risk/kelly.py`(헬퍼 전용, executor 미배선) | 동적 사이징은 `kelly_sizing.py`. `kelly.py` 는 순수 헬퍼 |
+| 실행 | `engine/execute/execution/executor.py`(grade→style→leverage→sizing→order 파이프라인), `paper_broker.py`, `binance_virtual.py`(테스트넷 브로커), `position_monitor.py`(SL/TP 라이브 관리), `gate_policy.py` | 실거래 누수 1순위 영역 |
+| 스캐너/데이터 | `engine/observe/scanner/market_data.py`(LiveMarketDataClient), `binance_live_client.py`·`binance_ws_client.py`·`news_feed.py`·`taker_flow_client.py`·`us_market_client.py` | 데이터 통합·공개 GET |
+| 리뷰/백테 | `engine/learn/review/trade_logger.py`·`trade_journal.py`, `engine/infra/backtest/simulator.py`(zero-lookahead)·`report.py`·`engine_presets.py` | 로깅·저널·백테 |
 | 설정/봇 | `config/settings.py`(설정 SSOT), `bot.py`(봇 러너), `main.py`(CLI) | |
 
 ---
@@ -89,7 +89,7 @@
 
 ### 절대 금지 (어떤 플래그로도 — 공유독트린 §③)
 - `main.py`/어디든 **실거래(실계좌·서명·`/order`·`/account`·API-key·HMAC) 발주 코드** 추가.
-- `engine/risk/kill_switch.py` `should_block_entry()`/`should_block_exit()` 우회 또는 risk 게이트 우회.
+- `engine/risk/risk/kill_switch.py` `should_block_entry()`/`should_block_exit()` 우회 또는 risk 게이트 우회.
 - 승인 심볼(`config/settings.py` `symbols`) 외 심볼 추가.
 - `LIVE`/`REAL`/`PROD`/`MAINNET` 실행 플래그 도입.
 
@@ -105,7 +105,7 @@
 | 기존 모듈과 완전히 다른 도메인 | 신규 파일 |
 | 기존 함수 파라미터 추가로 해결 가능 | 기존 파일 확장 |
 | ~200줄 이상 추가 | 신규 파일 |
-| 유사 시그널 엔진 추가 | `engine/signal/` 신규 파일 (기존 엔진 evaluate 시그니처 모방, `TradeSignal` 반환) |
+| 유사 시그널 엔진 추가 | `engine/decide/signal/` 신규 파일 (기존 엔진 evaluate 시그니처 모방, `TradeSignal` 반환) |
 
 예시 하나만 처리하기 위한 신규 파일은 만들지 않는다. 전략 플러그인은 공통 `StrategyOpinion`/Thesis 계약에
 맞는 opinion producer 여야 하며, 주문 제출·risk 판단·broker 선택을 직접 구현하면 안 된다.
@@ -120,14 +120,14 @@
 
 | 영역 | 대표 파일 | 검증 슬래시 |
 |---|---|---|
-| order_execution | `engine/execution/executor.py`, `binance_virtual.py` | `/codex-review` |
-| risk_engine | `engine/risk/risk_engine.py` | `/codex-safety` |
+| order_execution | `engine/execute/execution/executor.py`, `binance_virtual.py` | `/codex-review` |
+| risk_engine | `engine/risk/risk/risk_engine.py` | `/codex-safety` |
 | position_sizing | `kelly_sizing.py`, executor 의 `combined_mult`/qty 산출 | `/codex-quant` |
 | liquidation_logic | `position_monitor.py`, 청산/관리 액션 | `/codex-safety` |
 | stop_loss_logic | SL 산출·persona·`stop_floor`·`sl_basis` | `/codex-safety` |
 | portfolio_allocation | `correlation_guard.py`·`duplicate_position_guard.py`·heat·concurrent cap | `/codex-safety` |
 | broker_adapter | `binance_virtual.py`/`paper_broker.py` (실거래 누수 1순위) | `/codex-safety` |
-| gate_policy | `engine/execution/gate_policy.py`(fee_edge/seq/alt 3단) | `/codex-review` |
+| gate_policy | `engine/execute/execution/gate_policy.py`(fee_edge/seq/alt 3단) | `/codex-review` |
 | **learning_loop** | `engine_profile`·`engine_params_store`·`shadow`·attribution/conviction·suppression·decision_id/sl_basis/response_log 체인 | **`/codex-review` + `/codex-quant` 둘 다** (학습 오염 = 전 엔진 오염) |
 
 선택(보통 Claude 단독): report_ui·dashboard·telegram·logging·metrics·docs·env_example.
@@ -140,11 +140,11 @@
 > 수정/사용 직전 반드시 정의 파일을 `Read` 하라:
 > ```bash
 > # 정의 위치 (grep 으로 클래스 라인 찾고 그 블록을 Read)
-> grep -n "class MarketSnapshot"  engine/scanner/market_data.py
-> grep -n "class Candle"          engine/scanner/market_data.py
-> grep -n "class TradeSignal"     engine/signal/trend_pullback.py
-> grep -n "class RiskContext"     engine/risk/risk_engine.py
-> grep -n "class DailyBiasReport" engine/analysis/daily_bias_report.py
+> grep -n "class MarketSnapshot"  engine/observe/scanner/market_data.py
+> grep -n "class Candle"          engine/observe/scanner/market_data.py
+> grep -n "class TradeSignal"     engine/decide/signal/trend_pullback.py
+> grep -n "class RiskContext"     engine/risk/risk/risk_engine.py
+> grep -n "class DailyBiasReport" engine/observe/analysis/daily_bias_report.py
 > ```
 
 **현재(2026-06-09) 검증된 핵심 사실 — 코드가 바뀌면 위 read 가 우선:**

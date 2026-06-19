@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 
-from engine.ops.crypto_dashboard_state import (
+from engine.infra.ops.crypto_dashboard_state import (
     CRYPTO_DASHBOARD_SCHEMA,
     build_pnl_summary,
     build_engine_stats,
@@ -298,7 +298,7 @@ def test_diagnostics_block_tally_and_ghosted():
 # ─── health alerts ──────────────────────────────────────────────────────
 
 def test_alerts_kill_switch_and_loop_down():
-    from engine.ops.crypto_dashboard_state import (
+    from engine.infra.ops.crypto_dashboard_state import (
         CryptoSystemStatus, CryptoPnLSummary, CryptoDiagnostics,
     )
     sys_ = CryptoSystemStatus(
@@ -317,7 +317,7 @@ def test_alerts_kill_switch_and_loop_down():
 
 
 def test_alerts_entries_gated_when_zero_trades_and_blocks():
-    from engine.ops.crypto_dashboard_state import (
+    from engine.infra.ops.crypto_dashboard_state import (
         CryptoSystemStatus, CryptoPnLSummary, CryptoDiagnostics,
     )
     sys_ = CryptoSystemStatus(
@@ -334,7 +334,7 @@ def test_alerts_entries_gated_when_zero_trades_and_blocks():
 
 
 def test_alerts_ok_when_healthy():
-    from engine.ops.crypto_dashboard_state import (
+    from engine.infra.ops.crypto_dashboard_state import (
         CryptoSystemStatus, CryptoPnLSummary, CryptoDiagnostics,
     )
     sys_ = CryptoSystemStatus(
@@ -350,7 +350,7 @@ def test_alerts_ok_when_healthy():
 
 def _healthy_alert_fixtures():
     """다른 알림이 안 뜨는 건강한 system/pnl/diag (recalib 알림 격리 테스트용)."""
-    from engine.ops.crypto_dashboard_state import (
+    from engine.infra.ops.crypto_dashboard_state import (
         CryptoSystemStatus, CryptoPnLSummary, CryptoDiagnostics,
     )
     sys_ = CryptoSystemStatus(
@@ -415,7 +415,7 @@ def test_build_state_missing_files_safe():
 import json as _json
 from pathlib import Path as _Path
 
-from engine.ops.crypto_dashboard_state import (
+from engine.infra.ops.crypto_dashboard_state import (
     CryptoPaths,
     _parse_order_log,
     build_open_positions,
@@ -696,7 +696,7 @@ def test_load_crypto_data_daily_has_count(tmp_path):
 
 
 def test_enrich_trades_surfaces_leverage_and_style():
-    from engine.ops.crypto_dashboard_state import _enrich_trades_with_pairs
+    from engine.infra.ops.crypto_dashboard_state import _enrich_trades_with_pairs
     by_id = {
         "open1": {"id": "open1", "symbol": "BTCUSDT", "side": "BUY", "direction": "LONG",
                   "price": 100.0, "pair_id": "close1", "note": "", "leverage": 3, "trade_style": "swing",
@@ -728,7 +728,7 @@ def test_enrich_trades_surfaces_leverage_and_style():
 
 def test_enrich_same_minute_multi_close_best_match():
     """같은 (symbol, 분)에 청산 2건+ 일 때 price/qty 근접도로 1:1 매칭 (분단위 덮어쓰기 보완)."""
-    from engine.ops.crypto_dashboard_state import _enrich_trades_with_pairs
+    from engine.infra.ops.crypto_dashboard_state import _enrich_trades_with_pairs
     by_id = {
         # 두 청산이 같은 분(11:30) 안에서 발생 — price/qty 가 다름.
         "openA": {"id": "openA", "symbol": "SOLUSDT", "side": "BUY", "direction": "LONG",
@@ -769,7 +769,7 @@ def test_enrich_same_minute_multi_close_best_match():
 
 def test_enrich_same_second_multi_close_qty_distinguishes():
     """동일 초(ts)·동일 price 인 청산 복수건은 qty 근접도로 구분 (orphan_auto_close 다발)."""
-    from engine.ops.crypto_dashboard_state import _enrich_trades_with_pairs
+    from engine.infra.ops.crypto_dashboard_state import _enrich_trades_with_pairs
     by_id = {
         "c1": {"id": "c1", "symbol": "ETHUSDT", "side": "SELL", "direction": "LONG",
                "price": 2123.74, "qty": 1.178, "pair_id": None, "note": "partial_close",
@@ -791,7 +791,7 @@ def test_enrich_same_second_multi_close_qty_distinguishes():
 
 def test_enrich_short_entry_does_not_steal_close():
     """숏 진입(sell·pnl=0) fill 이 같은 분의 진짜 LONG 청산을 가로채면 안 됨 (consume 회귀 방지)."""
-    from engine.ops.crypto_dashboard_state import _enrich_trades_with_pairs
+    from engine.infra.ops.crypto_dashboard_state import _enrich_trades_with_pairs
     by_id = {
         "openL": {"id": "openL", "symbol": "BTCUSDT", "side": "BUY", "direction": "LONG",
                   "price": 100.0, "pair_id": "closeL", "note": "",
@@ -822,7 +822,7 @@ def test_enrich_short_entry_does_not_steal_close():
 
 def test_pair_match_score_handles_zero_and_nonfinite():
     """price/qty 가 0·NaN·inf·파싱불가면 (inf, inf) — 유효 후보를 밀어내지 않고 NaN 미반환."""
-    from engine.ops.crypto_dashboard_state import _pair_match_score
+    from engine.infra.ops.crypto_dashboard_state import _pair_match_score
     trade = {"ts": "2026-06-01T11:30:10+09:00", "price": 110.0, "qty": 1.0}
     # close price 0 → (inf, inf) (과거엔 상대오차 0 으로 '완전일치' 오인)
     assert _pair_match_score(trade, {"ts": "2026-06-01T11:30:10+09:00", "price": 0.0, "qty": 1.0})[0] == float("inf")
@@ -861,8 +861,8 @@ def test_date_key_kst_utc_to_kst():
 def test_entry_algorithm_inventory_delegates_to_ops_module(tmp_path):
     import inspect
     import importlib
-    import engine.ops.crypto_dashboard_state as mod
-    algorithm_mod = importlib.import_module("engine.ops.crypto_dashboard_algorithms")
+    import engine.infra.ops.crypto_dashboard_state as mod
+    algorithm_mod = importlib.import_module("engine.infra.ops.crypto_dashboard_algorithms")
 
     paths = _make_paths(tmp_path)
     env = {"ACTIVE_PRESET": "TRIPLE_CROWN"}
@@ -907,7 +907,7 @@ def test_load_crypto_data_pnl_matches_reconstructor_ssot(tmp_path):
     텔레그램 /status 와 동일 정의(진입+청산 수수료 전부 반영, round-trip 기준).
     trade_log(paired_log) 존재 시 order-log per-fill 집계를 override.
     """
-    from engine.review.position_reconstructor import reconstruct_positions, clean_stats
+    from engine.learn.review.position_reconstructor import reconstruct_positions, clean_stats
     paths = _make_paths(tmp_path)
     # 2 round-trips: BTC LONG win, ETH LONG loss
     tl = [
@@ -945,9 +945,9 @@ def test_entry_algorithms_avg_r_is_net_ssot(tmp_path):
     Codex S2/S3 후속: per-engine net-R loop 의 label 키가 _bucket stats 키와 정합인지,
     그리고 avg_r 이 gross r_multiple 이 아닌 r_multiple_net 평균인지 직접 검증.
     """
-    import engine.ops.crypto_dashboard_state as mod
+    import engine.infra.ops.crypto_dashboard_state as mod
     from collections import defaultdict
-    from engine.review.position_reconstructor import reconstruct_positions
+    from engine.learn.review.position_reconstructor import reconstruct_positions
 
     paths = _make_paths(tmp_path)
     # SL 명시 2 round-trip → net-R 결정적. Day15m: entry100/SL95 win, Breakdown: entry50/SL48 loss.
@@ -1025,7 +1025,7 @@ def test_growth_block_present_and_net_based(tmp_path):
 
 def test_epochs_block_and_avg_r_n_present(tmp_path, monkeypatch):
     """Phase 4: load_crypto_data 가 epochs 블록 + per-engine avg_r_n(S2) 을 낸다."""
-    import engine.review.version_log as vlog
+    import engine.learn.review.version_log as vlog
     monkeypatch.delenv(vlog.ENV_BUILD_ID, raising=False)
     monkeypatch.setattr(vlog, "VERSION_LOG_PATH", tmp_path / "version_log.jsonl")
     monkeypatch.setattr(vlog, "_cache", {"mtime": None, "build_id": None})
@@ -1054,8 +1054,8 @@ def test_epochs_block_and_avg_r_n_present(tmp_path, monkeypatch):
 
 def test_changelog_block_joins_build_id_counts(tmp_path, monkeypatch):
     """Phase 2: changelog 블록 = version_log 항목 + build_id 별 진입수 join + 미stamp 카운트."""
-    import engine.review.version_log as vlog
-    import engine.ops.crypto_dashboard_state as mod
+    import engine.learn.review.version_log as vlog
+    import engine.infra.ops.crypto_dashboard_state as mod
 
     monkeypatch.delenv(vlog.ENV_BUILD_ID, raising=False)
     monkeypatch.setattr(vlog, "VERSION_LOG_PATH", tmp_path / "version_log.jsonl")
@@ -1147,7 +1147,7 @@ class _FakeTickerResp:
 
 
 def test_fetch_testnet_last_price_uses_v2_default(monkeypatch):
-    import engine.ops.crypto_dashboard_fetch as mod  # P8: fetcher 추출
+    import engine.infra.ops.crypto_dashboard_fetch as mod  # P8: fetcher 추출
     monkeypatch.delenv("CRYPTO_TICKER_PRICE_V2", raising=False)
     mod._MARK_PRICE_CACHE.clear()
     calls = []
@@ -1162,7 +1162,7 @@ def test_fetch_testnet_last_price_uses_v2_default(monkeypatch):
 
 
 def test_fetch_testnet_last_price_v1_rollback(monkeypatch):
-    import engine.ops.crypto_dashboard_fetch as mod  # P8: fetcher 추출
+    import engine.infra.ops.crypto_dashboard_fetch as mod  # P8: fetcher 추출
     monkeypatch.setenv("CRYPTO_TICKER_PRICE_V2", "0")
     mod._MARK_PRICE_CACHE.clear()
     calls = []
@@ -1178,7 +1178,7 @@ def test_fetch_testnet_last_price_v1_rollback(monkeypatch):
 
 def test_fetch_testnet_cache_key_versioned(monkeypatch):
     """캐시 키에 ver 포함 → v2 캐시가 v1 롤백 경로로 새지 않음(TTL 8s 내 재호출로 검증)."""
-    import engine.ops.crypto_dashboard_fetch as mod  # P8: fetcher 추출
+    import engine.infra.ops.crypto_dashboard_fetch as mod  # P8: fetcher 추출
     monkeypatch.setenv("CRYPTO_TICKER_PRICE_V2", "1")
     mod._MARK_PRICE_CACHE.clear()
     calls = []
@@ -1199,7 +1199,7 @@ def test_fetch_testnet_cache_key_versioned(monkeypatch):
 
 def test_fetch_testnet_nan_returns_none(monkeypatch):
     """codex 정합: NaN/Inf 가격 → None(binance_live_client get_last_price 와 동일 방어)."""
-    import engine.ops.crypto_dashboard_fetch as mod  # P8: fetcher 추출
+    import engine.infra.ops.crypto_dashboard_fetch as mod  # P8: fetcher 추출
     monkeypatch.delenv("CRYPTO_TICKER_PRICE_V2", raising=False)
     mod._MARK_PRICE_CACHE.clear()
     monkeypatch.setattr(mod, "urlopen", lambda url, timeout=3: _FakeTickerResp({"price": "NaN"}))
@@ -1208,7 +1208,7 @@ def test_fetch_testnet_nan_returns_none(monkeypatch):
 
 # ─── IMP-353: paper venue 인식 (dashboard) ──────────────────────────────────
 def test_fetch_mainnet_last_price_uses_mainnet_base(monkeypatch):
-    import engine.ops.crypto_dashboard_fetch as mod  # P8: fetcher 추출
+    import engine.infra.ops.crypto_dashboard_fetch as mod  # P8: fetcher 추출
     monkeypatch.delenv("CRYPTO_TICKER_PRICE_V2", raising=False)
     mod._MARK_PRICE_CACHE.clear()
     calls = []
@@ -1224,7 +1224,7 @@ def test_fetch_mainnet_last_price_uses_mainnet_base(monkeypatch):
 
 def test_mainnet_testnet_price_cache_isolated(monkeypatch):
     """venue 가 캐시 키에 포함 → mainnet/testnet 가격이 서로 새지 않음."""
-    import engine.ops.crypto_dashboard_fetch as mod  # P8: fetcher 추출
+    import engine.infra.ops.crypto_dashboard_fetch as mod  # P8: fetcher 추출
     monkeypatch.setenv("CRYPTO_TICKER_PRICE_V2", "1")
     mod._MARK_PRICE_CACHE.clear()
     calls = []
@@ -1245,8 +1245,8 @@ def test_mainnet_testnet_price_cache_isolated(monkeypatch):
 def test_is_paper_broker_and_active_modes_from_crypto_broker(tmp_path):
     import inspect
     import importlib
-    import engine.ops.crypto_dashboard_state as mod
-    env_mod = importlib.import_module("engine.ops.crypto_dashboard_env")
+    import engine.infra.ops.crypto_dashboard_state as mod
+    env_mod = importlib.import_module("engine.infra.ops.crypto_dashboard_env")
 
     paper_env = tmp_path / ".env.paper"
     paper_env.write_text("CRYPTO_BROKER=paper\n", encoding="utf-8")
@@ -1268,7 +1268,7 @@ def test_is_paper_broker_and_active_modes_from_crypto_broker(tmp_path):
 
 def test_fetch_paper_cash_balance(tmp_path, monkeypatch):
     import json as _json
-    import engine.ops.crypto_dashboard_state as mod
+    import engine.infra.ops.crypto_dashboard_state as mod
     root = tmp_path
     (root / "data").mkdir()
     # 없을 때 → None

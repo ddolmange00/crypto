@@ -17,13 +17,13 @@
 
 ## 변경 파일
 
-1. **engine/execution/paper_broker.py** (핵심)
+1. **engine/execute/execution/paper_broker.py** (핵심)
    - 스레드안전: `_position_guard()`(RLock, binance_virtual 동형) — `submit_order` preflight+RMW, `place_protective_orders`, `positions` getter 직렬화. (scan-thread entry ↔ monitor-thread reduce-only exit 동시 `_positions` mutate race 차단.)
    - `submit_order` 재구조화: preflight+포지션/현금 RMW 를 guard 내부, fill 로직을 `_fill_locked()` 추출, `_record_order`/`_save_positions_to_disk` 는 락 밖(I/O 가 SL 집행 블로킹 안 함), 영속은 FILLED 일 때만.
    - 전체 SSOT 영속: `_save_positions_to_disk()`(positions+cash, snapshot under guard, `_save_lock` 으로 전체 save 직렬화 → stale snapshot overwrite race 차단, atomic tmp+replace), `_load_state_from_disk()`(부팅 시 복원), `_deserialize_position()`(enum/datetime 파싱). 거래소 reconcile 부재 → 디스크=유일 SSOT(binance_virtual 은 metadata-only).
 2. **config/settings.py**: `paper_positions_path` 필드(`data/positions_paper.json`).
-3. **engine/execution/dynamic_tp_reanchor.py**: mode 게이트 `!= "binance_virtual"` → `not in ("binance_virtual","paper")`, reason `mode_not_testnet`→`mode_not_validation_venue`.
-4. **engine/ai_native/entry_parameter_policy.py**: `is_enabled` 게이트 `(binance_virtual, paper)`. (3·4 = paper 도 동일 비실거래 검증 venue → 전략 geometry 동일 보존.)
+3. **engine/execute/execution/dynamic_tp_reanchor.py**: mode 게이트 `!= "binance_virtual"` → `not in ("binance_virtual","paper")`, reason `mode_not_testnet`→`mode_not_validation_venue`.
+4. **engine/learn/ai_native/entry_parameter_policy.py**: `is_enabled` 게이트 `(binance_virtual, paper)`. (3·4 = paper 도 동일 비실거래 검증 venue → 전략 geometry 동일 보존.)
 5. **bot.py main()**: `CRYPTO_BROKER` 플래그·`_paper_mode`; testnet 키 hard-exit paper skip; paper 시 `os.environ["CRYPTO_PRICE_AUTHORITY"]="mainnet_public"` 강제(불변식); broker 선택(PaperBroker); testnet WS·user_stream·fast-path skip; **add-on(scan) / dirty(monitor) 시 broker SSOT 재영속**(post-fill pyramid_legs/SL/AI-Native mutation 유실 차단).
 6. **tests/conftest.py**: autouse `CRYPTO_PAPER_PERSIST_ENABLED=0`(테스트 격리 — 공유 파일 누설 차단, binance_virtual reconcile=0 와 동일 패턴).
 7. **tests**: dynamic_tp/entry_param mode 게이트 테스트 2건 갱신(paper=enabled/live=blocked) + 신규 paper 테스트 4(persistence round-trip[post-fill mutation 포함]·persist-disabled·mode-gate ×2).
@@ -61,14 +61,14 @@ bash scripts/restart_bot.sh --force
 
 ## Defer (S2/S3 — IMP-353 gate 무관)
 
-- **S2 (pre-existing)**: `engine/risk/event_position_reducer.py:241` `broker.execute(req)` 호출 — `Broker` protocol 은 `submit_order` 만 정의, **양 broker(paper·binance_virtual) 다 `execute()` 미구현** → 이벤트 전 포지션 축소가 try/except 로 silent fail. IMP-353 신규 아님(별건 수정 필요). → spawn_task 등록.
+- **S2 (pre-existing)**: `engine/risk/risk/event_position_reducer.py:241` `broker.execute(req)` 호출 — `Broker` protocol 은 `submit_order` 만 정의, **양 broker(paper·binance_virtual) 다 `execute()` 미구현** → 이벤트 전 포지션 축소가 try/except 로 silent fail. IMP-353 신규 아님(별건 수정 필요). → spawn_task 등록.
 - **S3**: `config/settings.py validate()` 가 paper mode 에서도 `binance_virtual_base_url` 검증 → 무관한 testnet URL 오설정이 paper 기동 차단 가능(default 정상이라 실위험 낮음).
 - **S3**: dashboard `_active_modes()`/balance/price 가 `CRYPTO_BROKER=paper` 미인지 + ledger_audit positions 파일 경로 binance_virtual 고정 → 위 "활성화 전 권장 후속".
 
 ## 후속 — dashboard/audit 표시 paper-awareness (완료, 같은 세션)
 
 주인님 지시("활성화 전 후속 먼저") → IMP-353 Defer S3 처리:
-- **engine/ops/crypto_dashboard_state.py**: `_fetch_ticker_last_price(base_url, venue)` 코어 추출 → `_fetch_testnet_last_price`(기존 유지)+`_fetch_mainnet_last_price`(신규, venue 캐시키 분리); `_is_paper_broker(env_path)`(CRYPTO_BROKER/BOT_MODE=paper); `_fetch_paper_cash_balance`(positions_paper.json cash); `_active_modes` paper 인식; `build_open_positions` paper→mainnet 가격; `load_crypto_data` balance paper→paper_ssot.
+- **engine/infra/ops/crypto_dashboard_state.py**: `_fetch_ticker_last_price(base_url, venue)` 코어 추출 → `_fetch_testnet_last_price`(기존 유지)+`_fetch_mainnet_last_price`(신규, venue 캐시키 분리); `_is_paper_broker(env_path)`(CRYPTO_BROKER/BOT_MODE=paper); `_fetch_paper_cash_balance`(positions_paper.json cash); `_active_modes` paper 인식; `build_open_positions` paper→mainnet 가격; `load_crypto_data` balance paper→paper_ssot.
 - **scripts/crypto_ledger_audit.py**: `_default_broker_positions_path()` — CRYPTO_BROKER=paper(shell env 또는 .env, 견고 파싱)→positions_paper.json. `--broker-positions` default venue-aware.
 - 신규 테스트 4(mainnet price·캐시 격리·_is_paper_broker/_active_modes·paper cash). 전체 **3378 passed/0 fail**, safety PASS.
 - **Codex 검증**: open-pos mark/uPnL(mainnet)·balance(paper SSOT)·audit-path = OK.
@@ -85,7 +85,7 @@ Codex 가 dashboard 후속 검증 중 **S1** 발견: `data/trade_log.json` 은 v
 ### IMP-354 구현 완료 (같은 세션, 주인님 허락 후 착수 — gate CLEAN)
 
 **Option B (기존 `mode` 태그 필터)** — Codex 설계 자문 채택. trade_log 모든 엔트리에 `mode` 존재(라이브가 settings.mode 태깅) → active venue 만 학습/성과 계산.
-- **신규 `engine/review/ledger_venue.py`**: `active_ledger_venue`/`resolve_active_venue`(flag·env=boundary, 학습함수 순수성 보존)/`filter_trades_by_venue`(순수)/`ledger_venue_filter_enabled`.
+- **신규 `engine/learn/review/ledger_venue.py`**: `active_ledger_venue`/`resolve_active_venue`(flag·env=boundary, 학습함수 순수성 보존)/`filter_trades_by_venue`(순수)/`ledger_venue_filter_enabled`.
 - **`reconstruct_positions(trades,*,venue=None)`** 순수 prefilter + **`build_learning_positions(venue=)`** passthrough. 순서 venue→reconstruct→window→trade_style→fill_guard.
 - **소비처 venue 적용**: Kelly R-history(trade_logger **module+instance** get_pnl_r_history·status·get_stats_by_engine·_r_history_from_positions) / self_evolution(load_clean_engine_cells·run_evolution_from_trades→scheduler 위임) / dashboard(load_crypto_data·_build_system_diagnostics) / paired_trade_status(readiness gate) / ledger_audit(run_audit false-orphan 차단).
 - **cross-venue pairing 차단(Codex S1)**: log_trade module+instance close-matcher + merge_addon 에 `mode==` 가드.
@@ -138,7 +138,7 @@ bash scripts/restart_bot.sh --force   # PID 17055 중단 후 paper 부팅
 - **이중구현**: V2 `web/backend/pnl_server.py` 가 crypto 로직 자체 복제(`load_crypto_data`/`_active_modes`/`_load_paired_trade_log`/`_fetch_testnet_usdt_balance`). crypto_dashboard.json 안 읽고 CRYPTO 원시 파일 직접 읽음.
 - **V2 현재 실제 출력**(2026-06-05 직접 실행): `_active_modes()={'virtual'}`(BOT_MODE=binance_virtual 기준, CRYPTO_BROKER=paper 무시) → total_trade_count=338·win_rate=24.6%·total_usdt=-509.77·balance=4385(testnet_api). **즉 웹은 paper 아니라 테스트넷 표시 중.** 스크린샷의 모순 숫자(잔고4999/누적-221/청산1/승률100%)는 CRYPTO_BROKER=paper 켠 직후 전환 중간 혼합상태 캡처.
 - **order-log 오염**: `reports/paper_orders.jsonl`(888행)·`binance_virtual_orders.jsonl`(7029행) 둘 다 과거 누적, venue/시점 경계 없음. ⛔ **paper 의 깨끗한 소스는 order-log 아니라 `data/trade_log.json` 의 mode=paper**(라이브 봇이 settings.mode 로 태깅, 현재 1 open). balance 는 `data/positions_paper.json` cash.
-- **V2 수정 범위**: ①venue 인식(CRYPTO_BROKER=paper → paper, `_active_modes`) ②paper 데이터 소스를 trade_log mode=paper + positions_paper.json 으로(order-log 오염 회피) ③balance paper_ssot ④venue_comparison(테스트넷 vs paper) ⑤dashboard.html 비교 카드 + 누적곡선 전환마커. CRYPTO `engine/ops/crypto_dashboard_state.py`(build_venue_comparison 등) + `engine/review/ledger_venue.py` 패턴 미러. **STOCK 대시보드 공유 서버라 V2 테스트 필수**.
+- **V2 수정 범위**: ①venue 인식(CRYPTO_BROKER=paper → paper, `_active_modes`) ②paper 데이터 소스를 trade_log mode=paper + positions_paper.json 으로(order-log 오염 회피) ③balance paper_ssot ④venue_comparison(테스트넷 vs paper) ⑤dashboard.html 비교 카드 + 누적곡선 전환마커. CRYPTO `engine/infra/ops/crypto_dashboard_state.py`(build_venue_comparison 등) + `engine/learn/review/ledger_venue.py` 패턴 미러. **STOCK 대시보드 공유 서버라 V2 테스트 필수**.
 - 결정(2026-06-05): 인라인 급수정 risk(STOCK 깨짐) → **칩 집중 세션으로 분리**(주인님 승인). CRYPTO 측(텔레그램 /상태·학습 venue·데이터정리)은 완료·가동 중.
 
 ## CRYPTO 측 후반 변경 — 최종 Codex 적대검수 (2026-06-05, gate CLEAN)

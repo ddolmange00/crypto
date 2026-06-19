@@ -13,21 +13,21 @@ from unittest.mock import patch
 
 import pytest
 
-from engine.ai_native.event_collector import PositionView, _crossed_milestone, collect_events
-from engine.ai_native.orchestrator import (
+from engine.learn.ai_native.event_collector import PositionView, _crossed_milestone, collect_events
+from engine.learn.ai_native.orchestrator import (
     AINativeOrchestrator,
     get_default_orchestrator,
     position_mgr_hook_enabled,
     reset_default_orchestrator,
     scenario_worker_interval_sec,
 )
-from engine.ai_native.schemas import (
+from engine.learn.ai_native.schemas import (
     LLMReviewResponse,
     MarketContext,
     MicroSnapshot,
     TFState,
 )
-from engine.execution.base import OrderFill, OrderResult, OrderStatus, PositionSide
+from engine.execute.execution.base import OrderFill, OrderResult, OrderStatus, PositionSide
 
 
 # ── 헬퍼 ────────────────────────────────────────────────────────────────────
@@ -105,7 +105,7 @@ def _llm_resp(action="ADD_PARTIAL", params=None, conf=0.75):
 # ── AB-0020 추세전환 배선 헬퍼 ────────────────────────────────────────────────
 
 from types import SimpleNamespace  # noqa: E402
-from engine.scanner.market_data import Candle  # noqa: E402
+from engine.observe.scanner.market_data import Candle  # noqa: E402
 
 
 def _bear_reversal_candles():
@@ -312,7 +312,7 @@ def test_orchestrator_evaluates_when_enabled(monkeypatch, tmp_path):
     def _mock_review(req):
         return _llm_resp(action="HOLD", params={})
 
-    with patch("engine.ai_native.orchestrator.dual_review", _mock_review):
+    with patch("engine.learn.ai_native.orchestrator.dual_review", _mock_review):
         result = orch.evaluate_position(
             pos,
             opposite_signal_score=90,    # 트리거 강함
@@ -348,7 +348,7 @@ def test_trend_reversal_enforce_adds_trigger(monkeypatch, tmp_path):
         seen["triggers"] = list(req.triggers_fired)
         return _llm_resp(action="HOLD", params={})
 
-    with patch("engine.ai_native.orchestrator.dual_review", _mock_review):
+    with patch("engine.learn.ai_native.orchestrator.dual_review", _mock_review):
         result = orch.evaluate_position(
             pos, snapshot=_reversal_snapshot(), opposite_signal_score=90,
         )
@@ -374,7 +374,7 @@ def test_trend_reversal_observe_default_no_behavior_change(monkeypatch, tmp_path
         seen["triggers"] = list(req.triggers_fired)
         return _llm_resp(action="HOLD", params={})
 
-    with patch("engine.ai_native.orchestrator.dual_review", _mock_review):
+    with patch("engine.learn.ai_native.orchestrator.dual_review", _mock_review):
         # opposite(35)+large_liquidation(30)=65 → LLM 호출되지만 reversal 트리거는 미추가
         result = orch.evaluate_position(
             pos, snapshot=_reversal_snapshot(),
@@ -404,7 +404,7 @@ def test_trend_reversal_enforce_dedup_suppresses_repeat(monkeypatch, tmp_path):
     )
     snap = _reversal_snapshot()
 
-    with patch("engine.ai_native.orchestrator.dual_review",
+    with patch("engine.learn.ai_native.orchestrator.dual_review",
                lambda req: _llm_resp(action="HOLD", params={})):
         r1 = orch.propose_position_action(pos, snapshot=snap, opposite_signal_score=90)
         r2 = orch.propose_position_action(pos, snapshot=snap, opposite_signal_score=90)
@@ -417,7 +417,7 @@ def test_trend_reversal_enforce_dedup_suppresses_repeat(monkeypatch, tmp_path):
 
 def test_seconds_until_refresh_allowed():
     """Codex S2: min-interval 잔여 — force-refresh 가 실제 refresh 로 이어지게 worker 가 사용."""
-    from engine.ai_native.scenario_analyzer import MarketScenarioAnalyzer
+    from engine.learn.ai_native.scenario_analyzer import MarketScenarioAnalyzer
     an = MarketScenarioAnalyzer()
     assert an.seconds_until_refresh_allowed() == 0.0  # 미refresh → 즉시 가능
     an._last_refresh_ts = datetime.now(timezone.utc)
@@ -451,7 +451,7 @@ def test_immediate_event_triggers_force_refresh(monkeypatch, tmp_path):
         symbol="BTCUSDT", side=PositionSide.LONG, quantity=0.05,
         entry_price=67500.0, stop_loss=66800.0, mark_price=68000.0, initial_quantity=0.05,
     )
-    with patch("engine.ai_native.orchestrator.dual_review",
+    with patch("engine.learn.ai_native.orchestrator.dual_review",
                lambda req: _llm_resp(action="HOLD", params={})):
         orch.propose_position_action(
             pos, opposite_signal_score=90, recent_liquidation_usd_long=2_000_000.0,
@@ -472,7 +472,7 @@ def test_confirmed_long_reversal_triggers_force_refresh_observe(monkeypatch, tmp
         symbol="BTCUSDT", side=PositionSide.SHORT, quantity=0.05,
         entry_price=67500.0, stop_loss=68200.0, mark_price=67000.0, initial_quantity=0.05,
     )
-    with patch("engine.ai_native.orchestrator.dual_review",
+    with patch("engine.learn.ai_native.orchestrator.dual_review",
                lambda req: _llm_resp(action="HOLD", params={})):
         orch.propose_position_action(pos, snapshot=_long_reversal_snapshot())
     assert orch._force_refresh.is_set()
@@ -497,7 +497,7 @@ def test_trend_reversal_disabled_flag(monkeypatch, tmp_path):
         seen["triggers"] = list(req.triggers_fired)
         return _llm_resp(action="HOLD", params={})
 
-    with patch("engine.ai_native.orchestrator.dual_review", _mock_review):
+    with patch("engine.learn.ai_native.orchestrator.dual_review", _mock_review):
         result = orch.evaluate_position(
             pos, snapshot=_reversal_snapshot(),
             opposite_signal_score=90, recent_liquidation_usd_long=2_000_000.0,
@@ -522,7 +522,7 @@ def test_orchestrator_review_request_keeps_signal_score_freshness(monkeypatch, t
         seen["triggers"] = list(req.triggers_fired)
         return _llm_resp(action="HOLD", params={})
 
-    with patch("engine.ai_native.orchestrator.dual_review", _mock_review):
+    with patch("engine.learn.ai_native.orchestrator.dual_review", _mock_review):
         result = orch.evaluate_position(
             pos,
             opposite_signal_score=90,
@@ -550,7 +550,7 @@ def test_orchestrator_initial_review_for_new_open_position(monkeypatch, tmp_path
         seen["triggers"] = list(req.triggers_fired)
         return _llm_resp(action="HOLD", params={})
 
-    with patch("engine.ai_native.orchestrator.dual_review", _mock_review):
+    with patch("engine.learn.ai_native.orchestrator.dual_review", _mock_review):
         result = orch.evaluate_position(pos)
 
     assert result is not None
@@ -569,7 +569,7 @@ def test_orchestrator_skips_when_score_below(monkeypatch, tmp_path):
         entry_price=67500.0, stop_loss=66800.0, mark_price=68000.0, initial_quantity=0.05,
     )
     # 트리거 없음 → score=0 → LLM 호출 X
-    with patch("engine.ai_native.orchestrator.dual_review") as mock_review:
+    with patch("engine.learn.ai_native.orchestrator.dual_review") as mock_review:
         result = orch.evaluate_position(pos)
         mock_review.assert_not_called()
     assert result is None
@@ -592,7 +592,7 @@ def test_orchestrator_kill_switch_blocks(monkeypatch, tmp_path):
     def _mock_review(req):
         return _llm_resp(action="ADD_PARTIAL", params={"addon_qty_ratio": 0.5})
 
-    with patch("engine.ai_native.orchestrator.dual_review", _mock_review):
+    with patch("engine.learn.ai_native.orchestrator.dual_review", _mock_review):
         result = orch.evaluate_position(
             pos, opposite_signal_score=90,
         )
@@ -612,7 +612,7 @@ def test_orchestrator_background_worker_lifecycle(monkeypatch):
         calls["n"] += 1
         return {"btc": {}}
 
-    with patch("engine.ai_native.scenario_analyzer.generate_json",
+    with patch("engine.learn.ai_native.scenario_analyzer.generate_json",
                return_value=(None, {"model": "test", "latency_ms": 0, "role": "scenario", "fallback_reason": "x"})):
         orch.start_background(_provider)
         time.sleep(0.05)   # worker 가 시작되도록
@@ -720,7 +720,7 @@ def test_evaluate_position_uses_injected_current_price(monkeypatch):
 def test_build_review_request_injects_recent_response_history(monkeypatch):
     """_build_review_request 가 response_log 직전 대응을 history 슬롯에 최근순 주입 +
     plumbing(symbol/pair_id/decision_id/details)·None 키 드롭."""
-    import engine.review.response_log as rl
+    import engine.learn.review.response_log as rl
     monkeypatch.setenv("CRYPTO_RESPONSE_LOG_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_AINC_HISTORY_LIMIT", "3")
     # 직전 대응 2건(BTCUSDT LONG) — TIGHTEN_SL 먼저(오래됨), PARTIAL_EXIT 나중(최근)
@@ -755,7 +755,7 @@ def test_build_review_request_injects_recent_response_history(monkeypatch):
 
 def test_build_review_request_history_limit_zero_rolls_back(monkeypatch):
     """CRYPTO_AINC_HISTORY_LIMIT=0 → history=[] (byte-identical 롤백, 기존 동작)."""
-    import engine.review.response_log as rl
+    import engine.learn.review.response_log as rl
     monkeypatch.setenv("CRYPTO_RESPONSE_LOG_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_AINC_HISTORY_LIMIT", "0")
     rl.record_response(source="static", symbol="BTCUSDT", side="LONG", action="HOLD")

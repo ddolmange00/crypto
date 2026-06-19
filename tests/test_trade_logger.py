@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from engine.review.trade_logger import TradeLogger
+from engine.learn.review.trade_logger import TradeLogger
 
 
 def _logger(tmp_path: Path) -> TradeLogger:

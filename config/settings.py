@@ -135,8 +135,8 @@ class Settings:
     symbol_risk_multiplier: Optional[dict] = None
 
     # IMP-005: WebSocket aggTrade 기반 실시간 CVD 사용 여부 (default OFF)
-    # False/None: 기존 OHLCV 근사 CVD (engine/analysis/order_flow.py cvd_values)
-    # True: engine/scanner/cvd_accumulator.py 기반 정밀 CVD (15분/1시간 bucket)
+    # False/None: 기존 OHLCV 근사 CVD (engine/observe/analysis/order_flow.py cvd_values)
+    # True: engine/observe/scanner/cvd_accumulator.py 기반 정밀 CVD (15분/1시간 bucket)
     # 활성화 조건: 봇이 binance_ws_client로 aggTrade 스트림 수신 중이어야 함
     # paper monitoring 검증 후 default ON 결정 예정
     use_websocket_cvd: bool = False
@@ -167,7 +167,7 @@ class Settings:
     entry_block_soft_penalty: int = 0
 
     # ── Phase D (2026-05-23) — Multi-symbol universe 확장 ────────────────
-    # config/universe.py + engine/scanner/universe_builder.py 와 연동.
+    # config/universe.py + engine/observe/scanner/universe_builder.py 와 연동.
     # universe_tier=None 이면 기존 동작 (symbols 직접 사용).
     # 채워져 있으면 bot.py / main.py 부팅 시 build_universe(tier) 로 symbols 재구성.
     universe_tier: Optional[str] = None              # 'default' / 'extended' / 'custom'
@@ -310,7 +310,7 @@ class Settings:
             if not isinstance(self.preset_per_symbol, dict):
                 raise ConfigurationError("preset_per_symbol must be a dict or None")
             # PRESETS는 engine_presets에 정의 — 순환 import 회피 위해 지연 import
-            from engine.backtest.engine_presets import PRESETS  # noqa: WPS433
+            from engine.infra.backtest.engine_presets import PRESETS  # noqa: WPS433
             for sym, preset in self.preset_per_symbol.items():
                 if not isinstance(sym, str) or not isinstance(preset, str):
                     raise ConfigurationError(

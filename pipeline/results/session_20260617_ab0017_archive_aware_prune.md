@@ -10,14 +10,14 @@ AB-0017: make `response_log.jsonl` and `ai_native_entry_params.jsonl` safe to bo
 
 ## Files Changed
 
-- `engine/review/archive_jsonl.py`: new archive-aware JSONL reader with malformed/read issue reporting and active/archive duplicate suppression.
-- `engine/review/data_rollup.py`: archive before active rewrite; prune `response_log.jsonl` and `ai_native_entry_params.jsonl`.
+- `engine/learn/review/archive_jsonl.py`: new archive-aware JSONL reader with malformed/read issue reporting and active/archive duplicate suppression.
+- `engine/learn/review/data_rollup.py`: archive before active rewrite; prune `response_log.jsonl` and `ai_native_entry_params.jsonl`.
 - `scripts/p4_counterfactual_analytics.py`: archive-aware `response_log`/action-log read and `read_issues` output.
 - `scripts/llm_entry_param_analytics.py`: archive-aware entry-param journal read.
-- `engine/review/daily_self_review.py`: archive-aware JSONL loader for entry params/actions.
+- `engine/learn/review/daily_self_review.py`: archive-aware JSONL loader for entry params/actions.
 - `scripts/daily_retro_pack.py`: archive-aware scan for response log and other JSONL inputs.
-- `engine/review/critical_data_backup.py`: include `data/archive`.
-- `engine/review/response_log.py`: updated stale prune comment.
+- `engine/learn/review/critical_data_backup.py`: include `data/archive`.
+- `engine/learn/review/response_log.py`: updated stale prune comment.
 - Tests: `tests/test_data_rollup.py`, `tests/test_p4_counterfactual.py`, `tests/test_llm_entry_param_analytics.py`, `tests/test_daily_self_review.py`, `tests/test_daily_retro_pack.py`, `tests/test_critical_data_backup.py`.
 
 ## RED / GREEN Evidence
@@ -45,7 +45,7 @@ AB-0017: make `response_log.jsonl` and `ai_native_entry_params.jsonl` safe to bo
   - PASS: 6 tests.
 - `python3 -m pytest tests/test_data_rollup.py tests/test_p4_counterfactual.py tests/test_llm_entry_param_analytics.py tests/test_daily_self_review.py tests/test_daily_retro_pack.py tests/test_critical_data_backup.py -q`
   - PASS: 66 tests.
-- `python3 -m py_compile engine/review/archive_jsonl.py engine/review/data_rollup.py engine/review/daily_self_review.py engine/review/critical_data_backup.py engine/review/response_log.py scripts/p4_counterfactual_analytics.py scripts/llm_entry_param_analytics.py scripts/daily_retro_pack.py`
+- `python3 -m py_compile engine/learn/review/archive_jsonl.py engine/learn/review/data_rollup.py engine/learn/review/daily_self_review.py engine/learn/review/critical_data_backup.py engine/learn/review/response_log.py scripts/p4_counterfactual_analytics.py scripts/llm_entry_param_analytics.py scripts/daily_retro_pack.py`
   - PASS.
 
 ## Rollback

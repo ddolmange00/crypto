@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from engine.ai_native import (
+from engine.learn.ai_native import (
     ACTIONS,
     LLMReviewRequest,
     LLMReviewResponse,

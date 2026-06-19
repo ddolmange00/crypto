@@ -31,7 +31,7 @@ from typing import Any, Dict, List
 # 프로젝트 root를 path에 추가
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from engine.backtest.engine_presets import (
+from engine.infra.backtest.engine_presets import (
     ENGINE_AL_BROOKS_2E,
     ENGINE_BREAKDOWN,
     ENGINE_CVD,
@@ -50,8 +50,8 @@ from engine.backtest.engine_presets import (
     ENGINE_WYCKOFF_SPRING,
     ENGINE_WYCKOFF_UTAD,
 )
-from engine.backtest.metrics import compute_metrics
-from engine.backtest.simulator import BacktestConfig, BacktestSimulator
+from engine.infra.backtest.metrics import compute_metrics
+from engine.infra.backtest.simulator import BacktestConfig, BacktestSimulator
 
 # 로깅은 WARNING만 출력 (INFO 로그 줄이기)
 logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s: %(message)s")

@@ -1,4 +1,4 @@
-"""P3.5 — ThesisType 3축 직교 모델 (engine/signal/thesis_type.py).
+"""P3.5 — ThesisType 3축 직교 모델 (engine/decide/signal/thesis_type.py).
 
 핀: 5+UNKNOWN enum / 엔진→thesis 매핑(evaluate() 근거) / 미상→UNKNOWN(추측 금지) /
 default_style 은 prior(신호 declared 우선) / coverage(라이브 엔진 전건 분류).
@@ -6,7 +6,7 @@ P3.5 unwired = byte-identical(어떤 실행경로도 미사용) — 분류 로�
 """
 import pytest
 
-from engine.signal.thesis_type import (
+from engine.decide.signal.thesis_type import (
     ENGINE_THESIS,
     THESIS_DEFAULT_STYLE,
     ThesisType,

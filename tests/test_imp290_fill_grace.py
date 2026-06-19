@@ -11,13 +11,13 @@ from pathlib import Path
 import pytest
 
 from config.settings import Settings
-from engine.execution import triple_barrier as tb
-from engine.execution.base import (
+from engine.execute.execution import triple_barrier as tb
+from engine.execute.execution.base import (
     OrderRequest, OrderSide, Position, PositionSide, TradeStyle,
 )
-from engine.execution.paper_broker import PaperBroker
-from engine.execution.position_monitor import PositionMonitor
-from engine.risk.risk_engine import RiskEngine
+from engine.execute.execution.paper_broker import PaperBroker
+from engine.execute.execution.position_monitor import PositionMonitor
+from engine.risk.risk.risk_engine import RiskEngine
 
 
 @pytest.fixture(autouse=True)

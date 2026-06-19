@@ -7,10 +7,10 @@ from pathlib import Path
 
 
 def test_thesis_modules_export_legacy_objects():
-    thesis_builder = importlib.import_module("engine.thesis.thesis_builder")
-    legacy_builder = importlib.import_module("engine.signal.thesis_builder")
-    thesis_type = importlib.import_module("engine.thesis.thesis_type")
-    legacy_type = importlib.import_module("engine.signal.thesis_type")
+    thesis_builder = importlib.import_module("engine.decide.thesis.thesis_builder")
+    legacy_builder = importlib.import_module("engine.decide.signal.thesis_builder")
+    thesis_type = importlib.import_module("engine.decide.thesis.thesis_type")
+    legacy_type = importlib.import_module("engine.decide.signal.thesis_type")
 
     assert legacy_builder.Thesis is thesis_builder.Thesis
     assert legacy_builder.build_thesis is thesis_builder.build_thesis
@@ -25,14 +25,14 @@ def test_thesis_modules_export_legacy_objects():
 
 
 def test_risk_gate_modules_export_legacy_objects():
-    seq = importlib.import_module("engine.risk.seq_quality")
-    legacy_seq = importlib.import_module("engine.signal.seq_quality")
-    direction = importlib.import_module("engine.risk.direction_block")
-    legacy_direction = importlib.import_module("engine.signal.direction_block")
-    regime = importlib.import_module("engine.risk.regime_engine_gate")
-    legacy_regime = importlib.import_module("engine.signal.regime_engine_gate")
-    adaptive = importlib.import_module("engine.risk.adaptive_grade")
-    legacy_adaptive = importlib.import_module("engine.signal.adaptive_grade")
+    seq = importlib.import_module("engine.risk.risk.seq_quality")
+    legacy_seq = importlib.import_module("engine.decide.signal.seq_quality")
+    direction = importlib.import_module("engine.risk.risk.direction_block")
+    legacy_direction = importlib.import_module("engine.decide.signal.direction_block")
+    regime = importlib.import_module("engine.risk.risk.regime_engine_gate")
+    legacy_regime = importlib.import_module("engine.decide.signal.regime_engine_gate")
+    adaptive = importlib.import_module("engine.risk.risk.adaptive_grade")
+    legacy_adaptive = importlib.import_module("engine.decide.signal.adaptive_grade")
 
     for name in (
         "SignalHealth",
@@ -60,27 +60,27 @@ def test_risk_gate_modules_export_legacy_objects():
 def test_production_callers_use_thesis_and_risk_gate_paths():
     root = Path(__file__).resolve().parents[1]
     production_files = {
-        "executor": root / "engine" / "execution" / "executor.py",
-        "scenario_pipeline": root / "engine" / "scenario" / "pipeline.py",
-        "support_dip": root / "engine" / "signal" / "support_dip_long_signal.py",
-        "wyckoff_spring": root / "engine" / "signal" / "wyckoff_spring_signal.py",
-        "liquidation_recover": root / "engine" / "signal" / "liquidation_recover.py",
+        "executor": root / "engine" / "execute" / "execution" / "executor.py",
+        "scenario_pipeline": root / "engine" / "decide" / "scenario" / "pipeline.py",
+        "support_dip": root / "engine" / "decide" / "signal" / "support_dip_long_signal.py",
+        "wyckoff_spring": root / "engine" / "decide" / "signal" / "wyckoff_spring_signal.py",
+        "liquidation_recover": root / "engine" / "decide" / "signal" / "liquidation_recover.py",
     }
     sources = {name: path.read_text() for name, path in production_files.items()}
 
     banned = (
-        "engine.signal.thesis_builder",
-        "engine.signal.thesis_type",
-        "engine.signal.seq_quality",
-        "engine.signal.direction_block",
-        "engine.signal.regime_engine_gate",
-        "engine.signal.adaptive_grade",
+        "engine.decide.signal.thesis_builder",
+        "engine.decide.signal.thesis_type",
+        "engine.decide.signal.seq_quality",
+        "engine.decide.signal.direction_block",
+        "engine.decide.signal.regime_engine_gate",
+        "engine.decide.signal.adaptive_grade",
     )
     for name, source in sources.items():
         for banned_import in banned:
             assert banned_import not in source, f"{name} still imports {banned_import}"
 
-    thesis_source = (root / "engine" / "thesis" / "thesis_builder.py").read_text()
-    assert "engine.signal.thesis_type" not in thesis_source
-    risk_seq_source = (root / "engine" / "risk" / "seq_quality.py").read_text()
-    assert "engine.signal.seq_quality" not in risk_seq_source
+    thesis_source = (root / "engine" / "decide" / "thesis" / "thesis_builder.py").read_text()
+    assert "engine.decide.signal.thesis_type" not in thesis_source
+    risk_seq_source = (root / "engine" / "risk" / "risk" / "seq_quality.py").read_text()
+    assert "engine.decide.signal.seq_quality" not in risk_seq_source

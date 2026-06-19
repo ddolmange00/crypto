@@ -14,9 +14,9 @@ from typing import List
 
 import pytest
 
-from engine.analysis.indicators import keltner_channel
-from engine.scanner.market_data import Candle, MarketSnapshot
-from engine.signal.keltner_rsi_signal import (
+from engine.observe.analysis.indicators import keltner_channel
+from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from engine.decide.signal.keltner_rsi_signal import (
     KeltnerRSISignalEngine,
     is_enabled,
 )

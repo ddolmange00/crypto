@@ -4,7 +4,7 @@
     "/Users/ljm/CRYPTO_PROJECT/bot.py"
   ],
   "핵심변경요약": "① BotState에 second_entry_engine / position_store 필드 추가. ② _run_scan_once()에 9개 엔진 추가(FibonacciPullback, MomentumBurst, ElliottWave, VWAPReclaim, CVDDivergence, FundingContrarian, WyckoffSpring, WyckoffUTAD, 기존5개 유지) → _base_engines 13개. AlBrooksSecondEntryEngine 싱글톤(_state.second_entry_engine)을 매 스캔마다 attach_inner_engines 호출 후 _signal_engines에 포함. ③ 체결 성공 직후 PositionStateStore.upsert() 호출 (SL/TP 메타데이터 디스크 저장). ④ _monitor_loop()에 on_sl_hit 콜백(_on_sl_hit_callback) 연결 — second_entry_engine.register_stop_out + position_store.remove 동시 처리. TP 청산된 포지션도 positions_before/after 차집합으로 감지하여 position_store.remove 호출. ⑤ main()에서 AlBrooksSecondEntryEngine, PositionStateStore 1회 초기화 및 _state 저장. 기존 기록 로드 후 로그 알림.",
-  "테스트결과": "python3 -m pytest tests/ → 374 passed in 6.49s (신규 회귀 0건). python3 -c 'from engine.signal.al_brooks_second_entry_signal import AlBrooksSecondEntryEngine; print(OK)' → OK. python3 -c 'import bot; print(OK)' → OK.",
+  "테스트결과": "python3 -m pytest tests/ → 374 passed in 6.49s (신규 회귀 0건). python3 -c 'from engine.decide.signal.al_brooks_second_entry_signal import AlBrooksSecondEntryEngine; print(OK)' → OK. python3 -c 'import bot; print(OK)' → OK.",
   "D항목": [
     "second_entry_engine은 _state 싱글톤으로 보관하여 stop-out 상태(deque)가 루프 재진입마다 초기화되지 않음 — 실제 코드 구조 확인 완료.",
     "PositionStateStore.upsert 의 quantity 필드는 0.0으로 저장 — 이 store의 목적은 SL/TP 메타데이터 참조이며 정밀 수량 동기화가 아님을 코드 주석으로 명시.",

@@ -12,7 +12,7 @@
 
 ### Sprint 4-A — TriggerScorer (1주)
 
-`engine/ai_native/trigger_scorer.py`
+`engine/learn/ai_native/trigger_scorer.py`
 
 - 트리거 이벤트 수집기 (변동성/모멘텀/시그널/호가/R-mile/이벤트/시간)
 - MarketContext.trigger_weights 동적 가중치 적용
@@ -23,7 +23,7 @@
 
 ### Sprint 4-B — ContextBuilder + LLMReviewer (1주)
 
-`engine/ai_native/context_builder.py`, `llm_reviewer.py`
+`engine/learn/ai_native/context_builder.py`, `llm_reviewer.py`
 
 - `LLMReviewRequest` 구조화 prompt 생성 (YAML in markdown 형태)
 - Dual LLM 호출 (qwen2.5:7b + deepseek-r1:7b 병렬)
@@ -36,7 +36,7 @@
 
 ### Sprint 4-C — ActionExecutor + 통합 (1주)
 
-`engine/ai_native/action_executor.py`
+`engine/learn/ai_native/action_executor.py`
 
 - 10종 액션 → broker/position 매핑
   - HOLD: no-op
@@ -63,7 +63,7 @@
 
 ### ✅ Sprint 4-A — TriggerScorer (2026-05-24, default OFF)
 
-**신규 파일**: `engine/ai_native/trigger_scorer.py`
+**신규 파일**: `engine/learn/ai_native/trigger_scorer.py`
 
 **구성요소**:
 - `TriggerEvent(name, detail, intensity)` — frozen dataclass, 이벤트 단위
@@ -88,8 +88,8 @@
 
 **신규 파일**
 
-- `engine/ai_native/context_builder.py` — `LLMReviewRequest` → 구조화 prompt(YAML-style 본문 + JSON 응답 스키마 강제) + `parse_response(json, meta)` → `LLMReviewResponse` (action ∈ ACTIONS 검증, confidence/next_review clamp, NaN/inf 거부, params dict 보장).
-- `engine/ai_native/llm_reviewer.py` — Dual LLM 합의 모듈.
+- `engine/learn/ai_native/context_builder.py` — `LLMReviewRequest` → 구조화 prompt(YAML-style 본문 + JSON 응답 스키마 강제) + `parse_response(json, meta)` → `LLMReviewResponse` (action ∈ ACTIONS 검증, confidence/next_review clamp, NaN/inf 거부, params dict 보장).
+- `engine/learn/ai_native/llm_reviewer.py` — Dual LLM 합의 모듈.
   - `dual_review(req)` — qwen2.5:7b + llama3.1:8b 병렬 호출(threading) → `_consensus_from_pair`.
   - 합의 매트릭스:
     | 케이스 | 처리 |
@@ -120,7 +120,7 @@
 
 ### ✅ Sprint 4-C — ActionExecutor (2026-05-24, default OFF)
 
-**신규 파일**: `engine/ai_native/action_executor.py`
+**신규 파일**: `engine/learn/ai_native/action_executor.py`
 
 **핵심 구성**:
 - `ActionExecutor(broker, counter, notifier, kill_switch_check)` — LLM 결정 → broker 매핑

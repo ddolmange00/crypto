@@ -75,7 +75,7 @@
 
 선택이 아니라 **엔진 내부 수치**를 고친다. 핵심 원칙: **live 가 아니라 backtest 에서 튜닝**
 (live per-engine 튜닝은 저표본·lookahead 로 수렴 불가). 기존 자산 재사용:
-`engine/backtest/simulator.py`, `engine/backtest/metrics.py`(PF/MDD/Sharpe), `scripts/nightly_backtest.py`,
+`engine/infra/backtest/simulator.py`, `engine/infra/backtest/metrics.py`(PF/MDD/Sharpe), `scripts/nightly_backtest.py`,
 `scripts/backtest_matrix.py`. 비어있는 고리: 파라미터 오버레이 hook(`CRYPTO_SL_MULT_OVERRIDE` 는
 skeleton — 어떤 엔진도 미소비, 검증됨).
 
@@ -102,10 +102,10 @@ skeleton — 어떤 엔진도 미소비, 검증됨).
 > 권고)를 낸다 — 단 직접 적용 X, **문서화 후 사람 승인**.
 
 기존 조각 (대부분 존재 — 통합만 필요):
-- `engine/review/llm_trade_reviewer.py` → 종료 trade LLM 복기 → `data/trade_reviews.jsonl`.
-- `engine/review/daily_self_review.py` → 일일 이상치 진단(이미 SSOT 통계 소비, IMP-230).
-- `engine/review/improvement_proposer.py` → 진단 → 구조화 제안(근거/방향/기대효과/Phase).
-- `engine/ai_native/threshold_advisor.py` → LLM 임계 자문(ModelRole.SCENARIO).
+- `engine/learn/review/llm_trade_reviewer.py` → 종료 trade LLM 복기 → `data/trade_reviews.jsonl`.
+- `engine/learn/review/daily_self_review.py` → 일일 이상치 진단(이미 SSOT 통계 소비, IMP-230).
+- `engine/learn/review/improvement_proposer.py` → 진단 → 구조화 제안(근거/방향/기대효과/Phase).
+- `engine/learn/ai_native/threshold_advisor.py` → LLM 임계 자문(ModelRole.SCENARIO).
 - `scripts/weekly_evolution_summary.py` → **이미 주간 문서 생성**(`pipeline/weekly_summaries/YYYY-Www.md`).
 
 설계 (신규는 "소견 종합기" 1개):

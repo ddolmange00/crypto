@@ -1,11 +1,11 @@
 {
   "작업목표": "IR-P1-4 PositionMonitor ALL_BLOCK 킬스위치 우회 제거",
   "변경파일": [
-    "engine/execution/position_monitor.py",
+    "engine/execute/execution/position_monitor.py",
     "tests/test_position_monitor.py"
   ],
   "핵심변경요약": "check_and_act() 루프 내 SL/TP 체크 이전에 should_block_exit() 호출 추가. ALL_BLOCK 모드 활성 시 해당 심볼의 SL/TP1/TP2 자동 청산 전부 차단 + logger.warning() 기록. entry_only 모드는 should_block_exit()=False이므로 청산 정상 허용 — 손실 포지션 방치 없음. kill_switch 모듈 top-level import로 추가.",
-  "테스트결과": "python3 -m pytest tests/ → 374 passed, 0 failed (기존 370 + 신규 4개). python3 -c 'from engine.execution.position_monitor import PositionMonitor; print(\"OK\")' → OK",
+  "테스트결과": "python3 -m pytest tests/ → 374 passed, 0 failed (기존 370 + 신규 4개). python3 -c 'from engine.execute.execution.position_monitor import PositionMonitor; print(\"OK\")' → OK",
   "D항목": [
     "should_block_exit() 실제 구현 확인: is_kill_active() and get_kill_mode() == KillMode.ALL_BLOCK — entry_only 모드에서는 False 반환 확인됨",
     "ALL_BLOCK 차단 시 logger.warning()으로 심볼명 포함 명확한 경고 기록 — 수동 개입 필요 문구 포함",

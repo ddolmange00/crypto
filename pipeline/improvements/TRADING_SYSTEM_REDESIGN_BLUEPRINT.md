@@ -34,21 +34,21 @@
 
 | # | 구성요소 | 상태 | 코드 위치 / 갭 |
 |---|---|---|---|
-| 1 | BTC 거시 멀티-TF | ✅ EXISTS | `engine/analysis/btc_multitf_state.py` (15m~1mo 7TF, trend_confidence) |
+| 1 | BTC 거시 멀티-TF | ✅ EXISTS | `engine/observe/analysis/btc_multitf_state.py` (15m~1mo 7TF, trend_confidence) |
 | 2 | 분봉 단기추세 *통합* | 🟡 PARTIAL | 신호엔진 내장(`multi_tf/scalp_*`,`day_*`), 글로벌 통합상태 없음 → 단기 trend aggregator 필요 |
 | 3 | MSS 독립계층 | 🟡 PARTIAL | `trend_reversal.py:188 _swing_structure_flip` (reversal 서브) → 독립 Structure Layer 승격 필요 |
-| 4 | 청산맵 ingestion | 🟡 PARTIAL | `engine/analysis/liquidation_map.py`(추정)+`taker_flow_client` → 실시간 heatmap 없음(추정으로 동작은 함) |
-| 5 | 큰 S/R 기준 | ✅ EXISTS | `engine/analysis/confluence_zone_map.py`(key_levels/fib/volume_profile confluence) |
+| 4 | 청산맵 ingestion | 🟡 PARTIAL | `engine/observe/analysis/liquidation_map.py`(추정)+`taker_flow_client` → 실시간 heatmap 없음(추정으로 동작은 함) |
+| 5 | 큰 S/R 기준 | ✅ EXISTS | `engine/observe/analysis/confluence_zone_map.py`(key_levels/fib/volume_profile confluence) |
 | 6 | EQS (RR 자리품질) | ✅ EXISTS(분산) | `seq_quality.py`(4축)+`entry_quality.py`(expected_net_R)+`over_extension_gate.py` → 단일 EQS 게이트로 통합·zone경로 명시배선 필요 |
 | 7 | Liquidity Trap Risk 필터 | 🟡 PARTIAL | 청산 계산 있으나 진입 size/block 연계 없음 → 게이트 신설 |
 | 8 | 확률형 시나리오 A/B/C | ❌ MISSING | `scenario_queue.py`/`zone_scenario.py` 단일경로·확률없음 → A/B/C 다중확률 신설 (최대 신규작업) |
 | 9 | 신호 즉시vs대기 | ✅ EXISTS | `seq_quality.py:409`(4-mode)+`over_extension_gate.py`(2-factor) |
-| 10 | SL 구조추종 트레일 | ✅ EXISTS | `engine/execution/structural_stop.py`(swing low, widen-only) |
+| 10 | SL 구조추종 트레일 | ✅ EXISTS | `engine/execute/execution/structural_stop.py`(swing low, widen-only) |
 | 11 | TP 저항구간 동적 | 🟡 PARTIAL | `scripts/analyze_dynamic_tp.py`(분석기만), zone_scenario tp=구조TP는 있음 → 실시간 enforce 엔진 |
-| 12 | 승격 정량 규칙 | ✅ EXISTS | `engine/execution/style_manager.py:99`(1.5%+trend flip+R floor) |
+| 12 | 승격 정량 규칙 | ✅ EXISTS | `engine/execute/execution/style_manager.py:99`(1.5%+trend flip+R floor) |
 | 13 | 시간청산+LLM override | ✅ EXISTS | `position_monitor.py`(엔진 TIME_STOP 우선 + LLM defer 연장) — 역할 방향 정확 |
 | 14 | MAX_LOSS_R 백스톱 | ✅ EXISTS | `position_monitor.py:39,288`(ALL_BLOCK 관통, protective_sl) |
-| 15 | 대시보드 가시화 | 🟡 부분 | `engine/ops/crypto_dashboard_state.py` — 6있음/5없음(추매·손절예정·A/B/C·EQS·TrapRisk·승격) |
+| 15 | 대시보드 가시화 | 🟡 부분 | `engine/infra/ops/crypto_dashboard_state.py` — 6있음/5없음(추매·손절예정·A/B/C·EQS·TrapRisk·승격) |
 
 **요약: 코어 ~70% EXISTS.** 진짜 신규=**A/B/C 확률시나리오(8)** + **Liquidity Trap Risk(7)**. 보강=분봉통합(2)·MSS독립(3)·EQS통합(6)·TP enforce(11)·대시보드(15).
 
@@ -69,10 +69,10 @@ All key claims verified. The component sections are accurate modulo path details
 The verified ground truth that anchors corrections:
 - `apply_regime_direction_policy` confirms soft-DEMOTE preserves MTF/market_bias/safety blocks (confluence.py:110).
 - `combined_mult` is an 8-factor product at executor.py:1280 with no btc/thesis/density/tier term — confirmed.
-- `direction_block.py` is at **engine/signal/**, has `is_directional_block_long` but NOT `_short` (real gap).
+- `direction_block.py` is at **engine/decide/signal/**, has `is_directional_block_long` but NOT `_short` (real gap).
 - `scenario_queue` fire path is observe-only (`fire_fn=None` at bot.py:1006); P5 unwired — confirmed.
 - Dashboard schema `crypto_dashboard.v2`, dual keys `entry_algorithms`/`entry_algorithm_meta` confirmed.
-- Moved paths: `engine/suppression.py`, `engine/execution/position_state.py`, `engine/execution/breakeven_r.py`, `engine/signal/multi_tf/mtf_confluence_swing.py`.
+- Moved paths: `engine/suppression.py`, `engine/execute/execution/position_state.py`, `engine/execute/execution/breakeven_r.py`, `engine/decide/signal/multi_tf/mtf_confluence_swing.py`.
 
 ---
 
@@ -259,7 +259,7 @@ The system is a **measurement-first, soft-weighted, plug-in engine pipeline**. D
 | **P6 — Per-engine location/approach gates** | fade engines require location proximity; directional engines get approach gates; soft `thesis_aligned` multiplier; `is_directional_block_short` + symmetric bypass (shadow) | `engine_profile.py`, `executor.py`, new `direction_block.is_directional_block_short`, fade/breakdown engines | build correct, **observe** | forward reconstructor-net-R cohort n≥30 + `/codex-quant` per gate | env flag per gate → no precondition | **YES** (signal logic / gate_policy) |
 | **P7 — Soft sizing weights** | btc/thesis/density/tier factors into `combined_mult`; activate `weapon_weights` + eligibility soft; composite selection | `executor.py:1280`, `engine_registry.py` | observe-log would-apply | forward cohort + `/codex-quant` per factor | factor=1.0 each | **YES** (position_sizing) |
 | **P8 — Structural exit** | wire `structural_sl`→Position.stop_loss; unify RUNNER SSOT; max-loss-R backstop; fee-aware BE; exit_profile; wick-trap (revised) | `executor.py`, `position_monitor.py`, `position_state.py`, `triple_barrier.py`, `breakeven_r.py` | observe per stage | forward net-R cohort n≥30 + `/codex-safety` (wick-trap) + `/codex-quant` | per-stage env flag / fixed-ATR fallback | **YES** (stop_loss / liquidation) |
-| **P9 — Chart-pattern engines** | DoubleTop/Bottom → H&S → flag → triangle → wedge; shared geometry; liquidation→G22 observe | new `engine/signal/chart_patterns/`, `confluence_zone_map._collect_levels` | default-OFF, shadow-log | per-engine n≥30 + `/codex-safety`, S0/S1=0 | `ENABLED=0` per engine | **YES** (stop_loss/order on flip) |
+| **P9 — Chart-pattern engines** | DoubleTop/Bottom → H&S → flag → triangle → wedge; shared geometry; liquidation→G22 observe | new `engine/decide/signal/chart_patterns/`, `confluence_zone_map._collect_levels` | default-OFF, shadow-log | per-engine n≥30 + `/codex-safety`, S0/S1=0 | `ENABLED=0` per engine | **YES** (stop_loss/order on flip) |
 | **P10 — Zone-anchored laddered entry (capstone)** | P5 fire_fn, engine whitelist, room filter, approach gate, scenario_id dedup, is_zone_sl | `bot.py:1006`, `scenario_queue.py`, `engine_profile.maybe_enqueue_scenario`, new `tests/test_scenario_fire.py` | observe (fire_fn=None) | N≥30 forward scenarios + `/codex-safety` before `CRYPTO_SCENARIO_EXECUTE_ENABLED=1` | `CRYPTO_SCENARIO_ENTRY_ENABLED=0` → byte-identical | **YES** (order_execution + broker_adapter) |
 | **P11 — Activate-now protective layers** | `COMBINED_MULT_CAP=2.0`, heat 5%, damper observe | `.env`, `settings.py` | live (real-money-zero) | none (downside-only, byte-identical <2.0) | unset env | no (caps only) |
 | **P12 — Dashboard reorg (LAST)** | producer cache, dual-write `engine_inventory`, `_FORBIDDEN_KEYS` guard, V3 render move + BTC/alt panel | `bot.py`, `crypto_dashboard_state.py`, STOCKBOT_V3 (separate repo) | observe-only by construction | n/a (surfacing) | additive keys; schema unchanged → V3 ignores | no (no V3 schema edit) |
@@ -316,7 +316,7 @@ The system is a **measurement-first, soft-weighted, plug-in engine pipeline**. D
 
 ---
 
-**Honesty notes (verified this session):** `direction_block.py` is at `engine/signal/`, not `engine/analysis/` as several sections cited; `is_directional_block_short` is genuinely absent (real build, not reuse); moved-file paths are `engine/suppression.py`, `engine/execution/position_state.py`, `engine/execution/breakeven_r.py`, `engine/signal/multi_tf/mtf_confluence_swing.py`. `apply_regime_direction_policy` soft-DEMOTE, the 8-factor `combined_mult` product, `build_zone_scenario` signature, scenario `fire_fn=None` observe-state, and dashboard `crypto_dashboard.v2` dual keys are all confirmed accurate. **No hard directional gate is introduced anywhere in this blueprint** — every BTC/regime/RS input is a soft weight with a hard floor, and the one mechanism that removes a hard gate (short bypass) is bound to the location/approach precondition so it cannot become an end-of-move chase. I could not confirm the live running `.env` value of `CRYPTO_REGIME_DIRECTION_SOFT` (OPEN DECISION #1) — flagged as needing 대표님 confirmation rather than asserted.
+**Honesty notes (verified this session):** `direction_block.py` is at `engine/decide/signal/`, not `engine/observe/analysis/` as several sections cited; `is_directional_block_short` is genuinely absent (real build, not reuse); moved-file paths are `engine/suppression.py`, `engine/execute/execution/position_state.py`, `engine/execute/execution/breakeven_r.py`, `engine/decide/signal/multi_tf/mtf_confluence_swing.py`. `apply_regime_direction_policy` soft-DEMOTE, the 8-factor `combined_mult` product, `build_zone_scenario` signature, scenario `fire_fn=None` observe-state, and dashboard `crypto_dashboard.v2` dual keys are all confirmed accurate. **No hard directional gate is introduced anywhere in this blueprint** — every BTC/regime/RS input is a soft weight with a hard floor, and the one mechanism that removes a hard gate (short bypass) is bound to the location/approach precondition so it cannot become an end-of-move chase. I could not confirm the live running `.env` value of `CRYPTO_REGIME_DIRECTION_SOFT` (OPEN DECISION #1) — flagged as needing 대표님 confirmation rather than asserted.
 
 ---
 
@@ -436,7 +436,7 @@ Early: Protocol+Registry+metadata consolidation+SSOT unification (route bot.py A
 After logic is built and validated: additive `btc_anchor` + `alt_observation` keys in `crypto_dashboard.json` (schema `crypto_dashboard.v2`, crypto_dashboard_state.py:47; additive-only, V3 untouched), reusing `relative_strength.vs_btc_pct` (:62). Execute the mission reorg: MOVE `_crypto_entry_algorithm_inventory` (:605) output into the 크립토 자세한 진단 section and put the new BTC/alt-observation panel in its place.
 
 ### Chart patterns (separate workstream, after spine lands)
-New `engine/analysis/chart_pattern` on the shared fractal base (key_levels._detect_swings :136; indicators.find_swing_highs/lows :418-430), no scipy. Start with double-top/bottom (most quantifiable). Independent observe-only engines (DIVERSITY lesson + plugin on/off lifecycle).
+New `engine/observe/analysis/chart_pattern` on the shared fractal base (key_levels._detect_swings :136; indicators.find_swing_highs/lows :418-430), no scipy. Start with double-top/bottom (most quantifiable). Independent observe-only engines (DIVERSITY lesson + plugin on/off lifecycle).
 
 **OPEN DECISIONS:**
 - 1w/1mo forming-bar policy (point 10 tension): keep the substantially-complete forming weekly/monthly bar for trend FRESHNESS, or drop it for strict lookahead safety? Trend-direction use can tolerate the forming bar, but PATTERN-COMPLETION logic on the same bars cannot (lookahead). 대표님 call: split the rule (forming bar OK for trend_confidence, forbidden for pattern triggers) vs uniform drop.
@@ -483,12 +483,12 @@ Verified against actual code. All primitives the design depends on exist; the de
 ### Build order (system logic strictly before dashboard)
 
 **Phase 0 — shared geometry (do once, before any engine):**
-- `_detect_peaks_and_troughs(candles)` (alternating pivots), `_fit_trendline(pivots)` (slope regression), and a ported NaN/None-safe OHLC extractor from `engine/analysis/trend_reversal.py:118 _aligned_ohlc` (drop a whole candle if any field is NaN — keeps close/high/low index-aligned).
+- `_detect_peaks_and_troughs(candles)` (alternating pivots), `_fit_trendline(pivots)` (slope regression), and a ported NaN/None-safe OHLC extractor from `engine/observe/analysis/trend_reversal.py:118 _aligned_ohlc` (drop a whole candle if any field is NaN — keeps close/high/low index-aligned).
 - Reconcile the 3 pivot impls: `indicators.py:418 find_swing_highs`/`:430 find_swing_lows` (strict `>`/`<`), and `trend_reversal.py:168 _find_pivots` (uses `==` vs window max/min — already accepts flat pivots, contrary to the summary). The shared primitive takes an `equal_ok` flag; default it to mirror `_find_pivots` (==) since double-top/triangle need flat tops. Exclude the last `half` bars (right-confirm) for lookahead safety, as `_find_pivots` already does.
 
 **Phase 1 — plug-in scaffold (NEW infra, not reuse):**
 - `BaseChartPatternEngine` with `.evaluate(snapshot)->Optional[TradeSignal]` (convention confirmed: `wyckoff_spring_signal.py:86`, `fibonacci_pullback_signal.py:44`, `donchian_volume_breakout_signal.py:142`) and `.is_enabled()` reading `CRYPTO_<NAME>_ENABLED`.
-- **Correction:** there is NO existing engine registry. The live scan list is HARDCODED at `main.py:217 _base_engines` (and `engine/backtest/simulator.py:546` for backtest). A `PATTERN_ENGINE_REGISTRY` + `load_pattern_engines()` is new infrastructure; wiring it requires editing `main.py` to consume the loader. Build it, but bill it as new infra, not reuse.
+- **Correction:** there is NO existing engine registry. The live scan list is HARDCODED at `main.py:217 _base_engines` (and `engine/infra/backtest/simulator.py:546` for backtest). A `PATTERN_ENGINE_REGISTRY` + `load_pattern_engines()` is new infrastructure; wiring it requires editing `main.py` to consume the loader. Build it, but bill it as new infra, not reuse.
 - **Default-ON vs OFF:** the dominant codebase convention is `default=True` (donchian/keltner/fvg/multi_tf all default ON — `donchian_volume_breakout_signal.py:71` is `default=True`, NOT OFF as the summary claimed) and lesson `feedback_verified_features_default_on.md` says verified features ship ON. A brand-new *unverified* detection engine legitimately ships `default=OFF` under the *observe→evidence* lesson, but the design must state this reconciliation explicitly (new+untested = OFF until forward cohort; flip ON after n>=30 + /codex-safety), not claim default-OFF as the house convention.
 
 **Phase 2 — engines, reuse-maximizing order:** DoubleTop/Bottom → H&S/iH&S → Bull/Bear flag → Asc/Desc triangle → Rising/Falling wedge → Cup&Handle → Symmetrical triangle (observe). Broadening/bump-and-run/rounding = documented `ENABLED=0` stubs (no silent `pass`, §0-C), deferred until `candles_1w`/`1mo` exist (`MarketSnapshot` has none today; `_closed_candles` + `binance_live_client._INTERVAL_MINUTES` already support `1w`, so adding the field is the only gap).
@@ -693,7 +693,7 @@ All claims were Read-verified against current code. The layer feeds the rebuilt 
 
 ### Layer 5 — Coordinate driver + chart patterns (MID→LATE)
 - **Zone-driven coordinates.** New plug-in engines call `build_zone_scenario(snapshot, side, engine)` (zone_scenario.py:37) and use `enter1/enter2/structural_sl/tp` as real coordinates (structural, not fixed-RR). A valid (non-None) scenario is a precondition. Real placement deferred to scenario_queue P5 (unbuilt) under observe→enforce.
-- **Chart-pattern plug-in registry.** New `engine/signal/chart_patterns/` (confirmed absent — genuinely MISSING). `ChartPatternEngine.evaluate(snapshot)->Optional[PatternSignal]`. First detectors = inverse-H&S/double-bottom (longs at support) and H&S/double-top (shorts at resistance) — these are **reversal-at-structure**, preserving the mandated reversal behavior, NOT trend-continuation FOMO. Coordinates from `build_zone_scenario`; break direction confirmed by `approach_character` (panic=break, orderly=hold). Triangle/wedge/flag/cup DEFERRED (their slope logic is exactly where a hidden directional gate could appear).
+- **Chart-pattern plug-in registry.** New `engine/decide/signal/chart_patterns/` (confirmed absent — genuinely MISSING). `ChartPatternEngine.evaluate(snapshot)->Optional[PatternSignal]`. First detectors = inverse-H&S/double-bottom (longs at support) and H&S/double-top (shorts at resistance) — these are **reversal-at-structure**, preserving the mandated reversal behavior, NOT trend-continuation FOMO. Coordinates from `build_zone_scenario`; break direction confirmed by `approach_character` (panic=break, orderly=hold). Triangle/wedge/flag/cup DEFERRED (their slope logic is exactly where a hidden directional gate could appear).
 
 ### Boundary & doctrine
 All new fetches are unauth public GET klines/funding/OI/taker — mainnet read-only boundary preserved. All new fields default-ON observe per testnet doctrine, gated to byte-identical OFF. LIVE-ACTIVATION (any enforce) waits on forward cohort + /codex-quant; finished logic is not hidden in permanent observe.
