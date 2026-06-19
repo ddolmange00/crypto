@@ -73,7 +73,7 @@ def test_entry_paths_route_through_execute_signal():
         "bot.py": "scan + WS 1m",
         "engine/signal/tier1_dispatcher.py": "Tier1 fast-path",
         "main.py": "--once CLI",
-        "engine/execution/scenario_fire.py": "zone scenario",
+        "engine/scenario/scenario_fire.py": "zone scenario",  # P5: execution→scenario 이동
     }
     for rel, desc in paths.items():
         p = ROOT / rel

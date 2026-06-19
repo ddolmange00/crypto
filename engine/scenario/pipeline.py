@@ -12,7 +12,7 @@ from typing import Any, Callable, Mapping, Optional
 
 from engine.analysis.zone_scenario import build_zone_scenario
 from engine.execution.entry_pipeline import run_entry_gate_stages
-from engine.execution.scenario_queue import enqueue_scenario, is_scenario_entry_enabled
+from engine.scenario.scenario_queue import enqueue_scenario, is_scenario_entry_enabled
 
 
 @dataclass
@@ -142,7 +142,7 @@ def evaluate_scenario_fire_prechecks(
         return ScenarioFirePrecheckResult("skipped", None)
 
     if journal_event_fn is None:
-        from engine.execution.scenario_queue import journal_event as journal_event_fn
+        from engine.scenario.scenario_queue import journal_event as journal_event_fn
 
     if refresh_fire_coords_fn is None:
         from engine.analysis.zone_scenario import refresh_fire_coords as refresh_fire_coords_fn
@@ -355,7 +355,7 @@ def build_scenario_fire_callback(
 ):
     """Build the scenario_queue fire callback used by the watcher pass."""
     if build_scenario_signal_fn is None:
-        from engine.execution.scenario_fire import build_scenario_signal as build_scenario_signal_fn
+        from engine.scenario.scenario_fire import build_scenario_signal as build_scenario_signal_fn
 
     def _fire(rec, leg, mark):
         try:
@@ -405,7 +405,7 @@ def build_scenario_fire_callback_if_enabled(
 ):
     """Return a scenario fire callback when scenario execution is enabled."""
     if execute_enabled_fn is None:
-        from engine.execution.scenario_queue import is_scenario_execute_enabled as execute_enabled_fn
+        from engine.scenario.scenario_queue import is_scenario_execute_enabled as execute_enabled_fn
     if not execute_enabled_fn():
         return None
     return build_scenario_fire_callback(
@@ -441,7 +441,7 @@ def run_scenario_watcher_pass(
 ) -> int:
     """Run scenario_queue one-pass evaluation and log transition summary."""
     if evaluate_pass_fn is None:
-        from engine.execution.scenario_queue import evaluate_scenario_pass as evaluate_pass_fn
+        from engine.scenario.scenario_queue import evaluate_scenario_pass as evaluate_pass_fn
 
     transitions = evaluate_pass_fn(
         lambda symbol: marks.get(symbol),
