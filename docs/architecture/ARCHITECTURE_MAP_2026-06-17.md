@@ -148,7 +148,7 @@ engine/thesis/            ← P3 신설 완료
 | **P4** | **A** 완료(2026-06-18) | `engine/manage/` 신설 + execution/ 의 Manage 묶음(position_monitor + trail/exit 12종 + style/persona/pyramiding/adopter) → 이동, legacy wrapper 유지 | 구조정리 | 중 | parity import test + 전체 pytest + safety_invariant_check + Codex S0/S1=0 |
 | **P5** ✅ | **A** P6기반 | scenario_queue·scenario_fire → `engine/scenario/` 합류(types 와 한집, 시나리오 상태머신 일원화) | 구조정리 | 중 | **완료 9fd0f6f** — pytest exit0·Codex xhigh S0/S1=0 |
 | **P6** ✅ | **B** 영향적음 | tier1_dispatcher(이벤트 발주 오케스트레이터) signal→execution 이동. ⚠️디텍터 3종은 signal 생산자라 잔류(원안 "tier1_* 전부 이동" 교정) | 구조정리 | 중 | **완료 8c0e284** — Codex xhigh S0/S1=0 |
-| **P7** | **C** 마지막 | risk→execution **의존 역전**(event_position_reducer) — **청산 경로 변경 = 유일한 High Risk** | **기능수정** | **높음** | **Codex 선검증 필수** |
+| **P7** ✅ | **C** 마지막 | risk→execution **의존 역전**(event_position_reducer) | **기능수정** | **높음** | **완료 5ff74e1** — IoC 주입, byte-identical 실행부, Codex-safety S0/S1=0 |
 | **P8** 진행중 | **B** 언제든 | 거대파일 split. **P8a ✅** dashboard fetcher(0a689c9). **P8b ✅** bot_valuation Tier1(55e31e8, bot.py 5419→5329). bot.py 분해 9-tier 로드맵 확정(아래). | 구조정리 | 낮음 | behavior-preserving + Codex |
 
 ### 4.3 bot.py 분해 로드맵 (Explore 의존매핑 2026-06-19)
