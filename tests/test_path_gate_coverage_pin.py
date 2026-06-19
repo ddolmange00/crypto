@@ -71,7 +71,7 @@ def test_entry_paths_route_through_execute_signal():
     """5 진입경로(scan/WS/Tier1/main.py/scenario)가 executor.execute_signal 또는 scenario_fire 경유."""
     paths = {
         "bot.py": "scan + WS 1m",
-        "engine/signal/tier1_dispatcher.py": "Tier1 fast-path",
+        "engine/execution/tier1_dispatcher.py": "Tier1 fast-path",  # P6: signal→execution 이동
         "main.py": "--once CLI",
         "engine/scenario/scenario_fire.py": "zone scenario",  # P5: execution→scenario 이동
     }

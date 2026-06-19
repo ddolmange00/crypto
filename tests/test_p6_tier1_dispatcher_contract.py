@@ -1,0 +1,70 @@
+"""P6 Tier1 dispatcher ownership and legacy signal import parity.
+
+tier1_dispatcher (WS 이벤트 → Executor.execute_signal 비동기 발주 오케스트레이터)를
+engine/signal/ 에서 engine/execution/ 로 이동. 구 위치는 re-export wrapper.
+
+근거: dispatcher 는 signal 층에 있으면서 Executor·RiskContext 를 직접 호출(0-ARCH 위반:
+"전략(signal)이 executor 직접 호출 금지"). Executor 호출은 Execution 층 책임이므로 이동.
+3개 디텍터(funding_cliff·liquidation_reentry·obi_extreme)는 TradeSignal *생산자*(의견)이고
+ws/fast_path_runner 가 직접 소비 → signal 잔류(이동 대상 아님).
+execution→signal 은 이미 executor 등 5개 파일에 존재하는 확립 패턴(새 교차방향 아님).
+"""
+
+from __future__ import annotations
+
+import importlib
+from pathlib import Path
+
+
+def test_tier1_dispatcher_is_legacy_signal_module():
+    exec_mod = importlib.import_module("engine.execution.tier1_dispatcher")
+    legacy_mod = importlib.import_module("engine.signal.tier1_dispatcher")
+    assert legacy_mod is exec_mod
+    assert Path(legacy_mod.__file__) == Path(exec_mod.__file__)
+    for export_name in ("Tier1Dispatcher", "tier1_cooldown_sec", "is_tier1_dispatcher_enabled"):
+        assert getattr(legacy_mod, export_name) is getattr(exec_mod, export_name)
+
+
+def test_tier1_detectors_remain_in_signal():
+    """3개 디텍터는 signal 생산자로 잔류(이동 대상 아님)."""
+    root = Path(__file__).resolve().parents[1]
+    for name in ("tier1_funding_cliff", "tier1_liquidation_reentry", "tier1_obi_extreme"):
+        sig_path = root / "engine" / "signal" / f"{name}.py"
+        assert sig_path.exists(), f"{name} 가 signal 에서 사라짐"
+        # 디텍터는 execution 으로 이동되지 않았어야 함
+        assert not (root / "engine" / "execution" / f"{name}.py").exists()
+
+
+def test_production_callers_use_execution_path_for_tier1_dispatcher():
+    root = Path(__file__).resolve().parents[1]
+    banned = ("engine.signal.tier1_dispatcher", "from engine.signal import tier1_dispatcher")
+    skipped_parts = {
+        ".git",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        "__pycache__",
+        "tests",
+    }
+    legacy_wrapper_path = root / "engine" / "signal" / "tier1_dispatcher.py"
+    offenders: list[str] = []
+
+    for path in root.rglob("*.py"):
+        if any(part in skipped_parts for part in path.parts):
+            continue
+        if path == legacy_wrapper_path:
+            continue
+        source = path.read_text()
+        for banned_import in banned:
+            if banned_import in source:
+                offenders.append(f"{path.relative_to(root)} imports {banned_import}")
+
+    assert offenders == []
+
+
+def test_tier1_dispatcher_routes_through_executor():
+    """이동 후에도 발주 오케스트레이터가 executor.execute_signal 경유(게이트 우회 아님)."""
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "engine" / "execution" / "tier1_dispatcher.py").read_text()
+    assert "execute_signal" in src
+    assert "from engine.execution.executor import" in src
