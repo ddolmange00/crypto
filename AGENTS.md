@@ -443,6 +443,28 @@ research note, article, strategy document, or external documentation:
 
 - Create a source-based idea record under `pipeline/material_intake/` using
   `pipeline/material_intake/TEMPLATE.md`.
+- **One RUNNING file per recurring source — do NOT create a new dated file each
+  time (대표님 2026-06-19: "자료정리할 때마다 새 파일 만들면 정리가 안 돼").** A
+  recurring feed (e.g. X-likes mining) gets ONE file
+  (`x_likes_idea_mining.md`); each new pass is APPENDED as a dated `## YYYY-MM-DD`
+  section, not a separate file. Distinct one-time sources (a specific skill/repo/
+  paper) keep their own single record. Before writing, check for an existing file
+  that covers this source and append to it; merge overlapping records rather than
+  multiplying them. Same discipline applies to reports/design docs: organize by
+  TYPE (design / architecture / reports / superseded) and merge overlapping
+  content into the authoritative file instead of spawning near-duplicates.
+- **Two-layer plan structure + fold order (대표님 2026-06-19).** (1) GLOBAL =
+  Phase board (`pipeline/improvements/PHASE_STATUS.md` + `phase/` 3-views) = overall
+  sequencing of which engine/component is worked when; do NOT write per-engine
+  design detail here. (2) ENGINE = `engine/<name>/README.md` (index +
+  template at `engine/README.md`) = that engine's own upgrade plan
+  (목적/구조도/설계계획/목표/완료/자료조사·아이디어 running log); update it WHEN
+  working that engine. Per-engine research/ideas go ONLY into that engine README's
+  `## 자료조사·아이디어` section (dated append) — not new files. Order: global phase
+  picks the active engine → engine README holds the detail → work updates engine
+  README → completion reflects up to phase DONE. When 대표님 dumps large material,
+  a temporary first-pass file is allowed, but FOLD it into the engine README +
+  phase immediately and delete the temp file (don't let intake files pile up).
 - Treat examples inside the source as evidence of a broader intent unless the
   user explicitly asks to implement only that example.
 - Cluster related extracted ideas into a system-upgrade theme before proposing

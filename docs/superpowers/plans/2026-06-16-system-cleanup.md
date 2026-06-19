@@ -1,5 +1,8 @@
 # System Cleanup Implementation Plan
 
+> ✅ **완료 (2026-06-19)** — 본 계획은 7계층 뼈대 정리 **P1~P8+P7** 로 실행 완료. 증거=phase
+> [DONE.md](../../../pipeline/improvements/phase/DONE.md) "7계층 뼈대 정리". 이력 보존용.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 기존 알고리즘, env 토글, 파일 구조를 새 기능 추가 전에 정리해 `Observe -> Scenario -> Thesis -> Risk -> Execution -> Manage -> Learning` 흐름으로 다시 묶는다.

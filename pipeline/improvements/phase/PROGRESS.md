@@ -4,31 +4,33 @@
 > ⚠️ active phase 권위 SSOT 는 여전히 `pipeline/improvements/PHASE_STATUS.md`. 본 3파일은 *뷰/인덱스*(중복 SSOT 금지 — 가리킬 뿐).
 > 갱신: 섹터/Phase 전환마다 이 보드 1줄 + DONE append + DETAIL 포인터.
 
-## 지금 무엇을 하고 있나 (2026-06-14)
-**활성 트랙 = 매매시스템 전면 재설계** (SSOT: [SYSTEM_REBUILD_EXECUTION_PLAN.md](../SYSTEM_REBUILD_EXECUTION_PLAN.md))
-근본: 생각↔주문 디커플 + born_pct 97% 끝물진입. 방식 고정(zone)·모듈 분리·ThesisBuilder(생각→주문 다리).
+## 지금 무엇을 하고 있나 (2026-06-19)
+**활성 트랙 = 5컴포넌트 업그레이드 캠페인** (SSOT: [UPGRADE_MASTER_PLAN.md](../UPGRADE_MASTER_PLAN.md))
+깨끗해진 7계층 뼈대 위에서 각 컴포넌트를 *자료조사+설계+구현*으로 하나씩 A→A' 업그레이드.
+엔진별 상세 계획 = 각 `engine/<name>/README.md`([[engine/README]] 인덱스). 본 phase = 전역 시퀀싱.
 
-| 재설계 Phase | 상태 | 한 줄 |
+| 컴포넌트 | 상태 | 한 줄 (상세=엔진 README) |
 |---|---|---|
-| R0 안전망 | ⏸ 부분 | Phase1 fix 들이 targeted test 로 대체 |
-| Phase 0 방식고정(레거시삭제) | ⏳ 대기 | 15 토글+legacy 경로 삭제 (R0 후) |
-| Phase 1 진입 구조버그 | ✅ 대부분 | 1-1·1-2·1-1b·1-6 + 게이트S1 + fire-subfloor 완료 |
-| Phase 1.5 ThesisBuilder | 🔄 진행 | S1(골격)·S2(rec운반) ✅ / **S3(veto 배선)=대표님 키스톤 결정 대기** |
-| Phase 1.9 대시보드 조기 | ⏳ 대기 | 생각=주문 검증 패널 |
-| Phase 2 진입 모듈분해 | ⏳ 대기 | entry/ 6모듈 + EngineRegistry |
-| Phase 3 차트패턴·MSS·EQS | ⏳ 대기 | TF별 패턴조사·S/R RR |
-| Phase 4 동적관리 + 풀대시보드 | ⏳ 대기 | (진입 완성 후) |
+| **① 시장분석 (Observe)** ← **활성** | 🔄 진행 | A' 결합 재설계. 토대+슬라이스 A·B ✅ → **C(confluence 6그룹, 다음)**. [engine/analysis](../../../engine/analysis/README.md) |
+| ② 차트패턴 (Scenario) | ⏳ 대기 | 방향=setup SSOT 확정, 시그널엔진 34. [engine/signal](../../../engine/signal/) |
+| ③ 지지/저항 | 🟢 성숙 | TF_STYLE_SR P0~P4 라이브 관측 → P5 cohort. (analysis 내) |
+| ④ 진입발주 (Execution) | ⏳ 대기 | 6시나리오 S0/S1 검증완료. [engine/execution](../../../engine/execution/)·scenario·thesis |
+| ⑤ 포지션관리 (Manage) | 🔴 빈칸 | 전용 설계 없음. [engine/manage](../../../engine/manage/) |
+| ⑦ 학습 (Learning) | 🟡 부분 | Loop A 라이브, B/C 미가동. [engine/review](../../../engine/review/) |
 
-**🚦 블로커:** Phase 1.5 S3 = 대표님 키스톤 결정(D-conf/D5/D-side/D-ev) + 커밋/재시작 타이밍.
+**자율 빌드 루프**: 각 컴포넌트를 박사패널 2-pass 사이클(연구→구현→검수→보완→재검수)로 완성 후 다음.
 
 ## 관리체계 (2026-06-14 신설 — 3/3 ✅)
 - ✅ 외부시스템 관리: [`ops/`](../../../ops/README.md) (대시보드·텔레그램 한눈에, 코드 비파괴 인덱싱)
 - ✅ Phase 3분할: PROGRESS(이파일)/DONE/DETAIL (PHASE_STATUS=권위 SSOT 유지)
 - ✅ 자료 분류: aibrain `knowledge/materials/MAT-###` + `_maps/Material-Index`(모듈/시스템별 Dataview) + `_material_template`(통제어휘). _inbox 2갈래(아이디어/자료) 흐름.
 
-## Roadmap v4 (R0~R6, 기존 트랙 — PHASE_STATUS §Roadmap v4 SSOT)
-재설계 트랙이 현재 우선. v4 R0~R6 상세는 [PHASE_STATUS.md](../PHASE_STATUS.md) §Roadmap v4 참조.
+## 직전 완료 트랙 (참고 — 상세 DONE.md)
+- **7계층 뼈대 정리 P1~P8+P7** (2026-06-19): bot.py 5740→1030줄, signal/analysis/execution 계층 분리,
+  risk→execution 의존역전. byte-identical·회귀0·Codex S0/S1=0. 지도=[[ARCHITECTURE_MAP_2026-06-17]].
+- **매매 재설계 R0~R6 / Phase 1.5 ThesisBuilder** (2026-06-14~): 뼈대 정리 + 5컴포넌트 캠페인으로 흡수·재편.
+  잔여 결정(키스톤 D-conf 등)·미배선은 해당 컴포넌트(④진입/⑦학습) 업그레이드에서 처리.
 
 ## 다음 1~2 스텝
-1. (조직화) Phase 3분할 마무리 + aibrain 자료분류 업그레이드.
-2. (트레이딩) cov-* test 경화 → Phase 1.5 S3(대표님 결정 후) → 커밋 전 codex/deep-review.
+1. ① 시장분석 슬라이스 C (confluence 6그룹 Score 교체, codex_required) — 박사 2-pass 사이클.
+2. 이어서 D(conviction 교체)·E(BTC anchor/ADX-Hurst/basis) → ② 차트패턴.
