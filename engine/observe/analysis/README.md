@@ -100,3 +100,14 @@ component 분해)·slice-E IC(per-engine 측정 IC)**.
 - Codex S0/S1=0. S2(history 캐시=공유 scan TTL — LSR 선례와 동일, 운영 universe 요청량 한도내; per-key
   long-TTL=LSR+funding 공통 후속) accept. S3 보완: malformed fundingRate 누락 row skip(0 분포오염 차단).
 - 슬라이스 E 잔여: liq forward map(OI×leverage)·WS spot-perp CVD/OFI/microprice.
+
+### 2026-06-20 (슬라이스 E-4 — liq forward density map)
+- **forward 청산 density heatmap**(설계 §3.3a/§6 D3). `liquidation_map.build_liquidation_density_map`:
+  실시간 per-price OI 부재 → **volume-by-price 밴드=entry 분포 proxy** × leverage tier 투영 → 가격 그리드
+  density 누적·정규화(notional_weight∈[0,1]). 단일 avg-entry(estimate_liquidation_zones)보다 *어디 청산이
+  몰리나*(자석강도) 표현. `strongest_liq_magnet` 요약 → engine_profile ctx liq_magnet_up/dn(observe).
+  기존 estimate_*·소비자(liquidity_trap_risk) 계약 불변(notional_weight default 0, additive).
+- Codex S0/S1=0. S2 보완: NaN 캔들 finite 필터([0,1] invariant 유지)·buckets/lookback 인자 가드. S3(max-정규화가
+  절대질량 지움 — observe OK, enforce 전 concentration 지표 필요) note. tier share 등가중(직관 박지않음 0-A).
+- **시장분석 A' 비-WS 항목 사실상 완료.** 잔여=WS 의존(spot-perp CVD/OFI/microprice — 별도 인프라 트랙, 대표님
+  확인 권장)·slice-C2(market_bias component G4/G6 분해)·slice-E IC(forward 데이터 필요).

@@ -587,6 +587,21 @@ def _build_decision_context(
                 ctx["adx_1h"] = _tr["adx"]
                 ctx["hurst_1h"] = _tr["hurst"]
         mark = float(_g("mark_price") or 0.0)
+        # 슬라이스 E-4 (설계 §3.3a/§6 D3): forward 청산 density map(OI×leverage proxy=volume-by-price) 의
+        # 양방향 최강 자석(거리·강도) observe — sweep-then-reverse 자석 cohort 측정. 행동 무변경(ctx 기록만).
+        if len(c1h) >= 51 and mark > 0:
+            from engine.observe.analysis.liquidation_map import (
+                build_liquidation_density_map, strongest_liq_magnet,
+            )
+            _lqm = build_liquidation_density_map(c1h)
+            _up = strongest_liq_magnet(_lqm, "long", mark)    # favorable 위(short_zones)
+            _dn = strongest_liq_magnet(_lqm, "short", mark)   # favorable 아래(long_zones)
+            if _up is not None:
+                ctx["liq_magnet_up_w"] = _up["weight"]
+                ctx["liq_magnet_up_dist"] = _up["distance_pct"]
+            if _dn is not None:
+                ctx["liq_magnet_dn_w"] = _dn["weight"]
+                ctx["liq_magnet_dn_dist"] = _dn["distance_pct"]
         # B4 (2026-06-14): per-TF S/R 사다리(15m/1h/4h)를 sr_levels(TF-aware strength-graded)로 통일 —
         # 구식 _nearest_sr(micro-pivot ±2 = 0.1% 노이즈 밴드 겹침, 대표님 불만 직결) 폐기. 진입좌표
         # (zone_scenario)와 동일 생산자 = 표시-코어 정합. record-only(소비자 0 — 진입결정 무관, 검증완료).
