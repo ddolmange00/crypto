@@ -1147,7 +1147,7 @@ class _FakeTickerResp:
 
 
 def test_fetch_testnet_last_price_uses_v2_default(monkeypatch):
-    import engine.ops.crypto_dashboard_state as mod
+    import engine.ops.crypto_dashboard_fetch as mod  # P8: fetcher 추출
     monkeypatch.delenv("CRYPTO_TICKER_PRICE_V2", raising=False)
     mod._MARK_PRICE_CACHE.clear()
     calls = []
@@ -1162,7 +1162,7 @@ def test_fetch_testnet_last_price_uses_v2_default(monkeypatch):
 
 
 def test_fetch_testnet_last_price_v1_rollback(monkeypatch):
-    import engine.ops.crypto_dashboard_state as mod
+    import engine.ops.crypto_dashboard_fetch as mod  # P8: fetcher 추출
     monkeypatch.setenv("CRYPTO_TICKER_PRICE_V2", "0")
     mod._MARK_PRICE_CACHE.clear()
     calls = []
@@ -1178,7 +1178,7 @@ def test_fetch_testnet_last_price_v1_rollback(monkeypatch):
 
 def test_fetch_testnet_cache_key_versioned(monkeypatch):
     """캐시 키에 ver 포함 → v2 캐시가 v1 롤백 경로로 새지 않음(TTL 8s 내 재호출로 검증)."""
-    import engine.ops.crypto_dashboard_state as mod
+    import engine.ops.crypto_dashboard_fetch as mod  # P8: fetcher 추출
     monkeypatch.setenv("CRYPTO_TICKER_PRICE_V2", "1")
     mod._MARK_PRICE_CACHE.clear()
     calls = []
@@ -1199,7 +1199,7 @@ def test_fetch_testnet_cache_key_versioned(monkeypatch):
 
 def test_fetch_testnet_nan_returns_none(monkeypatch):
     """codex 정합: NaN/Inf 가격 → None(binance_live_client get_last_price 와 동일 방어)."""
-    import engine.ops.crypto_dashboard_state as mod
+    import engine.ops.crypto_dashboard_fetch as mod  # P8: fetcher 추출
     monkeypatch.delenv("CRYPTO_TICKER_PRICE_V2", raising=False)
     mod._MARK_PRICE_CACHE.clear()
     monkeypatch.setattr(mod, "urlopen", lambda url, timeout=3: _FakeTickerResp({"price": "NaN"}))
@@ -1208,7 +1208,7 @@ def test_fetch_testnet_nan_returns_none(monkeypatch):
 
 # ─── IMP-353: paper venue 인식 (dashboard) ──────────────────────────────────
 def test_fetch_mainnet_last_price_uses_mainnet_base(monkeypatch):
-    import engine.ops.crypto_dashboard_state as mod
+    import engine.ops.crypto_dashboard_fetch as mod  # P8: fetcher 추출
     monkeypatch.delenv("CRYPTO_TICKER_PRICE_V2", raising=False)
     mod._MARK_PRICE_CACHE.clear()
     calls = []
@@ -1224,7 +1224,7 @@ def test_fetch_mainnet_last_price_uses_mainnet_base(monkeypatch):
 
 def test_mainnet_testnet_price_cache_isolated(monkeypatch):
     """venue 가 캐시 키에 포함 → mainnet/testnet 가격이 서로 새지 않음."""
-    import engine.ops.crypto_dashboard_state as mod
+    import engine.ops.crypto_dashboard_fetch as mod  # P8: fetcher 추출
     monkeypatch.setenv("CRYPTO_TICKER_PRICE_V2", "1")
     mod._MARK_PRICE_CACHE.clear()
     calls = []
