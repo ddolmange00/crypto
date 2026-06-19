@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import bot
+import bot_status as bot  # P8 Tier2: status 빌더가 bot_status 로 이동(monkeypatch 네임스페이스 정합)
 from engine.execution.base import Position, PositionSide
 from engine.time_utils import today_kst
 
