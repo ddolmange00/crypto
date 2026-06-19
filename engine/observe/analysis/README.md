@@ -109,5 +109,12 @@ component 분해)·slice-E IC(per-engine 측정 IC)**.
   기존 estimate_*·소비자(liquidity_trap_risk) 계약 불변(notional_weight default 0, additive).
 - Codex S0/S1=0. S2 보완: NaN 캔들 finite 필터([0,1] invariant 유지)·buckets/lookback 인자 가드. S3(max-정규화가
   절대질량 지움 — observe OK, enforce 전 concentration 지표 필요) note. tier share 등가중(직관 박지않음 0-A).
-- **시장분석 A' 비-WS 항목 사실상 완료.** 잔여=WS 의존(spot-perp CVD/OFI/microprice — 별도 인프라 트랙, 대표님
-  확인 권장)·slice-C2(market_bias component G4/G6 분해)·slice-E IC(forward 데이터 필요).
+- 잔여=WS 의존(spot-perp CVD/OFI/microprice — 별도 인프라 트랙, 대표님 확인 권장)·slice-E IC(forward 데이터 필요).
+
+### 2026-06-20 (slice-C2 — market_bias macro/liquidity 분해)
+- **funding G4↔G6 이중계산 근본해결**(Codex 슬라이스C S2). `market_bias.macro_only_score`(us_indices/
+  macro_events/earnings/speech만, liquidity[funding/OI=G4 raw]·volatility[gate] 제외, COMPONENT_WEIGHTS SSOT)
+  → market_state_score G6 입력. funding 이 이제 G4 raw 에만 → br_eff/coverage 인플레 제거. component_reports
+  부재 시 full score 폴백(byte-identical). Codex S0/S1/S2=0(PASS). 5427 PASS.
+- ✅ **시장분석 A' 비-WS·비-데이터 항목 전부 완료** (토대+A·B·C·D·E1~E4·C2 = 10 슬라이스). 잔여 전부 대표님 결정 필요:
+  WS 인프라(spot-perp CVD/OFI/microprice)·slice-E IC(봇 ON forward 데이터)·컴포넌트 전환(②④⑤).

@@ -17,11 +17,10 @@ AUC>0.55 검정 전까지 enforce 금지, 설계 §9④).
 - per-snapshot(rolling 버퍼 없음) → **threshold-anchor 정규화**(rolling-z 는 후행 = signal_normalize 버퍼 필요).
 - 수치 = 문헌/규약 prior(0-A, IC-reweightable) — 각 ref 에 confidence 주석.
 - OI(open interest)는 **방향 부호 미정**(standalone) → 직관 부호 박지 않음(0-A) → 본 슬라이스 Score 제외(후행 IC).
-- market_bias.score(G6)는 macro+liquidity+vol 합성(부분 G4 이중계산) → 통째 G6 매핑(후행 component 분해, §1a).
-  ⚠️ **알려진 한계(Codex S2)**: market_bias 의 liquidity 부분이 funding/OI 라 G4 와 *부분 중복* → 같은 funding 이
-  G4·G6 양쪽 firing 으로 잡혀 **br_eff·coverage·n_active 진단이 약간 부풀려짐**(score 는 평균이라 희석=무해).
-  근본 해결 = slice-C2(market_bias.component_reports 를 G4/G6 로 분해). observe 단계라 accept, forward-IC 는
-  score 기준이라 breadth 인플레는 측정 본질에 무영향.
+- market_bias.score(G6)는 macro+liquidity+vol 합성. **slice-C2(2026-06-20) 해결**: G6 입력 = `macro_only_score`
+  (us_indices/macro_events/earnings/speech만, liquidity[funding/OI=G4 raw 중복]·volatility_context[gate] 제외)
+  → funding 이 G4 raw 에만 들어가 G4↔G6 이중계산(br_eff/coverage 인플레, 구 Codex 슬라이스C S2) 제거. 호출부
+  (confluence._safe_market_state)가 macro_only_score 전달, component_reports 부재 시 full score 폴백.
 """
 from __future__ import annotations
 

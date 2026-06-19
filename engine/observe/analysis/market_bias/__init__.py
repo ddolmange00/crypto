@@ -4,6 +4,7 @@ from engine.observe.analysis.market_bias.aggregator import (
     COMPONENT_WEIGHTS,
     aggregate_components,
     evaluate_market_bias,
+    macro_only_score,
 )
 from engine.observe.analysis.market_bias.types import BiasComponentResult, MarketBiasReport
 
@@ -13,4 +14,5 @@ __all__ = [
     "MarketBiasReport",
     "aggregate_components",
     "evaluate_market_bias",
+    "macro_only_score",
 ]

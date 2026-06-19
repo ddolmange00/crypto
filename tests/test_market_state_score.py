@@ -186,3 +186,23 @@ def test_funding_percentile_fallback_to_absolute():
 def test_funding_both_none_g4_absent():
     # funding 둘 다 None + 다른 G4 신호 없음 → G4 결측
     assert "G4" not in f().group_scores
+
+
+# ── slice-C2 — market_bias macro-only (funding G4↔G6 이중계산 해소) ────────────
+def test_macro_only_score_excludes_liquidity():
+    from engine.observe.analysis.market_bias import macro_only_score
+    from engine.observe.analysis.market_bias.types import BiasComponentResult as B, MarketBiasReport as R
+    rep = R(preferred_side="long", posture="two_way", score=10, confidence="low",
+            block_long=False, block_short=False, reasons=(), components={},
+            component_reports=(B(name="us_indices", score=30), B(name="macro_events", score=20),
+                               B(name="liquidity", score=-40), B(name="volatility_context", score=-10)))
+    # us30×1.0 + macro20×1.0 = 50 (liquidity/volatility 제외)
+    assert macro_only_score(rep) == 50
+
+
+def test_macro_only_score_none_when_no_components():
+    from engine.observe.analysis.market_bias import macro_only_score
+    from engine.observe.analysis.market_bias.types import MarketBiasReport as R
+    rep = R(preferred_side="long", posture="two_way", score=10, confidence="low",
+            block_long=False, block_short=False, reasons=(), components={})
+    assert macro_only_score(rep) is None   # 폴백(호출부가 full score)

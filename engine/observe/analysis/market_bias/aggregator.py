@@ -28,6 +28,32 @@ COMPONENT_WEIGHTS = {
     "volatility_context": 0.70,
 }
 
+# slice-C2 (2026-06-20): market_state_score G6(Macro/Cross-asset) 가 market_bias 전체 score 대신 *macro-only*
+# 를 쓰도록 분해 — liquidity(funding/OI)는 G4 raw 와 중복(Codex 슬라이스C S2 breadth 인플레), volatility_context
+# 는 directional 신호 아닌 gate. 따라서 G6 = macro 컴포넌트만.
+_MACRO_ONLY_COMPONENTS = ("us_indices", "macro_events", "earnings", "speech", "social")
+
+
+def macro_only_score(report: object) -> Optional[int]:
+    """market_bias 의 *macro-only* 가중점수([-100,100]) — us_indices/macro_events/earnings/speech(social w0).
+
+    liquidity(=G4 raw funding/OI 중복)·volatility_context(=gate) 제외. market_state_score G6 입력용
+    (slice-C2: funding G4↔G6 이중계산 해소). component_reports 부재/macro 컴포넌트 0 → None(호출부가 full
+    score 폴백 = byte-identical 기존동작). aggregate_components 와 동일 COMPONENT_WEIGHTS·clamp 사용(SSOT)."""
+    reports = getattr(report, "component_reports", None)
+    if not reports:
+        return None
+    total = 0.0
+    found = False
+    for c in reports:
+        name = str(getattr(c, "name", "") or "")
+        if name in _MACRO_ONLY_COMPONENTS:
+            total += float(getattr(c, "score", 0) or 0) * COMPONENT_WEIGHTS.get(name, 1.0)
+            found = True
+    if not found:
+        return None
+    return max(-100, min(100, int(round(total))))
+
 
 def aggregate_components(
     components_in: Sequence[BiasComponentResult],

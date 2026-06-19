@@ -14,7 +14,11 @@ from engine.observe.analysis.market_state_score import (
     compute_market_state_score,
 )
 from engine.observe.analysis.ma_alignment import compute_ma_alignment
-from engine.observe.analysis.market_bias import MarketBiasReport, evaluate_market_bias
+from engine.observe.analysis.market_bias import (
+    MarketBiasReport,
+    evaluate_market_bias,
+    macro_only_score,
+)
 from engine.observe.analysis.multi_timeframe import MultiTimeframeReport, analyze_multi_timeframe
 from engine.observe.analysis.orderbook import OrderbookReport, analyze_orderbook
 from engine.observe.regime.regime import REGIME_BEAR, REGIME_BULL, RegimeReport, classify_regime
@@ -117,7 +121,9 @@ def _safe_market_state(snapshot, multi_timeframe, market_bias, orderbook, loc) -
             funding_pct=getattr(snapshot, "funding_pct", None),
             long_short_ratio=getattr(snapshot, "long_short_ratio", None),
             basis_pct=getattr(snapshot, "basis_pct", None),
-            market_bias_score=getattr(market_bias, "score", None),
+            # slice-C2: G6 = macro-only(liquidity 제외 — funding G4 raw 중복 해소). 분해불가 시 full score 폴백.
+            market_bias_score=(_mb_macro if (_mb_macro := macro_only_score(market_bias)) is not None
+                               else getattr(market_bias, "score", None)),
             btc_trend_confidence=_btc_tc,
         )
     except Exception:  # noqa: BLE001 — observe 진단이 라이브 .score 를 절대 안 깨게(코드버그 safe-default)
