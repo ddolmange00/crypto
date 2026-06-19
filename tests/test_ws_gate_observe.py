@@ -15,6 +15,7 @@ import pytest
 
 import bot
 import bot_scan_helpers  # P8 Tier5a: _ws_observe_journal 폴백 싱글톤이 bot_scan_helpers 로 이동
+import bot_loops  # P8 Tier8: _log_ws_gate_observe/_log_ws_aux_gate_observe 가 bot_loops 로 이동
 import engine.execution.reversal_entry_gate as rev_gate
 import engine.execution.support_resistance_gate as sr_gate
 from engine.review.trade_journal import TradeJournal
@@ -172,7 +173,7 @@ import engine.signal.tier_classifier as tier_mod
 @pytest.fixture
 def _patch_aux_all_pass(monkeypatch):
     """모든 aux 게이트를 '통과'(no-block)로 고정 — 개별 테스트가 하나만 block 으로 override."""
-    monkeypatch.setattr(bot, "_evaluate_news_entry_gate", lambda sig: (False, ""))
+    monkeypatch.setattr(bot_loops, "_evaluate_news_entry_gate", lambda sig: (False, ""))
     monkeypatch.setattr(alt_gate_mod, "evaluate_alt_gate",
                         lambda sig, snap, btc: SimpleNamespace(passed=True, block_reason="", block_kind="", tier="btc"))
     monkeypatch.setattr(micro_mod, "check_micro_hard_block", lambda micro, tier, side: False)
@@ -191,7 +192,7 @@ def test_aux_all_pass_no_events(monkeypatch, settings_stub, journal_path, _patch
 
 
 def test_aux_news_block_logged(monkeypatch, settings_stub, journal_path, _patch_aux_all_pass):
-    monkeypatch.setattr(bot, "_evaluate_news_entry_gate", lambda sig: (True, "news_gate:fomc:impact=5"))
+    monkeypatch.setattr(bot_loops, "_evaluate_news_entry_gate", lambda sig: (True, "news_gate:fomc:impact=5"))
     bot._log_ws_aux_gate_observe(_sig("short"), _ws_snap(), settings_stub)
     evs = _read(journal_path)
     assert len(evs) == 1
@@ -201,7 +202,7 @@ def test_aux_news_block_logged(monkeypatch, settings_stub, journal_path, _patch_
 
 
 def test_aux_alt_block_logged(monkeypatch, settings_stub, journal_path, _patch_aux_all_pass):
-    monkeypatch.setattr(bot, "_last_snapshots", {"BTCUSDT": _ws_snap()}, raising=False)
+    monkeypatch.setattr(bot_loops, "_last_snapshots", {"BTCUSDT": _ws_snap()}, raising=False)
     monkeypatch.setattr(alt_gate_mod, "evaluate_alt_gate",
                         lambda sig, snap, btc: SimpleNamespace(passed=False, block_reason="alt_funding_extreme", block_kind="funding", tier="small_alt"))
     bot._log_ws_aux_gate_observe(_sig("short"), _ws_snap(), settings_stub)
@@ -237,7 +238,7 @@ def test_aux_failsoft_on_gate_exception(monkeypatch, settings_stub, journal_path
     # 한 게이트가 raise 해도 다른 게이트 관측 + 흐름 무중단(fail-soft).
     def _boom(sig):
         raise RuntimeError("news down")
-    monkeypatch.setattr(bot, "_evaluate_news_entry_gate", _boom)
+    monkeypatch.setattr(bot_loops, "_evaluate_news_entry_gate", _boom)
     monkeypatch.setattr(tef_mod, "check_adx_tier", lambda snap, tier: (True, 0, "adx block"))
     # raise 안 하고 정상 반환 + adx 이벤트는 기록.
     bot._log_ws_aux_gate_observe(_sig("short"), _ws_snap(), settings_stub)
@@ -247,7 +248,7 @@ def test_aux_failsoft_on_gate_exception(monkeypatch, settings_stub, journal_path
 
 def test_aux_never_blocks_returns_none(monkeypatch, settings_stub, journal_path, _patch_aux_all_pass):
     # 모든 게이트가 block 이어도 헬퍼는 None(observe-only, 절대 차단 안 함).
-    monkeypatch.setattr(bot, "_evaluate_news_entry_gate", lambda sig: (True, "x"))
+    monkeypatch.setattr(bot_loops, "_evaluate_news_entry_gate", lambda sig: (True, "x"))
     monkeypatch.setattr(tef_mod, "check_adx_tier", lambda snap, tier: (True, 0, "y"))
     out = bot._log_ws_aux_gate_observe(_sig("short"), _ws_snap(), settings_stub)
     assert out is None
@@ -258,32 +259,32 @@ import logging as _logging_t
 
 
 def test_ws_alt_observe_filter_is_threadlocal():
-    f = bot._WSAltObserveLogFilter()
+    f = bot_loops._WSAltObserveLogFilter()
     rec = _logging_t.LogRecord("engine.signal.alt_gate", _logging_t.INFO, "", 0,
                                "[alt_gate] BLOCK BTC short — r", (), None)
-    bot._ws_alt_observe_tls.active = False
+    bot_loops._ws_alt_observe_tls.active = False
     assert f.filter(rec) is True     # 비활성 → 로그 통과
-    bot._ws_alt_observe_tls.active = True
+    bot_loops._ws_alt_observe_tls.active = True
     assert f.filter(rec) is False    # 활성 → 억제
-    bot._ws_alt_observe_tls.active = False
+    bot_loops._ws_alt_observe_tls.active = False
 
 
 def test_aux_alt_observe_clears_flag_after(monkeypatch, settings_stub, _patch_aux_all_pass):
-    monkeypatch.setattr(bot, "_last_snapshots", {"BTCUSDT": _ws_snap()}, raising=False)
+    monkeypatch.setattr(bot_loops, "_last_snapshots", {"BTCUSDT": _ws_snap()}, raising=False)
     monkeypatch.setattr(alt_gate_mod, "evaluate_alt_gate",
                         lambda s, sn, b: SimpleNamespace(passed=False, block_reason="r", block_kind="k", tier="btc"))
-    bot._ws_alt_observe_tls.active = False
+    bot_loops._ws_alt_observe_tls.active = False
     bot._log_ws_aux_gate_observe(_sig("short"), _ws_snap(), settings_stub)
-    assert getattr(bot._ws_alt_observe_tls, "active", False) is False   # 호출 후 항상 클리어
+    assert getattr(bot_loops._ws_alt_observe_tls, "active", False) is False   # 호출 후 항상 클리어
 
 
 def test_aux_alt_observe_clears_flag_on_exception(monkeypatch, settings_stub, _patch_aux_all_pass):
-    monkeypatch.setattr(bot, "_last_snapshots", {"BTCUSDT": _ws_snap()}, raising=False)
+    monkeypatch.setattr(bot_loops, "_last_snapshots", {"BTCUSDT": _ws_snap()}, raising=False)
 
     def _boom(s, sn, b):
         raise RuntimeError("alt down")
 
     monkeypatch.setattr(alt_gate_mod, "evaluate_alt_gate", _boom)
-    bot._ws_alt_observe_tls.active = False
+    bot_loops._ws_alt_observe_tls.active = False
     bot._log_ws_aux_gate_observe(_sig("short"), _ws_snap(), settings_stub)
-    assert getattr(bot._ws_alt_observe_tls, "active", False) is False   # 예외에도 finally 로 클리어
+    assert getattr(bot_loops._ws_alt_observe_tls, "active", False) is False   # 예외에도 finally 로 클리어
