@@ -148,3 +148,11 @@ def _build_status_message() -> str:
         f"마지막 스캔: {last_scan}  ({stale_min}분 전){' ' + stale_warn if stale_warn else ''}\n"
         f"마지막 시그널: {last_sig_str}"
     )
+
+
+# [P8 2026-06-19 Tier4] 상태 표시 명령 handler(=_build_status_message 래퍼) 합류.
+def handle_start(_msg: dict) -> str:
+    return _build_status_message()
+
+def handle_status(_msg: dict) -> str:
+    return _build_status_message()

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import bot
+import bot_background_admin as bot  # P8 Tier4: admin 함수가 bot_background_admin 로 이동(monkeypatch 정합)
 
 
 class _FakeBot:
