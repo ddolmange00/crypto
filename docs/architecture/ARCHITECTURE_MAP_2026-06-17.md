@@ -149,7 +149,22 @@ engine/thesis/            ← P3 신설 완료
 | **P5** ✅ | **A** P6기반 | scenario_queue·scenario_fire → `engine/scenario/` 합류(types 와 한집, 시나리오 상태머신 일원화) | 구조정리 | 중 | **완료 9fd0f6f** — pytest exit0·Codex xhigh S0/S1=0 |
 | **P6** ✅ | **B** 영향적음 | tier1_dispatcher(이벤트 발주 오케스트레이터) signal→execution 이동. ⚠️디텍터 3종은 signal 생산자라 잔류(원안 "tier1_* 전부 이동" 교정) | 구조정리 | 중 | **완료 8c0e284** — Codex xhigh S0/S1=0 |
 | **P7** | **C** 마지막 | risk→execution **의존 역전**(event_position_reducer) — **청산 경로 변경 = 유일한 High Risk** | **기능수정** | **높음** | **Codex 선검증 필수** |
-| **P8** 진행중 | **B** 언제든 | 거대파일 split. **P8a ✅** dashboard fetcher 추출(0a689c9, Codex S0/S1/S2=0, 3114→3013줄). 남음: bot.py(5419줄, 라이브 진입점=map-first). common/__init__=이미 분리됨 | 구조정리 | 낮음 | behavior-preserving + Codex |
+| **P8** 진행중 | **B** 언제든 | 거대파일 split. **P8a ✅** dashboard fetcher(0a689c9). **P8b ✅** bot_valuation Tier1(55e31e8, bot.py 5419→5329). bot.py 분해 9-tier 로드맵 확정(아래). | 구조정리 | 낮음 | behavior-preserving + Codex |
+
+### 4.3 bot.py 분해 로드맵 (Explore 의존매핑 2026-06-19)
+`_state`/`_state_lock` 은 `bot_state.py`(leaf) 거주 → 추출 모듈이 그걸 import 하면 순환 없음.
+clean cut = 다른 bot.py 함수 미호출 + bot_state/engine 만 의존.
+
+| Tier | 모듈 | 함수 | 위험 | 상태 |
+|---|---|---|---|---|
+| 1 | `bot_valuation.py` | 가격/valuation 6종 | zero | ✅ 55e31e8 |
+| 2 | `bot_status.py` | _build_pnl_summary·_build_status_message | zero(valuation 의존) | ⬜ 다음 |
+| 3 | `bot_commands_leaf.py` | 무호출 handler 13종 | zero | ⬜ |
+| 4 | `bot_commands_status.py` + `bot_background_admin.py` | start/status handler + admin loop 5 | zero | ⬜ |
+| 5 | `bot_scan_helpers.py` + `bot_scan.py` | scan helper 20 + scan core(1240줄) | medium | ⬜ |
+| 6 | `bot_commands_scan.py` | handle_scan | zero | ⬜ |
+| 7 | `bot_commands_state.py` | 상태변이 handler 4 | medium | ⬜ defer |
+| 8 | `bot_init.py` | main()+build_parser(610줄) | **high**(초기화순서·순환) | ⬜ 최종 |
 
 각 단계: ① RED parity test → ② 이동 + re-export wrapper(호출부 무변경) → ③ pytest 회귀 0 → ④ safety_invariant_check → ⑤ codex_required 면 Codex/deep-review.
 
