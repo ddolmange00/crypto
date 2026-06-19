@@ -82,4 +82,12 @@ component 분해)·slice-E IC(per-engine 측정 IC)**.
   trend_confidence ∈ [-1,1]`(이미 signed → clamp만, ref 스케일 불요). G6 = [market_bias_z, btc_anchor_z]. **BTCUSDT
   자기제외**(자신 trend=G1 중복 → 알트만 cross-asset). 이미 snapshot 주입됨(bot_scan) — 빠진 건 G6 배선뿐(설계 stale 정정).
 - Codex S0/S1=0(S3: G6는 market_bias 항상-present라 coverage 포함 — slice-C nuance). symbol guard `.strip().upper()` 방어.
-- 슬라이스 E 잔여: ADX-Hurst trend-range(`regime_classifier`)·basis+funding%ile·liq forward map·WS spot-perp CVD/OFI.
+
+### 2026-06-20 (슬라이스 E-2 — ADX-Hurst trend-range)
+- **형식적 trend-vs-range 축**(`regime_classifier.classify_trend_range`, observe): ADX(추세강도)+Hurst(지속성)
+  두 직교척도 합의 → trend/range/transition. 설계 §6 "현재 trend-vs-range 분리 부재(heuristic up_chop만)" 보강 —
+  진단 up_chop −0.49R chop 출혈을 더 robust 식별. 기존 `adx()`·`hurst_exponent()` 재사용. 임계=문헌표준
+  (ADX 20/25, Hurst 0.45/0.55, 0-A). `_build_decision_context` ctx 기록(observe, cohort 가 up_chop 대비 변별력 비교).
+- **Codex S2×2 보완**: ①Hurst max_lag 적응(min(50,n//2)) — 기본 100은 200봉 요구라 live 100봉서 항상 None →
+  ADX 단일축 fallback이던 것 실가동(2축 복원) ②NaN 캔들→adx nan finite 가드(JSONL NaN 오염 차단).
+- 슬라이스 E 잔여: basis+funding self-relative %ile·liq forward map·WS spot-perp CVD/OFI/microprice.

@@ -36,7 +36,11 @@ high_rvol 이지만 funding_neg). 진단이 block 조건을 *손실 집중*으�
 """
 from __future__ import annotations
 
-from typing import List, Optional
+import math
+from typing import List, Optional, Sequence
+
+from engine.observe.analysis.hurst import hurst_exponent
+from engine.observe.analysis.indicators import adx
 
 # ── 버킷 경계 (analyze_conditional_ev._features 와 동일 — §Part 2 진단이 산출한 그 구간; 직관 아님) ──
 # funding sign: pos > +0.00005, neg < −0.00005, else flat (±0.0 → flat).
@@ -52,7 +56,55 @@ _RVOL_MID_HI = 1.5
 # block 트리거 regime 라벨 (§2-2 손실 sink — *측정된* 라벨만; down_chop 은 §Part 2 미측정 → OQ).
 _BLOCK_REGIME_LABELS = ("up_chop",)
 
+# 형식적 trend-vs-range 축 임계 (슬라이스 E-2, 설계 §6 — heuristic up_chop 보다 robust한 chop 판별).
+# 문헌 표준(직관 아님, 0-A): Wilder ADX(>25 강추세 / <20 횡보), Hurst R/S(>0.55 persistent / <0.45 mean-revert).
+_ADX_TREND = 25.0
+_ADX_RANGE = 20.0
+_HURST_TREND = 0.55
+_HURST_RANGE = 0.45
+
 _UNKNOWN = "?"
+
+
+def classify_trend_range(
+    highs: Sequence[float], lows: Sequence[float], closes: Sequence[float], *, adx_period: int = 14,
+) -> Optional[dict]:
+    """ADX + Hurst → 'trend'/'range'/'transition' (형식적 trend-vs-range 축, observe).
+
+    설계 §6: 현재 trend-vs-range 분리 부재(heuristic up_chop 라벨만) → up_chop −0.49R chop 출혈을 더
+    robust하게 식별하는 *형식적* 축. ADX(추세 강도)·Hurst(지속성) 두 직교 척도가 *합의*하면 그 상태,
+    불일치/중간이면 transition. 둘 다 데이터부족(None) → None(조용한 날조 금지, regime_cell 도리).
+    행동 무변경 observe(진입결정·verdict·사이징 무관 — ctx 기록만, cohort 가 up_chop 라벨 대비 변별력 비교).
+    반환: {trend_range, adx(round2|None), hurst(round3|None)}.
+    """
+    av = adx(highs, lows, closes, period=adx_period)
+    a = av.adx if av is not None else None
+    if a is not None and not math.isfinite(a):
+        a = None                                         # NaN 캔들 → adx nan 차단(JSONL NaN 오염, Codex S2)
+    # Hurst max_lag 적응(Codex S2): hurst_exponent 는 n≥2·max_lag 요구 → live 100봉엔 기본 100 이면 항상 None.
+    # max_lag=min(50, n//2) 로 실가동(두 축 합성 복원). n 부족 시 hurst 내부 가드가 None.
+    n = len(closes)
+    h = hurst_exponent(closes, max_lag=min(50, max(1, n // 2))) if n >= 4 else None
+    if h is not None and not math.isfinite(h):
+        h = None
+    if a is None and h is None:
+        return None
+    adx_state = None if a is None else (
+        "trend" if a > _ADX_TREND else "range" if a < _ADX_RANGE else "transition")
+    hurst_state = None if h is None else (
+        "trend" if h > _HURST_TREND else "range" if h < _HURST_RANGE else "transition")
+    states = [s for s in (adx_state, hurst_state) if s is not None]
+    if len(states) == 1:
+        trend_range = states[0]                          # 한 축만 가용
+    elif states and len(set(states)) == 1:
+        trend_range = states[0]                          # 두 축 합의
+    else:
+        trend_range = "transition"                       # 불일치/중간 = 전이
+    return {
+        "trend_range": trend_range,
+        "adx": round(a, 2) if a is not None else None,
+        "hurst": round(h, 3) if h is not None else None,
+    }
 
 
 def funding_sign(funding_rate) -> str:
@@ -186,6 +238,7 @@ def classify_momentum_verdict(
 
 __all__ = [
     "classify_momentum_verdict",
+    "classify_trend_range",
     "funding_sign",
     "oi_sign",
     "rvol_bucket",

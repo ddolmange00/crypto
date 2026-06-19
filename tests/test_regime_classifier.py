@@ -208,3 +208,66 @@ def test_wiring_enabled_failsoft(monkeypatch):
     ctx = ep._build_decision_context(_full_snap(), regime="up_chop", symbol="BTCUSDT")
     assert "regime_verdict" not in ctx
     assert ctx["regime"] == "up_chop"               # 기존 동작 무영향
+
+
+# ── 슬라이스 E-2 — classify_trend_range (ADX+Hurst 형식적 trend-vs-range 축) ──────────────────
+from engine.observe.regime.regime_classifier import classify_trend_range as _ctr  # noqa: E402
+
+
+def _series(closes):
+    return [c + 0.3 for c in closes], [c - 0.3 for c in closes], list(closes)
+
+
+def test_trend_range_monotone_is_trend():
+    h, l, c = _series([100 + i * 0.5 for i in range(120)])   # 단조 추세 → ADX 높음
+    r = _ctr(h, l, c)
+    assert r is not None and r["trend_range"] == "trend"
+    assert r["adx"] > 25.0
+
+
+def test_trend_range_oscillation_is_range():
+    h, l, c = _series([100 + (2 if i % 2 else -2) for i in range(120)])   # 진동 → ADX 낮음
+    r = _ctr(h, l, c)
+    assert r is not None and r["trend_range"] == "range"
+    assert r["adx"] < 20.0
+
+
+def test_trend_range_insufficient_data_none():
+    assert _ctr([100], [99], [100]) is None
+    assert _ctr([], [], []) is None
+
+
+def test_trend_range_keys_present():
+    h, l, c = _series([100 + i * 0.3 for i in range(120)])
+    r = _ctr(h, l, c)
+    assert set(r.keys()) == {"trend_range", "adx", "hurst"}
+    assert r["trend_range"] in ("trend", "range", "transition")
+
+
+def test_trend_range_single_axis_when_hurst_none():
+    # 단조 데이터는 Hurst R/S 가 None 일 수 있음 → ADX 단일축으로도 판정(None 아님)
+    h, l, c = _series([100 + i * 0.5 for i in range(120)])
+    r = _ctr(h, l, c)
+    assert r is not None and r["trend_range"] == "trend"   # ADX 단독으로 trend
+
+
+def test_trend_range_hurst_fires_on_100_bars():
+    """Codex S2: live 100봉에서 Hurst 실가동(adaptive max_lag). None 아님."""
+    import math
+    c = [100.0]
+    seed = 777
+    for _ in range(99):
+        seed = (seed * 1103515245 + 12345) % (2 ** 31)
+        c.append(c[-1] + (seed % 200 - 100) / 100.0)
+    r = _ctr([x + 0.3 for x in c], [x - 0.3 for x in c], c)
+    assert r is not None and r["hurst"] is not None and math.isfinite(r["hurst"])
+
+
+def test_trend_range_nan_candle_guard():
+    """Codex S2: NaN 캔들 → adx nan 차단(None), 결과 finite(JSONL NaN 오염 방지)."""
+    import math
+    r = _ctr([100, float("nan"), 102] * 40, [99] * 120, [100, 101, 102] * 40)
+    if r is not None and r["adx"] is not None:
+        assert math.isfinite(r["adx"])
+    if r is not None and r["hurst"] is not None:
+        assert math.isfinite(r["hurst"])

@@ -575,6 +575,17 @@ def _build_decision_context(
         c15 = _g("candles_15m") or ()
         ctx["trend_1h"] = trend_direction_from_candles(c1h) if len(c1h) >= 51 else None
         ctx["trend_4h"] = trend_direction_from_candles(c4h) if len(c4h) >= 51 else None
+        # 슬라이스 E-2 (설계 §6): 형식적 trend-vs-range 축(ADX+Hurst) observe — heuristic up_chop 보다
+        # robust한 chop 판별. 행동 무변경(ctx 기록만, cohort 가 up_chop 대비 변별력 비교).
+        # 가드 ≥51봉(ADX-14 는 ≥29, Hurst 는 adaptive max_lag=min(50,n//2) 로 ~51봉부터 실가동).
+        if len(c1h) >= 51:
+            from engine.observe.regime.regime_classifier import classify_trend_range
+            _tr = classify_trend_range(
+                [c.high for c in c1h], [c.low for c in c1h], [c.close for c in c1h])
+            if _tr is not None:
+                ctx["trend_range"] = _tr["trend_range"]
+                ctx["adx_1h"] = _tr["adx"]
+                ctx["hurst_1h"] = _tr["hurst"]
         mark = float(_g("mark_price") or 0.0)
         # B4 (2026-06-14): per-TF S/R 사다리(15m/1h/4h)를 sr_levels(TF-aware strength-graded)로 통일 —
         # 구식 _nearest_sr(micro-pivot ±2 = 0.1% 노이즈 밴드 겹침, 대표님 불만 직결) 폐기. 진입좌표
