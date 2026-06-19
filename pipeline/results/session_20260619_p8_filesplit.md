@@ -58,3 +58,17 @@ core 가 부르는 cluster 외 bot.py 함수 = 없음(폐쇄) → 깨끗.
 
 위험: scan core=거래 심장·_state 대량변이(공유싱글톤=정합)·executor.execute_signal(=_state.executor 접근).
 각 슬라이스 회귀0+Codex xhigh 필수.
+
+## P8 완료 (2026-06-19) — bot.py 5740→1030줄 (82% 감소)
+Tier1~8 전부 완료, 각 단계 byte-identical 이동 + 회귀0 + Codex xhigh S0/S1=0.
+- T1 bot_valuation(55e31e8)·T2 bot_status(b84551c)·T3 bot_commands_leaf·T4 status/admin·
+  T5a bot_scan_helpers(1a09d93)·T5b bot_scan(35f345f)·T6 handle_scan·T7 bot_commands_state·
+  T8 bot_loops(531fac4).
+- **main()+build_parser 는 bot.py 잔류**: main 이 13개 loop 를 spawn(참조)하므로 bot_init 로
+  옮기면 bot_init→bot import → bot.py 가 __main__ 실행 시 bot 재import = _state 외 모듈상태
+  이중화 함정. main 은 orchestrator entrypoint 역할로 잔류가 정합(loops 는 bot_loops 로 분리해
+  "데몬 본체 vs 시작배선" 깔끔히 갈림). bot.py 최종 = main + build_parser + 재노출 + _setup_logging.
+- Codex 가치 입증: 정적분석/계약테스트가 통과한 잠복결함 2건 적발 — 5a 주문경로 NameError
+  (_build_entry_mark_prices, global+assign masking), 8 stale _monitor_divergence_count
+  (comment-blind 제거 누락). 둘 다 수정 후 회귀가드 테스트 추가.
+- 패턴: symtable 권위 closure 분석 → 모듈상태 동반이동 → re-export → 테스트 네임스페이스 repoint.

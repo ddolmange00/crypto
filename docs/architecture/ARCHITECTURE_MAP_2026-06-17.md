@@ -164,7 +164,7 @@ clean cut = 다른 bot.py 함수 미호출 + bot_state/engine 만 의존.
 | 5 | `bot_scan_helpers.py` + `bot_scan.py` | scan helper 23 + scan core(1238줄) | medium | ✅ 5a 1a09d93·5b 35f345f (bot.py 5740→2870) |
 | 6 | bot_scan(handle_scan 합류) | handle_scan | zero | ✅ (Tier6) |
 | 7 | `bot_commands_state.py` | 상태변이 handler 4 | medium | ✅ (Tier7) |
-| 8 | `bot_init.py` | main()+build_parser(610줄) | **high**(초기화순서·순환) | ⬜ 최종 |
+| 8 | `bot_loops.py` (loop 묶음) | 데몬 loop 12+WS observe 6+상태5 | **high** | ✅ 531fac4 (bot.py 2431→1030). ⚠️main()+build_parser 는 이중import 함정으로 bot.py 잔류(entrypoint 역할 정합) |
 
 각 단계: ① RED parity test → ② 이동 + re-export wrapper(호출부 무변경) → ③ pytest 회귀 0 → ④ safety_invariant_check → ⑤ codex_required 면 Codex/deep-review.
 
