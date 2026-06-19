@@ -20,7 +20,7 @@ def _reset(monkeypatch):
 
 # ── partial_pct_vol_factor ───────────────────────────────────────────
 def test_factor_requires_master_gate(monkeypatch):
-    monkeypatch.delenv("CRYPTO_VOL_STATE_ENABLED", raising=False)
+    monkeypatch.setenv("CRYPTO_VOL_STATE_ENABLED", "0")
     assert partial_pct_vol_factor("panic") == 1.0   # master off → identity
 
 
@@ -35,9 +35,9 @@ def test_factor_values(monkeypatch):
 
 
 # ── mode ─────────────────────────────────────────────────────────────
-def test_default_off(monkeypatch):
+def test_default_observe(monkeypatch):
     monkeypatch.delenv("CRYPTO_EXIT_VOL_PARTIAL_MODE", raising=False)
-    assert _exit_vol_partial_mode() == "off"
+    assert _exit_vol_partial_mode() == "observe"
 
 
 def test_invalid_mode_to_off(monkeypatch):
@@ -48,7 +48,7 @@ def test_invalid_mode_to_off(monkeypatch):
 # ── off/observe → base (byte-identical) ──────────────────────────────
 def test_off_is_base(monkeypatch):
     monkeypatch.setenv("CRYPTO_VOL_STATE_ENABLED", "1")
-    monkeypatch.delenv("CRYPTO_EXIT_VOL_PARTIAL_MODE", raising=False)
+    monkeypatch.setenv("CRYPTO_EXIT_VOL_PARTIAL_MODE", "off")
     assert apply_vol_state_to_partial_pct(0.50, "panic") == 0.50   # off → base, no multiply
 
 
@@ -95,5 +95,5 @@ def test_none_unknown_master_off_is_base(monkeypatch):
     monkeypatch.setenv("CRYPTO_EXIT_VOL_PARTIAL_MODE", "enforce")
     assert apply_vol_state_to_partial_pct(0.50, None) == 0.50
     assert apply_vol_state_to_partial_pct(0.50, "unknown") == 0.50
-    monkeypatch.delenv("CRYPTO_VOL_STATE_ENABLED", raising=False)  # master off
+    monkeypatch.setenv("CRYPTO_VOL_STATE_ENABLED", "0")  # master off
     assert apply_vol_state_to_partial_pct(0.50, "panic") == 0.50

@@ -47,9 +47,7 @@ def learned_weights_enabled() -> bool:
     없으면 어차피 no-op 이라 ON 이 안전. 실효는 스케줄러(Step4)가 학습 파일을 생성한 뒤
     자동 발현. 롤백(효과 분리/긴급): `CRYPTO_WEAPON_WEIGHTS_LEARNED_ENABLED=0`.
     """
-    raw = os.environ.get("CRYPTO_WEAPON_WEIGHTS_LEARNED_ENABLED")
-    if raw is None:
-        return True
+    raw = os.environ.get("CRYPTO_WEAPON_WEIGHTS_LEARNED_ENABLED", "1")
     return raw.strip().lower() not in ("0", "false", "no", "off", "")
 
 

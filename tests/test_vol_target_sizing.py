@@ -17,9 +17,9 @@ def _snap(vol_state="unknown"):
 
 
 # ── mode ─────────────────────────────────────────────────────────────
-def test_default_off(monkeypatch):
+def test_default_observe(monkeypatch):
     monkeypatch.delenv("CRYPTO_VOL_TARGET_SIZING_MODE", raising=False)
-    assert vol_target_sizing_mode() == "off"
+    assert vol_target_sizing_mode() == "observe"
 
 
 def test_invalid_mode_to_off(monkeypatch):
@@ -29,7 +29,7 @@ def test_invalid_mode_to_off(monkeypatch):
 
 # ── off/observe → 1.0 (무영향) ───────────────────────────────────────
 def test_off_returns_one(monkeypatch):
-    monkeypatch.delenv("CRYPTO_VOL_TARGET_SIZING_MODE", raising=False)
+    monkeypatch.setenv("CRYPTO_VOL_TARGET_SIZING_MODE", "off")
     applied, res = get_vol_target_factor(_snap("panic"))
     assert applied == 1.0 and res.factor == 0.55   # factor 계산은 되되 미적용
 

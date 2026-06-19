@@ -496,8 +496,8 @@ def test_imp346_ghost_drop_cancels_native_protection(monkeypatch, tmp_path):
 def test_imp346_ghost_drop_no_cancel_when_native_off(monkeypatch, tmp_path):
     """native/disaster 보호 OFF → ghost-drop 시 거래소 cancel 호출 안 함(불필요 API 회피)."""
     monkeypatch.setenv("CRYPTO_POSITION_RECONCILE_ENABLED", "1")
-    monkeypatch.delenv("CRYPTO_EXCHANGE_NATIVE_DISASTER_STOP_ENABLED", raising=False)
-    monkeypatch.delenv("CRYPTO_EXCHANGE_NATIVE_PROTECTION_ENABLED", raising=False)
+    monkeypatch.setenv("CRYPTO_EXCHANGE_NATIVE_DISASTER_STOP_ENABLED", "0")
+    monkeypatch.setenv("CRYPTO_EXCHANGE_NATIVE_PROTECTION_ENABLED", "0")
     settings = _settings(tmp_path)
     client = _CancelTrackingClient(position_risk=[
         {"symbol": "BTCUSDT", "positionAmt": "0.1", "entryPrice": "65000", "leverage": "5"},

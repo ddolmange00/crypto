@@ -1,0 +1,1743 @@
+"""Position lifecycle monitor — SL/TP 자동 집행 + 스타일 기반 추매/승격."""
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Tuple
+
+from engine.execution.base import (
+    OrderFill,
+    OrderRequest,
+    OrderSide,
+    PositionSide,
+    TradeStyle,
+    order_has_fill,
+    order_is_pending_without_fill,
+    sl_mutation_lock_enabled,
+)
+from engine.execution.external_close_accounting import (
+    compute_external_close_pnl,
+    conservative_risk_pnl,
+    estimate_external_exit_price,
+    is_ghost_drop_accounting_enabled,
+)
+from engine.execution.risk_submit import submit_order_with_risk_gate
+from engine.policy.tier_policy_resolver import resolve_tier_policy
+from engine.review.mfe_path_observer import (  # IMP-356: MFE-path 관측(순수 기록)
+    mfe_path_observer_enabled,
+    record_mfe_path_point,
+)
+from engine.risk.kill_switch import should_block_exit, protective_exit_carveout_enabled
+
+logger = logging.getLogger(__name__)
+
+
+_WOULD_THESIS_EXIT_JOURNAL = (
+    Path(__file__).resolve().parents[2] / "reports" / "would_thesis_exit.jsonl"
+)
+
+
+def _journal_would_thesis_exit(event: dict) -> None:
+    """#3b observe — Layer B 무효화(would_thesis_exit) 이벤트 append(fail-soft). cohort(청산후보 net-R·
+    조기컷 여부)용 — enforce(실청산) 전 'would-exit 가 실제로 +였나' 검증 데이터. 실청산 절대 안 함."""
+    try:
+        _WOULD_THESIS_EXIT_JOURNAL.parent.mkdir(parents=True, exist_ok=True)
+        with _WOULD_THESIS_EXIT_JOURNAL.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(event, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def _max_loss_r_cap():
+    """Phase 6 MAX_LOSS_R 백스톱 cap(절대 R). default 2.5R; explicit env can override."""
+    raw = os.getenv("CRYPTO_MAX_LOSS_R_CAP", "2.5").strip()
+    if not raw:
+        return None
+    try:
+        v = float(raw)
+        return v if v > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _position_style(position) -> str:
+    style = getattr(position, "trade_style", "scalp") or "scalp"
+    return str(getattr(style, "value", style) or "scalp")
+
+
+def _llm_exit_should_defer(
+    symbol: str,
+    exit_reason: str,
+    position,
+    mark: float,
+    unrealized_pnl_pct: float,
+    hold_minutes: int,
+) -> bool:
+    """LLM exit sanity 게이트 — REJECT(non-fallback) 1회 한정 청산을 1 cycle 지연.
+
+    동작:
+        - ``CRYPTO_LLM_EXIT_SANITY_ENABLED=0`` 시 즉시 False (지연 없음).
+        - position._llm_exit_deferred_at 이 이미 set 되어 있으면 두 번째 trigger
+          → 즉시 False (defer 1회 만 허용, 무한 보류 방지).
+        - LLM verdict REJECT + non-fallback + confidence >= 0.6 시:
+          position._llm_exit_deferred_at = time.time() 기록 후 True 반환 (1 cycle defer).
+        - 그 외 모두 False.
+
+    예외는 전부 흡수 — 청산 path graceful.
+    """
+    if os.environ.get("CRYPTO_LLM_EXIT_SANITY_ENABLED", "1") in ("0", "false", "False", ""):
+        return False
+    # 이미 1회 deferred → 두 번째는 정상 청산.
+    if getattr(position, "_llm_exit_deferred_at", None) is not None:
+        return False
+    try:
+        from utils.llm_async_check import ask_exit_sanity_blocking
+        entry = float(position.entry_price) if position.entry_price else 0.0
+        position_meta = {
+            "side": "long" if position.side == PositionSide.LONG else "short",
+            "entry_price": entry,
+            "avg_cost": entry,
+            "current_price": mark,
+            "pnl_pct": (unrealized_pnl_pct / 100.0) if unrealized_pnl_pct else 0.0,
+            "stop_loss": position.stop_loss,
+            "take_profit_1": position.take_profit_1,
+            "take_profit_2": position.take_profit_2,
+            "hold_minutes": hold_minutes,
+            "trade_style": str(position.trade_style).split(".")[-1].lower(),
+            "leverage": position.leverage,
+        }
+        verdict = ask_exit_sanity_blocking(
+            symbol, exit_reason, position_meta, market_meta=None,
+        )
+        if verdict is None:
+            return False
+        if verdict.approve:
+            return False
+        if verdict.fallback:
+            return False
+        if verdict.confidence < 0.6:
+            return False
+        # REJECT 채택 → 1 cycle defer.
+        try:
+            setattr(position, "_llm_exit_deferred_at", time.time())
+        except Exception:  # noqa: BLE001
+            return False
+        logger.info(
+            "[llm_advisor] exit DEFERRED 1 cycle: %s reason=%s "
+            "llm_reason=%s conf=%.2f",
+            symbol, exit_reason, verdict.reason[:80], verdict.confidence,
+        )
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[llm_advisor] exit gate fail: %s", exc)
+        return False
+
+
+@dataclass
+class PositionUpdate:
+    symbol: str
+    side: str                      # "LONG" 또는 "SHORT"
+    update_type: str               # tp1_hit / trailing_sl / style_promoted / pyramid_add / sl_adjusted / closed
+    old_sl: Optional[float]
+    new_sl: Optional[float]
+    old_tp1: Optional[float]
+    new_tp1: Optional[float]
+    old_tp2: Optional[float]
+    new_tp2: Optional[float]
+    entry_price: float
+    current_price: float
+    unrealized_pnl_pct: float
+    hold_minutes: int
+    reason_title: str
+    reason_details: List[str]
+    # QA(2026-06-07 Codex S3): 외부/native(disaster_stop) 청산은 실제 fill 이 아니라 추정 청산가
+    # (mark→SL→entry 폴백) 기반이라 실현손익도 추정치다. True 면 렌더가 '실현(추정)' 으로 정직
+    # 표기(0-D). _close_full(실 fill) 등 기존 경로는 default False → 헤드라인 byte-identical 유지.
+    pnl_is_estimate: bool = False
+
+
+class PositionMonitor:
+    """Open positions에 대해 SL/TP 집행, 스타일 승격, 추매(불타기)를 관리한다."""
+
+    def __init__(
+        self,
+        broker,
+        settings,
+        risk_engine=None,
+        on_sl_hit: Optional[Callable[[str, str], None]] = None,
+        notifier=None,
+        trade_logger=None,  # IMP-064a: log_trade(exit) 후크용
+    ) -> None:
+        self._broker = broker
+        self._settings = settings
+        self._risk_engine = risk_engine
+        self._on_sl_hit = on_sl_hit
+        self._notifier = notifier
+        self._trade_logger = trade_logger
+        # QA(2026-06-07 Codex S1/S2): ghost-drop(외부/native 청산) 회계 in-process dedup.
+        # 같은 청산을 한 프로세스 run 내에서 두 번 record_trade_result/_log_exit 하지 않게 마킹
+        # (예: 드롭→재adopt→재드롭 race). 키: 검증(userTrades) 경로는 `symbol|ut|terminal_trade_id`
+        # (심볼당 전역 유일 — 동일 entry/qty 별개 청산 충돌 방지), 추정/ id 미상 폴백은
+        # `symbol|est|opened_at|entry|qty`. cap(2000) 초과 시 clear(_account_external_close).
+        # 교차-재시작 중복(S2 stale disk restore)은 별도 — 본 set 은 미커버(잔여, 회계 범위 밖
+        # 알림은 미변경).
+        self._externally_closed_seen: set[str] = set()
+        # #3b: would_thesis_exit dedup — MSS flip 지속 시 매 tick 재기록(cohort 과대계산·hot-loop I/O)
+        # 방지. 키=symbol|side|entry|mss → invalidation episode 당 1회만 기록(Codex S2/S3). cap clear.
+        self._wte_seen: set[str] = set()
+
+    @staticmethod
+    def _sl_exit_reason(position) -> str:
+        """Classify which kind of stop line was hit for audit/logging."""
+        try:
+            entry = float(position.entry_price)
+            sl = float(position.stop_loss)
+        except (TypeError, ValueError):
+            return "HARD_SL_HIT"
+        if entry <= 0 or sl <= 0:
+            return "HARD_SL_HIT"
+
+        eps = max(abs(entry), abs(sl), 1.0) * 1e-9
+        is_long = position.side == PositionSide.LONG
+        if abs(sl - entry) <= eps:
+            return "BREAKEVEN_SL_HIT"
+        if (is_long and sl > entry) or ((not is_long) and sl < entry):
+            return "TRAILING_SL_HIT"
+        return "HARD_SL_HIT"
+
+    def check_and_act(
+        self,
+        mark_prices: Dict[str, float],
+        atr_by_symbol: Optional[Dict[str, float]] = None,
+        trend_by_symbol: Optional[Dict[str, str]] = None,
+        divergence_state_by_symbol: Optional[Dict[str, object]] = None,
+        vol_state_by_symbol: Optional[Dict[str, str]] = None,
+        mss_4h_by_symbol: Optional[Dict[str, str]] = None,
+    ) -> List[str]:
+        """Open positions를 mark_prices와 비교해 SL/TP 집행 + 스타일 관리.
+
+        Args:
+            mark_prices: {symbol: mark_price}
+            atr_by_symbol: {symbol: atr} — Chandelier 트레일링 SL 산출용. 없으면 chandelier skip.
+            trend_by_symbol: {symbol: "bullish"/"bearish"} — Gap1 추세전환 승격 게이트용.
+                None 이면 승격 추세-게이트(옵션 ON 시)는 trend 미확인으로 간주.
+
+        Returns: 집행된 액션 설명 리스트 (Telegram 알림용).
+
+        ⭐ 2026-05-23 cranky-wilbur Phase A: Triple Barrier time stop + Chandelier
+        ratchet 통합. env CRYPTO_TRIPLE_BARRIER_ENABLED / CRYPTO_CHANDELIER_ENABLED
+        로 ON/OFF.
+
+        ⭐ IMP-203 (2026-05-24, Sprint 4-C stub): AI Native ActionExecutor 통합
+        hook 자리는 본 메서드의 정적 룰 루프 *뒤*에 위치하나, 현재는 컨텍스트
+        빌더(multi_tf/micro/triggers) 가 bot.py 측에서만 가용. 본격 통합은
+        IMP-208 또는 Phase 5 (bot.py orchestrator) 에서 진행 — 본 stub 은
+        `CRYPTO_AI_NATIVE_ENABLED=1` && `CRYPTO_AINC_POSITION_MGR_HOOK=1` 인
+        경우에만 ActionExecutor 인스턴스 attach 표시만 함. 실제 호출 X.
+        """
+        from engine.manage.style_manager import StyleManager
+        from engine.manage import chandelier_stop as _chand
+        from engine.manage import triple_barrier as _tb
+        style_mgr = StyleManager(self._settings)
+
+        actions: List[str] = []
+        # QA(2026-06-07 Codex S2): ghost-drop 회계는 userTrades REST 를 부르므로 SL/TP 관리
+        # 루프 '이후'로 미룬다(5xx 5s sleep/timeout 이 다른 포지션 SL/TP 평가를 지연시키지 않게).
+        # 여기엔 (symbol, ghost-drop 직전 스냅샷 position) 만 모아두고 루프 끝에서 일괄 회계.
+        _ghost_accounting: List[Tuple[str, object]] = []
+
+        # IMP-203 Sprint 4-C stub — AI Native hook is part of the default system.
+        if os.environ.get("CRYPTO_AI_NATIVE_ENABLED", "1") not in ("0", "", "false") \
+                and os.environ.get("CRYPTO_AINC_POSITION_MGR_HOOK", "1") not in ("0", "", "false"):
+            logger.debug(
+                "[IMP-203] AI Native position_mgr hook flag ON — context build is in bot.py orchestrator"
+            )
+
+        # 런타임 포지션 정합: 거래소에서 이미 청산된 유령 포지션을 제거하여
+        # reduce-only 청산 재발사 무한루프(거래소 'ReduceOnly Order is rejected'
+        # 폭주)를 차단한다. PaperBroker 등 미지원 브로커는 메서드 없어 skip.
+        _reconcile = getattr(self._broker, "reconcile_runtime", None)
+        if callable(_reconcile):
+            # S1-4: background reconciler(CRYPTO_BG_RECONCILE_ENABLED) ON 이면 monitor 는
+            # 내부 cache 만 사용(allow_fetch=False) → SL/TP hot path 가 reconcile REST(429
+            # 60s sleep)에 막히지 않음. OFF 면 기존 직접 fetch(하위호환).
+            _bg_reconcile = os.getenv("CRYPTO_BG_RECONCILE_ENABLED", "1").strip().lower() \
+                not in ("0", "", "false", "no", "off")
+            # QA(2026-06-07): 거래소 native(disaster_stop)·외부·수동 청산은 _close_full 을 안
+            # 거쳐 그동안 사용자에 침묵(Codex S2 갭). ghost-drop 직전 포지션을 스냅샷해 두고(아래
+            # 알림에서 entry/side/추정 청산가 산출), 드롭된 symbol 마다 'closed' 알림을 1회 보낸다.
+            # _close_full 경로와 비중첩: reconcile 가 per-symbol 루프(아래)보다 먼저 실행되어
+            # 드롭 symbol 을 broker.positions 에서 제거하므로 같은 틱에 _close_full 이 안 닿는다.
+            _pre_drop = dict(self._broker.positions)
+            try:
+                _ghosts = _reconcile(allow_fetch=False) if _bg_reconcile else _reconcile()
+                # lookahead 바운드(Codex S1): 탐지시각 — 회계 userTrades 매칭은 이 시각 이전
+                # 체결만 인정(탐지 후 발생 체결 배제). + grace 는 회계 시 적용.
+                _detected_ms = int(time.time() * 1000)
+                for _ghost in _ghosts:
+                    actions.append(f"🧹 유령 포지션 제거(거래소 청산 확인): {_ghost}")
+                    self._notify_external_close(
+                        _ghost, _pre_drop.get(_ghost), mark_prices,
+                    )
+                    # QA(2026-06-07 Codex S1): 알림과 별개로 회계도 반영(record_trade_result +
+                    # trade_logger). 알림은 추정치지만 회계는 userTrades(SSOT)로 실현손익 산출.
+                    # 회계 자체는 REST(userTrades)를 부르므로 SL/TP 루프 이후로 미룬다(S2) —
+                    # 여기선 스냅샷 + 탐지시각만 수집.
+                    _ghost_accounting.append((_ghost, _pre_drop.get(_ghost), _detected_ms))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("runtime reconcile failed: %s", exc)
+
+        for symbol, position in list(self._broker.positions.items()):
+            try:
+                if position.stop_loss is None:
+                    logger.warning(
+                        "Unmanaged position %s has no stop_loss; automatic position "
+                        "management skipped until manual reconciliation.",
+                        symbol,
+                    )
+                    continue
+
+                mark = mark_prices.get(symbol)
+                if mark is None or mark <= 0:
+                    continue
+
+                # ── Phase 6 (2026-06-13 재설계): MAX_LOSS_R 백스톱 (최우선) ──────────
+                # SL 가격과 *독립*한 절대 R-cap. _fav_r ≤ -cap 이면 강제 protective 청산(파산선 사수).
+                # ⚠️ should_block_exit() *위*에 둬서 ALL_BLOCK 에서도 동작(protective_sl=True →
+                # F3 carve-out 으로 risk gate 면제). Codex S1: 기존엔 should_block_exit continue 아래라
+                # ALL_BLOCK+SL미hit 시 미발화였음. default OFF(미설정)=parity. testnet 튐 고려 cap 보수적.
+                _ml_cap = _max_loss_r_cap()
+                if _ml_cap is not None:
+                    try:
+                        from engine.manage.breakeven_r import compute_r_multiple as _mlr_crm
+                        _ml_fav = _mlr_crm(position, mark)
+                    except Exception:  # noqa: BLE001
+                        _ml_fav = None
+                    if _ml_fav is not None and _ml_fav <= -_ml_cap:
+                        if self._close_full(symbol, position, mark,
+                                            exit_reason="max_loss_r_backstop", protective_sl=True):
+                            logger.warning("[max_loss_r] %s 강제청산 fav_r=%.2f ≤ -%.2f",
+                                           symbol, _ml_fav, _ml_cap)
+                            continue
+
+                # ALL_BLOCK 모드에서는 자동 청산도 차단 (entry_only는 청산 허용)
+                if should_block_exit():
+                    # F3 (G18 생존갭): ALL_BLOCK 이어도 *보호 SL* 만은 발화시킨다(포지션을 SL 없이
+                    # 가두지 않음 = 파산선 사수). 관리(ratchet/trail/TP연장/ATS/LLM)·TP익절·신규진입은
+                    # 계속 차단. carve-out OFF 면 기존 blanket continue(byte-identical).
+                    if protective_exit_carveout_enabled() and position.stop_loss is not None:
+                        _ab_sl_hit = (
+                            (position.side == PositionSide.LONG and mark <= position.stop_loss)
+                            or (position.side == PositionSide.SHORT and mark >= position.stop_loss)
+                        )
+                        if _ab_sl_hit:
+                            _ab_reason = self._sl_exit_reason(position)
+                            if self._close_full(symbol, position, mark, exit_reason=_ab_reason,
+                                                protective_sl=True):
+                                actions.append(
+                                    f"🛡️ ALL_BLOCK 보호SL 발화(생존): {symbol} {_ab_reason} @ {mark:.4f}")
+                            else:
+                                logger.warning(
+                                    "ALL_BLOCK 보호SL %s 발화 시도 실패(차단/미체결) — 수동 개입 필요", symbol)
+                            continue
+                    logger.warning(
+                        "ALL_BLOCK 킬스위치 활성 — %s SL/TP 자동 청산 차단됨 (수동 개입 필요)",
+                        symbol,
+                    )
+                    continue
+
+                is_long = (position.side == PositionSide.LONG)
+                side_str = "LONG" if is_long else "SHORT"
+
+                # AB-0027 D6: 청산시점 vol_state — close 레코드 exit_vol_state 로 기록(관측 전용).
+                # D6 청산게이트(chandelier/partial/maxhold)가 보는 vol_state_by_symbol.get(symbol) 와
+                # 동일 소스 → enforce 방향 검증 가능. 사이징/리스크/실행엔 무영향(순수 관측 패스스루).
+                _exit_vol_state = (
+                    vol_state_by_symbol.get(symbol)
+                    if vol_state_by_symbol is not None else None
+                )
+
+                # ── H2 하이브리드: testnet↔mainnet divergent tick 판정 ──────────────
+                # divergent(testnet 이 mainnet 과 종목별 임계 초과)면 mark 기반 mutation 보류(freeze)
+                # + TP 거짓익절 skip. SL 발화는 H2 그대로(H3 에서 bounded defer). mark=testnet 좌표.
+                # divergence_state 는 authority=hybrid 일 때만 전달됨(bot.py) → 그 외엔 _freeze=False.
+                _div = (divergence_state_by_symbol or {}).get(symbol)
+                _freeze = bool(
+                    _div is not None
+                    and (getattr(_div, "is_divergent", False) or not getattr(_div, "valid", True))
+                )  # codex: invalid(mainnet 비교불가)도 fail-closed(보수적 freeze/TP skip)
+                _mn_px = getattr(_div, "mainnet_price", None) if _div is not None else None
+                from engine.execution.price_divergence import sl_confirm_ticks as _sl_confirm_fn
+                _sl_confirm = _sl_confirm_fn()  # H3 SL bounded defer 확인 틱(1~2)
+
+                # 공통: 보유시간 계산
+                if position.opened_at is not None:
+                    hold_minutes = int((time.time() - position.opened_at.timestamp()) / 60)
+                else:
+                    hold_minutes = 0
+
+                # 공통: 미실현 손익률 계산
+                if position.entry_price > 0:
+                    if is_long:
+                        unrealized_pnl_pct = (mark - position.entry_price) / position.entry_price * 100
+                    else:
+                        unrealized_pnl_pct = (position.entry_price - mark) / position.entry_price * 100
+                else:
+                    unrealized_pnl_pct = 0.0
+
+                # H2(codex S1-2): divergent tick 의 testnet mark 로 MFE/MAE 갱신 시 학습/cohort 오염
+                # → divergent 면 skip(부정확 가격 미반영). 정상 tick 만 MFE/MAE update.
+                if self._trade_logger is not None and not _freeze:
+                    try:
+                        self._trade_logger.update_position_price(
+                            symbol,
+                            mark,
+                            "long" if is_long else "short",
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("trade_logger mark update failed %s: %s", symbol, exc)
+
+                # IMP-280 3c: 관리액션 join 키(pair_id/decision_id) — 청산이 opener.pair_id
+                # 채우기 *전*에 1회 캡처(서브에이전트 ordering 경고). fail-soft.
+                _resp_keys: dict = {}
+                if self._trade_logger is not None:
+                    try:
+                        _resp_keys = self._trade_logger.active_opener_keys(symbol, side_str)
+                    except Exception:  # noqa: BLE001
+                        _resp_keys = {}
+
+                # ── #3b Position Thesis(Layer B) 무효화 observe (실청산 X) ──────────────────
+                # 보유 논리(구조)가 깨졌나 — 4H MSS 가 포지션 *반대*로 flip(대표님 Layer B = "왜 들고 있나").
+                # ⚠️ **observe-only: would_thesis_exit 기록만, 어떤 청산도 안 함.** 조기컷 위험
+                # ([[feedback_early_exit_opportunity_cost]]) 때문에 enforce(실청산)는 cohort(would-exit
+                # net-R·조기컷 여부)+codex 검증 후 #3c. 순수 additive·fail-soft(청산/관리 흐름 무영향).
+                try:
+                    _mss = mss_4h_by_symbol.get(symbol) if mss_4h_by_symbol else None
+                    if _mss:
+                        from engine.analysis.position_thesis import invalidated_by_mss as _inval_mss
+                        _wte, _wte_reasons = _inval_mss("long" if is_long else "short", _mss)
+                        # dedup(Codex S2/S3): invalidation episode 당 1회만 — 매 tick 재기록 방지.
+                        _wte_key = f"{symbol}|{side_str}|{position.entry_price}|{_mss}"
+                        if _wte and _wte_key in self._wte_seen:
+                            _wte = False
+                        if _wte:
+                            if len(self._wte_seen) > 2000:
+                                self._wte_seen.clear()
+                            self._wte_seen.add(_wte_key)
+                            logger.info("[would_thesis_exit] %s %s mss=%s pnl=%.2f%% %s",
+                                        symbol, side_str, _mss, unrealized_pnl_pct,
+                                        ",".join(_wte_reasons))
+                            _journal_would_thesis_exit({
+                                "ts": datetime.now(timezone.utc).isoformat(),
+                                "symbol": symbol, "side": side_str, "mark": float(mark),
+                                "mss_4h": _mss, "reasons": list(_wte_reasons),
+                                "unrealized_pnl_pct": round(unrealized_pnl_pct, 4),
+                                "decision_id": _resp_keys.get("decision_id", ""),
+                                "entry_price": float(position.entry_price or 0.0),
+                            })
+                except Exception as _wte_exc:  # noqa: BLE001 — observe, 청산/관리 무영향
+                    logger.debug("would_thesis_exit observe skip %s: %s", symbol, _wte_exc)
+
+                # ── 0. Triple Barrier Time stop (Lopez de Prado 2018) ───────────
+                # IMP-306: **due 판정만 여기서**(close 는 SL/TP2 後·TP1 前 으로 이동).
+                # 가격청산(SL/TP2 전량)이 실제 발생했으면 그쪽 우선(정확 attribution). due 면 TP1
+                # 부분청산보다 먼저 전량 TIME_STOP(전량종료 보존). max_hold 는 ratchet/SL 前 1회 계산
+                # (resolve_max_hold 가 tp1_hit/promoted_at proof 의존 → 위치 이동 시 값 변동 방지).
+                # ⭐ 2026-05-23 cranky-wilbur Phase A / IMP-A3 (2026-05-25) 엔진별 분봉
+                time_stop_due = False
+                time_stop_max_hold = None
+                _fav_r = None  # IMP-356: observer hook 이 _tb disabled 시에도 참조 → 블록 밖 초기화
+                # 적응형 시간제한 결정 관측값(mfe_path 기록용 — enforce 검증 데이터 축적).
+                _ats_native = None    # 적응형 override 前 native max_hold
+                _ats_runner = None    # RUNNER(추세 살아있음) 판정
+                _ats_reason = ""      # 결정 사유(runner_extend/exhaustion/not_proven/...)
+                if _tb.is_enabled() and position.opened_at is not None:
+                    # IMP-289 (Option C): favorable_r 전달 → SWING 입증 시 native→swing 확장.
+                    try:
+                        from engine.manage.breakeven_r import compute_r_multiple
+                        _fav_r = compute_r_multiple(position, mark)
+                    except Exception:  # noqa: BLE001 — R 실패 시 tp1_hit/promoted_at 만으로 판정
+                        _fav_r = None
+                    time_stop_max_hold = _tb.resolve_max_hold(position, favorable_r=_fav_r)
+                    # 적응형 시간제한: RUNNER(추세 살아있는 favorable winner)면 native→엔진별 cap 연장
+                    # (XRP 60분 컷 방지). SCALP 도 trend proof 시 연장하되 hard cap + giveback 으로
+                    # 무한보유/추세죽음 차단. observe=기록만, enforce=실제연장, off=기존동작.
+                    try:
+                        from engine.manage.adaptive_time_stop import (
+                            adaptive_time_stop_mode, evaluate_time_stop_extension,
+                        )
+                        _ats_mode = adaptive_time_stop_mode()
+                        if _ats_mode != "off":
+                            _sym_trend_ats = (trend_by_symbol or {}).get(symbol)
+                            _trend_aligned = None
+                            if _sym_trend_ats in ("bullish", "bearish"):
+                                _trend_aligned = (
+                                    (_sym_trend_ats == "bullish") if is_long
+                                    else (_sym_trend_ats == "bearish")
+                                )
+                            _ats_native = time_stop_max_hold  # override 前 native 보존(관측)
+                            _ats = evaluate_time_stop_extension(
+                                engine_name=getattr(position, "signal_engine", "") or "",
+                                native_max_hold=time_stop_max_hold,
+                                favorable_r=_fav_r,
+                                max_favorable_r=getattr(position, "max_favorable_r", None),
+                                trend_aligned=_trend_aligned,
+                                hold_minutes=hold_minutes,
+                            )
+                            _ats_runner = bool(_ats.runner)
+                            _ats_reason = _ats.reason
+                            if _ats.extended:
+                                logger.info(
+                                    "[adaptive_time_stop] %s %s mode=%s %s (fav_r=%s)",
+                                    symbol, _ats.reason, _ats_mode,
+                                    "EXTEND" if _ats_mode == "enforce" else "observe", _fav_r)
+                                if _ats_mode == "enforce":
+                                    time_stop_max_hold = _ats.effective_max_hold
+                    except Exception as _ats_exc:  # noqa: BLE001 — 적응형 실패는 기존 native(보수)
+                        logger.debug("adaptive_time_stop skip %s: %s", symbol, _ats_exc)
+                    # D6 slice3 (AB-0027): vol_state 시간제한 적응 — ats 합성(RUNNER 확장) 後 최종 hold 에
+                    # 적용. **downside-only 기본**: panic/elevated 단축(RUNNER 확장도 cut 가능 — 고변동
+                    # 노출↓이 우선), calm 연장은 서브플래그 OFF(기본)면 무시(치명방향 차단). off/observe=무변경.
+                    try:
+                        _mhvs = (vol_state_by_symbol.get(symbol)
+                                 if vol_state_by_symbol is not None else None)
+                        time_stop_max_hold = _tb.apply_vol_state_to_max_hold(time_stop_max_hold, _mhvs)
+                    except Exception:  # noqa: BLE001 — 실패 시 기존 값(보수)
+                        pass
+                    # IMP-290: fill grace — 체결 후 grace 분 미만이면 TIME_STOP 유예.
+                    time_stop_due = (
+                        time_stop_max_hold > 0
+                        and hold_minutes >= time_stop_max_hold
+                        and not _tb.within_fill_grace(hold_minutes)
+                    )
+                # IMP-359: MFE peak(max_favorable_r) 갱신 — giveback 판정·재시작 보존용.
+                # _fav_r None(_tb disabled/R 실패)·비유한(Codex S2)이면 skip(이전 peak 유지).
+                if _fav_r is not None and math.isfinite(_fav_r):
+                    _prev_peak = getattr(position, "max_favorable_r", None)
+                    # 신규 또는 오염된(nan/inf) prev 는 _fav_r 로 정화(Codex 참고 위생).
+                    if _prev_peak is None or not math.isfinite(_prev_peak):
+                        position.max_favorable_r = _fav_r
+                    else:
+                        position.max_favorable_r = max(_prev_peak, _fav_r)
+
+                # TP 하향(조기익절): EXHAUSTION(추세 죽음+이익확보)에서만 TP 를 mark 쪽으로 당겨 확보.
+                # RUNNER 중엔 금지(승자컷 방지). default observe(기록만). _freeze 면 skip(부정확 좌표).
+                if not _freeze:
+                    try:
+                        from engine.manage.tp_downward import (
+                            evaluate_tp_downward, tp_downward_mode,
+                        )
+                        _td_mode = tp_downward_mode()
+                        if _td_mode != "off":
+                            _td_atr = atr_by_symbol.get(symbol) if atr_by_symbol is not None else None
+                            _td_trend = (trend_by_symbol or {}).get(symbol)
+                            _td_aligned = None
+                            if _td_trend in ("bullish", "bearish"):
+                                _td_aligned = (_td_trend == "bullish") if is_long else (_td_trend == "bearish")
+                            _td = evaluate_tp_downward(
+                                side="long" if is_long else "short", mark=mark, atr=_td_atr,
+                                favorable_r=_fav_r, max_favorable_r=getattr(position, "max_favorable_r", None),
+                                trend_aligned=_td_aligned,
+                                take_profit_1=position.take_profit_1, take_profit_2=position.take_profit_2,
+                            )
+                            if _td.should_lower:
+                                logger.info(
+                                    "[tp_downward] %s mode=%s %s new_tp1=%s new_tp2=%s",
+                                    symbol, _td_mode, _td.reason, _td.new_tp1, _td.new_tp2)
+                                if _td_mode == "enforce":
+                                    # TP 하향은 양방향이라 no-retreat 무관 — 단 현재가 안쪽 금지는
+                                    # evaluate 가 이미 보장(candidate>mark long). 직접 적용.
+                                    if _td.new_tp1 is not None:
+                                        position.take_profit_1 = _td.new_tp1
+                                    if _td.new_tp2 is not None:
+                                        position.take_profit_2 = _td.new_tp2
+                    except Exception as _td_exc:  # noqa: BLE001 — TP 하향 실패는 무영향(보수)
+                        logger.debug("tp_downward skip %s: %s", symbol, _td_exc)
+
+                # SL hit 선계산(아래 SL 블록과 공유 — 정합·divergence 방지). stop_loss None 이면 False.
+                _sl_hit_now = position.stop_loss is not None and (
+                    (is_long and mark <= position.stop_loss)
+                    or (not is_long and mark >= position.stop_loss)
+                )
+
+                # IMP-356: MFE-path 관측(순수 기록·throttle·fail-soft). 차단/청산/사이징 무영향.
+                # _freeze(divergent testnet mark)면 부정확 좌표라 skip(위 MFE/MAE update 와 동일 정책).
+                # LLM defer continue(아래) 前에 기록해 매 틱 궤적 보존.
+                if not _freeze and mfe_path_observer_enabled():
+                    # precedence SSOT observe (2026-06-12): 통합 RUNNER/EXHAUSTION/NEUTRAL 판정을
+                    # 매 틱 기록 → 기존 ats_runner 와 나란히 두고 임계 drift(독립 모듈 불일치) 측정.
+                    # 행동 무변경(기록만). enforce(ats/tp_downward/giveback 가 본 SSOT 소비)는 cohort+codex 후.
+                    _runner_state = ""
+                    try:
+                        from engine.execution.position_state import classify_runner_state
+                        _ps_trend = (trend_by_symbol or {}).get(symbol)
+                        _ps_aligned = None
+                        if _ps_trend in ("bullish", "bearish"):
+                            _ps_aligned = (_ps_trend == "bullish") if is_long else (_ps_trend == "bearish")
+                        _runner_state = classify_runner_state(
+                            _fav_r, getattr(position, "max_favorable_r", None), _ps_aligned)
+                    except Exception:  # noqa: BLE001 — 관측 라벨 산출 실패는 매매 무영향
+                        _runner_state = ""
+                    try:
+                        record_mfe_path_point(
+                            symbol=symbol,
+                            signal_engine=getattr(position, "signal_engine", "") or "",
+                            trade_style=str(getattr(position, "trade_style", "")).split(".")[-1].lower(),
+                            side="long" if is_long else "short",
+                            hold_minutes=hold_minutes,
+                            max_hold=time_stop_max_hold,
+                            current_r=_fav_r,
+                            current_pnl_pct=unrealized_pnl_pct,
+                            tp1_hit=bool(getattr(position, "tp1_hit", False)),
+                            time_stop_due=time_stop_due,
+                            decision_id=str(_resp_keys.get("decision_id", "") or ""),
+                            pair_id=str(_resp_keys.get("pair_id", "") or ""),
+                            mode=str(getattr(self._settings, "mode", "") or ""),
+                            native_max_hold=_ats_native,
+                            ats_runner=_ats_runner,
+                            ats_reason=_ats_reason,
+                            runner_state=_runner_state,
+                        )
+                    except Exception:  # noqa: BLE001 — 관측 실패는 매매 무영향
+                        pass
+
+                # IMP-306(Codex S1, 2R): due 시 LLM exit defer 판정을 **여기서 1회**(ratchet 前·"TIME_STOP"
+                # reason = 구동작과 동일 metadata/timing). defer 면 그대로 continue(구동작). 미defer면
+                # 아래 SL/TP2/TIME_STOP 블록이 due 일 때 defer 재호출 안 함 → strict PnL-neutral.
+                # codex S1(H3): due + 동시 SL hit 이면 이 TIME_STOP LLM defer 를 skip — SL 손실보호 우선
+                # (아래 H3 "time_stop_due 면 즉시 발화" 의도 보존). SL hit 시 SL 블록이 due 라 LLM 재호출
+                # 없이 발화 → bounded. SL hit 없으면 기존 TIME_STOP LLM defer 그대로(회귀 없음).
+                if time_stop_due and not _sl_hit_now and _llm_exit_should_defer(
+                    symbol, "TIME_STOP", position, mark, unrealized_pnl_pct, hold_minutes,
+                ):
+                    continue
+
+                # ── 0. BE-R 트리거 (IMP-061) — SL 체크 *전* 갱신.
+                # +R multiple 도달 시 SL을 entry로 옮겨 손익 역전 방어.
+                # default OFF (CRYPTO_BREAKEVEN_R_ENABLED). idempotent (be_moved_by_r flag).
+                try:
+                    from engine.manage.breakeven_r import apply_breakeven_r
+                    if not _freeze and apply_breakeven_r(position, mark):  # H2: divergent tick freeze(testnet 튐 SL ratchet 금지)
+                        direction = "롱" if is_long else "숏"
+                        actions.append(
+                            f"🛡️ BE-R 발동: {symbol} {direction} @ {mark:.4f}"
+                            f" → SL={position.stop_loss:.4f} (entry)"
+                        )
+                        self._record_response(
+                            symbol, position, action="BE_R", trigger="BE-R (+R 도달)",
+                            mark=mark, keys=_resp_keys,
+                            old_sl=position.initial_stop_loss, new_sl=position.stop_loss)
+                        if self._notifier is not None:
+                            try:
+                                self._notifier.send_position_update(PositionUpdate(
+                                    symbol=symbol,
+                                    side=side_str,
+                                    update_type="sl_adjusted",
+                                    old_sl=position.initial_stop_loss,
+                                    new_sl=position.stop_loss,
+                                    old_tp1=position.take_profit_1,
+                                    new_tp1=position.take_profit_1,
+                                    old_tp2=position.take_profit_2,
+                                    new_tp2=position.take_profit_2,
+                                    entry_price=position.entry_price,
+                                    current_price=mark,
+                                    unrealized_pnl_pct=unrealized_pnl_pct,
+                                    hold_minutes=hold_minutes,
+                                    reason_title="BE-R 발동 — SL을 손익분기점으로 이동",
+                                    reason_details=[
+                                        "수익 +R 도달 → 손실 역전 방어",
+                                        f"SL {position.initial_stop_loss:.4f} → {position.stop_loss:.4f}",
+                                    ],
+                                ))
+                            except Exception as exc:  # noqa: BLE001
+                                logger.warning("send_position_update(be_r) failed: %s", exc)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("breakeven_r evaluation failed %s: %s", symbol, exc)
+
+                # ── 0b. Phase 2C-B BTC fast SL / regime response.
+                # BTC 전용이며 기존 SL을 더 타이트하게 ratchet 할 뿐, 주문 실행은 하지 않는다.
+                try:
+                    from engine.execution.btc_fast_sl import apply_btc_fast_sl
+                    _atr = atr_by_symbol.get(symbol) if atr_by_symbol is not None else None
+                    # H2: divergent tick freeze — testnet 튐 가격으로 SL ratchet 금지
+                    _fast_sl = apply_btc_fast_sl(position, mark, _atr) if not _freeze else None
+                    if _fast_sl is not None and _fast_sl.applied and _fast_sl.new_sl is not None:
+                        direction = "롱" if is_long else "숏"
+                        actions.append(
+                            f"⚡ BTC fast SL: {symbol} {direction} @ {mark:.4f}"
+                            f" SL {_fast_sl.old_sl:.4f} → {_fast_sl.new_sl:.4f}"
+                            f" ({_fast_sl.reason})"
+                        )
+                        self._record_response(
+                            symbol, position, action="BTC_FAST_SL", trigger=str(_fast_sl.reason),
+                            mark=mark, keys=_resp_keys, old_sl=_fast_sl.old_sl, new_sl=_fast_sl.new_sl)
+                        if self._notifier is not None:
+                            try:
+                                self._notifier.send_position_update(PositionUpdate(
+                                    symbol=symbol,
+                                    side=side_str,
+                                    update_type="sl_adjusted",
+                                    old_sl=_fast_sl.old_sl,
+                                    new_sl=_fast_sl.new_sl,
+                                    old_tp1=position.take_profit_1,
+                                    new_tp1=position.take_profit_1,
+                                    old_tp2=position.take_profit_2,
+                                    new_tp2=position.take_profit_2,
+                                    entry_price=position.entry_price,
+                                    current_price=mark,
+                                    unrealized_pnl_pct=unrealized_pnl_pct,
+                                    hold_minutes=hold_minutes,
+                                    reason_title="BTC fast SL — 레짐 변화/급변 대응",
+                                    reason_details=[
+                                        f"SL {_fast_sl.old_sl:.4f} → {_fast_sl.new_sl:.4f}",
+                                        f"reason={_fast_sl.reason}",
+                                    ],
+                                ))
+                            except Exception as exc:  # noqa: BLE001
+                                logger.warning("send_position_update(btc_fast_sl) failed: %s", exc)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("btc_fast_sl evaluation failed %s: %s", symbol, exc)
+
+                # ── 0c. IMP(2026-06-01): pre-TP 결정론 이익 트레일 (LLM 무관·매틱·전심볼).
+                # TP1 전 + favorable_r≥trigger 면 mark∓ATR×mult 로 ratchet 트레일 → 중간이익 잠금
+                # (calm 포지션이 LLM 드문 리뷰로 무방비되던 공백 메움). early-guard 일관·단방향.
+                try:
+                    from engine.manage.pre_tp_profit_trail import apply_pre_tp_profit_trail
+                    _ptt_atr = atr_by_symbol.get(symbol) if atr_by_symbol is not None else None
+                    _old_ptt_sl = position.stop_loss
+                    if not _freeze and apply_pre_tp_profit_trail(position, mark, _ptt_atr):  # H2: divergent tick freeze
+                        _direction = "롱" if is_long else "숏"
+                        actions.append(
+                            f"📈 이익트레일(pre-TP): {symbol} {_direction} @ {mark:.4f}"
+                            f" SL {(_old_ptt_sl or 0.0):.4f} → {position.stop_loss:.4f}"
+                        )
+                        self._record_response(
+                            symbol, position, action="PRE_TP_TRAIL", trigger="favorable_r trail",
+                            mark=mark, keys=_resp_keys, old_sl=_old_ptt_sl, new_sl=position.stop_loss)
+                        # AB(session_2230): 'trend-alive 보류' observe — 방금 트레일 tighten 이 추세
+                        # 살아있는 러너를 조기 절단했는지 측정(Day15m swing TRAILING_SL 14/18 이 본 게이트,
+                        # MFE 1.40%→실현 +0.33% = 1.07%p 반납, 청산후 +0.89% 추세지속 = winner 컷).
+                        # observe = 기록만(트레일 이미 실행 = 행동 무변경). enforce(미배선, cohort+Codex 후)
+                        # = trend-alive 면 skip. codex_required(SL 경로). reason='trend_alive_defer' = 러너컷.
+                        try:
+                            from engine.manage import pre_tp_trail_defer as _ptd
+                            if _ptd.is_enabled():
+                                from engine.manage.breakeven_r import compute_r_multiple as _ptd_crm
+                                try:
+                                    _ptd_fav = _ptd_crm(position, mark)
+                                except Exception:  # noqa: BLE001 — R 실패는 None(보수)
+                                    _ptd_fav = None
+                                _ptd_trend = (trend_by_symbol or {}).get(symbol)
+                                _ptd_aligned = None
+                                if _ptd_trend in ("bullish", "bearish"):
+                                    _ptd_aligned = ((_ptd_trend == "bullish") if is_long
+                                                    else (_ptd_trend == "bearish"))
+                                _ptd_dec = _ptd.evaluate_trail_defer(
+                                    trend_aligned=_ptd_aligned, favorable_r=_ptd_fav,
+                                    max_favorable_r=getattr(position, "max_favorable_r", None))
+                                self._record_response(
+                                    symbol, position, action="PRE_TP_TRAIL_DEFER_OBSERVE",
+                                    trigger=_ptd_dec.reason, mark=mark, keys=_resp_keys,
+                                    old_sl=_old_ptt_sl, new_sl=position.stop_loss, executed=False,
+                                    details={"would_defer": _ptd_dec.would_defer,
+                                             "giveback_r": _ptd_dec.giveback_r,
+                                             "favorable_r": _ptd_dec.favorable_r,
+                                             "trend_aligned": _ptd_aligned})
+                        except Exception as _ptd_exc:  # noqa: BLE001 — observe 실패 무해(트레일 이미 실행)
+                            logger.debug("pre_tp_trail_defer observe skip %s: %s", symbol, _ptd_exc)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("pre_tp_profit_trail failed %s: %s", symbol, exc)
+
+                # ── 0d. IMP-359: Pre-TP MFE Giveback Capture (observe-first) ──────
+                # peak(max_favorable_r) 도달 후 되돌림 시 SL 을 locked-profit 으로 ratchet → 익절 확보.
+                # pre_tp_trail(ATR 거리)이 저변동에서 못 챙기는 갭 보완(peak 대비 되돌린 비율 기준).
+                # observe(default)=would-action 기록만(SL 무변경), enforce=no-retreat ratchet.
+                # _freeze(divergent testnet mark)면 부정확 좌표라 skip(IMP-356/pre_tp 와 동일 정책).
+                if not _freeze:
+                    try:
+                        from engine.manage.pre_tp_giveback import (
+                            evaluate_giveback, mode as _gb_mode,
+                        )
+                        _gb_dec = evaluate_giveback(
+                            position, mark, getattr(position, "max_favorable_r", None), _fav_r
+                        )
+                        if _gb_dec.action == "RATCHET":
+                            if _gb_mode() == "enforce":
+                                from engine.manage.chandelier_stop import (
+                                    update_position_sl_ratchet,
+                                )
+                                _old_gb_sl = position.stop_loss
+                                if update_position_sl_ratchet(position, _gb_dec.would_sl):
+                                    _direction = "롱" if is_long else "숏"
+                                    actions.append(
+                                        f"🔒 Giveback 익절잠금: {symbol} {_direction} @ {mark:.4f}"
+                                        f" SL {(_old_gb_sl or 0.0):.4f} → {position.stop_loss:.4f}"
+                                    )
+                                    self._record_response(
+                                        symbol, position, action="PRE_TP_GIVEBACK",
+                                        trigger=_gb_dec.reason, mark=mark, keys=_resp_keys,
+                                        old_sl=_old_gb_sl, new_sl=position.stop_loss)
+                            else:  # observe — would-ratchet 기록만(행동 무변경)
+                                self._record_response(
+                                    symbol, position, action="PRE_TP_GIVEBACK_OBSERVE",
+                                    trigger=_gb_dec.reason, mark=mark, keys=_resp_keys,
+                                    new_sl=_gb_dec.would_sl, executed=False)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("pre_tp_giveback failed %s: %s", symbol, exc)
+
+                # ── 1. SL 체크 (최우선) ──────────────────────────────────────────
+                if position.stop_loss is not None:
+                    sl_hit = _sl_hit_now  # 위(TIME_STOP 판정부)서 계산한 값 재사용(정합 — divergence 방지)
+                    # H3 SL bounded defer(hybrid): divergent + testnet 만 SL hit(mainnet 미hit) + 단발
+                    # → testnet 튐 의심으로 그 틱 보류. mainnet 도 hit(진짜)·consecutive≥confirm(지속)
+                    # ·invalid(mainnet 비교불가)·time_stop_due 면 발화(손실 보호 우선). codex S1-1/S1-2.
+                    _mn_sl = _mn_px is not None and (
+                        (is_long and _mn_px <= position.stop_loss)
+                        or (not is_long and _mn_px >= position.stop_loss)
+                    )
+                    _div_div = _div is not None and getattr(_div, "is_divergent", False)
+                    _div_cons = getattr(_div, "consecutive", 0) if _div is not None else 0
+                    if sl_hit and not time_stop_due and _div_div and not _mn_sl and _div_cons < _sl_confirm:
+                        # codex S1-1: H3 defer 경험 표시 → 이후 발화 시 LLM exit defer 중첩 금지(bounded 보존)
+                        position._h3_sl_deferred = True
+                        logger.info(
+                            "[hybrid] SL bounded defer %s (testnet hit, mainnet 미hit, cons=%d<%d)",
+                            symbol, _div_cons, _sl_confirm,
+                        )
+                        continue
+                    if sl_hit:
+                        exit_reason = self._sl_exit_reason(position)
+                        # H3 LLM exit defer 중첩 금지(codex S1-1/S1-2) — 다음 중 하나면 LLM defer skip:
+                        #  ① bounded fire(divergent+confirm 도달) ② H3 defer 경험(_h3_sl_deferred flag,
+                        #  이후 정상/invalid tick 전환 발화) ③ invalid(mainnet 비교불가)+testnet SL hit
+                        #  →셋 다 "이미 H3 맥락 지연했거나 손실보호 즉시 발화"라 LLM 추가 defer 금지.
+                        # 그 외(순수 정상 SL / mainnet 동시 hit)는 기존 LLM exit defer 유지.
+                        _h3_bounded_fire = _div_div and not _mn_sl and _div_cons >= _sl_confirm
+                        _h3_invalid_sl = (
+                            _div is not None and not getattr(_div, "valid", True) and not _mn_sl
+                        )
+                        _skip_llm_defer = (
+                            _h3_bounded_fire or _h3_invalid_sl
+                            or getattr(position, "_h3_sl_deferred", False)
+                        )
+                        # IMP-306(Codex S1 2R): due 면 defer 는 상단(ratchet 前·"TIME_STOP")서 이미 판정 →
+                        # 여기서 재호출 안 함(구동작 timing/metadata 동일). 청산 label 만 SL(정확 attribution).
+                        if (not time_stop_due and not _skip_llm_defer and _llm_exit_should_defer(
+                            symbol, exit_reason, position, mark,
+                            unrealized_pnl_pct, hold_minutes,
+                        )):
+                            continue
+                        if self._close_full(symbol, position, mark, exit_reason=exit_reason,
+                                            exit_vol_state=_exit_vol_state):
+                            direction = "롱" if is_long else "숏"
+                            style_tag = f"[{position.trade_style.upper()}]"
+                            actions.append(
+                                f"🔴 SL 집행 {style_tag}: {symbol} {direction} @ {mark:.4f}"
+                                f" (SL={position.stop_loss:.4f})"
+                            )
+                            self._record_response(
+                                symbol, position, action="SL_HIT", trigger=str(exit_reason),
+                                mark=mark, keys=_resp_keys)
+                            if self._on_sl_hit is not None:
+                                try:
+                                    self._on_sl_hit(symbol, "long" if is_long else "short")
+                                except Exception as exc:  # noqa: BLE001
+                                    logger.warning("on_sl_hit callback failed %s: %s", symbol, exc)
+                        continue
+
+                # ── 1.5 동적 TP2 재앵커링 (IMP-301/B1) — SL 체크 後, TP2 체크 前 ──────
+                # 강추세 지속 시 정적 TP2 cap 을 바깥으로 ratchet(winner 달리게). ratchet-only.
+                # 실제 보호는 뒤의 Chandelier SL trail. flag OFF 면 no-op.
+                # IMP-306: TIME_STOP due 면 재앵커 skip — 곧 전량청산할 포지션의 TP2 를 밀어
+                # old-TP2 hit attribution 을 숨기지 않도록(due 면 TP2 hit 이 정확한 청산).
+                if not time_stop_due and not _freeze:  # H2: divergent tick freeze(TP2 reanchor)
+                    try:
+                        from engine.manage.dynamic_tp_reanchor import apply_dynamic_tp2_reanchor
+                        _re_atr = atr_by_symbol.get(symbol) if atr_by_symbol is not None else None
+                        _re_trend = (trend_by_symbol or {}).get(symbol)
+                        _re = apply_dynamic_tp2_reanchor(
+                            position, mark, _re_atr,
+                            trend=_re_trend, mode=getattr(self._settings, "mode", ""),
+                        )
+                        if _re.applied:
+                            direction = "롱" if is_long else "숏"
+                            actions.append(
+                                f"🎯 TP2 재앵커 {symbol} {direction}: {_re.old_tp2:.4f} → {_re.new_tp2:.4f}"
+                                f" ({_re.reason})"
+                            )
+                            self._record_response(
+                                symbol, position, action="TP2_REANCHOR", trigger="strong trend",
+                                mark=mark, keys=_resp_keys,
+                                old_tp2=_re.old_tp2, new_tp2=_re.new_tp2,
+                                details={"reason": _re.reason, "trend": _re_trend, "atr": _re_atr})
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning("dynamic_tp2_reanchor failed %s: %s", symbol, exc)
+
+                # ── 2. TP2 체크 (TP1 이미 도달한 경우) ──────────────────────────
+                if position.tp1_hit and position.take_profit_2 is not None:
+                    tp2_hit = (is_long and mark >= position.take_profit_2) or \
+                              (not is_long and mark <= position.take_profit_2)
+                    # H2: mainnet 도 TP2 도달했나(거짓익절 판정)
+                    _mn_tp2 = _mn_px is not None and (
+                        (is_long and _mn_px >= position.take_profit_2)
+                        or (not is_long and _mn_px <= position.take_profit_2)
+                    )
+                    if tp2_hit and _freeze and not _mn_tp2:
+                        # H2 거짓익절 차단: testnet TP2 도달이나 divergent + mainnet 미도달 → skip.
+                        # codex S1-1: continue 금지(아래 TIME_STOP fallthrough). 다음 틱 재평가.
+                        logger.info(
+                            "[hybrid] TP2 skip %s divergent(testnet hit, mainnet 미도달) abs_bps=%.1f",
+                            symbol, getattr(_div, "abs_bps", 0.0) or 0.0,
+                        )
+                    elif tp2_hit:
+                        # IMP-306(Codex S1 2R): due 면 defer 는 상단서 이미 판정 → 재호출 안 함(PnL-neutral).
+                        if not time_stop_due and _llm_exit_should_defer(
+                            symbol, "TP2_HIT", position, mark,
+                            unrealized_pnl_pct, hold_minutes,
+                        ):
+                            continue
+                        if self._close_full(symbol, position, mark, exit_reason="TP2_HIT",
+                                            exit_vol_state=_exit_vol_state):
+                            direction = "롱" if is_long else "숏"
+                            style_tag = f"[{position.trade_style.upper()}]"
+                            actions.append(
+                                f"✅ TP2 집행 {style_tag}: {symbol} {direction} @ {mark:.4f}"
+                                f" (TP2={position.take_profit_2:.4f})"
+                            )
+                            self._record_response(
+                                symbol, position, action="TP2_HIT", trigger="TP2",
+                                mark=mark, keys=_resp_keys)
+                        continue
+
+                # ── 1.7 TIME_STOP 집행 (IMP-306) — SL·TP2(전량청산) 後, TP1(부분청산) 前 ──
+                # 가격청산 미발화 + 보유초과 → 전량 TIME_STOP. TP1 부분청산보다 우선(전량종료 보존).
+                # SL/TP2 가 실제 발화했으면 위에서 continue 되어 여기 안 옴(정확 attribution).
+                # defer 판정은 상단(ratchet 前)서 이미 1회 완료 → 여기선 재호출 안 함(PnL-neutral).
+                if time_stop_due:
+                    if self._close_full(symbol, position, mark, exit_reason="TIME_STOP",
+                                        exit_vol_state=_exit_vol_state):
+                        direction = "롱" if is_long else "숏"
+                        style_tag = f"[{position.trade_style.upper()}]"
+                        actions.append(
+                            f"⏰ TIME_STOP 집행 {style_tag}: {symbol} {direction} @ {mark:.4f}"
+                            f" (보유 {hold_minutes}min ≥ {time_stop_max_hold}min)"
+                        )
+                        self._record_response(
+                            symbol, position, action="TIME_STOP",
+                            trigger=f"보유 {hold_minutes}min ≥ {time_stop_max_hold}min",
+                            mark=mark, keys=_resp_keys)
+                    continue
+
+                # ── 3. TP1 체크 (스타일별 부분 청산 비율 적용) ──────────────────
+                if not position.tp1_hit and position.take_profit_1 is not None:
+                    tp1_hit = (is_long and mark >= position.take_profit_1) or \
+                              (not is_long and mark <= position.take_profit_1)
+                    _mn_tp1 = _mn_px is not None and (
+                        (is_long and _mn_px >= position.take_profit_1)
+                        or (not is_long and _mn_px <= position.take_profit_1)
+                    )
+                    if tp1_hit and _freeze and not _mn_tp1:
+                        # H2 거짓익절 차단: testnet TP1 도달이나 divergent + mainnet 미도달 → skip(다음 틱 재평가).
+                        # TP1 skip 이면 내부 부분청산·SL→BE 도 함께 안 함(codex: TP1 성공 후에만 BE ratchet).
+                        logger.info(
+                            "[hybrid] TP1 skip %s divergent(testnet hit, mainnet 미도달) abs_bps=%.1f",
+                            symbol, getattr(_div, "abs_bps", 0.0) or 0.0,
+                        )
+                    elif tp1_hit:
+                        if _llm_exit_should_defer(
+                            symbol, "TP1_HIT", position, mark,
+                            unrealized_pnl_pct, hold_minutes,
+                        ):
+                            continue
+                        # TF_STYLE_SR_REDESIGN(2026-06-14): DAY 는 scalp 측 partial(lock-half 0.50)을
+                        # 의도적으로 사용 — day 관리=TP1 절반확보 후 나머지는 swing-측 *넓은 트레일*로
+                        # 추격(tp_policy/pre_tp_profit_trail 에서 day→swing trail). partial 과 trail 의
+                        # 비대칭이 day 매매논리(빠른 절반확보 + 추세 러너 보존). swing 만 0.33 partial.
+                        tp1_ratio = (
+                            self._settings.swing_tp1_qty_pct
+                            if position.trade_style == TradeStyle.SWING
+                            else self._settings.scalp_tp1_qty_pct
+                        )
+                        # D6 slice2 (AB-0027): vol_state 로 partial pct 적응(panic 더 잠금/calm 덜).
+                        # off/observe → 무변경. 라이브 partial 경로(여기)에만 적용 — standalone
+                        # apply_partial_tp1 은 미사용(double-scale 방지). 현재 vol_state.
+                        try:
+                            from engine.manage.partial_exit import apply_vol_state_to_partial_pct
+                            _pvs = (vol_state_by_symbol.get(symbol)
+                                    if vol_state_by_symbol is not None else None)
+                            tp1_ratio = apply_vol_state_to_partial_pct(tp1_ratio, _pvs)
+                        except Exception:  # noqa: BLE001 — 실패 시 무변경
+                            pass
+                        # Codex S1(D6): 라이브 partial pct 안전 가드 — settings(scalp/swing_tp1_qty_pct)
+                        # 가 미검증이라 오설정(NaN/≤0/≥1.0) 시 NaN qty·전량청산 가능. **partial 은 본질상
+                        # runner 를 남겨야** 하므로 ≥1.0 → 0.99(TP2 runner 보존 불변식). 정상 0.50/0.33 무영향.
+                        if not (math.isfinite(tp1_ratio) and tp1_ratio > 0):
+                            tp1_ratio = 0.30   # NaN/≤0 → 기본값
+                        elif tp1_ratio >= 1.0:
+                            tp1_ratio = 0.99   # 전량청산 masquerade 차단 — 최소 1% runner 보존
+                        close_qty = position.quantity * tp1_ratio
+                        old_sl = position.stop_loss
+                        tp1_val = position.take_profit_1
+                        tp2_val = position.take_profit_2
+                        # IMP-367 (Codex S1-A): SL→BE 타깃을 partial 前에 계산해 broker 에 전달한다.
+                        # ratchet_breakeven_stop 은 quantity-독립 + 이 시점 position.stop_loss(미변경)
+                        # 기준 → partial 前후 동일 값. **값만** 계산하고 여기선 적용하지 않는다(체결
+                        # 실패 시 SL 조기 타이트닝 방지). broker 가 체결 성공 시 lock 안에서 qty/flag
+                        # 와 함께 원자 적용·영속 → crash 후 'tp1_hit=True + old SL' 유실 차단.
+                        try:
+                            from engine.manage.breakeven_r import ratchet_breakeven_stop
+                            _be_sl = ratchet_breakeven_stop(position)
+                        except Exception as exc:  # noqa: BLE001
+                            logger.warning("tp1 breakeven ratchet precompute failed %s: %s", symbol, exc)
+                            _be_sl = position.entry_price
+                        if self._close_partial(
+                            symbol, position, mark, close_qty,
+                            exit_reason="TP1_HIT", mark_partial_tp1=True,  # IMP-367 원자 영속
+                            be_stop_loss=_be_sl,
+                            exit_vol_state=_exit_vol_state,
+                        ):
+                            position.tp1_hit = True
+                            position.partial_tp1_done = True  # SSOT flag (cranky-wilbur Phase A)
+                            if _be_sl is not None:
+                                # IMP-367 ON: broker 가 이미 원자 적용 → 여기선 idempotent 재적용.
+                                # OFF: broker 미적용 → 여기서 적용(legacy 경로 primary).
+                                # IMP-SLLOCK: ratchet_breakeven_stop 의 max/min 은 stale read 기준 →
+                                # 늦은 write 를 락 하 재검(set_stop_loss). OFF 시 기존 직접 write.
+                                if sl_mutation_lock_enabled() and hasattr(position, "set_stop_loss"):
+                                    position.set_stop_loss(_be_sl)
+                                else:
+                                    position.stop_loss = _be_sl  # fee-aware BE + no-retreat ratchet
+                            direction = "롱" if is_long else "숏"
+                            style_tag = f"[{position.trade_style.upper()}]"
+                            pct_str = f"{int(tp1_ratio * 100)}%"
+                            actions.append(
+                                f"✅ TP1 집행 {style_tag} ({pct_str} + SL→BE): "
+                                f"{symbol} {direction} @ {mark:.4f}"
+                                f" (TP1={tp1_val:.4f})"
+                            )
+                            self._record_response(
+                                symbol, position, action="TP1_HIT", trigger="TP1 → SL BE",
+                                mark=mark, keys=_resp_keys, old_sl=old_sl, new_sl=position.stop_loss)
+                            if self._notifier is not None:
+                                try:
+                                    _old_sl_text = (
+                                        f"{old_sl:.4f}" if old_sl is not None else "None"
+                                    )
+                                    _new_sl_text = (
+                                        f"{position.stop_loss:.4f}"
+                                        if position.stop_loss is not None else "None"
+                                    )
+                                    update = PositionUpdate(
+                                        symbol=symbol,
+                                        side=side_str,
+                                        update_type="tp1_hit",
+                                        old_sl=old_sl,
+                                        new_sl=position.stop_loss,
+                                        old_tp1=tp1_val,
+                                        new_tp1=tp1_val,
+                                        old_tp2=tp2_val,
+                                        new_tp2=tp2_val,
+                                        entry_price=position.entry_price,
+                                        current_price=mark,
+                                        unrealized_pnl_pct=unrealized_pnl_pct,
+                                        hold_minutes=hold_minutes,
+                                        reason_title="TP1 도달 → SL 손익분기점 이동",
+                                        reason_details=[
+                                            f"TP1({tp1_val:.2f}) 터치 — {pct_str} 부분 익절 완료",
+                                            f"SL {_old_sl_text} → {_new_sl_text}",
+                                            f"잔여 {100 - int(tp1_ratio * 100)}%로 TP2 추격 중",
+                                        ],
+                                    )
+                                    self._notifier.send_position_update(update)
+                                except Exception as exc:  # noqa: BLE001
+                                    logger.warning("send_position_update(tp1_hit) failed: %s", exc)
+                        continue
+
+                # ── 4. 단타→스윙 승격 체크 (SL/TP 미도달 구간에서만) ────────────
+                _sym_trend = (trend_by_symbol or {}).get(symbol)
+                if not _freeze and style_mgr.check_promotion(position, mark, trend=_sym_trend):  # H2: divergent tick freeze(promotion)
+                    old_tp1 = position.take_profit_1
+                    old_tp2 = position.take_profit_2
+                    old_sl = position.stop_loss
+                    # Codex S2: promote_to_swing 이 보류(invalid mark/loss-side basis 부재)하면
+                    # False → 승격 알림/로그/저널을 남기지 않는다(action↔state 정합). 성공 시에만 기록.
+                    if style_mgr.promote_to_swing(position, mark):
+                        direction = "롱" if is_long else "숏"
+                        actions.append(
+                            f"⬆️ SCALP→SWING 승격: {symbol} {direction} @ {mark:.4f}"
+                            f" | 새 SL={position.stop_loss:.4f}"
+                            f" TP1={position.take_profit_1:.4f}"
+                            f" TP2={position.take_profit_2:.4f}"
+                        )
+                        self._record_response(
+                            symbol, position, action="STYLE_PROMOTED", trigger="SCALP→SWING",
+                            mark=mark, keys=_resp_keys, old_sl=old_sl, new_sl=position.stop_loss)
+                        if self._notifier is not None:
+                            try:
+                                update = PositionUpdate(
+                                    symbol=symbol,
+                                    side=side_str,
+                                    update_type="style_promoted",
+                                    old_sl=old_sl,
+                                    new_sl=position.stop_loss,
+                                    old_tp1=old_tp1,
+                                    new_tp1=position.take_profit_1,
+                                    old_tp2=old_tp2,
+                                    new_tp2=position.take_profit_2,
+                                    entry_price=position.entry_price,
+                                    current_price=mark,
+                                    unrealized_pnl_pct=unrealized_pnl_pct,
+                                    hold_minutes=hold_minutes,
+                                    reason_title="스캘프 → 스윙 승격",
+                                    reason_details=[
+                                        f"수익 목표 확장: TP1 {old_tp1:.2f} → {position.take_profit_1:.2f}",
+                                        f"TP2 {old_tp2:.2f} → {position.take_profit_2:.2f}",
+                                    ],
+                                )
+                                self._notifier.send_position_update(update)
+                            except Exception as exc:  # noqa: BLE001
+                                logger.warning("send_position_update(style_promoted) failed: %s", exc)
+                        # 승격 직후 추매는 다음 check_and_act에서 판단 (동일 루프에서 금지)
+                        continue
+
+                # ── 5. 스윙 추매(불타기) 체크 ────────────────────────────────────
+                try:
+                    from engine.manage.pyramiding_engine import is_addon_enabled
+                    addon_enabled = is_addon_enabled()
+                except Exception:  # noqa: BLE001
+                    addon_enabled = False
+                should_pyramid, pyramid_qty = (
+                    style_mgr.check_pyramid(position, mark) if (addon_enabled and not _freeze) else (False, 0.0)  # H2: divergent tick freeze(pyramid)
+                )
+                if should_pyramid:
+                    allowed, pyramid_qty, reason = self._pyramid_policy_qty(symbol, position, pyramid_qty)
+                    if not allowed:
+                        logger.info("pyramid_add policy blocked %s: %s", symbol, reason)
+                        continue
+                    added = self._pyramid_add(symbol, position, mark, pyramid_qty)
+                    if added:
+                        position.pyramid_legs += 1
+                        direction = "롱" if is_long else "숏"
+                        actions.append(
+                            f"🔺 추매(불타기) {position.pyramid_legs}차: "
+                            f"{symbol} {direction} @ {mark:.4f}"
+                            f" qty={pyramid_qty:.6f}"
+                        )
+                        self._record_response(
+                            symbol, position, action="PYRAMID_ADD",
+                            trigger=f"{position.pyramid_legs}차 추매", mark=mark, keys=_resp_keys)
+                        if self._notifier is not None:
+                            try:
+                                update = PositionUpdate(
+                                    symbol=symbol,
+                                    side=side_str,
+                                    update_type="pyramid_add",
+                                    old_sl=position.stop_loss,
+                                    new_sl=position.stop_loss,
+                                    old_tp1=position.take_profit_1,
+                                    new_tp1=position.take_profit_1,
+                                    old_tp2=position.take_profit_2,
+                                    new_tp2=position.take_profit_2,
+                                    entry_price=position.entry_price,
+                                    current_price=mark,
+                                    unrealized_pnl_pct=unrealized_pnl_pct,
+                                    hold_minutes=hold_minutes,
+                                    reason_title=f"피라미드 {position.pyramid_legs}차 추가 진입",
+                                    reason_details=[
+                                        f"추가 수량: {pyramid_qty:.6f}",
+                                        f"현재가: {mark:.2f}",
+                                    ],
+                                )
+                                self._notifier.send_position_update(update)
+                            except Exception as exc:  # noqa: BLE001
+                                logger.warning("send_position_update(pyramid_add) failed: %s", exc)
+
+                # ── 6. Chandelier 트레일링 SL ratchet (Le Beau 1990) ─────────────
+                # tp1_hit 후에만 활성 — TP1 도달 전에는 entry SL 그대로 유지.
+                # ATR 데이터 없으면 no-op (테스트/단순 paper 환경 안전).
+                # ⭐ 2026-05-23 cranky-wilbur Phase A
+                if _chand.is_enabled() and position.tp1_hit and atr_by_symbol is not None and not _freeze:  # H2: divergent tick freeze(Chandelier)
+                    _atr = atr_by_symbol.get(symbol)
+                    if _atr is not None and _atr > 0:
+                        _old_sl = position.stop_loss
+                        _vs = (vol_state_by_symbol.get(symbol)
+                               if vol_state_by_symbol is not None else None)  # D6: 현재 vol_state
+                        _ratcheted = _chand.apply_chandelier_trailing(
+                            position, mark, _atr, vol_state=_vs,
+                        )
+                        if _ratcheted and position.stop_loss is not None:
+                            direction = "롱" if is_long else "숏"
+                            actions.append(
+                                f"🔧 Chandelier ratchet: {symbol} {direction} "
+                                f"SL {_old_sl:.4f} → {position.stop_loss:.4f} "
+                                f"(ATR×{_chand.get_atr_mult():.1f})"
+                            )
+                            self._record_response(
+                                symbol, position, action="CHANDELIER", trigger="ATR trail",
+                                mark=mark, keys=_resp_keys, old_sl=_old_sl, new_sl=position.stop_loss,
+                                details={"vol_state": _vs} if _vs else None)  # D6: cohort 연결
+            except Exception as exc:  # noqa: BLE001 — per-position 격리(S1): 한 포지션 관리
+                # 결함(코드버그·계약 드리프트 등)이 같은 틱의 다른 포지션 SL/TP/TIME_STOP/trail
+                # 집행을 막지 않게 그 포지션만 skip. exit fail-direction 안전: 예외 시 그 틱만
+                # 건너뛰고(다음 틱 재시도) 포지션을 가두지 않는다(should_block_exit 도 read 실패
+                # 시 False=anti-trapping). 코드버그 표면화 위해 critical+exc_info.
+                logger.critical(
+                    "position management failed %s — isolating(skip this tick): %s",
+                    symbol, exc, exc_info=True,
+                )
+                continue
+
+        # QA(2026-06-07 Codex S1/S2): ghost-drop 회계 — SL/TP 관리 루프 이후 일괄 실행(위 수집).
+        # userTrades REST 가 다른 포지션 SL/TP 평가를 지연시키지 않게 루프 밖. 각 회계는 내부에서
+        # try/except 로 격리 — 한 건 실패가 나머지/리턴을 막지 않는다.
+        for _ghost, _ghost_pos, _detected_ms in _ghost_accounting:
+            self._account_external_close(_ghost, _ghost_pos, mark_prices, _detected_ms)
+
+        return actions
+
+    def _record_response(
+        self, symbol, position, *, action: str, trigger: str = "", mark=None,
+        keys=None, old_sl=None, new_sl=None, old_tp2=None, new_tp2=None,
+        executed: bool = True, details=None,
+    ) -> None:
+        """IMP-280 3c: 관리 액션(대응) 1건 → response_log (record-only·fail-soft·주문 무영향).
+
+        IMP-301: old_tp2/new_tp2 전달 추가(TP2 재앵커링 기록용)."""
+        try:
+            from engine.review.response_log import record_response
+            is_long = (position.side == PositionSide.LONG)
+            entry = float(getattr(position, "entry_price", 0.0) or 0.0)
+            upnl = None
+            if entry > 0 and mark:
+                upnl = round(((mark - entry) if is_long else (entry - mark)) / entry * 100.0, 4)
+            hold = None
+            if getattr(position, "opened_at", None) is not None:
+                hold = int((time.time() - position.opened_at.timestamp()) / 60)
+            k = keys or {}
+            record_response(
+                source="static", symbol=symbol, side="LONG" if is_long else "SHORT",
+                signal_engine=getattr(position, "signal_engine", "") or "",
+                action=action, trigger=trigger,
+                pair_id=k.get("pair_id"), decision_id=k.get("decision_id"),
+                old_sl=old_sl, new_sl=new_sl, old_tp2=old_tp2, new_tp2=new_tp2,
+                price=mark, entry_price=entry or None,
+                upnl_pct=upnl, hold_min=hold, executed=executed, details=details,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[response_log] record failed %s: %s", action, exc)
+
+    # ── 주문 실행 헬퍼 ───────────────────────────────────────────────────────
+
+    def _close_full(
+        self,
+        symbol: str,
+        position,
+        mark: float,
+        exit_reason: str = "FULL_CLOSE",
+        exit_vol_state: str | None = None,  # AB-0027 D6: 청산시점 vol_state(관측 패스스루)
+        protective_sl: bool = False,        # F3: ALL_BLOCK 보호 SL 경로만 True → risk_engine 면제 표식
+    ) -> bool:
+        try:
+            close_side = OrderSide.SELL if position.side == PositionSide.LONG else OrderSide.BUY
+            req = OrderRequest(
+                symbol=symbol,
+                side=close_side,
+                quantity=position.quantity,
+                leverage=position.leverage,
+                reduce_only=True,
+                protective_sl_exit=bool(protective_sl),
+                # IMP-222: exit 주문에도 attribution 전파 → 주문 로그 per-engine 분해 가능.
+                signal_engine=getattr(position, "signal_engine", "") or "",
+                trade_style=str(getattr(position, "trade_style", "scalp") or "scalp"),
+            )
+            result = submit_order_with_risk_gate(
+                self._broker,
+                self._risk_engine,
+                req,
+                mark,
+            )
+            ok = order_has_fill(result)
+            if not ok:
+                logger.warning("close_full blocked/rejected %s: %s", symbol, result.reason)
+            if ok and self._risk_engine is not None and result.fill is not None and result.fill.realized_pnl != 0.0:
+                self._risk_engine.record_trade_result(result.fill.realized_pnl)
+            # IMP-064a: trade_logger exit 후크 (full close).
+            if ok and self._trade_logger is not None and result.fill is not None:
+                self._log_exit(symbol, position, result.fill, trigger_price=mark, exit_reason=exit_reason,
+                               exit_vol_state=exit_vol_state)
+            # QA(2026-06-07): 완전 청산 텔레그램 알림 — _close_full 은 그동안 notify 누락이라 SL/TP2/
+            # TIME_STOP 청산이 사용자에 침묵(TP1·BE-R·승격은 통보하는데 정작 '닫힘'만 침묵 = S1).
+            # 실현손익·사유 통보. send 실패가 청산 회계/리턴을 막지 않게 try/except(기존 패턴 동일).
+            if ok and self._notifier is not None and result.fill is not None:
+                try:
+                    _entry = float(getattr(position, "entry_price", 0.0) or 0.0)
+                    _fill_px = float(getattr(result.fill, "price", mark) or mark)
+                    _is_long = position.side == PositionSide.LONG
+                    _pnl_pct = (((_fill_px - _entry) if _is_long else (_entry - _fill_px)) / _entry * 100.0
+                                if _entry > 0 else 0.0)
+                    _hold = (int((time.time() - position.opened_at.timestamp()) / 60)
+                             if getattr(position, "opened_at", None) is not None else 0)
+                    self._notifier.send_position_update(PositionUpdate(
+                        symbol=symbol, side="LONG" if _is_long else "SHORT", update_type="closed",
+                        old_sl=position.stop_loss, new_sl=position.stop_loss,
+                        old_tp1=position.take_profit_1, new_tp1=position.take_profit_1,
+                        old_tp2=position.take_profit_2, new_tp2=position.take_profit_2,
+                        entry_price=_entry, current_price=_fill_px,
+                        unrealized_pnl_pct=_pnl_pct, hold_minutes=_hold,
+                        reason_title=f"청산 ({exit_reason})", reason_details=[],
+                    ))
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("send_position_update(closed) failed: %s", exc)
+            return ok
+        except Exception as exc:  # noqa: BLE001
+            logger.error("close_full failed %s: %s", symbol, exc)
+            return False
+
+    def _notify_external_close(self, symbol: str, position, mark_prices) -> None:
+        """거래소 native(disaster_stop)·외부·수동 청산으로 ghost-drop 된 포지션을 사용자에게
+        1회 통보한다 (QA 2026-06-07, Codex S2 갭 보강).
+
+        disaster_stop 등 거래소에 걸린 native STOP 이 발동하면 봇의 _close_full 경로를
+        거치지 않고 reconcile_runtime 의 ghost-drop 으로만 감지된다 → 그동안 '닫힘' 알림이
+        누락됐다. 본 메서드는 *순수 알림*(실거래 무접촉)이며, 청산가/실현손익은 추정치
+        (마지막 mark → native STOP(=SL) → entry 순 폴백)임을 메시지에 명시한다.
+
+        notify 실패가 reconcile 회계/후속 청산 집행을 막지 않도록 전체 try/except 로 감싼다.
+        position 이 None(스냅샷에 없음)이거나 notifier 미주입이면 조용히 skip.
+        """
+        if self._notifier is None or position is None:
+            return
+        try:
+            is_long = getattr(position, "side", None) == PositionSide.LONG
+            entry = float(getattr(position, "entry_price", 0.0) or 0.0)
+            sl = getattr(position, "stop_loss", None)
+            # 추정 청산가: 마지막 관측 mark > native STOP(=SL) > entry 순 폴백(공유 SSOT 헬퍼).
+            # basis: 실제 사용한 기준을 메시지에 정직하게 표기(0-D 팩트 검수 — 폴백 시 'mark
+            # 기준'으로 단언하지 않음). 회계(_account_external_close)와 동일 추정 청산가를 쓰도록
+            # 공유한다(알림 문구·라벨은 byte-identical — 동작 보존 refactor).
+            exit_px, basis = estimate_external_exit_price(symbol, position, mark_prices)
+            pnl_pct = (
+                ((exit_px - entry) if is_long else (entry - exit_px)) / entry * 100.0
+                if entry > 0 else 0.0
+            )
+            opened_at = getattr(position, "opened_at", None)
+            hold = (
+                int((time.time() - opened_at.timestamp()) / 60)
+                if opened_at is not None else 0
+            )
+            self._notifier.send_position_update(PositionUpdate(
+                symbol=symbol, side="LONG" if is_long else "SHORT", update_type="closed",
+                old_sl=sl, new_sl=sl,
+                old_tp1=getattr(position, "take_profit_1", None),
+                new_tp1=getattr(position, "take_profit_1", None),
+                old_tp2=getattr(position, "take_profit_2", None),
+                new_tp2=getattr(position, "take_profit_2", None),
+                entry_price=entry, current_price=exit_px,
+                unrealized_pnl_pct=pnl_pct, hold_minutes=hold,
+                reason_title="청산 (거래소 직접청산)",
+                reason_details=[
+                    "봇 청산경로(_close_full) 미경유 — 거래소 native STOP(disaster_stop)/"
+                    "외부·수동 청산을 reconcile 이 감지",
+                    f"청산가·실현손익은 추정치({basis} 기준)",
+                ],
+                pnl_is_estimate=True,
+            ))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("send_position_update(external_close) failed %s: %s", symbol, exc)
+
+    @staticmethod
+    def _external_close_start_ms(opened_at) -> Optional[int]:
+        """userTrades startTime(ms) — 포지션 진입 직전부터 조회(잔량 청산-측 체결 포함).
+
+        opened_at 미상(adopted orphan 등)이면 None → 거래소가 최근 체결(limit)을 반환. 진입가
+        직전 1s 마진으로 시각 라운딩/클럭드리프트에 의한 첫 체결 누락을 방지한다.
+        """
+        if opened_at is None:
+            return None
+        try:
+            return max(0, int(opened_at.timestamp() * 1000) - 1000)
+        except (AttributeError, TypeError, ValueError):
+            return None
+
+    def _account_external_close(
+        self, symbol: str, position, mark_prices, detected_ms: Optional[int] = None,
+    ) -> None:
+        """ghost-drop(외부/native 청산) 회계 반영 — risk_engine + trade_logger (QA 2026-06-07).
+
+        거래소 native STOP(disaster_stop)·외부·수동 청산은 ``_close_full`` 을 안 거치고
+        reconcile_runtime 의 ghost-drop 으로만 감지된다 → 그동안 (1) ``record_trade_result``
+        미호출로 일손실/연속손실 킬스위치가 그 손실을 **누락 카운팅**(게이트 우회), (2)
+        ``trade_logger`` exit 미기록으로 학습 귀속이 그 거래를 놓쳤다(Codex xhigh 안전감사 S1).
+
+        실현손익 SSOT = userTrades(positionRisk 는 청산 후 stale 가능 —
+        [[feedback_exchange_position_ssot]]). ``_notify_external_close`` 의 추정치(mark→SL→
+        entry)를 risk_engine 에 박으면 손실한도가 부정확하므로, **잔량(qty)만큼 거래소 청산-측
+        체결을 최근순으로** 채워 실제 실현손익을 산출한다(과거 TP1 부분익절은 _close_partial 이
+        이미 record → 미접촉 = 이중카운트 회피). 조회 실패/모호 시에만 추정 폴백(보수적·명시 경고).
+
+        detected_ms: ghost-drop 탐지시각(ms). userTrades 매칭 lookahead 바운드 — 이 시각(+skew
+        grace) 이후 체결은 매칭에서 제외(탐지 후 발생한 무관 체결이 손익/streak 오염 차단, Codex
+        S1). None 이면 미적용.
+
+        비중첩: reconcile 가 per-symbol 루프보다 먼저 드롭 symbol 을 broker.positions 에서
+        제거하므로 같은 틱에 _close_full 이 안 닿는다(check_and_act). flag OFF / 회계 소비자
+        부재 시 no-op. 회계 실패가 청산 흐름을 막지 않게 전체 try/except.
+        """
+        if not is_ghost_drop_accounting_enabled() or position is None:
+            return
+        if self._risk_engine is None and self._trade_logger is None:
+            return  # 회계 소비자 없음 → no-op
+        try:
+            is_long = getattr(position, "side", None) == PositionSide.LONG
+            entry = float(getattr(position, "entry_price", 0.0) or 0.0)
+            qty = float(getattr(position, "quantity", 0.0) or 0.0)
+            if entry <= 0 or qty <= 0:
+                logger.warning(
+                    "[ghost_drop_acct] %s skip: entry/qty invalid (entry=%s qty=%s)",
+                    symbol, entry, qty,
+                )
+                return
+
+            opened_at = getattr(position, "opened_at", None)
+            sl = getattr(position, "stop_loss", None)
+            mark = mark_prices.get(symbol) if mark_prices else None
+            realized: Optional[float] = None
+            commission = 0.0
+            exit_px: Optional[float] = None
+            matched_qty = qty
+            trade_count = 0
+            terminal_id = 0
+            source = "estimate"
+            fetch = getattr(self._broker, "fetch_user_trades", None)
+            if callable(fetch):
+                # C-S1 (Codex 안전감사 2026-06-07): end_ms = detected_ms + skew-grace 상한(최신순 매칭).
+                # 최신순이 과거 TP1 보다 실 외부청산(최신)을 우선하므로 skew+TP1 케이스는 정상(strict
+                # 우선 2단은 skew 시 과거 TP1 을 false-match → 폐기). grace 는 거래소 fill 타임스탬프가
+                # 로컬 탐지시각보다 약간 뒤일 수 있는 clock-skew 만 흡수(기본 **2s** — 과거 10s 는
+                # post-detection 무관 체결 오염창이 과대). grace 초과 skew → cover shortfall → 추정폴백(보수).
+                # 잔존(S2, 봇 도달불가): detection 후 2s 내 同심볼 close-side 무관 realized 체결은 봇이
+                # ghost-drop 후 flat 이라 새 round-trip(entry+close) 2s 내 생성 불가 → 수동거래 한정(testnet
+                # 자동봇 범위 밖). 완전봉인은 userTrades 포지션경계(open-side gap) 재구성 = 후속.
+                end_ms = None
+                if detected_ms is not None:
+                    try:
+                        _grace = int(os.getenv("CRYPTO_GHOST_DROP_USERTRADES_GRACE_MS", "2000"))
+                    except ValueError:
+                        _grace = 2000
+                    # Codex S2: max-clamp 10s — 운영자가 env 로 재확대해도 post-detection 오염창 상한 고정.
+                    end_ms = detected_ms + min(max(0, _grace), 10000)
+                trades = fetch(symbol, start_ms=self._external_close_start_ms(opened_at))
+                if trades is not None:
+                    acct = compute_external_close_pnl(
+                        trades, is_long=is_long, target_qty=qty, end_ms=end_ms,
+                    )
+                    if acct is not None:
+                        realized = acct.realized_pnl
+                        commission = acct.commission
+                        exit_px = acct.exit_price
+                        matched_qty = acct.matched_qty
+                        trade_count = acct.trade_count
+                        terminal_id = acct.terminal_trade_id
+                        source = "userTrades"
+
+            verified = source == "userTrades"
+            if realized is None:
+                # 추정 폴백 — userTrades 미가용(브로커 미지원/조회 실패/커버 부족/모호) 한정.
+                # trade_logger 표시용 청산가/실현손익은 mark→SL→entry 추정(EXTERNAL_CLOSE_ESTIMATE
+                # 로 학습이 식별). risk_engine 반영값은 별도로 보수적(≤0, worst-of mark/SL/entry)
+                # 으로 산출 — stale-favorable mark 가 실손실을 0/이익으로 은폐하는 게이트 우회 차단.
+                exit_px, est_basis = estimate_external_exit_price(symbol, position, mark_prices)
+                realized = ((exit_px - entry) if is_long else (entry - exit_px)) * qty
+                logger.warning(
+                    "[ghost_drop_acct] %s userTrades 미가용 → ESTIMATE exit=%.4f realized=%.4f "
+                    "(basis=%s); risk 는 보수적(≤0) 반영", symbol, exit_px, realized, est_basis,
+                )
+            else:
+                logger.info(
+                    "[ghost_drop_acct] %s userTrades realized=%.4f exit=%.4f commission=%.6f "
+                    "qty=%.8f trades=%d", symbol, realized, exit_px, commission,
+                    matched_qty, trade_count,
+                )
+
+            # dedup — 같은 청산 identity 재회계 차단(드롭→재adopt→재드롭 race). userTrades 검증
+            # 시 terminal trade id(심볼당 전역 유일)를 키로 써 동일 entry/qty 별개 청산이 섞이는
+            # 충돌을 방지(Codex S2). 추정 폴백/ id 미상은 identity 키(잔여 충돌 위험 — opened_at
+            # 미상 adopted 포지션 한정; 추정 폴백 자체가 희귀).
+            if verified and terminal_id > 0:
+                dedup_key = f"{symbol}|ut|{terminal_id}"
+            else:
+                opened_key = opened_at.isoformat() if opened_at is not None else "?"
+                dedup_key = f"{symbol}|est|{opened_key}|{round(entry, 6)}|{round(qty, 8)}"
+            if dedup_key in self._externally_closed_seen:
+                logger.info(
+                    "[ghost_drop_acct] %s dedup skip (already accounted: %s)", symbol, dedup_key,
+                )
+                return
+
+            # (1) risk_engine SSOT — 일손실/연속손실 카운팅(킬스위치 게이트). _close_full 규약과
+            # 동일: realized==0(브레이크이븐)은 skip(연속손실 카운터 오염 방지). ⚠️ Codex 안전감사
+            # S1: 검증 안 된 추정치는 risk 게이트에 **이익으로 반영 금지** + stale-favorable mark
+            # 가 실손실을 은폐하지 못하게 worst-of(mark/SL/entry) 보수적 ≤0 으로 반영(손실게이트
+            # 안전 방향). 검증(userTrades) 경로는 실현손익 그대로(이익도 정직 반영, streak reset OK).
+            risk_realized = (
+                realized if verified
+                else conservative_risk_pnl(
+                    is_long=is_long, entry=entry, stop_loss=sl, mark=mark, qty=qty,
+                )
+            )
+            if self._risk_engine is not None and risk_realized != 0.0:
+                try:
+                    self._risk_engine.record_trade_result(risk_realized)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "[ghost_drop_acct] record_trade_result failed %s: %s", symbol, exc,
+                    )
+
+            # (2) trade_logger — 학습 귀속 + net-R 재구성 close 레코드. 합성 OrderFill 로
+            # _close_full/_close_partial 과 동일 _log_exit 경로 재사용(DRY). fill.realized_pnl 은
+            # _log_exit 가 읽지 않으나(규약: qty/price/fee 만) 정합성 위해 채워둔다.
+            if self._trade_logger is not None and exit_px is not None:
+                exit_reason = "EXTERNAL_CLOSE" if verified else "EXTERNAL_CLOSE_ESTIMATE"
+                close_side = OrderSide.SELL if is_long else OrderSide.BUY
+                fill = OrderFill(
+                    symbol=symbol, side=close_side, quantity=matched_qty, price=exit_px,
+                    fee=commission, slippage_bps=0.0,
+                    timestamp=datetime.now(timezone.utc), realized_pnl=realized,
+                )
+                self._log_exit(
+                    symbol, position, fill, trigger_price=exit_px, exit_reason=exit_reason,
+                )
+
+            # bound (Codex S2): ghost-drop 은 희귀하나 장기 run 무한증가 방지 — cap 초과 시 clear
+            # (best-effort dedup; history 소실은 희귀 재-account 위험뿐, 안전 불변식엔 무영향).
+            if len(self._externally_closed_seen) >= 2000:
+                self._externally_closed_seen.clear()
+            self._externally_closed_seen.add(dedup_key)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[ghost_drop_acct] external close accounting failed %s: %s", symbol, exc)
+
+    def _close_partial(
+        self,
+        symbol: str,
+        position,
+        mark: float,
+        qty: float,
+        exit_reason: str = "PARTIAL_CLOSE",
+        mark_partial_tp1: bool = False,
+        be_stop_loss: float | None = None,
+        exit_vol_state: str | None = None,  # AB-0027 D6: 청산시점 vol_state(관측 패스스루)
+    ) -> bool:
+        try:
+            close_side = OrderSide.SELL if position.side == PositionSide.LONG else OrderSide.BUY
+            req = OrderRequest(
+                symbol=symbol,
+                side=close_side,
+                quantity=qty,
+                leverage=position.leverage,
+                reduce_only=True,
+                # IMP-222: exit 주문에도 attribution 전파 → 주문 로그 per-engine 분해 가능.
+                signal_engine=getattr(position, "signal_engine", "") or "",
+                trade_style=str(getattr(position, "trade_style", "scalp") or "scalp"),
+                # IMP-367: TP1 부분익절만 True → broker 가 lock 안에서 tp1_hit/partial_tp1_done
+                # 를 디스크 save 前 세팅(원자 영속). 일반 PARTIAL_CLOSE 는 False(영향 없음).
+                partial_tp1=mark_partial_tp1,
+                # IMP-367 (S1-A): TP1 일 때만 SL→BE 타깃 동봉 → broker 가 qty/flag 와 함께
+                # 원자 영속(crash 후 BE 유실 방지). 일반 partial 은 None.
+                be_stop_loss=be_stop_loss,
+            )
+            result = submit_order_with_risk_gate(
+                self._broker,
+                self._risk_engine,
+                req,
+                mark,
+            )
+            ok = order_has_fill(result)
+            if not ok:
+                logger.warning("close_partial blocked/rejected %s: %s", symbol, result.reason)
+            if ok and self._risk_engine is not None and result.fill is not None and result.fill.realized_pnl != 0.0:
+                self._risk_engine.record_trade_result(result.fill.realized_pnl)
+            # IMP-064a: trade_logger exit 후크 (partial close).
+            if ok and self._trade_logger is not None and result.fill is not None:
+                self._log_exit(
+                    symbol,
+                    position,
+                    result.fill,
+                    partial=True,
+                    trigger_price=mark,
+                    exit_reason=exit_reason,
+                    exit_vol_state=exit_vol_state,
+                )
+            return ok
+        except Exception as exc:  # noqa: BLE001
+            logger.error("close_partial failed %s: %s", symbol, exc)
+            return False
+
+    def _log_exit(
+        self,
+        symbol,
+        position,
+        fill,
+        partial: bool = False,
+        trigger_price: float | None = None,
+        exit_reason: str = "",
+        exit_vol_state: str | None = None,
+    ) -> None:
+        """IMP-064a: exit 측 trade_logger 기록.
+
+        AB-0027 D6: exit_vol_state(청산시점 vol_state) 를 close 레코드에 전달 — D6 청산게이트
+        enforce 방향 검증용 cohort 키(opener 의 entry-time vol_state 와 분리). 순수 관측 패스스루.
+
+        signal=position.signal_engine 으로 저장하여 entry와 페어 매칭 시 동일
+        engine_name 으로 집계 가능. 실패해도 거래 흐름 차단 X (warning만).
+        """
+        try:
+            direction = "LONG" if position.side == PositionSide.LONG else "SHORT"
+            # exit 측면: LONG 청산=SELL / SHORT 청산=BUY (trade_logger 규약)
+            side_str = "SELL" if direction == "LONG" else "BUY"
+            # 대시보드 청산내역 표시용 — live position 의 레버리지·최종 매매스타일
+            # (scalp→swing 승격이 반영된 최종 값) 을 청산 레코드에 보존.
+            _lev = getattr(position, "leverage", None)
+            _style = getattr(getattr(position, "trade_style", None), "value", None)
+            # IMP-326(#9): inline 중복 제거 → price_metrics SSOT(동일 산식·값 보존).
+            from engine.execution.price_metrics import fill_vs_trigger_bps as _fvt_bps
+            fill_vs_trigger_bps = _fvt_bps(getattr(fill, "price", None), trigger_price)
+            self._trade_logger.log_trade(
+                symbol=symbol,
+                side=side_str,
+                direction=direction,
+                qty=fill.quantity,
+                price=fill.price,
+                trigger_price=trigger_price,
+                fill_vs_trigger_bps=fill_vs_trigger_bps,
+                signal=getattr(position, "signal_engine", "") or "unknown",
+                mode=getattr(self._settings, "mode", "paper"),
+                note="partial_close" if partial else "full_close",
+                fee=getattr(fill, "fee", None),
+                slippage_bps=getattr(fill, "slippage_bps", None),
+                exit_reason=exit_reason or ("PARTIAL_CLOSE" if partial else "FULL_CLOSE"),
+                exit_vol_state=exit_vol_state,  # AB-0027 D6: 청산시점 vol_state(close 레코드 전용)
+                leverage=_lev,
+                trade_style=_style,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("trade_logger exit hook failed %s: %s", symbol, exc)
+
+    def _pyramid_add(
+        self, symbol: str, position, mark: float, qty: float
+    ) -> bool:
+        """추매: 같은 방향으로 reduce_only=False 신규 주문."""
+        # IMP-284 ③-C Slice6: pending leg2(working maker 주문)가 있으면 추매 금지(fail-closed).
+        # add-on 이 같은 symbol qty 를 늘리면 leg2 finalizer 가 over_expected FAIL_CLOSED 에 빠져
+        # 영구 미귀속(Codex S1-2). lifecycle ON 일 때만 체크(OFF/empty registry → no-op).
+        try:
+            from engine.execution.pending_maker_lifecycle import (
+                is_pending_maker_lifecycle_enabled,
+            )
+            if is_pending_maker_lifecycle_enabled():
+                from engine.execution.maker_order_registry import (
+                    get_maker_working_order_registry,
+                )
+                _reg = get_maker_working_order_registry()
+                if _reg is not None and _reg.has_blocking_entry(symbol, fail_closed=True):
+                    logger.info(
+                        "pyramid_add blocked %s: pending maker/leg2 working order (fail-closed)",
+                        symbol)
+                    return False
+        except Exception as _exc:  # noqa: BLE001 — registry 오류 → fail-closed(추매 skip)
+            logger.warning("pyramid_add maker-guard error %s: %s (skip add-on)", symbol, _exc)
+            return False
+
+        allowed, qty, reason = self._pyramid_policy_qty(symbol, position, qty)
+        if not allowed:
+            logger.info("pyramid_add policy blocked %s: %s", symbol, reason)
+            return False
+
+        add_side = OrderSide.BUY if position.side == PositionSide.LONG else OrderSide.SELL
+        req = OrderRequest(
+            symbol=symbol,
+            side=add_side,
+            quantity=qty,
+            leverage=position.leverage,
+            reduce_only=False,
+            stop_loss=position.stop_loss,
+            take_profit=position.take_profit_1,
+            take_profit_2=position.take_profit_2,
+            # IMP-075 (12차 검수 L1): pyramid 도 동일 style/regime cell 사용
+            signal_engine=getattr(position, "signal_engine", "") or "",
+            trade_style=str(getattr(position, "trade_style", "scalp") or "scalp"),
+            regime="neutral",  # position 에 regime 없음 — 추매 시점 default
+        )
+        try:
+            result = submit_order_with_risk_gate(
+                self._broker,
+                self._risk_engine,
+                req,
+                mark,
+            )
+            if not order_has_fill(result):
+                if order_is_pending_without_fill(result):
+                    logger.info("pyramid_add pending without fill %s order_id=%s", symbol, result.order_id)
+                    return False
+                logger.warning("pyramid_add blocked/rejected %s: %s", symbol, result.reason)
+                return False
+            # IMP-120 (2026-05-26): pyramiding add-on fill 도 trade_logger 에
+            # merge_addon_entry 로 기록 — scan add-on(bot.py:1979) 과 동일한
+            # weighted avg + cumulative/addon fee accounting 보장. 결함 누적
+            # 방지 (audit P1-5 해소).
+            if (
+                self._trade_logger is not None
+	                and result.fill is not None
+	            ):
+                try:
+                    direction = "LONG" if position.side == PositionSide.LONG else "SHORT"
+                    self._trade_logger.merge_addon_entry(
+                        symbol=symbol,
+                        direction=direction,
+                        added_qty=float(getattr(result.fill, "quantity", qty) or qty),
+                        added_price=float(getattr(result.fill, "price", mark) or mark),
+                        stop_loss=getattr(position, "stop_loss", None),
+                        tp1=getattr(position, "take_profit_1", None),
+                        tp2=getattr(position, "take_profit_2", None),
+                        fee=getattr(result.fill, "fee", None),
+                        slippage_bps=getattr(result.fill, "slippage_bps", None),
+                    )
+                except Exception as merge_exc:  # noqa: BLE001
+                    logger.warning(
+                        "[IMP-120] pyramid_add trade_logger merge failed %s: %s",
+                        symbol, merge_exc,
+                    )
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.error("pyramid_add failed %s: %s", symbol, exc)
+            return False
+
+    def _pyramid_policy_qty(self, symbol: str, position, qty: float) -> Tuple[bool, float, str]:
+        policy = resolve_tier_policy(symbol, _position_style(position), "neutral")
+        if not policy.allows_action("ADD_PARTIAL"):
+            return False, 0.0, policy.block_reason_for_action("ADD_PARTIAL")
+        current_legs = int(getattr(position, "pyramid_legs", 0) or 0)
+        if current_legs >= policy.max_pyramid_legs:
+            return False, 0.0, f"tier_policy:{policy.tier}:max_pyramid_legs"
+
+        base_qty = float(getattr(position, "initial_quantity", 0.0) or 0.0)
+        if base_qty <= 0:
+            base_qty = float(getattr(position, "quantity", 0.0) or 0.0)
+        max_qty = base_qty * policy.max_addon_qty_ratio
+        adjusted_qty = min(float(qty), max_qty)
+        if adjusted_qty <= 0:
+            return False, 0.0, f"tier_policy:{policy.tier}:addon_qty_nonpositive"
+        if adjusted_qty < float(qty):
+            logger.info(
+                "pyramid_add qty capped %s tier=%s qty=%.8f->%.8f",
+                symbol,
+                policy.tier,
+                float(qty),
+                adjusted_qty,
+            )
+        return True, adjusted_qty, ""

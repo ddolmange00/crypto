@@ -1,0 +1,19 @@
+# Session Result — P1 market_context cycle cleanup
+
+- owner intent: execute P1 from `docs/architecture/ARCHITECTURE_MAP_2026-06-17.md` in-place, behavior-preserving, without changing order/risk/runtime policy.
+- researched: `aibrain/CHARTER.md`, `aibrain/MISSION.md`, `aibrain/AUTHORITY.md`, `aibrain/state/STATUS.md`, latest journal, `aibrain/engine/LOOP.md`, `aibrain/engine/POLICY.md`, `aibrain/engine/APPROVAL.md`, `pipeline/SESSION_EXECUTION_FLOW.md`, `pipeline/improvements/PHASE_STATUS.md`, target architecture map, target modules, and import consumers.
+- preflight: `python3 scripts/aibrain_validate_state.py` PASS; `python3 scripts/aibrain_manifest.py --verify` PASS; no pre-existing `aibrain/state/locks/project.lock`.
+- RED: `python3 -m pytest tests/test_market_context_contract.py -q` failed because `engine.market_context` did not exist and `analysis` imported target contracts from `engine.signal`.
+- changed: added neutral `engine/market_context/{tier.py,micro_score.py,sector.py}` and legacy wrappers at `engine/signal/tier_classifier.py`, `engine/signal/tiered_micro_scorer.py`, `engine/signal/alt_specific/sector_map.py`.
+- changed: updated `engine/analysis/confluence.py` and `engine/analysis/relative_strength.py` to import market-context contracts directly.
+- changed: added neutral `engine/grade/seq_thresholds.py`; updated `engine/signal/seq_quality.py` and `engine/analysis/entry_quality_score.py` to share the same SEQ RR threshold constants without `analysis -> signal` import.
+- verified: `python3 -m pytest tests/test_market_context_contract.py tests/test_tiered_micro_scorer.py tests/test_relative_strength.py tests/test_alt_score.py tests/test_entry_quality_score.py tests/test_seq_quality.py -q` PASS.
+- verified: `rg -n "from engine\\.signal\\.(tier_classifier|tiered_micro_scorer|seq_quality|alt_specific\\.sector_map)|import engine\\.signal\\.(tier_classifier|tiered_micro_scorer|seq_quality|alt_specific\\.sector_map)" engine/analysis -g '*.py'` returned no matches.
+- verified: `python3 -m py_compile engine/market_context/__init__.py engine/market_context/tier.py engine/market_context/micro_score.py engine/market_context/sector.py engine/grade/__init__.py engine/grade/seq_thresholds.py engine/signal/tier_classifier.py engine/signal/tiered_micro_scorer.py engine/signal/alt_specific/sector_map.py engine/signal/seq_quality.py engine/analysis/confluence.py engine/analysis/relative_strength.py engine/analysis/entry_quality_score.py` PASS.
+- verified: `python3 -m pytest tests/test_ws_gate_observe.py tests/test_zone_aux_gates.py tests/test_tier_entry_filter.py tests/test_engine_profile.py tests/test_thesis_builder.py tests/test_zone_scenario.py -q` PASS.
+- verified: `python3 -c 'import bot, main'` PASS.
+- verified: `python3 scripts/safety_invariant_check.py --paths ...` PASS.
+- verified: `python3 -m pytest tests/ -q` exit 0.
+- safety: no `.env`, broker, risk engine, order path, kill switch, or mainnet/live execution changes.
+- rollback: revert this P1 diff; legacy wrappers mean callers can temporarily keep `engine.signal.*` imports while `analysis` can be switched back if needed.
+- phase impact: P1 in the architecture map is complete; P2 remains next.

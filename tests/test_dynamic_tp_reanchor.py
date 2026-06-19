@@ -1,6 +1,6 @@
 """IMP-301 (B1): 동적 TP2 재앵커링 — ratchet-only + 게이팅 검증.
 
-default OFF(전략변경) → no-op. ON 시 강추세 winner 의 TP2 를 바깥으로만 ratchet.
+default ON. Explicit OFF → no-op rollback. ON 시 강추세 winner 의 TP2 를 바깥으로만 ratchet.
 """
 from __future__ import annotations
 
@@ -25,8 +25,8 @@ def _on(monkeypatch):
     monkeypatch.setenv("CRYPTO_DYNAMIC_TP2_REANCHOR_ATR_MULT", "1.5")
 
 
-def test_disabled_by_default_is_noop(monkeypatch):
-    monkeypatch.delenv("CRYPTO_DYNAMIC_TP2_REANCHOR_ENABLED", raising=False)
+def test_explicit_off_is_noop(monkeypatch):
+    monkeypatch.setenv("CRYPTO_DYNAMIC_TP2_REANCHOR_ENABLED", "0")
     p = _pos()
     r = apply_dynamic_tp2_reanchor(p, 112.0, 1.0, trend="bullish", mode="binance_virtual")
     assert r.applied is False
@@ -93,7 +93,7 @@ def test_gate_mode_not_validation_venue(monkeypatch):
     # IMP-353: 실거래 등 비검증 venue 만 차단(paper/binance_virtual 은 허용 — 아래 테스트).
     _on(monkeypatch)
     p = _pos()
-    r = apply_dynamic_tp2_reanchor(p, 112.0, 1.0, trend="bullish", mode="live")
+    r = apply_dynamic_tp2_reanchor(p, 112.0, 1.0, trend="bullish", mode="unapproved_venue")
     assert r.applied is False
     assert r.reason == "mode_not_validation_venue"
 

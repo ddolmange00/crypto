@@ -38,6 +38,7 @@ DEFAULT_TARGETS: tuple[str, ...] = (
     "data/ai_native_entry_params.jsonl",
     "data/ai_native_entry_params_links.jsonl",
     "data/response_log.jsonl",
+    "data/archive",
     "reports/trade_journal.jsonl",
     "reports/binance_virtual_orders.jsonl",
     "reports/daily_review",

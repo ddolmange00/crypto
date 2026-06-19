@@ -6,7 +6,7 @@ ZONE_SCENARIO_OVERHAUL §5 P0. 즉발 신호(엔진 evaluate→같은 봉 발주
 실발주(fire_fn=executor.execute_signal)는 P5 — 본 P0 은 fire_fn 미제공=would_fire journal 만(주문 0).
 
 **`pullback_queue.py` 패턴 그대로 차용**(재발명 0): cross-process fcntl lock·atomic save(실패=bool로
-이중카운트 차단)·TTL evict(mark 부재도)·decision_id join·default OFF no-op. 추가 = 다단 *상태*(WATCH→
+이중카운트 차단)·TTL evict(mark 부재도)·decision_id join. 추가 = 다단 *상태*(WATCH→
 APPROACH_CONFIRM→ENTER_1→ENTER_2→MANAGE / ABORT)와 진입 zone 절대좌표(enter1/enter2/structural_sl/tp).
 
 상태머신:
@@ -33,10 +33,30 @@ import os
 import threading
 import uuid
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, List, Optional
+
+from engine.scenario.types import (
+    ABORT,
+    APPROACH_CONFIRM,
+    BROKEN,
+    ENTER_1,
+    ENTER_2,
+    EXPIRED,
+    INVALIDATED,
+    MANAGE,
+    RECLAIMED,
+    RETESTING,
+    RUNAWAY,
+    ST_BREAKOUT_RETEST_LONG,
+    ST_MEAN_REVERSION,
+    ST_SUPPORT_BREAKDOWN_SHORT,
+    ST_SWEEP_RECLAIM_LONG,
+    ST_SWEEP_RECLAIM_SHORT,
+    WATCH,
+    ZoneScenario,
+)
 
 try:
     import fcntl  # POSIX cross-process file lock (pullback_queue/maker_order_registry 와 동일 패턴)
@@ -49,35 +69,6 @@ _STATE_PATH = _ROOT / "data" / "state" / "scenario_queue.json"
 _LOCKFILE = _ROOT / "data" / "state" / "scenario_queue.lock"
 _JOURNAL_PATH = _ROOT / "reports" / "scenario_transitions.jsonl"
 _LOCK = threading.RLock()
-
-# 상태 상수 (SSOT)
-WATCH = "WATCH"
-APPROACH_CONFIRM = "APPROACH_CONFIRM"
-ENTER_1 = "ENTER_1"
-ENTER_2 = "ENTER_2"
-MANAGE = "MANAGE"          # terminal — position_monitor 인계(observe 면 would_manage)
-ABORT = "ABORT"            # terminal — invalidated/runaway/expired
-
-# step4 (2026-06-16, STEP4_NAMED_SCENARIOS_DESIGN.md): momentum/liquidity 시나리오 전용 중간 상태.
-# 현 MR(mean-reversion) 경로는 위 6상태만 사용(byte-identical). 아래는 _next_state_momentum/_sweep(S1+)
-# 가 사용 — 진입 트리거는 모두 ENTER_1 로 수렴(fire/cooldown/dedup 인프라 재사용). S0=정의만(미사용).
-BROKEN = "BROKEN"          # zone 이탈 확정(breakdown 종가이탈 / sweep wick)
-RETESTING = "RETESTING"    # 이탈 후 되돌아와 재테스트(breakout-retest 진입 트리거)
-RECLAIMED = "RECLAIMED"    # sweep 후 zone 회복(sweep-reclaim 진입 트리거)
-
-# ABORT 사유
-INVALIDATED = "invalidated"
-RUNAWAY = "runaway"
-EXPIRED = "expired"
-
-# scenario_type (step4): "" = legacy mean-reversion(bounce/reject, 현 기하 byte-identical 기본).
-# 신규 4종은 build_zone_scenario 가 타입별 기하 생성, _next_state 가 타입별 전이 — S1+ 배선.
-ST_MEAN_REVERSION = ""                              # support_bounce / resistance_reject (현존)
-ST_BREAKOUT_RETEST_LONG = "breakout_retest_long"   # 저항 돌파 후 retest 롱 (S1)
-ST_SUPPORT_BREAKDOWN_SHORT = "support_breakdown_short"  # 지지 붕괴 숏 (S3, born_pct 역방향=최고위험)
-ST_SWEEP_RECLAIM_LONG = "sweep_reclaim_long"       # 지지 스윕 후 reclaim 롱 (S2)
-ST_SWEEP_RECLAIM_SHORT = "sweep_reclaim_short"     # 저항 스윕 후 reclaim 숏 (S2)
-
 
 @contextmanager
 def _cross_process_lock():
@@ -223,51 +214,6 @@ def _cooldown_save(d: dict) -> None:
 def _cooldown_active(d: dict, key: str, now: datetime) -> bool:
     ts = _parse_ts(d.get(key, "") or "")
     return ts is not None and ts > now
-
-
-@dataclass
-class ZoneScenario:
-    """진입 zone 절대좌표를 담은 시나리오 레코드. P1 planner(build_zone_scenario)가 산출.
-
-    enter1/enter2/structural_sl/tp 는 **B2 zone band 경계**(ATR배수 아님). enter2 = 더 깊은 동역할 zone
-    (long→더 낮은 지지 band / short→더 높은 저항 band). tp = 다음 반대 zone(B3 eqr_room_fav_r 동일소스).
-    """
-    symbol: str
-    side: str                    # "long" | "short"
-    engine: str                  # side-provider 엔진(attribution)
-    enqueue_ts: str              # ISO8601 UTC
-    target_lo: float             # 진입 target zone band [lo, hi]
-    target_hi: float
-    atr: float                   # 근접 판정 단위
-    enter1: float                # 1차 진입가(target band 경계)
-    structural_sl: float         # 구조 SL(반대 zone 너머) — enter2 산출 *전* 고정(no-retreat)
-    tp: float                    # 익절 = 다음 반대 zone
-    state: str = WATCH
-    scenario_type: str = ST_MEAN_REVERSION  # step4: ""=legacy MR(byte-identical). 신규=ST_* (S1+).
-    enter2: Optional[float] = None       # 2차(더 깊은 zone). None=single-leg
-    density: int = 0                     # target zone family 다양성(B2)
-    room_sufficient: bool = False        # B3 room > 2×fee
-    room_fav_r: Optional[float] = None   # B3 다음 반대 zone 거리(R) — cohort 변별용(Codex S2)
-    trade_style: str = "scalp"           # TF 차등(scalp/swing) — 축4
-    ttl_min: float = 0.0
-    decision_id: str = ""                # 경험체인 join
-    scenario_id: str = ""                # 시나리오 고유 id(transition trace)
-    last_transition_ts: str = ""
-    # Phase 1.5 S2 (2026-06-14): ThesisBuilder 그룹 A 운반 — decision-time 판단을 fire 까지 보존.
-    # enqueue 시 build_zone_scenario 가 carry 로 채움. **S3(ThesisBuilder fire 배선) 전까지 아무 소비자도
-    # 안 읽음 = 행동 무변경.** btc_thesis_aligned 등은 ADA 처방(regime block 운반) 입력.
-    conviction: float = 0.0
-    n_bases: int = 0
-    analysis_score: int = 55             # 원 신호 score(placeholder 55 대체) — regime_side favorability 입력
-    regime_verdict: str = ""             # engine_profile ctx: block/allow/neutral
-    regime_block_reasons: list = field(default_factory=list)
-    btc_thesis_aligned: Optional[bool] = None
-    elig_verdict: str = ""               # eligible/downsize/suppress
-    elig_engine_net_r: Optional[float] = None   # eligibility(D4) net-R. ⚠️ thesis D4=DEFER(observe, veto아님); D6=approach_panic(elig 아님). carry 되나 fire 미소비(dead carry, PIPELINE_15STAGE_FLOWMAP)
-    elig_strength: float = 0.0
-
-    def as_dict(self) -> dict:
-        return asdict(self)
 
 
 def _now_iso() -> str:

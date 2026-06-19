@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import json
 
 from scripts import llm_entry_param_analytics as analytics
@@ -126,3 +127,30 @@ def test_build_report_collects_parse_issues(tmp_path):
 
     assert report["total_decisions"] == 1
     assert any(issue["issue"] == "malformed_json" for issue in report["issues"])
+
+
+def test_build_report_reads_pruned_entry_param_archive(tmp_path):
+    """AB-0017 prerequisite: pruned entry-param archives remain visible to analytics."""
+    journal = tmp_path / "data" / "ai_native_entry_params.jsonl"
+    archive_dir = tmp_path / "data" / "archive"
+    trade_log = tmp_path / "trade.json"
+    journal.parent.mkdir()
+    archive_dir.mkdir()
+    journal.write_text("", encoding="utf-8")
+    archived = {
+        "ts": "2026-05-26T03:00:00+09:00",
+        "symbol": "BTCUSDT",
+        "mode": "paper",
+        "applied": False,
+        "reason": "llm_unavailable",
+        "llm_meta": {"latency_ms": 111.0, "fallback_reason": "offline"},
+    }
+    with gzip.open(archive_dir / "ai_native_entry_params.pruned_20260617.jsonl.gz", "wt", encoding="utf-8") as fh:
+        fh.write(json.dumps(archived) + "\n")
+    trade_log.write_text("[]", encoding="utf-8")
+
+    report = analytics.build_report(entry_journal=journal, trade_log=trade_log)
+
+    assert report["total_decisions"] == 1
+    assert report["llm_unavailable"] == 1
+    assert report["latest_ts"] == "2026-05-25T18:00:00+00:00"

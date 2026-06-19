@@ -126,7 +126,7 @@ def scenario_worker_interval_sec() -> int:
 
 def position_mgr_hook_enabled() -> bool:
     """position_monitor 안의 evaluate_position hook 활성 여부."""
-    return os.environ.get("CRYPTO_AINC_POSITION_MGR_HOOK", "0").strip() not in (
+    return os.environ.get("CRYPTO_AINC_POSITION_MGR_HOOK", "1").strip() not in (
         "", "0", "false", "False", "no", "off",
     )
 
@@ -161,13 +161,13 @@ def _history_limit() -> int:
 
 
 def _news_context_enabled() -> bool:
-    """뉴스 통합 N2: 관리 LLM 프롬프트에 뉴스 주입 여부. default OFF(observe).
+    """뉴스 통합 N2: 관리 LLM 프롬프트에 뉴스 주입 여부. default ON.
 
     ON 이면 snapshot.news(N1 이 채운 것 재사용 — 추가 fetch 0)를 LLMReviewRequest.news 로 주입 →
     프롬프트에 UNTRUSTED 라벨로 렌더. OFF 면 news=[] → 기존 동작 byte-identical(single change=rollback).
     효과 관측은 회고(M4)가 'LLM 이 뉴스 보고 무슨 결정'을 채점 → 근거+Codex+승인 후에만 enforce.
     """
-    return os.environ.get("CRYPTO_AINC_NEWS_CONTEXT_ENABLED", "0").strip().lower() in (
+    return os.environ.get("CRYPTO_AINC_NEWS_CONTEXT_ENABLED", "1").strip().lower() in (
         "1", "true", "yes", "on")
 
 
@@ -641,7 +641,7 @@ class AINativeOrchestrator:
             try:
                 opened = getattr(position, "opened_at", None)
                 if opened is not None:
-                    from engine.execution.triple_barrier import resolve_max_hold
+                    from engine.manage.triple_barrier import resolve_max_hold
                     max_hold = resolve_max_hold(position)
                     hold_min = (time.time() - opened.timestamp()) / 60.0
                     if max_hold and max_hold > 0 and hold_min >= _time_stop_trigger_frac() * max_hold:

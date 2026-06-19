@@ -6,7 +6,7 @@
 
 본 모듈 = **paper-safe in-process 큐**(거래소 resting-limit 아님 — paper 는 LIMIT=IOC 라 불가).
 QUEUE_PULLBACK 분류된 신호를 기록하고, 매 스캔 watcher 가 현재 mark 로 ①풀백 target 도달
-②TTL 만료 ③반대로 달아남(missed) 을 판정. **observe = journal-only, 진입 무변경**(default OFF).
+②TTL 만료 ③반대로 달아남(missed) 을 판정. **observe = journal-only, 진입 무변경**(default ON).
 도달율·달아남율 코호트로 "풀백 대기가 +EV 인가" 를 데이터로 판정한 뒤에만 enforce(별 트랙·Codex).
 
 target = **신호 자체 geometry 기반**(직관 하드코딩 금지, 0-A): entry 에서 stop 방향으로 k×R 되돌림.
@@ -15,7 +15,7 @@ target = **신호 자체 geometry 기반**(직관 하드코딩 금지, 0-A): ent
 k(CRYPTO_PULLBACK_QUEUE_K, default 0.5)·TTL(CRYPTO_PULLBACK_QUEUE_TTL_MIN, default 30)·달아남
 배수(CRYPTO_PULLBACK_QUEUE_RUNAWAY_K, default 1.0) 는 **관측 전 placeholder** — 코호트 보정 전 enforce 금지.
 
-Rollback: CRYPTO_PULLBACK_QUEUE_ENABLED=0 (default) → enqueue/watcher no-op, byte-identical.
+Rollback: CRYPTO_PULLBACK_QUEUE_ENABLED=0 → enqueue/watcher no-op, byte-identical.
 """
 from __future__ import annotations
 
@@ -84,7 +84,7 @@ def _env_float(name: str, default: float) -> float:
 
 
 def is_pullback_queue_enabled() -> bool:
-    return _env_flag("CRYPTO_PULLBACK_QUEUE_ENABLED", False)
+    return _env_flag("CRYPTO_PULLBACK_QUEUE_ENABLED", True)
 
 
 def _k() -> float:

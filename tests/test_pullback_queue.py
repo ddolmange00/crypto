@@ -1,6 +1,6 @@
 """R3-② SEQ QUEUE_PULLBACK in-process 풀백 대기큐 (observe) — pullback_queue.py.
 
-핀: (1) default OFF → enqueue/evaluate no-op (byte-identical). (2) ON 시 R-relative target/
+핀: (1) default ON → observe queue records/evaluates without orders; explicit 0 opts out. (2) ON 시 R-relative target/
 runaway 산출 정확. (3) watcher 가 reached/runaway/expired 를 올바르게 판정하고 해소 record 제거.
 (4) 중복 enqueue 방지(첫 ts 보존). (5) 진입/주문 절대 안 함(observe — 반환값은 outcome dict 만).
 """
@@ -20,8 +20,15 @@ def _isolate(tmp_path, monkeypatch):
     pbq.reset_state()
 
 
-def test_disabled_by_default_is_noop(monkeypatch):
+def test_default_on_observes_without_orders(monkeypatch):
     monkeypatch.delenv("CRYPTO_PULLBACK_QUEUE_ENABLED", raising=False)
+    assert pbq.is_pullback_queue_enabled() is True
+    assert pbq.enqueue("BTCUSDT", "long", "Eng", 100.0, 95.0) is not None
+    assert pbq.evaluate_pass(lambda s: 99.0) == []
+
+
+def test_explicit_disable_is_noop(monkeypatch):
+    monkeypatch.setenv("CRYPTO_PULLBACK_QUEUE_ENABLED", "0")
     assert pbq.is_pullback_queue_enabled() is False
     assert pbq.enqueue("BTCUSDT", "long", "Eng", 100.0, 95.0) is None
     assert pbq.evaluate_pass(lambda s: 100.0) == []

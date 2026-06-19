@@ -311,22 +311,20 @@ def prune_raw_jsonl(
         (removed if (day is not None and day < cutoff) else kept).append(r)
     if not removed:
         return (0, len(kept))
-    # Item6(race 완화): read→filter→tmp write→os.replace 를 먼저(좁은 창), gzip 아카이브는 이후.
+    # Data-loss guard: archive removed rows before rewriting the active file.
+    # If archive writing fails, raise and leave the active JSONL untouched.
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    arc = archive_dir / f"{path.stem}.pruned_{now.astimezone(KST).strftime('%Y%m%d')}.jsonl.gz"
+    with gzip.open(arc, "at", encoding="utf-8") as gz:
+        for r in removed:
+            gz.write(json.dumps(r, ensure_ascii=False) + "\n")
+    # Item6(race 완화): archive success → tmp write→os.replace.
     # 동시쓰기 race 는 일경계(00:00) 단일 실행 + 좁은 창으로 최소화(testnet 데이터위생, 잔여 risk 수용).
     tmp = path.with_suffix(path.suffix + ".tmp")
     with tmp.open("w", encoding="utf-8") as f:
         for r in kept:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
     tmp.replace(path)
-    # 아카이브는 swap 이후(removed 는 이미 메모리). 실패해도 prune(kept 보존)은 성공.
-    archive_dir.mkdir(parents=True, exist_ok=True)
-    arc = archive_dir / f"{path.stem}.pruned_{now.astimezone(KST).strftime('%Y%m%d')}.jsonl.gz"
-    try:
-        with gzip.open(arc, "at", encoding="utf-8") as gz:
-            for r in removed:
-                gz.write(json.dumps(r, ensure_ascii=False) + "\n")
-    except OSError as exc:
-        logger.warning("prune archive write failed %s: %s (kept-swap already done)", arc.name, exc)
     logger.info("prune %s: removed=%d kept=%d (archived → %s)", path.name, len(removed), len(kept), arc.name)
     return (len(removed), len(kept))
 
@@ -384,6 +382,12 @@ def run_daily_rollup(now: Optional[datetime] = None, *, data_dir: str = "data", 
         # 진실원이라 계속 보존(아카이브만).
         pruned["journal"] = prune_raw_jsonl(
             Path(reports_dir) / "trade_journal.jsonl", ts_field="timestamp", retain=rd_days, now=now, archive_dir=archive)
+        # AB-0017: review consumers now read data/archive/*.jsonl.gz transparently
+        # before these learning-adjacent logs are bounded.
+        pruned["response_log"] = prune_raw_jsonl(
+            Path(data_dir) / "response_log.jsonl", ts_field="ts", retain=rd_days, now=now, archive_dir=archive)
+        pruned["ai_native_entry_params"] = prune_raw_jsonl(
+            Path(data_dir) / "ai_native_entry_params.jsonl", ts_field="ts", retain=rd_days, now=now, archive_dir=archive)
         state["last_rollup_date"] = now.astimezone(KST).strftime("%Y-%m-%d")
         state["last_rolled_day"] = day
         _save_state(data_dir, state)

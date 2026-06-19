@@ -1,0 +1,65 @@
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
+from typing import Any
+
+from engine.entry.context import build_market_context
+from engine.entry.entry_engine import EntryEngine
+from engine.entry.entry_plan import EntryPlanBuilder
+from engine.entry.scenario_generator import ScenarioGenerator
+from engine.entry.signal_registry import build_signal_functions
+from engine.entry.types import EntryDecision, EntryPlan, EntryScenario, MarketContext
+
+
+@dataclass(frozen=True)
+class EntryPipelineResult:
+    context: MarketContext
+    scenarios: tuple[EntryScenario, ...]
+    decisions: tuple[EntryDecision, ...]
+    plans: tuple[EntryPlan, ...]
+
+
+def _attach_plan_to_signal(plan: EntryPlan) -> EntryPlan:
+    if plan.signal is None:
+        return plan
+    try:
+        signal = replace(plan.signal, entry_plan=plan)
+    except TypeError:
+        return plan
+    return replace(plan, signal=signal)
+
+
+def evaluate_entry_plans(
+    snapshot: Any,
+    engines: Iterable[Any],
+    *,
+    entry_engine: EntryEngine | None = None,
+    plan_builder: EntryPlanBuilder | None = None,
+) -> EntryPipelineResult:
+    """Run market context -> signals -> scenarios -> decisions -> plans."""
+    context = build_market_context(snapshot)
+    signal_functions = build_signal_functions(engines)
+    scenarios = tuple(ScenarioGenerator(signal_functions).generate(context))
+    engine = entry_engine or EntryEngine.for_executor_handoff()
+    builder = plan_builder or EntryPlanBuilder()
+    decisions: list[EntryDecision] = []
+    plans: list[EntryPlan] = []
+    for scenario in scenarios:
+        decision = engine.evaluate(context, (scenario,))
+        decisions.append(decision)
+        plan = builder.build(decision)
+        if plan is not None:
+            plans.append(_attach_plan_to_signal(plan))
+    return EntryPipelineResult(
+        context=context,
+        scenarios=scenarios,
+        decisions=tuple(decisions),
+        plans=tuple(plans),
+    )
+
+
+__all__ = (
+    "EntryPipelineResult",
+    "evaluate_entry_plans",
+)

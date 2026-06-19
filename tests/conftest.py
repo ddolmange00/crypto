@@ -298,10 +298,10 @@ def _disable_new_edge_engines_in_tests(monkeypatch):
     """AB-0023/0029 env 격리 — `.env` 활성화 정책(독립·검증분=ON)으로 신규 optional
     엔진 플래그(`CRYPTO_VWAP_BAND_REVERSION_ENABLED=1`, `CRYPTO_NAKED_POC_ENABLED=1` 등)가
     import bot 의 load_dotenv(override=True) 로 os.environ 에 누출되면, 각 엔진의
-    `test_disabled_by_default` 와 `_build_optional_signal_engines_from_env() == []`
+    `test_disabled_by_default` 와 entry plugin default-on 격리 테스트가
     (test_b1_b2_b3) 가 fail. 코드 default(OFF) 로 복귀시킨다. 각 엔진 발화 테스트는
     is_enabled() 비의존(evaluate 직접 호출)이라 영향 없음.
-    ⚠️ 신규 optional 엔진(taxonomy `_CRYPTO_OPTIONAL_ENGINE_FLAGS`) 추가 시 본 목록도 갱신.
+    ⚠️ 신규 entry plugin(taxonomy `_CRYPTO_ENTRY_PLUGIN_FLAGS`) 추가 시 본 목록도 갱신.
     """
     for key in (
         "CRYPTO_SUPPORT_DIP_LONG_ENABLED",

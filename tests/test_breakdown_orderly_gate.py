@@ -48,7 +48,7 @@ _PANIC_ALIGNED = {"character": "panic", "thesis_aligned": True, "predicts": "bre
 
 def test_mode_parsing(monkeypatch):
     monkeypatch.delenv("CRYPTO_BREAKDOWN_ORDERLY_GATE_MODE", raising=False)
-    assert _breakdown_orderly_gate_mode() == "off"  # 코드 기본
+    assert _breakdown_orderly_gate_mode() == "enforce"  # 기본 시스템
     monkeypatch.setenv("CRYPTO_BREAKDOWN_ORDERLY_GATE_MODE", "enforce")
     assert _breakdown_orderly_gate_mode() == "enforce"
     monkeypatch.setenv("CRYPTO_BREAKDOWN_ORDERLY_GATE_MODE", "garbage")
@@ -56,7 +56,7 @@ def test_mode_parsing(monkeypatch):
 
 
 def test_off_mode_is_parity_even_with_panic(monkeypatch):
-    # off(기본): panic+반대여도 차단 안 함 = 기존 동작
+    # explicit off: panic+반대여도 차단 안 함 = rollback parity
     sig = _eval_with_approach(monkeypatch, "off", _PANIC_AGAINST)
     assert sig is not None and sig.side == "short"
 

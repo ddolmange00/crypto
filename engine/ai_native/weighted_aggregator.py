@@ -6,7 +6,7 @@
 원칙:
 - AND-gate 폐기. 시그널 점수만 보정 → 봇이 max() 선택.
 - 차단은 마지막 수단 (L4 kill-switch / black swan / 거래소 장애만).
-- ``CRYPTO_AI_NATIVE_ENABLED=0`` (default) 시 no-op — 기존 코드 경로 보존.
+- ``CRYPTO_AI_NATIVE_ENABLED=0`` 명시 시 no-op rollback.
 
 사용:
     from engine.ai_native import (
@@ -34,8 +34,8 @@ logger = logging.getLogger("crypto.engine.ai_native.weighted_aggregator")
 
 
 def ai_native_enabled() -> bool:
-    """``CRYPTO_AI_NATIVE_ENABLED`` 환경변수 — default OFF."""
-    return os.environ.get("CRYPTO_AI_NATIVE_ENABLED", "0").strip() not in (
+    """``CRYPTO_AI_NATIVE_ENABLED`` 환경변수 — default ON; explicit OFF is rollback."""
+    return os.environ.get("CRYPTO_AI_NATIVE_ENABLED", "1").strip() not in (
         "", "0", "false", "False", "FALSE", "no", "off",
     )
 

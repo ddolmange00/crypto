@@ -20,9 +20,11 @@ from engine.signal.threshold_resolver import chandelier_vol_factor
 @pytest.fixture(autouse=True)
 def _reset(monkeypatch):
     for k in ("CRYPTO_EXIT_VOL_CHANDELIER_MODE", "CRYPTO_VOL_STATE_ENABLED",
-              "CRYPTO_TRAIL_DYNAMIC_MULT_ENABLED", "CRYPTO_TRAIL_MULT_MIN",
+              "CRYPTO_TRAIL_MULT_MIN",
               "CRYPTO_TRAIL_MULT_MAX", "CRYPTO_CHANDELIER_ATR_MULT"):
         monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("CRYPTO_TRAIL_DYNAMIC_MULT_ENABLED", "0")
+    monkeypatch.setenv("CRYPTO_EXIT_PROFILE_ENABLED", "0")
 
 
 def _pos(side=PositionSide.LONG, entry=65000.0, sl=64000.0):
@@ -37,7 +39,7 @@ class _P:
 
 # ── chandelier_vol_factor (SSOT 재사용) ──────────────────────────────
 def test_factor_requires_master_gate(monkeypatch):
-    monkeypatch.delenv("CRYPTO_VOL_STATE_ENABLED", raising=False)
+    monkeypatch.setenv("CRYPTO_VOL_STATE_ENABLED", "0")
     assert chandelier_vol_factor("panic") == 1.0   # master off → identity
 
 
@@ -55,7 +57,7 @@ def test_factor_values(monkeypatch):
 # ── _apply_vol_state_to_mult ─────────────────────────────────────────
 def test_mult_off_is_base(monkeypatch):
     monkeypatch.setenv("CRYPTO_VOL_STATE_ENABLED", "1")
-    monkeypatch.delenv("CRYPTO_EXIT_VOL_CHANDELIER_MODE", raising=False)
+    monkeypatch.setenv("CRYPTO_EXIT_VOL_CHANDELIER_MODE", "off")
     r = _apply_vol_state_to_mult(0.30, "panic", _P())
     assert r == 0.30   # off → base, 곱 라인 미실행(no rounding drift)
 
@@ -82,7 +84,7 @@ def test_mult_enforce_none_unknown_is_base(monkeypatch):
 
 
 def test_mult_master_gate_off_is_base(monkeypatch):
-    monkeypatch.delenv("CRYPTO_VOL_STATE_ENABLED", raising=False)  # master off
+    monkeypatch.setenv("CRYPTO_VOL_STATE_ENABLED", "0")  # master off
     monkeypatch.setenv("CRYPTO_EXIT_VOL_CHANDELIER_MODE", "enforce")
     assert _apply_vol_state_to_mult(3.0, "panic", _P()) == 3.0   # factor 1.0 → base
 
@@ -102,7 +104,7 @@ def test_clamp_hardcoded_immune_to_env_bounds(monkeypatch):
 def test_rollback_identity_off_equals_no_volstate(monkeypatch):
     """off mode + vol_state='panic' → vol_state 없이 호출한 것과 동일 SL(byte-identical)."""
     monkeypatch.setenv("CRYPTO_VOL_STATE_ENABLED", "1")
-    monkeypatch.delenv("CRYPTO_EXIT_VOL_CHANDELIER_MODE", raising=False)  # off
+    monkeypatch.setenv("CRYPTO_EXIT_VOL_CHANDELIER_MODE", "off")
     p1, p2 = _pos(), _pos()
     r1 = apply_chandelier_trailing(p1, 66000.0, 200.0, vol_state="panic")
     r2 = apply_chandelier_trailing(p2, 66000.0, 200.0)  # no vol_state

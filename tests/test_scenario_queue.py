@@ -1,6 +1,6 @@
 """Overhaul P0 — scenario_queue backbone (engine/execution/scenario_queue.py).
 
-핀: default OFF no-op(byte-identical) · enqueue/dedup · 상태전이(WATCH→APPROACH→ENTER_1→ENTER_2→MANAGE)
+핀: zone-entry 단일 알고리즘 · enqueue/dedup · 상태전이(WATCH→APPROACH→ENTER_1→ENTER_2→MANAGE)
    · ABORT(invalidated/runaway/expired) · fire_fn observe(would_fire) vs execute(실발주) · TTL evict.
 """
 from datetime import datetime, timedelta, timezone
@@ -31,14 +31,13 @@ def _mark(price):
     return lambda sym: price
 
 
-# [B5 제거] test_disabled_noop — CRYPTO_SCENARIO_ENTRY_ENABLED OFF 계약 폐기(zone-entry 단일
-# 알고리즘 = is_scenario_entry_enabled 항상 True). OFF byte-identical 상태 없음.
+# [B5 제거] test_disabled_noop — zone-entry OFF 계약 폐기(단일 알고리즘).
+# is_scenario_entry_enabled 는 항상 True. OFF byte-identical 상태 없음.
 
 
 # ── enqueue + dedup ───────────────────────────────────────────────────────────
 def test_enqueue_and_dedup(monkeypatch, tmp_path):
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
     r = sq.enqueue_scenario(_scn())
     assert r is not None and r.state == WATCH and r.scenario_id
     # [step1] 같은 (symbol,side,trade_style) 동률 score → active 보존(억제)
@@ -48,7 +47,6 @@ def test_enqueue_and_dedup(monkeypatch, tmp_path):
 def test_dedup_ignores_engine(monkeypatch, tmp_path):
     """[step1] 같은 symbol/side/style 이면 engine 달라도 1개로 수렴(SOL×3 argmax-jitter 치료)."""
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
     assert sq.enqueue_scenario(_scn(engine="TrendPullback")) is not None
     assert sq.enqueue_scenario(_scn(engine="Breakdown")) is None       # engine 무관 억제
     assert sq.enqueue_scenario(_scn(engine="MomentumBurst")) is None
@@ -58,7 +56,6 @@ def test_dedup_ignores_engine(monkeypatch, tmp_path):
 def test_dedup_style_coexist(monkeypatch, tmp_path):
     """[step1] 다른 trade_style 은 정당 공존(scalp/swing 다른 sr_tfs=다른 좌표)."""
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
     assert sq.enqueue_scenario(_scn(trade_style="scalp")) is not None
     assert sq.enqueue_scenario(_scn(trade_style="swing")) is not None
     assert len(sq._load()) == 2
@@ -67,7 +64,6 @@ def test_dedup_style_coexist(monkeypatch, tmp_path):
 def test_dedup_replace_superior(monkeypatch, tmp_path):
     """[step1] 진입前 active 보다 score 우월(+margin) → replace(식별 보존·좌표 갱신), margin 이하 → 억제."""
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_SCENARIO_REPLACE_MARGIN", "5")
     r1 = sq.enqueue_scenario(_scn(analysis_score=60, enter1=99.0))
     sid = r1.scenario_id
@@ -81,7 +77,6 @@ def test_dedup_replace_superior(monkeypatch, tmp_path):
 def test_dedup_no_replace_after_entry(monkeypatch, tmp_path):
     """[step1] 진입후(ENTER_1) record 는 우월 후보여도 replace 금지(무보호 고아 차단 S1)."""
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_SCENARIO_REPLACE_MARGIN", "5")
     sq.enqueue_scenario(_scn(analysis_score=60))
     recs = sq._load(); recs[0]["state"] = sq.ENTER_1; sq._save(recs)   # active 진입후로 강제
@@ -94,7 +89,6 @@ def test_dedup_no_replace_after_entry(monkeypatch, tmp_path):
 def test_cooldown_blocks_reenqueue_after_abort(monkeypatch, tmp_path):
     """[step2] runaway/invalidated ABORT 후 동일 zone 재적재 차단."""
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_SCENARIO_FAIL_COOLDOWN_MIN", "30")
     sq.enqueue_scenario(_scn(enter1=99.0, structural_sl=95.0))
     # SL 돌파 → invalidated ABORT (진입前)
@@ -107,7 +101,6 @@ def test_cooldown_blocks_reenqueue_after_abort(monkeypatch, tmp_path):
 def test_cooldown_bypassed_by_different_zone(monkeypatch, tmp_path):
     """[step2] structure 변화(enter1 다른 버킷)면 cooldown 우회(mask 방지)."""
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_SCENARIO_FAIL_COOLDOWN_MIN", "30")
     sq.enqueue_scenario(_scn(enter1=99.0, structural_sl=95.0))
     sq.evaluate_scenario_pass(_mark(94.0))                     # invalidated ABORT
@@ -118,7 +111,6 @@ def test_cooldown_bypassed_by_different_zone(monkeypatch, tmp_path):
 def test_cooldown_skip_preserves_existing_queue(monkeypatch, tmp_path):
     """[step2 Codex S1] cooldown_skip 된 enqueue 가 기존 active 큐를 비우지 않음(전멸 방지)."""
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_SCENARIO_FAIL_COOLDOWN_MIN", "30")
     sq.enqueue_scenario(_scn(symbol="ETHUSDT", enter1=50.0, structural_sl=48.0))   # 생존 대상
     sq.enqueue_scenario(_scn(symbol="BTCUSDT", enter1=99.0, structural_sl=95.0))   # ABORT 대상
@@ -133,7 +125,6 @@ def test_cooldown_skip_preserves_existing_queue(monkeypatch, tmp_path):
 def test_cooldown_disabled_when_zero(monkeypatch, tmp_path):
     """[step2] CRYPTO_SCENARIO_FAIL_COOLDOWN_MIN=0 → cooldown 비활성(rollback)."""
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_SCENARIO_FAIL_COOLDOWN_MIN", "0")
     sq.enqueue_scenario(_scn(enter1=99.0, structural_sl=95.0))
     sq.evaluate_scenario_pass(_mark(94.0))                     # ABORT, cooldown 미기록
@@ -143,7 +134,6 @@ def test_cooldown_disabled_when_zero(monkeypatch, tmp_path):
 def test_cooldown_expires(monkeypatch, tmp_path):
     """[step2] cooldown 창 만료 후 재적재 허용(wall-clock until)."""
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_SCENARIO_FAIL_COOLDOWN_MIN", "30")
     sq.enqueue_scenario(_scn(enter1=99.0, structural_sl=95.0))
     sq.evaluate_scenario_pass(_mark(94.0))                     # ABORT → cooldown 30분
@@ -156,7 +146,6 @@ def test_cooldown_expires(monkeypatch, tmp_path):
 def _run(monkeypatch, tmp_path, marks):
     """enqueue 후 marks 순서로 evaluate_pass 호출, 마지막 transition 들 반환."""
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
     sq.enqueue_scenario(_scn())
     last = []
     for m in marks:
@@ -173,7 +162,6 @@ def test_watch_to_approach(monkeypatch, tmp_path):
 def test_full_two_leg_lifecycle(monkeypatch, tmp_path):
     # WATCH→APPROACH(100.5)→ENTER_1(99 touch)→ENTER_2(96 touch)→MANAGE
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
     sq.enqueue_scenario(_scn())
     assert sq.evaluate_scenario_pass(_mark(100.5))[0]["to"] == APPROACH_CONFIRM
     assert sq.evaluate_scenario_pass(_mark(99.0))[0]["to"] == ENTER_1
@@ -189,7 +177,6 @@ def test_enter1_holds_within_leg2_window(monkeypatch, tmp_path):
     import json
     from datetime import datetime, timedelta, timezone
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_SCENARIO_LEG2_WINDOW_MIN", "20")
     now = datetime.now(timezone.utc)
     sq.enqueue_scenario(_scn(), now=now)
@@ -206,7 +193,6 @@ def test_corrupt_record_evicted(monkeypatch, tmp_path):
     # record-level corrupt(enter1=None) → watcher 안 터지고 corrupt evict
     import json
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
     (tmp_path / "scenario_queue.json").write_text(json.dumps([
         {"symbol": "BTCUSDT", "side": "long", "engine": "X", "enqueue_ts": "bad-ts",
          "state": WATCH, "ttl_min": "not-a-number", "enter1": None, "structural_sl": 95.0,
@@ -220,7 +206,6 @@ def test_corrupt_record_evicted(monkeypatch, tmp_path):
 def test_single_leg_when_no_enter2(monkeypatch, tmp_path):
     # enter2=None → ENTER_1 다음 pass 에서 바로 MANAGE(single-leg)
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
     sq.enqueue_scenario(_scn(enter2=None))
     sq.evaluate_scenario_pass(_mark(100.5))   # APPROACH
     sq.evaluate_scenario_pass(_mark(99.0))    # ENTER_1
@@ -243,7 +228,6 @@ def test_abort_runaway(monkeypatch, tmp_path):
 
 def test_abort_expired_ttl(monkeypatch, tmp_path):
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_SCENARIO_TTL_MIN", "10")
     now = datetime.now(timezone.utc)
     sq.enqueue_scenario(_scn(), now=now)
@@ -254,16 +238,14 @@ def test_abort_expired_ttl(monkeypatch, tmp_path):
 
 
 # ── fire_fn observe vs execute ────────────────────────────────────────────────
-# [B5 제거] test_observe_would_fire_no_execute — CRYPTO_SCENARIO_EXECUTE_ENABLED OFF 계약 폐기
-# (zone-entry 단일 = is_scenario_execute_enabled 항상 True). fire_fn=None 미제공 시 would-fire 는
+# [B5 제거] test_observe_would_fire_no_execute — execute OFF 계약 폐기.
+# zone-entry 단일 = is_scenario_execute_enabled 항상 True. fire_fn=None 미제공 시 would-fire 는
 # evaluate_scenario_pass 내부 can_fire 가 여전히 처리(아래 test_execute_fires 가 ON 경로 커버).
 
 
 def test_execute_fires(monkeypatch, tmp_path):
     # execute ON + fire_fn → ENTER 전이가 실발주(fired=True)
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
-    monkeypatch.setenv("CRYPTO_SCENARIO_EXECUTE_ENABLED", "1")
     calls = []
     sq.enqueue_scenario(_scn())
     sq.evaluate_scenario_pass(_mark(100.5))
@@ -276,8 +258,6 @@ def test_fired_reflects_actual_fill_not_dispatch(monkeypatch, tmp_path):
     # fire_fn 이 status 반환 → 게이트 차단(blocked)은 ev['fired']=False(+fire_status) 로 정직 기록
     # (이전엔 예외만 없으면 fired=True → cohort/reach-rate 오염). fired_legs 멱등은 불변.
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
-    monkeypatch.setenv("CRYPTO_SCENARIO_EXECUTE_ENABLED", "1")
     sq.enqueue_scenario(_scn())
     sq.evaluate_scenario_pass(_mark(100.5))
     t = sq.evaluate_scenario_pass(_mark(99.0), fire_fn=lambda r, leg, m: "blocked")
@@ -289,8 +269,6 @@ def test_fired_reflects_actual_fill_not_dispatch(monkeypatch, tmp_path):
 def test_fired_true_on_filled_status(monkeypatch, tmp_path):
     # 대칭: status="filled" → fired=True
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
-    monkeypatch.setenv("CRYPTO_SCENARIO_EXECUTE_ENABLED", "1")
     sq.enqueue_scenario(_scn())
     sq.evaluate_scenario_pass(_mark(100.5))
     t = sq.evaluate_scenario_pass(_mark(99.0), fire_fn=lambda r, leg, m: "filled")
@@ -301,8 +279,6 @@ def test_fired_true_on_filled_status(monkeypatch, tmp_path):
 def test_entry_gate_holds_at_approach_no_churn(monkeypatch, tmp_path):
     """entry_gate_fn 차단 → ENTER 전이 보류(state 불변·transition 0·fire 0=churn 0). 해제 시 ENTER 재개."""
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
-    monkeypatch.setenv("CRYPTO_SCENARIO_EXECUTE_ENABLED", "1")
     sq.enqueue_scenario(_scn())
     assert sq.evaluate_scenario_pass(_mark(100.5))[0]["to"] == APPROACH_CONFIRM
     fired = []
@@ -320,8 +296,6 @@ def test_entry_gate_holds_at_approach_no_churn(monkeypatch, tmp_path):
 def test_entry_gate_exception_holds_fail_closed(monkeypatch, tmp_path):
     """entry_gate_fn 예외 → 보류(fail-CLOSED, 안전레인). fire 안 함."""
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
-    monkeypatch.setenv("CRYPTO_SCENARIO_EXECUTE_ENABLED", "1")
     sq.enqueue_scenario(_scn())
     sq.evaluate_scenario_pass(_mark(100.5))            # APPROACH
 
@@ -338,8 +312,6 @@ def test_entry_gate_hold_does_not_extend_leg2_window(monkeypatch, tmp_path):
     """Codex S1 2026-06-15: news hold on ENTER_2 가 leg2 대기창 연장 금지 — 창 만료 후 해제 시 stale
     leg2 발화 차단(만료 검사가 enter2-touch 보다 먼저). leg1 은 정상, leg2 만 만료로 MANAGE."""
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
-    monkeypatch.setenv("CRYPTO_SCENARIO_EXECUTE_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_SCENARIO_LEG2_WINDOW_MIN", "5")   # leg2 창 5분
     now = datetime.now(timezone.utc)
     sq.enqueue_scenario(_scn(), now=now)
@@ -362,8 +334,6 @@ def test_entry_gate_hold_does_not_extend_leg2_window(monkeypatch, tmp_path):
 def test_fire_block_persistent_abort(monkeypatch, tmp_path):
     """S3(2026-06-15): N(3)회 *연속* fire-block → terminal abort(evict). 1~2회는 revert+retry(drift)."""
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
-    monkeypatch.setenv("CRYPTO_SCENARIO_EXECUTE_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_SCENARIO_FIRE_BLOCK_ABORT_N", "3")
     sq.enqueue_scenario(_scn())
     sq.evaluate_scenario_pass(_mark(100.5))                                   # WATCH→APPROACH
@@ -379,8 +349,6 @@ def test_fire_block_leg2_persistent_goes_manage_not_abort(monkeypatch, tmp_path)
     """Codex S1 2026-06-15: leg2(ENTER_2) 연속 block 시 leg1 포지션 보호 — ABORT(무보호 고아) 아닌
     MANAGE 인계(position_monitor 가 leg1 symbol SL 소유). leg1 무포지션만 ABORT."""
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
-    monkeypatch.setenv("CRYPTO_SCENARIO_EXECUTE_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_SCENARIO_FIRE_BLOCK_ABORT_N", "3")
     sq.enqueue_scenario(_scn())
     sq.evaluate_scenario_pass(_mark(100.5))                                    # APPROACH
@@ -396,8 +364,6 @@ def test_fire_block_leg2_persistent_goes_manage_not_abort(monkeypatch, tmp_path)
 def test_fire_block_count_resets_on_fill(monkeypatch, tmp_path):
     """체결 성공 시 연속 카운트 리셋 — 단발 block 후 체결은 abort 누적 안 함."""
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
-    monkeypatch.setenv("CRYPTO_SCENARIO_EXECUTE_ENABLED", "1")
     sq.enqueue_scenario(_scn())
     sq.evaluate_scenario_pass(_mark(100.5))
     sq.evaluate_scenario_pass(_mark(99.0), fire_fn=lambda r, leg, m: "blocked")   # count=1 revert
@@ -408,7 +374,6 @@ def test_fire_block_count_resets_on_fill(monkeypatch, tmp_path):
 def test_entry_gate_held_still_expires_at_ttl(monkeypatch, tmp_path):
     """보류 중에도 TTL 만료 정상 작동(ABORT EXPIRED) — 영구 점유 방지(_next_state TTL 우선)."""
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_SCENARIO_TTL_MIN", "10")
     now = datetime.now(timezone.utc)
     sq.enqueue_scenario(_scn(), now=now)
@@ -422,8 +387,6 @@ def test_entry_gate_held_still_expires_at_ttl(monkeypatch, tmp_path):
 def test_blocked_leg1_reverts_and_retries(monkeypatch, tmp_path):
     """게이트 확정차단(blocked)된 leg1 은 revert(fired_legs 제거·state 미전진) → 다음 pass zone 안이면 재발주."""
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
-    monkeypatch.setenv("CRYPTO_SCENARIO_EXECUTE_ENABLED", "1")
     sq.enqueue_scenario(_scn())
     sq.evaluate_scenario_pass(_mark(100.5))            # WATCH→APPROACH_CONFIRM
     calls = []
@@ -447,8 +410,6 @@ def test_blocked_leg1_reverts_and_retries(monkeypatch, tmp_path):
 def test_leg2_not_standalone_when_leg1_blocked(monkeypatch, tmp_path):
     """leg1 차단 시 state 가 ENTER_1 로 전진 안 함 → 가격이 enter2 로 가도 leg2 단독발화 X(leg1 먼저)."""
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
-    monkeypatch.setenv("CRYPTO_SCENARIO_EXECUTE_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_SCENARIO_LEG2_WINDOW_MIN", "9999")
     sq.enqueue_scenario(_scn())                        # enter1=99, enter2=96, sl=95
     sq.evaluate_scenario_pass(_mark(100.5))            # APPROACH
@@ -465,7 +426,6 @@ def test_post_entry_sl_breach_goes_manage_not_abort(monkeypatch, tmp_path):
     # ENTER_1(진입 후) 에서 mark<=structural_sl → ABORT-evict 가 아니라 MANAGE 인계
     # (position_monitor 가 SL 청산). ABORT 면 라이브 포지션이 무보호 고아가 됨(deep-review S1).
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
     sq.enqueue_scenario(_scn())                       # enter1=99, structural_sl=95, enter2=96
     sq.evaluate_scenario_pass(_mark(100.5))           # APPROACH
     assert sq.evaluate_scenario_pass(_mark(99.0))[0]["to"] == ENTER_1
@@ -478,7 +438,6 @@ def test_post_entry_sl_breach_goes_manage_not_abort(monkeypatch, tmp_path):
 def test_post_entry_short_sl_breach_goes_manage(monkeypatch, tmp_path):
     # short 대칭: ENTER_1 후 mark>=structural_sl → MANAGE
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
     sq.enqueue_scenario(_scn(side="short", target_lo=100.0, target_hi=102.0, enter1=101.0,
                              structural_sl=105.0, tp=90.0, enter2=104.0))
     sq.evaluate_scenario_pass(_mark(101.5))           # APPROACH (band[100,102] near)
@@ -490,8 +449,6 @@ def test_post_entry_short_sl_breach_goes_manage(monkeypatch, tmp_path):
 # ── deep-review S1: save 실패 시 double-fire 차단(fire-after-save) ───────────────
 def test_no_double_fire_on_save_fail(monkeypatch, tmp_path):
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
-    monkeypatch.setenv("CRYPTO_SCENARIO_EXECUTE_ENABLED", "1")
     calls = []
     fire = lambda r, leg, m: calls.append(leg)
     sq.enqueue_scenario(_scn())
@@ -512,7 +469,6 @@ def test_no_double_fire_on_save_fail(monkeypatch, tmp_path):
 def test_approach_character_recorded_on_approach(monkeypatch, tmp_path):
     import types
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
     # 22봉 snapshot(MIN_CANDLES=21 충족) — 완만한 하락(support 접근)
     candles = [types.SimpleNamespace(close=103.0 - i * 0.1, volume=1000.0) for i in range(22)]
     snap = types.SimpleNamespace(symbol="BTCUSDT", candles_15m=candles)
@@ -528,7 +484,6 @@ def test_approach_character_recorded_on_approach(monkeypatch, tmp_path):
 def test_approach_observe_failsoft_no_snapshot(monkeypatch, tmp_path):
     # snapshot_fn 미제공 → approach 필드 생략(byte-identical 기존 동작), 전이는 정상
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
     sq.enqueue_scenario(_scn())
     t = sq.evaluate_scenario_pass(_mark(101.0))   # snapshot_fn 없음
     assert t[0]["to"] == APPROACH_CONFIRM
@@ -539,7 +494,6 @@ def test_approach_observe_failsoft_no_snapshot(monkeypatch, tmp_path):
 def test_short_invalidated(monkeypatch, tmp_path):
     # short: sl 위(105), mark>=105 → invalidated
     _patch(monkeypatch, tmp_path)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
     sq.enqueue_scenario(_scn(side="short", target_lo=100.0, target_hi=102.0, enter1=101.0,
                              structural_sl=105.0, tp=90.0, enter2=104.0))
     t = sq.evaluate_scenario_pass(_mark(106.0))

@@ -34,7 +34,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from scalp_selectivity_study import Bar, load, ema_series, atr_series
-from engine.execution.pre_tp_trail_defer import evaluate_trail_defer
+from engine.manage.pre_tp_trail_defer import evaluate_trail_defer
 
 PULLBACK_TOL = 0.010
 RR_TP1 = 2.0

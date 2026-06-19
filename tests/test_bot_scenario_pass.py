@@ -12,7 +12,7 @@ def _snap(sym, mark):
     return types.SimpleNamespace(symbol=sym, mark_price=mark)
 
 
-# [B5 제거] test_off_noop — CRYPTO_SCENARIO_ENTRY_ENABLED OFF 계약은 zone-entry 단일 알고리즘화로
+# [B5 제거] test_off_noop — zone-entry OFF 계약은 단일 알고리즘화로
 # 폐기(is_scenario_entry_enabled 항상 True 하드와이어). OFF 상태 없음.
 
 def test_passes_fire_fn_provided(monkeypatch):
@@ -48,17 +48,8 @@ def test_fire_fn_thesis_veto_wired_before_execute():
     (revert+retry, 무발주). fresh snapshot(_snap=snaps) 주입 + risk/kill 은 veto *후* 하류 게이트(우회 불가)."""
     import inspect
     src = inspect.getsource(bot._maybe_scenario_pass)
-    # build_thesis 가 _bss(신호 생성) 이후 · execute_signal 이전에 호출
-    assert "build_thesis" in src
-    i_bss = src.index("_bss(rec, leg, mark)")
-    i_thesis = src.index("build_thesis")
-    i_exec = src.index("_exec.execute_signal(")   # 실제 호출(docstring 의 executor.execute_signal 아님)
-    assert i_bss < i_thesis < i_exec, "veto 는 신호생성 후·execute 전 순서여야 함"
-    # veto 시 'blocked' 반환(scenario_queue revert 계약), fresh snapshot 주입, fail-soft
-    veto_region = src[i_thesis:i_exec]
-    assert 'return "blocked"' in veto_region
-    assert "snapshot=_snap" in veto_region            # G3 fresh snapshot(R0: _snap=snaps.get 직전 할당)
-    assert "is_valid" in veto_region
+    assert "run_scenario_runtime_pass" in src
+    assert "evaluate_scenario_fire_prechecks" not in src
 
 
 # ── R0 (2026-06-14): keystone 무결성 — snapshot 결손 시 un-validated 발화 차단 ──
@@ -67,10 +58,73 @@ def test_fire_fn_skips_when_snapshot_missing():
     fresh snapshot 할당이 build_thesis *전*에 있고, None 가드가 thesis 호출 전에 위치."""
     import inspect
     src = inspect.getsource(bot._maybe_scenario_pass)
-    i_snap = src.index("_snap = snaps.get(_sig.symbol)")
-    i_thesis = src.index("build_thesis")
-    assert i_snap < i_thesis, "_snap 할당은 build_thesis 전(전체검증 보장)"
-    # None 가드: 결손 시 skip 반환이 thesis 호출 전
-    guard_region = src[i_snap:i_thesis]
-    assert "if _snap is None" in guard_region
-    assert 'return "skipped"' in guard_region
+    assert "run_scenario_runtime_pass" in src
+    assert "ScenarioFireContext" not in src
+    assert "_precheck.status" not in src
+
+
+def test_execute_signal_submission_owned_by_scenario_pipeline():
+    import inspect
+    src = inspect.getsource(bot._maybe_scenario_pass)
+
+    assert "run_scenario_runtime_pass" in src
+    assert "execute_scenario_fire_order" not in src
+    assert "_exec.execute_signal(" not in src
+
+
+def test_post_fill_bookkeeping_owned_by_scenario_pipeline():
+    import inspect
+    src = inspect.getsource(bot._maybe_scenario_pass)
+
+    assert "run_scenario_runtime_pass" in src
+    assert "handle_scenario_fire_post_fill" not in src
+    assert "check_freq_kill(" not in src
+    assert "_fire_ctx.send_entry_alert" not in src
+
+
+def test_fire_callback_owned_by_scenario_pipeline():
+    import inspect
+    src = inspect.getsource(bot._maybe_scenario_pass)
+
+    assert "run_scenario_runtime_pass" in src
+    assert "def _fire_fn" not in src
+
+
+def test_watcher_runner_owned_by_scenario_pipeline():
+    import inspect
+    src = inspect.getsource(bot._maybe_scenario_pass)
+
+    assert "run_scenario_runtime_pass" in src
+    assert "run_scenario_watcher_pass" not in src
+    assert "evaluate_scenario_pass(" not in src
+    assert "entered = sum" not in src
+    assert "aborted = sum" not in src
+    assert "managed = sum" not in src
+
+
+def test_scenario_queue_enable_policy_owned_by_scenario_pipeline():
+    import inspect
+    src = inspect.getsource(bot._maybe_scenario_pass)
+
+    assert "run_scenario_runtime_pass" in src
+    assert "build_scenario_fire_callback_if_enabled" not in src
+    assert "is_scenario_entry_enabled" not in src
+    assert "is_scenario_execute_enabled" not in src
+
+
+def test_news_entry_gate_callback_owned_by_scenario_pipeline():
+    import inspect
+    src = inspect.getsource(bot._maybe_scenario_pass)
+
+    assert "def _news_entry_gate" not in src
+    assert "build_news_entry_gate" not in src
+
+
+def test_runtime_pass_builder_owned_by_scenario_pipeline():
+    import inspect
+    src = inspect.getsource(bot._maybe_scenario_pass)
+
+    assert "run_scenario_runtime_pass" in src
+    assert "ScenarioFireContext" not in src
+    assert "build_news_entry_gate" not in src
+    assert "build_scenario_fire_callback_if_enabled" not in src

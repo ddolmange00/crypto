@@ -1,12 +1,12 @@
 """engine/execution/exit_profile.py — 진입유형별 청산 파라미터 프로파일(순수).
 
-주인님 지시: "어떤 진입엔 어떻게(SL 타이트/와이드·BE 빠름/늦음)" 구체화. 현재 chandelier 배수는
+대표님 지시: "어떤 진입엔 어떻게(SL 타이트/와이드·BE 빠름/늦음)" 구체화. 현재 chandelier 배수는
 진입유형 무관 고정 3.0 → 추세형은 너무 타이트(추세 풀백에 조기 트레일컷), 역추세/스캘프는 너무
 와이드. GPT-Pro 전략 매트릭스로 엔진/스타일별 trail 배수·BE 트리거를 차등한다.
 
 직관: **추세형=와이드 trail(풀백 견딤)+늦은 BE / 역추세·스캘프=타이트 trail+빠른 BE.**
 순수 함수 — 호출자(chandelier/breakeven)가 default 주입, 프로파일 미적용 시 default 반환.
-flag default OFF(CRYPTO_EXIT_PROFILE_ENABLED) — GPT 권고 observe→enforce, 데이터 검증 전 opt-in.
+기본 매매 시스템에 포함된다. 명시적 env OFF 는 rollback/진단용으로만 남긴다.
 """
 from __future__ import annotations
 
@@ -15,8 +15,8 @@ from typing import Optional
 
 
 def is_exit_profile_enabled() -> bool:
-    """진입유형별 exit 프로파일 활성. default OFF — 데이터 검증 전 opt-in(GPT 권고)."""
-    return os.getenv("CRYPTO_EXIT_PROFILE_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on")
+    """진입유형별 exit 프로파일 활성. default ON; env OFF is rollback/diagnostic only."""
+    return os.getenv("CRYPTO_EXIT_PROFILE_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off", "")
 
 
 # 엔진별 (chandelier_mult, be_trigger_r). GPT-Pro 매트릭스. 미등재 → 스타일 fallback.

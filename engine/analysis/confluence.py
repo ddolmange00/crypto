@@ -208,7 +208,7 @@ def analyze_snapshot(snapshot: object) -> CryptoAnalysisReport:
     if _env_flag("CRYPTO_VWAP_SCORE_ENABLED", default=True):
         try:
             from engine.analysis.vwap import compute_vwap
-            from engine.signal.tier_classifier import classify_symbol_tier as _cts
+            from engine.market_context.tier import classify_symbol_tier as _cts
             _candles_15m_vwap = getattr(snapshot, "candles_15m", None) or ()
             if len(_candles_15m_vwap) >= 10:
                 _vwap_v = compute_vwap(_candles_15m_vwap)
@@ -249,8 +249,8 @@ def analyze_snapshot(snapshot: object) -> CryptoAnalysisReport:
     micro = getattr(snapshot, "microstructure", None)
     if micro and _env_flag("CRYPTO_MICROSTRUCTURE_ENABLED", default=True):
         # IMP-055: 계층별 차등 마이크로스트럭처 스코어링
-        from engine.signal.tiered_micro_scorer import score_micro_by_tier
-        from engine.signal.tier_classifier import classify_symbol_tier
+        from engine.market_context.micro_score import score_micro_by_tier
+        from engine.market_context.tier import classify_symbol_tier
         _micro_tier = classify_symbol_tier(symbol)
         ms_score, ms_reason, ms_side_pref = score_micro_by_tier(micro, _micro_tier)
         score += ms_score

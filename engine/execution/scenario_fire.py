@@ -13,6 +13,9 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
+from dataclasses import replace
+from engine.entry.types import EntryPlan
+from engine.scenario.policy import scenario_min_sl_pct
 from engine.signal.trend_pullback import TradeSignal
 
 # TP2 = 구조 TP(다음 반대 zone) 너머 이 비율만큼 확장(추세 연장 여지). 보수.
@@ -66,17 +69,16 @@ def build_scenario_signal(rec: Dict[str, Any], leg: str, mark: float) -> Optiona
     # Phase S2 (2026-06-14 deep-review): fire-시점 최소 SL 거리 가드. 1-1b 가드는 enqueue-time enter1
     # 기준이고 stop_floor carve-out(1-1, zone=floor skip)으로 floor 도 안 타므로, fire mark 가 enter1 을
     # overshoot 해 structural_sl 에 sub-floor 로 붙으면 노이즈 즉시손절이 노출된다. |mark−sl| 이 노이즈
-    # 플로어(_min_sl_pct=CRYPTO_STOP_FLOOR_PCT 동일 SSOT) 미만이면 발주 금지(None=좌표무효 동치 → 호출부
+    # 플로어(CRYPTO_STOP_FLOOR_PCT 동일 SSOT) 미만이면 발주 금지(None=좌표무효 동치 → 호출부
     # _fire_fn 이 'skipped' 반환 → S1 revert 로 다음 pass 재시도). RR(D2)은 tight-TP 만 잡아 이 가드와 비중복.
     try:
-        from engine.analysis.zone_scenario import _min_sl_pct
-        if abs(m - sl) < _min_sl_pct() * m:
+        if abs(m - sl) < scenario_min_sl_pct() * m:
             return None
-    except Exception:  # noqa: BLE001 — 가드 산출 실패 시 좌표 무결성만으로 진행(import 실패는 비현실적)
-        pass
+    except Exception:  # noqa: BLE001 — stop-floor 산출 실패 시 안전가드 검증 불가 → 발주 금지
+        return None
 
     _orig_engine = str(rec.get("engine") or "")
-    return TradeSignal(
+    signal = TradeSignal(
         symbol=symbol,
         side=side,
         entry_price=m,                       # MARKET — 가격이 zone 도달
@@ -107,3 +109,15 @@ def build_scenario_signal(rec: Dict[str, Any], leg: str, mark: float) -> Optiona
             f"tp(다음 반대 zone) {tp:.6f}",
         ),
     )
+    plan = EntryPlan(
+        symbol=signal.symbol,
+        side=signal.side,
+        entry_price=signal.entry_price,
+        stop_loss=signal.stop_loss,
+        take_profit_1=signal.take_profit_1,
+        take_profit_2=signal.take_profit_2,
+        risk_pct=0.0,
+        signal=signal,
+    )
+    signal = replace(signal, entry_plan=plan)
+    return replace(plan, signal=signal).signal

@@ -49,15 +49,17 @@ class TestClassify:
 
 
 class TestMode:
-    def test_default_off(self, monkeypatch):
+    def test_default_observe(self, monkeypatch):
         monkeypatch.delenv("CRYPTO_REGIME_ENGINE_GATE_MODE", raising=False)
-        assert regime_engine_gate_mode() == "off"
+        assert regime_engine_gate_mode() == "observe"
 
 
 class TestEvaluate:
-    def test_off_never_suppress(self, monkeypatch):
+    def test_default_observe_marks_but_does_not_block(self, monkeypatch):
         monkeypatch.delenv("CRYPTO_REGIME_ENGINE_GATE_MODE", raising=False)
-        assert evaluate_regime_fit(_snap(_range_1h()), "TrendPullback").suppress is False
+        decision = evaluate_regime_fit(_snap(_range_1h()), "TrendPullback")
+        assert decision.suppress is True
+        assert decision.should_block is False
 
     def test_trend_engine_in_range_suppressed(self, monkeypatch):
         monkeypatch.setenv("CRYPTO_REGIME_ENGINE_GATE_MODE", "enforce")

@@ -37,6 +37,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from engine.review.position_reconstructor import reconstruct_positions  # noqa: E402
+from engine.review.archive_jsonl import load_jsonl_with_archives  # noqa: E402
 
 KST = timezone(timedelta(hours=9))
 TRADE_LOG = ROOT / "data" / "trade_log.json"
@@ -95,17 +96,8 @@ def _giveback(seq):
 
 
 def _scan_jsonl(path: Path):
-    if not path.exists():
-        return
-    with path.open(encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                yield json.loads(line)
-            except json.JSONDecodeError:
-                continue
+    loaded = load_jsonl_with_archives(path)
+    yield from loaded.records
 
 
 def _aggregates(records, rnets) -> dict:

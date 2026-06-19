@@ -29,8 +29,8 @@ _DEFAULT_FREEZE_ENGINES = frozenset({
 
 
 def vol_of_vol_freeze_mode() -> str:
-    """off | observe | enforce. default off(무영향)."""
-    raw = os.environ.get("CRYPTO_VOL_OF_VOL_FREEZE_MODE", "off").strip().lower()
+    """off | observe | enforce. default observe."""
+    raw = os.environ.get("CRYPTO_VOL_OF_VOL_FREEZE_MODE", "observe").strip().lower()
     return raw if raw in ("off", "observe", "enforce") else "off"
 
 

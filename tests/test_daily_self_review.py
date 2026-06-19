@@ -9,6 +9,10 @@ engine/review/daily_self_review.py + engine/review/improvement_proposer.py 단�
 """
 from __future__ import annotations
 
+import gzip
+import json
+from pathlib import Path
+
 import pytest
 
 from engine.review.daily_self_review import (
@@ -292,6 +296,29 @@ def test_analyze_entry_params():
     assert stats["reasons"]["ok"] == 2
     assert stats["reasons"]["llm_unavailable"] == 1
     assert stats["avg_latency_ms"] == pytest.approx(1900.0, abs=1)
+
+
+def test_analyze_entry_params_reads_pruned_archive(tmp_path, monkeypatch):
+    """AB-0017: daily self-review must still see archived entry-param decisions."""
+    from engine.review import daily_self_review as dsr
+
+    active = tmp_path / "data" / "ai_native_entry_params.jsonl"
+    archive_dir = active.parent / "archive"
+    active.parent.mkdir()
+    archive_dir.mkdir()
+    active.write_text("", encoding="utf-8")
+    with gzip.open(archive_dir / "ai_native_entry_params.pruned_20260617.jsonl.gz", "wt", encoding="utf-8") as fh:
+        fh.write(json.dumps({
+            "ts": "2026-05-27T10:05:00+09:00",
+            "applied": False,
+            "reason": "llm_unavailable",
+        }) + "\n")
+    monkeypatch.setattr(dsr, "_AI_ENTRY_PARAMS", active)
+
+    stats = analyze_entry_params("2026-05-27")
+
+    assert stats["n_decisions"] == 1
+    assert stats["llm_unavailable"] == 1
 
 
 # ─────────────────────────────────────────────────────────────────────────────

@@ -163,9 +163,9 @@ def test_scenario_worker_interval_clamps_low(monkeypatch):
     assert scenario_worker_interval_sec() == 30  # 최소 30s
 
 
-def test_position_mgr_hook_disabled_default(monkeypatch):
+def test_position_mgr_hook_enabled_default(monkeypatch):
     monkeypatch.delenv("CRYPTO_AINC_POSITION_MGR_HOOK", raising=False)
-    assert position_mgr_hook_enabled() is False
+    assert position_mgr_hook_enabled() is True
 
 
 def test_position_mgr_hook_enabled(monkeypatch):

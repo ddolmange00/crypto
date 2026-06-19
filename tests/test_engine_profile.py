@@ -217,14 +217,14 @@ def test_build_entry_decision_reuses_existing_decision_id():
 def test_build_entry_decision_carries_decision_scalars(monkeypatch):
     """Phase 1.5 S2 (ADA 처방 키스톤·learning_loop): build_entry_decision 이 decision-time 스칼라
     (conviction/n_bases/analysis_score/regime_verdict/elig/btc)를 carry 로 maybe_enqueue_scenario 에 전파."""
-    import engine.analysis.zone_scenario as zsmod
+    import engine.scenario.pipeline as scenario_pipeline
     captured = {}
 
     def _capture(snapshot, side, engine, *, decision_id="", trade_style="scalp", carry=None):
         captured["carry"] = carry
         return None
 
-    monkeypatch.setattr(zsmod, "maybe_enqueue_scenario", _capture)
+    monkeypatch.setattr(scenario_pipeline, "maybe_enqueue_scenario", _capture)
     snap = _Snap(c1h=_uptrend_1h(), c15m=_flat_15m())
     chosen = _Sig("BTCUSDT", "long", "TrendPullback", analysis_score=72)
     build_entry_decision(chosen, [chosen], snap, regime="up_trend")

@@ -44,7 +44,7 @@ def _make_position(
 # ── apply_partial_tp1 ─────────────────────────────────────────────────────────
 
 def test_partial_tp1_30pct_long(monkeypatch):
-    """long: TP1 hit, partial_tp1_done=False → 30% 익절 + new_sl=entry."""
+    """long: TP1 hit, partial_tp1_done=False → 30% 익절 + fee-aware secured BE."""
     monkeypatch.setenv("CRYPTO_PARTIAL_TP1_PCT", "0.30")
     monkeypatch.setenv("CRYPTO_PARTIAL_TP1_ENABLED", "1")
     pos = _make_position(qty=1.0)
@@ -52,7 +52,7 @@ def test_partial_tp1_30pct_long(monkeypatch):
     assert action is not None
     assert isinstance(action, ExitAction)
     assert action.exit_qty == pytest.approx(0.30)
-    assert action.new_sl == 65000.0  # BE
+    assert action.new_sl == 65200.0  # fee-aware secured BE: entry + 0.2R
     assert action.reason == "partial_tp1"
     assert action.side == "long"
 
@@ -64,12 +64,12 @@ def test_partial_tp1_30pct_short(monkeypatch):
     action = apply_partial_tp1(pos, current_price=63900.0)
     assert action is not None
     assert action.exit_qty == pytest.approx(0.60)  # 2.0 × 0.30
-    assert action.new_sl == 65000.0
+    assert action.new_sl == 64800.0  # fee-aware secured BE: entry - 0.2R
     assert action.side == "short"
 
 
 def test_partial_tp1_sl_moved_to_be(monkeypatch):
-    """mark_partial_tp1_done 호출 후 SL = entry_price."""
+    """mark_partial_tp1_done 호출 후 SL = fee-aware secured BE."""
     pos = _make_position(qty=1.0)
     action = apply_partial_tp1(pos, current_price=66100.0)
     assert action is not None
@@ -77,7 +77,7 @@ def test_partial_tp1_sl_moved_to_be(monkeypatch):
     mark_partial_tp1_done(pos)
     assert pos.partial_tp1_done is True
     assert pos.tp1_hit is True
-    assert pos.stop_loss == 65000.0  # BE
+    assert pos.stop_loss == 65200.0
 
 
 def test_partial_tp1_fee_aware_new_sl(monkeypatch):

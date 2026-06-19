@@ -11,7 +11,7 @@ slice 1 = **concurrent + single_symbol** (count/pct, 결정적·최저버그위�
 tier 셀이 *이미* regime-aware(BTC 0.90→0.85→0.80 ON→NEUTRAL→OFF)라 **D8 미터치**(충돌회피). heat
 (slice2)·전환윈도우(slice3)는 후속(heat=fail-closed 수학·default 비활성, window=신규 state).
 
-2-플래그(observe→enforce): `CRYPTO_D8_DYNAMIC_LIMITS_ENABLED`(master, default off=byte-identical) +
+2-플래그(observe→enforce): `CRYPTO_D8_DYNAMIC_LIMITS_ENABLED`(master, default on) +
 `CRYPTO_D8_DYNAMIC_LIMITS_ENFORCE`. observe=would-tighter 계산·로깅, 정적값 반환(무변경).
 """
 from __future__ import annotations
@@ -38,7 +38,7 @@ def _flag_on(name: str, default: bool = False) -> bool:
 
 
 def dynamic_limits_enabled() -> bool:
-    return _flag_on("CRYPTO_D8_DYNAMIC_LIMITS_ENABLED", False)
+    return _flag_on("CRYPTO_D8_DYNAMIC_LIMITS_ENABLED", True)
 
 
 def _enforce() -> bool:

@@ -96,7 +96,6 @@ def test_real_enqueue_journal_roundtrip(tmp_path, monkeypatch):
     spath = tmp_path / "scenario_queue.json"
     monkeypatch.setattr(sq, "_JOURNAL_PATH", jpath)
     monkeypatch.setattr(sq, "_STATE_PATH", spath)
-    monkeypatch.setenv("CRYPTO_SCENARIO_ENTRY_ENABLED", "1")
     scn = sq.ZoneScenario(
         symbol="BTCUSDT", side="long", engine="TrendPullback", enqueue_ts="",
         target_lo=98.0, target_hi=100.0, atr=2.0, enter1=100.0, structural_sl=92.5, tp=109.0,

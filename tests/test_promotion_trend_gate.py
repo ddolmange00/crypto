@@ -65,14 +65,14 @@ def _settings(min_pct=1.5):
     return SimpleNamespace(scalp_to_swing_min_profit_pct=min_pct)
 
 
-def test_flag_off_by_default(monkeypatch):
+def test_flag_on_by_default(monkeypatch):
     monkeypatch.delenv("CRYPTO_PROMOTION_REQUIRE_TREND_FLIP", raising=False)
-    assert require_trend_flip_for_promotion() is False
+    assert require_trend_flip_for_promotion() is True
 
 
 def test_flag_off_promotes_on_profit_only(monkeypatch):
-    """OFF(default) → 추세 무관, 수익률만으로 승격 (기존 동작 보존)."""
-    monkeypatch.delenv("CRYPTO_PROMOTION_REQUIRE_TREND_FLIP", raising=False)
+    """Explicit OFF rollback → 추세 무관, 수익률만으로 승격."""
+    monkeypatch.setenv("CRYPTO_PROMOTION_REQUIRE_TREND_FLIP", "0")
     sm = StyleManager(_settings())
     pos = _pos("long", entry=100.0)
     # +2% 수익 (mark 102), trend 미주입(None) 이어도 승격

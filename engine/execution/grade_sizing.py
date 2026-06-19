@@ -16,8 +16,8 @@ Default schedule
 - B  → 0.75  (-25%)
 - C  → 0.00  (never reached — gate blocks C upstream)
 
-Default OFF (CLAUDE.md §0-C). Activate via
-``CRYPTO_GRADE_SIZING_ENABLED``. Tune individual tiers with
+Default ON as part of the sizing system. Explicit env OFF is rollback only.
+Tune individual tiers with
 ``CRYPTO_GRADE_SIZE_A_PLUS`` / ``CRYPTO_GRADE_SIZE_A`` /
 ``CRYPTO_GRADE_SIZE_B``.
 """
@@ -35,7 +35,7 @@ DEFAULT_B = 0.75
 
 
 def is_enabled() -> bool:
-    return os.getenv("CRYPTO_GRADE_SIZING_ENABLED", "0").strip().lower() in (
+    return os.getenv("CRYPTO_GRADE_SIZING_ENABLED", "1").strip().lower() in (
         "1", "true", "yes", "on",
     )
 

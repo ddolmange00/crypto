@@ -286,7 +286,7 @@ def main():
     result = analyze(args.venue, min_n=args.min_n)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     if result["total_path_points"] == 0:
-        print("\n⚠️  mfe_path.jsonl 비어있음 — 봇이 CRYPTO_MFE_PATH_OBSERVER_ENABLED=1 로 가동·보유 후 누적 필요.")
+        print("\n⚠️  mfe_path.jsonl 비어있음 — MFE path observer는 기본 ON입니다. 봇 가동·보유 후 누적 상태를 확인하세요.")
         return
     print(
         f"\n📊 궤적 {result['total_decisions']}개 / closed join {result['closed_joined']}개 "

@@ -13,9 +13,9 @@ from engine.risk.drawdown_damper import (
 
 # ── env toggle ────────────────────────────────────────────────────────
 
-def test_default_disabled(monkeypatch):
+def test_default_enabled(monkeypatch):
     monkeypatch.delenv("CRYPTO_DRAWDOWN_DAMPER_ENABLED", raising=False)
-    assert is_enabled() is False
+    assert is_enabled() is True
 
 
 @pytest.mark.parametrize("val", ["1", "true", "on", "yes"])
@@ -49,7 +49,7 @@ def test_schedule_clamps_out_of_range(monkeypatch):
 # ── get_size_multiplier ──────────────────────────────────────────────
 
 def test_disabled_returns_one_regardless(monkeypatch):
-    monkeypatch.delenv("CRYPTO_DRAWDOWN_DAMPER_ENABLED", raising=False)
+    monkeypatch.setenv("CRYPTO_DRAWDOWN_DAMPER_ENABLED", "0")
     for n in (0, 1, 2, 3, 4, 5, 10):
         assert get_size_multiplier(n) == 1.0
 

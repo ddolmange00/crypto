@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 # 검증된 SEQ 결정경계 재사용(SSOT — SEQ 임계가 바뀌면 EQS grade 도 따라감). 직관 임계 금지(0-A).
-from engine.signal.seq_quality import (
+from engine.grade.seq_thresholds import (
     SEQ_RR_ABS_MIN,    # <1.0  = SEQ 절대 SKIP
     SEQ_LIVE_RR_MIN,   # <1.3  = SEQ QUEUE_PULLBACK
     SEQ_RR_ENTER_NOW,  # ≥2.0  = SEQ ENTER_NOW

@@ -37,6 +37,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
 
+from engine.review.archive_jsonl import load_jsonl_with_archives
 from engine.review.position_reconstructor import reconstruct_positions
 from engine.review.ledger_venue import (
     resolve_active_venue,
@@ -111,22 +112,12 @@ def _load_trades(path: Path = _TRADE_LOG) -> list[dict]:
 
 
 def _load_jsonl(path: Path) -> list[dict]:
-    if not path.exists():
-        return []
-    out: list[dict] = []
-    try:
-        with path.open("r", encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    out.append(json.loads(line))
-                except json.JSONDecodeError:
-                    continue
-    except OSError as exc:
-        logger.warning("[daily_self_review] jsonl read fail %s: %s", path, exc)
-    return out
+    loaded = load_jsonl_with_archives(path)
+    for issue in loaded.issues:
+        if issue.get("issue") == "missing_file":
+            continue
+        logger.warning("[daily_self_review] jsonl read issue %s", issue)
+    return loaded.records
 
 
 def _load_kill_switch(path: Path = _KILL_SWITCH) -> dict:

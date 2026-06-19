@@ -45,8 +45,8 @@ _CLAMP_LO, _CLAMP_HI = 0.40, 1.25
 
 
 def vol_target_sizing_mode() -> str:
-    """off | observe | enforce. default off(무영향)."""
-    raw = os.environ.get("CRYPTO_VOL_TARGET_SIZING_MODE", "off").strip().lower()
+    """off | observe | enforce. default observe."""
+    raw = os.environ.get("CRYPTO_VOL_TARGET_SIZING_MODE", "observe").strip().lower()
     return raw if raw in ("off", "observe", "enforce") else "off"
 
 

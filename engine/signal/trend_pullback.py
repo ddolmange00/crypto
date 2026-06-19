@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from engine.analysis.confluence import analyze_snapshot
 from engine.analysis.divergence import (
@@ -73,6 +73,9 @@ class TradeSignal:
     # regime/방향 게이트는 *원엔진* polarity 로 판정해야 함(추세추종 역추세 차단 복원). scenario_fire 가
     # 원엔진을 여기 실어 게이트가 읽는다. 기본 "" → 비-scenario 신호는 원래 엔진명 그대로 사용(무영향).
     source_engine: str = ""
+    # Entry facade handoff: data-only EntryPlan produced before executor-owned gates.
+    # None for direct/unit-created signals; bot scan candidates receive the plan.
+    entry_plan: Optional[Any] = None
 
 
 class TrendPullbackSignalEngine:
@@ -299,5 +302,4 @@ class TrendPullbackSignalEngine:
             engine_name="TrendPullback",
             entry_factors=tuple(_factors),
         )
-
 

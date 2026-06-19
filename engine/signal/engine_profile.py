@@ -1166,7 +1166,7 @@ def build_entry_decision(
     # [15단계맵 P1 봉합 2026-06-15] 커플링 해소: bot.py 가 build_entry_decision 을 *로깅 플래그와 무관하게
     # 항상* 호출하도록 디커플(enqueue=진입 메커니즘, 로깅 플래그는 _ed_log 만 게이트). =0 시 진입 멎던 버그 제거.
     try:
-        from engine.analysis.zone_scenario import maybe_enqueue_scenario
+        from engine.scenario.pipeline import maybe_enqueue_scenario
         _carry = {
             "conviction": conviction,
             "n_bases": n_bases,

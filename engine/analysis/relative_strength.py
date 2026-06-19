@@ -28,7 +28,7 @@ import os
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from engine.signal.alt_specific.sector_map import get_sector
+from engine.market_context.sector import get_sector
 
 logger = logging.getLogger(__name__)
 

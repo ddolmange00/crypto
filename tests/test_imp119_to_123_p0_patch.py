@@ -28,8 +28,8 @@ from engine.execution.base import Position, PositionSide
 # IMP-119 — backtest simulator BE uses compute_be_offset_raw
 # ────────────────────────────────────────────────────────────────────────
 
-def test_imp119_compute_be_offset_raw_disabled(monkeypatch):
-    monkeypatch.delenv("CRYPTO_BREAKEVEN_FEE_AWARE_ENABLED", raising=False)
+def test_imp119_compute_be_offset_raw_explicit_disabled(monkeypatch):
+    monkeypatch.setenv("CRYPTO_BREAKEVEN_FEE_AWARE_ENABLED", "0")
     from engine.execution.breakeven_r import compute_be_offset_raw
 
     # OFF → 0.0 always (legacy entry preserved in simulator)
@@ -109,9 +109,9 @@ def test_imp119_simulator_short_tp1_uses_offset(monkeypatch):
     assert pos.stop_loss == pytest.approx(99.60)
 
 
-def test_imp119_simulator_long_tp1_legacy_when_disabled(monkeypatch):
-    """Default OFF → simulator preserves exact-entry BE (legacy behaviour)."""
-    monkeypatch.delenv("CRYPTO_BREAKEVEN_FEE_AWARE_ENABLED", raising=False)
+def test_imp119_simulator_long_tp1_legacy_when_explicit_disabled(monkeypatch):
+    """Explicit OFF → simulator preserves exact-entry BE (legacy behaviour)."""
+    monkeypatch.setenv("CRYPTO_BREAKEVEN_FEE_AWARE_ENABLED", "0")
     from engine.backtest.simulator import _handle_long_tp1
 
     pos = _sim_pos("long", entry=100.0, sl=98.0, tp1=102.0, tp2=104.0)
@@ -140,12 +140,12 @@ def _make_pos(side: PositionSide = PositionSide.LONG, entry: float = 100.0,
     )
 
 
-def test_imp121_dynamic_mult_default_off(monkeypatch):
-    monkeypatch.delenv("CRYPTO_TRAIL_DYNAMIC_MULT_ENABLED", raising=False)
+def test_imp121_dynamic_mult_explicit_off(monkeypatch):
+    monkeypatch.setenv("CRYPTO_TRAIL_DYNAMIC_MULT_ENABLED", "0")
     from engine.execution.chandelier_stop import dynamic_mult_enabled, resolve_position_mult
 
     p = _make_pos()
-    p.trail_atr_mult = 1.0  # LLM set, but toggle OFF
+    p.trail_atr_mult = 1.0  # LLM set, but explicit toggle OFF
     assert dynamic_mult_enabled() is False
     assert resolve_position_mult(p, fallback=3.0) == 3.0
 

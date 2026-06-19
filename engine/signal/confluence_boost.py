@@ -13,7 +13,7 @@ orderbook/ichimoku) 기반. 본 모듈은 **base score 를 안 건드리고**(�
   4. funding flow 정렬 — 롱:funding≤0(숏 crowd, 숏이 지불) / 숏:funding≥0.
 
 count 0~4 → size_mult: 많을수록 크게(상한 1.25), 적을수록 작게(하한 0.7). 순수 판정 모듈.
-mode off(기본)/observe(journal, 무영향)/enforce(size_mult 적용). 부작용 없음 — 적용은 executor.
+mode observe(기본, journal)/enforce(size_mult 적용)/off(rollback). 부작용 없음 — 적용은 executor.
 """
 from __future__ import annotations
 
@@ -26,8 +26,8 @@ _DEFAULT_MULT_BY_COUNT = {4: 1.25, 3: 1.10, 2: 1.00, 1: 0.85, 0: 0.70}
 
 
 def confluence_boost_mode() -> str:
-    """off | observe | enforce. default off(무영향)."""
-    raw = os.environ.get("CRYPTO_CONFLUENCE_BOOST_MODE", "off").strip().lower()
+    """off | observe | enforce. default observe."""
+    raw = os.environ.get("CRYPTO_CONFLUENCE_BOOST_MODE", "observe").strip().lower()
     return raw if raw in ("off", "observe", "enforce") else "off"
 
 

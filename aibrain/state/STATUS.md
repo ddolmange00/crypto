@@ -24,7 +24,6 @@
 | id | title | status | pri |
 |---|---|---|---|
 | AB-0002 | 아키텍처 정리 — 대형 파일 분할 (behavior-prese | backlog | P2 |
-| AB-0006 | net-R 성능결론 오염 보정 (테스트넷 가짜 SL 제외 후  | deferred | P1 |
 | AB-0007 | 서버 배포 (오라클 24h 봇 + 하루 1~2회 진단패스) | deferred | P3 |
 | AB-0009 | 원자노트 impact 메타데이터 재감사 (마이그레이션 후속) | backlog | P3 |
 | AB-0012 | 에이전트 친화 참고 인덱스 | backlog | P2 |
@@ -32,11 +31,11 @@
 | AB-0014 | 토큰 효율 라우팅 강화 | backlog | P3 |
 | AB-0015 | 아이디어 파이프라인 자동화 | backlog | P3 |
 | AB-0016 | 지침 dedup/추가분리 — 0-A~0-F→POLICY SSO | deferred | P3 |
-| AB-0017 | data_rollup prune에 response_log +  | deferred | P3 |
-| AB-0025 | 뉴스(IMP-C3) → force-refresh/reversa | backlog | P2 |
+| AB-0025 | 뉴스(IMP-C3) → force-refresh/reversa | deferred | P2 |
 | AB-0029 | 신규 고-엣지 엔진 스위트 (E1~E10) — VWAPBand | backlog | P2 |
+| AB-0033 | Breakdown 저거래량/capitulation 진입품질 o | deferred | P2 |
 
-> done: AB-0001, AB-0003, AB-0004, AB-0005, AB-0008, AB-0010, AB-0011, AB-0019, AB-0020, AB-0021, AB-0022, AB-0023, AB-0024, AB-0026, AB-0027, AB-0028, AB-0030, AB-0031
+> done: AB-0001, AB-0003, AB-0004, AB-0005, AB-0006, AB-0008, AB-0010, AB-0011, AB-0017, AB-0019, AB-0020, AB-0021, AB-0022, AB-0023, AB-0024, AB-0026, AB-0027, AB-0028, AB-0030, AB-0031, AB-0032
 
 ## 엔진 등급 (검수 루프) — ✅ **S-grade 달성** (Codex 9R, 2026-06-06)
 - 궤적: R1 **B** → R2~R4 **A** → R5~R8 **A+** → R9 **S** (thread 019e99f6).

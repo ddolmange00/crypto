@@ -318,8 +318,8 @@ def test_carry_end_to_end_into_thesis(monkeypatch):
         _gz("1h", 98, 100, mark, 3), _gz("1h", 93, 95, mark, 2), _gz("1h", 109, 111, mark, 2),
     ])
     _patch(monkeypatch, sm)
-    import engine.signal.thesis_builder as tb
-    from engine.signal.thesis_builder import build_thesis
+    import engine.thesis.thesis_builder as tb
+    from engine.thesis.thesis_builder import build_thesis
     scn = zs.build_zone_scenario(_snap(mark), "long", "TrendPullback", trade_style="day",
                                  carry={"regime_verdict": "block"})
     rec = scn.as_dict()
@@ -334,7 +334,7 @@ def test_carry_end_to_end_into_thesis(monkeypatch):
     assert th.regime_verdict_fire == "block"               # journal 보존(소프트)
 
 
-# [B5 제거] test_maybe_enqueue_off_noop — CRYPTO_SCENARIO_ENTRY_ENABLED/CRYPTO_TRADING_STYLE OFF 계약
+# [B5 제거] test_maybe_enqueue_off_noop — zone-entry/trading-style OFF 계약
 # 폐기(zone-entry 단일 = is_scenario_entry_enabled 항상 True → enqueue 항상 시도). OFF no-op 상태 없음.
 
 

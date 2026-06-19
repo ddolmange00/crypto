@@ -5,6 +5,8 @@ import gzip
 import json
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from engine.time_utils import KST
 from engine.review import data_rollup as dr
 
@@ -143,6 +145,46 @@ def test_prune_archives_and_keeps_recent(tmp_path):
     assert archived == {"old1", "old2"}
 
 
+def test_prune_keeps_active_file_when_archive_write_fails(tmp_path, monkeypatch):
+    """Archive write must succeed before active rows are removed."""
+    now = datetime(2026, 6, 1, 0, 30, tzinfo=KST)
+    f = tmp_path / "response_log.jsonl"
+    rows = [
+        {"ts": "2026-05-10T10:00:00+09:00", "id": "old"},
+        {"ts": "2026-05-31T10:00:00+09:00", "id": "recent"},
+    ]
+    original = "\n".join(json.dumps(r) for r in rows)
+    f.write_text(original, encoding="utf-8")
+
+    def fail_gzip_open(*args, **kwargs):
+        raise OSError("archive disk full")
+
+    monkeypatch.setattr(dr.gzip, "open", fail_gzip_open)
+
+    with pytest.raises(OSError, match="archive disk full"):
+        dr.prune_raw_jsonl(f, ts_field="ts", retain=14, now=now, archive_dir=tmp_path / "arc")
+
+    assert f.read_text(encoding="utf-8") == original
+
+
+def test_archive_reader_skips_rows_still_present_in_active_file(tmp_path):
+    """Failed active rewrite after archive append must not double-count identical rows."""
+    from engine.review.archive_jsonl import load_jsonl_with_archives
+
+    active = tmp_path / "data" / "response_log.jsonl"
+    archive_dir = active.parent / "archive"
+    row = {"ts": "2026-05-10T10:00:00+09:00", "id": "old"}
+    active.parent.mkdir()
+    archive_dir.mkdir()
+    active.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    with gzip.open(archive_dir / "response_log.pruned_20260601.jsonl.gz", "wt", encoding="utf-8") as fh:
+        fh.write(json.dumps(row) + "\n")
+
+    loaded = load_jsonl_with_archives(active)
+
+    assert loaded.records == [row]
+
+
 def test_prune_noop_when_all_recent(tmp_path):
     now = datetime(2026, 6, 1, 0, 30, tzinfo=KST)
     f = tmp_path / "ed.jsonl"
@@ -214,6 +256,43 @@ def test_run_daily_rollup_prunes_journal_not_trade_log(tmp_path, monkeypatch):
     # trade_log: 보존(prune 대상 아님 — 원본 그대로 1건)
     tl = json.loads((dd / "trade_log.json").read_text())
     assert len(tl) == 1
+
+
+def test_run_daily_rollup_prunes_archive_aware_learning_logs(tmp_path, monkeypatch):
+    """AB-0017: response_log and ai_native_entry_params can be pruned after archive-aware readers."""
+    monkeypatch.setenv("CRYPTO_DATA_ROLLUP_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_ROLLUP_RETAIN_DAYS", "14")
+    dd = tmp_path / "data"; rd = tmp_path / "reports"
+    dd.mkdir(); rd.mkdir()
+    old = "2026-05-01T10:00:00+09:00"
+    recent = "2026-05-31T10:00:00+09:00"
+    (dd / "response_log.jsonl").write_text(
+        json.dumps({"ts": old, "id": "old-response"}) + "\n"
+        + json.dumps({"ts": recent, "id": "recent-response"}),
+        encoding="utf-8")
+    (dd / "ai_native_entry_params.jsonl").write_text(
+        json.dumps({"ts": old, "id": "old-entry-param"}) + "\n"
+        + json.dumps({"ts": recent, "id": "recent-entry-param"}),
+        encoding="utf-8")
+    (dd / "entry_decisions.jsonl").write_text("", encoding="utf-8")
+    (dd / "shadow_trades.jsonl").write_text("", encoding="utf-8")
+    (dd / "trade_log.json").write_text("[]", encoding="utf-8")
+    (rd / "trade_journal.jsonl").write_text("", encoding="utf-8")
+
+    res = dr.run_daily_rollup(now=datetime(2026, 6, 1, 0, 30, tzinfo=KST),
+                              data_dir=str(dd), reports_dir=str(rd))
+
+    assert res is not None
+    assert res["pruned"]["response_log"] == (1, 1)
+    assert res["pruned"]["ai_native_entry_params"] == (1, 1)
+    assert "recent-response" in (dd / "response_log.jsonl").read_text(encoding="utf-8")
+    assert "old-response" not in (dd / "response_log.jsonl").read_text(encoding="utf-8")
+    assert "recent-entry-param" in (dd / "ai_native_entry_params.jsonl").read_text(encoding="utf-8")
+    assert "old-entry-param" not in (dd / "ai_native_entry_params.jsonl").read_text(encoding="utf-8")
+    with gzip.open(dd / "archive" / "response_log.pruned_20260601.jsonl.gz", "rt", encoding="utf-8") as fh:
+        assert "old-response" in fh.read()
+    with gzip.open(dd / "archive" / "ai_native_entry_params.pruned_20260601.jsonl.gz", "rt", encoding="utf-8") as fh:
+        assert "old-entry-param" in fh.read()
 
 
 def test_disabled_returns_none(monkeypatch):

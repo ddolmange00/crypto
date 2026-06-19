@@ -72,11 +72,11 @@ def _breakdown_orderly_gate_mode() -> str:
     capitulation 정렬숏은 보존(narrow 수술 — 완전 OFF 아님, win50% 보존). 근거=resistance_reject_study
     (panic 저항접근 → breakout 69%). 판정=approach_character thesis_aligned 실증분류(직관 아님, 0-A).
 
-    - ``off`` (코드 기본): 게이트 없음 = byte-identical parity(테스트/롤백).
+    - ``off``: 게이트 없음 = rollback.
     - ``enforce``: character=='panic' ∧ thesis_aligned is False(숏 반대 예측) 진입 차단.
     접근성격 자체는 이미 entry_decisions 에 observe 기록(B5) → 본 게이트는 그 실증분류의 enforce.
-    .env CRYPTO_BREAKDOWN_ORDERLY_GATE_MODE=enforce 로 활성(대표님 D2 결정). rollback=off."""
-    v = os.environ.get("CRYPTO_BREAKDOWN_ORDERLY_GATE_MODE", "off").strip().lower()
+    기본 시스템은 enforce(대표님 D2 결정). rollback=off."""
+    v = os.environ.get("CRYPTO_BREAKDOWN_ORDERLY_GATE_MODE", "enforce").strip().lower()
     return v if v in ("off", "enforce") else "off"
 
 

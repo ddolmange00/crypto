@@ -21,13 +21,14 @@ import os
 from typing import Optional, Tuple
 
 from engine.analysis.sr_levels import build_sr_map, select_style_sr
-from engine.execution.scenario_queue import (
-    ZoneScenario,
-    ST_MEAN_REVERSION,
+from engine.scenario.policy import scenario_min_sl_pct
+from engine.scenario.types import (
     ST_BREAKOUT_RETEST_LONG,
+    ST_MEAN_REVERSION,
+    ST_SUPPORT_BREAKDOWN_SHORT,
     ST_SWEEP_RECLAIM_LONG,
     ST_SWEEP_RECLAIM_SHORT,
-    ST_SUPPORT_BREAKDOWN_SHORT,
+    ZoneScenario,
 )
 
 # step4: tight-SL retest 기하로 가는 known scenario_type 화이트리스트(임의 문자열→MR 폴백, Codex S3 방어).
@@ -51,12 +52,7 @@ def _min_sl_pct() -> float:
     구조 SL 이 노이즈보다 tight 하면 즉시손절 위험 → 최소거리 미달 zone 정리. 임계는 stop_floor 의
     노이즈 플로어(CRYPTO_STOP_FLOOR_PCT, 이미 캘리브레이션됨)를 재사용한다(직관 신규임계 금지, 0-A).
     범위밖/파싱불가 → 0.0035(=stop_floor._floor_pct 와 동일 default)."""
-    raw = os.getenv("CRYPTO_STOP_FLOOR_PCT", "0.0035")
-    try:
-        v = float(raw)
-        return v if 0.0 < v < 0.1 else 0.0035
-    except (TypeError, ValueError):
-        return 0.0035
+    return scenario_min_sl_pct()
 
 
 def build_zone_scenario(
@@ -449,26 +445,4 @@ def refresh_fire_coords(rec: dict, mark: float, snapshot) -> Tuple[Optional[dict
         return None, None
 
 
-def maybe_enqueue_scenario(snapshot, side: str, engine: str, *,
-                           decision_id: str = "", trade_style: str = "scalp",
-                           carry: Optional[dict] = None):
-    """scan-pass entry hook (B5 단일 알고리즘): zone 시나리오 좌표 build+enqueue — 진입의 유일 큐잉 경로.
-
-    is_scenario_entry_enabled() 항상 True(방식 토글 폐기) → scn 산출되면 enqueue. fail-soft — 스캔 경로 무영향.
-    carry(Phase 1.5 S2): ThesisBuilder 그룹 A 운반값(conviction/n_bases/analysis_score/regime_verdict/
-    elig/btc_thesis_aligned) — rec 에 실어 fire 까지 보존(fire-시점 thesis veto 가 소비).
-    """
-    try:
-        from engine.execution.scenario_queue import is_scenario_entry_enabled, enqueue_scenario
-        if not is_scenario_entry_enabled():
-            return None
-        scn = build_zone_scenario(snapshot, side, engine, decision_id=decision_id,
-                                  trade_style=trade_style, carry=carry)
-        if scn is not None:
-            return enqueue_scenario(scn)
-    except Exception:  # noqa: BLE001 — scenario observe 실패는 스캔/매매 무영향
-        return None
-    return None
-
-
-__all__ = ["build_zone_scenario", "refresh_fire_coords", "maybe_enqueue_scenario"]
+__all__ = ["build_zone_scenario", "refresh_fire_coords"]

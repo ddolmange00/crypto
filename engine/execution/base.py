@@ -57,9 +57,11 @@ def scenario_coord_observe_enabled() -> bool:
     구조(다음 반대 zone)에서 청산좌표를 산출하나 현재 진입에 *전달*되지 않는다. ON 이면 executor 가
     build_zone_scenario 로 구조좌표를 산출해 Position 에 동반 기록(persist) — **실 SL/TP/주문/사이징은
     불변**(순수 관측: 회고 cohort 가 "구조 SL/TP 였다면" 을 채점). P6 enforce(ATR고정→구조 청산)의
-    선결 측정. default OFF → build_zone_scenario 미호출(byte-identical). =1/true/yes/on 시에만 산출·기록.
+    선결 측정. default ON(행동 무관 record-only)이며, =0/false/no/off 시에만 산출·기록을 끈다.
     """
-    return os.getenv("CRYPTO_SCENARIO_COORD_OBSERVE", "").strip().lower() in ("1", "true", "yes", "on")
+    return os.getenv("CRYPTO_SCENARIO_COORD_OBSERVE", "1").strip().lower() not in (
+        "0", "false", "no", "off", ""
+    )
 
 
 def sl_mutation_lock_enabled() -> bool:
@@ -126,7 +128,7 @@ class OrderRequest:
     # 복원돼 TP1 블록 skip → BE 영구 미적용(Codex S1-A).
     be_stop_loss: Optional[float] = None
     # Overhaul P3 (2026-06-12): zone 시나리오 구조좌표 운반(observe-only, default 미설정).
-    # executor 가 scenario_coord_observe_enabled() ON 일 때만 build_zone_scenario 로 채워 broker 가
+    # executor 가 scenario_coord_observe_enabled() 일 때 build_zone_scenario 로 채워 broker 가
     # Position 으로 복사·persist. **어떤 SL/TP/주문/리스크 경로도 이 필드를 읽지 않는다**(순수 기록).
     structural_exit_target: Optional[float] = None    # = ZoneScenario.tp (다음 반대 zone = 구조 익절)
     structural_invalidation: Optional[float] = None   # = ZoneScenario.structural_sl (구조 SL, 반대 zone 너머)

@@ -35,6 +35,11 @@ from engine.execution.entry_reprice import (  # IMP-372
     evaluate_entry_reprice,
     is_enabled as entry_reprice_enabled,
 )
+from engine.execution.entry_pipeline import (
+    InitialEntryGateResult as _InitialEntryGateResult,
+    InitialEntryGateState as _InitialEntryGateState,
+    run_entry_gate_stages,
+)
 from engine.execution.maker_entry import maker_entry_enabled  # IMP-223B Slice2
 from engine.risk.duplicate_position_guard import (
     is_duplicate_entry,
@@ -45,7 +50,7 @@ from engine.risk.leverage_policy import resolve_leverage
 from engine.risk.risk_engine import RiskContext, RiskDecision, RiskEngine
 from engine.policy.tier_policy_resolver import TierPolicy, resolve_tier_policy
 from engine.signal.grade import classify_grade
-from engine.signal.seq_quality import (
+from engine.risk.seq_quality import (
     QUEUE_PULLBACK,
     SKIP,
     compute_signal_health,
@@ -236,6 +241,108 @@ class Executor:
                 pnl_r_history=pnl_r_history,
             )
 
+    def execute_entry_plan(
+        self,
+        plan,
+        context: RiskContext,
+        *,
+        bias=None,
+        session=None,
+        snapshot: Optional[object] = None,
+        fire_ts: Optional[object] = None,
+        pnl_r_history: Optional[list] = None,
+    ) -> ExecutionReport:
+        signal = getattr(plan, "signal", None)
+        if signal is None:
+            return ExecutionReport(
+                status="blocked",
+                symbol=str(getattr(plan, "symbol", "") or ""),
+                reason="entry_plan_missing_signal",
+            )
+        return self.execute_signal(
+            signal,
+            context,
+            bias=bias,
+            session=session,
+            snapshot=snapshot,
+            fire_ts=fire_ts,
+            pnl_r_history=pnl_r_history,
+        )
+
+    def _build_initial_entry_gate_stages(self, signal, snapshot, tier_policy):
+        """Build the existing pre-grade entry gate stages in execution order."""
+        def _regime_engine_stage(_state: _InitialEntryGateState):
+            return self._apply_regime_engine_gate(signal, snapshot)
+
+        def _regime_side_stage(state: _InitialEntryGateState):
+            block, gate_score = self._apply_regime_side_gate(signal, snapshot, tier_policy)
+            state.gate_score = gate_score
+            return block
+
+        def _reversal_stage(_state: _InitialEntryGateState):
+            return self._apply_reversal_gate(signal, snapshot, tier_policy)
+
+        def _sr_stage(_state: _InitialEntryGateState):
+            return self._apply_sr_gate(signal, snapshot, tier_policy)
+
+        def _setup_quality_stage(state: _InitialEntryGateState):
+            block, gate_score, q_cutoff = self._apply_setup_quality_gate(
+                signal, snapshot, tier_policy, state.gate_score,
+            )
+            state.gate_score = gate_score
+            state.q_cutoff = q_cutoff
+            return block
+
+        return (
+            _regime_engine_stage,
+            _regime_side_stage,
+            _reversal_stage,
+            _sr_stage,
+            _setup_quality_stage,
+        )
+
+    def _run_initial_entry_gates(
+        self,
+        signal,
+        snapshot,
+        tier_policy,
+        *,
+        grade_style: str = "scalp",
+        grade_regime: str = "neutral",
+    ) -> _InitialEntryGateResult:
+        """Run the extracted pre-grade entry gates and classify the initial grade."""
+        state = _InitialEntryGateState()
+
+        block = run_entry_gate_stages(
+            state,
+            stages=self._build_initial_entry_gate_stages(signal, snapshot, tier_policy),
+        )
+        missing_result_state = state.gate_score is None or state.q_cutoff is None
+        if state.gate_score is None:
+            state.gate_score = 0.0
+        if state.q_cutoff is None:
+            state.q_cutoff = 0
+        if block is None and missing_result_state:
+            block = ExecutionReport(
+                status="blocked",
+                symbol=signal.symbol,
+                reason="initial_entry_gates_incomplete",
+            )
+        if block is None:
+            state.grade_decision = classify_grade(
+                int(round(state.gate_score)),
+                symbol=getattr(signal, "symbol", None),
+                style=grade_style,
+                regime=grade_regime,
+                entry_score_min=int(round(state.q_cutoff)),
+            )
+        return _InitialEntryGateResult(
+            block=block,
+            gate_score=state.gate_score,
+            q_cutoff=state.q_cutoff,
+            grade_decision=state.grade_decision,
+        )
+
     def _execute_signal_locked(
         self,
         signal: TradeSignal,
@@ -319,42 +426,23 @@ class Executor:
         except Exception:  # noqa: BLE001 — 게이트 실패 시 진입 막지 않음(fail-open)
             pass
 
-        # R2-B (2026-06-13): AB-0031 regime-engine 메타게이트 → _apply_regime_engine_gate 추출(fail-open).
-        _re_block = self._apply_regime_engine_gate(signal, snapshot)
-        if _re_block is not None:
-            return _re_block
-
-        # R2-B (2026-06-13): regime 방향대칭 게이트 → _apply_regime_side_gate 추출(side-output
-        # gate_score + early-return + raise(fail-CLOSED) 보존). block 시 호출부 return.
-        _rs_block, _gate_score = self._apply_regime_side_gate(signal, snapshot, tier_policy)
-        if _rs_block is not None:
-            return _rs_block
-
-        # R2-B (2026-06-13): G-REVERSAL 진입게이트 → _apply_reversal_gate 추출(extract-method, fail-OPEN).
-        _rev_block = self._apply_reversal_gate(signal, snapshot, tier_policy)
-        if _rev_block is not None:
-            return _rev_block
-
-        # R2-B (2026-06-13): S/R 진입게이트 → _apply_sr_gate 추출(extract-method, 행동보존, fail-OPEN).
-        _sr_block = self._apply_sr_gate(signal, snapshot, tier_policy)
-        if _sr_block is not None:
-            return _sr_block
-
-        # R2-B (2026-06-13): setup_quality 게이트 → _apply_setup_quality_gate 추출(3-출력
-        # block·gate_score[in/out]·q_cutoff + raise(fail-CLOSED) 보존). block 시 호출부 return.
-        _sq_block, _gate_score, _q_cutoff = self._apply_setup_quality_gate(
-            signal, snapshot, tier_policy, _gate_score,
+        initial_gates = self._run_initial_entry_gates(
+            signal,
+            snapshot,
+            tier_policy,
+            grade_style=_grade_style,
+            grade_regime=_grade_regime,
         )
-        if _sq_block is not None:
-            return _sq_block
-
-        grade_decision = classify_grade(
-            int(round(_gate_score)),
-            symbol=getattr(signal, "symbol", None),
-            style=_grade_style,
-            regime=_grade_regime,
-            entry_score_min=int(round(_q_cutoff)),
-        )
+        if initial_gates.block is not None:
+            return initial_gates.block
+        _gate_score = initial_gates.gate_score
+        grade_decision = initial_gates.grade_decision
+        if grade_decision is None:
+            return ExecutionReport(
+                status="blocked",
+                symbol=signal.symbol,
+                reason="initial_entry_grade_missing",
+            )
         if not grade_decision.allow_entry:
             if self._journal is not None:
                 try:
@@ -835,8 +923,8 @@ class Executor:
         )
         # Overhaul P3 (2026-06-12, observe-only): zone 시나리오 구조좌표를 진입 request 에 동반 기록.
         # **유일 populate 사이트** — risk gate(아래) 前·broker submit 前이라 Position 까지 persist 되되
-        # 어떤 SL/TP/주문/리스크 경로도 이 필드를 읽지 않는다(순수 기록). default OFF → build 미호출
-        # (byte-identical). build_zone_scenario None(zone 부재/무효)·예외 시 기존 좌표 default 유지
+        # 어떤 SL/TP/주문/리스크 경로도 이 필드를 읽지 않는다(순수 기록). default ON(record-only).
+        # build_zone_scenario None(zone 부재/무효)·예외 시 기존 좌표 default 유지
         # (fail-soft — 관측 산출이 진입을 절대 막지 않음). 좌표=B2 band 경계(ATR 아님, 주인님 비전).
         if scenario_coord_observe_enabled():
             try:
@@ -1384,7 +1472,7 @@ class Executor:
         fail-open. block 시 ExecutionReport, 통과 None. 원 인라인 byte-identical.
         """
         try:
-            from engine.signal.regime_engine_gate import evaluate_regime_fit as _rfit
+            from engine.risk.regime_engine_gate import evaluate_regime_fit as _rfit
             _fit = _rfit(snapshot, getattr(signal, "engine_name", ""))
             if _fit.suppress:
                 logger.info(

@@ -33,6 +33,13 @@ def _make_position(side: PositionSide, entry: float, sl: float | None = None) ->
     )
 
 
+@pytest.fixture(autouse=True)
+def _static_chandelier_baseline(monkeypatch):
+    """Most tests here verify the static Chandelier formula; dynamic mult is explicit."""
+    monkeypatch.setenv("CRYPTO_TRAIL_DYNAMIC_MULT_ENABLED", "0")
+    monkeypatch.setenv("CRYPTO_EXIT_PROFILE_ENABLED", "0")
+
+
 # ── compute_chandelier_sl ─────────────────────────────────────────────────────
 
 def test_compute_chandelier_sl_long():

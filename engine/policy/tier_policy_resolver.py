@@ -12,9 +12,9 @@ import os
 from dataclasses import dataclass
 from typing import Optional
 
-from engine.signal.threshold_resolver import resolve as resolve_thresholds
-from engine.signal.threshold_resolver import normalize_regime, normalize_style
-from engine.signal.tier_classifier import (
+from engine.grade.threshold_resolver import normalize_regime, normalize_style
+from engine.grade.threshold_resolver import resolve as resolve_thresholds
+from engine.market_context.tier import (
     TIER_BTC,
     TIER_MAJOR_ALT,
     TIER_SMALL_ALT,

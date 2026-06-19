@@ -162,7 +162,7 @@ def test_btc_fast_sl_tightens_before_sl_check(tmp_path, monkeypatch):
 # ── TP1 집행 (스타일별 부분 청산) ─────────────────────────────────────────────
 
 def test_tp1_scalp_50pct(tmp_path):
-    """SCALP 롱 TP1 도달 → 50% 청산, tp1_hit=True, stop_loss=entry_price."""
+    """SCALP 롱 TP1 도달 → 50% 청산, tp1_hit=True, SL은 fee-aware secured BE."""
     settings = _make_settings(tmp_path)
     broker = PaperBroker(settings)
     _open_long(broker, "BTCUSDT", qty=0.10, price=65000.0,
@@ -178,7 +178,8 @@ def test_tp1_scalp_50pct(tmp_path):
     remaining = broker.positions["BTCUSDT"]
     assert abs(remaining.quantity - 0.05) < 0.001, "50% 청산 → 남은 수량 ≈ 0.05"
     assert remaining.tp1_hit is True
-    assert abs(remaining.stop_loss - remaining.entry_price) < 1.0, "SL이 entry로 이동"
+    expected_offset = (remaining.entry_price - remaining.initial_stop_loss) * 0.2
+    assert remaining.stop_loss == pytest.approx(remaining.entry_price + expected_offset)
     assert any("TP1 집행" in a for a in actions)
 
 
@@ -436,8 +437,9 @@ def test_tp2_without_tp1_skip(tmp_path):
 
 # ── SCALP→SWING 승격 ──────────────────────────────────────────────────────────
 
-def test_promotion_triggers(tmp_path):
-    """SCALP 포지션 +1.5% 수익 → trade_style이 'swing'으로 변경."""
+def test_promotion_triggers(tmp_path, monkeypatch):
+    """legacy profit-only 승격: trend gate explicit OFF 시 trade_style이 'swing'으로 변경."""
+    monkeypatch.setenv("CRYPTO_PROMOTION_REQUIRE_TREND_FLIP", "0")
     settings = _make_settings(tmp_path)
     broker = PaperBroker(settings)
     entry = 65000.0

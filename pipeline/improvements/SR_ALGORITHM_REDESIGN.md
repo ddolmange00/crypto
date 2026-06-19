@@ -65,13 +65,42 @@
 - **P1 — 선택적化(P0b 가 근본 해결)**: select_style_sr 의 SUP==RES 는 build_tf_levels 이중계상이 뿌리였고 P0b 가 제거.
   P0b 후 select_style_sr 의 max(hi)/min(lo)는 정상 + 진입 enter1=target.hi 에 *적합*(directional 의 center 기준보다
   진입 경계에 맞음). → select_style_sr 제거 불요(유지가 옳음). 표시=directional / 진입=style 로 역할분리 확정.
-- **P2.5 ⏳(codex_required, S2 follow-up)** refresh_fire_coords(zone_scenario.py:231/263) 가 fire-시점 entry-side
-  straddle 을 nearest_support 로 가정 → center-routing 시 가격이 support band 하반부면 straddle 이 resistance 로
-  라우팅돼 nearest_support=None → "no_support" false skip(fail-safe revert·미체결, 빈도 손실). B3a 로직과 center-routing
-  정합 재검토 필요(블로아웃 아님=S2).
-- **P3 ⏳** HTF(1d/1w) 병합 OFF + top-N prominence 직접노출.
-- **P4 ⏳** wick_rejection_count(touch_count 교체)·cross_tf_confluence raw emit(가중치 미적용).
-- **P6 ⏳** forward-validation 스크립트 → 파라미터(W/TOL_PCT/DIST_CAP/N) cohort 도출(in-sample 금지).
+- **P2.5 ✅(2026-06-15, 95139cb)** refresh_fire_coords free-fall 게이트를 selector(list 멤버십)→전 zone pool
+  lo/hi 로 center-routing-agnostic 재정의(long=NOT any(z.lo<=m) / short=NOT any(z.hi>=m)). center-routing 시
+  가격이 지지밴드 하반부면 false "no_support" skip 나던 것 해소. tp_room 은 all_zones 필터(lo>m⟺저항·hi<m⟺지지
+  동치). 회귀핀+1, 회귀 5100. Codex S0/S1=0(thread 019ec763, S2 1=far-below 구조 통과=free-fall 정의 부합·blow-out X).
+
+**═══ 구조 결함 전부 해소(2026-06-15) — 핵심 경로 완료 ═══**
+P0/P2/P0b/P2.5 로 대표님 지적(겹침·비상식·차트괴리) + 패널 발견(진입 SUP==RES 퇴화·fire false skip) 전부 교정.
+부수효과: **touch_count 포화 95%→median 8%** 자동 해소(P0 small band). 라이브: 밴드폭 0.2~1.7%·역전 0·차트
+라운드넘버 정합·진입 SUP==RES 0/12. 전 단계 Codex xhigh S0/S1=0 + 회귀 5100.
+
+**═══ 표시(display) 결함 — nearest 미세스윙 뭉침 (2026-06-15 대표님 재지적, 패널 wkfkd6dvt) ═══**
+대표님: "1h/4h 가 현재가에 너무 뭉쳐 보인다, lookback 너무 짧은 거 아니냐." 실측+패널 진단:
+- **lookback 짧은 건 사실**(1h 100봉=4일·4h=17일·1d 60봉=2개월, market_data.py:332-335)이나 **늘려도 표시
+  nearest 거의 불변**(BTC 1d nearest 60/180/365봉 전부 +0.57%). nearest=argmin|center−mark|=최근 가격대.
+- **진짜 원인 = 표시가 select_directional_sr 의 nearest(종종 prominence 0~25%ile 가장 약한 minor swing)만
+  그림** → 전 TF 현재가 ±1% 뭉침. 같은 풀에 강한 구조(BTC 4h −3.91%/12.89ATR) 숨음. prominence_atr 산출되나 소비자 0.
+- **✅ 표시 fix 커밋(crypto a967e92, V3 4d842ba, 2026-06-15)**: select_significant_sr 신설(reach=8×ATR_TF 내
+  prominence 상위, select_directional_sr 무변경) → sr_{15m,1h,4h}_sig_{sup,res} additive export → V3 가 1h/4h 를
+  sig(구조) 우선 렌더(15m=nearest 즉시zone, 진입좌표 별도=거울). **진입(zone_scenario) 무변경=display-only(codex 불요).**
+  라이브: BTC 4h지지 nearest −0.88%(prom0)→구조 −4.00%(prom14); DOGE 4h저항 +0.80%→+7.05%. 회귀핀+2·5102.
+- **⚠️ Phase2(별도·codex-ADJACENT): lookback 확대** — 봉수는 EMA50·시그널 엔진도 먹음(패널 경고) → display-only
+  아님. 권장 봉수 15m150/1h300/4h300/1d250/1w150(prominence 분위 n≳25-30). EMA50/엔진 회귀 + codex 후 별도.
+
+- **P3 (refinement, 비시급)** HTF(1d/1w) 병합 OFF + top-N prominence. ⚠️ P0 %-merge-tol 이 이미 HTF megaband 차단
+  (1w 밴드 0.27~0.69%price) → 더는 *결함*이 아닌 *정밀화*. P6 forward 후 판단. (sig 표시가 일부 흡수.)
+- **P4 (refinement, 비시급)** wick_rejection_count·cross_tf_confluence raw emit. ⚠️ touch_count 포화가 P0 로 해소
+  (median 8%=변별 복원) → 시급성 소멸. 강도 가중은 어차피 P6 cohort 후.
+- **P6 ✅ 검증 스크립트(04d2875, 2026-06-15)** scripts/analyze_sr_quality.py — sig vs nearest react_rate
+  (lookahead 차단, 공개 klines). **결과(BTC/ETH/SOL×1h/4h ~177샘플): 지지 측 sig>nearest 명확**(BTC 4h
+  0.59→0.82·BTC/ETH 1h 0.53/0.55→0.72, rand 대비 +lift) = 구조레벨 표시 정당. **저항 혼재·SOL 4h 반례**
+  → 파라미터(reach/top_n/측·심볼별) forward 튜닝 필요(enforce-prep). 보편 슬램덩크 아님(정직).
+- **Phase2 lookback 분석(2026-06-15)**: EMA20/50 추세라벨이 100/200/300/500봉서 18개 중 0개 변동
+  = lookback 이 추세 시그널 안 바꿈. 단 봉수는 volume-profile/fib 전역 소비자도 먹고, sig 표시는 이미
+  현 100봉으로 작동(검증) → Phase2 **한계효용 작음+전역회귀 필요 → 보류**(원하면 EMA50/엔진 회귀+codex 후).
+- **W/TOL_PCT/DIST_CAP/reach 파라미터 확정** = 위 P6 + forward cohort 후(현재 잠정값, width-cap 등 구조가드는 잠정이어도 안전).
+- **봇 재시작(대표님 결정)** = B1~B5 + P0/P2/P0b/P2.5 활성. 대시보드 S/R 즉시 차트 정합. 진입 좌표도 정상화.
 
 ## 5. 대표님 결정 갈림길
 

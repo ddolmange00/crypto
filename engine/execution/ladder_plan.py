@@ -13,7 +13,7 @@ open-order reconcile 가 없어 leg2 GTC LIMIT 을 제출하고 "나중 체결"�
 leg2 가격(IMP-324): `leg2_placement.select_leg2_placement` 위임 — **구조 지지선**(피보 골든포켓/
 스윙 저고점) 우선, 구조 후보 없으면 single-leg(고정 fraction 은 env 명시 시만 fallback).
 구 방식(entry∓risk×0.33 blind fraction)은 폐기.
-flag `CRYPTO_LADDER_ENTRY_ENABLED`(default OFF — 라이브 미배선, plan 생성도 OFF시 미적용).
+flag `CRYPTO_LADDER_ENTRY_ENABLED`(default ON — explicit OFF is rollback/diagnostic).
 """
 from __future__ import annotations
 
@@ -30,8 +30,7 @@ DEFAULT_LADDER_ENGINES = frozenset(
 
 
 def is_ladder_enabled() -> bool:
-    # default OFF — 라이브 lifecycle(MVP③-C) 완성 전까지 plan 생성 자체를 끔.
-    return os.getenv("CRYPTO_LADDER_ENTRY_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on")
+    return os.getenv("CRYPTO_LADDER_ENTRY_ENABLED", "1").strip().lower() in ("1", "true", "yes", "on")
 
 
 def is_ladder_execute_enabled() -> bool:

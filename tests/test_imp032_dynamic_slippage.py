@@ -28,8 +28,8 @@ def _clean(monkeypatch):
 
 # ── enable toggle ────────────────────────────────────────────────────
 
-def test_default_disabled(monkeypatch):
-    assert is_enabled() is False
+def test_default_enabled(monkeypatch):
+    assert is_enabled() is True
 
 
 @pytest.mark.parametrize("v", ["1", "true", "on", "yes"])
@@ -90,8 +90,8 @@ def test_session_env_override(monkeypatch):
 
 # ── compute_slippage_bps ─────────────────────────────────────────────
 
-def test_disabled_returns_base_unchanged():
-    # No env set → disabled → base passthrough.
+def test_disabled_returns_base_unchanged(monkeypatch):
+    monkeypatch.setenv("CRYPTO_DYNAMIC_SLIPPAGE_ENABLED", "0")
     assert compute_slippage_bps(1.0, "BTCUSDT") == 1.0
     assert compute_slippage_bps(2.5, "DOGEUSDT") == 2.5
 

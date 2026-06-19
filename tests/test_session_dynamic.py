@@ -34,14 +34,16 @@ def _enable(monkeypatch, enforce=False):
 
 
 # ── A. 롤백 정체성 (flag OFF → static byte-identical) ──────────────────
-def test_rollback_identity_asia_ignores_dynamic_params():
+def test_rollback_identity_asia_ignores_dynamic_params(monkeypatch):
     # 극단 동적 입력이어도 flag OFF 면 정적 결과.
+    monkeypatch.setenv("CRYPTO_SESSION_DYNAMIC_ENABLED", "0")
     c = S.get_session_context(_ASIA, btc_rvol_ratio=5.0, regime="ON")
     assert c.session == "asia" and c.entry_permission == "CAUTIOUS" and c.liquidity_score == 40
     assert c.dynamic_applied is False and c.base_permission is None and c.btc_rvol_ratio is None
 
 
-def test_rollback_identity_us_regular():
+def test_rollback_identity_us_regular(monkeypatch):
+    monkeypatch.setenv("CRYPTO_SESSION_DYNAMIC_ENABLED", "0")
     c = S.get_session_context(_US, btc_rvol_ratio=0.1, regime="OFF")
     assert c.entry_permission == "ALLOWED" and c.liquidity_score == 90
     assert c.dynamic_applied is False

@@ -13,13 +13,18 @@ from engine.execution.grade_sizing import (
 from engine.signal.grade import GRADE_A, GRADE_A_PLUS, GRADE_B, GRADE_C
 
 
-def test_default_disabled(monkeypatch):
+def test_default_enabled(monkeypatch):
     monkeypatch.delenv("CRYPTO_GRADE_SIZING_ENABLED", raising=False)
+    assert is_enabled() is True
+    assert get_multiplier(GRADE_A_PLUS) == DEFAULT_A_PLUS
+    assert get_multiplier(GRADE_A) == DEFAULT_A
+    assert get_multiplier(GRADE_B) == DEFAULT_B
+
+
+def test_explicit_disabled_returns_one(monkeypatch):
+    monkeypatch.setenv("CRYPTO_GRADE_SIZING_ENABLED", "0")
     assert is_enabled() is False
-    # Disabled → all multipliers fall back to 1.0.
     assert get_multiplier(GRADE_A_PLUS) == 1.0
-    assert get_multiplier(GRADE_A) == 1.0
-    assert get_multiplier(GRADE_B) == 1.0
 
 
 def test_enabled_default_schedule(monkeypatch):

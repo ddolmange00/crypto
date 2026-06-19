@@ -104,7 +104,7 @@ class LiquidationRecoverSignalEngine:
         _long_geom = (liq > 0 and sweep.low < prior_range_low and recovery.close > sweep.high)
         _long_shadow = False
         if _long_geom and analysis.block_long:
-            from engine.signal.direction_block import has_safety_block
+            from engine.risk.direction_block import has_safety_block
             from engine.review.reversal_bypass_shadow import reversal_bypass_shadow_enabled
             _long_shadow = reversal_bypass_shadow_enabled() and not has_safety_block(analysis)
         if _long_geom and (not analysis.block_long or _long_shadow):

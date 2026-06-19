@@ -1,0 +1,693 @@
+import logging
+import types
+
+from engine.scenario.pipeline import (
+    ScenarioFireContext,
+    ScenarioFireOrderResult,
+    ScenarioFirePrecheckResult,
+    build_scenario_fire_callback,
+    build_scenario_fire_callback_if_enabled,
+    build_scenario_watcher_maps,
+    evaluate_scenario_fire_prechecks,
+    execute_scenario_fire_order,
+    handle_scenario_fire_post_fill,
+    build_news_entry_gate,
+    run_scenario_runtime_pass,
+    run_scenario_watcher_pass,
+)
+
+
+def test_news_entry_gate_returns_reason_when_blocked():
+    gate = build_news_entry_gate(lambda signal_like, now_ts: (True, "macro_event"), logging.getLogger(__name__))
+
+    assert gate({"symbol": "BTCUSDT"}, 100.0) == "macro_event"
+
+
+def test_news_entry_gate_returns_none_when_allowed():
+    gate = build_news_entry_gate(lambda signal_like, now_ts: (False, ""), logging.getLogger(__name__))
+
+    assert gate({"symbol": "BTCUSDT"}, 100.0) is None
+
+
+def test_news_entry_gate_fail_closed_on_evaluator_error():
+    def _boom(signal_like, now_ts):
+        raise RuntimeError("news feed down")
+
+    gate = build_news_entry_gate(_boom, logging.getLogger(__name__))
+
+    assert gate({"symbol": "BTCUSDT"}, 100.0) == "news_gate_error"
+
+
+def test_scenario_fire_context_resolves_snapshots():
+    btc = types.SimpleNamespace(symbol="BTCUSDT")
+    eth = types.SimpleNamespace(symbol="ETHUSDT")
+    ctx = ScenarioFireContext(snapshots={"BTCUSDT": btc, "ETHUSDT": eth})
+
+    assert ctx.snapshot_for("ETHUSDT") is eth
+    assert ctx.btc_snapshot() is btc
+    assert ctx.snapshot_for("SOLUSDT") is None
+
+
+def test_build_scenario_watcher_maps_extracts_marks_and_snapshots():
+    btc = types.SimpleNamespace(symbol="BTCUSDT", mark_price=100.0)
+    missing_mark = types.SimpleNamespace(symbol="ETHUSDT", mark_price=None)
+    zero_mark = types.SimpleNamespace(symbol="SOLUSDT", mark_price=0.0)
+
+    marks, snaps = build_scenario_watcher_maps([btc, missing_mark, zero_mark, object()])
+
+    assert marks == {"BTCUSDT": 100.0}
+    assert snaps == {"BTCUSDT": btc, "ETHUSDT": missing_mark, "SOLUSDT": zero_mark}
+
+
+def test_run_scenario_watcher_pass_wires_eval_and_logs_summary():
+    calls = {}
+    logger_calls = []
+    fire_fn = object()
+    gate_fn = object()
+    btc = types.SimpleNamespace(symbol="BTCUSDT", mark_price=100.0)
+
+    def _evaluate(mark_fn, *, fire_fn=None, snapshot_fn=None, entry_gate_fn=None):
+        calls["mark"] = mark_fn("BTCUSDT")
+        calls["missing_mark"] = mark_fn("ETHUSDT")
+        calls["snapshot"] = snapshot_fn("BTCUSDT")
+        calls["missing_snapshot"] = snapshot_fn("ETHUSDT")
+        calls["fire_fn"] = fire_fn
+        calls["entry_gate_fn"] = entry_gate_fn
+        return [{"to": "ENTER_1"}, {"to": "MANAGE"}, {"to": "ABORT"}]
+
+    logger = types.SimpleNamespace(info=lambda msg, *args: logger_calls.append((msg, args)))
+
+    count = run_scenario_watcher_pass(
+        {"BTCUSDT": 100.0},
+        {"BTCUSDT": btc},
+        fire_fn=fire_fn,
+        entry_gate_fn=gate_fn,
+        logger=logger,
+        evaluate_pass_fn=_evaluate,
+    )
+
+    assert count == 3
+    assert calls == {
+        "mark": 100.0,
+        "missing_mark": None,
+        "snapshot": btc,
+        "missing_snapshot": None,
+        "fire_fn": fire_fn,
+        "entry_gate_fn": gate_fn,
+    }
+    assert logger_calls[0][1] == (3, 1, 1, 1)
+
+
+def test_run_scenario_runtime_pass_builds_context_hooks_and_runs_watcher():
+    calls = {}
+    btc = types.SimpleNamespace(symbol="BTCUSDT", mark_price=100.0)
+    settings = types.SimpleNamespace(mode="binance_virtual")
+    logger = types.SimpleNamespace(info=lambda *args: None)
+    risk_context_cls = object()
+
+    def _build_fire(ctx, risk_cls, log):
+        calls["fire_ctx"] = ctx
+        calls["risk_cls"] = risk_cls
+        calls["fire_logger"] = log
+        return "fire-callback"
+
+    def _build_gate(evaluator, log, *, now_fn=None):
+        calls["evaluator"] = evaluator
+        calls["gate_logger"] = log
+        calls["now_fn"] = now_fn
+        return "entry-gate"
+
+    def _run(marks, snaps, *, fire_fn=None, entry_gate_fn=None, logger=None):
+        calls["marks"] = marks
+        calls["snaps"] = snaps
+        calls["fire_fn"] = fire_fn
+        calls["entry_gate_fn"] = entry_gate_fn
+        calls["runner_logger"] = logger
+        return 4
+
+    count = run_scenario_runtime_pass(
+        [btc],
+        settings=settings,
+        bias="bias",
+        session="session",
+        executor="executor",
+        broker="broker",
+        risk_engine="risk",
+        trade_logger="trade_logger",
+        position_store="position_store",
+        notifier="notifier",
+        mark_price_builder="mark_builder",
+        position_state_upsert="upsert",
+        execution_count_increment="increment",
+        risk_context_cls=risk_context_cls,
+        evaluate_news_entry_gate="news-evaluator",
+        logger=logger,
+        now_fn="now-fn",
+        build_fire_callback_fn=_build_fire,
+        build_entry_gate_fn=_build_gate,
+        run_watcher_fn=_run,
+    )
+
+    assert count == 4
+    assert calls["marks"] == {"BTCUSDT": 100.0}
+    assert calls["snaps"] == {"BTCUSDT": btc}
+    assert calls["fire_fn"] == "fire-callback"
+    assert calls["entry_gate_fn"] == "entry-gate"
+    assert calls["risk_cls"] is risk_context_cls
+    assert calls["evaluator"] == "news-evaluator"
+    assert calls["now_fn"] == "now-fn"
+    assert calls["fire_ctx"].settings is settings
+    assert calls["fire_ctx"].bias == "bias"
+    assert calls["fire_ctx"].session == "session"
+    assert calls["fire_ctx"].executor == "executor"
+    assert calls["fire_ctx"].position_state_upsert == "upsert"
+
+
+def test_scenario_fire_context_builds_risk_context():
+    class _Broker:
+        cash_balance = 123.0
+        positions = {"BTCUSDT": object()}
+
+    class _Risk:
+        def get_risk_context_update(self):
+            return {"daily_pnl": -1.5, "consecutive_losses": 2}
+
+    class _RiskContext:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+    def _marks(broker, base_marks):
+        assert broker is _Broker
+        return {"BTCUSDT": 100.0, **base_marks}
+
+    ctx = ScenarioFireContext(
+        broker=_Broker,
+        risk_engine=_Risk(),
+        mark_price_builder=_marks,
+    )
+
+    risk_ctx = ctx.build_risk_context(_RiskContext, "ETHUSDT", 2040.0)
+
+    assert risk_ctx.kwargs == {
+        "equity": 123.0,
+        "open_positions": {"BTCUSDT": _Broker.positions["BTCUSDT"]},
+        "mark_prices": {"BTCUSDT": 100.0, "ETHUSDT": 2040.0},
+        "daily_pnl": -1.5,
+        "consecutive_losses": 2,
+    }
+
+
+def test_scenario_fire_context_kelly_history_fail_soft():
+    class _TradeLogger:
+        def get_pnl_r_history_by_signal(self, engine_name, limit=200):
+            assert engine_name == "ZoneScenario"
+            assert limit == 200
+            return [0.5, -0.2]
+
+    ok_ctx = ScenarioFireContext(trade_logger=_TradeLogger())
+    assert ok_ctx.kelly_history_for("ZoneScenario") == [0.5, -0.2]
+
+    class _BrokenTradeLogger:
+        def get_pnl_r_history_by_signal(self, engine_name, limit=200):
+            raise RuntimeError("ledger busy")
+
+    broken_ctx = ScenarioFireContext(trade_logger=_BrokenTradeLogger())
+    assert broken_ctx.kelly_history_for("ZoneScenario", logger=logging.getLogger(__name__)) is None
+
+
+def test_scenario_fire_context_post_fill_helpers():
+    calls = []
+
+    class _Notifier:
+        def send_entry_alert(self, signal, report, *, mode="", position=None):
+            calls.append(("alert", signal.symbol, mode, position))
+
+    broker = types.SimpleNamespace(positions={"ETHUSDT": "position"})
+    signal = types.SimpleNamespace(symbol="ETHUSDT")
+    report = types.SimpleNamespace(status="filled")
+
+    ctx = ScenarioFireContext(
+        broker=broker,
+        settings=types.SimpleNamespace(mode="binance_virtual"),
+        position_store="store",
+        notifier=_Notifier(),
+        position_state_upsert=lambda **kwargs: calls.append(("upsert", kwargs)),
+    )
+
+    ctx.upsert_position_state(signal)
+    ctx.send_entry_alert(signal, report)
+
+    assert calls[0] == (
+        "upsert",
+        {"position_store": "store", "broker": broker, "signal": signal},
+    )
+    assert calls[1] == ("alert", "ETHUSDT", "binance_virtual", "position")
+
+
+def _sig(symbol="ETHUSDT", side="long"):
+    return types.SimpleNamespace(symbol=symbol, side=side)
+
+
+def test_scenario_fire_precheck_skips_when_snapshot_missing():
+    result = evaluate_scenario_fire_prechecks(
+        ScenarioFireContext(snapshots={}),
+        {"symbol": "ETHUSDT"},
+        "leg1",
+        100.0,
+        _sig(),
+        logging.getLogger(__name__),
+    )
+
+    assert result.status == "skipped"
+    assert result.snapshot is None
+
+
+def test_scenario_fire_precheck_fire_coords_skip_journals():
+    events = []
+    snap = types.SimpleNamespace(symbol="ETHUSDT")
+    result = evaluate_scenario_fire_prechecks(
+        ScenarioFireContext(snapshots={"ETHUSDT": snap}),
+        {"scenario_id": "s1", "decision_id": "d1", "enter1": 99.0, "tp": 110.0},
+        "leg1",
+        100.0,
+        _sig(),
+        logging.getLogger(__name__),
+        refresh_fire_coords_fn=lambda rec, mark, snapshot: (None, "tp_room_blocked"),
+        journal_event_fn=events.append,
+    )
+
+    assert result.status == "skipped"
+    assert result.snapshot is snap
+    assert events[0]["event"] == "fire_coords_skip"
+    assert events[0]["reason"] == "tp_room_blocked"
+
+
+def test_scenario_fire_precheck_thesis_veto_blocks_and_journals():
+    events = []
+    snap = types.SimpleNamespace(symbol="ETHUSDT")
+    thesis = types.SimpleNamespace(
+        is_valid=False,
+        regime_verdict_fire="neutral",
+        sl=95.0,
+        tp=[110.0],
+        rr=2.0,
+    )
+    result = evaluate_scenario_fire_prechecks(
+        ScenarioFireContext(snapshots={"ETHUSDT": snap}),
+        {"scenario_id": "s1", "decision_id": "d1"},
+        "leg1",
+        100.0,
+        _sig(),
+        logging.getLogger(__name__),
+        refresh_fire_coords_fn=lambda rec, mark, snapshot: (None, None),
+        build_thesis_fn=lambda rec, leg, mark, snapshot=None: (thesis, ["bad_rr"]),
+        journal_event_fn=events.append,
+    )
+
+    assert result.status == "blocked"
+    assert events[0]["event"] == "thesis_veto"
+    assert events[0]["disqualifiers"] == ["bad_rr"]
+
+
+def test_scenario_fire_precheck_zone_aux_block_blocks():
+    snap = types.SimpleNamespace(symbol="ETHUSDT")
+    result = evaluate_scenario_fire_prechecks(
+        ScenarioFireContext(snapshots={"ETHUSDT": snap}),
+        {"scenario_id": "s1", "decision_id": "d1"},
+        "leg1",
+        100.0,
+        _sig(),
+        logging.getLogger(__name__),
+        refresh_fire_coords_fn=lambda rec, mark, snapshot: (None, None),
+        build_thesis_fn=lambda rec, leg, mark, snapshot=None: (types.SimpleNamespace(is_valid=True), []),
+        evaluate_zone_aux_gates_fn=lambda sig, snapshot, btc_snapshot: {
+            "block": True,
+            "block_reason": "adx_weak",
+        },
+    )
+
+    assert result.status == "blocked"
+
+
+def test_scenario_fire_precheck_zone_aux_error_fail_closed():
+    def _boom(sig, snapshot, btc_snapshot):
+        raise RuntimeError("aux gate unavailable")
+
+    snap = types.SimpleNamespace(symbol="ETHUSDT")
+    result = evaluate_scenario_fire_prechecks(
+        ScenarioFireContext(snapshots={"ETHUSDT": snap}),
+        {"scenario_id": "s1", "decision_id": "d1"},
+        "leg1",
+        100.0,
+        _sig(),
+        logging.getLogger(__name__),
+        refresh_fire_coords_fn=lambda rec, mark, snapshot: (None, None),
+        build_thesis_fn=lambda rec, leg, mark, snapshot=None: (types.SimpleNamespace(is_valid=True), []),
+        evaluate_zone_aux_gates_fn=_boom,
+    )
+
+    assert result.status == "blocked"
+
+
+def test_execute_scenario_fire_order_skips_without_executor_or_broker():
+    signal = types.SimpleNamespace(symbol="ETHUSDT", engine_name="ZoneScenario")
+    snapshot = types.SimpleNamespace(symbol="ETHUSDT")
+    result = execute_scenario_fire_order(
+        ScenarioFireContext(executor=None, broker=None),
+        signal,
+        snapshot,
+        "leg1",
+        100.0,
+        object,
+        logging.getLogger(__name__),
+    )
+
+    assert result.status == "skipped"
+    assert result.report is None
+
+
+def test_execute_scenario_fire_order_calls_executor_with_risk_context_and_kelly():
+    calls = []
+
+    class _Executor:
+        def execute_signal(self, signal, risk_context, *, bias=None, session=None, snapshot=None, pnl_r_history=None):
+            calls.append((signal, risk_context, bias, session, snapshot, pnl_r_history))
+            return types.SimpleNamespace(status="filled")
+
+    class _Broker:
+        cash_balance = 500.0
+        positions = {}
+
+    class _Risk:
+        def get_risk_context_update(self):
+            return {"daily_pnl": 3.0, "consecutive_losses": 1}
+
+    class _RiskContext:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+    class _TradeLogger:
+        def get_pnl_r_history_by_signal(self, engine_name, limit=200):
+            return [1.0]
+
+    signal = types.SimpleNamespace(symbol="ETHUSDT", side="long", engine_name="ZoneScenario")
+    snapshot = types.SimpleNamespace(symbol="ETHUSDT")
+    ctx = ScenarioFireContext(
+        executor=_Executor(),
+        broker=_Broker(),
+        risk_engine=_Risk(),
+        trade_logger=_TradeLogger(),
+        bias="bias",
+        session="session",
+        mark_price_builder=lambda broker, base: {"ETHUSDT": base["ETHUSDT"]},
+    )
+
+    result = execute_scenario_fire_order(
+        ctx,
+        signal,
+        snapshot,
+        "leg1",
+        100.0,
+        _RiskContext,
+        logging.getLogger(__name__),
+    )
+
+    assert result.status == "filled"
+    assert result.report.status == "filled"
+    called_signal, risk_ctx, bias, session, called_snapshot, pnl_r_history = calls[0]
+    assert called_signal is signal
+    assert risk_ctx.kwargs["equity"] == 500.0
+    assert risk_ctx.kwargs["mark_prices"] == {"ETHUSDT": 100.0}
+    assert bias == "bias"
+    assert session == "session"
+    assert called_snapshot is snapshot
+    assert pnl_r_history == [1.0]
+
+
+def test_handle_scenario_fire_post_fill_runs_bookkeeping_then_alert():
+    calls = []
+
+    class _Notifier:
+        def send_entry_alert(self, signal, report, *, mode="", position=None):
+            calls.append(("alert", signal.symbol, mode, position))
+
+    broker = types.SimpleNamespace(positions={"ETHUSDT": "position"})
+    signal = types.SimpleNamespace(symbol="ETHUSDT", side="long")
+    report = types.SimpleNamespace(status="filled")
+    ctx = ScenarioFireContext(
+        broker=broker,
+        settings=types.SimpleNamespace(mode="binance_virtual"),
+        notifier=_Notifier(),
+        position_store="store",
+        position_state_upsert=lambda **kwargs: calls.append(("upsert", kwargs)),
+        execution_count_increment=lambda: calls.append(("increment",)),
+    )
+
+    handled = handle_scenario_fire_post_fill(
+        ctx,
+        signal,
+        report,
+        logging.getLogger(__name__),
+        check_freq_kill_fn=lambda symbol, action: calls.append(("freq", symbol, action)),
+    )
+
+    assert handled is True
+    assert calls[0] == ("freq", "ETHUSDT", "BUY")
+    assert calls[1] == ("increment",)
+    assert calls[2] == (
+        "upsert",
+        {"position_store": "store", "broker": broker, "signal": signal},
+    )
+    assert calls[3] == ("alert", "ETHUSDT", "binance_virtual", "position")
+
+
+def test_handle_scenario_fire_post_fill_skips_non_filled_report():
+    calls = []
+    signal = types.SimpleNamespace(symbol="ETHUSDT", side="long")
+    report = types.SimpleNamespace(status="blocked")
+    ctx = ScenarioFireContext(execution_count_increment=lambda: calls.append("increment"))
+
+    handled = handle_scenario_fire_post_fill(
+        ctx,
+        signal,
+        report,
+        logging.getLogger(__name__),
+        check_freq_kill_fn=lambda symbol, action: calls.append("freq"),
+    )
+
+    assert handled is False
+    assert calls == []
+
+
+def test_handle_scenario_fire_post_fill_still_alerts_if_bookkeeping_fails():
+    calls = []
+
+    class _Notifier:
+        def send_entry_alert(self, signal, report, *, mode="", position=None):
+            calls.append(("alert", signal.symbol))
+
+    def _boom(symbol, action):
+        raise RuntimeError("freq guard busy")
+
+    signal = types.SimpleNamespace(symbol="ETHUSDT", side="short")
+    report = types.SimpleNamespace(status="partially_filled")
+    ctx = ScenarioFireContext(notifier=_Notifier())
+
+    handled = handle_scenario_fire_post_fill(
+        ctx,
+        signal,
+        report,
+        logging.getLogger(__name__),
+        check_freq_kill_fn=_boom,
+    )
+
+    assert handled is True
+    assert calls == [("alert", "ETHUSDT")]
+
+
+def test_build_scenario_fire_callback_runs_pipeline_in_order():
+    calls = []
+    ctx = ScenarioFireContext()
+    signal = types.SimpleNamespace(symbol="ETHUSDT", side="long")
+    snapshot = types.SimpleNamespace(symbol="ETHUSDT")
+    report = types.SimpleNamespace(status="filled")
+
+    callback = build_scenario_fire_callback(
+        ctx,
+        object,
+        logging.getLogger(__name__),
+        build_scenario_signal_fn=lambda rec, leg, mark: calls.append("build") or signal,
+        precheck_fn=lambda fire_ctx, rec, leg, mark, sig, logger: (
+            calls.append("precheck") or ScenarioFirePrecheckResult("ready", snapshot)
+        ),
+        execute_order_fn=lambda fire_ctx, sig, snap, leg, mark, risk_context_cls, logger: (
+            calls.append("execute") or ScenarioFireOrderResult("filled", report)
+        ),
+        post_fill_fn=lambda fire_ctx, sig, rep, logger: calls.append("postfill"),
+    )
+
+    assert callback({"symbol": "ETHUSDT"}, "leg1", 100.0) == "filled"
+    assert calls == ["build", "precheck", "execute", "postfill"]
+
+
+def test_build_scenario_fire_callback_routes_precheck_block_through_entry_runner():
+    calls = []
+    ctx = ScenarioFireContext()
+    signal = types.SimpleNamespace(symbol="ETHUSDT", side="long")
+
+    def _runner(runner_ctx, *, stages):
+        calls.append(("runner", runner_ctx is ctx, len(list(stages))))
+        for stage in stages:
+            result = stage(runner_ctx)
+            if result is not None:
+                return result
+        return None
+
+    callback = build_scenario_fire_callback(
+        ctx,
+        object,
+        logging.getLogger(__name__),
+        build_scenario_signal_fn=lambda rec, leg, mark: calls.append("build") or signal,
+        precheck_fn=lambda fire_ctx, rec, leg, mark, sig, logger: (
+            calls.append("precheck") or ScenarioFirePrecheckResult("blocked", None)
+        ),
+        execute_order_fn=lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("execute should not run after precheck block")
+        ),
+        entry_stage_runner=_runner,
+    )
+
+    assert callback({"symbol": "ETHUSDT"}, "leg1", 100.0) == "blocked"
+    assert calls == ["build", ("runner", True, 1), "precheck"]
+
+
+def test_build_scenario_fire_callback_preserves_ready_precheck_snapshot_through_entry_runner():
+    calls = []
+    ctx = ScenarioFireContext()
+    signal = types.SimpleNamespace(symbol="ETHUSDT", side="long")
+    snapshot = types.SimpleNamespace(symbol="ETHUSDT")
+    report = types.SimpleNamespace(status="filled")
+
+    def _runner(runner_ctx, *, stages):
+        calls.append(("runner", runner_ctx is ctx))
+        result = None
+        for stage in stages:
+            result = stage(runner_ctx)
+            if result is not None:
+                return result
+        return result
+
+    callback = build_scenario_fire_callback(
+        ctx,
+        object,
+        logging.getLogger(__name__),
+        build_scenario_signal_fn=lambda rec, leg, mark: calls.append("build") or signal,
+        precheck_fn=lambda fire_ctx, rec, leg, mark, sig, logger: (
+            calls.append("precheck") or ScenarioFirePrecheckResult("ready", snapshot)
+        ),
+        execute_order_fn=lambda fire_ctx, sig, snap, leg, mark, risk_context_cls, logger: (
+            calls.append(("execute", snap is snapshot)) or ScenarioFireOrderResult("filled", report)
+        ),
+        post_fill_fn=lambda fire_ctx, sig, rep, logger: calls.append("postfill"),
+        entry_stage_runner=_runner,
+    )
+
+    assert callback({"symbol": "ETHUSDT"}, "leg1", 100.0) == "filled"
+    assert calls == ["build", ("runner", True), "precheck", ("execute", True), "postfill"]
+
+
+def test_execute_scenario_fire_order_prefers_entry_plan_entrypoint():
+    calls = []
+    signal = types.SimpleNamespace(
+        symbol="ETHUSDT",
+        side="long",
+        engine_name="ZoneScenario",
+        entry_plan=types.SimpleNamespace(symbol="ETHUSDT"),
+    )
+    report = types.SimpleNamespace(status="filled")
+
+    class Executor:
+        def execute_entry_plan(self, plan, risk_context, **kwargs):
+            calls.append(("plan", plan is signal.entry_plan, kwargs.get("snapshot") is snapshot))
+            return report
+
+        def execute_signal(self, *args, **kwargs):
+            raise AssertionError("execute_signal must not run when entry_plan is present")
+
+    snapshot = types.SimpleNamespace(symbol="ETHUSDT")
+    broker = types.SimpleNamespace(cash_balance=10000.0, positions={})
+    ctx = ScenarioFireContext(
+        executor=Executor(),
+        broker=broker,
+        risk_engine=None,
+    )
+
+    result = execute_scenario_fire_order(
+        ctx,
+        signal,
+        snapshot,
+        "leg1",
+        100.0,
+        risk_context_cls=lambda **kwargs: types.SimpleNamespace(**kwargs),
+        logger=logging.getLogger(__name__),
+    )
+
+    assert result.status == "filled"
+    assert result.report is report
+    assert calls == [("plan", True, True)]
+
+
+def test_build_scenario_fire_callback_skips_when_signal_missing():
+    calls = []
+    callback = build_scenario_fire_callback(
+        ScenarioFireContext(),
+        object,
+        logging.getLogger(__name__),
+        build_scenario_signal_fn=lambda rec, leg, mark: None,
+        precheck_fn=lambda *args, **kwargs: calls.append("precheck"),
+    )
+
+    assert callback({"symbol": "ETHUSDT"}, "leg1", 100.0) == "skipped"
+    assert calls == []
+
+
+def test_build_scenario_fire_callback_catches_errors():
+    def _boom(rec, leg, mark):
+        raise RuntimeError("build failed")
+
+    callback = build_scenario_fire_callback(
+        ScenarioFireContext(),
+        object,
+        logging.getLogger(__name__),
+        build_scenario_signal_fn=_boom,
+    )
+
+    assert callback({"symbol": "ETHUSDT"}, "leg1", 100.0) == "error"
+
+
+def test_build_scenario_fire_callback_if_enabled_returns_none_when_execute_disabled():
+    callback = build_scenario_fire_callback_if_enabled(
+        ScenarioFireContext(),
+        object,
+        logging.getLogger(__name__),
+        execute_enabled_fn=lambda: False,
+    )
+
+    assert callback is None
+
+
+def test_build_scenario_fire_callback_if_enabled_builds_when_execute_enabled():
+    signal = types.SimpleNamespace(symbol="ETHUSDT", side="long")
+    callback = build_scenario_fire_callback_if_enabled(
+        ScenarioFireContext(),
+        object,
+        logging.getLogger(__name__),
+        execute_enabled_fn=lambda: True,
+        build_scenario_signal_fn=lambda rec, leg, mark: signal,
+        precheck_fn=lambda fire_ctx, rec, leg, mark, sig, logger: ScenarioFirePrecheckResult("ready", object()),
+        execute_order_fn=lambda fire_ctx, sig, snap, leg, mark, risk_context_cls, logger: ScenarioFireOrderResult("blocked", object()),
+        post_fill_fn=lambda fire_ctx, sig, rep, logger: None,
+    )
+
+    assert callback is not None
+    assert callback({"symbol": "ETHUSDT"}, "leg1", 100.0) == "blocked"

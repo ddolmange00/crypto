@@ -158,7 +158,7 @@ def test_derive_levels_can_enforce_min_tp1_r():
 # ── apply_persona_to_signal (router) ─────────────────────────────────────────
 
 def test_router_disabled_returns_original_signal(monkeypatch):
-    monkeypatch.delenv("CRYPTO_PERSONA_ROUTER_ENABLED", raising=False)
+    monkeypatch.setenv("CRYPTO_PERSONA_ROUTER_ENABLED", "0")
     sig = _signal()
     snap = _Snapshot(
         symbol="BTCUSDT", mark_price=100.0,
@@ -252,10 +252,10 @@ def _signal_full(trade_style="scalp", score=0):
     )
 
 
-def test_imp273_preserve_off_default_persona_still_crushes(monkeypatch):
-    """preserve OFF(default): swing/high-score 라도 persona 가 SL/TP 재산출(기존 동작)."""
+def test_imp273_preserve_explicit_off_persona_still_crushes(monkeypatch):
+    """preserve explicit OFF: swing/high-score 라도 persona 가 SL/TP 재산출(rollback path)."""
     monkeypatch.setenv("CRYPTO_PERSONA_ROUTER_ENABLED", "1")
-    monkeypatch.delenv("CRYPTO_PERSONA_PRESERVE_SWING_ENABLED", raising=False)
+    monkeypatch.setenv("CRYPTO_PERSONA_PRESERVE_SWING_ENABLED", "0")
     sig = _signal_full(trade_style="swing", score=90)
     routed, persona = apply_persona_to_signal(sig, _range_snap())
     assert persona is not None
@@ -295,7 +295,7 @@ def test_imp273_preserve_on_low_score_scalp_still_crushed(monkeypatch):
 
 def test_imp273_preserve_respects_router_disabled(monkeypatch):
     """router OFF 면 preserve 여부 무관하게 원본 반환(상위 게이트 우선)."""
-    monkeypatch.delenv("CRYPTO_PERSONA_ROUTER_ENABLED", raising=False)
+    monkeypatch.setenv("CRYPTO_PERSONA_ROUTER_ENABLED", "0")
     monkeypatch.setenv("CRYPTO_PERSONA_PRESERVE_SWING_ENABLED", "1")
     sig = _signal_full(trade_style="swing", score=90)
     routed, persona = apply_persona_to_signal(sig, _range_snap())

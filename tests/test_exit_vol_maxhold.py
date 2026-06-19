@@ -23,7 +23,7 @@ def _reset(monkeypatch):
 
 # ── factor + 치명방향 안전 ───────────────────────────────────────────
 def test_factor_requires_master_gate(monkeypatch):
-    monkeypatch.delenv("CRYPTO_VOL_STATE_ENABLED", raising=False)
+    monkeypatch.setenv("CRYPTO_VOL_STATE_ENABLED", "0")
     assert max_hold_vol_factor("panic") == 1.0
 
 
@@ -47,15 +47,15 @@ def test_panic_elevated_can_never_lengthen(monkeypatch):
 
 
 # ── mode ─────────────────────────────────────────────────────────────
-def test_default_off(monkeypatch):
+def test_default_observe(monkeypatch):
     monkeypatch.delenv("CRYPTO_EXIT_VOL_MAXHOLD_MODE", raising=False)
-    assert _exit_vol_maxhold_mode() == "off"
+    assert _exit_vol_maxhold_mode() == "observe"
 
 
 # ── off/observe → base ───────────────────────────────────────────────
 def test_off_is_base(monkeypatch):
     monkeypatch.setenv("CRYPTO_VOL_STATE_ENABLED", "1")
-    monkeypatch.delenv("CRYPTO_EXIT_VOL_MAXHOLD_MODE", raising=False)
+    monkeypatch.setenv("CRYPTO_EXIT_VOL_MAXHOLD_MODE", "off")
     assert apply_vol_state_to_max_hold(60, "panic") == 60
 
 
@@ -103,7 +103,7 @@ def test_none_unknown_master_off_is_base(monkeypatch):
     monkeypatch.setenv("CRYPTO_EXIT_VOL_MAXHOLD_MODE", "enforce")
     assert apply_vol_state_to_max_hold(60, None) == 60
     assert apply_vol_state_to_max_hold(60, "unknown") == 60
-    monkeypatch.delenv("CRYPTO_VOL_STATE_ENABLED", raising=False)
+    monkeypatch.setenv("CRYPTO_VOL_STATE_ENABLED", "0")
     assert apply_vol_state_to_max_hold(60, "panic") == 60   # master off → base
 
 

@@ -1,7 +1,7 @@
 """IMP-061: R-based BreakEven SL trigger — pure unit tests.
 
 IMP-BE-AWARE (2026-05-26) tests appended at the bottom: verify that the
-fee/slippage-aware secured-BE offset is correctly default-OFF, that the
+fee/slippage-aware secured-BE offset is correctly default-ON, that the
 fee_offset / r_offset selection takes the larger of the two, that LONG/SHORT
 direction is preserved, and that legacy ``stop_loss == entry_price`` behaviour
 is fully restored when the feature is disabled.
@@ -20,6 +20,10 @@ from engine.execution.breakeven_r import (
     should_move_to_breakeven,
     trigger_multiple,
 )
+
+@pytest.fixture(autouse=True)
+def _isolate_exit_profile(monkeypatch):
+    monkeypatch.setenv("CRYPTO_EXIT_PROFILE_ENABLED", "0")
 
 
 def _long(entry=100.0, sl=98.0, quantity=1.0) -> Position:
@@ -43,9 +47,9 @@ def _short(entry=100.0, sl=102.0, quantity=1.0) -> Position:
 
 # ── env toggle ────────────────────────────────────────────────────────
 
-def test_default_disabled(monkeypatch):
+def test_default_enabled(monkeypatch):
     monkeypatch.delenv("CRYPTO_BREAKEVEN_R_ENABLED", raising=False)
-    assert is_enabled() is False
+    assert is_enabled() is True
 
 
 @pytest.mark.parametrize("val", ["1", "true", "on", "yes"])
@@ -98,7 +102,7 @@ def test_compute_r_zero_risk_returns_none():
 # ── apply_breakeven_r ─────────────────────────────────────────────────
 
 def test_no_op_when_disabled(monkeypatch):
-    monkeypatch.delenv("CRYPTO_BREAKEVEN_R_ENABLED", raising=False)
+    monkeypatch.setenv("CRYPTO_BREAKEVEN_R_ENABLED", "0")
     p = _long()
     assert apply_breakeven_r(p, 110.0) is False
     assert p.stop_loss == 98.0
@@ -107,6 +111,7 @@ def test_no_op_when_disabled(monkeypatch):
 
 def test_moves_sl_to_entry_at_1r_long(monkeypatch):
     monkeypatch.setenv("CRYPTO_BREAKEVEN_R_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_BREAKEVEN_FEE_AWARE_ENABLED", "0")
     monkeypatch.setenv("CRYPTO_BREAKEVEN_R_MULTIPLE", "1.0")
     p = _long(entry=100.0, sl=98.0)
     assert apply_breakeven_r(p, 102.0) is True
@@ -116,6 +121,7 @@ def test_moves_sl_to_entry_at_1r_long(monkeypatch):
 
 def test_moves_sl_to_entry_at_1r_short(monkeypatch):
     monkeypatch.setenv("CRYPTO_BREAKEVEN_R_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_BREAKEVEN_FEE_AWARE_ENABLED", "0")
     p = _short(entry=100.0, sl=102.0)
     assert apply_breakeven_r(p, 98.0) is True
     assert p.stop_loss == 100.0
@@ -133,6 +139,7 @@ def test_does_not_fire_below_threshold(monkeypatch):
 
 def test_idempotent_no_double_fire(monkeypatch):
     monkeypatch.setenv("CRYPTO_BREAKEVEN_R_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_BREAKEVEN_FEE_AWARE_ENABLED", "0")
     p = _long(entry=100.0, sl=98.0)
     apply_breakeven_r(p, 105.0)
     # Subsequent calls must not move SL further or re-fire.
@@ -143,6 +150,7 @@ def test_idempotent_no_double_fire(monkeypatch):
 
 def test_skip_when_sl_already_at_or_better_than_entry(monkeypatch):
     monkeypatch.setenv("CRYPTO_BREAKEVEN_R_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_BREAKEVEN_FEE_AWARE_ENABLED", "0")
     p = _long(entry=100.0, sl=98.0)
     # Imagine partial_exit.mark_partial_tp1_done already moved SL=entry.
     p.stop_loss = 100.0
@@ -152,6 +160,7 @@ def test_skip_when_sl_already_at_or_better_than_entry(monkeypatch):
 
 def test_higher_threshold_2r(monkeypatch):
     monkeypatch.setenv("CRYPTO_BREAKEVEN_R_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_BREAKEVEN_FEE_AWARE_ENABLED", "0")
     monkeypatch.setenv("CRYPTO_BREAKEVEN_R_MULTIPLE", "2.0")
     p = _long(entry=100.0, sl=98.0)
     assert apply_breakeven_r(p, 102.0) is False  # only +1R
@@ -188,7 +197,7 @@ def test_position_post_init_handles_none_sl():
 
 
 # ─────────────────────────────────────────────────────────────────────────
-# IMP-BE-AWARE — Fee/slippage-aware secured breakeven (default OFF, 2026-05-26)
+# IMP-BE-AWARE — Fee/slippage-aware secured breakeven (default ON, 2026-05-26)
 # ─────────────────────────────────────────────────────────────────────────
 
 def _clear_be_aware_env(monkeypatch):
@@ -203,9 +212,9 @@ def _clear_be_aware_env(monkeypatch):
         monkeypatch.delenv(key, raising=False)
 
 
-def test_fee_aware_default_disabled(monkeypatch):
+def test_fee_aware_default_enabled(monkeypatch):
     _clear_be_aware_env(monkeypatch)
-    assert fee_aware_enabled() is False
+    assert fee_aware_enabled() is True
 
 
 @pytest.mark.parametrize("val", ["1", "true", "on", "yes"])
@@ -215,11 +224,10 @@ def test_fee_aware_enabled_truthy(monkeypatch, val):
     assert fee_aware_enabled() is True
 
 
-def test_compute_be_offset_zero_when_disabled(monkeypatch):
+def test_compute_be_offset_default_secures_profit(monkeypatch):
     _clear_be_aware_env(monkeypatch)
     p = _long(entry=100.0, sl=98.0)
-    # Default OFF → no offset, legacy exact-entry BE preserved.
-    assert compute_be_offset(p) == 0.0
+    assert compute_be_offset(p) == pytest.approx(0.40)
 
 
 def test_compute_be_offset_r_dominates_default(monkeypatch):
@@ -287,9 +295,10 @@ def test_compute_be_offset_safe_when_entry_invalid(monkeypatch):
 
 
 def test_apply_be_legacy_exact_entry_when_disabled(monkeypatch):
-    """Default OFF → existing behaviour: SL == entry exactly."""
+    """Explicit OFF rollback → legacy behaviour: SL == entry exactly."""
     _clear_be_aware_env(monkeypatch)
     monkeypatch.setenv("CRYPTO_BREAKEVEN_R_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_BREAKEVEN_FEE_AWARE_ENABLED", "0")
     p = _long(entry=100.0, sl=98.0)
     assert apply_breakeven_r(p, 102.0) is True
     assert p.stop_loss == pytest.approx(100.0)  # legacy: exact entry

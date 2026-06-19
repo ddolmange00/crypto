@@ -6,8 +6,9 @@ pyramid/reverse-exit/LLM 액션이 지금까지 stdout·텔레그램에만 가�
 결과는?"(trade_log closer 와 join)을 학습 가능케 한다.
 
 설계(서브에이전트 검증):
-- 신규 `data/response_log.jsonl` (trade_journal=집계+prune 부적합 / ai_native_actions=consumer 오염).
-  → critical_backup 대상, **prune 제외**(trade_log 와 동일 — 영구 보존).
+- 신규 `data/response_log.jsonl` (trade_journal=집계 부적합 / ai_native_actions=consumer 오염).
+  과거 raw row는 data_rollup이 gzip archive로 넘기고, full-history review 소비자는 archive-aware reader를 사용한다.
+  → active 파일은 bounded, `data/archive/`와 함께 critical_backup 대상.
 - **record-only·행동무관·fail-soft·단일 플래그**. OFF 면 no-op.
 - join key 는 Position 필드 추가 없이 호출부가 opener 조회로 채워 전달(안전).
 """

@@ -419,7 +419,7 @@ def _handle_long_tp1(pos: _OpenPosition, candle: Candle, fee_rate: float) -> Clo
     IMP-118 과 동일 fee/slippage-aware offset 적용. default OFF 일 때 기존
     정확 entry 동작 보존 (offset=0).
     """
-    from engine.execution.breakeven_r import compute_be_offset_raw
+    from engine.manage.breakeven_r import compute_be_offset_raw
 
     policy = pos.tp_policy
     qty_to_close = pos.quantity * (policy.tp1_qty_pct if policy else 0.5)
@@ -438,7 +438,7 @@ def _handle_long_tp1(pos: _OpenPosition, candle: Candle, fee_rate: float) -> Clo
 
 def _handle_short_tp1(pos: _OpenPosition, candle: Candle, fee_rate: float) -> ClosedTrade:
     """Short TP1 hit — 동일 정책 + IMP-119 fee/slippage-aware BE offset."""
-    from engine.execution.breakeven_r import compute_be_offset_raw
+    from engine.manage.breakeven_r import compute_be_offset_raw
 
     policy = pos.tp_policy
     qty_to_close = pos.quantity * (policy.tp1_qty_pct if policy else 0.5)

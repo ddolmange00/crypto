@@ -14,9 +14,9 @@ def _snap(regime="neutral", vol_state="unknown", vov=False, funding=0.0):
 
 
 class TestMode:
-    def test_default_off(self, monkeypatch):
+    def test_default_observe(self, monkeypatch):
         monkeypatch.delenv("CRYPTO_CONFLUENCE_BOOST_MODE", raising=False)
-        assert confluence_boost_mode() == "off"
+        assert confluence_boost_mode() == "observe"
 
     def test_invalid_to_off(self, monkeypatch):
         monkeypatch.setenv("CRYPTO_CONFLUENCE_BOOST_MODE", "xx")
@@ -59,7 +59,7 @@ class TestEvaluate:
 
 class TestApply:
     def test_off_no_op(self, monkeypatch):
-        monkeypatch.delenv("CRYPTO_CONFLUENCE_BOOST_MODE", raising=False)
+        monkeypatch.setenv("CRYPTO_CONFLUENCE_BOOST_MODE", "off")
         applied, res = get_confluence_size_mult(_snap("on", "calm", False, -0.0001), "long")
         assert applied == 1.0
         assert res.size_mult == 1.25   # 판정은 산출(observe 용)

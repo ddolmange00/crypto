@@ -455,11 +455,10 @@ class LiveMarketDataClient:
 
         _vol_state_obj = _compute_vol_state_obj(candles_1h)  # AB-0026/0028 D1: vol_state + vol_of_vol
 
-        # 뉴스 통합 N1: CRYPTO_NEWS_FEED_ENABLED(기본 OFF) gated + 캐시 + fail-soft.
-        # 켜질 때만 news_feed 캐시에서 심볼별 최근 뉴스 → snapshot.news(as_dict tuple). record/LLM-context
+        # 뉴스 통합 N1: 기본 시스템으로 news_feed 캐시에서 심볼별 최근 뉴스 → snapshot.news(as_dict tuple). record/LLM-context
         # 전용(news_sentiment float 는 미설정 → events.py 진입 리스크게이트 도먼트 유지).
         _news_tuple: Tuple[dict, ...] = ()
-        if _os.getenv("CRYPTO_NEWS_FEED_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on"):
+        if _os.getenv("CRYPTO_NEWS_FEED_ENABLED", "1").strip().lower() in ("1", "true", "yes", "on"):
             try:
                 from engine.scanner import news_feed as _nf
                 try:

@@ -27,7 +27,7 @@ FROZEN_EXIT_REASONS = {
 
 # 택소노미가 등장해야 하는 청산-로직 소스(R2-C 추출 대상).
 _EXIT_SOURCES = [
-    "engine/execution/position_monitor.py",
+    "engine/manage/position_monitor.py",
     "engine/execution/exit_accounting.py",
     "engine/ai_native/action_executor.py",
     "engine/risk/event_position_reducer.py",

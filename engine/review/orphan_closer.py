@@ -15,14 +15,14 @@
 - note="orphan_auto_close" 마킹 — 사후 추적 가능
 
 현재 정책:
-- orphan 자동 close 는 장부를 변형하는 작업이므로 기본은 advisory-only.
-- env ``CRYPTO_ORPHAN_AUTO_CLOSE=1`` 만으로는 감지만 하고 기록 변경은 하지 않는다.
+- orphan 자동 close 감지는 기본 ON/advisory-only.
+- env ``CRYPTO_ORPHAN_AUTO_CLOSE=0`` 은 감지도 끄는 rollback/진단 경로다.
 - 실제 장부 close 는 ``CRYPTO_ORPHAN_AUTO_CLOSE_APPLY=1`` 과
   ``CRYPTO_ORPHAN_AUTO_CLOSE_CONFIRM=manual-reconciliation-approved`` 를 함께
   둔 수동 복구 세션에서만 허용한다.
 
 안전:
-- env ``CRYPTO_ORPHAN_AUTO_CLOSE=1`` 명시 활성 시에도 기본은 advisory-only.
+- 기본 ON 상태에서도 실제 장부 close 는 apply+confirm 없이는 실행되지 않는다.
 - 보수적 정책: pair_id 매칭 정상 동작 (LIFO opener → 같은 symbol+direction 매칭)
 - 발생 횟수 로그 (대량 발생 시 운영자 인지)
 """
@@ -45,7 +45,7 @@ def _truthy_env(name: str, default: str = "0") -> bool:
 
 
 def is_enabled() -> bool:
-    return _truthy_env("CRYPTO_ORPHAN_AUTO_CLOSE")
+    return _truthy_env("CRYPTO_ORPHAN_AUTO_CLOSE", "1")
 
 
 def is_apply_enabled() -> bool:

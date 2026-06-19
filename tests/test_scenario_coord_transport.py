@@ -1,7 +1,7 @@
 """Overhaul P3 — zone 구조좌표 운반 배관 (OrderRequest→Position→persist→reload, observe-only).
 
-핀: ① default(미설정) byte-identical(None/0/"") ② broker open-copy(첫 진입) ③ add-on 이 leg1 좌표 보존
-   ④ persist→reload round-trip + 구버전 JSON 하위호환 ⑤ flag(scenario_coord_observe_enabled) default OFF.
+핀: ① default object fields are inert(None/0/"") ② broker open-copy(첫 진입) ③ add-on 이 leg1 좌표 보존
+   ④ persist→reload round-trip + 구버전 JSON 하위호환 ⑤ observe transport default ON, explicit env 0 disables.
 """
 from pathlib import Path
 
@@ -37,10 +37,10 @@ def test_default_fields_are_inert():
     assert pos.scenario_basis == ""
 
 
-# ── ⑤ flag default OFF ────────────────────────────────────────────────────────
-def test_flag_default_off(monkeypatch):
+# ── ⑤ observe transport default ON ────────────────────────────────────────────
+def test_flag_default_on_with_explicit_opt_out(monkeypatch):
     monkeypatch.delenv("CRYPTO_SCENARIO_COORD_OBSERVE", raising=False)
-    assert scenario_coord_observe_enabled() is False
+    assert scenario_coord_observe_enabled() is True
     monkeypatch.setenv("CRYPTO_SCENARIO_COORD_OBSERVE", "1")
     assert scenario_coord_observe_enabled() is True
     monkeypatch.setenv("CRYPTO_SCENARIO_COORD_OBSERVE", "0")

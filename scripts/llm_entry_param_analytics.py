@@ -18,6 +18,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from engine.review.archive_jsonl import load_jsonl_with_archives
+
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ENTRY_JOURNAL = ROOT / "data" / "ai_native_entry_params.jsonl"
@@ -105,45 +107,8 @@ def _percentile(values: Iterable[Optional[float]], pct: float) -> Optional[float
 
 
 def load_jsonl(path: Path) -> LoadedRecords:
-    records: List[Dict[str, Any]] = []
-    issues: List[Dict[str, Any]] = []
-    if not path.exists():
-        return LoadedRecords(records, [{
-            "path": str(path),
-            "line": 0,
-            "issue": "missing_file",
-        }])
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError as exc:
-        return LoadedRecords(records, [{
-            "path": str(path),
-            "line": 0,
-            "issue": "read_error",
-            "detail": str(exc),
-        }])
-    for line_no, raw in enumerate(lines, start=1):
-        if not raw.strip():
-            continue
-        try:
-            payload = json.loads(raw)
-        except json.JSONDecodeError as exc:
-            issues.append({
-                "path": str(path),
-                "line": line_no,
-                "issue": "malformed_json",
-                "detail": str(exc),
-            })
-            continue
-        if not isinstance(payload, dict):
-            issues.append({
-                "path": str(path),
-                "line": line_no,
-                "issue": "non_object_record",
-            })
-            continue
-        records.append(payload)
-    return LoadedRecords(records, issues)
+    loaded = load_jsonl_with_archives(path)
+    return LoadedRecords(loaded.records, loaded.issues)
 
 
 def load_json_list(path: Path) -> LoadedRecords:

@@ -71,11 +71,11 @@ def _make_short_pos(
 # ── check_promotion ───────────────────────────────────────────────────────────
 
 def test_promotion_long_above_threshold():
-    """+1.6% 수익 → check_promotion=True."""
+    """+1.6% 수익 + trend aligned → check_promotion=True."""
     mgr = StyleManager(_make_settings())
     pos = _make_long_pos(entry_price=65000.0, trade_style="scalp")
     mark = 65000.0 * 1.016  # +1.6%
-    assert mgr.check_promotion(pos, mark) is True
+    assert mgr.check_promotion(pos, mark, trend="bullish") is True
 
 
 def test_promotion_long_below_threshold():
@@ -87,11 +87,11 @@ def test_promotion_long_below_threshold():
 
 
 def test_promotion_short_above_threshold():
-    """숏 +1.6% (entry - mark) / entry → True."""
+    """숏 +1.6% (entry - mark) / entry + trend aligned → True."""
     mgr = StyleManager(_make_settings())
     pos = _make_short_pos(entry_price=65000.0, trade_style="scalp")
     mark = 65000.0 * (1 - 0.016)  # 숏 +1.6% 수익
-    assert mgr.check_promotion(pos, mark) is True
+    assert mgr.check_promotion(pos, mark, trend="bearish") is True
 
 
 def test_promotion_tp1_hit_blocked():
@@ -508,10 +508,10 @@ def test_imp374_min_r_gate_blocks_wide_stop(monkeypatch):
     entry, sl = 65000.0, 60000.0          # risk 5000 (7.7% 넓은 스탑)
     pos = _make_long_pos(entry_price=entry, stop_loss=sl, trade_style="scalp")
     mark = entry * 1.016                   # +1.6%(>1.5% 통과) 이지만 favorable=1040/5000=0.21R
-    assert mgr.check_promotion(pos, mark) is False   # min-R 게이트 차단
+    assert mgr.check_promotion(pos, mark, trend="bullish") is False   # min-R 게이트 차단
     # 게이트 OFF 면 기존대로 통과(게이트가 원인임을 증명)
     monkeypatch.setenv("CRYPTO_PROMOTION_SECURE_FLOOR_ENABLED", "0")
-    assert mgr.check_promotion(pos, mark) is True
+    assert mgr.check_promotion(pos, mark, trend="bullish") is True
 
 
 def test_imp374_floor_off_legacy_widen(monkeypatch):

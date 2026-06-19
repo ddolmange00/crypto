@@ -50,7 +50,7 @@ def classify_flag(flag: str, engine_enable_flags: Sequence[str] = ()) -> str:
     분리형: 새 엔진 ON(내장 _ENGINE_ENABLE + caller 가 주입한 optional 엔진목록) / 심볼·유니버스.
     게이트 ENABLE(SEQ/KELLY/GUARD 등)은 엔진ENABLE 이 아니라 in_place(기존 흐름 변경).
     인식된 전략플래그 = in_place. **미인식 = unknown**(호출부서 절단하되 "미분류"로 노출).
-    engine_enable_flags 는 SSOT(crypto_dashboard_state._CRYPTO_OPTIONAL_ENGINE_FLAGS)에서 주입 —
+    engine_enable_flags 는 SSOT(crypto_engine_taxonomy._CRYPTO_ENTRY_PLUGIN_FLAGS)에서 주입 —
     여기 하드코딩 안 함(드리프트·순환import 방지).
     """
     f = str(flag or "").upper()

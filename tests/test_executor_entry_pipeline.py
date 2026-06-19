@@ -1,0 +1,548 @@
+import types
+
+from config.settings import Settings
+from engine.execution.entry_reprice import REPRICE_OK, RepriceResult
+from engine.execution import executor as executor_module
+from engine.execution.executor import ExecutionReport, Executor
+from engine.execution.paper_broker import PaperBroker
+from engine.risk.risk_engine import RiskContext, RiskEngine
+from engine.signal.grade import GradeDecision
+from engine.signal.trend_pullback import TradeSignal
+
+
+def _signal():
+    return TradeSignal(
+        symbol="BTCUSDT",
+        side="long",
+        entry_price=100,
+        stop_loss=95,
+        take_profit_1=105,
+        take_profit_2=110,
+        reason="test",
+        analysis_score=85,
+    )
+
+
+def _risk_context(broker):
+    return RiskContext(
+        equity=broker.cash_balance,
+        open_positions=broker.positions,
+        mark_prices={"BTCUSDT": 100},
+    )
+
+
+def test_executor_initial_entry_gates_run_through_entry_stage_runner(monkeypatch, tmp_path):
+    calls = []
+
+    def spy_runner(context, *, stages):
+        calls.append(("runner", context.gate_score, context.q_cutoff))
+        result = None
+        for stage in stages:
+            result = stage(context)
+            if result is not None:
+                return result
+        return result
+
+    monkeypatch.setattr(executor_module, "run_entry_gate_stages", spy_runner, raising=False)
+
+    settings = Settings(
+        paper_positions_path=tmp_path / "positions.json",
+        paper_order_log=tmp_path / "orders.jsonl",
+    ).validate()
+    broker = PaperBroker(settings)
+    executor = Executor(settings, broker, RiskEngine(settings))
+
+    def regime_engine(signal, snapshot):
+        calls.append("regime_engine")
+        return None
+
+    def regime_side(signal, snapshot, tier_policy):
+        calls.append("regime_side")
+        return None, 60.0
+
+    def reversal(signal, snapshot, tier_policy):
+        calls.append("reversal")
+        return None
+
+    def support_resistance(signal, snapshot, tier_policy):
+        calls.append("support_resistance")
+        return None
+
+    def setup_quality(signal, snapshot, tier_policy, gate_score):
+        calls.append(("setup_quality", gate_score))
+        return None, 45.0, 50
+
+    monkeypatch.setattr(executor, "_apply_regime_engine_gate", regime_engine)
+    monkeypatch.setattr(executor, "_apply_regime_side_gate", regime_side)
+    monkeypatch.setattr(executor, "_apply_reversal_gate", reversal)
+    monkeypatch.setattr(executor, "_apply_sr_gate", support_resistance)
+    monkeypatch.setattr(executor, "_apply_setup_quality_gate", setup_quality)
+
+    signal = _signal()
+    context = _risk_context(broker)
+
+    report = executor.execute_signal(signal, context)
+
+    assert report.status == "blocked"
+    assert report.grade == "C"
+    assert "grade C" in (report.reason or "")
+    assert broker.positions == {}
+    assert calls == [
+        ("runner", None, None),
+        "regime_engine",
+        "regime_side",
+        "reversal",
+        "support_resistance",
+        ("setup_quality", 60.0),
+    ]
+
+
+def test_executor_delegates_initial_gate_group_before_grade(monkeypatch, tmp_path):
+    settings = Settings(
+        paper_positions_path=tmp_path / "positions.json",
+        paper_order_log=tmp_path / "orders.jsonl",
+    ).validate()
+    broker = PaperBroker(settings)
+    executor = Executor(settings, broker, RiskEngine(settings))
+    signal = _signal()
+    context = _risk_context(broker)
+
+    helper_block = ExecutionReport(
+        status="blocked",
+        symbol=signal.symbol,
+        reason="initial_gate_helper_block",
+    )
+    direct_block = ExecutionReport(
+        status="blocked",
+        symbol=signal.symbol,
+        reason="direct_regime_gate_block",
+    )
+    calls = []
+
+    def helper(sig, snapshot, tier_policy, *, grade_style, grade_regime):
+        calls.append((
+            "helper",
+            sig is signal,
+            snapshot is None,
+            tier_policy is not None,
+            grade_style,
+            grade_regime,
+        ))
+        return types.SimpleNamespace(block=helper_block, gate_score=999.0, q_cutoff=999)
+
+    monkeypatch.setattr(executor, "_run_initial_entry_gates", helper, raising=False)
+    monkeypatch.setattr(executor, "_apply_regime_engine_gate", lambda sig, snapshot: direct_block)
+
+    report = executor.execute_signal(signal, context)
+
+    assert report is helper_block
+    assert calls == [("helper", True, True, True, "scalp", "neutral")]
+    assert broker.positions == {}
+
+
+def test_executor_initial_gate_runner_uses_stage_builder(monkeypatch, tmp_path):
+    settings = Settings(
+        paper_positions_path=tmp_path / "positions.json",
+        paper_order_log=tmp_path / "orders.jsonl",
+    ).validate()
+    broker = PaperBroker(settings)
+    executor = Executor(settings, broker, RiskEngine(settings))
+    signal = _signal()
+    direct_block = ExecutionReport(
+        status="blocked",
+        symbol=signal.symbol,
+        reason="direct_stage_block",
+    )
+    builder_block = ExecutionReport(
+        status="blocked",
+        symbol=signal.symbol,
+        reason="builder_stage_block",
+    )
+    calls = []
+
+    def builder(sig, snapshot, tier_policy):
+        calls.append(("builder", sig is signal, snapshot is None, tier_policy is not None))
+
+        def custom_stage(state):
+            calls.append(("custom_stage", type(state).__name__))
+            return builder_block
+
+        return (custom_stage,)
+
+    monkeypatch.setattr(executor, "_build_initial_entry_gate_stages", builder, raising=False)
+    monkeypatch.setattr(executor, "_apply_regime_engine_gate", lambda sig, snapshot: direct_block)
+
+    result = executor._run_initial_entry_gates(signal, None, object())
+
+    assert result.block is builder_block
+    assert calls == [
+        ("builder", True, True, True),
+        ("custom_stage", "InitialEntryGateState"),
+    ]
+
+
+def test_executor_initial_entry_gates_use_typed_state_context(monkeypatch, tmp_path):
+    seen = []
+
+    def spy_runner(context, *, stages):
+        seen.append(
+            (
+                type(context).__name__,
+                hasattr(context, "gate_score"),
+                hasattr(context, "q_cutoff"),
+                isinstance(context, dict),
+            )
+        )
+        return ExecutionReport(
+            status="blocked",
+            symbol="BTCUSDT",
+            reason="typed_state_probe",
+        )
+
+    monkeypatch.setattr(executor_module, "run_entry_gate_stages", spy_runner, raising=False)
+
+    settings = Settings(
+        paper_positions_path=tmp_path / "positions.json",
+        paper_order_log=tmp_path / "orders.jsonl",
+    ).validate()
+    broker = PaperBroker(settings)
+    executor = Executor(settings, broker, RiskEngine(settings))
+
+    report = executor.execute_signal(_signal(), _risk_context(broker))
+
+    assert report.reason == "typed_state_probe"
+    assert seen == [("InitialEntryGateState", True, True, False)]
+
+
+def test_executor_blocks_when_initial_entry_gate_state_is_incomplete(monkeypatch, tmp_path):
+    def skip_stages(context, *, stages):
+        return None
+
+    def fail_submit(*args, **kwargs):
+        raise AssertionError("broker.submit_order must not run with incomplete initial gate state")
+
+    monkeypatch.setattr(executor_module, "run_entry_gate_stages", skip_stages, raising=False)
+
+    settings = Settings(
+        paper_positions_path=tmp_path / "positions.json",
+        paper_order_log=tmp_path / "orders.jsonl",
+    ).validate()
+    broker = PaperBroker(settings)
+    monkeypatch.setattr(broker, "submit_order", fail_submit)
+    executor = Executor(settings, broker, RiskEngine(settings))
+
+    report = executor.execute_signal(_signal(), _risk_context(broker))
+
+    assert report.status == "blocked"
+    assert report.reason == "initial_entry_gates_incomplete"
+    assert broker.positions == {}
+
+
+def test_executor_initial_gate_block_short_circuits_before_grade_and_submit(monkeypatch, tmp_path):
+    settings = Settings(
+        paper_positions_path=tmp_path / "positions.json",
+        paper_order_log=tmp_path / "orders.jsonl",
+    ).validate()
+    broker = PaperBroker(settings)
+    executor = Executor(settings, broker, RiskEngine(settings))
+    blocked = ExecutionReport(
+        status="blocked",
+        symbol="BTCUSDT",
+        reason="regime_engine_block",
+    )
+
+    def fail_later_stage(*args, **kwargs):
+        raise AssertionError("later initial gate stage must not run after block")
+
+    def fail_classify_grade(*args, **kwargs):
+        raise AssertionError("grade must not run after initial gate block")
+
+    def fail_submit(*args, **kwargs):
+        raise AssertionError("broker.submit_order must not run after initial gate block")
+
+    monkeypatch.setattr(executor, "_apply_regime_engine_gate", lambda signal, snapshot: blocked)
+    monkeypatch.setattr(executor, "_apply_regime_side_gate", fail_later_stage)
+    monkeypatch.setattr(executor, "_apply_reversal_gate", fail_later_stage)
+    monkeypatch.setattr(executor, "_apply_sr_gate", fail_later_stage)
+    monkeypatch.setattr(executor, "_apply_setup_quality_gate", fail_later_stage)
+    monkeypatch.setattr(executor, "_apply_entry_guards", fail_later_stage)
+    monkeypatch.setattr(executor_module, "classify_grade", fail_classify_grade)
+    monkeypatch.setattr(broker, "submit_order", fail_submit)
+
+    report = executor.execute_signal(_signal(), _risk_context(broker))
+
+    assert report is blocked
+    assert broker.positions == {}
+
+
+def test_executor_initial_gate_block_result_keeps_non_optional_defaults(monkeypatch, tmp_path):
+    settings = Settings(
+        paper_positions_path=tmp_path / "positions.json",
+        paper_order_log=tmp_path / "orders.jsonl",
+    ).validate()
+    broker = PaperBroker(settings)
+    executor = Executor(settings, broker, RiskEngine(settings))
+    blocked = ExecutionReport(
+        status="blocked",
+        symbol="BTCUSDT",
+        reason="regime_engine_block",
+    )
+
+    monkeypatch.setattr(executor, "_apply_regime_engine_gate", lambda signal, snapshot: blocked)
+
+    result = executor._run_initial_entry_gates(_signal(), None, object())
+
+    assert result.block is blocked
+    assert result.gate_score == 0.0
+    assert result.q_cutoff == 0
+
+
+def test_executor_entry_stage_runner_preserves_q_cutoff_for_grade(monkeypatch, tmp_path):
+    calls = []
+    grade_calls = []
+
+    settings = Settings(
+        paper_positions_path=tmp_path / "positions.json",
+        paper_order_log=tmp_path / "orders.jsonl",
+    ).validate()
+    broker = PaperBroker(settings)
+    executor = Executor(settings, broker, RiskEngine(settings))
+    original_classify_grade = executor_module.classify_grade
+
+    def spy_classify_grade(score, *args, **kwargs):
+        grade_calls.append((score, kwargs.get("entry_score_min")))
+        return original_classify_grade(score, *args, **kwargs)
+
+    def fail_submit(*args, **kwargs):
+        raise AssertionError("broker.submit_order must not run after entry guard block")
+
+    monkeypatch.setattr(executor_module, "classify_grade", spy_classify_grade)
+    monkeypatch.setattr(broker, "submit_order", fail_submit)
+
+    monkeypatch.setattr(executor, "_apply_regime_engine_gate", lambda signal, snapshot: None)
+    monkeypatch.setattr(
+        executor,
+        "_apply_regime_side_gate",
+        lambda signal, snapshot, tier_policy: (None, 60.0),
+    )
+    monkeypatch.setattr(executor, "_apply_reversal_gate", lambda signal, snapshot, tier_policy: None)
+    monkeypatch.setattr(executor, "_apply_sr_gate", lambda signal, snapshot, tier_policy: None)
+    monkeypatch.setattr(
+        executor,
+        "_apply_setup_quality_gate",
+        lambda signal, snapshot, tier_policy, gate_score: (None, 45.0, 40),
+    )
+
+    def block_after_grade(signal, grade_decision):
+        calls.append(("entry_guard", grade_decision.grade))
+        return ExecutionReport(
+            status="blocked",
+            symbol=signal.symbol,
+            reason="entry_guard_after_grade",
+            grade=grade_decision.grade,
+        )
+
+    monkeypatch.setattr(executor, "_apply_entry_guards", block_after_grade)
+
+    signal = _signal()
+    context = _risk_context(broker)
+
+    report = executor.execute_signal(signal, context)
+
+    assert report.status == "blocked"
+    assert report.reason == "entry_guard_after_grade"
+    assert grade_calls == [(45, 40)]
+    assert calls == [("entry_guard", report.grade)]
+    assert broker.positions == {}
+
+
+def test_executor_uses_initial_entry_gate_grade_decision_before_duplicate_guard(monkeypatch, tmp_path):
+    settings = Settings(
+        paper_positions_path=tmp_path / "positions.json",
+        paper_order_log=tmp_path / "orders.jsonl",
+    ).validate()
+    broker = PaperBroker(settings)
+    executor = Executor(settings, broker, RiskEngine(settings))
+    signal = _signal()
+    context = _risk_context(broker)
+    pipeline_grade = GradeDecision("B", True, "pipeline grade")
+    calls = []
+
+    def helper(sig, snapshot, tier_policy, *, grade_style, grade_regime):
+        calls.append(("helper", sig is signal, grade_style, grade_regime))
+        return types.SimpleNamespace(
+            block=None,
+            gate_score=65.0,
+            q_cutoff=40,
+            grade_decision=pipeline_grade,
+        )
+
+    def fail_classify_grade(*args, **kwargs):
+        raise AssertionError("grade must be produced by the initial entry pipeline result")
+
+    def block_after_grade(sig, grade_decision):
+        calls.append(("entry_guard", grade_decision is pipeline_grade))
+        return ExecutionReport(
+            status="blocked",
+            symbol=sig.symbol,
+            reason="entry_guard_after_pipeline_grade",
+            grade=grade_decision.grade,
+        )
+
+    monkeypatch.setattr(executor, "_run_initial_entry_gates", helper, raising=False)
+    monkeypatch.setattr(executor_module, "classify_grade", fail_classify_grade)
+    monkeypatch.setattr(executor, "_apply_entry_guards", block_after_grade)
+    monkeypatch.setattr(
+        broker,
+        "submit_order",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("broker.submit_order must not run")),
+    )
+
+    report = executor.execute_signal(signal, context, bias=types.SimpleNamespace(verdict="neutral"))
+
+    assert report.status == "blocked"
+    assert report.reason == "entry_guard_after_pipeline_grade"
+    assert report.grade == "B"
+    assert calls == [("helper", True, "scalp", "neutral"), ("entry_guard", True)]
+    assert broker.positions == {}
+
+
+def test_executor_blocks_missing_initial_entry_grade_before_downstream_gates(monkeypatch, tmp_path):
+    settings = Settings(
+        paper_positions_path=tmp_path / "positions.json",
+        paper_order_log=tmp_path / "orders.jsonl",
+    ).validate()
+    broker = PaperBroker(settings)
+    executor = Executor(settings, broker, RiskEngine(settings))
+
+    def helper(sig, snapshot, tier_policy, *, grade_style, grade_regime):
+        return types.SimpleNamespace(
+            block=None,
+            gate_score=65.0,
+            q_cutoff=40,
+            grade_decision=None,
+        )
+
+    def fail_downstream(*args, **kwargs):
+        raise AssertionError("downstream gate must not run without an initial pipeline grade")
+
+    monkeypatch.setattr(executor, "_run_initial_entry_gates", helper, raising=False)
+    monkeypatch.setattr(executor, "_apply_entry_guards", fail_downstream)
+    monkeypatch.setattr(executor_module, "evaluate_entry_reprice", fail_downstream)
+    monkeypatch.setattr(executor, "_apply_seq_gate", fail_downstream)
+    monkeypatch.setattr(broker, "submit_order", fail_downstream)
+
+    report = executor.execute_signal(_signal(), _risk_context(broker))
+
+    assert report.status == "blocked"
+    assert report.reason == "initial_entry_grade_missing"
+    assert broker.positions == {}
+
+
+def test_executor_grade_c_from_initial_pipeline_blocks_before_downstream_gates(monkeypatch, tmp_path):
+    settings = Settings(
+        paper_positions_path=tmp_path / "positions.json",
+        paper_order_log=tmp_path / "orders.jsonl",
+    ).validate()
+    broker = PaperBroker(settings)
+    executor = Executor(settings, broker, RiskEngine(settings))
+
+    monkeypatch.setattr(executor, "_apply_regime_engine_gate", lambda signal, snapshot: None)
+    monkeypatch.setattr(
+        executor,
+        "_apply_regime_side_gate",
+        lambda signal, snapshot, tier_policy: (None, 60.0),
+    )
+    monkeypatch.setattr(executor, "_apply_reversal_gate", lambda signal, snapshot, tier_policy: None)
+    monkeypatch.setattr(executor, "_apply_sr_gate", lambda signal, snapshot, tier_policy: None)
+    monkeypatch.setattr(
+        executor,
+        "_apply_setup_quality_gate",
+        lambda signal, snapshot, tier_policy, gate_score: (None, 39.0, 40),
+    )
+
+    def fail_downstream(*args, **kwargs):
+        raise AssertionError("downstream gate must not run after pipeline grade C")
+
+    monkeypatch.setattr(executor, "_apply_entry_guards", fail_downstream)
+    monkeypatch.setattr(executor_module, "evaluate_entry_reprice", fail_downstream)
+    monkeypatch.setattr(executor, "_apply_seq_gate", fail_downstream)
+    monkeypatch.setattr(broker, "submit_order", fail_downstream)
+
+    report = executor.execute_signal(_signal(), _risk_context(broker))
+
+    assert report.status == "blocked"
+    assert report.reason.startswith("grade C:")
+    assert report.grade == "C"
+    assert broker.positions == {}
+
+
+def test_executor_preserves_downstream_order_after_initial_pipeline_grade(monkeypatch, tmp_path):
+    settings = Settings(
+        paper_positions_path=tmp_path / "positions.json",
+        paper_order_log=tmp_path / "orders.jsonl",
+    ).validate()
+    broker = PaperBroker(settings)
+    executor = Executor(settings, broker, RiskEngine(settings))
+    signal = _signal()
+    context = _risk_context(broker)
+    pipeline_grade = GradeDecision("B", True, "pipeline grade")
+    calls = []
+
+    def helper(sig, snapshot, tier_policy, *, grade_style, grade_regime):
+        calls.append("initial_pipeline")
+        return types.SimpleNamespace(
+            block=None,
+            gate_score=65.0,
+            q_cutoff=40,
+            grade_decision=pipeline_grade,
+        )
+
+    def allow_entry_guard(sig, grade_decision):
+        calls.append("entry_guards")
+        assert grade_decision is pipeline_grade
+        return None
+
+    def allow_reprice(sig, risk_context, snapshot, *, enabled):
+        calls.append("entry_reprice")
+        assert sig is signal
+        assert risk_context is context
+        return RepriceResult(
+            REPRICE_OK,
+            sig,
+            live_ref=100.0,
+            drift_bps=0.0,
+            threshold_bps=30.0,
+            reason="test_ok",
+        )
+
+    def block_seq(sig, snapshot, fire_ts, original_entry_price, grade_decision, tier_policy):
+        calls.append("seq")
+        assert grade_decision is pipeline_grade
+        return (
+            ExecutionReport(
+                status="blocked",
+                symbol=sig.symbol,
+                reason="seq_after_reprice",
+                grade=grade_decision.grade,
+            ),
+            1.0,
+            "ENTER_NOW",
+        )
+
+    def fail_submit(*args, **kwargs):
+        raise AssertionError("broker.submit_order must not run after seq block")
+
+    monkeypatch.setattr(executor, "_run_initial_entry_gates", helper, raising=False)
+    monkeypatch.setattr(executor, "_apply_entry_guards", allow_entry_guard)
+    monkeypatch.setattr(executor_module, "evaluate_entry_reprice", allow_reprice)
+    monkeypatch.setattr(executor, "_apply_seq_gate", block_seq)
+    monkeypatch.setattr(broker, "submit_order", fail_submit)
+
+    report = executor.execute_signal(signal, context)
+
+    assert report.status == "blocked"
+    assert report.reason == "seq_after_reprice"
+    assert report.grade == "B"
+    assert calls == ["initial_pipeline", "entry_guards", "entry_reprice", "seq"]
+    assert broker.positions == {}

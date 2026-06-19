@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from engine.signal.grade import GRADE_A, GRADE_A_PLUS, GRADE_B
+from engine.grade.grade import GRADE_A, GRADE_A_PLUS, GRADE_B
 
 
 # 스타일 × 등급 → BTC 기준 레버리지

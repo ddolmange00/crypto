@@ -1,6 +1,6 @@
 """진입유형별 청산 프로파일(chandelier 배수·BE 트리거 차등) 검증.
 
-핵심: 프로파일 OFF(default) → default 반환(무변경). ON → 추세형 와이드/스캘프·역추세 타이트.
+핵심: 프로파일 default ON → 추세형 와이드/스캘프·역추세 타이트. explicit OFF → default 반환.
 chandelier apply 가 프로파일 배수를 소비하는지 통합 확인.
 """
 from __future__ import annotations
@@ -8,6 +8,12 @@ from __future__ import annotations
 from engine.execution.base import Position, PositionSide, TradeStyle
 from engine.execution.exit_profile import resolve_chandelier_mult, resolve_be_trigger_r
 from engine.execution import chandelier_stop as cs
+
+
+def test_profile_default_on_without_env(monkeypatch):
+    monkeypatch.delenv("CRYPTO_EXIT_PROFILE_ENABLED", raising=False)
+    assert resolve_chandelier_mult("Scalp1m", "scalp", 3.0) == 1.75
+    assert resolve_be_trigger_r("Scalp1m", "scalp", 1.0) == 0.4
 
 
 def test_profile_off_returns_default(monkeypatch):

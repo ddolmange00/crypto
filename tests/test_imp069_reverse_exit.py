@@ -12,9 +12,9 @@ from engine.execution.base import Position, PositionSide
 
 # ── env toggles ──────────────────────────────────────────────────────
 
-def test_default_disabled(monkeypatch):
+def test_default_enabled(monkeypatch):
     monkeypatch.delenv("CRYPTO_REVERSE_EXIT_ENABLED", raising=False)
-    assert rx.is_enabled() is False
+    assert rx.is_enabled() is True
 
 
 @pytest.mark.parametrize("val", ["1", "true", "on", "yes"])
@@ -53,7 +53,7 @@ def _long_pos(symbol="BTCUSDT", qty=1.0):
 
 
 def test_disabled_returns_none(monkeypatch):
-    monkeypatch.delenv("CRYPTO_REVERSE_EXIT_ENABLED", raising=False)
+    monkeypatch.setenv("CRYPTO_REVERSE_EXIT_ENABLED", "0")
     assert rx.evaluate(_sig(), _long_pos()) is None
 
 

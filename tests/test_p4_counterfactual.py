@@ -6,6 +6,8 @@ lookahead/overclaim 없음(MFE/MAE 극값 한계 정직).
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import gzip
+import json
 
 import pytest
 
@@ -233,3 +235,51 @@ def test_imp317_action_log_none_disables(tmp_path):
     res = run(tl, tmp_path / "noresp.jsonl", action_log=None)
     assert res["llm_link_stats"]["n_total"] == 0
     assert res["by_action_llm"] == {}
+
+
+def test_response_log_archive_is_read_for_counterfactual(tmp_path):
+    """AB-0017 prerequisite: pruned response_log archive remains visible to P4 analytics."""
+    from scripts.p4_counterfactual_analytics import run
+
+    tl = tmp_path / "trade_log.json"
+    _write_json(tl, _trade_pair())
+    active_response_log = tmp_path / "data" / "response_log.jsonl"
+    archive_dir = tmp_path / "data" / "archive"
+    active_response_log.parent.mkdir()
+    archive_dir.mkdir()
+    active_response_log.write_text("", encoding="utf-8")
+    archived = {
+        "pair_id": "p1",
+        "source": "static",
+        "executed": True,
+        "action": "BE_R",
+        "trigger": "r>=1",
+        "old_sl": 95.0,
+        "new_sl": 100.0,
+    }
+    with gzip.open(archive_dir / "response_log.pruned_20260617.jsonl.gz", "wt", encoding="utf-8") as fh:
+        fh.write(json.dumps(archived) + "\n")
+
+    res = run(tl, active_response_log, action_log=None)
+
+    assert res["by_action"]["BE_R"]["n"] == 1
+    assert res["by_action"]["BE_R"]["avg_stop_delta_r"] == pytest.approx(1.0)
+
+
+def test_response_log_archive_read_issues_are_reported(tmp_path):
+    """Malformed archive rows must not disappear silently from P4 diagnostics."""
+    from scripts.p4_counterfactual_analytics import run
+
+    tl = tmp_path / "trade_log.json"
+    active_response_log = tmp_path / "data" / "response_log.jsonl"
+    archive_dir = active_response_log.parent / "archive"
+    active_response_log.parent.mkdir()
+    archive_dir.mkdir()
+    tl.write_text("[]", encoding="utf-8")
+    active_response_log.write_text("", encoding="utf-8")
+    with gzip.open(archive_dir / "response_log.pruned_20260617.jsonl.gz", "wt", encoding="utf-8") as fh:
+        fh.write("{bad json\n")
+
+    res = run(tl, active_response_log)
+
+    assert any(issue["kind"] == "malformed_json" for issue in res["read_issues"])

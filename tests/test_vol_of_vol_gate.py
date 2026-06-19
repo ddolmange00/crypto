@@ -10,9 +10,9 @@ _LO = SimpleNamespace(vol_of_vol_high=False)
 
 
 class TestMode:
-    def test_default_off(self, monkeypatch):
+    def test_default_observe(self, monkeypatch):
         monkeypatch.delenv("CRYPTO_VOL_OF_VOL_FREEZE_MODE", raising=False)
-        assert vol_of_vol_freeze_mode() == "off"
+        assert vol_of_vol_freeze_mode() == "observe"
 
     def test_invalid_falls_to_off(self, monkeypatch):
         monkeypatch.setenv("CRYPTO_VOL_OF_VOL_FREEZE_MODE", "bogus")
@@ -21,7 +21,7 @@ class TestMode:
 
 class TestFreezeDecision:
     def test_off_never_freezes(self, monkeypatch):
-        monkeypatch.delenv("CRYPTO_VOL_OF_VOL_FREEZE_MODE", raising=False)
+        monkeypatch.setenv("CRYPTO_VOL_OF_VOL_FREEZE_MODE", "off")
         d = evaluate_freeze(_HI, "MomentumBurst")
         assert d.would_freeze is False
         assert d.should_block is False

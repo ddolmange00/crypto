@@ -12,6 +12,7 @@ flowchart TD
     A0 --> A1
   end
   subgraph P1["1 · 규칙 숙지"]
+    R0["의도해석: 예시≠구현목표<br/>큰 틀·계층·공통계약 먼저"]
     R1["행동: 0-A 추정금지 · 0-D 팩트검수 · 0-F 종료4점검"]
     R2["안전 불가침: 실거래차단 · kill_switch · 심볼제한 · 메인넷주문 금지"]
     R3["라우팅 도리: 구현=Claude / 적대검증=Codex / 넓이=서브에이전트"]
@@ -42,11 +43,11 @@ flowchart TD
   end
   subgraph SK["스킬·명령 · 자율 사용"]
     K1["검증: /codex-review /codex-safety /codex-quant<br/>/codex-test /codex-redteam /gpt-structure"]
-    K2["보안·리뷰: /security-review · engineering:code-review · /verify · /simplify"]
-    K3["자료·연구: trade-note 자료자동분류 · deep-research"]
-    K4["데이터·백테분석: data:analyze · create-viz · statistical-analysis · validate-data"]
-    K5["문서·산출: anthropic-skills pdf/docx/xlsx · data:build-dashboard"]
-    K6["운영: /run · /loop · /schedule · consolidate-memory · update-config"]
+    K2["보안·리뷰: /security-review · engineering:code-review · /verify · /simplify<br/>Superpowers-derived debug/TDD/verify/review skills"]
+    K3["자료·연구: openai-docs · agent-reach · insane-search · web/browser · GitHub/Drive/Notion connectors<br/>cookie/login 채널과 bypass성 확장은 task-gated"]
+    K4["데이터·백테분석: jupyter-notebook · spreadsheets · repo scripts<br/>data:analyze/create-viz/validate-data"]
+    K5["문서·산출: documents · presentations · spreadsheets · pdf<br/>blog roles · humanizer-zh"]
+    K6["운영/목표/메모리/그래프: /goal · /run · /loop · built-in memory+aibrain<br/>qiaomu-goal-meta-skill · GitNexus/claude-mem류는 install-gated"]
   end
   subgraph GT["3 · 강제 레이어 STOP · 편집/Bash 마다"]
     PA["PreToolUse: 메인넷ep/LIVE/secret 도입 → DENY · .env/안전툴링 → ASK"]
@@ -88,10 +89,14 @@ flowchart TD
 |---|---|---|
 | 검증(프로젝트) | `/codex-review` `/codex-safety` `/codex-quant` `/codex-test` `/codex-redteam` `/gpt-structure` | codex_required 영역 변경 후 |
 | 보안·리뷰 | `/security-review` · `engineering:code-review` · `/verify` · `/simplify` | diff 리뷰·구현 검증 |
-| 자료·연구 | `trade-note`(매매자료 자동분류·저장) · `deep-research` | 자료 투척·심층조사 |
-| 데이터·백테 | `data:analyze` `data:create-viz` `data:statistical-analysis` `data:validate-data` | 백테/shadow/로그 분석 |
-| 문서·산출 | `anthropic-skills:pdf/docx/xlsx` · `data:build-dashboard` | 리포트·대시보드 |
-| 운영 | `/run` `/loop` `/schedule` · `consolidate-memory` · `update-config` | 실행·반복·설정 |
+| Superpowers-derived | `writing-plans` · `executing-plans` · `test-driven-development` · `systematic-debugging` · `verification-before-completion` · `requesting-code-review` · `receiving-code-review` | 다단계 계획, TDD, 루트원인 디버깅, 완료 전 검증, 코드리뷰 |
+| 자료·연구 | `openai-docs` · `agent-reach` · `insane-search` · web/browser · GitHub/Google Drive/Notion connectors · `playwright` | OpenAI/Codex 최신정보, 외부자료, 소셜/영상/RSS, 공개 blocked/WAF URL 진단, UI검증 |
+| 데이터·백테 | `jupyter-notebook` · `spreadsheets` · repo scripts · `data:analyze/create-viz/statistical-analysis/validate-data` | 백테/shadow/로그/시트 분석 |
+| 문서·산출 | `documents` · `presentations` · `spreadsheets` · `pdf` · blog roles · `humanizer-zh` | 리포트·문서·슬라이드·PDF·대시보드·공개문장 다듬기 |
+| 운영/목표/메모리 | built-in memory · `aibrain/` · `/goal` · `/run` `/loop` `/schedule` · `qiaomu-goal-meta-skill` · `consolidate-memory` · `update-config` | 실행·반복·상태연속성·검증 가능한 목표계약 |
+| 외부 미설치/게이트 후보 | claude-mem · GitNexus · Superpowers full plugin/hooks · insane-search full Claude plugin/marketplace flow | reference only 또는 AGENTS.md 8범주 검토+대표님 승인 후 |
 
-> 핵심: **codex MCP = 독립 검증의 축, ollama = 무료 발산, 시장데이터 MCP = 읽기 교차확인.**
+> 핵심: **예시는 의도 설명용 샘플 → 큰 틀·계층·공통계약 먼저.**
+> 전략은 Thesis 참고 의견 생산자이며 주문은 `Thesis -> RiskGate -> Execution` 단일 경로만 탄다.
+> **codex MCP = 독립 검증의 축, ollama = 무료 발산, 시장데이터 MCP = 읽기 교차확인.**
 > notion/UI/filesystem 은 명시 요청+승인 없이는 자율 사용 금지(AGENTS.md 승인 게이트).

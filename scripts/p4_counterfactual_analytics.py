@@ -45,6 +45,7 @@ from scripts.llm_tp_sl_outcome_analytics import (
     build_trade_windows,
     _safe_float,
 )
+from engine.review.archive_jsonl import load_jsonl_with_archives
 
 _DEFAULT_TRADE_LOG = Path("data") / "trade_log.json"
 _DEFAULT_RESPONSE_LOG = Path("data") / "response_log.jsonl"
@@ -254,19 +255,7 @@ def analyze_trade(window, responses_by_pair: Dict[str, List[Mapping[str, Any]]],
 
 
 def _load_jsonl(path: Path) -> List[dict]:
-    rows: List[dict] = []
-    if not path.exists():
-        return rows
-    with path.open("r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rows.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
-    return rows
+    return load_jsonl_with_archives(path).records
 
 
 def run(trade_log: Path, response_log: Path, max_rows: Optional[int] = None,
@@ -288,7 +277,10 @@ def run(trade_log: Path, response_log: Path, max_rows: Optional[int] = None,
         if str(t.get("note") or "").lower() == "partial_close" and t.get("pair_id"):
             pairs_with_partial.add(str(t.get("pair_id")))
 
-    responses = _load_jsonl(response_log)
+    read_issues: List[dict] = []
+    response_load = load_jsonl_with_archives(response_log)
+    read_issues.extend({"source": "response_log", **issue} for issue in response_load.issues)
+    responses = response_load.records
     responses_by_pair: Dict[str, List[Mapping[str, Any]]] = defaultdict(list)
     for r in responses:
         pid = r.get("pair_id")
@@ -305,7 +297,9 @@ def run(trade_log: Path, response_log: Path, max_rows: Optional[int] = None,
     llm_stats = {"n_total": 0, "n_linked": 0, "n_unlinked": 0,
                  "n_executed_linked": 0, "n_blocked_linked": 0, "n_sl_change_linked": 0}
     if action_log is not None:
-        for a in _load_jsonl(action_log):
+        action_load = load_jsonl_with_archives(action_log)
+        read_issues.extend({"source": "action_log", **issue} for issue in action_load.issues)
+        for a in action_load.records:
             llm_stats["n_total"] += 1
             pid = a.get("pair_id")
             if not pid or str(pid) not in opener_ids:
@@ -392,6 +386,7 @@ def run(trade_log: Path, response_log: Path, max_rows: Optional[int] = None,
         "by_action": by_action_out,
         "by_action_llm": by_action_llm_out,
         "llm_link_stats": llm_stats,
+        "read_issues": read_issues,
         "not_claimed": [
             "SL·TP 둘 다 touch 시 선후관계(tick path 필요)",
             "stop-out 이후 회복 여부(포지션 닫혀 경로 단절)",

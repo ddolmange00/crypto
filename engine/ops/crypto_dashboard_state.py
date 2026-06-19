@@ -103,8 +103,8 @@ from engine.ops.crypto_engine_taxonomy import (  # noqa: F401
     _CRYPTO_ENGINE_LABELS,
     _CRYPTO_ENGINE_DESCRIPTIONS,
     _CRYPTO_RUNTIME_ENGINE_CLASSES,
-    _CRYPTO_OPTIONAL_ENGINE_FLAGS,
-    _CRYPTO_OPTIONAL_ENGINE_FLAG_BY_CLASS,
+    _CRYPTO_ENTRY_PLUGIN_FLAGS,
+    _CRYPTO_ENTRY_PLUGIN_FLAG_BY_CLASS,
     _CRYPTO_CANDIDATE_ENGINE_CLASSES,
     _CRYPTO_BACKTEST_ONLY_ENGINE_CLASSES,
     _CRYPTO_IMPLEMENTED_ENGINE_CLASSES,
@@ -187,19 +187,9 @@ def _date_key_kst(value) -> str:
 
 def _load_crypto_env(env_path: Path) -> dict:
     """CRYPTO_PROJECT/.env 파싱 (단순 KEY=VALUE 라인)."""
-    env: dict = {}
-    try:
-        with open(env_path, encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                k, _, v = line.partition("=")
-                v = v.split("#", 1)[0].strip()
-                env[k.strip()] = v
-    except OSError:
-        pass
-    return env
+    from engine.ops.crypto_dashboard_env import load_crypto_env
+
+    return load_crypto_env(env_path)
 
 
 def _safe_float(value, default: float = 0.0) -> float:
@@ -217,61 +207,27 @@ def _short_text(value, max_len: int = 160) -> str:
 
 
 def _crypto_env_flag(env: dict, name: str, default: bool = False) -> bool:
-    raw = os.environ.get(name, env.get(name))
-    if raw is None:
-        return default
-    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+    from engine.ops.crypto_dashboard_env import crypto_env_flag
+
+    return crypto_env_flag(env, name, default)
 
 
 def _load_crypto_engine_presets(paths: CryptoPaths) -> Tuple[dict, set]:
-    path = paths.engine_presets
-    if not path.exists():
-        return {}, set()
-    try:
-        spec = importlib.util.spec_from_file_location("_crypto_engine_presets", str(path))
-        if spec is None or spec.loader is None:
-            return {}, set()
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        presets = getattr(mod, "PRESETS", {})
-        always_on = getattr(mod, "ALWAYS_ON_META", set())
-        return dict(presets) if isinstance(presets, dict) else {}, set(always_on or set())
-    except Exception:
-        return {}, set()
+    from engine.ops.crypto_dashboard_algorithms import load_crypto_engine_presets
+
+    return load_crypto_engine_presets(paths.engine_presets)
 
 
 def _crypto_parse_preset_per_symbol(env: dict) -> Dict[str, str]:
-    raw = os.environ.get("PRESET_PER_SYMBOL", env.get("PRESET_PER_SYMBOL", ""))
-    if not raw:
-        return {}
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError:
-        return {}
-    if not isinstance(parsed, dict):
-        return {}
-    return {
-        str(symbol).upper(): str(preset).upper()
-        for symbol, preset in parsed.items()
-        if symbol and preset
-    }
+    from engine.ops.crypto_dashboard_algorithms import parse_preset_per_symbol
+
+    return parse_preset_per_symbol(env)
 
 
 def _crypto_preset_engines(preset: str, presets: dict, always_on: set) -> Tuple[set, str]:
-    key = str(preset or "TRIPLE_CROWN").upper()
-    if key not in presets:
-        return set(always_on), "unknown_preset"
-    raw = presets.get(key)
-    if raw is None:
-        engines: set = set()
-        for item in presets.values():
-            if isinstance(item, (set, list, tuple)):
-                engines.update(str(x) for x in item)
-        engines.update(always_on)
-        return engines, "all"
-    engines = {str(x) for x in raw}
-    engines.update(always_on)
-    return engines, "preset"
+    from engine.ops.crypto_dashboard_algorithms import preset_engines
+
+    return preset_engines(preset, presets, always_on)
 
 
 # ─── order log parser (pnl_server _parse_order_log 그대로) ───────────────────
@@ -603,111 +559,9 @@ def _crypto_close_pnl_pct(opener: dict, closer: dict) -> Optional[float]:
 
 
 def _crypto_entry_algorithm_inventory(env: dict, paths: CryptoPaths) -> Tuple[List[dict], dict]:
-    presets, always_on = _load_crypto_engine_presets(paths)
-    active_preset = str(
-        os.environ.get("ACTIVE_PRESET", env.get("ACTIVE_PRESET", "TRIPLE_CROWN")) or "TRIPLE_CROWN"
-    ).upper()
-    preset_per_symbol = _crypto_parse_preset_per_symbol(env)
-    buckets: Dict[str, dict] = {}
-    preset_sources: List[dict] = []
-    runtime_classes = set(_CRYPTO_RUNTIME_ENGINE_CLASSES)
-    runtime_classes.update(
-        class_name
-        for flag, class_name in _CRYPTO_OPTIONAL_ENGINE_FLAGS
-        if _crypto_env_flag(env, flag, default=False)
-    )
+    from engine.ops.crypto_dashboard_algorithms import entry_algorithm_inventory
 
-    def _bucket(class_name: str) -> dict:
-        class_name = _crypto_engine_class_name(class_name)
-        label = _crypto_engine_label(class_name)
-        if label not in buckets:
-            scope = _crypto_engine_scope(class_name)
-            buckets[label] = {
-                "engine": label,
-                "class_name": class_name,
-                "description": _CRYPTO_ENGINE_DESCRIPTIONS.get(label, ""),
-                "implemented": class_name in _CRYPTO_IMPLEMENTED_ENGINE_CLASSES,
-                "runtime_wired": class_name in runtime_classes,
-                "active": False,
-                "configured": False,
-                "configured_not_runtime": False,
-                "symbols": set(),
-                "observed_symbols": set(),
-                "presets": set(),
-                "source": "implemented",
-                "scope": scope,
-                "scope_label": _CRYPTO_SCOPE_LABELS.get(scope, scope),
-                "env_flag": _CRYPTO_OPTIONAL_ENGINE_FLAG_BY_CLASS.get(class_name),
-                "env_enabled": (
-                    _crypto_env_flag(env, _CRYPTO_OPTIONAL_ENGINE_FLAG_BY_CLASS[class_name], default=False)
-                    if class_name in _CRYPTO_OPTIONAL_ENGINE_FLAG_BY_CLASS
-                    else None
-                ),
-            }
-        return buckets[label]
-
-    for class_name in _CRYPTO_IMPLEMENTED_ENGINE_CLASSES:
-        _bucket(class_name)
-
-    def _mark_configured(class_name: str, symbol: str, preset: str, source: str) -> None:
-        b = _bucket(class_name)
-        b["configured"] = True
-        b["symbols"].add(symbol)
-        b["presets"].add(preset)
-        if b["class_name"] in runtime_classes:
-            b["active"] = True
-            b["source"] = "preset"
-        else:
-            b["configured_not_runtime"] = True
-            b["source"] = source
-
-    if preset_per_symbol:
-        for symbol, preset in sorted(preset_per_symbol.items()):
-            engines, source = _crypto_preset_engines(preset, presets, always_on)
-            preset_sources.append({"symbol": symbol, "preset": preset, "source": source})
-            for class_name in engines:
-                _mark_configured(class_name, symbol, preset, source)
-    else:
-        engines, source = _crypto_preset_engines(active_preset, presets, always_on)
-        preset_sources.append({"symbol": "전체", "preset": active_preset, "source": source})
-        for class_name in engines:
-            _mark_configured(class_name, "전체", active_preset, source)
-
-    for flag, class_name in _CRYPTO_OPTIONAL_ENGINE_FLAGS:
-        if not _crypto_env_flag(env, flag, default=False):
-            continue
-        b = _bucket(class_name)
-        b["symbols"].add("전체")
-        b["presets"].add(flag)
-        b["configured"] = True
-        b["active"] = True
-        b["runtime_wired"] = True
-        b["source"] = "env_optional"
-
-    algorithms = []
-    for item in buckets.values():
-        algorithms.append({
-            **item,
-            "symbols": sorted(item["symbols"]),
-            "observed_symbols": sorted(item["observed_symbols"]),
-            "presets": sorted(item["presets"]),
-        })
-    algorithms.sort(key=lambda x: (
-        not x["active"],
-        x.get("scope") != "runtime_core",
-        x["engine"].lower(),
-        x["class_name"],
-    ))
-    active_count = sum(1 for item in algorithms if item.get("active"))
-    implemented_count = sum(1 for item in algorithms if item.get("implemented"))
-    return algorithms, {
-        "active_preset": active_preset,
-        "preset_per_symbol": preset_sources,
-        "basis": "CRYPTO_PROJECT .env + engine_presets.py",
-        "performance_basis": "data/trade_log.json opener signal + paired close rows",
-        "implemented_count": implemented_count,
-        "active_count": active_count,
-    }
+    return entry_algorithm_inventory(env, paths.engine_presets)
 
 
 def _crypto_entry_algorithm_stats(
@@ -755,7 +609,7 @@ def _crypto_entry_algorithm_stats(
                 "source": "historical",
                 "scope": scope,
                 "scope_label": _CRYPTO_SCOPE_LABELS.get(scope, scope),
-                "env_flag": _CRYPTO_OPTIONAL_ENGINE_FLAG_BY_CLASS.get(resolved_class),
+                "env_flag": _CRYPTO_ENTRY_PLUGIN_FLAG_BY_CLASS.get(resolved_class),
                 "env_enabled": None,
                 "status": "historical",
                 "status_label": "기록만",
@@ -1054,10 +908,9 @@ def _is_paper_broker(env_path: Path) -> bool:
     """IMP-353: paper(메인넷-가격 PaperBroker) venue 인가? `.env CRYPTO_BROKER=paper`
     (봇이 mode 를 명시 전달 → BOT_MODE 미설정일 수 있음) 또는 BOT_MODE=paper.
     paper → 가격=mainnet ticker, 잔고=paper SSOT(positions_paper.json cash_balance)."""
-    env = _load_crypto_env(env_path)
-    if (env.get("CRYPTO_BROKER") or "").strip().lower() == "paper":
-        return True
-    return (env.get("BOT_MODE") or "").strip().lower() == "paper"
+    from engine.ops.crypto_dashboard_env import is_paper_broker
+
+    return is_paper_broker(env_path)
 
 
 def _fetch_paper_cash_balance(project_root: Path) -> Optional[float]:
@@ -1076,13 +929,9 @@ def _fetch_paper_cash_balance(project_root: Path) -> Optional[float]:
 
 def _active_modes(env_path: Path) -> set:
     """현재 활성 봇 모드 기준 합산 대상 모드 set. (.env CRYPTO_BROKER=paper / BOT_MODE)."""
-    override = os.environ.get("CRYPTO_ACTIVE_MODES", "").strip()
-    if override:
-        return {m.strip() for m in override.split(",") if m.strip()}
-    # IMP-353: CRYPTO_BROKER=paper 도 paper venue 로 인식(BOT_MODE 미설정 시에도).
-    if _is_paper_broker(env_path):
-        return {"paper"}
-    return {"virtual"}
+    from engine.ops.crypto_dashboard_env import active_modes
+
+    return active_modes(env_path)
 
 
 def _fetch_btc_daily_closes(
@@ -1325,19 +1174,12 @@ def load_crypto_data(
     growth = build_growth(series_viz, starting_balance, recon_positions or [], btc_closes_by_date=btc_closes)
 
     # Phase 4: epoch 성과 귀속 — in-place 변경(version_log flags) 단위로 net-R 비교 + 표본게이트.
-    # 새 엔진 ON 플래그(분리형)는 epoch 안 끊음. 완전한 목록 = dashboard SSOT 6개
-    # (_CRYPTO_OPTIONAL_ENGINE_FLAGS) + bot.py _build_optional_signal_engines_from_env 추가 4개.
-    # (Codex S0: 두 곳에 흩어진 optional 엔진 — 둘 다 포함해야 false epoch-cut 방지.)
+    # 새 entry plugin 포함 플래그(분리형)는 epoch 안 끊음. 완전한 목록은 crypto_engine_taxonomy 의
+    # _CRYPTO_ENTRY_PLUGIN_FLAGS 가 SSOT다. bot.py 쪽 추가분을 여기서 다시 하드코딩하지 않는다.
     # 미인식 엔진은 epoch 절단되되 unclassified_flags 로 노출 → owner 가 재분류(안전망).
     from engine.review.epoch_metrics import build_epochs
     from engine.review.version_log import load_version_log
-    _engine_enable_flags = tuple(flag for flag, _cls in _CRYPTO_OPTIONAL_ENGINE_FLAGS) + (
-        "CRYPTO_HTF_SWING_FAILURE_ENABLED",   # HTFSwingFailureEngine (bot.py)
-        "CRYPTO_LONG_SHORT_RATIO_ENABLED",    # LongShortRatioExtremeEngine
-        "CRYPTO_LSR_FLAT_FUNDING_ENABLED",    # LongShortRatioFlatFundingEngine (Phase 4 포켓)
-        "CRYPTO_FEAR_GREED_ENABLED",          # FearGreedExtremeEngine
-        "CRYPTO_MTF_SWING_ENABLED",           # MTFConfluenceSwingSignal
-    )
+    _engine_enable_flags = tuple(flag for flag, _cls in _CRYPTO_ENTRY_PLUGIN_FLAGS)
     epochs = build_epochs(
         recon_positions or [], load_version_log(),
         engine_enable_flags=_engine_enable_flags,

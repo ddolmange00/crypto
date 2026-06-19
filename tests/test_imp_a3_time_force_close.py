@@ -8,7 +8,7 @@ CLAUDE.md §0-E 5단계 표준 프로세스 step 4: 옵션 ON/OFF 양쪽 동작 
   Day5m   → 20 min
   Day15m  → 60 min
 
-per-engine OFF (default) 시 기존 style 기반 동작 그대로 유지.
+per-engine ON (default) 시 엔진 이름 기반 동작. explicit OFF 시 기존 style 기반 동작.
 """
 from __future__ import annotations
 
@@ -61,11 +61,10 @@ def _clear_env(monkeypatch):
         monkeypatch.delenv(key, raising=False)
 
 
-def test_per_engine_default_off_fallback_to_style():
-    """per_engine_enabled OFF (default) → 엔진 이름 무시, style 매핑 사용."""
+def test_per_engine_default_on_uses_engine_window():
+    """per_engine_enabled ON (default) → 엔진 이름 기반 분봉 window 사용."""
     pos = _make_pos(engine_name="Scalp1m", style=TradeStyle.SCALP)
-    # default 스타일 매핑: scalp=60min
-    assert _tb.resolve_max_hold(pos) == 60
+    assert _tb.resolve_max_hold(pos) == 2
 
 
 def test_per_engine_off_explicit():
@@ -140,9 +139,9 @@ def test_evaluate_no_time_stop_per_engine_scalp1m_within_window(monkeypatch):
     assert decision is None  # 1 < 2
 
 
-def test_evaluate_legacy_scalp_default_60min_no_stop_at_3min(monkeypatch):
-    """per_engine OFF (default) — 3분 보유는 미발화 (scalp=60min)."""
-    monkeypatch.delenv("CRYPTO_TB_PER_ENGINE_ENABLED", raising=False)
+def test_evaluate_legacy_scalp_explicit_off_60min_no_stop_at_3min(monkeypatch):
+    """per_engine explicit OFF — 3분 보유는 미발화 (scalp=60min)."""
+    monkeypatch.setenv("CRYPTO_TB_PER_ENGINE_ENABLED", "0")
     pos = _make_pos(engine_name="Scalp1m", opened_minutes_ago=3)
     decision = _tb.evaluate_triple_barrier(pos, current_price=100_500.0)
     assert decision is None

@@ -14,8 +14,8 @@ Default schedule (configurable via env):
         4      → 0.25
         5+     → already blocked by max_consecutive_losses gate
 
-Default OFF (CLAUDE.md §0-C — paper-monitored before enabling). Toggle
-via ``CRYPTO_DRAWDOWN_DAMPER_ENABLED``. Custom schedule via
+Default ON as part of the risk system. Explicit env OFF is rollback only.
+Custom schedule via
 ``CRYPTO_DRAWDOWN_DAMPER_SCHEDULE`` as a comma-separated list,
 e.g. ``"1.0,1.0,0.75,0.5,0.25"`` (index = consecutive_losses).
 """
@@ -29,7 +29,7 @@ DEFAULT_SCHEDULE: List[float] = [1.0, 1.0, 0.75, 0.50, 0.25]
 
 
 def is_enabled() -> bool:
-    return os.getenv("CRYPTO_DRAWDOWN_DAMPER_ENABLED", "0").strip().lower() in (
+    return os.getenv("CRYPTO_DRAWDOWN_DAMPER_ENABLED", "1").strip().lower() in (
         "1", "true", "yes", "on",
     )
 

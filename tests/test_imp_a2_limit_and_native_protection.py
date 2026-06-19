@@ -91,14 +91,14 @@ def test_protection_env_on(monkeypatch):
     assert is_exchange_native_protection_enabled() is True
 
 
-def test_disaster_stop_default_off():
+def test_disaster_stop_default_on():
     from engine.execution.binance_virtual import (
         get_exchange_native_disaster_stop_buffer_bps,
         is_exchange_native_disaster_stop_enabled,
     )
 
-    assert is_exchange_native_disaster_stop_enabled() is False
-    assert get_exchange_native_disaster_stop_buffer_bps() == 0.0
+    assert is_exchange_native_disaster_stop_enabled() is True
+    assert get_exchange_native_disaster_stop_buffer_bps() == 50.0
 
 
 def test_disaster_stop_env_on(monkeypatch):
@@ -778,8 +778,9 @@ def test_virtual_place_protective_orders_normalizes_short_prices_to_tick(tmp_pat
     assert tp_kwargs["stop_price"] == pytest.approx(99_000.1)
 
 
-def test_virtual_auto_protection_hook_off_default(tmp_path):
-    """default OFF — 진입 성공해도 protective 호출 X."""
+def test_virtual_auto_protection_hook_explicit_off(tmp_path, monkeypatch):
+    """explicit OFF rollback — 진입 성공해도 protective 호출 X."""
+    monkeypatch.setenv("CRYPTO_EXCHANGE_NATIVE_DISASTER_STOP_ENABLED", "0")
     fake_client = MagicMock()
     fake_client.new_order.return_value = {
         "status": "FILLED", "executedQty": "0.01", "avgPrice": "100000",
@@ -926,8 +927,9 @@ def test_imp327_full_close_cancels_orphan_when_native_on(tmp_path, monkeypatch):
     fake_client.cancel_all_orders.assert_called_once_with("BTCUSDT")
 
 
-def test_imp327_full_close_skips_cancel_when_native_off(tmp_path):
+def test_imp327_full_close_skips_cancel_when_native_off(tmp_path, monkeypatch):
     """native OFF → 거래소 보호주문 자체가 없으므로 cancel skip (불필요 API 회피)."""
+    monkeypatch.setenv("CRYPTO_EXCHANGE_NATIVE_DISASTER_STOP_ENABLED", "0")
     fake_client = MagicMock()
     fake_client.new_order.return_value = _filled_close_resp("0.01")
     broker = _make_virtual_broker(tmp_path, fake_client)

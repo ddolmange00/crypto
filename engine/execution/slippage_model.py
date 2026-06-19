@@ -8,9 +8,8 @@ estimate. Real-world slippage depends on:
   * **Order notional vs visible depth** — larger orders walk the book
     further (deferred — measured per-symbol depth required).
 
-Default OFF — explicit toggle ``CRYPTO_DYNAMIC_SLIPPAGE_ENABLED=1`` to
-keep historical baselines (single 1bp) reproducible for back-test
-comparison. When OFF, callers fall back to ``settings.slippage_bps``.
+Default ON as part of execution pricing. Explicit OFF falls back to
+``settings.slippage_bps`` for rollback or controlled comparison.
 
 Multipliers (default schedule, tunable via env):
 
@@ -50,7 +49,7 @@ _TIER_ENV = {
 
 
 def is_enabled() -> bool:
-    return os.getenv("CRYPTO_DYNAMIC_SLIPPAGE_ENABLED", "0").strip().lower() in (
+    return os.getenv("CRYPTO_DYNAMIC_SLIPPAGE_ENABLED", "1").strip().lower() in (
         "1", "true", "yes", "on",
     )
 

@@ -858,6 +858,24 @@ def test_date_key_kst_utc_to_kst():
     assert _date_key_kst("2026-05-31T20:00:00+00:00") == "2026-06-01"
 
 
+def test_entry_algorithm_inventory_delegates_to_ops_module(tmp_path):
+    import inspect
+    import importlib
+    import engine.ops.crypto_dashboard_state as mod
+    algorithm_mod = importlib.import_module("engine.ops.crypto_dashboard_algorithms")
+
+    paths = _make_paths(tmp_path)
+    env = {"ACTIVE_PRESET": "TRIPLE_CROWN"}
+
+    assert mod._crypto_entry_algorithm_inventory(env, paths) == algorithm_mod.entry_algorithm_inventory(
+        env,
+        paths.engine_presets,
+    )
+    assert "entry_algorithm_inventory(env, paths.engine_presets)" in inspect.getsource(
+        mod._crypto_entry_algorithm_inventory
+    )
+
+
 def test_load_crypto_data_shape_and_winrate(tmp_path):
     paths = _make_paths(tmp_path)
     orders = [
@@ -1225,7 +1243,11 @@ def test_mainnet_testnet_price_cache_isolated(monkeypatch):
 
 
 def test_is_paper_broker_and_active_modes_from_crypto_broker(tmp_path):
+    import inspect
+    import importlib
     import engine.ops.crypto_dashboard_state as mod
+    env_mod = importlib.import_module("engine.ops.crypto_dashboard_env")
+
     paper_env = tmp_path / ".env.paper"
     paper_env.write_text("CRYPTO_BROKER=paper\n", encoding="utf-8")
     virtual_env = tmp_path / ".env.virtual"
@@ -1238,6 +1260,10 @@ def test_is_paper_broker_and_active_modes_from_crypto_broker(tmp_path):
     assert mod._is_paper_broker(bot_mode_env) is True   # legacy BOT_MODE 경로도 인식
     assert mod._active_modes(paper_env) == {"paper"}
     assert mod._active_modes(virtual_env) == {"virtual"}
+    assert env_mod.is_paper_broker(paper_env) is True
+    assert env_mod.active_modes(virtual_env) == {"virtual"}
+    assert "is_paper_broker(env_path)" in inspect.getsource(mod._is_paper_broker)
+    assert "active_modes(env_path)" in inspect.getsource(mod._active_modes)
 
 
 def test_fetch_paper_cash_balance(tmp_path, monkeypatch):

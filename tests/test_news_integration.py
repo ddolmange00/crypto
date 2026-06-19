@@ -77,12 +77,12 @@ def test_market_snapshot_news_default():
     assert f["news_sentiment"].default is None
 
 
-# ── ③ orchestrator 뉴스 헬퍼 default OFF ──────────────────────────────────────
-def test_news_context_helpers_default_off(monkeypatch):
+# ── ③ orchestrator 뉴스 헬퍼 default ON ───────────────────────────────────────
+def test_news_context_helpers_default_on(monkeypatch):
     import engine.ai_native.orchestrator as O
     monkeypatch.delenv("CRYPTO_AINC_NEWS_CONTEXT_ENABLED", raising=False)
     monkeypatch.delenv("CRYPTO_AINC_NEWS_LIMIT", raising=False)
-    assert O._news_context_enabled() is False
+    assert O._news_context_enabled() is True
     assert O._news_limit() == 5
     monkeypatch.setenv("CRYPTO_AINC_NEWS_CONTEXT_ENABLED", "1")
     assert O._news_context_enabled() is True

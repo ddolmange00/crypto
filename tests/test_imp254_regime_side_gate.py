@@ -112,11 +112,15 @@ def test_snapshot_none_legacy(monkeypatch):
 #     gate 는 effective_score 만 산출(차단 없음), grade 로 전달.
 def test_executor_wires_regime_side_before_grade():
     from engine.execution import executor as _ex
-    src = inspect.getsource(_ex.Executor._execute_signal_locked)
-    assert "_apply_regime_side_gate" in src
-    assert "_gate_score" in src
-    assert "int(round(_gate_score))" in src   # classify_grade 가 raw 아닌 effective score 받음
-    assert '"block_layer": "setup_quality"' in src   # setup_quality 는 아직 인라인
+    helper_src = inspect.getsource(_ex.Executor._build_initial_entry_gate_stages)
+    runner_src = inspect.getsource(_ex.Executor._run_initial_entry_gates)
+    execute_src = inspect.getsource(_ex.Executor._execute_signal_locked)
+    assert "_apply_regime_side_gate" in helper_src
+    assert "state.gate_score = gate_score" in helper_src
+    assert "_build_initial_entry_gate_stages" in runner_src
+    assert "initial_gates.gate_score" in execute_src
+    assert "int(round(state.gate_score))" in runner_src   # classify_grade 가 raw 아닌 effective score 받음
+    assert '"block_layer": "setup_quality"' in execute_src
     # gate 는 effective_score 만 산출 — 방향 veto 코드 제거 확인(side_permission_blocked 잔존 0).
     gate_src = inspect.getsource(_ex.Executor._apply_regime_side_gate)
     assert "side_permission_blocked" not in gate_src   # hard-veto 폐기

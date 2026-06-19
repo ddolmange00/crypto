@@ -67,7 +67,8 @@ def test_tp1_not_suppressed_during_grace(monkeypatch):
 
 def test_grace_off_parity_time_stop_fires(monkeypatch):
     monkeypatch.setenv("CRYPTO_TB_PER_ENGINE_ENABLED", "1")
-    # grace OFF (default) → hold=2 ≥ max_hold(2) → 기존대로 TIME_STOP
+    monkeypatch.setenv("CRYPTO_TB_FILL_GRACE_ENABLED", "0")
+    # explicit grace OFF → hold=2 ≥ max_hold(2) → 기존대로 TIME_STOP
     d = tb.evaluate_triple_barrier(_pos(), 100_000.0, holding_minutes=2)
     assert d is not None and d.reason == "time_stop"
 

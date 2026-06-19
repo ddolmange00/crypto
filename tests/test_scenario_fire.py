@@ -21,6 +21,9 @@ def test_long_signal_built():
     assert any("Breakdown" in f for f in sig.entry_factors)
     assert sig.source_engine == "Breakdown"        # Phase 1-2: regime 게이트가 원엔진 polarity 판정
     assert sig.decision_id == "d1" and sig.sl_basis == "zone_scenario"
+    assert sig.entry_plan is not None
+    assert sig.entry_plan.signal.symbol == sig.symbol
+    assert sig.entry_plan.entry_price == sig.entry_price
     # 좌표 정합(long: sl<entry<tp1<... )
     assert sig.stop_loss < sig.entry_price < sig.take_profit_1
 
@@ -58,6 +61,15 @@ def test_fire_time_adequate_sl_distance_fires(monkeypatch):
     monkeypatch.delenv("CRYPTO_STOP_FLOOR_PCT", raising=False)
     sig = build_scenario_signal(_rec("long", sl=100.0, tp=110.0), "leg1", mark=104.0)  # 4%
     assert sig is not None and sig.entry_price == 104.0
+
+
+def test_fire_time_stop_floor_error_fail_closed(monkeypatch):
+    def _boom():
+        raise RuntimeError("stop floor unavailable")
+
+    monkeypatch.setattr("engine.execution.scenario_fire.scenario_min_sl_pct", _boom)
+
+    assert build_scenario_signal(_rec("long", sl=100.0, tp=110.0), "leg1", mark=104.0) is None
 
 
 def test_bad_side_or_missing_none():

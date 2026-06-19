@@ -119,14 +119,14 @@ def test_integration_chandelier_ratchet_after_tp1(tmp_path, monkeypatch):
     pos.recent_high = None
 
     monitor = _monitor(broker, settings)
-    # 가격 67000, ATR=200 → chandelier SL = 67000 - 600 = 66400 > BE(65000)
+    # 기본 exit_profile(SCALP=2.0) 적용: 가격 67000, ATR=200 → SL = 67000 - 400 = 66600
     actions = monitor.check_and_act(
         {"BTCUSDT": 67000.0},
         atr_by_symbol={"BTCUSDT": 200.0},
     )
 
     refreshed = broker.positions["BTCUSDT"]
-    assert refreshed.stop_loss == pytest.approx(66400.0)
+    assert refreshed.stop_loss == pytest.approx(66600.0)
     assert any("Chandelier" in a for a in actions)
 
 
@@ -163,7 +163,7 @@ def test_integration_chandelier_no_atr_skipped(tmp_path, monkeypatch):
     pos.stop_loss = 65000.0
 
     monitor = _monitor(broker, settings)
-    actions = monitor.check_and_act({"BTCUSDT": 67000.0})  # atr_by_symbol=None
+    actions = monitor.check_and_act({"BTCUSDT": 65500.0})  # atr_by_symbol=None, TP1 미도달
 
     refreshed = broker.positions["BTCUSDT"]
     assert refreshed.stop_loss == 65000.0  # 변화 없음

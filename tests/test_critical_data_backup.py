@@ -12,6 +12,7 @@ import pytest
 from engine.review.critical_data_backup import (
     ARCHIVE_PREFIX,
     ARCHIVE_SUFFIX,
+    DEFAULT_TARGETS,
     MANIFEST_NAME,
     build_manifest,
     create_backup,
@@ -44,6 +45,21 @@ def test_build_manifest_includes_files_and_missing_targets(tmp_path: Path):
     assert manifest["missing"] == ["data/missing.json"]
     assert manifest["entry_count"] == 2
     assert all(len(entry["sha256"]) == 64 for entry in manifest["entries"])
+
+
+def test_default_targets_include_data_archive_history(tmp_path: Path):
+    """AB-0017: critical backups must include pruned learning-history archives."""
+    assert "data/archive" in DEFAULT_TARGETS
+    _write(tmp_path / "data" / "archive" / "response_log.pruned_20260617.jsonl.gz", "gz-bytes\n")
+
+    manifest = build_manifest(
+        root=tmp_path,
+        targets=DEFAULT_TARGETS,
+        created_at="2026-06-17T02:00:00+09:00",
+    )
+
+    paths = [entry["path"] for entry in manifest["entries"]]
+    assert "data/archive/response_log.pruned_20260617.jsonl.gz" in paths
 
 
 def test_create_backup_and_validate_dry_run(tmp_path: Path):
@@ -137,4 +153,3 @@ def test_prune_old_backups_only_deletes_matching_archives(tmp_path: Path):
     assert not old_archive.exists()
     assert new_archive.exists()
     assert unrelated.exists()
-

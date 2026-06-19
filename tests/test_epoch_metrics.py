@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+from engine.ops.crypto_engine_taxonomy import _CRYPTO_ENTRY_PLUGIN_FLAGS
 from engine.review.epoch_metrics import (
     _ci_z,
     _norm_ppf,
@@ -42,8 +43,8 @@ def test_classify_flag():
     assert classify_flag("") == "cosmetic"                            # 빈 값 무시
 
 
-def test_classify_flag_optional_engine_needs_injected_list():
-    """Codex S0: optional 엔진 ENABLE(KELTNER_RSI 등)은 caller 주입 시 분리형.
+def test_classify_flag_entry_plugin_needs_injected_list():
+    """Codex S0: entry plugin ENABLE(KELTNER_RSI 등)은 caller 주입 시 분리형.
 
     주입 안 하면 'RSI' 토큰 때문에 in_place 로 오분류 → caller 가 SSOT 목록을 줘야 한다.
     """
@@ -54,15 +55,9 @@ def test_classify_flag_optional_engine_needs_injected_list():
     assert classify_flag("CRYPTO_SEQ_ENABLED", [flag]) == "in_place"
 
 
-def test_all_known_optional_engine_flags_separable():
-    """Codex S0: dashboard 6 + bot.py 4 = 10개 전체가 주입 시 분리형(절단 안 함)."""
-    full = (
-        "CRYPTO_KELTNER_RSI_ENABLED", "CRYPTO_ALMA_STOCH_ENABLED",
-        "CRYPTO_LIQUIDITY_GAP_ENABLED", "CRYPTO_CROWDED_SQUEEZE_ENABLED",
-        "CRYPTO_DONCHIAN_VOLUME_ENABLED", "CRYPTO_SESSION_RANGE_BREAKOUT_ENABLED",
-        "CRYPTO_HTF_SWING_FAILURE_ENABLED", "CRYPTO_LONG_SHORT_RATIO_ENABLED",
-        "CRYPTO_FEAR_GREED_ENABLED", "CRYPTO_MTF_SWING_ENABLED",
-    )
+def test_all_known_entry_plugin_flags_separable():
+    """Entry plugin flags from the taxonomy SSOT are separable epoch changes."""
+    full = tuple(flag for flag, _class_name in _CRYPTO_ENTRY_PLUGIN_FLAGS)
     for f in full:
         assert classify_flag(f, full) == "separable", f
     # 게이트/사이징은 주입돼도 in_place 유지

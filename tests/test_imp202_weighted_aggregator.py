@@ -58,9 +58,9 @@ def _ctx(
 # ── env 토글 ────────────────────────────────────────────────────────────────
 
 
-def test_ai_native_disabled_by_default(monkeypatch):
+def test_ai_native_enabled_by_default(monkeypatch):
     monkeypatch.delenv("CRYPTO_AI_NATIVE_ENABLED", raising=False)
-    assert ai_native_enabled() is False
+    assert ai_native_enabled() is True
 
 
 @pytest.mark.parametrize("val", ["", "0", "false", "False", "no", "off"])

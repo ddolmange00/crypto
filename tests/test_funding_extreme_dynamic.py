@@ -35,9 +35,9 @@ class TestFundingExtremeVolState:
 
 
 class TestFundingDynamicFlag:
-    def test_flag_default_off(self, monkeypatch):
+    def test_flag_default_on(self, monkeypatch):
         monkeypatch.delenv("CRYPTO_FUNDING_EXTREME_DYNAMIC_ENABLED", raising=False)
-        assert funding_extreme_dynamic_enabled() is False
+        assert funding_extreme_dynamic_enabled() is True
 
     def test_flag_on(self, monkeypatch):
         monkeypatch.setenv("CRYPTO_FUNDING_EXTREME_DYNAMIC_ENABLED", "1")

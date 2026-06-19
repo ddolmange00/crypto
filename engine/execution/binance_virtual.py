@@ -557,7 +557,7 @@ class ConfigurationErrorForCredentials(RuntimeError):
 
 def is_exchange_native_disaster_stop_enabled() -> bool:
     """Enable a server-side reduce-only STOP_MARKET fail-safe after entry."""
-    raw = os.getenv(_DISASTER_STOP_ENABLED_ENV, "0")
+    raw = os.getenv(_DISASTER_STOP_ENABLED_ENV, "1")
     return raw.strip().lower() not in {"0", "false", "no", "off", ""}
 
 
@@ -587,7 +587,7 @@ def get_exchange_native_disaster_stop_buffer_bps() -> float:
     an environment variable from turning the disaster stop into a meaningless
     exchange order.
     """
-    raw = os.getenv(_DISASTER_STOP_BUFFER_BPS_ENV, "0").strip()
+    raw = os.getenv(_DISASTER_STOP_BUFFER_BPS_ENV, "50").strip()
     try:
         value = float(raw)
     except ValueError:

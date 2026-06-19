@@ -201,8 +201,7 @@ def _flag_on(raw: Optional[str]) -> bool:
 
 
 def _session_dynamic_enabled() -> bool:
-    # behavior-changing 게이트 → default OFF.
-    return _flag_on(os.getenv("CRYPTO_SESSION_DYNAMIC_ENABLED"))
+    return _flag_on(os.getenv("CRYPTO_SESSION_DYNAMIC_ENABLED", "1"))
 
 
 def _session_dynamic_enforce() -> bool:

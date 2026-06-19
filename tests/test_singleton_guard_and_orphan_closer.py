@@ -92,8 +92,13 @@ def _make_trade_log(path: Path, records: list[dict]):
     path.write_text(json.dumps(records))
 
 
-def test_orphan_disabled_default(monkeypatch):
+def test_orphan_enabled_default(monkeypatch):
     monkeypatch.delenv("CRYPTO_ORPHAN_AUTO_CLOSE", raising=False)
+    assert orphan_enabled() is True
+
+
+def test_orphan_explicit_off(monkeypatch):
+    monkeypatch.setenv("CRYPTO_ORPHAN_AUTO_CLOSE", "0")
     assert orphan_enabled() is False
 
 
@@ -159,7 +164,7 @@ def test_find_open_orphans_multiple_unmatched(tmp_path):
 
 
 def test_auto_close_disabled_returns_zero(tmp_path, monkeypatch):
-    monkeypatch.delenv("CRYPTO_ORPHAN_AUTO_CLOSE", raising=False)
+    monkeypatch.setenv("CRYPTO_ORPHAN_AUTO_CLOSE", "0")
     _make_trade_log(tmp_path / "log.json", [
         {"id": "1", "symbol": "SOLUSDT", "side": "SELL", "direction": "SHORT",
          "qty": 1.0, "price": 100.0, "pair_id": None},

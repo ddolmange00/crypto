@@ -95,7 +95,7 @@ class WyckoffSpringEngine:
         # (실발화 X = 행동 무변경). 비방향 *안전* 하드블록(volatility/event/stand_down)은 항상 self-abort.
         _bypass_shadow = False
         if analysis.block_long:
-            from engine.signal.direction_block import has_safety_block
+            from engine.risk.direction_block import has_safety_block
             from engine.review.reversal_bypass_shadow import reversal_bypass_shadow_enabled
             if (not reversal_bypass_shadow_enabled()) or has_safety_block(analysis):
                 return None
