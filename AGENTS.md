@@ -636,6 +636,11 @@ the result in the session result / intake record:
 8. Supply-chain — unpinned deps, unknown maintainer, typosquat, stale repo.
 
 Rules:
+- **자율 루프 설치 위임 (대표님 2026-06-21):** 이론완성 자율 루프 중 *진짜 필요한* 도구/에이전트(박사 역할
+  에이전트·외부 CLI·skill)는 lead 가 알아서 검색·vet·설치·추가·fold 한다 — 매 건 명시승인 불요, **설치 후 통보**.
+  **단 안전 vetting 은 그대로 적용**: 아래 8범주 통과 필수, **cat 1–7 발견 = reject(설치 안 함)**, cat 8 = pin,
+  로컬 동등물 우선(설치보다 reference hand-author), 보안 불변(데이터유출·인젝션·하드코딩 시크릿·mainnet 누수 0).
+  위험하면 설치 안 하고 통보만. (위임받아도 위험한 건 안 깐다 — Superpowers/Firecrawl 류 reject 기준 유지.)
 - Default posture: do NOT add any non-Anthropic marketplace. Reading an external
   agent/skill `.md` as REFERENCE to hand-author a local equivalent is preferred
   over installing it.
