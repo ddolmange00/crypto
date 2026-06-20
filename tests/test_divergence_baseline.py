@@ -21,6 +21,25 @@ def test_record_and_history(tmp_path):
     assert p.sample_count("BTCUSDT") == 3
 
 
+def test_last_signed_set_and_read(tmp_path):
+    # ①-갭2: (div, z) 런타임 캐시 — market_state G3 가 재fetch 없이 읽음.
+    p = _prov(tmp_path)
+    assert p.last_signed("BTCUSDT") is None        # 미관측 → None
+    p.set_last_signed("BTCUSDT", 0.5, 2.0)
+    assert p.last_signed("BTCUSDT") == (0.5, 2.0)
+
+
+def test_last_signed_none_invalidates_stale(tmp_path):
+    # Codex S2: 실패 스캔(div/z None)이 이전 stale 값을 지워야 함(미관측=폴백).
+    p = _prov(tmp_path)
+    p.set_last_signed("BTCUSDT", 0.5, 2.0)
+    p.set_last_signed("BTCUSDT", None, None)       # 실패 스캔 → 무효화
+    assert p.last_signed("BTCUSDT") is None
+    p.set_last_signed("BTCUSDT", 0.3, 1.0)
+    p.set_last_signed("BTCUSDT", 0.3, float("nan"))  # 비유한 z → 무효화
+    assert p.last_signed("BTCUSDT") is None
+
+
 def test_consecutive_duplicate_deduped(tmp_path):
     # LSR 5m 갱신 → 15s 스캔 동일 div 반복 → dedup(분포 왜곡 차단).
     p = _prov(tmp_path)

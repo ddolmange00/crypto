@@ -104,6 +104,10 @@ def _observe_cvd(symbol: str) -> None:
     """A2: spot-perp CVD 괴리 baseline 누적(SpotPerpCVD 엔진 동적 z 생산). fail-soft."""
     try:
         from engine.observe.scanner.taker_flow_client import get_default_taker_client
+        prov = get_cvd_provider()
+        # ①-갭2: 스캔 시작 시 심볼 캐시 무효화(Codex S2) — 이번 스캔 fetch/산출 실패 시 이전 스캔 값이
+        # stale 로 남아 market_state G3 를 오염시키지 않게(미관측 → G3 폴백). 성공 시 아래에서 재설정.
+        prov.set_last_signed(symbol, None, None)
         lb = _cvd_lookback()
         client = get_default_taker_client()
         perp = client.get_perp_taker_bars(symbol, "15m", max(60, lb * 2))
@@ -115,8 +119,8 @@ def _observe_cvd(symbol: str) -> None:
         div = spot_perp_divergence(s_imb, p_imb)
         if div is None:
             return
-        prov = get_cvd_provider()
         z = prov.zscore(symbol, div)   # record 전 read(lookahead 0)
+        prov.set_last_signed(symbol, div, z)  # ①-갭2: G3 가 재fetch 없이 읽을 (div,z); z None 이면 무효화
         prov.record(symbol, div)
         # would-action(SpotPerpCVD 엔진 parity): div·z 동부호 + perp 반대추격. div 부호로 방향.
         would = "none"

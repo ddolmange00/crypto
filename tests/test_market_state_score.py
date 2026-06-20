@@ -56,6 +56,57 @@ def test_orderbook_enum_map():
     assert f(orderbook_signal="neutral").group_scores.get("G3") == pytest.approx(0.0)
 
 
+# ── ①-갭2: G3 spot-perp CVD 괴리 z (방향=div, 크기=|z|, 동부호만) ─────────────
+def test_cvd_bullish_div_z_positive():
+    # div>0(spot 흡수) + z>0 → G3 bullish, |z|=2σ→+1.0 (다른 G3 신호 없음)
+    r = f(cvd_divergence=0.5, cvd_divergence_z=2.0)
+    assert r.group_scores["G3"] == pytest.approx(1.0)
+
+
+def test_cvd_bearish_div_z_negative():
+    r = f(cvd_divergence=-0.5, cvd_divergence_z=-2.0)
+    assert r.group_scores["G3"] == pytest.approx(-1.0)
+
+
+def test_cvd_sign_mismatch_dropped():
+    # div>0 인데 z<0(baseline median≠0) → 모호 → None(honest-cap) → G3 미present
+    assert f(cvd_divergence=0.5, cvd_divergence_z=-2.0).group_scores.get("G3") is None
+    assert f(cvd_divergence=-0.5, cvd_divergence_z=2.0).group_scores.get("G3") is None
+
+
+def test_cvd_magnitude_anchor_and_clamp():
+    # |z|=1σ→±0.5, |z|≥2σ→±1.0(클램프)
+    assert f(cvd_divergence=0.3, cvd_divergence_z=1.0).group_scores["G3"] == pytest.approx(0.5)
+    assert f(cvd_divergence=0.3, cvd_divergence_z=4.0).group_scores["G3"] == pytest.approx(1.0)
+
+
+def test_cvd_none_g3_byte_identical():
+    # CVD None(미관측) → G3 는 기존 ob/vwap/micro 3입력으로 동일(하위호환)
+    assert f(orderbook_signal="strong_buy", cvd_divergence=None,
+             cvd_divergence_z=None).group_scores["G3"] == pytest.approx(1.0)
+    # div 만 있고 z None → 미present
+    assert f(cvd_divergence=0.5, cvd_divergence_z=None).group_scores.get("G3") is None
+
+
+def test_cvd_combines_with_orderbook_in_g3():
+    # ob=strong_buy(+1.0) + CVD bullish(+1.0) → G3 평균 +1.0 (둘 다 같은 방향)
+    r = f(orderbook_signal="strong_buy", cvd_divergence=0.5, cvd_divergence_z=2.0)
+    assert r.group_scores["G3"] == pytest.approx(1.0)
+    # ob=strong_buy(+1.0) + CVD bearish(-1.0) → G3 평균 0.0 (상쇄, denoise)
+    r2 = f(orderbook_signal="strong_buy", cvd_divergence=-0.5, cvd_divergence_z=-2.0)
+    assert r2.group_scores["G3"] == pytest.approx(0.0)
+
+
+def test_cvd_z_signed_helper_direct():
+    from engine.observe.analysis.market_state_score import _cvd_z_signed
+    assert _cvd_z_signed(0.5, 2.0) == pytest.approx(1.0)
+    assert _cvd_z_signed(-0.5, -2.0) == pytest.approx(-1.0)
+    assert _cvd_z_signed(0.5, -2.0) is None      # 부호 불일치
+    assert _cvd_z_signed(None, 2.0) is None
+    assert _cvd_z_signed(0.5, None) is None
+    assert _cvd_z_signed(float("nan"), 2.0) is None
+
+
 # ── 그룹 honest-cap (결측 그룹이 score 왜곡 안 함) ────────────────────────────
 def test_coverage_counts_present_groups():
     # G1만 present → coverage 1/6

@@ -83,6 +83,24 @@ def _btc_anchor_z(v: object) -> Optional[float]:
     return None if f is None else _clamp_signed(f)
 
 
+_CVD_Z_REF = 1.0   # spot-perp CVD 괴리 z 앵커: |z|=1σ→±0.5, |z|=2σ→±1.0 (z 는 이미 robust σ단위)
+
+
+def _cvd_z_signed(div: object, z: object, ref: float = _CVD_Z_REF) -> Optional[float]:
+    """G3 spot-perp CVD 신호: 방향=div 부호(+spot흡수=bullish/−분산=bearish), 크기=|z| 앵커.
+    ⚠️ z=(div−median)/MAD 라 z 부호≠div 부호 가능(baseline median≠0) → SpotPerpCVD 엔진처럼
+    div·z **동부호**일 때만 채택(모호=None honest-cap). z 부호로 방향 잡으면 군중추종 반전 재앙."""
+    d = _finite(div)
+    zz = _finite(z)
+    if d is None or zz is None or ref <= 0:
+        return None
+    if d > 0 and zz > 0:
+        return _clamp_signed(abs(zz) / (2.0 * ref))      # spot 흡수 → bullish(+)
+    if d < 0 and zz < 0:
+        return -_clamp_signed(abs(zz) / (2.0 * ref))     # spot 분산 → bearish(−)
+    return None   # 부호 불일치(모호) → 미present(honest-cap)
+
+
 def _funding_z(funding_pct: object, funding_rate: object) -> Optional[float]:
     """funding G4 신호: self-relative percentile 우선(설계 §6 — baseline-aware), 없으면 절대 funding_rate.
     percentile 100=자기-극단 양funding(crowded long)→contrarian bearish(invert). 50=중립→0. 둘 다 None→None."""
@@ -125,6 +143,8 @@ def compute_market_state_score(
     orderbook_signal: object = None,        # G3 — orderbook enum
     vwap_gap_in_sigma: object = None,       # G3 — VWAP 괴리(σ)
     micro_score: object = None,             # G3 — microstructure ±10
+    cvd_divergence: object = None,          # G3 — spot-perp CVD 괴리 div(방향: +흡수=bullish/−분산=bearish)
+    cvd_divergence_z: object = None,        # G3 — CVD 괴리 robust z(극단성; div·z 동부호만 채택)
     funding_rate: object = None,            # G4 — funding(contrarian, invert) — 절대 폴백
     funding_pct: object = None,             # G4 — funding self-relative percentile(우선, 설계 §6)
     long_short_ratio: object = None,        # G4 — crowd LSR(contrarian, invert)
@@ -146,7 +166,8 @@ def compute_market_state_score(
         "G1": [_z_anchor(mtf_weighted_score, _MTF_REF),
                _z_anchor(il - ish, _ICHI_REF) if (il or ish) else None],
         "G2": [_z_anchor(intraday_long_bonus, _INTRADAY_REF) if intraday_long_bonus is not None else None],
-        "G3": [ob, _z_anchor(vwap_gap_in_sigma, _VWAP_SIGMA_REF), _z_anchor(micro_score, _MICRO_REF)],
+        "G3": [ob, _z_anchor(vwap_gap_in_sigma, _VWAP_SIGMA_REF), _z_anchor(micro_score, _MICRO_REF),
+               _cvd_z_signed(cvd_divergence, cvd_divergence_z)],
         "G4": [_funding_z(funding_pct, funding_rate),   # percentile 우선, 절대 폴백(슬라이스 E-3)
                _z_anchor(lsr - 1.0, _LSR_REF, invert=True) if lsr is not None else None,
                _z_anchor(basis_pct, _BASIS_REF)],

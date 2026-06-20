@@ -22,7 +22,7 @@ import os
 import threading
 from collections import deque
 from pathlib import Path
-from typing import Deque, Dict, List, Optional
+from typing import Deque, Dict, List, Optional, Tuple
 
 from engine.observe.analysis.positioning import divergence_zscore
 
@@ -55,6 +55,7 @@ class DivergenceBaselineProvider:
         self._since_flush = 0
         self._hist: Dict[str, Deque[float]] = {}
         self._last: Dict[str, float] = {}
+        self._last_signed: Dict[str, Tuple[float, float]] = {}  # 관측시점 (div, z) 캐시(런타임·비영속)
         self._dirty = False
         self._load()
 
@@ -109,6 +110,21 @@ class DivergenceBaselineProvider:
         with _LOCK:
             dq = self._hist.get(symbol)
             return len(dq) if dq else 0
+
+    def set_last_signed(self, symbol: str, div: Optional[float], z: Optional[float]) -> None:
+        """관측 시점의 (div, z) 1쌍 캐시 — 소비자(예: market_state G3)가 재산출/재fetch 없이 읽는다.
+        z 는 record **전** 산출값(lookahead 0). div/z None·비유한 → 해당 심볼 캐시 **무효화**
+        (Codex S2: 실패 스캔에서 이전 값이 stale 로 남아 G3 오염되는 것 방지 — 미관측=폴백)."""
+        with _LOCK:
+            if div is None or z is None or not (math.isfinite(div) and math.isfinite(z)):
+                self._last_signed.pop(symbol, None)
+                return
+            self._last_signed[symbol] = (float(div), float(z))
+
+    def last_signed(self, symbol: str) -> Optional[Tuple[float, float]]:
+        """가장 최근 set_last_signed (div, z). 미관측 → None(소비자 폴백)."""
+        with _LOCK:
+            return self._last_signed.get(symbol)
 
     def flush(self) -> bool:
         """dirty 면 atomic 영속. 변경 없으면 no-op. 반환=기록 여부."""

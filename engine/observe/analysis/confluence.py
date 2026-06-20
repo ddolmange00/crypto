@@ -109,6 +109,17 @@ def _safe_market_state(snapshot, multi_timeframe, market_bias, orderbook, loc) -
         _btc_state = getattr(snapshot, "btc_multitf_state", None)
         _btc_tc = (getattr(_btc_state, "trend_confidence", None)
                    if (_btc_state is not None and _sym != "BTCUSDT") else None)
+        # ①-갭2 (MARKET_ANALYSIS_OBSERVE_REDESIGN.md §6): G3 에 spot-perp CVD 괴리 z(직교 flow) 추가.
+        # observe_positioning 이 스캔당 1회 산출·캐시한 (div, z) 를 *재fetch 없이* 읽는다(네트워크 0,
+        # record 전 z=lookahead 0). 미관측(테스트/positioning 미실행) → None → G3 기존 3입력 폴백.
+        _cvd_div = _cvd_z = None
+        try:
+            from engine.observe.analysis.divergence_baseline import get_cvd_provider
+            _cvd_pair = get_cvd_provider().last_signed(getattr(snapshot, "symbol", None))
+            if _cvd_pair is not None:
+                _cvd_div, _cvd_z = _cvd_pair
+        except Exception:  # noqa: BLE001 — observe, G3 CVD 미가용 시 기존 3입력 폴백
+            _cvd_div = _cvd_z = None
         return compute_market_state_score(
             mtf_weighted_score=getattr(multi_timeframe, "weighted_score", None),
             ichi_long_bonus=loc.get("ichi_long_bonus", 0) or 0,
@@ -117,6 +128,8 @@ def _safe_market_state(snapshot, multi_timeframe, market_bias, orderbook, loc) -
             orderbook_signal=getattr(orderbook, "signal", None),
             vwap_gap_in_sigma=loc.get("_gap_in_sigma"),
             micro_score=loc.get("ms_score"),
+            cvd_divergence=_cvd_div,
+            cvd_divergence_z=_cvd_z,
             funding_rate=getattr(snapshot, "funding_rate", None),
             funding_pct=getattr(snapshot, "funding_pct", None),
             long_short_ratio=getattr(snapshot, "long_short_ratio", None),
