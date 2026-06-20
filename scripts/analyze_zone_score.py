@@ -30,10 +30,11 @@ ENTRY_DECISIONS = ROOT / "data" / "entry_decisions.jsonl"
 _COMPONENTS = [
     "pivot_prominence", "retest", "family_diversity", "recency", "width_precision",
     "volume_at_level", "vp_proximity", "vwap_proximity", "ema_proximity",
+    "liq_proximity",   # R-4: 청산 magnet 직교 family — IC loop 측정 대상(noise면 R-6 down-weight)
 ]
 # 박사패널 상관 그룹(다중공선성): 가격기하(OHLC 파생, 高상관 의심) vs 유동성/거래량(준독립).
 _PRICE_GEO_GROUP = {"pivot_prominence", "retest", "family_diversity", "recency", "width_precision"}
-_LIQUIDITY_GROUP = {"volume_at_level", "vp_proximity", "vwap_proximity", "ema_proximity"}
+_LIQUIDITY_GROUP = {"volume_at_level", "vp_proximity", "vwap_proximity", "ema_proximity", "liq_proximity"}
 
 
 def _load(path: Path):

@@ -51,9 +51,45 @@ component 분해)·slice-E IC(per-engine 측정 IC)**.
 | 슬라이스 B: `zone_score` ZoneStrength 가중합(§4.1) | 06-19 | 108 PASS, Claude+**Codex 독립검수**(S2 적발→보완) | 808138c |
 | **③ R-1**: ZoneStrength observe 배선(슬라이스 B 미배선 G1 해소) — engine_profile zf_ 블록서 동일 features 재사용→`zstr_sup_*`/`zstr_res_*` emit | 06-20 | 전체 PASS, 라이브검증(ETH zstr_=12 sane), Codex high S0/S1/S2=0(S3 doc) | 93eef32 |
 | **③ R-2**: approach_mod 주입 — `approach_strength_mod`(study hold-ratio) → 다가가는 zone strength 가감. approach_character 1회 조기산출 재사용(이중계산 회피) | 06-20 | 전체 PASS+1, 라이브검증, Codex high S0/S1/S2=0(byte-identical·single-compute·correct-zone, S3 doc) | 6a49e29 |
-| **③ R-3**: ZoneStrength forward-AUC validator(`analyze_zone_strength_forward.py`, offline) → ⚠️**AUC≈0.49 변별無**(Codex 확정 신뢰) | 06-20 | py_compile, Codex high S0/S1=0(lookahead차단·offline=live동형·polarity, S2 approach근사/aggregate라벨·S3 forming) | (커밋중) |
+| **③ R-3**: ZoneStrength forward-AUC validator(`analyze_zone_strength_forward.py`, offline) → ⚠️**AUC≈0.49 변별無**(Codex 확정 신뢰) | 06-20 | py_compile, Codex high S0/S1=0(lookahead차단·offline=live동형·polarity, S2 approach근사/aggregate라벨·S3 forming) | abcf261 |
+| **③ R-4a**: liq-magnet 직교 family(deriv) — ctx-proximity 경로(SSOT _raw_aux_levels 함정 회피), n_fam 변동 생성 | 06-20 | 전체 PASS+2, validator재실행 **AUC 0.489→0.490 정직플랫**(liq-estimate 약함→R-4b 필요), Codex high S0/S1=0(detection/좌표 untouched·_lqm reuse·lookahead, S2 IC_COMPONENTS·S3 test) | (커밋중) |
 
 ## 6. 자료조사·아이디어 (running log — 새 파일 금지, 여기 날짜로 누적)
+
+### 📋 R-4 구현계획 (심층조사 2026-06-20 후 — observe-safe 직교 family)
+> R-3 발견(AUC≈0.49, 원인=대부분 1 family→s_conf 협소) → R-4 = 직교 family 추가로 n_fam 변동 생성.
+> ⚠️ **설계 SSOT §4 R-4 "_raw_aux_levels ingest"는 함정**(GradedZone 경계 변경 → squeeze 기하 → 진입좌표
+> = codex_required S0/S1). **검증된 observe-safe 경로 = ctx-proximity**(VWAP/EMA가 s_conf 기여하는 방식 동일,
+> detection/select_style_sr/좌표 절대 불변).
+
+**현 s_conf 메커니즘**(zone_score.py:388-402): `fam_q={struct:family_diversity[detection-baked], value:vwap_proximity[ctx],
+dyn:ema_proximity[ctx]}` → `s_conf=Σ(cw·v)/Σcw`, `family_confluence=s_conf·√br_eff_from_groups(n_fam,n_fam)`.
+현재 n_fam∈{1,2,3} → √br_eff 거의 안 변함 = R-3 변별無 원인. **value/dyn은 ctx-proximity라 detection 미접촉**.
+
+**구현 (I-1 liq-magnet proximity = 4번째 family, 이번 R-4a):**
+1. `ZoneScoreContext`(zone_score.py:190): `+ liq_magnet_levels: Tuple[Tuple[float,float],...] = ()` (price, weight∈[0,1]).
+2. `_norm_liq_proximity(center, liq_levels, atr)` 신설(`_norm_vwap_proximity`:223 미러, `_prox`:202 재사용 — 레벨공식 신설 0):
+   `max(_prox(center,lvl,atr)·weight)` over magnet levels → [0,1].
+3. `ZoneFeatures`(:87): `+ liq_proximity: Optional[float]=None` + as_observe_dict(None-guard).
+4. `compute_zone_features`(:242): ctx 있으면 `liq=_norm_liq_proximity(...)` → ZoneFeatures.
+5. `compute_zone_strength` fam_q(:389): `+ "deriv": features.liq_proximity` + `_CONF_FAMILY_WEIGHTS`(:297) 재정규화.
+   → n_fam 4 도달 → √br_eff 실질 증가 = G3 직격.
+6. `_zone_score_ctx`(engine_profile.py:497) or 호출부: **이미 계산된 `_lqm`(build_liquidation_density_map, :608)
+   재사용**(재계산 0) → long_zones/short_zones price+weight → ctx.liq_magnet_levels. 함수스코프 var(R-2 _appr_char 패턴).
+
+**안전**: zstr_* 소비자 0(byte-identical), Optional 필드 fail-soft, liquidation_map=candle-derived·lookahead-safe·무네트워크.
+**잔여(R-4b)**: I-2 orderbook-wall proximity(REST depth 20-lvl, snapshot 가용=설계 "WS-blocked"는 과장, spoof 저-weight) +
+**HVN/LVN 거동 tag**(생성적 #2, compute_volume_profile 이미계산·HVN↔liq-cluster 이중확인=직교성↑). 검증=R-3 validator 재실행(AUC 개선?).
+
+#### ✅ R-4a 구현·검수 결과 (2026-06-20)
+구현 완료(observe-safe ctx-proximity 경로 — Codex S0/S1=0: detection/select_style_sr/좌표 untouched, _lqm reuse,
+lookahead-clean). **⚠️정직한 검수: validator 재실행 AUC_base 0.4892→0.4896 = 거의 플랫**(liq family가 n_fam
+변동은 만들었으나 generic-touch hold/break 예측 못 함). 해석: liq-magnet(OHLCV *추정*, 모듈 자체 "가정기반"
+경고)은 직교 머신은 맞으나 신호 약함. **R-4a는 building block(IC-reweight R-6가 약하면 자동 down-weight)+validator
+영구개선으로 커밋.** **보완 경로(R-4b)**: ①orderbook-wall(실 resting liquidity, REST 가용) ②HVN/LVN tag(문헌:
+HVN↔liq-cluster co-confirm=진짜 직교 신호) ③또는 generic-touch≠라이브 setup-entry → 봇 ON cohort 가 진짜 검정.
+교훈: 직교 family "추가"만으론 부족, *예측력 있는* 직교 신호 필요(R-3·R-4 둘 다 ground-truth 부정결과로 방향 교정).
+
 ### 2026-06-20 (③ 지지저항 A→A' 착수 — 설계 SSOT [[SR_OBSERVE_REDESIGN]])
 - 박사 진단: **③ ~80-85% 이미 빌드**(①②보다 강한 과장). 슬라이스 B(808138c)가 zone-strength 결합 수학
   (noisy-OR de-correlation·family-confluence √N_eff·분위+floor grade) **이미 구현** = 수학 완성. 설계메모

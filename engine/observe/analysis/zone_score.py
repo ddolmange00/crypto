@@ -102,6 +102,7 @@ class ZoneFeatures:
     vp_proximity: Optional[float] = None    # §6-2 VP (POC/VAH/VAL proximity; ctx 필요)
     vwap_proximity: Optional[float] = None  # §6-3 VWAP line proximity (ctx 필요)
     ema_proximity: Optional[float] = None   # §6-4 EMA 동적 S/R proximity (ctx 필요)
+    liq_proximity: Optional[float] = None   # R-4 청산 magnet proximity(직교 파생-포지셔닝 family; ctx 필요)
 
     def as_observe_dict(self) -> Dict[str, float]:
         """entry_decisions observe 기록용 (None 드롭 — 결측 키 미기록 = false 0 차단)."""
@@ -120,6 +121,8 @@ class ZoneFeatures:
             out["zf_vwap_proximity"] = self.vwap_proximity
         if self.ema_proximity is not None:
             out["zf_ema_proximity"] = self.ema_proximity
+        if self.liq_proximity is not None:
+            out["zf_liq_proximity"] = self.liq_proximity
         return out
 
 
@@ -197,6 +200,7 @@ class ZoneScoreContext:
     val: Optional[float] = None
     vwap: Optional[float] = None
     emas: Tuple[Tuple[int, float], ...] = ()   # (period, ema_value) — 예: ((20,v),(50,v),(200,v))
+    liq_levels: Tuple[Tuple[float, float], ...] = ()  # R-4: (청산 magnet price, weight∈[0,1]) — 직교 family
 
 
 def _prox(a: float, b: float, atr: float) -> float:
@@ -239,6 +243,19 @@ def _norm_ema_proximity(center: float, emas, atr: float) -> Optional[float]:
     return _clamp01(max(cands)) if cands else None
 
 
+def _norm_liq_proximity(center: float, liq_levels, atr: float) -> Optional[float]:
+    """R-4 (SR_OBSERVE_REDESIGN.md §4) — 청산 magnet proximity → [0,1]. zone 이 고밀도 청산 클러스터에
+    붙을수록 강한 *파생-포지셔닝* S/R(OHLC 구조와 직교 family). max(_prox(center,lvl)·weight) over magnet
+    levels. _prox 재사용(레벨 공식 신설 0, 도리 불변식). 결측/무효 → None(s_conf 재정규화 흡수)."""
+    if atr <= 0 or center <= 0 or not liq_levels:
+        return None
+    cands = []
+    for lvl, weight in liq_levels:
+        if lvl and lvl > 0 and math.isfinite(lvl):
+            cands.append(_prox(center, lvl, atr) * _clamp01(float(weight or 0.0)))
+    return _clamp01(max(cands)) if cands else None
+
+
 def compute_zone_features(
     zone: GradedZone,
     *,
@@ -253,11 +270,12 @@ def compute_zone_features(
     """
     tf = str(getattr(zone, "tf", "") or "")
     center = float(getattr(zone, "center", 0.0) or 0.0)
-    vp = vwap = ema = None
+    vp = vwap = ema = liq = None
     if ctx is not None and getattr(ctx, "atr", 0.0) and ctx.atr > 0:
         vp = _norm_vp_proximity(center, ctx.poc, ctx.vah, ctx.val, ctx.atr)
         vwap = _norm_vwap_proximity(center, ctx.vwap, ctx.atr)
         ema = _norm_ema_proximity(center, ctx.emas, ctx.atr)
+        liq = _norm_liq_proximity(center, getattr(ctx, "liq_levels", ()), ctx.atr)  # R-4 직교 family
     return ZoneFeatures(
         tf=tf,
         pivot_prominence=_norm_prominence(getattr(zone, "prominence_atr", 0.0)),
@@ -270,6 +288,7 @@ def compute_zone_features(
         vp_proximity=vp,
         vwap_proximity=vwap,
         ema_proximity=ema,
+        liq_proximity=liq,
     )
 
 
@@ -298,6 +317,8 @@ _CONF_FAMILY_WEIGHTS: Dict[str, float] = {  # §4.3 family prior(multiplier 입�
     "struct": 0.50,   # family_diversity(source 다양성)
     "value": 0.30,    # vwap_proximity(기관 평단 동적 S/R)
     "dyn": 0.20,      # ema_proximity(EMA 동적 S/R)
+    "deriv": 0.30,    # R-4: liq_proximity(청산 magnet — OHLC 구조와 직교 파생-포지셔닝). prior=value 동대역
+                      #      (IC-reweightable). 핵심: 직교 family 라 present 시 n_fam↑→√br_eff↑(R-3 변별無 치료)
 }
 
 _ZS_APPROACH_CLAMP = 0.5          # approach_mod 경계(±) → hold mult [0.5,1.5] (§4.4)
@@ -386,10 +407,12 @@ def compute_zone_strength(
     coverage = present_w / total_w if total_w > 0 else 0.0
 
     # s_conf: family 별 q, 가중평균(present family 만). vp 는 s_vol 로 갔으므로 value=vwap, dyn=ema.
+    # R-4: deriv=liq_proximity(직교 파생 family) 추가 → n_fam 1-2→최대4, √br_eff_from_groups 변동 생성(G3 직격).
     fam_q: Dict[str, Optional[float]] = {
         "struct": features.family_diversity,
         "value": features.vwap_proximity,
         "dyn": features.ema_proximity,
+        "deriv": features.liq_proximity,
     }
     cw = _CONF_FAMILY_WEIGHTS
     conf_w = sum(cw[k] for k, v in fam_q.items() if v is not None)

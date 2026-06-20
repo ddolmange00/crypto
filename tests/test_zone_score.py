@@ -381,3 +381,36 @@ def test_negative_weights_coverage_stays_bounded():
     w2 = {"s_vol": float("nan"), "retest": 1.0, "pivot_prominence": 1.0, "recency": 1.0}
     z2 = compute_zone_strength(_feat(), weights=w2)
     assert 0.0 <= z2.coverage <= 1.0 and math.isfinite(z2.strength)
+
+
+# ── R-4: liq_proximity 직교 family (청산 magnet) ──
+def test_r4_liq_proximity_orthogonal_family():
+    from engine.observe.analysis.zone_score import (
+        ZoneScoreContext, compute_zone_features, compute_zone_strength)
+    from engine.observe.analysis.sr_levels import GradedZone
+    zone = GradedZone(tf="15m", center=100.0, lo=100.0, hi=100.5, role="support",
+        prominence_atr=1.5, touch_count=4, volume_at_level=5000.0, family_density=1,
+        age_bars=3, width_atr=0.1, families=("swing",), n_levels=1)
+    base = dict(atr=2.0, poc=100.2, vwap=100.3, emas=((20, 100.4), (50, 99.0)))
+    # liq 없음
+    f0 = compute_zone_features(zone, vol_ref=5000.0, ctx=ZoneScoreContext(**base))
+    assert f0.liq_proximity is None
+    s0 = compute_zone_strength(f0)
+    # liq 가까움(@100.1, weight 0.9) → liq_proximity 높음 + family_confluence 상승(n_fam↑)
+    f1 = compute_zone_features(zone, vol_ref=5000.0,
+        ctx=ZoneScoreContext(**base, liq_levels=((100.1, 0.9), (95.0, 0.3))))
+    assert f1.liq_proximity is not None and f1.liq_proximity > 0.5
+    s1 = compute_zone_strength(f1)
+    assert s1.family_confluence > s0.family_confluence   # 직교 family 추가 → √br_eff↑ = R-3 변별 메커니즘
+    # liq 멂(@80) → proximity ~0 (직교성: 먼 magnet 무관, exp 감쇠라 정확히 0은 아님)
+    f2 = compute_zone_features(zone, vol_ref=5000.0, ctx=ZoneScoreContext(**base, liq_levels=((80.0, 0.9),)))
+    assert f2.liq_proximity is not None and f2.liq_proximity < 0.01
+    # observe dict 키
+    assert "zf_liq_proximity" in f1.as_observe_dict()
+
+
+def test_r4_liq_proximity_finite_guards():
+    from engine.observe.analysis.zone_score import _norm_liq_proximity
+    assert _norm_liq_proximity(100.0, (), 2.0) is None          # 빈 levels
+    assert _norm_liq_proximity(100.0, ((100.0, 0.5),), 0.0) is None  # atr≤0
+    assert _norm_liq_proximity(100.0, ((float("nan"), 0.5),), 2.0) is None  # NaN level → cands 빔

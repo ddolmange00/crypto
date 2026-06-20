@@ -494,10 +494,11 @@ _ZS_TF_CANDLE = {
 }
 
 
-def _zone_score_ctx(snapshot: Any, tf: str):
+def _zone_score_ctx(snapshot: Any, tf: str, liq_levels=()):
     """zone_score proximity 입력(vol_ref, ZoneScoreContext) 을 *target zone 자체 TF* 캔들에서 산출.
     Codex S1: 15m 고정이 아니라 zone TF 로 VP/VWAP/EMA/ATR 을 맞춰야 proximity 가 정합(예: 4h target zone
-    을 15m VP 로 재면 오염). 반환 (vol_ref, ctx). 데이터<10 또는 atr≤0 → ctx=None(proximity feature None)."""
+    을 15m VP 로 재면 오염). 반환 (vol_ref, ctx). 데이터<10 또는 atr≤0 → ctx=None(proximity feature None).
+    R-4: liq_levels=((price,weight),...) — 호출부 조기산출 _lqm 재사용(재계산 0) → ctx.liq_levels 주입."""
     try:
         from engine.observe.analysis.technical import wilder_atr, ema_series
         from engine.observe.analysis.volume_profile import compute_volume_profile
@@ -523,6 +524,7 @@ def _zone_score_ctx(snapshot: Any, tf: str):
         return vol_ref, ZoneScoreContext(
             atr=atr, poc=vp.poc if vp else None, vah=vp.vah if vp else None,
             val=vp.val if vp else None, vwap=vw.vwap if vw else None, emas=emas,
+            liq_levels=tuple(liq_levels or ()),   # R-4 직교 family(호출부 _lqm 재사용)
         )
     except Exception:  # noqa: BLE001 — proximity 산출 실패 = 6 feature 보존(ctx None)
         return None, None
@@ -568,6 +570,7 @@ def _build_decision_context(
     # 파생 (candles 순수 계산, fail-soft)
     mark = 0.0          # 함수 스코프 — per-TF 사다리 + 아래 zone 블록 공유(B4)
     _srmap = None       # B4: sr_levels 단일 SSOT(전 TF 1회 산출) — 구식 _nearest_sr·build_zone_map 대체
+    _liq_levels: tuple = ()   # R-4: 청산 magnet (price,weight) — _lqm 블록서 채워 zf zone-strength 직교 family로 재사용
     # R-2 (2026-06-20, SR_OBSERVE_REDESIGN.md §4) — approach_character 1회 조기산출(zone try 와 *독립*).
     # zf ZoneStrength approach_mod + 아래 appr_* emit 양쪽이 동일 결과 재사용 = 이중계산 회피(순수 함수).
     # zone try throw 와 무관하게 appr_* 가 종전처럼 산출되도록 *밖*에 둠(결합 회귀 차단). flag OFF → None.
@@ -614,6 +617,14 @@ def _build_decision_context(
             if _dn is not None:
                 ctx["liq_magnet_dn_w"] = _dn["weight"]
                 ctx["liq_magnet_dn_dist"] = _dn["distance_pct"]
+            # R-4 (SR_OBSERVE_REDESIGN.md §4): 동일 _lqm *재사용*(재계산 0) → zone-strength 직교 family 입력.
+            # 양방향 청산 클러스터 (price, notional_weight) → 아래 zf 블록 _zone_score_ctx 로 전달.
+            if _lqm is not None:
+                _liq_levels = tuple(
+                    (float(z.price), float(getattr(z, "notional_weight", 0.0) or 0.0))
+                    for z in (list(_lqm.long_zones) + list(_lqm.short_zones))
+                    if getattr(z, "price", 0.0)
+                )
         # B4 (2026-06-14): per-TF S/R 사다리(15m/1h/4h)를 sr_levels(TF-aware strength-graded)로 통일 —
         # 구식 _nearest_sr(micro-pivot ±2 = 0.1% 노이즈 밴드 겹침, 대표님 불만 직결) 폐기. 진입좌표
         # (zone_scenario)와 동일 생산자 = 표시-코어 정합. record-only(소비자 0 — 진입결정 무관, 검증완료).
@@ -669,7 +680,7 @@ def _build_decision_context(
                                           ("zf_res_", _ssr.nearest_resistance)):
                             if _zt is None:
                                 continue
-                            _vr, _zc = _zone_score_ctx(snapshot, getattr(_zt, "tf", ""))
+                            _vr, _zc = _zone_score_ctx(snapshot, getattr(_zt, "tf", ""), _liq_levels)
                             _feat = _czf(_zt, vol_ref=_vr, ctx=_zc)
                             for _zk, _zv in _feat.as_observe_dict().items():
                                 ctx[_pfx + _zk[3:]] = _zv      # zf_sup_pivot_prominence ...

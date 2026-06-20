@@ -54,7 +54,7 @@ strength = Q_base · (1 + s_conf) · mtf_zone_mult · (1 + approach_mod)        
 | **R-1** | **ZoneStrength observe 배선** — engine_profile에서 기존 `compute_zone_features`와 동일 ZoneFeatures 재사용해 `compute_zone_strength`(per-decision 연속 강도) 호출, `zstr_sup_*`/`zstr_res_*` emit. ⚠️`grade_zones`는 population 분위라 단일 zone 불가 → offline validator(R-3). 0 소비자, byte-identical. | observe-safe |
 | **R-2** | **approach_mod 주입** — `classify_approach_character`(orderly/panic, 5Y study 74%/69%) → `compute_zone_strength(approach_mod=...)`. observe. | observe-safe |
 | **R-3** | **ZoneStrength forward-AUC validator**(`analyze_zone_strength_forward.py`, offline 공개klines, lookahead-block) → ⚠️**결과: AUC≈0.49(변별無)** Codex 확정 신뢰. | observe-safe(script) |
-| **R-4** | **신규 직교 family: liq-cluster/max-pain 가격레벨**을 `_raw_aux_levels` family에 ingest(√N_eff↑). 레벨 ingestion만(레벨 공식 신설 금지). | observe-safe(좌표 변동 시 codex_optional) |
+| **R-4** | **신규 직교 family: liq-magnet proximity**(I-1) → ⚠️**ctx-proximity 경로**(VWAP/EMA 동형, ZoneScoreContext→`_norm_liq_proximity`→fam_q 4번째). ❌`_raw_aux_levels` ingest 금지(=GradedZone 경계변경→squeeze 기하→좌표=codex_required 함정, 심층조사 2026-06-20). R-4b=orderbook-wall+HVN/LVN. | observe-safe(detection/좌표 불변) |
 | **R-5** | **mtf_zone_mult** — cross-TF 동가격 matcher(현 placeholder 1.0). | observe-safe |
 | **R-6** | **(데이터 게이트, FUTURE) IC-reweight + enforce** — joined≥30 후 `_BASE_PRIOR_WEIGHTS`→shrunk-IC, strength→사이징 연결 시 order-path. | **behavioral/codex_required**(gate_policy+§6, AUC>0.55 게이트) |
 

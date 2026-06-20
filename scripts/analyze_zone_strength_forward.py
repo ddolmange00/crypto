@@ -66,9 +66,20 @@ def _build_ctx(hist, atr: float):
         vw = compute_vwap(hist)
         closes = [float(getattr(c, "close", 0.0) or 0.0) for c in hist]
         emas = tuple((p, ema_series(closes, p)[-1]) for p in (20, 50, 100, 200) if len(closes) >= p)
+        # R-4: liq density map(hist 캔들, lookahead-safe) → 직교 family 입력(라이브 _zone_score_ctx 동형)
+        _liq = ()
+        try:
+            from engine.observe.analysis.liquidation_map import build_liquidation_density_map
+            _lqm = build_liquidation_density_map(hist)
+            if _lqm is not None:
+                _liq = tuple((float(z.price), float(getattr(z, "notional_weight", 0.0) or 0.0))
+                             for z in (list(_lqm.long_zones) + list(_lqm.short_zones)) if getattr(z, "price", 0.0))
+        except Exception:  # noqa: BLE001
+            _liq = ()
         return vol_ref, ZoneScoreContext(
             atr=atr, poc=vp.poc if vp else None, vah=vp.vah if vp else None,
             val=vp.val if vp else None, vwap=vw.vwap if vw else None, emas=emas,
+            liq_levels=_liq,
         )
     except Exception:  # noqa: BLE001 — proximity 실패 = base feature 만(ctx None)
         return vol_ref, None
