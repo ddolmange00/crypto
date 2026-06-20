@@ -120,6 +120,25 @@ def _safe_market_state(snapshot, multi_timeframe, market_bias, orderbook, loc) -
                 _cvd_div, _cvd_z = _cvd_pair
         except Exception:  # noqa: BLE001 — observe, G3 CVD 미가용 시 기존 3입력 폴백
             _cvd_div = _cvd_z = None
+        # ①-갭3 (MARKET_ANALYSIS_OBSERVE_REDESIGN.md §2.2): G5 옵션 max-pain pin(Deribit BTC/ETH).
+        # **cache-only read**(get_max_pain_cached, 네트워크 fetch 0) — MaxPainPin 엔진 evaluate 가 스캔당
+        # 클라이언트 TTL캐시 warm. 미캐시(테스트/비BTCETH/cold) → None → G5 미present(honest-cap, coverage 폴백).
+        _mp_dist = _mp_exp = None
+        try:
+            from engine.observe.scanner.deribit_skew_client import get_default_client as _dclient
+            _ccy = {"BTCUSDT": "BTC", "ETHUSDT": "ETH"}.get(_sym)
+            if _ccy:
+                _mp = _dclient().get_max_pain_cached(_ccy)
+                if _mp is not None:
+                    # Codex S2: 캐시 distance_pct 는 캐시시점 spot 기준 → TTL 내 현재가 이동 시 부호 stale.
+                    # strike(느림=옵션OI)는 캐시값, distance 는 *현재 mark* 로 재계산(maxpain_distance_now).
+                    from engine.observe.analysis.market_state_score import maxpain_distance_now
+                    _mp_dist = maxpain_distance_now(
+                        getattr(_mp, "max_pain_strike", None), getattr(snapshot, "mark_price", None))
+                    if _mp_dist is not None:
+                        _mp_exp = _mp.expiry_days
+        except Exception:  # noqa: BLE001 — observe, G5 미가용 시 폴백
+            _mp_dist = _mp_exp = None
         return compute_market_state_score(
             mtf_weighted_score=getattr(multi_timeframe, "weighted_score", None),
             ichi_long_bonus=loc.get("ichi_long_bonus", 0) or 0,
@@ -130,6 +149,8 @@ def _safe_market_state(snapshot, multi_timeframe, market_bias, orderbook, loc) -
             micro_score=loc.get("ms_score"),
             cvd_divergence=_cvd_div,
             cvd_divergence_z=_cvd_z,
+            maxpain_distance_pct=_mp_dist,
+            maxpain_expiry_days=_mp_exp,
             funding_rate=getattr(snapshot, "funding_rate", None),
             funding_pct=getattr(snapshot, "funding_pct", None),
             long_short_ratio=getattr(snapshot, "long_short_ratio", None),

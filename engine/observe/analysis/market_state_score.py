@@ -86,6 +86,32 @@ def _btc_anchor_z(v: object) -> Optional[float]:
 _CVD_Z_REF = 1.0   # spot-perp CVD 괴리 z 앵커: |z|=1σ→±0.5, |z|=2σ→±1.0 (z 는 이미 robust σ단위)
 
 
+def maxpain_distance_now(max_pain_strike: object, mark_price: object) -> Optional[float]:
+    """(mark − max_pain)/mark × 100 — *현재가* 기준 max-pain 거리%(부호=MaxPainResult.distance_pct SSOT:
+    +=mark>maxpain=하방핀). 캐시된 strike(느림=옵션OI) + 현재 mark 로 재계산 — Codex S2: 캐시 distance 는
+    캐시시점 spot 기준이라 TTL(600s) 내 현재가 이동 시 부호 stale·반전. None/비유한/≤0 → None."""
+    s = _finite(max_pain_strike)
+    m = _finite(mark_price)
+    if s is None or m is None or s <= 0 or m <= 0:
+        return None
+    return (m - s) / m * 100.0
+
+
+_MAXPAIN_REF = 2.0   # max-pain distance%: |dist|=2%→±1.0(pin strong 임계). spot>maxpain(+dist)=하방핀=bearish.
+
+
+def _maxpain_g5(distance_pct: object, expiry_days: object, ref: float = _MAXPAIN_REF) -> Optional[float]:
+    """G5 옵션 max-pain pin → [-1,1]. spot>maxpain(+dist)=하방 자석=bearish(G5 −) / spot<maxpain(−dist)=상방(+).
+    만기≤3d + |dist|≥1% 일 때만(pin_pressure weak → None, honest-cap). 부호=MaxPainResult.distance_pct SSOT."""
+    d = _finite(distance_pct)
+    e = _finite(expiry_days)
+    if d is None or e is None or ref <= 0:
+        return None
+    if e > 3.0 or abs(d) < 1.0:        # 만기 멀거나 spot≈maxpain → 자석 약함(미present)
+        return None
+    return _clamp_signed(-d / ref)     # +dist(하방핀)→bearish(−), −dist(상방핀)→bullish(+)
+
+
 def _cvd_z_signed(div: object, z: object, ref: float = _CVD_Z_REF) -> Optional[float]:
     """G3 spot-perp CVD 신호: 방향=div 부호(+spot흡수=bullish/−분산=bearish), 크기=|z| 앵커.
     ⚠️ z=(div−median)/MAD 라 z 부호≠div 부호 가능(baseline median≠0) → SpotPerpCVD 엔진처럼
@@ -149,13 +175,15 @@ def compute_market_state_score(
     funding_pct: object = None,             # G4 — funding self-relative percentile(우선, 설계 §6)
     long_short_ratio: object = None,        # G4 — crowd LSR(contrarian, invert)
     basis_pct: object = None,               # G4 — perp-spot premium
+    maxpain_distance_pct: object = None,    # G5 — Deribit max-pain (spot-maxpain)/spot×100 (+=하방핀)
+    maxpain_expiry_days: object = None,     # G5 — max-pain 만기일수(≤3d 만 pin active)
     market_bias_score: object = None,       # G6 — market_bias.score [-100,100] (macro 합성)
     btc_trend_confidence: object = None,    # G6 — BTC 다중TF anchor [-1,1] (cross-asset; 알트만, BTC 자신 제외)
 ) -> MarketStateResult:
     """sub-신호 primitive → 6그룹 시장상태 Score (순수, 부작용 0, 전 인자 None-safe).
 
-    G2 약함(intraday만)·G5 부재(옵션 producer 없음)·OI 제외(부호 미정) → honest-cap 흡수(coverage 보통 ~4-5/6).
-    라이브 .score 미변경.
+    G2 약함(intraday만)·G5 max-pain pin(①-갭3, BTC/ETH 만·pin active 시)·OI 제외(부호 미정) → honest-cap
+    흡수(coverage 보통 ~4-6/6). 라이브 .score 미변경.
     """
     il = _finite(ichi_long_bonus) or 0.0
     ish = _finite(ichi_short_bonus) or 0.0
@@ -171,7 +199,8 @@ def compute_market_state_score(
         "G4": [_funding_z(funding_pct, funding_rate),   # percentile 우선, 절대 폴백(슬라이스 E-3)
                _z_anchor(lsr - 1.0, _LSR_REF, invert=True) if lsr is not None else None,
                _z_anchor(basis_pct, _BASIS_REF)],
-        # G5 Options: producer 부재.
+        # G5 Options: ①-갭3 max-pain pin(Deribit BTC/ETH, cache-only read). pin weak/미가용 → None(honest-cap).
+        "G5": [_maxpain_g5(maxpain_distance_pct, maxpain_expiry_days)],
         # G6 Macro/Cross-asset: market_bias(macro 합성) + BTC anchor(다중TF, 이미 [-1,1] signed → 직접 clamp).
         "G6": [_z_anchor(market_bias_score, _MACRO_REF), _btc_anchor_z(btc_trend_confidence)],
     }

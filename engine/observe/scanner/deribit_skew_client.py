@@ -345,6 +345,19 @@ class DeribitSkewClient:
         self._maxpain_cache[ccy] = (time.monotonic(), result)
         return result
 
+    def get_max_pain_cached(self, currency: str = "BTC") -> Optional[MaxPainResult]:
+        """캐시된 max-pain 만 반환 — **네트워크 fetch 안 함**(미캐시/만료 → None). 소비자(market_state G5)가
+        analyze_snapshot 핫패스서 안전히 읽는다(테스트=cold→None, 라이브=MaxPainPin 엔진 evaluate 가 스캔당 warm).
+        get_max_pain(fetch 트리거)과 분리 — ①-갭3 observe 입력 전용."""
+        ccy = str(currency or "").upper()
+        entry = self._maxpain_cache.get(ccy)
+        if entry is None:
+            return None
+        ts, val = entry
+        if time.monotonic() - ts >= self._cache_ttl():
+            return None
+        return val
+
     def _compute_max_pain(self, currency: str) -> Optional[MaxPainResult]:
         """max-pain 계산: 가장 가까운 만기 옵션의 OI 가중 총 내재가치 최소 행사가."""
         url = f"{_DERIBIT_BASE}/get_book_summary_by_currency?currency={currency}&kind=option"

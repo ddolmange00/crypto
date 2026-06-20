@@ -107,6 +107,70 @@ def test_cvd_z_signed_helper_direct():
     assert _cvd_z_signed(float("nan"), 2.0) is None
 
 
+# ── ①-갭3: G5 옵션 max-pain pin (spot>maxpain=하방핀=bearish, pin active 게이트) ──────
+def test_maxpain_g5_bearish_when_spot_above():
+    # dist=+2%(spot>maxpain=하방 자석) + 만기 1d → G5 bearish=−1.0
+    assert f(maxpain_distance_pct=2.0, maxpain_expiry_days=1.0).group_scores["G5"] == pytest.approx(-1.0)
+
+
+def test_maxpain_g5_bullish_when_spot_below():
+    assert f(maxpain_distance_pct=-2.0, maxpain_expiry_days=1.0).group_scores["G5"] == pytest.approx(1.0)
+
+
+def test_maxpain_g5_weak_pin_dropped():
+    # 만기 멀면(>3d) pin 약함 → None
+    assert f(maxpain_distance_pct=2.0, maxpain_expiry_days=5.0).group_scores.get("G5") is None
+    # |dist|<1% → spot≈maxpain → None
+    assert f(maxpain_distance_pct=0.5, maxpain_expiry_days=1.0).group_scores.get("G5") is None
+
+
+def test_maxpain_g5_magnitude_and_clamp():
+    assert f(maxpain_distance_pct=-1.0, maxpain_expiry_days=2.0).group_scores["G5"] == pytest.approx(0.5)
+    assert f(maxpain_distance_pct=4.0, maxpain_expiry_days=1.0).group_scores["G5"] == pytest.approx(-1.0)
+
+
+def test_maxpain_g5_none_no_group():
+    # 미가용(None) → G5 미present(기존 coverage 폴백)
+    assert f(maxpain_distance_pct=None, maxpain_expiry_days=None).group_scores.get("G5") is None
+
+
+def test_maxpain_g5_helper_direct():
+    from engine.observe.analysis.market_state_score import _maxpain_g5
+    assert _maxpain_g5(2.0, 1.0) == pytest.approx(-1.0)
+    assert _maxpain_g5(-2.0, 1.0) == pytest.approx(1.0)
+    assert _maxpain_g5(2.0, 5.0) is None       # 만기 멀음
+    assert _maxpain_g5(0.5, 1.0) is None       # |dist|<1
+    assert _maxpain_g5(None, 1.0) is None
+    assert _maxpain_g5(2.0, None) is None
+
+
+def test_get_max_pain_cached_cold_returns_none():
+    # cache-only accessor: 미캐시 → None(네트워크 fetch 안 함, analyze_snapshot 핫패스 안전)
+    from engine.observe.scanner.deribit_skew_client import DeribitSkewClient
+    c = DeribitSkewClient()
+    assert c.get_max_pain_cached("BTC") is None
+
+
+def test_maxpain_distance_now_current_price_recompute():
+    # Codex S2: 캐시 strike + *현재 mark* 로 distance 재계산(부호 stale 방지)
+    from engine.observe.analysis.market_state_score import maxpain_distance_now
+    # strike=100, mark=102 → +1.96(spot>maxpain=하방핀)
+    assert maxpain_distance_now(100.0, 102.0) == pytest.approx((102 - 100) / 102 * 100)
+    # 같은 strike, mark=98 로 이동 → −2.04(상방핀) = 부호 반전(캐시 distance 였으면 +로 stale)
+    assert maxpain_distance_now(100.0, 98.0) < 0
+    assert maxpain_distance_now(None, 102.0) is None
+    assert maxpain_distance_now(100.0, 0.0) is None
+
+
+def test_maxpain_g5_staleness_fixed_via_recompute():
+    # 캐시 strike=100. mark 102(하방핀)→G5 bearish, mark 98(상방핀)→G5 bullish — 현재가 반영 확인.
+    from engine.observe.analysis.market_state_score import maxpain_distance_now
+    d_up = maxpain_distance_now(100.0, 102.0)    # +1.96
+    d_dn = maxpain_distance_now(100.0, 98.0)     # −2.04
+    assert f(maxpain_distance_pct=d_up, maxpain_expiry_days=1.0).group_scores["G5"] < 0   # bearish
+    assert f(maxpain_distance_pct=d_dn, maxpain_expiry_days=1.0).group_scores["G5"] > 0   # bullish
+
+
 # ── 그룹 honest-cap (결측 그룹이 score 왜곡 안 함) ────────────────────────────
 def test_coverage_counts_present_groups():
     # G1만 present → coverage 1/6
