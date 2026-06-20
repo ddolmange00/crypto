@@ -817,6 +817,30 @@ def _build_decision_context(
                 _rc = [float(z.center) for _t in _srmap.by_tf.values() for z in _t.resistances]
                 ctx["zone_major_support"] = min(_sc, default=None)
                 ctx["zone_major_resistance"] = max(_rc, default=None)
+                # C-3 (2026-06-20, SIGNAL_SCENARIO_REDESIGN.md §4) — price-action 시나리오 분류(observe).
+                # 엔진명-라우팅(_route_scenario_type)이 *이름만* 보고 고른 scenario_type 을, 후보가 닿은
+                # target zone(.lo/.hi)+candles 와의 실제 상호작용(침투·reclaim·follow-through·거래량)으로
+                # 분류(Spring sweep-reclaim vs Breakdown vs MR)하고 **일치 여부 기록**. cohort 가 라우팅↔
+                # 가격행동 불일치 진입의 net-R 을 검정 → 후속 enforce(라우팅 통일/상태머신 S1+, codex_required)
+                # 근거. 신규 scn_pa_* 키 = 기록만(어떤 라우팅/상태전이/사이징도 안 읽음, byte-identical).
+                if side and os.getenv("CRYPTO_SCENARIO_CLASSIFIER_OBSERVE_ENABLED", "1").strip().lower() not in (
+                    "0", "false", "no", "off", ""
+                ):
+                    try:
+                        from engine.decide.signal.scenario_classifier import classify_scenario
+                        from engine.observe.analysis.zone_scenario import _route_scenario_type
+                        _tz = _sup if side == "long" else _res
+                        _c15 = _g("candles_15m") or ()
+                        if _tz is not None and _c15:
+                            _route = _route_scenario_type(engine, side)
+                            _sc_pa = classify_scenario(
+                                side, _c15, float(_tz.lo), float(_tz.hi), mark,
+                                route_scenario_type=_route,
+                            )
+                            if _sc_pa is not None:
+                                ctx.update(_sc_pa.as_observe_dict())
+                    except Exception:  # noqa: BLE001 — observe, 진입 결정 무관
+                        pass
                 # born_pct 직결(A1): 진입가가 지지↔저항 band 의 어디인가(0=지지 위 여유有, 1=저항 코앞=끝물).
                 if entry_price and _sup is not None and _res is not None:
                     try:

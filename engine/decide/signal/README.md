@@ -41,7 +41,8 @@ C-4(order-flow 게이트, 1m −EV)→C-5(folklore 차단+thesis_type conflict)�
 |---|---|---|---|
 | (착수) 2-패널 연구종합 → A' 설계 SSOT | 06-20 | 문헌 prior(0-A) | e44eecf |
 | C-1: 다엔진 합의 √N_eff 결합(`engine_consensus.py`, observe) — 가산 boost A' 대체 | 06-20 | 5434 PASS, Codex(S2 taxonomy·S3 보완) | 562d276 |
-| C-2: 단일신호 6차원 품질(`signal_quality.py`, observe) — cross-DIMENSION √N_eff + thesis-aware veto | 06-20 | 전체 PASS+17신규, Codex xhigh S0/S1=0(S2 regime의미·S3 이중호출 수정) | (커밋중) |
+| C-2: 단일신호 6차원 품질(`signal_quality.py`, observe) — cross-DIMENSION √N_eff + thesis-aware veto | 06-20 | 전체 PASS+17신규, Codex xhigh S0/S1=0(S2 regime의미·S3 이중호출 수정) | 7b0b917 |
+| C-3: price-action 시나리오 분류기(`scenario_classifier.py`, observe) — Spring/Breakdown/MR 판별 + route 일치 기록 | 06-20 | 전체 PASS+12신규, Codex xhigh S0/S1/S2=0(S3 mark가드) | (커밋중) |
 
 ## 6. 자료조사·아이디어 (running log — 새 파일 금지, 여기 날짜로 누적)
 ### 2026-06-20 (② 착수)
@@ -65,3 +66,19 @@ C-4(order-flow 게이트, 1m −EV)→C-5(folklore 차단+thesis_type conflict)�
   S2 regime_verdict 매핑(allow/block=방향-무관 favorability지 bull/bear 아님 — 폐기된 방향읽기 재도입 차단),
   S3 empty-dims veto 이중호출 제거. **잔여(enforce 전)**: sq_score 를 entry_decision 에 전 결정 기록(forward AUC),
   차원별 IC 측정 후 가중 보정(현 weight=문헌 prior), geometry 차원 입력 빈약(over_ext_score 역수 단일).
+- **C-3 ⚠️ staleness 발견 + 구현**: 박사 grounding 결과 STEP4 시나리오 스캐폴딩(`zone_scenario.scenario_type` 필드·
+  `build_zone_scenario` 디스패처·`_route_scenario_type` 엔진명 라우팅·tight/deep SL·MR byte-identical)이 **이미
+  빌드·live**(진입 churn 작업서, 메모 "구현 대기"는 stale). 메모대로면 재구현 함정. **진짜 남은 갭 3개**:
+  ①상태머신 S1+ 분기(`_next_state_momentum`/`_next_state_sweep`, scenario_queue.py:374-376 주석 스텁) —
+  **행동변경**(born_pct 부호 S0·고아 불변식 S1·codex_required), ②SSOT 드리프트(엔진명 frozenset vs
+  thesis_type.ENGINE_THESIS 이중맵 → resolve_thesis_type 통일, momentum-impulse 제외 curation 보존 필수=
+  naive BREAKOUT→tight 는 over-route S1), ③**price-action 분류기(observe)** ← 이번 구현.
+  `scenario_classifier.classify_scenario(side, candles, zone.lo/hi, mark, route_scenario_type)` = 후보가 닿은
+  target zone 과의 실제 상호작용(침투%·reclaim·follow-through·비정상거래량)으로 Spring(sweep_reclaim)/Breakdown/
+  MR(mr_bounce)/ambiguous 분류 + **엔진명-라우팅과 일치 여부**(route_agrees) 기록. 라우터는 *엔진 이름만* 보고
+  scenario_type 정함(live 가격행동 blind) → 분류기가 그 검증층. `_build_decision_context` zone 블록서 _sup/_res
+  (.lo/.hi)+candles_15m **재사용**(재계산 0) 주입. scn_pa_* observe(라우팅/상태전이/사이징 불변, env
+  CRYPTO_SCENARIO_CLASSIFIER_OBSERVE_ENABLED). Codex xhigh: observe-only+long/short 부호정합 확인, S0/S1/S2=0,
+  S3 mark _finite 가드. **잔여(enforce 전)**: ①②는 cohort(route_agrees=False 진입의 net-R 열위 검정)+Codex
+  /codex-safety·/codex-quant 후 = 대표님 결정 게이트(order-path born_pct 행동변경). breakout_retest PA 탐지는
+  반대-레벨 맥락 필요라 보류(엔진명 라우터가 _BREAKOUT_RETEST_ENGINES 담당).
