@@ -267,12 +267,15 @@ def test_build_entry_decision_carries_decision_scalars(monkeypatch):
     assert c is not None
     for k in ("conviction", "n_bases", "analysis_score", "analysis_score_raw", "regime_verdict",
               "regime_block_reasons", "btc_thesis_aligned", "elig_verdict",
-              "elig_engine_net_r", "elig_strength"):
+              "elig_engine_net_r", "elig_strength",
+              "consensus_boost_v2", "consensus_strength", "consensus_grade_v2"):  # P2: ② √N_eff 합의 carry
         assert k in c, f"carry missing {k}"
     # ④-D′: analysis_score 는 이제 A' 가산 tilt 적용값(절대 ±5점 bounded), raw 는 analysis_score_raw 로 분리 보존.
     assert c["analysis_score_raw"] == 72             # 엔진 raw 보존(학습 귀속용)
     assert abs(c["analysis_score"] - 72) <= 5        # tilt bound |Δ|≤5(등급 다단점프 차단)
     assert isinstance(c["n_bases"], int) and c["n_bases"] >= 1
+    # P2: consensus_boost_v2 = record-only(observe) √N_eff 합의 — int ≥0, analysis_score tilt 와 독립(carry만)
+    assert isinstance(c["consensus_boost_v2"], int) and c["consensus_boost_v2"] >= 0
 
 
 def test_imp318_build_entry_decision_records_profile_verified():

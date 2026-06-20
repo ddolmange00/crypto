@@ -1355,6 +1355,15 @@ def build_entry_decision(
     except Exception:  # noqa: BLE001 — fail-soft, raw 폴백(byte-identical)
         _entry_evidence = 0.0
         _aprime_score = _raw_score
+    # P2 (2026-06-21, ② 연결): √N_eff 합의(boost_v2 등)를 record-only carry — 라이브 count-ladder boost 의
+    # A' 대체 forward 데이터 토대. observe(analysis_score 무영향·소비자 0). candidates 재사용(bot_scan 로그와
+    # 동일 SSOT, byte-identical 행동). fail-soft(실패 시 빈 dict → 진입 무영향).
+    _consensus_obs: dict = {}
+    try:
+        from engine.decide.signal.engine_consensus import compute_engine_consensus as _cons_v2
+        _consensus_obs = _cons_v2(candidates or []).as_observe_dict()
+    except Exception:  # noqa: BLE001 — observe carry 실패는 진입 무영향
+        _consensus_obs = {}
     # P1 scan-pass(ZONE_SCENARIO_OVERHAUL) → B5 단일 알고리즘: zone 시나리오 좌표 산출+enqueue.
     # is_scenario_entry_enabled() 항상 True(방식 토글 폐기) → 진입의 유일 큐잉 경로. fail-soft.
     # [15단계맵 P1 봉합 2026-06-15] 커플링 해소: bot.py 가 build_entry_decision 을 *로깅 플래그와 무관하게
@@ -1373,6 +1382,7 @@ def build_entry_decision(
             "elig_verdict": _ctx.get("elig_verdict", ""),
             "elig_engine_net_r": _ctx.get("elig_engine_net_r"),
             "elig_strength": _ctx.get("elig_strength", 0.0),
+            **_consensus_obs,                          # P2: ② √N_eff 합의(consensus_boost_v2 등) record-only
         }
         maybe_enqueue_scenario(
             snapshot, chosen_side, chosen_engine,
