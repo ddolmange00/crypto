@@ -39,7 +39,8 @@ C-4(order-flow 게이트, 1m −EV)→C-5(folklore 차단+thesis_type conflict)�
 ## 5. 완료사항
 | 항목 | 일자 | 검증 | 커밋 |
 |---|---|---|---|
-| (착수) 2-패널 연구종합 → A' 설계 SSOT | 06-20 | 문헌 prior(0-A) | — |
+| (착수) 2-패널 연구종합 → A' 설계 SSOT | 06-20 | 문헌 prior(0-A) | e44eecf |
+| C-1: 다엔진 합의 √N_eff 결합(`engine_consensus.py`, observe) — 가산 boost A' 대체 | 06-20 | 5434 PASS, Codex(S2 taxonomy·S3 보완) | (커밋중) |
 
 ## 6. 자료조사·아이디어 (running log — 새 파일 금지, 여기 날짜로 누적)
 ### 2026-06-20 (② 착수)
@@ -49,3 +50,7 @@ C-4(order-flow 게이트, 1m −EV)→C-5(folklore 차단+thesis_type conflict)�
 - 패턴 등급: A(cup-handle/inv-H&S/double-bottom)·B(strict)·**C folklore 차단**(대칭삼각·페넌트·표준플래그·wedge).
 - 시나리오 판별자: Spring(1~2%관통+abnormal vol+종가 reclaim) vs Breakdown(종가 beyond+follow-through+no reclaim).
 - order-flow state: absorption→anticipatory / exhaustion(z≥|2|·>1.5-2ATR·CVD div)→suppress / ambiguous→confirm.
+- **C-1 구현**: `engine_consensus.compute_engine_consensus`(cross_engine √N_eff 재사용)→boost_v2(=√N_eff-aware,
+  상관 multi-TF 무보상[4 price그룹→+0] / 직교 4그룹→+30 = D2 치료). observe(bot_scan 로그, 라이브 count-ladder 불변).
+  Codex S2 보완: 직교엔진 4종(FundingFlow/LiquidityGap/FearGreedExtreme/Tier1LiquidationReentry) 그룹 taxonomy 추가.
+  ⚠️ 잔여(enforce 전): boost_v2 를 entry_decision context 에 전 결정 기록(현재 n_groups≥2 로그만 — 0-baseline 표본편향).

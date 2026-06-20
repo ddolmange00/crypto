@@ -632,19 +632,23 @@ def _run_scan_once_impl() -> Optional[str]:
                 )
                 _cec = _eval_cec(candidates)
                 if _cec.n_groups >= 2:
+                    # 슬라이스 C-1(②): √N_eff-aware 합의 boost_v2 (라이브 count-ladder +5/+12/+20/+30 의 A'
+                    # 대체 — 상관 multi-TF 무보상, 직교그룹만 보상). observe(라이브 analysis_score 불변).
+                    from engine.decide.signal.engine_consensus import compute_engine_consensus as _cons
+                    _ec = _cons(candidates)
                     logger.info(
                         "cross_engine_confluence symbol=%s side=%s grade=%s groups=%d(%s) "
-                        "engines=%d(%s) eff_groups=%.3f strength=%.3f",
+                        "engines=%d(%s) eff_groups=%.3f strength=%.3f boost_v2=+%d",
                         snapshot.symbol, _cec.side, _cec.grade, _cec.n_groups,
                         ",".join(_cec.groups), _cec.n_engines, ",".join(_cec.engines),
-                        _cec.effective_groups, _cec.strength,
+                        _cec.effective_groups, _cec.strength, _ec.boost_v2,
                     )
                     # 내구 저널(전이 dedup) → 대시보드 카운트 + §3 enforce 근거.
                     from engine.learn.review.a5_positioning_observe import journal_confluence as _jc
                     _jc(snapshot.symbol, _cec.side, _cec.grade, _cec.n_groups,
                         _cec.groups, _cec.engines)
-            except Exception:  # noqa: BLE001 — 관측이 스캔 깨지 않게
-                pass
+            except Exception:  # noqa: BLE001 — 관측이 스캔 깨지 않게(단 진단 로그, Codex S3)
+                logger.debug("cross_engine_confluence observe failed", exc_info=False)
 
         # IMP-202 (2026-05-24): AI Native weighted aggregator hook.
         # default OFF (CRYPTO_AI_NATIVE_ENABLED=0). ON 시 MarketContext 의

@@ -39,20 +39,22 @@ _GROUP_CROSS_RHO = 0.1
 
 # engine_name → 직교 정보원 그룹. 미등록 엔진은 "price"(가격파생, 보수적 동일그룹).
 _ENGINE_GROUP: Dict[str, str] = {
-    # positioning (포지셔닝/펀딩)
+    # positioning (포지셔닝/펀딩/센티먼트)
     "CrowdFade": "positioning", "LongShortRatioExtreme": "positioning",
     "LongShortRatioFlatFunding": "positioning",  # Phase 4 포켓 — 원본 LSR 동일 그룹(Codex S3)
     "CrowdedSqueeze": "positioning", "FundingContrarian": "positioning",
     "Tier1FundingCliff": "positioning",
-    # flow (오더플로/CVD)
+    "FundingFlow": "positioning", "FearGreedExtreme": "positioning",  # C-1 보강(Codex S2): funding/OI·sentiment fade
+    # flow (오더플로/CVD/오더북)
     "SpotPerpCVD": "flow", "CVDDivergence": "flow", "Tier1OBIExtreme": "flow",
-    "DeltaAbsorption": "flow",
+    "DeltaAbsorption": "flow", "LiquidityGap": "flow",  # C-1 보강(Codex S2): orderbook gap microstructure
     # options
     "MaxPainPin": "options",
     # basis
     "BasisExtremeFade": "basis",
     # liquidation
     "LiquidationRecover": "liquidation", "LiquidationClusterMagnet": "liquidation",
+    "Tier1LiquidationReentry": "liquidation",  # C-1 보강(Codex S2): 청산 정보원
     # price/structure (상관 높음 — 한 그룹) : MTF·scalp·day·breakout·pullback·keltner·donchian·
     # vwap·naked_poc·support_dip·session_range·wyckoff·volatility_contraction 등 = 기본값 "price".
 }
