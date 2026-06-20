@@ -16,7 +16,7 @@
   실측 승률 47.3% 와 정확히 일치 (손익분기 미달로 잃던 신호를 차단).
 
 토글
-- env CRYPTO_FEE_EDGE_GATE_ENABLED=1 → 활성 (default 0 = OFF, no-op)
+- env CRYPTO_FEE_EDGE_GATE_ENABLED (default 1 = ON, 출혈신호 차단; =0 시 no-op)
 - env CRYPTO_FEE_EDGE_BREAKEVEN_CEILING (default 0.45, 0<x<1)
 - env CRYPTO_FEE_EDGE_SLIPPAGE_BUFFER (default 0.0005, x>=0; entry 대비 비율)
 

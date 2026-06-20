@@ -41,6 +41,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, List, Optional
 
+# 시나리오 계약 re-export 허브(decide 층 SSOT) — ST_*/BROKEN/RETESTING/RECLAIMED 는 모듈 내 직접 사용은
+# 없어도 **re-export 계약**(test_scenario_contract_boundary 가 강제: 소비자는 execution 이 아닌 여기서 import).
+# "미사용 import" 로 보여도 제거 금지(P4 2026-06-21 회귀로 확인). S2 sweep-reclaim 착수 시 본체에서 사용.
 from engine.decide.scenario.types import (
     ABORT,
     APPROACH_CONFIRM,
@@ -368,14 +371,12 @@ def _touched(side: str, mark: float, level: float, from_above: bool) -> bool:
 
 
 def _next_state(rec: dict, mark: Optional[float], elapsed_min: float, state_elapsed_min: float = 0.0):
-    """step4 디스패처(2026-06-16): scenario_type 별 상태전이. "" / 미지원 = legacy MR(byte-identical 폴백).
+    """scenario_type 별 상태전이 디스패처. 전 scenario_type = legacy MR 기하로 처리(byte-identical 폴백).
 
-    S1+ 가 rec['scenario_type'] 분기로 _next_state_momentum(breakout-retest/breakdown) /
-    _next_state_sweep(sweep-reclaim) 추가. S0 = MR pass-through(현 동작 불변, 회귀 byte-identical).
+    **종결 확정(STEP4_NAMED_SCENARIOS_DESIGN.md:60-71, 2026-06-21):** breakout-retest/breakdown 은 MR
+    'return to level'(mark→enter1→ENTER)이 곧 retest 진입 → **별도 상태머신 불요**. sweep-reclaim(close-based
+    reclaim, BROKEN/RETESTING/RECLAIMED 상태)만 향후 S2 예약(types.py 에 enum SSOT 보존, 착수 시 재import·배선).
     """
-    # (S1+) st = str(rec.get("scenario_type", "") or "")
-    #       if st in (ST_BREAKOUT_RETEST_LONG, ST_SUPPORT_BREAKDOWN_SHORT): return _next_state_momentum(...)
-    #       if st in (ST_SWEEP_RECLAIM_LONG, ST_SWEEP_RECLAIM_SHORT): return _next_state_sweep(...)
     return _next_state_meanreversion(rec, mark, elapsed_min, state_elapsed_min)
 
 

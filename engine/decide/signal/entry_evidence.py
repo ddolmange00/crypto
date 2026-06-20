@@ -1,12 +1,13 @@
-"""engine/decide/signal/entry_evidence.py — 통합 진입증거 결합 (④-B, record-only).
+"""engine/decide/signal/entry_evidence.py — 통합 진입증거 결합 (④-B 산출 + ④-D′ analysis_score 실교체).
 
 ④ 진입발주 A→A' 슬라이스 ④-B. 설계 SSOT = ENTRY_ORDER_REDESIGN.md §1-2.
 
 ## 왜 (진짜 갭)
 ②③에서 만든 풍부한 C-slice 품질/결합 신호(C-2 sq_score·C-3 scn_pa·C-4 of_state·③ zstr·D conviction)가
 산출·journaling되나 **진입 결정에 미소비** — fire/sizing 은 legacy analysis_score→grade 로 돎(심층조사 2026-06-20).
-④-B = 그 신호들을 **단일 de-correlated headline 로 결합**해 fire-time 까지 carry(record-only). 결정/사이징/
-좌표/born_pct 절대 불변 = byte-identical. enforce(grade/veto/size 입력)는 봇ON cohort+AUC>0.55 후(④-D/E, 제일 마지막).
+④-B = 그 신호들을 **단일 de-correlated headline 로 결합**(compute_entry_evidence, 순수). **④-D′(커밋 8c648be)에서
+A→A' 실교체**: apply_evidence_tilt 가 이 증거+conviction 을 analysis_score 에 ±5점 가산(fire/grade 결정값 반영).
+좌표/born_pct/사이징 직접연결은 불변, 학습귀속=analysis_score_raw 분리. 등급 AUC 검증은 봇ON cohort 후(제일 마지막).
 
 ## 결합 (effective_breadth 척추 — compute_conviction 동형, 신규 수학 0)
 favorability 정렬 [0,1] 신호(직교 family: 품질·conviction·zone구조·order-flow·price-action)를 group denoise →
@@ -16,7 +17,7 @@ favorability 정렬 [0,1] 신호(직교 family: 품질·conviction·zone구조·
 - scn_pa = route_agrees(가격행동↔라우팅 일치) 우호 / 불일치 역, confidence 가중.
 
 ## 도리 정합
-- **record-only**: 어떤 fire veto(is_valid)/사이징(_compute_combined_mult)/좌표/born_pct 도 안 읽음(byte-identical).
+- **compute_entry_evidence = 순수 record**(증거 산출, byte-identical). **apply_evidence_tilt(④-D′)만 analysis_score ±5점 변경** — fire veto(is_valid)/사이징(_compute_combined_mult)/좌표/born_pct 는 직접 안 읽음.
 - 결합 척추(effective_breadth) 재사용 = 신규 수학 0. C-1 consensus 는 ctx 밖(candidates 필요) → v1 제외(follow-up).
 - 수치(norm/favorability prior)=문헌 prior(0-A, IC-reweightable). 방향=setup 불변(증거=품질, veto 아님).
 """

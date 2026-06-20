@@ -1,7 +1,11 @@
 # STEP4 — 6 Named Scenarios + 7-State Machine 설계 (진입 공급 breadth)
 
 > 2026-06-16 자율 루프 설계. 전문 패널(코인트레이더/퀀트 + 시스템아키텍트) 2-에이전트 file:line 근거.
-> 상태: **설계 완료, 구현 대기**(S0 스캐폴딩부터 증분). codex_required(gate/execution/born_pct/학습귀속).
+> 상태(2026-06-21 종결 정정): **S1 breakout-retest/breakdown = 상태머신 불요 확정** — MR 'return to level'
+> (mark→enter1→ENTER)이 곧 retest 진입이라 별도 상태기계 없이 MR tight-SL 기하로 라이브 처리(§60-71 근거,
+> scenario_queue `_next_state` 디스패처가 전 type→MR 폴백). **S2 sweep-reclaim**(close-based reclaim,
+> BROKEN/RETESTING/RECLAIMED 상태) = 미착수 **예약**(types.py enum SSOT + scenario_queue re-export 보존,
+> 착수 시 _next_state 분기 재배선). S3 breakdown-short = 예약. codex_required(gate/execution/born_pct/학습귀속).
 > 선행: 진입 코어 churn 4종(dedup+cooldown+squeeze+tp앵커) 완료·라이브(2026-06-16, PID 31584).
 
 ## 목표

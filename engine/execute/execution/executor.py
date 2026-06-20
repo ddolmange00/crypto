@@ -397,7 +397,7 @@ class Executor:
                 pass
 
         # AB-0028 승률 메타게이트: vol-of-vol(레짐전이 fakeout) 구간 breakout/momentum 진입 동결.
-        # observe=journal만, enforce=차단. mean-reversion 면제. default off(무영향).
+        # observe=journal만, enforce=차단. mean-reversion 면제. default observe(차단 안 함=무영향).
         try:
             from engine.decide.signal.vol_of_vol_gate import evaluate_freeze as _vov_freeze
             _freeze = _vov_freeze(snapshot, getattr(signal, "engine_name", ""))
@@ -745,7 +745,7 @@ class Executor:
 
         # ⭐ P0 (2026-05-29) — Fee-adjusted 손익분기 승률 게이트.
         # 신호 RR + 수수료로 손익분기 승률 p* 산출, 상한 초과 시 진입 SKIP.
-        # 수수료가 얇은 엣지를 압살하는 음수기대 신호 원천 차단. default OFF.
+        # 수수료가 얇은 엣지를 압살하는 음수기대 신호 원천 차단. default ON.
         if is_fee_edge_gate_enabled():
             fee_block, fee_reason = evaluate_fee_edge(signal, self._settings.fee_rate)
             if fee_block:

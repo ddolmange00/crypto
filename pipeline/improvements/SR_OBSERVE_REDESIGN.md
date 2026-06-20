@@ -22,7 +22,7 @@
 
 | # | 갭 | 성격 |
 |---|---|---|
-| **G1** | ~~**ZoneStrength UNWIRED — 소비자 0.**~~ **→ R-1 로 해소됨(zstr emit+consume wired).** `engine/decide/signal/engine_profile.py:693-711` 가 `compute_zone_strength` 호출하고 `zstr_sup_*/zstr_res_*` emit. `engine/observe/analysis/entry_evidence.py:87` 가 `zstr_sup_strength` 소비. | ~~배선 갭~~ → **해소** (수학 갭 아님). |
+| **G1** | ~~**ZoneStrength UNWIRED — 소비자 0.**~~ **→ R-1 로 해소됨(zstr emit+consume wired).** `engine/decide/signal/engine_profile.py:693-711` 가 `compute_zone_strength` 호출하고 `zstr_sup_*/zstr_res_*` emit. `engine/decide/signal/entry_evidence.py:87` 가 `zstr_sup_strength` 소비. | ~~배선 갭~~ → **해소** (수학 갭 아님). |
 | **G2** | **forward 검증 데이터 0.** 봇 OFF → `analyze_zone_score.py` joined=0. ZoneStrength→forward hold/bounce AUC·IC-reweight 데이터 없음. | 데이터 갭(봇 ON unblock). |
 | **G3** | **독립 family 부족.** 현 family = swing/vpvr/fib/key/round 중 swing/fib/key/round가 전부 price-structure(상관↑→N_eff~1-2), vpvr+vwap+ema만 2번째 family. **진짜 직교 family(파생포지셔닝=청산클러스터/max-pain, 미시구조=오더북 wall)** 부재 → √N_eff가 안 큼. | 소스 갭(observe-safe 추가). |
 

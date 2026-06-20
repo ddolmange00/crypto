@@ -475,6 +475,10 @@ def compute_zone_strength(
 def grade_zones(zones: Sequence[ZoneStrength]) -> List[str]:
     """population 분위 + 절대 floor 하이브리드 등급(§4.1 grade=quantile + TA 절대floor 교정).
 
+    ⚠️ **offline validator 전용(라이브 미연결, production 소비자 0 = 의도).** population 분위라 라이브 단일
+    zone 에선 부적합(n<min 가드→중립 B=false precision). 라이브 강도=compute_zone_strength(연속). 등급 AUC 는
+    Stage 2(봇ON). 근거 = SR_OBSERVE_REDESIGN.md:54. 코드 제거 금지(Stage 2 validator 로 필요).
+
     floor 실패 → 'C'(분위 무관). floor 통과분 내에서만 분위(least-bad 가짜 S 차단).
     population < _ZS_GRADE_MIN_POPULATION → 중립 'B'(분위 무의미, false precision 차단).
     'S' 는 분위 top10% ∧ 절대 strength≥_ZS_S_GRADE_ABS_MIN 둘 다(약한 scan 가짜 S 차단).
