@@ -95,7 +95,7 @@ def _entry_plugin_components() -> tuple[EntrySystemComponent, ...]:
             module_path=spec.module_path,
             class_name=spec.class_name,
             env_key=spec.flag,
-            enabled_by_default=True,
+            enabled_by_default=spec.default_enabled,   # C-5: folklore=False(default-OFF)
             notes="plugin inclusion switch; fixed entry flow remains unchanged",
         )
         for spec in _CRYPTO_ENTRY_PLUGIN_SPECS

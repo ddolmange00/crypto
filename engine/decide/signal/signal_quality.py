@@ -25,9 +25,10 @@ geometry 비중 최저(10) = 기하학적 모양(대칭삼각·페넌트) 자체
 ## HARD VETO = thesis_type-aware (방향=setup 불변 보존, load-bearing)
 HTF 역행 veto 는 **continuation thesis(TREND_PULLBACK/BREAKOUT)에만** 적용. reversal thesis
 (SUPPORT_BOUNCE/LIQUIDITY_SWEEP/RANGE_REVERSAL)는 역추세가 곧 논거(지지반등롱이 하락추세서 정당,
-DIRECTION_LOGIC_REDESIGN 잠금) → veto 면제. UNKNOWN + med-conflict 3엔진(CVDDivergence/Day5m/
-MaxPainPin)은 fail-safe 로 면제(C-5 thesis_type 충돌 해소 전까지). 블랭킷 HTF veto = 제거됐던
-방향 하드게이트 재도입 = S1 회귀 → 반드시 thesis 가드.
+DIRECTION_LOGIC_REDESIGN 잠금) → veto 면제. UNKNOWN 도 fail-safe 면제. C-5(2026-06-20) med-conflict
+해소 후 명시 면제 = Day5m 만(trend-flip = 새 HTF 정의). CVDDivergence(continuation 확정)는 veto 적용 교정,
+MaxPainPin(RANGE_REVERSAL 교정)은 자동 면제(아래 _HTF_VETO_EXCLUDE_ENGINES 참조). 블랭킷 HTF veto =
+제거됐던 방향 하드게이트 재도입 = S1 회귀 → 반드시 thesis 가드.
 
 ## 도리 정합
 - **observe-only**: 어떤 호출부도 quality_score/veto 를 안 읽음(byte-identical). 라이브 .score/grade/
@@ -69,8 +70,13 @@ _RHO_DEFAULT = 0.10  # 미등록 차원 페어 기본(~직교 정보원)
 
 # thesis_type 분류 — HTF 역행 veto 는 continuation 에만.
 _CONTINUATION_THESES = frozenset({ThesisType.TREND_PULLBACK, ThesisType.BREAKOUT})
-# C-5 전까지 HTF veto 면제(med-conflict: evaluate() 로직 vs 분류 충돌, thesis_type.py:44/56/84).
-_HTF_VETO_EXCLUDE_ENGINES = frozenset({"CVDDivergence", "Day5m", "MaxPainPin"})
+# C-5 해소(med-conflict thesis_type 확정 후): HTF veto 명시 면제 = **Day5m 만**.
+#  · Day5m(BREAKOUT/continuation): Supertrend flip = 새 추세 *탄생* → lagging HTF(1h/4h/1d/1w)는 fresh
+#    flip 에 구조적으로 역행 → veto 적용 시 모든 정당한 추세전환 진입을 오차단 = 원리적 면제(계속).
+#  · CVDDivergence: TREND_PULLBACK(genuine continuation, 1h EMA+DI 정렬 요구) 확정 → HTF 역행은 진짜
+#    위험(상위TF 역행 bounce) → 면제 해제 = veto 적용(교정, C-5). reversal 아님.
+#  · MaxPainPin: RANGE_REVERSAL(reversal) 확정 → _CONTINUATION_THESES 밖 = 자동 면제(명시 불요) → 제거.
+_HTF_VETO_EXCLUDE_ENGINES = frozenset({"Day5m"})
 
 # 임계 (설계/연구 prior — forward 보정 대상).
 _HTF_OPPOSE_STRONG = 2      # |signed_align| ≥ 2 (상위 4TF 중 2+ 역행) = 강한 HTF 역행

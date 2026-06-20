@@ -1166,6 +1166,17 @@ def _build_decision_context(
             ctx.update(_sq.as_observe_dict())
         except Exception:  # noqa: BLE001 — observe, 진입 결정 무관
             pass
+
+    # C-5 (2026-06-20, SIGNAL_SCENARIO_REDESIGN.md §3.1) — 차트패턴 신뢰도 등급(observe label).
+    # 기하≠수익(Lo 2000): pattern_tier=A/B/C_folklore 기록만(비-차트패턴=None). C-7 등급이 소비 후보
+    # (tier-C down-weight). folklore *차단*은 weapon-toggle(default-OFF) 별도 — 여기선 라벨. byte-identical.
+    try:
+        from engine.decide.signal.pattern_reliability import pattern_tier as _ptier
+        _pt = _ptier(engine)
+        if _pt is not None:
+            ctx["pattern_tier"] = _pt
+    except Exception:  # noqa: BLE001 — observe, 진입 결정 무관
+        pass
     return ctx
 
 

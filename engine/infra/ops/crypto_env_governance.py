@@ -13,7 +13,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
-from engine.infra.ops.crypto_engine_taxonomy import _CRYPTO_ENTRY_PLUGIN_FLAGS
+from engine.infra.ops.crypto_engine_taxonomy import (
+    _CRYPTO_ENTRY_PLUGIN_FLAGS,
+    _CRYPTO_ENTRY_PLUGIN_SPECS,
+)
 
 _FALSE_TRUE_MODE_SUFFIXES = ("_ENABLED", "_MODE")
 
@@ -151,8 +154,9 @@ _DEFAULT_ON_ENV_REMOVAL_KEYS = {
 _DATA_GATED_ENV_KEYS: set[str] = set()
 
 DEFAULT_ENTRY_PLUGIN_ENV_VALUES = {
-    flag: "1"
-    for flag, _class_name in _CRYPTO_ENTRY_PLUGIN_FLAGS
+    # C-5: folklore(default_enabled=False) = "0", 나머지 "1" (런타임 default 와 정합 — 리포트 거짓 방지).
+    spec.flag: ("1" if spec.default_enabled else "0")
+    for spec in _CRYPTO_ENTRY_PLUGIN_SPECS
 }
 DEFAULT_OPTIONAL_ENGINE_ENV_VALUES = DEFAULT_ENTRY_PLUGIN_ENV_VALUES
 
@@ -341,13 +345,13 @@ def collect_crypto_env_usages(paths: Iterable[Path]) -> List[EnvKeyUsage]:
             usages.extend(collect_crypto_env_usages_from_text(text, str(candidate)))
     usages.extend(
         EnvKeyUsage(
-            key=flag,
+            key=spec.flag,
             path="engine/infra/ops/crypto_engine_taxonomy.py",
             line=0,
             reader="EntryPluginSpec",
-            default="1",
+            default=("1" if spec.default_enabled else "0"),   # C-5: folklore=default-OFF
         )
-        for flag, _class_name in _CRYPTO_ENTRY_PLUGIN_FLAGS
+        for spec in _CRYPTO_ENTRY_PLUGIN_SPECS
     )
     usages.extend(
         [

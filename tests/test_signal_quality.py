@@ -78,12 +78,20 @@ def test_continuation_thesis_htf_opposition_IS_vetoed():
     assert sq.would_reject is True
 
 
-def test_med_conflict_engine_htf_veto_excluded():
-    """med-conflict 3엔진(CVDDivergence/Day5m/MaxPainPin)은 C-5 전까지 HTF veto 면제."""
+def test_c5_med_conflict_resolution_htf_veto():
+    """C-5 해소: Day5m(trend-flip)·MaxPainPin(RANGE_REVERSAL=reversal 자동면제)은 HTF veto 면제,
+    CVDDivergence(TREND_PULLBACK=continuation 확정)는 이제 veto 적용(교정)."""
     ctx = {"htf_trend_align_score": -4, "rvol_15m": 1.5}
-    for eng in ("CVDDivergence", "Day5m", "MaxPainPin"):
-        sq = compute_signal_quality("long", eng, ctx)
-        assert "htf_opposition_continuation" not in sq.vetoes, eng
+    # Day5m: 명시 면제(Supertrend flip = 새 HTF 정의)
+    assert "htf_opposition_continuation" not in compute_signal_quality("long", "Day5m", ctx).vetoes
+    # MaxPainPin: RANGE_REVERSAL → continuation 아님 → 자동 면제
+    sq_mpp = compute_signal_quality("long", "MaxPainPin", ctx)
+    assert sq_mpp.thesis_type == "range_reversal"
+    assert "htf_opposition_continuation" not in sq_mpp.vetoes
+    # CVDDivergence: TREND_PULLBACK continuation → veto 적용(교정)
+    sq_cvd = compute_signal_quality("long", "CVDDivergence", ctx)
+    assert sq_cvd.thesis_type == "trend_pullback"
+    assert "htf_opposition_continuation" in sq_cvd.vetoes
 
 
 def test_unknown_engine_fail_safe_no_htf_veto():

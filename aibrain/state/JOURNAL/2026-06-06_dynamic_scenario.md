@@ -6,7 +6,7 @@
 AI Native 두뇌는 이미 라이브(`.env` DRY_RUN=0, Gemini=시장/포지션, ollama 3b=실시간). LLM 포지션 관리 루프 = bot.py:3647→orchestrator.propose_position_action→trigger scorer→action_executor.
 
 ## AB-0020 G-REVERSAL — 추세전환 단/장기 분류 (observe-wired, verified)
-- 순수 분류기 `engine/analysis/trend_reversal.py`: classify_trend_reversal → TrendReversalReport(kind/horizon/direction/confidence). 증거 4종(EMA cross·swing HH-HL/LH-LL·RSI50·반전캔들). lookahead 0.
+- 순수 분류기 `engine/observe/analysis/trend_reversal.py`: classify_trend_reversal → TrendReversalReport(kind/horizon/direction/confidence). 증거 4종(EMA cross·swing HH-HL/LH-LL·RSI50·반전캔들). lookahead 0.
 - observe wiring: orchestrator.propose_position_action 가 snapshot 캔들로 분류 → observe=journal / enforce=trend_reversal_short/long 트리거.
 - **Codex 적대검증 2R(xhigh) S0/S1=0 — verified**. 분류기 S2 4건 + 배선 S2 1건(dedup) 전부 수정.
 - 테스트 28(분류기) + 배선 + 전체 회귀 exit 0.
@@ -24,7 +24,7 @@ AI Native 두뇌는 이미 라이브(`.env` DRY_RUN=0, Gemini=시장/포지션, 
 - **Codex 검증 S0/S1=0 — verified**. S2-1(breaker) 수정, S2-2(무포지션 stale)=defer, S3=defer. 신규 6테스트 + 회귀 0.
 
 ## AB-0023 G-DIPBUY — 지지선 역추세 dip-buy 롱 (done, verified, default OFF)
-- 신규 `engine/signal/support_dip_long_signal.py` — 4중확인(1h하락+RSI과매도+강도≥4 지지선+방향성 반전캔들). key_levels 첫 소비처. SL=지지선 하단, scalp.
+- 신규 `engine/decide/signal/support_dip_long_signal.py` — 4중확인(1h하락+RSI과매도+강도≥4 지지선+방향성 반전캔들). key_levels 첫 소비처. SL=지지선 하단, scalp.
 - **Codex quant+safety S0/S1=0 — verified**. S2 5건 중 4건 수정(깨진지지·doji·TP2cap·engine_profile EXEMPT) + S3 2건. S2-3(key_levels off-by-one)=defer.
 - 12 테스트 + 회귀 0. default OFF, paper 관측 대기(`CRYPTO_SUPPORT_DIP_LONG_ENABLED`).
 
@@ -37,7 +37,7 @@ AI Native 두뇌는 이미 라이브(`.env` DRY_RUN=0, Gemini=시장/포지션, 
 - 9 동적화 업그레이드(D1~D9) + 10 신규 엔진(E1~E10) + 10 승률 메타게이트.
 
 ## AB-0026 D1 ATR vol-state 동적 축 (done, verified, default OFF) — 키스톤
-- 신규 `engine/analysis/vol_state.py`(4-state) + threshold_resolver factor(flag-gated) + snapshot.vol_state + 8엔진 배선 + executor grade cutoff 4-hop + backtest parity.
+- 신규 `engine/observe/analysis/vol_state.py`(4-state) + threshold_resolver factor(flag-gated) + snapshot.vol_state + 8엔진 배선 + executor grade cutoff 4-hop + backtest parity.
 - **Codex S0/S1=0 — verified**. S2 2건(executor grade·backtest parity) + S3 2건 수정. panic SL ×1.6(노이즈손절 회피)·grade_min+8 = "100/100 손절" 직격.
 - 부수: SupportDipLong sl_basis registry 누락(AB-0023 잔여) 포착·수정. 18+17 테스트. 활성화 `CRYPTO_VOL_STATE_ENABLED=1`.
 

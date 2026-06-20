@@ -9,7 +9,8 @@ non-negotiable)을 강제·신호를 빌드한다:
      confirm 봉 1개당 1회만.
   4. lookahead-clean: detect 는 과거 닫힌봉만. 미래봉 미참조.
 ADX 게이트는 continuation 패턴(flag/pennant)만(requires_trend=True) — reversal(H&S/double)은 제외
-(고ADX 추세서 형성되므로 게이트하면 안 됨, 블루프린트). 모든 엔진 default-OFF(.env 로 1개씩 활성).
+(고ADX 추세서 형성되므로 게이트하면 안 됨, 블루프린트). 엔진 default = EntryPluginSpec.default_enabled
+(A/B 패턴=ON, folklore C등급[SymTriangle·Bull/BearFlag·Rising/FallingWedge]=OFF, C-5 weapon-toggle).
 """
 from __future__ import annotations
 

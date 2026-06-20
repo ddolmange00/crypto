@@ -16,8 +16,10 @@ from engine.infra.ops.crypto_engine_taxonomy import _CRYPTO_ENTRY_PLUGIN_SPECS
 logger = logging.getLogger(__name__)
 
 
-def _plugin_enabled(env_name: str) -> bool:
-    return os.getenv(env_name, "1").strip().lower() not in ("0", "false", "no", "off", "")
+def _plugin_enabled(env_name: str, default_enabled: bool = True) -> bool:
+    # C-5: default_enabled=False(folklore) → env 미설정 시 OFF. env 명시값이 항상 우선(가역).
+    return os.getenv(env_name, "1" if default_enabled else "0").strip().lower() not in (
+        "0", "false", "no", "off", "")
 
 
 def build_entry_signal_plugins_from_registry() -> List[Any]:
@@ -27,7 +29,7 @@ def build_entry_signal_plugins_from_registry() -> List[Any]:
         try:
             module = importlib.import_module(spec.module_path)
             if spec.enabled_func is None:
-                enabled = _plugin_enabled(spec.flag)
+                enabled = _plugin_enabled(spec.flag, spec.default_enabled)
             else:
                 enabled = bool(getattr(module, spec.enabled_func)())
             if enabled:

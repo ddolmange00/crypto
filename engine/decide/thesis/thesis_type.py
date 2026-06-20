@@ -13,8 +13,10 @@ thesis_type 은 S_TIER 의 Projection / Scenario-Tree / Thesis-Invalidation 이 
 4 병렬 Explore 감사, file:line 근거 — 0-A 추측 금지). 확신 med/경계 충돌만 주석 표기(P5
 enforce 전 evaluate() 재확인 대상). 신규 엔진은 여기 등록 전까지 UNKNOWN(조용한 오분류 차단).
 
-⚠️ **P3.5 = 순수 분류 모듈. 아직 어떤 호출부도 안 씀 = byte-identical(라이브 무영향).**
-S_TIER Projection/Scenario 가 thesis_type 에 배선될 때 비로소 사용.
+⚠️ **순수 분류 모듈(주문/사이징 무영향).** 현재 소비자 = `signal_quality.py`(C-2, observe HTF-veto
+exemption + 기록 라벨) **하나뿐**. _route_scenario_type 은 frozenset 사용(thesis 미사용), THESIS_DEFAULT_STYLE
+은 라이브 소비자 없음 → thesis 재분류는 observe-기록만 바꿈(라이브 주문 byte-identical). med-conflict 3엔진은
+C-5(2026-06-20)서 해소(CVDDivergence=TREND_PULLBACK 확정·Day5m=BREAKOUT·MaxPainPin=RANGE_REVERSAL 교정).
 """
 from __future__ import annotations
 
@@ -41,8 +43,10 @@ ENGINE_THESIS: dict = {
     "Day15m": ThesisType.TREND_PULLBACK,               # 1h 추세 + 15m 눌림 트리거
     "MTFConfluenceSwing": ThesisType.TREND_PULLBACK,   # 4h+1h 정렬 + 1h 눌림
     "ElliottWave": ThesisType.TREND_PULLBACK,          # wave2 retrace → wave3
-    "CVDDivergence": ThesisType.TREND_PULLBACK,        # ⚠️med: 코드=1h trend-aligned divergence
-                                                       #  vs regime_side_gate=reversal 분류 충돌 → P5 재확인
+    "CVDDivergence": ThesisType.TREND_PULLBACK,        # C-5 해소: evaluate()는 1h EMA20>50 + DI 정렬
+                                                       #  요구(cvd_divergence_signal.py:134-173) = trend-aligned
+                                                       #  continuation(divergence=타이밍 trigger). regime_side_gate
+                                                       #  의 "reversal" 주석은 독립 frozenset(thesis 미사용)=무관.
     # ── BREAKOUT (돌파 → 지속) ──
     "MomentumBurst": ThesisType.BREAKOUT,              # MACD 0선 + Stoch 교차 임펄스
     "DonchianVolumeBreakout": ThesisType.BREAKOUT,     # Donchian 채널 돌파+vol
@@ -53,7 +57,11 @@ ENGINE_THESIS: dict = {
     "LiquidityGap": ThesisType.BREAKOUT,               # 오더북 갭 관통
     "FundingFlow": ThesisType.BREAKOUT,                # EMA20 돌파 + OI 확장
     "CrowdedSqueeze": ThesisType.BREAKOUT,             # prior high/low 돌파 + positioning
-    "Day5m": ThesisType.BREAKOUT,                      # ⚠️med: Supertrend flip(추세전환 진입)
+    "Day5m": ThesisType.BREAKOUT,                      # C-5 해소: Supertrend flip(trend-CHANGE impulse,
+                                                       #  day_5m_signal.py:207-220 flip+vol burst) = 새 추세로의
+                                                       #  방향 commitment = BREAKOUT 계열(눌림/fade 아님). enum 에
+                                                       #  trend-change 멤버 없음 → BREAKOUT 가 최근접. ⚠️단 flip 이
+                                                       #  새 HTF 정의 → HTF-veto 면제 유지(signal_quality 참조).
     # chart_patterns — 공유 base.py 트리거 = neckline/trigger-line 돌파(Explore 감사 전건 high)
     "AscendingTriangle": ThesisType.BREAKOUT,
     "DescendingTriangle": ThesisType.BREAKOUT,
@@ -81,7 +89,6 @@ ENGINE_THESIS: dict = {
     "HTFSwingFailure": ThesisType.LIQUIDITY_SWEEP,     # 4h swing penetrate→reclaim
     "LiquidationRecover": ThesisType.LIQUIDITY_SWEEP,  # 청산 cascade 스윕+회복
     "Tier1LiquidationReentry": ThesisType.LIQUIDITY_SWEEP,  # 청산 60s 후 역방향
-    "MaxPainPin": ThesisType.LIQUIDITY_SWEEP,          # ⚠️med: max-pain 자석회귀(RANGE_REVERSAL 경계)
     # ── RANGE_REVERSAL (극단 fade → 평균회귀) ──
     "KeltnerRSI": ThesisType.RANGE_REVERSAL,           # Keltner 극단 + RSI 50-cross
     "VWAPBandReversion": ThesisType.RANGE_REVERSAL,    # VWAP ±2σ 레인지(ADX<20) fade
@@ -90,6 +97,11 @@ ENGINE_THESIS: dict = {
     "LongShortRatioExtreme": ThesisType.RANGE_REVERSAL,  # LSR 극단 fade
     "LongShortRatioFlatFunding": ThesisType.RANGE_REVERSAL,  # LSR 극단 + funding_flat
     "FearGreedExtreme": ThesisType.RANGE_REVERSAL,     # F&G 센티먼트 극단 fade
+    "MaxPainPin": ThesisType.RANGE_REVERSAL,           # C-5 해소(LIQUIDITY_SWEEP→여기): max-pain 자석 fade =
+                                                       #  극단거리 평균회귀(max_pain_pin_signal.py:89-104 pin
+                                                       #  pressure+reversal candle). 스윕 wick-penetrate-reclaim
+                                                       #  기하 없음=LIQUIDITY_SWEEP 오분류. RANGE_REVERSAL 의
+                                                       #  scalp prior 도 엔진 declared scalp(:179)과 일치.
     "BasisExtremeFade": ThesisType.RANGE_REVERSAL,     # perp-spot basis 극단 fade
     "SpotPerpCVD": ThesisType.RANGE_REVERSAL,          # spot/perp CVD divergence fade
     "Tier1FundingCliff": ThesisType.RANGE_REVERSAL,    # 정산 직전 펀딩 극단 fade

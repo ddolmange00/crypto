@@ -43,7 +43,9 @@ C-4(order-flow 게이트, 1m −EV)→C-5(folklore 차단+thesis_type conflict)�
 | C-1: 다엔진 합의 √N_eff 결합(`engine_consensus.py`, observe) — 가산 boost A' 대체 | 06-20 | 5434 PASS, Codex(S2 taxonomy·S3 보완) | 562d276 |
 | C-2: 단일신호 6차원 품질(`signal_quality.py`, observe) — cross-DIMENSION √N_eff + thesis-aware veto | 06-20 | 전체 PASS+17신규, Codex xhigh S0/S1=0(S2 regime의미·S3 이중호출 수정) | 7b0b917 |
 | C-3: price-action 시나리오 분류기(`scenario_classifier.py`, observe) — Spring/Breakdown/MR 판별 + route 일치 기록 | 06-20 | 전체 PASS+12신규, Codex xhigh S0/S1/S2=0(S3 mark가드) | 555af9e |
-| C-4: order-flow 상태 라벨(`order_flow_state.py`, observe) — ABSORPTION 축(over_ext relabel, 재계산 0) | 06-20 | 전체 PASS+12신규, Codex xhigh S0/S1/S2=0(S3 non-mapping 가드) | (커밋중) |
+| C-4: order-flow 상태 라벨(`order_flow_state.py`, observe) — ABSORPTION 축(over_ext relabel, 재계산 0) | 06-20 | 전체 PASS+12신규, Codex xhigh S0/S1/S2=0(S3 non-mapping 가드) | 70d1a50 |
+| ⭐라이브 검증: C-1~C-4 observe 필드 실데이터 populate + 방향=setup 불변식(continuation veto/reversal 면제) 라이브 확인 | 06-20 | 발주 0 smoke, 파이프라인 무크래시 완주 | (검증) |
+| C-5: folklore 차단(weapon-toggle default-OFF) + pattern_tier observe + thesis_type med-conflict 해소 | 06-20 | 전체 PASS+15신규, Codex xhigh S0/S1=0(S2 metadata drift·S3 docstring 수정) | (커밋중) |
 
 ## 6. 자료조사·아이디어 (running log — 새 파일 금지, 여기 날짜로 누적)
 ### 2026-06-20 (② 착수)
@@ -98,3 +100,22 @@ C-4(order-flow 게이트, 1m −EV)→C-5(folklore 차단+thesis_type conflict)�
   (cvd_imbalance.net_taker_imbalance + divergence_baseline lookahead-safe z)로 흡수정밀화=enforce-grade(§6
   Codex+Quant 필요), of_state 를 1m/scalp cohort 로 절대검정(흡수 진입 net-R 우위), exhaustion-suppress는
   refuted 코호트 뒤집기 전 enforce 절대금지.
+- **⭐ C-1~C-4 라이브 검증(2026-06-20)**: 대표님 지시로 봇 켜 기계검증. 라이브 BTCUSDT 스냅샷으로
+  `_build_decision_context` 호출 → sq_*/scn_pa_*/of_* 전부 실데이터 populate(None 아닌 sane 값), 파이프라인
+  무크래시 완주(FearGreed API 실패도 graceful). **방향=setup 불변식 라이브 확정**: htf=-4 하락추세서
+  TrendPullback(continuation)=HTF veto YES / SupportDipLong·WyckoffSpring·CrowdFade(reversal)=면제 → 지지반등롱
+  생존. 데이터 수집(쓰레기 코호트) 안 함=순수 기계검증. 결론=봇 ON-for-data 는 시스템 완성 후(도리 "진입확립
+  전 데이터=쓰레기").
+- **C-5 folklore 차단 + thesis 해소**: 박사 진단 — 차트패턴 13개 *전부 live*(env default ON, docstring
+  "default-OFF"는 stale 거짓), tier 메커니즘 부재(전 패턴 flat +3), folklore 5종 evaluate()=순수 geometry
+  (확인조건 0=Lo 2000). **PART1**: ①`pattern_reliability.py` PATTERN_TIER(A 5/B 3/C_folklore 5) observe label
+  (engine_profile ctx 주입, C-7 등급 소비후보) ②folklore 5종(SymTriangle·Bull/BearFlag·Rising/FallingWedge)
+  weapon-toggle **default-OFF**(EntryPluginSpec.default_enabled=False, env=1 가역 재활성 — 도리 #6 허용·behavioral·
+  bot OFF·design §3.1 승인). **PART2** thesis_type med-conflict 해소(observe-safe, 유일 소비자=signal_quality):
+  MaxPainPin LIQUIDITY_SWEEP→**RANGE_REVERSAL 교정**(magnet fade, sweep 기하 없음, scalp 일치), CVDDivergence=
+  TREND_PULLBACK 확정(continuation, 충돌은 regime_side_gate 독립주석)·Day5m=BREAKOUT 확정. `_HTF_VETO_EXCLUDE_
+  ENGINES` {CVDDivergence,Day5m,MaxPainPin}→**{Day5m}만**(CVDDivergence veto 적용=교정, MaxPainPin reversal 자동면제).
+  Codex xhigh S0/S1=0(folklore 가역+no-crash·thesis observe-safe·MaxPainPin=RANGE_REVERSAL 정답 확인). 수정:
+  S2 metadata drift(env_governance default·synthetic usage·system_registry enabled_by_default가 folklore를
+  default-ON으로 거짓표기 → default_enabled 반영, 일관성 테스트 PASS)·S3 docstring drift. **잔여**: folklore
+  net-R 절대검정은 봇 ON 후(가역이라 재활성 가능), tier-C down-weight enforce=C-7.

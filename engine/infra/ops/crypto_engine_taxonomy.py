@@ -21,6 +21,7 @@ class EntryPluginSpec:
     module_path: str
     enabled_func: Optional[str] = "is_enabled"
     fail_soft: bool = False
+    default_enabled: bool = True   # C-5: folklore 패턴은 default-OFF(env 1 로 가역 재활성, weapon-toggle)
 
 
 # ─── V2 engine-label 메타 (pnl_server 와 동일) ──────────────────────────────
@@ -176,12 +177,14 @@ _CRYPTO_ENTRY_PLUGIN_SPECS = (
     EntryPluginSpec("CRYPTO_CHART_INV_HNS_ENABLED", "InverseHeadAndShouldersEngine", "engine.decide.signal.chart_patterns.head_shoulders", None, True),
     EntryPluginSpec("CRYPTO_CHART_ASC_TRIANGLE_ENABLED", "AscendingTriangleEngine", "engine.decide.signal.chart_patterns.triangle", None, True),
     EntryPluginSpec("CRYPTO_CHART_DESC_TRIANGLE_ENABLED", "DescendingTriangleEngine", "engine.decide.signal.chart_patterns.triangle", None, True),
-    EntryPluginSpec("CRYPTO_CHART_SYM_TRIANGLE_ENABLED", "SymmetricalTriangleEngine", "engine.decide.signal.chart_patterns.triangle", None, True),
+    # C-5 (2026-06-20): folklore(순수 geometry, 방향 edge 없음 — Lo 2000) = default-OFF 차단(weapon-toggle,
+    # env=1 로 가역 재활성). pattern_reliability.FOLKLORE_ENGINES 와 정합.
+    EntryPluginSpec("CRYPTO_CHART_SYM_TRIANGLE_ENABLED", "SymmetricalTriangleEngine", "engine.decide.signal.chart_patterns.triangle", None, True, False),
     EntryPluginSpec("CRYPTO_CHART_RANGE_BREAKOUT_ENABLED", "RangeBreakoutEngine", "engine.decide.signal.chart_patterns.breakout_patterns", None, True),
-    EntryPluginSpec("CRYPTO_CHART_BULL_FLAG_ENABLED", "BullFlagEngine", "engine.decide.signal.chart_patterns.breakout_patterns", None, True),
-    EntryPluginSpec("CRYPTO_CHART_BEAR_FLAG_ENABLED", "BearFlagEngine", "engine.decide.signal.chart_patterns.breakout_patterns", None, True),
-    EntryPluginSpec("CRYPTO_CHART_RISING_WEDGE_ENABLED", "RisingWedgeEngine", "engine.decide.signal.chart_patterns.wedge_cup", None, True),
-    EntryPluginSpec("CRYPTO_CHART_FALLING_WEDGE_ENABLED", "FallingWedgeEngine", "engine.decide.signal.chart_patterns.wedge_cup", None, True),
+    EntryPluginSpec("CRYPTO_CHART_BULL_FLAG_ENABLED", "BullFlagEngine", "engine.decide.signal.chart_patterns.breakout_patterns", None, True, False),
+    EntryPluginSpec("CRYPTO_CHART_BEAR_FLAG_ENABLED", "BearFlagEngine", "engine.decide.signal.chart_patterns.breakout_patterns", None, True, False),
+    EntryPluginSpec("CRYPTO_CHART_RISING_WEDGE_ENABLED", "RisingWedgeEngine", "engine.decide.signal.chart_patterns.wedge_cup", None, True, False),
+    EntryPluginSpec("CRYPTO_CHART_FALLING_WEDGE_ENABLED", "FallingWedgeEngine", "engine.decide.signal.chart_patterns.wedge_cup", None, True, False),
     EntryPluginSpec("CRYPTO_CHART_CUP_HANDLE_ENABLED", "CupAndHandleEngine", "engine.decide.signal.chart_patterns.wedge_cup", None, True),
 )
 _CRYPTO_ENTRY_PLUGIN_FLAGS = tuple(

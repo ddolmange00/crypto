@@ -127,7 +127,8 @@ class DescendingTriangleEngine(_TriangleBase):
 
 
 class SymmetricalTriangleEngine(_TriangleBase):
-    """Symmetrical Triangle → 돌파 방향(수렴). ⚠️ 양방향=추격위험 → 기본 OFF·보수(블루프린트)."""
+    """Symmetrical Triangle → 돌파 방향(수렴). ⚠️ folklore(C등급, 순수 geometry·방향 edge 없음 Lo 2000)
+    → C-5 default-OFF(weapon-toggle, env=1 가역). 양방향=추격위험."""
 
     engine_name = "SymmetricalTriangle"
 
