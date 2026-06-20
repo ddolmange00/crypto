@@ -146,3 +146,31 @@ def test_invalidated_by_scenario_none_and_nonpositive_inv():
     assert invalidated_by_scenario("long", "x", 95.0, None, None) == (False, ())   # inv None
     assert invalidated_by_scenario("long", "x", 95.0, 0.0, None) == (False, ())    # inv<=0 무시
     assert invalidated_by_scenario("", "x", 95.0, 98.0, None) == (False, ())       # side 미상
+
+
+def test_p2_closed_close_priority_over_mark():
+    # P2(2026-06-21): closed_close 가 제공되면 침범 판정은 종가 기준(mark 무시).
+    # long: 마감봉 종가(94)가 inv(98) 아래 → 무효화 발화(archetype 라벨 유지).
+    ok, r = invalidated_by_scenario("long", "breakout_retest_long", 99.0, 98.0, None, closed_close=94.0)
+    assert ok and "retest_failed" in r
+    # short: 마감봉 종가(103)가 inv(100) 위 → 발화.
+    ok, r = invalidated_by_scenario("short", "sweep_reclaim_short", 99.0, 100.0, None, closed_close=103.0)
+    assert ok and "reclaim_failed" in r
+
+
+def test_p2_wick_only_does_not_fire():
+    # P2 핵심: mark(intrabar wick)는 inv 침범했으나 마감봉 종가는 회복 → 발화 안 함(wick 과발화 제거).
+    # long: mark 95 < inv 98 (wick 침범) 인데 closed_close 99 > inv → 무효화 아님.
+    assert invalidated_by_scenario("long", "breakout_retest_long", 95.0, 98.0, None, closed_close=99.0) == (False, ())
+    # short: mark 103 > inv 100 (wick) 인데 closed_close 99 < inv → 무효화 아님.
+    assert invalidated_by_scenario("short", "sweep_reclaim_short", 103.0, 100.0, None, closed_close=99.0) == (False, ())
+    # 단 MSS flip 은 종가확인과 무관하게 여전히 무효화(구조 전환).
+    ok, r = invalidated_by_scenario("long", "x", 95.0, 98.0, "bearish_flip", closed_close=99.0)
+    assert ok and "4h_mss_bearish_flip" in r
+
+
+def test_p2_closed_close_none_falls_back_to_mark():
+    # closed_close None → 기존 mark(intrabar) 폴백 = S1/P1 거동 byte-identical(하위호환).
+    ok, r = invalidated_by_scenario("long", "breakout_retest_long", 95.0, 98.0, None, closed_close=None)
+    assert ok and "retest_failed" in r
+    assert invalidated_by_scenario("long", "breakout_retest_long", 99.0, 98.0, None, closed_close=None) == (False, ())

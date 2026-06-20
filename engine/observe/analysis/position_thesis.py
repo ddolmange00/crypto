@@ -53,6 +53,7 @@ def invalidated_by_scenario(
     mark: Optional[float],
     structural_invalidation: Optional[float],
     mss_4h: Optional[str],
+    closed_close: Optional[float] = None,
 ) -> Tuple[bool, Tuple[str, ...]]:
     """시나리오 구조 기반 보유논리 무효화 판정(observe SSOT, ⑤-S1 — Position.scenario_type 첫 소비자).
 
@@ -61,7 +62,9 @@ def invalidated_by_scenario(
       (a) 4H MSS 가 포지션 반대로 flip(구조 전환) = invalidated_by_mss SSOT 재사용.
       (b) 가격이 구조 무효화선(structural_invalidation = ZoneScenario.structural_sl, 진입 시 carry) 너머 =
           setup별 구조 boundary 이탈. **P1: reason 을 archetype별로 세분**(retest_failed/reclaim_failed/band 상실 —
-          predicate 동일 = 발화율 byte-identical, cohort 귀속만). ⚠️ mark 기준 observe — enforce(⑤-S4)는 종가확인 필요(intrabar wick).
+          cohort 귀속). **P2: 침범 판정을 종가(closed_close=15m 마감봉) 우선·mark 폴백** — wick 만 inv 를 순간
+          침범하고 마감 시 회복한 경우는 발화 안 함(intrabar wick 과발화 제거 = would_thesis_exit observe 정밀화,
+          ⑤-S4 enforce 선결). closed_close=None 이면 기존 mark(intrabar) 폴백 = S1/P1 거동 byte-identical(하위호환).
     scenario_type 빈값이면 라벨만 생략(legacy MR 포지션도 MSS·구조 무효화는 그대로 관측). 무효화 사유가
     하나도 없으면 (False, ())(보수, 조기컷 방지) — 빈 scenario_type 자체가 무효화를 끄지는 않는다.
     """
@@ -70,14 +73,17 @@ def invalidated_by_scenario(
     inval_mss, mss_reasons = invalidated_by_mss(s, mss_4h)
     if inval_mss:
         reasons.extend(mss_reasons)
-    if mark is not None and structural_invalidation is not None:
+    # P2 (2026-06-21): structural_boundary 침범 판정 — 종가(closed_close=15m 마감봉) 우선, 미가용(None) 시
+    # mark(intrabar) 폴백. 종가확인 = wick-only 침범(마감 시 회복) 발화 제거 → would_thesis_exit observe 정밀화.
+    _px = closed_close if closed_close is not None else mark
+    if _px is not None and structural_invalidation is not None:
         try:
-            m = float(mark)
+            p = float(_px)
             inv = float(structural_invalidation)
-            if inv > 0.0 and ((s == "long" and m < inv) or (s == "short" and m > inv)):
-                # P1 (2026-06-21): archetype별 무효화 reason 세분 — predicate(crossing 조건)는 동일하므로
-                # 무효화 발화율 byte-identical(S1 대비), journal reason 만 archetype 귀속(cohort: 어느
-                # archetype·어느 사유가 outcome 변별). breakout/breakdown=retest 실패, sweep=reclaim 실패, MR/빈값=band 상실.
+            if inv > 0.0 and ((s == "long" and p < inv) or (s == "short" and p > inv)):
+                # P1: archetype별 무효화 reason 세분 — predicate(침범 조건)는 동일, journal reason 만 archetype
+                # 귀속(cohort: 어느 archetype·어느 사유가 outcome 변별). breakout/breakdown=retest 실패,
+                # sweep=reclaim 실패, MR/빈값=band 상실.
                 _st = str(scenario_type or "").strip()
                 if "breakout_retest" in _st or "support_breakdown" in _st:
                     reasons.append("retest_failed")

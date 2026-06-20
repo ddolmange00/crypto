@@ -219,6 +219,7 @@ class PositionMonitor:
         divergence_state_by_symbol: Optional[Dict[str, object]] = None,
         vol_state_by_symbol: Optional[Dict[str, str]] = None,
         mss_4h_by_symbol: Optional[Dict[str, str]] = None,
+        closed_close_by_symbol: Optional[Dict[str, float]] = None,
     ) -> List[str]:
         """Open positions를 mark_prices와 비교해 SL/TP 집행 + 스타일 관리.
 
@@ -419,13 +420,16 @@ class PositionMonitor:
                 # net-R·조기컷 여부)+codex 검증 후 #3c. 순수 additive·fail-soft(청산/관리 흐름 무영향).
                 try:
                     _mss = mss_4h_by_symbol.get(symbol) if mss_4h_by_symbol else None
-                    # ⑤-S1: scenario_type별 구조 무효화 observe(Position.scenario_type 첫 소비자, S0a carry).
-                    # MSS 구조전환 + scenario별 structural_boundary 이탈 + 어느 시나리오인지 라벨. **여전히 기록만.**
+                    # ⑤-S1/P1/P2: scenario_type별 구조 무효화 observe(Position.scenario_type 소비, S0a carry).
+                    # MSS 구조전환 + scenario별 structural_boundary 이탈(P2: 15m 종가확인 우선·mark 폴백 → wick
+                    # 과발화 제거) + archetype 라벨(P1). **여전히 기록만.**
                     _scn_type = str(getattr(position, "scenario_type", "") or "")
                     _struct_inval = getattr(position, "structural_invalidation", None)
+                    _cc = closed_close_by_symbol.get(symbol) if closed_close_by_symbol else None
                     from engine.observe.analysis.position_thesis import invalidated_by_scenario as _inval_scn
                     _wte, _wte_reasons = _inval_scn(
-                        "long" if is_long else "short", _scn_type, mark, _struct_inval, _mss)
+                        "long" if is_long else "short", _scn_type, mark, _struct_inval, _mss,
+                        closed_close=_cc)
                     if _wte:
                         # dedup(Codex S2/S3): **사유 시그니처당 1회** — 매 tick 재기록 방지. (active/cleared
                         # episode-state 추적은 ⑤-S4 enforce 단계에서; observe 단계는 시그니처 dedup 으로 충분.)
@@ -449,6 +453,7 @@ class PositionMonitor:
                             "symbol": symbol, "side": side_str, "mark": float(mark),
                             "scenario_type": _scn_type,
                             "structural_invalidation": _si_journal,
+                            "closed_close": (float(_cc) if _cc is not None else None),
                             "mss_4h": _mss, "reasons": list(_wte_reasons),
                             "unrealized_pnl_pct": round(unrealized_pnl_pct, 4),
                             "decision_id": _resp_keys.get("decision_id", ""),

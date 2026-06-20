@@ -1104,12 +1104,27 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
             except Exception as _mss_exc:  # noqa: BLE001 — observe 사이드카, 모니터 무영향
                 logger.debug("monitor mss build failed: %s", _mss_exc)
 
+            # ⑤-P2: 15m 마감봉 종가 사이드카 — invalidated_by_scenario 의 structural_boundary 를 intrabar mark
+            # 대신 *종가*로 확인(wick 과발화 제거, would_thesis_exit observe 정밀화·S4 선결). drop_forming default
+            # ON → candles_15m[-1]=마감봉. 추가 fetch 0(_monitor_snaps 재사용). observe·모니터 무영향.
+            _closed_close_by_symbol: Dict[str, float] = {}
+            try:
+                for _snap in _monitor_snaps:
+                    _c15 = getattr(_snap, "candles_15m", None)
+                    if _c15:
+                        _cc = float(getattr(_c15[-1], "close", 0.0) or 0.0)
+                        if _cc > 0:
+                            _closed_close_by_symbol[str(_snap.symbol).upper()] = _cc
+            except Exception as _cc_exc:  # noqa: BLE001 — observe 사이드카, 모니터 무영향
+                logger.debug("monitor closed-close build failed: %s", _cc_exc)
+
             actions = monitor.check_and_act(
                 mark_prices,
                 atr_by_symbol=_atr_by_symbol or None,
                 trend_by_symbol=_trend_by_symbol or None,
                 vol_state_by_symbol=_vol_state_by_symbol or None,
                 mss_4h_by_symbol=_mss_4h_by_symbol or None,
+                closed_close_by_symbol=_closed_close_by_symbol or None,
                 # H2: freeze/TP skip 은 authority=hybrid 일 때만(mark=testnet 좌표). 그 외 None.
                 divergence_state_by_symbol=(
                     _divergence_state_by_symbol if _price_authority() == "hybrid" else None
