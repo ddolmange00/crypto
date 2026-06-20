@@ -646,7 +646,10 @@ def _build_decision_context(
                 try:
                     from engine.execute.execution.trade_style_policy import get_style_spec, normalize_style
                     from engine.observe.analysis.sr_levels import select_style_sr as _ssel
-                    from engine.observe.analysis.zone_score import compute_zone_features as _czf
+                    from engine.observe.analysis.zone_score import (
+                        compute_zone_features as _czf,
+                        compute_zone_strength as _czs,
+                    )
                     _style = normalize_style(trade_style)
                     if _style:
                         _ssr = _ssel(_srmap, get_style_spec(_style).sr_tfs, mark)
@@ -655,8 +658,17 @@ def _build_decision_context(
                             if _zt is None:
                                 continue
                             _vr, _zc = _zone_score_ctx(snapshot, getattr(_zt, "tf", ""))
-                            for _zk, _zv in _czf(_zt, vol_ref=_vr, ctx=_zc).as_observe_dict().items():
+                            _feat = _czf(_zt, vol_ref=_vr, ctx=_zc)
+                            for _zk, _zv in _feat.as_observe_dict().items():
                                 ctx[_pfx + _zk[3:]] = _zv      # zf_sup_pivot_prominence ...
+                            # R-1 (2026-06-20, SR_OBSERVE_REDESIGN.md §4) — ZoneStrength 결합 배선
+                            # (슬라이스 B 가 만든 compute_zone_strength 가 소비자 0=미배선이던 G1 해소).
+                            # 동일 ZoneFeatures *재사용*(재계산 0) → 승법 결합 strength/grade-input 기록.
+                            # zstr_ prefix(zone scenario 의 zs_enter1 등과 구분). approach_mod/mtf=R-2/R-5,
+                            # 현재 기본값(0.0/1.0). observe-only(사이징/게이팅 미연결, byte-identical).
+                            _side = "sup" if _pfx == "zf_sup_" else "res"
+                            for _zk, _zv in _czs(_feat).as_observe_dict().items():
+                                ctx[f"zstr_{_side}_{_zk[3:]}"] = _zv   # zstr_sup_strength ...
                 except Exception:  # noqa: BLE001 — observe, 산출 실패는 진입 무관
                     pass
         if len(c15) >= 15 and mark > 0:

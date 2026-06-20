@@ -1,0 +1,69 @@
+# ③ 지지저항(S/R) A→A' 재설계 — 설계 SSOT
+
+> 컴포넌트 ③(지지저항) A→A' 캠페인 설계문서. 계층 = Observe(engine/observe/analysis). 엔진계획 = engine/observe/analysis/README.md.
+> 척추 수학 = `effective_breadth.py`(①②와 공유). 방향=setup 불변(DIRECTION_LOGIC_REDESIGN 잠금 — S/R는 *방향 driver*지만 본 컴포넌트는 zone *강도/품질*만 점수화, veto 금지).
+> 착수 2026-06-20 (① 시장분석 / ② 차트패턴 C-1~C-6 완료 후 ③ 선택).
+
+## 0. ⚠️ 핵심 발견 — ③는 ~80-85% 이미 빌드됨 (①②와 동일 패턴, 더 강함)
+
+박사 진단(2026-06-20): "③ A→A' = zone-strength 가중합·family-confluence 미구현"이라는 설계메모
+(MARKET_ANALYSIS_OBSERVE_REDESIGN §4)는 **stale**. 슬라이스 B(2026-06-19, 커밋 808138c)가
+`zone_score.py:277-454`에 **이미 구현**:
+- **D1(가법상수) 해소**: `compute_zone_strength`(:353) = 승법 magnet `Q_base·(1+s_conf)·mtf·(1+approach_mod)`,
+  IC-reweightable `_BASE_PRIOR_WEIGHTS`(:290) — 임의 가법상수 아님.
+- **D2(상관 이중카운트) 해소**: `_noisy_or`(:319)로 volume-at-level ⊕ VP-proximity = 단일 volume family,
+  `family_confluence = s_conf·√br_eff_from_groups`(:401) — POC+pivot+fib 동가격을 3독립으로 안 셈.
+- **D4/등급 해소**: `grade_zones`(:422) = 분위+절대floor 하이브리드(S=top10%∧≥0.50, floor-fail→C) +
+  population 가드 — 고정임계 아님(①② 등급 도리와 동형).
+
+**수학은 완성.** → ③ A→A'는 *재구현이 아니라* **배선 + 검증 + 독립 family 추가**.
+
+## 1. 진짜 갭 (3개, 전부 "수학 재작성" 아님)
+
+| # | 갭 | 성격 |
+|---|---|---|
+| **G1** | **ZoneStrength UNWIRED — 소비자 0.** `compute_zone_strength`/`grade_zones`/`ZoneStrength` 정의·테스트됐으나 `engine/` 어디서도 호출 안 됨. engine_profile은 S1 `compute_zone_features`(zf_*)만 호출, S3 strength는 미산출=미기록=미검증. | **배선 갭**(수학 갭 아님). #1 load-bearing. |
+| **G2** | **forward 검증 데이터 0.** 봇 OFF → `analyze_zone_score.py` joined=0. ZoneStrength→forward hold/bounce AUC·IC-reweight 데이터 없음. | 데이터 갭(봇 ON unblock). |
+| **G3** | **독립 family 부족.** 현 family = swing/vpvr/fib/key/round 중 swing/fib/key/round가 전부 price-structure(상관↑→N_eff~1-2), vpvr+vwap+ema만 2번째 family. **진짜 직교 family(파생포지셔닝=청산클러스터/max-pain, 미시구조=오더북 wall)** 부재 → √N_eff가 안 큼. | 소스 갭(observe-safe 추가). |
+
+## 2. 불변식 (S/R 원시블록 재사용 — 재계산 금지)
+
+- **detection 불변**(SR_ALGORITHM_REDESIGN §2.1): `sr_levels.py`의 레벨 검출·클러스터·zone build(.lo/.hi/.center/
+  .density/.families/.role/.tf)는 **검증된 원시블록 = 재사용**(재구현 금지). A→A'는 그 위의 *결합/등급/배선*만.
+- **방향=setup 불변**: ZoneStrength는 연속 *품질* 점수(지지/저항 강도). 방향(지지→long/저항→short)은 setup이
+  소유 — strength는 방향 veto/하드게이트 절대 아님. 사이징/게이팅 연결은 AUC>0.55 후(G2).
+- **observe-first**: R-1~R-5는 기록만(라이브 .score/grade/sizing byte-identical). enforce(R-6)는 데이터+Codex 게이트.
+- **lookahead 금지**: validator(R-3)는 `candles[:i+1]`+right-confirmation(analyze_sr_quality 규율). IC-reweight(R-6)=learning_loop §6.
+
+## 3. A→A' 결합 공식 (이미 구현 — 재사용, effective_breadth 척추)
+
+```
+strength = Q_base · (1 + s_conf) · mtf_zone_mult · (1 + approach_mod)        (zone_score.py:408)
+  Q_base          = Σ w_i · feature_i   (honest-capped, _BASE_PRIOR_WEIGHTS: s_vol .35/retest .25/prom .20/recency .20)
+  s_conf          = family confluence multiplier [0,1]  (직교 family 다양성)
+  family_confluence = s_conf · √br_eff_from_groups(n_fam, n_fam)             (D2 — 상관 family 할인)
+  grade           = 분위(top10%→S) ∧ 절대floor(≥0.50) ∧ population 가드        (grade_zones)
+```
+직교 family(목표): ①structure(swing/fib/key/round) ②volume/value(POC/VAH/VAL+touch-vol) ③dynamic(VWAP/EMA)
+**④NEW 파생/유동성(liq-cluster/max-pain)** ⑤approach(orderly/panic). ④ 추가 = √N_eff 실질 증가(G3).
+
+## 4. 빌드 슬라이스 (R-1 … R-6, ②의 C-slice 카덴스 동형)
+
+| 슬라이스 | 내용 | 안전등급 |
+|---|---|---|
+| **R-1** | **ZoneStrength observe 배선** — engine_profile에서 기존 `compute_zone_features`와 동일 ZoneFeatures 재사용해 `compute_zone_strength`(per-decision 연속 강도) 호출, `zstr_sup_*`/`zstr_res_*` emit. ⚠️`grade_zones`는 population 분위라 단일 zone 불가 → offline validator(R-3). 0 소비자, byte-identical. | observe-safe |
+| **R-2** | **approach_mod 주입** — `classify_approach_character`(orderly/panic, 5Y study 74%/69%) → `compute_zone_strength(approach_mod=...)`. observe. | observe-safe |
+| **R-3** | **ZoneStrength forward-AUC validator** — `analyze_sr_quality.py` 확장: strength decile → forward hold/bounce 단조성+AUC(offline 공개klines, lookahead-block). | observe-safe(script) |
+| **R-4** | **신규 직교 family: liq-cluster/max-pain 가격레벨**을 `_raw_aux_levels` family에 ingest(√N_eff↑). 레벨 ingestion만(레벨 공식 신설 금지). | observe-safe(좌표 변동 시 codex_optional) |
+| **R-5** | **mtf_zone_mult** — cross-TF 동가격 matcher(현 placeholder 1.0). | observe-safe |
+| **R-6** | **(데이터 게이트, FUTURE) IC-reweight + enforce** — joined≥30 후 `_BASE_PRIOR_WEIGHTS`→shrunk-IC, strength→사이징 연결 시 order-path. | **behavioral/codex_required**(gate_policy+§6, AUC>0.55 게이트) |
+
+R-1~R-5 = observe-safe(②와 동일 카덴스). R-6 = 유일 behavioral·데이터 게이트(봇 ON 선행).
+
+## 5. 안전 게이트
+- S0(real-money/lookahead): S/R 전부 read-only 공개 GET. R-3/R-6 validator lookahead 규율 검증.
+- S1(방향 veto): ZoneStrength 연속 품질 유지, 방향 하드게이트 금지(R-6 사이징 연결은 AUC>0.55 후).
+- S1(squeeze 기하): R-4가 nearest_support.hi/nearest_resistance.lo 이동 시 squeeze fee-floor 재검(좌표=codex_required).
+- 각 슬라이스: 회귀0 + Codex xhigh 적대검증(일몰 전) + 문헌 prior(0-A).
+
+## 6. 자료조사·아이디어 누적 = engine/observe/analysis/README.md `## 자료조사·아이디어`(③ 섹션). 새 파일 금지.

@@ -48,8 +48,21 @@ component 분해)·slice-E IC(per-engine 측정 IC)**.
 | 슬라이스 C: `market_state_score.py` 6직교그룹 Score(observe, 라이브 .score 불변) | 06-20 | 5397 PASS, Claude+Codex(S2×3 적발→보완) | a072804 |
 | 슬라이스 D: `engine_profile.compute_conviction` strength합→\|Score\|·√BR_eff(learning_loop, D4 AUC0.49 치료) | 06-20 | 5400 PASS, 박사+Codex(S2×2 IC₀제거·safe-strength) | (커밋중) |
 | 슬라이스 B: `zone_score` ZoneStrength 가중합(§4.1) | 06-19 | 108 PASS, Claude+**Codex 독립검수**(S2 적발→보완) | 808138c |
+| **③ R-1**: ZoneStrength observe 배선(슬라이스 B 미배선 G1 해소) — engine_profile zf_ 블록서 동일 features 재사용→`zstr_sup_*`/`zstr_res_*` emit | 06-20 | 전체 PASS, 라이브검증(ETH zstr_=12 sane), Codex high S0/S1/S2=0(S3 doc) | (커밋중) |
 
 ## 6. 자료조사·아이디어 (running log — 새 파일 금지, 여기 날짜로 누적)
+### 2026-06-20 (③ 지지저항 A→A' 착수 — 설계 SSOT [[SR_OBSERVE_REDESIGN]])
+- 박사 진단: **③ ~80-85% 이미 빌드**(①②보다 강한 과장). 슬라이스 B(808138c)가 zone-strength 결합 수학
+  (noisy-OR de-correlation·family-confluence √N_eff·분위+floor grade) **이미 구현** = 수학 완성. 설계메모
+  (MARKET_ANALYSIS §4)는 stale. 진짜 갭 3개: **G1 ZoneStrength UNWIRED(소비자 0)**·G2 forward 데이터 0(봇OFF)·
+  G3 독립 family 부족(swing/fib/key/round=상관 price-structure, 진짜 직교=liq/max-pain/book-wall 부재).
+- 빌드: R-1(strength 배선)→R-2(approach_mod)→R-3(forward-AUC validator)→R-4(liq/max-pain family)→R-5(mtf_mult)
+  →R-6(IC-reweight+enforce, 데이터 게이트·codex_required). R-1~R-5 observe-safe, R-6만 behavioral.
+- **R-1 구현**: engine_profile zf_ 블록(slice-B features)서 동일 ZoneFeatures 재사용해 compute_zone_strength
+  호출, zstr_sup_*/zstr_res_* emit(zone-scenario zs_ overload 회피 prefix). 라이브검증=ETH zstr_=12 sane
+  (q_base 0.863·family_confluence 0.348), BTC squeeze 순간=0(정당, select_style_sr 무공간 reject). grade_zones는
+  population 분위라 단일 zone 불가→offline R-3. Codex high S0/S1/S2=0(reuse-not-recompute·collision-free·
+  observe byte-identical 확인). 발견: zf_/zstr_ 빈 결과는 버그 아닌 squeeze 상태(라이브 가격이 squeeze 경계 진동).
 ### 2026-06-19
 - **4-패널 이론 종합**(퀀트/시장구조/차트MTF/내부) → 결합 = normalize→6직교그룹→denoise/등가중→√BR_eff·shrunk_IC.
   문헌: Grinold-Kahn IR=IC√BR · Buckle 2004 BR_eff · DeMiguel 1/N>최적화 OOS · Cont OFI · Stoikov microprice ·
