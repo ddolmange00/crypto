@@ -98,3 +98,17 @@ A' = 출구 primitive를 `Position.scenario_type/structural_*`로 *라우팅*(�
 - **검증**: pytest 전체 EXIT=0·신규 6테스트(long/short 확장·inward fallback·하위호환·inf·nan 가드·inward 차단)·py_compile·safety_invariant PASS. **Codex xhigh S0/S1=0**(ratchet-only 보존·SL 무관·lookahead 없음[structural=진입 carry]·게이트 무손상·누수 0). **보완 2건**: ①structural_exit_target `math.isfinite() and >0` 가드(corrupt inf→TP2=inf 방어) ②"byte-identical"→"ATR 가격 거동 동일(reason src= 태그만)" 문구 정정.
 - **효과**: 시나리오가 강추세 winner 의 TP2 를 blind ATR offset 이 아니라 **구조 목표(다음 반대 zone)까지** 끌어 — 시나리오가 실제 익절을 구동하기 시작(observe→enforce 첫 전환). default ON(`CRYPTO_DYNAMIC_TP2_REANCHOR_ENABLED`). 롤백 `=0`.
 - **다음**: ⑤-S4(무효화 청산 enforce — S1 무효화를 실청산으로, liquidation_logic 최고위험) → ⑤-S5(구조 SL enforce — stop_loss_logic 최고위험, set_stop_loss no-retreat 경유). 둘 다 대표님+Codex 게이트.
+
+### 2026-06-21 (⑤ 라우팅 A→A′ 종합 설계 + P1 — scenario별 무효화 reason 세분)
+**⑤ A→A′ 본체 = 라우팅 층**(신규 출구수학 0, 기존 primitive 를 scenario_type+structural_* 로 라우팅, ④ thesis_type 동형·freqtrade enter_tag→custom_exit 미러). ⚠️함정: 4 named scenario_type 은 진입측 행동차이가 SL 기하(deep vs **tight**) 하나뿐(zone_scenario.py:76-87) → archetype별 진짜 분기는 *관리/무효화/출구* 층에 있어야 함.
+
+| scenario_type | 무효화(A′) | 출구target | 타임스톱(A′후보) | 트레일(A′후보) |
+|---|---|---|---|---|
+| `""` MR-bounce | band 상실(support/resistance_lost) | 가까운 반대 zone 2-3R | 빠른 deadline(fade) | 타이트 |
+| breakout_retest / support_breakdown | retest_failed (broken level 재상실) | structural_exit_target(S3✅) | 느슨(trend) | 느슨 2-3ATR |
+| sweep_reclaim l/s | reclaim_failed (swept zone 재진입) | structural_exit_target | 빠른 deadline(3봉) | 타이트 |
+| (공통) 4H MSS flip | 4h_mss_*flip (invalidated_by_mss SSOT) | — | — | — |
+
+- **⑤-P1 완료**: `invalidated_by_scenario`(position_thesis.py) 무효화 reason 을 archetype별 세분(retest_failed/reclaim_failed/band 상실). **predicate(crossing 조건) 동일 = 무효화 발화율 byte-identical**, journal reason 만 archetype 귀속(cohort: 어느 archetype·어느 사유가 outcome 변별). 새 carry 0·실청산 0·observe. pytest 전체 EXIT=0·신규 archetype 테스트. S1 predicate(Codex S0=0) 불변이라 label 정제만=Codex 생략.
+- **새 carry 슬라이스(observe, 다음)**: **P2 종가 사이드카**(check_and_act 신규 인자 — intrabar wick 과발화 제거, **S4 enforce 선결**) → **P3 CVD manage-time 배선**(⚠️carry-gap: divergence_state_by_symbol=price/MSS divergence지 CVD 아님 → sweep-reclaim 무효화 1순위 tell 미도달; CVD 단독무효화 금지=MSS·structural 와 AND) → **P4 retest/sweep 좌표 분리 carry**(structural_sl 단일값이라 archetype 구분 불가 해소).
+- **enforce 게이트(Stage 2·대표님+Codex)**: S4 무효화청산(선결 P2 종가확인)·S5 구조SL(structural_invalidation>ratcheted SL 가능→set_stop_loss+no-retreat 클램프, MAX_LOSS_R 위, MR=타이트금지 stop-edge 비대칭)·타임스톱/트레일 archetype 차등. 임계·봉수=봇ON cohort 재캘리(문헌 prior).

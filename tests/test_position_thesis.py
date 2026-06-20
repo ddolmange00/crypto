@@ -104,12 +104,29 @@ def test_invalidated_by_scenario_mss_path():
 def test_invalidated_by_scenario_structural_boundary_long():
     # long: mark < structural_invalidation = 구조 boundary 이탈(setup별)
     ok, reasons = invalidated_by_scenario("long", "sweep_reclaim_long", 95.0, 98.0, None)
-    assert ok and "structural_boundary_lost" in reasons and "scenario:sweep_reclaim_long" in reasons
+    assert ok and "reclaim_failed" in reasons and "scenario:sweep_reclaim_long" in reasons  # P1 archetype reason
 
 
 def test_invalidated_by_scenario_structural_boundary_short():
     ok, reasons = invalidated_by_scenario("short", "support_breakdown_short", 103.0, 100.0, None)
-    assert ok and "structural_boundary_lost" in reasons
+    assert ok and "retest_failed" in reasons  # P1: breakdown=retest_failed archetype reason
+
+
+def test_p1_archetype_invalidation_reasons():
+    # P1(2026-06-21): 무효화 reason 이 archetype별로 갈림(predicate 동일=발화율 byte-identical, cohort 귀속만).
+    ok, r = invalidated_by_scenario("long", "breakout_retest_long", 95.0, 98.0, None)
+    assert ok and "retest_failed" in r and "reclaim_failed" not in r
+    ok, r = invalidated_by_scenario("short", "sweep_reclaim_short", 103.0, 100.0, None)
+    assert ok and "reclaim_failed" in r
+    ok, r = invalidated_by_scenario("long", "", 95.0, 98.0, None)        # MR long → band 상실
+    assert ok and "support_lost" in r
+    ok, r = invalidated_by_scenario("short", "", 103.0, 100.0, None)     # MR short → band 상실
+    assert ok and "resistance_lost" in r
+    # 발화율 byte-identical: crossing 조건은 S1 과 동일 → 미crossing 은 무효화 아님
+    assert invalidated_by_scenario("long", "breakout_retest_long", 99.0, 98.0, None) == (False, ())
+    # 옛 generic 라벨 폐기 확인
+    ok, r = invalidated_by_scenario("long", "sweep_reclaim_long", 95.0, 98.0, None)
+    assert "structural_boundary_lost" not in r
 
 
 def test_invalidated_by_scenario_not_invalidated():
