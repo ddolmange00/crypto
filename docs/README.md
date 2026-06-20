@@ -17,4 +17,4 @@
 | REFERENCES_100.md | 코인봇 참고자료 100선 | 📚 지식 |
 
 > **계획·진행 현황은 여기 아님** → 전역=[pipeline/improvements/PHASE_STATUS.md](../pipeline/improvements/PHASE_STATUS.md)
-> (+phase/ 3뷰) · 엔진별=[engine/README.md](../engine/README.md). docs/ 는 *지식·아키텍처 참조* 전용.
+> (+phase/ 3뷰) · 엔진별 계획=[flow/README.md](../flow/README.md)(2026-06-20 engine/→flow/ 중앙화). docs/ 는 *지식·아키텍처 참조* 전용.

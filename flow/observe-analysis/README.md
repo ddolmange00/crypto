@@ -1,7 +1,8 @@
-# engine/observe/analysis/ — 시장분석(Observe) + 지지/저항 엔진
+# flow/observe-analysis — 시장분석(①) + 지지/저항(③) 엔진 계획
 
-> 컴포넌트: ①시장분석 · ③지지저항 · 계층: Observe · 전역 phase: [[PHASE_STATUS]] §5컴포넌트 업그레이드 — ①시장분석(활성)
-> 상세 설계 SSOT: [[MARKET_ANALYSIS_OBSERVE_REDESIGN]](pipeline/improvements/) — A→A' 결합 재설계.
+> 코드 = `engine/observe/analysis/` · 계획 = 본 파일(2026-06-20 engine/→flow/ 중앙화). 인덱스 [flow/README](../README.md).
+> 컴포넌트: ①시장분석(✅ A→A' 완료) · ③지지저항(🔵 활성 R-1~R-3) · 계층: Observe · 전역 phase: [[PHASE_STATUS]]
+> 설계 SSOT: ① [[MARKET_ANALYSIS_OBSERVE_REDESIGN]] · ③ [[SR_OBSERVE_REDESIGN]](pipeline/improvements/).
 
 ## 1. 목적
 시장 상태를 **여러 직교 정보원(추세·모멘텀·flow·포지셔닝·옵션·거시)에서 관측**해, 하류(Scenario/Thesis)가

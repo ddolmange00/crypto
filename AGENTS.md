@@ -456,10 +456,11 @@ research note, article, strategy document, or external documentation:
 - **Two-layer plan structure + fold order (대표님 2026-06-19).** (1) GLOBAL =
   Phase board (`pipeline/improvements/PHASE_STATUS.md` + `phase/` 3-views) = overall
   sequencing of which engine/component is worked when; do NOT write per-engine
-  design detail here. (2) ENGINE = `engine/<name>/README.md` (index +
-  template at `engine/README.md`) = that engine's own upgrade plan
-  (목적/구조도/설계계획/목표/완료/자료조사·아이디어 running log); update it WHEN
-  working that engine. Per-engine research/ideas go ONLY into that engine README's
+  design detail here. (2) ENGINE PLAN = `flow/<engine>/README.md` (index at
+  `flow/README.md`; **2026-06-20 relocated from `engine/<layer>/<pkg>/README.md`**
+  into the central `flow/` folder — 대표님 "scattered in source = hard to find").
+  = that engine's own upgrade plan (목적/구조도/설계계획/목표/완료/자료조사·아이디어
+  running log); update it WHEN working that engine. Per-engine research/ideas go ONLY into that engine README's
   `## 자료조사·아이디어` section (dated append) — not new files. Order: global phase
   picks the active engine → engine README holds the detail → work updates engine
   README → completion reflects up to phase DONE. When 대표님 dumps large material,
