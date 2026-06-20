@@ -28,12 +28,19 @@ NUMERIC = [
     "rvol_15m", "fear_greed", "rs_percentile", "rs_vs_btc_pct", "oi_change_pct", "funding_rate",
     "atr_pct_15m", "long_short_ratio", "long_short_ratio_pct", "room_fav_r", "eqr_room_fav_r",
     "eqs_rr", "tp1_r", "tp_room_ratio", "conviction", "n_bases", "sector_percentile", "speed_pct",
+    # ①-갭1/갭2 + C-slice A→A' 결정채널·시장상태 신호(2026-06-21) — entry_decisions context 영속분의
+    # forward-IC 측정 대상 등록(이전엔 journal 만 되고 측정 누락=measurement dead-link 해소). 봇ON 데이터 후 IC.
+    "market_state_score", "market_conviction", "market_br_eff", "market_coverage",
+    "sq_score", "zstr_sup_strength", "zstr_res_strength",
+    "scn_pa_confidence", "of_state_confidence", "consensus_strength", "consensus_boost_v2",
 ]
 # 범주형 feature(context/top-level) — net-R spread 로 변별력 측정.
 CATEGORICAL = [
     "chosen_engine", "symbol", "side", "regime", "regime_label", "trend_1h", "trend_4h",
     "regime_verdict", "elig_verdict", "appr_character", "appr_thesis_aligned",
     "capitulation_1h", "btc_thesis_aligned", "tp_vs_structure",
+    # C-slice A→A' 범주 신호(2026-06-21) — forward-IC 변별 측정 대상.
+    "of_state", "scn_pa_route_agrees", "scn_pa_class", "pattern_tier",
 ]
 
 
