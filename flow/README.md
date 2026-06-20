@@ -34,7 +34,7 @@ infra/    인프라          common · state · policy · ops · notify · ws ·
 | **② 차트패턴/방향** | ✅ C-1~C-6 완료 | [decide/signal](decide/signal.md) | SIGNAL_SCENARIO_REDESIGN.md | decide/signal(~50 엔진) |
 | **③ 지지저항** | 🔵 **활성**(R-1~R-3) | [observe/analysis](observe/analysis.md) | SR_OBSERVE_REDESIGN.md | observe/analysis(zone_score·sr_levels) |
 | **④ 진입발주** | 🔵 **설계착수**(order-path codex_req) | [decide/scenario](decide/scenario.md) | ENTRY_ORDER_REDESIGN.md | decide/scenario·thesis·grade, execute |
-| **⑤ 포지션관리** | ⬜ TBD | (착수 시 flow/manage/…) | — | manage/manage·monitor |
+| **⑤ 포지션관리** | 🔵 **설계착수**(manage codex_req) | [manage/monitor](manage/monitor.md) | POSITION_MANAGE_REDESIGN.md | manage/manage·monitor |
 
 > ①과 ③은 둘 다 observe/analysis 엔진(코드 공유)이라 계획도 [observe/analysis.md](observe/analysis.md)
 > 한 파일에 ① 슬라이스(A~E)·③ 슬라이스(R-1~)로 섹션 구분돼 누적된다.
