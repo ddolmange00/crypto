@@ -96,7 +96,7 @@ producer→consumer 로 이어진다. 아래가 끊긴/엉킨/유령 배선 = St
 
 | # | 끊긴 곳 | 현 상태 | 봉합 방향 |
 |---|---|---|---|
-| W1 | **WS-scalp fast-path** ([bot_loops.py:542](../../bot_loops.py)) | scalp 엔진 평가·게이트만 거치고 scenario enqueue 없이 `continue` = dead-end, 단일경로 미합류 | scenario enqueue 재배선해 단일 발주 게이트에 합류 (④ 슬라이스) |
+| W1 | **WS-scalp fast-path** ([bot_loops.py](../../bot_loops.py)) | 🟢 **봉합**(2026-06-21) — dead-end `continue` → REST scan 과 동일 `build_entry_decision`(maybe_enqueue_scenario) 배선 → scalp 이 단일경로(scenario watcher fire) 합류. ws_snap mark 최신 1m close 갱신(Codex S2 보완). Codex S0/S1=0 | (선택) scalp-via-zone 발화율 = 봇 ON 후 관측 |
 | W2 | **⑤ scenario→관리 dead-on-arrival** | 🟢 **봉합** — S0a carry + S1 무효화 observe(#3b) + S2 LLM 주입 wired(Codex S0=0). 시나리오가 진입→관리(observe+LLM) 로 흐름 | 남음=S3~S5 enforce(실청산, 대표님+Codex 게이트) |
 | W3 | **entry_params dead-link** ([bot_scan.py:1311](../../bot_scan.py)) | 🔎 조사완료(2026-06-20): LLM entry_params 가 **B5 fire 경로에서 architecturally dead** — enqueue(build_entry_decision) *후* 적용되고 fire 가 zone 좌표로 signal 재생성 → LLM 조정 SL/TP 미사용. 링크 시 *안 쓰인 결정을 체결에 오귀속*(learning S1, Codex 확인) → **미배선 유지**(현 dead-link 무해, 호출부 0) | 부활=설계결정(대표님 게이트): LLM 조정을 enqueue *전* 적용 + ZoneScenario 에 carry. 또는 zone-scenario SL/TP 로 대체 확정(entry_params 은퇴) |
 | W4 | **학습 폐회로 = Kelly 1개** | weapon weights·engine_params 가 no-op → 사실상 Kelly sizing 만 작동 | Stage 2(봇 ON 데이터) 의존 — Stage 1 에선 배선 경로만 확보 |

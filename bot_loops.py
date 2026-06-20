@@ -366,6 +366,11 @@ def _ws_kline_consumer() -> None:
         if len(candles_1m) < 10:
             continue
         ws_snap = _dc.replace(snap, candles_1m=candles_1m)
+        # W1 보완(Codex S2): mark_price 도 최신 1m close 로 갱신 — build_zone_scenario 의 S/R map·born_pct 가
+        # WS 신호 시점 가격 기준이 되도록(REST snap 의 stale mark 방지). close≤0 면 기존 mark 유지(fail-soft).
+        _ws_fresh_mark = float(getattr(candles_1m[-1], "close", 0.0) or 0.0)
+        if _ws_fresh_mark > 0:
+            ws_snap = _dc.replace(ws_snap, mark_price=_ws_fresh_mark)
 
         # Scalp 엔진 평가
         try:
@@ -539,9 +544,26 @@ def _ws_kline_consumer() -> None:
         except Exception as _ws_aux_exc:  # noqa: BLE001 — observe-only: 실패해도 진입 무영향
             logger.debug("[WS-SCALP] aux-gate observe failed (ignored): %s", _ws_aux_exc)
 
-        # B5(2026-06-15): zone-entry 단일 알고리즘 — WS-scalp 즉시진입(legacy execute) 폐기. WS-scalp 는
-        # scenario enqueue 경로가 없어 zone-only 에선 미발화(차기 zone 통합 시 enqueue 배선). 위 observe
-        # 게이트(reversal/SR/aux)는 무편향 관측 위해 유지(신호평가는 계속). CRYPTO_TRADING_STYLE 토글 폐기.
+        # W1 (2026-06-21): WS-scalp 단일경로 합류 — REST scan(bot_scan) 과 동일하게 build_entry_decision
+        # (내부 maybe_enqueue_scenario)로 enqueue → scenario watcher 가 zone 좌표(enter1/enter2) 도달 시 fire.
+        # 즉시진입(legacy execute) 폐기 유지 = 끝물추격 방지(born_pct). ws_snap 은 full 스냅샷(REST snap +
+        # 최신 1m)이라 zone 좌표 빌드 가능, mtf_sigs=후보 근거. 위 observe 게이트(reversal/SR/aux)는 enqueue
+        # 전 통과한 신호만 도달. dedup=scenario_queue 키 + duplicate_guard(중복 발주 차단).
+        try:
+            from engine.decide.signal.engine_profile import (
+                build_entry_decision as _ws_ed_build,
+                entry_decision_log_enabled as _ws_ed_enabled,
+                log_entry_decision as _ws_ed_log,
+            )
+            from engine.observe.regime.regime_cell import tag_regime as _ws_ed_tag
+            _ws_ed = _ws_ed_build(signal, mtf_sigs, ws_snap, regime=_ws_ed_tag(ws_snap, symbol))
+            _ws_did = getattr(_ws_ed, "decision_id", "")
+            if _ws_did:
+                signal = _dc.replace(signal, decision_id=_ws_did)
+            if _ws_ed_enabled():
+                _ws_ed_log(_ws_ed)
+        except Exception as _ws_ed_exc:  # noqa: BLE001 — build(enqueue)/log/decision_id 전체 fail-soft
+            logger.warning("[WS-SCALP] entry decision build/enqueue fail %s: %s", symbol, _ws_ed_exc)
         _consume_entry_param_decision(symbol)
         continue
 

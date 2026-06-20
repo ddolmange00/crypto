@@ -103,3 +103,15 @@ PHASE_STATUS spine ⑤ = 🔴 DOC-ONLY → 🟡 S0a 착수. W2(dead-on-arrival) 
 **부활 = 설계결정(대표님 게이트)**: ①LLM entry_params 조정을 enqueue *전* 적용 + ZoneScenario 에 carry(조정 SL/TP 가 fire 에 반영) → 그 후 링크 의미 생김. 또는 ②zone-scenario 구조 SL/TP 로 대체 확정하고 entry_params LLM 기능 은퇴. **둘 다 order-path 설계 변경이라 대표님 결정 필요.**
 
 **Changed**: bot_scan.py(주석=발견 기록)·PHASE_STATUS.md(W3 행)·세션결과. (pipeline.py·test=원복.)
+
+---
+
+## W1 — WS-scalp fire 재배선 (단일경로 합류)
+
+**구현**: bot_loops.py `_ws_kline_consumer` 의 dead-end(`continue`)를 REST scan(bot_scan.py:688-707)과 동일한 `build_entry_decision(signal, mtf_sigs, ws_snap, regime=tag_regime)`(내부 maybe_enqueue_scenario) + decision_id 전파로 교체. scalp 이 scenario_queue 에 적재 → scenario watcher 가 zone 좌표 fire(즉시진입 폐기 유지). ws_snap=full 스냅샷(REST snap+최신 1m)이라 zone 빌드 가능.
+
+**검증**: pytest 전체 EXIT=0·신규 1 contract 테스트·py_compile·safety_invariant PASS. **Codex xhigh S0/S1=0**(즉시발주/누수 0·risk gate·kill_switch 통과·duplicate_guard 중복차단·blocking 게이트 enqueue 전 continue). **보완 1건(Codex S2)**: ws_snap.mark_price 가 REST stale → 최신 1m close 로 갱신(build_zone_scenario S/R·born_pct 가 WS 시점 기준).
+
+**Changed**: bot_loops.py(코드) + tests/test_p8_bot_loops_contract.py + PHASE_STATUS.md·세션결과.
+
+**Phase**: W1 봉합 → **Stage 1 단일경로 배선 완성**(⑤ S0a~S3 + W1 scalp 합류 + W2 봉합 + W3 resolved). 잔여 = W6(거대함수 위생·자율)·③ family 정교화(데이터 Stage 2)·⑤ S4/S5 enforce(봇 ON 게이트). **scalp-via-zone 발화율은 봇 ON 후 관측**(Stage 2).

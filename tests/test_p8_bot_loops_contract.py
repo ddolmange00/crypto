@@ -99,3 +99,13 @@ def test_no_circular_and_closure_complete():
 
     walk(st)
     assert undef == set(), f"미해결 global: {sorted(undef)}"
+
+
+def test_ws_scalp_joins_single_path_via_build_entry_decision():
+    """W1(2026-06-21): WS-scalp 가 dead-end 대신 build_entry_decision(단일경로 enqueue)로 합류."""
+    import inspect
+
+    import bot_loops
+    src = inspect.getsource(bot_loops._ws_kline_consumer)
+    # REST scan(bot_scan) 과 동일한 enqueue 경로 — scenario watcher 가 zone 좌표 fire(즉시진입 폐기 유지)
+    assert "build_entry_decision" in src
