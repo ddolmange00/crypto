@@ -18,8 +18,10 @@ Stage 1 살붙이기 루프 — 배치 1~2
 ├─ P5  ③ grade_zones offline-only 명문화 ────────────────────── ✅ 27b01b5 (라이브 미연결=의도)
 ├─ P6  stale 주석 정정(fee_edge default·entry_evidence·SR경로) ─ ✅ 27b01b5 (fee_edge OFF→ON 오독수정)
 ├─ ⑤-P2  종가 사이드카(intrabar wick 제거, S4 선결) ─────────── ✅ c03349b (observe·Codex front-load S0/S1=0)
-├─ ⑤-P3  CVD manage-time 배선 ───────────────────────────────── 🔵 다음 (carry-gap: divergence≠CVD)
-└─ enforce(S4/S5)·②A 실교체·AUC ───────────────────────────── ⛔ Stage 2(데이터·SL 게이트)
+├─ 갭감사 5컴포넌트(이론완성 ~79%)+24 백로그 재정렬 ─────────── ✅ 346dc53 (메타발견: ②③④ 결정값=Stage2 게이트)
+├─ ⑤-P4  archetype 출구 라우팅 observer(would_manage_route) ── ✅ 7335a53 (observe·byte-identical·Codex S0/S1=0)
+├─ ①-갭1  market_state 6그룹 → entry_decisions journal 영속 ── 🔵 다음 (forward-IC backfill 토대, 다른 컴포넌트)
+└─ enforce(S4/S5)·②A 실교체·AUC·gated 다수 ─────────────────── ⛔ Stage 2(데이터·SL 게이트)
 ```
 
 ## 핵심 발견(루프 중)
@@ -27,6 +29,8 @@ Stage 1 살붙이기 루프 — 배치 1~2
 - **P4 import**: audit가 "죽은 import"로 판정했으나 **re-export 계약**(test_scenario_contract_boundary)이라 제거 시 회귀 → full 회귀가 잡음 → 복원+주석. (audit grep이 re-export 소비 놓침 — 검증의 가치.)
 - **P3 market_state(①)**: 단순 carry 불가(confluence 리포트가 bot_scan 미보유) → "리포트 1회계산+thread"(중복계산 캐싱과 묶음) 재설계 필요 = 별 슬라이스.
 - **⑤-P2 종가확인(c03349b)**: 배선맵 워크플로 → 5사이트 구현. closed_close=15m 마감봉(drop_forming default ON), `_monitor_snaps` 재사용(fetch 0), default None=하위호환(mark 폴백 byte-identical). 발화율은 *바뀜*(wick 제거, byte-identical 아님) = 의도된 observe 정밀화. Codex front-load(일몰 전): invalidated_by_scenario 반환=journal+logger 전용, 실청산 L812+ mark 기준 별도 → observe-safe 확정. S4 enforce 선결 충족.
+- **⑤-P4 archetype 출구 라우팅(7335a53)**: 스펙 워크플로(출구엔진 매핑+taxonomy+문헌 prior) → 4사이트. 핵심설계=archetype prior 를 새 매직넘버 0 으로 _ARCH_PROXY_ENGINE(기존 엔진 프로필 재사용)으로 산출=이중구현 회피. 0-A 검증으로 스펙 교정 2건: ①삽입위치 :429→:545(입력이 TIME_STOP 블록서 산출됨) ②archetype SSOT 를 types.py public 함수로(private import 회피). ratchet_breakeven_stop·compute_chandelier_sl·evaluate_time_stop_extension 전부 순수 read 검증 후 사용. Codex S0/S1/S2/S3=0.
+- **루프 방향 교정(갭감사 후)**: ⑤ observe(P1/P2/P4) 누적 → 한계효용 고려, 다음은 다른 컴포넌트(①) + 시스템 전체 forward-IC 토대로 다양화. ②③④ 남은 갭 대부분은 _collect_favorability_signals 공용 SSOT라 결정값 변경=Stage2 게이트(observe-safe 아님).
 
 ## 검증 정책(루프)
 - record-only/byte-identical/비런타임(주석) = Codex 생략(낭비 차단). codex_required(order-path/risk/SL/learning enforce) = Codex/deep-review 필수.
