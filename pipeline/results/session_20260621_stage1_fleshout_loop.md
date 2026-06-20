@@ -21,7 +21,9 @@ Stage 1 살붙이기 루프 — 배치 1~2
 ├─ 갭감사 5컴포넌트(이론완성 ~79%)+24 백로그 재정렬 ─────────── ✅ 346dc53 (메타발견: ②③④ 결정값=Stage2 게이트)
 ├─ ⑤-P4  archetype 출구 라우팅 observer(would_manage_route) ── ✅ 7335a53 (observe·byte-identical·Codex S0/S1=0)
 ├─ ①-갭1  market_state 6그룹 → entry_decisions journal 영속 ── ✅ f3da117 (observe·lookahead0·Codex S0/S1=0)
-├─ ④-갭2  entry_evidence headline → confidence/대시보드 노출 ── 🔵 다음 (소비자 부여, observe-safe)
+├─ ①-갭2  market_state G3 ← spot-perp CVD divergence z 직교입력 ─ ✅ 98b4151 (observe·부호안전·Codex S2수정·재확인)
+├─ ⑤-P3  manage-time CVD divergence observe(①-갭2 캐시 재사용) ─ 🔵 다음 (CVD 단독 무효화 금지=AND)
+├─ ④-갭2  entry_evidence headline → 대시보드 노출 ───────────── ⬜ (소비자 부여, observe-safe, 저레버)
 └─ enforce(S4/S5)·②A 실교체·AUC·gated 다수 ─────────────────── ⛔ Stage 2(데이터·SL 게이트)
 ```
 
