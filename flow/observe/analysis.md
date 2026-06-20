@@ -52,7 +52,8 @@ component 분해)·slice-E IC(per-engine 측정 IC)**.
 | **③ R-1**: ZoneStrength observe 배선(슬라이스 B 미배선 G1 해소) — engine_profile zf_ 블록서 동일 features 재사용→`zstr_sup_*`/`zstr_res_*` emit | 06-20 | 전체 PASS, 라이브검증(ETH zstr_=12 sane), Codex high S0/S1/S2=0(S3 doc) | 93eef32 |
 | **③ R-2**: approach_mod 주입 — `approach_strength_mod`(study hold-ratio) → 다가가는 zone strength 가감. approach_character 1회 조기산출 재사용(이중계산 회피) | 06-20 | 전체 PASS+1, 라이브검증, Codex high S0/S1/S2=0(byte-identical·single-compute·correct-zone, S3 doc) | 6a49e29 |
 | **③ R-3**: ZoneStrength forward-AUC validator(`analyze_zone_strength_forward.py`, offline) → ⚠️**AUC≈0.49 변별無**(Codex 확정 신뢰) | 06-20 | py_compile, Codex high S0/S1=0(lookahead차단·offline=live동형·polarity, S2 approach근사/aggregate라벨·S3 forming) | abcf261 |
-| **③ R-4a**: liq-magnet 직교 family(deriv) — ctx-proximity 경로(SSOT _raw_aux_levels 함정 회피), n_fam 변동 생성 | 06-20 | 전체 PASS+2, validator재실행 **AUC 0.489→0.490 정직플랫**(liq-estimate 약함→R-4b 필요), Codex high S0/S1=0(detection/좌표 untouched·_lqm reuse·lookahead, S2 IC_COMPONENTS·S3 test) | (커밋중) |
+| **③ R-4a**: liq-magnet 직교 family(deriv) — ctx-proximity 경로(SSOT _raw_aux_levels 함정 회피), n_fam 변동 생성 | 06-20 | 전체 PASS+2, Codex high S0/S1=0(detection/좌표 untouched·_lqm reuse·lookahead) | 76bd229 |
+| **③ R-4b**: HVN/LVN volume-node family(vnode) — `build_volume_histogram`+`_norm_hvn_score`(HVN=강한S/R→1·LVN→0), ctx-proximity 패턴(좌표불변) | 06-20 | 전체 PASS+2신규, Codex high S0/S1=0(observe-safe·histogram정합·lookahead, S3 finite가드). ⚠️성능검증은 *제일 마지막*(미완성, 대표님 정정) | (커밋중) |
 
 ## 6. 자료조사·아이디어 (running log — 새 파일 금지, 여기 날짜로 누적)
 
@@ -99,17 +100,14 @@ dyn:ema_proximity[ctx]}` → `s_conf=Σ(cw·v)/Σcw`, `family_confluence=s_conf�
 **잔여(R-4b)**: I-2 orderbook-wall proximity(REST depth 20-lvl, snapshot 가용=설계 "WS-blocked"는 과장, spoof 저-weight) +
 **HVN/LVN 거동 tag**(생성적 #2, compute_volume_profile 이미계산·HVN↔liq-cluster 이중확인=직교성↑). 검증=R-3 validator 재실행(AUC 개선?).
 
-#### ⭐⭐ R-4b 결정적 결과 (2026-06-20) — static zone-quality는 hold/break 예측 못 함 (모집단 가로질러 확정)
-validator 모집단 분할 실행(pooled, n=4194): **all 0.482 / floor_ok 0.481 / orderly 0.485 / n_fam≥3 0.482 /
-floor_ok&orderly 0.484** — **어느 subset도 0.55 미달·유의 상승 0**. → "잘못된 모집단" 가설 **반증**: setup-entry-like
-선택 모집단에서도 ZoneStrength가 hold/break 무변별. **IC≈0 확정**(IR=IC·√BR → √BR 키워도 0). **결정:**
-- ❌ HVN/LVN·orderbook family 추가 **취소**(validator가 무의미 증명 — 더 쌓아도 IC≈0).
-- ❌ R-6 IC-reweight도 무의미(전 feature IC≈0).
-- ✅ **ZoneStrength 머신은 정확·complete observe building-block로 *동결***(R-1~R-4 올바름, byte-identical) — 단
-  *hold/break 예측자 아님*(validator-proven). 상대-품질/표시용으론 여전히 유효(hold/break oracle 아닐 뿐).
-- 🎯 **예측 신호는 동적**(approach/order-flow) — approach_appr만 미세 lift(0.490→0.493). 이미 R-2 배선됨.
-- → ③ 다음(R-5/R-6)은 저가치. 대표님 결정 대기: ③ 동결+다음 컴포넌트 / ③를 동적-신호 중심으로 refocus.
-교훈: 측정이 헛수고를 막음 — family·reweight 더 쌓기 전에 validator가 "static quality 자체가 약하다"를 결정적으로 증명.
+#### ⚠️ R-4b validator 모집단 분할 (2026-06-20) — 도구는 완성, 단 결론은 시기상조(대표님 정정)
+validator에 모집단 분할 기능 추가(all/floor_ok/orderly/n_fam≥3/floor_ok&orderly subset pooled AUC). 산출값은
+전부 ≈0.48이었으나 — **⚠️ 대표님 정정: 미완성 설계 상태의 AUC로 설계 결정 금지([[feedback_design_first_data_last]]).
+설계·구체화부터 끝까지 먼저, 데이터 비교는 *제일 마지막*(전 컴포넌트 완성+봇ON 후).** 따라서:
+- ❌ "static quality dead-end·HVN/LVN 취소·동결" 결론은 **철회**(미완성이라 무의미).
+- ✅ **계획대로 계속 빌드**: R-4b HVN/LVN family → R-5 등. validator는 *최종검증 도구*로 보관(매 슬라이스 게이트 아님).
+- 각 슬라이스 = 연구→설계/구체화→구현→*안전*검수(observe-safe/좌표불변=Codex, 성능 아님)→다음.
+- orderbook-wall은 defer 유지(20-lvl REST가 HTF zone 미도달 — *설계/feasibility* 이유지 데이터 이유 아님).
 
 #### ✅ R-4a 구현·검수 결과 (2026-06-20)
 구현 완료(observe-safe ctx-proximity 경로 — Codex S0/S1=0: detection/select_style_sr/좌표 untouched, _lqm reuse,

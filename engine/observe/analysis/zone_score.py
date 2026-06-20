@@ -103,6 +103,7 @@ class ZoneFeatures:
     vwap_proximity: Optional[float] = None  # §6-3 VWAP line proximity (ctx 필요)
     ema_proximity: Optional[float] = None   # §6-4 EMA 동적 S/R proximity (ctx 필요)
     liq_proximity: Optional[float] = None   # R-4 청산 magnet proximity(직교 파생-포지셔닝 family; ctx 필요)
+    hvn_score: Optional[float] = None       # R-4b HVN/LVN volume-node 강도(구조 흡수 family; ctx 필요)
 
     def as_observe_dict(self) -> Dict[str, float]:
         """entry_decisions observe 기록용 (None 드롭 — 결측 키 미기록 = false 0 차단)."""
@@ -123,6 +124,8 @@ class ZoneFeatures:
             out["zf_ema_proximity"] = self.ema_proximity
         if self.liq_proximity is not None:
             out["zf_liq_proximity"] = self.liq_proximity
+        if self.hvn_score is not None:
+            out["zf_hvn_score"] = self.hvn_score
         return out
 
 
@@ -201,6 +204,9 @@ class ZoneScoreContext:
     vwap: Optional[float] = None
     emas: Tuple[Tuple[int, float], ...] = ()   # (period, ema_value) — 예: ((20,v),(50,v),(200,v))
     liq_levels: Tuple[Tuple[float, float], ...] = ()  # R-4: (청산 magnet price, weight∈[0,1]) — 직교 family
+    vp_hist: Tuple[float, ...] = ()   # R-4b: volume-by-price 히스토그램(HVN/LVN node 분류) — build_volume_histogram
+    vp_pmin: float = 0.0              # R-4b: 히스토그램 price_min
+    vp_bsize: float = 0.0             # R-4b: 히스토그램 bucket_size
 
 
 def _prox(a: float, b: float, atr: float) -> float:
@@ -243,6 +249,24 @@ def _norm_ema_proximity(center: float, emas, atr: float) -> Optional[float]:
     return _clamp01(max(cands)) if cands else None
 
 
+def _norm_hvn_score(center: float, vp_hist, vp_pmin: float, vp_bsize: float) -> Optional[float]:
+    """R-4b — zone center 의 volume-node 강도 → [0,1]. HVN(고볼륨 shelf=강한 S/R)=1 / LVN(저볼륨 void=약한
+    S/R)=0. = center 버킷 volume / 최대(POC) 버킷 volume. 직교 family(파생 아닌 *구조 흡수* — OHLC 위치와
+    별개 정보). 거리 curve 아니라 _prox 미사용(node 강도지 근접 아님). 무효/범위밖 → None."""
+    if not vp_hist or vp_bsize <= 0 or center <= 0:
+        return None
+    try:
+        idx = int((float(center) - float(vp_pmin)) / float(vp_bsize))
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+    if idx < 0 or idx >= len(vp_hist):
+        return None   # zone 이 히스토그램 범위 밖 = node 정보 없음(결측, s_conf 재정규화 흡수)
+    peak = max(vp_hist)
+    if peak <= 0:
+        return None
+    return _clamp01(float(vp_hist[idx]) / peak)
+
+
 def _norm_liq_proximity(center: float, liq_levels, atr: float) -> Optional[float]:
     """R-4 (SR_OBSERVE_REDESIGN.md §4) — 청산 magnet proximity → [0,1]. zone 이 고밀도 청산 클러스터에
     붙을수록 강한 *파생-포지셔닝* S/R(OHLC 구조와 직교 family). max(_prox(center,lvl)·weight) over magnet
@@ -270,12 +294,14 @@ def compute_zone_features(
     """
     tf = str(getattr(zone, "tf", "") or "")
     center = float(getattr(zone, "center", 0.0) or 0.0)
-    vp = vwap = ema = liq = None
+    vp = vwap = ema = liq = hvn = None
     if ctx is not None and getattr(ctx, "atr", 0.0) and ctx.atr > 0:
         vp = _norm_vp_proximity(center, ctx.poc, ctx.vah, ctx.val, ctx.atr)
         vwap = _norm_vwap_proximity(center, ctx.vwap, ctx.atr)
         ema = _norm_ema_proximity(center, ctx.emas, ctx.atr)
         liq = _norm_liq_proximity(center, getattr(ctx, "liq_levels", ()), ctx.atr)  # R-4 직교 family
+        hvn = _norm_hvn_score(center, getattr(ctx, "vp_hist", ()),   # R-4b HVN/LVN node (atr 무관)
+                              getattr(ctx, "vp_pmin", 0.0), getattr(ctx, "vp_bsize", 0.0))
     return ZoneFeatures(
         tf=tf,
         pivot_prominence=_norm_prominence(getattr(zone, "prominence_atr", 0.0)),
@@ -289,6 +315,7 @@ def compute_zone_features(
         vwap_proximity=vwap,
         ema_proximity=ema,
         liq_proximity=liq,
+        hvn_score=hvn,
     )
 
 
@@ -319,6 +346,7 @@ _CONF_FAMILY_WEIGHTS: Dict[str, float] = {  # §4.3 family prior(multiplier 입�
     "dyn": 0.20,      # ema_proximity(EMA 동적 S/R)
     "deriv": 0.30,    # R-4: liq_proximity(청산 magnet — OHLC 구조와 직교 파생-포지셔닝). prior=value 동대역
                       #      (IC-reweightable). 핵심: 직교 family 라 present 시 n_fam↑→√br_eff↑(R-3 변별無 치료)
+    "vnode": 0.30,    # R-4b: hvn_score(HVN/LVN volume-node — 구조 흡수 강도, HVN↔liq-cluster co-confirm 문헌)
 }
 
 _ZS_APPROACH_CLAMP = 0.5          # approach_mod 경계(±) → hold mult [0.5,1.5] (§4.4)
@@ -413,6 +441,7 @@ def compute_zone_strength(
         "value": features.vwap_proximity,
         "dyn": features.ema_proximity,
         "deriv": features.liq_proximity,
+        "vnode": features.hvn_score,
     }
     cw = _CONF_FAMILY_WEIGHTS
     conf_w = sum(cw[k] for k, v in fam_q.items() if v is not None)

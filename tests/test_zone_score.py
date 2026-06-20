@@ -414,3 +414,39 @@ def test_r4_liq_proximity_finite_guards():
     assert _norm_liq_proximity(100.0, (), 2.0) is None          # 빈 levels
     assert _norm_liq_proximity(100.0, ((100.0, 0.5),), 0.0) is None  # atr≤0
     assert _norm_liq_proximity(100.0, ((float("nan"), 0.5),), 2.0) is None  # NaN level → cands 빔
+
+
+# ── R-4b: HVN/LVN volume-node family ──
+def test_r4b_hvn_lvn_node_score():
+    from engine.observe.analysis.zone_score import (
+        ZoneScoreContext, compute_zone_features, compute_zone_strength, _norm_hvn_score)
+    from engine.observe.analysis.sr_levels import GradedZone
+    # bucket10=POC(1000), 나머지 저볼륨(100). pmin=90,bsize=1 → price=90+idx
+    hist = tuple([100.0] * 10 + [1000.0] + [100.0] * 9)
+    assert _norm_hvn_score(100.5, hist, 90.0, 1.0) == 1.0      # POC bucket = HVN
+    assert _norm_hvn_score(95.5, hist, 90.0, 1.0) == 0.1       # 저볼륨 = LVN
+    assert _norm_hvn_score(200.0, hist, 90.0, 1.0) is None     # 범위밖 → None
+    assert _norm_hvn_score(100.0, (), 90.0, 1.0) is None       # 빈 hist
+    assert _norm_hvn_score(100.0, hist, 90.0, 0.0) is None     # bsize≤0
+    # family 추가 → fam_q 'vnode', as_observe zf_hvn_score
+    zone = GradedZone(tf="15m", center=100.5, lo=100.0, hi=101.0, role="support", prominence_atr=1.5,
+        touch_count=4, volume_at_level=5000.0, family_density=1, age_bars=3, width_atr=0.1,
+        families=("swing",), n_levels=1)
+    f = compute_zone_features(zone, vol_ref=5000.0,
+        ctx=ZoneScoreContext(atr=2.0, vwap=100.3, emas=((20, 100.4),), vp_hist=hist, vp_pmin=90.0, vp_bsize=1.0))
+    assert f.hvn_score == 1.0
+    assert "zf_hvn_score" in f.as_observe_dict()
+    assert compute_zone_strength(f).family_confluence > 0   # vnode family 결합 정상
+
+
+def test_r4b_build_volume_histogram():
+    from engine.observe.analysis.volume_profile import build_volume_histogram
+    import types
+    cs = [types.SimpleNamespace(high=101.0 + i % 3, low=99.0 + i % 3, close=100.0 + i % 3, volume=10.0 * (i + 1))
+          for i in range(30)]
+    out = build_volume_histogram(cs)
+    assert out is not None
+    hist, pmin, bsize = out
+    assert len(hist) == 30 and bsize > 0 and sum(hist) > 0
+    assert build_volume_histogram([]) is None        # 빈 입력
+    assert build_volume_histogram(cs[:5]) is None     # <10 캔들

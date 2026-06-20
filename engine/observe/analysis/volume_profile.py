@@ -34,6 +34,47 @@ class VolumeProfile:
     short_bonus: int
 
 
+def build_volume_histogram(candles: Sequence[object], buckets: int = _DEFAULT_BUCKETS):
+    """R-4b — 캔들 → (volume_per_bucket tuple, price_min, bucket_size). HVN/LVN node 분류용.
+    compute_volume_profile 의 bucketing 규약과 동일(중심가 (high+low)/2 에 volume 누적). 무효 → None.
+    순수 함수 — VolumeProfile 계약 미변경(frozen 보존)."""
+    if not candles or len(candles) < 10 or buckets <= 0:   # Codex S3: buckets≤0 가드
+        return None
+    import math as _m
+
+    def _f(v):
+        try:
+            x = float(v)
+        except (TypeError, ValueError):
+            return None
+        return x if _m.isfinite(x) else None
+    highs = [_f(getattr(c, "high", 0.0)) for c in candles]
+    lows = [_f(getattr(c, "low", 0.0)) for c in candles]
+    vols = [_f(getattr(c, "volume", 0.0)) for c in candles]   # Codex S3: non-finite → None(아래 skip)
+    _fin_h = [h for h in highs if h is not None]
+    _fin_l = [l for l in lows if l is not None]
+    if not _fin_h or not _fin_l:
+        return None
+    price_min = min(_fin_l)
+    price_max = max(_fin_h)
+    if price_max <= price_min:
+        return None
+    bucket_size = (price_max - price_min) / buckets
+    if bucket_size <= 0:
+        return None
+    hist = [0.0] * buckets
+    for i in range(len(candles)):
+        if vols[i] is None or vols[i] <= 0 or highs[i] is None or lows[i] is None:
+            continue
+        mid = (highs[i] + lows[i]) / 2
+        idx = int((mid - price_min) / bucket_size)
+        idx = max(0, min(buckets - 1, idx))
+        hist[idx] += vols[i]
+    if sum(hist) <= 0:
+        return None
+    return tuple(hist), float(price_min), float(bucket_size)
+
+
 def compute_volume_profile(
     candles: Sequence[object],
     buckets: int = _DEFAULT_BUCKETS,

@@ -521,10 +521,16 @@ def _zone_score_ctx(snapshot: Any, tf: str, liq_levels=()):
         vw = compute_vwap(cs)
         closes = [float(getattr(c, "close", 0.0) or 0.0) for c in cs]
         emas = tuple((p, ema_series(closes, p)[-1]) for p in (20, 50, 100, 200) if len(closes) >= p)
+        # R-4b: HVN/LVN node 분류용 volume 히스토그램(같은 zone-TF cs) → ctx. compute_volume_profile 과
+        # 동일 cs(중복 build 1회 추가 — VolumeProfile 은 요약만 노출해 히스토그램 재사용 불가, frozen 보존 우선).
+        from engine.observe.analysis.volume_profile import build_volume_histogram
+        _vh = build_volume_histogram(cs)
+        _hist, _pmin, _bsize = _vh if _vh else ((), 0.0, 0.0)
         return vol_ref, ZoneScoreContext(
             atr=atr, poc=vp.poc if vp else None, vah=vp.vah if vp else None,
             val=vp.val if vp else None, vwap=vw.vwap if vw else None, emas=emas,
             liq_levels=tuple(liq_levels or ()),   # R-4 직교 family(호출부 _lqm 재사용)
+            vp_hist=_hist, vp_pmin=_pmin, vp_bsize=_bsize,   # R-4b HVN/LVN
         )
     except Exception:  # noqa: BLE001 — proximity 산출 실패 = 6 feature 보존(ctx None)
         return None, None
