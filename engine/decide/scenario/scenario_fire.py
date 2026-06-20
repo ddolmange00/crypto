@@ -105,6 +105,7 @@ def build_scenario_signal(rec: Dict[str, Any], leg: str, mark: float) -> Optiona
         # 임계 tier/style/regime별 grade_min 으로 산출)가 zone 진입에도 실 등급으로 변별(SEG3-F4/SEG5-F8).
         # 누락/0/음수/비숫자(corrupt rec) → 55(중립 기준점, _safe_score: grade-gate 0점·예외전파 방지).
         analysis_score=_safe_score(rec.get("analysis_score")),
+        analysis_score_raw=_safe_score(rec.get("analysis_score_raw") or rec.get("analysis_score")),
         entry_factors=(
             f"scenario {leg} (가격이 zone 도달 — 끝물 추격 아님)",
             f"orig_engine={_orig_engine}",

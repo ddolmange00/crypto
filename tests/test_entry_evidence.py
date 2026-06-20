@@ -44,11 +44,61 @@ def test_of_favorability_direction():
     assert a > m > e
 
 
+_FULL = {"sq_score": 2.45, "zstr_sup_strength": 2.45, "of_state": "absorption",
+         "of_state_confidence": 1.0, "scn_pa_route_agrees": True, "scn_pa_confidence": 1.0}
+_FULL_WEAK = {"sq_score": 0.0, "zstr_sup_strength": 0.0, "of_state": "exhaustion",
+              "of_state_confidence": 1.0, "scn_pa_route_agrees": False, "scn_pa_confidence": 1.0}
+
+
+def test_tilt_neutral_unchanged():
+    # mean_favorability=0.5(중립) → centered 0 → delta 0 → 점수 불변(byte-identical). ambiguous=0.5, conviction 1.225→0.5.
+    from engine.decide.signal.entry_evidence import apply_evidence_tilt
+    assert apply_evidence_tilt(70, {"of_state": "ambiguous", "of_state_confidence": 0.5}, 1.225, "long") == 70
+
+
+def test_tilt_strong_up_weak_down_bounded_abs5():
+    from engine.decide.signal.entry_evidence import apply_evidence_tilt, _TILT_MAX_PTS
+    strong = apply_evidence_tilt(70, _FULL, 2.45, "long")
+    weak = apply_evidence_tilt(70, _FULL_WEAK, 0.0, "long")
+    assert strong > 70 and weak < 70
+    assert strong <= 70 + _TILT_MAX_PTS      # 절대 +5점 상한
+    assert weak >= 70 - _TILT_MAX_PTS        # 절대 -5점 하한(veto 아님)
+
+
+def test_tilt_sparse_shrinks_authority():
+    # breadth-shrink: 신호 1개(conviction 단독)는 만(full) breadth 보다 약하게 tilt → sparse 일괄강등 방지(Codex S1).
+    from engine.decide.signal.entry_evidence import apply_evidence_tilt
+    sparse_weak = apply_evidence_tilt(70, {}, 0.0, "long")          # conviction=0 단독(favorability 0)
+    full_weak = apply_evidence_tilt(70, _FULL_WEAK, 0.0, "long")    # 5신호 전부 약함
+    # 둘 다 하향이나 sparse 가 덜 내려감(권위 축소)
+    assert 70 >= sparse_weak > full_weak
+
+
+def test_tilt_score_delta_bounded_5():
+    # 진짜 불변식: |A' − raw| ≤ 5점(절대). 곱셈 ±15%(80→68=12점, A+→C) 의 다단점프 결함 해소(Codex S1).
+    # 등급경계 횡단(cutoff 교차=fire/block) 자체는 의도된 결정변화 — 차단하는 건 *큰* 점프뿐.
+    from engine.decide.signal.entry_evidence import apply_evidence_tilt, _TILT_MAX_PTS
+    for raw in (40, 55, 60, 68, 70, 72, 78, 80, 82, 95):
+        for ctx, conv in ((_FULL, 2.45), (_FULL_WEAK, 0.0), ({"of_state": "ambiguous", "of_state_confidence": 0.8}, 1.0)):
+            assert abs(apply_evidence_tilt(raw, ctx, conv, "long") - raw) <= _TILT_MAX_PTS
+
+
+def test_tilt_empty_and_clamp_and_failsoft():
+    from engine.decide.signal.entry_evidence import apply_evidence_tilt
+    # 신호 0(conviction None + 빈 ctx) → raw 불변
+    assert apply_evidence_tilt(70, {}, None, "long") == 70
+    # clamp [0,100]
+    assert 0 <= apply_evidence_tilt(99, _FULL, 2.45, "long") <= 100
+    # malformed raw → fail-soft(그대로 반환, crash 없음)
+    assert apply_evidence_tilt(None, {"of_state": "absorption", "of_state_confidence": 1.0}, 2.0, "long") is None
+
+
 def test_carry_into_zone_scenario_and_thesis():
-    # ZoneScenario 에 entry_evidence 필드 존재 + as_dict 자동영속(record-only)
+    # ZoneScenario 에 entry_evidence/analysis_score_raw 필드 존재 + as_dict 자동영속
     from engine.decide.scenario.types import ZoneScenario
     z = ZoneScenario(symbol="X", side="long", engine="E", enqueue_ts="t", target_lo=99.0,
                      target_hi=100.0, atr=1.0, enter1=99.5, structural_sl=98.0, tp=102.0,
-                     entry_evidence=1.23)
+                     entry_evidence=1.23, analysis_score=72, analysis_score_raw=68)
     assert z.entry_evidence == 1.23
     assert z.as_dict().get("entry_evidence") == 1.23   # 자동 JSON 영속
+    assert z.as_dict().get("analysis_score_raw") == 68  # ④-D′ raw 분리 보존

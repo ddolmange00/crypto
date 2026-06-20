@@ -38,6 +38,7 @@ grade로 돎. A' = 척추(effective_breadth) 재사용해 C-slice 증거를 단�
 |---|---|---|---|
 | (착수) 심층조사 → A' 설계 SSOT(④ ~85-90% 빌드, 갭=C-slice 미배선) | 06-20 | 박사 진단(file:line) | (이번) |
 | ④-B 통합 진입증거 carry(record-only, born_pct S0 인접) | 06-20 | Codex xhigh confirmatory S0/S1=0 · 회귀 5504 | (이번) |
+| ④-D′ **A→A' 실교체** — entry_evidence를 analysis_score(진입 결정값)에 녹임(record-only 폐기) | 06-20 | Codex xhigh S1×3 적발→수정 후 resolved · 회귀 5509 | (이번) |
 
 ## 6. 자료조사·아이디어 (running log — 새 파일 금지, 여기 날짜로 누적)
 ### 2026-06-20 (④ 착수 — 설계 SSOT [[ENTRY_ORDER_REDESIGN]])
@@ -61,3 +62,18 @@ grade로 돎. A' = 척추(effective_breadth) 재사용해 C-slice 증거를 단�
   terminal evict 후 cohort 복구불가 → **보완**: scenario_queue enqueue journal + transition event에 entry_evidence
   (+conviction) 추가(record-only, ④-A cohort 토대). S3(roundtrip 핀 테스트 부재)=defer.
 - 회귀 5504 PASS. 라이브 거동 불변(observe-safe). 다음=④-C 상태머신(codex_req+대표님 승인) — 자율금지.
+
+### 2026-06-20 (④-D′ — A→A' 실교체, ⚠️대표님 정정 반영)
+- ⚠️**대표님 강력정정**: observe/record-only 병렬 구현 폐기([[feedback_observe_first_abolished]]). "A를 직접 교체해서 A'로".
+  ④-B(record-only)를 ④-D′로 승격 — entry_evidence C-slice 결합을 **analysis_score(진입 결정값)에 직접 녹임**.
+- 진단: 진입 결정=`analysis_score`(엔진 raw)→grade.py cutoff→fire/block(engine_profile.py:1362 단일 carry).
+  A' 산출물(entry_evidence/sq_score/zstr)은 결정에 0 소비=장식. → analysis_score 산출을 A'로 교체가 척추.
+- 교체: `apply_evidence_tilt(raw, ctx, conviction, side)` = raw + delta, delta=±5점·centered·shrink. centered=
+  2·mean_fav−1(중립0→불변), shrink=√(BR_eff(n)/BR_full)(breadth 가중). **이로써 ②(sq_score)③(zstr)④의 C-slice가
+  비로소 실제 진입 결정에 반영**(④-D′가 ②③④ A' 활성화 키스톤). engine_profile.py:1362 carry=A', raw 분리.
+- **Codex xhigh 적대검수 S1×3 적발(커밋 차단)** → 전부 수정: ①sparse over-tilt(곱셈이 신호 1개도 ±15% 권위)
+  →breadth-shrink(n=1→±2.6). ②곱셈 ±15% 등급 다단점프(80→68=A+→C)→절대 ±5점(|Δ|≤5, 1칸 max). ③학습 raw
+  미라우팅→analysis_score_raw end-to-end(TradeSignal/scenario_fire) + scan-time 소비자는 raw candidate 읽음 확인.
+- Codex 재검수: **3건 resolved, 새 S0/S1=0**. born_pct S0 inert·sizing 단일채널 confirmed. 회귀 5509 PASS.
+- 범위(정직): REST scan→scenario queue/fire 경로만 A'. **WS scalp fast-path(bot_loops)=후속 슬라이스**(S2 정직표기).
+  롤백 kill=CRYPTO_ENTRY_EVIDENCE_TILT. 봇 OFF→라이브 거동 즉시변화 없음(켜면 적용). 다음=WS path A' / ④-C 상태머신.

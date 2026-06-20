@@ -65,6 +65,7 @@ class ZoneScenario:
     entry_evidence: float = 0.0   # ④-B: 통합 진입증거 headline(record-only, conviction 평행 — 미소비)
     n_bases: int = 0
     analysis_score: int = 55
+    analysis_score_raw: int = 55   # ④-D′: A' tilt 前 엔진 raw score(학습 귀속 분리용)
     regime_verdict: str = ""
     regime_block_reasons: list = field(default_factory=list)
     btc_thesis_aligned: Optional[bool] = None

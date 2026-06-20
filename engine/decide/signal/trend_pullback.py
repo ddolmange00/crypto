@@ -48,6 +48,7 @@ class TradeSignal:
     take_profit_2: float
     reason: str
     analysis_score: int = 0
+    analysis_score_raw: int = 0   # ④-D′: A' tilt 前 엔진 raw(학습 귀속 — scan candidate 는 raw, post-fire 보존용)
     analysis_verdict: str = "unavailable"
     analysis_reasons: Tuple[str, ...] = ()
     trade_style: str = "scalp"   # "scalp" 또는 "swing"

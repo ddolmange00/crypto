@@ -265,11 +265,13 @@ def test_build_entry_decision_carries_decision_scalars(monkeypatch):
     build_entry_decision(chosen, [chosen], snap, regime="up_trend")
     c = captured.get("carry")
     assert c is not None
-    for k in ("conviction", "n_bases", "analysis_score", "regime_verdict",
+    for k in ("conviction", "n_bases", "analysis_score", "analysis_score_raw", "regime_verdict",
               "regime_block_reasons", "btc_thesis_aligned", "elig_verdict",
               "elig_engine_net_r", "elig_strength"):
         assert k in c, f"carry missing {k}"
-    assert c["analysis_score"] == 72                 # 원 signal score 전파
+    # ④-D′: analysis_score 는 이제 A' 가산 tilt 적용값(절대 ±5점 bounded), raw 는 analysis_score_raw 로 분리 보존.
+    assert c["analysis_score_raw"] == 72             # 엔진 raw 보존(학습 귀속용)
+    assert abs(c["analysis_score"] - 72) <= 5        # tilt bound |Δ|≤5(등급 다단점프 차단)
     assert isinstance(c["n_bases"], int) and c["n_bases"] >= 1
 
 

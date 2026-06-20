@@ -350,9 +350,10 @@ def _build_meanreversion(
         trade_style=_style,
         decision_id=str(decision_id or ""),
         conviction=float(_c.get("conviction") or 0.0),
-        entry_evidence=float(_c.get("entry_evidence") or 0.0),   # ④-B record-only(미소비, 좌표 무관)
+        entry_evidence=float(_c.get("entry_evidence") or 0.0),   # ④-D′ 진단/귀속 carry(좌표 무관)
         n_bases=int(_c.get("n_bases") or 0),
-        analysis_score=int(_c.get("analysis_score") or 55),
+        analysis_score=int(_c.get("analysis_score") or 55),       # ④-D′ A' tilt 적용된 결정값
+        analysis_score_raw=int(_c.get("analysis_score_raw") or _c.get("analysis_score") or 55),
         regime_verdict=str(_c.get("regime_verdict") or ""),
         regime_block_reasons=list(_c.get("regime_block_reasons") or []),
         btc_thesis_aligned=_c.get("btc_thesis_aligned"),

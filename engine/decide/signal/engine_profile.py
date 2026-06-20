@@ -1335,20 +1335,26 @@ def build_entry_decision(
         engine=chosen_engine, ts=decision_ts,
         trade_style=str(getattr(chosen_signal, "trade_style", "") or ""),
     )
-    # ④-B (2026-06-20, ENTRY_ORDER_REDESIGN.md §1-2) — 통합 진입증거 headline(record-only).
-    # _ctx C-slice 신호(sq_score·scn_pa·of_state·zstr) + conviction 을 effective_breadth 로 단일 de-correlated
-    # 결합(compute_conviction 동형, 신규 수학 0). **record-only** — _carry→ZoneScenario→Thesis 까지 운반하되
-    # is_valid/사이징/좌표/born_pct 어떤 것도 안 읽음(byte-identical). enforce(grade/veto/size)는 봇ON cohort+
-    # AUC>0.55 후(④-D/E, 제일 마지막). flag OFF → 0.0(carry no-op). conviction(이미 carry record)과 평행.
+    # ④-D′ (2026-06-20, ENTRY_ORDER_REDESIGN.md §1-2) — 통합 진입증거를 analysis_score(진입 결정값)에 직접 녹임(A→A').
+    # _ctx C-slice 신호(sq_score·scn_pa·of_state·zstr) + conviction 을 effective_breadth 로 결합 → 가산 tilt
+    # delta=±5점·centered·shrink(breadth 가중, Codex S1). **record-only 폐기**: 중립증거=점수 불변(byte-identical),
+    # 강=↑fire / 약=↓block → 실제 진입 결정을 바꿈. 좌표/born_pct 무관(점수만, |Δ|≤5 → 등급 다단점프 차단).
+    # 학습 귀속=analysis_score_raw 분리 carry(scan-time 소비자는 raw candidate 읽음=오염 아님). 수치=문헌 prior
+    # (0-A, 데이터 재보정 마지막). 롤백 kill=CRYPTO_ENTRY_EVIDENCE_TILT(=0 → raw 그대로=byte-identical). 적용범위=
+    # REST scan→scenario queue/fire(WS scalp fast-path=후속 슬라이스). order-path+learning codex_required.
+    _raw_score = int(getattr(chosen_signal, "analysis_score", 55) or 55)
     _entry_evidence = 0.0
-    if os.getenv("CRYPTO_ENTRY_EVIDENCE_OBSERVE_ENABLED", "1").strip().lower() not in (
-        "0", "false", "no", "off", ""
-    ):
-        try:
-            from engine.decide.signal.entry_evidence import compute_entry_evidence
-            _entry_evidence = compute_entry_evidence(_ctx, conviction, chosen_side)
-        except Exception:  # noqa: BLE001 — observe, 진입 결정 무관
-            _entry_evidence = 0.0
+    _aprime_score = _raw_score
+    try:
+        from engine.decide.signal.entry_evidence import compute_entry_evidence, apply_evidence_tilt
+        _entry_evidence = compute_entry_evidence(_ctx, conviction, chosen_side)
+        if os.getenv("CRYPTO_ENTRY_EVIDENCE_TILT", "1").strip().lower() not in (
+            "0", "false", "no", "off", ""
+        ):
+            _aprime_score = apply_evidence_tilt(_raw_score, _ctx, conviction, chosen_side)
+    except Exception:  # noqa: BLE001 — fail-soft, raw 폴백(byte-identical)
+        _entry_evidence = 0.0
+        _aprime_score = _raw_score
     # P1 scan-pass(ZONE_SCENARIO_OVERHAUL) → B5 단일 알고리즘: zone 시나리오 좌표 산출+enqueue.
     # is_scenario_entry_enabled() 항상 True(방식 토글 폐기) → 진입의 유일 큐잉 경로. fail-soft.
     # [15단계맵 P1 봉합 2026-06-15] 커플링 해소: bot.py 가 build_entry_decision 을 *로깅 플래그와 무관하게
@@ -1357,9 +1363,10 @@ def build_entry_decision(
         from engine.decide.scenario.pipeline import maybe_enqueue_scenario
         _carry = {
             "conviction": conviction,
-            "entry_evidence": _entry_evidence,   # ④-B record-only(conviction 평행, 미소비)
+            "entry_evidence": _entry_evidence,   # ④-D′ 진단/귀속 carry(부차 — 실채널은 analysis_score tilt)
             "n_bases": n_bases,
-            "analysis_score": int(getattr(chosen_signal, "analysis_score", 55) or 55),
+            "analysis_score": _aprime_score,           # ④-D′ A' tilt 적용된 진입 결정값
+            "analysis_score_raw": _raw_score,          # ④-D′ 엔진 raw(학습 귀속 분리용 — 후속 라우팅)
             "regime_verdict": _ctx.get("regime_verdict", ""),
             "regime_block_reasons": _ctx.get("regime_block_reasons", []),
             "btc_thesis_aligned": _ctx.get("btc_thesis_aligned"),
