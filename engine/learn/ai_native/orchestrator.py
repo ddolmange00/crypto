@@ -987,6 +987,10 @@ class AINativeOrchestrator:
             persona=persona,
             pyramiding_legs=pyramiding_legs,
             max_pyramiding_legs=int(getattr(position, "max_pyramiding_legs", 3) or 3),
+            # ⑤-S2: 진입 시나리오 컨텍스트 주입(S0a carry 소비). LLM 입력만 — 신규 액션경로 0.
+            scenario_type=str(getattr(position, "scenario_type", "") or ""),
+            structural_exit_target=getattr(position, "structural_exit_target", None),
+            structural_invalidation=getattr(position, "structural_invalidation", None),
         )
         # 결정-피드백 작업기억: 이 심볼·측의 직전 대응 N건(최근순)을 history 슬롯에 주입.
         # load_recent_responses 는 fail-soft(파일없음/파싱오류 → []) → 관리흐름 무영향.

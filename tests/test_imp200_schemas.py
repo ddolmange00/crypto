@@ -130,6 +130,29 @@ def test_position_snapshot_fields():
     )
     assert p.side == "LONG"
     assert p.r_multiple == 1.0
+    # ⑤-S2: 신규 시나리오 필드 default(하위호환 — 위 생성자는 신규 필드 미전달)
+    assert p.scenario_type == ""
+    assert p.structural_exit_target is None
+    assert p.structural_invalidation is None
+
+
+def test_position_snapshot_scenario_fields_render():
+    """⑤-S2: scenario_type/structural_* 가 LLM POSITION 블록 YAML 에 자동 렌더되는지(_serialize_dataclass)."""
+    import yaml
+
+    from engine.learn.ai_native.context_builder import _serialize_dataclass, _yaml_block
+    p = PositionSnapshot(
+        symbol="ETHUSDT", side="LONG", entry=3000.0, current=3050.0,
+        sl=2950.0, initial_sl=2950.0, tp1=3100.0, tp2=3200.0,
+        qty=1.0, initial_qty=1.0, r_multiple=1.0, holding_min=10.0,
+        persona="SWING_TREND", pyramiding_legs=0, max_pyramiding_legs=3,
+        scenario_type="breakout_retest_long",
+        structural_exit_target=3300.0, structural_invalidation=2900.0,
+    )
+    parsed = yaml.safe_load(_yaml_block(_serialize_dataclass(p)))
+    assert parsed["scenario_type"] == "breakout_retest_long"
+    assert parsed["structural_exit_target"] == 3300.0
+    assert parsed["structural_invalidation"] == 2900.0
 
 
 # ── SafetyConstraints ──────────────────────────────────────────────────────

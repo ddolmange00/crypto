@@ -102,6 +102,11 @@ class PositionSnapshot:
     persona: str                            # SWING_TREND/COUNTER_SCALP/SCALP_REVERT/SCALP_BURST
     pyramiding_legs: int                    # 현재 추가 leg 수
     max_pyramiding_legs: int
+    # ⑤-S2: 진입 시나리오 컨텍스트(ZoneScenario→Position carry) — LLM 동적관리가 "어느 시나리오로 들어왔나"
+    # 를 보고 추론(default=하위호환, 신규 액션 없음 — 기존 enum/게이트 불변).
+    scenario_type: str = ""                          # 진입 시나리오 유형(breakout_retest_long 등, "" =MR)
+    structural_exit_target: Optional[float] = None   # 시나리오 구조 익절선(ZoneScenario.tp)
+    structural_invalidation: Optional[float] = None  # 시나리오 구조 무효화선(ZoneScenario.structural_sl)
 
 
 @dataclass(frozen=True)

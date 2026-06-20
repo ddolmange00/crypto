@@ -25,6 +25,12 @@ def test_plain_values_unchanged():
     assert _scalar(1.5) == "1.5"
 
 
+def test_empty_string_roundtrips_not_null():
+    # 빈 문자열은 YAML null 이 아니라 "" 로 보존(⑤-S2: scenario_type="" = MR 포지션, LLM 입력 정합)
+    assert _scalar("") == '""'
+    assert _roundtrip("") == ""
+
+
 def test_embedded_quote_is_escaped_and_roundtrips():
     v = 'strategy: "mean_revert"'
     out = _scalar(v)

@@ -59,6 +59,8 @@ def _scalar(v: Any) -> str:
     if isinstance(v, (int, float)):
         return str(v)
     s = str(v)
+    if s == "":
+        return '""'   # 빈 문자열은 YAML null 이 아니라 ""(빈 문자열)로 보존(⑤-S2 scenario_type="" = MR)
     # YAML double-quoted 래핑이 필요한 특수문자. 임베드 '"'/'\\'/제어문자가 있으면
     # 표준 escape 없이 래핑하면 malformed YAML 이 됨(프롬프트 깨짐) → backslash 를 먼저
     # 이스케이프한 뒤 quote·개행·탭을 escape (순서 중요: 우리가 넣는 backslash 가 재이스케이프 안 되게).

@@ -62,3 +62,15 @@ PHASE_STATUS spine ⑤ = 🔴 DOC-ONLY → 🟡 S0a 착수. W2(dead-on-arrival) 
 **다음**: ⑤-S2(LLM PositionSnapshot 주입, schemas.py:104+orchestrator.py:980, /codex-review) → S3~S5 enforce(대표님+Codex 게이트, Codex 일몰 전 front-load). 병행 W1(WS-scalp fire)·W3(entry_params).
 
 ⚠️ structural_boundary 는 mark 기준 observe(intrabar) → enforce(S4)는 종가확인 필요.
+
+---
+
+## ⑤-S2 — LLM PositionSnapshot 에 시나리오 주입
+
+**구현**: `engine/learn/ai_native/schemas.py` PositionSnapshot(frozen)에 `scenario_type`/`structural_exit_target`/`structural_invalidation` 신규 필드(전부 default → 기존 6 생성처 하위호환). `orchestrator.py:980` populate(getattr(position,…) = **S0a carry 소비**). 렌더 = `context_builder._serialize_dataclass(req.position)`→POSITION 블록 자동(full+compact). LLM 동적관리가 진입 시나리오 보고 추론. **신규 액션경로 0**(enum/sanitize/ActionExecutor/risk gate 불변).
+
+**검증**: pytest 전체 EXIT=0·신규 2테스트(기본값 하위호환 + 렌더)·py_compile·safety_invariant PASS. **Codex xhigh S0/S1=0**. **보완 1건**: 빈 `scenario_type=""`이 YAML null 로 렌더 → `_scalar` 빈문자열 `""` 보존(공유 직렬화 SSOT, 전체 회귀 무파급) + roundtrip 테스트.
+
+**Changed**: schemas.py·orchestrator.py·context_builder.py(코드) + tests/test_imp200_schemas.py·test_context_builder_scalar.py(테스트) + flow/manage/monitor.md·PHASE_STATUS.md(docs).
+
+**Phase**: ⑤ spine = S0a+S1+S2. **W2(dead-on-arrival) = 🟢 봉합**(시나리오가 진입→관리[observe #3b + LLM 입력] 흐름). 남음 = S3~S5 enforce(실청산, 대표님+Codex 게이트).
