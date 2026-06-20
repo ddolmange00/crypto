@@ -697,11 +697,18 @@ def _build_decision_context(
                             # R-2: approach_mod = 조기산출 _appr_char → approach_strength_mod(다가가는 zone 에만
                             # study hold-ratio 적용). observe-only(사이징/게이팅 미연결, byte-identical).
                             _side = "sup" if _pfx == "zf_sup_" else "res"
+                            _role = "support" if _side == "sup" else "resistance"
                             from engine.observe.analysis.approach_character import approach_strength_mod as _asm
-                            _amod = _asm(_appr_char, "support" if _side == "sup" else "resistance")
-                            for _zk, _zv in _czs(_feat, approach_mod=_amod).as_observe_dict().items():
+                            _amod = _asm(_appr_char, _role)
+                            # R-5 (SR_OBSERVE_REDESIGN.md §4): cross-TF 동가격 합류 → strength 승수(placeholder
+                            # 1.0 치료). _srmap(전-TF, 위에서 1회 산출) read-only(좌표 불변). 재계산 0.
+                            from engine.observe.analysis.sr_levels import mtf_confluence_mult as _mcm
+                            _mtf = _mcm(_srmap, float(getattr(_zt, "center", 0.0) or 0.0), _role,
+                                        getattr(_zt, "tf", ""))
+                            for _zk, _zv in _czs(_feat, approach_mod=_amod, mtf_zone_mult=_mtf).as_observe_dict().items():
                                 ctx[f"zstr_{_side}_{_zk[3:]}"] = _zv   # zstr_sup_strength ...
                             ctx[f"zstr_{_side}_approach_mod"] = round(_amod, 4)   # 적용 mod 기록(진단)
+                            ctx[f"zstr_{_side}_mtf_mult"] = round(_mtf, 4)        # R-5 cross-TF 합류 승수
                 except Exception:  # noqa: BLE001 — observe, 산출 실패는 진입 무관
                     pass
         if len(c15) >= 15 and mark > 0:

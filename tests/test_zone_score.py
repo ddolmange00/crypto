@@ -450,3 +450,39 @@ def test_r4b_build_volume_histogram():
     assert len(hist) == 30 and bsize > 0 and sum(hist) > 0
     assert build_volume_histogram([]) is None        # 빈 입력
     assert build_volume_histogram(cs[:5]) is None     # <10 캔들
+
+
+# ── R-5: mtf_confluence_mult (cross-TF 동가격 합류 승수) ──
+def test_r5_mtf_confluence_mult():
+    from engine.observe.analysis.sr_levels import (
+        mtf_confluence_mult, SRLevelMap, TFLevels, GradedZone)
+    def z(c):
+        return GradedZone(tf="x", center=c, lo=c - 1, hi=c + 1, role="support", prominence_atr=1,
+            touch_count=2, volume_at_level=100, family_density=1, age_bars=1, width_atr=0.1,
+            families=("swing",), n_levels=1)
+    # 15m target @100 ATR=2 → tol=1.0. 1h(100.5)·4h(100.8) 합류 → 1+0.15*2
+    srmap = SRLevelMap(current_price=100, by_tf={
+        "15m": TFLevels(tf="15m", atr=2.0, supports=(z(100.0),), resistances=()),
+        "1h": TFLevels(tf="1h", atr=5.0, supports=(z(100.5),), resistances=()),
+        "4h": TFLevels(tf="4h", atr=10.0, supports=(z(100.8),), resistances=()),
+    })
+    assert abs(mtf_confluence_mult(srmap, 100.0, "support", "15m") - 1.30) < 1e-9
+    # 합류 없음 → 1.0
+    srmap2 = SRLevelMap(current_price=100, by_tf={
+        "15m": TFLevels(tf="15m", atr=2.0, supports=(z(100.0),), resistances=()),
+        "1h": TFLevels(tf="1h", atr=5.0, supports=(z(90.0),), resistances=()),
+    })
+    assert mtf_confluence_mult(srmap2, 100.0, "support", "15m") == 1.0
+    # cap: 많은 TF 합류여도 _MTF_MULT_CAP 초과 금지
+    big = {f"tf{i}": TFLevels(tf=f"tf{i}", atr=2.0, supports=(z(100.0),), resistances=()) for i in range(10)}
+    big["15m"] = TFLevels(tf="15m", atr=2.0, supports=(z(100.0),), resistances=())
+    assert mtf_confluence_mult(SRLevelMap(current_price=100, by_tf=big), 100.0, "support", "15m") <= 1.6
+    # 무효/단일 → 1.0(no-op)
+    assert mtf_confluence_mult(None, 100.0, "support", "15m") == 1.0
+    assert mtf_confluence_mult(srmap, 0.0, "support", "15m") == 1.0   # center≤0
+    # role 분리: resistance target 은 support 합류 무시
+    sr_res = SRLevelMap(current_price=100, by_tf={
+        "15m": TFLevels(tf="15m", atr=2.0, supports=(), resistances=(z(100.0),)),
+        "1h": TFLevels(tf="1h", atr=5.0, supports=(z(100.0),), resistances=()),  # support라 무시
+    })
+    assert mtf_confluence_mult(sr_res, 100.0, "resistance", "15m") == 1.0

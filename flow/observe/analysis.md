@@ -53,7 +53,8 @@ component 분해)·slice-E IC(per-engine 측정 IC)**.
 | **③ R-2**: approach_mod 주입 — `approach_strength_mod`(study hold-ratio) → 다가가는 zone strength 가감. approach_character 1회 조기산출 재사용(이중계산 회피) | 06-20 | 전체 PASS+1, 라이브검증, Codex high S0/S1/S2=0(byte-identical·single-compute·correct-zone, S3 doc) | 6a49e29 |
 | **③ R-3**: ZoneStrength forward-AUC validator(`analyze_zone_strength_forward.py`, offline) → ⚠️**AUC≈0.49 변별無**(Codex 확정 신뢰) | 06-20 | py_compile, Codex high S0/S1=0(lookahead차단·offline=live동형·polarity, S2 approach근사/aggregate라벨·S3 forming) | abcf261 |
 | **③ R-4a**: liq-magnet 직교 family(deriv) — ctx-proximity 경로(SSOT _raw_aux_levels 함정 회피), n_fam 변동 생성 | 06-20 | 전체 PASS+2, Codex high S0/S1=0(detection/좌표 untouched·_lqm reuse·lookahead) | 76bd229 |
-| **③ R-4b**: HVN/LVN volume-node family(vnode) — `build_volume_histogram`+`_norm_hvn_score`(HVN=강한S/R→1·LVN→0), ctx-proximity 패턴(좌표불변) | 06-20 | 전체 PASS+2신규, Codex high S0/S1=0(observe-safe·histogram정합·lookahead, S3 finite가드). ⚠️성능검증은 *제일 마지막*(미완성, 대표님 정정) | (커밋중) |
+| **③ R-4b**: HVN/LVN volume-node family(vnode) — `build_volume_histogram`+`_norm_hvn_score`(HVN=강한S/R→1·LVN→0), ctx-proximity 패턴(좌표불변) | 06-20 | 전체 PASS+2신규, Codex high S0/S1=0(observe-safe·histogram정합·lookahead, S3 finite가드). ⚠️성능검증은 *제일 마지막*(미완성, 대표님 정정) | da3c00a |
+| **③ R-5**: mtf_zone_mult — `mtf_confluence_mult`(cross-TF 동가격 zone 합류 → strength 승수, placeholder 1.0 치료). srmap read-only, cap 1.6 | 06-20 | 전체 PASS+1신규, Codex high S0/S1=0(observe-safe·좌표불변·srmap read-only·no-op/cap·reuse·lookahead, S3 straddle주석). **③ R-1~R-5 observe slice 완료**(R-6=IC-reweight enforce=봇ON 데이터 *제일 마지막*) | (커밋중) |
 
 ## 6. 자료조사·아이디어 (running log — 새 파일 금지, 여기 날짜로 누적)
 

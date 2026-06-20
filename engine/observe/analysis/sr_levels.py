@@ -390,6 +390,40 @@ def select_directional_sr(srmap: SRLevelMap, sr_tfs: Sequence[str], mark: float)
     return StyleSR(tfs=tfs, nearest_support=nearest_support, nearest_resistance=nearest_resistance)
 
 
+# ── R-5 (SR_OBSERVE_REDESIGN.md §4): cross-TF 동가격 zone 합류 → mtf_zone_mult ──────────────────
+# 멀티-TF S/R 합류(같은 가격대가 여러 TF서 동시에 S/R) = 강한 구조(established TA). target zone 의 strength
+# 승수(compute_zone_strength mtf_zone_mult, placeholder 1.0 치료). 수치=문헌 prior(0-A, IC-reweightable).
+_MTF_TOL_ATR = 0.5     # |z.center − target.center| ≤ 0.5×target_ATR = '동가격'(target TF 변동성 스케일)
+_MTF_MULT_PER_TF = 0.15  # 합류 TF 당 +15%
+_MTF_MULT_CAP = 1.6    # 최대 +60%(무한증폭 차단)
+
+
+def mtf_confluence_mult(srmap: SRLevelMap, center: float, role: str, target_tf: str) -> float:
+    """target zone(center, role, target_tf) 과 *다른 TF* 의 동-방향 리스트 동가격 zone 합류 수 → strength 승수(≥1).
+
+    멀티-TF 합류 = 강한 S/R(established). 매칭 = role-routed 리스트(supports/resistances, P0b center 라우팅
+    — straddle 도 center 기준 포함 = 그 가격의 실 구조레벨이라 합류로 보는 게 정확, Codex S3 확인). target_tf
+    의 ATR 로 '동가격' 허용폭 산출(변동성 스케일). srmap read-only(detection/좌표 불변, observe-safe).
+    무효 입력/단일 TF → 1.0(no-op)."""
+    if srmap is None or not getattr(srmap, "by_tf", None) or center <= 0:
+        return 1.0
+    by_tf = srmap.by_tf
+    tgt = by_tf.get(str(target_tf or ""))
+    atr = _f(getattr(tgt, "atr", 0.0)) if tgt is not None else 0.0
+    if atr <= 0:
+        return 1.0
+    tol = _MTF_TOL_ATR * atr
+    same = "support" if str(role) == "support" else "resistance"
+    n_conf = 0
+    for tf, tl in by_tf.items():
+        if tf == target_tf:
+            continue
+        zones = tl.supports if same == "support" else tl.resistances
+        if any(abs(_f(z.center) - center) <= tol for z in zones):
+            n_conf += 1
+    return min(_MTF_MULT_CAP, 1.0 + _MTF_MULT_PER_TF * n_conf)
+
+
 # 표시용 significant 레벨 reach(×ATR_TF) — nearest 가 종종 minor swing 이라(prominence 0~25%ile) 진짜
 # 강한 구조를 숨김(대표님 지적). reach 안에서 prominence 상위를 뽑되 1d 연중 극단(+98%)은 제외.
 # ATR-비례 = TF별 자연 간격(15m~1.5%·1h~2.7%·4h~8%·1d~30%, 직관 아닌 변동성 스케일). 잠정 — forward 검증 대상.
