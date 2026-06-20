@@ -35,6 +35,26 @@ ST_SUPPORT_BREAKDOWN_SHORT = "support_breakdown_short"
 ST_SWEEP_RECLAIM_LONG = "sweep_reclaim_long"
 ST_SWEEP_RECLAIM_SHORT = "sweep_reclaim_short"
 
+# ⑤-P4: scenario_type → 출구관리 archetype 분류 (record-only observe SSOT). 신규 수학 0 — ST_* 라벨 grouping.
+# 출구머신(trail/time-stop/BE) 라우팅 *관측*에 쓰는 archetype 좌표 — 실액션 무관. 미인식/빈값 → MR_BOUNCE 폴백.
+ARCH_BREAKOUT_RETEST = "breakout_retest"
+ARCH_MOMENTUM_BREAKDOWN = "momentum_breakdown"
+ARCH_SWEEP_RECLAIM = "sweep_reclaim"
+ARCH_MR_BOUNCE = "mr_bounce"
+_ARCH_BY_SCENARIO_TYPE = {
+    ST_BREAKOUT_RETEST_LONG: ARCH_BREAKOUT_RETEST,
+    ST_SUPPORT_BREAKDOWN_SHORT: ARCH_MOMENTUM_BREAKDOWN,
+    ST_SWEEP_RECLAIM_LONG: ARCH_SWEEP_RECLAIM,
+    ST_SWEEP_RECLAIM_SHORT: ARCH_SWEEP_RECLAIM,
+    ST_MEAN_REVERSION: ARCH_MR_BOUNCE,   # "" sentinel = zone부재/legacy 폴백
+}
+
+
+def archetype_for_scenario_type(scenario_type) -> str:
+    """scenario_type → 출구 archetype. None/빈값/미인식 → MR_BOUNCE 보수 폴백(빈값=합법 MR sentinel)."""
+    st = str(scenario_type or "").strip()
+    return _ARCH_BY_SCENARIO_TYPE.get(st, ARCH_MR_BOUNCE)
+
 
 @dataclass
 class ZoneScenario:
@@ -96,4 +116,9 @@ __all__ = [
     "ST_SUPPORT_BREAKDOWN_SHORT",
     "ST_SWEEP_RECLAIM_LONG",
     "ST_SWEEP_RECLAIM_SHORT",
+    "ARCH_BREAKOUT_RETEST",
+    "ARCH_MOMENTUM_BREAKDOWN",
+    "ARCH_SWEEP_RECLAIM",
+    "ARCH_MR_BOUNCE",
+    "archetype_for_scenario_type",
 ]

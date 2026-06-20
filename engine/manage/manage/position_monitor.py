@@ -54,6 +54,22 @@ def _journal_would_thesis_exit(event: dict) -> None:
         pass
 
 
+_WOULD_MANAGE_ROUTE_JOURNAL = (
+    Path(__file__).resolve().parents[3] / "reports" / "would_manage_route.jsonl"
+)
+
+
+def _journal_would_manage_route(event: dict) -> None:
+    """⑤-P4 observe — archetype 출구 라우팅(would_manage_route) 이벤트 append(fail-soft). cohort(archetype별
+    trail/time-stop/BE 가 outcome 변별하나)용 — S4/S5 enforce 전 토대. 실 출구액션 절대 안 함."""
+    try:
+        _WOULD_MANAGE_ROUTE_JOURNAL.parent.mkdir(parents=True, exist_ok=True)
+        with _WOULD_MANAGE_ROUTE_JOURNAL.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(event, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
 def _max_loss_r_cap():
     """Phase 6 MAX_LOSS_R 백스톱 cap(절대 R). default 2.5R; explicit env can override."""
     raw = os.getenv("CRYPTO_MAX_LOSS_R_CAP", "2.5").strip()
@@ -191,6 +207,7 @@ class PositionMonitor:
         # #3b: would_thesis_exit dedup — MSS flip 지속 시 매 tick 재기록(cohort 과대계산·hot-loop I/O)
         # 방지. 키=symbol|side|entry|mss → invalidation episode 당 1회만 기록(Codex S2/S3). cap clear.
         self._wte_seen: set[str] = set()
+        self._wmr_seen: set[str] = set()   # ⑤-P4 would_manage_route dedup(archetype·hold-bucket당 1회)
 
     @staticmethod
     def _sl_exit_reason(position) -> str:
@@ -543,6 +560,50 @@ class PositionMonitor:
                         position.max_favorable_r = _fav_r
                     else:
                         position.max_favorable_r = max(_prev_peak, _fav_r)
+
+                # ── ⑤-P4: archetype 출구 라우팅 관측(would_manage_route) — record-only ───────────
+                # scenario_type→archetype 분류 후 archetype별 trail/time-stop/BE 가 '무엇일지'를 현 generic
+                # (signal_engine) 실값과 나란히 기록. **실 출구액션 무변경(byte-identical)** — S4/S5 enforce 의
+                # archetype별 출구 cohort 토대. 자체 try/except fail-soft(이후 TIME_STOP/BE/chandelier 절대 미차단).
+                # 입력(_fav_r·time_stop_max_hold·_ats_native·max_favorable_r)은 위 TIME_STOP 블록서 이미 산출됨.
+                try:
+                    from engine.manage.manage.exit_route_prior import would_manage_route as _wmr_fn
+                    _wmr_native = _ats_native if _ats_native is not None else time_stop_max_hold
+                    _wmr_trend = (trend_by_symbol or {}).get(symbol)
+                    _wmr_aligned = None
+                    if _wmr_trend in ("bullish", "bearish"):
+                        _wmr_aligned = (_wmr_trend == "bullish") if is_long else (_wmr_trend == "bearish")
+                    _wmr_atr = atr_by_symbol.get(symbol) if atr_by_symbol is not None else None
+                    _wmr = _wmr_fn(
+                        position=position, atr=_wmr_atr, trend_aligned=_wmr_aligned,
+                        fav_r=_fav_r, max_fav_r=getattr(position, "max_favorable_r", None),
+                        hold_minutes=hold_minutes, native_max_hold=_wmr_native, freeze=_freeze)
+                    # dedup: archetype 불변 episode 의 30분 hold-bucket 당 1회(매 tick 재기록 방지, 버킷 넘어가면
+                    # 재기록 허용 = trajectory 관측). _wte_seen 과 독립 set(would_thesis_exit dedup byte-identical).
+                    _wmr_key = f"{symbol}|{side_str}|{position.entry_price}|{_wmr['archetype']}|{hold_minutes // 30}"
+                    if _wmr_key not in self._wmr_seen:
+                        if len(self._wmr_seen) > 2000:
+                            self._wmr_seen.clear()
+                        self._wmr_seen.add(_wmr_key)
+                        logger.info(
+                            "[would_manage_route] %s %s arch=%s trail %.2f->%.2f be %.2f->%.2f cap %s->%s",
+                            symbol, side_str, _wmr["archetype"],
+                            _wmr["gen_trail_mult"], _wmr["would_trail_mult"],
+                            (_wmr["gen_be_proof_r"] or 0.0), (_wmr["would_be_proof_r"] or 0.0),
+                            _wmr["gen_time_cap_min"], _wmr["would_time_cap_min"])
+                        _journal_would_manage_route({
+                            "ts": datetime.now(timezone.utc).isoformat(),
+                            "symbol": symbol, "side": side_str, "mark": float(mark),
+                            **_wmr,
+                            "fav_r": (round(float(_fav_r), 4) if _fav_r is not None else None),
+                            "hold_minutes": int(hold_minutes),
+                            "unrealized_pnl_pct": round(unrealized_pnl_pct, 4),
+                            "decision_id": _resp_keys.get("decision_id", ""),
+                            "entry_price": float(position.entry_price or 0.0),
+                            "dedup_key": _wmr_key,
+                        })
+                except Exception as _wmr_exc:  # noqa: BLE001 — observe, 청산/관리 무영향
+                    logger.debug("would_manage_route observe skip %s: %s", symbol, _wmr_exc)
 
                 # TP 하향(조기익절): EXHAUSTION(추세 죽음+이익확보)에서만 TP 를 mark 쪽으로 당겨 확보.
                 # RUNNER 중엔 금지(승자컷 방지). default observe(기록만). _freeze 면 skip(부정확 좌표).
