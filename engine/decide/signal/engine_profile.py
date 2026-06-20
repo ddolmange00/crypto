@@ -568,6 +568,18 @@ def _build_decision_context(
     # 파생 (candles 순수 계산, fail-soft)
     mark = 0.0          # 함수 스코프 — per-TF 사다리 + 아래 zone 블록 공유(B4)
     _srmap = None       # B4: sr_levels 단일 SSOT(전 TF 1회 산출) — 구식 _nearest_sr·build_zone_map 대체
+    # R-2 (2026-06-20, SR_OBSERVE_REDESIGN.md §4) — approach_character 1회 조기산출(zone try 와 *독립*).
+    # zf ZoneStrength approach_mod + 아래 appr_* emit 양쪽이 동일 결과 재사용 = 이중계산 회피(순수 함수).
+    # zone try throw 와 무관하게 appr_* 가 종전처럼 산출되도록 *밖*에 둠(결합 회귀 차단). flag OFF → None.
+    _appr_char = None
+    if side and os.getenv("CRYPTO_APPROACH_CHAR_OBSERVE_ENABLED", "1").strip().lower() not in (
+        "0", "false", "no", "off", ""
+    ):
+        try:
+            from engine.observe.analysis.approach_character import classify_approach_character as _cac
+            _appr_char = _cac(snapshot, side)
+        except Exception:  # noqa: BLE001 — observe, 산출 실패는 진입 무관
+            _appr_char = None
     try:
         from engine.observe.analysis.technical import trend_direction_from_candles, wilder_atr
         c1h = _g("candles_1h") or ()
@@ -664,11 +676,15 @@ def _build_decision_context(
                             # R-1 (2026-06-20, SR_OBSERVE_REDESIGN.md §4) — ZoneStrength 결합 배선
                             # (슬라이스 B 가 만든 compute_zone_strength 가 소비자 0=미배선이던 G1 해소).
                             # 동일 ZoneFeatures *재사용*(재계산 0) → 승법 결합 strength/grade-input 기록.
-                            # zstr_ prefix(zone scenario 의 zs_enter1 등과 구분). approach_mod/mtf=R-2/R-5,
-                            # 현재 기본값(0.0/1.0). observe-only(사이징/게이팅 미연결, byte-identical).
+                            # zstr_ prefix(zone scenario 의 zs_enter1 등과 구분). mtf=R-5(현재 1.0).
+                            # R-2: approach_mod = 조기산출 _appr_char → approach_strength_mod(다가가는 zone 에만
+                            # study hold-ratio 적용). observe-only(사이징/게이팅 미연결, byte-identical).
                             _side = "sup" if _pfx == "zf_sup_" else "res"
-                            for _zk, _zv in _czs(_feat).as_observe_dict().items():
+                            from engine.observe.analysis.approach_character import approach_strength_mod as _asm
+                            _amod = _asm(_appr_char, "support" if _side == "sup" else "resistance")
+                            for _zk, _zv in _czs(_feat, approach_mod=_amod).as_observe_dict().items():
                                 ctx[f"zstr_{_side}_{_zk[3:]}"] = _zv   # zstr_sup_strength ...
+                            ctx[f"zstr_{_side}_approach_mod"] = round(_amod, 4)   # 적용 mod 기록(진단)
                 except Exception:  # noqa: BLE001 — observe, 산출 실패는 진입 무관
                     pass
         if len(c15) >= 15 and mark > 0:
@@ -966,8 +982,7 @@ def _build_decision_context(
         "0", "false", "no", "off", ""
     ):
         try:
-            from engine.observe.analysis.approach_character import classify_approach_character
-            _ac = classify_approach_character(snapshot, side)
+            _ac = _appr_char   # R-2: 위(zone 블록) 조기산출 재사용 — 이중계산 회피(동일 snapshot+side 순수결과)
             if _ac is not None:
                 ctx["appr_character"] = _ac["character"]
                 ctx["appr_predicts"] = _ac["predicts"]

@@ -359,7 +359,8 @@ def compute_zone_strength(
 ) -> ZoneStrength:
     """ZoneFeatures → ZoneStrength (§4.1 승법 결합, observe-only). 순수 함수.
 
-    approach_mod = §4.4 hold/break(주입; +0.15 orderly / −0.20 panic / 0). [−0.5,0.5] 클램프.
+    approach_mod = §4.4 hold/break(R-2 주입 approach_strength_mod; study hold-ratio +0.233 orderly /
+        −0.483 panic / 0 neutral, approaching 일치 zone 에만). [−0.5,0.5] 클램프.
     mtf_zone_mult = §4.2 cross-TF magnet(주입; slice B 미산출 → 1.0). 비유한/≤0 → 1.0.
     weights = base prior(None=_BASE_PRIOR_WEIGHTS). S3 IC 단계가 ic_weight(shrunk_ic) 로 교체.
     """

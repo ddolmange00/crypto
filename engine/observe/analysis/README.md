@@ -48,7 +48,8 @@ component 분해)·slice-E IC(per-engine 측정 IC)**.
 | 슬라이스 C: `market_state_score.py` 6직교그룹 Score(observe, 라이브 .score 불변) | 06-20 | 5397 PASS, Claude+Codex(S2×3 적발→보완) | a072804 |
 | 슬라이스 D: `engine_profile.compute_conviction` strength합→\|Score\|·√BR_eff(learning_loop, D4 AUC0.49 치료) | 06-20 | 5400 PASS, 박사+Codex(S2×2 IC₀제거·safe-strength) | (커밋중) |
 | 슬라이스 B: `zone_score` ZoneStrength 가중합(§4.1) | 06-19 | 108 PASS, Claude+**Codex 독립검수**(S2 적발→보완) | 808138c |
-| **③ R-1**: ZoneStrength observe 배선(슬라이스 B 미배선 G1 해소) — engine_profile zf_ 블록서 동일 features 재사용→`zstr_sup_*`/`zstr_res_*` emit | 06-20 | 전체 PASS, 라이브검증(ETH zstr_=12 sane), Codex high S0/S1/S2=0(S3 doc) | (커밋중) |
+| **③ R-1**: ZoneStrength observe 배선(슬라이스 B 미배선 G1 해소) — engine_profile zf_ 블록서 동일 features 재사용→`zstr_sup_*`/`zstr_res_*` emit | 06-20 | 전체 PASS, 라이브검증(ETH zstr_=12 sane), Codex high S0/S1/S2=0(S3 doc) | 93eef32 |
+| **③ R-2**: approach_mod 주입 — `approach_strength_mod`(study hold-ratio) → 다가가는 zone strength 가감. approach_character 1회 조기산출 재사용(이중계산 회피) | 06-20 | 전체 PASS+1, 라이브검증, Codex high S0/S1/S2=0(byte-identical·single-compute·correct-zone, S3 doc) | (커밋중) |
 
 ## 6. 자료조사·아이디어 (running log — 새 파일 금지, 여기 날짜로 누적)
 ### 2026-06-20 (③ 지지저항 A→A' 착수 — 설계 SSOT [[SR_OBSERVE_REDESIGN]])
@@ -63,6 +64,12 @@ component 분해)·slice-E IC(per-engine 측정 IC)**.
   (q_base 0.863·family_confluence 0.348), BTC squeeze 순간=0(정당, select_style_sr 무공간 reject). grade_zones는
   population 분위라 단일 zone 불가→offline R-3. Codex high S0/S1/S2=0(reuse-not-recompute·collision-free·
   observe byte-identical 확인). 발견: zf_/zstr_ 빈 결과는 버그 아닌 squeeze 상태(라이브 가격이 squeeze 경계 진동).
+- **R-2 구현**: `approach_strength_mod(appr, zone_role)` = approach study(orderly→hold 0.74 / panic→break, uncond
+  0.60) hold-ratio → (1+approach_mod) 승수 delta(+0.233/−0.483/0), **다가가는 zone(appr.approaching 일치)에만**
+  적용. compute_zone_strength(approach_mod=) 주입. ⚠️approach_character가 zf 블록(646)보다 뒤(985) 산출이라,
+  **1회 조기산출**(_appr_char, zone try *밖*=결합 회귀 차단) 후 zf approach_mod + appr_* emit 양쪽 재사용(이중계산
+  회피, 함수스코프 init=NameError 방지). 라이브검증=appr_char 동일 emit·mod 적용(현 neutral=0). Codex high
+  S0/S1/S2=0(appr_* byte-identical·single-compute·correct-zone·observe-only·approach_mod ±0.5 clamp 확인).
 ### 2026-06-19
 - **4-패널 이론 종합**(퀀트/시장구조/차트MTF/내부) → 결합 = normalize→6직교그룹→denoise/등가중→√BR_eff·shrunk_IC.
   문헌: Grinold-Kahn IR=IC√BR · Buckle 2004 BR_eff · DeMiguel 1/N>최적화 OOS · Cont OFI · Stoikov microprice ·

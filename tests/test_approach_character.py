@@ -142,3 +142,21 @@ def test_wiring_enabled_records_keys(monkeypatch):
     assert ctx["appr_character"] == "orderly"
     assert ctx["appr_predicts"] == "hold"
     assert ctx["appr_thesis_aligned"] is True
+
+
+# ── R-2: approach_strength_mod (ZoneStrength approach_mod 입력) ──
+def test_approach_strength_mod():
+    from engine.observe.analysis.approach_character import (
+        approach_strength_mod, _APPROACH_MOD_ORDERLY, _APPROACH_MOD_PANIC,
+    )
+    # study 비율: orderly 0.74/0.60-1>0, panic 0.31/0.60-1<0
+    assert _APPROACH_MOD_ORDERLY > 0 and _APPROACH_MOD_PANIC < 0
+    # approaching 일치 zone 에만 적용
+    assert approach_strength_mod({"approaching": "support", "character": "orderly"}, "support") == _APPROACH_MOD_ORDERLY
+    assert approach_strength_mod({"approaching": "support", "character": "orderly"}, "resistance") == 0.0
+    assert approach_strength_mod({"approaching": "resistance", "character": "panic"}, "resistance") == _APPROACH_MOD_PANIC
+    assert approach_strength_mod({"approaching": "resistance", "character": "panic"}, "support") == 0.0
+    # neutral / None / 빈 → 0
+    assert approach_strength_mod({"approaching": "support", "character": "neutral"}, "support") == 0.0
+    assert approach_strength_mod(None, "support") == 0.0
+    assert approach_strength_mod({}, "support") == 0.0

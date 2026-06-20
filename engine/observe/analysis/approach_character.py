@@ -140,4 +140,32 @@ def classify_approach_character(
     }
 
 
-__all__ = ["classify_approach_character"]
+# ── approach → zone-strength mod (R-2, 2026-06-20, SR_OBSERVE_REDESIGN.md §4) ──────────────
+# compute_zone_strength 의 (1+approach_mod) 승수 입력. study 실증 hold-rate / unconditional 비율 − 1
+# (= 상대 강도 조정). support_bounce_study(5y): unconditional 지지 유지 0.60(project_support_bounce_study),
+# orderly→hold 0.74, panic→break(=hold 0.31). resistance 는 대칭 미러(원본 study) — forward 보정 대상(0-A).
+_APPROACH_UNCOND_HOLD = 0.60   # 무조건 zone 유지율(5y study, 추세무관)
+_APPROACH_MOD_ORDERLY = round(0.74 / _APPROACH_UNCOND_HOLD - 1.0, 3)   # +0.233 (질서 접근 → zone 강화)
+_APPROACH_MOD_PANIC = round(0.31 / _APPROACH_UNCOND_HOLD - 1.0, 3)     # -0.483 (패닉 접근 → zone 약화)
+
+
+def approach_strength_mod(appr: Optional[dict], zone_role: str) -> float:
+    """approach_character dict → 그 zone 의 strength mod(approaching 일치 zone 에만 비-0).
+
+    zone_role: 'support'|'resistance' (이 mod 를 적용할 zone). 가격이 *다가가는* zone(appr['approaching'])
+    과 일치할 때만 적용 — 다가가지 않는 zone 의 strength 는 approach 와 무관(0.0). character orderly→강화 /
+    panic→약화 / neutral→0. 수치=study 실증 hold-ratio(0-A, observe — forward 보정 대상).
+    """
+    if not appr:
+        return 0.0
+    if str(appr.get("approaching", "")) != str(zone_role or ""):
+        return 0.0
+    ch = str(appr.get("character", ""))
+    if ch == "orderly":
+        return _APPROACH_MOD_ORDERLY
+    if ch == "panic":
+        return _APPROACH_MOD_PANIC
+    return 0.0
+
+
+__all__ = ["classify_approach_character", "approach_strength_mod"]
