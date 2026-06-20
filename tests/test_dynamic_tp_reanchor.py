@@ -134,3 +134,62 @@ def test_never_moves_inward(monkeypatch):
     p = _pos()
     r = apply_dynamic_tp2_reanchor(p, 112.0, 1.0, trend="bullish", mode="binance_virtual")
     assert p.take_profit_2 > 112.0  # 현재가보다 바깥(LONG)
+
+
+# ── ⑤-S3 (TP enforce): 시나리오 구조 익절선(structural_exit_target) 통합 ──
+def test_s3_structural_extends_beyond_atr_long(monkeypatch):
+    _on(monkeypatch)
+    p = _pos()                          # ATR candidate = 112+1.5 = 113.5
+    p.structural_exit_target = 120.0    # 구조목표가 더 멀다(이익방향) → 그쪽으로 확장
+    r = apply_dynamic_tp2_reanchor(p, 112.0, 1.0, trend="bullish", mode="binance_virtual")
+    assert r.applied is True
+    assert r.new_tp2 == pytest.approx(120.0)     # 구조목표까지(너머 X)
+    assert p.take_profit_2 == pytest.approx(120.0)
+    assert "src=structural" in r.reason
+
+
+def test_s3_structural_inward_falls_back_to_atr_long(monkeypatch):
+    _on(monkeypatch)
+    p = _pos()
+    p.structural_exit_target = 110.0    # ATR candidate(113.5)보다 안쪽 → 무시, ATR 사용
+    r = apply_dynamic_tp2_reanchor(p, 112.0, 1.0, trend="bullish", mode="binance_virtual")
+    assert r.applied is True
+    assert r.new_tp2 == pytest.approx(113.5)
+    assert "src=atr" in r.reason
+
+
+def test_s3_structural_none_is_backward_compatible(monkeypatch):
+    # 하위호환: structural None(legacy/비시나리오) → 기존 ATR 거동
+    _on(monkeypatch)
+    p = _pos()                          # structural_exit_target 기본 None
+    r = apply_dynamic_tp2_reanchor(p, 112.0, 1.0, trend="bullish", mode="binance_virtual")
+    assert r.applied is True and r.new_tp2 == pytest.approx(113.5) and "src=atr" in r.reason
+
+
+def test_s3_structural_extends_short(monkeypatch):
+    _on(monkeypatch)
+    p = _pos(side=PositionSide.SHORT, entry=100.0, isl=105.0, sl=100.0, tp2=92.0)
+    p.structural_exit_target = 80.0     # ATR candidate(86.5)보다 더 아래(멀다)
+    r = apply_dynamic_tp2_reanchor(p, 88.0, 1.0, trend="bearish", mode="binance_virtual")
+    assert r.applied is True
+    assert r.new_tp2 == pytest.approx(80.0) and "src=structural" in r.reason
+
+
+def test_s3_structural_nonfinite_falls_back_to_atr(monkeypatch):
+    # corrupt 구조목표(inf/nan/0/음수) → 무시·ATR fallback(TP2=inf 방어, Codex S2)
+    _on(monkeypatch)
+    for bad in (float("inf"), float("nan"), 0.0, -5.0):
+        p = _pos()
+        p.structural_exit_target = bad
+        r = apply_dynamic_tp2_reanchor(p, 112.0, 1.0, trend="bullish", mode="binance_virtual")
+        assert r.applied is True
+        assert r.new_tp2 == pytest.approx(113.5) and "src=atr" in r.reason
+
+
+def test_s3_structural_never_pulls_tp_inward(monkeypatch):
+    # 구조목표가 현재가 안쪽(LONG)이면 ratchet-only 불변식이 막아야(ATR fallback 도 바깥)
+    _on(monkeypatch)
+    p = _pos()
+    p.structural_exit_target = 90.0     # mark 112 안쪽 → _set>candidate False → ATR(113.5) 유지
+    r = apply_dynamic_tp2_reanchor(p, 112.0, 1.0, trend="bullish", mode="binance_virtual")
+    assert r.applied is True and p.take_profit_2 == pytest.approx(113.5)  # 안쪽 구조목표 무시

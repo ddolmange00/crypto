@@ -38,7 +38,8 @@ A' = 출구 primitive를 `Position.scenario_type/structural_*`로 *라우팅*(�
 | (착수) 심층조사 → A' 설계 SSOT(⑤ ~85-90% 빌드, 갭=시나리오 dead-on-arrival) | 06-20 | 박사 진단(file:line, grep 부재확인) | (이번) |
 | **⑤-S0a** scenario_type carry(ZoneScenario→Position record-only 배선, 소비자 0=observe-safe) | 06-20 | pytest 전체 PASS·py_compile·safety_invariant PASS·**Codex xhigh 안전감사 5불변식 OK·S0/S1=0** | f5cc16d |
 | **⑤-S1** scenario_type별 구조 무효화 predicate(`invalidated_by_scenario`, #3b 첫 소비자, observe-journal, 실청산 0) | 06-20 | pytest 전체 EXIT=0·신규 6테스트·**Codex xhigh S0=0**(보완 3건 S2/S3 반영) | 87bcd60 |
-| **⑤-S2** LLM 시나리오 주입(PositionSnapshot 에 scenario_type/structural_* — LLM 동적관리 입력, 신규 액션 0) | 06-20 | pytest 전체 EXIT=0·신규 2테스트·**Codex xhigh S0/S1=0**(보완 1건 빈문자열 YAML 반영) | (이번) |
+| **⑤-S2** LLM 시나리오 주입(PositionSnapshot 에 scenario_type/structural_* — LLM 동적관리 입력, 신규 액션 0) | 06-20 | pytest 전체 EXIT=0·신규 2테스트·**Codex xhigh S0/S1=0**(보완 1건 빈문자열 YAML 반영) | 06d5323 |
+| **⑤-S3** TP enforce(첫 enforce) — structural_exit_target 을 기존 TP2 reanchor 에 통합(ATR offset 보다 멀면 구조목표까지 확장, ratchet-only·SL 무관) | 06-20 | pytest 전체 EXIT=0·신규 6테스트·**Codex xhigh S0/S1=0**(보완 2건 inf 가드·문구) | (이번) |
 
 ## 6. 자료조사·아이디어 (running log — 새 파일 금지, 여기 날짜로 누적)
 ### 2026-06-20 (⑤ 착수 — 설계 SSOT [[POSITION_MANAGE_REDESIGN]])
@@ -91,3 +92,9 @@ A' = 출구 primitive를 `Position.scenario_type/structural_*`로 *라우팅*(�
 - **검증**: pytest 전체 EXIT=0·신규 2테스트(기본값 하위호환 + POSITION 블록 렌더)·py_compile·safety_invariant PASS. **Codex xhigh S0/S1=0**(신규 액션·게이트 우회 0·하위호환·populate 정확·시크릿 없음). **보완 1건**: 빈 `scenario_type=""`이 YAML null 로 렌더되던 것 → `_scalar` 빈문자열 `""` 보존(공유 직렬화 SSOT, 전체 회귀 무파급) + roundtrip 테스트.
 - **W2 봉합**: 시나리오가 진입→관리(observe #3b + LLM 입력) 두 경로로 흐름. dead-on-arrival 해소.
 - **다음**: ⑤-S3~S5 enforce(TP/무효화/SL 실청산) = codex_required 최고위험 = **대표님+Codex 게이트**(Codex 일몰 ~6/23 전 front-load 권장). 병행 Stage 1 = W1(WS-scalp fire 재배선)·W3(entry_params).
+
+### 2026-06-20 (⑤-S3 구현 — TP enforce, 첫 enforce 슬라이스, 대표님 승인)
+- **구현 완료**: 기존 `apply_dynamic_tp2_reanchor`(IMP-301)에 `structural_exit_target`(ZoneScenario.tp, S0a carry) 통합 — ATR offset candidate 보다 구조목표가 더 바깥(이익방향)이면 그 구조목표까지 TP2 확장(_src="structural"). **새 TP 경로 안 만듦(이중구현 회피)** — 기존 reanchor 게이트(trend·BE·r≥min·chandelier required·tp2_challenged·engine_denied·mode) + ratchet-only 불변식 전부 그대로. **SL 무관**(TP2 만 mutate). 구조목표 너머 안 감(natural cap), give-back 보호=Chandelier(required gate).
+- **검증**: pytest 전체 EXIT=0·신규 6테스트(long/short 확장·inward fallback·하위호환·inf·nan 가드·inward 차단)·py_compile·safety_invariant PASS. **Codex xhigh S0/S1=0**(ratchet-only 보존·SL 무관·lookahead 없음[structural=진입 carry]·게이트 무손상·누수 0). **보완 2건**: ①structural_exit_target `math.isfinite() and >0` 가드(corrupt inf→TP2=inf 방어) ②"byte-identical"→"ATR 가격 거동 동일(reason src= 태그만)" 문구 정정.
+- **효과**: 시나리오가 강추세 winner 의 TP2 를 blind ATR offset 이 아니라 **구조 목표(다음 반대 zone)까지** 끌어 — 시나리오가 실제 익절을 구동하기 시작(observe→enforce 첫 전환). default ON(`CRYPTO_DYNAMIC_TP2_REANCHOR_ENABLED`). 롤백 `=0`.
+- **다음**: ⑤-S4(무효화 청산 enforce — S1 무효화를 실청산으로, liquidation_logic 최고위험) → ⑤-S5(구조 SL enforce — stop_loss_logic 최고위험, set_stop_loss no-retreat 경유). 둘 다 대표님+Codex 게이트.

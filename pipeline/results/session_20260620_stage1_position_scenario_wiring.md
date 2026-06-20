@@ -74,3 +74,15 @@ PHASE_STATUS spine ⑤ = 🔴 DOC-ONLY → 🟡 S0a 착수. W2(dead-on-arrival) 
 **Changed**: schemas.py·orchestrator.py·context_builder.py(코드) + tests/test_imp200_schemas.py·test_context_builder_scalar.py(테스트) + flow/manage/monitor.md·PHASE_STATUS.md(docs).
 
 **Phase**: ⑤ spine = S0a+S1+S2. **W2(dead-on-arrival) = 🟢 봉합**(시나리오가 진입→관리[observe #3b + LLM 입력] 흐름). 남음 = S3~S5 enforce(실청산, 대표님+Codex 게이트).
+
+---
+
+## ⑤-S3 — TP enforce (첫 enforce, 대표님 승인)
+
+**구현**: 기존 `apply_dynamic_tp2_reanchor`(IMP-301, dynamic_tp_reanchor.py)에 `structural_exit_target`(ZoneScenario.tp, S0a carry) 통합 — ATR offset candidate 보다 구조목표가 더 바깥이면 그 구조목표까지 TP2 확장. **이중구현 회피**(새 TP 경로 0, 기존 reanchor 게이트·ratchet-only 불변식 전부 재사용). SL 무관(TP2 만 mutate), 구조목표 너머 안 감, give-back=Chandelier(required gate).
+
+**검증**: pytest 전체 EXIT=0·신규 6테스트·py_compile·safety_invariant PASS. **Codex xhigh S0/S1=0**(ratchet-only·SL 무관·lookahead 없음·게이트 무손상·누수 0 — 첫 enforce 안전 확인). **보완 2건**: structural `math.isfinite()&>0` 가드(inf→TP2 방어), 문구 정정.
+
+**Changed**: engine/manage/manage/dynamic_tp_reanchor.py(코드) + tests/test_dynamic_tp_reanchor.py + flow/manage/monitor.md·PHASE_STATUS.md(docs).
+
+**Phase**: ⑤ spine = S0a+S1+S2+**S3(TP enforce)**. observe→enforce 첫 전환. 남음 = S4(무효화 청산, liquidation_logic)·S5(구조 SL, stop_loss_logic) = 대표님+Codex 게이트(최고위험).

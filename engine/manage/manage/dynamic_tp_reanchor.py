@@ -12,6 +12,10 @@
 게이팅(전부 충족): binance_virtual + flag ON + tp1_hit + partial_tp1_done + BE-secured +
 execution_r≥MIN_R + trend-intact(LONG bullish/SHORT bearish) + 정적 TP2 가 실제 도전받을 때.
 
+⑤-S3 (TP enforce, 2026-06-20): structural_exit_target(ZoneScenario.tp, S0a carry)이 ATR candidate 보다
+바깥이면 그 구조 목표까지 TP2 확장(blind ATR offset 대신 시나리오 구조 목표 우선). 기존 게이트·ratchet-only
+불변식 전부 적용, SL 무관, 구조목표 너머 안 감, None/legacy/inf·nan → ATR 가격 거동(reason src= 태그만 추가).
+
 기본 시스템(default ON — 명시적 OFF 는 rollback/진단용):
   CRYPTO_DYNAMIC_TP2_REANCHOR_ENABLED (0)
   CRYPTO_DYNAMIC_TP2_REANCHOR_MIN_R (2.0)        — 활성 최소 execution_r
@@ -23,6 +27,7 @@ execution_r≥MIN_R + trend-intact(LONG bullish/SHORT bearish) + 정적 TP2 가 
 """
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -154,20 +159,36 @@ def apply_dynamic_tp2_reanchor(
     offset = max(atr * atr_mult(), risk * min_gap_r())
     offset = min(offset, risk * max_gap_r())
 
+    # ⑤-S3 (TP enforce): 시나리오 구조 익절선(structural_exit_target = ZoneScenario.tp, S0a carry)이 ATR offset
+    # candidate 보다 더 바깥(이익방향)이면 그 구조 목표까지 확장 — blind ATR offset 보다 시나리오 구조 목표가
+    # 의미있다. 구조 목표 *너머* 로는 안 감(natural cap). None/legacy/비수치/inf·nan/비양수 → ATR 가격 거동
+    # (reason 에 src= 태그만 추가, TP2 가격 거동 동일).
+    _set = getattr(position, "structural_exit_target", None)
+    try:
+        _set = float(_set) if _set is not None else None
+    except (TypeError, ValueError):
+        _set = None
+    if _set is not None and (not math.isfinite(_set) or _set <= 0):
+        _set = None    # inf/nan/비양수 구조목표 무시(corrupt persist/주입 → TP2=inf 방어, Codex S2)
+    _src = "atr"
     if is_long:
         candidate = mark + offset
+        if _set is not None and _set > candidate:
+            candidate, _src = _set, "structural"
         # ratchet-only invariant: 바깥으로만 + 현재가/진입가/SL 바깥
         if not (candidate > mark and candidate > float(old_tp2)):
             return ReanchorResult(False, old_tp2, None, "no_outward_gain")
         position.take_profit_2 = candidate
     else:
         candidate = mark - offset
+        if _set is not None and 0 < _set < candidate:
+            candidate, _src = _set, "structural"
         if not (0 < candidate < mark and candidate < float(old_tp2)):
             return ReanchorResult(False, old_tp2, None, "no_outward_gain")
         position.take_profit_2 = candidate
 
     return ReanchorResult(True, float(old_tp2), float(candidate),
-                          f"r={r:.2f} offset={offset:.6f} atr={atr:.6f}")
+                          f"r={r:.2f} offset={offset:.6f} atr={atr:.6f} src={_src}")
 
 
 __all__ = ["apply_dynamic_tp2_reanchor", "ReanchorResult", "is_enabled"]
