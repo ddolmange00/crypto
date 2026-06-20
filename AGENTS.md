@@ -28,14 +28,18 @@ Before planning or changing code in a new session:
 > Highest-Priority Rules / Endpoint Allowlist / Non-Negotiable Safety Architecture)만 불변이고, 그 외 작업을
 > 지연시키는 관찰우선·cohort·default-OFF·완료차단 게이트는 쓰지 않는다.
 
-**2단계로 진행한다 — 뼈대 먼저, 살은 나중.**
+**2단계 — 이론적 완성이 먼저, 실데이터는 그 후.** ⚠️ **뼈대만 잡는다고 데이터가 좋아지지 않는다**
+(대표님 2026-06-21): 뼈대 봉합 ≠ 시스템 완성. 뼈대 후에도 살을 붙여 이론적으로 끝까지 완성한 *다음*에야 데이터.
 
-- **Stage 1 — 뼈대(skeleton).** 5컴포넌트(①시장분석 ②차트패턴/방향 ③지지저항 ④진입발주 ⑤포지션관리)를
-  주문 단일경로 `Observe → Scenario → Thesis → RiskGate → Execution → Manage → Learn` 로 **이론적으로 완벽하게
-  설계 + 구현**하고, 흩어진/끊긴 배선을 다이어그램 설계대로 모아 잇는다. **관찰모드 단계 없음** — 설계한
-  것을 실경로에 바로 **갈아끼운다**(구식 삭제·교체, env 토글 아님).
-- **Stage 2 — 살붙이기 + 사후 튜닝.** 뼈대 완성 후 봇 ON, 데이터를 쌓으며 세부 수치(임계값)를 조정한다.
-  차단된 신호를 분석해 "왜 차단됐나 → 임계 ±?" 를 **사후적으로** 결정한다.
+- **Stage 1 — 이론적 완성(뼈대 + 살붙이기).** ① 5컴포넌트(①시장분석 ②차트패턴/방향 ③지지저항 ④진입발주
+  ⑤포지션관리)를 주문 단일경로 `Observe→Scenario→Thesis→RiskGate→Execution→Manage→Learn` 로 설계+구현하고
+  끊긴 배선을 잇는다(뼈대). ② 그 위에 **살을 붙여 구체화** — 단계마다 구현된 엔진을 **점검·보완·보수하고 필요
+  기능을 추가**해 "이론"적으로 완성된 자동매매 시스템으로 끌어올린다. **관찰모드 단계 없음**(설계한 것을 실경로에
+  갈아끼움). 데이터 없이 이론·연구·설계로 완성한다(성능 데이터로 미완성 설계 방향 틀지 않음).
+- **Stage 2 — 실데이터 세부 튜닝(이론 완성 *후에만*).** 이론적 완성 후 봇 데이터를 관측하며 세부 수치값(임계)만
+  사후 조정한다. 차단신호 분석으로 "임계 ±?" 결정.
+- **봇 가동 정책(대표님 2026-06-21):** 봇은 **"잘 됐는지·연결되는지 간단 체크" 용 단발 가동만 허용 → 체크 후
+  즉시 종료.** 장기 데이터 수집 ON 은 이론적 완성 후(Stage 2). 실거래 차단·testnet/paper 전용 불변.
 
 **각 슬라이스 절차:** `자료조사 → 구현계획 → 구현(갈아엎기) → 검수 → 보완 → 검수`.
 1. **자료조사** — 가능한 모든 방법을 *최대한* 동원해 풍부·방대하게. **설치된 검색 CLI 스택을 적극 사용한다**:
@@ -806,6 +810,12 @@ report.
 - For saved session results, keep the required numbered fields below, but add a
   compact **Priority Snapshot** near the top when the result is long or
   multi-topic.
+- **Slice-tree briefing (대표님 선호 2026-06-21, STOCKBOT 양식 정합):** 다단계/슬라이스 작업은
+  코드블록 트리로 브리핑한다 — 헤더 1줄(`<컴포넌트/PR> — <요약> · <검증 한줄> · N커밋`) + 트리
+  `├─ <Slice> <설명> ──── ✅ <commit> (<test 증분/검증>)` (다음=`⬜ 다음`, 미착수=`⬜`, revert/blocked=`⛔ <사유>`)
+  + 하위노트 `│   └ <핵심 불변식·observe-safe·보완 N>`. skeleton-first 슬라이스 절차와 1:1(각 slice=트리 한 줄).
+  검증 자리에는 *실제로 돌린 것만*(이 env 는 ruff 미설치 → pytest EXIT=0·safety_invariant·Codex S0/S1=0 로 대체,
+  없는 검증 위조 금지).
 
 ## Reporting Format
 
