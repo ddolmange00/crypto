@@ -53,12 +53,25 @@ strength = Q_base · (1 + s_conf) · mtf_zone_mult · (1 + approach_mod)        
 |---|---|---|
 | **R-1** | **ZoneStrength observe 배선** — engine_profile에서 기존 `compute_zone_features`와 동일 ZoneFeatures 재사용해 `compute_zone_strength`(per-decision 연속 강도) 호출, `zstr_sup_*`/`zstr_res_*` emit. ⚠️`grade_zones`는 population 분위라 단일 zone 불가 → offline validator(R-3). 0 소비자, byte-identical. | observe-safe |
 | **R-2** | **approach_mod 주입** — `classify_approach_character`(orderly/panic, 5Y study 74%/69%) → `compute_zone_strength(approach_mod=...)`. observe. | observe-safe |
-| **R-3** | **ZoneStrength forward-AUC validator** — `analyze_sr_quality.py` 확장: strength decile → forward hold/bounce 단조성+AUC(offline 공개klines, lookahead-block). | observe-safe(script) |
+| **R-3** | **ZoneStrength forward-AUC validator**(`analyze_zone_strength_forward.py`, offline 공개klines, lookahead-block) → ⚠️**결과: AUC≈0.49(변별無)** Codex 확정 신뢰. | observe-safe(script) |
 | **R-4** | **신규 직교 family: liq-cluster/max-pain 가격레벨**을 `_raw_aux_levels` family에 ingest(√N_eff↑). 레벨 ingestion만(레벨 공식 신설 금지). | observe-safe(좌표 변동 시 codex_optional) |
 | **R-5** | **mtf_zone_mult** — cross-TF 동가격 matcher(현 placeholder 1.0). | observe-safe |
 | **R-6** | **(데이터 게이트, FUTURE) IC-reweight + enforce** — joined≥30 후 `_BASE_PRIOR_WEIGHTS`→shrunk-IC, strength→사이징 연결 시 order-path. | **behavioral/codex_required**(gate_policy+§6, AUC>0.55 게이트) |
 
 R-1~R-5 = observe-safe(②와 동일 카덴스). R-6 = 유일 behavioral·데이터 게이트(봇 ON 선행).
+
+## 4.5 ⚠️ R-3 핵심 발견 (2026-06-20) — ZoneStrength 현 가중치 forward 변별 無 (AUC≈0.49)
+
+offline 검증(BTC/ETH/SOL × 1h/4h, n=4154 generic nearest-touch, lookahead-block): **AUC_base≈0.49**(동전던지기),
+strength std 0.053(p10-p90 0.968-1.103, ~1.0에 뭉침). Codex high 확정=validator artifact 아님(lookahead 차단·
+offline=live strength 동형·polarity 정확). = conviction AUC0.49([[project_conviction_uninformative]])와 **동류 발견**.
+
+**원인**: 대부분 zone = 1 family(swing) → s_conf 낮음 → strength 변동 협소 → 변별 불가. **함의**:
+- ✅ **observe-first 도리가 옳았다** — ZoneStrength 사이징 연결 금지(AUC<0.55) 유지가 정당.
+- 🎯 **R-4(직교 family 추가)는 선택 아닌 *필수*** — I-1 liq-magnet·I-2 orderbook-wall 가 family 다양성(√N_eff)
+  변동을 실제로 만들어야 변별 생김. R-6(IC-reweight)도 필수(prior 가중치가 forward-무정보).
+- ⚠️ **caveat**: generic touch 모집단(라이브는 setup-entry=engine-selected 좁은 모집단) → 라이브 AUC 는
+  다를 수 있음(보수적 하한). 봇 ON 후 setup-entry cohort 로 재검정(R-6 데이터 게이트).
 
 ## 5. 안전 게이트
 - S0(real-money/lookahead): S/R 전부 read-only 공개 GET. R-3/R-6 validator lookahead 규율 검증.

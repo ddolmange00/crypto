@@ -49,7 +49,8 @@ component 분해)·slice-E IC(per-engine 측정 IC)**.
 | 슬라이스 D: `engine_profile.compute_conviction` strength합→\|Score\|·√BR_eff(learning_loop, D4 AUC0.49 치료) | 06-20 | 5400 PASS, 박사+Codex(S2×2 IC₀제거·safe-strength) | (커밋중) |
 | 슬라이스 B: `zone_score` ZoneStrength 가중합(§4.1) | 06-19 | 108 PASS, Claude+**Codex 독립검수**(S2 적발→보완) | 808138c |
 | **③ R-1**: ZoneStrength observe 배선(슬라이스 B 미배선 G1 해소) — engine_profile zf_ 블록서 동일 features 재사용→`zstr_sup_*`/`zstr_res_*` emit | 06-20 | 전체 PASS, 라이브검증(ETH zstr_=12 sane), Codex high S0/S1/S2=0(S3 doc) | 93eef32 |
-| **③ R-2**: approach_mod 주입 — `approach_strength_mod`(study hold-ratio) → 다가가는 zone strength 가감. approach_character 1회 조기산출 재사용(이중계산 회피) | 06-20 | 전체 PASS+1, 라이브검증, Codex high S0/S1/S2=0(byte-identical·single-compute·correct-zone, S3 doc) | (커밋중) |
+| **③ R-2**: approach_mod 주입 — `approach_strength_mod`(study hold-ratio) → 다가가는 zone strength 가감. approach_character 1회 조기산출 재사용(이중계산 회피) | 06-20 | 전체 PASS+1, 라이브검증, Codex high S0/S1/S2=0(byte-identical·single-compute·correct-zone, S3 doc) | 6a49e29 |
+| **③ R-3**: ZoneStrength forward-AUC validator(`analyze_zone_strength_forward.py`, offline) → ⚠️**AUC≈0.49 변별無**(Codex 확정 신뢰) | 06-20 | py_compile, Codex high S0/S1=0(lookahead차단·offline=live동형·polarity, S2 approach근사/aggregate라벨·S3 forming) | (커밋중) |
 
 ## 6. 자료조사·아이디어 (running log — 새 파일 금지, 여기 날짜로 누적)
 ### 2026-06-20 (③ 지지저항 A→A' 착수 — 설계 SSOT [[SR_OBSERVE_REDESIGN]])
@@ -70,6 +71,13 @@ component 분해)·slice-E IC(per-engine 측정 IC)**.
   **1회 조기산출**(_appr_char, zone try *밖*=결합 회귀 차단) 후 zf approach_mod + appr_* emit 양쪽 재사용(이중계산
   회피, 함수스코프 init=NameError 방지). 라이브검증=appr_char 동일 emit·mod 적용(현 neutral=0). Codex high
   S0/S1/S2=0(appr_* byte-identical·single-compute·correct-zone·observe-only·approach_mod ±0.5 clamp 확인).
+- **R-3 구현+⚠️핵심발견**: `analyze_zone_strength_forward.py`(offline, 공개klines, lookahead-block) = ZoneStrength가
+  forward hold/break 예측하나 AUC 검정. 재사용(재구현0)=build_tf_levels·compute_zone_features·compute_zone_strength·
+  _react·compute_auc. **결과 AUC_base≈0.49(BTC/ETH/SOL×1h/4h, n=4154)=변별無**, strength std 0.053(~1.0 뭉침).
+  Codex high 확정=artifact 아님(lookahead차단·offline=live strength 동형[atr/vol_ref/poc/vwap/emas 일치]·polarity 정확).
+  = conviction AUC0.49 동류. **원인=대부분 1 family(swing)→s_conf 협소**. **함의: observe-first 옳음(사이징 금지 유지)
+  + R-4(직교 family) *필수화*(I-1/I-2가 변별 만듬) + R-6 IC-reweight 필수**. caveat=generic touch≠라이브 setup-entry(보수 하한).
+  보완: S2 auc_approach 근사표기(15m임계를 1h/4h)·per-slice평균(pooled아님)·S3 forming candle drop.
 - **💡 ③ 아이디어 리서치(2026-06-20, 생성적 — 계획 R-3~R-6 *너머* 문헌·미시구조·타시스템 스캔, 대표님 지시)**:
   핵심 통찰=대부분 "새 탐지"가 아니라 **orphan primitive 를 zone-family 로 ingest + 결합/검증 방법**이 진짜 갭.
   **TOP(genuinely-new)**: ①liq-cluster *weighted magnet field*+cascade-fragility flip(고밀도=hold→break 반전,
