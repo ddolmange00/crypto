@@ -40,7 +40,8 @@ C-4(order-flow 게이트, 1m −EV)→C-5(folklore 차단+thesis_type conflict)�
 | 항목 | 일자 | 검증 | 커밋 |
 |---|---|---|---|
 | (착수) 2-패널 연구종합 → A' 설계 SSOT | 06-20 | 문헌 prior(0-A) | e44eecf |
-| C-1: 다엔진 합의 √N_eff 결합(`engine_consensus.py`, observe) — 가산 boost A' 대체 | 06-20 | 5434 PASS, Codex(S2 taxonomy·S3 보완) | (커밋중) |
+| C-1: 다엔진 합의 √N_eff 결합(`engine_consensus.py`, observe) — 가산 boost A' 대체 | 06-20 | 5434 PASS, Codex(S2 taxonomy·S3 보완) | 562d276 |
+| C-2: 단일신호 6차원 품질(`signal_quality.py`, observe) — cross-DIMENSION √N_eff + thesis-aware veto | 06-20 | 전체 PASS+17신규, Codex xhigh S0/S1=0(S2 regime의미·S3 이중호출 수정) | (커밋중) |
 
 ## 6. 자료조사·아이디어 (running log — 새 파일 금지, 여기 날짜로 누적)
 ### 2026-06-20 (② 착수)
@@ -54,3 +55,13 @@ C-4(order-flow 게이트, 1m −EV)→C-5(folklore 차단+thesis_type conflict)�
   상관 multi-TF 무보상[4 price그룹→+0] / 직교 4그룹→+30 = D2 치료). observe(bot_scan 로그, 라이브 count-ladder 불변).
   Codex S2 보완: 직교엔진 4종(FundingFlow/LiquidityGap/FearGreedExtreme/Tier1LiquidationReentry) 그룹 taxonomy 추가.
   ⚠️ 잔여(enforce 전): boost_v2 를 entry_decision context 에 전 결정 기록(현재 n_groups≥2 로그만 — 0-baseline 표본편향).
+- **C-2 구현**: `signal_quality.compute_signal_quality(side, engine, ctx)` = 한 신호의 **cross-DIMENSION** 품질
+  (C-1=cross-ENGINE 과 직교, 박사 진단으로 중복 아님 확인). 6 차원(HTF25·location20·volume/CVD20·momentum15·
+  geometry10·context10) ctx **재사용**(재계산 0) → 차원 상관 부분행렬 `n_eff_from_corr` → `Q·√N_eff`(raw 가중합
+  금지=D2 치료, conviction 동형). hard-veto = **thesis_type-aware**: HTF 역행 veto 는 continuation(TREND_PULLBACK/
+  BREAKOUT)만, reversal(지지반등롱 등)+UNKNOWN+med-conflict 3엔진 면제(방향=setup 잠금 보존, load-bearing).
+  engine_profile `_build_decision_context` return 직전 주입(sq_* observe, 라이브 불변, env
+  CRYPTO_SIGNAL_QUALITY_OBSERVE_ENABLED). Codex xhigh: observe-only+방향불변식 유지 확인, S0/S1=0. 수정:
+  S2 regime_verdict 매핑(allow/block=방향-무관 favorability지 bull/bear 아님 — 폐기된 방향읽기 재도입 차단),
+  S3 empty-dims veto 이중호출 제거. **잔여(enforce 전)**: sq_score 를 entry_decision 에 전 결정 기록(forward AUC),
+  차원별 IC 측정 후 가중 보정(현 weight=문헌 prior), geometry 차원 입력 빈약(over_ext_score 역수 단일).

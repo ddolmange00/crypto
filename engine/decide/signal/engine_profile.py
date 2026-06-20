@@ -1112,6 +1112,21 @@ def _build_decision_context(
             ]
     except Exception:  # noqa: BLE001 — 기록 실패는 흡수(진입 흐름 무영향)
         pass
+
+    # C-2 (2026-06-20, SIGNAL_SCENARIO_REDESIGN.md §3.2) — 단일 신호 6차원 품질(observe).
+    # 위에서 ctx 가 만든 필드(htf_trend_align_score·eqs_grade·rvol_15m·appr_rsi_14·over_ext_*·
+    # regime_verdict·news)만 *재사용*(재계산 0) → effective_breadth de-correlation(raw 가중합 금지, D2)
+    # + thesis_type-aware hard-veto(continuation 만 HTF veto = 방향=setup 보존). 신규 sq_* 키 = 기록만,
+    # 어떤 진입결정/사이징/방향게이트도 안 읽음(byte-identical). enforce 는 forward AUC>0.55 후(설계 §8).
+    if side and os.getenv("CRYPTO_SIGNAL_QUALITY_OBSERVE_ENABLED", "1").strip().lower() not in (
+        "0", "false", "no", "off", ""
+    ):
+        try:
+            from engine.decide.signal.signal_quality import compute_signal_quality
+            _sq = compute_signal_quality(side, engine, ctx)
+            ctx.update(_sq.as_observe_dict())
+        except Exception:  # noqa: BLE001 — observe, 진입 결정 무관
+            pass
     return ctx
 
 
