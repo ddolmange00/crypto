@@ -22,10 +22,14 @@ Stage 1 살붙이기 루프 — 배치 1~2
 ├─ ⑤-P4  archetype 출구 라우팅 observer(would_manage_route) ── ✅ 7335a53 (observe·byte-identical·Codex S0/S1=0)
 ├─ ①-갭1  market_state 6그룹 → entry_decisions journal 영속 ── ✅ f3da117 (observe·lookahead0·Codex S0/S1=0)
 ├─ ①-갭2  market_state G3 ← spot-perp CVD divergence z 직교입력 ─ ✅ 98b4151 (observe·부호안전·Codex S2수정·재확인)
-├─ ⑤-P3  manage-time CVD divergence observe(①-갭2 캐시 재사용) ─ 🔵 다음 (CVD 단독 무효화 금지=AND)
+├─ ⑤-P3  manage-time CVD flow 컨텍스트(would_manage_route) ──── ✅ 4ad7bfc (annotation·byte-identical·재사용 인프라)
+├─ completeness 점검(측정 파이프라인 end-to-end + 재우선순위) ── 🔵 다음 (워크플로)
 ├─ ④-갭2  entry_evidence headline → 대시보드 노출 ───────────── ⬜ (소비자 부여, observe-safe, 저레버)
 └─ enforce(S4/S5)·②A 실교체·AUC·gated 다수 ─────────────────── ⛔ Stage 2(데이터·SL 게이트)
 ```
+
+## ⑤ observe carry 체인 완성도 (이 루프)
+S0a(scenario_type carry)→S1(무효화 observe)→P1(archetype reason)→P2(종가확인)→P4(archetype 출구라우팅 would_manage_route)→P3(CVD flow 컨텍스트). ① market_state: 갭1(journal 영속)+갭2(G3 CVD). 가장 약한 고리(⑤)·시장분석(①) observe 토대 채움. 남은 high-value=대부분 Stage 2 게이트(결정값/데이터).
 
 ## 핵심 발견(루프 중)
 - **W3 entry_params**: B5 fire 경로서 architecturally dead → 링크=오귀속(S1) → 미배선 유지(Codex front-load가 적발, revert). 부활=설계결정.
