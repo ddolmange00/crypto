@@ -361,6 +361,7 @@ class PaperBroker(Broker):
                 structural_invalidation=getattr(request, "structural_invalidation", None),
                 exit_target_density=int(getattr(request, "exit_target_density", 0) or 0),
                 scenario_basis=getattr(request, "scenario_basis", "") or "",
+                scenario_type=getattr(request, "scenario_type", "") or "",
             )
             return
 
@@ -403,6 +404,7 @@ class PaperBroker(Broker):
                 structural_invalidation=getattr(request, "structural_invalidation", None),
                 exit_target_density=int(getattr(request, "exit_target_density", 0) or 0),
                 scenario_basis=getattr(request, "scenario_basis", "") or "",
+                scenario_type=getattr(request, "scenario_type", "") or "",
             )
             return
 
@@ -511,6 +513,7 @@ class PaperBroker(Broker):
                             "structural_invalidation": getattr(p, "structural_invalidation", None),
                             "exit_target_density": getattr(p, "exit_target_density", 0),
                             "scenario_basis": getattr(p, "scenario_basis", "") or "",
+                            "scenario_type": getattr(p, "scenario_type", "") or "",
                         }
                         for sym, p in self._positions.items()
                     },
@@ -597,6 +600,7 @@ class PaperBroker(Broker):
             structural_invalidation=d.get("structural_invalidation"),
             exit_target_density=int(d.get("exit_target_density", 0) or 0),
             scenario_basis=d.get("scenario_basis", "") or "",
+            scenario_type=d.get("scenario_type", "") or "",
         )
 
     def _record_order(self, result: OrderResult) -> None:

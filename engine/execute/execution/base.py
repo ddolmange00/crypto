@@ -134,6 +134,7 @@ class OrderRequest:
     structural_invalidation: Optional[float] = None   # = ZoneScenario.structural_sl (구조 SL, 반대 zone 너머)
     exit_target_density: int = 0                       # = ZoneScenario.density (B2 target zone 다양성)
     scenario_basis: str = ""                           # 출처 태그 e.g. "zone_scenario:<engine>"
+    scenario_type: str = ""                            # = ZoneScenario.scenario_type (출구 라우팅/cohort 귀속 라벨, record-only)
 
     def __post_init__(self) -> None:
         if self.quantity <= 0:
@@ -226,6 +227,7 @@ class Position:
     structural_invalidation: Optional[float] = None   # = ZoneScenario.structural_sl
     exit_target_density: int = 0                       # = ZoneScenario.density
     scenario_basis: str = ""                           # 출처 태그 e.g. "zone_scenario:<engine>"
+    scenario_type: str = ""                            # = ZoneScenario.scenario_type (출구 라우팅/cohort 귀속 라벨, record-only)
 
     def __post_init__(self) -> None:
         # IMP-SLLOCK: SL mutation 직렬화용 per-position RLock. dataclass field 가 아닌

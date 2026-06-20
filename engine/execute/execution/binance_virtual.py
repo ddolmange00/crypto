@@ -832,6 +832,7 @@ class BinanceFuturesVirtualBroker(Broker):
                             "structural_invalidation": getattr(p, "structural_invalidation", None),
                             "exit_target_density": getattr(p, "exit_target_density", 0),
                             "scenario_basis": getattr(p, "scenario_basis", "") or "",
+                            "scenario_type": getattr(p, "scenario_type", "") or "",
                         }
                         for sym, p in self._positions.items()
                     },
@@ -1062,6 +1063,7 @@ class BinanceFuturesVirtualBroker(Broker):
                     structural_invalidation=meta.get("structural_invalidation"),
                     exit_target_density=int(meta.get("exit_target_density", 0) or 0),
                     scenario_basis=str(meta.get("scenario_basis", "") or ""),
+                    scenario_type=str(meta.get("scenario_type", "") or ""),
                 )
             except (TypeError, ValueError) as exc:
                 logger.warning(
@@ -1126,6 +1128,7 @@ class BinanceFuturesVirtualBroker(Broker):
                     structural_invalidation=meta.get("structural_invalidation"),
                     exit_target_density=int(meta.get("exit_target_density", 0) or 0),
                     scenario_basis=str(meta.get("scenario_basis", "") or ""),
+                    scenario_type=str(meta.get("scenario_type", "") or ""),
                 )
             except (TypeError, ValueError) as exc:
                 logger.warning(
@@ -2438,6 +2441,7 @@ class BinanceFuturesVirtualBroker(Broker):
                         structural_invalidation=getattr(request, "structural_invalidation", None),
                         exit_target_density=int(getattr(request, "exit_target_density", 0) or 0),
                         scenario_basis=getattr(request, "scenario_basis", "") or "",
+                        scenario_type=getattr(request, "scenario_type", "") or "",
                     )
                 else:
                     total_quantity = current.quantity + request.quantity
@@ -2485,6 +2489,7 @@ class BinanceFuturesVirtualBroker(Broker):
                 structural_invalidation=getattr(request, "structural_invalidation", None),
                 exit_target_density=int(getattr(request, "exit_target_density", 0) or 0),
                 scenario_basis=getattr(request, "scenario_basis", "") or "",
+                scenario_type=getattr(request, "scenario_type", "") or "",
             )
             return
         if request.reduce_only:

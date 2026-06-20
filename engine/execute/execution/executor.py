@@ -942,6 +942,7 @@ class Executor:
                         structural_invalidation=_scn.structural_sl,
                         exit_target_density=int(getattr(_scn, "density", 0) or 0),
                         scenario_basis=f"zone_scenario:{_scn.engine}",
+                        scenario_type=str(getattr(_scn, "scenario_type", "") or ""),
                     )
             except Exception:  # noqa: BLE001 — observe 좌표 산출 실패는 진입 무영향(순수 기록)
                 pass
