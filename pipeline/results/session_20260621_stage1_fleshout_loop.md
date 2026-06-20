@@ -25,10 +25,20 @@ Stage 1 살붙이기 루프 — 배치 1~2
 ├─ ⑤-P3  manage-time CVD flow 컨텍스트(would_manage_route) ──── ✅ 4ad7bfc (annotation·byte-identical·재사용 인프라)
 ├─ completeness 점검(측정 파이프라인 end-to-end + 재우선순위) ── ✅ (워크플로 wmowgwnrb: foundation 완성근접·dead-link 2건 발견)
 ├─ measurement dead-link① entry 신호 forward-IC 등록 ────────── ✅ 22cae2a (offline registry·15신호 등록·라이브 무영향)
-├─ measurement dead-link② would_* cohort 분석기 scaffold ────── 🔵 다음 (⑤ manage observe reader 0건 해소)
-├─ ①-갭4 analyze_snapshot 캐싱 / ①-갭3 G5옵션 / ④-갭2 표시 ──── ⬜ (위험/약edge/marginal — 후순위)
+├─ ①-갭3  market_state G5 옵션 max-pain pin (6그룹 완성) ─────── ✅ cfeb0b8 (observe·부호안전·Codex S2수정·재확인)
 └─ enforce(S4/S5)·②A 실교체·AUC·gated 다수 ─────────────────── ⛔ Stage 2(데이터·SL 게이트)
 ```
+
+## ⭐ observe 토대 완성 마일스톤 (2026-06-21 자율 루프 8슬라이스)
+**safe 자율 Stage-1 observe 토대 사실상 완성.** ① market_state 6그룹(G1~G6) 전부 producer·journal 영속·
+forward-IC 등록 / ⑤ manage observe carry 체인(S0a→S1→P1→P2→P4→P3) / entry 측정 파이프라인(decision_id
+join + feature_ic_registry) 닫힘. 남은 작업 = 전부 게이트:
+- **Stage 2(봇ON=대표님 결정)**: ②③④ 결정채널(consensus tilt·boost_v2 실교체·geometry·IC가중)·⑤ S4/S5
+  enforce·사이징 factor·AUC/IC/net-R 튜닝. _collect_favorability_signals 공용 SSOT라 결정값 변경=데이터 게이트.
+- **대표님+Codex 게이트**: ①-갭4 analyze_snapshot 캐싱(.score=라이브 grade/사이징 먹임 → 캐시버그=라이브
+  오염 위험, 무감독 자율 부적합).
+- **premature Stage-2 도구**: would_* cohort 분석기(⑤ observe reader) — "성능검증 제일 마지막" 도리상 보류.
+- **cross-repo/marginal**: ④-갭2 대시보드 표시(STOCKBOT_V3 렌더러 필요).
 
 ## ⑤ observe carry 체인 완성도 (이 루프)
 S0a(scenario_type carry)→S1(무효화 observe)→P1(archetype reason)→P2(종가확인)→P4(archetype 출구라우팅 would_manage_route)→P3(CVD flow 컨텍스트). ① market_state: 갭1(journal 영속)+갭2(G3 CVD). 가장 약한 고리(⑤)·시장분석(①) observe 토대 채움. 남은 high-value=대부분 Stage 2 게이트(결정값/데이터).
