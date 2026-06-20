@@ -1335,6 +1335,20 @@ def build_entry_decision(
         engine=chosen_engine, ts=decision_ts,
         trade_style=str(getattr(chosen_signal, "trade_style", "") or ""),
     )
+    # ④-B (2026-06-20, ENTRY_ORDER_REDESIGN.md §1-2) — 통합 진입증거 headline(record-only).
+    # _ctx C-slice 신호(sq_score·scn_pa·of_state·zstr) + conviction 을 effective_breadth 로 단일 de-correlated
+    # 결합(compute_conviction 동형, 신규 수학 0). **record-only** — _carry→ZoneScenario→Thesis 까지 운반하되
+    # is_valid/사이징/좌표/born_pct 어떤 것도 안 읽음(byte-identical). enforce(grade/veto/size)는 봇ON cohort+
+    # AUC>0.55 후(④-D/E, 제일 마지막). flag OFF → 0.0(carry no-op). conviction(이미 carry record)과 평행.
+    _entry_evidence = 0.0
+    if os.getenv("CRYPTO_ENTRY_EVIDENCE_OBSERVE_ENABLED", "1").strip().lower() not in (
+        "0", "false", "no", "off", ""
+    ):
+        try:
+            from engine.decide.signal.entry_evidence import compute_entry_evidence
+            _entry_evidence = compute_entry_evidence(_ctx, conviction, chosen_side)
+        except Exception:  # noqa: BLE001 — observe, 진입 결정 무관
+            _entry_evidence = 0.0
     # P1 scan-pass(ZONE_SCENARIO_OVERHAUL) → B5 단일 알고리즘: zone 시나리오 좌표 산출+enqueue.
     # is_scenario_entry_enabled() 항상 True(방식 토글 폐기) → 진입의 유일 큐잉 경로. fail-soft.
     # [15단계맵 P1 봉합 2026-06-15] 커플링 해소: bot.py 가 build_entry_decision 을 *로깅 플래그와 무관하게
@@ -1343,6 +1357,7 @@ def build_entry_decision(
         from engine.decide.scenario.pipeline import maybe_enqueue_scenario
         _carry = {
             "conviction": conviction,
+            "entry_evidence": _entry_evidence,   # ④-B record-only(conviction 평행, 미소비)
             "n_bases": n_bases,
             "analysis_score": int(getattr(chosen_signal, "analysis_score", 55) or 55),
             "regime_verdict": _ctx.get("regime_verdict", ""),

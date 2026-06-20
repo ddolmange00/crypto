@@ -37,6 +37,7 @@ grade로 돎. A' = 척추(effective_breadth) 재사용해 C-slice 증거를 단�
 | 항목 | 일자 | 검증 | 커밋 |
 |---|---|---|---|
 | (착수) 심층조사 → A' 설계 SSOT(④ ~85-90% 빌드, 갭=C-slice 미배선) | 06-20 | 박사 진단(file:line) | (이번) |
+| ④-B 통합 진입증거 carry(record-only, born_pct S0 인접) | 06-20 | Codex xhigh confirmatory S0/S1=0 · 회귀 5504 | (이번) |
 
 ## 6. 자료조사·아이디어 (running log — 새 파일 금지, 여기 날짜로 누적)
 ### 2026-06-20 (④ 착수 — 설계 SSOT [[ENTRY_ORDER_REDESIGN]])
@@ -46,3 +47,17 @@ grade로 돎. A' = 척추(effective_breadth) 재사용해 C-slice 증거를 단�
 - 결합 척추=effective_breadth 이미 구현(slice-D conviction·C-1·C-2 적용) → A' 신규수학 0, "결합+carry+검증+enforce"만.
 - thesis_builder 현 veto=RR(D2)+approach_panic(D6)만, conviction(D5)·eligibility(D4)·regime(D3) 비결정.
 - ⚠️대표님 정정: 데이터검증(④-A validator)은 *제일 마지막*. 설계·구체화(④-B 등)부터. 구현=order-path codex_req=대표님+Codex.
+
+### 2026-06-20 (④-B 구현 — 통합 진입증거 carry, record-only)
+- `entry_evidence.py` 신설: C-slice 신호(C-2 sq_score·③ zstr side-correct·C-4 of_state·C-3 scn_pa·D conviction)를
+  favorability [0,1] 정렬→`fmean · √br_eff_from_groups(n,n)` ∈[0,~2.45](compute_conviction 동형, 신규수학 0).
+  미present 신호 honest-cap(제외+재정규화), 빈 신호→0.0, fail-soft.
+- 4 carry site: engine_profile `_carry["entry_evidence"]`(env `CRYPTO_ENTRY_EVIDENCE_OBSERVE_ENABLED` 기본1, _ctx 직후) →
+  zone_scenario.py 생성자(born_pct 게이트 *이후* :353, conviction 평행) → types.py ZoneScenario field(default) →
+  thesis_builder rec.get→Thesis field(disq 미투입). 직렬화=asdict/JSON 자동.
+- **Codex xhigh confirmatory(첫 order-path 게이트)**: S0/S1=0. born_pct S0 inert CONFIRMED(:221-250 게이트가
+  :353 carry보다 먼저 return) · byte-identical CONFIRMED(is_valid/build_scenario_signal/_compute_combined_mult 미소비) ·
+  carry+persist CONFIRMED. accepted **S2**=entry_evidence가 active queue엔 있으나 append-only journal 미기록→
+  terminal evict 후 cohort 복구불가 → **보완**: scenario_queue enqueue journal + transition event에 entry_evidence
+  (+conviction) 추가(record-only, ④-A cohort 토대). S3(roundtrip 핀 테스트 부재)=defer.
+- 회귀 5504 PASS. 라이브 거동 불변(observe-safe). 다음=④-C 상태머신(codex_req+대표님 승인) — 자율금지.

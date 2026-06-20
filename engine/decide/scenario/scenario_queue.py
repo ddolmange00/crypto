@@ -353,6 +353,8 @@ def enqueue_scenario(scenario: ZoneScenario, now: Optional[datetime] = None) -> 
               "structural_sl": scenario.structural_sl, "tp": scenario.tp,
               "density": scenario.density, "room_sufficient": scenario.room_sufficient,
               "room_fav_r": scenario.room_fav_r,
+              "conviction": scenario.conviction,         # ④-B carry: cohort 복구용(record-only)
+              "entry_evidence": scenario.entry_evidence,  # ④-B: terminal evict 후 cohort 복구(Codex S2 보완)
               "trade_style": scenario.trade_style})
     return scenario
 
@@ -526,6 +528,7 @@ def evaluate_scenario_pass(mark_price_fn: Callable[[str], Optional[float]],
                 "from": old_state, "to": new_state, "reason": abort_reason,
                 "mark": mark if (mark is not None and mark == mark) else None,
                 "elapsed_min": round(elapsed_min, 2),
+                "entry_evidence": r.get("entry_evidence"),  # ④-B carry: terminal 전이까지 보존(Codex S2)
                 "fired": False,
             }
             # P4-observe: WATCH→APPROACH_CONFIRM(zone 근접) 시 접근 성격 계측 → transition 에 기록.

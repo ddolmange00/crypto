@@ -350,6 +350,7 @@ def _build_meanreversion(
         trade_style=_style,
         decision_id=str(decision_id or ""),
         conviction=float(_c.get("conviction") or 0.0),
+        entry_evidence=float(_c.get("entry_evidence") or 0.0),   # ④-B record-only(미소비, 좌표 무관)
         n_bases=int(_c.get("n_bases") or 0),
         analysis_score=int(_c.get("analysis_score") or 55),
         regime_verdict=str(_c.get("regime_verdict") or ""),

@@ -62,6 +62,7 @@ class ZoneScenario:
     scenario_id: str = ""
     last_transition_ts: str = ""
     conviction: float = 0.0
+    entry_evidence: float = 0.0   # ④-B: 통합 진입증거 headline(record-only, conviction 평행 — 미소비)
     n_bases: int = 0
     analysis_score: int = 55
     regime_verdict: str = ""
