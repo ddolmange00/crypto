@@ -11,7 +11,8 @@ TradeSignal 발화 → 합의 결합 → 등급 → 진입. **결함은 ①과 �
 ## 2. 구조 (모듈 맵 — 7계층 경로 engine.decide.signal.*)
 | 모듈 | 역할 | 상태 |
 |---|---|---|
-| `engine_registry.py` | EngineRegistry(lifecycle filter) — `@register_engine` 미완(`:13`) | 🟡 부분(통합=C-6) |
+| `engine_registry.py` | lifecycle filter free-func(active_subset/partition_shadow, bot+main 공유=이미통합). EngineRegistry 클래스=test-only dead. @register_engine=미구현(연기) | 🟢 (C-6 해소) |
+| `engine_roster.py` | 라이브 엔진 NAME roster SSOT(main scan 50 + WS fast-path 3 union) — 의미맵 coverage 기준 | 🟢 (C-6, observe) |
 | `engine_lifecycle.py` | ACTIVE/DISABLED_MAINTENANCE/EXPERIMENTAL+AUTO_SUPPRESSED(shadow) | 🟢 라이브 |
 | `engine_profile.py` | per-engine 측정/조건 프로필 + build_entry_decision + compute_conviction(①D 완료) | 🟢 라이브 |
 | `base.py` | SignalEngineProtocol.evaluate(snapshot)→TradeSignal | 🟢 |
@@ -45,7 +46,8 @@ C-4(order-flow 게이트, 1m −EV)→C-5(folklore 차단+thesis_type conflict)�
 | C-3: price-action 시나리오 분류기(`scenario_classifier.py`, observe) — Spring/Breakdown/MR 판별 + route 일치 기록 | 06-20 | 전체 PASS+12신규, Codex xhigh S0/S1/S2=0(S3 mark가드) | 555af9e |
 | C-4: order-flow 상태 라벨(`order_flow_state.py`, observe) — ABSORPTION 축(over_ext relabel, 재계산 0) | 06-20 | 전체 PASS+12신규, Codex xhigh S0/S1/S2=0(S3 non-mapping 가드) | 70d1a50 |
 | ⭐라이브 검증: C-1~C-4 observe 필드 실데이터 populate + 방향=setup 불변식(continuation veto/reversal 면제) 라이브 확인 | 06-20 | 발주 0 smoke, 파이프라인 무크래시 완주 | (검증) |
-| C-5: folklore 차단(weapon-toggle default-OFF) + pattern_tier observe + thesis_type med-conflict 해소 | 06-20 | 전체 PASS+15신규, Codex xhigh S0/S1=0(S2 metadata drift·S3 docstring 수정) | (커밋중) |
+| C-5: folklore 차단(weapon-toggle default-OFF) + pattern_tier observe + thesis_type med-conflict 해소 | 06-20 | 전체 PASS+15신규, Codex xhigh S0/S1=0(S2 metadata drift·S3 docstring 수정) | c978371 |
+| C-6: 라이브 엔진 roster SSOT(`engine_roster.py`, 두 풀 union) + cross-map drift coverage | 06-20 | 전체 PASS+7신규, Codex xhigh S0/S1/S2=0(S3 regex 주석) | (커밋중) |
 
 ## 6. 자료조사·아이디어 (running log — 새 파일 금지, 여기 날짜로 누적)
 ### 2026-06-20 (② 착수)
@@ -119,3 +121,13 @@ C-4(order-flow 게이트, 1m −EV)→C-5(folklore 차단+thesis_type conflict)�
   S2 metadata drift(env_governance default·synthetic usage·system_registry enabled_by_default가 folklore를
   default-ON으로 거짓표기 → default_enabled 반영, 일관성 테스트 PASS)·S3 docstring drift. **잔여**: folklore
   net-R 절대검정은 봇 ON 후(가역이라 재활성 가능), tier-C down-weight enforce=C-7.
+- **C-6 EngineRegistry 통합**: 박사 진단 — **~70% 설계메모 과장**(C-1~C-5 동형). `@register_engine` 데코레이터
+  =미구현(docstring 약속만), `EngineRegistry` 클래스=tested-but-dead(프로덕션 미인스턴스화), lifecycle 필터
+  (active_subset/partition_shadow free-func)=이미 bot+main 공유 통합. 흩어진 per-engine 맵=의도적 계층분리
+  (god-object 통합은 회귀). **진짜 갭=엔진 풀이 둘**(main scan taxonomy 50 + WS fast-path `fast_path_runner.py`
+  Tier1 3종)인데 NAME roster SSOT 부재 → 의미맵 드리프트 미강제(test 가 hand-maintain 53명). `engine_roster.py`
+  =두 풀 union roster SSOT(`class_to_logical` = resolve_logical_name 문자열판 재사용, override+suffix-strip).
+  test_engine_roster=cross-map coverage(roster⊆ENGINE_THESIS no-UNKNOWN·양방향·sl_basis 전건·WS↔runner 일치),
+  test_thesis_type hand-roster→derive 교체. pure-additive(엔진 풀/order 경로 불변, byte-identical, 생산 소비자 0).
+  Codex xhigh S0/S1/S2=0(class_to_logical 53전수 resolve_logical_name 일치·완전성·byte-identical 확인, S3 regex 주석).
+  **연기(behavioral, 봇 ON·안정화 후)**: @register_engine 자체등록·풀 조립 통합(무edge, order-path-adjacent).

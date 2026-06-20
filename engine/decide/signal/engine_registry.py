@@ -9,8 +9,13 @@ lifecycle(정비중 제외)을 반영해 반환한다. 대표님 미션의 "엔�
 
 논리명(registry/lifecycle/net-R 공통 키): 인스턴스/모듈 ``engine_name`` 속성이 있으면 그것,
 없으면 클래스명에서 표준 suffix(SignalEngine/Engine/Signal)를 제거(예: FearGreedExtremeEngine
-→ FearGreedExtreme, TrendPullbackSignalEngine → TrendPullback). @register_engine 데코레이터
-도입(P2 메타 통합) 전까지의 SSOT. 등록 시 ``logical_name`` 을 명시하면 그게 우선.
+→ FearGreedExtreme, TrendPullbackSignalEngine → TrendPullback). 등록 시 ``logical_name`` 명시 우선.
+
+⚠️ **C-6 해소(2026-06-20)**: ``@register_engine`` 자체등록 데코레이터는 *미구현*(behavioral·풀
+조립 변경 = 봇 ON·안정화 후로 연기, 무edge). 라이브-인 부분 = 모듈 free function(active_subset/
+partition_shadow/resolve_logical_name, bot.py+main.py 공유 = 이미 통합). ``EngineRegistry`` *클래스*
+(아래)는 test-only(프로덕션 미인스턴스화) — "bot.py 가 인스턴스 보유"는 미실현. 라이브 엔진 NAME
+roster SSOT = ``engine_roster.py``(두 풀 union, C-6). 의미맵 coverage = test_engine_roster.
 """
 from __future__ import annotations
 
