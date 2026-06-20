@@ -419,28 +419,41 @@ class PositionMonitor:
                 # net-R·조기컷 여부)+codex 검증 후 #3c. 순수 additive·fail-soft(청산/관리 흐름 무영향).
                 try:
                     _mss = mss_4h_by_symbol.get(symbol) if mss_4h_by_symbol else None
-                    if _mss:
-                        from engine.observe.analysis.position_thesis import invalidated_by_mss as _inval_mss
-                        _wte, _wte_reasons = _inval_mss("long" if is_long else "short", _mss)
-                        # dedup(Codex S2/S3): invalidation episode 당 1회만 — 매 tick 재기록 방지.
-                        _wte_key = f"{symbol}|{side_str}|{position.entry_price}|{_mss}"
-                        if _wte and _wte_key in self._wte_seen:
+                    # ⑤-S1: scenario_type별 구조 무효화 observe(Position.scenario_type 첫 소비자, S0a carry).
+                    # MSS 구조전환 + scenario별 structural_boundary 이탈 + 어느 시나리오인지 라벨. **여전히 기록만.**
+                    _scn_type = str(getattr(position, "scenario_type", "") or "")
+                    _struct_inval = getattr(position, "structural_invalidation", None)
+                    from engine.observe.analysis.position_thesis import invalidated_by_scenario as _inval_scn
+                    _wte, _wte_reasons = _inval_scn(
+                        "long" if is_long else "short", _scn_type, mark, _struct_inval, _mss)
+                    if _wte:
+                        # dedup(Codex S2/S3): **사유 시그니처당 1회** — 매 tick 재기록 방지. (active/cleared
+                        # episode-state 추적은 ⑤-S4 enforce 단계에서; observe 단계는 시그니처 dedup 으로 충분.)
+                        _wte_key = f"{symbol}|{side_str}|{position.entry_price}|{'|'.join(_wte_reasons)}"
+                        if _wte_key in self._wte_seen:
                             _wte = False
-                        if _wte:
+                        else:
                             if len(self._wte_seen) > 2000:
                                 self._wte_seen.clear()
                             self._wte_seen.add(_wte_key)
-                            logger.info("[would_thesis_exit] %s %s mss=%s pnl=%.2f%% %s",
-                                        symbol, side_str, _mss, unrealized_pnl_pct,
-                                        ",".join(_wte_reasons))
-                            _journal_would_thesis_exit({
-                                "ts": datetime.now(timezone.utc).isoformat(),
-                                "symbol": symbol, "side": side_str, "mark": float(mark),
-                                "mss_4h": _mss, "reasons": list(_wte_reasons),
-                                "unrealized_pnl_pct": round(unrealized_pnl_pct, 4),
-                                "decision_id": _resp_keys.get("decision_id", ""),
-                                "entry_price": float(position.entry_price or 0.0),
-                            })
+                    if _wte:
+                        logger.info("[would_thesis_exit] %s %s scn=%s mss=%s pnl=%.2f%% %s",
+                                    symbol, side_str, _scn_type or "-", _mss, unrealized_pnl_pct,
+                                    ",".join(_wte_reasons))
+                        try:  # legacy/corrupt struct_inval 이 MSS-only 무효화의 journal 을 막지 않게(S3)
+                            _si_journal = float(_struct_inval) if _struct_inval is not None else None
+                        except (TypeError, ValueError):
+                            _si_journal = None
+                        _journal_would_thesis_exit({
+                            "ts": datetime.now(timezone.utc).isoformat(),
+                            "symbol": symbol, "side": side_str, "mark": float(mark),
+                            "scenario_type": _scn_type,
+                            "structural_invalidation": _si_journal,
+                            "mss_4h": _mss, "reasons": list(_wte_reasons),
+                            "unrealized_pnl_pct": round(unrealized_pnl_pct, 4),
+                            "decision_id": _resp_keys.get("decision_id", ""),
+                            "entry_price": float(position.entry_price or 0.0),
+                        })
                 except Exception as _wte_exc:  # noqa: BLE001 — observe, 청산/관리 무영향
                     logger.debug("would_thesis_exit observe skip %s: %s", symbol, _wte_exc)
 

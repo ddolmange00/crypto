@@ -9,6 +9,7 @@ import engine.observe.analysis.trend_reversal as tr
 from engine.observe.analysis.position_thesis import (
     check_position_thesis,
     invalidated_by_mss,
+    invalidated_by_scenario,
     mss_4h_from_snapshot,
 )
 
@@ -83,10 +84,48 @@ def test_position_monitor_observe_wired_no_close():
     from engine.execute.execution import position_monitor as _pm
     src = inspect.getsource(_pm.PositionMonitor.check_and_act)
     assert "mss_4h_by_symbol" in src                 # 사이드카 수신
-    assert "invalidated_by_mss" in src               # SSOT side-logic 사용
+    assert "invalidated_by_scenario" in src          # ⑤-S1 SSOT(scenario별 무효화) 사용
     assert "would_thesis_exit" in src or "_journal_would_thesis_exit" in src
     # observe 블록이 _close_full 을 호출하지 않음(실청산 0) — 블록을 격리 추출해 확인
     i = src.index("Position Thesis(Layer B) 무효화 observe")
-    block = src[i:i + 1100]
+    j = src.index("_wte_exc", i)                     # observe 블록 끝 = except 핸들러(고정문자수 대신 경계로 격리)
+    block = src[i:j + 50]
     assert "_close_full" not in block               # observe = 청산 없음
     assert "_wte_seen" in block                      # dedup(episode당 1회, Codex S2/S3)
+    assert "scenario_type" in block                  # ⑤-S1: scenario_type 소비(첫 소비자)
+
+
+# ── ⑤-S1: scenario_type별 구조 무효화(observe SSOT) — Position.scenario_type 첫 소비자 ──
+def test_invalidated_by_scenario_mss_path():
+    ok, reasons = invalidated_by_scenario("long", "breakout_retest_long", 100.0, None, "bearish_flip")
+    assert ok and "4h_mss_bearish_flip" in reasons and "scenario:breakout_retest_long" in reasons
+
+
+def test_invalidated_by_scenario_structural_boundary_long():
+    # long: mark < structural_invalidation = 구조 boundary 이탈(setup별)
+    ok, reasons = invalidated_by_scenario("long", "sweep_reclaim_long", 95.0, 98.0, None)
+    assert ok and "structural_boundary_lost" in reasons and "scenario:sweep_reclaim_long" in reasons
+
+
+def test_invalidated_by_scenario_structural_boundary_short():
+    ok, reasons = invalidated_by_scenario("short", "support_breakdown_short", 103.0, 100.0, None)
+    assert ok and "structural_boundary_lost" in reasons
+
+
+def test_invalidated_by_scenario_not_invalidated():
+    # long: mark above inv + 우호적/무 flip → 무효화 아님(보수, 조기컷 방지)
+    assert invalidated_by_scenario("long", "breakout_retest_long", 105.0, 98.0, None) == (False, ())
+    assert invalidated_by_scenario("long", "x", 105.0, 98.0, "bullish_flip") == (False, ())
+
+
+def test_invalidated_by_scenario_label_only_when_set():
+    # scenario_type 빈값 → 라벨 미부착(레거시 MR 거동), MSS만으로 무효화
+    ok, reasons = invalidated_by_scenario("long", "", 100.0, None, "bearish_flip")
+    assert ok and reasons == ("4h_mss_bearish_flip",)
+
+
+def test_invalidated_by_scenario_none_and_nonpositive_inv():
+    assert invalidated_by_scenario("long", "x", None, 98.0, None) == (False, ())   # mark None
+    assert invalidated_by_scenario("long", "x", 95.0, None, None) == (False, ())   # inv None
+    assert invalidated_by_scenario("long", "x", 95.0, 0.0, None) == (False, ())    # inv<=0 무시
+    assert invalidated_by_scenario("", "x", 95.0, 98.0, None) == (False, ())       # side 미상

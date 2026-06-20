@@ -47,6 +47,47 @@ def invalidated_by_mss(side: str, mss_4h: Optional[str]) -> Tuple[bool, Tuple[st
     return False, ()
 
 
+def invalidated_by_scenario(
+    side: str,
+    scenario_type: str,
+    mark: Optional[float],
+    structural_invalidation: Optional[float],
+    mss_4h: Optional[str],
+) -> Tuple[bool, Tuple[str, ...]]:
+    """시나리오 구조 기반 보유논리 무효화 판정(observe SSOT, ⑤-S1 — Position.scenario_type 첫 소비자).
+
+    invalidated_by_mss(구조 전환)에 **scenario_type별 구조 boundary 이탈**을 더하고, 어느 시나리오의
+    무효화인지 라벨링한다(cohort 귀속). 구조 무효화만(noise 금지) — 두 사유:
+      (a) 4H MSS 가 포지션 반대로 flip(구조 전환) = invalidated_by_mss SSOT 재사용.
+      (b) 가격이 구조 무효화선(structural_invalidation = ZoneScenario.structural_sl, 진입 시 carry) 너머 =
+          setup별 구조 boundary 이탈. ⚠️ mark 기준 observe — enforce(⑤-S4)는 종가확인 필요(intrabar wick).
+    scenario_type 빈값이면 라벨만 생략(legacy MR 포지션도 MSS·구조 무효화는 그대로 관측). 무효화 사유가
+    하나도 없으면 (False, ())(보수, 조기컷 방지) — 빈 scenario_type 자체가 무효화를 끄지는 않는다.
+    """
+    s = str(side or "").lower()
+    reasons: list = []
+    inval_mss, mss_reasons = invalidated_by_mss(s, mss_4h)
+    if inval_mss:
+        reasons.extend(mss_reasons)
+    if mark is not None and structural_invalidation is not None:
+        try:
+            m = float(mark)
+            inv = float(structural_invalidation)
+            if inv > 0.0:
+                if s == "long" and m < inv:
+                    reasons.append("structural_boundary_lost")
+                elif s == "short" and m > inv:
+                    reasons.append("structural_boundary_lost")
+        except (TypeError, ValueError):
+            pass
+    if not reasons:
+        return False, ()
+    st = str(scenario_type or "").strip()
+    if st:
+        reasons.append(f"scenario:{st}")
+    return True, tuple(reasons)
+
+
 def mss_4h_from_snapshot(snapshot: Any) -> Optional[str]:
     """snapshot.candles_4h → 4H MSS flip 방향(bot monitor 사이드카용). 순수·fail-soft(실패 None)."""
     try:
@@ -67,5 +108,6 @@ def check_position_thesis(side: str, snapshot: Any) -> PositionThesisState:
 
 
 __all__ = [
-    "PositionThesisState", "check_position_thesis", "invalidated_by_mss", "mss_4h_from_snapshot",
+    "PositionThesisState", "check_position_thesis", "invalidated_by_mss",
+    "invalidated_by_scenario", "mss_4h_from_snapshot",
 ]

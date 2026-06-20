@@ -81,7 +81,7 @@
 | **② 차트패턴/방향** | Stage 1 | ✅ 설계+구현 (C-1~C-6) | [decide/signal](../../flow/decide/signal.md) | SIGNAL_SCENARIO_REDESIGN.md | decide/signal |
 | **③ 지지저항** | Stage 1 | 🔵 이론 구현됨, family/IC 정교화 진행 | [observe/analysis](../../flow/observe/analysis.md) | SR_OBSERVE_REDESIGN.md | observe/analysis(zone_score·sr_levels) |
 | **④ 진입발주** | Stage 1 | 🔵 ④-D′ 실교체 완료, 시나리오 상태머신·WS scalp 잔여 | [decide/scenario](../../flow/decide/scenario.md) | ENTRY_ORDER_REDESIGN.md, STEP4_NAMED_SCENARIOS_DESIGN.md | decide/scenario·thesis·grade, execute |
-| **⑤ 포지션관리** | Stage 1 | 🟡 **S0a 착수** — scenario_type carry wired(소비자 S1~ 대기) | [manage/monitor](../../flow/manage/monitor.md) | POSITION_MANAGE_REDESIGN.md | manage/manage·monitor |
+| **⑤ 포지션관리** | Stage 1 | 🟡 **S0a+S1** — scenario_type carry + 무효화 observe(첫 소비자) wired. S2~ 진행 | [manage/monitor](../../flow/manage/monitor.md) | POSITION_MANAGE_REDESIGN.md | manage/manage·monitor |
 
 > ①·③ 은 둘 다 observe/analysis 엔진(코드 공유) → 계획도 한 파일에 슬라이스 구분 누적.
 
@@ -97,7 +97,7 @@ producer→consumer 로 이어진다. 아래가 끊긴/엉킨/유령 배선 = St
 | # | 끊긴 곳 | 현 상태 | 봉합 방향 |
 |---|---|---|---|
 | W1 | **WS-scalp fast-path** ([bot_loops.py:542](../../bot_loops.py)) | scalp 엔진 평가·게이트만 거치고 scenario enqueue 없이 `continue` = dead-end, 단일경로 미합류 | scenario enqueue 재배선해 단일 발주 게이트에 합류 (④ 슬라이스) |
-| W2 | **⑤ scenario→관리 dead-on-arrival** | 🟡 ⑤-S0a 완료(scenario_type Position 까지 carry wired, Codex S0/S1=0) — 소비자=S1 무효화 predicate 대기 | ⑤-S1: position_monitor.py:415-445 #3b 확장(첫 소비자, observe-journal) → S2 LLM 주입 |
+| W2 | **⑤ scenario→관리 dead-on-arrival** | 🟢 봉합 시작 — S0a carry + S1 첫 소비자(scenario_type별 무효화 observe, #3b) wired, Codex S0=0. 시나리오가 더 이상 Position 에서 죽지 않음 | 다음=⑤-S2(LLM 주입) → S3~S5 enforce(대표님+Codex 게이트) |
 | W3 | **entry_params dead-link** ([bot_scan.py:1311](../../bot_scan.py)) | LLM 진입파라미터 ↔ 체결 귀속 끊김 (학습 링크 단절) | fire 경로에 `link_entry_params_to_trade` 재배선 (④/learn) |
 | W4 | **학습 폐회로 = Kelly 1개** | weapon weights·engine_params 가 no-op → 사실상 Kelly sizing 만 작동 | Stage 2(봇 ON 데이터) 의존 — Stage 1 에선 배선 경로만 확보 |
 | W5 | **engine/manage/monitor 유령** | `preset_safety.py` = CLI 전용, 실 모니터는 manage/manage | 네이밍 정리 or 통합 (⑤ 슬라이스 동반) |

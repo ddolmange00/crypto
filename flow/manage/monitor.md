@@ -36,7 +36,8 @@ A' = 출구 primitive를 `Position.scenario_type/structural_*`로 *라우팅*(�
 | 항목 | 일자 | 검증 | 커밋 |
 |---|---|---|---|
 | (착수) 심층조사 → A' 설계 SSOT(⑤ ~85-90% 빌드, 갭=시나리오 dead-on-arrival) | 06-20 | 박사 진단(file:line, grep 부재확인) | (이번) |
-| **⑤-S0a** scenario_type carry(ZoneScenario→Position record-only 배선, 소비자 0=observe-safe) | 06-20 | pytest 전체 PASS·py_compile·safety_invariant PASS·**Codex xhigh 안전감사 5불변식 OK·S0/S1=0** | (미커밋) |
+| **⑤-S0a** scenario_type carry(ZoneScenario→Position record-only 배선, 소비자 0=observe-safe) | 06-20 | pytest 전체 PASS·py_compile·safety_invariant PASS·**Codex xhigh 안전감사 5불변식 OK·S0/S1=0** | f5cc16d |
+| **⑤-S1** scenario_type별 구조 무효화 predicate(`invalidated_by_scenario`, #3b 첫 소비자, observe-journal, 실청산 0) | 06-20 | pytest 전체 EXIT=0·신규 6테스트·**Codex xhigh S0=0**(보완 3건 S2/S3 반영) | (이번) |
 
 ## 6. 자료조사·아이디어 (running log — 새 파일 금지, 여기 날짜로 누적)
 ### 2026-06-20 (⑤ 착수 — 설계 SSOT [[POSITION_MANAGE_REDESIGN]])
@@ -77,3 +78,9 @@ A' = 출구 primitive를 `Position.scenario_type/structural_*`로 *라우팅*(�
 - **novelty(설계 너머, S1~S5 반영 검토)**: ①MR/fade stop-edge 비대칭(S5에 "MR archetype이면 타이트 stop 금지→넓은 구조SL+time-stop, 단 MAX_LOSS_R/disaster-stop 위 클램프") ②breakout-as-trend vs fade 이분(scenario_type 정밀화·④ thesis_type 연계) ③time-stop을 scenario별 deadline 재해석 ④무효화↔청산 시차 R-cost 계측(S0 divergence observer 메트릭→S4 enforce ROI 근거) ⑤thesis 업그레이드 시 구조 SL ratchet(no-retreat 정합).
 - ⚠️채택주의: RR 수치 전부 문헌 prior(우리 BTC/ETH perp·fee 재캘리브레이션 필요), GitHub=아키텍처 패턴만(파라미터 0), 학술=원리적 정당화만. 출구 primitive는 이미 빌드됨(§0)=신규 출구수학 아니라 **라우팅 층**.
 - **다음 슬라이스**: ⑤-S1(scenario_type별 무효화 predicate, position_monitor.py:415-445 #3b would_thesis_exit 확장 = **첫 소비자**, observe-journal) → S2(LLM PositionSnapshot 주입, schemas.py:104+orchestrator.py:980). S3~S5 enforce = 대표님+Codex 게이트(Codex 일몰 ~6/23 전 front-load).
+
+### 2026-06-20 (⑤-S1 구현 — scenario_type별 무효화 predicate, 첫 소비자)
+- **구현 완료**: `position_thesis.invalidated_by_scenario(side, scenario_type, mark, structural_invalidation, mss_4h)` 신설 — (a)4H MSS flip(구조전환, invalidated_by_mss SSOT 재사용) + (b)mark 가 structural_invalidation(=ZoneScenario.structural_sl, S0a carry) 너머 = `structural_boundary_lost` + scenario 라벨. position_monitor #3b 가 Position.scenario_type(**S0a carry 첫 소비자**)+structural_invalidation 읽어 would_thesis_exit journal 에 기록. **여전히 observe-only(실청산 0, _close_full 미호출)**.
+- **검증**: pytest 전체 EXIT=0·신규 6 단위테스트(MSS/structural/부호/None·inv가드/라벨)·py_compile·safety_invariant PASS. **Codex xhigh S0=0**(observe-safe·lookahead 없음[mark=현재·mss=마감봉]·부호 정확·MSS SSOT 보존 전부 OK). **보완 3건 반영**: ①docstring 계약 명확화(빈 scenario_type 이 무효화를 끄지 않음) ②dedup 주석 정확화(사유 시그니처당 1회, episode-state 는 S4) ③journal safe-float(corrupt struct_inval 이 MSS-only journal 막지 않게).
+- ⚠️ structural_boundary 는 mark 기준 observe(intrabar wick 과발화 가능) → enforce(S4)는 종가확인 필요. 현재는 cohort 데이터 수집(어느 무효화 신호가 outcome 변별).
+- **다음**: ⑤-S2(LLM PositionSnapshot 에 scenario_type/structural_* 주입 — schemas.py:104 필드 + orchestrator.py:980 populate, context_builder 자동 렌더). /codex-review. 이후 S3~S5 enforce = 대표님+Codex 게이트.

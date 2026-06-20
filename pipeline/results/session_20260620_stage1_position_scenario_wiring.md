@@ -42,5 +42,23 @@ PHASE_STATUS spine ⑤ = 🔴 DOC-ONLY → 🟡 S0a 착수. W2(dead-on-arrival) 
 3. **⑤-S3/S4/S5** TP/무효화/SL enforce — codex_required 최고위험 = **대표님+Codex 게이트**(Codex 일몰 전 front-load 권장).
 4. 병행 Stage 1: W1(WS-scalp fire 재배선, order_execution), W3(entry_params dead-link), W5/W6(위생).
 
-## 미커밋
-코드 변경 미커밋(대표님 검토 후 커밋). 커밋 원하시면 진행.
+## 커밋
+- `f5cc16d feat(manage): ⑤-S0a — scenario_type carry`
+- `bba361e docs: skeleton-first 워크플로 전면 재정렬 + 자료조사/검수 스택 + /goal 보강`
+- (⑤-S1) feat(manage): ⑤-S1 — scenario_type별 무효화 predicate (아래)
+
+---
+
+## ⑤-S1 — scenario_type별 무효화 predicate (첫 소비자, observe-journal)
+
+**구현**: `engine/observe/analysis/position_thesis.py` 신규 `invalidated_by_scenario(side, scenario_type, mark, structural_invalidation, mss_4h)` — (a)4H MSS flip(invalidated_by_mss SSOT 재사용) + (b)mark 가 structural_invalidation(ZoneScenario.structural_sl, S0a carry) 너머 = `structural_boundary_lost` + scenario 라벨. `engine/manage/manage/position_monitor.py` #3b 가 Position.scenario_type(**S0a carry 첫 소비자**)+structural_invalidation 소비해 would_thesis_exit journal 기록. **observe-only(실청산 0, _close_full 미호출)**.
+
+**검증**: pytest 전체 EXIT=0 · 신규 6 단위테스트(tests/test_position_thesis.py) · py_compile · safety_invariant_check PASS · **Codex xhigh S0=0**(observe-safe·lookahead 없음·부호 정확·MSS SSOT 보존). **보완 3건 반영**(검수→보완→검수): ①docstring 계약 명확화 ②dedup 주석 정확화(사유 시그니처당 1회) ③journal safe-float(corrupt struct_inval robustness).
+
+**Changed**: position_thesis.py·position_monitor.py·tests/test_position_thesis.py(코드) + flow/manage/monitor.md·PHASE_STATUS.md(docs).
+
+**Phase**: W2(dead-on-arrival) = 🟢 봉합 시작(시나리오가 Position 에서 더 이상 죽지 않음). ⑤ spine = S0a+S1.
+
+**다음**: ⑤-S2(LLM PositionSnapshot 주입, schemas.py:104+orchestrator.py:980, /codex-review) → S3~S5 enforce(대표님+Codex 게이트, Codex 일몰 전 front-load). 병행 W1(WS-scalp fire)·W3(entry_params).
+
+⚠️ structural_boundary 는 mark 기준 observe(intrabar) → enforce(S4)는 종가확인 필요.
