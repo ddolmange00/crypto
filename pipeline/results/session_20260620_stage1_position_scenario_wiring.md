@@ -86,3 +86,20 @@ PHASE_STATUS spine ⑤ = 🔴 DOC-ONLY → 🟡 S0a 착수. W2(dead-on-arrival) 
 **Changed**: engine/manage/manage/dynamic_tp_reanchor.py(코드) + tests/test_dynamic_tp_reanchor.py + flow/manage/monitor.md·PHASE_STATUS.md(docs).
 
 **Phase**: ⑤ spine = S0a+S1+S2+**S3(TP enforce)**. observe→enforce 첫 전환. 남음 = S4(무효화 청산, liquidation_logic)·S5(구조 SL, stop_loss_logic) = 대표님+Codex 게이트(최고위험).
+
+---
+
+## W3 — entry_params dead-link: 조사 결과 = 미배선 유지(설계결정 필요)
+
+대표님 선택(W1/W3/W6)에 따라 W3 착수 → **Codex front-load 검수가 S1 적발 → revert**.
+
+**발견(실코드 검증)**: `link_entry_params_to_trade`(entry_parameter_policy.py:470)는 호출부 0(dead). 재배선 시도 중 *더 깊은 사실* 확정 —
+- enqueue 는 `build_entry_decision`(bot_scan.py:690)에서 LLM entry_params 적용(bot_scan.py:1293)보다 **먼저** 일어남.
+- fire signal 은 `scenario_fire.py:84` 가 **zone 구조좌표(sl/tp)로 새로 생성** → LLM 조정 SL/TP 미사용.
+- ∴ **LLM entry_params 는 B5 fire 경로에서 architecturally dead**(조정값이 실 체결에 안 쓰임). 링크하면 *안 쓰인 결정을 체결에 오귀속* = learning_loop **S1**(attribution 오염, Codex xhigh 적발).
+
+**조치**: W3 링크 wiring revert(pipeline.py·test 원복, diff 0). bot_scan.py:1311 주석을 발견 기록으로 갱신. **게이트 준수: 채택 S1 → 미배선 유지**(오염 커밋 회피 — Codex front-load 가치 입증).
+
+**부활 = 설계결정(대표님 게이트)**: ①LLM entry_params 조정을 enqueue *전* 적용 + ZoneScenario 에 carry(조정 SL/TP 가 fire 에 반영) → 그 후 링크 의미 생김. 또는 ②zone-scenario 구조 SL/TP 로 대체 확정하고 entry_params LLM 기능 은퇴. **둘 다 order-path 설계 변경이라 대표님 결정 필요.**
+
+**Changed**: bot_scan.py(주석=발견 기록)·PHASE_STATUS.md(W3 행)·세션결과. (pipeline.py·test=원복.)

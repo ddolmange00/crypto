@@ -1308,9 +1308,12 @@ def _run_scan_once_impl() -> Optional[str]:
         # B5(2026-06-15): zone-entry 단일 알고리즘 — 즉시진입(legacy execute_signal) 폐기. 진입 enqueue 는
         # 상류 build_entry_decision 에서 이미 됨 → scenario watcher 가 가격이 zone 좌표(enter1/enter2) 도달
         # 시 _fire_fn 으로 발주(born_pct 끝물진입 근본치료). 체결 알림·freq_kill·position_store 갱신은
-        # fire 경로(_fire_fn post-fill bookkeeping)가 담당. ⚠️ IMP-122 entry_params 링크
-        # (link_entry_params_to_trade)는 현재 호출부 0=dead(B5 갭, PIPELINE_15STAGE_FLOWMAP E10) — fire
-        # 경로 미배선이라 entry_params↔체결 귀속 끊김(재배선=Phase E). 여기선 stale entry-param decision 정리만.
+        # fire 경로(handle_scenario_fire_post_fill)가 담당. ⚠️ IMP-122 entry_params 링크(link_entry_params_to_trade)는
+        # 현재 dead(호출부 0). W3(2026-06-20) 조사로 *더 깊은 사실* 확정: LLM entry_params 조정(아래 1293)은
+        # enqueue(build_entry_decision, 상류) *후* 적용되고 fire signal 은 scenario_fire.py 가 zone 구조좌표로 새로
+        # 만들어 → LLM 조정 SL/TP 는 실 체결에 미사용(B5 architecturally dead). 링크하면 안 쓰인 결정을 체결에
+        # 오귀속(learning S1, Codex 확인) → 미배선 유지. 부활은 "LLM 조정을 enqueue 전 적용+ZoneScenario carry"
+        # 설계결정 필요(대표님 게이트). 여기선 stale entry-param decision 정리만.
         _consume_entry_param_decision(signal.symbol)
         continue
 
