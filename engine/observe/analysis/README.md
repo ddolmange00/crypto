@@ -70,6 +70,18 @@ component 분해)·slice-E IC(per-engine 측정 IC)**.
   **1회 조기산출**(_appr_char, zone try *밖*=결합 회귀 차단) 후 zf approach_mod + appr_* emit 양쪽 재사용(이중계산
   회피, 함수스코프 init=NameError 방지). 라이브검증=appr_char 동일 emit·mod 적용(현 neutral=0). Codex high
   S0/S1/S2=0(appr_* byte-identical·single-compute·correct-zone·observe-only·approach_mod ±0.5 clamp 확인).
+- **💡 ③ 아이디어 리서치(2026-06-20, 생성적 — 계획 R-3~R-6 *너머* 문헌·미시구조·타시스템 스캔, 대표님 지시)**:
+  핵심 통찰=대부분 "새 탐지"가 아니라 **orphan primitive 를 zone-family 로 ingest + 결합/검증 방법**이 진짜 갭.
+  **TOP(genuinely-new)**: ①liq-cluster *weighted magnet field*+cascade-fragility flip(고밀도=hold→break 반전,
+  R-4 "ingest"보다 깊음, `liquidation_map.py:130/195` orphan 존재) ②**orderbook resting-wall+absorption=진짜
+  직교 family**(G3가 원한 √N_eff 실증가 소스, `orderbook.py:46/96/136` orphan, WS 필요) ③**Bayesian per-level
+  hold-prob**(Beta-Binomial posterior가 정적 inverted-U `_TOUCH_CURVE:56` 대체=data-updated) ④**Ledoit-Wolf
+  shrunk 상관행렬→`n_eff_from_corr`**(현 scalar ρ̄ prior 대체, conviction AUC0.49 근본"상관 미제거"직격, 행렬경로
+  `effective_breadth.py:69` dormant). **TIER2**: ⑤GEX/gamma-wall+expiry-decay max-pain ⑥HVN/LVN 거동 tag
+  (LVN=가속/HVN=반전선반) ⑦isotonic grade→hold-rate(quantile bins 대체, 단조보장) ⑧**PBO+Deflated-Sharpe+
+  purged-CV anti-overfit 게이트**(R-6 enforce 前 필수 — 현 AUC>0.55 단독 불충분, López de Prado). **기각(hype/
+  중복)**: BTCC"82%"(벤더마케팅)·HRP(signal-blind 오용)·naked-POC/FVG/OBI 재탐지(이미 엔진)·Flowsurface 설치(시각화터미널).
+  설계문서 §7에 backlog+시퀀싱 반영. 출처=Glassnode·López de Prado PBO·Ledoit-Wolf·Adams-MacKay BOCD·SpotGamma GEX.
 ### 2026-06-19
 - **4-패널 이론 종합**(퀀트/시장구조/차트MTF/내부) → 결합 = normalize→6직교그룹→denoise/등가중→√BR_eff·shrunk_IC.
   문헌: Grinold-Kahn IR=IC√BR · Buckle 2004 BR_eff · DeMiguel 1/N>최적화 OOS · Cont OFI · Stoikov microprice ·

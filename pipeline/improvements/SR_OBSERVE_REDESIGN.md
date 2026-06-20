@@ -66,4 +66,26 @@ R-1~R-5 = observe-safe(②와 동일 카덴스). R-6 = 유일 behavioral·데이
 - S1(squeeze 기하): R-4가 nearest_support.hi/nearest_resistance.lo 이동 시 squeeze fee-floor 재검(좌표=codex_required).
 - 각 슬라이스: 회귀0 + Codex xhigh 적대검증(일몰 전) + 문헌 prior(0-A).
 
+## 7. 추가 아이디어 backlog (생성적 idea-research 2026-06-20 — 계획 R-3~R-6 너머)
+
+> 핵심 통찰: 대부분 "새 탐지"가 아니라 **orphan primitive 를 zone-family 로 ingest + 결합/검증 방법 업그레이드**가 진짜 갭. 출처·hype판정 = README ③ idea log + 자료 출처 인용.
+
+**A. 직교 family 확장(G3 직격 — √N_eff 실증 증가):**
+- **I-1** liq-cluster를 *weighted magnet field*로 ingest + **cascade-fragility flip**(고밀도 cluster=자석→hold→break 반전 기대). R-4 "level ingest"보다 깊음. orphan=`liquidation_map.py:130/195`. ingest=observe-safe, flip이 squeeze/RR좌표 건드리면 codex_required.
+- **I-2** **orderbook resting-wall + absorption = 진짜 직교 micro-S/R family**(OHLC파생과 유일 독립 → √N_eff 실제 성장). orphan=`orderbook.py:46/96/136`(imbalance/iceberg/gap), WS 필요(REST 무용·spoof 주의). observe-safe 기록.
+- **I-5**(tier2) GEX/gamma-wall(Deribit, call=저항/put=지지/zero-gamma=vol flip) + **expiry-decay max-pain**(만기 임박 강화, 현 flat). 크립토 pinning은 SPX보다 약함(만기 24-48h만). observe-safe.
+- **I-6**(tier2) **HVN/LVN 거동 tag**(LVN=빠른 traversal 가속 / HVN=반전 선반) — 자석강도와 별개 hold/break prior. observe-safe.
+
+**B. 결합 척추 업그레이드(①②③ 공통):**
+- **I-4** **Ledoit-Wolf shrunk 상관행렬 → `n_eff_from_corr`**(현 scalar ρ̄=0.8/0.1 prior 대체, *측정*된 family 상관). conviction AUC0.49 근본("상관 미제거") 직격. 행렬경로 `effective_breadth.py:69` 이미 존재(dormant). `build_engine_corr_map.py` 재사용([[project_engine_corr_map_b6]]). **learning_loop codex_required §6**.
+- **I-3** **Bayesian per-level hold-prob**(Beta-Binomial posterior: touch hold→α+1/break→β+1, `hold_prob=(α+holds)/(α+β+touches)`) = 정적 inverted-U `_TOUCH_CURVE`(zone_score.py:56) 대체. R-3 forward label 소비. observe-safe→사이징 연결 시 §6.
+- **I-7**(tier2) **isotonic regression grade→hold-rate**(quantile bins `grade_zones` 대체, 단조 보장). 저표본 과적합 주의(population 가드 유지). R-3 label 소비.
+
+**C. 검증·안티과적합(R-6 enforce 게이트 — 필수):**
+- **I-8** **PBO(backtest overfit 확률, CSCV)+Deflated Sharpe+purged/embargoed CV**. R-6 현 게이트(AUC>0.55+joined≥30) **단독 불충분** → IC-reweight 가 curve-fit 노이즈인지 차단. López de Prado 표준. **codex_required**(learning_loop enforce 게이트, S0-adjacent lookahead/overfit).
+
+**기각(hype/이미커버)**: BTCC"82% 반전"(벤더마케팅 미검증)·HRP(signal-blind min-variance=신호결합 오용)·naked-POC/FVG/OBI 재탐지(이미 standalone 엔진)·Flowsurface 설치(시각화 터미널=형태 부적합·vetting 게이트).
+
+**시퀀싱(기존 R-cadence + 데이터게이트 도리 존중):** 1) I-2 orderbook-wall + I-1 liq-magnet(직교 family, orphan 존재, R-4 확장) → 2) I-8 PBO/DSR 게이트(R-6 enforce 前 필수) → 3) I-4 shrunk 상관 + I-3 Bayesian posterior(R-3 label 후, §6) → 4) I-5/I-6/I-7(2차 wave).
+
 ## 6. 자료조사·아이디어 누적 = engine/observe/analysis/README.md `## 자료조사·아이디어`(③ 섹션). 새 파일 금지.
