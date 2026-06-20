@@ -237,6 +237,23 @@ def test_build_entry_decision_generates_decision_id_and_context():
     assert "sector" not in ed.context
 
 
+def test_build_entry_decision_persists_market_state(monkeypatch):
+    # ①-갭1: 6그룹 market_state_score 결과가 entry_decisions ctx 에 영속(forward-IC backfill 토대).
+    # analyze_snapshot 동일 snapshot 재계산(lookahead 0) — 순수 observe, 라이브 결정 무관.
+    import json
+    snap = _Snap(c1h=_uptrend_1h(), c15m=_flat_15m(vols=[1.0] * 40))
+    sig = _Sig("BTCUSDT", "long", "Day15m")
+    ed = build_entry_decision(sig, [sig], snap, regime="up_trend")
+    for k in ("market_state_score", "market_conviction", "market_group_scores",
+              "market_br_eff", "market_n_active", "market_rho_bar", "market_coverage"):
+        assert k in ed.context, f"{k} 미영속"
+    assert isinstance(ed.context["market_state_score"], float)
+    assert isinstance(ed.context["market_group_scores"], dict)   # JSON 직렬화 가능
+    # journal 영속 라운드트립(to_dict→json) — market_* 가 직렬화되는지.
+    blob = json.dumps(ed.to_dict(), ensure_ascii=False, default=str)
+    assert "market_state_score" in blob and "market_group_scores" in blob
+
+
 def test_build_entry_decision_reuses_existing_decision_id():
     snap = _Snap()
     sig = type("S", (), {

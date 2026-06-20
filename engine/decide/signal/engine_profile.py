@@ -1228,6 +1228,26 @@ def _build_decision_context(
             ctx["pattern_tier"] = _pt
     except Exception:  # noqa: BLE001 — observe, 진입 결정 무관
         pass
+
+    # ①-갭1 (2026-06-21, MARKET_ANALYSIS_OBSERVE_REDESIGN.md §7) — 6그룹 market_state_score 결과를
+    # 진입결정 ctx 에 영속(entry_decisions journal). 현재 CryptoAnalysisReport 의 메모리 observe 로만 존재 →
+    # forward-IC/AUC 사후검정의 *데이터 배관 자체*가 미완(영속 안 하면 Stage 2 에서 "데이터 없음" dead-link).
+    # analyze_snapshot 은 *동일 snapshot* 으로 재계산(진입가/SL 이후 데이터 미사용 = lookahead 0, forward-only)
+    # 이고 _safe_market_state 가 fail-soft. **순수 observe** — entry_evidence/tilt 가 market_* 키를 안 읽음
+    # (라이브 .score/grade/사이징 무변경, grep 확인). zs_/regime_verdict/elig_ 블록 동형 + 토글 없음(도리#6).
+    try:
+        from engine.observe.analysis.confluence import analyze_snapshot as _analyze_ms
+        _msr = _analyze_ms(snapshot)
+        if _msr is not None:
+            ctx["market_state_score"] = _msr.market_state_score
+            ctx["market_conviction"] = _msr.market_conviction
+            ctx["market_group_scores"] = dict(_msr.market_group_scores or {})
+            ctx["market_br_eff"] = _msr.market_br_eff
+            ctx["market_n_active"] = _msr.market_n_active
+            ctx["market_rho_bar"] = _msr.market_rho_bar
+            ctx["market_coverage"] = _msr.market_coverage
+    except Exception:  # noqa: BLE001 — observe, 진입 결정 무관(fail-soft 키 생략)
+        pass
     return ctx
 
 
