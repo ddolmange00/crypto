@@ -56,6 +56,24 @@ component 분해)·slice-E IC(per-engine 측정 IC)**.
 
 ## 6. 자료조사·아이디어 (running log — 새 파일 금지, 여기 날짜로 누적)
 
+### 📋 R-4b 구현계획 (심층조사 2026-06-20 후 — ⭐모집단 의심 pivot)
+> R-4a(liq family) AUC 플랫의 깊은 의미: "family 부족"(설계 SSOT 진단)이 아니라 **static zone quality가
+> generic-touch hold/break를 예측 못 함**일 개연성 — IR=IC·√BR 에서 **IC≈0이면 √BR 키워도 0**
+> ([[project_alpha_combination_framework]] "IC≤0이면 √N 먼저 아니고 음IC 제거 먼저"). family 무한증식 = 함정.
+>
+> **그래서 R-4b 진짜 deliverable = validator 모집단 분할**(family 추가 아님). R-3 generic nearest-touch
+> (n=4154) ≠ 라이브 setup-entry(engine-selected 좁은 고품질 모집단). **generic AUC 0.49가 selected 모집단서도
+> 0.49란 보장 0.** validator에 subset 필터 추가(floor_ok·orderly approach·n_fam≥3·family별 conditional AUC) →
+> subset AUC가 generic 0.49와 유의差면 = static quality는 *선택* 모집단서 정보적 = R-6 정당화. 안 다르면 =
+> static quality 약함 확정 → family 추가 중단, R-5/R-6 pivot + zone-strength observe building-block 동결.
+>
+> **빌드(2개)**: ①**validator 모집단 분할**(`analyze_zone_strength_forward.py`, offline·script — 결정적·저비용)
+> ②HVN/LVN volume-node family(`compute_volume_node_score` 신규 순수함수 — `compute_volume_profile` bucketing
+> 재사용·히스토그램은 지역변수라 재계산, `_zone_score_ctx` cs 재사용·fam_q "vnode" 5번째). **단 기대 낮게**
+> (또 플랫 가능). 순서=validator 분할 먼저(결정) → 결과로 HVN/LVN vs pivot 확정.
+> **빼는 것**: orderbook-wall(20-lvl REST가 HTF zone 미도달+spoof=무용, defer). family 무한증식.
+> 안전: HVN/LVN도 R-4a observe-safe ctx-proximity 패턴(detection/좌표 불변, _raw_aux_levels 금지). lookahead clean.
+
 ### 📋 R-4 구현계획 (심층조사 2026-06-20 후 — observe-safe 직교 family)
 > R-3 발견(AUC≈0.49, 원인=대부분 1 family→s_conf 협소) → R-4 = 직교 family 추가로 n_fam 변동 생성.
 > ⚠️ **설계 SSOT §4 R-4 "_raw_aux_levels ingest"는 함정**(GradedZone 경계 변경 → squeeze 기하 → 진입좌표
@@ -80,6 +98,18 @@ dyn:ema_proximity[ctx]}` → `s_conf=Σ(cw·v)/Σcw`, `family_confluence=s_conf�
 **안전**: zstr_* 소비자 0(byte-identical), Optional 필드 fail-soft, liquidation_map=candle-derived·lookahead-safe·무네트워크.
 **잔여(R-4b)**: I-2 orderbook-wall proximity(REST depth 20-lvl, snapshot 가용=설계 "WS-blocked"는 과장, spoof 저-weight) +
 **HVN/LVN 거동 tag**(생성적 #2, compute_volume_profile 이미계산·HVN↔liq-cluster 이중확인=직교성↑). 검증=R-3 validator 재실행(AUC 개선?).
+
+#### ⭐⭐ R-4b 결정적 결과 (2026-06-20) — static zone-quality는 hold/break 예측 못 함 (모집단 가로질러 확정)
+validator 모집단 분할 실행(pooled, n=4194): **all 0.482 / floor_ok 0.481 / orderly 0.485 / n_fam≥3 0.482 /
+floor_ok&orderly 0.484** — **어느 subset도 0.55 미달·유의 상승 0**. → "잘못된 모집단" 가설 **반증**: setup-entry-like
+선택 모집단에서도 ZoneStrength가 hold/break 무변별. **IC≈0 확정**(IR=IC·√BR → √BR 키워도 0). **결정:**
+- ❌ HVN/LVN·orderbook family 추가 **취소**(validator가 무의미 증명 — 더 쌓아도 IC≈0).
+- ❌ R-6 IC-reweight도 무의미(전 feature IC≈0).
+- ✅ **ZoneStrength 머신은 정확·complete observe building-block로 *동결***(R-1~R-4 올바름, byte-identical) — 단
+  *hold/break 예측자 아님*(validator-proven). 상대-품질/표시용으론 여전히 유효(hold/break oracle 아닐 뿐).
+- 🎯 **예측 신호는 동적**(approach/order-flow) — approach_appr만 미세 lift(0.490→0.493). 이미 R-2 배선됨.
+- → ③ 다음(R-5/R-6)은 저가치. 대표님 결정 대기: ③ 동결+다음 컴포넌트 / ③를 동적-신호 중심으로 refocus.
+교훈: 측정이 헛수고를 막음 — family·reweight 더 쌓기 전에 validator가 "static quality 자체가 약하다"를 결정적으로 증명.
 
 #### ✅ R-4a 구현·검수 결과 (2026-06-20)
 구현 완료(observe-safe ctx-proximity 경로 — Codex S0/S1=0: detection/select_style_sr/좌표 untouched, _lqm reuse,

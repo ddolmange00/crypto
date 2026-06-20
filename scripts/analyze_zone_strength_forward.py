@@ -90,6 +90,22 @@ def _strength(zone, vol_ref, ctx, approach_mod: float) -> float:
     return float(compute_zone_strength(feat, approach_mod=approach_mod).strength)
 
 
+def _strength_full(zone, vol_ref, ctx):
+    """R-4b: (strength, floor_ok, n_fam) — 모집단 분할 subset 조건 산출용. n_fam = present confluence family 수
+    (struct 항상 + vwap/ema/liq 비-None). floor_ok = 절대floor 통과(touch≥1∧prom≥micro∧coverage≥thr)."""
+    feat = compute_zone_features(zone, vol_ref=vol_ref, ctx=ctx)
+    zs = compute_zone_strength(feat)
+    n_fam = 1 + sum(1 for x in (feat.vwap_proximity, feat.ema_proximity, feat.liq_proximity) if x is not None)
+    return float(zs.strength), bool(zs.floor_ok), n_fam
+
+
+def _approach_char(hist, side: str):
+    """hist → approach character(orderly/panic/neutral). 모집단 필터(setup-entry-like)용."""
+    snap = types.SimpleNamespace(candles_15m=tuple(hist))
+    appr = classify_approach_character(snap, side)
+    return (appr or {}).get("character", "neutral")
+
+
 def _approach_mod(hist, side: str, zone_role: str) -> float:
     """hist 를 snapshot wrap → classify_approach_character → approach_strength_mod(다가가는 zone)."""
     snap = types.SimpleNamespace(candles_15m=tuple(hist))   # candles_attr 기본 'candles_15m' 재사용
@@ -117,8 +133,19 @@ def _decile_holdrates(pairs):
     return out, (round(mono, 3) if mono is not None else None)
 
 
+def _subset_auc(samples, pred):
+    """pred(rec)==True 인 sample subset 의 pooled AUC + n + hold_rate. None if 표본부족/단일클래스."""
+    sub = [r for r in samples if pred(r)]
+    if len(sub) < 30:
+        return {"n": len(sub), "auc": None, "hold": None}
+    auc = compute_auc([r["s"] for r in sub], [r["hold"] for r in sub])
+    hr = sum(1 for r in sub if r["hold"]) / len(sub)
+    return {"n": len(sub), "auc": (round(auc, 4) if auc is not None else None), "hold": round(hr, 3)}
+
+
 def analyze(symbols, tfs, bars, fwd, step):
     out = {}
+    pool = []   # R-4b: 전역 pooled sample 기록(모집단 분할 subset AUC) — {s, hold, floor_ok, n_fam, orderly}
     for sym in symbols:
         for tf in tfs:
             try:
@@ -153,25 +180,34 @@ def analyze(symbols, tfs, bars, fwd, step):
                     tested, reacted = _react(lvl, side, fwd_c, atr)
                     if not tested:
                         continue
-                    s_base = _strength(zone, vol_ref, ctx, 0.0)
+                    s_base, floor_ok, n_fam = _strength_full(zone, vol_ref, ctx)
                     base.append((s_base, bool(reacted)))
                     amod = _approach_mod(hist, aside, role)
                     appr.append((_strength(zone, vol_ref, ctx, amod), bool(reacted)))
+                    pool.append({"s": s_base, "hold": bool(reacted), "floor_ok": floor_ok,
+                                 "n_fam": n_fam, "orderly": _approach_char(hist, aside) == "orderly"})
             base_dec, base_mono = _decile_holdrates(base)
-            appr_dec, appr_mono = _decile_holdrates(appr)
             out[f"{sym}:{tf}"] = {
                 "samples": len(base),
                 "hold_rate": round(sum(1 for _, h in base if h) / len(base), 3) if base else None,
                 "auc_base": (round(a, 4) if (a := compute_auc([s for s, _ in base], [h for _, h in base])) is not None else None),
                 "auc_approach": (round(a, 4) if (a := compute_auc([s for s, _ in appr], [h for _, h in appr])) is not None else None),
-                "decile_holdrate_base": base_dec,
                 "monotonicity_base": base_mono,
             }
+    # R-4b 모집단 분할(pooled, 결정적): generic 전체 vs setup-entry-like subset.
+    out["__subsets__"] = {
+        "all": _subset_auc(pool, lambda r: True),
+        "floor_ok": _subset_auc(pool, lambda r: r["floor_ok"]),
+        "orderly": _subset_auc(pool, lambda r: r["orderly"]),
+        "n_fam>=3": _subset_auc(pool, lambda r: r["n_fam"] >= 3),
+        "floor_ok&orderly": _subset_auc(pool, lambda r: r["floor_ok"] and r["orderly"]),
+    }
     return out
 
 
 def _fmt(res):
     lines = ["", "ZoneStrength forward 검증 — AUC>0.55 ∧ decile 단조 증가 시 strength=hold 예측 정당(G2).", ""]
+    subsets = res.pop("__subsets__", None)
     auc_b, auc_a, ns = [], [], 0
     for k in sorted(res):
         r = res[k]
@@ -191,6 +227,16 @@ def _fmt(res):
         lines += ["", f"  종합 n={ns} | per-slice AUC 평균(pooled 아님) base={mb} appr={ma}(근사)",
                   f"  평결: {'✅ strength 예측력 有(AUC>0.55)' if mb > 0.55 else '❌ 변별 미달(AUC≤0.55)'}"
                   f" | approach 기여: {'＋' if (ma and ma > mb) else '中立/－'}"]
+    # R-4b 모집단 분할(pooled) — generic 전체 vs setup-entry-like subset 의 AUC 비교(결정적).
+    if subsets:
+        lines += ["", "  ── 모집단 분할(pooled AUC) — subset 이 generic 0.49 와 유의差면 'static quality는 *선택* 모집단서 정보적' ──"]
+        _all = subsets.get("all", {})
+        for name in ("all", "floor_ok", "orderly", "n_fam>=3", "floor_ok&orderly"):
+            sv = subsets.get(name, {})
+            delta = (f" Δ={round(sv['auc'] - _all['auc'], 4):+}" if (sv.get("auc") and _all.get("auc")) else "")
+            lines.append(f"    {name:18s} n={sv.get('n',0):5d} AUC={sv.get('auc')} hold={sv.get('hold')}{delta}")
+        lines.append("    → subset AUC 가 0.55+ 또는 all 대비 유의 상승이면 R-6 정당(선택 모집단서 변별), "
+                     "아니면 static zone-quality 약함 확정→R-5/R-6 pivot.")
     return "\n".join(lines)
 
 
