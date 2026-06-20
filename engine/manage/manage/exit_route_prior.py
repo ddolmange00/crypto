@@ -27,6 +27,7 @@ ratchet_breakeven_stop 체인을 그 좌표로 재호출한다. generic 값은 �
 """
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, Optional
 
 from engine.decide.scenario.types import (
@@ -62,6 +63,8 @@ def would_manage_route(
     hold_minutes: int,
     native_max_hold: Optional[int],
     freeze: bool = False,
+    cvd_div: Optional[float] = None,
+    cvd_z: Optional[float] = None,
 ) -> Dict[str, Any]:
     """archetype 출구 라우팅이 '무엇일지' 산출(record-only). 실액션·mutate 0 — 순수 read 산출만.
 
@@ -115,6 +118,13 @@ def would_manage_route(
         would_time_cap, would_time_ext = _would.effective_max_hold, _would.extended
         gen_time_cap, gen_time_ext = _gen.effective_max_hold, _gen.extended
 
+    # --- ⑤-P3: spot-perp CVD flow 컨텍스트 (annotation, CVD 단독 무효화 금지) ---
+    # 보유 포지션 *반대* flow(long+div<0 / short+div>0) = 보유논리 역행(exit 확증 후보) → cohort flow 축.
+    # div=spot흡수(+)/분산(−) 부호(cvd_imbalance SSOT). cvd_div None/비유한 → None(미관측 폴백).
+    cvd_opposes: Optional[bool] = None
+    if cvd_div is not None and math.isfinite(float(cvd_div)):
+        cvd_opposes = (float(cvd_div) < 0.0) if is_long else (float(cvd_div) > 0.0)
+
     return {
         "archetype": arch, "scenario_type": scn, "signal_engine": gen_eng, "proxy_engine": proxy_eng,
         "would_trail_mult": would_trail_mult, "gen_trail_mult": gen_trail_mult,
@@ -123,6 +133,7 @@ def would_manage_route(
         "would_time_cap_min": would_time_cap, "gen_time_cap_min": gen_time_cap,
         "would_time_extended": would_time_ext, "gen_time_extended": gen_time_ext,
         "native_max_hold": native_max_hold, "freeze": bool(freeze),
+        "cvd_div": cvd_div, "cvd_z": cvd_z, "cvd_opposes_position": cvd_opposes,
     }
 
 

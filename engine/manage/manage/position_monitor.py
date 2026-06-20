@@ -574,10 +574,22 @@ class PositionMonitor:
                     if _wmr_trend in ("bullish", "bearish"):
                         _wmr_aligned = (_wmr_trend == "bullish") if is_long else (_wmr_trend == "bearish")
                     _wmr_atr = atr_by_symbol.get(symbol) if atr_by_symbol is not None else None
+                    # ⑤-P3: manage-time spot-perp CVD flow 컨텍스트 — ①-갭2 provider 캐시(재fetch 0) 재사용.
+                    # observe_positioning 이 스캔당 산출한 (div,z) → would_manage_route 에 flow 축 annotation
+                    # (CVD 단독 무효화 금지; 미관측/키불일치 → None 폴백).
+                    _wmr_cvd_div = _wmr_cvd_z = None
+                    try:
+                        from engine.observe.analysis.divergence_baseline import get_cvd_provider
+                        _cvd_pair = get_cvd_provider().last_signed(symbol)
+                        if _cvd_pair is not None:
+                            _wmr_cvd_div, _wmr_cvd_z = _cvd_pair
+                    except Exception:  # noqa: BLE001 — observe, CVD 미가용 시 None
+                        _wmr_cvd_div = _wmr_cvd_z = None
                     _wmr = _wmr_fn(
                         position=position, atr=_wmr_atr, trend_aligned=_wmr_aligned,
                         fav_r=_fav_r, max_fav_r=getattr(position, "max_favorable_r", None),
-                        hold_minutes=hold_minutes, native_max_hold=_wmr_native, freeze=_freeze)
+                        hold_minutes=hold_minutes, native_max_hold=_wmr_native, freeze=_freeze,
+                        cvd_div=_wmr_cvd_div, cvd_z=_wmr_cvd_z)
                     # dedup: archetype 불변 episode 의 30분 hold-bucket 당 1회(매 tick 재기록 방지, 버킷 넘어가면
                     # 재기록 허용 = trajectory 관측). _wte_seen 과 독립 set(would_thesis_exit dedup byte-identical).
                     _wmr_key = f"{symbol}|{side_str}|{position.entry_price}|{_wmr['archetype']}|{hold_minutes // 30}"

@@ -138,3 +138,38 @@ def test_short_side_classify_and_no_mutation():
                            hold_minutes=10, native_max_hold=60, freeze=False)
     assert w["archetype"] == "momentum_breakdown"
     assert p.stop_loss == sl_before
+
+
+# ── (D) ⑤-P3: CVD flow 컨텍스트 (annotation, 보유 반대 flow=역행) ──────────────
+def _wmr_cvd(side, cvd_div):
+    p = _pos(side=side, scenario_type=ST_BREAKOUT_RETEST_LONG, signal_engine="TrendPullback")
+    return would_manage_route(position=p, atr=2.0, trend_aligned=True, fav_r=1.0, max_fav_r=1.0,
+                              hold_minutes=10, native_max_hold=60, freeze=False,
+                              cvd_div=cvd_div, cvd_z=2.0)
+
+
+def test_cvd_opposes_long_when_div_negative():
+    # long + div<0(spot 분산=bearish flow) → 보유논리 역행
+    w = _wmr_cvd(PositionSide.LONG, -0.5)
+    assert w["cvd_opposes_position"] is True and w["cvd_div"] == -0.5 and w["cvd_z"] == 2.0
+
+
+def test_cvd_not_opposes_long_when_div_positive():
+    w = _wmr_cvd(PositionSide.LONG, 0.5)
+    assert w["cvd_opposes_position"] is False
+
+
+def test_cvd_opposes_short_when_div_positive():
+    # short + div>0(spot 흡수=bullish flow) → 보유논리 역행
+    w = _wmr_cvd(PositionSide.SHORT, 0.5)
+    assert w["cvd_opposes_position"] is True
+
+
+def test_cvd_none_yields_none_opposes():
+    p = _pos(scenario_type=ST_BREAKOUT_RETEST_LONG, signal_engine="TrendPullback")
+    w = would_manage_route(position=p, atr=2.0, trend_aligned=True, fav_r=1.0, max_fav_r=1.0,
+                           hold_minutes=10, native_max_hold=60, freeze=False)  # cvd 미전달
+    assert w["cvd_opposes_position"] is None and w["cvd_div"] is None
+    # NaN cvd_div → None(미관측 폴백)
+    w2 = _wmr_cvd(PositionSide.LONG, float("nan"))
+    assert w2["cvd_opposes_position"] is None
