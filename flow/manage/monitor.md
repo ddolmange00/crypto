@@ -46,3 +46,18 @@ observe-safe 자율 / ⑤-S3(TP enforce)→S4(무효화 enforce)→S5(SL enforce
 - 관찰 고착 출구(tp_downward·giveback·trail_defer·would_thesis_exit)=cohort 데이터 대기(enforce는 R2 n≥30 후).
 - 안전: SL retreat S1(no-retreat lock 경유만)·disaster-stop/MAX_LOSS_R 위 유지·kill-switch/reduce-only 보존.
 - ⚠️대표님 정정: 데이터검증 제일 마지막. 구현=codex_required(출구액션)=대표님+Codex.
+
+### 2026-06-20 (⑤ 심층조사 검증 — researcher 전수 매핑)
+- **출구 액션 인벤토리 전수**(position_monitor.py:214-1202 우선순위순) 23 액션 확인: MAX_LOSS_R backstop(:315)·
+  ALL_BLOCK carve-out(:330)·triple-barrier 타임스톱(:447)·adaptive RUNNER 연장(:471)·MFE ratchet(:519)·
+  tp_downward(:529 observe)·BE-R(:621)·BTC fast SL(:663)·pre-TP trail(:707)·giveback(:757 observe)·SL hit(:794)·
+  TP2 reanchor(:854)·TP1 partial+SL→BE atomic(:937)·SCALP→SWING(:1062)·불타기(:1109)·Chandelier(:1161)·
+  ghost-drop 회계(:1196)·LLM 10액션(action_executor.py:453-619, orchestrator:787 wired). placeholder 0.
+- **⚠️ 설계문서 사실오류 교정**: POSITION_MANAGE_REDESIGN §1이 `Position.scenario_type` 전제했으나 base.py grep
+  0건 = **Position 미존재**. executor.py:939-945 replace가 structural_* 4필드만 복사, scenario_type 누락. ZoneScenario는
+  보유(zone_scenario.py:338). → **⑤-S0a 선결 슬라이스 추가**(producer carry 1줄, observe-safe). S1/S4 선결조건.
+- **이중구현 경고**(새로 만들지 말 것): 트레일(Chandelier+pre_tp+reanchor)·타임스톱(adaptive+triple_barrier)·
+  TP상하향(reanchor+tp_downward)·BE(breakeven_r=R-multiple SSOT)·partial(partial_exit)·SL no-retreat(3중 가드) 전부
+  존재. memory project_adaptive_exit/dynamic_tp/early_exit 가리키는 작업=전부 코드 구현됨(일부 observe→enforce 대기).
+- **codex_required 분리 확정**: S3(TP enforce)=exit·S4(무효화 청산)=liquidation_logic·S5(시나리오 SL)=stop_loss_logic
+  최고위험(structural_invalidation이 ratcheted SL보다 넓을 수 있음 → set_stop_loss+lock 경유 클램프, GPT-web 수동검수).

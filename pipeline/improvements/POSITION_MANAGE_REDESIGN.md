@@ -18,9 +18,12 @@ LLM exit sanity. **SL/TP/트레일/타임스톱 placeholder 아님.** 결함 2�
 ## 1. 진짜 A→A' 갭 — 대표님 비전("진입 시나리오→동적 관리")이 *생산자측만* 배선
 
 대표님 비전: "진입 순간 시나리오 생성 → 그 시나리오 베이스로 동적 포지션관리." 심층조사 결과:
-- **생산자측 DONE**: ZoneScenario 좌표가 진입 시 Position에 populate + persist(executor.py:929-947 "유일 populate
-  사이트", 주석 "어떤 SL/TP/주문/리스크 경로도 안 읽음=순수 기록"). 필드 = `structural_exit_target`(=scenario.tp)·
-  `structural_invalidation`(=structural_sl)·`exit_target_density`·`scenario_basis`. 양 broker persist.
+- **생산자측 PARTIAL**: ZoneScenario 좌표가 진입 시 Position에 populate + persist(executor.py:929-945 "유일 populate
+  사이트", 주석 "어떤 SL/TP/주문/리스크 경로도 안 읽음=순수 기록"). 복사 필드 = `structural_exit_target`(=scenario.tp)·
+  `structural_invalidation`(=structural_sl)·`exit_target_density`·`scenario_basis` **4개뿐**. 양 broker persist.
+  ⚠️ **`scenario_type`은 Position/OrderRequest에 미존재**(base.py grep 0건, 검증 2026-06-20). ZoneScenario는
+  보유(zone_scenario.py:338)하나 executor replace가 4필드만 복사 → **scenario_type carry는 S1/S4 선결조건**
+  (⑤-S0a, observe-safe 1줄 producer 패치 — 누구도 안 읽으므로 byte-identical).
 - **소비자측 MISSING(확정)**: `engine/manage` 전 트리서 `structural_exit_target|structural_invalidation|
   scenario_basis|exit_target_density|scenario_type` grep = **No matches**. 관리는 engine-agnostic generic:
   SL=entry stop→BE→Chandelier(ATR×3) / TP=신호 고정 TP1/TP2 / 타임스톱=per-engine clock / 무효화=단일 하드코딩
@@ -57,15 +60,16 @@ LLM exit sanity. **SL/TP/트레일/타임스톱 placeholder 아님.** 결함 2�
 
 | 슬라이스 | 내용 | 안전등급 |
 |---|---|---|
+| **⑤-S0a** | **(선결) `scenario_type` producer carry** — executor.py:939-945 replace에 `scenario_type=_scn.scenario_type` 1필드 추가 + Position/OrderRequest dataclass field(default ""). S1/S4가 읽을 대상 확보. 누구도 안 읽음=byte-identical. | **observe-safe**(1줄 producer, 소비자 0) |
 | **⑤-S0** | **scenario-exit divergence observer** — 매 사이클 시나리오-driven SL/TP/무효화가 *무엇일지* `Position.structural_*`/scenario_type 서 산출, generic 실액션과 나란히 journal(기록만). would_thesis_exit/trail_defer observe 패턴 동형. | **observe-safe**(record-only, deep-review 측정무결성) |
-| **⑤-S1** | **scenario_type별 무효화 predicate** — position_thesis.py 단일 4H-MSS → per-scenario_type 무효화(retest-fail/지지상실/reclaim-fail), observe journal. | **observe-safe** |
+| **⑤-S1** | **scenario_type별 무효화 predicate** — position_thesis.py 단일 4H-MSS → per-scenario_type 무효화(retest-fail/지지상실/reclaim-fail), observe journal. *S0a 선결*(scenario_type 도착 후). | **observe-safe** |
 | **⑤-S2** | **LLM PositionSnapshot에 scenario_type/structural_* 주입** — LLM 동적매니저가 시나리오로 추론(대표님 비전의 "동적 시나리오 베이스 관리" 적임 organ, 제안은 이미 risk-gauntlet). | **observe-safe + /codex-review**(context 정합, 신규 액션경로 0) |
 | **⑤-S3** | enforce: 시나리오 구조 TP target(structural_exit_target) > 고정 신호 TP. TP 양방향=SL-retreat 무. | **codex_required + 데이터게이트**(가장 낮은위험 enforce) |
 | **⑤-S4** | enforce: scenario_type 무효화 → 실제 청산(#3c). | **codex_required + 데이터게이트** |
 | **⑤-S5** | enforce: 시나리오 구조 SL — **no-retreat lock 경유만, ratcheted SL 절대 안 넓힘**. | **codex_required 최고위험 + 데이터게이트**(GPT-web 수동검수 권장) |
 
-**자율 가능**: ⑤-S0/S1/S2(observe-safe). **자율 금지**: ⑤-S3/S4/S5(codex_required 출구액션, 대표님+Codex).
-순서: observe(S0-S2) cohort 축적 → enforce TP→무효화→SL(SL-retreat 위험 증가순, R2 sample gate n≥30 후).
+**자율 가능**: ⑤-S0a/S0/S1/S2(observe-safe). **자율 금지**: ⑤-S3/S4/S5(codex_required 출구액션, 대표님+Codex).
+순서: S0a(producer carry) → observe(S0-S2) cohort 축적 → enforce TP→무효화→SL(SL-retreat 위험 증가순, R2 sample gate n≥30 후).
 
 ## 5. 안전 게이트
 - 각 슬라이스: 회귀0 + observe-safe 증명(출구액션/SL no-retreat/disaster-stop 불변 grep) + codex_required면 Codex/deep-review S0/S1=0.
