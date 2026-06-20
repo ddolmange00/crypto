@@ -1,0 +1,51 @@
+# engine/decide/signal/ — ② 차트패턴/방향 (시그널 엔진)
+
+> 컴포넌트: ②차트패턴/방향 · 계층: Scenario(decide) · 전역 phase: [[PHASE_STATUS]] §5컴포넌트 — ②(활성 2026-06-20)
+> 상세 설계 SSOT: [[SIGNAL_SCENARIO_REDESIGN]](pipeline/improvements/) — A→A' 신호 결합·등급.
+
+## 1. 목적
+Observe 시장읽기를 **방향성 신호/시나리오**로 변환. ~50 시그널 엔진이 각자 setup 기반 방향(지지→롱/저항→숏)으로
+TradeSignal 발화 → 합의 결합 → 등급 → 진입. **결함은 ①과 동형**: "어떤 신호냐"가 아니라 "어떻게 합치고 등급매기나"
+(수동 보너스·가산 boost → 상관 이중카운트, AUC 0.49).
+
+## 2. 구조 (모듈 맵 — 7계층 경로 engine.decide.signal.*)
+| 모듈 | 역할 | 상태 |
+|---|---|---|
+| `engine_registry.py` | EngineRegistry(lifecycle filter) — `@register_engine` 미완(`:13`) | 🟡 부분(통합=C-6) |
+| `engine_lifecycle.py` | ACTIVE/DISABLED_MAINTENANCE/EXPERIMENTAL+AUTO_SUPPRESSED(shadow) | 🟢 라이브 |
+| `engine_profile.py` | per-engine 측정/조건 프로필 + build_entry_decision + compute_conviction(①D 완료) | 🟢 라이브 |
+| `base.py` | SignalEngineProtocol.evaluate(snapshot)→TradeSignal | 🟢 |
+| `multi_tf_confluence.py` | 4-TF 합의 boost +5/+12/+20/+30 (**가산 — C-1서 IC·√N_eff 교체**) | 🔴 라이브(교체대상) |
+| `trend_pullback`·`breakdown_signal`·`multi_tf/*`·`setup_primitives` 등 ~50 엔진 | 각 setup 발화 | 🟢 라이브 |
+| `thesis_type.py` | engine→thesis_type 라우팅 SSOT(ENGINE_THESIS allowlist) | 🟢 |
+| (cross) `engine.observe.analysis.cross_engine_confluence` | 직교그룹 √N_eff 합의(①slice A, observe) | 🟢 observe(C-1 재사용) |
+| (cross) `engine.observe.analysis.effective_breadth` | IC 결합 수학(①토대, 재사용) | 🟢 |
+
+## 3. 설계·업그레이드 계획 (A→A', 상세 = [[SIGNAL_SCENARIO_REDESIGN]])
+**①의 effective_breadth/IC 결합을 엔진 합의에 적용**(가산 boost→IC-weight·√N_eff) + 패턴은 기하 아닌 *확인조건*으로
+채점(folklore 차단) + 시나리오 분류기(geometry+volume+approach→thesis_type) + order-flow 게이트(absorption→
+anticipatory / exhaustion→suppress = 1m −EV 치료). 척추 = IR=IC·√N_eff(①과 동일). 방향=setup 불변(veto 금지).
+
+**빌드 순서**: **C-1(다엔진 합의 IC·√N_eff, ①툴킷 직접적용, codex_req)**→C-2(신호품질 6그룹)→C-3(시나리오 분류기)→
+C-4(order-flow 게이트, 1m −EV)→C-5(folklore 차단+thesis_type conflict)→C-6(EngineRegistry 통합)→C-7(등급 AUC, 봇ON후).
+
+## 4. 목표
+- 가산 boost 제거 → 상관 엔진 이중카운트 해소(N_eff). 직교엔진 합의 보상.
+- 패턴 folklore(대칭삼각/페넌트/표준플래그/wedge) 방향 trigger 차단(기하≠수익, Lo 2000).
+- 1m momentum 끝물추격(−EV) → exhaustion suppress.
+- 등급 percentile+단조 net-R+AUC>0.55(현 0.49). observe-first(라이브 불변, AUC 전 enforce 금지).
+- 각 슬라이스: 회귀0 + codex_required면 Codex/deep-review S0/S1=0 + 문헌 prior(0-A).
+
+## 5. 완료사항
+| 항목 | 일자 | 검증 | 커밋 |
+|---|---|---|---|
+| (착수) 2-패널 연구종합 → A' 설계 SSOT | 06-20 | 문헌 prior(0-A) | — |
+
+## 6. 자료조사·아이디어 (running log — 새 파일 금지, 여기 날짜로 누적)
+### 2026-06-20 (② 착수)
+- **2-패널(내부 signal-layer 지도 + 외부 TA/quant)** → 핵심: ②결함=①과 동형(수동 보너스·가산 boost→AUC0.49).
+  기하≠수익(Lo-Mamaysky-Wang 2000), edge=확인조건(volume·location·HTF). 34엔진 ρ̄0.5=N_eff~1.9(√1.9 boost).
+- 내부 gap: ①EngineRegistry 통합 ②신호품질 IC등급(①툴킷 적용) ③STEP4 breakdown+7-state ④anticipatory engine ⑤folklore/conflict.
+- 패턴 등급: A(cup-handle/inv-H&S/double-bottom)·B(strict)·**C folklore 차단**(대칭삼각·페넌트·표준플래그·wedge).
+- 시나리오 판별자: Spring(1~2%관통+abnormal vol+종가 reclaim) vs Breakdown(종가 beyond+follow-through+no reclaim).
+- order-flow state: absorption→anticipatory / exhaustion(z≥|2|·>1.5-2ATR·CVD div)→suppress / ambiguous→confirm.

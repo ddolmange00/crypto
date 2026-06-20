@@ -35,7 +35,7 @@ engine/
 | observe/scanner | ①시장분석(데이터) | market_data·binance_live_client·us_market_client | ⬜ TBD |
 | observe/regime | ①시장분석(레짐) | regime_classifier·macro_regime_provider | ⬜ TBD |
 | observe/market_context | ①시장분석(맥락) | weapon_weights·tier mult | ⬜ TBD |
-| decide/signal | ②차트패턴 | trend_pullback·breakdown·multi_tf·34 엔진·engine_profile | ⬜ TBD |
+| **decide/signal** | ②차트패턴 ← **활성** | trend_pullback·breakdown·multi_tf·~50 엔진·engine_profile | ✅ [README](decide/signal/README.md) |
 | decide/scenario | ④진입 | zone_scenario dispatch·scenario_queue | ⬜ TBD |
 | decide/thesis | ④진입 | thesis_builder(생각→주문) | ⬜ TBD |
 | decide/grade | 등급 | threshold_resolver·tier 분류 | ⬜ TBD |
