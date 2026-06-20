@@ -1008,6 +1008,21 @@ def _build_decision_context(
                 ctx["over_ext_flow_strong"] = _oev.flow_strong
                 ctx["over_ext_action"] = _oev.action
                 ctx["over_ext_hardcap"] = _oev.hardcap
+                # C-4 (2026-06-20, SIGNAL_SCENARIO_REDESIGN.md §5) — order-flow 상태 라벨(observe).
+                # over_ext verdict(_oev) *컴포넌트만 재사용*(재계산·새 z-score·네트워크 0 = lookahead 위험 0)
+                # → ABSORPTION(저-ext+강한 방향 flow+고거래량 = 매집, over_ext가 `pass`로 뭉개는 유일 비중복
+                # 축) / EXHAUSTION(extended+flow역행 = over_ext block relabel, suppress는 데이터반증→observe만)
+                # / AMBIGUOUS. of_state = 기록만(over_ext 단일 SSOT action 경로 불변, byte-identical).
+                if os.getenv("CRYPTO_ORDER_FLOW_STATE_OBSERVE_ENABLED", "1").strip().lower() not in (
+                    "0", "false", "no", "off", ""
+                ):
+                    try:
+                        from engine.decide.signal.order_flow_state import classify_order_flow_state
+                        _ofs = classify_order_flow_state(_oev)
+                        if _ofs is not None:
+                            ctx.update(_ofs.as_observe_dict())
+                    except Exception:  # noqa: BLE001 — observe, 진입 결정 무관
+                        pass
         except Exception:  # noqa: BLE001 — observe, 진입 결정 무관
             pass
 

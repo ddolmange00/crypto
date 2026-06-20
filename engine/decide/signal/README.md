@@ -42,7 +42,8 @@ C-4(order-flow 게이트, 1m −EV)→C-5(folklore 차단+thesis_type conflict)�
 | (착수) 2-패널 연구종합 → A' 설계 SSOT | 06-20 | 문헌 prior(0-A) | e44eecf |
 | C-1: 다엔진 합의 √N_eff 결합(`engine_consensus.py`, observe) — 가산 boost A' 대체 | 06-20 | 5434 PASS, Codex(S2 taxonomy·S3 보완) | 562d276 |
 | C-2: 단일신호 6차원 품질(`signal_quality.py`, observe) — cross-DIMENSION √N_eff + thesis-aware veto | 06-20 | 전체 PASS+17신규, Codex xhigh S0/S1=0(S2 regime의미·S3 이중호출 수정) | 7b0b917 |
-| C-3: price-action 시나리오 분류기(`scenario_classifier.py`, observe) — Spring/Breakdown/MR 판별 + route 일치 기록 | 06-20 | 전체 PASS+12신규, Codex xhigh S0/S1/S2=0(S3 mark가드) | (커밋중) |
+| C-3: price-action 시나리오 분류기(`scenario_classifier.py`, observe) — Spring/Breakdown/MR 판별 + route 일치 기록 | 06-20 | 전체 PASS+12신규, Codex xhigh S0/S1/S2=0(S3 mark가드) | 555af9e |
+| C-4: order-flow 상태 라벨(`order_flow_state.py`, observe) — ABSORPTION 축(over_ext relabel, 재계산 0) | 06-20 | 전체 PASS+12신규, Codex xhigh S0/S1/S2=0(S3 non-mapping 가드) | (커밋중) |
 
 ## 6. 자료조사·아이디어 (running log — 새 파일 금지, 여기 날짜로 누적)
 ### 2026-06-20 (② 착수)
@@ -82,3 +83,18 @@ C-4(order-flow 게이트, 1m −EV)→C-5(folklore 차단+thesis_type conflict)�
   S3 mark _finite 가드. **잔여(enforce 전)**: ①②는 cohort(route_agrees=False 진입의 net-R 열위 검정)+Codex
   /codex-safety·/codex-quant 후 = 대표님 결정 게이트(order-path born_pct 행동변경). breakout_retest PA 탐지는
   반대-레벨 맥락 필요라 보류(엔진명 라우터가 _BREAKOUT_RETEST_ENGINES 담당).
+- **C-4 ⚠️ 중복·반증 진단 + reframe**: 박사 진단 — 설계의 "exhaustion→suppress" 게이트는 over_extension_gate
+  (ext_score×flow_confirm 2-factor, 이미 observe)와 **~70% 중복** + **데이터 반증**(project_over_extension_
+  enforce_refuted: ext↑→net-R↑, would-block=least-bad, 진짜 손실원=저-ext chop). → suppress 명제 과신 금지·
+  enforce 금지. **유일 비중복·비반증 축 = ABSORPTION**(저-ext+강한 방향 flow+고거래량=매집, over_ext action이
+  저-ext를 전부 `pass`로 뭉개 "흡수 vs 무신호" 구분 못 함). born_pct pullback 불변은 1m momentum 경로
+  (Scalp1m entry=last.close, build_zone_scenario 우회)를 안 덮음 → 거기서 흡수 라벨 차별가치.
+  `order_flow_state.classify_order_flow_state(verdict)` = over_ext verdict **컴포넌트만 재사용**(재계산·새
+  z-score·네트워크 0 = lookahead·learning-loop codex_required 위험 0 — C-2 vs conviction 동일 규율).
+  ABSORPTION/EXHAUSTION(over_ext block relabel)/AMBIGUOUS. over_ext _thresholds() 재사용(임계 드리프트 차단).
+  engine_profile over_ext 블록서 _oev 재사용 주입. of_state observe(over_ext 단일 SSOT action 경로 불변, env
+  CRYPTO_ORDER_FLOW_STATE_OBSERVE_ENABLED). Codex xhigh: pure relabel·재계산/lookahead 0·observe-only·분류
+  정합 확인, S0/S1/S2=0, S3 non-mapping flow_components 가드. **잔여(enforce 전)**: real-taker footprint
+  (cvd_imbalance.net_taker_imbalance + divergence_baseline lookahead-safe z)로 흡수정밀화=enforce-grade(§6
+  Codex+Quant 필요), of_state 를 1m/scalp cohort 로 절대검정(흡수 진입 net-R 우위), exhaustion-suppress는
+  refuted 코호트 뒤집기 전 enforce 절대금지.
