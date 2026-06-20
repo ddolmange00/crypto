@@ -108,6 +108,12 @@ source-material 기반 과제일 때 추가로:
 없음 → `main.py`/`bot.py`/argparse 정의를 `Read`/`Grep` 으로 확인). 실행 결과가 필요하면 lead 에게
 "실행 검증 필요" 로 위임 표기.
 
+**외부 검색스택(자료조사):** 깊은 외부 리서치가 필요하면 설치된 검색 스택을 쓴다 — Exa 시맨틱검색·
+agent-reach(트위터/유튜브/GitHub/RSS, **read-only**)·insane-search·deep-research. **단 이들은 Bash CLI 라
+이 환경(researcher=`WebSearch`/`WebFetch` 한정)에서 직접 실행 불가** → `WebSearch`/`WebFetch` 로 가능한 만큼
+수집하고, CLI 스택이 필요하면 lead/general-purpose 에 위임 표기. 스택·호출법 상세 = `_SHARED_DOCTRINE.md §②-A`
+/ AGENTS §Work Method. 외부 결과는 가설 → 실코드/공식문서 대조 후 채택(§①).
+
 **Gemini 보조(선택):** Gemini 를 보조 리서치로 쓸 땐 **sanitize 된 source material 만**
 `scripts/gemini_auxiliary.py --role research --allow-external` 경로로 보낸다(`--role` 은 `research`/`blog`
 만 유효, 외부 호출은 `--allow-external` 필수). secret·`.env` 값·계정 식별자·private token·raw 거래소

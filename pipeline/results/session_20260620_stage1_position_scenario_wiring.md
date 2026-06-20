@@ -1,0 +1,46 @@
+# Session — Stage 1 뼈대: ⑤-S0a (Position.scenario_type carry)
+
+> 2026-06-20 /goal "stage1 뼈대작업 완성 진행". 첫 키스톤 슬라이스 ⑤-S0a 완성(슬라이스 절차: 자료조사→구현계획→구현→검수).
+
+## Priority Snapshot
+- ✅ **⑤-S0a 완료** — `scenario_type` 을 진입 시 ZoneScenario→OrderRequest→Position 까지 carry(record-only, observe-safe, 동작 불변). 12사이트.
+- ✅ **검수 통과** — pytest 전체 PASS(회귀 0)·py_compile·safety_invariant_check PASS·**Codex xhigh 독립 안전감사 S0/S1/S2/S3 = 0**.
+- ✅ **자료조사(검색스택)** — Exa+GitHub 로 시나리오별 출구 라우팅 이론 7출처 확보 → ⑤ 설계 강력 지지 + novelty 5건, flow doc fold.
+- ➡️ **다음** = ⑤-S1(scenario_type별 무효화 predicate, 첫 소비자, observe-journal). S3~S5 enforce = 대표님+Codex 게이트(Codex 일몰 ~6/23 전 front-load).
+
+## Work goal
+Stage 1 뼈대 — ⑤ 포지션관리(현 코드 0줄, dead-on-arrival)를 단일경로에 연결. 이번 턴 = 키스톤 ⑤-S0a(Position.scenario_type carry 토대, S1~S5 선결).
+
+## 자료조사 (Understand workflow wf_551e9515, 3 에이전트)
+- **코드 매핑**: scenario_type 은 이미 producer(ZoneScenario, types.py:54·zone_scenario.py:338)에 존재하나 OrderRequest→Position carry 체인 부재. structural_* 4필드와 동일 9사이트 패턴. engine/manage 소비 0(dead-on-arrival 확정).
+- **외부 자료조사(검색스택)**: stop-edge 비대칭(MR/fade vs trend)·setup별 stop·무효화=구조 boundary(시차 EV 30-50% 잠식)·sweep-reclaim 출구·freqtrade enter_tag→custom_exit(우리 carry→소비 작동 레퍼런스)·time-stop=thesis deadline·최적정지 이론. 전부 flow/manage/monitor.md §자료조사 fold. (전부 가설, prior로만.)
+
+## 구현 (⑤-S0a, 12사이트)
+- `engine/execute/execution/base.py`: OrderRequest + Position dataclass 에 `scenario_type: str = ""`(scenario_basis 형제).
+- `executor.py:945`: `dataclasses.replace(... scenario_type=str(getattr(_scn,"scenario_type","") or ""))`.
+- `binance_virtual.py`: Position 첫진입 생성 2곳(2444·2492)·persist(835)·restore 2곳(1066·1131).
+- `paper_broker.py`: Position 첫진입 생성 2곳(364·407)·persist(516)·restore(603).
+- **제외(의도)**: add-on/pyramid 분기·side-drift rebuild·orphan adopt 사이트(structural_* 와 동일하게 첫 진입만 라벨 carry).
+- **observe-safe**: 소비자 0(default ""), 신규 GET/order/sign 경로 0, 동작 불변.
+
+## Changed files
+- engine/execute/execution/base.py, executor.py, binance_virtual.py, paper_broker.py (코드)
+- flow/manage/monitor.md(§5 완료 + §6 자료조사·아이디어 fold), pipeline/improvements/PHASE_STATUS.md(spine ⑤ 🟡 S0a, W2 일부진행)
+
+## Tests run and result
+- `python3 -m pytest tests/ -q` → **PASS (100%, 신규 실패 0)**
+- `python3 -m py_compile` 4파일 → OK
+- `python3 scripts/safety_invariant_check.py --paths <4파일>` → PASS
+- **Codex xhigh /codex-safety (독립 2차 모델, broker_adapter codex_required front-load)** → 5불변식 OK, **accepted S0/S1 = 0**: ①실거래누수 0(testnet 단일 URL, endpoint 변경無) ②observe-safe(engine/manage·engine/risk scenario_type 0건, persist read만) ③carry 사이트 정확(structural_* 동일집합, add-on/rebuild 제외) ④disk 하위호환(persist키=restore키, get default "") ⑤부작용 0(__post_init__ 미접촉, no-retreat diff 밖). Codex 자체 compile+인스턴스 생성('')+legacy restore('') 검증.
+
+## Phase impact
+PHASE_STATUS spine ⑤ = 🔴 DOC-ONLY → 🟡 S0a 착수. W2(dead-on-arrival) = carry wired, 소비자 S1 대기. Stage 1 진행 중.
+
+## 다음 슬라이스 (순서)
+1. **⑤-S1** scenario_type별 무효화 predicate — position_monitor.py:415-445 #3b would_thesis_exit 확장(첫 소비자, observe-journal). position_thesis.py:36 invalidated_by_mss 옆 신규 함수. **자율 가능**(observe).
+2. **⑤-S2** LLM PositionSnapshot 주입 — schemas.py:104 + orchestrator.py:980(populate), context_builder 자동 렌더. /codex-review.
+3. **⑤-S3/S4/S5** TP/무효화/SL enforce — codex_required 최고위험 = **대표님+Codex 게이트**(Codex 일몰 전 front-load 권장).
+4. 병행 Stage 1: W1(WS-scalp fire 재배선, order_execution), W3(entry_params dead-link), W5/W6(위생).
+
+## 미커밋
+코드 변경 미커밋(대표님 검토 후 커밋). 커밋 원하시면 진행.

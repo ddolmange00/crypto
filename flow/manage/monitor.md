@@ -25,16 +25,18 @@
 A' = 출구 primitive를 `Position.scenario_type/structural_*`로 *라우팅*(④ thesis_type 동형, 신규 출구수학 0).
 
 **빌드(S-slice)**: ⑤-S0(divergence observer) → ⑤-S1(scenario_type별 무효화) → ⑤-S2(LLM에 시나리오 주입) =
-observe-safe 자율 / ⑤-S3(TP enforce)→S4(무효화 enforce)→S5(SL enforce, no-retreat) = codex_req+데이터게이트.
+저위험 자율 / ⑤-S3(TP)→S4(무효화)→S5(SL, no-retreat) = 최고위험(exit·liquidation·stop_loss) codex_req(대표님+Codex).
 
 ## 4. 목표
-- 시나리오 기반 동적관리 배선(대표님 비전 실현) — observe(S0-S2) 먼저, enforce(S3-S5)는 봇ON 데이터+Codex.
-- SL no-retreat·disaster-stop/MAX_LOSS_R·kill-switch·reduce-only 절대 보존. 방향=setup 불변. observe-first.
+- 시나리오 기반 동적관리를 실경로에 설계+구현(대표님 비전 실현). S3~S5(TP/무효화/SL enforce)는 최고위험
+  (exit·liquidation·stop_loss) = 대표님+Codex 게이트. 임계 튜닝은 봇ON 데이터로 사후(Stage 2).
+- SL no-retreat·disaster-stop/MAX_LOSS_R·kill-switch·reduce-only 절대 보존. 방향=setup 불변.
 
 ## 5. 완료사항
 | 항목 | 일자 | 검증 | 커밋 |
 |---|---|---|---|
 | (착수) 심층조사 → A' 설계 SSOT(⑤ ~85-90% 빌드, 갭=시나리오 dead-on-arrival) | 06-20 | 박사 진단(file:line, grep 부재확인) | (이번) |
+| **⑤-S0a** scenario_type carry(ZoneScenario→Position record-only 배선, 소비자 0=observe-safe) | 06-20 | pytest 전체 PASS·py_compile·safety_invariant PASS·**Codex xhigh 안전감사 5불변식 OK·S0/S1=0** | (미커밋) |
 
 ## 6. 자료조사·아이디어 (running log — 새 파일 금지, 여기 날짜로 누적)
 ### 2026-06-20 (⑤ 착수 — 설계 SSOT [[POSITION_MANAGE_REDESIGN]])
@@ -61,3 +63,17 @@ observe-safe 자율 / ⑤-S3(TP enforce)→S4(무효화 enforce)→S5(SL enforce
   존재. memory project_adaptive_exit/dynamic_tp/early_exit 가리키는 작업=전부 코드 구현됨(일부 observe→enforce 대기).
 - **codex_required 분리 확정**: S3(TP enforce)=exit·S4(무효화 청산)=liquidation_logic·S5(시나리오 SL)=stop_loss_logic
   최고위험(structural_invalidation이 ratcheted SL보다 넓을 수 있음 → set_stop_loss+lock 경유 클램프, GPT-web 수동검수).
+
+### 2026-06-20 (⑤-S0a 구현 + 외부 자료조사 — 검색스택)
+- **⑤-S0a 구현 완료**: scenario_type carry 12사이트(base.py OrderRequest+Position 필드, executor.py replace, binance/paper 첫진입 생성·persist·restore). structural_* 형제 패턴, **add-on/pyramid·orphan-rebuild 제외**(첫 진입만). observe-safe(소비자 0, default ""). pytest 전체 PASS·Codex xhigh 안전감사 S0/S1=0(실거래누수 0·소비자 0·사이트 정확·disk 하위호환·부작용 0, file:line 근거).
+- **외부 자료조사(Exa 시맨틱 6 + GitHub) — 시나리오별 출구 라우팅 이론 강력 지지**:
+  1. **stop-edge 비대칭**(aligrithm): MR/fade=타이트 stop이 edge 파괴→넓은 구조SL+time-stop/position-cap / trend·breakout-as-trend=2-3ATR·트레일. **breakout-as-fade는 MR처럼**.
+  2. **setup별 stop**(jalentrades): 압축돌파=레인지저점 / reclaim=라벨 바로 너머 / post-parabolic fade=거부wick+2R cap. wick 2-3틱 버퍼. thesis 업그레이드 시 stop 전진.
+  3. **무효화=setup별 구조 boundary**(tradeprob): 지지종가이탈/레인지복귀/추세선이탈. **무효화↔청산 시차가 EV 30-50% 잠식**. stop 멀리 이동 금지(no-retreat).
+  4. **sweep-reclaim 출구**(chartwhisperer): stop=sweep wick 극단 너머, TP1=레인지 반대끝(2-3R), TP2=다음 유동성풀. 무효화=sweep zone 재진입 유지.
+  5. **freqtrade `enter_tag`→`custom_exit`/`custom_stoploss`**(GitHub 표준 관용구): 진입태그 carry→관리 분기 = **우리 ⑤-S0a carry→S1/S3/S5 소비 작동 레퍼런스**.
+  6. **time-stop=thesis-confirmation deadline**(NexusFi): 추세형=느슨, fade/MR=빠른 데드라인(N분 1R 미달→축소).
+  7. **최적정지 이론**(Ekström/MDPI): 최적 출구는 entry thesis(momentum vs reversal)+경로 의존 → myopic 단일규칙 차선 = 시나리오 분기의 원리적 정당화. (단 GBM 가정, prior로만.)
+- **novelty(설계 너머, S1~S5 반영 검토)**: ①MR/fade stop-edge 비대칭(S5에 "MR archetype이면 타이트 stop 금지→넓은 구조SL+time-stop, 단 MAX_LOSS_R/disaster-stop 위 클램프") ②breakout-as-trend vs fade 이분(scenario_type 정밀화·④ thesis_type 연계) ③time-stop을 scenario별 deadline 재해석 ④무효화↔청산 시차 R-cost 계측(S0 divergence observer 메트릭→S4 enforce ROI 근거) ⑤thesis 업그레이드 시 구조 SL ratchet(no-retreat 정합).
+- ⚠️채택주의: RR 수치 전부 문헌 prior(우리 BTC/ETH perp·fee 재캘리브레이션 필요), GitHub=아키텍처 패턴만(파라미터 0), 학술=원리적 정당화만. 출구 primitive는 이미 빌드됨(§0)=신규 출구수학 아니라 **라우팅 층**.
+- **다음 슬라이스**: ⑤-S1(scenario_type별 무효화 predicate, position_monitor.py:415-445 #3b would_thesis_exit 확장 = **첫 소비자**, observe-journal) → S2(LLM PositionSnapshot 주입, schemas.py:104+orchestrator.py:980). S3~S5 enforce = 대표님+Codex 게이트(Codex 일몰 ~6/23 전 front-load).

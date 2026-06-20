@@ -250,7 +250,7 @@ MarketState:
 
 | A' 구성 | 실코드 | 작업 |
 |---|---|---|
-| 정규화(winsor/z/rank) | 신규 `engine/observe/analysis/signal_normalize.py` | 신규 (작은 순수함수) |
+| 정규화(winsor/z/rank) | ~~신규 `engine/observe/analysis/signal_normalize.py`~~ → **실구현: `engine/observe/analysis/market_state_score.py`**(신규 observe 필드, 라이브 `.score` 불변). `signal_normalize.py` 는 미생성. | ~~신규 (작은 순수함수)~~ → market_state_score.py 가 정규화 포함 흡수(별도 signal_normalize.py 불요). |
 | 6 그룹 배정 + 그룹内/間 합성 | `confluence.py:119-247` 수동가산 **교체** | 재작성(구식 가산 삭제, 도리#6) |
 | conviction = √BR_eff·IC | `engine_profile.py:1091-1108` `compute_conviction` **교체** | 재작성 (codex_required learning_loop) |
 | IC shrinkage + eligibility | `engine_profile.py:1037-1060`(observe) 확장 | 확장 |

@@ -1,5 +1,10 @@
 # 진입 코어 재구축 — 완벽한 단일 진입 알고리즘 (세션 SSOT, 2026-06-14)
 
+> ⛔ **SUPERSEDED (이력 보존용, 2026-06-20)**
+> 본 문서가 지목한 `confluence_zone_map.py:159 build_zone_map` 은 삭제됐다(B5, 2026-06-15).
+> 진입좌표 SSOT 는 `engine/observe/analysis/sr_levels.py` (`select_style_sr` / `select_directional_sr`).
+> 재설계는 B1~B5+B5C 를 통해 실행됐으며 본 문서는 이력 참조용으로만 보존한다. 현행 설계 SSOT = `SR_ALGORITHM_REDESIGN.md`.
+
 > 대표님 지시(2026-06-14): "포지션 진입까지의 과정을 흠 없이 완벽하게 구축. env true/false 토글로 방식을
 > 껐다 켰다 하지 말고 **구조를 수정**해 프로젝트 내엔 완벽한 단일 매매 알고리즘만. 토글은 개별 무기
 > (차트패턴/엔진/시그널)만." 이번 세션 = **진입까지만**(포지션 관리는 진입 완성 후).

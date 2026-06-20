@@ -188,7 +188,7 @@ print('exit_blocked:', kill_switch.should_block_exit())     # no-arg
 - **S0** 실거래누수·정책위반(kill_switch/심볼제한 우회)·lookahead·학습오염 / **S1** 리스크오산·stoploss 버그·silent scan-break
 - **S2** logic/edge / **S3** style/refactor
 - 각 finding = `file:line` + 근거 1줄, **accepted/rejected/uncertain** 분류.
-- 🚫 **완료 게이트:** 채택된(=실코드 확인된) S0 또는 S1 이 1개라도 있으면 "PASS/완료" 선언 금지. S2/S3 은 defer 가능(기록 + 추적).
+- 🚫 **S0 즉시 차단:** 채택된(=실코드 확인된) S0(실거래누수·kill_switch 우회·lookahead)가 있으면 해소 전 PASS 불가. S1~S3은 보완 입력 — defer·기록 후 PASS 가능.
 
 **판정 매핑:**
 
@@ -210,7 +210,7 @@ print('exit_blocked:', kill_switch.should_block_exit())     # no-arg
   "findings": [
     {"severity": "S2", "file_line": "engine/decide/signal/x.py:45", "note": "...", "class": "accepted|rejected|uncertain"}
   ],
-  "S0_S1_미해소": false,
+  "S0_미해소": false,
   "발견이슈": ["수정 필요하나 현재 작업 범위 밖 (file:line + 근거)"],
   "비고": ""
 }

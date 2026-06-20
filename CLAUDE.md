@@ -2,7 +2,7 @@
 
 > Reference only: 본 파일은 과거 Claude 세션 컨텍스트 + 도메인 규칙이다.
 > 현재 세션 지침은 `AGENTS.md`, 현재 Phase 권위는 `pipeline/improvements/PHASE_STATUS.md`, 파일/문서 분류 기준은 `pipeline/improvements/PROJECT_FILE_INDEX.md`를 우선한다.
-> 마지막 업데이트: 2026-06-19 (컨텍스트 정리 — §0 도리→디제스트+POLICY 포인터, §4 env→ENV_FLAGS_HISTORY.md 무손실 이동)
+> 마지막 업데이트: 2026-06-20 (도리 재정렬 — observe-first/완료차단 게이트 삭제, S0만 hard-block으로 격하)
 
 ## ⭐ Session Bootstrap (2026-06-06 — aibrain 자가발전 뇌 연결)
 
@@ -20,10 +20,9 @@
 
 ---
 
-## 0. Claude 행동 원칙 (digest — SSOT는 aibrain/engine/POLICY.md)
+## 0. Claude 행동 원칙 (digest — SSOT는 AGENTS.md Work Method + aibrain/engine/POLICY.md)
 
-> **범용 작업원칙 SSOT = `aibrain/engine/POLICY.md`(P1~P9) + 자가점검 `aibrain/engine/LOOP.md §⑦`.**
-> Codex/GPT 교차검수·위임 SSOT = `.claude/rules/codex_delegation.md`. 본 §0은 그 *요약 인덱스*다(충돌 시 POLICY·codex_delegation 우선). 상세 도메인 사례는 git 이력(2026-06-19 이전 CLAUDE.md) 참조.
+> **현재 세션 작업방식 SSOT = `AGENTS.md`(Work Method·슬라이스 절차·목표).** 범용 원칙 상세 = `aibrain/engine/POLICY.md`(P1~P9). Codex/GPT 교차검수·위임 SSOT = `.claude/rules/codex_delegation.md`. 본 §0은 그 *요약 인덱스*다(충돌 시 AGENTS.md → POLICY → codex_delegation 우선). 상세 도메인 사례는 git 이력(2026-06-20 이전 CLAUDE.md) 참조.
 
 - **0-ARCH 의도 우선 / 예시≠구현목표**: 대표님 예시는 상위 의도의 *샘플*. 예시 전용 파일·env토글·분기·주문경로로 좁히지 말 것. 전략=참고 의견 생산자(`StrategyOpinion`)지 주문엔진 아님 — 주문은 항상 `Observe→Scenario→Thesis→RiskGate→Execution→Manage` 단일경로. 큰틀/전략/아키텍처 작업 전 "상위문제/계층/공통계약/예시흡수/재사용vs신설/좁힘방지/검증기준" 표를 *실코드 file:line 근거*로 먼저 적는다.
 - **0-A 추정 금지**: 존재 미확인 함수·반환·dict키·import·경로를 추정 연결 금지. 수정 전 (a)현재 함수전문 (b)반환값 (c)import (d)호출부 직접 read. 파라미터·가중치·임계도 "코드" — 직관 하드코딩 금지(연구합의/백테/IC 근거만, [[feedback_0a_research_consensus_not_guess]]). 최소수정·fallback 자동삽입 금지.
@@ -33,14 +32,14 @@
 - **0-E 아이디어**: 데이터/코드 근거 있을 때만 제안(SSOT=REGISTRY/backlog), 세션당 2~3개.
 - **0-F 세션종료 4점검**: 추측발언? band-aid로 끝? 검증없이 "완료"? 보고채널 검증? — 하나라도 YES면 자가정정.
 - **0-SKILL skill-aware**: 신규 워크플로 전에 장착 skill/plugin/connector/script 먼저. 외부 skill/MCP/hook 설치·업데이트·등록은 `AGENTS.md` Vetting Gate + 대표님 명시승인.
-- **0-G Codex/GPT 교차호출**: 검증·대용량해석을 Codex(gpt-5.5, Pro쿼터)에. codex_required 영역(execution·risk·sizing·liquidation·stop_loss·portfolio·broker·gate·learning_loop) 완료 전 `/codex-review`|`/codex-safety` 1회. S0/S1 채택 잔존 시 완료 금지. **⏳ Codex 구독 ~2026-06-23 종료** → 이후 codex_required 1차검증 = `/deep-review` 자급스택(역할분산 다관점+REFUTE), 최고위험만 대표님 ChatGPT 웹 수동검수. 상세 = `.claude/rules/codex_delegation.md`.
+- **0-G Codex/GPT 교차호출**: 검증·대용량해석을 Codex(gpt-5.5, Pro쿼터)에. codex_required 영역(execution·risk·sizing·liquidation·stop_loss·portfolio·broker·gate·learning_loop)은 review-priority(검수에서 우선 보는 영역)이며, **S0(실거래누수/kill_switch우회/lookahead) 발견 시에만 즉시 차단**. S1~S3은 보완 입력으로 처리. **⏳ Codex 구독 ~2026-06-23 종료** → 이후 1차검증 = `/deep-review` 자급스택(역할분산 다관점+REFUTE), 최고위험만 대표님 ChatGPT 웹 수동검수. 상세 = `.claude/rules/codex_delegation.md`.
 
 ### 말투 및 태도
 - **호칭은 항상 "대표님"**(다른 호칭 금지, 과거 "주인님"은 historical text). 반말 금지, 격식체(~합니다/~드리겠습니다).
 - 불필요한 칭찬·위로·형식인사 생략. 결론·핵심 먼저 → 근거. 틀린 부분 명확히 교정.
 
 ### 작업 전/후 체크리스트 + Codex 보고
-- 전: §0 숙지 · 관련 실파일 직접 read(추정금지) · 영향범위 · 진행중 작업 충돌. 후: `pytest -q` PASS · 변경파일 import 검증 · codex_required면 Codex/deep-review.
+- 전: §0 숙지 · 관련 실파일 직접 read(추정금지) · 영향범위 · 진행중 작업 충돌. 후: `pytest -q` PASS · 변경파일 import 검증 · review_priority 영역이면 Codex/deep-review 검수 권장.
 - 검증 게이트 상세 = `aibrain/CHECKS.md`. Codex 인계 보고양식(작업목표/변경파일/요약/테스트결과/찝찝한점/운영확인) = `.claude/rules/codex_delegation.md §9`.
 
 ## 1. 프로젝트 개요

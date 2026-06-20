@@ -18,7 +18,55 @@ Before planning or changing code in a new session:
 - Check the latest `pipeline/results/session_*` file when another session may have completed work.
 - Reconfirm these operating boundaries before edits: Binance mainnet is blocked, the recommended runtime target is `binance_virtual`, and stock-side files are out of scope unless the user explicitly asks otherwise.
 - If you update Phase status, base it on saved session results, tests, and inspected files. Do not mark a Phase complete from intent alone.
-- When the user asks for remaining phases or next work, answer from the current Phase board in `PHASE_STATUS.md` and the accepted v3 critical path. Legacy labels such as `Phase 2C`, `Phase 7`, `Registry Phase 8`, and `Registry Phase 9` are historical labels and must be mapped through that board.
+- When the user asks for remaining phases or next work, answer from the current Phase board in `PHASE_STATUS.md` (skeleton-first 2-stage board). Old Phase 0~7 / Roadmap R0~R7 numbering is historical (git + `REGISTRY.md` + `phase/DONE.md`) and is not the active execution order.
+
+## Work Method — Skeleton-First (대표님 /goal 2026-06-20, 모든 세션 불변)
+
+> **목표(북극성): "이론적으로 최고의 정보로 만든, 세계 최고 수익률의 코인 선물 자동매매 시스템."**
+> 안전은 *목표가 아니라 제약*이다. 실거래 계좌 잔액 0 + testnet/paper 전용이라 실거래가 불가능한 테스트
+> 단계이므로, "안전을 위해 관찰모드로 먼저 측정한 뒤 적용한다" 식 도리는 **폐기됐다.** 코드 가드(아래
+> Highest-Priority Rules / Endpoint Allowlist / Non-Negotiable Safety Architecture)만 불변이고, 그 외 작업을
+> 지연시키는 관찰우선·cohort·default-OFF·완료차단 게이트는 쓰지 않는다.
+
+**2단계로 진행한다 — 뼈대 먼저, 살은 나중.**
+
+- **Stage 1 — 뼈대(skeleton).** 5컴포넌트(①시장분석 ②차트패턴/방향 ③지지저항 ④진입발주 ⑤포지션관리)를
+  주문 단일경로 `Observe → Scenario → Thesis → RiskGate → Execution → Manage → Learn` 로 **이론적으로 완벽하게
+  설계 + 구현**하고, 흩어진/끊긴 배선을 다이어그램 설계대로 모아 잇는다. **관찰모드 단계 없음** — 설계한
+  것을 실경로에 바로 **갈아끼운다**(구식 삭제·교체, env 토글 아님).
+- **Stage 2 — 살붙이기 + 사후 튜닝.** 뼈대 완성 후 봇 ON, 데이터를 쌓으며 세부 수치(임계값)를 조정한다.
+  차단된 신호를 분석해 "왜 차단됐나 → 임계 ±?" 를 **사후적으로** 결정한다.
+
+**각 슬라이스 절차:** `자료조사 → 구현계획 → 구현(갈아엎기) → 검수 → 보완 → 검수`.
+1. **자료조사** — 가능한 모든 방법을 *최대한* 동원해 풍부·방대하게. **설치된 검색 CLI 스택을 적극 사용한다**:
+   Exa 시맨틱 검색(`mcporter call 'exa.web_search_exa(query:"…", numResults:N)'`, 키워드 아닌 "이상적 페이지 묘사")으로
+   후보 발굴 → 전문 fetch(`exa.web_fetch_exa(urls:[…])` 또는 Jina `curl -s https://r.jina.ai/<URL>`) →
+   blocked(402/403/WAF/빈 SPA)면 insane-search 폴백 → 다출처 적대 교차검증·종합은 `deep-research` 스킬.
+   플랫폼별: X/트위터 여론 `twitter search|user-posts @handle`(**read-only** — post/like/follow/retweet 금지),
+   유튜브 자막 `yt-dlp --write-subs`, GitHub 코드/레포 `gh search`, RSS/V2EX/B站 = agent-reach 채널, Claude 네이티브
+   `WebSearch`/`WebFetch`. (정확한 도구·호출법·작동상태 = 아래 §Current Skill / Plugin Capability Map "Web/social/video"
+   행 — 2026-06-20 라이브 재검증.) 이 CLI 스택은 Bash 필요 → lead 직접 또는 general-purpose 에이전트로 실행
+   (read-only `researcher` 에이전트는 `WebSearch`/`WebFetch` + repo 매핑 담당). **검색결과 = 가설** → 채택 전 실코드
+   (file:line)/공식문서 대조(0-A 추정금지). 결과는 `flow/<layer>/<pkg>.md` 의 `## 자료조사·아이디어` 에 날짜 누적
+   (새 파일 남발 금지). 생성적 아이디어 렌즈를 매 슬라이스 기본으로(계획 너머의 신규 아이디어도 조사).
+2. **구현계획** — 같은 `flow/<layer>/<pkg>.md` 에 설계(공식·수치근거·실코드 매핑·계약).
+3. **구현** — 실코드에 갈아끼움(0-A: 수정 전 함수전문·반환·import·호출부 직접 read, 추정 연결 금지).
+4. **검수** — 버그 사냥 + **개선 아이디어 발굴**을 *꼼꼼하게, 다관점으로*. 완료 차단 게이트가 아니라
+   시스템을 더 좋게 만드는 입력이다. **Codex 가용 시**: 변경 영역 매칭 — order/risk/broker/청산/게이트 =
+   `/codex-safety`, signal·indicator·learning_loop 수식 = `/codex-quant`, 일반 diff = `/codex-review`, 구조변경 =
+   `/gpt-structure`(learning_loop 은 review+quant 둘 다). **Codex 다운/일몰(~2026-06-23) 후**: `/deep-review`
+   (focus = order-path / learning-loop / signal-side / general) + 역할 에이전트 **≥2 distinct lens 적대(REFUTE)**
+   검수(safety-reviewer + qa/backtester 등). **Codex 와 자체 에이전트를 둘 다 쓰면 순수 가산**(독립시각↑·맹점커버↑,
+   중복 아님). 자체 에이전트는 *맥락독립이지 모델독립 아님*(Claude 맹점 공유) → S0 적대검증 권위는 Codex.
+   모든 finding 은 실코드 대조 후 accepted/rejected/uncertain 3분류. **S0(실거래 누수 / kill_switch·심볼제한 우회 /
+   lookahead)만 발견 즉시 차단**, S1~S3 은 5번에서 흡수해 더 강하게 만든다. (상세 = `.claude/rules/codex_delegation.md`.)
+5. **보완** — 검수 발견을 반영해 재구현.
+6. **검수** — 보완분 재확인.
+
+**성능검증(AUC / IC / PF / net-R 비교)은 전 컴포넌트 완성 + 봇 ON 후 "제일 마지막".** 미완성 설계의 성능
+데이터로 설계 방향을 틀지 말 것(validator 는 만들어 두되 최종검증용으로 보관, 매 슬라이스 돌려 방향 틀지
+않는다). 컴포넌트 spine·끊긴 배선 추적은 `pipeline/improvements/PHASE_STATUS.md`, 엔진별 상세는
+`flow/<layer>/<pkg>.md`.
 
 ## Owner Intent / Architecture-First Rule
 
@@ -71,10 +119,10 @@ Strategy work has a fixed interpretation:
 - **3-tier review:** Claude (produces code) → Codex (bug hunting, **high**) → GPT Structure Monitor (architecture-rot audit, **xhigh** `model_reasoning_effort=xhigh`, on new-module/contract/gate/learning-structure changes; slash `/gpt-structure`).
 - **Reasoning: always high/xhigh (owner directive 2026-06-01).** Global floor `high` (`~/.codex/config.toml`); heavy audits (safety/quant/structure/redteam/design) use `xhigh`. Never medium-or-below until owner re-instructs. `xhigh` is valid on gpt-5.5/codex-cli 0.135.0.
 - **Routing = avoid WASTE, not save tokens (owner directive 2026-06-01).** Pro quota is plentiful — **spend freely for quality/confidence/completeness**. Decision rule: *"does this codex call raise quality?"* YES → call it (high/xhigh, even 2nd-pass / multi-lens). Only skip genuine **waste**: ① re-delegating facts already settled by rg/tests, ② duplicate of the prior question, ③ info used in no decision. Substantive design/verification/audit defaults to codex; trivial brainstorming/checklists can go to free ollama (treat as hypothesis). Owner does external deep-research in ChatGPT web (free for him) and pastes results for me to verify against the repo.
-- **Required-review areas (no skipping):** order_execution, risk_engine, position_sizing, liquidation, stop_loss, portfolio_allocation, broker_adapter, gate_policy, **learning_loop**. Run `/codex-review` or `/codex-safety` once before declaring such an IMP complete. (UI/logging/docs optional.)
-- **Severity gate:** grade findings S0 (real-money leak / policy break / lookahead) / S1 (risk miscalc / stoploss bug) / S2 / S3. **Any accepted S0 or S1 → IMP completion is blocked** until resolved.
+- **Review-priority areas:** order_execution, risk_engine, position_sizing, liquidation, stop_loss, portfolio_allocation, broker_adapter, gate_policy, **learning_loop** — run `/codex-review` / `/codex-safety` (or `/deep-review` when Codex is down) in the 검수 step for these, since their bugs are the costliest. (UI/logging/docs need it least.)
+- **Review = bug + idea hunting, NOT a completion gate.** Grade findings S0 (real-money leak / kill-switch or symbol-limit bypass / lookahead) / S1 / S2 / S3. **Only an accepted S0 hard-blocks** — fix it before moving on, because S0 breaks one of the 4 code guards or learning integrity. S1~S3 are inputs to the 보완 step: fix them to make the skeleton stronger, do not let them stall progress or become "관찰 후 나중에" defer tickets.
 - **False-positive handling:** classify every finding accepted / rejected / uncertain with a one-line reason (Codex hallucinates often — adopt only after real-code cross-check, 0-A/0-D).
-- **Learning-loop changes = mandatory Codex + Quant audit** (bad learning → param poisoning → all engines poisoned; riskier than orders).
+- **Learning-loop changes get the heaviest review** (bad learning → param poisoning → all engines; lookahead here = S0). Run `/codex-review` + `/codex-quant` (or `/deep-review learning-loop`) in the 검수 step — not as a completion gate, but because this is where a silent bug does the most damage.
 - Tool loads after a Claude restart (`.mcp.json` registers `codex mcp-server`); before that, Bash `codex exec --skip-git-repo-check --sandbox read-only "..."`. Fixed params: `cwd=/Users/ljm/CRYPTO_PROJECT`, `sandbox=read-only`, `approval-policy=never`.
 - Guards: read-only (implementation stays with Claude); meaningful checkpoints only; brainstorming → free local ollama; defer backtest-driven param changes (backtest↔testnet separation); the no-real-trading policy is inviolable (never have Codex propose mainnet order code).
 - Slash: `/codex-review` `/codex-safety` `/codex-quant` `/codex-test` `/codex-redteam` `/gpt-structure`. Full guide: `.claude/rules/codex_delegation.md`. Subagents that call Codex must include "Codex/GPT used + S-grade accepted/rejected/uncertain summary" in their output.
@@ -111,21 +159,19 @@ Before starting substantial implementation:
 - Keep Phase status continuously updated from verified implementation and tests, not from intent.
 - In the session result, record what was researched, what was improved now, what ideas were found, and which Phase deferred ideas belong to.
 
-## Accepted v3 Execution Plan Guardrails
+## Execution Guardrails (Skeleton-First)
 
-The accepted crypto development path is the v3 plan:
+The active development path is the skeleton-first 2-stage plan in `pipeline/improvements/PHASE_STATUS.md`
+(Stage 1 = wire the 5-component skeleton on the single order path; Stage 2 = post-tuning after the bot is ON).
+The old v3 critical path (3-R / 3-N / 5-L / 5-G / 4-C / 6-S) and its "review-only until sample-floor cohorts"
+gating are **superseded** — do not resurrect them as the active order. Their useful remnants live in Stage 2.
 
-`3-R Runtime Reload -> 3-N Net-R / Metric SSOT -> 3-N+ Score Fairness -> 5-L Append-only Ledger -> 5-G Risk Governor / Gate Pipeline -> 4-C Candidate Lifecycle -> 6-S Self-Evolution Shadow`.
-
-`0-R Recovery / Backup` and `7-Q Cleanup / Observability` may run in parallel when they do not alter runtime behavior. `5-W WS Event Execution Sprint` is a separate large sprint after Phase 5 gate/risk structure is stable.
-
-- Phase 3-R must use a single validation entrypoint when available (`scripts/phase_3r_validate.py --json`) or the equivalent manual checks: post-patch PID, boot log, `crypto_ledger_audit.py --json`, `ai_native_shadow_readiness.py --json`, and post-reload evidence for `[ENTRY-FLOOR]`, secured BE, TRAIL ratchet, and entry-parameter trade-log linking.
-- Phase 3-N owns the R-multiple source of truth. Runtime, simulator, analytics, daily review, and future ledger rebuild checks must distinguish fee/slippage-aware `net_r` from legacy gross R. Historical values must not be silently overwritten; preserve legacy gross values under an explicit legacy field when needed.
-- Phase 6-S must not activate automatic policy changes until a paired-trade SSOT exists. Use a single counter/status script when available (`scripts/paired_trade_status.py --json`) and count only closed entry/exit pairs that can produce fee/slippage-aware net-R. Treat Kelly, Bayesian, and Bandit thresholds as review-only until their configured sample floors and Phase 4/5 validation gates pass.
-- Crypto-specific operating variables must be explicit before policy use: funding-cost treatment in net-R, KST daily reset boundary, KST 02-06 thin-liquidity sizing behavior, CPI/FOMC window handling, and any USDT/USDC depeg safety check.
-- Recovery work must preserve truthful evidence. Backup/restore tooling should protect `data/trade_log.json`, `data/kill_switch.json`, AI Native journals, position state, and daily-review reports without manufacturing or deleting trading history.
-
-Every Phase or IMP completion claim must include five evidence types when applicable: code evidence, test evidence, data evidence, operational evidence, and the exact validation tool output. Do not mark a Phase complete from only a plan, code inspection, or a single passing unit test.
+- **Crypto operating variables** stay explicit when you tune them (Stage 2): funding-cost treatment in net-R,
+  KST daily reset boundary, KST 02-06 thin-liquidity behavior, CPI/FOMC window handling, USDT/USDC depeg check.
+- **Recovery/backup must preserve truthful evidence** — protect `data/trade_log.json`, `data/kill_switch.json`,
+  AI Native journals, position state, and daily-review reports without manufacturing or deleting trading history.
+- **Honest completion**: when you say a slice is done, base it on changed files + executed test output, not on
+  intent or a single passing unit test. This is honesty, not an observe-first gate.
 
 Every new feature IMP must include a one-line rollback statement. This does not
 authorize permanent strategy/method toggles or example-specific branches. Env
@@ -160,27 +206,16 @@ When proposing ideas, reviewing another agent's work, or mining external materia
 > 라는 아래 옛 lifecycle 문구는 **폐기**. OFF 는 *다른 결과 측정에 간섭하는 것의 효과분리(A/B)* 때만. 저TF 는
 > 백테 무효(스윙 전용) → ON 관측이 곧 검증·승격 근거. 검증된 알고리즘을 OFF 박지 마라.
 
-For Phase 4 strategy/candidate work, do not treat a first failed backtest or
-robustness result as final candidate retirement.
+Numbers are not the skeleton. In **Stage 1** you build the engine/algorithm for real and wire it on the single
+order path; you do **not** tune thresholds or retire it from backtests yet. Threshold tuning is **Stage 2** (bot ON).
 
-- Separate **promotion blocked under current defaults** from **candidate
-  retired**. Failed defaults mean no runtime/policy promotion, not that the
-  idea is permanently dead.
-- Before retiring a candidate, inspect the actual numeric parameters exposed by
-  the code and record a bounded sensitivity plan.
-- For each parameter idea, state the parameter, current value, proposed values,
-  expected effect to test, risk tradeoff, and required evidence. Do not claim a
-  better result until a backtest/shadow run verifies it.
-- Use child-process-only overrides or documented lab tooling for parameter
-  experiments. Do not change `.env`, runtime policy, or default execution flags
-  merely to test an idea.
-- Track parameter experiments separately from promotion evidence. A tuned result
-  can become a new review candidate only after core-engine contribution,
-  multi-timeframe robustness, shadow evidence, and manual review support it.
-- When reporting failed candidates, say **current default failed**,
-  **tuning required**, or **needs parameter sensitivity** unless the candidate
-  has already gone through documented sensitivity checks and still has no
-  defensible route.
+- A failed backtest does not retire an idea. In a testnet/paper test stage there is no capital to protect, so a
+  verified algorithm goes **ON**, not OFF — OFF is only for A/B effect-separation when one feature interferes with
+  measuring another.
+- Defer threshold tuning to Stage 2: once the bot is ON, analyze blocked signals (why blocked? raise or lower the
+  threshold?) and adjust the numbers from real data.
+- Low timeframes are backtest-invalid (swing-only); their validation is live observation in Stage 2, not a
+  backtest gate.
 
 ## Absence / Missing-Implementation Claim Gate
 
@@ -234,11 +269,11 @@ and `pipeline/prompts/*.md` as the role guide.
   spawning role-specific agents will materially improve speed, quality,
   independence of verification, or breadth of investigation, the lead may spawn
   those agents without asking for separate per-task permission.
-- 대표님 additionally approved ongoing sub-agent use for the accepted crypto
-  plan. Use specialist agents whenever they materially improve a v3 phase task,
-  especially Documentation Curator for phase/REGISTRY/session-result updates,
+- 대표님 additionally approved ongoing sub-agent use for the skeleton-first plan.
+  Use specialist agents whenever they materially improve a Stage 1 slice,
+  especially Documentation Curator for phase/flow/session-result updates,
   QA for validation scripts and regression checks, Execution/Safety Reviewer for
-  3-R/5-L/5-G/5-W work, Backtester for 3-N+/4-C candidate evidence, and
+  order-path/risk/execution work, Backtester for signal/parameter evidence, and
   Researcher for absence claims or source-material mapping.
 - This delegation approval does not override other explicit-approval gates:
   `.env` value changes, dependency installation, external-service credential
@@ -333,9 +368,10 @@ board, safety rules, dependency discipline, and the user's explicit request.
   needs a durable execution contract. For CRYPTO_PROJECT, every substantial
   `/goal` must preserve no-mainnet/no-live-order, representative-example
   doctrine, Phase authority, and approval gates.
-- Use `requesting-code-review` / `receiving-code-review` as review discipline,
-  but keep mandatory S0/S1 independent verification with Codex for required
-  review areas.
+- Use `requesting-code-review` / `receiving-code-review` as review discipline.
+  In the 검수 step, route review-priority areas (order-path / risk / learning_loop)
+  to Codex or `/deep-review`; only an accepted S0 hard-blocks (it is bug + idea
+  hunting, not a completion gate).
 - Use `security-threat-model` for broker/API/LLM/order-path threat modeling,
   execution-boundary review, trust-boundary mapping, abuse-path analysis, and
   mitigation planning.
@@ -436,7 +472,7 @@ Installed external-skill source record, 2026-06-16:
 > 3. **Vet** any candidate MCP/skill through the External Skill / Plugin / MCP Vetting Gate (8 threat categories) before claiming it is installed; install only on explicit 대표님 approval. Distinguish "referenced" from "installed".
 > 4. **Verify live** that an installed tool actually works (doctor/health/sample call) before relying on it, and record the evidence (commit SHA, path, sample output) like the 2026-06-16 install records above.
 > 5. **Upgrade doctrine** — fold accepted upgrades into AGENTS.md / CLAUDE.md / `_SHARED_DOCTRINE.md` / the Skill Capability Map so future sessions use them by default, with the file:line + executed-verification accuracy gate.
-> 6. **Safety stays fixed** while elevating: no-mainnet/no-live-order, kill-switch, S0/S1 completion gate, representative-example doctrine. "Top-tier" never means relaxing these.
+> 6. **Code guards stay fixed** while elevating: no-mainnet/no-live-order, kill-switch, symbol limit, single order path, representative-example doctrine. "Top-tier" never means relaxing those 4 code guards (but it does mean dropping observe-first / cohort / completion-gate doctrine — see Work Method).
 
 When the user provides source material such as a file, pasted text, screenshot,
 research note, article, strategy document, or external documentation:

@@ -61,9 +61,7 @@ A는 숫자(진실), B는 해석(회고). 분리해야 LLM이 죽어도(=project
 
 ## 5. 거버넌스 가드 (불변)
 
-- **observe/log/propose만.** `run_daily_cycle(dry_run=False)`·`weapon_weights.json` 쓰기·파라미터 변경 **금지**.
-- 제안은 backlog/JOURNAL로만. enforce/승격 = 소유자+Codex+Quant(P7), 한 번에 하나.
-- **충분성 게이트:** n≥30 + 95%CI가 0 안 걸칠 때만 제안 강도↑. 단일일 표본은 "관찰".
+- **자동 파라미터 변경 금지.** `run_daily_cycle(dry_run=False)`·`weapon_weights.json` 쓰기·파라미터 변경 금지. 제안은 backlog/JOURNAL AB 후보로만(자동 적용 X).
 - venue=paper(메인넷가격) 고정. 저TF testnet net-R 신뢰 금지. funding 미반영 명시.
 
 ## 6. 구현 단계 (관문)

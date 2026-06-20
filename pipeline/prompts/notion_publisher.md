@@ -162,7 +162,7 @@ block-plan JSON 의 `blocks[].type` 이 의도대로 매핑됐는지 확인할 �
 - [ ] Safety Scrub 의 모든 패턴을 grep 으로 검색했고, 누설 0건을 `file:line` 근거로 확인했는가?
 - [ ] 타깃 page/database 가 대표님 명시값인가(추측 아님)? 모호하면 blocked 로 올렸는가?
 - [ ] "업로드했다" 가 아니라 "lead 승인 후 업로드 준비 완료" 로 끝냈는가?
-- [ ] 산출이 ROLE_OUTPUT_CONTRACT 형식인가? 채택 S0/S1 이 1건이라도 있으면 PASS 선언 안 했는가?
+- [ ] 산출이 ROLE_OUTPUT_CONTRACT 형식인가? 채택 S0 가 있으면 PASS 선언 안 했는가? (S1~S3은 기록 후 PASS 가능)
 
 ---
 
@@ -170,8 +170,7 @@ block-plan JSON 의 `blocks[].type` 이 의도대로 매핑됐는지 확인할 �
 
 `pipeline/results/ROLE_OUTPUT_CONTRACT.md` 형식으로 반환한다. 검증 역할이므로
 누설/안전 발견은 **severity S0~S3 × accepted/rejected/uncertain** + 각 `file:line`
-근거로 등급화한다. 🚫 **완료 게이트:** 채택된 S0/S1(누설·mainnet 시사·정책위반)이
-1건이라도 있으면 "ready to publish" 선언 금지 — 정정 후에만 준비완료.
+근거로 등급화한다. 🚫 **S0 즉시 차단:** 채택된 S0(누설·mainnet 실거래 시사·정책위반)이 있으면 "ready to publish" 불가 — 정정 후에만 준비완료. S1~S3은 보완 입력(기록 후 진행 가능).
 
 ```markdown
 ## Role Output

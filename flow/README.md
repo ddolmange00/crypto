@@ -18,8 +18,19 @@ infra/    인프라          common · state · policy · ops · notify · ws ·
 ```
 흐름: observe → decide → risk(게이트) → execute(발주) → manage(보유·청산) → learn(귀속·자가발전).
 
+## 작업 방식 = Skeleton-First (대표님 /goal 2026-06-20)
+
+> 목표(북극성): "이론적으로 최고의 정보로 만든, 세계 최고 수익률의 코인 선물 자동매매 시스템." 안전은 제약(코드 가드)이지 목표가 아니다.
+> 권위 SSOT = `pipeline/improvements/PHASE_STATUS.md` §Work Method + `AGENTS.md` §Work Method. flow/ 는 그 뼈대 spine 의 엔진별 상세.
+
+- **2단계**: Stage 1 뼈대(5컴포넌트를 단일경로 `observe→decide→risk→execute→manage→learn` 에 이론적으로 완벽히 설계+구현, **관찰모드 없이** 실경로에 갈아끼움) → Stage 2 살붙이기·사후 튜닝(봇 ON 후 데이터로 임계 조정).
+- **슬라이스 절차**: `자료조사 → 구현계획 → 구현(갈아엎기) → 검수 → 보완 → 검수`.
+  - **자료조사 = 설치된 검색 CLI 스택 최대 활용**: Exa(`mcporter call exa.web_search_exa`)→fetch(Exa/Jina)→blocked면 insane-search→다출처 종합 deep-research + 트위터/유튜브/GitHub/RSS(agent-reach, **read-only**). 검색결과=가설→실코드 대조.
+  - **검수 = Codex(영역매칭 슬래시) + 자체 `/deep-review`·역할에이전트 ≥2 적대렌즈, 둘 다 가산** — 버그+개선아이디어 발굴이지 완료 차단 게이트 아님(S0만 즉시 차단). 상세 = AGENTS §Work Method.
+  - 성능검증(AUC/IC/PF)은 전 컴포넌트 완성+봇 ON 후 "제일 마지막".
+
 ## 2계층 문서 구조 (대표님 2026-06-19, 위치 갱신 2026-06-20)
-- **전역 = Phase**(`pipeline/improvements/PHASE_STATUS.md`+`phase/` 3뷰): 전체 시퀀싱.
+- **전역 = Phase**(`pipeline/improvements/PHASE_STATUS.md`+`phase/` 3뷰): 전체 시퀀싱 + 뼈대 spine 표 + 끊긴 배선 추적.
 - **엔진 계획 = `flow/<layer>/<pkg>.md`**(구 `engine/<layer>/<pkg>/README.md` — 2026-06-20 flow/ 이전):
   그 엔진 업그레이드 계획(목적/구조도/설계/목표/완료/자료조사 running log).
 - **순서**: 전역 phase 엔진지정 → flow/ 엔진계획 상세 → 작업 시 갱신 → 완료 phase DONE 반영.
@@ -32,9 +43,9 @@ infra/    인프라          common · state · policy · ops · notify · ws ·
 |---|---|---|---|---|
 | **① 시장분석** | ✅ A→A' 완료 | [observe/analysis](observe/analysis.md) | MARKET_ANALYSIS_OBSERVE_REDESIGN.md | observe/analysis·scanner·regime |
 | **② 차트패턴/방향** | ✅ C-1~C-6 완료 | [decide/signal](decide/signal.md) | SIGNAL_SCENARIO_REDESIGN.md | decide/signal(~50 엔진) |
-| **③ 지지저항** | 🔵 **활성**(R-1~R-3) | [observe/analysis](observe/analysis.md) | SR_OBSERVE_REDESIGN.md | observe/analysis(zone_score·sr_levels) |
-| **④ 진입발주** | 🔵 **설계착수**(order-path codex_req) | [decide/scenario](decide/scenario.md) | ENTRY_ORDER_REDESIGN.md | decide/scenario·thesis·grade, execute |
-| **⑤ 포지션관리** | 🔵 **설계착수**(manage codex_req) | [manage/monitor](manage/monitor.md) | POSITION_MANAGE_REDESIGN.md | manage/manage·monitor |
+| **③ 지지저항** | 🔵 이론 구현됨, family/IC 정교화 | [observe/analysis](observe/analysis.md) | SR_OBSERVE_REDESIGN.md | observe/analysis(zone_score·sr_levels) |
+| **④ 진입발주** | 🔵 ④-D′ 실교체 완료, 시나리오 상태머신·WS scalp 잔여 | [decide/scenario](decide/scenario.md) | ENTRY_ORDER_REDESIGN.md, STEP4_NAMED_SCENARIOS_DESIGN.md | decide/scenario·thesis·grade, execute |
+| **⑤ 포지션관리** | 🔴 **DOC-ONLY (코드 0줄) — 최대 공백** | [manage/monitor](manage/monitor.md) | POSITION_MANAGE_REDESIGN.md | manage/manage·monitor |
 
 > ①과 ③은 둘 다 observe/analysis 엔진(코드 공유)이라 계획도 [observe/analysis.md](observe/analysis.md)
 > 한 파일에 ① 슬라이스(A~E)·③ 슬라이스(R-1~)로 섹션 구분돼 누적된다.

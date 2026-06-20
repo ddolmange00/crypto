@@ -35,8 +35,8 @@ C-4(order-flow 게이트, 1m −EV)→C-5(folklore 차단+thesis_type conflict)�
 - 가산 boost 제거 → 상관 엔진 이중카운트 해소(N_eff). 직교엔진 합의 보상.
 - 패턴 folklore(대칭삼각/페넌트/표준플래그/wedge) 방향 trigger 차단(기하≠수익, Lo 2000).
 - 1m momentum 끝물추격(−EV) → exhaustion suppress.
-- 등급 percentile+단조 net-R+AUC>0.55(현 0.49). observe-first(라이브 불변, AUC 전 enforce 금지).
-- 각 슬라이스: 회귀0 + codex_required면 Codex/deep-review S0/S1=0 + 문헌 prior(0-A).
+- 등급 percentile+단조 net-R+AUC>0.55(현 0.49) 검정은 봇ON 후 제일 마지막(Stage 2) → 등급 enforce 강도는 그 뒤 조정.
+- 각 슬라이스: 회귀0 + codex_required면 Codex/deep-review 검수(S0만 차단) + 문헌 prior(0-A).
 
 ## 5. 완료사항
 | 항목 | 일자 | 검증 | 커밋 |

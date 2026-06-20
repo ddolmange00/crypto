@@ -94,7 +94,7 @@ zone 구간에 사다리(분할)로 진입한다. **regime은 방향을 강제�
 2. **regime = soft prior(임계조정), zone = 방향 결정자** — 하락장은 롱을 *금지*하지 않고 "롱 기준을 더 엄격히"(더 강한 confluence + 더 확실한 반등 캔들 요구). 데이터 근거: `support_bounce_study`("지지 60% 유지는 추세 무관").
 3. **TF 계층 역할 분리** — 4h=WHERE(큰 구조), 1h/30m=BIAS(추세 정렬), 15m/5m=WHEN(트리거). 4h zone 안에서 15m 트리거 시에만 진입(5m만 보면 현 FOMO 추격 재현).
 4. **맥락축은 검증된 것부터 단계적** — 접근성격(✅) → 펀비/CVD → regime 재사용 → 뉴스(맨 끝, observe만). 나스닥/경제지표는 regime에 이미 반영되므로 **이중 카운트 금지**.
-5. **observe-first** — Layer 1은 zone을 `entry_decisions` context에 *기록만*. 행동 무변경 → cohort → Codex(/codex-quant+/codex-safety) → enforce. 한 번에 하나(격리).
+5. **검증은 버그+아이디어 검수** — Codex/deep-review는 S0 즉시차단·S1 완료차단용 버그 검수이며, 완료 전 관찰 cohort 누적을 강제하는 완료차단 게이트가 아니다. 성능검증은 봇 ON 후 제일 마지막. 한 번에 하나(격리).
 
 ---
 
@@ -102,10 +102,10 @@ zone 구간에 사다리(분할)로 진입한다. **regime은 방향을 강제�
 
 | 단계 | 내용 | 게이트 |
 |---|---|---|
-| **S1** | `ConfluenceZoneMap` observe 엔진 — 가격축 5재료를 TF별 가격대로 투영, 겹침 카운트로 zone band 산출. context에 기록만(행동 0) | codex_required(signal). observe |
-| **S2** | Layer 2 배선 — 기존 support_bounce_study 접근성격 + regime을 zone hold/break bias로 연결(여전히 기록만) | learning 무관(판단 라벨) |
-| **S3** | cohort 누적(zone 강도 × net-R) → 겹침 강도가 실제로 hold율과 상관있는지 검증 | n≥30, /codex-quant |
-| **S4** | enforce — zone 기반 진입/회피 + ladder(R3④) ON 연결 | Codex S0/S1=0 + 주인님 승인 |
+| **S1** | `ConfluenceZoneMap` 엔진 — 가격축 5재료를 TF별 가격대로 투영, 겹침 카운트로 zone band 산출. context 기록 포함 | codex_required(signal). S0/S1=0 필수 |
+| **S2** | Layer 2 배선 — 기존 support_bounce_study 접근성격 + regime을 zone hold/break bias로 연결 | S0/S1=0 필수 |
+| **S3** | zone 기반 진입/회피 + ladder(R3④) ON 연결 | Codex S0/S1=0 + 주인님 승인 |
+| _(성능검증)_ | AUC/IC forward 비교는 봇 ON 후 제일 마지막(설계는 성능데이터로 결정하지 않음) | 봇 ON cohort 후 |
 
 선행 의존: R4①(단일 regime 계약)이 Layer 2 regime 부분과 겹치므로 **R4와 보조를 맞추면 이중작업 회피**.
 
@@ -268,14 +268,14 @@ zone 구간에 사다리(분할)로 진입한다. **regime은 방향을 강제�
 | **fee** | maker 지향(taker면 −EV) | fee 격리측정 |
 | **라우팅** | regime × zone-context 2D 매트릭스로 엔진 클래스 선택 | §10 |
 
-### 15-2. Shadow 구현 로드맵 (observe-first, codex_required)
+### 15-2. 구현 로드맵 (codex_required)
 
 | 단계 | 내용 | 게이트 |
 |---|---|---|
-| **S1** | `ConfluenceZoneMap` 산출기 — 가격축 재료 겹침 zone + 접근성격 라벨 + room. context 기록(행동 0) | signal, observe |
-| **S2** | Zone 진입 신호 → `shadow_runner` 새 kind(`zone_strategy`)로 would_entry + 동적관리(구조청산/트레일) 시뮬 기록 | 기존 shadow 인프라 재사용 |
-| **S3** | 라이브 누적 → cohort 분석(실전 mfe/mae/would_pnl) → **백테(+0.026R)와 실전 비교** | n≥30, /codex-quant |
-| **S4** | 실전 +EV 확인 시 → enforce(testnet 실주문, maker) | Codex S0/S1=0 + 주인님 승인 |
+| **S1** | `ConfluenceZoneMap` 산출기 — 가격축 재료 겹침 zone + 접근성격 라벨 + room. context 기록 포함 | signal, codex S0/S1=0 |
+| **S2** | Zone 진입 신호 → `shadow_runner` 새 kind(`zone_strategy`)로 would_entry + 동적관리(구조청산/트레일) 시뮬 기록 | 기존 shadow 인프라 재사용, S0/S1=0 |
+| **S3** | enforce(testnet 실주문, maker) | Codex S0/S1=0 + 주인님 승인 |
+| _(성능검증)_ | 백테(+0.026R) 비교·AUC/IC 비교는 봇 ON 후 제일 마지막 | 봇 ON cohort 후 |
 
 ### 15-3. 자산 (이 세션 산출)
 
@@ -294,14 +294,15 @@ zone 구간에 사다리(분할)로 진입한다. **regime은 방향을 강제�
 
 **D. 우선순위(확정)**: **S1부터 맞음** — 단 "새 엔진" 아닌 **모든 후보 신호에 metadata observe**(room_R/zone_density/freshness/expected_net_R, §8-5 일치). Wyckoff block_long 확정 = **S1에 포함할 빠른 진단**(선결 아님, 방향 block만 분리·hard safety 유지). §10 regime×zone 라우팅 = **S1 이후**(zone evidence 없이 먼저 = hardcoded matrix 과최적화). 순서: **S1 metadata observe + Wyckoff 진단 병행 → zone cohort + microstructure 검증 → regime×zone routing observe**.
 
-### 15-5. 로드맵 (Codex 반영 최종본)
+### 15-5. 로드맵 (최종본)
 
 | 단계 | 내용 | 게이트 |
 |---|---|---|
-| **S1** | 후보 신호에 zone metadata observe(room_R/density/freshness/expected_net_R) + Wyckoff block_long 라이브 진단 병행 | signal, 행동 0 (metadata-only) |
-| **S2** | `shadow_kind="zone_strategy"` 전용 기록(§15-4 B 격리 요건 전부) + 동적관리 시뮬 | shadow 격리 + 회귀(학습 영향 0) |
-| **S3** | **microstructure sanity check**(fill률·fee·체결품질·라벨 정합) — ⚠️edge 검증 아님(백테가 edge SSOT) | 배관/라벨 검증 |
+| **S1** | 후보 신호에 zone metadata 기록(room_R/density/freshness/expected_net_R) + Wyckoff block_long 라이브 진단 병행 | signal, Codex S0/S1=0 |
+| **S2** | `shadow_kind="zone_strategy"` 전용 기록(§15-4 B 격리 요건 전부) + 동적관리 시뮬 | shadow 격리 + 회귀(학습 영향 0), S0/S1=0 |
+| **S3** | **microstructure sanity check**(fill률·fee·체결품질·라벨 정합) | 배관/라벨 검증 |
 | **S4** | enforce(testnet maker) — **§15-4 C 선결 7개 전부 + Codex S0/S1=0 + 주인님 승인** | codex_required, fail-closed |
+| _(성능검증)_ | edge 비교·AUC/IC는 봇 ON cohort 후 제일 마지막 | 봇 ON 후 |
 
 ---
 
@@ -488,9 +489,8 @@ room 1-2R; M1: room 단독 FAIL) ④**EXECUTION**=maker/post_only LIMIT(fee leg 
 
 ### 16-4. 업데이트 로드맵 (observe-first·한번에 하나·codex-gated) — PHASE_STATUS R-트랙 재우선순위
 
-- **STOP**: ①−EV북에 observe→enforce 승격(R2 enforce 프로그램 defer, 백테 엣지입증 전) ②weapon/
-  suppression/conviction/engine_params 배선(학습 freeze) ③ladder(M5 FAIL park) ④**신규 observe 게이트
-  one-in-one-out**(새 게이트는 기존 게이트 enforce도달/제거 시에만).
+- **STOP**: ①−EV인 엔진·게이트의 enforce 승격(백테 엣지입증 전) ②weapon/suppression/conviction/engine_params
+  배선(학습 freeze) ③ladder(M5 FAIL park) ④**신규 게이트 one-in-one-out**(새 게이트는 기존 게이트 enforce도달/제거 시에만). _성능데이터(AUC/IC) 비교는 봇 ON 후 제일 마지막(설계는 데이터로 결정 아님)._
 - **FIX(빵꾸)**: **F1**[now·codex_safety] ATS `=observe` pin(unproven enforce 복귀, G7) **F2**[now] weapon
   board↔code 단일화(default False로) + `orphan_module` lint(suppression/signal_cooldown/conviction 자동
   플래그, G13/24/27) **F3**[next·codex_safety] ALL_BLOCK 로컬SL carve-out(보호SL reduce_only는 발화·신규진입만

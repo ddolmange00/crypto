@@ -25,13 +25,13 @@
 grade로 돎. A' = 척추(effective_breadth) 재사용해 C-slice 증거를 단일 de-correlated headline 결합→fire carry→
 (검증/enforce는 제일 마지막). 신규 수학 0.
 
-**빌드(E-slice)**: ④-B(통합 증거 carry, observe-safe·Codex-confirm) → ④-C(상태머신, codex_req) →
-④-D/E(grade/size enforce, codex_req+데이터) → ④-A(validator, *제일 마지막*).
+**빌드(E-slice)**: ④-B(통합 증거 carry, Codex-confirm) → ④-C(상태머신, codex_req) →
+④-D/E(grade/size, codex_req) → ④-A(validator, *제일 마지막*).
 
 ## 4. 목표
 - C-slice de-correlated 증거를 fire-time 결정에 가시화(④-B 기록) → (봇ON 후) AUC>0.55면 enforce.
 - born_pct 부호 S0·고아 불변식 S1·sizing chain·학습격리 절대 보존.
-- 방향=setup 불변(A' 증거=품질, veto 금지). observe-first(라이브 불변, enforce는 데이터+Codex).
+- 방향=setup 불변(A' 증거=품질, veto 금지). 임계 enforce 강도 튜닝은 봇ON 데이터+Codex로 사후(Stage 2).
 
 ## 5. 완료사항
 | 항목 | 일자 | 검증 | 커밋 |

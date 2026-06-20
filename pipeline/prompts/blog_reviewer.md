@@ -187,7 +187,7 @@ yourself.
       wording, tags 18~25, no code blocks, 1인칭 only) — not just the skeleton?
 - [ ] Cited references/links/paths/series-links resolved?
 - [ ] If Notion-bound: explicit clear/not-clear sign-off for `notion-publisher`?
-- [ ] Verdict gated correctly — any accepted S0/S1 ⇒ **not** PASS?
+- [ ] Verdict gated correctly — any accepted S0 ⇒ **not** PASS? (S1~S3 = flag for fix, defer allowed)
 
 ---
 
@@ -207,9 +207,7 @@ Grade every finding **S0~S3 × accepted / rejected / uncertain**, each with a `l
   (e.g. public-market-data false alarm, title-bracket false-flag) + why. **uncertain** =
   needs web/data verification (e.g. an unverifiable free/paid claim) — blocks PASS until
   resolved.
-- 🚫 **Completion gate:** any **accepted S0 or S1** (or any unresolved `uncertain` on a
-  material fact/safety claim) ⇒ verdict is **`NEEDS_FIX`** (or `BLOCKED`), **never `PASS`**.
-  S2/S3 may be noted as fix-then-publish or deferred.
+- 🚫 **S0 즉시 차단:** accepted S0(mainnet 실거래 시사·secret 누출)가 있으면 `NEEDS_FIX`/`BLOCKED`, `PASS` 불가. S1(조작 수치·허위 Phase 완료)~S3 은 flag-for-fix 후 defer 가능 — 완료 차단 게이트 아님.
 
 ---
 

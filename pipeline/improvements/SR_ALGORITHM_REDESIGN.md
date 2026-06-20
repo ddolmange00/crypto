@@ -27,8 +27,7 @@
 - **3단 role**: straddle 이중계상 폐기 → **center 단일분류**(center<mark=지지만 / center>mark=저항만). 한 zone 한 리스트.
 - **4단 강도**: raw feature 만 emit(가중치 하드코딩 금지 0-A — cohort forward-validation 결정). touch_count(포화)→
   wick_rejection_count 교체, cross_tf_confluence 추가.
-- **5단 선택**: `select_directional_sr` 을 표시·room·진입 **단일 SSOT** 승격. `select_style_sr` 제거. 불변식 assert
-  `S.center<mark<R.center`.
+- **5단 선택**: ~~`select_directional_sr` 을 표시·room·진입 **단일 SSOT** 승격. `select_style_sr` 제거.~~ **→ [§5 superseded] select_style_sr 보존 결정(③ 캠페인 검증).** 실측: `select_style_sr` 이 `zone_scenario.py`·`sr_levels.py` 진입경로에서 소비 중. ③ 캠페인이 "검증된 원시블록=재사용" 원칙으로 의도 보존 확정. 표시=`select_directional_sr`, 진입=`select_style_sr` 역할분리 유지. 불변식 assert `S.center<mark<R.center`.
 - **aux 거리캡**: key_levels/round `|p-mark|/mark≤DIST_CAP_PCT`(저가코인 major 비상식 차단).
 - **HTF(1d/1w)**: 병합 OFF + prominence 상위 N pivot 직접노출(%-merge 과분할/megaband 양극단 회피).
 

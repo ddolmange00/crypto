@@ -83,7 +83,7 @@
 - `CHECKS.md`에서 이 변경의 impact class에 해당하는 required checks를 **실제로 실행**한다.
 - **Cleanliness grep (supergoal)**: 내 diff에 debug 잔재(`print`/TODO/FIXME/주석처리 코드/dead code/세션 임시물)가 없는지 grep. 있으면 제거 후 완료.
 - 통과 못 하면 "완료" 금지 → rollback plan으로 되돌리고 journal에 실패 기록.
-- 안전·위험 영역이면 독립 2차 검증(가능 시 Codex) S0/S1 게이트 통과까지.
+- 안전·위험 영역이면 독립 2차 검증(가능 시 Codex) 권장. **S0(실거래누수/kill_switch 우회/lookahead) 채택 시 즉시 차단**; S1~S3은 보완 입력으로 처리하며 완료 차단 사유가 아님.
 
 ### ⑥ RECORD — 기록 (다음 세션이 이어받을 수 있게)
 - backlog item status 갱신, `state/JOURNAL/`에 이번 사이클 증거 append, `STATUS.md` 커서 갱신.

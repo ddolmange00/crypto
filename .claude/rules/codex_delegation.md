@@ -5,10 +5,10 @@
 
 > **운영 모드 (2026-06-01 주인님 지시):** 남은 실행작업은 **GPT-Pro(codex)와 상의해 자율 진행 + 주인님께 통보**(매 결정마다 묻지 않는다). 주인님 역할 = 큰 계획·방향 제시·시스템 질문·자료 투척. 따라서 실행 단계 결정·검증·리서치·아이디어는 GPT-Pro와 돌리고, 보고는 "통보" 형식. 단 **방향이 바뀌는 큰 갈림길·정책급 결정·실거래 정책 관련만** 주인님께 확인.
 
-> **⏳ Codex 일몰 — 외부 교차검수 종료 임박 (2026-06-16 대표님 통보):** ChatGPT Pro/Codex 구독이 **~2026-06-23 종료** 예정 → 이후 외부 독립모델(gpt-5.5) 교차검수 **불가**. 본 지침 전체(codex_required S0/S1 = Codex 적대검증 전제)는 그 날짜로 외부 팔이 끊긴다. 운영 전환:
-> - **종료 전(남은 1주):** `engine/execute/execution`·`engine/risk/risk`·`engine/decide/scenario`·learning_loop 등 codex_required 미커밋 변경은 Codex 살아 있는 동안 confirmatory 적대검증을 **선(先)수령**한다(종료 후엔 못 받음 = front-load).
-> - **종료 후 부피 검증:** codex_required S0/S1의 **수단이 `/deep-review` 자급 스택(§2.5: 역할분산 ≥2 distinct lens + REFUTE + 실코드 대조)으로 내려간다 — "임시 폴백"이 아니라 상시 1차 검증.** §4 S0/S1 severity 게이트 자체는 불변(완료 차단 효력 유지).
-> - **모델-독립 채널은 살아있음(수동, 2026-06-16 대표님 정정):** 구독 종료 후에도 *programmatic codex 자동호출*만 끊긴다. 대표님이 **ChatGPT 웹(무료/유료)에 핵심 파일을 직접 붙여** 검수·아이디어를 받는 모델-독립 경로는 유지된다(throughput 낮고 수동마찰·무료한도↓). → 운영: **진짜 필요한 최고위험 파일만**(codex_required S0/S1 핫스팟) 이 수동 채널로 올리고, 나머지 검증 부피는 `/deep-review` 자급 스택이 처리. 즉 "모델-독립 확인 = 소수 정예에만, 나머지는 자급". lead 는 그 소수를 **명시 선별**해 대표님께 "이 파일만 GPT 웹 검수 권장" 으로 통보한다(귀찮음 최소화).
+> **⏳ Codex 일몰 — 외부 교차검수 종료 임박 (2026-06-16 대표님 통보):** ChatGPT Pro/Codex 구독이 **~2026-06-23 종료** 예정 → 이후 외부 독립모델(gpt-5.5) 교차검수 **불가**. 운영 전환:
+> - **종료 전(남은 기간):** `engine/execute/execution`·`engine/risk/risk`·`engine/decide/scenario`·learning_loop 등 review_priority 미커밋 변경은 Codex 살아 있는 동안 confirmatory 적대검증을 **선(先)수령**한다(종료 후엔 못 받음 = front-load).
+> - **종료 후 부피 검증:** review_priority 영역의 검수 수단이 `/deep-review` 자급 스택(§2.5: 역할분산 ≥2 distinct lens + REFUTE + 실코드 대조)으로 내려간다 — "임시 폴백"이 아니라 상시 1차 검증.
+> - **모델-독립 채널은 살아있음(수동, 2026-06-16 대표님 정정):** 구독 종료 후에도 *programmatic codex 자동호출*만 끊긴다. 대표님이 **ChatGPT 웹(무료/유료)에 핵심 파일을 직접 붙여** 검수·아이디어를 받는 모델-독립 경로는 유지된다(throughput 낮고 수동마찰·무료한도↓). → 운영: **진짜 필요한 최고위험 파일만** 이 수동 채널로 올리고, 나머지 검증 부피는 `/deep-review` 자급 스택이 처리.
 > - **정직 한계:** Claude 서브에이전트는 *맥락-독립이지 모델-독립 아님*(lead와 맹점 부분 공유). 종료 후엔 자가 엄밀검증(0-A/0-D + pytest + 호출부/계약/부호/lookahead)을 더 무겁게 깐다.
 > - **자동 감지:** `mcp__codex__codex` 호출이 인증실패/쿼터0 반환 = 종료 신호 → 즉시 위 "종료 후" 모드로 전환(Codex 부재가 작업 마비 사유 아님, §2.5).
 
@@ -79,7 +79,7 @@ Pro 쿼터 넉넉함. **품질·완성도·확신이 올라가는 토큰은 얼�
 
 | 작업 유형 | 권장 | 비고 |
 |---|---|---|
-| 안전·risk·실행·**learning-loop** 검증, 아키텍처 감사, 복잡 설계, codex_required IMP 완료 직전 적대검증 | **codex xhigh** | **품질 최우선 — 아낌없이.** 2회독·다관점도 OK |
+| 안전·risk·실행·**learning-loop** 검증, 아키텍처 감사, 복잡 설계, review_priority 영역 구현 후 적대검증 | **codex xhigh** | **품질 최우선 — 아낌없이.** 2회독·다관점도 OK |
 | 비자명한 설계·다파일 버그헌트·완성도 점검 등 품질 이득 있는 모든 것 | **codex high+** | 망설이지 말 것 |
 | 1차 브레인스토밍·아이디어 발산·체크리스트 등 **품질 무관 저가치** | **ollama(무료) 또는 codex** | 무료로 충분하면 ollama, 더 나은 발상 원하면 codex 도 OK |
 | 기존 패턴 단순 구현·단일파일 fix·문서·테스트실행·rg tracing | **Claude 단독** | 검증 가치 있으면 그래도 codex 적대검증 붙여도 됨 |
@@ -112,7 +112,7 @@ Pro 쿼터 넉넉함. **품질·완성도·확신이 올라가는 토큰은 얼�
 | 작업 | 라우팅 | CRYPTO 대상 / 근거 |
 |---|---|---|
 | **코드 작성·수정** | 🟦 메인 Claude (항상) | 구현은 Claude 책임. codex 는 read-only — 절대 구현 위임 X |
-| **안전 크리티컬 검증** | 🟪 **Codex** `/codex-safety`·`/codex-review` | `risk_engine`·`kill_switch`·`kelly_sizing`·`correlation_guard`·`duplicate_position_guard`·`binance_virtual`·`paper_broker`·gate(IMP-282). §3 codex_required 영역 = 이 행. 독립 모델만 맹점 잡음 |
+| **안전 크리티컬 검증** | 🟪 **Codex** `/codex-safety`·`/codex-review` | `risk_engine`·`kill_switch`·`kelly_sizing`·`correlation_guard`·`duplicate_position_guard`·`binance_virtual`·`paper_broker`·gate. §3 review_priority 영역 = 이 행. 독립 모델만 맹점 잡음 |
 | **퀀트·수식·lookahead 검증** | 🟪 **Codex** `/codex-quant` | signal(`trend_pullback`·`breakdown_signal`·`multi_tf/*`·`seq_quality`)·indicator·backtest·**learning_loop**(§6 — 무조건 Codex+Quant). 학습/캘리브레이션 = 최고위험 |
 | **아키텍처·구조 오염 감사** | 🟪 **GPT Structure** (xhigh) `/gpt-structure` | 신규모듈·계약 변경·SSOT 침식·계층 위반·중복 엔진. 독립 고추론 구조 시야 |
 | **코드베이스 탐색·검색·의존성 매핑** | 🟦 **Claude Explore** (병렬) | "X 어디 있나"·호출부 추적·구조 파악. 독립성 불필요·넓이 필요 → **Pro 쿼터 0**. codex 로 보내면 직렬+쿼터 낭비 |
@@ -130,7 +130,7 @@ Pro 쿼터 넉넉함. **품질·완성도·확신이 올라가는 토큰은 얼�
 5. **깊은 외부/웹 리서치?** → **GPT Pro** (codex xhigh)
 6. **버리는 발산?** → **Ollama**
 
-**정합성:** 이 매트릭스는 §3(codex_required)·§6(learning_loop)·§7(슬래시)와 일치한다. "안전 크리티컬/퀀트" 행 = §3 codex_required → 완료 선언 전 해당 슬래시 1회 필수(S0/S1 게이트 §4). 서브에이전트 동원 시 §9 output 양식 준수.
+**정합성:** 이 매트릭스는 §3(review-priority)·§6(learning_loop)·§7(슬래시)와 일치한다. "안전 크리티컬/퀀트" 행 = §3 review-priority 영역 → 해당 슬래시 1회 검수 권장(S0 발견 시 즉시 차단, S1~S3은 보완 입력). 서브에이전트 동원 시 §9 output 양식 준수.
 
 ---
 
@@ -148,10 +148,10 @@ Pro 쿼터 넉넉함. **품질·완성도·확신이 올라가는 토큰은 얼�
 - **병렬 캡 = 동시 3~5.** 그 이상은 조정·레이트리밋 오버헤드가 이득을 잡아먹는다(Anthropic/커뮤니티 실측). 프롬프트에 "Explore N개로 X/Y/Z" 식으로 **개수·범위 명시**(막연한 "병렬화" 금지).
 - **서브에이전트는 공짜가 아니다.** multi-agent는 단일대비 ~15x 토큰 + 상호의존 작업엔 *열위*. **흡수하는 verbose 출력 > 기동 오버헤드일 때만** 스폰(예: pytest/백테/대용량 로그 읽기 위임). 구현 자체·적대검증은 위임 X.
 - **artifact handoff 의무.** 각 서브에이전트는 결과를 `pipeline/results/ROLE_OUTPUT_CONTRACT.md` 형식의 구조화 산출(또는 result 파일)로 반환하고 lead가 병합한다. 자유서술 합치기 금지(=multi-agent 신뢰성 붕괴 지점).
-- **품질 게이트 = §4 S0/S1**, 외부 워크플로의 임의 퍼센트(zhsama 95/80% 류)를 들여오지 않는다. 매매-안전 도메인의 게이트는 severity 기반이다.
+- **severity 분류 = §4**, 외부 워크플로의 임의 퍼센트(zhsama 95/80% 류)를 들여오지 않는다. 매매-안전 도메인은 severity 기반이며 **S0만 발견 즉시 hard-block, S1~S3은 보완 입력**이다.
 - **xhigh 트리거(수치):** safety/risk/execution/learning_loop 파일 변경 **또는** 변경 ≥~300 LOC **또는** 구조/계약 감사(`/gpt-structure`) → `xhigh`. 그 외 substantive 검증 = `high`(전역 바닥). (§2.1 유지.)
-- **learning_loop 자동조건:** `data_rollup`·`shadow_runner`·`engine_profile`·`self_evolution`·`engine_params`·suppression·경험체인 변경 시 → `/codex-review` + `/codex-quant` **둘 다** 필수(§6). lead가 빠뜨리면 완료 금지.
-- **🛠️ deep-review 하니스(2026-06-11, STOCKBOT_V3 차용):** 손으로 띄우던 "general-purpose 적대검증 서브에이전트"의 **정형 하니스** = `.claude/workflows/deep-review.js`(슬래시 `/deep-review`). 다양 실패모드 렌즈 병렬 Attack → 독립 skeptic Refute(오탐 제거) → Completeness critic. **Codex 다운/쿼터소진 시 자급 검증 기본 스택**(맥락-독립). focus: `order-path`(execution/risk) / `learning-loop`(§6) / `signal-side`(signal·scanner·analysis) / `general`. severity=S0~S3(§4 정렬). 호출=`Workflow({scriptPath:".../deep-review.js", args:{files,context,design_refs,focus}})` (orchestration opt-in 필요). **정직 한계**: Claude 서브=맥락-독립이지 모델-독립 아님 → codex_required 최고위험 S0/S1 은 Codex 가용 시 교차 의무 가산, 불가 시 verdict 에 "no cross-model" + 채택 S0/S1 잔존 시 완료 금지(§4). Codex 의 *대체* 아닌 *기본+자급최대화*.
+- **learning_loop 검수 우선:** `data_rollup`·`shadow_runner`·`engine_profile`·`self_evolution`·`engine_params`·suppression·경험체인 변경은 검수 단계에서 `/codex-review` + `/codex-quant`(또는 `/deep-review learning-loop`)로 가장 무겁게 본다(§6) — 학습 lookahead = S0. 완료차단 게이트가 아니라, 여기서 silent bug가 가장 큰 피해를 주기 때문(S0만 즉시 차단).
+- **🛠️ deep-review 하니스(2026-06-11, STOCKBOT_V3 차용):** 손으로 띄우던 "general-purpose 적대검증 서브에이전트"의 **정형 하니스** = `.claude/workflows/deep-review.js`(슬래시 `/deep-review`). 다양 실패모드 렌즈 병렬 Attack → 독립 skeptic Refute(오탐 제거) → Completeness critic. **Codex 다운/쿼터소진 시 자급 검증 기본 스택**(맥락-독립). focus: `order-path`(execution/risk) / `learning-loop`(§6) / `signal-side`(signal·scanner·analysis) / `general`. severity=S0~S3(§4 정렬). 호출=`Workflow({scriptPath:".../deep-review.js", args:{files,context,design_refs,focus}})` (orchestration opt-in 필요). **정직 한계**: Claude 서브=맥락-독립이지 모델-독립 아님 → Codex 가용 시 최고위험 S0 영역 교차 권장, 불가 시 verdict에 "no cross-model" 명시. Codex의 *대체* 아닌 *기본+자급최대화*.
 
 ---
 
@@ -168,24 +168,17 @@ Pro 쿼터 넉넉함. **품질·완성도·확신이 올라가는 토큰은 얼�
   역할 매칭 시 즉시 호출.** 솔로로 다 하려 들지 말 것(혼자 = 맹점 노출). 결정트리는 §2.4 유지.
 - **정교화 서브에이전트 + Codex = 순수 가산.** Codex 복구(쿼터) 후 둘 다 쓴다 — 독립 시각이 겹칠수록
   맹점 커버↑. 품질엔 비용 아끼지 않고(Pro 쿼터·Claude 병렬성 둘 다 활용), 낭비(품질이득 0 중복)만 회피.
-- **Codex 부재 시 codex_required 충족 = 역할분산 다관점 서브에이전트 감사**(2026-06-09 검증: AB-0033 TF결함·
-  enforce채점 사실오류·프롬프트 audit 위반을 전부 독립 서브가 적발). **조건:** ①**≥2 distinct lens**
-  (safety-reviewer + quant/analysis 등) ②**적대 프레이밍(REFUTE)** ③결과 실코드 대조 후 채택 ④§4 S0/S1
-  게이트. 단 서브는 lead와 모델 맹점을 *부분* 공유하므로 Codex 단독만큼 독립적이진 않다 → **고위험
-  (safety/risk/learning_loop) 건은 Codex 복구 후 confirmatory 1패스 권장**("Codex 확인 대기(날짜)" 명시).
-- **⏳ 일몰 후 정정(2026-06-16):** 위 "Codex 복구 후 confirmatory" 는 **쿼터 일시소진**을 전제한 문구다.
-  구독 종료(~2026-06-23) 이후엔 *복구가 없다* → "복구 대기"로 미루지 말고 이 역할분산 다관점 감사가
-  **codex_required 의 상시 1차 검증**이 된다(위 헤더 Codex 일몰 배너 참조). 종료 전 남은 기간엔
-  고위험 미커밋 건의 Codex confirmatory 를 **선수령(front-load)** 한다.
+- **Codex 부재 시 review-priority 영역 검수 충족 = 역할분산 다관점 서브에이전트 감사**(2026-06-09 검증: AB-0033 TF결함·enforce채점 사실오류·프롬프트 audit 위반을 전부 독립 서브가 적발). **조건:** ①**≥2 distinct lens**(safety-reviewer + quant/analysis 등) ②**적대 프레이밍(REFUTE)** ③결과 실코드 대조 후 채택. 단 서브는 lead와 모델 맹점을 *부분* 공유하므로 Codex 단독만큼 독립적이진 않다 → S0(실거래누수/kill_switch우회/lookahead) 발견 시 Codex 가용 시 교차 권장.
+- **⏳ 일몰 후 정정(2026-06-16):** 구독 종료(~2026-06-23) 이후엔 이 역할분산 다관점 감사가 **review-priority 영역의 상시 1차 검증**이 된다(위 헤더 Codex 일몰 배너 참조). 종료 전 남은 기간엔 고위험 미커밋 건의 Codex confirmatory 를 **선수령(front-load)** 한다.
 
 ---
 
 ## 3. Codex 호출 기준 (수치화 — "귀찮으니 스킵" 방지)
 
-변경이 아래 영역을 **건드리면 Codex 검수 필수**(`codex_required`):
+변경이 아래 영역을 **건드리면 Codex 검수를 우선 적용**(`review_priority` — 검수에서 먼저 보는 영역, 완료차단 아님):
 
 ```yaml
-codex_required:
+review_priority:
   order_execution: true        # engine/execute/execution/executor.py, binance_virtual.py
   risk_engine: true            # engine/risk/risk/risk_engine.py
   position_sizing: true        # kelly_sizing, gate execute size_mult, qty 산출
@@ -193,42 +186,45 @@ codex_required:
   stop_loss_logic: true        # SL 산출·persona·stop_floor·sl_basis
   portfolio_allocation: true   # correlation_guard, duplicate_guard, heat, concurrent cap
   broker_adapter: true         # binance_virtual / paper broker (실거래 누수 1순위)
-  gate_policy: true            # IMP-282 fee_edge/seq/alt 3단
-  learning_loop: true          # §6 — 무조건 (Codex + Quant 둘 다)
+  gate_policy: true            # fee_edge/seq/alt 게이트
+  learning_loop: true          # §6 — Codex + Quant 검수 권장
 ```
 
-아래는 **선택**(`codex_optional` — 필요시만, 보통 Claude 단독):
+아래는 **선택**(`review_optional` — 필요시만, 보통 Claude 단독):
 
 ```yaml
-codex_optional: [report_ui, dashboard, telegram_message, logging, metrics, docs, env_example]
+review_optional: [report_ui, dashboard, telegram_message, logging, metrics, docs, env_example]
 ```
 
-기준: `codex_required` 영역 변경은 IMP 4단계(회귀) 후 "완료" 선언 **전**에 `/codex-review` 또는 `/codex-safety` 1회 필수. 선택 영역은 판단.
+기준: `review_priority` 영역 변경은 구현 후 `/codex-review` 또는 `/codex-safety` 1회 검수 권장. **S0(실거래누수/kill_switch우회/lookahead) 발견 시에만 즉시 차단**, S1~S3은 보완 입력으로 처리 후 진행. 선택 영역은 판단.
 
 ---
 
-## 4. Findings Severity (S0~S3) + 완료 게이트
+## 4. Findings Severity (S0~S3) + 처리 기준
 
 Codex/GPT 출력과 내 채택 결과는 **반드시 등급**을 매긴다.
 
 ```yaml
 severity:
-  S0:  # 치명 — 발견 즉시 차단
-    - real_money_leak      # mainnet 실주문 누수 (정책1)
-    - policy_break         # kill_switch/심볼제한 우회 (정책2·3)
+  S0:  # 치명 — 발견 즉시 hard-block (코드 가드)
+    - real_money_leak      # mainnet 실주문 누수 (정책1) — 절대 불가침
+    - policy_break         # kill_switch/심볼제한 우회 (정책2·3) — 절대 불가침
     - lookahead            # 미래누설 (학습·백테 오염)
-  S1:  # 중대
+  S1:  # 중대 — 보완 우선 입력 (진행 차단 아님, 즉시 수정 권장)
     - risk_miscalculation  # 사이징·레버리지·heat 오산
     - stoploss_bug         # SL 부호·방향·미발화
-  S2:  # 일반
+  S2:  # 일반 — 보완 입력
     - logic_bug
     - edge_case
-  S3:  # 경미
+  S3:  # 경미 — defer 가능
     - style
     - refactor
 ```
 
-**🚫 게이트: 채택된(=실코드 확인된) S0 또는 S1 이 1개라도 있으면 그 IMP "완료" 선언 금지.** 해소 후에만 완료. S2/S3 은 defer 가능(REGISTRY 기록).
+**처리 기준:**
+- **S0:** 채택된(=실코드 확인된) S0 발견 시 **즉시 차단** — 해소 전 절대 진행 불가. 코드 가드(mainnet 실주문·kill_switch·lookahead)는 어떤 이유로도 우회 금지.
+- **S1~S2:** 보완 우선 입력. 즉시 수정이 이상적이지만 진행을 차단하지 않는다 — findings를 세션결과에 기록하고 보완.
+- **S3:** defer 가능(REGISTRY/세션결과 기록).
 
 ---
 
@@ -306,4 +302,4 @@ if touches_learning_loop:
 
 Codex 호출 시 sub-agent output 에 **"Codex/GPT 사용 + S등급별 accepted/rejected/uncertain 요약"** 포함.
 
-① Role/goal ② Inspected scope(파일·grep어) ③ Facts checked(직접 확인만) ④ Files changed(없으면 none) ⑤ Findings: S0~S3 × accepted/rejected/uncertain(근거 1줄) ⑥ **S0/S1 미해소 잔존 여부**(있으면 완료 금지) ⑦ Recommendation: apply now / defer / reject.
+① Role/goal ② Inspected scope(파일·grep어) ③ Facts checked(직접 확인만) ④ Files changed(없으면 none) ⑤ Findings: S0~S3 × accepted/rejected/uncertain(근거 1줄) ⑥ **S0 미해소 잔존 여부**(있으면 즉시 차단, S1~S3은 보완 입력으로 기록) ⑦ Recommendation: apply now / defer / reject.

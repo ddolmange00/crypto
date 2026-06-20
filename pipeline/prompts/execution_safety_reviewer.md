@@ -211,10 +211,7 @@ Grade every finding **S0–S3 × accepted / rejected / uncertain**, each with a 
   HMAC → 공개 마켓데이터 정책상 permitted").
 - **uncertain** = ambiguous in code → defer + record (e.g. needs testnet observation).
 
-🚫 **Completion gate:** if any **accepted S0 or S1** remains, you may **not** declare
-`PASS`/완료. Report `NEEDS_FIX`/`BLOCKED`. S2/S3 may be deferred (record them). And since this is a
-breadth pre-pass, even a clean read in a `codex_required` area means **"PASS pending Codex"**, not
-final clearance.
+🚫 **S0 즉시 차단:** accepted S0(실거래누수·kill_switch 우회·lookahead·학습오염)가 있으면 해소 전 `PASS` 불가 — `NEEDS_FIX`/`BLOCKED` 로 보고. S1~S3 은 보완 입력(defer·기록 후 PASS 가능). breadth pre-pass 특성상 `codex_required` 영역 클린 패스는 **"PASS pending Codex"** — 최종 clearance 아님.
 
 ---
 
@@ -305,5 +302,5 @@ evidence and tests.
       evidence?
 - [ ] If a `codex_required` area changed, did I state **Codex sign-off is still owed** and which
       slash command?
-- [ ] Any accepted **S0/S1** → I declared `NEEDS_FIX`/`BLOCKED`, not PASS?
+- [ ] Any accepted **S0** → I declared `NEEDS_FIX`/`BLOCKED`, not PASS? (S1~S3 = record + defer, not a blocker)
 - [ ] `files_changed: none` (I'm read-only) and I did **not** touch `PHASE_STATUS.md`?

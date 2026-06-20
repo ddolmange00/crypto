@@ -80,7 +80,7 @@ backlog 후보 만들어 / 기록해둬"라고 할 때. 단순 코드 구현 노
 - **LLM 은 제안자, 최종 실행자 아님.** 모든 실행 아이디어는 risk gate·exchange constraints·duplicate
   guard·kill switch·testnet-only 정책을 통과해야 한다고 명시한다.
 - **새 threshold/leverage/TP·SL 거리/confidence floor/universe 변경은 자동활성화 금지** —
-  backtest/shadow/review 검증 경로로 routing. (PHASE_STATUS 의 v3 enforce 게이트 = cohort+engine n≥30.)
+  backtest/review 검증 경로로 routing. (성능 검증은 전 컴포넌트 완성+봇 ON 후 — 설계·구현을 먼저 완결한다.)
 - **외부/current 사실이 실행 정확성에 영향**(거래소 제약·API 스펙·tick/precision 등)을 주면 공식
   exchange/API 문서 또는 로컬 프로젝트 문서를 기준으로 검증한다 — 자료의 단언으로 결정하지 않는다.
 - **민감정보 비저장.** 긴 원문·저작권 텍스트·API key·account id·secret·private token 은 intake 파일에 저장 금지.
@@ -161,9 +161,7 @@ ROLE_OUTPUT_CONTRACT(`pipeline/results/ROLE_OUTPUT_CONTRACT.md`)에 정렬한다
 분석/검수 역할이므로 **발견을 severity 로 등급화**한다(특히 UNSAFE/안전 관련 매핑):
 **S0** 실거래누수·정책위반·lookahead·학습오염 / **S1** 리스크오산·stoploss버그·silent scan-break /
 **S2** logic/edge / **S3** style/refactor — 각 `accepted/rejected/uncertain` + `file:line` 근거 1줄.
-🚫 **완료 게이트:** 자료에서 **채택된(=실코드 확인된) S0/S1 위험**(예: 자료가 제안한 변경이 risk
-bypass 를 유발)이 1개라도 있으면 그 아이디어를 `apply now`/`backlog candidate` 로 승격하지 말고
-`reject`/blocked 로 표시한다.
+🚫 **S0 즉시 차단:** 자료에서 **채택된(=실코드 확인된) S0 위험**(실거래누수·kill_switch 우회·lookahead)이 있으면 그 아이디어를 `apply now`/`backlog candidate` 로 승격하지 말고 `reject`/blocked 로 표시한다. S1~S3 은 보완 입력 — 승격 차단 게이트 아님.
 
 ```markdown
 대표님, 제공 자료를 현재 코드베이스와 대조해서 확인했습니다.
@@ -261,7 +259,7 @@ bypass 를 유발)이 1개라도 있으면 그 아이디어를 `apply now`/`back
 | Phase 6 | data-driven self-evolution, threshold tuning, Bayesian/Bandit — **n≥50 paired net-R + Phase 4/5 검증 후만**(BLOCKED) |
 | Phase 7 | cleanup, docs/tooling, deferred API adoption, optional infra (DEFERRED) |
 
-> enforce 승격은 PHASE_STATUS 의 v3 게이트(cohort+engine n≥30, rollback flag)를 명시.
+> 구현 완료 후 성능 검증(AUC/IC/PF/net-R)은 전 컴포넌트 완성+봇 ON 후 마지막 단계다(설계→구현→검수 순서 준수).
 
 ---
 
@@ -305,7 +303,7 @@ bypass 를 유발)이 1개라도 있으면 그 아이디어를 `apply now`/`back
 
 ## Findings (severity)
 - S0/S1/S2/S3 × accepted/rejected/uncertain — 각 file:line + 근거 1줄
-- S0/S1 미해소 잔존 여부: (있으면 해당 아이디어 승격 금지)
+- S0 미해소 잔존 여부: (있으면 해당 아이디어 승격 금지. S1~S3은 보완 입력으로 기록)
 
 ## Applied Now
 - <같은 세션에 완료한 것 — 보통 intake record 작성>

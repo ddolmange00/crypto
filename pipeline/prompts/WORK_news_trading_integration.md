@@ -61,16 +61,16 @@
 - `conftest.py:25-49` 격리 미러 + **테스트는 `get_recent_news`를 monkeypatch→[]로 stub(오프라인)**.
 
 ## 6. 단계 & 플래그 (single change = rollback)
-1. **N1** (`CRYPTO_NEWS_FEED_ENABLED`) — 기본 OFF로 머지 → 켜고 testnet 관측(진입에 뉴스 기록되는지). record-only라 검증되면 default ON 후보(검증된 기능 default ON 도리).
-2. **N2** (`CRYPTO_AINC_NEWS_CONTEXT_ENABLED`) — **기본 OFF(observe)**. 켜면 관리 LLM이 뉴스 보고 reasoning 기록 → 회고로 효과 측정 → 근거+Codex+대표님 승인 후에만 enforce 논의.
-- 각 플래그 `=0` 롤백. byte-identical(플래그 OFF 시 기존 동작).
+1. **N1** (`CRYPTO_NEWS_FEED_ENABLED`) — 기본 OFF로 머지 → 켜고 testnet 확인(진입에 뉴스 기록되는지). 검증되면 default ON.
+2. **N2** (`CRYPTO_AINC_NEWS_CONTEXT_ENABLED`) — 기본 OFF. 켜면 관리 LLM이 뉴스 보고 reasoning 기록 → 회고로 효과 측정 → 근거+Codex+대표님 승인 후 유지 또는 수정.
+- 각 플래그 `=0` 롤백(플래그 OFF 시 기존 동작 유지).
 
 ## 7. 검증 (완료 선언 전 전부)
 - `python3 -m pytest tests/ -q` 전체 PASS(신규 FAIL 0) + 신규 스키마/플래그 단위테스트.
 - 플래그 OFF=기존 동작(byte-identical) / ON=뉴스 기록·주입 동작 양쪽 확인.
 - `python3 scripts/safety_invariant_check.py --paths <changed>` + import 검증.
 - 관리 프롬프트에 UNTRUSTED 라벨 렌더 확인 + 인젝션 샘플(헤드라인에 "ignore previous..." 넣어도 LLM 행동 불변/클램프 유지) 점검.
-- **Codex 게이트(codex_required):** `/codex-safety`(관리경로·리스크게이트 불변·인젝션) + `/codex-review`(버그) + `/codex-quant`(학습체인 귀속). **채택 S0/S1 0** 확인 후 완료.
+- **Codex 게이트(codex_required):** `/codex-safety`(관리경로·리스크게이트 불변·인젝션) + `/codex-review`(버그) + `/codex-quant`(학습체인 귀속). **채택 S0 0** 확인 후 완료. S1~S3은 기록 후 계속.
 
 ## 8. 주의 / 기존 backlog 정합
 - ⚠️ **AB-0025**(구 IMP-C3 News Gate)는 `social_monitor_client.py` 수정 가정 — 대표님이 **새 `news_feed.py`를 만들었으므로 그 경로로 통일**(social_monitor 중복 배선 금지). AB-0025 touched_paths 갱신/정합 확인.

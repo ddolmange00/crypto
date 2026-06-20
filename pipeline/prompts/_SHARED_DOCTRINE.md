@@ -63,7 +63,15 @@
   - 브라우저/UI: `playwright` 또는 Browser plugin.
   - 문서/슬라이드/시트/PDF: Documents/Presentations/Spreadsheets/pdf skills.
   - 보안: `security-best-practices` / `security-threat-model`.
-  - 외부 웹/소셜/영상/RSS 리서치: `agent-reach` + `agent-reach doctor --json`.
+  - 외부 웹/소셜/영상/RSS 리서치 = **자료조사 단계의 설치된 검색 스택을 최대 활용**(2026-06-20 라이브 검증):
+    Exa 시맨틱 검색 `mcporter call 'exa.web_search_exa(query:"…", numResults:N)'`(키워드 아닌 "이상적 페이지 묘사")
+    → 전문 fetch `exa.web_fetch_exa(urls:[…])` 또는 Jina `curl -s https://r.jina.ai/<URL>`
+    → blocked(402/403/WAF/빈 SPA)면 `insane-search` 폴백 → 다출처 적대 교차검증·종합은 `deep-research` 스킬.
+    플랫폼별: 트위터 `twitter search|user-posts @handle`(**read-only** — post/like/follow/retweet 금지),
+    유튜브 자막 `yt-dlp --write-subs`, GitHub `gh search`, RSS/V2EX/B站 = `agent-reach` 채널(`agent-reach doctor --json`
+    로 상태확인), Claude 네이티브 `WebSearch`/`WebFetch`. **CLI 스택은 Bash 필요** → lead/general-purpose 가 실행
+    (read-only `researcher` 에이전트는 `WebSearch`/`WebFetch` + repo 매핑 한정). 검색결과 = 가설 → 실코드/공식문서
+    대조 후 채택(§①). 상세 = AGENTS §Current Skill / Plugin Capability Map.
   - 공개 URL이 402/403/WAF/빈 SPA 등으로 막힐 때: `insane-search` guarded Codex skill.
     자동 dependency install, Claude MCP 등록, GitHub star 자동화, browser-cookie/login-session
     import, paywall/login-only bypass 는 금지.
@@ -109,7 +117,7 @@
   S0~S3 × accepted/rejected/uncertain**(각 `file:line` + 근거 1줄)으로. 등급:
   - **S0** 실거래누수·정책위반·lookahead·학습오염 / **S1** 리스크오산·stoploss버그·silent scan-break
   - **S2** logic/edge / **S3** style/refactor
-  - 🚫 **완료 게이트**: 채택된 S0/S1 이 1개라도 있으면 "완료/PASS" 선언 금지. S2/S3 은 defer 가능(기록).
+  - 🚫 **S0 즉시 차단**: 채택된 S0(실거래누수·kill_switch 우회·lookahead)가 있으면 해소 전 진행 금지. S1~S3은 보완 입력 — 완료 차단 게이트 아님(defer·기록 후 계속).
 - **read-only 역할은 코드·Phase 상태 수정 금지.** 서브에이전트는 `PHASE_STATUS.md` 를 갱신하지 않는다
   (lead 전용, 구현 증거+테스트 후).
 

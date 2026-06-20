@@ -1,515 +1,144 @@
-# CRYPTO_PROJECT - Phase Status Board
+# CRYPTO_PROJECT — Phase Status Board (Skeleton-First)
 
-> 📂 **Phase 3뷰(2026-06-14)**: 한눈에=[phase/PROGRESS.md](phase/PROGRESS.md) · 완료=[phase/DONE.md](phase/DONE.md) · 디테일=[phase/DETAIL.md](phase/DETAIL.md).
-> **본 파일은 active phase 권위 SSOT 유지**(3뷰는 가리키는 인덱스 — 중복 SSOT 아님). 빠른 현황은 PROGRESS 부터.
-> Last updated: 2026-06-10 13:34 KST (전 분야 등급 감사 + feat 브랜치 42커밋 main 병합 + Roadmap v4 수립)
-> Role: operational Phase board and current next-task source.
-> Roadmap version: **v4 (2026-06-10, §Roadmap v4 — S++ 승격 로드맵)**. v3 critical path/게이트는 하부 호환 유지(아래 보존).
-> Authority rule: this file is the only active Phase authority. `REGISTRY.md` Phase numbers are backlog/history labels.
-
----
-
-## Session Bootstrap
-
-Every new Codex, Claude, or manual engineering session should start here.
-
-1. Read this file before planning or editing.
-2. If detailed IMP evidence is needed, read `pipeline/improvements/REGISTRY.md`.
-3. If another session finished work, inspect the latest `pipeline/results/session_*` file and update this board from that saved result only.
-4. Reconfirm the operating boundaries before edits: Binance mainnet is blocked, the recommended runtime target is `binance_virtual`, and stock-side files are out of scope unless the user explicitly asks otherwise.
-5. If old files mention `Phase 2C`, `Phase 7`, `Registry Phase 8`, or `Registry Phase 9`, map them through `Legacy Phase Mapping` below. Do not resurrect old numbering.
-6. Before implementation, perform task-specific research: inspect relevant modules, tests, prior session results, and existing patterns deeply enough to improve the design, not just execute the minimum request.
-7. Convert research into ideas: apply ideas that fit the active Phase now, and place useful out-of-scope ideas into the correct future Phase/backlog.
-8. If Phase status changes, base it on saved session results, tests, and inspected files. Do not mark a Phase complete from intent alone.
-9. In the saved session result, record the research checked, ideas found, what was applied now, and which Phase deferred ideas belong to.
+> **목표(북극성): "이론적으로 최고의 정보로 만든, 세계 최고 수익률의 코인 선물 자동매매 시스템."**
+> 안전은 *목표가 아니라 제약*이다. 실거래 계좌 잔액 0 + testnet/paper 전용 = 실거래 불가능한 테스트 단계.
+> 따라서 "안전을 위해 관찰모드로 먼저 측정한 뒤 적용한다" 식 도리는 폐기됐다. 코드 가드(mainnet 실주문
+> 차단·kill_switch·심볼 제한·주문 단일경로)만 불변이고, 그 외 작업을 지연시키는 관찰우선·cohort·게이트
+> 문구는 이 보드에 없다.
+> Role: active Phase 권위 SSOT. Last rewrite: 2026-06-20 (skeleton-first 재정렬 — `/goal`).
+> 구 보드(Phase 0~7 / Roadmap v4 R0~R7 / Activation Board / Backlog-by-Phase)는 **git 이력 + `REGISTRY.md`(동결)
+> + `phase/DONE.md`** 에 보존. 그 옛 phase 번호·observe/enforce 게이트는 active 실행 순서가 아니다.
 
 ---
 
-## Work Start Loop
+## 작업 방식 (대표님 /goal 2026-06-20 — 모든 세션 불변)
 
-Every substantial task should follow this loop:
+**2단계로 진행한다. 뼈대 먼저, 살은 나중.**
 
-1. Research: read the active Phase, relevant code paths, tests, saved results, and nearby project patterns before editing.
-2. Design: generate precise improvement ideas from that research, including safer or more complete variants than the first obvious fix.
-3. Evidence-map: for each serious idea or review claim, classify the current local state as already implemented, implemented but not wired, shadow/advisory only, docs-only, partially tested, or not found in the inspected scope.
-4. Specify: attach likely files/modules, producer -> consumer runtime path, risk/safety impact, required tests, Phase/backlog target, and final disposition: apply now, defer, reject, or blocked for 대표님 decision.
-5. Apply: implement the ideas that directly improve the current Phase without bypassing risk controls or widening scope too far.
-6. Defer: compare remaining ideas against this Phase board and the accepted v3 critical path, then add them to the proper Phase/backlog.
-7. Verify: run the relevant compile/tests/log checks from `AGENTS.md`'s Verification Matrix and keep unverified items out of `DONE`.
-8. Record: save the result with research notes, applied improvements, net-new unresolved ideas, deferred ideas, and Phase impact. Do not list the same idea in multiple result sections.
+- **Stage 1 — 뼈대(skeleton).** 5컴포넌트(①시장분석 ②차트패턴/방향 ③지지저항 ④진입발주 ⑤포지션관리)를
+  주문 단일경로 `Observe → Scenario → Thesis → RiskGate → Execution → Manage → Learn` 로
+  **이론적으로 완벽하게 설계 + 구현**하고, 흩어진/끊긴 배선을 다이어그램 설계대로 모아 잇는다.
+  **관찰모드 단계 없음** — 설계한 것을 실제 경로에 바로 **갈아끼운다**(구식 삭제·교체, env 토글 아님).
+- **Stage 2 — 살붙이기 + 사후 튜닝.** 뼈대 완성 후 봇 ON, 데이터를 쌓으며 세부 수치(임계값)를 조정한다.
+  차단된 신호를 분석해 "왜 차단됐나 → 임계를 이만큼 낮추면/올리면 좋겠다"를 **사후적으로** 결정한다.
 
----
+**각 슬라이스 절차:** `자료조사 → 구현계획 → 구현(갈아엎기) → 검수 → 보완 → 검수`.
+1. **자료조사** — 가능한 모든 방법 *최대* 동원. **설치된 검색 CLI 스택 적극 활용**: Exa
+   `mcporter call 'exa.web_search_exa(...)'` → 전문 fetch(Exa/Jina) → blocked면 insane-search → 다출처 종합은
+   deep-research 스킬; 트위터/유튜브/GitHub/RSS = agent-reach(**read-only**); 상세·호출법 = AGENTS §Work Method
+   + §Skill Capability Map. 검색결과 = 가설 → 실코드/공식문서 대조(0-A). 결과는 `flow/<layer>/<pkg>.md`
+   `## 자료조사·아이디어` 에 날짜 누적(새 파일 남발 금지). 생성적 아이디어 렌즈 매 슬라이스 기본.
+2. **구현계획** — 같은 `flow/<layer>/<pkg>.md` 에 설계(공식·수치근거·실코드 매핑·계약).
+3. **구현** — 실코드에 바로 갈아끼움(0-A 추정 금지: 수정 전 함수전문·반환·import·호출부 read).
+4. **검수** — 버그 사냥 + **개선 아이디어 발굴**을 꼼꼼·다관점으로. *완료 차단 게이트가 아니라* 더 좋게
+   만드는 입력이다. **Codex 가용 시** 영역매칭 슬래시(order/risk/broker/게이트=`/codex-safety`, signal·
+   learning_loop 수식=`/codex-quant`, 일반=`/codex-review`, 구조=`/gpt-structure`); **Codex 다운/일몰 후**
+   자체 `/deep-review`(focus 매칭) + 역할 에이전트 ≥2 적대렌즈(REFUTE). **둘 다 쓰면 가산**(상세 = AGENTS
+   §Work Method / `.claude/rules/codex_delegation.md`). **S0(실거래 누수 / kill_switch·심볼제한 우회 /
+   lookahead)만 발견 즉시 차단**, 나머지는 5번에서 흡수해 더 강하게 만든다.
+5. **보완** — 검수 발견을 반영해 재구현.
+6. **검수** — 보완분 재확인.
 
-## System Target
-
-This project is a testnet-safe, LLM-assisted futures position manager, not a static signal bot.
-
-- Before entry: decide eligibility and initial TP/SL from symbol tier, market regime, multi-timeframe chart state, liquidity, spread/slippage, OI, funding, orderbook, liquidation risk, and signal quality.
-- After entry: keep reviewing open positions with live market context. The LLM should decide concrete TP/SL and position-management actions such as `TIGHTEN_SL`, `TRAIL_LOOSE`, `TRAIL_TIGHT`, `EXTEND_HORIZON`, `DOWNGRADE_HORIZON`, `PARTIAL_EXIT`, `FULL_EXIT`, and `ADD_PARTIAL`.
-- Static rules are safety helpers, initial defaults, deterministic clamps, or fallbacks. They must not replace the LLM-driven dynamic TP/SL objective, but they always override LLM output when safety constraints conflict.
-- Any LLM-proposed TP/SL change must remain risk-bounded: no risk-gate bypass, no SL retreat, no excessive distance, no schema/enum bypass, no duplicate-order bypass, and no live/mainnet execution.
-- The LLM proposes; deterministic policy, risk, exchange, duplicate guard, and kill-switch layers decide whether anything can be emitted to paper/testnet.
-
----
-
-## 🔌 Activation Board (기능 활성화 추적 — OFF 망각 방지)
-
-> 신설 2026-05-30. 원칙: **실거래 차단 프로젝트에선 default-OFF의 라이브 자본보호 이득이 없다.**
-> 따라서 신규 전략 기능은 "OFF 후 망각"이 아니라 **"ON하되 한 번에 하나씩(효과 분리) + 본 보드로 추적"**.
-> 매 세션 부트스트랩 시 본 보드 리뷰. 플래그는 롤백·효과분리용이지 영구봉인용이 아님.
-> 활성화는 재시작 주기마다 1개씩 → paper 관측 → 다음 것. (`.env` 에 env 설정 후 재시작)
-
-### 🟢 활성 (ON, 가동 중)
-| 기능 | env | 비고 |
-|---|---|---|
-| 포지션 reconcile (IMP-219) | `CRYPTO_POSITION_RECONCILE_ENABLED=1` | 청산 재발사 차단 |
-| Fee 손익분기 게이트 (IMP-220) | `CRYPTO_FEE_EDGE_GATE_ENABLED=1` | 음수기대 진입 차단 |
-| 스탑 플로어 (IMP-221) | `CRYPTO_STOP_FLOOR_ENABLED=1` | 노이즈 즉사 방지 |
-| 절대 notional 캡 (IMP-225) | `max_abs_notional_pct=0.50` | 사이징 꼬리 차단 |
-| WS 이벤트 가드 (IMP-226) | `CRYPTO_WS_SCALP_EVENT_GUARD=1` | 발표윈도우 스캘프 차단 |
-| 샹들리에 트레일 / 부분익절 / 시간스탑 | (default ON) | 동적관리 코어 |
-| regime 셀 태깅 (IMP-231) | `CRYPTO_REGIME_TAG_ENABLED=1` | **행동 무관** 학습 라벨(trend1h×volADX+히스테리시스). 봇 재시작 시 태깅 시작 → Step 2 입력 |
-| 학습 weapon weight 적용 (IMP-234/307) | code default ON, `.env` override removed | 🟢 **default ON — 현 `data/weapon_weights.json` neutral/no-op**. `weapon_weights` 가 `{}` 이므로 현재 후보 점수 변경은 0이고, 파일이 없거나 비어 있으면 `apply_learned_weights_to_candidates` 는 원본 반환. 스케줄러가 per-engine n_net_r≥**50** + evidence-digest 조건으로 새 weight 를 영속한 뒤 자동 반영된다. 긴급 효과분리 롤백은 `CRYPTO_WEAPON_WEIGHTS_LEARNED_ENABLED=0` 임시 설정. |
-| Loop B 학습 파라미터 소비 (IMP-239) | `CRYPTO_ENGINE_PARAMS_ENABLED=1` (**default OFF**) | 엔트리 geometry(SL/TP·임계) 변경 = 고영향 → 보수적 OFF. `engine_params.json`(holdout 채택값) 없으면 no-op. **선결**: parity(IMP-237)+grid 주기실행으로 holdout 통과 파라미터 누적 후 명시 활성. env `CRYPTO_TH__` > 학습 > YAML 우선순위 |
-| 자가발전 스케줄러 (IMP-245/307) | `CRYPTO_SELF_EVOLUTION_SCHEDULER_ENABLED=1` | 🟢 **.env ON — IMP-307 step3 관측모드 (2026-06-03, 재시작 대기)**. (2026-06-02 IMP-307 동결로 0 이었다가 검수 S1 정합 완료 후 step3 재개.) 매일 Loop A(`run_evolution_from_trades`) + 주간 Loop C. 멱등(디스크 KST). **안전(Codex high S0/S1=0)**: 적격 엔진 0(per-engine n_net_r max=35<**50** 게이트) → Loop A weaponΔ=0 → `weapon_weights.json` neutral 유지(mutation 없음). evolution_history/scheduler_state/weekly_md 만 기록(관측). **LEARNED=0 독립 유지 → live 적용 no-op**. 봇 재시작 시 데몬 가동 |
-| short rvol floor (IMP-269) | `CRYPTO_PHASE_2D_MIN_RVOL_SHORT=0.8` | 🟢 **ON (가동중 — 15:50 재시작 반영)**. shadow 671건 분석 — small-alt 숏 rvol_low 차단이 +EV([0.8,1.0) +0.407%). short floor 1.2→0.8(롱 1.2 유지). IMP-270 regime 누적 후 2차(0.0 면제/regime별) 결정. |
-| 추세전환 승격 (IMP-227) | `CRYPTO_PROMOTION_REQUIRE_TREND_FLIP=1` | 🟢 **ON (가동중 — 15:50 재시작 반영)** — 주인님 결정 활성화. 역추세 scalp 는 1h EMA(20/50) 추세가 포지션 방향 일치 시에만 SWING 승격. 전 체인 검증: 리더 `style_manager.require_trend_flip_for_promotion()` + 생산자 `bot.py:2690 trend_direction_from_candles(candles_1h)` + 소비자 `position_monitor:475 check_promotion(trend=)`. trend None(candles_1h<50)이면 승격 보류(안전). 롤백: `.env =0`/줄삭제. |
-| reverse-exit / BE-R / pyramiding(addon) | `CRYPTO_TRADING_MODE=aggressive` (자동 주입) | 🟢 **ON (가동중)** — 2026-05-31 실측 정정: `aggressive` 모드 + settings.py `apply_mode()` 부팅 주입으로 셋 다 이미 ON (reverse-exit/BE-R 는 `.env` 명시값도 ON). persona router·grade sizing 동반 ON. **"대기큐"는 stale 문서였음** — 실제로는 가동중. 우선순위: `.env 명시값 > 모드 프리셋 > 코드 default`. 롤백: `.env` 에 해당 플래그 `=0` 명시(모드 무관 override). |
-| 동적 TP2 재앵커링 (IMP-301/B1) | `CRYPTO_DYNAMIC_TP2_REANCHOR_ENABLED=1` | 🟢 **.env ON (2026-06-01, 재시작 대기)** — 주인님 단독 활성 결정. 강추세 winner 의 TP2 를 바깥으로 ratchet(BE확보+Chandelier 실보호+execution_r≥2+추세정렬 게이트, ratchet-only). Codex 안전+퀀트 3R **S0/S1=0**. 빡빡 게이트라 발화 드뭄(post-TP1 강추세 winner 한정) — 리스크 0(give-back BE 위 bounded). 관측: `TP2_REANCHOR` 알림·net-R. 롤백: `.env =0`. |
-| 매매0건 대응 A+B (IMP-273/274/275) | `CRYPTO_PERSONA_PRESERVE_SWING_ENABLED=1` + `CRYPTO_RS_ENABLED=1` + `CRYPTO_MTF_SWING_ENABLED=1` | 🟢 **.env ON (2026-05-31, 재시작 대기)**. 진단: persona 가 횡보/역추세서 TP 0.7~0.8×ATR 강등 → fee_edge 전량차단=매매0건. **B(IMP-273)** swing/score≥75 신호 persona 강등 면제(원본 큰 geometry 보존). **IMP-274** cross-symbol RS+섹터강도 스캔루프 주입. **A(IMP-275)** MTF Confluence Swing 엔진(4H+1H 정렬+RS 주도주+RVOL+눌림, SL1.8ATR/TP2.5~3.5R, swing 태그). majors(BTC/ETH/SOL/XRP)만. 백테 불가(RS cross-symbol)→**테스트넷 관측 검증**. 발현: 봇 재시작 후. 관측: `MTFConfluenceSwing` 진입 + `IMP-273 persona PRESERVE` 로그 + fee_edge 통과율. 롤백: 3 플래그 `=0`. |
-| fill_artifact 학습/Kelly 가드 (IMP-337) | `CRYPTO_FILL_DIVERGENCE_GUARD_ENABLED=1` (코드 default ON·fail-closed) + `CRYPTO_FILL_DIVERGENCE_THRESHOLD_BPS=50` | 🟢 **코드 default ON (2026-06-04, learning_loop)**. mainnet trigger↔testnet fill 괴리 \|worst_bps\|>50 포지션을 **학습기·Kelly R-history cohort 에서 제외**(fill_artifact). reconstruct=metadata만, 제외는 adaptive 소비자만(B+). 표시/dashboard=현행 유지. 50bps=32표본 bootstrap·**미보정→measured close 100~200 후 재보정**. env 미설정도 ON(fail-closed). Codex review+quant S0/S1=0. 롤백 `=0`. S1 residual: entry-side 괴리 미측정(exit guard 한정). **+재보정 관측 알림**: 대시보드 health-alert `fill_divergence_recalib_ready`(measured close ≥ `CRYPTO_FILL_DIVERGENCE_RECALIB_MIN` 기본 100 도달 시 "관측 조건 달성" 표시). 현재 32<100 미발생. 봇 재시작 시 반영. |
-| SL mutation 락 no-retreat SSOT (IMP-345) | `CRYPTO_SL_MUTATION_LOCK_ENABLED=1` (코드 default ON) | 🟢 **코드 default ON (2026-06-04, stop_loss_logic·risk)**. 공유 mutable `Position.stop_loss` 의 모든 production write(12 사이트)를 `Position.set_stop_loss()`(per-position RLock + side-aware no-retreat) 단일 경로로 직렬화 → monitor/action_executor/broker 동시 write 에서도 "SL 은 보호방향으로만" 구조 보장(IMP-344 가 deferred 한 scope 종결). **행동변경**: promote_to_swing(SCALP→SWING) SL 넓힘이 no-retreat(P0)로 차단됨(TP/style 은 적용). Codex safety 2라운드 S0/S1=0, 전체 3338 passed. 봇 재시작 시 반영. 롤백 `.env =0`(전 사이트 legacy 직접 write). IMP-330/ADDON-SLWB/PWBG/344 와 독립. |
-| 시그널 엔진 풀 캐싱 (IMP-349) | `CRYPTO_SIGNAL_ENGINE_POOL_REUSE=1` (코드 default ON) | 🟢 **코드 default ON (2026-06-04, signal infra, 재시작 대기)**. `_run_scan_once` 가 매 scan 엔진 풀을 새로 만들어 HTFSwingFailure 쿨다운(_last_4h_ts) 등 stateful state 가 리셋되던 버그 수정 — 풀을 `_state` 에 1회 빌드·캐시(AlBrooks 싱글톤 패턴). + `_scan_execution_lock` 으로 데몬/수동 스캔 직렬화(공유 풀 동시 evaluate race + 중복 스캔 차단) + preset/엔진 로그 변경시만(689× 스팸 제거). Codex 설계+구현 2라운드 **S0/S1=0**, 3364 passed. ⚠️ ON 상태 .env 엔진 파라미터 변경은 재시작 필요. 재시작 후 관측: 로그가 scan마다 반복 안 되면 정상. 롤백 `.env =0`(매 scan 재생성). |
-| Kelly+학습 SSOT 위생 (IMP-347) | `CRYPTO_KELLY_RHISTORY_HYGIENE_ENABLED=1` (코드 default ON) | 🟢 **코드 default ON (2026-06-04, position_sizing·learning_loop, 재시작 대기)**. Kelly R-history 가 **gross→net-R(fee 반영)** 로 사이징. 구 gross 는 fee drag 은닉 → 손실 엔진(Day15m gross +0.142/net −0.029, Breakdown +0.007/−0.191)을 양수 엣지로 오인해 사이징 UP 하던 것 교정. 공용 `build_learning_positions`(window/require_trade_style/fill_guard)로 Kelly·self_evolution 정화 SSOT 단일화. window 하드필터(`_LOOKBACK_DAYS`/`_MIN_TS`/`_REQUIRE_TRADE_STYLE`)는 표본붕괴 우려로 **default OFF**(대표님 승인 시). Codex must-fix(zero-win 충분표본→no-entry) 반영. **검증**: 3357 passed, Codex review+quant **S0/S1=0 gate CLOSED**, 실데이터 net-R→active 엔진 사이징 축소(안전방향). 재시작 시 라이브 사이징 반영. 롤백 `.env =0`(legacy gross). |
-| Algo Order 마이그레이션 (IMP-346) | `CRYPTO_BINANCE_ALGO_ORDER_ENABLED=1` (코드 default ON) | 🟢 **코드 default ON (2026-06-04, broker_adapter, 재시작 대기)**. Binance 2025-12-09 강제 이관: 조건부 STOP/TP 가 `/fapi/v1/order`→`POST /fapi/v1/algoOrder`(algoType=CONDITIONAL, triggerPrice/clientAlgoId)로 이동, 구 경로는 `-4120 STOP_ORDER_SWITCH_ALGO` 거부. **약 6개월간 거래소-네이티브 protective/disaster STOP/TP 발주 실패 상태였던 버그 수정**(봇 생존 중 local SL 은 정상, 봇 다운 시 백스톱 부재). 발주(place_stop/tp_market)·취소(cancel_protective/orphan)·ghost-drop 정리 전부 algo API 로 이관, 응답 alias(orderId/clientOrderId)로 소비자 불변. **검증**: demo-fapi 라이브 라운드트립(place→list→cancel→empty) 성공, one-way(dualSidePosition=false) 확인, 전체 3346 passed, safety_invariant_check PASS, **Codex safety S0/S1=0**. S2 defer: ghost-drop false-flat 2차 confirm 부재(기존 drop-grace 가드 완화). 롤백 `.env =0`(legacy 진단용 — 구 경로는 깨져 있음). ⚠️ **봇 재시작 필요**(현 PID 76226 구버전). |
-| kill_switch fail-closed (IMP-361) | `CRYPTO_KILL_FAIL_CLOSED_ENABLED=1` (코드 default ON) | 🟢 **코드 default ON (2026-06-05, risk·S0, 재시작 대기)**. 디스크 kill 파일 손상 시 진입 fail-CLOSED(기존 fail-OPEN 수정), 청산 무영향. Codex safety S0/S1=0. 롤백 `.env =0`. |
-| reduce_only 청산 면제 equity/symbol (IMP-362/363) | `CRYPTO_REDUCE_ONLY_EQUITY_EXEMPT_ENABLED=1` + `CRYPTO_REDUCE_ONLY_SYMBOL_EXEMPT_ENABLED=1` (코드 default ON) | 🟢 **코드 default ON (2026-06-05, risk·청산갇힘, 재시작 대기)**. equity≤0·universe밖에서 SL/TP/TIME_STOP reduce_only 청산이 거부돼 포지션 갇히던 것 수정(진입은 검사 유지). risk_engine+paper/binance broker. 롤백 각 `.env =0`. |
-| portfolio heat 전포지션 포함 (IMP-364) | `CRYPTO_PORTFOLIO_HEAT_FAILCLOSED_ENABLED=1` (코드 default ON) | 🟢 **코드 default ON (2026-06-05, risk·portfolio, 재시작 대기)**. heat(=0.15)가 후보 mark만 채워 기존 포지션 누락→cap 우회하던 것 수정: producer fresh-mark(mono TTL+epoch) 보강 + side-aware 보수결합 + 불명 시 fail-closed. ⚠️ heat 가 이제 실제 가동 → 다포지션 진입 차단 빈도 변화 관측. 롤백 `.env =0`(기존 skip=과소계산). |
-| risk-state 디스크 영속 (IMP-365) | `CRYPTO_RISK_STATE_PERSIST_ENABLED=1` (코드 default ON) | 🟢 **코드 default ON (2026-06-05, risk·loss-limit, 재시작 대기)**. daily_pnl/연속손실이 재시작마다 0 초기화돼 당일 손실한도 우회되던 것 수정: KST 디스크 영속(`data/risk_state.json`, RLock+unique tmp, 손상 fail-closed) + loss-gate 내부 SSOT 병합(WS/stale context 우회 차단). S2 defer: 0-PnL 청산 corrupt 복구 미트리거. 롤백 `.env =0`. |
-| TP1 부분익절 원자 영속 (IMP-367) | `CRYPTO_TP1_ATOMIC_PERSIST_ENABLED=1` (코드 default ON) | 🟢 **코드 default ON (2026-06-05, liquidation/execution/broker_adapter·S1, 재시작 대기)**. TP1 부분익절이 broker reduce(qty↓)→디스크 save→monitor flag 후세팅 사이 crash 시 'qty↓+tp1_hit=False' 영속→재시작 시 같은 TP1 재발화=double-partial. 수정: OrderRequest 마커(`partial_tp1`+`be_stop_loss`)로 broker 가 reduce 처리 **lock 안에서** qty+tp1_hit/partial_tp1_done+SL→BE(no-retreat)를 디스크 save 前 원자 세팅(paper+binance 양쪽). +binance `_save_lock` 추가(stale snapshot late-replace 차단, S1-B). **IMP-366 enforce 선결조건 ② 해소**(enforce 는 스캘핑 TP1=가까움→TP1 빈도↑→crash window 노출↑이라 본 수정이 선결). Codex safety 2R **S0/S1=0**, 신규 9테스트 + 전체 3500 passed 회귀0. 롤백 `.env =0`(legacy monitor 후세팅 — crash window 취약). |
-| Low-vol 진입 게이트 observe (IMP-357) | `CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_ENABLED=1` + `_MODE=observe` (코드 default ON·observe) | 🟢 **코드 default ON·observe (2026-06-05, gate_policy/execution, 재시작 대기)**. fee-drag 근본(저변동 압축SL→왕복비용이 R 잠식) 표적: `low_vol_entry_gate.evaluate_entry_sufficiency`(cost_r=왕복비용/sl_risk) 가 executor stop_floor 후·fee_edge 전에서 판정. **observe=행동 무변경**(would-action+지표 journal 기록만), enforce=block/size_down. 임계(COST_R_*) **placeholder — mfe_path cohort(현 n≤2) 보정 전 enforce 금지**. Codex 2R S0/S1=0, 신규 17테스트+전체 3517 passed 회귀0. **defer**: WS 스캘프 경로 snapshot 미전달→observe 미커버(별도 IMP, stop_floor 동반활성 때문). **enforce 선결**: 재시작→cohort 누적→임계 보정. 롤백 `.env =0` 또는 `_MODE=observe`. |
-| 대시보드 부분익절 실현 반영 (IMP-368) | `CRYPTO_DASHBOARD_REALIZED_INCLUDE_PARTIALS_ENABLED=1` (코드 default ON) | 🟢 **코드 default ON (2026-06-05, 대시보드 PnL 표시, 재시작 대기)**. 주인님 지적: 누적 수익실현 실시간 반영 안 됨. 근본=reconstructor 가 미청산 skip(학습엔 올바름)해 TP1 부분익절 실현분 누락(ETHUSDT +22.86 → total 5.85 vs cash 5028). 수정: `open_partials`(entry_fee 청산비율 안분=round-trip net 정합) → 대시보드 daily/total 가산. **win_rate/거래수/per-engine/학습 불변**(closed cohort `.positions` 만 소비). total_usdt 5.85→28.71. Codex review+quant 3R **S0/S1=0, 학습 SSOT 오염 0**. 신규 13테스트+회귀0. 롤백 `.env =0`(완전청산 only). |
-| 검토 타이밍 push 알림 (2026-06-10) | `CRYPTO_ENFORCE_READY_ALERT_ENABLED=1` (코드 default ON) | 🟢 **코드 default ON (2026-06-10, notification·codex_optional, PID 72498 가동중)**. 데이터 게이트(`review_queue`) ready 전환 시 1회 텔레그램 push — `newly_ready_review_items`(순수함수) + bot `_maybe_alert_review_readiness`(fire-once 디스크 영속 seen-set `data/enforce_ready_alerted.json`, throttle `CRYPTO_ENFORCE_READY_ALERT_INTERVAL_SEC` 기본 300s). 기존엔 대시보드 박스 ready 배지만·push 부재로 enforce 채점 타이밍 놓침. notification-only·주문/전략 무관·fail-soft. **라이브 검증**: 3트리거(seq_rr_dynamic_phase2 66/50·seq_floor_revisit 66/40·postexit_drift_enforce 83/30) 정확 발송, mfe(20/30) 제외, fire-once 확인. ⚠️ ready=all-venue total_closed(coarse) ≠ 실제 enforce net-R(paper-clean) → 정밀화 후속 backlog. 회귀 4402. 롤백 `.env =0`. |
-
-### 🔴 활성화 대기 큐 — 행동변경 큐 비어있음 (2026-05-31)
-> 2026-05-31 실측: 구 대기큐 4항목(IMP-227·reverse-exit·BE-R·pyramiding) **전부 🟢 활성표로 이동 완료**.
-> `aggressive` 모드가 reverse-exit/BE-R/addon/persona/grade-sizing 를 자동 주입하므로 행동변경 기능은 사실상 모두 ON.
-> ⚠️ 모드 변경 시(예 balanced) addon/reverse-exit 가 OFF 로 바뀔 수 있음 — 효과 고정하려면 `.env` 에 플래그 명시.
-
-| 기능 | env | OFF 사유 (정반대 개념 아님 — 선행조건/미검증) |
-|---|---|---|
-| engine_params 소비 (IMP-239) | `CRYPTO_ENGINE_PARAMS_ENABLED=1` | **선행조건 미충족**: `data/engine_params.json`(holdout 채택값) 부재 → 켜도 no-op. 엔트리 geometry 변경 고영향 소비자라 parity(IMP-237)+grid 주기실행으로 holdout 통과값 누적 후에만 명시 활성. |
-
-> ※ WS fast-path / Tier1 dispatcher(`CRYPTO_WS_FAST_PATH_ENABLED` 등)·exchange-native STOP/TP·미승격 candidate 엔진은 **별도 트랙**(5-W 스프린트 / Phase 5 검증 / lab 승격 대기). 행동 큐가 아니라 배선·검증 선행조건이 남은 항목이므로 일괄 ON 금지.
+**성능검증(AUC / IC / PF / net-R 비교)은 전 컴포넌트 완성 + 봇 ON 후 "제일 마지막".** 미완성 설계의
+성능 데이터로 설계 방향을 틀지 말 것(validator 는 만들어 두되 최종검증용 보관).
 
 ---
 
-## Status Codes
+## 시스템 목표 (LLM-assisted 동적 포지션 매니저)
 
-| Code | Meaning |
+정적 신호봇이 아니라, LLM 보조 동적 선물 포지션 매니저가 목표다.
+- **진입 전**: 심볼 tier·레짐·멀티TF 차트상태·유동성·스프레드/슬리피지·OI·펀딩·오더북·청산위험·신호품질로
+  적격성과 초기 TP/SL 결정.
+- **진입 후**: 라이브 시장맥락으로 보유 포지션을 계속 재평가. LLM 이 구체 TP/SL 과 관리액션
+  (`TIGHTEN_SL`·`TRAIL_LOOSE`·`TRAIL_TIGHT`·`EXTEND_HORIZON`·`DOWNGRADE_HORIZON`·`PARTIAL_EXIT`·
+  `FULL_EXIT`·`ADD_PARTIAL`)을 제안. 정적 규칙은 안전 헬퍼·초기 기본값·결정적 클램프·폴백이며
+  LLM 목적을 대체하지 않되, 안전 제약 충돌 시 항상 LLM 출력을 덮는다.
+- LLM 은 제안만; 결정적 정책·리스크게이트·거래소제약·중복가드·kill_switch 가 paper/testnet 발주 여부를 결정.
+
+---
+
+## 불변 제약 (코드 가드 — 이것만 안전이다)
+
+- **mainnet 실주문 영구 차단.** mainnet 도메인(`fapi.binance.com`/`api.binance.com`)·실주문 엔드포인트
+  감지 시 서명·전송 전 `RuntimeError`. testnet→mainnet 폴백·`LIVE/REAL/PROD/MAINNET` 실행 플래그 금지.
+  (mainnet 공개 GET 마켓데이터(klines/funding/OI/LSR)는 허용 — 읽기 전용, 주문 경로 아님.)
+- **kill_switch** `should_block_entry()/should_block_exit()` 우회 금지.
+- **심볼 제한**(`config/settings.py` symbols, 기본 BTCUSDT/ETHUSDT).
+- **주문 단일경로** `Observe→Scenario→Thesis→RiskGate→Execution→Manage`. 전략은 *의견 생산자*
+  (`StrategyOpinion`)지 주문엔진이 아니다 — broker/executor/risk 직접 호출·Thesis 우회·병렬 주문경로 금지.
+
+> 이 4가지 코드 가드 외에는 "안전을 위해 관찰/지연/OFF" 하지 않는다. 검증된 설계는 바로 실경로에 올린다.
+
+---
+
+## 컴포넌트 인덱스 = 뼈대 spine (SSOT)
+
+뼈대 추적의 단일 권위는 아래 5컴포넌트 표다. 엔진별 자료조사·설계·완료 상세 = `flow/<layer>/<pkg>.md`.
+
+| # 컴포넌트 | 단계 위치 | 현 상태 | 엔진계획(flow/) | 설계 SSOT | 코드(engine/) |
+|---|---|---|---|---|---|
+| **① 시장분석** | Stage 1 | ✅ 설계+구현 (A→A′) | [observe/analysis](../../flow/observe/analysis.md) | MARKET_ANALYSIS_OBSERVE_REDESIGN.md | observe/analysis·scanner·regime |
+| **② 차트패턴/방향** | Stage 1 | ✅ 설계+구현 (C-1~C-6) | [decide/signal](../../flow/decide/signal.md) | SIGNAL_SCENARIO_REDESIGN.md | decide/signal |
+| **③ 지지저항** | Stage 1 | 🔵 이론 구현됨, family/IC 정교화 진행 | [observe/analysis](../../flow/observe/analysis.md) | SR_OBSERVE_REDESIGN.md | observe/analysis(zone_score·sr_levels) |
+| **④ 진입발주** | Stage 1 | 🔵 ④-D′ 실교체 완료, 시나리오 상태머신·WS scalp 잔여 | [decide/scenario](../../flow/decide/scenario.md) | ENTRY_ORDER_REDESIGN.md, STEP4_NAMED_SCENARIOS_DESIGN.md | decide/scenario·thesis·grade, execute |
+| **⑤ 포지션관리** | Stage 1 | 🟡 **S0a 착수** — scenario_type carry wired(소비자 S1~ 대기) | [manage/monitor](../../flow/manage/monitor.md) | POSITION_MANAGE_REDESIGN.md | manage/manage·monitor |
+
+> ①·③ 은 둘 다 observe/analysis 엔진(코드 공유) → 계획도 한 파일에 슬라이스 구분 누적.
+
+---
+
+## Stage 1 — 뼈대 작업 (ACTIVE)
+
+### 1-A. 단일경로 배선 봉합 (다이어그램대로 "모아주기")
+
+라이브 봇(`bot.py`) 메인 경로(REST scan→Scenario→Thesis→RiskGate+Execution→Manage→Learn)는 이미
+producer→consumer 로 이어진다. 아래가 끊긴/엉킨/유령 배선 = Stage 1 봉합 대상.
+
+| # | 끊긴 곳 | 현 상태 | 봉합 방향 |
+|---|---|---|---|
+| W1 | **WS-scalp fast-path** ([bot_loops.py:542](../../bot_loops.py)) | scalp 엔진 평가·게이트만 거치고 scenario enqueue 없이 `continue` = dead-end, 단일경로 미합류 | scenario enqueue 재배선해 단일 발주 게이트에 합류 (④ 슬라이스) |
+| W2 | **⑤ scenario→관리 dead-on-arrival** | 🟡 ⑤-S0a 완료(scenario_type Position 까지 carry wired, Codex S0/S1=0) — 소비자=S1 무효화 predicate 대기 | ⑤-S1: position_monitor.py:415-445 #3b 확장(첫 소비자, observe-journal) → S2 LLM 주입 |
+| W3 | **entry_params dead-link** ([bot_scan.py:1311](../../bot_scan.py)) | LLM 진입파라미터 ↔ 체결 귀속 끊김 (학습 링크 단절) | fire 경로에 `link_entry_params_to_trade` 재배선 (④/learn) |
+| W4 | **학습 폐회로 = Kelly 1개** | weapon weights·engine_params 가 no-op → 사실상 Kelly sizing 만 작동 | Stage 2(봇 ON 데이터) 의존 — Stage 1 에선 배선 경로만 확보 |
+| W5 | **engine/manage/monitor 유령** | `preset_safety.py` = CLI 전용, 실 모니터는 manage/manage | 네이밍 정리 or 통합 (⑤ 슬라이스 동반) |
+| W6 | **거대 함수 3개** | `_run_scan_once_impl`~1244 / `check_and_act`~990 / `_execute_signal_locked`~663 줄 = 책임 혼재 | 단계 경계로 분할(위생). 핵심경로 비차단, 컴포넌트 작업 중 동반 정리 |
+
+### 1-B. 컴포넌트 잔여 (이론 완성)
+
+- **⑤ 포지션관리 (최우선)**: 설계(POSITION_MANAGE_REDESIGN.md)는 명료하나 코드 0줄. ⑤-S0a(Position.scenario_type)
+  → 시나리오 기반 동적관리 배선 → 출구 primitive 라우팅. W2 와 동일 작업.
+- **④ 진입발주**: STEP4 6-named-scenario 상태머신이 "MR retest 와 동일=불필요"인지 미종결 → 재평가해
+  필요시 빌드, 불필요 확정 시 문서에 근거 명기. WS scalp fast-path(W1) 합류.
+- **③ 지지저항**: zone-strength family 정교화(직교 family 추가). 가중치 IC 보정·등급 AUC 는 Stage 2(봇 ON).
+
+---
+
+## Stage 2 — 살붙이기 + 사후 튜닝 (뼈대 완성 후)
+
+> 봇 ON 후에만 의미 있는 작업. **Stage 1 미완 상태에서 여기로 내려가지 않는다**(미완성 설계의 데이터=쓰레기).
+
+- 컴포넌트 임계값 사후 조정: 차단 신호 분석(왜 차단? 임계 ±?) → 데이터 기반 튜닝.
+- 성능검증: 컴포넌트별 IC/AUC, 등급 단조성, net-R cohort, PF. (validator 보관분으로 최종 1회.)
+- 학습 폐회로 확장(W4): weapon weights·engine_params·conviction sizing 을 실데이터로 활성.
+- 동적 TP1/TP2·funding 비용 net-R 반영·maker 진입 등 정밀화.
+- 구 Roadmap v4(R0~R7)의 observe→enforce 대기 항목은 전부 이 단계로 흡수됨(git/REGISTRY 참조).
+
+---
+
+## 깨진 참조 정리 (2026-06-20 진단)
+
+| 항목 | 처리 |
 |---|---|
-| `DONE` | Implemented and verified for the current scope. |
-| `PARTIAL` | Core structure exists, but completion criteria or operational evidence are still missing. |
-| `ACTIVE` | Current Phase focus. |
-| `BLOCKED` | Waiting on data, test evidence, or a prerequisite. |
-| `DEFERRED` | Intentionally delayed until a safer later point. |
+| `ENTRY_CORE_REBUILD.md` — 삭제된 `confluence_zone_map.py` 지목 | ✅ `superseded/` 이동 (sr_levels.py 가 SSOT) |
+| `SR_OBSERVE_REDESIGN.md §1 G1` — "ZoneStrength UNWIRED" | STALE (R-1 로 해소) → 정정 |
+| `SR_ALGORITHM_REDESIGN.md §5` — "select_style_sr 제거" | 미실행(보존 결정) → 정정 |
+| `MARKET_ANALYSIS_OBSERVE_REDESIGN.md §8` — `signal_normalize.py` | 부재(market_state_score.py 대체) → 정정 |
 
 ---
 
-## Current Active Phase
-
-| Field | Value |
-|---|---|
-| Active Phase | Phase 3 - LLM dynamic position manager operationalization |
-| Immediate next task | **✅ 2026-06-10 13:34 (전 분야 등급 감사 + 브랜치 병합 + Roadmap v4, 봇 13:38 재기동 paper, 회귀 4417 PASS).** 8-서브에이전트 분야별 감사(종합 **A−**, 등급표·근거 = §Roadmap v4) + **최상위 발견: 2026-06-08~10 작업 42커밋이 `feat/decision-feedback-working-memory` 미병합 상태**(가동 봇도 main 구코드) → untracked 8파일 byte-identical 확인 후 **ff-병합 68feb61→d36fd58**(130파일·KST lazy 롤오버·LLM SL-side 가드·선행진입 게이트 observe·compact 키계약·ledger 위생 전부 라이브 랜딩) → 전체 회귀 exit 0 ×2 → 봇 재기동(병합 코드 반영). **🎯 다음 = §Roadmap v4 트랙 순서**: R0-④ orphan env-key 린트(재발 구조 차단)·⑤표기 정정 → 6/11 Codex 복구 시 병합분 learning_loop/risk confirmatory + R1(IMP-340/341·F-1·attribution EXACT·SC n=3 등) → R2 enforce 직렬(D3 rvol_tod 1순위). 세션상세=`pipeline/results/session_20260610_1334_full_system_grading_roadmap_v4.md`. ──────── (이전 이정표) **✅ 2026-06-10 (검토타이밍 push + 야간 자율정리, 봇 PID 72498 paper, 회귀 4402, git clean).** ① **검토 타이밍 텔레그램 push 알림** 구축(`crypto_dashboard_state.newly_ready_review_items` 순수함수 + bot `_maybe_alert_review_readiness`, fire-once 디스크 seen-set, `CRYPTO_ENFORCE_READY_ALERT_ENABLED` default ON) — review_queue ready 전환 시 1회 알림. **라이브 검증**: 3트리거(seq_rr_dynamic_phase2·seq_floor_revisit·postexit_drift_enforce) 정확 발송, mfe(20/30) 제외, fire-once OK. **caveat**: ready=all-venue total_closed(coarse)≠paper-clean enforce 게이트(정밀화 후속). ② **야간 자율 헌트(커밋 ec50a60, S0/S1=0)**: regime_engine_gate fade3종 추가·orchestrator TIGHTEN_SL 알림키·breakdown reason·dead code·.env 중복 정리. ③ **universe_builder 견고화**: `get_24h_quote_volume` 캐시 메서드 + 공유 client(transient fetch-drop 감소). ④ **doc drift 정정**: G-DIPBUY/fade docstring 'default OFF'(stale)→실제 ON. ⑤ **WS watchdog 조사→defer**(다중완화: authority gating+freshness guard+REST fallback+ping keepalive 확인, working코드 churn 회피). **🎯 다음**: ①AB-0025 enforce 채점(뉴스 FP/FN, M4) ②exit-gate enforce 표본대기(n≥30 paper-clean) ③Codex 복구(6/11): kill_switch freq-kill TOCTOU(S2)+학습루프 §6(attribution 인과join·weekly_review fill-guard). 세션상세=`pipeline/results/session_20260610_0130_review_readiness_push.md`. ──────── (이전 이정표) **✅ 2026-06-09 (측정토대+자가발전 세션, 봇 PID 63658 paper, git CLEAN·origin 동기, 회귀 0).** 위생정리(48건·9커밋) → **AB-0006**(net-R venue 미필터 5곳 정합, 오염실증 paper57 vs 혼합223, Codex 2R S1/S2/S3 교정 S0/S1=0) → **AB-0032**(반복실수 cross-day ledger, 구조화 시그니처·observe) → **ledger 회고배선**(daily_briefing/html + M5 step2b 자동실행 → 매일 cross-day 누적, recurring 4패턴 발현: `Breakdown\|down_trend\|SHORT` 3일13회 mean−0.199R) → **AB-0025**(뉴스→force-refresh 트리거 조사+설계발판). **✅ AB-0025 observe 구현 완료(session_1200 후속, 2026-06-09)**: NEW `engine/observe/scanner/news_force_refresh.py`(순수 평가: snapshot.news→classify_headline severity≥70→dedup TTL 하드캡) + bot.py `_maybe_news_force_refresh`(2129, observe=journal `news_force_refresh_observe`만·orchestrator 미호출, enforce=request_scenario_refresh risk-neutral) + env 3종(default observe). 신규 25테스트 + 전체 **4367 PASS**, **Codex review(high) S0/S1=0**(observe byte-identical·enforce risk-neutral·fail-soft·events.py 도먼트·journal double-count 없음·실거래누수0 CLEAN; accepted S2 _SEEN_MAX 하드캡 수정). 봇 재시작 시 observe 기록 시작. **✅ AB-0029 조사 완료 + #1 ledger 위생 수정(session_1500, 2026-06-09)**: ledger `Breakdown\|down_trend\|SHORT\|rvol=lo` 손실 → 다중에이전트+Codex 조사 결과 **핸드오프 "추세정렬 진입" = 오진**(손실 13/13 trendmis=False=이미정렬) 확정. 진짜 근본=**capitulation/거래량 확인 구조적 부재**(breakdown_signal 트리거 완화+rvol floor 커버리지 GAP). 표본부족(n=13/3일 date-confound)=enforce 불가→observe. **#1 ledger fake-win 위생 수정 완료**(커밋 beec531, learning_loop §6, Codex S0/S1=0, 회귀 4373): entry_stale=전량제외/external_close=net_r만제외(survivorship 편향 방지), `--rebuild` atomic 청소 45→44행(rvol=mid +0.071→-0.395 교정). **신규 AB-0033**(Breakdown 진입품질 observe + ledger symbol/exit_reason 확장) = AB-0032 "반복실수→AB" 첫 실사례. **✅ AB-0033 observe-wired(2026-06-09, 커밋 9d228f1, 독립 서브에이전트 감사 — Codex 쿼터 대체)**: ②ledger row symbol/exit_reason/capitulation_1h 확장(rebuild backfill, mistake_id 미변경) + ①capitulation_1h 환경라벨(engine_profile, flag default ON). **quant-lens 감사 핵심**: 1h capitulation×15m Breakdown 진입=TF 불일치(15m ~35% 무변별) → capitulation_1h=**보조 환경라벨**, AB-0029 진입봉 confirmation **1차 instrument=기존 rvol_15m**. safety S0/S1=0(학습오염 미접촉 line 근거)·qa PASS(회귀 4382). Codex 복구(Jun11) learning_loop 확인 권장. **🎯 다음 트랙 = ①AB-0025 enforce 승격(뉴스 데이터 채점) ②exit-gate enforce 표본대기(n≥30, rvol_15m×net-R) ③AB-0033 15m-native confirmation respec(필요시)**. ❌신규 추세정렬 엔진 = 오진처방. enforce 는 전부 n≥30+Codex+승인 후. **상세 인계 = `pipeline/results/session_20260609_1200_handoff.md`** + AB-0025 구현상세 = `aibrain/state/backlog/AB-0025.md`. 표본대기(exit-gate IMP-357~360/366 enforce, n≥30)는 봇 가동으로 누적 계속. ──────── (이전 이정표) **✅ 2026-06-05 (세션 b~h, 봇 재시작 가동 중 PID 22183 paper, 회귀 0).** 완료: IMP-246(WS배선)·355(대시보드곡선)·356(MFE관측)·**357(Low-vol게이트 observe)**·366(승격익절보존 observe)·**367(TP1원자영속 — 칩 task_32bd234e 해소)**·368(대시보드 부분익절)·**MFE-path 분석 파이프라인 완성**(세션 h). 칩 해소: risk강건화→IMP-361~365, regime SSOT→IMP-362, TP1멱등→IMP-367. **세션 h(분석 파이프라인)**: `scripts/analyze_mfe_path.py` 재작성 — join 키 decision_id→**pair_id**(구버전 전부 미스 → 4/4 join), net_r=**reconstructor SSOT**(r_multiple_net), giveback/age-bucket/reach-rate 산출, cohort=engine×entry_style×regime×zone. **Codex quant(xhigh) accepted 6건 전부 수정**(giveback 음수peak·entry/final style·closed-only·min_n 30+enforce_ready 게이트·per-position age bucket·percentile 선형보간). 신규 12테스트 + 전체 **3575 PASS**. **🚦 핵심 제약 = enforce 표본 게이트**: IMP-357/358/359/360/366 enforce 전부 cohort+engine n≥30 필요, 현 `enforce_ready=false`(engine_n Breakdown 3/Day15m 1 ≪ 30). **세션 i**: **IMP-359 Pre-TP MFE Giveback Capture observe 완료** — 신규 `engine/execute/execution/pre_tp_giveback.py`(peak 도달 후 되돌림 시 SL→locked-profit ratchet, observe=record-only) + Position `max_favorable_r`(peak 추적·영속) + position_monitor 배선(pre_tp_trail 후·SL 前). Codex safety+quant 2R **S0/S1=0**(crossed-stop·finite 가드 수정), 신규 16테스트 + 전체 **3606 PASS**. 임계 placeholder→giveback 분포 보정 전 observe. **다음 작업**: ①**표본 누적 대기** — 봇 가동하며 mfe_path 누적, `python3 scripts/analyze_mfe_path.py --venue paper` 로 `enforce_ready=true` 도달 시 IMP-357~360 임계 결정→enforce 승격. ②표본 대기 중 독립 작업: **IMP-358 Swing Proof-Before-Risk observe**(설계서, 359 다음) / IMP-360(Time-Decay, 최후). ③IMP-366 enforce 선결: ①(partial 비율=데이터)만 남음(②IMP-367 해소). ④P2 net-R 재평가 / P4 IMP-351 아키텍처 — 안정 구간. 롤백 각 IMP flag. Source: 세션 d~i 결과 + REGISTRY. |
-| Runtime baseline | **현재 가동 venue = `paper` (IMP-353, mainnet-가격 PaperBroker, `.env CRYPTO_BROKER=paper`)**. 권장/정책 baseline 표현은 여전히 `binance_virtual`(testnet 발주 검증 환경)이나, 테스트넷 가격 스파이크가 net-R을 오염시켜 성능 관측은 mainnet-가격 paper 로 수행 중. 실거래(mainnet 발주)는 영구 차단 불변. |
-| Mainnet/live trading | Permanently blocked |
-| Phase update source | `pipeline/results/session_*` saved reports + inspected code/tests |
-| Dashboard note | Crypto dashboard sections may be updated; stock dashboard behavior is out of scope |
-
----
-
-### Scenario-Driven Engine Track (2026-06-06, IMP-375 — 주인님 /goal)
-
-동적 LLM 매매 시나리오 마스터 카탈로그(`pipeline/improvements/ideas/IMP-375_dynamic_trading_scenario_catalog.md`, 6축 ~50 시나리오)에서 도출한 5개 갭 엔진. backlog SSOT = `aibrain/state/backlog/AB-0020~0024`. 전부 Phase 3 (LLM dynamic position manager) 내.
-
-| 갭 | 제목 | AB | 상태 | 비고 |
-|---|---|---|---|---|
-| G-REVERSAL | 추세전환 단/장기 분류 + scalp 방어 (keystone) | AB-0020 | **observe-wired** | 분류기+wiring 완성, Codex S0/S1=0(2R), 28테스트. enforce는 관측 후 |
-| G-FORCEREFRESH | 이벤트→시장 시나리오 즉시 재분석 | AB-0021 | **done** | Codex S0/S1=0, force신호 유실 S2 수정. 뉴스경로=AB-0025 **observe-wired**(2026-06-09, news_force_refresh.py, Codex S0/S1=0) |
-| G-CADENCE | provider 정렬(Gemini유지+ollama fallback) + 30min cadence | AB-0022 | **done** | 주인님 결정: Gemini유지+fallback. circuit breaker. 5s점검은 이미 가동중 |
-| G-DIPBUY | 지지선 역추세 dip-buy 롱 엔진 | AB-0023 | **done** (**default ON·가동중**) | Codex S0/S1=0, S2 4/5 수정. ⚠️정정(2026-06-09 감사): `support_dip_long_signal.is_enabled()` 코드 default="1"(ON)·.env 미설정 → **paper 관측 중**(구 보드 'OFF/대기'는 stale). 롤백 `CRYPTO_SUPPORT_DIP_LONG_ENABLED=0` |
-| G-LADDER | 스윙 1차/2차 분할진입 (IMP-284 이미 완성) | AB-0024 | **done** (기구현) | IMP-284 ladder+leg_risk_budget+IMP-088. 빌드갭0, 활성화만 |
-
-검증 게이트(codex_delegation §3·§6): G-REVERSAL/G-DIPBUY=quant+safety, G-FORCEREFRESH/G-CADENCE=review. 회귀 0, rollback flag.
-
----
-
-## 🏆 Roadmap v4 (2026-06-10) — S++ 승격 로드맵
-
-> 근거: 2026-06-10 전 분야 8-서브에이전트 등급 감사(`pipeline/results/session_20260610_1334_full_system_grading_roadmap_v4.md`).
-> 같은 날 `feat/decision-feedback-working-memory` 42커밋이 main 에 ff-병합(68feb61→d36fd58)되어
-> 감사가 적발한 "기록=완료/main=부재" S1 클러스터(KST lazy 롤오버·LLM SL-side 가드·선행진입 게이트·compact 키계약·ledger 위생)는 **병합으로 해소**.
-
-### 분야별 등급 (병합 후 기준)
-
-| 분야 | 등급 | 한 줄 근거 |
-|---|---|---|
-| 리스크 게이트 | **S** | 다층 게이트+fail-closed 일관+ghost-drop 회계 봉합. 잔여: signal_cooldown 미배선, ALL_BLOCK 시 로컬 SL 차단 invariant |
-| 청산 체계 | **S** | SL 최우선·no-retreat 구조 보장(IMP-345)·TP1 원자영속·우선순위 명시 설계. 잔여: funding 비용 미반영, giveback/tp_downward observe |
-| 데이터·지표 정확성 | **A** | 코어 지표 전부 표준 일치·lookahead 3중 방어. 잔여: taker_flow forming-bar 혼용(F-1), DST 세션(F-2), golden parity 테스트 부재 |
-| 시스템 흐름·배선 | **A** | 전 구간 실배선+락+fail-closed. 잔여: suppression.py 미배선, WS-scalp 게이트 패리티(dormant), observe 적체 면적 |
-| 추매·분할진입 | **A** | pyramiding 가동(수익 중만·물타기 구조 차단·SL 동반 상향). 잔여: ladder 실발주 휴면(3플래그), 트리거 이원화 |
-| 사이징 | **A** | Kelly net-R+fill가드+venue 위생 최상급. 잔여: combined_mult cap 미설정, risk-cap↔곱체인 비정합(silent 거부) |
-| LLM 동적관리 | **B+** | 안전바운드·비동기·history 환류 라이브. 잔여: SC n=1, 실효성 표본 빈약(p4 n=8), 액션 채점→게이트 미연결 |
-| 진입 타이밍 | **B+** | 봉마감 전용·stale fail-closed·선행진입 게이트 observe 랜딩. 잔여: SEQ 3축(age/drift/momentum) 미배선, QUEUE_PULLBACK 실큐 아님, 전 진입 taker MARKET |
-| 레짐 대응 | **B** | 감지 인프라 4종+방향차단 ON. 잔여: 횡보/전환 대응 핵심이 전부 observe, 이중 regime 피드(엔진=macro 5분 vs grade=daily 24h), 전환 방어체인 사장(btc_fast_sl 트리거 생산자 부재) |
-| 학습·자가발전 | **B** | 입력 위생 S급·과적합 방지 스택 실가동. 잔여: 폐회로가 사실상 Kelly 1개(weapon OFF·engine_params 부재·attribution 링크 3.6%) |
-| 코드 위생 | **B+** | ~85% env 분리+placeholder 명시 규율. 잔여: volatility.py/regime.py 임계 env 미분리, silent except 산재 |
-| **종합** | **A−** | "안 깨지는 시스템"(방어 S급)은 완성. S++와의 거리 = ①observe→enforce 적체 해소 ②진입 타이밍 정밀화 ③레짐별 행동 차등화 ④학습 폐회로 확장 |
-
-### S++ 정의 (전세계 유일·최고 안정 고수익 자동매매)
-
-방어(파산 방지)는 이미 S. S++는 **공격의 정밀함**: ①모든 장세(상승/하락/횡보/전환)에서 데이터로 입증된 차등 행동 ②진입이 "나쁜 타이밍 거르기"를 넘어 "최적 타이밍 고르기"(SEQ 3축+풀백 큐+maker) ③청산·사이징 임계 전부 cohort 보정(placeholder 0) ④학습이 사이징·선택·임계 3채널에서 폐회로 ⑤전 등급 A 이상 + 핵심(리스크/청산/타이밍/레짐) S.
-
-### 실행 트랙 R0~R6 (선행조건 순 직렬, enforce 는 한 턴 1개 원칙 유지)
-
-| 트랙 | 내용 | 게이트/선행 | 상태 |
-|---|---|---|---|
-| **R0 정합 복구** (✅ 완료 2026-06-11) | ①feat 브랜치 42커밋 main 병합 ②전체 회귀 ③봇 재시작(병합 코드 라이브) ④orphan env-key 린트(`.env` 키↔코드 소비자 교차검사를 safety_invariant_check 에 편입 — "기록=완료/트리=부재" 재발 구조 차단) ⑤runtime=paper 표기 정정 | — | **전부 ✅**: ①ff-병합 68feb61→d36fd58 ②4417 PASS exit 0 ③봇 재기동 paper·mainnet_public ④`scripts/safety_invariant_check.py` 에 `orphan_env_key` lint(전 repo 419파일 literal+dynamic-prefix 소비 교차검사, missing .env=skip, warning severity) + 신규 4테스트, stale orphan 3키(MAJOR_ALT_RS·LLM_REVIEW×2) .env 정리 후 PASS, PreToolUse hook 라이브 작동 확인 ⑤Runtime baseline 행 paper 명시 |
-| **R1 잔존 S1/S2 청산** (진행 중 2026-06-11) | IMP-340/341(보호주문 write-back orphan STOP·no-retreat, codex_required) / position desync 2건 발번(orphan BTC@67500 주입경로) / ✅F-1 taker_flow forming-drop / ✅F-2 DST 세션 / attribution decision_id EXACT 승격 + weekly_review 입력 정화(venue·window·fill-guard) / suppression.py 배선 or 제거 / SC_N_SAMPLES 1→3 / kelly.py·trade_logger 이중구현 정리 | Codex 쿼터 복구(6/11 reset) 후 codex_required·learning_loop 분 진행 | **부분완료**: **✅F-2 DST**(us_market_client zoneinfo America/New_York, _classify_session 순수함수+7테스트, fallback) — 단 `market_session` 현재 소비자 0 = 잠재버그 교정(라이브 행동변화 없음, 배선 누락 별도 발번). **✅F-1 forming-drop**(taker_flow limit+1 drop, divergence dedup 시너지, 2테스트) — Claude 독립 quant검증 S0/S1=0, off-by-one 없음, S2 transition-contam은 72h deque 자연소멸(재시드 불요). 커밋 72c3425, 회귀 exit 0. **판단보류**: SC_N_SAMPLES 1→3 = gemini 429 쿼터압박 중이라 3배 호출은 LLM 가용성(지배문제) 악화 → 현 1 유지가 옳음(쿼터 헤드룸 확보 후 재검토). suppression 배선 = 전략변경(observe-first 벳팅 필요)이라 R1 즉시수정 아님(.env 오신 주석만 정정). **✅Codex 복구(2026-06-11) 후 청산**: **attribution EXACT + weekly_review/run_attribution fill-guard SSOT 정화**(커밋 60d8272 — 측정 lookahead S1[대칭 abs→인과창] + fill-artifact 우회[bare reconstruct→build_learning_positions] 교정, Codex review+quant xhigh **S0/S1=0**, 실데이터 raw80→guarded79 fake-win 제외·Breakdown net-R −0.10→−0.16, 회귀 4489). **IMP-340/341 = 이미 완료**(2026-06-04 구현·Codex S0/S1=0 — `place_protective_orders` orphan-cancel + `_protective_sl_write_allowed` no-retreat; R1 감사가 stale ⏳ 라벨 적발→REGISTRY:604-605 정정, 재구현 금지). **position desync 2건 = 이미 완료**(IMP-372 entry_reprice executor.py:672 배선 + IMP-373 conftest isolation; orphan BTC@67500=pytest journal 오염이지 라이브 포지션 아님 — 재구현 금지). **잔여(R7 위생)**: market_session 미배선, kelly.py dead 모듈. **→ R1 코드 잔여 사실상 소진**(SC_N_SAMPLES 보류·suppression observe-벳팅 제외). |
-| **R2 표본 게이트 해제 프로그램** (지속) | 봇 가동 누적 → `analyze_mfe_path.py --venue paper` 모니터 → **enforce 승격 직렬**: ①D3 rvol_tod(오프라인 4.6x 기측정=1순위) ②IMP-357 low_vol ③IMP-359 giveback ④AB-0020 추세전환 ⑤regime_engine_gate(횡보 추세엔진 차단) ⑥vol_of_vol freeze ⑦D8 regime limits ⑧over_extension/SR/reversal 게이트. 병행: IMP-358 observe 구현·IMP-360·fill_divergence 재보정(measured≥100)·AB-0025 enforce 채점 | cohort+engine n≥30 (현 false) | observe 가동 중. **2026-06-11 R2 점검**: net-R cohort 전부 data-gated(mfe_path enforce_ready=false, 최다 Breakdown 21·LSR 20<30; over_extension join 11·pullback 0·lsr_pct 0). **①D3 rvol_tod = Codex /codex-quant(xhigh) ENFORCE-justified-structurally·S0/S1=0(lookahead無·bounded·bias-correction) 통과**했으나 **주인님 결정=keep observe**(outcome 검증 구조적 불가[게이트 3엔진 paper 희박] + net-looser 진입변화가 selectivity 도리 상충). Codex S2 측정버그 교정: 분석기가 per-scan 중복 카운트(raw 13.3k→unique 250, 53x 과대) → dedup(커밋 062d5f6). 정확값=250 unique(looser 186/stricter 64, 대부분 Donchian). 재결정 evidence=deduped report + downstream pass-rate(net-R 아님). |
-| **R3 진입 타이밍 정밀화** (S++ 핵심 1, 진행 중) | ①✅SEQ momentum/drift 축 부활(observe) ②QUEUE_PULLBACK 실큐화(pending watcher 로 풀백 도달 시 재평가) ③maker entry 활성+ENTER_LIMIT post-only 배선(fee bleed 근본, maker fill study 결론=selectivity) ④ladder 3플래그 ON 관측 ⑤추매 트리거 단일화(R 기반) | R1 후. ①은 즉시 가능(codex_required: gate_policy) | **①부분완료(observe)**: SEQ 4축 중 momentum(항상 N/A)·drift(rvol 부재 N/A) 2축이 죽어 '얇은 추격(끝자락 FOMO) 차단' 실동작 0이던 것 부활. `seq_quality._derive_candle_inputs`가 candles_15m(IMP-250 마감봉)에서 rsi/ema/rvol 계산, executor 는 **게이트 불변(현재 health)**·revived 가 모드 바꿀 때만 journal `seq_health_observe`. **observe-first**(행동변화 0). age=Fresh 는 즉시실행 흐름서 정상(별건 queue=②). Claude 독립 quant검증 **apply-as-is S0/S1=0**(observe-only·lookahead 없음 확인). 신규 테스트+회귀 exit 0, 커밋 950a11e+d5c2b21(deep-review가 단발검수 놓친 **side-blind 반전**=건강한 숏→SKIP 적발·교정). **②✅(observe, 커밋 60ff507+b453c06)**: QUEUE_PULLBACK in-process 풀백 대기큐(`engine/execute/execution/pullback_queue.py`) — paper 제약(LIMIT=IOC·post_only 미독·lifecycle 데몬 paper self-skip, Understand 워크플로 실증)상 거래소 resting-limit 불가 → in-process watcher(mark=mainnet 실값)가 reached/invalidated/runaway/expired 판정, journal-only·진입 무변경. target=신호 geometry(k×R). **deep-review(order-path, 19 confirmed) 측정무결성 4결함 교정**(crash→reached 오라벨·TTL 무한증식·save 이중카운트·fcntl race) **S0/S1=0**. .env ON·봇 재기동(PID 10272) observe 수집 개시. **③maker=defer(정직)**: paper 구조적 불가 → maker_shadow 이미 라이브 측정, 실발주=testnet GTX 전용+order_execution/broker_adapter S1+Codex. **⑤추매=defer**: ADDON OFF(observe 데이터 미수집)+단일화 enforce=SL raise 부호 S1+Codex. ⚠️ ①②codex_required Codex confirmatory 대기. enforce(②재진입)=S1·Codex·코호트 후. ④ladder=별트랙(binance_virtual). |
-| **R4 레짐 정교화** (S++ 핵심 2, 진행 중) | ①단일 regime 스냅샷 소비 계약(엔진 geometry·grade·risk cap 동일값 — 이중 피드 해소) ②macro regime 히스테리시스 ③전환 방어체인 복원(`position.regime_changed` 생산자 배선→btc_fast_sl 소생, reverse_exit min_score 방향대칭 교정) ④횡보 특화(regime_engine_gate enforce+MR 엔진 가중) ⑤숏 edge regime-cohort 검증(bear-cell — 주인님 보류 결정의 데이터 해제 경로) | R2 ⑤와 연동 | **②완료(observe, 커밋 cd04b92)**: 원시 _classify_risk_regime hard-threshold whipsaw(OFF↔NEUTRAL↔ON) → 기존 RegimeStateStore(15m dwell, 학습라벨에만 배선) 를 macro_regime_provider 에 배선. `CRYPTO_MACRO_REGIME_HYSTERESIS_MIN`(default 0=OFF=byte-identical). observe(항상): emit 전이 logger(macro_regime_transition) → flip cohort(analyze_macro_regime_transitions.py, dwell 억제 시뮬). dwell=wall-clock/캐시=monotonic 분리. degraded 우회·fail-soft. **Codex review xhigh S0/S1=0**(no-op·TTL×dwell·masking bound·thread-safe 전부 verified, S2 시뮬 seed 교정). 라이브(PID 56770) 전이로깅 가동. 신규 13테스트·회귀 4502. enforce(>0)=cohort+Codex 후. ──── **스코핑(워크플로 wma6p2fqa) 처분**: **①observe-journal 배포(커밋 114e1fa)**: executor 진입마다 regime_feed_observe(macro 5min vs _grade_regime daily + agree) 기록 → analyze_regime_feed_divergence.py(agree-rate·방향·net-R). 라이브(PID 57968) 가동. 통합 enforce 는 cohort(n≥30)+Codex+/gpt-structure(백테 parity 주의) 후 — daily cadence 가 의도적 분리일 수 있어 데이터로 판정. **③defer**(Claim1 regime_changed 생산자 부재=real S2지만 btc_fast_sl default-OFF=현 실손해 0·enforce성격; Claim2 reverse_exit min_score 비대칭=**오탐**, reverse_exit.py:122 대칭 확인=수정 금지). **④⑤data-gated**. |
-| **R5 학습 폐회로 확장** (S++ 핵심 3) | ①weapon weights shadow A/B→n≥50 도달 시 LEARNED=1(step4) ②engine_params holdout grid 주기실행→파일 적립→IMP-239 ON ③LLM 액션 p4 채점→confidence floor 자동 게이트(승인 후) ④funding 비용 net-R 반영(v3 operating variable 해소) ⑤conviction 재측정(real-cohort AUC>0.55 시 sizing 재검토) | per-engine n≥50(현 max 35) / paired n≥50(현 21) | 표본 누적 중. **2026-06-11 R5 점검(스코핑 whb38w73e)**: ①weapon=data_gated(9셀 n≥50 **0개**, ~8/engine)·③LLM p4=data_gated(n=8)+auto-gate 미배선·⑤conviction=data_gated(n=21·AUC 0.49)·④funding=correctness지만 scalp 편중 영향~0(차기). **②=유일 data-unblocked 폐회로 확장 → 구현(커밋 00443f8·e583229)**: `scripts/run_param_optimizer.py`(Loop B production runner — optimizer↔store 잇는 부재였던 배선). backtest grid→walk-forward holdout(PF≥1.2·n≥50)→persist. swing 전용·report-first·소비 OFF(라이브 무영향)·Codex review S0/S1=0(S2 persist floor·S3 TF allowlist 교정). **첫 실측=documented null**: BTC4h atr_sl_mult 전부 REJECT(PF 0.48~0.64, exp 음수), grade_min 전부 REJECT지만 selectivity↑에 PF 단조개선(0.50→0.73)=**진입 selection이 레버지 파라미터 아님 백테 확증**. Loop B 머신 가동(파일 비었던 게 미실행 탓 확정). 12테스트, 회귀 4519. |
-| **R6 S++ 검증·승격** (장기) | golden parity 테스트(TA-Lib/TV 대조) / 캔들 무결성 observe 가드 / Bayesian·Bandit shadow(Phase 6 진입) / AI Native promotion causal evidence(event study/shadow holdout) / 5-L append-only ledger / 5-G risk governor / 5-W WS 스프린트(WS-scalp 게이트 패리티 선결) | R2~R5 + Phase 4/5 검증 | BLOCKED |
-| **R7 최종 마무리** (상시·최후) | 매매 핵심경로(R0~R6) 밖 잔여를 흡수·종결하는 catch-all. **R 진행 중 새로 발번되는 아이디어의 종착지**(시나리오 카탈로그 IMP-375/376/377 잔여 ~45종에서 R3/R4 가 꺼내 쓰고 남는 것 포함). 5범주: ①**위생/리팩터** AB-0002(대형파일 분할=IMP-351)·AB-0016(지침 dedup)·volatility.py/regime.py 임계 env 분리·kelly.py 중복 정리·doc-default 드리프트 ②**aibrain 메타** AB-0012(참고인덱스)·0013(자율의사결정 룰)·0014(토큰 라우팅)·0015(아이디어 파이프라인) ③**제품 기능** 일일회고 M2~M6(차트→텔레그램)·동적 TP1/TP2 하향 ④**owner-gated** AB-0007(오라클 배포)·Phase 7(.env 슬림·OpenAI 도입·7-Q observability) ⑤**아이디어 풀** IDEAS.md 7종·시나리오 카탈로그 잔여 발번 | R0~R6 안정 구간 또는 주인님 결정 시. 핵심경로 비차단(병렬 가능) | 상시 적재 |
-
-> 기존 Phase 0~7 보드는 유지(아래). R0~R6 은 Phase 3(ACTIVE) 내 실행 순서 + Phase 4/5/6 진입 경로를 재배열한 것이고, R7 은 그 밖 전부를 담는 종착 트랙.
-> **R7 운영 규칙**: R0~R6 진행 중 생기는 신규 아이디어·미발번 항목은 즉시 처리하지 않으면 **R7 로 적재**(REGISTRY 미분류 대기 + 본 행). R-트랙만 보면 프로젝트 잔여가 100% 추적됨(=흘리는 항목 0). R7 은 핵심경로를 막지 않으므로 위생/메타는 안정 구간에 병렬 소화, owner-gated 는 주인님 결정 대기.
-> 매 세션: R-트랙 위에서 "지금 게이트가 열린 최고가치 1개"를 집어 진행. enforce 일괄 승격 금지(ACTIVATION.md 한 턴 1개).
-
----
-
-## Accepted v3 Critical Path
-
-The accepted development path is:
-
-`3-R Runtime Reload -> 3-N Net-R / Metric SSOT -> 3-N+ Score Fairness / Long Bias -> 5-L Append-only Ledger -> 5-G Risk Governor / Gate Pipeline -> 4-C Candidate + Setup Lifecycle -> 6-S Self-Evolution Shadow`.
-
-Parallel or separate tracks:
-
-- `0-R Recovery / Backup`: can start immediately when it preserves evidence and does not alter runtime policy.
-- `7-Q Cleanup / Observability`: can run in parallel for invariant lint, journal retention, Telegram read-only UX, Pine/docs cadence, and weekly reviews.
-- `5-W WS Event Execution Sprint`: separate large sprint after Phase 5 gate/risk structure is stable and WS CVD prerequisites are verified.
-
-### v3 Exit Evidence Standard
-
-Each Phase or IMP completion claim must include the applicable five evidence types:
-
-1. Code evidence: changed files and the exact code path or post-patch PID/log path.
-2. Test evidence: targeted tests, compile checks, and relevant regression result.
-3. Data evidence: JSON/ledger/analytics output proving the data contract.
-4. Operational evidence: monitored runtime result when runtime behavior is affected.
-5. Validation tool: the exact helper used, such as `phase_3r_validate.py --json`, `crypto_ledger_audit.py --json`, `ai_native_shadow_readiness.py --json`, `safety_invariant_check.py`, or `prompt_drift_audit.py`.
-
-No Phase can move to `DONE` from code inspection, intent, or a single local unit test alone.
-
-### v3 Quantitative Gates
-
-| Track | Quantitative Gate |
-|---|---|
-| 3-R Runtime Reload | 24h monitored `binance_virtual` runtime, boot/ledger audit 0 issue, readiness remains explicit, and post-reload `[ENTRY-FLOOR]` / secured-BE / TRAIL / trade-log-link evidence exists |
-| 3-N Net-R SSOT | Runtime R and simulator R diff is below 0.5% for the same comparable trade pair; legacy gross R remains separately labeled |
-| 3-N+ Score Fairness | Long/short count ratio and PF impact are reported before and after normalization; PF change beyond +/-10% keeps the change default-off or diagnostic-only |
-| 5-L Append-only Ledger | Rebuild diff 0, idempotency duplicate block 100%, and existing `trade_log.json` consumers stay compatible |
-| 5-G Risk Governor | Risk-gate bypass 0, reduce-only preservation 100%, and regression 0 before any runtime enablement |
-| 4-C Setup Lifecycle | SetupTracker lifecycle journal exists and champion PF drift stays below 0.2 or triggers review-only revalidation |
-| 6-S Self-Evolution | Paired trade count >= 50 with fee/slippage-aware net-R before Bandit activation; all advisor output remains review-only before approval |
-| 0-R Recovery | Dry-run restore 100% pass, gzip backup hash verification, and 30-day retention policy documented |
-
-### v3 Paired Trade SSOT
-
-Phase 6-S must use a single paired-trade definition before any policy tuning:
-
-- Count only closed entry/exit pairs from `data/trade_log.json` or successor append-only ledgers that can produce fee/slippage-aware net-R.
-- Provide `scripts/paired_trade_status.py --json` or equivalent output with `n_paired`, `net_r_ready`, `kelly_ready`, `bayesian_ready`, and `bandit_ready`.
-- Activation order is Kelly shadow at `n>=20`, Bayesian shadow at `n>=30`, and Bandit shadow at `n>=50`; all remain review-only until Phase 4/5 validation and 대표님 approval.
-
-### v3 Crypto Operating Variables
-
-Before risk or self-evolution policy uses these values, document and test:
-
-- Funding-cost treatment in net-R, especially for positions crossing 8h funding boundaries.
-- KST daily reset boundary for daily PnL/drawdown.
-- KST 02-06 thin-liquidity multiplier, US active-session behavior, and CPI/FOMC +/-30 minute handling.
-- USDT/USDC depeg safety-check routing as a 5-G follow-up or 7-Q observability guard.
-
-### v3 Rollback Rule
-
-Every new feature IMP must include a one-line rollback statement, normally:
-
-`Rollback: set CRYPTO_XXX_ENABLED=0 in .env or remove the line, then restart the bot.`
-
-For read-only/reporting tools, explicitly state that rollback is to stop running the tool and that it does not change orders, risk, policy, or `.env`.
-
----
-
-## Phase Board v3 (v2 Phase Map Retained)
-
-| Phase | Goal | Status | Verified Existing Implementation | Missing / Next Decision |
-|---|---|---|---|---|
-| Phase 0 | Runtime safety and testnet baseline | DONE | `load_settings()` defaults to `binance_virtual`; Binance virtual adapter allows only demo/testnet URL; mainnet URLs are blocked; risk gate, kill switch, singleton guard, reduce-only paths, and positionRisk reconcile tests exist | Keep as regression guard only |
-| Phase 1 | Entry signal, tier, risk, and logging foundation | DONE | Scanner/signal modules, tier classifier, `alt_gate`, threshold resolver, optional IMP-B1/B2/B3 runtime signal registration, executor/risk engine, trade journal/logger, MFE/MAE tracking, and relevant tests exist | Keep entry pipeline stable while later phases add evidence |
-| Phase 2 | Policy evidence and tier quality | DONE | `TierPolicy` resolver, action permission/confidence floors, ActionExecutor enforcement, BTC fast SL helper, major-alt quality logger, blocked-opportunity shadow lab, Phase 2-A/2-B/2-C reports, Phase 2-D small-alt hard gate, and Phase 2-E small-alt promotion workflow exist | Keep as regression guard while Phase 3 uses the evidence |
-| Phase 3 | LLM dynamic position manager operationalization | ACTIVE | `engine/learn/ai_native/*` has scenario analyzer, trigger scorer, context builder, LLM reviewer, action executor, journal, bounded `binance_virtual`-only entry SL/TP parameter policy, deterministic fee/slippage-aware entry distance floor before `Executor`, existing-position LLM-call skip guard, `trade_log_id` + explicit decision timestamp entry-parameter linking for new fills, read-only entry-parameter analytics, `bot.py` position hook using multi-TF/micro/OI/orderbook/liquidation inputs, fresh same/opposite signal-score cache inputs, runtime ATR plumbing for monitor Chandelier/TRAIL consumption, fee-aware no-retreat TP1/BE-R secured-BE handling, persistent `trail_atr_mult`, standardized regime-change metadata, action-evidence readiness tooling, and read-only TP/SL outcome attribution analytics | As of 2026-06-03 the runtime is PID 17481 `binance_virtual`, kill switch inactive, ledger audit total_trades=328 / 0 open / 0 issues. Multiple post-patch restarts have occurred, so the 14:23/16:14 patches plus the 2026-06-03 display (IMP-313) and LLM-action linkage (IMP-316) patches are running. Promotion is now DEFERRED on **outcome-quality** grounds (2026-06-03 review IMP-315: the official outcome metric is gross+per-action contaminated; trustworthy SSOT net-R is net-negative + selection-confounded), NOT on restart/evidence-count grounds. IMP-316/317 wired LLM-action→position pair_id linkage so `p4_counterfactual` can attribute LLM SL-change value-add (forward data accrues). Causal promotion evidence still needs an eligible-at-decision event study or prospective shadow-holdout/A-B |
-| Phase 4 | Backtest/shadow fidelity and validation pipeline | PARTIAL | Backtest simulator with default-on live `alt_gate` filtering, enriched OI/LSR/funding cache injection and report summaries, backtest queue, real nightly subprocess/result parser, offline algorithm candidate lab runner, local-cache-only candidate guard, child-process-only parameter overrides for candidate sensitivity, parameter-variant report filenames, best-timeframe-scoped candidate verdicts, shadow runner, A/B shadow preset runtime hook, policy experiment queue, candidate algorithm tracker, default-off `CrowdedSqueeze`, `DonchianVolumeBreakout`, `SessionRangeBreakout`, and Executor duplicate-entry race tests exist | Keep candidate promotion blocked until enough core-engine backtest/shadow evidence exists; `CrowdedSqueeze` BTC/ETH 15m enriched checks currently show insufficient data/no promotion; ETH Donchian strict improved 1-year 4h quality but failed 4-year 4h depth, ETH SessionRange sensitivity failed, and XRP is unproven beyond 1h until missing local caches are intentionally collected |
-| Phase 5 | Execution hardening and exchange-native protection | PARTIAL | Binance virtual adapter supports testnet orders, isolated margin/leverage setup, reduce-only validation, positionRisk reconcile, partial fill local handling, risk-gated submit helper, entry loss-limit gates now skip reduce-only exits, reduce-only dust close is not trapped by local minNotional, orphan auto-close is disabled/advisory without manual repair confirmation, current Binance-held positions can be adopted into protective metadata without guessed trade-log writes, monitored BTCUSDT/SOLUSDT reduce-only exits passed after runtime reload, default-off exchange-native STOP/TP placement with direction-safe tick-size normalization, and default-off STOP-only disaster SL placement that preserves the local strategy SL | Validate native STOP/TP/disaster-SL sync in monitored `binance_virtual`, add stronger disconnect/partial-fill recovery tests, and complete exchange-history-backed local-vs-exchange SL/TP/trade-log reconciliation evidence |
-| Phase 6 | Data-driven self-evolution and policy tuning | BLOCKED | Self-evolution, threshold advisor, policy lab, trade review, and Bayesian/backlog concepts exist as code or registry items | Requires 30-50 usable paired trades plus Phase 4/5 validation before any policy relaxation; automatic threshold update must stay reviewable/testnet-only |
-| Phase 7 | Cleanup, API adoption, and deferred infrastructure | DEFERRED | OpenAI/Ollama roles, default-off Gemini auxiliary provider hooks for shadow/research/blog use, env/profile system, WS scaffolds, and legacy docs exist | Defer external LLM replacement, legacy `.env` slimming, WS event execution, and production self-evolution until runtime/data phases are stable |
-
----
-
-## Current Work Queue
-
-| Priority | Status | Work | Target Outcome |
-|---|---|---|---|
-| P0 | DONE | Phase 2-A - tier/action confidence policy | BTC, major-alt, and small-alt action permissions are explicit, confidence-gated, and tested |
-| P0 | DONE | Phase 2-B - BTC fast SL / regime response policy | BTC can tighten stops faster during regime change or early favorable R move without bypassing exit/risk paths |
-| P1 | DONE | Phase 2-C - major-alt per-symbol quality logger | `ETHUSDT`, `SOLUSDT`, `XRPUSDT`, and `BNBUSDT` collect spread, slippage, volatility, MFE/MAE, entry/exit reason, and outcome fields so thresholds can diverge by symbol |
-| P1 | DONE | Phase 2-D - small-alt event-momentum hard gate | Small-alt entries require RVOL, quote volume, spread stability, orderbook/TFI alignment, liquidation-risk checks, and symbol-tier policy approval |
-| P1 | DONE | Phase 2-E - small-alt promotion workflow | Shadow winner -> backtest queue -> reviewed candidate -> manual approval before any policy relaxation |
-| P2 | DONE | IMP-B1/B2/B3 runtime registration | Optional default-off KeltnerRSI, ALMA/Stoch, and LiquidityGap engines now register after preset filtering; ALMA also registers in the WS kline scalp consumer |
-| P2 | DONE | IMP-C3 scanner API -> news gate bridge | Existing NewsAPI/CryptoPanic/Nitter scanner `social_events` now ingest into `NewsSentimentGate` before entry evaluation |
-| P1 | DONE | Phase 3-A - LLM signal-score context hook | `evaluate_position()` receives same/opposite fresh signal scores from scanner/WS signal cycles; stale or missing scores fall back to `None` |
-| P1 | DONE | Phase 3-B - bounded LLM entry SL/TP parameter policy | `engine/learn/ai_native/entry_parameter_policy.py` adjusts only already-approved entry SL/TP levels in `binance_virtual`, clamps LLM values, normalizes percentage-style confidence values, falls back to the original signal on any invalid/low-confidence/failed result, writes review records to `data/ai_native_entry_params.jsonl`, and remains behind existing executor/risk/kill-switch controls. Initial 3-second timeout was too short for the full entry prompt and was changed to compact JSON output with 20-second timeout and 96-token cap. Prompt wording now tells the LLM that entry eligibility is already decided and its job is bounded numeric SL/TP selection, not trade vetoing. Scan and WS paths now skip entry-parameter LLM calls for symbols with existing broker positions after add-on eligibility has been checked. A final deterministic entry distance floor now protects new entries when persona routing or LLM fallback leaves SL/TP too tight. New fills now expose `ExecutionReport.trade_log_id` and link entry-parameter decisions with explicit `decision_ts`, avoiding broker-order-id vs trade-log-id mismatch for future records. Runtime restart from pre-patch PID 43213 to PID 24712 is verified, but current `all_block` kill switch prevents new-entry `[ENTRY-FLOOR]` runtime evidence until the monitor/runtime issue is handled and reset is approved |
-| P1 | PARTIAL | Phase 3 action outcome validation | `llm_action_ledger.py --paper-shadow` validates no-execution paper-shadow safety; `ai_native_shadow_readiness.py` separates `paper_shadow` evidence from `binance_virtual_applied`, requires regime-metadata-qualified evidence by default, and reports the active qualified evidence denominator plus remaining count; `llm_tp_sl_outcome_analytics.py` attributes LLM management actions to later `trade_log` MFE/MAE/PnL/R outcomes and groups by regime; `llm_entry_param_analytics.py` summarizes entry-parameter decisions, prefers explicit decision/fill links, and now recovers stale pre-reload broker-order-id links with bounded same-symbol time-window fallback. Initial-open-position heartbeat triggering records HOLD reviews with `context_meta.regime_metadata`, and reverse-exit ledger gaps were fixed/backfilled. TP1 secured-BE, Chandelier/TRAIL ATR consumption, add-on partial-fill semantics, and entry-parameter explicit trade-log id linking were patched in `pipeline/results/session_20260526_1423_dynamic_management_patch.md`; they still require post-reload runtime evidence because current PID 81849 started before that patch. As of 2026-06-03 readiness mode is `binance_virtual_applied` with active_evidence_count=307 regime-metadata-qualified records, evidence_floor_met=True, controls_ready=True. Ledger audit total_trades=328, 0 open, 0 issues. ⚠️ Floor-met is a COUNT gate only — IMP-315 (2026-06-03) found the outcome-quality metric (`llm_tp_sl_outcome_analytics`) gross+per-action contaminated and the trustworthy net-R view selection-confounded/net-negative → promotion DEFERRED. IMP-316/317 wired LLM-action→position pair_id linkage so `p4_counterfactual` attributes LLM SL-change value-add (forward data accrues post-restart). Latest entry-parameter analytics after stale-link recovery: 1781 decisions, 1567 `applied=true`, 1594 parsed/available LLM responses, 187 `llm_unavailable`, `matched_closed=29`, `matched_open=0`, `unmatched=1538`, `links_loaded=7`; the 7 linked post-activation rows were stale `cpv-...` broker ids recovered via time-window matching. Post-activation linked initial TP/SL distances passed the later floor in 7/7 rows, but only 7 closed pairs exist and this remains diagnostic evidence, not promotion evidence |
-| P2 | PARTIAL | Algorithm candidate lab | Build and validate default-off candidate entry algorithms while Phase 3 evidence accumulates; `scripts/algorithm_candidate_lab.py` now runs offline review-only candidate matrices with child-process-only env toggles, child-process-only candidate parameter overrides, candidate core-engine contribution gates, local-cache-only preflight/child fetch blocking, parameter-variant raw report filenames, best-timeframe-scoped verdict thresholds, and enriched-data validation for `CrowdedSqueeze`. `DonchianVolumeBreakoutSignalEngine` has `BREAKOUT_LAB`, and `SessionRangeBreakoutSignalEngine` has `SESSION_RANGE_LAB` plus candle-only simulator smoke coverage. `CRYPTO_AB_SHADOW_ENABLED=1` + `CRYPTO_AB_SHADOW_PRESETS=<preset>` can record default-off A/B preset would-enter signals in the live/testnet loop without placing orders, while preserving engine name and enriched snapshot context for later review. Latest sensitivity found ETH Donchian strict did not hold over a 4-year 4h depth check, while SessionRange routes remain reject/rework. XRP follow-up is blocked on missing local caches. No promotion |
-| P1 | DONE | Phase 4-A - simulator `alt_gate` integration | Backtest threshold results now apply default-on live `alt_gate` filtering, record gate rejection reasons, and expose explicit raw-engine opt-out for research |
-| P1 | DONE | Phase 4-B - nightly backtest runner | `scripts/nightly_backtest.py` now runs `backtest.py` as a subprocess, injects safe `CRYPTO_*` suggested values only into the child environment, writes job-specific reports through `--report-out`, parses JSON metrics into queue result fields, and marks `pending -> running -> done/failed` |
-| P1 | DONE | IMP-114 - duplicate guard race tests | Same-symbol concurrent `Executor.execute_signal()` calls are serialized by a symbol-level entry lock; test covers two executor instances sharing one broker and verifies one fill plus one duplicate block |
-| P1 | PARTIAL | Phase 5-A - exchange-native protective orders | Default-off native STOP/TP code path, tick-size normalization, reduce-only loss-gate regression fix, and default-off STOP-only disaster SL path exist; monitored BTCUSDT reduce-only SL exit passed after reload; native STOP/TP/disaster-SL runtime validation, disconnect/partial-fill recovery, and full reconciliation evidence remain |
-
----
-
-## Phase 2 Completion Criteria
-
-Phase 2 is complete only when all of the following are implemented and verified:
-
-- BTC has explicit fast regime-change and SL-tightening policy. Status: DONE.
-- Major alts have explicit action confidence floors, especially stricter `ADD_PARTIAL` confidence than BTC. Status: DONE.
-- `ETHUSDT`, `SOLUSDT`, `XRPUSDT`, and `BNBUSDT` have per-symbol quality logging for spread, slippage, volatility, MFE/MAE, and outcome review. Status: DONE.
-- Small alts use an event-momentum hard gate combining RVOL, quote volume, spread stability, orderbook/TFI alignment, liquidation-risk checks, and symbol-tier policy approval. Status: DONE.
-- Small-alt promotion requires saved shadow/backtest evidence before any policy relaxation. Status: DONE.
-- Tests cover resolver behavior, rejection cases, quality logger schema, small-alt rejection cases, and backtest-only queue safety. Status: DONE.
-
----
-
-## Implementation Audit
-
-| Subsystem | Implemented | Gaps Added To Roadmap |
-|---|---|---|
-| Runtime safety | `binance_virtual` baseline, mainnet URL rejection, kill switch, singleton guard, risk gate, reduce-only validation, entry loss-limit gates skipping reduce-only exits, monitored BTCUSDT reduce-only SL exit after reload, positionRisk reconcile, default-off live DD warning/entry-kill monitor, and default-off news gate entry block | Native protective order operational validation and stronger disconnect/partial-fill recovery are Phase 5 |
-| Entry and tier policy | Multi-engine signals, confluence, tier classifier, threshold resolver, optional IMP-B1/B2/B3 runtime engines, `alt_gate`, tier policy resolver, major-alt quality logger, Phase 2-D small-alt hard gate, Phase 2-E small-alt promotion workflow, major/small tier tests | Keep as Phase 2 regression guard |
-| Post-entry static exits | SL/TP monitor, TP1 partial, BE move, style promotion, pyramiding, Chandelier after TP1, BTC fast SL default-off helper | Pre-TP1 protection evidence and LLM/static overlap analytics remain Phase 2/3/4 |
-| LLM position manager | AI Native orchestrator, trigger scorer, LLM reviewer sanity checks, ActionExecutor, action journal with regime context metadata, `bot.py` hook with multi-TF/micro/OI/OBI/liquidation context, signal-score cache, action-evidence readiness check, and TP/SL outcome attribution script | More management-action evidence and enough outcome history remain Phase 3 |
-| Backtest/shadow | Zero-lookahead simulator with default-on live `alt_gate` filtering, enriched OI/LSR/funding cache injection, enriched report summaries, presets, queue, nightly subprocess/result parser, offline candidate lab verdicts, shadow runner, A/B shadow preset runtime hook, policy lab suggestions, and Executor duplicate-entry race tests | Candidate promotion still requires enough core-engine backtest/shadow evidence |
-| Data and self-evolution | Trade logger, MFE/MAE in closing records, threshold advisor, self-evolution dry-run concepts | Needs 30-50 paired trades and Phase 4/5 validation before Phase 6 policy tuning |
-
----
-
-## Legacy Phase Mapping
-
-Use this table when older files, session reports, or handoff notes mention old phase numbers.
-
-| Legacy Label | New Phase v2 Mapping | Treatment |
-|---|---|---|
-| `Phase 2C` | Phase 2 - Policy evidence and tier quality | Old `2C-A/B/C/D/E` are now `2-A/B/C/D/E`; Phase 2 is complete in the v2 board |
-| `Phase 7` | Mainly Phase 3 and Phase 6 | AI Native infrastructure is Phase 3; self-evolution/data tuning is Phase 6 |
-| `Registry Phase 8` | Phase 3, Phase 4, Phase 5, or Phase 7 by item | Hook backlog only; map each IMP by runtime target |
-| `Registry Phase 9` | Phase 6 | Data accumulation/self-evolution phase; still blocked |
-| `OpenAI API adoption` | Phase 7 | Deferred until runtime stability and shadow comparison evidence exist |
-
----
-
-## Backlog By Phase
-
-| Phase | Item | Status | Notes |
-|---|---|---|---|
-| Phase 2 | IMP-112 Pre-TP1 trail | NEW | Use Phase 2-C quality data as evidence; activation still needs backtest/shadow evidence |
-| Phase 2 | Major-alt quality logger | DONE | Reuses `TradeLogger` MFE/MAE, executor snapshot metadata, and monitor pre-exit mark updates |
-| Phase 2 | Small-alt event gate | DONE | Extends existing `alt_gate` with RVOL, quote volume, spread, OBI/TFI, liquidation-risk, and tier-policy checks |
-| Phase 2 | Small-alt promotion workflow | DONE | Shadow-winner, backtest-queued, reviewed-candidate, and manual-approval records are ledger-only and cannot apply policy/runtime changes |
-| Phase 3 | IMP-208 stage 3 signal score cache | DONE | `bot.py` scanner and WS signal cycles record fresh symbol/side scores; position hook passes same/opposite scores into `evaluate_position()` with stale/missing fallback to `None` |
-| Phase 3 | Bounded LLM entry parameter policy | DONE | `engine/learn/ai_native/entry_parameter_policy.py` is wired after persona routing and before `Executor.execute_signal()` in scan and WS scalp paths. It is disabled outside `binance_virtual`, clamps SL/TP suggestions, journals decisions to `data/ai_native_entry_params.jsonl`, cannot place orders directly, and is skipped for existing-position repeat signals so add-on-ineligible repeats do not burn LLM latency. `scripts/llm_entry_param_analytics.py` provides read-only decision/outcome diagnostics |
-| Phase 3 | AI Native action evidence | NEXT | Collect enough management-action journal and outcome evidence before promotion; paper-shadow and `binance_virtual_applied` must be reported as separate evidence modes, and Phase 3 readiness requires regime-metadata-qualified records by default so legacy pre-metadata records cannot satisfy the evidence floor alone. Current `binance_virtual_applied` active qualified evidence is 19/30 regime-metadata-qualified management actions, so 11 more qualified management-action records are needed before promotion review. Current readiness reports `no_open_position`; kill switch is inactive, so the immediate blocker is no open testnet position plus the need for controlled post-patch restart before treating 14:23/16:14 changes as runtime-proven |
-| Phase 3 | LLM TP/SL outcome analytics | PARTIAL | `scripts/llm_tp_sl_outcome_analytics.py` attributes LLM management actions to later `data/trade_log.json` close outcomes and reports MFE/MAE/PnL/R by action and regime. Current pre-metadata `binance_virtual_applied` log has 13 management actions, 10 closed matches, 3 unmatched, all `regime=unknown`; new records include `context_meta.regime_metadata` |
-| Phase 3 | LLM entry SL/TP outcome review | NEXT | Run `python3 scripts/llm_entry_param_analytics.py --json` after more runtime records. Current post-activation linked sample has 7 closed rows and all 7 pass the later initial-distance floor, but outcomes are diagnostic only because the sample is small and current runtime started before the 14:23 patch. After controlled restart, compare new `applied=true` linked SL/TP/R values against `data/trade_log.json` PnL, MFE, MAE, and exit reason. Do not infer benefit from uptime or `applied=false` fallback rows alone |
-| Phase 3 | 3-R post-patch runtime validation | PARTIAL | `scripts/phase_3r_validate.py --json` exists and is read-only. Current real run reports verdict=`partial`: one bot process PID 55460 started 2026-05-27 19:05:34 KST after the 2026-05-26 16:14 patch floor, ledger issue counts all 0, controls ready, and `[ENTRY-FLOOR]` post-start log found. Missing before 3-R DONE: post-start explicit entry-param trade-log link, secured-BE evidence, TRAIL ratchet evidence, 24h monitored runtime, and evidence floor completion |
-| Phase 3 | 3-N Net-R / metric SSOT | NEXT | Unify runtime, simulator, analytics, and daily-review R metrics around fee/slippage-aware net-R while preserving legacy gross R. Include funding-cost treatment decision and comparable runtime-vs-simulator trace diff target below 0.5% |
-| Phase 3 | 3-N+ IMP-023 score fairness / long bias | WAITING | Run with 3-N diagnostics. Compare raw score vs normalized score, long/short signal and entry ratios, and PF impact before any default-on behavior. Keep diagnostic/default-off if PF impact exceeds +/-10% or evidence is thin |
-| Phase 4 | IMP-115 simulator `alt_gate` integration | DONE | `BacktestConfig.apply_alt_gate=True` now filters entries through live `evaluate_alt_gate`; non-BTC backtests receive a time-aligned BTC reference snapshot; CLI/report JSON records gate rejection reasons; tests cover block, opt-out, BTC reference, exception, and output cases |
-| Phase 4 | Algorithm candidate lab | PARTIAL | Track candidates in `pipeline/improvements/ALGORITHM_CANDIDATES.md`. `scripts/algorithm_candidate_lab.py` lists/runs candidate specs offline, enables candidate env flags and optional parameter overrides only in child backtests, preserves engine/exit contribution metrics, rejects aggregate wins without core candidate-engine trades, blocks unintended kline fetches with `--local-cache-only`, writes parameter-variant raw report filenames, scopes multi-timeframe verdict thresholds to the best timeframe's own trade/core counts, and reads simulator `enriched_validation` for `CrowdedSqueeze` instead of treating every zero-trade run as candle-only missing data. `DonchianVolumeBreakoutSignalEngine` and `SessionRangeBreakoutSignalEngine` remain default-off and covered by simulator/tests; A/B shadow preset hook can collect live/testnet would-enter rows for candidate presets without execution and logs SL/TP, engine name, funding/OI/LSR/liquidation context, mark price, and regime. ETH Donchian strict failed 4-year 4h depth; ETH SessionRange sensitivity failed; XRP follow-up is cache-blocked; no promotion |
-| Phase 4 | IMP-095-B / IMP-096-B nightly backtest runner | DONE | `scripts/nightly_backtest.py` consumes pending queue items, safely injects suggested `CRYPTO_*` env values into `backtest.py` subprocess only, writes job-specific JSON reports, parses metrics, and records queue `done/failed` results |
-| Phase 4 | IMP-098-B shadow runner runtime hook | DONE | `CRYPTO_AB_SHADOW_ENABLED=1` with `CRYPTO_AB_SHADOW_PRESETS` evaluates alternate presets in the scan loop, forces default-off candidate engines on only inside the shadow evaluator, logs `ab_preset` rows through `shadow_runner`, applies `alt_gate` before logging, deduplicates open shadows, stores enriched context metadata, and never submits orders |
-| Phase 4 | IMP-114 duplicate guard race tests | DONE | `Executor.execute_signal()` now uses a symbol-level lock; tests verify concurrent same-symbol entries across two executor instances result in one fill and one duplicate block |
-| Phase 4 | IMP-090-B SHORT_CHAMPION validation | WAITING | Apply only if PF threshold passes |
-| Phase 5 | Exchange-native STOP/TP sync | PARTIAL | Default-off STOP/TP code path exists with direction-safe tick-size normalization and local metadata sync; default-off STOP-only disaster SL path now places a wider reduce-only server-side backstop without overwriting the local strategy SL. Monitored reduce-only SL exit path passed after reload, but native STOP/TP/disaster-SL validation and recovery/reconciliation evidence remain |
-| Phase 5 | 5-L append-only ledger foundation | NEW | Add orders/fills/positions dual-write and fills-to-positions rebuild without replacing existing `trade_log.json` consumers at first. Rebuild diff must be 0 before ledger-derived policy metrics are trusted |
-| Phase 5 | 5-G risk governor / entry gate pipeline | NEW | Add crypto-specific session multiplier and explicit 4-stage entry gate pipeline behind default-off/review-only controls. Preserve risk gate, kill switch, reduce-only exits, duplicate guards, and current Binance testnet-only boundaries |
-| Phase 5 | 5-W WS event execution sprint | DEFERRED | Separate IMP-070 sprint after 5-G and IMP-005 WS CVD prerequisites. Requires asyncio WS loop, Tier1Dispatcher integration, cooldown, and paper/testnet validation before any runtime effect |
-| Phase 5 | Execution-wide symbol-intent reservation | NEW | Extend duplicate/idempotency protection beyond `Executor` to broker/risk-submit boundaries where safe intent metadata can distinguish entries from approved add-ons/exits |
-| Phase 5 | Reconnect/network/partial-fill reconciliation | NEW | Classify network disconnect, partial fill, and stale local metadata cases |
-| Phase 5 | Isolated margin/leverage cap proof | WAITING | Existing code configures isolated/leverage; needs stronger runtime verification evidence |
-| Phase 6 | 6-S paired trade SSOT | NEW | Create/use a single paired-trade counter/status source before policy tuning. Count only closed entry/exit pairs with fee/slippage-aware net-R. Report Kelly/Bayesian/Bandit readiness separately |
-| Phase 6 | IMP-097-B Bayesian posterior | BLOCKED | Needs 30-50 paired trades plus remaining Phase 4/5 validation evidence |
-| Phase 6 | IMP-109-B LLM HOLD remeasurement | BLOCKED | Needs 50 paired trades |
-| Phase 6 | IMP-110-B long-bias follow-up | BLOCKED | After SHORT_CHAMPION validation |
-| Phase 6 | IMP-111-B alt-gate short guard adjustment | BLOCKED | After Bayesian/posterior evidence |
-| Phase 6 | IMP-113 exit timing quality diagnosis | NEW | Needs quality/outcome data |
-| Phase 6 | IMP-117 review/advisor cross-check | NEW | After review/advisor data exists |
-| Phase 6 | IMP-116 env-change Telegram alert | NEW | Before any auto-apply workflow |
-| Phase 0 | 0-R recovery / backup SSOT | PARTIAL | `scripts/backup_critical_data.py` and `scripts/restore_from_backup.py` now create/validate gzip critical-data backups with manifest SHA-256 hashes, 30-day retention pruning, path traversal rejection, and dry-run restore plans. Current backup `data/backups/critical/critical_backup_20260527_223754_KST.tar.gz` includes 12 critical files, no missing targets, and restore dry-run hash verification passed; extracted-copy ledger audit reports 155 trades, 0 open positions, and 0 issues. Remaining: schedule cadence and emergency stop/restore drill SOP |
-| Phase 7 | IMP-206 legacy `.env` slimming | DEFERRED | After paper/shadow validation |
-| Phase 7 | 7-Q cleanup / observability | NEW | Add architecture invariant lint, journal retention, Telegram read-only UX commands (`/daily_review`, `/phase_status`, `/anomalies`), Pine sync cadence, docs cadence, weekly phase review, and daily Phase 0 regression guard |
-| Phase 7 | IMP-070 WS event execution | DEFERRED | Separate large sprint |
-| Phase 7 | OpenAI API adoption | DEFERRED | Compare shadow-only OpenAI vs current local model first |
-| Phase 7 | Gemini auxiliary provider | PARTIAL | Default-off provider/client and research/blog helper exist; use only with sanitized inputs and shadow-only comparison. Ollama remains primary |
-| Phase 7 | IMP-205 production self-evolution | BLOCKED | 100+ trades and explicit approval required |
-
----
-
-## Checks Before Next Task
-
-For Phase 3 AI Native action evidence collection, the next session should verify these files first:
-
-- `bot.py`: AI Native position hook, dry-run settings, and action-journal path.
-- `engine/learn/ai_native/entry_parameter_policy.py`: bounded `binance_virtual` entry SL/TP policy, clamps, fallback behavior, and journal path.
-- `engine/learn/ai_native/action_executor.py`: dry-run behavior, journal records, kill-switch checks, and final authority over LLM proposals.
-- `engine/learn/ai_native/llm_reviewer.py`: malformed output, unknown action, low confidence, stale context, and invalid TP/SL fallback handling.
-- `engine/learn/ai_native/scenario_analyzer.py`, `engine/learn/ai_native/context_builder.py`, and `engine/learn/ai_native/orchestrator.py`: standardized regime metadata should reach prompt context and action journal `context_meta`.
-- `engine/learn/ai_native/trigger_scorer.py`: `heartbeat_30m` must stay strong enough to trigger initial open-position reviews when no prior LLM call exists.
-- `engine/learn/ai_native/signal_score_cache.py`: same/opposite score freshness remains a context input only.
-- `scripts/llm_action_ledger.py`: `--paper-shadow` validation thresholds and journal schema checks.
-- `scripts/ai_native_shadow_readiness.py`: read-only preflight for non-secret AI Native controls, open-position prerequisites, active evidence mode, raw journal evidence floor, and regime-metadata-qualified evidence floor.
-- `scripts/llm_tp_sl_outcome_analytics.py`: read-only TP/SL/action outcome attribution against `data/trade_log.json`; use it for diagnosis only, not Phase promotion by itself.
-- `data/ai_native_actions.jsonl` or configured `CRYPTO_AINC_ACTION_JOURNAL`: actual shadow action records and outcomes if available.
-- `data/ai_native_entry_params.jsonl` or configured `CRYPTO_AINC_ENTRY_PARAMS_JOURNAL`: actual entry SL/TP policy decisions after new entries.
-- `scripts/llm_entry_param_analytics.py`: read-only summary of entry-parameter decisions, `applied=true` count, reject reasons, latency, and outcome matches.
-- Relevant tests under `tests/test_imp203_*`, `tests/test_imp208_*`, `tests/test_phase_3a_signal_score_cache.py`, and LLM executor/sanity integration tests.
-
-Do not promote AI Native action behavior unless the active evidence mode is explicit, enough fresh management-action journal evidence reaches the configured floor, safety invariant checks pass, ActionExecutor/risk-gate tests all pass, and outcome attribution is reviewed.
-If a `bot.py` runtime is already running, verify `/tmp/cryptobot.out` and the configured action journal together; runtime activity is not Phase 3 evidence unless fresh action records are being produced in either `paper_shadow` or `binance_virtual_applied` mode.
-Run `python3 scripts/ai_native_shadow_readiness.py --json` before starting or evaluating any Phase 3 action-evidence collection attempt.
-Run `python3 scripts/crypto_ledger_audit.py --json` after execution/position-ledger fixes; Phase 3 evidence collection should not proceed on stale duplicate active positions or position size mismatches.
-Do not score the new entry-parameter policy until at least one real post-restart `applied=true` entry record exists in `data/ai_native_entry_params.jsonl` and the corresponding trade outcome can be inspected.
-Gemini may support research/blog/shadow comparison only; Gemini output is not Phase 3 action evidence unless it is written to a separate approved shadow-comparison record and never routed into broker execution.
-Do not start a monitored AI Native dry-run runtime, alter `.env`, or create synthetic evidence unless 대표님 explicitly approves the runtime/collector path.
-
----
-
-## Deferred Decisions
-
-| Decision | Status | Revisit Condition |
-|---|---|---|
-| OpenAI API for scenario analysis / trade review / policy interpretation | DEFERRED | Revisit after Phase 2 and Phase 3 shadow evidence are stable |
-| OpenAI replacing Ollama real-time position review | DEFERRED | Compare shadow-only OpenAI vs current local model latency, timeout rate, JSON validity, and decision quality first |
-| Gemini replacing Ollama real-time position review | DEFERRED | Use only as explicit auxiliary provider for research/blog/shadow comparison until Phase 3 evidence and a later API-adoption Phase justify promotion |
-| Live/mainnet trading | Not allowed | No revisit path; mainnet execution remains blocked |
-
----
-
-## Imported Session Results
-
-| Date KST | Source | Phase Impact | Notes |
-|---|---|---|---|
-| 2026-05-27 | `pipeline/results/session_20260527_2238_imp213_recovery_backup.md` | Phase 0-R moved from NEW to PARTIAL; backup/dry-run restore SSOT tooling exists and passed real-data smoke validation | IMP-213 implemented read-only/source-preserving critical backup workflow (`engine/learn/review/critical_data_backup.py`, `scripts/backup_critical_data.py`, `scripts/restore_from_backup.py`, `tests/test_critical_data_backup.py`). Tests 5 PASS, py_compile PASS, safety invariant PASS, prompt drift PASS. Real backup `data/backups/critical/critical_backup_20260527_223754_KST.tar.gz` created with 12 entries, no missing targets, archive hash `d3149642d608c1840175c80e397c9cc6dd22ba903208e8cdd8577eb2e906c01a`. Restore dry-run PASS and extracted-copy ledger audit reports zero issues. No `.env`, runtime, broker, endpoint, risk, or order path changed |
-| 2026-05-27 | `pipeline/results/session_20260527_2222_imp210_phase_3r_validate.md` | Phase 3-R moved from NEXT to PARTIAL; validation tooling exists, but runtime evidence remains incomplete | IMP-210 read-only validator added (`scripts/phase_3r_validate.py`, `tests/test_phase_3r_validate.py`). Targeted tests 4 PASS, py_compile PASS, safety invariant PASS. Real validator verdict=`partial`: single post-patch PID 55460, ledger 0 issues, controls ready, `[ENTRY-FLOOR]` found; missing post-start explicit entry link, secured-BE evidence, and TRAIL ratchet evidence. No `.env`, restart, broker, endpoint, risk, or order path changed |
-| 2026-05-27 | `pipeline/results/session_20260527_1918_imp209_daily_self_review.md` | Phase 3 ops 보강 (직접 evidence 가속 아니나 진단 도구 추가). Phase 6 BLOCKED 정책 준수 (자동 적용 X). | IMP-209 신규 등재 (🔴 완료). 신규 4 파일 (daily_self_review / improvement_proposer / scripts CLI / 단위테스트 20건), reports/daily_review/ 디렉터리 신설. 전체 2191 PASS (이전 2156 → +35, 회귀 0건). 실데이터 2026-05-26 smoke run: 진입 18 / 청산 22 / WR 31.82% / total_pnl -0.0266%, anomaly 2건 자동 감지 (🚨 loss_streak 7, ℹ️ engine_underperform Breakdown), 개선 제안 2건 자동 생성 (P1 일일 cooldown 도입 / P2 Breakdown 검토). 자동 REGISTRY 쓰기 X / 자동 정책 변경 X — 주인님 수동 검토 후 등재. `bot.py` daemon 통합은 별도 follow-up. |
-| 2026-05-26 | `pipeline/results/session_20260526_1955_tp_sl_post_activation_analysis.md` | Phase 3 remains ACTIVE/PARTIAL; TP/SL post-activation evidence is diagnostic only and analytics attribution was hardened | Read-only analysis found 7 closed linked decision rows after env activation. Their initial decision-level distances all pass the later floor: avg SL 0.2271%, TP1 0.3406%, TP2 0.5696%; outcomes are 2 wins/5 losses, avg PnL -0.1081%, avg R +0.0431. Current bot PID 81849 started at 13:29:35 KST, before the 14:23 dynamic-management patch, so 14:23/16:14 code is not runtime-proven. Stale runtime wrote `cpv-...` broker order ids into `ai_native_entry_params_links.jsonl`; `llm_entry_param_analytics.py` now recovers those via bounded time-window fallback, raising `matched_closed` from 22 to 29. Targeted tests and safety invariant passed |
-| 2026-05-26 | `pipeline/results/session_20260526_1327_env_activation_and_imp122b.md` | Phase 3 ACTIVE/PARTIAL; 5 IMP 운영 활성 + IMP-122-B 측정도구 정확화. 봇 PID 56467 가동, 새 거래부터 fix 코드 경로 작동 | 주인님 "C로 가자" 지시 — env 활성화 + IMP-122-B 동시. `.env` 추가: `CRYPTO_BREAKEVEN_FEE_AWARE_ENABLED=1`/`BUFFER_R=0.2`/`FEE_BUFFER_MULT=1.0` (IMP-118+119), `CRYPTO_TRAIL_DYNAMIC_MULT_ENABLED=1` (IMP-121), `CRYPTO_PERSONA_MTF_BLEND_ENABLED=1`/`FACTOR=0.25` (IMP-123), `CRYPTO_PERSONA_ROUTER_ENABLED=1` (IMP-087 보장). IMP-122-B: `scripts/llm_entry_param_analytics.py` 에 `load_links_index` + `match_applied_entry` link 우선 분기 + CLI `--links-journal` + JSON `links_journal`/`links_loaded`. conftest `_disable_be_fee_aware_in_tests` autouse 추가 (`.env` 신규 토글 leak 으로 기존 IMP-061 정확 entry 테스트 fail 방지). 신규 5 단위테스트 + 전체 **2156 PASS**. safety / prompt drift / ledger audit 모두 PASS. 활성 env 모듈-함수 레벨 실증: fee_aware_enabled=True / dynamic_mult_enabled=True / 7 신규 env 모두 expected 값. analytics 새 schema 동작: total=907 / applied=724 / links_loaded=0 (재시작 직후 broker fill 미발생 정상). 봇 재시작 PID 56467. REGISTRY IMP-122-B 등록 |
-| 2026-05-26 | `pipeline/results/session_20260526_1310_imp119_to_123_p0_batch.md` | Phase 3 remains ACTIVE/PARTIAL; Phase 4/5 evidence track 가 동기화. IMP-119/120/121/122/123 5종 일괄 코드 완료 (모두 default OFF 또는 기존 토글 의존) | 주인님 지시 "후보 5가지 전부 진행, 정교하게 자체 검수". (1) IMP-119: simulator BE 가 `compute_be_offset_raw` 사용 — runtime/backtest 일관성. (2) IMP-120: `_pyramid_add()` 가 `trade_logger.merge_addon_entry` 호출 — audit P1-5 해소. (3) IMP-121: TRAIL_LOOSE/TIGHT chandelier wiring (env `CRYPTO_TRAIL_DYNAMIC_MULT_ENABLED`) + mode 별 clamp + journal 보강. (4) IMP-122: entry_params decision↔broker fill linking — `link_entry_params_to_trade` + separate links journal (audit P0-3 unmatched=628 해소 토대). (5) IMP-123: persona_classifier multi-TF ATR blend (squeeze SL 자연 확장). conftest 에 `_disable_dynamic_slippage_in_tests` autouse 추가 (pre-existing 격리 갭 fix). 신규 단위테스트 20건 + 회귀 0 (전체 **2151건 PASS**). safety invariant · prompt drift · ledger audit 모두 PASS. IMP-121 Smoke 실증 (BTC 77000/77800/ATR 200): TIGHT mult=1.0 → SL 77600, LOOSE mult=3.5 → SL 77100, DYNAMIC OFF → 3.0 default. PID 72840 미반영 (재시작 권한 미요청). REGISTRY IMP-119/120/121/122/123 등록 |
-| 2026-05-26 | `pipeline/results/session_20260526_1208_imp118_be_fee_aware.md` | Phase 3 remains ACTIVE/PARTIAL; IMP-118 (BE fee/slippage-aware secured offset) 코드 완료, default OFF | 주인님 지적("BE가 수수료 생각 안 한 본절로스로 한 틱에 본절로스 걸리더라") 해결. `engine/execute/execution/breakeven_r.py` 에 `compute_be_offset` / `fee_aware_enabled` 추가, `apply_breakeven_r` 가 IMP-BE-AWARE ON 시 `max(fee_offset, r_offset)` 산출 (Tharp 'secure breakeven' / Williams 'lock-in' 근거). IMP-061 OFF면 호출 자체 없음, IMP-061 ON & IMP-118 OFF면 offset=0 fallback (기존 정확 entry BE 보존). 환경변수 `CRYPTO_BREAKEVEN_FEE_AWARE_ENABLED=0` default / `CRYPTO_BREAKEVEN_BUFFER_R=0.2` / `CRYPTO_BREAKEVEN_FEE_BUFFER_MULT=1.0`. 신규 21 단위테스트 + 기존 20 = 41 PASS. 회귀 127건(position_monitor·executor·persona·adoption·pyramiding·exit_integration) PASS. safety invariant · prompt drift · ledger audit 모두 PASS (open_positions=0, issues=0). REGISTRY IMP-118 등록. 현재 운영 PID 72840 미반영 (재시작 권한 미요청). Backtest simulator(`simulator.py:358-359, 372-373`) 동일 결함은 별도 follow-up (Phase 4 runtime/backtest 일관성). Smoke 실증: BTC 77000 entry/76800 SL → fee_offset 77 dominates → SL=77077 (한틱 wick 면역) |
-| 2026-05-26 | `pipeline/results/session_20260526_1143_dynamic_tp_sl_management_review.md` | Phase 3 remains ACTIVE/PARTIAL; dynamic TP/SL, BE, trailing, and add-on logic need P0 safety/behavior fixes before more action evidence is trusted | Read-only internal/external audit found four P0 issues: `bot.py`/`main.py` do not pass ATR to `PositionMonitor`, so BTC fast SL and Chandelier are effectively unwired at runtime; `PARTIALLY_FILLED` is applied by `binance_virtual` but treated as unsuccessful by monitor/ActionExecutor upper layers; scalp-to-swing promotion widens SL and violates no-retreat safety; monitor-based swing pyramiding is default settings-driven and can bypass `CRYPTO_ADDON_ENABLED` and same-direction signal re-fire. P1 follow-ups: exact-entry BE is not fee/slippage breakeven, runtime R metrics are gross while backtest R is net, ActionExecutor needs final SL/TP clamps, and LLM trail actions need real ratchet wiring or advisory-only status |
-| 2026-05-26 | `pipeline/results/session_20260526_1135_leverage_fee_rr_check.md` | Phase 3 remains ACTIVE/PARTIAL; runtime RR/reporting metrics need fee/slippage-aware net-R follow-up | Read-only check confirmed exchange accounting charges fees correctly on notional without multiplying by leverage, and risk sizing/notional caps use leverage where appropriate. However `breakeven_r.compute_r_multiple()` and `trade_logger._compute_r_multiple()` are gross price-distance R only, `trade_logger._compute_pnl_pct()` reports notional-return rather than margin-return, and `entry_distance_floor` uses price/notional round-trip cost without a leverage-aware margin/ROE companion metric. Default fee+slippage cost is 0.10% of notional, equivalent to 0.30% margin cost at 3x and 1.00% at 10x. Phase 3 should add shared fee/slippage-aware BE/net-R handling before treating R metrics as promotion evidence |
-| 2026-05-26 | `pipeline/results/session_20260526_1100_tp_sl_data_reliability.md` | Phase 3 remains ACTIVE/PARTIAL; historical trade outcomes classified as pre-floor diagnostic evidence, not promotion evidence | Read-only analysis confirmed current trade log has 55 closed entry/exit pairs but 0 post-entry-distance-floor runtime entries. SL below 0.20% occurred in 22/55 entries, TP1 below 0.30% in 36/55, TP2 below 0.45% in 26/55, and all three distances were below the later floor in 22/55. Only 28/55 pairs have usable PnL/R outcomes, and 7/28 have negative PnL with positive R, showing cost/tight-distance distortion. Do not use this dataset for policy tuning, promotion, or algorithm ranking |
-| 2026-05-26 | `pipeline/results/session_20260526_1100_exchange_native_disaster_stop.md` | Phase 5 remains PARTIAL; exchange-native safety evidence strengthened without runtime activation | Added default-off `CRYPTO_EXCHANGE_NATIVE_DISASTER_STOP_ENABLED` and `CRYPTO_EXCHANGE_NATIVE_DISASTER_STOP_BUFFER_BPS`, `place_disaster_stop_order()`, and entry-fill auto hook that places a STOP-only reduce-only disaster SL when full STOP+TP protection is not enabled. Tests verify long/short widened stop placement, no local `position.stop_loss` overwrite, invalid stop skip, auto hook, and STOP duplication avoidance. `py_compile`, 59 targeted broker/executor tests, and safety invariant passed. No `.env`, kill-switch reset, live/mainnet path, or actual Binance order was changed |
-| 2026-05-26 | `pipeline/results/session_20260526_1025_runtime_restart_verification.md` | Phase 3 remains ACTIVE/PARTIAL; runtime restart blocker resolved, but current `all_block` kill switch blocks entry/floor evidence collection | Verified old pre-patch PID 43213 is dead and new `bot.py` PID 24712 started at 10:23:53 KST in `binance_virtual execute=True`. Boot audit and `crypto_ledger_audit.py --json` report zero orphan/stale/duplicate/mode/size issues and zero open positions. `ai_native_shadow_readiness.py --json` reports `binance_virtual_applied`, 27/30 raw applied management actions, 14/30 regime-metadata-qualified actions, remaining 16, and `no_open_position`. After restart, `/usr/bin/python3` HTTPS calls to Binance mainnet public ping repeatedly failed while testnet ping worked; safety monitor escalated to `data/kill_switch.json active=true mode=all_block reason=binance_outage_consecutive_fails_5`. No `[ENTRY-FLOOR]` log exists yet because no new post-restart entry was observed |
-| 2026-05-26 | `pipeline/results/session_20260526_0416_entry_distance_floor.md` | Phase 3 remains ACTIVE/PARTIAL; entry SL/TP fee/slippage floor implemented but active runtime restart is still required | Verified BTCUSDT 04:02 SHORT tight SL/TP came from `Day5m` -> `PERSONA_COUNTER_SCALP` shrink -> LLM entry-parameter timeout fallback. Added pre-Executor deterministic entry distance floor with default current-cost-derived floors: SL 0.20%, TP1 0.30%, TP2 0.45%. Unit, runtime-order, execution/risk/broker regression tests, safety invariant, ledger audit, analytics, and deterministic BTC replay passed. Current running bot PID 43213 is pre-patch and must be restarted before the floor is live |
-| 2026-05-26 | `pipeline/results/session_20260526_0407_phase3_evidence_readiness_remaining.md` | Phase 3 remains ACTIVE/PARTIAL; previous existing-position skip runtime check observed; readiness now reports remaining qualified evidence count | Observed real `reason=existing_position` skip logs in both scan and WS scalp paths for `XRPUSDT`, resolving the prior runtime-observation gap without code changes. Added active qualified evidence count/remaining fields to `scripts/ai_native_shadow_readiness.py`; current readiness shows `binance_virtual_applied`, active qualified evidence 13/30, remaining 17, open `BTCUSDT`/`ETHUSDT`, zero ledger issues, and next action `continue_monitored_binance_virtual_applied_collection` |
-| 2026-05-26 | `pipeline/results/session_20260526_0339_existing_position_entry_param_skip.md` | Phase 3 remains ACTIVE/PARTIAL; entry-parameter latency waste on existing-position repeat signals reduced | Moved scan-path LLM entry-parameter call after add-on eligibility lookup and skipped it for symbols with existing broker positions; added the same existing-position skip to WS scalp. Tests, safety invariant, restart, ledger audit, and prompt drift passed. Runtime restarted as PID 43213; ledger shows no open positions and zero issues |
-| 2026-05-26 | `pipeline/results/session_20260526_0330_entry_param_check.md` | Phase 3 remains ACTIVE/PARTIAL; entry-parameter policy produced applied rows but no trade-outcome match yet | Checked runtime journal: 64 decisions, 10 `applied=true`, all SOLUSDT. Logs showed applied decisions were generated while an existing SOLUSDT long position blocked add-on/new entry with `should_add=False`, e.g. `r=-0.21<1.00`; no PnL impact claim |
-| 2026-05-26 | `pipeline/results/session_20260526_0321_entry_param_analytics_and_prompt.md` | Phase 3 remains ACTIVE/PARTIAL; entry-parameter decision observability improved | Added `scripts/llm_entry_param_analytics.py`, tests, and prompt correction so the LLM treats the signal as already approved and selects bounded SL/TP values instead of broadly vetoing entries. Tests and safety checks passed |
-| 2026-05-26 | `pipeline/results/session_20260526_0221_eth_parameter_sweeps.md` | Phase 4 remains PARTIAL; ETH parameter sensitivity did not produce a promotion-ready candidate; candidate-lab evaluation quality improved | Ran 7 local-cache-only ETH parameter checks. `donchian_strict_breakout` improved 1y 4h metrics but was `insufficient_data`; 4h 4y depth check failed PF/MDD with PF 1.146 and MDD 12.481. `donchian_faster`, `session_strict`, `session_us_window`, and `session_wider_stop` were `reject_or_rework`; `donchian_wider_stop` stayed `insufficient_data`. Fixed parameter-variant raw report filenames and best-timeframe-scoped verdict thresholds. No promotion |
-| 2026-05-26 | `pipeline/results/session_20260526_0140_candidate_parameter_sensitivity.md` | Phase 4 remains PARTIAL; candidate lab now supports child-process-only parameter sensitivity before final candidate retirement | Added safe `--env-override KEY=VALUE` support to `scripts/algorithm_candidate_lab.py`, restricted overrides to candidate parameter prefixes, rejected enable/runtime/secret-like overrides, recorded parameter overrides in result JSON, added tests, and updated candidate/Phase docs so failed defaults block promotion but do not equal final retirement. Tests, safety invariant, prompt drift, and dry-run CLI verification passed |
-| 2026-05-26 | `pipeline/results/session_20260526_0123_phase4_robustness_followup.md` | Phase 4 remains PARTIAL; ETH review candidates blocked from promotion under current defaults and routed to parameter sensitivity; XRP follow-up blocked by missing local caches | Ran ETH `breakout_lab` local-cache-only robustness on `15m,4h,1d`: `reject_or_rework`, best `4h` PF 1.162 / MDD 12.682 / Sharpe 0.102, `15m` PF 0.947 / MDD 12.006, `1d` 0 trades. Ran ETH `session_range_lab` `15m`: `reject_or_rework`, PF 0.939 / MDD 12.141 / Sharpe -1.002. These are current-default failures, not final candidate retirement; `ALGORITHM_CANDIDATES.md` now has a bounded sensitivity queue. XRP `breakout_lab` `4h,1d` and `session_range_lab` `15m` were blocked before subprocess by missing `XRPUSDT_1w` and `XRPUSDT_15m` caches. Current follow-up verification reports ledger `open_positions=0`, zero issues, and running bot PID 2884. No promotion |
-| 2026-05-26 | `pipeline/results/session_20260526_0120_entry_tp_sl_diagnosis.md` | Phase 3 remains ACTIVE/PARTIAL; runtime entry TP/SL consistency improved; Phase 5 ledger clean | Verified WS scalp entries were bypassing the IMP-087 persona TP/SL router, added the same persona router path for WS scalp and normal scan entries, and added a persona-routed new-entry TP1 minimum 1R guard. No `.env`, endpoint, broker adapter, risk gate, or mainnet policy changed. Targeted/broader tests passed, safety invariant passed, and read-only ledger audit in that session reported no open positions or issues; current follow-up status reports running bot PID 2884 |
-| 2026-05-26 | `pipeline/results/session_20260526_0015_phase4_candidate_evidence.md` | Phase 4 remains PARTIAL; candidate evidence strengthened but no promotion | Added `--local-cache-only` candidate-lab guard and backtest data-loader child-process fetch block, updated candidate docs with local-cache matrix, ran 1h candidate matrix across BTC/ETH/SOL/XRP for `breakout_lab` and `session_range_lab`, and recorded 4 `review_candidate` rows plus 4 `reject_or_rework` rows. All rows remain `promotion_allowed=false`; ETH/XRP 1h need multi-timeframe robustness, shadow rows, and manual review before any policy change. Targeted Phase 4 tests passed; safety invariant had 0 errors and 1 known public-kline URL warning; latest ledger audit shows 2 synced testnet open positions and zero issues |
-| 2026-05-25 | `pipeline/results/session_20260525_2352_remaining_phase_check.md` | Phase 3 remains ACTIVE/PARTIAL; Phase 4 and Phase 5 remain PARTIAL; Phase 6 remains BLOCKED; Phase 7 remains DEFERRED | Read-only remaining-phase check confirmed current active task is Phase 3 AI Native action evidence collection. `ai_native_shadow_readiness.py --json` reports active mode `binance_virtual_applied`, 20/30 raw applied management-action records, 7/30 regime-metadata-qualified applied management-action records, and stale paper-shadow evidence at 8 dry-run HOLD-only records. `crypto_ledger_audit.py --json` reports 1 synced `SOLUSDT` testnet open position and zero orphan/stale/duplicate/mode/size issues. `restart_bot.sh --status` reports running bot PID 72840 |
-| 2026-05-25 | `pipeline/results/session_20260525_2316_orphan_autoclose_guard.md` | Phase 5 safety posture improved; Phase 3 evidence status unchanged | Disabled guessed orphan trade-log auto-close in `.env`, kept current Binance-held position adoption enabled, clarified adoption as protective SL/TP/persona metadata only without guessed trade-log writes, changed scan loop to adopt current unmanaged positions before new entries and block only if protective metadata cannot be created, added monitor skip for no-stop-loss positions, and added boot Telegram stages for `확인중`, `해결완료/확인완료`, and `에러발생`. Targeted tests passed, safety invariant passed, prompt drift audit passed, and latest ledger audit reports 1 synced testnet open position with zero orphan/stale/duplicate/mode/size issues. Latest status reports running bot PID 71140 |
-| 2026-05-25 | `pipeline/results/session_20260525_2311_phase4_runtime_reconcile.md` | Phase 4 remains PARTIAL; enriched-data validation is implemented, candidate promotion remains evidence-blocked, and runtime ledger/execution safety was strengthened | Completed enriched BTC/ETH `CrowdedSqueeze` validation checks, then fixed WS scalp state persistence, WS fill notifier contract, monitor-loop state sync after management actions, LOT_SIZE floating residue snapping, reduce-only dust close minNotional escape, broker-aware ledger audit CLI, SOLUSDT dust cleanup, and clean bot restart PID 61001. Final ledger audit reports one synced SOLUSDT testnet open position and zero orphan/stale/duplicate/mode/size issues |
-| 2026-05-25 | `pipeline/results/session_20260525_2251_phase4_enriched_validation.md` | Phase 4 remains PARTIAL; enriched-data blocker for `CrowdedSqueeze` validation resolved | Added enriched OI/LSR/funding cache loader, public-data collector, no-lookahead simulator injection, report `enriched_validation`, nightly parser aggregation, candidate-lab enriched usability gate, BTC/ETH 15m enriched caches, and actual `CrowdedSqueeze` candidate runs. BTCUSDT verdict `insufficient_data` with 0 trades; ETHUSDT verdict `insufficient_data` with 1 non-core LSR trade and 0 `CrowdedSqueeze` core trades; no promotion |
-| 2026-05-25 | `pipeline/results/session_20260525_2234_phase4_ab_shadow_runtime_hook.md` | Phase 4 remains PARTIAL; IMP-098-B shadow runner runtime hook completed | Added default-off A/B shadow preset runtime hook, shadow-only forced candidate engines, `alt_gate`-gated ledger-only `ab_preset` rows, engine/context metadata, shadow-kind summary filtering, docs, tests, safety invariant pass, prompt drift pass, and ledger audit zero issues. The enriched OI/LSR/funding gap noted in that session is superseded by `session_20260525_2251_phase4_enriched_validation.md` |
-| 2026-05-25 | `pipeline/results/session_20260525_2209_phase3_data_check.md` | Phase 3 remains ACTIVE/PARTIAL; Phase 4 remains the safer implementation track while evidence accumulates | Current `binance_virtual_applied` journal has 16/30 raw management records and 3/30 regime-metadata-qualified records; paper-shadow remains 8 stale dry-run HOLD-only records; `crypto_ledger_audit.py` found 1 active `BTCUSDT` orphan position with empty local position state |
-| 2026-05-25 | `pipeline/results/session_20260525_2125_crypto_entry_chart_dashboard.md` | Phase 3 observability improved; no status promotion | Added read-only crypto entry/exit candlestick chart in STOCKBOT dashboard, with local-cache-first klines, testnet public read-only fallback, marker alignment, and Playwright/API verification; no execution, risk, endpoint, or Phase evidence status changed |
-| 2026-05-25 | `pipeline/results/session_20260525_2110_algorithm_candidate_lab.md` | Phase 4 Algorithm candidate lab strengthened; still PARTIAL because A/B shadow hook and enriched OI/LSR validation remain | Added offline candidate lab runner, child-process-only candidate env toggles, core engine contribution gates, `blocked_enriched_data_missing` verdict for CrowdedSqueeze candle-only gaps, parse-report engine/exit preservation, tests, dry-run matrix verification, safety invariant pass, ledger audit zero issues |
-| 2026-05-25 | `pipeline/results/session_20260525_2040_nightly_backtest_runner.md` | Phase 4 IMP-095-B / IMP-096-B completed; Phase 4 remains PARTIAL because A/B shadow hook and enriched OI/LSR validation remain | Added real nightly subprocess runner, explicit `backtest.py --report-out`, safe child-process-only env overrides, JSON report parser, queue running timestamps, tests, actual cached BTCUSDT 15m report-out smoke, safety invariant pass, ledger audit zero issues |
-| 2026-05-25 | `pipeline/results/session_20260525_2018_imp114_duplicate_race_guard.md` | Phase 4 IMP-114 completed; Phase 3 remains ACTIVE/PARTIAL; Phase 5 gained an execution-wide reservation follow-up | Added symbol-level entry locking to `Executor`, concurrent duplicate-entry regression test, add-on ledger merge/update path, BTCUSDT add-on backfill, runtime restart PID 4243, boot audit OK, ledger audit zero issues, 106 targeted execution/risk tests passed, safety invariant passed |
-| 2026-05-25 | `pipeline/results/session_20260525_1926_phase3_action_evidence_heartbeat.md` | Phase 3 remains ACTIVE/PARTIAL; evidence collection unblocked for initial open positions, but management-action floor is still unmet | Fixed initial open-position heartbeat triggering, raised `heartbeat_30m` trigger weight, added tests, fixed/backfilled reverse-exit ledger close records, restarted `binance_virtual` PID 85706, and confirmed boot audit plus `crypto_ledger_audit.py` report zero issues. Current evidence remains 13/30 applied management-action records and 0/30 regime-metadata-qualified management records |
-| 2026-05-25 | `pipeline/results/session_20260525_1848_simulator_alt_gate_integration.md` | Phase 4 remains PARTIAL; Phase 4-A / IMP-115 completed | Added default-on simulator `alt_gate` filtering, time-aligned BTC reference snapshots for non-BTC symbols, gate rejection reason output, raw-engine opt-out, auxiliary score synchronization before gate evaluation, runtime alt-gate fail-closed exception handling, and targeted tests/safety checks |
-| 2026-05-25 | `pipeline/results/session_20260525_1831_session_range_breakout_candidate.md` | Phase 3 remains ACTIVE/PARTIAL; Phase 4 candidate lab remains PARTIAL with one more default-off candle-only candidate | Added default-off `SessionRangeBreakoutSignalEngine`, optional runtime registration via `CRYPTO_SESSION_RANGE_BREAKOUT_ENABLED=1`, simulator registration, `SESSION_RANGE_LAB` preset, tests, candidate tracker update, and synthetic simulator smoke. Promotion still needs real backtest/shadow evidence under current Phase 4 gates |
-| 2026-05-25 | `pipeline/results/session_20260525_1755_scalping_research_candidates.md` | Phase 3 remains ACTIVE/PARTIAL; Phase 4 candidate lab remains PARTIAL with one more default-off candidate | External research was routed into `ALGORITHM_CANDIDATES.md`; added default-off `DonchianVolumeBreakoutSignalEngine`, optional runtime registration via `CRYPTO_DONCHIAN_VOLUME_ENABLED=1`, simulator registration, `BREAKOUT_LAB` preset, tests, and synthetic simulator smoke. Promotion still needs real backtest/shadow evidence under current Phase 4 gates |
-| 2026-05-25 | `pipeline/results/session_20260525_1739_crowded_squeeze_candidate.md` | Phase 3 remains ACTIVE/PARTIAL; Phase 4 candidate lab is PARTIAL | Added default-off `CrowdedSqueezeSignalEngine`, optional runtime registration via `CRYPTO_CROWDED_SQUEEZE_ENABLED=1`, simulator registration, `SQUEEZE_LAB` preset, candidate tracker, and tests. Backtest smoke passed with 0 trades because current historical snapshots do not populate OI/LSR context |
-| 2026-05-25 | `pipeline/results/session_20260525_1712_phase_3_metadata_qualified_readiness.md` | Phase 3 remains ACTIVE/PARTIAL; evidence readiness now requires metadata-qualified records by default | `ai_native_shadow_readiness.py` now separates raw evidence counts from regime-metadata-qualified counts. Current active mode is `binance_virtual_applied` with 13/30 raw applied management-action records and 0/30 regime-metadata-qualified applied management-action records; legacy pre-metadata records cannot satisfy the Phase 3 floor unless explicitly using the diagnostic override |
-| 2026-05-25 | `pipeline/results/session_20260525_1701_phase_3_regime_metadata.md` | Phase 3 remains ACTIVE/PARTIAL; regime-change metadata standardization implemented | Added standardized `MarketContext.regime_metadata`, `LLMReviewResponse.context_meta`, prompt/journal propagation, and regime-grouped outcome analytics. Current historical journal rows predate metadata and group as `regime=unknown`; new records will carry `context_meta.regime_metadata` |
-| 2026-05-25 | `pipeline/results/session_20260525_1653_action_evidence_mode_fix.md` | Phase 3 remains ACTIVE/PARTIAL; readiness semantics corrected | `ai_native_shadow_readiness.py` now separates `paper_shadow` from `binance_virtual_applied` evidence. Default readiness no longer treats `CRYPTO_AINC_DRY_RUN=0` as a generic blocker; current status is `binance_virtual_applied` with 13/30 applied management-action records. `--require-paper-shadow` preserves the strict no-execution dry-run gate |
-| 2026-05-25 | `pipeline/results/session_20260525_1641_phase_3_tp_sl_outcome_analytics.md` | Phase 3 remains ACTIVE/PARTIAL; LLM TP/SL outcome analytics moved to PARTIAL | Added read-only `llm_tp_sl_outcome_analytics.py` and tests to attribute AI Native management actions to later `trade_log` MFE/MAE/PnL/R outcomes. Current logs show 13 management actions, 10 closed matches, and 3 unmatched actions, but current dry-run evidence is still 8/30 records with dry-run disabled, so this is diagnostic only and not paper-shadow promotion evidence |
-| 2026-05-25 | `pipeline/results/session_20260525_1629_gemini_auxiliary_provider.md` | Phase 3 remains ACTIVE/PARTIAL; Phase 7 Gemini auxiliary provider is PARTIAL/default-off | Added explicit Gemini provider routing and `gemini_auxiliary.py` for sanitized research/blog helper use without replacing Ollama. No `.env`, broker, order, risk, endpoint, ActionExecutor, or runtime execution code was changed; Gemini remains disconnected from execution authority |
-| 2026-05-25 | `pipeline/results/session_20260525_1612_phase_3_shadow_readiness.md` | Phase 3 remains ACTIVE/PARTIAL; paper-shadow collection prerequisite tooling added | Added `ai_native_shadow_readiness.py` and tests. Current selected `.env` controls are AI Native enabled, position hook enabled, dry-run disabled; current positions are empty; journal remains 8/30 dry-run records. No `.env`, runtime, broker, endpoint, or execution code was changed |
-| 2026-05-25 | `pipeline/results/session_20260525_1602_runtime_restart_validation.md` | Phase 3 remains ACTIVE/PARTIAL; Phase 5 evidence strengthened but still PARTIAL | 대표님 restarted the `binance_virtual` bot. New PID `31363` started after the risk-gate patch, reconciled BTCUSDT from exchange, and executed a reduce-only BUY SL close at `2026-05-25T15:59:46+09:00`; `data/positions_binance_virtual.json` and `data/state/position_state.json` are empty. Phase 3 journal evidence is unchanged at 8/30 dry-run records |
-| 2026-05-25 | `pipeline/results/session_20260525_1531_reduce_only_loss_gate_fix.md` | Phase 3 remains ACTIVE/PARTIAL; Phase 5 evidence strengthened but still PARTIAL | Watchdog found an open BTCUSDT short and repeated `close_partial blocked/rejected ... Consecutive loss limit reached` from the already-running bot. Fixed `RiskEngine` so daily/consecutive loss gates block new-risk orders only, not reduce-only exits/partial exits; targeted risk, position monitor, LLM/execution exit tests and safety invariant passed. Running process was not restarted, so current runtime still needs 대표님 approval to reload patched code |
-| 2026-05-25 | `pipeline/results/session_20260525_1312_phase_watchdog_runtime_observation.md` | Phase 3 remains ACTIVE; paper-shadow validation remains PARTIAL | Watchdog found an existing `SCREEN`/`bot.py` runtime in `binance_virtual execute=True` with AI Native scenario worker active, but the action journal still has no fresh dry-run growth after 07:34 KST and remains 8/30 dry-run records. Running runtime is not enough for paper-shadow completion; do not restart/reconfigure without 대표님 decision |
-| 2026-05-25 | `pipeline/results/session_20260525_1259_phase_watchdog_runtime_blocker.md` | Phase 3 remains ACTIVE; paper-shadow validation remains PARTIAL | Watchdog found no newer completion report and no journal growth; current ledger remains 46 total records with 8 dry-run HOLD-only records below the 30-record floor. Evidence collection now requires explicit monitored dry-run runtime or approved collector path; no `.env`, credential, endpoint, broker, or execution code was changed |
-| 2026-05-25 | `pipeline/results/session_20260525_1211_phase_3_paper_shadow_validator.md` | Phase 3 paper-shadow validation started; remains PARTIAL | Verified Phase 3-A completion, added `llm_action_ledger.py --paper-shadow` checks for action enum/schema/dry-run no-execution safety, confirmed current journal has 46 records but only 8 dry-run HOLD-only records, below 30-record evidence floor; no promotion or policy relaxation |
-| 2026-05-25 | `pipeline/results/session_20260525_1201_phase_3a_signal_score_hook.md` | Phase 3-A completed; Phase 3 remains ACTIVE and next work is paper-shadow action validation | Added thread-safe TTL same/opposite signal-score cache, wired scanner and WS signal cycles into it, passed fresh scores and score-age context to `evaluate_position()`, verified stale/missing fallback to `None`, ran 192 AI Native regression tests plus safety invariant and prompt drift PASS |
-| 2026-05-25 | `pipeline/results/session_20260525_1147_b_chain_verification.md` | Phase statuses unchanged; Phase 3-A remains NEXT | Reverified the requested order B1/B2/B3 runtime registration -> A2 tick-size normalization -> Phase 2-D liquidation hard check -> C2/C3 correction against current code/tests; execution-sensitive safety scan passed, scanner public data URL remains classified as a non-order-path warning only |
-| 2026-05-25 | `pipeline/results/session_20260525_1139_phase_2_audit_hardening.md` | Phase 2 remains DONE; Phase 3-A remains NEXT | Audited Phase 2-D/2-E evidence, confirmed Phase 2-E is review-only, hardened small-alt numeric env parsing so malformed values fall back safely instead of crashing scan evaluation, and synced stale `PHASE_FILE_INDEX.md` / improvements README Phase 2 wording; targeted tests, safety invariant, and prompt drift audit passed |
-| 2026-05-25 | `pipeline/results/session_20260525_1127_phase_2e_small_alt_promotion.md` | Phase 2-E completed; Phase 2 marked DONE and Phase 3-A moved to NEXT | Added review-only small-alt promotion ledger, `/policy_enqueue` handoff, tests, safety invariant pass, and prompt drift pass without applying policy/runtime changes |
-| 2026-05-25 | `pipeline/results/session_20260525_1114_phase_status_sync.md` | Phase board synchronized from latest saved results | Reflected B1/B2/B3 runtime registration, A2 tick-size/native protection evidence, C2/C3 runtime connection, and Phase 5-A partial status without marking Phase 2 complete |
-| 2026-05-25 | `pipeline/results/session_20260525_1105_absence_claim_gate_audit.md` | Process/agent ops improved | Audited session `019e5ca4-64d0-7b11-9cfd-d0e963387d14`, added absence-claim verification gate, wired prompt drift audit required-marker checks, and fixed bootstrap result ordering by filename timestamp |
-| 2026-05-25 | `pipeline/results/session_20260525_1104_news_api_bridge_audit.md` | IMP-C3 runtime API bridge corrected | Verified existing NewsAPI/CryptoPanic/Nitter polling in `SocialMonitorClient`; scanner `social_events` now ingest into `NewsSentimentGate` before entry evaluation |
-| 2026-05-25 | `pipeline/results/session_20260525_1055_c2_c3_runtime_wording_fix.md` | IMP-C2/C3 runtime claims corrected | C2 wording now reflects warning + entry-only kill behavior; C3 News/Sentiment singleton gate is now checked in `bot.py` before order execution |
-| 2026-05-25 | `pipeline/results/session_20260525_1050_liquidation_hard_check.md` | Phase 2-D hard check refined | `alt_gate` liquidation direction now trusts signed `liquidation_usdt` from snapshot producer; positive long liquidation and negative short liquidation regression tests pass |
-| 2026-05-25 | `pipeline/results/session_20260525_1042_phase_2d_small_alt_hard_gate.md` | Phase 2-D completed | Default-on small-alt hard gate now requires RVOL, quote volume, spread, OBI/TFI alignment, liquidation-risk safety, and tier-policy entry approval; 1921-test regression passed under the documented filter |
-| 2026-05-25 | `pipeline/results/session_20260525_1031_a2_tick_size_normalization.md` | Phase 5-A evidence strengthened | LIMIT and native STOP/TP prices now use direction-safe tick-size normalization; native protection remains default OFF and still needs monitored testnet recovery/reconciliation evidence |
-| 2026-05-25 | `pipeline/results/session_20260525_1022_b1_b2_b3_runtime_registration.md` | Optional signal runtime registration completed | IMP-B1/B2/B3 optional engines now register after preset filtering and remain default OFF; full runnable regression under documented filter exited 0 |
-| 2026-05-25 | `pipeline/results/session_20260525_0954_agent_ops_remaining.md` | Process/agent ops improved | Added role output contract, Phase gate checklists, fresh-session bootstrap helper, LLM action ledger helper, tests, and process verification wiring |
-| 2026-05-25 | `pipeline/results/session_20260525_0946_remove_remaining_concerns.md` | Process/reporting hygiene improved | Removed routine open-concern reporting slots and replaced them with blocker-only items requiring 대표님 decision |
-| 2026-05-25 | `pipeline/results/session_20260525_0939_agent_ops_p1.md` | Process/agent ops improved | Added impact scope classifier, task packet generator, safety invariant checker, tests, and work-start/preflight wiring |
-| 2026-05-25 | `pipeline/results/session_20260525_0931_agent_ops_p0.md` | Process/agent ops improved | Added Execution/Safety Reviewer and Documentation Curator prompts, prompt drift audit script/tests, and prompt/process verification wiring |
-| 2026-05-25 | `pipeline/results/session_20260525_0919_idea_disposition_guard.md` | Process hygiene improved | Added single-disposition rule so applied ideas do not re-enter `Ideas found` and create repeat loops |
-| 2026-05-25 | `pipeline/results/session_20260525_0914_notion_block_helper.md` | Blog process tooling improved | Added Markdown-to-Notion block plan helper, tests, publisher workflow wiring, and immediate small-quality-improvement rule |
-| 2026-05-25 | `pipeline/results/session_20260525_0908_media_planner_notion_publisher.md` | Blog process expanded | Added Media Planner and Notion Publisher prompts, routed media/Notion blog tasks through the orchestrator, and removed the STOCKBOT_V2 fallback from `fetch_unsplash.py` |
-| 2026-05-25 | `pipeline/results/session_20260525_0904_blog_team_integration.md` | Blog process integrated | Added Blog Writer/Reviewer prompts, routed blog tasks through the orchestrator, updated CRYPTO_PROJECT blog workflow, and fixed `request_blog_post.py` to target `pipeline/blog/drafts/` |
-| 2026-05-25 | `pipeline/results/session_20260525_0856_role_based_agent_delegation.md` | Process routing added | Added role-based agent delegation rules, refreshed `pipeline/orchestrator.md`, and created `pipeline/prompts/researcher.md` for read-only codebase/source investigation |
-| 2026-05-25 | `pipeline/results/session_20260525_0850_material_idea_analyst_prompt.md` | Process prompt added | Added `pipeline/prompts/material_idea_analyst.md` for source-material analysis, code mapping, idea extraction, and Phase-routed backlog candidates |
-| 2026-05-25 | `pipeline/results/session_20260525_0845_material_intake_setup.md` | Process infrastructure added | Added `pipeline/material_intake/` workflow/template so user-provided material can be converted into evidence-based ideas before REGISTRY/Phase promotion |
-| 2026-05-25 | `pipeline/results/session_20260525_0840_repo_file_audit_cleanup.md` | Cleanup/index hygiene applied | Added `PROJECT_FILE_INDEX.md`, corrected stale active-doc CLI examples, fixed Phase 2-D next-task drift in supporting docs, and removed `.DS_Store` generated metadata |
-| 2026-05-25 | `pipeline/results/session_20260525_phase_roadmap_rebuild.md` | Phase board v2 created | Rebuilt remaining phases from inspected project hierarchy; old Phase 2C/7/8/9 labels remapped |
-| 2026-05-25 | `pipeline/results/session_20260525_phase_2c_major_alt_quality_logger.md` | New Phase 2-C completed | Added major-alt quality schema for ETH/SOL/XRP/BNB with spread, slippage, volatility, MFE/MAE, entry/exit reason, and outcome fields |
-| 2026-05-25 | `pipeline/results/session_20260525_bootstrap_goal_and_backlog_sync.md` | Bootstrap clarity improved | Added system goal to `AGENTS.md` and imported handoff backlog into this board |
-| 2026-05-25 | `pipeline/results/session_20260525_phase_2c_b_btc_fast_sl.md` | New Phase 2-B completed | Added default-off BTC fast SL policy and PositionMonitor hook |
-| 2026-05-25 | `pipeline/results/session_20260525_phase_2c_a_action_confidence.md` | New Phase 2-A completed | Added tier/action confidence floors and ActionExecutor enforcement before dry-run/broker paths |
-| 2026-05-25 | `pipeline/results/session_20260525_phase_file_cleanup.md` | Phase authority cleanup applied | Added `PHASE_FILE_INDEX.md`; legacy Phase labels classified as processed/reference/backlog |
-| 2026-05-25 | `pipeline/results/session_20260525_phase_sequence_correction.md` | Superseded by v2 mapping | Preserved as history; old Phase 2C is now mapped to Phase 2 |
-| 2026-05-25 | `pipeline/results/session_20260525_phase_board_audit.md` | Superseded by v2 mapping | Registry Phase 8/9 are now mapped through the v2 board |
-
----
-
-## Update Rules
-
-- Update this board after a session result is saved under `pipeline/results/session_*`.
-- Do not mark a Phase `DONE` unless implementation, verification, and fixable errors/risks are all resolved.
-- If tests were skipped, keep the related item `PARTIAL` or `BLOCKED`.
-- Put detailed IMP changes in `REGISTRY.md`; keep this file focused on Phase state and next decisions.
-- `Ideas found` is only for net-new unresolved ideas. Same-session completed work belongs under `Applied now`; future work belongs under `Deferred to phase`; rejected/no-action items need a reason. Do not duplicate one idea across sections.
+## Phase 갱신 규칙
+
+- 본 보드는 구현 증거가 있을 때만 갱신한다(코드 변경파일 + 테스트 결과 + 관련 session result).
+- 의도만으로 완료 표기 금지. 일부만 됐으면 부분 표기 + 잔여 명시.
+- 서브에이전트는 본 보드를 직접 수정하지 않는다(lead 가 구현 증거 후 갱신).
+- 컴포넌트 슬라이스 완료 = flow/ 엔진계획 DONE 반영 → 본 spine 표 상태 갱신.
