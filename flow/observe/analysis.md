@@ -1,4 +1,4 @@
-# flow/observe-analysis — 시장분석(①) + 지지/저항(③) 엔진 계획
+# flow/observe/analysis — 시장분석(①) + 지지/저항(③) 엔진 계획
 
 > 코드 = `engine/observe/analysis/` · 계획 = 본 파일(2026-06-20 engine/→flow/ 중앙화). 인덱스 [flow/README](../README.md).
 > 컴포넌트: ①시장분석(✅ A→A' 완료) · ③지지저항(🔵 활성 R-1~R-3) · 계층: Observe · 전역 phase: [[PHASE_STATUS]]

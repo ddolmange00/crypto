@@ -1,8 +1,9 @@
 # flow/ — 매매흐름 엔진별 계획 문서 (중앙화 인덱스)
 
 > 2026-06-20: 엔진 소스 폴더에 흩어져 있던 계획 README 를 **flow/ 한곳으로 중앙화**(대표님 — "각 엔진 폴더에
-> readme 면 찾기 힘들다"). flow/ 아래 **엔진 폴더**(observe-analysis·decide-signal…)별로 그 엔진 업그레이드
-> 계획·자료조사를 둔다. 코드는 그대로 `engine/<layer>/<pkg>/`, **계획 문서만** flow/ 로 분리(소스 잡음 0).
+> readme 면 찾기 힘들다"). 구조 = **`flow/<layer>/<pkg>.md`**(engine 소스 미러 — 레이어 폴더 안에 pkg 파일):
+> `flow/observe/analysis.md` · `flow/decide/signal.md` · `flow/decide/grade.md` …. 코드는 그대로
+> `engine/<layer>/<pkg>/`, **계획 문서만** flow/ 로 분리(소스 잡음 0).
 
 ## 매매흐름 (코드 = engine/<layer>/<pkg>, import = engine.<layer>.<pkg>.*)
 
@@ -19,36 +20,36 @@ infra/    인프라          common · state · policy · ops · notify · ws ·
 
 ## 2계층 문서 구조 (대표님 2026-06-19, 위치 갱신 2026-06-20)
 - **전역 = Phase**(`pipeline/improvements/PHASE_STATUS.md`+`phase/` 3뷰): 전체 시퀀싱.
-- **엔진 계획 = `flow/<engine>/README.md`**(구 `engine/<layer>/<pkg>/README.md` — 2026-06-20 flow/ 이전):
+- **엔진 계획 = `flow/<layer>/<pkg>.md`**(구 `engine/<layer>/<pkg>/README.md` — 2026-06-20 flow/ 이전):
   그 엔진 업그레이드 계획(목적/구조도/설계/목표/완료/자료조사 running log).
 - **순서**: 전역 phase 엔진지정 → flow/ 엔진계획 상세 → 작업 시 갱신 → 완료 phase DONE 반영.
-- **자료조사·아이디어**: 한 엔진 자료는 그 `flow/<engine>/README.md` `## 자료조사·아이디어` 한 곳에 날짜 누적
+- **자료조사·아이디어**: 한 엔진 자료는 그 `flow/<layer>/<pkg>.md` `## 자료조사·아이디어` 한 곳에 날짜 누적
   (새 파일 금지). 생성적 아이디어 렌즈 매 슬라이스(feedback_generative_idea_lens_each_slice).
 
 ## 5 컴포넌트 ↔ 엔진계획 인덱스 (찾기용)
 
 | # 컴포넌트 | 상태 | 엔진계획(flow/) | 설계 SSOT(pipeline/improvements/) | 코드(engine/) |
 |---|---|---|---|---|
-| **① 시장분석** | ✅ A→A' 완료 | [observe-analysis](observe-analysis/README.md) | MARKET_ANALYSIS_OBSERVE_REDESIGN.md | observe/analysis·scanner·regime |
-| **② 차트패턴/방향** | ✅ C-1~C-6 완료 | [decide-signal](decide-signal/README.md) | SIGNAL_SCENARIO_REDESIGN.md | decide/signal(~50 엔진) |
-| **③ 지지저항** | 🔵 **활성**(R-1~R-3) | [observe-analysis](observe-analysis/README.md) | SR_OBSERVE_REDESIGN.md | observe/analysis(zone_score·sr_levels) |
-| **④ 진입발주** | ⬜ TBD | (착수 시 flow/decide-scenario 등) | — | decide/scenario·thesis·grade, execute |
-| **⑤ 포지션관리** | ⬜ TBD | (착수 시 flow/manage-…) | — | manage/manage·monitor |
+| **① 시장분석** | ✅ A→A' 완료 | [observe/analysis](observe/analysis.md) | MARKET_ANALYSIS_OBSERVE_REDESIGN.md | observe/analysis·scanner·regime |
+| **② 차트패턴/방향** | ✅ C-1~C-6 완료 | [decide/signal](decide/signal.md) | SIGNAL_SCENARIO_REDESIGN.md | decide/signal(~50 엔진) |
+| **③ 지지저항** | 🔵 **활성**(R-1~R-3) | [observe/analysis](observe/analysis.md) | SR_OBSERVE_REDESIGN.md | observe/analysis(zone_score·sr_levels) |
+| **④ 진입발주** | ⬜ TBD | (착수 시 flow/decide/scenario.md·thesis.md·grade.md 등) | — | decide/scenario·thesis·grade, execute |
+| **⑤ 포지션관리** | ⬜ TBD | (착수 시 flow/manage/…) | — | manage/manage·monitor |
 
-> ①과 ③은 둘 다 observe/analysis 엔진(코드 공유)이라 계획도 [observe-analysis/README.md](observe-analysis/README.md)
+> ①과 ③은 둘 다 observe/analysis 엔진(코드 공유)이라 계획도 [observe/analysis.md](observe/analysis.md)
 > 한 파일에 ① 슬라이스(A~E)·③ 슬라이스(R-1~)로 섹션 구분돼 누적된다.
 
 ## 엔진 → 계획 doc 상태 (전체)
 
 | layer/pkg | 컴포넌트 | flow/ 계획 |
 |---|---|---|
-| **observe/analysis** | ①시장분석·③지지저항 | ✅ [observe-analysis](observe-analysis/README.md) |
-| observe/scanner·regime·market_context | ①시장분석(데이터/레짐/맥락) | ⬜ TBD(필요 시 flow/observe-…) |
-| **decide/signal** | ②차트패턴 | ✅ [decide-signal](decide-signal/README.md) |
+| **observe/analysis** | ①시장분석·③지지저항 | ✅ [observe/analysis](observe/analysis.md) |
+| observe/scanner·regime·market_context | ①시장분석(데이터/레짐/맥락) | ⬜ TBD(필요 시 flow/observe/…) |
+| **decide/signal** | ②차트패턴 | ✅ [decide/signal](decide/signal.md) |
 | decide/scenario·thesis·grade | ④진입·등급 | ⬜ TBD |
 | risk/risk | 안전 | ⬜ TBD |
 | execute/entry·execution | ④발주 | ⬜ TBD |
 | manage/manage·monitor | ⑤포지션관리 | ⬜ TBD |
 | learn/review·ai_native | ⑦학습 | ⬜ TBD |
 
-> ⬜ TBD = 착수 시 `flow/<engine>/README.md` 생성(빈 파일 남발 금지). 템플릿 = observe-analysis/README.md 참고.
+> ⬜ TBD = 착수 시 `flow/<layer>/<pkg>.md` 생성(빈 파일 남발 금지). 템플릿 = observe/analysis.md 참고.

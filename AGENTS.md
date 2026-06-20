@@ -456,7 +456,7 @@ research note, article, strategy document, or external documentation:
 - **Two-layer plan structure + fold order (대표님 2026-06-19).** (1) GLOBAL =
   Phase board (`pipeline/improvements/PHASE_STATUS.md` + `phase/` 3-views) = overall
   sequencing of which engine/component is worked when; do NOT write per-engine
-  design detail here. (2) ENGINE PLAN = `flow/<engine>/README.md` (index at
+  design detail here. (2) ENGINE PLAN = `flow/<layer>/<pkg>.md` (index at
   `flow/README.md`; **2026-06-20 relocated from `engine/<layer>/<pkg>/README.md`**
   into the central `flow/` folder — 대표님 "scattered in source = hard to find").
   = that engine's own upgrade plan (목적/구조도/설계계획/목표/완료/자료조사·아이디어

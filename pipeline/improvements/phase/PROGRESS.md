@@ -7,13 +7,13 @@
 ## 지금 무엇을 하고 있나 (2026-06-19)
 **활성 트랙 = 5컴포넌트 업그레이드 캠페인** (SSOT: [UPGRADE_MASTER_PLAN.md](../UPGRADE_MASTER_PLAN.md))
 깨끗해진 7계층 뼈대 위에서 각 컴포넌트를 *자료조사+설계+구현*으로 하나씩 A→A' 업그레이드.
-엔진별 상세 계획 = 각 `flow/<engine>/README.md`([flow/README](../../../flow/README.md) 인덱스, 2026-06-20 engine/→flow/ 이전). 본 phase = 전역 시퀀싱.
+엔진별 상세 계획 = 각 `flow/<layer>/<pkg>.md`([flow/README](../../../flow/README.md) 인덱스, 2026-06-20 engine/→flow/ 이전). 본 phase = 전역 시퀀싱.
 
 | 컴포넌트 | 상태 | 한 줄 (상세=엔진 README) |
 |---|---|---|
-| ① 시장분석 (Observe) | ✅ A→A' 완료 | 토대+A~E 슬라이스 완료. [flow/observe-analysis](../../../flow/observe-analysis/README.md) |
-| ② 차트패턴 (Scenario) | ✅ C-1~C-6 완료 | 방향=setup SSOT, signal_quality/scenario_classifier 등. [flow/decide-signal](../../../flow/decide-signal/README.md) |
-| **③ 지지저항 (Observe)** ← **활성** | 🔄 R-1~R-3 | ZoneStrength 배선·approach·forward검증(AUC0.49→R-4 필수). [flow/observe-analysis](../../../flow/observe-analysis/README.md) |
+| ① 시장분석 (Observe) | ✅ A→A' 완료 | 토대+A~E 슬라이스 완료. [flow/observe/analysis](../../../flow/observe/analysis.md) |
+| ② 차트패턴 (Scenario) | ✅ C-1~C-6 완료 | 방향=setup SSOT, signal_quality/scenario_classifier 등. [flow/decide/signal](../../../flow/decide/signal.md) |
+| **③ 지지저항 (Observe)** ← **활성** | 🔄 R-1~R-3 | ZoneStrength 배선·approach·forward검증(AUC0.49→R-4 필수). [flow/observe/analysis](../../../flow/observe/analysis.md) |
 | ③ 지지/저항 | 🟢 성숙 | TF_STYLE_SR P0~P4 라이브 관측 → P5 cohort. (analysis 내) |
 | ④ 진입발주 (Execution) | ⏳ 대기 | 6시나리오 S0/S1 검증완료. [engine/execute/execution](../../../engine/execute/execution/)·scenario·thesis |
 | ⑤ 포지션관리 (Manage) | 🔴 빈칸 | 전용 설계 없음. [engine/manage/manage](../../../engine/manage/manage/) |

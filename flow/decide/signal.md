@@ -1,4 +1,4 @@
-# flow/decide-signal — ② 차트패턴/방향 (시그널 엔진) 계획
+# flow/decide/signal — ② 차트패턴/방향 (시그널 엔진) 계획
 
 > 코드 = `engine/decide/signal/` · 계획 = 본 파일(2026-06-20 engine/→flow/ 중앙화). 인덱스 [flow/README](../README.md).
 > 컴포넌트: ②차트패턴/방향(✅ C-1~C-6 완료) · 계층: Scenario(decide) · 전역 phase: [[PHASE_STATUS]]

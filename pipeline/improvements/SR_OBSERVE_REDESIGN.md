@@ -1,6 +1,6 @@
 # ③ 지지저항(S/R) A→A' 재설계 — 설계 SSOT
 
-> 컴포넌트 ③(지지저항) A→A' 캠페인 설계문서. 계층 = Observe(engine/observe/analysis). 엔진계획 = flow/observe-analysis/README.md.
+> 컴포넌트 ③(지지저항) A→A' 캠페인 설계문서. 계층 = Observe(engine/observe/analysis). 엔진계획 = flow/observe/analysis.md.
 > 척추 수학 = `effective_breadth.py`(①②와 공유). 방향=setup 불변(DIRECTION_LOGIC_REDESIGN 잠금 — S/R는 *방향 driver*지만 본 컴포넌트는 zone *강도/품질*만 점수화, veto 금지).
 > 착수 2026-06-20 (① 시장분석 / ② 차트패턴 C-1~C-6 완료 후 ③ 선택).
 
@@ -101,4 +101,4 @@ offline=live strength 동형·polarity 정확). = conviction AUC0.49([[project_c
 
 **시퀀싱(기존 R-cadence + 데이터게이트 도리 존중):** 1) I-2 orderbook-wall + I-1 liq-magnet(직교 family, orphan 존재, R-4 확장) → 2) I-8 PBO/DSR 게이트(R-6 enforce 前 필수) → 3) I-4 shrunk 상관 + I-3 Bayesian posterior(R-3 label 후, §6) → 4) I-5/I-6/I-7(2차 wave).
 
-## 6. 자료조사·아이디어 누적 = flow/observe-analysis/README.md `## 자료조사·아이디어`(③ 섹션). 새 파일 금지.
+## 6. 자료조사·아이디어 누적 = flow/observe/analysis.md `## 자료조사·아이디어`(③ 섹션). 새 파일 금지.

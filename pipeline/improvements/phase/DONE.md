@@ -4,7 +4,7 @@
 > 완료 = 코드+pytest(+가능 시 codex/deep-review) 검증된 것만. 날짜·근거 1줄.
 
 ## 5컴포넌트 업그레이드 캠페인 — ① 시장분석(Observe) (2026-06-19, /loop 자율)
-> SSOT: [UPGRADE_MASTER_PLAN.md](../UPGRADE_MASTER_PLAN.md) · 엔진: [flow/observe-analysis/README.md](../../../flow/observe-analysis/README.md) · 설계: [MARKET_ANALYSIS_OBSERVE_REDESIGN.md](../MARKET_ANALYSIS_OBSERVE_REDESIGN.md).
+> SSOT: [UPGRADE_MASTER_PLAN.md](../UPGRADE_MASTER_PLAN.md) · 엔진: [flow/observe/analysis.md](../../../flow/observe/analysis.md) · 설계: [MARKET_ANALYSIS_OBSERVE_REDESIGN.md](../MARKET_ANALYSIS_OBSERVE_REDESIGN.md).
 
 | 항목 | 완료일 | 검증 | 커밋 |
 |---|---|---|---|
