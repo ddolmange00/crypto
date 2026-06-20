@@ -23,8 +23,10 @@ Stage 1 살붙이기 루프 — 배치 1~2
 ├─ ①-갭1  market_state 6그룹 → entry_decisions journal 영속 ── ✅ f3da117 (observe·lookahead0·Codex S0/S1=0)
 ├─ ①-갭2  market_state G3 ← spot-perp CVD divergence z 직교입력 ─ ✅ 98b4151 (observe·부호안전·Codex S2수정·재확인)
 ├─ ⑤-P3  manage-time CVD flow 컨텍스트(would_manage_route) ──── ✅ 4ad7bfc (annotation·byte-identical·재사용 인프라)
-├─ completeness 점검(측정 파이프라인 end-to-end + 재우선순위) ── 🔵 다음 (워크플로)
-├─ ④-갭2  entry_evidence headline → 대시보드 노출 ───────────── ⬜ (소비자 부여, observe-safe, 저레버)
+├─ completeness 점검(측정 파이프라인 end-to-end + 재우선순위) ── ✅ (워크플로 wmowgwnrb: foundation 완성근접·dead-link 2건 발견)
+├─ measurement dead-link① entry 신호 forward-IC 등록 ────────── ✅ 22cae2a (offline registry·15신호 등록·라이브 무영향)
+├─ measurement dead-link② would_* cohort 분석기 scaffold ────── 🔵 다음 (⑤ manage observe reader 0건 해소)
+├─ ①-갭4 analyze_snapshot 캐싱 / ①-갭3 G5옵션 / ④-갭2 표시 ──── ⬜ (위험/약edge/marginal — 후순위)
 └─ enforce(S4/S5)·②A 실교체·AUC·gated 다수 ─────────────────── ⛔ Stage 2(데이터·SL 게이트)
 ```
 
