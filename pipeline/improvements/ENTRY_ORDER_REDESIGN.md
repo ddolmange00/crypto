@@ -88,3 +88,48 @@ order-path, 대표님 승인+Codex). ④-A는 마지막(데이터).
 - 방향=setup 불변(A' 증거=품질점수, 방향 veto 금지). 수치=문헌 prior(0-A).
 
 ## 6. 자료조사·아이디어 누적 = flow/decide/scenario.md `## 자료조사·아이디어`. 새 파일 금지.
+
+---
+
+## 7. ⭐ 2-leg 블렌딩 평단 RR 게이트 (대표님 채택 2026-06-22) — fill≈0 근본치료
+
+> 대표님 아이디어: **진입을 1차/2차로 나눠 들어가는 걸 디폴트로 박고, RR을 *2차까지 채웠을 때의 블렌딩 평단 기준 기대 RR*로 평가**해서 게이트를 통과시킨다. 1차만 채워지고 잘 가면 single 관리, 떨어져 2차 채워지면 평단↓ 상태로 관리. 의도 = "너무 완벽한 zone"만 노리지 않게 됨 → 진입 횟수↑ + 수익. ([[project_blended_avg_rr_gate]] 채택 결정.)
+
+### 7.1 진단 — 왜 이게 fill≈0 의 정곡인가
+현 진입 게이트 5종(SEQ live_rr `seq_quality.py:367`·EQS enqueue `entry_quality_score.py:59`·Thesis D2 `thesis_builder.py:199`·setup_quality_gate·fee_edge_gate) **전부 enter1 단일가 RR 로 판정**. → "enter1 만 채워질 때 RR"이 낮으면 enqueue 에서 컷. **enter2 까지 채우면 평단이 좋아져 통과할 셋업도 enter1-only RR 로 사살** = 단일진입이 완벽한 zone 만 요구 = fill≈0 근본([[project_entry_still_not_firing_tproom]]).
+
+### 7.2 SOTA grounding (scale-in 문헌, 2026-06-22 exa 조사 — flow/execute/entry/research.md)
+- **scaling-in(legging-in)**: 풀포지션을 사전정의 가격대 tranche 로 분할 → 평단 개선 + early-commitment risk↓. 3~4 tranche 적정(과다=decision fatigue). 기술레벨(S/R) 앵커.
+- ⭐**constant-maximum-loss 원칙**(NexusFi): "tranche 추가 시 stop 을 타이트닝해 *총위험*을 budget 이하로 유지 → averaging-down blowup 방지." = **프로젝트 `leg_risk_budget.py` Σrisk=budget 불변식과 정확히 동일**(SOTA 가 기존 토대 검증).
+- ⚠️**구분(중요)**: SOTA 주류 scale-in = "add to *winners*(확인 후 위로 추가)". 대표님 leg2 = "지지선 풀백에 *아래로* 추가"(지지=롱 setup 전용). **둘 다 valid 하나 leg2 는 SL 이 leg2 *아래*(롱)일 때만 안전**(아니면 물타기). 프로젝트 setup 철학(지지롱/저항숏)에 정합 — leg2=구조 지지선, sl=leg2 아래.
+
+### 7.3 ⭐ 정본 hook = scenario enqueue/fire 경로 (facade 아님 — #10 감사 확정)
+미러 스윕 #10 감사 결론: `engine/execute/entry/` facade 는 **후보 정규화기**이고 그 `entry_plan` 은 라이브 미소비(fire 가 좌표 재산출). **blended-RR 을 facade 에 얹으면 dead data = 이중구현 함정.** 정본 = **System B(scenario_queue 2-leg)**: `ZoneScenario.enter2` 이미 산출(`zone_scenario.py:225,251` deep 모드)·`scenario_queue` ENTER_1→ENTER_2 상태머신 LIVE. IMP-284 ladder(execute default OFF) 와 이중구현 금지 — 정본은 scenario 경로 하나.
+
+### 7.4 알고리즘
+```
+입력: enter1, enter2(Optional), w1, w2(=ladder_weights, Σw=1), sl, tp, side
+평단:    blended_entry = w1·enter1 + w2·enter2           (enter2=None → enter1, single-leg 폴백)
+RR:      reward = |tp − blended_entry| ; risk = |blended_entry − sl| ; blended_RR = reward / risk
+게이트:  enqueue·Thesis D2·SEQ 가 enter2 존재 시 blended_RR 로 판정(enter1-only RR 낮아도 평단이 통과시키면 enqueue)
+사이징:  leg1_risk = w1·budget, leg2_risk = w2·budget   (leg_risk_budget = engine/execute/execution/leg_risk_budget.py allocate_leg_risk)
+```
+- 신규 helper: `compute_blended_rr(enter1, enter2, w1, w2, sl, tp, side)` → `entry_quality_score.py`(기존 `compute_rr` SSOT 옆, 동일모듈). blended_entry 는 **RR 계산값 전용** — enter1/queue-touch basis 대체 금지(§7.5-4).
+
+### 7.5 안전 hinge (Codex MCP 검수 2026-06-22 thread 019eebc5 반영 — 5 S1 보강)
+1. ⭐⭐**leg분할 사이징은 *현재 미배선* → F2·F3 원자 필수(Codex S1 적발·실코드 확인)**: `leg_risk_budget.py`(=`engine/execute/execution/`, **순수 helper**)는 IMP-284 ladder 전용이고 그 ladder 는 default OFF + `DEFAULT_LADDER_ENGINES`(ladder_plan.py:28)에 **ZoneScenario 미포함**. scenario 2-leg fire 는 leg1/leg2 를 **각각 별도 `execute_signal`**(engine_name="ZoneScenario", scenario_fire.py:96)로 내므로 **leg1 이 full budget 사이징됨**. → blended_RR 게이트(F2)만 먼저 넣으면 leg1 이 풀사이즈로 발화 = **2배위험 S1**. 반드시 **F3(ZoneScenario 에 leg weights/risk_budget 저장 + executor 가 leg별 잔여 risk 강제)와 원자 동시구현**. "평단게이트 ↔ leg분할사이징 = 한 쌍, 분리 금지."
+2. **SL = leg2 아래(롱)/위(숏)**: leg2 가 sl 안쪽이어야 scale-in(물타기 아님). 정상 시 price 가 enter2 먼저 터치(leg2 체결)→그 다음 sl. ⚠️**leg1-only 손절은 실재**(Codex S1): scenario_queue 가 ENTER_1 상태서 SL touch 를 enter2 보다 먼저 처리→MANAGE(scenario_queue.py:433). gap/fast-wick 로 enter2 건너뛰는 경우 → **hinge 1 의 leg1 분할사이징이 없으면 풀손실**(hinge 1 과 결합 필수).
+3. **duplicate_guard leg2 carve-out = *좁게*(Codex S1 — 과거 reversal carve-out 누수 교훈)**: 전역 guard 완화 금지. executor 내부에서 **전 조건 동시충족** 시만 허용 — `scenario_id/decision_id` 일치 + `leg=="leg2"` + **leg1 fill 확인** + 동일 side/symbol + working leg2 부재 + **잔여 risk budget clamp**. 정책3(중복누적) 인접 = Codex `/codex-safety` 필수.
+4. **학습/net-R 오염 차단(Codex S2)**: blended_RR 로 게이트 통과해도 실제 leg1-only 체결이면 *실현 RR=enter1-only(더 나쁨)*. → `planned_blended_rr`·`actual_leg1_rr`·`leg2_filled` **별도 기록**, 학습/net-R 귀속은 **실제 체결가 기준만**(blended 가정 금지). Thesis D2(thesis_builder.py:198)·SEQ(seq_quality.py:353) 는 실 fire mark RR 유지, blended 는 *enqueue 게이트 완화*에만.
+5. **born_pct S0 부호 불변(Codex S2 — 유지 확인)**: enter1<mark·structural_sl<enter2<enter1 (롱, zone_scenario.py:220/272). blended_entry 가 *RR 계산값*이면 OK, enter1/queue-touch 기준 *대체*하면 깨짐 → 대체 금지(§7.4).
+6. **R-multiple 재계산**: leg2 체결 시 평단 변경 → position_monitor 새 평단 수신(⑤ 포지션관리, 회귀 확인).
+
+### 7.6 빌드 슬라이스 (codex_required — design-first → Codex → 대표님 승인, 자율금지)
+| 슬라이스 | 내용 | 안전등급 |
+|---|---|---|
+| **④-F1** | `compute_blended_rr` helper 신설(`entry_quality_score.py`) + 단위테스트(평단=(Σwᵢeᵢ)·RR 산식). 순수함수, 게이트 미배선. | observe-safe(순수) + Codex `/codex-quant`(산식) |
+| **④-F2+F3 (원자)** | ⭐**반드시 동시구현**(Codex S1): ①enqueue RR(`zone_scenario.py:328`)·blended 소비(enter2=None→byte-identical) + ②ZoneScenario 에 leg weights/risk_budget 저장 + executor 가 leg별 잔여 risk 강제(leg1 풀사이즈 방지) + ③duplicate_guard leg2 좁은 carve-out(§7.5-3 전조건). **F2 단독 금지**(leg1 2배위험). | **codex_required**(order-path·정책3·born_pct = `/codex-safety`+`/codex-quant`) |
+| **④-F4** | scenario_queue 2-leg 디폴트화(deep 외 setup 도 enter2 생성?) — 단 enter2 없는 zone 은 single 불가피. | **codex_required + 데이터**(봇ON fill 검증) |
+| **④-F0** | **(제일 마지막)** blended-RR 게이트가 fill rate·net-R 를 개선하는지 cohort 검증(봇ON 후). planned_blended_rr vs actual_leg1_rr vs leg2_filled 기록 기반. | observe(script), 타이밍=마지막 [[feedback_design_first_data_last]] |
+
+**롤아웃**: ④-F1(순수 helper, **자율가능**=Codex 확인) → **④-F2+F3 원자**(order-path, 대표님 승인+Codex `/codex-safety`+`/codex-quant`) → ④-F4(데이터) → ④-F0(검증 마지막). 방향=setup 불변(blended-RR=품질게이트, 방향 veto 아님). Codex 검수: S0 residual=no, F1 자율-safe=yes, F2/F3 codex_required=yes(분리 시 S1).
