@@ -31,8 +31,10 @@ MaxPainPin(RANGE_REVERSAL 교정)은 자동 면제(아래 _HTF_VETO_EXCLUDE_ENGI
 제거됐던 방향 하드게이트 재도입 = S1 회귀 → 반드시 thesis 가드.
 
 ## 도리 정합
-- **observe-only**: 어떤 호출부도 quality_score/veto 를 안 읽음(byte-identical). 라이브 .score/grade/
-  leverage/sizing 불변. forward AUC>0.55 검정(설계 §8) 전 enforce 금지. veto = *기록*(차단 아님).
+- ⚠️**④-D′(커밋 8c648be) 이후 정정**: quality_score(sq_score)는 `entry_evidence._collect_favorability_signals`
+  → `apply_evidence_tilt` 가 favorability 신호로 **읽어 analysis_score ±5점 변경 → fire-grade(차단/사이징)에 간접 영향**
+  (kill = `CRYPTO_ENTRY_EVIDENCE_TILT=0`). veto 는 여전히 *기록*(차단 아님). forward AUC>0.55 검정(§8) 전 직접 enforce 금지.
+  (구 "어떤 호출부도 안 읽음/byte-identical" 문구는 ④-D′ 배선으로 stale — 2026-06-22 정정.)
 - ctx 재사용·**재계산 0**: _build_decision_context 가 이미 만든 필드만 읽음(engine_profile 의 "중복계산 0").
 - 순수 함수·부작용 0. 수치=문헌/설계 prior(0-A, forward-IC 보정 대상).
 """

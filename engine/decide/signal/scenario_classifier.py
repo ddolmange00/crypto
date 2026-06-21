@@ -22,8 +22,10 @@ S1+ 분기, 둘 다 born_pct S0·고아 불변식 codex_required)의 *근거*. =
 - **ambiguous**: 어느 것도 불명확.
 
 ## 도리 정합
-- **observe-only**: 어떤 라우팅/상태전이/사이징/주문도 이 분류를 안 읽음(byte-identical). scenario_type
-  라우팅·상태머신은 불변(이 모듈은 *기록*만). enforce 는 cohort+Codex 후(설계 §8, born_pct S0 면 codex_required).
+- ⚠️**④-D′ 이후 정정**: scn_pa(route_agrees)는 `entry_evidence` tilt 가 favorability 신호로 **읽어 analysis_score ±5점
+  변경 → fire-grade 간접 영향**(kill=`CRYPTO_ENTRY_EVIDENCE_TILT=0`). scenario_type **라우팅·상태머신 자체는 불변**(이
+  모듈은 분류 기록만, 라우팅 미수행). enforce 는 cohort+Codex 후(설계 §8, born_pct S0 면 codex_required).
+  (구 "어떤 라우팅/사이징도 안 읽음/byte-identical" 문구는 tilt 배선으로 stale — 2026-06-22 정정.)
 - 재사용·재계산 0: 이미 fetch 된 zone(.lo/.hi)+candles 만 받는 순수 함수. setup_primitives 정규화 규약 동형.
 - 방향=setup 불변(분류는 *측정*, veto/방향게이트 아님). 수치=설계/문헌 prior(0-A, forward 보정 대상).
 """

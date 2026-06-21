@@ -1,6 +1,7 @@
 # flow/decide/signal — ② 차트패턴/방향 (시그널 엔진) 계획
 
-> 코드 = `engine/decide/signal/` · 계획 = 본 파일(2026-06-20 engine/→flow/ 중앙화). 인덱스 [flow/README](../README.md).
+> 코드 = `engine/decide/signal/` · **이 파일 = 계획→완료보고서** · 자료조사·감사 = [research.md](research.md) · 인덱스 [flow/README](../../README.md).
+> (§6 running log = C-캠페인 이력 보존; 신규 자료조사는 research.md 로.)
 > 컴포넌트: ②차트패턴/방향(✅ C-1~C-6 완료) · 계층: Scenario(decide) · 전역 phase: [[PHASE_STATUS]]
 > 상세 설계 SSOT: [[SIGNAL_SCENARIO_REDESIGN]](pipeline/improvements/) — A→A' 신호 결합·등급.
 
@@ -132,3 +133,11 @@ C-4(order-flow 게이트, 1m −EV)→C-5(folklore 차단+thesis_type conflict)�
   test_thesis_type hand-roster→derive 교체. pure-additive(엔진 풀/order 경로 불변, byte-identical, 생산 소비자 0).
   Codex xhigh S0/S1/S2=0(class_to_logical 53전수 resolve_logical_name 일치·완전성·byte-identical 확인, S3 regex 주석).
   **연기(behavioral, 봇 ON·안정화 후)**: @register_engine 자체등록·풀 조립 통합(무edge, order-path-adjacent).
+
+## 7. 감사 루프 완료보고서 (2026-06-22 — 미러 스윕 #5)
+**목적**: ②차트패턴 ~86파일(66 최상위 + chart_patterns 7 + multi_tf 8 + alt_specific 5, engine_profile 96KB)을 C-1~C-6 캠페인 후 정밀 재감사 — order-path 인접·Codex 다운이라 observe-safe 보완 위주.
+**방법**: researcher ×4 그룹(결합코어/게이트/엔진배치1/엔진배치2) + general-purpose 웹 SOTA(CLI exa+jina). 상세 [research.md](research.md).
+**결과: 전체 S0/S1 = 0** — 성숙·안전. forming-drop 전TF 이중방어 + 엔진별/중앙 부호가드 + alt_gate 차단부호 정확 + self-fetch 공개GET 경계 clean.
+**보완(✅ observe-safe)**: ⭐**docstring 드리프트 3건 정정**(`signal_quality`·`scenario_classifier`·`order_flow_state` — "observe-only/byte-identical/안 읽음" 거짓라벨 → ④-D′ tilt 가 favorability 로 읽어 analysis_score ±5→fire-grade 변경 명시). 코드 무변경, **감사 정확성 보호**(Codex 다운 자가검수 오도 방지). ⚠️0-A: entry_evidence.py/test 는 이미 정확 → 그룹 A 과지적 기각.
+**검증**: 5597 PASS(doc only 무변경). ⚠️자급검증(Codex 프로세스 사망). order-path tilt 경로는 Codex 복구 시 교차 권장(현재 doc 정정뿐 S0위험 0).
+**backlog**: multi_tf +30→√N_eff 실교체(C-1, codex_required)·online eligibility regret-balancing(SOTA, learning_loop)·consensus 실측상관(결합가중 Equal 유지)·alt_gate cosmetic 위생·session/donchian SL-floor·FundingFlow 토글 parity. 차트패턴 edge=방향 setup 으로만(Mt.Gox 실증: 오늘날 시장 일반화 불가) + cohort 실측.

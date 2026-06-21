@@ -22,9 +22,10 @@ entry=last.close, build_zone_scenario 우회 → born_pct pullback 불변 미적
   divergence 차단). over_ext _thresholds() 재사용(임계 드리프트 차단).
 
 ## 도리 정합
-- **observe-only**: of_state = 기록만. 어떤 게이트/사이징/주문도 안 읽음(byte-identical). over_ext의
-  단일 SSOT action 경로(executor) 불변 — 본 모듈은 *라벨* 부착이지 병렬 게이트 아님. enforce(특히
-  suppress)는 refuted 코호트를 뒤집는 forward 데이터 + Codex 후에만(설계 §8).
+- ⚠️**④-D′ 이후 정정**: of_state 는 `entry_evidence` tilt 가 favorability 신호로 **읽어 analysis_score ±5점 변경 →
+  fire-grade 간접 영향**(kill=`CRYPTO_ENTRY_EVIDENCE_TILT=0`). over_ext **단일 SSOT action 경로(executor)는 불변** —
+  본 모듈은 *라벨* 부착이지 병렬 게이트 아님. enforce(특히 suppress)는 refuted 코호트 뒤집는 forward + Codex 후에만(§8).
+  (구 "어떤 게이트/사이징도 안 읽음/byte-identical" 문구는 tilt 배선으로 stale — 2026-06-22 정정.)
 - 방향=setup 불변(분류는 측정). 수치=over_ext 임계 재사용 + 설계 prior(0-A).
 """
 from __future__ import annotations
