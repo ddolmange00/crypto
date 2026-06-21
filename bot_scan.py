@@ -687,7 +687,11 @@ def _run_scan_once_impl() -> Optional[str]:
         # IMP-233 / 자가발전 Step3 (2026-05-30): 학습 weapon weight 적용.
         # trade_log net R 학습 결과(data/weapon_weights.json)를 runtime engine_name 키로
         # 후보 점수에 boost (tier 중립 → 순수 weapon_weight). AI_NATIVE 와 독립.
-        # default OFF (CRYPTO_WEAPON_WEIGHTS_LEARNED_ENABLED=1 시 활성). 비활성 시 no-op.
+        # ⚠️ #15 정정(2026-06-22, 구 "default OFF" 표기 stale): consumer(CRYPTO_WEAPON_WEIGHTS_LEARNED_ENABLED)
+        # **default ON** + producer scheduler(.env:61 SELF_EVOLUTION_SCHEDULER_ENABLED=1)도 ARMED. 현재 no-op 인
+        # 유일 이유 = weapon_weights.json 미생성(N<50 표본부족, weaponΔ=0). 표본 누적 시 *in-sample* weight 자동적용
+        # → OOS/walk-forward 없는 snooping S1(Codex thread 019eec88). bounded(floor0.3/ceil1.7·Δcap·LCB·watermark)로
+        # 완화되나 effectful 전 WFA 게이트 권고 = 대표님 결정(task chip). 긴급 비활성: LEARNED_ENABLED=0 or SCHEDULER=0.
         try:
             from engine.learn.ai_native.weapon_weights_store import apply_learned_weights_to_candidates
             from engine.decide.signal.tier_classifier import classify_symbol_tier as _lw_tier
