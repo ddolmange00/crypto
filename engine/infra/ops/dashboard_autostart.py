@@ -86,7 +86,11 @@ def maybe_start_dashboard_api(
     )
     url = f"http://{selected_host}:{selected_port}"
 
-    if not _env_bool(values, "CRYPTO_DASHBOARD_AUTOSTART", True):
+    # 2026-06-21: default OFF. 이 autostart 가 띄우던 STOCKBOT_V2(9000, pnl_server)는 DEPRECATED
+    # (crypto 로직 이중구현 — ops/dashboard.md). 권위 대시보드=V3(9101, crypto_dashboard.json passthrough)는
+    # 별도 기동(python3 -m dashboard.app). 즉 봇은 매매→crypto_dashboard.json 만 export 하고 웹 띄우기는 안 함.
+    # 명시적으로 CRYPTO_DASHBOARD_AUTOSTART=1 일 때만 (구) V2 autostart(롤백/디버그용).
+    if not _env_bool(values, "CRYPTO_DASHBOARD_AUTOSTART", False):
         return DashboardAutostartResult(enabled=False, url=url, reason="disabled")
 
     checker = port_open_fn or _port_open

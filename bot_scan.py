@@ -510,6 +510,23 @@ def _run_scan_once_impl() -> Optional[str]:
                         _btc_mtf_state.trend_confidence, _btc_mtf_state.htf_align_score,
                         _btc_mtf_state.per_tf_trend,
                     )
+                    # 대시보드 BTC 앵커 카드(항상 고정) observe write — 봇이 BTC 관찰상태를 파일로 산출 →
+                    # build_observe_panel 이 read 해 핀 카드 구성(매매→대시보드 단일흐름). 진입후보 아님=관찰만,
+                    # 매매로직·SL/TP·주문 무관. atomic write, fail-soft(스캔 무영향).
+                    try:
+                        import json as _json
+                        from datetime import datetime as _dt, timezone as _tz
+                        from pathlib import Path as _Path
+                        _btc_obs = dict(_btc_mtf_state.to_dict())
+                        _btc_obs["ts"] = _dt.now(_tz.utc).isoformat()
+                        _btc_obs_path = _Path("data") / "btc_observe.json"
+                        _btc_obs_path.parent.mkdir(parents=True, exist_ok=True)
+                        _btc_obs_tmp = _btc_obs_path.with_suffix(".json.tmp")
+                        _btc_obs_tmp.write_text(
+                            _json.dumps(_btc_obs, ensure_ascii=False), encoding="utf-8")
+                        _btc_obs_tmp.replace(_btc_obs_path)
+                    except Exception as _btc_obs_exc:  # noqa: BLE001 — observe write, 스캔 무영향
+                        logger.debug("[BTC-MTF] observe write failed: %s", _btc_obs_exc)
         except Exception as _btc_exc:  # noqa: BLE001 — observe, 스캔 흐름 무영향
             logger.debug("[BTC-MTF] state compute failed: %s", _btc_exc)
 

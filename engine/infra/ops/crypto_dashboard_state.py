@@ -2881,6 +2881,15 @@ def build_observe_panel(data_dir: str = "data", tail: int = 800,
     scen_total = sum(scen.values())
     scenario_pct = ({k: round(v / scen_total * 100) for k, v in scen.items()}
                     if scen_total else {})
+    # BTC 앵커 핀(대표님 2026-06-21): 모든 코인의 기준이므로 **항상 첫 카드로 고정**(후보든 아니든).
+    # 후보 있으면 실 entry 카드(EQS/plan 포함), 없으면 data/btc_observe.json(봇 btc_multitf_state write)로
+    # 관찰 카드 합성(observe-only). 나머지 심볼은 알파벳순.
+    _others = sorted((d for sym, d in per_sym.items() if str(sym).upper() != "BTCUSDT"),
+                     key=lambda d: str(d["symbol"]))
+    _btc = per_sym.get("BTCUSDT") or per_sym.get("btcusdt")
+    if _btc is None:
+        _btc = _build_btc_anchor_card(data_dir, pos_by_sym)
+    _ordered = ([_btc] if _btc is not None else []) + _others
     return {
         "n": len(rows),
         "scenario": dict(scen),
@@ -2889,9 +2898,61 @@ def build_observe_panel(data_dir: str = "data", tail: int = 800,
         "eqs_good_count": int(grade.get("good", 0)),
         "liq_trap_in_path_rate": round(trap_in / trap_tot, 3) if trap_tot else None,
         "mss_aligned_rate": round(mss_al / mss_tot, 3) if mss_tot else None,
-        "by_symbol": sorted(per_sym.values(), key=lambda d: str(d["symbol"])),
+        "by_symbol": _ordered,
         "note": "observe 측정 가시화 — 매매 결정 아님(enforce 는 cohort 후)",
     }
+
+
+def _build_btc_anchor_card(data_dir: str, pos_by_sym: Dict[str, dict]) -> Optional[Dict[str, Any]]:
+    """BTC 앵커 카드(항상 고정 표시) — data/btc_observe.json(봇 btc_multitf_state write) read.
+    진입후보가 아니어도 '모든 코인의 기준'으로 BTC 추세·구조·가격을 상시 관찰 표시(observe-only, 매매 결정 무관).
+    파일 없음/손상 → None(핀 생략, fail-soft). 보유 중이면 pos_* 표식."""
+    try:
+        p = Path(data_dir) / "btc_observe.json"
+        if not p.exists():
+            return None
+        obs = json.loads(p.read_text(encoding="utf-8", errors="ignore"))
+    except (OSError, json.JSONDecodeError, ValueError):
+        return None
+    if not isinstance(obs, dict):
+        return None
+    tf = obs.get("per_tf_trend") if isinstance(obs.get("per_tf_trend"), dict) else {}
+    conf = obs.get("trend_confidence")
+    bb = _btc_bias(conf)
+    card: Dict[str, Any] = {
+        "symbol": "BTCUSDT", "side": None, "engine": "ANCHOR", "trade_style": "기준", "grade": None,
+        "current": obs.get("mark_price"),
+        "enter1": None, "enter2": None, "sl": None, "tp1": None, "tp2": None,
+        "near_support": obs.get("nearest_support"), "near_resistance": obs.get("nearest_resistance"),
+        "major_support": None, "major_resistance": None, "zone_position_in_range": None,
+        "trend_15m": tf.get("15m"), "trend_1h": tf.get("1h"), "trend_4h": tf.get("4h"),
+        "btc_trend_1h": tf.get("1h"), "btc_trend_4h": tf.get("4h"), "btc_trend_1d": tf.get("1d"),
+        "btc_trend_confidence": conf, "btc_bias": bb,
+        "eqs_rr": None, "eqs_grade": None, "eqs_score": None,
+        "scenario_dominant": None, "scenario_p_hold": None, "scenario_p_break": None,
+        "zone_progress": None, "in_position": False, "anchor": True,
+    }
+    _pos = pos_by_sym.get("BTCUSDT")
+    if _pos is not None:
+        card["in_position"] = True
+        card["pos_side"] = _pos.get("direction")
+        card["pos_engine"] = _pos.get("signal_engine")
+        card["pos_entry"] = _pos.get("entry_price")
+        card["pos_mark"] = _pos.get("mark_price")
+        card["pos_roe_pct"] = _pos.get("roe_pct")
+        if card["pos_side"]:
+            card["side"] = str(card["pos_side"]).lower()
+        card["status"] = "보유중"
+        card["action"] = "HOLD"
+    else:
+        card["status"] = "기준(관찰)"
+        card["action"] = "기준 관찰"
+    _dir = (bb or {}).get("dir")
+    _bias_kr = "약세" if _dir == "bear" else ("강세" if _dir == "bull" else "중립")
+    card["reason"] = ["모든 코인의 기준 — BTC 추세·구조 상시 관찰"]
+    card["hold_label"] = None
+    card["thesis"] = [f"BTC {_bias_kr} {(bb or {}).get('pct', '')}%", "앵커(기준) 고정 표시"]
+    return card
 
 
 def build_crypto_dashboard_state(
