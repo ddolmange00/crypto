@@ -29,7 +29,10 @@ from typing import Optional, Union
 from engine.infra.common.atomic_io import atomic_write_json  # R1-4: atomic write SSOT (영속 동작 보존)
 from engine.time_utils import iso_now_kst
 
-_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# 모듈 위치 = engine/risk/risk/kill_switch.py → 프로젝트 루트는 4단계 위(risk→risk→engine→CRYPTO_PROJECT).
+# ⚠️ 2026-06-21 버그수정: 구 dirname×3 은 engine/ 에서 멈춰 engine/data/ 에 kill/freq state 기록(자기일관이라
+# 동작은 정상이나 위치 오류 — 운영/검수 도구가 data/kill_switch.json 을 봄). ×4 로 data/ 로 통일.
+_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 _KILL_PATH = os.path.join(_PROJECT_ROOT, "data", "kill_switch.json")
 _FREQ_PATH = os.path.join(_PROJECT_ROOT, "data", "cache", "freq_kill_deque.json")
 
