@@ -6,8 +6,8 @@ watch/keep)를 낸다. 운영자(또는 scripts/engine_health_report.py --apply)
 반영 → bot 이 다음 스캔부터 평가 제외(P2 배선). **여기서 직접 봇 상태를 바꾸지 않는다**(read-only
 평가 — 자동 kill 금지, 운영자 확인 후 적용 = observe→enforce 도리).
 
-⚠️ net-R SSOT = build_learning_positions(r_multiple_net). get_stats_by_engine(close-row gross)와
-   *다름* — 정비 결정은 반드시 net-R([[feedback_cohort_stats_use_reconstructor]]). MFE 는 CleanPosition
+⚠️ net-R SSOT = build_learning_positions(r_multiple_net). get_stats_by_engine(IMP-305로 reconstructor
+   SSOT 경유하나 **gross avg_r 반환**)와 *다름* — 정비 결정은 반드시 net-R([[feedback_cohort_stats_use_reconstructor]]). MFE 는 CleanPosition
    미보유라 본 층은 net-R+승률+표본으로 판정(MFE 게이트는 후속).
 """
 from __future__ import annotations

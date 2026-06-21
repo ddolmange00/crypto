@@ -123,13 +123,18 @@ def _build_link(decision: dict, pos: Any) -> dict:
     }
 
 
+# #14 (Codex thread 019eec66): 인과창 미래-grace 단일 상수(2.0s clock-skew). 과거 120s 누설(체결後
+# 로깅 decision 을 미래 매칭=측정 lookahead) 방지. confidence_calibration.py 와 값 공유(drift 차단).
+_TS_FUTURE_GRACE_SEC = 2.0
+
+
 def link_decisions_to_outcomes(
     decisions: List[dict],
     positions: List[Any],
     *,
     price_tol: float = 0.003,
     ts_lookback_sec: float = 900.0,
-    ts_future_grace_sec: float = 2.0,
+    ts_future_grace_sec: float = _TS_FUTURE_GRACE_SEC,
     opener_decision_ids: Optional[Dict[str, str]] = None,
 ) -> dict:
     """EXACT(decision_id) 우선 + FUZZY(인과창) fallback. 모호(0/2+)는 미링크.

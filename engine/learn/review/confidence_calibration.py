@@ -152,6 +152,12 @@ def _mk_pair(conv: float, net_r: float, method: str, p: Any, dt_sec: float) -> M
     )
 
 
+# #14 (Codex thread 019eec66): 인과창 미래-grace 단일 상수 — 과거 120s 누설(fill 2분後 decision
+# 매칭=측정 lookahead, audit S1)을 2.0s clock-skew 로 좁힌 안전상수. 두 시그니처(:join/:run)가
+# 같은 상수를 참조해 한쪽만 미래 편집으로 120s 재발하는 drift 를 차단. attribution.py 와 값 공유.
+_TS_FUTURE_GRACE_SEC = 2.0
+
+
 def join_predictions_to_outcomes(
     decisions: list[dict],
     positions: list,
@@ -159,7 +165,7 @@ def join_predictions_to_outcomes(
     opener_decision_ids: Optional[dict[str, str]] = None,
     price_tol_frac: float = 0.0015,
     ts_lookback_sec: float = 1800.0,
-    ts_future_grace_sec: float = 2.0,   # clock-skew만 허용(이전 120s=fill 2분後 decision 매칭=측정 lookahead, audit S1)
+    ts_future_grace_sec: float = _TS_FUTURE_GRACE_SEC,   # 단일상수(120s 누설 재발 방지, #14)
     drop_nonpositive_conviction: bool = True,
 ) -> list[MatchedPair]:
     """clean closed position(outcome) 각각에 conviction 예측을 1:1 매칭.
@@ -360,7 +366,7 @@ def calibrate(
     n_bins: int = 3,
     price_tol_frac: float = 0.0015,
     ts_lookback_sec: float = 1800.0,
-    ts_future_grace_sec: float = 2.0,   # clock-skew만 허용(이전 120s=fill 2분後 decision 매칭=측정 lookahead, audit S1)
+    ts_future_grace_sec: float = _TS_FUTURE_GRACE_SEC,   # 단일상수(120s 누설 재발 방지, #14)
     drop_nonpositive_conviction: bool = True,
 ) -> CalibrationResult:
     """entry_decisions(conviction) ↔ clean positions(net-R) 캘리브레이션 진단 종합."""

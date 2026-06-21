@@ -138,7 +138,13 @@ def aggregate_shadow(rows: List[dict]) -> Dict[str, Any]:
         reasons[_block_reason_prefix(r.get("block_reason"))] += 1
         wp = r.get("would_pnl_pct")
         if isinstance(wp, (int, float)):
-            if wp > 0 or r.get("close_reason") == "would_tp1":
+            # #14 (Codex thread 019eec66): win 은 *net*(비용차감) 기준. gross wp>0 는 비용 후 음수
+            # small-win 을 win 으로 세 win-rate 를 낙관오염(horizon-mode 서 would_tp1 dead → 사실상
+            # gross). would_net_pnl_pct 우선, 없으면 wp-cost. geometry-mode would_tp1=실 TP1 hit 유지.
+            wn = r.get("would_net_pnl_pct")
+            if not isinstance(wn, (int, float)):
+                wn = float(wp) - cost
+            if wn > 0 or r.get("close_reason") == "would_tp1":
                 b["wins"] += 1
             b["net"].append(round(float(wp) - cost, 4))
         for fld, key2 in (("horizon_return_pct", "horizon"), ("mfe_pct", "mfe"), ("mae_pct", "mae")):
