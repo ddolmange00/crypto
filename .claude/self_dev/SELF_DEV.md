@@ -29,7 +29,8 @@
 | 전용 스킬/명령/에이전트/가드레일/memory **자작** (내가 쓰는 코드) | ✅ **완전 자율** + 통보 |
 | 설치된 도구의 CLI **래퍼/스킬화** | ✅ 완전 자율 |
 | 외부 CLI/MCP/마켓 스킬/플러그인/커넥터 **발굴·검증** | ✅ 자율(Vetting Gate 8범주 실행) |
-| 외부 코드 **설치/등록** | ⚠️ Vetting 통과 + **저위험이면 설치+통보 / 보안민감이면 후보 surface→대표님 1-click 승인** (supply-chain 가드 불가침, AGENTS Vetting Gate) |
+| **저위험 read-only dev 도구**(린터/포매터/정적분석기 — 코드 미실행·네트워크X·시크릿X) 설치 | ✅ **standing 승인**(대표님 2026-06-21): Vetting 통과 시 설치+통보(재허락 X). 예: ruff. |
+| 그 외 외부 코드 **설치/등록**(외부코드 실행·네트워크·시크릿·런타임/프로덕션 의존성·MCP 서버) | ⚠️ Vetting 통과 + 후보 surface→대표님 1-click 승인 (supply-chain 가드 불가침, AGENTS Vetting Gate) |
 | **불가침(자율 절대 금지)** | 실거래 mainnet 발주·kill_switch 우회·심볼제한 우회·시크릿 노출·파괴적 비가역 작업 |
 
 ## 거버넌스 (aibrain 원칙 차용)

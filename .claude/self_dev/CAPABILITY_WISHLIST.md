@@ -9,8 +9,8 @@
 | W-0002 | safe-probe 스킬 | 자작 스킬 | 상태-영속 컴포넌트 라이브 오염 방지(L-0001) | built | `.claude/skills/safe-probe/` |
 | W-0003 | root-cause-trace 스킬 | 자작 스킬 | 근본추적 디버깅 재사용(L-0003) | built | `.claude/skills/root-cause-trace/` |
 
-| W-0004 | ruff (Python 린터) | 외부 CLI(pip) | 린터 0개 설치(ruff/flake8/pylint 전무) — 미사용 import·부호·
-None·죽은코드 자동검출이 0-A/0-C 보조(예: `_updates` 미사용 같은 것). Codex 일몰 후 1차 자동검수 보강 | **vetting-pass / surface** | Vetting: Astral 제작 업계표준, Rust, read-only 분석(코드실행X)·네트워크X·시크릿X = 저위험. 단 **pip dependency 추가**라 승인경계 → 대표님 승인 시 `pip install ruff` + `ruff check engine/` 샘플검증. |
+| W-0004 | ruff (Python 린터) | 외부 CLI(pip) | 린터 0개 설치 — 미사용 import·부호·None·죽은코드 자동검출 | **installed** | ruff 0.15.18 설치(2026-06-21 대표님 standing 승인). 실행=`python3 -m ruff check <path>`. 즉시가치: trade_logger.py math 미사용 적발, 엔진 238건(99 unused-import·**3 F821 undefined-name=잠재버그→W-0005**). |
+| W-0005 | F821 undefined-name 3건 조사 | 내부 버그수정 | ruff 가 엔진에서 undefined-name 3건 검출 — 진짜 실버그(NameError) 가능 | wanted | 다음 `/self-improve` Act: `python3 -m ruff check engine/ --select F821` 로 위치확인→실버그면 수정(review_priority면 Codex). |
 
 ## 도구 발굴 메모 (외부 CLI/MCP/커넥터 후보 — Vetting 결과)
 > 발굴 시 여기 적고 → Vetting Gate 8범주 → 통과+저위험=설치+통보 / 보안민감=surface→승인.
