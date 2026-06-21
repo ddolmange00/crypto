@@ -30,7 +30,9 @@
 ② 구현계획  → plan.md
 ③ 구현/코드 정밀감사·보완  (감사는 read-only researcher/Explore 다그룹 병렬 OK[코드읽기엔 Bash 불요], 프롬프트 매번 업그레이드.
                             단 *웹 SOTA* 는 ① 처럼 Bash 가능 경로로. 투기가드 금지 0-C.)
-④ 검수  (Codex 영역슬래시 xhigh + /deep-review ≥2 적대렌즈, 둘 다 가산. 버그+아이디어. S0만 차단.)
+④ 검수  (/deep-review ≥2 적대렌즈 자급스택 + 자가검증[호출부·계약·부호·lookahead] 기본. Codex는 가산옵션이나
+        ⚠️**블로킹 대기 금지** — 2026-06-22 codex exec 가 1h+ 0출력 사망(일몰~6/23 인증드롭). Codex 쓰려면 foreground 단발,
+        수분내 출력없으면 포기하고 자급검증으로 진행(모델-독립 아님 명시). 버그+아이디어. **S0만 차단.**)
 ⑤ 보완 → ⑥ 재검수 → pytest PASS
 ⑦ 완성: plan.md 를 완료보고서로 갱신 + 커밋 + 본 트래커 체크 갱신
 ```
@@ -41,7 +43,7 @@
 | 1 | observe | **analysis** | ✅ | `1ccc25c` | 51파일 감사 S0/S1=0, A1 breadth N/ρ̄ 정합·A3 fail-closed, Codex xhigh S0=0 |
 | 2 | observe | market_context | ✅ | `f682616`+M-1 | 감사 S0/S1=0 + M-1 Amihud illiquidity observe metric(record-only, Codex xhigh S0/S1/S2=0). 잔여 M-2~M-5=데이터/order-path 게이트(후속) |
 | 3 | observe | scanner | ✅ | (이 커밋) | 21파일 감사 S0=0(mainnet 공개GET 경계 clean) + F1/F2/F3 social 미래-ts lookahead·aware 위생(5592 PASS, 자급검증 — Codex 다운). backlog: stablecoin kill가드·WS-CVD forming·classifier SSOT |
-| 4 | observe | regime | ❎ | — | |
+| 4 | observe | regime | ✅ | (이 커밋) | 5파일 감사 S0/S1=0 + ⭐regime=소프트 prior 도리준수 확인(5소비처 방향 hard-veto 0). F-clean dead 방향-veto 프로퍼티 제거 + M-1 VR/ER record-only 축(5597 PASS, 자급검증). **observe 계층 4/4 ✅** |
 | 5 | decide | signal | 🟡 | — | 폴더만(대표님)→plan.md 정합. 감사·research 미실시(②차트패턴, ~50엔진) |
 | 6 | decide | scenario | 🟡 | — | 폴더만(대표님)→plan.md 정합. 감사·research 미실시(④진입좌표 — order-path review_priority) |
 | 7 | decide | thesis | ❎ | — | order-path review_priority |

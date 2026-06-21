@@ -240,7 +240,8 @@ def test_trend_range_insufficient_data_none():
 def test_trend_range_keys_present():
     h, l, c = _series([100 + i * 0.3 for i in range(120)])
     r = _ctr(h, l, c)
-    assert set(r.keys()) == {"trend_range", "adx", "hurst"}
+    # 2축(원) + M-1 record-only VR/ER 축(2026-06-22)
+    assert set(r.keys()) == {"trend_range", "adx", "hurst", "vr", "er", "vr_state", "er_state", "trend_range_4ax"}
     assert r["trend_range"] in ("trend", "range", "transition")
 
 

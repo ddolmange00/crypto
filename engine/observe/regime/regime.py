@@ -11,10 +11,10 @@
 - bear: EMA50 하향 + close < EMA50 + ADX>20 + -DI > +DI
 - range: ADX < 20 또는 위 조건 모순
 
-봇 정책 (memory/feedback_high_return.md):
-- bull: 롱 우선, 숏 차단
-- range: 양방향 + 짧은 청산 (R:R 1:1.5)
-- bear: 숏 우선, 롱 차단
+⚠️ regime = **소프트 prior** (DIRECTION_LOGIC_REDESIGN·feedback_redesign_doctrine 2026-06-15):
+방향은 setup 주도(지지롱/저항숏). regime 은 방향을 *hard-veto 하지 않는다* — confluence.score 가중·표시에만 기여.
+(구 "bull 숏차단 / bear 롱차단" 방향-veto 정책은 폐기됨 — allow_long/allow_short/short_tp_mode dead 프로퍼티
+2026-06-22 제거, 도리#1 회귀 방지.)
 
 Refs: #71 Adaptive Strategies, #80 RSI Regime, #81 ADX, #100 Regime-aware Weighting
 """
@@ -53,24 +53,8 @@ class RegimeReport:
     ema_slope_pct: Optional[float]
     close: Optional[float]
     reasons: tuple
-
-    @property
-    def allow_long(self) -> bool:
-        """롱 진입 허용 여부."""
-        return self.regime in (REGIME_BULL, REGIME_RANGE)
-
-    @property
-    def allow_short(self) -> bool:
-        """숏 진입 허용 여부."""
-        return self.regime in (REGIME_BEAR, REGIME_RANGE)
-
-    @property
-    def short_tp_mode(self) -> str:
-        """진입 시 권장 TP 모드.
-        bull/bear: trending — R:R 1:2~3 추구 가능
-        range: scalping — R:R 1:1.5 빠른 청산 권장
-        """
-        return "scalp" if self.regime == REGIME_RANGE else "trending"
+    # NOTE: allow_long/allow_short/short_tp_mode 방향-veto 프로퍼티 제거됨(2026-06-22). regime=소프트 prior,
+    # 방향차단 안 함(도리#1). 소비처는 .regime/.score/.reasons 만 사용. TP 모드는 trade_style/persona 가 결정.
 
 
 def _ema_slope_pct(closes: Sequence[float], period: int = 50, lookback: int = 5) -> Optional[float]:

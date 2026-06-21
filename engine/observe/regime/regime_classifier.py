@@ -62,8 +62,66 @@ _ADX_TREND = 25.0
 _ADX_RANGE = 20.0
 _HURST_TREND = 0.55
 _HURST_RANGE = 0.45
+# VR/ER 보강 축 (M-1, 2026-06-22, record-only — Hurst 단기윈도우 불안정 보완). 문헌 prior(0-A, cohort-tunable):
+# Kaufman Efficiency Ratio: trend>0.4 / range<0.2. Lo-MacKinlay Variance Ratio: VR>1.2 trend / <0.8 mean-revert.
+_ER_TREND = 0.40
+_ER_RANGE = 0.20
+_ER_WINDOW = 20
+_VR_TREND = 1.20
+_VR_RANGE = 0.80
+_VR_Q = 5
+_VR_WINDOW = 40
 
 _UNKNOWN = "?"
+
+
+def efficiency_ratio(closes: Sequence[float], window: int = _ER_WINDOW) -> Optional[float]:
+    """Kaufman Efficiency Ratio = |순변화| / Σ|봉변화| over window ∈ [0,1] (1=완전추세, 0=완전chop).
+
+    폐형식·과거봉만(lookahead 불가). 표본<window+1·경로합 0·non-finite → None.
+    """
+    n = len(closes)
+    if n < window + 1:
+        return None
+    seg = closes[-(window + 1):]
+    net = abs(seg[-1] - seg[0])
+    path = sum(abs(seg[i] - seg[i - 1]) for i in range(1, len(seg)))
+    if path <= 0.0:
+        return None
+    er = net / path
+    return er if math.isfinite(er) else None
+
+
+def variance_ratio(closes: Sequence[float], q: int = _VR_Q, window: int = _VR_WINDOW) -> Optional[float]:
+    """Lo-MacKinlay Variance Ratio VR(q) = Var(q-기간 로그수익)/(q·Var(1-기간 로그수익)).
+
+    VR>1 추세(양 autocorr) · <1 평균회귀 · ≈1 random walk. 비중첩 q-블록. 폐형식·과거봉만.
+    표본부족·var1≤0·비양수 가격·non-finite → None(조용한 날조 금지).
+    """
+    n = len(closes)
+    need = window + 1
+    if n < need or q < 2:
+        return None
+    seg = closes[-need:]
+    rets: List[float] = []
+    for i in range(1, len(seg)):
+        p0, p1 = seg[i - 1], seg[i]
+        if not (p0 > 0.0 and p1 > 0.0):
+            return None
+        rets.append(math.log(p1 / p0))
+    m = len(rets)
+    if m < q * 2:
+        return None
+    mean1 = sum(rets) / m
+    var1 = sum((r - mean1) ** 2 for r in rets) / m
+    if var1 <= 0.0:
+        return None
+    nb = m // q                                          # 비중첩 q-블록 수
+    qrets = [sum(rets[i * q:(i + 1) * q]) for i in range(nb)]
+    meanq = sum(qrets) / nb
+    varq = sum((r - meanq) ** 2 for r in qrets) / nb
+    vr = (varq / q) / var1
+    return vr if math.isfinite(vr) else None
 
 
 def classify_trend_range(
@@ -100,10 +158,28 @@ def classify_trend_range(
         trend_range = states[0]                          # 두 축 합의
     else:
         trend_range = "transition"                       # 불일치/중간 = 전이
+    # M-1(record-only 보강 축): VR/ER 추가 — 2축 trend_range 는 byte-identical 유지, 4축 합의는 신규 필드.
+    er = efficiency_ratio(closes)
+    vr = variance_ratio(closes)
+    er_state = None if er is None else (
+        "trend" if er > _ER_TREND else "range" if er < _ER_RANGE else "transition")
+    vr_state = None if vr is None else (
+        "trend" if vr > _VR_TREND else "range" if vr < _VR_RANGE else "transition")
+    all_states = [s for s in (adx_state, hurst_state, vr_state, er_state) if s is not None]
+    if all_states:                                       # 4축 strict-majority, 동수/불일치 → transition
+        best = max(set(all_states), key=all_states.count)
+        trend_range_4ax = best if all_states.count(best) * 2 > len(all_states) else "transition"
+    else:
+        trend_range_4ax = None
     return {
         "trend_range": trend_range,
         "adx": round(a, 2) if a is not None else None,
         "hurst": round(h, 3) if h is not None else None,
+        "vr": round(vr, 3) if vr is not None else None,
+        "er": round(er, 3) if er is not None else None,
+        "vr_state": vr_state,
+        "er_state": er_state,
+        "trend_range_4ax": trend_range_4ax,
     }
 
 
