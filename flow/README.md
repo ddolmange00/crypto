@@ -20,6 +20,8 @@ infra/    인프라          common · state · policy · ops · notify · ws ·
 ```
 흐름: observe → decide → risk(게이트) → execute(발주) → manage(보유·청산) → learn(귀속·자가발전).
 
+> **🔁 미러 스윕 진행상황·재개 = [MIRROR_SWEEP.md](MIRROR_SWEEP.md)** (22 leaf 체크리스트 + 루프 절차 + 재개 프롬프트, SSOT).
+
 ## 작업 방식 = Skeleton-First (대표님 /goal 2026-06-20)
 
 > 목표(북극성): "이론적으로 최고의 정보로 만든, 세계 최고 수익률의 코인 선물 자동매매 시스템." 안전은 제약(코드 가드)이지 목표가 아니다.
@@ -44,9 +46,9 @@ infra/    인프라          common · state · policy · ops · notify · ws ·
 | # 컴포넌트 | 상태 | 엔진계획(flow/) | 설계 SSOT(pipeline/improvements/) | 코드(engine/) |
 |---|---|---|---|---|
 | **① 시장분석** | ✅ A→A' 완료 | [observe/analysis](observe/analysis/plan.md) | MARKET_ANALYSIS_OBSERVE_REDESIGN.md | observe/analysis·scanner·regime |
-| **② 차트패턴/방향** | ✅ C-1~C-6 완료 | [decide/signal](decide/signal.md) | SIGNAL_SCENARIO_REDESIGN.md | decide/signal(~50 엔진) |
+| **② 차트패턴/방향** | ✅ C-1~C-6 완료 | [decide/signal](decide/signal/plan.md) | SIGNAL_SCENARIO_REDESIGN.md | decide/signal(~50 엔진) |
 | **③ 지지저항** | 🔵 이론 구현됨, family/IC 정교화 | [observe/analysis](observe/analysis/plan.md) | SR_OBSERVE_REDESIGN.md | observe/analysis(zone_score·sr_levels) |
-| **④ 진입발주** | 🔵 ④-D′ 실교체 완료, 시나리오 상태머신·WS scalp 잔여 | [decide/scenario](decide/scenario.md) | ENTRY_ORDER_REDESIGN.md, STEP4_NAMED_SCENARIOS_DESIGN.md | decide/scenario·thesis·grade, execute |
+| **④ 진입발주** | 🔵 ④-D′ 실교체 완료, 시나리오 상태머신·WS scalp 잔여 | [decide/scenario](decide/scenario/plan.md) | ENTRY_ORDER_REDESIGN.md, STEP4_NAMED_SCENARIOS_DESIGN.md | decide/scenario·thesis·grade, execute |
 | **⑤ 포지션관리** | 🔴 **DOC-ONLY (코드 0줄) — 최대 공백** | [manage/monitor](manage/monitor.md) | POSITION_MANAGE_REDESIGN.md | manage/manage·monitor |
 
 > ①과 ③은 둘 다 observe/analysis 엔진(코드 공유)이라 계획도 [observe/analysis/plan.md](observe/analysis/plan.md)
@@ -58,7 +60,7 @@ infra/    인프라          common · state · policy · ops · notify · ws ·
 |---|---|---|
 | **observe/analysis** | ①시장분석·③지지저항 | ✅ [observe/analysis](observe/analysis/plan.md) |
 | observe/scanner·regime·market_context | ①시장분석(데이터/레짐/맥락) | ⬜ TBD(필요 시 flow/observe/…) |
-| **decide/signal** | ②차트패턴 | ✅ [decide/signal](decide/signal.md) |
+| **decide/signal** | ②차트패턴 | ✅ [decide/signal](decide/signal/plan.md) |
 | decide/scenario·thesis·grade | ④진입·등급 | ⬜ TBD |
 | risk/risk | 안전 | ⬜ TBD |
 | execute/entry·execution | ④발주 | ⬜ TBD |

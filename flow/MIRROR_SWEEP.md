@@ -1,0 +1,82 @@
+# flow↔engine 미러 스윕 — 진행 트래커 + 루프 재개 프롬프트 (SSOT)
+
+> **이 파일 하나만 읽으면 어느 세션이든 스윕을 정확히 이어받는다.** (대표님 2026-06-21: "루프 나중가서도
+> 작업내용 기억 가능하게") — 컨텍스트 리셋·다른 세션·다음 턴 전부 이 파일 = 재개 상태.
+> 권위: 진행상황·절차·규칙 = 본 파일 / 엔진별 상세 = `flow/<layer>/<pkg>/{plan,research}.md` / 전역 = `pipeline/improvements/PHASE_STATUS.md`.
+
+## 0. 목표 (북극성)
+세계 최고 수익률·정확도의 코인선물 자동매매 시스템(끝과 끝까지 발라먹는 단타·스윙). 안전은 제약(코드가드)이지 목표 아님.
+**flow 는 engine(코드)의 1:1 미러** — engine leaf 엔 알고리즘 `.py`, flow leaf 엔 그 자리에 **`plan.md`+`research.md` 2파일**.
+
+## 1. 규칙 (불변)
+- **구조**: `flow/<layer>/<pkg>/{plan.md, research.md}` — engine 폴더 그대로 미러. **파일명 pkg-naming 금지**(`signal.md`❌ → `plan.md`✅, 대표님 2026-06-21).
+  - `plan.md` = 그 엔진 **대표 소개 + 계획 → 완료 시 완료보고서**(목적/구조도/알고리즘/설계/완료사항/감사보고서).
+  - `research.md` = **자료조사·생성적 아이디어·감사 findings** 날짜 누적.
+- **한 루프 = leaf 폴더 1개**. 흐름 순서: observe→decide→risk→execute→manage→learn→infra.
+- **이미 완벽해 보여도 패스 금지** — 알고리즘 정밀분석→버그/보완점 찾기→수정→완료보고서. (단 투기적 fallback 가드 추가 금지 = 0-C, 진짜 버그/개선만.)
+- **안전 불변**: mainnet 실주문 차단·kill_switch 우회 금지·심볼제한. S0(실거래누수/lookahead/킬스위치우회) 발견 즉시 차단, S1~S3 보완입력.
+- **성능검증(AUC/IC/PF)은 전 컴포넌트 완성+봇ON 후 *제일 마지막*** ([[feedback_design_first_data_last]]). 매 슬라이스는 설계·토대·observe-safe·정확성까지.
+
+## 2. 한 루프 절차
+```
+① 자료조사  → research.md  (설치된 CLI/커넥터/플러그인 최대활용: mcporter exa·ollama web·WebSearch/Fetch·deep-research.
+                            필요시 skill/cli/커넥터 자율 생성·설치하며. 검색결과=가설→실코드 대조 0-A. 생성적 아이디어 렌즈.)
+② 구현계획  → plan.md
+③ 구현/코드 정밀감사·보완  (서브에이전트 병렬 감사 — 프롬프트는 매번 업그레이드. read-only researcher 다그룹 + 웹 SOTA.)
+④ 검수  (Codex 영역슬래시 xhigh + /deep-review ≥2 적대렌즈, 둘 다 가산. 버그+아이디어. S0만 차단.)
+⑤ 보완 → ⑥ 재검수 → pytest PASS
+⑦ 완성: plan.md 를 완료보고서로 갱신 + 커밋 + 본 트래커 체크 갱신
+```
+
+## 3. 진행 현황 (✅완료 / 🟡부분 / ❎대기)  — **매 루프 끝에 갱신**
+| # | layer | pkg | 상태 | 커밋 | 비고 |
+|---|---|---|---|---|---|
+| 1 | observe | **analysis** | ✅ | `1ccc25c` | 51파일 감사 S0/S1=0, A1 breadth N/ρ̄ 정합·A3 fail-closed, Codex xhigh S0=0 |
+| 2 | observe | market_context | ❎ | — | 다음. micro_score(risk_engine 소비=review_priority)/tier/sector 3파일 |
+| 3 | observe | scanner | ❎ | — | provenance |
+| 4 | observe | regime | ❎ | — | |
+| 5 | decide | signal | 🟡 | — | 폴더만(대표님)→plan.md 정합. 감사·research 미실시(②차트패턴, ~50엔진) |
+| 6 | decide | scenario | 🟡 | — | 폴더만(대표님)→plan.md 정합. 감사·research 미실시(④진입좌표 — order-path review_priority) |
+| 7 | decide | thesis | ❎ | — | order-path review_priority |
+| 8 | decide | grade | ❎ | — | gate_policy review_priority |
+| 9 | risk | risk | ❎ | — | ★review_priority(risk_engine·kill_switch·kelly·correlation·duplicate) |
+| 10 | execute | entry | ❎ | — | ★review_priority |
+| 11 | execute | execution | ❎ | — | ★review_priority(broker·binance_virtual=실거래누수 1순위) |
+| 12 | manage | manage | ❎ | — | ★review_priority(청산) |
+| 13 | manage | monitor | ❎ | — | flat `flow/manage/monitor.md` 존재→폴더 이전 필요 |
+| 14 | learn | review | ❎ | — | ★learning_loop(Codex+Quant) |
+| 15 | learn | ai_native | ❎ | — | ★learning_loop |
+| 16 | infra | common | ❎ | — | 경량(계약·정합) |
+| 17 | infra | state | ❎ | — | |
+| 18 | infra | policy | ❎ | — | |
+| 19 | infra | ops | ❎ | — | |
+| 20 | infra | notify | ❎ | — | |
+| 21 | infra | ws | ❎ | — | |
+| 22 | infra | backtest | ❎ | — | |
+
+> 기존 flat 잔재(루프 도달 시 폴더형 이전): `flow/manage/monitor.md`. (decide/signal·scenario 는 2026-06-21 정합 완료.)
+
+## 4. 매 루프 마지막 브리핑 양식 (대표님 지정)
+```
+[7단계 중] N.<layer>
+flow - N.<layer>
+├─ <pkg>  ✅/🟡/❎  [커밋]  (검증: pytest PASS · Codex S0=0)
+├─ ...
+```
+헤더 = 요약·검증·커밋수. 트리 + 슬라이스별(자료조사/감사/보완/검수/완료보고서) ✅. (ruff 미설치 → 그 자리엔 pytest EXIT·Codex S0/S1=0, 위조 금지 — [[feedback_slice_tree_briefing]].)
+
+## 5. 🔁 재개 프롬프트 (이걸 그대로 던지면 이어감)
+> 다음 세션/루프에서 아래를 그대로 사용:
+
+```
+flow↔engine 미러 스윕 계속. 먼저 flow/MIRROR_SWEEP.md 를 읽어 규칙(§1)·절차(§2)·현황(§3)을 복원해라.
+§3 표에서 가장 위의 ❎(또는 🟡=감사미실시) leaf 1개를 골라 한 루프 수행:
+자료조사(research.md, 설치된 검색스택 최대활용·서브에이전트 프롬프트 업그레이드)→구현계획(plan.md)→코드 정밀감사·보완
+(이미 완벽해보여도 알고리즘 분석·진짜 버그/개선만, 투기가드 금지)→검수(Codex xhigh 영역슬래시 + 역할에이전트 ≥2 적대렌즈)
+→보완→pytest→plan.md 완료보고서 갱신→커밋→§3 표 상태·커밋 갱신→§4 양식으로 브리핑.
+안전 불변(mainnet차단·kill_switch·S0 즉시차단). review_priority(★) leaf 는 Codex/safety 우선. 봇 OFF 유지(observe-only는 재시작 불요).
+```
+
+## 6. 참고
+- 작업방식 상세 = `pipeline/improvements/PHASE_STATUS.md` §Work Method + `AGENTS.md`. 검수 위임 = `.claude/rules/codex_delegation.md`.
+- 컴포넌트 매핑(①시장분석~⑤포지션관리) = `flow/README.md`. 설계 SSOT = `pipeline/improvements/*_REDESIGN.md`.
