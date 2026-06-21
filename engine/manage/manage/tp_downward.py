@@ -8,8 +8,12 @@ EXHAUSTION = trend 미정렬 OR peak 대비 giveback 큼(되돌림). 이미 favo
 포지션이 추세 죽으면 TP 를 mark 쪽으로(단, mark 너머 유지) 당겨 익절 확보. RUNNER(adaptive_time_stop)
 와 정반대 상태 — 한 cycle 에서 TP 상향과 동시 발생 금지(EXHAUSTION 이면 상향 안 일어남).
 
-⚠️ 안전: 현재가 안쪽 금지 / no-retreat 무관(TP 는 양방향이나 enforce 시 호출자 가드) / 닫힌봉·현재
-snapshot 만. 본 모듈 순수 — 호출자가 observe/enforce 분기.
+⚠️ 안전: 현재가 안쪽 금지 / no-retreat 무관(TP 는 양방향) / 닫힌봉·현재 snapshot 만. 본 모듈 순수 —
+호출자가 observe/enforce 분기.
+⚠️ TP-vs-SL geometry 가드(2026-06-22 미러스윕 #12, Codex thread 019eec15 적발 S2): SL 이 BE/트레일로
+ratchet 되어 mark 위(롱)로 올라간 뒤 mark 가 그 아래로 되돌아온 1-cycle window(SL-hit defer)에서, candidate>mark
+만으론 TP 가 *현재 SL 너머 손실측*으로 내려갈 수 있다(롱 candidate<stop_loss). `stop_loss` 제공 시 candidate 를
+SL 의 이익측으로 강제(롱 candidate>stop_loss·숏 candidate<stop_loss) — pure function 자체에서 correct-by-construction.
 """
 from __future__ import annotations
 
@@ -49,6 +53,7 @@ def evaluate_tp_downward(
     trend_aligned: Optional[bool],
     take_profit_1: Optional[float],
     take_profit_2: Optional[float],
+    stop_loss: Optional[float] = None,
 ) -> TPDownDecision:
     """EXHAUSTION 시 TP1/TP2 하향(조기익절) 제안. RUNNER/미입증/현재가안쪽 → no-op.
 
@@ -79,13 +84,16 @@ def evaluate_tp_downward(
     offset = atr_mult * float(atr)
     if is_long:
         candidate = mark + offset
-        # 현재가 안쪽 금지(candidate>mark 보장) + 실제 하향일 때만(candidate<old_tp).
-        new_tp1 = candidate if (take_profit_1 is not None and candidate < take_profit_1 and candidate > mark) else None
-        new_tp2 = candidate if (take_profit_2 is not None and candidate < take_profit_2 and candidate > mark) else None
+        # 현재가 안쪽 금지(candidate>mark) + 실제 하향(candidate<old_tp) + SL 이익측 강제(candidate>SL).
+        # _sl_ok: SL 미제공(None)이면 skip(하위호환). 제공 시 ratchet-SL 너머 손실측 TP 차단(S2 가드).
+        _sl_ok = stop_loss is None or candidate > stop_loss
+        new_tp1 = candidate if (take_profit_1 is not None and candidate < take_profit_1 and candidate > mark and _sl_ok) else None
+        new_tp2 = candidate if (take_profit_2 is not None and candidate < take_profit_2 and candidate > mark and _sl_ok) else None
     else:
         candidate = mark - offset
-        new_tp1 = candidate if (take_profit_1 is not None and candidate > take_profit_1 and candidate < mark) else None
-        new_tp2 = candidate if (take_profit_2 is not None and candidate > take_profit_2 and candidate < mark) else None
+        _sl_ok = stop_loss is None or candidate < stop_loss
+        new_tp1 = candidate if (take_profit_1 is not None and candidate > take_profit_1 and candidate < mark and _sl_ok) else None
+        new_tp2 = candidate if (take_profit_2 is not None and candidate > take_profit_2 and candidate < mark and _sl_ok) else None
 
     if new_tp1 is None and new_tp2 is None:
         return TPDownDecision(False, reason="no_downward_room")

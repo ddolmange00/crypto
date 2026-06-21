@@ -59,3 +59,31 @@ def test_short_side_lowers_upward():
 def test_no_atr_no_lower():
     d = _ev(atr=None)
     assert not d.should_lower and d.reason == "no_mark_or_atr"
+
+
+def test_sl_guard_rejects_tp_below_ratcheted_sl():
+    # 미러스윕 #12 (Codex thread 019eec15 적발 S2): SL 이 BE/트레일로 mark 위(롱 110)로 ratchet 된 뒤
+    # mark(109) 되돌림 1-cycle window. candidate=109+0.5*1=109.5 < SL 110 = 손실측 TP → SL 가드 차단.
+    d = evaluate_tp_downward(
+        side="long", mark=109.0, atr=1.0, favorable_r=1.8, max_favorable_r=2.5,
+        trend_aligned=False, take_profit_1=115.0, take_profit_2=120.0, stop_loss=110.0)
+    assert not d.should_lower and d.new_tp1 is None and d.new_tp2 is None
+    # 대조: SL 이 candidate 이익측(108<109.5)이면 정상 하향 허용.
+    d2 = evaluate_tp_downward(
+        side="long", mark=109.0, atr=1.0, favorable_r=1.8, max_favorable_r=2.5,
+        trend_aligned=False, take_profit_1=115.0, take_profit_2=120.0, stop_loss=108.0)
+    assert d2.should_lower and d2.new_tp1 == 109.5
+
+
+def test_sl_guard_short_rejects_tp_above_ratcheted_sl():
+    # SHORT 대칭: SL 이 mark(91) 아래 90 으로 ratchet, candidate=91-0.5=90.5 > SL 90 = 손실측 → 차단.
+    d = evaluate_tp_downward(
+        side="short", mark=91.0, atr=1.0, favorable_r=1.8, max_favorable_r=2.5,
+        trend_aligned=False, take_profit_1=85.0, take_profit_2=80.0, stop_loss=90.0)
+    assert not d.should_lower and d.new_tp1 is None and d.new_tp2 is None
+
+
+def test_sl_guard_none_backward_compat():
+    # stop_loss 미제공(None) → 가드 skip(하위호환). 기존 동작 불변.
+    d = _ev(aligned=False, fav=1.5, peak=1.6)  # stop_loss 인자 없음
+    assert d.should_lower and d.new_tp1 == 106.0

@@ -636,14 +636,15 @@ class PositionMonitor:
                                 favorable_r=_fav_r, max_favorable_r=getattr(position, "max_favorable_r", None),
                                 trend_aligned=_td_aligned,
                                 take_profit_1=position.take_profit_1, take_profit_2=position.take_profit_2,
+                                stop_loss=position.stop_loss,  # S2 가드: ratchet-SL 너머 손실측 TP 차단(미러스윕 #12)
                             )
                             if _td.should_lower:
                                 logger.info(
                                     "[tp_downward] %s mode=%s %s new_tp1=%s new_tp2=%s",
                                     symbol, _td_mode, _td.reason, _td.new_tp1, _td.new_tp2)
                                 if _td_mode == "enforce":
-                                    # TP 하향은 양방향이라 no-retreat 무관 — 단 현재가 안쪽 금지는
-                                    # evaluate 가 이미 보장(candidate>mark long). 직접 적용.
+                                    # TP 하향은 양방향이라 no-retreat 무관 — 현재가 안쪽 금지(candidate>mark long)
+                                    # + ratchet-SL 너머 손실측 금지(candidate>stop_loss long)를 evaluate 가 보장. 직접 적용.
                                     if _td.new_tp1 is not None:
                                         position.take_profit_1 = _td.new_tp1
                                     if _td.new_tp2 is not None:
