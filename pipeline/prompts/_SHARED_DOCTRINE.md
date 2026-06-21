@@ -63,14 +63,17 @@
   - 브라우저/UI: `playwright` 또는 Browser plugin.
   - 문서/슬라이드/시트/PDF: Documents/Presentations/Spreadsheets/pdf skills.
   - 보안: `security-best-practices` / `security-threat-model`.
-  - 외부 웹/소셜/영상/RSS 리서치 = **자료조사 단계의 설치된 검색 스택을 최대 활용**(2026-06-20 라이브 검증):
+  - 외부 웹/소셜/영상/RSS 리서치 = **풍부·정교·다양·창의적 멀티모달 스윕**(대표님 2026-06-22): 학술+실무+소셜담론
+    +코드+영상자막+RSS 를 여러각도·다국어로 교차 + 생성적/측면적 아이디어 렌즈(계획 너머·타도메인 유추). **설치된 검색 스택 최대 활용**(2026-06-20 검증):
     Exa 시맨틱 검색 `mcporter call 'exa.web_search_exa(query:"…", numResults:N)'`(키워드 아닌 "이상적 페이지 묘사")
     → 전문 fetch `exa.web_fetch_exa(urls:[…])` 또는 Jina `curl -s https://r.jina.ai/<URL>`
     → blocked(402/403/WAF/빈 SPA)면 `insane-search` 폴백 → 다출처 적대 교차검증·종합은 `deep-research` 스킬.
     플랫폼별: 트위터 `twitter search|user-posts @handle`(**read-only** — post/like/follow/retweet 금지),
     유튜브 자막 `yt-dlp --write-subs`, GitHub `gh search`, RSS/V2EX/B站 = `agent-reach` 채널(`agent-reach doctor --json`
-    로 상태확인), Claude 네이티브 `WebSearch`/`WebFetch`. **CLI 스택은 Bash 필요** → lead/general-purpose 가 실행
-    (read-only `researcher` 에이전트는 `WebSearch`/`WebFetch` + repo 매핑 한정). 검색결과 = 가설 → 실코드/공식문서
+    로 상태확인), Claude 네이티브 `WebSearch`/`WebFetch`. **CLI 스택은 Bash 필요** → lead/general-purpose 가 실행.
+    ❌ **웹 SOTA/소셜 리서치를 `researcher`(Bash無)에 위임 금지**(2026-06-22 근본 실패 — CLI 못 써 약한 WebSearch 전락);
+    researcher 는 코드/공식문서 매핑 한정. exa 셸 호출 깨지면 `mcporter call exa.web_search_exa query="…" numResults=N`(key=value).
+    ⛔`gpt2agent`(ChatGPT-웹 임퍼소네이트)=ToS·계정밴 영구금지. 검색결과 = 가설 → 실코드/공식문서
     대조 후 채택(§①). 상세 = AGENTS §Current Skill / Plugin Capability Map.
   - 공개 URL이 402/403/WAF/빈 SPA 등으로 막힐 때: `insane-search` guarded Codex skill.
     자동 dependency install, Claude MCP 등록, GitHub star 자동화, browser-cookie/login-session

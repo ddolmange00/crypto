@@ -42,15 +42,18 @@ Before planning or changing code in a new session:
   즉시 종료.** 장기 데이터 수집 ON 은 이론적 완성 후(Stage 2). 실거래 차단·testnet/paper 전용 불변.
 
 **각 슬라이스 절차:** `자료조사 → 구현계획 → 구현(갈아엎기) → 검수 → 보완 → 검수`.
-1. **자료조사** — 가능한 모든 방법을 *최대한* 동원해 풍부·방대하게. **설치된 검색 CLI 스택을 적극 사용한다**:
+1. **자료조사** — *풍부·정교·다양·창의적*으로 최대 동원(대표님 2026-06-22). **멀티모달 스윕**: 학술(SSRN/arXiv)+실무(quant blog/vendor)+소셜 담론(twitter/reddit)+코드(gh)+영상 자막(yt)+RSS 를 *여러 각도·다국어*로 교차 — 단일 소스타입·단일 쿼리에 머물지 말 것. **생성적/측면적 아이디어 렌즈**(계획 너머 + 타도메인·타시스템 유추)로 신규 아이디어도 적극 발굴. **설치된 검색 CLI 스택을 적극 사용한다**:
    Exa 시맨틱 검색(`mcporter call 'exa.web_search_exa(query:"…", numResults:N)'`, 키워드 아닌 "이상적 페이지 묘사")으로
    후보 발굴 → 전문 fetch(`exa.web_fetch_exa(urls:[…])` 또는 Jina `curl -s https://r.jina.ai/<URL>`) →
    blocked(402/403/WAF/빈 SPA)면 insane-search 폴백 → 다출처 적대 교차검증·종합은 `deep-research` 스킬.
    플랫폼별: X/트위터 여론 `twitter search|user-posts @handle`(**read-only** — post/like/follow/retweet 금지),
    유튜브 자막 `yt-dlp --write-subs`, GitHub 코드/레포 `gh search`, RSS/V2EX/B站 = agent-reach 채널, Claude 네이티브
    `WebSearch`/`WebFetch`. (정확한 도구·호출법·작동상태 = 아래 §Current Skill / Plugin Capability Map "Web/social/video"
-   행 — 2026-06-20 라이브 재검증.) 이 CLI 스택은 Bash 필요 → lead 직접 또는 general-purpose 에이전트로 실행
-   (read-only `researcher` 에이전트는 `WebSearch`/`WebFetch` + repo 매핑 담당). **검색결과 = 가설** → 채택 전 실코드
+   행 — 2026-06-20 라이브 재검증.) 이 CLI 스택은 **Bash 필요** → lead 직접 또는 **general-purpose 에이전트로 실행**.
+   ❌ **웹 SOTA/소셜 리서치를 `researcher`(Bash無)에 위임 금지** — CLI 못 써 약한 `WebSearch`로 전락한 게 2026-06-22 근본 실패.
+   researcher 는 코드/공식문서 매핑 한정. exa 셸 호출 시 function-call 괄호문법이 깨지면 `mcporter call exa.web_search_exa
+   query="…" numResults=N --output text`(key=value). ⛔`gpt2agent`(ChatGPT-웹 임퍼소네이트 MCP)=ToS·계정밴 영구 금지.
+   **검색결과 = 가설** → 채택 전 실코드
    (file:line)/공식문서 대조(0-A 추정금지). 결과는 `flow/<layer>/<pkg>.md` 의 `## 자료조사·아이디어` 에 날짜 누적
    (새 파일 남발 금지). 생성적 아이디어 렌즈를 매 슬라이스 기본으로(계획 너머의 신규 아이디어도 조사).
 2. **구현계획** — 같은 `flow/<layer>/<pkg>.md` 에 설계(공식·수치근거·실코드 매핑·계약).
