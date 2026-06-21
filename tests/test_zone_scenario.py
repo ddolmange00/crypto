@@ -383,7 +383,8 @@ def test_refresh_long_tp_room_blocked(monkeypatch):
     ])
     monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: sm)
     _u, _r = zs.refresh_fire_coords(_rec(tp=109.0), mark, _snap(mark))
-    assert _u is None and _r.startswith("tp_room_blocked")  # reason 에 margin(new_room/planned) 임베드(2026-06-21)
+    # 2026-06-21 재앵커: binary block 폐기 → 신규구조(min overhead=102)로 TP 정정(updates, skip 아님). RR=build_thesis D2.
+    assert _r is None and _u is not None and _u["tp"] == 102.0
 
 
 def test_refresh_long_tp_blocked_through_straddle(monkeypatch):
@@ -397,7 +398,8 @@ def test_refresh_long_tp_blocked_through_straddle(monkeypatch):
     ])
     monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: sm)
     _u, _r = zs.refresh_fire_coords(_rec(tp=109.0), mark, _snap(mark))
-    assert _u is None and _r.startswith("tp_room_blocked")  # reason 에 margin(new_room/planned) 임베드(2026-06-21)
+    # 2026-06-21 재앵커: binary block 폐기 → 신규구조(min overhead=102)로 TP 정정(updates, skip 아님). RR=build_thesis D2.
+    assert _r is None and _u is not None and _u["tp"] == 102.0
 
 
 def test_refresh_empty_by_tf_frozen_proceed(monkeypatch):
@@ -444,7 +446,8 @@ def test_refresh_short_tp_room_blocked(monkeypatch):
     ])
     monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: sm)
     _u, _r = zs.refresh_fire_coords(_rec(side="short", sl=104.0, tp=92.0), mark, _snap(mark))
-    assert _u is None and _r.startswith("tp_room_blocked")  # reason 에 margin 임베드(2026-06-21)
+    # 2026-06-21 재앵커: 신규구조(max underfoot=98)로 TP 정정(updates, skip 아님)
+    assert _r is None and _u is not None and _u["tp"] == 98.0
 
 
 def test_refresh_srmap_none_frozen_proceed(monkeypatch):

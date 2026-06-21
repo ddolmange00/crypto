@@ -148,6 +148,8 @@ def evaluate_scenario_fire_prechecks(
         from engine.observe.analysis.zone_scenario import refresh_fire_coords as refresh_fire_coords_fn
 
     try:
+        # fire-time 좌표 검증: free-fall=skip. tp 재앵커(updates)는 _fire 가 build_scenario_signal *전* 처리
+        # (frozen TradeSignal·entry_plan 일관, Codex S1 2026-06-21) → 여기 rec 는 이미 재앵커됨 = updates no-op.
         _updates, skip_reason = refresh_fire_coords_fn(rec, float(mark), snapshot)
         if skip_reason:
             try:
@@ -213,8 +215,11 @@ def evaluate_scenario_fire_prechecks(
             return ScenarioFirePrecheckResult("blocked", snapshot)
         if thesis is None:
             return ScenarioFirePrecheckResult("skipped", snapshot)
-    except Exception as exc:  # noqa: BLE001 - thesis failure remains fail-soft
-        logger.debug("[scenario_fire] %s thesis build skip: %s", signal.symbol, exc)
+    except Exception as exc:  # noqa: BLE001 — thesis 검증 불가 = fail-CLOSED skip(2026-06-21 Codex S1).
+        # 구 fail-soft(debug 후 진행)는 thesis D1/D2(좌표·RR) 검증을 우회해 미검증 주문 허용 → fire-time
+        # 재앵커 안전망이 이 게이트에 의존하므로 경화. skip = scenario revert·다음 pass 재시도(영구손실 아님).
+        logger.warning("[scenario_fire] %s thesis build EXC → fail-closed skip: %s", signal.symbol, exc)
+        return ScenarioFirePrecheckResult("skipped", snapshot)
 
     if evaluate_zone_aux_gates_fn is None:
         from engine.execute.execution.zone_entry_quality import evaluate_zone_aux_gates as evaluate_zone_aux_gates_fn
@@ -359,6 +364,43 @@ def build_scenario_fire_callback(
 
     def _fire(rec, leg, mark):
         try:
+            # fire-time 좌표 재앵커/free-fall (build_scenario_signal *전* — signal·entry_plan 모두 재앵커 rec 로
+            # 일관 생성; frozen TradeSignal 사후 mutation 불가 회피, Codex S1 2026-06-21). free-fall=skip,
+            # tp staleness=신규구조로 재앵커(구 binary block=SOL 0-fill 근본 대체). snapshot 결손=검증불가 →
+            # 원 rec 진행(precheck 가 snapshot 재확인). RR/좌표 적정성은 하류 build_thesis D1/D2 가 재검(거부=skip).
+            _snap0 = fire_context.snapshot_for(rec.get("symbol", ""))
+            if _snap0 is not None:
+                try:
+                    from engine.observe.analysis.zone_scenario import refresh_fire_coords as _rfc
+                    from engine.decide.scenario.scenario_queue import journal_event as _je
+                    _upd0, _skip0 = _rfc(rec, float(mark), _snap0)
+                    if _skip0:
+                        try:
+                            _je({"ts": _utc_iso(), "event": "fire_coords_skip",
+                                 "scenario_id": rec.get("scenario_id", ""), "decision_id": rec.get("decision_id", ""),
+                                 "symbol": rec.get("symbol", ""), "side": rec.get("side", ""), "leg": leg,
+                                 "mark": float(mark), "reason": _skip0, "enter1": rec.get("enter1"), "tp": rec.get("tp")})
+                        except Exception:  # noqa: BLE001 - journal 실패는 skip 에 영향 없음
+                            pass
+                        logger.info("[scenario_fire] %s %s FIRE-COORDS SKIP @ %.6f → %s",
+                                    rec.get("symbol", ""), leg, float(mark), _skip0)
+                        return "skipped"
+                    if _upd0 and _upd0.get("tp") is not None:
+                        _old0 = rec.get("tp")
+                        rec = {**rec, "tp": float(_upd0["tp"])}   # 재앵커 사본(큐 원본 비파괴) → build_scenario_signal·thesis 일관
+                        try:
+                            _je({"ts": _utc_iso(), "event": "fire_coords_reanchor",
+                                 "scenario_id": rec.get("scenario_id", ""), "decision_id": rec.get("decision_id", ""),
+                                 "symbol": rec.get("symbol", ""), "side": rec.get("side", ""), "leg": leg,
+                                 "mark": float(mark), "old_tp": _old0, "new_tp": float(_upd0["tp"]),
+                                 "margin": _upd0.get("reanchor_margin", "")})
+                        except Exception:  # noqa: BLE001 - journal 실패는 fire 에 영향 없음
+                            pass
+                        logger.info("[scenario_fire] %s %s TP RE-ANCHOR %.6f→%.6f (%s)",
+                                    rec.get("symbol", ""), leg, float(_old0 or 0.0), float(_upd0["tp"]),
+                                    _upd0.get("reanchor_margin", ""))
+                except Exception as _re0:  # noqa: BLE001 - 좌표 refresh 실패=원 rec 진행(fail-soft, frozen 좌표)
+                    logger.debug("[scenario_fire] %s coord refresh skip: %s", rec.get("symbol", ""), _re0)
             signal = build_scenario_signal_fn(rec, leg, mark)
             if signal is None or not getattr(signal, "symbol", ""):
                 return "skipped"

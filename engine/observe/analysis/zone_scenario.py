@@ -379,20 +379,22 @@ def refresh_fire_coords(rec: dict, mark: float, snapshot) -> Tuple[Optional[dict
     가까운 반대구조 형성 → D2 는 frozen tp 라 room 과대평가). 그것만 *반대측* fresh 구조로 검출(진입측
     straddle 함정 무관 — long 은 가격이 support 에 있어 resistance 는 멀리 위, 재분류 없음).
 
-    skip 게이트(P2.5 2026-06-15 — center-routing-agnostic, selector list-멤버십 비의존):
-      ① free-fall: 진입측 구조 전무 = long 은 lo<=m 인 zone 이 *하나도* 없음 / short 은 hi>=m 인 zone 없음
+    반환 = (updates, skip_reason). skip_reason 있으면 precheck 가 skip / updates 있으면 precheck 가 좌표 재앵커.
+    게이트(P2.5 2026-06-15 — center-routing-agnostic, selector list-멤버십 비의존):
+      ① free-fall(skip): 진입측 구조 전무 = long 은 lo<=m 인 zone 이 *하나도* 없음 / short 은 hi>=m 인 zone 없음
          = 가격이 모든 구조 아래·위로 이탈(칼받기). ⚠️ 구판은 select_style_sr.nearest_support None 으로
          판정했는데 P0b center-routing 후 가격이 지지밴드 *하반부*(mark<center)면 그 밴드가 resistance 로
          라우팅돼 None=false skip(Codex S2) → 전 zone pool 의 lo/hi 로 '진짜 모든 구조 이탈'만 검출.
-      ② tp_room_blocked: frozen_tp 안쪽(**enter1**↔frozen_tp 사이)에 fresh 반대구조 형성
+      ② tp 재앵커(2026-06-21, 구 tp_room_blocked binary block 폐기): frozen_tp 안쪽(**enter1**↔frozen_tp 사이)에 fresh 반대구조 형성
          (long: enter1 < zone.lo < frozen_tp / short: frozen_tp < zone.hi < enter1, enter1 strictly 너머만)
-         = 계획 TP 도달 전 새 저항/지지가 막음 = stale 낙관 TP → skip. ⚠️ 기준=enter1(계획 진입가) 이지
-         m 아님(panel 2026-06-16) — m<=enter1 이라 m 기준은 enter1~m 사이 *진입측* 구조까지 오집계해
-         정상 fire 과차단(tp_room_blocked 3129건 근본). enter1 기준 = build_zone_scenario tp 앵커
-         (min{z.lo>enter1})와 동일 정의 → 미변 시 통과, enqueue 후 *새* 구조만 차단(staleness 본의 복원).
+         = 계획 TP 도달 전 새 저항/지지 = stale 낙관 TP → **그 신규구조로 TP 재앵커**(updates={"tp":...}),
+         binary skip 아님(과설계 교정 2026-06-21). 재앵커 tp=min{z.lo>enter1}(long)=enqueue 앵커 동일계산을
+         fire 현재구조로 refresh. ⚠️ 기준=enter1(계획 진입가) 이지 m 아님(panel 2026-06-16) — m<=enter1 이라
+         m 기준은 enter1~m 사이 *진입측* 구조까지 오집계해 정상 fire 과차단. 미변 시 min==frozen_tp=updates 없음
+         (통과), enqueue 후 *새* 구조만 재앵커. 재앵커 tp 의 RR/좌표 적정성은 하류 build_thesis D1/D2 가 재검(거부 시 skip).
     검증불가(스타일 미상/srmap 결손/예외)=frozen 진행(G5 fail-soft, byte-identical; snapshot 결손은
-    R0 keystone 이 _fire_fn 진입 전 이미 skip). 순수·read-only(rec 비파괴 — 좌표 미변경이라 사본 불요).
-    임계 없음(0-A): 'frozen_tp 안쪽에 *어떤* 반대구조라도 있으면' 의 boolean — 강도 게이팅은 cohort 후.
+    R0 keystone 이 _fire_fn 진입 전 이미 skip). 순수·read-only(rec 비파괴 — updates 반환만, precheck 가 사본 적용).
+    임계 없음(0-A): 'frozen_tp 안쪽에 *어떤* 반대구조라도 있으면' 재앵커 — 강도/거리 게이팅은 cohort 후.
     """
     try:
         side = str(rec.get("side") or "").lower()
@@ -435,23 +437,26 @@ def refresh_fire_coords(rec: dict, mark: float, snapshot) -> Tuple[Optional[dict
             # ② stale 낙관 TP(enter1 기준): enter1↔frozen_tp 사이 새 저항(enter1 strictly 위만)
             overhead = [float(z.lo) for z in all_zones if float(z.lo) > enter1]
             if overhead and min(overhead) < frozen_tp:
-                # margin 계측(2026-06-21): 새 차단구조(min overhead)까지 남은 공간(new_room) vs 원 계획
-                # 공간(planned). new_room≈0 → 진짜 무공간(정당). new_room 이 planned 의 큰 비율이면
-                # 재앵커 가능했던 과차단(binary block) 후보 — reason 에만 임베드(조건·동작 byte-identical).
+                # 재앵커(2026-06-21, 과설계 교정): binary block 폐기 → 신규 구조(min overhead)로 TP 정정.
+                # min(overhead)=enqueue tp 앵커(zone_scenario.py:246)와 동일 계산을 fire 시점 현재구조로 refresh —
+                # staleness 본의(stale 낙관 TP)는 '차단'이 아니라 '현실 TP로 정정'. RR/좌표 재검은 precheck 하류
+                # build_thesis D1(coord_invalid: 재앵커 tp<mark)·D2(rr<SEQ_RR_ABS_MIN→eqs_poor)가 담당(중복 로직
+                # 금지). updates 로 반환 → precheck 가 signal+thesis-view 갱신(큐 rec 비파괴). 실측: SOL new_room
+                # 2.117%/planned 2.351%(RR 1.88)가 통째 차단되던 0-fill 근본. new_room= 토큰 유지(모니터 호환).
                 _blk = min(overhead)
                 _nr = (_blk - enter1) / enter1 * 100.0
                 _pr = (frozen_tp - enter1) / enter1 * 100.0
-                return None, f"tp_room_blocked new_room={_nr:.3f}% planned={_pr:.3f}%"
+                return {"tp": _blk, "reanchor_margin": f"new_room={_nr:.3f}% planned={_pr:.3f}%"}, None
         else:  # short (미러)
             if not any(float(z.hi) >= m for z in all_zones):
                 return None, "no_resistance"
             underfoot = [float(z.hi) for z in all_zones if float(z.hi) < enter1]
             if underfoot and max(underfoot) > frozen_tp:
-                # margin 계측(미러): 새 차단구조(max underfoot)까지 남은 공간 vs 원 계획 공간.
+                # 재앵커(미러): 신규 구조(max underfoot)로 TP 정정. RR/좌표 재검=build_thesis D1/D2.
                 _blk = max(underfoot)
                 _nr = (enter1 - _blk) / enter1 * 100.0
                 _pr = (enter1 - frozen_tp) / enter1 * 100.0
-                return None, f"tp_room_blocked new_room={_nr:.3f}% planned={_pr:.3f}%"
+                return {"tp": _blk, "reanchor_margin": f"new_room={_nr:.3f}% planned={_pr:.3f}%"}, None
         return None, None                        # 통과 → frozen 좌표 그대로 발주
     except Exception:  # noqa: BLE001 — G5 검증 자체 실패=fail-soft frozen 진행(과차단·crash 금지)
         return None, None
