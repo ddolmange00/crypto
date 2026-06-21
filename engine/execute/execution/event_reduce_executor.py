@@ -65,6 +65,24 @@ def execute_position_reduce(
                 broker, risk_engine, req, mark_price,
             )
         else:
+            # risk_engine 미주입(paper/test/smoke) 경로에서도 ALL_BLOCK 킬스위치는 존중한다.
+            # production(risk_engine 주입, bot_loops.py:1304)은 submit_order_with_risk_gate
+            # →evaluate_order 가 event-reduce(reduce_only·protective_sl_exit=False)를 ALL_BLOCK
+            # 에서 차단하는데, 이 None-branch 만 그 불변식을 우회했다(미러 스윕 #9/#11 Codex+감사
+            # S2 적발). broker 직접 발주 전 should_block_exit()로 ALL_BLOCK 만 동등 차단한다.
+            # (나머지 reduce_only 면제 게이트는 청산 보존 위해 그대로 — 동작 변화 = ALL_BLOCK
+            #  차단 추가 1건뿐, 발주 확대 0. de-risk 자체는 carve-out 철학상 막지 않으나 ALL_BLOCK
+            #  긴급정지 시엔 production 과 동일하게 차단되어야 일관.)
+            from engine.risk.risk.kill_switch import should_block_exit
+            if should_block_exit():
+                logger.info(
+                    "[event_reducer] %s reduce skip — ALL_BLOCK kill active (no risk_engine)", symbol
+                )
+                return ReduceResult(
+                    symbol=symbol, event_name=event_name, minutes_to_event=minutes_to,
+                    original_qty=original_qty, reduced_qty=0.0, remaining_qty=original_qty,
+                    reduce_pct=0.0, success=False, reason="all_block_kill",
+                )
             result = broker.submit_order(req, mark_price)
 
         success = order_has_fill(result)

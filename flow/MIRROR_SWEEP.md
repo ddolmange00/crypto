@@ -51,7 +51,7 @@
 | 8 | decide | grade | ✅ | (이 커밋) | 5파일 감사 S0/S1=0 전부 clean. 등급↔레버리지 단조성 정상(80/70/60→A+/A/B/C→레버리지/사이징 단조 역전0)·lookahead 없음(engine_params default OFF)·kill우회 불가. 코드변경0(order-path/risk). **decide 4/4 ✅** |
 | 9 | risk | **risk** | ✅ | (이 커밋) | 23파일 자급 5-렌즈 + **Codex MCP confirmatory**(살아있음, 대표님 교정) 감사 **S0/S1=0**. ⭐코드증명 invariant(Codex 독립확인): carve-out SL-배타성·D8 tighten-only·kill 우위(손상→진입fail-CLOSED)·방향 hard-veto ZERO·lookahead 0. Codex 가 self-stack 맹점 1건 적발=**event_reduce None-branch ALL_BLOCK 우회(S2→leaf #11**, reduce_only·prod 주입됨이라 S0 아님). leaf #9 코드변경0(order-path→Codex/대표님). pytest 480 PASS. backlog: weekly/max-DD breaker·corr-adj heat·Kelly √N_eff. **risk 1/1 ✅** |
 | 10 | execute | **entry** | ✅ | (이 커밋) | 11파일 감사 + Codex MCP **S0/S1=0**. facade=후보 정규화기(주문X·broker/risk 미접촉)·**dual-impl 아님**(단일 직렬 enqueue→fire 경로, Codex HOLDS). dead surface(EntryEngine 게이트·entry_plan·system_registry)=clarity docstring 보완. ⭐**대표님 채택 2-leg 블렌딩 평단 RR 게이트** 설계(ENTRY_ORDER_REDESIGN §7, fill≈0 치료)+Codex S1 5건 반영(F2+F3 원자·leg분할·carve-out 좁게·학습위생). pytest 96 PASS |
-| 11 | execute | execution | ❎ | — | ★review_priority(broker·binance_virtual=실거래누수 1순위) |
+| 11 | execute | **execution** | ✅ | (이 커밋) | 최대 leaf 66파일 13k LOC, 자급 3렌즈 + Codex MCP **S0=0·S1=0(감사시점)**. ⭐mainnet 누수 0(3중게이트)·킬우회 0(event_reduce 유일 raw=fix 적용)·방향veto 0·회계/SL 부호 정확. **보완 2건**: event_reduce None-branch ALL_BLOCK fix(Codex SAFE)·reversal status 드리프트 정정. ⭐**신규 확정 S1=coid 멱등 double-fill**(uuid coid+scenario_queue retry, Codex 검수3 yes)→별도 codex_required 슬라이스. pytest 150+ PASS. **execute 2/2 ✅** |
 | 12 | manage | manage | ❎ | — | ★review_priority(청산) |
 | 13 | manage | monitor | ❎ | — | flat `flow/manage/monitor.md` 존재→폴더 이전 필요 |
 | 14 | learn | review | ❎ | — | ★learning_loop(Codex+Quant) |

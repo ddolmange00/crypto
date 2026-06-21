@@ -48,7 +48,7 @@ regime을 소프트로 만드는 방식(2채널, 둘 다 in-code 검증된 기�
 - engine/decide/signal/direction_block.py:20-50 — has_safety_block / is_directional_block_long 안전 vs 방향 판별 SSOT. 재설계 후 block_*=안전전용이 되면 더 단순해지나 SSOT 자체 유지(안전 분리 보장)
 - engine/risk/risk/kill_switch.py should_block_entry/exit — 킬스위치 전면 진입차단. 우회불가 최종게이트, 유지
 - mainnet 실거래 차단(정책1) — 도리: mainnet 실거래만 차단. 절대 불가침
-- engine/execute/execution/reversal_entry_gate.py:65-112 — trend-reversal 충돌 게이트(숏인데 confirmed bullish_flip / 롱인데 confirmed bearish_flip 차단). regime steady-state veto가 아니라 추세전환 인지 기반 — 나쁜 숏/롱 제거. soft_weight로 유지(현 default observe). 단 confirmed bearish_flip이 지지반등롱 차단 가능성은 별도 검토(범위 외)
+- engine/execute/execution/reversal_entry_gate.py:65-112 — trend-reversal 충돌 게이트(숏인데 confirmed bullish_flip / 롱인데 confirmed bearish_flip 차단). regime steady-state veto가 아니라 추세전환 인지 기반 — 나쁜 숏/롱 제거. **상시 enforce 유지**(②S0 재설계로 mode 토글 폐기 — 2026-06-22 미러스윕 #11 감사 확인, 구 "soft_weight·현 default observe" 표기 stale 정정). confirmed bearish_flip 의 지지반등롱 차단 우려는 **carve-out(SupportDip/WyckoffSpring/LiquidationRecover 면제, reversal_entry_gate.py:40-50)로 해소됨**
 - engine/observe/analysis/confluence.py:173-174 — multi_timeframe.weighted_score×12 + market_bias.score×0.35 score 가중(소프트 prior 경로). 정답 패턴, 유지·확장(regime 정렬항 추가 자리)
 - engine/execute/execution/regime_side_gate.py:129-134 — favorability(롱=score/숏=100-score) 품질 score 변환. counter 차단과 별개의 등급 점수, 유지(size_mult 입력으로 재용도)
 - engine/execute/execution/executor.py:322-325 + signal/regime_engine_gate.py — ADX×vol_state 엔진-환경 FIT 게이트(trend엔진+range / MR엔진+trend suppress). long/short 방향 veto 아닌 setup 적합성, 유지(soft_weight)
@@ -79,7 +79,7 @@ regime을 소프트로 만드는 방식(2채널, 둘 다 in-code 검증된 기�
 - 지지반등 롱 bypass 제거 후 capitulation 가드(support_dip _capitulation_guard:91-93, RSI<30+vol2x+급락)가 falling-knife 방어로 유지되는가 — 방향veto 제거가 패닉진입 방어를 같이 제거하지 않는가
 
 ## 대표님 확인
-- reversal_entry_gate.py(:65-112)는 keep 판정(추세전환 충돌 기반, regime steady-state 아님)이나, confirmed bearish_flip 상황에서 지지반등 롱(SupportDip/Wyckoff Spring)이 차단될 수 있음. 이것이 도리#1(지지반등 롱 보존)과 충돌하는지 — 현 default observe라 즉시 행동영향은 없으나 enforce 전환 시 검토 필요(범위 외, 별도 결정)
+- reversal_entry_gate.py(:65-112)는 keep 판정(추세전환 충돌 기반, regime steady-state 아님). **상시 enforce 이며**(2026-06-22 미러스윕 #11 감사: mode 토글 폐기 확인), confirmed bearish_flip 상황의 지지반등 롱(SupportDip/Wyckoff Spring/LiquidationRecover) 차단 우려는 **carve-out 면제(reversal_entry_gate.py:40-50)로 이미 해소됨** → 도리#1(지지반등 롱 보존) 충돌 없음(구 "현 default observe·enforce 전환 시 검토" 표기 stale 정정)
 - engine_profile.py:954-966 regime_verdict observe 기록(CRYPTO_REGIME_ENGINE_OBSERVE_ENABLED)을 완전 삭제할지, 사이징 페널티 입력(secondary 모델 feature)으로 재용도할지 — 학습 trail 가치 vs 도리#6 플래그제거. delete로 잡았으나 사이징 입력으로 살릴 여지 있음
 - regime 정렬 score 가중치(α_reg)와 size_mult k·FLOOR·CEIL 구체값 — 도리#2(데이터게이팅 금지)에 따라 cohort/AUC로 튜닝 금지. 기존 in-code 규모(MTF×12, bias×0.35)에 논리적으로 정렬해 고정할 예정이나 정확한 수치는 코드 수정 단계에서 경제박사/퀀트 확정 필요
 
