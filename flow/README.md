@@ -49,7 +49,7 @@ infra/    인프라          common · state · policy · ops · notify · ws ·
 | **② 차트패턴/방향** | ✅ C-1~C-6 완료 | [decide/signal](decide/signal/plan.md) | SIGNAL_SCENARIO_REDESIGN.md | decide/signal(~50 엔진) |
 | **③ 지지저항** | 🔵 이론 구현됨, family/IC 정교화 | [observe/analysis](observe/analysis/plan.md) | SR_OBSERVE_REDESIGN.md | observe/analysis(zone_score·sr_levels) |
 | **④ 진입발주** | 🔵 ④-D′ 실교체 완료, 시나리오 상태머신·WS scalp 잔여 | [decide/scenario](decide/scenario/plan.md) | ENTRY_ORDER_REDESIGN.md, STEP4_NAMED_SCENARIOS_DESIGN.md | decide/scenario·thesis·grade, execute |
-| **⑤ 포지션관리** | 🔴 **DOC-ONLY (코드 0줄) — 최대 공백** | [manage/monitor](manage/monitor.md) | POSITION_MANAGE_REDESIGN.md | manage/manage·monitor |
+| **⑤ 포지션관리** | 🟢 출구엔진 빌드(~85-90%)·미러스윕 #12/#13 감사 S0/S1=0 (stale "DOC-ONLY" 정정) — 갭=시나리오 라우팅 소비 | [manage/manage](manage/manage/plan.md)·[manage/monitor](manage/monitor/plan.md) | POSITION_MANAGE_REDESIGN.md | manage/manage·monitor |
 
 > ①과 ③은 둘 다 observe/analysis 엔진(코드 공유)이라 계획도 [observe/analysis/plan.md](observe/analysis/plan.md)
 > 한 파일에 ① 슬라이스(A~E)·③ 슬라이스(R-1~)로 섹션 구분돼 누적된다.

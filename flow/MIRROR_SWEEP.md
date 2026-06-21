@@ -53,7 +53,7 @@
 | 10 | execute | **entry** | ✅ | (이 커밋) | 11파일 감사 + Codex MCP **S0/S1=0**. facade=후보 정규화기(주문X·broker/risk 미접촉)·**dual-impl 아님**(단일 직렬 enqueue→fire 경로, Codex HOLDS). dead surface(EntryEngine 게이트·entry_plan·system_registry)=clarity docstring 보완. ⭐**대표님 채택 2-leg 블렌딩 평단 RR 게이트** 설계(ENTRY_ORDER_REDESIGN §7, fill≈0 치료)+Codex S1 5건 반영(F2+F3 원자·leg분할·carve-out 좁게·학습위생). pytest 96 PASS |
 | 11 | execute | **execution** | ✅ | (이 커밋) | 최대 leaf 66파일 13k LOC, 자급 3렌즈 + Codex MCP **S0=0·S1=0(감사시점)**. ⭐mainnet 누수 0(3중게이트)·킬우회 0(event_reduce 유일 raw=fix 적용)·방향veto 0·회계/SL 부호 정확. **보완 2건**: event_reduce None-branch ALL_BLOCK fix(Codex SAFE)·reversal status 드리프트 정정. ⭐**신규 확정 S1=coid 멱등 double-fill**(uuid coid+scenario_queue retry, Codex 검수3 yes)→별도 codex_required 슬라이스. pytest 150+ PASS. **execute 2/2 ✅** |
 | 12 | manage | **manage** | ✅ | (이 커밋) | 출구엔진 5,611 LOC 20+파일, 자급 3렌즈 + Codex MCP **S0/S1=0**. SL no-retreat(set_stop_loss lock)·carve-out SL-배타성·disaster backstop·kill우회0·reduce_only·lookahead0·pyramiding Σrisk·adopter 무방비window0 전부 코드증명. ⭐**보완=tp_downward TP-vs-current-SL geometry 가드**(Codex 적발 S2: ratchet-SL 너머 손실측 TP 하향, 리드 disproof 를 Codex repro 가 반증=독립성 실증). pure function 가드+test 3건, Codex 재검수 5/5 PASS, pytest 14+회귀 PASS. ghost-drop/adopter S1-uncert=Codex non-issue 판정 |
-| 13 | manage | monitor | ❎ | — | flat `flow/manage/monitor.md` 존재→폴더 이전 필요 |
+| 13 | manage | **monitor** | ✅ | (이 커밋) | preset_safety 198 LOC + flat monitor.md 폴더 이전 완료. 자급 read + Codex MCP S0/S1=0. ⭐**보완=preset_safety 실작동 불능 복구**(Codex 적발: same-pair_id 매칭이 실 trade_logger 규약[opener.pair_id=closer.id]과 달라 실데이터 0매칭=silent no-op → id-map+mode+lookahead+daily-agg+crash 방어. Codex 실증 313매칭/STOP 도달). pytest 10 PASS(회귀3). **manage 2/2 ✅** |
 | 14 | learn | review | ❎ | — | ★learning_loop(Codex+Quant) |
 | 15 | learn | ai_native | ❎ | — | ★learning_loop |
 | 16 | infra | common | ❎ | — | 경량(계약·정합) |
@@ -64,7 +64,7 @@
 | 21 | infra | ws | ❎ | — | |
 | 22 | infra | backtest | ❎ | — | |
 
-> 기존 flat 잔재(루프 도달 시 폴더형 이전): `flow/manage/monitor.md`. (decide/signal·scenario 는 2026-06-21 정합 완료.)
+> flat 잔재 폴더 이전 완료: `flow/manage/monitor.md`→`flow/manage/monitor/{plan,research}.md` (#13, 2026-06-22). decide/signal·scenario 는 2026-06-21 정합 완료. **잔존 flat 0.**
 
 ## 4. 매 루프 마지막 브리핑 양식 (대표님 지정)
 ```

@@ -14,9 +14,10 @@ from engine.manage.monitor.preset_safety import (
 
 
 def _make_trade(side: str, direction: str, price: float, qty: float,
-                pair_id: str, ts: datetime, fee: float = 0.04):
-    """테스트용 trade dict."""
+                trade_id: str, pair_id, ts: datetime, fee: float = 0.04):
+    """테스트용 trade dict (id 포함 — 실제 trade_logger 규약)."""
     return {
+        "id": trade_id,
         "side": side,
         "direction": direction,
         "price": price,
@@ -30,14 +31,15 @@ def _make_trade(side: str, direction: str, price: float, qty: float,
 
 def _make_pair(open_price: float, close_price: float, qty: float,
                pair_id: str, close_ts: datetime, direction: str = "LONG"):
-    """매칭된 BUY-SELL 쌍."""
+    """매칭된 진입-청산 쌍 — trade_logger 실제 규약(opener.pair_id=closer.id, closer.pair_id=opener.id)."""
     open_ts = close_ts - timedelta(hours=1)
+    oid, cid = f"{pair_id}o", f"{pair_id}c"
     if direction == "LONG":
-        opener = _make_trade("BUY", "LONG", open_price, qty, pair_id, open_ts)
-        closer = _make_trade("SELL", "LONG", close_price, qty, pair_id, close_ts)
+        opener = _make_trade("BUY", "LONG", open_price, qty, oid, cid, open_ts)
+        closer = _make_trade("SELL", "LONG", close_price, qty, cid, oid, close_ts)
     else:
-        opener = _make_trade("SELL", "SHORT", open_price, qty, pair_id, open_ts)
-        closer = _make_trade("BUY", "SHORT", close_price, qty, pair_id, close_ts)
+        opener = _make_trade("SELL", "SHORT", open_price, qty, oid, cid, open_ts)
+        closer = _make_trade("BUY", "SHORT", close_price, qty, cid, oid, close_ts)
     return [opener, closer]
 
 
@@ -119,10 +121,50 @@ def test_unmatched_pairs_excluded():
         # 정상 쌍
         *_make_pair(100, 101, 1, "p1", now - timedelta(days=1)),
         # opener만 있음 (pair_id=None)
-        _make_trade("BUY", "LONG", 100, 1, None, now - timedelta(days=2)),
+        _make_trade("BUY", "LONG", 100, 1, "lone", None, now - timedelta(days=2)),
     ]
     with patch("engine.manage.monitor.preset_safety.get_trades", return_value=trades):
         v = evaluate_preset_safety("SOLUSDT", now=now)
     # 정상 쌍 1건만 카운트 → INSUFFICIENT
     assert v.metrics["trade_count_30d"] == 1
     assert v.status == "INSUFFICIENT_DATA"
+
+
+def test_same_pair_id_convention_does_not_match():
+    """#13 회귀: 구 'same pair_id' 규약(opener.pair_id==closer.pair_id)은 실 trade_logger 와
+    달라 매칭 0건이어야 한다(id-map 정정 검증)."""
+    now = datetime(2026, 5, 18, 12, 0, 0, tzinfo=timezone.utc)
+    # 양쪽에 같은 pair_id "p", id 없음 = 구(잘못된) fixture 형태
+    bad = [
+        {"id": "a", "side": "BUY", "direction": "LONG", "price": 100, "qty": 1,
+         "fee": 0.04, "pair_id": "p", "timestamp": (now - timedelta(hours=1)).isoformat(), "symbol": "SOLUSDT"},
+        {"id": "b", "side": "SELL", "direction": "LONG", "price": 101, "qty": 1,
+         "fee": 0.04, "pair_id": "p", "timestamp": now.isoformat(), "symbol": "SOLUSDT"},
+    ]
+    with patch("engine.manage.monitor.preset_safety.get_trades", return_value=bad):
+        v = evaluate_preset_safety("SOLUSDT", now=now)
+    # opener.pair_id="p" → id_map["p"] 없음 → 매칭 0
+    assert v.metrics["trade_count_30d"] == 0
+
+
+def test_lookahead_future_close_excluded():
+    """#13 회귀: close_dt > now 미래 timestamp 는 제외(lookahead 차단)."""
+    now = datetime(2026, 5, 18, 12, 0, 0, tzinfo=timezone.utc)
+    trades = _make_pair(100, 101, 1, "future", now + timedelta(days=1))  # 미래 청산
+    with patch("engine.manage.monitor.preset_safety.get_trades", return_value=trades):
+        v = evaluate_preset_safety("SOLUSDT", now=now)
+    assert v.metrics["trade_count_30d"] == 0
+
+
+def test_daily_aggregation_collapses_same_day():
+    """#13 회귀: 같은 날 여러 거래는 1 관측일로 집계(sharpe_obs_days < trade_count)."""
+    now = datetime(2026, 5, 18, 12, 0, 0, tzinfo=timezone.utc)
+    trades = []
+    # 12건 전부 같은 날(시각만 다름) → 관측일 1
+    for i in range(12):
+        trades.extend(_make_pair(100, 100.5, 1, f"d{i}", now - timedelta(minutes=i)))
+    with patch("engine.manage.monitor.preset_safety.get_trades", return_value=trades):
+        v = evaluate_preset_safety("SOLUSDT", now=now)
+    assert v.metrics["trade_count_30d"] == 12
+    assert v.metrics["sharpe_obs_days"] == 1  # 같은 날 집계
+    assert v.metrics["sharpe_30d"] is None     # 관측일 1 < min 5

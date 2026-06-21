@@ -1,6 +1,6 @@
 # ⑤ 포지션관리(Position Management) A→A' 재설계 — 설계 SSOT
 
-> 컴포넌트 ⑤(포지션관리) A→A' 캠페인 설계문서. 계층 = manage/manage·monitor. 엔진계획 = flow/manage/monitor.md.
+> 컴포넌트 ⑤(포지션관리) A→A' 캠페인 설계문서. 계층 = manage/manage·monitor. 엔진계획 = flow/manage/manage/plan.md · flow/manage/monitor/plan.md.
 > 착수 2026-06-20 (①②③④ 후, 5컴포넌트 마지막). ⚠️ **liquidation/SL/청산 액션 = codex_required 고위험** —
 > 본 문서는 *설계*. **구현은 대표님 승인 + Codex 게이트(자율금지).** 방향=setup 불변(veto 금지).
 
@@ -76,4 +76,4 @@ LLM exit sanity. **SL/TP/트레일/타임스톱 placeholder 아님.** 결함 2�
 - enforce(S3-S5)는 forward net-R cohort(n≥30, 현 max~21)+placeholder 임계 교체 + /codex-safety+/codex-quant 후(봇 ON=제일 마지막).
 - S5(시나리오 SL)는 최고위험 단일파일 → GPT-web 수동검수. 방향=setup 불변. 수치=문헌 prior(0-A).
 
-## 6. 자료조사·아이디어 누적 = flow/manage/monitor.md `## 자료조사·아이디어`. 새 파일 금지.
+## 6. 자료조사·아이디어 누적 = flow/manage/monitor/research.md (2026-06-22 폴더 이전 — 구 flat flow/manage/monitor.md). 새 파일 금지.

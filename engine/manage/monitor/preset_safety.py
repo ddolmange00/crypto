@@ -30,7 +30,8 @@ from engine.learn.review.trade_logger import get_trades
 SAFETY_SHARPE_FLOOR = 1.0           # 30일 Sharpe 최소값
 SAFETY_LOSS_WINDOW_DAYS = 7         # 누적 손실 윈도우 (일)
 SAFETY_CUMULATIVE_LOSS_FLOOR = -3.0 # 7일 누적 손실 한계 (%)
-SAFETY_MIN_TRADES_FOR_SHARPE = 10   # Sharpe 계산 최소 거래 수
+SAFETY_MIN_TRADES_FOR_SHARPE = 10   # 데이터 충분성 게이트(30일 내 종료 거래 최소 수)
+SAFETY_MIN_DAYS_FOR_SHARPE = 5      # 일별 Sharpe 최소 관측일 수(#13: 거래별→달력일 집계 정정)
 SAFETY_SHARPE_WINDOW_DAYS = 30      # Sharpe 평가 윈도우
 
 
@@ -61,43 +62,51 @@ def _compute_pair_pnl_pct(opener: dict, closer: dict) -> float:
     return (gross - buy_fee - sell_fee) / notional * 100 if notional > 0 else 0.0
 
 
-def _get_closed_pairs(symbol: str, since: datetime) -> List[tuple]:
-    """심볼의 종료된 BUY-SELL 쌍을 (close_time, pnl_pct) 리스트로 반환."""
+def _get_closed_pairs(symbol: str, since: datetime, now: datetime) -> List[tuple]:
+    """심볼의 종료된 진입-청산 쌍을 (close_time, pnl_pct) 리스트로 반환.
+
+    ⚠️ #13 정정(Codex thread 019eec3a): trade_logger 의 실제 pair 규약은
+    opener.pair_id == closer.id, closer.pair_id == opener.id (상호 cross-reference, *다른* 값,
+    trade_logger.py:163-164). 기존 'same pair_id 그룹핑'은 실데이터서 매칭 0건(항상 INSUFFICIENT)이라
+    id-map 매칭으로 정정. + lookahead 차단(close_dt <= now 상한).
+    """
     trades = get_trades(symbol)
-    # pair_id로 매칭
-    by_pair: dict = {}
-    for t in trades:
-        pid = t.get("pair_id")
-        if pid is None:
-            continue
-        by_pair.setdefault(pid, []).append(t)
+    id_map = {t.get("id"): t for t in trades if t.get("id") is not None}
 
     result = []
-    for pid, pair in by_pair.items():
-        if len(pair) != 2:
-            continue
-        # opener: BUY for LONG, SELL for SHORT
-        opener = next(
-            (
-                p for p in pair
-                if (p.get("direction") == "LONG" and p.get("side") == "BUY")
-                or (p.get("direction") == "SHORT" and p.get("side") == "SELL")
-            ),
-            None,
+    for opener in trades:
+        direction = opener.get("direction")
+        side = opener.get("side")
+        # opener = LONG→BUY / SHORT→SELL (진입측). closer 는 id_map 으로 역참조.
+        is_opener = (
+            (direction == "LONG" and side == "BUY")
+            or (direction == "SHORT" and side == "SELL")
         )
-        closer = next((p for p in pair if p is not opener), None)
-        if opener is None or closer is None:
+        if not is_opener:
+            continue
+        pid = opener.get("pair_id")
+        if pid is None:
+            continue  # 미청산 opener
+        closer = id_map.get(pid)
+        if closer is None:
+            continue
+        # 상호참조 검증(closer.pair_id == opener.id) — partial/오매칭 차단.
+        if closer.get("pair_id") != opener.get("id"):
+            continue
+        # #13 (Codex 권고 하드닝): trade_logger IMP-354 와 동일 venue(mode)만 매칭 — preset_safety
+        # 자체 방어(upstream 규약 의존 제거). mode 미설정(둘 다 None=테스트)은 통과.
+        if opener.get("mode") != closer.get("mode"):
             continue
         close_ts_raw = closer.get("timestamp") or closer.get("ts")
         if close_ts_raw is None:
             continue
         try:
-            close_dt = datetime.fromisoformat(close_ts_raw.replace("Z", "+00:00"))
+            close_dt = datetime.fromisoformat(str(close_ts_raw).replace("Z", "+00:00"))
         except (ValueError, AttributeError):
             continue
         if close_dt.tzinfo is None:
             close_dt = close_dt.replace(tzinfo=timezone.utc)
-        if close_dt < since:
+        if close_dt < since or close_dt > now:  # since 하한 + now 상한(lookahead 차단)
             continue
         pnl = _compute_pair_pnl_pct(opener, closer)
         result.append((close_dt, pnl))
@@ -105,20 +114,22 @@ def _get_closed_pairs(symbol: str, since: datetime) -> List[tuple]:
     return sorted(result, key=lambda x: x[0])
 
 
-def _compute_sharpe(pnl_series: List[float]) -> Optional[float]:
-    """일별 P&L 시계열 → 연환산 Sharpe Ratio (return std 기반).
+def _compute_sharpe(daily_pnl_series: List[float]) -> Optional[float]:
+    """*일별 합산* P&L 시계열 → 연환산 Sharpe Ratio (return std 기반).
 
-    Returns None if insufficient data or zero variance.
+    ⚠️ #13 정정(Codex thread 019eec3a): 입력은 거래별이 아니라 **달력일로 집계된** P&L% 여야 한다
+    (sqrt(252) daily annualizer 와 단위 정합). 거래별을 그대로 넣으면 Sharpe 라벨이 오염됐었다.
+    Returns None if 관측일 < SAFETY_MIN_DAYS_FOR_SHARPE 또는 zero variance.
     """
-    if len(pnl_series) < SAFETY_MIN_TRADES_FOR_SHARPE:
+    if len(daily_pnl_series) < SAFETY_MIN_DAYS_FOR_SHARPE:
         return None
-    n = len(pnl_series)
-    mean = sum(pnl_series) / n
-    variance = sum((x - mean) ** 2 for x in pnl_series) / (n - 1) if n > 1 else 0
+    n = len(daily_pnl_series)
+    mean = sum(daily_pnl_series) / n
+    variance = sum((x - mean) ** 2 for x in daily_pnl_series) / (n - 1) if n > 1 else 0
     std = math.sqrt(variance)
     if std == 0:
         return None
-    # 일별 P&L 가정 → 연환산 sqrt(252)
+    # 일별 return → 연환산 sqrt(252)
     return (mean * math.sqrt(252)) / std
 
 
@@ -139,13 +150,14 @@ def evaluate_preset_safety(
     since_30d = now - timedelta(days=SAFETY_SHARPE_WINDOW_DAYS)
     since_7d = now - timedelta(days=SAFETY_LOSS_WINDOW_DAYS)
 
-    pairs_30d = _get_closed_pairs(symbol, since_30d)
+    pairs_30d = _get_closed_pairs(symbol, since_30d, now)
     pairs_7d = [(t, p) for t, p in pairs_30d if t >= since_7d]
 
     metrics = {
         "trade_count_30d": len(pairs_30d),
         "trade_count_7d": len(pairs_7d),
         "sharpe_30d": None,
+        "sharpe_obs_days": 0,
         "cumulative_loss_7d_pct": sum(p for _, p in pairs_7d),
     }
 
@@ -161,9 +173,13 @@ def evaluate_preset_safety(
             triggered_rules=[],
         )
 
-    # Sharpe 30d 계산
-    pnl_30d = [p for _, p in pairs_30d]
-    sharpe_30d = _compute_sharpe(pnl_30d)
+    # Sharpe 30d: 거래별 P&L 을 *달력일*로 집계 후 일별 Sharpe(#13 정정 — sqrt(252) 단위 정합).
+    daily: dict = {}
+    for _dt, _p in pairs_30d:
+        daily[_dt.date()] = daily.get(_dt.date(), 0.0) + _p
+    daily_series = [v for _, v in sorted(daily.items())]
+    metrics["sharpe_obs_days"] = len(daily_series)
+    sharpe_30d = _compute_sharpe(daily_series)
     metrics["sharpe_30d"] = sharpe_30d
 
     triggered: List[str] = []
@@ -190,9 +206,11 @@ def evaluate_preset_safety(
             triggered_rules=triggered,
         )
 
+    # #13: sharpe_30d 가 None(관측일 부족/zero-variance)이어도 OK 도달 가능 → format 크래시 방어.
+    _sharpe_str = f"{sharpe_30d:.3f}" if sharpe_30d is not None else "N/A"
     return SafetyVerdict(
         status="OK",
-        reason=f"{symbol} 정상 운영 중 (30일 Sharpe={sharpe_30d:.3f}, 7일 누적={metrics['cumulative_loss_7d_pct']:.2f}%)",
+        reason=f"{symbol} 정상 운영 중 (30일 Sharpe={_sharpe_str}, 7일 누적={metrics['cumulative_loss_7d_pct']:.2f}%)",
         metrics=metrics,
         triggered_rules=[],
     )
