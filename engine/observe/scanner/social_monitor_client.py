@@ -134,7 +134,7 @@ class SocialMonitorClient:
                 continue
             age_minutes = (now_utc - ts).total_seconds() / 60
             ttl = e.get("ttl_minutes", 90)
-            if age_minutes <= ttl:
+            if 0 <= age_minutes <= ttl:   # 미래 timestamp(음수 age=clock오차/오기록) 제외 — lookahead 차단
                 valid_events.append(e)
         events = valid_events
 
@@ -419,7 +419,8 @@ def _parse_iso(value: Any) -> Optional[datetime]:
     # Handle RFC 2822 dates from RSS (e.g. "Thu, 15 May 2025 12:00:00 +0000")
     try:
         from email.utils import parsedate_to_datetime
-        return parsedate_to_datetime(text)
+        dt = parsedate_to_datetime(text)
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)   # 무offset RFC2822→aware 강제(naive 빼기 TypeError 차단)
     except Exception:
         pass
     try:

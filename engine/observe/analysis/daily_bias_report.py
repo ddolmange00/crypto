@@ -198,8 +198,8 @@ def generate_daily_bias(
                         ts_dt = ts_dt.replace(tzinfo=timezone.utc)
                     age_minutes = (now - ts_dt).total_seconds() / 60
                     ttl = float(event.get("ttl_minutes") or _MAX_SOCIAL_AGE_MINUTES)
-                    if age_minutes > max(ttl, _MAX_SOCIAL_AGE_MINUTES):
-                        logger.debug("Social event expired (%.0f min old): %s", age_minutes, event)
+                    if age_minutes < 0 or age_minutes > max(ttl, _MAX_SOCIAL_AGE_MINUTES):
+                        logger.debug("Social event out of fresh window (%.0f min): %s", age_minutes, event)
                         continue
                 except Exception:
                     # 신선도 검증 불가(timestamp 파싱 실패) → fail-closed: stale 누설 방지 위해 제외.

@@ -40,7 +40,7 @@
 |---|---|---|---|---|---|
 | 1 | observe | **analysis** | ✅ | `1ccc25c` | 51파일 감사 S0/S1=0, A1 breadth N/ρ̄ 정합·A3 fail-closed, Codex xhigh S0=0 |
 | 2 | observe | market_context | ✅ | `f682616`+M-1 | 감사 S0/S1=0 + M-1 Amihud illiquidity observe metric(record-only, Codex xhigh S0/S1/S2=0). 잔여 M-2~M-5=데이터/order-path 게이트(후속) |
-| 3 | observe | scanner | 🟡 | — | 21파일 감사 S0=0 + F1/F2/F3 social 미래-ts lookahead·aware 위생 적용(5592 PASS). flow 문서 작성됨. **Codex 검증·커밋 대기**(중간상태 — 재조사 말고 마무리만) |
+| 3 | observe | scanner | ✅ | (이 커밋) | 21파일 감사 S0=0(mainnet 공개GET 경계 clean) + F1/F2/F3 social 미래-ts lookahead·aware 위생(5592 PASS, 자급검증 — Codex 다운). backlog: stablecoin kill가드·WS-CVD forming·classifier SSOT |
 | 4 | observe | regime | ❎ | — | |
 | 5 | decide | signal | 🟡 | — | 폴더만(대표님)→plan.md 정합. 감사·research 미실시(②차트패턴, ~50엔진) |
 | 6 | decide | scenario | 🟡 | — | 폴더만(대표님)→plan.md 정합. 감사·research 미실시(④진입좌표 — order-path review_priority) |
