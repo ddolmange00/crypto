@@ -24,10 +24,12 @@ EQS/approach…)가 주문경로(build_scenario_signal→execute_signal) 어디�
 
 임계 원칙(0-A): 새 직관 임계 금지 — 전부 기존 캘리브값 재사용(SEQ RR SSOT·regime momentum 셀 버킷).
 
-S3(본 파일 + bot.py): fire-시점 veto **배선됨**(행동변경 키스톤). bot.py _fire_fn 이 execute_signal *전*
+S3: fire-시점 veto **배선됨**(행동변경 키스톤). **배선 위치 = `engine/decide/scenario/pipeline.py:187`
+`evaluate_scenario_fire_prechecks`**(2026-06-16 bot.py→pipeline 이전, bot.py 직접참조 0). execute *전*
 build_thesis 호출 → is_valid=False 면 "blocked" 반환 → scenario_queue 가 leg revert+retry(무발주). 모든
 disqualifier 는 fire-시점 fresh(stale carry veto 0). recompute/게이트 예외는 전부 fail-soft(over-block·
-crash 금지, G5). risk_engine.kill_switch 는 여전히 veto *후* 최종 게이트(우회 불가, G5).
+crash 금지, G5; thesis build 예외 자체는 2026-06-21 Codex S1 로 fail-CLOSED=skip). risk_engine.kill_switch 는
+여전히 veto *후* 최종 게이트(우회 불가, G5).
 """
 from __future__ import annotations
 
