@@ -47,7 +47,7 @@
 | 5 | decide | signal | ✅ | (이 커밋) | ~86파일 4그룹 감사+웹SOTA S0/S1=0(성숙·forming-drop 이중방어·부호 전엔진 clean·alt_gate 차단부호 정확). docstring 드리프트 3건 정정(④-D′ tilt 거짓라벨). backlog: multi_tf √N_eff·online eligibility·consensus 실측상관 |
 | 6 | decide | scenario | ✅ | (이 커밋) | 6파일 order-path 코어 감사 **S0 4축 clean·S1=0**(born_pct 부호·좌표 lookahead·frozen-mutation·kill우회). 코드결함0 → 변경없음(order-path+Codex 다운=대표님/Codex 게이트). backlog: maker-fill·expected-net-R observe |
 | 7 | decide | thesis | ✅ | (이 커밋) | 3파일 감사 S0/S1 code defect 0. ⭐D1~D8 방향 hard-veto ZERO(도리#1 준수: D1좌표/D2 RR/D6 panic=방향무관, D3 regime=journal-only veto 폐기). stale docstring 정정(배선 bot.py→pipeline). backlog: rvol parity·D2 expected-net-R |
-| 8 | decide | grade | ❎ | — | gate_policy review_priority |
+| 8 | decide | grade | ✅ | (이 커밋) | 5파일 감사 S0/S1=0 전부 clean. 등급↔레버리지 단조성 정상(80/70/60→A+/A/B/C→레버리지/사이징 단조 역전0)·lookahead 없음(engine_params default OFF)·kill우회 불가. 코드변경0(order-path/risk). **decide 4/4 ✅** |
 | 9 | risk | risk | ❎ | — | ★review_priority(risk_engine·kill_switch·kelly·correlation·duplicate) |
 | 10 | execute | entry | ❎ | — | ★review_priority |
 | 11 | execute | execution | ❎ | — | ★review_priority(broker·binance_virtual=실거래누수 1순위) |
