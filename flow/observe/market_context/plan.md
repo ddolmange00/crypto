@@ -22,7 +22,7 @@
 
 ## 4. 설계·업그레이드 계획 (data-first 금지 — 설계·observe-safe 먼저)
 정적 하드코딩 → **측정된 유동성 맥락**으로 진화. 빌드 순서:
-- **M-1 (헤드라인, 다음 빌드) — Amihud illiquidity observe metric**: `tier.py` 순수함수 `compute_amihud_illiquidity(candles_1d, window)` = mean(|ret|/dollar_vol). **record-only**(classify_symbol_tier 불변 — risk 소비 tier 미접촉). 일봉+24h volume(보유)·추가 API 0. 문헌 prior(Amihud 2002·JBF 2021, 0-A). 검증=순수함수 단위테스트. → 봇ON forward 후 illiq-percentile 로 tier 연속화(enforce=M-4, codex_required).
+- **M-1 ✅ (2026-06-22) — Amihud illiquidity observe metric**: `tier.py` 순수함수 `compute_amihud_illiquidity` = mean(|ret|/dollar_vol). **record-only**(classify_symbol_tier 불변). engine_profile `ctx["amihud_illiq"]` emit. 5586 PASS+8단위. → 봇ON forward 후 illiq-percentile 로 tier 연속화(enforce=M-4). 상세 §6.
 - **M-2 funding dead-store 해소**: wire(funding_weight 를 micro score 에 실반영 — behavior 변경, confluence score 영향 → Codex + cohort) vs remove(dead config 제거) — **대표님/설계 결정 후**. 현재는 문서화만.
 - **M-3 sector_strength 배선 확인**: `relative_strength.compute_sector_strength`(이미 존재) 소비처 점검 → observe 미배선이면 연결(novelty=배선, observe-safe).
 - **M-4 square-root impact sizing**: `slippage_model.walk_slippage_bps`(존재·OFF) 검증→활성화→sizing/gate 연결. **order-path/risk = codex_required(S1)**, 가장 마지막. mainnet 공개 GET·사이즈 *축소* 방향(누수 아님).
@@ -33,7 +33,16 @@
 ## 5. 완료사항
 | 항목 | 일자 | 검증 | 커밋 |
 |---|---|---|---|
-| 미러 스윕 #2 감사(3파일) + SOTA 리서치 + flow 폴더·계획 | 06-21 | researcher S0/S1=0, 소비경로 grep 추적 | (이 커밋) |
-| **다음 = M-1 Amihud observe metric 구현**(record-only, 순수함수+테스트) | — | — | — |
+| 미러 스윕 #2 감사(3파일) + SOTA 리서치 + flow 폴더·계획 | 06-21 | researcher S0/S1=0, 소비경로 grep 추적 | f682616 |
+| **M-1 Amihud illiquidity observe metric** — `tier.py compute_amihud_illiquidity`(순수, mean(\|ret\|/dollar_vol), fail-soft None, window=14 문헌prior) + engine_profile `ctx["amihud_illiq"]` record-only emit(`_g("candles_1d")` 재사용, classify_symbol_tier 불변) | 06-22 | 5586 PASS(+8 Amihud 단위), Codex xhigh §research, import OK | (이 커밋) |
 
-> ⚠️ 이 폴더는 루프1(analysis)과 달리 즉시-안전 패치가 아니라 **설계 슬라이스**(Amihud 신규·dead-store 결정)가 진짜 보완 → M-1 을 다음 빌드로 큐잉(투기 패치 회피, 0-C). plan.md 는 M-1 완료 시 완료보고서로 갱신.
+## 6. M-1 완료보고서 (2026-06-22)
+**목적**: 정적 하드코딩 tier 의 한계(시장데이터 무관)를 *측정된 유동성*으로 보강하는 토대. Amihud(2002) ILLIQ =
+"1$ 거래당 가격충격" = 저유동 식별의 문헌-검증(Brauneis JBF 2021) 지표.
+**구현**: `compute_amihud_illiquidity(candles_1d, window=14)` 순수함수 = 일간 `|close/prev_close−1| / (volume×close)` 의
+window 평균. 유효 close 만 체인 갱신(0/NaN gap 건너뜀), 표본<2·분모0·유효ratio0 → None(fail-soft). raw 반환
+(정규화·percentile = enforce M-4). `engine_profile` 가 `ctx["amihud_illiq"]` 로 **record-only** emit(tier emit 옆, _g 일봉 재사용).
+**안전**: classify_symbol_tier(risk_engine·gate 소비) **불변** = tier 분류·사이징·게이트 거동 무변경. amihud_illiq 는
+observe ctx 기록 전용(어떤 enforce 경로도 미소비). lookahead 없음(확정 일봉). 0-C 준수(투기 가드 무, 순수 추가).
+**검증**: 회귀 5586 PASS(+8 단위: fail-soft·수학항등·illiq>liquid·window경계), Codex xhigh = [research.md](research.md).
+**다음(이 엔진 잔여, 데이터/설계 게이트)**: M-2 funding dead-store(wire vs remove)·M-3 sector_strength 배선·M-4 tier 연속화(forward percentile, codex_required)·M-5 manipulation 가드. 전부 봇ON 데이터 또는 order-path → 후속 슬라이스.

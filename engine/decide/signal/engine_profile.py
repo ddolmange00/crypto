@@ -1190,6 +1190,16 @@ def _build_decision_context(
     except Exception:  # noqa: BLE001
         pass
 
+    # M-1 (market_context 미러스윕 #2): Amihud 비유동성 observe metric. record-only — classify_symbol_tier
+    # (risk 소비)는 불변. 정적 tier→측정유동성 토대(tier 연속화 enforce=M-4 forward 후). _g 일봉 재사용.
+    try:
+        from engine.observe.market_context.tier import compute_amihud_illiquidity
+        _illiq = compute_amihud_illiquidity(_g("candles_1d"))
+        if _illiq is not None:
+            ctx["amihud_illiq"] = _illiq
+    except Exception:  # noqa: BLE001 — observe-only, 진입 결정 무관
+        pass
+
     # 뉴스 통합 N1-2 (WORK_news_trading_integration): 진입 결정 시점에 *실제 참고 가능했던* 뉴스를
     # decision_id 와 함께 기록(forward-only, 회고 join용). url 제외·count cap. snapshot.news 비면 무영향.
     try:

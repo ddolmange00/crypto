@@ -32,7 +32,7 @@
 | # | layer | pkg | 상태 | 커밋 | 비고 |
 |---|---|---|---|---|---|
 | 1 | observe | **analysis** | ✅ | `1ccc25c` | 51파일 감사 S0/S1=0, A1 breadth N/ρ̄ 정합·A3 fail-closed, Codex xhigh S0=0 |
-| 2 | observe | market_context | 🟡 | — | 감사완료 S0/S1=0(`7bd377e`+). 정적 하드코딩→측정유동성 설계(plan §4). **다음 빌드=M-1 Amihud illiquidity observe metric**(record-only 순수함수). funding dead-store·sqrt-sizing=설계결정/codex |
+| 2 | observe | market_context | ✅ | `f682616`+M-1 | 감사 S0/S1=0 + M-1 Amihud illiquidity observe metric(record-only, Codex xhigh S0/S1/S2=0). 잔여 M-2~M-5=데이터/order-path 게이트(후속) |
 | 3 | observe | scanner | ❎ | — | provenance |
 | 4 | observe | regime | ❎ | — | |
 | 5 | decide | signal | 🟡 | — | 폴더만(대표님)→plan.md 정합. 감사·research 미실시(②차트패턴, ~50엔진) |

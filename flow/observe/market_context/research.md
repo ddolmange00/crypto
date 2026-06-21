@@ -28,3 +28,9 @@
 **기각(hype/벤더/근거불충분)**: Talos sigmoid 4bp(벤더 자랑)·Amihud premium 수익신호(크립토 약·horizon 불일치)·CoinGecko narrative "+2940%"(survivorship·단년극단·1·2등 익년 −50% 반증)·외부 manipulation 벤더(Nansen/LunarCrush, 내부 자급 가능)·pump-dump 수익분포를 임계로(공격자 관점).
 
 **출처**: [Brauneis JBF 2021](https://www.sciencedirect.com/science/article/pii/S0378426620303022) · [Amihud 2002](https://www.cis.upenn.edu/~mkearns/finread/amihud.pdf) · [Liu-Tsyvinski-Wu JoF 2022](https://onlinelibrary.wiley.com/doi/abs/10.1111/jofi.13119) · [Bouchaud √-law](https://arxiv.org/pdf/1811.05230) · [Pump-Dump microstructure arxiv 2504.15790](https://arxiv.org/html/2504.15790v1).
+
+### M-1 검증 (Codex xhigh 적대) — S0/S1/S2=0
+- **A 공식 PASS**: `abs(close/prev_close−1)/(volume×close)` 평균 = 표준 Amihud ILLIQ. Binance kline row[5]=Candle.volume(base) → ×close=dollar_vol 구조 정확(binance_live_client.py:672). window `-(w+1):`→w returns, prev_close 유효-close만 갱신. lookahead PASS(candles_1d=`_closed_candles("1d",60)` forming 드롭 기본 ON).
+- **B record-only PASS(핵심)**: 쓰기 1곳(engine_profile.py:1195), grep(execute/risk/manage/infra/learn/decide) 소비처 0. entry_evidence 명시키만 읽음(amihud_illiq 미读), scenario carry whitelist 미운반. classify_symbol_tier(risk 소비) 불변.
+- **C/D PASS**: 빈/표본<2/0·음수vol/0·NaN close→None. 계약 유지(신함수만 __all__ 추가), ctx 실패 try/except 흡수.
+- **S3 2건**: ①ratio 자체 finite 재검사 누락 → **수정 적용**(math.isfinite 가드, finite-or-None 계약 완성). ②window 비-int 타입 직접호출 예외 → 미수정(타입계약·호출부 default+try/except, order 영향 0).
