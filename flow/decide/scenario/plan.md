@@ -1,6 +1,7 @@
 # flow/decide/scenario — ④ 진입발주(Entry/Order) 엔진 계획
 
-> 코드 = `engine/decide/scenario·thesis·grade` + `engine/execute/entry·execution`. 계획 = 본 파일. 인덱스 [flow/README](../README.md).
+> 코드 = `engine/decide/scenario·thesis·grade` + `engine/execute/entry·execution`. **이 파일 = 계획→완료보고서** · 자료조사·감사 = [research.md](research.md) · 인덱스 [flow/README](../../README.md).
+> (이 ④계획은 scenario+thesis+grade+execute 광역; 미러 스윕 leaf 는 각각 — 본 #6 감사 = decide/scenario 6파일.)
 > 컴포넌트: ④진입발주(🔵 설계착수 2026-06-20) · 계층: decide(Scenario/Thesis/Grade) + execute · 전역 phase: [[PHASE_STATUS]]
 > 설계 SSOT: [[ENTRY_ORDER_REDESIGN]](pipeline/improvements/). ⚠️ **order-path/born_pct = codex_required 최고위험 — 구현은 대표님 승인+Codex 게이트.**
 
@@ -77,3 +78,11 @@ grade로 돎. A' = 척추(effective_breadth) 재사용해 C-slice 증거를 단�
 - Codex 재검수: **3건 resolved, 새 S0/S1=0**. born_pct S0 inert·sizing 단일채널 confirmed. 회귀 5509 PASS.
 - 범위(정직): REST scan→scenario queue/fire 경로만 A'. **WS scalp fast-path(bot_loops)=후속 슬라이스**(S2 정직표기).
   롤백 kill=CRYPTO_ENTRY_EVIDENCE_TILT. 봇 OFF→라이브 거동 즉시변화 없음(켜면 적용). 다음=WS path A' / ④-C 상태머신.
+
+## 감사 루프 완료보고서 (2026-06-22 — 미러 스윕 #6, decide/scenario 6파일)
+**목적**: order-path 코어(진입좌표/born_pct/fire/큐 상태머신) 정밀 감사 — 최고위험 + Codex 다운이라 **코드 변경 없이 안전 검증 + backlog**.
+**방법**: researcher(scenario_queue 40KB+pipeline 25KB+scenario_fire+types+policy+의존 전수) + general-purpose 웹 SOTA(CLI). 상세 [research.md](research.md).
+**결과: S0 4축 전부 clean·S1=0** — born_pct 부호(long/short 미러 정확)·좌표 lookahead(현재 mark+frozen enter1만)·frozen-mutation(replace 패턴)·kill_switch/실거래 우회(executor full-gate·paper broker) 모두 안전. fail-CLOSED·double-fire 차단·고아 방지 확인.
+**보완**: **코드 변경 0**(결함 없음 + order-path는 대표님+Codex 게이트라 Codex 다운 중 변경 안 함). 웹SOTA=현 구현이 production 베스트프랙티스(Nautilus FSM·Freqtrade timeout·doomed-evict) 이미 자체구현 확인.
+**검증**: 자가검증(4안전축 전수). ⚠️모델-독립 아님 — Codex 복구 시 재앵커 경로(2026-06-21 신규) 교차 권장. 회귀 무변경(코드 미수정).
+**backlog(전부 order-path/데이터 게이트)**: 재앵커 RR churn cohort·maker 체결확률 observe·expected-net-R first-passage observe→enforce·재앵커 통합테스트. 전부 대표님+Codex 게이트.

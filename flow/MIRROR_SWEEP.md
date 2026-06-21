@@ -45,7 +45,7 @@
 | 3 | observe | scanner | ✅ | (이 커밋) | 21파일 감사 S0=0(mainnet 공개GET 경계 clean) + F1/F2/F3 social 미래-ts lookahead·aware 위생(5592 PASS, 자급검증 — Codex 다운). backlog: stablecoin kill가드·WS-CVD forming·classifier SSOT |
 | 4 | observe | regime | ✅ | (이 커밋) | 5파일 감사 S0/S1=0 + ⭐regime=소프트 prior 도리준수 확인(5소비처 방향 hard-veto 0). F-clean dead 방향-veto 프로퍼티 제거 + M-1 VR/ER record-only 축(5597 PASS, 자급검증). **observe 계층 4/4 ✅** |
 | 5 | decide | signal | ✅ | (이 커밋) | ~86파일 4그룹 감사+웹SOTA S0/S1=0(성숙·forming-drop 이중방어·부호 전엔진 clean·alt_gate 차단부호 정확). docstring 드리프트 3건 정정(④-D′ tilt 거짓라벨). backlog: multi_tf √N_eff·online eligibility·consensus 실측상관 |
-| 6 | decide | scenario | 🟡 | — | 폴더만(대표님)→plan.md 정합. 감사·research 미실시(④진입좌표 — order-path review_priority) |
+| 6 | decide | scenario | ✅ | (이 커밋) | 6파일 order-path 코어 감사 **S0 4축 clean·S1=0**(born_pct 부호·좌표 lookahead·frozen-mutation·kill우회). 코드결함0 → 변경없음(order-path+Codex 다운=대표님/Codex 게이트). backlog: maker-fill·expected-net-R observe |
 | 7 | decide | thesis | ❎ | — | order-path review_priority |
 | 8 | decide | grade | ❎ | — | gate_policy review_priority |
 | 9 | risk | risk | ❎ | — | ★review_priority(risk_engine·kill_switch·kelly·correlation·duplicate) |
