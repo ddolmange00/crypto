@@ -19,10 +19,17 @@
 
 ## 2. 한 루프 절차
 ```
-① 자료조사  → research.md  (설치된 CLI/커넥터/플러그인 최대활용: mcporter exa·ollama web·WebSearch/Fetch·deep-research.
-                            필요시 skill/cli/커넥터 자율 생성·설치하며. 검색결과=가설→실코드 대조 0-A. 생성적 아이디어 렌즈.)
+① 자료조사  → research.md  ★**설치된 CLI 스택을 Bash로 직접 구동**(검증된 명령):
+     · exa 시맨틱검색: `mcporter call exa.web_search_exa query="..." numResults=5 --output text`
+     · 웹/아티클/GitHub README: `curl -s --max-time 40 "https://r.jina.ai/<URL>"`
+     · GitHub: `gh search repos "..." --sort stars --limit 8` / `gh repo view <o/r> --json stargazerCount,description`
+     · X: `twitter -c likes ddolmange00 -n 30 --full-text` / `twitter search "..." -n 10` / `twitter tweet <id>`
+     · YouTube 자막: `yt-dlp --write-sub --skip-download`. agent-reach 스킬(=이 스택 라우터)도 가용.
+     ⚠️**researcher 서브에이전트는 Bash 없음 → CLI 못 씀(2026-06-22 근본결함).** 웹 조사는 **메인루프 Bash** 또는
+     **general-purpose 서브(Bash 보유)**로. 검색결과=가설→실코드 대조 0-A. 생성적 아이디어 렌즈. hype 검증(star/백테/벤더 과장 기각).
 ② 구현계획  → plan.md
-③ 구현/코드 정밀감사·보완  (서브에이전트 병렬 감사 — 프롬프트는 매번 업그레이드. read-only researcher 다그룹 + 웹 SOTA.)
+③ 구현/코드 정밀감사·보완  (감사는 read-only researcher/Explore 다그룹 병렬 OK[코드읽기엔 Bash 불요], 프롬프트 매번 업그레이드.
+                            단 *웹 SOTA* 는 ① 처럼 Bash 가능 경로로. 투기가드 금지 0-C.)
 ④ 검수  (Codex 영역슬래시 xhigh + /deep-review ≥2 적대렌즈, 둘 다 가산. 버그+아이디어. S0만 차단.)
 ⑤ 보완 → ⑥ 재검수 → pytest PASS
 ⑦ 완성: plan.md 를 완료보고서로 갱신 + 커밋 + 본 트래커 체크 갱신
