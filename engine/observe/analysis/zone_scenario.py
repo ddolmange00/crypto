@@ -435,13 +435,23 @@ def refresh_fire_coords(rec: dict, mark: float, snapshot) -> Tuple[Optional[dict
             # ② stale 낙관 TP(enter1 기준): enter1↔frozen_tp 사이 새 저항(enter1 strictly 위만)
             overhead = [float(z.lo) for z in all_zones if float(z.lo) > enter1]
             if overhead and min(overhead) < frozen_tp:
-                return None, "tp_room_blocked"
+                # margin 계측(2026-06-21): 새 차단구조(min overhead)까지 남은 공간(new_room) vs 원 계획
+                # 공간(planned). new_room≈0 → 진짜 무공간(정당). new_room 이 planned 의 큰 비율이면
+                # 재앵커 가능했던 과차단(binary block) 후보 — reason 에만 임베드(조건·동작 byte-identical).
+                _blk = min(overhead)
+                _nr = (_blk - enter1) / enter1 * 100.0
+                _pr = (frozen_tp - enter1) / enter1 * 100.0
+                return None, f"tp_room_blocked new_room={_nr:.3f}% planned={_pr:.3f}%"
         else:  # short (미러)
             if not any(float(z.hi) >= m for z in all_zones):
                 return None, "no_resistance"
             underfoot = [float(z.hi) for z in all_zones if float(z.hi) < enter1]
             if underfoot and max(underfoot) > frozen_tp:
-                return None, "tp_room_blocked"
+                # margin 계측(미러): 새 차단구조(max underfoot)까지 남은 공간 vs 원 계획 공간.
+                _blk = max(underfoot)
+                _nr = (enter1 - _blk) / enter1 * 100.0
+                _pr = (enter1 - frozen_tp) / enter1 * 100.0
+                return None, f"tp_room_blocked new_room={_nr:.3f}% planned={_pr:.3f}%"
         return None, None                        # 통과 → frozen 좌표 그대로 발주
     except Exception:  # noqa: BLE001 — G5 검증 자체 실패=fail-soft frozen 진행(과차단·crash 금지)
         return None, None

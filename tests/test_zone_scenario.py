@@ -382,7 +382,8 @@ def test_refresh_long_tp_room_blocked(monkeypatch):
         _gz("1h", 109, 111, mark, 2),  # 원 frozen_tp 근방
     ])
     monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: sm)
-    assert zs.refresh_fire_coords(_rec(tp=109.0), mark, _snap(mark)) == (None, "tp_room_blocked")
+    _u, _r = zs.refresh_fire_coords(_rec(tp=109.0), mark, _snap(mark))
+    assert _u is None and _r.startswith("tp_room_blocked")  # reason 에 margin(new_room/planned) 임베드(2026-06-21)
 
 
 def test_refresh_long_tp_blocked_through_straddle(monkeypatch):
@@ -395,7 +396,8 @@ def test_refresh_long_tp_blocked_through_straddle(monkeypatch):
         _gz("1h", 109, 111, mark, 2),
     ])
     monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: sm)
-    assert zs.refresh_fire_coords(_rec(tp=109.0), mark, _snap(mark)) == (None, "tp_room_blocked")
+    _u, _r = zs.refresh_fire_coords(_rec(tp=109.0), mark, _snap(mark))
+    assert _u is None and _r.startswith("tp_room_blocked")  # reason 에 margin(new_room/planned) 임베드(2026-06-21)
 
 
 def test_refresh_empty_by_tf_frozen_proceed(monkeypatch):
@@ -441,8 +443,8 @@ def test_refresh_short_tp_room_blocked(monkeypatch):
         _gz("1h", 90, 92, mark, 2),
     ])
     monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: sm)
-    assert zs.refresh_fire_coords(_rec(side="short", sl=104.0, tp=92.0), mark, _snap(mark)) \
-        == (None, "tp_room_blocked")
+    _u, _r = zs.refresh_fire_coords(_rec(side="short", sl=104.0, tp=92.0), mark, _snap(mark))
+    assert _u is None and _r.startswith("tp_room_blocked")  # reason 에 margin 임베드(2026-06-21)
 
 
 def test_refresh_srmap_none_frozen_proceed(monkeypatch):
