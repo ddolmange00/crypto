@@ -1,60 +1,38 @@
-# flow/observe/analysis — 시장분석(①) + 지지/저항(③) 엔진 계획
+# flow/observe/analysis — 자료조사·아이디어 (research)
 
-> 코드 = `engine/observe/analysis/` · 계획 = 본 파일(2026-06-20 engine/→flow/ 중앙화). 인덱스 [flow/README](../README.md).
-> 컴포넌트: ①시장분석(✅ A→A' 완료) · ③지지저항(🔵 활성 R-1~R-3) · 계층: Observe · 전역 phase: [[PHASE_STATUS]]
-> 설계 SSOT: ① [[MARKET_ANALYSIS_OBSERVE_REDESIGN]] · ③ [[SR_OBSERVE_REDESIGN]](pipeline/improvements/).
+> 코드 = `engine/observe/analysis/` · 계획·완료보고서 = [plan.md](plan.md) · 인덱스 [flow/README](../../README.md).
+> 이 파일 = 자료조사·생성적 아이디어·감사 findings 누적(날짜 역순 위쪽이 최신). 2-파일 규칙(plan↔research) 2026-06-21.
 
-## 1. 목적
-시장 상태를 **여러 직교 정보원(추세·모멘텀·flow·포지셔닝·옵션·거시)에서 관측**해, 하류(Scenario/Thesis)가
-소비할 **단일 시장상태 벡터(방향·강도·conviction) + 지지/저항 zone(강도·기하)**를 산출한다. 결함은 "무엇을
-계산하나"가 아니라 "**어떻게 합치나**"였다(수동 가산상수·argmax·strength합 conviction → AUC≈0.49 무변별).
+---
 
-## 2. 구조 (모듈 맵)
-| 모듈 | 역할 | 상태 |
-|---|---|---|
-| `confluence.py`(507줄) | 라이브 결합 점수 (수동 가산상수 — **A' 슬라이스 C 에서 6그룹 Score 로 교체 예정**) | 🔴 라이브(교체 대상) |
-| `effective_breadth.py` | 상관-aware 결합 수학 (BR_eff·N_eff·shrunk_ic·conviction) — A' 척추 | 🟢 라이브(슬라이스 A) |
-| `cross_engine_confluence.py` | 직교그룹 합의 등급 + √N_eff strength | 🟢 observe(슬라이스 A) |
-| `zone_score.py` | S/R zone raw feature 정규화 + **ZoneStrength 가중합**(§4.1) | 🟢 observe(슬라이스 B) |
-| `sr_levels.py` | TF-aware graded S/R zone (GradedZone 6 raw feature) | 🟢 라이브 |
-| `zone_scenario.py` | zone → 진입 좌표(entry/SL/TP) | 🟢 라이브 |
-| `approach_character.py` | 접근 성격(orderly/panic → hold/break) | 🟢 observe |
-| `entry_quality.py` | expected_net_R(first-passage) | 🟢 observe |
-| `btc_multitf_state.py`·`btc_dominance.py` | BTC 다중TF anchor (G6) | 🟢 G6 배선(슬라이스 E, 알트만·BTC 자기제외) |
-| `regime입력`(→ engine/observe/regime) | 레짐 verdict (소프트 prior) | 🟡 observe |
-| `cvd_imbalance·order_flow·orderbook·vwap·volume_profile·positioning` | G3 flow / G4 포지셔닝 신호 | 🟢 라이브(일부) |
-| `indicators·technical·ma_alignment·multi_timeframe·vol_state·divergence·fibonacci·ichimoku·elliott·hurst` | 지표·G1/G2 | 🟢 라이브 |
+## 2026-06-21 — 미러 스윕 #1 정밀 감사 (51파일, 5-에이전트 병렬) + SOTA 생성리서치
 
-## 3. 설계·업그레이드 계획 (A→A', 상세 = [[MARKET_ANALYSIS_OBSERVE_REDESIGN]])
-raw 신호 계산은 유지, **결합 아키텍처 교체**: 정규화(winsor±3σ→z/rank) → 6 직교 소스 그룹 → 그룹내 denoise /
-그룹간 등가중 → `|Score|·√BR_eff·shrunk_IC` conviction. WHERE = zone-strength(승법 anchor×가법 modifier) +
-family-confluence `√N_eff`. 방향은 setup 소유(지지롱/저항숏), regime/MTF/BTC = 소프트 prior(veto 금지).
-척추수학 = `BR_eff = N/(1+(N−1)ρ̄)`(Buckle 2004) — 4-패널 전부 수렴.
+> 작업방식=flow↔engine 미러 스윕. researcher 5개 read-only 병렬: ①결합코어6 ②S/Rzone9 ③지표16 ④flow/regime19 ⑤웹SOTA.
+> 결론은 [plan.md §6 완료보고서](plan.md) — 여기엔 raw findings + SOTA backlog 보존.
 
-**빌드 순서**: A(✅)→B(✅)→C(✅)→D(✅ compute_conviction √BR_eff, learning_loop)→**E(다음): BTC anchor 배선·
-ADX-Hurst trend-range·basis+funding%ile·liq forward map·WS spot-perp CVD/OFI/microprice + slice-C2(market_bias
-component 분해)·slice-E IC(per-engine 측정 IC)**.
+### 감사 findings (S0/S1=0 전체, file:line)
+**A 결합코어**: ⭐A1 `market_state_score:218-224` n_active(신호수)/rho_bar(그룹기반) 척도불일치 → **수정완료**. `daily_bias` social TTL fail-open(:204) → **수정완료**. `effective_breadth.n_eff_from_corr:84` 음수 off-diag(출력클램프 [1,N]가 가드 — 무해, defer). `market_macro_context.conflicts_with:42` dead(defer). `daily_bias` 임계 하드코딩(:347-387, defer).
+**B S/Rzone**: S0=0. **entry_quality↔entry_quality_score = 중복 아님 확정**(room vs RR 별개, 합성관계). `sr_levels.select_significant_sr:451` ATR=0 시 reach=None→전zone 표시(표시전용, defer). zone 좌표 fire前 thesis D1/D2 재검증으로 lookahead 차단 확인. `family_confluence=br_eff_from_groups(n_fam,n_fam)`(:454) observe-diagnostic(quant glance).
+**C 지표/feature**: S0=0. vwap 밴드라벨 "불일치" = **오탐**(above/below 대칭, `_1σ`=시그마선돌파 정확, vwap.py:80-91). `volatility._percentile_rank:25`(<= self-inclusive) ↔ `vol_state:62`(midrank prior-only) 규약상이 → C2 backlog. `elliott.wave3_target_1618` 명칭레거시(주석명시·소비자정확, defer). indicators↔technical 중복아님(재사용), divergence↔divergence_baseline 별개(패턴 vs LSR/CVD baseline). 공식 표준일치(RSI Wilder·ATR·ADX·Stoch·Boll·MACD·SAR).
+**D flow/regime/misc**: S0/S1=0. **orderbook.py = live REST(/fapi/v1/depth?limit=20) wired 확정**(dead 아님, confluence.py:214 소비). `event_is_active:152` 미래=active = **macro_bias minutes_to_release 사전이벤트 윈도우에 load-bearing**(버그아님 — 뉴스재설계 이관). `btc_dominance.classify_phase:95` NaN 가드 비대칭(보수 fallthrough, defer). lookahead 가드 광범위 확인(rvol_tod·trend_reversal·baseline_warmstart·positioning).
 
-## 4. 목표
-- conviction net-R 변별 AUC **>0.55**(현재 0.49) — D 완료 + forward cohort 후 검정.
-- 결합이 상관 신호 이중카운트 제거(effective breadth) + 교차소스 합의 보상.
-- zone-strength 단일 등급(S/A/B/C) = 절대floor + 분위 하이브리드.
-- 각 슬라이스: 회귀0 + (codex_required 영역) Codex/deep-review S0/S1=0 + 문헌 prior 수치(0-A, IC-reweightable).
+### SOTA 생성리서치 (출처·hype판정·코드매핑)
+**TOP(진짜 새것·검증)**:
+1. **Meta-labeling**(López de Prado/Hudson&Thames — MR전략 OOS 17→63% precision↑, [hudsonthames.org](https://hudsonthames.org/does-meta-labeling-add-to-signal-efficacy-triple-barrier-method/)) — 방향이 아닌 *act/skip 2차필터*. `_collect_favorability_signals`→triple-barrier 라벨 학습=conviction AUC 직격. effective_breadth와 직교보완. Stage1=label-pipeline 토대, Stage2=enforce.
+2. **purged/embargo-CV + sample-uniqueness**(Frontiers 2026 — proper control 없으면 성능 "massively overstate", LightGBM R²=−10.94%, [frontiersin.org](https://www.frontiersin.org/journals/blockchain/articles/10.3389/fbloc.2026.1811716/full)) — 본 시스템 *모든* IC/AUC validator 측정신뢰도 직격. offline·결정적·Stage1 가능. PBO/DSR(backlog)와 묶음.
+3. **Corwin-Schultz spread proxy + realized-vol**(Frontiers stability-selection RV 0.84·CS 0.79, VPIN 0.65) — OHLC만(REST 최적합), CS는 신규. G3 직교추가. Stage1 가능.
+4. **HAR(X)-RV 변동성예측**(OI 외생, [springer](https://link.springer.com/article/10.1007/s42521-024-00123-2)) — *변동성*용(방향아님)=TP/SL폭·time-stop·sizing. ADX-Hurst와 직교. Stage1 가능.
+**TIER2**: VPIN toxicity(방향약함·decay중 → 진입회피 게이트만)·HMM 4-state(filtered만, lookahead함정 S0)·conformal prediction(uncertainty set, isotonic 보완).
+**기각(hype/벤더/중복)**: VPIN/Kyle/Amihud directional(stability 0.5경계·fee압도 net Sharpe음수)·"82% microstructure봇"(Frontiers 정면반박)·carry as 진입alpha(델타뉴트럴·2025음수)·Coinglass liq정밀좌표(자인 "estimated")·microprice(WS필수=기존 defer 중복).
 
-## 5. 완료사항
-| 항목 | 일자 | 검증 | 커밋 |
-|---|---|---|---|
-| 토대 `effective_breadth.py`(BR_eff/N_eff/shrunk_ic/conviction) | 06-19 | 22 PASS, codex_optional(순수) | 2df1295 |
-| 슬라이스 A: `cross_engine_confluence` 카운트→√N_eff | 06-19 | 회귀 PASS, observe | 2df1295 |
-| 슬라이스 C: `market_state_score.py` 6직교그룹 Score(observe, 라이브 .score 불변) | 06-20 | 5397 PASS, Claude+Codex(S2×3 적발→보완) | a072804 |
-| 슬라이스 D: `engine_profile.compute_conviction` strength합→\|Score\|·√BR_eff(learning_loop, D4 AUC0.49 치료) | 06-20 | 5400 PASS, 박사+Codex(S2×2 IC₀제거·safe-strength) | (커밋중) |
-| 슬라이스 B: `zone_score` ZoneStrength 가중합(§4.1) | 06-19 | 108 PASS, Claude+**Codex 독립검수**(S2 적발→보완) | 808138c |
-| **③ R-1**: ZoneStrength observe 배선(슬라이스 B 미배선 G1 해소) — engine_profile zf_ 블록서 동일 features 재사용→`zstr_sup_*`/`zstr_res_*` emit | 06-20 | 전체 PASS, 라이브검증(ETH zstr_=12 sane), Codex high S0/S1/S2=0(S3 doc) | 93eef32 |
-| **③ R-2**: approach_mod 주입 — `approach_strength_mod`(study hold-ratio) → 다가가는 zone strength 가감. approach_character 1회 조기산출 재사용(이중계산 회피) | 06-20 | 전체 PASS+1, 라이브검증, Codex high S0/S1/S2=0(byte-identical·single-compute·correct-zone, S3 doc) | 6a49e29 |
-| **③ R-3**: ZoneStrength forward-AUC validator(`analyze_zone_strength_forward.py`, offline) → ⚠️**AUC≈0.49 변별無**(Codex 확정 신뢰) | 06-20 | py_compile, Codex high S0/S1=0(lookahead차단·offline=live동형·polarity, S2 approach근사/aggregate라벨·S3 forming) | abcf261 |
-| **③ R-4a**: liq-magnet 직교 family(deriv) — ctx-proximity 경로(SSOT _raw_aux_levels 함정 회피), n_fam 변동 생성 | 06-20 | 전체 PASS+2, Codex high S0/S1=0(detection/좌표 untouched·_lqm reuse·lookahead) | 76bd229 |
-| **③ R-4b**: HVN/LVN volume-node family(vnode) — `build_volume_histogram`+`_norm_hvn_score`(HVN=강한S/R→1·LVN→0), ctx-proximity 패턴(좌표불변) | 06-20 | 전체 PASS+2신규, Codex high S0/S1=0(observe-safe·histogram정합·lookahead, S3 finite가드). ⚠️성능검증은 *제일 마지막*(미완성, 대표님 정정) | da3c00a |
-| **③ R-5**: mtf_zone_mult — `mtf_confluence_mult`(cross-TF 동가격 zone 합류 → strength 승수, placeholder 1.0 치료). srmap read-only, cap 1.6 | 06-20 | 전체 PASS+1신규, Codex high S0/S1=0(observe-safe·좌표불변·srmap read-only·no-op/cap·reuse·lookahead, S3 straddle주석). **③ R-1~R-5 observe slice 완료**(R-6=IC-reweight enforce=봇ON 데이터 *제일 마지막*) | (커밋중) |
+### 검증 (Codex xhigh 적대 퀀트) — S0=0
+- **A byte-identical PASS**: `rho_bar_from_groups` 추출 vs 구 `br_eff_from_groups`, 경계입력 240개 failures=0. 기존 소비자(engine_profile:1301·zone_score:454·entry_evidence:110) 무영향.
+- **B N/ρ̄ 교체 PASS**: 4신호/2그룹 → rho_bar=0.3333·br_eff=2.0(구 이진 0.1 대비 그룹내 중복 정당 할인 실증), conviction·br_eff 동일 rho_bar 정합, NaN/inf finite 흡수.
+- **C observe-only PASS**: execute/risk/decide/learn/bot/scripts grep — `market_*` enforce 소비 0(engine_profile ctx 기록 + read-only IC registry뿐). confluence=observe 직렬화만, entry_evidence tilt는 sq_score/conviction/zstr_*만 읽음.
+- **D fail-closed PASS+S3**: malformed ts skip, missing-ts는 기존대로 통과(의도 — 생산자 isoformat 보장, 정상 오드랍 0). S3=수용(범위 밖).
+- (Codex read-only 샌드박스라 pytest 미실행 — lead 가 5578 PASS 확인.)
+
+---
 
 ## 6. 자료조사·아이디어 (running log — 새 파일 금지, 여기 날짜로 누적)
 

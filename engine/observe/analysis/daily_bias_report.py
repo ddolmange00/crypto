@@ -202,7 +202,9 @@ def generate_daily_bias(
                         logger.debug("Social event expired (%.0f min old): %s", age_minutes, event)
                         continue
                 except Exception:
-                    pass
+                    # 신선도 검증 불가(timestamp 파싱 실패) → fail-closed: stale 누설 방지 위해 제외.
+                    logger.debug("Social event timestamp unparseable, skipping: %s", event)
+                    continue
 
             speaker = str(event.get("speaker") or "")
             direction = str(event.get("direction") or "")

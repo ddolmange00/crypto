@@ -28,7 +28,11 @@ import math
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
-from engine.observe.analysis.effective_breadth import br_eff, conviction as _conviction
+from engine.observe.analysis.effective_breadth import (
+    br_eff,
+    rho_bar_from_groups,
+    conviction as _conviction,
+)
 
 # ── 정규화 ref prior (문헌/규약 — forward-IC 보정 대상, 동결 아님) ────────────────────────────────
 _MTF_REF = 3.0          # established: multi_timeframe.weighted_score ∈ [-3,3]
@@ -42,8 +46,7 @@ _VWAP_SIGMA_REF = 2.0   # established 형태: gap 2σ → z=1.0
 _MACRO_REF = 50.0       # weak_shadow_tune: market_bias.score ∈ [-100,100], 50=의미임계(2·50=100→z=1.0)
 
 _IC_PRIOR = 0.03        # 측정 전 등가중 prior(1/N). effective_breadth 동형.
-_RHO_INTRA_GROUP = 0.8  # 단일그룹 firing = 상관(보수).
-_RHO_CROSS_GROUP = 0.1  # ≥2 직교그룹 firing = ~직교.
+# ρ̄ prior(intra 0.8 / cross 0.1) SSOT = effective_breadth.rho_bar_from_groups (블록구조 정합).
 _N_GROUPS = 6           # G1~G6 (coverage 분모)
 
 # orderbook enum → signed [-1,1] (threshold-anchor: base=0.5, strong=1.0)
@@ -221,7 +224,9 @@ def compute_market_state_score(
         1 for zs in by_group.values()
         if any(z is not None and math.isfinite(z) and _same_sign(z, score) for z in zs)
     )
-    rho_bar = _RHO_CROSS_GROUP if groups_firing >= 2 else _RHO_INTRA_GROUP
+    # 블록구조 ρ̄: 개별신호 N(n_active)과 그룹수 G(groups_firing)를 동일 블록모델로 묶어
+    # 그룹내 중복신호를 정당히 할인(구 이진 0.1/0.8 → N/ρ̄ 척도 정합, A1 보완 2026-06-21).
+    rho_bar = rho_bar_from_groups(n_active, groups_firing)
     return MarketStateResult(
         score=score,
         group_scores={g: round(m, 4) for g, m in present.items()},

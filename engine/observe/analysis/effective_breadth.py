@@ -88,30 +88,43 @@ def n_eff_from_corr(corr: Sequence[Sequence[float]]) -> float:
     return max(1.0, min(float(n), (n * n) / total))
 
 
+def rho_bar_from_groups(n_signals: int, n_groups: int) -> float:
+    """블록구조(그룹내 상관·그룹간 ~독립)에서 평균 페어상관 ρ̄ 추정 — 결합 수학 공용 SSOT.
+
+    N개 신호가 G개 직교그룹에 분포 시, 평균 페어상관 ρ̄ ≈ 그룹내쌍 비율×ρ_intra + 그룹간쌍 비율×ρ_cross.
+    그룹내 균등분포 가정(G로 나눔)으로 근사. 단일그룹(G≤1)→ρ_intra(전부 상관, 보수), 신호당 1그룹(G≥N)→
+    ρ_cross(전부 직교, 낙관 상한). N≤1 → 0.0(페어 없음=자명).
+
+    `br_eff_from_groups`(BR_eff 환산)와 `market_state_score`(이진 rho_bar 교체, N/ρ̄ 척도 정합)가 공유 —
+    개별신호 N 과 그룹수 G 의 단위를 동일 블록모델로 묶어 그룹내 중복신호를 ρ̄ 가 정당히 할인.
+    """
+    n = int(_finite(n_signals, 0.0))
+    if n <= 1:
+        return 0.0
+    g = int(_finite(n_groups, 0.0))
+    if g <= 1:
+        return _RHO_INTRA_GROUP                      # 단일그룹 = 전부 상관(보수)
+    if g >= n:
+        return _RHO_CROSS_GROUP                       # 신호당 1그룹 = 전부 직교(낙관 상한)
+    total_pairs = n * (n - 1) / 2.0
+    if total_pairs <= 0:
+        return _RHO_CROSS_GROUP
+    # 균등분포 근사: 그룹당 n/g 신호 → 그룹내쌍 = g·C(n/g,2), 나머지 = 그룹간쌍
+    per = n / g
+    intra_pairs = max(0.0, g * per * (per - 1) / 2.0)
+    cross_pairs = max(0.0, total_pairs - intra_pairs)
+    return (intra_pairs * _RHO_INTRA_GROUP + cross_pairs * _RHO_CROSS_GROUP) / total_pairs
+
+
 def br_eff_from_groups(n_signals: int, n_groups: int) -> float:
     """그룹 구조에서 평균 페어상관 추정 → BR_eff. 상관행렬 미가용 시 prior 경로.
 
-    N개 신호가 G개 직교그룹에 분포 시, 평균 페어상관 ρ̄ ≈ 그룹내쌍 비율×ρ_intra + 그룹간쌍 비율×ρ_cross.
-    그룹내 균등분포 가정(G로 나눔)으로 근사. n_groups≤0 또는 미상 → ρ_intra 단일그룹 보수가정.
+    `rho_bar_from_groups` 로 블록구조 ρ̄ 산출 후 `br_eff` 환산(N≤1 → N 자명). 기존 동작 byte-identical.
     """
     n = int(_finite(n_signals, 0.0))
     if n <= 1:
         return float(max(0, n))
-    g = int(_finite(n_groups, 0.0))
-    total_pairs = n * (n - 1) / 2.0
-    if g <= 1:
-        return br_eff(n, _RHO_INTRA_GROUP)         # 단일그룹 = 전부 상관(보수)
-    if g >= n:
-        return br_eff(n, _RHO_CROSS_GROUP)          # 신호당 1그룹 = 전부 직교(낙관 상한)
-    # 균등분포 근사: 그룹당 n/g 신호 → 그룹내쌍 = g·C(n/g,2), 나머지 = 그룹간쌍
-    per = n / g
-    intra_pairs = g * per * (per - 1) / 2.0
-    intra_pairs = max(0.0, intra_pairs)
-    cross_pairs = max(0.0, total_pairs - intra_pairs)
-    if total_pairs <= 0:
-        return float(n)
-    rho_bar = (intra_pairs * _RHO_INTRA_GROUP + cross_pairs * _RHO_CROSS_GROUP) / total_pairs
-    return br_eff(n, rho_bar)
+    return br_eff(n, rho_bar_from_groups(n, n_groups))
 
 
 def shrunk_ic(ic_raw: Optional[float], n: int, *, k: float = _IC_SHRINK_K,
@@ -158,6 +171,7 @@ def conviction(score_abs: float, n_active: int, rho_bar: float, mean_ic: float) 
 __all__ = [
     "br_eff",
     "n_eff_from_corr",
+    "rho_bar_from_groups",
     "br_eff_from_groups",
     "shrunk_ic",
     "ic_weight",

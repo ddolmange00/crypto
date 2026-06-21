@@ -15,6 +15,7 @@ from engine.observe.analysis.effective_breadth import (
     conviction,
     ic_weight,
     n_eff_from_corr,
+    rho_bar_from_groups,
     shrunk_ic,
 )
 
@@ -96,6 +97,42 @@ def test_br_eff_from_groups_monotone_in_groups():
     # 그룹 많을수록(직교성↑) breadth↑
     vals = [br_eff_from_groups(6, g) for g in (1, 2, 3, 6)]
     assert vals == sorted(vals), vals
+
+
+# ── rho_bar_from_groups (블록구조 ρ̄ 공용 SSOT, A1 — N/ρ̄ 척도 정합) ──────────────────────────────
+def test_rho_bar_single_group_is_intra():
+    # 단일그룹 = 전부 상관 prior
+    assert rho_bar_from_groups(4, 1) == pytest.approx(0.8)
+
+
+def test_rho_bar_signal_per_group_is_cross():
+    # 신호당 1그룹(g≥n) = 전부 직교 prior
+    assert rho_bar_from_groups(4, 4) == pytest.approx(0.1)
+    assert rho_bar_from_groups(4, 9) == pytest.approx(0.1)
+
+
+def test_rho_bar_no_pairs_is_zero():
+    # N≤1 → 페어 없음 = 자명 0
+    assert rho_bar_from_groups(1, 1) == 0.0
+    assert rho_bar_from_groups(0, 3) == 0.0
+
+
+def test_rho_bar_block_structure_blends():
+    # 4신호·2그룹 → 그룹내쌍 2·ρ0.8 + 그룹간쌍 4·ρ0.1, 총6쌍 → (1.6+0.4)/6 = 0.3333
+    assert rho_bar_from_groups(4, 2) == pytest.approx((2 * 0.8 + 4 * 0.1) / 6)
+
+
+def test_rho_bar_consistent_with_br_eff_from_groups():
+    # br_eff_from_groups == br_eff(n, rho_bar_from_groups(n,g)) (공용 SSOT 항등)
+    for n, g in [(4, 2), (6, 3), (5, 2), (10, 4)]:
+        assert br_eff_from_groups(n, g) == pytest.approx(br_eff(n, rho_bar_from_groups(n, g)))
+
+
+def test_rho_bar_block_discounts_redundant_signals():
+    # A1 핵심: 4신호 2그룹(그룹내 중복)은 naive cross-only(0.1)보다 breadth 낮음(과대평가 제거).
+    block_aware = br_eff(4, rho_bar_from_groups(4, 2))
+    naive_cross = br_eff(4, 0.1)
+    assert block_aware < naive_cross
 
 
 # ── shrunk_ic / ic_weight ─────────────────────────────────────────────────────────────────────
