@@ -464,6 +464,14 @@ Installed external-skill source record, 2026-06-16:
 
 ## Material Idea Intake
 
+> **Self-driven self-development loop (대표님 directive 2026-06-21).** 위 material-intake 가 *자료-투척
+> 수동* 루프라면, 이건 **자가-구동(self-driven)** 짝이다: 대표님 지시·자료 없이도 매 사이클 내 *실수·마찰·
+> 역량 갭*을 스스로 진단해 전용 스킬·에이전트·가드를 자작하고, 필요한 CLI/MCP/커넥터/플러그인을 발굴·검증·
+> (저위험)설치한다. SSOT=`.claude/self_dev/SELF_DEV.md`(charter·권한경계), 원장=`.claude/self_dev/LESSONS.md`,
+> 도구후보=`.claude/self_dev/CAPABILITY_WISHLIST.md`, 실행=`/self-improve`. 자작물(스킬/명령/에이전트)은 완전
+> 자율(git 가역), 외부 코드 설치만 Vetting Gate+승인. 4 code guard 불가침은 동일. 새 세션은 이 루프를
+> 주기적으로(또는 실수 발생 직후) 돌려 다음 세션이 더 강하게 시작하게 한다.
+
 > **Standing capability-upgrade loop (대표님 directive 2026-06-16).** 대표님 will
 > continuously collect and drop source material — X-liked posts, candidate MCPs,
 > candidate skills, articles — with the standing goal of pulling this agent's
