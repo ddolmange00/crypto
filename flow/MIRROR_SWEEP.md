@@ -30,9 +30,10 @@
 ② 구현계획  → plan.md
 ③ 구현/코드 정밀감사·보완  (감사는 read-only researcher/Explore 다그룹 병렬 OK[코드읽기엔 Bash 불요], 프롬프트 매번 업그레이드.
                             단 *웹 SOTA* 는 ① 처럼 Bash 가능 경로로. 투기가드 금지 0-C.)
-④ 검수  (/deep-review ≥2 적대렌즈 자급스택 + 자가검증[호출부·계약·부호·lookahead] 기본. Codex는 가산옵션이나
-        ⚠️**블로킹 대기 금지** — 2026-06-22 codex exec 가 1h+ 0출력 사망(일몰~6/23 인증드롭). Codex 쓰려면 foreground 단발,
-        수분내 출력없으면 포기하고 자급검증으로 진행(모델-독립 아님 명시). 버그+아이디어. **S0만 차단.**)
+④ 검수  (/deep-review ≥2 적대렌즈 자급스택 + 자가검증[호출부·계약·부호·lookahead] + **Codex MCP 독립검수 적극**.
+        ⚠️**2026-06-22 대표님 교정**: Codex 살아있음 — `codex exec` CLI 경로만 죽음, **`mcp__codex__codex` MCP 도구는 정상**
+        (`cwd`=프로젝트·`sandbox=read-only`·`approval-policy=never`·`config={"model_reasoning_effort":"xhigh"}`). "Codex 다운"을
+        소극성 핑계로 쓰지 말 것. review_priority(★) leaf 는 Codex MCP 로 REFUTE confirmatory 필수. 버그+아이디어. **S0만 차단.**)
 ⑤ 보완 → ⑥ 재검수 → pytest PASS
 ⑦ 완성: plan.md 를 완료보고서로 갱신 + 커밋 + 본 트래커 체크 갱신
 ```
@@ -48,7 +49,7 @@
 | 6 | decide | scenario | ✅ | (이 커밋) | 6파일 order-path 코어 감사 **S0 4축 clean·S1=0**(born_pct 부호·좌표 lookahead·frozen-mutation·kill우회). 코드결함0 → 변경없음(order-path+Codex 다운=대표님/Codex 게이트). backlog: maker-fill·expected-net-R observe |
 | 7 | decide | thesis | ✅ | (이 커밋) | 3파일 감사 S0/S1 code defect 0. ⭐D1~D8 방향 hard-veto ZERO(도리#1 준수: D1좌표/D2 RR/D6 panic=방향무관, D3 regime=journal-only veto 폐기). stale docstring 정정(배선 bot.py→pipeline). backlog: rvol parity·D2 expected-net-R |
 | 8 | decide | grade | ✅ | (이 커밋) | 5파일 감사 S0/S1=0 전부 clean. 등급↔레버리지 단조성 정상(80/70/60→A+/A/B/C→레버리지/사이징 단조 역전0)·lookahead 없음(engine_params default OFF)·kill우회 불가. 코드변경0(order-path/risk). **decide 4/4 ✅** |
-| 9 | risk | risk | ❎ | — | ★review_priority(risk_engine·kill_switch·kelly·correlation·duplicate) |
+| 9 | risk | **risk** | ✅ | (이 커밋) | 23파일 자급 5-렌즈 + **Codex MCP confirmatory**(살아있음, 대표님 교정) 감사 **S0/S1=0**. ⭐코드증명 invariant(Codex 독립확인): carve-out SL-배타성·D8 tighten-only·kill 우위(손상→진입fail-CLOSED)·방향 hard-veto ZERO·lookahead 0. Codex 가 self-stack 맹점 1건 적발=**event_reduce None-branch ALL_BLOCK 우회(S2→leaf #11**, reduce_only·prod 주입됨이라 S0 아님). leaf #9 코드변경0(order-path→Codex/대표님). pytest 480 PASS. backlog: weekly/max-DD breaker·corr-adj heat·Kelly √N_eff. **risk 1/1 ✅** |
 | 10 | execute | entry | ❎ | — | ★review_priority |
 | 11 | execute | execution | ❎ | — | ★review_priority(broker·binance_virtual=실거래누수 1순위) |
 | 12 | manage | manage | ❎ | — | ★review_priority(청산) |
