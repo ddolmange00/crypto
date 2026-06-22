@@ -63,3 +63,20 @@ def test_seq_age_multiplier_monotone():
     base = STYLE_SPECS[SCALP].max_hold_native_min
     assert dy == STYLE_SPECS[DAY].max_hold_native_min / base
     assert sw == STYLE_SPECS[SWING].max_hold_native_min / base
+
+
+def test_sl_geometry_monotone_scalp_identity():
+    """S3: SL geometry 배수 단조 scalp(1.0) ≤ day ≤ swing (스윙=더 넓은 SL).
+
+    scalp=1.0 → structural_stop/stop_floor byte-identical. day 만 빠뜨리면 회귀 가드.
+    """
+    from engine.execute.execution.trade_style_policy import get_style_sl_geometry
+    sc = get_style_sl_geometry(SCALP)
+    dy = get_style_sl_geometry(DAY)
+    sw = get_style_sl_geometry(SWING)
+    assert sc.lookback_mult == 1.0 and sc.width_mult == 1.0  # byte-identical
+    assert sc.lookback_mult <= dy.lookback_mult <= sw.lookback_mult
+    assert sc.width_mult <= dy.width_mult <= sw.width_mult
+    # 미상 → scalp(가장 타이트 = fail-safe)
+    assert get_style_sl_geometry("garbage").width_mult == 1.0
+    assert get_style_sl_geometry(None).width_mult == 1.0

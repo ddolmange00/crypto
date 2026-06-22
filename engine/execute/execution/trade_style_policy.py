@@ -57,6 +57,35 @@ STYLE_SPECS = {
 }
 
 
+# ── S3: SL geometry by style (STYLE_SEPARATION_DESIGN S3 — structural_stop/stop_floor 가 소비) ──
+# 근본(설계 §2 P0-2 / 근본원인 #1): structural_stop(lookback 10·buffer 0.25·max 3%)·stop_floor(0.35%)
+# 가 *전역 고정* → scalp-native 타이트 geometry 가 swing 에 그대로 적용 = 스윙 조기청산.
+# StyleSpec.sl_basis(scalp tight_atr / day atr_struct / swing structural)를 *배수*로 물질화:
+#   - lookback_mult: structural swing window 깊이(bars). swing 은 더 깊은 스윙 구조 너머에 SL.
+#   - width_mult: ATR buffer·거리 cap·stop_floor 최소거리 = SL 폭. 보유 horizon·SL anchoring TF 가
+#     커질수록(scalp ~1-5m / day ~1h / swing ~4h) noise band 가 넓어 SL 도 넓어야 함.
+# **scalp = 전부 1.0 → 기존 거동 byte-identical**(회귀 0). day/swing 배수는 보수적 단조(1/1.5/2, 1/2/4)
+# — TF geometry 근거(0-A) + 정확값은 P5 cohort 도출(TBD-data, leverage_policy 선례). widen-only·risk%
+# 보존(executor qty 재계산)·fee_edge_gate 최종심판은 불변. 미상 style → scalp(가장 타이트=fail-safe).
+@dataclass(frozen=True)
+class StyleSLGeometry:
+    lookback_mult: float    # structural_stop lookback 배수 (base 10)
+    width_mult: float       # structural buffer/cap + stop_floor 최소거리 배수
+
+
+STYLE_SL_GEOMETRY = {
+    SCALP: StyleSLGeometry(lookback_mult=1.0, width_mult=1.0),   # byte-identical (현행 default)
+    DAY:   StyleSLGeometry(lookback_mult=2.0, width_mult=1.5),   # TBD-data P5
+    SWING: StyleSLGeometry(lookback_mult=4.0, width_mult=2.0),   # TBD-data P5
+}
+
+
+def get_style_sl_geometry(style: Any) -> StyleSLGeometry:
+    """style → SL geometry 배수. 미상/None → scalp(가장 타이트 = fail-safe, 면제로 안 샘)."""
+    s = normalize_style(style)
+    return STYLE_SL_GEOMETRY[s] if s is not None else STYLE_SL_GEOMETRY[SCALP]
+
+
 def normalize_style(raw: Any) -> Optional[str]:
     """문자열/Enum → 표준 스타일(소문자 trim). 미상은 None(호출부가 정책 결정 — fallback 자동삽입 금지).
 
@@ -113,4 +142,5 @@ def get_style_spec(style: Any) -> StyleSpec:
 
 __all__ = ["StyleSpec", "STYLE_SPECS", "SCALP", "DAY", "SWING",
            "normalize_style", "resolve_trade_style", "get_style_spec",
-           "coerce_to_valid_style"]
+           "coerce_to_valid_style",
+           "StyleSLGeometry", "STYLE_SL_GEOMETRY", "get_style_sl_geometry"]

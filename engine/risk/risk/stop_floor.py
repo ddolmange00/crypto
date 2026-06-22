@@ -113,7 +113,14 @@ def apply_stop_floor(
     if orig_stop_dist <= 0:
         return signal, None
 
-    floor_dist = _floor_pct() * entry
+    # S3: 최소 스탑거리 floor 를 style-aware 로 (STYLE_SEPARATION_DESIGN). scalp-native 0.35% floor 가
+    # swing 의 타이트 SL 을 충분히 넓히지 못함(스윙 조기청산). signal.trade_style(SSOT carry)로 width_mult
+    # 적용 — scalp ×1.0 = byte-identical, swing 은 더 큰 최소거리. widen-only·RR보존·fee_edge 심판 불변.
+    # 미상/None → scalp(가장 타이트 = fail-safe). (StyleSpec.sl_basis 소비 = 설계 근본원인 #1 배선.)
+    from engine.execute.execution.trade_style_policy import get_style_sl_geometry
+    _geo = get_style_sl_geometry(getattr(signal, "trade_style", None))
+
+    floor_dist = _floor_pct() * _geo.width_mult * entry
     atr_mult = _atr_mult()
     atr_f = _coerce_float(atr)
     if atr_mult > 0.0 and atr_f > 0.0:

@@ -61,6 +61,32 @@ def test_no_change_when_already_wide(monkeypatch):
     assert out is sig
 
 
+def _trade_signal_style(style, entry, sl, tp1, tp2):
+    from engine.decide.signal.trend_pullback import TradeSignal
+    return TradeSignal(
+        symbol="BTCUSDT", side="long" if tp1 >= entry else "short",
+        entry_price=entry, stop_loss=sl, take_profit_1=tp1, take_profit_2=tp2,
+        reason="t", analysis_score=85, trade_style=style,
+    )
+
+
+def test_s3_swing_wider_floor(monkeypatch):
+    """S3: swing(width_mult 2.0) → floor 0.35%→0.7%. 0.5% 스탑: scalp no-op / swing 0.7% 확장."""
+    monkeypatch.setenv("CRYPTO_STOP_FLOOR_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_STOP_FLOOR_PCT", "0.0035")
+    monkeypatch.setenv("CRYPTO_STOP_FLOOR_SCALE_TP", "1")
+    monkeypatch.delenv("CRYPTO_STOP_FLOOR_ATR_MULT", raising=False)
+    sig_sc = _trade_signal_style("scalp", 100.0, 99.5, 101.0, 102.0)  # 0.5% stop
+    sig_sw = _trade_signal_style("swing", 100.0, 99.5, 101.0, 102.0)
+    out_sc, d_sc = apply_stop_floor(sig_sc)
+    out_sw, d_sw = apply_stop_floor(sig_sw)
+    assert d_sc is None  # 0.5% > scalp 0.35% floor → no-op (byte-identical)
+    assert d_sw is not None
+    new_dist = abs(out_sw.entry_price - out_sw.stop_loss) / out_sw.entry_price
+    assert new_dist == pytest.approx(0.007, rel=1e-6)  # swing floor 0.7%
+    assert _rr(out_sw) == pytest.approx(_rr(sig_sw), rel=1e-6)  # RR 보존
+
+
 def test_widens_suicide_stop_and_preserves_rr(monkeypatch):
     """0.06% 스탑 → floor 0.35% 확장, TP 동일배율 → RR 보존."""
     monkeypatch.setenv("CRYPTO_STOP_FLOOR_ENABLED", "1")

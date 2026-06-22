@@ -79,8 +79,15 @@ def apply_structural_stop(
     if entry <= 0 or sl <= 0:
         return signal, None
 
+    # S3: SL geometry style-aware (STYLE_SEPARATION_DESIGN). signal.trade_style 가 SSOT carry 로
+    # 이미 신호에 실려 있음(executor resolve_trade_style 와 동일 소스) → SL 스테이지(executor:569)가
+    # style 결정(:810) 前이어도 여기서 직접 읽어 적용 가능(executor 순서 재배치 불요 = SL 좌표 S0 회귀 회피).
+    # 미상/None → scalp 배수(1.0) = byte-identical. swing 은 더 깊은 lookback·넓은 buffer/cap.
+    from engine.execute.execution.trade_style_policy import get_style_sl_geometry
+    _geo = get_style_sl_geometry(getattr(signal, "trade_style", None))
+
     cs = list(candles or ())
-    n = _lookback()
+    n = max(2, int(round(_lookback() * _geo.lookback_mult)))  # S3: scalp ×1.0 → 무변
     if len(cs) < n:
         return signal, None
     window = cs[-n:]
@@ -94,7 +101,7 @@ def apply_structural_stop(
     if swing <= 0:
         return signal, None
 
-    buf = max(0.0, _coerce(atr)) * _atr_buffer()
+    buf = max(0.0, _coerce(atr)) * _atr_buffer() * _geo.width_mult  # S3: scalp ×1.0 → 무변
     struct_sl = (swing - buf) if is_long else (swing + buf)
 
     # widen-only: 롱은 더 낮을 때, 숏은 더 높을 때만 (현재보다 넓음)
@@ -103,8 +110,13 @@ def apply_structural_stop(
     if (not is_long) and struct_sl <= sl:
         return signal, None
 
-    # 거리 cap (비정상 광폭 방지)
-    max_dist = entry * _max_pct()
+    # 거리 cap (비정상 광폭 방지). S3: swing 은 더 넓은 구조 SL 허용(cap ×width_mult).
+    # scalp(×1.0)은 _max_pct()(이미 <0.5) 그대로 = byte-identical. 스케일 결과가 0.5 이상으로
+    # 폭주할 때만 안전상한(0.49) 적용 — 미스케일(scalp) 값은 절대 조이지 않음(Codex S3).
+    _max_pct_eff = _max_pct() * _geo.width_mult
+    if _max_pct_eff >= 0.5:
+        _max_pct_eff = 0.49
+    max_dist = entry * _max_pct_eff
     if abs(entry - struct_sl) > max_dist:
         struct_sl = (entry - max_dist) if is_long else (entry + max_dist)
         # cap 후에도 현재보다 넓지 않으면 no-op
