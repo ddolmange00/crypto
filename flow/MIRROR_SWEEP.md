@@ -56,7 +56,7 @@
 | 13 | manage | **monitor** | ✅ | (이 커밋) | preset_safety 198 LOC + flat monitor.md 폴더 이전 완료. 자급 read + Codex MCP S0/S1=0. ⭐**보완=preset_safety 실작동 불능 복구**(Codex 적발: same-pair_id 매칭이 실 trade_logger 규약[opener.pair_id=closer.id]과 달라 실데이터 0매칭=silent no-op → id-map+mode+lookahead+daily-agg+crash 방어. Codex 실증 313매칭/STOP 도달). pytest 10 PASS(회귀3). **manage 2/2 ✅** |
 | 14 | learn | **review** | ✅ | (이 커밋) | ~10k LOC 25+파일, 자급 3렌즈 + **Codex MCP /codex-quant(§6 강제)** **S0(lookahead)=0·S1(survivorship/net-R)=0**. ⭐Codex 검수1 lookahead HOLDS 4축(reconstructor closed-only·인과창 2s grace·shadow forward·rollup archival)·검수2 survivorship/net-R SSOT HOLDS. ⭐**보완 3건**(learning-loop 하드닝): future_grace 단일상수(120s 누설 재발 drift 차단)·data_rollup win=net(gross 낙관오염)·engine_health 주석. pytest 244 PASS |
 | 15 | learn | **ai_native** | ✅ | (이 커밋) | 8.5k LOC 20파일, 자급 2렌즈 + **Codex MCP §6 강제** **S0(lookahead+order-path)=0**. self_evo=CLOSED net-R·watermark·bounded·LLM order-path 이중게이트·carve-out 미도달·no-retreat·HOLD fallback. ⭐**S1 신규(Codex 적발, 자급 맹점)**: weapon_weight 자동학습 **ARMED**(.env:61 SCHEDULER=1·override·실행흔적, 자급 "default OFF" 오판) — 표본누적 시 OOS 없는 in-sample 자동적용 snooping. bot_scan.py:690 주석 정정 + **task chip(대표님 결정: 비활성/WFA게이트/수용)**. **learn 2/2 ✅** |
-| 16 | infra | common | ❎ | — | 경량(계약·정합) |
+| 16 | infra | **common** | ✅ | (이 커밋) | 84 LOC(atomic_io·env), 리드 read + Codex MCP **S0/S1=0**. env=0-A 모범(발산 ""의미 보존). ⭐**보완=atomic_io 공유-tmp→pid-unique**(#9 적발: CLI --apply↔봇 cross-process torn-write 차단, kill_switch.json 등 안전 영속 강화, risk_engine 패턴 정합). Codex ①~④ PASS·SAFE·orphan 무해. pytest ~220 PASS |
 | 17 | infra | state | ❎ | — | |
 | 18 | infra | policy | ❎ | — | |
 | 19 | infra | ops | ❎ | — | |
