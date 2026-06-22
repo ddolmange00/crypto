@@ -132,18 +132,57 @@ def _pair(i, engine="TrendPullback", entry=100.0, sl=95.0, exit_=110.0):
     ]
 
 
+# ── S1-WFA: run_evolution_from_trades 는 이제 purged walk-forward 게이트를 거친다 ──────
+# (설계 flow/learn/ai_native/WFA_GATE_DESIGN.md §8). effectful mutation = OOS-validated only.
+# 단일 시간대 trade(_pair)는 OOS fold 가 비어 fail-closed(무mutation)되므로, mutation 경로를
+# 검증하는 테스트는 train(early)+oos(late) 두 시간대로 분할된 trade 를 공급해야 한다.
+_WFA_TRAIN_O, _WFA_TRAIN_C = "2026-01-01T00:00:00+00:00", "2026-01-01T02:00:00+00:00"
+_WFA_OOS_O, _WFA_OOS_C = "2026-06-01T00:00:00+00:00", "2026-06-01T02:00:00+00:00"
+
+
+def _pair_at(i, open_ts, close_ts, engine="TrendPullback", entry=100.0, sl=95.0, exit_=110.0):
+    oid, cid = f"o{i}", f"c{i}"
+    return [
+        {"id": oid, "ts": open_ts, "symbol": "BTCUSDT", "side": "BUY", "direction": "LONG",
+         "qty": 1.0, "price": entry, "signal": engine, "pair_id": cid,
+         "initial_entry_price": entry, "initial_stop_loss": sl},
+        {"id": cid, "ts": close_ts, "symbol": "BTCUSDT", "side": "SELL", "direction": "LONG",
+         "qty": 1.0, "price": exit_, "pair_id": oid},
+    ]
+
+
+def _wfa_split_trades(n_train=12, n_oos=8, engine="TrendPullback", **kw):
+    """train(early ts) + oos(late ts) 승리 pair — WFA 게이트 통과(net_r≈2.0 양 edge 지속).
+
+    OOS_FRAC=0.5 + n_train>n_oos → t_cut 이 train 블록(최소 close)에 떨어져 clean split."""
+    out = []
+    for i in range(n_train):
+        out += _pair_at(i, _WFA_TRAIN_O, _WFA_TRAIN_C, engine=engine, **kw)
+    for j in range(n_oos):
+        out += _pair_at(1000 + j, _WFA_OOS_O, _WFA_OOS_C, engine=engine, **kw)
+    return out
+
+
+def _set_wfa_env(monkeypatch):
+    """결정적 게이트 통과 환경(낮은 표본문턱 + OOS_FRAC=0.5 + embargo 0)."""
+    monkeypatch.setenv("CRYPTO_AINC_EVOLVE_MIN_CELL_SAMPLES", "5")
+    monkeypatch.setenv("CRYPTO_EVOLVE_WFA_OOS_FRAC", "0.5")
+    monkeypatch.setenv("CRYPTO_EVOLVE_WFA_MIN_OOS", "3")
+    monkeypatch.setenv("CRYPTO_EVOLVE_WFA_EMBARGO_HOURS", "0")
+
+
 def test_run_evolution_from_trades_end_to_end(monkeypatch, tmp_path):
-    monkeypatch.setenv("CRYPTO_AINC_EVOLVE_MIN_CELL_SAMPLES", "30")
+    _set_wfa_env(monkeypatch)
     monkeypatch.setenv("CRYPTO_AINC_EVOLUTION_HISTORY", str(tmp_path / "hist.jsonl"))
-    trades = []
-    for i in range(35):                      # 35 ≥ 30 → 학습 대상
-        trades.extend(_pair(i))              # 승리 롱: net_r ≈ (110-100)/5 = 2.0
+    trades = _wfa_split_trades(12, 8)        # train 12 + oos 8 승리 롱(net_r≈2.0, OOS 양 edge 지속)
     upd = run_evolution_from_trades(trades=trades, current_weapon_weights={}, dry_run=True)
-    assert "TrendPullback" in upd.weapon_weight_deltas
+    assert "TrendPullback" in upd.weapon_weight_deltas   # train delta 가 OOS 검증 통과
     assert upd.weapon_weight_deltas["TrendPullback"] > 0
     assert upd.dry_run is True
     assert upd.applied is False
-    assert upd.n_records == 35
+    assert upd.persisted is False            # dry_run → 영속 X
+    assert upd.n_records == 20               # 12 + 8 closed positions
+    assert "wfa" in upd.rationale
     assert (tmp_path / "hist.jsonl").exists()
 
 
@@ -162,17 +201,18 @@ def test_run_evolution_persists_on_apply(monkeypatch, tmp_path):
     """Step3 배선: applied(non-dry) 시 weapon_weights.json 에 절대 가중치 영속."""
     from engine.learn.ai_native.weapon_weights_store import load_weapon_weights
 
-    monkeypatch.setenv("CRYPTO_AINC_EVOLVE_MIN_CELL_SAMPLES", "30")
+    _set_wfa_env(monkeypatch)
     monkeypatch.setenv("CRYPTO_WEAPON_WEIGHTS_PATH", str(tmp_path / "w.json"))
     monkeypatch.setenv("CRYPTO_AINC_EVOLUTION_HISTORY", str(tmp_path / "h.jsonl"))
-    trades = []
-    for i in range(35):                      # 승리 TrendPullback ×35 (net_r≈2.0)
-        trades.extend(_pair(i))
+    trades = _wfa_split_trades(12, 8)        # 승리 TrendPullback train+oos (net_r≈2.0)
     upd = run_evolution_from_trades(trades=trades, dry_run=False)   # applied
     assert "TrendPullback" in upd.weapon_weight_deltas
+    assert upd.persisted is True             # 게이트 통과 → 영속
     w = load_weapon_weights(tmp_path / "w.json")
     assert "TrendPullback" in w
     assert w["TrendPullback"] > 1.0          # 양의 학습이 절대 가중치로 영속
+    from engine.learn.ai_native.weapon_weights_store import load_learned_as_of_ts
+    assert load_learned_as_of_ts(tmp_path / "w.json") == _WFA_TRAIN_C   # stamp = max train close
 
 
 def test_run_evolution_dry_run_does_not_persist(monkeypatch, tmp_path):
@@ -327,48 +367,45 @@ def test_eligibility_uses_n_net_r_not_n_closed(monkeypatch):
 # ─────────────────────────────────────────────────────────────────────────────
 def test_watermark_blocks_same_evidence_recompound(monkeypatch, tmp_path):
     """non-dry 1회 적용 후, 같은 trade 로 재실행 시 mutation skip(no_new_evidence)."""
-    monkeypatch.setenv("CRYPTO_AINC_EVOLVE_MIN_CELL_SAMPLES", "30")
+    _set_wfa_env(monkeypatch)
     monkeypatch.setenv("CRYPTO_AINC_EVOLUTION_HISTORY", str(tmp_path / "hist.jsonl"))
     wpath = tmp_path / "weapon_weights.json"
     monkeypatch.setenv("CRYPTO_WEAPON_WEIGHTS_PATH", str(wpath))
     import importlib
     import engine.learn.ai_native.weapon_weights_store as wws
     importlib.reload(wws)
-    trades = []
-    for i in range(35):
-        trades.extend(_pair(i))   # 동일 evidence set
-    # 1회차: 적용 → weight 변경 + digest 저장
+    trades = _wfa_split_trades(12, 8)   # 동일 evidence set (WFA 통과)
+    # 1회차: 게이트 통과 → weight 변경 + digest 저장
     u1 = run_evolution_from_trades(trades=trades, dry_run=False)
     w1 = wws.load_weapon_weights(wpath)
-    assert u1.weapon_weight_deltas  # 학습 발생
+    assert u1.weapon_weight_deltas and u1.persisted  # 학습 발생·영속
     assert wws.load_evidence_digest(wpath) is not None
     # 2회차: 같은 trade → no_new_evidence → mutation 없음, weight 불변
     u2 = run_evolution_from_trades(trades=trades, dry_run=False)
     w2 = wws.load_weapon_weights(wpath)
     assert u2.weapon_weight_deltas == {}
+    assert u2.persisted is False
     assert "no_new_evidence" in u2.rationale
     assert w1 == w2   # compounding 없음
 
 
 def test_watermark_new_evidence_allows_mutation(monkeypatch, tmp_path):
     """evidence 가 바뀌면(새 trade 추가) 다시 mutation 허용."""
-    monkeypatch.setenv("CRYPTO_AINC_EVOLVE_MIN_CELL_SAMPLES", "30")
+    _set_wfa_env(monkeypatch)
     monkeypatch.setenv("CRYPTO_AINC_EVOLUTION_HISTORY", str(tmp_path / "hist.jsonl"))
     wpath = tmp_path / "weapon_weights.json"
     monkeypatch.setenv("CRYPTO_WEAPON_WEIGHTS_PATH", str(wpath))
     import importlib
     import engine.learn.ai_native.weapon_weights_store as wws
     importlib.reload(wws)
-    trades = []
-    for i in range(35):
-        trades.extend(_pair(i))
+    trades = _wfa_split_trades(16, 8)
     run_evolution_from_trades(trades=trades, dry_run=False)
     d1 = wws.load_evidence_digest(wpath)
-    for i in range(35, 45):           # 새 trade 추가 → evidence 변경
-        trades.extend(_pair(i))
+    trades = _wfa_split_trades(16, 14)   # oos 청산 추가 → evidence 변경(여전히 clean split: train>oos)
     u2 = run_evolution_from_trades(trades=trades, dry_run=False)
     d2 = wws.load_evidence_digest(wpath)
     assert d2 != d1                   # digest 갱신
+    assert u2.persisted is True
     assert "no_new_evidence" not in u2.rationale
 
 

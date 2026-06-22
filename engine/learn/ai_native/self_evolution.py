@@ -202,6 +202,45 @@ def evolve_min_ts() -> str:
     return (os.environ.get("CRYPTO_EVOLVE_MIN_TS", "") or "").strip()
 
 
+# ── WFA(purged walk-forward) 게이트 튜너블 (S1 — in-sample snooping 차단) ──────────
+# 설계: flow/learn/ai_native/WFA_GATE_DESIGN.md (§8 권위 알고리즘, Codex thread 019eed8e).
+# 기본값=문헌 prior(López de Prado purged WFA·CLT 하한, 0-A) — 데이터 튜닝은 봇 ON 후 제일 마지막.
+
+
+def wfa_oos_frac() -> float:
+    """WFA OOS holdout 비율(최신 close_ts 분위수). default 0.30.
+
+    **0=OOS fold 없음→무mutation(안전 비활성)** — 구식 in-sample snooping 경로로 복귀가 아니라
+    학습 정지다(fail-closed). [0,1) 밖/오입력 → 0.30."""
+    try:
+        v = float(os.environ.get("CRYPTO_EVOLVE_WFA_OOS_FRAC", "0.30"))
+        return v if 0.0 <= v < 1.0 else 0.30
+    except (TypeError, ValueError):
+        return 0.30
+
+
+def wfa_min_oos() -> int:
+    """WFA per-engine OOS 검증 최소 net-R 표본. default 10.
+
+    train min_cell(evolve_min_cell_samples=50)과 합쳐 엔진당 ~60+ 거래 후에야 weight mutation
+    가능(보수). CLT 대략 하한 — fat-tail 보수 시 상향. <1 → 1."""
+    try:
+        return max(1, int(os.environ.get("CRYPTO_EVOLVE_WFA_MIN_OOS", "10")))
+    except (TypeError, ValueError):
+        return 10
+
+
+def wfa_embargo_hours() -> float:
+    """WFA purge embargo(시간). open_ts ∈ (t_cut, t_cut+embargo] 진입은 train/oos 양쪽서 제외.
+
+    동시포지션(max_open_positions=2) → `[open_ts,close_ts]` overlap 누수 차단(event-interval
+    purge, López de Prado embargo). default 24h. <0 → 24."""
+    try:
+        return max(0.0, float(os.environ.get("CRYPTO_EVOLVE_WFA_EMBARGO_HOURS", "24")))
+    except (TypeError, ValueError):
+        return 24.0
+
+
 def _median(vals: list) -> float:
     s = sorted(vals)
     m = len(s)
@@ -256,6 +295,7 @@ class EvolutionUpdate:
     dry_run: bool
     n_records: int
     ts: str = ""
+    persisted: bool = False   # S1-WFA: 실제 weapon_weights.json mutation 영속 여부(applied=not dry 와 구분)
 
 
 # ── Journal 로딩 ────────────────────────────────────────────────────────────
@@ -455,6 +495,8 @@ def derive_persona_deltas(
 def derive_weapon_deltas_from_cells(
     engine_cells: dict[str, dict],
     current_weights: dict[str, float],
+    *,
+    min_cell_override: Optional[int] = None,
 ) -> dict[str, float]:
     """engine 별 실현 net R expectancy → weapon weight 델타 (Step2 핵심).
 
@@ -468,9 +510,13 @@ def derive_weapon_deltas_from_cells(
       - 단일 갱신 **|Δ|≤delta_cap** (하드, EMA 와 분리 — 느린 적응).
       - **weight floor>0** — 부진 엔진도 0 으로 죽이지 않음(death 방지).
     키: trade_log signal(=runtime ``engine_name``) — aggregator lookup 키와 일치(직교: 선택용).
+
+    min_cell_override: WFA 게이트가 OOS fold(작은 표본)에서 *동일 신호*(상대중심화 포함)를
+        재산출해 train delta 와 방향일치를 비교할 때 사용(min_cell 을 min_oos 로 낮춤). None=기본.
     """
     deltas: dict[str, float] = {}
-    min_n = evolve_min_cell_samples()
+    # min_cell_override: 직접 호출자의 0/음수 오용 방어(max(1,…)) — eligibility 과도 완화 차단(Codex S3).
+    min_n = max(1, int(min_cell_override)) if min_cell_override is not None else evolve_min_cell_samples()
     k = evolve_shrinkage_k()
     cap = evolve_weight_delta_cap()
     floor = evolve_weight_floor()
@@ -548,6 +594,103 @@ def derive_weapon_deltas_from_cells(
         if abs(d) > 1e-4:
             deltas[engine] = d
     return deltas
+
+
+def _walk_forward_gate(
+    positions: list,
+    current_weights: dict[str, float],
+) -> tuple[dict[str, float], Optional[str], str]:
+    """S1: purged walk-forward acceptance gate — in-sample snooping 차단(hygiene gate).
+
+    설계 SSOT: flow/learn/ai_native/WFA_GATE_DESIGN.md §8 (Codex thread 019eed8e).
+
+    train(close_ts<=t_cut) fold 에서 weapon delta 산출 → OOS(open_ts>t_cut+embargo) fold 에 *동일
+    산식*을 재적용(min_cell→min_oos)해 **방향일치**(train·OOS delta 부호 동일)한 delta 만 통과
+    (**train-only commit**). 방향일치는 relative-centering(default)에서도 정확 — delta 부호가 절대
+    net-R 이 아닌 cohort 상대순위라, 같은 산식의 부호비교만이 일관 검증. event-interval purge 로
+    동시포지션(max_open=2) `[open_ts,close_ts]` overlap·inverted 누수 차단. learned_as_of_ts =
+    max(train.close_ts)(commit 데이터와 stamp 정합).
+
+    범위: **데이터 위생(snooping)** 까지만 보증 — selection 성능 일반화(후보집합 counterfactual
+    replay)는 별도(Stage2). order/coord 경로 불변(producer mutation 영속 여부만 게이트).
+
+    Returns: (surviving_deltas, learned_as_of_ts | None, rationale).
+             빈 fold/증거부족/OOS_FRAC<=0 → ({}, None, ...) (fail-closed = 무mutation).
+    """
+    from engine.learn.review.position_reconstructor import clean_stats, clean_stats_by_cell
+
+    usable = [p for p in positions if getattr(p, "r_multiple_net", None) is not None]
+    rows = []     # (p, open_dt, close_dt) — open/close 파싱가능 + open<=close(유효 interval)만
+    dropped = 0   # 파싱불가 또는 inverted(open>close=손상) → 양 fold 제외(Codex S0: 이중소속 차단)
+    for p in usable:
+        odt = _parse_ts(str(getattr(p, "open_ts", "") or ""))
+        cdt = _parse_ts(str(getattr(p, "close_ts", "") or ""))
+        if odt is None or cdt is None or cdt < odt:
+            dropped += 1
+            continue
+        rows.append((p, odt, cdt))
+
+    oos_frac = wfa_oos_frac()
+    min_oos = wfa_min_oos()
+    embargo = timedelta(hours=wfa_embargo_hours())
+
+    # OOS_FRAC=0(안전 비활성) 또는 표본 부족 → split 불가 → 무mutation(fail-closed).
+    if oos_frac <= 0.0 or len(rows) < 2:
+        return {}, None, f"wfa no-split (oos_frac={oos_frac} n={len(rows)} dropped={dropped})"
+
+    closes = sorted(cdt for _p, _odt, cdt in rows)
+    idx = min(max(int(math.floor((1.0 - oos_frac) * len(closes))), 0), len(closes) - 1)
+    t_cut = closes[idx]
+    oos_start = t_cut + embargo
+
+    # event-interval purge(상호배타): train=청산 cut 이전 / oos=진입 cut+embargo 이후 **AND 청산도 cut 이후**.
+    # 유효 interval(open<=close)에선 두 조건이 자연 배타이나, cdt>t_cut 을 명시해 이중소속을 코드로 봉인
+    # (Codex S0). boundary-crossing(open<=cut<close) + embargo band 진입은 양쪽서 제외.
+    train_rows = [(p, cdt) for p, _odt, cdt in rows if cdt <= t_cut]
+    oos = [p for p, odt, cdt in rows if odt > oos_start and cdt > t_cut]
+    train = [p for p, _cdt in train_rows]
+    purged = len(rows) - len(train) - len(oos)
+
+    if not train or not oos:
+        return {}, None, (
+            f"wfa empty-fold (train={len(train)} oos={len(oos)} purged={purged} dropped={dropped})"
+        )
+
+    cells_train = clean_stats_by_cell(train, by_regime=False)
+    cells_oos = clean_stats_by_cell(oos, by_regime=False)
+    # train delta = 영속 후보(train min_cell·LCB>0·상대중심화 자동강제 — 기존 산식 재사용).
+    train_deltas = derive_weapon_deltas_from_cells(cells_train, current_weights)
+    # OOS 검증 = *동일 산식*을 OOS fold 에 재적용(min_cell→min_oos)해 **방향일치** 확인(Codex S1).
+    #   relative-centering(default ON)에선 delta 부호가 절대 net-R 부호가 아니라 cohort 내 상대순위라
+    #   "delta<0 ⟺ OOS avg<=0" 가정이 틀림(LCB 양수지만 median 아래 엔진의 정당한 상대 하향을 오veto).
+    #   → train·OOS 가 *같은 신호*로 같은 방향을 낼 때만 통과(상향 LCB>0 도 derive 내부서 자동강제).
+    oos_deltas = derive_weapon_deltas_from_cells(
+        cells_oos, current_weights, min_cell_override=min_oos
+    )
+
+    surviving: dict[str, float] = {}
+    veto = 0
+    for engine, delta in train_deltas.items():
+        od = oos_deltas.get(engine)
+        # OOS 가 동일 방향(부호 일치)으로 움직일 때만 통과. OOS 신호 없음(표본부족/약함)=보수적 기각.
+        if od is not None and ((delta > 0 and od > 0) or (delta < 0 and od < 0)):
+            surviving[engine] = delta
+        else:
+            veto += 1
+
+    learned_as_of = None
+    if train_rows:                          # commit=train 데이터 → stamp=train 최신 close_ts(정합)
+        best_p = max(train_rows, key=lambda pc: pc[1])[0]
+        learned_as_of = str(getattr(best_p, "close_ts", "") or "") or None
+
+    # PF telemetry(soft, veto 아님 — fat-tail/zero-loss inf 취약 → 관측만; 하드 게이트는 방향일치).
+    pf_tr = clean_stats(train).get("profit_factor")
+    pf_oos = clean_stats(oos).get("profit_factor")
+    rationale = (
+        f"wfa train={len(train)} oos={len(oos)} purged={purged} dropped={dropped} "
+        f"cand={len(train_deltas)} kept={len(surviving)} veto={veto} pf_tr={pf_tr} pf_oos={pf_oos}"
+    )
+    return surviving, learned_as_of, rationale
 
 
 def _read_trade_log(path: Optional[Path] = None) -> list[dict]:
@@ -664,15 +807,28 @@ def run_evolution_from_trades(
         if load_evidence_digest() == digest:
             no_new_evidence = True
 
+    # S1-WFA: purged walk-forward acceptance gate(설계 §8) — effectful mutation = OOS-validated only.
+    # train fold delta 를 OOS fold 가 방향 비모순(LCB) 검증한 것만 통과(in-sample snooping 차단).
+    wfa_rationale = "no_new_evidence"
+    learned_as_of_ts: Optional[str] = None
+    persisted = False
     if no_new_evidence:
         weapon_deltas: dict[str, float] = {}
     else:
-        weapon_deltas = derive_weapon_deltas_from_cells(cells, current_weapon_weights)
-        # 적용(non-dry) 시에만 절대 가중치 누적·영속 (prev + delta, clamp) + digest 동봉.
+        weapon_deltas, learned_as_of_ts, wfa_rationale = _walk_forward_gate(
+            positions, current_weapon_weights
+        )
+        # 적용(non-dry) 시에만 절대 가중치 누적·영속 (prev + delta, clamp) + digest + as-of stamp.
+        # ⚠️ digest 는 실제 mutation(surviving 비어있지 않음) 시에만 저장 → gate veto 가 watermark
+        #    를 오염시키지 않음(같은 evidence 영구 skip = deadlock 방지, Codex S2).
         if not dry and weapon_deltas:
             from engine.learn.ai_native.weapon_weights_store import apply_evolution_update
             n_persist = sum(int(c.get("n_closed", 0) or 0) for c in cells.values())
-            apply_evolution_update(weapon_deltas, n_records=n_persist, evidence_digest=digest)
+            apply_evolution_update(
+                weapon_deltas, n_records=n_persist, evidence_digest=digest,
+                learned_as_of_ts=learned_as_of_ts,
+            )
+            persisted = True
 
     n_total = sum(int(c.get("n_closed", 0) or 0) for c in cells.values())
     eligible = sum(
@@ -681,8 +837,8 @@ def run_evolution_from_trades(
     )
     rationale = (
         f"source=trade_log cells={len(cells)} n_total={n_total} "
-        f"eligible(N>={evolve_min_cell_samples()})={eligible} weaponΔ={len(weapon_deltas)}"
-        + (" no_new_evidence" if no_new_evidence else "")
+        f"eligible(N>={evolve_min_cell_samples()})={eligible} weaponΔ={len(weapon_deltas)} "
+        f"persisted={persisted} | {wfa_rationale}"
     )
     update = EvolutionUpdate(
         weapon_weight_deltas=weapon_deltas,
@@ -694,6 +850,7 @@ def run_evolution_from_trades(
         dry_run=dry,
         n_records=n_total,
         ts=iso_now_kst(),
+        persisted=persisted,
     )
     _append_evolution_history(update)
     return update
@@ -756,6 +913,7 @@ def _append_evolution_history(update: EvolutionUpdate) -> None:
             "ts": update.ts,
             "dry_run": update.dry_run,
             "applied": update.applied,
+            "persisted": update.persisted,
             "n_records": update.n_records,
             "weapon_deltas": update.weapon_weight_deltas,
             "trigger_deltas": update.trigger_weight_deltas,

@@ -99,6 +99,22 @@ def load_evidence_digest(path: Optional[Path] = None) -> Optional[str]:
     return str(d) if d else None
 
 
+def load_learned_as_of_ts(path: Optional[Path] = None) -> Optional[str]:
+    """S1-WFA: 마지막 mutation 의 학습 cutoff(=max train close_ts, 설계 §8). 없으면 None.
+
+    이 가중치가 *어느 시점까지의* 데이터로 학습됐는지 audit/backtest-parity 용. live 적용은
+    이미 forward-only(과거 진입 미적용)라 live 게이트는 아님 — 감사 stamp."""
+    p = path or weapon_weights_path()
+    if not p.exists():
+        return None
+    try:
+        payload = json.loads(p.read_text(encoding="utf-8") or "{}")
+    except (OSError, json.JSONDecodeError):
+        return None
+    d = payload.get("learned_as_of_ts") if isinstance(payload, dict) else None
+    return str(d) if d else None
+
+
 def save_weapon_weights(
     weights: dict[str, float],
     *,
@@ -106,16 +122,19 @@ def save_weapon_weights(
     ts: Optional[str] = None,
     path: Optional[Path] = None,
     evidence_digest: Optional[str] = None,
+    learned_as_of_ts: Optional[str] = None,
 ) -> None:
     """atomic 저장 (tmp + os.replace). 스케줄러 write ↔ 봇 read 경합 방지.
 
     IMP-307: evidence_digest 동봉(=이 가중치를 만든 closed-trade 집합 지문). 다음 학습이
     동일 digest 면 mutation skip(no_new_evidence) → 같은 데이터 compounding 차단.
     evidence_digest=None(미지정) 이면 기존 digest 보존(소비측 hook 의 무관 save 가 지우지 않게).
+    S1-WFA: learned_as_of_ts 동봉(=학습 cutoff, max train close_ts). None 이면 기존 보존(동일 패턴).
     """
     p = path or weapon_weights_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     digest = evidence_digest if evidence_digest is not None else load_evidence_digest(p)
+    learned = learned_as_of_ts if learned_as_of_ts is not None else load_learned_as_of_ts(p)
     payload = {
         "weapon_weights": {str(k): round(float(v), 4) for k, v in weights.items()},
         "updated_at": ts or datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -123,6 +142,8 @@ def save_weapon_weights(
     }
     if digest:
         payload["last_evidence_digest"] = digest
+    if learned:
+        payload["learned_as_of_ts"] = learned
     atomic_write_json(p, payload, indent=2, sort_keys=True)  # R1-4 SSOT (mkdir+tmp+replace 동일)
 
 
@@ -132,10 +153,12 @@ def apply_evolution_update(
     n_records: int = 0,
     path: Optional[Path] = None,
     evidence_digest: Optional[str] = None,
+    learned_as_of_ts: Optional[str] = None,
 ) -> dict[str, float]:
     """학습 델타를 절대 가중치로 누적·저장. 가중치 = clamp(prev + delta, floor, ceil).
 
     IMP-307: evidence_digest 동봉 저장(다음 학습의 동일-데이터 skip 판정 기준).
+    S1-WFA: learned_as_of_ts 동봉(학습 cutoff stamp, max train close_ts — 설계 §8).
     Returns: 갱신된 절대 가중치 맵.
     """
     floor, ceil = _weight_bounds()
@@ -150,7 +173,10 @@ def apply_evolution_update(
             continue
         prev = float(current.get(engine, 1.0))
         updated[engine] = round(_clamp(prev + d, floor, ceil), 4)
-    save_weapon_weights(updated, n_records=n_records, path=path, evidence_digest=evidence_digest)
+    save_weapon_weights(
+        updated, n_records=n_records, path=path, evidence_digest=evidence_digest,
+        learned_as_of_ts=learned_as_of_ts,
+    )
     return updated
 
 
@@ -215,6 +241,7 @@ __all__ = [
     "weapon_weights_path",
     "learned_weights_enabled",
     "load_weapon_weights",
+    "load_learned_as_of_ts",
     "save_weapon_weights",
     "apply_evolution_update",
     "apply_learned_weights_to_candidates",

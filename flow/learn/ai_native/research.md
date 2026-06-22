@@ -40,5 +40,15 @@
 2. **CVaR/portfolio 노출 상한**(FinPos): ADD/HEDGE 가 per-action ratio 만 — correlation_guard heat 재사용해 aggregate net-delta CVaR 사전체크(LLM 상관집중 피라미딩 차단).
 3. **OOD-conservative routing**(FineFT): regime/표본분산 따라 shrinkage k 동적(소표본·고분산=강한 neutral 수축) + OOD regime 서 conservative weight.
 
+### S1 처리 (2026-06-22 — 대표님 결정=하이브리드, 구현완료)
+- **결정**: 즉시 비활성 → WFA 게이트 → sign-off 후 재가동(하이브리드).
+- **① interim 비활성**: `.env:61 SELF_EVOLUTION_SCHEDULER_ENABLED=0` (producer OFF, 데이터 위생 사전보호).
+- **② WFA 게이트 구현**: `self_evolution.py:_walk_forward_gate` — purged walk-forward(event-interval purge)
+  + train-only commit + **OOS 방향일치**(동일 산식 재적용, relative-mode 정확) + learned_as_of_ts stamp.
+  설계=`WFA_GATE_DESIGN.md`. **Codex /codex-quant 2패스(thread 019eed8e): 설계 조건부yes→S0×2+S1 수정→구현
+  sign-off yes.** pytest 5638 passed(신규 `test_self_evolution_wfa_gate.py` 10 + learner 4 갱신).
+- **③ 재가동 대기**: `SCHEDULER_ENABLED=1` 은 **대표님 sign-off 후**(설계 §7 ⑦). 봇 ON 후 in-sample vs OOS PF
+  격차 측정은 제일 마지막(설계결정엔 미사용 — design-first-data-last).
+
 ### 백로그
-- **S1: weapon_weight WFA/OOS 게이트(task_75d46311, 대표님 결정)** · CVaR 노출상한 · OOD shrinkage · action-proxy 경로 은퇴(net-R 통합). 전부 codex_required/Stage2.
+- ~~S1: weapon_weight WFA/OOS 게이트~~ ✅ 구현완료(sign-off 후 재가동) · CVaR 노출상한 · OOD shrinkage · action-proxy 경로 은퇴(net-R 통합). 나머지 codex_required/Stage2.
