@@ -67,10 +67,13 @@
 - 🔶 **⑤ enforce — S3 완료·S4/S5 잔여**: S3(구조 TP target enforce)=이미 live(dynamic_tp_reanchor.py:162,
   structural_exit_target ratchet). **S4(thesis 무효화→실청산)·S5(구조 SL enforce)=observe-only(#3b)·미enforce.**
   ⚠️ 실청산 order-path + [[feedback_early_exit_opportunity_cost]](조기컷=봇 #1 실패모드) → 보수적 진행:
-  - **S4**: 보수적 dual-gate(4H MSS flip 반대 AND closed-close 가 structural_invalidation 너머 — 강한 무효화만)
-    + mode 토글(off/observe/enforce, 기존 #3b observe 보존) + no-retreat + Codex /codex-safety. (다음 슬라이스)
-  - **S5(최고위험)**: 구조 SL = no-retreat lock 경유만. 설계 SSOT 가 **대표님 GPT-web 수동검수 권장**(모델독립
-    검증 불가분) → 구현 전 대표님 검수 게이트.
+  - ✅ **S4 완료 `3ccafc1`**: thesis 무효화 → reduce_only 전량청산 enforce. `_thesis_exit_mode()`
+    (CRYPTO_THESIS_EXIT_MODE, default observe=byte-identical / enforce=실청산, 대표님 플래그로 활성).
+    Codex /codex-safety xhigh S0=0. ⭐S1 수정: enforce 는 **종가확인(closed_close) 필수**(require_closed_close,
+    mark/wick 단발 청산 차단=조기컷 방지). MSS flip 무효화는 가격독립 유지. _close_full=reduce_only+risk gate
+    +kill_switch 경유(주문 단일경로 불변). S2: THESIS_INVALIDATED taxonomy/structural-exit 분류 추가. 신규 4 테스트.
+  - ⛔ **S5(최고위험, 미구현)**: 구조 SL enforce = no-retreat lock 경유만. 설계 SSOT 가 **대표님 GPT-web 수동검수
+    권장**(모델독립 검증 불가분, 단일 최고위험 파일) → **대표님 GPT-web 검수 후 구현**. 자율 구현 보류.
 
 ## 진행 로그
 - 2026-06-22: 계획 수립. style-separation 캠페인 완료(S1~S5, kelly 는 병렬세션). 다음 = R1.
