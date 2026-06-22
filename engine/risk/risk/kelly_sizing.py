@@ -144,6 +144,7 @@ def compute_kelly_size(
     avg_win_r: Optional[float] = None,
     avg_loss_r: Optional[float] = None,
     sample_size: Optional[int] = None,
+    trade_style: Optional[str] = None,
 ) -> KellySizeResult:
     """Kelly fraction 기반 권장 risk_pct 계산.
 
@@ -160,11 +161,16 @@ def compute_kelly_size(
         fallback_pct: 통계 부족 시 사용할 보수 비율 (기본 2%)
         win_rate / avg_win_r / avg_loss_r: 외부에서 집계한 메트릭 직접 주입
         sample_size: 메트릭 직접 주입 시 sample size 명시
+        trade_style: 해당 사이징의 trade_style(scalp/day/swing). 계산엔 직접 영향 X —
+            ``reason`` 에만 부착(어느 (engine,style) cell 로 사이징했는지 감사 가시화).
+            실제 style 분할은 상류 history builder(get_pnl_r_history_by_signal)가 수행한다.
 
     Returns:
         KellySizeResult — risk_pct 는 항상 [0, kelly_max_pct] 범위.
     """
     fb = max(0.0, min(fallback_pct, kelly_max_pct()))
+    # S5(P2-1): reason 접두 라벨(관측성 — 사이징/수식 무영향). style 미지정 시 빈 문자열.
+    _style_tag = f"style={str(trade_style).strip().lower()} " if trade_style else ""
 
     # ─── Equity sanity
     try:
@@ -185,7 +191,7 @@ def compute_kelly_size(
             risk_pct=fb, fraction_applied=kelly_fraction(),
             full_kelly=None, sample_size=0,
             win_rate=None, payoff_ratio=None,
-            reason="CRYPTO_KELLY_ENABLED=0 → fallback", used_fallback=True,
+            reason=f"{_style_tag}CRYPTO_KELLY_ENABLED=0 → fallback", used_fallback=True,
         )
 
     min_sample = kelly_min_sample()
@@ -222,7 +228,7 @@ def compute_kelly_size(
                 risk_pct=fb, fraction_applied=frac,
                 full_kelly=None, sample_size=0,
                 win_rate=None, payoff_ratio=None,
-                reason=f"invalid metrics (wr={win_rate}, aw={avg_win_r}, al={avg_loss_r}) → fallback",
+                reason=f"{_style_tag}invalid metrics (wr={win_rate}, aw={avg_win_r}, al={avg_loss_r}) → fallback",
                 used_fallback=True,
             )
 
@@ -242,7 +248,7 @@ def compute_kelly_size(
                 risk_pct=fb, fraction_applied=frac,
                 full_kelly=None, sample_size=n,
                 win_rate=None, payoff_ratio=None,
-                reason=f"sample {n} < min {min_sample} → fallback", used_fallback=True,
+                reason=f"{_style_tag}sample {n} < min {min_sample} → fallback", used_fallback=True,
             )
         full_k, p, b = _kelly_from_pnl_r(list(clean_history))
         used_n = n
@@ -258,14 +264,14 @@ def compute_kelly_size(
                     risk_pct=0.0, fraction_applied=frac,
                     full_kelly=None, sample_size=n,
                     win_rate=0.0, payoff_ratio=None,
-                    reason=f"sufficient sample ({n}) with zero wins → proven loss, no entry",
+                    reason=f"{_style_tag}sufficient sample ({n}) with zero wins → proven loss, no entry",
                     used_fallback=False,
                 )
             return KellySizeResult(
                 risk_pct=fb, fraction_applied=frac,
                 full_kelly=None, sample_size=n,
                 win_rate=p, payoff_ratio=b,
-                reason="no losses in history (payoff undefined) → fallback", used_fallback=True,
+                reason=f"{_style_tag}no losses in history (payoff undefined) → fallback", used_fallback=True,
             )
 
     # ─── 경로 3: 메트릭/이력 없음
@@ -274,7 +280,7 @@ def compute_kelly_size(
             risk_pct=fb, fraction_applied=frac,
             full_kelly=None, sample_size=0,
             win_rate=None, payoff_ratio=None,
-            reason=f"no history for signal={signal_name!r} → fallback", used_fallback=True,
+            reason=f"{_style_tag}no history for signal={signal_name!r} → fallback", used_fallback=True,
         )
 
     # ─── 음수 edge → 진입 금지 (0.0)
@@ -283,7 +289,7 @@ def compute_kelly_size(
             risk_pct=0.0, fraction_applied=frac,
             full_kelly=full_k, sample_size=used_n,
             win_rate=p, payoff_ratio=b,
-            reason=f"non-positive edge (full_kelly={full_k}) → no entry",
+            reason=f"{_style_tag}non-positive edge (full_kelly={full_k}) → no entry",
             used_fallback=False,
         )
 
@@ -295,7 +301,7 @@ def compute_kelly_size(
         risk_pct=risk, fraction_applied=frac,
         full_kelly=full_k, sample_size=used_n,
         win_rate=p, payoff_ratio=b,
-        reason=(f"signal={signal_name!r} f*={full_k:.4f} × {frac} = {scaled:.4f} "
+        reason=(f"{_style_tag}signal={signal_name!r} f*={full_k:.4f} × {frac} = {scaled:.4f} "
                 f"capped@{cap}"),
         used_fallback=False,
     )

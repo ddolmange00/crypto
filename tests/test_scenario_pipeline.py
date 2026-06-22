@@ -199,7 +199,7 @@ def test_scenario_fire_context_builds_risk_context():
 
 def test_scenario_fire_context_kelly_history_fail_soft():
     class _TradeLogger:
-        def get_pnl_r_history_by_signal(self, engine_name, limit=200):
+        def get_pnl_r_history_by_signal(self, engine_name, limit=200, *, trade_style=None):
             assert engine_name == "ZoneScenario"
             assert limit == 200
             return [0.5, -0.2]
@@ -208,7 +208,7 @@ def test_scenario_fire_context_kelly_history_fail_soft():
     assert ok_ctx.kelly_history_for("ZoneScenario") == [0.5, -0.2]
 
     class _BrokenTradeLogger:
-        def get_pnl_r_history_by_signal(self, engine_name, limit=200):
+        def get_pnl_r_history_by_signal(self, engine_name, limit=200, *, trade_style=None):
             raise RuntimeError("ledger busy")
 
     broken_ctx = ScenarioFireContext(trade_logger=_BrokenTradeLogger())
@@ -387,7 +387,7 @@ def test_execute_scenario_fire_order_calls_executor_with_risk_context_and_kelly(
             self.kwargs = kwargs
 
     class _TradeLogger:
-        def get_pnl_r_history_by_signal(self, engine_name, limit=200):
+        def get_pnl_r_history_by_signal(self, engine_name, limit=200, *, trade_style=None):
             return [1.0]
 
     signal = types.SimpleNamespace(symbol="ETHUSDT", side="long", engine_name="ZoneScenario")

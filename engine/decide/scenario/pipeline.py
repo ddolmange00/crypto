@@ -57,11 +57,18 @@ class ScenarioFireContext:
             consecutive_losses=current_update.get("consecutive_losses", 0),
         )
 
-    def kelly_history_for(self, engine_name: str, *, logger=None, symbol: str = "", limit: int = 200):
+    def kelly_history_for(
+        self, engine_name: str, *, logger=None, symbol: str = "", limit: int = 200,
+        trade_style: Optional[str] = None,
+    ):
         if self.trade_logger is None or not engine_name:
             return None
         try:
-            return self.trade_logger.get_pnl_r_history_by_signal(engine_name, limit=limit) or None
+            # S5(P2-1): (engine, trade_style) cell 분할 — get_pnl_r_history_by_signal 가 cell
+            # 표본<min_sample 시 engine-pool 폴백. trade_style=None → 기존 engine-pool(byte-identical).
+            return self.trade_logger.get_pnl_r_history_by_signal(
+                engine_name, limit=limit, trade_style=trade_style,
+            ) or None
         except Exception as exc:  # noqa: BLE001 - Kelly history failure falls back to static sizing
             if logger is not None:
                 logger.debug("[scenario_fire] Kelly R-history fetch failed %s: %s", symbol, exc)
@@ -284,6 +291,7 @@ def execute_scenario_fire_order(
         getattr(signal, "engine_name", None),
         logger=logger,
         symbol=signal.symbol,
+        trade_style=getattr(signal, "trade_style", None),  # S5(P2-1): per-style Kelly cell
     )
     entry_plan = getattr(signal, "entry_plan", None)
     execute_entry_plan = getattr(executor, "execute_entry_plan", None)

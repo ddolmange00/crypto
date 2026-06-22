@@ -1882,6 +1882,7 @@ class Executor:
                     equity=context.equity,
                     pnl_r_history=pnl_r_history,
                     fallback_pct=base,
+                    trade_style=getattr(signal, "trade_style", None),  # S5(P2-1): cell 감사 라벨
                 )
                 if base > 0 and kr.risk_pct >= 0:
                     kelly_factor = kr.risk_pct / base

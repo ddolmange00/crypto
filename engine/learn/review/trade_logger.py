@@ -570,9 +570,19 @@ def _kelly_rhistory_require_trade_style() -> bool:
     return raw in ("1", "true", "yes", "on")
 
 
+def _norm_trade_style(x) -> str:
+    """trade_style 정규화 (str/enum/None → lower 문자열).
+
+    Codex S2: 프로젝트 SSOT(trade_style_policy.coerce_to_valid_style)대로 enum 은 ``str(enum)``
+    이 'TradeStyle.DAY' 라 그대로 .lower() 하면 'day' cell 과 불일치 → 조용한 engine-pool 퇴행.
+    enum 이면 ``.value`` 우선 추출 후 정규화(문자열 입력은 byte-identical no-op)."""
+    v = getattr(x, "value", x)
+    return str(v).strip().lower() if v is not None else ""
+
+
 def _r_history_from_positions(
     trades: list, signal_name: str, limit: int = 200, symbol: Optional[str] = None,
-    *, venue: Optional[str] = None,
+    *, venue: Optional[str] = None, trade_style: Optional[str] = None,
 ) -> List[float]:
     """IMP-304/347: **포지션 단위** R배수 이력 (partial+full 1포지션 병합 = 이중계상 차단).
 
@@ -627,7 +637,8 @@ def _r_history_from_positions(
     except Exception:  # noqa: BLE001 — 데이터/ts-parse 등 예기치 못한 이상만 방어적 빈(base size)
         return []
     sym_u = symbol.upper() if symbol else None
-    rows = []
+    style_u = _norm_trade_style(trade_style)  # Codex S2: enum-safe
+    rows = []  # (close_ts, r, pos_style)
     for p in positions:
         if signal_name and (getattr(p, "signal", "") or "") != signal_name:
             continue
@@ -635,28 +646,49 @@ def _r_history_from_positions(
             continue
         r = getattr(p, r_attr, None)
         if r is not None:
-            rows.append((getattr(p, "close_ts", "") or "", round(float(r), 4)))
+            rows.append((
+                getattr(p, "close_ts", "") or "",
+                round(float(r), 4),
+                _norm_trade_style(getattr(p, "trade_style", "")),  # S5(P2-1), enum-safe
+            ))
     rows.sort(key=lambda x: x[0])  # close_ts 오름차순(오래된→최신)
-    r_list = [r for _, r in rows]
-    if limit and len(r_list) > limit:
-        r_list = r_list[-limit:]
-    return r_list
+
+    def _truncate(lst: List[float]) -> List[float]:
+        return lst[-limit:] if (limit and len(lst) > limit) else lst
+
+    # style-separation S5(P2-1): style 미지정 → engine-pool(기존 거동 byte-identical).
+    if not style_u:
+        return _truncate([r for _, r, _ in rows])
+
+    # (engine, style) cell 분할. Breakdown/TrendPullback 은 한 엔진명으로 scalp~swing 을 동적
+    # emit → 엔진명만 keyed 시 R-history 가 style 혼합 pooling = Kelly sizing EV 오염(Codex S2).
+    # cell 표본 ≥ Kelly min_sample 이면 style-cell 사용, 미달이면 engine-pool 폴백(표본 starve
+    # 회피 — 봇 ON cohort 누적 전까지 현행 거동 유지 = 순수 additive). limit 은 선택 풀에 적용.
+    from engine.risk.risk.kelly_sizing import kelly_min_sample
+    style_rs = [r for _, r, s in rows if s == style_u]
+    if len(style_rs) >= kelly_min_sample():
+        return _truncate(style_rs)
+    return _truncate([r for _, r, _ in rows])
 
 
 def get_pnl_r_history_by_signal(
     signal_name: str,
     limit: int = 200,
     symbol: Optional[str] = None,
+    *,
+    trade_style: Optional[str] = None,
 ) -> List[float]:
     """signal_name(engine_name) 기준 R배수 이력 — Kelly 동적 사이징 입력용.
 
     IMP-051 → IMP-304 → IMP-347: 포지션 단위(partial+full 병합) net-R(hygiene ON). `_r_history_from_positions` 위임.
     IMP-354: active venue 만으로 R-history 구성(paper 활성 시 과거 binance_virtual net-R 미혼입).
+    S5(P2-1): ``trade_style`` 지정 시 (signal, style) cell 분할 — cell 표본<min_sample 이면
+    engine-pool 폴백(starve 회피). None=기존 engine-pool(byte-identical).
     """
     from engine.learn.review.ledger_venue import resolve_active_venue
     return _r_history_from_positions(
         _load(), signal_name, limit=limit, symbol=symbol,
-        venue=resolve_active_venue(),
+        venue=resolve_active_venue(), trade_style=trade_style,
     )
 
 
@@ -1418,6 +1450,8 @@ class TradeLogger:
         signal_name: str,
         limit: int = 200,
         symbol: Optional[str] = None,
+        *,
+        trade_style: Optional[str] = None,
     ) -> List[float]:
         """인스턴스 로그 파일 기준 signal_name R배수 이력 반환 (Kelly 사이징 입력).
 
@@ -1425,11 +1459,13 @@ class TradeLogger:
         `_r_history_from_positions`(reconstructor SSOT) 위임.
         IMP-354: 봇 런타임 Kelly 사이징의 실제 경로 — active venue 만으로 R-history 구성
         (paper 활성 시 과거 binance_virtual net-R 미혼입, Codex S1).
+        S5(P2-1): ``trade_style`` 지정 시 (signal, style) cell 분할 — cell 표본<min_sample 이면
+        engine-pool 폴백. None=기존 거동(byte-identical).
         """
         from engine.learn.review.ledger_venue import resolve_active_venue
         with self._lock:
             trades = self._load()
         return _r_history_from_positions(
             trades, signal_name, limit=limit, symbol=symbol,
-            venue=resolve_active_venue(),
+            venue=resolve_active_venue(), trade_style=trade_style,
         )

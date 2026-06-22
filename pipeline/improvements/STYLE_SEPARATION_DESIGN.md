@@ -108,5 +108,11 @@
   - 검증: pytest 전체 EXIT=0(신규 1 가드). 커밋 = (아래). **campaign 코어(style-aware GATES S1~S4) 완료** — S5 는 잔여 P2 가 대부분 correct-by-design 으로 판명, 진짜 S2/S3 2건은 §backlog 추적.
 
 ## 7. Backlog (S5 후속 — 봇 ON cohort/별 슬라이스)
-- **[S2] kelly style-partition**(P2-1): `compute_kelly_size` 를 (signal_name, trade_style) keyed 로. 선결=`CleanPosition.trade_style` 필드 + reconstructor 채움(opener trade_style 로깅 확인) + kelly history builder 가 style 태깅 + executor 전달 + (engine,style) cell < min_sample 시 engine-pool 폴백(표본 starve 회피). learning_loop §6 = Codex+Quant 무겁게. 봇 ON 후 데이터로 검증.
+- ✅ **[S2] kelly style-partition**(P2-1) **구현 완료(S5-kelly 슬라이스, 2026-06-22)**: `compute_kelly_size`/R-history 가 (signal, trade_style) keyed. 5-layer:
+  ① `CleanPosition.trade_style` 필드 + reconstruct 가 `opener.trade_style` carry(미계측→"", style-blind pool).
+  ② `_r_history_from_positions(..., trade_style)`: (engine,style) cell ≥ `kelly_min_sample()` → style-only R, 미달 → engine-pool 폴백(starve 회피, style 필터는 limit 절단 *前*). style None/"" → byte-identical.
+  ③ `get_pnl_r_history_by_signal`(module+instance) + `pipeline.kelly_history_for`/`_fire_scenario_order` 가 `signal.trade_style` 전달.
+  ④ `compute_kelly_size(..., trade_style)` = reason 라벨만(수식 무영향), executor:1880 호출부 전달.
+  ⑤ enum-safe `_norm_trade_style`(`.value` 추출 — `TradeStyle.X` mis-bucket 차단, Codex S2).
+  검증: pytest 전체 EXIT=0(신규 7 style-partition 테스트 + scenario_pipeline mock 갱신). risk_pct·vol_target = style-blind 유지(불변). Codex /codex-review+/codex-quant xhigh(learning_loop §6) **S0/S1=0**, 적대 REFUTE(byte-identical/starve/fallback/lookahead/dataclass) 전부 기각, S2(enum)+S3×2(reason tag·limit 회귀가드) 적발→즉시 보완→재검수 resolved. **봇 ON 후 데이터로 per-style EV 검증**(현재 kelly 데이터 무축적=즉시이득 0).
 - **[S3] multi_tf shadow base_sig style 일관성**(P2-2): `shadow_preset_runtime` base_sig 선택이 style 혼합 → shadow exit 시뮬 style 우연. 저우선(shadow ledger-only).

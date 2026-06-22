@@ -54,6 +54,10 @@ class CleanPosition:
     r_multiple: Optional[float]  # 초기 진입가·초기 SL 기준 (gross, 수수료 미반영). 산출불가 시 None
     r_multiple_net: Optional[float] = None  # net_pnl / (초기risk × qty) — fee 반영 R (학습 신호). 산출불가 시 None
     regime: Optional[str] = None  # 체결 시점 regime (Step1 에서 채워짐)
+    # style-separation S5(P2-1): opener.trade_style(scalp/day/swing) carry — Kelly per-style
+    # R-history 분할용(엔진명만으론 scalp~swing 혼합 pooling = sizing EV 오염, Codex S2).
+    # "" = 레거시 미계측(trade_style 부재 opener) → style-blind pool 로 처리(byte-identical).
+    trade_style: str = ""
     build_id: str = ""            # 진입 시점 코드 버전 (Phase 2 stamp) — epoch 귀속용(Phase 4)
     # IMP-307: evidence watermark 용 식별자(자가발전 동일-데이터 재학습 차단). reconstruct 가 채움.
     opener_id: str = ""
@@ -441,6 +445,9 @@ def reconstruct_positions(trades: List[dict], *, venue: Optional[str] = None) ->
             r_multiple=round(r_mult, 4) if r_mult is not None else None,
             r_multiple_net=round(r_mult_net, 4) if r_mult_net is not None else None,
             regime=opener.get("regime"),
+            # style-separation S5(P2-1): opener trade_style carry(미계측 opener → ""). signal 처럼
+            # 결정적 attribution 키 — Kelly history builder 가 (signal, trade_style) cell 분할에 소비.
+            trade_style=str(opener.get("trade_style", "") or ""),
             build_id=str(opener.get("build_id", "") or ""),  # Phase 4: epoch 귀속 (진입 버전)
             # IMP-307 watermark id: opener + 청산 leg 식별자(ts 최신=final). 동일 evidence digest 용.
             opener_id=str(oid),
