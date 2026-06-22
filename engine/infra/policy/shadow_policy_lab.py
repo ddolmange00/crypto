@@ -18,14 +18,18 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional
 
+# #18: tier 분류 SSOT 위임 — 구 로컬 _BTC/_MAJOR/_symbol_tier 중복 제거(이중구현, alt_gate IMP-055 선례).
+# label-preserving 검증됨(classify_symbol_tier ≡ 구 _symbol_tier, 상수값 동일 btc/major_alt/small_alt).
+from engine.observe.market_context.tier import (
+    classify_symbol_tier,
+    TIER_BTC,
+    TIER_MAJOR_ALT,
+    TIER_SMALL_ALT,
+)
+
 KST = timezone(timedelta(hours=9))
 DEFAULT_SHADOW_PATH = Path("/Users/ljm/CRYPTO_PROJECT/data/shadow_trades.jsonl")
 
-TIER_BTC = "btc"
-TIER_MAJOR_ALT = "major_alt"
-TIER_SMALL_ALT = "small_alt"
-_BTC = frozenset({"BTCUSDT"})
-_MAJOR = frozenset({"ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT"})
 _TIER_SUFFIX = {
     TIER_BTC: "BTC",
     TIER_MAJOR_ALT: "MAJOR",
@@ -46,15 +50,6 @@ _RVOL_RE = re.compile(r"rvol=([0-9]+(?:\.[0-9]+)?)x", re.IGNORECASE)
 
 def _now_iso() -> str:
     return datetime.now(KST).isoformat(timespec="seconds")
-
-
-def _symbol_tier(symbol: str) -> str:
-    sym = str(symbol or "").upper()
-    if sym in _BTC:
-        return TIER_BTC
-    if sym in _MAJOR:
-        return TIER_MAJOR_ALT
-    return TIER_SMALL_ALT
 
 
 def _safe_float(value: Any, default: float = 0.0) -> float:
@@ -113,7 +108,7 @@ def _closed_pnl_pct(row: Mapping[str, Any]) -> Optional[float]:
 
 
 def _row_tier(row: Mapping[str, Any]) -> str:
-    return str(row.get("tier") or _symbol_tier(str(row.get("symbol") or "")))
+    return str(row.get("tier") or classify_symbol_tier(str(row.get("symbol") or "")))
 
 
 def _percentile(values: list[float], pct: float) -> Optional[float]:
