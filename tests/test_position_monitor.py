@@ -1236,3 +1236,93 @@ def test_s4_thesis_exit_enforce_holds_when_thesis_intact(tmp_path, monkeypatch):
         {"BTCUSDT": 64500.0}, closed_close_by_symbol={"BTCUSDT": 64500.0})  # price > inv → 유효
     assert "BTCUSDT" in broker.positions                     # 유지
     assert not any("thesis 무효화" in a for a in actions)
+
+
+# ── ⑤-S5 구조 SL backstop (2026-06-23, GPT 조건부승인 — GPT 지정 테스트) ──────────────
+
+def test_s5_structural_sl_enforce_long_tighten_allowed(tmp_path, monkeypatch):
+    """LONG inval=100 atr=4 buf=0.5 → target=98. 기존 SL 95 → 98 tighten 허용(no-retreat)."""
+    monkeypatch.setenv("CRYPTO_STRUCTURAL_SL_MODE", "enforce")
+    monkeypatch.delenv("CRYPTO_THESIS_EXIT_MODE", raising=False)   # S4 observe(미발화)
+    monkeypatch.setenv("CRYPTO_STRUCTURAL_SL_BUFFER_ATR", "0.5")
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.01, price=105.0, stop_loss=95.0, take_profit=130.0)
+    broker.positions["BTCUSDT"].structural_invalidation = 100.0
+    monitor = _make_monitor(broker, settings)
+    monitor.check_and_act({"BTCUSDT": 102.0}, atr_by_symbol={"BTCUSDT": 4.0})  # mark>target=98 → no SL hit
+    assert broker.positions["BTCUSDT"].stop_loss == pytest.approx(98.0)         # 95→98 tighten
+
+
+def test_s5_structural_sl_enforce_long_rejects_loosening(tmp_path, monkeypatch):
+    """LONG target=98 인데 기존 SL 99(더 타이트) → 98 거부(no-retreat=느슨화 차단)."""
+    monkeypatch.setenv("CRYPTO_STRUCTURAL_SL_MODE", "enforce")
+    monkeypatch.delenv("CRYPTO_THESIS_EXIT_MODE", raising=False)
+    monkeypatch.setenv("CRYPTO_STRUCTURAL_SL_BUFFER_ATR", "0.5")
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.01, price=105.0, stop_loss=99.0, take_profit=130.0)
+    broker.positions["BTCUSDT"].structural_invalidation = 100.0
+    monitor = _make_monitor(broker, settings)
+    monitor.check_and_act({"BTCUSDT": 102.0}, atr_by_symbol={"BTCUSDT": 4.0})
+    assert broker.positions["BTCUSDT"].stop_loss == pytest.approx(99.0)         # 유지(거부)
+
+
+def test_s5_structural_sl_enforce_short_tighten_allowed(tmp_path, monkeypatch):
+    """SHORT inval=100 atr=4 buf=0.5 → target=102. 기존 SL 105 → 102 tighten 허용."""
+    monkeypatch.setenv("CRYPTO_STRUCTURAL_SL_MODE", "enforce")
+    monkeypatch.delenv("CRYPTO_THESIS_EXIT_MODE", raising=False)
+    monkeypatch.setenv("CRYPTO_STRUCTURAL_SL_BUFFER_ATR", "0.5")
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_short(broker, "BTCUSDT", qty=0.01, price=95.0, stop_loss=105.0, take_profit=70.0)
+    broker.positions["BTCUSDT"].structural_invalidation = 100.0
+    monitor = _make_monitor(broker, settings)
+    monitor.check_and_act({"BTCUSDT": 98.0}, atr_by_symbol={"BTCUSDT": 4.0})    # mark<target=102 → no SL hit
+    assert broker.positions["BTCUSDT"].stop_loss == pytest.approx(102.0)        # 105→102 tighten
+
+
+def test_s5_structural_sl_enforce_short_rejects_loosening(tmp_path, monkeypatch):
+    """SHORT target=102 인데 기존 SL 101(더 타이트) → 102 거부."""
+    monkeypatch.setenv("CRYPTO_STRUCTURAL_SL_MODE", "enforce")
+    monkeypatch.delenv("CRYPTO_THESIS_EXIT_MODE", raising=False)
+    monkeypatch.setenv("CRYPTO_STRUCTURAL_SL_BUFFER_ATR", "0.5")
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_short(broker, "BTCUSDT", qty=0.01, price=95.0, stop_loss=101.0, take_profit=70.0)
+    broker.positions["BTCUSDT"].structural_invalidation = 100.0
+    monitor = _make_monitor(broker, settings)
+    monitor.check_and_act({"BTCUSDT": 98.0}, atr_by_symbol={"BTCUSDT": 4.0})
+    assert broker.positions["BTCUSDT"].stop_loss == pytest.approx(101.0)        # 유지(거부)
+
+
+def test_s5_default_observe_does_not_change_sl(tmp_path, monkeypatch):
+    """⑤-S5 default observe: SL 좌표 변경 안 함(현행 byte-identical)."""
+    monkeypatch.delenv("CRYPTO_STRUCTURAL_SL_MODE", raising=False)
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.01, price=105.0, stop_loss=95.0, take_profit=130.0)
+    broker.positions["BTCUSDT"].structural_invalidation = 100.0
+    monitor = _make_monitor(broker, settings)
+    monitor.check_and_act({"BTCUSDT": 102.0}, atr_by_symbol={"BTCUSDT": 4.0})
+    assert broker.positions["BTCUSDT"].stop_loss == pytest.approx(95.0)         # observe: 무변경
+
+
+def test_s5_skipped_when_s4_closes(tmp_path, monkeypatch):
+    """S4/S5 경합: S4 close tick 엔 continue → S5 set 미실행(포지션 청산됨)."""
+    monkeypatch.setenv("CRYPTO_THESIS_EXIT_MODE", "enforce")
+    monkeypatch.setenv("CRYPTO_STRUCTURAL_SL_MODE", "enforce")
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.01, price=105.0, stop_loss=90.0, take_profit=130.0)
+    pos = broker.positions["BTCUSDT"]
+    pos.scenario_type = "breakout_retest_long"
+    pos.structural_invalidation = 100.0
+    monitor = _make_monitor(broker, settings)
+    # closed_close 가 inval 이탈 확정 → S4 enforce close → continue → S5 미도달
+    actions = monitor.check_and_act(
+        {"BTCUSDT": 99.0}, atr_by_symbol={"BTCUSDT": 4.0},
+        closed_close_by_symbol={"BTCUSDT": 99.0})
+    assert "BTCUSDT" not in broker.positions                  # S4 가 청산
+    assert any("thesis 무효화" in a for a in actions)
+    assert not any("구조 SL backstop" in a for a in actions)  # S5 미실행

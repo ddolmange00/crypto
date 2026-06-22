@@ -63,6 +63,26 @@ def _thesis_exit_mode() -> str:
     return "enforce" if _os.getenv("CRYPTO_THESIS_EXIT_MODE", "observe").strip().lower() == "enforce" else "observe"
 
 
+def _structural_sl_mode() -> str:
+    """⑤-S5 구조 SL backstop 모드(대표님 GPT sign-off 2026-06-23 조건부승인). observe(default)=would-set 기록만
+    (현행 byte-identical) / enforce=set_stop_loss(no-retreat) 경유 적용. 대표님 게이트로 enforce
+    (env CRYPTO_STRUCTURAL_SL_MODE=enforce). 미상/미설정 → observe(보수)."""
+    import os as _os
+    return "enforce" if _os.getenv("CRYPTO_STRUCTURAL_SL_MODE", "observe").strip().lower() == "enforce" else "observe"
+
+
+def _structural_sl_buffer_atr() -> float:
+    """⑤-S5 구조 SL = structural_invalidation ∓ (buffer×ATR). buffer=wick-hunt 면역용(자료조사 §2: obvious
+    레벨 너머 buffer 필수). 0-A 초기값 0.5(GPT 검수 승인) — Stage2 cohort 0.5/0.75/1.0 비교(코인 wick 깊음).
+    env CRYPTO_STRUCTURAL_SL_BUFFER_ATR. 비유한/음수 → 0.5."""
+    import os as _os
+    try:
+        v = float(_os.getenv("CRYPTO_STRUCTURAL_SL_BUFFER_ATR", "0.5"))
+        return v if (math.isfinite(v) and v > 0) else 0.5   # Codex S2: 0 금지(buffer 너머=wick-hunt 면역 필수)
+    except (TypeError, ValueError):
+        return 0.5
+
+
 _WOULD_MANAGE_ROUTE_JOURNAL = (
     Path(__file__).resolve().parents[3] / "reports" / "would_manage_route.jsonl"
 )
@@ -217,6 +237,7 @@ class PositionMonitor:
         # 방지. 키=symbol|side|entry|mss → invalidation episode 당 1회만 기록(Codex S2/S3). cap clear.
         self._wte_seen: set[str] = set()
         self._wmr_seen: set[str] = set()   # ⑤-P4 would_manage_route dedup(archetype·hold-bucket당 1회)
+        self._ssl_seen: set[str] = set()   # ⑤-S5 structural-SL observe dedup(would-set 시그니처당 1회)
 
     @staticmethod
     def _sl_exit_reason(position) -> str:
@@ -513,6 +534,55 @@ class PositionMonitor:
                         logger.warning(
                             "[⑤-S4] thesis 무효화 청산 시도 실패(차단/미체결) %s — 다음 tick 재시도", symbol)
                     continue
+
+                # ── ⑤-S5 (2026-06-23, 대표님 GPT sign-off 조건부승인): 구조 SL backstop ──────────
+                # structural_invalidation ∓ buffer×ATR 를 SL 로 set_stop_loss(no-retreat=tighten-only) 경유.
+                # 위치=S4(종가확인 thesis exit) 직후·SL-hit 前(GPT ordering). S5 = intrabar catastrophe backstop
+                # (buffer 너머=wick-hunt 면역, 자료조사 §2). no-retreat 라 ratcheted SL 보다 느슨하면 자동 거부
+                # (이미 trailing 조인 포지션엔 no-op=의도). SL *좌표만* 이동(주문 발주 아님) → 실청산은 아래 SL-hit
+                # 단일경로(reduce_only+risk gate). default observe(byte-identical, would-set dedup 기록).
+                try:
+                    _ssl_inval = getattr(position, "structural_invalidation", None)
+                    _ssl_atr = atr_by_symbol.get(symbol) if atr_by_symbol else None
+                    _ssl_mode = _structural_sl_mode()
+                    if _ssl_inval is not None and _ssl_atr is not None:
+                        _ssl_inval = float(_ssl_inval)
+                        _ssl_atr = float(_ssl_atr)
+                        _cur_sl = position.stop_loss
+                        if (math.isfinite(_ssl_inval) and _ssl_inval > 0
+                                and math.isfinite(_ssl_atr) and _ssl_atr > 0):
+                            _ssl_buf = _structural_sl_buffer_atr() * _ssl_atr
+                            _ssl_target = (_ssl_inval - _ssl_buf) if is_long else (_ssl_inval + _ssl_buf)
+                            # no-retreat 예측: tighten(long 상향/short 하향) 방향일 때만 의미. Codex S2: cur SL
+                            # 비정상(None/NaN/≤0)이면 set_stop_loss 가 recovery 최초세팅 허용 → _ssl_would 도 True
+                            # (예측↔SSOT 계약 일치). 정상 cur 면 tighten 방향만 True.
+                            try:
+                                _cur_f = float(_cur_sl) if _cur_sl is not None else None
+                            except (TypeError, ValueError):
+                                _cur_f = None
+                            _cur_finite = _cur_f is not None and math.isfinite(_cur_f) and _cur_f > 0
+                            _ssl_would = (
+                                (not _cur_finite)
+                                or (is_long and _ssl_target > _cur_f)
+                                or (not is_long and _ssl_target < _cur_f)
+                            )
+                            if math.isfinite(_ssl_target) and _ssl_target > 0 and _ssl_would:
+                                if _ssl_mode == "enforce":
+                                    if position.set_stop_loss(_ssl_target):  # no-retreat SSOT(tighten-only)
+                                        actions.append(
+                                            f"🧱 구조 SL backstop: {symbol} {side_str} "
+                                            f"SL→{position.stop_loss:.4f} (inval {_ssl_inval:.4f} ∓{_ssl_buf:.4f})")
+                                else:  # observe: would-set 기록만(dedup — hot-loop 스팸 방지)
+                                    _ssl_key = f"{symbol}|{side_str}|{round(_ssl_target, 6)}"
+                                    if _ssl_key not in self._ssl_seen:
+                                        if len(self._ssl_seen) > 2000:
+                                            self._ssl_seen.clear()
+                                        self._ssl_seen.add(_ssl_key)
+                                        logger.info(
+                                            "[⑤-S5] would-set 구조 SL %s %s target=%.4f (inval=%.4f buf=%.4f cur_sl=%s)",
+                                            symbol, side_str, _ssl_target, _ssl_inval, _ssl_buf, _cur_sl)
+                except Exception as _ssl_exc:  # noqa: BLE001 — backstop 산출 실패는 기존 SL/관리 흐름 무영향
+                    logger.debug("structural_sl backstop skip %s: %s", symbol, _ssl_exc)
 
                 # ── 0. Triple Barrier Time stop (Lopez de Prado 2018) ───────────
                 # IMP-306: **due 판정만 여기서**(close 는 SL/TP2 後·TP1 前 으로 이동).

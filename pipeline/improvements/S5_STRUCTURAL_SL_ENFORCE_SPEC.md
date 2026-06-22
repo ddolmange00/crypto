@@ -70,6 +70,22 @@
 3. S5 위치(S4 후·SL-hit 전)가 ordering 안전한가? S4 close 와 S5 set 동시 tick 경합?
 4. observe→enforce default 정책(현 default observe = S4 와 동일; 대표님 enforce 플래그 활성).
 
-## 7. 진행 로그
-- 2026-06-23: 자료조사(웹/GitHub) + 본 스펙 작성. **다음 = 대표님 ChatGPT 웹 독립검수 → sign-off → Claude 구현
-  (set_stop_loss 경유·mode 토글·Codex /codex-safety·신규 테스트).** sign-off 전 구현 보류.
+## 7. ✅ 대표님 GPT 독립검수 결과 (2026-06-23) — **조건부 승인**
+> "S5는 S4와 중복 아닌 보완. S4=15m 종가 thesis invalidation, S5=intrabar catastrophe backstop 역할 분리.
+> 단 structural line 바로 적용 아닌 **ATR buffer 너머**에만 배치, 반드시 **set_stop_loss no-retreat SSOT 경유**.
+> 초기값 0.5 ATR=observe 0-A 값 승인, enforce 전 cohort 0.5/0.75/1.0 비교 필요. ordering=S4 직후·SL-hit 전 타당.
+> 기본 observe, enforce 는 대표 승인 플래그로만. **판정: 조건부 승인.**"
+
+**검수 반영(설계 확정):**
+- §1 2겹 = **타당 확정**(S4 thesis / S5 catastrophe, 목적 분리). buffer 너머라 충돌 없음.
+- §4 buffer = **0.5 ATR observe 초기값 확정** + Stage 2 cohort **0.5/0.75/1.0 비교**(코인 wick 깊어 0.75 강후보).
+  env `CRYPTO_STRUCTURAL_SL_BUFFER_ATR`(default 0.5)로 조정.
+- §3 ordering = **S4 enforce 직후·SL-hit 판정 前 확정**. S4 close tick 엔 S5 미실행(continue), S4 미발생 tick 만 S5.
+- no-retreat = ratcheted SL 보다 느슨하면 **거부=의도된 no-op**(이미 trailing 조인 포지션). S5 가치=초기 구조 SL 보강.
+- mode = **default observe**(byte-identical), enforce=대표님 플래그(CRYPTO_STRUCTURAL_SL_MODE).
+- **GPT 지정 필수 테스트**: LONG(inval100/atr4/buf0.5→target98; SL95→98 허용, SL99→98 거부)·SHORT(target102;
+  SL105→102 허용, SL101→102 거부)·S4/S5 경합(S4 close tick→S5 set 금지, S4 미발생 tick만 S5).
+
+## 8. 진행 로그
+- 2026-06-23: 자료조사(웹/GitHub) + 스펙 → 대표님 GPT 독립검수 **조건부 승인** → Claude 구현(set_stop_loss 경유·
+  mode 토글 default observe·buffer 0.5 ATR·GPT 지정 테스트·Codex /codex-safety 교차검수). 커밋 = (구현 후).
