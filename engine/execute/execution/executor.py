@@ -703,61 +703,11 @@ class Executor:
         if _oe_block is not None:
             return _oe_block
 
-        # ⭐ P0 (2026-05-29) — Fee-adjusted 손익분기 승률 게이트.
-        # 신호 RR + 수수료로 손익분기 승률 p* 산출, 상한 초과 시 진입 SKIP.
-        # 수수료가 얇은 엣지를 압살하는 음수기대 신호 원천 차단. default ON.
-        if is_fee_edge_gate_enabled():
-            fee_block, fee_reason = evaluate_fee_edge(signal, self._settings.fee_rate)
-            if fee_block:
-                # IMP-282: 3단 분류 (legacy → 항상 shadow = 기존 차단동작 보존).
-                from engine.execute.execution.gate_policy import (
-                    classify_fee_edge, GATE_EXECUTE, GATE_SHADOW,
-                )
-                from engine.risk.risk.fee_edge_gate import compute_breakeven_wr
-                _fe_metrics = compute_breakeven_wr(signal, self._settings.fee_rate)
-                _fe_wr = _fe_metrics[0] if _fe_metrics else None
-                _fe_verdict = classify_fee_edge(_fe_wr)
-                if _fe_verdict.tier == GATE_EXECUTE:
-                    # data_gen: marginal fee_edge → 테스트넷 체결 전환(자본보호 해제, 데이터 생성).
-                    if self._journal is not None:
-                        try:
-                            self._journal.append_event(
-                                "fee_edge_data_gen_execute",
-                                {"symbol": signal.symbol, "reason": fee_reason,
-                                 "verdict": _fe_verdict.reason},
-                            )
-                        except Exception:  # noqa: BLE001
-                            pass
-                    logger.info(
-                        "[IMP-282] fee_edge data_gen EXECUTE %s %s",
-                        signal.symbol, _fe_verdict.reason)
-                    # fall through — 진입 진행
-                else:
-                    if self._journal is not None:
-                        try:
-                            self._journal.append_event(
-                                "fee_edge_blocked",
-                                {"symbol": signal.symbol, "reason": fee_reason,
-                                 "tier": _fe_verdict.tier},
-                            )
-                        except Exception:  # noqa: BLE001
-                            pass
-                    # shadow tier 만 shadow 기록 (drop = 미기록 = 데이터 위생).
-                    if _fe_verdict.tier == GATE_SHADOW:
-                        self._log_blocked_shadow_opportunity(
-                            signal,
-                            reason=fee_reason,
-                            source="fee_edge_gate",
-                            grade=grade_decision.grade,
-                            tier_policy=tier_policy,
-                            snapshot=snapshot,
-                        )
-                    return ExecutionReport(
-                        status="blocked",
-                        symbol=signal.symbol,
-                        reason=f"fee_edge: {fee_reason}",
-                        grade=grade_decision.grade,
-                    )
+        # ⭐ P0 (2026-05-29) — Fee-adjusted 손익분기 승률 게이트. R7(2026-06-22): _apply_fee_edge_gate
+        # 추출(extract-method, 행동보존). block 시 호출부 return. 원 인라인과 byte-identical.
+        _fee_block = self._apply_fee_edge_gate(signal, grade_decision, tier_policy, snapshot)
+        if _fee_block is not None:
+            return _fee_block
 
         # 2. 스타일 = 신호엔진 horizon 의도 (signal-owns, TF_STYLE_SR_REDESIGN 고정).
         # grade 직교: grade 는 leverage/risk 만, style(=보유시간/SR-TF/SL-basis)은 신호가 소유.
@@ -1818,6 +1768,67 @@ class Executor:
         except Exception as exc:  # noqa: BLE001 — 구조SL 실패는 기존 흐름 유지(보수)
             logger.warning("structural_stop failed %s: %s", getattr(signal, "symbol", "?"), exc)
         return signal
+
+    def _apply_fee_edge_gate(self, signal, grade_decision, tier_policy, snapshot):
+        """fee-adjusted 손익분기 승률 게이트 stage (R7 추출, 2026-06-22 — extract-method, 행동보존).
+
+        RR+수수료 → 손익분기 승률 p* 상한 초과 시 SKIP. IMP-282 3단 분류(EXECUTE=data_gen 통과 /
+        SHADOW=shadow 기록 후 차단 / drop=미기록 차단). block → ExecutionReport 반환, 아니면 None.
+        원 인라인과 byte-identical.
+        """
+        if is_fee_edge_gate_enabled():
+            fee_block, fee_reason = evaluate_fee_edge(signal, self._settings.fee_rate)
+            if fee_block:
+                # IMP-282: 3단 분류 (legacy → 항상 shadow = 기존 차단동작 보존).
+                from engine.execute.execution.gate_policy import (
+                    classify_fee_edge, GATE_EXECUTE, GATE_SHADOW,
+                )
+                from engine.risk.risk.fee_edge_gate import compute_breakeven_wr
+                _fe_metrics = compute_breakeven_wr(signal, self._settings.fee_rate)
+                _fe_wr = _fe_metrics[0] if _fe_metrics else None
+                _fe_verdict = classify_fee_edge(_fe_wr)
+                if _fe_verdict.tier == GATE_EXECUTE:
+                    # data_gen: marginal fee_edge → 테스트넷 체결 전환(자본보호 해제, 데이터 생성).
+                    if self._journal is not None:
+                        try:
+                            self._journal.append_event(
+                                "fee_edge_data_gen_execute",
+                                {"symbol": signal.symbol, "reason": fee_reason,
+                                 "verdict": _fe_verdict.reason},
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
+                    logger.info(
+                        "[IMP-282] fee_edge data_gen EXECUTE %s %s",
+                        signal.symbol, _fe_verdict.reason)
+                    # fall through — 진입 진행
+                else:
+                    if self._journal is not None:
+                        try:
+                            self._journal.append_event(
+                                "fee_edge_blocked",
+                                {"symbol": signal.symbol, "reason": fee_reason,
+                                 "tier": _fe_verdict.tier},
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
+                    # shadow tier 만 shadow 기록 (drop = 미기록 = 데이터 위생).
+                    if _fe_verdict.tier == GATE_SHADOW:
+                        self._log_blocked_shadow_opportunity(
+                            signal,
+                            reason=fee_reason,
+                            source="fee_edge_gate",
+                            grade=grade_decision.grade,
+                            tier_policy=tier_policy,
+                            snapshot=snapshot,
+                        )
+                    return ExecutionReport(
+                        status="blocked",
+                        symbol=signal.symbol,
+                        reason=f"fee_edge: {fee_reason}",
+                        grade=grade_decision.grade,
+                    )
+        return None
 
     def _apply_over_extension_gate(self, signal, snapshot, grade_decision, tier_policy, lves_size_mult):
         """over_extension(FOMO 끝자락) 게이트 stage (R7 추출, 2026-06-22 — extract-method, 행동보존).
