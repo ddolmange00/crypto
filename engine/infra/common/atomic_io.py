@@ -26,10 +26,12 @@ def atomic_write_json(
     indent: int | None = 2,
     ensure_ascii: bool = False,
     sort_keys: bool = False,
+    trailing_newline: bool = False,
 ) -> None:
     """data 를 path 에 atomic(tmp→os.replace) JSON 기록. 호출부가 자기 기존 인자를 넘긴다.
 
     indent/ensure_ascii/sort_keys 는 기존 호출부의 json.dump 인자와 1:1 — 포맷 보존용.
+    trailing_newline=True 면 json 뒤 "\\n" 1개 추가(`json.dumps(...)+"\\n"` 패턴 호출부 byte-identical, #17).
     """
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -37,6 +39,8 @@ def atomic_write_json(
     tmp = f"{str(p)}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=ensure_ascii, indent=indent, sort_keys=sort_keys)
+        if trailing_newline:
+            f.write("\n")
     os.replace(tmp, str(p))
 
 

@@ -8,6 +8,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
+from engine.infra.common.atomic_io import atomic_write_json
+
 
 @dataclass(frozen=True)
 class RegimeRecord:
@@ -32,11 +34,11 @@ class RegimeStateStore:
         return RegimeRecord(**record)
 
     def save(self, record: RegimeRecord) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
         payload = {"regime": asdict(record)}
-        self._path.write_text(
-            json.dumps(payload, sort_keys=True) + "\n",
-            encoding="utf-8",
+        # #17: atomic write(pid-unique tmp + os.replace) — torn-write 차단(atomic_io SSOT).
+        # byte-identical: 구 json.dumps(payload, sort_keys=True)+"\n" 와 동일 출력.
+        atomic_write_json(
+            self._path, payload, indent=None, ensure_ascii=True, sort_keys=True, trailing_newline=True,
         )
 
     def propose(

@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Dict, Optional
 
+from engine.infra.common.atomic_io import atomic_write_json
 from engine.time_utils import iso_now_kst
 
 
@@ -41,13 +42,16 @@ class PositionStateStore:
         }
 
     def save(self, positions: Dict[str, PositionRecord]) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "positions": {
                 symbol: asdict(record) for symbol, record in sorted(positions.items())
             }
         }
-        self._path.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
+        # #17: atomic write(pid-unique tmp + os.replace) — SIGKILL/동시기록 torn-write 차단(atomic_io SSOT).
+        # byte-identical: indent=None·ensure_ascii=True·sort_keys=True·trailing_newline = 구 json.dumps(...)+"\n".
+        atomic_write_json(
+            self._path, payload, indent=None, ensure_ascii=True, sort_keys=True, trailing_newline=True,
+        )
 
     def upsert(self, record: PositionRecord) -> None:
         positions = self.load()
