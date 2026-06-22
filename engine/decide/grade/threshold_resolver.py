@@ -311,7 +311,17 @@ def normalize_tier(raw: str) -> str:
 
 def normalize_style(raw: str) -> str:
     raw = (raw or "").strip().lower()
-    return raw if raw in STYLES else "scalp"
+    if raw in STYLES:
+        return raw
+    # S1(STYLE_SEPARATION) 가시화: 3-tier SSOT(trade_style_policy)의 'day' 가 2-tier STYLES 에
+    # 없어 scalp 로 silent collapse → grade 임계·ATR geometry 가 scalp 셀로 적용됨. S2 에서
+    # day 셀 추가 예정. 그 전까지 라이브 collapse 빈도를 가시화(record-only, 거동 무변경).
+    if raw == "day":
+        logger.warning(
+            "[threshold_resolver] trade_style='day' → scalp collapse "
+            "(day 셀 미구현, STYLE_SEPARATION_DESIGN S2 대기)"
+        )
+    return "scalp"
 
 
 def normalize_regime(raw: str) -> str:

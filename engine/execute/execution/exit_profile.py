@@ -52,9 +52,10 @@ _ENGINE_PROFILE = {
     "CrowdedSqueeze": (1.5, 0.4),
     "KeltnerRSI": (1.5, 0.5),
 }
-# trade_style fallback(엔진 미등재 시).
+# trade_style fallback(엔진 미등재 시). 3-tier(scalp/day/swing) — day 는 swing<day<scalp 중간 trail.
 _STYLE_PROFILE = {
     "swing": (3.0, 1.0),
+    "day": (2.75, 0.8),    # S1(STYLE_SEPARATION): day tier fallback. 미등재 day 가 default 로 떨어지던 것 봉합(Day5m 프로필 일관, 신규수치 0)
     "scalp": (2.0, 0.5),
 }
 

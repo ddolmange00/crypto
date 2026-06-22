@@ -1,0 +1,90 @@
+# 스타일별 게이트 분리 — 설계 문서 (2026-06-22)
+
+> 대표님 지시: 단타/스윙(trade_style) 게이트 분리. **신호는 style 구분하나 일부 게이트/로직이 style 무시(통일)** → 단타 게이트가 스윙 신호를 막음(봇 ON 검증서 NEAR/ADA swing short가 rvol로 차단 확인). net 이득 검증 전이라도 **정확한 매매 흐름**이므로 설계로 진행(옳음은 설계로, [[feedback_design_first_data_last]]).
+> SSOT = `engine/execute/execution/trade_style_policy.py`(3-tier: scalp/day/swing, `StyleSpec`). 후속 = `TF_STYLE_SR_REDESIGN.md`(2026-06-14 P0, style 결정 단일 owner 확립).
+> 전수조사 = 4 researcher(진입게이트·risk·manage·execute/scenario), 본 문서 §2.
+
+---
+
+## 1. 원칙
+
+- **style 소유 = 신호엔진**(signal.trade_style = horizon 의도). grade 와 직교(grade=leverage/risk_pct만).
+- **게이트 분류**: ① *품질·안전* 게이트(liquidation_risk·quote_vol 절대유동성·kill_switch) = **style-blind 유지**(모든 style 동일). ② *타이밍·미시구조* 게이트(rvol event-momentum·orderflow align·spread·SEQ age) = **style-aware**(scalp 유지 / swing 완화·면제). ③ *geometry*(SL/TP/S-R TF/hold) = **style별 차등**.
+- 수치는 0-A([[feedback_0a_research_consensus_not_guess]]): 직관 박기 금지. 기존 scalp/swing 셀 보간 + 'TBD-data P5 cohort' 주석(leverage_policy 선례).
+- order-path(SL·sizing·게이트) 변경 = Codex `/codex-safety`+`/codex-quant` sign-off(codex_delegation §3).
+
+---
+
+## 2. 현황 맵 (전수조사 종합 — file:line)
+
+### ✅ 이미 style-aware (분리됨)
+| 영역 | file:line | 거동 |
+|---|---|---|
+| 신호 emit | 각 엔진 | scalp/day/swing 3-tier 정직 태깅 |
+| TP policy | `risk/tp_policy.py:130` | `_SWING_POLICY if style in (swing,day) else _SCALP_POLICY` |
+| leverage | `risk/leverage_policy.py:33-43` | (style,grade) 9셀, day 행 존재 |
+| S/R zone TF | `trade_style_policy.py:51-56` `StyleSpec.sr_tfs` | scalp 1m/5m/15m · day 15m/1h · swing 4h/1d/1w |
+| carry | 신호→scenario→queue→fire→executor→broker | 전구간 보존, 중간 scalp 고정 **폐기됨**(executor:810 resolve_trade_style) |
+| pre_tp_trail | `manage/pre_tp_profit_trail.py:32-67` | swing/day vs scalp (trigger_r·atr_mult) |
+| time-stop | `manage/triple_barrier.py:253-267` | SWING 1440 / DAY 240 / scalp 60 |
+| fail-cooldown | `scenario_queue.py:170` | scalp15/day60/swing240 |
+
+### ❌ style-blind / day-collapse (고칠 것)
+| # | 영역 | file:line | 문제 | 범주 |
+|---|---|---|---|---|
+| **P0-1** | grade 임계·ATR geometry | `decide/grade/threshold_resolver.py:44,312-314` + `config/profiles/tier_thresholds.yaml` | `STYLES=("scalp","swing")` — **day 블록 0개** → day 신호가 grade_min·atr_sl/tp·RSI·vol_mult를 **scalp 셀**로 받음(silent collapse). 가장 광범위 | A |
+| **P0-2** | SL 산출 | `execute/structural_stop.py:37-50` + `risk/stop_floor.py:50-58` | lookback 10·ATR버퍼 0.25·max 3%·floor 0.35% **전역 고정**. style 인자 자체 없음. 스윙=타이트 SL 조기청산([[feedback_early_exit_opportunity_cost]]). ⚠️ executor SL 스테이지(:569,616)가 style 결정(:810) **前** 실행 → 순서 변경 필요 | B |
+| **P0-3** | SEQ age/RR | `risk/seq_quality.py:48-50,408` + `decide/grade/seq_thresholds.py:23-25` | age 2/5/15분·RR floor 단일. 호출(executor:561,1686) style 미전달 → 스윙이 15분에 Stale→QUEUE/SKIP 강등. docstring 자체 "단타 정밀도" | B |
+| **P1-1** | alt_gate rvol/orderflow/spread | `decide/signal/alt_gate.py:306-427` | phase_2d 5체크 style-blind, swing 면제 0. `_phase_2d_min_rvol(side)` style 무시 ← **봇 ON서 발견** | B |
+| **P1-2** | scenario TTL/runaway | `decide/scenario/scenario_queue.py:129-134` | `_ttl_min`=240·`_runaway_k`=1.5 글로벌. scalp 시나리오가 240분 churn | B |
+| **P1-3** | adaptive_time_stop | `manage/adaptive_time_stop.py:101-126` | engine-only cap, trade_style 미참조 → style↔engine 불일치 시 오연장/절단 | B |
+| **P1-4** | DAY tier 누락(manage) | `manage/exit_profile.py:56-59`(day 키 없음)·`style_manager.py:114,340`(promotion=SCALP만/pyramid=SWING만)·`config/settings.py:145`(day 파라미터 0) | DAY 포지션이 승격·추매·exit_profile에서 누락→중간 horizon 영구 방치 | A |
+| **P2-1** | sizing | `risk/kelly_sizing.py:137`·`vol_target_sizing.py:86`·`risk_engine.py:554` | kelly/vol_target/risk_pct cap style-blind | B |
+| **P2-2** | multi_tf 병합 | `decide/signal/multi_tf_confluence.py:99-177` | scalp+day 신호 side만으로 병합, 살아남는 style 우연 | B |
+| **P2-3** | engine_profile.tf 불일치 | `decide/signal/engine_profile.py:181-223` | `EngineProfile.tf` ≠ emit trade_style(TrendPullback tf=day지만 emit scalp/swing) → 학습귀속 오라벨 | A |
+| **P2-4** | action_executor horizon | `learn/ai_native/action_executor.py:599,610` | EXTEND→SWING/DOWNGRADE→SCALP, **day 타겟 없음** → day downgrade 시 scalp 변질 | A |
+
+---
+
+## 3. 근본 원인
+
+1. **3-tier SSOT(StyleSpec) 미배선**: `sl_basis`(tight_atr/atr_struct/structural)·`max_hold`·`extend_cap` 가 정의만 되고 structural_stop/stop_floor/adaptive_time_stop/scenario가 **안 읽음**. 각자 자체 상수.
+2. **2-tier collapse**: threshold_resolver·exit_profile·style_manager가 day 시절 이전 2-tier(scalp/swing) 구조 → day→scalp silent 강등.
+3. **4 경쟁 표현**: signal.trade_style / EngineProfile.tf / threshold_resolver.STYLES / THESIS_DEFAULT — day 를 제각각 취급.
+
+---
+
+## 4. 구현 슬라이스 (우선순위 + 안전 게이트)
+
+> 미러 스윕 방식: 슬라이스별 설계→구현→Codex→보완→pytest. 안전한 것(비 order-path) 먼저, order-path는 Codex 무겁게.
+
+### S1 — SSOT 토대 + 가시화 (안전, Codex 불요)
+- **collapse WARN 계측**: `threshold_resolver.normalize_style`·`exit_profile`이 day→scalp 강등 시 WARN 1줄(record-only) → 라이브 day 신호 빈도·영향 데이터 확보.
+- **StyleSpec 소비 배선 준비**: 흩어진 hold-cap(triple_barrier·adaptive·STYLE_SPECS 3중) 정합 검증 테스트(단조성 scalp<day<swing).
+- exit_profile `_STYLE_PROFILE`에 `"day"` 추가(기존 Day5m 프로필값, 신규 수치 0).
+
+### S2 — 게이트 style-aware (Codex `/codex-quant`+`/codex-safety`)
+- **threshold_resolver day 셀**(P0-1): `STYLES=(scalp,day,swing)` + yaml day 블록(scalp↔swing 보간, TBD-data). grade/leverage 양쪽 정합. **gate_policy = Codex 필수**, scalp/swing 셀 byte-identical 회귀 확인.
+- **alt_gate style-aware**(P1-1): `_phase_2d_min_rvol(side, style)` → swing/day rvol·spread·orderflow 완화/면제. 품질게이트(liquidation/quote_vol) style-blind 유지.
+- **SEQ style-aware**(P0-3): `compute_signal_health(..., trade_style)` age 창 style 배수(swing=×N 또는 bypass).
+
+### S3 — SL 산출 style-aware (order-path, Codex 최우선·무겁게)
+- structural_stop/stop_floor가 `StyleSpec.sl_basis` 소비(scalp tight_atr / swing structural). ⚠️ executor SL 스테이지를 style 결정(:810) 이후로 재배치 = **SL 좌표/부호 S0 회귀 위험** → `/codex-safety` 필수.
+
+### S4 — DAY tier 완성 (order-path 일부, Codex)
+- style_manager day promotion 경로(P1-4) · settings day 파라미터 · action_executor day 타겟 · scenario TTL style별(P1-2) · adaptive_time_stop style(P1-3).
+
+### S5 — 잔여 (P2)
+- sizing 차등(risk_pct_mult) · multi_tf 병합 style 그룹화 · engine_profile.tf 정합.
+
+---
+
+## 5. 안전 불변
+- mainnet 실거래 차단·kill_switch·심볼제한 불가침.
+- S2~S4 전부 order-path/gate_policy = Codex sign-off 게이트(S0 발견 시 즉시 차단).
+- 수치=문헌/보간(0-A), 직관 박기 금지. net 이득 검증은 봇 ON cohort(Stage 2) — 단 구조 분리는 설계 정합이므로 데이터 전 진행.
+
+---
+
+## 6. 진행 로그
+- 2026-06-22: 전수조사(4 researcher) + 본 설계 문서. 다음 = S1(토대·가시화) 착수.
