@@ -410,6 +410,34 @@ def test_build_state_missing_files_safe():
     _json.dumps(d, ensure_ascii=False)
 
 
+def test_dashboard_json_does_not_leak_secrets(monkeypatch):
+    """#19 데이터 거버넌스 안전망: 대시보드 export JSON 에 secret 누수 회귀 방지.
+
+    env 에 sentinel secret 을 주입한 뒤 빌드된 contract 에 그 값/secret-키패턴이
+    나타나지 않아야 한다(미래에 누가 env-dump 필드를 contract 에 잘못 추가하는 회귀 차단).
+    대시보드 JSON 은 외부 V3 대시보드로 passthrough 되므로 secret 부재가 중요.
+    """
+    import json as _json
+
+    SENTINEL = "SECRETSENTINEL_abc123def456ghi789jkl012mno345pqr678"
+    for key in (
+        "BINANCE_TESTNET_API_KEY", "BINANCE_TESTNET_SECRET_KEY",
+        "TELEGRAM_BOT_TOKEN", "GEMINI_API_KEY", "NEWS_API_KEY",
+        "CRYPTOPANIC_API_KEY", "FRED_API_KEY",
+    ):
+        monkeypatch.setenv(key, SENTINEL)
+
+    d = build_crypto_dashboard_state(
+        data_dir="/nonexistent_xyz", reports_dir="/nonexistent_xyz",
+        project_root="/nonexistent_xyz", fetch_balance=False,
+    )
+    blob = _json.dumps(d, ensure_ascii=False)
+    assert SENTINEL not in blob, "env secret 이 대시보드 JSON 으로 누수됨"
+    lowered = blob.lower()
+    for pat in ("api_key", "secret_key", "signature=", "x-mbx-apikey", "passphrase", "bot_token"):
+        assert pat not in lowered, f"secret 패턴 '{pat}' 가 대시보드 contract 에 노출"
+
+
 # ─── V2-ported status/analysis 빌더 단위 테스트 (fixture 기반) ──────────────
 
 import json as _json

@@ -596,10 +596,13 @@ def _crypto_entry_algorithm_stats(
             # Phase 1 S2: avg_r 표본수(net-R) 노출 — closed_trades(raw close-row)와 기준이
             # 달라(예 net 산출불가 SL無 제외) 혼동 방지. 렌더러가 "avg_r (N건)" 표시.
             b["avg_r_n"] = len(nl) if nl else 0
+            b["avg_r_basis"] = "net"
         elif r_lists.get(engine):
             # 무회귀 fallback: reconstructor 미가용(degraded) 시에만 legacy gross 유지.
+            # basis 명시(#19 Codex S2) → 렌더러가 "(net 미가용·gross)" 배지로 net 둔갑 차단.
             b["avg_r"] = round(sum(r_lists[engine]) / len(r_lists[engine]), 4)
             b["avg_r_n"] = len(r_lists[engine])
+            b["avg_r_basis"] = "gross_degraded"
         b["symbols"] = sorted(b["symbols"])
         b["observed_symbols"] = sorted(b["observed_symbols"])
         b["presets"] = sorted(b["presets"])
