@@ -4,6 +4,20 @@ Usage:
     config = BacktestConfig(symbol="BTCUSDT", primary_tf="15m")
     simulator = BacktestSimulator()
     trades = simulator.run(config)
+
+Lookahead 안전성 (검증됨 — #22 Codex /codex-quant + backtester 2렌즈):
+- HTF 바는 ``open+tf_duration <= current_ts`` 닫힌 봉만 사용(`_closed_higher_slice`, 2026-06-07 sweep).
+- primary 바 i 는 자신의 close 까지만(미래 i+1+ 미참조), enriched(OI/LSR/funding)=at_or_before.
+- forming(미완성) 마지막 봉은 `data_loader._drop_forming_tail` 가 제거(IMP-250 라이브 parity, #22).
+
+알려진 *낙관* 모델링 가정 (ground-truth 아님 — 실전은 이보다 보수적, 절대수익 신뢰 금지):
+- intrabar SL/TP 우선순위: 캔들 방향 휴리스틱(bullish-long/bearish-short → TP 우선). 한 봉에서
+  SL·TP 둘 다 닿으면 보수적 SL-first 가 아니라 방향 추정 → 낙관 편향 가능(#22 Codex S1).
+- 체결가: 진입/청산이 신호가·SL/TP 지정가 exact fill(슬리피지·미체결·gap-through open 무시).
+- fee: taker 0.04%(BacktestConfig.fee_rate) — 실 Binance VIP0 taker 0.05% 보다 낙관, slippage 0,
+  funding net-R 미반영. → **스윙/고TF 상대비교 전용, scalp·절대수익 신뢰 금지**.
+- metrics Sharpe=√252 고정 annualization(거래빈도 무관) → TF 간 절대비교 부정확(#22 S1).
+- param_optimizer holdout=고정구간 다중평가(deflated-Sharpe/WFE 미적용) → 과적합 보정 backlog.
 """
 
 from __future__ import annotations

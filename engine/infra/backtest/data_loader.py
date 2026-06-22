@@ -187,6 +187,24 @@ def _cache_is_valid(path: Path, required_start_ms: int) -> bool:
         return False
 
 
+def _drop_forming_tail(candles: List[Candle], interval: str) -> List[Candle]:
+    """IMP-250 parity: 마지막 미완성(forming) 봉 제거 — 라이브 scanner(`_closed_candles`)와 동일.
+
+    Binance klines 는 endTime=now 시 진행 중(미마감) 봉을 마지막 원소로 반환한다. 그 봉의
+    close 는 비확정인데 백테가 candles[-1] 을 확정봉처럼 소비하면 비확정 종가 lookahead 가
+    되고(§6: 학습루프 param_optimizer→engine_params→live 오염 경계), 라이브(forming drop, IMP-250)
+    와도 parity 가 깨진다. open_time + interval > now → 아직 닫히지 않은 봉 → drop.
+    """
+    if not candles:
+        return candles
+    interval_ms = _INTERVAL_MS[interval]
+    now_ms = int(time.time() * 1000)
+    last_open_ms = int(candles[-1].timestamp.timestamp() * 1000)
+    if last_open_ms + interval_ms > now_ms:
+        return candles[:-1]
+    return candles
+
+
 def load_candles(symbol: str, interval: str, years: int = 5) -> List[Candle]:
     """Load OHLCV candles for the given symbol and interval.
 
@@ -216,7 +234,8 @@ def load_candles(symbol: str, interval: str, years: int = 5) -> List[Candle]:
         candles = _load_cache(path)
         # Filter to the requested window (cache might cover more data)
         candles = [c for c in candles if int(c.timestamp.timestamp() * 1000) >= start_ms]
-        return sorted(candles, key=lambda c: c.timestamp)
+        # legacy 캐시에 forming tail 이 저장돼 있을 수 있어 load 시에도 방어(IMP-250 parity)
+        return _drop_forming_tail(sorted(candles, key=lambda c: c.timestamp), interval)
 
     if _env_truthy("CRYPTO_BACKTEST_LOCAL_CACHE_ONLY"):
         raise RuntimeError(
@@ -226,8 +245,10 @@ def load_candles(symbol: str, interval: str, years: int = 5) -> List[Candle]:
 
     logger.info("Cache miss or stale: downloading %s/%s (%d years)", symbol, interval, years)
     candles = _download_candles(symbol, interval, start_ms, end_ms)
+    # forming(미완성) tail 제거 후 저장 → 캐시에 비확정봉이 들어가지 않게(IMP-250 parity, §6)
+    candles = _drop_forming_tail(sorted(candles, key=lambda c: c.timestamp), interval)
 
     if candles:
         _save_cache(path, candles)
 
-    return sorted(candles, key=lambda c: c.timestamp)
+    return candles
