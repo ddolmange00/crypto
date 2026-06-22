@@ -63,3 +63,10 @@
 | breakout_retest/breakdown | retest_failed | structural_exit_target(S3✅) | 느슨 | 느슨 2-3ATR |
 | sweep_reclaim | reclaim_failed | structural_exit_target | 빠른(3봉) | 타이트 |
 | (공통) 4H MSS flip | 4h_mss_flip(SSOT) | — | — | — |
+
+### 2026-06-22 (Stage1 R6 — W5 monitor 네이밍 정리)
+- 조사 결론: `manage/monitor`(preset_safety.py = 전략-건강 STOP 권고모니터)는 **유령 아님** — 테스트 10
+  PASS·flow 문서화된 정당한 별개 관심사(전략건강 STOP ≠ manage/manage 포지션 생애주기). 혼동원=네이밍
+  유사(monitor↔manage)뿐. `engine/manage/monitor/__init__.py` docstring 에 경계 명시로 W5 해소(로직 변경 0).
+- 통합 후보(보류): 봇 monitor_loop 일일 1회 호출(should_run_daily 패턴=data_rollup_loop 동형, 로그+텔레그램
+  권고전용=관측-안전). 봇 OFF=즉시가치 0 + live-loop 배선=봇 컨텍스트서 진행 권장 → 후속.

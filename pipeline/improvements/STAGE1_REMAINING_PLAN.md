@@ -40,7 +40,11 @@
 - ✅ **R5 — ⑤ carry observe P4 (좌표/archetype)** — prior 세션 완료(`7335a53`). archetype 출구 라우팅
   observer `would_manage_route`(exit_route_prior.py, record-only). 테스트 test_analyze_would_exit_routes PASS. → 검증 완료.
   > R3~R5 = prior 자율세션 구현 완료+테스트 → 본 루프는 검증 closure. ⑤ 남은 carry observe 갭 없음.
-- ⬜ **R6 — W5 monitor 네이밍 정리** (`engine/manage/monitor` 유령 vs 실 monitor 통합/네이밍). 저위험 위생.
+- ✅ **R6 — W5 monitor 네이밍 정리** (완료). 조사: `manage/monitor`(=`preset_safety.py` 전략-건강 STOP
+  권고모니터, 테스트 10 PASS·flow 문서화됨)는 **유령 아님 — 정당한 별개 관심사**(전략건강 STOP ≠ `manage/manage`
+  포지션 생애주기). 네이밍 유사(monitor↔manage)만 혼동 → `engine/manage/monitor/__init__.py` docstring 에
+  경계 명시(W5 해소). **통합(봇 monitor_loop 일일 호출)은 관측-안전 후속**(should_run_daily 패턴, data_rollup_loop
+  동형) — 봇 ON 시 가치, 현재 OFF·live-loop 배선이라 보류(아래 §통합 후보). 코드 로직 변경 0(docstring만).
 - ⬜ **R7 — W6 거대함수 분할** (`_run_scan_once_impl`·`check_and_act`·`_execute_signal_locked` 단계경계
   분할, 행동보존). ⚠️ executor = kelly 병렬세션 종료 확인 後 착수(충돌 회피).
 - ⬜ **R8 — multi_tf shadow base_sig style 일관성** (style-sep §7 S3, shadow ledger-only 저우선).
