@@ -80,3 +80,45 @@ def test_sl_geometry_monotone_scalp_identity():
     # 미상 → scalp(가장 타이트 = fail-safe)
     assert get_style_sl_geometry("garbage").width_mult == 1.0
     assert get_style_sl_geometry(None).width_mult == 1.0
+
+
+def test_s4_step_style_one_rung_ladder():
+    """S4: EXTEND/DOWNGRADE 가 한 칸 사다리(scalp↔day↔swing) — day 건너뛰기/변질 차단."""
+    from engine.execute.execution.trade_style_policy import step_style
+    # up (EXTEND): scalp→day→swing(상한)
+    assert step_style(SCALP, "up") == DAY
+    assert step_style(DAY, "up") == SWING
+    assert step_style(SWING, "up") == SWING  # 상한 cap
+    # down (DOWNGRADE): swing→day→scalp(하한)
+    assert step_style(SWING, "down") == DAY
+    assert step_style(DAY, "down") == SCALP
+    assert step_style(SCALP, "down") == SCALP  # 하한 floor
+    # 미상 → scalp 기준
+    assert step_style("garbage", "up") == DAY
+    assert step_style(None, "down") == SCALP
+
+
+def test_s4_scenario_ttl_style_aware():
+    """S4: scenario TTL 사다리 scalp(60)≤day(240)≤swing(1440), 미상→240(기존 default byte-identical)."""
+    from engine.decide.scenario.scenario_queue import _ttl_min
+    sc, dy, sw = _ttl_min("scalp"), _ttl_min("day"), _ttl_min("swing")
+    assert sc == 60.0 and dy == 240.0 and sw == 1440.0
+    assert sc <= dy <= sw
+    assert _ttl_min(None) == 240.0 and _ttl_min("garbage") == 240.0  # 기존 global default 보존
+
+
+def test_s4_scenario_ttl_env_override(monkeypatch):
+    """env CRYPTO_SCENARIO_TTL_MIN 설정 시 전 style global override(기존 계약 보존)."""
+    from engine.decide.scenario.scenario_queue import _ttl_min
+    monkeypatch.setenv("CRYPTO_SCENARIO_TTL_MIN", "99")
+    assert _ttl_min("scalp") == 99.0 and _ttl_min("swing") == 99.0
+
+
+def test_s4_scenario_ttl_invalid_env_falls_back(monkeypatch):
+    """Codex S1: env 0/음수/NaN → 즉시 expiry·NaN 비교붕괴 방지 위해 style 사다리로 폴백."""
+    from engine.decide.scenario.scenario_queue import _ttl_min
+    for bad in ("0", "-5", "nan", "abc"):
+        monkeypatch.setenv("CRYPTO_SCENARIO_TTL_MIN", bad)
+        assert _ttl_min("scalp") == 60.0   # invalid env 무시 → 사다리
+        assert _ttl_min("swing") == 1440.0
+        assert _ttl_min(None) == 240.0

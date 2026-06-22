@@ -342,7 +342,7 @@ def test_extend_horizon_swing(monkeypatch, tmp_path):
     result = ex.execute(_resp("EXTEND_HORIZON", {"new_tp2": 70000.0}), pos)
     assert result.success is True
     assert pos.take_profit_2 == 70000.0
-    assert pos.trade_style == "swing"
+    assert pos.trade_style == "day"   # S4: scalp→day(한 칸 사다리, 구식 2칸 →swing 폐기)
 
 
 def test_downgrade_horizon_scalp(monkeypatch, tmp_path):
@@ -354,7 +354,7 @@ def test_downgrade_horizon_scalp(monkeypatch, tmp_path):
     result = ex.execute(_resp("DOWNGRADE_HORIZON", {"new_tp1": 68200.0}), pos)
     assert result.success is True
     assert pos.take_profit_1 == 68200.0
-    assert pos.trade_style == "scalp"
+    assert pos.trade_style == "day"   # S4: swing→day(한 칸 사다리, 구식 2칸 →scalp 폐기)
 
 
 # ── TRAIL ─────────────────────────────────────────────────────────────────

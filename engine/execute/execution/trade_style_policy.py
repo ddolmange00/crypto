@@ -132,6 +132,23 @@ def coerce_to_valid_style(raw: Any) -> str:
     return s
 
 
+def step_style(current: Any, direction: str) -> str:
+    """3-tier 사다리 한 칸 이동 (S4: action_executor EXTEND/DOWNGRADE day-aware).
+
+    direction='up'(EXTEND) → scalp→day→swing(상한 swing). 'down'(DOWNGRADE) → swing→day→scalp(하한 scalp).
+    미상 current → scalp. 구식 EXTEND→swing / DOWNGRADE→scalp 2칸 점프(day 변질·day 건너뜀)를 한 칸으로
+    교정 — day 가 중간 tier 로 보존된다. (값 변경 아닌 라벨 사다리 — 좌표/주문 무관.)
+    """
+    order = (SCALP, DAY, SWING)
+    s = normalize_style(current) or SCALP
+    i = order.index(s)
+    if direction == "up":
+        i = min(i + 1, len(order) - 1)
+    elif direction == "down":
+        i = max(i - 1, 0)
+    return order[i]
+
+
 def get_style_spec(style: Any) -> StyleSpec:
     """스타일 → StyleSpec. 미상은 ValueError(직관 fallback 금지)."""
     s = normalize_style(style)
@@ -143,4 +160,5 @@ def get_style_spec(style: Any) -> StyleSpec:
 __all__ = ["StyleSpec", "STYLE_SPECS", "SCALP", "DAY", "SWING",
            "normalize_style", "resolve_trade_style", "get_style_spec",
            "coerce_to_valid_style",
-           "StyleSLGeometry", "STYLE_SL_GEOMETRY", "get_style_sl_geometry"]
+           "StyleSLGeometry", "STYLE_SL_GEOMETRY", "get_style_sl_geometry",
+           "step_style"]

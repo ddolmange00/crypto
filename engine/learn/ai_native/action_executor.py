@@ -19,8 +19,8 @@
 | TRAIL_LOOSE / TRAIL_TIGHT | position.trail_atr_mult 갱신 (별도 필드 없으면 메타 dict) |
 | PARTIAL_EXIT | risk-checked submit(opposite_side, exit_ratio × qty, reduce_only=True) |
 | FULL_EXIT | risk-checked submit(opposite_side, qty, reduce_only=True) |
-| EXTEND_HORIZON | position.take_profit_2 = new_tp2, trade_style="swing" |
-| DOWNGRADE_HORIZON | position.take_profit_1 = new_tp1, trade_style="scalp" |
+| EXTEND_HORIZON | position.take_profit_2 = new_tp2, trade_style 한 칸↑(scalp→day→swing, S4) |
+| DOWNGRADE_HORIZON | position.take_profit_1 = new_tp1, trade_style 한 칸↓(swing→day→scalp, S4) |
 | HEDGE_SMALL | risk-checked submit(opposite_side, hedge_qty_ratio × qty) — reduce_only=False |
 """
 from __future__ import annotations
@@ -589,6 +589,9 @@ class ActionExecutor:
             except Exception:  # noqa: BLE001 — deny 조회 실패는 기존 동작(연장 허용) 유지
                 pass
             new_tp2 = params.get("new_tp2")
+            # S4: 2칸 점프(→swing) 대신 한 칸 사다리(scalp→day→swing) — day 를 건너뛰지 않음.
+            from engine.execute.execution.trade_style_policy import step_style
+            _new_style = step_style(getattr(position, "trade_style", None), "up")
             try:
                 if new_tp2 is not None:
                     position.take_profit_2 = float(new_tp2)
@@ -596,21 +599,24 @@ class ActionExecutor:
                 # (base.py __post_init__)을 우회해 깨뜨림 → 청산 학습레코드의 .value 가 None →
                 # per-style 귀속 오염(learning_loop §6). canonical writer(style_manager) 처럼 enum 사용.
                 from engine.execute.execution.base import TradeStyle
-                position.trade_style = TradeStyle.SWING
+                position.trade_style = TradeStyle(_new_style)
             except (AttributeError, ValueError):
                 pass
-            return {"success": True, "new_tp2": new_tp2, "trade_style": "swing"}
+            return {"success": True, "new_tp2": new_tp2, "trade_style": _new_style}
 
         if action == "DOWNGRADE_HORIZON":
             new_tp1 = params.get("new_tp1")
+            # S4: 2칸 점프(→scalp) 대신 한 칸 사다리(swing→day→scalp) — day downgrade 시 scalp 변질 차단.
+            from engine.execute.execution.trade_style_policy import step_style
+            _new_style = step_style(getattr(position, "trade_style", None), "down")
             try:
                 if new_tp1 is not None:
                     position.take_profit_1 = float(new_tp1)
                 from engine.execute.execution.base import TradeStyle
-                position.trade_style = TradeStyle.SCALP
+                position.trade_style = TradeStyle(_new_style)
             except (AttributeError, ValueError):
                 pass
-            return {"success": True, "new_tp1": new_tp1, "trade_style": "scalp"}
+            return {"success": True, "new_tp1": new_tp1, "trade_style": _new_style}
 
         # ── broker 발주 액션 ────────────────────────────────────────────────
         if action in ("ADD_PARTIAL", "PARTIAL_EXIT", "FULL_EXIT", "HEDGE_SMALL"):
@@ -631,6 +637,9 @@ class ActionExecutor:
         current_price: 검증된 live mark — ADD_PARTIAL 의 new_sl wrong-side 가드(S1)에 사용."""
         from engine.execute.execution.base import OrderRequest, OrderSide, OrderType, PositionSide
         from engine.manage.manage.pyramiding_engine import is_addon_enabled
+        # S4: position.trade_style 은 TradeStyle enum — str(enum)='TradeStyle.DAY' 라 broker 경계에서
+        # coerce 가 invalid→scalp 로 변질(day/swing 유실, Codex S2). .value 추출하는 coerce_to_valid_style 사용.
+        from engine.execute.execution.trade_style_policy import coerce_to_valid_style
 
         symbol = str(getattr(position, "symbol", "") or "")
         pos_side = getattr(position, "side", None)
@@ -719,7 +728,7 @@ class ActionExecutor:
                 take_profit=getattr(position, "take_profit_1", None),
                 take_profit_2=getattr(position, "take_profit_2", None),
                 signal_engine="AI_NATIVE_ADD",
-                trade_style=str(getattr(position, "trade_style", "scalp") or "scalp"),
+                trade_style=coerce_to_valid_style(getattr(position, "trade_style", None)),
                 regime="neutral",
             )
             meta = self._call_broker(req, gate_price, action)
@@ -849,7 +858,7 @@ class ActionExecutor:
                 order_type=OrderType.MARKET, reduce_only=False,
                 leverage=int(getattr(position, "leverage", 1) or 1),
                 signal_engine="AI_NATIVE_HEDGE",
-                trade_style=str(getattr(position, "trade_style", "scalp") or "scalp"),
+                trade_style=coerce_to_valid_style(getattr(position, "trade_style", None)),
                 regime="neutral",
             )
             meta = self._call_broker(req, gate_price, action)

@@ -35,18 +35,34 @@ def _ex(monkeypatch):
 def test_extend_horizon_keeps_trade_style_enum(_ex):
     pos = _real_pos(TradeStyle.SCALP)
     _ex.execute(_resp("EXTEND_HORIZON", {"new_tp2": 103000.0}), pos, current_price=100500.0)
-    # 핵심: raw str 'swing' 이 아니라 TradeStyle enum 이어야 .value 가 학습레코드에 보존됨.
+    # 핵심: raw str 아니라 TradeStyle enum 이어야 .value 가 학습레코드에 보존됨.
+    # S4: 한 칸 사다리 — scalp→day(구식 2칸 점프 →swing 폐기, day 보존).
     assert isinstance(pos.trade_style, TradeStyle)
-    assert pos.trade_style == TradeStyle.SWING
-    assert getattr(getattr(pos, "trade_style", None), "value", None) == "swing"  # 학습레코드 경로
+    assert pos.trade_style == TradeStyle.DAY
+    assert getattr(getattr(pos, "trade_style", None), "value", None) == "day"  # 학습레코드 경로
 
 
 def test_downgrade_horizon_keeps_trade_style_enum(_ex):
     pos = _real_pos(TradeStyle.SWING)
     _ex.execute(_resp("DOWNGRADE_HORIZON", {"new_tp1": 100800.0}), pos, current_price=100500.0)
+    # S4: 한 칸 사다리 — swing→day(구식 2칸 점프 →scalp 폐기).
     assert isinstance(pos.trade_style, TradeStyle)
+    assert pos.trade_style == TradeStyle.DAY
+    assert getattr(getattr(pos, "trade_style", None), "value", None) == "day"
+
+
+def test_s4_day_extends_to_swing(_ex):
+    """S4: DAY 포지션 EXTEND → swing(한 칸). 구식엔 day 가 EXTEND 타겟에 없어 항상 swing 직행."""
+    pos = _real_pos(TradeStyle.DAY)
+    _ex.execute(_resp("EXTEND_HORIZON", {"new_tp2": 103000.0}), pos, current_price=100500.0)
+    assert pos.trade_style == TradeStyle.SWING
+
+
+def test_s4_day_downgrades_to_scalp(_ex):
+    """S4: DAY 포지션 DOWNGRADE → scalp(한 칸)."""
+    pos = _real_pos(TradeStyle.DAY)
+    _ex.execute(_resp("DOWNGRADE_HORIZON", {"new_tp1": 100800.0}), pos, current_price=100500.0)
     assert pos.trade_style == TradeStyle.SCALP
-    assert getattr(getattr(pos, "trade_style", None), "value", None) == "scalp"
 
 
 def _pos_with_engine(engine):
@@ -73,4 +89,4 @@ def test_r4_2_extend_horizon_allowed_for_trend_engine(_ex):
     res = _ex.execute(_resp("EXTEND_HORIZON", {"new_tp2": 103000.0}), pos, current_price=100500.0)
     assert res.success is True
     assert pos.take_profit_2 == 103000.0          # 연장 적용
-    assert pos.trade_style == TradeStyle.SWING
+    assert pos.trade_style == TradeStyle.DAY       # S4: scalp→day(한 칸)

@@ -880,9 +880,9 @@ class AINativeOrchestrator:
         elif action in ("TRAIL_LOOSE", "TRAIL_TIGHT"):
             detail_lines.append(f"trail ATR ×{params.get('trail_atr_mult')}")
         elif action == "EXTEND_HORIZON":
-            detail_lines.append(f"새 TP2: {params.get('new_tp2')} (style→swing)")
+            detail_lines.append(f"새 TP2: {params.get('new_tp2')} (style 한 칸↑: scalp→day→swing)")
         elif action == "DOWNGRADE_HORIZON":
-            detail_lines.append(f"새 TP1: {params.get('new_tp1')} (style→scalp)")
+            detail_lines.append(f"새 TP1: {params.get('new_tp1')} (style 한 칸↓: swing→day→scalp)")
         elif action == "ADD_PARTIAL":
             detail_lines.append(f"추매 ratio: {params.get('addon_qty_ratio')}×initial")
         elif action == "PARTIAL_EXIT":

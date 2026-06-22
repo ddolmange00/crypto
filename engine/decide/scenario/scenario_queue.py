@@ -126,12 +126,29 @@ def _approach_k() -> float:
     return _env_float("CRYPTO_SCENARIO_APPROACH_K", 0.5)        # target zone 근접(×ATR)
 
 
-def _ttl_min() -> float:
-    return _env_float("CRYPTO_SCENARIO_TTL_MIN", 240.0)         # 시나리오 수명(분)
+# S4: 시나리오 수명(분) style-aware — pending zone 시나리오가 trigger 를 기다리는 시간은 보유 horizon 에
+# 비례(scalp 짧게=240분 churn 해소 / swing 길게=인내). 사다리 = triple_barrier time-stop(scalp60/day240/
+# swing1440, 기존 SSOT). 미상 style → 240(기존 global default = byte-identical). env override = 전 style 적용.
+_TTL_MIN_BY_STYLE = {"scalp": 60.0, "day": 240.0, "swing": 1440.0}
+
+
+def _ttl_min(style: Optional[str] = None) -> float:
+    raw = os.getenv("CRYPTO_SCENARIO_TTL_MIN")
+    if raw is not None and str(raw).strip() != "":
+        try:
+            v = float(raw)                                     # global override (set 시 전 style)
+            if v > 0 and math.isfinite(v):                     # Codex S1: 0/음수/NaN 차단(_env_float 계약 보존)
+                return v
+        except (TypeError, ValueError):
+            pass
+        # invalid/≤0/NaN env → style 사다리로 폴백(즉시 expiry·NaN 비교 붕괴 방지).
+    return _TTL_MIN_BY_STYLE.get(str(style or "").lower(), 240.0)
 
 
 def _runaway_k() -> float:
-    return _env_float("CRYPTO_SCENARIO_RUNAWAY_K", 1.5)         # thesis 반대 달아남(×R)
+    # S4 결정: runaway 는 ×R(thesis 반대 달아남) = risk-normalized 단위라 style 무관(R 가 이미 style SL
+    # 폭을 정규화). §1 정규화 게이트 = style-blind 유지(직관 박기 회피). TTL(절대 분)만 style-aware.
+    return _env_float("CRYPTO_SCENARIO_RUNAWAY_K", 1.5)        # thesis 반대 달아남(×R)
 
 
 def _leg2_window_min() -> float:
@@ -289,7 +306,7 @@ def enqueue_scenario(scenario: ZoneScenario, now: Optional[datetime] = None) -> 
     scenario.side = str(scenario.side).lower()
     scenario.trade_style = str(scenario.trade_style or "scalp").lower()
     scenario.enqueue_ts = scenario.enqueue_ts or now.isoformat()
-    scenario.ttl_min = scenario.ttl_min or _ttl_min()
+    scenario.ttl_min = scenario.ttl_min or _ttl_min(scenario.trade_style)  # S4: style-aware
     scenario.scenario_id = scenario.scenario_id or uuid.uuid4().hex[:12]
     scenario.state = WATCH
     scenario.last_transition_ts = now.isoformat()
@@ -388,7 +405,7 @@ def _next_state_meanreversion(rec: dict, mark: Optional[float], elapsed_min: flo
     """
     side = rec.get("side", "long")
     state = rec.get("state", WATCH)
-    ttl = float(rec.get("ttl_min", _ttl_min()))
+    ttl = float(rec.get("ttl_min", _ttl_min(rec.get("trade_style"))))  # S4: style fallback
     sl = float(rec.get("structural_sl", 0.0))
     enter1 = float(rec.get("enter1", 0.0))
     enter2 = rec.get("enter2")
@@ -488,7 +505,8 @@ def evaluate_scenario_pass(mark_price_fn: Callable[[str], Optional[float]],
             # 터뜨리지 않게 per-record 격리 — 손상 record 는 corrupt evict(immortal 차단).
             try:
                 enq = _parse_ts(r.get("enqueue_ts", ""))
-                ttl = float(r.get("ttl_min", _ttl_min()) or _ttl_min())
+                _ttl_fb = _ttl_min(r.get("trade_style"))  # S4: style fallback
+                ttl = float(r.get("ttl_min", _ttl_fb) or _ttl_fb)
                 elapsed_min = ((now - enq).total_seconds() / 60.0) if enq else (ttl + 1.0)
                 st = _parse_ts(r.get("last_transition_ts", "")) or enq
                 state_elapsed_min = ((now - st).total_seconds() / 60.0) if st else elapsed_min
