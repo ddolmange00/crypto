@@ -696,52 +696,12 @@ class Executor:
                 )
 
         # ⭐ over_extension_gate (주인님 2026-06-08): FOMO 끝자락 진입 차단(2-factor: geometry×flow).
-        # ~175 시나리오 종합 — geometry 만으론 추세시작도 막힘 → flow(CVD/OI/RVOL/TFI/HTF) 동반판정.
-        # default ON observe(행동무변경, ext_score+컴포넌트 journal=calibration SSOT). enforce 는 cohort 후.
-        if over_extension_gate.is_enabled() and snapshot is not None:
-            try:
-                _oev = over_extension_gate.evaluate_from_signal(signal, snapshot)
-                if _oev is not None:
-                    _oe_mode = over_extension_gate.mode()
-                    if self._journal is not None:
-                        try:
-                            self._journal.append_event(
-                                "over_extension_observe",
-                                {
-                                    "symbol": signal.symbol,
-                                    "engine": getattr(signal, "engine_name", "") or "",
-                                    "trade_style": getattr(signal, "trade_style", "") or "",
-                                    "decision_id": getattr(signal, "decision_id", "") or "",
-                                    "side": signal.side,
-                                    "mode": _oe_mode,
-                                    "would_action": _oev.action,
-                                    "ext_score": round(_oev.ext_score, 4),
-                                    "flow_confirm": round(_oev.flow_confirm, 4),
-                                    "flow_strong": _oev.flow_strong,
-                                    "hardcap": _oev.hardcap,
-                                    "geometry": _oev.geometry_components,
-                                    "flow": _oev.flow_components,
-                                    "reason": _oev.reason,
-                                },
-                            )
-                        except Exception:  # noqa: BLE001
-                            pass
-                    # observe = 행동 무변경. enforce 일 때만 적용: block / (size_down|queue_pullback)=축소.
-                    if _oe_mode == "enforce":
-                        if _oev.action == "block":
-                            self._log_blocked_shadow_opportunity(
-                                signal, reason=_oev.reason, source="over_extension_gate",
-                                grade=grade_decision.grade, tier_policy=tier_policy, snapshot=snapshot,
-                            )
-                            return ExecutionReport(
-                                status="blocked", symbol=signal.symbol,
-                                reason=f"over_extension: {_oev.reason}", grade=grade_decision.grade,
-                            )
-                        if _oev.action in ("size_down", "queue_pullback"):
-                            lves_size_mult = min(lves_size_mult, _oev.size_mult)
-            except Exception as _oe_exc:  # noqa: BLE001 — additive: 실패해도 진입 흐름 무영향
-                logger.debug("over_extension_gate eval failed %s: %s",
-                             getattr(signal, "symbol", "?"), _oe_exc)
+        # R7(2026-06-22): _apply_over_extension_gate 추출(extract-method, 행동보존). block 시 호출부 return,
+        # lves_size_mult(size_down) 갱신 반환. 원 인라인과 byte-identical.
+        _oe_block, lves_size_mult = self._apply_over_extension_gate(
+            signal, snapshot, grade_decision, tier_policy, lves_size_mult)
+        if _oe_block is not None:
+            return _oe_block
 
         # ⭐ P0 (2026-05-29) — Fee-adjusted 손익분기 승률 게이트.
         # 신호 RR + 수수료로 손익분기 승률 p* 산출, 상한 초과 시 진입 SKIP.
@@ -1858,6 +1818,61 @@ class Executor:
         except Exception as exc:  # noqa: BLE001 — 구조SL 실패는 기존 흐름 유지(보수)
             logger.warning("structural_stop failed %s: %s", getattr(signal, "symbol", "?"), exc)
         return signal
+
+    def _apply_over_extension_gate(self, signal, snapshot, grade_decision, tier_policy, lves_size_mult):
+        """over_extension(FOMO 끝자락) 게이트 stage (R7 추출, 2026-06-22 — extract-method, 행동보존).
+
+        observe = journal 기록만(행동무변경). enforce = block(→ExecutionReport 반환) / size_down·queue_pullback
+        (→lves_size_mult 축소). 다중출력 (block_report_or_None, lves_size_mult). 원 인라인과 byte-identical.
+        """
+        if over_extension_gate.is_enabled() and snapshot is not None:
+            try:
+                _oev = over_extension_gate.evaluate_from_signal(signal, snapshot)
+                if _oev is not None:
+                    _oe_mode = over_extension_gate.mode()
+                    if self._journal is not None:
+                        try:
+                            self._journal.append_event(
+                                "over_extension_observe",
+                                {
+                                    "symbol": signal.symbol,
+                                    "engine": getattr(signal, "engine_name", "") or "",
+                                    "trade_style": getattr(signal, "trade_style", "") or "",
+                                    "decision_id": getattr(signal, "decision_id", "") or "",
+                                    "side": signal.side,
+                                    "mode": _oe_mode,
+                                    "would_action": _oev.action,
+                                    "ext_score": round(_oev.ext_score, 4),
+                                    "flow_confirm": round(_oev.flow_confirm, 4),
+                                    "flow_strong": _oev.flow_strong,
+                                    "hardcap": _oev.hardcap,
+                                    "geometry": _oev.geometry_components,
+                                    "flow": _oev.flow_components,
+                                    "reason": _oev.reason,
+                                },
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
+                    # observe = 행동 무변경. enforce 일 때만 적용: block / (size_down|queue_pullback)=축소.
+                    if _oe_mode == "enforce":
+                        if _oev.action == "block":
+                            self._log_blocked_shadow_opportunity(
+                                signal, reason=_oev.reason, source="over_extension_gate",
+                                grade=grade_decision.grade, tier_policy=tier_policy, snapshot=snapshot,
+                            )
+                            return (
+                                ExecutionReport(
+                                    status="blocked", symbol=signal.symbol,
+                                    reason=f"over_extension: {_oev.reason}", grade=grade_decision.grade,
+                                ),
+                                lves_size_mult,
+                            )
+                        if _oev.action in ("size_down", "queue_pullback"):
+                            lves_size_mult = min(lves_size_mult, _oev.size_mult)
+            except Exception as _oe_exc:  # noqa: BLE001 — additive: 실패해도 진입 흐름 무영향
+                logger.debug("over_extension_gate eval failed %s: %s",
+                             getattr(signal, "symbol", "?"), _oe_exc)
+        return None, lves_size_mult
 
     def _compute_combined_mult(
         self, signal, context, snapshot, grade_decision,
