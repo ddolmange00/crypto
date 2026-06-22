@@ -202,3 +202,13 @@ HVN↔liq-cluster co-confirm=진짜 직교 신호) ③또는 generic-touch≠라
   부재 시 full score 폴백(byte-identical). Codex S0/S1/S2=0(PASS). 5427 PASS.
 - ✅ **시장분석 A' 비-WS·비-데이터 항목 전부 완료** (토대+A·B·C·D·E1~E4·C2 = 10 슬라이스). 잔여 전부 대표님 결정 필요:
   WS 인프라(spot-perp CVD/OFI/microprice)·slice-E IC(봇 ON forward 데이터)·컴포넌트 전환(②④⑤).
+
+### 2026-06-22 (Stage1 R1 — ③ 지지저항 직교 family 검증·lock)
+- **발견: ③ 직교 family core 는 이미 완성**(빌드+배선+producer-fed+테스트). `zone_score.py` `fam_q`/
+  `_CONF_FAMILY_WEIGHTS` 에 `deriv`(liq_proximity R-4)·`vnode`(hvn_score R-4b) 보유 → n_fam 최대 5 →
+  `√br_eff_from_groups` 성장(G3). producer = `engine_profile.py:618-633` `build_liquidation_density_map(c1h)`
+  →`_liq_levels`→`_zone_score_ctx`→ctx(1h≥51 캔들 시 활성=라이브 상시). vp_hist→HVN.
+- **갭=회귀 lock 부재뿐**: 기존 confluence 테스트가 struct/value/dyn 만 커버 → deriv/vnode 미커버.
+  `test_orthogonal_deriv_vnode_families_grow_confluence`(n_fam 1→2→5 confluence 단조↑) + emit lock 추가. EXIT=0.
+- **남은 ③=전부 Stage-2/데이터·인프라 게이트**(루프 범위 밖): IC-reweight·등급 AUC(봇 ON §6) · I-2 orderbook
+  WS · I-5 Deribit GEX · I-4 shrunk-corr·I-3 Bayesian·I-8 PBO/DSR(label 후 §6) · I-6 LVN tag(tier-2).

@@ -16,9 +16,15 @@
 완료 = pytest EXIT=0 + 커밋 + flow/·PHASE_STATUS 갱신 + slice-tree 브리핑.
 
 ## 슬라이스 순서 (체크박스)
-- ⬜ **R1 — ③ 지지저항 직교 family** (`observe/analysis` zone_score/sr_levels). 직교 zone-strength family
-  추가(orderbook-wall·shrunk corr 등 기존 family 와 독립). 가중치 IC 보정·등급 AUC = Stage 2(봇 ON).
-  SSOT=`SR_OBSERVE_REDESIGN.md`, flow=`flow/observe/analysis.md`.
+- ✅ **R1 — ③ 지지저항 직교 family** (검증·lock 완료). **핵심 발견: 직교 family core 는 이미 빌드+배선+
+  producer-fed+테스트 완료** — `zone_score.py` 가 `deriv`(liq_proximity, R-4)·`vnode`(hvn_score, R-4b)를
+  `fam_q`/`_CONF_FAMILY_WEIGHTS` 에 보유 → `n_fam` 최대 5 → `√br_eff_from_groups` 성장(G3 fix). producer
+  `engine_profile.py:618-633` 가 `build_liquidation_density_map(c1h)`→`_liq_levels`→ctx 로 실제 주입(1h 캔들
+  ≥51 시 활성=라이브 상시). **갭은 회귀 lock 부재뿐**(기존 confluence 테스트가 struct/value/dyn 만 커버,
+  deriv/vnode 미커버) → `test_orthogonal_deriv_vnode_families_grow_confluence` + emit lock 추가. pytest EXIT=0.
+  **남은 ③ = 전부 Stage-2/데이터·인프라 게이트**(루프 범위 밖): IC-reweight·등급 AUC(봇 ON, R-6 §6) · I-2
+  orderbook-wall(WS 필요) · I-5 Deribit GEX(외부소스) · I-4 shrunk-corr·I-3 Bayesian·I-8 PBO/DSR(R-3 label
+  후 §6) · I-6 LVN behavior tag(tier-2 refinement). → ③ Stage-1 완료, 다음 R2.
 - ⬜ **R2 — ④ STEP4 6-named-scenario 종결** (`decide/scenario`). 상태머신이 "MR retest 와 동일=불필요"
   인지 재평가 → 필요시 빌드 / 불필요 확정 시 근거 문서화. SSOT=`STEP4_NAMED_SCENARIOS_DESIGN.md`.
 - ⬜ **R3 — ⑤ carry observe P2 (종가 사이드카)** (`manage/monitor`, record-only observe-safe).

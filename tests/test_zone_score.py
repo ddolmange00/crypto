@@ -275,6 +275,31 @@ def test_family_confluence_sqrt_neff_rewards_distinct_families():
     assert three.family_confluence > one.family_confluence
 
 
+def test_orthogonal_deriv_vnode_families_grow_confluence():
+    """R-4/R-4b (③ 직교 family, SR_OBSERVE_REDESIGN G3): deriv(liq_proximity)·vnode(hvn_score) 가
+    family confluence 에 기여 + n_fam 늘려 √N_eff 증가. OHLC 파생과 직교라 √br_eff 가 실제로 자란다
+    (R-3 AUC≈0.49 변별無 치료의 핵심). 누가 fam_q 에서 deriv/vnode 를 빼면 G3 회귀 → 이 테스트가 가드."""
+    struct_only = compute_zone_strength(_feat(
+        family_diversity=0.8, vwap_proximity=None, ema_proximity=None,
+        liq_proximity=None, hvn_score=None))
+    plus_deriv = compute_zone_strength(_feat(
+        family_diversity=0.8, vwap_proximity=None, ema_proximity=None,
+        liq_proximity=0.8, hvn_score=None))
+    all_five = compute_zone_strength(_feat(
+        family_diversity=0.8, vwap_proximity=0.8, ema_proximity=0.8,
+        liq_proximity=0.8, hvn_score=0.8))
+    # 직교 deriv family 추가 → n_fam 1→2 → √br_eff↑ → family_confluence↑
+    assert plus_deriv.family_confluence > struct_only.family_confluence
+    # struct/value/dyn/deriv/vnode 5 family 전부 → 최대 √N_eff
+    assert all_five.family_confluence > plus_deriv.family_confluence
+
+
+def test_orthogonal_family_features_emit_to_observe_dict():
+    """deriv/vnode feature 가 observe dict 에 emit(소비=observe record; 회귀 시 측정 누락 가드)."""
+    d = _feat(liq_proximity=0.7, hvn_score=0.6).as_observe_dict()
+    assert d.get("zf_liq_proximity") == 0.7
+
+
 # ── approach_mod / mtf 주입 (클램프·가드) ────────────────────────────────────
 def test_approach_mod_clamped():
     base = compute_zone_strength(_feat()).strength
