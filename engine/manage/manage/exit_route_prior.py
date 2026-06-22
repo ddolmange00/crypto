@@ -109,6 +109,8 @@ def would_manage_route(
     gen_time_ext: Optional[bool] = None
     if native_max_hold is not None:
         from engine.manage.manage.adaptive_time_stop import evaluate_time_stop_extension
+        # S4-b: 여기선 style bound 미적용 — 이 함수는 record-only 로 *archetype vs generic 엔진 라우팅*
+        # prior 를 비교하는 게 목적(style 직교). live 경로(position_monitor)만 style cap bound 적용.
         _would = evaluate_time_stop_extension(
             engine_name=proxy_eng, native_max_hold=native_max_hold, favorable_r=fav_r,
             max_favorable_r=max_fav_r, trend_aligned=trend_aligned, hold_minutes=hold_minutes)

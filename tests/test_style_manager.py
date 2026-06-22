@@ -524,3 +524,40 @@ def test_imp374_floor_off_legacy_widen(monkeypatch):
     mark = entry * 0.98
     assert mgr.promote_to_swing(pos, mark) is True
     assert abs(pos.stop_loss - (entry + 1000 * _SWING_SL_ATR_MULT)) < 0.01  # 66500 widen
+
+
+# ── S4-b: DAY tier 도 승격/추매 참여 (구식엔 SCALP/SWING 만 → DAY 영구 방치) ──
+
+def test_s4b_promotion_day_above_threshold():
+    """DAY +1.6% + trend aligned → check_promotion=True (구식엔 SCALP 만이라 False 였음)."""
+    mgr = StyleManager(_make_settings())
+    pos = _make_long_pos(entry_price=65000.0, trade_style="day")
+    mark = 65000.0 * 1.016
+    assert mgr.check_promotion(pos, mark, trend="bullish") is True
+
+
+def test_s4b_promotion_day_promotes_to_swing(monkeypatch):
+    """DAY 승격 실행 → SWING geometry 적용(promote_to_swing 재사용)."""
+    monkeypatch.setenv("CRYPTO_SL_MUTATION_LOCK_ENABLED", "0")
+    monkeypatch.setenv("CRYPTO_PROMOTION_SECURE_FLOOR_ENABLED", "0")
+    from engine.execute.execution.base import TradeStyle
+    mgr = StyleManager(_make_settings())
+    pos = _make_long_pos(entry_price=65000.0, stop_loss=64000.0, trade_style="day")
+    assert mgr.promote_to_swing(pos, 65000.0 * 1.02) is True
+    assert pos.trade_style == TradeStyle.SWING
+
+
+def test_s4b_pyramid_day_eligible():
+    """DAY +1.2% → 추매 (True, qty) (구식엔 SWING 만이라 False 였음)."""
+    mgr = StyleManager(_make_settings())
+    pos = _make_long_pos(entry_price=65000.0, trade_style="day", pyramid_legs=0, quantity=0.10)
+    result, qty = mgr.check_pyramid(pos, 65000.0 * 1.012)
+    assert result is True and qty > 0
+
+
+def test_s4b_scalp_still_blocked_from_pyramid():
+    """SCALP 은 여전히 추매 차단(byte-identical) — DAY 만 추가."""
+    mgr = StyleManager(_make_settings())
+    pos = _make_long_pos(trade_style="scalp", pyramid_legs=0)
+    result, qty = mgr.check_pyramid(pos, 65000.0 * 1.015)
+    assert result is False and qty == 0.0

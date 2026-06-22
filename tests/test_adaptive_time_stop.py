@@ -91,3 +91,35 @@ def test_env_engine_cap_override(monkeypatch):
     monkeypatch.setenv("CRYPTO_ATS_CAP_SCALP1M", "30")
     d = _ev(engine="Scalp1m", native=2, fav=1.0, peak=1.0, aligned=True, hold=2)
     assert d.extended and d.effective_max_hold == 30
+
+
+# ── S4-b: trade_style 이 engine cap 을 horizon 상한(StyleSpec.extend_cap_min)으로 bound ──
+
+def _ev_style(style, engine="Breakdown", native=60, fav=1.0, peak=1.1, aligned=True, hold=60):
+    return evaluate_time_stop_extension(
+        engine_name=engine, native_max_hold=native, favorable_r=fav,
+        max_favorable_r=peak, trend_aligned=aligned, hold_minutes=hold, trade_style=style)
+
+
+def test_s4b_none_style_backward_compat():
+    """trade_style=None → 기존 engine-only(Breakdown cap 240) 연장."""
+    d = _ev_style(None, engine="Breakdown", native=60)
+    assert d.extended and d.effective_max_hold == 240
+
+
+def test_s4b_scalp_style_disables_extension():
+    """scalp(extend_cap=0) → engine cap 240 이어도 연장 0(min(240,0)=0 ≤ native)."""
+    d = _ev_style("scalp", engine="Breakdown", native=60)
+    assert not d.extended and d.effective_max_hold == 60
+
+
+def test_s4b_day_style_caps_high_engine():
+    """day(extend_cap 240) → 고cap 엔진(Day15m 1440)도 240 으로 bound."""
+    d = _ev_style("day", engine="Day15m", native=60)
+    assert d.extended and d.effective_max_hold == 240  # min(1440, 240)
+
+
+def test_s4b_swing_style_allows_full_engine_cap():
+    """swing(extend_cap 1440) → 엔진 cap(MTFConfluenceSwing 1440) 그대로."""
+    d = _ev_style("swing", engine="MTFConfluenceSwing", native=60)
+    assert d.extended and d.effective_max_hold == 1440

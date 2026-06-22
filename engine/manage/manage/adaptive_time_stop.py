@@ -106,6 +106,7 @@ def evaluate_time_stop_extension(
     max_favorable_r: Optional[float],
     trend_aligned: Optional[bool],
     hold_minutes: int,
+    trade_style: Optional[str] = None,
 ) -> TimeStopDecision:
     """RUNNER(추세 winner)면 native_max_hold 를 엔진별 cap 까지 연장.
 
@@ -124,6 +125,18 @@ def evaluate_time_stop_extension(
     연장: RUNNER AND cap>native AND hold<cap → effective=cap. 아니면 native(컷).
     """
     cap = _extend_cap_for_engine(engine_name)
+    # S4-b: engine cap 을 trade_style 의 horizon 상한(StyleSpec.extend_cap_min)으로 bound — engine cap 이
+    # style 보다 길어도 style 한도 초과 연장 금지(style↔engine 불일치 시 오연장 차단, 설계 P1-3). min 이라
+    # *연장을 줄이기만* 한다(절대 늘리지 않음). scalp extend_cap=0 → 연장 0(초단타 edge 짧음). trade_style
+    # 미제공(None) → 기존 engine-only(backward compat). 미상 style → bound 생략(engine-only).
+    if trade_style is not None:
+        try:
+            from engine.execute.execution.trade_style_policy import normalize_style, STYLE_SPECS
+            _s = normalize_style(trade_style)
+            if _s is not None:
+                cap = min(cap, STYLE_SPECS[_s].extend_cap_min)
+        except Exception:  # noqa: BLE001 — style bound 실패는 engine-only(보수)
+            pass
     proof_r = _env_float("CRYPTO_ATS_PROOF_R", 0.5)
     giveback_cap = _env_float("CRYPTO_ATS_GIVEBACK_R", 0.5)
 

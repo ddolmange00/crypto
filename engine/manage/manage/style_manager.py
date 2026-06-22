@@ -98,10 +98,12 @@ class StyleManager:
     def check_promotion(
         self, position, mark_price: float, trend: Optional[str] = None
     ) -> bool:
-        """단타→스윙 승격 여부 판단.
+        """단타/데이 → 스윙 승격 여부 판단.
 
         조건:
-        1. 현재 스타일이 "scalp"
+        1. 현재 스타일이 SCALP 또는 DAY (S4-b: DAY 도 승격 대상 — 구식엔 SCALP 만이라 DAY 영구 방치).
+           강한 favorable+추세정렬 시 horizon 을 SWING(최대)으로 확장. promote_to_swing geometry(×1.5
+           SL·RR 1.5/3.5)·임계(scalp_to_swing_min_profit_pct)는 day 도 공유(day 전용값은 P5 cohort).
         2. TP1 미도달 (tp1_hit=False)
         3. 수익률 >= scalp_to_swing_min_profit_pct
         4. (옵션, Gap1) require_trend_flip_for_promotion() ON 시:
@@ -111,7 +113,7 @@ class StyleManager:
         Args:
             trend: 해당 심볼의 추세 방향 ("bullish"/"bearish"/None). 미주입 시 None.
         """
-        if position.trade_style != TradeStyle.SCALP:
+        if position.trade_style not in (TradeStyle.SCALP, TradeStyle.DAY):
             return False
         if position.tp1_hit:
             return False
@@ -335,9 +337,12 @@ class StyleManager:
     def check_pyramid(self, position, mark_price: float) -> Tuple[bool, float]:
         """추매(불타기) 가능 여부 + 수량 반환.
 
+        S4-b: SWING 뿐 아니라 DAY 도 추매 대상(구식엔 SWING 만이라 DAY 가 추세 추매서 누락). 추매 임계·
+        leg 비율(swing_pyramid_*)은 day 공유(day 전용값은 P5 cohort). 추매는 profit_pct·max_legs 게이트.
+
         Returns: (should_pyramid, qty)
         """
-        if position.trade_style != TradeStyle.SWING:
+        if position.trade_style not in (TradeStyle.SWING, TradeStyle.DAY):
             return False, 0.0
         if position.pyramid_legs >= self._settings.swing_pyramid_max_legs:
             return False, 0.0

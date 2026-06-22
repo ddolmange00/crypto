@@ -28,6 +28,7 @@ from engine.execute.execution.external_close_accounting import (
     is_ghost_drop_accounting_enabled,
 )
 from engine.execute.execution.risk_submit import submit_order_with_risk_gate
+from engine.execute.execution.trade_style_policy import coerce_to_valid_style  # S4-b: enum→'day'/'swing' (str(enum) scalp 변질 차단)
 from engine.infra.policy.tier_policy_resolver import resolve_tier_policy
 from engine.learn.review.mfe_path_observer import (  # IMP-356: MFE-path 관측(순수 기록)
     mfe_path_observer_enabled,
@@ -524,6 +525,7 @@ class PositionMonitor:
                                 max_favorable_r=getattr(position, "max_favorable_r", None),
                                 trend_aligned=_trend_aligned,
                                 hold_minutes=hold_minutes,
+                                trade_style=getattr(position, "trade_style", None),  # S4-b: style cap bound
                             )
                             _ats_runner = bool(_ats.runner)
                             _ats_reason = _ats.reason
@@ -1159,16 +1161,18 @@ class PositionMonitor:
                     old_sl = position.stop_loss
                     # Codex S2: promote_to_swing 이 보류(invalid mark/loss-side basis 부재)하면
                     # False → 승격 알림/로그/저널을 남기지 않는다(action↔state 정합). 성공 시에만 기록.
+                    # S4-b: 출발 style 을 promote 前에 캡처(DAY 도 승격 대상 — 로그 SCALP 고정 오기 방지).
+                    _from_style = coerce_to_valid_style(getattr(position, "trade_style", None)).upper()
                     if style_mgr.promote_to_swing(position, mark):
                         direction = "롱" if is_long else "숏"
                         actions.append(
-                            f"⬆️ SCALP→SWING 승격: {symbol} {direction} @ {mark:.4f}"
+                            f"⬆️ {_from_style}→SWING 승격: {symbol} {direction} @ {mark:.4f}"
                             f" | 새 SL={position.stop_loss:.4f}"
                             f" TP1={position.take_profit_1:.4f}"
                             f" TP2={position.take_profit_2:.4f}"
                         )
                         self._record_response(
-                            symbol, position, action="STYLE_PROMOTED", trigger="SCALP→SWING",
+                            symbol, position, action="STYLE_PROMOTED", trigger=f"{_from_style}→SWING",
                             mark=mark, keys=_resp_keys, old_sl=old_sl, new_sl=position.stop_loss)
                         if self._notifier is not None:
                             try:
@@ -1186,7 +1190,7 @@ class PositionMonitor:
                                     current_price=mark,
                                     unrealized_pnl_pct=unrealized_pnl_pct,
                                     hold_minutes=hold_minutes,
-                                    reason_title="스캘프 → 스윙 승격",
+                                    reason_title=f"{_from_style} → 스윙 승격",
                                     reason_details=[
                                         f"수익 목표 확장: TP1 {old_tp1:.2f} → {position.take_profit_1:.2f}",
                                         f"TP2 {old_tp2:.2f} → {position.take_profit_2:.2f}",
@@ -1346,7 +1350,7 @@ class PositionMonitor:
                 protective_sl_exit=bool(protective_sl),
                 # IMP-222: exit 주문에도 attribution 전파 → 주문 로그 per-engine 분해 가능.
                 signal_engine=getattr(position, "signal_engine", "") or "",
-                trade_style=str(getattr(position, "trade_style", "scalp") or "scalp"),
+                trade_style=coerce_to_valid_style(getattr(position, "trade_style", None)),
             )
             result = submit_order_with_risk_gate(
                 self._broker,
@@ -1635,7 +1639,7 @@ class PositionMonitor:
                 reduce_only=True,
                 # IMP-222: exit 주문에도 attribution 전파 → 주문 로그 per-engine 분해 가능.
                 signal_engine=getattr(position, "signal_engine", "") or "",
-                trade_style=str(getattr(position, "trade_style", "scalp") or "scalp"),
+                trade_style=coerce_to_valid_style(getattr(position, "trade_style", None)),
                 # IMP-367: TP1 부분익절만 True → broker 가 lock 안에서 tp1_hit/partial_tp1_done
                 # 를 디스크 save 前 세팅(원자 영속). 일반 PARTIAL_CLOSE 는 False(영향 없음).
                 partial_tp1=mark_partial_tp1,
@@ -1762,7 +1766,7 @@ class PositionMonitor:
             take_profit_2=position.take_profit_2,
             # IMP-075 (12차 검수 L1): pyramid 도 동일 style/regime cell 사용
             signal_engine=getattr(position, "signal_engine", "") or "",
-            trade_style=str(getattr(position, "trade_style", "scalp") or "scalp"),
+            trade_style=coerce_to_valid_style(getattr(position, "trade_style", None)),  # S4-b
             regime="neutral",  # position 에 regime 없음 — 추매 시점 default
         )
         try:
