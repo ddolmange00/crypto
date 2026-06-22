@@ -1,12 +1,19 @@
 # STEP4 — 6 Named Scenarios + 7-State Machine 설계 (진입 공급 breadth)
 
 > 2026-06-16 자율 루프 설계. 전문 패널(코인트레이더/퀀트 + 시스템아키텍트) 2-에이전트 file:line 근거.
-> 상태(2026-06-21 종결 정정): **S1 breakout-retest/breakdown = 상태머신 불요 확정** — MR 'return to level'
-> (mark→enter1→ENTER)이 곧 retest 진입이라 별도 상태기계 없이 MR tight-SL 기하로 라이브 처리(§60-71 근거,
-> scenario_queue `_next_state` 디스패처가 전 type→MR 폴백). **S2 sweep-reclaim**(close-based reclaim,
-> BROKEN/RETESTING/RECLAIMED 상태) = 미착수 **예약**(types.py enum SSOT + scenario_queue re-export 보존,
-> 착수 시 _next_state 분기 재배선). S3 breakdown-short = 예약. codex_required(gate/execution/born_pct/학습귀속).
-> 선행: 진입 코어 churn 4종(dedup+cooldown+squeeze+tp앵커) 완료·라이브(2026-06-16, PID 31584).
+> ✅ **상태 종결(2026-06-22 R2 재평가): STEP4 6-named-scenario 전부 구현+배선+테스트 완료. 7-상태머신 불요
+> 확정(전 type).** `_TIGHT_SCENARIO_TYPES`(zone_scenario.py:35) = breakout_retest_long·sweep_reclaim_long·
+> sweep_reclaim_short·support_breakdown_short 4종 전부 활성 → `_route_scenario_type`(engine+side 라우팅,
+> 미등록·AlBrooks/MaxPain carve-out → MR 폴백) → `_build_meanreversion(sl_mode="tight")` 통일 기하. 테스트
+> = `test_route_scenario_type`(전 라우팅+carve-out)·`test_breakout_retest_long_tight_sl`·`test_breakdown_short_tight_sl`
+> + sweep 커버, 전부 PASS.
+> **7-상태머신(BROKEN/RETESTING/RECLAIMED) 불요 근거(R2, 0-A)**: ① breakout/breakdown = MR 'return to level'
+> (mark→enter1→ENTER)이 곧 retest 진입(§60-71). ② **sweep-reclaim 도 불요** — 스윕/리클레임 *이벤트 검출은
+> 엔진이 firing 조건으로 이미 수행*(WyckoffUTAD docstring:7 "next bar reclaims"·reclaim_candle 검증, WyckoffSpring
+> 대칭, LiqRecover=liquidation_usdt 트리거) → 엔진이 reclaim 확정 *후* 발화 → 시나리오 층 close-based 재검출은
+> 중복. 시나리오는 tight-SL retest 기하만 공급. → `_next_state` 전 type→MR 폴백 유지가 정답(재배선 불요).
+> **유일 잔여 = 정확 reclaim/sweep 좌표공식 정밀화(§82-84) = Stage 2 데이터**(봇 ON, 직관 하드코딩 금지).
+> 선행: 진입 코어 churn 4종(dedup+cooldown+squeeze+tp앵커) 완료·라이브(2026-06-16).
 
 ## 목표
 대표님 비전 = 6 named 진입 시나리오 + 7-상태기계. 현 시스템은 **mean-reversion(MR) 단일 기하**만 생성

@@ -25,8 +25,12 @@
   **남은 ③ = 전부 Stage-2/데이터·인프라 게이트**(루프 범위 밖): IC-reweight·등급 AUC(봇 ON, R-6 §6) · I-2
   orderbook-wall(WS 필요) · I-5 Deribit GEX(외부소스) · I-4 shrunk-corr·I-3 Bayesian·I-8 PBO/DSR(R-3 label
   후 §6) · I-6 LVN behavior tag(tier-2 refinement). → ③ Stage-1 완료, 다음 R2.
-- ⬜ **R2 — ④ STEP4 6-named-scenario 종결** (`decide/scenario`). 상태머신이 "MR retest 와 동일=불필요"
-  인지 재평가 → 필요시 빌드 / 불필요 확정 시 근거 문서화. SSOT=`STEP4_NAMED_SCENARIOS_DESIGN.md`.
+- ✅ **R2 — ④ STEP4 6-named-scenario 종결** (재평가 완료). **6-named-scenario 전부 구현+배선+테스트 활성**
+  (`_TIGHT_SCENARIO_TYPES` 4종: breakout_retest_long·sweep_reclaim_L/S·support_breakdown_short → `_route_scenario_type`
+  → `_build_meanreversion(tight)`). **7-상태머신 불요 확정(전 type, 0-A 근거)**: 이벤트 검출(돌파/스윕/리클레임)은
+  *엔진이 firing 조건으로 이미 수행*(WyckoffUTAD/Spring=reclaim 검증 후 발화, LiqRecover=liq 트리거) → 시나리오 층
+  close-based 재검출 중복 → tight-SL retest 기하만 공급 + MR return-to-level 진입이 정답. 테스트 `test_route_scenario_type`
+  외 PASS. **유일 잔여 = reclaim/sweep 좌표공식 정밀화 = Stage 2 데이터**(봇 ON). 문서 reconcile(STEP4 top 정정).
 - ⬜ **R3 — ⑤ carry observe P2 (종가 사이드카)** (`manage/monitor`, record-only observe-safe).
 - ⬜ **R4 — ⑤ carry observe P3 (CVD)** (`manage/monitor`, record-only).
 - ⬜ **R5 — ⑤ carry observe P4 (좌표)** (`manage/monitor`, record-only).
