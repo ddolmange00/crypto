@@ -190,3 +190,63 @@ def test_is_seq_enabled_default_on(monkeypatch):
 def test_is_seq_enabled_off(monkeypatch):
     monkeypatch.setenv("CRYPTO_SEQ_ENABLED", "0")
     assert is_seq_enabled() is False
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# S2-c: SEQ age 창 style-aware (StyleSpec.max_hold 배수)
+# ─────────────────────────────────────────────────────────────────────────────
+def test_s2c_age_multiplier_values_and_monotone():
+    """배수 = StyleSpec.max_hold ratio: scalp 1.0 / day 6.0 / swing 144.0, 단조·unknown→1.0."""
+    from engine.risk.risk.seq_quality import _style_age_multiplier
+    sc = _style_age_multiplier("scalp")
+    dy = _style_age_multiplier("day")
+    sw = _style_age_multiplier("swing")
+    assert sc == 1.0  # byte-identical
+    assert sc <= dy <= sw
+    assert dy == 6.0 and sw == 144.0  # 60/10, 1440/10
+    assert _style_age_multiplier("garbage") == 1.0  # fail-safe → scalp
+    assert _style_age_multiplier(None) == 1.0
+
+
+def test_s2c_scalp_byte_identical():
+    """scalp(또는 미상) → 기존 age 창 그대로(2/5/15분)."""
+    now = datetime(2026, 5, 23, 12, 0, tzinfo=timezone.utc)
+    fire = now - timedelta(minutes=10)  # scalp Stale
+    h = compute_signal_health(_signal(), _snap(rvol=1.5), fire_ts=fire,
+                              fire_price=100.0, now=now, trade_style="scalp")
+    assert h.age_label == "Stale"
+
+
+def test_s2c_swing_keeps_old_signal_fresh():
+    """swing(×144) → 10분 신호도 Fresh(scalp 면 Stale). 봇 ON: 스윙 15분 Stale 강등 결함 해소."""
+    now = datetime(2026, 5, 23, 12, 0, tzinfo=timezone.utc)
+    fire = now - timedelta(minutes=10)
+    h_sc = compute_signal_health(_signal(), _snap(rvol=1.5), fire_ts=fire,
+                                 fire_price=100.0, now=now, trade_style="scalp")
+    h_sw = compute_signal_health(_signal(), _snap(rvol=1.5), fire_ts=fire,
+                                 fire_price=100.0, now=now, trade_style="swing")
+    assert h_sc.age_label == "Stale"
+    assert h_sw.age_label == "Fresh"  # 10 < 2*144
+
+
+def test_s2c_day_window_interpolated():
+    """day(×6) → fresh<12·warm<30·stale<90. 10분=Fresh(scalp Stale), 40분=Stale(scalp Expired)."""
+    now = datetime(2026, 5, 23, 12, 0, tzinfo=timezone.utc)
+    h10 = compute_signal_health(_signal(), _snap(rvol=1.5), fire_ts=now - timedelta(minutes=10),
+                                fire_price=100.0, now=now, trade_style="day")
+    assert h10.age_label == "Fresh"  # 10 < 2*6=12
+    h40 = compute_signal_health(_signal(), _snap(rvol=1.5), fire_ts=now - timedelta(minutes=40),
+                                fire_price=100.0, now=now, trade_style="day")
+    assert h40.age_label == "Stale"  # 30(=5*6) <= 40 < 90(=15*6)
+
+
+def test_s2c_trade_style_derived_from_signal():
+    """trade_style 명시 안 하면 signal.trade_style 에서 추출(executor 경로)."""
+    from types import SimpleNamespace
+    now = datetime(2026, 5, 23, 12, 0, tzinfo=timezone.utc)
+    fire = now - timedelta(minutes=10)
+    sig = SimpleNamespace(symbol="BTCUSDT", side="long", entry_price=100.0,
+                          stop_loss=98.0, take_profit_1=104.0, take_profit_2=106.0,
+                          trade_style="swing")
+    h = compute_signal_health(sig, _snap(rvol=1.5), fire_ts=fire, fire_price=100.0, now=now)
+    assert h.age_label == "Fresh"  # signal.trade_style=swing → ×144

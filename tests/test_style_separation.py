@@ -47,3 +47,19 @@ def test_threshold_day_interpolation():
             for k in ("grade_min", "atr_sl_mult", "atr_tp1_mult", "ema_pullback_pct", "vol_mult"):
                 lo, hi = min(sc[k], sw[k]), max(sc[k], sw[k])
                 assert lo <= dy[k] <= hi, f"{tier}.{reg}.{k} day={dy[k]} not in [{lo},{hi}]"
+
+
+def test_seq_age_multiplier_monotone():
+    """S2-c: SEQ age 창 배수 단조 scalp(1.0) ≤ day ≤ swing + StyleSpec.max_hold 정합.
+
+    age staleness 허용도가 보유 horizon 에 비례(scalp 1.0 byte-identical). day 만 빠뜨리면 회귀 가드.
+    """
+    from engine.risk.risk.seq_quality import _style_age_multiplier
+    sc = _style_age_multiplier(SCALP)
+    dy = _style_age_multiplier(DAY)
+    sw = _style_age_multiplier(SWING)
+    assert sc == 1.0 <= dy <= sw
+    # 배수가 StyleSpec.max_hold ratio 와 일치(SSOT 소비 검증).
+    base = STYLE_SPECS[SCALP].max_hold_native_min
+    assert dy == STYLE_SPECS[DAY].max_hold_native_min / base
+    assert sw == STYLE_SPECS[SWING].max_hold_native_min / base

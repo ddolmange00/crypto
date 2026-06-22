@@ -27,6 +27,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Any, Optional
 
 from engine.decide.grade.seq_thresholds import SEQ_LIVE_RR_MIN, SEQ_RR_ABS_MIN, SEQ_RR_ENTER_NOW
+from engine.execute.execution.trade_style_policy import normalize_style, STYLE_SPECS, SCALP
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -96,12 +97,32 @@ class EntryModeDecision:
 # ─────────────────────────────────────────────────────────────────────────────
 # 내부 헬퍼
 # ─────────────────────────────────────────────────────────────────────────────
-def _age_score(age_min: float) -> tuple[int, str]:
-    if age_min < SEQ_AGE_FRESH_MIN:
+def _style_age_multiplier(trade_style: Any = None) -> float:
+    """S2-c: SEQ age 창 style 배수 (STYLE_SEPARATION_DESIGN §1 — SEQ age = 타이밍 게이트).
+
+    age 2/5/15분 창은 scalp-native(Heston-Korajczyk-Sadka 2010: 모멘텀 첫 30분 강함 → 분 단위 감쇠).
+    swing/day 는 보유 horizon 이 길어 분 단위 신호 노후화 페널티가 부적합(스윙 15분 신호 Stale→QUEUE
+    강등 = 봇 ON 발견 결함). 배수 = **StyleSpec.max_hold ratio**(scalp 기준) — 직관 박기 아닌 기존
+    SSOT(trade_style_policy) 소비(0-A). scalp=10/10=1.0(byte-identical) / day=60/10=6.0 / swing=1440/10=144.0.
+    age staleness 허용도가 보유한도에 비례(scalp 10분 보유는 15분 노후신호 불가, swing 1440분 보유는 수시간 허용).
+    unknown/None → 1.0(=scalp 가장 엄격, fail-safe). 다른 3축(drift/momentum/RR)은 age 와 무관하게 그대로 적용.
+    """
+    s = normalize_style(trade_style)
+    if s is None:
+        return 1.0
+    scalp_hold = STYLE_SPECS[SCALP].max_hold_native_min
+    if scalp_hold <= 0:
+        return 1.0
+    return STYLE_SPECS[s].max_hold_native_min / scalp_hold
+
+
+def _age_score(age_min: float, trade_style: Any = None) -> tuple[int, str]:
+    m = _style_age_multiplier(trade_style)  # S2-c: scalp=1.0 → byte-identical
+    if age_min < SEQ_AGE_FRESH_MIN * m:
         return 100, "Fresh"
-    if age_min < SEQ_AGE_WARM_MIN:
+    if age_min < SEQ_AGE_WARM_MIN * m:
         return 70, "Warm"
-    if age_min < SEQ_AGE_STALE_MIN:
+    if age_min < SEQ_AGE_STALE_MIN * m:
         return 40, "Stale"
     return 10, "Expired"
 
@@ -285,6 +306,7 @@ def compute_signal_health(
     rvol: Optional[float] = None,
     now: Optional[datetime] = None,
     derive_from_candles: bool = False,
+    trade_style: Any = None,
 ) -> SignalHealth:
     """시그널 건강도 평가 (Stage 1).
 
@@ -296,9 +318,15 @@ def compute_signal_health(
         live_rr: 실시간 R:R (외부 계산 후 주입). None 이면 signal 로 자동 계산.
         rvol: relative volume. None 이면 snapshot 에서 추출.
         now: 테스트용 override.
+        trade_style: S2-c — age 창 style 배수용. None 이면 signal.trade_style 에서 추출(미상 → scalp).
     """
     if now is None:
         now = datetime.now(timezone.utc)
+
+    # S2-c: age 창 style-aware. 명시 인자 우선, 없으면 signal 에서 추출(executor 가 signal 만 넘김).
+    if trade_style is None and signal is not None:
+        trade_style = (signal.get("trade_style") if isinstance(signal, dict)
+                       else getattr(signal, "trade_style", None))
 
     # R3: snapshot 직접 필드 부재 시 candles_15m 에서 momentum/drift 입력 계산(default OFF).
     _derived = _derive_candle_inputs(snapshot) if derive_from_candles else {}
@@ -312,7 +340,7 @@ def compute_signal_health(
         ts_complete = False
     else:
         age_min = max(0.0, (now - dump_dt).total_seconds() / 60.0)
-        age_score_v, age_label = _age_score(age_min)
+        age_score_v, age_label = _age_score(age_min, trade_style)  # S2-c: style 배수
         ts_complete = True
 
     # current price
