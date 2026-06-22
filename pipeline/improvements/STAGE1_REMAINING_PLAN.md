@@ -45,8 +45,13 @@
   포지션 생애주기). 네이밍 유사(monitor↔manage)만 혼동 → `engine/manage/monitor/__init__.py` docstring 에
   경계 명시(W5 해소). **통합(봇 monitor_loop 일일 호출)은 관측-안전 후속**(should_run_daily 패턴, data_rollup_loop
   동형) — 봇 ON 시 가치, 현재 OFF·live-loop 배선이라 보류(아래 §통합 후보). 코드 로직 변경 0(docstring만).
-- ⬜ **R7 — W6 거대함수 분할** (`_run_scan_once_impl`·`check_and_act`·`_execute_signal_locked` 단계경계
-  분할, 행동보존). ⚠️ executor = kelly 병렬세션 종료 확인 後 착수(충돌 회피).
+- 🔵 **R7 — W6 거대함수 분할** (진행중, 행동보존 extract-method 증분). 현 LOC: scan 1273·check_and_act
+  1068·executor 668(R2-B 8헬퍼로 이미 다수 추출됨). **executor 부터(order-path 위생 최우선)**:
+  - ✅ over_extension_gate → `_apply_over_extension_gate` (`86b85c0`, _apply_seq_gate 패턴, Codex 행동보존 확인 S0/S1=0, coverage-pin 추가).
+  - ⬜ fee_edge gate·low_vol gate 추출(동일 패턴) → executor 추가 축소.
+  - ⬜ scan(1273)·check_and_act(1068) = 최대 bulk. ⚠️ 패턴 덜 정형·고결합 → 안전 추출 가능분만 증분,
+    byte-identical 보장 불가분은 **doctrine(opportunistic·non-blocking, 향후 컴포넌트 터치 시 동반)으로 defer**.
+  > 각 추출: pytest EXIT=0 + Codex /codex-review(행동보존) + coverage-pin. byte-identical 깨지면 롤백.
 - ⬜ **R8 — multi_tf shadow base_sig style 일관성** (style-sep §7 S3, shadow ledger-only 저우선).
 
 ## GATED (루프 제외 — 도달 시 대표님 통보·승인 대기)
