@@ -1334,8 +1334,15 @@ def _run_scan_once_impl() -> Optional[str]:
         # 현재 dead(호출부 0). W3(2026-06-20) 조사로 *더 깊은 사실* 확정: LLM entry_params 조정(아래 1293)은
         # enqueue(build_entry_decision, 상류) *후* 적용되고 fire signal 은 scenario_fire.py 가 zone 구조좌표로 새로
         # 만들어 → LLM 조정 SL/TP 는 실 체결에 미사용(B5 architecturally dead). 링크하면 안 쓰인 결정을 체결에
-        # 오귀속(learning S1, Codex 확인) → 미배선 유지. 부활은 "LLM 조정을 enqueue 전 적용+ZoneScenario carry"
-        # 설계결정 필요(대표님 게이트). 여기선 stale entry-param decision 정리만.
+        # 오귀속(learning S1, Codex 확인) → 미배선 유지. 여기선 stale entry-param decision 정리만.
+        # ✅ W3 설계결정 종결(2026-06-23, 대표님 게이트 승인): **RETIRE — entry 좌표 SSOT = zone-scenario
+        #   구조좌표(sr_levels→build_scenario_signal).** LLM entry-geometry override 는 *부활 안 함* —
+        #   근거: ① B5 zone-entry 재설계의 목적 자체가 born_pct 끝물(FOMO) 진입을 *구조좌표*로 치료한 것
+        #   → LLM 이 entry SL/TP 를 덮으면 그 FOMO-진입 문제 재유입. ② 부활 시 fire-coord S0 회귀 위험
+        #   ([[project_tp_room_zero_fill_diagnosed]]). ③ 안 쓰인 결정 체결 오귀속(learning S1). LLM 역할 =
+        #   *진입후 관리*(EXTEND/DOWNGRADE/TRAIL/EXIT 등, 작동중)지 진입좌표 override 아님. 위 dead 호출은
+        #   무해(fire 미사용)·telemetry(improvement_proposer zero-applied 감지)로 deadness 가시화 → 잔존 허용.
+        #   LLM 진입조정이 향후 필요하면 *신규 기능*으로 설계(zone carry 포함), vestige 부활 아님.
         _consume_entry_param_decision(signal.symbol)
         continue
 

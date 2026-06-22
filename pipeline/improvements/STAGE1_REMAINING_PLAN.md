@@ -60,9 +60,17 @@
   (강한 신호가 entry geometry/style 주도, 순서 무관) + shadow ledger-only(live 아님) → **갭 아님**. 회귀-lock
   테스트 `test_select_shadow_signal_mtf_boosted_inherits_strongest_style`(style 상속 + 순서무관 결정론) 추가. 코드 변경 0.
 
-## GATED (루프 제외 — 도달 시 대표님 통보·승인 대기)
-- ⛔ **⑤ S4/S5 실청산 enforce** — 실제 청산 액션(order-path). 대표님+Codex 승인 게이트.
-- ⛔ **W3 entry_params 부활 여부** — LLM 조정 enqueue 前 적용 vs zone-scenario SL/TP 은퇴 = 설계결정.
+## GATED (대표님 승인 영역 — 2026-06-23 "각각 최고 진행법 브리핑+진행" 지시)
+- ✅ **W3 entry_params — 설계결정 종결: RETIRE**(대표님 게이트 승인). entry 좌표 SSOT = zone-scenario
+  구조좌표. LLM entry-override 부활 안 함(B5 FOMO-치료 재유입·fire-coord S0·오귀속 회피). LLM=진입후 관리만.
+  bot_scan.py:1338 에 결정 명문화(dead 호출은 무해·telemetry 가시화로 잔존). 코드 로직 변경 0.
+- 🔶 **⑤ enforce — S3 완료·S4/S5 잔여**: S3(구조 TP target enforce)=이미 live(dynamic_tp_reanchor.py:162,
+  structural_exit_target ratchet). **S4(thesis 무효화→실청산)·S5(구조 SL enforce)=observe-only(#3b)·미enforce.**
+  ⚠️ 실청산 order-path + [[feedback_early_exit_opportunity_cost]](조기컷=봇 #1 실패모드) → 보수적 진행:
+  - **S4**: 보수적 dual-gate(4H MSS flip 반대 AND closed-close 가 structural_invalidation 너머 — 강한 무효화만)
+    + mode 토글(off/observe/enforce, 기존 #3b observe 보존) + no-retreat + Codex /codex-safety. (다음 슬라이스)
+  - **S5(최고위험)**: 구조 SL = no-retreat lock 경유만. 설계 SSOT 가 **대표님 GPT-web 수동검수 권장**(모델독립
+    검증 불가분) → 구현 전 대표님 검수 게이트.
 
 ## 진행 로그
 - 2026-06-22: 계획 수립. style-separation 캠페인 완료(S1~S5, kelly 는 병렬세션). 다음 = R1.
