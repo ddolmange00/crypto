@@ -32,3 +32,18 @@ def test_exit_profile_day_present_and_monotonic():
     assert "day" in _STYLE_PROFILE
     sc, dy, sw = _STYLE_PROFILE["scalp"][0], _STYLE_PROFILE["day"][0], _STYLE_PROFILE["swing"][0]
     assert sc <= dy <= sw, f"chandelier trail 단조 깨짐: scalp={sc} day={dy} swing={sw}"
+
+
+def test_threshold_day_interpolation():
+    """S2: threshold day 셀이 scalp↔swing 중간 (collapse 해소). scalp/swing 무변경."""
+    from engine.decide.grade.threshold_resolver import resolve_by_tier, normalize_style
+    assert normalize_style("day") == "day"      # 보존(scalp collapse 안 함)
+    assert normalize_style("xyz") == "scalp"    # garbage → scalp fallback
+    for tier in ("btc", "major_alt", "small_alt"):
+        for reg in ("on", "neutral", "off"):
+            sc = resolve_by_tier(tier, "scalp", reg)
+            sw = resolve_by_tier(tier, "swing", reg)
+            dy = resolve_by_tier(tier, "day", reg)
+            for k in ("grade_min", "atr_sl_mult", "atr_tp1_mult", "ema_pullback_pct", "vol_mult"):
+                lo, hi = min(sc[k], sw[k]), max(sc[k], sw[k])
+                assert lo <= dy[k] <= hi, f"{tier}.{reg}.{k} day={dy[k]} not in [{lo},{hi}]"

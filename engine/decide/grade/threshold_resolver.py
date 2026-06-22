@@ -41,7 +41,10 @@ logger = logging.getLogger(__name__)
 
 # ── allowed dimensions ────────────────────────────────────────────────
 TIERS = ("btc", "major_alt", "small_alt")
-STYLES = ("scalp", "swing")
+STYLES = ("scalp", "swing")   # YAML 셀에 실재(validate/list_cells 검증 대상)
+# S2(STYLE_SEPARATION): day 는 별도 YAML 셀 없이 scalp↔swing **동적 보간**(_cell). 정적 9셀 추가
+# (117값 직관) 대신 — scalp/swing byte-identical 보존 + day 자동 추종. normalize 가 day 보존.
+_RESOLVABLE_STYLES = ("scalp", "day", "swing")
 REGIMES = ("on", "neutral", "off")
 
 # ── baseline (fallback) thresholds — never crash on missing data ─────
@@ -310,18 +313,10 @@ def normalize_tier(raw: str) -> str:
 
 
 def normalize_style(raw: str) -> str:
+    """scalp/day/swing 보존(S2). day 는 YAML 셀이 없고 _cell 이 scalp↔swing 보간으로 생성.
+    미상/garbage → scalp(보수 fallback)."""
     raw = (raw or "").strip().lower()
-    if raw in STYLES:
-        return raw
-    # S1(STYLE_SEPARATION) 가시화: 3-tier SSOT(trade_style_policy)의 'day' 가 2-tier STYLES 에
-    # 없어 scalp 로 silent collapse → grade 임계·ATR geometry 가 scalp 셀로 적용됨. S2 에서
-    # day 셀 추가 예정. 그 전까지 라이브 collapse 빈도를 가시화(record-only, 거동 무변경).
-    if raw == "day":
-        logger.warning(
-            "[threshold_resolver] trade_style='day' → scalp collapse "
-            "(day 셀 미구현, STYLE_SEPARATION_DESIGN S2 대기)"
-        )
-    return "scalp"
+    return raw if raw in _RESOLVABLE_STYLES else "scalp"
 
 
 def normalize_regime(raw: str) -> str:
@@ -344,8 +339,50 @@ def normalize_regime(raw: str) -> str:
     return "off"
 
 
+_BOOL_KEYS = frozenset({"adx_block", "confirm_candle"})
+_INT_KEYS = frozenset({"grade_min", "adx_min", "max_open_per_tier"})
+
+
+def _interp_value(key: str, a: Any, b: Any) -> Any:
+    """scalp(a)↔swing(b) 보간 — day 셀 동적 생성(S2). 한쪽 None → 있는 값.
+
+    [low,high]=원소평균 · float=평균 · int=반올림 · bool=보수적(or, 엄격=day 진입 안전측).
+    """
+    if a is None:
+        return b
+    if b is None:
+        return a
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)) and len(a) == len(b):
+        return [_interp_value(key, x, y) for x, y in zip(a, b)]
+    if key in _BOOL_KEYS:
+        return bool(a) or bool(b)
+    try:
+        mid = (float(a) + float(b)) / 2.0
+    except (TypeError, ValueError):
+        return a
+    return int(round(mid)) if key in _INT_KEYS else mid
+
+
+def _interpolate_day_cell(data: Dict[str, Any], tier: str, regime: str) -> Dict[str, Any]:
+    """day 셀 = 같은 tier/regime 의 scalp↔swing 셀 보간(YAML 무변경 = scalp/swing byte-identical
+    보존). 한쪽 셀 부재 → 있는 셀. day horizon(15m~1h)이 scalp(1m~15m)·swing(4h~1d) 중간임을 반영.
+    """
+    sc = _cell(data, tier, "scalp", regime)
+    sw = _cell(data, tier, "swing", regime)
+    if not sc:
+        return sw
+    if not sw:
+        return sc
+    out: Dict[str, Any] = {}
+    for key in set(sc) | set(sw):
+        out[key] = _interp_value(key, sc.get(key), sw.get(key))
+    return out
+
+
 def _cell(data: Dict[str, Any], tier: str, style: str, regime: str) -> Dict[str, Any]:
-    """Walk tier→style→regime with safe fallbacks."""
+    """Walk tier→style→regime with safe fallbacks. day = scalp↔swing 동적 보간(S2)."""
+    if style == "day":
+        return _interpolate_day_cell(data, tier, regime)
     tier_block = data.get(tier) or {}
     style_block = tier_block.get(style) or {}
     cell = style_block.get(regime) or {}
