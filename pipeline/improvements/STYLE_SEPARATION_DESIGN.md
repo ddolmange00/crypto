@@ -88,3 +88,6 @@
 
 ## 6. 진행 로그
 - 2026-06-22: 전수조사(4 researcher) + 본 설계 문서. 다음 = S1(토대·가시화) 착수.
+- 2026-06-22 **S2-b alt_gate style-aware**(P1-1): phase-2D hard gate 의 타이밍/미시구조 게이트(rvol·orderflow·spread)에 단일 enforcement weight 도입 — `_PHASE_2D_TIMING_WEIGHT_DEFAULTS={scalp 1.0, day 0.5, swing 0.0}` + `_phase_2d_timing_weight(style)`(env override `CRYPTO_PHASE_2D_TIMING_WEIGHT_{SCALP|DAY|SWING}`, [0,1] clamp, unknown→scalp=가장 엄격 fail-safe). rvol/orderflow=floor×w(w=0→bypass), spread=ceiling÷w(w=0→면제). **scalp w=1 → byte-identical 회귀 무변**. 단조 scalp≥day≥swing(S1 안전망 원칙 정합). 0-A: rvol/orderflow/spread=장중 타이밍 확증(IMP-269 rvol short EV 0 + BOT_ON 정당 swing short 차단 MFE+1.89%), 보유 horizon↑ → 예측 지평↓. 품질·안전(quote_vol·liquidation·squeeze) style-blind 유지(tier_policy 는 자체 entry_score_min 으로 이미 style-aware).
+  - **⭐ Codex /codex-quant xhigh S2 적발+수정**: phase-2D 만 면제하면 그 뒤 **legacy IMP-058 `small_alt_vol_gate`(rvol<3.0x, phase-2D 1.5x 보다 엄격)**가 swing 을 그대로 차단(=NEAR/ADA swing short 실제 차단 지점). → 동일 timing weight 를 legacy 게이트에도 적용(`_small_alt_vol_min_x *= _vol_timing_w` + `>0` 가드). S0/S1=0. S3 2건(테스트 env cleanup 누락·주석 부정확) 보완.
+  - 검증: pytest 전체 EXIT=0(신규 8 style 테스트 포함). 커밋 = (아래).

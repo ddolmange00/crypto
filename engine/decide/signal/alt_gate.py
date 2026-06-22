@@ -28,6 +28,7 @@ from engine.decide.signal.alt_specific.sector_map import get_sector
 from engine.decide.signal.alt_specific.alt_score import compute_alt_score, AltSignalResult
 from engine.decide.signal.alt_specific.alt_relative_strength import compute_alt_btc_rs  # IMP-056
 from engine.decide.signal.tier_classifier import classify_symbol_tier, TIER_BTC, TIER_MAJOR_ALT  # IMP-055
+from engine.execute.execution.trade_style_policy import normalize_style  # S2-b: style SSOT
 
 logger = logging.getLogger(__name__)
 
@@ -281,6 +282,34 @@ def _phase_2d_min_rvol(side: str = "long") -> float:
     return _env_float("CRYPTO_SMALL_ALT_VOL_MIN_RVOL", 1.5)
 
 
+# ── S2-b: phase-2d 타이밍/미시구조 게이트 style-aware (STYLE_SEPARATION_DESIGN P1-1) ──
+# rvol·orderflow·spread 는 *장중 타이밍 확증* 게이트로, 예측 지평이 보유 horizon 이 길어질수록
+# 빠르게 감쇠한다(IMP-269: rvol short EV 변별력 0; BOT_ON 검증: rvol 이 정당 swing short 차단,
+# MFE +1.89%). 따라서 enforcement weight 를 scalp(완전)→day(절반)→swing(면제)로 단조 감소시킨다
+# — StyleSpec/leverage_policy/triple_barrier 가 쓰는 동일 단조 보간 원칙(S1 안전망 단조성 테스트와 정합).
+# scalp=1.0 → 기존 scalp 거동 byte-identical(회귀 무변). 품질·안전 게이트(quote_vol·liquidation·
+# tier_policy)는 style-blind 유지(이 weight 미적용). 값은 0-A 보간 기본값 + env override(TBD-data P5).
+_PHASE_2D_TIMING_WEIGHT_DEFAULTS = {"scalp": 1.0, "day": 0.5, "swing": 0.0}
+
+
+def _phase_2d_timing_weight(style: Optional[str]) -> float:
+    """style → 타이밍 게이트 enforcement weight (1.0=full scalp, 0.0=면제/bypass).
+
+    미상 style → 'scalp'(=가장 엄격, fail-safe: 모름이 게이트를 *느슨하게* 만들지 않음).
+    env override: CRYPTO_PHASE_2D_TIMING_WEIGHT_{SCALP|DAY|SWING}. [0,1] clamp.
+    """
+    import os as _os
+    s = normalize_style(style) or "scalp"
+    default = _PHASE_2D_TIMING_WEIGHT_DEFAULTS[s]
+    raw = _os.getenv(f"CRYPTO_PHASE_2D_TIMING_WEIGHT_{s.upper()}")
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        return max(0.0, min(1.0, float(raw)))
+    except (TypeError, ValueError):
+        return default
+
+
 def _orderflow_aligned(
     *,
     side: str,
@@ -326,9 +355,15 @@ def _evaluate_small_alt_hard_gate(
     """
     sym = signal.symbol
     side = signal.side
+    # S2-b: 타이밍/미시구조 게이트(rvol·orderflow·spread)에만 style timing-weight 적용. 품질·안전
+    # 게이트(quote_vol·liquidation)는 weight 미적용. (tier_policy 는 weight 안 받지만 자체
+    # entry_score_min 으로 이미 style-aware.) unknown style → scalp(가장 엄격, fail-safe).
+    trade_style = normalize_style(getattr(signal, "trade_style", None)) or "scalp"
+    timing_w = _phase_2d_timing_weight(trade_style)
 
     # 1) RVOL — event momentum 증거. 누락도 차단한다. (IMP-269: short 전용 floor 분리)
-    min_rvol = _phase_2d_min_rvol(side)
+    #    S2-b: weight 로 완화(swing w=0 → min_rvol=0 → bypass; scalp w=1 → 무변).
+    min_rvol = _phase_2d_min_rvol(side) * timing_w
     if min_rvol > 0:
         rvol = _compute_rvol(snapshot)
         if rvol is None or rvol < min_rvol:
@@ -348,7 +383,13 @@ def _evaluate_small_alt_hard_gate(
             )
 
     # 3) spread_stability — 호가 스프레드 안정성 (즉시 체결 가능성)
+    #    S2-b: ceiling 이므로 weight 가 줄면 한도를 *완화*(base/w). swing(w=0) → 전면 면제(즉시
+    #    체결 정밀도가 multi-day 타겟엔 무의미). scalp(w=1) → base 그대로(무변).
     max_spread_pct = _env_float("CRYPTO_SMALL_ALT_MAX_SPREAD_PCT", 0.001)
+    if timing_w <= 0:
+        max_spread_pct = 0.0  # swing 면제
+    elif max_spread_pct > 0:
+        max_spread_pct = max_spread_pct / timing_w
     if max_spread_pct > 0:
         spread = _compute_spread_pct(snapshot)
         if spread is None:
@@ -360,8 +401,12 @@ def _evaluate_small_alt_hard_gate(
             )
 
     # 4) orderflow alignment — OBI 또는 TFI 중 하나가 side와 일치해야 한다.
-    min_obi_align = _env_float("CRYPTO_SMALL_ALT_MIN_OBI_ALIGN", 0.1)
-    min_tfi_align = _env_float("CRYPTO_SMALL_ALT_MIN_TFI_ALIGN", min_obi_align)
+    #    S2-b: floor 이므로 weight 로 *완화*(base×w). swing(w=0) → 둘 다 0 → 아래 if False → bypass.
+    #    default 연쇄(tfi default=obi)는 scaling 前에 해소해 scalp byte-identical 유지.
+    base_obi_align = _env_float("CRYPTO_SMALL_ALT_MIN_OBI_ALIGN", 0.1)
+    base_tfi_align = _env_float("CRYPTO_SMALL_ALT_MIN_TFI_ALIGN", base_obi_align)
+    min_obi_align = base_obi_align * timing_w
+    min_tfi_align = base_tfi_align * timing_w
     if min_obi_align > 0 or min_tfi_align > 0:
         obi = _compute_obi(snapshot, levels=5)
         tfi = _compute_tfi(snapshot)
@@ -562,6 +607,11 @@ def evaluate_alt_gate(
 
     rvol = _compute_rvol(snapshot)
 
+    # S2-b: legacy IMP-058 vol gate 도 phase-2d 와 동일 timing weight 를 적용(두 rvol 게이트 일관).
+    # 이게 실제 rvol 차단(3.0x, phase-2d 1.5x 보다 엄격)이라 phase-2d 만 면제하면 swing 이 여기서 막힘
+    # (Codex S2 / BOT_ON: NEAR/ADA swing short rvol 차단). swing w=0 → 0 → bypass; scalp w=1 → 무변.
+    _vol_timing_w = _phase_2d_timing_weight(normalize_style(getattr(signal, "trade_style", None)) or "scalp")
+
     # IMP-058: Small-alt 거래량 3x 하드블록 (잡알트 핵심 필터)
     # 레포트 근거: "20봉 평균 대비 3배 이상" 필수 조건
     import os as _os
@@ -572,7 +622,8 @@ def evaluate_alt_gate(
         _ov = _short_rvol_floor_override()
         if _ov is not None:
             _small_alt_vol_min_x = _ov
-    if _small_alt_vol_enabled:
+    _small_alt_vol_min_x *= _vol_timing_w  # S2-b: style 완화/면제
+    if _small_alt_vol_enabled and _small_alt_vol_min_x > 0:
         if rvol is not None and rvol < _small_alt_vol_min_x:
             _vol_reason = (
                 f"small_alt_vol_gate: rvol={rvol:.2f}x < {_small_alt_vol_min_x:.1f}x (20봉 평균)"

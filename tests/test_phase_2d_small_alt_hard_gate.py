@@ -40,6 +40,10 @@ def _clear_env(monkeypatch):
         "CRYPTO_PHASE_2D_MIN_RVOL",
         "CRYPTO_SMALL_ALT_VOL_GATE_ENABLED",
         "CRYPTO_SMALL_ALT_SHORT_GUARD_ENABLED",
+        "CRYPTO_SMALL_ALT_VOL_MIN_RVOL",
+        "CRYPTO_PHASE_2D_TIMING_WEIGHT_SCALP",
+        "CRYPTO_PHASE_2D_TIMING_WEIGHT_DAY",
+        "CRYPTO_PHASE_2D_TIMING_WEIGHT_SWING",
     ):
         monkeypatch.delenv(key, raising=False)
 
@@ -100,7 +104,7 @@ def _snapshot(
 
 
 def _signal(symbol: str = "PEPEUSDT", side: str = "long",
-            analysis_score: int = 70) -> TradeSignal:
+            analysis_score: int = 70, trade_style: str = "scalp") -> TradeSignal:
     return TradeSignal(
         symbol=symbol,
         side=side,
@@ -110,7 +114,7 @@ def _signal(symbol: str = "PEPEUSDT", side: str = "long",
         take_profit_2=1.02,
         reason="test",
         analysis_score=analysis_score,
-        trade_style="scalp",
+        trade_style=trade_style,
     )
 
 
@@ -436,3 +440,134 @@ def test_alt_gate_invokes_hard_gate_when_enabled(monkeypatch):
     result = evaluate_alt_gate(sig, snap, btc_snapshot=None)
     assert not result.passed
     assert "phase_2d_hard_gate" in result.block_reason
+
+
+# ── S2-b: style-aware 타이밍 게이트 (rvol/orderflow/spread) ─────────────────
+
+def test_s2b_swing_bypasses_low_rvol(monkeypatch):
+    """swing(weight 0) → rvol floor 면제(scalp 면 block). BOT_ON: rvol 이 정당 swing short 차단."""
+    monkeypatch.setenv("CRYPTO_PHASE_2D_MIN_RVOL", "1.5")
+    monkeypatch.setenv("CRYPTO_SMALL_ALT_MIN_QUOTE_VOL_USDT", "100")
+    monkeypatch.setenv("CRYPTO_SMALL_ALT_MAX_SPREAD_PCT", "0.01")
+    monkeypatch.setenv("CRYPTO_SMALL_ALT_MIN_OBI_ALIGN", "0.1")
+    cs = _candles(n=10, base=1.0, vol=500_000.0)  # RVOL ≈ 1.0 < 1.5
+    ob = _orderbook(bid_qty=300.0, ask_qty=100.0, bid_price=1.0, ask_price=1.0005)
+    snap = _snapshot(candles=cs, orderbook=ob)
+    # scalp → block
+    passed_sc, reason_sc = _evaluate_small_alt_hard_gate(
+        _signal(side="long", analysis_score=80, trade_style="scalp"), snap)
+    assert not passed_sc and "rvol" in reason_sc
+    # swing → bypass
+    passed_sw, reason_sw = _evaluate_small_alt_hard_gate(
+        _signal(side="long", analysis_score=80, trade_style="swing"), snap)
+    assert passed_sw, reason_sw
+
+
+def test_s2b_day_relaxes_rvol(monkeypatch):
+    """day(weight 0.5) → rvol floor 절반(0.75). RVOL≈1.0 통과(scalp 1.5 면 block)."""
+    monkeypatch.setenv("CRYPTO_PHASE_2D_MIN_RVOL", "1.5")
+    monkeypatch.setenv("CRYPTO_SMALL_ALT_MIN_QUOTE_VOL_USDT", "100")
+    monkeypatch.setenv("CRYPTO_SMALL_ALT_MAX_SPREAD_PCT", "0.01")
+    monkeypatch.setenv("CRYPTO_SMALL_ALT_MIN_OBI_ALIGN", "0.1")
+    cs = _candles(n=10, base=1.0, vol=500_000.0)  # RVOL ≈ 1.0
+    ob = _orderbook(bid_qty=300.0, ask_qty=100.0, bid_price=1.0, ask_price=1.0005)
+    snap = _snapshot(candles=cs, orderbook=ob)
+    passed, reason = _evaluate_small_alt_hard_gate(
+        _signal(side="long", analysis_score=80, trade_style="day"), snap)
+    assert passed, reason
+
+
+def test_s2b_swing_bypasses_orderflow_misalign(monkeypatch):
+    """swing → orderflow misalign(long+ask-heavy) 면제(scalp 면 block)."""
+    monkeypatch.setenv("CRYPTO_PHASE_2D_MIN_RVOL", "1.5")
+    monkeypatch.setenv("CRYPTO_SMALL_ALT_MIN_QUOTE_VOL_USDT", "100")
+    monkeypatch.setenv("CRYPTO_SMALL_ALT_MAX_SPREAD_PCT", "0.01")
+    monkeypatch.setenv("CRYPTO_SMALL_ALT_MIN_OBI_ALIGN", "0.1")
+    cs = _event_candles(n=10, base=1.0, prior_vol=100_000.0, current_vol=500_000.0)
+    ob = _orderbook(bid_qty=50.0, ask_qty=500.0, bid_price=1.0, ask_price=1.0005)
+    snap = _snapshot(candles=cs, orderbook=ob)
+    passed_sc, reason_sc = _evaluate_small_alt_hard_gate(
+        _signal(side="long", analysis_score=80, trade_style="scalp"), snap)
+    assert not passed_sc and "orderflow" in reason_sc.lower()
+    passed_sw, reason_sw = _evaluate_small_alt_hard_gate(
+        _signal(side="long", analysis_score=80, trade_style="swing"), snap)
+    assert passed_sw, reason_sw
+
+
+def test_s2b_swing_bypasses_wide_spread(monkeypatch):
+    """swing → wide spread 면제(scalp 면 block). 즉시체결 정밀도가 multi-day 무의미."""
+    monkeypatch.setenv("CRYPTO_PHASE_2D_MIN_RVOL", "1.5")
+    monkeypatch.setenv("CRYPTO_SMALL_ALT_MIN_QUOTE_VOL_USDT", "100")
+    monkeypatch.setenv("CRYPTO_SMALL_ALT_MAX_SPREAD_PCT", "0.0005")
+    monkeypatch.setenv("CRYPTO_SMALL_ALT_MIN_OBI_ALIGN", "0.1")
+    cs = _event_candles(n=10, base=1.0, prior_vol=100_000.0, current_vol=500_000.0)
+    ob = _orderbook(bid_qty=300.0, ask_qty=100.0, bid_price=1.0, ask_price=1.005)  # 0.5%
+    snap = _snapshot(candles=cs, orderbook=ob)
+    passed_sc, reason_sc = _evaluate_small_alt_hard_gate(
+        _signal(side="long", analysis_score=80, trade_style="scalp"), snap)
+    assert not passed_sc and "spread" in reason_sc
+    passed_sw, reason_sw = _evaluate_small_alt_hard_gate(
+        _signal(side="long", analysis_score=80, trade_style="swing"), snap)
+    assert passed_sw, reason_sw
+
+
+def test_s2b_swing_still_blocked_by_quote_vol(monkeypatch):
+    """품질·안전 게이트(quote_vol)는 style-blind — swing 도 차단."""
+    monkeypatch.setenv("CRYPTO_PHASE_2D_MIN_RVOL", "1.5")
+    monkeypatch.setenv("CRYPTO_SMALL_ALT_MIN_QUOTE_VOL_USDT", "10000000")
+    cs = _event_candles(n=10, base=1.0, prior_vol=100.0, current_vol=500.0)
+    snap = _snapshot(candles=cs)
+    passed, reason = _evaluate_small_alt_hard_gate(
+        _signal(side="long", analysis_score=80, trade_style="swing"), snap)
+    assert not passed and "quote_vol" in reason
+
+
+def test_s2b_swing_still_blocked_by_adverse_liquidation(monkeypatch):
+    """품질·안전 게이트(liquidation)는 style-blind — swing 도 차단."""
+    monkeypatch.setenv("CRYPTO_PHASE_2D_MIN_RVOL", "1.5")
+    monkeypatch.setenv("CRYPTO_SMALL_ALT_MIN_QUOTE_VOL_USDT", "100")
+    monkeypatch.setenv("CRYPTO_SMALL_ALT_MAX_SPREAD_PCT", "0.01")
+    monkeypatch.setenv("CRYPTO_SMALL_ALT_MIN_OBI_ALIGN", "0.1")
+    monkeypatch.setenv("CRYPTO_SMALL_ALT_LIQUIDATION_RISK_USDT", "100000")
+    cs = _event_candles(n=10, base=1.0, prior_vol=100_000.0, current_vol=500_000.0)
+    ob = _orderbook(bid_qty=300.0, ask_qty=100.0, bid_price=1.0, ask_price=1.0005)
+    base = _snapshot(candles=cs, orderbook=ob)
+    snap = MarketSnapshot(
+        symbol=base.symbol, mark_price=base.mark_price, funding_rate=base.funding_rate,
+        candles_15m=base.candles_15m, candles_1h=base.candles_1h, orderbook=base.orderbook,
+        liquidation_usdt=250_000.0, long_short_ratio=1.5,
+    )
+    passed, reason = _evaluate_small_alt_hard_gate(
+        _signal(side="long", analysis_score=80, trade_style="swing"), snap)
+    assert not passed and "liquidation_risk" in reason
+
+
+def test_s2b_legacy_vol_gate_style_aware_full_path(monkeypatch):
+    """전체 evaluate_alt_gate() 경로: legacy small_alt_vol_gate(3.0x) 도 style-aware.
+
+    Codex S2: phase-2d 만 면제하면 그 뒤 legacy rvol gate 가 swing 을 막음 → 양쪽 일관 적용 확인.
+    """
+    monkeypatch.setenv("CRYPTO_PHASE_2D_SMALL_ALT_HARD_GATE_ENABLED", "0")  # legacy gate 격리
+    monkeypatch.setenv("CRYPTO_SMALL_ALT_VOL_GATE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_SMALL_ALT_SHORT_GUARD_ENABLED", "0")
+    monkeypatch.setenv("CRYPTO_SMALL_ALT_VOL_MIN_RVOL", "3.0")
+    cs = _candles(n=10, base=1.0, vol=500_000.0)  # RVOL ≈ 1.0 < 3.0
+    snap = _snapshot(candles=cs)
+    # scalp → legacy vol gate 차단
+    r_sc = evaluate_alt_gate(_signal(side="long", trade_style="scalp"), snap, btc_snapshot=None)
+    assert not r_sc.passed and "small_alt_vol_gate" in (r_sc.block_reason or "")
+    # swing → legacy vol gate 면제(다른 사유로 막힐 순 있어도 vol_gate 는 아님)
+    r_sw = evaluate_alt_gate(_signal(side="long", trade_style="swing"), snap, btc_snapshot=None)
+    assert "small_alt_vol_gate" not in (r_sw.block_reason or "")
+
+
+def test_s2b_timing_weight_monotone_and_defaults():
+    """weight 단조 scalp≥day≥swing + scalp=1.0(byte-identical)·swing=0.0(면제)·unknown→scalp."""
+    from engine.decide.signal.alt_gate import _phase_2d_timing_weight
+    sc = _phase_2d_timing_weight("scalp")
+    dy = _phase_2d_timing_weight("day")
+    sw = _phase_2d_timing_weight("swing")
+    assert sc == 1.0 and sw == 0.0
+    assert sc >= dy >= sw
+    assert _phase_2d_timing_weight("garbage") == 1.0  # fail-safe → scalp(엄격)
+    assert _phase_2d_timing_weight(None) == 1.0
