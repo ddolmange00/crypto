@@ -77,6 +77,11 @@ class TradeSignal:
     # Entry facade handoff: data-only EntryPlan produced before executor-owned gates.
     # None for direct/unit-created signals; bot scan candidates receive the plan.
     entry_plan: Optional[Any] = None
+    # coid 멱등 (미러스윕 #11 확정 S1): scenario 진입의 deterministic client_order_id.
+    # scenario_fire 가 (scenario_id|decision_id|symbol|side|leg) 기반 stable hash 로 채움 →
+    # broker 재시도/scenario_queue 재발주 시 coid collide → 거래소 dedup + lost-response 정산
+    # 으로 double-fill 차단. None(비-scenario/단위신호)이면 broker 가 uuid 폴백(기존 동작 무영향).
+    client_order_id: Optional[str] = None
 
 
 class TrendPullbackSignalEngine:

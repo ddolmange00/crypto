@@ -907,6 +907,10 @@ class Executor:
             symbol=signal.symbol,
             side=side,
             quantity=quantity,
+            # coid 멱등 (미러스윕 #11 확정 S1): scenario 진입은 deterministic coid 를 실어 보내
+            # lost-response 후 재발주 중복체결을 차단. 비-scenario 신호는 None → broker uuid 폴백
+            # (기존 동작 무영향). 순수 통과 — 값 생성은 scenario_fire(의도 소유처) 책임.
+            client_order_id=getattr(signal, "client_order_id", None) or None,
             leverage=lev_decision.leverage,
             stop_loss=signal.stop_loss,
             take_profit=signal.take_profit_1,

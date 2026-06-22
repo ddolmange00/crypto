@@ -26,10 +26,18 @@
 - **SL 부호**: structural_stop/entry_distance_floor/btc_fast_sl widen-only-correct-side. disaster STOP long<entry·short>entry 검증(:2678).
 - **precision**: apply_lot_size ROUND_FLOOR(qty 절대 up 안 됨), apply_price_tick. reduce_only qty 인플레 불가.
 
-### ⭐ 신규 확정 S1 — coid 멱등 double-fill (Codex 검수3 yes, 별도 슬라이스)
+### ⭐ 신규 확정 S1 — coid 멱등 double-fill (Codex 검수3 yes) → ✅ 구현완료·Codex sign-off (2026-06-22, 대표님 sign-off 대기)
 - **경로**: market entry 가 `client_order_id` 미전달(executor.py:906) → broker 가 매 호출 `cpv-{uuid4()}` 생성(binance_virtual.py:1575). `_request` 가 429/5xx 1회 재시도(:502,:526). **timeout-after-match**(주문은 매칭됐는데 응답 유실) → `BinanceVirtualError`→`OrderStatus.REJECTED`(:1598) → **scenario_queue 가 rejected=무주문으로 revert/retry**(scenario_queue.py:596,605) → 새 uuid coid 로 재발주 → **중복체결**.
 - **severity**: S1(order-path 중복포지션, 실거래 아님이나 testnet/회계 오염). Binance `newClientOrderId` "open orders unique"+`-4116` → idempotent replay 보장 없음 = 무해 판정 불가(Codex).
-- **수정안(별도 커밋, codex_required)**: ①entry `OrderRequest.client_order_id` = **deterministic**(decision_id+symbol+side+leg 기반) → 재시도 collide=Binance dedup reject(중복체결 차단) ②timeout/duplicate 시 `GET /fapi/v1/order` by origClientOrderId 로 reconcile 후 rejected 반환 결정. ⚠️**선결 확인**: scenario_queue retry 가 *같은 decision_id* 로 재fire 하는지(다른 id면 coid collide 안 됨 → retry 경로의 id 수명 확인 필수).
+
+**✅ 0-A 선결확인 (실코드 검증):** scenario_queue revert 는 **같은 record `r` 을 in-place 재전이**(state→old·fired_legs 제거, scenario_queue.py:605-643) → `scenario_id`(enqueue 1회 mint:293, replace 병합:320 preserve)·`decision_id` 둘 다 동일 rec 유지. ⚠️**단 '우월후보 replace' 병합(:318-327)은 decision_id 를 새 후보값으로 교체**(preserve-list 제외) → **앵커 = scenario_id 단독**(Codex 검수3 S1 #1). decision_id 는 변동성 있어 coid seed 에서 제외.
+
+**✅ 구현 (4파일 +148L, 전부 additive·observe-safe·mainnet 불변):**
+- A. **deterministic coid** — `scenario_fire._scenario_entry_coid(rec, leg)` = `sc-<sha1("{scenario_id}|{symbol}|{side}|{leg}")[:24]>`(27자≤36, 96-bit). `TradeSignal.client_order_id` 신규 필드 → `build_scenario_signal` 이 stamp → `executor.py:906` OrderRequest 통과(비-scenario=None→broker uuid 폴백, 기존 동작 무영향).
+- B. **lost-response 정산** — `binance_virtual._reconcile_lost_response`: new_order 예외 시 `get_order(origClientOrderId)` 조회해 **`ok && final && FILLED/PARTIALLY_FILLED && executed_qty>0`** 일 때만 정상경로와 *동일* 회계(`_finalize_order_response` 추출, divergence 0)로 FILLED 정산 → scenario_queue revert 체인 차단. **MARKET 전용**(Codex S1 #2 — LIMIT maker leg2 의 NEW resting 을 REJECTED 로 orphan 시키지 않음, pending_maker lifecycle 소유). order_query 불변식("에러는 절대 final 아님") 유지. 플래그 `CRYPTO_LOST_RESPONSE_RECONCILE_ENABLED` default ON(롤백용).
+- **Codex 2패스**(thread 019eec9d, xhigh): 1패스 S0=0 + S1×2 적발(decision_id 변동성·maker orphan) → 수정 → **2패스 = apply now**(S1×2 resolved, 신규 S1 0, S2=benign residual, S3 resolved). pytest **5617 passed EXIT=0**(신규 15 케이스).
+- **잔여**: S2(except 범위가 `_ensure_symbol_risk_config` 포함 — never-submitted coid 의 get_order=NOT_FOUND→None→REJECTED 라 false-fill 0=무해, 정밀화 backlog). 잔여 race(reconcile get_order *도* 실패 → REJECTED → 재발주, 첫 주문이 이미 fill+open-orders 이탈 시 double) = deterministic coid dedup + monitor orphan-adopt backstop, 원버그(매 lost-response→확정 double) 대비 창 대폭 축소.
+- **GATE**: order_execution·broker_adapter = codex_required → **대표님 sign-off 후에만 커밋·점화**. 봇 OFF 유지(자율 발주정책 변경 아님=순수 중복방지 하드닝이나 order-path 정책상 sign-off 필수).
 
 ### ✅ 보완 적용 (이 leaf) — event_reduce None-branch ALL_BLOCK 일관화
 - `event_reduce_executor.py:67-86`: `risk_engine is None` else-branch 에 `should_block_exit()` 추가 — ALL_BLOCK 킬 활성 시 broker 직접발주 skip(실패 ReduceResult). production(risk_engine 주입)의 evaluate_order ALL_BLOCK 차단과 **동등 불변식** 복원(미러스윕 #9/#11 적발 S2 해소). **Codex 검수1 SAFE 확인**: 동작변화=ALL_BLOCK 차단 +1건뿐, 발주 확대 0, production if-branch 영향 0, try/except 안전. pytest PASS.

@@ -14,6 +14,7 @@ fee_edge/SEQ/risk) 경유**로만 발주한다 — risk_submit 직행 금지(게
 """
 from __future__ import annotations
 
+import hashlib
 from typing import Any, Dict, Optional
 
 from dataclasses import replace
@@ -23,6 +24,36 @@ from engine.decide.signal.trend_pullback import TradeSignal
 
 # TP2 = 구조 TP(다음 반대 zone) 너머 이 비율만큼 확장(추세 연장 여지). 보수.
 _TP2_EXTENSION = 0.5
+
+
+def _scenario_entry_coid(rec: Dict[str, Any], leg: str) -> Optional[str]:
+    """scenario 진입 OrderRequest 의 deterministic client_order_id (미러스윕 #11 확정 S1).
+
+    근본: market entry 가 coid 미전달 → broker 가 매 호출 uuid 생성 → lost-response(주문은 매칭됐는데
+    응답 유실)→REJECTED→scenario_queue 가 무주문 오판 재발주 → *새 coid* 로 중복체결(double-fill).
+    수정: 같은 scenario 의도(동일 zone rec, 동일 leg)면 항상 같은 coid → 재발주가 거래소 dedup(-4116)에
+    걸리고, broker 의 lost-response 정산(get_order by origClientOrderId)이 실체결을 진실 보고해 재발주
+    체인을 끊는다.
+
+    ⚠️ 앵커 = **scenario_id 단독**(Codex 검수3 S1 — decision_id 제외). 이유:
+    - scenario_id 는 enqueue 시 1회 mint(uuid, scenario_queue.py:293) 후 **revert(in-place 재전이)
+      에도, '우월후보 replace' 병합(scenario_queue.py:318-327 preserve list)에도 보존**되는 유일한
+      안정·고유 앵커다. 재발주 전 구간에서 불변 → 재시도 coid 가 반드시 collide.
+    - **decision_id 는 replace 병합 시 새 후보 값으로 교체**(preserve list 에 없음) → coid seed 에 넣으면
+      lost-response→reconcile실패→revert 사이에 replace 가 끼면 coid 가 바뀌어 dedup 을 못 받는다
+      (잔여 double-fill 창). 그래서 의도적으로 제외.
+    - **leg 동봉**: leg1/leg2 는 scenario_id 공유 → leg 를 빼면 서로 false-collide(다른 의도된 주문이
+      같은 coid). leg 로 분리.
+    - scenario_id 부재(비정상/단위 rec)면 None → broker uuid 폴백(기존 동작, 재발주 dedup 미수령).
+
+    coid 형식: ``sc-<sha1(seed)[:24]>`` (27자 ≤ Binance 36자, 영숫자+'-' = 안전 charset). 96-bit →
+    충돌 확률 무시가능(수학적 0 아님, S3 — 다만 동일 seed 는 결정적이라 의도된 collide 만 발생).
+    """
+    sid = str(rec.get("scenario_id") or "")
+    if not sid:
+        return None
+    seed = f"{sid}|{rec.get('symbol', '')}|{rec.get('side', '')}|{leg}"
+    return "sc-" + hashlib.sha1(seed.encode("utf-8")).hexdigest()[:24]
 
 
 def _safe_score(v: Any, default: int = 55) -> int:
@@ -99,6 +130,10 @@ def build_scenario_signal(rec: Dict[str, Any], leg: str, mark: float) -> Optiona
         source_engine=_orig_engine,
         trade_style=str(rec.get("trade_style") or "scalp"),
         decision_id=str(rec.get("decision_id") or ""),
+        # coid 멱등 (미러스윕 #11 확정 S1): deterministic client_order_id 로 lost-response
+        # 후 재발주 중복체결 차단. executor 가 OrderRequest.client_order_id 로 전달 → broker 가
+        # newClientOrderId 로 발주 + 예외 시 origClientOrderId 정산. None 폴백=기존 uuid 동작.
+        client_order_id=_scenario_entry_coid(rec, leg),
         sl_basis="zone_scenario",
         # analysis_score (B3b, 2026-06-14): enqueue 시 carry 된 chosen signal 의 *실 점수* 사용
         # (zone_scenario.py carry analysis_score). 55 하드코딩 폐기 — grade(grade.py 가 analysis_score

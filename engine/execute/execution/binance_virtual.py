@@ -76,6 +76,10 @@ _MAX_DISASTER_STOP_BUFFER_BPS = 500.0
 # moved to POST /fapi/v1/algoOrder; the legacy /fapi/v1/order rejects them with -4120
 # STOP_ORDER_SWITCH_ALGO. demo-fapi.binance.com supports the algo family (probed 2026-06-04).
 _ALGO_ORDER_ENABLED_ENV = "CRYPTO_BINANCE_ALGO_ORDER_ENABLED"
+# 미러스윕 #11 확정 S1 (coid 멱등 double-fill): submit 응답유실(timeout-after-match / 429·5xx 재시도
+# 소진 / -4116 duplicate) 후 origClientOrderId 로 실체결을 조회·정산해, REJECTED 오판→scenario_queue
+# 재발주→중복체결 체인을 끊는다. default ON(안전 불변식). =0 롤백 = 예외→즉시 REJECTED(진단용).
+_LOST_RESPONSE_RECONCILE_ENV = "CRYPTO_LOST_RESPONSE_RECONCILE_ENABLED"
 
 
 class BinanceVirtualError(RuntimeError):
@@ -576,6 +580,24 @@ def is_binance_algo_order_enabled() -> bool:
     probed 2026-06-04), so reduceOnly is valid and positionSide is omitted.
     """
     raw = os.getenv(_ALGO_ORDER_ENABLED_ENV, "1")
+    return raw.strip().lower() not in {"0", "false", "no", "off", ""}
+
+
+def is_lost_response_reconcile_enabled() -> bool:
+    """submit 예외 후 origClientOrderId 조회로 실체결을 정산해 중복발주(double-fill)를 막는다.
+
+    미러스윕 #11 확정 S1: market entry 의 coid 미전달 + new_order 예외→REJECTED 일괄처리는,
+    "응답만 유실됐고 주문은 매칭된" 경우를 "무주문"으로 오판한다 → scenario_queue 가 revert/재발주
+    (scenario_queue.py:605) → 새 주문으로 **중복체결**. ON 이면 예외 시 GET /fapi/v1/order(by
+    origClientOrderId)로 거래소 실상태를 확인해 *종결 체결*이면 진실(FILLED)을 반환 → 재발주 차단 +
+    lost-response window(S2) 동시 해소. 조회 실패/미종결/미체결은 절대 FILLED 로 승격하지 않는다
+    (order_query 의 '에러는 final 아님' 불변식, 대표님 승인).
+
+    default ON (안전 불변식 수정 → testnet 검증 환경에서 켜고 관측). =0/false/no/off 시 예외→즉시
+    REJECTED 로 롤백 = 재발주 시 중복체결 위험 복귀(진단용 rollback 전용). deterministic coid 는
+    이 플래그와 독립(항상 ON, 순수 하드닝) — 본 플래그는 *정산 행위*만 토글한다.
+    """
+    raw = os.getenv(_LOST_RESPONSE_RECONCILE_ENV, "1")
     return raw.strip().lower() not in {"0", "false", "no", "off", ""}
 
 
@@ -1596,6 +1618,22 @@ class BinanceFuturesVirtualBroker(Broker):
             order_params = self._build_order_params(request, order_id)
             response = self._client.new_order(order_params)
         except BinanceVirtualError as exc:
+            # ⭐ 미러스윕 #11 확정 S1 (coid 멱등 double-fill) Fix B — lost-response 정산.
+            # new_order 예외는 "주문 미발주"가 아니라 "응답 유실(체결 여부 불명)"일 수 있다(timeout-
+            # after-match / 429·5xx 재시도 소진 / -4116 duplicate). 무조건 REJECTED 로 보고하면
+            # scenario_queue 가 무주문으로 오판해 재발주(scenario_queue.py:605) → 중복체결(S1).
+            # origClientOrderId 로 거래소 실상태를 조회해 *종결 체결*이면 진실(FILLED)을 반환 → 재발주 차단.
+            # ⚠️ MARKET 전용(Codex 검수3 S1): 확정 S1 벡터는 scenario MARKET 진입이며, MARKET 은 즉시
+            # 체결/실패라 'NEW resting' 미종결 상태가 없어 정산이 안전(FILLED 아니면 보수 REJECTED).
+            # post-only LIMIT(maker leg2)은 별도 pending_maker registry + get_order 폴링 lifecycle 이
+            # 소유 — 여기서 NEW working order 를 REJECTED 로 내리면 registry cleanup 이 live 주문을 orphan
+            # 시킨다(pending_maker_submit.py:123). 그 경로는 건드리지 않는다.
+            if is_lost_response_reconcile_enabled() and request.order_type == OrderType.MARKET:
+                reconciled = self._reconcile_lost_response(
+                    request, order_id, market_price, exc
+                )
+                if reconciled is not None:
+                    return reconciled
             result = OrderResult(
                 order_id=order_id,
                 status=OrderStatus.REJECTED,
@@ -1605,6 +1643,72 @@ class BinanceFuturesVirtualBroker(Broker):
             self._record_order(result)
             return result
 
+        return self._finalize_order_response(request, response, market_price, order_id)
+
+    def _reconcile_lost_response(
+        self,
+        request: OrderRequest,
+        order_id: str,
+        market_price: float,
+        exc: BinanceVirtualError,
+    ) -> Optional[OrderResult]:
+        """submit 예외 후 origClientOrderId 로 실체결을 조회·정산(미러스윕 #11 확정 S1, Fix B).
+
+        반환:
+          OrderResult(FILLED/PARTIALLY_FILLED) — 거래소가 *종결 체결*을 확인 → 진실 보고(재발주 차단).
+          None — 조회 실패/미발견/미종결/미체결 = 체결 불명 → 호출부가 기존대로 REJECTED(보수).
+
+        ⚠️ order_query 불변식(대표님 승인): 네트워크/타임아웃/-2013/미종결은 절대 final·FILLED 로
+        오판하지 않는다(ok·final·status 3중 확인). 잔여 재발주 창은 deterministic coid 의 거래소
+        dedup(-4116) + monitor orphan-adopt 가 backstop. 정상 체결과 *동일* 회계
+        (`_finalize_order_response`)로 정산 → fill/cash/포지션/native 보호주문 산식 분기 0. 예외는
+        new_order 직후(local apply 前)라 이중적용 없음.
+        """
+        try:
+            q = self._client.get_order(request.symbol, orig_client_order_id=order_id)
+        except Exception as q_exc:  # noqa: BLE001 — 조회 실패 = 체결 불명 → REJECTED(보수)
+            logger.warning(
+                "[coid-reconcile] %s get_order 실패 (coid=%s): %s → REJECTED 보수처리",
+                request.symbol, order_id, q_exc,
+            )
+            return None
+        # 에러(ok=False)·미종결(final=False)은 절대 FILLED 로 승격 금지.
+        if not (q.ok and q.final):
+            return None
+        if q.status not in ("FILLED", "PARTIALLY_FILLED"):
+            return None   # CANCELED/EXPIRED/REJECTED = 거래소 확인 무체결 → REJECTED
+        try:
+            executed = float(q.executed_qty)
+        except (TypeError, ValueError):
+            executed = 0.0
+        if executed <= 0:
+            return None
+        # 거래소가 실제 체결을 확인 → 정상 체결 응답을 합성해 동일 회계로 1회 정산(응답유실분).
+        synthetic = {
+            "status": q.status,
+            "executedQty": str(q.executed_qty),
+            "avgPrice": str(q.avg_price),
+            "clientOrderId": q.client_order_id or order_id,
+            "orderId": q.order_id,
+        }
+        logger.warning(
+            "[coid-reconcile] %s 응답유실 후 거래소 실체결 확인 (coid=%s status=%s qty=%s) → "
+            "FILLED 정산(중복발주 차단). 원예외=%s",
+            request.symbol, order_id, q.status, q.executed_qty, str(exc)[:80],
+        )
+        return self._finalize_order_response(request, synthetic, market_price, order_id)
+
+    def _finalize_order_response(
+        self,
+        request: OrderRequest,
+        response: dict,
+        market_price: float,
+        order_id: str,
+    ) -> OrderResult:
+        """new_order(또는 lost-response 정산) 성공 응답 → fill 정산·local apply·native 보호주문·기록.
+
+        정상 submit 경로와 reconcile 경로가 공유하는 단일 회계 SSOT(분기/divergence 차단).
+        """
         status = _map_order_status(str(response.get("status", "")))
         fill = None
         applied_request = request
