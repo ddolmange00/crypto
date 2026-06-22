@@ -615,85 +615,12 @@ class Executor:
         # R2-B (2026-06-13): stop_floor stage → _apply_stop_floor_stage 추출(extract-method, 행동보존).
         signal = self._apply_stop_floor_stage(signal, snapshot)
 
-        # ⭐ IMP-357 (2026-06-05) — Low-vol Entry Sufficiency Gate (observe-first).
-        # stop_floor 후(최종 SL geometry 반영)·fee_edge 전. 저변동·압축 SL 로 왕복비용이
-        # R 을 잠식하는(cost_r 높은) fee-drag 진입을 표적. observe=기록만(행동 무변경),
-        # enforce=block/size_down. 임계는 placeholder(env) — mfe_path 보정 전 enforce 금지(0-A).
-        lves_size_mult = 1.0
-        if low_vol_entry_gate.is_enabled():
-            try:
-                from engine.observe.analysis.volatility import classify_volatility_regime
-                _lv_candles = (
-                    tuple(getattr(snapshot, "candles_15m", ()) or ())
-                    if snapshot is not None else ()
-                )
-                _lv_report = classify_volatility_regime(_lv_candles) if _lv_candles else None
-                _lves = low_vol_entry_gate.evaluate_entry_sufficiency(
-                    side=signal.side,
-                    entry_price=signal.entry_price,
-                    stop_loss=signal.stop_loss,
-                    take_profit_1=signal.take_profit_1,
-                    volatility_zone=(_lv_report.zone if _lv_report else "unknown"),
-                    atr_pct=(_lv_report.atr_pct if _lv_report else None),
-                    percentile=(_lv_report.percentile if _lv_report else None),
-                    fee_rate=self._settings.fee_rate,
-                    slippage_bps=self._settings.slippage_bps,
-                )
-                _lves_mode = low_vol_entry_gate.mode()
-                if self._journal is not None:
-                    try:
-                        self._journal.append_event(
-                            "low_vol_entry_sufficiency",
-                            {
-                                "symbol": signal.symbol,
-                                "engine": getattr(signal, "engine_name", "") or "",
-                                "trade_style": getattr(signal, "trade_style", "") or "",
-                                "decision_id": getattr(signal, "decision_id", "") or "",
-                                "mode": _lves_mode,
-                                "would_action": _lves.action,
-                                "volatility_zone": _lves.volatility_zone,
-                                "atr_pct": _lves.atr_pct,
-                                "percentile": _lves.percentile,
-                                "sl_risk_pct": _lves.sl_risk_pct,
-                                "tp1_r": _lves.tp1_r,
-                                "cost_r": _lves.cost_r,
-                                "reason": _lves.reason,
-                            },
-                        )
-                    except Exception:  # noqa: BLE001
-                        pass
-                # observe = 행동 무변경(기록만). enforce 일 때만 would-action 적용.
-                if _lves_mode == "enforce":
-                    if _lves.action == "block":
-                        self._log_blocked_shadow_opportunity(
-                            signal,
-                            reason=_lves.reason,
-                            source="low_vol_entry_gate",
-                            grade=grade_decision.grade,
-                            tier_policy=tier_policy,
-                            snapshot=snapshot,
-                        )
-                        if self._journal is not None:
-                            try:
-                                self._journal.append_event(
-                                    "low_vol_entry_blocked",
-                                    {"symbol": signal.symbol, "reason": _lves.reason},
-                                )
-                            except Exception:  # noqa: BLE001
-                                pass
-                        return ExecutionReport(
-                            status="blocked",
-                            symbol=signal.symbol,
-                            reason=f"low_vol_entry_sufficiency: {_lves.reason}",
-                            grade=grade_decision.grade,
-                        )
-                    if _lves.action == "size_down":
-                        lves_size_mult = _lves.size_mult
-            except Exception as exc:  # noqa: BLE001
-                logger.debug(
-                    "low_vol_entry_gate eval failed %s: %s",
-                    getattr(signal, "symbol", "?"), exc,
-                )
+        # ⭐ IMP-357 (2026-06-05) — Low-vol Entry Sufficiency Gate (observe-first). R7(2026-06-22):
+        # _apply_low_vol_gate 추출(extract-method, 행동보존). block 시 호출부 return, lves_size_mult(init
+        # 1.0, size_down 시 축소) 반환. 원 인라인과 byte-identical.
+        _lv_block, lves_size_mult = self._apply_low_vol_gate(signal, snapshot, grade_decision, tier_policy)
+        if _lv_block is not None:
+            return _lv_block
 
         # ⭐ over_extension_gate (주인님 2026-06-08): FOMO 끝자락 진입 차단(2-factor: geometry×flow).
         # R7(2026-06-22): _apply_over_extension_gate 추출(extract-method, 행동보존). block 시 호출부 return,
@@ -1768,6 +1695,92 @@ class Executor:
         except Exception as exc:  # noqa: BLE001 — 구조SL 실패는 기존 흐름 유지(보수)
             logger.warning("structural_stop failed %s: %s", getattr(signal, "symbol", "?"), exc)
         return signal
+
+    def _apply_low_vol_gate(self, signal, snapshot, grade_decision, tier_policy):
+        """저변동 진입충분성 게이트 stage (R7 추출, 2026-06-22 — extract-method, 행동보존).
+
+        observe = journal 기록만(행동무변경). enforce = block(→ExecutionReport) / size_down(→lves_size_mult).
+        다중출력 (block_or_None, lves_size_mult). lves_size_mult 초기 1.0. 원 인라인과 byte-identical.
+        """
+        lves_size_mult = 1.0
+        if low_vol_entry_gate.is_enabled():
+            try:
+                from engine.observe.analysis.volatility import classify_volatility_regime
+                _lv_candles = (
+                    tuple(getattr(snapshot, "candles_15m", ()) or ())
+                    if snapshot is not None else ()
+                )
+                _lv_report = classify_volatility_regime(_lv_candles) if _lv_candles else None
+                _lves = low_vol_entry_gate.evaluate_entry_sufficiency(
+                    side=signal.side,
+                    entry_price=signal.entry_price,
+                    stop_loss=signal.stop_loss,
+                    take_profit_1=signal.take_profit_1,
+                    volatility_zone=(_lv_report.zone if _lv_report else "unknown"),
+                    atr_pct=(_lv_report.atr_pct if _lv_report else None),
+                    percentile=(_lv_report.percentile if _lv_report else None),
+                    fee_rate=self._settings.fee_rate,
+                    slippage_bps=self._settings.slippage_bps,
+                )
+                _lves_mode = low_vol_entry_gate.mode()
+                if self._journal is not None:
+                    try:
+                        self._journal.append_event(
+                            "low_vol_entry_sufficiency",
+                            {
+                                "symbol": signal.symbol,
+                                "engine": getattr(signal, "engine_name", "") or "",
+                                "trade_style": getattr(signal, "trade_style", "") or "",
+                                "decision_id": getattr(signal, "decision_id", "") or "",
+                                "mode": _lves_mode,
+                                "would_action": _lves.action,
+                                "volatility_zone": _lves.volatility_zone,
+                                "atr_pct": _lves.atr_pct,
+                                "percentile": _lves.percentile,
+                                "sl_risk_pct": _lves.sl_risk_pct,
+                                "tp1_r": _lves.tp1_r,
+                                "cost_r": _lves.cost_r,
+                                "reason": _lves.reason,
+                            },
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                # observe = 행동 무변경(기록만). enforce 일 때만 would-action 적용.
+                if _lves_mode == "enforce":
+                    if _lves.action == "block":
+                        self._log_blocked_shadow_opportunity(
+                            signal,
+                            reason=_lves.reason,
+                            source="low_vol_entry_gate",
+                            grade=grade_decision.grade,
+                            tier_policy=tier_policy,
+                            snapshot=snapshot,
+                        )
+                        if self._journal is not None:
+                            try:
+                                self._journal.append_event(
+                                    "low_vol_entry_blocked",
+                                    {"symbol": signal.symbol, "reason": _lves.reason},
+                                )
+                            except Exception:  # noqa: BLE001
+                                pass
+                        return (
+                            ExecutionReport(
+                                status="blocked",
+                                symbol=signal.symbol,
+                                reason=f"low_vol_entry_sufficiency: {_lves.reason}",
+                                grade=grade_decision.grade,
+                            ),
+                            lves_size_mult,
+                        )
+                    if _lves.action == "size_down":
+                        lves_size_mult = _lves.size_mult
+            except Exception as exc:  # noqa: BLE001
+                logger.debug(
+                    "low_vol_entry_gate eval failed %s: %s",
+                    getattr(signal, "symbol", "?"), exc,
+                )
+        return None, lves_size_mult
 
     def _apply_fee_edge_gate(self, signal, grade_decision, tier_policy, snapshot):
         """fee-adjusted 손익분기 승률 게이트 stage (R7 추출, 2026-06-22 — extract-method, 행동보존).

@@ -40,6 +40,7 @@ EXTRACTED_STAGE_CALLS = {
     "self._apply_setup_quality_gate(": "setup_quality (R2-B)",
     "self._apply_over_extension_gate(": "끝물 FOMO 게이트 (R7 추출, 2026-06-22)",
     "self._apply_fee_edge_gate(": "fee 손익분기 게이트 (R7 추출, 2026-06-22)",
+    "self._apply_low_vol_gate(": "저변동 진입충분성 게이트 (R7 추출, 2026-06-22)",
     # R2-B submit: 발주 후 부수효과 헬퍼(드롭=learning 귀속 누락[S1]/측정 누락).
     "self._log_entry_trade(": "trade_logger 진입후크 = learning attribution join (R2-B submit)",
     "self._log_maker_shadow(": "maker shadow 측정 (R2-B submit)",
