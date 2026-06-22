@@ -25,6 +25,14 @@
 ### ⭐ S1 #1 (chip task_18fce6db) — singleton_guard stale-lock TOCTOU
 두 봇 동시기동 + 같은 stale lock(죽은 PID) → 각자 `:135 unlink` 후 `:140 O_EXCL` 경쟁. A fresh lock 생성 후 B 가 늦게 unlink → **B 가 A 의 fresh lock 삭제 → 둘 다 진행 = 더블인스턴스**(2026-05-24 SOL 4 dup+6 orphan 사고 재현 가능). 빈도 극저·testnet=S1(S0 아님, Codex 확정). **수정안=flock(LOCK_EX|LOCK_NB)**(OS 자동해제→stale 정리 불필요, TOCTOU 소멸). 기존 테스트(_write_lock_atomic/O_EXCL 가정) 동시 교체 필요 → dedicated chip(Codex: chip 적절).
 
+#### ✅ 해소 (2026-06-22, 미커밋 — 봇 OFF)
+`singleton_guard.py` 를 **fcntl.flock(LOCK_EX|LOCK_NB)** 로 전환(O_EXCL+stale-detect+unlink 폐기). fd 를 모듈전역 보관(프로세스 생존 동안 락 유지), **lock 파일 unlink 안 함**(unlink↔flock race 차단), 재진입 idempotent 가드. 테스트 계약 교체: `_pid_alive`/`_write_lock_atomic` 제거, **barrier 동기화 + stale-PID 사전주입 동시 6프로세스 stress(정확히 1 acquire)** + 정상종료 해제 + SIGKILL OS-자동해제 + disabled-무파일.
+- **Codex /codex-safety 3패스(thread 019eeebc)** — 초기 5건(S1×3 reclassified·S2·S3) + confirmatory 신규 3건(EINTR S1·dir-perm S2·multi-user S2) **전부 해소, S0/S1 잔존 0 확인**:
+  - 기본 lock 경로 `/tmp` → `~/.cryptobot/singleton.lock`(0700·유저소유·tmp-cleaner 비대상) — tmp-cleaner reap·심링크 클로버·외부소유 lockout 차단.
+  - open 하드닝: `O_NOFOLLOW` + `S_ISREG` fstat + dir group/world-writable chmod 0700.
+  - flock errno 분리: `InterruptedError`(EINTR 재시도) / `BlockingIOError`(contention=exit2) / 기타 `OSError`(미지원=errno 로깅 후 fail-closed).
+- 회귀 pytest 전체 exit=0(state 파일 24 PASS). **점화는 다음 봇 기동 시 자동 — 봇 OFF 상태 유지(infra 가드, 라이브 거동 변화 없음).**
+
 ### ⭐ S1 #2 보완 적용 — position/regime atomic_io 전환
 LIVE 2모듈(position_state·regime_state)이 `write_text(json.dumps(...)+"\n")` = non-atomic(SIGKILL/동시기록 torn-write → load() json.loads raise). 코드베이스 나머지는 R1-4 에서 atomic_io 이전됨 — **이 2개만 누락**. → `atomic_write_json(p, payload, indent=None, ensure_ascii=True, sort_keys=True, trailing_newline=True)` 전환. atomic_io 에 `trailing_newline` param 추가(byte-identical 보존). **Codex 검수(019eecc7) ①byte-identical ②torn-write ③load정합 ④기존호출부 무영향 PASS·커밋가능.** byte-identical smoke=True, pytest 121 state PASS.
 
@@ -39,4 +47,4 @@ LIVE 2모듈(position_state·regime_state)이 `write_text(json.dumps(...)+"\n")`
 3. **state 헬퍼 common 통합**(S3): _ensure_utc/_parse_iso → infra/common.
 
 ### 백로그
-- singleton flock(chip task_18fce6db) · dormant 3모듈 배선vs제거(대표님 + SYSTEM_ARCHITECTURE doc 정정) · state 헬퍼 common 통합 · position_state SSOT drift 빈도(봇ON 관측).
+- ~~singleton flock(chip task_18fce6db)~~ ✅ 해소(2026-06-22, 위 S1#1 §해소) · dormant 3모듈 배선vs제거(대표님 + SYSTEM_ARCHITECTURE doc 정정) · state 헬퍼 common 통합 · position_state SSOT drift 빈도(봇ON 관측).
