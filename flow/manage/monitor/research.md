@@ -79,3 +79,13 @@
   S0=0. S1수정: enforce 종가확인(closed_close) 필수→wick 단발 청산 차단(조기컷 방지). _close_full=reduce_only
   +risk gate+kill_switch 경유. S2: THESIS_INVALIDATED taxonomy 추가. S3(구조 TP target)=기존 live(dynamic_tp_reanchor).
 - **⑤-S5**(구조 SL enforce)=대표님 GPT-web 수동검수 게이트(최고위험 단일파일)→자율 구현 보류.
+
+### 2026-06-23 (⑤-S5 구조 SL backstop enforce — GPT+Codex 교차검수 완료)
+- 5985036: structural_invalidation ∓ buffer×ATR → set_stop_loss(no-retreat) 경유. S4 직후·SL-hit 前.
+  catastrophe backstop(buffer 너머=wick-hunt 면역, 자료조사 §2). mode 토글 CRYPTO_STRUCTURAL_SL_MODE
+  default observe(byte-identical)/enforce(대표님). buffer 0.5×ATR(env, Stage2 cohort 0.5/0.75/1.0).
+- 투트랙 검수: 대표님 GPT 독립검수=조건부승인(S4 보완 catastrophe·buffer 너머·no-retreat 경유·observe 기본·
+  cohort buffer 비교). Codex /codex-safety xhigh=S0=0(mainnet/kill/SL loosening/lookahead 0), S2 2건 수정
+  (_ssl_would↔set_stop_loss 비정상 cur 계약일치·buffer>0 강제). GPT 지정 6 테스트(LONG/SHORT tighten+reject·
+  observe 무변경·S4/S5 경합). 설계 SSOT=S5_STRUCTURAL_SL_ENFORCE_SPEC.md.
+- **⑤ 포지션관리 enforce 전부 완료**(S3 TP·S4 thesis·S5 SL). 활성=대표님 mode 플래그. 수치=Stage2 cohort.

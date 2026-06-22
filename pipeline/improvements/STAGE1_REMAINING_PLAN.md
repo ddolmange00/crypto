@@ -72,8 +72,11 @@
     Codex /codex-safety xhigh S0=0. ⭐S1 수정: enforce 는 **종가확인(closed_close) 필수**(require_closed_close,
     mark/wick 단발 청산 차단=조기컷 방지). MSS flip 무효화는 가격독립 유지. _close_full=reduce_only+risk gate
     +kill_switch 경유(주문 단일경로 불변). S2: THESIS_INVALIDATED taxonomy/structural-exit 분류 추가. 신규 4 테스트.
-  - ⛔ **S5(최고위험, 미구현)**: 구조 SL enforce = no-retreat lock 경유만. 설계 SSOT 가 **대표님 GPT-web 수동검수
-    권장**(모델독립 검증 불가분, 단일 최고위험 파일) → **대표님 GPT-web 검수 후 구현**. 자율 구현 보류.
+  - ✅ **S5 완료 `5985036`**(GPT+Codex 교차검수): 구조 SL backstop = structural_invalidation ∓ buffer×ATR →
+    set_stop_loss(no-retreat) 경유. S4 직후·SL-hit 前. mode 토글(CRYPTO_STRUCTURAL_SL_MODE default observe=
+    byte-identical / enforce=대표님 플래그). buffer 0.5×ATR(env, Stage2 cohort 0.5/0.75/1.0). **대표님 GPT 독립검수
+    조건부승인**(S4 보완 catastrophe·buffer 너머·no-retreat·observe 기본) + **Codex /codex-safety xhigh S0=0**
+    (S2 2건 수정: _ssl_would↔SSOT 계약·buffer>0). GPT 지정 6 테스트. 설계 SSOT=S5_STRUCTURAL_SL_ENFORCE_SPEC.md.
 
 ## 진행 로그
 - 2026-06-22: 계획 수립. style-separation 캠페인 완료(S1~S5, kelly 는 병렬세션). 다음 = R1.
