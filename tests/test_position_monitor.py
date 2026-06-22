@@ -1170,3 +1170,69 @@ def test_per_position_isolation_protects_other_exits(tmp_path, caplog):
         and "ETHUSDT" in r.getMessage()
         for r in caplog.records
     )
+
+
+# ── ⑤-S4 thesis 무효화 실청산 enforce (2026-06-23, 대표님 게이트) ──────────────────
+
+def test_s4_thesis_exit_observe_default_does_not_close(tmp_path, monkeypatch):
+    """⑤-S4 default(observe): thesis 무효화여도 청산 안 함 — 현행 byte-identical(기록만)."""
+    monkeypatch.delenv("CRYPTO_THESIS_EXIT_MODE", raising=False)
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.01, price=65000.0, stop_loss=60000.0, take_profit=70000.0)
+    pos = broker.positions["BTCUSDT"]
+    pos.scenario_type = "breakout_retest_long"
+    pos.structural_invalidation = 64000.0
+    monitor = _make_monitor(broker, settings)
+    actions = monitor.check_and_act({"BTCUSDT": 63900.0})   # price < inv → thesis invalidated
+    assert "BTCUSDT" in broker.positions                     # observe: 청산 안 함
+    assert not any("thesis 무효화" in a for a in actions)
+
+
+def test_s4_thesis_exit_enforce_closes(tmp_path, monkeypatch):
+    """⑤-S4 enforce: 종가확인(closed_close) structural_invalidation 이탈 → reduce_only 전량청산."""
+    monkeypatch.setenv("CRYPTO_THESIS_EXIT_MODE", "enforce")
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.01, price=65000.0, stop_loss=60000.0, take_profit=70000.0)
+    pos = broker.positions["BTCUSDT"]
+    pos.scenario_type = "breakout_retest_long"
+    pos.structural_invalidation = 64000.0
+    monitor = _make_monitor(broker, settings)
+    # 종가확인(closed_close) 제공 → breach 확정 → enforce close
+    actions = monitor.check_and_act(
+        {"BTCUSDT": 63900.0}, closed_close_by_symbol={"BTCUSDT": 63900.0})
+    assert "BTCUSDT" not in broker.positions                 # enforce: 청산됨
+    assert any("thesis 무효화" in a for a in actions)
+
+
+def test_s4_enforce_requires_closed_close_no_wick_cut(tmp_path, monkeypatch):
+    """⑤-S4 Codex S1: enforce 라도 종가확인(closed_close) 없으면 mark(wick) 기준 청산 안 함(조기컷 방지)."""
+    monkeypatch.setenv("CRYPTO_THESIS_EXIT_MODE", "enforce")
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.01, price=65000.0, stop_loss=60000.0, take_profit=70000.0)
+    pos = broker.positions["BTCUSDT"]
+    pos.scenario_type = "breakout_retest_long"
+    pos.structural_invalidation = 64000.0
+    monitor = _make_monitor(broker, settings)
+    # closed_close 미제공(None) → breach 가 mark 폴백 차단 → wick 단발로 청산 안 함
+    actions = monitor.check_and_act({"BTCUSDT": 63900.0})
+    assert "BTCUSDT" in broker.positions                     # wick 보호: 유지
+    assert not any("thesis 무효화" in a for a in actions)
+
+
+def test_s4_thesis_exit_enforce_holds_when_thesis_intact(tmp_path, monkeypatch):
+    """⑤-S4 enforce 라도 thesis 유효(invalidation 미이탈)면 청산 안 함 — 조기컷 방지."""
+    monkeypatch.setenv("CRYPTO_THESIS_EXIT_MODE", "enforce")
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.01, price=65000.0, stop_loss=60000.0, take_profit=70000.0)
+    pos = broker.positions["BTCUSDT"]
+    pos.scenario_type = "breakout_retest_long"
+    pos.structural_invalidation = 64000.0
+    monitor = _make_monitor(broker, settings)
+    actions = monitor.check_and_act(
+        {"BTCUSDT": 64500.0}, closed_close_by_symbol={"BTCUSDT": 64500.0})  # price > inv → 유효
+    assert "BTCUSDT" in broker.positions                     # 유지
+    assert not any("thesis 무효화" in a for a in actions)

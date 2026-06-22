@@ -48,7 +48,8 @@ TRADE_LOG = ROOT / "data" / "trade_log.json"
 # 실제 exit_reason 어휘(trade_log): TIME_STOP·HARD_SL_HIT·TRAILING_SL_HIT·TP1/TP2_HIT·
 # REVERSE_SIGNAL_EXIT·BREAKEVEN_SL_HIT·MANUAL_CLOSE·REPAIR_RECONSTRUCTED.
 _TIMEOUT_REASONS = ("TIME_STOP", "TRAILING")     # 시간컷/트레일 = 구조 무관 컷 후보
-_SL_REASONS = ("HARD_SL", "SL_HIT", "STOP_LOSS", "STOPLOSS", "DISASTER")  # 구조붕괴/손절(하드 SL)
+_SL_REASONS = ("HARD_SL", "SL_HIT", "STOP_LOSS", "STOPLOSS", "DISASTER",
+               "THESIS_INVALIDATED")  # 구조붕괴/손절(하드 SL) + ⑤-S4 thesis 구조무효화 청산(2026-06-23)
 
 
 def _load_entry_targets(path: Path):

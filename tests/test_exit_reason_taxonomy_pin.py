@@ -19,6 +19,8 @@ FROZEN_EXIT_REASONS = {
     "TP1_HIT", "TP2_HIT", "TIME_STOP", "FULL_CLOSE", "PARTIAL_CLOSE",
     # 보호/백스톱 (force_close_session 은 backtest/simulator 전용 = 라이브 청산경로 아님, 제외)
     "max_loss_r_backstop",
+    # ⑤-S4 thesis 구조무효화 실청산(2026-06-23, mode=enforce 시 발행)
+    "THESIS_INVALIDATED",
     # LLM 관리 청산(R4-1)
     "AI_NATIVE_FULL_EXIT", "AI_NATIVE_PARTIAL_EXIT",
     # 이벤트 리듀서(R4-1) — prefix(EVENT_REDUCE:{event})

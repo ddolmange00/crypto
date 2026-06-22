@@ -54,6 +54,7 @@ def invalidated_by_scenario(
     structural_invalidation: Optional[float],
     mss_4h: Optional[str],
     closed_close: Optional[float] = None,
+    require_closed_close: bool = False,
 ) -> Tuple[bool, Tuple[str, ...]]:
     """시나리오 구조 기반 보유논리 무효화 판정(observe SSOT, ⑤-S1 — Position.scenario_type 첫 소비자).
 
@@ -75,7 +76,9 @@ def invalidated_by_scenario(
         reasons.extend(mss_reasons)
     # P2 (2026-06-21): structural_boundary 침범 판정 — 종가(closed_close=15m 마감봉) 우선, 미가용(None) 시
     # mark(intrabar) 폴백. 종가확인 = wick-only 침범(마감 시 회복) 발화 제거 → would_thesis_exit observe 정밀화.
-    _px = closed_close if closed_close is not None else mark
+    # ⑤-S4 enforce(Codex S1, 2026-06-23): require_closed_close=True 면 mark 폴백 금지 — 종가 미가용 tick 의
+    # wick 기준 *실청산*(조기컷) 방지. 폴백 차단 시 breach 판정 skip(MSS flip 무효화는 가격 독립이라 계속 작동).
+    _px = closed_close if closed_close is not None else (None if require_closed_close else mark)
     if _px is not None and structural_invalidation is not None:
         try:
             p = float(_px)

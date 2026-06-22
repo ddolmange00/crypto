@@ -55,6 +55,14 @@ def _journal_would_thesis_exit(event: dict) -> None:
         pass
 
 
+def _thesis_exit_mode() -> str:
+    """⑤-S4 thesis 무효화 실청산 모드. ``observe``(default)=기록만(현행 byte-identical) / ``enforce``=
+    reduce_only 전량청산. 실청산은 order-path(risk gate 경유) → 대표님 게이트로 enforce(env
+    CRYPTO_THESIS_EXIT_MODE=enforce). 미상/미설정 → observe(보수)."""
+    import os as _os
+    return "enforce" if _os.getenv("CRYPTO_THESIS_EXIT_MODE", "observe").strip().lower() == "enforce" else "observe"
+
+
 _WOULD_MANAGE_ROUTE_JOURNAL = (
     Path(__file__).resolve().parents[3] / "reports" / "would_manage_route.jsonl"
 )
@@ -436,6 +444,9 @@ class PositionMonitor:
                 # ⚠️ **observe-only: would_thesis_exit 기록만, 어떤 청산도 안 함.** 조기컷 위험
                 # ([[feedback_early_exit_opportunity_cost]]) 때문에 enforce(실청산)는 cohort(would-exit
                 # net-R·조기컷 여부)+codex 검증 후 #3c. 순수 additive·fail-soft(청산/관리 흐름 무영향).
+                _wte_raw = False           # observe(journal) 용 — mark 폴백 허용(현행)
+                _wte_enforce = False       # ⑤-S4 enforce 용 — 종가확인 필수(wick 과발화 청산 방지, Codex S1)
+                _wte_reasons: tuple = ()
                 try:
                     _mss = mss_4h_by_symbol.get(symbol) if mss_4h_by_symbol else None
                     # ⑤-S1/P1/P2: scenario_type별 구조 무효화 observe(Position.scenario_type 소비, S0a carry).
@@ -445,9 +456,15 @@ class PositionMonitor:
                     _struct_inval = getattr(position, "structural_invalidation", None)
                     _cc = closed_close_by_symbol.get(symbol) if closed_close_by_symbol else None
                     from engine.observe.analysis.position_thesis import invalidated_by_scenario as _inval_scn
-                    _wte, _wte_reasons = _inval_scn(
+                    _wte_raw, _wte_reasons = _inval_scn(
                         "long" if is_long else "short", _scn_type, mark, _struct_inval, _mss,
                         closed_close=_cc)
+                    _wte = _wte_raw   # journal 은 dedup(_wte); enforce(아래)는 종가확인 strict(_wte_enforce)
+                    # ⑤-S4 enforce strict: 종가확인(closed_close) 필수 — mark 폴백 차단(wick 과발화 실청산 방지).
+                    # closed_close 없는 tick 의 breach 는 enforce 안 함(MSS flip 무효화는 가격독립이라 계속).
+                    _wte_enforce, _ = _inval_scn(
+                        "long" if is_long else "short", _scn_type, mark, _struct_inval, _mss,
+                        closed_close=_cc, require_closed_close=True)
                     if _wte:
                         # dedup(Codex S2/S3): **사유 시그니처당 1회** — 매 tick 재기록 방지. (active/cleared
                         # episode-state 추적은 ⑤-S4 enforce 단계에서; observe 단계는 시그니처 dedup 으로 충분.)
@@ -479,6 +496,23 @@ class PositionMonitor:
                         })
                 except Exception as _wte_exc:  # noqa: BLE001 — observe, 청산/관리 무영향
                     logger.debug("would_thesis_exit observe skip %s: %s", symbol, _wte_exc)
+
+                # ── ⑤-S4 (2026-06-23): thesis 무효화 실청산 enforce (대표님 게이트 승인) ──────────
+                # mode=enforce 일 때만 _wte_enforce(종가확인 strict — dedup 무관, 실패 시 다음 tick 재시도)에
+                # reduce_only 전량청산. default 'observe'=현행(기록만, byte-identical). 보수성: 4H MSS flip 반대
+                # OR **종가확인(closed_close) structural_invalidation 이탈**만 청산(mark 폴백 차단=wick 과발화 실청산
+                # 방지, Codex S1) → 조기컷([[feedback_early_exit_opportunity_cost]]) 최소화. enforce 는
+                # observe try 밖(청산 실패가 debug 로 묻히지 않게) — 실패 시 경고+다음 tick 재시도. _close_full =
+                # reduce_only + risk gate(kill_switch/심볼/notional) 경유(주문 단일경로 불변).
+                if _wte_enforce and _thesis_exit_mode() == "enforce":
+                    if self._close_full(symbol, position, mark, exit_reason="THESIS_INVALIDATED"):
+                        actions.append(
+                            f"🧭 thesis 무효화 청산: {symbol} {side_str} "
+                            f"{','.join(_wte_reasons)} @ {mark:.4f}")
+                    else:
+                        logger.warning(
+                            "[⑤-S4] thesis 무효화 청산 시도 실패(차단/미체결) %s — 다음 tick 재시도", symbol)
+                    continue
 
                 # ── 0. Triple Barrier Time stop (Lopez de Prado 2018) ───────────
                 # IMP-306: **due 판정만 여기서**(close 는 SL/TP2 後·TP1 前 으로 이동).
