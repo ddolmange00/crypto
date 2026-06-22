@@ -83,7 +83,7 @@
 | **② 차트패턴/방향** | Stage 1 | ✅ 설계+구현 (C-1~C-6) | [decide/signal](../../flow/decide/signal.md) | SIGNAL_SCENARIO_REDESIGN.md | decide/signal |
 | **③ 지지저항** | Stage 1 | ✅ 직교 family(deriv liq·vnode hvn) 빌드+배선+lock(R1 `7e513dd`). 남은 IC/AUC·I-2 WS·I-5 Deribit=Stage-2/데이터·인프라 게이트 | [observe/analysis](../../flow/observe/analysis.md) | SR_OBSERVE_REDESIGN.md | observe/analysis(zone_score·sr_levels) |
 | **④ 진입발주** | Stage 1 | ✅ ④-D′ 실교체 + STEP4 6-named-scenario 구현+테스트(R2: 7-상태머신 불요 확정, 엔진이 이벤트검출→tight-SL retest 통일). W1 WS-scalp 봉합됨. 남은 좌표공식 정밀화=Stage-2 | [decide/scenario](../../flow/decide/scenario.md) | ENTRY_ORDER_REDESIGN.md, STEP4_NAMED_SCENARIOS_DESIGN.md | decide/scenario·thesis·grade, execute |
-| **⑤ 포지션관리** | Stage 1 | 🟡 **S0a+S1+S2+S3+P1** — carry+무효화 observe(archetype별 reason)+LLM+TP enforce+라우팅설계 wired. 남은=새carry observe(P2 종가/P3 CVD/P4 좌표)·enforce(S4/S5)=게이트 | [manage/monitor](../../flow/manage/monitor/plan.md) | POSITION_MANAGE_REDESIGN.md | manage/manage·monitor |
+| **⑤ 포지션관리** | Stage 1 | 🟡 **S0a+S1+S2+S3+P1+carry observe P2/P3/P4 완료**(R3~R5 검증: 종가사이드카 c03349b·CVD 4ad7bfc·archetype라우팅 7335a53, 전부 테스트 PASS). **남은 = enforce S4/S5 실청산 = ⛔GATED(대표님+Codex)** | [manage/monitor](../../flow/manage/monitor/plan.md) | POSITION_MANAGE_REDESIGN.md | manage/manage·monitor |
 
 > ①·③ 은 둘 다 observe/analysis 엔진(코드 공유) → 계획도 한 파일에 슬라이스 구분 누적.
 

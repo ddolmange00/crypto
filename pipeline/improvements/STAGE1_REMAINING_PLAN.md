@@ -31,9 +31,15 @@
   *엔진이 firing 조건으로 이미 수행*(WyckoffUTAD/Spring=reclaim 검증 후 발화, LiqRecover=liq 트리거) → 시나리오 층
   close-based 재검출 중복 → tight-SL retest 기하만 공급 + MR return-to-level 진입이 정답. 테스트 `test_route_scenario_type`
   외 PASS. **유일 잔여 = reclaim/sweep 좌표공식 정밀화 = Stage 2 데이터**(봇 ON). 문서 reconcile(STEP4 top 정정).
-- ⬜ **R3 — ⑤ carry observe P2 (종가 사이드카)** (`manage/monitor`, record-only observe-safe).
-- ⬜ **R4 — ⑤ carry observe P3 (CVD)** (`manage/monitor`, record-only).
-- ⬜ **R5 — ⑤ carry observe P4 (좌표)** (`manage/monitor`, record-only).
+- ✅ **R3 — ⑤ carry observe P2 (종가 사이드카)** — prior 세션 완료(`c03349b`). `invalidated_by_scenario`
+  가 intrabar mark 대신 15m 마감 종가(closed_close, mark 폴백) 기준 → wick 과발화 제거. position_monitor
+  #3b observe + bot_loops `_closed_close_by_symbol`. 테스트 `test_p2_closed_close_priority_over_mark`(+wick
+  회복 케이스) PASS. → 검증 완료.
+- ✅ **R4 — ⑤ carry observe P3 (CVD)** — prior 세션 완료(`4ad7bfc`). `would_manage_route` 에 spot-perp CVD
+  flow 컨텍스트(cvd_opposes annotation, record-only). 테스트 test_exit_route_prior PASS. → 검증 완료.
+- ✅ **R5 — ⑤ carry observe P4 (좌표/archetype)** — prior 세션 완료(`7335a53`). archetype 출구 라우팅
+  observer `would_manage_route`(exit_route_prior.py, record-only). 테스트 test_analyze_would_exit_routes PASS. → 검증 완료.
+  > R3~R5 = prior 자율세션 구현 완료+테스트 → 본 루프는 검증 closure. ⑤ 남은 carry observe 갭 없음.
 - ⬜ **R6 — W5 monitor 네이밍 정리** (`engine/manage/monitor` 유령 vs 실 monitor 통합/네이밍). 저위험 위생.
 - ⬜ **R7 — W6 거대함수 분할** (`_run_scan_once_impl`·`check_and_act`·`_execute_signal_locked` 단계경계
   분할, 행동보존). ⚠️ executor = kelly 병렬세션 종료 확인 後 착수(충돌 회피).
