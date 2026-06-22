@@ -112,3 +112,56 @@ def test_unauthorized_chat_ignored_even_with_label():
     sent = _capture_send(bot)
     bot._dispatch({"update_id": 1, "message": {"chat": {"id": 111}, "text": "📊 상태"}})
     assert sent == []
+
+
+# ─── #20 미러 스윕: 보안 게이트 fail-CLOSED + token redaction (Codex S1) ───
+
+@pytest.mark.parametrize("allowed", ["", "   "])
+def test_empty_allowlist_fails_closed(allowed):
+    """빈/공백 allowed_chat_id → 어떤 chat 도 명령 미실행(fail-CLOSED).
+
+    chat_id allowlist 는 kill-switch 토글(/kill,/killoff,/killall)·/stop 의 *유일* 게이트.
+    class 단독 재사용(테스트·리팩터)에서 빈 allowlist 가 fail-OPEN 되면 안 됨(#20 Codex).
+    """
+    bot = TelegramCommandBot(token="T", allowed_chat_id=allowed)
+    _capture_send(bot)
+    called = []
+    bot.register("kill", lambda m: called.append(1) or "killed")
+    # ① 임의 chat ② chat.id 누락(→"") 둘 다 거부돼야 함(과거엔 ② 가 ""==""로 fail-OPEN)
+    bot._dispatch({"update_id": 1, "message": {"chat": {"id": 999}, "text": "/kill"}})
+    bot._dispatch({"update_id": 2, "message": {"chat": {}, "text": "/kill"}})
+    assert called == [], f"빈 allowlist({allowed!r})에서 명령 실행 = fail-OPEN"
+
+
+def test_allowlist_strips_whitespace_no_owner_lockout():
+    """env 의 우발적 양끝 공백이 owner 를 잠그지 않게 strip 매칭(#20)."""
+    bot = TelegramCommandBot(token="T", allowed_chat_id="  123456  ")
+    _capture_send(bot)
+    called = []
+    bot.register("status", lambda m: called.append(1) or "ok")
+    bot._dispatch({"update_id": 1, "message": {"chat": {"id": 123456}, "text": "/status"}})
+    assert called == [1], "공백 패딩 allowed_chat_id 가 실 chat id 와 매칭돼야(owner lockout 방지)"
+
+
+def test_token_redacted_in_logs(caplog, monkeypatch):
+    """malformed token/api_base 예외가 raw 로깅될 때 token 마스킹(#20 Codex S1 재현).
+
+    scheme 없는 base→ValueError('unknown url type: <full-url>') / malformed token→
+    http.client.InvalidURL 가 token-bearing URL 을 str() 에 담는다 → 그 예외를 그대로
+    logger.warning 하면 token 누수. _redact 가 self._token 을 '***' 로 치환해야 함.
+    """
+    import engine.infra.notify.telegram_bot as tb
+
+    TOKEN = "123456:SECRET_TOKEN_VALUE"
+    bot = tb.TelegramCommandBot(token=TOKEN, allowed_chat_id="999")
+
+    def _boom(*a, **k):
+        raise ValueError(f"unknown url type: 'api.telegram.org/bot{TOKEN}/sendMessage'")
+
+    monkeypatch.setattr(tb, "urlopen", _boom)
+    with caplog.at_level("WARNING"):
+        ok = bot.send("hi")
+    assert ok is False
+    blob = " ".join(r.getMessage() for r in caplog.records)
+    assert TOKEN not in blob, f"token 이 로그로 누수됨: {blob}"
+    assert "***" in blob

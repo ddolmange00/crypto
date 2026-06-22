@@ -126,6 +126,14 @@ class TelegramNotifier:
     def _send_message(self, text: str) -> NotificationResult:
         token = self._settings.telegram_bot_token or ""
         chat_id = self._settings.telegram_chat_id or ""
+
+        def _redact(value: object) -> str:
+            # token 이 예외 문자열로 새지 않게 마스킹(#20 Codex S1): malformed token→
+            # http.client.InvalidURL, scheme 없는 base→ValueError 가 token-bearing URL 을
+            # str() 에 담는다. 호출부(pipeline.py:345 logger.debug %s exc)가 이를 로깅함.
+            t = str(value)
+            return t.replace(token, "***") if token else t
+
         url = f"{self._settings.telegram_api_base_url.rstrip('/')}/bot{token}/sendMessage"
         payload = urlencode(
             {
@@ -135,8 +143,10 @@ class TelegramNotifier:
                 "disable_web_page_preview": "true",
             }
         ).encode("utf-8")
-        request = Request(url, data=payload, method="POST")
         try:
+            # Request 생성도 try 안: malformed token → InvalidURL 가 여기서 raise 되면
+            # docstring("no raising") 위반 + caller 로 token-URL 전파. 잡아서 no-op 반환.
+            request = Request(url, data=payload, method="POST")
             raw = self._transport(request, self._timeout_seconds)
             data = json.loads(raw.decode("utf-8")) if raw else {}
         except HTTPError as exc:
@@ -145,9 +155,11 @@ class TelegramNotifier:
                 reason=f"Telegram HTTP {exc.code}",
             )
         except (URLError, TimeoutError, OSError) as exc:
-            return NotificationResult(sent=False, reason=f"Telegram network error: {exc}")
+            return NotificationResult(sent=False, reason=f"Telegram network error: {_redact(exc)}")
         except json.JSONDecodeError:
             return NotificationResult(sent=False, reason="Telegram returned non-JSON response")
+        except Exception as exc:  # noqa: BLE001 — Request 생성 ValueError/InvalidURL: no-raise 계약 유지 + token 마스킹
+            return NotificationResult(sent=False, reason=f"Telegram send error: {_redact(exc)}")
 
         if data.get("ok") is True:
             return NotificationResult(sent=True)

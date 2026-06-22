@@ -50,7 +50,9 @@ class TelegramCommandBot:
         api_base: str = "https://api.telegram.org",
     ) -> None:
         self._token = token
-        self._allowed_chat_id = str(allowed_chat_id)
+        # allowlist 는 strip 저장: 빈/공백이면 _dispatch 가 fail-CLOSED(전부 거부),
+        # 또 env 의 우발적 양끝 공백으로 owner 가 잠기지 않게(#20).
+        self._allowed_chat_id = str(allowed_chat_id).strip()
         self._base = f"{api_base.rstrip('/')}/bot{token}"
         self._handlers: Dict[str, CommandHandler] = {}
         self._offset = 0
@@ -103,7 +105,7 @@ class TelegramCommandBot:
             with urlopen(req, timeout=10) as resp:
                 return json.loads(resp.read()).get("ok") is True
         except Exception as exc:  # noqa: BLE001
-            logger.warning("set_my_commands failed: %s", exc)
+            logger.warning("set_my_commands failed: %s", self._redact(exc))
             return False
 
     # ------------------------------------------------------------------
@@ -122,14 +124,26 @@ class TelegramCommandBot:
                     self._offset = update["update_id"] + 1
                     self._dispatch(update)
             except (URLError, HTTPError, OSError) as exc:
-                logger.warning("Polling error: %s — retrying in %ds", exc, _RETRY_SLEEP)
+                logger.warning("Polling error: %s — retrying in %ds", self._redact(exc), _RETRY_SLEEP)
                 time.sleep(_RETRY_SLEEP)
             except Exception as exc:  # noqa: BLE001
-                logger.error("Unexpected polling error: %s", exc)
+                logger.error("Unexpected polling error: %s", self._redact(exc))
                 time.sleep(_RETRY_SLEEP)
 
     def stop(self) -> None:
         self._running = False
+
+    def _redact(self, value: object) -> str:
+        """token 이 예외 문자열로 로그에 새지 않게 마스킹(#20 Codex S1 재현).
+
+        scheme 없는 api_base → ValueError('unknown url type: <full-url>'), malformed
+        token(공백/제어문자) → http.client.InvalidURL 가 token-bearing URL/path 를
+        str() 에 담는다 → 그 예외를 raw 로깅하면 token 누수. self._token 을 마스킹.
+        """
+        text = str(value)
+        if self._token:
+            text = text.replace(self._token, "***")
+        return text
 
     # ------------------------------------------------------------------
     # Message sending
@@ -159,7 +173,7 @@ class TelegramCommandBot:
                 data = json.loads(resp.read())
                 return data.get("ok") is True
         except Exception as exc:  # noqa: BLE001
-            logger.warning("send() failed: %s", exc)
+            logger.warning("send() failed: %s", self._redact(exc))
             return False
 
     # ------------------------------------------------------------------
@@ -176,7 +190,7 @@ class TelegramCommandBot:
             if data.get("ok"):
                 logger.info("Webhook cleared (ready for getUpdates polling)")
         except Exception as exc:  # noqa: BLE001
-            logger.warning("deleteWebhook failed (continuing anyway): %s", exc)
+            logger.warning("deleteWebhook failed (continuing anyway): %s", self._redact(exc))
 
     def _get_updates(self, timeout: int = 30) -> List[dict]:
         params = urlencode({"offset": self._offset, "timeout": timeout, "limit": 10})
@@ -196,8 +210,9 @@ class TelegramCommandBot:
         chat_id = str(message.get("chat", {}).get("id", ""))
         text = (message.get("text") or "").strip()
 
-        # Security: only respond to the configured chat
-        if chat_id != self._allowed_chat_id:
+        # Security: only respond to the configured chat. 빈 allowlist → fail-CLOSED
+        # (전부 거부) — class 단독 재사용 시 빈 allowed_chat_id 의 fail-OPEN 차단(#20 Codex).
+        if not self._allowed_chat_id or chat_id != self._allowed_chat_id:
             logger.debug("Ignored message from unauthorized chat %s", chat_id)
             return
 
@@ -236,5 +251,5 @@ class TelegramCommandBot:
             if reply:
                 self.send(reply, chat_id=chat_id, reply_markup=markup)
         except Exception as exc:  # noqa: BLE001
-            logger.error("Handler /%s error: %s", command, exc)
-            self.send(f"⚠️ 처리 중 오류 발생: {html.escape(str(exc)[:200])}", chat_id=chat_id)
+            logger.error("Handler /%s error: %s", command, self._redact(exc))
+            self.send(f"⚠️ 처리 중 오류 발생: {html.escape(self._redact(exc)[:200])}", chat_id=chat_id)

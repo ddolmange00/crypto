@@ -269,3 +269,26 @@ def test_telegram_notifier_reports_api_failure():
 
     assert not result.sent
     assert result.reason == "chat not found"
+
+
+def test_notifier_redacts_token_in_reason():
+    """전송 예외가 token 을 reason 으로 흘리지 않게 마스킹(#20 Codex S1).
+
+    malformed token→http.client.InvalidURL / scheme 없는 base→ValueError 가 token-bearing
+    URL 을 str() 에 담는다. 호출부 pipeline.py:345 가 이 reason/exc 를 logger.debug 로 찍으므로
+    notifier 단에서 self._token 을 '***' 로 치환해야 token 이 로그/반환값으로 새지 않음.
+    """
+    TOKEN = "123456:SECRET_TOKEN_VALUE"
+
+    def boom_transport(request, timeout):
+        raise ValueError(f"unknown url type: 'api.telegram.org/bot{TOKEN}/sendMessage'")
+
+    settings = Settings(
+        telegram_bot_token=TOKEN,
+        telegram_chat_id="CHAT",
+    ).validate()
+    notifier = TelegramNotifier(settings, transport=boom_transport)
+    result = notifier.send_daily_bias("morning bias")
+    assert result.sent is False
+    assert TOKEN not in (result.reason or ""), f"token 이 reason 으로 누수: {result.reason}"
+    assert "***" in (result.reason or "")
