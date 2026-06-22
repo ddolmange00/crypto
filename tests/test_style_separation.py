@@ -122,3 +122,22 @@ def test_s4_scenario_ttl_invalid_env_falls_back(monkeypatch):
         assert _ttl_min("scalp") == 60.0   # invalid env 무시 → 사다리
         assert _ttl_min("swing") == 1440.0
         assert _ttl_min(None) == 240.0
+
+
+def test_s5_learning_attribution_partitions_by_trade_style():
+    """S5(P2-3 UPHELD): 학습 귀속이 *실제 emit* trade_style 로 분할(정적 EngineProfile.tf 아님).
+
+    같은 engine/regime/side 라도 trade_style 다르면 별도 버킷 → per-style 학습 정합(오라벨 없음).
+    Codex 적대검증 UPHELD: EngineProfile.tf 는 evidence-independence(measurement-TF dedup) 전용,
+    학습 귀속은 data_rollup 이 r['trade_style'] 로 키잉. 회귀(누가 정적 tf 로 바꾸면) 가드.
+    """
+    from engine.learn.review.data_rollup import aggregate_entry_decisions
+    rows = [
+        {"chosen_engine": "TrendPullback", "regime": "on", "trade_style": "scalp", "side": "long",
+         "conviction": 0.5, "n_bases": 2},
+        {"chosen_engine": "TrendPullback", "regime": "on", "trade_style": "swing", "side": "long",
+         "conviction": 0.7, "n_bases": 3},
+    ]
+    out = aggregate_entry_decisions(rows)["by_engine_regime_style_side"]
+    assert len(out) == 2  # 동일 engine/regime/side 라도 style 별 분리
+    assert any("|scalp|" in k for k in out) and any("|swing|" in k for k in out)
