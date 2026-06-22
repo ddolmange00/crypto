@@ -149,3 +149,40 @@ def test_no_fetch_baseline_callback_uses_external_baseline():
     c = _uds()  # fetch_baseline 없음
     c._refresh_baseline()
     assert c._baseline_ready is True
+
+
+# ── #21 미러 스윕: mainnet 차단(§2) + listenKey 마스킹(Codex S0-hardening/S2) ──
+
+import pytest
+
+
+@pytest.mark.parametrize("bad", [
+    "wss://fstream.binance.com/ws",
+    "https://fapi.binance.com",
+])
+def test_mainnet_base_url_rejected(bad):
+    """user-data(계좌 ACCOUNT_UPDATE)는 testnet 전용 — mainnet base_url 주입 시 fail-CLOSED(CLAUDE.md §2)."""
+    with pytest.raises(ValueError):
+        UserDataStreamClient(
+            create_listen_key=lambda: "k", keepalive_listen_key=lambda: True,
+            base_url=bad,
+        )
+
+
+def test_testnet_base_url_allowed():
+    """testnet base_url 은 정상 허용(회귀 가드 — §2 가드가 testnet 을 막지 않음)."""
+    c = UserDataStreamClient(
+        create_listen_key=lambda: "k", keepalive_listen_key=lambda: True,
+        base_url="wss://stream.binancefuture.com/ws",
+    )
+    assert c.is_connected() is False
+
+
+def test_listen_key_redacted_in_exception_string():
+    """listenKey 가 예외 문자열(websockets InvalidURI 등)로 새지 않게 마스킹(#21 Codex S2)."""
+    c = _uds()
+    c._listen_key = "SECRETLISTENKEY_abc123"
+    raw = f"wss://stream.binancefuture.com/ws/{c._listen_key} isn't a valid URI"
+    masked = c._redact(raw)
+    assert "SECRETLISTENKEY_abc123" not in masked, "listenKey 가 로그 문자열로 누수"
+    assert "***" in masked

@@ -51,6 +51,12 @@ class UserDataStreamClient:
         self._on_update = on_update
         self._fetch_baseline = fetch_baseline   # codex(3) S1: 재연결마다 REST baseline 재취득
         self._base_url = base_url
+        # CLAUDE.md §2(실거래 차단): user-data(ACCOUNT_UPDATE)=계좌 스트림 → mainnet 절대 금지.
+        # base_url 임의 주입이 mainnet host 면 fail-CLOSED(testnet 전용 불변식 자기완결, #21 Codex S0-hardening).
+        if "fstream.binance.com" in base_url or "fapi.binance.com" in base_url:
+            raise ValueError(
+                "user-data stream(계좌 ACCOUNT_UPDATE)은 mainnet 금지 — testnet 전용 (CLAUDE.md §2)"
+            )
         self._listen_key: Optional[str] = None
         self._positions: Dict[str, dict] = {}
         self._lock = threading.Lock()
@@ -85,7 +91,22 @@ class UserDataStreamClient:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=5)
+        if self._ka_thread is not None:           # #21: keepalive 스레드도 정리(stop join 누락 보완)
+            self._ka_thread.join(timeout=2)
         self._connected = False
+
+    def _redact(self, value: object) -> str:
+        """listenKey 가 예외 문자열로 로그에 새지 않게 마스킹(#21 Codex S2).
+
+        listenKey 는 connect URL(`{base}/{listenKey}`, :179)에 직접 삽입되고, websockets
+        예외(InvalidURI 등)가 그 URL 을 str() 에 담는다(실증: websockets 15.0.1 InvalidURI
+        가 URI 포함). 그 예외를 raw 로깅하면 계좌 user-data 세션토큰 누수 → 마스킹.
+        """
+        text = str(value)
+        lk = self._listen_key
+        if lk:
+            text = text.replace(lk, "***")
+        return text
 
     def is_connected(self) -> bool:
         return self._connected
@@ -164,7 +185,7 @@ class UserDataStreamClient:
             self._loop.run_until_complete(self._stream_loop())
             self._loop.close()
         except Exception as exc:  # noqa: BLE001
-            logger.error("[user-stream] thread crashed: %s", exc)
+            logger.error("[user-stream] thread crashed: %s", self._redact(exc))
 
     async def _stream_loop(self) -> None:
         import websockets  # asyncio websocket
@@ -199,7 +220,7 @@ class UserDataStreamClient:
                 if self._stop.is_set():
                     break
                 delay = _RECONNECT_BACKOFF[min(attempt, len(_RECONNECT_BACKOFF) - 1)]
-                logger.warning("[user-stream] disconnected (%s), reconnect in %ds", exc, delay)
+                logger.warning("[user-stream] disconnected (%s), reconnect in %ds", self._redact(exc), delay)
                 attempt += 1
                 self._listen_key = None  # 재연결 시 listenKey 재발급(만료 가능성)
                 await asyncio.sleep(delay)
