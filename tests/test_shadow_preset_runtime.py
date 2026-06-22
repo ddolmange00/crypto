@@ -164,3 +164,31 @@ def test_shadow_only_candidate_engines_are_forced_on(monkeypatch):
     assert all(engine._is_enabled() for engine in breakout_engines)
     crowded = [engine for engine in squeeze_engines if type(engine).__name__ == "CrowdedSqueezeSignalEngine"][0]
     assert crowded._is_enabled() is True
+
+
+def _mtf_sig(engine: str, score: int, style: str) -> TradeSignal:
+    return TradeSignal(
+        symbol="BTCUSDT", side="long", entry_price=101.0, stop_loss=99.0,
+        take_profit_1=104.0, take_profit_2=108.0, reason="t",
+        analysis_score=score, analysis_verdict="ok",
+        engine_name=engine, trade_style=style,
+    )
+
+
+def test_select_shadow_signal_mtf_boosted_inherits_strongest_style(monkeypatch):
+    """R8(style-sep §7 S3): MTF confluence boosted 신호의 trade_style = 최고 analysis_score 기여신호
+    style 을 *결정론적* 상속(우연 아님 — 강한 신호가 entry geometry/style 주도). shadow ledger-only.
+    누가 비결정/None/고정 style 로 바꾸면 회귀 가드."""
+    monkeypatch.delenv("CRYPTO_MTF_MIN_CONFLUENCE", raising=False)   # default 2
+    monkeypatch.delenv("CRYPTO_MULTI_TF_ENABLED", raising=False)     # default ON
+    # 2 MTF 엔진 동일 side(long) → confluence. Day15m(90) > Scalp1m(70).
+    engines = [_Engine(_mtf_sig("Scalp1m", 70, "scalp")), _Engine(_mtf_sig("Day15m", 90, "day"))]
+    result = spr.select_shadow_signal(_snapshot(), engines)
+    assert result is not None
+    assert result.trade_style == "day"        # 최고 score(Day15m) 기여신호 style 상속
+    assert result.engine_name == "Day15m"     # base_sig = 최강 신호
+    assert result.analysis_score >= 90        # confluence boost 적용(boosted)
+    # 순서 무관 결정론(score 주도 = '우연' 아님): 엔진 역순도 동일 결과.
+    engines_rev = [_Engine(_mtf_sig("Day15m", 90, "day")), _Engine(_mtf_sig("Scalp1m", 70, "scalp"))]
+    result_rev = spr.select_shadow_signal(_snapshot(), engines_rev)
+    assert result_rev is not None and result_rev.trade_style == "day"

@@ -54,7 +54,11 @@
   - **scan(1273)·check_and_act(1068) = doctrine-defer**: PHASE_STATUS W6 가 명시한 "핵심경로 비차단·
     컴포넌트 작업 中 동반 정리"(opportunistic). 고결합 mega-fn 의 standalone 자율 추출은 회귀위험>이득
     (봇 OFF=기능가치 0) → 향후 해당 함수 터치 시 동반 추출. executor(order-path=최고가치)는 이번에 정리 완료.
-- ⬜ **R8 — multi_tf shadow base_sig style 일관성** (style-sep §7 S3, shadow ledger-only 저우선).
+- ✅ **R8 — multi_tf shadow base_sig style 일관성** (검증·lock 완료). 조사: `shadow_preset_runtime.select_shadow_signal`
+  의 `base_sig=max(contributing_signals, key=analysis_score)` → boosted 신호가 **최고 score 기여신호의 trade_style
+  을 결정론적 상속**(`_dc.replace` 가 trade_style 미변경). §7 S3 "우연적 style" = 실제로는 *score-deterministic*
+  (강한 신호가 entry geometry/style 주도, 순서 무관) + shadow ledger-only(live 아님) → **갭 아님**. 회귀-lock
+  테스트 `test_select_shadow_signal_mtf_boosted_inherits_strongest_style`(style 상속 + 순서무관 결정론) 추가. 코드 변경 0.
 
 ## GATED (루프 제외 — 도달 시 대표님 통보·승인 대기)
 - ⛔ **⑤ S4/S5 실청산 enforce** — 실제 청산 액션(order-path). 대표님+Codex 승인 게이트.
@@ -62,3 +66,8 @@
 
 ## 진행 로그
 - 2026-06-22: 계획 수립. style-separation 캠페인 완료(S1~S5, kelly 는 병렬세션). 다음 = R1.
+- 2026-06-23: **R1~R8 전부 완료(비-GATED Stage-1 잔여 소진).** R1 ③직교family(검증+lock)·R2 ④STEP4
+  종결(상태머신 불요 확정)·R3~R5 ⑤carry observe(prior 세션 검증closure)·R6 W5 네이밍·R7 W6 executor
+  정리(668→505)+scan/check_and_act doctrine-defer·R8 multi_tf shadow(검증+lock). 다수 "이미 구현됨→정직
+  검증+lock+문서화"로 닫음(R7 만 실 리팩터 3추출). **남은 건 GATED 2건뿐**(⑤ S4/S5 실청산 enforce·W3
+  entry_params) → 대표님 승인 대기. 루프 종료.
