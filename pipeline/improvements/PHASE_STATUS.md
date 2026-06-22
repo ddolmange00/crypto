@@ -103,7 +103,7 @@ producer→consumer 로 이어진다. 아래가 끊긴/엉킨/유령 배선 = St
 | W3 | **entry_params dead-link** ([bot_scan.py:1311](../../bot_scan.py)) | 🔎 조사완료(2026-06-20): LLM entry_params 가 **B5 fire 경로에서 architecturally dead** — enqueue(build_entry_decision) *후* 적용되고 fire 가 zone 좌표로 signal 재생성 → LLM 조정 SL/TP 미사용. 링크 시 *안 쓰인 결정을 체결에 오귀속*(learning S1, Codex 확인) → **미배선 유지**(현 dead-link 무해, 호출부 0) | 부활=설계결정(대표님 게이트): LLM 조정을 enqueue *전* 적용 + ZoneScenario 에 carry. 또는 zone-scenario SL/TP 로 대체 확정(entry_params 은퇴) |
 | W4 | **학습 폐회로 = Kelly 1개** | weapon weights·engine_params 가 no-op → 사실상 Kelly sizing 만 작동 | Stage 2(봇 ON 데이터) 의존 — Stage 1 에선 배선 경로만 확보 |
 | W5 | ✅ **명료화(R6)** — `manage/monitor`=전략건강 STOP 권고모니터(preset_safety, 테스트 10·flow 문서화)=유령아닌 별개 관심사. `__init__` docstring 에 manage/manage(포지션 생애주기) 경계 명시 | (통합=봇 monitor_loop 일일호출=관측-안전 후속, 봇 ON 시) |
-| W6 | **거대 함수 3개** | `_run_scan_once_impl`~1244 / `check_and_act`~990 / `_execute_signal_locked`~663 줄 = 책임 혼재 | 단계 경계로 분할(위생). 핵심경로 비차단, 컴포넌트 작업 중 동반 정리 |
+| W6 | 🔵 **executor 정리 완료(R7)** — `_execute_signal_locked` 668→505(gate 트리오 extract, Codex 행동보존). `_run_scan_once_impl`(1273)·`check_and_act`(1068) = doctrine-defer(opportunistic, 해당 함수 터치 시 동반) | 단계 경계로 분할(위생). 핵심경로 비차단 |
 
 ### 1-B. 컴포넌트 잔여 (이론 완성)
 

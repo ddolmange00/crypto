@@ -43,3 +43,10 @@ scenario_queue.py(40KB)·pipeline.py(25KB)·scenario_fire·types·policy + 의�
   return-to-level 진입이 정답. `_next_state` 전 type→MR 폴백 유지(재배선 불요).
 - 테스트: `test_route_scenario_type`(전 라우팅+carve-out)·`test_breakout_retest_long_tight_sl`·
   `test_breakdown_short_tight_sl`+sweep, 전부 PASS. **유일 잔여=reclaim/sweep 좌표공식 정밀화=Stage 2 데이터**.
+
+### 2026-06-22 (Stage1 R7 — W6 거대함수 분할: executor 정리)
+- executor `_execute_signal_locked` 668→505 LOC: gate 트리오 extract-method(over_extension/fee_edge/
+  low_vol → _apply_*_gate, _apply_seq_gate 패턴). 전부 Codex /codex-review 행동보존 확인·byte-identical·
+  coverage-pin(test_path_gate_coverage_pin) 갱신. order-path(최고가치) 정리 완료.
+- scan(_run_scan_once_impl 1273)·check_and_act(1068) = doctrine-defer(PHASE_STATUS W6 "핵심경로 비차단·
+  컴포넌트 작업 中 동반"=opportunistic). 고결합 mega-fn standalone 자율추출=회귀위험>이득(봇OFF 기능가치0).
