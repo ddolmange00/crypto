@@ -1,4 +1,4 @@
-"""IMP-359 Pre-TP MFE Giveback Capture — 판정 로직 + observe/enforce 모드 테스트.
+"""IMP-359 Pre-TP MFE Giveback Capture — 판정 로직 + on/off(R9: observe 제거) 테스트.
 
 검증:
 - evaluate_giveback: peak 도달 후 되돌림 시 RATCHET(locked-profit would_sl) / 미달 NONE
@@ -31,9 +31,8 @@ def _short(entry=100.0, sl=102.0, tp1_hit=False):
 
 # ── 발화 (RATCHET) ──────────────────────────────────────────────────────────
 
-def test_long_giveback_ratchets(monkeypatch):
-    """롱 peak 1.0R 후 0.7R(giveback 0.3) → would_sl=101.0 < mark 101.4 (정상 ratchet)."""
-    monkeypatch.setenv("CRYPTO_PRE_TP_MFE_GIVEBACK_MODE", "observe")
+def test_long_giveback_ratchets():
+    """롱 peak 1.0R 후 0.7R(giveback 0.3) → would_sl=101.0 < mark 101.4 (정상 ratchet). R9: default ON=live."""
     p = _long(entry=100.0, sl=98.0)  # risk=2, mark=entry+0.7*2=101.4
     d = G.evaluate_giveback(p, 101.4, peak_r=1.0, fav_r=0.7)
     assert d.action == "RATCHET"
@@ -115,13 +114,6 @@ def test_fee_aware_min_profit_none(monkeypatch):
     assert G.evaluate_giveback(p, 100.8, peak_r=1.0, fav_r=0.4).action == "NONE"
 
 
-def test_off_mode_no_op(monkeypatch):
-    """mode=off → 판정 자체 NONE(완전 비활성)."""
-    monkeypatch.setenv("CRYPTO_PRE_TP_MFE_GIVEBACK_MODE", "off")
-    p = _long()
-    assert G.evaluate_giveback(p, 100.8, peak_r=1.0, fav_r=0.4).action == "NONE"
-
-
 def test_disabled_flag_no_op(monkeypatch):
     monkeypatch.setenv("CRYPTO_PRE_TP_MFE_GIVEBACK_ENABLED", "0")
     p = _long()
@@ -134,9 +126,10 @@ def test_none_peak_or_fav_none():
     assert G.evaluate_giveback(p, 100.8, peak_r=1.0, fav_r=None).action == "NONE"
 
 
-def test_mode_default_observe(monkeypatch):
-    monkeypatch.delenv("CRYPTO_PRE_TP_MFE_GIVEBACK_MODE", raising=False)
-    assert G.mode() == "observe"
+def test_enabled_default_on(monkeypatch):
+    """R9(2026-06-23): MODE 제거 → is_enabled default ON(live)."""
+    monkeypatch.delenv("CRYPTO_PRE_TP_MFE_GIVEBACK_ENABLED", raising=False)
+    assert G.is_enabled() is True
 
 
 # ── max_favorable_r 영속 round-trip ─────────────────────────────────────────

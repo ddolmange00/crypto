@@ -80,7 +80,9 @@
     ✅tp_downward(observe→`CRYPTO_TP_DOWNWARD_ENABLED` default ON=live TP하향, off=rollback. EXHAUSTION 조기익절,
     RUNNER 보호+SL-이익측 가드=검증설계. TP만 수정(SL불변·no-retreat무관·주문아님). pure fn 불변, 동적 wrapper 자동.
     governance 키 없음. conftest 격리. Codex xhigh /codex-safety S0/S1=0, S2 보완: _env_float finite 가드+stale docstring) ·
-    ⬜pre_tp_giveback ·
+    ✅pre_tp_giveback(이중플래그 is_enabled+mode → MODE 폐기, `CRYPTO_PRE_TP_MFE_GIVEBACK_ENABLED` default ON=live SL-ratchet 익절잠금.
+    독립무기(b). 임계=0-A 합의 디폴트(half-MFE-lock·50%되돌림·fee floor), cohort=Stage2. no-retreat+crossed-stop+fee 가드 불변.
+    pure fn is_enabled 의존이라 conftest 격리 없음(monitor 미트리거). Codex xhigh /codex-safety S0/S1=0, S2/S3 보완: placeholder→0-A 주석+stale docstring) ·
     ⬜pre_tp_trail_defer · ⬜low_vol_entry_gate(0-A 임계) · ⬜over_extension_gate · ⬜trend_reversal ·
     ⬜triple_barrier(mode 확인) · ⬜partial_exit(mode 확인) · ⬜chandelier_stop(mode 확인).
 

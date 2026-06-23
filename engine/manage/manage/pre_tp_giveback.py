@@ -1,4 +1,4 @@
-"""engine/execute/execution/pre_tp_giveback.py — IMP-359 Pre-TP MFE Giveback Capture (observe-first).
+"""engine/execute/execution/pre_tp_giveback.py — IMP-359 Pre-TP MFE Giveback Capture (live).
 
 배경(주인님 익절 확보 관심 + IMP-356-360 설계서): TP1 도달 *전* 이라도 MFE(최대 우호 R)가
 일정 R 도달 후 **되돌림(giveback)** 시 SL 을 fee-aware micro-profit 위치로 ratchet → "이미 난
@@ -14,13 +14,14 @@
 - no-retreat: would_sl 이 현재 SL 보다 *보호방향*(롱=위/숏=아래)일 때만 ratchet.
 - fee-aware: locked_r < min_net_profit_r 이면 skip(수수료 못 커버하는 미세 락 방지).
 
-**플래그**: `CRYPTO_PRE_TP_MFE_GIVEBACK_ENABLED`(default ON, 단 mode 가 행동 결정) +
-`CRYPTO_PRE_TP_MFE_GIVEBACK_MODE`=observe|enforce(**default observe** — testnet 검증환경 관측 시작).
-- observe: would-ratchet 만 기록(`_record_response executed=False`), SL 무변경.
-- enforce: `update_position_sl_ratchet`(no-retreat) 로 실제 ratchet.
+**플래그**(R9 2026-06-23, 대표님 도리: observe 중간상태 제거 — 독립무기 on/off):
+`CRYPTO_PRE_TP_MFE_GIVEBACK_ENABLED`(default ON=live `update_position_sl_ratchet` no-retreat ratchet /
+off=rollback). MODE 토글 폐기.
 
-⚠️ **임계값 전부 placeholder** — enforce 전 mfe_path giveback 분포(scripts/analyze_mfe_path.py
-giveback_r_p50/p75, engine×regime cell)로 보정. 표본 게이트(per-engine n≥30) 전 enforce 금지(0-A).
+⚠️ **임계값 = 0-A 연구·실무 합의 디폴트**(trigger 0.5R=의미있는 이익·keep 0.5=peak MFE 절반 락[trailing
+표준]·frac 0.5=50% 되돌림[클래식]·min_net 0.1R=taker 왕복 fee floor). Stage-2 cohort(mfe_path giveback
+분포 scripts/analyze_mfe_path.py giveback_r_p50/p75, engine×regime cell)로 *보정*은 봇 ON 후 — 보정 전에도
+설계는 live(데이터-게이팅 금지, [[feedback_design_first_data_last]]). no-retreat·crossed-stop·fee 가드가 안전 바닥.
 [[feedback_promote_preserve_scalp_profit]] [[feedback_backtest_vs_testnet]]
 """
 from __future__ import annotations
@@ -34,14 +35,11 @@ from engine.execute.execution.base import PositionSide
 
 
 def is_enabled() -> bool:
+    """on/off (default ON=live ratchet). R9(2026-06-23, 대표님 도리): MODE(observe/enforce) 제거 —
+    검증설계 live 고정. off(env CRYPTO_PRE_TP_MFE_GIVEBACK_ENABLED=0)=rollback(판정 NONE=SL 무변경)."""
     return os.getenv("CRYPTO_PRE_TP_MFE_GIVEBACK_ENABLED", "1").strip().lower() not in (
         "0", "false", "no", "off",
     )
-
-
-def mode() -> str:
-    raw = os.getenv("CRYPTO_PRE_TP_MFE_GIVEBACK_MODE", "observe").strip().lower()
-    return raw if raw in ("off", "observe", "enforce") else "observe"
 
 
 def _f(env: str, default: float) -> float:
@@ -51,7 +49,7 @@ def _f(env: str, default: float) -> float:
         return default
 
 
-# ── 임계 (placeholder — mfe_path giveback 분포로 보정 전 잠정) ─────────────────
+# ── 임계 (0-A 연구·실무 합의 디폴트, live. Stage-2 cohort=mfe_path giveback 분포로 *보정* 봇ON 후) ──
 def _trigger_r() -> float:
     """peak_r 이 이 R 이상 도달해야 giveback 판정(의미있는 이익 전엔 무시)."""
     return max(0.0, _f("CRYPTO_GIVEBACK_TRIGGER_R", "0.5"))
@@ -98,12 +96,12 @@ def evaluate_giveback(
     peak_r: Optional[float],
     fav_r: Optional[float],
 ) -> GivebackDecision:
-    """1 cycle giveback 판정. SL 을 바꾸지 않음(순수 판정) — 호출부가 observe/enforce 분기.
+    """1 cycle giveback 판정. SL 을 바꾸지 않음(순수 판정) — 호출부가 is_enabled() on/off 만 분기(R9: observe 없음).
 
     Returns RATCHET(would_sl) when MFE peak gave back enough to lock fee-aware profit,
     else NONE. would_sl 은 no-retreat(현 SL 보다 보호방향)일 때만 RATCHET.
     """
-    if not is_enabled() or mode() == "off":
+    if not is_enabled():
         return _NONE
     if getattr(position, "tp1_hit", False):
         return _NONE  # TP1 후엔 Chandelier 영역
@@ -175,7 +173,6 @@ def evaluate_giveback(
 
 __all__ = (
     "is_enabled",
-    "mode",
     "GivebackDecision",
     "evaluate_giveback",
 )

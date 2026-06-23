@@ -908,40 +908,32 @@ class PositionMonitor:
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("pre_tp_profit_trail failed %s: %s", symbol, exc)
 
-                # ── 0d. IMP-359: Pre-TP MFE Giveback Capture (observe-first) ──────
+                # ── 0d. IMP-359: Pre-TP MFE Giveback Capture (R9: observe 제거 → live) ──────
                 # peak(max_favorable_r) 도달 후 되돌림 시 SL 을 locked-profit 으로 ratchet → 익절 확보.
                 # pre_tp_trail(ATR 거리)이 저변동에서 못 챙기는 갭 보완(peak 대비 되돌린 비율 기준).
-                # observe(default)=would-action 기록만(SL 무변경), enforce=no-retreat ratchet.
+                # enabled(default ON)=no-retreat ratchet 실적용 / off=판정 NONE(rollback).
                 # _freeze(divergent testnet mark)면 부정확 좌표라 skip(IMP-356/pre_tp 와 동일 정책).
                 if not _freeze:
                     try:
-                        from engine.manage.manage.pre_tp_giveback import (
-                            evaluate_giveback, mode as _gb_mode,
-                        )
+                        from engine.manage.manage.pre_tp_giveback import evaluate_giveback
                         _gb_dec = evaluate_giveback(
                             position, mark, getattr(position, "max_favorable_r", None), _fav_r
                         )
                         if _gb_dec.action == "RATCHET":
-                            if _gb_mode() == "enforce":
-                                from engine.manage.manage.chandelier_stop import (
-                                    update_position_sl_ratchet,
+                            from engine.manage.manage.chandelier_stop import (
+                                update_position_sl_ratchet,
+                            )
+                            _old_gb_sl = position.stop_loss
+                            if update_position_sl_ratchet(position, _gb_dec.would_sl):
+                                _direction = "롱" if is_long else "숏"
+                                actions.append(
+                                    f"🔒 Giveback 익절잠금: {symbol} {_direction} @ {mark:.4f}"
+                                    f" SL {(_old_gb_sl or 0.0):.4f} → {position.stop_loss:.4f}"
                                 )
-                                _old_gb_sl = position.stop_loss
-                                if update_position_sl_ratchet(position, _gb_dec.would_sl):
-                                    _direction = "롱" if is_long else "숏"
-                                    actions.append(
-                                        f"🔒 Giveback 익절잠금: {symbol} {_direction} @ {mark:.4f}"
-                                        f" SL {(_old_gb_sl or 0.0):.4f} → {position.stop_loss:.4f}"
-                                    )
-                                    self._record_response(
-                                        symbol, position, action="PRE_TP_GIVEBACK",
-                                        trigger=_gb_dec.reason, mark=mark, keys=_resp_keys,
-                                        old_sl=_old_gb_sl, new_sl=position.stop_loss)
-                            else:  # observe — would-ratchet 기록만(행동 무변경)
                                 self._record_response(
-                                    symbol, position, action="PRE_TP_GIVEBACK_OBSERVE",
+                                    symbol, position, action="PRE_TP_GIVEBACK",
                                     trigger=_gb_dec.reason, mark=mark, keys=_resp_keys,
-                                    new_sl=_gb_dec.would_sl, executed=False)
+                                    old_sl=_old_gb_sl, new_sl=position.stop_loss)
                     except Exception as exc:  # noqa: BLE001
                         logger.warning("pre_tp_giveback failed %s: %s", symbol, exc)
 
