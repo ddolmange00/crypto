@@ -19,13 +19,12 @@ from dataclasses import dataclass
 from typing import Optional
 
 
-def adaptive_time_stop_mode() -> str:
-    """off | observe | enforce. default enforce — XRP 같은 추세 winner 의 시간컷 방지(testnet 검증환경).
-
-    observe = would-extend 만 기록(행동 무변경). enforce = 실제 연장. off = 기존 동작(연장 안 함).
-    """
-    raw = os.getenv("CRYPTO_ADAPTIVE_TIME_STOP_MODE", "enforce").strip().lower()
-    return raw if raw in ("off", "observe", "enforce") else "enforce"
+def adaptive_time_stop_enabled() -> bool:
+    """on/off (default ON=live 연장). R9(2026-06-23, 대표님 도리): observe 중간상태 제거 — 검증설계 live 고정,
+    단순 on/off 만. RUNNER(추세 winner) 입증 시 native→cap 실연장(XRP 같은 추세 winner 시간컷 방지).
+    off(env CRYPTO_ADAPTIVE_TIME_STOP_ENABLED=0)=rollback(연장 안 함=native 컷)."""
+    raw = os.getenv("CRYPTO_ADAPTIVE_TIME_STOP_ENABLED", "1").strip().lower()
+    return raw not in ("0", "false", "no", "off", "")
 
 
 def _env_float(name: str, default: float) -> float:
@@ -169,7 +168,7 @@ def evaluate_time_stop_extension(
 
 
 __all__ = [
-    "adaptive_time_stop_mode",
+    "adaptive_time_stop_enabled",
     "TimeStopDecision",
     "evaluate_time_stop_extension",
 ]

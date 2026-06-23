@@ -567,13 +567,12 @@ class PositionMonitor:
                     time_stop_max_hold = _tb.resolve_max_hold(position, favorable_r=_fav_r)
                     # 적응형 시간제한: RUNNER(추세 살아있는 favorable winner)면 native→엔진별 cap 연장
                     # (XRP 60분 컷 방지). SCALP 도 trend proof 시 연장하되 hard cap + giveback 으로
-                    # 무한보유/추세죽음 차단. observe=기록만, enforce=실제연장, off=기존동작.
+                    # 무한보유/추세죽음 차단. R9: enabled(default ON)=live 연장 / off=native 컷(observe 제거).
                     try:
                         from engine.manage.manage.adaptive_time_stop import (
-                            adaptive_time_stop_mode, evaluate_time_stop_extension,
+                            adaptive_time_stop_enabled, evaluate_time_stop_extension,
                         )
-                        _ats_mode = adaptive_time_stop_mode()
-                        if _ats_mode != "off":
+                        if adaptive_time_stop_enabled():   # R9: observe 제거 → enabled=live 연장 / off=native
                             _sym_trend_ats = (trend_by_symbol or {}).get(symbol)
                             _trend_aligned = None
                             if _sym_trend_ats in ("bullish", "bearish"):
@@ -595,11 +594,9 @@ class PositionMonitor:
                             _ats_reason = _ats.reason
                             if _ats.extended:
                                 logger.info(
-                                    "[adaptive_time_stop] %s %s mode=%s %s (fav_r=%s)",
-                                    symbol, _ats.reason, _ats_mode,
-                                    "EXTEND" if _ats_mode == "enforce" else "observe", _fav_r)
-                                if _ats_mode == "enforce":
-                                    time_stop_max_hold = _ats.effective_max_hold
+                                    "[adaptive_time_stop] %s %s EXTEND (fav_r=%s)",
+                                    symbol, _ats.reason, _fav_r)
+                                time_stop_max_hold = _ats.effective_max_hold   # live 연장(observe 제거)
                     except Exception as _ats_exc:  # noqa: BLE001 — 적응형 실패는 기존 native(보수)
                         logger.debug("adaptive_time_stop skip %s: %s", symbol, _ats_exc)
                     # D6 slice3 (AB-0027): vol_state 시간제한 적응 — ats 합성(RUNNER 확장) 後 최종 hold 에

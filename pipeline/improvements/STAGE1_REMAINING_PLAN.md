@@ -67,10 +67,11 @@
   단순 on/off(observe 중간상태 제거) / ③ 미검증·placeholder 임계 → 0-A 임계 확정 후 live, 또는 삭제. **게이트별 증분**
   (각: 분류근거 file:line → observe 제거 → 회귀0 + order-path 면 Codex /codex-safety). ⚠️ placeholder 임계 게이트
   (low_vol 등)는 0-A 임계 먼저(직관 박기 금지). ✅ S4/S5 가 이 패턴의 첫 정리(df62ebc).
-  - **R9 진행**: ✅confluence_boost(`4f97bf6`, size_mult observe→live, Codex S0/S1=0) · zone_entry_quality(이미 폐기됨—확인 필요) ·
-    ⬜adaptive_time_stop(default enforce, observe옵션 제거) · ⬜vol_target_sizing(default enforce) · ⬜vol_of_vol_gate ·
-    ⬜regime_engine_gate · ⬜tp_downward · ⬜pre_tp_giveback · ⬜pre_tp_trail_defer · ⬜low_vol_entry_gate(0-A 임계) ·
-    ⬜over_extension_gate · ⬜trend_reversal · ⬜triple_barrier(mode 확인) · ⬜partial_exit(mode 확인) · ⬜chandelier_stop(mode 확인).
+  - **R9 진행**: ✅confluence_boost(`4f97bf6`, size_mult observe→live) · ✅zone_entry_quality(이미 도리#6 폐기 확인=compliant,
+    observe key=directional journal 도리#1) · ✅adaptive_time_stop(observe 제거→enabled live, Codex S0=0, default 거동 보존) ·
+    ⬜vol_target_sizing(default enforce) · ⬜vol_of_vol_gate · ⬜regime_engine_gate · ⬜tp_downward · ⬜pre_tp_giveback ·
+    ⬜pre_tp_trail_defer · ⬜low_vol_entry_gate(0-A 임계) · ⬜over_extension_gate · ⬜trend_reversal ·
+    ⬜triple_barrier(mode 확인) · ⬜partial_exit(mode 확인) · ⬜chandelier_stop(mode 확인).
 
 ## GATED (대표님 승인 영역 — 2026-06-23 "각각 최고 진행법 브리핑+진행" 지시)
 - ✅ **W3 entry_params — 설계결정 종결: RETIRE**(대표님 게이트 승인). entry 좌표 SSOT = zone-scenario
