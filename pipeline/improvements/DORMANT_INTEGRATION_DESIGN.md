@@ -1,0 +1,63 @@
+# Dormant/미완성 통합·정리 설계 (2026-06-23)
+
+> **대표님 지시:** "전부 모아서 버릴거 버리고 괜찮은거는 기존 시스템에 녹아들게 합칠 수 있게 설계
+> 마무리짓고 넣자. 미완성된 채로 떠돌다 우연히 발견되는 것 금지. 관찰먼저/검증후켜기 핑계 없이,
+> 지금 이 섀도우모드 매매 안에 싹 녹아들게 *하나의 매매 시스템*으로 완벽 구축. 그 후 데이터로 '왜
+> 이때 숏/롱 안 쳤나' 역추적 → 과하게 막는 엔진/수치 완화·삭제."
+> SSOT 도리: [[feedback_no_dormant_finish_and_integrate]] · [[project_dormant_flag_audit]] · [[feedback_observe_first_abolished]]
+
+## 원칙
+1. **두 길뿐: INTEGRATE(설계 완성 → 단일 섀도우 매매시스템에 녹임, observe 토글 없이 live) 또는 DELETE.** "OFF로 두고 나중에" 금지.
+2. **섀도우모드(testnet/paper)=안전판.** 설계 완성되면 바로 섀도우 live. 코드가드 4종(mainnet 실주문·kill_switch·심볼·주문단일경로)만 불변.
+3. **과차단 경계:** 진입을 *과하게 막는* 게이트/수치(fill↓)는 켜기 아닌 **완화·삭제**. 진입 많이 → 데이터로 역추적이 대표님 철학.
+4. **설계 먼저(0-A 근거·file:line) → 구현 → Codex(order-path/risk/SL/learning) → pytest EXIT=0.**
+
+---
+
+## 판정표 (전수감사 33개 → DELETE / INTEGRATE / 재평가 / KEEP)
+
+### 🗑️ DELETE (미완성+도리충돌 / 버그 / 미배선·소음)
+| 플래그 | file:line | 삭제 근거 |
+|---|---|---|
+| `CRYPTO_DOMINANCE_SHORT_BIAS_ENABLED` | btc_dominance.py:73 | 소비처 0(no-op) + 방향가산점 = 방향=setup주도 도리충돌. 미완성+도리충돌 → 삭제 |
+| `CRYPTO_AINC_MGMT_PROMPT_COMPACT_ENABLED` | context_builder.py:116 | 버그원(100% missing_new_sl, [[project_llm_saturation]]). compact 경로 자체 삭제(full 프롬프트만 유지) |
+| `CRYPTO_BAYESIAN_THRESHOLD_ENABLED` | bayesian_threshold.py:47 | live 미배선(소비처0) + conviction 시기상조([[project_conviction_uninformative]]). 삭제(재설계 시 부활) |
+| `CRYPTO_DASHBOARD_AUTOSTART` | dashboard_autostart.py:93 | 구 V2 대시보드(STOCKBOT_V3가 현 대시보드, [[project_dashboard_arch]]). deprecated → 삭제 |
+
+### 🔄 INTEGRATE (설계 완성 → 섀도우 매매시스템에 녹임)
+| 플래그 | file:line | 통합 방식 | Codex 영역 |
+|---|---|---|---|
+| `CRYPTO_WS_FAST_PATH_ENABLED` + `use_websocket_cvd` | fast_path_runner.py:63 / settings.py:142 | WS depth20/forceOrder/aggTrade/tick-CVD 신호를 **scenario/executor 단일경로 직결**(현재 텔레그램 알림만). **선결: CVD forming-bucket leak(S0) + aggTrade dedup 수정** | order-path + lookahead = /codex-safety+/codex-quant |
+| `CRYPTO_VOLCON_SL_FLOOR_ENABLED` | volatility_contraction.py:63 | SL risk_per_unit ATR-floor(R:R 인플레/whipsaw 방지) live 녹임 | stop_loss(S1) = /codex-safety+/codex-quant |
+| `CRYPTO_BTC_FAST_SL_ENABLED` | btc_fast_sl.py:42 | BTC 급락 SL ratchet(tighten-only). **선결: regime_changed producer 배선**(현재 무발화) | SL/청산 = /codex-safety |
+| `CRYPTO_SLIPPAGE_WALK_ENABLED` | slippage_model.py:109 | √-impact sizing을 broker에 배선(orderbook cache 주입 선결) | sizing = /codex-quant |
+
+### ⚠️ 재평가 (과차단 의심 — 켜기 아닌 완화/삭제 판단)
+| 플래그 | file:line | 쟁점 |
+|---|---|---|
+| `CRYPTO_CROSS_ENGINE_FILTER_ENABLED` | cross_engine_filter.py:34 | 헤더 "검증후 ON 예정"이나 다엔진합의=**fill↓** + 신호다양성 도리충돌([[feedback_signal_diversity]]). 현 진입경로(bot_scan vs scenario pipeline) active 확인 후 **삭제 or 대폭완화** |
+| `CRYPTO_CONFIRMATION_CANDLE_ENABLED` | confirmation_candle.py:44 | 1봉 지연 = scalp 사멸(과차단). **삭제 or swing-only 제한**. 대표님 철학상 과차단=완화 |
+
+### ⏸️ 보류 (방향 검증 = Stage-2, R9 비활성무기 유지)
+- `CRYPTO_EXIT_VOL_CHANDELIER/PARTIAL/MAXHOLD_ENABLED` — 방향 미검증(R9). 봇 ON 데이터로 방향 확정 후 녹임 or 삭제.
+- `CRYPTO_OVER_EXTENSION_GATE_ENABLED` — 데이터 반증([[project_over_extension_enforce_refuted]]). **삭제 후보**(반증됐으니) — 단 2-factor 기계 레짐-의존 보존 가치 재판단.
+
+### ✅ KEEP (정당 — 건드리지 않음)
+- **실거래 실행계열(B, testnet opt-in)**: maker_entry·limit_order·ladder_execute·pending_maker·native_protection·addon·dry_run → 별도 트랙(분할진입 maker lifecycle [[project_ladder_entry_imp284]]), 대표님+Codex 게이트.
+- **운영/인프라(E)**: ab_shadow·gemini_shadow·live_dd_monitor·boot_audit_autofix·auto_enqueue·universe_llm·monitor_mark_fallback(OFF가 안전) → 거동 무관/안전, 선택적.
+
+---
+
+## 의존성 순서 (자율 루프 슬라이스)
+**foundation-first, 비가역(삭제)은 0-A 근거 확실 후:**
+1. **D-1 삭제군** (소음 제거, 비가역 → 근거 확실): dominance·mgmt_compact·bayesian·dashboard_autostart. 각 소비처 0/대체존재 재확인 후 삭제 + 테스트 갱신.
+2. **D-2 과차단 재평가**: cross_engine_filter·confirmation_candle 현 진입경로 active 여부 정밀조사 → 삭제 or 완화(swing-only). over_extension 삭제 판단.
+3. **D-3 INTEGRATE(비-order-path 먼저)**: volcon_sl_floor(SL, Codex) → slippage_walk(sizing 배선) → btc_fast_sl(producer 배선).
+4. **D-4 INTEGRATE(order-path, 최대 검수)**: ws_fast_path + tick-CVD = CVD leak/dedup 선결(/codex-quant) → scenario/executor 직결(/codex-safety, 대표님 승인).
+5. **D-5**: exit_vol·over_extension 최종 판단(보류분).
+
+각 슬라이스: 설계 완성(본 문서 갱신) → 구현(녹임 or 삭제) → Codex 영역매칭 → pytest EXIT=0 → 커밋 → slice-tree 브리핑.
+
+## 진행 로그
+- 2026-06-23: 전수감사(33 플래그) + 본 판정 설계 수립. 다음 = D-1 삭제군.
+- 2026-06-23 **D-1a 완료**: dominance 방향가산점 제거(long/short_bonus_for 메서드 2 + btc/eth_long_bonus·altcoin_favored 필드 3 + DOMINANCE_SHORT_BIAS 플래그 — 소비처 0 dead + 방향=setup주도 도리위반. phase 분류=daily_bias 소비 유지) + bayesian_threshold 모듈+테스트 삭제(engine import 0, conviction 시기상조). pytest 5672 EXIT=0(−23 테스트). dead-code 제거(누수 없음). 다음 = D-1b(mgmt_compact, learning_loop=Codex)·D-1c(dashboard_autostart).

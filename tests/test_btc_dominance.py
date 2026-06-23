@@ -1,4 +1,8 @@
-"""btc_dominance.py 단위 테스트."""
+"""btc_dominance.py 단위 테스트.
+
+R9/dormant-정리(2026-06-23): 방향 가산점(btc/eth_long_bonus·altcoin_favored·long/short_bonus_for)
+제거 — 소비처 0(dead) + 방향=setup주도 도리 위반. phase 분류만 테스트(daily_bias_report 소비).
+"""
 
 from __future__ import annotations
 
@@ -15,49 +19,25 @@ def test_btc_strong_at_60_pct():
     """BTC.D ≥60 → 1단계 BTC 강세."""
     phase = classify_phase(62.5, 9.0)
     assert phase.phase == PHASE_BTC_STRONG
-    assert phase.btc_long_bonus == 5
-    assert phase.eth_long_bonus == 0
-    assert phase.altcoin_favored is False
+    assert phase.btc_dominance_pct == 62.5
 
 
 def test_eth_strong_at_57_pct():
     """BTC.D 55~60 → 2단계 ETH 강세 시작."""
     phase = classify_phase(57.0, 12.0)
     assert phase.phase == PHASE_ETH_STRONG
-    assert phase.btc_long_bonus == 2
-    assert phase.eth_long_bonus == 3
-    assert phase.altcoin_favored is False
 
 
 def test_major_alt_at_52_pct():
     """BTC.D 50~55 → 3단계 메이저 알트."""
     phase = classify_phase(52.0, 15.0)
     assert phase.phase == PHASE_MAJOR_ALT
-    assert phase.btc_long_bonus == 0
-    assert phase.eth_long_bonus == 3
-    assert phase.altcoin_favored is True
 
 
 def test_alt_season_at_45_pct():
-    """BTC.D <50 → 4단계 알트시즌. BTC 감점."""
+    """BTC.D <50 → 4단계 알트시즌."""
     phase = classify_phase(45.0, 18.0)
     assert phase.phase == PHASE_ALT_SEASON
-    assert phase.btc_long_bonus == -3
-    assert phase.eth_long_bonus == 2
-    assert phase.altcoin_favored is True
-
-
-def test_long_bonus_for_symbol():
-    phase = classify_phase(57.0, 12.0)  # ETH_STRONG
-    assert phase.long_bonus_for("BTCUSDT") == 2
-    assert phase.long_bonus_for("ETHUSDT") == 3
-    assert phase.long_bonus_for("SOLUSDT") == 0   # altcoin_favored False
-
-
-def test_long_bonus_for_altcoin_in_major_alt_phase():
-    phase = classify_phase(52.0, 15.0)  # MAJOR_ALT
-    assert phase.long_bonus_for("SOLUSDT") == 3   # altcoin_favored True
-    assert phase.long_bonus_for("XRPUSDT") == 3
 
 
 def test_boundary_60_pct_is_btc_strong():
