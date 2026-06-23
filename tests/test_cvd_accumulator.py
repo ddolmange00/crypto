@@ -199,6 +199,7 @@ def test_cvd_values_ws_fallback_when_insufficient():
 
 def test_cvd_values_ws_used_when_sufficient():
     """use_ws=True + accumulator에 충분한 데이터 → WS CVD 사용."""
+    from datetime import datetime, timezone
     from engine.observe.analysis.order_flow import cvd_values
     reset_global_accumulator()
     acc = get_global_accumulator()
@@ -207,8 +208,122 @@ def test_cvd_values_ws_used_when_sufficient():
     for i in range(5):
         acc.add_trade("BTCUSDT", 50000, 1.0, False, base + i * 900_000)
 
-    candles = [_make_candle(100, 101, 5) for _ in range(5)]
+    # candles 에 마감봉 timestamp 부여(WS 경로 fail-closed 충족 — 마지막=bucket 4)
+    candles = []
+    for i in range(5):
+        c = _make_candle(100, 101, 5)
+        c.timestamp = datetime.fromtimestamp((base + i * 900_000) / 1000, tz=timezone.utc)
+        candles.append(c)
     cumulative = cvd_values(candles, use_ws=True, symbol="BTCUSDT", bucket_size_ms=900_000)
     # WS CVD: 누적 [1, 2, 3, 4, 5]. OHLCV였다면 [5, 10, 15, 20, 25]
     assert cumulative == [pytest.approx(1.0), pytest.approx(2.0), pytest.approx(3.0),
                          pytest.approx(4.0), pytest.approx(5.0)]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# R9 dormant-D-4a (2026-06-23): forming-bucket lookahead 차단
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def test_get_cumulative_cvd_excludes_forming_bucket():
+    """end_bucket_ms 지정 시 그 이후(진행 중 forming) bucket 제외 — lookahead 가드(S0).
+
+    accumulator-레벨 직접 검증.
+    """
+    acc = CvdAccumulator()
+    base = (1_700_000_000_000 // 900_000) * 900_000  # 900k 정렬
+    # 마감 bucket 0~4: 각 +1.0 (taker buy)
+    for i in range(5):
+        acc.add_trade("BTCUSDT", 50000, 1.0, False, base + i * 900_000,
+                      bucket_sizes_ms=[900_000])
+    # forming bucket 5: +100.0 (누설되면 즉시 탐지될 큰 값)
+    acc.add_trade("BTCUSDT", 50000, 100.0, False, base + 5 * 900_000,
+                  bucket_sizes_ms=[900_000])
+
+    # end_bucket_ms = 마지막 마감 bucket(4) → forming(5) 제외 → [1,2,3,4,5]
+    closed_end = base + 4 * 900_000
+    cum_closed = acc.get_cumulative_cvd("BTCUSDT", 900_000, count=10,
+                                        end_bucket_ms=closed_end)
+    assert cum_closed == [1.0, 2.0, 3.0, 4.0, 5.0], "forming +100 누설(lookahead S0)"
+
+    # end_bucket_ms=None → forming 포함 → 마지막에 +100 (=105)
+    cum_all = acc.get_cumulative_cvd("BTCUSDT", 900_000, count=10, end_bucket_ms=None)
+    assert cum_all[-1] == pytest.approx(105.0)
+
+
+def test_cvd_values_drops_forming_bucket_via_candle_ts():
+    """cvd_values(use_ws=True): candles[-1].timestamp(마감봉)로 forming bucket 제외.
+
+    order_flow.cvd_values 통합 경로 — 봉(마감)과 CVD(마감) 1-bar 정렬 + 미래누설 차단(S0).
+    """
+    from datetime import datetime, timezone
+    from engine.observe.analysis.order_flow import cvd_values
+
+    reset_global_accumulator()
+    acc = get_global_accumulator()
+    base = (1_700_000_000_000 // 900_000) * 900_000
+    for i in range(5):
+        acc.add_trade("BTCUSDT", 50000, 1.0, False, base + i * 900_000,
+                      bucket_sizes_ms=[900_000])
+    # forming bucket 5: 누설되면 탐지될 큰 값
+    acc.add_trade("BTCUSDT", 50000, 100.0, False, base + 5 * 900_000,
+                  bucket_sizes_ms=[900_000])
+
+    # 5개 마감봉, 마지막 봉 timestamp = bucket 4 시작 (마감봉 기준)
+    candles = []
+    for i in range(5):
+        c = _make_candle(100, 101, 5)
+        c.timestamp = datetime.fromtimestamp((base + i * 900_000) / 1000, tz=timezone.utc)
+        candles.append(c)
+
+    cumulative = cvd_values(candles, use_ws=True, symbol="BTCUSDT",
+                            bucket_size_ms=900_000)
+    # forming(+100) 제외 → [1,2,3,4,5]. 누설됐다면 마지막이 105.
+    assert cumulative == [pytest.approx(1.0), pytest.approx(2.0), pytest.approx(3.0),
+                          pytest.approx(4.0), pytest.approx(5.0)], \
+        "forming bucket 누설(lookahead S0)"
+
+
+def test_cvd_values_fail_closed_when_no_timestamp():
+    """Codex S0(R9 D-4a): use_ws=True 라도 candle timestamp 부재면 WS 미사용→OHLCV fallback.
+
+    None end_bucket_ms 로 WS 를 forming 포함 호출하면 fail-OPEN(누설). fail-CLOSED 회귀가드.
+    """
+    from engine.observe.analysis.order_flow import cvd_values
+    reset_global_accumulator()
+    acc = get_global_accumulator()
+    base = (1_700_000_000_000 // 900_000) * 900_000
+    for i in range(5):
+        acc.add_trade("BTCUSDT", 50000, 1.0, False, base + i * 900_000,
+                      bucket_sizes_ms=[900_000])
+    acc.add_trade("BTCUSDT", 50000, 100.0, False, base + 5 * 900_000,
+                  bucket_sizes_ms=[900_000])  # forming(+100) — 누설되면 탐지
+
+    # timestamp 없는 candle (양봉 +5 ×5) → fail-closed → OHLCV [5,10,15,20,25]
+    candles = [_make_candle(100, 101, 5) for _ in range(5)]
+    cumulative = cvd_values(candles, use_ws=True, symbol="BTCUSDT", bucket_size_ms=900_000)
+    assert cumulative == [5.0, 10.0, 15.0, 20.0, 25.0], "WS forming 누설(fail-open) — S0"
+
+
+def test_cvd_values_tz_naive_timestamp_treated_as_utc():
+    """Codex S2(R9 D-4a): tz-naive datetime 은 UTC 간주 — 로컬 해석 누설 방지."""
+    from datetime import datetime
+    from engine.observe.analysis.order_flow import cvd_values
+    reset_global_accumulator()
+    acc = get_global_accumulator()
+    base = (1_700_000_000_000 // 900_000) * 900_000
+    for i in range(5):
+        acc.add_trade("BTCUSDT", 50000, 1.0, False, base + i * 900_000,
+                      bucket_sizes_ms=[900_000])
+    acc.add_trade("BTCUSDT", 50000, 100.0, False, base + 5 * 900_000,
+                  bucket_sizes_ms=[900_000])
+
+    # tz-naive (UTC 기준 epoch 로 만든 naive) → UTC 간주 → forming 제외 [1..5]
+    candles = []
+    for i in range(5):
+        c = _make_candle(100, 101, 5)
+        c.timestamp = datetime.utcfromtimestamp((base + i * 900_000) / 1000)  # naive
+        candles.append(c)
+    cumulative = cvd_values(candles, use_ws=True, symbol="BTCUSDT", bucket_size_ms=900_000)
+    assert cumulative == [pytest.approx(1.0), pytest.approx(2.0), pytest.approx(3.0),
+                          pytest.approx(4.0), pytest.approx(5.0)]

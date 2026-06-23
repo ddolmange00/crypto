@@ -83,7 +83,29 @@ def cvd_values(
     if not use_ws or symbol is None:
         return [p.cumulative for p in compute_cvd_series(candles)]
 
-    # WS 경로: cvd_accumulator에서 cumulative CVD 조회
+    # R9 dormant-D-4a(2026-06-23): forming-bucket lookahead 차단(S0). candles 는 마감봉(market_data
+    # IMP-250 forming-drop)이므로, WS CVD 도 마지막 *마감* 봉의 bucket_start 까지만(진행 중 forming
+    # bucket 제외). taker_flow_client[:-1] 와 동형 — price(마감)·CVD(마감) 1-bar 정렬 + 미래누설 차단.
+    # ★fail-CLOSED(Codex S0): end_bucket_ms 산출 불가(timestamp 부재/비-datetime)면 WS 를 쓰지
+    #   않고 OHLCV fallback 한다. OHLCV(compute_cvd_series)는 마감봉 구성상 forming-safe 라
+    #   누설이 원천 불가 — None 으로 WS 를 forming 포함 호출하면 fail-OPEN(누설)이 되므로 금지.
+    _end_bucket_ms: Optional[int] = None
+    try:
+        _last_ts = getattr(candles[-1], "timestamp", None) if candles else None
+        if _last_ts is not None:
+            # tz-naive datetime 은 UTC 로 간주(Binance 생산자=UTC-aware; 로컬 해석 방지, S2 차단)
+            if getattr(_last_ts, "tzinfo", None) is None:
+                from datetime import timezone as _tz
+                _last_ts = _last_ts.replace(tzinfo=_tz.utc)
+            _end_bucket_ms = int(_last_ts.timestamp() * 1000)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        _end_bucket_ms = None
+
+    if _end_bucket_ms is None:
+        # 마감 경계 미확정 → 누설 위험 → WS 미사용(OHLCV fallback)
+        return [p.cumulative for p in compute_cvd_series(candles)]
+
+    # WS 경로: cvd_accumulator에서 cumulative CVD 조회 (forming bucket 제외)
     try:
         from engine.observe.scanner.cvd_accumulator import get_global_accumulator
         acc = get_global_accumulator()
@@ -91,6 +113,7 @@ def cvd_values(
             symbol=symbol,
             bucket_size_ms=bucket_size_ms,
             count=len(candles),
+            end_bucket_ms=_end_bucket_ms,
         )
         # 데이터 충분 시 그대로 반환
         if len(ws_cumulative) >= len(candles):

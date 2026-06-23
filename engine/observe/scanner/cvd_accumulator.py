@@ -156,14 +156,20 @@ class CvdAccumulator:
         symbol: str,
         bucket_size_ms: int,
         count: int,
+        end_bucket_ms: Optional[int] = None,
     ) -> List[float]:
         """최근 N개 bucket의 누적 CVD (delta 누적합).
 
+        Args:
+            end_bucket_ms: 종료 bucket(포함, ms). None이면 가장 최근(=forming 포함)까지.
+                R9 dormant-D-4a(2026-06-23): forming-bucket lookahead 차단 — 호출자(cvd_values)가
+                마지막 *마감* 봉의 bucket_start 를 넘기면 그 이후(진행 중 forming) bucket 제외.
+
         Returns:
-            누적 CVD 리스트 (cvd_values()와 같은 형태).
-            데이터 부족 시 빈 리스트.
+            누적 CVD 리스트 (cvd_values()와 같은 형태). 데이터 부족 시 빈 리스트.
         """
-        deltas = self.get_bucket_deltas(symbol, bucket_size_ms, count)
+        deltas = self.get_bucket_deltas(
+            symbol, bucket_size_ms, count, end_bucket_ms=end_bucket_ms)
         if not deltas:
             return []
         cumulative = 0.0
