@@ -159,7 +159,15 @@ def scan_journal(path: str, day: str) -> dict:
                 et = d.get("event_type")
                 p = d.get("payload", {}) or {}
                 if et in _JOURNAL_BLOCKS:
-                    block_counts[_JOURNAL_BLOCKS[et]] += 1
+                    # signal_blocked 는 다중 layer 공용 — payload.block_layer 로 분기(기본 live_reprice_drift).
+                    # R9(2026-06-23): vol_of_vol_freeze default-ON 차단이 live_reprice_drift 로 오집계되면
+                    # 과차단 진단 불가 → block_layer 명시 시 그 layer 로 귀속(Codex S2).
+                    if et == "signal_blocked":
+                        _layer = str(p.get("block_layer", "") or "")
+                        block_counts["vol_of_vol_freeze" if _layer == "vol_of_vol_freeze"
+                                     else _JOURNAL_BLOCKS[et]] += 1
+                    else:
+                        block_counts[_JOURNAL_BLOCKS[et]] += 1
                     if et == "fee_edge_blocked":
                         r = str(p.get("reason", ""))
                         m = re.search(r"breakeven_wr=([\d.]+)", r)

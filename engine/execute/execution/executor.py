@@ -397,32 +397,30 @@ class Executor:
                 pass
 
         # AB-0028 승률 메타게이트: vol-of-vol(레짐전이 fakeout) 구간 breakout/momentum 진입 동결.
-        # observe=journal만, enforce=차단. mean-reversion 면제. default observe(차단 안 함=무영향).
+        # R9(2026-06-23): observe 제거 → enabled=live 차단 / off=무영향. mean-reversion 면제.
+        # would_freeze ⟹ enabled ⟹ should_block (off 면 evaluate 가 would_freeze=False 반환).
         try:
             from engine.decide.signal.vol_of_vol_gate import evaluate_freeze as _vov_freeze
             _freeze = _vov_freeze(snapshot, getattr(signal, "engine_name", ""))
             if _freeze.would_freeze:
                 logger.info(
-                    "[vol_of_vol_freeze] %s engine=%s mode=%s reason=%s",
-                    signal.symbol, getattr(signal, "engine_name", ""), _freeze.mode, _freeze.reason,
+                    "[vol_of_vol_freeze] %s engine=%s reason=%s",
+                    signal.symbol, getattr(signal, "engine_name", ""), _freeze.reason,
                 )
                 if self._journal is not None:
                     try:
-                        # Codex S2: observe 는 차단 메트릭 오염 금지 → 별도 이벤트명. enforce 만 signal_blocked.
-                        _evt = "signal_blocked" if _freeze.should_block else "vol_of_vol_freeze_observe"
-                        self._journal.append_event(_evt, {
+                        self._journal.append_event("signal_blocked", {
                             "symbol": signal.symbol, "side": signal.side,
-                            "block_layer": "vol_of_vol_freeze", "mode": _freeze.mode,
+                            "block_layer": "vol_of_vol_freeze",
                             "engine": getattr(signal, "engine_name", ""),
-                            "enforced": _freeze.should_block,
+                            "enabled": _freeze.enabled,
                         })
                     except Exception:  # noqa: BLE001
                         pass
-                if _freeze.should_block:
-                    return ExecutionReport(
-                        status="blocked", symbol=signal.symbol,
-                        reason="vol_of_vol_freeze: regime transition (fakeout 회피)",
-                    )
+                return ExecutionReport(
+                    status="blocked", symbol=signal.symbol,
+                    reason="vol_of_vol_freeze: regime transition (fakeout 회피)",
+                )
         except Exception:  # noqa: BLE001 — 게이트 실패 시 진입 막지 않음(fail-open)
             pass
 

@@ -29,7 +29,7 @@
 ### ⏳ 서로 영향 게이트 — observe (데이터 수집 → 순차 enforce)
 | 순서 | 기능 | flag | observe 이벤트 | enforce 승격 조건 |
 |---|---|---|---|---|
-| 1 | AB-0028 vol-of-vol freeze | `CRYPTO_VOL_OF_VOL_FREEZE_MODE=observe` | `vol_of_vol_freeze_observe` | n≥30 + freeze 대상 진입이 실제 −EV(would-block 이 손실회피) 확인 |
+| 1 | AB-0028 vol-of-vol freeze | ✅**LIVE**(R9 2026-06-23: observe 제거 → `CRYPTO_VOL_OF_VOL_FREEZE_ENABLED=1` default ON=진입동결, off=rollback) | `signal_blocked`(block_layer=vol_of_vol_freeze) | Stage-2 cohort: freeze 대상 진입 실제 −EV 검증 + freeze-engine allowlist 완전성(chart pattern/LiquidityGap 등 breakout 추가 여부=데이터 결정, 직관 확장 금지 0-A). Codex S0/S1=0. ⚠️ fill 과차단 모니터(signal_block_funnel block_layer 분기). |
 | 2 | AB-0031 regime engine gate | `CRYPTO_REGIME_ENGINE_GATE_MODE=observe` | `regime_engine_gate_observe` | n≥30 + 억제 대상(trend-in-range/MR-in-trend)이 −EV 확인 |
 | 3 | AB-0030 confluence boost | ✅**LIVE**(R9 2026-06-23: observe 제거 → `CRYPTO_CONFLUENCE_BOOST_ENABLED=1` default ON, size_mult [0.70,1.25] bounded) | `confluence_boost` | Stage-2 cohort: count 높을수록 outcome 우수(차등베팅 근거) 시 mult 곡선 보정. Codex S0/S1=0. |
 | 4 | AB-0027 D3 RVOL time-of-day | `CRYPTO_RVOL_TOD_ENABLED=1`(observe) + `CRYPTO_RVOL_TOD_ENFORCE` | (로그 `rvol_tod_observe` — engine-evaluate 레벨이라 trade_journal 아님) | provider 건전성(source=live·표본깊이≥5) 확인 + 불일치 델타가 한산대 가짜돌파 억제 방향. **오프라인 시즌성 4.6x 이미 측정** → enforce=`CRYPTO_RVOL_TOD_ENFORCE=1` |

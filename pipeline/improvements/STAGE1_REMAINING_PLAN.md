@@ -71,7 +71,10 @@
     observe key=directional journal 도리#1) · ✅adaptive_time_stop(observe 제거→enabled live, Codex S0=0, default 거동 보존) ·
     ✅vol_target_sizing(observe→`CRYPTO_VOL_TARGET_SIZING_ENABLED` default ON=live **downside-only**, size-up 별도 opt-in 유지=Q1 안전.
     실제 default 는 observe 였음=의도된 거동변경. Codex xhigh S0/S1=0. confluence 중첩=의도된 보수레이어 수용①) ·
-    ⬜vol_of_vol_gate · ⬜regime_engine_gate · ⬜tp_downward · ⬜pre_tp_giveback ·
+    ✅vol_of_vol_gate(observe→`CRYPTO_VOL_OF_VOL_FREEZE_ENABLED` default ON=live 진입동결, off=rollback.
+    실제 default observe(무차단)→ON=의도된 거동변경. 진입전용·exit무관·fail-open. Codex xhigh S0/S1=0,
+    S2 보완 3건: signal_block_funnel block_layer 분기·ACTIVATION.md·conftest ENGINES 격리. allowlist 완전성=cohort defer) ·
+    ⬜regime_engine_gate · ⬜tp_downward · ⬜pre_tp_giveback ·
     ⬜pre_tp_trail_defer · ⬜low_vol_entry_gate(0-A 임계) · ⬜over_extension_gate · ⬜trend_reversal ·
     ⬜triple_barrier(mode 확인) · ⬜partial_exit(mode 확인) · ⬜chandelier_stop(mode 확인).
 

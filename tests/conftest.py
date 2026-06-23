@@ -351,6 +351,17 @@ def _disable_vol_target_sizing_in_tests(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _disable_vol_of_vol_freeze_in_tests(monkeypatch):
+    """AB-0028 격리 — R9(2026-06-23) observe 제거 후 default=ON(live entry freeze). live default 가
+    executor 진입경로 통합테스트(vov_high snapshot + breakout 엔진)에 끼어들어 차단하지 않도록 명시 OFF.
+    게이트 자체 테스트는 monkeypatch.setenv("...ENABLED","1") 로 live 검증한다.
+    """
+    monkeypatch.setenv("CRYPTO_VOL_OF_VOL_FREEZE_ENABLED", "0")
+    # Codex S3: ENGINES override 가 외부 env 에 있으면 기본 freeze set 을 대체 → gate 테스트 오염. 격리.
+    monkeypatch.delenv("CRYPTO_VOL_OF_VOL_FREEZE_ENGINES", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _disable_exit_vol_chandelier_in_tests(monkeypatch):
     """D6 env 격리 — `.env` 의 `CRYPTO_EXIT_VOL_CHANDELIER_MODE=observe`(활성화)가 import bot 의
     load_dotenv(override=True) 로 os.environ 에 누출되면, chandelier trail 테스트가 vol_state factor
