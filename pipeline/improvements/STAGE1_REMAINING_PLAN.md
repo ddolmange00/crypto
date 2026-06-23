@@ -91,7 +91,10 @@
     검증설계 아님 → 도리대로 mode 폐기 + is_enabled **default OFF(반증 비활성무기 opt-in)**, 삭제 아님(2-factor 레짐-의존 보존).
     executor/thesis D7 둘 다 is_enabled 게이팅(default dormant=veto 없음, 기존 observe와 동일). journal observe→over_extension.
     analyzer 신규+레거시 호환. Codex xhigh /codex-safety S0/S1=0, S2/S3 보완: analyzer action키+docstring) ·
-    ⬜low_vol_entry_gate(0-A 임계) · ⬜trend_reversal ·
+    ✅low_vol_entry_gate(IMP-357, mode→`CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_ENABLED` default ON=live block/size_down.
+    저변동 fee-drag=확인된 손실원(over_ext 반대=검증설계). 임계 cost_r 0.35/0.22=fee-economics 0-A(비용 1R의 35%↑=현실 WR/RR 대부분 -EV).
+    진입전용·exit무관. conftest 전역격리(test_imp357 자체 ON). Codex xhigh /codex-safety S0/S1=0, S2/S3 보완: "WR무관" 과장 정정+stale주석) ·
+    ⬜trend_reversal ·
     ⬜triple_barrier(mode 확인) · ⬜partial_exit(mode 확인) · ⬜chandelier_stop(mode 확인).
 
 ## GATED (대표님 승인 영역 — 2026-06-23 "각각 최고 진행법 브리핑+진행" 지시)

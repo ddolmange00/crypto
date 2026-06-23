@@ -1696,8 +1696,9 @@ class Executor:
     def _apply_low_vol_gate(self, signal, snapshot, grade_decision, tier_policy):
         """저변동 진입충분성 게이트 stage (R7 추출, 2026-06-22 — extract-method, 행동보존).
 
-        observe = journal 기록만(행동무변경). enforce = block(→ExecutionReport) / size_down(→lves_size_mult).
-        다중출력 (block_or_None, lves_size_mult). lves_size_mult 초기 1.0. 원 인라인과 byte-identical.
+        R9(2026-06-23): mode(observe/enforce) 폐기 → is_enabled(default ON)=live. enabled 면 would-action 적용:
+        block(→ExecutionReport) / size_down(→lves_size_mult). off=미평가(rollback).
+        다중출력 (block_or_None, lves_size_mult). lves_size_mult 초기 1.0.
         """
         lves_size_mult = 1.0
         if low_vol_entry_gate.is_enabled():
@@ -1719,7 +1720,6 @@ class Executor:
                     fee_rate=self._settings.fee_rate,
                     slippage_bps=self._settings.slippage_bps,
                 )
-                _lves_mode = low_vol_entry_gate.mode()
                 if self._journal is not None:
                     try:
                         self._journal.append_event(
@@ -1729,8 +1729,7 @@ class Executor:
                                 "engine": getattr(signal, "engine_name", "") or "",
                                 "trade_style": getattr(signal, "trade_style", "") or "",
                                 "decision_id": getattr(signal, "decision_id", "") or "",
-                                "mode": _lves_mode,
-                                "would_action": _lves.action,
+                                "action": _lves.action,
                                 "volatility_zone": _lves.volatility_zone,
                                 "atr_pct": _lves.atr_pct,
                                 "percentile": _lves.percentile,
@@ -1742,36 +1741,35 @@ class Executor:
                         )
                     except Exception:  # noqa: BLE001
                         pass
-                # observe = 행동 무변경(기록만). enforce 일 때만 would-action 적용.
-                if _lves_mode == "enforce":
-                    if _lves.action == "block":
-                        self._log_blocked_shadow_opportunity(
-                            signal,
-                            reason=_lves.reason,
-                            source="low_vol_entry_gate",
+                # enabled(live) → would-action 적용: block / size_down.
+                if _lves.action == "block":
+                    self._log_blocked_shadow_opportunity(
+                        signal,
+                        reason=_lves.reason,
+                        source="low_vol_entry_gate",
+                        grade=grade_decision.grade,
+                        tier_policy=tier_policy,
+                        snapshot=snapshot,
+                    )
+                    if self._journal is not None:
+                        try:
+                            self._journal.append_event(
+                                "low_vol_entry_blocked",
+                                {"symbol": signal.symbol, "reason": _lves.reason},
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
+                    return (
+                        ExecutionReport(
+                            status="blocked",
+                            symbol=signal.symbol,
+                            reason=f"low_vol_entry_sufficiency: {_lves.reason}",
                             grade=grade_decision.grade,
-                            tier_policy=tier_policy,
-                            snapshot=snapshot,
-                        )
-                        if self._journal is not None:
-                            try:
-                                self._journal.append_event(
-                                    "low_vol_entry_blocked",
-                                    {"symbol": signal.symbol, "reason": _lves.reason},
-                                )
-                            except Exception:  # noqa: BLE001
-                                pass
-                        return (
-                            ExecutionReport(
-                                status="blocked",
-                                symbol=signal.symbol,
-                                reason=f"low_vol_entry_sufficiency: {_lves.reason}",
-                                grade=grade_decision.grade,
-                            ),
-                            lves_size_mult,
-                        )
-                    if _lves.action == "size_down":
-                        lves_size_mult = _lves.size_mult
+                        ),
+                        lves_size_mult,
+                    )
+                if _lves.action == "size_down":
+                    lves_size_mult = _lves.size_mult
             except Exception as exc:  # noqa: BLE001
                 logger.debug(
                     "low_vol_entry_gate eval failed %s: %s",

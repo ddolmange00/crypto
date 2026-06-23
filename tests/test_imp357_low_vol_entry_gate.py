@@ -1,8 +1,8 @@
-"""IMP-357: Low-vol Entry Sufficiency Gate — observe-first 테스트.
+"""IMP-357: Low-vol Entry Sufficiency Gate — on/off live 테스트 (R9 2026-06-23 observe 제거).
 
 저변동·압축 SL 로 왕복비용이 R 을 잠식하는(cost_r 높은) fee-drag 진입을 표적.
-observe = 행동 무변경(would-action 기록만), enforce = block/size_down.
-helper 결정 로직 + executor 배선(observe no-op / enforce block·size_down / OFF) 검증.
+enabled(default ON)=live block/size_down, off=rollback(미평가).
+helper 결정 로직 + executor 배선(ON block·size_down / OFF no-op) 검증.
 """
 import pytest
 
@@ -102,13 +102,12 @@ def test_size_down_mult_clamp(monkeypatch):
     assert v.size_mult == 1.0  # clamp → no-op
 
 
-def test_mode_default_observe_and_enforce(monkeypatch):
-    monkeypatch.delenv("CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_MODE", raising=False)
-    assert gate.mode() == "observe"
-    monkeypatch.setenv("CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_MODE", "enforce")
-    assert gate.mode() == "enforce"
-    monkeypatch.setenv("CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_MODE", "garbage")
-    assert gate.mode() == "observe"  # unknown → safe observe
+def test_enabled_default_on(monkeypatch):
+    """R9(2026-06-23): MODE 폐기 → is_enabled default ON(live)."""
+    monkeypatch.delenv("CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_ENABLED", raising=False)
+    assert gate.is_enabled() is True
+    monkeypatch.setenv("CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_ENABLED", "0")
+    assert gate.is_enabled() is False
 
 
 # ────────────────────────── executor 배선 통합 테스트 ──────────────────────────
@@ -148,32 +147,18 @@ def _size_down_verdict(**_):
     )
 
 
-def test_observe_block_does_not_change_behavior(tmp_path, monkeypatch):
-    monkeypatch.setenv("CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_MODE", "observe")
-    monkeypatch.setattr(gate, "evaluate_entry_sufficiency", _block_verdict)
-    ex, broker, sig, ctx = _setup(tmp_path)
-    report = ex.execute_signal(sig, ctx)
-    # observe: would-block 이어도 진입 진행 (행동 무변경).
-    assert report.status == "filled"
-    assert "BTCUSDT" in broker.positions
-
-
-def test_observe_identical_to_disabled_baseline(tmp_path, monkeypatch):
-    """Codex S3-3: observe(would-block) 의 qty/SL/TP 가 gate-disabled baseline 과 동일.
-
-    행동 무변경을 'filled+존재'가 아니라 사이징/geometry 동일성으로 강하게 검증."""
+def test_disabled_identical_to_baseline(tmp_path, monkeypatch):
+    """R9: OFF(ENABLED=0) 의 qty/SL/TP 가 would-block mock 무시하고 baseline 과 동일(rollback 검증)."""
     monkeypatch.setattr(gate, "evaluate_entry_sufficiency", _block_verdict)
 
-    # baseline: 게이트 OFF
+    # baseline: 게이트 OFF (no mock 영향)
     monkeypatch.setenv("CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_ENABLED", "0")
     ex_a, broker_a, sig_a, ctx_a = _setup(tmp_path / "base")
     assert ex_a.execute_signal(sig_a, ctx_a).status == "filled"
     pa = broker_a.positions["BTCUSDT"]
 
-    # observe: 게이트 ON + would-block mock
-    monkeypatch.setenv("CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_ENABLED", "1")
-    monkeypatch.setenv("CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_MODE", "observe")
-    ex_b, broker_b, sig_b, ctx_b = _setup(tmp_path / "obs")
+    # OFF 재확인: would-block mock 이어도 진입 진행(rollback)
+    ex_b, broker_b, sig_b, ctx_b = _setup(tmp_path / "off")
     assert ex_b.execute_signal(sig_b, ctx_b).status == "filled"
     pb = broker_b.positions["BTCUSDT"]
 
@@ -208,8 +193,8 @@ def test_non_finite_geometry_passes():
     assert v.cost_r is None
 
 
-def test_enforce_block_blocks_entry(tmp_path, monkeypatch):
-    monkeypatch.setenv("CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_MODE", "enforce")
+def test_enabled_block_blocks_entry(tmp_path, monkeypatch):
+    # R9: ENABLED=1(fixture) → live block(MODE 토글 없음).
     monkeypatch.setattr(gate, "evaluate_entry_sufficiency", _block_verdict)
     ex, broker, sig, ctx = _setup(tmp_path)
     report = ex.execute_signal(sig, ctx)
@@ -218,17 +203,17 @@ def test_enforce_block_blocks_entry(tmp_path, monkeypatch):
     assert "BTCUSDT" not in broker.positions
 
 
-def test_enforce_size_down_reduces_qty(tmp_path, monkeypatch):
-    # observe(전량) vs enforce size_down(0.5) qty 비교.
+def test_enabled_size_down_reduces_qty(tmp_path, monkeypatch):
+    # OFF(전량) vs ON size_down(0.5) qty 비교.
     monkeypatch.setattr(gate, "evaluate_entry_sufficiency", _size_down_verdict)
 
-    monkeypatch.setenv("CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_MODE", "observe")
+    monkeypatch.setenv("CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_ENABLED", "0")
     ex_a, broker_a, sig_a, ctx_a = _setup(tmp_path / "a")
     rep_a = ex_a.execute_signal(sig_a, ctx_a)
     assert rep_a.status == "filled"
     qty_full = broker_a.positions["BTCUSDT"].quantity
 
-    monkeypatch.setenv("CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_MODE", "enforce")
+    monkeypatch.setenv("CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_ENABLED", "1")
     ex_b, broker_b, sig_b, ctx_b = _setup(tmp_path / "b")
     rep_b = ex_b.execute_signal(sig_b, ctx_b)
     assert rep_b.status == "filled"
@@ -239,9 +224,8 @@ def test_enforce_size_down_reduces_qty(tmp_path, monkeypatch):
 
 
 def test_disabled_gate_is_noop(tmp_path, monkeypatch):
-    # ENABLED=0 → 게이트 미호출 → would-block mock 무시하고 진입.
+    # ENABLED=0 → 게이트 미호출 → would-block mock 무시하고 진입(rollback).
     monkeypatch.setenv("CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_ENABLED", "0")
-    monkeypatch.setenv("CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_MODE", "enforce")
     monkeypatch.setattr(gate, "evaluate_entry_sufficiency", _block_verdict)
     ex, broker, sig, ctx = _setup(tmp_path)
     report = ex.execute_signal(sig, ctx)

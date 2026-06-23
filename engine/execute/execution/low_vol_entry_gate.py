@@ -1,7 +1,7 @@
-"""IMP-357: Low-vol Entry Sufficiency Gate (observe-first).
+"""IMP-357: Low-vol Entry Sufficiency Gate (live, R9 2026-06-23 observe 제거).
 
 저변동(quiet) 구간 진입이 "거래비용 대비 충분히 움직일 구간인가"를 진입 전단에서 판정해
-fee-drag 를 차단한다. observe = 행동 무변경(would-action + 지표 기록만), enforce = block/size_down.
+fee-drag 를 차단한다. on(default ON=live block/size_down) / off=rollback(미평가).
 
 배경(데이터, [[feedback_backtest_vs_testnet]] / IMP-356-360 설계서):
   메인넷-가격 PaperBroker 청산 4건 전부 RANGE_LOW_VOL·TIME_STOP·MFE~0.33R. 저변동에서
@@ -15,14 +15,15 @@ fee-drag 를 차단한다. observe = 행동 무변경(would-action + 지표 기�
   cost_r      = round_trip_cost_pct(fee,slip) / sl_risk_pct (왕복비용이 1R 의 몇 배인가)
 → 압축 SL·저변동일수록 cost_r ↑ (비용이 R 을 잠식) = fee-drag signature.
 
-⚠️ 임계값(COST_R_BLOCK / COST_R_SIZE_DOWN / SIZE_DOWN_MULT)은 **placeholder(env override)** 다.
-   mfe_path cohort(IMP-356, engine×style×regime×vol_zone 별 MFE_R 분포)로 보정하기 전엔
-   **enforce 금지**(0-A 추측 박기 금지 — 측정 전엔 observe). observe 기록의 raw 지표
-   (cost_r/tp1_r/zone/atr_pct)가 보정 SSOT. enforce 는 데이터가 "이 차단이 net-R 개선"을
-   보일 때만 승격한다.
+⚠️ 임계값(COST_R_BLOCK 0.35 / COST_R_SIZE_DOWN 0.22 / SIZE_DOWN_MULT 0.5)은 **fee-economics 0-A 디폴트**다.
+   cost_r = 왕복비용/sl_risk(무차원, 비용이 1R 의 몇 배). cost_r≥0.35 = 비용이 1R 의 35% 잠식 →
+   현실적 WR/RR 대부분에서 −EV(예: WR 50%·RR 1.5 → E=0.5×1.5−0.5−0.35=−0.10R<0). 매우 높은 WR
+   이면 +EV 가능하나 저변동 quiet 구간 진입은 그 WR 가 드묾 = block 정당(자의적 임계 아님).
+   0.22=marginal→size_down. 저변동 fee-drag 는 **확인된 손실원**([[project_low_freq_root_cause]]·
+   [[project_over_extension_enforce_refuted]]: 진짜 손실=저-ext chop) → 검증설계 live. 정확한 임계
+   캘리브레이션(mfe_path cohort engine×style×regime×vol_zone)은 Stage-2 봇 ON 후 보정(데이터-게이팅 금지).
 
-롤백: `CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_ENABLED=0` (게이트 미호출, 기존 동작) 또는
-      `CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_MODE=observe` (행동 무변경 관측).
+롤백: `CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_ENABLED=0` (게이트 미호출, rollback). R9: MODE 토글 폐기.
 """
 
 from __future__ import annotations
@@ -55,16 +56,10 @@ def _env_float(name: str, default: float) -> float:
 
 
 def is_enabled() -> bool:
-    """게이트 평가 활성 여부. default ON (observe 는 무해 — 관측 데이터 수집)."""
+    """게이트 활성(live block/size_down). default ON. R9(2026-06-23, 대표님 도리): mode(observe/enforce)
+    폐기 — 검증설계(저변동 fee-drag 차단=확인된 손실원) live 고정, 단순 on/off.
+    off(env CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_ENABLED=0)=rollback(미평가)."""
     return _env_bool("CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_ENABLED", True)
-
-
-def mode() -> str:
-    """`observe` (행동 무변경 기록) | `enforce` (block/size_down 적용). default observe.
-
-    알 수 없는 값은 가장 안전한 `observe` 로 폴백(0-D: enforce 는 명시적으로만)."""
-    raw = (os.getenv("CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_MODE", "observe") or "observe").strip().lower()
-    return "enforce" if raw == "enforce" else "observe"
 
 
 def _all_finite(*vals) -> bool:
@@ -78,7 +73,7 @@ def _all_finite(*vals) -> bool:
     return True
 
 
-# 임계 default (placeholder — mfe_path cohort 보정 전 enforce 금지, 0-A).
+# 임계 default (fee-economics 0-A — live. mfe_path cohort 캘리브레이션은 Stage-2 봇 ON 후).
 _DEFAULT_COST_R_BLOCK = 0.35
 _DEFAULT_COST_R_SIZE_DOWN = 0.22
 _DEFAULT_SIZE_DOWN_MULT = 0.5
@@ -144,7 +139,7 @@ def evaluate_entry_sufficiency(
 ) -> EntrySufficiencyVerdict:
     """진입 시점 SL/TP geometry + 왕복비용 + volatility_zone 으로 충분성 판정.
 
-    would-action 만 산출(적용 여부는 호출부 mode() 가 결정). 데이터 부족/무효 입력은 pass.
+    action 산출(적용 여부는 호출부 is_enabled() — R9: mode 폐기). 데이터 부족/무효 입력은 pass.
     """
     zone = (volatility_zone or "unknown").lower()
     # Codex S3: 비유한(nan/inf) 입력은 <=0 가드를 통과 → NaN verdict/journal 오염. 먼저 차단.

@@ -391,6 +391,15 @@ def _disable_pre_tp_trail_defer_in_tests(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _disable_low_vol_entry_gate_in_tests(monkeypatch):
+    """IMP-357 격리 — R9(2026-06-23) observe 제거 후 default=ON(live block/size_down). live default 가
+    executor 진입경로 통합테스트(quiet zone + cost_r≥임계)를 차단하지 않도록 명시 OFF.
+    pure function(evaluate_entry_sufficiency)은 is_enabled-무관이라 자체 테스트는 영향 없음.
+    게이트 자체 통합테스트(test_imp357)는 모듈 _isolate_gates 가 ENABLED=1 로 재설정(conftest 後 실행)."""
+    monkeypatch.setenv("CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_ENABLED", "0")
+
+
+@pytest.fixture(autouse=True)
 def _disable_exit_vol_chandelier_in_tests(monkeypatch):
     """D6 env 격리 — `.env` 의 `CRYPTO_EXIT_VOL_CHANDELIER_MODE=observe`(활성화)가 import bot 의
     load_dotenv(override=True) 로 os.environ 에 누출되면, chandelier trail 테스트가 vol_state factor
