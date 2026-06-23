@@ -1,4 +1,10 @@
-"""BTC-only fast SL tightening policy for regime-change response.
+"""BTC-only fast SL tightening policy — fast profit-lock (이익구간 빠른 SL 조임).
+
+R9/dormant-정리(2026-06-23): regime_changed 트리거 제거 → fast_profit_r(moved≥trigger_R) 단일 트리거.
+근거: regime_changed producer 가 없었음(Position 에 필드 자체 부재, macro_regime_provider→position set
+코드 0 = 영구 dormant) + producer 배선 시 false-regime 조기 SL 위험(researcher). 레짐 급변 SL 대응은
+기존 메커니즘(disaster_stop·kill_switch·chandelier)에 위임. 향후 regime-aware SL 필요 시 별도 설계로 재구현.
+**default ON 으로 녹임**(fast_profit_r 는 producer 불요·position_monitor 호출 이미 배선·tighten-only).
 
 This module only ratchets an existing stop closer to price. It never loosens a
 stop and never submits an order, so the normal monitor/risk-gated exit path
@@ -39,19 +45,9 @@ def _env_float(name: str, default: float, *, lo: float, hi: float) -> float:
 
 
 def is_enabled() -> bool:
-    return _env_bool("CRYPTO_BTC_FAST_SL_ENABLED", False)
-
-
-def regime_changed(position: Any) -> bool:
-    for name in (
-        "regime_changed",
-        "regime_change_detected",
-        "risk_regime_changed",
-        "_btc_fast_regime_change",
-    ):
-        if bool(getattr(position, name, False)):
-            return True
-    return False
+    """on/off (default ON=live fast profit-lock). R9(2026-06-23): regime_changed 트리거 제거 후
+    fast_profit_r(moved≥trigger_R) 단일 트리거를 녹임. off(env CRYPTO_BTC_FAST_SL_ENABLED=0)=rollback."""
+    return _env_bool("CRYPTO_BTC_FAST_SL_ENABLED", True)
 
 
 def get_atr_mult() -> float:
@@ -112,8 +108,7 @@ def apply_btc_fast_sl(position: Any, mark: float, atr: float | None) -> FastSLRe
 
     moved = _favorable_move(position, mark)
     threshold = risk * get_trigger_r()
-    changed = regime_changed(position)
-    if not changed and moved < threshold:
+    if moved < threshold:
         return FastSLResult(False, old_sl, None, "trigger_not_met")
 
     side = getattr(position, "side", None)
@@ -147,5 +142,5 @@ def apply_btc_fast_sl(position: Any, mark: float, atr: float | None) -> FastSLRe
         True,
         float(old_sl),
         float(position.stop_loss),
-        "regime_change" if changed else "fast_profit_r",
+        "fast_profit_r",
     )

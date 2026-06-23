@@ -400,6 +400,15 @@ def _disable_low_vol_entry_gate_in_tests(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _disable_btc_fast_sl_in_tests(monkeypatch):
+    """btc_fast_sl 격리 — dormant 통합 D-3c(2026-06-23) default ON(fast profit-lock) 전환 후,
+    position_monitor 통합테스트의 BTC 포지션 SL 을 fast_profit_r 로 tighten 하지 않도록 명시 OFF.
+    btc_fast_sl 자체 테스트(test_btc_fast_sl)는 setenv("...ENABLED","1")/delenv 로 명시 검증한다.
+    """
+    monkeypatch.setenv("CRYPTO_BTC_FAST_SL_ENABLED", "0")
+
+
+@pytest.fixture(autouse=True)
 def _disable_exit_vol_chandelier_in_tests(monkeypatch):
     """D6 env 격리 — R9(2026-06-23) mode 토글 폐기 후 on/off default OFF. `.env` 누출로 D6 적응이
     켜지면 chandelier/partial/maxhold 테스트의 SL/exit 산출이 흔들리므로 코드 default(OFF=적응 미적용)

@@ -138,24 +138,24 @@ def test_no_stop_loss_blocks_automatic_tp_management(tmp_path):
 
 
 def test_btc_fast_sl_tightens_before_sl_check(tmp_path, monkeypatch):
-    """Phase 2C-B: BTC regime-change flag can tighten SL before TP1."""
+    """R9(2026-06-23): BTC fast profit-lock — moved≥trigger_R 시 SL tighten(regime 트리거 제거됨)."""
     monkeypatch.setenv("CRYPTO_BTC_FAST_SL_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_BTC_FAST_SL_ATR_MULT", "0.8")
+    monkeypatch.setenv("CRYPTO_BTC_FAST_SL_TRIGGER_R", "0.3")
     settings = _make_settings(tmp_path)
     broker = PaperBroker(settings)
     _open_long(broker, "BTCUSDT", qty=0.01, price=65000.0,
                stop_loss=64000.0, take_profit=66000.0)
-    pos = broker._positions["BTCUSDT"]
-    pos.regime_changed = True
 
     monitor = _make_monitor(broker, settings)
+    # moved=400 ≥ threshold(risk 1000×0.3=300) → fast_profit_r tighten. candidate=65400-250×0.8=65200.
     actions = monitor.check_and_act(
-        {"BTCUSDT": 65000.0},
+        {"BTCUSDT": 65400.0},
         atr_by_symbol={"BTCUSDT": 250.0},
     )
 
     assert "BTCUSDT" in broker.positions
-    assert broker.positions["BTCUSDT"].stop_loss == pytest.approx(64800.0)
+    assert broker.positions["BTCUSDT"].stop_loss == pytest.approx(65200.0)
     assert any("BTC fast SL" in a for a in actions)
 
 

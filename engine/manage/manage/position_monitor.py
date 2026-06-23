@@ -847,7 +847,7 @@ class PositionMonitor:
                                     current_price=mark,
                                     unrealized_pnl_pct=unrealized_pnl_pct,
                                     hold_minutes=hold_minutes,
-                                    reason_title="BTC fast SL — 레짐 변화/급변 대응",
+                                    reason_title="BTC fast SL — fast profit-lock(이익구간 SL 조임)",
                                     reason_details=[
                                         f"SL {_fast_sl.old_sl:.4f} → {_fast_sl.new_sl:.4f}",
                                         f"reason={_fast_sl.reason}",
