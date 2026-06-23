@@ -60,5 +60,6 @@
 
 ## 진행 로그
 - 2026-06-23: 전수감사(33 플래그) + 본 판정 설계 수립. 다음 = D-1 삭제군.
+- 2026-06-23 **D-1c 완료 → D-1 삭제군 종료**: dashboard_autostart 모듈+테스트+bot.py 호출부 삭제. 구 STOCKBOT_V2(9000 pnl_server) 웹서버 autostart 전용 deprecated(권위=V3 9101 별도기동, crypto_dashboard.json export 는 crypto_dashboard_state.py 별개라 안 깨짐). default OFF dead. pytest 5665 EXIT=0. 운영 모듈(order-path 무관)이라 Codex 불요. **D-1 삭제군(D-1a/b/c) 완료** — 다음 = D-2 과차단 재평가(cross_engine_filter·confirmation_candle 진입경로 active 조사 → 삭제 or swing-only).
 - 2026-06-23 **D-1b 완료**: mgmt_prompt_compact(IMP-370) 제거 → full 프롬프트 단일화. compact=full 축약본(별도 매매로직 아님)이라 삭제, full 항상 렌더로 history/news 미렌더 버그 해소(project_llm_saturation). context_builder `_mgmt_prompt_compact_enabled`+compact 분기 3곳 삭제·orchestrator news_seen 가드 제거·test_imp370 삭제·news_integration 회귀가드 변경. Codex S2 보완: full 에 "EXACT key names — NOT sl" 경고 이식(missing_new_sl 재발 방지)+import os 제거. pytest 5668 EXIT=0. Codex /codex-review S0/S1=0. 다음 = D-1c(dashboard_autostart).
 - 2026-06-23 **D-1a 완료**: dominance 방향가산점 제거(long/short_bonus_for 메서드 2 + btc/eth_long_bonus·altcoin_favored 필드 3 + DOMINANCE_SHORT_BIAS 플래그 — 소비처 0 dead + 방향=setup주도 도리위반. phase 분류=daily_bias 소비 유지) + bayesian_threshold 모듈+테스트 삭제(engine import 0, conviction 시기상조). pytest 5672 EXIT=0(−23 테스트). dead-code 제거(누수 없음). 다음 = D-1b(mgmt_compact, learning_loop=Codex)·D-1c(dashboard_autostart).

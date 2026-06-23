@@ -371,24 +371,9 @@ def main() -> None:
 
     settings = load_settings(mode=PAPER_MODE if _paper_mode else BINANCE_VIRTUAL_MODE)
 
-    try:
-        from engine.infra.ops.dashboard_autostart import maybe_start_dashboard_api
-        _dash = maybe_start_dashboard_api()
-        if not _dash.enabled:
-            logger.info("Dashboard API autostart disabled")
-        elif _dash.already_running:
-            logger.info("Dashboard API already running: %s", _dash.url)
-        elif _dash.started:
-            logger.info(
-                "Dashboard API autostarted: %s pid=%s state=%s",
-                _dash.url,
-                _dash.pid,
-                _dash.reason,
-            )
-        else:
-            logger.warning("Dashboard API autostart skipped/failed: %s", _dash.reason)
-    except Exception as _dash_exc:  # noqa: BLE001
-        logger.warning("Dashboard API autostart failed: %s", _dash_exc)
+    # R9/dormant-정리(2026-06-23): dashboard_autostart 제거 — 구 STOCKBOT_V2(9000 pnl_server)
+    # autostart 전용 모듈, deprecated(권위 대시보드=V3 9101, 별도 기동). 봇은 매매→crypto_dashboard.json
+    # export(crypto_dashboard_state.py)만 하고 웹서버는 안 띄움. default OFF dead → 삭제. [[project_dashboard_arch]]
 
     # IMP-075 (8차 검수 — 결함 8): tier_thresholds.yaml 부팅 시 검증.
     # 누락/오타 시 silent baseline degrade 차단 — 운영자에게 즉시 알림.
