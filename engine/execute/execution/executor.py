@@ -1972,20 +1972,20 @@ class Executor:
         except Exception:  # noqa: BLE001 — 실패 시 무영향(1.0)
             confluence_factor = 1.0
 
-        # D5 (AB-0027): vol-targeting 사이징 — vol_state 이산 리스크예산 배수 (off/observe=1.0).
+        # D5 (AB-0027): vol-targeting 사이징 — vol_state 이산 리스크예산 배수
+        # (R9 2026-06-23: observe 제거, enabled=live downside-only / off=1.0).
         vol_target_factor = 1.0
         try:
             from engine.risk.risk.vol_target_sizing import (
                 get_vol_target_factor as _vt_factor,
-                vol_target_sizing_mode as _vt_mode,
+                vol_target_sizing_enabled as _vt_enabled,
             )
             vol_target_factor, _vt_res = _vt_factor(snapshot)
-            if _vt_mode() != "off" and self._journal is not None and _vt_res.factor != 1.0:
+            if _vt_enabled() and self._journal is not None and _vt_res.factor != 1.0:
                 try:
                     self._journal.append_event("vol_target_sizing", {
                         "symbol": signal.symbol, "vol_state": _vt_res.vol_state,
                         "factor": _vt_res.factor, "applied": vol_target_factor,
-                        "mode": _vt_mode(),
                     })
                 except Exception:  # noqa: BLE001
                     pass

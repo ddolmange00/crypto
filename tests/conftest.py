@@ -340,12 +340,11 @@ def _disable_session_dynamic_in_tests(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _disable_vol_target_sizing_in_tests(monkeypatch):
-    """D5 env 격리 — `.env` 의 `CRYPTO_VOL_TARGET_SIZING_MODE=observe`(활성화)가 import bot 의
-    load_dotenv(override=True) 로 os.environ 에 누출되면, executor combined_mult 사이징 테스트가
-    vol_target_factor 경로를 타 (observe 면 1.0 이라 보통 무해하나 enforce 누출 시 사이즈 변동).
-    코드 default(off=1.0) 로 복귀. D5 자체 테스트는 monkeypatch.setenv 로 명시 검증한다.
+    """D5 env 격리 — R9(2026-06-23) observe 제거 후 default=ON(live downside-only). live default 가
+    executor combined_mult 사이징 테스트(vol_state 미설정 snapshot 이라도)에 끼어들지 않도록 명시 OFF.
+    D5 자체 테스트는 monkeypatch.setenv("...ENABLED","1") 로 live 검증한다.
     """
-    monkeypatch.delenv("CRYPTO_VOL_TARGET_SIZING_MODE", raising=False)
+    monkeypatch.setenv("CRYPTO_VOL_TARGET_SIZING_ENABLED", "0")
     monkeypatch.delenv("CRYPTO_VOL_TARGET_SIZE_UP_ENABLED", raising=False)
     for st in ("CALM", "NORMAL", "ELEVATED", "PANIC", "UNKNOWN"):
         monkeypatch.delenv(f"CRYPTO_VOL_TARGET_FACTOR_{st}", raising=False)

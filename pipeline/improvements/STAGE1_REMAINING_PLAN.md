@@ -69,7 +69,9 @@
   (low_vol 등)는 0-A 임계 먼저(직관 박기 금지). ✅ S4/S5 가 이 패턴의 첫 정리(df62ebc).
   - **R9 진행**: ✅confluence_boost(`4f97bf6`, size_mult observe→live) · ✅zone_entry_quality(이미 도리#6 폐기 확인=compliant,
     observe key=directional journal 도리#1) · ✅adaptive_time_stop(observe 제거→enabled live, Codex S0=0, default 거동 보존) ·
-    ⬜vol_target_sizing(default enforce) · ⬜vol_of_vol_gate · ⬜regime_engine_gate · ⬜tp_downward · ⬜pre_tp_giveback ·
+    ✅vol_target_sizing(observe→`CRYPTO_VOL_TARGET_SIZING_ENABLED` default ON=live **downside-only**, size-up 별도 opt-in 유지=Q1 안전.
+    실제 default 는 observe 였음=의도된 거동변경. Codex xhigh S0/S1=0. confluence 중첩=의도된 보수레이어 수용①) ·
+    ⬜vol_of_vol_gate · ⬜regime_engine_gate · ⬜tp_downward · ⬜pre_tp_giveback ·
     ⬜pre_tp_trail_defer · ⬜low_vol_entry_gate(0-A 임계) · ⬜over_extension_gate · ⬜trend_reversal ·
     ⬜triple_barrier(mode 확인) · ⬜partial_exit(mode 확인) · ⬜chandelier_stop(mode 확인).
 

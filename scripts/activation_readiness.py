@@ -164,14 +164,15 @@ def build_report() -> dict:
         "note": "정적 시계 ~20% 오류(아시아 폭증27%·US침체19%). 동적은 절대 BLOCK X(이벤트만). "
                 "changed-only 로깅 → elevated+OFF mult 상쇄·downgrade-only 시 0(benign).",
     }
-    d5_mode = _env("CRYPTO_VOL_TARGET_SIZING_MODE", "off") or "off"
+    # default ON (live downside-only) — module enabled() 와 동일 semantic.
+    d5_on = _env("CRYPTO_VOL_TARGET_SIZING_ENABLED", "1") not in ("0", "false", "off", "no")
     d5 = {
         "feature": "AB-0027 D5 vol-targeting 사이징",
-        "enabled": d5_mode in ("observe", "enforce"),
-        "enforce": d5_mode == "enforce",
+        "enabled": d5_on,
+        "enforce": d5_on,   # R9: observe 제거 — enabled=live downside-only
         "observe_signal": "journal: vol_target_sizing (factor≠1.0 시)",
         "observe_count": _obs("vol_target_sizing"), "dormancy": _DORMANCY["vol_target_sizing"],
-        "note": "vol_state 이산 리스크예산 배수. enforce 기본 downside-only(Q1 안전). ⚠️ enforce 전 confluence vol_state 중첩 재조정.",
+        "note": "vol_state 이산 리스크예산 배수. live 기본 downside-only(Q1 안전, size-up 별도 opt-in). confluence vol_state 중첩=의도된 보수레이어(R9).",
     }
     d6_mode = _env("CRYPTO_EXIT_VOL_CHANDELIER_MODE", "off") or "off"
     d6 = {
