@@ -681,14 +681,14 @@ class PositionMonitor:
                     logger.debug("would_manage_route observe skip %s: %s", symbol, _wmr_exc)
 
                 # TP 하향(조기익절): EXHAUSTION(추세 죽음+이익확보)에서만 TP 를 mark 쪽으로 당겨 확보.
-                # RUNNER 중엔 금지(승자컷 방지). default observe(기록만). _freeze 면 skip(부정확 좌표).
+                # RUNNER 중엔 금지(승자컷 방지). R9(2026-06-23): observe 제거 → enabled=live 적용 / off=rollback.
+                # _freeze 면 skip(부정확 좌표).
                 if not _freeze:
                     try:
                         from engine.manage.manage.tp_downward import (
-                            evaluate_tp_downward, tp_downward_mode,
+                            evaluate_tp_downward, tp_downward_enabled,
                         )
-                        _td_mode = tp_downward_mode()
-                        if _td_mode != "off":
+                        if tp_downward_enabled():
                             _td_atr = atr_by_symbol.get(symbol) if atr_by_symbol is not None else None
                             _td_trend = (trend_by_symbol or {}).get(symbol)
                             _td_aligned = None
@@ -703,15 +703,14 @@ class PositionMonitor:
                             )
                             if _td.should_lower:
                                 logger.info(
-                                    "[tp_downward] %s mode=%s %s new_tp1=%s new_tp2=%s",
-                                    symbol, _td_mode, _td.reason, _td.new_tp1, _td.new_tp2)
-                                if _td_mode == "enforce":
-                                    # TP 하향은 양방향이라 no-retreat 무관 — 현재가 안쪽 금지(candidate>mark long)
-                                    # + ratchet-SL 너머 손실측 금지(candidate>stop_loss long)를 evaluate 가 보장. 직접 적용.
-                                    if _td.new_tp1 is not None:
-                                        position.take_profit_1 = _td.new_tp1
-                                    if _td.new_tp2 is not None:
-                                        position.take_profit_2 = _td.new_tp2
+                                    "[tp_downward] %s %s new_tp1=%s new_tp2=%s",
+                                    symbol, _td.reason, _td.new_tp1, _td.new_tp2)
+                                # TP 하향은 양방향이라 no-retreat 무관 — 현재가 안쪽 금지(candidate>mark long)
+                                # + ratchet-SL 너머 손실측 금지(candidate>stop_loss long)를 evaluate 가 보장. 직접 적용.
+                                if _td.new_tp1 is not None:
+                                    position.take_profit_1 = _td.new_tp1
+                                if _td.new_tp2 is not None:
+                                    position.take_profit_2 = _td.new_tp2
                     except Exception as _td_exc:  # noqa: BLE001 — TP 하향 실패는 무영향(보수)
                         logger.debug("tp_downward skip %s: %s", symbol, _td_exc)
 

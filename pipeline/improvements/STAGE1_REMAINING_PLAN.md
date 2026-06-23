@@ -77,7 +77,10 @@
     ✅regime_engine_gate(observe→`CRYPTO_REGIME_ENGINE_GATE_ENABLED` default ON=live 억제, off=rollback.
     ADX×vol_state, side 미사용=품질게이트 enforce 적합. ADX 20/25=Wilder 0-A. legacy wrapper(decide)+executor+
     funnel stage_order 정합. Codex xhigh S0/S1=0, S2 보완: ACTIVATION.md·funnel·귀속편향문서(trend셋 vol_of_vol 중첩=first-block-wins, 이중차단 아님). _GATES 전부 졸업) ·
-    ⬜tp_downward · ⬜pre_tp_giveback ·
+    ✅tp_downward(observe→`CRYPTO_TP_DOWNWARD_ENABLED` default ON=live TP하향, off=rollback. EXHAUSTION 조기익절,
+    RUNNER 보호+SL-이익측 가드=검증설계. TP만 수정(SL불변·no-retreat무관·주문아님). pure fn 불변, 동적 wrapper 자동.
+    governance 키 없음. conftest 격리. Codex xhigh /codex-safety S0/S1=0, S2 보완: _env_float finite 가드+stale docstring) ·
+    ⬜pre_tp_giveback ·
     ⬜pre_tp_trail_defer · ⬜low_vol_entry_gate(0-A 임계) · ⬜over_extension_gate · ⬜trend_reversal ·
     ⬜triple_barrier(mode 확인) · ⬜partial_exit(mode 확인) · ⬜chandelier_stop(mode 확인).
 

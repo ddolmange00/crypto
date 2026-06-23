@@ -373,6 +373,15 @@ def _disable_regime_engine_gate_in_tests(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _disable_tp_downward_in_tests(monkeypatch):
+    """tp_downward 격리 — R9(2026-06-23) observe 제거 후 default=ON(live TP 하향). live default 가
+    position_monitor 통합테스트(EXHAUSTION + 이익확보 포지션)의 TP 를 실제로 내리지 않도록 명시 OFF.
+    pure function(evaluate_tp_downward)은 mode-무관이라 자체 테스트(test_tp_downward.py)는 영향 없음.
+    """
+    monkeypatch.setenv("CRYPTO_TP_DOWNWARD_ENABLED", "0")
+
+
+@pytest.fixture(autouse=True)
 def _disable_exit_vol_chandelier_in_tests(monkeypatch):
     """D6 env 격리 — `.env` 의 `CRYPTO_EXIT_VOL_CHANDELIER_MODE=observe`(활성화)가 import bot 의
     load_dotenv(override=True) 로 os.environ 에 누출되면, chandelier trail 테스트가 vol_state factor
