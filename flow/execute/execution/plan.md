@@ -35,7 +35,7 @@ engine/execute/execution/
 │   ├── LIVE enforce: support_resistance_gate·reversal_entry_gate(KEEP)·setup_quality_gate·entry_distance_floor·structural_stop·entry_reprice·trigger_price
 │   ├── OBSERVE: over_extension_gate·low_vol_entry_gate·price_divergence·pullback_queue·zone_entry_quality(방향record)
 │   ├── 품질점수만: regime_side_gate(veto 제거)
-│   └── DORMANT: btc_fast_sl·cross_engine_filter·confirmation_candle·gate_policy(legacy)
+│   └── DORMANT: btc_fast_sl(D-3 INTEGRATE 예정)·gate_policy(legacy) [cross_engine_filter·confirmation_candle = R9 D-2 삭제(dead 게이트)]
 ├── [회계·모델]
 │   ├── external_close_accounting·exit_accounting·r_multiples  청산 원장·R-multiple
 │   └── slippage_model(326)·cost_model(56)  슬리피지·비용(tier×session, walk-aware default OFF)

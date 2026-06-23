@@ -15,8 +15,7 @@ Each preset specifies overrides for:
                         MAX_LEVERAGE / MAX_DAILY_LOSS_PCT /
                         MAX_CONSECUTIVE_LOSSES / CRYPTO_MAX_PORTFOLIO_HEAT
     2. Safety toggles — CRYPTO_DRAWDOWN_DAMPER_ENABLED / CRYPTO_BREAKEVEN_R_ENABLED
-                        CRYPTO_CONFIRMATION_CANDLE_ENABLED /
-                        CRYPTO_CROSS_ENGINE_FILTER_ENABLED
+                        (R9 2026-06-23: confirmation_candle·cross_engine_filter 삭제 — dead 게이트)
     3. Edge toggles   — CRYPTO_GRADE_SIZING_ENABLED / CRYPTO_REVERSE_EXIT_ENABLED
     4. Sizing tuning  — CRYPTO_GRADE_SIZE_A_PLUS
 
@@ -99,8 +98,6 @@ _PROFILES: Dict[str, Dict[str, str]] = {
         "CRYPTO_DRAWDOWN_DAMPER_ENABLED":      "0",
         "CRYPTO_BREAKEVEN_R_ENABLED":          "1",
         "CRYPTO_BREAKEVEN_R_MULTIPLE":         "1.5",
-        "CRYPTO_CONFIRMATION_CANDLE_ENABLED":  "0",
-        "CRYPTO_CROSS_ENGINE_FILTER_ENABLED":  "0",
         "CRYPTO_GRADE_SIZING_ENABLED":         "1",
         "CRYPTO_GRADE_SIZE_A_PLUS":            "1.50",
         "CRYPTO_GRADE_SIZE_A":                 "1.20",
@@ -126,8 +123,6 @@ _PROFILES: Dict[str, Dict[str, str]] = {
         "CRYPTO_DRAWDOWN_DAMPER_ENABLED":      "1",
         "CRYPTO_BREAKEVEN_R_ENABLED":          "1",
         "CRYPTO_BREAKEVEN_R_MULTIPLE":         "1.0",
-        "CRYPTO_CONFIRMATION_CANDLE_ENABLED":  "0",
-        "CRYPTO_CROSS_ENGINE_FILTER_ENABLED":  "0",
         "CRYPTO_GRADE_SIZING_ENABLED":         "1",
         "CRYPTO_GRADE_SIZE_A_PLUS":            "1.30",
         "CRYPTO_GRADE_SIZE_A":                 "1.00",
@@ -152,8 +147,6 @@ _PROFILES: Dict[str, Dict[str, str]] = {
         "CRYPTO_DRAWDOWN_DAMPER_ENABLED":      "1",
         "CRYPTO_BREAKEVEN_R_ENABLED":          "1",
         "CRYPTO_BREAKEVEN_R_MULTIPLE":         "1.0",
-        "CRYPTO_CONFIRMATION_CANDLE_ENABLED":  "0",
-        "CRYPTO_CROSS_ENGINE_FILTER_ENABLED":  "0",
         "CRYPTO_GRADE_SIZING_ENABLED":         "1",
         "CRYPTO_GRADE_SIZE_A_PLUS":            "1.20",
         "CRYPTO_GRADE_SIZE_A":                 "1.00",
@@ -178,8 +171,6 @@ _PROFILES: Dict[str, Dict[str, str]] = {
         "CRYPTO_DRAWDOWN_DAMPER_ENABLED":      "1",
         "CRYPTO_BREAKEVEN_R_ENABLED":          "1",
         "CRYPTO_BREAKEVEN_R_MULTIPLE":         "0.8",
-        "CRYPTO_CONFIRMATION_CANDLE_ENABLED":  "1",
-        "CRYPTO_CROSS_ENGINE_FILTER_ENABLED":  "1",
         "CRYPTO_GRADE_SIZING_ENABLED":         "1",
         "CRYPTO_GRADE_SIZE_A_PLUS":            "1.10",
         "CRYPTO_GRADE_SIZE_A":                 "0.90",
@@ -204,8 +195,6 @@ _PROFILES: Dict[str, Dict[str, str]] = {
         "CRYPTO_DRAWDOWN_DAMPER_ENABLED":      "1",
         "CRYPTO_BREAKEVEN_R_ENABLED":          "1",
         "CRYPTO_BREAKEVEN_R_MULTIPLE":         "0.7",
-        "CRYPTO_CONFIRMATION_CANDLE_ENABLED":  "1",
-        "CRYPTO_CROSS_ENGINE_FILTER_ENABLED":  "1",
         "CRYPTO_GRADE_SIZING_ENABLED":         "1",
         "CRYPTO_GRADE_SIZE_A_PLUS":            "1.00",
         "CRYPTO_GRADE_SIZE_A":                 "0.80",

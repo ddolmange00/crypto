@@ -8,7 +8,7 @@ open-order reconcile 가 없어 leg2 GTC LIMIT 을 제출하고 "나중 체결"�
 본 모듈은 plan 만 만들고, 집행은 후속 슬라이스가 담당.
 
 엔진 whitelist(조건부 — mean-reversion/눌림형만 2-leg): DEFAULT + env override
-(cross_engine_filter 패턴). momentum/돌파형은 plan 미생성(단발 유지).
+(엔진셋 env override 패턴). momentum/돌파형은 plan 미생성(단발 유지).
 
 leg2 가격(IMP-324): `leg2_placement.select_leg2_placement` 위임 — **구조 지지선**(피보 골든포켓/
 스윙 저고점) 우선, 구조 후보 없으면 single-leg(고정 fraction 은 env 명시 시만 fallback).

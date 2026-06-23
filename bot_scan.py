@@ -755,26 +755,10 @@ def _run_scan_once_impl() -> Optional[str]:
         except Exception as _pc_exc:  # noqa: BLE001 — 관측 전용, 라이브 발주 무영향
             logger.debug("[paired_champion] log fail-soft: %s", _pc_exc)
 
-        # IMP-020 (2026-05-23): 크로스 엔진 확신도 필터.
-        # default OFF. ON 시 BreakdownSignal 등 target 엔진은 다른 엔진 1+
-        # 동의(같은 방향) 없으면 진입 차단.
-        try:
-            from engine.execute.execution import cross_engine_filter as _cef
-            if not _cef.passes(signal, candidates):
-                logger.info(
-                    "[IMP-020] %s %s blocked — cross-engine confirms < %d",
-                    signal.symbol, signal.engine_name, _cef.get_min_confirms(),
-                )
-                _maybe_log_blocked_opportunity(
-                    signal,
-                    reason=f"cross_engine_confirms<{_cef.get_min_confirms()}",
-                    source="cross_engine_filter",
-                    regime=_grade_regime if "_grade_regime" in locals() else "neutral",
-                )
-                continue
-        except Exception as _cef_exc:  # noqa: BLE001
-            logger.warning("[IMP-020] cross_engine_filter failed %s: %s",
-                           signal.symbol, _cef_exc)
+        # R9/dormant-정리(2026-06-23): cross_engine_filter(IMP-020) 삭제 — candidate 루프는
+        # fill 기준 dead(enqueue 가 게이트보다 앞, 실제 fill=scenario watcher)라 fill 영향 0이고,
+        # 다엔진 합의 강제는 신호다양성 도리([[feedback_signal_diversity]] 독립신호=무기) 정면충돌.
+        # ※ cross_engine_confluence(observe boost, 별개 모듈)는 보존.
 
         # IMP-052: 3-tier Alt-gate — BTC / Major-alt / Small-alt 전략 분기
         try:
@@ -970,17 +954,8 @@ def _run_scan_once_impl() -> Optional[str]:
         except Exception as _skew_exc:  # noqa: BLE001
             logger.debug("[IMP-054] skew score failed: %s", _skew_exc)
 
-        # IMP-013 (2026-05-23): 확인봉 게이트 — false breakout 필터.
-        # 발화 봉 close + 다음 봉 재발화 시에만 진입 허용. default OFF.
-        try:
-            from engine.execute.execution import confirmation_candle as _cc
-            if not _cc.evaluate(signal, snapshot):
-                logger.info("[IMP-013] %s %s deferred — awaiting confirmation candle",
-                            signal.symbol, signal.side)
-                continue
-        except Exception as _cc_exc:  # noqa: BLE001
-            logger.warning("[IMP-013] confirmation_candle failed %s: %s",
-                           signal.symbol, _cc_exc)
+        # R9/dormant-정리(2026-06-23): confirmation_candle(IMP-013) 삭제 — candidate 루프 dead(enqueue
+        # 이후 게이트, fill 영향 0) + 15m 봉 1봉 지연이 style-blind(scalp 사멸) = 과차단. 떠도는 미완성 제거.
 
         # IMP-069 (2026-05-23): 역신호 조기 청산.
         # 보유 중인 *반대* 방향 포지션 + 신규 시그널 score ≥ threshold → 조기 청산 후
