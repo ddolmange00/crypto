@@ -1952,15 +1952,15 @@ class Executor:
         except Exception:  # noqa: BLE001
             grade_factor = 1.0
 
-        # AB-0030: confluence 다엣지 정렬 → 차등 사이징 (off/observe=1.0, enforce=적용).
+        # AB-0030: confluence 다엣지 정렬 → 차등 사이징 (R9 2026-06-23: observe 제거, enabled=live / off=1.0).
         confluence_factor = 1.0
         try:
             from engine.decide.signal.confluence_boost import (
                 get_confluence_size_mult as _conf_mult,
-                confluence_boost_mode as _conf_mode,
+                confluence_boost_enabled as _conf_enabled,
             )
             confluence_factor, _conf_res = _conf_mult(snapshot, signal.side)
-            if _conf_mode() != "off" and self._journal is not None and _conf_res.count != 2:
+            if _conf_enabled() and self._journal is not None and _conf_res.count != 2:
                 try:
                     self._journal.append_event("confluence_boost", {
                         "symbol": signal.symbol, "side": signal.side,

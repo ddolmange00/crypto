@@ -4,7 +4,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from engine.decide.signal.confluence_boost import (
-    confluence_boost_mode, evaluate_confluence, get_confluence_size_mult,
+    confluence_boost_enabled, evaluate_confluence, get_confluence_size_mult,
 )
 
 
@@ -13,14 +13,15 @@ def _snap(regime="neutral", vol_state="unknown", vov=False, funding=0.0):
                            vol_of_vol_high=vov, funding_rate=funding)
 
 
-class TestMode:
-    def test_default_observe(self, monkeypatch):
-        monkeypatch.delenv("CRYPTO_CONFLUENCE_BOOST_MODE", raising=False)
-        assert confluence_boost_mode() == "observe"
+class TestEnabled:
+    def test_default_enabled_live(self, monkeypatch):
+        """R9: observe 제거 — default ON(live)."""
+        monkeypatch.delenv("CRYPTO_CONFLUENCE_BOOST_ENABLED", raising=False)
+        assert confluence_boost_enabled() is True
 
-    def test_invalid_to_off(self, monkeypatch):
-        monkeypatch.setenv("CRYPTO_CONFLUENCE_BOOST_MODE", "xx")
-        assert confluence_boost_mode() == "off"
+    def test_off_disables(self, monkeypatch):
+        monkeypatch.setenv("CRYPTO_CONFLUENCE_BOOST_ENABLED", "0")
+        assert confluence_boost_enabled() is False
 
 
 class TestEvaluate:
@@ -59,23 +60,19 @@ class TestEvaluate:
 
 class TestApply:
     def test_off_no_op(self, monkeypatch):
-        monkeypatch.setenv("CRYPTO_CONFLUENCE_BOOST_MODE", "off")
+        monkeypatch.setenv("CRYPTO_CONFLUENCE_BOOST_ENABLED", "0")
         applied, res = get_confluence_size_mult(_snap("on", "calm", False, -0.0001), "long")
         assert applied == 1.0
-        assert res.size_mult == 1.25   # 판정은 산출(observe 용)
+        assert res.size_mult == 1.25   # 판정은 산출(off 여도)
 
-    def test_observe_no_op(self, monkeypatch):
-        monkeypatch.setenv("CRYPTO_CONFLUENCE_BOOST_MODE", "observe")
-        applied, _ = get_confluence_size_mult(_snap("on", "calm", False, -0.0001), "long")
-        assert applied == 1.0
-
-    def test_enforce_applies(self, monkeypatch):
-        monkeypatch.setenv("CRYPTO_CONFLUENCE_BOOST_MODE", "enforce")
+    def test_default_enabled_applies_live(self, monkeypatch):
+        """R9: default(enabled) → mult live 적용(observe 없음)."""
+        monkeypatch.delenv("CRYPTO_CONFLUENCE_BOOST_ENABLED", raising=False)
         applied, _ = get_confluence_size_mult(_snap("on", "calm", False, -0.0001), "long")
         assert applied == 1.25
 
     def test_env_override(self, monkeypatch):
-        monkeypatch.setenv("CRYPTO_CONFLUENCE_BOOST_MODE", "enforce")
+        monkeypatch.delenv("CRYPTO_CONFLUENCE_BOOST_ENABLED", raising=False)
         monkeypatch.setenv("CRYPTO_CONFLUENCE_MULT_4", "1.5")
         applied, _ = get_confluence_size_mult(_snap("on", "calm", False, -0.0001), "long")
         assert applied == 1.5

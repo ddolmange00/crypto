@@ -13,7 +13,8 @@ orderbook/ichimoku) 기반. 본 모듈은 **base score 를 안 건드리고**(�
   4. funding flow 정렬 — 롱:funding≤0(숏 crowd, 숏이 지불) / 숏:funding≥0.
 
 count 0~4 → size_mult: 많을수록 크게(상한 1.25), 적을수록 작게(하한 0.7). 순수 판정 모듈.
-mode observe(기본, journal)/enforce(size_mult 적용)/off(rollback). 부작용 없음 — 적용은 executor.
+R9(2026-06-23, 대표님 도리): observe 중간상태 제거 — enabled(기본 ON=live, size_mult 적용) / off(rollback).
+부작용 없음 — 적용은 executor. size_mult 하류 risk_engine notional/risk cap 이 최종 안전망.
 """
 from __future__ import annotations
 
@@ -25,10 +26,12 @@ from typing import Tuple
 _DEFAULT_MULT_BY_COUNT = {4: 1.25, 3: 1.10, 2: 1.00, 1: 0.85, 0: 0.70}
 
 
-def confluence_boost_mode() -> str:
-    """off | observe | enforce. default observe."""
-    raw = os.environ.get("CRYPTO_CONFLUENCE_BOOST_MODE", "observe").strip().lower()
-    return raw if raw in ("off", "observe", "enforce") else "off"
+def confluence_boost_enabled() -> bool:
+    """on/off (default ON=live). R9(2026-06-23, 대표님 도리): observe 중간상태 제거 — 검증설계는 live 고정,
+    단순 on/off 만 허용. size_mult 는 [0.70,1.25] bounded + 하류 risk_engine cap → 검증설계로 live.
+    off(env CRYPTO_CONFLUENCE_BOOST_ENABLED=0)=rollback(size_mult 미적용=1.0)."""
+    raw = os.environ.get("CRYPTO_CONFLUENCE_BOOST_ENABLED", "1").strip().lower()
+    return raw not in ("0", "false", "no", "off", "")
 
 
 def _mult_for_count(count: int) -> float:
@@ -96,8 +99,7 @@ def evaluate_confluence(snapshot, side: str) -> ConfluenceResult:
 
 
 def get_confluence_size_mult(snapshot, side: str) -> Tuple[float, ConfluenceResult]:
-    """executor 가 호출 — (적용 size_mult, 판정결과). off/observe → 1.0(무영향), enforce → mult."""
+    """executor 가 호출 — (적용 size_mult, 판정결과). enabled → mult(live), off → 1.0(rollback)."""
     res = evaluate_confluence(snapshot, side)
-    mode = confluence_boost_mode()
-    applied = res.size_mult if mode == "enforce" else 1.0
+    applied = res.size_mult if confluence_boost_enabled() else 1.0
     return applied, res

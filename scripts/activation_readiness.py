@@ -58,7 +58,7 @@ _INDEPENDENT = [
 _GATES = [
     ("AB-0028 vol-of-vol freeze", "CRYPTO_VOL_OF_VOL_FREEZE_MODE", "vol_of_vol_freeze_observe", 1),
     ("AB-0031 regime engine gate", "CRYPTO_REGIME_ENGINE_GATE_MODE", "regime_engine_gate_observe", 2),
-    ("AB-0030 confluence boost",  "CRYPTO_CONFLUENCE_BOOST_MODE", "confluence_boost", 3),
+    # AB-0030 confluence boost = R9(2026-06-23) observe 제거 → live 고정(CRYPTO_CONFLUENCE_BOOST_ENABLED) → 게이트 졸업.
 ]
 # D3 RVOL-tod 는 engine-evaluate 레벨 게이트 → observe 신호가 trade_journal 이 아니라 로그
 # (rvol_tod_observe). 2-플래그(ENABLED/ENFORCE) 상태만 표시(표본은 봇 로그 grep 으로 검토).
