@@ -59,6 +59,14 @@
   을 결정론적 상속**(`_dc.replace` 가 trade_style 미변경). §7 S3 "우연적 style" = 실제로는 *score-deterministic*
   (강한 신호가 entry geometry/style 주도, 순서 무관) + shadow ledger-only(live 아님) → **갭 아님**. 회귀-lock
   테스트 `test_select_shadow_signal_mtf_boosted_inherits_strongest_style`(style 상속 + 순서무관 결정론) 추가. 코드 변경 0.
+- 🔶 **R9 — observe/enforce 토글 잔재 sweep** (대표님 도리 2026-06-23: observe 없음, 검증된 방식 다 씀). S4/S5
+  외 ~16개 게이트가 observe/enforce 3-state 토글(observe-first 폐기 前 잔재): manage(triple_barrier·adaptive_time_stop·
+  pre_tp_trail_defer·tp_downward·pre_tp_giveback·chandelier_stop·partial_exit) · decide/signal(confluence_boost·
+  vol_of_vol_gate·trend_reversal) · execute(low_vol_entry_gate·over_extension_gate·zone_entry_quality) · risk(vol_target_sizing·
+  regime_engine_gate). **각 게이트 분류 후 정리**: ① 검증설계 → enforce **live 고정**(observe 제거) / ② 진짜 독립무기 →
+  단순 on/off(observe 중간상태 제거) / ③ 미검증·placeholder 임계 → 0-A 임계 확정 후 live, 또는 삭제. **게이트별 증분**
+  (각: 분류근거 file:line → observe 제거 → 회귀0 + order-path 면 Codex /codex-safety). ⚠️ placeholder 임계 게이트
+  (low_vol 등)는 0-A 임계 먼저(직관 박기 금지). ✅ S4/S5 가 이 패턴의 첫 정리(df62ebc).
 
 ## GATED (대표님 승인 영역 — 2026-06-23 "각각 최고 진행법 브리핑+진행" 지시)
 - ✅ **W3 entry_params — 설계결정 종결: RETIRE**(대표님 게이트 승인). entry 좌표 SSOT = zone-scenario
@@ -67,16 +75,17 @@
 - 🔶 **⑤ enforce — S3 완료·S4/S5 잔여**: S3(구조 TP target enforce)=이미 live(dynamic_tp_reanchor.py:162,
   structural_exit_target ratchet). **S4(thesis 무효화→실청산)·S5(구조 SL enforce)=observe-only(#3b)·미enforce.**
   ⚠️ 실청산 order-path + [[feedback_early_exit_opportunity_cost]](조기컷=봇 #1 실패모드) → 보수적 진행:
-  - ✅ **S4 완료 `3ccafc1`**: thesis 무효화 → reduce_only 전량청산 enforce. `_thesis_exit_mode()`
-    (CRYPTO_THESIS_EXIT_MODE, default observe=byte-identical / enforce=실청산, 대표님 플래그로 활성).
-    Codex /codex-safety xhigh S0=0. ⭐S1 수정: enforce 는 **종가확인(closed_close) 필수**(require_closed_close,
-    mark/wick 단발 청산 차단=조기컷 방지). MSS flip 무효화는 가격독립 유지. _close_full=reduce_only+risk gate
-    +kill_switch 경유(주문 단일경로 불변). S2: THESIS_INVALIDATED taxonomy/structural-exit 분류 추가. 신규 4 테스트.
-  - ✅ **S5 완료 `5985036`**(GPT+Codex 교차검수): 구조 SL backstop = structural_invalidation ∓ buffer×ATR →
-    set_stop_loss(no-retreat) 경유. S4 직후·SL-hit 前. mode 토글(CRYPTO_STRUCTURAL_SL_MODE default observe=
-    byte-identical / enforce=대표님 플래그). buffer 0.5×ATR(env, Stage2 cohort 0.5/0.75/1.0). **대표님 GPT 독립검수
-    조건부승인**(S4 보완 catastrophe·buffer 너머·no-retreat·observe 기본) + **Codex /codex-safety xhigh S0=0**
-    (S2 2건 수정: _ssl_would↔SSOT 계약·buffer>0). GPT 지정 6 테스트. 설계 SSOT=S5_STRUCTURAL_SL_ENFORCE_SPEC.md.
+  - ✅ **S4 완료 `3ccafc1`→`df62ebc`**: thesis 무효화 → reduce_only 전량청산. **observe 토글 제거 → 검증설계=live
+    고정(df62ebc, 대표님 도리 교정).** Codex /codex-safety xhigh S0=0. ⭐ enforce 는 **종가확인(closed_close) 필수**
+    (require_closed_close, mark/wick 단발 청산 차단=조기컷 방지). MSS flip 무효화는 가격독립 유지. _close_full=
+    reduce_only+risk gate+kill_switch 경유(주문 단일경로 불변). THESIS_INVALIDATED taxonomy 추가.
+  - ✅ **S5 완료 `5985036`→`df62ebc`**(GPT+Codex 교차검수): 구조 SL backstop = structural_invalidation ∓ buffer×ATR →
+    set_stop_loss(no-retreat) 경유. S4 직후·SL-hit 前. **observe 토글 제거 → live 고정(df62ebc).** buffer 0.5×ATR
+    (env 키=Stage2 cohort 0.5/0.75/1.0 튜닝용). GPT 독립검수(S4 보완 catastrophe·buffer 너머·no-retreat) + Codex
+    /codex-safety xhigh S0=0(S2 2건 수정). 설계 SSOT=S5_STRUCTURAL_SL_ENFORCE_SPEC.md.
+  > ⚠️ **observe 토글 제거(df62ebc, 대표님 도리)**: observe/enforce mode = 매매방식 두 시스템 공존 = observe-first
+  > 위반. 검증설계는 live 고정(observe 없음, 검증된 방식은 다 씀). 근본원인=GPT 검수 'observe 기본' 권고 휩쓸림
+  > → GPT=알고리즘 아이디어만, 프로세스는 우리 도리로 거름([[feedback_observe_first_abolished]] 재발사례 2026-06-23).
 
 ## 진행 로그
 - 2026-06-22: 계획 수립. style-separation 캠페인 완료(S1~S5, kelly 는 병렬세션). 다음 = R1.
