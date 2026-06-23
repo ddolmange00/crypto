@@ -401,14 +401,13 @@ def _disable_low_vol_entry_gate_in_tests(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _disable_exit_vol_chandelier_in_tests(monkeypatch):
-    """D6 env 격리 — `.env` 의 `CRYPTO_EXIT_VOL_CHANDELIER_MODE=observe`(활성화)가 import bot 의
-    load_dotenv(override=True) 로 os.environ 에 누출되면, chandelier trail 테스트가 vol_state factor
-    경로를 타 SL 산출이 흔들린다(observe 면 무변경이나 enforce 누출 시 trail mult 변동). 코드
-    default(off) 로 복귀. D6 자체 테스트는 monkeypatch.setenv 로 명시 검증한다.
+    """D6 env 격리 — R9(2026-06-23) mode 토글 폐기 후 on/off default OFF. `.env` 누출로 D6 적응이
+    켜지면 chandelier/partial/maxhold 테스트의 SL/exit 산출이 흔들리므로 코드 default(OFF=적응 미적용)
+    로 복귀. D6 자체 테스트는 monkeypatch.setenv("...ENABLED","1") 로 명시 검증한다.
     """
-    monkeypatch.delenv("CRYPTO_EXIT_VOL_CHANDELIER_MODE", raising=False)
-    monkeypatch.delenv("CRYPTO_EXIT_VOL_PARTIAL_MODE", raising=False)
-    monkeypatch.delenv("CRYPTO_EXIT_VOL_MAXHOLD_MODE", raising=False)
+    monkeypatch.delenv("CRYPTO_EXIT_VOL_CHANDELIER_ENABLED", raising=False)
+    monkeypatch.delenv("CRYPTO_EXIT_VOL_PARTIAL_ENABLED", raising=False)
+    monkeypatch.delenv("CRYPTO_EXIT_VOL_MAXHOLD_ENABLED", raising=False)
     monkeypatch.delenv("CRYPTO_EXIT_VOL_MAXHOLD_LENGTHEN_ENABLED", raising=False)
 
 

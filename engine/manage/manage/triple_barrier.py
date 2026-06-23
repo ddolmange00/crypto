@@ -192,10 +192,13 @@ def resolve_max_hold(position: Position, favorable_r: Optional[float] = None) ->
     return get_max_hold_minutes(position.trade_style)
 
 
-def _exit_vol_maxhold_mode() -> str:
-    """AB-0027 D6 slice3: off | observe | enforce. default observe."""
-    raw = os.environ.get("CRYPTO_EXIT_VOL_MAXHOLD_MODE", "observe").strip().lower()
-    return raw if raw in ("off", "observe", "enforce") else "off"
+def _exit_vol_maxhold_enabled() -> bool:
+    """AB-0027 D6 slice3: vol_state max_hold 적응 on/off. **default OFF**.
+    R9(2026-06-23, 대표님 도리): observe/enforce mode 토글 제거. 적응 방향 미검증(ACTIVATION:
+    최고위험, panic 연장 치명) → 검증설계 아님 = live 강제 금지. default OFF(=과거 observe/off
+    byte-identical), opt-in(env=1)=적응(과거 enforce, downside-only=panic/elevated 단축만)."""
+    raw = os.environ.get("CRYPTO_EXIT_VOL_MAXHOLD_ENABLED", "0").strip().lower()
+    return raw not in ("0", "false", "no", "off", "")
 
 
 def _maxhold_lengthen_enabled() -> bool:
@@ -212,26 +215,16 @@ def _maxhold_lengthen_enabled() -> bool:
 
 
 def apply_vol_state_to_max_hold(base_hold: int, vol_state: Optional[str]) -> int:
-    """D6 slice3: max_hold(분)을 vol_state 로 적응. off/observe → base 그대로(byte-identical).
+    """D6 slice3: max_hold(분)을 vol_state 로 적응. off(default) → base 그대로(byte-identical).
 
-    enforce → base × max_hold_vol_factor. **downside-only 기본**: panic/elevated 단축(노출↓);
+    on → base × max_hold_vol_factor. **downside-only 기본**: panic/elevated 단축(노출↓);
     calm 연장(factor>1.0)은 lengthen 서브플래그 OFF(기본)면 무시 → 보유 연장 금지(치명방향 차단).
     결과는 ≥1분(양수) 보장. vol_state None / factor 1.0 → 무변경.
     """
     # Codex S2: base_hold≤0 = time-stop 비활성(>0 게이트). D6 가 1분으로 뒤집지 않게 그대로 반환.
     if base_hold is None or base_hold <= 0:
         return base_hold
-    mode = _exit_vol_maxhold_mode()
-    if mode != "enforce" or vol_state is None:
-        if mode == "observe" and vol_state is not None:
-            try:
-                from engine.decide.signal.threshold_resolver import max_hold_vol_factor
-                f = max_hold_vol_factor(vol_state)
-                if f != 1.0:
-                    logger.info("[exit_vol] max_hold %d->%d vol=%s (observe, 무적용)",
-                                base_hold, max(1, int(round(base_hold * f))), vol_state)
-            except Exception:  # noqa: BLE001
-                pass
+    if not _exit_vol_maxhold_enabled() or vol_state is None:
         return base_hold
     try:
         from engine.decide.signal.threshold_resolver import max_hold_vol_factor
@@ -246,7 +239,7 @@ def apply_vol_state_to_max_hold(base_hold: int, vol_state: Optional[str]) -> int
         adjusted = max(1, int(round(base_hold * factor)))
     except (TypeError, ValueError, OverflowError):
         return base_hold
-    logger.info("[exit_vol] max_hold %d->%d vol=%s (enforce)", base_hold, adjusted, vol_state)
+    logger.info("[exit_vol] max_hold %d->%d vol=%s (enabled)", base_hold, adjusted, vol_state)
     return adjusted
 
 

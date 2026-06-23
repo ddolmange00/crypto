@@ -184,8 +184,8 @@ def test_tp1_scalp_50pct(tmp_path):
 
 
 def test_tp1_d6_vol_partial_off_is_identity(tmp_path, monkeypatch):
-    """D6 slice2: CRYPTO_EXIT_VOL_PARTIAL_MODE off(default) → 정적 50% 청산(byte-identical)."""
-    monkeypatch.delenv("CRYPTO_EXIT_VOL_PARTIAL_MODE", raising=False)
+    """D6 slice2: CRYPTO_EXIT_VOL_PARTIAL_ENABLED off(default) → 정적 50% 청산(byte-identical)."""
+    monkeypatch.delenv("CRYPTO_EXIT_VOL_PARTIAL_ENABLED", raising=False)
     monkeypatch.setenv("CRYPTO_VOL_STATE_ENABLED", "1")
     settings = _make_settings(tmp_path)
     broker = PaperBroker(settings)
@@ -201,7 +201,7 @@ def test_tp1_d6_vol_partial_off_is_identity(tmp_path, monkeypatch):
 def test_tp1_d6_vol_partial_enforce_panic_takes_more(tmp_path, monkeypatch):
     """D6 slice2: enforce + panic → scalp 0.50×1.5=0.75 청산(남은 ≈0.025)."""
     monkeypatch.setenv("CRYPTO_VOL_STATE_ENABLED", "1")
-    monkeypatch.setenv("CRYPTO_EXIT_VOL_PARTIAL_MODE", "enforce")
+    monkeypatch.setenv("CRYPTO_EXIT_VOL_PARTIAL_ENABLED", "1")
     settings = _make_settings(tmp_path)
     broker = PaperBroker(settings)
     _open_long(broker, "BTCUSDT", qty=0.10, price=65000.0,
@@ -219,7 +219,7 @@ def test_d6_maxhold_enforce_panic_cuts_time_stop(tmp_path, monkeypatch):
     monkeypatch.setenv("CRYPTO_MAX_HOLD_SCALP_MIN", "60")
     settings = _make_settings(tmp_path)
     # off: max_hold 60 > 40분 보유 → TIME_STOP 미발화(포지션 잔존).
-    monkeypatch.delenv("CRYPTO_EXIT_VOL_MAXHOLD_MODE", raising=False)
+    monkeypatch.delenv("CRYPTO_EXIT_VOL_MAXHOLD_ENABLED", raising=False)
     broker = PaperBroker(settings)
     _open_long(broker, "BTCUSDT", qty=0.10, price=65000.0,
                stop_loss=64000.0, take_profit=66000.0, take_profit_2=67000.0)
@@ -231,7 +231,7 @@ def test_d6_maxhold_enforce_panic_cuts_time_stop(tmp_path, monkeypatch):
     assert "BTCUSDT" in broker.positions, "off: 40<60 → TIME_STOP 미발화, 잔존"
 
     # enforce: panic → max_hold 30 < 40분 → TIME_STOP 발화(전량청산).
-    monkeypatch.setenv("CRYPTO_EXIT_VOL_MAXHOLD_MODE", "enforce")
+    monkeypatch.setenv("CRYPTO_EXIT_VOL_MAXHOLD_ENABLED", "1")
     broker2 = PaperBroker(settings)
     _open_long(broker2, "BTCUSDT", qty=0.10, price=65000.0,
                stop_loss=64000.0, take_profit=66000.0, take_profit_2=67000.0)

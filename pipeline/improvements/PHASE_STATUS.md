@@ -83,7 +83,7 @@
 | **② 차트패턴/방향** | Stage 1 | ✅ 설계+구현 (C-1~C-6) | [decide/signal](../../flow/decide/signal.md) | SIGNAL_SCENARIO_REDESIGN.md | decide/signal |
 | **③ 지지저항** | Stage 1 | ✅ 직교 family(deriv liq·vnode hvn) 빌드+배선+lock(R1 `7e513dd`). 남은 IC/AUC·I-2 WS·I-5 Deribit=Stage-2/데이터·인프라 게이트 | [observe/analysis](../../flow/observe/analysis.md) | SR_OBSERVE_REDESIGN.md | observe/analysis(zone_score·sr_levels) |
 | **④ 진입발주** | Stage 1 | ✅ ④-D′ 실교체 + STEP4 6-named-scenario 구현+테스트(R2: 7-상태머신 불요 확정, 엔진이 이벤트검출→tight-SL retest 통일). W1 WS-scalp 봉합됨. 남은 좌표공식 정밀화=Stage-2 | [decide/scenario](../../flow/decide/scenario.md) | ENTRY_ORDER_REDESIGN.md, STEP4_NAMED_SCENARIOS_DESIGN.md | decide/scenario·thesis·grade, execute |
-| **⑤ 포지션관리** | Stage 1 | ✅ **전부 완료(enforce live 고정)** — S0a+S1+S2+S3(TP)+S4(thesis 무효화 청산)+S5(구조 SL backstop, GPT+Codex S0=0)+P1+carry P2/P3/P4. **observe 토글 제거→검증설계 live(df62ebc, 대표님 도리)**. 수치 cohort 튜닝=Stage 2. ⚠️ 타 컴포넌트 observe/enforce 잔재 sweep=R9 | [manage/monitor](../../flow/manage/monitor/plan.md) | POSITION_MANAGE_REDESIGN.md | manage/manage·monitor |
+| **⑤ 포지션관리** | Stage 1 | ✅ **전부 완료(enforce live 고정)** — S0a+S1+S2+S3(TP)+S4(thesis 무효화 청산)+S5(구조 SL backstop, GPT+Codex S0=0)+P1+carry P2/P3/P4. **observe 토글 제거→검증설계 live(df62ebc, 대표님 도리)**. 수치 cohort 튜닝=Stage 2. ✅ **R9 완료(2026-06-23)**: 타 컴포넌트 observe/enforce 토글 13게이트 sweep 종료(검증설계 live 11 + 데이터반증/미검증 비활성무기 OFF 2: over_extension·D6 exit_vol 3종). 전 게이트 Codex S0/S1=0. SSOT=STAGE1_REMAINING_PLAN R9 | [manage/monitor](../../flow/manage/monitor/plan.md) | POSITION_MANAGE_REDESIGN.md | manage/manage·monitor |
 
 > ①·③ 은 둘 다 observe/analysis 엔진(코드 공유) → 계획도 한 파일에 슬라이스 구분 누적.
 

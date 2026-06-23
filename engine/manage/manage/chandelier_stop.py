@@ -209,22 +209,25 @@ def update_position_sl_ratchet(position: Position, new_sl: float) -> bool:
         return False
 
 
-def _exit_vol_chandelier_mode() -> str:
-    """AB-0027 D6: off | observe | enforce. default observe."""
-    raw = os.environ.get("CRYPTO_EXIT_VOL_CHANDELIER_MODE", "observe").strip().lower()
-    return raw if raw in ("off", "observe", "enforce") else "off"
+def _exit_vol_chandelier_enabled() -> bool:
+    """AB-0027 D6: vol_state chandelier mult 적응 on/off. **default OFF**.
+    R9(2026-06-23, 대표님 도리): observe/enforce mode 토글 제거. 이 적응은 *방향 미검증*
+    (ACTIVATION: elevated 평균회귀 vs noise-stop 회피 상충) → 검증설계 아님 = live 강제 금지.
+    default OFF(=과거 observe/off 거동 byte-identical, 적응 미적용). opt-in(env=1)=적응 적용(과거 enforce).
+    Stage-2 에서 방향 검증되면 활성."""
+    raw = os.environ.get("CRYPTO_EXIT_VOL_CHANDELIER_ENABLED", "0").strip().lower()
+    return raw not in ("0", "false", "no", "off", "")
 
 
 def _apply_vol_state_to_mult(
     base_mult: float, vol_state: Optional[str], position: Position
 ) -> float:
-    """D6: vol_state 배수를 chandelier mult 에 적용. off/observe → base 그대로(곱 라인 미실행=byte-identical).
+    """D6: vol_state 배수를 chandelier mult 에 적용. off(default) → base 그대로(byte-identical).
 
-    enforce → base × chandelier_vol_factor(panic wider/calm tighter). 최종 clamp 는 호출부
+    on → base × chandelier_vol_factor(panic wider/calm tighter). 최종 clamp 는 호출부
     resolve_position_mult([1.0,4.0])가 보장(defense-in-depth). vol_state None/factor 1.0 → 무변경.
     """
-    mode = _exit_vol_chandelier_mode()
-    if mode == "off" or vol_state is None:
+    if not _exit_vol_chandelier_enabled() or vol_state is None:
         return base_mult
     try:
         from engine.decide.signal.threshold_resolver import chandelier_vol_factor
@@ -240,11 +243,7 @@ def _apply_vol_state_to_mult(
     # 일반 trail bound(LLM override 경로)는 downstream resolve_position_mult 가 별도 관할.
     adjusted = max(_D6_MULT_FLOOR, min(_D6_MULT_CEIL, base_mult * factor))
     _sym = getattr(position, "symbol", "?")
-    if mode == "observe":
-        logger.info("[exit_vol] chandelier %s mult %.2f->%.2f vol=%s (observe, 무적용)",
-                    _sym, base_mult, adjusted, vol_state)
-        return base_mult   # observe: 무변경 (곱 라인 결과 미사용)
-    logger.info("[exit_vol] chandelier %s mult %.2f->%.2f vol=%s (enforce)",
+    logger.info("[exit_vol] chandelier %s mult %.2f->%.2f vol=%s (enabled)",
                 _sym, base_mult, adjusted, vol_state)
     return adjusted
 
@@ -260,8 +259,8 @@ def apply_chandelier_trailing(
 
     Returns: True if SL was ratcheted this cycle.
 
-    ``vol_state`` (D6, AB-0027): off/observe → 무영향, enforce → trail mult 를 vol_state 배수로
-    조정(panic wider noise-stop 회피 / calm tighter). ratchet 단방향이라 loosening 도 SL 후퇴 없음.
+    ``vol_state`` (D6, AB-0027, R9 2026-06-23 on/off): off(default) → 무영향, on → trail mult 를
+    vol_state 배수로 조정(panic wider noise-stop 회피 / calm tighter). ratchet 단방향이라 loosening 도 SL 후퇴 없음.
     """
     if not is_enabled():
         return False

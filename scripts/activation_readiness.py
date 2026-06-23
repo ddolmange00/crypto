@@ -175,32 +175,30 @@ def build_report() -> dict:
         "observe_count": _obs("vol_target_sizing"), "dormancy": _DORMANCY["vol_target_sizing"],
         "note": "vol_state 이산 리스크예산 배수. live 기본 downside-only(Q1 안전, size-up 별도 opt-in). confluence vol_state 중첩=의도된 보수레이어(R9).",
     }
-    d6_mode = _env("CRYPTO_EXIT_VOL_CHANDELIER_MODE", "off") or "off"
+    # R9(2026-06-23): D6 exit_vol 적응 mode(observe/enforce) 폐기 → on/off, default OFF(방향 미검증 = 비활성무기).
+    d6_on = _on("CRYPTO_EXIT_VOL_CHANDELIER_ENABLED")
     d6 = {
         "feature": "AB-0027 D6 적응형청산(chandelier)",
-        "enabled": d6_mode in ("observe", "enforce"),
-        "enforce": d6_mode == "enforce",
+        "enabled": d6_on, "enforce": d6_on,
         "observe_signal": "log [exit_vol] chandelier + response_log details.vol_state",
         "observe_count": _obs("exit_vol_chandelier"), "dormancy": _DORMANCY["exit_vol_chandelier"],
-        "note": "trail mult vol 적응(panic wider/calm tighter). ⚠️ 방향 검증 핵심(observe). 하드클램프 [1.0,4.0]. slice 1만.",
+        "note": "trail mult vol 적응(panic wider/calm tighter). ⚠️ 방향 미검증(R9 default OFF=비활성무기, Stage-2 검증 후 opt-in). 하드클램프 [1.0,4.0].",
     }
-    d6p_mode = _env("CRYPTO_EXIT_VOL_PARTIAL_MODE", "off") or "off"
+    d6p_on = _on("CRYPTO_EXIT_VOL_PARTIAL_ENABLED")
     d6p = {
         "feature": "AB-0027 D6 적응형청산(partial)",
-        "enabled": d6p_mode in ("observe", "enforce"),
-        "enforce": d6p_mode == "enforce",
+        "enabled": d6p_on, "enforce": d6p_on,
         "observe_signal": "log [exit_vol] partial",
         "observe_count": _obs("exit_vol_partial"), "dormancy": _DORMANCY["exit_vol_partial"],
-        "note": "TP1 pct vol 적응(panic 더 잠금/calm 덜, elevated 평균회귀 지지). 하드클램프 [0.10,0.99] runner 보존.",
+        "note": "TP1 pct vol 적응(panic 더 잠금/calm 덜). ⚠️ 방향 미검증(R9 default OFF). 하드클램프 [0.10,0.99] runner 보존.",
     }
-    d6m_mode = _env("CRYPTO_EXIT_VOL_MAXHOLD_MODE", "off") or "off"
+    d6m_on = _on("CRYPTO_EXIT_VOL_MAXHOLD_ENABLED")
     d6m = {
         "feature": "AB-0027 D6 적응형청산(max-hold)",
-        "enabled": d6m_mode in ("observe", "enforce"),
-        "enforce": d6m_mode == "enforce",
+        "enabled": d6m_on, "enforce": d6m_on,
         "observe_signal": "log [exit_vol] max_hold",
         "observe_count": _obs("exit_vol_maxhold"), "dormancy": _DORMANCY["exit_vol_maxhold"],
-        "note": "panic/elevated 단축(노출↓). 치명방향(panic 연장) 2층 구조차단. downside-only 기본.",
+        "note": "panic/elevated 단축(노출↓). 치명방향(panic 연장) 2층 구조차단. downside-only 기본. ⚠️ R9 default OFF(opt-in).",
     }
     d8 = {
         "feature": "AB-0027 D8 regime 리스크한도",

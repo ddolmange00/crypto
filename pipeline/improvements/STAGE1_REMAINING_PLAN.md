@@ -98,7 +98,16 @@
     분류+journal+트리거 emit 통합. trend_reversal.py=순수 결정론 분류기(토글 없음·lookahead-guard) 무변경. 트리거=LLM 리뷰 유발이지
     강제청산 아님(safety clamp). 대표님 /goal "단기전환 단타주의"=설계의도. Codex xhigh /codex-safety S0/S1=0(직접주문X·lookahead X·
     kill우회X·학습오염X), S3 보완: min_emit_sec 0-clamp) ·
-    ⬜triple_barrier(mode 확인) · ⬜partial_exit(mode 확인) · ⬜chandelier_stop(mode 확인).
+    ✅triple_barrier/partial_exit/chandelier_stop — 메인 게이트(is_enabled)는 이미 on/off clean. R9 잔재=AB-0027 D6
+    exit_vol 적응 3종(chandelier mult/partial pct/max_hold)의 mode 토글. **방향 미검증**(elevated 평균회귀 vs noise-stop
+    상충, panic 연장 치명) → 검증설계 아님 → mode 폐기 + `CRYPTO_EXIT_VOL_*_ENABLED` **default OFF(비활성무기 opt-in)**.
+    off/observe 둘 다 base 였으므로 default OFF=거동 byte-identical. 하드클램프([1,4]/[0.1,0.99]/panic≤1.0)·no-retreat·
+    downside-only 2층 불변. governance/activation/conftest/테스트4 정합. Codex xhigh /codex-safety S0/S1=0.
+
+    ### ✅ R9 전체 완료 (2026-06-23) — observe/enforce 토글 13개 게이트 sweep 종료
+    검증설계 live(confluence·zone_entry·adaptive_time_stop·vol_target·vol_of_vol·regime_engine·tp_downward·
+    pre_tp_giveback·pre_tp_trail_defer·low_vol·trend_reversal) + 데이터-반증/미검증 비활성무기(over_extension·D6 exit_vol 3종).
+    전 게이트 Codex xhigh /codex-safety|quant S0/S1=0. observe 중간상태 전면 제거(대표님 도리). 성능 cohort=Stage 2(봇 ON).
 
 ## GATED (대표님 승인 영역 — 2026-06-23 "각각 최고 진행법 브리핑+진행" 지시)
 - ✅ **W3 entry_params — 설계결정 종결: RETIRE**(대표님 게이트 승인). entry 좌표 SSOT = zone-scenario

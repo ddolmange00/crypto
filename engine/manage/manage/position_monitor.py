@@ -601,7 +601,7 @@ class PositionMonitor:
                         logger.debug("adaptive_time_stop skip %s: %s", symbol, _ats_exc)
                     # D6 slice3 (AB-0027): vol_state 시간제한 적응 — ats 합성(RUNNER 확장) 後 최종 hold 에
                     # 적용. **downside-only 기본**: panic/elevated 단축(RUNNER 확장도 cut 가능 — 고변동
-                    # 노출↓이 우선), calm 연장은 서브플래그 OFF(기본)면 무시(치명방향 차단). off/observe=무변경.
+                    # 노출↓이 우선), calm 연장은 서브플래그 OFF(기본)면 무시(치명방향 차단). off(default, R9)=무변경.
                     try:
                         _mhvs = (vol_state_by_symbol.get(symbol)
                                  if vol_state_by_symbol is not None else None)
