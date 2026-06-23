@@ -138,8 +138,10 @@ class Settings:
     # False/None: 기존 OHLCV 근사 CVD (engine/observe/analysis/order_flow.py cvd_values)
     # True: engine/observe/scanner/cvd_accumulator.py 기반 정밀 CVD (15분/1시간 bucket)
     # 활성화 조건: 봇이 binance_ws_client로 aggTrade 스트림 수신 중이어야 함
-    # paper monitoring 검증 후 default ON 결정 예정
-    use_websocket_cvd: bool = False
+    # R9 dormant-D-4a(2026-06-23): forming-bucket lookahead 가드 + aggTrade dedup 선결
+    # 해소 후 default ON 으로 녹임(단일 섀도우 시스템). 봇OFF/데이터부족 시 OHLCV 자동 fallback.
+    # USE_WEBSOCKET_CVD=0 = 운영 비활성 escape hatch.
+    use_websocket_cvd: bool = True
 
     # Trade style parameters
     scalp_tp1_qty_pct: float = 0.50              # 단타 TP1 부분 청산 비율 (50%)
@@ -426,7 +428,7 @@ def load_settings(mode: Optional[str] = None) -> Settings:
         active_preset=(os.getenv("ACTIVE_PRESET") or "TRIPLE_CROWN"),
         preset_per_symbol=_env_preset_per_symbol("PRESET_PER_SYMBOL"),
         symbol_risk_multiplier=_env_symbol_risk_multiplier("SYMBOL_RISK_MULTIPLIER"),
-        use_websocket_cvd=_env_bool("USE_WEBSOCKET_CVD", False),
+        use_websocket_cvd=_env_bool("USE_WEBSOCKET_CVD", True),
         universe_tier=(os.getenv("CRYPTO_UNIVERSE_TIER") or None),
         custom_symbols=(os.getenv("CRYPTO_CUSTOM_SYMBOLS") or None),
         min_24h_volume_usdt=_env_float("CRYPTO_MIN_24H_VOLUME_USDT", 100_000_000.0),
