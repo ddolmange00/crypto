@@ -19,6 +19,7 @@ ContextBuilder / LLMReviewer / ActionExecutor) 을 한 흐름으로 묶음.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import queue
 import threading
@@ -45,18 +46,13 @@ from engine.learn.review.response_log import load_recent_responses
 
 
 def _trend_reversal_enabled() -> bool:
-    """AB-0020: 추세전환 분류 실행 여부(분류+journal). default ON(순수·무위험)."""
+    """AB-0020: 추세전환 분류 + 트리거 emit 실행 여부. default ON(R9 2026-06-23, 대표님 도리:
+    observe/enforce mode 토글 제거 → enabled=live, 분류·journal·LLM 리뷰 트리거 emit 통합).
+    추세전환 트리거 = LLM 리뷰 유발(결정론 강제청산 아님, LLM 제안+safety clamp). 대표님 /goal
+    "단기추세전환이면 단타 주의"가 설계 의도 = 검증설계 live. off(env=0)=rollback(분류·emit 안 함)."""
     return os.environ.get("CRYPTO_TREND_REVERSAL_ENABLED", "1").strip().lower() not in (
         "0", "", "false", "no", "off",
     )
-
-
-def _trend_reversal_enforce() -> bool:
-    """AB-0020: enforce 시 추세전환을 트리거 이벤트로 추가(LLM 리뷰 우선).
-
-    default=observe (행동 무변경, journal 만) — IMP-357 observe→enforce 패턴.
-    """
-    return os.environ.get("CRYPTO_TREND_REVERSAL_MODE", "observe").strip().lower() == "enforce"
 
 
 def _time_stop_trigger_enabled() -> bool:
@@ -103,11 +99,13 @@ def _trend_reversal_min_emit_sec() -> float:
 
     같은 (horizon,direction,kind) reversal 이 지속되면 이 간격 내 재발화 억제 → 30초
     cooldown 만으로 LLM 폭주하던 것 차단. fingerprint 변하면 즉시 재발화.
+    R9(2026-06-23) Codex S3: 비유한/음수 → default(0 이하 clamp — dedup 무력화 방지).
     """
     try:
-        return float(os.environ.get("CRYPTO_TREND_REVERSAL_MIN_EMIT_SEC", "300"))
+        v = float(os.environ.get("CRYPTO_TREND_REVERSAL_MIN_EMIT_SEC", "300"))
     except (TypeError, ValueError):
         return 300.0
+    return v if (math.isfinite(v) and v >= 0.0) else 300.0
 
 logger = logging.getLogger("crypto.engine.learn.ai_native.orchestrator")
 
@@ -657,7 +655,7 @@ class AINativeOrchestrator:
             self._last_obi_sign[symbol] = 1 if obi > 0 else (-1 if obi < 0 else 0)
         self._update_milestone_state(key, r_multiple)
 
-        # AB-0020 G-REVERSAL: 추세전환 단/장기 분류 → observe(journal) / enforce(트리거 추가).
+        # AB-0020 G-REVERSAL: 추세전환 단/장기 분류 → 트리거 emit(R9 2026-06-23: observe 제거, enabled=live).
         # 단기전환 + 보유 scalp = "주의"(LLM 리뷰 우선). 결정론 강제청산 아님(LLM 제안+safety clamp).
         reversal_report = None
         if _trend_reversal_enabled():
@@ -665,31 +663,30 @@ class AINativeOrchestrator:
             reversal_report = rev
             if rev is not None and rev.is_active:
                 logger.info(
-                    "[trend_reversal] %s %s kind=%s horizon=%s dir=%s conf=%.2f ev=%s mode=%s",
+                    "[trend_reversal] %s %s kind=%s horizon=%s dir=%s conf=%.2f ev=%s",
                     symbol, side, rev.kind, rev.horizon, rev.direction, rev.confidence,
-                    ";".join(rev.evidence), "enforce" if _trend_reversal_enforce() else "observe",
+                    ";".join(rev.evidence),
                 )
-                if _trend_reversal_enforce():
-                    # Codex S2: 동일 reversal fingerprint 지속 시 min-interval 내 재발화 억제.
-                    fp = (rev.horizon, rev.direction, rev.kind)
-                    prev_emit = self._last_reversal_emit.get(key)
-                    should_emit = (
-                        prev_emit is None
-                        or prev_emit[0] != fp
-                        or (now - prev_emit[1]).total_seconds() >= _trend_reversal_min_emit_sec()
-                    )
-                    if should_emit:
-                        self._last_reversal_emit[key] = (fp, now)
-                        if rev.is_short_term:
-                            events.append(TriggerEvent(
-                                "trend_reversal_short",
-                                detail=f"{rev.direction} {rev.kind} conf={rev.confidence:.2f}",
-                            ))
-                        if rev.is_long_term:
-                            events.append(TriggerEvent(
-                                "trend_reversal_long",
-                                detail=f"{rev.direction} {rev.kind} conf={rev.confidence:.2f}",
-                            ))
+                # Codex S2: 동일 reversal fingerprint 지속 시 min-interval 내 재발화 억제.
+                fp = (rev.horizon, rev.direction, rev.kind)
+                prev_emit = self._last_reversal_emit.get(key)
+                should_emit = (
+                    prev_emit is None
+                    or prev_emit[0] != fp
+                    or (now - prev_emit[1]).total_seconds() >= _trend_reversal_min_emit_sec()
+                )
+                if should_emit:
+                    self._last_reversal_emit[key] = (fp, now)
+                    if rev.is_short_term:
+                        events.append(TriggerEvent(
+                            "trend_reversal_short",
+                            detail=f"{rev.direction} {rev.kind} conf={rev.confidence:.2f}",
+                        ))
+                    if rev.is_long_term:
+                        events.append(TriggerEvent(
+                            "trend_reversal_long",
+                            detail=f"{rev.direction} {rev.kind} conf={rev.confidence:.2f}",
+                        ))
 
         # 2) 트리거 스코어
         ctx = self._analyzer.get_current()

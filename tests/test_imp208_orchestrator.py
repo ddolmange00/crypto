@@ -330,11 +330,11 @@ def test_orchestrator_evaluates_when_enabled(monkeypatch, tmp_path):
 # ── AB-0020 G-REVERSAL 배선 ───────────────────────────────────────────────────
 
 
-def test_trend_reversal_enforce_adds_trigger(monkeypatch, tmp_path):
-    """enforce 모드: 단기 추세전환 감지 → triggers_fired 에 flip 마커 포함."""
+def test_trend_reversal_adds_trigger(monkeypatch, tmp_path):
+    """R9(2026-06-23): enabled default ON → 단기 추세전환 감지 → triggers_fired 에 flip 마커 포함(live)."""
     monkeypatch.setenv("CRYPTO_AI_NATIVE_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "a.jsonl"))
-    monkeypatch.setenv("CRYPTO_TREND_REVERSAL_MODE", "enforce")
+    monkeypatch.delenv("CRYPTO_TREND_REVERSAL_ENABLED", raising=False)  # default ON=live emit
     monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
     broker = _MockBroker()
     orch = AINativeOrchestrator(broker, kill_switch_check=lambda action: False)
@@ -356,11 +356,11 @@ def test_trend_reversal_enforce_adds_trigger(monkeypatch, tmp_path):
     assert any("flip" in t for t in seen["triggers"])  # trend_reversal_* detail
 
 
-def test_trend_reversal_observe_default_no_behavior_change(monkeypatch, tmp_path):
-    """observe(기본): 분류는 돌지만 트리거 미추가 → triggers_fired 에 flip 없음."""
+def test_trend_reversal_off_no_trigger(monkeypatch, tmp_path):
+    """R9(2026-06-23): OFF(ENABLED=0) → 분류·트리거 안 함(rollback) → triggers_fired 에 flip 없음."""
     monkeypatch.setenv("CRYPTO_AI_NATIVE_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "a.jsonl"))
-    monkeypatch.delenv("CRYPTO_TREND_REVERSAL_MODE", raising=False)  # default observe
+    monkeypatch.setenv("CRYPTO_TREND_REVERSAL_ENABLED", "0")  # OFF=rollback
     monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
     broker = _MockBroker()
     orch = AINativeOrchestrator(broker, kill_switch_check=lambda action: False)
@@ -375,7 +375,7 @@ def test_trend_reversal_observe_default_no_behavior_change(monkeypatch, tmp_path
         return _llm_resp(action="HOLD", params={})
 
     with patch("engine.learn.ai_native.orchestrator.dual_review", _mock_review):
-        # opposite(35)+large_liquidation(30)=65 → LLM 호출되지만 reversal 트리거는 미추가
+        # opposite(35)+large_liquidation(30)=65 → LLM 호출되지만 reversal 트리거는 미추가(OFF)
         result = orch.evaluate_position(
             pos, snapshot=_reversal_snapshot(),
             opposite_signal_score=90, recent_liquidation_usd_long=2_000_000.0,
@@ -384,7 +384,7 @@ def test_trend_reversal_observe_default_no_behavior_change(monkeypatch, tmp_path
     assert not any("flip" in t for t in seen["triggers"])
 
 
-def test_trend_reversal_enforce_dedup_suppresses_repeat(monkeypatch, tmp_path):
+def test_trend_reversal_dedup_suppresses_repeat(monkeypatch, tmp_path):
     """Codex S2: 동일 reversal fingerprint 지속 시 min-interval 내 재발화 억제.
 
     cooldown=0 으로 격리 — 1차는 opposite(35)+reversal_short(30)=65 발화,
@@ -392,7 +392,7 @@ def test_trend_reversal_enforce_dedup_suppresses_repeat(monkeypatch, tmp_path):
     """
     monkeypatch.setenv("CRYPTO_AI_NATIVE_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "a.jsonl"))
-    monkeypatch.setenv("CRYPTO_TREND_REVERSAL_MODE", "enforce")
+    monkeypatch.delenv("CRYPTO_TREND_REVERSAL_ENABLED", raising=False)  # default ON=live
     monkeypatch.setenv("CRYPTO_TREND_REVERSAL_MIN_EMIT_SEC", "1000")
     monkeypatch.setenv("CRYPTO_AINC_TRIGGER_COOLDOWN_SEC", "0")
     monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
@@ -460,11 +460,11 @@ def test_immediate_event_triggers_force_refresh(monkeypatch, tmp_path):
     assert orch._force_refresh.is_set()  # immediate score → force-refresh
 
 
-def test_confirmed_long_reversal_triggers_force_refresh_observe(monkeypatch, tmp_path):
-    """observe 라도 confirmed 장기 추세전환이면 시장 재분석 요청(LLM 미호출이어도)."""
+def test_confirmed_long_reversal_triggers_force_refresh(monkeypatch, tmp_path):
+    """confirmed 장기 추세전환이면 시장 재분석 요청(force-refresh 는 분류=enabled 기반, R9: mode 무관)."""
     monkeypatch.setenv("CRYPTO_AI_NATIVE_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "a.jsonl"))
-    monkeypatch.delenv("CRYPTO_TREND_REVERSAL_MODE", raising=False)  # observe
+    monkeypatch.delenv("CRYPTO_TREND_REVERSAL_ENABLED", raising=False)  # default ON
     monkeypatch.delenv("CRYPTO_SCENARIO_FORCE_REFRESH_ENABLED", raising=False)
     monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
     orch = AINativeOrchestrator(_MockBroker(), kill_switch_check=lambda a: False)
@@ -479,11 +479,10 @@ def test_confirmed_long_reversal_triggers_force_refresh_observe(monkeypatch, tmp
 
 
 def test_trend_reversal_disabled_flag(monkeypatch, tmp_path):
-    """CRYPTO_TREND_REVERSAL_ENABLED=0: 분류 자체 미실행(enforce여도 트리거 없음)."""
+    """CRYPTO_TREND_REVERSAL_ENABLED=0: 분류 자체 미실행(트리거 없음=rollback)."""
     monkeypatch.setenv("CRYPTO_AI_NATIVE_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "a.jsonl"))
     monkeypatch.setenv("CRYPTO_TREND_REVERSAL_ENABLED", "0")
-    monkeypatch.setenv("CRYPTO_TREND_REVERSAL_MODE", "enforce")
     monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
     broker = _MockBroker()
     orch = AINativeOrchestrator(broker, kill_switch_check=lambda action: False)

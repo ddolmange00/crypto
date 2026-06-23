@@ -94,7 +94,10 @@
     ✅low_vol_entry_gate(IMP-357, mode→`CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_ENABLED` default ON=live block/size_down.
     저변동 fee-drag=확인된 손실원(over_ext 반대=검증설계). 임계 cost_r 0.35/0.22=fee-economics 0-A(비용 1R의 35%↑=현실 WR/RR 대부분 -EV).
     진입전용·exit무관. conftest 전역격리(test_imp357 자체 ON). Codex xhigh /codex-safety S0/S1=0, S2/S3 보완: "WR무관" 과장 정정+stale주석) ·
-    ⬜trend_reversal ·
+    ✅trend_reversal(orchestrator AI-native: 이중플래그 enabled+MODE → MODE 폐기, `CRYPTO_TREND_REVERSAL_ENABLED` default ON 에
+    분류+journal+트리거 emit 통합. trend_reversal.py=순수 결정론 분류기(토글 없음·lookahead-guard) 무변경. 트리거=LLM 리뷰 유발이지
+    강제청산 아님(safety clamp). 대표님 /goal "단기전환 단타주의"=설계의도. Codex xhigh /codex-safety S0/S1=0(직접주문X·lookahead X·
+    kill우회X·학습오염X), S3 보완: min_emit_sec 0-clamp) ·
     ⬜triple_barrier(mode 확인) · ⬜partial_exit(mode 확인) · ⬜chandelier_stop(mode 확인).
 
 ## GATED (대표님 승인 영역 — 2026-06-23 "각각 최고 진행법 브리핑+진행" 지시)

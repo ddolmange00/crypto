@@ -6,7 +6,7 @@
 ``engine.observe.analysis.trend_reversal.classify_trend_reversal`` 를 진입 직전에 호출해, **신호 방향이
 감지된 추세전환과 반대**(숏인데 bullish_flip / 롱인데 bearish_flip)면 진입을 차단한다.
 
-- LLM 무관(orchestrator scenario trigger 와 별개; 그건 CRYPTO_TREND_REVERSAL_MODE).
+- LLM 무관(orchestrator scenario trigger 와 별개; 그건 CRYPTO_TREND_REVERSAL_ENABLED, R9: mode 폐기).
 - 보수적: ``confirmed`` 전환 + confidence ≥ 임계만 차단(early_warning·저신뢰는 미차단=과차단 방지).
 - [재설계 2026-06-15, ② S0] mode 토글 폐기 → **상시 enforce**(도리#6: 방식 env 토글 금지). 단
   분류기 lagging move 를 자기 thesis 로 fade/reverse 하는 명시 vetted 엔진셋만 carve-out 면제(아래 참조).
