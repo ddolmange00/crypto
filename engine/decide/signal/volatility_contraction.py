@@ -57,24 +57,11 @@ _TP1_R_MULT = 1.5
 _TP2_R_MULT = 3.5
 
 
-def _sl_floor_enabled() -> bool:
-    # IMP-251: closest-SL(max/min) 가 risk_per_unit 를 과도 압축 → 명목 R:R 인플레·whipsaw.
-    # ON 시 risk 를 ATR 분수로 floor. default OFF(기존 동작 보존, 백테 검증 후 ON 전환).
-    return os.getenv("CRYPTO_VOLCON_SL_FLOOR_ENABLED", "0").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-        "",
-    )
-
-
-def _sl_floor_atr_frac() -> float:
-    try:
-        v = float(os.getenv("CRYPTO_VOLCON_SL_MIN_ATR_FRAC", "0.5"))
-    except (TypeError, ValueError):
-        return 0.5
-    return v if v > 0 else 0.5
+# R9/dormant-정리(2026-06-23): volcon_sl_floor(IMP-251 _sl_floor_enabled/_sl_floor_atr_frac) 삭제.
+# 근거(researcher 정밀매핑): 진입 fire 좌표 SL 은 scenario watcher 가 zone 구조좌표(structural_sl)로
+# 완전 산출 → signal 의 stop_loss 는 fire 에 안 쓰임(enqueue carry dict 에 키조차 없음). floor 가 켜져도
+# 체결 SL 무영향(default OFF 였으므로 삭제=byte-identical). whipsaw 방지는 zone 경로(scenario_min_sl_pct·
+# fire-time min SL 가드)가 담당. [[feedback_no_dormant_finish_and_integrate]] DORMANT_INTEGRATION §메타발견.
 
 
 def _bollinger_bands(closes: List[float], period: int = _BB_PERIOD) -> Optional[dict]:
@@ -205,11 +192,6 @@ class VolatilityContractionSignalEngine:
             stop_loss = max(recent_low, sl_atr, sl_mid)  # 가까운 SL → R 작아짐 → R:R ↑
             if stop_loss >= last.close:
                 stop_loss = last.close - sl_mult * atr_value  # fallback
-            # IMP-251: risk floor (옵션, default OFF) — 과도 압축 SL 로 인한 비현실 R:R 방지
-            if _sl_floor_enabled():
-                min_risk = atr_value * _sl_floor_atr_frac()
-                if (last.close - stop_loss) < min_risk:
-                    stop_loss = last.close - min_risk
             risk_per_unit = last.close - stop_loss
             if risk_per_unit <= 0:
                 return None
@@ -259,11 +241,6 @@ class VolatilityContractionSignalEngine:
             stop_loss = min(recent_high, sl_atr, sl_mid)
             if stop_loss <= last.close:
                 stop_loss = last.close + sl_mult * atr_value
-            # IMP-251: risk floor (옵션, default OFF)
-            if _sl_floor_enabled():
-                min_risk = atr_value * _sl_floor_atr_frac()
-                if (stop_loss - last.close) < min_risk:
-                    stop_loss = last.close + min_risk
             risk_per_unit = stop_loss - last.close
             if risk_per_unit <= 0:
                 return None

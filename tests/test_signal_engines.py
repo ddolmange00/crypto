@@ -467,35 +467,6 @@ class TestVolatilityContractionSignalEngine:
 
         assert signal is None, "균일 변동성 캔들은 BB 스퀴즈 미충족 → None 필수"
 
-    def test_vol_contraction_sl_floor_widens_risk(self, monkeypatch):
-        """IMP-251: CRYPTO_VOLCON_SL_FLOOR_ENABLED=1 시 risk_per_unit 가 ATR×frac 로 floor →
-        closest-SL 과도 압축(명목 R:R 인플레) 방지. default OFF 는 기존 동작 보존."""
-        base = 65000.0
-        candles_15m = _make_tight_squeeze_candles_15m(base, 60)
-        candles_1h = _make_uptrend_candles_1h(base * 1.01, 60)
-        snap = _base_snapshot(
-            mark_price=candles_15m[-1].close,
-            funding_rate=0.0001,
-            candles_1h=candles_1h,
-            candles_15m=candles_15m,
-        )
-        engine = VolatilityContractionSignalEngine()
-        with patch(
-            "engine.decide.signal.volatility_contraction.analyze_snapshot",
-            return_value=_mock_analysis(verdict="ALLOW_LONG", score=60),
-        ):
-            monkeypatch.delenv("CRYPTO_VOLCON_SL_FLOOR_ENABLED", raising=False)
-            sig_off = engine.evaluate(snap)
-            monkeypatch.setenv("CRYPTO_VOLCON_SL_FLOOR_ENABLED", "1")
-            monkeypatch.setenv("CRYPTO_VOLCON_SL_MIN_ATR_FRAC", "3.0")
-            sig_on = engine.evaluate(snap)
-
-        assert sig_off is not None and sig_on is not None
-        assert sig_off.side == "long" and sig_on.side == "long"
-        risk_off = sig_off.entry_price - sig_off.stop_loss
-        risk_on = sig_on.entry_price - sig_on.stop_loss
-        # floor 는 risk 를 넓히기만 함; frac=3.0 이면 closest-SL(≤sl_mult·ATR) 보다 확실히 큼
-        assert risk_on > risk_off
 
 
 # ── LiquidationRecoverSignalEngine ───────────────────────────────────────────

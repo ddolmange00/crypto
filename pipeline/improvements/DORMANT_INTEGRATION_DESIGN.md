@@ -58,7 +58,21 @@
 
 각 슬라이스: 설계 완성(본 문서 갱신) → 구현(녹임 or 삭제) → Codex 영역매칭 → pytest EXIT=0 → 커밋 → slice-tree 브리핑.
 
+## ★ 메타발견 (2026-06-23 D-3 자료조사) — signal SL/TP ≠ fire 권위
+researcher 정밀매핑: **진입 fire 좌표(SL/TP)는 scenario watcher 가 zone 구조좌표로 완전 산출**(structural_sl
+= zone.lo∓buffer×ATR, tp=min overhead). signal 의 stop_loss/take_profit 은 **enqueue carry dict 에 키조차
+없고**(engine_profile.py:1402-1421), scenario_fire 가 record.structural_sl 로 TradeSignal 생성(scenario_fire.py:86).
+= 진입 재설계(zone-scenario 좌표 SSOT, [[project_entry_redesign_structural_complete]]) 의 의도된 결과 —
+signal 은 방향/트리거만, 좌표는 zone. **함의: signal SL 을 개선하던 dormant(volcon_sl_floor 등)는 전부 fire 무효.**
+whipsaw 방지는 zone 경로(scenario_min_sl_pct·fire-time min SL 가드)가 이미 담당.
+
+## D-3 판정 (researcher 근거)
+- **D-3a volcon_sl_floor → 삭제**: signal SL override 로 floor 실효 0(default OFF 라 삭제=byte-identical). zone 경로가 whipsaw 방지 담당.
+- **D-3b slippage_walk → 배선완성 후 녹이기(Stage 2)**: 실효 Y(sizing 축소)나 orderbook depth-ladder 주입 + _position_size min-cap 2단 배선 필요(중). position_sizing=Codex.
+- **D-3c btc_fast_sl → 배선완성 후 녹이기(Stage 2)**: position_monitor 호출은 이미 배선. fast_profit_r 트리거는 enable 만으로 작동하나, regime_changed producer 부재(Position 에 필드 자체 없음). SL=Codex. tighten-only no-retreat 확인됨.
+
 ## 진행 로그
+- 2026-06-23 **D-3a 완료**: volcon_sl_floor 삭제(_sl_floor_enabled/_atr_frac 함수2 + long/short 적용분기2 + floor 테스트). signal SL 이 fire 좌표 권위 아님(scenario zone override, §메타발견) + default OFF → 삭제=byte-identical. whipsaw 방지는 zone 경로 담당. pytest 5642 EXIT=0. order-path 아님(signal SL fire 무관)=Codex 불요. ⏭ D-3b(slippage_walk)·D-3c(btc_fast_sl)=producer 배선(중 비용·order-path/SL Codex·일부 봇ON) → 녹이기는 대표님 승인 영역. D-4(ws_fast_path)=order-path 승인. D-5=exit_vol(방향검증 Stage2)·over_extension veto(이미 OFF 보존).
 - 2026-06-23: 전수감사(33 플래그) + 본 판정 설계 수립. 다음 = D-1 삭제군.
 - 2026-06-23 **D-2 완료(과차단 재평가)**: ★researcher 정밀매핑 = bot_scan candidate 루프는 **fill 기준 dead**(enqueue 가 게이트보다 앞·실제 fill=scenario watcher _maybe_scenario_pass→execute_signal). cross_engine_filter(IMP-020)·confirmation_candle(IMP-013) = enqueue 이후 게이트라 fill 영향 0 + cross_engine=신호다양성 도리위반 + confirmation=style-blind 15m 과차단 → **둘 다 삭제**(모듈+bot_scan 블록2+trading_modes 10줄+테스트2). over_extension 은 2-factor 측정기가 of_state/entry_evidence tilt 에 live 재사용이라 **파일 보존**(veto 분기만 D-5). cross_engine_confluence(별개 observe boost)는 보존. pytest 5643 EXIT=0. Codex /codex-safety S0/S1/S2=0(단일경로 불변·dead 입증·누수0). 다음 = D-3 INTEGRATE(volcon_sl_floor·slippage_walk·btc_fast_sl).
 - 2026-06-23 **D-1c 완료 → D-1 삭제군 종료**: dashboard_autostart 모듈+테스트+bot.py 호출부 삭제. 구 STOCKBOT_V2(9000 pnl_server) 웹서버 autostart 전용 deprecated(권위=V3 9101 별도기동, crypto_dashboard.json export 는 crypto_dashboard_state.py 별개라 안 깨짐). default OFF dead. pytest 5665 EXIT=0. 운영 모듈(order-path 무관)이라 Codex 불요. **D-1 삭제군(D-1a/b/c) 완료** — 다음 = D-2 과차단 재평가(cross_engine_filter·confirmation_candle 진입경로 active 조사 → 삭제 or swing-only).
