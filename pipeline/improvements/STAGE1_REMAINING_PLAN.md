@@ -87,7 +87,11 @@
     enforce 미배선이었음 → defer 를 트레일 前으로 이동, RUNNER 면 ATR-트레일 tighten skip(러너 room). defer=tighten 생략이지
     SL 후퇴 아님(no-retreat 무관). 임계=ATS 동일 0-A. Codex xhigh /codex-safety S0=0, **S1 accepted**: giveback(R9-7)와
     0.3~0.5R 중첩=의도된 계층보호(trail skip+profit lock, 둘 다 no-retreat SL↑=안전증가) 문서화, cohort 검증=Stage2) ·
-    ⬜low_vol_entry_gate(0-A 임계) · ⬜over_extension_gate · ⬜trend_reversal ·
+    ✅over_extension_gate(**특이=데이터-반증**: enforce 가 net-R cohort 로 반증됨[block=least-bad·ext↑→net-R↑].
+    검증설계 아님 → 도리대로 mode 폐기 + is_enabled **default OFF(반증 비활성무기 opt-in)**, 삭제 아님(2-factor 레짐-의존 보존).
+    executor/thesis D7 둘 다 is_enabled 게이팅(default dormant=veto 없음, 기존 observe와 동일). journal observe→over_extension.
+    analyzer 신규+레거시 호환. Codex xhigh /codex-safety S0/S1=0, S2/S3 보완: analyzer action키+docstring) ·
+    ⬜low_vol_entry_gate(0-A 임계) · ⬜trend_reversal ·
     ⬜triple_barrier(mode 확인) · ⬜partial_exit(mode 확인) · ⬜chandelier_stop(mode 확인).
 
 ## GATED (대표님 승인 영역 — 2026-06-23 "각각 최고 진행법 브리핑+진행" 지시)

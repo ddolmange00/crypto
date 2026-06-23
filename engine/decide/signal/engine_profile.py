@@ -1042,9 +1042,9 @@ def _build_decision_context(
 
     # Phase 1 (2026-06-13, 재설계 §anti-FOMO) — over_extension(끝물 진입 정도) → entry ctx observe.
     # born_pct 97%(끝물 FOMO) 근본을 *진입결정마다* 계측: ext_score(기하 과확장 0~1)·flow_confirm(흐름
-    # 동의)·would_action(pass/size_down/queue_pullback/block). 현재 executor journal(over_extension_observe)
-    # 에만 있어 entry_decisions cohort 와 join 불가 → 동일 산출(evaluate_from_signal — recompute 아님)을
-    # entry ctx 에도 적재. ⚠️측정 전용 — executor 의 enforce 경로(별개)와 무관, 행동 무변경.
+    # 동의)·would_action(pass/size_down/queue_pullback/block). 현재 executor journal(over_extension, R9 이전엔
+    # over_extension_observe)에만 있어 entry_decisions cohort 와 join 불가 → 동일 산출(evaluate_from_signal —
+    # recompute 아님)을 entry ctx 에도 적재. ⚠️측정 전용 — executor veto 경로(opt-in 별개)와 무관, 행동 무변경.
     # rollback=CRYPTO_OVER_EXT_OBSERVE_CTX_ENABLED=0.
     if (side and entry_price and os.getenv(
         "CRYPTO_OVER_EXT_OBSERVE_CTX_ENABLED", "1"

@@ -50,7 +50,9 @@ def _load_events(journal: Path):
             rec = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if rec.get("event_type") != "over_extension_observe":
+        # R9(2026-06-23): 저널 이벤트명 over_extension_observe → over_extension(observe 폐기).
+        # 레거시 누적분(11k+)+신규 opt-in 데이터 둘 다 수집.
+        if rec.get("event_type") not in ("over_extension", "over_extension_observe"):
             continue
         out.append(rec.get("payload", {}))
     return out
@@ -156,7 +158,8 @@ def analyze(journal: Path = JOURNAL, venue: str = "paper", min_n: int = 30):
     action_counts = defaultdict(int)
     joined = 0
     for p in events:
-        action = p.get("would_action") or "?"
+        # R9(2026-06-23): 신규 over_extension 이벤트는 payload."action", 레거시는 "would_action".
+        action = p.get("would_action") or p.get("action") or "?"
         action_counts[action] += 1
         did = p.get("decision_id") or ""
         if not did or did not in netr:

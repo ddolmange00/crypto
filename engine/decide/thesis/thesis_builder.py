@@ -18,8 +18,8 @@ EQS/approach…)가 주문경로(build_scenario_signal→execute_signal) 어디�
      elig 필드는 Thesis 보존(journal/표시)하되 is_valid 미반영.
    - regime *방향* hard-block: confluence(site1)·regime_side_gate(site2)·D3(site3) 전부 폐기 — regime 은 방향 veto 아님.
    ThesisBuilder veto(활성) = D2(RR geometry)+D6(approach panic). (D3 regime·D4 elig·D5 conviction 은 veto 아님.)
-   D7(over_ext)=**mode-gated**(over_extension_gate.mode() 존중, default observe=dormant — enforce 데이터
-   반증이라 몰래 켜기 금지). D4(elig)=**defer**(observe-only, forward cohort 전 미enforce). D5(conviction)=OFF.
+   D7(over_ext)=**is_enabled-gated**(over_extension_gate.is_enabled() 존중, R9 default OFF=dormant — enforce
+   데이터 반증이라 비활성무기 opt-in 만). D4(elig)=**defer**(observe-only, forward cohort 전 미enforce). D5(conviction)=OFF.
    ⚠️ D3/D6 는 각 분류기 docstring 의 'observe' 를 *대표님 키스톤 지시*(생각→주문)로 sanctioned-enforce 승격.
 
 임계 원칙(0-A): 새 직관 임계 금지 — 전부 기존 캘리브값 재사용(SEQ RR SSOT·regime momentum 셀 버킷).
@@ -239,13 +239,13 @@ def build_thesis(
                 disq.append("approach_panic")
         except Exception:  # noqa: BLE001 — 게이트 산출 실패는 disqualifier 미발화(보수, 진입 결정 마스킹 X)
             pass
-        # D7 — over_extension=block(끝물 chase). ⚠️ **over_extension_gate.mode() 존중** — default observe
-        #   면 veto 안 함(executor.py:642 와 동일 계약). over_ext enforce 는 데이터 반증(memory
-        #   project_over_extension_enforce_refuted: block=least-bad·ext↑→net-R↑ 3중 반증) → 몰래
-        #   enforce 금지(deep-review S2). CRYPTO_OVER_EXTENSION_GATE_MODE=enforce 명시 전 dormant.
+        # D7 — over_extension=block(끝물 chase). ⚠️ **over_extension_gate.is_enabled() 존중** — default OFF
+        #   면 veto 안 함(executor 와 동일 계약). over_ext enforce 는 데이터 반증(memory
+        #   project_over_extension_enforce_refuted: block=least-bad·ext↑→net-R↑ 3중 반증) → R9(2026-06-23)
+        #   mode 폐기+is_enabled default OFF(반증 비활성무기). opt-in(CRYPTO_OVER_EXTENSION_GATE_ENABLED=1) 전 dormant.
         try:
             from engine.execute.execution import over_extension_gate as _oeg
-            if _oeg.mode() == "enforce":
+            if _oeg.is_enabled():
                 _oev = _oeg.evaluate_from_signal(SimpleNamespace(side=side, entry_price=m), snapshot)
                 if _oev is not None and getattr(_oev, "action", "") == "block":
                     disq.append("over_ext_block")

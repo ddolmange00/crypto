@@ -137,11 +137,16 @@ def test_thresholds_env_invalid_recovers(monkeypatch):
     assert b >= m  # 복구됨
 
 
-def test_observe_default():
-    # 기본 observe (행동 무변경) — enforce 는 명시적으로만
+def test_disabled_by_default():
+    # R9(2026-06-23): mode 폐기 + is_enabled default OFF(데이터-반증 비활성무기). opt-in 만 veto.
     import os
-    os.environ.pop("CRYPTO_OVER_EXTENSION_GATE_MODE", None)
-    assert g.mode() == "observe"
+    os.environ.pop("CRYPTO_OVER_EXTENSION_GATE_ENABLED", None)
+    assert g.is_enabled() is False
+    os.environ["CRYPTO_OVER_EXTENSION_GATE_ENABLED"] = "1"
+    try:
+        assert g.is_enabled() is True
+    finally:
+        os.environ.pop("CRYPTO_OVER_EXTENSION_GATE_ENABLED", None)
 
 
 def test_evaluate_from_signal_failsoft_on_garbage():

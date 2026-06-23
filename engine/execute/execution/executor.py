@@ -1841,28 +1841,28 @@ class Executor:
         return None
 
     def _apply_over_extension_gate(self, signal, snapshot, grade_decision, tier_policy, lves_size_mult):
-        """over_extension(FOMO 끝자락) 게이트 stage (R7 추출, 2026-06-22 — extract-method, 행동보존).
+        """over_extension(FOMO 끝자락) 게이트 stage (R7 추출, 2026-06-22 — extract-method).
 
-        observe = journal 기록만(행동무변경). enforce = block(→ExecutionReport 반환) / size_down·queue_pullback
-        (→lves_size_mult 축소). 다중출력 (block_report_or_None, lves_size_mult). 원 인라인과 byte-identical.
+        R9(2026-06-23): mode(observe/enforce) 폐기 + is_enabled default OFF(데이터-반증 비활성무기,
+        memory project_over_extension_enforce_refuted). default off=평가 안 함(dormant=반증 결론 정합).
+        opt-in(CRYPTO_OVER_EXTENSION_GATE_ENABLED=1) 시에만 veto: block(→ExecutionReport 반환) /
+        size_down·queue_pullback(→lves_size_mult 축소). 다중출력 (block_report_or_None, lves_size_mult).
         """
         if over_extension_gate.is_enabled() and snapshot is not None:
             try:
                 _oev = over_extension_gate.evaluate_from_signal(signal, snapshot)
                 if _oev is not None:
-                    _oe_mode = over_extension_gate.mode()
                     if self._journal is not None:
                         try:
                             self._journal.append_event(
-                                "over_extension_observe",
+                                "over_extension",
                                 {
                                     "symbol": signal.symbol,
                                     "engine": getattr(signal, "engine_name", "") or "",
                                     "trade_style": getattr(signal, "trade_style", "") or "",
                                     "decision_id": getattr(signal, "decision_id", "") or "",
                                     "side": signal.side,
-                                    "mode": _oe_mode,
-                                    "would_action": _oev.action,
+                                    "action": _oev.action,
                                     "ext_score": round(_oev.ext_score, 4),
                                     "flow_confirm": round(_oev.flow_confirm, 4),
                                     "flow_strong": _oev.flow_strong,
@@ -1874,22 +1874,21 @@ class Executor:
                             )
                         except Exception:  # noqa: BLE001
                             pass
-                    # observe = 행동 무변경. enforce 일 때만 적용: block / (size_down|queue_pullback)=축소.
-                    if _oe_mode == "enforce":
-                        if _oev.action == "block":
-                            self._log_blocked_shadow_opportunity(
-                                signal, reason=_oev.reason, source="over_extension_gate",
-                                grade=grade_decision.grade, tier_policy=tier_policy, snapshot=snapshot,
-                            )
-                            return (
-                                ExecutionReport(
-                                    status="blocked", symbol=signal.symbol,
-                                    reason=f"over_extension: {_oev.reason}", grade=grade_decision.grade,
-                                ),
-                                lves_size_mult,
-                            )
-                        if _oev.action in ("size_down", "queue_pullback"):
-                            lves_size_mult = min(lves_size_mult, _oev.size_mult)
+                    # opt-in(is_enabled) 시 veto 적용: block / (size_down|queue_pullback)=축소.
+                    if _oev.action == "block":
+                        self._log_blocked_shadow_opportunity(
+                            signal, reason=_oev.reason, source="over_extension_gate",
+                            grade=grade_decision.grade, tier_policy=tier_policy, snapshot=snapshot,
+                        )
+                        return (
+                            ExecutionReport(
+                                status="blocked", symbol=signal.symbol,
+                                reason=f"over_extension: {_oev.reason}", grade=grade_decision.grade,
+                            ),
+                            lves_size_mult,
+                        )
+                    if _oev.action in ("size_down", "queue_pullback"):
+                        lves_size_mult = min(lves_size_mult, _oev.size_mult)
             except Exception as _oe_exc:  # noqa: BLE001 — additive: 실패해도 진입 흐름 무영향
                 logger.debug("over_extension_gate eval failed %s: %s",
                              getattr(signal, "symbol", "?"), _oe_exc)

@@ -1,4 +1,4 @@
-"""Over-Extension (FOMO-tail) Entry Gate — 2-factor veto (observe-first).
+"""Over-Extension (FOMO-tail) Entry Gate — 2-factor veto (데이터-반증 비활성무기, default OFF).
 
 주인님 2026-06-08: 현 진입이 추세 *끝자락*(FOMO)에서 들어가 잠깐 꺾일 때 손절·시간청산. 목표 =
 "끝자락 회피" 하되 **진짜 추세 시작은 막지 않기**. ~175 시나리오(wf w9c0pta77) + 검증게이트 종합 결론:
@@ -19,10 +19,13 @@ anti-false-block 3종(데이터 검증):
   ②6봉/ATR 분모 floor(deep squeeze 직후 trivial 움직임 과확장 오탐)
   ③RSI 극단 veto 는 position≥above_1σ AND non-trend-regime 일 때만(강추세는 RSI 핀)
 
-⚠️ 임계(EXT_BLOCK/EXT_MID/FLOW_STRONG/size_mult)는 placeholder(env override). cohort(analyze_mfe_path
-   block-vs-pass net-R, n≥30) 보정 전 **enforce 금지**(0-A). observe 기록(ext_score+컴포넌트+flow_confirm)이 SSOT.
-
-롤백: CRYPTO_OVER_EXTENSION_GATE_ENABLED=0(미호출) / CRYPTO_OVER_EXTENSION_GATE_MODE=observe(행동무변경).
+⚠️ **데이터 반증(2026-06-12, [[project_over_extension_enforce_refuted]])**: paper net-R(joined 57) cohort 에서
+   enforce 정당성 3중 반증 — block(끝물 would-veto) cohort net-R −0.05 > pass −0.28(block=*least-bad*),
+   ext↑→net-R↑(0.0-0.2 −0.31 worst vs 0.6-0.8 +0.11 best, 전제 역전), 진짜 손실원=저-ext chop(레짐 게이트 소관).
+R9(2026-06-23, 대표님 도리): observe 중간상태 제거 + 반증된 설계는 live 강제 금지 → **mode() 폐기 + is_enabled
+   default OFF(비활성무기)**. 검증된 방식만 live = 반증된 over_ext veto 는 dormant. opt-in(CRYPTO_OVER_EXTENSION_GATE
+   _ENABLED=1) 시에만 veto 적용(미래 재검토 트리거: block n≥30 AND block 이 pass 보다 유의하게 나쁨 = 현재 반대).
+   2-factor 기계(geometry×flow)는 레짐-의존이라 보존(삭제 아님) — 데이터 뒤집히면 재활성.
 """
 from __future__ import annotations
 
@@ -51,14 +54,10 @@ def _env_float(name: str, default: float) -> float:
 
 
 def is_enabled() -> bool:
-    """게이트 평가 활성. default ON (observe 는 무해 — 관측 데이터 수집)."""
-    return _env_bool("CRYPTO_OVER_EXTENSION_GATE_ENABLED", True)
-
-
-def mode() -> str:
-    """observe(행동무변경 기록) | enforce(block/size_down 적용). default observe. 미상→observe(0-D)."""
-    raw = (os.getenv("CRYPTO_OVER_EXTENSION_GATE_MODE", "observe") or "observe").strip().lower()
-    return "enforce" if raw == "enforce" else "observe"
+    """게이트 veto 활성. **default OFF**(데이터-반증 비활성무기, R9 2026-06-23 대표님 도리: mode 폐기 —
+    반증된 설계 live 강제 금지). on(env CRYPTO_OVER_EXTENSION_GATE_ENABLED=1)=2-factor veto 적용(opt-in,
+    재검토 트리거 시). default off=평가/veto 안 함(반증 결론 정합)."""
+    return _env_bool("CRYPTO_OVER_EXTENSION_GATE_ENABLED", False)
 
 
 def _thresholds() -> Tuple[float, float, float, float]:
@@ -194,7 +193,7 @@ def evaluate_over_extension(
     ext_score: float, ext_components: Dict[str, float], hardcap: bool,
     flow_confirm: float, flow_components: Dict[str, float], flow_strong: bool,
 ) -> OverExtensionVerdict:
-    """2-factor veto 결정. would-action 산출(적용은 호출부 mode())."""
+    """2-factor veto 결정. action 산출(적용은 호출부 is_enabled() opt-in — R9: mode 폐기)."""
     ext_block, ext_mid, flow_strong_thr, size_mult = _thresholds()
     action = "pass"
     sm = 1.0
@@ -344,7 +343,7 @@ def evaluate_from_signal(signal: Any, snapshot: Any) -> Optional[OverExtensionVe
 
 
 __all__ = [
-    "is_enabled", "mode", "OverExtensionVerdict",
+    "is_enabled", "OverExtensionVerdict",
     "compute_geometry_extension", "compute_flow_confirm",
     "evaluate_over_extension", "evaluate_from_signal",
 ]

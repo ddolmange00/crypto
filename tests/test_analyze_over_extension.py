@@ -22,6 +22,22 @@ def _mixed_events(n_block, n_pass):
     return ev
 
 
+def test_new_event_name_and_action_key(tmp_path):
+    """R9(2026-06-23): 신규 event_type 'over_extension' + payload 'action' 키 수집(레거시 호환 유지)."""
+    p = tmp_path / "j.jsonl"
+    with p.open("w", encoding="utf-8") as fh:
+        # 신규: event_type=over_extension, action 키
+        fh.write(json.dumps({"event_type": "over_extension",
+                             "payload": {"action": "block", "decision_id": "n1", "ext_score": 0.85}}) + "\n")
+        # 레거시: event_type=over_extension_observe, would_action 키
+        fh.write(json.dumps({"event_type": "over_extension_observe",
+                             "payload": {"would_action": "pass", "decision_id": "o1", "ext_score": 0.1}}) + "\n")
+    evs = az._load_events(p)
+    assert len(evs) == 2   # 신규 + 레거시 둘 다 수집
+    actions = sorted((e.get("would_action") or e.get("action") or "?") for e in evs)
+    assert actions == ["block", "pass"]   # action(신규)·would_action(레거시) 둘 다 인식
+
+
 def test_ext_bucket():
     assert az._ext_bucket(0.05) == "0.0-0.2"
     assert az._ext_bucket(0.5) == "0.4-0.6"

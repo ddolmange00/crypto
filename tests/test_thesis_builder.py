@@ -123,9 +123,9 @@ def test_approach_orderly_does_not_block(monkeypatch):
     assert th.is_valid and "approach_panic" not in reasons
 
 
-# ── D7 over_extension: mode()=enforce 일 때만 veto (default observe=dormant, enforce 데이터반증) ──
-def test_over_extension_block_only_when_enforce(monkeypatch):
-    monkeypatch.setattr(oeg, "mode", lambda: "enforce")   # 명시 enforce 시에만 veto
+# ── D7 over_extension: is_enabled()=True(opt-in) 일 때만 veto (R9: default OFF=dormant, 데이터반증) ──
+def test_over_extension_block_only_when_enabled(monkeypatch):
+    monkeypatch.setattr(oeg, "is_enabled", lambda: True)   # opt-in 시에만 veto
     monkeypatch.setattr(oeg, "evaluate_from_signal",
                         lambda sig, snap: SimpleNamespace(action="block", ext_score=0.9,
                                                           flow_confirm=0.0, flow_strong=False, hardcap=False))
@@ -133,14 +133,14 @@ def test_over_extension_block_only_when_enforce(monkeypatch):
     assert not th.is_valid and "over_ext_block" in reasons
 
 
-def test_over_extension_observe_mode_does_NOT_veto(monkeypatch):
-    """deep-review S2: D7 은 over_extension_gate.mode()=observe(default)면 veto 안 함(몰래 enforce 금지)."""
-    monkeypatch.setattr(oeg, "mode", lambda: "observe")
+def test_over_extension_disabled_does_NOT_veto(monkeypatch):
+    """R9(2026-06-23): D7 은 over_extension_gate.is_enabled()=False(default)면 veto 안 함(반증 비활성무기)."""
+    monkeypatch.setattr(oeg, "is_enabled", lambda: False)
     monkeypatch.setattr(oeg, "evaluate_from_signal",
                         lambda sig, snap: SimpleNamespace(action="block", ext_score=0.9,
                                                           flow_confirm=0.0, flow_strong=False, hardcap=False))
     th, reasons = build_thesis(_rec(), "leg1", mark=100.0, snapshot=SimpleNamespace())
-    assert th.is_valid and "over_ext_block" not in reasons   # observe → dormant
+    assert th.is_valid and "over_ext_block" not in reasons   # default OFF → dormant
 
 
 # ── 그룹 C: regime *방향* hard-block 은 ThesisBuilder 가 판정 안 함(executor 소유) ──
