@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 from engine.observe.scanner.market_data import Candle
 from engine.decide.signal.regime_engine_gate import (
-    _classify, evaluate_regime_fit, regime_engine_gate_mode,
+    _classify, evaluate_regime_fit, regime_engine_gate_enabled,
 )
 
 _N = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -48,56 +48,60 @@ class TestClassify:
         assert _classify("Scalp3m") == "neutral"
 
 
-class TestMode:
-    def test_default_observe(self, monkeypatch):
-        monkeypatch.delenv("CRYPTO_REGIME_ENGINE_GATE_MODE", raising=False)
-        assert regime_engine_gate_mode() == "observe"
+class TestEnabled:
+    def test_default_enabled(self, monkeypatch):
+        monkeypatch.delenv("CRYPTO_REGIME_ENGINE_GATE_ENABLED", raising=False)
+        assert regime_engine_gate_enabled() is True
+
+    def test_off_flag(self, monkeypatch):
+        monkeypatch.setenv("CRYPTO_REGIME_ENGINE_GATE_ENABLED", "0")
+        assert regime_engine_gate_enabled() is False
 
 
 class TestEvaluate:
-    def test_default_observe_marks_but_does_not_block(self, monkeypatch):
-        monkeypatch.delenv("CRYPTO_REGIME_ENGINE_GATE_MODE", raising=False)
+    def test_default_on_suppresses_and_blocks(self, monkeypatch):
+        monkeypatch.delenv("CRYPTO_REGIME_ENGINE_GATE_ENABLED", raising=False)
         decision = evaluate_regime_fit(_snap(_range_1h()), "TrendPullback")
         assert decision.suppress is True
-        assert decision.should_block is False
+        assert decision.should_block is True   # R9: default ON = live block
+
+    def test_off_no_suppress(self, monkeypatch):
+        monkeypatch.setenv("CRYPTO_REGIME_ENGINE_GATE_ENABLED", "0")
+        d = evaluate_regime_fit(_snap(_range_1h()), "TrendPullback")
+        assert d.suppress is False and d.should_block is False and d.reason == "off"
 
     def test_trend_engine_in_range_suppressed(self, monkeypatch):
-        monkeypatch.setenv("CRYPTO_REGIME_ENGINE_GATE_MODE", "enforce")
+        monkeypatch.setenv("CRYPTO_REGIME_ENGINE_GATE_ENABLED", "1")
         d = evaluate_regime_fit(_snap(_range_1h()), "TrendPullback")
         assert d.suppress is True and d.should_block is True
         assert d.reason == "trend_in_range"
 
     def test_mr_engine_in_trend_suppressed(self, monkeypatch):
-        monkeypatch.setenv("CRYPTO_REGIME_ENGINE_GATE_MODE", "enforce")
+        monkeypatch.setenv("CRYPTO_REGIME_ENGINE_GATE_ENABLED", "1")
         d = evaluate_regime_fit(_snap(_trend_1h()), "CrowdedSqueeze")
         assert d.suppress is True and d.reason == "mr_in_trend"
 
     def test_mr_in_choppy_expansion_suppressed(self, monkeypatch):
-        monkeypatch.setenv("CRYPTO_REGIME_ENGINE_GATE_MODE", "enforce")
+        monkeypatch.setenv("CRYPTO_REGIME_ENGINE_GATE_ENABLED", "1")
         d = evaluate_regime_fit(_snap(_range_1h(), vol_state="panic"), "CrowdedSqueeze")
         assert d.suppress is True and d.reason == "mr_in_choppy_expansion"
 
     def test_trend_engine_in_trend_ok(self, monkeypatch):
-        monkeypatch.setenv("CRYPTO_REGIME_ENGINE_GATE_MODE", "enforce")
+        monkeypatch.setenv("CRYPTO_REGIME_ENGINE_GATE_ENABLED", "1")
         d = evaluate_regime_fit(_snap(_trend_1h()), "TrendPullback")
         assert d.suppress is False and d.reason == "regime_fit_ok"
 
     def test_mr_engine_in_range_calm_ok(self, monkeypatch):
         # MR + range + calm = MR 의 home → 미억제
-        monkeypatch.setenv("CRYPTO_REGIME_ENGINE_GATE_MODE", "enforce")
+        monkeypatch.setenv("CRYPTO_REGIME_ENGINE_GATE_ENABLED", "1")
         d = evaluate_regime_fit(_snap(_range_1h(), vol_state="normal"), "CrowdedSqueeze")
         assert d.suppress is False
 
     def test_neutral_engine_never_suppressed(self, monkeypatch):
-        monkeypatch.setenv("CRYPTO_REGIME_ENGINE_GATE_MODE", "enforce")
+        monkeypatch.setenv("CRYPTO_REGIME_ENGINE_GATE_ENABLED", "1")
         assert evaluate_regime_fit(_snap(_range_1h()), "FVGSignal").suppress is False
 
-    def test_observe_no_block(self, monkeypatch):
-        monkeypatch.setenv("CRYPTO_REGIME_ENGINE_GATE_MODE", "observe")
-        d = evaluate_regime_fit(_snap(_range_1h()), "TrendPullback")
-        assert d.suppress is True and d.should_block is False
-
     def test_adx_insufficient_no_suppress(self, monkeypatch):
-        monkeypatch.setenv("CRYPTO_REGIME_ENGINE_GATE_MODE", "enforce")
+        monkeypatch.setenv("CRYPTO_REGIME_ENGINE_GATE_ENABLED", "1")
         d = evaluate_regime_fit(_snap(_range_1h()[:10]), "TrendPullback")
         assert d.suppress is False and d.reason == "adx_insufficient"

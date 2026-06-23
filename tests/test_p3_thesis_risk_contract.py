@@ -49,7 +49,7 @@ def test_risk_gate_modules_export_legacy_objects():
     assert legacy_direction.has_safety_block is direction.has_safety_block
     assert legacy_direction.is_directional_block_long is direction.is_directional_block_long
 
-    for name in ("RegimeFitDecision", "evaluate_regime_fit", "regime_engine_gate_mode", "_classify"):
+    for name in ("RegimeFitDecision", "evaluate_regime_fit", "regime_engine_gate_enabled", "_classify"):
         assert getattr(legacy_regime, name) is getattr(regime, name)
 
     assert legacy_adaptive.GRADE_ORDER == adaptive.GRADE_ORDER

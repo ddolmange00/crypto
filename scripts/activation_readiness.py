@@ -39,7 +39,7 @@ _LOG_MARKERS = {
 # regime_gated: macro regime OFF 일 때만. pre_gate: 체결 무관 상시 수집.
 _DORMANCY = {
     "vol_target_sizing": "fill_gated", "confluence_boost": "fill_gated",
-    "vol_of_vol_freeze_observe": "fill_gated", "regime_engine_gate_observe": "fill_gated",
+    # vol_of_vol_freeze / regime_engine_gate observe 마커 = R9(2026-06-23) 게이트 졸업으로 제거(live=signal_blocked).
     "rvol_tod_observe": "pre_gate", "session_dynamic_observe": "pre_gate(changed-only)",
     "exit_vol_chandelier": "position_gated", "exit_vol_partial": "position_gated",
     "exit_vol_maxhold": "position_gated", "d8_observe_would_tighten": "regime_gated",
@@ -56,9 +56,10 @@ _INDEPENDENT = [
 ]
 # 서로 영향 게이트 (observe→enforce 순차). (label, mode_flag, observe_event_type, enforce_seq)
 _GATES = [
-    ("AB-0031 regime engine gate", "CRYPTO_REGIME_ENGINE_GATE_MODE", "regime_engine_gate_observe", 2),
-    # AB-0030 confluence boost = R9(2026-06-23) observe 제거 → live 고정(CRYPTO_CONFLUENCE_BOOST_ENABLED) → 게이트 졸업.
-    # AB-0028 vol-of-vol freeze = R9(2026-06-23) observe 제거 → live 고정(CRYPTO_VOL_OF_VOL_FREEZE_ENABLED) → 게이트 졸업.
+    # R9(2026-06-23) observe/enforce 토글 전면 제거 → 검증설계 live 고정(대표님 도리). 전 게이트 졸업:
+    # AB-0030 confluence boost → CRYPTO_CONFLUENCE_BOOST_ENABLED
+    # AB-0028 vol-of-vol freeze → CRYPTO_VOL_OF_VOL_FREEZE_ENABLED
+    # AB-0031 regime engine gate → CRYPTO_REGIME_ENGINE_GATE_ENABLED
 ]
 # D3 RVOL-tod 는 engine-evaluate 레벨 게이트 → observe 신호가 trade_journal 이 아니라 로그
 # (rvol_tod_observe). 2-플래그(ENABLED/ENFORCE) 상태만 표시(표본은 봇 로그 grep 으로 검토).

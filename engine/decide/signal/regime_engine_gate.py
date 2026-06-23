@@ -8,12 +8,12 @@ from engine.risk.risk.regime_engine_gate import (
     _adx_value,
     _classify,
     evaluate_regime_fit,
-    regime_engine_gate_mode,
+    regime_engine_gate_enabled,
 )
 
 __all__ = [
     "RegimeFitDecision",
-    "regime_engine_gate_mode",
+    "regime_engine_gate_enabled",
     "evaluate_regime_fit",
     "_classify",
     "_adx_thresholds",

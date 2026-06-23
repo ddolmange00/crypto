@@ -12,7 +12,13 @@ strong trend(고 ADX)에서 깔려 죽는다. per-symbol **ADX(추세강도) × 
   - MR 엔진   + ADX ≤ range & vol high(choppy expansion) → 억제 (양쪽 위험).
   - NEUTRAL 엔진(FVG/Tier1/Elliott 등) / ADX 20~25 중립  → 미억제.
 
-순수 판정 모듈 — 차단 실행은 caller(executor). mode off(기본)/observe/enforce.
+R9(2026-06-23, 대표님 도리): observe 중간상태 제거 — on/off live 고정.
+  - on(기본 ON=live): 부적합 엔진(trend-in-range / MR-in-trend) 진입 억제(should_block).
+  - off(env CRYPTO_REGIME_ENGINE_GATE_ENABLED=0): rollback — 무영향.
+검증설계 — side/방향 미사용(engine_class × ADX × vol_state 품질 게이트, 도리상 enforce 적합).
+ADX 임계 20/25 = Wilder 표준(ADX<20 무추세·>25 추세, 0-A research consensus). 진입경로 전용·exit무관.
+
+순수 판정 모듈 — 차단 실행은 caller(executor, fail-open).
 """
 from __future__ import annotations
 
@@ -64,10 +70,11 @@ def _adx_thresholds() -> tuple:
     return rng, trend
 
 
-def regime_engine_gate_mode() -> str:
-    """off | observe | enforce. default observe."""
-    raw = os.environ.get("CRYPTO_REGIME_ENGINE_GATE_MODE", "observe").strip().lower()
-    return raw if raw in ("off", "observe", "enforce") else "off"
+def regime_engine_gate_enabled() -> bool:
+    """on/off (default ON=live 억제). R9(2026-06-23, 대표님 도리): observe 중간상태 제거 —
+    검증설계 live 고정, 단순 on/off 만. off(env CRYPTO_REGIME_ENGINE_GATE_ENABLED=0)=rollback(무영향)."""
+    raw = os.environ.get("CRYPTO_REGIME_ENGINE_GATE_ENABLED", "1").strip().lower()
+    return raw not in ("0", "false", "no", "off", "")
 
 
 def _classify(engine_name: str) -> str:
@@ -96,31 +103,32 @@ def _adx_value(candles_1h) -> Optional[float]:
 @dataclass(frozen=True)
 class RegimeFitDecision:
     suppress: bool
-    mode: str
+    enabled: bool
     reason: str
     engine_class: str = "neutral"
-    adx_value: Optional[float] = None   # Codex S2: observe 튜닝용
+    adx_value: Optional[float] = None   # cohort 튜닝용
     vol_state: str = "unknown"
 
     @property
     def should_block(self) -> bool:
-        return self.mode == "enforce" and self.suppress
+        return self.enabled and self.suppress
 
 
 def evaluate_regime_fit(snapshot, engine_name) -> RegimeFitDecision:
     """현재 local regime(ADX×vol_state)에 엔진 분류가 부적합하면 suppress 판정.
 
-    off 모드/데이터 부족/neutral 엔진 → no-suppress (거래기회 보존).
+    off(env=0)/데이터 부족/neutral 엔진 → no-suppress (거래기회 보존, rollback).
+    enabled 일 때만 suppress=True 가능 → should_block=suppress (dead-state 불가).
     """
-    mode = regime_engine_gate_mode()
+    enabled = regime_engine_gate_enabled()
     cls = _classify(engine_name)
-    if mode == "off" or cls == "neutral":
-        return RegimeFitDecision(False, mode, "off" if mode == "off" else "neutral_engine", cls)
+    if not enabled or cls == "neutral":
+        return RegimeFitDecision(False, enabled, "off" if not enabled else "neutral_engine", cls)
 
     adx_v = _adx_value(getattr(snapshot, "candles_1h", None))
     vol_state = str(getattr(snapshot, "vol_state", "unknown") or "unknown").lower()
     if adx_v is None:
-        return RegimeFitDecision(False, mode, "adx_insufficient", cls, None, vol_state)
+        return RegimeFitDecision(False, enabled, "adx_insufficient", cls, None, vol_state)
 
     high_vol = vol_state in ("elevated", "panic")
     range_max, trend_min = _adx_thresholds()
@@ -129,10 +137,10 @@ def evaluate_regime_fit(snapshot, engine_name) -> RegimeFitDecision:
     adx_r = round(adx_v, 1)
 
     if cls == "trend" and is_range:
-        return RegimeFitDecision(True, mode, "trend_in_range", cls, adx_r, vol_state)
+        return RegimeFitDecision(True, enabled, "trend_in_range", cls, adx_r, vol_state)
     if cls == "mr":
         if is_trend:
-            return RegimeFitDecision(True, mode, "mr_in_trend", cls, adx_r, vol_state)
+            return RegimeFitDecision(True, enabled, "mr_in_trend", cls, adx_r, vol_state)
         if is_range and high_vol:
-            return RegimeFitDecision(True, mode, "mr_in_choppy_expansion", cls, adx_r, vol_state)
-    return RegimeFitDecision(False, mode, "regime_fit_ok", cls, adx_r, vol_state)
+            return RegimeFitDecision(True, enabled, "mr_in_choppy_expansion", cls, adx_r, vol_state)
+    return RegimeFitDecision(False, enabled, "regime_fit_ok", cls, adx_r, vol_state)

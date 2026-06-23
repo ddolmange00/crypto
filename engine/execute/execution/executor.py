@@ -1314,30 +1314,29 @@ class Executor:
         try:
             from engine.risk.risk.regime_engine_gate import evaluate_regime_fit as _rfit
             _fit = _rfit(snapshot, getattr(signal, "engine_name", ""))
+            # R9(2026-06-23): observe 제거 → suppress ⟹ enabled ⟹ should_block (off 면 suppress=False).
             if _fit.suppress:
                 logger.info(
-                    "[regime_engine_gate] %s engine=%s class=%s mode=%s reason=%s",
+                    "[regime_engine_gate] %s engine=%s class=%s reason=%s",
                     signal.symbol, getattr(signal, "engine_name", ""),
-                    _fit.engine_class, _fit.mode, _fit.reason,
+                    _fit.engine_class, _fit.reason,
                 )
                 if self._journal is not None:
                     try:
-                        _evt = "signal_blocked" if _fit.should_block else "regime_engine_gate_observe"
-                        self._journal.append_event(_evt, {
+                        self._journal.append_event("signal_blocked", {
                             "symbol": signal.symbol, "side": signal.side,
-                            "block_layer": "regime_engine_gate", "mode": _fit.mode,
+                            "block_layer": "regime_engine_gate",
                             "engine": getattr(signal, "engine_name", ""),
                             "engine_class": _fit.engine_class, "reason": _fit.reason,
                             "adx": _fit.adx_value, "vol_state": _fit.vol_state,
-                            "enforced": _fit.should_block,
+                            "enabled": _fit.enabled,
                         })
                     except Exception:  # noqa: BLE001
                         pass
-                if _fit.should_block:
-                    return ExecutionReport(
-                        status="blocked", symbol=signal.symbol,
-                        reason=f"regime_engine_gate: {_fit.reason}",
-                    )
+                return ExecutionReport(
+                    status="blocked", symbol=signal.symbol,
+                    reason=f"regime_engine_gate: {_fit.reason}",
+                )
         except Exception:  # noqa: BLE001 — fail-open
             pass
         return None

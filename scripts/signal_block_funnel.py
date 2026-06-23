@@ -160,12 +160,11 @@ def scan_journal(path: str, day: str) -> dict:
                 p = d.get("payload", {}) or {}
                 if et in _JOURNAL_BLOCKS:
                     # signal_blocked 는 다중 layer 공용 — payload.block_layer 로 분기(기본 live_reprice_drift).
-                    # R9(2026-06-23): vol_of_vol_freeze default-ON 차단이 live_reprice_drift 로 오집계되면
-                    # 과차단 진단 불가 → block_layer 명시 시 그 layer 로 귀속(Codex S2).
+                    # R9(2026-06-23): vol_of_vol_freeze / regime_engine_gate default-ON 차단이
+                    # live_reprice_drift 로 오집계되면 과차단 진단 불가 → block_layer 명시 시 그 layer 로 귀속(Codex S2).
                     if et == "signal_blocked":
                         _layer = str(p.get("block_layer", "") or "")
-                        block_counts["vol_of_vol_freeze" if _layer == "vol_of_vol_freeze"
-                                     else _JOURNAL_BLOCKS[et]] += 1
+                        block_counts[_layer if _layer else _JOURNAL_BLOCKS[et]] += 1
                     else:
                         block_counts[_JOURNAL_BLOCKS[et]] += 1
                     if et == "fee_edge_blocked":
@@ -199,6 +198,7 @@ def build_report(day: str, log_path: str, journal_path: str) -> dict:
     stage_order = [
         "rvol_floor:mtf_swing(<1.50)", "rvol_floor:alt_gate(<0.80)", "alt_gate:btc_misalign",
         "adx_gate(<18)", "micro_gate", "entry_distance_floor", "vol_of_vol_freeze",
+        "regime_engine_gate",  # R9: vol_of_vol_freeze 직후 실행(둘 다 live block_layer)
         "seq_quality", "fee_edge", "duplicate/portfolio", "correlation_guard", "heat_cap",
         "live_reprice_drift", "kill_switch", "cooldown",
     ]
