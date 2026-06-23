@@ -409,6 +409,14 @@ def _disable_btc_fast_sl_in_tests(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _disable_slippage_walk_in_tests(monkeypatch):
+    """slippage_walk 격리 — dormant 통합 D-3b(2026-06-23) default ON(qty cap) 전환 후, executor
+    sizing 통합테스트의 qty 가 orderbook depth cap 으로 축소되지 않도록 명시 OFF. walk 함수 자체
+    테스트(test_imp_c1)는 setenv("...ENABLED","1") 로 명시 검증한다."""
+    monkeypatch.setenv("CRYPTO_SLIPPAGE_WALK_ENABLED", "0")
+
+
+@pytest.fixture(autouse=True)
 def _disable_exit_vol_chandelier_in_tests(monkeypatch):
     """D6 env 격리 — R9(2026-06-23) mode 토글 폐기 후 on/off default OFF. `.env` 누출로 D6 적응이
     켜지면 chandelier/partial/maxhold 테스트의 SL/exit 산출이 흔들리므로 코드 default(OFF=적응 미적용)

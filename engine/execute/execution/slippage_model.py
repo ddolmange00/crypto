@@ -105,8 +105,9 @@ def compute_slippage_bps(
 # ── IMP-C1 (2026-05-25): Dynamic slippage walk model ─────────────────────
 
 def is_walk_enabled() -> bool:
-    """IMP-C1: walk-aware slippage. default OFF (격리 원칙)."""
-    return os.getenv("CRYPTO_SLIPPAGE_WALK_ENABLED", "0").strip().lower() in (
+    """IMP-C1: walk-aware slippage size cap. R9 dormant-D-3b(2026-06-23): default OFF→ON 녹임
+    (thin-book 과대주문 방지=√-impact 0-A, qty 축소만). off(env CRYPTO_SLIPPAGE_WALK_ENABLED=0)=rollback."""
+    return os.getenv("CRYPTO_SLIPPAGE_WALK_ENABLED", "1").strip().lower() in (
         "1", "true", "yes", "on",
     )
 
@@ -273,6 +274,7 @@ def estimate_max_qty_within_bps(
     n = min(n, lvl_cap)
     filled_qty = 0.0
     notional = 0.0
+    processed_any = False  # Codex S1(R9 D-3b): 유효레벨 처리 여부 — None(데이터부족) vs 0.0(체결불가) 분리.
     for i in range(n):
         try:
             p = float(prices[i])
@@ -281,6 +283,7 @@ def estimate_max_qty_within_bps(
             continue
         if p <= 0 or v <= 0:
             continue
+        processed_any = True
         # 이 level을 통째로 추가하면 평균가가 임계 초과하는지 검사
         new_filled = filled_qty + v
         new_notional = notional + p * v
@@ -309,7 +312,9 @@ def estimate_max_qty_within_bps(
         if q_partial > 0 and q_partial < v:
             filled_qty += q_partial
         break
-    return filled_qty if filled_qty > 0 else None
+    # Codex S1: 유효레벨 처리됐으나 filled_qty==0 = 첫 레벨도 max_bps 초과(wide-spread 체결불가)
+    # → 0.0 반환(caller=blocked). 유효레벨 0(데이터 이상) → None(fail-soft). 둘 분리.
+    return filled_qty if processed_any else None
 
 
 __all__ = (

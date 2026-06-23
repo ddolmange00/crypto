@@ -36,7 +36,13 @@ def _book(asks, bids):
     }
 
 
-def test_walk_default_off():
+def test_walk_default_on():
+    """R9 dormant-D-3b(2026-06-23): default OFF→ON 녹임(slippage size cap)."""
+    assert is_walk_enabled() is True
+
+
+def test_walk_env_off(monkeypatch):
+    monkeypatch.setenv("CRYPTO_SLIPPAGE_WALK_ENABLED", "0")
     assert is_walk_enabled() is False
 
 
@@ -144,6 +150,16 @@ def test_estimate_max_qty_partial_second_level():
 
 def test_estimate_max_qty_no_book_returns_none():
     assert estimate_max_qty_within_bps(side="buy", orderbook={}, max_bps=10.0) is None
+
+
+def test_estimate_max_qty_wide_spread_returns_zero():
+    """Codex S1(R9 D-3b): 데이터 충분하나 첫 레벨도 max_bps 초과(wide-spread) → 0.0(체결불가),
+    None(데이터부족) 아님 → caller(executor)가 진입 차단. None/0.0 분리 회귀가드."""
+    ob = {"ask_prices": [101.0, 101.5], "ask_volumes": [10.0, 10.0],
+          "bid_prices": [100.0, 99.5], "bid_volumes": [10.0, 10.0]}
+    # mid=100.5, buy 첫 ask 101 → bps≈49.75 > 5 → 체결가능 0
+    max_q = estimate_max_qty_within_bps(side="buy", orderbook=ob, max_bps=5.0)
+    assert max_q == 0.0   # 데이터 충분 → None 아님, spread 초과 → 0.0
 
 
 def test_walk_order_book_empty_book_returns_none():

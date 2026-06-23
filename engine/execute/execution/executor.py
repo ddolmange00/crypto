@@ -728,6 +728,40 @@ class Executor:
                            getattr(signal, "symbol", "?"), exc)
             _ladder_exec = None
 
+        # IMP-C1 (R9 dormant-D-3b 2026-06-23): slippage walk size cap — thin-book 과대주문 방지.
+        # 호가창 depth-ladder(snapshot.orderbook = REST /depth GET, market_data:416)에서 max_bps
+        # 슬리피지 안에 체결가능한 max qty 로 quantity 를 **축소만** cap(증가 없음). 데이터부족(None)·
+        # 충분depth → 무변경(fail-soft). 단일 MARKET + ladder leg1(quantity 경유 발주) 둘 다 적용;
+        # cap 발동 시 ladder 분할 취소(작은 qty 단일 MARKET). leg2(maker LIMIT)는 slippage 무관.
+        # ⚠️ 봇 OFF — snapshot.orderbook 실데이터는 봇 ON 후. sizing 축소방향(과대주문↓)=안전.
+        try:
+            from engine.execute.execution.slippage_model import (
+                is_walk_enabled, estimate_max_qty_within_bps, walk_max_bps,
+            )
+            if is_walk_enabled() and snapshot is not None:
+                _ob = getattr(snapshot, "orderbook", None)
+                if isinstance(_ob, dict):
+                    _slip_cap = estimate_max_qty_within_bps(
+                        signal.side, _ob, max_bps=walk_max_bps(),
+                    )
+                    # Codex S1: None=데이터부족(fail-soft 무변경) vs 0.0=spread 가 이미 max_bps 초과
+                    # (wide-spread 체결불가 → 진입 차단, fee-drag/즉시슬리피지 회피).
+                    if _slip_cap is not None and _slip_cap <= 0.0:
+                        return ExecutionReport(
+                            status="blocked", symbol=signal.symbol,
+                            reason=f"slippage_walk: spread exceeds {walk_max_bps():.0f}bps (thin-book)",
+                            grade=grade_decision.grade,
+                        )
+                    if _slip_cap is not None and _slip_cap > 0 and _slip_cap < quantity:
+                        logger.info(
+                            "[slippage_walk] %s qty cap %.8f→%.8f (max_bps=%.1f, thin-book)",
+                            signal.symbol, quantity, _slip_cap, walk_max_bps())
+                        quantity = _slip_cap
+                        _ladder_exec = None  # cap 발동(thin-book) → 분할 취소, 단일 MARKET cap qty
+        except Exception as _slip_exc:  # noqa: BLE001 — fail-soft: cap 실패는 기존 qty 유지(증가 아님)
+            logger.debug("[slippage_walk] cap skip %s: %s",
+                         getattr(signal, "symbol", "?"), _slip_exc)
+
         # grade, leverage, preset_name, context_summary를 TradeSignal에 주입 (frozen → replace 사용)
         signal = dataclasses.replace(
             signal,
