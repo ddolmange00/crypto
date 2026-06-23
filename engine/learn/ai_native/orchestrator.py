@@ -150,7 +150,7 @@ def _history_limit() -> int:
     프롬프트 'RECENT DECISION HISTORY' 슬롯에 주입 → dlPFC reward-guided working memory
     (직전 결정 참조, brain-design). record_response 의 역(read) = load_recent_responses.
     - 0 = OFF(history=[] → 기존 동작 byte-identical 롤백; single change=rollback plan).
-    - compact 프롬프트(IMP-370)는 history 블록 미렌더 = 포화 완화 시 자동 제외(토큰 안전).
+    - R9(2026-06-23): compact 프롬프트(IMP-370) 제거 → history 항상 렌더(full 단일화).
     """
     try:
         return max(0, int(os.environ.get("CRYPTO_AINC_HISTORY_LIMIT", "3")))
@@ -1044,18 +1044,16 @@ class AINativeOrchestrator:
             "triggers_fired": list(req.triggers_fired or [])[:20],
         }
         # 뉴스 통합 N2-4 provenance: 관리가 *실제 본* 뉴스 digest 기록 → 회고(M4) join.
-        # Codex S2: compact 프롬프트는 뉴스 미렌더(context_builder) → req.news 있어도 LLM 은 못 봄.
-        # 따라서 *실제 렌더 조건*(news 有 AND not compact)일 때만 기록(거짓 provenance 차단).
+        # R9/dormant-정리(2026-06-23): compact 프롬프트 제거(full 단일화) → news 항상 렌더 →
+        # req.news 있으면 무조건 LLM 이 봄 = news_seen 기록(과거 compact-미렌더 가드 불필요해짐).
         try:
             _news = req.news or []
             if _news:
-                from engine.learn.ai_native.context_builder import _mgmt_prompt_compact_enabled
-                if not _mgmt_prompt_compact_enabled():
-                    context_meta["news_seen"] = {
-                        "n": len(_news),
-                        "headlines": [str(d.get("headline", ""))[:120] for d in _news[:5]
-                                      if isinstance(d, dict)],
-                    }
+                context_meta["news_seen"] = {
+                    "n": len(_news),
+                    "headlines": [str(d.get("headline", ""))[:120] for d in _news[:5]
+                                  if isinstance(d, dict)],
+                }
         except Exception:  # noqa: BLE001
             pass
         # IMP-297 가드레일: naked r_multiple 학습 유입 차단 — dual-R 스냅샷 + basis 동반 기록.
