@@ -382,6 +382,15 @@ def _disable_tp_downward_in_tests(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _disable_pre_tp_trail_defer_in_tests(monkeypatch):
+    """pre_tp_trail_defer 격리 — R9(2026-06-23) observe 제거 후 default=ON(live). live default 가
+    position_monitor 통합테스트의 pre_tp_profit_trail tighten 을 RUNNER 조건에서 skip 하지 않도록 명시 OFF.
+    pure function(evaluate_trail_defer)은 is_enabled-무관이라 자체 테스트(test_pre_tp_trail_defer.py)는 영향 없음.
+    """
+    monkeypatch.setenv("CRYPTO_PRE_TP_TRAIL_DEFER_ENABLED", "0")
+
+
+@pytest.fixture(autouse=True)
 def _disable_exit_vol_chandelier_in_tests(monkeypatch):
     """D6 env 격리 — `.env` 의 `CRYPTO_EXIT_VOL_CHANDELIER_MODE=observe`(활성화)가 import bot 의
     load_dotenv(override=True) 로 os.environ 에 누출되면, chandelier trail 테스트가 vol_state factor

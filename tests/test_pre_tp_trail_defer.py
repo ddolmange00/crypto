@@ -13,7 +13,7 @@ import engine.execute.execution.pre_tp_trail_defer as g
 
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
-    for k in ("CRYPTO_PRE_TP_TRAIL_DEFER_MODE", "CRYPTO_PRE_TP_TRAIL_DEFER_PROOF_R",
+    for k in ("CRYPTO_PRE_TP_TRAIL_DEFER_ENABLED", "CRYPTO_PRE_TP_TRAIL_DEFER_PROOF_R",
               "CRYPTO_PRE_TP_TRAIL_DEFER_GIVEBACK_R"):
         monkeypatch.delenv(k, raising=False)
     importlib.reload(g)
@@ -93,14 +93,14 @@ def test_proof_and_giveback_env(monkeypatch):
     assert g.evaluate_trail_defer(trend_aligned=True, favorable_r=1.2, max_favorable_r=1.4).would_defer is True
 
 
-# ── mode ────────────────────────────────────────────────────────────────────
-def test_mode_default_observe(monkeypatch):
-    monkeypatch.delenv("CRYPTO_PRE_TP_TRAIL_DEFER_MODE", raising=False)
+# ── enabled (R9: observe 제거 → on/off) ──────────────────────────────────────
+def test_enabled_default_on(monkeypatch):
+    monkeypatch.delenv("CRYPTO_PRE_TP_TRAIL_DEFER_ENABLED", raising=False)
     importlib.reload(g)
-    assert g.mode() == "observe" and g.is_enabled() is True
+    assert g.is_enabled() is True
 
 
-def test_mode_off(monkeypatch):
-    monkeypatch.setenv("CRYPTO_PRE_TP_TRAIL_DEFER_MODE", "off")
+def test_off_flag(monkeypatch):
+    monkeypatch.setenv("CRYPTO_PRE_TP_TRAIL_DEFER_ENABLED", "0")
     importlib.reload(g)
-    assert g.mode() == "off" and g.is_enabled() is False
+    assert g.is_enabled() is False

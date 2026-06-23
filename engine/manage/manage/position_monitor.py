@@ -865,7 +865,41 @@ class PositionMonitor:
                     from engine.manage.manage.pre_tp_profit_trail import apply_pre_tp_profit_trail
                     _ptt_atr = atr_by_symbol.get(symbol) if atr_by_symbol is not None else None
                     _old_ptt_sl = position.stop_loss
-                    if not _freeze and apply_pre_tp_profit_trail(position, mark, _ptt_atr):  # H2: divergent tick freeze
+                    # R9(2026-06-23): 'trend-alive 보류'를 트레일 tighten *前*에 판정해 live 적용.
+                    # RUNNER(추세alive+이익입증+giveback작음) 면 이번 cycle 트레일 tighten skip(러너 room).
+                    # AB(session_2230): Day15m swing TRAILING_SL 14/18 이 본 트레일 = winner 컷(MFE 1.40%
+                    # →실현 +0.33% 반납, 청산후 +0.89% 추세지속). defer=보호 tighten 생략(SL 후퇴 아님=no-retreat
+                    # 무관). EXHAUSTION(giveback>cap)엔 defer 안 함=트레일 정상 이익잠금. codex_required(SL 경로).
+                    _ptd_defer = False
+                    try:
+                        from engine.manage.manage import pre_tp_trail_defer as _ptd
+                        if _ptd.is_enabled() and not _freeze:
+                            from engine.manage.manage.breakeven_r import compute_r_multiple as _ptd_crm
+                            try:
+                                _ptd_fav = _ptd_crm(position, mark)
+                            except Exception:  # noqa: BLE001 — R 실패는 None(보수=defer 안 함)
+                                _ptd_fav = None
+                            _ptd_trend = (trend_by_symbol or {}).get(symbol)
+                            _ptd_aligned = None
+                            if _ptd_trend in ("bullish", "bearish"):
+                                _ptd_aligned = ((_ptd_trend == "bullish") if is_long
+                                                else (_ptd_trend == "bearish"))
+                            _ptd_dec = _ptd.evaluate_trail_defer(
+                                trend_aligned=_ptd_aligned, favorable_r=_ptd_fav,
+                                max_favorable_r=getattr(position, "max_favorable_r", None))
+                            _ptd_defer = _ptd_dec.would_defer
+                            self._record_response(
+                                symbol, position, action="PRE_TP_TRAIL_DEFER",
+                                trigger=_ptd_dec.reason, mark=mark, keys=_resp_keys,
+                                old_sl=_old_ptt_sl, new_sl=position.stop_loss, executed=_ptd_defer,
+                                details={"would_defer": _ptd_dec.would_defer,
+                                         "giveback_r": _ptd_dec.giveback_r,
+                                         "favorable_r": _ptd_dec.favorable_r,
+                                         "trend_aligned": _ptd_aligned})
+                    except Exception as _ptd_exc:  # noqa: BLE001 — defer 판정 실패=보수(defer 안 함=트레일 정상)
+                        logger.debug("pre_tp_trail_defer skip %s: %s", symbol, _ptd_exc)
+                    # 트레일 적용 — defer(RUNNER) 면 skip(러너 room). _freeze 면 skip(divergent tick).
+                    if not _ptd_defer and not _freeze and apply_pre_tp_profit_trail(position, mark, _ptt_atr):
                         _direction = "롱" if is_long else "숏"
                         actions.append(
                             f"📈 이익트레일(pre-TP): {symbol} {_direction} @ {mark:.4f}"
@@ -874,37 +908,6 @@ class PositionMonitor:
                         self._record_response(
                             symbol, position, action="PRE_TP_TRAIL", trigger="favorable_r trail",
                             mark=mark, keys=_resp_keys, old_sl=_old_ptt_sl, new_sl=position.stop_loss)
-                        # AB(session_2230): 'trend-alive 보류' observe — 방금 트레일 tighten 이 추세
-                        # 살아있는 러너를 조기 절단했는지 측정(Day15m swing TRAILING_SL 14/18 이 본 게이트,
-                        # MFE 1.40%→실현 +0.33% = 1.07%p 반납, 청산후 +0.89% 추세지속 = winner 컷).
-                        # observe = 기록만(트레일 이미 실행 = 행동 무변경). enforce(미배선, cohort+Codex 후)
-                        # = trend-alive 면 skip. codex_required(SL 경로). reason='trend_alive_defer' = 러너컷.
-                        try:
-                            from engine.manage.manage import pre_tp_trail_defer as _ptd
-                            if _ptd.is_enabled():
-                                from engine.manage.manage.breakeven_r import compute_r_multiple as _ptd_crm
-                                try:
-                                    _ptd_fav = _ptd_crm(position, mark)
-                                except Exception:  # noqa: BLE001 — R 실패는 None(보수)
-                                    _ptd_fav = None
-                                _ptd_trend = (trend_by_symbol or {}).get(symbol)
-                                _ptd_aligned = None
-                                if _ptd_trend in ("bullish", "bearish"):
-                                    _ptd_aligned = ((_ptd_trend == "bullish") if is_long
-                                                    else (_ptd_trend == "bearish"))
-                                _ptd_dec = _ptd.evaluate_trail_defer(
-                                    trend_aligned=_ptd_aligned, favorable_r=_ptd_fav,
-                                    max_favorable_r=getattr(position, "max_favorable_r", None))
-                                self._record_response(
-                                    symbol, position, action="PRE_TP_TRAIL_DEFER_OBSERVE",
-                                    trigger=_ptd_dec.reason, mark=mark, keys=_resp_keys,
-                                    old_sl=_old_ptt_sl, new_sl=position.stop_loss, executed=False,
-                                    details={"would_defer": _ptd_dec.would_defer,
-                                             "giveback_r": _ptd_dec.giveback_r,
-                                             "favorable_r": _ptd_dec.favorable_r,
-                                             "trend_aligned": _ptd_aligned})
-                        except Exception as _ptd_exc:  # noqa: BLE001 — observe 실패 무해(트레일 이미 실행)
-                            logger.debug("pre_tp_trail_defer observe skip %s: %s", symbol, _ptd_exc)
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("pre_tp_profit_trail failed %s: %s", symbol, exc)
 
@@ -913,6 +916,10 @@ class PositionMonitor:
                 # pre_tp_trail(ATR 거리)이 저변동에서 못 챙기는 갭 보완(peak 대비 되돌린 비율 기준).
                 # enabled(default ON)=no-retreat ratchet 실적용 / off=판정 NONE(rollback).
                 # _freeze(divergent testnet mark)면 부정확 좌표라 skip(IMP-356/pre_tp 와 동일 정책).
+                # ⚠️ R9(Codex S1) trail_defer 와 의도된 *계층* 보호(상호배타 아님): giveback 0.3~0.5R
+                # 구간에서 trail_defer 는 ATR-트레일을 skip(러너 노이즈컷 방지)하지만 본 giveback 은
+                # 이익 floor 를 lock(되돌림 0.3R=의미있음). 둘 다 no-retreat 보호방향(SL↑)이라 안전증가
+                # (위험 아님) — ATR-노이즈컷은 피하되 profit floor 는 확보. Stage-2 cohort 로 결합효과 검증.
                 if not _freeze:
                     try:
                         from engine.manage.manage.pre_tp_giveback import evaluate_giveback

@@ -1,4 +1,4 @@
-"""engine/execute/execution/pre_tp_trail_defer.py — pre-TP 이익트레일 'trend-alive 보류' 게이트(observe-first).
+"""engine/execute/execution/pre_tp_trail_defer.py — pre-TP 이익트레일 'trend-alive 보류' 게이트(live).
 
 데이터 근거(session_20260608_2230, 210 closes + 209 post-exit drift):
 - Day15m swing `TRAILING_SL_HIT` 18건 중 **14건이 TP1 전 청산** = `pre_tp_profit_trail` 트레일에서 발생.
@@ -10,11 +10,17 @@
 AND favorable_r≥proof AND peak 대비 giveback 작음 = RUNNER)를 trailing-SL 에 적용. 추세가 죽으면
 (giveback 큼 = EXHAUSTION) 보류 안 함 = 트레일이 정상적으로 이익 잠금.
 
-모드: observe(default)=would-defer 기록만(트레일 정상 동작 = 행동 무변경). enforce=trend-alive 면 trail
-ratchet skip(러너 room). off=기존 동작(판정 자체 안 함).
+R9(2026-06-23, 대표님 도리): observe 중간상태 제거 — on/off live 고정(default ON).
+  - on(기본): trend-alive(RUNNER) 면 호출자가 트레일 tighten skip(러너 room).
+  - off(env CRYPTO_PRE_TP_TRAIL_DEFER_ENABLED=0): 판정 자체 안 함(기존 트레일 정상=rollback).
+⚠️ 안전: defer 는 *보호 tighten 을 이번 cycle 생략*할 뿐 SL 을 손실측으로 옮기지 않는다(no-retreat 무관 —
+SL 후퇴 아님, 전진 보류). 추세죽음(giveback>cap=EXHAUSTION)엔 보류 안 함=트레일 정상 이익잠금.
+임계(proof 0.5/giveback 0.5)=adaptive_time_stop(이미 live)과 동일 = 일관 0-A.
+⚠️ pre_tp_giveback(R9-7 live)와 계층 관계: giveback 0.3~0.5R 구간은 본 게이트가 ATR-트레일 skip(러너
+room)하되 giveback 이 profit floor 를 lock — 상호배타 아닌 의도된 이중보호(둘 다 no-retreat SL↑, Codex S1).
 
 순수 함수 — 부작용 0. 호출자(position_monitor)가 trend_aligned/favorable_r/max_favorable_r 주입.
-⚠️ codex_required(청산/SL 경로) — enforce 전 /codex-safety + /codex-quant 필수. 실거래 무관(SL 타이밍 정책).
+⚠️ codex_required(청산/SL 경로) — /codex-safety + /codex-quant 검수. 실거래 무관(SL 타이밍 정책).
 """
 from __future__ import annotations
 
@@ -24,18 +30,12 @@ from dataclasses import dataclass
 from typing import Optional
 
 
-def mode() -> str:
-    """off | observe | enforce. default observe — 데이터(cohort) 누적 + Codex 검증 후에만 enforce.
-
-    observe = would-defer 기록만(트레일 정상 = 행동 무변경). enforce = trend-alive 면 trail skip.
-    off = 판정 자체 안 함(기존 동작).
-    """
-    raw = os.getenv("CRYPTO_PRE_TP_TRAIL_DEFER_MODE", "observe").strip().lower()
-    return raw if raw in ("off", "observe", "enforce") else "observe"
-
-
 def is_enabled() -> bool:
-    return mode() != "off"
+    """on/off (default ON=live defer). R9(2026-06-23, 대표님 도리): mode(observe/enforce) 제거 —
+    검증설계 live 고정. on=trend-alive 면 트레일 tighten skip(러너 room). off(env
+    CRYPTO_PRE_TP_TRAIL_DEFER_ENABLED=0)=판정 안 함(기존 트레일 정상=rollback)."""
+    raw = os.getenv("CRYPTO_PRE_TP_TRAIL_DEFER_ENABLED", "1").strip().lower()
+    return raw not in ("0", "false", "no", "off", "")
 
 
 def _env_float(name: str, default: float) -> float:
@@ -97,4 +97,4 @@ def evaluate_trail_defer(
     return TrailDeferDecision(True, True, giveback, favorable_r, "trend_alive_defer")
 
 
-__all__ = ["mode", "is_enabled", "TrailDeferDecision", "evaluate_trail_defer"]
+__all__ = ["is_enabled", "TrailDeferDecision", "evaluate_trail_defer"]

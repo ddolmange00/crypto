@@ -83,7 +83,11 @@
     ✅pre_tp_giveback(이중플래그 is_enabled+mode → MODE 폐기, `CRYPTO_PRE_TP_MFE_GIVEBACK_ENABLED` default ON=live SL-ratchet 익절잠금.
     독립무기(b). 임계=0-A 합의 디폴트(half-MFE-lock·50%되돌림·fee floor), cohort=Stage2. no-retreat+crossed-stop+fee 가드 불변.
     pure fn is_enabled 의존이라 conftest 격리 없음(monitor 미트리거). Codex xhigh /codex-safety S0/S1=0, S2/S3 보완: placeholder→0-A 주석+stale docstring) ·
-    ⬜pre_tp_trail_defer · ⬜low_vol_entry_gate(0-A 임계) · ⬜over_extension_gate · ⬜trend_reversal ·
+    ✅pre_tp_trail_defer(mode→`CRYPTO_PRE_TP_TRAIL_DEFER_ENABLED` default ON. **단순토글 아닌 SL경로 재배선**:
+    enforce 미배선이었음 → defer 를 트레일 前으로 이동, RUNNER 면 ATR-트레일 tighten skip(러너 room). defer=tighten 생략이지
+    SL 후퇴 아님(no-retreat 무관). 임계=ATS 동일 0-A. Codex xhigh /codex-safety S0=0, **S1 accepted**: giveback(R9-7)와
+    0.3~0.5R 중첩=의도된 계층보호(trail skip+profit lock, 둘 다 no-retreat SL↑=안전증가) 문서화, cohort 검증=Stage2) ·
+    ⬜low_vol_entry_gate(0-A 임계) · ⬜over_extension_gate · ⬜trend_reversal ·
     ⬜triple_barrier(mode 확인) · ⬜partial_exit(mode 확인) · ⬜chandelier_stop(mode 확인).
 
 ## GATED (대표님 승인 영역 — 2026-06-23 "각각 최고 진행법 브리핑+진행" 지시)
