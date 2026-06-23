@@ -72,19 +72,28 @@ def _scn_favorability(route_agrees, conf) -> Optional[float]:
     return _clamp01(0.5 + 0.5 * c) if bool(route_agrees) else _clamp01(0.5 - 0.5 * c)
 
 
-def _collect_favorability_signals(ctx: Mapping[str, Any], conviction: float, side: str) -> List[float]:
+def _collect_favorability_signals(
+    ctx: Mapping[str, Any], conviction: float, side: str,
+    *, include_conviction: bool = True,
+) -> List[float]:
     """C-slice favorability [0,1] 신호 수집 (SSOT — compute_entry_evidence/apply_evidence_tilt 공용).
 
     미present 신호는 제외(honest-cap, 재정규화 흡수). side: long→zstr_sup, short→zstr_res.
+
+    include_conviction (D-4b, 2026-06-23): False 면 conviction 신호 제외. profile-unverified
+    엔진(Tier1 OBI/funding/liq, AlBrooks 등 _PROFILE_EXEMPT∖_MEASUREMENT_PROFILES)은 conviction 이
+    generic DEFAULT 조건으로 산출돼 신뢰 불가 → 그 엔진의 score tilt 에서 generic conviction 만
+    빼고 엔진독립 시장상태(sq/zstr/of/scn)는 보존(전체 tilt skip 은 of_state 등 유효신호까지 버려 과교정).
     """
     s = str(side or "").lower()
     sigs: List[float] = []
     q_sq = _norm_band(ctx.get("sq_score"))                       # C-2 품질
     if q_sq is not None:
         sigs.append(q_sq)
-    q_conv = _norm_band(conviction)                             # D conviction
-    if q_conv is not None:
-        sigs.append(q_conv)
+    if include_conviction:
+        q_conv = _norm_band(conviction)                         # D conviction (profile-verified 만)
+        if q_conv is not None:
+            sigs.append(q_conv)
     q_z = _norm_band(ctx.get("zstr_sup_strength" if s == "long" else "zstr_res_strength"))  # ③ zone(side-correct)
     if q_z is not None:
         sigs.append(q_z)
@@ -97,12 +106,16 @@ def _collect_favorability_signals(ctx: Mapping[str, Any], conviction: float, sid
     return sigs
 
 
-def compute_entry_evidence(ctx: Mapping[str, Any], conviction: float, side: str) -> float:
+def compute_entry_evidence(
+    ctx: Mapping[str, Any], conviction: float, side: str,
+    *, include_conviction: bool = True,
+) -> float:
     """ctx C-slice 신호 + conviction → 단일 de-correlated 진입증거 headline ∈ [0,~2.45] (진단/귀속 carry).
 
     side: "long"/"short"(zstr 측 선택). 미present 신호는 honest-cap(제외, 재정규화). 빈 신호 → 0.0.
+    include_conviction: profile-unverified 엔진은 False(generic conviction 제외, D-4b).
     """
-    sigs = _collect_favorability_signals(ctx, conviction, side)
+    sigs = _collect_favorability_signals(ctx, conviction, side, include_conviction=include_conviction)
     if not sigs:
         return 0.0
     score_abs = statistics.fmean(sigs)                 # |Score| ∈[0,1] (직교 family mean)
@@ -115,7 +128,8 @@ _TILT_MAX_PTS = 5.0    # 절대 점수 delta 상한. 등급경계 최소간격(A
 _BR_FULL = br_eff_from_groups(5, 5)   # 만(full) breadth √BR 정규화 기준(신호 5 = sq/conv/zstr/of/scn)
 
 
-def apply_evidence_tilt(raw_score, ctx: Mapping[str, Any], conviction: float, side: str):
+def apply_evidence_tilt(raw_score, ctx: Mapping[str, Any], conviction: float, side: str,
+                        *, include_conviction: bool = True):
     """raw analysis_score [0,100] 에 C-slice A' 품질을 가산해 진입 결정값(A')을 산출 (A→A' 교체).
 
     delta = MAX_PTS · centered · shrink, centered = 2·mean_fav − 1 ∈[−1,1](중립 0 → 점수 불변=byte-identical).
@@ -129,7 +143,7 @@ def apply_evidence_tilt(raw_score, ctx: Mapping[str, Any], conviction: float, si
     if not isinstance(raw_score, (int, float)) or not math.isfinite(float(raw_score)):
         return raw_score
     r = float(raw_score)
-    sigs = _collect_favorability_signals(ctx, conviction, side)
+    sigs = _collect_favorability_signals(ctx, conviction, side, include_conviction=include_conviction)
     if not sigs:
         return int(round(r))
     mean_fav = statistics.fmean(sigs)                  # ∈[0,1], 중립 0.5

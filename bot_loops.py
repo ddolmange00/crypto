@@ -567,6 +567,123 @@ def _ws_kline_consumer() -> None:
         _consume_entry_param_decision(symbol)
         continue
 
+def route_fast_path_signal_to_scenario(signal: Any) -> bool:
+    """D-4b (2026-06-23): WS fast-path 신호를 봇 단일 주문경로(scenario enqueue)에 합류.
+
+    fast_path runner(별도 WS thread)가 발화한 Tier1 신호(OBI extreme / funding cliff /
+    liquidation reentry)를 텔레그램 알림으로 끝내지 않고, WS-scalp(W1) 과 동일하게
+    build_entry_decision → maybe_enqueue_scenario 로 enqueue → scenario watcher 가
+    zone 좌표(enter1/enter2) 도달 시 full-gate execute_signal 로 fire 한다.
+
+    **별도 주문경로 신설 아님(단일경로 합류, 코드가드).** 즉시발주(dormant Tier1Dispatcher,
+    executor 직결·큐 우회)는 미채택 = 끝물추격(born_pct) 방지. fire 좌표=zone 구조좌표라
+    fast_path 신호의 mid±pct SL/TP 는 fire 에 무관(★메타발견 — signal SL≠fire 권위).
+
+    안전 불변(scan/WS-scalp 정합): kill_switch(우회 절대금지)·event/session guard·grade C·
+    orphan 진입차단 전부 적용(fail-CLOSED). full snapshot 미조달(최초 scan 전)/봇OFF =
+    fail-soft skip. enqueue dedup = scenario_queue 키 + duplicate_guard.
+
+    스레드 안전: _last_snapshots 읽기=_last_snapshots_lock, enqueue=scenario_queue RLock+
+    cross-process lock(WS-scalp consumer 가 이미 별도 thread enqueuer — fast_path=3번째).
+
+    Returns: True=enqueue 호출까지 도달, False=게이트/조달 실패로 skip.
+    """
+    import dataclasses as _dc
+    symbol = str(getattr(signal, "symbol", "") or "").upper()
+    if not symbol:
+        return False
+    # full snapshot 조달 (scan loop 가 채움). 없으면 zone 좌표 빌드 불가 → skip.
+    with _last_snapshots_lock:
+        snap = _last_snapshots.get(symbol)
+    if snap is None:
+        logger.debug("[fast_path] no snapshot for %s — skip enqueue (최초 scan 전)", symbol)
+        return False
+    # fast_path 신호 시점 가격(WS mid=entry_price)으로 mark 갱신 → zone S/R map·born_pct 가
+    # 현재가 기준(REST snap stale mark 방지, WS-scalp 동형). entry_price<=0 면 기존 mark 유지(fail-soft).
+    ws_snap = snap
+    _fp_mark = float(getattr(signal, "entry_price", 0.0) or 0.0)
+    if _fp_mark > 0:
+        ws_snap = _dc.replace(snap, mark_price=_fp_mark)
+
+    with _state_lock:
+        broker = _state.broker
+        _bias_verdict = _state.daily_bias_verdict
+
+    # 급성-위험 게이트 (scan/WS-scalp 정합) — STAND_DOWN / session BLOCKED(FOMC/CPI).
+    try:
+        from engine.risk.risk.entry_danger_guard import (
+            entry_danger_block_reason,
+            is_ws_scalp_event_guard_enabled,
+        )
+        if is_ws_scalp_event_guard_enabled():
+            _danger = entry_danger_block_reason(_bias_verdict)
+            if _danger is not None:
+                logger.info("[fast_path] event/session guard — skip %s (%s)", symbol, _danger)
+                return False
+    except Exception:  # noqa: BLE001 — additive guard, 실패해도 아래 hard 게이트가 보호
+        pass
+
+    # kill switch — 우회 절대 금지 (CLAUDE.md §2, fail-CLOSED). WS-scalp 와 동일 fail-direction.
+    try:
+        from engine.risk.risk.kill_switch import should_block_entry
+        if should_block_entry():
+            logger.info("[fast_path] kill switch active — skip %s", symbol)
+            return False
+    except Exception as _ks_exc:  # noqa: BLE001 — kill_switch 는 fail-OPEN 금지(코드버그만 도달)
+        logger.error("[fast_path] kill-switch check failed — fail-closed skip %s: %s", symbol, _ks_exc)
+        return False
+
+    # 등급 필터 — C등급(block) 제거 (scan/WS-scalp 정합).
+    try:
+        from engine.decide.signal.grade import classify_grade
+        style = str(getattr(signal, "trade_style", "scalp") or "scalp")
+        grade_info = classify_grade(int(getattr(signal, "analysis_score", 0) or 0), symbol, style, "on")
+        if grade_info.grade == "C":
+            logger.info("[fast_path] grade C block — skip %s", symbol)
+            return False
+    except Exception as _grade_exc:  # noqa: BLE001 — classify_grade 순수계산, 코드버그만 도달=fail-CLOSED
+        logger.error("[fast_path] grade check failed — fail-closed skip %s: %s", symbol, _grade_exc)
+        return False
+
+    # orphan 진입차단 (scan/WS-scalp 불변식 — 미관리 orphan 위 신규진입 방지).
+    if broker is not None:
+        try:
+            from engine.manage.manage.position_adopter import (
+                find_orphan_position_symbols,
+                is_entry_block_on_orphan_enabled,
+            )
+            if is_entry_block_on_orphan_enabled() and find_orphan_position_symbols(broker.positions):
+                logger.warning("[fast_path] unmanaged orphan present — skip new entry %s", symbol)
+                return False
+        except (NameError, AttributeError, ImportError, TypeError, KeyError) as _orph_exc:
+            logger.error("[fast_path] orphan guard failed — fail-closed skip %s: %s", symbol, _orph_exc)
+            return False
+        except Exception as _orph_exc:  # noqa: BLE001 — 예기치 못한 실패도 안전 skip(불변식 보존)
+            logger.warning("[fast_path] orphan guard unexpected — fail-closed skip %s: %s", symbol, _orph_exc)
+            return False
+
+    _record_ai_native_signal_scores([signal])
+
+    # 단일경로 합류 — build_entry_decision(내부 maybe_enqueue_scenario). candidates=[signal](근거).
+    try:
+        from engine.decide.signal.engine_profile import (
+            build_entry_decision as _fp_ed_build,
+            entry_decision_log_enabled as _fp_ed_enabled,
+            log_entry_decision as _fp_ed_log,
+        )
+        from engine.observe.regime.regime_cell import tag_regime as _fp_tag
+        _fp_ed = _fp_ed_build(signal, [signal], ws_snap, regime=_fp_tag(ws_snap, symbol))
+        if _fp_ed_enabled():
+            _fp_ed_log(_fp_ed)
+        logger.info("[fast_path] enqueued %s %s score=%s engine=%s",
+                    symbol, getattr(signal, "side", ""),
+                    getattr(signal, "analysis_score", ""), getattr(signal, "engine_name", ""))
+        return True
+    except Exception as _fp_ed_exc:  # noqa: BLE001 — build(enqueue)/log 전체 fail-soft
+        logger.warning("[fast_path] entry decision build/enqueue fail %s: %s", symbol, _fp_ed_exc)
+        return False
+
+
 def _heartbeat_loop(interval_seconds: int) -> None:
     """IMP-074 (2026-05-23): 주기적 텔레그램 heartbeat.
 

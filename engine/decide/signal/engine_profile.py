@@ -1375,13 +1375,17 @@ def build_entry_decision(
     _raw_score = int(getattr(chosen_signal, "analysis_score", 55) or 55)
     _entry_evidence = 0.0
     _aprime_score = _raw_score
+    # D-4b(2026-06-23): profile-unverified 엔진(Tier1 등 generic conviction)은 evidence tilt 에서
+    # conviction 제외 — generic DEFAULT 조건 기반 conviction 이 OBI/funding/liq 점수를 왜곡(Codex S1).
+    # 시장상태 신호(sq/zstr/of/scn)는 보존(of_state 는 microstructure 에 오히려 유효).
+    _pv = has_measurement_profile(chosen_engine)
     try:
         from engine.decide.signal.entry_evidence import compute_entry_evidence, apply_evidence_tilt
-        _entry_evidence = compute_entry_evidence(_ctx, conviction, chosen_side)
+        _entry_evidence = compute_entry_evidence(_ctx, conviction, chosen_side, include_conviction=_pv)
         if os.getenv("CRYPTO_ENTRY_EVIDENCE_TILT", "1").strip().lower() not in (
             "0", "false", "no", "off", ""
         ):
-            _aprime_score = apply_evidence_tilt(_raw_score, _ctx, conviction, chosen_side)
+            _aprime_score = apply_evidence_tilt(_raw_score, _ctx, conviction, chosen_side, include_conviction=_pv)
     except Exception:  # noqa: BLE001 — fail-soft, raw 폴백(byte-identical)
         _entry_evidence = 0.0
         _aprime_score = _raw_score

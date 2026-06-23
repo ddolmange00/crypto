@@ -215,6 +215,7 @@ from bot_loops import (  # noqa: E402
     _monitor_loop,
     _safety_monitor_loop,
     _morning_bias_loop,
+    route_fast_path_signal_to_scenario,
 )
 
 
@@ -926,9 +927,10 @@ def main() -> None:
         except Exception as _udsexc:  # noqa: BLE001
             logger.warning("[user-stream] init 실패 (REST reconcile fallback 유지): %s", _udsexc)
 
-    # IMP-A1 (2026-05-25): WS fast-path runner (depth20@100ms + tier1_obi_extreme)
-    # default OFF (CRYPTO_WS_FAST_PATH_ENABLED). 5분 polling 과 격리된 별도 경로.
-    # 신호 발화 시 텔레그램 알림 + 로깅만 — executor 직결은 paper monitoring 후 별도 IMP.
+    # IMP-A1 (2026-05-25) / D-4b (2026-06-23): WS fast-path runner (depth20@100ms + tier1).
+    # 5분 polling 과 격리된 별도 WS 경로. D-4b: 신호를 텔레그램 알림 + **단일 주문경로 합류**
+    # (route_fast_path_signal_to_scenario → build_entry_decision → maybe_enqueue_scenario →
+    # scenario watcher zone fire). 별도 주문경로 신설 아님. paper 모드 skip 유지.
     try:
         from engine.infra.ws.fast_path_runner import (
             is_fast_path_enabled as _fpr_enabled,
@@ -937,8 +939,10 @@ def main() -> None:
         # IMP-353: paper 모드는 testnet WS fast-path 도 skip(테스트넷 소켓 완전 차단 불변식).
         if not _paper_mode and _fpr_enabled():
             def _fast_path_signal_handler(signal) -> None:
-                """fast-path 신호 발화 → 텔레그램 알림 + state metric.
-                executor 직결 X (paper monitoring 후 IMP-A1-b 에서 진행).
+                """fast-path 신호 발화 → 텔레그램 알림 + 단일 주문경로 합류(scenario enqueue).
+
+                D-4b: enqueue 는 route_fast_path_signal_to_scenario 가 kill/grade/orphan/event
+                안전게이트 통과 후 build_entry_decision 으로 수행(fail-soft). 알림은 항상 발송.
                 """
                 try:
                     logger.info(
@@ -946,8 +950,15 @@ def main() -> None:
                         signal.symbol, signal.side, signal.entry_price,
                         signal.stop_loss, signal.take_profit_1, signal.reason,
                     )
+                    try:
+                        _routed = route_fast_path_signal_to_scenario(signal)
+                    except Exception as _route_exc:  # noqa: BLE001 — enqueue 실패가 알림 막지 않게
+                        logger.warning("[fast_path] route to scenario failed: %s", _route_exc)
+                        _routed = False
+                    # _routed=True 는 게이트 통과·build_entry_decision 호출까지(실제 큐 적재는
+                    # cooldown/suppressed 시 None 가능) — "routed"로 표기(Codex S3 정직성).
                     msg = (
-                        f"⚡ <b>WS Fast-Path 신호</b>\n"
+                        f"⚡ <b>WS Fast-Path 신호</b>{' (routed)' if _routed else ''}\n"
                         f"{signal.symbol} {signal.side.upper()} @ {signal.entry_price:.4f}\n"
                         f"SL={signal.stop_loss:.4f} TP1={signal.take_profit_1:.4f}\n"
                         f"engine={signal.engine_name or 'Tier1OBI'}\n"

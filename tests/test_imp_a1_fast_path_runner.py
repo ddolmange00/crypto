@@ -47,8 +47,9 @@ def _clear_env(monkeypatch):
         monkeypatch.delenv(key, raising=False)
 
 
-def test_default_off():
-    assert is_fast_path_enabled() is False
+def test_default_on():
+    """D-4b(2026-06-23): default OFF→ON 녹임(단일 주문경로 합류 후 라이브 무기)."""
+    assert is_fast_path_enabled() is True
 
 
 def test_env_on_recognized(monkeypatch):
@@ -610,3 +611,48 @@ def test_liq_metrics_incremented():
     m = runner.metrics
     assert m["liq_events"] == 2
     assert m["funding_events"] == 0
+
+
+# ── D-4b: route_fast_path_signal_to_scenario 단일경로 합류 안전게이트 ──────────
+
+class _FpSig:
+    """fast_path TradeSignal 최소 stub (getattr 기반 소비)."""
+    def __init__(self, entry_price=0.0):
+        self.symbol = "BTCUSDT"
+        self.side = "long"
+        self.entry_price = entry_price
+        self.stop_loss = 0.0
+        self.take_profit_1 = 0.0
+        self.analysis_score = 70
+        self.trade_style = "scalp"
+        self.engine_name = "Tier1OBIExtreme"
+        self.reason = "obi-extreme"
+
+
+def test_route_fast_path_no_snapshot_skips():
+    """snapshot 미조달(최초 scan 전) → fail-soft skip(False)."""
+    import bot_state
+    from bot_loops import route_fast_path_signal_to_scenario
+    with bot_state._last_snapshots_lock:
+        bot_state._last_snapshots.pop("BTCUSDT", None)
+    assert route_fast_path_signal_to_scenario(_FpSig()) is False
+
+
+def test_route_fast_path_killswitch_blocks(monkeypatch):
+    """kill switch 활성 → fail-CLOSED skip(False) — 우회 절대 금지(CLAUDE.md §2)."""
+    import bot_state
+    from bot_loops import route_fast_path_signal_to_scenario
+    with bot_state._last_snapshots_lock:
+        bot_state._last_snapshots["BTCUSDT"] = object()  # entry_price=0 → _dc.replace 안 함
+    with bot_state._state_lock:
+        bot_state._state.broker = None
+        bot_state._state.daily_bias_verdict = None
+    import engine.risk.risk.entry_danger_guard as edg
+    import engine.risk.risk.kill_switch as ks
+    monkeypatch.setattr(edg, "is_ws_scalp_event_guard_enabled", lambda: False)
+    monkeypatch.setattr(ks, "should_block_entry", lambda: True)
+    try:
+        assert route_fast_path_signal_to_scenario(_FpSig()) is False
+    finally:
+        with bot_state._last_snapshots_lock:
+            bot_state._last_snapshots.pop("BTCUSDT", None)

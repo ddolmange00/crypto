@@ -59,8 +59,14 @@ logger = logging.getLogger(__name__)
 
 
 def is_fast_path_enabled() -> bool:
-    """IMP-A1: WS fast path 활성 여부. default OFF (격리 원칙)."""
-    raw = os.getenv("CRYPTO_WS_FAST_PATH_ENABLED", "0")
+    """WS fast path 활성 여부.
+
+    D-4b(2026-06-23): default OFF→ON 으로 녹임. 텔레그램-only dormant → 단일 주문경로 합류
+    (route_fast_path_signal_to_scenario) 완료 후 봇의 라이브 무기로 편입(단일 섀도우 시스템).
+    paper 모드 skip·봇OFF 미기동·전 안전게이트(kill/grade/orphan)·virtual broker = 안전.
+    운영 비활성 escape hatch = CRYPTO_WS_FAST_PATH_ENABLED=0.
+    """
+    raw = os.getenv("CRYPTO_WS_FAST_PATH_ENABLED", "1")
     return raw.strip().lower() not in {"0", "false", "no", "off", ""}
 
 
