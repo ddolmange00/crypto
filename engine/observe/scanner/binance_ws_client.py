@@ -68,6 +68,7 @@ class _AggTrade:
     qty: float
     is_buyer_maker: bool   # True면 매도 우세 (taker가 sell)
     ts_ms: int
+    agg_id: int = -1       # Binance aggTradeId("a") — 심볼별 단조증가. -1=미상(dedup 불가)
 
 
 class _LatestCache:
@@ -78,6 +79,9 @@ class _LatestCache:
         self._mark_prices: Dict[str, _MarkPriceCache] = {}
         self._trades: Dict[str, deque] = {}
         self._max_trades = max_trades_per_symbol
+        # D-4a 선결 ②(2026-06-23): 재연결/중복배달 aggTrade dedup.
+        # 심볼별 마지막 수용 aggTradeId. agg_id <= last → 중복 → skip(CVD 이중집계 차단).
+        self._last_agg_id: Dict[str, int] = {}
 
     def update_mark(self, symbol: str, price: float, funding: float, next_funding_ts: int) -> None:
         with self._lock:
@@ -86,12 +90,25 @@ class _LatestCache:
                 next_funding_ts=next_funding_ts, updated_at=time.time(),
             )
 
-    def add_trade(self, symbol: str, trade: _AggTrade) -> None:
+    def add_trade(self, symbol: str, trade: _AggTrade) -> bool:
+        """aggTrade 누적. 중복(이미 본 agg_id) 이면 skip 하고 False 반환.
+
+        Returns:
+            True  = 신규 수용(append 됨) → 하류(CVD accumulator) 누적 가능.
+            False = 중복/역행 agg_id → skip → 하류도 누적 금지(이중집계 차단).
+        """
         with self._lock:
             sym = symbol.upper()
+            # dedup: agg_id 알려졌고(>=0) 마지막 수용분 이하면 중복 → 거부.
+            if trade.agg_id >= 0:
+                last = self._last_agg_id.get(sym, -1)
+                if trade.agg_id <= last:
+                    return False
+                self._last_agg_id[sym] = trade.agg_id
             if sym not in self._trades:
                 self._trades[sym] = deque(maxlen=self._max_trades)
             self._trades[sym].append(trade)
+            return True
 
     def get_mark(self, symbol: str) -> Optional[_MarkPriceCache]:
         with self._lock:
@@ -336,8 +353,12 @@ class BinanceWSClient:
                 qty=float(data.get("q", 0)),
                 is_buyer_maker=bool(data.get("m", False)),
                 ts_ms=int(data.get("T", 0)),
+                agg_id=int(data.get("a", -1)),  # D-4a ②: dedup 키
             )
-            self.cache.add_trade(sym, trade)
+            # dedup: cache 가 신규(True)일 때만 하류(CVD accumulator) 누적 — 중복 이중집계 차단.
+            accepted = self.cache.add_trade(sym, trade)
+            if not accepted:
+                return
             # IMP-005: WebSocket CVD Accumulator 누적 (15m + 1h bucket)
             # default OFF (settings.use_websocket_cvd) — accumulator는 항상 누적해 두고,
             # 시그널 엔진에서 옵션 따라 사용 여부 결정. 누적 비용은 미미 (dict 업데이트).
