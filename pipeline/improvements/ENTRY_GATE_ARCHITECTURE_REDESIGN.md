@@ -172,9 +172,10 @@ SOTA 결합기·단일관문이 **이미 구현돼 있다**(코드 직접확인)
   classify_grade. penalty default 10(env, 문헌 prior). 방향종류·micro=penalty 0(도리#1). **/deep-review S0/S1=0**,
   보완(seam 커버리지 3 + footgun/무한성장/텔레메트리위생 S3). IC-sign 가중은 forward-IC 측정 후(Stage 2).
   ⏭ 잔여: 안전 hard cascade(coord/min_sl/thesis D2 RR/risk) 불변 확인됨.
-- **S4c thesis D3/D6/D7**: → score 컴포넌트. **D2(RR)·coord·min_sl 은 hard 유지**(안전). Codex /codex-safety(order-path).
-- **S4d micro OBI + regime_engine_gate**: OBI concave soft, regime quality binary→soft-membership(ADX 20/25 Wilder). funding dead-code 활성. Codex /codex-quant.
-- **S4e conviction 관문 승격**: effective_breadth `conviction`/`ic_weight` 를 `analysis_score` 주축으로 wire-in(±5 tilt → 관문 SSOT). **sizing enforce 는 AUC>0.55 검증 전 금지**(현 0.49). learning_loop = Codex /codex-quant 필수(lookahead S0).
+- ✅ **S4c thesis hard/soft (`9794ba5`)**: SOFT(approach_panic)만 score 강등, HARD(eqs_poor=RR<1·coord·**미지 토큰 fail-closed**)는 binary. over_ext(D7)는 thesis 제거→executor SSOT(deep-review S2 이중평가 해소). /deep-review S0/S1=0.
+- ✅ **S4d regime_engine → penalty (`2f976f1`)**: executor `_apply_regime_engine_gate` binary suppress → score_penalty(내부 `InitialEntryGateState.gate_penalty` 누적 → 외부+내부 합산 차감 → classify_grade). **micro OBI = S4b 후 이미 observe-only(fill veto 없음)라 미변환**(concave shaping=Stage-2). /deep-review S0/S1=0. 보완: funnel 리포트 이벤트명(`regime_engine_penalty`) 매핑 회귀수정(signal_block_funnel.py+ACTIVATION.md) + 실클로저 e2e 테스트.
+  - ⚠️ **known overlap(deep-review S2)**: zone_aux adx penalty + regime_engine penalty 가 BTC trend 엔진 저-ADX 에서 ADX 조건 이중감점(-20). 두 게이트는 별개(추세강도 vs engine-fit)나 ADX 상관 → **S4e effective_breadth 상관할인(br_eff=N/(1+(N-1)ρ̄))이 정확한 dedup**(Stage-2 IC보정). 현재는 보수적 중첩(허용).
+- **S4e conviction 관문 승격**: effective_breadth `conviction`/`ic_weight` 를 `analysis_score` 주축으로 wire-in(±5 tilt → 관문 SSOT). **상관 penalty dedup(ADX 이중감점 등)도 여기서**. **sizing enforce 는 AUC>0.55 검증 전 금지**(현 0.49). learning_loop = /deep-review learning-loop + /codex-quant(일몰 후 자급) 필수(lookahead S0).
 - **S5 검수+보완**: 전 슬라이스 회귀 + 적대검증. PBO/DSR 과적합 회계 절차는 flow 문서에 명시(실행은 Stage2 fill 후).
 
 ## 수치 PRIOR (문헌근거 — 직관 하드코딩 금지, 0-A)

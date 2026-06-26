@@ -68,6 +68,10 @@ _JOURNAL_BLOCKS = {
     "fee_edge_blocked": "fee_edge",
     "duplicate_blocked": "duplicate/portfolio",
     "signal_blocked": "live_reprice_drift",
+    # S4d(2026-06-26): regime_engine_gate 가 binary block → score_penalty 강등되며 이벤트명이
+    # signal_blocked → regime_engine_penalty 로 변경. 감점도 '어느 게이트가 진입을 깎나' 귀속 대상이라
+    # funnel 집계(미갱신 시 regime_engine_gate 항상 0 오표시 = 진단 회귀). penalty=차단 아님(귀속만).
+    "regime_engine_penalty": "regime_engine_gate",
 }
 
 

@@ -639,3 +639,34 @@ def test_internal_gate_penalty_reduces_score(monkeypatch, tmp_path):
     r = executor._run_initial_entry_gates(_signal(), None, object())
     assert r.gate_score == 55.0                       # 70 - 15(내부 penalty)
     assert r.grade_decision.allow_entry is False       # 55 < 58 → 차단(단일 classify_grade)
+
+
+def test_regime_engine_stage_closure_e2e(monkeypatch, tmp_path):
+    """[S4d e2e] real _regime_engine_stage 클로저(우회 아님): evaluate_regime_fit suppress →
+    state.gate_penalty 누적(+=) + funnel 'penalty' 기록 + journal 'regime_engine_penalty'(signal_blocked 아님).
+    deep-review cov-regime-engine-stage-closure: autouse 픽스처가 게이트 OFF 라 실클로저 미커버였던 갭."""
+    import engine.risk.risk.regime_engine_gate as reg
+    import engine.decide.signal.score_funnel as sf
+    from engine.execute.execution.entry_pipeline import InitialEntryGateState
+    from engine.decide.signal.score_funnel import aggregate_funnel, quality_penalty
+
+    funnel_log = tmp_path / "funnel_e2e.jsonl"
+    monkeypatch.setattr(sf, "_DEFAULT_FUNNEL_LOG", funnel_log, raising=True)
+    monkeypatch.setattr(reg, "evaluate_regime_fit", lambda snap, eng: types.SimpleNamespace(
+        suppress=True, reason="trend_in_range", engine_class="trend",
+        adx_value=15.0, vol_state="range", enabled=True))
+
+    settings = Settings(paper_positions_path=tmp_path / "p.json", paper_order_log=tmp_path / "o.jsonl").validate()
+    executor = Executor(settings, PaperBroker(settings), RiskEngine(settings))
+    events = []
+    monkeypatch.setattr(executor, "_journal",
+                        types.SimpleNamespace(append_event=lambda et, p: events.append(et)), raising=False)
+
+    stages = executor._build_initial_entry_gate_stages(_signal(), types.SimpleNamespace(), object())
+    state = InitialEntryGateState()
+    assert stages[0](state) is None                       # regime_engine stage 는 차단 안 함
+    assert state.gate_penalty == quality_penalty()        # 실 클로저가 gate_penalty 누적(+=)
+    assert "regime_engine_penalty" in events              # journal 이름변경(signal_blocked 아님)
+    assert "signal_blocked" not in events
+    agg = aggregate_funnel(log_path=funnel_log)
+    assert agg.get("regime_engine_gate", {}).get("penalty") == 1.0   # funnel 기록
