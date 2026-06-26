@@ -24,3 +24,14 @@
 - 진입/청산 변경: long `sl<entry`·`tp1>entry`·`rr>0` (short 반대) 논리 검증.
 - IMP 변경: 단일 플래그 ON/OFF 양쪽 동작 테스트.
 - 테스트 실행은 Claude 몫(codex는 read-only). `python3 -m pytest tests/ -q` 직접 실행.
+
+## completion-fraud 안티패턴 블록리스트 (aibrain library 차용 2026-06-26 — sovereign goal-lock)
+> "완료"가 *진짜* 통과인가, 통과를 **위조**한 것인가. 아래 중 하나라도 했으면 그 "완료"는 무효 — 학습루프
+> 가짜win/오염([[feedback_learning_panel_hygiene]])의 직접 원인. 검증 실행이 실제 tool 호출로 추적되는가(GroundEval).
+- 테스트를 삭제·skip·xfail 처리해 빨강을 숨김 / 단언을 약화(`assert x` → `assert True`).
+- `mock`/`return_value` 로 실로직 대신 기대값을 주입해 통과시킴.
+- 임계(threshold)·tolerance 를 결과에 맞춰 완화(예: PF≥1.2 → ≥0.9).
+- 실패 로그 억제(`except: pass`, `logger.error` 후 조용히 `return None`, hidden `or default` 폴백).
+- 입력/테스트케이스에 맞춘 하드코딩(일반해 아님).
+- 실행 없이 "통과/완료" 선언, 또는 일부만 되고 전체 완료 표기.
+> 적용: 매 슬라이스 完 직전 + 학습루프 변경 시 self-check. 발견 시 자가정정 후에만 완료(0-F 세션종료 점검과 결합).
