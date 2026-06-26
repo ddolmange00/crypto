@@ -275,8 +275,18 @@ class Executor:
 
     def _build_initial_entry_gate_stages(self, signal, snapshot, tier_policy):
         """Build the existing pre-grade entry gate stages in execution order."""
-        def _regime_engine_stage(_state: _InitialEntryGateState):
-            return self._apply_regime_engine_gate(signal, snapshot)
+        def _regime_engine_stage(state: _InitialEntryGateState):
+            pen, reason = self._apply_regime_engine_gate(signal, snapshot)
+            if pen > 0:
+                state.gate_penalty = float(state.gate_penalty or 0.0) + pen
+                try:
+                    from engine.decide.signal.score_funnel import record_funnel
+                    record_funnel("regime_engine_gate", "penalty", path="executor",
+                                  symbol=getattr(signal, "symbol", None),
+                                  side=getattr(signal, "side", None), penalty=pen, reason=reason)
+                except Exception:  # noqa: BLE001 — 텔레메트리 실패가 주문경로 안 깸
+                    pass
+            return None   # S4d: regime_engine 은 차단 안 함(score 강등) — 단일 classify_grade 가 판정
 
         def _regime_side_stage(state: _InitialEntryGateState):
             block, gate_score = self._apply_regime_side_gate(signal, snapshot, tier_policy)
@@ -333,11 +343,17 @@ class Executor:
         if state.q_cutoff is None:
             state.q_cutoff = 0
         # score-ensemble penalty 합류: directional/quality 감점을 gate_score 에서 차감(>=0 clamp).
-        # 안전 불변식(coord/SL/RR<1/risk/kill)은 별도 hard cascade 라 이 score 와 무관(강등 아님).
+        # 외부(score_penalty=zone_aux+thesis, fire precheck) + 내부(state.gate_penalty=regime_engine 등 executor
+        # 내부 게이트) 합산. 안전 불변식(coord/SL/RR<1/risk/kill)은 별도 hard cascade 라 이 score 와 무관(강등 아님).
         try:
-            _pen = float(score_penalty)
+            _ext = float(score_penalty)
         except (TypeError, ValueError):
-            _pen = 0.0
+            _ext = 0.0
+        try:
+            _internal = float(state.gate_penalty or 0.0)
+        except (TypeError, ValueError):
+            _internal = 0.0
+        _pen = max(0.0, _ext) + max(0.0, _internal)
         if _pen > 0 and block is None:
             state.gate_score = max(0.0, float(state.gate_score) - _pen)
         if block is None and missing_result_state:
@@ -1376,26 +1392,30 @@ class Executor:
         return None, _gate_score
 
     def _apply_regime_engine_gate(self, signal, snapshot):
-        """AB-0031 승률 메타게이트 (R2-B 추출, 2026-06-13 — extract-method, 행동보존).
+        """AB-0031 승률 메타게이트 (S4d: binary suppress → score_penalty 강등).
 
-        ADX×vol_state local regime 에 부적합한 엔진 진입 억제(trend엔진+range / MR엔진+trend 차단).
-        fail-open. block 시 ExecutionReport, 통과 None. 원 인라인 byte-identical.
+        ADX×vol_state local regime 에 부적합한 엔진(trend엔진+range / MR엔진+trend) 진입을 *차단*하지 않고
+        gate_score 감점(executor 단일 classify_grade 합류, 곱붕괴 해소). engine-fit=품질(side 무관) → score 후보
+        (설계 §score). over_ext 와 달리 thesis 중복 없음 = executor 단독 SSOT(이중평가 무). 반환 (penalty, reason).
+        fail-open(예외=무감점). penalty 값 SSOT = score_funnel.quality_penalty.
         """
         try:
             from engine.risk.risk.regime_engine_gate import evaluate_regime_fit as _rfit
             _fit = _rfit(snapshot, getattr(signal, "engine_name", ""))
-            # R9(2026-06-23): observe 제거 → suppress ⟹ enabled ⟹ should_block (off 면 suppress=False).
+            # R9(2026-06-23): suppress ⟹ enabled ⟹ should_block (off 면 suppress=False=무감점).
             if _fit.suppress:
+                from engine.decide.signal.score_funnel import quality_penalty
+                pen = quality_penalty()
                 logger.info(
-                    "[regime_engine_gate] %s engine=%s class=%s reason=%s",
+                    "[regime_engine_gate] %s engine=%s class=%s reason=%s → penalty -%.1f",
                     signal.symbol, getattr(signal, "engine_name", ""),
-                    _fit.engine_class, _fit.reason,
+                    _fit.engine_class, _fit.reason, pen,
                 )
                 if self._journal is not None:
                     try:
-                        self._journal.append_event("signal_blocked", {
+                        self._journal.append_event("regime_engine_penalty", {
                             "symbol": signal.symbol, "side": signal.side,
-                            "block_layer": "regime_engine_gate",
+                            "block_layer": "regime_engine_gate", "score_penalty": pen,
                             "engine": getattr(signal, "engine_name", ""),
                             "engine_class": _fit.engine_class, "reason": _fit.reason,
                             "adx": _fit.adx_value, "vol_state": _fit.vol_state,
@@ -1403,13 +1423,10 @@ class Executor:
                         })
                     except Exception:  # noqa: BLE001
                         pass
-                return ExecutionReport(
-                    status="blocked", symbol=signal.symbol,
-                    reason=f"regime_engine_gate: {_fit.reason}",
-                )
+                return pen, f"regime_engine_gate: {_fit.reason}"
         except Exception:  # noqa: BLE001 — fail-open
             pass
-        return None
+        return 0.0, ""
 
     def _apply_reversal_gate(self, signal, snapshot, tier_policy):
         """G-REVERSAL 진입게이트 (R2-B 추출, 2026-06-13 — extract-method, 행동보존).

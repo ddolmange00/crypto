@@ -54,7 +54,7 @@ def test_executor_initial_entry_gates_run_through_entry_stage_runner(monkeypatch
 
     def regime_engine(signal, snapshot):
         calls.append("regime_engine")
-        return None
+        return 0.0, ""   # S4d: (penalty, reason) 계약 — 무감점
 
     def regime_side(signal, snapshot, tier_policy):
         calls.append("regime_side")
@@ -248,7 +248,7 @@ def test_executor_initial_gate_block_short_circuits_before_grade_and_submit(monk
     blocked = ExecutionReport(
         status="blocked",
         symbol="BTCUSDT",
-        reason="regime_engine_block",
+        reason="reversal_gate_block",   # S4d: regime_engine 은 더는 차단 안 함 → reversal 로 블록주입
     )
 
     def fail_later_stage(*args, **kwargs):
@@ -260,9 +260,10 @@ def test_executor_initial_gate_block_short_circuits_before_grade_and_submit(monk
     def fail_submit(*args, **kwargs):
         raise AssertionError("broker.submit_order must not run after initial gate block")
 
-    monkeypatch.setattr(executor, "_apply_regime_engine_gate", lambda signal, snapshot: blocked)
-    monkeypatch.setattr(executor, "_apply_regime_side_gate", fail_later_stage)
-    monkeypatch.setattr(executor, "_apply_reversal_gate", fail_later_stage)
+    # regime_engine(1)·regime_side(2) 는 통과, reversal(3) 가 차단 → sr(4)/setup_quality(5)/guards/grade/submit 미실행.
+    monkeypatch.setattr(executor, "_apply_regime_engine_gate", lambda signal, snapshot: (0.0, ""))
+    monkeypatch.setattr(executor, "_apply_regime_side_gate", lambda signal, snapshot, tier_policy: (None, 60.0))
+    monkeypatch.setattr(executor, "_apply_reversal_gate", lambda signal, snapshot, tier_policy: blocked)
     monkeypatch.setattr(executor, "_apply_sr_gate", fail_later_stage)
     monkeypatch.setattr(executor, "_apply_setup_quality_gate", fail_later_stage)
     monkeypatch.setattr(executor, "_apply_entry_guards", fail_later_stage)
@@ -285,10 +286,13 @@ def test_executor_initial_gate_block_result_keeps_non_optional_defaults(monkeypa
     blocked = ExecutionReport(
         status="blocked",
         symbol="BTCUSDT",
-        reason="regime_engine_block",
+        reason="first_stage_block",
     )
 
-    monkeypatch.setattr(executor, "_apply_regime_engine_gate", lambda signal, snapshot: blocked)
+    # S4d: regime_engine 은 더는 차단 안 함 → gate_score 설정 *전* 차단하는 커스텀 first-stage 로
+    # "block 시 gate_score/q_cutoff 미설정 → default 0" 불변식을 핀(빌더 교체).
+    monkeypatch.setattr(executor, "_build_initial_entry_gate_stages",
+                        lambda sig, snap, tp: (lambda state: blocked,))
 
     result = executor._run_initial_entry_gates(_signal(), None, object())
 
@@ -319,7 +323,7 @@ def test_executor_entry_stage_runner_preserves_q_cutoff_for_grade(monkeypatch, t
     monkeypatch.setattr(executor_module, "classify_grade", spy_classify_grade)
     monkeypatch.setattr(broker, "submit_order", fail_submit)
 
-    monkeypatch.setattr(executor, "_apply_regime_engine_gate", lambda signal, snapshot: None)
+    monkeypatch.setattr(executor, "_apply_regime_engine_gate", lambda signal, snapshot: (0.0, ""))
     monkeypatch.setattr(
         executor,
         "_apply_regime_side_gate",
@@ -447,7 +451,7 @@ def test_executor_grade_c_from_initial_pipeline_blocks_before_downstream_gates(m
     broker = PaperBroker(settings)
     executor = Executor(settings, broker, RiskEngine(settings))
 
-    monkeypatch.setattr(executor, "_apply_regime_engine_gate", lambda signal, snapshot: None)
+    monkeypatch.setattr(executor, "_apply_regime_engine_gate", lambda signal, snapshot: (0.0, ""))
     monkeypatch.setattr(
         executor,
         "_apply_regime_side_gate",
@@ -598,3 +602,40 @@ def test_score_penalty_clamps_at_zero(monkeypatch, tmp_path):
     r = ex._run_initial_entry_gates(_signal(), None, object(), score_penalty=999.0)
     assert r.gate_score == 0.0
     assert r.grade_decision.allow_entry is False
+
+
+# ── S4d: regime_engine_gate binary suppress → score_penalty 강등 ──
+def test_regime_engine_suppress_returns_penalty_not_block(monkeypatch, tmp_path):
+    """[S4d] regime_engine suppress → (penalty>0, reason) 반환(ExecutionReport block 아님). off→(0,"")."""
+    import engine.risk.risk.regime_engine_gate as reg
+    settings = Settings(paper_positions_path=tmp_path / "p.json", paper_order_log=tmp_path / "o.jsonl").validate()
+    executor = Executor(settings, PaperBroker(settings), RiskEngine(settings))
+    fit = types.SimpleNamespace(suppress=True, reason="trend_engine+range", engine_class="trend",
+                               adx_value=15.0, vol_state="range", enabled=True)
+    monkeypatch.setattr(reg, "evaluate_regime_fit", lambda snap, eng: fit)
+    pen, reason = executor._apply_regime_engine_gate(_signal(), types.SimpleNamespace())
+    assert pen > 0 and "regime_engine_gate" in reason
+    # suppress=False → 무감점
+    fit2 = types.SimpleNamespace(suppress=False, reason="", engine_class="trend",
+                                adx_value=30.0, vol_state="trend", enabled=True)
+    monkeypatch.setattr(reg, "evaluate_regime_fit", lambda snap, eng: fit2)
+    assert executor._apply_regime_engine_gate(_signal(), types.SimpleNamespace()) == (0.0, "")
+
+
+def test_internal_gate_penalty_reduces_score(monkeypatch, tmp_path):
+    """[S4d] state.gate_penalty(regime_engine 등 executor 내부 감점)도 gate_score 에서 차감 → classify_grade flip."""
+    settings = Settings(paper_positions_path=tmp_path / "p.json", paper_order_log=tmp_path / "o.jsonl").validate()
+    executor = Executor(settings, PaperBroker(settings), RiskEngine(settings))
+
+    def builder(sig, snap, tp):
+        def stage(state):
+            state.gate_score = 70.0
+            state.q_cutoff = 58
+            state.gate_penalty = 15.0   # 내부 게이트 감점(regime_engine 모사)
+            return None
+        return (stage,)
+
+    monkeypatch.setattr(executor, "_build_initial_entry_gate_stages", builder, raising=False)
+    r = executor._run_initial_entry_gates(_signal(), None, object())
+    assert r.gate_score == 55.0                       # 70 - 15(내부 penalty)
+    assert r.grade_decision.allow_entry is False       # 55 < 58 → 차단(단일 classify_grade)

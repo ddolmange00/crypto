@@ -30,6 +30,9 @@ class InitialEntryGateState:
     gate_score: Optional[float] = None
     q_cutoff: Optional[int] = None
     grade_decision: Optional[Any] = None
+    # S4d: score-ensemble 내부 게이트 감점 누적(regime_engine 등 binary suppress → score 강등).
+    # _run_initial_entry_gates 가 gate_score 에서 차감(외부 score_penalty 와 합산). pure float(엔진 의존 0).
+    gate_penalty: float = 0.0
 
 
 def run_entry_gate_stages(
