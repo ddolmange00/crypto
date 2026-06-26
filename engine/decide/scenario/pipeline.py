@@ -314,13 +314,18 @@ def execute_scenario_fire_order(
             pnl_r_history=pnl_r_history,
         )
     status = getattr(report, "status", "") or "unknown"
+    # fire-reason 로깅 갭 메우기: executor 가 ExecutionReport.reason 으로 차단 사유(block_layer)를
+    # 이미 담는데(executor.py:198), 종전엔 status 만 찍혀 "→ blocked" 가 어느 게이트인지 불가시였다.
+    # reason 동반 출력(거동 무변·로그 문자열만). funnel 귀속 진단의 선결.
+    _block_reason = getattr(report, "reason", None)
     logger.info(
-        "[scenario_fire] %s %s %s @ %.6f → %s",
+        "[scenario_fire] %s %s %s @ %.6f → %s%s",
         signal.symbol,
         signal.side,
         leg,
         float(mark),
         status,
+        f" ({_block_reason})" if _block_reason and status != "filled" else "",
     )
     return ScenarioFireOrderResult(status, report, risk_context, pnl_r_history)
 

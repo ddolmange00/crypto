@@ -26,11 +26,31 @@ _PING_URL = "https://fapi.binance.com/fapi/v1/ping"
 _REQUEST_TIMEOUT = 5
 _USER_AGENT = "crypto-project-incident-monitor/1.0"
 
-# 임계값
+# 임계값 (default — env override 가능)
 _LATENCY_WARN_MS = 2000.0
 _LATENCY_CRIT_MS = 5000.0
 _CONSECUTIVE_FAIL_WARN = 3
 _CONSECUTIVE_FAIL_CRIT = 5
+
+
+def _fail_warn_threshold() -> int:
+    """ping 연속실패 → warn(entry_only) 트립 임계. default 3 보존(미설정=byte-identical).
+    배경: testnet WS keepalive(1011) 끊김·flaky 로컬 네트워크에서 REST ping 3연속 실패가 잦아
+    entry_only 가 과민 트립(2026-06-26 진단). 안정 네트워크면 default, flaky 환경은 상향 권장.
+    안전: 임계 상향은 *실거래 누수와 무관*(testnet/paper) — 진짜 거래소 장애는 latency_crit/announcement
+    가 별도 포착하고 auto-recover(IMP-291)가 회복. window(history_size)≤설정값이면 트립 불가(더 관대)."""
+    try:
+        return max(1, int(os.getenv("CRYPTO_INCIDENT_FAIL_WARN", str(_CONSECUTIVE_FAIL_WARN))))
+    except (TypeError, ValueError):
+        return _CONSECUTIVE_FAIL_WARN
+
+
+def _fail_crit_threshold() -> int:
+    """ping 연속실패 → critical(all_block) 트립 임계. default 5 보존."""
+    try:
+        return max(1, int(os.getenv("CRYPTO_INCIDENT_FAIL_CRIT", str(_CONSECUTIVE_FAIL_CRIT))))
+    except (TypeError, ValueError):
+        return _CONSECUTIVE_FAIL_CRIT
 
 # IMP-291 (2026-06-01): incident-origin 트립 자동 회복.
 # 배경(주인님 라이브 적발): testnet WS 1초 끊김(1011 keepalive)으로 5연속 ping 실패 →
@@ -170,14 +190,14 @@ class ExchangeIncidentMonitor:
         latencies = [s.latency_ms for s in samples if s.success and s.latency_ms is not None]
         avg_latency = sum(latencies) / len(latencies) if latencies else None
 
-        # 심각도 판단
-        if consecutive_fails >= _CONSECUTIVE_FAIL_CRIT:
+        # 심각도 판단 (임계는 env override 가능 — testnet flaky 네트워크 과민 완화)
+        if consecutive_fails >= _fail_crit_threshold():
             severity = "critical"
             reason = f"binance_outage_consecutive_fails_{consecutive_fails}"
         elif avg_latency is not None and avg_latency >= _LATENCY_CRIT_MS:
             severity = "critical"
             reason = f"binance_latency_critical_{avg_latency:.0f}ms"
-        elif consecutive_fails >= _CONSECUTIVE_FAIL_WARN:
+        elif consecutive_fails >= _fail_warn_threshold():
             severity = "warn"
             reason = f"binance_unstable_consecutive_fails_{consecutive_fails}"
         elif avg_latency is not None and avg_latency >= _LATENCY_WARN_MS:
