@@ -175,8 +175,24 @@ SOTA 결합기·단일관문이 **이미 구현돼 있다**(코드 직접확인)
 - ✅ **S4c thesis hard/soft (`9794ba5`)**: SOFT(approach_panic)만 score 강등, HARD(eqs_poor=RR<1·coord·**미지 토큰 fail-closed**)는 binary. over_ext(D7)는 thesis 제거→executor SSOT(deep-review S2 이중평가 해소). /deep-review S0/S1=0.
 - ✅ **S4d regime_engine → penalty (`2f976f1`)**: executor `_apply_regime_engine_gate` binary suppress → score_penalty(내부 `InitialEntryGateState.gate_penalty` 누적 → 외부+내부 합산 차감 → classify_grade). **micro OBI = S4b 후 이미 observe-only(fill veto 없음)라 미변환**(concave shaping=Stage-2). /deep-review S0/S1=0. 보완: funnel 리포트 이벤트명(`regime_engine_penalty`) 매핑 회귀수정(signal_block_funnel.py+ACTIVATION.md) + 실클로저 e2e 테스트.
   - ⚠️ **known overlap(deep-review S2)**: zone_aux adx penalty + regime_engine penalty 가 BTC trend 엔진 저-ADX 에서 ADX 조건 이중감점(-20). 두 게이트는 별개(추세강도 vs engine-fit)나 ADX 상관 → **S4e effective_breadth 상관할인(br_eff=N/(1+(N-1)ρ̄))이 정확한 dedup**(Stage-2 IC보정). 현재는 보수적 중첩(허용).
-- **S4e conviction 관문 승격**: effective_breadth `conviction`/`ic_weight` 를 `analysis_score` 주축으로 wire-in(±5 tilt → 관문 SSOT). **상관 penalty dedup(ADX 이중감점 등)도 여기서**. **sizing enforce 는 AUC>0.55 검증 전 금지**(현 0.49). learning_loop = /deep-review learning-loop + /codex-quant(일몰 후 자급) 필수(lookahead S0).
-- **S5 검수+보완**: 전 슬라이스 회귀 + 적대검증. PBO/DSR 과적합 회계 절차는 flow 문서에 명시(실행은 Stage2 fill 후).
+- 🔶 **S4e conviction 관문 승격 = Stage-2 (데이터 게이트)**. ★현황 검증(2026-06-26): conviction 은 이미 ±5 tilt
+  로 `analysis_score` 배선됨(`entry_evidence.apply_evidence_tilt`, fire/grade 결정값 반영). "관문 주축 승격"(더 큰
+  가중) + sizing enforce 는 **conviction AUC=0.49(무변별, project_conviction_uninformative)라 금지** — AUC>0.55
+  forward 검증(봇 ON) 후 활성. ADX 이중감점 dedup(effective_breadth 상관할인)도 측정 상관 필요=Stage-2. **Stage-1
+  안전 작업은 ±5 tilt 로 이미 완료**(더 키우면 노이즈 주입). learning_loop=/deep-review learning-loop + /codex-quant.
+- ✅ **signal-내부 directional veto = 비-이슈 확인(2026-06-26, 0-A)**: 진단 적대렌즈가 trend_pullback.py:107
+  `if analysis.block_long: return None` 을 regime-directional veto 로 추정했으나, **confluence.py:388 `block_long
+  = block_short = hard_block`(안전전용: volatility/event/stand_down, 2026-06-15 방향재설계 도리#1로 symmetric화)**
+  = 방향 veto 아님(롱/숏 대칭 안전 hard). 이미 도리#1 준수 → 변환 대상 아님(over-flag 기각).
+- ✅ **S5 closure**: 전 슬라이스(S4a-d) 회귀 EXIT=0 + /deep-review order-path S0/S1=0 ×3. **Stage-1 score-ensemble
+  구조 완성** — 활성 fill-path 동전던지기 veto(zone_aux 품질/adx·thesis soft·regime_engine)가 전부 단일 classify_grade
+  로 합류(곱붕괴 해소). PBO/DSR 과적합 회계 + conviction 승격 + dedup = Stage-2(봇 ON 데이터 후).
+
+## 🏁 Stage-1 갈아엎기 완료 (2026-06-26)
+veto-chain → score-ensemble: 활성 fill-path directional/quality hard-veto 를 단일 score_min 관문(classify_grade)
+penalty 로 합류. **S4a**(토대 ScorePenaltyLedger+funnel) → **S4b**(zone_aux 품질/adx) → **S4c**(thesis soft, fail-closed)
+→ **S4d**(regime_engine). 안전 불변식(kill·심볼·mainnet·RR<1·SL·coord·risk-cap)은 hard cascade 유지. 전 슬라이스
+/deep-review order-path S0/S1=0. **남은 건 전부 Stage-2(봇 ON 데이터)**: conviction 관문승격·ADX dedup·penalty IC보정·PBO/DSR.
 
 ## 수치 PRIOR (문헌근거 — 직관 하드코딩 금지, 0-A)
 IC prior 0.03(범위 0.02~0.05 중앙) · IC 노이즈컷 |IC|<0.02→0 · ρ̄ intra 0.8/cross 0.1 · N_eff=N/(1+(N−1)ρ̄) ·
