@@ -103,3 +103,78 @@
 - 워크플로 `entry-gate-diagnosis`: 6 map(researcher) + synth(xhigh) + 적대 3-lens(누락/오분류/AND-체인). 전 렌즈 **map_holds=true**.
 - 적대검증 정정: signal-내부 veto 누락(S1, 본문 반영) · enqueue RR-poor 게이트 추가(S2, funnel #11후) · micro_score 경로 디렉토리 오기(S3, `engine/observe/market_context/micro_score.py`) · regime_engine_gate 강등 S0-safe 확인.
 - 미열람: 실데이터 cohort(곱붕괴는 구조 추정, 게이트별 실측 통과율 아님 → #3 후 확정).
+
+---
+
+# 갈아엎기 설계 (S3) — veto-chain → score-ensemble (단일 score_min 관문)
+
+> 자료조사 SSOT = 워크플로 `gate-architecture-research`(5-lens 웹조사 + synth + 비평). 5 렌즈 강수렴 +
+> 비평이 코드사실 3건 정정. 아래 설계는 **실코드 직접검증(0-A) 완료**.
+
+## ★ 핵심 발견 — 신규 개발 아닌 *배선*이다 (작업범위 대폭 축소)
+SOTA 결합기·단일관문이 **이미 구현돼 있다**(코드 직접확인):
+- **단일 score 관문 존재**: [grade.py:37](../../engine/decide/grade/grade.py:37) `classify_grade(analysis_score, …, entry_score_min)` →
+  `analysis_score < cutoff → GRADE_C(block)`. cutoff = [tier_policy_resolver.py:159](../../engine/infra/policy/tier_policy_resolver.py:159)
+  `_entry_score_min(symbol, style, regime, tier, vol_state)` = 이미 style/regime/tier-aware.
+- **SOTA 결합기 존재**: [effective_breadth.py](../../engine/observe/analysis/effective_breadth.py) `br_eff = N/(1+(N−1)ρ̄)`(Buckle 2004) +
+  `shrunk_ic = IC·n/(n+k)`(Stein) + `ic_weight`(|IC|<0.02→0) + `conviction = |Score|·√BR_eff·mean_IC`(Grinold IR=IC·√BR).
+- **conviction 부분배선**(비평 정정): [thesis_builder.py:92](../../engine/decide/thesis/thesis_builder.py:92) `_compute_confidence(conviction,…)` =
+  confidence 순위신호로 소비 中. 단 D5(conviction veto)·sizing = OFF(AUC 0.49). entry_evidence = record-only.
+
+→ **갈아엎기 = 흩어진 directional/quality hard-veto(`return False`/`return None`)들을 `analysis_score` 로
+합류시켜 단일 `classify_grade` 관문이 판정하게 배선.** 신규 결합기 개발 0.
+
+## 목표 아키텍처
+```
+[현재] 신호 → veto1(return) → veto2(return) → … → veto40(return) → broker
+        (각 독립 hard, Π통과확률 → 0, TC 파괴)
+[목표] 신호 → analysis_score 누적(directional/quality penalty 합류, IC가중)
+            → 단일 classify_grade(score < entry_score_min → block)
+            → 안전 hard cascade(kill/심볼/mainnet/RR<1/SL/risk-cap) → broker
+        (한 차원 약세를 다른 차원이 보상; 안전만 직렬 hard)
+```
+
+## 설계 원리 (자료조사 — 출처근거)
+1. **곱붕괴 해소**(원리1·5): k 독립 AND = Πp_i → 0. score 합류 = 곱→합. *단 정직성(비평 B1): 게이트는
+   강양상관(같은 misalign 을 OBI·TFI·spread 동시트립)이라 N_eff≪40 → 실 통과확률은 0.8^40 보다 높으나 여전히 낮음.*
+2. **TC 회복**(원리2, Clarke-de Silva-Thorley 2002): IR=TC·IC·√BR. binary veto가 신호→베팅 전이를 0/1 절단해
+   TC→0. score 관문화 = TC→1 회복.
+3. **Meta-labeling 동형**(López de Prado): side=setup(M1), regime/MTF/quality=confidence(M2). CRYPTO 도리
+   "방향=setup 주도, regime=soft prior" 와 1:1. *full-ML 2차모델은 lookahead(S0) → Stage2; 1차는 결정적 weighted-score.*
+4. **안전만 hard**(Soft Rule Ensembles, neuro-symbolic 'safety before ML'): 방향/품질만 soft, 안전·리스크는 hard cascade.
+5. **N_eff = 독립 자유도**(Grinold FLAM): 음IC 제거 + 상관 그룹보정이 정교 가중보다 선행.
+6. **1차는 단순 robust 가중**(Numin/ICAIF): equal/IC-sign. 복잡 최적가중 = 과적합. Ledoit-Wolf shrinkage 후에만 직교화.
+7. **OBI = soft score**(Cont-Kukanov-Stoikov 2014): 유효 horizon 수초 → 보유 horizon 초과 = 방향 veto 무효. concave 포화 변환.
+8. **regime = 연속 틸트**(AQR sin-a-little): ADX 20~25 dead-zone = binary 아닌 연속 soft-membership.
+9. **측정 우선 + 과적합 회계**(PBO/DSR, HLZ t>3.0): 데이터검증(hard 복귀 판정)은 fill 확보 후 *제일 마지막*(Stage2).
+
+## hard 유지 vs score 강등 경계 (검증완료)
+**HARD 유지(score화 절대금지 — S0/S1):** ①mainnet 실주문 차단 ②kill_switch ③심볼제한 ④주문 단일경로
+⑤RR<1(`scenario_fire.py` coord/min_sl·enqueue grade_from_rr) ⑥SL 부재/부호 ⑦risk-cap(레버·heat·일손실·max_concurrent·single_symbol). 직렬 hard cascade 가 옳다(누수 1건 비용 ≫ fill 손실).
+
+**SCORE 강등(→ analysis_score penalty, 단일 관문 합류):**
+| 대상 | file:line | 강등 방식 | 비평 정정 |
+|---|---|---|---|
+| alt_gate phase_2d (rvol/orderflow/OBI/spread/btc_misalign) **10× return False** | [alt_gate.py:355-475](../../engine/decide/signal/alt_gate.py:355) | 각 `return False` → `score -= penalty`(IC가중) | 연구 7 과소, 실제 10 |
+| thesis D3(regime)/D6(approach)/D7(over_ext) | [thesis_builder.py:204-251](../../engine/decide/thesis/thesis_builder.py:204) | disqualifier → score 컴포넌트 (D2 RR·D-coord 는 hard 유지) | D3 이미 soft, D7 dormant |
+| micro OBI | [micro_score.py:150](../../engine/observe/market_context/micro_score.py:150) | enforce 영구금지 + base_delta 선형→concave(tanh/√) | 라이브는 이미 observe — 최소변경 |
+| regime_engine_gate | [regime_engine_gate.py:113](../../engine/risk/risk/regime_engine_gate.py:113) | should_block → engine×regime 적합 score, ADX soft-membership | **quality 게이트(side 미사용), directional 아님**(비평) |
+| funding (micro_score) | micro_score.py score_micro_by_tier | **dead-code(계산 후 버림) 활성화** | 연구 "방향버그"는 환각 — dead-code 가 진실 |
+
+## 구현 슬라이스 (S4 — 의존성 순서, 각 Codex 영역매칭)
+- **S4a 토대(scaffolding, 거동무변)**: `analysis_score` penalty 누적 인터페이스 + **native funnel 텔레메트리**(#3 녹임 —
+  각 게이트 penalty 기여 + 단독차단 기여도 카운터 → `data/funnel_counts.json`). 아직 veto 제거 X = byte-identical. Codex /codex-review.
+- **S4b alt_gate phase_2d**: 10× `return False` → score penalty(IC-sign 가중, |IC|<0.02→0). quote_vol/spread 도 quality penalty. Codex /codex-quant(IC) + /codex-safety(진입경로).
+- **S4c thesis D3/D6/D7**: → score 컴포넌트. **D2(RR)·coord·min_sl 은 hard 유지**(안전). Codex /codex-safety(order-path).
+- **S4d micro OBI + regime_engine_gate**: OBI concave soft, regime quality binary→soft-membership(ADX 20/25 Wilder). funding dead-code 활성. Codex /codex-quant.
+- **S4e conviction 관문 승격**: effective_breadth `conviction`/`ic_weight` 를 `analysis_score` 주축으로 wire-in(±5 tilt → 관문 SSOT). **sizing enforce 는 AUC>0.55 검증 전 금지**(현 0.49). learning_loop = Codex /codex-quant 필수(lookahead S0).
+- **S5 검수+보완**: 전 슬라이스 회귀 + 적대검증. PBO/DSR 과적합 회계 절차는 flow 문서에 명시(실행은 Stage2 fill 후).
+
+## 수치 PRIOR (문헌근거 — 직관 하드코딩 금지, 0-A)
+IC prior 0.03(범위 0.02~0.05 중앙) · IC 노이즈컷 |IC|<0.02→0 · ρ̄ intra 0.8/cross 0.1 · N_eff=N/(1+(N−1)ρ̄) ·
+conviction=|Score|·√BR_eff·mean_IC · shrunk_ic=IC·n/(n+k) · ADX 20/25(Wilder) · 신규팩터 haircut t>3.0(HLZ 2016).
+**전부 effective_breadth.py 에 이미 채택됨.** 측정 전 등가중(1/N) 경로 = 문헌 prior.
+
+## 기각(hype) — 채택 안 함
+거래수↓=성과↑(과적합) · soft-voting 8~15%↑(ML벤치 OOS 아님) · Aronson 2~3변수 상수(N_eff로 대체) · 외부블로그 정량값
+(백테 재현불가) · 복잡 최적가중 즉시(과적합) · full-ML meta-label 즉시(lookahead S0) · conviction sizing 즉시(AUC 0.49).
