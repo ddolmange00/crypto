@@ -357,6 +357,7 @@ board, safety rules, dependency discipline, and the user's explicit request.
 | UI/browser verification | `playwright` skill or Browser plugin | Use after frontend/dashboard/report changes. |
 | Security review / threat model | `security-best-practices`, `security-threat-model`, `safety-reviewer`, Codex safety | Required for broker/API/LLM/order-path security work. |
 | Natural Korean/Chinese/public prose cleanup | `humanizer-zh` + existing blog-writer/blog-reviewer prompts + manual editing | Installed 2026-06-16 as a Codex skill. Use only for public prose cleanup; never use it to hide factual uncertainty, remove citations, or soften safety findings. |
+| Decision quality / metric interpretation / buffer & gate sizing | `thinking-*` skills (`thinking-model-router` = entry point) | Borrowed from aibrain library 2026-06-26 (pure markdown, vetted). Route by decision type: **`thinking-bayesian`/`thinking-probabilistic`** = read any IC/AUC/win-rate/backtest/cohort number base-rate-first, give a range not a point, update on evidence (this is the anti-pattern fix for the 2026-06-26 shadow-88% misdiagnosis — anchoring on a vivid number without the base rate/path check); **`thinking-margin-of-safety`** = size SL/leverage/risk-cap/kill-threshold buffers to the cost of being wrong; **`thinking-via-negativa`** = before adding a gate/layer ask what to *remove* — for over-blocking entry gates (dormant audit, entry-gate score-ensemble rebuild), **never** the 4 code guards / RR<1 / SL / risk-cap; **`thinking-reversibility`** = shadow/testnet actions are two-way doors (fire fast), learning-param/irreversible deletes are one-way (deliberate); **`thinking-opportunity-cost`** = backlog/slice prioritization incl. the do-nothing cost; **`thinking-debiasing`** = sunk-cost/confirmation self-check inside long campaigns. |
 
 - Use `jupyter-notebook` for backtest analysis, parameter experiments, shadow
   log exploration, action/outcome analytics, and reproducible research
@@ -367,6 +368,16 @@ board, safety rules, dependency discipline, and the user's explicit request.
   passing, or phase-ready.
 - Use `test-driven-development` for behavior-changing code when a focused
   regression or feature test can be written without distorting the task.
+- Use the `thinking-*` skills (via `thinking-model-router`) to raise decision
+  quality, not just to narrate. Reach for them by default at these moments:
+  reading a metric/IC/AUC/win-rate/backtest result → `thinking-bayesian` /
+  `thinking-probabilistic` (base-rate first, range not point); choosing any
+  buffer/threshold (SL, leverage, risk-cap, kill sensitivity) →
+  `thinking-margin-of-safety`; about to add a gate/filter/layer →
+  `thinking-via-negativa` first (relax/remove over-blocking, never the safety
+  guards); a costly-to-undo step → `thinking-reversibility`; a long campaign
+  defending an early path → `thinking-debiasing`. They are inert markdown
+  mental-model guides; subagents apply the discipline even without the Skill tool.
 - Use `writing-plans` / `executing-plans` for multi-step implementation plans
   that need explicit task decomposition. Do not let these skills override
   대표님's request for direct execution when scope is already verified.

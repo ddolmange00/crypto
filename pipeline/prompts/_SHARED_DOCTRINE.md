@@ -80,6 +80,13 @@
     import, paywall/login-only bypass 는 금지.
   - `/goal`, 목표 명령, bounded execution contract: `qiaomu-goal-meta-skill`
     + `.claude/commands/goal.md` + `scripts/task_packet.py`.
+  - **의사결정 품질(thinking-* 스킬, aibrain 차용 2026-06-26 — inert markdown 멘탈모델).**
+    Skill 툴이 없어도 *규율은 적용*한다: ① 지표(IC/AUC/승률/backtest/cohort) 해석은
+    **base-rate 먼저, 점추정 아닌 구간, 증거로 갱신**(`thinking-bayesian`/`thinking-probabilistic`)
+    — vivid 한 숫자에 앵커링해 base-rate/경로 검증을 건너뛰는 오진(2026-06-26 shadow-88% 사례) 방지.
+    ② buffer/임계(SL·레버·risk-cap)는 **오류비용에 맞춰 산정**(`thinking-margin-of-safety`).
+    ③ 게이트/레이어 추가 전 **제거를 먼저 검토**(`thinking-via-negativa`) — 과차단 완화용, **안전가드(코드가드4종·RR<1·SL·risk)는 제외**.
+    ④ 가역성(`thinking-reversibility`): 섀도우/testnet=2-way(빠르게), 학습파라미터/비가역삭제=1-way(신중).
 - 설치된 외부-derived skills:
   - Superpowers 개별 skills: `writing-plans`, `executing-plans`, `test-driven-development`,
     `systematic-debugging`, `verification-before-completion`, `requesting-code-review`,

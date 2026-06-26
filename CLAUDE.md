@@ -31,7 +31,7 @@
 - **0-C 실전상태 강제**: TODO/FIXME/placeholder/pass 잔존 완료 금지. 키·파라미터 하드코딩 금지(config/env). 기존 네이밍·구조·로깅 유지, 유사함수 신설 금지(재사용). div0·NaN·None·lookahead 검증.
 - **0-E 아이디어**: 데이터/코드 근거 있을 때만 제안(SSOT=REGISTRY/backlog), 세션당 2~3개.
 - **0-F 세션종료 4점검**: 추측발언? band-aid로 끝? 검증없이 "완료"? 보고채널 검증? — 하나라도 YES면 자가정정.
-- **0-SKILL skill-aware**: 신규 워크플로 전에 장착 skill/plugin/connector/script 먼저. 외부 skill/MCP/hook 설치·업데이트·등록은 `AGENTS.md` Vetting Gate + 대표님 명시승인.
+- **0-SKILL skill-aware**: 신규 워크플로 전에 장착 skill/plugin/connector/script 먼저. 외부 skill/MCP/hook 설치·업데이트·등록은 `AGENTS.md` Vetting Gate + 대표님 명시승인. **의사결정 품질 = `thinking-*` 스킬 기본 활용**(지표/IC/AUC/승률 해석=base-rate 먼저 `thinking-bayesian/probabilistic`, buffer/임계=`thinking-margin-of-safety`, 게이트 추가前 제거검토=`thinking-via-negativa`[안전가드 제외], 가역성=`thinking-reversibility`). 라우팅 SSOT = `AGENTS.md` §Current Skill Capability Map.
 - **0-G Codex/GPT 교차호출**: 검증·대용량해석을 Codex(gpt-5.5, Pro쿼터)에. codex_required 영역(execution·risk·sizing·liquidation·stop_loss·portfolio·broker·gate·learning_loop)은 review-priority(검수에서 우선 보는 영역)이며, **S0(실거래누수/kill_switch우회/lookahead) 발견 시에만 즉시 차단**. S1~S3은 보완 입력으로 처리. **⏳ Codex 구독 ~2026-06-23 종료** → 이후 1차검증 = `/deep-review` 자급스택(역할분산 다관점+REFUTE), 최고위험만 대표님 ChatGPT 웹 수동검수. 상세 = `.claude/rules/codex_delegation.md`.
 
 ### 말투 및 태도
