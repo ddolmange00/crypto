@@ -161,10 +161,17 @@ SOTA 결합기·단일관문이 **이미 구현돼 있다**(코드 직접확인)
 | regime_engine_gate | [regime_engine_gate.py:113](../../engine/risk/risk/regime_engine_gate.py:113) | should_block → engine×regime 적합 score, ADX soft-membership | **quality 게이트(side 미사용), directional 아님**(비평) |
 | funding (micro_score) | micro_score.py score_micro_by_tier | **dead-code(계산 후 버림) 활성화** | 연구 "방향버그"는 환각 — dead-code 가 진실 |
 
-## 구현 슬라이스 (S4 — 의존성 순서, 각 Codex 영역매칭)
-- **S4a 토대(scaffolding, 거동무변)**: `analysis_score` penalty 누적 인터페이스 + **native funnel 텔레메트리**(#3 녹임 —
-  각 게이트 penalty 기여 + 단독차단 기여도 카운터 → `data/funnel_counts.json`). 아직 veto 제거 X = byte-identical. Codex /codex-review.
-- **S4b alt_gate phase_2d**: 10× `return False` → score penalty(IC-sign 가중, |IC|<0.02→0). quote_vol/spread 도 quality penalty. Codex /codex-quant(IC) + /codex-safety(진입경로).
+## 구현 슬라이스 (S4 — 의존성 순서. Codex 일몰 → 검수=/deep-review focus=order-path)
+- ✅ **S4a 토대(scaffolding, byte-identical, `40bee4a`)**: `engine/decide/signal/score_funnel.py` —
+  `ScorePenaltyLedger`(감점 누적, 음수/비유한 no-op) + `record_funnel`(append-only JSONL #3, fail-soft) +
+  `aggregate_funnel`. 9 테스트 PASS. 미배선=거동무변.
+- ✅ **S4b zone_aux 품질/adx → penalty (`200c07d`)**. ⚠️ **설계 정정**: 원안의 "alt_gate phase_2d 10× return False"는
+  진단상 **candidate-loop=DEAD(fill 무관)** → 실제 fill-path veto 인 **fire-time `zone_entry_quality.evaluate_zone_aux_gates`**
+  (alt 품질 rvol_low/liquidity/score_low/grade_c + adx 하드블록)를 타겟. binary `block=True` 폐기 → `score_penalty`
+  (ScorePenaltyLedger) → pipeline precheck carry → executor `_run_initial_entry_gates` gate_score 차감 → 단일
+  classify_grade. penalty default 10(env, 문헌 prior). 방향종류·micro=penalty 0(도리#1). **/deep-review S0/S1=0**,
+  보완(seam 커버리지 3 + footgun/무한성장/텔레메트리위생 S3). IC-sign 가중은 forward-IC 측정 후(Stage 2).
+  ⏭ 잔여: 안전 hard cascade(coord/min_sl/thesis D2 RR/risk) 불변 확인됨.
 - **S4c thesis D3/D6/D7**: → score 컴포넌트. **D2(RR)·coord·min_sl 은 hard 유지**(안전). Codex /codex-safety(order-path).
 - **S4d micro OBI + regime_engine_gate**: OBI concave soft, regime quality binary→soft-membership(ADX 20/25 Wilder). funding dead-code 활성. Codex /codex-quant.
 - **S4e conviction 관문 승격**: effective_breadth `conviction`/`ic_weight` 를 `analysis_score` 주축으로 wire-in(±5 tilt → 관문 SSOT). **sizing enforce 는 AUC>0.55 검증 전 금지**(현 0.49). learning_loop = Codex /codex-quant 필수(lookahead S0).
