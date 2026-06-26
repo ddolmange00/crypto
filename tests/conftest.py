@@ -44,10 +44,12 @@ def _isolate_ai_native_persistent_logs(monkeypatch, tmp_path):
     import engine.learn.review.response_log as _response_log
     import engine.decide.signal.engine_profile as _engine_profile
     import engine.learn.review.self_evolution_scheduler as _evo_scheduler
+    import engine.decide.signal.score_funnel as _score_funnel  # S4b funnel 텔레메트리 격리
 
     monkeypatch.setattr(_response_log, "_PATH", tmp_path / "response_log.jsonl", raising=True)
     monkeypatch.setattr(_engine_profile, "_LOG_PATH", tmp_path / "entry_decisions.jsonl", raising=True)
     monkeypatch.setattr(_evo_scheduler, "_STATE_PATH", tmp_path / "self_evolution_scheduler.json", raising=True)
+    monkeypatch.setattr(_score_funnel, "_DEFAULT_FUNNEL_LOG", tmp_path / "funnel_events.jsonl", raising=True)
 
 
 @pytest.fixture(autouse=True)

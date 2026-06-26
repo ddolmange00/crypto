@@ -370,7 +370,7 @@ def test_execute_scenario_fire_order_calls_executor_with_risk_context_and_kelly(
     calls = []
 
     class _Executor:
-        def execute_signal(self, signal, risk_context, *, bias=None, session=None, snapshot=None, pnl_r_history=None):
+        def execute_signal(self, signal, risk_context, *, bias=None, session=None, snapshot=None, pnl_r_history=None, score_penalty=0.0):
             calls.append((signal, risk_context, bias, session, snapshot, pnl_r_history))
             return types.SimpleNamespace(status="filled")
 
@@ -520,7 +520,7 @@ def test_build_scenario_fire_callback_runs_pipeline_in_order():
         precheck_fn=lambda fire_ctx, rec, leg, mark, sig, logger: (
             calls.append("precheck") or ScenarioFirePrecheckResult("ready", snapshot)
         ),
-        execute_order_fn=lambda fire_ctx, sig, snap, leg, mark, risk_context_cls, logger: (
+        execute_order_fn=lambda fire_ctx, sig, snap, leg, mark, risk_context_cls, logger, score_penalty=0.0: (
             calls.append("execute") or ScenarioFireOrderResult("filled", report)
         ),
         post_fill_fn=lambda fire_ctx, sig, rep, logger: calls.append("postfill"),
@@ -585,7 +585,7 @@ def test_build_scenario_fire_callback_preserves_ready_precheck_snapshot_through_
         precheck_fn=lambda fire_ctx, rec, leg, mark, sig, logger: (
             calls.append("precheck") or ScenarioFirePrecheckResult("ready", snapshot)
         ),
-        execute_order_fn=lambda fire_ctx, sig, snap, leg, mark, risk_context_cls, logger: (
+        execute_order_fn=lambda fire_ctx, sig, snap, leg, mark, risk_context_cls, logger, score_penalty=0.0: (
             calls.append(("execute", snap is snapshot)) or ScenarioFireOrderResult("filled", report)
         ),
         post_fill_fn=lambda fire_ctx, sig, rep, logger: calls.append("postfill"),
@@ -685,9 +685,56 @@ def test_build_scenario_fire_callback_if_enabled_builds_when_execute_enabled():
         execute_enabled_fn=lambda: True,
         build_scenario_signal_fn=lambda rec, leg, mark: signal,
         precheck_fn=lambda fire_ctx, rec, leg, mark, sig, logger: ScenarioFirePrecheckResult("ready", object()),
-        execute_order_fn=lambda fire_ctx, sig, snap, leg, mark, risk_context_cls, logger: ScenarioFireOrderResult("blocked", object()),
+        execute_order_fn=lambda fire_ctx, sig, snap, leg, mark, risk_context_cls, logger, score_penalty=0.0: ScenarioFireOrderResult("blocked", object()),
         post_fill_fn=lambda fire_ctx, sig, rep, logger: None,
     )
 
     assert callback is not None
     assert callback({"symbol": "ETHUSDT"}, "leg1", 100.0) == "blocked"
+
+
+def test_scenario_fire_precheck_carries_score_penalty_on_ready():
+    """[S4b seam] zone_aux block=False + score_penalty>0 → precheck status='ready' + result.score_penalty 캐리.
+    deep-review cov-precheck-penalty-carry: line 280 score_penalty kwarg 회귀(default 0.0)를 잡는 가드."""
+    snap = types.SimpleNamespace(symbol="ETHUSDT")
+    result = evaluate_scenario_fire_prechecks(
+        ScenarioFireContext(snapshots={"ETHUSDT": snap}),
+        {"scenario_id": "s1", "decision_id": "d1"},
+        "leg1",
+        100.0,
+        _sig(),
+        logging.getLogger(__name__),
+        refresh_fire_coords_fn=lambda rec, mark, snapshot: (None, None),
+        build_thesis_fn=lambda rec, leg, mark, snapshot=None: (types.SimpleNamespace(is_valid=True), []),
+        evaluate_zone_aux_gates_fn=lambda sig, snapshot, btc_snapshot: {
+            "block": False,
+            "observe": [],
+            "score_penalty": 20.0,
+            "penalty_breakdown": [{"gate": "adx", "points": 20.0, "reason": "adx_weak"}],
+        },
+    )
+    assert result.status == "ready"
+    assert result.score_penalty == 20.0
+
+
+def test_scenario_fire_callback_forwards_score_penalty_to_execute_order():
+    """[S4b seam] callback 이 precheck.score_penalty 를 execute_order 로 포워딩.
+    deep-review cov-fire-callback-penalty-forward: line 461 getattr 회귀를 잡는 가드."""
+    captured = {}
+    ctx = ScenarioFireContext(snapshots={"ETHUSDT": types.SimpleNamespace(symbol="ETHUSDT")})
+    signal = types.SimpleNamespace(symbol="ETHUSDT", side="long")
+    snap = types.SimpleNamespace(symbol="ETHUSDT")
+    report = types.SimpleNamespace(status="filled")
+    callback = build_scenario_fire_callback(
+        ctx,
+        object,
+        logging.getLogger(__name__),
+        build_scenario_signal_fn=lambda rec, leg, mark: signal,
+        precheck_fn=lambda *a, **k: ScenarioFirePrecheckResult("ready", snap, score_penalty=17.0),
+        execute_order_fn=lambda fire_ctx, sig, sn, leg, mark, rc, lg, score_penalty=0.0: (
+            captured.update(pen=score_penalty) or ScenarioFireOrderResult("filled", report)
+        ),
+        post_fill_fn=lambda *a, **k: None,
+    )
+    assert callback({"symbol": "ETHUSDT"}, "leg1", 100.0) == "filled"
+    assert captured["pen"] == 17.0

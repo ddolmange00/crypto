@@ -119,7 +119,7 @@ def test_executor_delegates_initial_gate_group_before_grade(monkeypatch, tmp_pat
     )
     calls = []
 
-    def helper(sig, snapshot, tier_policy, *, grade_style, grade_regime):
+    def helper(sig, snapshot, tier_policy, *, grade_style, grade_regime, score_penalty=0.0):
         calls.append((
             "helper",
             sig is signal,
@@ -368,7 +368,7 @@ def test_executor_uses_initial_entry_gate_grade_decision_before_duplicate_guard(
     pipeline_grade = GradeDecision("B", True, "pipeline grade")
     calls = []
 
-    def helper(sig, snapshot, tier_policy, *, grade_style, grade_regime):
+    def helper(sig, snapshot, tier_policy, *, grade_style, grade_regime, score_penalty=0.0):
         calls.append(("helper", sig is signal, grade_style, grade_regime))
         return types.SimpleNamespace(
             block=None,
@@ -415,7 +415,7 @@ def test_executor_blocks_missing_initial_entry_grade_before_downstream_gates(mon
     broker = PaperBroker(settings)
     executor = Executor(settings, broker, RiskEngine(settings))
 
-    def helper(sig, snapshot, tier_policy, *, grade_style, grade_regime):
+    def helper(sig, snapshot, tier_policy, *, grade_style, grade_regime, score_penalty=0.0):
         return types.SimpleNamespace(
             block=None,
             gate_score=65.0,
@@ -489,7 +489,7 @@ def test_executor_preserves_downstream_order_after_initial_pipeline_grade(monkey
     pipeline_grade = GradeDecision("B", True, "pipeline grade")
     calls = []
 
-    def helper(sig, snapshot, tier_policy, *, grade_style, grade_regime):
+    def helper(sig, snapshot, tier_policy, *, grade_style, grade_regime, score_penalty=0.0):
         calls.append("initial_pipeline")
         return types.SimpleNamespace(
             block=None,
@@ -546,3 +546,55 @@ def test_executor_preserves_downstream_order_after_initial_pipeline_grade(monkey
     assert report.grade == "B"
     assert calls == ["initial_pipeline", "entry_guards", "entry_reprice", "seq"]
     assert broker.positions == {}
+
+
+def _executor_with_fixed_score(monkeypatch, tmp_path, *, score, cutoff):
+    """gate stages 를 score/cutoff 고정 stub 으로 대체한 Executor (penalty 격리 테스트용)."""
+    settings = Settings(
+        paper_positions_path=tmp_path / "positions.json",
+        paper_order_log=tmp_path / "orders.jsonl",
+    ).validate()
+    executor = Executor(settings, PaperBroker(settings), RiskEngine(settings))
+
+    def builder(sig, snapshot, tier_policy):
+        def fixed_stage(state):
+            state.gate_score = float(score)
+            state.q_cutoff = int(cutoff)
+            return None
+        return (fixed_stage,)
+
+    monkeypatch.setattr(executor, "_build_initial_entry_gate_stages", builder, raising=False)
+    return executor
+
+
+def test_score_penalty_flips_grade_pass_to_block(monkeypatch, tmp_path):
+    """[S4b 핵심] score_penalty 가 gate_score 를 깎아 단일 classify_grade 를 pass→block 으로 flip.
+    score=70, cutoff=58: penalty 0 → 70>=58 통과 / penalty 15 → 55<58 차단. (binary veto 대체 = 곱붕괴 해소)"""
+    # penalty=0 → 통과 (byte-identical)
+    ex0 = _executor_with_fixed_score(monkeypatch, tmp_path, score=70, cutoff=58)
+    r0 = ex0._run_initial_entry_gates(_signal(), None, object(), score_penalty=0.0)
+    assert r0.block is None
+    assert r0.grade_decision.allow_entry is True
+    assert r0.gate_score == 70.0          # 미차감
+
+    # penalty=15 → 55 < 58 → 차단 (단일 관문이 감점 합류로 판정)
+    ex1 = _executor_with_fixed_score(monkeypatch, tmp_path, score=70, cutoff=58)
+    r1 = ex1._run_initial_entry_gates(_signal(), None, object(), score_penalty=15.0)
+    assert r1.grade_decision.allow_entry is False
+    assert r1.gate_score == 55.0          # 70-15 차감
+
+
+def test_score_penalty_single_miss_survives_strong_signal(monkeypatch, tmp_path):
+    """[S4b soft-AND] 강신호(여유 큰 score)는 1-miss penalty 를 견딘다 — 단일 veto 면 죽었을 진입 생존."""
+    ex = _executor_with_fixed_score(monkeypatch, tmp_path, score=80, cutoff=58)
+    r = ex._run_initial_entry_gates(_signal(), None, object(), score_penalty=10.0)
+    assert r.grade_decision.allow_entry is True   # 80-10=70 >= 58 → 통과(과거 binary veto 면 무조건 차단)
+    assert r.gate_score == 70.0
+
+
+def test_score_penalty_clamps_at_zero(monkeypatch, tmp_path):
+    """penalty 가 score 를 음수로 만들지 않음(>=0 clamp) — journal 위생."""
+    ex = _executor_with_fixed_score(monkeypatch, tmp_path, score=10, cutoff=58)
+    r = ex._run_initial_entry_gates(_signal(), None, object(), score_penalty=999.0)
+    assert r.gate_score == 0.0
+    assert r.grade_decision.allow_entry is False

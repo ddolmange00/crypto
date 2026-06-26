@@ -103,6 +103,7 @@ class ScenarioFireContext:
 class ScenarioFirePrecheckResult:
     status: str
     snapshot: Any = None
+    score_penalty: float = 0.0   # S4b: zone_aux 품질/adx 감점 합류 → executor classify_grade 차감
 
 
 @dataclass(frozen=True)
@@ -231,6 +232,8 @@ def evaluate_scenario_fire_prechecks(
     if evaluate_zone_aux_gates_fn is None:
         from engine.execute.execution.zone_entry_quality import evaluate_zone_aux_gates as evaluate_zone_aux_gates_fn
 
+    # S4b: zone_aux 품질/adx 는 binary block 폐기 → score_penalty 로 합류(executor classify_grade 차감).
+    _aux_penalty = 0.0
     try:
         aux_result = evaluate_zone_aux_gates_fn(signal, snapshot, fire_context.btc_snapshot())
         if aux_result.get("observe"):
@@ -248,24 +251,33 @@ def evaluate_scenario_fire_prechecks(
                     "tier": aux_result.get("tier"),
                     "trend_follow": aux_result.get("trend_follow"),
                     "gates": aux_result.get("observe"),
+                    "score_penalty": aux_result.get("score_penalty", 0.0),
+                    "penalty_breakdown": aux_result.get("penalty_breakdown"),
                 })
             except Exception:  # noqa: BLE001 - journal failure must not affect fire
                 pass
+        try:
+            _aux_penalty = max(0.0, float(aux_result.get("score_penalty", 0.0) or 0.0))
+        except (TypeError, ValueError):
+            _aux_penalty = 0.0
+        if _aux_penalty > 0:
+            logger.info(
+                "[scenario_fire] %s %s %s ZONE-AUX PENALTY @ %.6f → -%.1f (%s)",
+                signal.symbol, signal.side, leg, float(mark), _aux_penalty,
+                ",".join(str(b.get("gate")) for b in (aux_result.get("penalty_breakdown") or [])),
+            )
+        # 잔존 hard block(미래 안전종류용 — 현재 zone_aux 는 block=False 만 반환): 방어적 유지.
         if aux_result.get("block"):
             logger.info(
                 "[scenario_fire] %s %s %s ZONE-AUX BLOCK @ %.6f → %s",
-                signal.symbol,
-                signal.side,
-                leg,
-                float(mark),
-                aux_result.get("block_reason"),
+                signal.symbol, signal.side, leg, float(mark), aux_result.get("block_reason"),
             )
             return ScenarioFirePrecheckResult("blocked", snapshot)
     except Exception as exc:  # noqa: BLE001 - hardblock evaluator failure must not allow fire
         logger.error("[scenario_fire] %s zone_aux_gate fail-closed: %s", signal.symbol, exc)
         return ScenarioFirePrecheckResult("blocked", snapshot)
 
-    return ScenarioFirePrecheckResult("ready", snapshot)
+    return ScenarioFirePrecheckResult("ready", snapshot, score_penalty=_aux_penalty)
 
 
 def execute_scenario_fire_order(
@@ -276,8 +288,14 @@ def execute_scenario_fire_order(
     mark: float,
     risk_context_cls,
     logger,
+    *,
+    score_penalty: float = 0.0,
 ) -> ScenarioFireOrderResult:
-    """Build risk context and submit the scenario fire order through Executor."""
+    """Build risk context and submit the scenario fire order through Executor.
+
+    S4b: ``score_penalty`` (zone_aux 품질/adx 감점)를 executor 로 전달 → gate_score 차감 후 단일
+    classify_grade 판정. penalty=0 = byte-identical.
+    """
     executor = fire_context.executor
     broker = fire_context.broker
     if executor is None or broker is None:
@@ -303,6 +321,7 @@ def execute_scenario_fire_order(
             session=fire_context.session,
             snapshot=snapshot,
             pnl_r_history=pnl_r_history,
+            score_penalty=score_penalty,
         )
     else:
         report = executor.execute_signal(
@@ -312,6 +331,7 @@ def execute_scenario_fire_order(
             session=fire_context.session,
             snapshot=snapshot,
             pnl_r_history=pnl_r_history,
+            score_penalty=score_penalty,
         )
     status = getattr(report, "status", "") or "unknown"
     # fire-reason 로깅 갭 메우기: executor 가 ExecutionReport.reason 으로 차단 사유(block_layer)를
@@ -438,6 +458,7 @@ def build_scenario_fire_callback(
                 float(mark),
                 risk_context_cls,
                 logger,
+                score_penalty=getattr(precheck, "score_penalty", 0.0),
             )
             if order.status == "skipped":
                 return "skipped"

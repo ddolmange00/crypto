@@ -37,6 +37,9 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[3]
 _DEFAULT_FUNNEL_LOG = _PROJECT_ROOT / "data" / "state" / "funnel_events.jsonl"
 
 _VALID_OUTCOMES = ("block", "pass", "penalty")
+# 무한 append 가드(deep-review S3): rotation 인프라(data_rollup) 전까지 size cap 으로 디스크 폭주 차단.
+# 초과 시 record 는 fail-soft skip(주문경로 무영향, 진단성만 일시 정지). env override.
+_FUNNEL_MAX_BYTES = 64 * 1024 * 1024
 
 
 def _utc_iso() -> str:
@@ -142,7 +145,14 @@ def record_funnel(
         line = json.dumps(rec, ensure_ascii=False)
         p = Path(log_path) if log_path is not None else _DEFAULT_FUNNEL_LOG
         p.parent.mkdir(parents=True, exist_ok=True)
-        # append + 단일 write: 작은 레코드는 O_APPEND 라인 단위 원자성 → 멀티스레드 증분 유실 없음.
+        # 무한성장 가드: cap 초과면 skip(fail-soft, 진단성만 일시정지 — 주문경로 무영향).
+        try:
+            if p.exists() and p.stat().st_size > _FUNNEL_MAX_BYTES:
+                return False
+        except OSError:
+            pass
+        # append + 단일 write: 작은 레코드는 (POSIX) O_APPEND 라인 단위 원자성에 의존(<PIPE_BUF). 정규파일에서
+        # 완벽 보장은 아니나 telemetry-only(주문 무관)라 드문 인터리브 1줄 손상 허용 — 멀티스레드 증분 유실 회피 목적.
         with open(p, "a", encoding="utf-8") as f:
             f.write(line + "\n")
         return True

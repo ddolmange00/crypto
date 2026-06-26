@@ -229,6 +229,7 @@ class Executor:
         snapshot: Optional[object] = None,
         fire_ts: Optional[object] = None,
         pnl_r_history: Optional[list] = None,
+        score_penalty: float = 0.0,
     ) -> ExecutionReport:
         with _entry_lock_for(signal.symbol):
             return self._execute_signal_locked(
@@ -239,6 +240,7 @@ class Executor:
                 snapshot=snapshot,
                 fire_ts=fire_ts,
                 pnl_r_history=pnl_r_history,
+                score_penalty=score_penalty,
             )
 
     def execute_entry_plan(
@@ -251,6 +253,7 @@ class Executor:
         snapshot: Optional[object] = None,
         fire_ts: Optional[object] = None,
         pnl_r_history: Optional[list] = None,
+        score_penalty: float = 0.0,
     ) -> ExecutionReport:
         signal = getattr(plan, "signal", None)
         if signal is None:
@@ -267,6 +270,7 @@ class Executor:
             snapshot=snapshot,
             fire_ts=fire_ts,
             pnl_r_history=pnl_r_history,
+            score_penalty=score_penalty,
         )
 
     def _build_initial_entry_gate_stages(self, signal, snapshot, tier_policy):
@@ -309,8 +313,14 @@ class Executor:
         *,
         grade_style: str = "scalp",
         grade_regime: str = "neutral",
+        score_penalty: float = 0.0,
     ) -> _InitialEntryGateResult:
-        """Run the extracted pre-grade entry gates and classify the initial grade."""
+        """Run the extracted pre-grade entry gates and classify the initial grade.
+
+        score-ensemble (S4b): directional/quality 게이트(fire-time zone_aux: rvol/liquidity/score/
+        grade_c/adx)가 독립 차단하는 대신 ``score_penalty`` 로 합류 → 여기서 gate_score 차감 후
+        단일 classify_grade 가 판정(곱붕괴 해소). penalty=0 = byte-identical(기존 호출부 무영향).
+        """
         state = _InitialEntryGateState()
 
         block = run_entry_gate_stages(
@@ -322,6 +332,14 @@ class Executor:
             state.gate_score = 0.0
         if state.q_cutoff is None:
             state.q_cutoff = 0
+        # score-ensemble penalty 합류: directional/quality 감점을 gate_score 에서 차감(>=0 clamp).
+        # 안전 불변식(coord/SL/RR<1/risk/kill)은 별도 hard cascade 라 이 score 와 무관(강등 아님).
+        try:
+            _pen = float(score_penalty)
+        except (TypeError, ValueError):
+            _pen = 0.0
+        if _pen > 0 and block is None:
+            state.gate_score = max(0.0, float(state.gate_score) - _pen)
         if block is None and missing_result_state:
             block = ExecutionReport(
                 status="blocked",
@@ -336,6 +354,22 @@ class Executor:
                 regime=grade_regime,
                 entry_score_min=int(round(state.q_cutoff)),
             )
+            # #3 funnel 텔레메트리(fail-soft, 관측 전용): block 또는 penalty 적용 시만 기록.
+            # penalty=0 PASS 는 미기록 → 결정+부수효과 모두 byte-identical 보존(기존 호출부) +
+            # 무한성장/테스트오염 완화(deep-review S3). block 귀속·penalty 귀속은 #3 핵심이라 유지.
+            if (not state.grade_decision.allow_entry) or _pen > 0:
+                try:
+                    from engine.decide.signal.score_funnel import record_funnel
+                    record_funnel(
+                        "grade.classify", "pass" if state.grade_decision.allow_entry else "block",
+                        path="executor", symbol=getattr(signal, "symbol", None),
+                        side=getattr(signal, "side", None),
+                        score=float(state.gate_score), cutoff=float(state.q_cutoff),
+                        penalty=_pen if _pen > 0 else None,
+                        reason=getattr(state.grade_decision, "reason", None),
+                    )
+                except Exception:  # noqa: BLE001 — 텔레메트리 실패가 주문경로 안 깸
+                    pass
         return _InitialEntryGateResult(
             block=block,
             gate_score=state.gate_score,
@@ -353,6 +387,7 @@ class Executor:
         snapshot: Optional[object] = None,
         fire_ts: Optional[object] = None,
         pnl_r_history: Optional[list] = None,
+        score_penalty: float = 0.0,
     ) -> ExecutionReport:
         # 1. 등급 분류 (C는 진입 차단)
         # IMP-075 (8차 검수 — 결함 1): tier-aware grade_min 적용.
@@ -430,6 +465,7 @@ class Executor:
             tier_policy,
             grade_style=_grade_style,
             grade_regime=_grade_regime,
+            score_penalty=score_penalty,
         )
         if initial_gates.block is not None:
             return initial_gates.block
