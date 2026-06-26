@@ -109,11 +109,15 @@ def test_eligibility_suppress_deferred_no_veto():
 
 
 # ── D6 approach=panic ∧ thesis 역행 (그룹 B, snapshot 재계산) ──────────────────
-def test_approach_panic_misaligned_blocks(monkeypatch):
+def test_approach_panic_misaligned_penalizes(monkeypatch):
+    """[S4c] approach_panic(미시구조 soft) → binary veto 폐기 → is_valid 유지 + score_penalty 합류."""
     monkeypatch.setattr(ac, "classify_approach_character",
                         lambda snap, side, **k: {"character": "panic", "thesis_aligned": False})
     th, reasons = build_thesis(_rec(), "leg1", mark=100.0, snapshot=SimpleNamespace())
-    assert not th.is_valid and "approach_panic" in reasons
+    assert th.is_valid                                   # soft → 차단 안 함
+    assert "approach_panic" in reasons                   # disqualifiers 기록은 유지
+    assert "approach_panic" in th.soft_disqualifiers
+    assert th.score_penalty > 0
 
 
 def test_approach_orderly_does_not_block(monkeypatch):
@@ -123,24 +127,17 @@ def test_approach_orderly_does_not_block(monkeypatch):
     assert th.is_valid and "approach_panic" not in reasons
 
 
-# ── D7 over_extension: is_enabled()=True(opt-in) 일 때만 veto (R9: default OFF=dormant, 데이터반증) ──
-def test_over_extension_block_only_when_enabled(monkeypatch):
-    monkeypatch.setattr(oeg, "is_enabled", lambda: True)   # opt-in 시에만 veto
+# ── D7 over_extension: thesis 가 평가하지 않음 (S4c, deep-review S2: executor._apply_over_extension_gate SSOT) ──
+def test_over_extension_not_evaluated_by_thesis(monkeypatch):
+    """[S4c] over_ext 는 executor 단일경로 SSOT — enabled+block 이어도 thesis disq 에 안 들어감.
+    (과거: thesis-soft + executor-hard 이중게이트 → soft 강등이 executor binary block 에 무효화 = 비대칭 해소.)"""
+    monkeypatch.setattr(oeg, "is_enabled", lambda: True)
     monkeypatch.setattr(oeg, "evaluate_from_signal",
                         lambda sig, snap: SimpleNamespace(action="block", ext_score=0.9,
                                                           flow_confirm=0.0, flow_strong=False, hardcap=False))
     th, reasons = build_thesis(_rec(), "leg1", mark=100.0, snapshot=SimpleNamespace())
-    assert not th.is_valid and "over_ext_block" in reasons
-
-
-def test_over_extension_disabled_does_NOT_veto(monkeypatch):
-    """R9(2026-06-23): D7 은 over_extension_gate.is_enabled()=False(default)면 veto 안 함(반증 비활성무기)."""
-    monkeypatch.setattr(oeg, "is_enabled", lambda: False)
-    monkeypatch.setattr(oeg, "evaluate_from_signal",
-                        lambda sig, snap: SimpleNamespace(action="block", ext_score=0.9,
-                                                          flow_confirm=0.0, flow_strong=False, hardcap=False))
-    th, reasons = build_thesis(_rec(), "leg1", mark=100.0, snapshot=SimpleNamespace())
-    assert th.is_valid and "over_ext_block" not in reasons   # default OFF → dormant
+    assert th.is_valid                                       # thesis 는 over_ext 무관
+    assert "over_ext_block" not in reasons and "over_ext_block" not in th.soft_disqualifiers
 
 
 # ── 그룹 C: regime *방향* hard-block 은 ThesisBuilder 가 판정 안 함(executor 소유) ──
@@ -247,3 +244,36 @@ def test_trend_following_sssot_resolves(monkeypatch):
     assert _is_trend_following("DonchianVolumeBreakout") is True
     assert _is_trend_following("SupportDipLong") is False   # reversal → 면제
     assert _is_trend_following("") is False                 # 빈 엔진 → 면제(fail-open, 과차단 금지)
+
+
+# ── S4c: hard/soft 분리 — HARD(eqs_poor) 는 soft 와 공존해도 여전히 차단 ──
+def test_eqs_poor_hard_blocks_even_with_soft(monkeypatch):
+    """[S4c] D2 eqs_poor(RR<1=HARD) 는 approach_panic(soft)과 공존해도 binary 차단 유지 — 안전 hard 불변."""
+    monkeypatch.setattr(ac, "classify_approach_character",
+                        lambda snap, side, **k: {"character": "panic", "thesis_aligned": False})
+    th, reasons = build_thesis(_rec(sl=99.0, tp=100.5), "leg1", mark=100.0, snapshot=SimpleNamespace())
+    assert th is not None and not th.is_valid             # HARD eqs_poor → 차단(soft 가 못 살림)
+    assert "eqs_poor" in reasons
+
+
+def test_thesis_soft_penalty_exact_value(monkeypatch):
+    """[S4c] approach_panic(유일 soft) → score_penalty = 1× quality_penalty(정확값)."""
+    from engine.decide.signal.score_funnel import quality_penalty
+    monkeypatch.setattr(ac, "classify_approach_character",
+                        lambda snap, side, **k: {"character": "panic", "thesis_aligned": False})
+    th, reasons = build_thesis(_rec(), "leg1", mark=100.0, snapshot=SimpleNamespace())
+    assert th.is_valid
+    assert th.soft_disqualifiers == ["approach_panic"]
+    assert th.score_penalty == quality_penalty()
+
+
+def test_unknown_disqualifier_is_hard_failclosed():
+    """[S4c fail-closed] SOFT 화이트리스트 밖 disqualifier(미래/미상 토큰)는 자동 HARD(차단) — 미지 disq 가
+    조용히 발주를 허용하지 않게(deep-review S3). Thesis 직접구성으로 정책 핀."""
+    th = Thesis(symbol="BTCUSDT", side="long", source_engine="X", decision_id="d",
+                thesis=["x"], disqualifiers=["future_unknown_disq"],
+                entry_zone=(0.0, 0.0), sl=95.0, tp=[105.0], rr=2.0, style="scalp",
+                confidence=0.6, eqs="good", conviction=0.0, n_bases=0)
+    assert th.is_valid is False              # 미지 토큰 → HARD(fail-closed)
+    assert th.soft_disqualifiers == []       # 화이트리스트 밖 = soft 아님
+    assert th.score_penalty == 0.0

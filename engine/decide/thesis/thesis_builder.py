@@ -3,8 +3,9 @@
 대표님 재설계(2026-06-14): ADA 사고 본질 = "생각이 틀린 게 아니라 *생각이 주문으로 전달 안 됨*".
 `_build_decision_context`(engine_profile)가 산출하는 30여 결정론 스칼라(regime_verdict/eligibility/
 EQS/approach…)가 주문경로(build_scenario_signal→execute_signal) 어디서도 안 읽혔다. ThesisBuilder 가
-그 단절 다리 — 주문 직전 이미-산출된 신호를 *구조화된 Thesis* 로 합성하고 **disqualifiers 가 비어야만**
-주문을 허용한다.
+그 단절 다리 — 주문 직전 이미-산출된 신호를 *구조화된 Thesis* 로 합성한다. **[S4c score-ensemble]
+이제 HARD disqualifier(eqs_poor=RR<1·coord·미지 토큰=fail-closed)만 발주를 차단(is_valid=False)하고,
+SOFT(approach_panic)는 차단 대신 score_penalty 로 강등 → executor classify_grade 합류(곱붕괴 해소).**
 
 ⚠️ **결정론 불변:** LLM 호출 0건. 이미 산출된 스칼라의 재배선/재산출만(AI Native 관리층과 무관).
 ⚠️ **이중평가 금지(설계 핵심):** zone fire 는 이미 executor.execute_signal 풀게이트(SEQ/fee_edge/
@@ -13,14 +14,13 @@ EQS/approach…)가 주문경로(build_scenario_signal→execute_signal) 어디�
      trend-follow ∧ regime-block ∧ 4h 역행 → REJECT)은 regime 이 방향을 막는 것이라 폐기. 추세추종 counter-
      trend 도 발화하고, regime_verdict_fire 는 journal/observe(소프트 컨텍스트)로만 fresh-recompute. regime
      방향영향은 confluence.score 가중(site1)으로만.
-   - 그룹 B(fire-시점 snapshot 재계산): EQS RR(fire mark)·approach_character·over_extension.
+   - 그룹 B(fire-시점 snapshot 재계산): EQS RR(fire mark)·approach_character. (over_extension=executor SSOT, S4c.)
    - eligibility(D4): **observe-only(veto 아님, defer)** — 데이터-게이팅 폐기(도리#2: 진입확립 전 데이터=쓰레기).
      elig 필드는 Thesis 보존(journal/표시)하되 is_valid 미반영.
    - regime *방향* hard-block: confluence(site1)·regime_side_gate(site2)·D3(site3) 전부 폐기 — regime 은 방향 veto 아님.
-   ThesisBuilder veto(활성) = D2(RR geometry)+D6(approach panic). (D3 regime·D4 elig·D5 conviction 은 veto 아님.)
-   D7(over_ext)=**is_enabled-gated**(over_extension_gate.is_enabled() 존중, R9 default OFF=dormant — enforce
-   데이터 반증이라 비활성무기 opt-in 만). D4(elig)=**defer**(observe-only, forward cohort 전 미enforce). D5(conviction)=OFF.
-   ⚠️ D3/D6 는 각 분류기 docstring 의 'observe' 를 *대표님 키스톤 지시*(생각→주문)로 sanctioned-enforce 승격.
+   ThesisBuilder HARD veto(활성) = **D2(RR geometry, eqs_poor=RR<1)만**. D6(approach panic)=SOFT(감점, S4c).
+   D7(over_ext)=**thesis 미평가**(S4c: executor._apply_over_extension_gate SSOT, 이중평가 회피 — R9 default
+   OFF=dormant). D3 regime·D4 elig·D5 conviction = veto 아님(soft/observe/OFF). 미지 disqualifier = HARD(fail-closed).
 
 임계 원칙(0-A): 새 직관 임계 금지 — 전부 기존 캘리브값 재사용(SEQ RR SSOT·regime momentum 셀 버킷).
 
@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import logging
 from dataclasses import asdict, dataclass, field
-from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
 
 from engine.observe.analysis.entry_quality_score import compute_rr, grade_from_rr
@@ -45,6 +44,14 @@ logger = logging.getLogger("crypto.engine.decide.thesis.thesis_builder")
 # confidence 순위용 EQS rank (⚠️ 표시/순위 전용 — veto 아님. is_valid 은 disqualifier 로만 판정.
 # cohort 검증값 아니라 conviction(S2 운반) 부재 시 폴백일 뿐. D-conf 안전default = "순위신호만").
 _GRADE_RANK = {"good": 0.8, "fair": 0.6, "weak": 0.4, "poor": 0.2}
+
+# ── score-ensemble (S4c): SOFT 화이트리스트만 감점-강등, 그 외(eqs_poor/coord/미지 토큰)는 전부 HARD(binary
+#    차단). **fail-closed**(deep-review S3): 미래 추가될 disqualifier 는 명시적으로 SOFT 분류되기 전까지 자동
+#    HARD = 안전(미상 토큰이 조용히 발주를 허용하지 않음). SOFT = D6 approach_panic(미시구조 붕괴 시그니처)만.
+#    ⚠️ over_extension(D7)은 SOFT 후보지만 executor._apply_over_extension_gate 가 SSOT(이중평가 회피) — thesis
+#    에서 평가하지 않는다(deep-review S2: thesis-soft + executor-hard 이중게이트 비대칭 해소). over_ext score화는
+#    executor 단일경로에서 별도 슬라이스(현재 default OFF=dormant, 데이터반증 R9).
+_SOFT_DISQ = frozenset({"approach_panic"})
 
 
 @dataclass(frozen=True)
@@ -73,10 +80,27 @@ class Thesis:
 
     @property
     def is_valid(self) -> bool:
-        """유효 Thesis = disqualifiers 빔 ∧ symbol 존재 ∧ side 정합. (Codex S2: decision_id 는 검사 안 함 —
-        경험체인 join 키일 뿐 거래유효 조건 아님. 누락 join-id 로 구조적 정상 거래를 veto 하면 안 됨.
-        confidence 절대임계 veto 도 안 함 — D-conf.)"""
-        return (not self.disqualifiers) and bool(self.symbol) and self.side in ("long", "short")
+        """유효 Thesis = **HARD disqualifier 없음(=SOFT 화이트리스트 밖 disq 0)** ∧ symbol ∧ side 정합 (S4c).
+        과거엔 disqualifiers 가 하나라도 있으면 차단(곱붕괴). 이제 SOFT(approach_panic)만 score_penalty 로
+        강등하고, eqs_poor(RR<1)·coord·미지 토큰은 전부 binary 차단(fail-closed).
+        (Codex S2: decision_id 미검사·confidence 절대임계 veto 안 함 — D-conf.)"""
+        _hard = any(d not in _SOFT_DISQ for d in self.disqualifiers)
+        return (not _hard) and bool(self.symbol) and self.side in ("long", "short")
+
+    @property
+    def soft_disqualifiers(self) -> List[str]:
+        """차단하지 않고 score 감점만 하는 disqualifier(SOFT 화이트리스트) — D6 approach_panic."""
+        return [d for d in self.disqualifiers if d in _SOFT_DISQ]
+
+    @property
+    def score_penalty(self) -> float:
+        """soft disqualifier 합산 감점(>=0). executor 가 gate_score 에서 차감(zone_aux penalty 와 합류).
+        값 SSOT = score_funnel.quality_penalty (1차 equal-weight prior, env override)."""
+        n = len(self.soft_disqualifiers)
+        if n <= 0:
+            return 0.0
+        from engine.decide.signal.score_funnel import quality_penalty
+        return float(n) * quality_penalty()
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -228,9 +252,9 @@ def build_thesis(
     # D5 — conviction 미달: 보류(OFF). conviction AUC 0.49 무변별 → 단독 veto 금지(D-d5 안전default).
     #      conviction 은 confidence 순위신호로만 사용.
 
-    # D6/D7 — 그룹 B(snapshot 재계산). snapshot 없으면 skip(후방호환). 게이트 예외는 fail-soft(미발화).
+    # D6 — 그룹 B(snapshot 재계산). snapshot 없으면 skip(후방호환). 게이트 예외는 fail-soft(미발화).
     if snapshot is not None:
-        # D6 — approach=panic ∧ thesis 역행(접근 성격이 진입방향과 역drift = 붕괴 시그니처)
+        # D6 — approach=panic ∧ thesis 역행(접근 성격이 진입방향과 역drift = 붕괴 시그니처) → SOFT(감점).
         try:
             from engine.observe.analysis.approach_character import classify_approach_character
             _appr = classify_approach_character(snapshot, side)
@@ -239,18 +263,9 @@ def build_thesis(
                 disq.append("approach_panic")
         except Exception:  # noqa: BLE001 — 게이트 산출 실패는 disqualifier 미발화(보수, 진입 결정 마스킹 X)
             pass
-        # D7 — over_extension=block(끝물 chase). ⚠️ **over_extension_gate.is_enabled() 존중** — default OFF
-        #   면 veto 안 함(executor 와 동일 계약). over_ext enforce 는 데이터 반증(memory
-        #   project_over_extension_enforce_refuted: block=least-bad·ext↑→net-R↑ 3중 반증) → R9(2026-06-23)
-        #   mode 폐기+is_enabled default OFF(반증 비활성무기). opt-in(CRYPTO_OVER_EXTENSION_GATE_ENABLED=1) 전 dormant.
-        try:
-            from engine.execute.execution import over_extension_gate as _oeg
-            if _oeg.is_enabled():
-                _oev = _oeg.evaluate_from_signal(SimpleNamespace(side=side, entry_price=m), snapshot)
-                if _oev is not None and getattr(_oev, "action", "") == "block":
-                    disq.append("over_ext_block")
-        except Exception:  # noqa: BLE001
-            pass
+    # D7 — over_extension: thesis 에서 평가하지 않는다(S4c, deep-review S2). executor._apply_over_extension_gate
+    #   가 SSOT(이중평가 회피) — over_ext 는 default OFF(dormant, 데이터반증 R9)인 executor 단일경로 게이트.
+    #   thesis-soft + executor-hard 비대칭(soft 강등이 executor binary block 에 무효화되던) 해소.
 
     # [방향 재설계] regime 방향 hard-block 은 전 사이트(confluence/regime_side_gate/D3)서 폐기 — veto 없음.
 

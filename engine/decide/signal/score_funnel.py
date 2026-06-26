@@ -38,8 +38,28 @@ _DEFAULT_FUNNEL_LOG = _PROJECT_ROOT / "data" / "state" / "funnel_events.jsonl"
 
 _VALID_OUTCOMES = ("block", "pass", "penalty")
 # 무한 append 가드(deep-review S3): rotation 인프라(data_rollup) 전까지 size cap 으로 디스크 폭주 차단.
-# 초과 시 record 는 fail-soft skip(주문경로 무영향, 진단성만 일시 정지). env override.
+# 초과 시 record 는 fail-soft skip(주문경로 무영향, 진단성만 일시 정지). 상수(env 미노출 — 필요시 후속).
 _FUNNEL_MAX_BYTES = 64 * 1024 * 1024
+
+
+# ── score-ensemble 강등 penalty (공유 SSOT, S4b/S4c) ────────────────────────────
+# directional/quality 게이트(zone_aux alt·adx / thesis D6·D7 …)가 binary veto 대신 analysis_score 에서
+# 차감할 감점 크기. 1차 equal-weight prior(연구: 단순 equal 가중이 정교 최적가중을 자주 이김 — Numin/ICAIF;
+# 정교 IC가중은 forward-IC 측정 후 Stage2). default 10 ≈ 1 grade-band(cutoff~55-75, A=75/A+=85) → 강신호
+# 1-miss 생존, 약신호 or 2+ miss 차단(soft-AND). env override = forward 보정 대상(직관 동결 아님, feedback_0a).
+_ENTRY_QUALITY_PENALTY_DEFAULT = 10.0
+
+
+def quality_penalty() -> float:
+    """score-ensemble 강등 penalty(>=0, 유한). zone_aux·thesis 등 전 score 강등 게이트의 단일 SSOT.
+    inf/nan/음수 = 오설정 footgun(inf 면 전건 차단) → default 폴백(fail-OPEN 보수, deep-review S3)."""
+    try:
+        v = float(os.getenv("CRYPTO_ENTRY_QUALITY_PENALTY", _ENTRY_QUALITY_PENALTY_DEFAULT))
+    except (TypeError, ValueError):
+        return _ENTRY_QUALITY_PENALTY_DEFAULT
+    if not math.isfinite(v) or v < 0:
+        return _ENTRY_QUALITY_PENALTY_DEFAULT
+    return v
 
 
 def _utc_iso() -> str:
@@ -199,6 +219,7 @@ def aggregate_funnel(log_path: Optional[Path] = None) -> Dict[str, Dict[str, flo
 __all__ = [
     "PenaltyContribution",
     "ScorePenaltyLedger",
+    "quality_penalty",
     "record_funnel",
     "aggregate_funnel",
 ]

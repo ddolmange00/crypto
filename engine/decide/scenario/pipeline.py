@@ -191,6 +191,7 @@ def evaluate_scenario_fire_prechecks(
     if build_thesis_fn is None:
         from engine.decide.thesis.thesis_builder import build_thesis as build_thesis_fn
 
+    _thesis_penalty = 0.0   # S4c: soft disqualifier(approach_panic/over_ext) 감점 합류
     try:
         thesis, disqualifiers = build_thesis_fn(rec, leg, float(mark), snapshot=snapshot)
         if thesis is not None and not thesis.is_valid:
@@ -223,6 +224,25 @@ def evaluate_scenario_fire_prechecks(
             return ScenarioFirePrecheckResult("blocked", snapshot)
         if thesis is None:
             return ScenarioFirePrecheckResult("skipped", snapshot)
+        # S4c: thesis 가 valid(HARD disq 없음)여도 SOFT disq(approach_panic/over_ext)면 차단 대신 감점 합류.
+        try:
+            _tp = float(getattr(thesis, "score_penalty", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            _tp = 0.0
+        if _tp > 0:
+            _thesis_penalty = _tp
+            _soft = list(getattr(thesis, "soft_disqualifiers", []) or [])
+            try:
+                journal_event_fn({
+                    "ts": _utc_iso(now_fn), "event": "thesis_soft_penalty",
+                    "scenario_id": rec.get("scenario_id", ""), "decision_id": rec.get("decision_id", ""),
+                    "symbol": signal.symbol, "side": signal.side, "leg": leg, "mark": float(mark),
+                    "soft_disqualifiers": _soft, "score_penalty": _tp,
+                })
+            except Exception:  # noqa: BLE001 - journal 실패는 감점에 영향 없음
+                pass
+            logger.info("[scenario_fire] %s %s %s THESIS SOFT-PENALTY @ %.6f → -%.1f (%s)",
+                        signal.symbol, signal.side, leg, float(mark), _tp, ",".join(_soft))
     except Exception as exc:  # noqa: BLE001 — thesis 검증 불가 = fail-CLOSED skip(2026-06-21 Codex S1).
         # 구 fail-soft(debug 후 진행)는 thesis D1/D2(좌표·RR) 검증을 우회해 미검증 주문 허용 → fire-time
         # 재앵커 안전망이 이 게이트에 의존하므로 경화. skip = scenario revert·다음 pass 재시도(영구손실 아님).
@@ -277,7 +297,8 @@ def evaluate_scenario_fire_prechecks(
         logger.error("[scenario_fire] %s zone_aux_gate fail-closed: %s", signal.symbol, exc)
         return ScenarioFirePrecheckResult("blocked", snapshot)
 
-    return ScenarioFirePrecheckResult("ready", snapshot, score_penalty=_aux_penalty)
+    # S4c: thesis soft + zone_aux 품질/adx 감점 합산 → executor classify_grade 단일 차감.
+    return ScenarioFirePrecheckResult("ready", snapshot, score_penalty=_thesis_penalty + _aux_penalty)
 
 
 def execute_scenario_fire_order(

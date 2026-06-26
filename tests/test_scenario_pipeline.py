@@ -738,3 +738,26 @@ def test_scenario_fire_callback_forwards_score_penalty_to_execute_order():
     )
     assert callback({"symbol": "ETHUSDT"}, "leg1", 100.0) == "filled"
     assert captured["pen"] == 17.0
+
+
+def test_scenario_fire_precheck_sums_thesis_and_zone_aux_penalty():
+    """[S4c] thesis soft penalty + zone_aux penalty 합산 → precheck.score_penalty (단일 차감원)."""
+    snap = types.SimpleNamespace(symbol="ETHUSDT")
+    valid_thesis = types.SimpleNamespace(is_valid=True, score_penalty=10.0,
+                                         soft_disqualifiers=["approach_panic"])
+    result = evaluate_scenario_fire_prechecks(
+        ScenarioFireContext(snapshots={"ETHUSDT": snap}),
+        {"scenario_id": "s1", "decision_id": "d1"},
+        "leg1",
+        100.0,
+        _sig(),
+        logging.getLogger(__name__),
+        refresh_fire_coords_fn=lambda rec, mark, snapshot: (None, None),
+        build_thesis_fn=lambda rec, leg, mark, snapshot=None: (valid_thesis, ["approach_panic"]),
+        evaluate_zone_aux_gates_fn=lambda sig, snapshot, btc_snapshot: {
+            "block": False, "observe": [], "score_penalty": 10.0,
+            "penalty_breakdown": [{"gate": "adx", "points": 10.0, "reason": "adx_weak"}],
+        },
+    )
+    assert result.status == "ready"
+    assert result.score_penalty == 20.0   # thesis 10 + zone_aux 10

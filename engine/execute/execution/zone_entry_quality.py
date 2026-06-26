@@ -31,8 +31,6 @@ observe 리스트는 journal 기록(차단 아님).
 from __future__ import annotations
 
 import logging
-import math
-import os
 from typing import Any, Dict
 
 logger = logging.getLogger(__name__)
@@ -40,23 +38,13 @@ logger = logging.getLogger(__name__)
 # ── score-ensemble 강등 penalty (S4b, ENTRY_GATE_ARCHITECTURE_REDESIGN.md §갈아엎기) ──
 # directional/quality 게이트(alt 품질·adx)가 *독립 fire-차단*(binary veto = 곱붕괴/TC파괴 = fill≈0,
 # 2026-06-26 진단)하는 대신 analysis_score 감점으로 합류 → executor 가 차감 후 단일 classify_grade 판정.
-# 1차 equal-weight prior(연구: 단순 equal 가중이 정교 최적가중을 자주 이김 — Numin/ICAIF; 정교 IC가중은
-# forward-IC 측정 후 Stage2). default 10 ≈ 1 grade-band(cutoff~55-75, A=75/A+=85) → 강신호 1-miss 생존,
-# 약신호 or 2+ miss 차단(soft-AND). env override = forward 보정 대상(직관 동결 아님, feedback_0a).
+# penalty 값/footgun 가드 SSOT = score_funnel.quality_penalty (zone_aux·thesis 공유, S4c DRY).
 # ⚠️ 안전: penalty 는 directional/quality 만(설계 §score 후보). 안전 불변식(coord/SL/RR<1/risk/kill)은
 # 별도 hard cascade(pipeline coord·thesis D2·risk_engine) — 절대 penalty 로 강등 안 함.
-_ENTRY_QUALITY_PENALTY_DEFAULT = 10.0
-
-
-def _quality_penalty() -> float:
-    try:
-        v = float(os.getenv("CRYPTO_ENTRY_QUALITY_PENALTY", _ENTRY_QUALITY_PENALTY_DEFAULT))
-    except (TypeError, ValueError):
-        return _ENTRY_QUALITY_PENALTY_DEFAULT
-    # inf/nan/음수 = 오설정 footgun(inf 면 전건 차단) → default 폴백(fail-OPEN 보수, deep-review S3).
-    if not math.isfinite(v) or v < 0:
-        return _ENTRY_QUALITY_PENALTY_DEFAULT
-    return v
+from engine.decide.signal.score_funnel import (  # noqa: E402
+    _ENTRY_QUALITY_PENALTY_DEFAULT,
+    quality_penalty as _quality_penalty,
+)
 
 # alt 품질종류(side 무관) — 상시 enforce. 방향종류(btc_misalign/orderflow_opposite/squeeze/
 # funding_extreme/other)는 도리#1 로 enforce 제외(soft 경로 = market_bias / confluence.score).
