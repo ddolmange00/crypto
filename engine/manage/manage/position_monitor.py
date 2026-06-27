@@ -35,14 +35,12 @@ from engine.learn.review.mfe_path_observer import (  # IMP-356: MFE-path 관측(
     record_mfe_path_point,
 )
 from engine.risk.risk.kill_switch import should_block_exit, protective_exit_carveout_enabled
-from config.settings import PROJECT_ROOT  # 경로 SSOT (DATA_LAYER_AUDIT §5-B): parents[3] → canonical
+from config.settings import PROJECT_ROOT, Settings  # 경로 SSOT (DATA_LAYER_AUDIT §5-B/§5-D-2)
 
 logger = logging.getLogger(__name__)
 
 
-_WOULD_THESIS_EXIT_JOURNAL = (
-    PROJECT_ROOT / "reports" / "would_thesis_exit.jsonl"
-)
+_WOULD_THESIS_EXIT_JOURNAL = Settings.would_thesis_exit_path  # 경로 SSOT (DATA_LAYER §5-D-2)
 
 
 def _journal_would_thesis_exit(event: dict) -> None:
@@ -68,9 +66,7 @@ def _structural_sl_buffer_atr() -> float:
         return 0.5
 
 
-_WOULD_MANAGE_ROUTE_JOURNAL = (
-    PROJECT_ROOT / "reports" / "would_manage_route.jsonl"
-)
+_WOULD_MANAGE_ROUTE_JOURNAL = Settings.would_manage_route_path  # 경로 SSOT (DATA_LAYER §5-D-2)
 
 
 def _journal_would_manage_route(event: dict) -> None:

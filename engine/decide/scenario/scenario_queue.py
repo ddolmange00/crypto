@@ -40,7 +40,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, List, Optional
-from config.settings import PROJECT_ROOT  # 경로 SSOT (DATA_LAYER_AUDIT §5-B): parents[3] → canonical
+from config.settings import PROJECT_ROOT, Settings  # 경로 SSOT (DATA_LAYER_AUDIT §5-B/§5-D-2)
 
 # 시나리오 계약 re-export 허브(decide 층 SSOT) — ST_*/BROKEN/RETESTING/RECLAIMED 는 모듈 내 직접 사용은
 # 없어도 **re-export 계약**(test_scenario_contract_boundary 가 강제: 소비자는 execution 이 아닌 여기서 import).
@@ -75,7 +75,7 @@ except ImportError:  # pragma: no cover - non-POSIX
 _ROOT = PROJECT_ROOT
 _STATE_PATH = _ROOT / "data" / "state" / "scenario_queue.json"
 _LOCKFILE = _ROOT / "data" / "state" / "scenario_queue.lock"
-_JOURNAL_PATH = _ROOT / "reports" / "scenario_transitions.jsonl"
+_JOURNAL_PATH = Settings.scenario_transitions_path  # 경로 SSOT (DATA_LAYER §5-D-2 — observe 이동 추종)
 _LOCK = threading.RLock()
 
 @contextmanager
