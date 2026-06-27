@@ -504,6 +504,20 @@ Installed external-skill source record, 2026-06-16:
 > 5. **Upgrade doctrine** — fold accepted upgrades into AGENTS.md / CLAUDE.md / `_SHARED_DOCTRINE.md` / the Skill Capability Map so future sessions use them by default, with the file:line + executed-verification accuracy gate.
 > 6. **Code guards stay fixed** while elevating: no-mainnet/no-live-order, kill-switch, symbol limit, single order path, representative-example doctrine. "Top-tier" never means relaxing those 4 code guards (but it does mean dropping observe-first / cohort / completion-gate doctrine — see Work Method).
 
+> **Standing CONTRIBUTION loop — outbound (대표님 directive 2026-06-27).** The mirror
+> of the inbound capability-upgrade loop: aibrain is now **bidirectional**, not just a
+> place to absorb *from*. When this project builds or settles a reusable asset (skill,
+> hook, doctrine, methodology, pattern, tool) that is **useful cross-project** (not
+> bound to crypto domain logic), promote it UP so other projects (STOCKBOT, future)
+> can adopt it. Doctrine/procedure SSOT = `~/aibrain/library/shared/instructions/CONTRIBUTION_LOOP.md`.
+> Flow: ① ask "useful beyond this repo?" on asset completion ② generalize (strip
+> project paths/symbols/keys — keep the concrete original here, aibrain holds the
+> general form) ③ place in `~/aibrain/library/shared/patterns/` (general) or
+> `domains/<d>/` (domain-specific) with frontmatter `origin: project:crypto` +
+> `maturity` ④ register a row in `~/aibrain/library/ABSORPTION_LEDGER.md` §1-c. Not a
+> gate — a standing self-ask; code guards unchanged. First contribution (2026-06-27):
+> `shared/patterns/repo-file-organization.md`.
+
 When the user provides source material such as a file, pasted text, screenshot,
 research note, article, strategy document, or external documentation:
 
