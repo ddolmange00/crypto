@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, List, Optional
 
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
+
 logger = logging.getLogger("crypto.engine.learn.review.weekly_review")
 
 _REVIEW_DIR = Path("/Users/ljm/CRYPTO_PROJECT/pipeline/weekly_trade_review")
@@ -204,7 +206,7 @@ def run_weekly_review(
 def _p4_counterfactual_summary(trade_log_path: Path) -> dict:
     """P4 카운터팩추얼 aggregate(trade_records 제외) — review-only."""
     from scripts.analysis.p4_counterfactual_analytics import run as _p4_run
-    full = _p4_run(trade_log_path, Path("/Users/ljm/CRYPTO_PROJECT/data/response_log.jsonl"))
+    full = _p4_run(trade_log_path, Settings.response_log_path)  # 경로 SSOT (byte-id)
     return {k: v for k, v in full.items() if k != "trade_records"}
 
 

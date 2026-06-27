@@ -237,7 +237,8 @@ def handle_ai_status(_msg: dict) -> str:
     try:
         import os as _os
         from collections import Counter as _C
-        jsonl = "/Users/ljm/CRYPTO_PROJECT/data/ai_native_actions.jsonl"
+        from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
+        jsonl = str(Settings.ai_native_actions_path)  # byte-id (구 하드코딩 리터럴)
         if _os.path.exists(jsonl):
             exec_c, skip_c = _C(), _C()
             with open(jsonl, encoding="utf-8") as fh:

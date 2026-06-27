@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
 from engine.learn.ai_native.llm_client import ModelRole, gbnf_schema_enabled, generate_json
 from engine.observe.analysis.technical import wilder_atr
 from engine.time_utils import iso_now_kst
@@ -109,7 +110,7 @@ def journal_path() -> Path:
     return Path(
         os.environ.get(
             "CRYPTO_AINC_ENTRY_PARAMS_JOURNAL",
-            "/Users/ljm/CRYPTO_PROJECT/data/ai_native_entry_params.jsonl",
+            str(Settings.ai_native_entry_params_path),  # 경로 SSOT (byte-id)
         )
     )
 

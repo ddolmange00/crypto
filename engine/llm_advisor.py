@@ -40,6 +40,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
+
 logger = logging.getLogger("crypto.engine.llm_advisor")
 
 # ── 환경 변수 ────────────────────────────────────────────────────────────────
@@ -50,7 +52,7 @@ _LLM_ENABLED = os.environ.get("CRYPTO_LLM_ENABLED", "1") not in ("0", "false", "
 _LLM_LOG_PATH = Path(
     os.environ.get(
         "CRYPTO_LLM_LOG_PATH",
-        "/Users/ljm/CRYPTO_PROJECT/data/llm_advice_log.jsonl",
+        str(Settings.llm_advice_log_path),  # 경로 SSOT (byte-id)
     )
 )
 

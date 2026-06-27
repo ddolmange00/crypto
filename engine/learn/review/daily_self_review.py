@@ -46,6 +46,8 @@ from engine.learn.review.ledger_venue import (
 )
 from engine.time_utils import KST, now_kst
 
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
+
 logger = logging.getLogger("crypto.engine.learn.review.daily_self_review")
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -53,8 +55,8 @@ logger = logging.getLogger("crypto.engine.learn.review.daily_self_review")
 # ─────────────────────────────────────────────────────────────────────────────
 _PROJECT_ROOT = Path("/Users/ljm/CRYPTO_PROJECT")
 _TRADE_LOG = _PROJECT_ROOT / "data" / "trade_log.json"
-_AI_ACTIONS = _PROJECT_ROOT / "data" / "ai_native_actions.jsonl"
-_AI_ENTRY_PARAMS = _PROJECT_ROOT / "data" / "ai_native_entry_params.jsonl"
+_AI_ACTIONS = Settings.ai_native_actions_path  # 경로 SSOT (byte-id)
+_AI_ENTRY_PARAMS = Settings.ai_native_entry_params_path  # 경로 SSOT (byte-id)
 _KILL_SWITCH = _PROJECT_ROOT / "data" / "kill_switch.json"
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -351,7 +353,7 @@ def analyze_engines(closed_trades: list[dict]) -> dict:
 def analyze_ai_native_actions(target_date: str, actions: Optional[list[dict]] = None) -> dict:
     """그날 LLM action 분포 / confidence / fallback / dry_run 비율."""
     if actions is None:
-        actions = _load_jsonl(_AI_ENTRY_PARAMS.parent / "ai_native_actions.jsonl")
+        actions = _load_jsonl(_AI_ACTIONS)  # 경로 SSOT (raw 구성 제거, byte-id)
 
     day_actions = [a for a in actions if _is_date_match(a.get("ts", ""), target_date)]
     n = len(day_actions)

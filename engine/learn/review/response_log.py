@@ -21,13 +21,14 @@ import os
 from pathlib import Path
 from typing import Any, Optional
 
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
 from engine.time_utils import iso_now_kst
 
 logger = logging.getLogger("crypto.response_log")
 
-_PATH = Path("data") / "response_log.jsonl"
+_PATH = Settings.response_log_path  # 경로 SSOT (구 Path("data")/"...": cwd-상대 버그 제거)
 
-_PROD_RESPONSE_LOG = Path("/Users/ljm/CRYPTO_PROJECT/data/response_log.jsonl")
+_PROD_RESPONSE_LOG = Settings.response_log_path  # 가드 기준(byte-id)
 
 
 def _guard_pytest_prod_write(p: Path) -> None:

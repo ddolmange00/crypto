@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
 from engine.learn.ai_native.schemas import LLMReviewResponse
 from engine.infra.policy.tier_policy_resolver import resolve_tier_policy
 from engine.learn.review.response_log import record_response
@@ -129,7 +130,7 @@ def journal_path() -> Path:
     """LLM 액션 jsonl 저널 경로."""
     raw = os.environ.get(
         "CRYPTO_AINC_ACTION_JOURNAL",
-        "/Users/ljm/CRYPTO_PROJECT/data/ai_native_actions.jsonl",
+        str(Settings.ai_native_actions_path),  # 경로 SSOT (byte-id)
     )
     return Path(raw)
 
@@ -205,9 +206,7 @@ class ActionCounter:
 # ── Journal ─────────────────────────────────────────────────────────────────
 
 
-_PROD_ACTION_JOURNAL = Path(
-    "/Users/ljm/CRYPTO_PROJECT/data/ai_native_actions.jsonl"
-)
+_PROD_ACTION_JOURNAL = Settings.ai_native_actions_path  # 가드 기준 (경로 SSOT, byte-id)
 
 
 def _guard_pytest_prod_write(path: Path) -> None:

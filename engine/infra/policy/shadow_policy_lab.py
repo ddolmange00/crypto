@@ -20,6 +20,7 @@ from typing import Any, Iterable, Mapping, Optional
 
 # #18: tier 분류 SSOT 위임 — 구 로컬 _BTC/_MAJOR/_symbol_tier 중복 제거(이중구현, alt_gate IMP-055 선례).
 # label-preserving 검증됨(classify_symbol_tier ≡ 구 _symbol_tier, 상수값 동일 btc/major_alt/small_alt).
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
 from engine.observe.market_context.tier import (
     classify_symbol_tier,
     TIER_BTC,
@@ -28,7 +29,7 @@ from engine.observe.market_context.tier import (
 )
 
 KST = timezone(timedelta(hours=9))
-DEFAULT_SHADOW_PATH = Path("/Users/ljm/CRYPTO_PROJECT/data/shadow_trades.jsonl")
+DEFAULT_SHADOW_PATH = Settings.shadow_trades_path  # byte-id
 
 _TIER_SUFFIX = {
     TIER_BTC: "BTC",

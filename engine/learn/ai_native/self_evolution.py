@@ -39,6 +39,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
 from engine.time_utils import iso_now_kst
 
 logger = logging.getLogger("crypto.engine.learn.ai_native.self_evolution")
@@ -50,7 +51,7 @@ logger = logging.getLogger("crypto.engine.learn.ai_native.self_evolution")
 def actions_journal_path() -> Path:
     raw = os.environ.get(
         "CRYPTO_AINC_ACTION_JOURNAL",
-        "/Users/ljm/CRYPTO_PROJECT/data/ai_native_actions.jsonl",
+        str(Settings.ai_native_actions_path),  # 경로 SSOT (byte-id)
     )
     return Path(raw)
 
@@ -58,7 +59,7 @@ def actions_journal_path() -> Path:
 def evolution_history_path() -> Path:
     raw = os.environ.get(
         "CRYPTO_AINC_EVOLUTION_HISTORY",
-        "/Users/ljm/CRYPTO_PROJECT/data/evolution_history.jsonl",
+        str(Settings.evolution_history_path),  # 경로 SSOT (byte-id)
     )
     return Path(raw)
 

@@ -20,6 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
 from engine.decide.signal.tier_classifier import classify_symbol_tier
 from engine.time_utils import KST
 from engine.time_utils import iso_now_kst
@@ -27,9 +28,9 @@ from engine.time_utils import iso_now_kst
 logger = logging.getLogger("crypto.engine.learn.review.shadow_runner")
 
 
-_SHADOW_PATH = Path("/Users/ljm/CRYPTO_PROJECT/data/shadow_trades.jsonl")
+_SHADOW_PATH = Settings.shadow_trades_path  # 경로 SSOT (byte-id)
 # 가드 기준(monkeypatch 불변) — 테스트가 _SHADOW_PATH 를 tmp 로 안 바꾸고 쓰면 prod 오염 적발.
-_PROD_SHADOW_PATH = Path("/Users/ljm/CRYPTO_PROJECT/data/shadow_trades.jsonl")
+_PROD_SHADOW_PATH = Settings.shadow_trades_path
 # 데이터 sanity: 같은 심볼 entry↔mark 비율 상한(초과=심볼/데이터 미스매치 = horizon 불가능 배수).
 _MAX_PRICE_RATIO = 5.0
 
