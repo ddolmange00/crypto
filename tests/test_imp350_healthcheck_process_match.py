@@ -6,7 +6,7 @@
 """
 from __future__ import annotations
 
-from scripts.cryptobot_healthcheck import _BOT_CMD_RE
+from scripts.ops.cryptobot_healthcheck import _BOT_CMD_RE
 
 
 def _m(cmd: str) -> bool:
@@ -56,7 +56,7 @@ def test_excludes_main_py_and_args():
 
 def test_find_bot_process_smoke():
     """_find_bot_process 호출 시 dict 반환(ok 키 존재) — ps 실행 smoke."""
-    from scripts.cryptobot_healthcheck import _find_bot_process
+    from scripts.ops.cryptobot_healthcheck import _find_bot_process
     r = _find_bot_process()
     assert isinstance(r, dict) and "ok" in r
     if r["ok"]:

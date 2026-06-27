@@ -6,7 +6,7 @@
 """
 import json
 
-from scripts import analyze_pullback_queue as az
+from scripts.analysis import analyze_pullback_queue as az
 
 
 def test_enforce_r_geometry_long():

@@ -6,7 +6,7 @@ import json
 
 def test_scan_jsonl_reads_pruned_response_log_archive(tmp_path):
     """AB-0017: daily retro pack must see archived response_log rows."""
-    from scripts.daily_retro_pack import _scan_jsonl
+    from scripts.ops.daily_retro_pack import _scan_jsonl
 
     active = tmp_path / "data" / "response_log.jsonl"
     archive_dir = active.parent / "archive"

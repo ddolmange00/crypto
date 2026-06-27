@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from scripts.llm_tp_sl_outcome_analytics import (
+from scripts.llm.llm_tp_sl_outcome_analytics import (
     analyze_actions,
     build_report,
     load_jsonl,

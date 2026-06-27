@@ -5,7 +5,7 @@
 """
 import json
 
-from scripts import analyze_regime_ev as az
+from scripts.analysis import analyze_regime_ev as az
 
 
 def _block_ctx():

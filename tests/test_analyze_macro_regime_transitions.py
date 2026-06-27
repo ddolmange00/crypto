@@ -1,7 +1,7 @@
 """scripts/analyze_macro_regime_transitions.py — R4-② 전이 분석기 + dwell 시뮬레이션."""
 from datetime import datetime, timedelta
 
-from scripts import analyze_macro_regime_transitions as az
+from scripts.analysis import analyze_macro_regime_transitions as az
 
 
 def _t(mins):

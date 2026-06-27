@@ -1,6 +1,6 @@
 import json
 
-from scripts import gemini_auxiliary as aux
+from scripts.llm import gemini_auxiliary as aux
 
 
 def test_build_aux_prompt_redaction_instruction_present():

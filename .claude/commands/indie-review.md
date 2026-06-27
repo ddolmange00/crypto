@@ -2,7 +2,7 @@
 description: non-Claude 모델(기본 로컬 deepseek-r1)에게 모델-독립 적대 검수를 위임한다(codex 대체). 인자=파일경로들 또는 --diff
 ---
 
-너는 **모델-독립 검수 채널**을 소환한다. Codex(gpt-5.5) 구독 종료(~2026-06-23) 후, *너와 다른 모델*(non-Claude)의 시각으로 맹점을 잡는 것이 목적이다. 도구 = `scripts/independent_review.py`.
+너는 **모델-독립 검수 채널**을 소환한다. Codex(gpt-5.5) 구독 종료(~2026-06-23) 후, *너와 다른 모델*(non-Claude)의 시각으로 맹점을 잡는 것이 목적이다. 도구 = `scripts/llm/independent_review.py`.
 - **표준 = 로컬 ollama `deepseek-r1:7b`** (`--provider local`, 기본) — 유출 0·무료·키불필요. private 코드가 기기 밖으로 안 나감.
 - **외부 전송은 표준 정책상 OFF.** `--provider groq`(외부)는 3중 차단(스크립트 옵트인 env + 분류기 하드블록 + 대표님 1회성 의도). 민감/비민감 분류 불가(엣지가 로직 전체) → 구조로 차단. 평상시 호출하지 말 것.
 
@@ -13,7 +13,7 @@ $ARGUMENTS
 ## 실행
 Bash 로 호출:
 ```
-python3 scripts/independent_review.py <파일들|--diff> [--focus ...] [--context "..."]   # 로컬 deepseek-r1 (표준)
+python3 scripts/llm/independent_review.py <파일들|--diff> [--focus ...] [--context "..."]   # 로컬 deepseek-r1 (표준)
 ```
 - 로컬 모드는 키 불필요(ollama 가동 중이어야 함). 외부(groq)는 표준 정책상 사용하지 않는다 — 대표님이 명시적으로 "이 파일 외부 검수해도 된다"고 지시한 경우에만 `INDIE_REVIEW_ALLOW_EXTERNAL=1 ... --provider groq`.
 - 스크립트는 read-only — 파일 수정 안 함. `.env`/secret 의심 파일은 전송 전 자동 차단.

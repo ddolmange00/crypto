@@ -4,7 +4,7 @@
 """
 import json
 
-from scripts import analyze_exit_depth as az
+from scripts.analysis import analyze_exit_depth as az
 
 
 def _write(path, rows):

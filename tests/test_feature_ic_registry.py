@@ -12,7 +12,7 @@ from pathlib import Path
 
 _SPEC = importlib.util.spec_from_file_location(
     "feature_ic_registry",
-    Path(__file__).resolve().parents[1] / "scripts" / "feature_ic_registry.py",
+    Path(__file__).resolve().parents[1] / "scripts" / "analysis" / "feature_ic_registry.py",
 )
 fic = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(fic)

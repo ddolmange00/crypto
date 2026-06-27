@@ -6,7 +6,7 @@
 import json
 from pathlib import Path
 
-from scripts.analyze_tf_sr_divergence import analyze
+from scripts.analysis.analyze_tf_sr_divergence import analyze
 
 
 def _row(side, entry, style, *, zsup=None, zres=None, sr=None):

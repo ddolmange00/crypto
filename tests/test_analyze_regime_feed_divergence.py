@@ -5,7 +5,7 @@
 """
 import json
 
-from scripts import analyze_regime_feed_divergence as az
+from scripts.analysis import analyze_regime_feed_divergence as az
 
 
 def _write(path, events):

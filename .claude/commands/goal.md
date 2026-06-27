@@ -67,7 +67,7 @@ $ARGUMENTS
   `project_brain/state/STATUS.md` · 최신 `project_brain/state/JOURNAL/`
 - `pipeline/board/PHASE_STATUS.md`(현재 Phase·뼈대 spine) · 컴포넌트 상세 = `flow/<layer>/<pkg>.md`
 - 최신 관련 `pipeline/results/session_*`
-- 파일 범위 명확 시 `python3 scripts/task_packet.py --goal "<목표>" --paths <files...>`.
+- 파일 범위 명확 시 `python3 scripts/research/task_packet.py --goal "<목표>" --paths <files...>`.
   불명확하면 read-only mapping 으로 target 좁힌 뒤 task packet.
 
 ## 6. 슬라이스 절차 (skeleton-first — AGENTS §Work Method)

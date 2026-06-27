@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from scripts.ai_native_shadow_readiness import build_report, parse_safe_env, truthy
+from scripts.llm.ai_native_shadow_readiness import build_report, parse_safe_env, truthy
 
 
 def _regime_meta() -> dict[str, object]:

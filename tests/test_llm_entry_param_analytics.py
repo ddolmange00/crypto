@@ -3,7 +3,7 @@ from __future__ import annotations
 import gzip
 import json
 
-from scripts import llm_entry_param_analytics as analytics
+from scripts.llm import llm_entry_param_analytics as analytics
 
 
 def test_entry_param_summary_counts_and_status():

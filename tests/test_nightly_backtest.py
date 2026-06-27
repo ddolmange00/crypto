@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from engine.learn.review import backtest_queue as bq
-from scripts import nightly_backtest as nb
+from scripts.research import nightly_backtest as nb
 
 
 @pytest.fixture(autouse=True)

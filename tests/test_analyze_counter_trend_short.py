@@ -1,7 +1,7 @@
 """D2 역추세 숏 enforce 판정기 (scripts/analyze_counter_trend_short.py)."""
 import json
 
-from scripts import analyze_counter_trend_short as az
+from scripts.analysis import analyze_counter_trend_short as az
 
 
 def _write(path, events):

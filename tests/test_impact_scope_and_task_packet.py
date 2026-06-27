@@ -1,5 +1,5 @@
-from scripts.impact_scope import classify_path, classify_paths
-from scripts.task_packet import build_task_packet, parse_phase_status
+from scripts.diagnostics.impact_scope import classify_path, classify_paths
+from scripts.research.task_packet import build_task_packet, parse_phase_status
 
 
 def test_classify_paths_routes_execution_and_prompt_work():
@@ -49,6 +49,6 @@ def test_task_packet_includes_roles_checks_and_safety_boundaries():
 
     assert "Review execution safety" in packet
     assert "Execution/Safety Reviewer" in packet
-    assert "python3 scripts/safety_invariant_check.py" in packet
+    assert "python3 scripts/diagnostics/safety_invariant_check.py" in packet
     assert "Do not add live/mainnet execution code or flags." in packet
     assert "Keep changes testnet-only." in packet

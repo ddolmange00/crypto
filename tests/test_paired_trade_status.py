@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from scripts.paired_trade_status import run
+from scripts.analysis.paired_trade_status import run
 
 
 def _pair(idx, engine, entry=100.0, exit_px=105.0, isl=95.0):

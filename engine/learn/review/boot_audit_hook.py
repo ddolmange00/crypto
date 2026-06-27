@@ -219,7 +219,7 @@ def run_boot_audit(
 
     # lazy import — script 모듈을 engine import 시 무겁게 끌고가지 않도록.
     try:
-        from scripts.crypto_ledger_audit import run_audit, _DEFAULT_LOG_PATH, _DEFAULT_POSITION_STATE_PATH
+        from scripts.diagnostics.crypto_ledger_audit import run_audit, _DEFAULT_LOG_PATH, _DEFAULT_POSITION_STATE_PATH
     except ImportError as exc:
         logger.warning("Boot audit import failed: %s", exc)
         _send_audit_message(

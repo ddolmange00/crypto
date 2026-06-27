@@ -17,12 +17,12 @@ DENY (permissionDecision=deny):
 ASK (permissionDecision=ask):
   * any write to a .env file (explicit-approval policy).
   * any edit to the safety tooling itself (.claude/settings.json, .claude/hooks/*,
-    scripts/safety_invariant_check.py) — so the guard can't be silently disabled.
+    scripts/diagnostics/safety_invariant_check.py) — so the guard can't be silently disabled.
 
 Design: positive-match deny only; a defense-in-depth tripwire layered on the
 code's own RuntimeError endpoint allowlist + Codex review + the PostToolUse scan.
 Fail-OPEN on internal error so a hook bug never blocks legitimate work. Reuses
-the canonical regexes/hosts from scripts/safety_invariant_check.py (SSOT).
+the canonical regexes/hosts from scripts/diagnostics/safety_invariant_check.py (SSOT).
 
 Hardened 2026-06-08 after Codex review (path normalization, Bash coverage,
 case-insensitive order endpoints, bare-host scoped to strict paths, secret-regex
@@ -44,7 +44,7 @@ STRICT_EXECUTION_PATHS = {
 }
 CODE_SCOPE_PREFIXES = ("engine/", "config/", "scripts/")
 CODE_SCOPE_FILES = ("bot.py", "main.py")
-SELF_PROTECT_EXACT = {".claude/settings.json", "scripts/safety_invariant_check.py"}
+SELF_PROTECT_EXACT = {".claude/settings.json", "scripts/diagnostics/safety_invariant_check.py"}
 SELF_PROTECT_PREFIX = ".claude/hooks/"
 
 SECRET_RE = re.compile(
@@ -80,7 +80,7 @@ def _decide(decision: str, reason: str) -> None:
 
 def _load_ssot(project_dir: str):
     """Return (order_endpoints, bare_hosts, live_flag_re) from the SSOT script."""
-    sys.path.insert(0, os.path.join(project_dir, "scripts"))
+    sys.path.insert(0, os.path.join(project_dir, "scripts", "diagnostics"))
     try:
         from safety_invariant_check import (  # type: ignore
             FORBIDDEN_EXECUTION_HOSTS,
@@ -189,7 +189,7 @@ def main() -> None:
         rel is not None
         and rel.endswith(".py")
         and (rel.startswith(CODE_SCOPE_PREFIXES) or rel in CODE_SCOPE_FILES)
-        and rel != "scripts/safety_invariant_check.py"
+        and rel != "scripts/diagnostics/safety_invariant_check.py"
         and not rel.startswith(".claude/")
     )
 

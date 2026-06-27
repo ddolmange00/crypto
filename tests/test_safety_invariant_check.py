@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from scripts.safety_invariant_check import (
+from scripts.diagnostics.safety_invariant_check import (
     run_self_test,
     scan_orphan_env_keys,
     scan_paths,

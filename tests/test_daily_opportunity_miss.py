@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 
-from scripts.daily_opportunity_miss import (
+from scripts.ops.daily_opportunity_miss import (
     build_opportunity_miss,
     load_blocked_opportunities,
     parse_margin,

@@ -11,8 +11,8 @@ import json
 
 import pytest
 
-from scripts.llm_tp_sl_outcome_analytics import TradeWindow
-from scripts.p4_counterfactual_analytics import analyze_trade
+from scripts.llm.llm_tp_sl_outcome_analytics import TradeWindow
+from scripts.analysis.p4_counterfactual_analytics import analyze_trade
 
 
 def _win(opener, closer):
@@ -176,7 +176,7 @@ def _trade_pair():
 
 
 def test_imp317_run_links_executed_llm_action(tmp_path):
-    from scripts.p4_counterfactual_analytics import run
+    from scripts.analysis.p4_counterfactual_analytics import run
     tl = tmp_path / "trade_log.json"; _write_json(tl, _trade_pair())
     al = tmp_path / "actions.jsonl"
     _write_jsonl(al, [{"ts": "2026-06-01T00:30:00+09:00", "symbol": "BTCUSDT",
@@ -197,7 +197,7 @@ def test_imp317_run_links_executed_llm_action(tmp_path):
 
 def test_imp317_run_blocked_action_counted_not_delta(tmp_path):
     """executed=False(early_sl_guard 차단 등) → blocked 카운트, delta 집계 제외."""
-    from scripts.p4_counterfactual_analytics import run
+    from scripts.analysis.p4_counterfactual_analytics import run
     tl = tmp_path / "trade_log.json"; _write_json(tl, _trade_pair())
     al = tmp_path / "actions.jsonl"
     _write_jsonl(al, [{"ts": "2026-06-01T00:30:00+09:00", "symbol": "BTCUSDT",
@@ -214,7 +214,7 @@ def test_imp317_run_blocked_action_counted_not_delta(tmp_path):
 
 def test_imp317_run_unlinked_action(tmp_path):
     """pair_id 없는(구 레코드) 액션 → unlinked 카운트, 집계 제외."""
-    from scripts.p4_counterfactual_analytics import run
+    from scripts.analysis.p4_counterfactual_analytics import run
     tl = tmp_path / "trade_log.json"; _write_json(tl, _trade_pair())
     al = tmp_path / "actions.jsonl"
     _write_jsonl(al, [{"ts": "2026-06-01T00:30:00+09:00", "symbol": "BTCUSDT",
@@ -230,7 +230,7 @@ def test_imp317_run_unlinked_action(tmp_path):
 
 def test_imp317_action_log_none_disables(tmp_path):
     """action_log=None → LLM 경로 완전 비활성(기존 동작), stats 0."""
-    from scripts.p4_counterfactual_analytics import run
+    from scripts.analysis.p4_counterfactual_analytics import run
     tl = tmp_path / "trade_log.json"; _write_json(tl, _trade_pair())
     res = run(tl, tmp_path / "noresp.jsonl", action_log=None)
     assert res["llm_link_stats"]["n_total"] == 0
@@ -239,7 +239,7 @@ def test_imp317_action_log_none_disables(tmp_path):
 
 def test_response_log_archive_is_read_for_counterfactual(tmp_path):
     """AB-0017 prerequisite: pruned response_log archive remains visible to P4 analytics."""
-    from scripts.p4_counterfactual_analytics import run
+    from scripts.analysis.p4_counterfactual_analytics import run
 
     tl = tmp_path / "trade_log.json"
     _write_json(tl, _trade_pair())
@@ -268,7 +268,7 @@ def test_response_log_archive_is_read_for_counterfactual(tmp_path):
 
 def test_response_log_archive_read_issues_are_reported(tmp_path):
     """Malformed archive rows must not disappear silently from P4 diagnostics."""
-    from scripts.p4_counterfactual_analytics import run
+    from scripts.analysis.p4_counterfactual_analytics import run
 
     tl = tmp_path / "trade_log.json"
     active_response_log = tmp_path / "data" / "response_log.jsonl"

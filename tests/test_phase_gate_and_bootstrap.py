@@ -1,5 +1,5 @@
-from scripts.phase_gate_checklist import find_checklist, parse_checklists
-from scripts.session_bootstrap import latest_session_results, parse_phase_fields
+from scripts.research.phase_gate_checklist import find_checklist, parse_checklists
+from scripts.research.session_bootstrap import latest_session_results, parse_phase_fields
 
 
 def test_phase_gate_parser_finds_phase_2d():

@@ -3,7 +3,7 @@
 핀(Codex S2 2026-06-11): per-scan 중복 봉을 1회만 카운트(unique bar-state) — raw line 카운트가
 unique decision state 를 ~50x 과대계상하던 것(=enforce evidence 과장) 교정.
 """
-from scripts import analyze_rvol_tod_observe as az
+from scripts.analysis import analyze_rvol_tod_observe as az
 
 
 def _line(engine="DonchianVolumeBreakout", symbol="BTCUSDT", hour=16, wd="wd",

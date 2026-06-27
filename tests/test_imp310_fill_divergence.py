@@ -115,7 +115,7 @@ def test_log_trade_open_no_field(tmp_path):
 # ── report ────────────────────────────────────────────────────────────────────
 
 def test_build_report_aggregates(tmp_path):
-    from scripts.fill_divergence_report import build_report
+    from scripts.analysis.fill_divergence_report import build_report
 
     log = tmp_path / "tl.json"
     records = [
@@ -150,7 +150,7 @@ def test_build_report_aggregates(tmp_path):
 
 
 def test_build_report_empty(tmp_path):
-    from scripts.fill_divergence_report import build_report
+    from scripts.analysis.fill_divergence_report import build_report
 
     log = tmp_path / "empty.json"
     log.write_text("[]", encoding="utf-8")

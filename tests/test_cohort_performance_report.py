@@ -3,7 +3,7 @@
 검증 핵심: ①partial close 병합(이중카운트 차단) ②net-R 부호 ③under-close 격리
 ④TP 도달 판정(MFE vs TP거리) ⑤CI straddles-zero 플래그.
 """
-from scripts.cohort_performance_report import build_cohorts, _tp_reach
+from scripts.analysis.cohort_performance_report import build_cohorts, _tp_reach
 
 
 def _opener(oid, *, qty=1.0, price=100.0, sl=98.0, tp1=103.0, tp2=106.0,

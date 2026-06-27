@@ -203,7 +203,7 @@ def run_weekly_review(
 
 def _p4_counterfactual_summary(trade_log_path: Path) -> dict:
     """P4 카운터팩추얼 aggregate(trade_records 제외) — review-only."""
-    from scripts.p4_counterfactual_analytics import run as _p4_run
+    from scripts.analysis.p4_counterfactual_analytics import run as _p4_run
     full = _p4_run(trade_log_path, Path("/Users/ljm/CRYPTO_PROJECT/data/response_log.jsonl"))
     return {k: v for k, v in full.items() if k != "trade_records"}
 

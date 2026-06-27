@@ -5,7 +5,7 @@
 """
 import pytest
 
-from scripts import run_param_optimizer as rp
+from scripts.research import run_param_optimizer as rp
 from engine.infra.backtest.param_optimizer import OptimizeResult, MultiOptimizeResult
 
 

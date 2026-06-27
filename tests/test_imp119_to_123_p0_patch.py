@@ -438,12 +438,12 @@ def test_imp123_mtf_blend_safe_when_1h_missing(monkeypatch):
 # ────────────────────────────────────────────────────────────────────────
 
 def test_imp122b_load_links_index_returns_empty_when_missing(tmp_path):
-    from scripts.llm_entry_param_analytics import load_links_index
+    from scripts.llm.llm_entry_param_analytics import load_links_index
     assert load_links_index(tmp_path / "absent.jsonl") == {}
 
 
 def test_imp122b_load_links_index_parses_rows(tmp_path):
-    from scripts.llm_entry_param_analytics import load_links_index
+    from scripts.llm.llm_entry_param_analytics import load_links_index
     links = tmp_path / "links.jsonl"
     links.write_text(
         json.dumps({"decision_ts": "2026-05-26T10:00:00+09:00",
@@ -461,7 +461,7 @@ def test_imp122b_load_links_index_parses_rows(tmp_path):
 
 def test_imp122b_match_prefers_linked_trade_id():
     """Linked trade_id → bypass time-window, use explicit ID match."""
-    from scripts.llm_entry_param_analytics import match_applied_entry, TradeWindow
+    from scripts.llm.llm_entry_param_analytics import match_applied_entry, TradeWindow
 
     decision_ts_str = "2026-05-26T10:00:00+09:00"
     decision = {"ts": decision_ts_str, "symbol": "BTCUSDT", "applied": True}
@@ -490,7 +490,7 @@ def test_imp122b_match_prefers_linked_trade_id():
 
 def test_imp122b_match_falls_back_to_time_window_when_no_link():
     """Empty/missing links → existing time-window matching preserved."""
-    from scripts.llm_entry_param_analytics import match_applied_entry, TradeWindow
+    from scripts.llm.llm_entry_param_analytics import match_applied_entry, TradeWindow
 
     decision = {"ts": "2026-05-26T10:00:00+09:00", "symbol": "BTCUSDT",
                 "applied": True}
@@ -509,7 +509,7 @@ def test_imp122b_match_falls_back_to_time_window_when_no_link():
 
 def test_imp122b_match_falls_back_when_link_id_missing_but_time_window_matches():
     """Stale broker/order-id link can still recover via bounded time window."""
-    from scripts.llm_entry_param_analytics import match_applied_entry, TradeWindow
+    from scripts.llm.llm_entry_param_analytics import match_applied_entry, TradeWindow
 
     decision = {"ts": "2026-05-26T10:00:00+09:00", "symbol": "BTCUSDT",
                 "applied": True}
@@ -531,7 +531,7 @@ def test_imp122b_match_falls_back_when_link_id_missing_but_time_window_matches()
 
 def test_imp122b_match_returns_not_found_when_link_and_window_missing():
     """Link recorded but neither trade id nor time window can be matched."""
-    from scripts.llm_entry_param_analytics import match_applied_entry
+    from scripts.llm.llm_entry_param_analytics import match_applied_entry
 
     decision = {"ts": "2026-05-26T10:00:00+09:00", "symbol": "BTCUSDT",
                 "applied": True}

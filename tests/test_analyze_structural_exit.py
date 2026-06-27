@@ -7,7 +7,7 @@
 import json
 import types
 
-from scripts import analyze_structural_exit as az
+from scripts.analysis import analyze_structural_exit as az
 
 
 # ── _classify (순수) ─────────────────────────────────────────────────────────

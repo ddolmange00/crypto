@@ -9,7 +9,7 @@ from pathlib import Path
 
 _SPEC = importlib.util.spec_from_file_location(
     "analyze_would_exit_routes",
-    Path(__file__).resolve().parents[1] / "scripts" / "analyze_would_exit_routes.py",
+    Path(__file__).resolve().parents[1] / "scripts" / "analysis" / "analyze_would_exit_routes.py",
 )
 awe = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(awe)

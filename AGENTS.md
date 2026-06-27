@@ -139,10 +139,10 @@ Strategy work has a fixed interpretation:
 Before starting substantial implementation:
 
 - Do enough local research to understand the task deeply: inspect the active Phase, relevant modules, tests, prior session results, and nearby implementations before designing the change.
-- Use `python3 scripts/session_bootstrap.py` when a fresh session needs a quick
+- Use `python3 scripts/research/session_bootstrap.py` when a fresh session needs a quick
   operational briefing before task-specific research.
 - For non-trivial implementation or multi-file work, generate or mentally follow
-  a task packet using `python3 scripts/task_packet.py --goal "<goal>" --paths
+  a task packet using `python3 scripts/research/task_packet.py --goal "<goal>" --paths
   <files...>` before editing. Use it to confirm impact scope, roles, checks, and
   safety boundaries.
 - If external/current facts are needed for correctness, prefer official exchange/API documentation or local project documentation. Do not use third-party examples as authority for execution behavior.
@@ -347,7 +347,7 @@ board, safety rules, dependency discipline, and the user's explicit request.
 
 | Need | Use first | Notes |
 |---|---|---|
-| Goal command / bounded execution contract | `qiaomu-goal-meta-skill` + `.claude/commands/goal.md` + `scripts/task_packet.py` + `project_brain/` | Installed 2026-06-16 as a guarded Codex skill. Use it to turn vague work into a Goal Contract with outcome, verification, constraints, boundaries, iteration policy, stop/pause conditions, and evidence record path. In this repo `/goal` still means execution intent when 대표님 asks to proceed; the contract is the preflight, not a replacement for execution. |
+| Goal command / bounded execution contract | `qiaomu-goal-meta-skill` + `.claude/commands/goal.md` + `scripts/research/task_packet.py` + `project_brain/` | Installed 2026-06-16 as a guarded Codex skill. Use it to turn vague work into a Goal Contract with outcome, verification, constraints, boundaries, iteration policy, stop/pause conditions, and evidence record path. In this repo `/goal` still means execution intent when 대표님 asks to proceed; the contract is the preflight, not a replacement for execution. |
 | Large-codebase orientation / dependency mapping | `researcher` role + `rg`/repo scripts; if available, GitHub connector for repo context | GitNexus is not installed because its checked source is PolyForm Noncommercial and its setup/analyze path can inject repo context files plus global index/registry state. |
 | Senior engineering workflow / TDD / self-review | `AGENTS.md` + `project_brain/engine/LOOP.md` + installed Superpowers-derived skills: `writing-plans`, `executing-plans`, `test-driven-development`, `systematic-debugging`, `verification-before-completion`, `requesting-code-review`, `receiving-code-review` | Installed 2026-06-16 as individual Codex skills only, not the full Superpowers plugin/hooks. These skills are subordinate to this file, Phase scope, and representative-example doctrine. |
 | Long-term memory / session continuity | Built-in Codex memory + `project_brain/` + `pipeline/results/session_*` | claude-mem is an external candidate. Current repo memory is authoritative only after live verification. |
@@ -361,7 +361,7 @@ board, safety rules, dependency discipline, and the user's explicit request.
 | Production observability / instrumentation | `observability-and-instrumentation` skill + existing `trade_logger`/`trade_journal`/`response_log` | Borrowed from aibrain library 2026-06-26 (agent-skills pack, pure markdown, vetted). Use when adding logging/metrics/tracing/alerting or shipping any feature that runs in the live bot and needs evidence it works — write telemetry alongside the feature, not after. Pairs with the diagnose_*/monitor_* scripts pattern already in `scripts/`. |
 | Security hardening / untrusted input / secret handling | `security-and-hardening` + `security-best-practices`, `safety-reviewer` | Borrowed from aibrain library 2026-06-26 (agent-skills pack). Use when touching API keys, Binance endpoints, broker adapters, external input (news/social feeds), or secret logging. Subordinate to the 4 code guards (mainnet leak / kill-switch / symbol limit / lookahead) — it complements, never relaxes, them. |
 | High-stakes adversarial self-review (Codex-sunset replacement) | `doubt-driven-development` skill + `/deep-review` harness + `thinking-red-team`/`thinking-pre-mortem` | Borrowed from aibrain library 2026-06-26 (agent-skills pack). With Codex gone (~2026-06-23), this is the in-flight posture for review_priority work (execution/risk/sizing/SL/gate/learning_loop): materialize a fresh-context reviewer biased to **disprove** before a non-trivial decision stands, while course-correction is still cheap. **Honest limit:** still Claude — context-independent, not model-independent (shares my blind spots). For S0 (real-money leak / kill-switch bypass / lookahead) a model-independent channel (free LLM API or owner ChatGPT-web) is still preferable when available. |
-| Model-independent adversarial code review (Codex replacement) | `/indie-review` → `scripts/independent_review.py` (non-Claude). **Default `--provider local` = ollama `deepseek-r1:7b`** (zero exfiltration, free, no key); opt-in `--provider groq` = `llama-3.3-70b-versatile` (external send) | Installed 2026-06-26 to restore the model-independent channel lost when Codex(gpt-5.5) sunset (~2026-06-23). Usage: `python3 scripts/independent_review.py <files|--diff> --focus order-path\|learning-loop\|signal-side\|general --context "..."`. **STANDING POLICY: LOCAL-ONLY** (deepseek-r1, private code never leaves the machine). Live test 2026-06-26 showed the reasoning model gives focused, checkable findings vs llama-70b's scattershot hallucinations. **External (`--provider groq`) is NOT used** — 대표님 judged 2026-06-26 that sensitive-vs-non-sensitive can't be reliably classified (the trading edge is diffuse across all logic), so external code-send is structurally disabled rather than gated on judgment. Triple brake: (1) script refuses `--provider groq` unless `INDIE_REVIEW_ALLOW_EXTERNAL=1`; (2) no settings permission rule → Claude Code classifier hard-blocks the exfiltration; (3) the env opt-in is a conscious per-instance 대표님 act, only for code 대표님 explicitly deems publishable. `GROQ_API_KEY` stays dormant in gitignored `.env`. read-only; auto-blocks `.env`/secret files before send. **Honest limit:** a different model (catches blind spots `/deep-review` shares with me) but weaker than gpt-5.5 — even good findings are often false positives; 3-classify accepted/rejected/uncertain against real code (0-A/0-D), for S0 prefer owner ChatGPT-web cross-check. Pure-additive with `/deep-review` — run both. Provider swappable via `GROQ_BASE_URL`/`GROQ_MODEL` or `--model` (GitHub Models / OpenRouter / DeepSeek API per ai-models domain). |
+| Model-independent adversarial code review (Codex replacement) | `/indie-review` → `scripts/llm/independent_review.py` (non-Claude). **Default `--provider local` = ollama `deepseek-r1:7b`** (zero exfiltration, free, no key); opt-in `--provider groq` = `llama-3.3-70b-versatile` (external send) | Installed 2026-06-26 to restore the model-independent channel lost when Codex(gpt-5.5) sunset (~2026-06-23). Usage: `python3 scripts/llm/independent_review.py <files|--diff> --focus order-path\|learning-loop\|signal-side\|general --context "..."`. **STANDING POLICY: LOCAL-ONLY** (deepseek-r1, private code never leaves the machine). Live test 2026-06-26 showed the reasoning model gives focused, checkable findings vs llama-70b's scattershot hallucinations. **External (`--provider groq`) is NOT used** — 대표님 judged 2026-06-26 that sensitive-vs-non-sensitive can't be reliably classified (the trading edge is diffuse across all logic), so external code-send is structurally disabled rather than gated on judgment. Triple brake: (1) script refuses `--provider groq` unless `INDIE_REVIEW_ALLOW_EXTERNAL=1`; (2) no settings permission rule → Claude Code classifier hard-blocks the exfiltration; (3) the env opt-in is a conscious per-instance 대표님 act, only for code 대표님 explicitly deems publishable. `GROQ_API_KEY` stays dormant in gitignored `.env`. read-only; auto-blocks `.env`/secret files before send. **Honest limit:** a different model (catches blind spots `/deep-review` shares with me) but weaker than gpt-5.5 — even good findings are often false positives; 3-classify accepted/rejected/uncertain against real code (0-A/0-D), for S0 prefer owner ChatGPT-web cross-check. Pure-additive with `/deep-review` — run both. Provider swappable via `GROQ_BASE_URL`/`GROQ_MODEL` or `--model` (GitHub Models / OpenRouter / DeepSeek API per ai-models domain). |
 
 - Use `jupyter-notebook` for backtest analysis, parameter experiments, shadow
   log exploration, action/outcome analytics, and reproducible research
@@ -618,11 +618,11 @@ back by removing the block from `.claude/settings.json`.
   (`engine/`, `config/`, `scripts/`, `bot.py`, `main.py`), denies hardcoded
   secret literals in any file, and escalates `.env` writes to an explicit
   approval prompt. It reuses the canonical regexes from
-  `scripts/safety_invariant_check.py` (SSOT). It is a positive-match tripwire
+  `scripts/diagnostics/safety_invariant_check.py` (SSOT). It is a positive-match tripwire
   layered on the code's own `RuntimeError` allowlist + Codex review, and
   fail-opens on internal error so it never blocks legitimate work.
 - **PostToolUse** (`.claude/hooks/posttooluse_pycheck.py`) — after a Python
-  edit it runs `py_compile` and `scripts/safety_invariant_check.py` on the
+  edit it runs `py_compile` and `scripts/diagnostics/safety_invariant_check.py` on the
   changed file and surfaces findings (it cannot block). Full `pytest` is
   intentionally not run per-edit; it stays a Verification-Matrix step.
 - A denied hook means you are attempting something forbidden — fix the change,
@@ -760,17 +760,17 @@ After code changes:
   - Verify no mainnet endpoint is reachable.
   - Verify duplicate guard, partial fill, retry, timeout, and reduce-only behavior.
   - Check paper/binance_virtual order logs when execution behavior changes.
-  - Run `python3 scripts/safety_invariant_check.py --paths <changed files>`.
+  - Run `python3 scripts/diagnostics/safety_invariant_check.py --paths <changed files>`.
 - For LLM management changes:
   - Run parser/schema tests.
   - Test malformed output, unknown action, low confidence, stale context, and invalid TP/SL.
   - Confirm LLM failure falls back safely.
-  - Run `python3 scripts/safety_invariant_check.py --paths <changed files>`.
+  - Run `python3 scripts/diagnostics/safety_invariant_check.py --paths <changed files>`.
 - For scanner/signal changes:
   - Run signal/scanner tests.
   - Confirm no execution/risk behavior changed unintentionally.
 - For prompt/orchestrator/process-doc changes:
-  - Run `python3 scripts/prompt_drift_audit.py`.
+  - Run `python3 scripts/diagnostics/prompt_drift_audit.py`.
   - Confirm active prompts do not contain stale honorifics, old role JSON result
     paths, obsolete CLI examples, embedded old round briefs, or outdated
     `CLAUDE.md` authority references.

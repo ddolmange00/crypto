@@ -1,7 +1,7 @@
 """B3 entry-quality 분석기 (scripts/analyze_entry_quality.py)."""
 import json
 
-from scripts import analyze_entry_quality as az
+from scripts.analysis import analyze_entry_quality as az
 
 
 def _write(path, rows):

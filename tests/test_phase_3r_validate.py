@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone, timedelta
 
-from scripts.phase_3r_validate import (
+from scripts.research.phase_3r_validate import (
     KST,
     find_bot_processes,
     parse_dt,

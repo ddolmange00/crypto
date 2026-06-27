@@ -4,7 +4,7 @@
 After an Edit/Write/MultiEdit on a Python file:
   1. py_compile the changed file (catch syntax errors at edit time).
   2. For execution-sensitive code (engine/, config/, scripts/, bot.py, main.py)
-     run scripts/safety_invariant_check.py on the file.
+     run scripts/diagnostics/safety_invariant_check.py on the file.
 
 After a Bash command (backstop for the PreToolUse Bash branch — catches files
 written via sed/tee/redirect/python -c that the pre-gate cannot fully parse):
@@ -62,7 +62,7 @@ def _scan_text(project_dir: str, paths) -> str:
     scan = subprocess.run(
         [
             sys.executable,
-            os.path.join(project_dir, "scripts", "safety_invariant_check.py"),
+            os.path.join(project_dir, "scripts", "diagnostics", "safety_invariant_check.py"),
             "--paths",
             *paths,
         ],
@@ -83,7 +83,7 @@ def _scan_json(project_dir: str, paths):
     scan = subprocess.run(
         [
             sys.executable,
-            os.path.join(project_dir, "scripts", "safety_invariant_check.py"),
+            os.path.join(project_dir, "scripts", "diagnostics", "safety_invariant_check.py"),
             "--paths",
             *paths,
             "--json",

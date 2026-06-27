@@ -7,7 +7,7 @@
 """
 import json
 
-from scripts import analyze_lsr_threshold as az
+from scripts.analysis import analyze_lsr_threshold as az
 
 
 def _write_entry_decisions(path, rows):

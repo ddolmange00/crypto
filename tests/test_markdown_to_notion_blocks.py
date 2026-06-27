@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from scripts.markdown_to_notion_blocks import build_notion_plan, markdown_to_blocks
+from scripts.llm.markdown_to_notion_blocks import build_notion_plan, markdown_to_blocks
 
 
 def test_markdown_to_blocks_maps_common_blog_elements():

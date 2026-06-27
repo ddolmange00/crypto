@@ -5,7 +5,7 @@
 """
 import json
 
-from scripts import analyze_approach_character as az
+from scripts.analysis import analyze_approach_character as az
 
 
 def _write(path, rows):

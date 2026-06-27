@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from scripts import algorithm_candidate_lab as lab
+from scripts.research import algorithm_candidate_lab as lab
 
 
 def _report_row(**metric_overrides):

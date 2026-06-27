@@ -4,7 +4,7 @@
 """
 import json
 
-from scripts import analyze_dynamic_tp as az
+from scripts.analysis import analyze_dynamic_tp as az
 
 
 def test_rvol_bucket():

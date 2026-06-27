@@ -199,7 +199,7 @@ def test_classify_pocket_precedence_over_sink():
 # 3. feature_buckets_from_context — _features 와 동일 경계 (consistency pin)
 # ─────────────────────────────────────────────────────────────────────────────
 def test_feature_buckets_match_analyze_features():
-    from scripts.analyze_conditional_ev import _features
+    from scripts.analysis.analyze_conditional_ev import _features
 
     samples = [
         {"chosen_engine": "X", "symbol": "BTCUSDT", "side": "long",
@@ -368,7 +368,7 @@ def test_rs_bucket(val, expect):
 # 7. cohort 게이트 — forward-only(OOS) (Codex S0 fix: in-sample 우위로 ready=true 금지)
 # ─────────────────────────────────────────────────────────────────────────────
 def test_cohort_gate_requires_forward_not_insample(monkeypatch):
-    import scripts.analyze_eligibility_cohort as cohort
+    import scripts.analysis.analyze_eligibility_cohort as cohort
 
     # 시나리오: in-sample 은 suppress(−0.5) < permit(+0.1) 명확하지만 forward 진입은 thin(<min_n).
     # → eligibility_gate_ready 는 *반드시* False (forward 미충족). in-sample 자명우위로 true 금지.
@@ -410,7 +410,7 @@ def test_cohort_gate_requires_forward_not_insample(monkeypatch):
 def test_cohort_is_forward_timezone_aware(tmp_path):
     # Codex S0(2차): entry ts=KST(+09:00), built_at=UTC(+00:00). 문자열 비교는 false-forward 유발.
     # aware datetime 절대시각 비교로 교정됐는지 — lexical-after 지만 실제-before 는 forward=False.
-    import scripts.analyze_eligibility_cohort as cohort
+    import scripts.analysis.analyze_eligibility_cohort as cohort
 
     built_at = "2026-06-12T08:14:29+00:00"                 # UTC 08:14
     # (A) KST 08:46 = UTC(전날) 23:46 < built_at → lexical "08:46+09:00">"08:14+00:00" 이나 forward=False.
@@ -432,7 +432,7 @@ def test_cohort_is_forward_timezone_aware(tmp_path):
 
 
 def test_cohort_parse_iso():
-    import scripts.analyze_eligibility_cohort as cohort
+    import scripts.analysis.analyze_eligibility_cohort as cohort
     a = cohort._parse_iso("2026-06-12T08:46:07+09:00")
     b = cohort._parse_iso("2026-06-12T08:14:29+00:00")
     assert a is not None and b is not None

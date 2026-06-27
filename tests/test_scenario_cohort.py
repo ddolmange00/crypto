@@ -7,7 +7,7 @@ import importlib
 import json
 from pathlib import Path
 
-a = importlib.import_module("scripts.analyze_scenario_cohort")
+a = importlib.import_module("scripts.analysis.analyze_scenario_cohort")
 
 
 def _write(tmp_path, records):

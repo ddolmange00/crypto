@@ -1,5 +1,5 @@
 """IMP-322 (검수 #8) quarantine_report — 격리 reason×engine×symbol 관측."""
-from scripts import quarantine_report as qr
+from scripts.ops import quarantine_report as qr
 
 
 def _op(oid, cid, signal, symbol, qty, *, direction="LONG"):

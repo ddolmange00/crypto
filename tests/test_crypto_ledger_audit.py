@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.crypto_ledger_audit import (
+from scripts.diagnostics.crypto_ledger_audit import (
     detect_duplicate_active_position,
     detect_mode_mismatch,
     detect_orphan_position,

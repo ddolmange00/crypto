@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from scripts.prompt_drift_audit import (
+from scripts.diagnostics.prompt_drift_audit import (
     audit_paths,
     check_required_markers,
     default_target_paths,

@@ -6,7 +6,7 @@
 """
 import json
 
-from scripts import analyze_over_extension as az
+from scripts.analysis import analyze_over_extension as az
 
 
 def _write_journal(path, events):
