@@ -29,10 +29,11 @@ from engine.observe.analysis.effective_breadth import br_eff_from_groups
 from engine.observe.analysis.indicators import adx
 from engine.observe.analysis.technical import rsi, trend_direction_from_candles
 from engine.time_utils import iso_now_kst
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
 
 logger = logging.getLogger("crypto.engine.decide.signal.engine_profile")
 
-_LOG_PATH = Path("/Users/ljm/CRYPTO_PROJECT/data/entry_decisions.jsonl")
+_LOG_PATH = Settings.entry_decisions_path  # 경로 SSOT (byte-id, conftest 가 _LOG_PATH patch)
 
 
 def entry_decision_log_enabled() -> bool:
