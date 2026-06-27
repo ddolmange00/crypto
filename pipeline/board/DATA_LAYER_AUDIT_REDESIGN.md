@@ -1,0 +1,122 @@
+---
+type: design
+status: active
+component: infra/ops
+updated: 2026-06-27
+tags: [crypto, data-layer, governance, audit]
+---
+
+# 데이터 레이어 감사 + 재설계 (Design — 실행은 §5 단계별 승인 후)
+
+> 트리거: 대표님 2026-06-27 — "매매 데이터가 어디·어떻게 저장·참조되는지 싹 분석. 불필요/중복/경로불명 점검 →
+> 분류폴더 만들고 양식 검수·업그레이드. 이 프로젝트에서 데이터가 제일 중요." 4-에이전트 병렬 감사 + 직접검증.
+> 코드 가드 4종 불변. learning_loop 변경(prune/entry_decisions)은 §6 독립검수 대상.
+
+---
+
+## 1. 진단 (측정, 2026-06-27)
+
+**규모:** `data/` 327M(파일 47) · `reports/` 18M(파일 201). 둘 다 gitignore(런타임). **data/의 97% = `entry_decisions.jsonl` 319M.**
+
+### 1-A. ⭐ entry_decisions.jsonl 319M 정밀 (직접검증)
+- 56,520건 · **6일치(06-21~27)** · **1레코드 6,433 bytes** · ~9,400건/일 · ~59M/일.
+- writer=`engine/decide/signal/engine_profile.py:1450` (호출 `bot_app/scan.py:727`·`loops.py:564,677`). **심볼당·스캔당 1건**(발사 무관 승자후보 전량).
+- prune **정상 작동**(`data_rollup.py:382` 14d+gzip, 6일치만 존재=버그 아님). 비대 동인 = **레코드 크기(6.3KB enriched context) × granularity(미발사 후보까지 full-context)**.
+- reader 다수(attribution·confidence_calibration·weekly_review·feature_ic_registry·build_engine_corr_map·observe_panel·analysis/* ~15) = **죽은 로그 아님**, learning substrate. → 삭제 아닌 **슬림화** 대상.
+- context{}=regime/funding/oi/lsr/rs/sector/trend/**zf_*(zone 9성분)**/**market_state 6그룹**/regime_verdict/elig_*/approach_char/news[8]. 06-19~21 feature 추가로 ~배증.
+
+### 1-B. rotation/prune 갭 (무한 append, prune 미적용)
+data_rollup prune 대상 = **5종만**(entry_decisions·shadow_trades·trade_journal·response_log·ai_native_entry_params, `data_rollup.py:382-396`). **누락(무한증가):**
+| 파일 | 크기 | writer | reader | 위험 |
+|---|---|---|---|---|
+| **ai_native_actions.jsonl** | — | action_executor.py:241 | self_evolution(학습입력)·다수 | 🔴 학습입력인데 prune 누락(최우선) |
+| reports/would_manage_route.jsonl | 10M | position_monitor.py:75 | analyze_would_exit_routes | 🟠 보유 매사이클(dedup有) |
+| reports/scenario_transitions.jsonl | 4.9M | scenario_queue.py:77 | analyze_scenario_cohort | 🟠 전이 append |
+| data/macro_metrics.jsonl | 2.9M | scan_helpers.py:377 | **0** | 🟠 매스캔+reader 0 |
+| reports/mfe_path.jsonl | — | mfe_path_observer.py:107 | analyze_mfe_path 등 | 🟡 보유 매틱 |
+| data/pending_actions.jsonl | — | (ops healthcheck) | session_briefing | 🟡 비우는 코드 0 |
+| data/healthcheck.log | 428K | cron append | dashboard fallback | 🟡 로테이션 0 + scan heartbeat에 superseded |
+| would_thesis_exit·edge_observe·universe_history | 소 | — | 일부 | 🟢 gated 완만 |
+
+### 1-C. 죽은/고아 (reader 0 또는 미생성/미사용)
+- **crypto_project.sqlite3** (settings.py:94 `database_path`) — 파일 없음 + read/write 코드 0 = **죽은 설정**.
+- **data/backtest_enriched/** — 빈 디렉터리(V2 wipe 잔존).
+- **reports/nightly/** — 194파일 **전부 `item_id=abc123`** placeholder 반복재처리 고아.
+- **rollups/*.json** (5파일) — "영구 집계" 설계인데 프로덕션 소비자 0(weekly_review/dashboard 미연결).
+- **llm_advice_log.jsonl** — 365d self-prune되나 reader 0(write-only).
+- **evolution_history.jsonl** — write-only audit, reader 0.
+- **macro_metrics.jsonl·universe_history.jsonl** — reader 0(+rotation 0).
+- **mistake_ledger.jsonl·ai_native_entry_params_links.jsonl** — 경로 dormant(미생성).
+
+### 1-D. 경로 거버넌스 (SSOT 침식)
+- `config/settings.py`는 **9경로만** 정의(data_dir·state_dir·reports_dir·db·order logs·positions·journal). 나머지 핵심 상태파일(kill_switch·risk_state·dashboard·freq·enforce·funnel·mfe_path·rollups·nightly)은 settings **밖**.
+- 3가지 우회 공존: ①모듈자체 `parents[N]` 재계산(kill_switch·mfe_path_observer·score_funnel…) — **깊이 하드코딩=이동 시 깨짐**(kill_switch ×3→×4 버그로 `engine/data/`에 안전상태 오기록 이력!) ②상대문자열 default(`data_rollup.py` `"data"`/`"reports"` = **cwd 의존 위험**) ③settings 경유(일부만).
+- `risk_state.json` 파일명이 settings 미정의 → `bot.py:441`·`main.py:197` 하드코딩.
+
+### 1-E. data/ vs reports/ 경계 = 정의 없음
+명문 규칙 부재. 성격 같은 jsonl이 양쪽 임의 분산(mfe_path=reports / funnel_events=data, would_*=reports / shadow_trades=data). **기능적 악영향: reports/ observe 저널이 data_rollup prune 밖**(1-B).
+
+### 1-F. 중복 (대부분 의도적, 점검 필요)
+- 체결: `*_orders.jsonl`(브로커 raw) ↔ `trade_log.json`(trade_logger 파생) — 의도적(repair가 orders ground-truth로 trade_log 재구성). SSOT=trade_log(읽기는 trade_log_reader 캡슐).
+- LLM 액션: `ai_native_actions.jsonl`(full) ↔ `response_log.jsonl`(source=llm history) — 의도적 분리이나 **비대칭 prune**(response_log 14d / actions 무한)으로 동일결정 두 사본이 비대칭 보존.
+- baseline 2종(divergence vs cvd_divergence) = **중복 아님**(다른 지표, 정당).
+- **명칭 오해**: `reports/trade_journal.jsonl` = 개별 체결 아닌 **스캔 사이클 이벤트**.
+
+---
+
+## 2. 설계 원칙
+
+1. **데이터가 1급 시민.** 경로 SSOT·분류·보존정책·양식을 코드처럼 거버넌스. (repo-file-organization 패턴 적용 — `~/aibrain/library/shared/patterns/`.)
+2. **경로 SSOT = `config/settings.py` 단일.** `parents[N]`·상대문자열·호출부 하드코딩 전부 settings 필드로 수렴. 이동·리팩터 안전.
+3. **기능별 2-레벨 분류** (sprawl 억제 — 폴더 과다 금지). 아래 §3.
+4. **보존정책 명시.** 모든 append 스트림은 prune/cap/rotation 중 하나를 가진다(무한증가 0).
+5. **죽은 데이터 제거.** reader 0 + 미래계획 없음 = 삭제. 미래 substrate면 소비 배선 OR cap 부여.
+6. **learning_loop 데이터 변경은 lookahead-안전**(§6 독립검수). entry_decisions 슬림화는 IC backfill 설계의도와 trade-off 검토.
+
+---
+
+## 3. 분류 폴더 구조 (제안 — 기능 = 1차축)
+
+> 현 data/ vs reports/ 임의 분산을 **기능 카테고리**로 대체. 경계 규칙을 코드/문서에 명문화.
+
+```
+data/
+├── ledger/        권위 체결·포지션 원장 (trade_log.json·*_orders.jsonl·trade_journal·positions_*·open_excursions)
+├── learning/      학습루프 입력 (entry_decisions·ai_native_actions·ai_native_entry_params·response_log·shadow_trades·rollups·evolution_history·mistake_ledger)
+├── observe/       record-only 관찰 저널 (would_*·scenario_transitions·mfe_path·edge_observe·macro_metrics·universe_history)
+├── state/         런타임 영속 (kill_switch·risk_state·freq_kill·regime_state·enforce_alerted·*_scheduler·baselines·position_state·scenario_queue)
+├── cache/         재생성 가능 캐시 (backtest_enriched·btc_observe)
+├── dashboard/     crypto_dashboard.json
+├── reports/       사람용 산출 (nightly backtest·daily retro html)
+└── logs/          healthcheck.log 등 (logrotate)
+```
+- **경계 규칙(명문화):** 권위원장=ledger · 학습먹이=learning · 순수관찰=observe · 재시작상태=state · 캐시=cache. 신규 데이터파일은 이 표로 배치(작성자 임의 금지). → settings.py 주석 + AGENTS/DOC_PLACEMENT 코드배치 규칙에 추가.
+- **대안:** 최소변경(현 data/·reports 유지 + 경로 SSOT·보존정책만) vs 위 풀 재분류. §5 단계로 분리(B=경로SSOT 먼저, 폴더이동은 그 뒤 안전).
+
+---
+
+## 4. 양식 업그레이드 후보
+- **entry_decisions 슬림화**: 발사/enqueue 건=full-context, 비발사 후보=slim(핵심키만) OR context 공통필드 정규화(중복 6그룹/zone 9성분 압축). 6.3KB→목표 <2KB. ⚠️ IC backfill 설계의도(record-only 전량)와 trade-off → learning_loop 검수.
+- **trade_journal 명칭**: `cycle_events.jsonl` 로 개명(체결 아님 명확화) — 또는 문서에 성격 명기(개명은 reader 영향).
+- **양식 일관성**: append 스트림=jsonl, 상태스냅샷=json overwrite (현재도 대략 준수). trade_log.json 전체 overwrite(647→ 누적 시 비효율)는 유지(페어매칭 필요) 또는 인덱스 분리 검토.
+- **schema 버전 필드**: 장수명 학습 jsonl(entry_decisions·ai_native_actions)에 `schema` 키 부여(이미 rollups엔 있음) → 양식 진화 추적.
+
+---
+
+## 5. 단계 실행계획 (설계만 — 각 단계 승인 후, 봇 OFF 확인 필수)
+
+| 단계 | 내용 | 위험 | 비고 |
+|---|---|---|---|
+| **A. 죽은/고아 제거** | sqlite 설정 삭제 · backtest_enriched 빈디렉터리 · **nightly 194 abc123 고아** · (검토 후) llm_advice_log·evolution_history reader 배선 OR cap | 🟢 저(reader 0 확인됨) | 백업 후 |
+| **B. 경로 SSOT 수렴** | settings.py 에 누락 경로 전부 정의(kill_switch·risk_state·dashboard·freq·enforce·funnel·mfe_path·rollups·nightly·macro·observe저널) + `parents[N]`·상대문자열·호출부 하드코딩 → settings 참조 치환. `data_rollup.py` 상대경로 제거 | 🟠 중(다수 모듈, 봇 런타임 경로) | **키스톤** — 폴더이동 선결. kill_switch=정책3 영역 신중 |
+| **C. 보존정책 완성** | data_rollup prune 대상에 ai_native_actions(최우선)·reports/observe 저널군 추가 + healthcheck.log logrotate + pending_actions 생애주기 | 🟠 learning_loop(§6 검수) | 무한증가 0 |
+| **D. 폴더 재분류** | §3 구조로 git mv 식 이동(데이터는 gitignore라 mv) — B 완료로 settings 1곳만 수정 | 🟠 봇 OFF + 경로 일괄 | B 의존 |
+| **E. 양식 업그레이드** | entry_decisions 슬림화(§4) · schema 버전 · 명칭 | 🟠 learning_loop(§6) | entry_decisions=IC trade-off 검토 |
+
+권장 순서: **A(청소·저위험) → B(경로 SSOT=키스톤) → C(보존) → D(재분류) → E(양식).**
+
+---
+
+## 6. 검수 게이트
+- B의 kill_switch/risk 경로, C의 prune(learning_loop lookahead), E의 entry_decisions 슬림화 = review_priority. 변경 시 `/deep-review`(focus=learning-loop/order-path) + 역할 에이전트 ≥2 적대렌즈. S0(실거래누수/kill우회/lookahead)만 즉시 차단.
+- 데이터 이동 전 백업(data/reports gitignore=git 보호 없음 → tar).
