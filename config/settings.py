@@ -105,6 +105,49 @@ class Settings:
         PROJECT_ROOT / "data" / "positions_paper.json"
     )
     journal_path: Path = PROJECT_ROOT / "reports" / "trade_journal.jsonl"
+
+    # ── 데이터 경로 SSOT (DATA_LAYER_AUDIT §5-D) ──────────────────────────────
+    # 분류 디렉터리. D-2 이동 시 여기 6줄만 신폴더로 바꾸면 하위 파일이 함께 이동(split-brain 불가).
+    # 현재(D-1)는 전부 현 위치 = data/ 또는 reports/ (값 byte-identical, 행동 불변).
+    ledger_dir: Path = PROJECT_ROOT / "data"          # → data/ledger (체결·포지션 원장)
+    learning_dir: Path = PROJECT_ROOT / "data"        # → data/learning (학습루프 입력)
+    observe_dir: Path = PROJECT_ROOT / "data"         # → data/observe (record-only 관찰)
+    obs_reports_dir: Path = PROJECT_ROOT / "reports"  # → data/observe (현 reports/ 의 관찰 저널)
+    rt_state_dir: Path = PROJECT_ROOT / "data"        # → data/state (런타임 영속)
+    dashboard_dir: Path = PROJECT_ROOT / "data"       # → data/dashboard
+    logs_dir: Path = PROJECT_ROOT / "data"            # → data/logs
+    # 개별 파일 경로(= 분류dir / 파일명). 모듈은 settings.<X>_path 만 참조(직접 구성 금지).
+    trade_log_path: Path = ledger_dir / "trade_log.json"
+    open_excursions_path: Path = ledger_dir / "open_excursions.json"
+    entry_decisions_path: Path = learning_dir / "entry_decisions.jsonl"
+    response_log_path: Path = learning_dir / "response_log.jsonl"
+    ai_native_actions_path: Path = learning_dir / "ai_native_actions.jsonl"
+    ai_native_entry_params_path: Path = learning_dir / "ai_native_entry_params.jsonl"
+    shadow_trades_path: Path = learning_dir / "shadow_trades.jsonl"
+    evolution_history_path: Path = learning_dir / "evolution_history.jsonl"
+    llm_advice_log_path: Path = learning_dir / "llm_advice_log.jsonl"
+    rollups_dir: Path = learning_dir / "rollups"
+    data_rollup_state_path: Path = learning_dir / "data_rollup_state.json"
+    self_evolution_scheduler_path: Path = learning_dir / "self_evolution_scheduler.json"
+    macro_metrics_path: Path = observe_dir / "macro_metrics.jsonl"
+    universe_history_path: Path = observe_dir / "universe_history.jsonl"
+    btc_observe_path: Path = observe_dir / "btc_observe.json"
+    divergence_baseline_path: Path = observe_dir / "divergence_baseline.json"
+    cvd_divergence_baseline_path: Path = observe_dir / "cvd_divergence_baseline.json"
+    would_manage_route_path: Path = obs_reports_dir / "would_manage_route.jsonl"
+    scenario_transitions_path: Path = obs_reports_dir / "scenario_transitions.jsonl"
+    mfe_path_log_path: Path = obs_reports_dir / "mfe_path.jsonl"
+    would_thesis_exit_path: Path = obs_reports_dir / "would_thesis_exit.jsonl"
+    edge_observe_path: Path = obs_reports_dir / "edge_observe.jsonl"
+    kill_switch_path: Path = rt_state_dir / "kill_switch.json"
+    freq_kill_path: Path = rt_state_dir / "cache" / "freq_kill_deque.json"
+    risk_state_path: Path = rt_state_dir / "risk_state.json"
+    enforce_ready_alerted_path: Path = rt_state_dir / "enforce_ready_alerted.json"
+    funnel_events_path: Path = rt_state_dir / "state" / "funnel_events.jsonl"
+    pending_actions_path: Path = rt_state_dir / "pending_actions.jsonl"
+    crypto_dashboard_path: Path = dashboard_dir / "crypto_dashboard.json"
+    healthcheck_log_path: Path = logs_dir / "healthcheck.log"
+
     binance_virtual_base_url: str = BINANCE_VIRTUAL_BASE_URL
     binance_recv_window_ms: int = 5000
     telegram_enabled: bool = True
