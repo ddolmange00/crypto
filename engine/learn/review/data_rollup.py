@@ -30,6 +30,11 @@ from statistics import median
 from typing import Any, Dict, List, Optional, Tuple
 
 from engine.time_utils import KST, now_kst
+from config.settings import PROJECT_ROOT
+
+# 경로 SSOT (DATA_LAYER_AUDIT_REDESIGN §5-B): cwd 의존 상대경로 제거 → PROJECT_ROOT 절대.
+_DEFAULT_DATA_DIR = str(PROJECT_ROOT / "data")
+_DEFAULT_REPORTS_DIR = str(PROJECT_ROOT / "reports")
 
 logger = logging.getLogger("crypto.data_rollup")
 
@@ -261,7 +266,7 @@ def _atomic_write_json(path: Path, data: Any) -> None:
 
 # ─── rollup ──────────────────────────────────────────────────────────────────
 
-def rollup_day(day_kst: str, *, data_dir: str = "data", reports_dir: str = "reports") -> Dict[str, Any]:
+def rollup_day(day_kst: str, *, data_dir: str = _DEFAULT_DATA_DIR, reports_dir: str = _DEFAULT_REPORTS_DIR) -> Dict[str, Any]:
     """그날(KST) raw 를 읽어 집계 dict 생성 (멱등·재계산)."""
     dd, rd = Path(data_dir), Path(reports_dir)
     ed = _filter_day_jsonl(_read_jsonl(dd / "entry_decisions.jsonl"), day_kst, "ts")
@@ -293,7 +298,7 @@ def rollup_day(day_kst: str, *, data_dir: str = "data", reports_dir: str = "repo
     }
 
 
-def write_rollup(day_kst: str, agg: Dict[str, Any], *, data_dir: str = "data") -> str:
+def write_rollup(day_kst: str, agg: Dict[str, Any], *, data_dir: str = _DEFAULT_DATA_DIR) -> str:
     out = Path(data_dir) / "rollups" / f"{day_kst}.json"
     _atomic_write_json(out, agg)
     return str(out)
@@ -363,7 +368,7 @@ def should_run_daily(now: datetime, state: Dict[str, Any]) -> Optional[str]:
     return yesterday
 
 
-def run_daily_rollup(now: Optional[datetime] = None, *, data_dir: str = "data", reports_dir: str = "reports") -> Optional[dict]:
+def run_daily_rollup(now: Optional[datetime] = None, *, data_dir: str = _DEFAULT_DATA_DIR, reports_dir: str = _DEFAULT_REPORTS_DIR) -> Optional[dict]:
     """일일 gate: 어제 롤업(멱등) → 오래된 raw prune → state 갱신. 미실행 시 None."""
     if not rollup_enabled():
         return None

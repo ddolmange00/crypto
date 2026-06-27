@@ -32,8 +32,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
 
-# engine/decide/signal/score_funnel.py → parents[3] = PROJECT_ROOT (signal/decide/engine/<root>)
-_PROJECT_ROOT = Path(__file__).resolve().parents[3]
+from config.settings import PROJECT_ROOT as _PROJECT_ROOT  # 경로 SSOT (DATA_LAYER_AUDIT §5-B): parents[3] → canonical
 _DEFAULT_FUNNEL_LOG = _PROJECT_ROOT / "data" / "state" / "funnel_events.jsonl"
 
 _VALID_OUTCOMES = ("block", "pass", "penalty")

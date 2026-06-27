@@ -54,7 +54,7 @@ KST = _KST  # V2 alias (포팅된 로직이 KST 이름 사용)
 #   pnl_server 는 외부 서버이므로 _CRYPTO_PROJECT 하드코딩 절대경로를 썼지만, 본
 #   모듈은 CRYPTO_PROJECT *안* 에서 실행되므로 패키지 루트를 기준으로 잡는다.
 
-_PROJECT_ROOT = Path(__file__).resolve().parents[3]
+from config.settings import PROJECT_ROOT as _PROJECT_ROOT  # 경로 SSOT (DATA_LAYER_AUDIT §5-B): parents[3] → canonical
 
 
 @dataclass(frozen=True)
