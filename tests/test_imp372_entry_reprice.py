@@ -429,6 +429,29 @@ def test_v21_merge_addon_invalidates_entry_fvt(tmp_path):
     assert "entry_trigger_price" not in op2
 
 
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_v21_multileg_gate_corrupt_count_no_crash(monkeypatch, bad):
+    """deep-review S2: multi-leg gate 가 corrupt addon_count/ladder_leg_count(NaN/Inf)에
+    int() 크래시하면 안 됨 — reconstruct_positions 의 corrupt-row 내성 계약 유지.
+
+    int(_f(nan)) 는 ValueError, int(_f(inf)) 는 OverflowError 였음 → _int_count 가 isfinite
+    선검사로 0(=addon 없음) 처리. 핵심 계약 = reconstruct 가 예외 없이 완주 + flag 는 bool.
+    corrupt count 는 0 으로 안전 격하돼 포지션은 PRIMARY 로 정상 판정된다(entry_fvt 200>임계 → True)."""
+    monkeypatch.setenv("CRYPTO_ENTRY_STALE_QUARANTINE_ENABLED", "1")
+    for key in ("addon_count", "ladder_leg_count"):
+        trades = _fast_scalp_trades(entry_fvt=200.0, mode="paper", extra_opener={key: bad})
+        res = reconstruct_positions(trades)  # ValueError/OverflowError 없이 완주해야 함
+        assert len(res.positions) == 1
+        # corrupt count → _int_count 0 → multi-leg gate 미발동 → PRIMARY 정상 판정(bool).
+        assert isinstance(res.positions[0].entry_stale_fake_win, bool)
+        assert res.positions[0].entry_stale_fake_win is True  # entry_fvt 200 > 임계
+    # has_addon(CleanPosition) 도 corrupt count 에서 크래시 없이 False.
+    p = reconstruct_positions(
+        _fast_scalp_trades(entry_fvt=5.0, mode="paper", extra_opener={"addon_count": bad})
+    ).positions[0]
+    assert p.has_addon is False
+
+
 def test_v2_executor_records_entry_side_divergence(tmp_path, monkeypatch):
     """producer 통합: executor 진입이 opener 에 entry_trigger_price + entry_fill_vs_trigger_bps
     를 기록한다(reprice ON 소drift → re-anchor → fill≈live mark → 괴리≈slippage)."""
