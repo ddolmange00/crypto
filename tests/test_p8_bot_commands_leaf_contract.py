@@ -29,14 +29,14 @@ LEAF_HANDLERS = (
 
 
 def test_leaf_module_owns_handlers():
-    mod = importlib.import_module("bot_commands_leaf")
+    mod = importlib.import_module("bot_app.commands_leaf")
     for name in LEAF_HANDLERS:
         assert hasattr(mod, name)
 
 
 def test_bot_reexports_same_objects():
     bot = importlib.import_module("bot")
-    mod = importlib.import_module("bot_commands_leaf")
+    mod = importlib.import_module("bot_app.commands_leaf")
     for name in LEAF_HANDLERS:
         assert getattr(bot, name) is getattr(mod, name)
 
@@ -52,9 +52,9 @@ def test_handlers_not_duplicated_in_bot():
 def test_leaf_module_has_no_bot_or_state_dependency():
     """leaf = 순수: bot/_state import 없음(html + lazy engine 만)."""
     root = Path(__file__).resolve().parents[1]
-    src = (root / "bot_commands_leaf.py").read_text()
+    src = (root / "bot_app" / "commands_leaf.py").read_text()
     assert "import bot\n" not in src and "from bot import" not in src
-    assert "from bot_state import" not in src  # leaf 는 _state 도 안 씀
+    assert "from bot_app.state import" not in src  # leaf 는 _state 도 안 씀
     tree = ast.parse(src)
     modlevel_imports = [
         n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))

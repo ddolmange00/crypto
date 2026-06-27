@@ -29,7 +29,7 @@
 **review_priority / 설계결정 (별도 처리)**:
 - **stablecoin 단일틱→영구 all_block**: confirmation gate(N틱/2소스) + auto-reset — kill_switch 경로라 Codex/safety + 대표님. (현재 fail-closed=안전측이라 즉시차단 아님, 운영가용성.)
 - **WS-CVD forming-drop + aggTrade dedup**: `USE_WEBSOCKET_CVD=1` 활성화 *전* 선결(그 시점 S0 승격). 토글 ON PR 과 묶음.
-- **incident 공지경로 배선**(bot_loops:1391 auto_trigger에 news headline 전달) or 명시 제거 — kill_switch 경로.
+- **incident 공지경로 배선**(bot_app/loops.py:1391 auto_trigger에 news headline 전달) or 명시 제거 — kill_switch 경로.
 - **news_classifier SSOT 배선**: news 재설계 트랙(direction 키워드셋 중복 단일화).
 
 ## 5. 완료사항

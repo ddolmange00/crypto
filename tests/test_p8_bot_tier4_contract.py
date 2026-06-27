@@ -24,7 +24,7 @@ ADMIN_FUNCS = (
 
 def test_status_handlers_in_bot_status_and_reexported():
     bot = importlib.import_module("bot")
-    st = importlib.import_module("bot_status")
+    st = importlib.import_module("bot_app.status")
     for name in STATUS_HANDLERS:
         assert hasattr(st, name)
         assert getattr(bot, name) is getattr(st, name)
@@ -32,7 +32,7 @@ def test_status_handlers_in_bot_status_and_reexported():
 
 def test_admin_funcs_in_background_admin_and_reexported():
     bot = importlib.import_module("bot")
-    adm = importlib.import_module("bot_background_admin")
+    adm = importlib.import_module("bot_app.background_admin")
     for name in ADMIN_FUNCS:
         assert hasattr(adm, name)
         assert getattr(bot, name) is getattr(adm, name)
@@ -58,6 +58,6 @@ def test_not_duplicated_in_bot():
 
 def test_background_admin_no_circular():
     root = Path(__file__).resolve().parents[1]
-    src = (root / "bot_background_admin.py").read_text()
+    src = (root / "bot_app" / "background_admin.py").read_text()
     assert "import bot\n" not in src and "from bot import" not in src
-    assert "from bot_state import" in src
+    assert "from bot_app.state import" in src

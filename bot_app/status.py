@@ -14,8 +14,8 @@ import html
 import logging
 import os
 
-from bot_state import _state, _state_lock
-from bot_valuation import _get_valuation_price
+from bot_app.state import _state, _state_lock
+from bot_app.valuation import _get_valuation_price
 
 logger = logging.getLogger("bot")
 

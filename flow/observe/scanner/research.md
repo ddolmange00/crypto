@@ -24,7 +24,7 @@
 - ⭐[S0-uncertain→수정] social 미래 timestamp=fresh 통과(`social_monitor_client:137` + `daily_bias:201`) — A3 동류 lookahead-class. **F1/F3 수정**.
 - [S2→수정] `_parse_iso` naive 반환 가능(RFC2822 무offset) → aware now 빼기 TypeError. **F2 수정**.
 - [S2] news_classifier SSOT 미배선(prod 0참조) + direction 키워드셋 social_monitor 와 중복복붙. news 재설계 트랙.
-- [S2] exchange_incident 공지경로 dead(`bot_loops:1391 auto_trigger()` 무인자 → hack/halt 자동kill 미동작). ★review_priority 배선결정.
+- [S2] exchange_incident 공지경로 dead(`bot_app/loops.py:1391 auto_trigger()` 무인자 → hack/halt 자동kill 미동작). ★review_priority 배선결정.
 - [S3] env 문서드리프트(`CRYPTO_NEWS_FEED_ENABLED` 코드 default "1" vs 문서 0). cryptopanic impact 스케일.
 - 역할판정: news_feed(수집 producer)↔news_force_refresh(트리거 consumer)↔news_classifier(예정 SSOT·미배선) = 역할분리 타당, classifier 만 미배선.
 

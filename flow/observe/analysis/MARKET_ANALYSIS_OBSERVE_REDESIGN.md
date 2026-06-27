@@ -28,7 +28,7 @@
 |---|---|---|---|
 | D1 | **수동 가산상수** — `multi_tf×12`, `vwap±15`, `orderbook±12` 같은 임의 스케일을 raw 합산 | `engine/observe/analysis/confluence.py:119-247`(라이브, 507줄) | 호환 안 되는 스케일을 더하면 *가장 큰 숫자 신호가 예측력 무관하게 지배*. 정규화 부재 |
 | D2 | **상관 신호 이중카운트** — multi-TF 추세 신호 여러 개가 겹침(ρ̄≈0.8) | confluence.py 가산 + multi_tf +30 boost | 중요한 건 신호 *개수*가 아니라 *effective breadth*. 3개(ρ̄0.8)→BR_eff 1.25 = 사실상 1개를 3번 셈 |
-| D3 | **argmax 단일엔진 선택** — 최고점 엔진 1개만 채택, 합의 폐기 | `bot_scan.py:677` | √BR_eff 가 보상하는 *교차소스 합의*를 정확히 버림 |
+| D3 | **argmax 단일엔진 선택** — 최고점 엔진 1개만 채택, 합의 폐기 | `bot_app/scan.py:677` | √BR_eff 가 보상하는 *교차소스 합의*를 정확히 버림 |
 | D4 | **strength-합 conviction** — 동조 신호 강도 단순합 + same-TF decay | `engine/decide/signal/engine_profile.py:1091-1108`(`compute_conviction`) | IC·직교성·breadth 보정 다 없음 → 가장 큰 상관 클러스터에 지배 → net-R 무변별(AUC 0.49, [[project_conviction_uninformative]]) |
 
 **왜 이게 근본인가**: 과거 −18.5R 의 근본은 끝물 FOMO 진입([[project_low_freq_root_cause]])이지만, *그 진입을 걸러낼 confluence/conviction 신호가 무변별*이라 selectivity 가 작동 못 했다. 결합을 고치면 selectivity 가 산다.

@@ -112,7 +112,7 @@
 ## GATED (대표님 승인 영역 — 2026-06-23 "각각 최고 진행법 브리핑+진행" 지시)
 - ✅ **W3 entry_params — 설계결정 종결: RETIRE**(대표님 게이트 승인). entry 좌표 SSOT = zone-scenario
   구조좌표. LLM entry-override 부활 안 함(B5 FOMO-치료 재유입·fire-coord S0·오귀속 회피). LLM=진입후 관리만.
-  bot_scan.py:1338 에 결정 명문화(dead 호출은 무해·telemetry 가시화로 잔존). 코드 로직 변경 0.
+  bot_app/scan.py:1338 에 결정 명문화(dead 호출은 무해·telemetry 가시화로 잔존). 코드 로직 변경 0.
 - 🔶 **⑤ enforce — S3 완료·S4/S5 잔여**: S3(구조 TP target enforce)=이미 live(dynamic_tp_reanchor.py:162,
   structural_exit_target ratchet). **S4(thesis 무효화→실청산)·S5(구조 SL enforce)=observe-only(#3b)·미enforce.**
   ⚠️ 실청산 order-path + [[feedback_early_exit_opportunity_cost]](조기컷=봇 #1 실패모드) → 보수적 진행:

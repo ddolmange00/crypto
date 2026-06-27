@@ -29,7 +29,7 @@
 - 자급렌즈 결론 "scheduler default OFF→no-op=safe" = **틀림**(0-A 검증): `.env:61 SELF_EVOLUTION_SCHEDULER_ENABLED=1` + bot.py override=True 로드 → **ARMED**. `data/self_evolution_scheduler.json`=2026-06-22 실행. consumer default ON. 현재 no-op 인 *유일* 이유=`weapon_weights.json` 미생성(N<50, weaponΔ=0).
 - **표본 누적 시 자동 effectful** → 전체 rolling closed cohort 매일 weight 산출+같은 weight 미래선택 = OOS holdout/purged WFA 없는 **in-sample 적합**(self-confirming, 데이터위생 도리 위반). strict lookahead S0 는 아님(Codex).
 - 완화: bounded+gradual+downweight-bias+watermark+testnet → catastrophic 아님. **Codex: effectful 전 WFA 게이트 필수권고.**
-- **처리**: ①bot_scan.py:690 "default OFF" 오해소지 주석 정정(이 커밋) ②**task chip(task_75d46311)** — 대표님 결정 3옵션(즉시 비활성 / WFA·OOS 게이트 구현 / bounded 가드 수용).
+- **처리**: ①bot_app/scan.py:690 "default OFF" 오해소지 주석 정정(이 커밋) ②**task chip(task_75d46311)** — 대표님 결정 3옵션(즉시 비활성 / WFA·OOS 게이트 구현 / bounded 가드 수용).
 
 ### 기타 (S2/S3)
 - **S2(by-design, Codex 확인)**: LLM FULL_EXIT risk-gate reject 시 silent 아님(broker_meta.reason+journal), ALL_BLOCK 서 LLM 청산 차단은 의도(보호 carve-out=정적SL/MAX_LOSS_R 전용). `run_evolution` action-proxy(하드코딩 엔진명·결과무관)=non-test 호출부 0(현 runtime 무영향).

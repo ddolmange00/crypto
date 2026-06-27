@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-import bot_commands_state as bot  # P8 Tier7: handle_positions/_get_valuation_price 가 bot_commands_state 로 이동
+import bot_app.commands_state as bot  # P8 Tier7: handle_positions/_get_valuation_price 가 bot_commands_state 로 이동
 from engine.execute.execution.base import Position, PositionSide, TradeStyle
 
 

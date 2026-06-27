@@ -16,17 +16,17 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from bot_state import (
+from bot_app.state import (
     _state,
     _state_lock,
     _last_snapshots,
     _last_snapshots_lock,
     _consume_entry_param_decision,
 )
-from bot_valuation import _get_valuation_price, _price_authority, _ws_price_for_monitor_enabled
-from bot_status import _build_status_message
-from bot_scan import _run_scan_once
-from bot_scan_helpers import (
+from bot_app.valuation import _get_valuation_price, _price_authority, _ws_price_for_monitor_enabled
+from bot_app.status import _build_status_message
+from bot_app.scan import _run_scan_once
+from bot_app.scan_helpers import (
     _apply_entry_distance_floor_to_signal,
     _apply_llm_entry_parameters_to_signal,
     _apply_persona_router_to_signal,
@@ -35,7 +35,7 @@ from bot_scan_helpers import (
     _get_ws_observe_journal,
     _record_ai_native_signal_scores,
 )
-from bot_background_admin import _maybe_alert_review_readiness, _maybe_export_crypto_dashboard
+from bot_app.background_admin import _maybe_alert_review_readiness, _maybe_export_crypto_dashboard
 
 logger = logging.getLogger("bot")
 

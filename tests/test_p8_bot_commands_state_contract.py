@@ -19,7 +19,7 @@ STATE_HANDLERS = ("handle_diagnose", "handle_ai_status", "handle_positions", "ha
 
 def test_handlers_owned_and_reexported():
     bot = importlib.import_module("bot")
-    C = importlib.import_module("bot_commands_state")
+    C = importlib.import_module("bot_app.commands_state")
     for name in STATE_HANDLERS:
         assert hasattr(C, name)
         assert getattr(bot, name) is getattr(C, name)
@@ -37,11 +37,11 @@ def test_handlers_not_duplicated_in_bot():
 
 def test_no_circular_and_closure_complete():
     root = Path(__file__).resolve().parents[1]
-    src = (root / "bot_commands_state.py").read_text()
+    src = (root / "bot_app" / "commands_state.py").read_text()
     assert "import bot\n" not in src and "from bot import" not in src
-    assert "from bot_state import" in src
+    assert "from bot_app.state import" in src
     # closure 회귀가드: 미해결 global 0(5a 교훈)
-    st = symtable.symtable(src, "bot_commands_state.py", "exec")
+    st = symtable.symtable(src, "bot_app/commands_state.py", "exec")
     top = set(st.get_identifiers())
     bset = set(dir(builtins))
     undef = set()

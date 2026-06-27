@@ -35,7 +35,7 @@ def test_executor_lives_in_execution_and_imports_result_from_risk():
 def test_bot_loops_injects_executor():
     """S3 가드(Codex): production 오케스트레이터(bot_loops)가 실행 executor 를 실제 주입하는지 핀.
     이게 빠지면 reduce_executor=None → 축소 무발동(fail-safe)이라 안전하나 기능 죽음 → 회귀로 검출."""
-    src = (ROOT / "bot_loops.py").read_text()
+    src = (ROOT / "bot_app" / "loops.py").read_text()
     assert "from engine.execute.execution.event_reduce_executor import execute_position_reduce" in src
     assert "reduce_executor=execute_position_reduce" in src
 

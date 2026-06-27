@@ -60,7 +60,7 @@ Loop A(선택, bounded)=완전자동. Loop B(파라미터)=backtest+walk-forward
 - [x] ② 구조매핑 — 20파일 기능군(본 §2).
 - [x] ③ 정밀감사 — 자급 2렌즈(self_evo auto-apply / LLM order-path) + 리드 직접 read(.env·scheduler.json·weapon_weights_store).
 - [x] ④ 검수 — **Codex MCP(§6 강제, thread 019eec88)**: lookahead S0 HOLDS·order-path S0 HOLDS + ⭐S1 적발(weapon_weight ARMED·OOS 부재).
-- [x] ⑤ 보완 — bot_scan.py:690 "default OFF" 오해소지 주석 정정(실 ARMED 상태 명시). S1=task chip(대표님 결정).
+- [x] ⑤ 보완 — bot_app/scan.py:690 "default OFF" 오해소지 주석 정정(실 ARMED 상태 명시). S1=task chip(대표님 결정).
 - [x] ⑥ 재검수 — Codex 가 .env 실증(scheduler=1·override·실행흔적). pytest 영향 0(주석만).
 - [x] ⑦ 완료보고서(본 문서) + research.md + MIRROR_SWEEP §3 #15.
 
@@ -77,7 +77,7 @@ Loop A(선택, bounded)=완전자동. Loop B(파라미터)=backtest+walk-forward
 검수1 self_evo lookahead/snooping HOLDS(①②), auto-apply ③④=BROKEN-as-stated(.env ARMED)→S1. 검수2 order-path S0 HOLDS. 검수3 S2 2건=by-design/runtime무영향. **S0 residual no. Stage2 scheduler effectful 전 walk-forward 필수.**
 
 ### 보완 + 백로그
-- 보완: bot_scan.py:690 주석 정정(false-safety 제거).
+- 보완: bot_app/scan.py:690 주석 정정(false-safety 제거).
 - 백로그(chip/codex_required): weapon_weight WFA/OOS 게이트(대표님 결정) · CVaR 노출상한(ADD/HEDGE) · OOD 동적 shrinkage · action-proxy 은퇴 · entry_param W3 dead-link.
 
 > **learn 계층 2/2 완료** — 다음 infra 7 leaf(common/state/policy/ops/notify/ws/backtest, 경량).

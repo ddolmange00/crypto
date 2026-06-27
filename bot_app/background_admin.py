@@ -12,7 +12,7 @@ import logging
 import os
 import time
 
-from bot_state import _state, _state_lock
+from bot_app.state import _state, _state_lock
 
 logger = logging.getLogger("bot")
 

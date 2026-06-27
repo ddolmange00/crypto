@@ -8,7 +8,7 @@
 ## 2026-06-21 — 미러 스윕 #2 감사 (3파일) + SOTA 생성리서치
 
 ### 감사 findings (researcher, S0/S1=0, file:line)
-- **S0/S1 = 0.** `micro_score`→risk/gate 경로는 **fail-safe**: `check_micro_hard_block` enforce 지점(bot_scan.py:829)은 *신호를 차단*(보수적)뿐, 실거래누수/킬스위치우회/과대 size 통과 아님. micro_score delta 는 confluence.score(0-100 클램프, confluence.py:373)로만 흘러 risk_pct/qty/leverage 직접 산식에 미유입(grep 확인). lookahead 없음(producer candles[-1]=확정봉). 계약 정합(producer microstructure_signal.py:532 ↔ consumer micro_score.py:93).
+- **S0/S1 = 0.** `micro_score`→risk/gate 경로는 **fail-safe**: `check_micro_hard_block` enforce 지점(bot_app/scan.py:829)은 *신호를 차단*(보수적)뿐, 실거래누수/킬스위치우회/과대 size 통과 아님. micro_score delta 는 confluence.score(0-100 클램프, confluence.py:373)로만 흘러 risk_pct/qty/leverage 직접 산식에 미유입(grep 확인). lookahead 없음(producer candles[-1]=확정봉). 계약 정합(producer microstructure_signal.py:532 ↔ consumer micro_score.py:93).
 - **[S2 accepted] funding dead-store** — `micro_score.py:104-110`: funding_side/funding_str/funding_weight 계산 후 `_ = funding_side`·`_ = funding_str*cfg.funding_weight` 로 **폐기**. → config `funding_weight`/`extreme_funding_only` 가 score 에 **무영향**(silent no-op). 결함은 아니나(안전) misleading. 해소 = wire(behavior 변경, 데이터/Codex) vs remove(설계 결정) — defer.
 - **[S2 accepted] tier_risk_multiplier dead** — `tier.py:41` 정의+re-export+`__all__` 뿐 소비자 0(IMP-085 1단계, sizing 미배선). slippage_model.py:68 의 동명-유사 `tier_multiplier`는 별개(충돌 X). IMP-085 2단계 배선 의향 = 대표님 결정 시 정리(투기 삭제 금지).
 - **[S3 accepted] OBI/TFI 이중카운트** — producer(microstructure_signal.py:514)가 이미 OBI+TFI confluence 를 net_strength 에 가산 → micro_score.py:119-131 이 또 boost. 동일 신호 과대가중(문서화된 "academic boost", score 클램프로 폭주 불가). IC 데이터로 정합화(봇ON 후).

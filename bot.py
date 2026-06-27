@@ -105,7 +105,7 @@ logger = logging.getLogger("bot")
 # 여기서 re-export 하여 기존 `bot._state` / `from bot import _state` /
 # `monkeypatch.setattr(bot._state, ...)` 가 동일 싱글톤 객체를 가리키도록 보존(identity 유지).
 # ------------------------------------------------------------------
-from bot_state import (  # noqa: E402
+from bot_app.state import (  # noqa: E402
     BotState,
     _state,
     _state_lock,
@@ -119,7 +119,7 @@ from bot_state import (  # noqa: E402
 )
 
 # [P8 2026-06-19] 가격/valuation helper 는 bot_valuation 으로 추출(bot.py orchestrator 분리).
-from bot_valuation import (  # noqa: E402
+from bot_app.valuation import (  # noqa: E402
     _price_authority,
     _get_mark_price,
     _valuation_use_last,
@@ -128,14 +128,14 @@ from bot_valuation import (  # noqa: E402
     _get_valuation_price,
 )
 # [P8 2026-06-19 Tier2] 상태/손익 메시지 빌더는 bot_status 로 추출.
-from bot_status import (  # noqa: E402
+from bot_app.status import (  # noqa: E402
     _build_pnl_summary,
     _build_status_message,
     handle_start,
     handle_status,
 )
 # [P8 2026-06-19 Tier3] 의존 없는 텔레그램 명령 handler 13종은 bot_commands_leaf 로 추출.
-from bot_commands_leaf import (  # noqa: E402
+from bot_app.commands_leaf import (  # noqa: E402
     handle_keyboard,
     handle_help,
     handle_review,
@@ -151,7 +151,7 @@ from bot_commands_leaf import (  # noqa: E402
     handle_killall,
 )
 # [P8 2026-06-19 Tier4] 대시보드 export·검토준비 알림 admin 함수는 bot_background_admin 로 추출.
-from bot_background_admin import (  # noqa: E402
+from bot_app.background_admin import (  # noqa: E402
     _maybe_export_crypto_dashboard,
     _load_alerted_review_codes,
     _persist_alerted_review_codes,
@@ -159,7 +159,7 @@ from bot_background_admin import (  # noqa: E402
     _maybe_alert_review_readiness,
 )
 # [P8 2026-06-19 Tier5a] scan-pass helper 23종은 bot_scan_helpers 로 추출(core·loop 가 재노출 경유 호출).
-from bot_scan_helpers import (  # noqa: E402
+from bot_app.scan_helpers import (  # noqa: E402
     _ws_observe_journal_lock,
     _entry_mark_cache,
     _signal_engine_pool_reuse_enabled,
@@ -187,16 +187,16 @@ from bot_scan_helpers import (  # noqa: E402
     _build_entry_mark_prices,
 )
 # [P8 2026-06-19 Tier5b] scan core 는 bot_scan 로 추출(_scan_loop·handle_scan 가 재노출 경유 호출).
-from bot_scan import _run_scan_once, _run_scan_once_impl, handle_scan  # noqa: E402
+from bot_app.scan import _run_scan_once, _run_scan_once_impl, handle_scan  # noqa: E402
 # [P8 2026-06-19 Tier7] _state 접근 명령 handler 4종은 bot_commands_state 로 추출.
-from bot_commands_state import (  # noqa: E402
+from bot_app.commands_state import (  # noqa: E402
     handle_diagnose,
     handle_ai_status,
     handle_positions,
     handle_stop,
 )
 # [P8 2026-06-19 Tier8] 백그라운드 데몬 loop + WS observe 는 bot_loops 로 추출(main 이 spawn).
-from bot_loops import (  # noqa: E402
+from bot_app.loops import (  # noqa: E402
     _build_monitor_atr_by_symbol,
     _lookup_ai_native_signal_scores,
     _sync_position_state_from_broker,

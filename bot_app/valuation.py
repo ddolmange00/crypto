@@ -16,7 +16,7 @@ import os
 import time
 from typing import Optional
 
-from bot_state import _state, _state_lock
+from bot_app.state import _state, _state_lock
 
 
 def _price_authority() -> str:

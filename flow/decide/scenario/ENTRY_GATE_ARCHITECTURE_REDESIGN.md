@@ -11,7 +11,7 @@
 
 ### [정정 1] 며칠 0-fill 의 ★즉효 단일원인 = kill_switch active (곱붕괴 아님)
 - `data/kill_switch.json`: `active=true, reason=binance_unstable_consecutive_fails_4, mode=entry_only, ts=2026-06-26T09:59:16`.
-- 이 1개가 `risk_engine.py:217`(main) + `bot_loops.py:629`(fastpath) 에서 **양 경로 100% 진입 차단**. 곱이
+- 이 1개가 `risk_engine.py:217`(main) + `bot_app/loops.py:629`(fastpath) 에서 **양 경로 100% 진입 차단**. 곱이
   아무리 높아도 마지막 단일 hard veto 가 전건 차단.
 - **생산자 = `exchange_incident_monitor.py:32` `_CONSECUTIVE_FAIL_WARN=3`** → ping 3연속 실패 시 entry_only
   트립(reason `_4`). **코드 주석(:36) 자체가 "testnet WS 1초 끊김(1011 keepalive)에 과민" 자인.**
@@ -20,7 +20,7 @@
   안전경계 내 완화 가능(실주문 누수 무관).
 
 ### [정정 2] shadow 88%(OBI 46% + rvol 42%)는 ★fill 무관 DEAD loop 오진
-- 내 초기 분석(shadow_trades.jsonl 88% 차단)은 **위치 오진**. `bot_scan.py:758-761` **코드 주석이
+- 내 초기 분석(shadow_trades.jsonl 88% 차단)은 **위치 오진**. `bot_app/scan.py:758-761` **코드 주석이
   "candidate 루프는 fill 기준 DEAD(enqueue 가 게이트보다 앞, 실제 fill=scenario watcher)" 명시.**
 - 즉 candidate-loop 의 alt_gate(rvol)·micro(OBI)·adx·news 게이트는 `blocked_opportunity` 를 **기록만**
   하고 `continue` 로 끝나 **실제 체결을 막지 않는다**(enqueue 는 이미 `build_entry_decision` 내부
@@ -46,12 +46,12 @@
 ## 안전 불변식 (hard 유지 필수 — 절대 강등 불가, 적대검증 S0 통과)
 
 리팩터(score-merge) 시 아래는 **별도 chokepoint 로 hard 보존** → 강등해도 S0(실거래누수/kill우회/lookahead) 회귀 없음 확인:
-- **kill_switch** in-memory(`risk_engine.py:214`) + disk(`:217`) + fastpath pre-enqueue(`bot_loops.py:629`) — 정책3. (트립 *임계*만 완화, 게이트 자체는 유지)
+- **kill_switch** in-memory(`risk_engine.py:214`) + disk(`:217`) + fastpath pre-enqueue(`bot_app/loops.py:629`) — 정책3. (트립 *임계*만 완화, 게이트 자체는 유지)
 - **symbol universe**(`risk_engine.py:237`) — 정책2. **broker submit**(`executor.py:840`, mainnet 차단) — 정책1.
 - **주문 단일경로** — main·fastpath 둘 다 `maybe_enqueue_scenario→watcher→fire→executor→risk_engine.evaluate_order` 단일 수렴(`risk_engine.py:211`).
 - **좌표/SL 무결성**: coord-invalid(`scenario_fire.py:90-101`)·scenario_min_sl floor(`:108-112`)·enqueue RR<1.0(`zone_scenario.py:330` grade_from_rr==poor)·room_sufficient(`:323`) — 음수공간/-EV 진입 방지.
 - **파산방지 바닥**: entry requires SL + SL 방향검증(`risk_engine.py:543-545/611`)·per-trade risk cap(`:555`)·liquidation buffer(`:560`)·leverage cap(`:242`)·daily_loss −3%(`:271`)·consecutive_loss≥3(`:273`)·risk_state corrupt fail-closed(`:257`).
-- **위생**: duplicate_position_guard(`executor.py:1474`)·entry_reprice live-mark drift(`:529`, 가짜 0분 TP1 학습오염 방지)·news disaster gate(`bot_scan.py:883`/`pipeline.py:623`).
+- **위생**: duplicate_position_guard(`executor.py:1474`)·entry_reprice live-mark drift(`:529`, 가짜 0분 TP1 학습오염 방지)·news disaster gate(`bot_app/scan.py:883`/`pipeline.py:623`).
 
 ---
 
@@ -82,9 +82,9 @@
 | `pipeline.py:317-324` + `thesis_builder.py:202` disq | ★**fire reason 갭**: 현 scenario_fire 로그 status-only(reason 없음 = "→ blocked"). disq(eqs_poor/panic/over_ext) + TP RE-ANCHOR margin 동반 기록 | `scenario_transitions.jsonl` |
 | `executor.py` 각 blocked return 직전(`420/454/529/1648/1796/1867/679/750`) | per-layer 카운터 + funnel 진입수 + broker submit 통과수 → "14 layer 중 어디서 죽나" | `data/funnel_counts.json` |
 | `scenario_queue.py:421-434/161-190` | watcher: enter1_never_touched(끝물=mark 미회귀)·runaway·ttl·3연속-block-ABORT | `scenario_transitions.jsonl` |
-| `bot_loops.py:619/629/641/655` | fastpath pre-enqueue: entry_danger·kill·grade_c·orphan·enqueue_success (main vs fastpath 차집합) | `data/funnel_counts.json` |
+| `bot_app/loops.py:619/629/641/655` | fastpath pre-enqueue: entry_danger·kill·grade_c·orphan·enqueue_success (main vs fastpath 차집합) | `data/funnel_counts.json` |
 | signal 엔진 evaluate None 사유 (18엔진) | **[추가]** 후보 미생성 1차 곱붕괴 측정 — 엔진별 conjunctive None 사유 카운터 | `data/funnel_counts.json` |
-| `bot_scan.py:766-895` candidate-loop | **신호공급 진단용**(fill 귀속 아님 — DEAD). non-short-circuit 모드로 게이트별 독립 차단율 | (별도, fill-0 진단에 오용 금지) |
+| `bot_app/scan.py:766-895` candidate-loop | **신호공급 진단용**(fill 귀속 아님 — DEAD). non-short-circuit 모드로 게이트별 독립 차단율 | (별도, fill-0 진단에 오용 금지) |
 
 ---
 

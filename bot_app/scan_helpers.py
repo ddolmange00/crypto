@@ -16,7 +16,7 @@ from typing import Any, List, Optional
 
 from engine.time_utils import iso_now_kst
 
-from bot_state import (
+from bot_app.state import (
     _state,
     _state_lock,
     _consume_entry_param_decision,

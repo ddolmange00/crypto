@@ -16,7 +16,7 @@ from typing import Dict, List, Optional, Sequence
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PHASE_STATUS = ROOT / "pipeline" / "improvements" / "PHASE_STATUS.md"
+PHASE_STATUS = ROOT / "pipeline" / "board" / "PHASE_STATUS.md"
 RESULTS_DIR = ROOT / "pipeline" / "results"
 SESSION_NAME_RE = re.compile(r"session_(\d{8})_(\d{4})")
 

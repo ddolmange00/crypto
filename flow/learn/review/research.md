@@ -35,7 +35,7 @@
 
 ### 기타 (S2/S3 backlog)
 - **S1-uncertain (Group C)**: mistake_ledger 위생이 entry_stale/external_close 2축만 — exit-fill artifact(worst_fill_vs_trigger_bps, IMP-337)는 미커버(pack trade dict 미직렬화). record-only advisory 라 결정 무영향, 데이터 축적 후 판정.
-- **S2 (Group A/C)**: get_stats_by_engine fill-guard 미적용(표시전용 확인됨, 학습 소비 시 build_learning_positions 전환) · bot_commands_leaf.py:127 죽은 `added_ids` 키(queued_ids fallback, 표시전용).
+- **S2 (Group A/C)**: get_stats_by_engine fill-guard 미적용(표시전용 확인됨, 학습 소비 시 build_learning_positions 전환) · bot_app/commands_leaf.py:127 죽은 `added_ids` 키(queued_ids fallback, 표시전용).
 - **S3**: improvement_proposer Phase 라벨 stale(skeleton-first 보드와 드리프트).
 
 ### 생성 아이디어

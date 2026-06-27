@@ -47,7 +47,7 @@ STATE_VARS = (
 
 def test_loops_owned_and_reexported():
     bot = importlib.import_module("bot")
-    L = importlib.import_module("bot_loops")
+    L = importlib.import_module("bot_app.loops")
     for name in LOOPS + WS_HELPERS:
         assert hasattr(L, name), f"bot_loops 에 {name} 없음"
         assert getattr(bot, name) is getattr(L, name), f"{name} 재노출 불일치"
@@ -78,11 +78,11 @@ def test_not_duplicated_in_bot():
 
 def test_no_circular_and_closure_complete():
     root = Path(__file__).resolve().parents[1]
-    src = (root / "bot_loops.py").read_text()
+    src = (root / "bot_app" / "loops.py").read_text()
     assert "import bot\n" not in src and "from bot import" not in src
-    assert "from bot_state import" in src
+    assert "from bot_app.state import" in src
     # 완전폐쇄: 미해결 global 0(5a 교훈 — global+assign masking 까지 symtable 로 검증)
-    st = symtable.symtable(src, "bot_loops.py", "exec")
+    st = symtable.symtable(src, "bot_app/loops.py", "exec")
     top = set(st.get_identifiers())
     bset = set(dir(builtins))
     undef = set()
@@ -105,7 +105,7 @@ def test_ws_scalp_joins_single_path_via_build_entry_decision():
     """W1(2026-06-21): WS-scalp 가 dead-end 대신 build_entry_decision(단일경로 enqueue)로 합류."""
     import inspect
 
-    import bot_loops
+    import bot_app.loops as bot_loops
     src = inspect.getsource(bot_loops._ws_kline_consumer)
     # REST scan(bot_scan) 과 동일한 enqueue 경로 — scenario watcher 가 zone 좌표 fire(즉시진입 폐기 유지)
     assert "build_entry_decision" in src

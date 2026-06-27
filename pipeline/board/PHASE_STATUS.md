@@ -98,9 +98,9 @@ producer→consumer 로 이어진다. 아래가 끊긴/엉킨/유령 배선 = St
 
 | # | 끊긴 곳 | 현 상태 | 봉합 방향 |
 |---|---|---|---|
-| W1 | **WS-scalp fast-path** ([bot_loops.py](../../bot_loops.py)) | 🟢 **봉합**(2026-06-21) — dead-end `continue` → REST scan 과 동일 `build_entry_decision`(maybe_enqueue_scenario) 배선 → scalp 이 단일경로(scenario watcher fire) 합류. ws_snap mark 최신 1m close 갱신(Codex S2 보완). Codex S0/S1=0 | (선택) scalp-via-zone 발화율 = 봇 ON 후 관측 |
+| W1 | **WS-scalp fast-path** ([bot_app/loops.py](../../bot_app/loops.py)) | 🟢 **봉합**(2026-06-21) — dead-end `continue` → REST scan 과 동일 `build_entry_decision`(maybe_enqueue_scenario) 배선 → scalp 이 단일경로(scenario watcher fire) 합류. ws_snap mark 최신 1m close 갱신(Codex S2 보완). Codex S0/S1=0 | (선택) scalp-via-zone 발화율 = 봇 ON 후 관측 |
 | W2 | **⑤ scenario→관리 dead-on-arrival** | 🟢 **봉합** — S0a carry + S1 무효화 observe(#3b) + S2 LLM 주입 wired(Codex S0=0). 시나리오가 진입→관리(observe+LLM) 로 흐름 | 남음=S3~S5 enforce(실청산, 대표님+Codex 게이트) |
-| W3 | ✅ **종결(2026-06-23, 대표님 게이트): RETIRE** — entry 좌표 SSOT = zone-scenario 구조좌표. LLM entry-override 부활 안 함(B5 FOMO-치료 재유입·fire-coord S0·오귀속 회피). LLM=진입후 관리 전담. bot_scan.py:1338 명문화, dead 호출 무해·telemetry 잔존 | (LLM 진입조정 필요 시 = 신규 기능 설계, vestige 부활 아님) |
+| W3 | ✅ **종결(2026-06-23, 대표님 게이트): RETIRE** — entry 좌표 SSOT = zone-scenario 구조좌표. LLM entry-override 부활 안 함(B5 FOMO-치료 재유입·fire-coord S0·오귀속 회피). LLM=진입후 관리 전담. bot_app/scan.py:1338 명문화, dead 호출 무해·telemetry 잔존 | (LLM 진입조정 필요 시 = 신규 기능 설계, vestige 부활 아님) |
 | W4 | **학습 폐회로 = Kelly 1개** | weapon weights·engine_params 가 no-op → 사실상 Kelly sizing 만 작동 | Stage 2(봇 ON 데이터) 의존 — Stage 1 에선 배선 경로만 확보 |
 | W5 | ✅ **명료화(R6)** — `manage/monitor`=전략건강 STOP 권고모니터(preset_safety, 테스트 10·flow 문서화)=유령아닌 별개 관심사. `__init__` docstring 에 manage/manage(포지션 생애주기) 경계 명시 | (통합=봇 monitor_loop 일일호출=관측-안전 후속, 봇 ON 시) |
 | W6 | 🔵 **executor 정리 완료(R7)** — `_execute_signal_locked` 668→505(gate 트리오 extract, Codex 행동보존). `_run_scan_once_impl`(1273)·`check_and_act`(1068) = doctrine-defer(opportunistic, 해당 함수 터치 시 동반) | 단계 경계로 분할(위생). 핵심경로 비차단 |

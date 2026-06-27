@@ -73,7 +73,7 @@
 
 ### 2026-06-23 (GATED — ⑤-S4 thesis 무효화 실청산 enforce + W3 RETIRE)
 - **W3**: entry_params LLM override = RETIRE(zone-scenario 좌표=entry SSOT). B5 FOMO-치료 재유입·fire-coord
-  S0·오귀속 회피. LLM=진입후 관리 전담. bot_scan.py:1338 명문화. (ae31741)
+  S0·오귀속 회피. LLM=진입후 관리 전담. bot_app/scan.py:1338 명문화. (ae31741)
 - **⑤-S4** (3ccafc1): would_thesis_exit observe→reduce_only 전량청산 enforce. mode 토글
   (CRYPTO_THESIS_EXIT_MODE default observe=byte-identical/enforce, 대표님 활성). Codex /codex-safety xhigh
   S0=0. S1수정: enforce 종가확인(closed_close) 필수→wick 단발 청산 차단(조기컷 방지). _close_full=reduce_only

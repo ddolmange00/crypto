@@ -46,13 +46,13 @@ build_market_context(snapshot)                       # context.py — snapshot�
 
 ### 3.2 ⭐ 라이브 진입 경로 (facade 는 후보만, 결정은 downstream)
 ```
-evaluate_entry_plans(bot_scan_helpers.py:653) → 후보 → max() → build_entry_decision(engine_profile.py:1417)
+evaluate_entry_plans(bot_app/scan_helpers.py:653) → 후보 → max() → build_entry_decision(engine_profile.py:1417)
 → maybe_enqueue_scenario → scenario_queue(ENTER_1/ENTER_2 상태머신) → fire(build_scenario_signal=좌표 재산출)
 → executor.execute_signal(full gate: kill/duplicate/risk/thesis/seq/fee_edge)
 ```
 - **EntryEngine 게이트 DORMANT**: `for_executor_handoff()`(entry_engine.py:25)가 min_score/conf=0·news=1.01·trigger=False → `_block_reason`/`_risk_pct`(score→0.01/0.0075/0.005) pass-through. risk_pct 실결정 = executor kelly/grade.
 - **facade entry_plan = dead data**: enqueue 는 `carry`(스칼라만)·`build_zone_scenario`(좌표 재산출), fire 는 자체 plan 재부착 → facade plan 미도달. 무해(좌표 미사용=오염0).
-- **dual-impl 아님**: 신규진입 즉시발주 경로 없음(bot_scan.py:1335 `continue`, legacy 폐기). Codex HOLDS 확인.
+- **dual-impl 아님**: 신규진입 즉시발주 경로 없음(bot_app/scan.py:1335 `continue`, legacy 폐기). Codex HOLDS 확인.
 
 ---
 

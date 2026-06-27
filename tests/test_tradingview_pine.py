@@ -2,7 +2,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PINE = ROOT / "tradingview" / "crypto_project_macro_bias.pine"
+PINE = ROOT / "pinescript" / "crypto_project_macro_bias.pine"
 
 
 def test_tradingview_pine_script_contains_v6_indicator_and_alerts():

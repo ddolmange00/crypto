@@ -12,7 +12,7 @@ from typing import Dict, List, Optional, Sequence
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECKLIST_PATH = ROOT / "pipeline" / "improvements" / "PHASE_GATE_CHECKLISTS.md"
+CHECKLIST_PATH = ROOT / "pipeline" / "board" / "PHASE_GATE_CHECKLISTS.md"
 
 
 def parse_checklists(text: str) -> Dict[str, List[str]]:

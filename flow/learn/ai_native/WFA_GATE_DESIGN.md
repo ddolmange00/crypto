@@ -181,7 +181,7 @@
 | S0 | inverted-interval(open>close) 이중소속 | rows 에서 `cdt<odt` drop(dropped) + oos 에 `cdt>t_cut` 배타 봉인 |
 | S1 | relative-centering delta=상대순위인데 OOS=avg≤0 비대칭 → 정당 상대 하향 오veto | **방향일치**(OOS 동일 산식 재적용, `min_cell_override=MIN_OOS`) — `sign(oos_delta)==sign(train_delta)` |
 | S2 | purge count 가 parse-fail 미반영 | `dropped` 별도 카운트(rationale) |
-| S3 | bot_scan.py:690 주석 stale(.env=1 표기) | 현재(.env=0 interim + WFA 구현) 반영 |
+| S3 | bot_app/scan.py:690 주석 stale(.env=1 표기) | 현재(.env=0 interim + WFA 구현) 반영 |
 
 회귀 테스트 추가: `test_gate_relative_downweight_persists_kept`(상대 하향 OOS 지속→keep, 구 로직 오veto 잠금)·`test_gate_inverted_interval_dropped`. pytest 5638 passed.
 

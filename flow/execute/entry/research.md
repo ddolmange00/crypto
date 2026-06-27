@@ -29,10 +29,10 @@
 
 **LIVE 경로(단일 직렬, dual-impl 아님 — Codex HOLDS 확인)**:
 ```
-evaluate_entry_plans(bot_scan_helpers.py:653) → plan.signal 후보 → max() → build_entry_decision(engine_profile.py:1417)
+evaluate_entry_plans(bot_app/scan_helpers.py:653) → plan.signal 후보 → max() → build_entry_decision(engine_profile.py:1417)
 → maybe_enqueue_scenario → scenario_queue → fire(build_scenario_signal, 좌표 재산출) → executor.execute_signal(full gate)
 ```
-bot_scan.py:1325-1335 가 legacy 즉시 execute_signal 폐기·`continue` → **중복주문 경로 없음**.
+bot_app/scan.py:1325-1335 가 legacy 즉시 execute_signal 폐기·`continue` → **중복주문 경로 없음**.
 
 ### 감사 findings
 | sev | finding | 판정 | 처리 |

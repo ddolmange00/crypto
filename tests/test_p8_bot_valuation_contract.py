@@ -23,14 +23,14 @@ VAL_FUNCS = (
 
 
 def test_bot_valuation_owns_functions():
-    val = importlib.import_module("bot_valuation")
+    val = importlib.import_module("bot_app.valuation")
     for name in VAL_FUNCS:
         assert hasattr(val, name), f"bot_valuation 에 {name} 없음"
 
 
 def test_bot_reexports_same_objects():
     bot = importlib.import_module("bot")
-    val = importlib.import_module("bot_valuation")
+    val = importlib.import_module("bot_app.valuation")
     for name in VAL_FUNCS:
         assert getattr(bot, name) is getattr(val, name), (
             f"bot.{name} 가 bot_valuation 과 다른 객체 — 호출부/monkeypatch 정합 깨짐"
@@ -48,6 +48,6 @@ def test_functions_not_duplicated_in_bot():
 def test_bot_valuation_does_not_import_bot():
     """순환 방지: bot_valuation 은 bot 을 import 하지 않는다(bot_state leaf 만)."""
     root = Path(__file__).resolve().parents[1]
-    src = (root / "bot_valuation.py").read_text()
+    src = (root / "bot_app" / "valuation.py").read_text()
     assert "import bot\n" not in src and "from bot import" not in src
-    assert "from bot_state import" in src
+    assert "from bot_app.state import" in src

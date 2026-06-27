@@ -15,14 +15,14 @@ STATUS_FUNCS = ("_build_pnl_summary", "_build_status_message")
 
 
 def test_bot_status_owns_functions():
-    mod = importlib.import_module("bot_status")
+    mod = importlib.import_module("bot_app.status")
     for name in STATUS_FUNCS:
         assert hasattr(mod, name)
 
 
 def test_bot_reexports_same_objects():
     bot = importlib.import_module("bot")
-    mod = importlib.import_module("bot_status")
+    mod = importlib.import_module("bot_app.status")
     for name in STATUS_FUNCS:
         assert getattr(bot, name) is getattr(mod, name)
 
@@ -37,7 +37,7 @@ def test_functions_not_duplicated_in_bot():
 
 def test_bot_status_does_not_import_bot():
     root = Path(__file__).resolve().parents[1]
-    src = (root / "bot_status.py").read_text()
+    src = (root / "bot_app" / "status.py").read_text()
     assert "import bot\n" not in src and "from bot import" not in src
-    assert "from bot_state import" in src
-    assert "from bot_valuation import" in src
+    assert "from bot_app.state import" in src
+    assert "from bot_app.valuation import" in src

@@ -27,12 +27,12 @@
 
 | # | 결함 | 실코드 | 진단 |
 |---|---|---|---|
-| S1 | **수동 점수 보너스** — 엔진별 hand-assigned score(+3 등)·MTF 가산 boost +5/+12/+20/+30 | `multi_tf_confluence.py:49-61`·`trend_pullback.py:298`·`bot_scan.py:853` | ①의 D1(수동 가산상수)과 동형 — 상관 엔진 이중카운트, IC 무가중 |
-| S2 | **cross-engine 합의 observe만** — 직교그룹 합의(slice A √N_eff) 측정만, 점수 미반영 | `bot_scan.py:626-647`(cross_engine_confluence observe) | 합의가 등급으로 안 들어감 → selectivity 미작동 |
+| S1 | **수동 점수 보너스** — 엔진별 hand-assigned score(+3 등)·MTF 가산 boost +5/+12/+20/+30 | `multi_tf_confluence.py:49-61`·`trend_pullback.py:298`·`bot_app/scan.py:853` | ①의 D1(수동 가산상수)과 동형 — 상관 엔진 이중카운트, IC 무가중 |
+| S2 | **cross-engine 합의 observe만** — 직교그룹 합의(slice A √N_eff) 측정만, 점수 미반영 | `bot_app/scan.py:626-647`(cross_engine_confluence observe) | 합의가 등급으로 안 들어감 → selectivity 미작동 |
 | S3 | **패턴 = 기하 trigger** — 11 chart_patterns가 확인조건 없이 fail_soft 발화 | `crypto_engine_taxonomy.py:173-185` | folklore(대칭삼각/페넌트/표준플래그) 차단 안 됨; 기하≠수익(Lo 2000) |
 | S4 | **시나리오 = MR 기하 강제** — momentum 엔진도 born_pct 풀백/tight-SL로 환원 | `zone_scenario.py:76-148`·[[project_step4_named_scenarios]] | breakout/sweep 의 close-기반 state 미추적(7-state 미빌드) |
 | S5 | **anticipatory/exhaustion 미분리** — 1m momentum=움직임 끝물 추격(−EV) | over_extension_gate observe·dormant(thesis D7) | absorption(시작) vs exhaustion(끝) order-flow 판별 부재 |
-| S6 | **EngineRegistry 미통합** — core 18 하드코딩 + plugin 32 taxonomy 이중경로 | `bot_scan.py:184-211`·`crypto_engine_taxonomy.py:154` | 등록 drift·신규엔진 마찰. `@register_engine` self-declared 미완(`engine_registry.py:13`) |
+| S6 | **EngineRegistry 미통합** — core 18 하드코딩 + plugin 32 taxonomy 이중경로 | `bot_app/scan.py:184-211`·`crypto_engine_taxonomy.py:154` | 등록 drift·신규엔진 마찰. `@register_engine` self-declared 미완(`engine_registry.py:13`) |
 
 **이미 완료(재-gap 금지)**: 방향=setup SSOT(3 hard-veto site 전부 전환, [[DIRECTION_LOGIC_REDESIGN]] locked)·thesis_builder fire-veto 배선·grade/style 직교·engine lifecycle·STEP4 S1/S2/S3 기하·scenario fire 파이프라인.
 

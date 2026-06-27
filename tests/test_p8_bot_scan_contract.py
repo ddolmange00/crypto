@@ -16,7 +16,7 @@ from pathlib import Path
 
 def test_core_owned_and_reexported():
     bot = importlib.import_module("bot")
-    sc = importlib.import_module("bot_scan")
+    sc = importlib.import_module("bot_app.scan")
     for name in ("_run_scan_once", "_run_scan_once_impl"):
         assert hasattr(sc, name)
         assert getattr(bot, name) is getattr(sc, name)
@@ -35,18 +35,18 @@ def test_core_not_duplicated_in_bot():
 
 def test_bot_scan_no_circular_to_bot():
     root = Path(__file__).resolve().parents[1]
-    src = (root / "bot_scan.py").read_text()
+    src = (root / "bot_app" / "scan.py").read_text()
     assert "import bot\n" not in src and "from bot import" not in src
-    assert "from bot_state import" in src
-    assert "from bot_scan_helpers import" in src
+    assert "from bot_app.state import" in src
+    assert "from bot_app.scan_helpers import" in src
 
 
 def test_bot_scan_no_unresolved_globals():
     """closure 회귀가드(5a 교훈): bot_scan.py 의 free global 이 전부 import/정의/builtin 으로
     해소되는지 symtable 로 검증. 유일 예외 = _grade_regime(`in locals()` 가드된 dead 참조, byte-identical)."""
     root = Path(__file__).resolve().parents[1]
-    src = (root / "bot_scan.py").read_text()
-    st = symtable.symtable(src, "bot_scan.py", "exec")
+    src = (root / "bot_app" / "scan.py").read_text()
+    st = symtable.symtable(src, "bot_app/scan.py", "exec")
     top = set(st.get_identifiers())
     bset = set(dir(builtins))
     undef = set()

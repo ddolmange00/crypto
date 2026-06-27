@@ -122,7 +122,7 @@ engine/risk/risk/
 - **S3** tp_policy backtest-only · SEQ side exact-match(latent) · portfolio-heat default OFF(by-design).
 
 ### Codex MCP 독립검수 (thread 019eeb93)
-대표님 교정(2026-06-22)대로 `mcp__codex__codex`(xhigh, read-only)로 5 invariant REFUTE 의뢰. 결과: D8 tighten-only·loss-gate worst-case·Kelly oversize-불가 = **HOLDS 독립확인**(pyramiding/add-on/ladder 전부 risk gate 경유). carve-out: production wiring 안전하나 **event_reduce_executor.py:62-68 `risk_engine is None`→broker 직접 = ALL_BLOCK 우회(S2, leaf #11)** 적발 — reduce_only·production 주입(`bot_loops.py:1304`)·testnet 이라 S0 아님이나 self-stack(맹점 공유)이 놓친 nuance. kill fail-direction: missing≠corrupt 정밀화(missing 파일 fail-open=평시 정상). **독립 2차모델이 self-stack 맹점 1건 보완 = 대표님 "독립성이 가치" 실증.**
+대표님 교정(2026-06-22)대로 `mcp__codex__codex`(xhigh, read-only)로 5 invariant REFUTE 의뢰. 결과: D8 tighten-only·loss-gate worst-case·Kelly oversize-불가 = **HOLDS 독립확인**(pyramiding/add-on/ladder 전부 risk gate 경유). carve-out: production wiring 안전하나 **event_reduce_executor.py:62-68 `risk_engine is None`→broker 직접 = ALL_BLOCK 우회(S2, leaf #11)** 적발 — reduce_only·production 주입(`bot_app/loops.py:1304`)·testnet 이라 S0 아님이나 self-stack(맹점 공유)이 놓친 nuance. kill fail-direction: missing≠corrupt 정밀화(missing 파일 fail-open=평시 정상). **독립 2차모델이 self-stack 맹점 1건 보완 = 대표님 "독립성이 가치" 실증.**
 
 ### 백로그 핵심 (leaf #11 우선): event_reduce None-branch should_block_exit 일관화/risk_engine 필수화(order-path→Codex+대표님).
 

@@ -25,7 +25,7 @@
 ### 렌즈 A — env 거버넌스 + 분류/플러그인 (governance·taxonomy·entry_plugins·dashboard_env)
 - **env governance 안전플래그 정합 = YES**: governance 가 선언하는 default(`disaster_stop="1"`·`buffer_bps="50"`, governance.py:178-179)가 실코드 getenv default(`binance_virtual.py:564,612`)와 **정확히 일치**(드리프트 0). 드리프트 가드 테스트 존재(`test_crypto_env_governance.py:152-170`).
 - **위험 default 완화 = NO**: governance 는 **런타임 안전게이트가 아니라 read-only 감사 도구**(유일 소비처 = `scripts/crypto_env_surface_report.py`, bot.py grep 0). kill_switch/broker/mode 결정 미관여 → S0 표면 자체가 없음.
-- **플러그인 레지스트리 = 정상**: `_CRYPTO_ENTRY_PLUGIN_SPECS`(taxonomy.py:156-188) 31 flag 전부 고유, 중복 없음. folklore 6종 default-OFF(`:182-187`)가 `pattern_reliability.FOLKLORE_ENGINES`(C-5 차단)와 정합. append dedup 대칭(plugins.py:19-20,30-31). bot_scan 배선 정합(`bot_scan_helpers.py:634-644`).
+- **플러그인 레지스트리 = 정상**: `_CRYPTO_ENTRY_PLUGIN_SPECS`(taxonomy.py:156-188) 31 flag 전부 고유, 중복 없음. folklore 6종 default-OFF(`:182-187`)가 `pattern_reliability.FOLKLORE_ENGINES`(C-5 차단)와 정합. append dedup 대칭(plugins.py:19-20,30-31). bot_scan 배선 정합(`bot_app/scan_helpers.py:634-644`).
 - **taxonomy 분류** = 라벨/대시보드용, 학습 귀속 오귀속 경로 없음.
 
 ### 렌즈 B — 대시보드/시각화 (dashboard_state·algorithms·fetch·autostart)

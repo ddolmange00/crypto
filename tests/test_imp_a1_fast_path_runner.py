@@ -631,8 +631,8 @@ class _FpSig:
 
 def test_route_fast_path_no_snapshot_skips():
     """snapshot 미조달(최초 scan 전) → fail-soft skip(False)."""
-    import bot_state
-    from bot_loops import route_fast_path_signal_to_scenario
+    import bot_app.state as bot_state
+    from bot_app.loops import route_fast_path_signal_to_scenario
     with bot_state._last_snapshots_lock:
         bot_state._last_snapshots.pop("BTCUSDT", None)
     assert route_fast_path_signal_to_scenario(_FpSig()) is False
@@ -640,8 +640,8 @@ def test_route_fast_path_no_snapshot_skips():
 
 def test_route_fast_path_killswitch_blocks(monkeypatch):
     """kill switch 활성 → fail-CLOSED skip(False) — 우회 절대 금지(CLAUDE.md §2)."""
-    import bot_state
-    from bot_loops import route_fast_path_signal_to_scenario
+    import bot_app.state as bot_state
+    from bot_app.loops import route_fast_path_signal_to_scenario
     with bot_state._last_snapshots_lock:
         bot_state._last_snapshots["BTCUSDT"] = object()  # entry_price=0 → _dc.replace 안 함
     with bot_state._state_lock:

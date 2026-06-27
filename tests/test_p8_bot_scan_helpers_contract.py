@@ -41,7 +41,7 @@ HELPERS = (
 
 def test_helpers_owned_and_reexported():
     bot = importlib.import_module("bot")
-    H = importlib.import_module("bot_scan_helpers")
+    H = importlib.import_module("bot_app.scan_helpers")
     for name in HELPERS:
         assert hasattr(H, name), f"bot_scan_helpers 에 {name} 없음"
         assert getattr(bot, name) is getattr(H, name), f"{name} 재노출 불일치"
@@ -60,17 +60,17 @@ def test_helpers_not_duplicated_in_bot():
 def test_scan_helpers_no_circular_to_bot():
     """완전폐쇄: bot_scan_helpers 는 bot/bot_scan 을 import 하지 않는다(bot_state·engine 만)."""
     root = Path(__file__).resolve().parents[1]
-    src = (root / "bot_scan_helpers.py").read_text()
+    src = (root / "bot_app" / "scan_helpers.py").read_text()
     assert "import bot\n" not in src and "from bot import" not in src
-    assert "import bot_scan\n" not in src and "from bot_scan import" not in src
-    assert "from bot_state import" in src
+    assert "import bot_app.scan as bot_scan\n" not in src and "from bot_app.scan import" not in src
+    assert "from bot_app.state import" in src
 
 
 def test_module_global_closure_no_nameerror():
     """Codex S1/S2 회귀가드: 이동 helper 가 쓰는 모듈전역(_entry_mark_cache·
     _ENTRY_MARK_MAX_AGE_SEC·_ws_observe_journal)이 함께 이동돼 NameError 안 남.
     identity 계약만으론 못 잡는 LOAD_GLOBAL 해소를 실제 실행으로 검증."""
-    H = importlib.import_module("bot_scan_helpers")
+    H = importlib.import_module("bot_app.scan_helpers")
     bot = importlib.import_module("bot")
     # 공유 모듈전역 존재 + scan core 와 _entry_mark_cache 공유
     assert hasattr(H, "_entry_mark_cache")

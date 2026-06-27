@@ -153,7 +153,7 @@ def test_default_system_values_are_code_defaults_not_env_overrides():
     env = load_env_key_values(Path(".env"))
     # P8: bot.py 의 env-사용 코드가 bot_scan.py 등 bot_*.py 모듈로 분리됨 → 전체 glob 스캔.
     usages = collect_crypto_env_usages(
-        [*sorted(Path(".").glob("bot*.py")), Path("engine"), Path("config"), Path("scripts")]
+        [*sorted(Path(".").glob("bot*.py")), *sorted(Path("bot_app").glob("*.py")), Path("engine"), Path("config"), Path("scripts")]
     )
     usage_by_key = {}
     for usage in usages:
