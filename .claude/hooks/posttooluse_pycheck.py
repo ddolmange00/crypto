@@ -107,11 +107,41 @@ def _seen_path(session_id: str) -> str:
     return os.path.join(tempfile.gettempdir(), f"crypto_bash_backstop_{safe or 'default'}.json")
 
 
+# Root-level .md files that legitimately live at the repo root (allowlist).
+_MD_ROOT_ALLOW = {"Home.md", "CLAUDE.md", "AGENTS.md", "GEMINI.md", "README.md"}
+
+
+def _md_placement_warn(rel: str) -> str:
+    """Non-blocking nudge when a new .md lands at the repo root off-allowlist.
+
+    Phase D (FILE_ORG_OBSIDIAN_DESIGN §5): the prime sprawl vector is a stray .md
+    dumped at the project root. Subfolder docs (pipeline/, flow/, docs/, .claude/,
+    co-located README) are fine, so we only flag root-level off-allowlist .md.
+    Alert only — placement is the lead's call (DOC_PLACEMENT.md = SSOT).
+    """
+    if "/" not in rel and rel.endswith(".md") and rel not in _MD_ROOT_ALLOW:
+        return (
+            f"📂 새 .md 가 레포 루트에 생성됨: {rel} — DOC_PLACEMENT.md SSOT 위반 가능. "
+            "pipeline/(board·tasks·results) 또는 flow/<layer>/<pkg>/ 로 옮기고 "
+            "frontmatter(type/status/updated/tags) 추가 권장. (강제 아님 — 알림)"
+        )
+    return ""
+
+
 def _handle_edit(tool_input: dict, project_dir: str) -> None:
     file_path = tool_input.get("file_path") or tool_input.get("filePath") or ""
-    if not file_path.endswith(".py") or not os.path.isfile(file_path):
+    if not file_path.endswith((".py", ".md")) or not os.path.isfile(file_path):
         sys.exit(0)
+    rel = (
+        file_path[len(project_dir):].lstrip("/")
+        if file_path.startswith(project_dir)
+        else file_path
+    )
     messages = []
+    if file_path.endswith(".md"):
+        messages.append(_md_placement_warn(rel))
+        _emit("\n\n".join(m for m in messages if m))
+        return
     compile_result = subprocess.run(
         [sys.executable, "-m", "py_compile", file_path],
         capture_output=True,
@@ -122,11 +152,6 @@ def _handle_edit(tool_input: dict, project_dir: str) -> None:
             "⚠️ py_compile FAILED for "
             f"{os.path.basename(file_path)}:\n{compile_result.stderr.strip()[:800]}"
         )
-    rel = (
-        file_path[len(project_dir):].lstrip("/")
-        if file_path.startswith(project_dir)
-        else file_path
-    )
     if _is_protected_py(rel):
         messages.append(_scan_text(project_dir, [file_path]))
     _emit("\n\n".join(m for m in messages if m))
