@@ -110,7 +110,7 @@ data/
 | **A. 죽은/고아 제거** | ✅ **완료(`e722bec`)** — sqlite 죽은설정(참조0) 삭제 · nightly 194 abc123 고아 삭제 · backtest_enriched 빈디렉터리 삭제. llm_advice_log·evolution_history reader 배선/cap = C로 이월 | 🟢 | ✅ |
 | **B. 경로 SSOT 수렴** | ✅ **완료(`e6d43f2`+`5cbc219`)** — engine 내 모듈별 root 재계산(`parents[3]`/`dirname×4`, 19모듈) → **canonical `config.settings.PROJECT_ROOT`** 단일 수렴(byte-identical 검증). `data_rollup.py` cwd-상대 default(`"data"`) → 절대(실 cwd 버그 제거). kill_switch(정책3) 깊이취약성 근절. **engine fragile root 잔존 0.** ⚠️ 개별 file path 는 여전히 각 모듈서 `PROJECT_ROOT/"data"/X` 빌드(full per-path settings 필드는 미완) → D 는 모듈별 서브폴더 문자열 수정 필요(root 는 canonical) | 🟠→완료 | ✅ |
 | **C. 보존정책 완성** | data_rollup prune 대상에 ai_native_actions(최우선)·reports/observe 저널군 추가 + healthcheck.log logrotate + pending_actions 생애주기 + (A이월) llm_advice_log·evolution_history reader/cap | 🟠 learning_loop(§6 검수) | ⬜ |
-| **D. 폴더 재분류** | §3 구조로 mv(데이터 gitignore). B 로 root canonical → 모듈별 데이터 서브폴더 문자열(`"data"`→`"data/learning"` 등) 수정 + settings dir 필드 | 🟠 봇 OFF | ⬜ |
+| **D. 폴더 재분류 (settings-SSOT 경유 — 대표님 택)** | **방식**: ①settings 경로필드(현위치) ②사이트→`settings.X` 치환 ③분류dir값+mv. ✅ **D-1 토대(`b8de6d5`)**: settings 34 경로필드 정의(byte-identical). ⬜ **D-1b 사이트치환**(trade_log 57·entry_decisions 31=신중, split-brain grep 검증) ⬜ **D-2 mv**(분류dir 6줄+파일이동). ⚠️ blast radius 큼(데이터 gitignore=git보호0) → 신중·단독 권장 | 🟠 봇 OFF + split-brain 위험 | 🟡 토대 완료 |
 | **E. 양식 업그레이드** | entry_decisions 슬림화(§4, 6.3KB→<2KB) · schema 버전 · 명칭 | 🟠 learning_loop(§6) | ⬜ (슬림화 설계 후 결정) |
 
 권장 순서: **A✅ → B✅ → C(보존) → D(재분류) → E(양식).** 다음 = C 또는 D.
