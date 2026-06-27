@@ -27,6 +27,21 @@
 5. 외부자료? → material_intake + 흡수원장. 영속 교훈/결정? → memory.
 6. 위 어디에도 안 맞음 → **만들지 마라**(임시면 `/tmp`).
 
+## Frontmatter 표준 (Obsidian/Dataview 색인 — 신규 .md 권장)
+
+신규 문서 상단에 YAML frontmatter. 이게 Obsidian Dataview 쿼리 키 = 탐색 자동화.
+```yaml
+---
+type: design | task | result | board | reference | research   # 문서 종류
+status: active | done | dormant | superseded                  # 생애상태
+component: observe/analysis | decide/signal | ... (해당 시)     # flow 엔진 매핑
+updated: YYYY-MM-DD
+tags: [crypto, ...]
+---
+```
+- 탐색 허브 = 루트 `Home.md`(MOC). Dataview 설치 시 활성 tasks·flow 설계·최근 results 자동표.
+- frontmatter 없어도 폴더/mtime 기반 Dataview는 동작(있으면 더 풍부한 쿼리).
+
 ## 가지치기 정책 (증식 억제)
 
 - **`pipeline/results/`**: 세션결과는 누적된다. **분기마다** 6개월 초과분을 `pipeline/results/_archive/<YYYY-Q#>/` 로 이동(삭제 아님). ⚠️ 이동 전 `rg -l "results/session_<파일>" --glob '!_archive/**'` 로 참조 확인(참조 있으면 보존). git 추적이라 가역.

@@ -29,11 +29,9 @@ venv/
 project_brain/state/locks/*.lock
 
 # === 옵시디언 ===
-# 프로젝트 루트는 vault 아님 (vault = project_brain/ 폴더). 루트 .obsidian 무시
+# 루트가 vault (Home.md MOC). .obsidian 설정·플러그인 바이너리(Dataview 2.3MB)는 머신-로컬 → 무시.
+# vault 콘텐츠(Home.md·board/flow/*.md)는 추적됨. (project_brain vault 은퇴 2026-06-27)
 /.obsidian/
-# aibrain vault: 플러그인 설정은 공유, 워크스페이스/캐시는 머신-로컬
-project_brain/.obsidian/workspace*
-project_brain/.obsidian/cache
 .hypothesis/
 .mutmut-cache
 html/
