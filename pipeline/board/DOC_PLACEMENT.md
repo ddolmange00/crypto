@@ -8,8 +8,8 @@
 | 무엇을 쓰나 | 어디에 (SSOT) | 형식 |
 |---|---|---|
 | 활성 Phase·다음작업·컴포넌트 상태 | `pipeline/board/PHASE_STATUS.md` | 1개 보드(누적 갱신) |
-| 컴포넌트 설계(공식·수치·계약) | `pipeline/board/<NAME>_REDESIGN.md` | 컴포넌트당 1개 설계문서 |
-| 슬라이스 작업(자료조사·계획·구현노트) | `flow/<layer>/<pkg>.md` | 패키지당 1개, **날짜 누적**(새 파일 X) |
+| 엔진별 계획·설계·자료조사 | `flow/<layer>/<pkg>/` (plan·research·설계 co-located) | 엔진당 1곳, **날짜 누적** |
+| **지시 1건 활성 작업기록(설계계획→구현)** | `pipeline/tasks/YYYY-MM-DD_<slug>.md` | **임시 scratch — 완료시 distill 후 삭제** |
 | 세션 결과·증거 | `pipeline/results/session_<날짜>_<주제>.md` | 세션당 1개 |
 | 외부자료 마이닝 기록 | `pipeline/material_intake/` + `~/aibrain/library/ABSORPTION_LEDGER.md` | intake 레코드 + 흡수 매핑 |
 | 영속 사실(교훈·선호·결정) | memory 파일(자동 recall) | 사실당 1개 원자 파일 |
@@ -20,11 +20,11 @@
 
 ## 신규 doc 결정 트리
 
-1. 활성 작업 추적? → PHASE_STATUS(상태) / flow(슬라이스노트). **새 파일 X, 기존에 누적.**
-2. 설계? → `pipeline/board/<NAME>_REDESIGN.md`(컴포넌트당 1개).
-3. 세션 결과? → `pipeline/results/session_*` 1개.
-4. 외부자료? → material_intake + 흡수원장.
-5. 영속 교훈/결정? → memory.
+1. **대표님 지시 1건 작업 시작?** → `pipeline/tasks/<날짜>_<slug>.md` 생성(설계계획→구현 기록). **완료시 distill(설계→flow·증거→results·Phase→board) 후 삭제.**
+2. 엔진 방향·설계·자료조사? → `flow/<layer>/<pkg>/`(plan·research). **새 파일 X, 누적.**
+3. Phase 큰틀/상태? → `board/PHASE_STATUS.md`.
+4. 세션 결과? → `pipeline/results/session_*` 1개.
+5. 외부자료? → material_intake + 흡수원장. 영속 교훈/결정? → memory.
 6. 위 어디에도 안 맞음 → **만들지 마라**(임시면 `/tmp`).
 
 ## 가지치기 정책 (증식 억제)

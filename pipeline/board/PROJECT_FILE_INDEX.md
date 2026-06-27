@@ -37,6 +37,7 @@
 | `pipeline/results/ROLE_OUTPUT_CONTRACT.md` | Required output contract for specialist role results. |
 | `pipeline/material_intake/README.md` | Required workflow for source-based idea extraction. |
 | `pipeline/material_intake/TEMPLATE.md` | Required template for material intake records. |
+| `pipeline/tasks/<date>_<slug>.md` | 지시 1건 in-flight 작업 스크래치(설계계획→구현). 임시 — 완료시 distill(설계→flow·증거→results·Phase→board) 후 삭제. README=lifecycle. |
 | Latest `pipeline/results/session_*` | Saved implementation/test evidence from recent sessions. |
 
 ---

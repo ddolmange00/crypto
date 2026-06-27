@@ -8,7 +8,7 @@
 
 Before planning or changing code in a new session:
 
-- **Current operating SSOT (read these):** `pipeline/board/PHASE_STATUS.md` (Phase/design authority) · `flow/<layer>/<pkg>.md` (slice work) · `pipeline/results/session_*` (evidence) · auto-recalled memory files · `~/aibrain/library/` (cross-project knowledge archive / absorption ledger).
+- **Current operating SSOT (read these):** `pipeline/board/PHASE_STATUS.md` (Phase/design authority) · `flow/<layer>/<pkg>/` (engine plan·design·research) · `pipeline/tasks/<date>_<slug>.md` (지시 1건 in-flight 작업기록 — 설계계획→구현, 완료시 distill 후 삭제) · `pipeline/results/session_*` (evidence) · auto-recalled memory files · `~/aibrain/library/` (cross-project knowledge archive / absorption ledger).
 - **`project_brain/` = DORMANT archive (retired 2026-06-27).** The old autonomous-OODA brain instance (state·knowledge·CHARTER·MISSION·306 ideas) was archived to `~/CRYPTO_project_brain_archive_20260627.tar.gz` — no longer read (superseded by skeleton-first). **But `project_brain/engine/` (generic guardrails POLICY/APPROVAL/EVOLUTION) + AUTHORITY/PROFILE/CHECKS are kept** — referenced by §0 doctrine + verification gates. backlog history = `pipeline/board/REGISTRY.md` (frozen); active backlog = the PHASE_STATUS board.
 - **Orientation map (read once at bootstrap): `pipeline/SESSION_EXECUTION_FLOW.md`** — a one-screen diagram of how a session executes: what is auto-loaded, which sub-agents/MCP/skills auto-route per task type, what the PreToolUse/PostToolUse hooks enforce, and the completion/after steps. (The behaviors are active regardless; this is the map.)
 - Read `pipeline/board/PHASE_STATUS.md` for the operational Phase board and current next-task source (`project_brain/AUTHORITY.md` points to it as Phase authority).
