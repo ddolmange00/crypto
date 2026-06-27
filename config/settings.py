@@ -91,7 +91,6 @@ class Settings:
     data_dir: Path = PROJECT_ROOT / "data"
     state_dir: Path = PROJECT_ROOT / "data" / "state"
     reports_dir: Path = PROJECT_ROOT / "reports"
-    database_path: Path = PROJECT_ROOT / "data" / "crypto_project.sqlite3"
     paper_order_log: Path = PROJECT_ROOT / "reports" / "paper_orders.jsonl"
     binance_virtual_order_log: Path = (
         PROJECT_ROOT / "reports" / "binance_virtual_orders.jsonl"
