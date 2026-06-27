@@ -912,6 +912,7 @@ class TradeLogger:
         slippage_bps: Optional[float] = None,
         trigger_price: Optional[float] = None,
         fill_vs_trigger_bps: Optional[float] = None,
+        entry_trigger_price: Optional[float] = None,
         volatility_atr_pct: Optional[float] = None,
         volatility_zone: Optional[str] = None,
         vol_state: Optional[str] = None,
@@ -995,6 +996,15 @@ class TradeLogger:
                     fill_vs_trigger_bps = compute_fill_vs_trigger_bps(price, trigger_price)
             if is_close and fill_vs_trigger_bps is not None:
                 entry["fill_vs_trigger_bps"] = round(float(fill_vs_trigger_bps), 4)
+            # IMP-372 (2026-06-27): opener entry-side artifact 측정 — 진입 체결가 vs 진입시점 live mark.
+            # close-side fill_vs_trigger 의 entry 대칭(동일 SSOT 산식). 재구성기가 이 값으로
+            # '진입 stale 가짜 win'(괴리 큼)과 '정상 빠른 스캘프 TP1 win'(괴리≈slippage)을 직접 변별
+            # → 시간창(60s) 단독 의존 제거. entry_trigger_price None(레거시/mark 부재)이면 미기록.
+            if is_open and entry_trigger_price is not None:
+                _e_bps = compute_fill_vs_trigger_bps(price, entry_trigger_price)
+                if _e_bps is not None:
+                    entry["entry_trigger_price"] = round(float(entry_trigger_price), 4)
+                    entry["entry_fill_vs_trigger_bps"] = round(float(_e_bps), 4)
             # Step0 (2026-05-30): R-multiple 오염 차단 — 개시 시 불변 기준 보존.
             if is_open:
                 entry["initial_entry_price"] = round(float(price), 4)
@@ -1126,6 +1136,11 @@ class TradeLogger:
             ) / new_qty
             opener["qty"] = round(new_qty, 6)
             opener["price"] = round(new_price, 4)
+            # IMP-372 v2 (desync 차단, deep-review S2): opener.price 가 평단으로 바뀌면 leg1 기준
+            # entry-side 괴리(entry_fill_vs_trigger_bps)는 더 이상 평단 진입을 안 가리킨다 → 무효화
+            # (재구성기가 leg1 잔재로 stale 오판하지 않게). 재구성기는 addon_count>0 도 미판정.
+            opener.pop("entry_fill_vs_trigger_bps", None)
+            opener.pop("entry_trigger_price", None)
             opener["addon_count"] = int(opener.get("addon_count") or 0) + 1
             opener["addon_qty"] = round(
                 float(opener.get("addon_qty") or 0.0) + add_qty,
@@ -1241,6 +1256,10 @@ class TradeLogger:
             new_price = ((old_price * old_qty) + (add_price * add_qty)) / new_qty
             opener["qty"] = round(new_qty, 6)
             opener["price"] = round(new_price, 4)
+            # IMP-372 v2 (desync 차단, deep-review S2): 평단 갱신 → leg1 entry-side 괴리 무효화
+            # (재구성기는 ladder_leg_count>0 도 미판정). merge_addon_entry 와 대칭.
+            opener.pop("entry_fill_vs_trigger_bps", None)
+            opener.pop("entry_trigger_price", None)
             opener["ladder_leg_ids"] = list(leg_ids) + [coid]
             opener["ladder_leg_count"] = int(opener.get("ladder_leg_count") or 0) + 1
             opener["ladder_leg_qty"] = round(

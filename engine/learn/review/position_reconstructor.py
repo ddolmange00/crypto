@@ -72,6 +72,11 @@ class CleanPosition:
     # IMP-372: 진입 stale 체결가 → 가짜 0분 TP1 win (학습오염). reconstruct 가 entry-side
     # 괴리로 판정해 채움. True = 학습/Kelly 코호트에서 격리(표시/리포트는 현행 유지 — B+ 설계).
     entry_stale_fake_win: bool = False
+    # IMP-372 v2 (2026-06-27): opener 의 entry-side 괴리(체결가 vs 진입시점 live mark[mainnet],
+    # 부호 보존 bps). venue 의존 해석: paper=entry staleness(PRIMARY 판정 입력), binance_virtual=
+    # testnet↔mainnet venue 괴리(진단용, 격리엔 미사용 — venue-gate). None = 미측정(레거시/addon
+    # merge 무효화). 표시/리포트 경로 무영향(additive metadata).
+    entry_fill_vs_trigger_bps: Optional[float] = None
     # ghost-drop S1 (2026-06-07, Codex E-S1): userTrades 미검증 외부/native 청산(추정 폴백).
     # 추정 청산가는 favorable mark 면 가짜 win 을 만들 수 있어(risk_engine 은 보수 ≤0 반영하나
     # learning 은 추정가로 net 재구성) 학습/Kelly 코호트에서 격리. closer 의 exit_reason 에
@@ -129,12 +134,33 @@ def _f(v, default=0.0) -> float:
 # ── IMP-372: 진입 stale 체결가 → 가짜 0분 TP1 win 학습격리 ────────────────────────
 # 버그: 진입 MARKET 이 신호가(=15m 캔들 close, stale)로 체결 → live mark 가 이미 TP1 너머라
 # 진입 직후(≤window초) TP1 partial 발화 = 가짜 즉시익절. close-side fill_vs_trigger 가드
-# (IMP-337)는 close row bps≈1.0 이라 못 잡음(close fill≈close trigger). → entry-side 로 별도
-# 탐지: 최초 close leg 의 trigger_price(=발화 당시 live mark)가 이미 tp1 너머 + 진입가가 그
-# mark 와 symbol 임계(price_divergence) 초과 괴리. (실오염 건 opener a17d0fed: 163bps.)
-# ⚠️ 한계: 진입 시점 live mark 가 trade row 에 없어 최초 close trigger_price 를 proxy 로 쓴다
-# (≤window초라 시장 미동 가정). genuine 한 ≤60초 full-TP1 이동은 이 자산군에선 사실상 불가 →
-# window 가 1차 방어, geometry+bps 가 확증. 보수적 격리(추측 말고 제외 — 학습 위생).
+# (IMP-337)는 close row bps≈1.0 이라 못 잡음(close fill≈close trigger). (실오염 건 opener
+# a17d0fed: 163bps.)
+#
+# v2 (2026-06-27, deep-review focus=learning-loop 적발): v1 의 proxy 휴리스틱(최초 close
+# trigger_price 를 '진입시점 live mark' 의 proxy 로 사용)은 **정상 빠른 스캘프 TP1 승리를
+# 오격리**했다. trigger_price 는 TP1 *발화시점* mark 라, 진입이 fresh(체결≈진입시점 mark)였고
+# 가격이 60초 내 TP1 로 genuine 이동한 승리도 |entry−trigger|≈TP1거리(1.5×ATR)>임계 가 되어
+# 조건④ 충족 → window(60s)만이 유일 방어. 그런데 1m/3m 스캘프는 <60s TP1 이 정상(설계상
+# CRYPTO_SCALP_1M_ENABLED=1, TP1=entry+rr·ATR) → 방어 붕괴. scalp 가 opener 의 49.5% →
+# Kelly·self_evolution 코호트에서 '빠르게 이긴' 거래만 체계적 누락 → 엔진 net-R/win_rate 하향
+# 편향 → 우량 스캘프 부당 강등.
+#
+# v2 수정: **entry-side 괴리를 직접 측정**한다(close-side fill_vs_trigger 의 entry 대칭 —
+# IMP-337 가 잔여 갭으로 남긴 부분). executor 가 진입시점 live mark(reprice live_ref = 공개
+# mainnet mark)를 opener.entry_trigger_price 로 기록, trade_logger 가 entry_fill_vs_trigger_bps
+# 도출. 재구성기 PRIMARY = |entry_fill_vs_trigger_bps|>임계(proxy·window 불요).
+#
+# ⚠️ v2.1 (deep-review S2 2건 반영): 위 측정은 **venue 의존**이다 — paper 는 fill=신호가(mainnet
+# anchor)라 값=진짜 staleness(=reprice 사후 drift 와 동치)지만, binance_virtual 은 fill=testnet
+# avgPrice ≠ mainnet mark 라 값=testnet↔mainnet venue noise(staleness 아님). 또 P1(stale 신호가
+# 체결)은 paper `_fill_locked` 전용 현상이고 testnet 은 live 체결이라 미발생. 따라서 entry-stale
+# 판정은 **paper 행에만** 적용한다(venue-gate) — binance_virtual(권장 런타임, opener 의 ~56%)에서
+# 정상 빠른 스캘프를 venue noise 로 부당 제외하던 오격리 차단. addon/ladder 병합 진입(평단)은
+# leg1 측정과 desync + 단일leg 0분 fake win 정의 밖이라 미판정(multi-leg gate). binance_virtual
+# 의 entry-side venue artifact 는 close-side 왕복 가드(IMP-337)가 담당. fresh fill(정상 스캘프)=
+# 괴리≈slippage→미격리, stale fill(paper, 신호가 체결)=괴리 큼→격리. 레거시 paper 행(entry-side
+# 미측정, frozen)만 구 proxy 휴리스틱 폴백(a17d0fed 유지). 보수적 격리(학습 위생).
 
 
 def entry_stale_guard_enabled() -> bool:
@@ -164,16 +190,73 @@ def entry_stale_fakewin_window_sec() -> float:
     return v if (math.isfinite(v) and v > 0) else 60.0
 
 
+def _entry_side_divergence_bps(opener: dict) -> Optional[float]:
+    """opener 에 기록된 entry-side 괴리 magnitude(bps). 미기록/무효 → None.
+
+    IMP-372 (2026-06-27): executor 가 진입시점 live mark(reprice live_ref = **공개 mainnet** mark)를
+    ``entry_trigger_price`` 로 기록, trade_logger 가 ``entry_fill_vs_trigger_bps``
+    (= (fill/live_mark − 1)·1e4)를 도출.
+
+    ⚠️ **이 값의 의미는 venue 의존**(deep-review S2):
+      · paper: fill = market_price = signal.entry_price(reprice 가 mainnet live_ref 로 anchor)
+        → fill 과 live_mark 가 *동일 mainnet 프레임* → 값 = 진짜 entry **staleness**.
+      · binance_virtual: fill = testnet avgPrice(_build_fill) ≠ mainnet mark → 값 = testnet↔mainnet
+        **venue 괴리(noise)** 지 staleness 아님. 그래서 stale 판정은 paper 행에만 적용한다
+        (호출측 _detect_entry_stale_fake_win 의 venue-gate). 부호 무관 magnitude(NaN/Inf → None)."""
+    raw = opener.get("entry_fill_vs_trigger_bps")
+    if raw is None:
+        return None
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return abs(v) if math.isfinite(v) else None
+
+
 def _detect_entry_stale_fake_win(
     opener: dict, closers: List[dict], *, symbol: str, direction: str, entry: float,
 ) -> bool:
     """진입 stale 체결가로 인한 가짜 0분 TP1 win 인가 (학습격리 판정).
 
-    조건(전부 충족): ① 최초 close leg 가 opener 후 ≤window초 ② 그 leg 가 TP1 익절
-    (exit_reason 에 'TP1' 또는 note 에 'tp1'/'partial') ③ trigger_price(발화 live mark)가
-    이미 tp1 너머 + 진입이 favorable side (SHORT: trigger≤tp1 & entry>trigger / LONG: 반대)
-    ④ entry-side 괴리 |entry−trigger|/trigger×1e4 > symbol_threshold_bps.
+    ─ VENUE-GATE (deep-review S2, 2026-06-27): P1(진입 MARKET 이 stale 신호가로 체결 → live mark
+      가 이미 TP1 너머 → 0분 가짜 익절)은 **PAPER 브로커 전용** 현상이다. paper `_fill_locked` 만
+      market_price(=신호가)로 체결한다. binance_virtual 은 testnet avgPrice(live 체결)로 채우므로
+      stale 신호가 체결이 *발생하지 않고*, 또 entry_fvt 가 venue noise 라 격리에 쓰면 정상 스캘프를
+      testnet↔mainnet 괴리로 부당 제외(코호트 sampling 편향)한다. → **paper 행만 판정**.
+      binance_virtual 의 venue artifact 는 close-side 왕복 가드(IMP-337 worst_fill_vs_trigger_bps)
+      담당. (실오염 a17d0fed = mode 'paper' 확인.)
+
+    ─ MULTI-LEG GATE: addon(pyramid)·ladder leg 병합은 opener.price 를 평단으로 덮어쓰는데
+      entry_fvt 는 leg1 기준 1회 측정이라 평단을 안 가리킨다(desync, deep-review S2). 더해서
+      pyramid/ladder 는 시간 두고 더한 거라 '단일leg 0분 fake win' 정의에 해당 안 한다 → 미격리.
+
+    ─ PRIMARY (paper, entry-side 측정 보유): ``|entry_fill_vs_trigger_bps| > symbol_threshold_bps``
+      이면 stale fake-win. paper 에선 fill 과 live_mark 가 동일 mainnet 프레임이라 이 값이 진짜
+      staleness 이고 reprice 사후 drift(=신호가 vs mainnet, paper 는 fill==신호가)와 동치다.
+      **시간창·trigger-proxy 불요** → fresh 진입(체결≈mark)의 *정상* 빠른 스캘프 TP1 은 괴리≈
+      slippage 라 미격리. 진짜 stale(신호가 체결, 괴리 큼)만 격리.
+
+    ─ FALLBACK (레거시 paper 행: entry-side 미측정 = pre-2026-06-27, frozen): 구 proxy 휴리스틱.
+      ① 최초 close leg ≤window초 ② TP1 익절 ③ trigger_price 가 tp1 너머 + favorable side
+      ④ |entry−trigger|/trigger×1e4 > 임계. trigger 가 진입시점 mark 의 부정확 proxy 라 window 로
+      1차 방어 — PRIMARY 가 우선. 신규 데이터엔 적용 안 됨(reprice ON → entry_trigger_price 보유).
     """
+    # ── VENUE-GATE: stale-signal-fill 은 paper 브로커 전용. 비-paper(testnet)는 미판정. ──
+    if str(opener.get("mode", "") or "").lower() != "paper":
+        return False
+
+    # ── MULTI-LEG GATE: addon/ladder 병합 진입(평단)은 단일leg 0분 fake win 아님 → 미판정. ──
+    # merge 가 opener.price 만 바꾸고 entry_fvt 는 leg1 잔재로 남는 desync 도 함께 회피
+    # (merge 측은 추가로 entry_fvt 무효화). ladder 는 addon_count 안 올리므로 둘 다 검사.
+    if int(_f(opener.get("addon_count"), 0)) > 0 or int(_f(opener.get("ladder_leg_count"), 0)) > 0:
+        return False
+
+    # ── PRIMARY: 기록된 entry-side 괴리 직접 판정 (proxy·window 불요) ──
+    entry_bps_recorded = _entry_side_divergence_bps(opener)
+    if entry_bps_recorded is not None:
+        return entry_bps_recorded > symbol_threshold_bps(symbol)
+
+    # ── FALLBACK: 레거시(entry-side 미측정) proxy 휴리스틱 ──
     if not closers or entry <= 0 or not math.isfinite(entry):
         return False
     tp1 = _f(opener.get("tp1"), 0.0)
@@ -422,6 +505,14 @@ def reconstruct_positions(trades: List[dict], *, venue: Optional[str] = None) ->
             direction=str(direction or ""),
             entry=entry,
         )
+        # IMP-372 v2: 기록된 entry-side 괴리(부호 보존) carry — 감사/투명성(미측정 → None).
+        _entry_fvt_raw = opener.get("entry_fill_vs_trigger_bps")
+        try:
+            _entry_fvt = float(_entry_fvt_raw) if _entry_fvt_raw is not None else None
+        except (TypeError, ValueError):
+            _entry_fvt = None
+        if _entry_fvt is not None and not math.isfinite(_entry_fvt):
+            _entry_fvt = None
         # ghost-drop S1 (Codex E-S1): 미검증 추정 외부청산 close 판정 → 학습 격리(검증 close 는 유지).
         ext_close_estimate = any(
             "EXTERNAL_CLOSE_ESTIMATE" in str(c.get("exit_reason", "") or "").upper()
@@ -461,6 +552,7 @@ def reconstruct_positions(trades: List[dict], *, venue: Optional[str] = None) ->
             measured_close_legs=measured_legs,
             missing_fill_bps_legs=n_legs - measured_legs,
             entry_stale_fake_win=entry_stale,  # IMP-372
+            entry_fill_vs_trigger_bps=round(_entry_fvt, 4) if _entry_fvt is not None else None,  # IMP-372 v2
             external_close_estimate=ext_close_estimate,  # ghost-drop S1 (Codex E-S1)
         ))
         if n_legs > 1:

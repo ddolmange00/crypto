@@ -34,6 +34,7 @@ from engine.execute.execution.trade_style_policy import resolve_trade_style  # T
 from engine.execute.execution.entry_reprice import (  # IMP-372
     evaluate_entry_reprice,
     is_enabled as entry_reprice_enabled,
+    resolve_live_entry_ref,
 )
 from engine.execute.execution.entry_pipeline import (
     InitialEntryGateResult as _InitialEntryGateResult,
@@ -904,8 +905,20 @@ class Executor:
 
         # IMP-064a (2026-05-23): trade_logger entry 후크.
         # R2-B (2026-06-13): learning_loop 부수효과 → _log_entry_trade 추출(trade_log_id 반환, fail-soft).
+        # IMP-372 (entry-side artifact 측정, 2026-06-27): 진입시점 live mark(공개 mainnet)를 opener 에
+        # 기록한다 → 재구성기가 '진입 stale 가짜 win' 과 '정상 빠른 스캘프 TP1 win' 을 변별
+        # (close-side fill_vs_trigger 의 entry-side 대칭 = IMP-337 잔여 갭 메움). reprice 가 이미 해석한
+        # live_ref 우선, 없으면(flag OFF) 동일 resolver 로 산출 — signal.entry_price 로는 fallback 금지.
+        # ⚠️ entry_fvt = fill/live_mark − 1 의 의미는 venue 의존(deep-review S2): paper 는 fill=신호가
+        # (mainnet anchor)라 staleness, binance_virtual 은 fill=testnet avgPrice 라 venue 괴리 → 재구성기
+        # 가 stale 격리를 paper 행에만 적용(venue-gate). 여기선 양 venue 다 기록(진단). 순수 관측: 주문/
+        # 사이징/체결 무영향.
+        entry_live_mark = _reprice.live_ref
+        if entry_live_mark is None:
+            entry_live_mark = resolve_live_entry_ref(signal.symbol, context, snapshot)
         trade_log_id = self._log_entry_trade(
-            signal, result, snapshot, request, lev_decision, seq_mode, seq_size_mult)
+            signal, result, snapshot, request, lev_decision, seq_mode, seq_size_mult,
+            entry_live_mark=entry_live_mark)
 
         # ⭐ IMP-284 ③-C Slice6 — leg1 체결 완료 → leg2 post-only LIMIT 발주.
         # 실패는 leg1 유지(degraded, 롤백 금지). leg2 fill 은 executor 가 직접 merge 안 함(lifecycle 위임).
@@ -1010,12 +1023,17 @@ class Executor:
 
     def _log_entry_trade(
         self, signal, result, snapshot, request, lev_decision, seq_mode, seq_size_mult,
+        entry_live_mark: Optional[float] = None,
     ) -> Optional[str]:
         """R2-B 추출: trade_logger entry 후크 (learning_loop — 엔진별 PF/WR 귀속 join 키).
 
         발주 성공(FILLED) 후 trade_logger 가 주입된 경우에만 entry trade 기록.
         signal=engine_name 으로 저장 → exit 시 동일 키로 매칭 → 엔진별 PF/WR 집계 가능.
         fail-soft(기록 실패가 주문/체결 흐름 무영향). 추출 전후 byte-identical 동작·반환(trade_log_id).
+
+        ``entry_live_mark`` (IMP-372, 2026-06-27): 진입시점 live mark(reprice live_ref). opener 에
+        ``entry_trigger_price`` 로 기록 → trade_logger 가 ``entry_fill_vs_trigger_bps`` 도출
+        → 재구성기 entry-stale fake-win 직접 변별(아래). None 이면 미기록(재구성기 레거시 폴백).
         """
         trade_log_id: Optional[str] = None
         if self._trade_logger is not None and result.fill is not None:
@@ -1080,6 +1098,8 @@ class Executor:
                     leverage=getattr(lev_decision, "leverage", None),
                     trade_style=getattr(getattr(request, "trade_style", None), "value", None)
                     or getattr(request, "trade_style", None),
+                    # IMP-372 (2026-06-27): 진입시점 live mark — opener entry-side artifact 측정용.
+                    entry_trigger_price=entry_live_mark,
                     **quality_meta,
                 )
             except Exception as exc:  # noqa: BLE001
