@@ -258,9 +258,10 @@ def run_attribution(
     from engine.learn.review.position_reconstructor import build_learning_positions
     from engine.learn.review.confidence_calibration import build_opener_decision_ids
     from engine.learn.review.ledger_venue import resolve_active_venue, PROJECT_ENV_PATH
+    from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
 
     dpath = Path(decisions_path or "/Users/ljm/CRYPTO_PROJECT/data/entry_decisions.jsonl")
-    tpath = Path(trades_path or "/Users/ljm/CRYPTO_PROJECT/data/trade_log.json")
+    tpath = Path(trades_path or Settings.trade_log_path)  # 경로 SSOT (byte-id)
 
     decisions: List[dict] = []
     if dpath.exists():

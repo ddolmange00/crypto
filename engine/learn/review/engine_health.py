@@ -18,8 +18,9 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Dict, List, Optional
 
-_ROOT = Path("/Users/ljm/CRYPTO_PROJECT")
-_TRADE_LOG = _ROOT / "data" / "trade_log.json"
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
+
+_TRADE_LOG = Settings.trade_log_path  # 경로 SSOT (byte-id)
 
 
 def _net_r_floor() -> float:

@@ -23,6 +23,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
+
 logger = logging.getLogger("crypto.engine.learn.ai_native.threshold_advisor")
 
 
@@ -32,7 +34,7 @@ def _llm_call(role, prompt, **kwargs):
     return generate_json(role, prompt, **kwargs)
 
 
-_TRADE_LOG = Path("/Users/ljm/CRYPTO_PROJECT/data/trade_log.json")
+_TRADE_LOG = Settings.trade_log_path  # 경로 SSOT (byte-id)
 _BOT_LOG_DEFAULT = "/tmp/cryptobot.log"
 
 

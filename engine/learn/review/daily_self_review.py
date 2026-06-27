@@ -53,8 +53,7 @@ logger = logging.getLogger("crypto.engine.learn.review.daily_self_review")
 # ─────────────────────────────────────────────────────────────────────────────
 # Path SSOT
 # ─────────────────────────────────────────────────────────────────────────────
-_PROJECT_ROOT = Path("/Users/ljm/CRYPTO_PROJECT")
-_TRADE_LOG = _PROJECT_ROOT / "data" / "trade_log.json"
+_TRADE_LOG = Settings.trade_log_path  # 경로 SSOT (byte-id, cat6)
 _AI_ACTIONS = Settings.ai_native_actions_path  # 경로 SSOT (byte-id)
 _AI_ENTRY_PARAMS = Settings.ai_native_entry_params_path  # 경로 SSOT (byte-id)
 _KILL_SWITCH = Settings.kill_switch_path  # 경로 SSOT (byte-id, cat5)

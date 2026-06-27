@@ -39,15 +39,14 @@ from engine.decide.signal.tier_classifier import classify_symbol_tier
 from engine.learn.review.version_log import current_build_id
 
 from engine.time_utils import iso_now_kst, today_kst
-from config.settings import PROJECT_ROOT  # 경로 SSOT (DATA_LAYER_AUDIT §5-B): parents[3] → canonical
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER_AUDIT §5-B/§5-D): canonical
 
 logger = logging.getLogger(__name__)
 
-# 모듈 위치 = engine/learn/review/trade_logger.py → 프로젝트 루트는 4단계 위(review→learn→engine→CRYPTO_PROJECT).
-# ⚠️ 2026-06-21 버그수정: 구 dirname×3 은 engine/ 에서 멈춰 engine/data/trade_log.json 에 기록 → 대시보드는
-# data/trade_log.json 을 읽어 청산내역 메타(방향/엔진/레버/스타일/진입/R/보유/사유) 전부 null. ×4 로 교정.
-_PROJECT_ROOT = str(PROJECT_ROOT)
-_LOG_PATH = os.path.join(_PROJECT_ROOT, "data", "trade_log.json")
+# 경로 SSOT: 구 dirname×3 은 engine/ 에서 멈춰 engine/data/trade_log.json 에 기록 → 대시보드는
+# data/trade_log.json 을 읽어 청산내역 메타 전부 null(2026-06-21 ×4 교정) → canonical Settings.trade_log_path 수렴.
+# str 유지: _LOG_PATH + ".tmp" 등 str 연산 + 테스트 patch 전제.
+_LOG_PATH = str(Settings.trade_log_path)
 _LOG_LOCK = threading.RLock()
 
 MAJOR_ALT_QUALITY_SYMBOLS = ("ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT")

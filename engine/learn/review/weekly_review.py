@@ -166,7 +166,7 @@ def run_weekly_review(
 ) -> dict:
     """표준 파일 로드 → 주간 소견 build → (옵션) markdown 저장. Returns {review, markdown, saved_path}."""
     dpath = Path(decisions_path or "/Users/ljm/CRYPTO_PROJECT/data/entry_decisions.jsonl")
-    tpath = Path(trades_path or "/Users/ljm/CRYPTO_PROJECT/data/trade_log.json")
+    tpath = Path(trades_path or Settings.trade_log_path)  # 경로 SSOT (byte-id)
 
     decisions: List[dict] = []
     if dpath.exists():

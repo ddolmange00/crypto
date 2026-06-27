@@ -100,7 +100,7 @@ def min_samples_per_action() -> int:
 def trade_log_path() -> Path:
     raw = os.environ.get(
         "CRYPTO_AINC_TRADE_LOG",
-        "/Users/ljm/CRYPTO_PROJECT/data/trade_log.json",
+        str(Settings.trade_log_path),  # 경로 SSOT (byte-id)
     )
     return Path(raw)
 

@@ -15,11 +15,10 @@ import json
 import os
 from pathlib import Path
 from typing import List, Optional, Union
-from config.settings import PROJECT_ROOT  # 경로 SSOT (DATA_LAYER_AUDIT §5-B): parents[3] → canonical
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER_AUDIT §5-B/§5-D): canonical
 
-_PROJECT_ROOT = PROJECT_ROOT
 # 쓰기 SSOT(trade_logger._LOG_PATH)와 동일 default — env 오버라이드는 호출측이 path= 로 전달.
-TRADE_LOG_PATH = _PROJECT_ROOT / "data" / "trade_log.json"
+TRADE_LOG_PATH = Settings.trade_log_path
 
 
 def load_raw_trades(path: Optional[Union[str, os.PathLike]] = None) -> List[dict]:

@@ -22,11 +22,12 @@ from pathlib import Path
 from typing import Any, Optional
 
 from engine.time_utils import iso_now_kst
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
 
 logger = logging.getLogger("crypto.engine.learn.review.llm_trade_reviewer")
 
 
-_TRADE_LOG = Path("/Users/ljm/CRYPTO_PROJECT/data/trade_log.json")
+_TRADE_LOG = Settings.trade_log_path  # 경로 SSOT (byte-id)
 _REVIEWS_PATH = Path("/Users/ljm/CRYPTO_PROJECT/data/trade_reviews.jsonl")
 
 # LLM 출력에 반드시 포함될 키
