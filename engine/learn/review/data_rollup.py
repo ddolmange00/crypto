@@ -399,6 +399,24 @@ def run_daily_rollup(now: Optional[datetime] = None, *, data_dir: str = _DEFAULT
             Path(data_dir) / "response_log.jsonl", ts_field="ts", retain=rd_days, now=now, archive_dir=archive)
         pruned["ai_native_entry_params"] = prune_raw_jsonl(
             Path(data_dir) / "ai_native_entry_params.jsonl", ts_field="ts", retain=rd_days, now=now, archive_dir=archive)
+        # DATA_LAYER_AUDIT §5-C: 무한 append 저널 prune 확장(gz 아카이브 = 데이터 손실 0, ts_field="ts").
+        # ai_native_actions=학습입력이나 self_evolution.load_recent_actions 24h 윈도 ≪ 14d → 안전.
+        # observe 저널군(would_*/scenario_transitions/mfe_path/edge_observe)=offline analyze cohort(14d live + gz 보존).
+        # macro_metrics/universe_history=reader 0(순수 비대). pending_actions=ops 경보 14d aging.
+        _extra_prune = [
+            (data_dir, "ai_native_actions.jsonl"),
+            (data_dir, "macro_metrics.jsonl"),
+            (data_dir, "universe_history.jsonl"),
+            (data_dir, "pending_actions.jsonl"),
+            (reports_dir, "would_manage_route.jsonl"),
+            (reports_dir, "scenario_transitions.jsonl"),
+            (reports_dir, "mfe_path.jsonl"),
+            (reports_dir, "would_thesis_exit.jsonl"),
+            (reports_dir, "edge_observe.jsonl"),
+        ]
+        for _dir, _fn in _extra_prune:
+            pruned[_fn[:-6]] = prune_raw_jsonl(
+                Path(_dir) / _fn, ts_field="ts", retain=rd_days, now=now, archive_dir=archive)
         state["last_rollup_date"] = now.astimezone(KST).strftime("%Y-%m-%d")
         state["last_rolled_day"] = day
         _save_state(data_dir, state)
