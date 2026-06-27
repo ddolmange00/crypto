@@ -57,7 +57,7 @@ _PROJECT_ROOT = Path("/Users/ljm/CRYPTO_PROJECT")
 _TRADE_LOG = _PROJECT_ROOT / "data" / "trade_log.json"
 _AI_ACTIONS = Settings.ai_native_actions_path  # 경로 SSOT (byte-id)
 _AI_ENTRY_PARAMS = Settings.ai_native_entry_params_path  # 경로 SSOT (byte-id)
-_KILL_SWITCH = _PROJECT_ROOT / "data" / "kill_switch.json"
+_KILL_SWITCH = Settings.kill_switch_path  # 경로 SSOT (byte-id, cat5)
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Anomaly 임계 (환경변수 오버라이드 가능)

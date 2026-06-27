@@ -28,13 +28,13 @@ from typing import Optional, Union
 
 from engine.infra.common.atomic_io import atomic_write_json  # R1-4: atomic write SSOT (영속 동작 보존)
 from engine.time_utils import iso_now_kst
-from config.settings import PROJECT_ROOT  # 경로 SSOT (DATA_LAYER_AUDIT §5-B)
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER_AUDIT §5-B/§5-D)
 
 # 경로 SSOT: 과거 dirname×3 이 engine/ 에서 멈춰 engine/data/ 에 kill/freq state 오기록한 버그(2026-06-21
-# ×4 수정) 의 근본 = 모듈별 깊이 하드코딩. canonical PROJECT_ROOT(config.settings.parents[1]) 로 수렴해 재발 차단.
-_PROJECT_ROOT = str(PROJECT_ROOT)
-_KILL_PATH = os.path.join(_PROJECT_ROOT, "data", "kill_switch.json")
-_FREQ_PATH = os.path.join(_PROJECT_ROOT, "data", "cache", "freq_kill_deque.json")
+# ×4 수정) 의 근본 = 모듈별 깊이 하드코딩. canonical Settings.<X>_path 로 수렴해 재발 차단.
+# str 유지: 본 모듈 + conftest(_isolate_kill_switch 가 str(tmp) 로 patch) 가 str 경로 전제.
+_KILL_PATH = str(Settings.kill_switch_path)
+_FREQ_PATH = str(Settings.freq_kill_path)
 
 logger = logging.getLogger(__name__)
 
