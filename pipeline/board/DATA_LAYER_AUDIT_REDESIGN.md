@@ -110,10 +110,12 @@ data/
 | **A. 죽은/고아 제거** | ✅ **완료(`e722bec`)** — sqlite 죽은설정(참조0) 삭제 · nightly 194 abc123 고아 삭제 · backtest_enriched 빈디렉터리 삭제. llm_advice_log·evolution_history reader 배선/cap = C로 이월 | 🟢 | ✅ |
 | **B. 경로 SSOT 수렴** | ✅ **완료(`e6d43f2`+`5cbc219`)** — engine 내 모듈별 root 재계산(`parents[3]`/`dirname×4`, 19모듈) → **canonical `config.settings.PROJECT_ROOT`** 단일 수렴(byte-identical 검증). `data_rollup.py` cwd-상대 default(`"data"`) → 절대(실 cwd 버그 제거). kill_switch(정책3) 깊이취약성 근절. **engine fragile root 잔존 0.** ⚠️ 개별 file path 는 여전히 각 모듈서 `PROJECT_ROOT/"data"/X` 빌드(full per-path settings 필드는 미완) → D 는 모듈별 서브폴더 문자열 수정 필요(root 는 canonical) | 🟠→완료 | ✅ |
 | **C. 보존정책 완성** | ✅ **완료(`6dbf2ee`)** — data_rollup prune 5→13종(ai_native_actions·macro·observe 저널군 등 추가, ts="ts", 14d, gz 무손실). self_evolution 24h윈도≪14d=학습 안전 | 🟠 learning_loop(§6) | ✅ |
-| **D. 폴더 재분류 (settings-SSOT 경유 — 대표님 택)** | **방식**: ①settings 경로필드(현위치) ②사이트→`settings.X` 치환 ③분류dir값+mv. ✅ **D-1 토대(`b8de6d5`)**: settings 34 경로필드 정의(byte-identical). ✅ **D-1b 사이트치환 완료**(`936e391`·`a5a7d97`·`9ba4844`·cat4 `095ddbb`·cat5 `25c8b76`·cat6 trade_log `aee115c`·entry_decisions `a066f0b` + orphan_closer S2 fix `a4a1a1a`. trade_journal/positions/orders/open_excursions=이미 settings-SSOT/격리-파생 확인). 다음=D-2 폴더 mv. ⬜ **D-2 mv**(분류dir 6줄+파일이동 + **전수grep 동시치환** — researcher U-1 latent). ⚠️ blast radius 큼(데이터 gitignore=git보호0) → 신중·단독 권장 | 🟠 봇 OFF + split-brain 위험 | 🟢 D-1b 완료, D-2 대기 |
+| **D. 폴더 재분류 (settings-SSOT 경유 — 대표님 택)** | **방식**: ①settings 경로필드 ②사이트→`settings.X` 치환 ③분류dir값+mv. ✅ **D-1 토대(`b8de6d5`)** ✅ **D-1b 사이트치환** ✅ **D-2 완전판 완료(2026-06-28, 5커밋 `0e1d4e3`·`62ea6a0`·`853c790`·`884cf79`·`533b6c2`)**: straggler 12종 수렴(C1) + deferred-set 소비자 수렴(C2) + observe writer 3종(C2b) + dir값변경·double-nest교정·물리mv·테스트fixture(C3) + scripts ~43종 수렴(C4). data/{ledger,learning,observe,state} 안착, dashboard/healthcheck=data/ 유지(외부결합). **2-lens REFUTE(safety+researcher) S0/S1=0**(kill_switch·broker·conftest·data_rollup·lookahead clean). | 🟢 봇 OFF·tar 백업 | ✅ **완료** |
 | **E. 양식 업그레이드** | entry_decisions 슬림화(§4, 6.3KB→<2KB) · schema 버전 · 명칭 | 🟠 learning_loop(§6) | ⬜ (슬림화 설계 후 결정) |
 
-권장 순서: **A✅ → B✅ → C(보존) → D(재분류) → E(양식).** 다음 = C 또는 D.
+권장 순서: **A✅ → B✅ → C✅(보존) → D✅(재분류) → E(양식).** 다음 = **E (entry_decisions 슬림화, 6.3KB→<2KB, learning_loop §6 검수)**.
+
+**D-2 잔여 out-of-scope(추적):** ① `price_divergence_events.jsonl`(reports/, settings 필드 없음·매핑 외 straggler — observe/ 편입 후보) ② `scripts/research/session_report.py`·`scripts/viz/*`·`scripts/diagnostics/*`(inspection_history·doc_location_history·autonomy_state·daily_review 등 매핑 외 비매매 파일 참조) ③ 날짜박힌 one-off 스크립트(historical, 미수렴 의도) ④ `data/cache/`(freq_kill 이동 후 빈 디렉터리·무해) ⑤ broker dead-fallback 리터럴(paper_broker:117·binance_virtual:748, getattr 항상 성공 → dead·무해).
 
 ---
 
