@@ -5,7 +5,7 @@ description: CRYPTO_PROJECT /goal — 모호한 목표를 검증가능한 실행
 # CRYPTO_PROJECT `/goal`
 
 `/goal`은 단순 계획이 아니라 **검증 가능한 실행 계약**이다. 대표님 요청을 좁은 예시 구현으로 줄이지 말고,
-먼저 Goal Contract 를 만든 뒤 `AGENTS.md` §Work Method(skeleton-first), `aibrain/`, 현재 Phase board,
+먼저 Goal Contract 를 만든 뒤 `AGENTS.md` §Work Method(skeleton-first), `project_brain/`, 현재 Phase board,
 코드 가드 안에서 실행한다. 목표가 명확·저위험이면 계약 작성 후 **묻지 말고 진행**한다.
 
 > 상세 품질기준·인터뷰 질문은행·lint = `qiaomu-goal-meta-skill`(`references/goal-command-playbook.md`,
@@ -63,8 +63,8 @@ $ARGUMENTS
 
 ## 5. Bootstrap / Discovery (작업 전)
 
-- `AGENTS.md`(특히 §Work Method) · `aibrain/CHARTER.md` · `MISSION.md` · `AUTHORITY.md` ·
-  `aibrain/state/STATUS.md` · 최신 `aibrain/state/JOURNAL/`
+- `AGENTS.md`(특히 §Work Method) · `project_brain/CHARTER.md` · `MISSION.md` · `AUTHORITY.md` ·
+  `project_brain/state/STATUS.md` · 최신 `project_brain/state/JOURNAL/`
 - `pipeline/improvements/PHASE_STATUS.md`(현재 Phase·뼈대 spine) · 컴포넌트 상세 = `flow/<layer>/<pkg>.md`
 - 최신 관련 `pipeline/results/session_*`
 - 파일 범위 명확 시 `python3 scripts/task_packet.py --goal "<목표>" --paths <files...>`.

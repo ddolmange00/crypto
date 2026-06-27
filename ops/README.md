@@ -11,7 +11,7 @@
 |---|---|---|---|---|
 | 대시보드 | 상태/PnL/생각과정 시각화 | [dashboard.md](dashboard.md) | `engine/infra/ops/crypto_dashboard_state.py`(JSON export) · 웹UI=STOCKBOT_V3(9101) | `dashboard_autostart.py` / 봇 재시작 시 JSON 갱신 |
 | 텔레그램 | 체결알림·명령봇 | [telegram.md](telegram.md) | `engine/infra/notify/telegram.py`·`telegram_bot.py` | `python3 bot.py` |
-| aibrain | 자율 OODA 뇌·자료분류·backlog SSOT | [aibrain.md](aibrain.md) | `aibrain/`(별도 루프) | `aibrain/engine/LOOP.md` |
+| aibrain | 자율 OODA 뇌·자료분류·backlog SSOT | [aibrain.md](aibrain.md) | `project_brain/`(별도 루프) | `project_brain/engine/LOOP.md` |
 
 ## 운영 경계 (불가침)
 - **실거래 차단**: paper / binance_virtual(testnet) 만. mainnet 공개 GET 마켓데이터만 허용(주문/계좌/HMAC 금지).

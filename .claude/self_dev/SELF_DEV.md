@@ -1,7 +1,7 @@
 # SELF_DEV — Claude 자가발전 루프 (대표님 GOAL, 2026-06-21)
 
 > 봇에 self-evolution 루프가 있듯, **Claude(나) 자체도 매 사이클 더 똑똑해지고 부족한 점을 채운다.**
-> `aibrain/`(봇/시스템 자가발전)·AGENTS "Standing capability-upgrade loop"(자료-투척 수동)와 **상보**:
+> `project_brain/`(봇/시스템 자가발전)·AGENTS "Standing capability-upgrade loop"(자료-투척 수동)와 **상보**:
 > 이건 **자가-구동(self-driven)** — 대표님 지시·자료 없이도 내 실수·갭을 스스로 찾아 역량을 키운다.
 
 ## 한 줄

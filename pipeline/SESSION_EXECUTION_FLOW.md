@@ -93,7 +93,7 @@ flowchart TD
 | 자료·연구 | `openai-docs` · `agent-reach` · `insane-search` · web/browser · GitHub/Google Drive/Notion connectors · `playwright` | OpenAI/Codex 최신정보, 외부자료, 소셜/영상/RSS, 공개 blocked/WAF URL 진단, UI검증 |
 | 데이터·백테 | `jupyter-notebook` · `spreadsheets` · repo scripts · `data:analyze/create-viz/statistical-analysis/validate-data` | 백테/shadow/로그/시트 분석 |
 | 문서·산출 | `documents` · `presentations` · `spreadsheets` · `pdf` · blog roles · `humanizer-zh` | 리포트·문서·슬라이드·PDF·대시보드·공개문장 다듬기 |
-| 운영/목표/메모리 | built-in memory · `aibrain/` · `/goal` · `/run` `/loop` `/schedule` · `qiaomu-goal-meta-skill` · `consolidate-memory` · `update-config` | 실행·반복·상태연속성·검증 가능한 목표계약 |
+| 운영/목표/메모리 | built-in memory · `project_brain/` · `/goal` · `/run` `/loop` `/schedule` · `qiaomu-goal-meta-skill` · `consolidate-memory` · `update-config` | 실행·반복·상태연속성·검증 가능한 목표계약 |
 | 외부 미설치/게이트 후보 | claude-mem · GitNexus · Superpowers full plugin/hooks · insane-search full Claude plugin/marketplace flow | reference only 또는 AGENTS.md 8범주 검토+대표님 승인 후 |
 
 > 핵심: **예시는 의도 설명용 샘플 → 큰 틀·계층·공통계약 먼저.**

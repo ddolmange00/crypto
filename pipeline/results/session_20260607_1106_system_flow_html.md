@@ -6,16 +6,16 @@ Create an animated HTML page that explains the currently verified CRYPTO_PROJECT
 
 ## Files inspected
 
-- `aibrain/CHARTER.md`: project goal, forbidden mainnet/live trading, default-ON doctrine.
-- `aibrain/MISSION.md`: standing self-improvement mission.
-- `aibrain/AUTHORITY.md`: active authority map.
-- `aibrain/state/STATUS.md`: current cursor and backlog view.
-- `aibrain/engine/LOOP.md`: pre-work validation, lock, verify, record flow.
-- `aibrain/engine/POLICY.md`: no-assumption and verify-before-claim rules.
-- `aibrain/engine/APPROVAL.md`: approval boundaries.
-- `aibrain/PROFILE.yaml`: project root and protected paths.
-- `aibrain/state/JOURNAL/2026-06-07_status_audit.md`: latest state-audit context.
-- `aibrain/state/JOURNAL/2026-06-07_off_ban_policy.md`: default-OFF ban and verified-engine activation context.
+- `project_brain/CHARTER.md`: project goal, forbidden mainnet/live trading, default-ON doctrine.
+- `project_brain/MISSION.md`: standing self-improvement mission.
+- `project_brain/AUTHORITY.md`: active authority map.
+- `project_brain/state/STATUS.md`: current cursor and backlog view.
+- `project_brain/engine/LOOP.md`: pre-work validation, lock, verify, record flow.
+- `project_brain/engine/POLICY.md`: no-assumption and verify-before-claim rules.
+- `project_brain/engine/APPROVAL.md`: approval boundaries.
+- `project_brain/PROFILE.yaml`: project root and protected paths.
+- `project_brain/state/JOURNAL/2026-06-07_status_audit.md`: latest state-audit context.
+- `project_brain/state/JOURNAL/2026-06-07_off_ban_policy.md`: default-OFF ban and verified-engine activation context.
 - `pipeline/improvements/PHASE_STATUS.md`: active Phase and system target.
 - `pipeline/improvements/PROJECT_FILE_INDEX.md`: active source and documentation classification.
 - `docs/architecture/SYSTEM_ARCHITECTURE.md`: existing long-lived architecture map.

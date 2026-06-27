@@ -6,26 +6,26 @@
 
 - `/Users/ljm/.codex/skills/agent-reach/SKILL.md`: X/Twitter 접근은 agent-reach를 우선 사용해야 하므로 라우팅 규칙 확인.
 - `/Users/ljm/.codex/skills/agent-reach/references/social.md`: `twitter-cli` likes 제한과 안정 명령 확인.
-- `aibrain/CHARTER.md`: 대표님 예시를 큰 틀로 해석하고 전략을 Thesis 참고 의견으로만 쓰는 원칙 확인.
-- `aibrain/MISSION.md`: 아이디어 파이프라인과 자가발전 뇌 목적 확인.
-- `aibrain/AUTHORITY.md`: backlog/material/Phase 권위 확인.
-- `aibrain/state/STATUS.md`: 현재 backlog와 R7/아이디어 파이프라인 위치 확인.
-- `aibrain/state/JOURNAL/2026-06-07_dashboard_overhaul.md`: 최신 JOURNAL 확인.
+- `project_brain/CHARTER.md`: 대표님 예시를 큰 틀로 해석하고 전략을 Thesis 참고 의견으로만 쓰는 원칙 확인.
+- `project_brain/MISSION.md`: 아이디어 파이프라인과 자가발전 뇌 목적 확인.
+- `project_brain/AUTHORITY.md`: backlog/material/Phase 권위 확인.
+- `project_brain/state/STATUS.md`: 현재 backlog와 R7/아이디어 파이프라인 위치 확인.
+- `project_brain/state/JOURNAL/2026-06-07_dashboard_overhaul.md`: 최신 JOURNAL 확인.
 - `pipeline/SESSION_EXECUTION_FLOW.md`: skill/MCP/workflow 라우팅 현황 확인.
 - `pipeline/improvements/PHASE_STATUS.md`: R3/R4/R5/R7 현재 상태와 defer 위치 확인.
 - `pipeline/material_intake/TEMPLATE.md`: intake 형식 확인.
 - `pipeline/material_intake/2026-06-16_agent_skill_upgrade_sources.md`: Agent-Reach/Twitter 설치 상태와 외부 skill gate 확인.
 - `pipeline/material_intake/2026-06-16_qiaomu_goal_meta_skill_source.md`: goal/workflow material 기록 패턴 확인.
-- `aibrain/knowledge/_material_template.md`: aibrain material 기록 형식 확인.
-- `aibrain/knowledge/materials/MAT-0001_github_crypto_repos_2026-06-14.md`: TradingAgents/conviction 관련 기존 자료와 중복 확인.
-- `aibrain/research/github_2026-06-14/09_rl_ml_trading.md`: Bull/Bear debate와 local gap 근거 확인.
+- `project_brain/knowledge/_material_template.md`: aibrain material 기록 형식 확인.
+- `project_brain/knowledge/materials/MAT-0001_github_crypto_repos_2026-06-14.md`: TradingAgents/conviction 관련 기존 자료와 중복 확인.
+- `project_brain/research/github_2026-06-14/09_rl_ml_trading.md`: Bull/Bear debate와 local gap 근거 확인.
 - `engine/decide/signal/thesis_builder.py`: 현재 ThesisBuilder 계약과 disqualifier 구조 확인.
 - `engine/decide/signal/thesis_type.py`: thesis_type 축과 breakout/range/reversal 분류 확인.
 
 ## Changed files
 
 - `pipeline/material_intake/2026-06-16_x_likes_idea_mining.md`: X 좋아요 기반 아이디어 인테이크 기록 생성.
-- `aibrain/knowledge/materials/MAT-0003_x_likes_project_ideas_2026-06-16.md`: aibrain material 계층에 프로젝트 적용 매핑 생성.
+- `project_brain/knowledge/materials/MAT-0003_x_likes_project_ideas_2026-06-16.md`: aibrain material 계층에 프로젝트 적용 매핑 생성.
 - `pipeline/results/session_20260616_x_likes_idea_mining.md`: 세션 결과 기록.
 
 ## Summary
@@ -39,9 +39,9 @@
 - Active Phase, files, tests, prior session results, or external primary sources reviewed before implementation.
 - Material intake records used or created:
   - Created `pipeline/material_intake/2026-06-16_x_likes_idea_mining.md`
-  - Created `aibrain/knowledge/materials/MAT-0003_x_likes_project_ideas_2026-06-16.md`
+  - Created `project_brain/knowledge/materials/MAT-0003_x_likes_project_ideas_2026-06-16.md`
 - Agents / specialist roles used: none. The available multi-agent tool requires explicit user request for subagents in this environment; this task was handled locally.
-- Task packet or bootstrap used: manual bootstrap from `aibrain/` + Phase board + material template.
+- Task packet or bootstrap used: manual bootstrap from `project_brain/` + Phase board + material template.
 - Role output contract used: material intake / Material Idea Analyst style, executed by lead session.
 
 ## Absence / missing-implementation claims checked
@@ -57,7 +57,7 @@
 - Result: `partial only`.
 
 - Claim: TradingAgents/Bull-Bear debate idea is already captured as a source-material candidate.
-- Search scope: `aibrain/knowledge/materials/MAT-0001_github_crypto_repos_2026-06-14.md`, `aibrain/research/github_2026-06-14/09_rl_ml_trading.md`.
+- Search scope: `project_brain/knowledge/materials/MAT-0001_github_crypto_repos_2026-06-14.md`, `project_brain/research/github_2026-06-14/09_rl_ml_trading.md`.
 - Evidence: MAT-0001 and the research file explicitly map TradingAgents debate to `ThesisBuilder`/conviction repair.
 - Result: `implemented elsewhere` as material, not runtime.
 

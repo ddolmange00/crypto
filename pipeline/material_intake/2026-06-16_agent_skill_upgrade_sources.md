@@ -24,7 +24,7 @@
 
 - Active Phase fit: R7 hygiene / agent workflow governance; also supports all future phase work by improving routing.
 - Affected modules or docs: `AGENTS.md`, `pipeline/prompts/_SHARED_DOCTRINE.md`, `pipeline/SESSION_EXECUTION_FLOW.md`, `.claude/agents/README.md`.
-- Existing local pattern to reuse: installed skill routing, role-based subagents, `aibrain/` memory, Codex review, Browser/playwright, Documents/Presentations/Spreadsheets/pdf, security skills.
+- Existing local pattern to reuse: installed skill routing, role-based subagents, `project_brain/` memory, Codex review, Browser/playwright, Documents/Presentations/Spreadsheets/pdf, security skills.
 - Conflicts with current code or policy: external installs are explicit-approval actions; cookie/token tools and MCP/daemon/hook installers need security and supply-chain review first.
 
 ## Extracted Ideas
@@ -70,7 +70,7 @@
   Use Twitter read-only commands by default; write actions remain explicit-request only.
 - Deferred idea: claude-mem installation.
 - Target Phase: explicit memory/privacy tooling session only.
-- Prerequisite: storage/privacy review, token/keychain review, hook/daemon review, overlap check against Codex memory + `aibrain/`.
+- Prerequisite: storage/privacy review, token/keychain review, hook/daemon review, overlap check against Codex memory + `project_brain/`.
 - Reason for deferral: It registers memory hooks/MCP/worker-style behavior and overlaps with existing project memory.
 
 ## Rejected / Not Useful

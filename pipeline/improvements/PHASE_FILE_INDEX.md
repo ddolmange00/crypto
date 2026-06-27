@@ -9,7 +9,7 @@
 
 | Rank | File | Role |
 |---|---|---|
-| 0 | `aibrain/AUTHORITY.md` + `aibrain/state/backlog/` | ⭐ 2026-06-06 신규 운영층. **활성 backlog SSOT = `aibrain/state/backlog/` (AB-####)**; AUTHORITY.md 가 Phase 권위로 PHASE_STATUS 를 가리킨다. |
+| 0 | `project_brain/AUTHORITY.md` + `project_brain/state/backlog/` | ⭐ 2026-06-06 신규 운영층. **활성 backlog SSOT = `project_brain/state/backlog/` (AB-####)**; AUTHORITY.md 가 Phase 권위로 PHASE_STATUS 를 가리킨다. |
 | 1 | `pipeline/improvements/PHASE_STATUS.md` | Current v2 execution Phase, next work, and legacy label mapping. This is the only active Phase authority. |
 | 2 | `pipeline/results/session_*` | Saved evidence from other sessions. Use to update `PHASE_STATUS.md`. |
 | 3 | `pipeline/improvements/REGISTRY.md` | Detailed IMP backlog and historical status. Phase numbers here are backlog labels. |

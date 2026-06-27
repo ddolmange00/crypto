@@ -86,7 +86,7 @@
 
 - Agent-Reach optional login-channel setup: task-specific only after platform/account/cookie risk review.
 - GitNexus install: not recommended for this project unless 대표님 separately accepts PolyForm Noncommercial license scope and index/context-file injection.
-- claude-mem install: not recommended for this project unless 대표님 separately accepts hook/worker/privacy overlap with Codex memory + `aibrain/`.
+- claude-mem install: not recommended for this project unless 대표님 separately accepts hook/worker/privacy overlap with Codex memory + `project_brain/`.
 - Superpowers full plugin/hooks: deferred because individual skills provide the useful workflow guidance without project-level hook/plugin changes.
 
 ## Blocked Items Requiring 대표님 Decision

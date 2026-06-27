@@ -2,6 +2,8 @@
 description: Codex에게 테스트 빈틈 사냥을 위임한다(미커버 엣지케이스 발견). 인자=대상 모듈
 ---
 
+> ⛔ **DEPRECATED (2026-06-26): Codex 종료로 `mcp__codex__codex` 사용 불가.** 테스트 빈틈 사냥은 `/deep-review`(다관점 Claude, 미커버 케이스 열거 렌즈) + `/indie-review <module> <testfile>` 로 대체. 테스트 작성은 어차피 Claude(메인 루프) 몫. 아래 본문은 dormant.
+
 너는 Codex MCP 에이전트(`mcp__codex__codex`)를 **테스트 적대자**로 소환한다. 목적: 현재 테스트가 **놓치고 있는** 케이스를 찾는 것(통과하는 테스트 칭찬 금지).
 
 ## 대상

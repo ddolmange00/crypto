@@ -2,6 +2,11 @@
 description: Codex(독립 2차 모델)에게 적대적 코드 검수를 위임한다. 인자=검수 대상(파일/모듈/IMP/diff 설명)
 ---
 
+> ⛔ **DEPRECATED (2026-06-26): Codex(gpt-5.5) 구독 종료(~2026-06-23)로 `mcp__codex__codex` 사용 불가.** 실제 적대검수는 아래로 라우팅:
+> - **로컬 다른모델: `/indie-review <files|--diff> --focus general`** (deepseek-r1, 유출0·무료)
+> - **다관점 Claude: `/deep-review`** — 둘 다 돌려 가산. 최고위험 S0만 대표님 ChatGPT-웹 수동 교차.
+> - 상세 = `.claude/rules/codex_delegation.md` 일몰배너. 아래 본문은 Codex 부활 시에만 유효(dormant).
+
 너는 Codex MCP 에이전트(`mcp__codex__codex`)를 **독립 검수자**로 소환한다. Codex는 너와 다른 모델이라 너의 맹점을 잡는 것이 목적이다. (MCP 미로드 시 Bash `codex exec --sandbox read-only --skip-git-repo-check`로 대체)
 
 ## 대상

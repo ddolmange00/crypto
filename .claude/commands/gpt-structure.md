@@ -2,6 +2,8 @@
 description: GPT(고추론 Structure Monitor)에게 아키텍처 오염 감시를 위임한다. 인자=대상 모듈/변경 범위
 ---
 
+> ⛔ **DEPRECATED (2026-06-26): Codex/GPT(gpt-5.5) 종료로 `mcp__codex__codex` 사용 불가.** 구조 감사는 `/deep-review`(다관점 Claude, general focus) + `thinking-systems`·`thinking-second-order` 스킬로 대체. 신규모듈·계약변경·SSOT 침식 등 아키텍처 영향 큰 변경에만. 아래 본문은 dormant.
+
 너는 GPT를 **Structure Monitor(아키텍처 오염 감시관)**로 소환한다. 3단 검수 체계의 3번째 층이다: Claude(코드 생산) → Codex(버그 사냥) → **GPT(구조 감사)**. Codex 가 라인 레벨 버그를 본다면, 너는 **시스템이 썩어가는지**를 본다.
 
 ## 메커니즘

@@ -17,14 +17,14 @@
   - Package contains `SKILL.md`, `references/goal-command-playbook.md`, `references/default-goal-strategy.md`, `references/interview-checklist.md`, `agents/interface.yaml`, `manifest.json`, and `scripts/lint_goal_command.py`.
   - Risk scan found no hook installer, MCP registration, credential capture, destructive commands, or external daemon. README contains `npx skills add` install guidance, but that was not used.
 - Limits or uncertainty:
-  - Upstream is a generic goal drafting skill. CRYPTO_PROJECT already has `aibrain/`, `PHASE_STATUS.md`, and `/goal` execution history, so the source must be adapted rather than blindly replacing local behavior.
+  - Upstream is a generic goal drafting skill. CRYPTO_PROJECT already has `project_brain/`, `PHASE_STATUS.md`, and `/goal` execution history, so the source must be adapted rather than blindly replacing local behavior.
   - Upstream says the skill creates goal instructions and does not start work by default. In this project, `/goal` can mean execution intent, so local guardrails preserve execution after Goal Contract preflight.
 
 ## Project Relevance
 
 - Active Phase fit: R7 workflow/tooling hygiene; supports all future broad tasks by preventing vague or unsafe execution.
 - Affected modules or docs: `.claude/commands/goal.md`, `AGENTS.md`, `CLAUDE.md`, `pipeline/prompts/_SHARED_DOCTRINE.md`, `pipeline/SESSION_EXECUTION_FLOW.md`, `.claude/agents/README.md`.
-- Existing local pattern to reuse: `scripts/task_packet.py`, `aibrain/`, Phase board, session-result evidence, representative-example doctrine.
+- Existing local pattern to reuse: `scripts/task_packet.py`, `project_brain/`, Phase board, session-result evidence, representative-example doctrine.
 - Conflicts with current code or policy:
   - Must not turn 대표님's direct `/goal` execution requests into draft-only responses.
   - Must not bypass no-mainnet/no-live-order, dependency install, credential, `.env`, or external-service approval gates.
@@ -71,12 +71,12 @@
 
 - Deferred idea: Persist generated `/goal` contracts as first-class aibrain records.
 - Target Phase: R7 or future aibrain workflow improvement.
-- Prerequisite: Decide whether contracts belong under `aibrain/state/backlog/`, `pipeline/results/`, or a new goal archive.
+- Prerequisite: Decide whether contracts belong under `project_brain/state/backlog/`, `pipeline/results/`, or a new goal archive.
 - Reason for deferral: Not needed for the current upgrade; session results already hold evidence.
 
 ## Rejected / Not Useful
 
-- Rejected idea: Replace `aibrain/` or `PHASE_STATUS.md` with qiaomu's generic goal strategy.
+- Rejected idea: Replace `project_brain/` or `PHASE_STATUS.md` with qiaomu's generic goal strategy.
 - Reason: Local repo already has stronger project-specific authority and safety rules.
 - Rejected idea: Install via `npx skills add`.
 - Reason: Codex skill-installer with a fixed commit is more controlled and matches existing local install practice.

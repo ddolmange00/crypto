@@ -26,18 +26,18 @@ venv/
 *.log
 
 # === aibrain: 머신-로컬 락 (cross-machine 동기화 제외) ===
-aibrain/state/locks/*.lock
+project_brain/state/locks/*.lock
 
 # === 옵시디언 ===
-# 프로젝트 루트는 vault 아님 (vault = aibrain/ 폴더). 루트 .obsidian 무시
+# 프로젝트 루트는 vault 아님 (vault = project_brain/ 폴더). 루트 .obsidian 무시
 /.obsidian/
 # aibrain vault: 플러그인 설정은 공유, 워크스페이스/캐시는 머신-로컬
-aibrain/.obsidian/workspace*
-aibrain/.obsidian/cache
+project_brain/.obsidian/workspace*
+project_brain/.obsidian/cache
 .hypothesis/
 .mutmut-cache
 html/
 
 # aibrain 생성 대시보드(재생성가능)
-aibrain/dashboard.html
-aibrain/.dash_serve/
+project_brain/dashboard.html
+project_brain/.dash_serve/

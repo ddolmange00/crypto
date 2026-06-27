@@ -4,11 +4,11 @@
 
 ## Files inspected
 
-- `aibrain/CHARTER.md`, `aibrain/MISSION.md`, `aibrain/AUTHORITY.md`, `aibrain/state/STATUS.md`
-- `aibrain/state/JOURNAL/2026-06-07_dashboard_overhaul.md`
+- `project_brain/CHARTER.md`, `project_brain/MISSION.md`, `project_brain/AUTHORITY.md`, `project_brain/state/STATUS.md`
+- `project_brain/state/JOURNAL/2026-06-07_dashboard_overhaul.md`
 - `pipeline/SESSION_EXECUTION_FLOW.md`
 - `pipeline/improvements/PHASE_STATUS.md`
-- `aibrain/engine/POLICY.md`
+- `project_brain/engine/POLICY.md`
 - `scripts/safety_invariant_check.py`
 - `scripts/activation_readiness.py`
 - `bot.py`
@@ -62,7 +62,7 @@ No order path, broker path, risk gate, `.env` value, or runtime process was chan
 - Exact output or summary: `[]`.
 - Command: `python3 scripts/activation_readiness.py --json`
 - Result: PASS.
-- Exact output or summary: produced activation/readiness JSON with active observe/enforce tracking from `aibrain/state/ACTIVATION.md`.
+- Exact output or summary: produced activation/readiness JSON with active observe/enforce tracking from `project_brain/state/ACTIVATION.md`.
 
 ## Risk / safety checks
 

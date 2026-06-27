@@ -2,6 +2,8 @@
 description: Codex에게 동적 실패 시나리오 레드팀을 위임한다(시장×봇동작으로 데이터오염·게이트우회·학습귀속오류). 인자=선택적 집중 영역
 ---
 
+> ⛔ **DEPRECATED (2026-06-26): Codex 종료로 `mcp__codex__codex` 사용 불가.** 동적 레드팀은 `/deep-review`(다관점 Claude, 실패모드 페르소나) + `thinking-red-team`·`thinking-pre-mortem`·`thinking-feedback-loops` 스킬로 대체. 최고위험 S0 시나리오만 대표님 ChatGPT-웹 교차. 아래 본문은 dormant.
+
 너는 Codex MCP 에이전트(`mcp__codex__codex`)를 **레드팀**으로 소환한다. 정적 검수(`/codex-review`·`/codex-safety`)가 못 잡는 **시스템 레벨 동적 실패**를 노린다: "시장이 이렇게 움직이고 봇이 이 상태일 때, 안전속성이 깨지거나 학습 데이터가 오염되는가?"
 
 > **추론 강도(2026-06-01 상시 high/xhigh):** 레드팀은 `config: {"model_reasoning_effort": "xhigh"}` (Bash: `-c model_reasoning_effort=xhigh`)로 호출한다. medium 이하 금지.

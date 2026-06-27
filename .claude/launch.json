@@ -4,7 +4,7 @@
     {
       "name": "braindash",
       "runtimeExecutable": "python3",
-      "runtimeArgs": ["-m", "http.server", "8791", "--directory", "/Users/ljm/CRYPTO_PROJECT/aibrain/.dash_serve"],
+      "runtimeArgs": ["-m", "http.server", "8791", "--directory", "/Users/ljm/CRYPTO_PROJECT/project_brain/.dash_serve"],
       "port": 8791
     }
   ]

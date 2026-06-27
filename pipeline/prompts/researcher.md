@@ -59,10 +59,10 @@ Address the user as `대표님` if speaking directly. 격식체(~합니다).
 5. `pipeline/prompts/_SHARED_DOCTRINE.md` — 공유 규율.
 6. task-specific 모듈·테스트 — `rg`/`Grep`/`Glob` 로 발견.
 
-**backlog SSOT 주의(2026-06-06~):** 현행 backlog 권위는 **`aibrain/state/backlog/`** (AB-XXXX item)이고
+**backlog SSOT 주의(2026-06-06~):** 현행 backlog 권위는 **`project_brain/state/backlog/`** (AB-XXXX item)이고
 `pipeline/improvements/REGISTRY.md` 는 **동결 아카이브**다. IMP-history 근거는 REGISTRY, 현재 대기/진행
-backlog 는 `aibrain/state/backlog/` 를 본다(권위 맵 = `aibrain/AUTHORITY.md`). Phase 권위는 여전히
-`PHASE_STATUS.md`. (이 단락의 경로는 코드/조직 변경에 취약 — 읽기 전 `aibrain/AUTHORITY.md` 로 현재
+backlog 는 `project_brain/state/backlog/` 를 본다(권위 맵 = `project_brain/AUTHORITY.md`). Phase 권위는 여전히
+`PHASE_STATUS.md`. (이 단락의 경로는 코드/조직 변경에 취약 — 읽기 전 `project_brain/AUTHORITY.md` 로 현재
 권위 맵을 재확인하라.)
 
 source-material 기반 과제일 때 추가로:

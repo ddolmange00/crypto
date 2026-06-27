@@ -5,7 +5,7 @@
 
 ## Priority Snapshot
 - ✅ **뼈대 진단 완료** — 메인 경로(REST)는 단일경로대로 이어짐. 진짜 "흩어짐"은 추적 문서 2개(flow 5컴포넌트 ↔ PHASE_STATUS R0~R7)가 서로 모름. 끊긴 배선 6건·이론공백 3건·깨진참조 4건 확정.
-- ✅ **문서 ~28개 재정렬** — PHASE_STATUS skeleton-first 전면 재작성 + AGENTS/CLAUDE/codex_delegation/_SHARED_DOCTRINE/agents·prompts/aibrain/설계문서 observe-first·cohort·완료차단 게이트 삭제.
+- ✅ **문서 ~28개 재정렬** — PHASE_STATUS skeleton-first 전면 재작성 + AGENTS/CLAUDE/codex_delegation/_SHARED_DOCTRINE/agents·prompts/project_brain/설계문서 observe-first·cohort·완료차단 게이트 삭제.
 - ✅ **코드 가드 전부 보존** (대표님 결정): mainnet 실주문 차단·kill_switch·심볼제한·전략→Thesis 단일경로. AGENTS 24·PHASE 11·CLAUDE 8 hit 확인.
 - ✅ **검증**: `prompt_drift_audit.py PASS`, 링크 유효, 깨진참조 정정, ENTRY_CORE_REBUILD superseded 이동.
 - ➡️ **다음**: Stage 1 뼈대 작업 — ⑤ 포지션관리(DOC-ONLY 최대공백) + 끊긴 배선 W1~W3 봉합.
@@ -43,7 +43,7 @@
 - **CLAUDE.md** §0(0-G S0-only 격하, SSOT=AGENTS Work Method 포인터; §2 정책1/2/3 보존)
 - **.claude/rules/codex_delegation.md**(§3 codex_required→review-priority, §4 S0-only, §2.4 learning_loop 격하, §9 정합; Codex 역할분담·슬래시 유지)
 - **pipeline/prompts/**: _SHARED_DOCTRINE.md + coder/qa/execution_safety_reviewer/material_idea_analyst/blog_reviewer/notion_publisher/media_planner/WORK_news_trading_integration (S0-only·observe/byte-identical 삭제)
-- **aibrain/**: engine/LOOP.md(§⑤ VERIFY), CHECKS.md(게이트+표 셀) S0-only 격하 (POLICY/CHARTER/MISSION clean)
+- **project_brain/**: engine/LOOP.md(§⑤ VERIFY), CHECKS.md(게이트+표 셀) S0-only 격하 (POLICY/CHARTER/MISSION clean)
 - **설계문서**: SR_OBSERVE/SR_ALGORITHM/MARKET_ANALYSIS 참조정정, superseded/ENTRY_CORE_REBUILD 배너, CONFLUENCE_ZONE_DESIGN(observe-first 3단 삭제·설계본문 보존), DAILY_RETRO_PLAN(§5 cohort 삭제·자동변경금지 보존)
 - **flow/README.md**(작업방식 skeleton-first 섹션 + PHASE_STATUS 교차링크 + 5컴포넌트 표 실상태)
 

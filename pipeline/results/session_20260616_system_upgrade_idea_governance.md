@@ -5,8 +5,8 @@
 ## Files inspected
 
 - `AGENTS.md`: 대표님 의도/Architecture-first, idea loop, material intake 규칙의 상위 권위.
-- `aibrain/engine/POLICY.md`: 모든 세션이 따라야 하는 범용 정책.
-- `aibrain/MISSION.md`: 자가발전 뇌의 아이디어 파이프라인 원칙.
+- `project_brain/engine/POLICY.md`: 모든 세션이 따라야 하는 범용 정책.
+- `project_brain/MISSION.md`: 자가발전 뇌의 아이디어 파이프라인 원칙.
 - `pipeline/material_intake/README.md`: 자료 기반 아이디어 추출 흐름.
 - `pipeline/prompts/material_idea_analyst.md`: source material 분석 역할의 SSOT.
 - `pipeline/prompts/_SHARED_DOCTRINE.md`: 서브에이전트 공통 독트린.
@@ -14,8 +14,8 @@
 ## Changed files
 
 - `AGENTS.md`: idea promotion을 system-upgrade path로 강제하는 규칙 추가.
-- `aibrain/engine/POLICY.md`: 여러 아이디어를 시스템 테마와 공통 계약으로 먼저 묶는 정책 추가.
-- `aibrain/MISSION.md`: 아이디어 파이프라인 기둥에 system-upgrade theme 원칙 추가.
+- `project_brain/engine/POLICY.md`: 여러 아이디어를 시스템 테마와 공통 계약으로 먼저 묶는 정책 추가.
+- `project_brain/MISSION.md`: 아이디어 파이프라인 기둥에 system-upgrade theme 원칙 추가.
 - `pipeline/material_intake/README.md`: Required Flow에 `Cluster before promotion` 단계 추가.
 - `pipeline/prompts/material_idea_analyst.md`: Material Analyst가 먼저 System Upgrade Theme을 작성하도록 변경.
 - `pipeline/prompts/_SHARED_DOCTRINE.md`: 모든 역할이 idea fragmentation을 피하도록 공통 규칙 추가.
@@ -48,7 +48,7 @@
 - Exact output or summary: `prompt drift audit: PASS`
 - Command: `python3 scripts/aibrain_manifest.py --generate`
 - Result: PASS
-- Exact output or summary: regenerated `aibrain/engine/MANIFEST.sha256` after the intentional `aibrain/engine/POLICY.md` governance change.
+- Exact output or summary: regenerated `project_brain/engine/MANIFEST.sha256` after the intentional `project_brain/engine/POLICY.md` governance change.
 - Command: `python3 scripts/aibrain_manifest.py --verify`
 - Result: PASS
 - Exact output or summary: `✅ 엔진 무결성 OK (9 파일 MANIFEST 일치)`

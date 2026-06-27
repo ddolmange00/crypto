@@ -24,9 +24,9 @@ DEFAULT_TARGETS = [
 # but consumer never landed/merged). Reported as a WARNING (env keys may be staged
 # ahead of code or rollback-only), not an error.
 ENV_FILE_DEFAULT = ".env"
-# Directories whose .py files count as "consumers". Excludes tests/aibrain/pipeline
+# Directories whose .py files count as "consumers". Excludes tests/project_brain/pipeline
 # (fixtures/docs, not runtime consumers) and build/vcs dirs.
-ENV_CONSUMER_EXCLUDE = ("/tests/", "/aibrain/", "/pipeline/", "/__pycache__/", "/.git/", "/.codex/")
+ENV_CONSUMER_EXCLUDE = ("/tests/", "/project_brain/", "/pipeline/", "/__pycache__/", "/.git/", "/.codex/")
 _ENV_KEY_LINE_RE = re.compile(r"^(CRYPTO_[A-Z0-9_]+)=")
 _ENV_LITERAL_USE_RE = re.compile(r"""["'](CRYPTO_[A-Z0-9_]+)["']""")
 # Dynamic key construction, e.g. f"CRYPTO_ATS_CAP_{engine}" -> prefix "CRYPTO_ATS_CAP_".

@@ -11,13 +11,13 @@ and without using env toggles as the architecture.
 
 ## Inspected
 
-- `aibrain/CHARTER.md`
-- `aibrain/MISSION.md`
-- `aibrain/AUTHORITY.md`
-- `aibrain/state/STATUS.md`
-- `aibrain/engine/LOOP.md`
-- `aibrain/engine/POLICY.md`
-- `aibrain/engine/APPROVAL.md`
+- `project_brain/CHARTER.md`
+- `project_brain/MISSION.md`
+- `project_brain/AUTHORITY.md`
+- `project_brain/state/STATUS.md`
+- `project_brain/engine/LOOP.md`
+- `project_brain/engine/POLICY.md`
+- `project_brain/engine/APPROVAL.md`
 - `pipeline/SESSION_EXECUTION_FLOW.md`
 - `pipeline/improvements/PHASE_STATUS.md`
 - `engine/execute/execution/entry_pipeline.py`

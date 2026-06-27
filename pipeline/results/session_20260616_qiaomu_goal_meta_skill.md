@@ -67,7 +67,7 @@
 ## Rejected / Not Adopted
 
 - Did not install via `npx skills add`.
-- Did not replace `aibrain/`, `PHASE_STATUS.md`, or `scripts/task_packet.py`.
+- Did not replace `project_brain/`, `PHASE_STATUS.md`, or `scripts/task_packet.py`.
 - Did not change trading runtime behavior.
 - Did not make `/goal` draft-only for CRYPTO_PROJECT. 대표님's execution intent remains active after contract preflight.
 
@@ -91,7 +91,7 @@
 
 ## Deferred To Phase
 
-- First-class goal archive under `aibrain/` remains deferred. Current evidence path is session results plus `scripts/task_packet.py`.
+- First-class goal archive under `project_brain/` remains deferred. Current evidence path is session results plus `scripts/task_packet.py`.
 
 ## Blocked Items Requiring 대표님 Decision
 

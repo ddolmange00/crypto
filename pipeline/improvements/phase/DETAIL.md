@@ -9,7 +9,7 @@
 | 매매 재설계(섹터·결함·설계) | [SYSTEM_REBUILD_EXECUTION_PLAN.md](../SYSTEM_REBUILD_EXECUTION_PLAN.md) §8 진행로그·§9 차용맵·§1.5 Thesis·§5 D1~D6 |
 | 전략(무엇을 매매) | [TRADING_SYSTEM_REDESIGN_BLUEPRINT.md](../TRADING_SYSTEM_REDESIGN_BLUEPRINT.md) §0 |
 | 구조(모듈화) | [PIPELINE_RESTRUCTURE_PLAN.md](../PIPELINE_RESTRUCTURE_PLAN.md) |
-| 활성 backlog(AB) | `aibrain/state/backlog/` (SSOT) |
+| 활성 backlog(AB) | `project_brain/state/backlog/` (SSOT) |
 | backlog 히스토리 | [REGISTRY.md](../REGISTRY.md) (동결 archive) |
 | active phase 권위 | [PHASE_STATUS.md](../PHASE_STATUS.md) (§Backlog By Phase·§Current Work Queue·§Deferred) |
 

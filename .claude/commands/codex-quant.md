@@ -2,6 +2,10 @@
 description: Codex에게 퀀트 로직 독립검증을 위임한다(수식·과적합·look-ahead·fee/slippage·표본). 인자=대상 엔진/로직
 ---
 
+> ⛔ **DEPRECATED (2026-06-26): Codex 종료로 `mcp__codex__codex` 사용 불가.** 퀀트검증은 아래로 라우팅:
+> - **`/indie-review <files> --focus learning-loop`**(또는 signal-side, 로컬 deepseek-r1) + **`/deep-review`** focus=learning-loop/signal-side — 둘 다 가산.
+> - `thinking-bayesian`/`thinking-probabilistic` 스킬로 IC/AUC/표본 base-rate 해석. S0(lookahead/data_leakage)만 ChatGPT-웹 교차. 아래는 dormant.
+
 너는 Codex MCP 에이전트(`mcp__codex__codex`)를 **퀀트 로직 검증관**으로 소환한다. **구현된 수식을 독립 2차 모델로 검증**하는 단계다(설계가 아니라 검증).
 
 > **추론 강도(2026-06-01 상시 high/xhigh):** 퀀트 검증은 `config: {"model_reasoning_effort": "xhigh"}` (Bash: `-c model_reasoning_effort=xhigh`)로 호출한다. medium 이하 금지.

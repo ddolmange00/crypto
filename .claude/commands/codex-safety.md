@@ -2,6 +2,10 @@
 description: Codex에게 매매 안전 감사를 위임한다(실거래차단·kill_switch·risk_engine·청산경로·게이트). 인자=선택적 추가 범위
 ---
 
+> ⛔ **DEPRECATED (2026-06-26): Codex 종료(~2026-06-23)로 `mcp__codex__codex` 사용 불가.** 안전감사는 아래로 라우팅:
+> - **`/indie-review <files> --focus order-path`** (로컬 deepseek-r1, 유출0) + **`/deep-review`** focus=order-path — 둘 다 가산.
+> - 최고위험 S0(실주문누수/kill우회/lookahead)만 대표님 ChatGPT-웹 수동 교차. 상세 = `codex_delegation.md` 일몰배너. 아래 본문은 dormant.
+
 너는 Codex MCP 에이전트(`mcp__codex__codex`)를 **매매 안전 감사관**으로 소환한다. 이 봇은 **실거래 완전 차단(testnet/binance_virtual·paper 전용)** 정책이라, 최우선 불변식은 "mainnet 실주문이 새지 않는가"다. 너 혼자 검수로 끝내지 않고 독립 2차 모델로 교차한다.
 
 > **추론 강도(2026-06-01 상시 high/xhigh):** 안전감사는 `config: {"model_reasoning_effort": "xhigh"}` (Bash: `-c model_reasoning_effort=xhigh`)로 호출한다. medium 이하 금지.

@@ -18,15 +18,16 @@
 
 ## Active Authority Files
 
-> ⭐ 2026-06-06: `aibrain/` 자가발전 뇌 = 현재 운영 시스템. 새 세션은 여기부터.
+> ⭐ 2026-06-27: 현 운영 = `PHASE_STATUS` + `flow/` + memory + `~/aibrain/library`. **신규 doc 배치·가지치기 규칙 = [DOC_PLACEMENT.md](DOC_PLACEMENT.md)**(쓰기측; 이 파일은 읽기측 분류).
+> ⛔ `project_brain/state·knowledge`(자율 OODA 뇌·CHARTER·MISSION·306 ideas) = 2026-06-27 **은퇴**(`~/CRYPTO_project_brain_archive_20260627.tar.gz`). `project_brain/engine`(도리)만 유지.
 
 | File | Role |
 |---|---|
-| `aibrain/CHARTER.md` | 프로젝트 목표·범위·금지 (도메인 SSOT). |
-| `aibrain/MISSION.md` | 주인님 상시 사명 — 자율 구동 전제 (개입 최소). |
-| `aibrain/AUTHORITY.md` | 권위 파일 맵. **backlog SSOT = `aibrain/state/backlog/`** (REGISTRY 동결). |
-| `aibrain/state/STATUS.md` | 자율 루프 커서 (지난 사이클 위치·다음 시드). |
-| `aibrain/engine/POLICY.md` · `LOOP.md` · `APPROVAL.md` | 범용 가드레일 · 사이클 기동 · 승인 경계. |
+| `pipeline/improvements/PHASE_STATUS.md` | **현 운영 권위** — Phase 보드·다음작업·컴포넌트 상태. |
+| `flow/<layer>/<pkg>.md` | 슬라이스 작업 SSOT(조사·계획·구현, 날짜 누적). |
+| `pipeline/improvements/DOC_PLACEMENT.md` | 신규 doc 배치 + 가지치기 규칙(증식 방지). |
+| `~/aibrain/library/` | 교차프로젝트 지식·스킬·도구 + 흡수원장. |
+| `project_brain/engine/POLICY.md` · `APPROVAL.md` · `project_brain/CHECKS.md` | 범용 가드레일·승인경계·검증(휴면 kit 中 유지 도리). |
 | `AGENTS.md` | Active agent operating instructions. |
 | `pipeline/improvements/PHASE_STATUS.md` | Only active Phase board and next-task source. |
 | `pipeline/improvements/PHASE_FILE_INDEX.md` | Legacy Phase label mapping and Phase-document authority order. |

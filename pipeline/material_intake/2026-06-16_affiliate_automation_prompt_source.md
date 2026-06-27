@@ -24,7 +24,7 @@
 
 - Active Phase fit: R7 workflow/tooling hygiene and future reporting/review automation; some ideas may support Phase 6-S shadow review discipline.
 - Affected modules or docs: none changed by this intake alone.
-- Existing local pattern to reuse: `aibrain/`, `pipeline/results/session_*`, `pipeline/improvements/`, `agent-reach`, `insane-search`, `jupyter-notebook`, scheduled/review scripts, and human approval gates.
+- Existing local pattern to reuse: `project_brain/`, `pipeline/results/session_*`, `pipeline/improvements/`, `agent-reach`, `insane-search`, `jupyter-notebook`, scheduled/review scripts, and human approval gates.
 - Conflicts with current code or policy:
   - Cron/autonomous execution must not start live/runtime collectors, mutate `.env`, publish externally, or trade.
   - Any Notion/Sheets/Slack publishing or connector write action still requires explicit 대표님 approval.

@@ -251,7 +251,7 @@ R0 안전망(pin/golden test)
 - **2026-06-14 섹터 5 — Phase 1-6 fired≠filled 분리** ✅ **완료**(codex batch 대기).
   - 변경: `bot._fire_fn` 이 실체결 status 문자열 반환(skipped/filled/blocked/error) → `scenario_queue` dispatch 가 `ev['fired']` 를 *실체결* 여부로, `ev['fire_status']` 에 status 기록. kill/duplicate/risk 차단도 fired=False 로 정직(이전: 예외만 없으면 fired=True → cohort 오염). **거래 행동·fired_legs 멱등·fire-after-save(double-fire 차단) 불변.** None 반환(구계약/stub) → dispatched=fired 후방호환.
   - 테스트: test_scenario_queue +2(blocked→fired=False+fire_status, filled→fired=True). 전체 회귀 **exit 0**.
-- **2026-06-14 — §주제교차 차용지침 통합:** `aibrain/research/github_2026-06-14/README.md §주제교차` 를 본 계획 §9 로 매핑(대표님 지시). 사이클 진행 시 각 Phase 가 해당 차용 후보를 참조.
+- **2026-06-14 — §주제교차 차용지침 통합:** `project_brain/research/github_2026-06-14/README.md §주제교차` 를 본 계획 §9 로 매핑(대표님 지시). 사이클 진행 시 각 Phase 가 해당 차용 후보를 참조.
 - **codex batch 대기:** Phase 1-1/1-2/1-1b/1-6 4건 → codex foreground 1회(tight timeout) 또는 `/deep-review` 자급검증으로 일괄 확인 예정(codex_required 게이트).
 - **2026-06-14 순서 교정:** Phase 1-5(구조진입 scalp 타임스톱 면제)는 *청산/관리* 영역 → 대표님 "진입 먼저 완벽, 관리는 그 다음" 지시대로 **Phase 4(관리)로 defer**. 진입 키스톤 **Phase 1.5 ThesisBuilder** 우선.
 - **2026-06-14 섹터 6 — Phase 1.5 ThesisBuilder 설계 착수.** ultracode + §9-A(TradingAgents 디베이트·LLM_trader Reflection·CryptoTrade) 외부 패턴 차용 대상 → 구현 전 **설계 Workflow**(외부 패턴 마이닝 + 우리 evidence-combination 코드[build_entry_decision/conviction/eligibility/regime_verdict] 매핑 + Thesis 계약·disqualifier·fire-시점 재검증·D6 resolver 통합점 산출). read-only 연구.
@@ -373,7 +373,7 @@ R0 안전망(pin/golden test)
 **잔존 안전 비데이터게이트(재개 시 후보):** Tradeability enforce(흩어진 차단→단일 canonical 상단게이트, gate_policy codex_required) · 대시보드 would_thesis_exit/thesis_veto 노출 · 통합 avoided-loss analyzer.
 **⚠️ 위생:** 봇이 uncommitted 코드로 LIVE. running≠disk≠git. **검증된 상태 커밋 권장(주인님 OK 대기).**
 
-## 9. 외부 차용 매핑 (§주제교차 — aibrain/research/github_2026-06-14/README.md)
+## 9. 외부 차용 매핑 (§주제교차 — project_brain/research/github_2026-06-14/README.md)
 
 > 대표님 지시(2026-06-14): 사이클 진행 시 이 매핑 참조. GitHub 크립토 자료 → 우리 미해결 갭. **차용은 패턴/의미론만**(프레임워크 통째·실거래·마틴게일/그리드·MM봇 금지). 외부 임계/파라미터는 **코드 직접 독해 후에만**(0-A, 직관 박기 금지).
 

@@ -19,7 +19,7 @@
 - `.env` contains 170 `CRYPTO_*` keys.
 - Runtime source contains 801 literal `CRYPTO_*` keys.
 - `python3 scripts/safety_invariant_check.py --json` returned `[]`, so no orphan `.env` `CRYPTO_*` key was found in the inspected runtime scope.
-- `python3 scripts/activation_readiness.py --json` shows observe/enforce gates are actively tracked by `aibrain/state/ACTIVATION.md`.
+- `python3 scripts/activation_readiness.py --json` shows observe/enforce gates are actively tracked by `project_brain/state/ACTIVATION.md`.
 - Largest Python modules found in this pass:
   - `bot.py`: 5740 lines.
   - `engine/infra/ops/crypto_dashboard_state.py`: 3272 lines.

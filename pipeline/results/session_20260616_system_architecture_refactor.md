@@ -104,8 +104,8 @@
 
 14. aibrain backlog validator reconciliation.
    - Normalized existing backlog metadata for `AB-0006`, `AB-0025`, `AB-0032`, and `AB-0033`.
-   - Regenerated the generated backlog table in `aibrain/state/STATUS.md`.
-   - Added `aibrain/state/JOURNAL/2026-06-16_backlog_validator_reconcile.md`.
+   - Regenerated the generated backlog table in `project_brain/state/STATUS.md`.
+   - Added `project_brain/state/JOURNAL/2026-06-16_backlog_validator_reconcile.md`.
    - No trading runtime, `.env`, broker, risk, order, or data state changed.
 
 15. Scenario runtime-pass builder extraction.
@@ -323,7 +323,7 @@
   - Result: `prompt drift audit: PASS`.
   - `python3 scripts/aibrain_manifest.py --verify`
   - Result: engine manifest OK.
-  - `git diff --check -- bot.py engine/decide/scenario/pipeline.py tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py docs/superpowers/plans/2026-06-16-system-cleanup.md pipeline/results/session_20260616_system_architecture_refactor.md aibrain/state/STATUS.md aibrain/state/backlog/AB-0006.md aibrain/state/backlog/AB-0025.md aibrain/state/backlog/AB-0032.md aibrain/state/backlog/AB-0033.md aibrain/state/JOURNAL/2026-06-16_backlog_validator_reconcile.md`
+  - `git diff --check -- bot.py engine/decide/scenario/pipeline.py tests/test_scenario_pipeline.py tests/test_bot_scenario_pass.py docs/superpowers/plans/2026-06-16-system-cleanup.md pipeline/results/session_20260616_system_architecture_refactor.md project_brain/state/STATUS.md project_brain/state/backlog/AB-0006.md project_brain/state/backlog/AB-0025.md project_brain/state/backlog/AB-0032.md project_brain/state/backlog/AB-0033.md project_brain/state/JOURNAL/2026-06-16_backlog_validator_reconcile.md`
   - Result: passed.
   - `python3 -m pytest tests/test_scenario_pipeline.py::test_run_scenario_runtime_pass_builds_context_hooks_and_runs_watcher tests/test_bot_scenario_pass.py::test_runtime_pass_builder_owned_by_scenario_pipeline -q`
   - Result: passed.

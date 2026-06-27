@@ -3,7 +3,7 @@
 > 다음 세션이 부트스트랩(aibrain → PHASE_STATUS → 최근 session_*)에서 이걸 읽고 **바로 다음 트랙을 이어가도록** 작성. read-only/observe 위주 세션, 실거래 차단 불변.
 
 ## 0. 다음 세션 즉시 진입점 (여기부터)
-- **다음 구현 트랙 = AB-0025 뉴스→force-refresh 트리거 (observe-first)**. 설계·배관·파일:라인 **이미 확정** → `aibrain/state/backlog/AB-0025.md` 의 "조사 완료 + 설계 발판" 섹션부터 읽고 바로 구현 착수.
+- **다음 구현 트랙 = AB-0025 뉴스→force-refresh 트리거 (observe-first)**. 설계·배관·파일:라인 **이미 확정** → `project_brain/state/backlog/AB-0025.md` 의 "조사 완료 + 설계 발판" 섹션부터 읽고 바로 구현 착수.
 - 대안 트랙: ledger 발견(`Breakdown|down_trend|SHORT` 구조적 손실)을 따라 **AB-0029 엔진 다양성**(추세정렬 진입) 또는 숏 게이트 검토. 단 enforce 는 표본 n≥30 대기.
 
 ## 1. 이번 세션 완료 (5작업 · 17커밋 · 전부 push origin/feat/decision-feedback-working-memory)
@@ -49,4 +49,4 @@
 - 측정 SSOT: `engine/learn/review/position_reconstructor.py` · venue boundary `engine/learn/review/ledger_venue.py`(PROJECT_ENV_PATH)
 - ledger: `engine/learn/review/mistake_ledger.py` · `scripts/update_mistake_ledger.py` · 배선 `scripts/daily_briefing.py`/`daily_retro_html.py`
 - AB-0025: `engine/risk/risk/news_sentiment_gate.py`(classify_headline) · `engine/learn/ai_native/orchestrator.py`(request_scenario_refresh) · `bot.py:2128`(wiring)
-- backlog SSOT: `aibrain/state/backlog/AB-0025.md`(설계) · `AB-0006.md`/`AB-0032.md`(완료)
+- backlog SSOT: `project_brain/state/backlog/AB-0025.md`(설계) · `AB-0006.md`/`AB-0032.md`(완료)

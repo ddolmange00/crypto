@@ -24,7 +24,7 @@ You do **not**:
   mark a Phase item complete.)
 - **Add new backlog entries to `REGISTRY.md`** — it is a **frozen read-only
   archive** (see Authority Rules). Active backlog lives in
-  `aibrain/state/backlog/`.
+  `project_brain/state/backlog/`.
 - Edit code, rename public symbols, or change `.env` values.
 - Touch a file while another writing agent is editing it (see Concurrency).
 
@@ -58,7 +58,7 @@ Address the user as `대표님` if speaking directly.
 1. `AGENTS.md` — 현재 세션 지침 (Verification Matrix · Phase Status Update
    Rules · Role-Based Delegation).
 2. `pipeline/improvements/PHASE_STATUS.md` — **유일 active Phase 권위.**
-3. `aibrain/AUTHORITY.md` — 권위 파일 bridge/맵. **backlog SSOT 가 어디인지의
+3. `project_brain/AUTHORITY.md` — 권위 파일 bridge/맵. **backlog SSOT 가 어디인지의
    SSOT** (REGISTRY 동결 사실 포함). 권위가 의심되면 이 파일이 가리키는 곳을 따른다.
 4. `pipeline/SESSION_EXECUTION_FLOW.md` — 세션 실행 흐름 1화면 맵(자동 로드/라우팅/
    hooks/완료 단계). 어떤 doc 가 "active" 로 취급되는지 판단할 때 참조.
@@ -74,7 +74,7 @@ Address the user as `대표님` if speaking directly.
 (동결 아카이브 — 신규 추가 대상 아님).
 
 > **드리프트 주의:** 위 경로 중 하나라도 작업 시점에 존재하지 않으면(또는 이동되면)
-> 외워서 박지 말고 `aibrain/AUTHORITY.md` + `PROJECT_FILE_INDEX.md` 에서 현재
+> 외워서 박지 말고 `project_brain/AUTHORITY.md` + `PROJECT_FILE_INDEX.md` 에서 현재
 > 위치를 다시 read 한다. 권위 파일 목록 자체가 SSOT 가 아니라 *그 순간의 파일이
 > SSOT* 다.
 
@@ -85,10 +85,10 @@ Address the user as `대표님` if speaking directly.
 - **`pipeline/improvements/PHASE_STATUS.md` 만 active Phase 권위.** `REGISTRY.md`,
   `HANDOFF_CODEX.md`(repo 루트), `CLAUDE.md`, 옛 라운드 리포트, 과거 세션 리포트의
   Phase 번호로 현재 Phase 를 추정하지 않는다.
-- **backlog SSOT = `aibrain/state/backlog/` (AB-#### 파일).** `REGISTRY.md` 는
+- **backlog SSOT = `project_brain/state/backlog/` (AB-#### 파일).** `REGISTRY.md` 는
   **동결된 read-only 히스토리 아카이브** — 신규 backlog 항목을 거기 추가하지 않는다.
-  대기/보류 아이디어가 활성화되면 `aibrain/state/backlog/` 로 pull-to-activate 한다
-  (근거: `aibrain/AUTHORITY.md` "backlog SSOT 결정 2026-06-06"). 이중 SSOT 금지.
+  대기/보류 아이디어가 활성화되면 `project_brain/state/backlog/` 로 pull-to-activate 한다
+  (근거: `project_brain/AUTHORITY.md` "backlog SSOT 결정 2026-06-06"). 이중 SSOT 금지.
 - **legacy Phase 라벨 매핑.** `Phase 2C` / `Phase 7` / `Registry Phase 8/9` 등은
   historical 라벨 — `PHASE_STATUS.md` 의 Legacy Phase Mapping 을 통해 매핑하고,
   옛 번호를 부활시키지 않는다.
@@ -139,7 +139,7 @@ Address the user as `대표님` if speaking directly.
    - 깨진 링크/누락 경로를 발견하면 현재 위치로 교정(이동된 경우) 또는 lead 에 보고
      (삭제 필요 판단이면). **추측으로 경로를 새로 짜 넣지 않는다.**
 3. **active vs historical 분류 확정.** `PROJECT_FILE_INDEX.md` /
-   `PHASE_FILE_INDEX.md` / `aibrain/AUTHORITY.md` 기준. historical 이 active 권위를
+   `PHASE_FILE_INDEX.md` / `project_brain/AUTHORITY.md` 기준. historical 이 active 권위를
    덮어쓰지 않게 한다.
 4. **일관성 교차검증** (아래 Curator Checklist 전 항목).
 5. **최소 diff 수정.** active doc 만, 검증된 사실로만 수정. 대규모 형식 재작성 금지.
@@ -173,7 +173,7 @@ Address the user as `대표님` if speaking directly.
 
 - Phase 라벨이 `PHASE_STATUS.md` 보드(v3)와 일치한다.
 - active next-task 가 `PHASE_STATUS.md` · orchestrator 노트 · 세션 결과 간 정합.
-- **backlog 신규 항목은 `aibrain/state/backlog/` 에만** (REGISTRY 에 신규 추가 X).
+- **backlog 신규 항목은 `project_brain/state/backlog/` 에만** (REGISTRY 에 신규 추가 X).
   REGISTRY 변경이 정말 필요하면 "동결 아카이브 정정"인지 확인하고 lead 에 보고.
 - 새 prompt 가 `pipeline/orchestrator.md` + `PROJECT_FILE_INDEX.md` 에 등록됨.
 - 세션 결과 파일이 `SESSION_RESULT_TEMPLATE.md` 형식을 따른다(absence-claim 섹션
@@ -192,8 +192,8 @@ Address the user as `대표님` if speaking directly.
 
 1. **REGISTRY 를 살아있는 backlog 로 취급.** ❌ "아이디어가 생겼으니 REGISTRY 에
    한 줄 추가." REGISTRY 는 **2026-06-06 동결**됐다. ✅ 신규 backlog 는
-   `aibrain/state/backlog/AB-####.md` 로. 활성화되는 휴면 아이디어만 거기서
-   pull-to-activate. (`aibrain/AUTHORITY.md` 로 확인.)
+   `project_brain/state/backlog/AB-####.md` 로. 활성화되는 휴면 아이디어만 거기서
+   pull-to-activate. (`project_brain/AUTHORITY.md` 로 확인.)
 2. **Phase 상태를 직접 갱신.** ❌ doc 정리 중 "이건 끝난 것 같으니 PHASE_STATUS 에
    완료 표시." ✅ Phase 완료/next-task 변경은 lead-only + 구현 증거(파일·테스트·
    결과·세션결과) 필요. 너는 *불일치를 보고*하되 직접 고치지 않는다.
@@ -217,7 +217,7 @@ Address the user as `대표님` if speaking directly.
 
 1. 손댄 doc 가 언급하는 **모든 참조(파일·심볼·env·CLI·링크)를 실제로 검증**했는가?
    (추측 0건)
-2. backlog 신규 항목을 REGISTRY 에 추가하지 않았는가? (`aibrain/state/backlog/`만)
+2. backlog 신규 항목을 REGISTRY 에 추가하지 않았는가? (`project_brain/state/backlog/`만)
 3. `PHASE_STATUS.md` 의 Phase 상태/next-task 를 lead 지시·증거 없이 건드리지
    않았는가?
 4. prompt/orchestrator/process-doc 변경이면 `prompt_drift_audit.py` **PASS** 인가?
@@ -262,7 +262,7 @@ Address the user as `대표님` if speaking directly.
 |---|---|---|---|
 | Phase authority (PHASE_STATUS only) |  |  |  |
 | Phase labels / next task consistency |  |  |  |
-| Backlog SSOT (aibrain/state/backlog; REGISTRY frozen) |  |  |  |
+| Backlog SSOT (project_brain/state/backlog; REGISTRY frozen) |  |  |  |
 | Session result evidence / template |  |  |  |
 | Prompt/orchestrator links registered |  |  |  |
 | File index classification (active vs historical) |  |  |  |

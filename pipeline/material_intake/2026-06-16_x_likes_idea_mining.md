@@ -27,7 +27,7 @@
 ## Project Relevance
 
 - Active Phase fit: R7 workflow/tooling hygiene, R3 entry timing, R4 regime behavior, R5 learning/conviction loop. No direct runtime apply.
-- Affected modules or docs: `engine/decide/signal/thesis_builder.py`, `engine/decide/signal/thesis_type.py`, `engine/observe/regime/`, `engine/learning/`, `engine/learn/ai_native/`, `.claude/workflows/deep-review.js`, `pipeline/SESSION_EXECUTION_FLOW.md`, `aibrain/knowledge/materials/`.
+- Affected modules or docs: `engine/decide/signal/thesis_builder.py`, `engine/decide/signal/thesis_type.py`, `engine/observe/regime/`, `engine/learning/`, `engine/learn/ai_native/`, `.claude/workflows/deep-review.js`, `pipeline/SESSION_EXECUTION_FLOW.md`, `project_brain/knowledge/materials/`.
 - Existing local pattern to reuse:
   - Fixed architecture: `Observe -> Scenario -> Thesis -> RiskGate -> Execution -> Manage`.
   - Strategy as reference/opinion producer only.
@@ -61,20 +61,20 @@
 
 - Idea: Record liked-post idea mining as source material and route useful ideas without changing runtime behavior.
 - Files inspected first:
-  - `aibrain/CHARTER.md`
-  - `aibrain/AUTHORITY.md`
-  - `aibrain/state/STATUS.md`
-  - latest `aibrain/state/JOURNAL/*`
+  - `project_brain/CHARTER.md`
+  - `project_brain/AUTHORITY.md`
+  - `project_brain/state/STATUS.md`
+  - latest `project_brain/state/JOURNAL/*`
   - `pipeline/SESSION_EXECUTION_FLOW.md`
   - `pipeline/improvements/PHASE_STATUS.md`
   - `pipeline/material_intake/TEMPLATE.md`
-  - `aibrain/knowledge/materials/MAT-0001_github_crypto_repos_2026-06-14.md`
-  - `aibrain/research/github_2026-06-14/09_rl_ml_trading.md`
+  - `project_brain/knowledge/materials/MAT-0001_github_crypto_repos_2026-06-14.md`
+  - `project_brain/research/github_2026-06-14/09_rl_ml_trading.md`
   - `engine/decide/signal/thesis_builder.py`
   - `engine/decide/signal/thesis_type.py`
 - Files to change:
   - `pipeline/material_intake/2026-06-16_x_likes_idea_mining.md`
-  - `aibrain/knowledge/materials/MAT-0003_x_likes_project_ideas_2026-06-16.md`
+  - `project_brain/knowledge/materials/MAT-0003_x_likes_project_ideas_2026-06-16.md`
   - `pipeline/results/session_20260616_x_likes_idea_mining.md`
 - Tests / checks:
   - `python3 scripts/prompt_drift_audit.py`

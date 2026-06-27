@@ -1,10 +1,10 @@
 # CRYPTO_PROJECT — 개선 아이디어 레지스트리
 
-> ⛔ **동결 (2026-06-06): 활성 backlog SSOT가 `.aibrain/state/backlog/`로 cutover됨.**
+> ⛔ **동결 (2026-06-06): 활성 backlog SSOT가 `.project_brain/state/backlog/`로 cutover됨.**
 > 이 파일은 **읽기전용 히스토리/휴면 아이디어 카탈로그**. **신규 backlog 추가 금지.**
 > 활성/진행중 작업(IMP-337/347/351/352/353)은 AB-0002~AB-0006으로 이주됨.
-> 💡대기/⏸보류 아이디어가 활성화되면 → 그때 `.aibrain/state/backlog/`로 pull-to-activate.
-> Phase 권위는 여전히 `PHASE_STATUS.md`. (이주 근거: .aibrain/state/JOURNAL/ AB-0001)
+> 💡대기/⏸보류 아이디어가 활성화되면 → 그때 `.project_brain/state/backlog/`로 pull-to-activate.
+> Phase 권위는 여전히 `PHASE_STATUS.md`. (이주 근거: .project_brain/state/JOURNAL/ AB-0001)
 >
 > SSOT(이전): 모든 개선 아이디어의 단일 출처. 구현 여부·페이즈·상태를 이 파일에서 관리.
 > 마지막 업데이트: 2026-05-27 (accepted v3 execution plan 보강. 현재 실행 순서는 PHASE_STATUS.md 우선.)

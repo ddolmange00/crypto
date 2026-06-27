@@ -3,7 +3,7 @@
 > 작성: 2026-06-06 (주인님 /goal 지시 1단계 산출물).
 > 목적: "포지션 보유 5초 fast-tier + 30분 deep + 이벤트 즉시 재분석 + 추세전환 단/장기 분류 + 지지선 역진입 + 스윙 분할 + 동적 hold/sl/tp"의
 > **전체 시나리오 공간을 정밀 enumerate** → 각 시나리오를 "검증된 현재 코드 커버리지"로 태깅 → 갭 도출 → 엔진 설계 → phase 배정.
-> 권위: 본 파일은 **설계 스펙(idea)**. 실행 추적 SSOT = `aibrain/state/backlog/AB-0020~`. active phase = `PHASE_STATUS.md`.
+> 권위: 본 파일은 **설계 스펙(idea)**. 실행 추적 SSOT = `project_brain/state/backlog/AB-0020~`. active phase = `PHASE_STATUS.md`.
 > 검증 원칙(0-A): 모든 커버리지 태그는 직독한 file:line 근거. 추정 금지.
 
 ---

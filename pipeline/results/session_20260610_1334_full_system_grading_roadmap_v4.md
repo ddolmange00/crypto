@@ -59,7 +59,7 @@ R0 정합 복구(본 세션 ①~③ 완료, ④orphan env-key 린트 ⑤표기 �
 
 R0 5단계 전부 완료:
 - ① ff-병합(d36fd58) ② 회귀 4417 PASS ③ 봇 재기동(paper·mainnet_public)
-- **④ orphan env-key lint** — `scripts/safety_invariant_check.py` 에 `orphan_env_key` 규칙 신설. `.env` CRYPTO_* 키를 전 repo 419파일(tests/aibrain/pipeline 제외, **utils/viz 포함**) literal+f-string dynamic-prefix 소비와 교차검사 → 소비자 0인 키 warning 표면화. missing .env=skip(CI 안전). 신규 4테스트. **FP 교훈**: 초기 스캔이 `utils/` 누락 → `CRYPTO_LLM_ENTRY_PC_ENABLED`(실소비 in utils/llm_async_check.py)를 가짜 orphan 판정. 전 repo 스캔으로 교정 — 불완전 스캔 기준 삭제 안 한 게 실토글 보존. stale orphan 3키(MAJOR_ALT_RS·LLM_REVIEW_MODEL/_ENABLED, 셋 다 no-op) .env 정리. PreToolUse hook 라이브 작동 확인(편집 시 자동 경고).
+- **④ orphan env-key lint** — `scripts/safety_invariant_check.py` 에 `orphan_env_key` 규칙 신설. `.env` CRYPTO_* 키를 전 repo 419파일(tests/project_brain/pipeline 제외, **utils/viz 포함**) literal+f-string dynamic-prefix 소비와 교차검사 → 소비자 0인 키 warning 표면화. missing .env=skip(CI 안전). 신규 4테스트. **FP 교훈**: 초기 스캔이 `utils/` 누락 → `CRYPTO_LLM_ENTRY_PC_ENABLED`(실소비 in utils/llm_async_check.py)를 가짜 orphan 판정. 전 repo 스캔으로 교정 — 불완전 스캔 기준 삭제 안 한 게 실토글 보존. stale orphan 3키(MAJOR_ALT_RS·LLM_REVIEW_MODEL/_ENABLED, 셋 다 no-op) .env 정리. PreToolUse hook 라이브 작동 확인(편집 시 자동 경고).
 - **⑤ 표기 정정** — PHASE_STATUS Runtime baseline 행: 현재 가동 venue=paper(IMP-353) 명시.
 
 → Roadmap v4 R0 트랙 완료. 다음 = R1(Codex 복구 6/11 후 codex_required 진행) 또는 R2 enforce 직렬.
