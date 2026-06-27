@@ -105,15 +105,15 @@ data/
 
 ## 5. 단계 실행계획 (설계만 — 각 단계 승인 후, 봇 OFF 확인 필수)
 
-| 단계 | 내용 | 위험 | 비고 |
+| 단계 | 내용 | 위험 | 상태 |
 |---|---|---|---|
-| **A. 죽은/고아 제거** | sqlite 설정 삭제 · backtest_enriched 빈디렉터리 · **nightly 194 abc123 고아** · (검토 후) llm_advice_log·evolution_history reader 배선 OR cap | 🟢 저(reader 0 확인됨) | 백업 후 |
-| **B. 경로 SSOT 수렴** | settings.py 에 누락 경로 전부 정의(kill_switch·risk_state·dashboard·freq·enforce·funnel·mfe_path·rollups·nightly·macro·observe저널) + `parents[N]`·상대문자열·호출부 하드코딩 → settings 참조 치환. `data_rollup.py` 상대경로 제거 | 🟠 중(다수 모듈, 봇 런타임 경로) | **키스톤** — 폴더이동 선결. kill_switch=정책3 영역 신중 |
-| **C. 보존정책 완성** | data_rollup prune 대상에 ai_native_actions(최우선)·reports/observe 저널군 추가 + healthcheck.log logrotate + pending_actions 생애주기 | 🟠 learning_loop(§6 검수) | 무한증가 0 |
-| **D. 폴더 재분류** | §3 구조로 git mv 식 이동(데이터는 gitignore라 mv) — B 완료로 settings 1곳만 수정 | 🟠 봇 OFF + 경로 일괄 | B 의존 |
-| **E. 양식 업그레이드** | entry_decisions 슬림화(§4) · schema 버전 · 명칭 | 🟠 learning_loop(§6) | entry_decisions=IC trade-off 검토 |
+| **A. 죽은/고아 제거** | ✅ **완료(`e722bec`)** — sqlite 죽은설정(참조0) 삭제 · nightly 194 abc123 고아 삭제 · backtest_enriched 빈디렉터리 삭제. llm_advice_log·evolution_history reader 배선/cap = C로 이월 | 🟢 | ✅ |
+| **B. 경로 SSOT 수렴** | ✅ **완료(`e6d43f2`+`5cbc219`)** — engine 내 모듈별 root 재계산(`parents[3]`/`dirname×4`, 19모듈) → **canonical `config.settings.PROJECT_ROOT`** 단일 수렴(byte-identical 검증). `data_rollup.py` cwd-상대 default(`"data"`) → 절대(실 cwd 버그 제거). kill_switch(정책3) 깊이취약성 근절. **engine fragile root 잔존 0.** ⚠️ 개별 file path 는 여전히 각 모듈서 `PROJECT_ROOT/"data"/X` 빌드(full per-path settings 필드는 미완) → D 는 모듈별 서브폴더 문자열 수정 필요(root 는 canonical) | 🟠→완료 | ✅ |
+| **C. 보존정책 완성** | data_rollup prune 대상에 ai_native_actions(최우선)·reports/observe 저널군 추가 + healthcheck.log logrotate + pending_actions 생애주기 + (A이월) llm_advice_log·evolution_history reader/cap | 🟠 learning_loop(§6 검수) | ⬜ |
+| **D. 폴더 재분류** | §3 구조로 mv(데이터 gitignore). B 로 root canonical → 모듈별 데이터 서브폴더 문자열(`"data"`→`"data/learning"` 등) 수정 + settings dir 필드 | 🟠 봇 OFF | ⬜ |
+| **E. 양식 업그레이드** | entry_decisions 슬림화(§4, 6.3KB→<2KB) · schema 버전 · 명칭 | 🟠 learning_loop(§6) | ⬜ (슬림화 설계 후 결정) |
 
-권장 순서: **A(청소·저위험) → B(경로 SSOT=키스톤) → C(보존) → D(재분류) → E(양식).**
+권장 순서: **A✅ → B✅ → C(보존) → D(재분류) → E(양식).** 다음 = C 또는 D.
 
 ---
 
