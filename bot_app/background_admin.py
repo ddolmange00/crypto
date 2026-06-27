@@ -17,7 +17,7 @@ from bot_app.state import _state, _state_lock
 
 logger = logging.getLogger("bot")
 
-_ENFORCE_READY_ALERT_PATH = "data/enforce_ready_alerted.json"
+_ENFORCE_READY_ALERT_PATH = str(Settings.enforce_ready_alerted_path)  # 경로 SSOT (DATA_LAYER §5-D)
 _last_readiness_check_ts: float = 0.0
 
 

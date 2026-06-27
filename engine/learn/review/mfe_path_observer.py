@@ -28,8 +28,8 @@ from typing import Optional
 
 from engine.time_utils import iso_now_kst
 
-from config.settings import PROJECT_ROOT  # 경로 SSOT (DATA_LAYER_AUDIT §5-B): parents[3] → canonical
-_DEFAULT_PATH = PROJECT_ROOT / "reports" / "mfe_path.jsonl"
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER_AUDIT §5-D): settings.<X>_path 단일
+_DEFAULT_PATH = Settings.mfe_path_log_path
 _lock = threading.Lock()
 # 키별 마지막 기록 상태 (last_ts_mono, last_age_bucket) — throttle 용. closed 포지션 키는
 # purge 되지 않으므로(Codex S3) 상한 초과 시 일괄 정리 — throttle 재구축은 무해(다음 틱 재기록).

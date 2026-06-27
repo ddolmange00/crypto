@@ -33,6 +33,7 @@ from typing import Any, Optional
 
 from engine.learn.ai_native.llm_client import ModelRole, generate_json
 from engine.time_utils import iso_now_kst
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
 
 logger = logging.getLogger("crypto.engine.learn.ai_native.dynamic_universe")
 
@@ -86,7 +87,7 @@ def anchor_symbols() -> tuple[str, ...]:
 def history_path() -> Path:
     raw = os.environ.get(
         "CRYPTO_AINC_UNIVERSE_HISTORY",
-        "/Users/ljm/CRYPTO_PROJECT/data/universe_history.jsonl",
+        str(Settings.universe_history_path),
     )
     return Path(raw)
 

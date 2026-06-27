@@ -395,8 +395,8 @@ def _log_macro_metrics(snapshots: List[Any]) -> None:
             "source": ctx.source,
         }
         import json as _json
-        from config.settings import PROJECT_ROOT as _ROOT
-        _p = _ROOT / "data" / "macro_metrics.jsonl"
+        from config.settings import Settings as _Settings  # 경로 SSOT (DATA_LAYER §5-D)
+        _p = _Settings.macro_metrics_path
         with open(_p, "a", encoding="utf-8") as _f:
             _f.write(_json.dumps(rec, ensure_ascii=False) + "\n")
     except Exception as exc:  # noqa: BLE001 — 관측 로깅 실패는 스캔/매매에 무영향(fail-soft)

@@ -32,8 +32,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from config.settings import PROJECT_ROOT as _PROJECT_ROOT  # 경로 SSOT (DATA_LAYER_AUDIT §5-B): parents[3] → canonical
-_DEFAULT_FUNNEL_LOG = _PROJECT_ROOT / "data" / "state" / "funnel_events.jsonl"
+from config.settings import Settings as _Settings  # 경로 SSOT (DATA_LAYER_AUDIT §5-D): settings.<X>_path 단일
+_DEFAULT_FUNNEL_LOG = _Settings.funnel_events_path
 
 _VALID_OUTCOMES = ("block", "pass", "penalty")
 # 무한 append 가드(deep-review S3): rotation 인프라(data_rollup) 전까지 size cap 으로 디스크 폭주 차단.

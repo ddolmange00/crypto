@@ -21,6 +21,7 @@ from typing import Any, Dict, Optional
 from engine.observe.analysis.cvd_imbalance import net_taker_imbalance, spot_perp_divergence
 from engine.observe.analysis.divergence_baseline import get_cvd_provider, get_default_provider
 from engine.observe.analysis.positioning import classify_taker_flow, compute_divergence
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +34,7 @@ _would_lock = threading.RLock()
 
 
 def _journal_path() -> str:
-    return os.environ.get("CRYPTO_EDGE_OBSERVE_JOURNAL", "reports/edge_observe.jsonl")
+    return os.environ.get("CRYPTO_EDGE_OBSERVE_JOURNAL", str(Settings.edge_observe_path))
 
 
 def _maybe_journal_would(engine: str, symbol: str, would: str, z: Optional[float]) -> None:

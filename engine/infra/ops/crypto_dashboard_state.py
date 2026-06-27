@@ -2567,7 +2567,7 @@ def build_edge_observe(data_dir: str = "data") -> Dict[str, Any]:
 
     # would-action 카운트(reports/edge_observe.jsonl 전이 저널) — 엔진이 "몇 번 발화했을지"(today/total).
     # 엔진은 dormant(미enforce)지만 would-fire 빈도 = 엣지 활동성 신호(데이터 쌓이는 중 모니터).
-    jpath = os.environ.get("CRYPTO_EDGE_OBSERVE_JOURNAL", "reports/edge_observe.jsonl")
+    jpath = os.environ.get("CRYPTO_EDGE_OBSERVE_JOURNAL", str(Settings.edge_observe_path))  # 경로 SSOT (DATA_LAYER §5-D)
     today = (datetime.now(timezone.utc)).strftime("%Y-%m-%d")
     would: Dict[str, Dict[str, int]] = {}
     confl: Dict[str, Dict[str, int]] = {}   # grade → {today,total}
