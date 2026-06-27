@@ -152,7 +152,7 @@ tags: [crypto, ...]
 | **A. Obsidian 활성화** | Home.md MOC + Dataview 대시보드 + frontmatter 표준 문서화 | 🟢 무위험(md+config만, 코드 무관) | 완전 |
 | **B. scripts/ 카테고리화** | ✅ **완료(2026-06-27)** — 143개(.py 139+.sh 4) → 6 서브폴더(analysis 46·research 38·ops 21·diagnostics 18·llm 15·viz 5). namespace package(__init__ 불요). import 3형태 전수 갱신(`from scripts.X`/`from scripts import X`/파일경로 로더) + sys.path root 계산 110파일 +1레벨 보정 + .sh cd·hook(safety_invariant_check 경로)·settings·운영지침 갱신. pytest EXIT=0·bot import·health ok·safety S0/S1=0 | 🟠 **高**(2-2 재평가) → 무사 완료 | git |
 | **C. bot_app/ 패키지화** | 9개 → bot_app/ + import 23곳 치환 + pytest 전수 | 🟠 코드 리팩터 | git |
-| **D. 지침 업데이트** | §5 (frontmatter 의무·코드배치·hook) | 🟢 문서 | 완전 |
+| **D. 지침 업데이트** | ✅ **완료(2026-06-27, `9a17cfc`+`88ede59`)** — DOC_PLACEMENT frontmatter 의무화+코드배치 규칙, ROLE_OUTPUT_CONTRACT 산출물위치, AGENTS placement 1줄, 루트 .md sprawl 경고 hook(대표님 승인). | 🟢 문서 | 완전 |
 
 권장 순서: **A(즉효·무위험) → D(규칙 고정) → B → C**. A는 대표님이 Obsidian만 켜면 바로 효과.
 
