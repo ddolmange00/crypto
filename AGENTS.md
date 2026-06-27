@@ -637,6 +637,7 @@ back by removing the block from `.claude/settings.json`.
 - Do not perform broad formatting-only rewrites.
 - Do not rename public modules, dataclasses, enums, or config keys unless the task explicitly requires it.
 - Prefer the smallest coherent patch that satisfies the active Phase objective.
+- **File placement (SSOT = `pipeline/board/DOC_PLACEMENT.md`).** New code goes to its layer folder, not the repo root: domain logic → `engine/<layer>/`, app/runtime → `bot_app/`, ops/analysis scripts → `scripts/<category>/` (analysis·research·ops·diagnostics·llm·viz), tests → `tests/`. Root holds only entrypoints (`main.py`·`bot.py`·`backtest.py`) + config. New `.md` follows the DOC_PLACEMENT SSOT table and carries the required frontmatter (`type`/`status`/`updated`/`tags`).
 
 ## Dependency Discipline
 

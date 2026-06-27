@@ -1,3 +1,10 @@
+---
+type: board
+status: active
+updated: 2026-06-27
+tags: [crypto, governance, subagent]
+---
+
 # CRYPTO_PROJECT - Role Output Contract
 
 Every specialist role should return evidence in a shape the lead can merge into
@@ -29,6 +36,12 @@ one session result without guessing.
   `deferred_to_phase`.
 - Read-only roles must not edit code or Phase status.
 - Sub-agents must not mark Phase items complete.
+- **Output placement (Phase D 2026-06-27): never create free-floating `.md` at the
+  repo root or in an ad-hoc location.** A sub-agent's written artifact goes only to
+  `pipeline/results/` (evidence) or the lead-assigned `flow/<layer>/<pkg>/` or
+  `pipeline/tasks/` file. New `.md` carries the `DOC_PLACEMENT.md` frontmatter
+  (`type`/`status`/`updated`/`tags`). Anything else: return it inline to the lead,
+  do not write a file. (`DOC_PLACEMENT.md` = placement SSOT.)
 
 ## Markdown Skeleton
 

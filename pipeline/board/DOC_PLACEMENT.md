@@ -1,6 +1,14 @@
-# DOC_PLACEMENT — 새 문서는 어디로 가는가 (증식 방지 규칙)
+---
+type: board
+status: active
+updated: 2026-06-27
+tags: [crypto, governance, placement]
+---
+
+# DOC_PLACEMENT — 새 파일(문서·코드)은 어디로 가는가 (증식 방지 규칙)
 
 > 작성: 2026-06-27 (REPO_CONSOLIDATION_PLAN Phase 2). 목적: "문서가 정리 안 되고 계속 생긴다"의 근본 = 관심사별 SSOT 부재 → 이 표로 못박는다.
+> 갱신: 2026-06-27 Phase D (FILE_ORG_OBSIDIAN_DESIGN §5) — frontmatter **의무화** + **코드 파일 배치 규칙** 추가.
 > **철칙: 새 doc 이 아래 SSOT 중 하나에 귀속되지 않으면 만들지 않는다.** (별도 폴더·중복 시스템 신설 금지.)
 
 ## 관심사별 단일 SSOT
@@ -27,20 +35,39 @@
 5. 외부자료? → material_intake + 흡수원장. 영속 교훈/결정? → memory.
 6. 위 어디에도 안 맞음 → **만들지 마라**(임시면 `/tmp`).
 
-## Frontmatter 표준 (Obsidian/Dataview 색인 — 신규 .md 권장)
+## Frontmatter 표준 (Obsidian/Dataview 색인 — 신규 .md **의무**)
 
-신규 문서 상단에 YAML frontmatter. 이게 Obsidian Dataview 쿼리 키 = 탐색 자동화.
+**신규 .md 는 상단 YAML frontmatter 필수**(Phase D 2026-06-27 — 권장→의무). 이게 Obsidian Dataview 쿼리 키 = 탐색 자동화. frontmatter 없는 신규 .md 는 색인 누락 → 증식·미아의 원인.
 ```yaml
 ---
-type: design | task | result | board | reference | research   # 문서 종류
-status: active | done | dormant | superseded                  # 생애상태
-component: observe/analysis | decide/signal | ... (해당 시)     # flow 엔진 매핑
-updated: YYYY-MM-DD
-tags: [crypto, ...]
+type: design | task | result | board | reference | research   # 문서 종류 (필수)
+status: active | done | dormant | superseded                  # 생애상태 (필수)
+component: observe/analysis | decide/signal | ... (해당 시)     # flow 엔진 매핑 (선택)
+updated: YYYY-MM-DD                                            # 필수
+tags: [crypto, ...]                                            # 필수
 ---
 ```
+- **의무 범위**: `pipeline/`·`flow/` 신규 .md. **예외(frontmatter 면제)**: 코드 디렉터리 co-located `README.md`, `docs/` 정적 레퍼런스, `.claude/` 커맨드·룰·에이전트(자체 형식), 루트 `CLAUDE.md`/`AGENTS.md`/`Home.md`.
 - 탐색 허브 = 루트 `Home.md`(MOC). Dataview 설치 시 활성 tasks·flow 설계·최근 results 자동표.
-- frontmatter 없어도 폴더/mtime 기반 Dataview는 동작(있으면 더 풍부한 쿼리).
+- frontmatter 없어도 폴더/mtime 기반 Dataview는 동작하나, **신규 문서는 위 키를 반드시 채운다**(서브에이전트 포함).
+- PostToolUse hook(`posttooluse_pycheck.py`)이 규정 폴더 밖 신규 .md 생성을 **경고**(강제 아님, 알림) — 아래 §코드/문서 배치 위반 경고 참조.
+
+## 코드 파일 배치 (신규 .py — Phase D 2026-06-27)
+
+> 코드도 문서처럼 "아무데나"를 막는다. 레이어별 SSOT 폴더가 있다.
+
+| 무엇 | 어디에 (SSOT) |
+|---|---|
+| 도메인 로직(관찰·신호·리스크·실행·관리·학습·인프라) | `engine/<layer>/<pkg>/` (decide·execute·infra·learn·manage·observe·risk) |
+| 앱/런타임(텔레그램 봇·스캔 루프 오케스트레이션) | `bot_app/` (Phase C) |
+| 운영·분석·진단 스크립트 | `scripts/<category>/` (analysis·research·ops·diagnostics·llm·viz — Phase B) |
+| 테스트 | `tests/` (`test_<대상>.py`) |
+| 설정 | `config/` |
+| 공유 유틸 | `utils/` |
+| **루트** | **엔트리포인트(`main.py`·`bot.py`·`backtest.py`) + 설정만.** 새 `.py` 를 루트에 두지 않는다. |
+
+- 새 스크립트는 접두어/관심사에 맞는 `scripts/<category>/` 에 둔다(루트·flat 금지 — Phase B 가 해소한 것을 재오염하지 말 것).
+- 새 도메인 모듈은 해당 `engine/<layer>/` 하위. import 경로 = `engine.<layer>...` / `scripts.<category>...` / `bot_app...`.
 
 ## 가지치기 정책 (증식 억제)
 
