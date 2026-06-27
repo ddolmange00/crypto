@@ -21,6 +21,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from typing import List, Optional
+from config.settings import PROJECT_ROOT  # 경로 SSOT (DATA_LAYER_AUDIT §5-B): parents[3] → canonical
 
 PAPER = "paper"
 BINANCE_VIRTUAL = "binance_virtual"
@@ -29,7 +30,7 @@ BINANCE_VIRTUAL = "binance_virtual"
 # 위한 기본 프로젝트 .env 경로. resolve_active_venue(PROJECT_ENV_PATH) 로 명시 전달하면
 # os.environ(CRYPTO_BROKER) 우선·없으면 이 .env 의 값을 읽는다 → 봇 데몬(os.environ 보유)은
 # 동작 불변, .env 미로드 CLI 는 binance_virtual 오판 대신 올바른 venue 로 정합(Codex S1 2026-06-09).
-PROJECT_ENV_PATH = Path(__file__).resolve().parents[3] / ".env"
+PROJECT_ENV_PATH = PROJECT_ROOT / ".env"
 
 
 def ledger_venue_filter_enabled() -> bool:

@@ -20,11 +20,12 @@ from pathlib import Path
 from typing import List
 
 from engine.observe.scanner.market_data import Candle
+from config.settings import PROJECT_ROOT  # 경로 SSOT (DATA_LAYER_AUDIT §5-B): parents[3] → canonical
 
 logger = logging.getLogger(__name__)
 
 _BASE_URL = "https://fapi.binance.com/fapi/v1/klines"
-_CACHE_DIR = Path(__file__).resolve().parents[3] / "data" / "backtest_cache"
+_CACHE_DIR = PROJECT_ROOT / "data" / "backtest_cache"
 _LIMIT = 1500
 _RETRY_COUNT = 3
 _RETRY_DELAY = 2.0  # seconds

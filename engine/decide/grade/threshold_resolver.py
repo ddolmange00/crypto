@@ -201,7 +201,8 @@ def _apply_vol_state_factor(out: Dict[str, Any], vol_state: Optional[str]) -> Di
 _LOCK = threading.RLock()
 _CACHE: Optional[Dict[str, Any]] = None        # parsed YAML
 _CACHE_MTIME: Optional[float] = None
-_DEFAULT_PATH = Path(__file__).resolve().parents[3] / "config" / "profiles" / "tier_thresholds.yaml"
+from config.settings import PROJECT_ROOT  # 경로 SSOT (DATA_LAYER_AUDIT §5-B): parents[3] → canonical
+_DEFAULT_PATH = PROJECT_ROOT / "config" / "profiles" / "tier_thresholds.yaml"
 
 
 def _config_path() -> Path:

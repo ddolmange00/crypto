@@ -18,6 +18,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Iterable, Sequence
 
 from engine.time_utils import KST, iso_now_kst, now_kst
+from config.settings import PROJECT_ROOT  # 경로 SSOT (DATA_LAYER_AUDIT §5-B): parents[3] → canonical
 
 
 SCHEMA = "critical_backup_v1"
@@ -26,7 +27,7 @@ ARCHIVE_PREFIX = "critical_backup_"
 ARCHIVE_SUFFIX = ".tar.gz"
 MANIFEST_NAME = "manifest.json"
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
+PROJECT_ROOT = PROJECT_ROOT
 DEFAULT_BACKUP_DIR = PROJECT_ROOT / "data" / "backups" / "critical"
 DEFAULT_TARGETS: tuple[str, ...] = (
     "data/trade_log.json",

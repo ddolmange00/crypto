@@ -27,6 +27,7 @@ from dataclasses import dataclass, asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, List, Optional
+from config.settings import PROJECT_ROOT  # 경로 SSOT (DATA_LAYER_AUDIT §5-B): parents[3] → canonical
 
 try:
     import fcntl  # POSIX cross-process file lock (maker_order_registry 와 동일 패턴)
@@ -34,7 +35,7 @@ try:
 except ImportError:  # pragma: no cover - non-POSIX
     _HAS_FCNTL = False
 
-_ROOT = Path(__file__).resolve().parents[3]
+_ROOT = PROJECT_ROOT
 _STATE_PATH = _ROOT / "data" / "state" / "pullback_queue.json"
 _LOCK = threading.RLock()                       # 프로세스 내 스레드(스캔/모니터) 직렬화
 _LOCKFILE = _ROOT / "data" / "state" / "pullback_queue.lock"

@@ -19,10 +19,11 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from engine.observe.scanner.binance_live_client import BINANCE_FAPI_BASE
+from config.settings import PROJECT_ROOT  # 경로 SSOT (DATA_LAYER_AUDIT §5-B): parents[3] → canonical
 
 logger = logging.getLogger(__name__)
 
-_CACHE_DIR = Path(__file__).resolve().parents[3] / "data" / "backtest_enriched"
+_CACHE_DIR = PROJECT_ROOT / "data" / "backtest_enriched"
 _RETRY_COUNT = 3
 _RETRY_DELAY = 1.0
 _HTTP_TIMEOUT = 30

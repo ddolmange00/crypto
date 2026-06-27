@@ -43,6 +43,7 @@ caveat:
   flock 과 호환된다(lock 파일을 ``rm`` 하지 않음).
 """
 from __future__ import annotations
+from config.settings import PROJECT_ROOT  # 경로 SSOT (DATA_LAYER_AUDIT §5-B): parents[3] → canonical
 
 import atexit
 import logging
@@ -81,7 +82,7 @@ def _default_lock_path() -> Path:
     try:
         base = Path.home() / ".cryptobot"
     except RuntimeError:  # pragma: no cover - HOME 미해석(희소)
-        base = Path(__file__).resolve().parents[3] / "data" / "state"
+        base = PROJECT_ROOT / "data" / "state"
     return base / "singleton.lock"
 
 
