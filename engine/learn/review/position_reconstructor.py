@@ -131,6 +131,22 @@ def _f(v, default=0.0) -> float:
         return default
 
 
+def _int_count(v) -> int:
+    """opener count 필드(addon_count/ladder_leg_count)를 안전 int 로. NaN/Inf/invalid → 0.
+
+    ⚠️ ``int(_f(v))`` 직접 쓰면 안 된다 — ``_f(float('nan'))`` 는 float(nan) 이 성공해 NaN 을
+    그대로 반환하고(default 는 TypeError/ValueError 경로에만 작동) ``int(nan)`` 이 ValueError,
+    ``int(inf)`` 가 OverflowError 를 던진다 → corrupt ledger row 1개가 reconstruct_positions 전체를
+    크래시(reconstructor 의 corrupt-row 내성 계약 위반, deep-review S2). isfinite 선검사로 차단."""
+    f = _f(v, 0.0)
+    if not math.isfinite(f):
+        return 0
+    try:
+        return int(f)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 # ── IMP-372: 진입 stale 체결가 → 가짜 0분 TP1 win 학습격리 ────────────────────────
 # 버그: 진입 MARKET 이 신호가(=15m 캔들 close, stale)로 체결 → live mark 가 이미 TP1 너머라
 # 진입 직후(≤window초) TP1 partial 발화 = 가짜 즉시익절. close-side fill_vs_trigger 가드
@@ -236,19 +252,25 @@ def _detect_entry_stale_fake_win(
       **시간창·trigger-proxy 불요** → fresh 진입(체결≈mark)의 *정상* 빠른 스캘프 TP1 은 괴리≈
       slippage 라 미격리. 진짜 stale(신호가 체결, 괴리 큼)만 격리.
 
-    ─ FALLBACK (레거시 paper 행: entry-side 미측정 = pre-2026-06-27, frozen): 구 proxy 휴리스틱.
-      ① 최초 close leg ≤window초 ② TP1 익절 ③ trigger_price 가 tp1 너머 + favorable side
-      ④ |entry−trigger|/trigger×1e4 > 임계. trigger 가 진입시점 mark 의 부정확 proxy 라 window 로
-      1차 방어 — PRIMARY 가 우선. 신규 데이터엔 적용 안 됨(reprice ON → entry_trigger_price 보유).
+    ─ FALLBACK (레거시 *태그된* paper 행: entry-side 미측정 = pre-2026-06-27, frozen): 구 proxy
+      휴리스틱. ① 최초 close leg ≤window초 ② TP1 익절 ③ trigger_price 가 tp1 너머 + favorable
+      side ④ |entry−trigger|/trigger×1e4 > 임계. trigger 가 진입시점 mark 의 부정확 proxy 라
+      window 로 1차 방어 — PRIMARY 가 우선. 신규 데이터엔 적용 안 됨(reprice ON → entry_trigger_price
+      보유). ⚠️ 무태그(mode 부재) 행은 ledger_venue.filter_trades_by_venue 규약상 binance_virtual
+      (구 testnet 런타임)로 간주되므로 여기서도 paper 가 아니라 미판정 — 일관됨(무태그=testnet=P1
+      미발생). 즉 폴백은 명시 mode=='paper' 태그 행에만 적용된다(v1 은 무태그도 paper 처럼 격리했으나
+      그게 venue 규약과 불일치였다).
     """
-    # ── VENUE-GATE: stale-signal-fill 은 paper 브로커 전용. 비-paper(testnet)는 미판정. ──
+    # ── VENUE-GATE: stale-signal-fill 은 paper 브로커 전용(testnet 은 live 체결). 비-paper 미판정.
+    # 'paper' 직접비교 = filter_trades_by_venue 규약(태그된 paper 만 paper, 무태그=binance_virtual)과
+    # 정합 → 무태그/누락 mode 도 미판정(=testnet 취급, P1 미발생). 대소문자·None 안전. ──
     if str(opener.get("mode", "") or "").lower() != "paper":
         return False
 
     # ── MULTI-LEG GATE: addon/ladder 병합 진입(평단)은 단일leg 0분 fake win 아님 → 미판정. ──
     # merge 가 opener.price 만 바꾸고 entry_fvt 는 leg1 잔재로 남는 desync 도 함께 회피
     # (merge 측은 추가로 entry_fvt 무효화). ladder 는 addon_count 안 올리므로 둘 다 검사.
-    if int(_f(opener.get("addon_count"), 0)) > 0 or int(_f(opener.get("ladder_leg_count"), 0)) > 0:
+    if _int_count(opener.get("addon_count")) > 0 or _int_count(opener.get("ladder_leg_count")) > 0:
         return False
 
     # ── PRIMARY: 기록된 entry-side 괴리 직접 판정 (proxy·window 불요) ──
@@ -527,7 +549,7 @@ def reconstruct_positions(trades: List[dict], *, venue: Optional[str] = None) ->
             avg_entry_price=round(entry, 8),
             total_qty=round(oqty, 8),
             n_legs=n_legs,
-            has_addon=int(_f(opener.get("addon_count"))) > 0,
+            has_addon=_int_count(opener.get("addon_count")) > 0,  # NaN/Inf-safe (deep-review S2)
             gross_pnl=round(gross, 8),
             total_fee=round(total_fee, 8),
             net_pnl=round(net, 8),
