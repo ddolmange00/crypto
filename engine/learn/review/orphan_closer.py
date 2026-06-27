@@ -35,6 +35,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D cat6 fix)
+
 logger = logging.getLogger("crypto.engine.learn.review.orphan_closer")
 _APPLY_CONFIRM_VALUE = "manual-reconciliation-approved"
 
@@ -132,8 +134,11 @@ def auto_close_orphans(
         return 0
 
     if trade_log_path is None:
-        project_root = Path(__file__).resolve().parent.parent.parent
-        trade_log_path = project_root / "data" / "trade_log.json"
+        # 경로 SSOT (cat6 fix): 구 Path(__file__).parent×3 은 engine/ 에서 멈춰 engine/data/trade_log.json
+        # (부재)을 가리켜 orphan 탐지가 상시 dead no-op 이었다(§5-B dirname×N 버그 class 누락 잔존).
+        # canonical Settings.trade_log_path 로 교정 → advisory 탐지 재활성. 실제 장부 close 는
+        # is_apply_enabled()(APPLY=1 + CONFIRM 토큰) 이중게이트가 별도로 막는다(미변경).
+        trade_log_path = Settings.trade_log_path
 
     try:
         orphans = find_open_orphans(trade_log_path, active_symbols)
