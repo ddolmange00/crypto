@@ -6,14 +6,14 @@
 ## Active 권위 파일
 | 영역 | 권위 파일 | 비고 |
 |---|---|---|
-| 현재 Phase/커서 | pipeline/improvements/PHASE_STATUS.md | active Phase 유일 권위(SSOT). **3뷰(2026-06-14): phase/PROGRESS(한눈에)·DONE(완료)·DETAIL(디테일)는 가리키는 인덱스 — SSOT 아님** |
+| 현재 Phase/커서 | pipeline/board/PHASE_STATUS.md | active Phase 유일 권위(SSOT). **3뷰(2026-06-14): phase/PROGRESS(한눈에)·DONE(완료)·DETAIL(디테일)는 가리키는 인덱스 — SSOT 아님** |
 | 외부시스템 운영 | ops/README.md | 대시보드·텔레그램 등 관리문서(코드는 engine/ 유지·인덱싱) |
 | **활성화 상태** | **aibrain/state/ACTIVATION.md** ⭐ | observe→enforce 순차 추적(AB-0026~0031). 체커 `scripts/activation_readiness.py` |
 | **backlog SSOT** | **aibrain/state/backlog/** ⭐ | 2026-06-06 cutover. 신규 SSOT |
-| backlog 히스토리 | pipeline/improvements/REGISTRY.md | **동결(read-only archive)**. 신규 추가 금지 |
+| backlog 히스토리 | pipeline/board/REGISTRY.md | **동결(read-only archive)**. 신규 추가 금지 |
 | 세션 결과 | pipeline/results/session_* | append-only |
 | 도메인 독트린 | CLAUDE.md (reference) + .claude/rules/codex_delegation.md | POLICY와 충돌 시 명시 |
-| 파일 분류 | pipeline/improvements/PROJECT_FILE_INDEX.md | |
+| 파일 분류 | pipeline/board/PROJECT_FILE_INDEX.md | |
 
 ## backlog SSOT 결정 (2026-06-06)
 - 선택: **(b) aibrain/state/backlog/로 이주.**

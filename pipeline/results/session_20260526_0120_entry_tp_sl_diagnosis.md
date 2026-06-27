@@ -5,8 +5,8 @@ Check 대표님's observation that current entry TP/SL distances are too short, 
 
 2. Files inspected:
 - `AGENTS.md`
-- `pipeline/improvements/PHASE_STATUS.md`
-- `pipeline/improvements/PROJECT_FILE_INDEX.md`
+- `pipeline/board/PHASE_STATUS.md`
+- `pipeline/board/PROJECT_FILE_INDEX.md`
 - `pipeline/results/session_20260526_0015_phase4_candidate_evidence.md`
 - `pipeline/results/session_20260525_2209_phase3_data_check.md`
 - `.env` variable names and non-secret policy values only

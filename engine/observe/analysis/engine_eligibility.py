@@ -1,6 +1,6 @@
 """engine/observe/analysis/engine_eligibility.py — 엔진×조건 net-R eligibility 층 (observe, 2026-06-12).
 
-근거: ``pipeline/improvements/reports/SYSTEM_DIAGNOSIS_REPORT_2026-06-12.md`` §Part 2 (2-1 leave-one-out·
+근거: ``pipeline/board/reports/SYSTEM_DIAGNOSIS_REPORT_2026-06-12.md`` §Part 2 (2-1 leave-one-out·
 2-2 조건별 net-R) + §5 P1. ``scripts/analyze_conditional_ev.py`` 가 97 paper close 전수 join 으로
 산출한 실측:
 

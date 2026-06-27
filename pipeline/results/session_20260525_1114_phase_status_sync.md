@@ -4,8 +4,8 @@
 - Update `PHASE_STATUS.md` from verified session results completed after the Claude review follow-ups, without marking unfinished Phases complete.
 
 2. Files inspected:
-- `pipeline/improvements/PHASE_STATUS.md`
-- `pipeline/improvements/REGISTRY.md`
+- `pipeline/board/PHASE_STATUS.md`
+- `pipeline/board/REGISTRY.md`
 - `pipeline/results/session_20260525_1022_b1_b2_b3_runtime_registration.md`
 - `pipeline/results/session_20260525_1031_a2_tick_size_normalization.md`
 - `pipeline/results/session_20260525_1042_phase_2d_small_alt_hard_gate.md`
@@ -15,7 +15,7 @@
 - `pipeline/results/session_20260525_1105_absence_claim_gate_audit.md`
 
 3. Changed files:
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `pipeline/results/session_20260525_1114_phase_status_sync.md`
 
 4. Summary:

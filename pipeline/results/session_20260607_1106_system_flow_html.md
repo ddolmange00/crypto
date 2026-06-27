@@ -16,8 +16,8 @@ Create an animated HTML page that explains the currently verified CRYPTO_PROJECT
 - `project_brain/PROFILE.yaml`: project root and protected paths.
 - `project_brain/state/JOURNAL/2026-06-07_status_audit.md`: latest state-audit context.
 - `project_brain/state/JOURNAL/2026-06-07_off_ban_policy.md`: default-OFF ban and verified-engine activation context.
-- `pipeline/improvements/PHASE_STATUS.md`: active Phase and system target.
-- `pipeline/improvements/PROJECT_FILE_INDEX.md`: active source and documentation classification.
+- `pipeline/board/PHASE_STATUS.md`: active Phase and system target.
+- `pipeline/board/PROJECT_FILE_INDEX.md`: active source and documentation classification.
 - `docs/architecture/SYSTEM_ARCHITECTURE.md`: existing long-lived architecture map.
 - `README.md`: runtime baseline and current scope.
 - `main.py`: one-shot scan/signal/risk/execution/monitor flow.

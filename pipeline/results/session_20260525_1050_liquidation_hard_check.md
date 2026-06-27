@@ -4,8 +4,8 @@
 - Correct the Phase 2-D liquidation hard check so `alt_gate` uses the signed `MarketSnapshot.liquidation_usdt` policy consistently.
 
 2. Files inspected:
-- `pipeline/improvements/PHASE_STATUS.md`
-- `pipeline/improvements/REGISTRY.md`
+- `pipeline/board/PHASE_STATUS.md`
+- `pipeline/board/REGISTRY.md`
 - `pipeline/results/session_20260525_1042_phase_2d_small_alt_hard_gate.md`
 - `engine/decide/signal/alt_gate.py`
 - `engine/observe/scanner/market_data.py`

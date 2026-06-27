@@ -6,8 +6,8 @@
 
 2. Files inspected:
    - `AGENTS.md`
-   - `pipeline/improvements/PHASE_STATUS.md`
-   - `pipeline/improvements/PROJECT_FILE_INDEX.md`
+   - `pipeline/board/PHASE_STATUS.md`
+   - `pipeline/board/PROJECT_FILE_INDEX.md`
    - `pipeline/results/session_20260525_1513_phase_watchdog_no_change.md`
    - `data/ai_native_actions.jsonl`
    - `data/positions_binance_virtual.json`
@@ -22,7 +22,7 @@
    - `engine/risk/risk/risk_engine.py`
    - `tests/test_risk_engine.py`
    - `tests/test_position_monitor.py`
-   - `pipeline/improvements/PHASE_STATUS.md`
+   - `pipeline/board/PHASE_STATUS.md`
    - `pipeline/results/session_20260525_1531_reduce_only_loss_gate_fix.md`
 
 4. Summary of implementation:
@@ -49,7 +49,7 @@
    - `tail -180 /tmp/cryptobot.out`
    - `rg -n 'PositionStateStore add|PositionStateStore remove|Position monitor:|ai_native|scenario_analyzer|LLM fail|dry_run|orchestrator' /tmp/cryptobot.out`
    - `python3 scripts/prompt_drift_audit.py` after `PHASE_STATUS.md` update
-   - `python3 scripts/safety_invariant_check.py --paths engine/risk/risk/risk_engine.py tests/test_risk_engine.py tests/test_position_monitor.py pipeline/improvements/PHASE_STATUS.md` after `PHASE_STATUS.md` update
+   - `python3 scripts/safety_invariant_check.py --paths engine/risk/risk/risk_engine.py tests/test_risk_engine.py tests/test_position_monitor.py pipeline/board/PHASE_STATUS.md` after `PHASE_STATUS.md` update
    - `python3 -m py_compile engine/risk/risk/risk_engine.py engine/execute/execution/position_monitor.py` after `PHASE_STATUS.md` update
    - `python3 -m pytest tests/test_risk_engine.py tests/test_position_monitor.py -q` after `PHASE_STATUS.md` update
 

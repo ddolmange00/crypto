@@ -6,7 +6,7 @@
 
 ## Files / Areas Inspected
 
-- Authority docs: `AGENTS.md`, `pipeline/improvements/PHASE_STATUS.md`, `pipeline/improvements/PHASE_FILE_INDEX.md`, `pipeline/improvements/PROJECT_FILE_INDEX.md`.
+- Authority docs: `AGENTS.md`, `pipeline/board/PHASE_STATUS.md`, `pipeline/board/PHASE_FILE_INDEX.md`, `pipeline/board/PROJECT_FILE_INDEX.md`.
 - Latest session results: `pipeline/results/session_20260604_binance_virtual_ssot_gaps.md`, `pipeline/results/session_20260604_reduce_only_sell_ghost_short.md`, `pipeline/results/session_20260604_place_protective_disaster_orphan_cancel.md`, `pipeline/results/session_20260604_protective_writeback_no_retreat.md`, `pipeline/results/session_20260603_phase3_promotion_review.md`.
 - Runtime/source structure: root entrypoints, `config/**`, `engine/**`, `scripts/**`, `tests/**`, `data/**`, `reports/**`, `pipeline/**`, `docs/**`.
 - Key runtime code: `bot.py`, `engine/execute/execution/binance_virtual.py`, `engine/execute/execution/executor.py`, `engine/execute/execution/position_monitor.py`, `engine/learn/ai_native/action_executor.py`, `engine/learn/review/trade_logger.py`, `scripts/restart_bot.sh`, `scripts/cryptobot_healthcheck.py`, `scripts/session_bootstrap.py`.

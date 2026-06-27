@@ -4,9 +4,9 @@
 - Complete Phase 2-D so small-alt entries require event-momentum evidence, liquidity stability, orderflow alignment, liquidation-risk safety, and symbol-tier policy approval through the existing `alt_gate` path.
 
 2. Files inspected:
-- `pipeline/improvements/PHASE_STATUS.md`
-- `pipeline/improvements/PHASE_GATE_CHECKLISTS.md`
-- `pipeline/improvements/REGISTRY.md`
+- `pipeline/board/PHASE_STATUS.md`
+- `pipeline/board/PHASE_GATE_CHECKLISTS.md`
+- `pipeline/board/REGISTRY.md`
 - `engine/decide/signal/alt_gate.py`
 - `engine/decide/signal/alt_specific/alt_score.py`
 - `engine/decide/signal/tier_classifier.py`
@@ -23,8 +23,8 @@
 - `tests/test_phase_2d_small_alt_hard_gate.py`
 - `tests/test_alt_gate.py`
 - `tests/test_imp056_058.py`
-- `pipeline/improvements/PHASE_STATUS.md`
-- `pipeline/improvements/REGISTRY.md`
+- `pipeline/board/PHASE_STATUS.md`
+- `pipeline/board/REGISTRY.md`
 - `pipeline/results/session_20260525_1042_phase_2d_small_alt_hard_gate.md`
 
 4. Summary:

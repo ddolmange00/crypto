@@ -2,7 +2,7 @@
 
 > **이 파일 하나만 읽으면 어느 세션이든 스윕을 정확히 이어받는다.** (대표님 2026-06-21: "루프 나중가서도
 > 작업내용 기억 가능하게") — 컨텍스트 리셋·다른 세션·다음 턴 전부 이 파일 = 재개 상태.
-> 권위: 진행상황·절차·규칙 = 본 파일 / 엔진별 상세 = `flow/<layer>/<pkg>/{plan,research}.md` / 전역 = `pipeline/improvements/PHASE_STATUS.md`.
+> 권위: 진행상황·절차·규칙 = 본 파일 / 엔진별 상세 = `flow/<layer>/<pkg>/{plan,research}.md` / 전역 = `pipeline/board/PHASE_STATUS.md`.
 
 ## 0. 목표 (북극성)
 세계 최고 수익률·정확도의 코인선물 자동매매 시스템(끝과 끝까지 발라먹는 단타·스윙). 안전은 제약(코드가드)이지 목표 아님.
@@ -88,5 +88,5 @@ flow↔engine 미러 스윕 계속. 먼저 flow/MIRROR_SWEEP.md 를 읽어 규�
 ```
 
 ## 6. 참고
-- 작업방식 상세 = `pipeline/improvements/PHASE_STATUS.md` §Work Method + `AGENTS.md`. 검수 위임 = `.claude/rules/codex_delegation.md`.
-- 컴포넌트 매핑(①시장분석~⑤포지션관리) = `flow/README.md`. 설계 SSOT = `pipeline/improvements/*_REDESIGN.md`.
+- 작업방식 상세 = `pipeline/board/PHASE_STATUS.md` §Work Method + `AGENTS.md`. 검수 위임 = `.claude/rules/codex_delegation.md`.
+- 컴포넌트 매핑(①시장분석~⑤포지션관리) = `flow/README.md`. 설계 SSOT = `pipeline/board/*_REDESIGN.md`.

@@ -25,9 +25,9 @@
 3. Files changed:
 - `engine/execute/execution/breakeven_r.py` — `compute_be_offset`, `fee_aware_enabled` 신규 함수 + `apply_breakeven_r` 분기 수정
 - `tests/test_imp061_breakeven_r.py` — IMP-BE-AWARE 섹션 21 신규 단위테스트 추가
-- `pipeline/improvements/REGISTRY.md` — IMP-118 항목 등록 (IMP-061 다음 라인)
+- `pipeline/board/REGISTRY.md` — IMP-118 항목 등록 (IMP-061 다음 라인)
 - `pipeline/results/session_20260526_1208_imp118_be_fee_aware.md` (본 파일)
-- `pipeline/improvements/PHASE_STATUS.md` (Imported Session Results 한 줄 추가 예정)
+- `pipeline/board/PHASE_STATUS.md` (Imported Session Results 한 줄 추가 예정)
 
 4. Implementation summary:
 - IMP-061 OFF면 IMP-118 호출 자체가 없으므로 영향 0.

@@ -12,7 +12,7 @@ persist per-symbol quality fields for later threshold divergence review.
 - `engine/execute/execution/position_monitor.py`: updates MFE/MAE before exit checks and passes exit reason/slippage to `TradeLogger`.
 - `tests/test_trade_logger.py`: added schema coverage for all four major-alt symbols and partial-close tracking.
 - `tests/test_imp064a_signal_attribution.py`: verifies monitor exit reason, slippage, and pre-exit mark update.
-- `pipeline/improvements/PHASE_STATUS.md`: marked Phase 2-C done and advanced the immediate next task to Phase 2-D.
+- `pipeline/board/PHASE_STATUS.md`: marked Phase 2-C done and advanced the immediate next task to Phase 2-D.
 
 ## Summary
 
@@ -40,7 +40,7 @@ tracking state.
 
 ## Checks before next task
 
-- Start from `pipeline/improvements/PHASE_STATUS.md`.
+- Start from `pipeline/board/PHASE_STATUS.md`.
 - For Phase 2-D inspect existing `alt_gate` / `alt_score` code and current tests before adding a parallel gate.
 - Keep Binance mainnet/live blocked and runtime target `binance_virtual`.
 

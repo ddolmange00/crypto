@@ -66,7 +66,7 @@ CRYPTOBOT 팀장 → 총괄책임자 (메인 클로드)
 |---|---|---|---|
 | 2026-05-18 | 메타 | 회사 OS v1.0.0 인계 + CRYPTOBOT 팀장 임명 | bootstrap.sh 적용 완료 |
 | 2026-05-17 | 인프라 | IMP 적용 5단계 표준 프로세스 정의 (CLAUDE.md 0-E) | 모든 IMP 변경 시 필수 준수 |
-| 2026-05-17 | 인프라 | `pipeline/improvements/` SSOT 신설 (REGISTRY + ideas/) | 36개 IMP 등록·관리 |
+| 2026-05-17 | 인프라 | `pipeline/board/` SSOT 신설 (REGISTRY + ideas/) | 36개 IMP 등록·관리 |
 | 2026-05-17 | 코드 | IMP-035 시간대 진입 차단 (UTC 18~21) 적용 — default OFF | 5yr BTC PF 2.00→2.04, MDD 3.0→2.5% |
 | 2026-05-17 | 운영 | IMP-035 paper monitoring 시작 (binance_virtual + BTC 단독) | 2주 후 default ON 결정 |
 | 2026-05-17 | 검증 | Phase 1 코드 검수 — Critical 4건 모두 이미 수정 확인 | breakdown RSI 22→30만 실수정 |

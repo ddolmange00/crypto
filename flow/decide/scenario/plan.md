@@ -3,7 +3,7 @@
 > 코드 = `engine/decide/scenario·thesis·grade` + `engine/execute/entry·execution`. **이 파일 = 계획→완료보고서** · 자료조사·감사 = [research.md](research.md) · 인덱스 [flow/README](../../README.md).
 > (이 ④계획은 scenario+thesis+grade+execute 광역; 미러 스윕 leaf 는 각각 — 본 #6 감사 = decide/scenario 6파일.)
 > 컴포넌트: ④진입발주(🔵 설계착수 2026-06-20) · 계층: decide(Scenario/Thesis/Grade) + execute · 전역 phase: [[PHASE_STATUS]]
-> 설계 SSOT: [[ENTRY_ORDER_REDESIGN]](pipeline/improvements/). ⚠️ **order-path/born_pct = codex_required 최고위험 — 구현은 대표님 승인+Codex 게이트.**
+> 설계 SSOT: [[ENTRY_ORDER_REDESIGN]](pipeline/board/). ⚠️ **order-path/born_pct = codex_required 최고위험 — 구현은 대표님 승인+Codex 게이트.**
 
 ## 1. 목적
 ②③ 결합/품질/zone-강도 신호 + ① 시장상태를 **진입 결정(fire/no-fire) + 진입좌표(enter1/sl/tp) + 사이징**으로

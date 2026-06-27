@@ -1,7 +1,7 @@
 # manage/manage — 포지션 관리·청산 엔진 (완료보고서 · 엔진 대표 소개)
 
 > 미러 스윕 #12 leaf 완료(2026-06-22). engine 미러 = `engine/manage/manage/` (5,611 LOC, 20+ 파일).
-> 자료조사·감사 = [research.md](research.md). ⑤ 설계 SSOT = `pipeline/improvements/POSITION_MANAGE_REDESIGN.md`.
+> 자료조사·감사 = [research.md](research.md). ⑤ 설계 SSOT = `flow/manage/manage/POSITION_MANAGE_REDESIGN.md`.
 > **상태: ✅ 감사완료 — S0/S1=0. 보완=tp_downward TP-vs-SL geometry 가드(Codex 적발 S2, 수정·검증).**
 
 ---

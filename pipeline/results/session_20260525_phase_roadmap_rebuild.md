@@ -8,9 +8,9 @@ hierarchy instead of only renumbering the old mixed `Phase 2C` / `Registry Phase
 
 ## Changed files
 
-- `pipeline/improvements/PHASE_STATUS.md`: replaced the old mixed-number board with the v2 Phase roadmap and current work queue.
-- `pipeline/improvements/PHASE_FILE_INDEX.md`: updated the authority order, current v2 phases, and legacy label mapping.
-- `pipeline/improvements/README.md`: updated the improvements folder's current execution order to v2.
+- `pipeline/board/PHASE_STATUS.md`: replaced the old mixed-number board with the v2 Phase roadmap and current work queue.
+- `pipeline/board/PHASE_FILE_INDEX.md`: updated the authority order, current v2 phases, and legacy label mapping.
+- `pipeline/board/README.md`: updated the improvements folder's current execution order to v2.
 - `AGENTS.md`: clarified that remaining-phase answers must use the v2 board and legacy labels must be mapped.
 - `README.md`: removed stale `--mode` and virtual execution examples that no longer match `main.py`.
 - `bot.py`: removed stale `--mode paper` docstring example; `bot.py` is Binance virtual/testnet pinned.
@@ -50,7 +50,7 @@ quality logger.
 
 ## Checks before next task
 
-- Start with `pipeline/improvements/PHASE_STATUS.md`.
+- Start with `pipeline/board/PHASE_STATUS.md`.
 - For Phase 2-C inspect `engine/learn/review/trade_logger.py`, `bot.py`, `engine/execute/execution/position_monitor.py`, and `engine/decide/signal/tier_classifier.py`.
 - Do not mark Phase 2-C complete without persisted logger schema tests for `ETHUSDT`, `SOLUSDT`, `XRPUSDT`, and `BNBUSDT`.
 - Keep Binance mainnet/live blocked and stock-side files out of scope.

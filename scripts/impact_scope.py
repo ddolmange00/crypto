@@ -39,7 +39,7 @@ SCOPE_RULES: Sequence[ScopeRule] = (
     ScopeRule("runtime", (), exact=("bot.py", "main.py")),
     ScopeRule("backtest", ("engine/infra/backtest/",), exact=("backtest.py",), suffixes=(".py",)),
     ScopeRule("prompt", ("pipeline/prompts/",), exact=("AGENTS.md", "pipeline/orchestrator.md")),
-    ScopeRule("docs", ("docs/", "pipeline/improvements/", "pipeline/results/", "pipeline/material_intake/"), suffixes=(".md", ".html")),
+    ScopeRule("docs", ("docs/", "pipeline/board/", "pipeline/results/", "pipeline/material_intake/"), suffixes=(".md", ".html")),
     ScopeRule("blog", ("pipeline/blog/",), suffixes=(".md", ".json")),
     ScopeRule("tests", ("tests/",), suffixes=(".py", ".json")),
     ScopeRule("scripts", ("scripts/",), suffixes=(".py", ".sh")),

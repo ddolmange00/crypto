@@ -15,7 +15,7 @@ handled through explicit specialist roles.
 - `pipeline/prompts/blog_reviewer.md`: existing blog reviewer prompt.
 - `scripts/fetch_unsplash.py`: media helper with stale STOCKBOT_V2 `.env` fallback.
 - `scripts/request_blog_post.py`, `scripts/blog_review.py`, `scripts/render_diagrams.py`, `scripts/blog_image_cleanup.py`: blog workflow scripts.
-- `pipeline/improvements/PROJECT_FILE_INDEX.md`, `pipeline/improvements/README.md`: process/file indexes.
+- `pipeline/board/PROJECT_FILE_INDEX.md`, `pipeline/board/README.md`: process/file indexes.
 - Memory notes: checked prior guidance to adapt adjacent STOCKBOT patterns to CRYPTO_PROJECT-local paths and avoid direct copying.
 
 ## Changed files
@@ -28,8 +28,8 @@ handled through explicit specialist roles.
 - `pipeline/blog/README.md`: added Media Planner and Notion Publisher workflows.
 - `AGENTS.md`: added Media Planner and Notion Publisher delegation rules.
 - `pipeline/orchestrator.md`: added Media Planner / Notion Publisher routing and agent mixes.
-- `pipeline/improvements/PROJECT_FILE_INDEX.md`: added media/notion prompt and asset path classifications.
-- `pipeline/improvements/README.md`: added media/notion prompts to the process map.
+- `pipeline/board/PROJECT_FILE_INDEX.md`: added media/notion prompt and asset path classifications.
+- `pipeline/board/README.md`: added media/notion prompts to the process map.
 
 ## Summary
 
@@ -58,7 +58,7 @@ post-upload readback/link recording.
 - Result: passed.
 - Exact output or summary: no syntax errors.
 
-- Command: `rg -n "Media Planner|Notion Publisher|media_planner|notion_publisher|노션|Notion|fetch_unsplash|STOCKBOT_V2|feedback_blog_team" AGENTS.md pipeline/orchestrator.md pipeline/blog/README.md pipeline/prompts scripts/fetch_unsplash.py pipeline/improvements/PROJECT_FILE_INDEX.md pipeline/improvements/README.md`
+- Command: `rg -n "Media Planner|Notion Publisher|media_planner|notion_publisher|노션|Notion|fetch_unsplash|STOCKBOT_V2|feedback_blog_team" AGENTS.md pipeline/orchestrator.md pipeline/blog/README.md pipeline/prompts scripts/fetch_unsplash.py pipeline/board/PROJECT_FILE_INDEX.md pipeline/board/README.md`
 - Result: passed.
 - Exact output or summary: new role references are linked; no stale `STOCKBOT_V2` or `feedback_blog_team` hits remain in active blog/media files.
 

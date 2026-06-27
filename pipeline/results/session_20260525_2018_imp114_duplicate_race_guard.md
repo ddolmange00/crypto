@@ -4,7 +4,7 @@
    Implement the recommended Phase 4 starting point: duplicate-guard race tests for concurrent same-symbol entries, and fix any concrete safety/ledger issue discovered during verification.
 
 2. Files inspected:
-   - `pipeline/improvements/PHASE_STATUS.md`
+   - `pipeline/board/PHASE_STATUS.md`
    - `engine/execute/execution/executor.py`
    - `engine/risk/risk/duplicate_position_guard.py`
    - `engine/execute/execution/risk_submit.py`
@@ -33,7 +33,7 @@
    - `tests/test_executor.py`
    - `tests/test_trade_logger.py`
    - `data/trade_log.json`
-   - `pipeline/improvements/PHASE_STATUS.md`
+   - `pipeline/board/PHASE_STATUS.md`
    - `pipeline/results/session_20260525_2018_imp114_duplicate_race_guard.md`
 
 4. Summary of implementation:

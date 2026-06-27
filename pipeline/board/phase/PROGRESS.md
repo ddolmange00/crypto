@@ -1,7 +1,7 @@
 # Phase PROGRESS — 한눈에 진행도 (CRYPTO_PROJECT)
 
 > 대표님 지시(2026-06-14): phase 기록을 3분류 — **PROGRESS(이 파일·한눈에)** / [DONE](DONE.md)(완료) / [DETAIL](DETAIL.md)(디테일).
-> ⚠️ active phase 권위 SSOT 는 여전히 `pipeline/improvements/PHASE_STATUS.md`. 본 3파일은 *뷰/인덱스*(중복 SSOT 금지 — 가리킬 뿐).
+> ⚠️ active phase 권위 SSOT 는 여전히 `pipeline/board/PHASE_STATUS.md`. 본 3파일은 *뷰/인덱스*(중복 SSOT 금지 — 가리킬 뿐).
 > 갱신: 섹터/Phase 전환마다 이 보드 1줄 + DONE append + DETAIL 포인터.
 
 ## 지금 무엇을 하고 있나 (2026-06-19)

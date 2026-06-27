@@ -6,7 +6,7 @@ Correct the Phase board after user clarification that Phase 2C should remain the
 
 ## Changed files
 
-- `pipeline/improvements/PHASE_STATUS.md`: restored Phase 2C as the active user-facing execution Phase and moved REGISTRY Phase 8/9 to backlog/reference roles.
+- `pipeline/board/PHASE_STATUS.md`: restored Phase 2C as the active user-facing execution Phase and moved REGISTRY Phase 8/9 to backlog/reference roles.
 
 ## Summary
 

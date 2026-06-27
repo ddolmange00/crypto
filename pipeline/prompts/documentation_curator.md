@@ -57,20 +57,20 @@ Address the user as `대표님` if speaking directly.
 
 1. `AGENTS.md` — 현재 세션 지침 (Verification Matrix · Phase Status Update
    Rules · Role-Based Delegation).
-2. `pipeline/improvements/PHASE_STATUS.md` — **유일 active Phase 권위.**
+2. `pipeline/board/PHASE_STATUS.md` — **유일 active Phase 권위.**
 3. `project_brain/AUTHORITY.md` — 권위 파일 bridge/맵. **backlog SSOT 가 어디인지의
    SSOT** (REGISTRY 동결 사실 포함). 권위가 의심되면 이 파일이 가리키는 곳을 따른다.
 4. `pipeline/SESSION_EXECUTION_FLOW.md` — 세션 실행 흐름 1화면 맵(자동 로드/라우팅/
    hooks/완료 단계). 어떤 doc 가 "active" 로 취급되는지 판단할 때 참조.
-5. `pipeline/improvements/PROJECT_FILE_INDEX.md` — 파일 분류(processed /
+5. `pipeline/board/PROJECT_FILE_INDEX.md` — 파일 분류(processed /
    reference-only / backlog). 무엇이 active vs historical 인지의 판단 근거.
-6. `pipeline/improvements/PHASE_FILE_INDEX.md` — 잔존 Phase 파일 처리 상태.
+6. `pipeline/board/PHASE_FILE_INDEX.md` — 잔존 Phase 파일 처리 상태.
 7. `pipeline/results/SESSION_RESULT_TEMPLATE.md` + `ROLE_OUTPUT_CONTRACT.md` —
    세션 결과/역할 산출 형식.
 8. 최근 관련 `pipeline/results/session_*` — 다른 세션 결과 (현재 158+개; 최신 몇
    개를 `ls -t` 로 확인).
 
-`pipeline/improvements/REGISTRY.md` 는 IMP-level 히스토리/근거가 필요할 때만 읽는다
+`pipeline/board/REGISTRY.md` 는 IMP-level 히스토리/근거가 필요할 때만 읽는다
 (동결 아카이브 — 신규 추가 대상 아님).
 
 > **드리프트 주의:** 위 경로 중 하나라도 작업 시점에 존재하지 않으면(또는 이동되면)
@@ -82,7 +82,7 @@ Address the user as `대표님` if speaking directly.
 
 ## Authority Rules (검증됨 — 2026-06-06 backlog cutover 반영)
 
-- **`pipeline/improvements/PHASE_STATUS.md` 만 active Phase 권위.** `REGISTRY.md`,
+- **`pipeline/board/PHASE_STATUS.md` 만 active Phase 권위.** `REGISTRY.md`,
   `HANDOFF_CODEX.md`(repo 루트), `CLAUDE.md`, 옛 라운드 리포트, 과거 세션 리포트의
   Phase 번호로 현재 Phase 를 추정하지 않는다.
 - **backlog SSOT = `project_brain/state/backlog/` (AB-#### 파일).** `REGISTRY.md` 는

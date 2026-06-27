@@ -314,7 +314,7 @@ CRYPTO_ALL_BLOCK_PROTECTIVE_SL_CARVEOUT=1 # default ON(생존 우선). ALL_BLOCK
 # (apply_regime_direction_policy hard/soft) 폐기 — 방향은 setup(지지존=롱·저항존=숏, meta-labeling)이
 # 결정하고 regime/MTF/market_bias 는 confluence.score 소프트 가중(등급·우선순위)만, 방향 veto 아님.
 # block_long/short = 안전 전용(volatility/event/stand_down/tier1). 토글 없음(코드 고정). 설계=
-# pipeline/improvements/DIRECTION_LOGIC_REDESIGN.md. (regime_side_gate·thesis D3 잔여 veto 는 후속 사이트.)
+# flow/decide/signal/DIRECTION_LOGIC_REDESIGN.md. (regime_side_gate·thesis D3 잔여 veto 는 후속 사이트.)
 
 # 레짐 엔진 observe (2026-06-12, SYSTEM_DIAGNOSIS §Part 2) — trend×vol×funding×OI → momentum verdict 계측.
 CRYPTO_REGIME_ENGINE_OBSERVE_ENABLED=1   # **기본 ON**(record-only, testnet=검증환경 도리; =0 으로만

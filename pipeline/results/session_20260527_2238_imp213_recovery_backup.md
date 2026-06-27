@@ -16,8 +16,8 @@
    - `scripts/backup_critical_data.py`
    - `scripts/restore_from_backup.py`
    - `tests/test_critical_data_backup.py`
-   - `pipeline/improvements/PHASE_STATUS.md`
-   - `pipeline/improvements/REGISTRY.md`
+   - `pipeline/board/PHASE_STATUS.md`
+   - `pipeline/board/REGISTRY.md`
    - Generated backup artifact: `data/backups/critical/critical_backup_20260527_223754_KST.tar.gz`
 
 3. Summary:

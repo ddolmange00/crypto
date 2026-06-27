@@ -4,7 +4,7 @@
    - Verify and fix the dashboard HTML/API issue where the current crypto liquidation count appeared not to update.
 
 2. Files inspected:
-   - `/Users/ljm/CRYPTO_PROJECT/pipeline/improvements/PHASE_STATUS.md`
+   - `/Users/ljm/CRYPTO_PROJECT/pipeline/board/PHASE_STATUS.md`
    - `/Users/ljm/CRYPTO_PROJECT/scripts/task_packet.py`
    - `/Users/ljm/CRYPTO_PROJECT/scripts/prompt_drift_audit.py`
    - `/Users/ljm/CRYPTO_PROJECT/scripts/safety_invariant_check.py`
@@ -47,7 +47,7 @@
 
 8. Phase impact:
    - No `PHASE_STATUS.md` change. This was a dashboard correctness fix, not Phase completion evidence.
-   - Active Phase remains Phase 3 per `/Users/ljm/CRYPTO_PROJECT/pipeline/improvements/PHASE_STATUS.md`.
+   - Active Phase remains Phase 3 per `/Users/ljm/CRYPTO_PROJECT/pipeline/board/PHASE_STATUS.md`.
 
 9. Ideas found:
    - None.

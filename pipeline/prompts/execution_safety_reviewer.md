@@ -64,7 +64,7 @@ Role-specific amplifications of that doctrine:
 
 1. `AGENTS.md` (current session directives) + `CLAUDE.md` §2 (safety boundary — esp. the
    **mainnet public-marketdata GET is ALLOWED** clarification, 2026-06-08).
-2. `pipeline/improvements/PHASE_STATUS.md` (only active Phase authority).
+2. `pipeline/board/PHASE_STATUS.md` (only active Phase authority).
 3. `pipeline/orchestrator.md` (role wiring).
 4. The implementation/session result that triggered this review (latest
    `pipeline/results/session_*`).

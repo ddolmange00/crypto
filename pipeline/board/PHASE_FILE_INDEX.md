@@ -10,10 +10,10 @@
 | Rank | File | Role |
 |---|---|---|
 | 0 | `project_brain/AUTHORITY.md` + `project_brain/state/backlog/` | ⭐ 2026-06-06 신규 운영층. **활성 backlog SSOT = `project_brain/state/backlog/` (AB-####)**; AUTHORITY.md 가 Phase 권위로 PHASE_STATUS 를 가리킨다. |
-| 1 | `pipeline/improvements/PHASE_STATUS.md` | Current v2 execution Phase, next work, and legacy label mapping. This is the only active Phase authority. |
+| 1 | `pipeline/board/PHASE_STATUS.md` | Current v2 execution Phase, next work, and legacy label mapping. This is the only active Phase authority. |
 | 2 | `pipeline/results/session_*` | Saved evidence from other sessions. Use to update `PHASE_STATUS.md`. |
-| 3 | `pipeline/improvements/REGISTRY.md` | Detailed IMP backlog and historical status. Phase numbers here are backlog labels. |
-| 4 | `pipeline/improvements/PROJECT_FILE_INDEX.md` | Repository file/folder role map and cleanup triage. Use it to avoid stale docs, generated files, and secret backups. |
+| 3 | `pipeline/board/REGISTRY.md` | Detailed IMP backlog and historical status. Phase numbers here are backlog labels. |
+| 4 | `pipeline/board/PROJECT_FILE_INDEX.md` | Repository file/folder role map and cleanup triage. Use it to avoid stale docs, generated files, and secret backups. |
 | 5 | `HANDOFF_CODEX.md`, `CLAUDE.md`, `LEAD.md`, `pipeline/rounds/**` | Historical/context references. Do not infer active Phase from these files. |
 
 ---
@@ -59,7 +59,7 @@ These files may contain the word "Phase", but they are not active execution boar
 | `pipeline/results/session_20260525_phase_board_audit.md` | Superseded | Preserved but superseded by v2 roadmap rebuild. |
 | `pipeline/results/session_20260525_phase_sequence_correction.md` | Superseded | Preserved as the correction that led to the v2 mapping. |
 | `pipeline/results/session_20260525_phase_roadmap_rebuild.md` | Current rebuild record | Documents the v2 phase reconstruction. |
-| `pipeline/improvements/PROJECT_FILE_INDEX.md` | File-role index | Separates active authorities, runtime code, historical docs, generated artifacts, and cleanup candidates. |
+| `pipeline/board/PROJECT_FILE_INDEX.md` | File-role index | Separates active authorities, runtime code, historical docs, generated artifacts, and cleanup candidates. |
 
 ---
 
@@ -67,10 +67,10 @@ These files may contain the word "Phase", but they are not active execution boar
 
 | File group | Treatment | How to use |
 |---|---|---|
-| `pipeline/improvements/REGISTRY.md` | Backlog registry | Use IMP details and status, but do not copy its Phase number into active Phase automatically. |
-| `pipeline/improvements/ideas/*.md` | Idea detail | Use only when the active work needs that IMP. |
-| `pipeline/improvements/IMP-075_MASTER_REDESIGN.md` | Reference design | Processed design record; pull only relevant implementation details. |
-| `pipeline/improvements/IMP-200_AI_NATIVE_CORE.md` | Reference design | AI Native roadmap reference; map actionable items to Phase 3 or later. |
+| `pipeline/board/REGISTRY.md` | Backlog registry | Use IMP details and status, but do not copy its Phase number into active Phase automatically. |
+| `~/aibrain/library/domains/crypto/ideas/*.md` | Idea detail | Use only when the active work needs that IMP. |
+| `~/aibrain/library/domains/crypto/architecture/IMP-075_MASTER_REDESIGN.md` | Reference design | Processed design record; pull only relevant implementation details. |
+| `pipeline/board/IMP-200_AI_NATIVE_CORE.md` | Reference design | AI Native roadmap reference; map actionable items to Phase 3 or later. |
 
 ---
 

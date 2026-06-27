@@ -16,10 +16,10 @@ Check whether the bounded LLM entry-parameter policy started producing `applied=
 - `/tmp/cryptobot.log`
 - `/tmp/cryptobot.out`
 - `bot.py`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 
 3. Files changed:
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `pipeline/results/session_20260526_0330_entry_param_check.md`
 
 4. Runtime findings:

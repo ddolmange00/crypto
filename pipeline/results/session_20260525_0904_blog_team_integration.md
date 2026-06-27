@@ -15,8 +15,8 @@ under the crypto project.
 - `scripts/render_diagrams.py`, `scripts/blog_image_cleanup.py`, `scripts/fetch_unsplash.py`: existing blog media helper scripts.
 - `AGENTS.md`: active role-delegation instructions.
 - `pipeline/orchestrator.md`: role routing table.
-- `pipeline/improvements/PROJECT_FILE_INDEX.md`: file-role index.
-- `pipeline/improvements/README.md`: improvements/process overview.
+- `pipeline/board/PROJECT_FILE_INDEX.md`: file-role index.
+- `pipeline/board/README.md`: improvements/process overview.
 - Memory notes: checked prior guidance to reuse adjacent STOCKBOT patterns only after adapting them to CRYPTO_PROJECT instead of copying stock-specific paths/assumptions.
 
 ## Changed files
@@ -28,8 +28,8 @@ under the crypto project.
 - `pipeline/blog/README.md`: converted blog folder docs to an active CRYPTO_PROJECT blog-team workflow.
 - `AGENTS.md`: added Blog Writer / Blog Reviewer routing instruction.
 - `pipeline/orchestrator.md`: added Blog Writer / Blog Reviewer to routing table, prompt map, and recommended agent mix.
-- `pipeline/improvements/PROJECT_FILE_INDEX.md`: classified blog prompts and active draft/published folders.
-- `pipeline/improvements/README.md`: added blog prompts and blog folder to the process map.
+- `pipeline/board/PROJECT_FILE_INDEX.md`: classified blog prompts and active draft/published folders.
+- `pipeline/board/README.md`: added blog prompts and blog folder to the process map.
 
 ## Summary
 

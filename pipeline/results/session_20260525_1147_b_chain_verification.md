@@ -22,7 +22,7 @@
 - Related tests for B1/B2/B3, A2, liquidation, C2, and C3.
 
 3. Changed files:
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `pipeline/results/session_20260525_1147_b_chain_verification.md`
 
 4. Summary of implementation:

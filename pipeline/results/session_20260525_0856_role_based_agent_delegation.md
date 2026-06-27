@@ -14,8 +14,8 @@ Analyst, and Execution/Safety Reviewer.
 - `pipeline/prompts/backtester.md`: existing backtest specialist prompt.
 - `pipeline/prompts/qa.md`: existing QA specialist prompt.
 - `pipeline/prompts/material_idea_analyst.md`: existing source-material analysis prompt.
-- `pipeline/improvements/PROJECT_FILE_INDEX.md`: file-role index to link role prompts.
-- `pipeline/improvements/README.md`: improvements workflow overview.
+- `pipeline/board/PROJECT_FILE_INDEX.md`: file-role index to link role prompts.
+- `pipeline/board/README.md`: improvements workflow overview.
 - `pipeline/results/SESSION_RESULT_TEMPLATE.md`: reporting template.
 
 ## Changed files
@@ -23,8 +23,8 @@ Analyst, and Execution/Safety Reviewer.
 - `AGENTS.md`: added Role-Based Agent Delegation instructions.
 - `pipeline/orchestrator.md`: refreshed routing table, delegation rules, recommended agent mixes, and workflow pattern.
 - `pipeline/prompts/researcher.md`: new read-only Researcher prompt.
-- `pipeline/improvements/PROJECT_FILE_INDEX.md`: linked researcher prompt and orchestrator guide.
-- `pipeline/improvements/README.md`: linked orchestrator and researcher prompt.
+- `pipeline/board/PROJECT_FILE_INDEX.md`: linked researcher prompt and orchestrator guide.
+- `pipeline/board/README.md`: linked orchestrator and researcher prompt.
 - `pipeline/results/SESSION_RESULT_TEMPLATE.md`: added a field for agents/specialist roles used.
 
 ## Summary
@@ -52,7 +52,7 @@ resolution, Phase updates, and final reporting.
 
 ## Tests run and result
 
-- Command: `rg -n "Role-Based Agent Delegation|Researcher|Execution/Safety|Material Idea Analyst|pipeline/prompts/researcher.md|pipeline/orchestrator.md|Agents / specialist roles" AGENTS.md pipeline/orchestrator.md pipeline/prompts/researcher.md pipeline/improvements/PROJECT_FILE_INDEX.md pipeline/improvements/README.md pipeline/results/SESSION_RESULT_TEMPLATE.md`
+- Command: `rg -n "Role-Based Agent Delegation|Researcher|Execution/Safety|Material Idea Analyst|pipeline/prompts/researcher.md|pipeline/orchestrator.md|Agents / specialist roles" AGENTS.md pipeline/orchestrator.md pipeline/prompts/researcher.md pipeline/board/PROJECT_FILE_INDEX.md pipeline/board/README.md pipeline/results/SESSION_RESULT_TEMPLATE.md`
 - Result: passed.
 - Exact output or summary: confirmed all intended delegation references and role prompt links are present.
 

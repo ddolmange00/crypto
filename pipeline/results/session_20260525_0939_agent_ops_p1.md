@@ -12,8 +12,8 @@ Implement the second process/agent-operations bundle:
 
 - `AGENTS.md`: task-start and verification rules.
 - `pipeline/orchestrator.md`: existing `IMPACT_SCOPE` table and role routing.
-- `pipeline/improvements/PHASE_STATUS.md`: active Phase and imported session results.
-- `pipeline/improvements/PROJECT_FILE_INDEX.md`: active script/prompt index.
+- `pipeline/board/PHASE_STATUS.md`: active Phase and imported session results.
+- `pipeline/board/PROJECT_FILE_INDEX.md`: active script/prompt index.
 - `scripts/verify_policy_consistency.py`: existing policy/env consistency coverage.
 - `scripts/ast_safety_check.py`: existing AST runtime-safety coverage.
 - `scripts/verify_all.py`: existing wrapper scope.
@@ -29,8 +29,8 @@ Implement the second process/agent-operations bundle:
 - `tests/test_safety_invariant_check.py`
 - `AGENTS.md`
 - `pipeline/orchestrator.md`
-- `pipeline/improvements/PROJECT_FILE_INDEX.md`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PROJECT_FILE_INDEX.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `pipeline/results/session_20260525_0939_agent_ops_p1.md`
 
 ## Summary

@@ -6,7 +6,7 @@ TP/SL actions can be attributed not only by action type, but also by the market
 regime and regime shift present when the action was chosen.
 
 2. Files inspected:
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `engine/learn/ai_native/schemas.py`
 - `engine/learn/ai_native/scenario_analyzer.py`
 - `engine/learn/ai_native/context_builder.py`
@@ -33,7 +33,7 @@ regime and regime shift present when the action was chosen.
 - `tests/test_imp203_action_executor.py`
 - `tests/test_imp208_orchestrator.py`
 - `tests/test_llm_tp_sl_outcome_analytics.py`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `pipeline/results/session_20260525_1701_phase_3_regime_metadata.md`
 
 4. Summary of implementation:
@@ -67,7 +67,7 @@ back to `regime=unknown`.
 - `python3 -m pytest tests/test_imp201_scenario_analyzer.py tests/test_imp200_schemas.py tests/test_imp203_llm_reviewer.py tests/test_imp203_action_executor.py tests/test_imp208_orchestrator.py tests/test_llm_tp_sl_outcome_analytics.py -q`
 - `python3 scripts/llm_tp_sl_outcome_analytics.py --json --max-rows 5`
 - `python3 scripts/ai_native_shadow_readiness.py --json`
-- `python3 scripts/safety_invariant_check.py --paths engine/learn/ai_native/schemas.py engine/learn/ai_native/scenario_analyzer.py engine/learn/ai_native/context_builder.py engine/learn/ai_native/orchestrator.py engine/learn/ai_native/action_executor.py scripts/llm_tp_sl_outcome_analytics.py tests/test_imp201_scenario_analyzer.py tests/test_imp200_schemas.py tests/test_imp203_llm_reviewer.py tests/test_imp203_action_executor.py tests/test_imp208_orchestrator.py tests/test_llm_tp_sl_outcome_analytics.py pipeline/improvements/PHASE_STATUS.md`
+- `python3 scripts/safety_invariant_check.py --paths engine/learn/ai_native/schemas.py engine/learn/ai_native/scenario_analyzer.py engine/learn/ai_native/context_builder.py engine/learn/ai_native/orchestrator.py engine/learn/ai_native/action_executor.py scripts/llm_tp_sl_outcome_analytics.py tests/test_imp201_scenario_analyzer.py tests/test_imp200_schemas.py tests/test_imp203_llm_reviewer.py tests/test_imp203_action_executor.py tests/test_imp208_orchestrator.py tests/test_llm_tp_sl_outcome_analytics.py pipeline/board/PHASE_STATUS.md`
 - `python3 scripts/prompt_drift_audit.py`
 
 6. Exact test results:

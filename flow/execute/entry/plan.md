@@ -1,7 +1,7 @@
 # execute/entry — 진입 후보 정규화 facade (완료보고서 · 엔진 대표 소개)
 
 > 미러 스윕 #10 leaf 완료(2026-06-22). engine 미러 = `engine/execute/entry/` (11 파일, 648 LOC).
-> 자료조사·감사 findings = [research.md](research.md). ④ 진입발주 설계 SSOT = `pipeline/improvements/ENTRY_ORDER_REDESIGN.md`(blended-RR §7).
+> 자료조사·감사 findings = [research.md](research.md). ④ 진입발주 설계 SSOT = `flow/decide/scenario/ENTRY_ORDER_REDESIGN.md`(blended-RR §7).
 > **상태: ✅ 감사완료 — S0/S1=0. 코드변경=__init__ clarity docstring 1건 + ④ blended-RR 설계(대표님 채택).**
 
 ---

@@ -16,7 +16,7 @@
 
 ### 3. 익절 확보 + 큰 손절 회피 — 설계 확정 (IMP-356~360)
 - Claude↔Codex xhigh 2라운드 + 실코드 검증. **근본 진단: fee-drag 근본=진입**(저변동 quiet을 막기는커녕 confluence score+3/block=False). 동적 SL 구조는 정상이나 MFE<0.5R라 미발화.
-- 설계서 SSOT: `pipeline/improvements/ideas/IMP-356-360_exit_entry_overhaul.md`. 5 IMP(356 관측→357 low-vol게이트→358 swing proof→359 giveback→360 time-decay), observe→enforce 2단, 임계=데이터 결정.
+- 설계서 SSOT: `pipeline/board/ideas/IMP-356-360_exit_entry_overhaul.md`. 5 IMP(356 관측→357 low-vol게이트→358 swing proof→359 giveback→360 time-decay), observe→enforce 2단, 임계=데이터 결정.
 
 ### 4. MFE-path 관측 인프라 (IMP-356) ✅ gate CLEAN·런타임 검증
 - 신규 `engine/learn/review/mfe_path_observer.py`: favorable_r 궤적 → `reports/mfe_path.jsonl`(throttle + **백그라운드 daemon writer 논블로킹 큐** = hot-path I/O 0). `trade_logger` BTC volatility_zone 기록 보강. `position_monitor` observer hook(`_freeze` skip·fail-soft). 분석 `scripts/analyze_mfe_path.py`(engine×style×regime×vol_zone cohort).

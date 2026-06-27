@@ -13,8 +13,8 @@ Implement the first process/agent-operations improvement bundle:
 - `AGENTS.md`: active operating rules, role-routing, and verification matrix.
 - `pipeline/orchestrator.md`: role table, spawn rules, old template/output paths.
 - `pipeline/prompts/*.md`: existing agent prompts and stale wording candidates.
-- `pipeline/improvements/PHASE_STATUS.md`: current Phase authority and update rules.
-- `pipeline/improvements/PROJECT_FILE_INDEX.md`: active file/prompt index.
+- `pipeline/board/PHASE_STATUS.md`: current Phase authority and update rules.
+- `pipeline/board/PROJECT_FILE_INDEX.md`: active file/prompt index.
 - `pipeline/results/SESSION_RESULT_TEMPLATE.md`: reporting format consistency.
 - `scripts/**`: existing operational script style and test patterns.
 - `tests/**`: existing targeted test layout.
@@ -27,8 +27,8 @@ Implement the first process/agent-operations improvement bundle:
 - `tests/test_prompt_drift_audit.py`
 - `pipeline/orchestrator.md`
 - `AGENTS.md`
-- `pipeline/improvements/PROJECT_FILE_INDEX.md`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PROJECT_FILE_INDEX.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `pipeline/results/SESSION_RESULT_TEMPLATE.md`
 - `pipeline/results/session_20260525_0931_agent_ops_p0.md`
 

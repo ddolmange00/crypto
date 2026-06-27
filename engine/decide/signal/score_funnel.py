@@ -1,6 +1,6 @@
 """engine/decide/signal/score_funnel.py — 진입 게이트 score-ensemble 토대 (S4a).
 
-설계 SSOT = pipeline/improvements/ENTRY_GATE_ARCHITECTURE_REDESIGN.md §갈아엎기 설계(S4).
+설계 SSOT = flow/decide/scenario/ENTRY_GATE_ARCHITECTURE_REDESIGN.md §갈아엎기 설계(S4).
 
 ## 왜 신규인가
 진입 경로가 ~40단 독립 hard-veto 직렬 AND(`return False`/`return None`) = 통과확률 곱붕괴(Πp→0)

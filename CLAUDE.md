@@ -1,13 +1,13 @@
 # CRYPTO_PROJECT — Claude 컨텍스트 가이드
 
 > Reference only: 본 파일은 과거 Claude 세션 컨텍스트 + 도메인 규칙이다.
-> 현재 세션 지침은 `AGENTS.md`, 현재 Phase 권위는 `pipeline/improvements/PHASE_STATUS.md`, 파일/문서 분류 기준은 `pipeline/improvements/PROJECT_FILE_INDEX.md`를 우선한다.
+> 현재 세션 지침은 `AGENTS.md`, 현재 Phase 권위는 `pipeline/board/PHASE_STATUS.md`, 파일/문서 분류 기준은 `pipeline/board/PROJECT_FILE_INDEX.md`를 우선한다.
 > 마지막 업데이트: 2026-06-20 (도리 재정렬 — observe-first/완료차단 게이트 삭제, S0만 hard-block으로 격하)
 
 ## ⭐ Session Bootstrap (2026-06-27 — 현 운영 체계)
 
 > **현 운영 SSOT (이것을 읽는다):**
-> 1. **Phase/설계 권위** = `pipeline/improvements/PHASE_STATUS.md` (현재 Phase·다음 작업).
+> 1. **Phase/설계 권위** = `pipeline/board/PHASE_STATUS.md` (현재 Phase·다음 작업).
 > 2. **슬라이스 작업** = `flow/<layer>/<pkg>.md` (조사·계획·구현 누적).
 > 3. **세션 증거** = `pipeline/results/session_*`.
 > 4. **영속 사실(메모리)** = 자동 recall 되는 memory 파일.
@@ -15,13 +15,13 @@
 >
 > **`project_brain/` = 휴면 아카이브 (2026-06-27 은퇴).** 과거 자율 OODA 뇌(state·knowledge·CHARTER·MISSION·306 ideas)는 외부 tar(`~/CRYPTO_project_brain_archive_20260627.tar.gz`)로 은퇴 — 더 읽지 않는다(skeleton-first 전환으로 superseded). **단 `project_brain/engine/`(범용 가드 POLICY/APPROVAL/EVOLUTION) + AUTHORITY/PROFILE/CHECKS 는 유지** — 아래 §0·검증게이트가 참조하는 도리다.
 > - 범용 행동원칙 상세 = `project_brain/engine/POLICY.md`(P1~P9). 승인 경계 = `project_brain/engine/APPROVAL.md`. 검증 = `project_brain/CHECKS.md`.
-> - backlog 이력 = `pipeline/improvements/REGISTRY.md`(동결). active backlog = PHASE_STATUS 보드.
+> - backlog 이력 = `pipeline/board/REGISTRY.md`(동결). active backlog = PHASE_STATUS 보드.
 
 ## Session Bootstrap — Phase 운영 보드 (도메인 layer)
 
-현재 Phase와 다음 작업은 `pipeline/improvements/PHASE_STATUS.md`를 확인한다. 상세 IMP backlog history는 `pipeline/improvements/REGISTRY.md`(동결). 다른 세션의 완료 결과는 `pipeline/results/session_*`에 저장하고, Phase 갱신은 그 저장 결과와 실제 검증 근거를 기준으로만 한다.
+현재 Phase와 다음 작업은 `pipeline/board/PHASE_STATUS.md`를 확인한다. 상세 IMP backlog history는 `pipeline/board/REGISTRY.md`(동결). 다른 세션의 완료 결과는 `pipeline/results/session_*`에 저장하고, Phase 갱신은 그 저장 결과와 실제 검증 근거를 기준으로만 한다.
 
-`REGISTRY.md`, `HANDOFF_CODEX.md`, 본 파일의 과거 Phase 번호는 active 실행 순서가 아니다. Phase 라벨이 충돌하면 `PHASE_STATUS.md`를 우선하고, 잔존 Phase 파일의 처리 상태는 `pipeline/improvements/PHASE_FILE_INDEX.md`를 확인한다.
+`REGISTRY.md`, `HANDOFF_CODEX.md`, 본 파일의 과거 Phase 번호는 active 실행 순서가 아니다. Phase 라벨이 충돌하면 `PHASE_STATUS.md`를 우선하고, 잔존 Phase 파일의 처리 상태는 `pipeline/board/PHASE_FILE_INDEX.md`를 확인한다.
 
 ---
 
@@ -153,7 +153,7 @@ LiveMarketDataClient (Binance + yfinance + 뉴스)
 
 ## 4. 환경변수
 
-> **운영에 필요한 *현재 기본값*만 여기 둔다. 각 플래그의 도입근거·IMP/AB이력·롤백노트·Codex finding 상세 = `pipeline/improvements/ENV_FLAGS_HISTORY.md`**(2026-06-19 무손실 분리). 코드 기본값 SSOT = 각 모듈 `os.getenv(...)`.
+> **운영에 필요한 *현재 기본값*만 여기 둔다. 각 플래그의 도입근거·IMP/AB이력·롤백노트·Codex finding 상세 = `pipeline/board/ENV_FLAGS_HISTORY.md`**(2026-06-19 무손실 분리). 코드 기본값 SSOT = 각 모듈 `os.getenv(...)`.
 
 ```bash
 # ── 필수 (bot.py 실행) ──

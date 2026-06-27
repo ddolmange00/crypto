@@ -4,8 +4,8 @@
 - Verify the APIs actually used by the coin bot, correct the false C3 claim that NewsAPI/CryptoPanic polling was absent, and connect existing scanner social/news output into the News/Sentiment entry gate.
 
 2. Files inspected:
-- `pipeline/improvements/PHASE_STATUS.md`
-- `pipeline/improvements/REGISTRY.md`
+- `pipeline/board/PHASE_STATUS.md`
+- `pipeline/board/REGISTRY.md`
 - `config/settings.py`
 - `bot.py`
 - `engine/observe/scanner/market_data.py`
@@ -31,8 +31,8 @@
 - `engine/observe/scanner/social_monitor_client.py`
 - `engine/risk/risk/news_sentiment_gate.py`
 - `tests/test_imp_c3_news_sentiment_gate.py`
-- `pipeline/improvements/REGISTRY.md`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/REGISTRY.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `pipeline/results/session_20260525_1055_c2_c3_runtime_wording_fix.md`
 - `pipeline/results/session_20260525_1104_news_api_bridge_audit.md`
 
@@ -51,7 +51,7 @@
 - `python3 -m pytest tests/test_imp_c2_live_drawdown_monitor.py tests/test_imp_c3_news_sentiment_gate.py -q` — 43 PASS
 - `python3 -m pytest tests/test_command_smoke_2026_05_18.py tests/test_b1_b2_b3_runtime_registration.py tests/test_imp_c2_live_drawdown_monitor.py tests/test_imp_c3_news_sentiment_gate.py -q` — 60 PASS
 - `python3 -m pytest tests/test_risk_engine.py tests/test_kill_switch.py tests/test_shadow_runner.py tests/test_shadow_policy_lab.py tests/test_backtest_queue.py -q` — 71 PASS
-- `python3 scripts/safety_invariant_check.py --paths bot.py engine/observe/scanner/social_monitor_client.py engine/risk/risk/live_drawdown_monitor.py engine/risk/risk/news_sentiment_gate.py tests/test_imp_c2_live_drawdown_monitor.py tests/test_imp_c3_news_sentiment_gate.py pipeline/improvements/REGISTRY.md` — PASS
+- `python3 scripts/safety_invariant_check.py --paths bot.py engine/observe/scanner/social_monitor_client.py engine/risk/risk/live_drawdown_monitor.py engine/risk/risk/news_sentiment_gate.py tests/test_imp_c2_live_drawdown_monitor.py tests/test_imp_c3_news_sentiment_gate.py pipeline/board/REGISTRY.md` — PASS
 - `python3 scripts/prompt_drift_audit.py` — PASS
 
 6. Risk/safety checks:

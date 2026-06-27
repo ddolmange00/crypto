@@ -7,7 +7,7 @@
 - `project_brain/CHARTER.md`, `project_brain/MISSION.md`, `project_brain/AUTHORITY.md`, `project_brain/state/STATUS.md`
 - `project_brain/state/JOURNAL/2026-06-07_dashboard_overhaul.md`
 - `pipeline/SESSION_EXECUTION_FLOW.md`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `project_brain/engine/POLICY.md`
 - `scripts/safety_invariant_check.py`
 - `scripts/activation_readiness.py`

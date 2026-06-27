@@ -4,9 +4,9 @@
 Phase 4 remaining work: connect A/B shadow preset validation to the runtime scan loop without changing active execution policy, and preserve enough context for later candidate review.
 
 2. Files inspected:
-- `pipeline/improvements/PHASE_STATUS.md`
-- `pipeline/improvements/PHASE_FILE_INDEX.md`
-- `pipeline/improvements/ALGORITHM_CANDIDATES.md`
+- `pipeline/board/PHASE_STATUS.md`
+- `pipeline/board/PHASE_FILE_INDEX.md`
+- `pipeline/board/ALGORITHM_CANDIDATES.md`
 - `pipeline/results/session_20260525_2110_algorithm_candidate_lab.md`
 - `pipeline/results/session_20260525_2040_nightly_backtest_runner.md`
 - `pipeline/results/session_20260525_1848_simulator_alt_gate_integration.md`
@@ -30,8 +30,8 @@ Phase 4 remaining work: connect A/B shadow preset validation to the runtime scan
 - `engine/learn/review/shadow_preset_runtime.py`
 - `tests/test_shadow_runner.py`
 - `tests/test_shadow_preset_runtime.py`
-- `pipeline/improvements/PHASE_STATUS.md`
-- `pipeline/improvements/ALGORITHM_CANDIDATES.md`
+- `pipeline/board/PHASE_STATUS.md`
+- `pipeline/board/ALGORITHM_CANDIDATES.md`
 - `pipeline/results/session_20260525_2234_phase4_ab_shadow_runtime_hook.md`
 
 4. Summary of implementation:
@@ -48,7 +48,7 @@ Phase 4 remaining work: connect A/B shadow preset validation to the runtime scan
 - `python3 -m py_compile bot.py engine/learn/review/shadow_runner.py engine/learn/review/shadow_preset_runtime.py tests/test_shadow_runner.py tests/test_shadow_preset_runtime.py`
 - `python3 -m pytest tests/test_shadow_runner.py tests/test_shadow_preset_runtime.py -q`
 - `python3 -m pytest tests/test_shadow_runner.py tests/test_shadow_preset_runtime.py tests/test_b1_b2_b3_runtime_registration.py tests/test_backtest_alt_gate_integration.py -q`
-- `python3 scripts/safety_invariant_check.py --paths bot.py engine/learn/review/shadow_runner.py engine/learn/review/shadow_preset_runtime.py tests/test_shadow_runner.py tests/test_shadow_preset_runtime.py pipeline/improvements/PHASE_STATUS.md pipeline/improvements/ALGORITHM_CANDIDATES.md`
+- `python3 scripts/safety_invariant_check.py --paths bot.py engine/learn/review/shadow_runner.py engine/learn/review/shadow_preset_runtime.py tests/test_shadow_runner.py tests/test_shadow_preset_runtime.py pipeline/board/PHASE_STATUS.md pipeline/board/ALGORITHM_CANDIDATES.md`
 - `python3 scripts/prompt_drift_audit.py`
 - `python3 scripts/crypto_ledger_audit.py --json`
 - `python3 scripts/ai_native_shadow_readiness.py --json`

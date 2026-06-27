@@ -15,8 +15,8 @@ accepted v3 plan의 첫 실행 항목인 IMP-210 `scripts/phase_3r_validate.py -
 
 - `scripts/phase_3r_validate.py`
 - `tests/test_phase_3r_validate.py`
-- `pipeline/improvements/REGISTRY.md`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/REGISTRY.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `pipeline/results/session_20260527_2222_imp210_phase_3r_validate.md`
 
 3. Summary:

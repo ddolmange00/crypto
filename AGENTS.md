@@ -8,13 +8,13 @@
 
 Before planning or changing code in a new session:
 
-- **Current operating SSOT (read these):** `pipeline/improvements/PHASE_STATUS.md` (Phase/design authority) · `flow/<layer>/<pkg>.md` (slice work) · `pipeline/results/session_*` (evidence) · auto-recalled memory files · `~/aibrain/library/` (cross-project knowledge archive / absorption ledger).
-- **`project_brain/` = DORMANT archive (retired 2026-06-27).** The old autonomous-OODA brain instance (state·knowledge·CHARTER·MISSION·306 ideas) was archived to `~/CRYPTO_project_brain_archive_20260627.tar.gz` — no longer read (superseded by skeleton-first). **But `project_brain/engine/` (generic guardrails POLICY/APPROVAL/EVOLUTION) + AUTHORITY/PROFILE/CHECKS are kept** — referenced by §0 doctrine + verification gates. backlog history = `pipeline/improvements/REGISTRY.md` (frozen); active backlog = the PHASE_STATUS board.
+- **Current operating SSOT (read these):** `pipeline/board/PHASE_STATUS.md` (Phase/design authority) · `flow/<layer>/<pkg>.md` (slice work) · `pipeline/results/session_*` (evidence) · auto-recalled memory files · `~/aibrain/library/` (cross-project knowledge archive / absorption ledger).
+- **`project_brain/` = DORMANT archive (retired 2026-06-27).** The old autonomous-OODA brain instance (state·knowledge·CHARTER·MISSION·306 ideas) was archived to `~/CRYPTO_project_brain_archive_20260627.tar.gz` — no longer read (superseded by skeleton-first). **But `project_brain/engine/` (generic guardrails POLICY/APPROVAL/EVOLUTION) + AUTHORITY/PROFILE/CHECKS are kept** — referenced by §0 doctrine + verification gates. backlog history = `pipeline/board/REGISTRY.md` (frozen); active backlog = the PHASE_STATUS board.
 - **Orientation map (read once at bootstrap): `pipeline/SESSION_EXECUTION_FLOW.md`** — a one-screen diagram of how a session executes: what is auto-loaded, which sub-agents/MCP/skills auto-route per task type, what the PreToolUse/PostToolUse hooks enforce, and the completion/after steps. (The behaviors are active regardless; this is the map.)
-- Read `pipeline/improvements/PHASE_STATUS.md` for the operational Phase board and current next-task source (`project_brain/AUTHORITY.md` points to it as Phase authority).
+- Read `pipeline/board/PHASE_STATUS.md` for the operational Phase board and current next-task source (`project_brain/AUTHORITY.md` points to it as Phase authority).
 - Do not infer the active Phase from `REGISTRY.md`, `HANDOFF_CODEX.md`, `CLAUDE.md`, old round reports, or any file with historical "Phase" labels.
-- If Phase labels conflict, treat `pipeline/improvements/PHASE_STATUS.md` as authoritative and consult `pipeline/improvements/PHASE_FILE_INDEX.md` for which files are processed, reference-only, or backlog.
-- Read `pipeline/improvements/REGISTRY.md` only when IMP-level details, backlog history, or implementation evidence are needed.
+- If Phase labels conflict, treat `pipeline/board/PHASE_STATUS.md` as authoritative and consult `pipeline/board/PHASE_FILE_INDEX.md` for which files are processed, reference-only, or backlog.
+- Read `pipeline/board/REGISTRY.md` only when IMP-level details, backlog history, or implementation evidence are needed.
 - Check the latest `pipeline/results/session_*` file when another session may have completed work.
 - Reconfirm these operating boundaries before edits: Binance mainnet is blocked, the recommended runtime target is `binance_virtual`, and stock-side files are out of scope unless the user explicitly asks otherwise.
 - If you update Phase status, base it on saved session results, tests, and inspected files. Do not mark a Phase complete from intent alone.
@@ -72,7 +72,7 @@ Before planning or changing code in a new session:
 
 **성능검증(AUC / IC / PF / net-R 비교)은 전 컴포넌트 완성 + 봇 ON 후 "제일 마지막".** 미완성 설계의 성능
 데이터로 설계 방향을 틀지 말 것(validator 는 만들어 두되 최종검증용으로 보관, 매 슬라이스 돌려 방향 틀지
-않는다). 컴포넌트 spine·끊긴 배선 추적은 `pipeline/improvements/PHASE_STATUS.md`, 엔진별 상세는
+않는다). 컴포넌트 spine·끊긴 배선 추적은 `pipeline/board/PHASE_STATUS.md`, 엔진별 상세는
 `flow/<layer>/<pkg>.md`.
 
 ## Owner Intent / Architecture-First Rule
@@ -168,7 +168,7 @@ Before starting substantial implementation:
 
 ## Execution Guardrails (Skeleton-First)
 
-The active development path is the skeleton-first 2-stage plan in `pipeline/improvements/PHASE_STATUS.md`
+The active development path is the skeleton-first 2-stage plan in `pipeline/board/PHASE_STATUS.md`
 (Stage 1 = wire the 5-component skeleton on the single order path; Stage 2 = post-tuning after the bot is ON).
 The old v3 critical path (3-R / 3-N / 5-L / 5-G / 4-C / 6-S) and its "review-only until sample-floor cohorts"
 gating are **superseded** — do not resurrect them as the active order. Their useful remnants live in Stage 2.
@@ -208,7 +208,7 @@ When proposing ideas, reviewing another agent's work, or mining external materia
 
 ## Candidate Evaluation and Parameter Sensitivity
 
-> ⛔ **default-OFF 금지 (대표님 격노 2026-06-07, SSOT = `pipeline/improvements/PHASE_STATUS.md` 불변제약).** 구현+검증된 엔진/알고리즘은
+> ⛔ **default-OFF 금지 (대표님 격노 2026-06-07, SSOT = `pipeline/board/PHASE_STATUS.md` 불변제약).** 구현+검증된 엔진/알고리즘은
 > **default ON** 으로 봇에 넣어 paper/testnet 에서 데이터를 쌓아 판단한다. "candidate 니까 / 백테 미승격이니까 OFF"
 > 라는 아래 옛 lifecycle 문구는 **폐기**. OFF 는 *다른 결과 측정에 간섭하는 것의 효과분리(A/B)* 때만. 저TF 는
 > 백테 무효(스윙 전용) → ON 관측이 곧 검증·승격 근거. 검증된 알고리즘을 OFF 박지 마라.
@@ -520,7 +520,7 @@ research note, article, strategy document, or external documentation:
   TYPE (design / architecture / reports / superseded) and merge overlapping
   content into the authoritative file instead of spawning near-duplicates.
 - **Two-layer plan structure + fold order (대표님 2026-06-19).** (1) GLOBAL =
-  Phase board (`pipeline/improvements/PHASE_STATUS.md` + `phase/` 3-views) = overall
+  Phase board (`pipeline/board/PHASE_STATUS.md` + `phase/` 3-views) = overall
   sequencing of which engine/component is worked when; do NOT write per-engine
   design detail here. (2) ENGINE PLAN = `flow/<layer>/<pkg>.md` (index at
   `flow/README.md`; **2026-06-20 relocated from `engine/<layer>/<pkg>/README.md`**
@@ -544,8 +544,8 @@ research note, article, strategy document, or external documentation:
   evidence, assumptions, safety concerns, verification needed, and routing.
 - Route each idea as `apply now`, `REGISTRY candidate`, `Phase defer`, or
   `reject`.
-- Update `pipeline/improvements/REGISTRY.md` only when an extracted idea is
-  concrete enough to track; create `pipeline/improvements/ideas/IMP-XXX_*.md`
+- Update `pipeline/board/REGISTRY.md` only when an extracted idea is
+  concrete enough to track; create `~/aibrain/library/domains/crypto/ideas/IMP-XXX_*.md`
   only when a detailed spec is needed.
 - Do not update `PHASE_STATUS.md` from source material alone. Phase status
   changes require implementation evidence and tests.

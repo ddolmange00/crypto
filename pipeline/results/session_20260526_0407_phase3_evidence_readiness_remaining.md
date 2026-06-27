@@ -12,7 +12,7 @@
    - Resolve the prior entry-parameter skip runtime-observation gap if possible, then move Phase 3 action evidence collection forward with clearer readiness output.
 
 2. Files inspected:
-   - `pipeline/improvements/PHASE_STATUS.md`
+   - `pipeline/board/PHASE_STATUS.md`
    - `pipeline/results/session_20260526_0339_existing_position_entry_param_skip.md`
    - `scripts/ai_native_shadow_readiness.py`
    - `scripts/llm_tp_sl_outcome_analytics.py`
@@ -29,7 +29,7 @@
 3. Files changed:
    - `scripts/ai_native_shadow_readiness.py`
    - `tests/test_ai_native_shadow_readiness.py`
-   - `pipeline/improvements/PHASE_STATUS.md`
+   - `pipeline/board/PHASE_STATUS.md`
    - `pipeline/results/session_20260526_0407_phase3_evidence_readiness_remaining.md`
 
 4. Implementation summary:
@@ -63,7 +63,7 @@
 
 6. Tests run and exact results:
    - `python3 scripts/session_bootstrap.py` - PASS.
-   - `python3 scripts/task_packet.py --goal "Improve Phase 3 AI Native evidence readiness output with remaining qualified management-action counts" --paths scripts/ai_native_shadow_readiness.py tests pipeline/improvements/PHASE_STATUS.md` - PASS.
+   - `python3 scripts/task_packet.py --goal "Improve Phase 3 AI Native evidence readiness output with remaining qualified management-action counts" --paths scripts/ai_native_shadow_readiness.py tests pipeline/board/PHASE_STATUS.md` - PASS.
    - `python3 -m py_compile scripts/ai_native_shadow_readiness.py tests/test_ai_native_shadow_readiness.py` - PASS.
    - `python3 -m pytest tests/test_ai_native_shadow_readiness.py -q` - PASS, 9 tests passed.
    - `python3 -m pytest tests/test_ai_native_shadow_readiness.py tests/test_llm_action_ledger.py tests/test_llm_tp_sl_outcome_analytics.py -q` - PASS, 19 tests passed.

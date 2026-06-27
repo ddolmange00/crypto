@@ -2,7 +2,7 @@
 
 > 코드 = `engine/observe/analysis/` · **이 파일 = 계획→완료보고서** · 자료조사·감사 = [research.md](research.md) · 인덱스 [flow/README](../../README.md).
 > 컴포넌트: ①시장분석(✅ A→A' 완료) · ③지지저항(🔵 활성 R-1~R-3) · 계층: Observe · 전역 phase: [[PHASE_STATUS]]
-> 설계 SSOT: ① [[MARKET_ANALYSIS_OBSERVE_REDESIGN]] · ③ [[SR_OBSERVE_REDESIGN]](pipeline/improvements/).
+> 설계 SSOT: ① [[MARKET_ANALYSIS_OBSERVE_REDESIGN]] · ③ [[SR_OBSERVE_REDESIGN]](pipeline/board/).
 > 2-파일 규칙(2026-06-21): engine 폴더 미러(`flow/<layer>/<pkg>/{plan,research}.md`). plan=대표 소개+완료보고서, research=자료조사 누적.
 
 ## 1. 목적

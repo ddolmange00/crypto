@@ -66,7 +66,7 @@
   - `project_brain/state/STATUS.md`
   - latest `project_brain/state/JOURNAL/*`
   - `pipeline/SESSION_EXECUTION_FLOW.md`
-  - `pipeline/improvements/PHASE_STATUS.md`
+  - `pipeline/board/PHASE_STATUS.md`
   - `pipeline/material_intake/TEMPLATE.md`
   - `project_brain/knowledge/materials/MAT-0001_github_crypto_repos_2026-06-14.md`
   - `project_brain/research/github_2026-06-14/09_rl_ml_trading.md`

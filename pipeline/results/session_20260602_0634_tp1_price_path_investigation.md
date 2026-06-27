@@ -10,7 +10,7 @@ Investigate the BTCUSDT short TP1/partial-close anomaly reported on 2026-06-02 K
 
 ## Files inspected
 
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `/tmp/cryptobot.out`
 - `data/trade_log.json`
 - `data/positions_binance_virtual.json`

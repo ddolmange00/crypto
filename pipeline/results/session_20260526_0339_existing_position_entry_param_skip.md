@@ -11,7 +11,7 @@
 Reduce wasted 12-18 second LLM entry-parameter calls on repeat signals for symbols that already have an open broker position and cannot produce a new/add-on entry.
 
 2. Files inspected:
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `pipeline/results/session_20260526_0330_entry_param_check.md`
 - `bot.py`
 - `tests/test_b1_b2_b3_runtime_registration.py`
@@ -23,7 +23,7 @@ Reduce wasted 12-18 second LLM entry-parameter calls on repeat signals for symbo
 3. Files changed:
 - `bot.py`
 - `tests/test_b1_b2_b3_runtime_registration.py`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `pipeline/results/session_20260526_0339_existing_position_entry_param_skip.md`
 
 4. Implementation summary:
@@ -36,7 +36,7 @@ Reduce wasted 12-18 second LLM entry-parameter calls on repeat signals for symbo
 
 5. Tests run and exact results:
 - `python3 scripts/session_bootstrap.py` - PASS.
-- `python3 scripts/task_packet.py --goal "Skip bounded LLM entry parameter calls for existing-position repeat signals until add-on eligibility is known" --paths bot.py engine/learn/ai_native/entry_parameter_policy.py tests/test_b1_b2_b3_runtime_registration.py tests/test_ai_native_entry_parameter_policy.py tests/test_imp088_pyramiding.py scripts/llm_entry_param_analytics.py pipeline/improvements/PHASE_STATUS.md` - PASS.
+- `python3 scripts/task_packet.py --goal "Skip bounded LLM entry parameter calls for existing-position repeat signals until add-on eligibility is known" --paths bot.py engine/learn/ai_native/entry_parameter_policy.py tests/test_b1_b2_b3_runtime_registration.py tests/test_ai_native_entry_parameter_policy.py tests/test_imp088_pyramiding.py scripts/llm_entry_param_analytics.py pipeline/board/PHASE_STATUS.md` - PASS.
 - `python3 -m py_compile bot.py tests/test_b1_b2_b3_runtime_registration.py` - PASS.
 - `python3 -m pytest tests/test_b1_b2_b3_runtime_registration.py tests/test_ai_native_entry_parameter_policy.py tests/test_llm_entry_param_analytics.py -q` - PASS, 16 tests passed.
 - `python3 scripts/safety_invariant_check.py --paths bot.py tests/test_b1_b2_b3_runtime_registration.py` - PASS.

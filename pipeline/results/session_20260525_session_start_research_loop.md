@@ -9,7 +9,7 @@ place out-of-scope ideas into the right future Phase.
 ## Changed files
 
 - `AGENTS.md`: added the `Pre-Work Research and Idea Loop` section for every new substantial implementation task.
-- `pipeline/improvements/PHASE_STATUS.md`: added the same loop to session bootstrap and made it part of the operational Phase workflow.
+- `pipeline/board/PHASE_STATUS.md`: added the same loop to session bootstrap and made it part of the operational Phase workflow.
 - `pipeline/results/SESSION_RESULT_TEMPLATE.md`: added a `Research / context checked` section so future sessions record what they inspected before implementation.
 
 ## Summary
@@ -23,12 +23,12 @@ future Phase, verify with tests, and record the result.
 ## Research / context checked
 
 - `AGENTS.md` session bootstrap and reporting format.
-- `pipeline/improvements/PHASE_STATUS.md` session bootstrap and Phase update rules.
+- `pipeline/board/PHASE_STATUS.md` session bootstrap and Phase update rules.
 - `pipeline/results/SESSION_RESULT_TEMPLATE.md` existing result sections.
 
 ## Tests run and result
 
-- Command: `rg -n "Pre-Work Research|Work Start Loop|Research / context checked|research|ideas found|deferred" AGENTS.md pipeline/improvements/PHASE_STATUS.md pipeline/results/SESSION_RESULT_TEMPLATE.md pipeline/results/session_20260525_session_start_research_loop.md`
+- Command: `rg -n "Pre-Work Research|Work Start Loop|Research / context checked|research|ideas found|deferred" AGENTS.md pipeline/board/PHASE_STATUS.md pipeline/results/SESSION_RESULT_TEMPLATE.md pipeline/results/session_20260525_session_start_research_loop.md`
 - Result: passed; new workflow language is present in bootstrap docs and result template.
 
 ## Remaining concerns

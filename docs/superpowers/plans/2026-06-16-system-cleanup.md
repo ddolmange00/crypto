@@ -1,7 +1,7 @@
 # System Cleanup Implementation Plan
 
 > ✅ **완료 (2026-06-19)** — 본 계획은 7계층 뼈대 정리 **P1~P8+P7** 로 실행 완료. 증거=phase
-> [DONE.md](../../../pipeline/improvements/phase/DONE.md) "7계층 뼈대 정리". 이력 보존용.
+> [DONE.md](../../../pipeline/board/phase/DONE.md) "7계층 뼈대 정리". 이력 보존용.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -1557,7 +1557,7 @@ values into code defaults, remove the `.env` override lines, and keep explicit O
 - Modify: default-owning execution/risk/signal/AI modules
 - Modify: focused tests for the changed defaults
 - Modify: `.env`
-- Modify: `pipeline/improvements/PHASE_STATUS.md`
+- Modify: `pipeline/board/PHASE_STATUS.md`
 - Create: `pipeline/results/session_20260617_env_default_system_absorption.md`
 
 - [x] **Step 1: Add RED guard**

@@ -4,8 +4,8 @@
 Implement Phase 4-A so backtest threshold results apply the same `alt_gate` entry filter used by the runtime loop, instead of overestimating alt opportunities.
 
 2. Files inspected:
-- `pipeline/improvements/PHASE_STATUS.md`
-- `pipeline/improvements/REGISTRY.md`
+- `pipeline/board/PHASE_STATUS.md`
+- `pipeline/board/REGISTRY.md`
 - `engine/decide/signal/alt_gate.py`
 - `bot.py`
 - `engine/infra/backtest/simulator.py`
@@ -24,8 +24,8 @@ Implement Phase 4-A so backtest threshold results apply the same `alt_gate` entr
 - `backtest.py`
 - `bot.py`
 - `tests/test_backtest_alt_gate_integration.py`
-- `pipeline/improvements/PHASE_STATUS.md`
-- `pipeline/improvements/REGISTRY.md`
+- `pipeline/board/PHASE_STATUS.md`
+- `pipeline/board/REGISTRY.md`
 - `pipeline/results/session_20260525_1848_simulator_alt_gate_integration.md`
 
 4. Summary of implementation:

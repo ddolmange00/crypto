@@ -14,7 +14,7 @@
 
 2. Changed files:
    - `pipeline/results/session_20260526_1025_runtime_restart_verification.md`
-   - `pipeline/improvements/PHASE_STATUS.md`
+   - `pipeline/board/PHASE_STATUS.md`
 
 3. Summary:
    - `bash scripts/restart_bot.sh --status` reported one running bot: `PID=24712`.
@@ -52,7 +52,7 @@
      - `/usr/bin/python3` can reach `https://testnet.binancefuture.com/fapi/v1/ping`; the failing monitor endpoint is the Binance mainnet public health ping used by `ExchangeIncidentMonitor`.
 
 4. Tests run and result:
-   - `sed -n '65,112p' pipeline/improvements/PHASE_STATUS.md`
+   - `sed -n '65,112p' pipeline/board/PHASE_STATUS.md`
      - Result: passed; active Phase remains Phase 3 and runtime baseline remains `binance_virtual`.
    - `bash scripts/restart_bot.sh --status`
      - Result: passed; `PID=24712`.

@@ -6,8 +6,8 @@ algorithm candidates that can be tested through Phase 4 backtest/shadow routes
 without changing live/testnet execution policy.
 
 2. Files inspected:
-- `pipeline/improvements/PHASE_STATUS.md`
-- `pipeline/improvements/REGISTRY.md`
+- `pipeline/board/PHASE_STATUS.md`
+- `pipeline/board/REGISTRY.md`
 - `pipeline/IDEAS.md`
 - `engine/decide/signal/funding_flow.py`
 - `engine/decide/signal/funding_contrarian_signal.py`
@@ -29,8 +29,8 @@ without changing live/testnet execution policy.
 - `tests/test_crowded_squeeze_signal.py`
 - `tests/test_b1_b2_b3_runtime_registration.py`
 - `tests/test_engine_presets.py`
-- `pipeline/improvements/ALGORITHM_CANDIDATES.md`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/ALGORITHM_CANDIDATES.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `pipeline/results/session_20260525_1739_crowded_squeeze_candidate.md`
 
 4. Summary of implementation:
@@ -58,7 +58,7 @@ validation route.
 - `python3 -m pytest tests/test_crowded_squeeze_signal.py tests/test_b1_b2_b3_runtime_registration.py tests/test_engine_presets.py -q`
 - `python3 -m pytest tests/test_crowded_squeeze_signal.py tests/test_b1_b2_b3_runtime_registration.py tests/test_engine_presets.py tests/test_preset_safety.py -q`
 - `CRYPTO_CROWDED_SQUEEZE_ENABLED=1 python3 -c "from engine.infra.backtest.simulator import BacktestSimulator, BacktestConfig; from engine.infra.backtest.engine_presets import resolve_preset; trades=BacktestSimulator().run(BacktestConfig(symbol='BTCUSDT', primary_tf='15m', years=1, enabled_engines=resolve_preset('SQUEEZE_LAB'))); print({'trades': len(trades)})"`
-- `python3 scripts/safety_invariant_check.py --paths engine/decide/signal/crowded_squeeze_signal.py bot.py engine/infra/backtest/simulator.py engine/infra/backtest/engine_presets.py tests/test_crowded_squeeze_signal.py tests/test_b1_b2_b3_runtime_registration.py tests/test_engine_presets.py pipeline/improvements/ALGORITHM_CANDIDATES.md`
+- `python3 scripts/safety_invariant_check.py --paths engine/decide/signal/crowded_squeeze_signal.py bot.py engine/infra/backtest/simulator.py engine/infra/backtest/engine_presets.py tests/test_crowded_squeeze_signal.py tests/test_b1_b2_b3_runtime_registration.py tests/test_engine_presets.py pipeline/board/ALGORITHM_CANDIDATES.md`
 - `python3 scripts/prompt_drift_audit.py`
 
 6. Exact test results:

@@ -5,18 +5,18 @@
 
 2. Files inspected:
 - `AGENTS.md`
-- `pipeline/improvements/PHASE_STATUS.md`
-- `pipeline/improvements/PROJECT_FILE_INDEX.md`
-- `pipeline/improvements/PHASE_FILE_INDEX.md`
+- `pipeline/board/PHASE_STATUS.md`
+- `pipeline/board/PROJECT_FILE_INDEX.md`
+- `pipeline/board/PHASE_FILE_INDEX.md`
 - `pipeline/results/session_20260525_1211_phase_3_paper_shadow_validator.md`
-- `pipeline/improvements/REGISTRY.md`
+- `pipeline/board/REGISTRY.md`
 - `bot.py`
 - `data/ai_native_actions.jsonl`
 - `data/positions_binance_virtual.json`
 
 3. Files changed:
 - `pipeline/results/session_20260525_1259_phase_watchdog_runtime_blocker.md`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 
 4. Summary:
 - No newer `pipeline/results/session_*.md` file exists after `session_20260525_1211_phase_3_paper_shadow_validator.md`.
@@ -29,7 +29,7 @@
 - `python3 scripts/session_bootstrap.py --json` - PASS; active Phase 3, next task paper-shadow dry-run evidence collection.
 - `python3 scripts/llm_action_ledger.py --path data/ai_native_actions.jsonl --paper-shadow --min-dry-run-records 30 --max-dry-run-age-hours 24 --json` - PASS command execution; validation still reports `paper_shadow_min_records_not_met` with 8 dry-run records.
 - `ls -t pipeline/results/session_*.md | head -8` - PASS; no newer completion report found.
-- `stat -f '%Sm %z %N' data/ai_native_actions.jsonl pipeline/improvements/PHASE_STATUS.md` - PASS; journal timestamp remains `May 25 07:34:53 2026`, no evidence growth during this check.
+- `stat -f '%Sm %z %N' data/ai_native_actions.jsonl pipeline/board/PHASE_STATUS.md` - PASS; journal timestamp remains `May 25 07:34:53 2026`, no evidence growth during this check.
 - `python3 scripts/prompt_drift_audit.py` - PASS after the Phase board handoff update.
 
 6. Risk/safety checks:

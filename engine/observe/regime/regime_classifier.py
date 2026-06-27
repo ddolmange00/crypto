@@ -1,6 +1,6 @@
 """engine/observe/analysis/regime_classifier.py — 시장 레짐 momentum allow/block 합성 (observe, 2026-06-12).
 
-근거: ``pipeline/improvements/reports/SYSTEM_DIAGNOSIS_REPORT_2026-06-12.md`` §Part 2 (조건부 EV, 97 paper
+근거: ``pipeline/board/reports/SYSTEM_DIAGNOSIS_REPORT_2026-06-12.md`` §Part 2 (조건부 EV, 97 paper
 close 전수 join, ``scripts/analyze_conditional_ev.py``). 손실은 균일하지 않고 **특정 시장상태에 집중**
 된다는 실측:
 

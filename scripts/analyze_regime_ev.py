@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """레짐 verdict cohort — "block 으로 판정된 진입이 allow 보다 net-R 이 나쁜가" 측정 (§Part 2 레짐 게이트).
 
-근거: ``pipeline/improvements/reports/SYSTEM_DIAGNOSIS_REPORT_2026-06-12.md`` §Part 2. ``regime_classifier.
+근거: ``pipeline/board/reports/SYSTEM_DIAGNOSIS_REPORT_2026-06-12.md`` §Part 2. ``regime_classifier.
 classify_momentum_verdict`` 이 진입 시점 시장상태(trend×vol×funding×OI)를 momentum verdict(allow/block/neutral)
 로 합성한다. 본 분석기는 forward net-R 을 그 verdict 로 stratify 해 **레짐 게이트가 손실을 줄였을지**를
 cohort 로 확정한다(enforce 전 검증).

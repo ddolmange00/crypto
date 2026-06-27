@@ -4,7 +4,7 @@
    Check whether enough AI Native action/outcome data has accumulated to continue Phase 3 promotion work, or whether work should stay on remaining Phase 4 validation tasks.
 
 2. Files inspected:
-   - `pipeline/improvements/PHASE_STATUS.md`
+   - `pipeline/board/PHASE_STATUS.md`
    - `pipeline/results/session_20260525_2125_crypto_entry_chart_dashboard.md`
    - `pipeline/results/session_20260525_2110_algorithm_candidate_lab.md`
    - `data/ai_native_actions.jsonl`

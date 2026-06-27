@@ -2,7 +2,7 @@
 
 > 미러 스윕 #13 leaf. engine 미러 = `engine/manage/monitor/` (preset_safety.py 198 LOC).
 > ⚠️ **이 파일은 flat `flow/manage/monitor.md` 를 폴더형으로 이전(2026-06-22 미러스윕 #13)** — ⑤ 포지션관리 running log 누적처.
-> ⑤ 설계 SSOT = `pipeline/improvements/POSITION_MANAGE_REDESIGN.md`. 완료보고서 = [plan.md](plan.md).
+> ⑤ 설계 SSOT = `flow/manage/manage/POSITION_MANAGE_REDESIGN.md`. 완료보고서 = [plan.md](plan.md).
 
 ---
 

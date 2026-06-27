@@ -63,9 +63,9 @@ fact-sign-off, or upload.
 ## Required First Reads (verify each exists before relying on it)
 
 1. `AGENTS.md` (current session directives) + `CLAUDE.md` §2 (safety boundary).
-2. `pipeline/improvements/PHASE_STATUS.md` — the **only** Phase authority. Do not claim a
+2. `pipeline/board/PHASE_STATUS.md` — the **only** Phase authority. Do not claim a
    Phase is complete from REGISTRY/HANDOFF/CLAUDE legacy numbers.
-3. `pipeline/improvements/PROJECT_FILE_INDEX.md` (file classification).
+3. `pipeline/board/PROJECT_FILE_INDEX.md` (file classification).
 4. The latest relevant `pipeline/results/session_*` for the work you are writing about —
    inspect the *changed files and test results there*, not memory or old handoff files.
 5. **`pipeline/blog/CRYPTO_BLOG_GUIDE.md`** — domain blog rules (greeting, code-block ban,

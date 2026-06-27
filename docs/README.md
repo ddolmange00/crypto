@@ -1,6 +1,6 @@
 # docs/ — 문서 인덱스 (완료상태 명시)
 
-> 2026-06-19 정리. docs/ = **참조·지식·아키텍처 문서**(계획/진행은 `pipeline/improvements/` phase + 엔진 README).
+> 2026-06-19 정리. docs/ = **참조·지식·아키텍처 문서**(계획/진행은 `pipeline/board/` phase + 엔진 README).
 > 상태: 🟢 현행(권위·참조) · 📚 지식(불변 참고) · ✅ 완료(실행 끝난 계획) · 🗄 historical(과거 기록).
 
 | 폴더/파일 | 내용 | 상태 |
@@ -16,5 +16,5 @@
 | superpowers/plans/2026-06-17-entry-system-facade.md | 진입 facade 계획 | 🗄 부분(④진입 캠페인서 처리) |
 | REFERENCES_100.md | 코인봇 참고자료 100선 | 📚 지식 |
 
-> **계획·진행 현황은 여기 아님** → 전역=[pipeline/improvements/PHASE_STATUS.md](../pipeline/improvements/PHASE_STATUS.md)
+> **계획·진행 현황은 여기 아님** → 전역=[pipeline/board/PHASE_STATUS.md](../pipeline/board/PHASE_STATUS.md)
 > (+phase/ 3뷰) · 엔진별 계획=[flow/README.md](../flow/README.md)(2026-06-20 engine/→flow/ 중앙화). docs/ 는 *지식·아키텍처 참조* 전용.

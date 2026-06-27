@@ -6,8 +6,8 @@
 
 2. Files inspected:
    - `AGENTS.md`
-   - `pipeline/improvements/PHASE_STATUS.md`
-   - `pipeline/improvements/PROJECT_FILE_INDEX.md`
+   - `pipeline/board/PHASE_STATUS.md`
+   - `pipeline/board/PROJECT_FILE_INDEX.md`
    - `pipeline/results/session_20260525_1413_phase_watchdog_position_open_no_journal.md`
    - `data/ai_native_actions.jsonl`
    - `data/positions_binance_virtual.json`

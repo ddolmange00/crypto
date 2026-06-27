@@ -14,8 +14,8 @@
 2. Changed files:
 
 - `AGENTS.md`
-- `pipeline/improvements/PHASE_STATUS.md`
-- `pipeline/improvements/REGISTRY.md`
+- `pipeline/board/PHASE_STATUS.md`
+- `pipeline/board/REGISTRY.md`
 - `pipeline/results/session_20260527_2214_v3_plan_instruction_reinforcement.md`
 
 3. Summary:
@@ -44,7 +44,7 @@
 
 - `python3 scripts/prompt_drift_audit.py`
   - Result: PASS
-- `python3 scripts/task_packet.py --goal "v3 crypto plan instruction reinforcement" --paths AGENTS.md pipeline/improvements/PHASE_STATUS.md pipeline/improvements/REGISTRY.md`
+- `python3 scripts/task_packet.py --goal "v3 crypto plan instruction reinforcement" --paths AGENTS.md pipeline/board/PHASE_STATUS.md pipeline/board/REGISTRY.md`
   - Result: docs/prompt scope 확인, prompt audit required 확인
 - `rg` checks for accepted v3 terms and stale `v2 Phase board` wording
   - Result: active instruction wording updated. Historical/imported result references remain as history.

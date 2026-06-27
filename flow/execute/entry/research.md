@@ -1,7 +1,7 @@
 # execute/entry — 자료조사 · 생성적 아이디어 · 감사 findings (날짜 누적)
 
 > 미러 스윕 #10 leaf. engine 미러 = `engine/execute/entry/` (11 파일, 648 LOC). ★review_priority(order-path 인접).
-> 권위: 진행/규칙 = `flow/MIRROR_SWEEP.md` / 완료보고서 = `flow/execute/entry/plan.md` / ④ 설계 SSOT = `pipeline/improvements/ENTRY_ORDER_REDESIGN.md`.
+> 권위: 진행/규칙 = `flow/MIRROR_SWEEP.md` / 완료보고서 = `flow/execute/entry/plan.md` / ④ 설계 SSOT = `flow/decide/scenario/ENTRY_ORDER_REDESIGN.md`.
 > 검색 스택(Bash 직접): exa(mcporter)·gh·curl. 검색결과=가설→실코드 대조(0-A). 검수 = 자급 1렌즈 + **Codex MCP**(살아있음).
 
 ---

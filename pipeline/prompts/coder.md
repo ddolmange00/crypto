@@ -37,8 +37,8 @@
 ## Required first reads (작업 전 — 존재 검증됨)
 
 1. `AGENTS.md`(현재 세션 지침) — 사실확인 원칙 + Absence Claim Gate.
-2. `pipeline/improvements/PHASE_STATUS.md`(현재 Phase·next-task — **유일 Phase 권위**).
-3. `pipeline/improvements/PROJECT_FILE_INDEX.md`(파일 분류·소유).
+2. `pipeline/board/PHASE_STATUS.md`(현재 Phase·next-task — **유일 Phase 권위**).
+3. `pipeline/board/PROJECT_FILE_INDEX.md`(파일 분류·소유).
 4. `.claude/rules/codex_delegation.md` §3(codex_required 영역) — 아래 표 참조.
 5. 본 프롬프트 + lead 가 준 작업 지시(파일목록·인터페이스·제약).
 

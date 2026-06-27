@@ -7,8 +7,8 @@
    - `AGENTS.md`
    - `pipeline/blog/README.md`
    - `pipeline/prompts/notion_publisher.md`
-   - `pipeline/improvements/PHASE_STATUS.md`
-   - `pipeline/improvements/PROJECT_FILE_INDEX.md`
+   - `pipeline/board/PHASE_STATUS.md`
+   - `pipeline/board/PROJECT_FILE_INDEX.md`
    - `pyproject.toml`
    - Existing `pipeline/blog/*.md` drafts
 
@@ -18,8 +18,8 @@
    - `pipeline/prompts/notion_publisher.md`
    - `pipeline/blog/README.md`
    - `AGENTS.md`
-   - `pipeline/improvements/PROJECT_FILE_INDEX.md`
-   - `pipeline/improvements/PHASE_STATUS.md`
+   - `pipeline/board/PROJECT_FILE_INDEX.md`
+   - `pipeline/board/PHASE_STATUS.md`
    - `pipeline/results/session_20260525_0914_notion_block_helper.md`
 
 4. Summary of implementation:

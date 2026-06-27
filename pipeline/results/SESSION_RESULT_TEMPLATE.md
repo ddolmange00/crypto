@@ -87,7 +87,7 @@ Concise implementation summary.
 
 ## Notes for PHASE_STATUS.md update
 
-- Exact text or status change that should be reflected in `pipeline/improvements/PHASE_STATUS.md`.
+- Exact text or status change that should be reflected in `pipeline/board/PHASE_STATUS.md`.
 
 ## Safety confirmation
 

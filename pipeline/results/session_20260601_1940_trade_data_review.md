@@ -6,7 +6,7 @@ Review current trading data and identify evidence-backed improvement priorities 
 
 ## Files inspected
 
-- `pipeline/improvements/PHASE_STATUS.md`: active Phase and runtime boundary.
+- `pipeline/board/PHASE_STATUS.md`: active Phase and runtime boundary.
 - `pipeline/results/session_20260531_zero_trades_AB_fix.md`: latest strategy activation context.
 - `data/trade_log.json`: realized entry/exit records and open entries.
 - `data/state/position_state.json`: local position state.

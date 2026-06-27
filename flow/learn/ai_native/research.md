@@ -1,7 +1,7 @@
 # learn/ai_native — 자료조사 · 감사 findings (날짜 누적)
 
 > 미러 스윕 #15 leaf. engine 미러 = `engine/learn/ai_native/` (8,547 LOC, 20 파일). ★★최중량 learning_loop — §6: 무조건 Codex+Quant, lookahead=S0. + LLM→order path.
-> 권위: 진행 = `flow/MIRROR_SWEEP.md` / 완료보고서 = `flow/learn/ai_native/plan.md` / 설계 = `pipeline/improvements/SELF_EVOLUTION_ARCHITECTURE.md`·`IMP-200_AI_NATIVE_CORE.md`.
+> 권위: 진행 = `flow/MIRROR_SWEEP.md` / 완료보고서 = `flow/learn/ai_native/plan.md` / 설계 = `pipeline/board/SELF_EVOLUTION_ARCHITECTURE.md`·`IMP-200_AI_NATIVE_CORE.md`.
 > 검수 = 자급 2렌즈(self_evo auto-apply / LLM order-path) + 리드 직접 read + **Codex MCP(§6 강제, thread 019eec88)**.
 
 ---

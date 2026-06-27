@@ -70,8 +70,8 @@ def build_bootstrap(limit: int = 3) -> Dict[str, object]:
         "latest_session_results": latest,
         "required_first_reads": [
             "AGENTS.md",
-            "pipeline/improvements/PHASE_STATUS.md",
-            "pipeline/improvements/PROJECT_FILE_INDEX.md",
+            "pipeline/board/PHASE_STATUS.md",
+            "pipeline/board/PROJECT_FILE_INDEX.md",
             "latest relevant pipeline/results/session_*",
         ],
         "standard_preflight": [

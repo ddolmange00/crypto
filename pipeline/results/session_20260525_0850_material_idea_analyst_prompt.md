@@ -12,15 +12,15 @@ right Phase/backlog, and record the analysis through material intake.
 - `pipeline/material_intake/README.md`: current material intake workflow.
 - `pipeline/material_intake/TEMPLATE.md`: intake record structure.
 - `AGENTS.md`: active project rules, safety constraints, and reporting format.
-- `pipeline/improvements/PROJECT_FILE_INDEX.md`: file-role index to connect the new prompt.
-- `pipeline/improvements/README.md`: improvements workflow to link prompt use.
+- `pipeline/board/PROJECT_FILE_INDEX.md`: file-role index to connect the new prompt.
+- `pipeline/board/README.md`: improvements workflow to link prompt use.
 
 ## Changed files
 
 - `pipeline/prompts/material_idea_analyst.md`: new reusable prompt for source-material analysis and idea extraction.
 - `pipeline/material_intake/README.md`: added the new prompt to related files.
-- `pipeline/improvements/PROJECT_FILE_INDEX.md`: classified `pipeline/prompts/**` and linked the new prompt.
-- `pipeline/improvements/README.md`: added the prompt to the improvements folder structure.
+- `pipeline/board/PROJECT_FILE_INDEX.md`: classified `pipeline/prompts/**` and linked the new prompt.
+- `pipeline/board/README.md`: added the prompt to the improvements folder structure.
 
 ## Summary
 
@@ -48,7 +48,7 @@ Added a copy-paste prompt that enforces:
 - Result: passed.
 - Exact output or summary: prompt content read back successfully.
 
-- Command: `rg -n "material_idea_analyst|Material Idea Analyst|자료 분석|아이디어 도출" pipeline/prompts pipeline/material_intake/README.md pipeline/improvements/PROJECT_FILE_INDEX.md pipeline/improvements/README.md`
+- Command: `rg -n "material_idea_analyst|Material Idea Analyst|자료 분석|아이디어 도출" pipeline/prompts pipeline/material_intake/README.md pipeline/board/PROJECT_FILE_INDEX.md pipeline/board/README.md`
 - Result: passed.
 - Exact output or summary: prompt references are linked from prompt folder, material intake README, project file index, and improvements README.
 

@@ -10,8 +10,8 @@ Implement Phase 2C-A so BTC, major-alt, and small-alt AI actions have explicit, 
 - `engine/learn/ai_native/action_executor.py`: enforced confidence floor before dry-run, risk, or broker dispatch.
 - `tests/test_tier_policy_resolver.py`: added resolver tests for major-alt stricter `ADD_PARTIAL`, floor rejection, defensive action safety, and env override.
 - `tests/test_imp203_action_executor.py`: added executor tests proving low-confidence major-alt `ADD_PARTIAL` is blocked before risk/broker and floor-level confidence proceeds.
-- `pipeline/improvements/PHASE_STATUS.md`: marked Phase 2C-A done and moved next candidate to Phase 2C-B.
-- `pipeline/improvements/REGISTRY.md`: recorded implementation evidence and next work.
+- `pipeline/board/PHASE_STATUS.md`: marked Phase 2C-A done and moved next candidate to Phase 2C-B.
+- `pipeline/board/REGISTRY.md`: recorded implementation evidence and next work.
 
 ## Summary
 

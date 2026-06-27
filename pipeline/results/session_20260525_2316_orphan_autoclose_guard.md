@@ -4,7 +4,7 @@
 Clarify why orphan auto-close/adoption was enabled, prevent trade-log overwrite by guesswork, keep current Binance-held positions manageable after bot restart, and add explicit Telegram status messages for startup reconciliation issues.
 
 2. Files inspected:
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `engine/execute/execution/binance_virtual.py`
 - `engine/execute/execution/position_adopter.py`
 - `engine/execute/execution/position_monitor.py`
@@ -23,7 +23,7 @@ Clarify why orphan auto-close/adoption was enabled, prevent trade-log overwrite 
 
 3. Files changed:
 - `.env`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `bot.py`
 - `config/trading_modes.py`
 - `engine/execute/execution/binance_virtual.py`

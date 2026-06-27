@@ -9,10 +9,10 @@ and LLM action ledger review.
 ## Files inspected
 
 - `AGENTS.md`: active project instructions, reporting rules, bootstrap flow, and safety boundaries.
-- `pipeline/improvements/PHASE_STATUS.md`: active Phase board and imported session result authority.
+- `pipeline/board/PHASE_STATUS.md`: active Phase board and imported session result authority.
 - `pipeline/orchestrator.md`: role routing, delegation rules, and verification hooks.
 - `pipeline/results/SESSION_RESULT_TEMPLATE.md`: saved result format and blocker-only reporting fields.
-- `pipeline/improvements/PROJECT_FILE_INDEX.md`: active file authority index.
+- `pipeline/board/PROJECT_FILE_INDEX.md`: active file authority index.
 - `engine/learn/ai_native/action_executor.py`: existing AI Native action journal behavior.
 - `engine/learn/ai_native/schemas.py`: existing LLM action enum/schema authority.
 - `engine/learn/ai_native/llm_reviewer.py`: existing LLM review path.
@@ -22,7 +22,7 @@ and LLM action ledger review.
 ## Changed files
 
 - `pipeline/results/ROLE_OUTPUT_CONTRACT.md`: added the shared specialist-role output contract.
-- `pipeline/improvements/PHASE_GATE_CHECKLISTS.md`: added universal and phase-specific Done gates.
+- `pipeline/board/PHASE_GATE_CHECKLISTS.md`: added universal and phase-specific Done gates.
 - `scripts/phase_gate_checklist.py`: added CLI parser for Phase gate checklist lookup.
 - `scripts/session_bootstrap.py`: added fresh-session operational briefing helper.
 - `scripts/llm_action_ledger.py`: added AI Native journal summary and validation helper.
@@ -31,8 +31,8 @@ and LLM action ledger review.
 - `AGENTS.md`: wired bootstrap, role output contract, blocker-only reporting, and verification hooks.
 - `pipeline/orchestrator.md`: wired role contract, Phase gate, bootstrap, and LLM action ledger guidance.
 - `pipeline/results/SESSION_RESULT_TEMPLATE.md`: added bootstrap/task-packet and role-contract context fields.
-- `pipeline/improvements/PROJECT_FILE_INDEX.md`: indexed the new active process files and scripts.
-- `pipeline/improvements/PHASE_STATUS.md`: imported this session result as process evidence.
+- `pipeline/board/PROJECT_FILE_INDEX.md`: indexed the new active process files and scripts.
+- `pipeline/board/PHASE_STATUS.md`: imported this session result as process evidence.
 - `pipeline/results/session_20260525_0954_agent_ops_remaining.md`: saved this session result.
 
 ## Summary

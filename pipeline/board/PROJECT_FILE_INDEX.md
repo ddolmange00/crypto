@@ -8,8 +8,8 @@
 ## New Session Read Order
 
 1. `AGENTS.md` for behavior, safety, scope, and reporting rules.
-2. `pipeline/improvements/PHASE_STATUS.md` for current Phase and next task.
-3. `pipeline/improvements/PHASE_FILE_INDEX.md` when old Phase labels conflict.
+2. `pipeline/board/PHASE_STATUS.md` for current Phase and next task.
+3. `pipeline/board/PHASE_FILE_INDEX.md` when old Phase labels conflict.
 4. This file when deciding whether a file is active source, reference-only, generated output, or cleanup candidate.
 5. Latest `pipeline/results/session_*` report when another session may have changed status.
 6. `pipeline/material_intake/**` when the task starts from user-provided source material.
@@ -23,16 +23,16 @@
 
 | File | Role |
 |---|---|
-| `pipeline/improvements/PHASE_STATUS.md` | **현 운영 권위** — Phase 보드·다음작업·컴포넌트 상태. |
+| `pipeline/board/PHASE_STATUS.md` | **현 운영 권위** — Phase 보드·다음작업·컴포넌트 상태. |
 | `flow/<layer>/<pkg>.md` | 슬라이스 작업 SSOT(조사·계획·구현, 날짜 누적). |
-| `pipeline/improvements/DOC_PLACEMENT.md` | 신규 doc 배치 + 가지치기 규칙(증식 방지). |
+| `pipeline/board/DOC_PLACEMENT.md` | 신규 doc 배치 + 가지치기 규칙(증식 방지). |
 | `~/aibrain/library/` | 교차프로젝트 지식·스킬·도구 + 흡수원장. |
 | `project_brain/engine/POLICY.md` · `APPROVAL.md` · `project_brain/CHECKS.md` | 범용 가드레일·승인경계·검증(휴면 kit 中 유지 도리). |
 | `AGENTS.md` | Active agent operating instructions. |
-| `pipeline/improvements/PHASE_STATUS.md` | Only active Phase board and next-task source. |
-| `pipeline/improvements/PHASE_FILE_INDEX.md` | Legacy Phase label mapping and Phase-document authority order. |
-| `pipeline/improvements/PHASE_GATE_CHECKLISTS.md` | Phase completion checklist companion; not a replacement for `PHASE_STATUS.md`. |
-| `pipeline/improvements/PROJECT_FILE_INDEX.md` | File/folder role map and cleanup triage. |
+| `pipeline/board/PHASE_STATUS.md` | Only active Phase board and next-task source. |
+| `pipeline/board/PHASE_FILE_INDEX.md` | Legacy Phase label mapping and Phase-document authority order. |
+| `pipeline/board/PHASE_GATE_CHECKLISTS.md` | Phase completion checklist companion; not a replacement for `PHASE_STATUS.md`. |
+| `pipeline/board/PROJECT_FILE_INDEX.md` | File/folder role map and cleanup triage. |
 | `pipeline/results/SESSION_RESULT_TEMPLATE.md` | Required session-result structure. |
 | `pipeline/results/ROLE_OUTPUT_CONTRACT.md` | Required output contract for specialist role results. |
 | `pipeline/material_intake/README.md` | Required workflow for source-based idea extraction. |
@@ -93,16 +93,16 @@
 
 | Path | Treatment |
 |---|---|
-| `HANDOFF_CODEX.md` | Technical handoff snapshot. Actionable backlog has been imported into `PHASE_STATUS.md`; do not infer active Phase from it. |
+| `docs/HANDOFF_CODEX.md` | Technical handoff snapshot. Actionable backlog has been imported into `PHASE_STATUS.md`; do not infer active Phase from it. |
 | `CLAUDE.md` | Historical Claude context. Active instructions live in `AGENTS.md`. |
-| `LEAD.md` | Historical lead notes. |
-| `pipeline/briefs/**` | Historical round briefs. |
+| `docs/LEAD.md` | Historical lead notes. |
+| `pipeline/results/_archive/briefs/**` | Historical round briefs. |
 | `pipeline/blog/*.md` | Historical root-level blog drafts. New drafts should go under `pipeline/blog/drafts/`. |
 | `pipeline/blog/drafts/**` | Active blog draft workspace. |
 | `pipeline/blog/published/**` | Published or publication-ready blog copies. |
 | `pipeline/blog/drafts/assets/**` | Blog media assets generated or collected for drafts. |
-| `pipeline/rounds/**` | Historical round reports. |
-| `pipeline/session_reports/**` | Historical session reports. |
+| `pipeline/results/_archive/rounds/**` | Historical round reports. |
+| `pipeline/results/_archive/session_reports/**` | Historical session reports. |
 | `pipeline/results/session_20260525_phase_board_audit.md` | Superseded report preserved for audit history. |
 | `pipeline/results/session_20260525_phase_sequence_correction.md` | Superseded report preserved for audit history. |
 
@@ -137,8 +137,8 @@
 | Item | Decision |
 |---|---|
 | Stale `--mode`, `--paper-execute`, and `--binance-virtual-execute` examples in current docs | Replace with the actual `main.py --help` CLI. |
-| `pipeline/improvements/README.md` next-task text still pointing to Phase 2-C | Update to Phase 2-D. |
-| `pipeline/improvements/REGISTRY.md` top status still pointing to Phase 2C-C | Update from the saved Phase 2-C session result. |
+| `pipeline/board/README.md` next-task text still pointing to Phase 2-C | Update to Phase 2-D. |
+| `pipeline/board/REGISTRY.md` top status still pointing to Phase 2C-C | Update from the saved Phase 2-C session result. |
 | `.DS_Store` files | Safe generated metadata cleanup candidate. |
 | `.env.bak.*` | Preserve unless the user explicitly approves secret-backup cleanup. |
 | `data/backup_2026-05-18` | Preserve unless a dedicated data-retention cleanup is requested. |

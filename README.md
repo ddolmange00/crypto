@@ -59,8 +59,8 @@ docs/architecture/SYSTEM_ARCHITECTURE.md
 The active Phase board and repository file-role map live in:
 
 ```text
-pipeline/improvements/PHASE_STATUS.md
-pipeline/improvements/PROJECT_FILE_INDEX.md
+pipeline/board/PHASE_STATUS.md
+pipeline/board/PROJECT_FILE_INDEX.md
 ```
 
 ## Current Scope
@@ -86,7 +86,7 @@ pipeline/improvements/PROJECT_FILE_INDEX.md
 - Orderbook confluence capped as an auxiliary signal
 - Trend Pullback v0 signal module skeleton
 - JSONL review journal
-- Active Phase roadmap lives in `pipeline/improvements/PHASE_STATUS.md`
+- Active Phase roadmap lives in `pipeline/board/PHASE_STATUS.md`
 
 ## Non-Goals
 

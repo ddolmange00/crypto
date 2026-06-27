@@ -6,7 +6,7 @@ read-only analytics path that attributes AI Native TP/SL management actions to
 later trade outcomes.
 
 2. Files inspected:
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `scripts/llm_action_ledger.py`
 - `scripts/ai_native_shadow_readiness.py`
 - `engine/learn/ai_native/action_executor.py`
@@ -24,7 +24,7 @@ later trade outcomes.
 3. Files changed:
 - `scripts/llm_tp_sl_outcome_analytics.py`
 - `tests/test_llm_tp_sl_outcome_analytics.py`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `pipeline/results/session_20260525_1641_phase_3_tp_sl_outcome_analytics.md`
 
 4. Summary of implementation:
@@ -45,7 +45,7 @@ building.
 5. Tests run:
 - `python3 -m py_compile scripts/llm_tp_sl_outcome_analytics.py tests/test_llm_tp_sl_outcome_analytics.py`
 - `python3 -m pytest tests/test_llm_tp_sl_outcome_analytics.py tests/test_llm_action_ledger.py tests/test_ai_native_shadow_readiness.py -q`
-- `python3 scripts/safety_invariant_check.py --paths scripts/llm_tp_sl_outcome_analytics.py tests/test_llm_tp_sl_outcome_analytics.py pipeline/improvements/PHASE_STATUS.md`
+- `python3 scripts/safety_invariant_check.py --paths scripts/llm_tp_sl_outcome_analytics.py tests/test_llm_tp_sl_outcome_analytics.py pipeline/board/PHASE_STATUS.md`
 - `python3 scripts/prompt_drift_audit.py`
 - `python3 scripts/llm_tp_sl_outcome_analytics.py --json --max-rows 20`
 - `python3 scripts/ai_native_shadow_readiness.py --json`

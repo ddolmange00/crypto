@@ -134,9 +134,9 @@
 ## ⑤ 권위 파일 (작업 전 필독 — 현재 진실)
 
 1. `AGENTS.md`(현재 세션 지침) · `CLAUDE.md` §0(행동원칙)
-2. `pipeline/improvements/PHASE_STATUS.md`(현재 Phase·next-task — **유일 Phase 권위**; REGISTRY/
+2. `pipeline/board/PHASE_STATUS.md`(현재 Phase·next-task — **유일 Phase 권위**; REGISTRY/
    HANDOFF/CLAUDE 의 과거 Phase 번호로 추정 금지)
-3. `pipeline/improvements/PROJECT_FILE_INDEX.md`(파일 분류)
+3. `pipeline/board/PROJECT_FILE_INDEX.md`(파일 분류)
 4. 최근 `pipeline/results/session_*`(다른 세션 결과)
 5. 본 파일(`_SHARED_DOCTRINE.md`) + 역할 SSOT(`pipeline/prompts/<role>.md`)
 

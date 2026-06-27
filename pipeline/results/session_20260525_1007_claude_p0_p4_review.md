@@ -7,8 +7,8 @@ local code, tests, safety rules, and Phase board.
 
 ## Files inspected
 
-- `pipeline/improvements/PHASE_STATUS.md`: active Phase authority and next-task state.
-- `pipeline/improvements/REGISTRY.md`: Claude-added P0-P4 implementation claims.
+- `pipeline/board/PHASE_STATUS.md`: active Phase authority and next-task state.
+- `pipeline/board/REGISTRY.md`: Claude-added P0-P4 implementation claims.
 - `pipeline/material_intake/20260525_1003_claude_p0_p4_review.md`: source summary intake record.
 - `bot.py`: runtime engine registration, WS fast-path hook, live drawdown loop.
 - `engine/infra/ws/fast_path_runner.py`: IMP-A1 runner behavior.

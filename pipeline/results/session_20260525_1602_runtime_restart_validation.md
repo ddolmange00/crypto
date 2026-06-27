@@ -12,10 +12,10 @@
    - `reports/trade_journal.jsonl`
    - `/tmp/cryptobot.out`
    - `/tmp/cryptobot.log`
-   - `pipeline/improvements/PHASE_STATUS.md`
+   - `pipeline/board/PHASE_STATUS.md`
 
 3. Files changed:
-   - `pipeline/improvements/PHASE_STATUS.md`
+   - `pipeline/board/PHASE_STATUS.md`
    - `pipeline/results/session_20260525_1602_runtime_restart_validation.md`
 
 4. Summary of implementation:

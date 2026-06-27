@@ -4,9 +4,9 @@
    Harden Phase 4 Algorithm candidate lab so default-off candidate algorithms can be evaluated offline with consistent review-only verdicts, candidate-engine contribution checks, and enriched-data gap handling.
 
 2. Files inspected:
-   - `pipeline/improvements/PHASE_STATUS.md`
-   - `pipeline/improvements/PHASE_FILE_INDEX.md`
-   - `pipeline/improvements/ALGORITHM_CANDIDATES.md`
+   - `pipeline/board/PHASE_STATUS.md`
+   - `pipeline/board/PHASE_FILE_INDEX.md`
+   - `pipeline/board/ALGORITHM_CANDIDATES.md`
    - `pipeline/results/session_20260525_1739_crowded_squeeze_candidate.md`
    - `pipeline/results/session_20260525_1755_scalping_research_candidates.md`
    - `pipeline/results/session_20260525_1831_session_range_breakout_candidate.md`
@@ -27,8 +27,8 @@
    - `scripts/nightly_backtest.py`
    - `tests/test_algorithm_candidate_lab.py`
    - `tests/test_nightly_backtest.py`
-   - `pipeline/improvements/ALGORITHM_CANDIDATES.md`
-   - `pipeline/improvements/PHASE_STATUS.md`
+   - `pipeline/board/ALGORITHM_CANDIDATES.md`
+   - `pipeline/board/PHASE_STATUS.md`
    - `pipeline/results/session_20260525_2110_algorithm_candidate_lab.md`
 
 4. Summary of implementation:
@@ -48,12 +48,12 @@
    - Cleaned up one synthetic test artifact under `reports/candidate_lab/` and changed tests to write synthetic reports only under `tmp_path`.
 
 5. Tests run:
-   - `python3 scripts/task_packet.py --goal "Phase 4 Algorithm candidate lab offline verdict runner" --paths scripts/algorithm_candidate_lab.py scripts/nightly_backtest.py tests/test_algorithm_candidate_lab.py tests/test_nightly_backtest.py pipeline/improvements/ALGORITHM_CANDIDATES.md pipeline/improvements/PHASE_STATUS.md`
+   - `python3 scripts/task_packet.py --goal "Phase 4 Algorithm candidate lab offline verdict runner" --paths scripts/algorithm_candidate_lab.py scripts/nightly_backtest.py tests/test_algorithm_candidate_lab.py tests/test_nightly_backtest.py pipeline/board/ALGORITHM_CANDIDATES.md pipeline/board/PHASE_STATUS.md`
    - `python3 -m py_compile scripts/algorithm_candidate_lab.py tests/test_algorithm_candidate_lab.py scripts/nightly_backtest.py tests/test_nightly_backtest.py`
    - `python3 -m pytest tests/test_algorithm_candidate_lab.py tests/test_nightly_backtest.py tests/test_engine_presets.py tests/test_crowded_squeeze_signal.py tests/test_donchian_volume_breakout_signal.py tests/test_session_range_breakout_signal.py -q`
    - `python3 scripts/algorithm_candidate_lab.py --list --json`
    - `python3 scripts/algorithm_candidate_lab.py --candidate all --symbols BTCUSDT --timeframes 15m --years 1 --dry-run --json`
-   - `python3 scripts/safety_invariant_check.py --paths scripts/algorithm_candidate_lab.py scripts/nightly_backtest.py tests/test_algorithm_candidate_lab.py tests/test_nightly_backtest.py pipeline/improvements/ALGORITHM_CANDIDATES.md pipeline/improvements/PHASE_STATUS.md`
+   - `python3 scripts/safety_invariant_check.py --paths scripts/algorithm_candidate_lab.py scripts/nightly_backtest.py tests/test_algorithm_candidate_lab.py tests/test_nightly_backtest.py pipeline/board/ALGORITHM_CANDIDATES.md pipeline/board/PHASE_STATUS.md`
    - `python3 scripts/crypto_ledger_audit.py --json`
    - `python3 scripts/prompt_drift_audit.py`
    - `bash scripts/restart_bot.sh --status`

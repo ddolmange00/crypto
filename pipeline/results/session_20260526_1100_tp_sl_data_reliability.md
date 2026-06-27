@@ -12,7 +12,7 @@
    - Analyze whether historical trade data is reliable when many TP/SL levels were likely too tight.
 
 2. Files inspected:
-   - `pipeline/improvements/PHASE_STATUS.md`
+   - `pipeline/board/PHASE_STATUS.md`
    - `pipeline/results/session_20260526_0416_entry_distance_floor.md`
    - `pipeline/results/session_20260526_1025_runtime_restart_verification.md`
    - `data/trade_log.json`
@@ -82,7 +82,7 @@
 
 8. Tests and commands run:
    - `python3 scripts/session_bootstrap.py` - PASS.
-   - `python3 scripts/task_packet.py --goal "Analyze whether historical trade data is reliable given tight TP/SL distances" --paths data/trade_log.json data/ai_native_entry_params.jsonl data/ai_native_actions.jsonl scripts/llm_entry_param_analytics.py scripts/llm_tp_sl_outcome_analytics.py pipeline/improvements/PHASE_STATUS.md` - PASS.
+   - `python3 scripts/task_packet.py --goal "Analyze whether historical trade data is reliable given tight TP/SL distances" --paths data/trade_log.json data/ai_native_entry_params.jsonl data/ai_native_actions.jsonl scripts/llm_entry_param_analytics.py scripts/llm_tp_sl_outcome_analytics.py pipeline/board/PHASE_STATUS.md` - PASS.
    - `python3 scripts/crypto_ledger_audit.py --json` - PASS; 131 total trade records, 0 open positions, all issue counts 0.
    - `python3 scripts/llm_tp_sl_outcome_analytics.py --json --max-rows 5` - PASS; issues empty.
    - `python3 scripts/llm_entry_param_analytics.py --json --max-rows 5` - PASS; issues empty.

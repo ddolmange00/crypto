@@ -1,7 +1,7 @@
 # Session Result — P1 market_context cycle cleanup
 
 - owner intent: execute P1 from `docs/architecture/ARCHITECTURE_MAP_2026-06-17.md` in-place, behavior-preserving, without changing order/risk/runtime policy.
-- researched: `project_brain/CHARTER.md`, `project_brain/MISSION.md`, `project_brain/AUTHORITY.md`, `project_brain/state/STATUS.md`, latest journal, `project_brain/engine/LOOP.md`, `project_brain/engine/POLICY.md`, `project_brain/engine/APPROVAL.md`, `pipeline/SESSION_EXECUTION_FLOW.md`, `pipeline/improvements/PHASE_STATUS.md`, target architecture map, target modules, and import consumers.
+- researched: `project_brain/CHARTER.md`, `project_brain/MISSION.md`, `project_brain/AUTHORITY.md`, `project_brain/state/STATUS.md`, latest journal, `project_brain/engine/LOOP.md`, `project_brain/engine/POLICY.md`, `project_brain/engine/APPROVAL.md`, `pipeline/SESSION_EXECUTION_FLOW.md`, `pipeline/board/PHASE_STATUS.md`, target architecture map, target modules, and import consumers.
 - preflight: `python3 scripts/aibrain_validate_state.py` PASS; `python3 scripts/aibrain_manifest.py --verify` PASS; no pre-existing `project_brain/state/locks/project.lock`.
 - RED: `python3 -m pytest tests/test_market_context_contract.py -q` failed because `engine.observe.market_context` did not exist and `analysis` imported target contracts from `engine.decide.signal`.
 - changed: added neutral `engine/observe/market_context/{tier.py,micro_score.py,sector.py}` and legacy wrappers at `engine/decide/signal/tier_classifier.py`, `engine/decide/signal/tiered_micro_scorer.py`, `engine/decide/signal/alt_specific/sector_map.py`.

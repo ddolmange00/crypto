@@ -10,8 +10,8 @@
 - Correct IMP-C2/C3 claims so documentation matches runtime behavior, and connect IMP-C3 News/Sentiment gate to the actual bot entry path.
 
 2. Files inspected:
-- `pipeline/improvements/PHASE_STATUS.md`
-- `pipeline/improvements/REGISTRY.md`
+- `pipeline/board/PHASE_STATUS.md`
+- `pipeline/board/REGISTRY.md`
 - `bot.py`
 - `engine/risk/risk/live_drawdown_monitor.py`
 - `engine/risk/risk/news_sentiment_gate.py`
@@ -29,7 +29,7 @@
 - `bot.py`
 - `engine/risk/risk/live_drawdown_monitor.py`
 - `tests/test_imp_c3_news_sentiment_gate.py`
-- `pipeline/improvements/REGISTRY.md`
+- `pipeline/board/REGISTRY.md`
 - `pipeline/results/session_20260525_1055_c2_c3_runtime_wording_fix.md`
 
 4. Summary:
@@ -46,7 +46,7 @@
 - `python3 -m pytest tests/test_imp_c2_live_drawdown_monitor.py tests/test_imp_c3_news_sentiment_gate.py -q` — 39 PASS
 - `python3 -m pytest tests/test_command_smoke_2026_05_18.py tests/test_b1_b2_b3_runtime_registration.py tests/test_imp_c2_live_drawdown_monitor.py tests/test_imp_c3_news_sentiment_gate.py -q` — 56 PASS
 - `python3 -m pytest tests/test_risk_engine.py tests/test_kill_switch.py tests/test_shadow_runner.py tests/test_shadow_policy_lab.py tests/test_backtest_queue.py -q` — 71 PASS
-- `python3 scripts/safety_invariant_check.py --paths bot.py engine/risk/risk/live_drawdown_monitor.py engine/risk/risk/news_sentiment_gate.py tests/test_imp_c2_live_drawdown_monitor.py tests/test_imp_c3_news_sentiment_gate.py pipeline/improvements/REGISTRY.md` — PASS
+- `python3 scripts/safety_invariant_check.py --paths bot.py engine/risk/risk/live_drawdown_monitor.py engine/risk/risk/news_sentiment_gate.py tests/test_imp_c2_live_drawdown_monitor.py tests/test_imp_c3_news_sentiment_gate.py pipeline/board/REGISTRY.md` — PASS
 - `python3 scripts/prompt_drift_audit.py` — PASS
 
 6. Risk/safety checks:

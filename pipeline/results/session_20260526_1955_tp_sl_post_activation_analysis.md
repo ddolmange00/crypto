@@ -18,7 +18,7 @@
    - `scripts/llm_entry_param_analytics.py`
    - `tests/test_imp119_to_123_p0_patch.py`
    - `pipeline/results/session_20260526_1955_tp_sl_post_activation_analysis.md`
-   - `pipeline/improvements/PHASE_STATUS.md`
+   - `pipeline/board/PHASE_STATUS.md`
 
 3. Summary:
    - Current Phase board says Phase 3 remains ACTIVE/PARTIAL and current runtime baseline is `binance_virtual`.
@@ -62,7 +62,7 @@
      - aggregate linked/outcome summary now includes those 7 closed trades
 
 4. Tests run and result:
-   - `sed -n '1,180p' pipeline/improvements/PHASE_STATUS.md`
+   - `sed -n '1,180p' pipeline/board/PHASE_STATUS.md`
      - Result: passed; Phase 3 remains ACTIVE/PARTIAL.
    - `python3 scripts/crypto_ledger_audit.py --json`
      - Result: passed; total_trades=145, open_positions=0, all issue counts 0.
@@ -88,7 +88,7 @@
      - Result: active evidence mode `binance_virtual_applied`; management records with regime metadata 19/30, remaining 11; current issue `no_open_position`.
    - `python3 scripts/prompt_drift_audit.py`
      - Result: PASS.
-   - `python3 scripts/safety_invariant_check.py --paths scripts/llm_entry_param_analytics.py tests/test_imp119_to_123_p0_patch.py pipeline/improvements/PHASE_STATUS.md pipeline/results/session_20260526_1955_tp_sl_post_activation_analysis.md`
+   - `python3 scripts/safety_invariant_check.py --paths scripts/llm_entry_param_analytics.py tests/test_imp119_to_123_p0_patch.py pipeline/board/PHASE_STATUS.md pipeline/results/session_20260526_1955_tp_sl_post_activation_analysis.md`
      - Result: PASS.
 
 5. Checks before next task:

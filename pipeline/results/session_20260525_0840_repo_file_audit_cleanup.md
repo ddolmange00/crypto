@@ -9,10 +9,10 @@ noise and classify remaining cleanup candidates.
 ## Files inspected
 
 - `AGENTS.md`: active safety, scope, verification, and reporting instructions.
-- `pipeline/improvements/PHASE_STATUS.md`: active v2 Phase board and current next task.
-- `pipeline/improvements/PHASE_FILE_INDEX.md`: existing legacy Phase label mapping.
-- `pipeline/improvements/README.md`: improvements folder entrypoint and next-task text.
-- `pipeline/improvements/REGISTRY.md`: IMP backlog top status and historical entries.
+- `pipeline/board/PHASE_STATUS.md`: active v2 Phase board and current next task.
+- `pipeline/board/PHASE_FILE_INDEX.md`: existing legacy Phase label mapping.
+- `pipeline/board/README.md`: improvements folder entrypoint and next-task text.
+- `pipeline/board/REGISTRY.md`: IMP backlog top status and historical entries.
 - `pipeline/results/session_20260525_phase_2c_major_alt_quality_logger.md`: evidence that Phase 2-C is done and Phase 2-D is next.
 - `README.md`: project entrypoint and architecture-doc path.
 - `CLAUDE.md`: historical Claude context that still claimed SSOT and contained stale CLI examples.
@@ -24,11 +24,11 @@ noise and classify remaining cleanup candidates.
 
 ## Changed files
 
-- `pipeline/improvements/PROJECT_FILE_INDEX.md`: new file/folder role map and cleanup triage.
-- `pipeline/improvements/PHASE_FILE_INDEX.md`: added the project file index to the authority/reference order.
-- `pipeline/improvements/README.md`: added the project file index and corrected the next task to Phase 2-D.
-- `pipeline/improvements/PHASE_STATUS.md`: corrected legacy Phase 2C mapping text and stale IMP-112 note.
-- `pipeline/improvements/REGISTRY.md`: corrected top status to Phase 2C-C complete / Phase 2-D next and added the Phase 2C-C completion history line.
+- `pipeline/board/PROJECT_FILE_INDEX.md`: new file/folder role map and cleanup triage.
+- `pipeline/board/PHASE_FILE_INDEX.md`: added the project file index to the authority/reference order.
+- `pipeline/board/README.md`: added the project file index and corrected the next task to Phase 2-D.
+- `pipeline/board/PHASE_STATUS.md`: corrected legacy Phase 2C mapping text and stale IMP-112 note.
+- `pipeline/board/REGISTRY.md`: corrected top status to Phase 2C-C complete / Phase 2-D next and added the Phase 2C-C completion history line.
 - `README.md`: corrected architecture-doc path and added pointers to Phase/file indexes.
 - `CLAUDE.md`: marked it reference-only and replaced stale `--mode` / `--paper-execute` examples.
 - `docs/architecture/SYSTEM_ARCHITECTURE.md`: replaced stale CLI examples with actual `main.py --help` behavior.
@@ -50,7 +50,7 @@ logic were changed.
 
 ## Research / context checked
 
-- Confirmed active board from `pipeline/improvements/PHASE_STATUS.md`.
+- Confirmed active board from `pipeline/board/PHASE_STATUS.md`.
 - Confirmed Phase 2-C completion evidence from `pipeline/results/session_20260525_phase_2c_major_alt_quality_logger.md`.
 - Confirmed actual CLI from `python3 main.py --help`.
 - Confirmed runtime health and mode from `python3 main.py --health`.
@@ -67,7 +67,7 @@ logic were changed.
 - Result: passed.
 - Exact output or summary: returned JSON with `ok: true`, `mode: binance_virtual`, and `binance_virtual_base_url: https://demo-fapi.binance.com`. It also printed a non-fatal `MATICUSDT` volume fetch skip warning from universe building.
 
-- Command: `rg -n -e "paper-execute|binance-virtual-execute|python3 main.py --mode|--mode paper|--mode binance_virtual|docs/SYSTEM_ARCHITECTURE.md" README.md CLAUDE.md docs/architecture pipeline/improvements/README.md pipeline/improvements/PHASE_STATUS.md pipeline/improvements/PHASE_FILE_INDEX.md pipeline/improvements/PROJECT_FILE_INDEX.md`
+- Command: `rg -n -e "paper-execute|binance-virtual-execute|python3 main.py --mode|--mode paper|--mode binance_virtual|docs/SYSTEM_ARCHITECTURE.md" README.md CLAUDE.md docs/architecture pipeline/board/README.md pipeline/board/PHASE_STATUS.md pipeline/board/PHASE_FILE_INDEX.md pipeline/board/PROJECT_FILE_INDEX.md`
 - Result: passed for cleanup target.
 - Exact output or summary: no stale active command examples remain; only `PROJECT_FILE_INDEX.md` documents those strings as fixed cleanup findings.
 
@@ -90,8 +90,8 @@ logic were changed.
 
 ## Checks before next task
 
-- Start from `pipeline/improvements/PHASE_STATUS.md`.
-- Use `pipeline/improvements/PROJECT_FILE_INDEX.md` before deleting or merging old files.
+- Start from `pipeline/board/PHASE_STATUS.md`.
+- Use `pipeline/board/PROJECT_FILE_INDEX.md` before deleting or merging old files.
 - For Phase 2-D, inspect `engine/decide/signal/alt_gate.py`, `engine/decide/signal/tiered_micro_scorer.py`, `engine/decide/signal/tier_classifier.py`, related tests, and the saved Phase 2-C logger result before implementing a small-alt event hard gate.
 
 ## Phase impact

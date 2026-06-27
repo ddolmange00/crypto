@@ -5,8 +5,8 @@
 
 2. Files inspected:
 - `AGENTS.md`
-- `pipeline/improvements/PHASE_STATUS.md`
-- `pipeline/improvements/PROJECT_FILE_INDEX.md`
+- `pipeline/board/PHASE_STATUS.md`
+- `pipeline/board/PROJECT_FILE_INDEX.md`
 - `pipeline/results/session_20260525_1259_phase_watchdog_runtime_blocker.md`
 - `data/ai_native_actions.jsonl`
 - `/tmp/cryptobot.out`
@@ -14,7 +14,7 @@
 
 3. Files changed:
 - `pipeline/results/session_20260525_1312_phase_watchdog_runtime_observation.md`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 
 4. Summary:
 - No newer Phase-completion result appeared after `session_20260525_1259_phase_watchdog_runtime_blocker.md`.

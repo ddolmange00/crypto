@@ -12,8 +12,8 @@ Correct Phase 4 candidate evaluation so failed default-parameter robustness bloc
 
 2. Files inspected:
 - `AGENTS.md`
-- `pipeline/improvements/ALGORITHM_CANDIDATES.md`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/ALGORITHM_CANDIDATES.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `pipeline/results/session_20260526_0123_phase4_robustness_followup.md`
 - `scripts/algorithm_candidate_lab.py`
 - `engine/decide/signal/donchian_volume_breakout_signal.py`
@@ -22,8 +22,8 @@ Correct Phase 4 candidate evaluation so failed default-parameter robustness bloc
 
 3. Files changed:
 - `AGENTS.md`
-- `pipeline/improvements/ALGORITHM_CANDIDATES.md`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/ALGORITHM_CANDIDATES.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `pipeline/results/session_20260526_0123_phase4_robustness_followup.md`
 - `scripts/algorithm_candidate_lab.py`
 - `tests/test_algorithm_candidate_lab.py`
@@ -42,7 +42,7 @@ Correct Phase 4 candidate evaluation so failed default-parameter robustness bloc
 - Reworded Phase 4 status and the prior robustness session so ETH is described as current-default failure requiring sensitivity, not final candidate retirement.
 
 5. Tests run and exact results:
-- `python3 scripts/task_packet.py --goal "Phase 4 candidate evaluation should include parameter sensitivity before final retirement" --paths AGENTS.md pipeline/improvements/ALGORITHM_CANDIDATES.md pipeline/improvements/PHASE_STATUS.md pipeline/results/session_20260526_0123_phase4_robustness_followup.md` - PASS.
+- `python3 scripts/task_packet.py --goal "Phase 4 candidate evaluation should include parameter sensitivity before final retirement" --paths AGENTS.md pipeline/board/ALGORITHM_CANDIDATES.md pipeline/board/PHASE_STATUS.md pipeline/results/session_20260526_0123_phase4_robustness_followup.md` - PASS.
 - `python3 -m py_compile scripts/algorithm_candidate_lab.py tests/test_algorithm_candidate_lab.py` - PASS.
 - `python3 -m pytest tests/test_algorithm_candidate_lab.py -q` - PASS, 16 tests passed.
 - `python3 scripts/safety_invariant_check.py --paths scripts/algorithm_candidate_lab.py` - PASS.

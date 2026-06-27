@@ -19,7 +19,7 @@ and without using env toggles as the architecture.
 - `project_brain/engine/POLICY.md`
 - `project_brain/engine/APPROVAL.md`
 - `pipeline/SESSION_EXECUTION_FLOW.md`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `engine/execute/execution/entry_pipeline.py`
 - `engine/execute/execution/executor.py`
 - `engine/decide/scenario/pipeline.py`

@@ -25,7 +25,7 @@ Stage 1 뼈대 — ⑤ 포지션관리(현 코드 0줄, dead-on-arrival)를 단�
 
 ## Changed files
 - engine/execute/execution/base.py, executor.py, binance_virtual.py, paper_broker.py (코드)
-- flow/manage/monitor.md(§5 완료 + §6 자료조사·아이디어 fold), pipeline/improvements/PHASE_STATUS.md(spine ⑤ 🟡 S0a, W2 일부진행)
+- flow/manage/monitor.md(§5 완료 + §6 자료조사·아이디어 fold), pipeline/board/PHASE_STATUS.md(spine ⑤ 🟡 S0a, W2 일부진행)
 
 ## Tests run and result
 - `python3 -m pytest tests/ -q` → **PASS (100%, 신규 실패 0)**

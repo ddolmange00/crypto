@@ -4,7 +4,7 @@
 - Start and complete Phase 3-A: pass fresh same/opposite signal scores from `bot.py` signal cycles into AI Native `evaluate_position()` so LLM TP/SL decisions can see current signal pressure.
 
 2. Files inspected:
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `pipeline/results/session_20260525_1147_b_chain_verification.md`
 - `pipeline/results/session_20260525_1143_dashboard_crypto_liq_count.md`
 - `AGENTS.md`
@@ -33,7 +33,7 @@
 - `tests/test_imp208_orchestrator.py`
 - `tests/test_phase_3a_signal_score_cache.py`
 - `pipeline/results/session_20260525_1201_phase_3a_signal_score_hook.md`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 
 4. Summary:
 - Added `engine/learn/ai_native/signal_score_cache.py`, a thread-safe TTL cache keyed by `(symbol, side)` that stores the best fresh signal score per side and returns `(same_dir_signal_score, opposite_signal_score)` for a position side.

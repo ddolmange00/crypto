@@ -3,7 +3,7 @@
 > 대표님 지시(2026-06-14): 대시보드·텔레그램 등 *외부/인프라 시스템*을 한 폴더에서 한눈에 관리.
 > **원칙: 본 폴더는 *관리/운영 문서*(코드 위치·실행법·상태·계약)를 인덱싱한다.** 프로덕션 코드는
 > 현 위치(engine/…)에 둔다(import 전수 = 물리 이전은 별도 대규모 작업·codex 검증 필요 — 미실시).
-> 트레이딩 *엔진* 모듈화는 `pipeline/improvements/SYSTEM_REBUILD_EXECUTION_PLAN.md`(별개 트랙).
+> 트레이딩 *엔진* 모듈화는 `pipeline/board/SYSTEM_REBUILD_EXECUTION_PLAN.md`(별개 트랙).
 
 ## 외부/인프라 시스템 한눈에
 

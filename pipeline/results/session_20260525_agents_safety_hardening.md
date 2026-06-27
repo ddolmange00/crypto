@@ -8,14 +8,14 @@ the actual crypto futures project goal, and apply them after user approval.
 ## Files inspected
 
 - `AGENTS.md`: current project instructions and existing safety rules.
-- `pipeline/improvements/PHASE_STATUS.md`: current v2 Phase board and session bootstrap.
+- `pipeline/board/PHASE_STATUS.md`: current v2 Phase board and session bootstrap.
 - `pipeline/results/SESSION_RESULT_TEMPLATE.md`: current session result fields.
 - `pipeline/results/session_*`: latest results list to avoid overwriting newer Phase status.
 
 ## Changed files
 
 - `AGENTS.md`: added safety architecture, endpoint allowlist, scope, dependency, numeric/exchange, concurrency, LLM output, verification, Phase update, and session-result logging rules.
-- `pipeline/improvements/PHASE_STATUS.md`: clarified that deterministic clamps and safety layers override LLM output and tied verification to the `AGENTS.md` matrix.
+- `pipeline/board/PHASE_STATUS.md`: clarified that deterministic clamps and safety layers override LLM output and tied verification to the `AGENTS.md` matrix.
 - `pipeline/results/SESSION_RESULT_TEMPLATE.md`: added files-inspected, exact-test-output, and risk/safety-check fields.
 
 ## Summary
@@ -35,7 +35,7 @@ idempotency rules are documented, and verification is now split by change type.
 
 ## Tests run and result
 
-- Command: `rg -n "Non-Negotiable Safety Architecture|Endpoint Allowlist|Scope Boundaries|Dependency Discipline|Numeric and Exchange Constraint Rules|Concurrency and Idempotency|LLM Output Contract|Verification Matrix|Phase Status Update Rules|Session Result Logging|paper/binance_virtual|Research / context checked|Files inspected|Risk / safety checks" AGENTS.md pipeline/improvements/PHASE_STATUS.md pipeline/results/SESSION_RESULT_TEMPLATE.md pipeline/results/session_20260525_agents_safety_hardening.md`
+- Command: `rg -n "Non-Negotiable Safety Architecture|Endpoint Allowlist|Scope Boundaries|Dependency Discipline|Numeric and Exchange Constraint Rules|Concurrency and Idempotency|LLM Output Contract|Verification Matrix|Phase Status Update Rules|Session Result Logging|paper/binance_virtual|Research / context checked|Files inspected|Risk / safety checks" AGENTS.md pipeline/board/PHASE_STATUS.md pipeline/results/SESSION_RESULT_TEMPLATE.md pipeline/results/session_20260525_agents_safety_hardening.md`
 - Result: passed.
 - Exact output or summary: all added instruction sections and template fields were found in the intended files.
 

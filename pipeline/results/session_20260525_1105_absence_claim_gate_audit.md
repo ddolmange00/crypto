@@ -22,7 +22,7 @@ work by saying something is missing without proving the search scope.
 - `engine/risk/risk/news_sentiment_gate.py`: current C3 ingest bridge and gate behavior.
 - `engine/observe/scanner/social_monitor_client.py`: existing NewsAPI/CryptoPanic/Nitter client.
 - `tests/test_imp_c3_news_sentiment_gate.py`: C3 ingestion and runtime hook tests.
-- `pipeline/improvements/REGISTRY.md`: current IMP-C3 status.
+- `pipeline/board/REGISTRY.md`: current IMP-C3 status.
 - `pipeline/results/session_20260525_1055_c2_c3_runtime_wording_fix.md`: stale C3 absence claim source.
 - `pipeline/results/session_20260525_1104_news_api_bridge_audit.md`: saved correction for the actual C3 API bridge.
 
@@ -38,7 +38,7 @@ work by saying something is missing without proving the search scope.
 - `tests/test_prompt_drift_audit.py`: added regression coverage for missing required markers.
 - `scripts/session_bootstrap.py`: changed latest session result ordering to filename timestamp instead of modification time.
 - `tests/test_phase_gate_and_bootstrap.py`: added regression coverage for timestamp-based session result ordering.
-- `pipeline/improvements/PHASE_STATUS.md`: imported this session result as process evidence.
+- `pipeline/board/PHASE_STATUS.md`: imported this session result as process evidence.
 - `pipeline/results/session_20260525_1105_absence_claim_gate_audit.md`: saved this report.
 
 ## Summary

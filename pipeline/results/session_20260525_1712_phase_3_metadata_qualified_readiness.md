@@ -6,7 +6,7 @@ legacy pre-metadata action records cannot satisfy the Phase 3 evidence floor by
 themselves.
 
 2. Files inspected:
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `scripts/ai_native_shadow_readiness.py`
 - `scripts/llm_action_ledger.py`
 - `tests/test_ai_native_shadow_readiness.py`
@@ -16,7 +16,7 @@ themselves.
 3. Files changed:
 - `scripts/ai_native_shadow_readiness.py`
 - `tests/test_ai_native_shadow_readiness.py`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `pipeline/results/session_20260525_1712_phase_3_metadata_qualified_readiness.md`
 
 4. Summary of implementation:
@@ -40,7 +40,7 @@ metadata. The default readiness report keeps paper-shadow and
 - `python3 -m pytest tests/test_ai_native_shadow_readiness.py -q`
 - `python3 -m pytest tests/test_ai_native_shadow_readiness.py tests/test_llm_action_ledger.py -q`
 - `python3 scripts/ai_native_shadow_readiness.py --json`
-- `python3 scripts/safety_invariant_check.py --paths scripts/ai_native_shadow_readiness.py tests/test_ai_native_shadow_readiness.py pipeline/improvements/PHASE_STATUS.md pipeline/results/session_20260525_1712_phase_3_metadata_qualified_readiness.md`
+- `python3 scripts/safety_invariant_check.py --paths scripts/ai_native_shadow_readiness.py tests/test_ai_native_shadow_readiness.py pipeline/board/PHASE_STATUS.md pipeline/results/session_20260525_1712_phase_3_metadata_qualified_readiness.md`
 - `python3 scripts/prompt_drift_audit.py`
 
 6. Exact test results:

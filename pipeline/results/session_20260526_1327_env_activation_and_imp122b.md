@@ -17,7 +17,7 @@
 - `scripts/llm_entry_param_analytics.py` — `load_links_index` + `match_applied_entry` link 우선 분기 + CLI `--links-journal` + JSON report `links_journal`/`links_loaded` 필드
 - `tests/conftest.py` — `_disable_be_fee_aware_in_tests` autouse fixture 추가 (`.env` 신규 토글 leak 으로 기존 IMP-061 테스트 fail 방지)
 - `tests/test_imp119_to_123_p0_patch.py` — IMP-122-B 섹션 5 신규 테스트 (load empty / parse rows / linked match wins / time-window fallback / linked but trade missing)
-- `pipeline/improvements/REGISTRY.md` — IMP-122-B 항목 추가
+- `pipeline/board/REGISTRY.md` — IMP-122-B 항목 추가
 - `pipeline/results/session_20260526_1327_env_activation_and_imp122b.md` (본 파일)
 
 3. Implementation summary:

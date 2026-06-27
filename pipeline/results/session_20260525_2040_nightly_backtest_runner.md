@@ -4,9 +4,9 @@
    Implement Phase 4 `IMP-095-B / IMP-096-B nightly backtest runner` as a real subprocess-backed queue consumer with result parsing.
 
 2. Files inspected:
-   - `pipeline/improvements/PHASE_STATUS.md`
-   - `pipeline/improvements/PHASE_FILE_INDEX.md`
-   - `pipeline/improvements/REGISTRY.md`
+   - `pipeline/board/PHASE_STATUS.md`
+   - `pipeline/board/PHASE_FILE_INDEX.md`
+   - `pipeline/board/REGISTRY.md`
    - `pipeline/results/session_20260525_2018_imp114_duplicate_race_guard.md`
    - `pipeline/results/session_20260525_1848_simulator_alt_gate_integration.md`
    - `scripts/nightly_backtest.py`
@@ -25,8 +25,8 @@
    - `backtest.py`
    - `engine/learn/review/backtest_queue.py`
    - `tests/test_nightly_backtest.py`
-   - `pipeline/improvements/PHASE_STATUS.md`
-   - `pipeline/improvements/REGISTRY.md`
+   - `pipeline/board/PHASE_STATUS.md`
+   - `pipeline/board/REGISTRY.md`
    - `pipeline/results/session_20260525_2040_nightly_backtest_runner.md`
 
 4. Summary of implementation:

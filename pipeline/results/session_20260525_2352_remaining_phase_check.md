@@ -4,17 +4,17 @@
 Check the remaining Phase status from the active v2 Phase board, verify the current Phase 3 evidence and ledger state with read-only scripts, and sync stale Phase 3 evidence counts in the board.
 
 2. Files inspected:
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `pipeline/results/session_20260525_2316_orphan_autoclose_guard.md`
 - Latest session list from `pipeline/results/session_*`
 - `/Users/ljm/.codex/memories/MEMORY.md` as historical routing context only
 
 3. Files changed:
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `pipeline/results/session_20260525_2352_remaining_phase_check.md`
 
 4. Implementation summary:
-- Confirmed the active authority is `pipeline/improvements/PHASE_STATUS.md`.
+- Confirmed the active authority is `pipeline/board/PHASE_STATUS.md`.
 - Confirmed current active Phase is Phase 3 - LLM dynamic position manager operationalization.
 - Confirmed immediate next task is Phase 3 AI Native action evidence collection.
 - Confirmed remaining non-DONE Phases are Phase 3 ACTIVE, Phase 4 PARTIAL, Phase 5 PARTIAL, Phase 6 BLOCKED, and Phase 7 DEFERRED.

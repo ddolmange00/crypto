@@ -6,13 +6,13 @@ Record 대표님's instruction that the lead may use multi-agent spawning by jud
 2. Files inspected:
 - `AGENTS.md`
 - `pipeline/orchestrator.md`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 
 3. Files changed:
 - `AGENTS.md`
 - `pipeline/orchestrator.md`
 - `pipeline/results/ROLE_OUTPUT_CONTRACT.md`
-- `pipeline/improvements/PHASE_FILE_INDEX.md`
+- `pipeline/board/PHASE_FILE_INDEX.md`
 - `pipeline/results/session_20260525_2358_agent_delegation_permission.md`
 
 4. Implementation summary:
@@ -21,7 +21,7 @@ Record 대표님's instruction that the lead may use multi-agent spawning by jud
 - Updated the orchestrator delegation rules so future sessions do not fall back to sequential role passes when multi-agent tooling is available and useful.
 - Applied QA sub-agent findings:
   - Added `Material Idea Analyst` to `pipeline/results/ROLE_OUTPUT_CONTRACT.md`'s allowed `role` values.
-  - Corrected `pipeline/improvements/PHASE_FILE_INDEX.md` so Phase 3 next work matches `PHASE_STATUS.md`'s evidence-mode wording instead of stale paper-shadow-only wording.
+  - Corrected `pipeline/board/PHASE_FILE_INDEX.md` so Phase 3 next work matches `PHASE_STATUS.md`'s evidence-mode wording instead of stale paper-shadow-only wording.
 
 5. Tests run and exact results:
 - `python3 scripts/prompt_drift_audit.py` - PASS.

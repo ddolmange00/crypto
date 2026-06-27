@@ -14,7 +14,7 @@ before reporting instead of being parked as residual concerns.
 - `pipeline/prompts/documentation_curator.md`: curator output format.
 - `pipeline/prompts/notion_publisher.md`: publish-result format.
 - `pipeline/prompts/blog_writer.md`: blog final report format.
-- `pipeline/improvements/PHASE_STATUS.md`: Phase update rules.
+- `pipeline/board/PHASE_STATUS.md`: Phase update rules.
 
 ## Changed files
 
@@ -24,7 +24,7 @@ before reporting instead of being parked as residual concerns.
 - `pipeline/prompts/documentation_curator.md`
 - `pipeline/prompts/notion_publisher.md`
 - `pipeline/prompts/blog_writer.md`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `pipeline/results/session_20260525_0946_remove_remaining_concerns.md`
 
 ## Summary
@@ -48,9 +48,9 @@ before reporting instead of being parked as residual concerns.
 
 - Command: `python3 scripts/prompt_drift_audit.py`
   - Result: PASS, output `prompt drift audit: PASS`.
-- Command: `rg -n "Remaining concerns|Remaining Concerns|remaining concerns|Remaining manual checks|Remaining review|Remaining|concerns" AGENTS.md pipeline/orchestrator.md pipeline/prompts pipeline/results/SESSION_RESULT_TEMPLATE.md pipeline/improvements/PHASE_STATUS.md`
+- Command: `rg -n "Remaining concerns|Remaining Concerns|remaining concerns|Remaining manual checks|Remaining review|Remaining|concerns" AGENTS.md pipeline/orchestrator.md pipeline/prompts pipeline/results/SESSION_RESULT_TEMPLATE.md pipeline/board/PHASE_STATUS.md`
   - Result: no routine `Remaining...` reporting fields remain; only `safety concerns` investigation wording remains.
-- Command: `python3 scripts/task_packet.py --goal "Remove routine open-concern reporting section" --paths AGENTS.md pipeline/results/SESSION_RESULT_TEMPLATE.md pipeline/prompts/material_idea_analyst.md pipeline/prompts/documentation_curator.md pipeline/prompts/notion_publisher.md pipeline/prompts/blog_writer.md pipeline/improvements/PHASE_STATUS.md`
+- Command: `python3 scripts/task_packet.py --goal "Remove routine open-concern reporting section" --paths AGENTS.md pipeline/results/SESSION_RESULT_TEMPLATE.md pipeline/prompts/material_idea_analyst.md pipeline/prompts/documentation_curator.md pipeline/prompts/notion_publisher.md pipeline/prompts/blog_writer.md pipeline/board/PHASE_STATUS.md`
   - Result: PASS; classified the change as docs/prompt work.
 
 ## Risk / safety checks

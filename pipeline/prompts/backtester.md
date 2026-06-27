@@ -42,7 +42,7 @@
    이 체크리스트를 통과**시킨다. (이 파일이 본 역할의 방법론 SSOT — 임계값 PF/WR/MDD/Sharpe 와 별개로
    *숫자의 유효성*을 지킨다.)
 3. `pipeline/results/ROLE_OUTPUT_CONTRACT.md` — 산출 형식(아래 Output).
-4. `pipeline/improvements/PHASE_STATUS.md` — 현재 Phase·next-task (읽기 전용, 갱신 금지).
+4. `pipeline/board/PHASE_STATUS.md` — 현재 Phase·next-task (읽기 전용, 갱신 금지).
 5. 최근 `pipeline/results/session_*` — 기존 기준선·직전 결과(회귀 비교 대상).
 
 ---

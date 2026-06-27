@@ -25,7 +25,7 @@ infra/    인프라          common · state · policy · ops · notify · ws ·
 ## 작업 방식 = Skeleton-First (대표님 /goal 2026-06-20)
 
 > 목표(북극성): "이론적으로 최고의 정보로 만든, 세계 최고 수익률의 코인 선물 자동매매 시스템." 안전은 제약(코드 가드)이지 목표가 아니다.
-> 권위 SSOT = `pipeline/improvements/PHASE_STATUS.md` §Work Method + `AGENTS.md` §Work Method. flow/ 는 그 뼈대 spine 의 엔진별 상세.
+> 권위 SSOT = `pipeline/board/PHASE_STATUS.md` §Work Method + `AGENTS.md` §Work Method. flow/ 는 그 뼈대 spine 의 엔진별 상세.
 
 - **2단계**: Stage 1 = **이론적 완성**(뼈대=5컴포넌트 단일경로 설계+구현 + **살붙이기**=구현 엔진 점검·보완·보수·기능추가, 관찰모드 없이 실경로 갈아끼움) → Stage 2 = 이론 완성 *후* 실데이터로 세부 수치만 조정. ⚠️ 뼈대만으론 데이터 안 좋아짐 — 살붙이기 이론완성이 먼저(대표님 2026-06-21). **봇 = 연결/작동 체크 용 단발만 → 즉시 종료.**
 - **슬라이스 절차**: `자료조사 → 구현계획 → 구현(갈아엎기) → 검수 → 보완 → 검수`.
@@ -34,7 +34,7 @@ infra/    인프라          common · state · policy · ops · notify · ws ·
   - 성능검증(AUC/IC/PF)은 전 컴포넌트 완성+봇 ON 후 "제일 마지막".
 
 ## 2계층 문서 구조 (대표님 2026-06-19, 위치 갱신 2026-06-20)
-- **전역 = Phase**(`pipeline/improvements/PHASE_STATUS.md`+`phase/` 3뷰): 전체 시퀀싱 + 뼈대 spine 표 + 끊긴 배선 추적.
+- **전역 = Phase**(`pipeline/board/PHASE_STATUS.md`+`phase/` 3뷰): 전체 시퀀싱 + 뼈대 spine 표 + 끊긴 배선 추적.
 - **엔진 계획 = `flow/<layer>/<pkg>/plan.md`**: 그 엔진 대표 소개 + 업그레이드 계획 → 완료 시 완료보고서
   (목적/구조도/설계/목표/완료사항/감사보고서).
 - **자료조사 = `flow/<layer>/<pkg>/research.md`**: 자료조사·생성적 아이디어·감사 findings 를 날짜로 누적.
@@ -43,7 +43,7 @@ infra/    인프라          common · state · policy · ops · notify · ws ·
 
 ## 5 컴포넌트 ↔ 엔진계획 인덱스 (찾기용)
 
-| # 컴포넌트 | 상태 | 엔진계획(flow/) | 설계 SSOT(pipeline/improvements/) | 코드(engine/) |
+| # 컴포넌트 | 상태 | 엔진계획(flow/) | 설계 SSOT(pipeline/board/) | 코드(engine/) |
 |---|---|---|---|---|
 | **① 시장분석** | ✅ A→A' 완료 | [observe/analysis](observe/analysis/plan.md) | MARKET_ANALYSIS_OBSERVE_REDESIGN.md | observe/analysis·scanner·regime |
 | **② 차트패턴/방향** | ✅ C-1~C-6 완료 | [decide/signal](decide/signal/plan.md) | SIGNAL_SCENARIO_REDESIGN.md | decide/signal(~50 엔진) |

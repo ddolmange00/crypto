@@ -1,6 +1,6 @@
 # CRYPTO_PROJECT — Codex Pro 기술 인수인계 리포트
 
-> **Phase 주의**: 이 문서는 2026-05-25 기준 기술 인수인계 스냅샷이다. 현재 실행 Phase와 다음 작업은 `pipeline/improvements/PHASE_STATUS.md`가 우선한다. 이 문서 안의 Phase 번호는 과거/참고 기록이며 active 실행 순서를 대체하지 않는다.
+> **Phase 주의**: 이 문서는 2026-05-25 기준 기술 인수인계 스냅샷이다. 현재 실행 Phase와 다음 작업은 `pipeline/board/PHASE_STATUS.md`가 우선한다. 이 문서 안의 Phase 번호는 과거/참고 기록이며 active 실행 순서를 대체하지 않는다.
 > **작성 기준**: 실제 코드 직접 검증 (CLAUDE.md §0-A 추정 금지)
 > **작성 일자**: 2026-05-25
 > **검증 시점**: `python3 -m pytest tests/` **1674 passed, 1 warning in 39.97s**
@@ -216,7 +216,7 @@ CRYPTO_PROJECT/
 │   ├── monitor/                    cooldown_state
 │   ├── ws/                         event_dispatcher (IMP-070 미통합)
 │   └── event_calendar.py / suppression.py / llm_advisor.py / macro_bias.py
-├── pipeline/improvements/
+├── pipeline/board/
 │   ├── REGISTRY.md                 551 L SSOT — 모든 IMP 상태
 │   ├── IMP-075_MASTER_REDESIGN.md
 │   ├── IMP-200_AI_NATIVE_CORE.md
@@ -852,7 +852,7 @@ CLAUDE.md §0-B 검증 미흡 금지: **현재 회귀 0건, 1674 PASS 직접 실
 
 1. **읽기**:
    - `CLAUDE.md` §0-A/0-B/0-C/0-D/0-E/0-F (행동 원칙 — 추정 금지, 회피 금지, 자가 점검)
-   - `pipeline/improvements/REGISTRY.md` (P0/P1/P2 SSOT)
+   - `pipeline/board/REGISTRY.md` (P0/P1/P2 SSOT)
    - 본 문서 § 4 (데이터 구조) + § 6 (RiskEngine) + § 5 (Executor 체인)
 
 2. **검증 실행**:
@@ -895,9 +895,9 @@ CLAUDE.md §0-B 검증 미흡 금지: **현재 회귀 0건, 1674 PASS 직접 실
 | 자료 | 위치 |
 |---|---|
 | 행동 원칙 (SSOT) | `/Users/ljm/CRYPTO_PROJECT/CLAUDE.md` |
-| IMP 상태 (SSOT) | `/Users/ljm/CRYPTO_PROJECT/pipeline/improvements/REGISTRY.md` |
-| AI Native 마스터 | `/Users/ljm/CRYPTO_PROJECT/pipeline/improvements/IMP-200_AI_NATIVE_CORE.md` |
-| IMP-075 redesign | `/Users/ljm/CRYPTO_PROJECT/pipeline/improvements/IMP-075_MASTER_REDESIGN.md` |
+| IMP 상태 (SSOT) | `/Users/ljm/CRYPTO_PROJECT/pipeline/board/REGISTRY.md` |
+| AI Native 마스터 | `/Users/ljm/CRYPTO_PROJECT/pipeline/board/IMP-200_AI_NATIVE_CORE.md` |
+| IMP-075 redesign | `/Users/ljm/CRYPTO_PROJECT/~/aibrain/library/domains/crypto/architecture/IMP-075_MASTER_REDESIGN.md` |
 | 운영 환경변수 | `/Users/ljm/CRYPTO_PROJECT/.env` (override=True 단일 진실원) |
 | 시스템 아키텍처 | `/Users/ljm/CRYPTO_PROJECT/system_architecture.html` |
 | Phase 6 보드 | REGISTRY.md L219~244 |

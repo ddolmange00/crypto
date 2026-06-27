@@ -33,7 +33,7 @@
 - `tests/test_imp203_action_executor.py`
 - `tests/test_imp100_position_reconcile.py`
 - `tests/test_imp119_to_123_p0_patch.py`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `pipeline/results/session_20260526_1423_dynamic_management_patch.md`
 
 3. Summary:

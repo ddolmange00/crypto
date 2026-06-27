@@ -12,7 +12,7 @@
 - `project_brain/state/STATUS.md`: 현재 backlog와 R7/아이디어 파이프라인 위치 확인.
 - `project_brain/state/JOURNAL/2026-06-07_dashboard_overhaul.md`: 최신 JOURNAL 확인.
 - `pipeline/SESSION_EXECUTION_FLOW.md`: skill/MCP/workflow 라우팅 현황 확인.
-- `pipeline/improvements/PHASE_STATUS.md`: R3/R4/R5/R7 현재 상태와 defer 위치 확인.
+- `pipeline/board/PHASE_STATUS.md`: R3/R4/R5/R7 현재 상태와 defer 위치 확인.
 - `pipeline/material_intake/TEMPLATE.md`: intake 형식 확인.
 - `pipeline/material_intake/2026-06-16_agent_skill_upgrade_sources.md`: Agent-Reach/Twitter 설치 상태와 외부 skill gate 확인.
 - `pipeline/material_intake/2026-06-16_qiaomu_goal_meta_skill_source.md`: goal/workflow material 기록 패턴 확인.

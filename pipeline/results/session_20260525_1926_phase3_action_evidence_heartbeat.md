@@ -5,7 +5,7 @@
 
 2. Files inspected:
    - `AGENTS.md`
-   - `pipeline/improvements/PHASE_STATUS.md`
+   - `pipeline/board/PHASE_STATUS.md`
    - `pipeline/results/session_20260525_1712_phase_3_metadata_qualified_readiness.md`
    - `bot.py`
    - `engine/learn/ai_native/orchestrator.py`
@@ -34,7 +34,7 @@
    - `tests/test_imp203_trigger_scorer.py`
    - `tests/test_imp208_orchestrator.py`
    - `data/trade_log.json`
-   - `pipeline/improvements/PHASE_STATUS.md`
+   - `pipeline/board/PHASE_STATUS.md`
    - `pipeline/results/session_20260525_1926_phase3_action_evidence_heartbeat.md`
 
 4. Summary of implementation:

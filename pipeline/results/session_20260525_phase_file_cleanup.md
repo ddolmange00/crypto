@@ -9,9 +9,9 @@ Clean up phase-bearing documentation so old Claude/registry phase labels do not 
 - `AGENTS.md`: added rule to trust `PHASE_STATUS.md` over legacy phase labels.
 - `CLAUDE.md`: added conflict rule and pointer to `PHASE_FILE_INDEX.md`.
 - `HANDOFF_CODEX.md`: marked as a historical snapshot, not active Phase authority.
-- `pipeline/improvements/REGISTRY.md`: marked registry Phase numbers as backlog labels.
-- `pipeline/improvements/README.md`: rewrote improvements folder rules around `PHASE_STATUS.md`.
-- `pipeline/improvements/PHASE_FILE_INDEX.md`: new index classifying phase-bearing files.
+- `pipeline/board/REGISTRY.md`: marked registry Phase numbers as backlog labels.
+- `pipeline/board/README.md`: rewrote improvements folder rules around `PHASE_STATUS.md`.
+- `pipeline/board/PHASE_FILE_INDEX.md`: new index classifying phase-bearing files.
 - `pipeline/results/session_20260525_phase_board_audit.md`: marked superseded.
 - `pipeline/results/session_20260525_phase_file_cleanup.md`: this report.
 

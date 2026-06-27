@@ -1,7 +1,7 @@
 # manage/monitor — 안전 모니터 + ⑤ 포지션관리 계획 (완료보고서 · 엔진 대표 소개)
 
 > 미러 스윕 #13 leaf 완료(2026-06-22). engine 미러 = `engine/manage/monitor/` (preset_safety.py 198 LOC).
-> ⚠️ flat `flow/manage/monitor.md` → 폴더형 이전 완료(#13). 자료조사·러닝로그 = [research.md](research.md). ⑤ 설계 SSOT = `pipeline/improvements/POSITION_MANAGE_REDESIGN.md`.
+> ⚠️ flat `flow/manage/monitor.md` → 폴더형 이전 완료(#13). 자료조사·러닝로그 = [research.md](research.md). ⑤ 설계 SSOT = `flow/manage/manage/POSITION_MANAGE_REDESIGN.md`.
 > **상태: ✅ 감사완료 — preset_safety 실작동 불능(0 매칭) 복구 + S0/S1=0.**
 
 ---

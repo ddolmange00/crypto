@@ -30,7 +30,7 @@
 ## 2. Changed files:
 
 - `pipeline/results/session_20260526_1143_dynamic_tp_sl_management_review.md`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 
 ---
 
@@ -40,7 +40,7 @@
 
 | 항목 | 확인 내용 | 증거 |
 |---|---|---|
-| Runtime boundary | Phase 3 ACTIVE, `binance_virtual`, live/mainnet blocked | `pipeline/improvements/PHASE_STATUS.md` |
+| Runtime boundary | Phase 3 ACTIVE, `binance_virtual`, live/mainnet blocked | `pipeline/board/PHASE_STATUS.md` |
 | LLM action authority 구조 | `bot.py` -> `AINativeOrchestrator.evaluate_position()` -> `dual_review()` -> `ActionExecutor.execute()` -> risk-gated broker order | `bot.py:2478-2531`, `engine/learn/ai_native/orchestrator.py:262-272`, `engine/learn/ai_native/action_executor.py:464-473` |
 | 거래소 수수료 산식 | `binance_virtual` fill fee는 `quantity * price * fee_rate`, leverage를 다시 곱하지 않음 | `engine/execute/execution/binance_virtual.py:1093-1122` |
 | entry SL/TP floor | 신규 진입 전 deterministic floor가 fee/slippage notional cost에서 SL/TP 최소거리 산출 | `engine/execute/execution/entry_distance_floor.py:62-88`, `99-207` |

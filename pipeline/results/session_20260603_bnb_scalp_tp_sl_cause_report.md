@@ -322,7 +322,7 @@ BNB는 `LongShortRatioExtreme` 엔진의 허용 상한인 ADX 28 미만과 페�
 
 ## 검증에 사용한 주요 파일/경로
 
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `.env`
 - `bot.py`
 - `engine/infra/notify/telegram.py`

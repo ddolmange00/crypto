@@ -60,7 +60,7 @@ Do not duplicate it here. Role-specific discipline that extends/overrides the sh
 
 1. **The draft itself** — full read. (path under `pipeline/blog/drafts/` or pasted content.)
 2. `AGENTS.md` + `CLAUDE.md` §2 (safety boundary — mainnet public-GET allowance).
-3. `pipeline/improvements/PHASE_STATUS.md` — the **only** Phase authority. Any "Phase 완료 /
+3. `pipeline/board/PHASE_STATUS.md` — the **only** Phase authority. Any "Phase 완료 /
    완성" claim in the draft is checked against this, not against REGISTRY/HANDOFF/CLAUDE
    legacy numbers.
 4. **`pipeline/blog/CRYPTO_BLOG_GUIDE.md`** — domain blog rules (1인칭 시점, 코드블록 금지,

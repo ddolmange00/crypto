@@ -3,7 +3,7 @@
 > 코드 = `engine/decide/signal/` · **이 파일 = 계획→완료보고서** · 자료조사·감사 = [research.md](research.md) · 인덱스 [flow/README](../../README.md).
 > (§6 running log = C-캠페인 이력 보존; 신규 자료조사는 research.md 로.)
 > 컴포넌트: ②차트패턴/방향(✅ C-1~C-6 완료) · 계층: Scenario(decide) · 전역 phase: [[PHASE_STATUS]]
-> 상세 설계 SSOT: [[SIGNAL_SCENARIO_REDESIGN]](pipeline/improvements/) — A→A' 신호 결합·등급.
+> 상세 설계 SSOT: [[SIGNAL_SCENARIO_REDESIGN]](pipeline/board/) — A→A' 신호 결합·등급.
 
 ## 1. 목적
 Observe 시장읽기를 **방향성 신호/시나리오**로 변환. ~50 시그널 엔진이 각자 setup 기반 방향(지지→롱/저항→숏)으로

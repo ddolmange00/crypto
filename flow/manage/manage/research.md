@@ -1,7 +1,7 @@
 # manage/manage — 자료조사 · 감사 findings (날짜 누적)
 
 > 미러 스윕 #12 leaf. engine 미러 = `engine/manage/manage/` (5,611 LOC, 20+ 파일). ★review_priority — liquidation/SL/청산 = 프로젝트 최고위험.
-> 권위: 진행/규칙 = `flow/MIRROR_SWEEP.md` / 완료보고서 = `flow/manage/manage/plan.md` / ⑤ 설계 SSOT = `pipeline/improvements/POSITION_MANAGE_REDESIGN.md`.
+> 권위: 진행/규칙 = `flow/MIRROR_SWEEP.md` / 완료보고서 = `flow/manage/manage/plan.md` / ⑤ 설계 SSOT = `flow/manage/manage/POSITION_MANAGE_REDESIGN.md`.
 > 검수 = 자급 3렌즈 + 리드 직접 read + **Codex MCP**(thread 019eec15 감사·019eec1e fix검증).
 
 ---

@@ -16,13 +16,13 @@
 |---|---|---|
 | `aibrain/state·knowledge` (ideas **306**, backlog 32, JOURNAL) | ~390 md | **휴면**(자율 OODA 시대, 06-19 이후 멈춤) — superseded |
 | `aibrain/engine` (POLICY/APPROVAL/CHECKS/EVOLUTION) | 소수 | **유효**(범용 도리, 10곳 active 참조) — 유지 |
-| `pipeline/improvements` (PHASE_STATUS + 설계 35 + ideas 29) | — | **현 active 설계 권위** |
+| `pipeline/board` (PHASE_STATUS + 설계 35 + ideas 29) | — | **현 active 설계 권위** |
 | `pipeline/results` | **219** | 세션결과 누적, 가지치기 0 |
 | `flow/<layer>/<pkg>.md` | 49 | **현 슬라이스 작업 SSOT** |
 | `docs/` 19 · `pets/` 38 · `ops/` 3 | — | 분산 / pets=무관 실험 |
 | memory (`~/.claude/.../memory`) | — | 영속 사실 |
 
-- **겹침:** 아이디어(aibrain/knowledge/ideas 306 ↔ pipeline/improvements/ideas 29) · 백로그(aibrain/state/backlog ↔ PHASE_STATUS/REGISTRY) · 세션증거(aibrain/state/JOURNAL ↔ pipeline/results) · 설계(pipeline/improvements ↔ flow ↔ docs).
+- **겹침:** 아이디어(aibrain/knowledge/ideas 306 ↔ pipeline/board/ideas 29) · 백로그(aibrain/state/backlog ↔ PHASE_STATUS/REGISTRY) · 세션증거(aibrain/state/JOURNAL ↔ pipeline/results) · 설계(pipeline/board ↔ flow ↔ docs).
 - **aibrain 미사용 이유:** 2026-06-20 skeleton-first(`/goal`) 전환으로 워크플로가 flow/+PHASE_STATUS+memory 로 이동 → aibrain/state 는 은퇴 안 된 채 버려진 평행 레이어. CLAUDE.md 부트스트랩("aibrain 먼저 읽어라 = 현 운영시스템")이 **현실과 괴리**(거짓).
 
 ---
@@ -31,13 +31,13 @@
 
 | 관심사 | 단일 SSOT (확정) | 비고 |
 |---|---|---|
-| 활성 Phase/설계 권위 | `pipeline/improvements/PHASE_STATUS.md` + 설계 docs | 이미 권위 |
+| 활성 Phase/설계 권위 | `pipeline/board/PHASE_STATUS.md` + 설계 docs | 이미 권위 |
 | 슬라이스 작업(조사·계획·구현) | `flow/<layer>/<pkg>.md` | 새 파일 남발 금지(날짜 누적) |
 | 세션 증거 | `pipeline/results/` | + 가지치기 정책(Phase 2) |
 | 범용 작업도리/가드 | `AGENTS.md` + `aibrain/engine/POLICY·APPROVAL` | engine 유지 |
 | 영속 사실(메모리) | `~/.claude/.../memory/` | 유지 |
 | 교차프로젝트 지식창고 | `~/aibrain/library/`(흡수원장) | 방금 구축 |
-| 동결 이력 | `pipeline/improvements/REGISTRY.md` + git | append-only |
+| 동결 이력 | `pipeline/board/REGISTRY.md` + git | append-only |
 
 > 한 줄 규칙: **설계=improvements · 슬라이스=flow · 증거=results · 도리=AGENTS+engine · 사실=memory · 지식=~/aibrain/library.** 그 외 신규 doc은 이 중 하나에 귀속 못 하면 만들지 않는다.
 
@@ -66,9 +66,9 @@
 ## 5. Phase 2 — 증식 방지 (정책)
 
 - **5-1. 가지치기 정책:** `pipeline/results/`(219) = 세션결과는 **최근 N(예 30) 유지 + 나머지 `results/_archive/<연-월>/` 이동**(또는 git만 남기고 제거). ideas 덤프 동일.
-- **5-2. "새 문서 어디로" 1쪽:** §2 SSOT 표를 `pipeline/improvements/DOC_PLACEMENT.md`(또는 AGENTS 섹션)로 못박아 매 세션 참조. 귀속 불가 doc = 생성 금지.
+- **5-2. "새 문서 어디로" 1쪽:** §2 SSOT 표를 `pipeline/board/DOC_PLACEMENT.md`(또는 AGENTS 섹션)로 못박아 매 세션 참조. 귀속 불가 doc = 생성 금지.
 - **5-3. pets/ 분리(대표님 판단):** `pets/{limit-sentry, noir-assistant-run, soft-secretary*}` = crypto 봇 무관 별도 실험 → 별도 repo/폴더로 이전 권장(이 repo 밖). **대표님 확인 필요**(임의 이동 안 함).
-- **5-4. docs/ 정리:** `docs/{architecture,strategy,reviews,research}` 가 pipeline/improvements 와 겹침 → 활성=improvements 로, 정적 레퍼런스(REFERENCES_100 등)만 docs 유지.
+- **5-4. docs/ 정리:** `docs/{architecture,strategy,reviews,research}` 가 pipeline/board 와 겹침 → 활성=improvements 로, 정적 레퍼런스(REFERENCES_100 등)만 docs 유지.
 
 ---
 

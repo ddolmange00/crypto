@@ -9,12 +9,12 @@ baseline is `binance_virtual`.
 - `scripts/ai_native_shadow_readiness.py`
 - `scripts/llm_action_ledger.py`
 - `tests/test_ai_native_shadow_readiness.py`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 
 3. Files changed:
 - `scripts/ai_native_shadow_readiness.py`
 - `tests/test_ai_native_shadow_readiness.py`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `pipeline/results/session_20260525_1653_action_evidence_mode_fix.md`
 
 4. Summary of implementation:
@@ -35,7 +35,7 @@ longer an issue in default readiness mode; it is only an issue when
 5. Tests run:
 - `python3 -m py_compile scripts/ai_native_shadow_readiness.py tests/test_ai_native_shadow_readiness.py`
 - `python3 -m pytest tests/test_ai_native_shadow_readiness.py tests/test_llm_action_ledger.py tests/test_llm_tp_sl_outcome_analytics.py -q`
-- `python3 scripts/safety_invariant_check.py --paths scripts/ai_native_shadow_readiness.py tests/test_ai_native_shadow_readiness.py pipeline/improvements/PHASE_STATUS.md`
+- `python3 scripts/safety_invariant_check.py --paths scripts/ai_native_shadow_readiness.py tests/test_ai_native_shadow_readiness.py pipeline/board/PHASE_STATUS.md`
 - `python3 scripts/prompt_drift_audit.py`
 - `python3 scripts/ai_native_shadow_readiness.py --json`
 - `python3 scripts/ai_native_shadow_readiness.py --json --require-paper-shadow`

@@ -59,13 +59,13 @@ $ARGUMENTS
 - **안전은 목표가 아니라 제약이다(make-money 북극성).** 잔액 0 + testnet/paper 전용 테스트 단계 → observe-first/
   cohort n≥30/default-OFF/완료차단 게이트 도리는 쓰지 않는다. **검수에서 S0(실거래 누수 / kill_switch·심볼제한
   우회 / lookahead)만 즉시 차단**, S1~S3 은 보완 입력. (SSOT = AGENTS §Work Method.)
-- Phase/status 주장은 `pipeline/improvements/PHASE_STATUS.md`(skeleton-first 보드) + 실제 검증 결과 근거.
+- Phase/status 주장은 `pipeline/board/PHASE_STATUS.md`(skeleton-first 보드) + 실제 검증 결과 근거.
 
 ## 5. Bootstrap / Discovery (작업 전)
 
 - `AGENTS.md`(특히 §Work Method) · `project_brain/CHARTER.md` · `MISSION.md` · `AUTHORITY.md` ·
   `project_brain/state/STATUS.md` · 최신 `project_brain/state/JOURNAL/`
-- `pipeline/improvements/PHASE_STATUS.md`(현재 Phase·뼈대 spine) · 컴포넌트 상세 = `flow/<layer>/<pkg>.md`
+- `pipeline/board/PHASE_STATUS.md`(현재 Phase·뼈대 spine) · 컴포넌트 상세 = `flow/<layer>/<pkg>.md`
 - 최신 관련 `pipeline/results/session_*`
 - 파일 범위 명확 시 `python3 scripts/task_packet.py --goal "<목표>" --paths <files...>`.
   불명확하면 read-only mapping 으로 target 좁힌 뒤 task packet.

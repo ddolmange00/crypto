@@ -11,8 +11,8 @@ Implement Phase 2C-B so BTC has an explicit fast stop-loss tightening policy for
 - `tests/test_btc_fast_sl.py`: new unit tests for disabled default, long/short tightening, non-BTC ignore, and no-widen behavior.
 - `tests/test_position_monitor.py`: added integration coverage for BTC fast SL inside `PositionMonitor`.
 - `.env`: added default-off BTC fast SL operating comments and example toggle lines.
-- `pipeline/improvements/PHASE_STATUS.md`: marked Phase 2C-B done and moved next candidate to Phase 2C-C.
-- `pipeline/improvements/REGISTRY.md`: recorded implementation evidence and next work.
+- `pipeline/board/PHASE_STATUS.md`: marked Phase 2C-B done and moved next candidate to Phase 2C-C.
+- `pipeline/board/REGISTRY.md`: recorded implementation evidence and next work.
 
 ## Summary
 

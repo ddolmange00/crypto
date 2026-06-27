@@ -1,7 +1,7 @@
 # 세션 인계 — task #18 (WS Tier1 휴면 결함 선수정 후 배선)
 
 > 작성: 2026-05-31. 상태: **진행 중 — 정밀조사 단계에서 중단**. 코드 변경 0건(조사만).
-> 다음 세션은 이 문서 + `pipeline/improvements/PHASE_STATUS.md` + `REGISTRY.md` 먼저 확인.
+> 다음 세션은 이 문서 + `pipeline/board/PHASE_STATUS.md` + `REGISTRY.md` 먼저 확인.
 
 ---
 

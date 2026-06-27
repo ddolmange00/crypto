@@ -27,7 +27,7 @@ Add a read-only crypto dashboard chart that shows where long/short entries and e
 
 ## Research / context checked
 
-- `pipeline/improvements/PHASE_STATUS.md`: confirmed Phase 3 active, `binance_virtual` baseline, mainnet permanently blocked, and crypto dashboard sections may be updated.
+- `pipeline/board/PHASE_STATUS.md`: confirmed Phase 3 active, `binance_virtual` baseline, mainnet permanently blocked, and crypto dashboard sections may be updated.
 - `/Users/ljm/STOCKBOT_V2/docs/dashboard.html`: confirmed existing crypto tab and Chart.js PnL charts.
 - `/Users/ljm/STOCKBOT_V2/web/backend/pnl_server.py`: confirmed existing crypto log readers and paired `trade_log.json` enrichment.
 - `/Users/ljm/CRYPTO_PROJECT/data/trade_log.json`: confirmed symbol, side, direction, price, pair_id, SL/TP fields exist.

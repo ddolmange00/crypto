@@ -77,13 +77,13 @@
 
 뼈대 추적의 단일 권위는 아래 5컴포넌트 표다. 엔진별 자료조사·설계·완료 상세 = `flow/<layer>/<pkg>.md`.
 
-| # 컴포넌트 | 단계 위치 | 현 상태 | 엔진계획(flow/) | 설계 SSOT | 코드(engine/) |
-|---|---|---|---|---|---|
-| **① 시장분석** | Stage 1 | ✅ 설계+구현 (A→A′) | [observe/analysis](../../flow/observe/analysis.md) | MARKET_ANALYSIS_OBSERVE_REDESIGN.md | observe/analysis·scanner·regime |
-| **② 차트패턴/방향** | Stage 1 | ✅ 설계+구현 (C-1~C-6) | [decide/signal](../../flow/decide/signal.md) | SIGNAL_SCENARIO_REDESIGN.md | decide/signal |
-| **③ 지지저항** | Stage 1 | ✅ 직교 family(deriv liq·vnode hvn) 빌드+배선+lock(R1 `7e513dd`). 남은 IC/AUC·I-2 WS·I-5 Deribit=Stage-2/데이터·인프라 게이트 | [observe/analysis](../../flow/observe/analysis.md) | SR_OBSERVE_REDESIGN.md | observe/analysis(zone_score·sr_levels) |
-| **④ 진입발주** | Stage 1 | ✅ ④-D′ + STEP4 6-named-scenario + W1 WS-scalp. ✅ **score-ensemble 갈아엎기 완료(2026-06-26, S4a-d)**: 진입 게이트 veto-chain(곱붕괴=fill≈0 근본) → 단일 score_min 관문(classify_grade). 활성 fill-path directional/quality veto(zone_aux 품질/adx·thesis soft·regime_engine)가 penalty 로 합류, 안전 불변식만 hard cascade. 전 슬라이스 /deep-review order-path S0/S1=0. 남은 conviction 승격·dedup·좌표정밀화=Stage-2 | [decide/scenario](../../flow/decide/scenario.md) | ENTRY_ORDER_REDESIGN.md, ENTRY_GATE_ARCHITECTURE_REDESIGN.md, STEP4_NAMED_SCENARIOS_DESIGN.md | decide/scenario·thesis·grade, execute |
-| **⑤ 포지션관리** | Stage 1 | ✅ **전부 완료(enforce live 고정)** — S0a+S1+S2+S3(TP)+S4(thesis 무효화 청산)+S5(구조 SL backstop, GPT+Codex S0=0)+P1+carry P2/P3/P4. **observe 토글 제거→검증설계 live(df62ebc, 대표님 도리)**. 수치 cohort 튜닝=Stage 2. ✅ **R9 완료(2026-06-23)**: 타 컴포넌트 observe/enforce 토글 13게이트 sweep 종료(검증설계 live 11 + 데이터반증/미검증 비활성무기 OFF 2: over_extension·D6 exit_vol 3종). 전 게이트 Codex S0/S1=0. SSOT=STAGE1_REMAINING_PLAN R9 | [manage/monitor](../../flow/manage/monitor/plan.md) | POSITION_MANAGE_REDESIGN.md | manage/manage·monitor |
+| # 컴포넌트 | 단계 위치 | 현 상태 | flow (계획·설계·자료, 엔진별 1곳) | 코드(engine/) |
+|---|---|---|---|---|
+| **① 시장분석** | Stage 1 | ✅ 설계+구현 (A→A′) | [flow/observe/analysis](../../flow/observe/analysis/) (plan·research·설계) | observe/analysis·scanner·regime |
+| **② 차트패턴/방향** | Stage 1 | ✅ 설계+구현 (C-1~C-6) | [flow/decide/signal](../../flow/decide/signal/) (plan·research·설계) | decide/signal |
+| **③ 지지저항** | Stage 1 | ✅ 직교 family(deriv liq·vnode hvn) 빌드+배선+lock(R1 `7e513dd`). 남은 IC/AUC·I-2 WS·I-5 Deribit=Stage-2/데이터·인프라 게이트 | [flow/observe/analysis](../../flow/observe/analysis/) (SR 설계 co-located) | observe/analysis(zone_score·sr_levels) |
+| **④ 진입발주** | Stage 1 | ✅ ④-D′ + STEP4 6-named-scenario + W1 WS-scalp. ✅ **score-ensemble 갈아엎기 완료(2026-06-26, S4a-d)**: 진입 게이트 veto-chain(곱붕괴=fill≈0 근본) → 단일 score_min 관문(classify_grade). 활성 fill-path directional/quality veto(zone_aux 품질/adx·thesis soft·regime_engine)가 penalty 로 합류, 안전 불변식만 hard cascade. 전 슬라이스 /deep-review order-path S0/S1=0. 남은 conviction 승격·dedup·좌표정밀화=Stage-2 | [flow/decide/scenario](../../flow/decide/scenario/) (ENTRY_ORDER·ENTRY_GATE·STEP4 설계 co-located) | decide/scenario·thesis·grade, execute |
+| **⑤ 포지션관리** | Stage 1 | ✅ **전부 완료(enforce live 고정)** — S0a+S1+S2+S3(TP)+S4(thesis 무효화 청산)+S5(구조 SL backstop, GPT+Codex S0=0)+P1+carry P2/P3/P4. **observe 토글 제거→검증설계 live(df62ebc, 대표님 도리)**. 수치 cohort 튜닝=Stage 2. ✅ **R9 완료(2026-06-23)**: 타 컴포넌트 observe/enforce 토글 13게이트 sweep 종료(검증설계 live 11 + 데이터반증/미검증 비활성무기 OFF 2: over_extension·D6 exit_vol 3종). 전 게이트 Codex S0/S1=0. SSOT=STAGE1_REMAINING_PLAN R9 | [flow/manage/manage](../../flow/manage/manage/) (POSITION_MANAGE·S5 설계 co-located) | manage/manage·monitor |
 
 > ①·③ 은 둘 다 observe/analysis 엔진(코드 공유) → 계획도 한 파일에 슬라이스 구분 누적.
 

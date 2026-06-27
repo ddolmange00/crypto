@@ -57,10 +57,10 @@ backlog 후보 만들어 / 기록해둬"라고 할 때. 단순 코드 구현 노
 순서대로 확인한다. 자료가 특정 기능/API/지표/Phase/파일을 언급하면 그 코드·테스트를 `rg`로 찾아 직접 읽는다.
 
 1. `AGENTS.md` — 현재 세션 지침 + "Material Idea Intake" 섹션.
-2. `pipeline/improvements/PHASE_STATUS.md` — **유일 Phase 권위.** 현재 active Phase·next-task·
+2. `pipeline/board/PHASE_STATUS.md` — **유일 Phase 권위.** 현재 active Phase·next-task·
    Activation Board. (REGISTRY/CLAUDE 의 과거 Phase 번호로 추정 금지.)
-3. `pipeline/improvements/PROJECT_FILE_INDEX.md` — 파일 분류(역사문서/생성물/백업을 active truth 로 오인 방지).
-4. `pipeline/improvements/PHASE_FILE_INDEX.md` — 잔존 Phase 파일 처리 상태.
+3. `pipeline/board/PROJECT_FILE_INDEX.md` — 파일 분류(역사문서/생성물/백업을 active truth 로 오인 방지).
+4. `pipeline/board/PHASE_FILE_INDEX.md` — 잔존 Phase 파일 처리 상태.
 5. `pipeline/material_intake/README.md` — intake 폴더 사용규칙·routing·safety rules.
 6. `pipeline/material_intake/TEMPLATE.md` — intake record 골격(복사해서 쓴다).
 7. 최신 `pipeline/results/session_*` 1~3개 — 다른 세션 결과(중복 아이디어 방지).
@@ -129,7 +129,7 @@ backlog 후보 만들어 / 기록해둬"라고 할 때. 단순 코드 구현 노
 ### 6.2 Backlog routing — **신규 backlog SSOT = `project_brain/state/backlog/` (AB-####)**
 
 > **⚠️ 중요 staleness 교정 (2026-06-06 cutover, `project_brain/AUTHORITY.md` + `REGISTRY.md` 헤더 권위):**
-> `pipeline/improvements/REGISTRY.md` 는 **동결된 read-only 히스토리 아카이브**다 — **신규 backlog 추가 금지.**
+> `pipeline/board/REGISTRY.md` 는 **동결된 read-only 히스토리 아카이브**다 — **신규 backlog 추가 금지.**
 > 활성 backlog 의 단일 출처는 `project_brain/state/backlog/AB-####.md` 다(현재 최대 AB-0033, 읽는 순간 다시 확인).
 > AGENTS.md 의 "REGISTRY candidate" 라는 옛 용어는 **"AB backlog candidate"** 로 읽어라(목적지 = aibrain backlog).
 
@@ -144,7 +144,7 @@ routing 4분류(intake record 의 routing 컬럼):
 
 - **당신은 `project_brain/state/backlog/`·`REGISTRY.md`·`PHASE_STATUS.md` 를 직접 수정하지 않는다.**
   concrete 후보만 lead 에게 "AB 승격 제안"으로 올린다. lead 가 채택해 AB 항목을 만든다.
-- `pipeline/improvements/ideas/IMP-XXX_*.md`(세부 스펙 파일, 현재 29개)는 **세부 스펙이 필요한
+- `~/aibrain/library/domains/crypto/ideas/IMP-XXX_*.md`(세부 스펙 파일, 현재 29개)는 **세부 스펙이 필요한
   후보에만** lead 가 만든다(당신은 제안). 단순 후보는 AB frontmatter 한 줄이면 충분.
 - 새 후보는 기본적으로 "개별 자료/예시 1건 = AB/IMP 1건"이 아니다. 먼저 시스템 업그레이드 테마를
   제안하고, 필요할 때만 그 테마를 구현 가능한 슬라이스로 나눈다.

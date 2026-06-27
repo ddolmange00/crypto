@@ -5,10 +5,10 @@
 
 2. Files inspected:
 - `AGENTS.md`
-- `pipeline/improvements/PHASE_STATUS.md`
-- `pipeline/improvements/PROJECT_FILE_INDEX.md`
-- `pipeline/improvements/PHASE_GATE_CHECKLISTS.md`
-- `pipeline/improvements/REGISTRY.md`
+- `pipeline/board/PHASE_STATUS.md`
+- `pipeline/board/PROJECT_FILE_INDEX.md`
+- `pipeline/board/PHASE_GATE_CHECKLISTS.md`
+- `pipeline/board/REGISTRY.md`
 - `pipeline/results/session_20260525_1114_phase_status_sync.md`
 - `pipeline/results/session_20260525_1042_phase_2d_small_alt_hard_gate.md`
 - `engine/learn/review/shadow_runner.py`
@@ -28,8 +28,8 @@
 - `engine/learn/review/small_alt_promotion.py`
 - `tests/test_small_alt_promotion.py`
 - `bot.py`
-- `pipeline/improvements/PHASE_STATUS.md`
-- `pipeline/improvements/REGISTRY.md`
+- `pipeline/board/PHASE_STATUS.md`
+- `pipeline/board/REGISTRY.md`
 - `pipeline/results/session_20260525_1127_phase_2e_small_alt_promotion.md`
 
 4. Implementation summary:
@@ -52,7 +52,7 @@
 - `python3 -m pytest tests/test_command_smoke_2026_05_18.py tests/test_phase_gate_and_bootstrap.py tests/test_impact_scope_and_task_packet.py -q` — 19 PASS
 - `python3 scripts/phase_gate_checklist.py --phase "Phase 2-E"` — checklist reviewed before DONE marking
 - `python3 scripts/safety_invariant_check.py --paths engine/learn/review/small_alt_promotion.py bot.py tests/test_small_alt_promotion.py` — initial FAIL on forbidden field name `mainnet_execution`; fixed and rerun PASS
-- `python3 scripts/safety_invariant_check.py --paths engine/learn/review/small_alt_promotion.py bot.py tests/test_small_alt_promotion.py pipeline/improvements/PHASE_STATUS.md pipeline/improvements/REGISTRY.md` — PASS
+- `python3 scripts/safety_invariant_check.py --paths engine/learn/review/small_alt_promotion.py bot.py tests/test_small_alt_promotion.py pipeline/board/PHASE_STATUS.md pipeline/board/REGISTRY.md` — PASS
 - `python3 scripts/prompt_drift_audit.py` — PASS
 - `python3 scripts/session_bootstrap.py --json` — PASS; active phase now resolves to Phase 3 and immediate next task to Phase 3-A
 

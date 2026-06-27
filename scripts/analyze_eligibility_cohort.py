@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """eligibility verdict cohort — "suppress 로 막았을 진입이 실제 −EV 였나" 측정 (P1 §5, enforce 전 검증).
 
-근거: ``pipeline/improvements/reports/SYSTEM_DIAGNOSIS_REPORT_2026-06-12.md`` §Part 2 / §5 P1.
+근거: ``pipeline/board/reports/SYSTEM_DIAGNOSIS_REPORT_2026-06-12.md`` §Part 2 / §5 P1.
 ``engine/observe/analysis/engine_eligibility`` 가 (engine, 조건) → verdict(eligible/downsize/suppress)을 산출.
 본 분석기는 forward net-R 을 그 verdict 로 stratify 해 **eligibility 층이 손실을 줄였을지**를 cohort
 로 확정한다(enforce 전 검증).

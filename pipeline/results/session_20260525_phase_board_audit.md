@@ -12,7 +12,7 @@
 
 ## Summary
 
-`pipeline/improvements/PHASE_STATUS.md` still pointed to Active Phase 2C, while `pipeline/improvements/REGISTRY.md` had already introduced Phase 8 and Phase 9 on 2026-05-25.
+`pipeline/board/PHASE_STATUS.md` still pointed to Active Phase 2C, while `pipeline/board/REGISTRY.md` had already introduced Phase 8 and Phase 9 on 2026-05-25.
 
 The operational board was therefore stale. The current factual priority is:
 

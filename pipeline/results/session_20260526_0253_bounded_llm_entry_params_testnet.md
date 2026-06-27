@@ -11,7 +11,7 @@
 Apply the user's direction to move faster on poor current testnet PnL, but do it as a bounded `binance_virtual`-only LLM entry-parameter policy instead of letting the LLM bypass signal, risk, execution, or endpoint controls.
 
 2. Files inspected:
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `pipeline/results/session_20260526_0221_eth_parameter_sweeps.md`
 - `bot.py`
 - `engine/execute/execution/persona_classifier.py`
@@ -30,7 +30,7 @@ Apply the user's direction to move faster on poor current testnet PnL, but do it
 - `bot.py`
 - `tests/test_ai_native_entry_parameter_policy.py`
 - `tests/test_b1_b2_b3_runtime_registration.py`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `pipeline/results/session_20260526_0253_bounded_llm_entry_params_testnet.md`
 - `data/ai_native_entry_params.jsonl` (runtime-generated evidence row)
 
@@ -55,7 +55,7 @@ Apply the user's direction to move faster on poor current testnet PnL, but do it
 
 5. Tests run and exact results:
 - `python3 scripts/session_bootstrap.py` - PASS; active board loaded, runtime baseline `binance_virtual`, mainnet blocked.
-- `python3 scripts/task_packet.py --goal "Evaluate direct testnet bounded LLM entry parameter application" --paths bot.py engine/learn/ai_native engine/execute/execution engine/decide/signal config tests pipeline/improvements/PHASE_STATUS.md` - PASS.
+- `python3 scripts/task_packet.py --goal "Evaluate direct testnet bounded LLM entry parameter application" --paths bot.py engine/learn/ai_native engine/execute/execution engine/decide/signal config tests pipeline/board/PHASE_STATUS.md` - PASS.
 - `python3 -m py_compile bot.py engine/learn/ai_native/entry_parameter_policy.py tests/test_ai_native_entry_parameter_policy.py tests/test_b1_b2_b3_runtime_registration.py` - PASS after final timeout/prompt/confidence changes.
 - `python3 -m pytest tests/test_ai_native_entry_parameter_policy.py tests/test_b1_b2_b3_runtime_registration.py -q` - PASS, 12 tests passed after final timeout/prompt/confidence changes.
 - `python3 scripts/safety_invariant_check.py --paths bot.py engine/learn/ai_native/entry_parameter_policy.py tests/test_ai_native_entry_parameter_policy.py tests/test_b1_b2_b3_runtime_registration.py` - PASS after final timeout/prompt/confidence changes.

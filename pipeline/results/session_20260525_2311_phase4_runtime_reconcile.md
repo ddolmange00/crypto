@@ -5,8 +5,8 @@ Continue remaining Phase 4 work by completing enriched historical validation for
 
 2. Files inspected:
 - `AGENTS.md`
-- `pipeline/improvements/PHASE_STATUS.md`
-- `pipeline/improvements/ALGORITHM_CANDIDATES.md`
+- `pipeline/board/PHASE_STATUS.md`
+- `pipeline/board/ALGORITHM_CANDIDATES.md`
 - `pipeline/results/session_20260525_2251_phase4_enriched_validation.md`
 - `engine/infra/backtest/simulator.py`
 - `engine/infra/backtest/enriched_data_loader.py`
@@ -36,8 +36,8 @@ Continue remaining Phase 4 work by completing enriched historical validation for
 - `tests/test_nightly_backtest.py`
 - `tests/test_algorithm_candidate_lab.py`
 - `tests/test_crowded_squeeze_signal.py`
-- `pipeline/improvements/ALGORITHM_CANDIDATES.md`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/ALGORITHM_CANDIDATES.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `bot.py`
 - `engine/execute/execution/binance_virtual.py`
 - `scripts/crypto_ledger_audit.py`

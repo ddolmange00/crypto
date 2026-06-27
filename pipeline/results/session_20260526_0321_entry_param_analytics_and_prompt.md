@@ -11,7 +11,7 @@
 Proceed after bounded testnet LLM entry-parameter activation by making the result readable and actionable, then correct the prompt that was causing the model to treat an already-approved entry signal as something it could veto too easily.
 
 2. Files inspected:
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `pipeline/results/session_20260526_0253_bounded_llm_entry_params_testnet.md`
 - `engine/learn/ai_native/entry_parameter_policy.py`
 - `scripts/llm_tp_sl_outcome_analytics.py`
@@ -25,7 +25,7 @@ Proceed after bounded testnet LLM entry-parameter activation by making the resul
 - `tests/test_llm_entry_param_analytics.py`
 - `engine/learn/ai_native/entry_parameter_policy.py`
 - `tests/test_ai_native_entry_parameter_policy.py`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `pipeline/results/session_20260526_0321_entry_param_analytics_and_prompt.md`
 
 4. Implementation summary:
@@ -47,7 +47,7 @@ Proceed after bounded testnet LLM entry-parameter activation by making the resul
 - Restarted the monitored `binance_virtual` bot after prompt correction. New PID: 36421.
 
 5. Tests run and exact results:
-- `python3 scripts/task_packet.py --goal "Build read-only analytics for LLM entry parameter decisions" --paths engine/learn/ai_native/entry_parameter_policy.py data/ai_native_entry_params.jsonl data/trade_log.json scripts tests pipeline/improvements/PHASE_STATUS.md` - PASS.
+- `python3 scripts/task_packet.py --goal "Build read-only analytics for LLM entry parameter decisions" --paths engine/learn/ai_native/entry_parameter_policy.py data/ai_native_entry_params.jsonl data/trade_log.json scripts tests pipeline/board/PHASE_STATUS.md` - PASS.
 - `python3 -m py_compile scripts/llm_entry_param_analytics.py tests/test_llm_entry_param_analytics.py` - PASS.
 - `python3 -m pytest tests/test_llm_entry_param_analytics.py -q` - PASS, 3 tests passed.
 - `python3 scripts/safety_invariant_check.py --paths scripts/llm_entry_param_analytics.py tests/test_llm_entry_param_analytics.py` - PASS.

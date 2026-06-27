@@ -11,8 +11,8 @@
 Run the next Phase 4 step: actual ETH parameter sensitivity for default-off `DonchianVolumeBreakout` and `SessionRangeBreakout`, without changing `.env`, runtime policy, risk gates, broker paths, or Binance endpoint policy.
 
 2. Files inspected:
-- `pipeline/improvements/PHASE_STATUS.md`
-- `pipeline/improvements/ALGORITHM_CANDIDATES.md`
+- `pipeline/board/PHASE_STATUS.md`
+- `pipeline/board/ALGORITHM_CANDIDATES.md`
 - `pipeline/results/session_20260526_0140_candidate_parameter_sensitivity.md`
 - `scripts/algorithm_candidate_lab.py`
 - `tests/test_algorithm_candidate_lab.py`
@@ -22,8 +22,8 @@ Run the next Phase 4 step: actual ETH parameter sensitivity for default-off `Don
 3. Files changed:
 - `scripts/algorithm_candidate_lab.py`
 - `tests/test_algorithm_candidate_lab.py`
-- `pipeline/improvements/ALGORITHM_CANDIDATES.md`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/ALGORITHM_CANDIDATES.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `reports/candidate_lab/phase4_eth_donchian_strict_20260526_0200.json`
 - `reports/candidate_lab/phase4_eth_donchian_faster_20260526_0200.json`
 - `reports/candidate_lab/phase4_eth_donchian_wider_stop_20260526_0200.json`
@@ -50,7 +50,7 @@ Run the next Phase 4 step: actual ETH parameter sensitivity for default-off `Don
 - Recomputed the affected summary JSON verdicts from the raw reports after the verdict fix.
 
 5. Tests run and exact results:
-- `python3 scripts/task_packet.py --goal "Run ETH Phase 4 candidate parameter sensitivity sweeps" --paths scripts/algorithm_candidate_lab.py pipeline/improvements/ALGORITHM_CANDIDATES.md pipeline/improvements/PHASE_STATUS.md reports/candidate_lab data/backtest_cache` - PASS.
+- `python3 scripts/task_packet.py --goal "Run ETH Phase 4 candidate parameter sensitivity sweeps" --paths scripts/algorithm_candidate_lab.py pipeline/board/ALGORITHM_CANDIDATES.md pipeline/board/PHASE_STATUS.md reports/candidate_lab data/backtest_cache` - PASS.
 - `python3 -m py_compile scripts/algorithm_candidate_lab.py tests/test_algorithm_candidate_lab.py` - PASS.
 - `python3 -m pytest tests/test_algorithm_candidate_lab.py -q` - PASS, 19 tests passed.
 - `python3 scripts/safety_invariant_check.py --paths scripts/algorithm_candidate_lab.py` - PASS.

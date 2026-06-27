@@ -54,7 +54,7 @@ When public futures data and demo/testnet orderbook data diverge, Telegram and d
 
 ### Phase / Runtime Boundary
 
-`pipeline/improvements/PHASE_STATUS.md` confirms:
+`pipeline/board/PHASE_STATUS.md` confirms:
 
 - Runtime baseline is `binance_virtual`.
 - Mainnet/live trading is permanently blocked.

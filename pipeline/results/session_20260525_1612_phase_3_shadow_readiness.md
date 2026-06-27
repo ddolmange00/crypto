@@ -5,7 +5,7 @@
 
 2. Files inspected:
    - `AGENTS.md`
-   - `pipeline/improvements/PHASE_STATUS.md`
+   - `pipeline/board/PHASE_STATUS.md`
    - `pipeline/results/session_20260525_1602_runtime_restart_validation.md`
    - `pipeline/results/session_20260525_1211_phase_3_paper_shadow_validator.md`
    - `bot.py`
@@ -23,7 +23,7 @@
 3. Files changed:
    - `scripts/ai_native_shadow_readiness.py`
    - `tests/test_ai_native_shadow_readiness.py`
-   - `pipeline/improvements/PHASE_STATUS.md`
+   - `pipeline/board/PHASE_STATUS.md`
    - `pipeline/results/session_20260525_1612_phase_3_shadow_readiness.md`
 
 4. Summary:

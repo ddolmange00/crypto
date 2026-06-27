@@ -1,6 +1,6 @@
 """AI Native Core (IMP-200) — LLM 전략 레이어 + 봇 전술 레이어 분업.
 
-SSOT: pipeline/improvements/IMP-200_AI_NATIVE_CORE.md
+SSOT: pipeline/board/IMP-200_AI_NATIVE_CORE.md
 
 핵심 원칙:
 - LLM = 전략 레이어 (5~15분 주기), 봇 = 전술 레이어 (매 틱)

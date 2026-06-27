@@ -5,12 +5,12 @@
 
 2. Files inspected:
    - `AGENTS.md`
-   - `pipeline/improvements/PHASE_STATUS.md`
+   - `pipeline/board/PHASE_STATUS.md`
    - `pipeline/results/session_20260525_0914_notion_block_helper.md`
 
 3. Files changed:
    - `AGENTS.md`
-   - `pipeline/improvements/PHASE_STATUS.md`
+   - `pipeline/board/PHASE_STATUS.md`
    - `pipeline/results/session_20260525_0914_notion_block_helper.md`
    - `pipeline/results/session_20260525_0919_idea_disposition_guard.md`
 

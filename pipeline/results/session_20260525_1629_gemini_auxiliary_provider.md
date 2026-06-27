@@ -5,7 +5,7 @@
 
 2. Files inspected:
    - `AGENTS.md`
-   - `pipeline/improvements/PHASE_STATUS.md`
+   - `pipeline/board/PHASE_STATUS.md`
    - `pipeline/orchestrator.md`
    - `pipeline/prompts/researcher.md`
    - `pipeline/prompts/blog_writer.md`
@@ -35,7 +35,7 @@
    - `pipeline/prompts/researcher.md`
    - `pipeline/prompts/blog_writer.md`
    - `pipeline/prompts/blog_reviewer.md`
-   - `pipeline/improvements/PHASE_STATUS.md`
+   - `pipeline/board/PHASE_STATUS.md`
    - `pipeline/results/session_20260525_1629_gemini_auxiliary_provider.md`
 
 4. Summary:
@@ -52,7 +52,7 @@
    - `python3 -m pytest tests/test_ai_native_llm_client.py tests/test_gemini_auxiliary.py tests/test_imp201_scenario_analyzer.py tests/test_imp203_llm_reviewer.py tests/test_llm_advisor.py tests/test_llm_async_check.py -q`
    - `python3 -m pytest tests/test_ai_native_llm_client.py tests/test_gemini_auxiliary.py tests/test_imp201_scenario_analyzer.py tests/test_imp203_llm_reviewer.py tests/test_llm_advisor.py tests/test_llm_async_check.py --tb=short`
    - `python3 scripts/gemini_auxiliary.py --role research`
-   - `python3 scripts/safety_invariant_check.py --paths engine/learn/ai_native/llm_client.py engine/learn/ai_native/__init__.py scripts/gemini_auxiliary.py tests/test_ai_native_llm_client.py tests/test_gemini_auxiliary.py AGENTS.md pipeline/orchestrator.md pipeline/prompts/researcher.md pipeline/prompts/blog_writer.md pipeline/prompts/blog_reviewer.md pipeline/improvements/PHASE_STATUS.md`
+   - `python3 scripts/safety_invariant_check.py --paths engine/learn/ai_native/llm_client.py engine/learn/ai_native/__init__.py scripts/gemini_auxiliary.py tests/test_ai_native_llm_client.py tests/test_gemini_auxiliary.py AGENTS.md pipeline/orchestrator.md pipeline/prompts/researcher.md pipeline/prompts/blog_writer.md pipeline/prompts/blog_reviewer.md pipeline/board/PHASE_STATUS.md`
    - `python3 scripts/prompt_drift_audit.py`
    - `python3 scripts/ai_native_shadow_readiness.py --json`
    - `python3 scripts/llm_action_ledger.py --path data/ai_native_actions.jsonl --paper-shadow --min-dry-run-records 30 --max-dry-run-age-hours 24 --json`

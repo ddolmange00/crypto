@@ -38,7 +38,7 @@
 - MARKET_ANALYSIS §8(signal_normalize.py) → market_state_score.py 로 정정
 
 ## Changed files (문서만, 코드 .py 무변경)
-- **재작성**: `pipeline/improvements/PHASE_STATUS.md`(skeleton-first 2단계 보드, make-money 북극성, spine 표, W1~W6, 코드가드 4종)
+- **재작성**: `pipeline/board/PHASE_STATUS.md`(skeleton-first 2단계 보드, make-money 북극성, spine 표, W1~W6, 코드가드 4종)
 - **AGENTS.md**: §Work Method(skeleton-first canon) 신설 / S0/S1 완료차단→S0-only / v3 Execution Plan→Skeleton-First Guardrails / Candidate Evaluation 격하 / delegation·skill·intake 정합
 - **CLAUDE.md** §0(0-G S0-only 격하, SSOT=AGENTS Work Method 포인터; §2 정책1/2/3 보존)
 - **.claude/rules/codex_delegation.md**(§3 codex_required→review-priority, §4 S0-only, §2.4 learning_loop 격하, §9 정합; Codex 역할분담·슬래시 유지)

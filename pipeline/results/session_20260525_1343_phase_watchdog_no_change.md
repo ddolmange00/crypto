@@ -5,8 +5,8 @@
 
 2. Files inspected:
 - `AGENTS.md`
-- `pipeline/improvements/PHASE_STATUS.md`
-- `pipeline/improvements/PROJECT_FILE_INDEX.md`
+- `pipeline/board/PHASE_STATUS.md`
+- `pipeline/board/PROJECT_FILE_INDEX.md`
 - `pipeline/results/session_20260525_1328_phase_watchdog_no_change.md`
 - `data/ai_native_actions.jsonl`
 - `/tmp/cryptobot.out`

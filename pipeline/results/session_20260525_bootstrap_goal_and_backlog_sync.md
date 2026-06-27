@@ -7,7 +7,7 @@ Make new sessions understand the system implementation goal and remaining phase/
 ## Changed files
 
 - `AGENTS.md`: added the LLM-assisted dynamic futures position manager goal.
-- `pipeline/improvements/PHASE_STATUS.md`: imported remaining handoff P0/P1/P2 backlog and Phase 8 hook inventory.
+- `pipeline/board/PHASE_STATUS.md`: imported remaining handoff P0/P1/P2 backlog and Phase 8 hook inventory.
 
 ## Summary
 

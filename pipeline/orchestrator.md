@@ -1,7 +1,7 @@
 # CRYPTO_PROJECT - Agent Orchestrator Guide
 
 > Role: routing guide for creating specialist agents or specialist passes.
-> Authority: `AGENTS.md` and `pipeline/improvements/PHASE_STATUS.md` remain higher priority.
+> Authority: `AGENTS.md` and `pipeline/board/PHASE_STATUS.md` remain higher priority.
 > If multi-agent tooling is unavailable, use this as a checklist for separate Researcher/Coder/QA/Backtester passes.
 
 ---
@@ -72,7 +72,7 @@ Specialist prompts:
 12. Sub-agents do not decide Phase completion. Lead updates `PHASE_STATUS.md`
    only after evidence and tests.
 13. Every role output should follow `pipeline/results/ROLE_OUTPUT_CONTRACT.md`.
-14. Before marking Phase work done, check `pipeline/improvements/PHASE_GATE_CHECKLISTS.md`
+14. Before marking Phase work done, check `pipeline/board/PHASE_GATE_CHECKLISTS.md`
     or run `python3 scripts/phase_gate_checklist.py --phase "<phase item>"`.
 15. The final session result must list which roles were used, what they found,
     what was applied, and what was rejected or deferred.

@@ -10,7 +10,7 @@ rules.
 - `pipeline/results/session_20260525_2025_skill_routing.md`
 
 3. Summary:
-- Read `pipeline/improvements/PHASE_STATUS.md` first and confirmed the active
+- Read `pipeline/board/PHASE_STATUS.md` first and confirmed the active
   board remains Phase 3 with `binance_virtual` as the runtime baseline and
   mainnet permanently blocked.
 - Inspected `AGENTS.md` role delegation and verification sections.
@@ -36,7 +36,7 @@ rules.
   sessions.
 - For future process-doc changes, keep running
   `python3 scripts/prompt_drift_audit.py`.
-- Continue reading `pipeline/improvements/PHASE_STATUS.md` before planning or
+- Continue reading `pipeline/board/PHASE_STATUS.md` before planning or
   editing in this project.
 
 6. Phase impact:

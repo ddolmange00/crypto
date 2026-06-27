@@ -4,8 +4,8 @@
 Finish the remaining Phase 4 enriched historical validation path for `CrowdedSqueeze` candidates so candle-only zero-trade runs no longer mask whether OI/LSR/funding context was actually available.
 
 2. Files inspected:
-- `pipeline/improvements/PHASE_STATUS.md`
-- `pipeline/improvements/ALGORITHM_CANDIDATES.md`
+- `pipeline/board/PHASE_STATUS.md`
+- `pipeline/board/ALGORITHM_CANDIDATES.md`
 - `engine/infra/backtest/data_loader.py`
 - `engine/infra/backtest/simulator.py`
 - `engine/observe/scanner/binance_live_client.py`
@@ -31,8 +31,8 @@ Finish the remaining Phase 4 enriched historical validation path for `CrowdedSqu
 - `tests/test_algorithm_candidate_lab.py`
 - `tests/test_nightly_backtest.py`
 - `tests/test_crowded_squeeze_signal.py`
-- `pipeline/improvements/ALGORITHM_CANDIDATES.md`
-- `pipeline/improvements/PHASE_STATUS.md`
+- `pipeline/board/ALGORITHM_CANDIDATES.md`
+- `pipeline/board/PHASE_STATUS.md`
 - `pipeline/results/session_20260525_2251_phase4_enriched_validation.md`
 - `data/backtest_enriched/BTCUSDT_15m.jsonl`
 - `data/backtest_enriched/ETHUSDT_15m.jsonl`
