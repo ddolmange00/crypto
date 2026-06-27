@@ -117,6 +117,23 @@ data/
 
 ---
 
+## 5-D-next. D-1b 실행 순서 (대표님 확정 2026-06-27: 저위험 카테고리부터 — 다음 세션 착수점)
+
+> 패턴(파일 1개당): ①그 파일의 경로-구성 사이트 전수 grep → ②전부 `settings.<X>_path` 참조로 치환(import 경로 확인) →
+> ③`pytest` + 해당 파일 writer/reader가 settings 경로로 resolve 확인 → ④**"raw 파일명 경로구성 잔존 0" grep**(split-brain 차단) → 커밋.
+> settings 필드는 D-1 에서 정의됨(현위치 byte-identical) → 치환은 행동 불변. **봇 OFF + tar 백업 선행.**
+
+**순서 (저위험 → 고위험):**
+1. **🟢 cache/dashboard (사이트 2~3)**: btc_observe(2) · crypto_dashboard(3) · divergence_baseline(2) · cvd_divergence_baseline(2).
+2. **🟢 state 저위험 (1~3)**: risk_state(2) · enforce_ready_alerted(1) · self_evolution_scheduler(1) · data_rollup_state(1) · funnel_events · freq_kill.
+3. **🟢 observe (2~6)**: macro_metrics(2) · universe_history(2) · edge_observe(3) · would_thesis_exit(3) · would_manage_route(4) · scenario_transitions(4) · mfe_path(6).
+4. **🟡 learning 중간 (6~12)**: response_log(8) · shadow_trades(7) · ai_native_entry_params(6) · llm_advice_log(2) · evolution_history(1) · rollups · ai_native_actions(12).
+5. **🔴 kill_switch(10)**: 정책3 — 치환 후 load/block 동작 + /deep-review.
+6. **🔴 ledger/learning 고위험 (단독 집중)**: trade_journal(14) · ai_native_actions · **entry_decisions(31)** · **trade_log(57)** · positions · orders · open_excursions. trade_log=매매 SSOT, split-brain grep 최우선.
+
+→ 1~3(저위험) 묶음 치환·검증 후 **D-2(분류dir 6줄 변경 + mv + 전수 grep)** 로 그 카테고리들 먼저 이동. 4~6 은 그 뒤 신중.
+잔여 경로 하드코딩 동반 정리: `self_evolution.py:53` 절대경로 → settings.ai_native_actions_path.
+
 ## 6. 검수 게이트
 - B의 kill_switch/risk 경로, C의 prune(learning_loop lookahead), E의 entry_decisions 슬림화 = review_priority. 변경 시 `/deep-review`(focus=learning-loop/order-path) + 역할 에이전트 ≥2 적대렌즈. S0(실거래누수/kill우회/lookahead)만 즉시 차단.
 - 데이터 이동 전 백업(data/reports gitignore=git 보호 없음 → tar).
