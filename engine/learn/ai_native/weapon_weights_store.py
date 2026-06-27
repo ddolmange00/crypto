@@ -26,6 +26,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D-2)
 from engine.infra.common.atomic_io import atomic_write_json  # R1-4: atomic write SSOT
 
 logger = logging.getLogger("crypto.engine.learn.ai_native.weapon_weights_store")
@@ -34,7 +35,7 @@ logger = logging.getLogger("crypto.engine.learn.ai_native.weapon_weights_store")
 def weapon_weights_path() -> Path:
     raw = os.environ.get(
         "CRYPTO_WEAPON_WEIGHTS_PATH",
-        "/Users/ljm/CRYPTO_PROJECT/data/weapon_weights.json",
+        str(Settings.weapon_weights_path),  # 경로 SSOT (DATA_LAYER §5-D-2)
     )
     return Path(raw)
 

@@ -19,13 +19,14 @@ import re
 from pathlib import Path
 from typing import Any, Optional
 
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D-2)
 from engine.time_utils import iso_now_kst
 
 logger = logging.getLogger("crypto.engine.learn.ai_native.threshold_auto_apply")
 
 
 _ENV_PATH = Path("/Users/ljm/CRYPTO_PROJECT/.env")
-_CHANGES_PATH = Path("/Users/ljm/CRYPTO_PROJECT/data/env_changes.jsonl")
+_CHANGES_PATH = Settings.env_changes_path  # 경로 SSOT (DATA_LAYER §5-D-2)
 
 # 화이트리스트 — Ollama 가 자동 변경 가능한 env_var 만 허용.
 # 안전상: 거래 모드, 키, 백테스트 옵션 등은 자동 변경 금지.

@@ -28,7 +28,7 @@ logger = logging.getLogger("crypto.engine.learn.review.llm_trade_reviewer")
 
 
 _TRADE_LOG = Settings.trade_log_path  # 경로 SSOT (byte-id)
-_REVIEWS_PATH = Path("/Users/ljm/CRYPTO_PROJECT/data/trade_reviews.jsonl")
+_REVIEWS_PATH = Settings.trade_reviews_path  # 경로 SSOT (DATA_LAYER §5-D-2)
 
 # LLM 출력에 반드시 포함될 키
 _REQUIRED_KEYS = (

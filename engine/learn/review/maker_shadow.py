@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D-2)
 from engine.execute.execution.base import OrderSide
 from engine.execute.execution.maker_entry import compute_maker_entry_price, maker_counterfactual_snapshot
 from engine.time_utils import iso_now_kst
@@ -82,7 +83,8 @@ def _taker_fee_bps() -> float:
 
 
 def _shadow_path() -> Path:
-    return Path(os.getenv("CRYPTO_MAKER_SHADOW_PATH", "data/maker_shadow.jsonl"))
+    # 경로 SSOT (DATA_LAYER §5-D-2): 구 default "data/..." 는 cwd-상대 → canonical Settings.
+    return Path(os.getenv("CRYPTO_MAKER_SHADOW_PATH", str(Settings.maker_shadow_path)))
 
 
 # ── 순수 측정 함수(테스트 용이) ───────────────────────────────────────────

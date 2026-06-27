@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D-2)
 from engine.infra.common.atomic_io import atomic_write_json  # R1-4: atomic write SSOT
 
 logger = logging.getLogger("crypto.engine.decide.grade.engine_params_store")
@@ -33,7 +34,7 @@ logger = logging.getLogger("crypto.engine.decide.grade.engine_params_store")
 def engine_params_path() -> Path:
     return Path(os.environ.get(
         "CRYPTO_ENGINE_PARAMS_PATH",
-        "/Users/ljm/CRYPTO_PROJECT/data/engine_params.json",
+        str(Settings.engine_params_path),  # 경로 SSOT (DATA_LAYER §5-D-2)
     ))
 
 

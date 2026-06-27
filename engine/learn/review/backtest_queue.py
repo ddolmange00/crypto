@@ -15,11 +15,12 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional
 
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D-2)
 from engine.time_utils import iso_now_kst
 
 logger = logging.getLogger("crypto.engine.learn.review.backtest_queue")
 
-_QUEUE_PATH = Path("/Users/ljm/CRYPTO_PROJECT/data/backtest_queue.jsonl")
+_QUEUE_PATH = Settings.backtest_queue_path  # 경로 SSOT (DATA_LAYER §5-D-2)
 
 
 def _now_iso() -> str:

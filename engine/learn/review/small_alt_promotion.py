@@ -12,11 +12,12 @@ import logging
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D-2)
 from engine.time_utils import iso_now_kst
 
 logger = logging.getLogger("crypto.engine.learn.review.small_alt_promotion")
 
-_PROMOTION_PATH = Path("/Users/ljm/CRYPTO_PROJECT/data/small_alt_promotions.jsonl")
+_PROMOTION_PATH = Settings.small_alt_promotions_path  # 경로 SSOT (DATA_LAYER §5-D-2)
 _WORKFLOW = "small_alt_promotion_v1"
 _AUTHORITY = "review_only_no_execution_or_policy_change"
 

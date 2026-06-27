@@ -43,7 +43,7 @@ from __future__ import annotations
 
 import json
 import math
-from config.settings import PROJECT_ROOT  # 경로 SSOT (DATA_LAYER_AUDIT §5-B): parents[3] → canonical
+from config.settings import PROJECT_ROOT, Settings  # 경로 SSOT (DATA_LAYER_AUDIT §5-B/§5-D-2)
 import os
 import statistics as _st
 from collections import defaultdict
@@ -61,7 +61,7 @@ from engine.observe.regime.regime_classifier import (
 )
 
 _PROJECT_ROOT = PROJECT_ROOT
-_DEFAULT_MAP_PATH = _PROJECT_ROOT / "data" / "eligibility_map.json"
+_DEFAULT_MAP_PATH = Settings.eligibility_map_path  # 경로 SSOT (DATA_LAYER §5-D-2)
 _KST = timezone(timedelta(hours=9))
 _UNKNOWN = "?"
 

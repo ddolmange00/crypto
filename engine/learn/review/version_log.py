@@ -16,12 +16,12 @@ from pathlib import Path
 from typing import List, Optional, Sequence
 
 from engine.time_utils import iso_now_kst
-from config.settings import PROJECT_ROOT  # 경로 SSOT (DATA_LAYER_AUDIT §5-B): parents[3] → canonical
+from config.settings import PROJECT_ROOT, Settings  # 경로 SSOT (DATA_LAYER_AUDIT §5-B/§5-D-2)
 
 logger = logging.getLogger("crypto.engine.learn.review.version_log")
 
 _PROJECT_ROOT = PROJECT_ROOT
-VERSION_LOG_PATH = _PROJECT_ROOT / "data" / "version_log.jsonl"
+VERSION_LOG_PATH = Settings.version_log_path  # 경로 SSOT (DATA_LAYER §5-D-2)
 
 ENV_BUILD_ID = "CRYPTO_BUILD_ID"   # 긴급/테스트 고정 오버라이드 (version_log 보다 우선)
 UNSET_BUILD_ID = "v-unset"         # version_log 비어있고 env 도 없을 때 (정직하게 미stamp 표시)

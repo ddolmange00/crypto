@@ -20,13 +20,16 @@ import os
 from pathlib import Path
 from typing import Any, Optional
 
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D-2)
 from engine.time_utils import iso_now_kst
 
 logger = logging.getLogger("crypto.mistake_ledger")
 
-_PATH = Path("data") / "mistake_ledger.jsonl"
+# 경로 SSOT (DATA_LAYER §5-D-2): 구 Path("data")/... 는 cwd-상대(봇 외 cwd 에서 갈라짐),
+# _PROD_LEDGER 리터럴 절대 → 둘 다 canonical Settings.mistake_ledger_path 로 수렴.
+_PATH = Settings.mistake_ledger_path
 
-_PROD_LEDGER = Path("/Users/ljm/CRYPTO_PROJECT/data/mistake_ledger.jsonl")
+_PROD_LEDGER = Settings.mistake_ledger_path
 
 # summarize_ledger.recent_net_r 평균에 쓸 최근 occurrence 개수.
 _RECENT_NET_R_N = 5

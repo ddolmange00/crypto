@@ -109,7 +109,7 @@ data/
 |---|---|---|---|
 | **A. 죽은/고아 제거** | ✅ **완료(`e722bec`)** — sqlite 죽은설정(참조0) 삭제 · nightly 194 abc123 고아 삭제 · backtest_enriched 빈디렉터리 삭제. llm_advice_log·evolution_history reader 배선/cap = C로 이월 | 🟢 | ✅ |
 | **B. 경로 SSOT 수렴** | ✅ **완료(`e6d43f2`+`5cbc219`)** — engine 내 모듈별 root 재계산(`parents[3]`/`dirname×4`, 19모듈) → **canonical `config.settings.PROJECT_ROOT`** 단일 수렴(byte-identical 검증). `data_rollup.py` cwd-상대 default(`"data"`) → 절대(실 cwd 버그 제거). kill_switch(정책3) 깊이취약성 근절. **engine fragile root 잔존 0.** ⚠️ 개별 file path 는 여전히 각 모듈서 `PROJECT_ROOT/"data"/X` 빌드(full per-path settings 필드는 미완) → D 는 모듈별 서브폴더 문자열 수정 필요(root 는 canonical) | 🟠→완료 | ✅ |
-| **C. 보존정책 완성** | data_rollup prune 대상에 ai_native_actions(최우선)·reports/observe 저널군 추가 + healthcheck.log logrotate + pending_actions 생애주기 + (A이월) llm_advice_log·evolution_history reader/cap | 🟠 learning_loop(§6 검수) | ⬜ |
+| **C. 보존정책 완성** | ✅ **완료(`6dbf2ee`)** — data_rollup prune 5→13종(ai_native_actions·macro·observe 저널군 등 추가, ts="ts", 14d, gz 무손실). self_evolution 24h윈도≪14d=학습 안전 | 🟠 learning_loop(§6) | ✅ |
 | **D. 폴더 재분류 (settings-SSOT 경유 — 대표님 택)** | **방식**: ①settings 경로필드(현위치) ②사이트→`settings.X` 치환 ③분류dir값+mv. ✅ **D-1 토대(`b8de6d5`)**: settings 34 경로필드 정의(byte-identical). ✅ **D-1b 사이트치환 완료**(`936e391`·`a5a7d97`·`9ba4844`·cat4 `095ddbb`·cat5 `25c8b76`·cat6 trade_log `aee115c`·entry_decisions `a066f0b` + orphan_closer S2 fix `a4a1a1a`. trade_journal/positions/orders/open_excursions=이미 settings-SSOT/격리-파생 확인). 다음=D-2 폴더 mv. ⬜ **D-2 mv**(분류dir 6줄+파일이동 + **전수grep 동시치환** — researcher U-1 latent). ⚠️ blast radius 큼(데이터 gitignore=git보호0) → 신중·단독 권장 | 🟠 봇 OFF + split-brain 위험 | 🟢 D-1b 완료, D-2 대기 |
 | **E. 양식 업그레이드** | entry_decisions 슬림화(§4, 6.3KB→<2KB) · schema 버전 · 명칭 | 🟠 learning_loop(§6) | ⬜ (슬림화 설계 후 결정) |
 
@@ -137,6 +137,38 @@ data/
 
 **🏁 D-1b production 사이트치환 완료** (cat1~6 + entry_decisions + orphan_closer S2 fix). 모든 module-level 하드코딩 read/write 사이트가 settings SSOT 수렴(또는 이미-SSOT/격리-파생 확인). **다음 = D-2 폴더 mv**: 분류dir 6줄(ledger/learning/observe/state/cache/dashboard) + 파일이동 + **전수grep 동시치환**(would_*/scenario_transitions·data_rollup·analysis scripts·critical_data_backup·dashboard root/data_dir param·broker dead-fallback·boot_audit_hook S3 — 현재 byte-id, D-2서만 갈라짐). blast radius 큼(gitignore=git보호0) → tar 백업+단독 신중.
 **검수 패턴(확립):** review_priority 사이트는 byte-identity 스크립트(python resolve) → 전 reader/writer 사이트 grep(원자성, **stale worktree 제외 주의**) → pytest → split-brain grep → §2.5 2-lens(safety+researcher REFUTE) → 커밋.
+
+---
+
+## 5-D-2. D-2 폴더 재분류 정밀 매핑 (대표님 택 = 완전판, 2026-06-28)
+
+> 인벤토리 직접검증 결과 **범위가 D-1b 기록보다 큼**: settings 필드를 안 거치는 **straggler ~12종**(§3 설계엔 포함되나 D-1b 미수렴) 추가 발견 → 완전판은 이들도 settings-governed 로 만들어 올바른 서브폴더 안착. tar 백업 `~/CRYPTO_data_archive_d2_20260628_044020.tar.gz`(40M). 봇 OFF.
+
+**3단 스테이징(blast radius 최소화 — 코드=git보호, 데이터만 gitignore):**
+- **Commit 1**: straggler에 settings 필드 부여 + 사이트 수렴(경로=현 flat `data/X` byte-identical, **파일 미이동**). env override·`_PROD` 가드·conftest 격리 보존.
+- **Commit 2**: deferred-set raw 참조(critical_data_backup·data_rollup·scripts·healthcheck·boot_audit_hook S3)를 settings로 치환 + **double-nest 표현식 교정**(`funnel_events_path`/`freq_kill_path`/`position_state_path` 가 `rt_state_dir/"state"|"cache"/...` → dir값 변경 시 `data/state/state/...` 이중중첩 → resolved byte-identical 유지하며 표현식 정리). 여전히 미이동.
+- **Commit 3 (원자)**: 7개 분류dir 값 서브폴더로 변경 + separate-field(positions/orders/journal) ledger 라우팅 + 서브폴더 생성 + 전 파일 물리 mv. 데이터가 실제 움직이는 유일 커밋.
+
+**분류dir 값 변경(Commit 3):** `ledger_dir`→`data/ledger` · `learning_dir`→`data/learning` · `observe_dir`→`data/observe` · `obs_reports_dir`→`data/observe`(reports/→data/observe 이동) · `rt_state_dir`→`data/state` · `dashboard_dir`→`data/dashboard` · `logs_dir`→`data/logs`.
+
+**물리 이동 매핑(resolved current → target):**
+| 카테고리 | 파일 | current | target |
+|---|---|---|---|
+| **ledger/** | trade_log·open_excursions·positions_paper·positions_binance_virtual | data/ | data/ledger/ |
+| | trade_journal·paper_orders·binance_virtual_orders | reports/ | data/ledger/ |
+| **learning/** | entry_decisions·response_log·ai_native_actions·ai_native_entry_params(+_links)·shadow_trades·evolution_history·llm_advice_log·data_rollup_state·self_evolution_scheduler·rollups/ | data/ | data/learning/ |
+| | **straggler**: mistake_ledger·small_alt_promotions·backtest_queue·trade_reviews·maker_shadow·env_changes·weapon_weights·engine_params·engine_lifecycle·eligibility_map | data/ | data/learning/ |
+| **observe/** | macro_metrics·universe_history·btc_observe·divergence_baseline·cvd_divergence_baseline | data/ | data/observe/ |
+| | would_manage_route·would_thesis_exit·scenario_transitions·mfe_path·edge_observe | reports/ | data/observe/ |
+| **state/** | kill_switch·risk_state·enforce_ready_alerted·pending_actions | data/ | data/state/ |
+| | **straggler**: version_log | data/ | data/state/ |
+| | freq_kill_deque | data/cache/ | data/state/ |
+| | funnel_events·position_state·maker_entry_orders·scenario_queue(+.lock)·scenario_cooldown·pullback_queue.lock | data/state/ | data/state/ (제자리, 표현식만 정리) |
+| **dashboard/** | crypto_dashboard | data/ | data/dashboard/ |
+| **logs/** | healthcheck.log | data/ | data/logs/ |
+| (제자리) | regime_state/·cache/(backtest_cache 등)·reports/nightly·backtest_enriched | — | 변동없음 |
+
+**conftest 격리 검증(positions/orders/journal 이동 안전):** `_isolate_live_positions_path_in_tests`(conftest:171)는 `Settings.__init__.__defaults__` 를 **파일명(`d.name`)으로 매칭** 치환 → settings 값을 서브폴더로 바꿔도 `.name` 불변 → tmp redirect 유지. 메모리 "치환=격리붕괴" 경고는 *사이트 치환*에 대한 것, settings *값* 변경(서브폴더 prefix)은 무영향.
 
 ## 6. 검수 게이트
 - B의 kill_switch/risk 경로, C의 prune(learning_loop lookahead), E의 entry_decisions 슬림화 = review_priority. 변경 시 `/deep-review`(focus=learning-loop/order-path) + 역할 에이전트 ≥2 적대렌즈. S0(실거래누수/kill우회/lookahead)만 즉시 차단.

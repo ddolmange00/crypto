@@ -463,7 +463,7 @@ def _links_journal_path() -> Path:
     return Path(
         os.environ.get(
             "CRYPTO_AINC_ENTRY_PARAMS_LINKS_JOURNAL",
-            "/Users/ljm/CRYPTO_PROJECT/data/ai_native_entry_params_links.jsonl",
+            str(Settings.ai_native_entry_params_links_path),  # 경로 SSOT (DATA_LAYER §5-D-2)
         )
     )
 

@@ -147,6 +147,20 @@ class Settings:
     pending_actions_path: Path = rt_state_dir / "pending_actions.jsonl"
     crypto_dashboard_path: Path = dashboard_dir / "crypto_dashboard.json"
     healthcheck_log_path: Path = logs_dir / "healthcheck.log"
+    # straggler 수렴 (DATA_LAYER §5-D-2 Commit 1 — settings 필드 부재였던 module-level 경로.
+    # 대부분 dormant 파일 → 물리 mv 불요, learning_dir/rt_state_dir 값 변경으로 자동 안착).
+    mistake_ledger_path: Path = learning_dir / "mistake_ledger.jsonl"
+    small_alt_promotions_path: Path = learning_dir / "small_alt_promotions.jsonl"
+    backtest_queue_path: Path = learning_dir / "backtest_queue.jsonl"
+    trade_reviews_path: Path = learning_dir / "trade_reviews.jsonl"
+    maker_shadow_path: Path = learning_dir / "maker_shadow.jsonl"
+    env_changes_path: Path = learning_dir / "env_changes.jsonl"
+    weapon_weights_path: Path = learning_dir / "weapon_weights.json"
+    engine_params_path: Path = learning_dir / "engine_params.json"
+    engine_lifecycle_path: Path = learning_dir / "engine_lifecycle.json"
+    eligibility_map_path: Path = learning_dir / "eligibility_map.json"
+    ai_native_entry_params_links_path: Path = learning_dir / "ai_native_entry_params_links.jsonl"
+    version_log_path: Path = rt_state_dir / "version_log.jsonl"
 
     binance_virtual_base_url: str = BINANCE_VIRTUAL_BASE_URL
     binance_recv_window_ms: int = 5000

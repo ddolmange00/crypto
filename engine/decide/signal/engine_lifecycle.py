@@ -26,6 +26,7 @@ import os
 import threading
 from typing import Dict, List, Optional
 
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D-2)
 from engine.infra.common.atomic_io import atomic_write_json  # R1-4: atomic write SSOT
 
 # ── 상태 상수 ──────────────────────────────────────────────────────
@@ -41,7 +42,7 @@ _EXCLUDED_FROM_EVAL = frozenset({DISABLED_MAINTENANCE})
 # 평가는 하되 실발주는 막는(shadow) 상태 — 복귀 검증용.
 _SHADOW_ONLY = frozenset({EXPERIMENTAL, AUTO_SUPPRESSED})
 
-_DEFAULT_PATH = "/Users/ljm/CRYPTO_PROJECT/data/engine_lifecycle.json"
+_DEFAULT_PATH = str(Settings.engine_lifecycle_path)  # 경로 SSOT (DATA_LAYER §5-D-2)
 _HISTORY_CAP = 50  # 엔진당 전이 이력 상한(파일 비대 방지)
 
 _LOCK = threading.RLock()
