@@ -192,9 +192,8 @@ def run_once(
         # IMP-365 [S1]: --once 도 당일 손실/연속손실 한도를 디스크에서 복원 (한도 우회 방지).
         if getattr(settings, "risk_state_persist_enabled", True):
             try:
-                from pathlib import Path as _RSPath
                 risk_engine_instance.enable_persistence(
-                    str(_RSPath(settings.data_dir) / "risk_state.json"),
+                    str(settings.risk_state_path),  # 경로 SSOT (DATA_LAYER §5-D)
                     mode=settings.mode,
                 )
             except Exception as _rs_exc:  # noqa: BLE001 — 영속 실패는 스캔 차단 사유 아님

@@ -437,9 +437,8 @@ def main() -> None:
         # IMP-365 [S1]: daily_pnl/연속손실 디스크 영속 → 재시작 후 당일 손실한도 보존.
         if getattr(settings, "risk_state_persist_enabled", True):
             try:
-                from pathlib import Path as _RSPath
                 risk_engine.enable_persistence(
-                    str(_RSPath(settings.data_dir) / "risk_state.json"),
+                    str(settings.risk_state_path),  # 경로 SSOT (DATA_LAYER §5-D)
                     mode=settings.mode,
                 )
             except Exception as _rs_exc:  # noqa: BLE001

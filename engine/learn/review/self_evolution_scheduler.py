@@ -24,9 +24,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
 
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
+
 logger = logging.getLogger("crypto.engine.learn.review.self_evolution_scheduler")
 
-_STATE_PATH = Path("/Users/ljm/CRYPTO_PROJECT/data/self_evolution_scheduler.json")
+_STATE_PATH = Settings.self_evolution_scheduler_path
 
 
 def scheduler_enabled() -> bool:
