@@ -20,6 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
+from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
 from engine.learn.review.confidence_calibration import (  # noqa: E402
     build_opener_decision_ids,
     compute_auc,
@@ -65,9 +66,9 @@ ESTIMATORS = {
 def main() -> int:
     from engine.learn.review.trade_log_reader import load_raw_trades
     # R3: raw 읽기 SSOT(list-or-[] fail-soft, dead dict-wrap 제거 + 부재시 crash→[]).
-    trades = load_raw_trades("data/trade_log.json")
+    trades = load_raw_trades(str(Settings.trade_log_path))
     decs = []
-    for line in Path("data/entry_decisions.jsonl").read_text().splitlines():
+    for line in Path(Settings.entry_decisions_path).read_text().splitlines():
         line = line.strip()
         if not line:
             continue

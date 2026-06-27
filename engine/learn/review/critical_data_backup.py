@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Iterable, Sequence
 
 from engine.time_utils import KST, iso_now_kst, now_kst
-from config.settings import PROJECT_ROOT  # 경로 SSOT (DATA_LAYER_AUDIT §5-B): parents[3] → canonical
+from config.settings import PROJECT_ROOT, Settings  # 경로 SSOT (DATA_LAYER_AUDIT §5-B/§5-D-2)
 
 
 SCHEMA = "critical_backup_v1"
@@ -29,20 +29,28 @@ MANIFEST_NAME = "manifest.json"
 
 PROJECT_ROOT = PROJECT_ROOT
 DEFAULT_BACKUP_DIR = PROJECT_ROOT / "data" / "backups" / "critical"
+
+
+def _rel(p: Any) -> str:
+    # 경로 SSOT (DATA_LAYER §5-D-2): settings 절대경로 → PROJECT_ROOT 상대(_safe_relative_path 호환).
+    # 백업 타깃이 D-2 폴더 mv 를 자동 추종(split-brain 방지).
+    return Path(p).resolve().relative_to(PROJECT_ROOT.resolve()).as_posix()
+
+
 DEFAULT_TARGETS: tuple[str, ...] = (
-    "data/trade_log.json",
-    "data/kill_switch.json",
-    "data/cache/freq_kill_deque.json",
-    "data/positions_binance_virtual.json",
-    "data/state/position_state.json",
-    "data/ai_native_actions.jsonl",
-    "data/ai_native_entry_params.jsonl",
-    "data/ai_native_entry_params_links.jsonl",
-    "data/response_log.jsonl",
-    "data/archive",
-    "reports/trade_journal.jsonl",
-    "reports/binance_virtual_orders.jsonl",
-    "reports/daily_review",
+    _rel(Settings.trade_log_path),
+    _rel(Settings.kill_switch_path),
+    _rel(Settings.freq_kill_path),
+    _rel(Settings.binance_virtual_positions_path),
+    "data/state/position_state.json",   # settings 필드 없음(제자리 — D-2 미이동)
+    _rel(Settings.ai_native_actions_path),
+    _rel(Settings.ai_native_entry_params_path),
+    _rel(Settings.ai_native_entry_params_links_path),
+    _rel(Settings.response_log_path),
+    "data/archive",                     # 디렉터리(제자리)
+    _rel(Settings.journal_path),
+    _rel(Settings.binance_virtual_order_log),
+    "reports/daily_review",             # 디렉터리(제자리)
 )
 
 

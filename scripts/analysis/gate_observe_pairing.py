@@ -32,6 +32,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))
 
+from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
 from engine.learn.review.position_reconstructor import build_learning_positions  # noqa: E402
 
 _GATE_EVENT_TYPES = {"reversal_gate_observe", "sr_gate_observe"}
@@ -113,8 +114,8 @@ def _pair(ev, pos_idx, price_tol, ts_window_s):
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="gate observe↔net-R pairing (OFFLINE)")
-    ap.add_argument("--journal", default="reports/trade_journal.jsonl")
-    ap.add_argument("--trade-log", default="data/trade_log.json")
+    ap.add_argument("--journal", default=str(Settings.journal_path))
+    ap.add_argument("--trade-log", default=str(Settings.trade_log_path))
     ap.add_argument("--venue", default="paper")
     ap.add_argument("--price-tol", type=float, default=0.01, help="entry_price 매칭 허용(비율)")
     ap.add_argument("--ts-window-min", type=float, default=45.0)

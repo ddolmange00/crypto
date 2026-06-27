@@ -24,6 +24,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))
 
+from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
+
 # 봇이 새 코드(b566642)로 재시작된 시각 — 이 이후 entry_decisions 만 real-key 후보.
 POST_CHANGE_DEFAULT = "2026-06-08T03:28:50"
 
@@ -54,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="conviction 증거품질 검증 축적 모니터 (OFFLINE)")
     ap.add_argument("--since", default=POST_CHANGE_DEFAULT,
                     help="post-change cutoff ts (이 이후만 real-key 후보)")
-    ap.add_argument("--decisions", default="data/entry_decisions.jsonl")
+    ap.add_argument("--decisions", default=str(Settings.entry_decisions_path))
     args = ap.parse_args(argv)
 
     dec_path = ROOT / args.decisions if not Path(args.decisions).is_absolute() else Path(args.decisions)

@@ -27,6 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))
 
+from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
 from engine.learn.review.position_reconstructor import build_learning_positions  # noqa: E402
 
 
@@ -63,7 +64,7 @@ def _stats(nrs: list[float], gross: list[float]) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="per-engine net-R edge rollup (OFFLINE)")
-    ap.add_argument("--trade-log", default="data/trade_log.json")
+    ap.add_argument("--trade-log", default=str(Settings.trade_log_path))
     ap.add_argument("--venue", default="paper", help="paper / binance_virtual / None(전체)")
     ap.add_argument("--min-n", type=int, default=30, help="행동(억제/가중) 가능 표본 임계")
     ap.add_argument("--by-style", action="store_true", help="engine×trade_style 분해(=signal 만)")

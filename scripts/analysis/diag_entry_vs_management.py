@@ -10,12 +10,13 @@ MFE_R = mfe_pct / risk_pct (risk_pct = |entry-SL|/entry). net_R = reconstructor 
 import json, sys, statistics as st
 from collections import Counter, defaultdict
 sys.path.insert(0, ".")
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D-2)
 from engine.learn.review.position_reconstructor import reconstruct_positions
 
 SYM = sys.argv[1] if len(sys.argv) > 1 else "ETHUSDT"
 SIDE = sys.argv[2] if len(sys.argv) > 2 else "SHORT"   # SHORT|LONG|ALL
 
-rows = json.load(open("data/trade_log.json"))
+rows = json.load(open(Settings.trade_log_path))
 rows = [r for r in rows if isinstance(r, dict)]
 
 # id -> row (진입·청산 모두 id 로 색인)

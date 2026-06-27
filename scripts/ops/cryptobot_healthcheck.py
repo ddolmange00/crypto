@@ -42,7 +42,18 @@ from typing import List, Optional
 
 KST = timezone(timedelta(hours=9))
 ROOT = Path(__file__).resolve().parent.parent.parent
-PENDING = ROOT / "data" / "pending_actions.jsonl"
+# 경로 SSOT (DATA_LAYER §5-D-2): settings 수렴 → D-2 폴더 mv 자동 추종. standalone 실행 robust.
+import sys as _sys  # noqa: E402
+if str(ROOT) not in _sys.path:
+    _sys.path.insert(0, str(ROOT))
+from config.settings import Settings  # noqa: E402
+
+
+def _rel(p) -> str:
+    return Path(p).resolve().relative_to(ROOT.resolve()).as_posix()
+
+
+PENDING = Settings.pending_actions_path
 
 # 좀비 감지 임계
 WARN_MIN = 60
@@ -51,10 +62,10 @@ CPU_IDLE_THRESHOLD = 0.1  # 0.1% 미만이면 idle 의심
 
 # 갱신 추적할 상태 파일 (모니터 루프가 주기 업데이트하는 것)
 STATE_FILES = [
-    "data/state/position_state.json",   # PositionStateStore — 매 monitor_loop
-    "data/kill_switch.json",            # kill_switch persist — freq 발동 시
-    "reports/trade_journal.jsonl",      # 매 시그널/체결 이벤트
-    "reports/binance_virtual_orders.jsonl",  # 실제 주문
+    "data/state/position_state.json",   # PositionStateStore — 매 monitor_loop (settings 필드 없음, 제자리)
+    _rel(Settings.kill_switch_path),    # kill_switch persist — freq 발동 시
+    _rel(Settings.journal_path),        # 매 시그널/체결 이벤트
+    _rel(Settings.binance_virtual_order_log),  # 실제 주문
 ]
 
 

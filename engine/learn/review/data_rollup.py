@@ -30,11 +30,51 @@ from statistics import median
 from typing import Any, Dict, List, Optional, Tuple
 
 from engine.time_utils import KST, now_kst
-from config.settings import PROJECT_ROOT
+from config.settings import PROJECT_ROOT, Settings
 
 # 경로 SSOT (DATA_LAYER_AUDIT_REDESIGN §5-B): cwd 의존 상대경로 제거 → PROJECT_ROOT 절대.
 _DEFAULT_DATA_DIR = str(PROJECT_ROOT / "data")
 _DEFAULT_REPORTS_DIR = str(PROJECT_ROOT / "reports")
+
+# DATA_LAYER §5-D-2: D-2 폴더 mv 후 롤업 소스가 learning/ledger/observe/state 로 흩어짐
+# → flat data_dir/filename 모델 폐기, 파일별 settings SSOT 로 수렴. 단 테스트는 explicit
+# data_dir/reports_dir(tmp flat)를 넘기므로(격리) data_dir=None(프로덕션)=settings, explicit=flat.
+# 매핑: 파일명 → (Settings 필드, 테스트 flat-override base: 'data'|'reports').
+_ROLLUP_SRC: Dict[str, Tuple[str, str]] = {
+    "entry_decisions.jsonl": ("entry_decisions_path", "data"),
+    "shadow_trades.jsonl": ("shadow_trades_path", "data"),
+    "trade_journal.jsonl": ("journal_path", "reports"),
+    "trade_log.json": ("trade_log_path", "data"),
+    "response_log.jsonl": ("response_log_path", "data"),
+    "ai_native_entry_params.jsonl": ("ai_native_entry_params_path", "data"),
+    "ai_native_actions.jsonl": ("ai_native_actions_path", "data"),
+    "macro_metrics.jsonl": ("macro_metrics_path", "data"),
+    "universe_history.jsonl": ("universe_history_path", "data"),
+    "pending_actions.jsonl": ("pending_actions_path", "data"),
+    "would_manage_route.jsonl": ("would_manage_route_path", "reports"),
+    "scenario_transitions.jsonl": ("scenario_transitions_path", "reports"),
+    "mfe_path.jsonl": ("mfe_path_log_path", "reports"),
+    "would_thesis_exit.jsonl": ("would_thesis_exit_path", "reports"),
+    "edge_observe.jsonl": ("edge_observe_path", "reports"),
+    "data_rollup_state.json": ("data_rollup_state_path", "data"),
+}
+
+
+def _src(filename: str, data_dir: Optional[str], reports_dir: Optional[str]) -> Path:
+    """롤업 소스 경로. 프로덕션(data_dir=None)=settings SSOT, 테스트(explicit)=flat override."""
+    field, base = _ROLLUP_SRC[filename]
+    if data_dir is None:
+        return getattr(Settings, field)
+    return Path(reports_dir if base == "reports" else data_dir) / filename
+
+
+def _rollups_dir(data_dir: Optional[str]) -> Path:
+    return Settings.rollups_dir if data_dir is None else Path(data_dir) / "rollups"
+
+
+def _archive_dir(data_dir: Optional[str]) -> Path:
+    # archive 는 D-2 에서 이동 안 함(data/archive 유지). Settings.data_dir(불변 base) 기준.
+    return Settings.data_dir / "archive" if data_dir is None else Path(data_dir) / "archive"
 
 logger = logging.getLogger("crypto.data_rollup")
 
@@ -266,18 +306,17 @@ def _atomic_write_json(path: Path, data: Any) -> None:
 
 # ─── rollup ──────────────────────────────────────────────────────────────────
 
-def rollup_day(day_kst: str, *, data_dir: str = _DEFAULT_DATA_DIR, reports_dir: str = _DEFAULT_REPORTS_DIR) -> Dict[str, Any]:
-    """그날(KST) raw 를 읽어 집계 dict 생성 (멱등·재계산)."""
-    dd, rd = Path(data_dir), Path(reports_dir)
-    ed = _filter_day_jsonl(_read_jsonl(dd / "entry_decisions.jsonl"), day_kst, "ts")
-    sh = _filter_day_jsonl(_read_jsonl(dd / "shadow_trades.jsonl"), day_kst, "ts")
-    jr = _filter_day_jsonl(_read_jsonl(rd / "trade_journal.jsonl"), day_kst, "timestamp")
+def rollup_day(day_kst: str, *, data_dir: Optional[str] = None, reports_dir: Optional[str] = None) -> Dict[str, Any]:
+    """그날(KST) raw 를 읽어 집계 dict 생성 (멱등·재계산). data_dir=None=settings SSOT(프로덕션)."""
+    ed = _filter_day_jsonl(_read_jsonl(_src("entry_decisions.jsonl", data_dir, reports_dir)), day_kst, "ts")
+    sh = _filter_day_jsonl(_read_jsonl(_src("shadow_trades.jsonl", data_dir, reports_dir)), day_kst, "ts")
+    jr = _filter_day_jsonl(_read_jsonl(_src("trade_journal.jsonl", data_dir, reports_dir)), day_kst, "timestamp")
     # trade_log: IMP-318(#3) — full 집합을 SSOT 재구성(opener당 1포지션·net-R) 후 **final-close
     # KST day** 로 배정. 구 방식(row 단위 ts 날짜컷 + closer row 집계)은 partial 이중카운트 +
     # cross-day 포지션 분할이라 폐기. 전체를 한 번 재구성해야 경계 걸친 opener/closer 가 안 끊긴다.
     tl_positions: List[Any] = []
     try:
-        raw = json.loads((dd / "trade_log.json").read_text(encoding="utf-8"))
+        raw = json.loads(_src("trade_log.json", data_dir, reports_dir).read_text(encoding="utf-8"))
         if isinstance(raw, list):
             from engine.learn.review.position_reconstructor import reconstruct_positions
             from engine.learn.review.ledger_venue import resolve_active_venue, PROJECT_ENV_PATH
@@ -298,8 +337,8 @@ def rollup_day(day_kst: str, *, data_dir: str = _DEFAULT_DATA_DIR, reports_dir: 
     }
 
 
-def write_rollup(day_kst: str, agg: Dict[str, Any], *, data_dir: str = _DEFAULT_DATA_DIR) -> str:
-    out = Path(data_dir) / "rollups" / f"{day_kst}.json"
+def write_rollup(day_kst: str, agg: Dict[str, Any], *, data_dir: Optional[str] = None) -> str:
+    out = _rollups_dir(data_dir) / f"{day_kst}.json"
     _atomic_write_json(out, agg)
     return str(out)
 
@@ -342,18 +381,18 @@ def prune_raw_jsonl(
 
 # ─── scheduler gate (idempotent, dedicated state) ───────────────────────────
 
-def _state_path(data_dir: str) -> Path:
-    return Path(data_dir) / "data_rollup_state.json"
+def _state_path(data_dir: Optional[str]) -> Path:
+    return _src("data_rollup_state.json", data_dir, None)
 
 
-def _load_state(data_dir: str) -> Dict[str, Any]:
+def _load_state(data_dir: Optional[str]) -> Dict[str, Any]:
     try:
         return json.loads(_state_path(data_dir).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
 
-def _save_state(data_dir: str, state: Dict[str, Any]) -> None:
+def _save_state(data_dir: Optional[str], state: Dict[str, Any]) -> None:
     _atomic_write_json(_state_path(data_dir), state)
 
 
@@ -368,8 +407,11 @@ def should_run_daily(now: datetime, state: Dict[str, Any]) -> Optional[str]:
     return yesterday
 
 
-def run_daily_rollup(now: Optional[datetime] = None, *, data_dir: str = _DEFAULT_DATA_DIR, reports_dir: str = _DEFAULT_REPORTS_DIR) -> Optional[dict]:
-    """일일 gate: 어제 롤업(멱등) → 오래된 raw prune → state 갱신. 미실행 시 None."""
+def run_daily_rollup(now: Optional[datetime] = None, *, data_dir: Optional[str] = None, reports_dir: Optional[str] = None) -> Optional[dict]:
+    """일일 gate: 어제 롤업(멱등) → 오래된 raw prune → state 갱신. 미실행 시 None.
+
+    data_dir=None(프로덕션)=settings SSOT per-file. 테스트는 explicit data_dir/reports_dir(tmp flat).
+    """
     if not rollup_enabled():
         return None
     now = now or now_kst()
@@ -381,42 +423,42 @@ def run_daily_rollup(now: Optional[datetime] = None, *, data_dir: str = _DEFAULT
         agg = rollup_day(day, data_dir=data_dir, reports_dir=reports_dir)
         path = write_rollup(day, agg, data_dir=data_dir)
         # prune: entry_decisions(KST append) + shadow(KST). trade_log/journal 보존.
-        archive = Path(data_dir) / "archive"
+        archive = _archive_dir(data_dir)
         pruned = {}
         rd_days = retain_days()
         pruned["entry_decisions"] = prune_raw_jsonl(
-            Path(data_dir) / "entry_decisions.jsonl", ts_field="ts", retain=rd_days, now=now, archive_dir=archive)
+            _src("entry_decisions.jsonl", data_dir, reports_dir), ts_field="ts", retain=rd_days, now=now, archive_dir=archive)
         pruned["shadow"] = prune_raw_jsonl(
-            Path(data_dir) / "shadow_trades.jsonl", ts_field="ts", retain=rd_days, now=now, archive_dir=archive)
+            _src("shadow_trades.jsonl", data_dir, reports_dir), ts_field="ts", retain=rd_days, now=now, archive_dir=archive)
         # journal: 최대 무한증가 파일. consumer 는 write/recent-tail 만(>14일 과거 미사용) +
         # critical_backup 아카이브 존재 → prune 안전(ts_field=timestamp). trade_log 은 자가발전
         # 진실원이라 계속 보존(아카이브만).
         pruned["journal"] = prune_raw_jsonl(
-            Path(reports_dir) / "trade_journal.jsonl", ts_field="timestamp", retain=rd_days, now=now, archive_dir=archive)
+            _src("trade_journal.jsonl", data_dir, reports_dir), ts_field="timestamp", retain=rd_days, now=now, archive_dir=archive)
         # AB-0017: review consumers now read data/archive/*.jsonl.gz transparently
         # before these learning-adjacent logs are bounded.
         pruned["response_log"] = prune_raw_jsonl(
-            Path(data_dir) / "response_log.jsonl", ts_field="ts", retain=rd_days, now=now, archive_dir=archive)
+            _src("response_log.jsonl", data_dir, reports_dir), ts_field="ts", retain=rd_days, now=now, archive_dir=archive)
         pruned["ai_native_entry_params"] = prune_raw_jsonl(
-            Path(data_dir) / "ai_native_entry_params.jsonl", ts_field="ts", retain=rd_days, now=now, archive_dir=archive)
+            _src("ai_native_entry_params.jsonl", data_dir, reports_dir), ts_field="ts", retain=rd_days, now=now, archive_dir=archive)
         # DATA_LAYER_AUDIT §5-C: 무한 append 저널 prune 확장(gz 아카이브 = 데이터 손실 0, ts_field="ts").
         # ai_native_actions=학습입력이나 self_evolution.load_recent_actions 24h 윈도 ≪ 14d → 안전.
         # observe 저널군(would_*/scenario_transitions/mfe_path/edge_observe)=offline analyze cohort(14d live + gz 보존).
         # macro_metrics/universe_history=reader 0(순수 비대). pending_actions=ops 경보 14d aging.
         _extra_prune = [
-            (data_dir, "ai_native_actions.jsonl"),
-            (data_dir, "macro_metrics.jsonl"),
-            (data_dir, "universe_history.jsonl"),
-            (data_dir, "pending_actions.jsonl"),
-            (reports_dir, "would_manage_route.jsonl"),
-            (reports_dir, "scenario_transitions.jsonl"),
-            (reports_dir, "mfe_path.jsonl"),
-            (reports_dir, "would_thesis_exit.jsonl"),
-            (reports_dir, "edge_observe.jsonl"),
+            "ai_native_actions.jsonl",
+            "macro_metrics.jsonl",
+            "universe_history.jsonl",
+            "pending_actions.jsonl",
+            "would_manage_route.jsonl",
+            "scenario_transitions.jsonl",
+            "mfe_path.jsonl",
+            "would_thesis_exit.jsonl",
+            "edge_observe.jsonl",
         ]
-        for _dir, _fn in _extra_prune:
+        for _fn in _extra_prune:
             pruned[_fn[:-6]] = prune_raw_jsonl(
-                Path(_dir) / _fn, ts_field="ts", retain=rd_days, now=now, archive_dir=archive)
+                _src(_fn, data_dir, reports_dir), ts_field="ts", retain=rd_days, now=now, archive_dir=archive)
         state["last_rollup_date"] = now.astimezone(KST).strftime("%Y-%m-%d")
         state["last_rolled_day"] = day
         _save_state(data_dir, state)

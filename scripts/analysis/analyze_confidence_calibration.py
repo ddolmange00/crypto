@@ -24,6 +24,7 @@ from pathlib import Path
 # 프로젝트 루트 import 경로
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
+from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
 from engine.learn.review.confidence_calibration import (  # noqa: E402
     build_opener_decision_ids,
     calibrate,
@@ -60,8 +61,8 @@ def _load_decisions(path: Path) -> list[dict]:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="conviction 캘리브레이션 진단 (OFFLINE)")
-    ap.add_argument("--trade-log", default="data/trade_log.json")
-    ap.add_argument("--decisions", default="data/entry_decisions.jsonl")
+    ap.add_argument("--trade-log", default=str(Settings.trade_log_path))
+    ap.add_argument("--decisions", default=str(Settings.entry_decisions_path))
     ap.add_argument("--venue", default=None, help="paper / binance_virtual (성과 혼입 차단)")
     ap.add_argument("--bins", type=int, default=3, help="reliability bin 수")
     ap.add_argument("--ts-window-min", type=float, default=30.0,

@@ -54,13 +54,14 @@ from typing import Any, Dict, List, Optional
 
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-_DEFAULT_LOG_PATH = _PROJECT_ROOT / "data" / "trade_log.json"
+# 경로 SSOT (DATA_LAYER §5-D-2): settings 수렴 → D-2 폴더 mv 자동 추종(boot_audit_hook 이 값-import).
+from config.settings import Settings  # noqa: E402
+_DEFAULT_LOG_PATH = Settings.trade_log_path
 # ⭐ 2026-05-24 — 봇의 PositionStateStore 실제 저장 경로와 일치 (data/state/position_state.json).
-# 이전 default `data/position_state.json` 은 봇이 안 쓰는 경로 → 항상 empty 로 잡혀
-# 모든 trade_log opener 가 trade_without_state orphan 으로 오인되는 사고. 영구 수정.
-_DEFAULT_POSITION_STATE_PATH = _PROJECT_ROOT / "data" / "state" / "position_state.json"
-_DEFAULT_BROKER_POSITIONS_PATH = _PROJECT_ROOT / "data" / "positions_binance_virtual.json"
-_DEFAULT_PAPER_POSITIONS_PATH = _PROJECT_ROOT / "data" / "positions_paper.json"
+# position_state 는 settings 필드 없음 + D-2 미이동(제자리) → Settings.data_dir(불변 base)/state.
+_DEFAULT_POSITION_STATE_PATH = Settings.data_dir / "state" / "position_state.json"
+_DEFAULT_BROKER_POSITIONS_PATH = Settings.binance_virtual_positions_path
+_DEFAULT_PAPER_POSITIONS_PATH = Settings.paper_positions_path
 
 
 def _default_broker_positions_path() -> Path:
