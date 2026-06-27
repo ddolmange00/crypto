@@ -55,6 +55,7 @@ KST = _KST  # V2 alias (포팅된 로직이 KST 이름 사용)
 #   모듈은 CRYPTO_PROJECT *안* 에서 실행되므로 패키지 루트를 기준으로 잡는다.
 
 from config.settings import PROJECT_ROOT as _PROJECT_ROOT  # 경로 SSOT (DATA_LAYER_AUDIT §5-B): parents[3] → canonical
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER_AUDIT §5-D): settings.<X>_path 단일
 
 
 @dataclass(frozen=True)
@@ -2529,11 +2530,15 @@ def build_edge_observe(data_dir: str = "data") -> Dict[str, Any]:
     import statistics as _st
     _READY_N, _MAXLEN = 20, 288
     out: Dict[str, Any] = {"baselines": {}, "engines": {}}
-    for label, fname in (("positioning", "divergence_baseline.json"),
-                         ("cvd", "cvd_divergence_baseline.json")):
+    # 경로 SSOT(DATA_LAYER §5-D): writer(divergence_baseline.py)와 동일 해석 —
+    # env override(conftest 테스트 격리) → settings.<X>_path. data_dir 는 baseline 위치 결정에
+    # 더 쓰지 않음(D-2 폴더이동 시 settings 가 reader·writer 양쪽을 자동 추종 = split-brain 차단).
+    for label, env_key, settings_path in (
+        ("positioning", "CRYPTO_DIVERGENCE_BASELINE_PATH", Settings.divergence_baseline_path),
+        ("cvd", "CRYPTO_CVD_BASELINE_PATH", Settings.cvd_divergence_baseline_path)):
         syms: Dict[str, Any] = {}
         try:
-            with open(os.path.join(data_dir, fname), encoding="utf-8") as f:
+            with open(os.getenv(env_key, str(settings_path)), encoding="utf-8") as f:
                 raw = json.load(f)
         except (OSError, json.JSONDecodeError, ValueError):
             raw = {}
@@ -2911,7 +2916,10 @@ def _build_btc_anchor_card(data_dir: str, pos_by_sym: Dict[str, dict]) -> Option
     진입후보가 아니어도 '모든 코인의 기준'으로 BTC 추세·구조·가격을 상시 관찰 표시(observe-only, 매매 결정 무관).
     파일 없음/손상 → None(핀 생략, fail-soft). 보유 중이면 pos_* 표식."""
     try:
-        p = Path(data_dir) / "btc_observe.json"
+        # 경로 SSOT(DATA_LAYER §5-D): writer(bot_app/scan.py)와 동일 해석 —
+        # env override(테스트 격리) → settings.btc_observe_path. data_dir 는 위치 결정에 더
+        # 쓰지 않음(D-2 폴더이동 시 settings 가 reader·writer 양쪽 자동 추종 = split-brain 차단).
+        p = Path(os.getenv("CRYPTO_BTC_OBSERVE_PATH", str(Settings.btc_observe_path)))
         if not p.exists():
             return None
         obs = json.loads(p.read_text(encoding="utf-8", errors="ignore"))
@@ -3057,7 +3065,7 @@ __all__ = (
 if __name__ == "__main__":
     import argparse
     ap = argparse.ArgumentParser(description="Export crypto_dashboard.v2 JSON")
-    ap.add_argument("--out", default="data/crypto_dashboard.json")
+    ap.add_argument("--out", default=str(Settings.crypto_dashboard_path))  # 경로 SSOT (DATA_LAYER §5-D)
     ap.add_argument("--data-dir", default="data")
     ap.add_argument("--reports-dir", default="reports")
     ap.add_argument("--no-balance-fetch", action="store_true",

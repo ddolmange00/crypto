@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Deque, Dict, List, Optional, Tuple
 
 from engine.observe.analysis.positioning import divergence_zscore
-from config.settings import PROJECT_ROOT  # 경로 SSOT (DATA_LAYER_AUDIT §5-B): parents[3] → canonical
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER_AUDIT §5-D): settings.<X>_path 단일
 
 _LOCK = threading.RLock()
 
@@ -33,7 +33,7 @@ _LOCK = threading.RLock()
 def _default_path() -> str:
     return os.environ.get(
         "CRYPTO_DIVERGENCE_BASELINE_PATH",
-        str(PROJECT_ROOT / "data" / "divergence_baseline.json"),
+        str(Settings.divergence_baseline_path),
     )
 
 
@@ -180,7 +180,7 @@ def get_cvd_provider() -> DivergenceBaselineProvider:
         if _cvd_provider is None:
             path = os.environ.get(
                 "CRYPTO_CVD_BASELINE_PATH",
-                str(PROJECT_ROOT / "data" / "cvd_divergence_baseline.json"),
+                str(Settings.cvd_divergence_baseline_path),
             )
             try:
                 _af = max(1, int(os.environ.get("CRYPTO_DIVERGENCE_BASELINE_AUTOFLUSH", "10")))

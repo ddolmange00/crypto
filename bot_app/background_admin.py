@@ -12,6 +12,7 @@ import logging
 import os
 import time
 
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
 from bot_app.state import _state, _state_lock
 
 logger = logging.getLogger("bot")
@@ -36,7 +37,7 @@ def _maybe_export_crypto_dashboard() -> None:
         if hasattr(_scan_hb, "isoformat"):
             _scan_hb = _scan_hb.isoformat()
         export_crypto_dashboard(
-            os.getenv("CRYPTO_DASHBOARD_OUT", "data/crypto_dashboard.json"),
+            os.getenv("CRYPTO_DASHBOARD_OUT", str(Settings.crypto_dashboard_path)),
             log_path=os.getenv("CRYPTO_LOG_FILE"),
             scan_heartbeat_iso=_scan_hb,
             runtime_pid=os.getpid(),
@@ -99,7 +100,7 @@ def _maybe_alert_review_readiness() -> None:
         return
     _last_readiness_check_ts = now
     try:
-        out_path = os.getenv("CRYPTO_DASHBOARD_OUT", "data/crypto_dashboard.json")
+        out_path = os.getenv("CRYPTO_DASHBOARD_OUT", str(Settings.crypto_dashboard_path))
         with open(out_path, "r", encoding="utf-8") as fh:
             dash = _json.load(fh)
         review_queue = dash.get("review_queue") or []

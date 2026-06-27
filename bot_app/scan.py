@@ -517,9 +517,10 @@ def _run_scan_once_impl() -> Optional[str]:
                         import json as _json
                         from datetime import datetime as _dt, timezone as _tz
                         from pathlib import Path as _Path
+                        from config.settings import Settings as _Settings  # 경로 SSOT (DATA_LAYER §5-D)
                         _btc_obs = dict(_btc_mtf_state.to_dict())
                         _btc_obs["ts"] = _dt.now(_tz.utc).isoformat()
-                        _btc_obs_path = _Path("data") / "btc_observe.json"
+                        _btc_obs_path = _Path(os.getenv("CRYPTO_BTC_OBSERVE_PATH", str(_Settings.btc_observe_path)))
                         _btc_obs_path.parent.mkdir(parents=True, exist_ok=True)
                         _btc_obs_tmp = _btc_obs_path.with_suffix(".json.tmp")
                         _btc_obs_tmp.write_text(
