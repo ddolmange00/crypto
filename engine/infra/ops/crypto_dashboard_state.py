@@ -81,14 +81,15 @@ class CryptoPaths:
         root = Path(project_root) if project_root is not None else _PROJECT_ROOT
         return cls(
             project_root=root,
-            log_paper=root / "reports" / "paper_orders.jsonl",
-            log_virtual=root / "reports" / "binance_virtual_orders.jsonl",
-            paired_log=root / "data" / "trade_log.json",
-            trade_journal=root / "reports" / "trade_journal.jsonl",
-            ai_actions=root / "data" / "ai_native_actions.jsonl",
-            backtest_queue=root / "data" / "backtest_queue.jsonl",
-            shadow_trades=root / "data" / "shadow_trades.jsonl",
-            trade_reviews=root / "data" / "trade_reviews.jsonl",
+            # D-2(2026-06-28): ledger/learning 재분류. root 파라미터 유지(테스트 격리) + subdir 반영.
+            log_paper=root / "data" / "ledger" / "paper_orders.jsonl",
+            log_virtual=root / "data" / "ledger" / "binance_virtual_orders.jsonl",
+            paired_log=root / "data" / "ledger" / "trade_log.json",
+            trade_journal=root / "data" / "ledger" / "trade_journal.jsonl",
+            ai_actions=root / "data" / "learning" / "ai_native_actions.jsonl",
+            backtest_queue=root / "data" / "learning" / "backtest_queue.jsonl",
+            shadow_trades=root / "data" / "learning" / "shadow_trades.jsonl",
+            trade_reviews=root / "data" / "learning" / "trade_reviews.jsonl",
             env_path=root / ".env",
             tier_classifier=root / "engine" / "decide" / "signal" / "tier_classifier.py",
             policy_lab=root / "engine" / "infra" / "policy" / "shadow_policy_lab.py",
@@ -812,7 +813,7 @@ def _is_paper_broker(env_path: Path) -> bool:
 def _fetch_paper_cash_balance(project_root: Path) -> Optional[float]:
     """IMP-353: paper SSOT(data/positions_paper.json) 의 cash_balance(실현 현금).
     없거나(거래 전) 손상 시 None → 호출부가 starting+total 추정으로 fallback."""
-    p = Path(project_root) / "data" / "positions_paper.json"
+    p = Path(project_root) / "data" / "ledger" / "positions_paper.json"  # D-2: ledger 재분류
     if not p.exists():
         return None
     try:
@@ -2345,18 +2346,19 @@ def _build_system_diagnostics(
     dd = Path(data_dir)
     rd = Path(reports_dir)
 
-    trade_log = _safe_json(dd / "trade_log.json", [])
+    # D-2(2026-06-28): ledger/learning/state/logs 재분류. dd=data_dir(=PROJECT_ROOT/data) 기준 subdir.
+    trade_log = _safe_json(dd / "ledger" / "trade_log.json", [])
     if not isinstance(trade_log, list):
         trade_log = []
     # IMP-354: active venue 만(paper 활성 시 pnl/engine-stats/closed net-R 에 과거 binance_virtual 미혼입).
     from engine.learn.review.ledger_venue import resolve_active_venue, filter_trades_by_venue
     trade_log = filter_trades_by_venue(trade_log, resolve_active_venue(dd.parent / ".env"))
-    journal = _tail_jsonl(rd / "trade_journal.jsonl", journal_tail)
-    shadow = _tail_jsonl(dd / "shadow_trades.jsonl", shadow_tail)
-    kill = _safe_json(dd / "kill_switch.json", {}) or {}
+    journal = _tail_jsonl(dd / "ledger" / "trade_journal.jsonl", journal_tail)
+    shadow = _tail_jsonl(dd / "learning" / "shadow_trades.jsonl", shadow_tail)
+    kill = _safe_json(dd / "state" / "kill_switch.json", {}) or {}
     pos_state = _safe_json(dd / "state" / "position_state.json", {}) or {}
     regimes = _read_regimes(dd / "regime_state")
-    hc_pid, cpu, etime, hc_state_age = _read_healthcheck(dd / "healthcheck.log")
+    hc_pid, cpu, etime, hc_state_age = _read_healthcheck(dd / "healthcheck.log")  # data/ 유지(외부 crontab writer)
     # IMP-354 근본수정: loop_running 을 봇 자신의 scan heartbeat 로 판정. 봇 export 가
     # _state.last_scan_at + pid 를 주입(runtime). 미주입(standalone/test) 시 healthcheck.log fallback.
     _scan_age = _scan_age_min(scan_heartbeat_iso)
@@ -2752,7 +2754,7 @@ def build_observe_panel(data_dir: str = "data", tail: int = 800,
         "liq_trap_in_path_rate": None, "mss_aligned_rate": None, "by_symbol": [],
         "note": "데이터 누적 대기",
     }
-    path = Path(data_dir) / "entry_decisions.jsonl"
+    path = Path(data_dir) / "learning" / "entry_decisions.jsonl"  # D-2: learning 재분류
     if not path.exists():
         return empty
     try:

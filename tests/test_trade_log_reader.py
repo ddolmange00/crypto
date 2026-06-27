@@ -43,4 +43,6 @@ def test_invalid_utf8_returns_empty(tmp_path):
 
 def test_default_path_is_data_trade_log():
     assert TRADE_LOG_PATH.name == "trade_log.json"
-    assert TRADE_LOG_PATH.parent.name == "data"
+    # D-2(2026-06-28): 체결 원장 → data/ledger/ 재분류.
+    assert TRADE_LOG_PATH.parent.name == "ledger"
+    assert TRADE_LOG_PATH.parent.parent.name == "data"

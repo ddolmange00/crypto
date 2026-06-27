@@ -91,31 +91,36 @@ class Settings:
     data_dir: Path = PROJECT_ROOT / "data"
     state_dir: Path = PROJECT_ROOT / "data" / "state"
     reports_dir: Path = PROJECT_ROOT / "reports"
-    paper_order_log: Path = PROJECT_ROOT / "reports" / "paper_orders.jsonl"
+    # D-2(2026-06-28): 체결·포지션 원장 → data/ledger/ (ledger_dir 가 아래 정의이므로 명시 경로).
+    paper_order_log: Path = PROJECT_ROOT / "data" / "ledger" / "paper_orders.jsonl"
     binance_virtual_order_log: Path = (
-        PROJECT_ROOT / "reports" / "binance_virtual_orders.jsonl"
+        PROJECT_ROOT / "data" / "ledger" / "binance_virtual_orders.jsonl"
     )
     # IMP-100 (2026-05-24): 봇 재시작 시 거래소 reconcile + 디스크 metadata persist
     binance_virtual_positions_path: Path = (
-        PROJECT_ROOT / "data" / "positions_binance_virtual.json"
+        PROJECT_ROOT / "data" / "ledger" / "positions_binance_virtual.json"
     )
     # IMP-353 (2026-06-04): paper 브로커 전체 SSOT(포지션+현금) 영속 경로.
     # paper 는 거래소 reconcile 부재 → 디스크가 유일 SSOT. binance_virtual 과 별도 파일.
     paper_positions_path: Path = (
-        PROJECT_ROOT / "data" / "positions_paper.json"
+        PROJECT_ROOT / "data" / "ledger" / "positions_paper.json"
     )
-    journal_path: Path = PROJECT_ROOT / "reports" / "trade_journal.jsonl"
+    journal_path: Path = PROJECT_ROOT / "data" / "ledger" / "trade_journal.jsonl"
 
     # ── 데이터 경로 SSOT (DATA_LAYER_AUDIT §5-D) ──────────────────────────────
     # 분류 디렉터리. D-2 이동 시 여기 6줄만 신폴더로 바꾸면 하위 파일이 함께 이동(split-brain 불가).
     # 현재(D-1)는 전부 현 위치 = data/ 또는 reports/ (값 byte-identical, 행동 불변).
-    ledger_dir: Path = PROJECT_ROOT / "data"          # → data/ledger (체결·포지션 원장)
-    learning_dir: Path = PROJECT_ROOT / "data"        # → data/learning (학습루프 입력)
-    observe_dir: Path = PROJECT_ROOT / "data"         # → data/observe (record-only 관찰)
-    obs_reports_dir: Path = PROJECT_ROOT / "reports"  # → data/observe (현 reports/ 의 관찰 저널)
-    rt_state_dir: Path = PROJECT_ROOT / "data"        # → data/state (런타임 영속)
-    dashboard_dir: Path = PROJECT_ROOT / "data"       # → data/dashboard
-    logs_dir: Path = PROJECT_ROOT / "data"            # → data/logs
+    # D-2 폴더 재분류(2026-06-28): 분류dir 값을 신폴더로 — 하위 파일이 함께 이동(split-brain 불가).
+    ledger_dir: Path = PROJECT_ROOT / "data" / "ledger"      # 체결·포지션 원장
+    learning_dir: Path = PROJECT_ROOT / "data" / "learning"  # 학습루프 입력
+    observe_dir: Path = PROJECT_ROOT / "data" / "observe"    # record-only 관찰
+    obs_reports_dir: Path = PROJECT_ROOT / "data" / "observe"  # 구 reports/ 관찰 저널 → observe 통합
+    rt_state_dir: Path = PROJECT_ROOT / "data" / "state"     # 런타임 영속
+    # dashboard/logs 는 외부 결합으로 data/ 유지(이동 안 함, via-negativa): crypto_dashboard.json=
+    # 외부 STOCKBOT_V3 dashboard/app.py:35 가 data/crypto_dashboard.json 하드코딩 read ·
+    # healthcheck.log=외부 crontab 이 `>> data/healthcheck.log` write. 서브폴더 이동 시 외부 깨짐.
+    dashboard_dir: Path = PROJECT_ROOT / "data"
+    logs_dir: Path = PROJECT_ROOT / "data"
     # 개별 파일 경로(= 분류dir / 파일명). 모듈은 settings.<X>_path 만 참조(직접 구성 금지).
     trade_log_path: Path = ledger_dir / "trade_log.json"
     open_excursions_path: Path = ledger_dir / "open_excursions.json"
@@ -140,10 +145,12 @@ class Settings:
     would_thesis_exit_path: Path = obs_reports_dir / "would_thesis_exit.jsonl"
     edge_observe_path: Path = obs_reports_dir / "edge_observe.jsonl"
     kill_switch_path: Path = rt_state_dir / "kill_switch.json"
-    freq_kill_path: Path = rt_state_dir / "cache" / "freq_kill_deque.json"
+    # D-2: 구 표현식 rt_state_dir/"cache"|"state"/... 는 rt_state_dir=data 전제 — 이제 rt_state_dir=data/state
+    # 이므로 중간 subdir 제거(double-nest data/state/state·data/state/cache 방지). 둘 다 data/state/ 안착.
+    freq_kill_path: Path = rt_state_dir / "freq_kill_deque.json"
     risk_state_path: Path = rt_state_dir / "risk_state.json"
     enforce_ready_alerted_path: Path = rt_state_dir / "enforce_ready_alerted.json"
-    funnel_events_path: Path = rt_state_dir / "state" / "funnel_events.jsonl"
+    funnel_events_path: Path = rt_state_dir / "funnel_events.jsonl"
     pending_actions_path: Path = rt_state_dir / "pending_actions.jsonl"
     crypto_dashboard_path: Path = dashboard_dir / "crypto_dashboard.json"
     healthcheck_log_path: Path = logs_dir / "healthcheck.log"

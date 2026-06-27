@@ -8,7 +8,10 @@ from engine.infra.ops.crypto_dashboard_state import build_observe_panel
 
 
 def _write(path, rows):
-    path.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+    # D-2(2026-06-28): build_observe_panel 가 data_dir/"learning"/entry_decisions.jsonl 읽음 → learning/ 경유.
+    target = path.parent / "learning" / path.name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
 
 
 def test_empty_when_missing(tmp_path):
@@ -63,7 +66,8 @@ def test_per_symbol_derived_fields():
             "scenario_dominant": "C_break", "eqs_grade": "poor", "eqs_rr": 0.6,
             "mss_aligned": False, "btc_trend_confidence": 0.3}},
     ]
-    (d / "entry_decisions.jsonl").write_text("\n".join(_j.dumps(r) for r in rows), encoding="utf-8")
+    (d / "learning").mkdir(parents=True, exist_ok=True)  # D-2: learning/ 재분류
+    (d / "learning" / "entry_decisions.jsonl").write_text("\n".join(_j.dumps(r) for r in rows), encoding="utf-8")
     panel = build_observe_panel(data_dir=str(d))
     syms = {s["symbol"]: s for s in panel["by_symbol"]}
     btc = syms["BTCUSDT"]
@@ -93,7 +97,8 @@ def test_trade_thesis_fields():
             "eqs_grade": "good", "eqs_rr": 2.8, "liq_trap_in_path": False, "mss_aligned": True,
             "btc_trend_confidence": -0.67},
     }]
-    (d / "entry_decisions.jsonl").write_text("\n".join(_j.dumps(r) for r in rows), encoding="utf-8")
+    (d / "learning").mkdir(parents=True, exist_ok=True)  # D-2: learning/ 재분류
+    (d / "learning" / "entry_decisions.jsonl").write_text("\n".join(_j.dumps(r) for r in rows), encoding="utf-8")
     s = {x["symbol"]: x for x in build_observe_panel(data_dir=str(d))["by_symbol"]}["FILUSDT"]
     assert s["engine"] == "Breakdown"
     assert s["trade_style"] == "day"
@@ -118,7 +123,8 @@ def test_handles_missing_context_keys(tmp_path):
 
 
 def test_skips_malformed_lines(tmp_path):
-    (tmp_path / "entry_decisions.jsonl").write_text(
+    (tmp_path / "learning").mkdir(parents=True, exist_ok=True)  # D-2: learning/ 재분류
+    (tmp_path / "learning" / "entry_decisions.jsonl").write_text(
         '{"symbol":"BTCUSDT","context":{"eqs_grade":"good"}}\nNOT_JSON\n', encoding="utf-8")
     panel = build_observe_panel(data_dir=str(tmp_path))
     assert panel["n"] == 1

@@ -463,6 +463,9 @@ from engine.infra.ops.crypto_dashboard_state import (
 def _make_paths(tmp_path: _Path, env: str = "BOT_MODE=binance_virtual\nSTARTING_BALANCE_USDT=5000\n") -> CryptoPaths:
     (tmp_path / "reports").mkdir(exist_ok=True)
     (tmp_path / "data").mkdir(exist_ok=True)
+    # D-2(2026-06-28): CryptoPaths.default 가 data/{ledger,learning,observe,state} 서브폴더 사용.
+    for _sub in ("ledger", "learning", "observe", "state"):
+        (tmp_path / "data" / _sub).mkdir(parents=True, exist_ok=True)
     (tmp_path / ".env").write_text(env, encoding="utf-8")
     return CryptoPaths.default(tmp_path)
 
@@ -1298,16 +1301,18 @@ def test_fetch_paper_cash_balance(tmp_path, monkeypatch):
     import json as _json
     import engine.infra.ops.crypto_dashboard_state as mod
     root = tmp_path
-    (root / "data").mkdir()
+    # D-2(2026-06-28): paper 포지션 SSOT → data/ledger/positions_paper.json 재분류.
+    (root / "data" / "ledger").mkdir(parents=True)
+    pp = root / "data" / "ledger" / "positions_paper.json"
     # 없을 때 → None
     assert mod._fetch_paper_cash_balance(root) is None
     # 있을 때 → cash_balance
-    (root / "data" / "positions_paper.json").write_text(
+    pp.write_text(
         _json.dumps({"cash_balance": 5123.45, "positions": {}}), encoding="utf-8"
     )
     assert mod._fetch_paper_cash_balance(root) == 5123.45
     # 손상 → None (fail-soft)
-    (root / "data" / "positions_paper.json").write_text("{bad json", encoding="utf-8")
+    pp.write_text("{bad json", encoding="utf-8")
     assert mod._fetch_paper_cash_balance(root) is None
 
 

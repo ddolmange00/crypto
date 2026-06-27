@@ -45,7 +45,8 @@ def test_scenario_queue_state_path_unchanged_after_move():
     assert sq._ROOT == root
     assert sq._STATE_PATH == root / "data" / "state" / "scenario_queue.json"
     assert sq._COOLDOWN_PATH == root / "data" / "state" / "scenario_cooldown.json"
-    assert sq._JOURNAL_PATH == root / "reports" / "scenario_transitions.jsonl"
+    # D-2(2026-06-28): scenario_transitions 저널 → data/observe/ (settings SSOT). state/cooldown=제자리.
+    assert sq._JOURNAL_PATH == root / "data" / "observe" / "scenario_transitions.jsonl"
 
 
 def test_production_callers_use_scenario_paths_for_p5_modules():
