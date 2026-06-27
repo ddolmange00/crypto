@@ -40,7 +40,15 @@
 - 대안 명칭: `runner/`·`botcore/` — `bot_app` 권장(앱 레이어 의미 명확, `bot.py`와 비충돌).
 
 ### 2-2. `scripts/` 139개 → 카테고리 서브폴더 (2-레벨)
-접두어/기능 기반 의미 카테고리 (≤7개, 과다생성 방지):
+> ⚠️ **위험 재평가(2026-06-27 발견): scripts/ 는 heavily-imported 패키지다.** `from scripts.X import` 가
+> **tests + engine 런타임 포함 ~40곳**에서 사용 (예: `engine/learn/review/weekly_review.py` →
+> `scripts.p4_counterfactual_analytics`, `boot_audit_hook.py` → `scripts.crypto_ledger_audit` = **봇 런타임 의존**).
+> ~28개 스크립트가 `scripts.X` 모듈로 import됨. 서브폴더 이동 시: ①각 서브폴더 `__init__.py` 패키지화
+> ②`from scripts.X` → `from scripts.<cat>.X` **~40 import 사이트 갱신** ③스크립트 상호 import 갱신
+> ④settings 권한·doc 경로 ⑤**전체 pytest + 봇 부팅**(런타임 import 깨지면 봇 안 뜸). = **🟠 高위험(설계의 "중"보다 상향)**.
+>
+> **권장: Phase B는 단독 집중 세션**(mega-세션 말미 강행 금지). 또는 안전 서브셋(아래 분류 중 *imported-as-package
+> 아닌* 순수 standalone만 우선 이동, ~28 imported 모듈은 scripts/ 루트 유지). 카테고리(접두어 기반):
 
 | 서브폴더 | 대상(접두어) | 예 |
 |---|---|---|
@@ -142,7 +150,7 @@ tags: [crypto, ...]
 | Phase | 내용 | 위험 | 가역 |
 |---|---|---|---|
 | **A. Obsidian 활성화** | Home.md MOC + Dataview 대시보드 + frontmatter 표준 문서화 | 🟢 무위험(md+config만, 코드 무관) | 완전 |
-| **B. scripts/ 카테고리화** | 139개 → 7 서브폴더 + 실행경로/권한 갱신 | 🟡 중(경로참조) | git |
+| **B. scripts/ 카테고리화** | 139개 → 7 서브폴더 + 패키지화(__init__) + **~40 `from scripts.X` import 갱신**(tests+engine 런타임) + 실행경로/권한 | 🟠 **高**(2-2 재평가) — 단독세션 권장 | git |
 | **C. bot_app/ 패키지화** | 9개 → bot_app/ + import 23곳 치환 + pytest 전수 | 🟠 코드 리팩터 | git |
 | **D. 지침 업데이트** | §5 (frontmatter 의무·코드배치·hook) | 🟢 문서 | 완전 |
 
