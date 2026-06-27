@@ -30,8 +30,15 @@ import statistics
 from collections import defaultdict
 from typing import Any, Optional
 
+import sys  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+if str(Path(__file__).resolve().parents[2]) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
+
 _DEFAULT_LOG_PATH = os.environ.get(
-    "CRYPTO_TRADE_LOG_PATH", "/Users/ljm/CRYPTO_PROJECT/data/trade_log.json"
+    "CRYPTO_TRADE_LOG_PATH", str(Settings.trade_log_path)
 )
 # dashboard SSOT(_is_crypto_closer) 와 동일 close 집합 — orphan_auto_close 포함(분모 정직성).
 _CLOSE_NOTES = {"partial_close", "full_close", "orphan_auto_close"}

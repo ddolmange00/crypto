@@ -34,8 +34,9 @@ from engine.observe.analysis.engine_eligibility import (  # noqa: E402
     build_eligibility_map,
     feature_buckets_from_context,
 )
+from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
 
-_OUT_PATH = ROOT / "data" / "eligibility_map.json"
+_OUT_PATH = Settings.eligibility_map_path
 
 
 def _build_rows(venue: str):

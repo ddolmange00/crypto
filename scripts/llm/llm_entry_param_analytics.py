@@ -19,12 +19,13 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from engine.learn.review.archive_jsonl import load_jsonl_with_archives
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D-2)
 
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_ENTRY_JOURNAL = ROOT / "data" / "ai_native_entry_params.jsonl"
-DEFAULT_TRADE_LOG = ROOT / "data" / "trade_log.json"
-DEFAULT_LINKS_JOURNAL = ROOT / "data" / "ai_native_entry_params_links.jsonl"  # IMP-122-B
+DEFAULT_ENTRY_JOURNAL = Settings.ai_native_entry_params_path
+DEFAULT_TRADE_LOG = Settings.trade_log_path
+DEFAULT_LINKS_JOURNAL = Settings.ai_native_entry_params_links_path  # IMP-122-B
 
 REQUIRED_FIELDS = {"ts", "symbol", "mode", "applied", "reason"}
 APPLIED_REQUIRED_FIELDS = {

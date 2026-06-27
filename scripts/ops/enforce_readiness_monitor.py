@@ -18,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
 
 
 def collect(venue: str = "paper", min_n: int = 30):
@@ -59,7 +60,7 @@ def collect(venue: str = "paper", min_n: int = 30):
     # SEQ 3축 — 분석기 미작성(decision_id enrich 후 cohort 누적 대기). 현황만 보고.
     try:
         from collections import Counter
-        journal = ROOT / "reports" / "trade_journal.jsonl"
+        journal = Settings.journal_path
         seq_n = 0
         seq_with_did = 0
         if journal.exists():

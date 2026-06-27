@@ -35,8 +35,11 @@ from typing import Optional, Tuple
 
 KST = timezone(timedelta(hours=9))
 ROOT = Path(__file__).resolve().parent.parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
 LOGS = ROOT / "logs"
-PENDING = ROOT / "data" / "pending_actions.jsonl"
+PENDING = Settings.pending_actions_path
 WARN_MIN = 30
 CRIT_MIN = 60
 

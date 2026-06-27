@@ -46,10 +46,11 @@ from scripts.llm.llm_tp_sl_outcome_analytics import (
     _safe_float,
 )
 from engine.learn.review.archive_jsonl import load_jsonl_with_archives
+from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D-2)
 
-_DEFAULT_TRADE_LOG = Path("data") / "trade_log.json"
-_DEFAULT_RESPONSE_LOG = Path("data") / "response_log.jsonl"
-_DEFAULT_ACTION_LOG = Path("data") / "ai_native_actions.jsonl"  # IMP-317 LLM 액션 저널
+_DEFAULT_TRADE_LOG = Settings.trade_log_path
+_DEFAULT_RESPONSE_LOG = Settings.response_log_path
+_DEFAULT_ACTION_LOG = Settings.ai_native_actions_path  # IMP-317 LLM 액션 저널
 SCHEMA = "p4_counterfactual_v1"
 
 

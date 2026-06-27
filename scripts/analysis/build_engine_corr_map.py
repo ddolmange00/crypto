@@ -79,7 +79,9 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-ENTRY_DECISIONS = ROOT / "data" / "entry_decisions.jsonl"
+from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
+
+ENTRY_DECISIONS = Settings.entry_decisions_path
 _OUT_PATH = ROOT / "data" / "engine_corr_map.json"
 
 _PAIR_SEP = "+"  # 엔진명은 CamelCase alnum → '+' 충돌 없음 (prior 표기 "Breakdown+LSR" 정합)

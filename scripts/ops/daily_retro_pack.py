@@ -38,12 +38,13 @@ if str(ROOT) not in sys.path:
 
 from engine.learn.review.position_reconstructor import reconstruct_positions  # noqa: E402
 from engine.learn.review.archive_jsonl import load_jsonl_with_archives  # noqa: E402
+from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
 
 KST = timezone(timedelta(hours=9))
-TRADE_LOG = ROOT / "data" / "trade_log.json"
-ENTRY_DECISIONS = ROOT / "data" / "entry_decisions.jsonl"
-MFE_PATH = ROOT / "reports" / "mfe_path.jsonl"
-RESPONSE_LOG = ROOT / "data" / "response_log.jsonl"
+TRADE_LOG = Settings.trade_log_path
+ENTRY_DECISIONS = Settings.entry_decisions_path
+MFE_PATH = Settings.mfe_path_log_path
+RESPONSE_LOG = Settings.response_log_path
 
 
 def _kst_date(ts: str) -> str:

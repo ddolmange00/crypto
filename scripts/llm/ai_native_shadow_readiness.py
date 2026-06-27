@@ -32,8 +32,11 @@ except ModuleNotFoundError:  # pragma: no cover - supports direct script executi
 
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
 DEFAULT_ENV = ROOT / ".env"
-DEFAULT_BROKER_POSITIONS = ROOT / "data" / "positions_binance_virtual.json"
+DEFAULT_BROKER_POSITIONS = Settings.binance_virtual_positions_path
 DEFAULT_LOCAL_STATE = ROOT / "data" / "state" / "position_state.json"
 SAFE_ENV_KEYS = {
     "CRYPTO_AI_NATIVE_ENABLED",

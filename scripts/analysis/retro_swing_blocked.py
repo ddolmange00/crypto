@@ -7,11 +7,17 @@ shadow_trades.jsonl 의 짧은 horizon(60~90분)으론 본전이어도, 스윙(�
 block_reason 별 집계 + 'MFE 큰데 막힌 자리'(스윙 기회 놓침 후보) 식별. 봇 무변경.
 """
 import json
+import sys
 import urllib.request
 from collections import defaultdict
 from datetime import datetime
+from pathlib import Path
 
-SHADOW = "/Users/ljm/CRYPTO_PROJECT/data/shadow_trades.jsonl"
+if str(Path(__file__).resolve().parents[2]) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
+
+SHADOW = str(Settings.shadow_trades_path)
 HORIZON_BARS = 24       # 1h 봉 24개 = 24h 스윙
 MIN_BARS = 6            # 후행 6h 미만이면 스킵(미래라 데이터 부족)
 

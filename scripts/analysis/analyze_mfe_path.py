@@ -32,11 +32,11 @@ from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PATH_JSONL = ROOT / "reports" / "mfe_path.jsonl"
-TRADE_LOG = ROOT / "data" / "trade_log.json"
-
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
+PATH_JSONL = Settings.mfe_path_log_path
+TRADE_LOG = Settings.trade_log_path
 
 R_LEVELS = (0.25, 0.33, 0.5, 1.0)
 AGE_BUCKETS = (0.25, 0.5, 0.75)  # <0.25 / <0.5 / <0.75 / ≥0.75

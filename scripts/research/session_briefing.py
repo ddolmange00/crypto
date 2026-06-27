@@ -11,8 +11,13 @@
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
+
+if str(Path(__file__).resolve().parents[2]) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
 
 ROOT = Path(os.getcwd())   # 현재 프로젝트 디렉토리
 COMPANY_OS = Path.home() / ".claude" / "company_os"
@@ -96,7 +101,7 @@ def gather_briefing() -> dict:
     }
 
     # 5. pending_actions (봇 자동 기록)
-    pending_path = ROOT / "data" / "pending_actions.jsonl"
+    pending_path = Settings.pending_actions_path
     pending = _load_jsonl(pending_path)
     unresolved = [p for p in pending if not p.get("resolved")]
     briefing["pending"] = {

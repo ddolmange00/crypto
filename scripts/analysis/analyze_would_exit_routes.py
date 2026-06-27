@@ -23,6 +23,7 @@ from typing import Dict, List
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
 
 from engine.learn.review.feature_ic import categorical_net_r  # noqa: E402
 
@@ -31,7 +32,7 @@ def load_netr(venue: str = "paper") -> dict:
     """decision_id → net-R (reconstructor SSOT, opener_id→decision_id 환원). feature_ic_registry 동형."""
     from engine.learn.review.position_reconstructor import build_learning_positions
     from engine.learn.review.trade_log_reader import load_raw_trades
-    trades = load_raw_trades(ROOT / "data" / "trade_log.json")
+    trades = load_raw_trades(Settings.trade_log_path)
     id2dec = {str(t.get("id")): str(t.get("decision_id"))
               for t in trades if t.get("id") and t.get("decision_id")}
     out: Dict[str, float] = {}
@@ -100,8 +101,8 @@ def cohort_would_manage_route(events: List[dict], netr: Dict[str, float]) -> dic
 
 def main(venue: str = "paper") -> None:
     netr = load_netr(venue)
-    wte = read_jsonl(ROOT / "reports" / "would_thesis_exit.jsonl")
-    wmr = read_jsonl(ROOT / "reports" / "would_manage_route.jsonl")
+    wte = read_jsonl(Settings.would_thesis_exit_path)
+    wmr = read_jsonl(Settings.would_manage_route_path)
     _wmr_did = sum(1 for e in wmr if e.get("decision_id"))
     _wte_did = sum(1 for e in wte if e.get("decision_id"))
     print(f"[venue={venue}] net-R decisions={len(netr)} | "

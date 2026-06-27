@@ -40,8 +40,13 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
+
 _DEFAULT_LOG = "/tmp/cryptobot.log"
-_DEFAULT_JOURNAL = str(Path(__file__).resolve().parents[2] / "reports" / "trade_journal.jsonl")
+_DEFAULT_JOURNAL = str(Settings.journal_path)
 
 # 진입 전 게이트(로그) — 메시지 본문의 reason 키워드 → 정규화된 게이트명.
 # 순서 = 대략적 파이프라인 단계(앞쪽이 더 이른 차단). per-candidate 추적이 아니라

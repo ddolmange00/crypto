@@ -15,13 +15,16 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
 KST = timezone(timedelta(hours=9))
 DEFAULT_MIN_START_AFTER = "2026-05-26T16:14:00+09:00"
 DEFAULT_LOG_PATHS = [
     Path("/tmp/cryptobot.out"),
     Path("/tmp/cryptobot.log"),
 ]
-DEFAULT_LINKS_JOURNAL = ROOT / "data" / "ai_native_entry_params_links.jsonl"
+DEFAULT_LINKS_JOURNAL = Settings.ai_native_entry_params_links_path
 
 
 try:

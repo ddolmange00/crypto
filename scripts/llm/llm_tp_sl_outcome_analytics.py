@@ -20,8 +20,11 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_ACTION_JOURNAL = ROOT / "data" / "ai_native_actions.jsonl"
-DEFAULT_TRADE_LOG = ROOT / "data" / "trade_log.json"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
+DEFAULT_ACTION_JOURNAL = Settings.ai_native_actions_path
+DEFAULT_TRADE_LOG = Settings.trade_log_path
 
 TP_SL_ACTIONS = {
     "TIGHTEN_SL",

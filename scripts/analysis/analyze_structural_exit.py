@@ -41,9 +41,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-ENTRY_DECISIONS = ROOT / "data" / "entry_decisions.jsonl"
-MFE_PATH = ROOT / "reports" / "mfe_path.jsonl"
-TRADE_LOG = ROOT / "data" / "trade_log.json"
+from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
+ENTRY_DECISIONS = Settings.entry_decisions_path
+MFE_PATH = Settings.mfe_path_log_path
+TRADE_LOG = Settings.trade_log_path
 
 # 실제 exit_reason 어휘(trade_log): TIME_STOP·HARD_SL_HIT·TRAILING_SL_HIT·TP1/TP2_HIT·
 # REVERSE_SIGNAL_EXIT·BREAKEVEN_SL_HIT·MANUAL_CLOSE·REPAIR_RECONSTRUCTED.

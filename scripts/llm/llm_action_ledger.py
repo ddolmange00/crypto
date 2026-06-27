@@ -13,7 +13,10 @@ from typing import Dict, Iterable, List, Optional, Sequence
 
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_JOURNAL = ROOT / "data" / "ai_native_actions.jsonl"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
+DEFAULT_JOURNAL = Settings.ai_native_actions_path
 REQUIRED_FIELDS = {
     "ts",
     "symbol",

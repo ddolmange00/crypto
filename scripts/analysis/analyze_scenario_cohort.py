@@ -44,7 +44,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-JOURNAL = ROOT / "reports" / "scenario_transitions.jsonl"
+from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
+JOURNAL = Settings.scenario_transitions_path
 
 _REACHED = ("ENTER_1", "ENTER_2")
 
@@ -165,7 +166,7 @@ def _netr_by_decision(venue: str):
         from engine.learn.review.position_reconstructor import reconstruct_positions
     except ImportError:
         return {}
-    tl = ROOT / "data" / "trade_log.json"
+    tl = Settings.trade_log_path
     if not tl.exists():
         return {}
     try:

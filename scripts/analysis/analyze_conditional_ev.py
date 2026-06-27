@@ -25,6 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
 
 KST = timezone(timedelta(hours=9))
 
@@ -36,7 +37,7 @@ def _load_netr(venue: str):
     from engine.learn.review.position_reconstructor import build_learning_positions
     from engine.learn.review.trade_log_reader import load_raw_trades
     # R3: raw 읽기 SSOT(list-or-[] fail-soft, 과거 dead dict-wrap 폴백 제거 + 부재시 crash→[]).
-    trades = load_raw_trades(ROOT / "data" / "trade_log.json")
+    trades = load_raw_trades(Settings.trade_log_path)
     id2dec = {str(t.get("id")): str(t.get("decision_id"))
               for t in trades if t.get("id") and t.get("decision_id")}
     out = {}
@@ -51,7 +52,7 @@ def _load_netr(venue: str):
 
 def _load_context():
     decs = {}
-    fp = ROOT / "data" / "entry_decisions.jsonl"
+    fp = Settings.entry_decisions_path
     for line in fp.read_text(encoding="utf-8", errors="ignore").splitlines():
         try:
             d = json.loads(line)

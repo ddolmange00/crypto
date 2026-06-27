@@ -37,7 +37,8 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parent.parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-SHADOW_PATH = ROOT / "data" / "shadow_trades.jsonl"
+from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
+SHADOW_PATH = Settings.shadow_trades_path
 KST = ZoneInfo("Asia/Seoul")
 
 # borderline = value 가 threshold 의 이 비율 이상이지만 미달(아슬아슬하게 놓침).

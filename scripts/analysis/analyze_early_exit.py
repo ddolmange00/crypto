@@ -26,9 +26,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-TRADE_LOG = ROOT / "data" / "trade_log.json"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
+TRADE_LOG = Settings.trade_log_path
 
 # capture 분석에서 "이익 기회 있던" 청산 기준 — mfe 가 이 % 이상 났을 때만 capture 계산.
 _MFE_MIN_PCT = 0.1
