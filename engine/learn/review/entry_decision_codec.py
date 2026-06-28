@@ -2,8 +2,10 @@
 
 목적: entry_decisions 레코드(~5.6KB)의 89%가 ``context``(186 피처)인데, 측정 결과 그
 context 바이트의 **69%가 긴 키 이름**(예 ``zstr_sup_family_confluence``)이고 값은 31%뿐이다.
-키 이름은 IC 분석에 정보가치 0(피처 식별자) → **버전드 키-단축으로 무손실 슬림**한다:
-전 186 피처를 보존(IC 능력 불변)하면서 디스크만 ~57% 절감.
+키 이름은 IC 분석에 정보가치 0(피처 식별자) → **버전드 키-단축으로 슬림**한다:
+전 186 피처를 보존(키 100% 복원 = IC 능력 불변)하면서 디스크 ~40% 절감.
+**정직 표기: "분석-무손실"** — 키는 비트-무손실 복원이나, 값은 float 6 유효숫자 반올림 +
+``None`` 값 drop(.get 소비자엔 무영향). IC/분석엔 무손실이나 원 float 비트는 비복원.
 
 설계:
 - ``context`` 키만 단축(top-level 16키·``bases`` 는 무변경 = byte-identical, top만 읽는 소비자 무영향).
@@ -18,11 +20,15 @@ context 바이트의 **69%가 긴 키 이름**(예 ``zstr_sup_family_confluence`
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
-SCHEMA_VERSION = 2
-_CS_KEY = "cs"  # context-schema 마커 (top-level). v1 레코드엔 없음.
+logger = logging.getLogger("crypto.entry_decision_codec")
+
+SCHEMA_VERSION = 2          # writer 가 부여하는 현재 인코딩 버전
+_CS_KEY = "cs"              # context-schema 마커 (top-level). v1 레코드엔 없음.
+_DECODABLE_VERSIONS = frozenset({2})  # decode 가 아는 버전(write 상수와 분리 — 상수 bump 가 v2 복원을 끄지 않게).
 
 # ⚠️ APPEND-ONLY 스냅샷 (2026-06-28, 전 57541 레코드 union). 절대 재정렬/삭제 금지.
 # 새 context 피처 추가 시 이 튜플 *끝* 에만 추가(코드=인덱스라 시프트=과거 레코드 오독).
@@ -109,7 +115,14 @@ def encode_context(ctx: Dict[str, Any]) -> Dict[str, Any]:
     for k, v in ctx.items():
         if v is None:  # null drop(.get 소비자 무영향 — 부재=None)
             continue
-        out[_KEY_TO_CODE.get(k, k)] = _round_floats(v)  # 미등록 키 = full passthrough
+        code = _KEY_TO_CODE.get(k)
+        if code is None:  # 미등록 신규 피처 = full passthrough
+            # 가드: 미등록 키가 기존 코드(≤2자)와 충돌하면 decode 가 엉뚱한 피처로 복원 → full 보존 불가.
+            # 모든 등록 피처명 ≥3자라 정상은 불충돌. ≤2자 신규 피처는 _CONTEXT_KEYS 에 등록 필수.
+            if k in _CODE_TO_KEY:
+                logger.warning("entry_decision_codec: 미등록 키 %r 가 코드와 충돌 — _CONTEXT_KEYS 등록 필요", k)
+            code = k
+        out[code] = _round_floats(v)
     return out
 
 
@@ -130,14 +143,22 @@ def encode_record(rec: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def decode_record(rec: Dict[str, Any]) -> Dict[str, Any]:
-    """레코드 역직렬화 직후 디코딩. v2(cs 마커)면 context 복원, v1(마커 없음)이면 passthrough."""
-    if rec.get(_CS_KEY) != SCHEMA_VERSION:
+    """레코드 역직렬화 직후 디코딩. v1(cs 없음)=passthrough, 알려진 coded 버전=context 복원.
+
+    cs 값(레코드 자신의 버전)으로 분기 — SCHEMA_VERSION(write 상수)과 분리해, 상수를 v3 로
+    bump 해도 기존 v2 레코드가 silent 미복원되지 않게 한다. 미지 버전은 warn(non-silent) 후 passthrough.
+    """
+    cs = rec.get(_CS_KEY)
+    if cs is None:
         return rec  # v1 = full-key 그대로
+    if cs not in _DECODABLE_VERSIONS:
+        logger.warning("entry_decision_codec: 미지 codec 버전 cs=%r — context 미복원(디코더 추가 필요)", cs)
+        return rec
     out = dict(rec)
     out.pop(_CS_KEY, None)
     c = out.get("context")
     if isinstance(c, dict):
-        out["context"] = decode_context(c)
+        out["context"] = decode_context(c)  # cs==2 단축맵 복원(추후 버전 추가 시 분기)
     return out
 
 
