@@ -112,7 +112,58 @@ SOTA 만장일치(문헌 §출처): **순진한 물타기(지는 포지션에 �
 4. max adds: trend 2~3 / scalp ≤1 / counter·reversal=0. 총 qty ≤ 2× 초기.
 5. 상관·dup·동시포지션·일손실·청산버퍼·kill_switch 전부 유지.
 
-## 6. 미해결/대표님 결정 포인트
+## 6.5 ⭐ 역행 시 결정로직 — scale-in vs hedge vs cut (대표님 핵심 + 딥 리서치 grounding)
+
+> 대표님: "물탔다 바로 손절나면 안 타느니만 못함. 물 탈지 헷지 잡을지가 핵심. 헷지 바보같이 하면 손실 2배.
+> 단타 물타기 1회·스윙 2~3회. 각각 외부 논문·보고서로 딥 자료조사하며 설계." → 외부 리서치로 박제.
+
+### 리서치 핵심 (Exa 딥 자료조사 2026-06-28)
+1. **averaging down ≠ scaling in** (Cory Mitchell CMT, TradeThatSwing): *averaging down*=가격 빠졌다고 *반응적*
+   추가 → 계획보다 위험↑·손실폭↑(=대표님 "안 타느니만 못함"의 정체). *scaling in*=총사이즈·레벨·리스크를
+   진입 *전* 예산화한 추가 → 통제됨. **차이=사전계획 여부.** → 우리 scale-in 은 **반드시 사전계획**(enter1/enter2
+   좌표 + Σrisk 고정, 컷선이 추가레벨 *아래*). 반응적 물타기 영구금지. [출처: tradethatswing.com averaging-down]
+2. **컷도 최적속도 존재** (arxiv 2601.10812 "Optimal Liquidation of Perpetual Contracts", Donnelly/Lin/Lorig
+   2026): 퍼프 청산 = 시장충격+펀딩+인벤토리리스크+종료페널티 균형(Almgren-Chriss 섭동). 우리 규모(소액
+   testnet)는 충격 무시가능 → **테제 무효화 시 결정적 컷**(분할 청산은 대형 only). [arxiv q-fin.MF 2601.10812]
+3. **헷지=비용+basis risk** (Greeks.live): 헷지는 funding 비용+basis risk+리밸런싱 필요, "관리 못하면 위험감소
+   무효"=대표님 "손실 2배". 손실 테제 *구제*용 상시헷지=양쪽 펀딩·수수료 내며 결정만 미룸(procrastination).
+   → 헷지는 **좁게**: 이벤트성 단기 양방향 변동성 + 코어 테제 유지 + 펀딩 우호일 때만, time-boxed. [Greeks.live,
+   Vol Edge "Losing on Purpose", NexusFi "Transferring price risk without exiting"]
+
+### 결정 트리 (역행 발생 시 — 결정적 규율)
+```
+포지션 역행(미실현 손실 진행)
+│
+├─ ① 테제 무효화?  (invalidated_by_scenario: 구조 종가이탈 / 4H MSS 반대 flip)
+│     └─ YES → 즉시 CUT (S4 live). scale-in·hedge 금지. ← 마틴게일/안-타느니만-못함 차단점
+│
+├─ ② 테제 살아있음 + 사전계획 scale-in 레벨(enter2) 도달 + 총위험≤예산 + 컷선이 레벨 아래?
+│     └─ YES → SCALE-IN (계획된 평단, Σrisk 고정). 단타 ≤1회 / 스윙 ≤2~3회(대표님 prior).
+│        ⚠️ "추가 직후 컷"이 가능한 위치(SL이 추가레벨에 너무 가까움)=레벨 무효 → 추가 안 함(HOLD/CUT).
+│
+├─ ③ 테제 살아있음 + 외인성 이벤트(FOMC/CPI/청산 cascade)가 구조SL을 *일시* 위협?
+│     └─ YES → HEDGE (좁게: 반대방향 부분, 이벤트 종료까지 time-boxed, 펀딩 우호 확인, 종료 후 unwind).
+│        ⛔ 손실 테제 영구잠금용 헷지 금지(=손실 2배 트랩). 헷지≠컷 회피, 이벤트 통과 도구.
+│
+└─ ④ 그 외(테제 생존·계획레벨 아님·이벤트 아님) → HOLD (구조SL/TP가 관리).
+```
+
+### "물탔다 바로 손절" 방지 불변식 (대표님 우려 직접 해소)
+- scale-in 은 enter2 가 structural_sl *위*일 때만(enter1 > enter2 > SL — 이미 zone_scenario 좌표 불변식).
+  추가해도 컷선까지 room 존재 → "추가 직후 손절" 구조적 차단.
+- 추가 전 *컷까지 거리*가 노이즈(min_sl_pct) 미만이면 추가 무효(레벨 너무 타이트) → HOLD or CUT.
+- 추가 후 SL → 직전 평단 방향 상향(no-retreat) — 추가가 총위험 안 키움.
+
+### 헷지 right-time / wrong-time 표 (대표님 "잡을 때·안 잡을 때")
+| 상황 | 액션 | 근거 |
+|---|---|---|
+| 이벤트 단기 양방향 변동성, 코어 테제 유지하고 싶음 | HEDGE (time-boxed) | 청산 슬리피지>헷지비용, 통과 후 unwind |
+| 펀딩이 헷지 방향 우호 | HEDGE 비용↓ | 펀딩 수취하며 델타 중립 |
+| 테제 무효화됨 | CUT (헷지 금지) | 헷지=결정 회피, 손실 2배 |
+| 방향성 손실 영구잠금 의도 | 금지 | 양쪽 펀딩·수수료, procrastination |
+| 횡보/약추세서 막연한 불안 | HOLD/CUT (헷지 금지) | 헷지 비용만 누적 |
+
+## 6.6 미해결/대표님 결정 포인트
 - P1 cutoff 완화 폭: scout 최소사이즈·하드플로어 경계(어디까지 "나쁜 자리도 작게 진입" 허용?).
 - 물타기 공격성: max adds·평단이동 한도(대표님 수동 경험의 수치 prior 반영 가능).
 - 봇 가동 데이터 수집 기간(P5 정합 전 funnel 축적).
