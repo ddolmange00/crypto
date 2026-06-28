@@ -127,11 +127,12 @@ def test_executor_reports_trade_log_id_for_entry_param_link(tmp_path):
     assert trade_logger.calls[0]["symbol"] == "BTCUSDT"
 
 
-def test_executor_blocks_grade_c_signal(tmp_path):
-    """등급 C (score < grade_min cutoff) 시그널은 진입 차단.
+def test_executor_grade_c_enters_scout(tmp_path):
+    """P1a(2026-06-29): 등급 C (score < cutoff) = **scout 소액 진입**(구 차단 폐기).
 
-    BTC scalp neutral grade_min = 50 (config/profiles/tier_thresholds.yaml,
-    2026-05-24 백테스트 튜닝). 45 < 50 → Grade C 차단.
+    방향-편향 analysis_score 에 절대 cutoff 차단 = de-facto directional veto(도리#1)+0-fill 원인이었음.
+    이제 C 도 진입(allow_entry=True)·scout 사이즈. RR=(105-100)/(100-95)=1.0≥1 → -EV 플로어 통과.
+    진짜 -EV(RR<1/invalid SL) 차단은 test_executor_blocks_invalid_stop_loss 가 별도 보존.
     """
     settings = Settings(paper_order_log=tmp_path / "orders.jsonl").validate()
     broker = PaperBroker(settings)
@@ -154,9 +155,9 @@ def test_executor_blocks_grade_c_signal(tmp_path):
 
     report = executor.execute_signal(signal, context)
 
-    assert report.status == "blocked"
-    assert report.grade == "C"
-    assert "grade C" in report.reason
+    # P1a: C 는 더이상 grade 사유로 차단되지 않음(scout 진입). "grade C" 차단 사유 부재 확인.
+    assert "grade C" not in (report.reason or "")
+    assert report.status != "blocked"
 
 
 def test_executor_blocks_invalid_stop_loss(tmp_path):

@@ -171,7 +171,8 @@ def test_executor_llm_failure_graceful(monkeypatch, tmp_path, patched_log):
 
 
 def test_executor_blocked_signal_does_not_fire_llm(monkeypatch, tmp_path, patched_log):
-    """등급 C (블록)에는 LLM 호출 발생 안 함."""
+    """차단된 진입(invalid SL 등 진짜 -EV/safety 블록)에는 LLM 호출 발생 안 함.
+    P1a(2026-06-29): 구 'grade C 차단' 은 폐기됨(C=scout 진입) → 차단 사례를 invalid SL(롱인데 SL>entry)로 교체."""
     seen = {"calls": 0}
 
     def _fake(prompt, **kw):
@@ -188,8 +189,8 @@ def test_executor_blocked_signal_does_not_fire_llm(monkeypatch, tmp_path, patche
         open_positions=broker.positions,
         mark_prices={"BTCUSDT": 100},
     )
-    # BTC scalp neutral grade_min = 50 (YAML 2026-05-24 튜닝). 45 < 50 → Grade C 차단.
-    report = executor.execute_signal(_make_signal(score=45), ctx)
+    # invalid SL(롱 entry 100·SL 105=위쪽=무효) → executor 진짜 차단(grade 무관). P1a: grade C 는 더이상 차단 아님.
+    report = executor.execute_signal(_make_signal(score=85, stop_loss=105), ctx)
     assert report.status == "blocked"
     time.sleep(0.3)
     assert seen["calls"] == 0

@@ -1109,7 +1109,10 @@ class BacktestSimulator:
             if risk_per_unit <= 0:
                 continue
 
-            quantity = (balance * config.max_risk_per_trade_pct) / risk_per_unit
+            # P1a 사이징 parity: live executor 의 grade_sizing(A+1.2/A1.0/B0.75/C scout 0.25)를 백테에도 적용
+            # (구: 백테가 grade 무관 full size → C scout 진입을 full 로 과대모델). live combined_mult 와 정합.
+            from engine.execute.execution.grade_sizing import get_multiplier as _grade_mult
+            quantity = (balance * config.max_risk_per_trade_pct * _grade_mult(grade_decision.grade)) / risk_per_unit
             # Notional cap = balance × max_order_notional_pct(0.25) × applied_leverage.
             # 등급별 차등: A+ swing(5x) BTC → 125% notional, B scalp(5x) BTC → 125%.
             notional_cap_pct = 0.25 * max(1, applied_leverage)

@@ -83,10 +83,8 @@ def test_executor_initial_entry_gates_run_through_entry_stage_runner(monkeypatch
 
     report = executor.execute_signal(signal, context)
 
-    assert report.status == "blocked"
-    assert report.grade == "C"
-    assert "grade C" in (report.reason or "")
-    assert broker.positions == {}
+    # P1a: grade C 는 더이상 차단 사유 아님(scout). 본 테스트 요지=runner 가 게이트 스테이지를 순서대로 오케스트레이션.
+    assert "grade C" not in (report.reason or "")
     assert calls == [
         ("runner", None, None),
         "regime_engine",
@@ -443,7 +441,10 @@ def test_executor_blocks_missing_initial_entry_grade_before_downstream_gates(mon
     assert broker.positions == {}
 
 
-def test_executor_grade_c_from_initial_pipeline_blocks_before_downstream_gates(monkeypatch, tmp_path):
+def test_executor_grade_c_from_initial_pipeline_is_scout_not_block(monkeypatch, tmp_path):
+    """P1a(2026-06-29): 초기 파이프라인 grade C(setup cond_sat 39 < cutoff 40) = **scout 진입**(allow_entry=True),
+    차단 아님. 구 'grade C 가 downstream 前 차단' 폐기 — 방향-편향 score 절대차단=directional veto(도리#1)였음.
+    이제 grade 로 차단 안 함(block=None) → 하류 게이트/진짜 -EV·risk 가 판정. _run_initial_entry_gates 직접 검증."""
     settings = Settings(
         paper_positions_path=tmp_path / "positions.json",
         paper_order_log=tmp_path / "orders.jsonl",
@@ -465,20 +466,12 @@ def test_executor_grade_c_from_initial_pipeline_blocks_before_downstream_gates(m
         lambda signal, snapshot, tier_policy, gate_score: (None, 39.0, 40),
     )
 
-    def fail_downstream(*args, **kwargs):
-        raise AssertionError("downstream gate must not run after pipeline grade C")
+    r = executor._run_initial_entry_gates(_signal(), None, object(), score_penalty=0.0)
 
-    monkeypatch.setattr(executor, "_apply_entry_guards", fail_downstream)
-    monkeypatch.setattr(executor_module, "evaluate_entry_reprice", fail_downstream)
-    monkeypatch.setattr(executor, "_apply_seq_gate", fail_downstream)
-    monkeypatch.setattr(broker, "submit_order", fail_downstream)
-
-    report = executor.execute_signal(_signal(), _risk_context(broker))
-
-    assert report.status == "blocked"
-    assert report.reason.startswith("grade C:")
-    assert report.grade == "C"
-    assert broker.positions == {}
+    assert r.block is None                          # P1a: grade 로 차단 안 함(scout)
+    assert r.grade_decision.grade == "C"
+    assert r.grade_decision.allow_entry is True     # scout 진입(구 False=차단 폐기)
+    assert r.gate_score == 39.0
 
 
 def test_executor_preserves_downstream_order_after_initial_pipeline_grade(monkeypatch, tmp_path):
@@ -571,20 +564,22 @@ def _executor_with_fixed_score(monkeypatch, tmp_path, *, score, cutoff):
     return executor
 
 
-def test_score_penalty_flips_grade_pass_to_block(monkeypatch, tmp_path):
-    """[S4b 핵심] score_penalty 가 gate_score 를 깎아 단일 classify_grade 를 pass→block 으로 flip.
-    score=70, cutoff=58: penalty 0 → 70>=58 통과 / penalty 15 → 55<58 차단. (binary veto 대체 = 곱붕괴 해소)"""
-    # penalty=0 → 통과 (byte-identical)
+def test_score_penalty_flips_grade_pass_to_scout(monkeypatch, tmp_path):
+    """[S4b→P1a] score_penalty 가 gate_score 를 깎아 단일 classify_grade 등급을 낮춘다.
+    P1a(2026-06-29): penalty 가 pass→**scout**(낮은 사이즈) 로 flip(구 pass→block 폐기 — grade 하드차단 제거).
+    score=70, cutoff=58: penalty 0 → B(70>=58) / penalty 15 → 55<58 → C scout(allow_entry True·작은 사이즈)."""
+    # penalty=0 → B 통과 (byte-identical)
     ex0 = _executor_with_fixed_score(monkeypatch, tmp_path, score=70, cutoff=58)
     r0 = ex0._run_initial_entry_gates(_signal(), None, object(), score_penalty=0.0)
     assert r0.block is None
     assert r0.grade_decision.allow_entry is True
     assert r0.gate_score == 70.0          # 미차감
 
-    # penalty=15 → 55 < 58 → 차단 (단일 관문이 감점 합류로 판정)
+    # penalty=15 → 55 < 58 → C scout(차단 아님, 사이즈만 축소). gate_score 차감은 불변.
     ex1 = _executor_with_fixed_score(monkeypatch, tmp_path, score=70, cutoff=58)
     r1 = ex1._run_initial_entry_gates(_signal(), None, object(), score_penalty=15.0)
-    assert r1.grade_decision.allow_entry is False
+    assert r1.grade_decision.allow_entry is True   # P1a: scout(구 False=block 폐기)
+    assert r1.grade_decision.grade == "C"
     assert r1.gate_score == 55.0          # 70-15 차감
 
 
@@ -600,8 +595,8 @@ def test_score_penalty_clamps_at_zero(monkeypatch, tmp_path):
     """penalty 가 score 를 음수로 만들지 않음(>=0 clamp) — journal 위생."""
     ex = _executor_with_fixed_score(monkeypatch, tmp_path, score=10, cutoff=58)
     r = ex._run_initial_entry_gates(_signal(), None, object(), score_penalty=999.0)
-    assert r.gate_score == 0.0
-    assert r.grade_decision.allow_entry is False
+    assert r.gate_score == 0.0                       # 요지: >=0 clamp(journal 위생)
+    assert r.grade_decision.allow_entry is True      # P1a: gate_score 0 도 scout 진입(차단 폐기). -EV/risk 가 별도 차단.
 
 
 # ── S4d: regime_engine_gate binary suppress → score_penalty 강등 ──
@@ -637,8 +632,9 @@ def test_internal_gate_penalty_reduces_score(monkeypatch, tmp_path):
 
     monkeypatch.setattr(executor, "_build_initial_entry_gate_stages", builder, raising=False)
     r = executor._run_initial_entry_gates(_signal(), None, object())
-    assert r.gate_score == 55.0                       # 70 - 15(내부 penalty)
-    assert r.grade_decision.allow_entry is False       # 55 < 58 → 차단(단일 classify_grade)
+    assert r.gate_score == 55.0                       # 요지: 내부 penalty 도 gate_score 차감(70-15)
+    assert r.grade_decision.allow_entry is True        # P1a: 55<58 → C scout(차단 폐기, 사이즈만 축소)
+    assert r.grade_decision.grade == "C"
 
 
 def test_regime_engine_stage_closure_e2e(monkeypatch, tmp_path):

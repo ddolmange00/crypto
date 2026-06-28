@@ -1,12 +1,18 @@
 """시그널 등급 분류기 (memory/feedback_high_return.md 정책 구현).
 
-등급 기준:
-- A+ (최고):  analysis_score ≥ 80  → swing 추세 추격, R:R 1:3~5 trailing
-- A (좋음):   70 ≤ score < 80     → swing 약간 보수, R:R 1:2.5
-- B (보통):   60 ≤ score < 70     → scalp 짧고 정확, R:R 1:1.5
-- C (애매):   score < 60          → 진입 X
+등급 기준 (P1a 2026-06-29 — graded-entry: 차단 대신 차등 사이징):
+- A+ (최고):  analysis_score ≥ 80  → full 사이즈, swing 추세 추격
+- A (좋음):   70 ≤ score < 80     → 정상 사이즈
+- B (보통):   cutoff ≤ score < 70 → 축소 사이즈
+- C (scout):  score < cutoff      → **scout 소액 진입**(차단 아님; -EV 는 RR<1/coord/risk/kill 하드플로어가 처리)
 
-Ref: 자체 정책 (CLAUDE.md §0 + memory feedback_high_return.md)
+⭐ P1a 변경(G1 0-fill 해소): 구 "C=진입 X(allow_entry=False)" 폐기. analysis_score 가 방향-편향
+(confluence: 강세정렬↑/역추세↓)이라 절대 cutoff 차단 = de-facto directional veto(도리#1 위반) +
+스케일 미스매치로 전건 0-fill 이었음. → 모든 등급 allow_entry=True, **등급=사이즈 tier**(grade_sizing).
+진짜 -EV 차단은 score 가 아니라 enqueue RR<1·coord·risk_engine·kill_switch 가 담당(별도 하드캐스케이드).
+(P1b 후속: 게이트 입력을 side-neutral 셋업품질로 전환 → 방향-편향 제거. 현 P1a 는 scout 해금만.)
+
+Ref: 자체 정책 (CLAUDE.md §0 + memory feedback_high_return.md + flow/GRADED_ENTRY_LIFECYCLE_DEEP_SPEC §a)
 """
 
 from __future__ import annotations
@@ -19,7 +25,7 @@ from typing import Optional
 GRADE_A_PLUS = "A+"
 GRADE_A = "A"
 GRADE_B = "B"
-GRADE_C = "C"   # 진입 차단
+GRADE_C = "C"   # P1a: scout 소액 진입(구 '진입 차단' 폐기 — -EV/risk 가 별도 차단)
 
 # 점수 임계값
 _THRESHOLD_A_PLUS = 80
@@ -30,7 +36,7 @@ _THRESHOLD_B = 60
 @dataclass(frozen=True)
 class GradeDecision:
     grade: str                # GRADE_* 상수
-    allow_entry: bool         # C는 False
+    allow_entry: bool         # P1a: 전 등급 True(grade=사이즈 tier). -EV/risk 가 별도 하드차단
     reason: str               # "score 85 → A+"
 
 
@@ -53,8 +59,10 @@ def classify_grade(
     'A'
     >>> classify_grade(65).grade
     'B'
-    >>> classify_grade(50).allow_entry
-    False
+    >>> classify_grade(50).allow_entry   # P1a: scout 진입(차단 폐기 — -EV 는 RR/risk 가 처리)
+    True
+    >>> classify_grade(50).grade
+    'C'
     """
     cutoff = _THRESHOLD_B
     if entry_score_min is not None:
@@ -73,7 +81,9 @@ def classify_grade(
             pass  # fallback to default cutoff
 
     if analysis_score < cutoff:
-        return GradeDecision(GRADE_C, False, f"score {analysis_score} < {cutoff} → C (block)")
+        # P1a(2026-06-29): 차단 폐기 → scout 진입(allow_entry=True). 방향-편향 score 에 절대 cutoff 차단은
+        # directional veto(도리#1 위반)+0-fill 원인이었음. -EV(RR<1)·coord·risk·kill 하드플로어가 별도 보호.
+        return GradeDecision(GRADE_C, True, f"score {analysis_score} < {cutoff} → C (scout)")
     if analysis_score >= _THRESHOLD_A_PLUS:
         return GradeDecision(GRADE_A_PLUS, True, f"score {analysis_score} ≥ {_THRESHOLD_A_PLUS} → A+")
     if analysis_score >= _THRESHOLD_A:

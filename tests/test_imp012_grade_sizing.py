@@ -34,8 +34,12 @@ def test_enabled_default_schedule(monkeypatch):
     assert get_multiplier(GRADE_B) == DEFAULT_B
 
 
-def test_grade_c_zero(monkeypatch):
+def test_grade_c_scout(monkeypatch):
+    # P1a(2026-06-29): C=scout 소액 진입(구 0.0=차단 폐기). 기본 0.25, env 롤백 가능.
     monkeypatch.setenv("CRYPTO_GRADE_SIZING_ENABLED", "1")
+    monkeypatch.delenv("CRYPTO_GRADE_SIZE_SCOUT", raising=False)
+    assert get_multiplier(GRADE_C) == 0.25
+    monkeypatch.setenv("CRYPTO_GRADE_SIZE_SCOUT", "0")   # 비상 롤백 = qty 0(≈차단)
     assert get_multiplier(GRADE_C) == 0.0
 
 

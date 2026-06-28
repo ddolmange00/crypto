@@ -43,16 +43,19 @@ def test_grade_b_at_60():
     assert g.allow_entry is True
 
 
-def test_grade_c_below_60():
+def test_grade_c_below_cutoff_is_scout():
+    # P1a(2026-06-29): cutoff 미만 = scout 진입(구 차단 폐기). 방향-편향 score 절대차단=directional veto(도리#1)
+    # 였음 → 모든 등급 allow_entry=True, 등급=사이즈 tier. -EV(RR<1)·risk 가 별도 하드차단.
     g = classify_grade(59)
     assert g.grade == GRADE_C
-    assert g.allow_entry is False
+    assert g.allow_entry is True
 
 
-def test_entry_score_min_is_absolute_floor():
+def test_entry_score_min_is_grade_boundary_not_absolute_floor():
+    # P1a: entry_score_min 은 더이상 절대 진입차단이 아님 — B/scout 경계(사이즈 tier). 진입은 scout 로 허용.
     g = classify_grade(72, entry_score_min=75)
     assert g.grade == GRADE_C
-    assert g.allow_entry is False
+    assert g.allow_entry is True
 
 
 def test_grade_c_zero_or_negative():

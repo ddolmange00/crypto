@@ -18,7 +18,8 @@ def test_grade_contract_exports_legacy_grade_objects():
     assert legacy_grade.GradeDecision is grade_contract.GradeDecision
     assert legacy_grade.classify_grade is grade_contract.classify_grade
     assert grade_contract.classify_grade(80).grade == grade_contract.GRADE_A_PLUS
-    assert grade_contract.classify_grade(59).allow_entry is False
+    assert grade_contract.classify_grade(59).allow_entry is True   # P1a: scout 진입(C 차단 폐기)
+    assert grade_contract.classify_grade(59).grade == grade_contract.GRADE_C
 
 
 def test_threshold_contract_exports_legacy_threshold_objects():

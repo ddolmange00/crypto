@@ -468,14 +468,15 @@ def _ws_kline_consumer() -> None:
             _consume_entry_param_decision(symbol)
             continue
 
-        # 등급 필터 — C등급(block) 제거
+        # 등급 필터 — P1a(2026-06-29): grade=="C" 하드차단 폐기 → allow_entry 게이트(scan/executor 정합).
+        # C 는 이제 scout 진입(차단 아님). allow_entry=False 는 (현 P1a 에선 없으나) 미래 진짜 차단사유 대비.
         if settings is not None:
             try:
                 style = getattr(signal, "style", "scalp") or "scalp"
                 regime = "on"
                 grade_info = classify_grade(signal.analysis_score, symbol.upper(), style, regime)
-                if grade_info.grade == "C":
-                    logger.info("[WS-SCALP] grade C block — skip %s score=%d", symbol, signal.analysis_score)
+                if not grade_info.allow_entry:
+                    logger.info("[WS-SCALP] entry not allowed (%s) — skip %s score=%d", grade_info.grade, symbol, signal.analysis_score)
                     _consume_entry_param_decision(symbol)
                     continue
             except Exception as _grade_exc:  # noqa: BLE001
@@ -633,13 +634,14 @@ def route_fast_path_signal_to_scenario(signal: Any) -> bool:
         logger.error("[fast_path] kill-switch check failed — fail-closed skip %s: %s", symbol, _ks_exc)
         return False
 
-    # 등급 필터 — C등급(block) 제거 (scan/WS-scalp 정합).
+    # 등급 필터 — P1a(2026-06-29): grade=="C" 하드차단 폐기 → allow_entry 게이트(scan/WS-scalp 정합).
+    # C=scout 진입(차단 아님). -EV/risk 는 enqueue·risk_engine 가 별도 차단.
     try:
         from engine.decide.signal.grade import classify_grade
         style = str(getattr(signal, "trade_style", "scalp") or "scalp")
         grade_info = classify_grade(int(getattr(signal, "analysis_score", 0) or 0), symbol, style, "on")
-        if grade_info.grade == "C":
-            logger.info("[fast_path] grade C block — skip %s", symbol)
+        if not grade_info.allow_entry:
+            logger.info("[fast_path] entry not allowed (%s) — skip %s", grade_info.grade, symbol)
             return False
     except Exception as _grade_exc:  # noqa: BLE001 — classify_grade 순수계산, 코드버그만 도달=fail-CLOSED
         logger.error("[fast_path] grade check failed — fail-closed skip %s: %s", symbol, _grade_exc)

@@ -68,7 +68,9 @@ def get_multiplier(grade: Optional[str]) -> float:
     if grade == GRADE_B:
         return _env_float("CRYPTO_GRADE_SIZE_B", DEFAULT_B)
     if grade == GRADE_C:
-        return 0.0  # blocked upstream — defensive zero
+        # P1a(2026-06-29): C=scout 소액 진입(구 0.0=차단 폐기). 약한 등급은 작게 진입 → 포지션관리가
+        # 수익전환(graded-entry 비전). -EV(RR<1)·risk 플로어가 별도 보호. env=0 으로 비상 롤백(qty 0).
+        return _env_float("CRYPTO_GRADE_SIZE_SCOUT", 0.25)
     return 1.0
 
 
