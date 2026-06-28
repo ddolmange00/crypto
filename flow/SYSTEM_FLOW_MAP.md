@@ -148,7 +148,22 @@ executor→risk_engine.evaluate_order` 단일 수렴(검증됨). 전략=의견�
 | **G4** | ③ enqueue | (2026-06-29 해부) ladder 실발주=executor:744 배선됨·LADDER_EXECUTE=0 off. blended-RR=entry/__init__.py:17 **계산되나 라이브 미소비**(fire 자체 plan 재부착)=반쯤 떠돎. 현 enqueue RR=**단일 enter1 RR≥1.0**, 주석 "큐 RR 0.17~0.96 전부 컷=진입0 지속". | §b: **2-leg 평단 디폴트+blended-RR로 좋은기하 셋업 구제**(enter1 RR<1이 enter2 평단으로 RR≥1 회복) — *빡센 게이트 아님*. ladder 플래그 통합. P2 |
 | **G5** | ① 증거품질 | (2026-06-29 해부) **인프라 구축됨**(conviction 측정/게이팅 디커플 `_MEASUREMENT_PROFILES`+real key_conditions, `analyze_zone_score` component IC+다중공선성 도구) **but 데이터 차단**: conviction AUC 재측정·SR IC 둘 다 닫힌-거래 cohort 필요→fill 필요→**G1 종속**. | **G5 = G1 하류**: G1(fill)→cohort 축적→AUC/IC 측정→재가중. 그 전 conviction sizing OFF(G2)·SR 등가중 prior. Stage-2 |
 | **G6** | ⑧ 학습 | (2026-06-29 해부) **라이브 폐회로**: self_evolution(evolve_weight_floor/ceil/shrinkage)→weapon_weights→candidate(scan:698)+Kelly(net-R)+data_rollup. **죽은 no-op**: `engine_params`(load_engine_params 소비처 grep 0=로드만, 미사용 store)·conviction sizing(off, G2/G5). 라이브 폐회로도 **데이터 기아(0-fill=G1 종속)**. | engine_params=삭제 or 배선 결정(no dormant limbo 도리). 나머지=G1 후 cohort 로 efficacy 측정(Stage-2). |
-| **G7** | ① 공급원 | orderbook-wall·Deribit GEX·WS 인프라 미착수 | 인프라 트랙 |
+| **G7** | ① 공급원 | (2026-06-29 해부 — **맵 초안보다 많이 구축됨, 정직 교정**) WS fast-path=`fast_path_runner` **default ON 라이브**(scenario 라우팅). `orderbook.py`·`deribit_skew_client`·`taker_flow_client` 존재. zone_score deriv-liq(R-4)+vnode-hvn(R-4b) family 배선됨. **실제 잔여**: orderbook-wall→zone family 편입·Deribit GEX(skew는 있음)·이들 IC가중(G5 종속). | 큰 인프라 갭 아님. orderbook-wall family·GEX=소규모 추가, IC가중=Stage-2(G5 후). |
+
+### ⭐ G1~G7 루프 종합 (2026-06-29 심층해부 후 — 의존성 구조·임계경로)
+```
+G1(0-fill: 방향편향 점수+절대cutoff=directional veto)  ← ★루트 블로커
+ ├─ G2(사이징): G1의 grade에 종속(역추세=C=사이즈0). G1 고치면 동반.
+ ├─ G4(enqueue RR): blended-평단으로 좋은기하 구제 = G1 보완(독립 구현가능).
+ ├─ G3(관리알파): 불타기=배선완료·플래그off / 물타기=§b 신규(독립).
+ └─ G5(증거품질)·G6(학습 efficacy): **G1 하류** — fill 없으면 cohort 없어 측정불가.
+G7(공급원): 대부분 이미 구축(WS라이브·clients·family). 잔여 소규모+G5 종속.
+```
+- **임계경로 = G1 먼저**(fill 복원) → cohort 생김 → G5/G6 측정·재가중 가능. G1 없이는 G5/G6/Stage-2 전부 무의미.
+- G1 의 *진짜* 근본 = **점수가 방향-편향**(setup-quality 아님) + **절대 cutoff = directional veto**(도리#1 위반 매립).
+  단순 "스케일 64 낮추기"가 아니라 **side-neutral 셋업품질 + 분위수 등급 + 방향점수 soft 강등**이 정답.
+- 떠돌이 dormant 정직: 불타기(pyramiding)·ladder·WS=배선완료·플래그/규율만, 물타기·hedge 결정트리거·orderbook
+  family·GEX=실제 신규. engine_params=죽은 store(삭제/배선 결정).
 
 > G1~G4 = Stage-1 이론완성(설계 완료, 구현 대기). G5~G7 = Stage-2(봇 ON 데이터) 또는 인프라.
 > 떠돌이 dormant(ADDON·LADDER·MAKER 등)는 그냥 켜기 아닌 §규율과 통합 시 졸업(각 엔진 plan.md `⬆️ 업그레이드 계획`).
