@@ -22,9 +22,36 @@ from typing import Callable, List, Optional, Tuple
 logger = logging.getLogger(__name__)
 
 
-_PING_URL = "https://fapi.binance.com/fapi/v1/ping"
+_PING_URL_MAINNET = "https://fapi.binance.com/fapi/v1/ping"  # paper/폴백용(공개·무서명 GET, 정책 허용)
 _REQUEST_TIMEOUT = 5
 _USER_AGENT = "crypto-project-incident-monitor/1.0"
+
+
+def _ping_url() -> str:
+    """헬스 ping URL — **봇이 실제 거래하는 venue 에 정렬**(2026-06-28, ENTRY_GATE 진단 정정1).
+
+    배경(★며칠 0-fill 직접원인): 구 코드는 mainnet(`fapi.binance.com`)만 ping 했는데 봇은
+    testnet(`demo-fapi.binance.com`)에서 거래한다. 학교/제한망이 *mainnet 만* 막으면 testnet
+    거래가 멀쩡해도 ping 이 연속 실패 → entry_only 트립 → 게다가 mainnet 이 계속 안 닿아
+    `auto-recover`(3 OK ping 필요)가 영영 못 일어남 = 며칠 0-fill. **헬스 신호를 거래 venue 에
+    맞추면 "거래 가능성"을 정확 반영**(testnet 닿으면 ok, testnet 진짜 다운이면 트립=정상).
+
+    안전(정책3): kill_switch 게이트 자체는 불변 — 헬스 신호 *정확도*만 개선. 봇은 mainnet
+    주문을 절대 안 하므로(정책1) mainnet 헬스로 게이팅하던 것이 오히려 버그였다. ping=공개·무서명
+    GET(주문/계좌/서명 경로 아님). env `CRYPTO_INCIDENT_PING_URL` 로 명시 override 가능.
+    """
+    override = os.getenv("CRYPTO_INCIDENT_PING_URL", "").strip()
+    if override:
+        return override
+    try:
+        from config.settings import BINANCE_VIRTUAL_BASE_URL, BINANCE_VIRTUAL_MODE
+        # load_settings 와 동일 mode 결정(SSOT): BOT_MODE env > binance_virtual 기본.
+        mode = (os.getenv("BOT_MODE") or BINANCE_VIRTUAL_MODE).strip().lower()
+        if mode == BINANCE_VIRTUAL_MODE:
+            return BINANCE_VIRTUAL_BASE_URL.rstrip("/") + "/fapi/v1/ping"
+    except Exception:  # noqa: BLE001 — never-raise(모니터 silent 중단 방지): import/resolve 실패 시 폴백
+        pass
+    return _PING_URL_MAINNET  # paper(오프라인=모니터 무의미) 등 = mainnet 폴백
 
 # 임계값 (default — env override 가능)
 _LATENCY_WARN_MS = 2000.0
@@ -117,8 +144,8 @@ class IncidentReport:
 
 
 def _ping_binance() -> HealthSample:
-    """Binance Futures REST ping. 성공/지연 측정."""
-    req = urllib.request.Request(_PING_URL, headers={"User-Agent": _USER_AGENT})
+    """Binance Futures REST ping(활성 거래 venue). 성공/지연 측정."""
+    req = urllib.request.Request(_ping_url(), headers={"User-Agent": _USER_AGENT})
     start = time.time()
     try:
         with urllib.request.urlopen(req, timeout=_REQUEST_TIMEOUT) as resp:

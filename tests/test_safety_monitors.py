@@ -13,6 +13,7 @@ from engine.risk.risk.kill_switch import is_kill_active, get_kill_info, reset_ki
 from engine.observe.scanner.exchange_incident_monitor import (
     ExchangeIncidentMonitor,
     HealthSample,
+    _ping_url,
 )
 from engine.observe.scanner.stablecoin_monitor import StablecoinMonitor
 
@@ -128,6 +129,43 @@ def test_exchange_high_latency_warn():
         monitor.sample_health()
     report = monitor.check_health()
     assert report.severity == "warn"
+
+
+# ── venue-aligned health ping (ENTRY_GATE 진단 정정1 — 며칠 0-fill 직접원인 fix) ──
+
+def test_ping_url_binance_virtual_targets_testnet(monkeypatch):
+    """binance_virtual(기본 운영) 모드 → 헬스 ping 이 testnet(거래 venue)을 향한다.
+
+    mainnet-only ping 이 학교/제한망에서 testnet 거래 가능해도 false 트립시키던 버그 fix.
+    """
+    from config.settings import BINANCE_VIRTUAL_BASE_URL
+    monkeypatch.delenv("CRYPTO_INCIDENT_PING_URL", raising=False)
+    monkeypatch.setenv("BOT_MODE", "binance_virtual")
+    url = _ping_url()
+    assert url.startswith(BINANCE_VIRTUAL_BASE_URL)
+    assert url.endswith("/fapi/v1/ping")
+    assert "demo-fapi" in url  # testnet, mainnet 아님
+
+
+def test_ping_url_default_mode_is_testnet(monkeypatch):
+    """BOT_MODE 미설정 → load_settings 동일 SSOT 로 binance_virtual(testnet) 기본."""
+    monkeypatch.delenv("CRYPTO_INCIDENT_PING_URL", raising=False)
+    monkeypatch.delenv("BOT_MODE", raising=False)
+    assert "demo-fapi" in _ping_url()
+
+
+def test_ping_url_env_override(monkeypatch):
+    """명시 override 는 그대로 우선(운영 유연성)."""
+    monkeypatch.setenv("CRYPTO_INCIDENT_PING_URL", "https://example.test/ping")
+    assert _ping_url() == "https://example.test/ping"
+
+
+def test_ping_url_paper_falls_back_mainnet(monkeypatch):
+    """paper(오프라인=모니터 무의미) → mainnet 폴백(거동 보존)."""
+    from engine.observe.scanner.exchange_incident_monitor import _PING_URL_MAINNET
+    monkeypatch.delenv("CRYPTO_INCIDENT_PING_URL", raising=False)
+    monkeypatch.setenv("BOT_MODE", "paper")
+    assert _ping_url() == _PING_URL_MAINNET
 
 
 def test_exchange_critical_latency():
