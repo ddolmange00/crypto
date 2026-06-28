@@ -130,3 +130,10 @@ engine/risk/risk/
 안전강화(order-path 무관, 우선): weekly/max-DD breaker · kill cooldown_until.
 order-path(Codex/대표님): Kelly haircut(√N_eff) · Kelly cap 정렬 · maker fee_edge.
 observe→enforce(Codex/quant): corr-adjusted heat · SEQ 축 배선 · funding de-risk · regime size-taper.
+
+## ⬆️ 업그레이드 계획 — graded-entry-lifecycle §a 사이징 + §b 물타기 안전판 (2026-06-28)
+> 방향=**기존 kelly_sizing/risk_engine 업그레이드**(분리 신설 아님). deep-spec §a·§b. 위 backlog(Kelly haircut·corr-heat·regime taper)와 동일 방향 — 그 항목들을 lifecycle 로 구체화.
+- `kelly_sizing.py` — §a **confidence_frac**(소표본 eighth/quarter, 유효표본<~300=eighth) + **shrinkage**(등급 edge→글로벌 prior 축소). 현 hard min_sample(20) cutoff→부드러운 shrinkage(over-Kelly 차단). = backlog "Kelly haircut" 구체화.
+- `risk_engine.py:366 portfolio_heat` — §b **projected-total heat**(add 완료 기준 산정; 현 current+new order 만→물타기 숨은레버리지 차단) + "총위험 ≤ 초기 테제 예산" 불변식(leg_risk_budget Σ고정 일반화).
+- **dormant 체크:** risk pkg 떠돌이 없음(default ON 안전가드). regime size-taper(backlog)=§d observe→enforce 후보.
+- **안전:** ★최고 안전영역 → 대표님+/codex-quant 게이트. lookahead(Kelly history 미래누설) 주의. **상태:** ⬜ P1(confidence/shrinkage)·P3(projected heat).

@@ -65,3 +65,10 @@ shadow_policy_lab 의 로컬 _BTC/_MAJOR/_symbol_tier(tier.py SSOT 중복) → c
 - outcome basis net 통일(shadow_policy_lab gross→net) · addon hi=2.0 env 천장 명문화(ENV_FLAGS) · dependence-aware bootstrap Sharpe(challenger, SOTA) · PSI drift 진단.
 
 > **인프라 3/7** — 다음 ops·notify·ws·backtest(4 leaf).
+
+## ⬆️ 업그레이드 계획 — graded-entry-lifecycle §d 스타일 차등 (2026-06-28)
+> 방향=**기존 tier_policy_resolver 업그레이드**(분리 신설 아님). deep-spec §d. 위 backlog "addon hi=2.0 천장 명문화"와 동일 방향.
+- `tier_policy_resolver.py`(style 인자 이미 받음) — §d trade_style별 차등 셀: **RR 플로어**(scalp≥1.0/day≥1.5/swing≥2.0)·**scale-in add 캡**(scalp≤1/swing≤2~3, 대표님 prior)·**time-stop**(scalp 초~분/swing 일~주). 기존 entry_score_min 셀 패턴 재사용.
+- §d grade→size 곡선·헷지 활용도 style별(scalp 헷지X/swing 헷지O) — grade_sizing/hedge 파라미터화의 정책 SSOT.
+- **dormant 체크:** policy pkg 떠돌이 없음. addon hi 천장(backlog)=§b 총qty≤2× 와 정합 명문화.
+- **안전:** style 캡=order-path 영향 → /codex-safety. 도리#1(regime=방향veto 아닌 size/선별만) 유지. **상태:** ⬜ P4(style 차등, STYLE_SEPARATION_DESIGN 연속).

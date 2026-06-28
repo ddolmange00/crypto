@@ -81,3 +81,10 @@ Loop A(선택, bounded)=완전자동. Loop B(파라미터)=backtest+walk-forward
 - 백로그(chip/codex_required): weapon_weight WFA/OOS 게이트(대표님 결정) · CVaR 노출상한(ADD/HEDGE) · OOD 동적 shrinkage · action-proxy 은퇴 · entry_param W3 dead-link.
 
 > **learn 계층 2/2 완료** — 다음 infra 7 leaf(common/state/policy/ops/notify/ws/backtest, 경량).
+
+## ⬆️ 업그레이드 계획 — graded-entry-lifecycle §c 헷지 + LLM ADD 규율 (2026-06-28)
+> 방향=**기존 action_executor 업그레이드**(분리 신설 아님). deep-spec §c. 위 backlog "CVaR 노출상한(ADD/HEDGE)·OOD 동적 shrinkage"와 동일 방향 — lifecycle 로 구체화.
+- `action_executor.py:842 HEDGE_SMALL` — §c 결정적 트리거 보강: 이벤트-스코프(event_calendar)·partial HR 0.3~0.5·funding 게이트·**unwind 트리거 필수**(없는 헷지 금지=손실2배 차단)·무효화 시 CUT.
+- `action_executor.py:663 ADD_PARTIAL`(LLM 물타기, 현 수익게이트 없음) — §b 규율 캡 추가: 테제생존·총위험≤예산·총qty≤2× (현 `is_addon_enabled`=ADDON dormant 와 연동, manage pkg 평행). = backlog "CVaR ADD/HEDGE 상한" 구체화.
+- **dormant 체크:** ADDON(=manage pkg에서 규율통합)·GEMINI_SHADOW/UNIVERSE_LLM/DRY_RUN=LLM 인프라 opt-in(정당, lifecycle 무관).
+- **안전:** ADD/HEDGE=entry-like → /codex-safety + 2-lens REFUTE. **상태:** ⬜ P4(hedge·LLM ADD 규율).

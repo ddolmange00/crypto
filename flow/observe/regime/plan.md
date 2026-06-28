@@ -39,3 +39,9 @@ record-only 로 보강(M-1, Hurst 단기불안정 직격, byte-identical 안전)
 **안전**: 둘 다 observe — F-clean=dead 제거(행동 무변경), M-1=record-only 신규필드(2축 verdict 불변). order/risk/사이징 무관.
 **검증**: 5597 PASS(+9 단위). ⚠️자급검증(Codex 프로세스 사망 — observe S2/S3라 S0위험 없음, 모델-독립 아님).
 **다음**: vol forecast(MSM/HAR-RV)·transition matrix(MI-002)는 데이터/codex 게이트 후속.
+
+## ⬆️ 업그레이드 계획 — graded-entry-lifecycle §d phase-fit (2026-06-28)
+> 방향=**기존 regime_classifier 소비 업그레이드**(분리 신설 아님). deep-spec §d.
+- regime phase(accumulation/expansion) → **style room soft 모듈레이션**: scalp×expansion=size down(fade 자멸 회피), swing×accumulation=선별 강화(churn 회피). [Upper Hand Lab phase-specific rules]
+- ⚠️ 도리#1: 방향 veto 아님 — *size/선별* soft 만(기존 2축 verdict 불변). regime 은 이미 entry_decisions context 기록 중(재계산 X).
+- **dormant 체크:** regime pkg 떠돌이 없음(observe). **안전:** size soft 모듈레이션은 사이징 영향 → P4 시 /codex-quant. **상태:** ⬜ P4(style×regime, soft).

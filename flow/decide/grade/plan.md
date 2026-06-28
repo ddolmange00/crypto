@@ -34,3 +34,20 @@
 **보완**: 코드 변경 0(결함 없음 + order-path/risk = Codex 게이트, Codex 다운 중 변경 안 함). 계약테스트(test_grade_threshold_contract·test_leverage_policy)가 단조 불변식 잠금.
 **검증**: 자가검증(전수). ⚠️자급(Codex 사망) — placeholder 수치·learning_loop은 복구 시 교차 권장(현 코드 결함 0).
 **다음(decide 완료)**: risk/risk(★최고 안전영역).
+
+## 7. ⬆️ 업그레이드 계획 — graded-entry-lifecycle §a 녹이기 (2026-06-28)
+> 방향=**기존 grade 엔진 업그레이드**(분리 신설 아님). 근거 deep-spec=`flow/GRADED_ENTRY_LIFECYCLE_DEEP_SPEC.md §a`.
+> 동기: 봇 ON funnel 실증 — analysis_score 6~34 vs cutoff 64 = 0-fill(이진 게이트가 좌표-좋은 셋업 전멸).
+
+**기존을 어떻게 업그레이드:**
+1. `grade.py classify_grade` — 기존 binary cutoff(allow_entry=score<cutoff False) **폐기→완화**: 진입 하드차단은
+   -EV 4종(RR<flr·coord·min_sl·risk/kill)만. score 는 **분위수 등급**으로 분류(절대 64 무의미=score 6~34 스케일).
+2. `grade_sizing.py` — 기존 3-tier 이산(A+1.2/A1.0/B0.75/**C0.0=차단**) **확장→연속 + scout-tier**:
+   C 도 0 아닌 scout 배율(0.25×, eighth-Kelly)로 진입(차단 아님). 곡선 prior A+1.0/A0.7/B0.5/scout0.25.
+3. `adaptive_grade.py`(expectancy cutoff) — 분위수 등급 경계 입력으로 재사용(신설 아님).
+4. 단조 불변식(기존 계약테스트 test_grade_threshold_contract) **유지** — 연속화해도 score↑→size↑ 단조 잠금.
+
+**dormant 체크(이 pkg):** grade_sizing 이미 default ON(`CRYPTO_GRADE_SIZING_ENABLED=1`) — 떠돌이 없음.
+**추가할 것:** 분위수 경계·scout 배율은 prior(문헌)로 두고 funnel 데이터 정합=Stage-2.
+**안전:** order-path/사이징 → P1 구현 시 /codex-safety+/codex-quant + 2-lens REFUTE. lookahead(등급 edge가 미래 청산 누설) 주의.
+**상태:** ⬜ 계획(P1 = 0-fill 즉효·매매 시작점). 구현 착수=대표님 승인.

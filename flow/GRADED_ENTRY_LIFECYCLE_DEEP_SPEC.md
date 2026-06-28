@@ -261,5 +261,22 @@
 각 P: order-path/risk/사이징/learning → 슬라이스마다 `/codex-safety`+`/codex-quant`(가용시) + 2-lens REFUTE.
 S0(실거래/kill/lookahead) 즉시차단, 마틴게일-안전캡 누락=S1 즉시보완. 수치는 prior로 두고 Stage-2 정합.
 
+### 엔진별 분배 매핑 (2026-06-28 — 본 deep-spec=참조, 실행계획은 각 엔진 plan.md에 "기존 업그레이드"로 녹임)
+> 대표님 도리: 분리 떠돌이 설계 금지 → 각 엔진 plan.md `## ⬆️ 업그레이드 계획` 섹션이 actionable SSOT.
+
+| 엔진 plan.md | 받은 § | 녹일 dormant(떠돌이) |
+|---|---|---|
+| `flow/decide/grade/plan.md` | §a cutoff폐기·연속곡선·scout | (없음, grade_sizing ON) |
+| `flow/risk/risk/plan.md` | §a confidence/shrinkage · §b projected-heat | (없음) |
+| `flow/execute/execution/plan.md` | §a combined_mult · §b ladder | **LADDER_EXECUTE·MAKER/LIMIT/PENDING_MAKER** |
+| `flow/manage/manage/plan.md` | §b 손실 scale-in · §c hedge · §6.5 결정트리 | **ADDON** · EXIT_VOL×3(정당, cohort) |
+| `flow/decide/scenario/plan.md` | §b 좌표 불변식 · blended-RR 게이트 | blended_avg_rr_gate(설계만→구현) |
+| `flow/learn/ai_native/plan.md` | §c HEDGE_SMALL 규율 · LLM ADD 캡 | (ADDON 연동) |
+| `flow/infra/policy/plan.md` | §d style 차등(RR플로어·add캡·time-stop) | (addon 천장 명문화) |
+| `flow/observe/regime/plan.md` | §d phase-fit(soft size/선별) | (없음, observe) |
+
+**떠돌이 종결 원칙**: ADDON/LADDER/MAKER 등은 *그냥 켜기* 아니라 해당 § 규율과 함께 통합 시 졸업(대표님 도리
+"검증후켜기 핑계 금지 → 설계완성해서 단일 시스템에 녹임"). EXIT_VOL×3·OVER_EXTENSION=데이터반증 정당 OFF(이미 판정, bot-ON cohort 재평가).
+
 ### 대표님 결정 대기
 - P1 scout 최소사이즈·하드플로어 경계 / 물타기 공격성 최종 수치(단타1·스윙2~3 확정) / P1 구현 착수 시점.

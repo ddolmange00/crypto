@@ -86,3 +86,18 @@ grade로 돎. A' = 척추(effective_breadth) 재사용해 C-slice 증거를 단�
 **보완**: **코드 변경 0**(결함 없음 + order-path는 대표님+Codex 게이트라 Codex 다운 중 변경 안 함). 웹SOTA=현 구현이 production 베스트프랙티스(Nautilus FSM·Freqtrade timeout·doomed-evict) 이미 자체구현 확인.
 **검증**: 자가검증(4안전축 전수). ⚠️모델-독립 아님 — Codex 복구 시 재앵커 경로(2026-06-21 신규) 교차 권장. 회귀 무변경(코드 미수정).
 **backlog(전부 order-path/데이터 게이트)**: 재앵커 RR churn cohort·maker 체결확률 observe·expected-net-R first-passage observe→enforce·재앵커 통합테스트. 전부 대표님+Codex 게이트.
+
+## ⬆️ 업그레이드 계획 — graded-entry-lifecycle §b 좌표/RR 녹이기 (2026-06-28)
+> 방향=**기존 zone_scenario/entry geometry 업그레이드**(분리 신설 아님). deep-spec §b + [[project_blended_avg_rr_gate]].
+
+**기존을 어떻게 업그레이드:**
+1. `zone_scenario.py`(enter1/enter2/structural_sl/tp 좌표) — §b scale-in 레벨 수학 정합: 불변식 `enter1>enter2>SL`
+   유지(이미 존재) + **B4 추가가드**(추가 후 avg−SL ≥ k×noise=min_sl_pct → "추가 직후 손절" 차단). 순수성 보존.
+2. **blended-avg RR 게이트(§b B3) 구현** — 설계만(`9c22af3`) 떠돌던 것을 *기존 compute_rr/grade_from_rr SSOT 재사용*
+   으로 구현. ⚠️**fill≈0 교훈**: 초기 enter1 진입은 §a 등급이 판정(여기서 RR 빡센 컷 금지), enter2 *추가 시점*에만
+   blended RR<RR_abs_min(1.0) 이면 추가 보류(초기 포지션 유지). 게이트가 진입 막는 게 아니라 나쁜 추가만 막음.
+3. enter2 테이퍼 비율(§b B2 decreasing [0.6,0.4]/[0.5,0.3,0.2]) — `ladder_plan`/`leg_risk_budget`(execute pkg)과 정합.
+
+**dormant 체크(이 pkg):** scenario_fire/queue 떠돌이 없음(감사 clean). blended_avg_rr_gate=설계만 떠돌던 것→구현으로 종결.
+**안전:** born_pct/좌표=order-path 최고위험 → P2 구현 시 대표님+/codex-safety 게이트. frozen-mutation 금지(replace 패턴 유지).
+**상태:** ⬜ 계획(P2). 좌표 불변식·blended-RR=수치 prior, cohort 정합=Stage-2.

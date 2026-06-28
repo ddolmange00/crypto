@@ -93,3 +93,24 @@ duplicate-guard fail-direction 비대칭 · lost-response window(coid 수정안�
 3. duplicate-guard fail-direction 통일 · slippage walk-aware · post-only reason.
 
 > **커버리지 정직**: 66파일 중 안전핵심(broker/executor/event_reduce/paper/주요 게이트)은 깊이 감사. 11-LOC re-export shim ×18 + 일부 보조 helper 는 구조매핑 수준(코드결함 표면 작음). 추가 깊이는 follow-up 가능.
+
+## ⬆️ 업그레이드 계획 — graded-entry-lifecycle §a 사이징 + §b scale-in 녹이기 (2026-06-28)
+> 방향=**기존 executor/ladder 업그레이드 + 잔존 dormant 녹이기**(분리 신설 아님). deep-spec §a·§b.
+
+**기존을 어떻게 업그레이드:**
+1. `executor.py _compute_combined_mult`(8-factor 곱) — grade_factor 를 §a 연속 곡선으로, kelly_factor 에
+   confidence_frac(소표본 eighth/quarter) 합류. 기존 곱 구조·clamp(`_resolve_combined_mult_clamp`) 유지=확장만.
+2. `executor.py _apply_setup_quality_gate`(cond_sat×100 vs cond_min×100) + `_run_initial_entry_gates` — §a 분위수
+   등급과 정합(cond_sat 스케일 vs grade cutoff 스케일 미스매치=0-fill 원인 일부) 재조정. -EV 만 hard.
+3. `ladder_plan.py`(2-leg 구조좌표 plan)·`leg_risk_budget.py`(Σrisk 고정)·`leg2_placement.py` — §b scale-in 실발주.
+
+**🔌 떠돌이 dormant 녹이기(이 pkg — 그냥 켜기 아닌 규율과 함께 통합):**
+- **`CRYPTO_LADDER_EXECUTE_ENABLED`=0** → §b 규율(구조좌표·decreasing 테이퍼·blended-RR 게이트·B4 avg-SL≥noise)
+  과 함께 **live 통합**(P2). 규율 없이 그냥 켜면 마틴게일 위험이라 못 켰던 것 — 이제 규율 설계됨.
+- **`CRYPTO_MAKER_ENTRY_ENABLED`/`CRYPTO_LIMIT_ORDER_ENABLED`/`CRYPTO_PENDING_MAKER_LIFECYCLE_ENABLED`=0** →
+  scout/scale-in fee 경제(maker 체결=fee drag↓, §a scout 사이즈 -EV 경계 완화에 직결) 검토 후 통합 or 명시 보류근거.
+- 이미-판정(정당 OFF): event_reduce ALL_BLOCK(안전)·coid 멱등(별도 슬라이스).
+
+**안전:** broker/order-path=실거래누수 1순위 → P2 구현 슬라이스마다 /codex-safety + 2-lens REFUTE. 마틴게일 차단
+(총위험≤초기예산·테제무효화 시 추가차단·총qty≤2×) 회귀가드 필수.
+**상태:** ⬜ 계획(P2). ladder/maker dormant 는 규율 통합 시 동반 졸업(떠돌이 종결).

@@ -86,3 +86,25 @@ pyramiding 정책 이원화(단일 AddonDecision, order-path) · TIME_STOP runne
 
 ### ⑤ A→A' 다음 단계
 시나리오 기반 동적관리(소비자측 MISSING). **⑤-S0a(scenario_type producer carry)=observe-safe 자율-ready 선결**(order-path dataclass=별도 Codex 슬라이스). R-multiple 사다리·RUNNER SSOT 통합·pyramiding 단일화 전부 codex_required. [[project_blended_avg_rr_gate]] 평행(④ 진입 라우팅 ↔ ⑤ 출구 라우팅).
+
+## ⬆️ 업그레이드 계획 — graded-entry-lifecycle §b scale-in + §c hedge 녹이기 (2026-06-28)
+> 방향=**기존 pyramiding/관리 업그레이드 + 잔존 dormant 규율 통합**(분리 신설 아님). deep-spec §b·§c·§6.5 결정트리.
+
+**기존을 어떻게 업그레이드:**
+1. `pyramiding_engine.py`(anti-martingale 불타기, persona별 SWING 3leg/SCALP 1leg/REVERT·COUNTER 금지 — 이미
+   §d prior 와 일치) — **손실측 규율 scale-in 분기 추가**(현 수익측 불타기만): 테제 생존(`invalidated_by_scenario`
+   =False) + 사전계획 레벨(enter2) + 총위험≤예산일 때만. = §6.5 결정트리의 SCALE-IN 가지.
+2. `position_monitor.py`(check_and_act) — §6.5 결정트리 배선: 무효화→CUT(S4 live 재사용) / 계획레벨→scale-in /
+   이벤트→hedge / else→hold. 기존 S4(무효화컷)·S5(구조SL)가 CUT 가지 토대.
+3. **헷지 생애주기(§c)** — 기존 `action_executor HEDGE_SMALL`(LLM)을 결정적 트리거로 보강(flow/learn/ai_native 평행):
+   이벤트-스코프 부분헷지(HR 0.3~0.5)·unwind 필수·무효화 시 CUT. monitor 관리액션으로 승격 검토.
+
+**🔌 떠돌이 dormant 녹이기(이 pkg):**
+- **`CRYPTO_ADDON_ENABLED`=0**(docstring "paper 검증 후 활성화"=대표님 금지한 '검증후켜기' 떠돌이) → §b 규율
+  (Σrisk캡·테제생존·총qty≤2×·SL 평단상향)과 함께 **live 통합**(P3). 그냥 켜기 아님 — 규율이 없어서 떠돌던 것.
+- 이미-판정(데이터반증/미검증 정당 OFF, Stage-2 cohort): `CRYPTO_EXIT_VOL_CHANDELIER/PARTIAL/MAXHOLD`×3 —
+  exit 변동적응(방향 미검증). §d 스윙 인내 규율과 함께 bot-ON cohort 로 재평가(켤지/삭제).
+
+**안전:** 추가진입/헷지=entry-like order-path → P3 슬라이스마다 /codex-safety+/codex-quant + 2-lens REFUTE.
+마틴게일/손실2배 차단(무효화 시 추가·헷지 중단→CUT, unwind 트리거 없는 헷지 금지) 회귀가드 필수.
+**상태:** ⬜ 계획(P3 scale-in·P4 hedge). ADDON dormant=규율 통합 시 졸업(떠돌이 종결).
