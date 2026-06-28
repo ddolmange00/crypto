@@ -147,7 +147,7 @@ executor→risk_engine.evaluate_order` 단일 수렴(검증됨). 전략=의견�
 | **G3** | ⑦ 관리 알파 | (2026-06-29 해부) **pyramiding(불타기=수익측 anti-martingale, R트리거)은 live-path 완전배선**(scan:1069+monitor:1263), `is_addon_enabled` 플래그만 OFF=켜기준비됨(저위험). **물타기(손실측 scale-in)는 미구현**=evaluate_addon에 손실측 분기 없음(동방향 재발화+수익시만). HEDGE_SMALL=action_executor LLM 배선, 결정적 트리거 없음. | §b 손실측 scale-in **신규 분기**(테제생존+enter2+Σrisk캡)·§c hedge 결정트리거. 불타기는 P3서 플래그+규율확인. |
 | **G4** | ③ enqueue | (2026-06-29 해부) ladder 실발주=executor:744 배선됨·LADDER_EXECUTE=0 off. blended-RR=entry/__init__.py:17 **계산되나 라이브 미소비**(fire 자체 plan 재부착)=반쯤 떠돎. 현 enqueue RR=**단일 enter1 RR≥1.0**, 주석 "큐 RR 0.17~0.96 전부 컷=진입0 지속". | §b: **2-leg 평단 디폴트+blended-RR로 좋은기하 셋업 구제**(enter1 RR<1이 enter2 평단으로 RR≥1 회복) — *빡센 게이트 아님*. ladder 플래그 통합. P2 |
 | **G5** | ① 증거품질 | (2026-06-29 해부) **인프라 구축됨**(conviction 측정/게이팅 디커플 `_MEASUREMENT_PROFILES`+real key_conditions, `analyze_zone_score` component IC+다중공선성 도구) **but 데이터 차단**: conviction AUC 재측정·SR IC 둘 다 닫힌-거래 cohort 필요→fill 필요→**G1 종속**. | **G5 = G1 하류**: G1(fill)→cohort 축적→AUC/IC 측정→재가중. 그 전 conviction sizing OFF(G2)·SR 등가중 prior. Stage-2 |
-| **G6** | ⑧ 학습 | 폐회로 절반 no-op(engine_params·self_evo·conviction sizing) | Stage-2 |
+| **G6** | ⑧ 학습 | (2026-06-29 해부) **라이브 폐회로**: self_evolution(evolve_weight_floor/ceil/shrinkage)→weapon_weights→candidate(scan:698)+Kelly(net-R)+data_rollup. **죽은 no-op**: `engine_params`(load_engine_params 소비처 grep 0=로드만, 미사용 store)·conviction sizing(off, G2/G5). 라이브 폐회로도 **데이터 기아(0-fill=G1 종속)**. | engine_params=삭제 or 배선 결정(no dormant limbo 도리). 나머지=G1 후 cohort 로 efficacy 측정(Stage-2). |
 | **G7** | ① 공급원 | orderbook-wall·Deribit GEX·WS 인프라 미착수 | 인프라 트랙 |
 
 > G1~G4 = Stage-1 이론완성(설계 완료, 구현 대기). G5~G7 = Stage-2(봇 ON 데이터) 또는 인프라.
