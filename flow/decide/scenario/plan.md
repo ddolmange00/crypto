@@ -98,6 +98,13 @@ grade로 돎. A' = 척추(effective_breadth) 재사용해 C-slice 증거를 단�
    blended RR<RR_abs_min(1.0) 이면 추가 보류(초기 포지션 유지). 게이트가 진입 막는 게 아니라 나쁜 추가만 막음.
 3. enter2 테이퍼 비율(§b B2 decreasing [0.6,0.4]/[0.5,0.3,0.2]) — `ladder_plan`/`leg_risk_budget`(execute pkg)과 정합.
 
-**dormant 체크(이 pkg):** scenario_fire/queue 떠돌이 없음(감사 clean). blended_avg_rr_gate=설계만 떠돌던 것→구현으로 종결.
+**⭐ G4 심층해부(2026-06-29):** ① ladder 실발주=`executor.py:744` 배선됨(`is_ladder_execute_enabled`+binance_virtual
+게이트), `CRYPTO_LADDER_EXECUTE_ENABLED`=0 off. ② blended-RR=`engine/execute/entry/__init__.py:17` 2-leg/평단 RR이
+*계산되나 라이브 미소비*(fire 가 자체 plan 재부착)=반쯤 떠돎. ③ 현 enqueue RR 게이트=`zone_scenario.py:330` **단일
+enter1 RR≥1.0**(주석: 큐 RR 0.17~0.96 전부 컷=진입0 지속). **핵심**: 단일-leg RR<1 컷 셋업이 enter2 깊은 평단을
+더하면 RR≥1 회복 가능(평단↓→tp거리↑). → §b blended-RR=*빡센 게이트 아니라 좋은-기하 셋업 구제*([[project_blended_avg_rr_gate]]
+"분할진입 디폴트+평단RR=fill≈0 정곡"의 정확한 의미). 미소비 entry_plan 평단 RR 을 enqueue 게이트서 소비.
+
+**dormant 체크(이 pkg):** scenario_fire/queue 떠돌이 없음(감사 clean). blended_avg_rr_gate=설계만 떠돌던 것→구현으로 종결. LADDER_EXECUTE=execute pkg dormant(§b 통합 시 졸업).
 **안전:** born_pct/좌표=order-path 최고위험 → P2 구현 시 대표님+/codex-safety 게이트. frozen-mutation 금지(replace 패턴 유지).
 **상태:** ⬜ 계획(P2). 좌표 불변식·blended-RR=수치 prior, cohort 정합=Stage-2.
