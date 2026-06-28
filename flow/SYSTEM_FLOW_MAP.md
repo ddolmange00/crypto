@@ -144,7 +144,7 @@ executor→risk_engine.evaluate_order` 단일 수렴(검증됨). 전략=의견�
 |---|---|---|---|
 | **G1** | ②④⑥ score↔cutoff | **0-fill 근본(2026-06-29 심층해부)**: 진입 채점 base=`confluence.analyze_snapshot`(:216 `50+MTF×12+bias×0.35`, :279 롱기준)=**방향-편향**. 강세정렬~80/역추세 셋업~3붕괴 → 6~34. **절대 cutoff 64를 방향점수에 걸면=de-facto directional veto(도리#1 위반 매립)** + 엔진별 스케일 불일치(confluence 50+/tier1 65~70/역추세 3~34). | §a 정밀화: **side-neutral 셋업품질로 게이트**(cond_sat 이미 존재)·**분위수 등급(절대 cutoff 폐기)**·confluence 방향점수=soft tilt 강등. P1 |
 | **G2** | ⑥ 사이징 | (2026-06-29 해부) grade_sizing 3-tier 이산(A+1.2/A1.0/B0.75); **C는 sizing 도달 전 classify_grade 게이트(allow_entry=False)서 차단**(C=0=게이트차단). 사이징이 **방향-편향 grade(G1)에 종속**→역추세 좋은자리=C=사이즈0. conviction=combined_mult 8-factor에 **부재**(무변별 G5). | §a: side-neutral 품질등급 **연속**+scout(C 소액진입)+confidence_frac+shrinkage. **conviction sizing은 G5 해소 전 OFF 유지**(노이즈 사이징 금지). |
-| **G3** | ⑦ 관리 알파 | scale-in/물타기·헷지 dormant = "관리로 수익전환" 미가동 | §b/§c/§6.5, P2~P4 |
+| **G3** | ⑦ 관리 알파 | (2026-06-29 해부) **pyramiding(불타기=수익측 anti-martingale, R트리거)은 live-path 완전배선**(scan:1069+monitor:1263), `is_addon_enabled` 플래그만 OFF=켜기준비됨(저위험). **물타기(손실측 scale-in)는 미구현**=evaluate_addon에 손실측 분기 없음(동방향 재발화+수익시만). HEDGE_SMALL=action_executor LLM 배선, 결정적 트리거 없음. | §b 손실측 scale-in **신규 분기**(테제생존+enter2+Σrisk캡)·§c hedge 결정트리거. 불타기는 P3서 플래그+규율확인. |
 | **G4** | ③ enqueue | blended-avg RR 미구현·분할진입 실발주 dormant | §b, P2 |
 | **G5** | ① 증거품질 | conviction AUC0.49(무변별)·SR IC가중 미정합 | Stage-2(봇 ON) |
 | **G6** | ⑧ 학습 | 폐회로 절반 no-op(engine_params·self_evo·conviction sizing) | Stage-2 |

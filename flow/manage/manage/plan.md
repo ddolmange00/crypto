@@ -99,6 +99,12 @@ pyramiding 정책 이원화(단일 AddonDecision, order-path) · TIME_STOP runne
 3. **헷지 생애주기(§c)** — 기존 `action_executor HEDGE_SMALL`(LLM)을 결정적 트리거로 보강(flow/learn/ai_native 평행):
    이벤트-스코프 부분헷지(HR 0.3~0.5)·unwind 필수·무효화 시 CUT. monitor 관리액션으로 승격 검토.
 
+**⭐ G3 심층해부(2026-06-29 — 불타기 vs 물타기 구분):** `pyramiding_engine.evaluate_addon`(:115)은 **live-path
+완전배선**(scan.py:1069 + position_monitor:1263), `is_addon_enabled()` 플래그(ADDON=0)만 off. 단 **수익측 불타기만**
+(동방향 시그널 재발화 + R트리거 = anti-martingale, 이긴 포지션 추가). **대표님 "물타기"(손실측 평단)는 미구현** —
+evaluate_addon 에 손실측 분기 없음. 즉: ① 불타기 = 켜기준비됨(저위험, P3 플래그+규율확인) ② **물타기 = §b 신규 분기**
+(테제생존[invalidated_by_scenario=False]+사전계획 enter2+Σrisk캡, 위험 → 신중 설계). 둘을 혼동 말 것.
+
 **🔌 떠돌이 dormant 녹이기(이 pkg):**
 - **`CRYPTO_ADDON_ENABLED`=0**(docstring "paper 검증 후 활성화"=대표님 금지한 '검증후켜기' 떠돌이) → §b 규율
   (Σrisk캡·테제생존·총qty≤2×·SL 평단상향)과 함께 **live 통합**(P3). 그냥 켜기 아님 — 규율이 없어서 떠돌던 것.
