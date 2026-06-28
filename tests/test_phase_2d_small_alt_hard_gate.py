@@ -306,21 +306,24 @@ def test_hard_gate_blocks_no_orderbook(monkeypatch):
     assert "spread_unavailable" in reason
 
 
-def test_hard_gate_blocks_low_analysis_score(monkeypatch):
-    """tier_policy.entry_score_min 미달 → block."""
+def test_hard_gate_low_analysis_score_no_longer_blocks(monkeypatch):
+    """⭐P1b(2026-06-29): entry_score_min 방향-편향 score veto 제거(G1 0-fill·도리#1).
+    과거엔 analysis_score < entry_score_min 이면 차단(directional veto: confluence 방향점수에 절대
+    cutoff = 역추세 좋은자리 사멸)이었으나, 이제 score 는 진입을 막지 않는다 — side-neutral 품질
+    (rvol/quote_vol/spread/orderflow/liquidation, step1~5)만 통과하면 pass. 진입 score 권위는
+    executor cond_sat(IMP-255) + grade scout(P1a)."""
     monkeypatch.setenv("CRYPTO_PHASE_2D_MIN_RVOL", "1.5")
     monkeypatch.setenv("CRYPTO_SMALL_ALT_MIN_QUOTE_VOL_USDT", "100")
     monkeypatch.setenv("CRYPTO_SMALL_ALT_MAX_SPREAD_PCT", "0.01")
     monkeypatch.setenv("CRYPTO_SMALL_ALT_MIN_OBI_ALIGN", "0.1")
-    # tier_policy small_alt 기본 entry_score_min은 60 이상으로 추정
     cs = _event_candles(n=10, base=1.0, prior_vol=100_000.0, current_vol=500_000.0)
     ob = _orderbook(bid_qty=300.0, ask_qty=100.0,
                     bid_price=1.0, ask_price=1.0005)
     snap = _snapshot(candles=cs, orderbook=ob)
-    sig = _signal(side="long", analysis_score=10)  # very low
+    sig = _signal(side="long", analysis_score=10)  # very low — 더이상 score 로 차단 안 됨
     passed, reason = _evaluate_small_alt_hard_gate(sig, snap)
-    assert not passed
-    assert "entry_score_min" in reason or "score" in reason or "tier_policy" in reason
+    # side-neutral 품질(step1~5) 통과 → score 무관하게 pass. reason 에 score/entry_score_min 부재.
+    assert passed, f"P1b: 저점수 단독 차단 금지 — reason={reason}"
 
 
 def test_hard_gate_blocks_adverse_liquidation(monkeypatch):

@@ -141,3 +141,17 @@ C-4(order-flow 게이트, 1m −EV)→C-5(folklore 차단+thesis_type conflict)�
 **보완(✅ observe-safe)**: ⭐**docstring 드리프트 3건 정정**(`signal_quality`·`scenario_classifier`·`order_flow_state` — "observe-only/byte-identical/안 읽음" 거짓라벨 → ④-D′ tilt 가 favorability 로 읽어 analysis_score ±5→fire-grade 변경 명시). 코드 무변경, **감사 정확성 보호**(Codex 다운 자가검수 오도 방지). ⚠️0-A: entry_evidence.py/test 는 이미 정확 → 그룹 A 과지적 기각.
 **검증**: 5597 PASS(doc only 무변경). ⚠️자급검증(Codex 프로세스 사망). order-path tilt 경로는 Codex 복구 시 교차 권장(현재 doc 정정뿐 S0위험 0).
 **backlog**: multi_tf +30→√N_eff 실교체(C-1, codex_required)·online eligibility regret-balancing(SOTA, learning_loop)·consensus 실측상관(결합가중 Equal 유지)·alt_gate cosmetic 위생·session/donchian SL-floor·FundingFlow 토글 parity. 차트패턴 edge=방향 setup 으로만(Mt.Gox 실증: 오늘날 시장 일반화 불가) + cohort 실측.
+
+## 8. ⭐ P1b — scan/alt_gate directional-veto 제거 + G1 fill 재진단 (2026-06-29)
+> graded-entry-lifecycle §a 후속. SSOT=[[GRADED_ENTRY_LIFECYCLE_DEEP_SPEC]]·grade plan §7. 대표님 승인(scan 전체 캐스케이드).
+
+**구현(✅ 커밋, pytest 5695 PASS, 2-lens S0=0):**
+- `alt_gate.py` 방향-편향 score veto 2곳 제거(도리#1): ①`_evaluate_small_alt_hard_gate` step6 `analysis_score<entry_score_min` → tier sanity 만 ②major_alt `btc_misaligned and analysis_score<threshold` → 기록만(passed=True). side-neutral 품질(rvol/quote_vol/spread/orderflow/liquidation)은 유지.
+- `bot_app/scan.py` alt(801)/micro(832)/adx(856) 하드드롭 `continue` → observe-only. legacy classify_alt_gate(GATE_EXECUTE/SHADOW) 제거. news_gate 유지(재난안전).
+
+**⚠️ 정직 재진단(라이브 02:12 P1a 재시작 후 로그):** 위 변경은 **도리#1 정합·올바른 정리지만 binding 0-fill 차단이 아니었다.**
+1. **enqueue 가 scan 게이트보다 上流**(`scan.py:721` build_entry_decision→maybe_enqueue_scenario, 게이트 764+). → scan-time `SKIP[drop]`/`OBSERVE` 는 *초기 fill 무관*(이미 enqueue). 효과=하류 add-on/reverse_exit 재활성(2-lens S2: 저품질 재신호 피라미딩 가능 — 설계확인 대상) + 도리#1 정합.
+2. **fire-time grade-C 차단은 P1a 가 이미 해소**(02:12 재시작 후 "grade C block" 로그 소멸).
+3. **P1a 후 진짜 binding 0-fill = `Invalid position size from signal risk`**(`executor.py:734` qty≤0; combined_mult=grade scout 0.25×·kelly_factor 등이 qty 를 0/min_notional 미만으로) + `fee_edge`(정당 -EV). → **deep-spec §a 사이징(grade_sizing/kelly scout floor ≥ min_notional)** 이 진짜 다음 작업.
+
+**다음(대표님 승인 2026-06-29):** P1b 유지 + §a scout 사이징 floor 착수(`Invalid position size` 0-A 정밀진단=어느 factor 가 qty 를 0으로 만드는지 → scout/kelly 바닥 ≥ 거래소 min_notional).

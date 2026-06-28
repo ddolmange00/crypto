@@ -348,7 +348,7 @@ def _evaluate_small_alt_hard_gate(
       3. spread_stability (현재 spread <= max_threshold)
       4. orderflow alignment (OBI 또는 TFI sign이 side와 일치)
       5. liquidation risk: adverse large liquidation 차단
-      6. tier_policy.tier == small_alt + entry_score_min 충족
+      6. tier_policy.tier == small_alt (tier sanity; P1b: entry_score_min 방향-편향 veto 제거)
 
     Returns:
         (passed, block_reason) — passed=True 이면 block_reason="".
@@ -446,7 +446,12 @@ def _evaluate_small_alt_hard_gate(
                     f"{liq_abs:.0f} >= {liq_threshold:.0f} side={side} signal={liq_signal}"
                 )
 
-    # 6) tier_policy approval — small_alt authority + entry_score_min 검증.
+    # 6) tier_policy approval — small_alt authority(tier sanity)만. ⭐P1b(2026-06-29) entry_score_min
+    #    방향-편향 score veto 제거(도리#1): analysis_score 는 confluence 방향점수(강세정렬↑/역추세↓)라
+    #    절대 cutoff = de-facto directional veto("지지선 반전 롱" 사멸). 이 veto 는 fire-time zone_aux 가
+    #    'score_low' penalty 로 소비(gate_score 감점) → 제거 시 그 감점 소멸(scout size↑). 진입 score
+    #    권위 = executor cond_sat(IMP-255 side-neutral) + grade scout(P1a). 여기선 tier 정합성만 검증.
+    #    (side-neutral 품질은 위 1~5 = rvol/quote_vol/spread/orderflow/liquidation 가 담당.)
     try:
         from engine.decide.signal.tier_classifier import TIER_SMALL_ALT
         from engine.infra.policy.tier_policy_resolver import resolve_tier_policy
@@ -457,12 +462,6 @@ def _evaluate_small_alt_hard_gate(
             return False, (
                 f"phase_2d_hard_gate: tier_policy_unexpected_tier "
                 f"{policy.tier} for {sym}"
-            )
-        score = int(getattr(signal, "analysis_score", 0) or 0)
-        if score < policy.entry_score_min:
-            return False, (
-                f"phase_2d_hard_gate: score {score} < "
-                f"tier_policy.entry_score_min {policy.entry_score_min}"
             )
     except Exception as exc:  # noqa: BLE001
         logger.warning("[phase_2d] tier_policy resolve failed %s: %s", sym, exc)
@@ -553,22 +552,16 @@ def evaluate_alt_gate(
             (side == "short" and btc_direction == "up")
         )
 
+        # ⭐P1b(2026-06-29): major_alt btc_misalign + analysis_score veto 제거(G1 0-fill·도리#1).
+        # BTC 방향 vs side 는 *방향성*(side 입력) → hard-veto 금지(방향은 S/R 이 결정, BTC/regime/MTF 는
+        # confluence.score 소프트 가중만). 과거: btc 역방향 + 방향-편향 score<thresh = 하드차단 = "BTC 하락 중
+        # 알트 롱"(역추세 좋은자리) 사멸. 이제 기록만(zone_aux 도 btc_misalign=기록만, 도리#1 정합).
         if btc_misaligned and signal.analysis_score < threshold:
-            reason = (
-                f"major_alt_btc_misalign: btc={btc_direction}, "
-                f"rs={rs_result.trend}({rs_result.rs_5bar_change_pct}%), "
-                f"side={side}, score={signal.analysis_score}, thresh={threshold}"
-            )
-            logger.info("[alt_gate] BLOCK %s %s — %s", sym, side, reason)
-            return AltGateResult(
-                symbol=sym,
-                tier="major_alt",
-                passed=False,
-                block_reason=reason,
-                block_kind=_classify_block_kind(reason),
-                # IMP-282 핫픽스: btc_misalign margin (deep score-miss execute 제외)
-                block_value=float(signal.analysis_score),
-                block_threshold=float(threshold),
+            logger.info(
+                "[alt_gate] OBSERVE(no-veto) %s %s — major_alt_btc_misalign: btc=%s, "
+                "rs=%s(%s%%), side=%s, score=%s, thresh=%s",
+                sym, side, btc_direction, rs_result.trend,
+                rs_result.rs_5bar_change_pct, side, signal.analysis_score, threshold,
             )
 
         logger.debug(

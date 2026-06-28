@@ -761,53 +761,31 @@ def _run_scan_once_impl() -> Optional[str]:
         # 다엔진 합의 강제는 신호다양성 도리([[feedback_signal_diversity]] 독립신호=무기) 정면충돌.
         # ※ cross_engine_confluence(observe boost, 별개 모듈)는 보존.
 
-        # IMP-052: 3-tier Alt-gate — BTC / Major-alt / Small-alt 전략 분기
+        # IMP-052 / ⭐P1b(2026-06-29): 3-tier Alt-gate — SCAN 단계 directional 하드드롭 폐기(도리#1 + S4b).
+        # ⚠️ 정직: enqueue 는 이 게이트보다 上流(:721 build_entry_decision→maybe_enqueue_scenario)에서
+        # 이미 수행된다(주석 759-760). 따라서 이 continue 는 *초기 fill 을 막지 않았다* — 이 게이트는
+        # candidate 루프의 *하류*(add-on/reverse_exit 등)만 게이팅했다. drop 제거의 실효 = ①도리#1 정합
+        # (방향-편향 alt veto = scan 하드드롭 폐기) ②저점수/btc-역방향 재신호도 하류 재평가 도달. 초기 fill
+        # 의 진짜 게이트는 scenario watcher→fire-time zone_aux(zone_entry_quality.py: 품질=score_penalty/
+        # 방향=기록) + grade(P1a scout) + 사이징이다. legacy 3단분류(classify_alt_gate)는 drop 폐기로 무용→제거.
         try:
             from engine.decide.signal.alt_gate import evaluate_alt_gate
             _gate_result = evaluate_alt_gate(signal, snapshot, _btc_snapshot)
             if not _gate_result.passed:
-                # IMP-282: 3단 분류 (legacy → 항상 shadow = 기존 차단동작 보존).
-                from engine.execute.execution.gate_policy import (
-                    classify_alt_gate, GATE_EXECUTE, GATE_SHADOW,
+                logger.info(
+                    "[alt_gate] %s %s OBSERVE(no-drop) — %s",
+                    signal.symbol, signal.side, _gate_result.block_reason,
                 )
-                _alt_verdict = classify_alt_gate(
-                    getattr(_gate_result, "block_kind", ""),
-                    value=getattr(_gate_result, "block_value", None),
-                    threshold=getattr(_gate_result, "block_threshold", None),
+                # shadow 충실 기록(차단 아님 — fire-time zone_aux 가 penalty/scout 로 처리).
+                _maybe_log_blocked_opportunity(
+                    signal,
+                    reason=_gate_result.block_reason,
+                    source="alt_gate",
+                    tier=_gate_result.tier,
+                    regime=_grade_regime if "_grade_regime" in locals() else "neutral",
                 )
-                if _alt_verdict.tier == GATE_EXECUTE:
-                    # data_gen: marginal alt 차단 해제 → executor 로 진행(정상 사이징).
-                    logger.info(
-                        "[IMP-282] alt_gate data_gen EXECUTE %s %s kind=%s — %s",
-                        signal.symbol, signal.side,
-                        getattr(_gate_result, "block_kind", ""), _gate_result.block_reason,
-                    )
-                    # fall through (continue 생략)
-                else:
-                    logger.info(
-                        "[alt_gate] %s %s SKIP[%s] — %s",
-                        signal.symbol, signal.side, _alt_verdict.tier,
-                        _gate_result.block_reason,
-                    )
-                    # shadow tier 만 기록 (drop = 미기록 = 데이터 위생).
-                    if _alt_verdict.tier == GATE_SHADOW:
-                        _maybe_log_blocked_opportunity(
-                            signal,
-                            reason=_gate_result.block_reason,
-                            source="alt_gate",
-                            tier=_gate_result.tier,
-                            regime=_grade_regime if "_grade_regime" in locals() else "neutral",
-                        )
-                    continue
-        except Exception as _gate_exc:  # noqa: BLE001
-            logger.warning("[alt_gate] evaluate_alt_gate raised: %s — entry skipped", _gate_exc)
-            _maybe_log_blocked_opportunity(
-                signal,
-                reason=f"alt_gate_error:{_gate_exc.__class__.__name__}",
-                source="alt_gate",
-                regime=_grade_regime if "_grade_regime" in locals() else "neutral",
-            )
-            continue
+        except Exception as _gate_exc:  # noqa: BLE001 — observe 실패가 진입 안 막음(fire-time 재평가)
+            logger.warning("[alt_gate] evaluate_alt_gate raised (observe-only): %s", _gate_exc)
 
         # IMP-055: 계층별 마이크로스트럭처 하드블록 게이트
         _micro_data = getattr(snapshot, "microstructure", None)
@@ -816,10 +794,14 @@ def _run_scan_once_impl() -> Optional[str]:
                 from engine.decide.signal.tiered_micro_scorer import check_micro_hard_block
                 from engine.decide.signal.tier_classifier import classify_symbol_tier
                 _micro_tier = classify_symbol_tier(signal.symbol)
+                # ⭐P1b(2026-06-29): micro opposite-orderflow = side 의존 *방향성* → hard-drop 폐기
+                # (도리#1: 방향은 S/R 결정, micro 는 confluence.score 소프트 경로). scan 은 observe 기록만;
+                # fire-time zone_aux(micro=기록만) 정합. (이 게이트도 enqueue:721 하류 → 초기 fill 무관, 하류
+                # add-on/reverse_exit 만 재활성.)
                 if check_micro_hard_block(_micro_data, _micro_tier, signal.side):
-                    _reason = f"tier={_micro_tier} OBI/펀딩 역방향 하드블록"
+                    _reason = f"tier={_micro_tier} OBI/펀딩 역방향(observe, no-drop)"
                     logger.info(
-                        "[micro_gate] %s %s SKIP — tier=%s OBI/펀딩 역방향 하드블록",
+                        "[micro_gate] %s %s OBSERVE(no-drop) — tier=%s OBI/펀딩 역방향",
                         signal.symbol, signal.side, _micro_tier,
                     )
                     _maybe_log_blocked_opportunity(
@@ -829,7 +811,6 @@ def _run_scan_once_impl() -> Optional[str]:
                         tier=_micro_tier,
                         regime=_grade_regime if "_grade_regime" in locals() else "neutral",
                     )
-                    continue
             except Exception as _micro_exc:  # noqa: BLE001
                 logger.debug("[micro_gate] check_micro_hard_block raised: %s", _micro_exc)
 
@@ -839,11 +820,14 @@ def _run_scan_once_impl() -> Optional[str]:
             from engine.decide.signal.tier_classifier import classify_symbol_tier as _cts059
             _f059_tier = _cts059(signal.symbol)
 
-            # ADX 하드블록 (BTC 전용) + Major score 패널티
+            # ADX 트렌드강도 게이트 + Major score 패널티. ⭐P1b(2026-06-29): ADX 하드드롭(BTC) 폐기
+            # (S4b: 추세강도=품질 → binary veto 아닌 score_penalty). scan 은 observe 기록 + 아래 소프트
+            # score_delta(기존)만; fire-time zone_aux(adx=penalty, trend-follow)가 enforce SSOT.
+            # (이 게이트도 enqueue:721 하류 → 초기 fill 무관; 아래 score_delta 는 enqueue 후라 신규진입엔 dead.)
             _adx_block, _adx_score_delta, _adx_reason = check_adx_tier(snapshot, _f059_tier)
             if _adx_block:
                 logger.info(
-                    "[adx_gate] %s %s SKIP — %s",
+                    "[adx_gate] %s %s OBSERVE(no-drop) — %s",
                     signal.symbol, signal.side, _adx_reason,
                 )
                 _maybe_log_blocked_opportunity(
@@ -853,7 +837,6 @@ def _run_scan_once_impl() -> Optional[str]:
                     tier=_f059_tier,
                     regime=_grade_regime if "_grade_regime" in locals() else "neutral",
                 )
-                continue
 
             # RSI 범위 패널티 + ADX 소프트 패널티 합산
             _rsi_delta, _rsi_reason = score_rsi_tier(snapshot, _f059_tier, signal.side)

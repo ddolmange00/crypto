@@ -233,9 +233,11 @@ class TestEvaluateAltGate:
         assert result.passed is True
         assert result.tier == "major_alt"
 
-    def test_major_alt_blocked_when_btc_misaligned_low_score(self):
-        """BTC 하락 + long 시그널 + score < 70 → 차단."""
-        sig = _make_signal("ETHUSDT", "long", 60)  # score=60 < 70
+    def test_major_alt_btc_misaligned_low_score_no_longer_vetoes(self):
+        """⭐P1b(2026-06-29): BTC 하락 + long + score<70 = btc_misalign 방향-편향 veto 제거(도리#1).
+        과거엔 차단(passed=False)이었으나, 이제 방향성 veto 폐기 → passed=True(기록만). 방향은 S/R 결정·
+        confluence.score 소프트 경로. fire-time zone_aux 도 btc_misalign=기록만으로 정합."""
+        sig = _make_signal("ETHUSDT", "long", 60)  # score=60 < 70 (구 차단 케이스)
         snap = _make_snapshot("ETHUSDT")
 
         # BTC 스냅샷: 최근 봉 -0.5% 하락
@@ -253,12 +255,9 @@ class TestEvaluateAltGate:
             candles_1h=btc_candles,
         )
         result = evaluate_alt_gate(sig, snap, btc_snap)
-        assert result.passed is False
-        assert "major_alt_btc_misalign" in result.block_reason
-        # IMP-282: block_kind 채워짐 (3단 분류 입력)
-        assert result.block_kind == "btc_misalign"
-        # IMP-282 핫픽스: margin(score/threshold) 채워짐 → deep-miss execute 제외
-        assert result.block_value == 60.0 and result.block_threshold == 70.0
+        assert result.passed is True
+        assert result.tier == "major_alt"
+        assert result.block_reason == ""
 
     def test_major_alt_passes_when_btc_misaligned_high_score(self):
         """BTC 하락 + long 시그널이지만 score >= 70 → 통과 (고확신 시그널)."""
