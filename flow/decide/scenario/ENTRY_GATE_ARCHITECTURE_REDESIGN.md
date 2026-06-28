@@ -91,7 +91,11 @@
 ## 로드맵 (대표님 지정 순서)
 
 1. ✅ **① 문제파악** (본 문서) — 검증 완료(3-lens map_holds).
-2. ⬜ **② #3 funnel 카운트 로깅 구현** — 위 7개 위치 계측. risk_engine kill 카운터로 0-fill 직접원인 즉시 검증. (계측 = 거동 무변 = order-path 무위험, but risk/executor 터치 → Codex `/codex-safety` 가벼운 확인)
+2. 🔶 **② #3 funnel 카운트 로깅 — ★최우선 2곳 완료(`915e695`, 2026-06-28)**:
+   - ✅ **risk_engine.evaluate_order 귀속**: 진입(비-reduce_only)만 reasons *전수* → `record_funnel(gate,"block",path="risk_gate")`/허용="pass". first-block-wins 아닌 전수 귀속 = "어느 risk 게이트가 최다 fill-block" 가시화(disk_kill_block 등). decision 불변·fail-soft.
+   - ✅ **enqueue 최상류**: `maybe_enqueue_scenario` pass(scenario 생성)/block(None). zone_scenario 순수성 보존 위해 호출부 배치.
+   - safety-reviewer REFUTE S0/S1=0(decision 불변·격리·순수성). 신규 3 테스트 + pytest 5695. 출력=`funnel_events.jsonl`(score_funnel), 분석=`aggregate_funnel`.
+   - ⬜ **잔여(follow-up)**: executor per-layer(420/454/529…)·fastpath(loops.py)·scenario_queue watcher·signal-engine evaluate None·enqueue per-reason(born_pct/room/RR — zone_scenario 순수위반 회피로 signature/sink 설계 후). 봇 ON 후 위 2곳 데이터로 우선순위 재평가.
 3. ⬜ **③ 자료조사(SOTA)** — 진입 게이트 아키텍처: veto-chain vs scoring-ensemble, risk-factor 가중합성, conviction sizing. (검색스택 최대동원 → 실코드 0-A 대조)
 4. ⬜ **④ 구조 리팩터 설계** — directional/quality hard veto → score 합류(단일 score_min 관문), 안전4종+RR/SL+risk 만 hard 유지. signal-내부 directional veto 추출.
 5. ⬜ **⑤ 구현** — 갈아엎기 + Codex(order-path/risk) + pytest.
