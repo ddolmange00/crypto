@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
+from engine.learn.review.entry_decision_codec import decode_record  # noqa: E402  E: 슬림 context 복원
 from engine.learn.review.feature_ic import categorical_net_r, ic_verdict, spearman_ic  # noqa: E402
 
 # 연속형 feature(context 기록 스칼라) — 없는 키는 None→자동 제외(robust).
@@ -68,7 +69,7 @@ def _load_context() -> dict:
         return decs
     for line in fp.read_text(encoding="utf-8", errors="ignore").splitlines():
         try:
-            d = json.loads(line)
+            d = decode_record(json.loads(line))
         except json.JSONDecodeError:
             continue
         did = d.get("decision_id")

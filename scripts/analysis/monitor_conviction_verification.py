@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))
 
 from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
+from engine.learn.review.entry_decision_codec import decode_record  # noqa: E402  E: 슬림 context 복원
 
 # 봇이 새 코드(b566642)로 재시작된 시각 — 이 이후 entry_decisions 만 real-key 후보.
 POST_CHANGE_DEFAULT = "2026-06-08T03:28:50"
@@ -47,7 +48,7 @@ def _iter_decisions(path: Path):
             if not line:
                 continue
             try:
-                yield json.loads(line)
+                yield decode_record(json.loads(line))
             except (json.JSONDecodeError, ValueError):
                 continue
 

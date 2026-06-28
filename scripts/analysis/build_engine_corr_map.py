@@ -80,6 +80,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
+from engine.learn.review.entry_decision_codec import decode_record  # noqa: E402  E: 슬림 context 복원
 
 ENTRY_DECISIONS = Settings.entry_decisions_path
 _OUT_PATH = ROOT / "data" / "engine_corr_map.json"
@@ -164,7 +165,7 @@ def build(path: Path = ENTRY_DECISIONS, min_cofire: int = 5,
         if not line:
             continue
         try:
-            rec = json.loads(line)
+            rec = decode_record(json.loads(line))
         except json.JSONDecodeError:
             continue
         n_parsed += 1

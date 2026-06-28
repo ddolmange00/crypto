@@ -2761,10 +2761,11 @@ def build_observe_panel(data_dir: str = "data", tail: int = 800,
         lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()[-tail:]
     except OSError:
         return empty
+    from engine.learn.review.entry_decision_codec import decode_record  # E: 슬림 context 복원
     rows = []
     for ln in lines:
         try:
-            rows.append(json.loads(ln))
+            rows.append(decode_record(json.loads(ln)))  # v2 coded → full-key context (v1 passthrough)
         except (json.JSONDecodeError, ValueError):
             continue
     if not rows:

@@ -21,6 +21,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
+from engine.learn.review.entry_decision_codec import decode_record  # noqa: E402  E: 슬림 context 복원
 from engine.learn.review.confidence_calibration import (  # noqa: E402
     build_opener_decision_ids,
     compute_auc,
@@ -73,7 +74,7 @@ def main() -> int:
         if not line:
             continue
         try:
-            decs.append(json.loads(line))
+            decs.append(decode_record(json.loads(line)))
         except (json.JSONDecodeError, ValueError):
             continue
 

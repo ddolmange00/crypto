@@ -39,6 +39,7 @@ if str(ROOT) not in sys.path:
 from engine.learn.review.position_reconstructor import reconstruct_positions  # noqa: E402
 from engine.learn.review.archive_jsonl import load_jsonl_with_archives  # noqa: E402
 from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
+from engine.learn.review.entry_decision_codec import decode_record  # noqa: E402  E: 슬림 context 복원
 
 KST = timezone(timedelta(hours=9))
 TRADE_LOG = Settings.trade_log_path
@@ -193,6 +194,7 @@ def build_pack(date_kst: str, venue: str) -> dict:
     # entry side (decision_id) — single pass over the large jsonl, keep only ours
     entry_by_did: dict = {}
     for rec in _scan_jsonl(ENTRY_DECISIONS):
+        rec = decode_record(rec)
         did = rec.get("decision_id")
         if did and did in target_dids and did not in entry_by_did:
             entry_by_did[did] = rec

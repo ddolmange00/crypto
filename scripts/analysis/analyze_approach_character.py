@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
+from engine.learn.review.entry_decision_codec import decode_record  # noqa: E402  E: 슬림 context 복원
 ENTRY_DECISIONS = Settings.entry_decisions_path
 
 
@@ -40,7 +41,7 @@ def _load(path: Path):
     out = []
     for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
         try:
-            r = json.loads(line)
+            r = decode_record(json.loads(line))
         except json.JSONDecodeError:
             continue
         ctx = r.get("context") or {}
