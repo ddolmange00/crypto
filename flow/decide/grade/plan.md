@@ -47,6 +47,14 @@
 3. `adaptive_grade.py`(expectancy cutoff) — 분위수 등급 경계 입력으로 재사용(신설 아님).
 4. 단조 불변식(기존 계약테스트 test_grade_threshold_contract) **유지** — 연속화해도 score↑→size↑ 단조 잠금.
 
+**⭐ G1 심층해부(2026-06-29 — 단순 스케일 아님):** 진입 채점 base=`confluence.analyze_snapshot`(confluence.py:216
+`score=50+multi_timeframe.weighted_score×12 + market_bias.score×0.35`, :279 "롱 기준")=**방향-편향 점수**. 강세 MTF
+정렬이면 ~80, **역추세(하락장 롱/상승장 숏) 셋업은 weighted_score 음수로 50−47≈3 붕괴** → funnel 6~34. 절대 cutoff
+64를 이 방향점수에 걸면 = **사실상 directional veto(도리#1 위반이 채점에 매립됨)**. 엔진별 스케일도 불일치
+(confluence 50±/tier1 하드코딩 65~70). → **분위수 등급 + side-neutral 셋업품질 게이트**가 정답인 *추가* 근거:
+executor `_apply_setup_quality_gate`의 `cond_sat`(IMP-255 side-neutral)을 진입 score 권위로, confluence 방향점수는
+soft tilt(±)로 강등(observe 아님—진입 막지 않되 정렬되면 가산). 이래야 "지지선 반전 롱"(역추세 좋은자리) 발화.
+
 **dormant 체크(이 pkg):** grade_sizing 이미 default ON(`CRYPTO_GRADE_SIZING_ENABLED=1`) — 떠돌이 없음.
 **추가할 것:** 분위수 경계·scout 배율은 prior(문헌)로 두고 funnel 데이터 정합=Stage-2.
 **안전:** order-path/사이징 → P1 구현 시 /codex-safety+/codex-quant + 2-lens REFUTE. lookahead(등급 edge가 미래 청산 누설) 주의.
