@@ -95,7 +95,11 @@
 3. ⬜ **③ 자료조사(SOTA)** — 진입 게이트 아키텍처: veto-chain vs scoring-ensemble, risk-factor 가중합성, conviction sizing. (검색스택 최대동원 → 실코드 0-A 대조)
 4. ⬜ **④ 구조 리팩터 설계** — directional/quality hard veto → score 합류(단일 score_min 관문), 안전4종+RR/SL+risk 만 hard 유지. signal-내부 directional veto 추출.
 5. ⬜ **⑤ 구현** — 갈아엎기 + Codex(order-path/risk) + pytest.
-6. ⬜ **(병행) kill_switch testnet 과민 완화** — `_CONSECUTIVE_FAIL_WARN` 상향 / auto-recover / WS-끊김 분리. 안전경계 내. 봇 네트워크 복구 시 즉시 효과.
+6. ✅ **(병행) kill_switch testnet 과민 완화 완료(`d162c83`, 2026-06-28)** — ★즉효 단일원인 해소:
+   헬스 ping 을 **거래 venue(testnet demo-fapi)에 정렬**(`_ping_url()`). 구코드는 mainnet ping →
+   제한망이 mainnet 만 막으면 testnet 거래 가능해도 false 트립 + auto-recover(3 OK mainnet ping)
+   영영 불가. 이제 헬스=실제 거래가능성 반영. auto-recover(IMP-291)·threshold env override 는 기존 존재.
+   safety-reviewer REFUTE S0/S1=0(게이트/임계 무변경, 헬스 정확도만·주문경로 무관). 4 테스트 + pytest 5690.
 
 > ⚠️ **완화는 #3 계측 데이터로 "어느 게이트가 실제 최다 차단"을 확인한 뒤** — 측정 없이 임계 박기 금지(대표님 도리, shadow 88% 오진이 정확히 그 함정).
 
