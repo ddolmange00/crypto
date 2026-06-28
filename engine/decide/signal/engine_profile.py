@@ -1449,12 +1449,22 @@ def build_entry_decision(
 
 
 def log_entry_decision(decision: EntryDecision, *, path: Optional[Path] = None) -> None:
-    """data/entry_decisions.jsonl append (fail-soft — 거래 흐름 무영향)."""
+    """data/learning/entry_decisions.jsonl append (fail-soft — 거래 흐름 무영향).
+
+    DATA_LAYER §E: context 키-단축 무손실 인코딩(전 피처 보존, ~40% 디스크 절감). 소비자는
+    decode_record/iter_entry_decisions 로 복원(E-2 선배선). encode 실패 시 raw 폴백(fail-soft).
+    """
     p = path or _LOG_PATH
     try:
+        rec = decision.to_dict()
+        try:
+            from engine.learn.review.entry_decision_codec import encode_record
+            rec = encode_record(rec)
+        except Exception:  # noqa: BLE001 — 인코딩 실패는 raw 기록으로 폴백(데이터 손실 0)
+            pass
         p.parent.mkdir(parents=True, exist_ok=True)
         with p.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(decision.to_dict(), ensure_ascii=False, default=str) + "\n")
+            f.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
     except OSError as exc:
         logger.warning("[engine_profile] entry_decision log fail: %s", exc)
 
