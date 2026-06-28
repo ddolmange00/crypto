@@ -14,6 +14,12 @@ from engine.observe.analysis.zone_scenario import build_zone_scenario
 from engine.execute.execution.entry_pipeline import run_entry_gate_stages
 from engine.decide.scenario.scenario_queue import enqueue_scenario, is_scenario_entry_enabled
 
+try:  # #3 계측(2026-06-28): enqueue funnel 텔레메트리(fail-soft·no-op 폴백 — enqueue 경로 절대 무영향)
+    from engine.decide.signal.score_funnel import record_funnel as _record_funnel
+except Exception:  # noqa: BLE001
+    def _record_funnel(*_a: Any, **_k: Any) -> bool:  # type: ignore
+        return False
+
 
 @dataclass
 class ScenarioFireContext:
@@ -649,8 +655,14 @@ def maybe_enqueue_scenario(
             trade_style=trade_style,
             carry=carry,
         )
+        # #3 계측(ENTRY_GATE 진단): enqueue funnel 최상류 — scenario 생성=pass, None=block.
+        # "enqueue 안 되면 하류 전부 무의미"(fill 최상류 귀속). zone_scenario 순수성 보존 위해
+        # 호출부에서 기록(per-reason granularity 는 후속 — born_pct/room/RR 구분은 순수 위반 회피로 defer).
+        _sym = getattr(snapshot, "symbol", None)
         if scenario is not None:
+            _record_funnel("enqueue", "pass", path="enqueue", symbol=_sym, side=side)
             return enqueue_scenario(scenario)
+        _record_funnel("enqueue", "block", path="enqueue", symbol=_sym, side=side)
     except Exception:  # noqa: BLE001 - scenario observe failure must not break scanning
         return None
     return None

@@ -706,3 +706,55 @@ def test_abs_notional_cap_reduce_only_exempt():
                       mark_prices={"BTCUSDT": 100})
     d = risk.evaluate_order(req, ctx)
     assert not any("abs_notional_cap" in r for r in d.reasons)
+
+
+# ── #3 funnel 계측 (ENTRY_GATE 진단 — risk gate 귀속, 2026-06-28) ──────────────
+
+def _spy_record_funnel(monkeypatch):
+    calls = []
+    import engine.decide.signal.score_funnel as _sf
+
+    def _spy(gate, outcome, **k):  # production: record_funnel(gate, outcome, path=..., ...)
+        calls.append({"gate": gate, "outcome": outcome, **k})
+        return True
+
+    monkeypatch.setattr(_sf, "record_funnel", _spy)
+    return calls
+
+
+def test_risk_engine_funnel_records_block_attribution(monkeypatch):
+    """차단된 진입 → reasons 전수가 funnel block 으로 귀속 기록(first-block-wins 아님)."""
+    calls = _spy_record_funnel(monkeypatch)
+    risk = RiskEngine(Settings().validate())
+    request = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.01,
+                           leverage=11, stop_loss=64_000)
+    decision = risk.evaluate_order(request, make_context())
+    assert not decision.allowed
+    blocks = [c for c in calls if c["outcome"] == "block"]
+    assert blocks, "차단 시 funnel block 기록 필요"
+    assert all(c.get("path") == "risk_gate" for c in blocks)
+    assert any("everage" in (c.get("reason") or "") for c in blocks)
+
+
+def test_risk_engine_funnel_records_pass(monkeypatch):
+    """허용된 진입 → funnel pass 기록."""
+    calls = _spy_record_funnel(monkeypatch)
+    risk = RiskEngine(Settings().validate())
+    request = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.01, stop_loss=64_000)
+    decision = risk.evaluate_order(request, make_context())
+    assert decision.allowed
+    assert any(c["outcome"] == "pass" and c.get("path") == "risk_gate" for c in calls)
+
+
+def test_risk_engine_funnel_skips_reduce_only(monkeypatch):
+    """reduce_only(청산)은 fill funnel 아님 → 기록 안 함."""
+    calls = _spy_record_funnel(monkeypatch)
+    risk = RiskEngine(Settings().validate())
+    existing = Position(symbol="BTCUSDT", side=PositionSide.LONG, quantity=0.01,
+                        entry_price=65_000, leverage=10)
+    req = OrderRequest(symbol="BTCUSDT", side=OrderSide.SELL, quantity=0.01,
+                       stop_loss=66_000, reduce_only=True)
+    ctx = RiskContext(equity=10_000, open_positions={"BTCUSDT": existing},
+                      mark_prices={"BTCUSDT": 65_000})
+    risk.evaluate_order(req, ctx)
+    assert not calls, "reduce_only 는 funnel 기록 제외"

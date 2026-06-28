@@ -448,7 +448,25 @@ class RiskEngine:
                 # New short entry
                 self._evaluate_short_entry(request, context, reasons)
 
-        return RiskDecision(allowed=not reasons, reasons=tuple(reasons))
+        decision = RiskDecision(allowed=not reasons, reasons=tuple(reasons))
+        # #3 계측(2026-06-28, ENTRY_GATE 진단): risk gate 귀속 — reasons 는 early-return 이 아니라
+        # *전 차단사유 누적* → first-block-wins 아닌 전수 기록("어느 risk 게이트가 실제 최다 fill-block").
+        # 진입(비-reduce_only)만 = fill funnel 정합. fail-soft 텔레메트리(주문 결정 무영향·거동 무변).
+        if not getattr(request, "reduce_only", False):
+            try:
+                from engine.decide.signal.score_funnel import record_funnel
+                _sym = getattr(request, "symbol", None)
+                _side_obj = getattr(request, "side", None)
+                _side = getattr(_side_obj, "value", None) or (str(_side_obj) if _side_obj is not None else None)
+                if reasons:
+                    for _r in reasons:
+                        _gate = (str(_r).split(":", 1)[0].strip()[:48]) or "risk_unknown"
+                        record_funnel(_gate, "block", path="risk_gate", symbol=_sym, side=_side, reason=str(_r)[:120])
+                else:
+                    record_funnel("risk_gate", "pass", path="risk_gate", symbol=_sym, side=_side)
+            except Exception:  # noqa: BLE001 — 텔레메트리 실패는 주문경로 절대 무영향
+                pass
+        return decision
 
     def assert_allowed(self, request: OrderRequest, context: RiskContext) -> None:
         decision = self.evaluate_order(request, context)
