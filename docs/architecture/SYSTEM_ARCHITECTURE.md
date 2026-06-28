@@ -1,5 +1,9 @@
 # CRYPTO PROJECT System Architecture
 
+> ⚠️ **SUPERSEDED (2026-06-29)** — 본 문서는 옛 구조(engine/scanner·signal·risk 경로, scenario/thesis/grade/
+> score-ensemble 미반영)로 **stale**하다. 현행 운영맵 SSOT = **`flow/SYSTEM_FLOW_MAP.md`**(실 런타임 file:line
+> 검증 + 단계별 사고과정 + 미흡/갭). 본 문서는 과거 참조용 보존(현행 사실로 인용 금지).
+
 이 문서는 CRYPTO PROJECT의 장기 동반 문서다. 외부 AI, 다른 에이전트, 또는 미래의 작업자가 프로젝트를 이어받을 때 먼저 읽는 시스템 지도 역할을 한다. 코드가 바뀌면 이 파일도 같이 갱신한다.
 
 ## 0. 시스템 목표

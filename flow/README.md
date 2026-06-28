@@ -1,5 +1,8 @@
 # flow/ — 매매흐름 엔진별 계획 문서 (중앙화 인덱스)
 
+> 🗺️ **시스템이 어떻게 작동하나 한눈에 = [`SYSTEM_FLOW_MAP.md`](SYSTEM_FLOW_MAP.md)** (실 런타임 file:line +
+> 단계별 사고과정 + 현재 미흡/부족 알고리즘). 엔진별 상세 계획은 아래 `<layer>/<pkg>/plan.md`.
+
 > 2026-06-20: 엔진 소스 폴더에 흩어져 있던 계획 README 를 **flow/ 한곳으로 중앙화**.
 > **2026-06-21 — engine 폴더 1:1 미러 규칙(대표님)**: flow 는 `engine/<layer>/<pkg>/` 폴더구조를 **그대로 미러**.
 > 차이는 leaf 내용물뿐 — engine 엔 알고리즘 `.py`, flow 엔 그 자리에 **`plan.md`(계획→완료보고서) + `research.md`(자료조사)
