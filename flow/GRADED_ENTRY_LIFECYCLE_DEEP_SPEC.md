@@ -179,3 +179,87 @@
 
 > 출처: xt.com institutional-hedging-quant(델타·HR·n 공식) · vcalgo.com CPI-FOMC-vol-crush(3단계·unwind) ·
 > youngmoneyinvestments FOMC-systematic · flashalpha event-playbook · (재) Greeks.live basis/funding risk.
+
+---
+
+## §d. 단타 vs 스윙 생애주기 분리 (trade_style별 규율 차등)
+
+### 문제
+같은 사이징·컷·물타기·헷지 규율을 모든 스타일에 쓰면 "조용히 출혈"(scalp 노이즈 vs swing churn). a~c
+규율을 trade_style(scalp/day/swing — 기존 필드)별로 차등해야 함. 대표님: 단타 물1회·스윙 2~3회·스윙 헷지 활용.
+
+### 딥서치 grounding (Exa 2026-06-28)
+- ⭐ **스타일별 RR/WR/빈도/holdtime 정량표** [WildandFree]:
+
+  | 스타일 | RR target | 승률 | 빈도/일 | hold | 성격 |
+  |---|---|---|---|---|---|
+  | **scalp** | 1.0~1.5 | 60~75% | 20~50+ | 초~분 | 고빈도·고승률·작은먹이 |
+  | **day** | 2~3 | 40~55% | 3~10 | 분~시간 | 균형 |
+  | **swing** | 3~5 | 30~45% | 0~2 | 일~주 | 저빈도·큰먹이 |
+
+  → "scalp RR 을 swing 에 쓰면 타깃 안 맞음 / swing RR 을 scalp 에 쓰면 먹이 작아 손실 못 메움."
+- **phase-fit** [Upper Hand Lab]: scalp 은 *rotational/messy(accumulation)* 에서 노이즈를 우위로 — clean expansion
+  에선 강함을 fade 하다 overtrading 자멸. swing 은 *clean structure/expansion* 에서 우위 — accumulation/transition
+  에선 churn 을 "인내"로 착각하다 출혈. **스타일 단독 부족 → regime(phase)이 스타일 room 결정.**
+- 대표님 prior(단타 물1·스윙 2~3·스윙 헷지) = 문헌 패턴과 *일치*(scalp 최소 add·빠른 컷, swing 다중 add·헷지 여유).
+
+### 설계 — trade_style × regime 차등 생애주기
+| 차원 | scalp | day | swing |
+|---|---|---|---|
+| §a 사이즈 grade 곡선 | 보수(고WR·작은먹이=작은 risk_pct) | 중 | full(저빈도·큰edge=full half-Kelly) |
+| §a RR 하드플로어 | ≥1.0(수학 -EV선) | ≥1.5 | ≥2.0 |
+| §b scale-in 최대 add | **≤1**(대표님) | 1~2 | **2~3**(대표님) |
+| §b 테이퍼 | (단일 leg 위주) | [0.6,0.4] | [0.5,0.3,0.2] |
+| 컷 규율 | **빠른 컷**(노이즈에 죽음, time-stop 짧게) | 균형 | **인내**(구조 살아있으면 홀드, time-stop 길게) |
+| §c 헷지 | 거의 안 함(너무 빠름=funding 낭비) | 이벤트만 | **적극 활용**(대표님, 보유 길어 이벤트 노출↑) |
+| time-stop | 초~분(기존 scalp 60min 재검토) | 분~시간 | 일~주 |
+| regime room | rotational/accumulation 우위 | 균형 | expansion 우위 |
+- **regime 게이트(soft)**: scalp×expansion = 사이즈 down(fade 자멸 회피), swing×accumulation = 선별 강화(churn 회피).
+  방향 veto 아님(도리#1) — *사이즈/선별* 모듈레이션만.
+
+### 실코드 매핑
+- `trade_style`(기존 신호 필드, scalp/day/swing) — 전 차원 분기 키. STYLE_SEPARATION_DESIGN 캠페인 연속.
+- `tier_policy_resolver`(style 인자 이미 받음) — RR 플로어·add 캡·time-stop 을 style별 셀로.
+- §a grade_sizing / §b ladder_plan / §c hedge_lifecycle — 전부 style 파라미터화.
+- `regime_classifier` — phase(accumulation/expansion) → style room soft 모듈레이션.
+- 기존 STYLE_SEPARATION_DESIGN(S1~S5) + open_path trade_style — 토대 재사용(중복 신설 금지).
+
+### 안전·검증
+- order-path/risk → `/codex-safety`+`/codex-quant`. style별 캡(add≤style_max·RR≥style_floor) 회귀 테스트.
+- 도리#1: regime 은 방향 veto 아닌 size/선별 soft 만(기존 불변식 유지).
+
+### Stage 구분
+- Stage-1: style×regime 차등 *구조* 도입(prior 표 수치). 
+- Stage-2: RR플로어·add캡·time-stop·grade곡선을 style별 cohort 로 실데이터 정합.
+
+> 출처: wildandfreetools RR-by-style · upperhandlab phase-specific-risk-rules · xt scalping-vs-swing · traderssecondbrain pyramiding/take-profit.
+
+---
+
+## §통합 — 단일 생애주기 + 구현 순서 (a~d 종합)
+
+### 한 줄 요약
+**진입은 등급으로 차등(작게라도 진입=0-fill해소, §a) → 생애주기가 알파(테제생존시 계획 scale-in §b /
+이벤트시 부분헷지 §c / 무효화시 즉시컷) → 전부 trade_style×regime 으로 차등(§d) → 파산방지 불변식 상시.**
+= "고수익(많은 차등진입+이긴포지션 키움)·저손실(무효화 즉시컷+Σrisk캡)·미친정확도(관리가 평범진입 전환)·
+포지션관리의神(생애주기 자체가 24/7 무피로 알파)."
+
+### 핵심 불변식 (전 §관통 — 마틴게일/손실2배 차단)
+1. 추가(scale-in/pyramid)는 **테제 생존 ∧ 총위험≤초기예산 ∧ 컷선이 추가레벨 아래** 일 때만(§b).
+2. 헷지는 **정의된 unwind 트리거 + funding 우호** 일 때만, 손실 영구잠금 금지(§c).
+3. **테제 무효화 → 추가·헷지 중단 + 즉시 CUT**(§6.5 결정트리, S4 live).
+4. heat/RoR = projected-total(add 완료 기준). add 캡(scalp≤1·swing≤2~3), 총qty≤2×.
+5. 진입 하드차단 = -EV 4종(RR<flr·coord·min_sl·risk/kill)만. 그 외는 등급 사이즈로(차단 아님).
+
+### 구현 순서 (상위 P1~P5 매핑, 의존성)
+- **P1**(0-fill 즉효) = §a: cutoff폐기→분위수등급+scout-tier 연속곡선. *최우선·매매 시작점*.
+- **P2** = §b 토대: ladder 실발주 활성 + leg_risk_budget Σ캡 + blended-RR 게이트 + B4 불변식.
+- **P3** = §b 물타기 일반화(테제생존 손실 scale-in) + §6.5 결정트리 배선.
+- **P4** = §c 헷지 엔진(이벤트-스코프 부분헷지·unwind) + §d style 차등.
+- **P5**(Stage-2) = a~d 수치 전부 funnel/cohort 실데이터 정합(grade곡선·테이퍼·HR·RR플로어·add캡).
+
+각 P: order-path/risk/사이징/learning → 슬라이스마다 `/codex-safety`+`/codex-quant`(가용시) + 2-lens REFUTE.
+S0(실거래/kill/lookahead) 즉시차단, 마틴게일-안전캡 누락=S1 즉시보완. 수치는 prior로 두고 Stage-2 정합.
+
+### 대표님 결정 대기
+- P1 scout 최소사이즈·하드플로어 경계 / 물타기 공격성 최종 수치(단타1·스윙2~3 확정) / P1 구현 착수 시점.

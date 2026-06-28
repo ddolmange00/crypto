@@ -4,6 +4,7 @@
 > 포지션 관리(물타기·헷징·능동관리)로 수익전환 — 내가 24h 수동으로 입증한 방식. 봇은 안 피곤하니 24/7."
 > 봇 정체성: **고수익 · 미친 정확도 · 저손실 · 포지션 관리의 神.**
 > SSOT 보조: ENTRY_GATE_ARCHITECTURE_REDESIGN(0-fill 진단) · POSITION_MANAGE_REDESIGN(⑤).
+> **구현급 딥 스펙(a~d 4컴포넌트 공식·수치 prior·실코드 매핑·외부 딥서치 grounding) = `GRADED_ENTRY_LIFECYCLE_DEEP_SPEC.md`.**
 
 ---
 
