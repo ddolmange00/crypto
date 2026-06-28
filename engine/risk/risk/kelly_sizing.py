@@ -25,8 +25,10 @@
 
 회귀 안전
 - min_sample 미만 → fallback_pct (silent fallback X — 호출자에 명시 반환)
-- 음수 Kelly (edge<0) → 0.0 + reason 명시
-- NaN/Inf/<=0 입력 → fallback_pct
+- ⭐P1(§a, 2026-06-29): 음수 Kelly(edge≤0)·zero-win → **eighth-Kelly scout 바닥**(base×0.125,
+  CRYPTO_KELLY_SCOUT_FRACTION). 구 "0.0 no-entry" 폐기 — Kelly 는 -EV 하드플로어가 아니다(死의 나선
+  차단, 대표님 결정). 진입 차단은 RR<1/coord/min_sl/risk/kill 만. positive 경로도 scout 바닥 floor.
+- NaN/Inf/<=0 입력 → fallback_pct (equity<=0 만 0.0 — 사이징 불가)
 """
 
 from __future__ import annotations
@@ -90,6 +92,25 @@ def kelly_max_pct() -> float:
 def kelly_min_sample() -> int:
     """min sample (통계 유의성). 기본 20."""
     return max(_env_int("CRYPTO_KELLY_MIN_SAMPLE", 20), 1)
+
+
+def kelly_scout_fraction() -> float:
+    """⭐P1(§a, 2026-06-29) scout 바닥 분수 — Kelly 가 edge 사유로 0(no-entry)을 반환하던 자리를
+    *eighth-Kelly scout*(base × 0.125)로 floor. 대표님 결정(2026-06-29): Kelly 는 -EV 하드플로어가
+    아니다 → 음의/검증손실 edge 라도 진입을 *막지 않고* 소액 scout 로 진입(차단=RR<1/coord/min_sl/
+    risk/kill 에만 위임). 死의 나선(시스템 음수 history → 모든 진입 risk_pct=0 → 0-fill → 영구동결)
+    차단. 0.125=문헌 prior(MacLean-Thorp-Ziemba eighth-Kelly 생존 디폴트), Stage-2 데이터 정합.
+    [0.0, 1.0] clamp. 0 이면 사실상 no-entry 복귀(비권장)."""
+    raw = os.getenv("CRYPTO_KELLY_SCOUT_FRACTION")
+    if raw is None or raw == "":
+        return 0.125
+    try:
+        f = float(raw)
+        if f != f:  # NaN
+            return 0.125
+    except (TypeError, ValueError):
+        return 0.125
+    return min(max(f, 0.0), 1.0)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -197,6 +218,9 @@ def compute_kelly_size(
     min_sample = kelly_min_sample()
     frac = kelly_fraction()
     cap = kelly_max_pct()
+    # ⭐P1(§a) scout 바닥: edge 사유(음수/zero-win/sub-floor)로 0(no-entry) 반환하던 자리를 eighth-Kelly
+    # scout 로 floor(死의 나선 차단). fb(=base 의도)×scout_fraction, cap 이하. fb=0(degenerate) → scout=0.
+    scout = min(fb * kelly_scout_fraction(), cap)
 
     full_k: Optional[float] = None
     p: Optional[float] = None
@@ -260,11 +284,14 @@ def compute_kelly_size(
             # 손실 0건(전부 승리, payoff 미정의)은 사이즈 산정 불가 → 보수적 fallback 유지.
             has_win = any(r > 0 for r in clean_history)
             if not has_win:
+                # ⭐P1(§a, 대표님 2026-06-29 "항상 scout 바닥"): zero-win 검증손실이라도 no-entry(0) 대신
+                # eighth-Kelly scout. Kelly≠-EV 하드플로어 — 차단은 RR<1/coord/min_sl/risk/kill. (IMP-347
+                # 의 "proven loss→no entry"를 §a 가 대체: testnet scout 로 死의나선 차단·데이터 회복.)
                 return KellySizeResult(
-                    risk_pct=0.0, fraction_applied=frac,
+                    risk_pct=scout, fraction_applied=frac,
                     full_kelly=None, sample_size=n,
                     win_rate=0.0, payoff_ratio=None,
-                    reason=f"{_style_tag}sufficient sample ({n}) with zero wins → proven loss, no entry",
+                    reason=f"{_style_tag}sufficient sample ({n}) with zero wins → scout floor (§a, no hard-block)",
                     used_fallback=False,
                 )
             return KellySizeResult(
@@ -283,25 +310,26 @@ def compute_kelly_size(
             reason=f"{_style_tag}no history for signal={signal_name!r} → fallback", used_fallback=True,
         )
 
-    # ─── 음수 edge → 진입 금지 (0.0)
+    # ─── 음수 edge → scout 바닥 (⭐P1 §a: no-entry 폐기). Kelly≠-EV 하드플로어 → 음의 edge 라도
+    #     eighth-Kelly scout 로 진입(死의 나선 차단). -EV 차단은 RR<1/coord/min_sl/risk/kill 가 담당.
     if full_k is None or full_k <= 0:
         return KellySizeResult(
-            risk_pct=0.0, fraction_applied=frac,
+            risk_pct=scout, fraction_applied=frac,
             full_kelly=full_k, sample_size=used_n,
             win_rate=p, payoff_ratio=b,
-            reason=f"{_style_tag}non-positive edge (full_kelly={full_k}) → no entry",
+            reason=f"{_style_tag}non-positive edge (full_kelly={full_k}) → scout floor (§a, no hard-block)",
             used_fallback=False,
         )
 
-    # ─── Half Kelly (또는 fraction) × cap
+    # ─── Half Kelly (또는 fraction) × cap, scout 바닥 floor (sub-scout positive 도 최소 scout 진입)
     scaled = full_k * frac
     risk = min(scaled, cap)
-    risk = max(risk, 0.0)
+    risk = max(risk, scout)
     return KellySizeResult(
         risk_pct=risk, fraction_applied=frac,
         full_kelly=full_k, sample_size=used_n,
         win_rate=p, payoff_ratio=b,
         reason=(f"{_style_tag}signal={signal_name!r} f*={full_k:.4f} × {frac} = {scaled:.4f} "
-                f"capped@{cap}"),
+                f"capped@{cap} floor@{scout:.4f}"),
         used_fallback=False,
     )

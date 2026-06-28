@@ -137,3 +137,13 @@ observe→enforce(Codex/quant): corr-adjusted heat · SEQ 축 배선 · funding 
 - `risk_engine.py:366 portfolio_heat` — §b **projected-total heat**(add 완료 기준 산정; 현 current+new order 만→물타기 숨은레버리지 차단) + "총위험 ≤ 초기 테제 예산" 불변식(leg_risk_budget Σ고정 일반화).
 - **dormant 체크:** risk pkg 떠돌이 없음(default ON 안전가드). regime size-taper(backlog)=§d observe→enforce 후보.
 - **안전:** ★최고 안전영역 → 대표님+/codex-quant 게이트. lookahead(Kelly history 미래누설) 주의. **상태:** ⬜ P1(confidence/shrinkage)·P3(projected heat).
+
+### ✅ P1 §a 구현 — Kelly scout 바닥 (2026-06-29, 死의 나선 차단)
+**진단(0-A 라이브 확정):** `[Kelly] ZoneScenario n=22 factor=0.00 risk_pct=0.0000 non-positive edge` — 시스템 음수 history(−18.5R) → ZoneScenario(통합 fire 엔진) full_k<0 → `compute_kelly_size` 가 risk_pct=0(no-entry) 반환 → kelly_factor=0 → combined_mult=0 → qty=0 → `executor.py:734` "Invalid position size" → **0-fill 死의 나선**(음수→0진입→데이터없음→영구동결). P1a(grade scout)·P1b(veto 제거)가 못 뚫은 진짜 binding 차단.
+
+**구현(대표님 결정 "항상 scout 바닥"):** `compute_kelly_size` 의 edge-사유 risk_pct=0 3자리 → **eighth-Kelly scout 바닥**(`scout = min(fb × CRYPTO_KELLY_SCOUT_FRACTION[0.125], cap)`):
+- 음의 edge(full_k≤0): 0 → scout. zero-win 충분표본: 0(IMP-347) → scout. positive 경로: `max(min(full_k×frac, cap), scout)`.
+- Kelly ≠ -EV 하드플로어 → 진입 차단은 RR<1(thesis D2 eqs_poor)·coord·min_sl·risk_engine·kill_switch 에만 위임(2-lens 확인: RR<1 hard-veto scenario fire 경로 잔존).
+
+**검증:** pytest 5695+신규3 PASS(음의edge/zero-win/positive-sub-floor scout 계약). 2-lens 적대검수(safety + quant/learning REFUTE) **S0=0**: 불변[0,cap] 보존·lookahead 0(scout=상수변환)·death-spiral 해소(kelly_factor 0.125 floor, 다른 default factor 중 0 없음=ev≥1·grade-C 0.25·vol≥0.40·confl≥0.70·damper≥0.25·SEQ blocks-or-overwrites)·min_notional 재차단 현 config refuted(BTC min 5.0, eq 5000 → scout notional ~66).
+**잔여(§a 후속):** confidence_frac(n→eighth/quarter)·James-Stein shrinkage(등급 edge→글로벌 prior)는 *magnitude* 정밀화(이번=flat floor=대표님 항상-scout). Stage-2 모니터: scout 포지션 net bleed 누적 감시.

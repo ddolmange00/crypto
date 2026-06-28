@@ -279,11 +279,13 @@ def test_live_sizer_nonpositive_or_invalid_equity_is_zero(equity):
     ),
 )
 @settings(deadline=None)
-def test_live_sizer_zero_wins_sufficient_sample_is_no_entry(losses):
-    """Sufficient sample with zero wins = proven negative edge -> 0.0 (NOT fallback)."""
+def test_live_sizer_zero_wins_sufficient_sample_is_scout_floor(losses):
+    """⭐P1(§a, 대표님 2026-06-29): zero-win 검증손실 → no-entry(0) 폐기 → eighth-Kelly scout 바닥.
+    Kelly≠-EV 하드플로어(차단=RR<1/risk). 불변(0≤risk≤cap) 보존: scout=0.02×0.125=0.0025."""
     with _kelly_env(enabled="1", cap=0.05, fraction=0.5, min_sample=20):
         res = compute_kelly_size("BTCUSDT", 10000.0, pnl_r_history=losses)
-    assert res.risk_pct == 0.0
+    assert math.isclose(res.risk_pct, 0.0025, rel_tol=1e-6)
+    assert 0.0 <= res.risk_pct <= 0.05
 
 
 def test_live_sizer_positive_edge_capped_concrete():
@@ -296,11 +298,12 @@ def test_live_sizer_positive_edge_capped_concrete():
 
 
 def test_live_sizer_negative_edge_concrete():
-    # p=0.3, aw=al=2 -> b=1.0, full_k=(1.0*0.3-0.7)/1.0 = -0.4 < 0 -> no entry 0.0
+    # p=0.3, aw=al=2 -> b=1.0, full_k=(1.0*0.3-0.7)/1.0 = -0.4 < 0
+    # ⭐P1(§a): no-entry(0) 폐기 → eighth-Kelly scout 바닥(scout=0.02×0.125=0.0025). 불변 0≤risk≤cap.
     with _kelly_env(enabled="1", cap=0.05, fraction=0.5, min_sample=20):
         res = compute_kelly_size(
             "BTCUSDT", 10000.0, win_rate=0.3, avg_win_r=2.0, avg_loss_r=2.0, sample_size=50)
-    assert res.risk_pct == 0.0
+    assert math.isclose(res.risk_pct, 0.0025, rel_tol=1e-6)
     assert res.full_kelly is not None and res.full_kelly <= 0
 
 
