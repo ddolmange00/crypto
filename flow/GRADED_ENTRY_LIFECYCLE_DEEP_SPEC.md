@@ -128,6 +128,26 @@
 
 ## §c. 헷지 발동·해제 엔진
 
+> ⏸️ **보류 (2026-06-29 대표님 결정).** 진입/체결조차 아직 제대로 안 되는 단계에서 고난이도 헷지
+> 알고리즘은 노이즈만 낄 수 있다 → **나중에 매매 안정화 후 "매매 스타일 업그레이드" 때 재고**. 메모만 박제.
+>
+> **⛔ 구현 전 해소 필수 — 구조적 blocker (2026-06-29 검증, action_executor/paper_broker/binance_virtual 실코드):**
+> 설계 §c 의 "부분 델타헷지(HR<1, **코어 테제 유지**)"는 **hedge-mode(dualSidePosition=true, 롱+숏 동시보유)**
+> 가 전제다. 그러나 현 venue 둘 다 one-way:
+> - **binance_virtual 데모 = one-way 확정**(`binance_virtual.py:579-580`, probed 2026-06-04). 반대측
+>   reduce_only=False 주문은 코어를 *net-reduce/flip* 할 뿐 헷지 leg 생성 안 함.
+> - **paper_broker = 헷지 표현 불가**(`paper_broker.py:261-263` → 반대측 non-reduce 가 `_open_or_add_short`
+>   로 라우팅 → 기존 LONG 에 qty 가산 = **포지션 상태 손상**).
+> - ⚠️ 따라서 **기존 `HEDGE_SMALL`(action_executor.py:842, LLM action)도 one-way 계정에서 의미 깨짐**
+>   (헷지가 아니라 코어 축소/flip). 재고 시 함께 정리.
+>
+> **재개 시 택1**: (A) 이벤트-스코프 *부분 de-risk* 로 재정의(one-way 즉시 가능: reduce_only 부분청산→이벤트
+> 통과 후 재진입, 정의된 unwind=재진입 필수·time-boxed) — 진짜 델타헷지 아니나 "이벤트 스파이크 생존+코어
+> 유지" 의도 충족, 저위험. (B) 진짜 hedge-mode 활성(데모 dualSidePosition=true + paper dual-position 모델링
+> + one-way 가정 전면 감사) — 설계대로지만 계정모드 변경+대규모 빌드. → 매매 안정화 후 대표님 재결정.
+>
+> 아래 설계 본문(C1~C4·결정트리·외부 grounding)은 재개 시 출발점으로 보존.
+
 ### 문제
 대표님: "헷지 잡을 때·안 잡을 때 구분이 생명. 바보같이 하면 손실 2배." → 헷지를 *언제·얼마·언제풀지*의
 결정엔진. 손실 영구잠금(procrastination)=손실 2배 트랩 차단이 핵심.
@@ -272,7 +292,9 @@
 - ✅ **P3**(2026-06-29 완료) = §b 물타기 일반화(테제생존 손실 scale-in) + §6.5 결정트리 배선. **결론: 손실측
   scale-in=사전계획 resting leg2(P2)로만, 반응적 물타기 영구금지(anti-martingale).** 신규=`bot_app/loops.py`
   비-SL full-close eager leg2-cancel sweep(데몬-lag 마틴게일 창 제거) + test_p3 불변식 lock. 검증=session_20260629_p3_*.
-- **P4** = §c 헷지 엔진(이벤트-스코프 부분헷지·unwind) + §d style 차등.
+- ⏸️ **P4** = §c 헷지 엔진(이벤트-스코프 부분헷지·unwind) + §d style 차등. **§c 보류**(2026-06-29 대표님:
+  one-way venue blocker + 진입 우선, 매매 안정화 후 스타일 업그레이드 때 재고 — §c 상단 배너). **§d 는
+  STYLE_SEPARATION 캠페인(S2-b~S5)에 녹임**(중복 신설 금지, tier_policy 재사용). → P4 실질 보류.
 - **P5**(Stage-2) = a~d 수치 전부 funnel/cohort 실데이터 정합(grade곡선·테이퍼·HR·RR플로어·add캡).
 
 각 P: order-path/risk/사이징/learning → 슬라이스마다 `/codex-safety`+`/codex-quant`(가용시) + 2-lens REFUTE.
