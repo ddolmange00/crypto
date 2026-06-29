@@ -406,6 +406,38 @@ def test_add_partial_disabled_by_env(monkeypatch, tmp_path):
     assert broker.submitted == []
 
 
+def test_add_partial_blocked_when_thesis_invalidated(monkeypatch, tmp_path):
+    """⭐P3 anti-martingale(gap-audit 2026-06-30): 가격이 구조 무효화선 너머(테제 死)면 LLM ADD_PARTIAL 거부 —
+    죽은 테제 물타기 차단(P3 불변식#3). P3 사전계획 ladder 외 LLM ADD 경로의 마틴게일 누수 봉합."""
+    monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "j.jsonl"))
+    monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
+    monkeypatch.setenv("CRYPTO_ADDON_ENABLED", "1")
+    broker = _MockBroker(OrderStatus.FILLED)
+    pos = _pos(side=PositionSide.LONG, entry=67500.0, mark=66000.0)
+    pos.scenario_type = "mean_reversion"
+    pos.structural_invalidation = 66500.0   # long 무효화선; current_price 66000 < 66500 = breach=테제 死
+    ex = ActionExecutor(broker, kill_switch_check=lambda action: False, risk_engine=_RiskEngineStub())
+    result = ex.execute(_resp("ADD_PARTIAL", {"addon_qty_ratio": 0.5}), pos, current_price=66000.0)
+    assert result.success is False
+    assert "thesis_invalidated_no_addon" in result.reason
+    assert broker.submitted == []   # 발주 자체 차단
+
+
+def test_add_partial_allowed_when_thesis_alive(monkeypatch, tmp_path):
+    """대조: 가격이 무효화선 위(테제 생존)면 ADD_PARTIAL 정상 진행(과차단 회귀가드)."""
+    monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "j.jsonl"))
+    monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
+    monkeypatch.setenv("CRYPTO_ADDON_ENABLED", "1")
+    broker = _MockBroker(OrderStatus.FILLED)
+    pos = _pos(side=PositionSide.LONG, entry=67500.0, mark=68000.0)
+    pos.scenario_type = "mean_reversion"
+    pos.structural_invalidation = 66500.0   # current_price 68000 > 66500 = 테제 생존
+    ex = ActionExecutor(broker, kill_switch_check=lambda action: False, risk_engine=_RiskEngineStub())
+    result = ex.execute(_resp("ADD_PARTIAL", {"addon_qty_ratio": 0.5}), pos, current_price=68000.0)
+    assert result.success is True
+    assert len(broker.submitted) == 1
+
+
 def test_add_partial_partial_fill_counts_success(monkeypatch, tmp_path):
     monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "j.jsonl"))
     monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)

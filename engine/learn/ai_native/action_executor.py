@@ -676,6 +676,28 @@ class ActionExecutor:
                     "current_legs": current_legs,
                     "max_pyramid_legs": policy.max_pyramid_legs,
                 }
+            # ⭐ P3 anti-martingale (gap-audit 2026-06-30): 테제 무효화된 포지션에 LLM 물타기/불타기 금지.
+            #   P3(테제-바운드 scale-in)는 *사전계획 ladder* 만 다뤘고 LLM ADD_PARTIAL 경로는 별개로 thesis-alive
+            #   가드가 없었음(=P3가 막은 마틴게일이 LLM 경로로 누수). invalidated_by_scenario(SSOT) 재사용 —
+            #   가격이 구조 무효화선(structural_invalidation) 너머거나 4H MSS 반대 flip 이면 add 거부(불변식#3:
+            #   "무효화→추가 영구중단+컷"). mss_4h/closed_close 는 action_executor 스냅샷 부재라 None(구조-breach
+            #   판정만; mark 기반). 무효화 시 position_monitor ⑤-S4 가 별도로 컷 — 여긴 그 사이 LLM add 누수 차단.
+            try:
+                from engine.observe.analysis.position_thesis import invalidated_by_scenario
+                _inval, _inval_reasons = invalidated_by_scenario(
+                    "long" if is_long else "short",
+                    str(getattr(position, "scenario_type", "") or ""),
+                    float(current_price) if current_price else float(mark),
+                    getattr(position, "structural_invalidation", None),
+                    None,  # mss_4h 미가용(스냅샷 부재) → 구조 boundary breach 만 판정
+                )
+                if _inval:
+                    return {
+                        "success": False,
+                        "reason": f"thesis_invalidated_no_addon:{','.join(_inval_reasons)}",
+                    }
+            except Exception as _inval_exc:  # noqa: BLE001 — 판정 실패는 add 차단 안 함(기존 거동, fail-open=add 진행)
+                logger.debug("[ADD_PARTIAL] thesis-alive 판정 skip %s: %s", symbol, _inval_exc)
             raw_ratio = float(params.get("addon_qty_ratio", 0.0) or 0.0)
             ratio, cap_reason = policy.clamp_addon_ratio(raw_ratio)
             qty = round(initial_qty * ratio, 6)
