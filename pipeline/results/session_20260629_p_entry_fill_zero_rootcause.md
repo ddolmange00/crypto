@@ -105,8 +105,20 @@ stop·no-retreat 위반) → **의도(leg1 정직 RR 발화)를 feasible 실현*
   leg_risk_budget Σrisk(=예산) bound(leg_risk_budget.py:6). 단일-leg=mark 불변(selectivity 보존).
 - 테스트: 2-leg blended 통과 + 단일-leg 여전히 eqs_poor(test_thesis_builder.py 신규 2). thesis/scenario green.
 
+### RC3 구현 — count 캡 → risk-기반 heat 캡 전환 (대표님 "중간-공격", 2026-06-30)
+**throughput(dedup/cooldown) 정직 발견: 완화 안 함.** dedup 키=(symbol,side,trade_style)+scan 심볼별 →
+큐는 이미 심볼당 1개(최대~15) 지원, 억제는 *같은 키 churn* 만 막지 cross-symbol diversity 아님. 완화=3234
+churn 재발 위험. 큐는 RC1/RC2 로 자연충전(재가동 1→3 확인). → throughput 은 RC1/RC2 가 이미 해결.
+**진짜 "여러 포지션" lever = 포지션 캡** (config/settings.py, dataclass default + env-read fallback 양쪽):
+- max_open_positions 2→5 · max_same_direction_positions 1→4(BTC롱+ETH롱 등 동시 롱) · max_portfolio_heat_pct
+  0(OFF)→0.06(ON).
+- **설계: count 캡 → risk-기반 heat 캡 전환.** 개수는 늘리되 총 실현위험 ≤6%(=4×per-trade 1.5%) bound
+  → heat 가 count 前 binds(full-risk 4개서). "어그레시브+파산선 사수" + 등급-차등 다중진입 정합.
+- 유지 안전장치: correlation_guard(ρ0.80)·single_symbol 0.30·abs_notional 0.50·Kelly·daily_loss 3%·
+  max_consecutive 3. heat enforce=risk_engine.py:366-399(fail-closed, 기존 테스트 보유).
+- 테스트: risk_engine/settings/portfolio/correlation/duplicate ~290 PASS. heat-disabled 테스트=명시 0.0 으로 갱신.
+
 ## 잔여/다음
-- ✅ RC1+RC2 커밋(441e32e) + RC2-(D) 커밋. safe-probe=scratchpad/probe_zone_block_reasons.py.
-- **봇 재기동 시 활성** — 단일-leg(RC1 scalp squeeze 해소) + 2-leg 래더((D) fire 정렬) 둘 다 fire 가능.
-- 다음 RC3: throughput(dedup margin/zone cooldown 완화 → 동시 시나리오 수↑) + max_open_positions=2 가 대표님
-  "여러 포지션 동시" 비전에 맞는지 결정. (C) leg2 미체결 -EV forward 관측(bounded, Stage-2).
+- ✅ RC1+RC2(441e32e) + RC2-(D)(4054fe6) + RC3 커밋예정. safe-probe=scratchpad/probe_zone_block_reasons.py.
+- **봇 재기동 시 RC1~RC3 전부 활성** — 단일-leg+2-leg 래더 fire + 동시 최대 5포지션(총위험 6% bound).
+- forward 관측(Stage-2): 실 fill·동시포지션 수·heat 도달·(C) leg2 미체결 -EV 빈도.

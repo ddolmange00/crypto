@@ -79,8 +79,8 @@ class Settings:
     max_leverage: int = 10
     fee_rate: float = 0.0004
     slippage_bps: float = 1.0
-    max_open_positions: int = 2
-    max_same_direction_positions: int = 1
+    max_open_positions: int = 5             # RC3(2026-06-30): 2→5 count캡 완화(다중 동시포지션 비전)
+    max_same_direction_positions: int = 4   # RC3: 1→4 방향당캡 완화(BTC롱+ETH롱 등 동시 롱 허용=등급차등 다중진입)
     max_order_notional_pct: float = 0.25
     max_risk_per_trade_pct: float = 0.015
     max_daily_loss_pct: float = 0.03
@@ -260,7 +260,8 @@ class Settings:
     # 환경변수: CRYPTO_MAX_PORTFOLIO_HEAT (float, 0.0~1.0)
     # 신규 진입 시 current_heat + new_trade_heat > max 이면 차단.
     # Phase D 멀티심볼 운영 시 동시 고레버리지 포지션 MDD 방어 필수 안전장치.
-    max_portfolio_heat_pct: float = 0.0
+    max_portfolio_heat_pct: float = 0.06    # RC3(2026-06-30): 0(OFF)→6% ON — count캡 완화의 파산방어 SSOT
+                                            # (Σ실현위험/equity ≤ 6% ≈ full-risk 1.5%×4개). 개수↑+총위험 bound.
 
     # ── Codex 안전감사 강건화 (2026-06-05, IMP-362~365) ──────────────────────
     # 전부 정합성/버그 수정 → default ON (CLAUDE.md: 버그수정은 ON 기본).
@@ -448,8 +449,8 @@ def load_settings(mode: Optional[str] = None) -> Settings:
         max_leverage=_env_int("MAX_LEVERAGE", 10),
         fee_rate=_env_float("FEE_RATE", 0.0004),
         slippage_bps=_env_float("SLIPPAGE_BPS", 1.0),
-        max_open_positions=_env_int("MAX_OPEN_POSITIONS", 2),
-        max_same_direction_positions=_env_int("MAX_SAME_DIRECTION_POSITIONS", 1),
+        max_open_positions=_env_int("MAX_OPEN_POSITIONS", 5),                      # RC3: 2→5
+        max_same_direction_positions=_env_int("MAX_SAME_DIRECTION_POSITIONS", 4),   # RC3: 1→4
         max_order_notional_pct=_env_float("MAX_ORDER_NOTIONAL_PCT", 0.25),
         max_risk_per_trade_pct=_env_float("MAX_RISK_PER_TRADE_PCT", 0.015),
         max_daily_loss_pct=_env_float("MAX_DAILY_LOSS_PCT", 0.03),
@@ -501,7 +502,7 @@ def load_settings(mode: Optional[str] = None) -> Settings:
         correlation_block_threshold=_env_float(
             "CRYPTO_CORRELATION_BLOCK_THRESHOLD", 0.80
         ),
-        max_portfolio_heat_pct=_env_float("CRYPTO_MAX_PORTFOLIO_HEAT", 0.0),
+        max_portfolio_heat_pct=_env_float("CRYPTO_MAX_PORTFOLIO_HEAT", 0.06),   # RC3: 0→6% ON(파산방어)
         # Codex 안전감사 강건화 (IMP-362~365) — default ON, OFF 로 롤백.
         reduce_only_equity_exempt_enabled=_env_bool(
             "CRYPTO_REDUCE_ONLY_EQUITY_EXEMPT_ENABLED", True

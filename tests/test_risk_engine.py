@@ -459,9 +459,10 @@ def _make_short_position(symbol: str, entry: float, qty: float, sl: float) -> Po
     return pos
 
 
-def test_portfolio_heat_disabled_by_default_allows_entry():
-    """max_portfolio_heat_pct=0.0 (default OFF) → heat 제한 없이 허용."""
-    settings = Settings().validate()
+def test_portfolio_heat_disabled_allows_entry():
+    """max_portfolio_heat_pct=0.0 (명시 OFF) → heat 제한 없이 허용.
+    RC3(2026-06-30): default 가 0.06(ON)으로 바뀜 → disabled 경로는 *명시* 0.0 으로 테스트."""
+    settings = Settings(max_portfolio_heat_pct=0.0).validate()
     assert settings.max_portfolio_heat_pct == 0.0
     risk = RiskEngine(settings)
 
