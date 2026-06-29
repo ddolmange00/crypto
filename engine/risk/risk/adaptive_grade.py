@@ -1,5 +1,10 @@
 """IMP-081 — Adaptive Grade Threshold (Bayesian-light cutoff).
 
+⚠️ DEAD: live 미배선 (compute_grade_cutoff/is_grade_allowed 의 runtime 소비자 0 —
+``engine/decide/signal/adaptive_grade.py`` re-export shim + tests(test_adaptive_grade·
+test_p3_thesis_risk_contract) 만 참조). executor/risk_engine/grade 게이트는 호출 안 함.
+Stage-2 재평가 or 제거 대상.
+
 현재 정책: grade C 무조건 차단 (settings.min_grade_to_enter=B).
 적응 정책: 최근 N건 grade별 expectancy(평균 R-multiple) 계산 →
 양수 expectancy 유지되는 가장 낮은 grade까지 허용 (C 도 양수면 통과).

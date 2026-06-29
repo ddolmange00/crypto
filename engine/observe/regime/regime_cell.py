@@ -1,4 +1,4 @@
-"""engine/observe/analysis/regime_cell.py — 학습용 regime 셀 라벨 (자가발전 Step 1).
+"""engine/observe/regime/regime_cell.py — 학습용 regime 셀 라벨 (자가발전 Step 1).
 
 ⭐ 2026-05-30 자가발전 루프 Step 1.
 
@@ -11,8 +11,8 @@ regime 어휘 구분 (혼동 금지 — 본 프로젝트엔 3개의 다른 'regi
   ``flat_trend`` / ``flat_chop`` / ``unknown``
 - ``_grade_regime`` (executor): ``on`` / ``neutral`` / ``off`` — daily-bias verdict 파생
   정책 regime (grade 임계·tier policy 용. 학습 셀과 무관).
-- ``classify_regime`` (1d, engine/observe/analysis/regime.py): ``bull`` / ``range`` / ``bear`` —
-  매크로 regime (confluence long/short 차단 게이트 용. 학습 셀과 무관).
+- ``classify_regime`` (1d, engine/observe/regime/regime.py): ``bull`` / ``range`` / ``bear`` —
+  매크로 regime (confluence reasons/표시 소프트 prior 용; 방향 veto 아님. 학습 셀과 무관).
 
 설계 원칙 (CLAUDE.md §0-A/§0-C):
 - 행동 무관(EV/리스크 무영향) — opener 행에 라벨만 추가. 진입·청산 의사결정 불변.

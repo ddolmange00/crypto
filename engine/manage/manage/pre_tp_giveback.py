@@ -1,4 +1,4 @@
-"""engine/execute/execution/pre_tp_giveback.py — IMP-359 Pre-TP MFE Giveback Capture (live).
+"""engine/manage/manage/pre_tp_giveback.py — IMP-359 Pre-TP MFE Giveback Capture (live).
 
 배경(주인님 익절 확보 관심 + IMP-356-360 설계서): TP1 도달 *전* 이라도 MFE(최대 우호 R)가
 일정 R 도달 후 **되돌림(giveback)** 시 SL 을 fee-aware micro-profit 위치로 ratchet → "이미 난

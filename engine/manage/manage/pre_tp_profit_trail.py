@@ -1,4 +1,4 @@
-"""engine/execute/execution/pre_tp_profit_trail.py — IMP(2026-06-01) pre-TP 결정론적 이익 트레일.
+"""engine/manage/manage/pre_tp_profit_trail.py — IMP(2026-06-01) pre-TP 결정론적 이익 트레일.
 
 배경(주인님 지적): 이익보호가 (1)BE_R(+1R) (2)Chandelier(TP1 후) (3)LLM 재량(trigger-scorer
 스로틀로 calm 포지션은 ~30분에 한 번만 리뷰) 에만 의존 → **entry~+1R/TP1 구간 + calm 포지션의

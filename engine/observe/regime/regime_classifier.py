@@ -1,4 +1,4 @@
-"""engine/observe/analysis/regime_classifier.py — 시장 레짐 momentum allow/block 합성 (observe, 2026-06-12).
+"""engine/observe/regime/regime_classifier.py — 시장 레짐 momentum allow/block 합성 (observe, 2026-06-12).
 
 근거: ``pipeline/board/reports/SYSTEM_DIAGNOSIS_REPORT_2026-06-12.md`` §Part 2 (조건부 EV, 97 paper
 close 전수 join, ``scripts/analyze_conditional_ev.py``). 손실은 균일하지 않고 **특정 시장상태에 집중**
@@ -18,7 +18,7 @@ close 전수 join, ``scripts/analyze_conditional_ev.py``). 손실은 균일하�
 ``rvol_15m`` · ``funding_rate`` · ``oi_change_pct``)를 **analyze_conditional_ev._features 와 동일한
 버킷 경계**로 합성해 단일 ``momentum_verdict``(allow/block/neutral)를 *기록*한다(observe). 기존 3개의
 'regime' (혼동 금지):
-  - ``regime.py`` classify_regime(1d): bull/range/bear — confluence 방향 게이트.
+  - ``regime.py`` classify_regime(1d): bull/range/bear — confluence reasons/표시 소프트 prior(방향 veto 아님).
   - ``regime_cell.py`` tag_regime(1h): up_chop/down_trend/… — 학습 셀 라벨(= 본 모듈의 입력 ``regime``).
   - ``regime_policy.py``: on/neutral/off — grade tier policy.
 본 모듈(레짐 *verdict*)은 위 셋 중 어느 것도 산출하지 않던 **다요인 momentum allow/block 합성층**이다.
@@ -27,7 +27,7 @@ close 전수 join, ``scripts/analyze_conditional_ev.py``). 손실은 균일하�
 통계 확정 아님). ⚠️[방향 재설계 2026-06-15, 도리#1] 2026-06-14 thesis D3 veto 로 승격됐었으나,
 **2026-06-15 D3 regime veto 폐기**(regime 은 방향 막지 않음). classify_momentum_verdict 는 이제 다시
 *observe 전용* — thesis_builder 가 regime_verdict_fire 를 journal 기록만 하고 veto 안 함. regime
-방향영향은 confluence.score 소프트 가중으로만(site1). verdict cohort 재확인은
+방향영향은 MTF/market_bias 채널로만(regime.score 는 confluence 숫자 score 미가중 — reasons 전용). verdict cohort 재확인은
 ``scripts/analyze_regime_ev.py`` 로 계속(데이터-게이팅 아닌 관측).
 
 precedence: **block(출혈) 우선** — allow 조건과 block 조건이 동시 성립할 수 있다(예: aligned∩OI_up∩

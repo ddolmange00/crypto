@@ -401,7 +401,8 @@ def derive_weapon_deltas(
 ) -> dict[str, float]:
     """ADD_PARTIAL / FULL_EXIT 등의 결과로 weapon engine 신뢰도 보정.
 
-    현재 단순화: ADD_PARTIAL avg_reward 가 높으면 trend/momentum 류 가중 ↑.
+    ⚠️ DEAD: runtime 미호출 — run_evolution(action-proxy, 그 자체 dead) 만 호출. LIVE 학습은
+    derive_weapon_deltas_from_cells() 경로. 현재 단순화: ADD_PARTIAL avg_reward 가 높으면 trend/momentum 류 가중 ↑.
     실 운영에서는 trade_log.json 의 entry_engine + P&L 결합 필요 (향후).
     """
     deltas: dict[str, float] = {}
@@ -441,6 +442,7 @@ def derive_trigger_deltas(
 ) -> dict[str, float]:
     """ADD/EXIT 결과 → 어떤 트리거가 결과 좋았는지 역추적.
 
+    ⚠️ DEAD: runtime 미호출 — run_evolution(action-proxy, dead) 만 호출.
     단순화 — 어제 평균 confidence 가 높았던 액션의 트리거를 +.
     실 운영에서는 record["triggers_fired"] 분석 필요 (향후 확장).
     """
@@ -465,7 +467,10 @@ def derive_persona_deltas(
     stats: dict[str, ActionStats],
     current_mults: dict[str, float],
 ) -> dict[str, float]:
-    """EXTEND_HORIZON 잘 됨 → SWING_TREND 배수 ↑, DOWNGRADE 잘 됨 → SCALP_BURST ↑."""
+    """EXTEND_HORIZON 잘 됨 → SWING_TREND 배수 ↑, DOWNGRADE 잘 됨 → SCALP_BURST ↑.
+
+    ⚠️ DEAD: runtime 미호출 — run_evolution(action-proxy, dead) 만 호출.
+    """
     deltas: dict[str, float] = {}
     max_rate = max_delta_rate()
     alpha = ema_alpha()
@@ -868,7 +873,13 @@ def run_evolution(
     current_persona_mults: Optional[dict[str, float]] = None,
     dry_run: Optional[bool] = None,
 ) -> EvolutionUpdate:
-    """Nightly 자가진화 1 cycle."""
+    """Nightly 자가진화 1 cycle.
+
+    ⚠️ DEAD: runtime 미호출 (action-proxy 경로). live Loop A 는 run_evolution_from_trades()
+    (self_evolution_scheduler:114) 만 호출 — run_evolution 은 __init__ re-export 뿐, 스케줄러·
+    bot·executor 어디서도 호출 안 함. 함께 dead 인 derive_weapon/trigger/persona_deltas 를
+    이 함수만 사용. Stage-2 재평가 or 제거 대상(_from_cells 경로는 LIVE 이므로 보존).
+    """
     dry = dry_run if dry_run is not None else evolve_dry_run()
 
     records = load_recent_actions(window_hours=window_hours)

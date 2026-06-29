@@ -1,4 +1,4 @@
-"""engine/execute/execution/adaptive_time_stop.py — 적응형 시간제한(RUNNER 보유 연장, 순수).
+"""engine/manage/manage/adaptive_time_stop.py — 적응형 시간제한(RUNNER 보유 연장, 순수).
 
 문제(실사건): XRP 숏이 60분 TIME_STOP 에 MFE 1.27%·추세 살아있는 채 전량 청산 → 더 큰 이익 놓침.
 근본원인: triple_barrier.resolve_max_hold 의 연장조건이 `trade_style==SWING` 일 때만 작동 →

@@ -22,7 +22,7 @@ class _TierMicroConfig:
     boost_max: int
     obi_hard_block_thresh: float
     require_tfi_for_hard_block: bool
-    funding_weight: float
+    funding_weight: float   # DEAD: micro score 미투입(M-2 wire 결정 대기)
     extreme_funding_only: bool
 
 
@@ -106,8 +106,8 @@ def score_micro_by_tier(
             funding_side = "neutral"
             funding_str = 0.0
 
-    _ = funding_side
-    _ = funding_str * cfg.funding_weight
+    # NOTE: funding_side/funding_str/cfg.funding_weight 는 현재 micro score 에 미투입(M-2 wire 결정 대기).
+    # 과거 `_ = funding_side` / `_ = funding_str * cfg.funding_weight` 버림 표현식(no-op) 제거(2026-06-30).
 
     if net_side == "long":
         base_delta = int(round(net_strength * cfg.base_max))

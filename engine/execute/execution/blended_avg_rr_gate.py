@@ -23,6 +23,12 @@ import math
 import os
 from typing import Optional, Sequence, Tuple
 
+# 갭감사(2026-06-30) SSOT: enqueue(zone_scenario RC2)·fire-D2(thesis_builder RC2-(D))의 *coarse* blended-RR
+# 사전필터가 쓰는 정적 leg 가중. 실 execution 동적가중(ladder_weights.compute_dynamic_leg_weights, leg2∈
+# [0.25,0.50])은 add-time 컨텍스트 의존이라 enqueue/fire 시점엔 미가용 → 보수적 정적 prior(leg1-heavy,
+# ladder_weights 정적 default 0.6/0.4 정합). 2곳 하드코딩 drift 방지로 단일 상수화(값 동일=behavior 무변경).
+STATIC_BLENDED_LEG_WEIGHTS: Tuple[float, float] = (0.6, 0.4)   # (leg1_w, leg2_w)
+
 
 def blended_rr_abs_min() -> float:
     """평단 RR 하한. default 1.0 = reward=risk 경계(수학적 -EV 선, 직관 아님 — 0-A).

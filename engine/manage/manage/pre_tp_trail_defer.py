@@ -1,4 +1,4 @@
-"""engine/execute/execution/pre_tp_trail_defer.py — pre-TP 이익트레일 'trend-alive 보류' 게이트(live).
+"""engine/manage/manage/pre_tp_trail_defer.py — pre-TP 이익트레일 'trend-alive 보류' 게이트(live).
 
 데이터 근거(session_20260608_2230, 210 closes + 209 post-exit drift):
 - Day15m swing `TRAILING_SL_HIT` 18건 중 **14건이 TP1 전 청산** = `pre_tp_profit_trail` 트레일에서 발생.

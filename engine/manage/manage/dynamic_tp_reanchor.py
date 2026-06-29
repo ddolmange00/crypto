@@ -1,4 +1,4 @@
-"""engine/execute/execution/dynamic_tp_reanchor.py — IMP-301 (B1) 동적 TP2 재앵커링.
+"""engine/manage/manage/dynamic_tp_reanchor.py — IMP-301 (B1) 동적 TP2 재앵커링.
 
 배경: TP2 가 진입 시 고정 → 강한 추세도 정적 TP2 에서 전량청산(winner 잘림).
 해법(GPT-Pro xhigh 설계, 주인님 B1): TP1 도달·이익확보 후 **강한 추세 지속** 시 TP2 를

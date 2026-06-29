@@ -6,20 +6,21 @@ the signal's quality grade (from :mod:`engine.decide.signal.grade`).
 Rationale
 ---------
 Higher-grade signals (A+) have historically higher edge → allocate
-more risk per trade. Lower-grade (B) → allocate less. C is blocked
-upstream by :func:`classify_grade`.
+more risk per trade. Lower-grade (B) → allocate less. C → scout-size
+entry (P1a 2026-06-29: 구 0.0=차단 폐기; 약한 등급도 소액 진입 후
+포지션관리로 수익전환 = graded-entry 비전). -EV/risk 플로어가 별도 보호.
 
 Default schedule
 ----------------
 - A+ → 1.20  (+20% over base risk_pct)
 - A  → 1.00  (baseline)
 - B  → 0.75  (-25%)
-- C  → 0.00  (never reached — gate blocks C upstream)
+- C  → 0.25  (scout; CRYPTO_GRADE_SIZE_SCOUT, env=0 = 비상 롤백 qty 0)
 
 Default ON as part of the sizing system. Explicit env OFF is rollback only.
 Tune individual tiers with
 ``CRYPTO_GRADE_SIZE_A_PLUS`` / ``CRYPTO_GRADE_SIZE_A`` /
-``CRYPTO_GRADE_SIZE_B``.
+``CRYPTO_GRADE_SIZE_B`` / ``CRYPTO_GRADE_SIZE_SCOUT``.
 """
 from __future__ import annotations
 

@@ -1,5 +1,8 @@
 """IMP-097 + 주인님 결정 (2026-05-24): threshold_advisor 제안을 .env에 자동 반영.
 
+⚠️ DEAD: runtime 미배선 (apply_suggestions/rollback_last 의 소비자 0 — live·test·re-export
+어디서도 호출 안 함). 자동 .env 갱신 경로는 현재 비활성. Stage-2 재평가 or 제거 대상.
+
 설계:
 - `apply_suggestions(suggestions)` — confidence ≥ threshold 제안만 .env 갱신
 - `rollback_last(n=1)` — 마지막 N건 변경 되돌리기

@@ -233,8 +233,9 @@ def build_thesis(
         try:
             _e2f = float(_e2)
             if _e2f > 0.0:
-                from engine.execute.execution.blended_avg_rr_gate import blended_avg_entry
-                _rr_basis = blended_avg_entry([(0.6, m), (0.4, _e2f)]) or m
+                from engine.execute.execution.blended_avg_rr_gate import blended_avg_entry, STATIC_BLENDED_LEG_WEIGHTS
+                _w1, _w2 = STATIC_BLENDED_LEG_WEIGHTS   # SSOT(갭감사 2026-06-30: enqueue/fire 0.6/0.4 통일)
+                _rr_basis = blended_avg_entry([(_w1, m), (_w2, _e2f)]) or m
         except (TypeError, ValueError):
             _rr_basis = m
     rr = compute_rr(_rr_basis, sl, tp, side)

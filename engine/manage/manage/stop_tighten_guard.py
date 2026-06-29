@@ -1,4 +1,4 @@
-"""engine/execute/execution/stop_tighten_guard.py — IMP-286 진입 직후 조기 SL 래칫 차단.
+"""engine/manage/manage/stop_tighten_guard.py — IMP-286 진입 직후 조기 SL 래칫 차단.
 
 배경(2026-06-01 데이터): testnet HARD_SL_HIT 24건 0%WR -4.98% = 손실 전부.
 원인=타점 아니라 **진입 minute-0 손실측 SL 조임**(BTC_FAST_SL regime 핑계 24/24 손실측,

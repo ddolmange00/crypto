@@ -5,12 +5,13 @@
 
 ## 1. 목적
 시장 상태(추세/횡보/변동성/momentum)를 **소프트 prior**로 산출 — 방향은 setup 주도(지지롱/저항숏)이고 regime 은
-방향을 *막지 않는다*(도리#1). confluence.score 가중·grade 임계·엔진 적합성에만 기여.
+방향을 *막지 않는다*(도리#1). regime.score 는 confluence 숫자 score 에 미가중(reasons/표시 전용 — confluence.py
+:373 score 확정 *이후* :376 classify_regime 호출). 방향영향은 MTF/market_bias 채널로만(도리#1).
 
 ## 2. 구조 (5파일 — 3개 'regime' 어휘 직교, 중복 아님)
 | 모듈 | 산출 | 소비 |
 |---|---|---|
-| `regime.py classify_regime`(1d) | bull/range/bear `RegimeReport` | confluence 표시 reasons + score 가중(방향 veto 아님) |
+| `regime.py classify_regime`(1d) | bull/range/bear `RegimeReport` | confluence 표시 reasons 전용(숫자 score 미가중; 방향 veto 아님) |
 | `regime_cell.py tag_regime`(1h, 히스테리시스) | up_chop/down_trend/… 학습 셀 라벨 | regime_classifier 입력·학습 키 |
 | `regime_classifier.py`(다요인 momentum) | allow/block/neutral verdict + `classify_trend_range`(ADX+Hurst+**VR+ER**) | observe(journal)·engine_eligibility·profile SSOT |
 | `regime_policy.py` | on/neutral/off | executor/backtest grade 임계(entry_score_min) parity |

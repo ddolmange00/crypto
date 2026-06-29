@@ -333,8 +333,9 @@ def _build_meanreversion(
     #    정밀 dynamic-weight RR 은 leg2 add 시점 blended_avg_rr_gate(P2/§b B3)가 재검(여긴 coarse 사전필터).
     from engine.observe.analysis.entry_quality_score import compute_rr, grade_from_rr
     if enter2 is not None:
-        from engine.execute.execution.blended_avg_rr_gate import blended_avg_entry
-        _rr_basis = blended_avg_entry([(0.6, float(enter1)), (0.4, float(enter2))]) or enter1
+        from engine.execute.execution.blended_avg_rr_gate import blended_avg_entry, STATIC_BLENDED_LEG_WEIGHTS
+        _w1, _w2 = STATIC_BLENDED_LEG_WEIGHTS   # SSOT(갭감사 2026-06-30: 2곳 0.6/0.4 drift 방지)
+        _rr_basis = blended_avg_entry([(_w1, float(enter1)), (_w2, float(enter2))]) or enter1
     else:
         _rr_basis = enter1
     _entry_rr = compute_rr(_rr_basis, structural_sl, tp, side_l)

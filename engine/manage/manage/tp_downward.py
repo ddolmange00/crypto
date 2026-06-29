@@ -1,4 +1,4 @@
-"""engine/execute/execution/tp_downward.py — EXHAUSTION TP 하향(조기익절) 판정(순수).
+"""engine/manage/manage/tp_downward.py — EXHAUSTION TP 하향(조기익절) 판정(순수).
 
 주인님 지시: 거래량 급감/장세 악화 시 TP 를 적절히 아래로 내려 확보. TP 하향은
 **EXHAUSTION(추세 죽음)에서만**, trend_alive 중엔 절대 금지(승자 조기컷 = [[feedback_early_exit_opportunity_cost]]).

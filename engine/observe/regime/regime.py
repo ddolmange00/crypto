@@ -12,7 +12,10 @@
 - range: ADX < 20 또는 위 조건 모순
 
 ⚠️ regime = **소프트 prior** (DIRECTION_LOGIC_REDESIGN·feedback_redesign_doctrine 2026-06-15):
-방향은 setup 주도(지지롱/저항숏). regime 은 방향을 *hard-veto 하지 않는다* — confluence.score 가중·표시에만 기여.
+방향은 setup 주도(지지롱/저항숏). regime 은 방향을 *hard-veto 하지 않는다*.
+⚠️ regime.score 는 confluence 숫자 score 에 **가중되지 않는다** — confluence.py 에서 score 확정(:373)
+*이후* classify_regime(:376) 이 호출되므로 reasons/표시 전용(reasons_long/reasons_short 에만 append).
+방향영향은 MTF(multi_timeframe.weighted_score)·market_bias 채널로만 흐른다(도리#1).
 (구 "bull 숏차단 / bear 롱차단" 방향-veto 정책은 폐기됨 — allow_long/allow_short/short_tp_mode dead 프로퍼티
 2026-06-22 제거, 도리#1 회귀 방지.)
 
