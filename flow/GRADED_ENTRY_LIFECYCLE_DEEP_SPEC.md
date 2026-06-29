@@ -94,7 +94,10 @@
 - `engine/execute/execution/ladder_plan.py` — 레벨 배치(구조좌표)·테이퍼 비율. 현 dormant 실발주 활성(§P2).
 - `engine/execute/execution/leg_risk_budget.py` — Σrisk 고정 + 테이퍼 명목비율 reconcile.
 - `engine/execute/execution/leg2_placement.py` — enter2 구조 지지선 선택(이미 존재).
-- **신규** `blended_avg_rr_gate` — 평단 RR 재계산(추가 시점), 설계만 존재(`9c22af3`)→구현. compute_rr/grade_from_rr SSOT 재사용.
+- ✅ `blended_avg_rr_gate.py` (2026-06-29 **구현**) — 평단 RR(B3) + noise(B4) 게이트. `build_ladder_plan` 에 배선:
+  leg2 추가가 평단 RR<RR_abs_min(B3) 또는 평단이 SL 노이즈권(B4)이면 `_no`→단일진입 fallback(나쁜 추가만 차단).
+  `entry_quality_score.compute_rr` SSOT 재사용. F3 원자성=single-leg→`_position_size` full-budget(2-lens REFUTE 확인,
+  leg1 2배위험 refuted). 2-lens 적대검수(safety+quant) **S0/S1=0**, 보완 3건(B4·_tp 분리·rr_min sanitize·B4 음성테스트) 반영.
 - `engine/observe/analysis/zone_scenario.py` — enter1>enter2>SL 불변식(존재) + B4 noise 거리 가드 추가.
 - `engine/manage/manage/pyramiding_engine.py` — scale-in(손실측, 테제생존) 분기(현 불타기/수익측만).
 

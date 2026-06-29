@@ -7,9 +7,14 @@ from engine.execute.execution.ladder_plan import build_ladder_plan, is_ladder_el
 from engine.decide.signal.trend_pullback import TradeSignal
 
 
-def _sig(engine="FibonacciPullback", side="long", entry=100.0):
+def _sig(engine="FibonacciPullback", side="long", entry=100.0, take_profit_1=None):
+    # §b/B3 게이트 추가(2026-06-29): 평단 RR≥1 통과하도록 TP 를 side-방향 현실값으로(기존 고정 101.0
+    # 은 long RR=0.5·short 역방향 = 비현실 fixture → 게이트 정당차단). leg2 placement/qty 는 tp 무관.
+    if take_profit_1 is None:
+        take_profit_1 = entry * 1.05 if str(side).lower() == "long" else entry * 0.95
+    tp2 = entry * 1.08 if str(side).lower() == "long" else entry * 0.92
     return TradeSignal(symbol="BTCUSDT", side=side, entry_price=entry, stop_loss=99.0,
-                       take_profit_1=101.0, take_profit_2=102.0, reason="t", engine_name=engine)
+                       take_profit_1=take_profit_1, take_profit_2=tp2, reason="t", engine_name=engine)
 
 
 @pytest.fixture(autouse=True)
@@ -51,6 +56,45 @@ def test_meanrev_engine_builds_2leg():
     assert p.budget == pytest.approx(100.0)
     # leg2(99.34, sl까지 1.34) 가 leg1(100, sl까지 2.0)보다 risk_dist 작음 → qty 큼
     assert p.legs[1].qty > p.legs[0].qty
+
+
+def test_blended_rr_gate_rejects_bad_addition():
+    # §b/B3: leg2 추가 후 평단 RR<1(tp 너무 가까움) → 2-leg 무효화(_no, 단일진입 fallback).
+    # entry=100 sl=98 tp=100.5 → 평단~99.6, RR=(100.5-99.6)/(99.6-98)≈0.56 < RR_abs_min(1.0).
+    p = build_ladder_plan(signal=_sig(entry=100.0, take_profit_1=100.5), structural_sl=98.0,
+                          equity=10000, risk_pct=0.01, combined_mult=1.0)
+    assert not p.eligible
+    assert p.reason.startswith("blended_gate:blended_rr_low")
+
+
+def test_blended_rr_gate_allows_good_addition():
+    # §b/B3: 평단 RR≥1(tp 충분) → 2-leg 유지(나쁜 추가만 막음, 좋은 추가는 통과).
+    p = build_ladder_plan(signal=_sig(entry=100.0, take_profit_1=108.0), structural_sl=98.0,
+                          equity=10000, risk_pct=0.01, combined_mult=1.0)
+    assert p.eligible and len(p.legs) == 2
+
+
+def test_blended_noise_gate_rejects_avg_pinned_to_sl(monkeypatch):
+    # §b/B4: leg2 가 SL 바로 위 → 평단이 SL 노이즈권 → RR 은 높아도(B3 통과) B4 가 reject.
+    # leg2_placement 거리가드 해제 + RISK_FRACTION 0.97(leg2≈SL+0.06) 로 평단을 SL 에 핀.
+    monkeypatch.setenv("CRYPTO_LADDER_LEG2_RISK_FRACTION", "0.97")
+    monkeypatch.setenv("CRYPTO_LADDER_LEG2_MIN_SL_GAP_R", "0.0")
+    monkeypatch.setenv("CRYPTO_LADDER_LEG2_MIN_ENTRY_GAP_R", "0.0")
+    p = build_ladder_plan(signal=_sig(entry=100.0, take_profit_1=110.0),  # RR 매우 높음 → B3 통과
+                          structural_sl=98.0, equity=10000, risk_pct=0.01, combined_mult=1.0)
+    assert not p.eligible
+    assert "avg_sl_noise" in p.reason
+
+
+def test_blended_noise_gate_runs_without_tp(monkeypatch):
+    # §b/B4 는 TP 없어도 작동(B3 와 분리). TP=0 → B3 skip 이지만 B4 가 평단-SL 핀을 잡아야 함.
+    monkeypatch.setenv("CRYPTO_LADDER_LEG2_RISK_FRACTION", "0.97")
+    monkeypatch.setenv("CRYPTO_LADDER_LEG2_MIN_SL_GAP_R", "0.0")
+    monkeypatch.setenv("CRYPTO_LADDER_LEG2_MIN_ENTRY_GAP_R", "0.0")
+    p = build_ladder_plan(signal=_sig(entry=100.0, take_profit_1=0.0),  # TP 없음 → B3 skip
+                          structural_sl=98.0, equity=10000, risk_pct=0.01, combined_mult=1.0)
+    assert not p.eligible
+    assert "avg_sl_noise" in p.reason
 
 
 def test_short_side_leg2_above():

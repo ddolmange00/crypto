@@ -17,6 +17,7 @@ flag `CRYPTO_LADDER_ENTRY_ENABLED`(default ON — explicit OFF is rollback/diagn
 """
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from typing import Any, Optional, Tuple
@@ -48,6 +49,19 @@ def _ladder_engines() -> frozenset:
     if not raw:
         return DEFAULT_LADDER_ENGINES
     return frozenset(s.strip() for s in raw.split(",") if s.strip())
+
+
+def _blended_noise_k() -> float:
+    """§b/B4: 평단-after-add noise 거리 배수 k(≥1). 평단이 SL 노이즈권(k×min_sl_pct) 안이면 추가 무효.
+
+    default 1.0(noise floor 와 동일 거리). Stage-2 cohort 튜닝 대상. 비정상/<1 → 1.0 폴백.
+    """
+    raw = os.getenv("CRYPTO_LADDER_BLENDED_NOISE_K", "1.0")
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return 1.0
+    return v if (math.isfinite(v) and v >= 1.0) else 1.0
 
 
 def _leg_weights() -> Tuple[float, float]:
@@ -166,6 +180,32 @@ def build_ladder_plan(
     )
     if not rp.valid:
         return _no(f"risk_alloc:{rp.reason}", placement)
+
+    # ⭐ §b/B3+B4 (2026-06-29): 평단(blended-avg) RR + noise 게이트. leg2 추가가 평단 RR 을 -EV 선
+    # (RR_abs_min) 아래로 떨어뜨리거나(B3), 평단이 SL 노이즈권(k×min_sl_pct) 안이면(B4) **2-leg 무효화
+    # → 단일진입**(_no = 기존 placement-fail 과 동일 fallback; 호출부가 단일 MARKET full-budget 처리,
+    # leg1 2배위험 구조상 불가). 메모리 fill≈0 교훈: 초기진입은 §a 등급이 판정 — 여기선 *나쁜 추가만*
+    # 막고 단일진입은 유지(진입 봉쇄 아님). B3·B4 둘 다 충족해야 leg2 발주(RR 게이트는 평단이 SL 에
+    # 붙어 분모↓로 RR 이 *커지는* 경우를 못 잡으므로 B4 거리가드가 별도 필수).
+    from engine.decide.scenario.policy import scenario_min_sl_pct
+    from engine.execute.execution.blended_avg_rr_gate import (
+        blended_avg_entry, passes_blended_rr_gate,
+    )
+    _legs_g = ((rp.legs[0].qty, entry), (rp.legs[1].qty, leg2))
+    _avg = blended_avg_entry(_legs_g)
+    # B4(noise) — TP 불필요(평단·SL 만 사용): 평단이 SL 노이즈권(k×min_sl_pct) 안이면 추가 무효.
+    # RR 게이트가 못 잡는 "평단이 SL 에 붙어 RR 이 분모↓로 *커지는* death-trap" 을 잡는 독립 가드라
+    # _tp 유무와 무관하게 항상 검사한다(검수 보완 2026-06-29: B3 와 분리).
+    if _avg is None:
+        return _no("blended_gate:bad_avg", placement)
+    if abs(_avg - sl) < _blended_noise_k() * scenario_min_sl_pct() * _avg:
+        return _no("blended_gate:avg_sl_noise", placement)
+    # B3(RR) — TP 필요: leg2 추가 후 평단 RR < RR_abs_min 이면 추가 무효(나쁜 추가만 차단, 단일진입 유지).
+    _tp = float(getattr(signal, "take_profit_1", 0.0) or 0.0)
+    if _tp > 0:
+        _ok_rr, _brr = passes_blended_rr_gate(_legs_g, sl, _tp, side)
+        if not _ok_rr:
+            return _no(f"blended_gate:blended_rr_low(rr={_brr})", placement)
 
     legs = (
         LadderLeg("leg1", entry, rp.legs[0].qty, rp.legs[0].weight, rp.legs[0].risk),
