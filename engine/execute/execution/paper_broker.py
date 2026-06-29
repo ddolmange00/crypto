@@ -18,7 +18,7 @@ import logging
 import os
 import threading
 from contextlib import nullcontext
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
@@ -83,6 +83,28 @@ def is_exchange_native_protection_enabled() -> bool:
     return raw.strip().lower() not in {"0", "false", "no", "off", ""}
 
 
+def is_paper_resting_sim_enabled() -> bool:
+    """S4 (2026-06-29): paper resting LIMIT 시뮬 토글. default OFF.
+
+    ON 시 **post-only LIMIT** 의 no-cross 를 REJECTED 대신 *resting* 적재(`OrderStatus.NEW`)하고,
+    monitor tick(`simulate_resting_fills`)이 메인넷-가격 mark 로 cross 를 평가해 체결한다. 목적:
+    testnet 없이 paper 섀도우(메인넷 REST 가격)에서 ladder leg2/maker 진입 resting 생애주기 검증.
+    OFF(default)면 기존 IOC 동작(post_only 무시) — 행동보존.
+    설계 SSOT = flow/execute/execution/PAPER_RESTING_LIMIT_DESIGN.md.
+    """
+    raw = os.getenv("CRYPTO_PAPER_RESTING_SIM_ENABLED", "0")
+    return raw.strip().lower() not in {"0", "false", "no", "off", ""}
+
+
+@dataclass
+class _RestingOrder:
+    """미체결 post-only LIMIT (paper resting). monitor tick 이 mark cross 로 체결/취소."""
+    order_id: str
+    request: OrderRequest
+    limit_price: float
+    created_at: datetime
+
+
 class PaperBroker(Broker):
     """양방향(롱·숏) 페이퍼 브로커 — JSONL 주문 로그 기록."""
 
@@ -97,6 +119,9 @@ class PaperBroker(Broker):
         self._settings = settings
         self._cash_balance = settings.starting_balance_usdt
         self._positions: Dict[str, Position] = {}
+        # S4 (2026-06-29): paper resting LIMIT(post-only) 보관 — _position_guard 로 _positions 와 동일 직렬화.
+        # in-memory(재시작 시 유실=안전: leg2 사라져 leg1 단일 잔존; registry WORKING 은 lifecycle 이 정리).
+        self._resting_orders: Dict[str, _RestingOrder] = {}
         self._orders: List[OrderResult] = []
         self._log_path = log_path or settings.paper_order_log
         self._clock = clock or now_kst
@@ -187,6 +212,24 @@ class PaperBroker(Broker):
             else:
                 # LIMIT SELL
                 cross_ok = request.price <= market_price
+            # ⭐ S4 (2026-06-29): post-only(GTX) resting 시뮬. testnet GTX 동형 — 즉시 cross 면 taker 라 거부,
+            # no-cross 면 IOC REJECTED 대신 *resting* 적재(NEW). monitor tick 이 mark cross 로 체결.
+            # resting-sim OFF(default) 또는 non-post_only 면 기존 IOC 동작(행동보존).
+            if request.post_only and is_paper_resting_sim_enabled():
+                if cross_ok:
+                    return OrderResult(
+                        order_id=order_id, status=OrderStatus.REJECTED, request=request,
+                        reason=(f"post_only LIMIT {request.price:.6f} would cross mark "
+                                f"{market_price:.6f} (taker rejected — GTX)"),
+                    )
+                self._resting_orders[order_id] = _RestingOrder(
+                    order_id=order_id, request=request,
+                    limit_price=float(request.price), created_at=self._clock(),
+                )
+                return OrderResult(
+                    order_id=order_id, status=OrderStatus.NEW, request=request,
+                    reason="post_only LIMIT resting (paper sim — awaiting mark cross)",
+                )
             if not cross_ok:
                 return OrderResult(
                     order_id=order_id,
@@ -424,6 +467,72 @@ class PaperBroker(Broker):
         if position.quantity <= 1e-12:
             del self._positions[request.symbol]
         return realized_pnl
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # S4 (2026-06-29): paper resting LIMIT 시뮬 — monitor tick 이 메인넷 mark 로 cross 평가·체결.
+    # 설계 SSOT = flow/execute/execution/PAPER_RESTING_LIMIT_DESIGN.md.
+    # ─────────────────────────────────────────────────────────────────────────
+    def simulate_resting_fills(self, mark_prices: Dict[str, float]) -> List[OrderResult]:
+        """resting post-only LIMIT 을 *현재 tick mark* 로 cross 평가 → 체결(positions 병합).
+
+        ⚠️ lookahead 금지: 판정은 호출자가 넘긴 현재가(mark_prices) 만 사용(미래 캔들/종가 X).
+        cross: BUY → mark ≤ limit(가격이 내려와 지정가 도달) / SELL → mark ≥ limit. 체결가=limit(슬리피지 0,
+        기존 LIMIT fill 과 동형). reduce_only resting 은 없음(진입 전용) → _open_or_add_* 만. 반환=체결 결과 목록.
+        """
+        if not self._resting_orders:
+            return []
+        filled: List[OrderResult] = []
+        with self._position_guard():
+            for coid, ro in list(self._resting_orders.items()):
+                req = ro.request
+                mark = mark_prices.get(req.symbol)
+                if mark is None or mark <= 0:
+                    continue
+                if req.side == OrderSide.BUY:
+                    cross = mark <= ro.limit_price
+                else:
+                    cross = mark >= ro.limit_price
+                if not cross:
+                    continue
+                fill_price = ro.limit_price  # 지정가 체결(슬리피지 0)
+                fee = req.quantity * fill_price * self._settings.fee_rate
+                if req.side == OrderSide.BUY:
+                    self._open_or_add_long(req, fill_price)
+                else:
+                    self._open_or_add_short(req, fill_price)
+                self._cash_balance -= fee
+                fill = OrderFill(
+                    symbol=req.symbol, side=req.side, quantity=req.quantity,
+                    price=fill_price, fee=fee, slippage_bps=0.0,
+                    timestamp=self._clock(), realized_pnl=0.0,
+                )
+                filled.append(OrderResult(
+                    order_id=coid, status=OrderStatus.FILLED, request=req, fill=fill))
+                del self._resting_orders[coid]
+        # 디스크 I/O·기록은 락 밖(submit_order 패턴 동형).
+        for res in filled:
+            self._record_order(res)
+        if filled and self._persist_enabled:
+            self._save_positions_to_disk()
+        return filled
+
+    def cancel_resting(self, client_order_id: str) -> bool:
+        """resting post-only LIMIT 1건 취소(거래소 cancel 등가, paper 는 store 제거). 있으면 True."""
+        with self._position_guard():
+            return self._resting_orders.pop(client_order_id, None) is not None
+
+    def cancel_symbol_resting(self, symbol: str) -> int:
+        """특정 symbol 의 모든 resting LIMIT 즉시 취소(SL-hit 훅 — 고아 leg2 차단). 반환=취소 개수."""
+        with self._position_guard():
+            coids = [c for c, ro in self._resting_orders.items() if ro.request.symbol == symbol]
+            for c in coids:
+                del self._resting_orders[c]
+        return len(coids)
+
+    def resting_orders(self) -> Dict[str, _RestingOrder]:
+        """resting LIMIT 스냅샷(조회 — lifecycle query 어댑터용). _position_guard 직렬화."""
+        with self._position_guard():
+            return dict(self._resting_orders)
 
     def place_protective_orders(
         self,
