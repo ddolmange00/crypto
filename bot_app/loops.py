@@ -1065,6 +1065,47 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
             _sl_closed_symbols: set[str] = set()
             _position_state_dirty = False
 
+            def _eager_cancel_leg2(sym: str, reason: str) -> None:
+                """parent flat 즉시(데몬-lag 0) working/resting ladder leg2 강제취소 — 고아 신규진입
+                (마틴게일) 차단. SL-hit·thesis 무효화·time-stop·disaster·reverse 등 *모든* full-close
+                경로 공용(P3 §6.5 불변식#3). binance_virtual=maker registry cancel, paper=
+                cancel_symbol_resting. lifecycle ON 일 때만(default OFF). 멱등(중복 호출 무해)."""
+                try:
+                    from engine.execute.execution.pending_maker_lifecycle import (
+                        cancel_symbol_working_orders, is_pending_maker_lifecycle_enabled,
+                    )
+                    if not is_pending_maker_lifecycle_enabled():
+                        return
+                    _cl = getattr(broker, "_client", None)
+                    if _cl is not None and hasattr(_cl, "cancel_order"):
+                        from engine.execute.execution.binance_virtual import BinanceVirtualError
+                        from engine.execute.execution.maker_order_registry import (
+                            get_maker_working_order_registry,
+                        )
+                        from engine.time_utils import iso_now_kst as _iso
+
+                        def _cancel_one(rec):
+                            try:
+                                return bool(_cl.cancel_order(
+                                    rec.symbol, orig_client_order_id=rec.client_order_id,
+                                    order_id=rec.order_id))
+                            except BinanceVirtualError as _e:
+                                _pp = getattr(_e, "payload", None)
+                                _cc = _pp.get("code") if isinstance(_pp, dict) else None
+                                return _cc == -2011  # 이미 종결이면 성공 처리
+                        _reg = get_maker_working_order_registry()
+                        if _reg is not None:
+                            cancel_symbol_working_orders(
+                                _reg, sym, cancel_order=_cancel_one,
+                                reason=reason, now_iso=_iso())
+                    elif callable(getattr(broker, "cancel_symbol_resting", None)):
+                        _n = broker.cancel_symbol_resting(sym)
+                        if _n:
+                            logger.info(
+                                "[paper_resting] %s cancel %s: %d resting leg2 취소", reason, sym, _n)
+                except Exception as _exc:  # noqa: BLE001 — 취소 실패는 lifecycle 데몬 cancel pass 가 backstop
+                    logger.warning("[IMP-284] leg2 eager-cancel (%s) failed %s: %s", reason, sym, _exc)
+
             def _on_sl_hit_callback(sym: str, side: str) -> None:
                 """SL 집행 시: AlBrooks stop-out 기록 + PositionStateStore 제거."""
                 _sl_closed_symbols.add(sym)
@@ -1079,47 +1120,11 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
                         logger.info("PositionStateStore remove (SL): %s", sym)
                     except Exception as _exc:  # noqa: BLE001
                         logger.warning("PositionStateStore remove failed %s: %s", sym, _exc)
-                # IMP-284 ③-C Slice4: SL 집행 즉시 해당 symbol working leg2 강제취소(고아 진입 차단).
-                # parent flat 후 leg2 가 체결되면 "계획된 분할"이 아닌 고아 신규진입(S0/S1) → 다음
-                # 데몬 tick 대기 없이 즉시 취소. binance_virtual + lifecycle ON 일 때만(default OFF).
-                try:
-                    from engine.execute.execution.pending_maker_lifecycle import (
-                        cancel_symbol_working_orders, is_pending_maker_lifecycle_enabled,
-                    )
-                    _cl = getattr(broker, "_client", None)
-                    if is_pending_maker_lifecycle_enabled() and _cl is not None \
-                            and hasattr(_cl, "cancel_order"):
-                        from engine.execute.execution.binance_virtual import BinanceVirtualError
-                        from engine.execute.execution.maker_order_registry import (
-                            get_maker_working_order_registry,
-                        )
-                        from engine.time_utils import iso_now_kst as _iso
-
-                        def _cancel_sl(rec):
-                            try:
-                                return bool(_cl.cancel_order(
-                                    rec.symbol, orig_client_order_id=rec.client_order_id,
-                                    order_id=rec.order_id))
-                            except BinanceVirtualError as _e:
-                                _pp = getattr(_e, "payload", None)
-                                _cc = _pp.get("code") if isinstance(_pp, dict) else None
-                                return _cc == -2011  # 이미 종결이면 성공 처리, 그 외 불명
-                        _reg = get_maker_working_order_registry()
-                        if _reg is not None:
-                            cancel_symbol_working_orders(
-                                _reg, sym, cancel_order=_cancel_sl,
-                                reason="sl_hit", now_iso=_iso())
-                    elif is_pending_maker_lifecycle_enabled() and callable(
-                            getattr(broker, "cancel_symbol_resting", None)):
-                        # S4e (2026-06-29): paper resting 즉시취소(고아 leg2 차단). broker store 직접
-                        # 제거 → 다음 simulate tick 에서 leg2 미체결. registry working 은 lifecycle
-                        # cancel pass(parent_flat)가 정리. paper resting 경로(binance_virtual=위 분기).
-                        _n = broker.cancel_symbol_resting(sym)
-                        if _n:
-                            logger.info(
-                                "[paper_resting] SL-hit cancel %s: %d resting leg2 취소", sym, _n)
-                except Exception as _exc:  # noqa: BLE001 — 취소 실패는 데몬 backstop 이 재시도
-                    logger.warning("[IMP-284] SL-hit leg2 cancel failed %s: %s", sym, _exc)
+                # IMP-284 ③-C Slice4: SL 집행 즉시 해당 symbol working/resting leg2 강제취소(고아 진입
+                # 차단). parent flat 후 leg2 가 체결되면 "계획된 분할"이 아닌 고아 신규진입(S0/S1) → 다음
+                # 데몬 tick 대기 없이 즉시 취소. P3(2026-06-29): eager-cancel 을 _eager_cancel_leg2 로
+                # 공통화(thesis 무효화·time-stop 등 비-SL full-close 도 동일 취소 — 아래 sweep).
+                _eager_cancel_leg2(sym, "sl_hit")
 
             monitor = PositionMonitor(
                 broker, settings, risk_engine,
@@ -1282,6 +1287,16 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
                     _divergence_state_by_symbol if _price_authority() == "hybrid" else None
                 ),
             )
+            # ⭐ P3 (2026-06-29, §6.5 결정트리 불변식#3 "테제 무효화→추가 영구중단+컷"): 비-SL full-close
+            # (thesis 무효화 ⑤-S4 · time-stop · disaster · reverse · AI 청산)도 working/resting leg2 를
+            # 즉시취소한다. 기존엔 SL-hit(_on_sl_hit_callback)만 eager 취소 → 그 외 full-close 는 lifecycle
+            # 데몬 cancel pass(parent_flat)가 *다음 tick* 에야 정리(lag 창). 그 창에서 leg2 가 enter2 도달 시
+            # 죽은 테제 고아 fill = 마틴게일(invariant#3 위반). check_and_act 직후 flat 된 symbol 의 leg2 를
+            # eager 취소(SL callback 과 멱등 → _sl_closed_symbols 제외). simulate_resting_fills(아래) *前*
+            # 실행 → same-tick paper fill 도 차단(binance_virtual=거래소 resting 을 즉시 cancel REST).
+            _flat_after_check = _positions_before - set(broker.positions.keys())
+            for _fsym in (_flat_after_check - _sl_closed_symbols):
+                _eager_cancel_leg2(_fsym, "parent_flat")
             # ⭐ S4b (2026-06-29, 검수보완 #4): paper resting LIMIT cross-check 를 check_and_act *이후*에
             # 실행 — SL/TP 집행이 먼저 parent flat 을 반영한 뒤 simulate → parent 부재 leg2(고아)를 broker
             # 가 체결거부(same-tick SL 우선). 현재 tick mark(현재가, lookahead 0). paper 전용(getattr 가드 —

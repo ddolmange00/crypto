@@ -103,7 +103,15 @@
   `entry_quality_score.compute_rr` SSOT 재사용. F3 원자성=single-leg→`_position_size` full-budget(2-lens REFUTE 확인,
   leg1 2배위험 refuted). 2-lens 적대검수(safety+quant) **S0/S1=0**, 보완 3건(B4·_tp 분리·rr_min sanitize·B4 음성테스트) 반영.
 - `engine/observe/analysis/zone_scenario.py` — enter1>enter2>SL 불변식(존재) + B4 noise 거리 가드 추가.
-- `engine/manage/manage/pyramiding_engine.py` — scale-in(손실측, 테제생존) 분기(현 불타기/수익측만).
+- ✅ `engine/manage/manage/pyramiding_engine.py` — **P3 결론(2026-06-29)**: 손실측 scale-in 은 *반응적
+  add 분기 신설이 아니라*(=마틴게일, deep-spec §b 리서치#1 averaging-down≠scaling-in) **사전계획 resting
+  ladder leg2(P2)** 로만. `evaluate_addon`(불타기/수익측)은 R<트리거(손실)에서 차단 유지 = 반응적 물타기
+  영구금지(test_p3 음성 lock). 손실측 scale-in = enter2(더깊은 구조지지) resting leg2 가 §6.5 트리로 거버넌스.
+- ✅ **P3 §6.5 결정트리 배선(2026-06-29)** — 트리는 *신규 엔진이 아니라* 기존 자산의 거버넌스 레이어로 실현:
+  ① 테제무효화→CUT = `position_monitor` ⑤-S4(THESIS_INVALIDATED `_close_full`, live) + **신규 `bot_app/loops.py`
+  eager leg2 cancel sweep**(비-SL full-close 도 working/resting leg2 즉시취소 — 데몬-lag 마틴게일 창 제거,
+  불변식#3). ② 생존+레벨→scale-in = P2 resting leg2 fill(blended-RR B3 + noise B4 + Σrisk캡 plan-time 검사 +
+  paper orphan-guard same-tick). ③ 헷지 = **P4(범위 밖)**. ④ HOLD = 기본. 2-lens(self+indie) + pytest lock.
 
 ### 안전·검증
 - order-path/risk → `/codex-safety` + 2-lens REFUTE. 마틴게일 차단 테스트(테제무효화 시 추가차단·총노출캡·평단 SL거리).
@@ -261,7 +269,9 @@
 ### 구현 순서 (상위 P1~P5 매핑, 의존성)
 - **P1**(0-fill 즉효) = §a: cutoff폐기→분위수등급+scout-tier 연속곡선. *최우선·매매 시작점*.
 - **P2** = §b 토대: ladder 실발주 활성 + leg_risk_budget Σ캡 + blended-RR 게이트 + B4 불변식.
-- **P3** = §b 물타기 일반화(테제생존 손실 scale-in) + §6.5 결정트리 배선.
+- ✅ **P3**(2026-06-29 완료) = §b 물타기 일반화(테제생존 손실 scale-in) + §6.5 결정트리 배선. **결론: 손실측
+  scale-in=사전계획 resting leg2(P2)로만, 반응적 물타기 영구금지(anti-martingale).** 신규=`bot_app/loops.py`
+  비-SL full-close eager leg2-cancel sweep(데몬-lag 마틴게일 창 제거) + test_p3 불변식 lock. 검증=session_20260629_p3_*.
 - **P4** = §c 헷지 엔진(이벤트-스코프 부분헷지·unwind) + §d style 차등.
 - **P5**(Stage-2) = a~d 수치 전부 funnel/cohort 실데이터 정합(grade곡선·테이퍼·HR·RR플로어·add캡).
 
