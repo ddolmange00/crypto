@@ -50,6 +50,23 @@ doc-drift/dead-code/하드코딩(graded §a 절대문턱 80/70/60·grade_sizing 
 - **하드코딩(~4)**: 절대문턱·테이퍼 SSOT 미참조·tier_policy style-blind.
 - **설계미흡(~5)**·**contract_drift(~10)**: 소수 real behavior(pyramiding dual-path·LLM ADD §b·S5 default).
 
+## ✅ A안 처리 완료 (2026-06-30, 대표님 결정 — active/safe 갭만)
+- **#11 LLM ADD_PARTIAL thesis-alive 가드**(커밋 c14d00a) — 마틴게일 누수 봉합(최우선 active).
+- **taper 0.6/0.4 SSOT 통일**(커밋 317f311) — STATIC_BLENDED_LEG_WEIGHTS, zone_scenario·thesis_builder drift 방지.
+- **doc-drift 정정 5건**(317f311): regime.score·regime self-path/veto docstring·manage 7모듈 self-path·grade_sizing.
+- **dead-code 마킹 4건**(317f311): adaptive_grade·run_evolution+derive_*·threshold_auto_apply·micro_score funding no-op 제거.
+- 검수: 풀 pytest 5758 passed(기존 flaky 3 제외 신규실패 0), S0/S1=0. behavior 무변경.
+
+## 📌 Tracked 잔여 (A안 제외 — 후속)
+- **dormant 설계부채**(ADDON ON 시 신중 처리): pyramiding 이중경로(evaluate_addon R-기반 vs check_pyramid %-기반,
+  둘 다 CRYPTO_ADDON_ENABLED 게이트=현재 비활성, leg cap 공유로 안전; ADDON 켤 때 트리거 통일 필요).
+- **미검증 28**(rate-limit): decide_signal 6·decide_scenario 4·execute 7·manage 6·infra_policy 3·observe 2.
+  대부분 doc-drift/하드코딩(graded §a 절대문턱·grade_sizing 이산 4-tier·ladder 2-leg·총qty≤2× 미강제·leg2 coid
+  uuid·tier_policy style-blind[§d로 일부 해소됨]·dormant state 3모듈). → rate-limit 해소 후 workflow resume
+  (audit 캐시, verify만 재실행) 또는 리드 직접 file:line 검증 후 처리.
+- **Stage-2 의도보류**(갭 아님): graded §a 연속화·Kelly shrinkage·A' D1 교체·SR step4·G6축 = 봇 ON cohort 정합.
+- **defer**: confluence.py:390-391 주석 동일 regime drift(후속 정정).
+
 ## 우선순위 권고
 1. **behavior 갭(7) 먼저**: LLM ADD_PARTIAL §b 규율(#11, 최우선=anti-martingale)·pyramiding 이중경로 통일·
    leg2 dup-guard carve-out 확인·setup_quality_gate vs scout·S5 default-observe drift·테이퍼 SSOT·regime.score.
