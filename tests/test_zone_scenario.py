@@ -84,16 +84,36 @@ def test_short_coords(monkeypatch):
 
 
 def test_s2_enqueue_rr_gate_rejects_low_rr(monkeypatch):
-    """S2(2026-06-15): RR<SEQ_RR_ABS_MIN(1.0) -EV 셋업은 enqueue 거부(None). 저항(tp)이 enter1 대비
-    너무 가까워 보상<리스크. (test_long_coords 의 RR=1.2 는 통과 — 대비.) S1 squeeze 와 별개(gap 충분)."""
+    """S2(2026-06-15): RR<SEQ_RR_ABS_MIN(1.0) -EV 셋업은 enqueue 거부(None). **단일-leg**(deeper 없음)로
+    leg2 blended 교란 배제 — 저항(tp)이 enter1 대비 너무 가까워 보상<리스크. S1 squeeze 와 별개(gap 충분)."""
     mark = 105.0
     sm = _srmap(mark, {"1h": 2.0}, [
-        _gz("1h", 98, 100, mark, 3),    # target support → enter1=100
-        _gz("1h", 93, 95, mark, 2),     # deeper support → SL=92.5
-        _gz("1h", 106, 108, mark, 2),   # resistance → tp=106, RR=(106-100)/(100-92.5)=0.8 <1
+        _gz("1h", 98, 100, mark, 3),    # target support → enter1=100 (단일-leg: deeper support 없음 → SL=97.5)
+        _gz("1h", 101, 103, mark, 2),   # resistance → tp=101, RR=(101-100)/(100-97.5)=0.4 <1
     ])
     _patch(monkeypatch, sm)
-    # gap(106-100=6) >> squeeze_tol(0.42) → S1 통과. RR 0.8<1 → S2 거부.
+    # gap(101-100=1) > squeeze_tol → S1 통과. 단일-leg RR 0.4<1 → S2 거부.
+    assert zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day") is None
+
+
+def test_s2_enqueue_rr_gate_blended_for_2leg(monkeypatch):
+    """RC2(2026-06-29): 2-leg 은 leg1→deep-SL RR 이 계획 RR 과소평가 → **blended-avg(0.6/0.4) RR** 로 평가
+    (P2 blended_avg_rr_gate 정합). leg1 RR<1 이라도 leg2 가 평단 개선해 blended≥1 이면 enqueue 통과."""
+    mark = 105.0
+    # target[98,100] enter1=100, deeper[93,95] enter2=95 → SL=92.5, resistance[106,108] tp=106.
+    # leg1 RR=(106-100)/(100-92.5)=0.80<1(구 거부) / blended avg=0.6·100+0.4·95=98 → RR=(106-98)/(98-92.5)=1.45≥1 통과.
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 98, 100, mark, 3), _gz("1h", 93, 95, mark, 2), _gz("1h", 106, 108, mark, 2),
+    ])
+    _patch(monkeypatch, sm)
+    scn = zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day")
+    assert scn is not None and scn.enter2 == 95.0      # 2-leg blended RR 1.45 → 통과
+    # 대조: 2-leg 라도 blended 까지 -EV(tp 초근접)면 여전히 거부. resistance[100.6,102] → tp=100.6,
+    # blended RR=(100.6-98)/(98-92.5)=0.47<1 → None (selectivity 보존, RC2 는 측정교정이지 완화 아님).
+    sm2 = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 98, 100, mark, 3), _gz("1h", 93, 95, mark, 2), _gz("1h", 100.6, 102, mark, 2),
+    ])
+    _patch(monkeypatch, sm2)
     assert zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day") is None
 
 
@@ -121,22 +141,40 @@ def test_single_leg_no_deeper_zone(monkeypatch):
 
 
 # ── B2 신규 가드: straddle / born_pct / TF-correct ATR ───────────────────────
-def test_straddle_target_rejected(monkeypatch):
-    """target 이 현재가 관통 band(role='straddle')면 None(즉발 추격 차단)."""
+def test_straddle_nearest_skipped_uses_deeper_band(monkeypatch):
+    """RC1(2026-06-29): nearest band 가 straddle(mark 관통)이면 *전체 setup 을 reject 하지 않고*
+    그 다음 비-straddle 밴드(price 아래 support / 위 resistance)를 target 으로 쓴다.
+
+    구: select_style_sr 가 max-hi support([104,106] straddle)를 뽑아 D1/born_pct 로 None →
+    유효 deeper support([98,100]) 진입까지 폐기(scalp 100% squeeze-reject 의 동족 결함).
+    신: straddle 제외 → target=[98,100], enter1=100<mark=105 = 정상 되돌아옴 진입('즉발 추격'의 반대)."""
     mark = 105.0
     sm = _srmap(mark, {"1h": 2.0}, [
-        _gz("1h", 104, 106, mark, 2),   # straddle (mark 내부) — nearest_support 를 차지(hi 최대)
-        _gz("1h", 98, 100, mark, 3),
+        _gz("1h", 104, 106, mark, 2),   # straddle (mark 내부) — 구 로직이 nearest 로 뽑던 band(제외 대상)
+        _gz("1h", 98, 100, mark, 3),    # 실제 되돌아옴 target(hi=100<mark)
         _gz("1h", 109, 111, mark, 2),
     ])
     _patch(monkeypatch, sm)
-    assert zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day") is None
-    # short 도 동일(저항측 straddle)
+    scn = zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day")
+    assert scn is not None and scn.enter1 == 100.0 and scn.enter1 < mark  # straddle skip→deeper support
+    # short 미러: 저항측 straddle([94,96]) 제외 → target=[100,102](lo=100>mark=95)
     sm2 = _srmap(95.0, {"1h": 2.0}, [
         _gz("1h", 94, 96, 95.0, 2), _gz("1h", 100, 102, 95.0, 2), _gz("1h", 88, 90, 95.0, 2),
     ])
     _patch(monkeypatch, sm2)
-    assert zs.build_zone_scenario(_snap(95.0), "short", "X", trade_style="day") is None
+    scn2 = zs.build_zone_scenario(_snap(95.0), "short", "X", trade_style="day")
+    assert scn2 is not None and scn2.enter1 == 100.0 and scn2.enter1 > 95.0
+
+
+def test_straddle_only_support_still_rejected(monkeypatch):
+    """비-straddle 밴드가 *없으면*(straddle 만 존재) 여전히 None — 되돌아옴 target 부재."""
+    mark = 105.0
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 104, 106, mark, 2),   # straddle only (price 아래 support 없음)
+        _gz("1h", 109, 111, mark, 2),
+    ])
+    _patch(monkeypatch, sm)
+    assert zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day") is None
 
 
 def test_same_object_straddle_rejected(monkeypatch):

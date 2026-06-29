@@ -322,11 +322,22 @@ def _build_meanreversion(
     #    fire tp_room(enter1 기준 overhead) 3종 동일 좌표(panel 2026-06-16, center-routing churn 근본 정합).
     if eqr is not None and not room_sufficient:
         return None
-    # ② RR 게이트: 계획 진입가(enter1) 기준 RR<SEQ_RR_ABS_MIN(=1.0)=수학적 -EV → 컷. fire D2(thesis
+    # ② RR 게이트: 계획 진입가 기준 RR<SEQ_RR_ABS_MIN(=1.0)=수학적 -EV → 컷. fire D2(thesis
     #    eqs_poor)와 *동일 SSOT*(compute_rr/grade_from_rr) — enqueue 가 그 거부를 앞당김(신규임계 0, 0-A).
     #    ⚠️ 임계 1.0 고정(1.5 금지 — 현 큐 RR 0.17~0.96 전부 컷되어 진입 0 지속). 수학적 -EV 만 거부.
+    # RC2(2026-06-29): 2-leg 시나리오는 structural_sl 이 leg2 *아래* 라 leg1→SL RR 이 계획 RR 을 **과소평가**
+    #    (P2 blended_avg_rr_gate 와 불일치) → 정당 laddered setup 까지 -EV 오판(FIL scalp 0.35→1.06·BTC swing
+    #    0.63→1.24·ETH short swing 0.71→1.01 flip). 계획 평단(정적 테이퍼 0.6/0.4 보수, ladder_weights default
+    #    정합)으로 RR 평가 → P2 정합. 단일-leg 은 enter1 그대로(불변). **측정 교정이지 selectivity 완화 아님**:
+    #    진짜 -EV 는 blended 로도 통과 못함(XRP scalp 0.15→0.15·NEAR short scalp 0.04→0.15 유지, probe 검증).
+    #    정밀 dynamic-weight RR 은 leg2 add 시점 blended_avg_rr_gate(P2/§b B3)가 재검(여긴 coarse 사전필터).
     from engine.observe.analysis.entry_quality_score import compute_rr, grade_from_rr
-    _entry_rr = compute_rr(enter1, structural_sl, tp, side_l)
+    if enter2 is not None:
+        from engine.execute.execution.blended_avg_rr_gate import blended_avg_entry
+        _rr_basis = blended_avg_entry([(0.6, float(enter1)), (0.4, float(enter2))]) or enter1
+    else:
+        _rr_basis = enter1
+    _entry_rr = compute_rr(_rr_basis, structural_sl, tp, side_l)
     if _entry_rr is None or grade_from_rr(_entry_rr) == "poor":
         return None
 

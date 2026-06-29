@@ -355,8 +355,17 @@ def select_style_sr(srmap: SRLevelMap, sr_tfs: Sequence[str], mark: float) -> St
         tl = srmap.by_tf[t]
         sup_cands.extend(tl.supports)
         res_cands.extend(tl.resistances)
-    nearest_support = max(sup_cands, key=lambda z: z.hi) if sup_cands else None
-    nearest_resistance = min(res_cands, key=lambda z: z.lo) if res_cands else None
+    # RC1(2026-06-29): 진입경계 *비교차* 선택 — support 는 hi<mark(되돌아옴 target; zone_scenario born_pct
+    # enter1=target.hi<mark 와 정합), resistance 는 lo>mark(위 TP 공간). straddle(mark 관통: hi>mark/lo<mark)
+    # band 를 nearest 후보에서 제외한다. 구 로직(전체 풀 max-hi sup / min-lo res)은 mark 주변 straddle 쌍을
+    # 뽑아 nearest_support.hi > nearest_resistance.lo 로 **교차(gap<0)** → fine-TF(scalp 1m/5m/15m)에서 100%
+    # squeeze-reject(단타 진입 0건, session_20260629_p_entry_fill_zero_rootcause 실측 ADA −0.069%/XRP −0.200%).
+    # 교차 straddle 은 어차피 born_pct/D1 가 하류 reject(손실 0). 비교차 선택 후 squeeze 는 *진짜* 무공간만 거른다
+    # (probe 검증: ADA −0.139%→+0.208%·XRP→+0.219%·NEAR→+0.396%·FIL→+0.164% PASS / DOGE +0.069% 정당 REJ 유지).
+    sup_below = [z for z in sup_cands if float(z.hi) < mark]
+    res_above = [z for z in res_cands if float(z.lo) > mark]
+    nearest_support = max(sup_below, key=lambda z: z.hi) if sup_below else None
+    nearest_resistance = min(res_above, key=lambda z: z.lo) if res_above else None
     # squeeze-reject: 진입(지지hi)과 반대(저항lo) gap(=진입~TP gross reward)이 fee 후 -EV(fee_floor 0.16%)
     # 이하면 무공간 → 양방향 후보 박탈. 구 0.4%-of-mark(TF-blind, scalp 100% 사멸) 폐기 → room floor 통일.
     if nearest_support is not None and nearest_resistance is not None:
