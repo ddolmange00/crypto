@@ -107,6 +107,17 @@
   - **P2-3 engine_profile.tf**: **UPHELD(Codex)** — `.tf` 유일 read(engine_profile.py:1329)는 evidence-independence(measurement-TF dedup)용이고 실제 grouping 은 `_group_of(engine)`; 학습 귀속은 data_rollup.py:101 이 *실제* `r['trade_style']` 로 키잉 → 정적 tf 오라벨 **없음**. 회귀 가드 테스트 추가(`test_s5_learning_attribution_partitions_by_trade_style`).
   - 검증: pytest 전체 EXIT=0(신규 1 가드). 커밋 = (아래). **campaign 코어(style-aware GATES S1~S4) 완료** — S5 는 잔여 P2 가 대부분 correct-by-design 으로 판명, 진짜 S2/S3 2건은 §backlog 추적.
 
+- 2026-06-30 **§d phase-fit (style×regime SIZE 모듈레이션) — 캠페인 완성**: STYLE_SEPARATION 은 게이트/SL/
+  time-stop/persona 를 style-aware 로 분리했으나 *style×regime SIZE 차등*(deep-spec §d "regime room")이 미배선
+  이었음. 신규 `engine/execute/execution/style_regime_size.py` `style_regime_size_factor(trade_style, snapshot)`:
+  classify_regime_cell 의 **vol 차원(trend=expansion / chop=accumulation)** 으로 phase-mismatch 셀만 **down-only**
+  축소 — scalp×expansion→0.75(추세 fade 자멸), swing×accumulation→0.75(횡보 churn), home/day/unknown→1.0(no-op).
+  executor `_compute_combined_mult` 에 9번째 factor 로 곱(clamp 前). 0-A: Upper Hand Lab phase-specific-risk-rules
+  (deep-spec §d). 불변식: down-only(clamp[0.3,1.0], >1 거부=위험증가 불가)·방향 veto 아님(size만)·기존 regime-keyed
+  threshold(bias on/neutral/off=direction축)와 **비중복**(§d=ADX vol축). env=CRYPTO_STYLE_REGIME_*. 수치=Stage-1
+  prior, Stage-2 cohort 정합. 테스트 10(매핑/clamp/no-op/fail-soft). 2-lens 검수. 커밋=(아래).
+  → **STYLE_SEPARATION 캠페인 = S1~S5 + §d 전부 완료. style 차등 미완/하드코딩 단일경로 0.**
+
 ## 7. Backlog (S5 후속 — 봇 ON cohort/별 슬라이스)
 - ✅ **[S2] kelly style-partition**(P2-1) **구현 완료(S5-kelly 슬라이스, 2026-06-22)**: `compute_kelly_size`/R-history 가 (signal, trade_style) keyed. 5-layer:
   ① `CleanPosition.trade_style` 필드 + reconstruct 가 `opener.trade_style` carry(미계측→"", style-blind pool).
@@ -115,4 +126,8 @@
   ④ `compute_kelly_size(..., trade_style)` = reason 라벨만(수식 무영향), executor:1880 호출부 전달.
   ⑤ enum-safe `_norm_trade_style`(`.value` 추출 — `TradeStyle.X` mis-bucket 차단, Codex S2).
   검증: pytest 전체 EXIT=0(신규 7 style-partition 테스트 + scenario_pipeline mock 갱신). risk_pct·vol_target = style-blind 유지(불변). Codex /codex-review+/codex-quant xhigh(learning_loop §6) **S0/S1=0**, 적대 REFUTE(byte-identical/starve/fallback/lookahead/dataclass) 전부 기각, S2(enum)+S3×2(reason tag·limit 회귀가드) 적발→즉시 보완→재검수 resolved. **봇 ON 후 데이터로 per-style EV 검증**(현재 kelly 데이터 무축적=즉시이득 0).
-- **[S3] multi_tf shadow base_sig style 일관성**(P2-2): `shadow_preset_runtime` base_sig 선택이 style 혼합 → shadow exit 시뮬 style 우연. 저우선(shadow ledger-only).
+- ✅ **[S3] multi_tf shadow base_sig**(P2-2) **종결(2026-06-30, correct-by-design)**: `combine_multi_tf_signals`
+  side-only 병합의 유일 소비자 = `shadow_preset_runtime`(ledger-only shadow A/B 통계, **live order 경로 아님** —
+  S5 Codex 확인). 즉 *live 매매엔 미영향* = "style 차등 미완"이 아니라 shadow-analytics 한정 정밀도 이슈. live
+  진입은 zone_scenario(scenario_type)·persona·trade_style·grade 로 이미 style-aware. → **live 미완 0, 본 항목은
+  shadow 분석 정밀화 Stage-2 로 격하**(봇 ON preset A/B 통계 쓸 때 재검). campaign 완성에 blocking 아님.

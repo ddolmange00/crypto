@@ -124,7 +124,7 @@ def _resolve_combined_mult_clamp(mult: float) -> Tuple[float, bool, dict]:
     """IMP-378: env-gated ceiling/floor on the final ``combined_mult`` (position_sizing).
 
     ``combined_mult`` is an *unclamped product* of independent factors
-    (ev × seq × kelly × damper × grade × lves × confluence × vol_target). Several can size
+    (ev × seq × kelly × damper × grade × lves × confluence × vol_target × style_regime). Several can size
     up at once (ev 1.3 / grade A+ 1.20 / confluence 1.25 / kelly >1), so the product can run
     past 2.5x when they fire together. The downstream notional/abs caps in ``_position_size``
     bound the *realized* qty via ``min()`` but never the product itself — this adds an
@@ -1991,7 +1991,7 @@ class Executor:
     ) -> float:
         """진입 사이즈 배수 사슬 (R2-B sizing 추출, 2026-06-13 — extract-method, 행동보존).
 
-        8 factor 곱(ev·seq·kelly·damper·grade·lves·confluence·vol_target) → IMP-378 clamp.
+        9 factor 곱(ev·seq·kelly·damper·grade·lves·confluence·vol_target·style_regime) → IMP-378 clamp.
         journal 부수효과(confluence/vol_target/clamp 이벤트) 보존. 원 인라인(_execute_signal_locked)
         과 byte-identical 로직 — 위치만 메서드로 캡슐화(진입 검수 단위화).
         """
@@ -2079,9 +2079,24 @@ class Executor:
         except Exception:  # noqa: BLE001 — 실패 시 무영향(1.0)
             vol_target_factor = 1.0
 
+        # §d (STYLE_SEPARATION 완성, 2026-06-30): trade_style × regime(phase) 소프트 사이즈 모듈레이션.
+        # scalp×expansion(trend)·swing×accumulation(chop) = phase-mismatch → down-only 축소(≤1.0). home·day·
+        # 미상 → 1.0(no-op). 방향 veto 아님(도리#1, size만). 기존 regime-keyed threshold(균일 선별)와 비중복.
+        style_regime_factor = 1.0
+        try:
+            from engine.execute.execution.style_regime_size import style_regime_size_factor
+            style_regime_factor = style_regime_size_factor(
+                getattr(signal, "trade_style", None), snapshot)
+            if style_regime_factor != 1.0 and self._journal is not None:
+                self._journal.append_event("style_regime_size", {
+                    "symbol": signal.symbol, "trade_style": str(getattr(signal, "trade_style", "")),
+                    "factor": style_regime_factor})
+        except Exception:  # noqa: BLE001 — 모듈레이션 실패는 사이즈 흐름 무영향(1.0 폴백)
+            style_regime_factor = 1.0
+
         combined_mult = (
             ev_size_mult * seq_size_mult * kelly_factor * damper_factor * grade_factor
-            * lves_size_mult * confluence_factor * vol_target_factor
+            * lves_size_mult * confluence_factor * vol_target_factor * style_regime_factor
         )
         # IMP-378: env-gated ceiling/floor on the unclamped product (default OFF → no-op).
         combined_mult, _cm_bound, _cm_info = _resolve_combined_mult_clamp(combined_mult)

@@ -256,7 +256,10 @@
 - `trade_style`(기존 신호 필드, scalp/day/swing) — 전 차원 분기 키. STYLE_SEPARATION_DESIGN 캠페인 연속.
 - `tier_policy_resolver`(style 인자 이미 받음) — RR 플로어·add 캡·time-stop 을 style별 셀로.
 - §a grade_sizing / §b ladder_plan / §c hedge_lifecycle — 전부 style 파라미터화.
-- `regime_classifier` — phase(accumulation/expansion) → style room soft 모듈레이션.
+- ✅ `regime_classifier` — phase(accumulation/expansion) → style room soft 모듈레이션. **구현완료(2026-06-30,
+  STYLE_SEPARATION 완성)**: `engine/execute/execution/style_regime_size.py` — classify_regime_cell vol축
+  (trend=expansion/chop=accumulation) × style → down-only size factor(scalp×expansion·swing×accumulation→0.75,
+  그외 1.0). executor combined_mult 9번째 factor. 방향 veto 아님·기존 threshold 비중복. SSOT=STYLE_SEPARATION_DESIGN §6.
 - 기존 STYLE_SEPARATION_DESIGN(S1~S5) + open_path trade_style — 토대 재사용(중복 신설 금지).
 
 ### 안전·검증
