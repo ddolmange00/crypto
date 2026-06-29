@@ -745,10 +745,16 @@ class Executor:
             from engine.execute.execution.ladder_plan import (
                 build_ladder_plan, is_ladder_eligible, is_ladder_execute_enabled,
             )
+            # S4d (2026-06-29): leg2 발주 venue — binance_virtual(거래소 resting) 또는
+            # paper resting 시뮬(메인넷-가격 cross, testnet 회피). 대표님 방향=섀도우 검증.
+            _mode = getattr(self._settings, "mode", "paper")
+            from engine.execute.execution.paper_broker import is_paper_resting_sim_enabled
+            _venue_ok = _mode == "binance_virtual" or (
+                _mode == "paper" and is_paper_resting_sim_enabled())
             if (
                 is_ladder_execute_enabled()
                 and is_ladder_eligible(getattr(signal, "engine_name", ""))
-                and getattr(self._settings, "mode", "paper") == "binance_virtual"
+                and _venue_ok
                 and self._trade_logger is not None
             ):
                 from engine.execute.execution.pending_maker_lifecycle import (

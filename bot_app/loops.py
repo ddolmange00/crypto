@@ -926,15 +926,32 @@ def _pending_maker_lifecycle_loop(interval_seconds: int = 45) -> None:
                 trade_logger = _state.trade_logger
                 risk_engine = _state.risk_engine
             client = getattr(broker, "_client", None) if broker is not None else None
-            if broker is None or client is None or not hasattr(client, "get_order"):
-                continue  # paper / 미연결 → resting maker 주문 없음(no-op)
+            # S4c (2026-06-29): paper resting 어댑터 — client(거래소) 없어도 broker 가 resting 시뮬
+            # (simulate/query_resting_order) 보유 시 paper resting lifecycle 진행. binance_virtual=client 경로.
+            _paper_resting = (
+                broker is not None and client is None
+                and callable(getattr(broker, "query_resting_order", None))
+                and callable(getattr(broker, "cancel_resting", None)))
+            if broker is None or (
+                not _paper_resting and (client is None or not hasattr(client, "get_order"))):
+                continue  # 미연결 → resting maker 주문 없음(no-op)
             registry = get_maker_working_order_registry()
             if registry is None:
                 continue
 
-            def _query(rec):
-                return client.get_order(
-                    rec.symbol, orig_client_order_id=rec.client_order_id, order_id=rec.order_id)
+            if _paper_resting:
+                from engine.execute.execution.order_query import normalize_order_response
+
+                def _query(rec):
+                    # paper resting store/filled 상태 → Binance GET /order 형식 → 정규화.
+                    return normalize_order_response(broker.query_resting_order(
+                        rec.client_order_id, fallback_symbol=rec.symbol,
+                        fallback_qty=float(getattr(rec, "quantity", 0)
+                                           or getattr(rec, "orig_qty", 0) or 0)))
+            else:
+                def _query(rec):
+                    return client.get_order(
+                        rec.symbol, orig_client_order_id=rec.client_order_id, order_id=rec.order_id)
 
             def _pos(sym):
                 guard = getattr(broker, "_position_guard", None)
@@ -962,17 +979,23 @@ def _pending_maker_lifecycle_loop(interval_seconds: int = 45) -> None:
                 return (True, p.side, bool(getattr(p, "tp1_hit", False)
                                            or getattr(p, "partial_tp1_done", False)))
 
-            def _cancel(rec):
-                try:
-                    resp = client.cancel_order(
-                        rec.symbol, orig_client_order_id=rec.client_order_id, order_id=rec.order_id)
-                    return bool(resp)
-                except BinanceVirtualError as exc:
-                    _p = getattr(exc, "payload", None)
-                    _code = _p.get("code") if isinstance(_p, dict) else None
-                    if _code == -2011:   # Unknown order — 이미 종결(취소/체결/만료) → 재시도 중단
-                        return True       # (finalize pass 가 거래소 실제상태로 확정/귀속)
-                    return False          # network/timeout 등 → CANCEL_UNKNOWN(차단 유지·재시도)
+            if _paper_resting:
+                def _cancel(rec):
+                    # paper: store 직접 제거(거래소 cancel REST 등가). 네트워크 실패 개념 없음.
+                    broker.cancel_resting(rec.client_order_id)
+                    return True
+            else:
+                def _cancel(rec):
+                    try:
+                        resp = client.cancel_order(
+                            rec.symbol, orig_client_order_id=rec.client_order_id, order_id=rec.order_id)
+                        return bool(resp)
+                    except BinanceVirtualError as exc:
+                        _p = getattr(exc, "payload", None)
+                        _code = _p.get("code") if isinstance(_p, dict) else None
+                        if _code == -2011:   # Unknown order — 이미 종결(취소/체결/만료) → 재시도 중단
+                            return True       # (finalize pass 가 거래소 실제상태로 확정/귀속)
+                        return False          # network/timeout 등 → CANCEL_UNKNOWN(차단 유지·재시도)
 
             # kill switch entry 차단(risk_engine evaluate_order 게이트와 동일 조건).
             _kill_block = should_block_entry()
@@ -1086,6 +1109,15 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
                             cancel_symbol_working_orders(
                                 _reg, sym, cancel_order=_cancel_sl,
                                 reason="sl_hit", now_iso=_iso())
+                    elif is_pending_maker_lifecycle_enabled() and callable(
+                            getattr(broker, "cancel_symbol_resting", None)):
+                        # S4e (2026-06-29): paper resting 즉시취소(고아 leg2 차단). broker store 직접
+                        # 제거 → 다음 simulate tick 에서 leg2 미체결. registry working 은 lifecycle
+                        # cancel pass(parent_flat)가 정리. paper resting 경로(binance_virtual=위 분기).
+                        _n = broker.cancel_symbol_resting(sym)
+                        if _n:
+                            logger.info(
+                                "[paper_resting] SL-hit cancel %s: %d resting leg2 취소", sym, _n)
                 except Exception as _exc:  # noqa: BLE001 — 취소 실패는 데몬 backstop 이 재시도
                     logger.warning("[IMP-284] SL-hit leg2 cancel failed %s: %s", sym, _exc)
 
@@ -1174,6 +1206,7 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
                 except Exception:  # noqa: BLE001
                     pass
 
+            # S4b paper resting cross-check 는 check_and_act *이후*로 이동(검수보완 #4 — SL/TP 집행 우선).
             if not mark_prices:
                 continue
 
@@ -1249,6 +1282,22 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
                     _divergence_state_by_symbol if _price_authority() == "hybrid" else None
                 ),
             )
+            # ⭐ S4b (2026-06-29, 검수보완 #4): paper resting LIMIT cross-check 를 check_and_act *이후*에
+            # 실행 — SL/TP 집행이 먼저 parent flat 을 반영한 뒤 simulate → parent 부재 leg2(고아)를 broker
+            # 가 체결거부(same-tick SL 우선). 현재 tick mark(현재가, lookahead 0). paper 전용(getattr 가드 —
+            # binance_virtual 은 거래소가 resting 처리하므로 메서드 부재 → skip). 설계=PAPER_RESTING_LIMIT_DESIGN.md.
+            _sim_resting = getattr(broker, "simulate_resting_fills", None)
+            if callable(_sim_resting):
+                try:
+                    _rf = _sim_resting(mark_prices)
+                    if _rf:
+                        _position_state_dirty = True
+                        logger.info(
+                            "[paper_resting] %d resting LIMIT filled: %s", len(_rf),
+                            ", ".join(f"{r.request.symbol}@{r.fill.price:.6f}"
+                                      for r in _rf if r.fill is not None))
+                except Exception as _rexc:  # noqa: BLE001 — 체결 실패는 다음 tick 재시도(데몬 비차단)
+                    logger.warning("[paper_resting] simulate_resting_fills failed: %s", _rexc)
             if actions:
                 _position_state_dirty = True
                 # Track D fix (2026-06-01): monitor 의 in-place 포지션 변경(승격·TP1→BE·

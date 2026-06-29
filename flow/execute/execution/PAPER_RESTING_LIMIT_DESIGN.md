@@ -30,9 +30,16 @@
 
 **S4a. PaperBroker resting store + `OrderStatus.NEW` 반환.**
 - `_resting_orders: Dict[client_order_id, RestingOrder]` 추가(`_position_guard` 보호, `_positions` 와 동일 락).
-- `_fill_locked:190` no-cross 분기: `request.post_only` 가 True 이면 REJECTED 대신 **store 적재 + `OrderStatus.NEW` 반환**(미체결 resting). post_only 아닌 LIMIT 은 기존 IOC REJECTED 유지(행동보존).
-- 영속: 기존 `_save_positions_to_disk` 패턴 확장(`data/state/paper_resting_orders.json` 또는 positions 파일에 병합). 재시작 복원.
-- ⚠️ cross 즉시조건: post_only 인데 *진입 시점에 이미 cross*(buy price≥mark)면 그건 taker 가 되어 post-only 위반 → testnet GTX 는 거부. paper 도 동일하게 **즉시-cross post_only = REJECTED**(maker 보장). resting 은 *아직 안 닿은* 깊은 지정가만.
+- `_fill_locked` LIMIT 분기: `request.post_only` 가 True 이고 resting-sim ON 이면 **무조건 store 적재 + `OrderStatus.NEW` 반환**.
+  post_only 아닌 LIMIT·resting-sim OFF 는 기존 IOC REJECTED 유지(행동보존).
+- ⚠️ **검수보완(③)**: submit 시점 cross 판정 안 함 — leg2 submit 이 broker 에 넘기는 `market_price` 는 risk-context
+  가격(`leg2.entry_price`)이라 현재 mark 와 달라 cross 를 판정하면 항상 price==market → 오거부(leg2 영구 REJECTED).
+  실제 cross 체결은 monitor tick(`simulate_resting_fills`)이 *현재 mark* 로 판정. leg2(enter2)는 구조상 현재가보다
+  깊은 지정가(zone_scenario enter1>enter2 불변식)라 즉시 cross 안 함(즉시 체결가능이어도 다음 tick simulate 체결,
+  paper 슬리피지 0 → maker/taker 무차별).
+- **영속 = in-memory(no disk).** 재시작 시 resting/filled 유실: 미체결 resting 유실=안전(leg2 사라져 leg1 단일 잔존,
+  registry WORKING 은 lifecycle 이 query=CANCELED → cleanup). ⚠️ 체결-but-미finalize 재시작 시 회계 불일치(포지션엔
+  leg2 있는데 ledger 미귀속) = S2, 디스크 영속은 Stage-2 backlog.
 
 **S4b. per-tick cross-check (monitor loop).**
 - `loops.py:1177`(mark_prices 구축 직후, `check_positions` 전)에서 `broker.simulate_resting_fills(mark_prices)` 호출.
@@ -62,11 +69,17 @@
 
 ## 5. 안전 (검수 = order-path 2-lens REFUTE)
 
-- **mainnet 누수: 없음** — paper 내부 시뮬, 발주 REST 경로 무관.
-- **고아 leg2(S0 후보):** SL 후 resting leg2 미취소 시 고아 신규진입. → S4e SL-hit 즉시취소 필수. cancel REST 실패 개념 없음(paper store 직접 제거).
-- **lookahead(S0 후보):** cross 판정이 현재 tick mark 만 — 미래정보 0(S4b 가드).
-- **precision:** paper 는 `_get_symbol_filter_values` 미보유 → lot/minNotional 정규화 skip(executor.py:1239 무해). resting fill 도 동일.
-- **partial fill:** paper resting = 전량 체결 모델(부분체결 미시뮬) — 단순·보수. 명시.
+- **mainnet 누수: 없음** — paper 내부 시뮬, 발주 REST 경로 무관(2-lens REFUTE S0=0).
+- **고아 leg2(검수 S1 → 3중 보완):** ladder leg2 = add-only. (a) `simulate_resting_fills` 가 **parent 포지션 존재
+  + 동일방향 검사**(없으면 체결거부+resting 취소) — SL뿐 아니라 TP전량/수동/AI 청산 후 고아까지 커버. (b) simulate 를
+  `check_and_act` **이후** 실행(same-tick SL 우선 → parent flat 반영 후 simulate 가 거부). (c) S4e SL-hit 즉시취소(보조).
+- **kill-at-fill(검수 S1 보완):** `simulate_resting_fills` 시작 전 `should_block_entry()` 게이트 — submit 후 kill 트립
+  시 resting 체결 보류(체결만 보류, resting 유지=해제 후 재평가).
+- **lookahead: 0** — cross 판정이 현재 tick mark(현재가)만, 미래 캔들/종가 X.
+- **precision:** paper 는 `_get_symbol_filter_values` 미보유 → lot/minNotional 정규화 skip(무해).
+- **partial fill:** paper resting = 전량 체결 모델(부분체결 미시뮬) — 단순·보수.
+- **Σrisk 재검(검수 S2 defer):** simulate 체결이 risk gate 미경유(submit 시점 gate 통과). 거래소 resting 동일 성질,
+  paper 무자금이라 실害 0 → Stage-2 관측.
 
 ## 6. 슬라이스 순서
 

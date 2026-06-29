@@ -122,6 +122,8 @@ class PaperBroker(Broker):
         # S4 (2026-06-29): paper resting LIMIT(post-only) 보관 — _position_guard 로 _positions 와 동일 직렬화.
         # in-memory(재시작 시 유실=안전: leg2 사라져 leg1 단일 잔존; registry WORKING 은 lifecycle 이 정리).
         self._resting_orders: Dict[str, _RestingOrder] = {}
+        # S4c: 체결된 resting 의 fill 기록 — lifecycle query 어댑터(query_resting_order)가 FILLED 판정·귀속에 사용.
+        self._filled_resting: Dict[str, OrderFill] = {}
         self._orders: List[OrderResult] = []
         self._log_path = log_path or settings.paper_order_log
         self._clock = clock or now_kst
@@ -212,16 +214,14 @@ class PaperBroker(Broker):
             else:
                 # LIMIT SELL
                 cross_ok = request.price <= market_price
-            # ⭐ S4 (2026-06-29): post-only(GTX) resting 시뮬. testnet GTX 동형 — 즉시 cross 면 taker 라 거부,
-            # no-cross 면 IOC REJECTED 대신 *resting* 적재(NEW). monitor tick 이 mark cross 로 체결.
-            # resting-sim OFF(default) 또는 non-post_only 면 기존 IOC 동작(행동보존).
+            # ⭐ S4 (2026-06-29, 검수보완): post-only resting 시뮬. **무조건 resting 적재**(NEW).
+            # submit 시 market_price 인자는 risk-context 가격(leg2.entry_price, executor.py:1282)이라 현재
+            # mark 와 달라 여기서 cross 를 판정하면 항상 price==market → 오거부(검수 ③). 실제 cross 체결은
+            # monitor tick(simulate_resting_fills)이 *현재 mark* 로 판정한다. leg2(enter2)는 구조상 현재가보다
+            # 깊은 지정가(zone_scenario enter1>enter2 불변식)라 즉시 cross 안 함; 설령 즉시 체결가능 가격이라도
+            # 다음 tick simulate 가 체결(paper 슬리피지 0 → maker/taker 무차별). resting-sim OFF/non-post_only
+            # 는 아래 IOC 분기(행동보존).
             if request.post_only and is_paper_resting_sim_enabled():
-                if cross_ok:
-                    return OrderResult(
-                        order_id=order_id, status=OrderStatus.REJECTED, request=request,
-                        reason=(f"post_only LIMIT {request.price:.6f} would cross mark "
-                                f"{market_price:.6f} (taker rejected — GTX)"),
-                    )
                 self._resting_orders[order_id] = _RestingOrder(
                     order_id=order_id, request=request,
                     limit_price=float(request.price), created_at=self._clock(),
@@ -481,6 +481,14 @@ class PaperBroker(Broker):
         """
         if not self._resting_orders:
             return []
+        # 검수보완 ⑦: kill_switch 진입차단 중이면 resting 체결 보류(submit 후 kill 트립 → 신규진입 방지,
+        # 정책3 — risk gate evaluate_order 와 동일 조건). 체결만 보류, resting 은 유지(해제 후 재평가).
+        try:
+            from engine.risk.risk.kill_switch import should_block_entry
+            if should_block_entry():
+                return []
+        except Exception:  # noqa: BLE001 — kill 조회 실패는 보수적으로 체결 진행 안 함
+            return []
         filled: List[OrderResult] = []
         with self._position_guard():
             for coid, ro in list(self._resting_orders.items()):
@@ -493,6 +501,21 @@ class PaperBroker(Broker):
                 else:
                     cross = mark >= ro.limit_price
                 if not cross:
+                    continue
+                # ⭐ 검수보완 ②: 고아 차단. paper resting = ladder leg2(add-only) → parent 포지션이
+                # 같은 방향으로 살아있어야 add. parent flat(SL/TP/수동/AI 청산) 또는 반대방향이면 leg2 체결은
+                # thesis 없는 고아 신규진입 → 체결 거부 + resting 취소(영구 잔존 방지). on_sl_hit 즉시취소가
+                # 못 잡는 비-SL 청산 경로까지 커버(simulate-after-check_and_act 순서와 함께 same-tick 도 안전).
+                # ⚠️ 트랩 예방(검수 S2-latent): 현재 post_only resting 생성 경로 = **ladder leg2 only**
+                # (pending_maker_submit). IMP-223B maker_entry(신규오픈, parent 없어야 정상) resting 이
+                # 배선되면 이 add-only 검사가 정당 신규를 고아오판 → 그때 _RestingOrder 에 intent 추가해
+                # intent-gate 필요(evaluate_cancel 처럼 leg2 vs maker_entry 분기).
+                _parent = self._positions.get(req.symbol)
+                _exp_side = PositionSide.LONG if req.side == OrderSide.BUY else PositionSide.SHORT
+                if _parent is None or _parent.side != _exp_side:
+                    del self._resting_orders[coid]
+                    logger.info(
+                        "[paper_resting] orphan-blocked %s: parent 부재/반대방향 → leg2 체결거부+취소", coid)
                     continue
                 fill_price = ro.limit_price  # 지정가 체결(슬리피지 0)
                 fee = req.quantity * fill_price * self._settings.fee_rate
@@ -508,6 +531,12 @@ class PaperBroker(Broker):
                 )
                 filled.append(OrderResult(
                     order_id=coid, status=OrderStatus.FILLED, request=req, fill=fill))
+                self._filled_resting[coid] = fill   # S4c: lifecycle query 어댑터용 체결기록
+                # 검수보완 S3: 체결기록 무한증가 방지(캡 1000, 삽입순 오래된 것 제거). lifecycle finalize 후
+                # registry terminal skip 으로 재조회 없으나 보수적 캡(재시작 시 어차피 리셋=in-memory).
+                if len(self._filled_resting) > 1000:
+                    for _old in list(self._filled_resting.keys())[:-1000]:
+                        del self._filled_resting[_old]
                 del self._resting_orders[coid]
         # 디스크 I/O·기록은 락 밖(submit_order 패턴 동형).
         for res in filled:
@@ -533,6 +562,38 @@ class PaperBroker(Broker):
         """resting LIMIT 스냅샷(조회 — lifecycle query 어댑터용). _position_guard 직렬화."""
         with self._position_guard():
             return dict(self._resting_orders)
+
+    def query_resting_order(
+        self, client_order_id: str, *, fallback_symbol: str = "", fallback_qty: float = 0.0,
+    ) -> dict:
+        """resting/filled/취소 상태를 Binance GET /order 형식 dict 로(lifecycle order_query 어댑터).
+
+        resting 보관중 → NEW(working) · _filled_resting → FILLED · 둘 다 없음 → CANCELED(취소/만료).
+        `normalize_order_response` 가 이 dict 를 OrderQueryResult 로 변환한다. side 는 거래소 대문자 관례.
+        """
+        with self._position_guard():
+            ro = self._resting_orders.get(client_order_id)
+            if ro is not None:
+                return {
+                    "symbol": ro.request.symbol, "clientOrderId": client_order_id,
+                    "status": "NEW", "origQty": ro.request.quantity, "executedQty": 0,
+                    "price": ro.limit_price, "avgPrice": 0,
+                    "side": ro.request.side.value.upper(), "type": "LIMIT", "timeInForce": "GTX",
+                }
+            fill = self._filled_resting.get(client_order_id)
+            if fill is not None:
+                return {
+                    "symbol": fill.symbol, "clientOrderId": client_order_id,
+                    "status": "FILLED", "origQty": fill.quantity, "executedQty": fill.quantity,
+                    "price": fill.price, "avgPrice": fill.price,
+                    "side": fill.side.value.upper(), "type": "LIMIT", "timeInForce": "GTX",
+                }
+            # resting/filled 어디에도 없음 = 취소/만료(고아 방지 cancel 후 등).
+            return {
+                "symbol": fallback_symbol, "clientOrderId": client_order_id,
+                "status": "CANCELED", "origQty": fallback_qty, "executedQty": 0,
+                "price": 0, "avgPrice": 0, "side": None, "type": "LIMIT", "timeInForce": "GTX",
+            }
 
     def place_protective_orders(
         self,
