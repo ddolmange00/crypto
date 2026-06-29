@@ -54,8 +54,9 @@ def test_meanrev_engine_builds_2leg():
     # 핵심 불변식: 풀체결 총 risk == budget (= 10000*0.01*1.0 = 100)
     assert p.total_risk == pytest.approx(100.0)
     assert p.budget == pytest.approx(100.0)
-    # leg2(99.34, sl까지 1.34) 가 leg1(100, sl까지 2.0)보다 risk_dist 작음 → qty 큼
-    assert p.legs[1].qty > p.legs[0].qty
+    # §b/B2 decreasing 테이퍼(2026-06-29): leg1 비중 ≥ leg2 비중(증가형 금지). 구 assert(leg2 qty>leg1)
+    # 는 균등 weight 부산물이라 폐기 — decreasing 에선 weight 대소가 불변식.
+    assert p.legs[0].weight >= p.legs[1].weight
 
 
 def test_blended_rr_gate_rejects_bad_addition():
@@ -72,6 +73,19 @@ def test_blended_rr_gate_allows_good_addition():
     p = build_ladder_plan(signal=_sig(entry=100.0, take_profit_1=108.0), structural_sl=98.0,
                           equity=10000, risk_pct=0.01, combined_mult=1.0)
     assert p.eligible and len(p.legs) == 2
+
+
+def test_static_leg_weights_decreasing_default(monkeypatch):
+    # §b/B2: 동적 weights OFF → 정적 fallback default 0.6,0.4(decreasing, leg1≥leg2).
+    monkeypatch.setenv("CRYPTO_LADDER_DYNAMIC_WEIGHTS", "0")
+    monkeypatch.delenv("CRYPTO_LADDER_LEG_WEIGHTS", raising=False)
+    from engine.execute.execution.ladder_plan import _leg_weights
+    w1, w2 = _leg_weights()
+    assert w1 == pytest.approx(0.6) and w2 == pytest.approx(0.4)
+    # env 로 증가형(leg2>leg1) 줘도 swap 으로 decreasing 강제.
+    monkeypatch.setenv("CRYPTO_LADDER_LEG_WEIGHTS", "0.3,0.7")
+    w1b, w2b = _leg_weights()
+    assert w1b >= w2b
 
 
 def test_blended_noise_gate_rejects_avg_pinned_to_sl(monkeypatch):

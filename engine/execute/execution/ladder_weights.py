@@ -102,11 +102,21 @@ def compute_dynamic_leg_weights(
         except (TypeError, ValueError):
             vol_penalty = 0.0
 
+    # raw 동적 점수(GPT-Pro 산식 — 계수 보존). 이론범위 [_RAW_LO,_RAW_HI]:
+    #   min=0.35+0.25·0.35(fixed)+0-0.10 = 0.3375, max=0.35+0.25+0.15+0.15 = 0.90.
+    raw = 0.35 + 0.25 * structure + 0.15 * depth + 0.15 * sl_safety - 0.10 * vol_penalty
+    _RAW_LO, _RAW_HI = 0.3375, 0.90
+
+    # ⭐ §b/B2 decreasing 테이퍼(2026-06-29): raw 를 [floor, cap] 에 **선형 재매핑**해 leg2 ≤ leg1
+    # (증가형 금지 = 위험증폭 회피, 대표님 채택 §b). 구 방식(raw 를 직접 clamp)은 cap=0.70 에서 leg2>leg1
+    # 증가형을 허용했다. 동적성(구조 강할수록 leg2↑)은 순서·monotonic 보존하되 상한=균등(0.50)으로 압축.
+    # cap 하드 0.50(env override 가능하나 0.50 상한 — decreasing 은 매매'방식'이라 env 로 못 깸; 대표님
+    # 도리). floor 도 cap 이하로 clamp(역전 방지).
+    norm = _clamp((raw - _RAW_LO) / (_RAW_HI - _RAW_LO), 0.0, 1.0)
     floor = _env_float("CRYPTO_LADDER_LEG2_WEIGHT_FLOOR", 0.25)
-    cap = _env_float("CRYPTO_LADDER_LEG2_WEIGHT_CAP", 0.70)
-    leg2_w = _clamp(
-        0.35 + 0.25 * structure + 0.15 * depth + 0.15 * sl_safety - 0.10 * vol_penalty,
-        floor, cap)
+    cap = min(_env_float("CRYPTO_LADDER_LEG2_WEIGHT_CAP", 0.50), 0.50)
+    floor = min(floor, cap)
+    leg2_w = floor + (cap - floor) * norm
     leg1_w = 1.0 - leg2_w
     return LegWeights(
         leg1=leg1_w, leg2=leg2_w,

@@ -92,7 +92,11 @@
 
 ### 실코드 매핑
 - `engine/execute/execution/ladder_plan.py` — 레벨 배치(구조좌표)·테이퍼 비율. 현 dormant 실발주 활성(§P2).
-- `engine/execute/execution/leg_risk_budget.py` — Σrisk 고정 + 테이퍼 명목비율 reconcile.
+- `engine/execute/execution/leg_risk_budget.py` — Σrisk 고정 + 테이퍼 명목비율 reconcile. ✅ Σrisk reconcile DONE.
+- ✅ `ladder_weights.py` (2026-06-29 **B2 구현**) — decreasing 테이퍼: raw 동적점수를 `[floor, cap]` 선형
+  재매핑(구 cap=0.70 직접clamp→증가형 leg2>leg1 허용 제거), cap 하드 0.50(env 상한, leg2≤leg1 불변식).
+  `_leg_weights` 정적 default 0.5,0.5→0.6,0.4 + 증가형 swap. quant-lens REFUTE **S0/S1=0**(불변식 수학적 보장).
+  S3 defer→Stage-2: normalization 을 도달가능 raw 범위로 재캘리브(동적 변별폭 [~0.32,~0.49] 수축, 안전 무해).
 - `engine/execute/execution/leg2_placement.py` — enter2 구조 지지선 선택(이미 존재).
 - ✅ `blended_avg_rr_gate.py` (2026-06-29 **구현**) — 평단 RR(B3) + noise(B4) 게이트. `build_ladder_plan` 에 배선:
   leg2 추가가 평단 RR<RR_abs_min(B3) 또는 평단이 SL 노이즈권(B4)이면 `_no`→단일진입 fallback(나쁜 추가만 차단).

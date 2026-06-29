@@ -65,14 +65,21 @@ def _blended_noise_k() -> float:
 
 
 def _leg_weights() -> Tuple[float, float]:
-    raw = os.getenv("CRYPTO_LADDER_LEG_WEIGHTS", "0.5,0.5").strip()
+    # §b/B2 decreasing 테이퍼(2026-06-29): 동적 weights OFF 시 정적 fallback. default 0.6,0.4(leg1 큼,
+    # 설계 prior [0.6,0.4]) — 구 0.5,0.5 균등에서 decreasing 으로. env 로 leg2>leg1 줘도 아래에서
+    # leg1≥leg2 로 정렬(증가형 금지 불변식 — 동적경로 cap 0.50 과 동일 방식고정).
+    raw = os.getenv("CRYPTO_LADDER_LEG_WEIGHTS", "0.6,0.4").strip()
+    w1, w2 = 0.6, 0.4
     try:
         parts = [float(s) for s in raw.split(",")]
         if len(parts) == 2 and all(p > 0 for p in parts):
-            return parts[0], parts[1]
+            w1, w2 = parts[0], parts[1]
     except (TypeError, ValueError):
         pass
-    return 0.5, 0.5
+    # decreasing 강제: leg1(즉시 leg) ≥ leg2(지정가 추가 leg). 역전 입력은 swap.
+    if w2 > w1:
+        w1, w2 = w2, w1
+    return w1, w2
 
 
 @dataclass(frozen=True)
