@@ -48,7 +48,7 @@ from bot_app.scan_helpers import (
     _evaluate_entry_facade_candidates,
     _lifecycle_active_engines,
     _shadow_only_exec_filter,
-    _filter_macro_standalone,
+    _filter_macro_override,
     _build_entry_mark_prices,
 )
 
@@ -596,10 +596,11 @@ def _run_scan_once_impl() -> Optional[str]:
         )
         # Phase 4 (재설계): shadow-only(EXPERIMENTAL/AUTO_SUPPRESSED) 엔진 신호는 실행 제외 + shadow 기록.
         candidates = _shadow_only_exec_filter(candidates)
-        # 갭감사(2026-06-30): 매크로 contrarian(FearGreed) 단독 발화 차단 — 동방향 per-symbol setup
-        # confluence 일 때만 유지(없으면 드롭). F&G 단일지수가 전심볼 동방향 강제(88% 독식, 방향=setup
-        # 주도 도리 위반)하던 것 복원. setup 동의 시 매크로 보존(가산). rollback=env(default ON).
-        candidates = _filter_macro_standalone(candidates)
+        # 갭감사(2026-06-30, (b')): 매크로 contrarian(FearGreed)은 바이어스지 거부권 아님 — standalone
+        # dip-buy(극단공포→지지선 매수=핵심전략) + 동방향 confluence 유지, *반대방향 per-symbol setup
+        # 있을 때만 양보*(개별 약세구조를 매크로로 override 안 함). FearGreed long 은 하류 zone_scenario 가
+        # 유효 지지 zone 있어야만 진입(무분별 아님). rollback=env(default ON).
+        candidates = _filter_macro_override(candidates)
         # IMP-377 A5: 괴리 baseline 누적 + would-action 관측. 신호 evaluate **후** 호출 —
         # CrowdFade 가 z 를 읽은 뒤 현재 div 를 기록(lookahead 0). 매 스냅샷(candidates 무관)
         # 이라 full 분포 누적. observe_positioning 은 내부 fail-soft(스캔 무영향).

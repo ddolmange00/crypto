@@ -711,45 +711,57 @@ def _shadow_only_exec_filter(candidates: List[Any]) -> List[Any]:
     return executable
 
 
-def _macro_standalone_engines() -> frozenset:
-    """매크로(전 심볼 동일방향) contrarian 엔진 집합 — 단독 발화 시 setup 주도 위반.
+def _macro_override_engines() -> frozenset:
+    """매크로(전 심볼 동일방향) contrarian 엔진 집합 — 개별 구조를 override 하면 안 되는 바이어스 엔진.
     default={FearGreedExtreme}(F&G 단일지수→전심볼 동방향). env override(쉼표구분)."""
-    raw = os.getenv("CRYPTO_MACRO_STANDALONE_ENGINES", "FearGreedExtreme")
+    raw = os.getenv("CRYPTO_MACRO_OVERRIDE_ENGINES", "FearGreedExtreme")
     return frozenset(e.strip() for e in raw.split(",") if e.strip())
 
 
-def _filter_macro_standalone(candidates: List[Any]) -> List[Any]:
-    """매크로 contrarian 엔진(FearGreed 등)은 *동방향 per-symbol setup(다른 엔진)이 동의할 때만* 유지,
-    없으면 드롭(confluence-only). 근거(갭감사 2026-06-30): F&G 단일 매크로지수가 전 심볼 contrarian
-    동방향(현 극단공포→all-long)을 max-score 로 강제 → 방향=setup 주도 도리 위반 + 기회 다양성 붕괴
-    (88% 독식). per-symbol setup 이 방향을 주도하게 복원하되, setup 동의 시 매크로는 confluence 로 보존.
-    rollback=CRYPTO_MACRO_STANDALONE_FILTER_ENABLED=0(전 후보 통과=기존 거동). 순수함수.
+def _filter_macro_override(candidates: List[Any]) -> List[Any]:
+    """매크로 contrarian 엔진(FearGreed 등)은 *바이어스*지 per-symbol 구조 *거부권*이 아니다 —
+    **반대방향 per-symbol setup(다른 엔진)이 있을 때만 양보(드롭)**, standalone·동방향은 유지.
+    = 진짜 트레이더: 극단공포 땐 지지선 dip-buy 하되, 특정 코인이 *진짜 붕괴 중*이면 매크로로 덮어쓰지 않음.
+
+    근거(갭감사 2026-06-30, 대표님 (b') 결정): 구 (b)='동방향 setup 없으면 드롭'은 급락 중 contrarian
+    지지매수(대표님 핵심전략=FearGreed long→zone-entry at support)를 차단(급락=다른 setup 침묵) → 과교정.
+    (b')=standalone dip-buy 보존(매크로 롱 바이어스) + 반대 setup엔만 양보(개별 약세구조 거부권). FearGreed
+    long 은 어차피 하류 build_zone_scenario 가 *유효 지지 zone* 있어야만 진입시킴(무분별 진입 아님).
+      · macro long 단독(setup 無) → 유지(dip-buy)
+      · macro long + 동방향 setup → 유지(confluence)
+      · macro long + 반대(short) setup → 매크로 드롭(setup이 개별구조 주도)
+    rollback=CRYPTO_MACRO_OVERRIDE_FILTER_ENABLED=0(전 후보 통과=기존 거동). 순수함수.
     """
-    if os.getenv("CRYPTO_MACRO_STANDALONE_FILTER_ENABLED", "1").strip().lower() in (
+    if os.getenv("CRYPTO_MACRO_OVERRIDE_FILTER_ENABLED", "1").strip().lower() in (
         "0", "false", "no", "off",
     ):
         return candidates
-    macro_set = _macro_standalone_engines()
+    macro_set = _macro_override_engines()
     if not macro_set:
         return candidates
     has_macro = any(getattr(c, "engine_name", "") in macro_set for c in candidates)
     if not has_macro:
         return candidates  # 매크로 후보 없으면 무변경(byte-identical)
-    # 비-매크로 setup 이 잡은 방향(side) 집합 — 매크로는 이 방향일 때만 유지
+    # 비-매크로 setup 이 잡은 방향(side) 집합 — 반대방향 setup 존재 시에만 매크로 양보
     setup_sides = {
         getattr(c, "side", None)
         for c in candidates
         if getattr(c, "engine_name", "") not in macro_set
     }
+
+    def _opposite_setup_exists(macro_side: Any) -> bool:
+        opp = "short" if str(macro_side).lower() == "long" else "long"
+        return opp in setup_sides
+
     kept = [
         c for c in candidates
         if getattr(c, "engine_name", "") not in macro_set
-        or getattr(c, "side", None) in setup_sides
+        or not _opposite_setup_exists(getattr(c, "side", None))
     ]
     _dropped = len(candidates) - len(kept)
     if _dropped:
         logger.info(
-            "[macro_standalone] %d 매크로 단독후보 드롭(동방향 setup 부재) — setup 주도 복원",
+            "[macro_override] %d 매크로후보 양보(반대방향 per-symbol setup 우선) — 개별구조 주도",
             _dropped,
         )
     return kept
