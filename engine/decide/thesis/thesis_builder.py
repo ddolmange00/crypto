@@ -219,8 +219,25 @@ def build_thesis(
 
     disq: List[str] = []
 
-    # D2 — EQS poor (fire mark 기준 RR < SEQ_RR_ABS_MIN). 그룹 B. compute_rr/grade SSOT 재사용(5중 추가 금지).
-    rr = compute_rr(m, sl, tp, side)
+    # D2 — EQS poor (fire RR < SEQ_RR_ABS_MIN). 그룹 B. compute_rr/grade SSOT 재사용(5중 추가 금지).
+    # RC2-(D)(2026-06-29, 대표님 결정 ⓐ): 2-leg(enter2 보유)는 structural_sl 이 leg2 *아래* 라 leg1(mark)→
+    #   deep-SL RR 이 계획 RR 을 과소평가 → enqueue(zone_scenario RC2 blended)는 통과했는데 fire 가 재veto
+    #   = 2-leg 래더 발화불가(0-fill 기여). enqueue 와 *동일 SSOT* 로 정렬: 계획 평단(blended-avg = 실 leg1
+    #   fill=mark + 계획 enter2, 정적 0.6/0.4 = ladder_weights default) 기준 RR. 깊은 SL 은 래더 계획(leg2)이
+    #   정당화하며, leg1-only 손실은 leg_risk_budget(Σrisk=예산, leg1 몫)로 bound + SL 도달엔 enter2 선통과
+    #   (=leg2 체결, 평단개선) 필요(gap-down 제외=드묾). 단일-leg(enter2 None)=mark 그대로(불변). ⓐ의
+    #   "별도 tight leg1-SL"은 기하상 불가(leg1-floor>enter2→leg2前 stop·no-retreat 위반)라 *의도*만 실현.
+    _rr_basis = m
+    _e2 = rec.get("enter2")
+    if _e2 is not None:
+        try:
+            _e2f = float(_e2)
+            if _e2f > 0.0:
+                from engine.execute.execution.blended_avg_rr_gate import blended_avg_entry
+                _rr_basis = blended_avg_entry([(0.6, m), (0.4, _e2f)]) or m
+        except (TypeError, ValueError):
+            _rr_basis = m
+    rr = compute_rr(_rr_basis, sl, tp, side)
     eqs_grade = grade_from_rr(rr)
     if rr is None or eqs_grade == "poor":
         disq.append("eqs_poor")

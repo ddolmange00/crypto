@@ -96,7 +96,17 @@ fire D2 가 mark→deep-SL 로 재게이팅 = (안전)leg1-only -EV backstop **�
 + 깊은 SL 은 leg2 후 적용 / ⓑ fire-D2 blended(래래 본질 수용, 미체결 -EV bounding) / ⓒ 현행 유지(2-leg 보수,
 단일-leg 위주 fill). = RC2 의 fill 완결은 이 결정 후.
 
+### RC2-(D) 구현 — fire-D2 2-leg blended 정렬 (대표님 결정 ⓐ, 2026-06-29)
+대표님 ⓐ(leg1-적정 SL)의 "별도 tight leg1-SL"은 기하상 불가(leg1-floor=target.lo−buf > enter2 → leg2 前
+stop·no-retreat 위반) → **의도(leg1 정직 RR 발화)를 feasible 실현**: fire-D2(thesis_builder.py:223)가 2-leg
+시 계획 blended-avg(실 leg1 fill=mark + 계획 enter2, 0.6/0.4) RR 로 평가(enqueue RC2 와 동일 SSOT 정렬).
+- 안전(실코드 검증): leg1-only -EV 는 ① leg2 resting 이 leg1 fill 시 실제 발주됨(executor.py:1164,1304) →
+  deep SL 도달엔 enter2 선통과(=leg2 체결, 평단개선) 필요 → 순수 leg1-only=gap-down 통과(드묾) ② leg1 손실
+  leg_risk_budget Σrisk(=예산) bound(leg_risk_budget.py:6). 단일-leg=mark 불변(selectivity 보존).
+- 테스트: 2-leg blended 통과 + 단일-leg 여전히 eqs_poor(test_thesis_builder.py 신규 2). thesis/scenario green.
+
 ## 잔여/다음
-- RC1+RC2 커밋(안전 clean, 양 lens apply-now). safe-probe=scratchpad/probe_zone_block_reasons.py.
-- **RC2 완결 = (D) fire-D2 정렬**(대표님 ⓐ/ⓑ/ⓒ 택1) — RC2 가 실제 fill 내려면 필수. (C) -EV bounding 동반.
-- 이후 RC3(throughput dedup/cooldown + max_open=2 비전 정합).
+- ✅ RC1+RC2 커밋(441e32e) + RC2-(D) 커밋. safe-probe=scratchpad/probe_zone_block_reasons.py.
+- **봇 재기동 시 활성** — 단일-leg(RC1 scalp squeeze 해소) + 2-leg 래더((D) fire 정렬) 둘 다 fire 가능.
+- 다음 RC3: throughput(dedup margin/zone cooldown 완화 → 동시 시나리오 수↑) + max_open_positions=2 가 대표님
+  "여러 포지션 동시" 비전에 맞는지 결정. (C) leg2 미체결 -EV forward 관측(bounded, Stage-2).

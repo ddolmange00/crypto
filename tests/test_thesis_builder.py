@@ -42,6 +42,23 @@ def test_eqs_poor_blocks():
     assert "eqs_poor" in reasons and th.eqs == "poor"
 
 
+# ── RC2-(D): 2-leg fire-D2 = blended-avg RR (대표님 결정 ⓐ feasible 실현) ──────
+def test_eqs_2leg_blended_passes_where_leg1_only_poor():
+    """2-leg(enter2) 은 leg1(mark)→deep-SL RR<1 이라도 계획 평단(blended) RR≥1 이면 fire-D2 통과.
+    long mark=100, deep sl=92.5, tp=106, enter2=95: leg1 RR=(106-100)/(100-92.5)=0.80<1(구 차단) /
+    blended avg=0.6·100+0.4·95=98 → RR=(106-98)/(98-92.5)=1.45≥1 → eqs 통과(enqueue↔fire SSOT 정렬)."""
+    rec = _rec(sl=92.5, tp=106.0, target_hi=100.0, enter2=95.0)
+    th, reasons = build_thesis(rec, "leg1", mark=100.0)
+    assert th is not None and "eqs_poor" not in reasons and th.eqs != "poor"
+
+
+def test_eqs_single_leg_still_blocks_low_rr():
+    """단일-leg(enter2 None)는 mark 기준 그대로 — leg1 RR<1 이면 여전히 eqs_poor(불변, selectivity 보존)."""
+    rec = _rec(sl=92.5, tp=106.0, target_hi=100.0)   # enter2 없음
+    th, reasons = build_thesis(rec, "leg1", mark=100.0)
+    assert th is not None and not th.is_valid and "eqs_poor" in reasons
+
+
 # ── candle 헬퍼 (4h 추세 정렬 테스트용) ───────────────────────────────────────
 def _candles(closes):
     return [SimpleNamespace(open=c, high=c, low=c, close=c, volume=100.0) for c in closes]
