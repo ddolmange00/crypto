@@ -710,6 +710,51 @@ def _shadow_only_exec_filter(candidates: List[Any]) -> List[Any]:
             logger.debug("[engine_lifecycle] shadow log skip: %s", _sh_exc)
     return executable
 
+
+def _macro_standalone_engines() -> frozenset:
+    """매크로(전 심볼 동일방향) contrarian 엔진 집합 — 단독 발화 시 setup 주도 위반.
+    default={FearGreedExtreme}(F&G 단일지수→전심볼 동방향). env override(쉼표구분)."""
+    raw = os.getenv("CRYPTO_MACRO_STANDALONE_ENGINES", "FearGreedExtreme")
+    return frozenset(e.strip() for e in raw.split(",") if e.strip())
+
+
+def _filter_macro_standalone(candidates: List[Any]) -> List[Any]:
+    """매크로 contrarian 엔진(FearGreed 등)은 *동방향 per-symbol setup(다른 엔진)이 동의할 때만* 유지,
+    없으면 드롭(confluence-only). 근거(갭감사 2026-06-30): F&G 단일 매크로지수가 전 심볼 contrarian
+    동방향(현 극단공포→all-long)을 max-score 로 강제 → 방향=setup 주도 도리 위반 + 기회 다양성 붕괴
+    (88% 독식). per-symbol setup 이 방향을 주도하게 복원하되, setup 동의 시 매크로는 confluence 로 보존.
+    rollback=CRYPTO_MACRO_STANDALONE_FILTER_ENABLED=0(전 후보 통과=기존 거동). 순수함수.
+    """
+    if os.getenv("CRYPTO_MACRO_STANDALONE_FILTER_ENABLED", "1").strip().lower() in (
+        "0", "false", "no", "off",
+    ):
+        return candidates
+    macro_set = _macro_standalone_engines()
+    if not macro_set:
+        return candidates
+    has_macro = any(getattr(c, "engine_name", "") in macro_set for c in candidates)
+    if not has_macro:
+        return candidates  # 매크로 후보 없으면 무변경(byte-identical)
+    # 비-매크로 setup 이 잡은 방향(side) 집합 — 매크로는 이 방향일 때만 유지
+    setup_sides = {
+        getattr(c, "side", None)
+        for c in candidates
+        if getattr(c, "engine_name", "") not in macro_set
+    }
+    kept = [
+        c for c in candidates
+        if getattr(c, "engine_name", "") not in macro_set
+        or getattr(c, "side", None) in setup_sides
+    ]
+    _dropped = len(candidates) - len(kept)
+    if _dropped:
+        logger.info(
+            "[macro_standalone] %d 매크로 단독후보 드롭(동방향 setup 부재) — setup 주도 복원",
+            _dropped,
+        )
+    return kept
+
+
 def _build_entry_mark_prices(broker, base_marks: dict) -> dict:
     marks = dict(base_marks)
     try:
