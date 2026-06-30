@@ -32,6 +32,7 @@ def evaluate_cancel(
     position_side: Optional[Any],
     tp1_hit: bool,
     kill_block: bool,
+    phase_counter_flip: bool = False,
 ) -> CancelDecision:
     """working maker 주문 취소 여부 판정(순수).
 
@@ -42,6 +43,9 @@ def evaluate_cancel(
         position_side: 그 Position 의 side(없으면 None) — parent side flip 감지.
         tp1_hit: 그 Position 이 TP1 도달했는가.
         kill_block: kill switch 가 신규 진입 차단 상태인가.
+        phase_counter_flip: S3(반창고 수술) — leg2 방향에 *역행하는 확정 추세전환*(지지 붕괴/저항 돌파)
+            인가. True 면 "큰 지지 2차 추가" 대신 취소(anti-martingale 강화 — 깨지는 지지에 물타기 금지).
+            호출자(loops)가 snapshot.trend_phase 로 산출(trend_phase.is_confirmed_counter_flip), env 게이트 포함.
     """
     # 1) kill switch — 신규 노출 전면 차단 → 모든 pending 진입주문 취소.
     if kill_block:
@@ -63,6 +67,10 @@ def evaluate_cancel(
         if tp1_hit:
             # TP1 도달 = de-risk 국면 → 추가 진입 불필요.
             return CancelDecision(True, "tp1_reached")
+        if phase_counter_flip:
+            # S3(반창고 수술): 확정 추세전환이 leg2 방향에 역행(지지 붕괴/저항 돌파) → 물타기 금지
+            # ("큰 지지 2차" 하되 그 지지가 깨지는 중이면 추가 안 함, 대표님 anti-martingale).
+            return CancelDecision(True, "phase_counter_flip")
 
     return CancelDecision(False, "")
 

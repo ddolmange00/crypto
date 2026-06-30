@@ -582,6 +582,16 @@ def _run_scan_once_impl() -> Optional[str]:
                 )
         except Exception as _tp_exc:  # noqa: BLE001 — 합성 실패가 스캔 안 막음(fire-time/S2 가 재판정)
             logger.debug("[trend_phase] classify/inject failed %s: %s", snapshot.symbol, _tp_exc)
+        # S1/S2/S3 봉합(2026-06-30, safety 검수 S2-1): 주입된 snapshot(RS·btc_mtf·trend_phase 포함)을
+        # _last_snapshots 캐시에 write-back. :344 populate 는 *주입 전* 객체라, 캐시를 읽는 cross-thread/
+        # cross-cycle 소비처(scenario fire 경로 loops.py:360/598 → executor S2-(a) size factor / pending
+        # maker lifecycle cancel-pass S3)가 trend_phase=None 을 봐 게이트가 무력화됐다. 주입 후 재기록으로
+        # 그 소비처들이 실제 국면을 보게 한다(in-loop 엔진 S2-(b)/(c)는 loop-local 로 이미 정상). lock 보호.
+        try:
+            with _last_snapshots_lock:
+                _last_snapshots[snapshot.symbol] = snapshot
+        except Exception as _wb_exc:  # noqa: BLE001 — 캐시 write-back 실패가 스캔 안 막음
+            logger.debug("[trend_phase] _last_snapshots write-back failed %s: %s", snapshot.symbol, _wb_exc)
         # IMP-036: 심볼별 프리셋 매핑 적용
         # _engines_per_symbol에 매핑된 심볼은 전용 엔진, 그 외는 _signal_engines(active_preset)
         if _engines_per_symbol and snapshot.symbol in _engines_per_symbol:

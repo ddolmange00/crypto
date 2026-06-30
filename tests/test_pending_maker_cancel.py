@@ -214,3 +214,71 @@ def test_finalize_partial_canceled_attributes_then_terminal(tmp_path):
         get_local_position=lambda s: _P("LONG", 0.016, float(exp)), ledger=led,
         now_iso="2026-06-05T00:00:00+09:00")
     assert summ.finalized == 1 and summ.cleaned == 0 and led.calls == ["leg2-1"]
+
+
+# ── S3 반창고 수술: phase_counter_flip gate (확정 역행 전환 → leg2 물타기 취소) ──────────
+def test_cancel_phase_counter_flip_leg2():
+    """leg2 + 확정 역행 추세전환(지지붕괴/저항돌파) → 취소(anti-martingale)."""
+    d = evaluate_cancel(_leg2(), now_ms=0, position_exists=True, position_side="LONG",
+                        tp1_hit=False, kill_block=False, phase_counter_flip=True)
+    assert d.should_cancel and d.reason == "phase_counter_flip"
+
+
+def test_no_cancel_phase_aligned_leg2():
+    """phase 정렬/미확정(phase_counter_flip=False) → leg2 유지(기존 가드만)."""
+    d = evaluate_cancel(_leg2(), now_ms=0, position_exists=True, position_side="LONG",
+                        tp1_hit=False, kill_block=False, phase_counter_flip=False)
+    assert not d.should_cancel
+
+
+def test_phase_flip_only_affects_leg2_not_maker_entry():
+    """maker_entry(신규진입, parent 없음)는 phase_counter_flip 무관(leg2 전용 가드)."""
+    d = evaluate_cancel(_leg2(intent=INTENT_MAKER_ENTRY), now_ms=0, position_exists=True,
+                        position_side="LONG", tp1_hit=False, kill_block=False,
+                        phase_counter_flip=True)
+    assert not d.should_cancel
+
+
+def test_parent_flat_precedes_phase_flip():
+    """parent_flat(고아화 방지)이 phase_flip 보다 우선(둘 다 True 여도 parent_flat)."""
+    d = evaluate_cancel(_leg2(), now_ms=0, position_exists=False, position_side=None,
+                        tp1_hit=False, kill_block=False, phase_counter_flip=True)
+    assert d.should_cancel and d.reason == "parent_flat"
+
+
+def test_phase_flip_default_false_backward_compat():
+    """phase_counter_flip 기본값 False — 기존 호출(미공급) byte-identical."""
+    d = evaluate_cancel(_leg2(), now_ms=0, position_exists=True, position_side="LONG",
+                        tp1_hit=False, kill_block=False)
+    assert not d.should_cancel
+
+
+def test_cancel_pass_phase_counter_flip_via_callable(tmp_path):
+    """S3 통합: get_phase_counter_flip callable=True → parent 생존이어도 leg2 취소(phase_counter_flip)."""
+    reg = _reg(tmp_path)
+    reg.add(_leg2())
+    cancelled = []
+    csum = run_pending_maker_cancel_pass(
+        reg, cancel_order=lambda r: cancelled.append(r.client_order_id) or True,
+        get_position_state=lambda s: (True, "LONG", False),  # parent 생존(정상이면 skip)
+        kill_block=False, now_ms=0, now_iso="2026-06-05T00:00:00+09:00",
+        get_phase_counter_flip=lambda sym, side: True)  # 확정 역행 전환
+    assert csum.cancel_requested == 1 and cancelled == ["leg2-1"]
+    assert reg.get("leg2-1").cancel_reason == "phase_counter_flip"
+
+
+def test_cancel_pass_phase_callable_exception_conservative(tmp_path):
+    """callable 예외 → 보수(phase_flip=False, 취소 안 함). parent 생존이면 skip."""
+    reg = _reg(tmp_path)
+    reg.add(_leg2())
+
+    def _raise(sym, side):
+        raise RuntimeError("boom")
+
+    csum = run_pending_maker_cancel_pass(
+        reg, cancel_order=lambda r: True,
+        get_position_state=lambda s: (True, "LONG", False),
+        kill_block=False, now_ms=0, now_iso="2026-06-05T00:00:00+09:00",
+        get_phase_counter_flip=_raise)
+    assert csum.skipped == 1 and csum.cancel_requested == 0
+    assert reg.get("leg2-1").status == STATUS_WORKING

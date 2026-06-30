@@ -139,7 +139,13 @@ regime·MSS·approach·divergence 전부 *뒤*에서 점수가중(soft)·사이�
     (모든 preset 상시 가동 — TRIPLE_CROWN 3엔진 한계 해소) + 레지스트리 4곳(known/sl_basis/profile). 테스트 11.
     **2-lens 검수 반영**: S0=0·S1=0. dead `markdown_mid` 숏 제거(via-negativa, Q1). 자기-사이즈-자해 REJECTED
     (정렬구조라 trend_phase_size_factor 항상 1.0). S3 defer(thesis_type 명시등록·1h ATR whipsaw)=Stage-2 cohort.
-- **S3 ladder phase-gate** ⬜: 2/3차 phase 확정 트리거.
+- **S3 ladder phase-gate** ✅ 완료(2026-06-30): leg2(분할진입 추가) **phase-gated 취소** — "큰 지지까지
+  기다렸다 2차 추가" 하되 그 지지/저항이 *확정 붕괴/돌파* 중이면 추가 안 함(anti-martingale 강화, 대표님
+  "왜 자꾸 1차진입해서 손절"). `trend_phase.is_confirmed_counter_flip(trend_phase, side)`(확정 CHoCH 역행만
+  — 임계 fiddling 0) → `pending_maker_cancel.evaluate_cancel` 에 `phase_counter_flip` 추가(parent_flat/
+  kill/TTL/side_flip/tp1 *다음* 순서, 우선순위 보존) → lifecycle cancel-pass callable(loops 가 _last_snapshots.
+  trend_phase 공급, env CRYPTO_LADDER_PHASE_CANCEL_ENABLED default ON). **de-risk only**(취소만, 노출 증가 0).
+  테스트 11(헬퍼 5 + cancel-gate 5 + backward-compat 1). 안전검수 진행.
 - 수치=문헌 prior(H 0.45/0.55·ADX 20/25 = repo 동일), Stage-2 cohort 정합.
 
 ## 4. 구현 슬라이스 (설계 후)

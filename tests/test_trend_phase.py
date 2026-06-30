@@ -144,3 +144,37 @@ def test_returns_state_dataclass():
     assert st.phase != PHASE_UNDETERMINED  # 깨끗한 하락은 판별돼야
     assert st.reversal_kind in ("none", "early_warning", "confirmed")
     assert st.direction in ("up", "down", "flat")
+
+
+# ── S3: is_confirmed_counter_flip (leg2 물타기 차단 판정) ──────────────────────
+from engine.observe.regime.trend_phase import is_confirmed_counter_flip
+
+
+def _rev(kind, direction):
+    return SimpleNamespace(reversal_kind=kind, reversal_direction=direction)
+
+
+def test_counter_flip_long_confirmed_bearish():
+    """long leg2 + 확정 bearish flip(지지 붕괴) → True(취소)."""
+    assert is_confirmed_counter_flip(_rev("confirmed", "bearish_flip"), "long") is True
+
+
+def test_counter_flip_short_confirmed_bullish():
+    """short leg2 + 확정 bullish flip(저항 돌파) → True(취소)."""
+    assert is_confirmed_counter_flip(_rev("confirmed", "bullish_flip"), "short") is True
+
+
+def test_counter_flip_aligned_false():
+    """정렬(long+bullish / short+bearish) → False(유지)."""
+    assert is_confirmed_counter_flip(_rev("confirmed", "bullish_flip"), "long") is False
+    assert is_confirmed_counter_flip(_rev("confirmed", "bearish_flip"), "short") is False
+
+
+def test_counter_flip_unconfirmed_false():
+    """미확정(early_warning) 역행 → False(확정만 취소)."""
+    assert is_confirmed_counter_flip(_rev("early_warning", "bearish_flip"), "long") is False
+
+
+def test_counter_flip_none_false():
+    assert is_confirmed_counter_flip(None, "long") is False
+    assert is_confirmed_counter_flip(_rev("none", "none"), "long") is False

@@ -283,3 +283,25 @@ def classify_trend_phase(snapshot) -> Optional[TrendPhaseState]:
         approach_character=appr_char,
         reasons=tuple(reasons),
     )
+
+
+def is_confirmed_counter_flip(trend_phase, side) -> bool:
+    """S3: leg2(분할진입 추가) 방향에 *역행하는 확정 추세전환*인가 — 물타기 차단용.
+
+    "큰 지지까지 기다렸다 2차 추가" 하되, 그 지지/저항이 *확정 붕괴/돌파* 중이면 추가하지 않는다
+    (대표님 "왜 자꾸 1차진입해서 손절" — anti-martingale 강화). 확정 CHoCH 만 사용(임계 fiddling 없음):
+      · long leg2 + 확정 bearish flip(지지 붕괴 방향) → True(취소)
+      · short leg2 + 확정 bullish flip(저항 돌파 방향) → True(취소)
+    그 외(미확정·정렬·중립·미산출) → False(기존 leg2 유지 — blended-RR/thesis-alive 가드가 별도 판정).
+    """
+    if trend_phase is None:
+        return False
+    if str(getattr(trend_phase, "reversal_kind", "none")) != KIND_CONFIRMED:
+        return False
+    direction = str(getattr(trend_phase, "reversal_direction", "none"))
+    s = str(getattr(side, "value", side) or "").lower()
+    if s in ("long", "buy") and direction == BEARISH:
+        return True
+    if s in ("short", "sell") and direction == BULLISH:
+        return True
+    return False

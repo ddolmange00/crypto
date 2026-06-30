@@ -237,11 +237,14 @@ def run_pending_maker_cancel_pass(
     kill_block: bool,
     now_ms: int,
     now_iso: str,
+    get_phase_counter_flip: Optional[Callable[[str, Any], bool]] = None,
 ) -> CancelPassSummary:
     """working maker 주문 취소 트리거 평가 + 취소 요청 1회 pass.
 
     get_position_state(symbol) → (exists: bool, side, tp1_hit). cancel_order(record) → bool.
-    이미 cancel 진행중(CANCEL_REQUESTED/UNKNOWN)도 재평가(재시도). 종결은 finalize pass 가 확정.
+    get_phase_counter_flip(symbol, leg_side) → bool (S3): leg2 방향에 역행하는 확정 추세전환 여부
+    (None=미공급 → phase 게이트 미적용, backward-compat). 이미 cancel 진행중(CANCEL_REQUESTED/UNKNOWN)도
+    재평가(재시도). 종결은 finalize pass 가 확정.
     """
     from engine.execute.execution.pending_maker_cancel import evaluate_cancel
 
@@ -268,9 +271,16 @@ def run_pending_maker_cancel_pass(
             summary.skipped += 1
             continue
 
+        _phase_flip = False
+        if get_phase_counter_flip is not None:
+            try:
+                _phase_flip = bool(get_phase_counter_flip(rec.symbol, rec.side))
+            except Exception as exc:  # noqa: BLE001 — phase 산출 실패 → 보수(취소 안 함, 기존 가드 유지)
+                logger.warning("[pending_maker_cancel] phase flip read failed %s: %s", rec.symbol, exc)
+                _phase_flip = False
         decision = evaluate_cancel(
             rec, now_ms=now_ms, position_exists=exists, position_side=side,
-            tp1_hit=tp1_hit, kill_block=kill_block)
+            tp1_hit=tp1_hit, kill_block=kill_block, phase_counter_flip=_phase_flip)
         if not decision.should_cancel:
             summary.skipped += 1
             continue

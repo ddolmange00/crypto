@@ -1007,10 +1007,25 @@ def _pending_maker_lifecycle_loop(interval_seconds: int = 45) -> None:
             _now_ms = int(time.time() * 1000)
             _now_iso = iso_now_kst()
 
-            # 1) 취소 pass 먼저(parent_flat/TTL/TP1/kill) → 2) finalize pass(체결확정/부분귀속/정리).
+            # S3(반창고 수술, MARKET_PHASE_READING_REDESIGN §3-3): leg2 phase-gate — 확정 추세전환이
+            # leg2 방향에 역행(지지 붕괴/저항 돌파)하면 "큰 지지 2차 추가" 취소(anti-martingale: 깨지는
+            # 지지에 물타기 금지). snapshot.trend_phase(scan 주입) 소비, default ON, env 롤백.
+            def _phase_counter_flip(sym, leg_side):
+                if os.getenv("CRYPTO_LADDER_PHASE_CANCEL_ENABLED", "1").strip().lower() in (
+                    "0", "false", "no", "off"
+                ):
+                    return False
+                with _last_snapshots_lock:
+                    snap = _last_snapshots.get(sym) or _last_snapshots.get(str(sym).upper())
+                tp = getattr(snap, "trend_phase", None) if snap is not None else None
+                from engine.observe.regime.trend_phase import is_confirmed_counter_flip
+                return is_confirmed_counter_flip(tp, leg_side)
+
+            # 1) 취소 pass 먼저(parent_flat/TTL/TP1/kill/phase) → 2) finalize pass(체결확정/부분귀속/정리).
             csum = run_pending_maker_cancel_pass(
                 registry, cancel_order=_cancel, get_position_state=_pos_state,
-                kill_block=_kill_block, now_ms=_now_ms, now_iso=_now_iso)
+                kill_block=_kill_block, now_ms=_now_ms, now_iso=_now_iso,
+                get_phase_counter_flip=_phase_counter_flip)
             summ = run_pending_maker_fill_pass(
                 registry, query_order=_query, get_local_position=_pos,
                 ledger=trade_logger, now_iso=_now_iso)
