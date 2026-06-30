@@ -126,6 +126,12 @@ class MarketSnapshot:
     # 스냅샷에서 1회 산출 → 전 심볼 snapshot 에 동일 주입(RS 패턴). 알트=BTC 베타 → 방향 *맥락*.
     # None = 미산출. ⚠️ 소프트 프라이어(가중치) 전용 — verdict/하드게이트 아님(소비자 계약).
     btc_multitf_state: Optional[object] = None    # BtcMultiTFState
+    # 반창고 수술 S1 (2026-06-30, MARKET_PHASE_READING_REDESIGN §3-1): per-symbol 연속 추세국면
+    # (TrendPhaseState — accumulation/markup/distribution/markdown_early/markdown_mid/capitulation/
+    # bottoming). 스캔 루프가 candles 부품 합성(regime_classifier+trend_reversal+approach_character)으로
+    # per-symbol 주입. ⚠️ phase_bias 는 -1..+1 *소프트* 방향신호(하드게이트 아님, 도리#1 정합 B-1):
+    # 소비처(S2)가 dip-long 억제·flip 승격·capitulation 2-state 에 사용. None = 미산출/데이터부족.
+    trend_phase: Optional[object] = None          # TrendPhaseState
     # 뉴스 통합 N1 (WORK_news_trading_integration): news_feed.get_recent_news() 결과(as_dict).
     # append-only default () → StaticMarketDataClient/backtest simulator byte-identical.
     # CRYPTO_NEWS_FEED_ENABLED=1 일 때만 LiveMarketDataClient 가 채움. news_sentiment(float)는

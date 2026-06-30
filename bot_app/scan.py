@@ -560,6 +560,26 @@ def _run_scan_once_impl() -> Optional[str]:
                 snapshot = _btc_replace(snapshot, btc_multitf_state=_btc_mtf_state)
             except Exception as _btc_inj_exc:  # noqa: BLE001
                 logger.debug("[BTC-MTF] inject failed %s: %s", snapshot.symbol, _btc_inj_exc)
+        # 반창고 수술 S1 (2026-06-30, MARKET_PHASE_READING_REDESIGN §3): per-symbol 추세국면 합성·주입.
+        # 부품(regime_classifier+trend_reversal+approach_character) 합성 → 연속 phase + 소프트 bias.
+        # 현재는 산출+주입+로그(소비처 S2 가 dip-long 억제·flip 승격·capitulation 2-state 에 사용 예정).
+        # fail-soft(부품 실패가 스캔 흐름 무영향). per-symbol(국면은 심볼별).
+        try:
+            from engine.observe.regime.trend_phase import classify_trend_phase
+            _tphase = classify_trend_phase(snapshot)
+            if _tphase is not None:
+                from dataclasses import replace as _tp_replace
+                snapshot = _tp_replace(snapshot, trend_phase=_tphase)
+                logger.info(
+                    "[trend_phase] %s phase=%s bias=%+.2f conf=%.2f dir=%s "
+                    "adx=%s hurst=%s exh=%s rev=%s/%s capit=%s appr=%s",
+                    snapshot.symbol, _tphase.phase, _tphase.phase_bias, _tphase.confidence,
+                    _tphase.direction, _tphase.adx, _tphase.hurst, _tphase.is_exhaustion,
+                    _tphase.reversal_kind, _tphase.reversal_direction, _tphase.capitulation,
+                    _tphase.approach_character,
+                )
+        except Exception as _tp_exc:  # noqa: BLE001 — 합성 실패가 스캔 안 막음(fire-time/S2 가 재판정)
+            logger.debug("[trend_phase] classify/inject failed %s: %s", snapshot.symbol, _tp_exc)
         # IMP-036: 심볼별 프리셋 매핑 적용
         # _engines_per_symbol에 매핑된 심볼은 전용 엔진, 그 외는 _signal_engines(active_preset)
         if _engines_per_symbol and snapshot.symbol in _engines_per_symbol:
@@ -767,58 +787,12 @@ def _run_scan_once_impl() -> Optional[str]:
         # 다엔진 합의 강제는 신호다양성 도리([[feedback_signal_diversity]] 독립신호=무기) 정면충돌.
         # ※ cross_engine_confluence(observe boost, 별개 모듈)는 보존.
 
-        # IMP-052 / ⭐P1b(2026-06-29): 3-tier Alt-gate — SCAN 단계 directional 하드드롭 폐기(도리#1 + S4b).
-        # ⚠️ 정직: enqueue 는 이 게이트보다 上流(:721 build_entry_decision→maybe_enqueue_scenario)에서
-        # 이미 수행된다(주석 759-760). 따라서 이 continue 는 *초기 fill 을 막지 않았다* — 이 게이트는
-        # candidate 루프의 *하류*(add-on/reverse_exit 등)만 게이팅했다. drop 제거의 실효 = ①도리#1 정합
-        # (방향-편향 alt veto = scan 하드드롭 폐기) ②저점수/btc-역방향 재신호도 하류 재평가 도달. 초기 fill
-        # 의 진짜 게이트는 scenario watcher→fire-time zone_aux(zone_entry_quality.py: 품질=score_penalty/
-        # 방향=기록) + grade(P1a scout) + 사이징이다. legacy 3단분류(classify_alt_gate)는 drop 폐기로 무용→제거.
-        try:
-            from engine.decide.signal.alt_gate import evaluate_alt_gate
-            _gate_result = evaluate_alt_gate(signal, snapshot, _btc_snapshot)
-            if not _gate_result.passed:
-                logger.info(
-                    "[alt_gate] %s %s OBSERVE(no-drop) — %s",
-                    signal.symbol, signal.side, _gate_result.block_reason,
-                )
-                # shadow 충실 기록(차단 아님 — fire-time zone_aux 가 penalty/scout 로 처리).
-                _maybe_log_blocked_opportunity(
-                    signal,
-                    reason=_gate_result.block_reason,
-                    source="alt_gate",
-                    tier=_gate_result.tier,
-                    regime=_grade_regime if "_grade_regime" in locals() else "neutral",
-                )
-        except Exception as _gate_exc:  # noqa: BLE001 — observe 실패가 진입 안 막음(fire-time 재평가)
-            logger.warning("[alt_gate] evaluate_alt_gate raised (observe-only): %s", _gate_exc)
-
-        # IMP-055: 계층별 마이크로스트럭처 하드블록 게이트
-        _micro_data = getattr(snapshot, "microstructure", None)
-        if _micro_data:
-            try:
-                from engine.decide.signal.tiered_micro_scorer import check_micro_hard_block
-                from engine.decide.signal.tier_classifier import classify_symbol_tier
-                _micro_tier = classify_symbol_tier(signal.symbol)
-                # ⭐P1b(2026-06-29): micro opposite-orderflow = side 의존 *방향성* → hard-drop 폐기
-                # (도리#1: 방향은 S/R 결정, micro 는 confluence.score 소프트 경로). scan 은 observe 기록만;
-                # fire-time zone_aux(micro=기록만) 정합. (이 게이트도 enqueue:721 하류 → 초기 fill 무관, 하류
-                # add-on/reverse_exit 만 재활성.)
-                if check_micro_hard_block(_micro_data, _micro_tier, signal.side):
-                    _reason = f"tier={_micro_tier} OBI/펀딩 역방향(observe, no-drop)"
-                    logger.info(
-                        "[micro_gate] %s %s OBSERVE(no-drop) — tier=%s OBI/펀딩 역방향",
-                        signal.symbol, signal.side, _micro_tier,
-                    )
-                    _maybe_log_blocked_opportunity(
-                        signal,
-                        reason=_reason,
-                        source="micro_gate",
-                        tier=_micro_tier,
-                        regime=_grade_regime if "_grade_regime" in locals() else "neutral",
-                    )
-            except Exception as _micro_exc:  # noqa: BLE001
-                logger.debug("[micro_gate] check_micro_hard_block raised: %s", _micro_exc)
+        # 반창고 수술(2026-06-30, MARKET_PHASE_READING_REDESIGN §3-4 S0): alt_gate(IMP-052)·
+        # micro_gate(IMP-055) 의 SCAN-단계 observe 블록 *삭제*. 둘 다 P1b 에서 이미 no-drop(차단
+        # 안 함)으로 격하돼 *순수 observe 로그 + shadow 기록*만 남았고(live consumer 0 — safety-reviewer
+        # 2026-06-30 검증: enqueue:721 상류 + fire 가 signal 미참조), 방향성 alt/micro veto 는 도리#1 위반
+        # 잔재였다. 방향·품질의 진짜 SSOT = fire-time zone_aux(zone_entry_quality.py) + (신규)TrendPhase
+        # 합성층. shadow blocked-opportunity 기록(=구 기계적 게이트 telemetry)은 폐기 대상이라 함께 제거.
 
         # IMP-059: Tier-aware RSI 범위 스코어 + ADX 추세 강도 필터
         try:
@@ -826,23 +800,11 @@ def _run_scan_once_impl() -> Optional[str]:
             from engine.decide.signal.tier_classifier import classify_symbol_tier as _cts059
             _f059_tier = _cts059(signal.symbol)
 
-            # ADX 트렌드강도 게이트 + Major score 패널티. ⭐P1b(2026-06-29): ADX 하드드롭(BTC) 폐기
-            # (S4b: 추세강도=품질 → binary veto 아닌 score_penalty). scan 은 observe 기록 + 아래 소프트
-            # score_delta(기존)만; fire-time zone_aux(adx=penalty, trend-follow)가 enforce SSOT.
-            # (이 게이트도 enqueue:721 하류 → 초기 fill 무관; 아래 score_delta 는 enqueue 후라 신규진입엔 dead.)
+            # ADX 트렌드강도 → score_delta(소프트 패널티). 반창고 수술(2026-06-30 S0): adx_gate 의
+            # observe 블록-로그 + shadow 기록 *삭제*(no-drop telemetry 잔재). _adx_block 플래그는
+            # 아래 score_delta(reverse_exit default-ON 이 읽음, safety-reviewer 2026-06-30) + 857 로그
+            # 분기에서 계속 사용하므로 보존. (소진/추세강도의 진짜 SSOT = fire-time zone_aux + TrendPhase.)
             _adx_block, _adx_score_delta, _adx_reason = check_adx_tier(snapshot, _f059_tier)
-            if _adx_block:
-                logger.info(
-                    "[adx_gate] %s %s OBSERVE(no-drop) — %s",
-                    signal.symbol, signal.side, _adx_reason,
-                )
-                _maybe_log_blocked_opportunity(
-                    signal,
-                    reason=_adx_reason,
-                    source="adx_gate",
-                    tier=_f059_tier,
-                    regime=_grade_regime if "_grade_regime" in locals() else "neutral",
-                )
 
             # RSI 범위 패널티 + ADX 소프트 패널티 합산
             _rsi_delta, _rsi_reason = score_rsi_tier(snapshot, _f059_tier, signal.side)
@@ -949,7 +911,9 @@ def _run_scan_once_impl() -> Optional[str]:
 
         # IMP-069 (2026-05-23): 역신호 조기 청산.
         # 보유 중인 *반대* 방향 포지션 + 신규 시그널 score ≥ threshold → 조기 청산 후
-        # 신규 진입 진행. default OFF (CRYPTO_REVERSE_EXIT_ENABLED).
+        # 신규 진입 진행. ⚠️ default **ON** (CRYPTO_REVERSE_EXIT_ENABLED 기본 "1", reverse_exit.py:40).
+        # = 위 IMP-059 score_delta 변이의 live consumer(signal.analysis_score ≥ min_score 비교). 과거
+        # 주석은 "default OFF"로 stale 오기였음 → score 변이 삭제 시 reverse_exit 거동 변화 주의(2026-06-30 교정).
         try:
             from engine.manage.manage import reverse_exit as _rev
             from engine.execute.execution.base import (
