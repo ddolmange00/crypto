@@ -37,11 +37,14 @@ ENGINE_SCALP_1M = "Scalp1mSignalEngine"
 ENGINE_SCALP_3M = "Scalp3mSignalEngine"
 ENGINE_DAY_5M = "Day5mSignalEngine"
 ENGINE_DAY_15M = "Day15mSignalEngine"
+# 반창고 수술 S2-(b) (2026-06-30): 추세 초입 진입(확정 CHoCH 하락초입=숏/상승초입=롱, 대칭).
+ENGINE_TREND_INITIATION = "TrendInitiationSignalEngine"
 
 
 # AlBrooks 2nd-entry는 메타 wrapper — 모든 명시적 preset에서 자동 활성화.
 # (ALL은 None이라 모든 엔진 통과)
-_ALWAYS_ON_META = {ENGINE_AL_BROOKS_2E}
+# TrendInitiation = 국면-읽기 코어 능력(전략별 무기 아님) → 모든 preset 상시 가동(대표님 "추세 초입 맞는 방향").
+_ALWAYS_ON_META = {ENGINE_AL_BROOKS_2E, ENGINE_TREND_INITIATION}
 
 
 # 사전 정의 세트 (이름 → 엔진 ID 집합)

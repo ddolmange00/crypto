@@ -166,6 +166,7 @@ def _run_scan_once_impl() -> Optional[str]:
     from engine.decide.signal.wyckoff_spring_signal import WyckoffSpringEngine
     from engine.decide.signal.wyckoff_utad_signal import WyckoffUTADEngine
     from engine.decide.signal.fvg_signal import FVGSignalEngine
+    from engine.decide.signal.trend_initiation_signal import TrendInitiationSignalEngine
     from engine.decide.signal.multi_tf import (
         Scalp1mSignalEngine,
         Scalp3mSignalEngine,
@@ -197,6 +198,7 @@ def _run_scan_once_impl() -> Optional[str]:
             WyckoffSpringEngine(),               # Wyckoff Spring — swing low 거짓 이탈 롱
             WyckoffUTADEngine(),                 # Wyckoff UTAD — swing high 거짓 돌파 숏
             FVGSignalEngine(),                   # ICT FVG mid-revisit (양방향, day-style)
+            TrendInitiationSignalEngine(),       # S2-(b): 추세 초입 진입(확정 CHoCH 하락초입=숏/상승초입=롱, 대칭)
             # Multi-TF 엔진 — candles_15m 기반 파라미터 튜닝별 4종
             Scalp1mSignalEngine(),               # EMA(9/21) cross + Stoch + vol burst
             Scalp3mSignalEngine(),               # BB 평균 회귀 + RSI 극단

@@ -131,9 +131,14 @@ regime·MSS·approach·divergence 전부 *뒤*에서 점수가중(soft)·사이�
   - **2-lens 검수(safety+quant) 반영**: S0=0. 공통 finding Q7a — bottoming 을 **KIND_CONFIRMED bullish flip
     한정**(early_warning=dead-cat 통과 위험, 76.9%). 비대칭(bearish 억제=early 허용, bullish 재활성=confirmed만).
     + Q4 dead `is_initiation_trend` 제거. S3(Q1 markdown_early↔capitulation 우선순위·Q6 size 중첩)=Stage-2 cohort.
-  - **(b) 초입 숏 *생성*** ⬜ 보류: 확정 bearish_flip→숏 시나리오 신설=신규 엔진(큰 작업). (a) 로 이미
-    markdown 서 롱 0.3x 억제+숏 full-size → 기존 숏 엔진 우세 = "초입 숏 가능" 상당부분 달성. 신규엔진
-    난립 회피(수술원칙) — 봇 로그·cohort 보고 필요성 판단.
+  - **(b) 추세 초입 진입 *생성* (대칭)** ✅ 완료(2026-06-30, 대표님 교정: "초입 숏" 편중 아닌 *맞는 방향*):
+    `engine/decide/signal/trend_initiation_signal.py` `TrendInitiationSignalEngine` — snapshot.trend_phase 의
+    **확정(KIND_CONFIRMED) flip + phase + bias 부호 삼중정렬** 시 생성: 하락초입(confirmed bearish+markdown_early+
+    bias<0)→숏 / 상승초입(confirmed bullish+bottoming/markup+bias>0)→롱. SL=ATR(1h)±1.5x, TP=1.5R/2.5R,
+    swing(추세-라이드, adaptive_time_stop 이 추세-alive 연장으로 보호). scan all_engines + **ALWAYS_ON_META**
+    (모든 preset 상시 가동 — TRIPLE_CROWN 3엔진 한계 해소) + 레지스트리 4곳(known/sl_basis/profile). 테스트 11.
+    **2-lens 검수 반영**: S0=0·S1=0. dead `markdown_mid` 숏 제거(via-negativa, Q1). 자기-사이즈-자해 REJECTED
+    (정렬구조라 trend_phase_size_factor 항상 1.0). S3 defer(thesis_type 명시등록·1h ATR whipsaw)=Stage-2 cohort.
 - **S3 ladder phase-gate** ⬜: 2/3차 phase 확정 트리거.
 - 수치=문헌 prior(H 0.45/0.55·ADX 20/25 = repo 동일), Stage-2 cohort 정합.
 

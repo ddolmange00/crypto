@@ -51,6 +51,7 @@ SL_BASIS_BY_ENGINE: Dict[str, str] = {
     "Scalp1mAlma": "atr",                # entry ∓ 1.0×atr  scalp_1m_alma_signal.py:194,203
     "Scalp3m": "atr",                    # entry ∓ 1.5×atr  scalp_3m_signal.py:132,141
     "KeltnerRSI": "atr",                 # entry ∓ atr_sl_mult×atr (밴드는 진입조건, 스탑거리는 ATR) keltner_rsi_signal.py:174,183
+    "TrendInitiation": "atr",            # entry ∓ sl_atr_factor×atr(1h) 추세초입 trend_initiation_signal.py (S2-b)
     # ── 고정 % ────────────────────────────────────────────────────
     "Tier1FundingCliff": "pct",          # entry×(1∓0.004)  tier1_funding_cliff.py:135,139
     "Tier1LiquidationReentry": "pct",    # entry×(1∓0.01)   tier1_liquidation_reentry.py:311,315
