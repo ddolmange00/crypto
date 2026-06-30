@@ -120,11 +120,20 @@ regime·MSS·approach·divergence 전부 *뒤*에서 점수가중(soft)·사이�
   기계적 RSI 딱딱게이트). capitulation/distribution 은 패닉·소진(detect_capitulation_breakdown·panic
   approach·High-ADX/Low-Hurst) 신호로만 판정. 끝물 바닥(bottoming)은 *확정 bullish CHoCH 필수*
   (낙하칼 76.9% 회피, SOTA) — 실데이터 capitulation breakdown 이 잡음(매끄러운 합성하락=markdown 정상).
-- **S2 phase→방향 routing** ⬜ 다음: phase_bias 소비(소프트) — ① markdown_early/mid 에서 dip-long
-  *부드럽게 억제*(score penalty, 하드veto 아님) ② confirmed bearish/bullish_flip → 양의 시나리오 *승격*
-  ③ capitulation_guard 2-state(bottoming 에서 끝물 롱 재활성). order-path review_priority → 2-lens
-  (safety-reviewer falling-knife + quant lookahead). 배선점 = fire-time zone_aux(zone_entry_quality.py) +
-  support_dip_long_signal capitulation_guard.
+- **S2 phase→방향 routing** — (a)·(c) ✅ 완료(2026-06-30), (b) 보류:
+  - **(a) dip-long 억제** ✅: `engine/execute/execution/trend_phase_size.py` `trend_phase_size_factor` —
+    역국면(long↔숏우호 markdown / short↔롱우호 markup) down-only 사이즈 축소(데드밴드 0.3, floor 0.3,
+    markdown_early+long→0.3x). executor combined_mult 배선. 방향 veto 아님(도리#1, size만). 테스트 9.
+    ⚠️ fire-time zone_aux 가 아니라 *사이징 채널*에 배선 — zone_aux 는 도리#1 로 방향성 입력 enforce 금지
+    (품질/추세강도만), phase 는 방향성 → 사이징 소프트 채널(confluence_boost/style_regime 와 동류)이 정합.
+  - **(c) 끝물 롱 재활성** ✅: `support_dip_long_signal` capitulation_guard 2-state — 진행중 차단 유지,
+    **bottoming(확정 bullish CHoCH+RSI회복) 시 재활성**. 테스트 4(+rollback env).
+  - **2-lens 검수(safety+quant) 반영**: S0=0. 공통 finding Q7a — bottoming 을 **KIND_CONFIRMED bullish flip
+    한정**(early_warning=dead-cat 통과 위험, 76.9%). 비대칭(bearish 억제=early 허용, bullish 재활성=confirmed만).
+    + Q4 dead `is_initiation_trend` 제거. S3(Q1 markdown_early↔capitulation 우선순위·Q6 size 중첩)=Stage-2 cohort.
+  - **(b) 초입 숏 *생성*** ⬜ 보류: 확정 bearish_flip→숏 시나리오 신설=신규 엔진(큰 작업). (a) 로 이미
+    markdown 서 롱 0.3x 억제+숏 full-size → 기존 숏 엔진 우세 = "초입 숏 가능" 상당부분 달성. 신규엔진
+    난립 회피(수술원칙) — 봇 로그·cohort 보고 필요성 판단.
 - **S3 ladder phase-gate** ⬜: 2/3차 phase 확정 트리거.
 - 수치=문헌 prior(H 0.45/0.55·ADX 20/25 = repo 동일), Stage-2 cohort 정합.
 

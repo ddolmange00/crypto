@@ -93,6 +93,25 @@ def _capitulation_guard_enabled() -> bool:
     return os.environ.get("CRYPTO_SUPPORT_DIP_CAPIT_GUARD", "1").strip().lower() not in _FALSE_SET
 
 
+def _bottoming_reactivation_enabled() -> bool:
+    """S2-(c) 반창고 수술: capitulation guard 2-state — bottoming(소진 후 확정 bullish CHoCH)에서
+    dip-buy 재활성(끝물 롱). default ON. OFF=기존 차단-only 거동(rollback)."""
+    return os.environ.get("CRYPTO_SUPPORT_DIP_BOTTOMING_REACTIVATE", "1").strip().lower() not in _FALSE_SET
+
+
+def _is_bottoming(snapshot: Any) -> bool:
+    """snapshot.trend_phase 가 BOTTOMING(소진 후 확정 bullish CHoCH + RSI 회복)인가. 미산출/타 국면 → False.
+    bottoming 은 classify_trend_phase cascade 상 *확정 bullish_flip 필수* → 낙하칼 안전."""
+    tp = getattr(snapshot, "trend_phase", None)
+    if tp is None:
+        return False
+    try:
+        from engine.observe.regime.trend_phase import PHASE_BOTTOMING
+        return str(getattr(tp, "phase", "")) == PHASE_BOTTOMING
+    except Exception:  # noqa: BLE001 — import 드리프트 시 보수(재활성 안 함=기존 차단 유지)
+        return False
+
+
 # 안전블록 SSOT 는 engine/risk/risk/direction_block.py 로 이전(§16 B5 — 전 reversal 엔진 공유).
 # 호환 alias 유지(behavior-identical, 호출부 무변경).
 from engine.risk.risk.direction_block import has_safety_block as _has_safety_block
@@ -149,7 +168,17 @@ class SupportDipLongEngine:
                 # decouple: 순수 탐지 함수 직접 호출(SR 게이트 예외 flag 와 분리, Codex S2).
                 from engine.execute.execution.support_resistance_gate import detect_capitulation_breakdown
                 if detect_capitulation_breakdown(snapshot):
-                    return None
+                    # S2-(c) 반창고 수술 (2026-06-30, MARKET_PHASE_READING_REDESIGN §3-2): capitulation
+                    # *2-state*. 진행중(falling-knife)엔 차단 유지하되, TrendPhase 가 **bottoming**(소진 후
+                    # 확정 bullish CHoCH + RSI 회복)이면 **재활성**(대표님 "끝물 롱"). bottoming 은
+                    # classify_trend_phase cascade 상 확정 bullish_flip 필수 → 낙하칼(76.9% 추가붕괴) 안전.
+                    # 과거 차단-only 라 진짜 바닥에서도 못 들어갔다(끝물 롱 미진입 근본). env 롤백 가능.
+                    if not (_bottoming_reactivation_enabled() and _is_bottoming(snapshot)):
+                        return None
+                    import logging
+                    logging.getLogger(__name__).info(
+                        "[support_dip] capitulation guard RE-ACTIVATED (bottoming) %s — 끝물 롱 허용",
+                        getattr(snapshot, "symbol", "?"))
             except Exception as _capit_exc:  # noqa: BLE001 — 가드 실패는 fail-soft(엔진 4중 confluence
                 # +반전캔들이 base 안전장치). 단 silent 아님 — 표면화(S3 관측).
                 import logging

@@ -185,3 +185,49 @@ def test_no_fire_on_doji_only_reversal():
     px = c15[-1].close
     c15[-1] = Candle(c15[-1].timestamp, px, px + 1.5, px - 1.5, px + 0.02, 1000.0)
     assert _run(_snapshot(c15=c15)) is None
+
+
+# ── S2-(c) 반창고 수술: capitulation guard 2-state (bottoming 끝물 롱 재활성) ──────────────
+import dataclasses as _dc
+from engine.observe.regime.trend_phase import (
+    TrendPhaseState as _TPS,
+    PHASE_BOTTOMING as _BOTTOM,
+    PHASE_MARKDOWN_MID as _MDMID,
+)
+
+_CAPIT = "engine.execute.execution.support_resistance_gate.detect_capitulation_breakdown"
+
+
+def _with_phase(snap, phase):
+    return _dc.replace(snap, trend_phase=_TPS(phase=phase, phase_bias=0.0, confidence=0.6))
+
+
+def test_capit_blocks_when_not_bottoming(monkeypatch):
+    """capitulation 진행중 + bottoming 아님 → 차단(falling-knife 유지)."""
+    monkeypatch.setenv("CRYPTO_SUPPORT_DIP_CAPIT_GUARD", "1")
+    with patch(_CAPIT, return_value=True):
+        assert _run(_with_phase(_snapshot(), _MDMID)) is None
+
+
+def test_capit_reactivates_at_bottoming(monkeypatch):
+    """capitulation 이어도 TrendPhase=bottoming(확정 bullish CHoCH) → 재활성(끝물 롱 발화)."""
+    monkeypatch.setenv("CRYPTO_SUPPORT_DIP_CAPIT_GUARD", "1")
+    monkeypatch.setenv("CRYPTO_SUPPORT_DIP_BOTTOMING_REACTIVATE", "1")
+    with patch(_CAPIT, return_value=True):
+        sig = _run(_with_phase(_snapshot(), _BOTTOM))
+    assert sig is not None and sig.side == "long"
+
+
+def test_capit_reactivation_rollback_off(monkeypatch):
+    """rollback: 재활성 OFF → bottoming 이어도 기존 차단-only 거동."""
+    monkeypatch.setenv("CRYPTO_SUPPORT_DIP_CAPIT_GUARD", "1")
+    monkeypatch.setenv("CRYPTO_SUPPORT_DIP_BOTTOMING_REACTIVATE", "0")
+    with patch(_CAPIT, return_value=True):
+        assert _run(_with_phase(_snapshot(), _BOTTOM)) is None
+
+
+def test_capit_no_phase_blocks(monkeypatch):
+    """trend_phase 미산출(None) + capitulation → 차단(보수, 기존 거동)."""
+    monkeypatch.setenv("CRYPTO_SUPPORT_DIP_CAPIT_GUARD", "1")
+    with patch(_CAPIT, return_value=True):
+        assert _run(_snapshot()) is None

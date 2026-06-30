@@ -166,10 +166,6 @@ def classify_trend_phase(snapshot) -> Optional[TrendPhaseState]:
         adx is not None and hurst is not None
         and adx > _ADX_TREND and hurst < _HURST_RANGE
     )
-    is_initiation_trend = (  # 추세 지속(초입/진행) = ADX 강 + Hurst persistent
-        adx is not None and hurst is not None
-        and adx > _ADX_TREND and hurst > _HURST_TREND
-    )
 
     # ── 부품 2: 추세전환(CHoCH/BOS) ──
     rev = classify_trend_reversal(
@@ -183,6 +179,11 @@ def classify_trend_phase(snapshot) -> Optional[TrendPhaseState]:
     rev_conf = float(rev.confidence)
     bearish_flip = rev_dir == BEARISH and rev_kind in (KIND_EARLY, KIND_CONFIRMED)
     bullish_flip = rev_dir == BULLISH and rev_kind in (KIND_EARLY, KIND_CONFIRMED)
+    # ⚠️ 2-lens 검수(2026-06-30, safety+quant 합치): bottoming(=끝물 롱 *재활성* 게이트, 최고 falling-knife
+    # 위험)은 **확정(KIND_CONFIRMED) bullish flip 만** 허용 — early_warning(약한 단일-TF 전환)은 dead-cat
+    # 조기반등 통과 위험(5y 76.9% 추가붕괴). 비대칭이 옳다: bearish(롱 *억제*)는 early 도 허용(responsive
+    # 억제=안전), bullish(롱 *재활성*)는 confirmed 만(공격적 진입=보수). markup 은 별개(이미 상승=저위험).
+    bullish_flip_confirmed = rev_dir == BULLISH and rev_kind == KIND_CONFIRMED
 
     # ── 부품 3·4: 접근성격 + capitulation ──
     appr = classify_approach_character(snapshot, "long")  # character/approaching 은 side 독립
@@ -219,12 +220,14 @@ def classify_trend_phase(snapshot) -> Optional[TrendPhaseState]:
     )
 
     if (
-        direction in ("down", "flat") and bullish_flip and rsi_recovering
+        direction in ("down", "flat") and bullish_flip_confirmed and rsi_recovering
         and appr_char != "panic"
     ):
         phase = PHASE_BOTTOMING
-        reasons.append("downtrend+bullish_CHoCH+RSI회복(소진후 바닥확인)")
-    elif capit_context and not bullish_flip:
+        reasons.append("downtrend+확정bullish_CHoCH+RSI회복(소진후 바닥확인)")
+    elif capit_context and not bullish_flip_confirmed:
+        # capitulation 유지(neutral) — *확정* bullish flip 전까진 바닥확인 보류. early flip 만 있으면
+        # 아직 capitulation(낙하칼 대기): 섣불리 롱(bottoming) 도 숏(markdown) 도 아님(risk-first).
         phase = PHASE_CAPITULATION
         reasons.append(
             "capitulation 진행중(falling-knife)"
@@ -241,12 +244,11 @@ def classify_trend_phase(snapshot) -> Optional[TrendPhaseState]:
     elif direction == "up" and is_exhaustion:
         phase = PHASE_DISTRIBUTION
         reasons.append("상승추세 소진(High-ADX+Low-Hurst, 천장 분산)")
-    elif direction == "up" and (bullish_flip or is_initiation_trend):
-        phase = PHASE_MARKUP
-        reasons.append("상승추세(bullish_CHoCH 또는 ADX강+Hurst지속)")
     elif direction == "up":
+        # markup: 상승구조(EMA20>50, close>EMA50). bullish_flip 유무는 conf(아래)로만 반영(phase·bias 동일)
+        # — 과거 is_initiation_trend 분기는 출력 0영향 dead distinction 이라 제거(2026-06-30 quant 검수 Q4).
         phase = PHASE_MARKUP
-        reasons.append("상승구조(약)")
+        reasons.append("상승추세(EMA 정렬" + ("+bullish_CHoCH" if bullish_flip else "") + ")")
     elif trend_range == "range" or (adx is not None and adx < _ADX_TREND):
         phase = PHASE_ACCUMULATION
         reasons.append("레인지/저ADX(바닥 다지기/중립)")

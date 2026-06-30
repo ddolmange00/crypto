@@ -2094,9 +2094,27 @@ class Executor:
         except Exception:  # noqa: BLE001 — 모듈레이션 실패는 사이즈 흐름 무영향(1.0 폴백)
             style_regime_factor = 1.0
 
+        # S2-(a) 반창고 수술 (2026-06-30, MARKET_PHASE_READING_REDESIGN §3-2): TrendPhase 역국면 진입
+        # down-only 축소. long↔markdown(숏우호)/short↔markup(롱우호) 역방향이면 |phase_bias| 비례 축소
+        # ("하락 초입 dip-long=칼날" 억제). 정렬/중립→1.0. 방향 veto 아님(도리#1, size만, B-1 소프트).
+        trend_phase_factor = 1.0
+        try:
+            from engine.execute.execution.trend_phase_size import trend_phase_size_factor
+            trend_phase_factor = trend_phase_size_factor(snapshot, signal.side)
+            if trend_phase_factor != 1.0 and self._journal is not None:
+                _tp = getattr(snapshot, "trend_phase", None)
+                self._journal.append_event("trend_phase_size", {
+                    "symbol": signal.symbol, "side": signal.side,
+                    "phase": getattr(_tp, "phase", None),
+                    "phase_bias": getattr(_tp, "phase_bias", None),
+                    "factor": trend_phase_factor})
+        except Exception:  # noqa: BLE001 — 모듈레이션 실패는 사이즈 흐름 무영향(1.0 폴백)
+            trend_phase_factor = 1.0
+
         combined_mult = (
             ev_size_mult * seq_size_mult * kelly_factor * damper_factor * grade_factor
             * lves_size_mult * confluence_factor * vol_target_factor * style_regime_factor
+            * trend_phase_factor
         )
         # IMP-378: env-gated ceiling/floor on the unclamped product (default OFF → no-op).
         combined_mult, _cm_bound, _cm_info = _resolve_combined_mult_clamp(combined_mult)
