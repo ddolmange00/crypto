@@ -370,6 +370,34 @@ class Executor:
                 regime=grade_regime,
                 entry_score_min=int(round(state.q_cutoff)),
             )
+            # S3 (전략층, STRATEGY_LAYER_DESIGN §1.5 규칙 3): R-fire(탐사·무소속/국면강등) = grade 강제
+            # C(scout) — 기존 grade_factor 0.25× 사슬이 사이즈 캡. allow_entry 불변(차단 아님 — 신호는
+            # 살리고 위험은 사이즈로). strategy_id 가 truthy(실존 catchall 소유)일 때만: 빈 레지스트리/
+            # 미태깅 신호는 무영향(§6 parity — 전면 scout 화 방지).
+            if (
+                str(getattr(signal, "fire_mode", "") or "") == "R"
+                and str(getattr(signal, "strategy_id", "") or "")
+                and state.grade_decision.grade != "C"
+            ):
+                from dataclasses import replace as _dc_replace
+                _pre_grade = state.grade_decision.grade
+                state.grade_decision = _dc_replace(
+                    state.grade_decision,
+                    grade="C",
+                    reason=f"{state.grade_decision.reason} → C (R-fire scout 강제, "
+                           f"strategy={getattr(signal, 'strategy_id', '')})",
+                )
+                if self._journal is not None:
+                    try:
+                        self._journal.append_event("r_fire_scout_grade", {
+                            "symbol": getattr(signal, "symbol", None),
+                            "side": getattr(signal, "side", None),
+                            "strategy_id": str(getattr(signal, "strategy_id", "")),
+                            "pre_grade": _pre_grade,
+                            "gate_score": float(state.gate_score),
+                        })
+                    except Exception:  # noqa: BLE001 — 텔레메트리 실패가 주문경로 안 깸
+                        pass
             # #3 funnel 텔레메트리(fail-soft, 관측 전용): block 또는 penalty 적용 시만 기록.
             # penalty=0 PASS 는 미기록 → 결정+부수효과 모두 byte-identical 보존(기존 호출부) +
             # 무한성장/테스트오염 완화(deep-review S3). block 귀속·penalty 귀속은 #3 핵심이라 유지.

@@ -82,6 +82,11 @@ class TradeSignal:
     # broker 재시도/scenario_queue 재발주 시 coid collide → 거래소 dedup + lost-response 정산
     # 으로 double-fill 차단. None(비-scenario/단위신호)이면 broker 가 uuid 폴백(기존 동작 무영향).
     client_order_id: Optional[str] = None
+    # S3 (전략층, 2026-07-02 STRATEGY_LAYER_DESIGN §1.5·§5.5): 소유 전략 귀속 + 발화모드.
+    # scenario_fire 가 rec(fire-time 재판정 반영)에서 carry → executor 가 R-fire scout(grade 강제 C)
+    # 판정에 소비. 기본 ""(비-scenario/단위신호·빈 레지스트리) = 무영향(§6 parity).
+    strategy_id: str = ""
+    fire_mode: str = ""                # "E"(전략소유) | "R"(탐사 scout) | "S"(합성, S7)
 
 
 class TrendPullbackSignalEngine:

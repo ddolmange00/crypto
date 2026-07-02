@@ -141,6 +141,10 @@ def build_scenario_signal(rec: Dict[str, Any], leg: str, mark: float) -> Optiona
         # 누락/0/음수/비숫자(corrupt rec) → 55(중립 기준점, _safe_score: grade-gate 0점·예외전파 방지).
         analysis_score=_safe_score(rec.get("analysis_score")),
         analysis_score_raw=_safe_score(rec.get("analysis_score_raw") or rec.get("analysis_score")),
+        # S3 (전략층 §5.5): fire-time 재판정 반영된 rec 태그 carry → executor R-fire scout 소비.
+        # 미태깅(pre-S2 잔존 rec/빈 레지스트리) = ""(무영향, §6 parity).
+        strategy_id=str(rec.get("strategy_id") or ""),
+        fire_mode=str(rec.get("fire_mode") or ""),
         entry_factors=(
             f"scenario {leg} (가격이 zone 도달 — 끝물 추격 아님)",
             f"orig_engine={_orig_engine}",

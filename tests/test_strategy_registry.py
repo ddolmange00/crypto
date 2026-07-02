@@ -64,6 +64,139 @@ def test_resolve_signal_owner_modes():
     assert resolve_signal_owner("") == ("R_research", "R")
 
 
+# ── S3: regime_condition 판정 + regime-aware 소유권 (STRATEGY_LAYER_DESIGN §5.5) ──
+class _FakePhase:
+    """TrendPhaseState 계약 최소 미러(phase/phase_bias/favored props)."""
+    def __init__(self, phase: str, bias: float):
+        self.phase = phase
+        self.phase_bias = bias
+
+    @property
+    def short_favored(self):
+        return self.phase_bias <= -0.3
+
+    @property
+    def long_favored(self):
+        return self.phase_bias >= 0.3
+
+
+class _FakeSnap:
+    def __init__(self, trend_phase=None, regime="", vol_state=""):
+        self.trend_phase = trend_phase
+        self.regime = regime
+        self.vol_state = vol_state
+
+
+def _ctx(side="long", tp=None, macro=None, vol=None):
+    from config.strategies import RegimeCtx
+    return RegimeCtx(side=side, trend_phase=tp, macro_state=macro, vol_state=vol)
+
+
+def test_regime_alignment_blocks_counter_phase_only():
+    """전략A alignment: 역국면(long×숏우호 / short×롱우호)만 실패 — 정렬·중립·미산출=통과(fail-open)."""
+    from config.strategies import STRATEGIES, regime_condition_met
+    cond = STRATEGIES["A_pullback_swing"].regime_condition
+    markdown = _FakePhase("markdown_early", -0.7)
+    markup = _FakePhase("markup", +0.6)
+    neutral = _FakePhase("accumulation", 0.0)
+    ok, why = regime_condition_met(cond, _ctx("long", markdown))
+    assert not ok and "역국면" in why[0]          # ⭐ HARD_SL 직격 케이스: 하락초입 dip-long
+    assert not regime_condition_met(cond, _ctx("short", markup))[0]
+    assert regime_condition_met(cond, _ctx("long", markup))[0]     # 순국면
+    assert regime_condition_met(cond, _ctx("short", markdown))[0]  # 순국면
+    assert regime_condition_met(cond, _ctx("long", neutral))[0]    # 중립(데드밴드)
+    assert regime_condition_met(cond, _ctx("long", None))[0]       # 미산출 fail-open
+    assert regime_condition_met(cond, _ctx("", markdown))[0]       # side 미상 fail-open
+
+
+def test_regime_alignment_label_based_not_conf_scaled():
+    """quant 검수 S2-1 회귀: 판정=라벨 기반 — 저신뢰(conf 0.4) markdown_early(bias −0.28,
+    favored 데드밴드 밖)도 역국면으로 잡는다(bias-기반이었으면 통과했을 정확한 실패모드).
+    conf 비단조(S2-2)도 소유권에 무영향(markup bias +0.24 여도 short 역국면)."""
+    from config.strategies import STRATEGIES, regime_condition_met
+    cond = STRATEGIES["A_pullback_swing"].regime_condition
+    weak_markdown = _FakePhase("markdown_early", -0.28)   # base −0.7 × conf 0.4
+    assert not weak_markdown.short_favored                 # bias-기반이면 놓쳤을 케이스
+    assert not regime_condition_met(cond, _ctx("long", weak_markdown))[0]
+    weak_markup = _FakePhase("markup", +0.24)              # base +0.6 × conf 0.4
+    assert not regime_condition_met(cond, _ctx("short", weak_markup))[0]
+    # capitulation(base −0.1, 데드밴드 미만) 롱 = 의도된 통과(낙하칼 보류는 support_dip 2-state
+    # + 사이징 채널 몫 — strategies.py counter 셋 주석 문서화).
+    assert regime_condition_met(cond, _ctx("long", _FakePhase("capitulation", -0.06)))[0]
+    # bottoming(끝물 롱 재활성) 숏 = 역국면.
+    assert not regime_condition_met(cond, _ctx("short", _FakePhase("bottoming", +0.5)))[0]
+
+
+def test_counter_phase_sets_match_trend_phase_base_bias():
+    """drift 가드: counter 셋 ≡ trend_phase._PHASE_BASE_BIAS 의 |base|≥0.3 부호 분할(SSOT 대조)."""
+    from config.strategies import _LONG_COUNTER_PHASES, _SHORT_COUNTER_PHASES
+    from engine.observe.regime.trend_phase import _PHASE_BASE_BIAS
+    assert _LONG_COUNTER_PHASES == frozenset(
+        p for p, b in _PHASE_BASE_BIAS.items() if b <= -0.3)
+    assert _SHORT_COUNTER_PHASES == frozenset(
+        p for p, b in _PHASE_BASE_BIAS.items() if b >= +0.3)
+
+
+def test_regime_stages_allowlist():
+    """전략B stages: phase ∈ allowlist. 미산출 → 'undetermined' 흡수(allowlist 의미론 보존)."""
+    from config.strategies import STRATEGIES, regime_condition_met
+    cond = STRATEGIES["B_breakout_day"].regime_condition
+    assert regime_condition_met(cond, _ctx("long", _FakePhase("markup", +0.6)))[0]
+    ok, why = regime_condition_met(cond, _ctx("long", _FakePhase("distribution", +0.1)))
+    assert not ok and any("stage" in r for r in why)
+    assert not regime_condition_met(cond, _ctx("long", None))[0]   # None→undetermined ∉ stages
+
+
+def test_regime_macro_vol_sets():
+    from config.strategies import RegimeCond, regime_condition_met
+    cond = RegimeCond(macro_states=frozenset({"on"}), vol_states=frozenset({"calm", "normal"}))
+    assert regime_condition_met(cond, _ctx(macro="on", vol="normal"))[0]
+    assert not regime_condition_met(cond, _ctx(macro="off", vol="normal"))[0]
+    assert not regime_condition_met(cond, _ctx(macro="on", vol="panic"))[0]
+    assert regime_condition_met(cond, _ctx(macro=None, vol=None))[0]  # 관측불가 fail-open
+
+
+def test_regime_ctx_from_snapshot_normalizes():
+    from config.strategies import regime_ctx_from_snapshot
+    c = regime_ctx_from_snapshot(_FakeSnap(regime="ON", vol_state="unknown"), "LONG")
+    assert c.side == "long" and c.macro_state == "on" and c.vol_state is None
+    c2 = regime_ctx_from_snapshot(_FakeSnap(regime="", vol_state="panic"), "short")
+    assert c2.macro_state is None and c2.vol_state == "panic"
+
+
+def test_resolve_owner_demotes_counter_phase_to_r_fire():
+    """⭐ S3 핵심 행동: 역국면 dip 의 전략A 신호 = R-fire 강등(신호 생존 + scout 캡). 순국면 = E-fire 유지."""
+    from config.strategies import regime_ctx_from_snapshot, resolve_signal_owner
+    counter = regime_ctx_from_snapshot(_FakeSnap(_FakePhase("markdown_early", -0.7)), "long")
+    aligned = regime_ctx_from_snapshot(_FakeSnap(_FakePhase("markup", +0.6)), "long")
+    assert resolve_signal_owner("TrendPullback", counter) == ("R_research", "R")
+    assert resolve_signal_owner("TrendPullback", aligned) == ("A_pullback_swing", "E")
+    assert resolve_signal_owner("TrendPullback", None) == ("A_pullback_swing", "E")  # ctx 없음=S2 보존
+
+
+def test_resolve_owner_empty_registry_parity(monkeypatch):
+    """§6 parity: 레지스트리 비우면 (None,'R') — 소비층 grade 강제 조건(strategy_id truthy) 미충족."""
+    import config.strategies as st
+    monkeypatch.setattr(st, "STRATEGIES", {})
+    ctx = st.regime_ctx_from_snapshot(_FakeSnap(_FakePhase("markdown_early", -0.7)), "long")
+    assert st.resolve_signal_owner("TrendPullback", ctx) == (None, "R")
+
+
+def test_scenario_signal_carries_strategy_tags():
+    """S3-⑤: build_scenario_signal 이 rec 태그를 TradeSignal 로 carry(미태깅=''(parity))."""
+    from engine.decide.scenario.scenario_fire import build_scenario_signal
+    rec = {"symbol": "BTCUSDT", "side": "long", "engine": "TrendPullback",
+           "structural_sl": 95.0, "tp": 110.0, "trade_style": "swing",
+           "decision_id": "d1", "analysis_score": 70,
+           "strategy_id": "R_research", "fire_mode": "R"}
+    sig = build_scenario_signal(rec, "leg1", 100.0)
+    assert sig is not None
+    assert sig.strategy_id == "R_research" and sig.fire_mode == "R"
+    legacy = build_scenario_signal({k: v for k, v in rec.items()
+                                    if k not in ("strategy_id", "fire_mode")}, "leg1", 100.0)
+    assert legacy.strategy_id == "" and legacy.fire_mode == ""
+
+
 def test_zone_scenario_carries_strategy_tags():
     """S2 배선: carry의 strategy_id/fire_mode가 ZoneScenario 계약에 보존(구 레코드 하위호환 default)."""
     from engine.decide.scenario.types import ZoneScenario

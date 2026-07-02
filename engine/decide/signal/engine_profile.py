@@ -1423,13 +1423,20 @@ def build_entry_decision(
             "elig_strength": _ctx.get("elig_strength", 0.0),
             **_consensus_obs,                          # P2: ② √N_eff 합의(consensus_boost_v2 등) record-only
         }
-        # S2 (전략층, 2026-07-02): E/R-fire 소속 태깅 — STRATEGY_LAYER_DESIGN §1.5. 태깅만
-        # (사이징/게이트 주입은 S4) — 실패해도 enqueue 를 막지 않는다.
+        # S2 (전략층, 2026-07-02): E/R-fire 소속 태깅 — STRATEGY_LAYER_DESIGN §1.5.
+        # S3: regime_condition 합류 — 소속 전략의 국면조건 불충족(예: 역국면 dip 의 전략A)이면
+        # 태생부터 R-fire 강등 태깅. fire-time fresh 재판정은 pipeline._fire 가 권위(§5.5-4).
+        # 실패해도 enqueue 를 막지 않는다.
         try:
-            from config.strategies import resolve_signal_owner
-            _carry["strategy_id"], _carry["fire_mode"] = resolve_signal_owner(str(chosen_engine or ""))
-        except Exception:  # noqa: BLE001
-            pass
+            from config.strategies import regime_ctx_from_snapshot, resolve_signal_owner
+            _carry["strategy_id"], _carry["fire_mode"] = resolve_signal_owner(
+                str(chosen_engine or ""),
+                regime_ctx_from_snapshot(snapshot, chosen_side),
+            )
+        except Exception as _st_exc:  # noqa: BLE001
+            # fail-soft(enqueue 비차단)이되 무로그 침묵 금지(safety 검수 F5) — 전략층이 조용히
+            # 비활성화되면 전 신호가 미태깅으로 흐른다. fire-time 재판정이 보정하나 가시화 필요.
+            logger.warning("[strategy-layer] 소속 태깅 실패(미태깅 진행): %s", _st_exc)
         maybe_enqueue_scenario(
             snapshot, chosen_side, chosen_engine,
             decision_id=decision_id,

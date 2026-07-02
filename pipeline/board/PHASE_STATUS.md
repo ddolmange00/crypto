@@ -121,10 +121,15 @@ producer→consumer 로 이어진다. 아래가 끊긴/엉킨/유령 배선 = St
 
 - ✅ S1 선언 레지스트리 (`config/strategies.py` — 전략A/B/Z/R + validate, 테스트 10종) — session_20260702_2330
 - ✅ S2 E/R-fire 소속 태깅 (resolve_signal_owner→carry→ZoneScenario strategy_id/fire_mode 영속, 행동불변)
-- ⬜ **S3 regime_condition 소비 ← 다음 세션 시작점** — 전략A alignment(역국면 dip 차단, HARD_SL 직격),
-  TrendPhase S2 소비(memory project_market_phase_surgery)와 합류. **첫 행동변화 = review_priority 최중검수**
-  (/deep-review order-path + /indie-review + safety-reviewer·quant-reviewer 2-lens).
-- ⬜ S4 gate/sizing/manage 주입(전략R scout_only 포함) ⬜ S5 rollup by_strategy 성적표
+- ✅ **S3 regime_condition 소비**(2026-07-03, session_20260703_0315) — 전략A alignment=국면 **라벨** 기반
+  counter 셋(quant 검수로 conf-스케일 bias 안 교체) → 역국면 dip = enqueue+fire-time 양시점 R-fire 강등
+  → executor grade 강제 C(scout 0.25×, allow_entry 불변). ⭐부수 근본봉합: trend_phase 주입을 watcher-pass
+  앞으로 호이스트(fire 경로 phase-blind 해소 — S2-a trend_phase_size 도 이 경로 실작동 시작). 검수 4채널
+  S0/S1 잔존 0(2-lens Fable + deep-review order-path + indie-review). pytest 전건 PASS.
+  ⚠️행동규모: A/B 소속 14엔진 외 전 엔진 발화 = R-fire scout — 대표님 판단으로 로스터 확장 조정 가능.
+- ⬜ **S4 gate/sizing/manage 주입 ← 다음 세션 시작점**(전략R scout_only·leverage C행 정식화 포함)
+- ⬜ S5 rollup by_strategy 성적표(⚠️발화 태그 SSOT=journal strategy_reresolve+signal carry — 큐 birth 태그만
+  읽으면 강등분 오귀속, session_20260703_0315 §defer 계약 준수)
 - ⬜ S6 전략 정비 lifecycle 영속 ⬜ S7 S-fire K-of-N 합성(multi_tf_confluence 일반화)
 
 ---

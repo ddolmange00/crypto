@@ -761,3 +761,123 @@ def test_scenario_fire_precheck_sums_thesis_and_zone_aux_penalty():
     )
     assert result.status == "ready"
     assert result.score_penalty == 20.0   # thesis 10 + zone_aux 10
+
+
+# ── S3 (전략층 §5.5-4): fire-time 소유권 fresh 재판정 ─────────────────────────────
+class _S3Phase:
+    """TrendPhaseState favored-props 계약 최소 미러."""
+    def __init__(self, phase, bias):
+        self.phase = phase
+        self.phase_bias = bias
+
+    @property
+    def short_favored(self):
+        return self.phase_bias <= -0.3
+
+    @property
+    def long_favored(self):
+        return self.phase_bias >= 0.3
+
+
+def _s3_fire_harness(monkeypatch, snapshot, captured, journal):
+    import engine.observe.analysis.zone_scenario as zs
+    import engine.decide.scenario.scenario_queue as sq
+    monkeypatch.setattr(zs, "refresh_fire_coords", lambda rec, mark, snap: ({}, None))
+    monkeypatch.setattr(sq, "journal_event", journal.append)
+    signal = types.SimpleNamespace(symbol="ETHUSDT", side="long")
+    report = types.SimpleNamespace(status="filled")
+    return build_scenario_fire_callback(
+        ScenarioFireContext(snapshots={"ETHUSDT": snapshot}),
+        object,
+        logging.getLogger(__name__),
+        build_scenario_signal_fn=lambda rec, leg, mark: captured.append(rec) or signal,
+        precheck_fn=lambda *a, **k: ScenarioFirePrecheckResult("ready", snapshot),
+        execute_order_fn=lambda *a, **k: ScenarioFireOrderResult("filled", report),
+        post_fill_fn=lambda *a, **k: None,
+    )
+
+
+def test_fire_time_reresolve_demotes_counter_phase_to_r(monkeypatch):
+    """⭐ 역국면 dip 차단 경로: 큐 체류 중 국면이 뒤집힌 전략A 시나리오 → fire 직전 R-fire 강등
+    (신호 생존 — 차단 아닌 scout 귀속) + journal strategy_reresolve."""
+    captured, journal = [], []
+    snap = types.SimpleNamespace(
+        symbol="ETHUSDT",
+        trend_phase=_S3Phase("markdown_early", -0.7),  # 하락초입(숏우호) — long dip 역국면
+        regime="neutral", vol_state="normal",
+    )
+    callback = _s3_fire_harness(monkeypatch, snap, captured, journal)
+    rec = {"symbol": "ETHUSDT", "side": "long", "engine": "TrendPullback",
+           "scenario_id": "s1", "decision_id": "d1",
+           "strategy_id": "A_pullback_swing", "fire_mode": "E"}
+    assert callback(rec, "leg1", 100.0) == "filled"
+    assert captured[0]["strategy_id"] == "R_research"
+    assert captured[0]["fire_mode"] == "R"
+    assert rec["strategy_id"] == "A_pullback_swing"     # 큐 원본 비파괴(사본 갱신)
+    ev = [e for e in journal if e.get("event") == "strategy_reresolve"]
+    assert len(ev) == 1
+    assert ev[0]["old_strategy_id"] == "A_pullback_swing" and ev[0]["strategy_id"] == "R_research"
+
+
+def test_fire_time_reresolve_keeps_aligned_tags_silent(monkeypatch):
+    """순국면(정렬)은 태그 불변 + journal 무소음."""
+    captured, journal = [], []
+    snap = types.SimpleNamespace(
+        symbol="ETHUSDT",
+        trend_phase=_S3Phase("markup", +0.6),
+        regime="neutral", vol_state="normal",
+    )
+    callback = _s3_fire_harness(monkeypatch, snap, captured, journal)
+    rec = {"symbol": "ETHUSDT", "side": "long", "engine": "TrendPullback",
+           "strategy_id": "A_pullback_swing", "fire_mode": "E"}
+    assert callback(rec, "leg1", 100.0) == "filled"
+    assert captured[0]["strategy_id"] == "A_pullback_swing"
+    assert captured[0]["fire_mode"] == "E"
+    assert not [e for e in journal if e.get("event") == "strategy_reresolve"]
+
+
+def test_fire_time_reresolve_promotes_stale_r_tag(monkeypatch):
+    """대칭: birth 때 역국면이라 R 로 태깅된 시나리오가 fire 시점 순국면이면 E 로 복권(승격)."""
+    captured, journal = [], []
+    snap = types.SimpleNamespace(
+        symbol="ETHUSDT",
+        trend_phase=_S3Phase("markup", +0.6),
+        regime="neutral", vol_state="normal",
+    )
+    callback = _s3_fire_harness(monkeypatch, snap, captured, journal)
+    rec = {"symbol": "ETHUSDT", "side": "long", "engine": "TrendPullback",
+           "strategy_id": "R_research", "fire_mode": "R"}
+    assert callback(rec, "leg1", 100.0) == "filled"
+    assert captured[0]["strategy_id"] == "A_pullback_swing"
+    assert captured[0]["fire_mode"] == "E"
+
+
+def test_fire_time_reresolve_skips_without_phase_evidence(monkeypatch):
+    """safety 검수 F1 회귀: trend_phase 미산출(관측 결손) = 재판정 skip — birth 강등(R)이
+    무증거 fail-open 으로 E 풀사이즈 복권되는 경로 차단(어느 방향으로도 태그 불변)."""
+    captured, journal = [], []
+    snap = types.SimpleNamespace(symbol="ETHUSDT", trend_phase=None,
+                                 regime="neutral", vol_state="normal")
+    callback = _s3_fire_harness(monkeypatch, snap, captured, journal)
+    rec_r = {"symbol": "ETHUSDT", "side": "long", "engine": "TrendPullback",
+             "strategy_id": "R_research", "fire_mode": "R"}   # birth 때 역국면 실증 강등분
+    assert callback(rec_r, "leg1", 100.0) == "filled"
+    assert captured[0]["strategy_id"] == "R_research"          # 승격 없음
+    assert captured[0]["fire_mode"] == "R"
+    assert not [e for e in journal if e.get("event") == "strategy_reresolve"]
+
+
+def test_fire_time_reresolve_failsoft_keeps_birth_tags(monkeypatch):
+    """재판정 실패(레지스트리 예외 등) = birth 태그 유지(fail-soft, fire 진행).
+    ⚠️ 증거(trend_phase) 있는 스냅샷으로 실제 resolve 호출 경로에서 예외를 발화시켜 검증."""
+    captured, journal = [], []
+    snap = types.SimpleNamespace(symbol="ETHUSDT", trend_phase=_S3Phase("markdown_early", -0.7),
+                                 regime="", vol_state="")
+    import config.strategies as st
+    callback = _s3_fire_harness(monkeypatch, snap, captured, journal)
+    monkeypatch.setattr(st, "resolve_signal_owner",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    rec = {"symbol": "ETHUSDT", "side": "long", "engine": "TrendPullback",
+           "strategy_id": "A_pullback_swing", "fire_mode": "E"}
+    assert callback(rec, "leg1", 100.0) == "filled"
+    assert captured[0]["strategy_id"] == "A_pullback_swing"

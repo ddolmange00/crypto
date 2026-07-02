@@ -153,6 +153,94 @@ def get_strategy(strategy_id: str) -> Optional[StrategySpec]:
     return STRATEGIES.get(strategy_id)
 
 
+# ── S3: regime_condition 판정 (STRATEGY_LAYER_DESIGN §5.5) ────────────────────
+@dataclass(frozen=True)
+class RegimeCtx:
+    """소유권 판정용 시장상황 스냅샷 — 전부 기존 관측기 산출물(신규 계산 0).
+
+    trend_phase: TrendPhaseState(engine/observe/regime/trend_phase.py) 또는 None(미산출).
+    macro_state: "on"/"neutral"/"off"(MarketSnapshot.regime) — 미상은 None.
+    vol_state:   "calm"/"normal"/"elevated"/"panic" — "unknown"/미상은 None.
+    """
+    side: str = ""                      # "long" | "short" (신호 방향 — alignment 판정 입력)
+    trend_phase: Optional[object] = None
+    macro_state: Optional[str] = None
+    vol_state: Optional[str] = None
+
+
+def regime_ctx_from_snapshot(snapshot: object, side: str) -> RegimeCtx:
+    """MarketSnapshot → RegimeCtx (duck-typed getattr — engine import 0, config 순수성 유지).
+
+    관측불가 정규화: macro/vol 빈값·"unknown" → None (판정기의 fail-open 규칙과 정합).
+    """
+    macro = str(getattr(snapshot, "regime", "") or "").strip().lower()
+    vol = str(getattr(snapshot, "vol_state", "") or "").strip().lower()
+    return RegimeCtx(
+        side=str(side or "").strip().lower(),
+        trend_phase=getattr(snapshot, "trend_phase", None),
+        macro_state=macro if macro in ("on", "neutral", "off") else None,
+        vol_state=vol if vol in ("calm", "normal", "elevated", "panic") else None,
+    )
+
+
+# alignment 역국면 판정 = 국면 *라벨*의 base-bias 부호(trend_phase._PHASE_BASE_BIAS 의미론,
+# |base|≥0.3 데드밴드 — 임계 신설 0). ⚠️ conf-스케일된 phase_bias(favored props)를 쓰지 않는 이유
+# (quant 검수 S2-1, 2026-07-02): bias=base×conf 라 저신뢰(conf 0.4) markdown_early 가 −0.28 로
+# ±0.3 데드밴드를 빠져나가 *정확히 목표 실패모드*(저신뢰 하락초입 dip-long)가 강등을 회피 +
+# conf 비단조(S2-2)로 국면경계 flapping. 전략 소속(번들 계약)은 라벨 의미론이 옳고, conf 연속성은
+# 사이징 채널(trend_phase_size)의 몫. capitulation(base −0.1)·distribution(+0.1)·accumulation(0)은
+# 데드밴드 미만 = 비역국면(낙하칼 롱 보류는 support_dip 2-state + 사이징 채널 담당 — 문서화된 통과).
+# drift 가드: tests/test_strategy_registry.py 가 _PHASE_BASE_BIAS 원본과 대조.
+_LONG_COUNTER_PHASES = frozenset({"markdown_early", "markdown_mid"})   # base ≤ −0.3(숏우호)
+_SHORT_COUNTER_PHASES = frozenset({"markup", "bottoming"})             # base ≥ +0.3(롱우호)
+
+
+def regime_condition_met(cond: RegimeCond, ctx: RegimeCtx) -> Tuple[bool, Tuple[str, ...]]:
+    """전략 regime_condition × 현재 시장상황 → (충족 여부, 불충족 사유들). 순수·결정론.
+
+    규칙(§5.5 — 실패 사유는 전부 누적해 반환, 첫 실패 단락 없음 → journal 가시성):
+    - 필드 None = 조건 없음(통과).
+    - trend_phase_alignment=True: *역국면일 때만* 실패 — 국면 라벨 기반(long×markdown_early/mid,
+      short×markup/bottoming — 위 counter 셋, conf 무관). trend_phase 미산출·side 미상·중립 국면 =
+      통과(fail-open — 역국면임을 입증 못하면 억제하지 않는다).
+    - trend_phase_stages: 현재 phase ∈ stages. 미산출은 "undetermined" 라벨로 흡수(스펙이 명시적으로
+      undetermined 를 포함해야만 통과 — 국면 한정 전략의 allowlist 의미론 보존).
+    - macro_states / vol_states: 현재값 ∈ 셋. 관측불가(None) = 통과(fail-open).
+    """
+    reasons: list = []
+    tp = ctx.trend_phase
+
+    if cond.trend_phase_alignment:
+        side = ctx.side
+        if tp is not None and side in ("long", "short"):
+            phase = str(getattr(tp, "phase", "") or "")
+            counter = (
+                (side == "long" and phase in _LONG_COUNTER_PHASES)
+                or (side == "short" and phase in _SHORT_COUNTER_PHASES)
+            )
+            if counter:
+                reasons.append(
+                    f"alignment: {side} vs phase={phase}"
+                    f"(bias={getattr(tp, 'phase_bias', '?')}) 역국면"
+                )
+
+    if cond.trend_phase_stages is not None:
+        phase = str(getattr(tp, "phase", "") or "") if tp is not None else ""
+        phase = phase or "undetermined"
+        if phase not in cond.trend_phase_stages:
+            reasons.append(f"stage: {phase} ∉ {sorted(cond.trend_phase_stages)}")
+
+    if cond.macro_states is not None and ctx.macro_state is not None:
+        if ctx.macro_state not in cond.macro_states:
+            reasons.append(f"macro: {ctx.macro_state} ∉ {sorted(cond.macro_states)}")
+
+    if cond.vol_states is not None and ctx.vol_state is not None:
+        if ctx.vol_state not in cond.vol_states:
+            reasons.append(f"vol: {ctx.vol_state} ∉ {sorted(cond.vol_states)}")
+
+    return (not reasons), tuple(reasons)
+
+
 def active_strategies() -> List[StrategySpec]:
     """ACTIVE 전략(우선순위 내림차순). catchall 포함."""
     return sorted(
@@ -182,13 +270,25 @@ def assigned_engines() -> FrozenSet[str]:
     return frozenset(out)
 
 
-def resolve_signal_owner(engine_logical_name: str) -> Tuple[Optional[str], str]:
+def resolve_signal_owner(
+    engine_logical_name: str,
+    regime_ctx: Optional[RegimeCtx] = None,
+) -> Tuple[Optional[str], str]:
     """E/R-fire 소속판정(§1.5 규칙 1·3) — (strategy_id|None, fire_mode "E"|"R").
 
-    소속 ACTIVE 전략 있으면 priority 최상위가 소유(E-fire). 무소속이면 catchall(전략R)로
-    R-fire. catchall 도 정비중이면 (None, "R") — 소비층은 태깅만 하고 drop 하지 않는다(S2 계약).
+    소속 ACTIVE 전략 중 **regime_condition 충족**(S3) 전략이 있으면 priority 최상위가 소유(E-fire).
+    전멸(무소속 또는 전 소속 전략 국면 불충족 — 예: 역국면 dip 의 전략A)이면 catchall(전략R)로
+    R-fire 강등(신호는 살리고 위험은 scout 사이즈로 캡 — §1.5 규칙 3). catchall 도 정비중이면
+    (None, "R") — 소비층은 태깅만 하고 drop/강등하지 않는다(S2 계약·§6 빈 레지스트리 parity).
+
+    regime_ctx=None 이면 국면 필터 없이 소속만 판정(S2 동작 보존 — ctx 조립 불가 호출부 호환).
     """
     owners = strategies_for_engine(engine_logical_name)
+    if regime_ctx is not None:
+        owners = [
+            s for s in owners
+            if regime_condition_met(s.regime_condition, regime_ctx)[0]
+        ]
     if owners:
         return owners[0].strategy_id, "E"
     r = catchall_strategy()

@@ -666,3 +666,74 @@ def test_regime_engine_stage_closure_e2e(monkeypatch, tmp_path):
     assert "signal_blocked" not in events
     agg = aggregate_funnel(log_path=funnel_log)
     assert agg.get("regime_engine_gate", {}).get("penalty") == 1.0   # funnel 기록
+
+
+# ── S3 (전략층 §1.5 규칙 3): R-fire = grade 강제 C(scout) ─────────────────────────
+def _s3_executor(tmp_path):
+    settings = Settings(paper_positions_path=tmp_path / "p.json",
+                        paper_order_log=tmp_path / "o.jsonl").validate()
+    return Executor(settings, PaperBroker(settings), RiskEngine(settings))
+
+
+def _s3_stage_builder(score=85.0, cutoff=60):
+    """gate 스테이지 우회 — gate_score/q_cutoff 만 세팅(무차단)해 classify_grade 직행."""
+    def builder(sig, snapshot, tier_policy):
+        def stage(state):
+            state.gate_score = score
+            state.q_cutoff = cutoff
+            return None
+        return (stage,)
+    return builder
+
+
+def test_r_fire_forces_scout_grade(monkeypatch, tmp_path):
+    """R-fire(strategy_id truthy) = 고득점이어도 grade 강제 C(scout 0.25×). allow_entry 불변."""
+    executor = _s3_executor(tmp_path)
+    monkeypatch.setattr(executor, "_build_initial_entry_gate_stages",
+                        _s3_stage_builder(), raising=False)
+    events = []
+    monkeypatch.setattr(executor, "_journal",
+                        types.SimpleNamespace(append_event=lambda et, p: events.append((et, p))),
+                        raising=False)
+    sig = TradeSignal(symbol="BTCUSDT", side="long", entry_price=100, stop_loss=95,
+                      take_profit_1=105, take_profit_2=110, reason="t",
+                      analysis_score=85, strategy_id="R_research", fire_mode="R")
+    result = executor._run_initial_entry_gates(sig, None, object())
+    assert result.block is None
+    assert result.grade_decision.grade == "C"
+    assert result.grade_decision.allow_entry is True          # 차단 아님 — scout 진입
+    assert "R-fire scout" in result.grade_decision.reason
+    assert any(et == "r_fire_scout_grade" and p["pre_grade"] == "A+" for et, p in events)
+
+
+def test_e_fire_and_untagged_grades_unchanged(monkeypatch, tmp_path):
+    """E-fire·미태깅(빈 레지스트리 §6 parity)은 grade 무개입 — 전면 scout 화 방지."""
+    executor = _s3_executor(tmp_path)
+    monkeypatch.setattr(executor, "_build_initial_entry_gate_stages",
+                        _s3_stage_builder(), raising=False)
+    e_sig = TradeSignal(symbol="BTCUSDT", side="long", entry_price=100, stop_loss=95,
+                        take_profit_1=105, take_profit_2=110, reason="t",
+                        analysis_score=85, strategy_id="A_pullback_swing", fire_mode="E")
+    assert executor._run_initial_entry_gates(e_sig, None, object()).grade_decision.grade == "A+"
+    # (None,"R") = catchall 부재/빈 레지스트리 → strategy_id "" → 강제 금지(parity)
+    orphan = TradeSignal(symbol="BTCUSDT", side="long", entry_price=100, stop_loss=95,
+                         take_profit_1=105, take_profit_2=110, reason="t",
+                         analysis_score=85, strategy_id="", fire_mode="R")
+    assert executor._run_initial_entry_gates(orphan, None, object()).grade_decision.grade == "A+"
+
+
+def test_r_fire_already_c_no_double_journal(monkeypatch, tmp_path):
+    """이미 C 인 R-fire 는 재강제/이벤트 없음(무의미 journal 소음 차단)."""
+    executor = _s3_executor(tmp_path)
+    monkeypatch.setattr(executor, "_build_initial_entry_gate_stages",
+                        _s3_stage_builder(score=40.0), raising=False)
+    events = []
+    monkeypatch.setattr(executor, "_journal",
+                        types.SimpleNamespace(append_event=lambda et, p: events.append(et)),
+                        raising=False)
+    sig = TradeSignal(symbol="BTCUSDT", side="long", entry_price=100, stop_loss=95,
+                      take_profit_1=105, take_profit_2=110, reason="t",
+                      analysis_score=40, strategy_id="R_research", fire_mode="R")
+    result = executor._run_initial_entry_gates(sig, None, object())
+    assert result.grade_decision.grade == "C"
+    assert "r_fire_scout_grade" not in events

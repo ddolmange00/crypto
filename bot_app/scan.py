@@ -324,6 +324,34 @@ def _run_scan_once_impl() -> Optional[str]:
         _state.last_scan_at = iso_now_kst()
         _state.scan_count += 1
 
+    # 반창고 수술 S1 주입 호이스트(2026-07-03, deep-review S1 'fire ctx phase-blind' 실증):
+    # trend_phase 주입이 per-symbol 후보 루프(구 :570)에 있어 watcher-pass(:331 — scenario fire 의
+    # 유일 경로)가 *주입 전* 원본을 받았다 → fire-time 소비처(S2-a trend_phase_size · 전략층 S3
+    # fire-time 재판정)가 trend_phase=None 을 봐 이 경로에선 무력했다(af529b1 write-back 은
+    # _last_snapshots 소비처만 봉합 — 이 로컬 리스트는 미커버). 주입을 여기(모든 소비처 앞)로
+    # 호이스트해 리스트 자체를 교체한다. per-symbol 루프의 구 주입 블록은 제거(이중 계산 방지).
+    _tp_injected = []
+    for _tp_snap in snapshots:
+        try:
+            from engine.observe.regime.trend_phase import classify_trend_phase
+            _tphase = classify_trend_phase(_tp_snap)
+            if _tphase is not None:
+                from dataclasses import replace as _tp_replace
+                _tp_snap = _tp_replace(_tp_snap, trend_phase=_tphase)
+                logger.info(
+                    "[trend_phase] %s phase=%s bias=%+.2f conf=%.2f dir=%s "
+                    "adx=%s hurst=%s exh=%s rev=%s/%s capit=%s appr=%s",
+                    _tp_snap.symbol, _tphase.phase, _tphase.phase_bias, _tphase.confidence,
+                    _tphase.direction, _tphase.adx, _tphase.hurst, _tphase.is_exhaustion,
+                    _tphase.reversal_kind, _tphase.reversal_direction, _tphase.capitulation,
+                    _tphase.approach_character,
+                )
+        except Exception as _tp_exc:  # noqa: BLE001 — 합성 실패가 스캔 안 막음(해당 심볼만 미주입)
+            logger.debug("[trend_phase] classify/inject failed %s: %s",
+                         getattr(_tp_snap, "symbol", "?"), _tp_exc)
+        _tp_injected.append(_tp_snap)
+    snapshots = _tp_injected
+
     _refresh_shadow_opportunities(snapshots)
     _ingest_news_gate_events_from_snapshots(snapshots)
     _maybe_news_force_refresh(snapshots, settings)  # AB-0025: 뉴스 high-severity → scenario force-refresh (observe)
@@ -562,26 +590,8 @@ def _run_scan_once_impl() -> Optional[str]:
                 snapshot = _btc_replace(snapshot, btc_multitf_state=_btc_mtf_state)
             except Exception as _btc_inj_exc:  # noqa: BLE001
                 logger.debug("[BTC-MTF] inject failed %s: %s", snapshot.symbol, _btc_inj_exc)
-        # 반창고 수술 S1 (2026-06-30, MARKET_PHASE_READING_REDESIGN §3): per-symbol 추세국면 합성·주입.
-        # 부품(regime_classifier+trend_reversal+approach_character) 합성 → 연속 phase + 소프트 bias.
-        # 현재는 산출+주입+로그(소비처 S2 가 dip-long 억제·flip 승격·capitulation 2-state 에 사용 예정).
-        # fail-soft(부품 실패가 스캔 흐름 무영향). per-symbol(국면은 심볼별).
-        try:
-            from engine.observe.regime.trend_phase import classify_trend_phase
-            _tphase = classify_trend_phase(snapshot)
-            if _tphase is not None:
-                from dataclasses import replace as _tp_replace
-                snapshot = _tp_replace(snapshot, trend_phase=_tphase)
-                logger.info(
-                    "[trend_phase] %s phase=%s bias=%+.2f conf=%.2f dir=%s "
-                    "adx=%s hurst=%s exh=%s rev=%s/%s capit=%s appr=%s",
-                    snapshot.symbol, _tphase.phase, _tphase.phase_bias, _tphase.confidence,
-                    _tphase.direction, _tphase.adx, _tphase.hurst, _tphase.is_exhaustion,
-                    _tphase.reversal_kind, _tphase.reversal_direction, _tphase.capitulation,
-                    _tphase.approach_character,
-                )
-        except Exception as _tp_exc:  # noqa: BLE001 — 합성 실패가 스캔 안 막음(fire-time/S2 가 재판정)
-            logger.debug("[trend_phase] classify/inject failed %s: %s", snapshot.symbol, _tp_exc)
+        # 반창고 수술 S1 trend_phase 주입은 scan-pass 시작부(watcher-pass 앞)로 호이스트(2026-07-03)
+        # — 이 루프의 snapshot 은 이미 주입본(리스트 교체). 아래 write-back 은 RS·btc_mtf 추가 주입분 포함.
         # S1/S2/S3 봉합(2026-06-30, safety 검수 S2-1): 주입된 snapshot(RS·btc_mtf·trend_phase 포함)을
         # _last_snapshots 캐시에 write-back. :344 populate 는 *주입 전* 객체라, 캐시를 읽는 cross-thread/
         # cross-cycle 소비처(scenario fire 경로 loops.py:360/598 → executor S2-(a) size factor / pending

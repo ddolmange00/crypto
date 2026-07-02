@@ -122,6 +122,66 @@ strategy_id 귀속 → rollup `by_strategy` 집계 → **전략별 성적표**�
 - 각 슬라이스 = 자료조사→계획→구현→검수(/deep-review order-path + /indie-review + 2-lens)→보완→검수.
   S2·S4가 review_priority(집행 경로) — 최중 검수.
 
+## 5.5 S3 구현계획 — regime_condition 소비 (2026-07-02 자료조사 완료)
+
+**목표**: 전략 소유권 판정에 regime_condition 을 합류시켜 "역국면 dip 이 전략A 풀사이즈로 발화"를
+끊는다(HARD_SL −49.5R 직격). 차단 방식 = **소유권 강등**(A→R) — 신호를 죽이지 않고(시그널 다양성
+도리·도리#1 방향 hard-veto 금지) 전략R scout 로 흡수, 위험은 사이즈로 캡(§1.5 규칙 3).
+
+**실코드 조사 결과 (전부 직접 read 확인):**
+
+| 사실 | file:line |
+|---|---|
+| S2 태깅 지점 = enqueue carry(`resolve_signal_owner(engine)` — 국면 무인지) | engine_profile.py:1429-1433 |
+| fire 경로 = `_fire(rec, leg, mark)`, fresh snapshot=`fire_context.snapshot_for()` 기확보 | pipeline.py:425-431 |
+| `snapshot.trend_phase` = TrendPhaseState(phase 8라벨, phase_bias, ±0.3 favored props) | trend_phase.py:86-110 |
+| `snapshot.regime` = "on"/"neutral"/"off"(macro, 스캔루프 주입) — macro_states 어휘 일치 | market_data.py:112 |
+| `snapshot.vol_state` = "calm/normal/elevated/panic/unknown" 문자열 | vol_state.py:19-23, market_data.py:116 |
+| grade C = scout 0.25× 진입 기제 **이미 라이브**(P1a 차단 폐기→scout) | grade.py:28,84-86, grade_sizing.py:18 |
+| grade 판정 단일 지점 = executor `_initial_entry_gates` classify_grade | executor.py:366 |
+| grade→size 소비 = `_compute_combined_mult` grade_factor | executor.py:2036-2042 |
+| TradeSignal 은 strategy_id/fire_mode 미보유(scenario rec 에만 영속) | scenario_fire.py:115-152 |
+| 역국면 사이징 채널(S2-a, 0.3×)은 executor 에 별도 존재 — 본 슬라이스와 채널 구분 | trend_phase_size.py:44, executor.py:2100-2103 |
+
+**변경 6점 (최소수정 — 신규 파일 0):**
+
+1. `config/strategies.py` — `RegimeCtx`(side·trend_phase·macro_state·vol_state, snapshot 에서 duck-typed
+   조립하는 `regime_ctx_from_snapshot`) + 순수 판정기 `regime_condition_met(cond, ctx) -> (bool, reasons)`.
+   판정 규칙: 필드 None=통과 · **alignment 실패 = 국면 라벨 기반 counter 셋**(long×{markdown_early,
+   markdown_mid} / short×{markup,bottoming} — `_PHASE_BASE_BIAS` 의 |base|≥0.3 부호 분할, drift 는 테스트가
+   원본 대조. ⚠️구현 중 quant 검수 S2-1 로 favored-props(bias=base×conf) 안이 교체됨: 저신뢰 markdown_early
+   가 bias −0.28 로 데드밴드를 빠져나가 목표 실패모드가 강등 회피 + conf 비단조 flapping. conf 연속성은
+   사이징 채널 몫, 소속은 라벨 의미론) · stages 는 trend_phase None→"undetermined" 로 흡수해
+   `phase in stages` · macro/vol 관측불가("unknown"/None)=통과(fail-open — 관측불가≠역국면).
+   capitulation(base −0.1)·distribution(+0.1) 은 데드밴드 미만=비역국면(낙하칼 롱 보류는 support_dip
+   2-state + 사이징 채널 담당 — 문서화된 통과).
+2. `resolve_signal_owner(engine, ctx=None)` regime-aware 확장 — 소유 후보를 regime_condition_met 통과
+   전략으로 필터, 전멸 시 catchall R. ctx=None 이면 S2 동작 보존(호환).
+3. enqueue 태깅 지점(engine_profile.py:1429)에 ctx 전달(snapshot·chosen_side 기스코프).
+4. fire-time fresh 재판정(pipeline.py `_fire`, 기확보 `_snap0` 재사용): rec.engine 으로 소유권 재-resolve —
+   큐 체류 중 국면이 뒤집힌 dip 시나리오가 **fire 직전에 강등**된다(QUEUE_PULLBACK 체류가 역국면 dip 의
+   실제 발화 경로). 태그 변경 시에만 rec 사본 갱신 + journal `strategy_reresolve`. snap 결손=birth 태그 유지.
+   **증거 기반 한정**(safety 검수 F1 반영): `_snap0.trend_phase is None`(관측 결손)이면 재판정 자체 skip —
+   fail-open 판정이 "birth 때 증거로 강등된 R"을 무증거로 E 풀사이즈 복권시키는 경로 차단.
+   **배선 전제 봉합**(deep-review S1 'fire ctx phase-blind' 실증, 2026-07-03): trend_phase 주입이 per-symbol
+   루프에 있어 watcher-pass(scenario fire 유일 경로)가 주입 전 스냅샷을 받았다 → 주입을 scan-pass 시작부로
+   호이스트(bot_app/scan.py). 이 봉합으로 기존 S2-a(trend_phase_size)도 이 경로에서 비로소 실작동.
+5. TradeSignal 에 `strategy_id`/`fire_mode` 필드 추가(default "") + build_scenario_signal 이 rec 에서 carry.
+6. executor `_initial_entry_gates`: **R-fire(strategy_id 가 truthy = 실존 catchall 소유) → grade 강제 C**
+   (§1.5 규칙 3 "전략R=grade 강제 C(scout)") — 기존 grade_factor 0.25× 사슬이 그대로 scout 사이징.
+   allow_entry 불변(진입 차단 아님). funnel/journal 기록.
+
+**⚠️ 명시 리스크·경계 (검수 렌즈 지정):**
+- **빈 레지스트리 parity(§6)**: catchall 부재 시 `(None,"R")` — strategy_id None 이면 grade 강제 **금지**
+  (전면 scout 화 방지). parity 테스트로 강제.
+- **동일 증거 이중 축소**: 역국면 A→R 강등(0.25×) 위에 S2-a trend_phase_size(≤0.3×)가 곱으로 겹침
+  (0.075×). 채널 구분(귀속/등급 vs 사이징)으로 의도된 보수 방향(down-only)이나 Stage-2 cohort 로 정합
+  대상 — 검수에서 REFUTE 요청. kelly scout 바닥이 死나선 하한.
+- **학습 귀속**: 강등분 grade C 는 scenario rec/journal 의 strategy_id·fire_mode 로 cohort 분리 가능
+  (rollup by_strategy 는 S5).
+- lookahead 없음: 판정 입력 전부 스냅샷 확정봉 산출물(trend_phase 계약)·현재 상태 문자열.
+- env 플래그 신설 0(불변 규약 1). 롤백 = 레지스트리 비우기(§6 parity).
+
 ## 6. 안전 게이트
 
 - S0 불변: mainnet 차단·kill_switch·심볼제한·주문 단일경로 — 전략층은 이들 **상류**에만 개입.

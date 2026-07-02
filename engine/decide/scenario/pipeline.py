@@ -461,6 +461,40 @@ def build_scenario_fire_callback(
                                     _upd0.get("reanchor_margin", ""))
                 except Exception as _re0:  # noqa: BLE001 - 좌표 refresh 실패=원 rec 진행(fail-soft, frozen 좌표)
                     logger.debug("[scenario_fire] %s coord refresh skip: %s", rec.get("symbol", ""), _re0)
+                # S3 (전략층, STRATEGY_LAYER_DESIGN §5.5-4): fire-time 소유권 fresh 재판정 —
+                # 큐 체류(QUEUE_PULLBACK) 중 국면이 뒤집힌 dip 시나리오가 여기서 강등된다
+                # (역국면 dip HARD_SL 의 실제 발화 경로). 태그 변경 시에만 rec 사본 갱신 + journal.
+                # 강등/승격 모두 신호는 산다 — 차단이 아니라 귀속·등급(scout) 채널(도리#1 보존).
+                # ⚠️ 증거 기반 한정(safety 검수 F1, 2026-07-02): trend_phase 미산출(관측 결손)이면
+                # 재판정 skip — 판정기의 fail-open 이 "birth 때 증거로 강등된 R"을 무증거로 E 풀사이즈
+                # 복권시키는 경로 차단. 데이터 결손은 태그를 어느 방향으로도 안 바꾼다(birth 유지).
+                try:
+                    from config.strategies import regime_ctx_from_snapshot as _rcs, resolve_signal_owner as _rso
+                    _has_phase_evidence = getattr(_snap0, "trend_phase", None) is not None
+                    if _has_phase_evidence:
+                        _sid1, _fm1 = _rso(
+                            str(rec.get("engine") or ""),
+                            _rcs(_snap0, str(rec.get("side") or "")),
+                        )
+                    else:
+                        _sid1, _fm1 = rec.get("strategy_id"), rec.get("fire_mode")  # birth 유지
+                    if (_sid1, _fm1) != (rec.get("strategy_id"), rec.get("fire_mode")):
+                        try:
+                            from engine.decide.scenario.scenario_queue import journal_event as _je1
+                            _je1({"ts": _utc_iso(), "event": "strategy_reresolve",
+                                  "scenario_id": rec.get("scenario_id", ""), "decision_id": rec.get("decision_id", ""),
+                                  "symbol": rec.get("symbol", ""), "side": rec.get("side", ""), "leg": leg,
+                                  "engine": rec.get("engine", ""),
+                                  "old_strategy_id": rec.get("strategy_id"), "old_fire_mode": rec.get("fire_mode"),
+                                  "strategy_id": _sid1, "fire_mode": _fm1})
+                        except Exception:  # noqa: BLE001 - journal 실패는 재판정에 영향 없음
+                            pass
+                        logger.info("[scenario_fire] %s %s STRATEGY RE-RESOLVE %s/%s → %s/%s",
+                                    rec.get("symbol", ""), leg,
+                                    rec.get("strategy_id"), rec.get("fire_mode"), _sid1, _fm1)
+                        rec = {**rec, "strategy_id": _sid1, "fire_mode": _fm1}
+                except Exception as _sr0:  # noqa: BLE001 - 재판정 실패=birth 태그 유지(fail-soft)
+                    logger.debug("[scenario_fire] %s strategy re-resolve skip: %s", rec.get("symbol", ""), _sr0)
             signal = build_scenario_signal_fn(rec, leg, mark)
             if signal is None or not getattr(signal, "symbol", ""):
                 return "skipped"
