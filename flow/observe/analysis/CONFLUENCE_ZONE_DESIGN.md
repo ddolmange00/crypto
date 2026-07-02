@@ -434,7 +434,7 @@ zone 구간에 사다리(분할)로 진입한다. **regime은 방향을 강제�
 
 - `pipeline/board/SCENARIO_VETTING_PROGRAM.md` — 게이트별 정교화 프로그램(Layer 2 게이트들의 vetting 트랙).
 - `pipeline/board/PHASE_STATUS.md` §Roadmap v4 R3(진입 타이밍)·R4(레짐) — 본 설계와 겹치는 계획 트랙.
-- `~/aibrain/library/domains/crypto/ideas/IMP-375_dynamic_trading_scenario_catalog.md` — 동적 시나리오 카탈로그.
+- `~/aibrain/domains/invest/crypto/ideas/IMP-375_dynamic_trading_scenario_catalog.md` — 동적 시나리오 카탈로그.
 - 메모리: [[project_support_bounce_study]](접근성격 판별), [[project_anticipatory_entry]](선행진입), [[project_ladder_entry_imp284]](사다리), [[project_low_freq_root_cause]](FOMO 근본원인).
 
 ---

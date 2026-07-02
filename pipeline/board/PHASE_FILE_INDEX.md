@@ -68,8 +68,8 @@ These files may contain the word "Phase", but they are not active execution boar
 | File group | Treatment | How to use |
 |---|---|---|
 | `pipeline/board/REGISTRY.md` | Backlog registry | Use IMP details and status, but do not copy its Phase number into active Phase automatically. |
-| `~/aibrain/library/domains/crypto/ideas/*.md` | Idea detail | Use only when the active work needs that IMP. |
-| `~/aibrain/library/domains/crypto/architecture/IMP-075_MASTER_REDESIGN.md` | Reference design | Processed design record; pull only relevant implementation details. |
+| `~/aibrain/domains/invest/crypto/ideas/*.md` | Idea detail | Use only when the active work needs that IMP. |
+| `~/aibrain/domains/invest/crypto/projects/IMP-075_MASTER_REDESIGN.md` | Reference design | Processed design record; pull only relevant implementation details. |
 | `pipeline/board/IMP-200_AI_NATIVE_CORE.md` | Reference design | AI Native roadmap reference; map actionable items to Phase 3 or later. |
 
 ---

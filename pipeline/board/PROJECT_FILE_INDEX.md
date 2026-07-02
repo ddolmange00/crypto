@@ -18,7 +18,7 @@
 
 ## Active Authority Files
 
-> ⭐ 2026-06-27: 현 운영 = `PHASE_STATUS` + `flow/` + memory + `~/aibrain/library`. **신규 doc 배치·가지치기 규칙 = [DOC_PLACEMENT.md](DOC_PLACEMENT.md)**(쓰기측; 이 파일은 읽기측 분류).
+> ⭐ 2026-06-27: 현 운영 = `PHASE_STATUS` + `flow/` + memory + `~/aibrain`. **신규 doc 배치·가지치기 규칙 = [DOC_PLACEMENT.md](DOC_PLACEMENT.md)**(쓰기측; 이 파일은 읽기측 분류).
 > ⛔ `project_brain/state·knowledge`(자율 OODA 뇌·CHARTER·MISSION·306 ideas) = 2026-06-27 **은퇴**(`~/CRYPTO_project_brain_archive_20260627.tar.gz`). `project_brain/engine`(도리)만 유지.
 
 | File | Role |
@@ -26,7 +26,7 @@
 | `pipeline/board/PHASE_STATUS.md` | **현 운영 권위** — Phase 보드·다음작업·컴포넌트 상태. |
 | `flow/<layer>/<pkg>.md` | 슬라이스 작업 SSOT(조사·계획·구현, 날짜 누적). |
 | `pipeline/board/DOC_PLACEMENT.md` | 신규 doc 배치 + 가지치기 규칙(증식 방지). |
-| `~/aibrain/library/` | 교차프로젝트 지식·스킬·도구 + 흡수원장. |
+| `~/aibrain/` | 교차프로젝트 지식·스킬·도구 + 흡수원장. |
 | `project_brain/engine/POLICY.md` · `APPROVAL.md` · `project_brain/CHECKS.md` | 범용 가드레일·승인경계·검증(휴면 kit 中 유지 도리). |
 | `AGENTS.md` | Active agent operating instructions. |
 | `pipeline/board/PHASE_STATUS.md` | Only active Phase board and next-task source. |

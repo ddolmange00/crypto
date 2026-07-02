@@ -73,7 +73,7 @@
 4계층 + 외부 지식창고로 이미 정리됨:
 ```
 board/(phase 큰틀·거버넌스) → flow/<engine>/(엔진별 계획·설계·자료) → tasks/(지시 1건 작업) → results/(완료증거)
-                                                                              + ~/aibrain/library/(지식·아이디어)
+                                                                              + ~/aibrain/(지식·아이디어)
 ```
 배치 규칙 = `board/DOC_PLACEMENT.md`. 추가 조치 없음. (docs/ = 정적 레퍼런스.)
 
@@ -96,7 +96,7 @@ md만 그래프/링크 대상 — engine/*.py 등은 노이즈 안 됨. 별도 d
 ## 🔧 엔진 (flow) — 아래 Dataview 자동
 ## 📋 활성 작업 (tasks) — 아래 Dataview 자동
 ## 📊 최근 세션결과 — 아래 Dataview 자동
-## 📚 지식창고 → ~/aibrain/library (외부 vault)
+## 📚 지식창고 → ~/aibrain (외부 vault)
 ## 🗺️ 규칙 → [[pipeline/board/DOC_PLACEMENT]] · [[pipeline/board/PROJECT_FILE_INDEX]]
 ```
 

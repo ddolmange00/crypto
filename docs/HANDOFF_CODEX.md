@@ -897,7 +897,7 @@ CLAUDE.md §0-B 검증 미흡 금지: **현재 회귀 0건, 1674 PASS 직접 실
 | 행동 원칙 (SSOT) | `/Users/ljm/CRYPTO_PROJECT/CLAUDE.md` |
 | IMP 상태 (SSOT) | `/Users/ljm/CRYPTO_PROJECT/pipeline/board/REGISTRY.md` |
 | AI Native 마스터 | `/Users/ljm/CRYPTO_PROJECT/pipeline/board/IMP-200_AI_NATIVE_CORE.md` |
-| IMP-075 redesign | `/Users/ljm/CRYPTO_PROJECT/~/aibrain/library/domains/crypto/architecture/IMP-075_MASTER_REDESIGN.md` |
+| IMP-075 redesign | `~/aibrain/domains/invest/crypto/projects/IMP-075_MASTER_REDESIGN.md` |
 | 운영 환경변수 | `/Users/ljm/CRYPTO_PROJECT/.env` (override=True 단일 진실원) |
 | 시스템 아키텍처 | `/Users/ljm/CRYPTO_PROJECT/system_architecture.html` |
 | Phase 6 보드 | REGISTRY.md L219~244 |

@@ -1,5 +1,9 @@
 # CRYPTO PROJECT - Agent Instructions
 
+> **⭐ 상속 체인 (2026-07-02 공통/전용 분리):** 범용 지침은 **`~/aibrain/main/` 통합 키트**를 상속한다 —
+> `instructions/MAIN.md`(핵심5+15원칙, 모든 프로젝트 공용) · `instructions/PIPELINE.md`(자료조사→설계→구현→검수→보완 5단계 × 에이전트 × 도구 × flow) · `agents/`(DOCTRINE 규율·ROLES 원형·DISPATCH 소환·REVIEW 검수·deep-review.js). 전역 에이전트 `~/.claude/agents/`(code-reviewer·test-auditor)는 모든 프로젝트 자동 소환.
+> **본 AGENTS.md는 그 위에 CRYPTO 도메인 delta만 정의한다** — 실거래 red line·endpoint allowlist·skeleton-first work method·review_priority 영역·domain skill routing. 충돌 시 이 파일(도메인) 우선, 그 외 범용은 aibrain MAIN.md. 자산 흡수·환류 = `~/aibrain/guide/`(INDEX 허브·LEDGER 원장·CONTRIBUTION_LOOP).
+
 ## Project Root
 
 - Use `/Users/ljm/CRYPTO_PROJECT` as the working directory for this project.
@@ -8,7 +12,7 @@
 
 Before planning or changing code in a new session:
 
-- **Current operating SSOT (read these):** `pipeline/board/PHASE_STATUS.md` (Phase/design authority) · `flow/<layer>/<pkg>/` (engine plan·design·research) · `pipeline/tasks/<date>_<slug>.md` (지시 1건 in-flight 작업기록 — 설계계획→구현, 완료시 distill 후 삭제) · `pipeline/results/session_*` (evidence) · auto-recalled memory files · `~/aibrain/library/` (cross-project knowledge archive / absorption ledger).
+- **Current operating SSOT (read these):** `pipeline/board/PHASE_STATUS.md` (Phase/design authority) · `flow/<layer>/<pkg>/` (engine plan·design·research) · `pipeline/tasks/<date>_<slug>.md` (지시 1건 in-flight 작업기록 — 설계계획→구현, 완료시 distill 후 삭제) · `pipeline/results/session_*` (evidence) · auto-recalled memory files · `~/aibrain/` (cross-project knowledge archive / absorption ledger).
 - **`project_brain/` = DORMANT archive (retired 2026-06-27).** The old autonomous-OODA brain instance (state·knowledge·CHARTER·MISSION·306 ideas) was archived to `~/CRYPTO_project_brain_archive_20260627.tar.gz` — no longer read (superseded by skeleton-first). **But `project_brain/engine/` (generic guardrails POLICY/APPROVAL/EVOLUTION) + AUTHORITY/PROFILE/CHECKS are kept** — referenced by §0 doctrine + verification gates. backlog history = `pipeline/board/REGISTRY.md` (frozen); active backlog = the PHASE_STATUS board.
 - **Orientation map (read once at bootstrap): `pipeline/SESSION_EXECUTION_FLOW.md`** — a one-screen diagram of how a session executes: what is auto-loaded, which sub-agents/MCP/skills auto-route per task type, what the PreToolUse/PostToolUse hooks enforce, and the completion/after steps. (The behaviors are active regardless; this is the map.)
 - Read `pipeline/board/PHASE_STATUS.md` for the operational Phase board and current next-task source (`project_brain/AUTHORITY.md` points to it as Phase authority).
@@ -497,7 +501,7 @@ Installed external-skill source record, 2026-06-16:
 > recurring mandate, not a one-off: whenever such material arrives, run the loop
 > below by default and report as 통보 (no need to re-ask permission to mine it).
 > Fixed pipeline:
-> 1. **Mine** with the `material-analyst` role → `pipeline/material_intake/` record + (for cross-project assets) a `~/aibrain/library/ABSORPTION_LEDGER.md` entry (출처→자산→모듈). Liked posts are preference-sensitive: record the project mapping, not the raw dump (privacy).
+> 1. **Mine** with the `material-analyst` role → `pipeline/material_intake/` record + (for cross-project assets) a `~/aibrain/guide/LEDGER.md` entry (출처→자산→모듈). Liked posts are preference-sensitive: record the project mapping, not the raw dump (privacy).
 > 2. **Cluster** into system-upgrade themes (P0 / 0-ARCH) — never one IMP per liked post. Each example becomes a fixture/evidence vector under a named contract.
 > 3. **Vet** any candidate MCP/skill through the External Skill / Plugin / MCP Vetting Gate (8 threat categories) before claiming it is installed; install only on explicit 대표님 approval. Distinguish "referenced" from "installed".
 > 4. **Verify live** that an installed tool actually works (doctor/health/sample call) before relying on it, and record the evidence (commit SHA, path, sample output) like the 2026-06-16 install records above.
@@ -509,12 +513,12 @@ Installed external-skill source record, 2026-06-16:
 > place to absorb *from*. When this project builds or settles a reusable asset (skill,
 > hook, doctrine, methodology, pattern, tool) that is **useful cross-project** (not
 > bound to crypto domain logic), promote it UP so other projects (STOCKBOT, future)
-> can adopt it. Doctrine/procedure SSOT = `~/aibrain/library/shared/instructions/CONTRIBUTION_LOOP.md`.
+> can adopt it. Doctrine/procedure SSOT = `~/aibrain/guide/CONTRIBUTION_LOOP.md`.
 > Flow: ① ask "useful beyond this repo?" on asset completion ② generalize (strip
 > project paths/symbols/keys — keep the concrete original here, aibrain holds the
-> general form) ③ place in `~/aibrain/library/shared/patterns/` (general) or
+> general form) ③ place in `~/aibrain/main/instructions/` (general) or
 > `domains/<d>/` (domain-specific) with frontmatter `origin: project:crypto` +
-> `maturity` ④ register a row in `~/aibrain/library/ABSORPTION_LEDGER.md` §1-c. Not a
+> `maturity` ④ register a row in `~/aibrain/guide/LEDGER.md` §1-c. Not a
 > gate — a standing self-ask; code guards unchanged. First contribution (2026-06-27):
 > `shared/patterns/repo-file-organization.md`.
 
@@ -559,7 +563,7 @@ research note, article, strategy document, or external documentation:
 - Route each idea as `apply now`, `REGISTRY candidate`, `Phase defer`, or
   `reject`.
 - Update `pipeline/board/REGISTRY.md` only when an extracted idea is
-  concrete enough to track; create `~/aibrain/library/domains/crypto/ideas/IMP-XXX_*.md`
+  concrete enough to track; create `~/aibrain/domains/invest/crypto/ideas/IMP-XXX_*.md`
   only when a detailed spec is needed.
 - Do not update `PHASE_STATUS.md` from source material alone. Phase status
   changes require implementation evidence and tests.

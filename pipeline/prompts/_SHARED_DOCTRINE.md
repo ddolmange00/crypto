@@ -4,6 +4,12 @@
 > 핵심 규율. 각 역할 프롬프트는 이 파일을 중복 복사하지 말고 **참조**한다(드리프트 방지). wrapper 는
 > 이 중 ①~④의 한 줄 요약만 임베드(항상 로드), 상세는 본 파일 + 역할 SSOT.
 > 상위 권위: `CLAUDE.md` §0 · `AGENTS.md` · `.claude/rules/codex_delegation.md`. 충돌 시 그쪽 우선.
+>
+> **🔗 aibrain 통일 표준 상속(2026-07-02):** 이 규율은 `~/aibrain/main/agents/` 통일 표준을 상속한다 —
+> `DOCTRINE.md`(규율)·`ROLES.md`(원형×방법)·`DISPATCH.md`(소환)·`REVIEW.md`+`deep-review.js`(검수)·
+> `~/aibrain/main/instructions/PIPELINE.md`(5단계 흐름). **①사실규율·②역할분업·④출력계약·⑥드리프트 = aibrain generic 규율과 동일(최신 SSOT=aibrain)**,
+> **⓪의도우선·③안전경계(mainnet carve-out)·⑤권위파일 = CRYPTO 고유(보존).** 전역 에이전트 `~/.claude/agents/`(researcher·code-reviewer·test-auditor)도 범용 소환 가능
+> — 단 **본 프로젝트 `researcher`(코드전용, no-Bash)가 전역 researcher를 오버라이드**(의도적: 웹조사는 agent-reach 직접). CRYPTO 고유 규율은 아래 무엇도 삭제되지 않음.
 
 ---
 

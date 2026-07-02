@@ -4,6 +4,8 @@ Project-scoped Claude Code sub-agents. Each is a thin native wrapper around the
 canonical role spec in `pipeline/prompts/<role>.md` (SSOT) — the body summarizes
 the role and points back to the prompt so content never drifts.
 
+> **🔗 aibrain 통일 표준 상속(2026-07-02):** 규율·원형·소환·검수·파이프라인 = `~/aibrain/main/agents/`(DOCTRINE·ROLES·DISPATCH·REVIEW·deep-review.js) + `~/aibrain/main/instructions/PIPELINE.md`. **전역 에이전트**(모든 프로젝트 자동 소환) `~/.claude/agents/`: `code-reviewer`·`test-auditor`(범용 검수) — CRYPTO 11개 도메인 에이전트와 병용. ⚠️ **전역 `researcher` ↔ 본 프로젝트 `researcher` 이름충돌 → 프로젝트가 오버라이드**(의도적: CRYPTO researcher=코드전용 no-Bash, 웹조사는 agent-reach 직접). CRYPTO 도메인 에이전트(safety-reviewer·backtester 등)는 전역이 대체 못 함(보존).
+
 **Shared doctrine (always-on).** Every wrapper references
 `pipeline/prompts/_SHARED_DOCTRINE.md` (§⓪ owner-intent/architecture-before-example · §① fact-discipline 0-A/0-D · §② role-division
 breadth-vs-independent-S0/S1 · §③ safety boundary: mainnet *public* market-data GET

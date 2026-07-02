@@ -4,7 +4,7 @@ Runs one backtest over ``--years`` history, then splits the closed
 trades chronologically: first ``(1 - oos_ratio)`` portion = In-Sample
 (IS), final ``oos_ratio`` portion = Out-of-Sample (OOS). Computes
 metrics on each split and applies acceptance criteria from
-``~/aibrain/library/domains/crypto/ideas/IMP-031_walk_forward.md``:
+``~/aibrain/domains/invest/crypto/ideas/IMP-031_walk_forward.md``:
 
     OOS PF  ≥ IS PF  × 0.7      (성능 유지율 70%)
     OOS WR  ≥ IS WR  − 5%p      (승률 하락 5%p 이내)

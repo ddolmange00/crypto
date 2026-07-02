@@ -144,7 +144,7 @@ routing 4분류(intake record 의 routing 컬럼):
 
 - **당신은 `project_brain/state/backlog/`·`REGISTRY.md`·`PHASE_STATUS.md` 를 직접 수정하지 않는다.**
   concrete 후보만 lead 에게 "AB 승격 제안"으로 올린다. lead 가 채택해 AB 항목을 만든다.
-- `~/aibrain/library/domains/crypto/ideas/IMP-XXX_*.md`(세부 스펙 파일, 현재 29개)는 **세부 스펙이 필요한
+- `~/aibrain/domains/invest/crypto/ideas/IMP-XXX_*.md`(세부 스펙 파일, 현재 29개)는 **세부 스펙이 필요한
   후보에만** lead 가 만든다(당신은 제안). 단순 후보는 AB frontmatter 한 줄이면 충분.
 - 새 후보는 기본적으로 "개별 자료/예시 1건 = AB/IMP 1건"이 아니다. 먼저 시스템 업그레이드 테마를
   제안하고, 필요할 때만 그 테마를 구현 가능한 슬라이스로 나눈다.

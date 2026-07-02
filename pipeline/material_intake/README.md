@@ -71,7 +71,7 @@ name.
 6. Promote only verified ideas:
    - Update `pipeline/board/REGISTRY.md` only when the idea is concrete
      enough to track.
-   - Create `~/aibrain/library/domains/crypto/ideas/IMP-XXX_*.md` only when the idea needs
+   - Create `~/aibrain/domains/invest/crypto/ideas/IMP-XXX_*.md` only when the idea needs
      a detailed spec.
    - Update `PHASE_STATUS.md` only when implementation/test evidence exists.
 
@@ -102,6 +102,6 @@ name.
 | `pipeline/prompts/material_idea_analyst.md` | Copy-paste prompt for source-material analysis and idea extraction. |
 | `pipeline/material_intake/TEMPLATE.md` | Copy structure for each source-based extraction. |
 | `pipeline/board/REGISTRY.md` | Tracks concrete improvement ideas after intake triage. |
-| `~/aibrain/library/domains/crypto/ideas/*.md` | Detailed specs for promoted IMPs. |
+| `~/aibrain/domains/invest/crypto/ideas/*.md` | Detailed specs for promoted IMPs. |
 | `pipeline/board/PHASE_STATUS.md` | Active Phase board. Do not mark complete from source review alone. |
 | `pipeline/results/session_*` | Completed work result, including which material intake records were used. |

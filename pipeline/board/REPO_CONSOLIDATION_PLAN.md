@@ -36,10 +36,10 @@
 | 세션 증거 | `pipeline/results/` | + 가지치기 정책(Phase 2) |
 | 범용 작업도리/가드 | `AGENTS.md` + `aibrain/engine/POLICY·APPROVAL` | engine 유지 |
 | 영속 사실(메모리) | `~/.claude/.../memory/` | 유지 |
-| 교차프로젝트 지식창고 | `~/aibrain/library/`(흡수원장) | 방금 구축 |
+| 교차프로젝트 지식창고 | `~/aibrain/`(흡수원장) | 방금 구축 |
 | 동결 이력 | `pipeline/board/REGISTRY.md` + git | append-only |
 
-> 한 줄 규칙: **설계=improvements · 슬라이스=flow · 증거=results · 도리=AGENTS+engine · 사실=memory · 지식=~/aibrain/library.** 그 외 신규 doc은 이 중 하나에 귀속 못 하면 만들지 않는다.
+> 한 줄 규칙: **설계=improvements · 슬라이스=flow · 증거=results · 도리=AGENTS+engine · 사실=memory · 지식=~/aibrain.** 그 외 신규 doc은 이 중 하나에 귀속 못 하면 만들지 않는다.
 
 ---
 
@@ -59,7 +59,7 @@
 - **4-1. 외부 백업:** `aibrain/{state,knowledge,_maps,_inbox,research,CHARTER.md,MISSION.md}` → `~/CRYPTO_aibrain_state_archive_<날짜>.tar.gz` 후 워킹트리에서 제거(git rm). **engine/·AUTHORITY/PROFILE/CHECKS 유지**(도리 참조 살아있음).
 - **4-2. 브레인 툴링 스크립트 처리:** `scripts/{aibrain_dashboard.py, daily_briefing.py, aibrain_validate_state.py}` = aibrain/state 소비 → 휴면. 옵션: (a) `scripts/dormant/` 이동 (b) 삭제(git 복구). **봇 무관**(런타임 비의존 검증됨).
 - **4-3. 참조 갱신(23곳):** CLAUDE.md 부트스트랩(L7~13)을 **"aibrain = 휴면 아카이브, 현 운영 = PHASE_STATUS+flow+memory"** 로 재작성. `aibrain/engine/POLICY·APPROVAL·CHECKS` 참조(L11,25,43)는 **유지**(engine 살림). AGENTS.md 14곳 동일 원칙으로 정정.
-- **결정 필요(대표님):** ① aibrain/knowledge/ideas 306개 중 살릴 것? (대부분 superseded 추정 — 표본검토 후 가치분만 ~/aibrain/library 또는 memory 로 승격) ② CHARTER/MISSION 내용은 PHASE_STATUS 북극성으로 대체됨 — 폐기 OK?
+- **결정 필요(대표님):** ① aibrain/knowledge/ideas 306개 중 살릴 것? (대부분 superseded 추정 — 표본검토 후 가치분만 ~/aibrain 또는 memory 로 승격) ② CHARTER/MISSION 내용은 PHASE_STATUS 북극성으로 대체됨 — 폐기 OK?
 
 ---
 

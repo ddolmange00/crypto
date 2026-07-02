@@ -66,7 +66,7 @@ data_rollup prune 대상 = **5종만**(entry_decisions·shadow_trades·trade_jou
 
 ## 2. 설계 원칙
 
-1. **데이터가 1급 시민.** 경로 SSOT·분류·보존정책·양식을 코드처럼 거버넌스. (repo-file-organization 패턴 적용 — `~/aibrain/library/shared/patterns/`.)
+1. **데이터가 1급 시민.** 경로 SSOT·분류·보존정책·양식을 코드처럼 거버넌스. (repo-file-organization 패턴 적용 — `~/aibrain/main/instructions/`.)
 2. **경로 SSOT = `config/settings.py` 단일.** `parents[N]`·상대문자열·호출부 하드코딩 전부 settings 필드로 수렴. 이동·리팩터 안전.
 3. **기능별 2-레벨 분류** (sprawl 억제 — 폴더 과다 금지). 아래 §3.
 4. **보존정책 명시.** 모든 append 스트림은 prune/cap/rotation 중 하나를 가진다(무한증가 0).

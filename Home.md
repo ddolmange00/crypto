@@ -9,7 +9,7 @@ tags: [crypto, moc, home]
 # 🏠 CRYPTO_PROJECT — Home (탐색 허브 / MOC)
 
 > 프로젝트 전체를 한 곳에서. 링크는 **항상** 작동, 아래 표는 **Dataview 설치 시** 자동 갱신.
-> 계층: **board**(큰틀) → **flow**(엔진별) → **tasks**(지금 작업) → **results**(완료증거) + **~/aibrain/library**(지식).
+> 계층: **board**(큰틀) → **flow**(엔진별) → **tasks**(지금 작업) → **results**(완료증거) + **~/aibrain**(지식).
 
 ---
 
@@ -37,7 +37,7 @@ TABLE file.mtime AS 수정 FROM "pipeline/results" WHERE file.name != "SESSION_R
 ```
 
 ## 📚 지식·아이디어 (외부 vault)
-- `~/aibrain/library/` — 도메인 큐레이션 + **흡수원장**(출처→자산→모듈). crypto 도메인: ideas·architecture·research intake.
+- `~/aibrain/` — 도메인 큐레이션 + **흡수원장**(출처→자산→모듈). crypto 도메인: ideas·architecture·research intake.
 - 프로젝트에 필요한 자산은 여기서 꺼내 flow에 분배.
 
 ## 🗺️ 핵심 도리·안전

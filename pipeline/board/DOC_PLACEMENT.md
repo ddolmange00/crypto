@@ -19,9 +19,9 @@ tags: [crypto, governance, placement]
 | 엔진별 계획·설계·자료조사 | `flow/<layer>/<pkg>/` (plan·research·설계 co-located) | 엔진당 1곳, **날짜 누적** |
 | **지시 1건 활성 작업기록(설계계획→구현)** | `pipeline/tasks/YYYY-MM-DD_<slug>.md` | **임시 scratch — 완료시 distill 후 삭제** |
 | 세션 결과·증거 | `pipeline/results/session_<날짜>_<주제>.md` | 세션당 1개 |
-| 외부자료 마이닝 기록 | `pipeline/material_intake/` + `~/aibrain/library/ABSORPTION_LEDGER.md` | intake 레코드 + 흡수 매핑 |
+| 외부자료 마이닝 기록 | `pipeline/material_intake/` + `~/aibrain/guide/LEDGER.md` | intake 레코드 + 흡수 매핑 |
 | 영속 사실(교훈·선호·결정) | memory 파일(자동 recall) | 사실당 1개 원자 파일 |
-| 교차프로젝트 지식·스킬·도구 | `~/aibrain/library/`(domains/shared/_registry) | 라이브러리 + 흡수원장 |
+| 교차프로젝트 지식·스킬·도구 | `~/aibrain/`(guide·main·domains 3버킷) | 활용가이드 + 공용키트 + 도메인지식 + 흡수원장(guide/LEDGER) |
 | backlog 이력 | `pipeline/board/REGISTRY.md`(동결) | append-only 아카이브 |
 | 범용 행동도리·가드 | `AGENTS.md` + `project_brain/engine/POLICY.md`·`APPROVAL.md` | 도리 SSOT |
 | 정적 레퍼런스(불변자료) | `docs/`(REFERENCES_100·architecture 등) | 읽기전용 참고 |
