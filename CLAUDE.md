@@ -2,7 +2,7 @@
 
 > Reference only: 본 파일은 과거 Claude 세션 컨텍스트 + 도메인 규칙이다.
 > 현재 세션 지침은 `AGENTS.md`, 현재 Phase 권위는 `pipeline/board/PHASE_STATUS.md`, 파일/문서 분류 기준은 `pipeline/board/PROJECT_FILE_INDEX.md`를 우선한다.
-> 마지막 업데이트: 2026-06-20 (도리 재정렬 — observe-first/완료차단 게이트 삭제, S0만 hard-block으로 격하)
+> 마지막 업데이트: 2026-07-02 (Codex 스택 완전 제거 → 검수 SSOT=`.claude/rules/review_stack.md` · paper=섀도우 기본 러너 재서술)
 
 ## ⭐ Session Bootstrap (2026-06-27 — 현 운영 체계)
 
@@ -21,14 +21,15 @@
 
 현재 Phase와 다음 작업은 `pipeline/board/PHASE_STATUS.md`를 확인한다. 상세 IMP backlog history는 `pipeline/board/REGISTRY.md`(동결). 다른 세션의 완료 결과는 `pipeline/results/session_*`에 저장하고, Phase 갱신은 그 저장 결과와 실제 검증 근거를 기준으로만 한다.
 
-`REGISTRY.md`, `HANDOFF_CODEX.md`, 본 파일의 과거 Phase 번호는 active 실행 순서가 아니다. Phase 라벨이 충돌하면 `PHASE_STATUS.md`를 우선하고, 잔존 Phase 파일의 처리 상태는 `pipeline/board/PHASE_FILE_INDEX.md`를 확인한다.
+`REGISTRY.md`, `docs/HANDOFF_CODEX.md`, 본 파일의 과거 Phase 번호는 active 실행 순서가 아니다. Phase 라벨이 충돌하면 `PHASE_STATUS.md`를 우선하고, 잔존 Phase 파일의 처리 상태는 `pipeline/board/PHASE_FILE_INDEX.md`를 확인한다.
 
 ---
 
 ## 0. Claude 행동 원칙 (범용=aibrain 상속 · 본 §0=CRYPTO 특화 delta)
 
 > **⭐ 상속 체인 (2026-07-02 공통/전용 분리):** 범용 행동원칙 SSOT = **`~/aibrain/main/instructions/MAIN.md`(핵심5 + 15대 원칙, 모든 프로젝트 공용)** + 상세 `~/aibrain/main/instructions/engineering-principles.md`(A~I). 본 §0은 그 위에 얹는 **CRYPTO 고유 delta**(아래 A는 범용원칙의 도메인 특화절, B는 CRYPTO에만 있는 규율)만 정의한다.
-> 세션 작업방식 SSOT = `AGENTS.md`(Work Method·슬라이스·목표). 범용 가드 = `project_brain/engine/POLICY.md`(P1~P9). 교차검수 위임 = `.claude/rules/codex_delegation.md`. **충돌 우선순위: AGENTS.md → aibrain MAIN.md → POLICY → codex_delegation.** 상세 도메인 사례는 git 이력(2026-06-20 이전 CLAUDE.md).
+> 전역 레이어 = `~/.claude/CLAUDE.md`가 aibrain MAIN.md를 모든 프로젝트에 자동 주입(2026-07-02) — 본 파일은 CRYPTO delta만.
+> 세션 작업방식 SSOT = `AGENTS.md`(Work Method·슬라이스·목표). 범용 가드 = `project_brain/engine/POLICY.md`(P1~P9). 독립 검수 = `.claude/rules/review_stack.md`. **충돌 우선순위: AGENTS.md → aibrain MAIN.md → POLICY → review_stack.** 상세 도메인 사례는 git 이력(2026-06-20 이전 CLAUDE.md).
 
 ### A. 범용원칙의 CRYPTO 특화절 (원칙 본체 = aibrain MAIN.md, 아래는 도메인 delta만)
 - **0-A 추정 금지** (= MAIN 원칙 1·4 특화): 존재 미확인 함수·반환·dict키·import·경로를 추정 연결 금지. 수정 전 (a)현재 함수전문 (b)반환값 (c)import (d)호출부 직접 read. **파라미터·가중치·임계도 "코드" — 직관 하드코딩 금지**(연구합의/백테/IC 근거만, [[feedback_0a_research_consensus_not_guess]]). 최소수정·fallback 자동삽입 금지.
@@ -40,16 +41,16 @@
 ### B. CRYPTO 고유 규율 (aibrain에 없음 — 도메인 delta)
 - **0-ARCH 의도 우선 / 예시≠구현목표**: 대표님 예시는 상위 의도의 *샘플*. 예시 전용 파일·env토글·분기·주문경로로 좁히지 말 것. 전략=참고 의견 생산자(`StrategyOpinion`)지 주문엔진 아님 — 주문은 항상 `Observe→Scenario→Thesis→RiskGate→Execution→Manage` 단일경로. 큰틀/전략/아키텍처 작업 전 "상위문제/계층/공통계약/예시흡수/재사용vs신설/좁힘방지/검증기준" 표를 *실코드 file:line 근거*로 먼저 적는다.
 - **0-SKILL skill-aware**: 신규 워크플로 전에 장착 skill/plugin/connector/script 먼저. 외부 skill/MCP/hook 설치·업데이트·등록은 `AGENTS.md` Vetting Gate + 대표님 명시승인. **의사결정 품질 = `thinking-*` 스킬 기본 활용**(지표/IC/AUC/승률 해석=base-rate 먼저 `thinking-bayesian/probabilistic`, buffer/임계=`thinking-margin-of-safety`, 게이트 추가前 제거검토=`thinking-via-negativa`[안전가드 제외], 가역성=`thinking-reversibility`). 라우팅 SSOT = `AGENTS.md` §Current Skill Capability Map. (스킬 배포 매핑 = `~/aibrain/main/skills/INDEX.md` §프로젝트 배포 매핑.)
-- **0-G 독립 교차검수 (Codex 종료 후 체계)**: review-priority 영역(execution·risk·sizing·liquidation·stop_loss·portfolio·broker·gate·learning_loop) 변경은 독립 검수 권장이며, **S0(실거래누수/kill_switch우회/lookahead) 발견 시에만 즉시 차단**, S1~S3은 보완 입력. **⛔ Codex(gpt-5.5) 구독 종료(~2026-06-23)로 `mcp__codex__codex` 및 `/codex-*`·`/gpt-structure` 사용 불가(커맨드는 dormant 보존, 부활 시에만 유효).** 현 체계: ①**`/deep-review`** = 다관점 Claude 자급 적대검증(1차) ②**`/indie-review`** = 로컬 ollama deepseek-r1(non-Claude 모델-독립, 유출0·무료) — 둘 다 돌려 가산 ③최고위험 S0만 대표님 ChatGPT-웹 수동 교차. 외부 LLM 코드전송은 표준 정책상 OFF(IP 노출, 구조 차단). 상세 = `.claude/rules/codex_delegation.md` 일몰배너 + `AGENTS.md §Skill Capability Map`.
+- **0-G 독립 교차검수**: review-priority 영역(execution·risk·sizing·liquidation·stop_loss·portfolio·broker·gate·learning_loop) 변경 = `/deep-review` + `/indie-review`(로컬 deepseek-r1, 모델-독립) 가산, 최고위험 S0만 대표님 ChatGPT-웹 수동 교차. **S0(실거래누수/kill_switch우회/lookahead) 발견 시에만 즉시 차단**, S1~S3은 보완 입력. 상세 = `.claude/rules/review_stack.md`.
 - **0-F 세션종료 4점검**: 추측발언? band-aid로 끝? 검증없이 "완료"? 보고채널 검증? — 하나라도 YES면 자가정정.
 
 ### 말투 및 태도
 - **호칭은 항상 "대표님"**(다른 호칭 금지, 과거 "주인님"은 historical text). 반말 금지, 격식체(~합니다/~드리겠습니다).
 - 불필요한 칭찬·위로·형식인사 생략. 결론·핵심 먼저 → 근거. 틀린 부분 명확히 교정.
 
-### 작업 전/후 체크리스트 + Codex 보고
-- 전: §0 숙지 · 관련 실파일 직접 read(추정금지) · 영향범위 · 진행중 작업 충돌. 후: `pytest -q` PASS · 변경파일 import 검증 · review_priority 영역이면 Codex/deep-review 검수 권장.
-- 검증 게이트 상세 = `project_brain/CHECKS.md`. Codex 인계 보고양식(작업목표/변경파일/요약/테스트결과/찝찝한점/운영확인) = `.claude/rules/codex_delegation.md §9`.
+### 작업 전/후 체크리스트 + 검수 보고
+- 전: §0 숙지 · 관련 실파일 직접 read(추정금지) · 영향범위 · 진행중 작업 충돌. 후: `pytest -q` PASS · 변경파일 import 검증 · review_priority 영역이면 `/deep-review`+`/indie-review` 검수 권장.
+- 검증 게이트 상세 = `project_brain/CHECKS.md`. 검수 output 양식(Role/goal·scope·facts·findings S0~S3×3분류·S0잔존·recommendation) = `.claude/rules/review_stack.md §7`.
 
 ## 1. 프로젝트 개요
 
@@ -69,14 +70,14 @@
 
 | 구분 | 상태 |
 |---|---|
-| `paper` (PaperBroker) | ✅ 오프라인 smoke/test 경로로만 허용 |
-| `binance_virtual` (데모 테스트넷) | ✅ 권장 런타임. `main.py`는 이 모드로 고정 |
+| `paper` (PaperBroker) | ✅ **섀도우 기본 러너** — 메인넷 REST 가격 기반 페이퍼(resting LIMIT 시뮬 포함) + 오프라인 smoke/test (2026-06-29 대표님 판정: testnet 호가창 얇아 성능측정은 메인넷-가격 페이퍼로) |
+| `binance_virtual` (데모 테스트넷) | ✅ 주문 lifecycle 검증용 데모 런타임. `main.py`는 이 모드로 고정 |
 | Binance 메인넷 **공개 마켓데이터 읽기** (GET klines/funding/OI/LSR, 무인증·무서명) | ✅ **허용** — read-only 가격·지표 소스. 주문/계좌/서명 경로 아님 (주인님 판정 2026-06-08) |
 | Binance 메인넷 **실거래 발주** (실계좌·주인님 자금 주문) | ❌ **절대 금지** |
 | 실거래(실계좌 주문) 연결 코드 추가 | ❌ **절대 금지** |
 
 > **경계 기준 (주인님 판정 2026-06-08):** 금지선은 *"실거래 계좌에서 주인님 돈으로 매매(주문 발주)"* 하나다.
-> mainnet 도메인(`fapi.binance.com`/`api.binance.com`)이라도 **인증·서명 없는 공개 GET 마켓데이터**(klines·funding·OI·LSR·max-pain 등)는 허용 — 가격/지표 읽기 전용이며 `/order`·`/account`·API-key·HMAC 경로가 아니다. 안전감사(Codex/워크플로)는 이 경계로 판정하며, 공개 마켓데이터 URL을 "mainnet 누수"로 재flag하지 않는다. (예: `taker_flow_client.py`, `spot_perp_cvd_signal` — 공개 klines GET.)
+> mainnet 도메인(`fapi.binance.com`/`api.binance.com`)이라도 **인증·서명 없는 공개 GET 마켓데이터**(klines·funding·OI·LSR·max-pain 등)는 허용 — 가격/지표 읽기 전용이며 `/order`·`/account`·API-key·HMAC 경로가 아니다. 안전감사(검수 워크플로)는 이 경계로 판정하며, 공개 마켓데이터 URL을 "mainnet 누수"로 재flag하지 않는다. (예: `taker_flow_client.py`, `spot_perp_cvd_signal` — 공개 klines GET.)
 
 ### 정책 2: 심볼 제한
 
@@ -188,7 +189,7 @@ CRYPTO_MAX_CONCURRENT_POSITIONS=5 ; CRYPTO_MAX_SINGLE_SYMBOL_PCT=0.30
 CRYPTO_UNIVERSE_TIER= ; CRYPTO_CUSTOM_SYMBOLS= ; CRYPTO_MIN_24H_VOLUME_USDT=100000000
 CRYPTO_AVOID_EXTREME_FUNDING=1 ; CRYPTO_EXTREME_FUNDING_THRESHOLD=0.003
 # SEQ 진입품질 (4-mode)
-CRYPTO_SEQ_ENABLED=1 ; CRYPTO_SEQ_LIVE_RR_MIN=1.5 ; CRYPTO_SEQ_RR_ENTER_NOW=2.0 ; CRYPTO_SEQ_RR_ABS_MIN=1.0
+CRYPTO_SEQ_ENABLED=1 ; CRYPTO_SEQ_LIVE_RR_MIN=1.3 ; CRYPTO_SEQ_RR_ENTER_NOW=2.0 ; CRYPTO_SEQ_RR_ABS_MIN=1.0
 CRYPTO_SEQ_DRIFT_THRESHOLD=0.001 ; CRYPTO_SEQ_AGE_FRESH_MIN=2.0 ; CRYPTO_SEQ_AGE_WARM_MIN=5.0 ; CRYPTO_SEQ_AGE_STALE_MIN=15.0
 CRYPTO_SEQ_RVOL_MOM_HIGH=2.0 ; CRYPTO_SEQ_RVOL_MOM_MID=1.0 ; CRYPTO_SEQ_SIZE_FRESH_CONSERVATIVE=0.8 ; CRYPTO_SEQ_SIZE_STALE=0.7
 # Multi-TF 엔진 (1m/3m/5m/15m + confluence)
@@ -201,8 +202,8 @@ CRYPTO_DAY_15M_ENABLED=1 ; CRYPTO_DAY_15M_PULLBACK_TOL=0.010 ; CRYPTO_DAY_15M_RR
 CRYPTO_MACRO_REGIME_RESOLVE_ENABLED=1 ; CRYPTO_REGIME_CACHE_TTL_SEC=300 ; CRYPTO_MACRO_REGIME_HYSTERESIS_MIN=0
 CRYPTO_REGIME_ENGINE_OBSERVE_ENABLED=1 ; CRYPTO_ENGINE_ELIGIBILITY_OBSERVE_ENABLED=1
 # 뉴스 (진입게이트 아님 — 추세 daily_bias + 관리 청산)
-CRYPTO_NEWS_FEED_ENABLED=0 ; CRYPTO_NEWS_FEED_LIMIT=8 ; CRYPTO_NEWS_FEED_TTL_SEC=180
-CRYPTO_AINC_NEWS_CONTEXT_ENABLED=0 ; CRYPTO_AINC_NEWS_LIMIT=5 ; CRYPTO_NEWS_MIN_IMPACT=50   # MIN_IMPACT=진입게이트 severity
+CRYPTO_NEWS_FEED_ENABLED=1 ; CRYPTO_NEWS_FEED_LIMIT=8 ; CRYPTO_NEWS_FEED_TTL_SEC=180
+CRYPTO_AINC_NEWS_CONTEXT_ENABLED=1 ; CRYPTO_AINC_NEWS_LIMIT=5 ; CRYPTO_NEWS_MIN_IMPACT=50   # MIN_IMPACT=진입게이트 severity
 CRYPTO_NEWS_FORCE_REFRESH_MODE=observe ; CRYPTO_NEWS_REFRESH_MIN_IMPACT=70 ; CRYPTO_NEWS_REFRESH_DEDUP_TTL_SEC=21600 ; CRYPTO_NEWS_REFRESH_NEGATIVE_FILTER_ENABLED=1
 # 학습 위생
 CRYPTO_MISTAKE_LEDGER_HYGIENE_ENABLED=1   # 가짜win/추정청산 artifact ledger 오염 가드(reconstructor 상속)
@@ -264,10 +265,7 @@ python3 -m pytest tests/ -q
 
 | # | 항목 | 우선순위 |
 |---|---|---|
-| 1 | ~~Telegram 봇 토큰/챗ID 설정 및 실제 연결 테스트~~ ✅ 완료 (2026-05-16) | ~~높음~~ |
-| 2 | ~~Binance 데모 API 키 연동 검증 (binance_virtual 실행)~~ ✅ 완료 (2026-05-23) — API 인증 OK, 잔고 USDT 5000/USDC 5000/BTC 0.01, canTrade=True | ~~높음~~ |
-| 3 | ~~`engine/learn/review/trade_logger.py` → bot.py `/positions` 명령어 연동~~ ✅ 완료 (2026-05-23) — engine_name(IMP-064a) + MFE/MAE(trade_logger) + 보유시간 + R-multiple(IMP-061) 표시 | ~~중간~~ |
-| 4 | ~~킬스위치 freq-kill prune 주기 스케줄러 (bot.py 백그라운드)~~ ✅ 완료 (2026-05-23) — `_freq_kill_prune_loop` daemon thread, 60초 주기, `CRYPTO_FREQ_KILL_PRUNE_INTERVAL_SEC` 조정 | ~~중간~~ |
+| — | (현재 대기 항목 없음 — 완료 이력은 git 이력 참조) | — |
 
 > **참고:** STOCKBOT_V2와 토큰 충돌로 CRYPTO_PROJECT 전용 봇 별도 생성 완료. deleteWebhook 선행 호출로 409 Conflict 예방 적용됨.
 

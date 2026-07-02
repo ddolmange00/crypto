@@ -27,13 +27,13 @@
 - 권위 파일(AUTHORITY가 가리키는 SSOT) 교체
 - 엔진 sync overwrite(per-project engine을 master로 덮기)
 
-### 도메인 위험 (CHARTER에서 추가 지정)
-- 각 프로젝트가 CHARTER.md `forbidden`/`approval_required`에 도메인 위험을 추가한다.
+### 도메인 위험 (프로젝트 안전 SSOT에서 추가 지정)
+- 각 프로젝트가 자신의 안전 SSOT(CRYPTO = CLAUDE.md §2 + AGENTS.md Highest-Priority Rules)에 `forbidden`/`approval_required` 도메인 위험을 지정한다.
 
 ---
 
 ## ⛔⛔ 영구 금지 (승인으로도 불가)
-- 프로젝트 CHARTER가 "절대 금지"로 선언한 것 (예: CRYPTO의 실거래 발주).
+- 프로젝트 안전 SSOT(CRYPTO = CLAUDE.md §2 + AGENTS.md Highest-Priority Rules)가 "절대 금지"로 선언한 것 (예: CRYPTO의 실거래 발주).
   → 승인 요청조차 만들지 않는다. 제안 금지.
 
 ---
@@ -60,4 +60,4 @@ approval:
   approved_at: <YYYY-MM-DD HH:MM>
   expires: <조건 또는 일시 — 1회성/이 사이클 한정 등>
 ```
-승인 없는 경계 침범 = POLICY 자가점검 4번 위반 → PITFALLS 등록.
+승인 없는 경계 침범 = POLICY 자가점검 4번 위반 → `.claude/self_dev/LESSONS.md` 등록.

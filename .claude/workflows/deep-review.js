@@ -1,6 +1,6 @@
 export const meta = {
   name: 'deep-review',
-  description: 'CRYPTO_PROJECT 적대적 다관점 자체 검수 하니스: 다양한 실패모델 페르소나 → 각 finding 독립 반증 → completeness critic. Codex 다운/쿼터소진 시 자급 검증 스택(codex_delegation.md §2.4 "Claude 서브 병렬" 티어의 정형화). STOCKBOT_V3 deep-review.js 차용·CRYPTO 적응(렌즈·S0~S3 등급·learning_loop).',
+  description: 'CRYPTO_PROJECT 적대적 다관점 자체 검수 하니스: 다양한 실패모델 페르소나 → 각 finding 독립 반증 → completeness critic. 현행 검수 스택의 상시 1차 검증(review_stack.md §1). STOCKBOT_V3 deep-review.js 차용·CRYPTO 적응(렌즈·S0~S3 등급·learning_loop).',
   phases: [
     { title: 'Attack', detail: '다양한 실패모드 렌즈가 각자 구체 repro 로 코드를 BREAK 시도' },
     { title: 'Refute', detail: '독립 skeptic 이 각 finding 을 반증 시도(오탐 제거)' },
@@ -35,7 +35,7 @@ const DESIGN_BLOCK = designRefs.length
   ? `읽고 코드를 대조할 설계/아키텍처 SSOT:\n${designRefs.map((d) => `  - ${d}`).join('\n')}`
   : '설계 SSOT 미제공 — docstring/주석에서 의도된 계약을 추론하고 그것을 의심하라.'
 
-// CRYPTO severity = codex_delegation.md §4 (S0~S3). 하니스 enum 을 이 등급에 직접 정렬.
+// CRYPTO severity = review_stack.md §3 (S0~S3). 하니스 enum 을 이 등급에 직접 정렬.
 //   S0: real_money_leak(mainnet 실주문 누수, 정책1) / policy_break(kill_switch·심볼제한 우회, 정책2·3) / lookahead(학습·백테 오염)
 //   S1: risk_miscalculation(사이징·레버리지·heat 오산) / stoploss_bug(SL 부호·방향·미발화)
 //   S2: logic_bug / edge_case
@@ -250,7 +250,7 @@ return {
   could_not_break: couldNotBreak,
   completeness,
   note: 'confirmed finding 은 전부 메인이 실코드 grep/Read 로 ground-truth 후에만 채택(맹신 금지, 0-A/0-D). '
-    + 'Claude 자체검수 = 맥락-독립이지 모델-독립 아님(같은 계열 맹점 공유). codex_required(order-path/risk/'
-    + 'learning_loop, codex_delegation §3·§6)의 최고위험 confirmed S0/S1 은 Codex 가용 시 /codex-safety·/codex-quant '
-    + '교차 권장; 불가 시 verdict 에 "deep-review-verified, no cross-model" 명시 + 채택 S0/S1 잔존 시 "완료" 금지(§4 게이트).',
+    + 'Claude 자체검수 = 맥락-독립이지 모델-독립 아님(같은 계열 맹점 공유). review_priority(order-path/risk/'
+    + 'learning_loop, review_stack.md §2·§5)의 최고위험 confirmed S0/S1 은 /indie-review(모델-독립) 교차 권장; '
+    + '불가 시 verdict 에 "deep-review-verified, no cross-model" 명시 + 채택 S0 잔존 시 "완료" 금지.',
 }

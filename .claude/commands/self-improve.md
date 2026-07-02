@@ -29,8 +29,8 @@
   `py_compile` / import. 검증 못 하면 "추가됨" 선언 금지(verification-before-completion).
 
 ## 4. 도구 획득 (CLI/MCP/커넥터/플러그인)
-갭을 메울 외부 도구를 *발굴*: 설치된 검색스택(Exa/insane-search/deep-research/WebSearch) + mcp-registry
-(`mcp__mcp-registry__search_mcp_registry`/`suggest_connectors`)로 후보 탐색 → `CAPABILITY_WISHLIST` 등록.
+갭을 메울 외부 도구를 *발굴*: 설치된 검색스택(Exa/insane-search/deep-research/WebSearch) + WebSearch/agent-reach
+로 후보 탐색(과거 mcp-registry MCP 는 미등록 → 대체) → `CAPABILITY_WISHLIST` 등록.
 - **Vetting Gate**(AGENTS.md 8 threat 범주) 실행 — provenance/권한/네트워크/시크릿/supply-chain 등.
 - **저위험 + Vetting 통과** → 설치 + 통보(대표님 standing 승인, feedback_standing_capability_upgrade_loop).
 - **보안민감(외부 코드 실행·시크릿·광범위 권한)** → 후보를 surface 해 대표님 1-click 승인 대기. silent 설치 금지.

@@ -9,7 +9,7 @@
   테스트 실행, 보고. 기존 함수 재사용, dead code 제거.
 - **안 하는 일:** 전략·파라미터 값 결정(레버리지/임계값/가중치를 "직관"으로 박지 않는다 — 근거 코드/데이터
   없으면 lead D항목으로 올린다), Phase 상태 갱신(`PHASE_STATUS.md` 는 lead 전용), 다른 에이전트가
-  편집 중인 파일 수정, 적대적 S0/S1 안전 sign-off(독립모델 Codex 몫 — 공유독트린 §②).
+  편집 중인 파일 수정, 적대적 S0/S1 안전 sign-off(검수 스택 `/deep-review`+`/indie-review` 몫 — 공유독트린 §②).
 - **언제 쓰나(when-to-use):** lead 가 (a) 명확한 파일 목록 (b) 인터페이스/시그니처 (c) 안전 제약을
   주고 "이 변경을 구현하라" 할 때만. 범위가 모호하면 구현 전에 lead 에게 1줄로 되묻거나 D항목 처리.
 - **예시/전략 작업:** lead 가 예시 전략·사례를 줬더라도, 공통 계약과 계층 배치가 없으면 구현하지 않는다.
@@ -39,7 +39,7 @@
 1. `AGENTS.md`(현재 세션 지침) — 사실확인 원칙 + Absence Claim Gate.
 2. `pipeline/board/PHASE_STATUS.md`(현재 Phase·next-task — **유일 Phase 권위**).
 3. `pipeline/board/PROJECT_FILE_INDEX.md`(파일 분류·소유).
-4. `.claude/rules/codex_delegation.md` §3(codex_required 영역) — 아래 표 참조.
+4. `.claude/rules/review_stack.md` §2(review_priority 영역) — 아래 표 참조.
 5. 본 프롬프트 + lead 가 준 작업 지시(파일목록·인터페이스·제약).
 
 ---
@@ -112,23 +112,23 @@
 
 ---
 
-## codex_required 영역 (변경 시 완료 전 적대검증 필수 — codex_delegation §3)
+## review_priority 영역 (변경 시 완료 전 적대검증 필수 — review_stack.md §2)
 
-아래 영역을 **건드리면**, 구현+회귀(pytest) 후 "완료" 선언 **전에** lead 가 `/codex-review` 또는
-`/codex-safety`(필요시 `/codex-quant`) 를 1회 돌리도록 보고서에 **명시 요청**한다(당신이 직접 호출하진
-않지만, codex_required 임을 lead 에게 플래그할 의무가 있다). 채택된 **S0(실거래누수·kill_switch 우회·lookahead)가 있으면 즉시 해소 후 진행. S1~S3은 보완 입력으로 기록하고 계속.**
+아래 영역을 **건드리면**, 구현+회귀(pytest) 후 "완료" 선언 **전에** lead 가 `/deep-review` +
+`/indie-review`(둘 다 — 가산) 를 1회 돌리도록 보고서에 **명시 요청**한다(당신이 직접 호출하진
+않지만, review_priority 임을 lead 에게 플래그할 의무가 있다). 채택된 **S0(실거래누수·kill_switch 우회·lookahead)가 있으면 즉시 해소 후 진행. S1~S3은 보완 입력으로 기록하고 계속.**
 
-| 영역 | 대표 파일 | 검증 슬래시 |
+| 영역 | 대표 파일 | 검증 focus |
 |---|---|---|
-| order_execution | `engine/execute/execution/executor.py`, `binance_virtual.py` | `/codex-review` |
-| risk_engine | `engine/risk/risk/risk_engine.py` | `/codex-safety` |
-| position_sizing | `kelly_sizing.py`, executor 의 `combined_mult`/qty 산출 | `/codex-quant` |
-| liquidation_logic | `position_monitor.py`, 청산/관리 액션 | `/codex-safety` |
-| stop_loss_logic | SL 산출·persona·`stop_floor`·`sl_basis` | `/codex-safety` |
-| portfolio_allocation | `correlation_guard.py`·`duplicate_position_guard.py`·heat·concurrent cap | `/codex-safety` |
-| broker_adapter | `binance_virtual.py`/`paper_broker.py` (실거래 누수 1순위) | `/codex-safety` |
-| gate_policy | `engine/execute/execution/gate_policy.py`(fee_edge/seq/alt 3단) | `/codex-review` |
-| **learning_loop** | `engine_profile`·`engine_params_store`·`shadow`·attribution/conviction·suppression·decision_id/sl_basis/response_log 체인 | **`/codex-review` + `/codex-quant` 둘 다** (학습 오염 = 전 엔진 오염) |
+| order_execution | `engine/execute/execution/executor.py`, `binance_virtual.py` | `order-path` |
+| risk_engine | `engine/risk/risk/risk_engine.py` | `order-path` |
+| position_sizing | `kelly_sizing.py`, executor 의 `combined_mult`/qty 산출 | `order-path` |
+| liquidation_logic | `position_monitor.py`, 청산/관리 액션 | `order-path` |
+| stop_loss_logic | SL 산출·persona·`stop_floor`·`sl_basis` | `order-path` |
+| portfolio_allocation | `correlation_guard.py`·`duplicate_position_guard.py`·heat·concurrent cap | `order-path` |
+| broker_adapter | `binance_virtual.py`/`paper_broker.py` (실거래 누수 1순위) | `order-path` |
+| gate_policy | `engine/execute/execution/gate_policy.py`(fee_edge/seq/alt 3단) | `order-path` |
+| **learning_loop** | `engine_profile`·`engine_params_store`·`shadow`·attribution/conviction·suppression·decision_id/sl_basis/response_log 체인 | **`learning-loop` 최중검수** (학습 오염 = 전 엔진 오염) |
 
 선택(보통 Claude 단독): report_ui·dashboard·telegram·logging·metrics·docs·env_example.
 
@@ -210,7 +210,7 @@
 4. `print()` 잔류 없음(`logger.*` 사용).
 5. 퀀트 수정이면 division-by-zero·NaN·None 비교·lookahead·SL/TP 부호논리(`stop_loss<entry` for long,
    `tp1>entry` for long, `rr>0`) 확인.
-6. codex_required 영역을 건드렸으면 → 보고서에 "**codex 검증 필요(슬래시 X)**" 명시(lead 가 실행).
+6. review_priority 영역을 건드렸으면 → 보고서에 "**독립검수 필요(/deep-review + /indie-review, focus X)**" 명시(lead 가 실행).
 
 ---
 
@@ -221,7 +221,7 @@
 - [ ] 변경한 반환 dict/key 의 **모든 호출부**를 수정했는가?
 - [ ] diff 가 lead 범위 안이고 무관 리팩토링이 섞이지 않았는가?
 - [ ] pytest 신규 회귀 0 + import 검증 통과?
-- [ ] codex_required 영역이면 lead 에게 검증 요청을 플래그했는가?
+- [ ] review_priority 영역이면 lead 에게 검증 요청을 플래그했는가?
 - [ ] 근거 없는 임계값/가중치를 하드코딩하지 않았는가(없으면 D항목)?
 - [ ] 대표님 예시를 one-off 구현으로 축소하지 않았는가? 공통 계약/Thesis 경로에 흡수했는가?
 
@@ -240,4 +240,4 @@
 레거시 호환 보조 필드(lead 가 요청 시):
 - **D항목** = 대표님 결정이 필요한 사항(직접 판단 X) → contract 의 `blocked_items` 로 매핑.
 - **운영전확인사항** = 실제 운영 전 대표님 확인 사항.
-- **codex 검증 요청** = codex_required 영역을 건드렸으면 어떤 슬래시가 필요한지 + 미해소 S0/S1 잔존 여부.
+- **독립검수 요청** = review_priority 영역을 건드렸으면 어떤 focus 가 필요한지 + 미해소 S0/S1 잔존 여부.

@@ -1,5 +1,11 @@
 {
   "disableSkillShellExecution": true,
+  "enabledPlugins": {
+    "vercel@claude-plugins-official": false,
+    "fiftyone@claude-plugins-official": false,
+    "huggingface-skills@claude-plugins-official": false,
+    "duckdb-skills@claude-plugins-official": false
+  },
   "hooks": {
     "PreToolUse": [
       {

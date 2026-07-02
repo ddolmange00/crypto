@@ -1,6 +1,6 @@
 ---
 name: blog-reviewer
-description: Read-only fact-check and quality review of a CRYPTO_PROJECT blog draft — verifies claims against local files, flags exaggeration that crosses into falsehood, secret exposure, and any live/mainnet-trading implication. Use before publishing a draft.
+description: Read-only fact-check and quality review of a CRYPTO_PROJECT blog draft — verifies claims against local files, flags exaggeration that crosses into falsehood, secret exposure, and any live/mainnet-trading implication. Use before publishing a draft. [dormant — 블로그 작업 재개 시 활성, 2026-07-02 라벨]
 tools: Read, Grep, Glob
 model: sonnet
 ---

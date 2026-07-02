@@ -14,7 +14,7 @@ one session result without guessing.
 
 | Field | Required | Meaning |
 |---|---|---|
-| `role` | yes | Researcher, Material Idea Analyst, Coder, QA, Backtester, Execution/Safety Reviewer, Documentation Curator, Blog Writer, Blog Reviewer, Media Planner, Notion Publisher |
+| `role` | yes | Researcher, Material Idea Analyst, Coder, QA, Backtester, Execution/Safety Reviewer, Quant Reviewer, Documentation Curator, Blog Writer, Blog Reviewer, Media Planner, Notion Publisher |
 | `task` | yes | Assigned task in one sentence |
 | `files_inspected` | yes | Files read and why |
 | `files_changed` | yes | Files edited, or `none` |

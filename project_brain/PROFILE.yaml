@@ -44,7 +44,7 @@ checks:
 # 독립 2차 검증 (안전/위험/학습 영역)
 secondary_review:
   available: true
-  tool: codex                 # mcp__codex__codex (gpt-5.5, high/xhigh)
+  tool: review_stack          # /deep-review + /indie-review (로컬 deepseek-r1, 모델-독립) — .claude/rules/review_stack.md
   required_for: [risk, security, learning, quant, execution]
 
 concurrency:

@@ -44,7 +44,7 @@ STRICT_EXECUTION_PATHS = {
 }
 CODE_SCOPE_PREFIXES = ("engine/", "config/", "scripts/")
 CODE_SCOPE_FILES = ("bot.py", "main.py")
-SELF_PROTECT_EXACT = {".claude/settings.json", "scripts/diagnostics/safety_invariant_check.py"}
+SELF_PROTECT_EXACT = {".claude/settings.json", ".claude/settings.local.json", "scripts/diagnostics/safety_invariant_check.py"}
 SELF_PROTECT_PREFIX = ".claude/hooks/"
 
 SECRET_RE = re.compile(
@@ -172,6 +172,14 @@ def main() -> None:
             "ask",
             f"Editing safety tooling ('{rel}') — confirm this does not weaken the "
             "mainnet/secret guards (regexes, hook wiring, settings).",
+        )
+
+    # Policy 3: kill-switch source edits -> explicit confirmation
+    if rel == "engine/risk/risk/kill_switch.py":
+        _decide(
+            "ask",
+            "Editing kill_switch.py — 정책3(우회 금지) 대상. should_block_entry/exit 의미를 "
+            "약화시키지 않는지 확인 후 진행 (구조 배선은 safety_invariant_check가 감시).",
         )
 
     chunks = []

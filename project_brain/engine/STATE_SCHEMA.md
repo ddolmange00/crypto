@@ -1,5 +1,9 @@
 # STATE_SCHEMA — 상태 파일 규격 (엔진 불변)
 
+> ⚠️ **휴면 스키마 (2026-06-27 project_brain 은퇴):** 본 문서의 `state/` 디렉토리(backlog 등)는
+> 은퇴한 과거 뇌 아카이브 소속 — 현행 active backlog = `pipeline/board/PHASE_STATUS.md` 보드,
+> 이력 = `pipeline/board/REGISTRY.md`(동결).
+
 > 무상태 세션이 drift·중복 없이 재개하려면 상태가 **기계 판독 가능**해야 한다.
 > Markdown 산문만으로는 merge conflict·표류가 난다.
 

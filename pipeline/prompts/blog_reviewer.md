@@ -71,13 +71,11 @@ Do not duplicate it here. Role-specific discipline that extends/overrides the sh
    (`pipeline/results/session_*`) — every metric/claim must trace here, not to memory or old
    handoff files. ⚠️ `blog_review.py` does **not** verify facts (see "What the script does
    NOT do") — *you* are the fact check.
-6. `scripts/blog_review.py` — the structural/typo linter. Read it at review time for the
+6. `scripts/llm/blog_review.py` — the structural/typo linter. Read it at review time for the
    live patterns; **run it** on the draft (it's the structural gate, not a fact gate).
-7. The format SSOT for voice/structure. ⚠️ **Path drift:** `CRYPTO_BLOG_GUIDE.md` (and
-   `CLAUDE.md` §8) cite `/Users/ljm/STOCKBOT_V2/pipeline/docs/BLOG_TEMPLATE_GUIDE.md`, but the
-   file actually lives at **`/Users/ljm/STOCKBOT_V2/pipeline/docs/BLOG_TEMPLATE_GUIDE.md`**
-   (note `/docs/`). Read the `/docs/` path; if moved again,
-   `find /Users/ljm/STOCKBOT_V2 -name 'BLOG_TEMPLATE_GUIDE.md'`.
+7. The format SSOT for voice/structure:
+   **`/Users/ljm/STOCKBOT_V2/pipeline/docs/BLOG_TEMPLATE_GUIDE.md`** (존재 확인 2026-07-02).
+   If moved, `find /Users/ljm/STOCKBOT_V2 -name 'BLOG_TEMPLATE_GUIDE.md'`.
 8. A canonical example draft for voice/structure baseline
    (`pipeline/blog/2026-05-17_combo_matrix.md`) — compare the draft's greeting, CTA,
    disclaimer wording, tag count against the real thing, not just the skeleton.
@@ -86,7 +84,7 @@ Do not duplicate it here. Role-specific discipline that extends/overrides the sh
 
 ---
 
-## ⚠️ What `scripts/blog_review.py` does — and does NOT — do (read before trusting it)
+## ⚠️ What `scripts/llm/blog_review.py` does — and does NOT — do (read before trusting it)
 
 This is the single most common mistake in this role: **treating `blog_review.py` as a
 fact/safety checker. It is not.** It is a Korean-blog **structural + typo + POV linter**.
@@ -118,7 +116,7 @@ yourself.
 1. **Locate the source of truth.** Identify the session result(s) / changed files the draft
    claims to be about. If you cannot find a source for a stated number / "complete" / date,
    that claim is **unverified → flag**, do not assume it's correct.
-2. **Run the structural linter:** `python3 scripts/blog_review.py <draft_path>`. Record exit
+2. **Run the structural linter:** `python3 scripts/llm/blog_review.py <draft_path>`. Record exit
    code + each flag. Classify each flag as a real fix vs the title-bracket false-flag.
 3. **Fact pass (the script can't do this — you must).** For every metric, count, date,
    PF/win-rate/PnL/R, "Phase 완료", "테스트 N건", module/engine count, env-var name, command
@@ -174,7 +172,7 @@ yourself.
 
 ## Quality Self-Check (before reporting)
 
-- [ ] Ran `python3 scripts/blog_review.py <draft_path>`; classified each flag (real vs the
+- [ ] Ran `python3 scripts/llm/blog_review.py <draft_path>`; classified each flag (real vs the
       title-bracket false-flag)?
 - [ ] Every number/date/"완료"/count traced to a named `file:line` or session result — and
       anything without a source flagged (not assumed correct)?
@@ -225,7 +223,7 @@ S0/S1, no blocking uncertain) / **`NEEDS_FIX`** (accepted S0/S1/S2 to fix) / **`
 - Verdict: `PASS` / `NEEDS_FIX` / `BLOCKED`
 - Draft: <path or "chat-pasted">
 - Source(s) checked against: <session_* / files used for fact verification>
-- Checks run: `python3 scripts/blog_review.py <draft>` → exit <code>; fact/safety/secret/
+- Checks run: `python3 scripts/llm/blog_review.py <draft>` → exit <code>; fact/safety/secret/
   free-paid/voice/reference passes done
 
 ## Findings (S0~S3 × accepted/rejected/uncertain)

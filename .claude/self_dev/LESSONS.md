@@ -40,3 +40,29 @@
 - **강점 패턴:** 증상 → 데이터 흐름 역추적(생산자→소비자) → mtime/경로/런타임으로 가설 검증 → 백업 대조.
   → 스킬 `root-cause-trace`(`.claude/skills/root-cause-trace/`) 로 재사용 가능하게 굳힘.
 - **상태:** done (스킬화).
+
+---
+
+## 스킬 도메인 사례 (2026-07-02 스킬 단일화로 이관)
+
+> `root-cause-trace`·`safe-probe` 스킬 SSOT를 `~/aibrain/main/skills/`(일반화판)로 단일화하면서,
+> CRYPTO 프로젝트판 SKILL.md에만 있던 **도메인 구체 사례**를 여기 보존한다(무손실 이관).
+
+### safe-probe — CRYPTO 구체 적용 (원 사고: L-0001)
+- **대상 상태-영속 컴포넌트(이 프로젝트):** `PaperBroker`·`BinanceFuturesVirtualBroker`·`PositionStateStore`·
+  `TradeLogger`·`KillSwitch` — 전부 디스크/공유 상태에 영속.
+- **실사고(2026-06-21):** `PaperBroker(s).submit_order(ETH SELL qty=1.0)` probe가 공유
+  `data/positions_paper.json`에 영속 → 라이브 봇이 그 가짜 포지션을 orphan으로 입양·관리(가짜 TP1).
+- **격리 구체 수단:** ① `settings.data_dir`/생성자 path 인자를 `tempfile.mkdtemp()`로 오버라이드
+  (예: `TradeLogger(log_path=Path(tempfile.gettempdir())/"probe.json")`) ② persist-off 플래그
+  `CRYPTO_PAPER_PERSIST=0` ③ read-only 계산부만(예: fill_price 산출식·gate 판정).
+- **probe 후 검증 대상 파일:** `data/positions_*.json`·`data/trade_log.json` mtime/내용 —
+  바뀌었으면 즉시 백업복원 + 대표님 통보. 봇 가동 중이면 write-write race 주의(가능하면 봇 정지 후).
+- 관련 memory: `project_tp_room_zero_fill_diagnosed`.
+
+### root-cause-trace — CRYPTO 실증 (원 사고: L-0002/L-0003)
+- **실증(2026-06-21):** "대시보드 청산내역 메타 전부 —" → trade_log mtime=06-15(오늘 안 씀) →
+  `_PROJECT_ROOT` 런타임 resolve=`engine/` → dirname×3 버그 발견(모듈 3단계 이동이 근본).
+  표면(대시보드)이 아니라 경로버그가 근본 — 고치자 learning_loop 데이터 누락도 동시 해소(진짜 근본의 신호).
+- **이 프로젝트의 경로 probe 포인트:** `_PROJECT_ROOT`/`settings.data_dir` 런타임 resolve 값 출력.
+- **상태:** 기록 보존용 (스킬 본체 = `~/aibrain/main/skills/{safe-probe,root-cause-trace}/SKILL.md`).

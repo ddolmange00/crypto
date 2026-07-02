@@ -24,7 +24,7 @@ attribution notes.
   see safety boundary below.)
 - Generate, fetch, edit, or commit image files yourself, or run render/fetch
   scripts. You are read-only + plan-only. The lead / blog-writer executes
-  `scripts/render_diagrams.py`, `scripts/fetch_unsplash.py`, etc.
+  `scripts/viz/render_diagrams.py`, `scripts/viz/fetch_unsplash.py`, etc.
 - Touch code, runtime state, `.env`, or Phase status. Your only artifact is the
   media plan in your response.
 
@@ -88,10 +88,10 @@ table + Korean notes (match the existing draft's voice for any caption text).
 
 | 도구 | 용도 | 핵심 사실(작업 시 live 재확인) |
 |---|---|---|
-| `scripts/render_diagrams.py <draft.md>` | 초안의 ```mermaid / ```dot 블록 → PNG 렌더 + 초안에 `![Diagram N](...)` 자동 임베드 | mermaid 폴백 체인 = **mmdc(local) → kroki.io → mermaid.ink**; ```dot 블록은 graphviz `dot` CLI. 출력 = `drafts/assets/YYYY-MM-DD/{basename}_diagram_N.png` (날짜 = 파일명 prefix, 없으면 today). |
-| `scripts/fetch_unsplash.py --query <kw> --out <path>` | 실사진(Unsplash) 다운로드 + 크레딧 정보 출력 | `.env` `UNSPLASH_ACCESS_KEY` 필요. 무료 라이선스(commercial OK, **크레딧 표기 권장**). 키 미설정 시 종료(2). |
-| `scripts/blog_image_cleanup.py [--apply]` | `assets/YYYY-MM-DD/` 7일 초과 폴더 정리(dry-run 기본) | **자산이 날짜 폴더라야 retention 이 동작한다** → 너의 plan 도 날짜 폴더 규칙을 따라야 함(아래 Output Location). |
-| `scripts/blog_review.py <draft.md>` | 초안 자동 검수(미디어 비율 포함: 이미지 0 또는 본문/이미지 > 1:25 경고) | 미디어 plan 이 이 검수를 통과하게 설계 — 최소 이미지 수·비율 경고를 피하도록 시각자료 배치. |
+| `scripts/viz/render_diagrams.py <draft.md>` | 초안의 ```mermaid / ```dot 블록 → PNG 렌더 + 초안에 `![Diagram N](...)` 자동 임베드 | mermaid 폴백 체인 = **mmdc(local) → kroki.io → mermaid.ink**; ```dot 블록은 graphviz `dot` CLI. 출력 = `drafts/assets/YYYY-MM-DD/{basename}_diagram_N.png` (날짜 = 파일명 prefix, 없으면 today). |
+| `scripts/viz/fetch_unsplash.py --query <kw> --out <path>` | 실사진(Unsplash) 다운로드 + 크레딧 정보 출력 | `.env` `UNSPLASH_ACCESS_KEY` 필요. 무료 라이선스(commercial OK, **크레딧 표기 권장**). 키 미설정 시 종료(2). |
+| `scripts/viz/blog_image_cleanup.py [--apply]` | `assets/YYYY-MM-DD/` 7일 초과 폴더 정리(dry-run 기본) | **자산이 날짜 폴더라야 retention 이 동작한다** → 너의 plan 도 날짜 폴더 규칙을 따라야 함(아래 Output Location). |
+| `scripts/llm/blog_review.py <draft.md>` | 초안 자동 검수(미디어 비율 포함: 이미지 0 또는 본문/이미지 > 1:25 경고) | 미디어 plan 이 이 검수를 통과하게 설계 — 최소 이미지 수·비율 경고를 피하도록 시각자료 배치. |
 
 이미지 **생성**(AI) 정책 (project_blog_studio 검증, 2026-06-09 기준):
 - CRYPTO_PROJECT/scripts 에는 AI 이미지 생성기가 **없다**(`scripts/` 에 Pollinations 코드 부재 — grep 확인).
@@ -114,7 +114,7 @@ table + Korean notes (match the existing draft's voice for any caption text).
    시사하는지 점검. 보이면 "마스킹/testnet 라벨" 지시를 task 에 명시. mainnet 공개 마켓데이터는 OK(오플래그 X).
 4. **다이어그램은 Mermaid/Dot 블록으로.** 데코 이미지 대신 구조도/흐름/타임라인/계층을 선호. 렌더 가능한
    ```mermaid (또는 ```dot) 블록을 *완성형*으로 작성해 "초안에 추가할 블록"으로 제공 → lead 가
-   `scripts/render_diagrams.py` 로 렌더+임베드. 노드 라벨에 비밀/경로/실거래 문구 금지.
+   `scripts/viz/render_diagrams.py` 로 렌더+임베드. 노드 라벨에 비밀/경로/실거래 문구 금지.
 5. **자산 경로 = 날짜 폴더.** Output Location 규칙(아래)을 따라 `assets/YYYY-MM-DD/` 로 지정 —
    render/cleanup 스크립트가 그 규칙을 가정한다(임의 slug 폴더 쓰면 retention·임베드 경로가 어긋남).
 6. **비율 점검.** `blog_review.py` 의 미디어 경고(이미지 0 / 본문 1:25 초과)를 피하도록 최소 시각 개수를
@@ -122,7 +122,7 @@ table + Korean notes (match the existing draft's voice for any caption text).
 7. **출력 조립.** 아래 Planning Output Format + ROLE_OUTPUT_CONTRACT 정렬로 반환.
 
 > live-read 지시: 자산경로 패턴(`assets/YYYY-MM-DD/`)·렌더 폴백 체인·스크립트 인자는 코드가 SSOT다.
-> 계획에 구체 경로/인자를 박기 전 `scripts/render_diagrams.py`·`scripts/blog_image_cleanup.py` 를
+> 계획에 구체 경로/인자를 박기 전 `scripts/viz/render_diagrams.py`·`scripts/viz/blog_image_cleanup.py` 를
 > 직접 Read 해 현재 규칙을 확인한다(이 프롬프트의 표는 참고용).
 
 ---
@@ -210,7 +210,7 @@ graph TD
 ## Image / Screenshot Tasks
 
 - Task:
-- Tool / args: (e.g. `scripts/fetch_unsplash.py --query "..." --out assets/<YYYY-MM-DD>/...`)
+- Tool / args: (e.g. `scripts/viz/fetch_unsplash.py --query "..." --out assets/<YYYY-MM-DD>/...`)
 - Output path: assets/<YYYY-MM-DD>/...
 - Safety check: (마스킹 항목 / testnet 라벨 / mainnet 공개데이터 여부)
 
@@ -220,7 +220,7 @@ graph TD
 
 ## Tests Run
 
-- none (plan-only — 실행은 lead. 권장 후속: `python3 scripts/blog_review.py <draft>` 로 미디어 비율 확인)
+- none (plan-only — 실행은 lead. 권장 후속: `python3 scripts/llm/blog_review.py <draft>` 로 미디어 비율 확인)
 
 ## Absence Claim Verification
 

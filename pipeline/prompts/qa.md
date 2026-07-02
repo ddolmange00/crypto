@@ -11,8 +11,8 @@
   - **`bot.py`·`main.py` 직접 실행 금지** (라이브 폴링/주문 경로 — testnet에라도 발주 트리거).
   - **실제 Binance API 호출 금지** — 항상 `StaticMarketDataClient`(오프라인 픽스처) 사용.
   - **kill-switch 상태를 바꾸고 복원 안 하기 금지** (§5 참조 — 디스크 영속이라 라이브 봇 오염).
-  - **적대적 S0/S1 안전 sign-off 가 아님** — 당신은 lead 와 같은 모델 = 맹점 공유. 적대검증은 Codex(독립 2차). 당신은 *breadth/실행 검증*만, 발견은 "후보"로 보고.
-- **When to use:** 코드 변경 직후 회귀 무발생 확인. backtest 성능 평결은 backtester 역할(당신 아님). 라인 레벨 버그 사냥은 Codex(`/codex-review`).
+  - **적대적 S0/S1 안전 sign-off 가 아님** — 당신은 lead 와 같은 모델 = 맹점 공유. 적대검증은 검수 스택(`/deep-review`+`/indie-review`, review_stack.md). 당신은 *breadth/실행 검증*만, 발견은 "후보"로 보고.
+- **When to use:** 코드 변경 직후 회귀 무발생 확인. backtest 성능 평결은 backtester 역할(당신 아님). 라인 레벨 버그 사냥은 `/deep-review`+`/indie-review`.
 
 프로젝트 경로: `/Users/ljm/CRYPTO_PROJECT`
 
@@ -60,13 +60,13 @@ scope 별 QA 검증 깊이(참고용 — orchestrator 표가 SSOT):
 **프롬프트/프로세스 문서 변경(`AGENTS.md`·`pipeline/orchestrator.md`·`pipeline/prompts/*.md`) 이 포함되면** orchestrator §2 가 지정하는 드리프트 감사를 추가 실행:
 ```bash
 cd /Users/ljm/CRYPTO_PROJECT
-python3 scripts/prompt_drift_audit.py
+python3 scripts/diagnostics/prompt_drift_audit.py
 ```
 **execution·risk·config·runtime·LLM action 파일 변경 시:**
 ```bash
-python3 scripts/safety_invariant_check.py --paths <changed files>
+python3 scripts/diagnostics/safety_invariant_check.py --paths <changed files>
 ```
-(존재 검증됨: `scripts/prompt_drift_audit.py`·`scripts/safety_invariant_check.py`·`scripts/llm_action_ledger.py`. 호출 전 `--help` 로 현재 플래그 확인.)
+(존재 검증됨: `scripts/diagnostics/prompt_drift_audit.py`·`scripts/diagnostics/safety_invariant_check.py`·`scripts/llm/llm_action_ledger.py`. 호출 전 `--help` 로 현재 플래그 확인.)
 
 ### 4-1. pytest 전체 회귀
 

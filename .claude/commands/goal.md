@@ -23,7 +23,7 @@ $ARGUMENTS
 - **친숙 vs 미지 도메인**: 미지면 *discovery-first* — 도메인 규칙을 지어내지 말고 권위 문서/실코드/runtime
   증거를 먼저 읽게 만드는 계약으로.
 - **저위험 vs 고위험**: 저위험 미지점은 **보수적 best default 채택 + 1문장 사유** 후 진행. 고위험(주문/리스크/
-  청산/사이징/학습·실거래 정책)은 계약에 codex_required 검수 + 대표님 게이트를 명시.
+  청산/사이징/학습·실거래 정책)은 계약에 review_priority 독립검수(`/deep-review`+`/indie-review`) + 대표님 게이트를 명시.
 - **신규 vs 기존 코드**: 기존이면 `Observe→Scenario→Thesis→RiskGate→Execution→Manage` 어느 계층인지 file:line 으로.
 
 ## 2. Goal Contract 작성 (한국어, 8항목, placeholder 금지)
@@ -63,8 +63,7 @@ $ARGUMENTS
 
 ## 5. Bootstrap / Discovery (작업 전)
 
-- `AGENTS.md`(특히 §Work Method) · `project_brain/CHARTER.md` · `MISSION.md` · `AUTHORITY.md` ·
-  `project_brain/state/STATUS.md` · 최신 `project_brain/state/JOURNAL/`
+- `AGENTS.md`(특히 §Work Method) · `AUTHORITY.md` · 자동 recall 메모리
 - `pipeline/board/PHASE_STATUS.md`(현재 Phase·뼈대 spine) · 컴포넌트 상세 = `flow/<layer>/<pkg>.md`
 - 최신 관련 `pipeline/results/session_*`
 - 파일 범위 명확 시 `python3 scripts/research/task_packet.py --goal "<목표>" --paths <files...>`.
@@ -79,8 +78,8 @@ $ARGUMENTS
   결과는 `flow/<layer>/<pkg>.md` `## 자료조사·아이디어` 누적.
 - **구현계획**: 같은 flow 문서에 공식·수치근거·실코드 매핑·계약.
 - **구현**: 실경로에 갈아끼움(0-A: 수정 전 함수전문·반환·import·호출부 read, 추정 금지).
-- **검수**: 버그+개선아이디어 발굴을 꼼꼼·다관점으로 — Codex 영역매칭 슬래시(`/codex-safety`·`/codex-quant`·
-  `/codex-review`·`/gpt-structure`) + 자체 `/deep-review`(focus 매칭) + 역할 에이전트 ≥2 적대렌즈. 둘 다 가산.
+- **검수**: 버그+개선아이디어 발굴을 꼼꼼·다관점으로 — `/deep-review`(focus 매칭) + `/indie-review`
+  (로컬 deepseek-r1, 모델-독립) + 역할 에이전트 ≥2 적대렌즈. 둘 다 가산(SSOT=`.claude/rules/review_stack.md`).
 - **보완→검수**: 발견 반영 후 재확인.
 - 성능검증(AUC/IC/PF/net-R)은 전 컴포넌트 완성+봇 ON 후 "제일 마지막".
 

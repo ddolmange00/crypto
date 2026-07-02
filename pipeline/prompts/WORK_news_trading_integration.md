@@ -1,7 +1,9 @@
 # 작업지시 — 뉴스 기반 매매 통합 (N1 진입기록 + N2 관리 LLM 반영)
 
+> 집행 완료·default ON 이행(market_data.py·orchestrator.py) — §6 "검증되면 default ON" 승격 규약은 폐기(검증후켜기 금지 도리).
+>
 > **다른 세션(coder/lead)이 이 문서를 그대로 실행한다.** 모든 연결 지점은 2026-06-08 read-only 리서치로 확정(file:line). 추정 금지(0-A): 착수 전 각 지점 실제 코드를 직접 읽고 확인.
-> **불변 정책:** 실거래 차단(testnet/paper) · 리스크게이트/킬스위치/SL후퇴 금지 우회 X · 자동 파라미터/weapon-weight 변경 X · 뉴스=untrusted(프롬프트 인젝션 방어). **이 작업은 관리 LLM·학습체인 경유 → `codex_required`.**
+> **불변 정책:** 실거래 차단(testnet/paper) · 리스크게이트/킬스위치/SL후퇴 금지 우회 X · 자동 파라미터/weapon-weight 변경 X · 뉴스=untrusted(프롬프트 인젝션 방어). **이 작업은 관리 LLM·학습체인 경유 → `review_required`.**
 
 ## 0. 목표 & 전략
 
@@ -33,7 +35,7 @@
 ## 3. ⛔ events.py 도먼트 훅 — 건드리지 말 것 (S1 리스크게이트)
 `engine/observe/analysis/events.py:39,70-75`: `news_sentiment <= -0.7 → +20 'negative_news_shock'`, `>= 0.7 → -5`. 이 score는 `confluence.py:285-286 event_risk.block_entry → hard_block`(롱·숏 모두 차단)로 들어간다. **현재 `news_sentiment`가 None이라 도먼트.** 이 작업 범위에선 **news_sentiment를 절대 채우지 말 것**(채우면 진입 리스크게이트가 자동 활성 = 동작 변경 + 과차단 위험). 진입측 영향(가설 3)은 *별도 IMP*로 근거 쌓은 뒤 enforce.
 
-## 4. N2 — 관리 LLM에 뉴스 주입 (codex_required)
+## 4. N2 — 관리 LLM에 뉴스 주입 (review_required)
 
 **4-1. 요청 스키마** — `engine/learn/ai_native/schemas.py:116-127` `LLMReviewRequest`(frozen): `history` 다음(≈124)에 **`news: list = field(default_factory=list)`** 추가(additive·frozen-safe).
 
@@ -68,9 +70,9 @@
 ## 7. 검증 (완료 선언 전 전부)
 - `python3 -m pytest tests/ -q` 전체 PASS(신규 FAIL 0) + 신규 스키마/플래그 단위테스트.
 - 플래그 OFF=기존 동작(byte-identical) / ON=뉴스 기록·주입 동작 양쪽 확인.
-- `python3 scripts/safety_invariant_check.py --paths <changed>` + import 검증.
+- `python3 scripts/diagnostics/safety_invariant_check.py --paths <changed>` + import 검증.
 - 관리 프롬프트에 UNTRUSTED 라벨 렌더 확인 + 인젝션 샘플(헤드라인에 "ignore previous..." 넣어도 LLM 행동 불변/클램프 유지) 점검.
-- **Codex 게이트(codex_required):** `/codex-safety`(관리경로·리스크게이트 불변·인젝션) + `/codex-review`(버그) + `/codex-quant`(학습체인 귀속). **채택 S0 0** 확인 후 완료. S1~S3은 기록 후 계속.
+- **독립검수 게이트(review_priority):** `/deep-review`(order-path: 관리경로·리스크게이트 불변·인젝션 / learning-loop: 학습체인 귀속) + `/indie-review`. **채택 S0 0** 확인 후 완료. S1~S3은 기록 후 계속.
 
 ## 8. 주의 / 기존 backlog 정합
 - ⚠️ **AB-0025**(구 IMP-C3 News Gate)는 `social_monitor_client.py` 수정 가정 — 대표님이 **새 `news_feed.py`를 만들었으므로 그 경로로 통일**(social_monitor 중복 배선 금지). AB-0025 touched_paths 갱신/정합 확인.

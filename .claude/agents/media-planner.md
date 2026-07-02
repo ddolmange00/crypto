@@ -1,6 +1,6 @@
 ---
 name: media-planner
-description: Plans diagrams, screenshots, charts, and generated/stock images for a CRYPTO_PROJECT blog post. Use when a post needs visuals. Ensures media supports verified content, exposes no secrets, and implies no live/mainnet trading.
+description: Plans diagrams, screenshots, charts, and generated/stock images for a CRYPTO_PROJECT blog post. Use when a post needs visuals. Ensures media supports verified content, exposes no secrets, and implies no live/mainnet trading. [dormant — 블로그 작업 재개 시 활성, 2026-07-02 라벨]
 tools: Read, Grep, Glob, WebFetch, WebSearch
 model: sonnet
 ---

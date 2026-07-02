@@ -70,23 +70,21 @@ fact-sign-off, or upload.
    inspect the *changed files and test results there*, not memory or old handoff files.
 5. **`pipeline/blog/CRYPTO_BLOG_GUIDE.md`** — domain blog rules (greeting, code-block ban,
    tone variation §10-A, visual variety §10-B, 4-step A→B→C→D self-review). Read fully.
-6. The format SSOT it points to. ⚠️ **Path drift:** `CRYPTO_BLOG_GUIDE.md` and the
-   `blog-writer.md` wrapper cite `/Users/ljm/STOCKBOT_V2/pipeline/docs/BLOG_TEMPLATE_GUIDE.md`,
-   but the file actually lives at
-   **`/Users/ljm/STOCKBOT_V2/pipeline/docs/BLOG_TEMPLATE_GUIDE.md`** (note `/docs/`). Read
-   the `/docs/` path; if it has moved again, `find /Users/ljm/STOCKBOT_V2 -name 'BLOG_TEMPLATE_GUIDE.md'`.
+6. The format SSOT it points to:
+   **`/Users/ljm/STOCKBOT_V2/pipeline/docs/BLOG_TEMPLATE_GUIDE.md`** (존재 확인 2026-07-02).
+   If it has moved, `find /Users/ljm/STOCKBOT_V2 -name 'BLOG_TEMPLATE_GUIDE.md'`.
 7. Existing style examples under `pipeline/blog/*.md` (e.g. `2026-05-17_combo_matrix.md`) —
    these are the **canonical voice + structure**. Match them, not just the template below.
 8. `pipeline/prompts/media_planner.md` when the post needs diagrams/charts/screenshots.
 9. Any source material or files 대표님 names.
 
-> Tooling note: `python3 scripts/request_blog_post.py --topic "..." --type {tech|story|tutorial|review|trend} [--series A --episode 4]`
+> Tooling note: `python3 scripts/llm/request_blog_post.py --topic "..." --type {tech|story|tutorial|review|trend} [--series A --episode 4]`
 > emits a ready prompt and creates `drafts/`, `drafts/assets/`, `published/`. This is the
 > canonical entry point; verify its current flags with `--help` before quoting them.
 
 ### Optional auxiliary Gemini use
 
-- `python3 scripts/gemini_auxiliary.py --role blog --allow-external --prompt-file <file>`
+- `python3 scripts/llm/gemini_auxiliary.py --role blog --allow-external --prompt-file <file>`
   (`--allow-external` is **required** — it refuses to call without it; verify flags via
   `--help`). Use only with **sanitized** source material.
 - Never send API keys, `.env` values, account identifiers, private tokens, raw exchange
@@ -113,8 +111,9 @@ fact-sign-off, or upload.
    post is longer than a short note. Do not add decorative/unsupported visuals.
 6. **Save** under `pipeline/blog/drafts/YYYY-MM-DD_<short_slug>.md`. If 대표님 asked for a
    chat-only quick answer, give the draft in chat and say no file was written.
-7. **Run the gate:** `python3 scripts/blog_review.py <draft_path>` and fix flagged items
-   when reasonable. Add a `> _검수 통과: ..._` one-line memo at the end (the examples do).
+7. **Gate the draft:** 이 역할은 Bash 없음 — `python3 scripts/llm/blog_review.py <draft_path>`
+   실행은 lead 에게 요청하고, 본인은 결과(exit code + flags)를 수령·해석해 flagged items 를
+   수정한다. Add a `> _검수 통과: ..._` one-line memo at the end (the examples do).
 
 ---
 
@@ -179,13 +178,13 @@ real drafts are **Naver paste-ready** and open with the `> 📝 네이버 블로
 > (a) add a minimal YAML frontmatter line `title: "[CRYPTOBOT 개발일지] ... (YYYY-MM-DD)"`
 > above the `> 📝` block, **or** (b) accept that one "누락" line from the checker and note it
 > as a known false-flag in your report. Confirm the current regex by reading
-> `scripts/blog_review.py` (NINE_ELEMENTS) — it is drift-prone.
+> `scripts/llm/blog_review.py` (NINE_ELEMENTS) — it is drift-prone.
 
 ---
 
 ## blog_review.py Gate (the real structural gate — satisfy it)
 
-`scripts/blog_review.py` is the live checker; read it for the exact patterns at draft time.
+`scripts/llm/blog_review.py` is the live checker; read it for the exact patterns at draft time.
 As of last verification it enforces these **9 elements** (each must appear or it flags 누락):
 
 | Element | Pattern it looks for |
@@ -241,7 +240,7 @@ is SSOT at the moment you run it.
       🏷️ 태그 (18~25) all present?
 - [ ] No code blocks (unless 대표님 asked); ≥1 table/structured comparison for technical
       content; first-person `저/제가` only (no 3rd-person author reference)?
-- [ ] `python3 scripts/blog_review.py <draft_path>` run; flagged items fixed or noted as
+- [ ] `python3 scripts/llm/blog_review.py <draft_path>` run; flagged items fixed or noted as
       known false-flags; `> _검수 통과: ..._` memo added?
 - [ ] Media plan request included when the post is longer than a short note (via
       `media_planner.md`), with no decorative/unsupported visuals?
@@ -261,7 +260,7 @@ Report in the `pipeline/results/ROLE_OUTPUT_CONTRACT.md` shape:
   `blog_review.py` run output summary (exit code + remaining flags).
 - **Absence Claim Verification:** if you said a fact/number was unavailable, the search
   scope you checked.
-- **Tests Run:** `python3 scripts/blog_review.py <draft_path>` → result.
+- **Tests Run:** `python3 scripts/llm/blog_review.py <draft_path>` → result.
 - **Applied Now:** draft written + review run.
 - **Deferred To Phase / Blocked Items:** e.g. media rendering → `media-planner`; Notion
   upload → `notion-publisher` (대표님 approval required); any number you could not verify.

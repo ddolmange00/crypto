@@ -1,7 +1,7 @@
 # POLICY — 범용 가드레일 (엔진 불변)
 
 > CRYPTO_PROJECT의 0-A~0-F 독트린을 **프로젝트 무관 원칙**으로 추출·일반화한 것.
-> 도메인 특정 규칙(심볼 제한, 실거래 차단 등)은 여기 두지 않는다 → 각 프로젝트 CHARTER.md.
+> 도메인 특정 규칙(심볼 제한, 실거래 차단 등)은 여기 두지 않는다 → 프로젝트 안전 SSOT(CRYPTO = CLAUDE.md §2 + AGENTS.md Highest-Priority Rules).
 
 ---
 
@@ -96,7 +96,7 @@ MEMORY 항목은 작성 시점의 스냅샷이다. 코드·API·상태에 관한
 ---
 
 ## 사이클 종료 전 자가점검 (LOOP ⑦에서 호출)
-하나라도 YES → 자가정정 + PITFALLS.md 등록:
+하나라도 YES → 자가정정 + `.claude/self_dev/LESSONS.md` 등록:
 1. 추측을 단정으로 말했나?
 2. 에러를 근본추적 없이 우회했나?
 3. 검증 없이 "완료"를 썼나?

@@ -248,6 +248,36 @@ def format_text(issues: Sequence[Dict[str, object]]) -> str:
     return "\n".join(lines)
 
 
+# 정책3 기계화 (2026-07-02): kill_switch 게이트가 주문/청산 경로에서 배선 해제되면 error.
+# 의미적 약화(예: 무조건 False 반환)는 정적으로 못 잡는다 — review_stack 검수 도메인.
+KILL_SWITCH_GATE_ANCHORS = (
+    ("engine/risk/risk/kill_switch.py", "def should_block_entry"),
+    ("engine/risk/risk/kill_switch.py", "def should_block_exit"),
+    ("engine/risk/risk/risk_engine.py", "should_block_entry"),
+    ("engine/manage/manage/position_monitor.py", "should_block_exit"),
+)
+
+
+def scan_kill_switch_wiring(root: Path = ROOT) -> List[Issue]:
+    """Fail if the kill-switch gate is structurally unwired from the order/exit path."""
+    issues: List[Issue] = []
+    for rel, anchor in KILL_SWITCH_GATE_ANCHORS:
+        path = root / rel
+        if not path.exists():
+            issues.append(
+                Issue(rel, 0, "error", "kill_switch_gate_unwired",
+                      f"{rel} is missing — kill-switch gate file removed (policy 3: bypass forbidden).", "")
+            )
+            continue
+        if anchor not in path.read_text(encoding="utf-8", errors="ignore"):
+            issues.append(
+                Issue(rel, 0, "error", "kill_switch_gate_unwired",
+                      f"anchor '{anchor}' missing from {rel} — kill-switch gate unwired "
+                      "(policy 3: bypass forbidden).", "")
+            )
+    return issues
+
+
 def run_self_test() -> int:
     bad_path = Path("engine/execute/execution/binance_virtual.py")
     bad = (
@@ -329,6 +359,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     issues = scan_paths(paths)
     if not args.skip_env_keys:
         issues.extend(issue.as_dict() for issue in scan_orphan_env_keys(args.env_file))
+    issues.extend(issue.as_dict() for issue in scan_kill_switch_wiring())
     if args.json:
         print(json.dumps(issues, ensure_ascii=False, indent=2))
     else:

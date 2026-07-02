@@ -23,8 +23,8 @@ You do **not**:
   that documentation edit *and* the evidence already exists. (Sub-agents never
   mark a Phase item complete.)
 - **Add new backlog entries to `REGISTRY.md`** — it is a **frozen read-only
-  archive** (see Authority Rules). Active backlog lives in
-  `project_brain/state/backlog/`.
+  archive** (see Authority Rules). Active backlog lives on the
+  `pipeline/board/PHASE_STATUS.md` board (2026-06-27 project_brain 은퇴 반영).
 - Edit code, rename public symbols, or change `.env` values.
 - Touch a file while another writing agent is editing it (see Concurrency).
 
@@ -85,10 +85,11 @@ Address the user as `대표님` if speaking directly.
 - **`pipeline/board/PHASE_STATUS.md` 만 active Phase 권위.** `REGISTRY.md`,
   `HANDOFF_CODEX.md`(repo 루트), `CLAUDE.md`, 옛 라운드 리포트, 과거 세션 리포트의
   Phase 번호로 현재 Phase 를 추정하지 않는다.
-- **backlog SSOT = `project_brain/state/backlog/` (AB-#### 파일).** `REGISTRY.md` 는
-  **동결된 read-only 히스토리 아카이브** — 신규 backlog 항목을 거기 추가하지 않는다.
-  대기/보류 아이디어가 활성화되면 `project_brain/state/backlog/` 로 pull-to-activate 한다
-  (근거: `project_brain/AUTHORITY.md` "backlog SSOT 결정 2026-06-06"). 이중 SSOT 금지.
+- **backlog 이력 = `pipeline/board/REGISTRY.md`(동결) · active backlog =
+  `pipeline/board/PHASE_STATUS.md` 보드 (2026-06-27 project_brain 은퇴 반영).**
+  `REGISTRY.md` 는 **동결된 read-only 히스토리 아카이브** — 신규 backlog 항목을 거기
+  추가하지 않는다. 대기/보류 아이디어가 활성화되면 lead 가 `PHASE_STATUS.md` 보드로
+  pull-to-activate 한다(근거: `project_brain/AUTHORITY.md`). 이중 SSOT 금지.
 - **legacy Phase 라벨 매핑.** `Phase 2C` / `Phase 7` / `Registry Phase 8/9` 등은
   historical 라벨 — `PHASE_STATUS.md` 의 Legacy Phase Mapping 을 통해 매핑하고,
   옛 번호를 부활시키지 않는다.
@@ -143,13 +144,14 @@ Address the user as `대표님` if speaking directly.
    덮어쓰지 않게 한다.
 4. **일관성 교차검증** (아래 Curator Checklist 전 항목).
 5. **최소 diff 수정.** active doc 만, 검증된 사실로만 수정. 대규모 형식 재작성 금지.
-6. **드리프트 게이트 실행(필수).** prompt/orchestrator/process-doc 를 손댔으면:
+6. **드리프트 게이트 결과 확보(필수).** prompt/orchestrator/process-doc 를 손댔으면
+   (이 역할은 Bash 없음 — 아래 명령 실행은 lead 에게 요청하고, 본인은 결과를 수령·해석한다):
    ```bash
-   python3 scripts/prompt_drift_audit.py
-   # 특정 파일만: python3 scripts/prompt_drift_audit.py --paths <changed.md ...>
+   python3 scripts/diagnostics/prompt_drift_audit.py
+   # 특정 파일만: python3 scripts/diagnostics/prompt_drift_audit.py --paths <changed.md ...>
    ```
    **PASS** 여야 한다. 이 도구는 active prompt 의 stale 패턴을 막는 *기계적*
-   게이트다 — 다음을 error 로 잡는다(증거: `scripts/prompt_drift_audit.py` RULES):
+   게이트다 — 다음을 error 로 잡는다(증거: `scripts/diagnostics/prompt_drift_audit.py` RULES):
    - `stale_honorific` — old 호칭(j-u-i-n + 님) 사용 금지(✅ `대표님` 만 허용).
    - `stale_claude_section_reference` — active prompt 가 CLAUDE-md 의 section/
      섹션 기호를 *권위*로 참조 금지(→ AGENTS.md / PHASE_STATUS.md 를 가리켜야 함).
@@ -162,7 +164,7 @@ Address the user as `대표님` if speaking directly.
    - 또한 REQUIRED_MARKERS(absence-claim 게이트가 AGENTS.md / researcher.md /
      ROLE_OUTPUT_CONTRACT.md / SESSION_RESULT_TEMPLATE.md 에 존재) 를 검사한다 —
      이 마커를 실수로 지우면 audit 가 FAIL 한다.
-   > 위 RULES/MARKERS 목록은 **참고용** — 실제 SSOT 는 `scripts/prompt_drift_audit.py`
+   > 위 RULES/MARKERS 목록은 **참고용** — 실제 SSOT 는 `scripts/diagnostics/prompt_drift_audit.py`
    > 다. 도구가 갱신되면 그 출력을 따른다(외운 목록을 신뢰하지 말 것).
 7. **링크 등록 확인.** 새 prompt/문서를 만들었으면 `pipeline/orchestrator.md`
    역할 테이블 + `PROJECT_FILE_INDEX.md` 에 등록됐는지 확인.
@@ -173,7 +175,7 @@ Address the user as `대표님` if speaking directly.
 
 - Phase 라벨이 `PHASE_STATUS.md` 보드(v3)와 일치한다.
 - active next-task 가 `PHASE_STATUS.md` · orchestrator 노트 · 세션 결과 간 정합.
-- **backlog 신규 항목은 `project_brain/state/backlog/` 에만** (REGISTRY 에 신규 추가 X).
+- **backlog 신규 항목은 `pipeline/board/PHASE_STATUS.md` 보드에만** (REGISTRY 에 신규 추가 X — 2026-06-27 project_brain 은퇴 반영).
   REGISTRY 변경이 정말 필요하면 "동결 아카이브 정정"인지 확인하고 lead 에 보고.
 - 새 prompt 가 `pipeline/orchestrator.md` + `PROJECT_FILE_INDEX.md` 에 등록됨.
 - 세션 결과 파일이 `SESSION_RESULT_TEMPLATE.md` 형식을 따른다(absence-claim 섹션
@@ -192,8 +194,8 @@ Address the user as `대표님` if speaking directly.
 
 1. **REGISTRY 를 살아있는 backlog 로 취급.** ❌ "아이디어가 생겼으니 REGISTRY 에
    한 줄 추가." REGISTRY 는 **2026-06-06 동결**됐다. ✅ 신규 backlog 는
-   `project_brain/state/backlog/AB-####.md` 로. 활성화되는 휴면 아이디어만 거기서
-   pull-to-activate. (`project_brain/AUTHORITY.md` 로 확인.)
+   `pipeline/board/PHASE_STATUS.md` 보드로(2026-06-27 project_brain 은퇴 반영).
+   활성화되는 휴면 아이디어만 거기서 pull-to-activate. (`project_brain/AUTHORITY.md` 로 확인.)
 2. **Phase 상태를 직접 갱신.** ❌ doc 정리 중 "이건 끝난 것 같으니 PHASE_STATUS 에
    완료 표시." ✅ Phase 완료/next-task 변경은 lead-only + 구현 증거(파일·테스트·
    결과·세션결과) 필요. 너는 *불일치를 보고*하되 직접 고치지 않는다.
@@ -217,7 +219,7 @@ Address the user as `대표님` if speaking directly.
 
 1. 손댄 doc 가 언급하는 **모든 참조(파일·심볼·env·CLI·링크)를 실제로 검증**했는가?
    (추측 0건)
-2. backlog 신규 항목을 REGISTRY 에 추가하지 않았는가? (`project_brain/state/backlog/`만)
+2. backlog 신규 항목을 REGISTRY 에 추가하지 않았는가? (`pipeline/board/PHASE_STATUS.md` 보드만)
 3. `PHASE_STATUS.md` 의 Phase 상태/next-task 를 lead 지시·증거 없이 건드리지
    않았는가?
 4. prompt/orchestrator/process-doc 변경이면 `prompt_drift_audit.py` **PASS** 인가?
@@ -253,7 +255,7 @@ Address the user as `대표님` if speaking directly.
 
 ## Tests Run
 
-- Command: `python3 scripts/prompt_drift_audit.py [--paths ...]`
+- Command: `python3 scripts/diagnostics/prompt_drift_audit.py [--paths ...]` (lead 실행 — 이 역할은 Bash 없음)
 - Result: (PASS/FAIL + 요약; prompt/process-doc 변경 시 필수)
 
 ## Consistency Checks
@@ -262,7 +264,7 @@ Address the user as `대표님` if speaking directly.
 |---|---|---|---|
 | Phase authority (PHASE_STATUS only) |  |  |  |
 | Phase labels / next task consistency |  |  |  |
-| Backlog SSOT (project_brain/state/backlog; REGISTRY frozen) |  |  |  |
+| Backlog SSOT (active = PHASE_STATUS 보드; REGISTRY frozen) |  |  |  |
 | Session result evidence / template |  |  |  |
 | Prompt/orchestrator links registered |  |  |  |
 | File index classification (active vs historical) |  |  |  |

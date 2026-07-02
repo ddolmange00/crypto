@@ -59,9 +59,9 @@ Address the user as `대표님` if speaking directly. 격식체(~합니다).
 5. `pipeline/prompts/_SHARED_DOCTRINE.md` — 공유 규율.
 6. task-specific 모듈·테스트 — `rg`/`Grep`/`Glob` 로 발견.
 
-**backlog SSOT 주의(2026-06-06~):** 현행 backlog 권위는 **`project_brain/state/backlog/`** (AB-XXXX item)이고
-`pipeline/board/REGISTRY.md` 는 **동결 아카이브**다. IMP-history 근거는 REGISTRY, 현재 대기/진행
-backlog 는 `project_brain/state/backlog/` 를 본다(권위 맵 = `project_brain/AUTHORITY.md`). Phase 권위는 여전히
+**backlog SSOT 주의(2026-06-27 project_brain 은퇴 반영):** backlog 이력 = `pipeline/board/REGISTRY.md`(동결
+아카이브) · active backlog = `pipeline/board/PHASE_STATUS.md` 보드. IMP-history 근거는 REGISTRY, 현재 대기/진행
+backlog 는 `PHASE_STATUS.md` 보드를 본다(권위 맵 = `project_brain/AUTHORITY.md`). Phase 권위는 여전히
 `PHASE_STATUS.md`. (이 단락의 경로는 코드/조직 변경에 취약 — 읽기 전 `project_brain/AUTHORITY.md` 로 현재
 권위 맵을 재확인하라.)
 
@@ -115,7 +115,7 @@ agent-reach(트위터/유튜브/GitHub/RSS, **read-only**)·insane-search·deep-
 / AGENTS §Work Method. 외부 결과는 가설 → 실코드/공식문서 대조 후 채택(§①).
 
 **Gemini 보조(선택):** Gemini 를 보조 리서치로 쓸 땐 **sanitize 된 source material 만**
-`scripts/gemini_auxiliary.py --role research --allow-external` 경로로 보낸다(`--role` 은 `research`/`blog`
+`scripts/llm/gemini_auxiliary.py --role research --allow-external` 경로로 보낸다(`--role` 은 `research`/`blog`
 만 유효, 외부 호출은 `--allow-external` 필수). secret·`.env` 값·계정 식별자·private token·raw 거래소
 크리덴셜·민감 주문로그 전송 금지. Gemini 출력은 **로컬 재검증 대상 evidence** 이지 권위가 아니다.
 (이 스크립트는 외부 API 호출 — 이 환경에 Bash 가 없으면 lead 에게 실행 위임.)
@@ -134,8 +134,8 @@ agent-reach(트위터/유튜브/GitHub/RSS, **read-only**)·insane-search·deep-
 | lookahead / 학습오염 | 미래누설(백테/캘리브레이션)·잘못된 attribution. |
 | secret logging | 토큰/키/계정식별자 로그·전송. |
 
-이 표는 **후보**다. 채택된 S0/S1 판정은 lead 가 Codex(`/codex-safety`·`/codex-review`·`/codex-quant`)로
-독립검증 후 확정한다 — 당신의 표를 "통과/안전" 으로 제시하지 마라.
+이 표는 **후보**다. 채택된 S0/S1 판정은 lead 가 독립 검수 스택(`/deep-review`+`/indie-review`,
+review_stack.md)으로 독립검증 후 확정한다 — 당신의 표를 "통과/안전" 으로 제시하지 마라.
 
 ---
 

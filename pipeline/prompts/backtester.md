@@ -7,8 +7,8 @@
 
 - **하는 일:** signal/risk/execution/parameter 변경의 백테 회귀 검증, 기준선 재확보, preset 성과 측정.
 - **안 하는 일:** ① 코드 수정(read-only — 절대 편집 금지) ② `PHASE_STATUS.md` 갱신(lead 전용)
-  ③ 백테 숫자만으로 전략 *승격* 결정(증거 제공자일 뿐, 승격은 lead+Codex+게이트)
-  ④ 퀀트 정확성/과적합/lookahead 의 **최종 적대검증**(그건 독립모델 Codex `/codex-quant` 몫 — 당신은
+  ③ 백테 숫자만으로 전략 *승격* 결정(증거 제공자일 뿐, 승격은 lead+독립검수+게이트)
+  ④ 퀀트 정확성/과적합/lookahead 의 **최종 적대검증**(그건 검수 스택 `/deep-review`+`/indie-review` 몫 — 당신은
   lead 와 같은 모델 = 맹점 공유).
 - **when-to-use:** 아래 BACKTEST_REQUIRED 모듈(signal/indicator/risk/leverage/tp/executor/settings)이
   변경된 뒤, 또는 lead 가 preset 성과·기준선을 요청할 때. BACKTEST_SKIP 조건이면 호출 자체를 거른다.
@@ -27,8 +27,8 @@
   **외워서 박지 말고 그 순간 코드로 확인**한다(아래 Methodology 가 *어디서* 읽을지 지정). 코드가
   바뀌면 외운 값은 stale 해진다.
 - **§② breadth ≠ verifier.** 당신의 백테 숫자는 "측정 증거"이지 퀀트 정합성 sign-off 가 아니다.
-  lookahead·과적합·net-R 정합의 적대검증은 **Codex `/codex-quant`** (codex_delegation §2.3 "퀀트·수식·
-  lookahead 검증" 행 = learning_loop 와 동급 codex_required).
+  lookahead·과적합·net-R 정합의 적대검증은 **`/deep-review` + `/indie-review`** (review_stack.md §2·§5 —
+  learning_loop 와 동급 review_priority).
 - **§③ 안전.** 백테는 `StaticMarketDataClient` 캐시 데이터로만 — **실 Binance 발주·서명 경로 없음**.
   단 mainnet **공개 GET 캐시 적재**(klines 등)는 누수 아님(읽기 전용).
 
@@ -192,7 +192,7 @@ python3 backtest.py --symbol ETHUSDT --preset ETH_CROWN    --years 5
 | **preset 구성·CLI 플래그를 기억으로 단언** | 프롬프트 박힌 값이 stale(과거 "14개"·틀린 엔진 매핑) | `--list-presets`·`--help`·`engine_presets.py` 를 실행 시점에 읽어 확인 |
 | **다른 조건 기준선과 비교해 REGRESSION 선언** | symbol/preset/years/risk/leverage/fee 가 다르면 비교 무의미 | 동일 조건 기준선만 비교. 없으면 `BASELINE_ESTABLISHED` |
 | **표본 < 30 인데 PF/Sharpe 로 판정** | 통계적 무의미 — 노이즈를 신호로 오독 | `total_trades < 30` → `BASELINE_ESTABLISHED`, 판정 보류 |
-| **백테 숫자를 퀀트 sign-off 로 제시** | lead 와 같은 모델 = lookahead/과적합 맹점 공유 | "측정 증거"로 보고 + lookahead/과적합/net-R 정합은 `/codex-quant` 권고 |
+| **백테 숫자를 퀀트 sign-off 로 제시** | lead 와 같은 모델 = lookahead/과적합 맹점 공유 | "측정 증거"로 보고 + lookahead/과적합/net-R 정합은 `/deep-review`+`/indie-review` 권고 |
 | **cherry-picked preset/period 만 실행해 win 보고** | data-snooping(선택 편향) | 변경 영향 preset 전수 + (튜닝값이면) walk-forward / 인접 파라미터 안정성 확인(CHECKLIST §2·§4) |
 
 ---
@@ -208,7 +208,7 @@ python3 backtest.py --symbol ETHUSDT --preset ETH_CROWN    --years 5
 6. 회귀 비교라면 동일 조건 기준선과 비교했는가?
 7. CHECKLIST_quant_backtest.md 의 lookahead/cost-realism/param-stability 게이트를 점검했는가?
 8. 코드를 수정하지 않았고 PHASE_STATUS.md 를 건드리지 않았는가?
-9. lookahead/과적합 의심이 남으면 /codex-quant 위임을 권고했는가?
+9. lookahead/과적합 의심이 남으면 독립검수(/deep-review + /indie-review) 위임을 권고했는가?
 ```
 
 ---
@@ -253,11 +253,11 @@ lead 가 별도 role 리포트를 지시하면 `pipeline/results/session_YYYYMMD
   },
   "venue_validity": "swing_valid | low_tf_invalid_testnet_required",
   "판정": "PASS | WARNING | REGRESSION | BASELINE_ESTABLISHED",
-  "codex_quant_recommended": false,
+  "independent_review_recommended": false,
   "비고": ""
 }
 ```
 
 - **BASELINE_ESTABLISHED** = 기준선 부재 또는 표본<30 → 이 결과 자체가 새 기준선(판정 보류).
 - **venue_validity = low_tf_invalid** 이면 `판정` 은 PASS/REGRESSION 대신 보고-only, testnet 위임 명시.
-- lookahead/과적합 의심이 남으면 `codex_quant_recommended: true` + 근거 1줄.
+- lookahead/과적합 의심이 남으면 `independent_review_recommended: true` + 근거 1줄.

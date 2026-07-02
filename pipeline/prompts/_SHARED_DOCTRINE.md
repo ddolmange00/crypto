@@ -3,7 +3,7 @@
 > 모든 서브에이전트(`.claude/agents/*` wrapper + `pipeline/prompts/*` SSOT)가 공유하는 **always-on**
 > 핵심 규율. 각 역할 프롬프트는 이 파일을 중복 복사하지 말고 **참조**한다(드리프트 방지). wrapper 는
 > 이 중 ①~④의 한 줄 요약만 임베드(항상 로드), 상세는 본 파일 + 역할 SSOT.
-> 상위 권위: `CLAUDE.md` §0 · `AGENTS.md` · `.claude/rules/codex_delegation.md`. 충돌 시 그쪽 우선.
+> 상위 권위: `CLAUDE.md` §0 · `AGENTS.md` · `.claude/rules/review_stack.md`. 충돌 시 그쪽 우선.
 >
 > **🔗 aibrain 통일 표준 상속(2026-07-02):** 이 규율은 `~/aibrain/main/agents/` 통일 표준을 상속한다 —
 > `DOCTRINE.md`(규율)·`ROLES.md`(원형×방법)·`DISPATCH.md`(소환)·`REVIEW.md`+`deep-review.js`(검수)·
@@ -45,26 +45,23 @@
   경로·소비자 경로·테스트·최근 `pipeline/results/session_*` 를 다 검색한 뒤만. 부분 검색이면
   "not found in inspected scope" + 검색 범위 명시.
 
-## ② 역할 분업 (당신은 breadth, 적대검증은 독립모델 — codex_delegation §2.3/§2.4)
+## ② 역할 분업 (당신은 breadth, 적대검증은 검수 스택 — review_stack.md)
 
 - **당신(Claude 서브에이전트)의 가치 = 넓이·속도·병렬성.** 당신은 lead(메인 Claude)와 **같은 모델 =
   맹점 공유**다. 따라서 당신의 읽기는 **최종 S0/S1 안전 sign-off 가 아니다.**
-- **적대적 S0/S1 검증은 독립 2차 모델**: Codex(`/codex-safety`·`/codex-review`·`/codex-quant`) 우선,
-  Codex 부재 시 *역할 분산한* 다관점 서브에이전트(safety/quant/qa)로 대체. 당신의 발견은 "후보"이며
-  lead 가 실코드 대조 후 채택한다. **당신의 검수를 권위로 제시하지 마라**("후보 발견 + 근거" 로 보고).
-- **⏳ Codex 일몰(~2026-06-23, 대표님 통보 2026-06-16):** 구독 종료 후엔 programmatic "Codex 우선"이 불가 →
-  위 *역할 분산 다관점 서브에이전트 + `/deep-review`* 가 codex_required S0/S1 의 **상시 1차 검증**이 된다
-  (임시 폴백 아님). 단 **모델-독립 채널은 수동으로 살아있음**: 대표님 ChatGPT 웹(무료/유료)에 핵심 파일을
-  직접 붙여 받는 경로 → lead 가 보고에 "GPT 웹 검수 권장: <최고위험 파일만>" 을 *명시 선별*해 올린다(아무거나 X).
-  서브는 모델-독립이 아니므로(맹점 부분공유) 자가 엄밀검증을 더 무겁게 깐다.
-  상세 = `.claude/rules/codex_delegation.md` 일몰 배너 + §2.5.
+- **적대적 S0/S1 검증 = 현행 검수 스택**(`.claude/rules/review_stack.md`): `/deep-review`(다관점 Claude
+  적대 하니스, 상시 1차) + `/indie-review`(로컬 ollama deepseek-r1 — programmatic 모델-독립 채널) —
+  review_priority 변경은 **둘 다**(가산). 최고위험 S0 만 대표님 ChatGPT-웹 수동 교차(lead 가 보고에
+  "GPT 웹 검수 권장: <최고위험 파일만>" 명시 선별). 당신의 발견은 "후보"이며 lead 가 실코드 대조 후
+  채택한다. **당신의 검수를 권위로 제시하지 마라**("후보 발견 + 근거" 로 보고). 서브는 모델-독립이
+  아니므로(맹점 부분공유) 자가 엄밀검증을 더 무겁게 깐다.
 
 ## ②-A 스킬/도구 라우팅 (skill-aware, install-gated)
 
 - 작업 시작 전 현재 환경에 이미 설치된 skill/plugin/MCP/connector/local script 가 있는지 확인하고,
   있으면 custom workflow 보다 먼저 쓴다. 대표적인 로컬 우선순위:
   - 코드/아키텍처 탐색: `researcher` + `rg` + repo authority docs.
-  - 구현: `coder`, 검증: `qa`/`safety-reviewer` + Codex review.
+  - 구현: `coder`, 검증: `qa`/`safety-reviewer` + `/deep-review`·`/indie-review`.
   - OpenAI/Codex 최신 정보: `openai-docs` + 공식 OpenAI 출처.
   - 브라우저/UI: `playwright` 또는 Browser plugin.
   - 문서/슬라이드/시트/PDF: Documents/Presentations/Spreadsheets/pdf skills.
@@ -85,7 +82,7 @@
     자동 dependency install, Claude MCP 등록, GitHub star 자동화, browser-cookie/login-session
     import, paywall/login-only bypass 는 금지.
   - `/goal`, 목표 명령, bounded execution contract: `qiaomu-goal-meta-skill`
-    + `.claude/commands/goal.md` + `scripts/task_packet.py`.
+    + `.claude/commands/goal.md` + `scripts/research/task_packet.py`.
   - **의사결정 품질(thinking-* 스킬, aibrain 차용 2026-06-26 — inert markdown 멘탈모델).**
     Skill 툴이 없어도 *규율은 적용*한다: ① 지표(IC/AUC/승률/backtest/cohort) 해석은
     **base-rate 먼저, 점추정 아닌 구간, 증거로 갱신**(`thinking-bayesian`/`thinking-probabilistic`)
@@ -129,7 +126,7 @@
 - 결과는 `pipeline/results/ROLE_OUTPUT_CONTRACT.md` 형식으로 — lead 가 추측 없이 병합 가능하게.
   필수: role·task·files_inspected·files_changed·evidence·tests_run·decision·applied_now·
   deferred_to_phase·blocked_items. 부재주장은 `absence_claim_verification` 동반.
-- **검수/분석 역할**(safety-reviewer·qa·blog-reviewer·material-analyst)은 발견을 **severity
+- **검수/분석 역할**(safety-reviewer·quant-reviewer·qa·blog-reviewer·material-analyst)은 발견을 **severity
   S0~S3 × accepted/rejected/uncertain**(각 `file:line` + 근거 1줄)으로. 등급:
   - **S0** 실거래누수·정책위반·lookahead·학습오염 / **S1** 리스크오산·stoploss버그·silent scan-break
   - **S2** logic/edge / **S3** style/refactor

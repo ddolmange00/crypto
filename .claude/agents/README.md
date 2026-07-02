@@ -13,7 +13,7 @@ allowed, real *orders* blocked · §④ ROLE_OUTPUT_CONTRACT · §⑤ authority 
 style). The SSOT role prompts reference it rather than duplicating, so the doctrine
 has one source. The role prompts were enriched (2026-06-09) to be precise + current —
 drift-prone data (dataclass fields, file lists, CLI snippets) is now "read it live"
-rather than hardcoded, and `python3 scripts/prompt_drift_audit.py` must stay at 0
+rather than hardcoded, and `python3 scripts/diagnostics/prompt_drift_audit.py` must stay at 0
 errors (honorific = 대표님; no `CLAUDE.md §N` citations in active prompts).
 
 **Design principle — read-only by construction.** Investigation/verification
@@ -26,8 +26,9 @@ prose.
 |---|---|---|
 | `researcher` | Read/Grep/Glob/Web | Map facts before implementation (read-only) |
 | `safety-reviewer` | Read/Grep/Glob | Breadth pre-pass on execution/risk (NOT a Codex replacement) |
-| `backtester` | +Bash | Run backtest.py/pytest, return numbers (no edits) |
-| `qa` | +Bash | Run pytest/imports/kill-switch checks (no edits) |
+| `quant-reviewer` | Read/Grep/Glob | Adversarial REFUTE lens: formula/sign/lookahead/fee/sample-size/attribution/NaN — 2-lens standard pair with safety-reviewer |
+| `backtester` | +Bash | Run backtest.py/pytest, return numbers (no edits). Use after signal/risk/param changes needing numeric proof (PF/win rate/MDD) — distinct from quant-reviewer's formula REFUTE |
+| `qa` | +Bash | Run pytest/imports/kill-switch checks (no edits). Use after any implementation for regression confirmation (or lead runs directly) |
 | `coder` | +Edit/Write/Bash | Narrow-scope implementation from lead's file list |
 | `doc-curator` | Read/Edit/Write/Grep/Glob | Reconcile active docs (not PHASE_STATUS) |
 | `material-analyst` | +Write(intake)/Web | Mine source material → intake record |
@@ -57,9 +58,9 @@ prose.
   claude-mem, GitNexus, and Superpowers full plugin/hooks
   remain reference-only until vetted and explicitly approved for install under `AGENTS.md`.
 - **Claude sub-agents = breadth/parallelism.** They share Claude's blind spots,
-  so adversarial S0/S1 verification stays with **Codex** (`/codex-safety`,
-  `/codex-review`, `/codex-quant`) — an independent 2nd model. See
-  `.claude/rules/codex_delegation.md §2.3–§2.4`.
+  so adversarial S0/S1 verification goes to the **independent review stack**
+  (`/deep-review` + `/indie-review` — local non-Claude model). See
+  `.claude/rules/review_stack.md §1·§6`.
 - The lead session owns integration and `PHASE_STATUS.md`; never run two
   writing agents on the same file.
 - All agents inherit `CLAUDE.md` + `AGENTS.md` doctrine automatically and are

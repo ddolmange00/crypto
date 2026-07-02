@@ -6,25 +6,27 @@
 
 ## Project Root
 
-- Use `/Users/ljm/CRYPTO_PROJECT` as the working directory for this project.
+- Working directory = `/Users/ljm/CRYPTO_PROJECT`.
 
 ## Session Bootstrap
 
 Before planning or changing code in a new session:
 
-- **Current operating SSOT (read these):** `pipeline/board/PHASE_STATUS.md` (Phase/design authority) · `flow/<layer>/<pkg>/` (engine plan·design·research) · `pipeline/tasks/<date>_<slug>.md` (지시 1건 in-flight 작업기록 — 설계계획→구현, 완료시 distill 후 삭제) · `pipeline/results/session_*` (evidence) · auto-recalled memory files · `~/aibrain/` (cross-project knowledge archive / absorption ledger).
-- **`project_brain/` = DORMANT archive (retired 2026-06-27).** The old autonomous-OODA brain instance (state·knowledge·CHARTER·MISSION·306 ideas) was archived to `~/CRYPTO_project_brain_archive_20260627.tar.gz` — no longer read (superseded by skeleton-first). **But `project_brain/engine/` (generic guardrails POLICY/APPROVAL/EVOLUTION) + AUTHORITY/PROFILE/CHECKS are kept** — referenced by §0 doctrine + verification gates. backlog history = `pipeline/board/REGISTRY.md` (frozen); active backlog = the PHASE_STATUS board.
-- **Orientation map (read once at bootstrap): `pipeline/SESSION_EXECUTION_FLOW.md`** — a one-screen diagram of how a session executes: what is auto-loaded, which sub-agents/MCP/skills auto-route per task type, what the PreToolUse/PostToolUse hooks enforce, and the completion/after steps. (The behaviors are active regardless; this is the map.)
-- Read `pipeline/board/PHASE_STATUS.md` for the operational Phase board and current next-task source (`project_brain/AUTHORITY.md` points to it as Phase authority).
-- Do not infer the active Phase from `REGISTRY.md`, `HANDOFF_CODEX.md`, `CLAUDE.md`, old round reports, or any file with historical "Phase" labels.
-- If Phase labels conflict, treat `pipeline/board/PHASE_STATUS.md` as authoritative and consult `pipeline/board/PHASE_FILE_INDEX.md` for which files are processed, reference-only, or backlog.
-- Read `pipeline/board/REGISTRY.md` only when IMP-level details, backlog history, or implementation evidence are needed.
-- Check the latest `pipeline/results/session_*` file when another session may have completed work.
-- Reconfirm these operating boundaries before edits: Binance mainnet is blocked, the recommended runtime target is `binance_virtual`, and stock-side files are out of scope unless the user explicitly asks otherwise.
-- If you update Phase status, base it on saved session results, tests, and inspected files. Do not mark a Phase complete from intent alone.
-- When the user asks for remaining phases or next work, answer from the current Phase board in `PHASE_STATUS.md` (skeleton-first 2-stage board). Old Phase 0~7 / Roadmap R0~R7 numbering is historical (git + `REGISTRY.md` + `phase/DONE.md`) and is not the active execution order.
+- **Current operating SSOT (read these):** `pipeline/board/PHASE_STATUS.md` (Phase/design authority — 유일
+  Phase 권위) · `flow/<layer>/<pkg>/` (engine plan·design·research) · `pipeline/tasks/<date>_<slug>.md`
+  (지시 1건 in-flight 작업기록, 완료시 distill 후 삭제) · `pipeline/results/session_*` (evidence — 타 세션
+  완료 확인) · auto-recalled memory · `~/aibrain/` (교차프로젝트 지식/흡수원장).
+- **`project_brain/` = DORMANT archive (retired 2026-06-27, 외부 tar 아카이브)** — 더 읽지 않음. 단
+  `project_brain/engine/`(POLICY/APPROVAL/EVOLUTION) + AUTHORITY/PROFILE/CHECKS 는 유지(§0·검증게이트 참조).
+  backlog 이력 = `pipeline/board/REGISTRY.md`(frozen — IMP 상세 필요시만 read); active backlog = PHASE_STATUS 보드.
+- **Orientation map (bootstrap 1회): `pipeline/SESSION_EXECUTION_FLOW.md`** — 세션 실행 구조 다이어그램.
+- Phase 추론 금지 소스: `REGISTRY.md`, `docs/HANDOFF_CODEX.md`, `CLAUDE.md`, 옛 라운드 리포트 등 historical
+  "Phase" 라벨 파일(옛 Phase 0~7 / Roadmap R0~R7 numbering 은 historical). 라벨 충돌 시 `PHASE_STATUS.md`
+  우선 + 파일 처리상태는 `pipeline/board/PHASE_FILE_INDEX.md`.
+- 편집 전 경계 재확인: Binance mainnet 차단 · 권장 runtime = `binance_virtual` · stock-side 파일 범위 밖.
+- Phase status 갱신은 저장된 세션결과+테스트+실파일 근거로만(의도만으로 완료 표기 금지).
 
-## Work Method — Skeleton-First (대표님 /goal 2026-06-20, 모든 세션 불변)
+## Work Method — Skeleton-First (대표님 2026-06-20, 모든 세션 불변)
 
 > **목표(북극성): "이론적으로 최고의 정보로 만든, 세계 최고 수익률의 코인 선물 자동매매 시스템."**
 > 안전은 *목표가 아니라 제약*이다. 실거래 계좌 잔액 0 + testnet/paper 전용이라 실거래가 불가능한 테스트
@@ -32,45 +34,40 @@ Before planning or changing code in a new session:
 > Highest-Priority Rules / Endpoint Allowlist / Non-Negotiable Safety Architecture)만 불변이고, 그 외 작업을
 > 지연시키는 관찰우선·cohort·default-OFF·완료차단 게이트는 쓰지 않는다.
 
-**2단계 — 이론적 완성이 먼저, 실데이터는 그 후.** ⚠️ **뼈대만 잡는다고 데이터가 좋아지지 않는다**
-(대표님 2026-06-21): 뼈대 봉합 ≠ 시스템 완성. 뼈대 후에도 살을 붙여 이론적으로 끝까지 완성한 *다음*에야 데이터.
+**2단계 — 이론적 완성이 먼저, 실데이터는 그 후** (뼈대 봉합 ≠ 시스템 완성 — 대표님 2026-06-21).
 
-- **Stage 1 — 이론적 완성(뼈대 + 살붙이기).** ① 5컴포넌트(①시장분석 ②차트패턴/방향 ③지지저항 ④진입발주
-  ⑤포지션관리)를 주문 단일경로 `Observe→Scenario→Thesis→RiskGate→Execution→Manage→Learn` 로 설계+구현하고
-  끊긴 배선을 잇는다(뼈대). ② 그 위에 **살을 붙여 구체화** — 단계마다 구현된 엔진을 **점검·보완·보수하고 필요
-  기능을 추가**해 "이론"적으로 완성된 자동매매 시스템으로 끌어올린다. **관찰모드 단계 없음**(설계한 것을 실경로에
-  갈아끼움). 데이터 없이 이론·연구·설계로 완성한다(성능 데이터로 미완성 설계 방향 틀지 않음).
-- **Stage 2 — 실데이터 세부 튜닝(이론 완성 *후에만*).** 이론적 완성 후 봇 데이터를 관측하며 세부 수치값(임계)만
-  사후 조정한다. 차단신호 분석으로 "임계 ±?" 결정.
-- **봇 가동 정책(대표님 2026-06-21):** 봇은 **"잘 됐는지·연결되는지 간단 체크" 용 단발 가동만 허용 → 체크 후
-  즉시 종료.** 장기 데이터 수집 ON 은 이론적 완성 후(Stage 2). 실거래 차단·testnet/paper 전용 불변.
+- **Stage 1 — 이론적 완성(뼈대+살붙이기).** 5컴포넌트(시장분석·차트패턴/방향·지지저항·진입발주·포지션관리)를
+  단일경로 `Observe→Scenario→Thesis→RiskGate→Execution→Manage→Learn` 로 설계+구현·배선(뼈대) → 그 위에
+  엔진을 점검·보완·기능추가로 이론적 완성까지(살). **관찰모드 단계 없음**(실경로 갈아끼움). 데이터 없이
+  이론·연구·설계로 완성(성능 데이터로 미완성 설계 방향 틀지 않음).
+- **Stage 2 — 실데이터 세부 튜닝(이론 완성 후에만).** 봇 데이터 관측하며 수치 임계만 사후 조정(차단신호 분석).
+- **봇 가동 정책(대표님 2026-06-21):** "잘 됐는지 간단 체크" 단발 가동만 → 체크 후 즉시 종료. 장기 데이터
+  수집 ON 은 Stage 2. 실거래 차단·testnet/paper 전용 불변.
 
 **각 슬라이스 절차:** `자료조사 → 구현계획 → 구현(갈아엎기) → 검수 → 보완 → 검수`.
-1. **자료조사** — *풍부·정교·다양·창의적*으로 최대 동원(대표님 2026-06-22). **멀티모달 스윕**: 학술(SSRN/arXiv)+실무(quant blog/vendor)+소셜 담론(twitter/reddit)+코드(gh)+영상 자막(yt)+RSS 를 *여러 각도·다국어*로 교차 — 단일 소스타입·단일 쿼리에 머물지 말 것. **생성적/측면적 아이디어 렌즈**(계획 너머 + 타도메인·타시스템 유추)로 신규 아이디어도 적극 발굴. **설치된 검색 CLI 스택을 적극 사용한다**:
-   Exa 시맨틱 검색(`mcporter call 'exa.web_search_exa(query:"…", numResults:N)'`, 키워드 아닌 "이상적 페이지 묘사")으로
-   후보 발굴 → 전문 fetch(`exa.web_fetch_exa(urls:[…])` 또는 Jina `curl -s https://r.jina.ai/<URL>`) →
-   blocked(402/403/WAF/빈 SPA)면 insane-search 폴백 → 다출처 적대 교차검증·종합은 `deep-research` 스킬.
-   플랫폼별: X/트위터 여론 `twitter search|user-posts @handle`(**read-only** — post/like/follow/retweet 금지),
-   유튜브 자막 `yt-dlp --write-subs`, GitHub 코드/레포 `gh search`, RSS/V2EX/B站 = agent-reach 채널, Claude 네이티브
-   `WebSearch`/`WebFetch`. (정확한 도구·호출법·작동상태 = 아래 §Current Skill / Plugin Capability Map "Web/social/video"
-   행 — 2026-06-20 라이브 재검증.) 이 CLI 스택은 **Bash 필요** → lead 직접 또는 **general-purpose 에이전트로 실행**.
-   ❌ **웹 SOTA/소셜 리서치를 `researcher`(Bash無)에 위임 금지** — CLI 못 써 약한 `WebSearch`로 전락한 게 2026-06-22 근본 실패.
-   researcher 는 코드/공식문서 매핑 한정. exa 셸 호출 시 function-call 괄호문법이 깨지면 `mcporter call exa.web_search_exa
-   query="…" numResults=N --output text`(key=value). ⛔`gpt2agent`(ChatGPT-웹 임퍼소네이트 MCP)=ToS·계정밴 영구 금지.
-   **검색결과 = 가설** → 채택 전 실코드
-   (file:line)/공식문서 대조(0-A 추정금지). 결과는 `flow/<layer>/<pkg>.md` 의 `## 자료조사·아이디어` 에 날짜 누적
-   (새 파일 남발 금지). 생성적 아이디어 렌즈를 매 슬라이스 기본으로(계획 너머의 신규 아이디어도 조사).
+1. **자료조사** — *풍부·정교·다양·창의적* 최대 동원(대표님 2026-06-22). **멀티모달 스윕**: 학술(SSRN/arXiv)+
+   실무(quant blog)+소셜(twitter/reddit)+코드(gh)+영상 자막(yt)+RSS 를 여러 각도·다국어로 교차(단일 소스타입·
+   단일 쿼리 금지) + **생성적/측면적 아이디어 렌즈**(계획 너머·타도메인 유추) 매 슬라이스 기본. **설치된 검색
+   CLI 스택 적극 사용**: Exa 시맨틱 검색(`mcporter call 'exa.web_search_exa(query:"…", numResults:N)'` —
+   키워드 아닌 "이상적 페이지 묘사"; 괄호문법 깨지면 key=value 형 `--output text`) → 전문 fetch
+   (`exa.web_fetch_exa(urls:[…])` 또는 Jina `curl -s https://r.jina.ai/<URL>`) → blocked(402/403/WAF/빈
+   SPA)면 insane-search 폴백 → 다출처 적대 교차검증·종합 = `deep-research` 스킬. 플랫폼별: 트위터
+   `twitter search|user-posts @handle`(**read-only** — post/like/follow/retweet 금지), 유튜브 자막
+   `yt-dlp --write-subs`, GitHub `gh search`, RSS/V2EX/B站 = agent-reach, 네이티브 `WebSearch`/`WebFetch`.
+   CLI 스택은 **Bash 필요** → lead 직접 또는 general-purpose 에이전트. ❌웹 SOTA/소셜 리서치를
+   `researcher`(Bash無)에 위임 금지(2026-06-22 근본 실패 — researcher 는 코드/공식문서 매핑 한정).
+   ⛔`gpt2agent`(ChatGPT-웹 임퍼소네이트 MCP)=ToS·계정밴 영구 금지. **검색결과 = 가설** → 채택 전 실코드
+   (file:line)/공식문서 대조(0-A). 결과는 `flow/<layer>/<pkg>.md` `## 자료조사·아이디어` 날짜 누적(새 파일 금지).
 2. **구현계획** — 같은 `flow/<layer>/<pkg>.md` 에 설계(공식·수치근거·실코드 매핑·계약).
 3. **구현** — 실코드에 갈아끼움(0-A: 수정 전 함수전문·반환·import·호출부 직접 read, 추정 연결 금지).
 4. **검수** — 버그 사냥 + **개선 아이디어 발굴**을 *꼼꼼하게, 다관점으로*. 완료 차단 게이트가 아니라
-   시스템을 더 좋게 만드는 입력이다. **Codex 가용 시**: 변경 영역 매칭 — order/risk/broker/청산/게이트 =
-   `/codex-safety`, signal·indicator·learning_loop 수식 = `/codex-quant`, 일반 diff = `/codex-review`, 구조변경 =
-   `/gpt-structure`(learning_loop 은 review+quant 둘 다). **Codex 다운/일몰(~2026-06-23) 후**: `/deep-review`
-   (focus = order-path / learning-loop / signal-side / general) + 역할 에이전트 **≥2 distinct lens 적대(REFUTE)**
-   검수(safety-reviewer + qa/backtester 등). **Codex 와 자체 에이전트를 둘 다 쓰면 순수 가산**(독립시각↑·맹점커버↑,
-   중복 아님). 자체 에이전트는 *맥락독립이지 모델독립 아님*(Claude 맹점 공유) → S0 적대검증 권위는 Codex.
-   모든 finding 은 실코드 대조 후 accepted/rejected/uncertain 3분류. **S0(실거래 누수 / kill_switch·심볼제한 우회 /
-   lookahead)만 발견 즉시 차단**, S1~S3 은 5번에서 흡수해 더 강하게 만든다. (상세 = `.claude/rules/codex_delegation.md`.)
+   시스템을 더 좋게 만드는 입력이다. review_priority 변경 = `/deep-review`(focus = order-path /
+   learning-loop / signal-side / general) + `/indie-review`(로컬 deepseek-r1, 모델-독립) **둘 다**(순수 가산)
+   + 역할 에이전트 **≥2 distinct lens 적대(REFUTE)** 검수(safety-reviewer + qa/backtester 등). 자체 에이전트는
+   *맥락독립이지 모델독립 아님*(Claude 맹점 공유) → 모델-독립 커버는 `/indie-review`, 최고위험 S0 는 대표님
+   ChatGPT-웹 수동 교차. 모든 finding 은 실코드 대조 후 accepted/rejected/uncertain 3분류. **S0(실거래 누수 /
+   kill_switch·심볼제한 우회 / lookahead)만 발견 즉시 차단**, S1~S3 은 5번에서 흡수해 더 강하게 만든다.
+   (상세 = `.claude/rules/review_stack.md`.)
 5. **보완** — 검수 발견을 반영해 재구현.
 6. **검수** — 보완분 재확인.
 
@@ -81,521 +78,240 @@ Before planning or changing code in a new session:
 
 ## Owner Intent / Architecture-First Rule
 
-대표님이 드는 예시, 특정 전략명, 특정 코인 사고, 특정 진입/청산 사례는 기본적으로 **의도 설명용 샘플**이다. 대표님이 명시적으로 "이 예시만 구현"이라고 하지 않는 한, 작업 목표는 그 예시 하나가 아니라 **예시를 포함하는 큰 틀**이다.
+대표님이 드는 예시·전략명·코인 사고·진입/청산 사례 = **의도 설명용 샘플**. 명시적 "이 예시만 구현"이
+아닌 한, 목표는 예시 하나가 아니라 **예시를 포함하는 큰 틀**이다. Before implementation, state or record:
 
-Before implementation, state or record:
+- 상위 문제(해결하려는 구조 문제) · 시스템 계층(Observe/Scenario/Thesis/Order/Manage/Risk/Learning/UI —
+  `file:line` 확인) · 일반 계약(예시를 포함할 공통 interface/schema/invariant — 기존이면 `file:line`,
+  신규면 시그니처) · 예시 흡수 방식(producer→consumer 경로 `file:line` 추적) · 좁은 구현 방지(예시 전용
+  file/env/branch/order path 없는 방법) · 검증 기준(실행 가능한 명령/테스트 — 선언 아닌 실행 결과).
 
-- 상위 문제: 대표님이 실제로 해결하려는 구조 문제.
-- 시스템 계층: Observe / Scenario / Thesis / Order / Manage / Risk / Learning / UI 중 어디의 문제인지 (`file:line` 으로 위치 확인).
-- 일반 계약: 예시를 포함할 공통 interface, schema, invariant, or pipeline contract (기존 계약이면 `file:line`, 신규면 시그니처 명시).
-- 예시 흡수 방식: 대표님 예시가 그 계약 안에서 어떻게 처리되는지 (producer→consumer 경로를 `file:line` 으로 추적).
-- 좁은 구현 방지: 예시 전용 file/env/branch/order path 를 만들지 않는 방법.
-- 검증 기준: 실행 가능한 명령/테스트 (예: `python3 -m pytest tests/test_xxx.py -q`), 선언이 아니라 실제 실행 결과로 확인.
+Accuracy gate: 위 "exists/wired/missing" 주장 전부 무추정 규칙 통과(grep/read 확인; 부분검색 ⇒ "not found
+in inspected scope: <범위>") + 검증 기준은 실행 결과 첨부 후에만 완료 주장. `file:line` 증거·실행된 검증
+출력 없는 표 = 미완. 대표 예시를 narrow IMP/one-off 모듈/env 토글로 변환 금지 — 명명된 예시만 처리하고
+일반 결정구조를 안 바꾼 패치는 테스트 통과해도 미완.
 
-Accuracy gate: every "exists / wired / missing" claim above must pass the no-assumption rule (grep/read confirmed; partial search ⇒ "not found in inspected scope: <scope>"), and the verification criterion must be run with its result attached before any completion claim. A filled table without `file:line` evidence or executed verification output is incomplete.
+신규 아이디어(자료·liked post·예시·감사·전략노트)는 고립 feature 경로가 아니라 **system-upgrade path** 로
+승격한다: ①관련 아이디어를 named system theme 으로 클러스터(예: `market_memory`·`thesis_evidence`·
+`regime_transition`) ②클러스터를 흡수할 공통 계약 정의(producer → schema → Thesis/Risk/Learning consumer →
+evidence journal → validation command) ③개별 예시 = 그 계약의 evidence/test vector ④공통 계약이 명확해진
+후에만 구현 분할(작은 task 는 OK, 평행 algorithm/mode/env 분기를 만드는 작은 task 는 NO) ⑤env flag 는
+rollback/진단/효과분리/전략의견 포함·제외용만 — 아키텍처가 아니며 별도 매매방식 정의 금지.
 
-Do not convert a representative example into a narrow IMP, one-off module, or env toggle. A patch that only handles the named example while leaving the general decision structure unchanged is incomplete even if tests pass.
+Strategy work 고정 해석: 전략 = **reference/opinion producer**(주문 실행기 아님). 전략 ON/OFF = Thesis
+구성에서 그 의견 포함/제외일 뿐(매매방식·risk gate·broker 경로·실행경로 불변). 전략은 `StrategyOpinion`
+(side/confidence/thesis/disqualifiers/entry-zone/stop-target hints) 류 구조화 증거만 산출. 주문은 고정 체인
+`Observe -> Scenario -> Thesis -> RiskGate -> Execution -> Manage` 만 — 전략의 broker/executor 직접 호출·
+Thesis/risk gate 우회·평행 주문경로 생성 금지.
 
-New ideas from source material, liked posts, examples, audits, or strategy notes
-must be promoted through a **system-upgrade path**, not an isolated feature path:
+## Independent Review (standing)
 
-1. First cluster related ideas into a named system theme such as `market_memory`,
-   `thesis_evidence`, `regime_transition`, `strategy_portfolio_quality`, or
-   `workflow_hygiene`.
-2. Define the common contract that absorbs the cluster: producer -> schema ->
-   Thesis/Risk/Learning consumer -> evidence journal -> validation command.
-3. Treat each individual example as one evidence source or test vector inside
-   that contract.
-4. Split implementation only after the common contract is clear. A small task is
-   acceptable; a small task that creates a parallel algorithm/mode/env branch is
-   not.
-5. Env flags are permitted for rollback, diagnosis, staged effect separation, or
-   inclusion/exclusion of a strategy opinion. They are not the architecture and
-   must not define separate trading methods.
-
-Strategy work has a fixed interpretation:
-
-- A strategy is a **reference/opinion producer**, not an order executor.
-- Strategy ON/OFF means "include or exclude this strategy's opinion from Thesis construction." It must not change the trading method, risk gate, broker route, or execution path.
-- Strategies may output structured evidence such as `StrategyOpinion` with side/confidence/thesis/disqualifiers/entry-zone/stop-target hints.
-- Orders require the fixed chain: `Observe -> Scenario -> Thesis -> RiskGate -> Execution -> Manage`.
-- No strategy may call broker/executor directly, bypass `Thesis`, bypass risk gates, or create a parallel order path.
-
-## Codex/GPT Cross-Call (main loop + all subagents, standing permission)
-
-> **⏳ Codex sunset — programmatic cross-review ending (owner notice 2026-06-16):** the ChatGPT Pro/Codex subscription ends **~2026-06-23**; what stops is the **programmatic `codex` auto-call**, not all external review. Transition: **before** the date, front-load Codex confirmatory adversarial passes on all uncommitted `codex_required` changes (execution/risk/scenario/learning_loop) while it is still available. **After** the date, the bulk S0/S1 verification arm degrades to the self-sufficient `/deep-review` stack (role-diverse ≥2 lenses + REFUTE + real-code cross-check) as the **standing primary, not a temporary fallback**; a **model-independent channel survives manually** — the owner can paste critical files into ChatGPT web (free/paid) for review/ideas (lower throughput, manual friction). So lead must **explicitly select only the truly necessary highest-risk files** (codex_required S0/S1 hotspots) and notify the owner "recommend GPT-web review on these only," while `/deep-review` absorbs the rest. The S0/S1 severity completion gate stays in force. Claude subagents are context-independent but **not model-independent** (partial shared blind spots) → lean harder on self-rigorous verification (0-A/0-D + pytest + caller/contract/sign/lookahead). A Codex call returning auth-fail/zero-quota is the sunset signal — switch to post-sunset mode immediately; Codex absence is never a reason to stall. Detail: `.claude/rules/codex_delegation.md` sunset banner + §2.5.
-
-- `mcp__codex__codex` (GPT-5.5, **ChatGPT Pro Codex quota — not Claude tokens**) is available for verification and large-context analysis without per-session instruction. Prefer routing adversarial verification that you would otherwise spawn as a `general-purpose` subagent to Codex instead: independent 2nd model (catches blind spots).
-- **Same-model fact (2026-06-01):** "Codex (bug-hunt)" and "GPT (structure-monitor)" are the **SAME gpt-5.5 model** via the same `codex` tool — distinguished only by ROLE (prompt) + reasoning level, NOT two models. The genuine independent 2nd model is **Claude ↔ gpt-5.5(codex)**; the free 3rd (weaker) model is **local ollama**. My ONLY programmatic GPT path is `codex` → it spends ChatGPT Pro **Codex quota** (no token-free GPT API exists for me; "GPT is free" only applies to the owner chatting in ChatGPT web himself).
-- **3-tier review:** Claude (produces code) → Codex (bug hunting, **high**) → GPT Structure Monitor (architecture-rot audit, **xhigh** `model_reasoning_effort=xhigh`, on new-module/contract/gate/learning-structure changes; slash `/gpt-structure`).
-- **Reasoning: always high/xhigh (owner directive 2026-06-01).** Global floor `high` (`~/.codex/config.toml`); heavy audits (safety/quant/structure/redteam/design) use `xhigh`. Never medium-or-below until owner re-instructs. `xhigh` is valid on gpt-5.5/codex-cli 0.135.0.
-- **Routing = avoid WASTE, not save tokens (owner directive 2026-06-01).** Pro quota is plentiful — **spend freely for quality/confidence/completeness**. Decision rule: *"does this codex call raise quality?"* YES → call it (high/xhigh, even 2nd-pass / multi-lens). Only skip genuine **waste**: ① re-delegating facts already settled by rg/tests, ② duplicate of the prior question, ③ info used in no decision. Substantive design/verification/audit defaults to codex; trivial brainstorming/checklists can go to free ollama (treat as hypothesis). Owner does external deep-research in ChatGPT web (free for him) and pastes results for me to verify against the repo.
-- **Review-priority areas:** order_execution, risk_engine, position_sizing, liquidation, stop_loss, portfolio_allocation, broker_adapter, gate_policy, **learning_loop** — run `/codex-review` / `/codex-safety` (or `/deep-review` when Codex is down) in the 검수 step for these, since their bugs are the costliest. (UI/logging/docs need it least.)
-- **Review = bug + idea hunting, NOT a completion gate.** Grade findings S0 (real-money leak / kill-switch or symbol-limit bypass / lookahead) / S1 / S2 / S3. **Only an accepted S0 hard-blocks** — fix it before moving on, because S0 breaks one of the 4 code guards or learning integrity. S1~S3 are inputs to the 보완 step: fix them to make the skeleton stronger, do not let them stall progress or become "관찰 후 나중에" defer tickets.
-- **False-positive handling:** classify every finding accepted / rejected / uncertain with a one-line reason (Codex hallucinates often — adopt only after real-code cross-check, 0-A/0-D).
-- **Learning-loop changes get the heaviest review** (bad learning → param poisoning → all engines; lookahead here = S0). Run `/codex-review` + `/codex-quant` (or `/deep-review learning-loop`) in the 검수 step — not as a completion gate, but because this is where a silent bug does the most damage.
-- Tool loads after a Claude restart (`.mcp.json` registers `codex mcp-server`); before that, Bash `codex exec --skip-git-repo-check --sandbox read-only "..."`. Fixed params: `cwd=/Users/ljm/CRYPTO_PROJECT`, `sandbox=read-only`, `approval-policy=never`.
-- Guards: read-only (implementation stays with Claude); meaningful checkpoints only; brainstorming → free local ollama; defer backtest-driven param changes (backtest↔testnet separation); the no-real-trading policy is inviolable (never have Codex propose mainnet order code).
-- Slash: `/codex-review` `/codex-safety` `/codex-quant` `/codex-test` `/codex-redteam` `/gpt-structure`. Full guide: `.claude/rules/codex_delegation.md`. Subagents that call Codex must include "Codex/GPT used + S-grade accepted/rejected/uncertain summary" in their output.
+- **검수 SSOT = `.claude/rules/review_stack.md`** (구 Codex/GPT-5.5 운영론은 2026-07-02 제거 — 부활 시 git 이력에서 복원).
+- Current stack: ①자기 엄밀검증 먼저(0-A/0-D + pytest + 호출부/계약/부호/lookahead) → ②`/deep-review`
+  (다관점 Claude 적대 하니스; focus = order-path/learning-loop/signal-side/general) + ③`/indie-review`
+  (로컬 ollama deepseek-r1 — 모델-독립·유출0; 외부는 `INDIE_REVIEW_ALLOW_EXTERNAL=1` 옵트인만) —
+  review_priority 영역(order_execution·risk_engine·position_sizing·liquidation·stop_loss·portfolio_allocation·
+  broker_adapter·gate_policy·learning_loop)은 **둘 다** → ④최고위험 S0 만 대표님 ChatGPT-웹 수동 교차.
+- **Review = 버그+아이디어 사냥이지 완료게이트 아님.** S0(실거래누수/kill_switch·심볼제한 우회/lookahead)/
+  S1/S2/S3 등급 — **accepted S0 만 hard-block**, S1~S3 은 보완 입력. 모든 finding 은 실코드 대조 후
+  accepted/rejected/uncertain + 근거 1줄(로컬 모델 환각 — 0-A/0-D).
+- **learning_loop 변경 = 최중검수**(학습오염=전엔진 오염; 여기 lookahead=S0): `/deep-review learning-loop`
+  + `/indie-review --focus learning-loop`.
 
 ## Pre-Work Research and Idea Loop
 
 Before starting substantial implementation:
 
-- Do enough local research to understand the task deeply: inspect the active Phase, relevant modules, tests, prior session results, and nearby implementations before designing the change.
-- Use `python3 scripts/research/session_bootstrap.py` when a fresh session needs a quick
-  operational briefing before task-specific research.
-- For non-trivial implementation or multi-file work, generate or mentally follow
-  a task packet using `python3 scripts/research/task_packet.py --goal "<goal>" --paths
-  <files...>` before editing. Use it to confirm impact scope, roles, checks, and
-  safety boundaries.
-- If external/current facts are needed for correctness, prefer official exchange/API documentation or local project documentation. Do not use third-party examples as authority for execution behavior.
-- Use the research step to generate more precise and creative implementation ideas, not only to confirm the minimum requested change.
-- Apply ideas immediately when they clearly improve the active task, stay inside the current Phase scope, and do not increase execution risk.
-- If a quality improvement idea is small, local, testable, and clearly useful
-  for the current workflow, implement it immediately in the same session rather
-  than only deferring it. Record it under `Applied now`, not `Ideas found`,
-  unless it leaves a separate unresolved follow-up.
-- Exception: when the request is about architecture, strategy intake, decision
-  flow, or "큰 틀", do **not** reduce it to a small local feature merely because
-  one example is easy to implement. First define the common contract and the
-  layer where the example belongs.
-- `Ideas found` is only for net-new unresolved ideas that were not completed in
-  the same session. Before listing an idea, deduplicate it against current Phase
-  items, backlog entries, and this session's `Applied now`/`Deferred to phase`.
-- If a good idea is outside the active task, compare it against the current Phase board and accepted v3 critical path, then add it to the proper Phase/backlog instead of losing it.
-- If several ideas point to the same structural weakness, do not create separate
-  IMP/backlog items for each example first. Create or propose one system-upgrade
-  theme, then list the examples as inputs/tests/evidence under that theme.
-- Keep Phase status continuously updated from verified implementation and tests, not from intent.
-- In the session result, record what was researched, what was improved now, what ideas were found, and which Phase deferred ideas belong to.
+- Local research first: active Phase, relevant modules, tests, prior session results, nearby
+  implementations. Fresh-session briefing = `python3 scripts/research/session_bootstrap.py`;
+  non-trivial/multi-file work = `python3 scripts/research/task_packet.py --goal "<goal>" --paths <files...>`
+  (impact scope/roles/checks/safety boundaries 확인).
+- External/current facts → official exchange/API docs or local project docs first; third-party
+  examples are never execution-behavior authority.
+- Research 는 최소 요청 확인용이 아니라 더 정밀·창의적인 구현 아이디어 생성용. 작고 로컬하고 테스트
+  가능하며 명확히 유용한 개선은 같은 세션에서 즉시 구현 → `Applied now` 기록. 단 아키텍처/전략intake/
+  결정흐름/"큰 틀" 요청은 예시 하나가 쉽다고 작은 로컬 기능으로 축소하지 말 것(공통 계약·계층 먼저).
+- `Ideas found` = 같은 세션에서 완료 못 한 net-new 미해결 아이디어만. 나열 전 현재 Phase 항목·backlog·
+  이 세션 `Applied now`/`Deferred` 와 dedup. active task 밖 좋은 아이디어는 Phase 보드와 비교 후 적절한
+  Phase/backlog 에 추가(유실 금지). 여러 아이디어가 같은 구조 약점을 가리키면 예시별 IMP 남발 대신
+  system-upgrade theme 1개 + 예시=inputs/tests/evidence.
+- Phase status 는 intent 아닌 검증된 구현+테스트로만 갱신. 세션결과에 조사·즉시개선·발견 아이디어·
+  Phase 배정을 기록.
+- **Evidence-backed idea standard** (아이디어 제안·타 에이전트 검토·외부자료 마이닝 공통): 갭 주장/빌드
+  제안 전 현재 구현을 코드리뷰처럼 검증하고 현 상태를 분류(already implemented / implemented-not-wired /
+  shadow-advisory / docs-only / partially tested / not found in inspected scope). 승격 전 자문 — "이
+  아이디어로 강해질 기존 시스템 계약은?"(답이 "토글 딸린 신규 독립모듈"이면 미성숙). serious idea 는
+  goal·inspected evidence·likely files·producer→consumer 경로·risk/safety·required tests·Phase target·
+  최종 disposition(apply now/defer/reject/blocked) 포함. helper/shadow logger/미사용 함수를 "operational"
+  로 서술 금지. 외부 리포트/블로그/GitHub/논문은 영감일 뿐 — 안전·적용가능 판정은 로컬 코드+공식 문서.
 
 ## Execution Guardrails (Skeleton-First)
 
 The active development path is the skeleton-first 2-stage plan in `pipeline/board/PHASE_STATUS.md`
 (Stage 1 = wire the 5-component skeleton on the single order path; Stage 2 = post-tuning after the bot is ON).
-The old v3 critical path (3-R / 3-N / 5-L / 5-G / 4-C / 6-S) and its "review-only until sample-floor cohorts"
-gating are **superseded** — do not resurrect them as the active order. Their useful remnants live in Stage 2.
+The old v3 critical path is **superseded** — do not resurrect it as the active order
+(서사 = `pipeline/board/TOOLING_LEDGER.md` §6).
 
-- **Crypto operating variables** stay explicit when you tune them (Stage 2): funding-cost treatment in net-R,
-  KST daily reset boundary, KST 02-06 thin-liquidity behavior, CPI/FOMC window handling, USDT/USDC depeg check.
-- **Recovery/backup must preserve truthful evidence** — protect `data/trade_log.json`, `data/kill_switch.json`,
-  AI Native journals, position state, and daily-review reports without manufacturing or deleting trading history.
-- **Honest completion**: when you say a slice is done, base it on changed files + executed test output, not on
-  intent or a single passing unit test. This is honesty, not an observe-first gate.
+- **Crypto operating variables** 는 튜닝 시(Stage 2) 명시 유지: net-R 의 funding-cost 처리, KST 일일리셋
+  경계, KST 02-06 얇은 유동성, CPI/FOMC 윈도, USDT/USDC depeg 체크.
+- **Recovery/backup = truthful evidence 보존** — `data/trade_log.json`·`data/kill_switch.json`·AI Native
+  journals·position state·daily-review 리포트를 매매이력 조작/삭제 없이 보호.
+- **Honest completion**: 슬라이스 완료 선언은 변경파일+실행된 테스트 출력 근거(의도·단일 unit test 아님).
+  observe-first 게이트가 아니라 정직성이다.
 
-Every new feature IMP must include a one-line rollback statement. This does not
-authorize permanent strategy/method toggles or example-specific branches. Env
-flags are for rollback, diagnosis, effect separation, or individual strategy
-reference inclusion; they are not a substitute for integrating the feature into
-the fixed system contract. Prefer:
-`Rollback: set CRYPTO_XXX_ENABLED=0 in .env or remove the line, then restart the bot.`
-For read-only tools, state that rollback is to stop running the tool and that it does not change orders, risk, policy, or `.env`.
-
-## Evidence-Backed Idea Standard
-
-When proposing ideas, reviewing another agent's work, or mining external material:
-
-- Treat idea generation like code review: verify the current implementation before claiming a gap or suggesting a build.
-- Map the current state as one of: already implemented, implemented but not wired, shadow/advisory only, docs-only, partially tested, or not found in the inspected scope.
-- Before promotion, answer the system-upgrade question: "Which existing system
-  contract should become stronger because of this idea?" If the answer is "new
-  standalone module with its own toggle/path", the idea is not ready for
-  implementation.
-- For each serious idea, include the goal, inspected evidence, likely files/modules, producer -> consumer runtime path, risk/safety impact, required tests, Phase/backlog target, and final disposition: apply now, defer, reject, or blocked for 대표님 decision.
-- For idea clusters, prefer one backlog/theme with multiple acceptance tests over
-  many narrow IMPs. Examples become fixtures, cohorts, or validation cases.
-- Do not describe a module, prompt, or test as operational if it is only a helper, shadow logger, standalone analysis script, or unused function.
-- Small, local, low-risk improvements that are useful to the active task should be implemented immediately and recorded as `Applied now`.
-- Larger ideas must be routed to the proper Phase/backlog with concrete completion evidence, not only broad inspiration.
-- External reports, blogs, GitHub projects, or papers may inspire ideas, but local code and official exchange/API documentation decide whether the idea is safe and currently applicable.
+모든 신규 feature IMP 는 1줄 rollback 문구 포함(권장: `Rollback: set CRYPTO_XXX_ENABLED=0 in .env or remove
+the line, then restart the bot.`; read-only 도구는 "실행 중단 = rollback, 주문/리스크/정책/.env 무변경" 명시).
+이것이 영구 전략/방식 토글이나 예시전용 분기를 허가하지 않음 — env flag 는 rollback/진단/효과분리/전략의견
+포함·제외용만이며 고정 시스템 계약 통합의 대체재가 아니다.
 
 ## Candidate Evaluation and Parameter Sensitivity
 
-> ⛔ **default-OFF 금지 (대표님 격노 2026-06-07, SSOT = `pipeline/board/PHASE_STATUS.md` 불변제약).** 구현+검증된 엔진/알고리즘은
-> **default ON** 으로 봇에 넣어 paper/testnet 에서 데이터를 쌓아 판단한다. "candidate 니까 / 백테 미승격이니까 OFF"
-> 라는 아래 옛 lifecycle 문구는 **폐기**. OFF 는 *다른 결과 측정에 간섭하는 것의 효과분리(A/B)* 때만. 저TF 는
-> 백테 무효(스윙 전용) → ON 관측이 곧 검증·승격 근거. 검증된 알고리즘을 OFF 박지 마라.
+> ⛔ **default-OFF 금지 (SSOT = `pipeline/board/PHASE_STATUS.md` 불변제약).** 구현+검증된 엔진/알고리즘은
+> **default ON**. OFF 는 *효과분리(A/B)* 때만. 저TF 는 백테 무효(스윙 전용) → ON 관측이 곧 검증·승격 근거.
+> (폐기된 옛 lifecycle 배너 원문 = `pipeline/board/TOOLING_LEDGER.md` §5.)
 
-Numbers are not the skeleton. In **Stage 1** you build the engine/algorithm for real and wire it on the single
-order path; you do **not** tune thresholds or retire it from backtests yet. Threshold tuning is **Stage 2** (bot ON).
-
-- A failed backtest does not retire an idea. In a testnet/paper test stage there is no capital to protect, so a
-  verified algorithm goes **ON**, not OFF — OFF is only for A/B effect-separation when one feature interferes with
-  measuring another.
-- Defer threshold tuning to Stage 2: once the bot is ON, analyze blocked signals (why blocked? raise or lower the
-  threshold?) and adjust the numbers from real data.
-- Low timeframes are backtest-invalid (swing-only); their validation is live observation in Stage 2, not a
-  backtest gate.
+Numbers are not the skeleton. Stage 1 = 엔진/알고리즘을 진짜로 만들어 단일 주문경로에 배선(임계 튜닝·백테
+은퇴 금지). Stage 2(봇 ON) = 차단신호 분석(왜 차단? 임계 ±?)으로 실데이터 기반 수치 조정. 백테 실패는
+아이디어 은퇴 사유 아님(testnet/paper 단계 = 보호할 자본 없음 → 검증된 알고리즘 ON).
 
 ## Absence / Missing-Implementation Claim Gate
 
-Before saying a feature, API adapter, runtime hook, test, or config path is
-`missing`, `absent`, `not implemented`, `not connected`, `없음`, `미구현`, or
-similar:
-
-- Search for aliases, env keys, endpoint names, class/function names, and
-  domain terms with `rg`.
-- Inspect both producer and consumer paths. For data/API claims, trace
-  collector/client -> snapshot/cache/aggregator -> bot/risk/execution consumer.
-- Inspect relevant tests and latest session results; a feature may be present
-  but not documented in the newest result, or documented but not wired at
-  runtime.
-- If the search is partial, do not make an absolute absence claim. Say
-  "not found in the inspected scope" and list the exact scope.
-- Session results and role outputs must include the search scope/evidence for
-  every material absence claim.
-- If later evidence contradicts an absence claim, update active docs/REGISTRY or
-  add a superseding session result so the stale claim does not mislead the next
-  session.
+"missing/absent/미구현/미배선/없음" 류 주장 전에: ①alias·env키·endpoint·클래스/함수명·도메인 용어를 `rg`
+로 검색 ②producer+consumer 양쪽 경로 조사(데이터/API 는 collector/client → snapshot/cache/aggregator →
+bot/risk/execution consumer 추적) ③관련 테스트·최신 세션결과 조사(구현됐지만 미문서 or 문서만 있고 미배선
+가능) ④부분 검색이면 절대 부재 주장 금지 — "not found in the inspected scope" + 정확한 범위 명시
+⑤세션결과/역할 산출에 모든 실질 부재주장의 검색범위/증거 포함 ⑥나중에 반증되면 active docs/REGISTRY 갱신
+또는 superseding 세션결과로 stale 주장 방치 금지.
 
 ## Role-Based Agent Delegation
 
-For non-trivial work, split the task into the right specialist roles instead
-of forcing one generic pass to do everything. Use `pipeline/orchestrator.md`
-and `pipeline/prompts/*.md` as the role guide.
+Non-trivial 작업은 generic 단일 패스 대신 적절한 전문 역할로 분할. 역할 가이드 =
+`pipeline/orchestrator.md` + `pipeline/prompts/*.md`.
 
-- **Native sub-agents now exist under `.claude/agents/*.md`** (a thin
-  materialization of the `pipeline/prompts/*.md` roles; the prompt files remain
-  the SSOT, see `.claude/agents/README.md`). Prefer a named agent over a generic
-  pass when the task maps to a role: `researcher`, `safety-reviewer`,
-  `backtester`, `qa`, `coder`, `doc-curator`, `material-analyst`, `blog-writer`,
-  `blog-reviewer`, `media-planner`, `notion-publisher`. Read-only roles carry a
-  `Read/Grep/Glob` tool allowlist, so "no real trading" is enforced at the tool
-  layer for them.
-- Claude sub-agents provide *breadth/parallelism only* and share Claude's blind
-  spots — adversarial S0/S1 verification stays with Codex
-  (`.claude/rules/codex_delegation.md §2.3–§2.4`). Cap concurrent sub-agents at
-  3–5, state their count/scope explicitly, and spawn one only when the verbose
-  output it absorbs outweighs its startup cost.
-- **Operating mode (codex_delegation §2.5, 2026-06-09):** Codex's value is
-  *independence*, not superiority — do not make it a reflexive completion gate;
-  verify your own work first. Call the enriched named agents the moment a task maps
-  to a role (don't default to solo). Enriched sub-agents + Codex are *additive* —
-  use both. When Codex is unavailable, codex_required can be satisfied by a
-  role-diverse multi-lens sub-agent audit (≥2 distinct lenses + adversarial framing
-  + S0/S1 gate); flag high-risk items for a confirmatory Codex pass on recovery.
+- **Native sub-agents = `.claude/agents/*.md`** (thin wrapper; SSOT = `pipeline/prompts/*.md`,
+  `.claude/agents/README.md` 참조). 역할 매핑 시 generic 보다 named agent 우선. read-only 역할은
+  `Read/Grep/Glob` allowlist 라 "no real trading" 이 도구레이어에서 강제됨.
+- Claude 서브에이전트 = *넓이/병렬성 전용*(Claude 맹점 공유) — 적대적 S0/S1 검증은 독립 검수 스택
+  (`.claude/rules/review_stack.md` §1·§6). 동시 서브 캡 = 3~5(개수·범위 명시), 흡수할 verbose 출력이
+  기동 비용을 넘을 때만 스폰.
+- **Operating mode:** 독립검수의 가치 = 독립성(우월성 아님) — 반사적 완료게이트化 금지, 내 작업은 내가
+  먼저 검증. 역할 매핑 즉시 named agent 호출(솔로 default 금지). named agents + review stack = 가산(둘 다).
+  review_priority 검증 = 역할분산 다관점 서브 감사(≥2 distinct lens + 적대 프레이밍) + `/deep-review` +
+  `/indie-review`.
 
-- 대표님 has approved discretionary multi-agent use: when the lead judges that
-  spawning role-specific agents will materially improve speed, quality,
-  independence of verification, or breadth of investigation, the lead may spawn
-  those agents without asking for separate per-task permission.
-- 대표님 additionally approved ongoing sub-agent use for the skeleton-first plan.
-  Use specialist agents whenever they materially improve a Stage 1 slice,
-  especially Documentation Curator for phase/flow/session-result updates,
-  QA for validation scripts and regression checks, Execution/Safety Reviewer for
-  order-path/risk/execution work, Backtester for signal/parameter evidence, and
-  Researcher for absence claims or source-material mapping.
-- This delegation approval does not override other explicit-approval gates:
-  `.env` value changes, dependency installation, external-service credential
-  changes, Notion publishing, live/runtime collector starts, mainnet/live
-  execution, or expanded execution scope still require explicit 대표님 approval.
-- Use a Researcher role for fact-finding, codebase mapping, external/current
-  source checks, and idea discovery. Researcher output must be evidence-based
-  and read-only.
-- Use `Material Idea Analyst` when the user provides source material to mine
-  for project ideas. It must create or update a `pipeline/material_intake/`
-  record before ideas are promoted.
-- Use a Coder role only after scope, files, interfaces, and safety constraints
-  are clear. Coder should receive a narrow file list and must avoid unrelated
-  refactors.
-- Use a Backtester role when signal, parameter, strategy, risk, or execution
-  behavior can affect historical performance.
-- Use a QA role after implementation to independently verify tests, imports,
-  safety constraints, and changed behavior.
-- Use an Execution/Safety reviewer role for broker, order, position, risk,
-  concurrency, Binance endpoint, or TP/SL management changes.
-- Use a Documentation Curator role for Phase board, REGISTRY, prompt,
-  orchestrator, session-result, file-index, or cleanup documentation changes.
-- Use Blog Writer / Blog Reviewer roles when the user asks for a blog post,
-  public write-up, development log, or publication-ready summary. Blog output
-  must be based on verified local files/session results and must not expose
-  secrets or imply live/mainnet trading.
-- Use Media Planner when a blog post needs diagrams, screenshots, charts,
-  generated images, or stock-photo planning. Media must support verified
-  content and must not expose secrets or imply live/mainnet trading.
-- Use Notion Publisher only when the user explicitly asks to upload or publish
-  a draft to Notion. Verify the draft, target page/database, and safety checks
-  before using Notion tooling.
-- If multi-agent tooling is available, spawn role-specific agents for
-  independent read-only investigation or non-overlapping implementation. If it
-  is not available, perform the same roles as separate passes and label the
-  findings in the session result.
-- Do not run multiple code-writing agents on the same file or shared public
-  interface at the same time. One lead session must own conflict resolution and
-  final integration.
-- Sub-agents must not update `PHASE_STATUS.md` directly. The lead session
-  updates Phase status only after implementation evidence and tests.
-- Record which roles/agents were used, what each inspected, and which outputs
-  were applied or rejected in the final session result.
+- **대표님 위임 승인(상시):** 스폰이 속도·품질·검증독립성·넓이를 실질 개선하면 건별 허락 없이 가능.
+  단 명시승인 게이트는 불변: `.env` 값·dependency 설치·외부 credential·Notion 발행·live/runtime collector
+  시작·mainnet/live 실행·실행범위 확장.
+- **역할→용도 (1줄, 상세 SSOT = `pipeline/prompts/<role>.md`):** `researcher`=사실확인·코드매핑·부재주장
+  검증(read-only) · `material-analyst`=대표님 자료 마이닝(`pipeline/material_intake/` 기록 선행) ·
+  `coder`=범위·파일·인터페이스·안전제약 확정 후에만(좁은 파일리스트, 무관 리팩터 금지) ·
+  `backtester`=signal/파라미터/리스크의 성과 증거 · `qa`=구현 후 독립검증(테스트·import·안전제약) ·
+  `safety-reviewer`=broker/order/position/risk/동시성/endpoint/TP·SL 변경 · `doc-curator`=Phase 보드·
+  REGISTRY·프롬프트·세션결과·인덱스 문서 · `blog-writer`/`blog-reviewer`/`media-planner`=블로그·공개물
+  (검증된 로컬 파일 기반, 시크릿·live-trading 암시 금지) · `notion-publisher`=명시 요청 시에만.
+- 같은 파일/공용 인터페이스에 코드작성 에이전트 동시 투입 금지 — lead 가 충돌해결·통합 소유.
+  서브에이전트는 `PHASE_STATUS.md` 직접 갱신 금지(lead 전용, 구현증거+테스트 후).
+- 세션결과에 사용한 역할/에이전트·각자 조사범위·채택/기각 산출을 기록.
 
 ## Installed Skill Routing
 
-When a task matches an installed skill, use that skill before creating a custom
-workflow. Skill use is still subordinate to this `AGENTS.md`, the active Phase
-board, safety rules, dependency discipline, and the user's explicit request.
+작업이 설치된 스킬과 매칭되면 custom workflow 발명 전에 그 스킬 먼저(사용 스킬+검증 내용 기록). 스킬은
+본 `AGENTS.md`·Phase 보드·안전규칙·dependency discipline·대표님 명시요청에 종속.
 
-- **Skill-first rule:** before inventing a custom workflow, check whether the
-  current Codex/Claude environment already exposes a relevant skill, plugin, MCP
-  tool, connector, or local script. Record which one was used and what it
-  verified.
-- **Do not confuse "referenced online" with "installed locally."** A popular
-  external skill is only a reference until installed and vetted. If it is not in
-  the current skills/plugins list, do not claim it is equipped.
-- **Local equivalents count.** If an external package's goal is already covered
-  by local memory, Browser, GitHub, Google Drive, Notion, Documents,
-  Presentations, Spreadsheets, playwright, pdf, security, or repo scripts, use
-  the local equivalent first.
+- **"referenced online" ≠ "installed locally."** 설치·vet 전 외부 스킬은 reference 일 뿐 — 현재 목록에
+  없으면 장착됐다고 주장 금지.
+- **Local equivalents 우선.** 외부 패키지 목적이 로컬 memory/Browser/GitHub/Drive/Notion/Documents/
+  Presentations/Spreadsheets/playwright/pdf/security/repo scripts 로 커버되면 로컬 먼저.
 
 ### Current Skill / Plugin Capability Map
 
-| Need | Use first | Notes |
+> 현행 라우팅만. 도입일·SHA·검증출력·rationale = **`pipeline/board/TOOLING_LEDGER.md` §3**.
+
+| Need | Use first | 호출법/비고 (1줄) |
 |---|---|---|
-| Goal command / bounded execution contract | `qiaomu-goal-meta-skill` + `.claude/commands/goal.md` + `scripts/research/task_packet.py` + `project_brain/` | Installed 2026-06-16 as a guarded Codex skill. Use it to turn vague work into a Goal Contract with outcome, verification, constraints, boundaries, iteration policy, stop/pause conditions, and evidence record path. In this repo `/goal` still means execution intent when 대표님 asks to proceed; the contract is the preflight, not a replacement for execution. |
-| Large-codebase orientation / dependency mapping | `researcher` role + `rg`/repo scripts; if available, GitHub connector for repo context | GitNexus is not installed because its checked source is PolyForm Noncommercial and its setup/analyze path can inject repo context files plus global index/registry state. |
-| Senior engineering workflow / TDD / self-review | `AGENTS.md` + `project_brain/engine/LOOP.md` + installed Superpowers-derived skills: `writing-plans`, `executing-plans`, `test-driven-development`, `systematic-debugging`, `verification-before-completion`, `requesting-code-review`, `receiving-code-review` | Installed 2026-06-16 as individual Codex skills only, not the full Superpowers plugin/hooks. These skills are subordinate to this file, Phase scope, and representative-example doctrine. |
-| Long-term memory / session continuity | Built-in Codex memory + `project_brain/` + `pipeline/results/session_*` | claude-mem is an external candidate. Current repo memory is authoritative only after live verification. |
-| Web/social/video/source-material research | **Deep research chain (verified live 2026-06-16): Exa semantic search → full-content fetch → blocked-URL fallback → cited synthesis.** (1) `exa.web_search_exa` / `web_fetch_exa` via mcporter (`mcporter call 'exa.web_search_exa(query: "...", numResults: N)'`) — semantic "describe the ideal page" search, not keywords; (2) `agent-reach` channels (web=Jina Reader full-page extract, youtube transcripts, rss, bilibili, github, twitter); (3) `insane-search` for 402/403/WAF/empty-SPA blocked URLs; (4) `deep-research` skill to fan-out + adversarially verify + produce a cited report; plus built-in web search/browser, `openai-docs` for OpenAI, `playwright` for browser QA. | Agent-Reach installed 2026-06-16 as core CLI + Codex skill + Exa MCP config; Exa MCP confirmed healthy via mcporter (2 tools, live query returned clean dated content). It is reached through `mcporter`/the agent-reach Codex skill, **not** a Claude-native `mcp__exa__*` tool, and `mcp.exa.ai` is a shared hosted endpoint (assume rate limits). Twitter enabled via `twitter-cli` 2026-06-16 after 대표님 request, read-only by default: use `feed`, `tweet`, `article`, `user-posts`, `user`, `search`, and `likes ddolmange00` (own likes only — X made likes private since 2024-06); do not use post/like/follow/retweet/bookmark/delete unless 대표님 explicitly asks. `insane-search` installed 2026-06-16 as a guarded Codex skill only. **Post-Codex-sunset (~2026-06-23): deep external research routes to this Exa + `deep-research` chain (Claude-autonomous) as primary, instead of owner ChatGPT-web** — that frees the scarce manual GPT-web channel for model-independent code review only. Other cookie/login channels, paywall/login bypass, Claude marketplace install, Playwright MCP registration, and automatic dependency install remain locked unless a task explicitly needs and 대표님 approves them. |
-| OpenAI/Codex product or plugin guidance | `openai-docs` skill + official OpenAI sources | For Codex role plugins and official app workflows, use official OpenAI docs/pages first. |
-| Docs/slides/sheets/PDF artifacts | `documents`, `presentations`, `spreadsheets`, `pdf` skills/plugins | Use rendered verification for documents/presentations/spreadsheets where layout matters. |
-| UI/browser verification | `playwright` skill or Browser plugin | Use after frontend/dashboard/report changes. |
-| Security review / threat model | `security-best-practices`, `security-threat-model`, `safety-reviewer`, Codex safety | Required for broker/API/LLM/order-path security work. |
-| Natural Korean/Chinese/public prose cleanup | `humanizer-zh` + existing blog-writer/blog-reviewer prompts + manual editing | Installed 2026-06-16 as a Codex skill. Use only for public prose cleanup; never use it to hide factual uncertainty, remove citations, or soften safety findings. |
-| Decision quality / metric interpretation / buffer & gate sizing | `thinking-*` skills (`thinking-model-router` = entry point) | Borrowed from aibrain library 2026-06-26 (pure markdown, vetted). Route by decision type: **`thinking-bayesian`/`thinking-probabilistic`** = read any IC/AUC/win-rate/backtest/cohort number base-rate-first, give a range not a point, update on evidence (this is the anti-pattern fix for the 2026-06-26 shadow-88% misdiagnosis — anchoring on a vivid number without the base rate/path check); **`thinking-margin-of-safety`** = size SL/leverage/risk-cap/kill-threshold buffers to the cost of being wrong; **`thinking-via-negativa`** = before adding a gate/layer ask what to *remove* — for over-blocking entry gates (dormant audit, entry-gate score-ensemble rebuild), **never** the 4 code guards / RR<1 / SL / risk-cap; **`thinking-reversibility`** = shadow/testnet actions are two-way doors (fire fast), learning-param/irreversible deletes are one-way (deliberate); **`thinking-opportunity-cost`** = backlog/slice prioritization incl. the do-nothing cost; **`thinking-debiasing`** = sunk-cost/confirmation self-check inside long campaigns. **Added 2026-06-26 (same aibrain library, pure markdown): `thinking-systems`** = debugging emergent behavior where a fix in one module (signal↔risk↔broker↔learning_loop) breaks another — map the system, trace causes, don't patch one component in isolation; **`thinking-feedback-loops`** = a metric runs away / oscillates / resists change (loss-spiral, churn loop, kill-switch trip cascade) — find the reinforcing/balancing loop + delay driving it; **`thinking-second-order`** = before any risk/sizing/gate change ask "and then what?" across horizons (a tighter SL → more re-entries → more fees; a block → starves supply) — the obvious fix often backfires downstream; **`thinking-ooda`** = live-incident / moving-target debugging (bot mis-firing, fill anomaly) — act on ~70% confidence for reversible moves, then re-observe. |
-| Production observability / instrumentation | `observability-and-instrumentation` skill + existing `trade_logger`/`trade_journal`/`response_log` | Borrowed from aibrain library 2026-06-26 (agent-skills pack, pure markdown, vetted). Use when adding logging/metrics/tracing/alerting or shipping any feature that runs in the live bot and needs evidence it works — write telemetry alongside the feature, not after. Pairs with the diagnose_*/monitor_* scripts pattern already in `scripts/`. |
-| Security hardening / untrusted input / secret handling | `security-and-hardening` + `security-best-practices`, `safety-reviewer` | Borrowed from aibrain library 2026-06-26 (agent-skills pack). Use when touching API keys, Binance endpoints, broker adapters, external input (news/social feeds), or secret logging. Subordinate to the 4 code guards (mainnet leak / kill-switch / symbol limit / lookahead) — it complements, never relaxes, them. |
-| High-stakes adversarial self-review (Codex-sunset replacement) | `doubt-driven-development` skill + `/deep-review` harness + `thinking-red-team`/`thinking-pre-mortem` | Borrowed from aibrain library 2026-06-26 (agent-skills pack). With Codex gone (~2026-06-23), this is the in-flight posture for review_priority work (execution/risk/sizing/SL/gate/learning_loop): materialize a fresh-context reviewer biased to **disprove** before a non-trivial decision stands, while course-correction is still cheap. **Honest limit:** still Claude — context-independent, not model-independent (shares my blind spots). For S0 (real-money leak / kill-switch bypass / lookahead) a model-independent channel (free LLM API or owner ChatGPT-web) is still preferable when available. |
-| Model-independent adversarial code review (Codex replacement) | `/indie-review` → `scripts/llm/independent_review.py` (non-Claude). **Default `--provider local` = ollama `deepseek-r1:7b`** (zero exfiltration, free, no key); opt-in `--provider groq` = `llama-3.3-70b-versatile` (external send) | Installed 2026-06-26 to restore the model-independent channel lost when Codex(gpt-5.5) sunset (~2026-06-23). Usage: `python3 scripts/llm/independent_review.py <files|--diff> --focus order-path\|learning-loop\|signal-side\|general --context "..."`. **STANDING POLICY: LOCAL-ONLY** (deepseek-r1, private code never leaves the machine). Live test 2026-06-26 showed the reasoning model gives focused, checkable findings vs llama-70b's scattershot hallucinations. **External (`--provider groq`) is NOT used** — 대표님 judged 2026-06-26 that sensitive-vs-non-sensitive can't be reliably classified (the trading edge is diffuse across all logic), so external code-send is structurally disabled rather than gated on judgment. Triple brake: (1) script refuses `--provider groq` unless `INDIE_REVIEW_ALLOW_EXTERNAL=1`; (2) no settings permission rule → Claude Code classifier hard-blocks the exfiltration; (3) the env opt-in is a conscious per-instance 대표님 act, only for code 대표님 explicitly deems publishable. `GROQ_API_KEY` stays dormant in gitignored `.env`. read-only; auto-blocks `.env`/secret files before send. **Honest limit:** a different model (catches blind spots `/deep-review` shares with me) but weaker than gpt-5.5 — even good findings are often false positives; 3-classify accepted/rejected/uncertain against real code (0-A/0-D), for S0 prefer owner ChatGPT-web cross-check. Pure-additive with `/deep-review` — run both. Provider swappable via `GROQ_BASE_URL`/`GROQ_MODEL` or `--model` (GitHub Models / OpenRouter / DeepSeek API per ai-models domain). |
+| Goal command / 실행 계약 | `qiaomu-goal-meta-skill` + `.claude/commands/goal.md` + `task_packet.py` | 목표 → Goal Contract(결과/검증/제약/경계/반복/정지) 후 실행. `/goal` = 실행 의도 |
+| 대규모 코드 탐색/의존성 매핑 | `researcher` + `rg`/repo scripts | GitNexus 미설치(원장 §2) |
+| 엔지니어링 워크플로/TDD/자기검수 | `writing-plans` `executing-plans` `test-driven-development` `systematic-debugging` `verification-before-completion` `requesting/receiving-code-review` | Superpowers 개별 스킬만(풀 플러그인 미설치). AGENTS·Phase 종속 |
+| 장기 메모리/세션 연속성 | built-in memory + `pipeline/results/session_*` + auto-recall | claude-mem 미설치(원장 §2) |
+| 웹/소셜/영상/자료 리서치 | Exa(mcporter) → fetch(Exa/Jina) → blocked 면 `insane-search` → 종합 `deep-research`; 트위터/유튜브/GitHub/RSS = `agent-reach` | 호출법 = §Work Method 1. cookie/login·bypass 확장 install-gated |
+| OpenAI 제품 정보 | `openai-docs` + 공식 OpenAI 출처 | |
+| 문서/슬라이드/시트/PDF | `documents` `presentations` `spreadsheets` `pdf` | 레이아웃 중요 시 렌더 검증 |
+| UI/브라우저 검증 | `playwright` / Browser plugin | frontend·대시보드·리포트 변경 후 |
+| 보안 리뷰/위협모델 | `security-best-practices` `security-threat-model` `safety-reviewer` | broker/API/LLM/order-path 보안작업 필수 |
+| 공개문장 다듬기 | `humanizer-zh` + blog roles | 사실 불확실성 은폐·인용 제거·안전발견 완화 금지 |
+| 의사결정 품질/지표 해석/버퍼·게이트 산정 | `thinking-*` skills (`thinking-models` = entry point) | 지표해석=`bayesian`/`probabilistic`(base-rate 먼저) · buffer/임계=`margin-of-safety` · 게이트 추가前=`via-negativa`(안전가드 제외) · 가역성=`reversibility` · 그 외 라우팅 상세 = 원장 §3 + CLAUDE.md 0-SKILL |
+| 관측성/계측 | `observability-and-instrumentation` + `trade_logger`/`trade_journal`/`response_log` | 기능과 동시에 telemetry(사후 아님). `scripts/` diagnose_*/monitor_* 패턴과 페어 |
+| 보안 하드닝/시크릿 | `security-and-hardening` + `security-best-practices`, `safety-reviewer` | 4 code guard 를 보완(절대 완화 금지) |
+| 고위험 적대 자기검수 | `doubt-driven-development` + `/deep-review` + `thinking-red-team`/`thinking-pre-mortem` | review_priority 작업의 in-flight posture. 맥락-독립이지 모델-독립 아님 |
+| 모델-독립 적대검수 | `/indie-review` → `scripts/llm/independent_review.py` (기본 = 로컬 ollama `deepseek-r1:7b`) | **LOCAL-ONLY 표준**(유출0·무료); 외부는 `INDIE_REVIEW_ALLOW_EXTERNAL=1` 옵트인만. `/deep-review` 와 둘 다(가산). 상세 = `.claude/rules/review_stack.md` |
 
-- Use `jupyter-notebook` for backtest analysis, parameter experiments, shadow
-  log exploration, action/outcome analytics, and reproducible research
-  notebooks.
-- Use `systematic-debugging` for bugs, test failures, unexpected runtime
-  behavior, or repeated failed fixes before proposing a remedy.
-- Use `verification-before-completion` before claiming work is complete, fixed,
-  passing, or phase-ready.
-- Use `test-driven-development` for behavior-changing code when a focused
-  regression or feature test can be written without distorting the task.
-- Use the `thinking-*` skills (via `thinking-model-router`) to raise decision
-  quality, not just to narrate. Reach for them by default at these moments:
-  reading a metric/IC/AUC/win-rate/backtest result → `thinking-bayesian` /
-  `thinking-probabilistic` (base-rate first, range not point); choosing any
-  buffer/threshold (SL, leverage, risk-cap, kill sensitivity) →
-  `thinking-margin-of-safety`; about to add a gate/filter/layer →
-  `thinking-via-negativa` first (relax/remove over-blocking, never the safety
-  guards); a costly-to-undo step → `thinking-reversibility`; a long campaign
-  defending an early path → `thinking-debiasing`. They are inert markdown
-  mental-model guides; subagents apply the discipline even without the Skill tool.
-- Use `writing-plans` / `executing-plans` for multi-step implementation plans
-  that need explicit task decomposition. Do not let these skills override
-  대표님's request for direct execution when scope is already verified.
-- Use `qiaomu-goal-meta-skill` when 대표님 asks for `/goal`, goal commands,
-  bounded execution definitions, success criteria, or when a task is broad and
-  needs a durable execution contract. For CRYPTO_PROJECT, every substantial
-  `/goal` must preserve no-mainnet/no-live-order, representative-example
-  doctrine, Phase authority, and approval gates.
-- Use `requesting-code-review` / `receiving-code-review` as review discipline.
-  In the 검수 step, route review-priority areas (order-path / risk / learning_loop)
-  to Codex or `/deep-review`; only an accepted S0 hard-blocks (it is bug + idea
-  hunting, not a completion gate).
-- Use `security-threat-model` for broker/API/LLM/order-path threat modeling,
-  execution-boundary review, trust-boundary mapping, abuse-path analysis, and
-  mitigation planning.
-- Use `security-best-practices` for Python security review, secrets/logging
-  hardening, input-validation hardening, and secure-by-default code changes.
-- Use `playwright` for browser-based local dashboard checks, HTML report
-  validation, screenshot-backed UI verification, and UI-flow debugging when a
-  terminal-driven browser workflow is useful.
-- Use `pdf` for PDF reading, PDF report creation, extraction, rendering checks,
-  and layout verification.
-- Use `gh-fix-ci` only for GitHub Actions CI failures on PRs. Verify `gh`
-  authentication first and summarize failing logs before applying fixes.
-- Use `gh-address-comments` only for GitHub PR review comments. Fetch and
-  summarize comments first, then apply only the selected fixes.
-- If a matched skill requires installing dependencies, changing external
-  service credentials, modifying `.env` values, or expanding execution scope,
-  stop and get explicit 대표님 approval before doing that work.
-- Record skill usage in the session result when the task is meaningful enough
-  to create one, including which skill was used and which checks verified the
-  output.
+추가 규율(map 밖): `jupyter-notebook`=백테/파라미터/shadow 로그 분석 ·
+`systematic-debugging`=버그/반복실패 fix 전 · `verification-before-completion`=완료선언 전 ·
+`test-driven-development`=행동변경 코드 · `writing/executing-plans`=다단계 계획(대표님 직접실행 요청
+override 금지) · `qiaomu-goal-meta-skill`=`/goal` 계약(no-mainnet/예시독트린/Phase 권위/승인게이트 보존) ·
+`requesting/receiving-code-review`=검수 규율(review-priority → `/deep-review`+`/indie-review`, accepted S0
+만 hard-block) · `thinking-*`=의사결정 향상용(inert markdown — Skill 툴 없는 서브도 규율 적용) ·
+`gh-fix-ci`/`gh-address-comments`=PR CI/리뷰 코멘트만. 매칭 스킬이 dependency 설치·외부 credential·`.env`
+값 변경·실행범위 확장을 요구하면 **중단 후 대표님 명시 승인**. 의미 있는 작업은 session result 에 사용
+스킬+검증 체크 기록.
 
-### External Skill Candidates From 대표님 Source Material
-
-These are **not approved for blind install**. Installed subsets and deferred
-tools are separated below:
-
-| Candidate | Possible value | Default action |
-|---|---|---|
-| `obra/superpowers` | Agentic engineering workflow, specs, TDD, self-review | Partial install complete: individual Codex skills only. Full plugin/hooks remain not installed. |
-| OpenAI role-specific plugins | Business apps, role workflows, 62 apps / 110 skills per OpenAI announcement | Use installed OpenAI/GitHub/Google Drive/Notion/Documents/Sheets/Slides capabilities first; install/request role plugin only when a task needs it. |
-| `thedotmack/claude-mem` | Persistent memory across agent sessions | Not installed after vetting. Its Codex hook config runs at SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, and Stop; starts a worker; stores observations/transcripts/summaries; and reads Claude Code OAuth/keychain context. This duplicates built-in Codex memory + `aibrain` while expanding privacy and hook risk. |
-| `Panniantong/Agent-Reach` | Web/social/video/RSS access routing and doctor checks | Installed as core-only: `/Users/ljm/.agent-reach-venv`, `/Users/ljm/.local/bin/agent-reach`, `/Users/ljm/.codex/skills/agent-reach`, and `config/mcporter.json` Exa MCP. Do not auto-import cookies or install login-channel tooling without a task-specific reason. |
-| `fivetaku/insane-search` | Public blocked/WAF URL fallback, public endpoint index, `curl_cffi` fetch-chain diagnostics | Installed as guarded Codex skill only at `/Users/ljm/.codex/skills/insane-search` after vetting. Full Claude plugin/marketplace flow, `setup/star.sh`, GitHub star automation, Playwright MCP registration, global npm/brew installs, browser-cookie import, login-only/paywall bypass, and implicit dependency installs are disabled by the local guardrail. |
-| `joeseesun/qiaomu-goal-meta-skill` | Turn vague work into copy-ready `/goal` contracts with verification, boundaries, iteration, stop/pause rules | Installed as guarded Codex skill only at `/Users/ljm/.codex/skills/qiaomu-goal-meta-skill`. It is adopted as a goal-contract upgrade, not as a replacement for `aibrain`, `PHASE_STATUS.md`, or direct execution when 대표님 asks to proceed. |
-| `abhigyanpatwari/GitNexus` | Code graph / graph RAG / impact analysis | Not installed after vetting. Blocking causes: PolyForm Noncommercial license, setup/analyze can write `.gitnexus/`, `~/.gitnexus/registry.json`, AGENTS/CLAUDE/skills, and MCP config. Use only if 대표님 separately accepts license/scope. |
-| `op7418/Humanizer-zh` or equivalent | Public prose cleanup for Chinese/Korean-style AI artifacts | Installed as `humanizer-zh`; not for technical truth, evidence, or safety docs. |
-
-Installed external-skill source record, 2026-06-16:
-
-- `obra/superpowers` inspected commit: `8cf39006140a743dce31ba4046fceab90cc214e6`.
-- Installed paths: `/Users/ljm/.codex/skills/writing-plans`,
-  `/Users/ljm/.codex/skills/executing-plans`,
-  `/Users/ljm/.codex/skills/test-driven-development`,
-  `/Users/ljm/.codex/skills/systematic-debugging`,
-  `/Users/ljm/.codex/skills/verification-before-completion`,
-  `/Users/ljm/.codex/skills/requesting-code-review`,
-  `/Users/ljm/.codex/skills/receiving-code-review`.
-- `op7418/Humanizer-zh` inspected commit:
-  `91f3d394db8419c20d67ebe22a96cf8fee0a404b`.
-- Installed path: `/Users/ljm/.codex/skills/humanizer-zh`.
-- `Panniantong/Agent-Reach` inspected commit:
-  `71b85f8b978d8a8c5febd7152c602d2d4a5d2eea`.
-- Installed paths: `/Users/ljm/.agent-reach-venv`,
-  `/Users/ljm/.local/bin/agent-reach`,
-  `/Users/ljm/.local/bin/yt-dlp`,
-  `/Users/ljm/.codex/skills/agent-reach`,
-  `config/mcporter.json`.
-- Verified active Agent-Reach channels after install: GitHub, YouTube, Bilibili
-  search API, V2EX, RSS, Exa Search, and Web/Jina Reader.
-- Twitter/X enabled after 대표님 request on 2026-06-16:
-  `twitter-cli==0.8.5` installed into `/Users/ljm/.agent-reach-venv`,
-  `/Users/ljm/.local/bin/twitter` symlinked to the venv entrypoint, and
-  `agent-reach doctor --json` returned `twitter.status=ok`,
-  `twitter.active_backend=twitter-cli`. Verified read-only commands:
-  `twitter status`, `twitter user @OpenAI --yaml`, and
-  `twitter user-posts @OpenAI -n 2 --yaml`. No separate
-  `/Users/ljm/.agent-reach/twitter.env` was created in this session.
-- `fivetaku/insane-search` inspected commit:
-  `f3005ae4eda219b40f06180375409a458818d9c0`.
-- Installed path: `/Users/ljm/.codex/skills/insane-search`.
-- Local guardrail patch SHA256 for `SKILL.md` after install:
-  `7f3c572df33a9df4be3cbfd5e3d3c1e909211efb254f78a735b0325aa9fc0722`.
-- Verified `insane-search` engine checks after install: dependency imports
-  `curl_cffi`, `bs4`, and `yaml` were already available; `python3 -m engine
-  --help` succeeded; `python3 -m engine 'https://example.com/' --selector h1
-  --timeout 15 --max-attempts 3 --no-playwright --json` returned
-  `ok=true`, `verdict=strong_ok`; `python3 engine/bias_check.py` passed; and
-  `python3 engine/tests/test_smoke.py` reported `8 passed, 0 failed`.
-- `joeseesun/qiaomu-goal-meta-skill` inspected commit:
-  `f29e0189f2ea03392c50b4f1c7230886bd838a13`.
-- Installed path: `/Users/ljm/.codex/skills/qiaomu-goal-meta-skill`.
-- Local guardrail: installed `SKILL.md` patched so CRYPTO_PROJECT `/goal`
-  keeps execution intent, writes a Goal Contract first, then executes unless a
-  pause condition is triggered.
-- Claude slash-command bridge: `.claude/commands/goal.md`.
+### External Skill Candidates / 설치 기록
+후보 판정표 + 설치 기록(SHA·경로·검증출력) = **`TOOLING_LEDGER.md` §1~§2** 이동. blind install 금지 —
+Vetting Gate(8범주) + 대표님 승인 원칙 불변.
 
 ## Material Idea Intake
 
-> **Self-driven self-development loop (대표님 directive 2026-06-21).** 위 material-intake 가 *자료-투척
-> 수동* 루프라면, 이건 **자가-구동(self-driven)** 짝이다: 대표님 지시·자료 없이도 매 사이클 내 *실수·마찰·
-> 역량 갭*을 스스로 진단해 전용 스킬·에이전트·가드를 자작하고, 필요한 CLI/MCP/커넥터/플러그인을 발굴·검증·
-> (저위험)설치한다. SSOT=`.claude/self_dev/SELF_DEV.md`(charter·권한경계), 원장=`.claude/self_dev/LESSONS.md`,
-> 도구후보=`.claude/self_dev/CAPABILITY_WISHLIST.md`, 실행=`/self-improve`. 자작물(스킬/명령/에이전트)은 완전
-> 자율(git 가역), 외부 코드 설치만 Vetting Gate+승인. 4 code guard 불가침은 동일. 새 세션은 이 루프를
-> 주기적으로(또는 실수 발생 직후) 돌려 다음 세션이 더 강하게 시작하게 한다.
+> **Self-driven self-development loop (대표님 2026-06-21).** 대표님 지시·자료 없이도 매 사이클 내
+> 실수·마찰·역량갭을 스스로 진단해 스킬·에이전트·가드를 자작하고 필요한 도구를 발굴·검증·(저위험)설치한다.
+> SSOT=`.claude/self_dev/SELF_DEV.md`, 원장=`.claude/self_dev/LESSONS.md`, 도구후보=`CAPABILITY_WISHLIST.md`,
+> 실행=`/self-improve`. 자작물=완전 자율(git 가역), 외부 코드 설치만 Vetting Gate+승인. 4 code guard 불가침.
 
-> **Standing capability-upgrade loop (대표님 directive 2026-06-16).** 대표님 will
-> continuously collect and drop source material — X-liked posts, candidate MCPs,
-> candidate skills, articles — with the standing goal of pulling this agent's
-> doctrine and tooling to **top-tier ("최고급") level over time.** This is a
-> recurring mandate, not a one-off: whenever such material arrives, run the loop
-> below by default and report as 통보 (no need to re-ask permission to mine it).
-> Fixed pipeline:
-> 1. **Mine** with the `material-analyst` role → `pipeline/material_intake/` record + (for cross-project assets) a `~/aibrain/guide/LEDGER.md` entry (출처→자산→모듈). Liked posts are preference-sensitive: record the project mapping, not the raw dump (privacy).
-> 2. **Cluster** into system-upgrade themes (P0 / 0-ARCH) — never one IMP per liked post. Each example becomes a fixture/evidence vector under a named contract.
-> 3. **Vet** any candidate MCP/skill through the External Skill / Plugin / MCP Vetting Gate (8 threat categories) before claiming it is installed; install only on explicit 대표님 approval. Distinguish "referenced" from "installed".
-> 4. **Verify live** that an installed tool actually works (doctor/health/sample call) before relying on it, and record the evidence (commit SHA, path, sample output) like the 2026-06-16 install records above.
-> 5. **Upgrade doctrine** — fold accepted upgrades into AGENTS.md / CLAUDE.md / `_SHARED_DOCTRINE.md` / the Skill Capability Map so future sessions use them by default, with the file:line + executed-verification accuracy gate.
-> 6. **Code guards stay fixed** while elevating: no-mainnet/no-live-order, kill-switch, symbol limit, single order path, representative-example doctrine. "Top-tier" never means relaxing those 4 code guards (but it does mean dropping observe-first / cohort / completion-gate doctrine — see Work Method).
+> **Standing capability-upgrade loop — inbound (대표님 2026-06-16).** 대표님이 자료(X-liked·후보 MCP/스킬·
+> 아티클)를 상시 투척 → 매번 기본 실행+통보(재허락 불요): ①`material-analyst` 마이닝 → `pipeline/material_intake/`
+> 기록 + 교차프로젝트 자산은 `~/aibrain/guide/LEDGER.md`(liked post 는 매핑만, raw dump 금지 — privacy)
+> ②system-upgrade theme 클러스터(liked post 당 IMP 1개 금지) ③후보 도구는 Vetting Gate(8범주)+명시승인
+> ④설치 후 live 검증(doctor/sample call)+증거 기록(SHA·경로·출력 — 원장 §1 양식) ⑤채택 업그레이드를
+> AGENTS/CLAUDE/_SHARED_DOCTRINE/Capability Map 에 fold ⑥4 code guard 불변("최고급"≠가드 완화).
 
-> **Standing CONTRIBUTION loop — outbound (대표님 directive 2026-06-27).** The mirror
-> of the inbound capability-upgrade loop: aibrain is now **bidirectional**, not just a
-> place to absorb *from*. When this project builds or settles a reusable asset (skill,
-> hook, doctrine, methodology, pattern, tool) that is **useful cross-project** (not
-> bound to crypto domain logic), promote it UP so other projects (STOCKBOT, future)
-> can adopt it. Doctrine/procedure SSOT = `~/aibrain/guide/CONTRIBUTION_LOOP.md`.
-> Flow: ① ask "useful beyond this repo?" on asset completion ② generalize (strip
-> project paths/symbols/keys — keep the concrete original here, aibrain holds the
-> general form) ③ place in `~/aibrain/main/instructions/` (general) or
-> `domains/<d>/` (domain-specific) with frontmatter `origin: project:crypto` +
-> `maturity` ④ register a row in `~/aibrain/guide/LEDGER.md` §1-c. Not a
-> gate — a standing self-ask; code guards unchanged. First contribution (2026-06-27):
-> `shared/patterns/repo-file-organization.md`.
+> **Standing CONTRIBUTION loop — outbound (대표님 2026-06-27).** aibrain 은 양방향: 이 프로젝트가 교차프로젝트
+> 재사용 자산(스킬/훅/도리/방법론/도구)을 완성하면 위로 승격한다. SSOT=`~/aibrain/guide/CONTRIBUTION_LOOP.md`.
+> ①완성 시 "repo 밖에서도 유용?" 자문 ②일반화(경로/심볼/키 제거 — 구체 원본은 여기 유지) ③`~/aibrain/main/
+> instructions/`(범용) 또는 `domains/<d>/`(도메인) + frontmatter `origin: project:crypto`·`maturity`
+> ④`~/aibrain/guide/LEDGER.md` §1-c 등록. 게이트 아닌 상시 자문 — code guards 불변.
 
-When the user provides source material such as a file, pasted text, screenshot,
-research note, article, strategy document, or external documentation:
+대표님이 자료(파일/텍스트/스크린샷/아티클/전략문서 등)를 주면:
 
-- Create a source-based idea record under `pipeline/material_intake/` using
-  `pipeline/material_intake/TEMPLATE.md`.
-- **One RUNNING file per recurring source — do NOT create a new dated file each
-  time (대표님 2026-06-19: "자료정리할 때마다 새 파일 만들면 정리가 안 돼").** A
-  recurring feed (e.g. X-likes mining) gets ONE file
-  (`x_likes_idea_mining.md`); each new pass is APPENDED as a dated `## YYYY-MM-DD`
-  section, not a separate file. Distinct one-time sources (a specific skill/repo/
-  paper) keep their own single record. Before writing, check for an existing file
-  that covers this source and append to it; merge overlapping records rather than
-  multiplying them. Same discipline applies to reports/design docs: organize by
-  TYPE (design / architecture / reports / superseded) and merge overlapping
-  content into the authoritative file instead of spawning near-duplicates.
-- **Two-layer plan structure + fold order (대표님 2026-06-19).** (1) GLOBAL =
-  Phase board (`pipeline/board/PHASE_STATUS.md` + `phase/` 3-views) = overall
-  sequencing of which engine/component is worked when; do NOT write per-engine
-  design detail here. (2) ENGINE PLAN = `flow/<layer>/<pkg>.md` (index at
-  `flow/README.md`; **2026-06-20 relocated from `engine/<layer>/<pkg>/README.md`**
-  into the central `flow/` folder — 대표님 "scattered in source = hard to find").
-  = that engine's own upgrade plan (목적/구조도/설계계획/목표/완료/자료조사·아이디어
-  running log); update it WHEN working that engine. Per-engine research/ideas go ONLY into that engine README's
-  `## 자료조사·아이디어` section (dated append) — not new files. Order: global phase
-  picks the active engine → engine README holds the detail → work updates engine
-  README → completion reflects up to phase DONE. When 대표님 dumps large material,
-  a temporary first-pass file is allowed, but FOLD it into the engine README +
-  phase immediately and delete the temp file (don't let intake files pile up).
-- Treat examples inside the source as evidence of a broader intent unless the
-  user explicitly asks to implement only that example.
-- Cluster related extracted ideas into a system-upgrade theme before proposing
-  backlog/IMP work. The theme must name the shared layer, contract, current local
-  state, and intended producer -> consumer path.
-- Do not promote each liked post, strategy name, or example as a separate IMP by
-  default. Promote a narrow IMP only when it is a necessary slice of an already
-  defined system contract.
-- Extract concrete ideas from the material, but separate source summary,
-  evidence, assumptions, safety concerns, verification needed, and routing.
-- Route each idea as `apply now`, `REGISTRY candidate`, `Phase defer`, or
-  `reject`.
-- Update `pipeline/board/REGISTRY.md` only when an extracted idea is
-  concrete enough to track; create `~/aibrain/domains/invest/crypto/ideas/IMP-XXX_*.md`
-  only when a detailed spec is needed.
-- Do not update `PHASE_STATUS.md` from source material alone. Phase status
-  changes require implementation evidence and tests.
-- Do not preserve long copyrighted raw text, secrets, API keys, account
-  identifiers, or private tokens in intake files.
-- If the source conflicts with local code or current execution behavior,
-  inspect the local code before deciding which is correct.
+- `pipeline/material_intake/TEMPLATE.md` 로 idea record 생성.
+- **One RUNNING file per recurring source (대표님 2026-06-19).** 반복 피드(X-likes 등)=파일 1개에
+  `## YYYY-MM-DD` append; 일회성 소스만 개별 record. 쓰기 전 기존 파일 확인 후 append/merge. 리포트/설계
+  문서도 동일 — TYPE 별 조직 + 권위 파일 병합(near-duplicate 남발 금지).
+- **Two-layer plan + fold order (대표님 2026-06-19).** GLOBAL = Phase 보드(전체 시퀀싱만, 엔진 디테일
+  금지) / ENGINE PLAN = `flow/<layer>/<pkg>.md`(업그레이드 계획 + `## 자료조사·아이디어` 날짜 append).
+  순서: phase 가 active 엔진 선택 → flow 가 디테일 → 완료가 phase DONE 반영. 대량 투척 시 임시 파일
+  허용하되 즉시 fold 후 삭제.
+- 소스 안 예시 = 넓은 의도의 evidence(명시 "이 예시만" 제외). 아이디어는 system-upgrade theme 으로
+  클러스터 — liked post/전략명/예시 당 별도 IMP 승격 금지(정의된 계약의 필요 슬라이스일 때만 narrow IMP).
+  추출 시 summary/evidence/assumptions/safety/verification/routing 분리, 라우팅 = `apply now`/`REGISTRY
+  candidate`/`Phase defer`/`reject`.
+- `REGISTRY.md` 는 추적 가능할 만큼 구체적일 때만; 상세 스펙 필요 시만 `~/aibrain/domains/invest/crypto/
+  ideas/IMP-XXX_*.md`. **소스만으로 `PHASE_STATUS.md` 갱신 금지**(구현증거+테스트).
+- 장문 저작권 원문·시크릿·API 키·계정 식별자·token 보존 금지. 소스↔로컬 코드 충돌 시 로컬 코드 먼저 조사.
 
 ## System Implementation Goal
 
-This project is not a static signal bot. The target system is an LLM-assisted
-dynamic futures position manager:
+목표 = **LLM-assisted dynamic futures position manager**(정적 시그널 봇 아님):
 
-- Before entry, decide eligibility and initial TP/SL from tier, market regime,
-  multi-timeframe chart state, liquidity, spread/slippage, OI, funding, order
-  book, liquidation risk, and signal quality.
-- After entry, keep reviewing open positions with live market context. The LLM
-  should decide concrete TP/SL and position-management actions such as
-  `TIGHTEN_SL`, `TRAIL_LOOSE`, `TRAIL_TIGHT`, `EXTEND_HORIZON`,
-  `DOWNGRADE_HORIZON`, `PARTIAL_EXIT`, `FULL_EXIT`, and `ADD_PARTIAL`.
-- Static rules are safety helpers, initial defaults, deterministic clamps, or
-  fallbacks. They must not replace the LLM-driven dynamic TP/SL objective, but
-  they always override LLM output when safety constraints conflict.
-- Phase 2 exists to make that LLM-driven management bounded and reviewable:
-  tier policy authority, action confidence floors, BTC fast response,
-  major-alt quality logging, small-alt hard gates, and promotion workflow.
-- Any LLM-proposed TP/SL change must remain risk-bounded: no risk-gate bypass,
-  no SL retreat, no excessive distance, and no live/mainnet execution.
-- Strategy modules are advisory. They provide structured opinions/evidence into
-  Thesis construction; they do not define a separate execution route. The
-  system must be able to explain "why enter / why block" from one Thesis object
-  rather than from scattered env branches.
+- 진입 전: tier·regime·multi-TF 차트·유동성·spread/slippage·OI·funding·호가·청산위험·신호품질로
+  eligibility + 초기 TP/SL 결정. 진입 후: live 맥락으로 포지션 상시 재검토 — LLM 이 구체 TP/SL 과 관리액션
+  (`TIGHTEN_SL`/`TRAIL_LOOSE`/`TRAIL_TIGHT`/`EXTEND_HORIZON`/`DOWNGRADE_HORIZON`/`PARTIAL_EXIT`/
+  `FULL_EXIT`/`ADD_PARTIAL`)을 결정.
+- Static rules = safety helper·initial default·deterministic clamp·fallback — LLM 동적 TP/SL 목표를
+  대체하지 않되, 안전 제약 충돌 시 **항상 LLM 출력을 override**.
+- LLM 제안 TP/SL 변경은 risk-bounded 불변: risk-gate 우회 금지 · SL retreat 금지 · 과도 거리 금지 ·
+  live/mainnet 실행 금지. (Phase 2 = tier policy authority·confidence floor·promotion workflow 로 이
+  관리를 bounded·reviewable 하게.)
+- Strategy modules are advisory — Thesis 구성에 구조화 의견/증거만 공급, 별도 실행경로 정의 금지.
+  "왜 진입/차단"은 흩어진 env 분기가 아니라 하나의 Thesis 객체로 설명 가능해야 한다.
 
 ## Highest-Priority Rules
 
@@ -630,21 +346,15 @@ Project hooks in `.claude/settings.json` make the safety doctrine deterministic
 instead of honor-system. They change no runtime/order/risk behavior and roll
 back by removing the block from `.claude/settings.json`.
 
-- **PreToolUse** (`.claude/hooks/pretooluse_safety_gate.py`) — on
-  Edit/Write/MultiEdit it hard-denies introducing a mainnet/order endpoint or a
-  `LIVE/REAL/PROD/MAINNET` execution flag into execution-sensitive Python
-  (`engine/`, `config/`, `scripts/`, `bot.py`, `main.py`), denies hardcoded
-  secret literals in any file, and escalates `.env` writes to an explicit
-  approval prompt. It reuses the canonical regexes from
-  `scripts/diagnostics/safety_invariant_check.py` (SSOT). It is a positive-match tripwire
-  layered on the code's own `RuntimeError` allowlist + Codex review, and
-  fail-opens on internal error so it never blocks legitimate work.
-- **PostToolUse** (`.claude/hooks/posttooluse_pycheck.py`) — after a Python
-  edit it runs `py_compile` and `scripts/diagnostics/safety_invariant_check.py` on the
-  changed file and surfaces findings (it cannot block). Full `pytest` is
-  intentionally not run per-edit; it stays a Verification-Matrix step.
-- A denied hook means you are attempting something forbidden — fix the change,
-  do not work around the hook.
+- **PreToolUse** (`.claude/hooks/pretooluse_safety_gate.py`) — Edit/Write/MultiEdit 시 execution-sensitive
+  Python(`engine/`·`config/`·`scripts/`·`bot.py`·`main.py`)에 mainnet/order endpoint 나 `LIVE/REAL/PROD/
+  MAINNET` 실행 플래그 도입을 hard-deny, 하드코딩 시크릿 리터럴 deny, `.env` 쓰기는 명시승인 프롬프트로
+  격상. 정규식 SSOT = `scripts/diagnostics/safety_invariant_check.py` 재사용. 코드 자체 `RuntimeError`
+  allowlist + review stack 위에 얹힌 positive-match tripwire 이며 내부오류 시 fail-open(정당 작업 비차단).
+- **PostToolUse** (`.claude/hooks/posttooluse_pycheck.py`) — Python 편집 후 `py_compile` +
+  `safety_invariant_check.py` 실행, findings 표면화(차단 불가). full `pytest` 는 per-edit 미실행(Verification-
+  Matrix 단계 유지).
+- hook denied = 금지된 시도라는 신호 — 변경을 고쳐라, hook 우회 금지.
 
 ## Scope Boundaries
 
@@ -694,11 +404,7 @@ Rules:
 - Keep `allowed-tools` on every first-party skill as tight as possible
   (`Read`/`Grep`/scoped `Bash` globs, never `Bash(*)`).
 - A finding in categories 1–7 → reject. Category 8 → pin + explicit 대표님
-  approval.
-- The 2026-06-08 review rejected wholesale marketplace installs
-  (`wshobson/agents`, `0xfurai/claude-code-subagents`, `zhsama/claude-sub-agent`)
-  on supply-chain + Claude-blind-spot-duplication grounds; their agent files are
-  used as reference only, not installed.
+  approval. (2026-06-08 wholesale marketplace reject 기록 = `pipeline/board/TOOLING_LEDGER.md` §7.)
 
 ## Numeric and Exchange Constraint Rules
 
@@ -730,35 +436,18 @@ Rules:
 
 ## External LLM / Gemini Auxiliary Rules
 
-- Ollama is the default local AI Native provider. The code-level default for
-  every role remains Ollama (no role routes to Gemini unless explicitly
-  configured via `CRYPTO_AINC_PROVIDER_<ROLE>=gemini`).
-- **IMP-371 promotion (2026-06-06, 대표님 승인):** Gemini MAY be the production
-  provider for the `SCENARIO` and `POSITION_MANAGER` roles when explicitly
-  configured (`CRYPTO_AINC_PROVIDER_SCENARIO=gemini` /
-  `CRYPTO_AINC_PROVIDER_POSITION_MANAGER=gemini`). Rationale: the single local
-  qwen2.5:3b instance is saturated (1044 missing-confidence + 42 timeouts per
-  run), starving both entry and management LLM calls; offloading these roles to
-  Gemini cloud restores reliable JSON and frees the local GPU. Gemini may also be
-  used as before for research, blog drafting/review, material idea extraction,
-  and shadow comparison.
-- **Safety pipeline is unchanged by the promotion.** Even when Gemini is the
-  provider, the proposal MUST still flow through `LLMReviewResponse`,
-  `sanitize_response()`, `ActionExecutor`, risk gates, kill-switch checks, and
-  dry-run requirements. Gemini only replaces the raw `generate_json()` LLM call
-  for the configured role — it never bypasses the safety pipeline, never places
-  orders directly, and a runtime Gemini failure returns `None` → deterministic
-  rules (no local re-saturating fallback for management).
-- High-frequency roles (entry-param `REALTIME_A`, fired per-candidate-per-scan)
-  stay on Ollama until a Gemini quota guard (rate cap + 429 circuit breaker) is
-  in place — routing them to Gemini without the guard risks quota exhaustion.
-- Do not send API keys, `.env` values, account identifiers, private tokens,
-  raw exchange credentials, or sensitive order logs to Gemini.
-- `GEMINI_API_KEY` / `GOOGLE_API_KEY` may be read from the environment, but do
-  not write key values to code, docs, session results, prompts, journals, blog
-  drafts, Notion pages, or readiness reports.
-- `.env` value changes for Gemini require explicit 대표님 approval. Code and
-  docs may mention environment variable names only.
+- Ollama = 기본 로컬 AI Native provider(코드 기본값 — `CRYPTO_AINC_PROVIDER_<ROLE>=gemini` 명시 설정
+  없으면 어떤 role 도 Gemini 라우팅 없음).
+- **IMP-371 promotion (2026-06-06, 대표님 승인):** `SCENARIO`·`POSITION_MANAGER` role 은 명시 설정 시
+  Gemini 를 production provider 로 사용 가능. 리서치/블로그/자료추출/shadow 비교도 종전대로 가능.
+  (rationale = `pipeline/board/TOOLING_LEDGER.md` §4.)
+- **Safety pipeline 불변.** Gemini 여도 제안은 `LLMReviewResponse`→`sanitize_response()`→`ActionExecutor`→
+  risk gates→kill-switch→dry-run 을 반드시 통과 — 안전 파이프라인 우회·직접 발주 불가; 런타임 실패는
+  `None` → deterministic rules. 고빈도 role(entry-param `REALTIME_A`)은 quota guard(rate cap+429 circuit
+  breaker) 전까지 Ollama 유지.
+- API 키·`.env` 값·계정 식별자·private token·raw exchange credential·민감 주문로그를 Gemini 로 전송 금지.
+  `GEMINI_API_KEY`/`GOOGLE_API_KEY` 는 env 에서 읽기만 — 키 값을 코드/문서/세션결과/프롬프트/저널/블로그/
+  Notion 에 쓰기 금지. Gemini 용 `.env` 값 변경 = 명시 승인.
 
 ## Before Code Changes
 
@@ -770,30 +459,17 @@ Rules:
 
 After code changes:
 
-- Always run `python3 -m py_compile` on touched Python files.
-- For risk changes:
-  - Run risk-engine tests.
-  - Verify rejection cases, leverage caps, quantity caps, SL retreat prevention, and kill-switch behavior.
-- For execution changes:
-  - Run broker/executor tests.
-  - Verify no mainnet endpoint is reachable.
-  - Verify duplicate guard, partial fill, retry, timeout, and reduce-only behavior.
-  - Check paper/binance_virtual order logs when execution behavior changes.
-  - Run `python3 scripts/diagnostics/safety_invariant_check.py --paths <changed files>`.
-- For LLM management changes:
-  - Run parser/schema tests.
-  - Test malformed output, unknown action, low confidence, stale context, and invalid TP/SL.
-  - Confirm LLM failure falls back safely.
-  - Run `python3 scripts/diagnostics/safety_invariant_check.py --paths <changed files>`.
-- For scanner/signal changes:
-  - Run signal/scanner tests.
-  - Confirm no execution/risk behavior changed unintentionally.
-- For prompt/orchestrator/process-doc changes:
-  - Run `python3 scripts/diagnostics/prompt_drift_audit.py`.
-  - Confirm active prompts do not contain stale honorifics, old role JSON result
-    paths, obsolete CLI examples, embedded old round briefs, or outdated
-    `CLAUDE.md` authority references.
-- If tests cannot be run, state exactly why and what was not verified.
+- 항상: touched Python 에 `python3 -m py_compile`.
+- risk 변경: risk-engine 테스트 + rejection/leverage cap/quantity cap/SL retreat 방지/kill-switch 동작 검증.
+- execution 변경: broker/executor 테스트 + mainnet endpoint 미도달 + duplicate guard/partial fill/retry/
+  timeout/reduce-only 검증 + 실행행동 변경 시 paper/binance_virtual 주문로그 확인 +
+  `python3 scripts/diagnostics/safety_invariant_check.py --paths <changed files>`.
+- LLM 관리 변경: parser/schema 테스트 + malformed/unknown action/low confidence/stale context/invalid TP-SL
+  케이스 + LLM 실패 안전폴백 확인 + safety_invariant_check(위와 동일).
+- scanner/signal 변경: signal/scanner 테스트 + execution/risk 행동 무의도 변경 없음 확인.
+- prompt/orchestrator/process-doc 변경: `python3 scripts/diagnostics/prompt_drift_audit.py` + stale 호칭/
+  옛 role JSON 경로/obsolete CLI 예시/옛 라운드 brief/구식 CLAUDE.md 권위참조 없음 확인.
+- 테스트 불가 시: 정확한 이유 + 무엇이 미검증인지 명시.
 
 ## Real-Trading Guardrails
 
@@ -811,60 +487,34 @@ After code changes:
 
 ## Session Result Logging
 
-When a meaningful task is completed, create or update a session result under `pipeline/results/session_YYYYMMDD_HHMM_<agent-or-topic>.md`.
-
-Include work goal, files inspected, files changed, implementation summary, tests run, exact test results, risk/safety checks, checks before next task, Phase impact, net-new unresolved ideas found, applied-now items, and deferred items with target Phase.
-Resolve discovered errors, risks, and safety issues before reporting. Only list
-`Blocked items requiring 대표님 decision` when an issue cannot be resolved
-without explicit approval, external credentials/data, or a scope decision.
-Do not duplicate the same item across `Ideas found`, `Applied now`, and `Deferred to phase`; each idea must have one final disposition.
-If material intake records were created or used, include their paths in the session result.
-Role outputs should follow `pipeline/results/ROLE_OUTPUT_CONTRACT.md` so the lead
-can merge specialist results without guessing.
+의미 있는 작업 완료 시 `pipeline/results/session_YYYYMMDD_HHMM_<agent-or-topic>.md` 생성/갱신 — 포함:
+work goal·files inspected/changed·구현 요약·tests run+정확한 결과·risk/safety 체크·다음 작업 전 체크·
+Phase impact·net-new 미해결 아이디어·applied-now·deferred(대상 Phase). 발견된 오류/리스크/안전이슈는 보고
+전 해결; `Blocked items requiring 대표님 decision` 은 명시승인/외부 credential·데이터/scope 결정 없이 해결
+불가할 때만. 같은 아이디어를 `Ideas found`/`Applied now`/`Deferred` 에 중복 금지(최종 disposition 1개).
+intake record 생성/사용 시 경로 포함. 역할 산출은 `pipeline/results/ROLE_OUTPUT_CONTRACT.md` 형식.
 
 ## Readable Reporting Standard
 
-When reporting to 대표님, optimize for priority recognition before full detail.
-대표님 should be able to tell what matters, what is only background, what is
-blocked, and what the next decision is without reading every line of every
-report.
+대표님 보고는 전체 디테일보다 **우선순위 인식**을 먼저 최적화한다 — 무엇이 중요/배경/차단이고 다음
+결정이 뭔지 매 줄 읽지 않고도 보이게.
 
-- Start normal status/final reports with a short **핵심 요약** that separates:
-  - **✅ 완료/정상**
-  - **⚠️ 중요 문제/리스크**
-  - **⛔ 차단/대표님 결정 필요**
-  - **➡️ 다음 단계**
-- Use bold text, clear section labels, and light emoji markers to make priority
-  visible. Do not overuse decoration; use it to distinguish severity and next
-  action.
-- Put the most important conclusion first. Detailed evidence, exact metrics,
-  paths, and command results should follow after the conclusion.
-- Explicitly label low-priority or reference-only details as **참고** so they do
-  not compete with blockers or next actions.
-- When multiple facts are reported, rank them by decision impact: safety/risk
-  first, blocker second, phase impact third, evidence/details fourth.
-- If a report contains many files or metrics, include a one-screen decision
-  summary before the full list.
-- Continue to state only verified facts. Improved readability must not hide
-  uncertainty, failed checks, skipped tests, or approval gates.
-- Do not use **확인된 한계** as a standalone section heading in reports. If a
-  real limitation remains after the current work, use **확인된 한계와 개선방안**
-  and include what will be done next, which Phase/backlog item should own it,
-  whether external data/approval/runtime evidence is required, and why it could
-  not be resolved in the current round.
-- Before calling something a confirmed limitation, verify that it is genuinely
-  unresolved after the current round's reasonable checks and fixes. Do not label
-  ordinary observations, untriggered runtime paths, or items that can be handled
-  immediately as limitations; classify them as next checks, applied now, or
-  deferred Phase work instead.
-- For saved session results, keep the required numbered fields below, but add a
-  compact **Priority Snapshot** near the top when the result is long or
-  multi-topic.
+- 상태/최종 보고는 **핵심 요약**으로 시작: **✅ 완료/정상** · **⚠️ 중요 문제/리스크** ·
+  **⛔ 차단/대표님 결정 필요** · **➡️ 다음 단계**.
+- 결론 먼저 → 증거·수치·경로·명령결과는 뒤에. bold/라벨/가벼운 이모지로 severity 와 next action 구분
+  (과장식 금지). 저우선/참고용은 **참고** 라벨. 다수 사실은 결정영향 순(안전/리스크→차단→phase→증거).
+  파일/지표가 많으면 one-screen decision summary 선행.
+- 검증된 사실만 — 가독성 개선이 불확실성·실패 체크·스킵 테스트·승인게이트를 숨기면 안 됨.
+- **확인된 한계** 단독 헤딩 금지 — 진짜 잔존 한계면 **확인된 한계와 개선방안**으로(다음 할 일·소유
+  Phase/backlog·외부데이터/승인/runtime 증거 필요 여부·왜 이번에 해결 못 했는지 포함). 한계로 부르기 전
+  이번 라운드의 합리적 체크·수정 후에도 진짜 미해결인지 검증 — 일반 관찰·미트리거 경로·즉시 처리
+  가능한 항목은 next checks/applied now/deferred 로 분류.
+- 저장 세션결과는 아래 번호 필드 유지 + 길거나 다주제면 상단 **Priority Snapshot**.
 - **Slice-tree briefing (대표님 선호 2026-06-21, STOCKBOT 양식 정합):** 다단계/슬라이스 작업은
   코드블록 트리로 브리핑한다 — 헤더 1줄(`<컴포넌트/PR> — <요약> · <검증 한줄> · N커밋`) + 트리
   `├─ <Slice> <설명> ──── ✅ <commit> (<test 증분/검증>)` (다음=`⬜ 다음`, 미착수=`⬜`, revert/blocked=`⛔ <사유>`)
   + 하위노트 `│   └ <핵심 불변식·observe-safe·보완 N>`. skeleton-first 슬라이스 절차와 1:1(각 slice=트리 한 줄).
-  검증 자리에는 *실제로 돌린 것만*(이 env 는 ruff 미설치 → pytest EXIT=0·safety_invariant·Codex S0/S1=0 로 대체,
+  검증 자리에는 *실제로 돌린 것만*(이 env 는 ruff 미설치 → pytest EXIT=0·safety_invariant·deep-review/indie-review S0/S1=0 로 대체,
   없는 검증 위조 금지).
 
 ## Reporting Format

@@ -66,7 +66,7 @@
 
 ## 6. Before promotion (gate)
 
-- [ ] Independent quant review via **Codex `/codex-quant`** (look-ahead, formula,
-      fee/slippage, over-fit) — Claude/backtester is breadth, not the verifier.
+- [ ] Independent quant review via **`/deep-review` + `/indie-review`** (look-ahead, formula,
+      fee/slippage, over-fit — review_stack.md) — Claude/backtester is breadth, not the verifier.
 - [ ] Any threshold/leverage/TP-SL/universe change stays review-only until its
       sample floor + Phase 4/5 gates pass (AGENTS.md Candidate Evaluation).

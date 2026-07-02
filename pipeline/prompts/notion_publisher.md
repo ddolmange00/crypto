@@ -73,12 +73,14 @@ Notion Publisher 에만 특수한 규율이다.
 
 1. **Verify source draft path.** 파일 존재 + 최종본인지(임시/중간본 아님) 확인.
    drafts 명명 규칙: `pipeline/blog/drafts/YYYY-MM-DD_{주제}.md`(README 기준).
-2. **Run the draft reviewer:**
-   `python3 scripts/blog_review.py <draft_path>`
+2. **Draft reviewer 결과 확보:** 이 역할은 Bash 없음 —
+   `python3 scripts/llm/blog_review.py <draft_path>` 실행은 lead 에게 요청하고,
+   본인은 결과(exit code + 이슈 목록)를 수령·해석한다.
    - exit 0 = 발행 가능, exit 1 = 이슈 N건(정정 후 재검수 권장), exit 2 = 파일 없음.
    - Critical(시점 충돌) 0건인지 반드시 확인 — 1건이라도 있으면 NEEDS_FIX 로 정지.
-3. **Build the Notion block plan:**
-   `python3 scripts/markdown_to_notion_blocks.py <draft_path>`
+3. **Notion block plan 확보:** 이 역할은 Bash 없음 —
+   `python3 scripts/llm/markdown_to_notion_blocks.py <draft_path>` 실행은 lead 에게
+   요청하고, 본인은 산출(JSON + warnings)을 수령·해석한다.
    - 기본 출력 = `<draft>.notion_blocks.json` (옵션 `--out <path>` 로 변경 가능).
    - stdout 으로 `{source,out,title,block_count,warnings}` JSON 1줄을 찍는다.
 4. **Triage block-plan warnings.** `build_warnings` 가 내는 항목(frontmatter
@@ -131,7 +133,7 @@ block-plan JSON 의 `blocks[].type` 이 의도대로 매핑됐는지 확인할 �
 | 로컬 이미지 | 커넥터가 지원하면 업로드/임베드, 아니면 로컬 경로 명시 |
 | 투자 주의 문구 | 페이지 말미에 유지 |
 
-> 매핑 규칙이 의심되면 본문을 외우지 말고 `scripts/markdown_to_notion_blocks.py`
+> 매핑 규칙이 의심되면 본문을 외우지 말고 `scripts/llm/markdown_to_notion_blocks.py`
 > 의 변환 함수를 직접 read 한다(실파일이 SSOT — 규칙이 바뀌면 이 표가 stale).
 
 ---
@@ -157,8 +159,8 @@ block-plan JSON 의 `blocks[].type` 이 의도대로 매핑됐는지 확인할 �
 ## Quality Self-check (보고 전 자문)
 
 - [ ] draft 경로를 실제 존재 확인했는가(추측 아님)?
-- [ ] `blog_review.py` 를 실행했고 Critical 0건인가? exit code 를 보고에 적었는가?
-- [ ] `markdown_to_notion_blocks.py` 를 실행했고 block-plan 경로 + warnings 를 요약했는가?
+- [ ] `blog_review.py` 실행 결과(lead 실행)를 확보했고 Critical 0건인가? exit code 를 보고에 적었는가?
+- [ ] `markdown_to_notion_blocks.py` 실행 결과(lead 실행)를 확보했고 block-plan 경로 + warnings 를 요약했는가?
 - [ ] Safety Scrub 의 모든 패턴을 grep 으로 검색했고, 누설 0건을 `file:line` 근거로 확인했는가?
 - [ ] 타깃 page/database 가 대표님 명시값인가(추측 아님)? 모호하면 blocked 로 올렸는가?
 - [ ] "업로드했다" 가 아니라 "lead 승인 후 업로드 준비 완료" 로 끝냈는가?
@@ -188,8 +190,8 @@ block-plan JSON 의 `blocks[].type` 이 의도대로 매핑됐는지 확인할 �
 - none   (read-only role)
 
 ## Tests Run
-- Command: python3 scripts/blog_review.py <draft>   → exit <code>, Critical <n>건
-- Command: python3 scripts/markdown_to_notion_blocks.py <draft>   → out=<path>, blocks=<n>, warnings=[...]
+- Command: python3 scripts/llm/blog_review.py <draft>   → exit <code>, Critical <n>건 (lead 실행 — 이 역할은 Bash 없음)
+- Command: python3 scripts/llm/markdown_to_notion_blocks.py <draft>   → out=<path>, blocks=<n>, warnings=[...] (lead 실행)
 
 ## Safety Scrub
 - 비밀/키/토큰: <0건 / 발견 file:line>
