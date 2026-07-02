@@ -137,9 +137,9 @@ def test_d8_off_regime_tightens_concurrent_blocks_new_entry(monkeypatch):
 
 
 def test_d8_off_regime_observe_does_not_block(monkeypatch):
-    """D8 통합: observe(ENFORCE off) + OFF → 정적 cap 5, 4 open < 5 → concurrent 미차단(무변경)."""
-    monkeypatch.setenv("CRYPTO_D8_DYNAMIC_LIMITS_ENABLED", "1")   # observe (ENFORCE 미설정)
-    monkeypatch.delenv("CRYPTO_D8_DYNAMIC_LIMITS_ENFORCE", raising=False)
+    """D8 통합: observe(ENFORCE 명시 OFF) + OFF → 정적 cap 5, 4 open < 5 → concurrent 미차단(무변경)."""
+    monkeypatch.setenv("CRYPTO_D8_DYNAMIC_LIMITS_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_D8_DYNAMIC_LIMITS_ENFORCE", "0")  # 명시 OFF → observe (default 는 ON, 2026-07-02)
     settings = Settings(max_concurrent_positions=5).validate()
     risk = RiskEngine(settings)
     request = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.001,
@@ -148,9 +148,9 @@ def test_d8_off_regime_observe_does_not_block(monkeypatch):
     assert not any("max_concurrent_positions cap reached" in r for r in decision.reasons)
 
 
-def test_d8_off_regime_master_off_static(monkeypatch):
-    """D8 통합: master off(default) + OFF regime → 정적 cap 5, 미차단(byte-identical)."""
-    monkeypatch.delenv("CRYPTO_D8_DYNAMIC_LIMITS_ENABLED", raising=False)
+def test_d8_off_regime_master_explicit_off_static(monkeypatch):
+    """D8 통합: master 명시 off(rollback) + OFF regime → 정적 cap 5, 미차단(byte-identical)."""
+    monkeypatch.setenv("CRYPTO_D8_DYNAMIC_LIMITS_ENABLED", "0")
     settings = Settings(max_concurrent_positions=5).validate()
     risk = RiskEngine(settings)
     request = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.001,

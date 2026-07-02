@@ -19,16 +19,25 @@ def _reset(monkeypatch):
         monkeypatch.delenv(k, raising=False)
 
 
-# ── master off → byte-identical (rollback identity) ──────────────────
-def test_master_off_static_concurrent(monkeypatch):
-    monkeypatch.delenv("CRYPTO_D8_DYNAMIC_LIMITS_ENABLED", raising=False)
+# ── master explicit off → byte-identical (rollback identity) ─────────
+def test_master_explicit_off_static_concurrent(monkeypatch):
+    monkeypatch.setenv("CRYPTO_D8_DYNAMIC_LIMITS_ENABLED", "0")  # rollback 경로 보존
     assert resolve_concurrent_cap(5, "off") == 5
     assert resolve_single_symbol_pct(0.30, "off") == 0.30
 
 
-# ── observe → static (무변경) ────────────────────────────────────────
+# ── default(미설정) = ENABLED+ENFORCE ON → 타이트닝 (2026-07-02 도리) ─
+def test_default_unset_enforces_tighten(monkeypatch):
+    monkeypatch.delenv("CRYPTO_D8_DYNAMIC_LIMITS_ENABLED", raising=False)
+    monkeypatch.delenv("CRYPTO_D8_DYNAMIC_LIMITS_ENFORCE", raising=False)
+    assert resolve_concurrent_cap(5, "off") == 3          # 5*0.6
+    assert resolve_single_symbol_pct(0.30, "off") == pytest.approx(0.201)
+
+
+# ── observe (ENFORCE 명시 OFF) → static (무변경) ─────────────────────
 def test_observe_is_static(monkeypatch):
-    monkeypatch.setenv("CRYPTO_D8_DYNAMIC_LIMITS_ENABLED", "1")  # ENFORCE off → observe
+    monkeypatch.setenv("CRYPTO_D8_DYNAMIC_LIMITS_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_D8_DYNAMIC_LIMITS_ENFORCE", "0")  # 명시 OFF → observe
     assert resolve_concurrent_cap(5, "off", open_count=4) == 5
     assert resolve_single_symbol_pct(0.30, "off") == 0.30
 
@@ -116,7 +125,8 @@ def test_inf_factor_blocked(monkeypatch):
 # ── observe 로깅 (would-block) ───────────────────────────────────────
 def test_observe_logs_would_block(monkeypatch, caplog):
     import logging
-    monkeypatch.setenv("CRYPTO_D8_DYNAMIC_LIMITS_ENABLED", "1")  # observe
+    monkeypatch.setenv("CRYPTO_D8_DYNAMIC_LIMITS_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_D8_DYNAMIC_LIMITS_ENFORCE", "0")  # 명시 OFF → observe
     with caplog.at_level(logging.INFO):
         resolve_concurrent_cap(5, "off", open_count=4, symbol="BTCUSDT")
     assert any("d8_observe_would_tighten" in r.message for r in caplog.records)

@@ -29,7 +29,7 @@ CRYPTO_FREQ_KILL_COUNT=5         # 기본 5회
 
 # Phase B (2026-05-23) — SEQ 4-mode 진입 품질
 CRYPTO_SEQ_ENABLED=1                  # ON/OFF
-CRYPTO_SEQ_LIVE_RR_MIN=1.5             # 보수 진입 임계
+CRYPTO_SEQ_LIVE_RR_MIN=1.3             # 보수 진입 임계 (1.5→1.3 IMP-369 geometry-mismatch, 코드 SSOT=seq_thresholds.py — 문서드리프트 교정 2026-07-02)
 CRYPTO_SEQ_RR_ENTER_NOW=2.0            # ENTER_NOW 임계
 CRYPTO_SEQ_RR_ABS_MIN=1.0              # 절대 SKIP 임계
 CRYPTO_SEQ_DRIFT_THRESHOLD=0.001       # drift 임계
@@ -388,3 +388,20 @@ CRYPTO_AINC_DIAG_INTERVAL_SEC=300           # 관리 파이프라인 진단 롤�
 
 ---
 
+
+## CRYPTO_VOL_STATE_ENABLED (2026-07-02 소급 등재 — 냉정진단 P0③)
+- default **ON** (threshold_resolver.vol_state_enabled, explicit OFF=rollback). AB-0026/IMP-377 D1: per-symbol 변동성 상태(calm/normal/elevated/panic)로 ATR geometry 곱연산. 수치=연구 D1 prior + _VOL_STATE_CLAMP 바운드. Stage-2 cohort 보정 대상.
+
+## 2026-07-02 default ON 일괄 전환 (12종 — 대표님 도리 집행: "default ON, OFF=성과부진/업그레이드 정비 일시상태만")
+근거 감사 = pipeline/results/session_20260702_2117 (렌즈 D) + default-OFF 플래그 전수 판정(29종). 전부 완성·배선·테스트 확인 후 전환. rollback = 각 env=0.
+- **정렬형 5** (이미 .env=1 라이브 ON, code default만 OFF였던 불일치 — 행동 변화 0): CRYPTO_LIMIT_ORDER_ENABLED · CRYPTO_PAPER_RESTING_SIM_ENABLED · CRYPTO_LADDER_EXECUTE_ENABLED · CRYPTO_PENDING_MAKER_LIFECYCLE_ENABLED · CRYPTO_SELF_EVOLUTION_SCHEDULER_ENABLED
+- **활성화 7** (검증후켜기 잔재 해소 — 행동 변화 있음): CRYPTO_LIVE_DD_MONITOR_ENABLED(안전층 추가) · CRYPTO_EXCHANGE_NATIVE_PROTECTION_ENABLED(진입 직후 보호주문) · CRYPTO_D8_DYNAMIC_LIMITS_ENFORCE(regime 한도 조임만 — ALLOW_LOOSEN=False 유지) · CRYPTO_EXIT_VOL_MAXHOLD_ENABLED(downside-only 단축=보수화) · CRYPTO_RVOL_TOD_ENFORCE · CRYPTO_SESSION_DYNAMIC_ENFORCE · CRYPTO_SESSION_EVENT_RESOLVE_ENABLED(이벤트 주변 BLOCK 활성 — 과차단 관측 시 정비 OFF)
+- **보류(전환 안 함)**: CRYPTO_EXIT_VOL_CHANDELIER/PARTIAL(R9 2026-06-23 대표님 결정 — 적응 *방향* 미검증·상충 = 설계 미확정, 검증후켜기 아님) · MAXHOLD_LENGTHEN(min(엔진캡,vol) 합성 미완) · CRYPTO_ENGINE_PARAMS(생산측 save 배선 0 = 켜도 no-op) · CRYPTO_MTF_SWING(런타임 호출자 0 — 스윙게이트 S2-b에 녹여넣기 or 삭제) · CRYPTO_AINC_UNIVERSE_LLM(죽은 플래그 — 삭제 후보)
+- **정당 opt-in 유지 17**: 안전가드 8(MONITOR_TRIGGER_MARK_FALLBACK·LEG2_FIXED_FALLBACK·D8_ALLOW_LOOSEN·VOL_TARGET_SIZE_UP[Q1 선결]·BOOT_AUDIT_AUTOFIX·AUTO_ENQUEUE_SUGGESTIONS·ORPHAN_AUTO_CLOSE_CONFIRM·AINC_DRY_RUN) · rollback 1(KILL_FAIL_CLOSED) · A/B 챌린저 3(MAKER_ENTRY+maker_shadow·AB_SHADOW·GEMINI_SHADOW) · 노브/모드 5(COMBINED_MULT_CAP/FLOOR·KELLY_RHISTORY_FILTER·ADDON[모드 SSOT]·POLICY_TIER류·OVER_EXTENSION[성과 반증 OFF])
+
+## 2026-07-02 default ON 2차 전환 (대표님 "싹 전환" 지시)
+- **CRYPTO_EXIT_VOL_CHANDELIER_ENABLED · CRYPTO_EXIT_VOL_PARTIAL_ENABLED → ON**: R9(06-23) '방향 미검증' 보류를 대표님 지시로 해제 — 방향 판정은 라이브 성적표로, 역행 시 정비 OFF(env=0).
+- **CRYPTO_EXIT_VOL_MAXHOLD_LENGTHEN_ENABLED → 완성 후 ON**: 미완성(연장 시 ATS 엔진캡 초과, Codex S2)을 녹여넣기로 해소 — apply_vol_state_to_max_hold(lengthen_cap=) min(엔진캡, vol_adjusted) 합성 구현 + position_monitor 캡 전달(native+_extend_cap_for_engine). 캡 미상=연장 금지(fail-conservative). 테스트 3종 신설.
+- **CRYPTO_ENGINE_PARAMS_ENABLED → ON**: 소비층 배선 완비·파일 부재 시 no-op(무해). 생산측(save 배선)은 P3 학습 폐루프.
+- **전환 제외(사유 확정)**: CRYPTO_MTF_SWING_ENABLED(엔진 자체 미배선 — 스윙게이트 S2-b에서 녹여넣기 or 삭제) · CRYPTO_AINC_UNIVERSE_LLM(호출자 0 — 삭제 후보) · 정당 opt-in 17종(켜면 역효과: DRY_RUN=실행 정지, ALLOW_LOOSEN=한도 완화, LEG2_FIXED_FALLBACK=0-A 위반, VOL_TARGET_SIZE_UP=Q1 안전결함 선결 등 — 1차 기록 참조).
+- 검증: pytest 전건 PASS(EXIT=0). 낙진 수리 = default 단언 개명 + explicit-off(env=0) rollback 경로 보존(assert 약화 0).

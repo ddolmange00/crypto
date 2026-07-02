@@ -257,11 +257,17 @@ def test_executor_blocks_when_maker_working_order_pending(tmp_path, monkeypatch)
     reset_maker_working_order_registry_singleton()
 
 
-def test_executor_not_blocked_when_maker_disabled(tmp_path, monkeypatch):
-    """maker 전역 OFF(default) → 훅 skip, 정상 체결(기존 동작 불변)."""
+def test_executor_not_blocked_when_maker_explicit_disabled(tmp_path, monkeypatch):
+    """maker 전역 명시 OFF(rollback) → 훅 skip, 정상 체결(기존 동작 불변).
+
+    guard 활성 = maker_entry OR (ladder_execute AND pending_maker_lifecycle).
+    ladder/lifecycle 은 2026-07-02 부터 default ON → 셋 다 명시 "0" 으로 꺼야 guard OFF.
+    """
     monkeypatch.setenv("CRYPTO_FEE_EDGE_GATE_ENABLED", "0")
     monkeypatch.setenv("CRYPTO_STOP_FLOOR_ENABLED", "0")
-    monkeypatch.delenv("CRYPTO_MAKER_ENTRY_ENABLED", raising=False)  # OFF
+    monkeypatch.setenv("CRYPTO_MAKER_ENTRY_ENABLED", "0")
+    monkeypatch.setenv("CRYPTO_LADDER_EXECUTE_ENABLED", "0")
+    monkeypatch.setenv("CRYPTO_PENDING_MAKER_LIFECYCLE_ENABLED", "0")
     monkeypatch.setenv("CRYPTO_MAKER_ORDER_REGISTRY_PATH", str(tmp_path / "mk.json"))
     reset_maker_working_order_registry_singleton()
     get_maker_working_order_registry().add(_rec(coid="cpv-x", status=STATUS_WORKING))

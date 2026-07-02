@@ -728,7 +728,8 @@ def _run_scan_once_impl() -> Optional[str]:
         # 후보 점수에 boost (tier 중립 → 순수 weapon_weight). AI_NATIVE 와 독립.
         # consumer(CRYPTO_WEAPON_WEIGHTS_LEARNED_ENABLED) **default ON**. producer scheduler 는 S1
         # (OOS/walk-forward 부재 in-sample snooping, Codex thread 019eec88) 으로 **interim 비활성**
-        # (.env:61 SELF_EVOLUTION_SCHEDULER_ENABLED=0, 2026-06-22). weapon_weights.json 미생성이라 현재 no-op.
+        # (2026-06-22 interim OFF → 이후 재가동 .env=1; 2026-07-02 실측: 매일 실행되나 WFA 게이트
+        # kept=0 + cell N<50 미달로 weapon_weights.json 미생성 = 여전히 no-op — 냉정진단 P3 대상).
         # 수정: run_evolution_from_trades 에 purged walk-forward 게이트(_walk_forward_gate, 설계
         # WFA_GATE_DESIGN.md §8) — effectful mutation = OOS 방향일치 검증 시에만. 재가동(=1)은 대표님 sign-off 후.
         # 긴급 비활성(재가동 후): LEARNED_ENABLED=0 or SCHEDULER=0.
@@ -1020,7 +1021,7 @@ def _run_scan_once_impl() -> Optional[str]:
                            signal.symbol, _rev_exc)
 
         # IMP-087 (2026-05-24): PositionPersona 라우터 — 시그널 SL/TP 를
-        # 시장 컨텍스트 기반 페르소나 4분기로 재산출. default OFF (env CRYPTO_PERSONA_ROUTER_ENABLED=1).
+        # 시장 컨텍스트 기반 페르소나 4분기로 재산출. default ON (env CRYPTO_PERSONA_ROUTER_ENABLED=0 으로 rollback).
         _persona_snap = next((s for s in snapshots if s.symbol == signal.symbol), None)
         signal = _apply_persona_router_to_signal(signal, _persona_snap)
         _entry_param_existing = (

@@ -26,9 +26,9 @@
 - **M-2 funding dead-store 해소**: wire(funding_weight 를 micro score 에 실반영 — behavior 변경, confluence score 영향 → Codex + cohort) vs remove(dead config 제거) — **대표님/설계 결정 후**. 현재는 문서화만.
 - **M-3 sector_strength 배선 확인**: `relative_strength.compute_sector_strength`(이미 존재) 소비처 점검 → observe 미배선이면 연결(novelty=배선, observe-safe).
 - **M-4 square-root impact sizing**: `slippage_model.walk_slippage_bps`(존재·OFF) 검증→활성화→sizing/gate 연결. **order-path/risk = codex_required(S1)**, 가장 마지막. mainnet 공개 GET·사이즈 *축소* 방향(누수 아님).
-- **M-5 manipulation observe 플래그**: depth-collapse+spread-spike+rvol 발산 동시 → alt_gate observe(enforce=cohort 후).
+- **M-5 manipulation 가드**: depth-collapse+spread-spike+rvol 발산 동시 → 신규 차단 게이트이므로 임계근거(0-A) 갖춰 바로 alt_gate enforce 배선, 과차단 시 완화.
 
-**안전 게이트**: M-1/M-3/M-5 = observe-safe(record-only·분류 불변) → Stage 1 가능. M-2 wire·M-4 = risk/order-path → Codex 필수 + 봇ON 데이터. 성능검증(IC/PF) = 제일 마지막([[feedback_design_first_data_last]]).
+**안전 게이트**: M-1/M-3 = observe-safe(record-only·분류 불변) → Stage 1 가능. M-5 = 차단 게이트 직접 배선(임계근거 명기, 과차단 시 완화). M-2 wire·M-4 = risk/order-path → Codex 필수 + 봇ON 데이터. 성능검증(IC/PF) = 제일 마지막([[feedback_design_first_data_last]]).
 
 ## 5. 완료사항
 | 항목 | 일자 | 검증 | 커밋 |

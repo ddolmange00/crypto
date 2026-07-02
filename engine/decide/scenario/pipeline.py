@@ -647,6 +647,7 @@ def maybe_enqueue_scenario(
     try:
         if not is_scenario_entry_enabled():
             return None
+        _blk_reasons: list = []
         scenario = build_zone_scenario(
             snapshot,
             side,
@@ -654,15 +655,17 @@ def maybe_enqueue_scenario(
             decision_id=decision_id,
             trade_style=trade_style,
             carry=carry,
+            block_reason=_blk_reasons,
         )
         # #3 계측(ENTRY_GATE 진단): enqueue funnel 최상류 — scenario 생성=pass, None=block.
-        # "enqueue 안 되면 하류 전부 무의미"(fill 최상류 귀속). zone_scenario 순수성 보존 위해
-        # 호출부에서 기록(per-reason granularity 는 후속 — born_pct/room/RR 구분은 순수 위반 회피로 defer).
+        # "enqueue 안 되면 하류 전부 무의미"(fill 최상류 귀속). per-reason 사유는 block_reason
+        # out-param(2026-07-02 냉정진단 P0④ — 75% 탈락 블랙박스 해소)으로 기록.
         _sym = getattr(snapshot, "symbol", None)
         if scenario is not None:
             _record_funnel("enqueue", "pass", path="enqueue", symbol=_sym, side=side)
             return enqueue_scenario(scenario)
-        _record_funnel("enqueue", "block", path="enqueue", symbol=_sym, side=side)
+        _record_funnel("enqueue", "block", path="enqueue", symbol=_sym, side=side,
+                       reason=(_blk_reasons[-1] if _blk_reasons else None))
     except Exception:  # noqa: BLE001 - scenario observe failure must not break scanning
         return None
     return None

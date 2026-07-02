@@ -47,13 +47,18 @@ def test_panic_elevated_can_never_lengthen(monkeypatch):
     assert max_hold_vol_factor("elevated") <= 1.0
 
 
-# ── enabled flag (R9: default OFF) ────────────────────────────────────
-def test_default_off(monkeypatch):
+# ── enabled flag (2026-07-02 도리: downside-only=보수화 → default ON) ─
+def test_default_on(monkeypatch):
     monkeypatch.delenv("CRYPTO_EXIT_VOL_MAXHOLD_ENABLED", raising=False)
+    assert _exit_vol_maxhold_enabled() is True
+
+
+def test_explicit_off_rollback(monkeypatch):
+    monkeypatch.setenv("CRYPTO_EXIT_VOL_MAXHOLD_ENABLED", "0")
     assert _exit_vol_maxhold_enabled() is False
 
 
-# ── off(default) → base ───────────────────────────────────────────────
+# ── off(명시 rollback) → base ─────────────────────────────────────────
 def test_off_is_base(monkeypatch):
     monkeypatch.setenv("CRYPTO_VOL_STATE_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_EXIT_VOL_MAXHOLD_ENABLED", "0")
@@ -82,8 +87,28 @@ def test_lengthen_optin_calm_extends(monkeypatch):
     monkeypatch.setenv("CRYPTO_VOL_STATE_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_EXIT_VOL_MAXHOLD_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_EXIT_VOL_MAXHOLD_LENGTHEN_ENABLED", "1")
-    assert apply_vol_state_to_max_hold(60, "calm") == 75       # 60*1.25
-    assert apply_vol_state_to_max_hold(60, "panic") == 30      # 단축은 그대로
+    # 2026-07-02 Codex S2 합성: 연장은 lengthen_cap 필수 — 캡 미상이면 연장 안 함(fail-conservative)
+    assert apply_vol_state_to_max_hold(60, "calm", lengthen_cap=1000) == 75   # 60*1.25 (캡 여유)
+    assert apply_vol_state_to_max_hold(60, "calm") == 60                       # 캡 미상 → 연장 금지
+    assert apply_vol_state_to_max_hold(60, "panic", lengthen_cap=1000) == 30   # 단축은 캡 무관
+
+
+def test_lengthen_capped_at_engine_cap(monkeypatch):
+    """Codex S2: final = min(엔진캡, vol_adjusted) — 240*1.25=300 이 캡 260 에 잘림."""
+    monkeypatch.setenv("CRYPTO_VOL_STATE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_EXIT_VOL_MAXHOLD_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_EXIT_VOL_MAXHOLD_LENGTHEN_ENABLED", "1")
+    assert apply_vol_state_to_max_hold(240, "calm", lengthen_cap=260) == 260
+    assert apply_vol_state_to_max_hold(240, "calm", lengthen_cap=0) == 240   # 무효 캡=연장 금지
+
+
+def test_lengthen_default_on_explicit_off_rollback(monkeypatch):
+    monkeypatch.setenv("CRYPTO_VOL_STATE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_EXIT_VOL_MAXHOLD_ENABLED", "1")
+    monkeypatch.delenv("CRYPTO_EXIT_VOL_MAXHOLD_LENGTHEN_ENABLED", raising=False)
+    assert apply_vol_state_to_max_hold(60, "calm", lengthen_cap=1000) == 75   # default ON
+    monkeypatch.setenv("CRYPTO_EXIT_VOL_MAXHOLD_LENGTHEN_ENABLED", "0")
+    assert apply_vol_state_to_max_hold(60, "calm", lengthen_cap=1000) == 60   # rollback
 
 
 # ── ≥1분 + degradation ───────────────────────────────────────────────
@@ -120,4 +145,4 @@ def test_catastrophic_combo_panic_never_lengthens(monkeypatch):
     # panic/elevated 는 factor 하드 ≤1.0(연장 X) → factor 1.0 → base 반환(연장 안 됨).
     assert apply_vol_state_to_max_hold(60, "panic") == 60
     assert apply_vol_state_to_max_hold(60, "elevated") == 60
-    assert apply_vol_state_to_max_hold(60, "calm") == 75   # calm 만 연장(lengthen ON)
+    assert apply_vol_state_to_max_hold(60, "calm", lengthen_cap=1000) == 75   # calm 만 연장(캡 여유)

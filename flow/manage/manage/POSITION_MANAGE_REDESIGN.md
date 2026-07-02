@@ -3,6 +3,8 @@
 > 컴포넌트 ⑤(포지션관리) A→A' 캠페인 설계문서. 계층 = manage/manage·monitor. 엔진계획 = flow/manage/manage/plan.md · flow/manage/monitor/plan.md.
 > 착수 2026-06-20 (①②③④ 후, 5컴포넌트 마지막). ⚠️ **liquidation/SL/청산 액션 = codex_required 고위험** —
 > 본 문서는 *설계*. **구현은 대표님 승인 + Codex 게이트(자율금지).** 방향=setup 불변(veto 금지).
+>
+> ⚠️ 본문 중 observe-first/cohort n≥30/enforce-후 게이트 문구는 폐기 도리(2026-06-13/23) — ⑤ enforce live 고정 완료(df62ebc). 해당 문구는 historical로 읽을 것.
 
 ## 0. ⚠️ 핵심 발견 — ⑤도 ~85-90% 이미 빌드 (①②③④ 동형, 심층조사 2026-06-20)
 

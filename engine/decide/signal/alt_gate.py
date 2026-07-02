@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional
 
 from engine.observe.scanner.market_data import MarketSnapshot
 from engine.decide.signal.trend_pullback import TradeSignal

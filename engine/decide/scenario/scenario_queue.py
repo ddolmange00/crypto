@@ -376,6 +376,8 @@ def enqueue_scenario(scenario: ZoneScenario, now: Optional[datetime] = None) -> 
               "room_fav_r": scenario.room_fav_r,
               "conviction": scenario.conviction,         # ④-B carry: cohort 복구용(record-only)
               "entry_evidence": scenario.entry_evidence,  # ④-B: terminal evict 후 cohort 복구(Codex S2 보완)
+              "strategy_id": scenario.strategy_id,        # S2 전략층 귀속(§1.5)
+              "fire_mode": scenario.fire_mode,
               "trade_style": scenario.trade_style})
     return scenario
 

@@ -28,8 +28,8 @@ logger = logging.getLogger(__name__)
 
 
 def is_enabled() -> bool:
-    """IMP-C2: Live DD monitor 활성. default OFF (격리 원칙)."""
-    raw = os.getenv("CRYPTO_LIVE_DD_MONITOR_ENABLED", "0")
+    """IMP-C2: Live DD monitor 활성. default ON (2026-07-02 도리 집행: 검증완료 기능=ON, OFF=정비용 rollback) — 안전 강화층(DD 추적→디레버리지/kill)."""
+    raw = os.getenv("CRYPTO_LIVE_DD_MONITOR_ENABLED", "1")
     return raw.strip().lower() not in ("0", "false", "no", "off", "")
 
 

@@ -66,10 +66,9 @@ _PARTIAL_PCT_CEIL = 0.99
 
 
 def _exit_vol_partial_enabled() -> bool:
-    """AB-0027 D6: vol_state partial-pct 적응 on/off. **default OFF**.
-    R9(2026-06-23, 대표님 도리): observe/enforce mode 토글 제거. 적응 방향 미검증(ACTIVATION) →
-    검증설계 아님 = live 강제 금지. default OFF(=과거 observe/off byte-identical), opt-in(env=1)=적응(과거 enforce)."""
-    raw = os.environ.get("CRYPTO_EXIT_VOL_PARTIAL_ENABLED", "0").strip().lower()
+    """AB-0027 D6: vol_state partial-pct 적응 on/off. default ON (2026-07-02 대표님 지시 —
+    R9 보류 해제, 성과 역행 시 정비 OFF=env 0 rollback)."""
+    raw = os.environ.get("CRYPTO_EXIT_VOL_PARTIAL_ENABLED", "1").strip().lower()
     return raw not in ("0", "false", "no", "off", "")
 
 

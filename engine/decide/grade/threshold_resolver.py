@@ -73,7 +73,9 @@ _BASELINE_THRESHOLDS: Dict[str, Any] = {
 # regime(on/neutral/off, macro risk) 에 **직교**하는 per-symbol 변동성 상태로 ATR geometry
 # 동적화. 핵심 안전이득 = atr_sl_mult: CALM 좁힘(노이즈 적음)·PANIC 넓힘(노이즈 손절 회피).
 # atr_tp 도 대체로 같은 방향 스케일 → R:R 과도왜곡 회피. grade_min 은 고변동서 가산(엄격).
-# ⚠️ 수치는 관측 전 placeholder(연구 D1 기반) — cohort 보정 전 default OFF(flag).
+# 수치 = 연구 D1 prior(관측 전). 라이브 default ON(2026-06-23 dormant-flag 도리: 섀도우=안전판,
+# explicit OFF=rollback — vol_state_enabled() docstring 과 동일 의도). 폭주는 _VOL_STATE_CLAMP 이
+# 바운드. Stage-2 cohort 보정 대상(냉정진단 2026-07-02 P0③ — 주석-코드 모순 해소, 동작 무변경).
 _VOL_STATE_FACTORS: Dict[str, Dict[str, float]] = {
     "calm":     {"atr_sl_mult": 0.85, "atr_tp1_mult": 0.90, "atr_tp2_mult": 0.90, "vol_mult": 0.90, "funding_extreme": 0.80, "grade_min_add": 0.0},
     "normal":   {"atr_sl_mult": 1.00, "atr_tp1_mult": 1.00, "atr_tp2_mult": 1.00, "vol_mult": 1.00, "funding_extreme": 1.00, "grade_min_add": 0.0},

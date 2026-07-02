@@ -26,7 +26,7 @@
 라우터
 ------
 `apply_persona_to_signal(signal, snapshot)` — TradeSignal 의 SL/TP 를 페르소나 기반으로 재산출.
-default OFF (env `CRYPTO_PERSONA_ROUTER_ENABLED`). bot.py 가 명시적으로 호출.
+default ON (env `CRYPTO_PERSONA_ROUTER_ENABLED`로 OFF 가능 — rollback용). bot.py 가 명시적으로 호출.
 """
 from __future__ import annotations
 
@@ -154,7 +154,7 @@ def classify_persona(
 
     snap 필수 속성: candles_15m, candles_1h, mark_price
 
-    IMP-123 (2026-05-26): default OFF 토글 `CRYPTO_PERSONA_MTF_BLEND_ENABLED`
+    IMP-123 (2026-05-26): default ON 토글 (env로 OFF 가능 — rollback용) `CRYPTO_PERSONA_MTF_BLEND_ENABLED`
     가 ON 이면 atr_15m 을 max(atr_15m, 0.25·atr_1h) 로 보강해서 squeeze
     구간의 비정상 좁은 SL 을 자연스럽게 확장.
     """

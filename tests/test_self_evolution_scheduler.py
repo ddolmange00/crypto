@@ -107,6 +107,12 @@ def test_state_roundtrip(tmp_path):
     assert s.last_daily_date == "2026-05-30" and s.last_weekly_label == "2026-W22"
 
 
-def test_scheduler_default_off(monkeypatch):
+def test_scheduler_default_on(monkeypatch):
+    # 2026-07-02 도리: 검증완료 기능 = 미설정(default) ON.
     monkeypatch.delenv("CRYPTO_SELF_EVOLUTION_SCHEDULER_ENABLED", raising=False)
+    assert scheduler_enabled() is True
+
+
+def test_scheduler_explicit_off_rollback(monkeypatch):
+    monkeypatch.setenv("CRYPTO_SELF_EVOLUTION_SCHEDULER_ENABLED", "0")
     assert scheduler_enabled() is False

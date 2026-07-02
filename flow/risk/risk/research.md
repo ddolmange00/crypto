@@ -39,7 +39,7 @@
 | # | 아이디어 | 출처/SOTA | hype | hook(file:line) | 게이트 |
 |---|---|---|---|---|---|
 | 1 | **weekly-loss + max-drawdown(peak) breaker** (daily 너머) | KlawTrade 7-trigger | LOW(prop-desk 표준) | risk_engine 영속 payload `:137-148` + 게이트 `:271-274` | learning_loop 무관·안전강화 → 구현가치 高 |
-| 2 | **correlation-adjusted portfolio heat** (√N_eff shrink) | Thrive | MEDIUM | `_current_heat` scale `risk_engine.py:409`, reuse `rolling_correlation`+`effective_breadth.py` | observe-first→enforce(Codex/quant) |
+| 2 | **correlation-adjusted portfolio heat** (√N_eff shrink) | Thrive | MEDIUM | `_current_heat` scale `risk_engine.py:409`, reuse `rolling_correlation`+`effective_breadth.py` | 설계완성 → 바로 live 배선(paper=안전판). 임계는 근거기반(0-A), 수치 재조정=Stage 2 |
 | 3 | **correlated Kelly haircut** 1/√N_eff (BTC+ETH 독립성 위반) | kxccex desk | MEDIUM(SOTA portfolio Kelly) | `_compute_combined_mult` executor `:1872` | order-path→Codex/대표님 |
 | 4 | Kelly cap을 RiskEngine ceiling과 정렬(kelly_factor≤1.0 clamp) | Kelly=ceiling-not-target | LOW(housekeeping) | executor `:1883` | order-path→Codex/대표님(아래 S2) |
 | 5 | SEQ momentum/drift 축 live 게이트 배선(derive_from_candles+observe-diff) | — | LOW hype·高 value | executor `:1682` | order-path→observe-diff 선행 |
@@ -98,5 +98,5 @@
 ### 백로그 (S2/S3 + 생성 아이디어 → 후속 슬라이스, 전 컴포넌트 완성+봇ON 후 데이터검증)
 - **안전강화(order-path 무관, 우선)**: idea 1 weekly/max-DD breaker · idea 9 kill cooldown_until.
 - **order-path(Codex/대표님 sign-off 필요)**: idea 3 Kelly haircut · idea 4 Kelly cap 정렬 · idea 8 maker fee_edge.
-- **observe-first→enforce(Codex/quant)**: idea 2 corr-adjusted heat · idea 5 SEQ 축 배선 · idea 7 funding de-risk · idea 10 regime size-taper.
+- **구현→즉시 live(독립검수 병행)**: idea 2 corr-adjusted heat · idea 5 SEQ 축 배선 · idea 7 funding de-risk · idea 10 regime size-taper. 임계수치만 Stage-2 튜닝.
 - **타 leaf**: atomic_io pid-tmp(#16 infra/common) · live_dd peak 영속(enable 시).

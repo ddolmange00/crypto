@@ -38,8 +38,14 @@ def test_factor_values(monkeypatch):
 
 
 # ── enabled flag (R9: default OFF) ────────────────────────────────────
-def test_default_off(monkeypatch):
+def test_default_on(monkeypatch):
+    # 2026-07-02 2차 전환: default ON (R9 보류 해제 — env=0 rollback)
     monkeypatch.delenv("CRYPTO_EXIT_VOL_PARTIAL_ENABLED", raising=False)
+    assert _exit_vol_partial_enabled() is True
+
+
+def test_explicit_off_rollback(monkeypatch):
+    monkeypatch.setenv("CRYPTO_EXIT_VOL_PARTIAL_ENABLED", "0")
     assert _exit_vol_partial_enabled() is False
 
 

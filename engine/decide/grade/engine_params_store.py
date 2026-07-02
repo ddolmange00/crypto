@@ -39,8 +39,8 @@ def engine_params_path() -> Path:
 
 
 def engine_params_enabled() -> bool:
-    """학습 파라미터 **소비** 활성. 엔트리 geometry 변경 고영향 → default OFF (검증 후 활성)."""
-    raw = os.environ.get("CRYPTO_ENGINE_PARAMS_ENABLED")
+    """학습 파라미터 **소비** 활성. 엔트리 geometry 변경 고영향 → default ON (2026-07-02 도리 — 파일 부재 시 no-op, env=0 rollback)."""
+    raw = os.environ.get("CRYPTO_ENGINE_PARAMS_ENABLED", "1")  # 2026-07-02 도리: ON(파일 부재=no-op — 생산 배선은 P3)
     if raw is None:
         return False
     return raw.strip().lower() not in ("0", "false", "no", "off", "")

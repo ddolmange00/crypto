@@ -60,9 +60,9 @@ def _install(monkeypatch, value, counter=None):
 
 
 def _enable(monkeypatch, enforce=False):
+    # ENFORCE 는 2026-07-02 부터 default ON → 모드를 항상 명시(observe="0" rollback).
     monkeypatch.setenv("CRYPTO_RVOL_TOD_ENABLED", "1")
-    if enforce:
-        monkeypatch.setenv("CRYPTO_RVOL_TOD_ENFORCE", "1")
+    monkeypatch.setenv("CRYPTO_RVOL_TOD_ENFORCE", "1" if enforce else "0")
 
 
 # ── 비활성 (default) ────────────────────────────────────────────────
@@ -245,7 +245,7 @@ def test_gate_baseline_rollback_identity_when_disabled(monkeypatch):
 
 
 def test_gate_baseline_observe_returns_avg_fallback(monkeypatch):
-    _enable(monkeypatch)  # ENABLED=1, ENFORCE 미설정 → observe
+    _enable(monkeypatch)  # ENABLED=1, ENFORCE 명시 "0" → observe (rollback 경로)
     candles = _history(_THU) + [_mk(_THU, 1.0)]
     _install(monkeypatch, candles)
     # tod 는 5000 이지만 observe 는 avg_fallback(1000) 반환 → 게이트 무변경
@@ -254,6 +254,15 @@ def test_gate_baseline_observe_returns_avg_fallback(monkeypatch):
 
 def test_gate_baseline_enforce_returns_tod(monkeypatch):
     _enable(monkeypatch, enforce=True)
+    candles = _history(_THU) + [_mk(_THU, 1.0)]
+    _install(monkeypatch, candles)
+    assert P.gate_volume_baseline("BTCUSDT", candles, "15m", 1000.0, 2000.0, 1.5, "x") == 5000.0
+
+
+def test_gate_baseline_default_unset_enforces_tod(monkeypatch):
+    # 2026-07-02 도리: ENFORCE 미설정(default) = enforce → tod baseline 사용.
+    monkeypatch.setenv("CRYPTO_RVOL_TOD_ENABLED", "1")
+    monkeypatch.delenv("CRYPTO_RVOL_TOD_ENFORCE", raising=False)
     candles = _history(_THU) + [_mk(_THU, 1.0)]
     _install(monkeypatch, candles)
     assert P.gate_volume_baseline("BTCUSDT", candles, "15m", 1000.0, 2000.0, 1.5, "x") == 5000.0

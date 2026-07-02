@@ -150,8 +150,10 @@ def test_leg2_clipped_to_notional_cap_not_rejected(tmp_path, _ladder_exec_env):
     assert total_notional <= broker.cash_balance * 0.50 + 1.0
 
 
-def test_paper_mode_no_leg2(tmp_path, _ladder_exec_env):
-    # paper 는 resting LIMIT 불가 → ladder execute 게이트 OFF(전량 MARKET, leg2 없음).
+def test_paper_mode_resting_sim_explicit_off_no_leg2(tmp_path, _ladder_exec_env, monkeypatch):
+    # resting-sim 명시 OFF(rollback) 시 paper 는 resting LIMIT 불가 → ladder execute
+    # 게이트 OFF(전량 MARKET, leg2 없음). default(ON) paper leg2 는 P3 테스트가 검증.
+    monkeypatch.setenv("CRYPTO_PAPER_RESTING_SIM_ENABLED", "0")
     ex, broker = _executor(tmp_path, "paper")
     ex.execute_signal(_sig(), _ctx(broker))
     assert all(o.order_type == OrderType.MARKET for o in broker.submitted)

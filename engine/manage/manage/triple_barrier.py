@@ -197,24 +197,19 @@ def _exit_vol_maxhold_enabled() -> bool:
     R9(2026-06-23, 대표님 도리): observe/enforce mode 토글 제거. 적응 방향 미검증(ACTIVATION:
     최고위험, panic 연장 치명) → 검증설계 아님 = live 강제 금지. default OFF(=과거 observe/off
     byte-identical), opt-in(env=1)=적응(과거 enforce, downside-only=panic/elevated 단축만)."""
-    raw = os.environ.get("CRYPTO_EXIT_VOL_MAXHOLD_ENABLED", "0").strip().lower()
+    raw = os.environ.get("CRYPTO_EXIT_VOL_MAXHOLD_ENABLED", "1").strip().lower()  # 2026-07-02 도리: downside-only(단축만)=보수화 → ON
     return raw not in ("0", "false", "no", "off", "")
 
 
 def _maxhold_lengthen_enabled() -> bool:
-    """enforce 내 calm 연장(factor>1.0) 허용 여부. **default OFF(downside-only)** — 첫 슬라이스는
-    단축만(panic/elevated cut).
-
-    ⚠️ Codex S2: lengthen ON 전 **ATS 엔진캡(_ENGINE_EXTEND_CAP) 보존** 필요. D6 는 ATS 적용 後
-    곱하므로 calm 1.25×ATS_cap 이 캡을 초과할 수 있다(예: 240→300). 연장 opt-in 시 final=min(엔진캡,
-    vol_adjusted) 합성 + 테스트 선결. (현재 default OFF 라 downside-only 경로 무영향.)"""
-    raw = os.environ.get("CRYPTO_EXIT_VOL_MAXHOLD_LENGTHEN_ENABLED")
-    if raw is None:
-        return False
+    """enforce 내 calm 연장(factor>1.0) 허용 여부. default ON (2026-07-02 도리 집행 — Codex S2
+    선결조건인 min(엔진캡, vol_adjusted) 합성이 apply_vol_state_to_max_hold(lengthen_cap=)로
+    구현 완료. 캡 미상(lengthen_cap=None)이면 연장하지 않음 = fail-conservative). env=0 rollback."""
+    raw = os.environ.get("CRYPTO_EXIT_VOL_MAXHOLD_LENGTHEN_ENABLED", "1")
     return raw.strip().lower() not in ("0", "false", "no", "off", "")
 
 
-def apply_vol_state_to_max_hold(base_hold: int, vol_state: Optional[str]) -> int:
+def apply_vol_state_to_max_hold(base_hold: int, vol_state: Optional[str], *, lengthen_cap: Optional[int] = None) -> int:
     """D6 slice3: max_hold(분)을 vol_state 로 적응. off(default) → base 그대로(byte-identical).
 
     on → base × max_hold_vol_factor. **downside-only 기본**: panic/elevated 단축(노출↓);
@@ -233,10 +228,15 @@ def apply_vol_state_to_max_hold(base_hold: int, vol_state: Optional[str]) -> int
         return base_hold
     if not (factor == factor and factor > 0) or factor == 1.0:
         return base_hold
-    if factor > 1.0 and not _maxhold_lengthen_enabled():
-        return base_hold   # downside-only — calm 연장 무시
+    if factor > 1.0:
+        if not _maxhold_lengthen_enabled():
+            return base_hold   # downside-only rollback — calm 연장 무시
+        if lengthen_cap is None or lengthen_cap <= 0:
+            return base_hold   # Codex S2: 엔진캡 미상이면 연장 금지(fail-conservative)
     try:
         adjusted = max(1, int(round(base_hold * factor)))
+        if factor > 1.0 and lengthen_cap is not None:
+            adjusted = min(adjusted, int(lengthen_cap))   # Codex S2: min(엔진캡, vol_adjusted)
     except (TypeError, ValueError, OverflowError):
         return base_hold
     logger.info("[exit_vol] max_hold %d->%d vol=%s (enabled)", base_hold, adjusted, vol_state)

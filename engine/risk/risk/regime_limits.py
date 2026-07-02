@@ -42,7 +42,7 @@ def dynamic_limits_enabled() -> bool:
 
 
 def _enforce() -> bool:
-    return _flag_on("CRYPTO_D8_DYNAMIC_LIMITS_ENFORCE", False)
+    return _flag_on("CRYPTO_D8_DYNAMIC_LIMITS_ENFORCE", True)  # 2026-07-02 도리: enforce ON(조임만 — ALLOW_LOOSEN=False 유지)
 
 
 def _allow_loosen() -> bool:

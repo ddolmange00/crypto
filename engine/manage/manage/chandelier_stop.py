@@ -211,11 +211,9 @@ def update_position_sl_ratchet(position: Position, new_sl: float) -> bool:
 
 def _exit_vol_chandelier_enabled() -> bool:
     """AB-0027 D6: vol_state chandelier mult 적응 on/off. **default OFF**.
-    R9(2026-06-23, 대표님 도리): observe/enforce mode 토글 제거. 이 적응은 *방향 미검증*
-    (ACTIVATION: elevated 평균회귀 vs noise-stop 회피 상충) → 검증설계 아님 = live 강제 금지.
-    default OFF(=과거 observe/off 거동 byte-identical, 적응 미적용). opt-in(env=1)=적응 적용(과거 enforce).
-    Stage-2 에서 방향 검증되면 활성."""
-    raw = os.environ.get("CRYPTO_EXIT_VOL_CHANDELIER_ENABLED", "0").strip().lower()
+    default ON (2026-07-02 대표님 지시 — R9 방향미검증 보류 해제: paper=안전판, 방향 판정은
+    전략별/청산별 라이브 성적표로. 성과 역행 시 정비 OFF=env 0 rollback)."""
+    raw = os.environ.get("CRYPTO_EXIT_VOL_CHANDELIER_ENABLED", "1").strip().lower()
     return raw not in ("0", "false", "no", "off", "")
 
 

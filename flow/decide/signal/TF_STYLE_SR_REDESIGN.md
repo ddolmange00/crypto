@@ -77,6 +77,6 @@ trade_style 이 **2단 체인 + 엉킴**:
 - style 결정권 이동이 B-swing의 보유/청산 분포 즉시 변동 → 플래그 롤백 필수, byte-identical 불가.
 - DAY enum 이 broker str→enum(실거래누수 1순위) 등 다수 동시 영향 → P1 격리·회귀.
 - 직관 임계 재발(0-A 위반·학습오염) → 값은 데이터-도출, docstring 추정치 금지.
-- per-TF SL 라이브 변경(즉시손절/blow-out) → observe-first + min/max cap.
+- per-TF SL 라이브 변경(즉시손절/blow-out) → min/max cap 가드 하에 직접 적용.
 - 타임스톱 단일화 precedence 역전 → winner 조기절단/overstay 회귀 → byte-identical 회귀테스트.
 - btc_multitf_state 하드 방향게이트 오용 → 100%숏 FOMO 재발 → 소프트 가중만.

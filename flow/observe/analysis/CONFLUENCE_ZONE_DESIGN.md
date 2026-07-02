@@ -4,7 +4,7 @@
 > 목적: **기존 Phase 방향과 대조**해 "이미 계획된 것 vs 부분 구현 vs 완전 새 아이디어"를 가른다.
 > ⚠️ 본 문서는 **설계 정식화 + 토론 로그**다. 기존 Phase(`PHASE_STATUS.md`)는 수정하지 않는다.
 > 구현 착수 시점·IMP 등록은 주인님 승인 후. 현재 상태 = **토론/설계 단계 (코드 0)**.
-> 규율: [[feedback_trading_algo_vetting]] (observe-first → cohort → Codex → enforce), 0-A(직관 가중치 금지).
+> 규율(당시): [[feedback_trading_algo_vetting]] observe-first — **2026-06-13 폐기**. 현행=코드가드 4종+S0-only. 0-A(직관 가중치 금지)는 유지.
 
 ---
 
@@ -190,7 +190,7 @@ zone 구간에 사다리(분할)로 진입한다. **regime은 방향을 강제�
 ## 14. ⭐ 검증 로드맵 — "측정 먼저, 설계는 그 위에" (2026-06-11, 주인님 지시)
 
 > 주인님: "Wyckoff 하나 켜는 band-aid 말고, **데이터 가설 검증 → 첫 단계부터 제대로 설계**." 꼬이지 않게.
-> 원칙: 모든 설계 결정은 측정된 가설 위에만. 미측정 가설로 코드 박기 금지(0-A). observe-first.
+> 원칙: 모든 설계 결정은 측정된 가설 위에만. 미측정 가설로 코드 박기 금지(0-A).
 
 ### 14-1. 가설 검증 현황표
 
@@ -348,7 +348,7 @@ zone 구간에 사다리(분할)로 진입한다. **regime은 방향을 강제�
 
 **핵심 판단**: 신규 엔진을 더 만들지 말고(발화원 추가 = 진단 역행), **기존 발화를 Zone으로 정제**(A·B)하는 게 진단("진입 정제")에 정확. C·D는 후속.
 
-**검증 경로**: A·B를 observe로 깔고 → "Zone이 차단했을 신호들의 실제 MFE가 정말 작았나" 회고 검증 → 맞으면 enforce. (observe-first, cohort, Codex S0/S1 게이트.)
+**검증 경로**: A·B를 observe로 깔고 → "Zone이 차단했을 신호들의 실제 MFE가 정말 작았나" 회고 검증 → 맞으면 enforce. (임계=근거기반, 검수=S0-only 차단.)
 
 ---
 
@@ -488,6 +488,8 @@ room 1-2R; M1: room 단독 FAIL) ④**EXECUTION**=maker/post_only LIMIT(fee leg 
 =read-only 진단). 사이징=Half-Kelly(유일 검증채널).
 
 ### 16-4. 업데이트 로드맵 (observe-first·한번에 하나·codex-gated) — PHASE_STATUS R-트랙 재우선순위
+
+> superseded — PHASE_STATUS Stage-2로 흡수(관찰우선 게이트 폐기). 이하 문구는 historical.
 
 - **STOP**: ①−EV인 엔진·게이트의 enforce 승격(백테 엣지입증 전) ②weapon/suppression/conviction/engine_params
   배선(학습 freeze) ③ladder(M5 FAIL park) ④**신규 게이트 one-in-one-out**(새 게이트는 기존 게이트 enforce도달/제거 시에만). _성능데이터(AUC/IC) 비교는 봇 ON 후 제일 마지막(설계는 데이터로 결정 아님)._

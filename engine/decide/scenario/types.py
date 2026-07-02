@@ -92,6 +92,8 @@ class ZoneScenario:
     elig_verdict: str = ""
     elig_engine_net_r: Optional[float] = None
     elig_strength: float = 0.0
+    strategy_id: Optional[str] = None   # S2 전략층(2026-07-02): 소유 전략 귀속 키(§1.5)
+    fire_mode: str = ""                 # "E"(엔진트리거·전략소유) | "R"(탐사) | "S"(합성, S7)
 
     def as_dict(self) -> dict:
         return asdict(self)

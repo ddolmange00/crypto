@@ -70,29 +70,29 @@ def _paper_persist_enabled() -> bool:
 
 
 def is_limit_order_enabled() -> bool:
-    """IMP-A2: LIMIT 주문 허용 여부. default OFF."""
-    raw = os.getenv("CRYPTO_LIMIT_ORDER_ENABLED", "0")
+    """IMP-A2: LIMIT 주문 허용 여부. default ON (2026-07-02 도리 집행: 검증완료 기능=ON, OFF=정비용 rollback)."""
+    raw = os.getenv("CRYPTO_LIMIT_ORDER_ENABLED", "1")
     return raw.strip().lower() not in {"0", "false", "no", "off", ""}
 
 
 
 
 def is_exchange_native_protection_enabled() -> bool:
-    """IMP-A2: 진입 직후 STOP-MARKET/TAKE-PROFIT-MARKET 자동 발주 여부. default OFF."""
-    raw = os.getenv("CRYPTO_EXCHANGE_NATIVE_PROTECTION_ENABLED", "0")
+    """IMP-A2: 진입 직후 STOP-MARKET/TAKE-PROFIT-MARKET 자동 발주 여부. default ON (2026-07-02 도리 집행: 검증완료 기능=ON, OFF=정비용 rollback)."""
+    raw = os.getenv("CRYPTO_EXCHANGE_NATIVE_PROTECTION_ENABLED", "1")
     return raw.strip().lower() not in {"0", "false", "no", "off", ""}
 
 
 def is_paper_resting_sim_enabled() -> bool:
-    """S4 (2026-06-29): paper resting LIMIT 시뮬 토글. default OFF.
+    """S4 (2026-06-29): paper resting LIMIT 시뮬 토글. default ON (2026-07-02 도리 집행: 검증완료 기능=ON, OFF=정비용 rollback).
 
     ON 시 **post-only LIMIT** 의 no-cross 를 REJECTED 대신 *resting* 적재(`OrderStatus.NEW`)하고,
     monitor tick(`simulate_resting_fills`)이 메인넷-가격 mark 로 cross 를 평가해 체결한다. 목적:
     testnet 없이 paper 섀도우(메인넷 REST 가격)에서 ladder leg2/maker 진입 resting 생애주기 검증.
-    OFF(default)면 기존 IOC 동작(post_only 무시) — 행동보존.
+    OFF(env=0)면 기존 IOC 동작(post_only 무시).
     설계 SSOT = flow/execute/execution/PAPER_RESTING_LIMIT_DESIGN.md.
     """
-    raw = os.getenv("CRYPTO_PAPER_RESTING_SIM_ENABLED", "0")
+    raw = os.getenv("CRYPTO_PAPER_RESTING_SIM_ENABLED", "1")
     return raw.strip().lower() not in {"0", "false", "no", "off", ""}
 
 

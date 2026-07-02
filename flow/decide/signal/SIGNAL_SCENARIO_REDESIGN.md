@@ -140,7 +140,7 @@ grade→size: f_grade=μ̂/σ̂² (각 grade OWN OOS edge) × c(0.25-0.5 fractio
 - **C-6**: EngineRegistry `@register_engine` 통합(core+plugin 단일 SSOT). codex_optional(구조).
 - **C-7**: 등급 percentile + AUC 검증(§7) — forward 데이터 후(봇 ON).
 
-수치 전부 문헌 prior(0-A, IC-reweightable). observe-first(라이브 analysis_score/grade/leverage 불변, AUC>0.55 전 enforce 금지). 방향=setup 불변(veto 금지). codex_required 영역 완료 전 Codex/deep-review S0/S1=0.
+수치 전부 문헌 prior(0-A, IC-reweightable). 사이징/가중 연결=AUC>0.55 데이터 게이트(Stage-2 — 라이브 analysis_score/grade/leverage 불변). 방향=setup 불변(veto 금지). codex_required 영역 완료 전 Codex/deep-review S0/S1=0.
 
 ---
 

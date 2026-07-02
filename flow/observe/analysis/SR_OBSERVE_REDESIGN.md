@@ -32,7 +32,7 @@
   .density/.families/.role/.tf)는 **검증된 원시블록 = 재사용**(재구현 금지). A→A'는 그 위의 *결합/등급/배선*만.
 - **방향=setup 불변**: ZoneStrength는 연속 *품질* 점수(지지/저항 강도). 방향(지지→long/저항→short)은 setup이
   소유 — strength는 방향 veto/하드게이트 절대 아님. 사이징/게이팅 연결은 AUC>0.55 후(G2).
-- **observe-first**: R-1~R-5는 기록만(라이브 .score/grade/sizing byte-identical). enforce(R-6)는 데이터+Codex 게이트.
+- **R-6(사이징 연결)=Stage-2 데이터 규약**(AUC<0.55 반증 존재) — observe-first 라벨 폐기(2026-06-13). R-1~R-5는 기록 계층(라이브 .score/grade/sizing byte-identical).
 - **lookahead 금지**: validator(R-3)는 `candles[:i+1]`+right-confirmation(analyze_sr_quality 규율). IC-reweight(R-6)=learning_loop §6.
 
 ## 3. A→A' 결합 공식 (이미 구현 — 재사용, effective_breadth 척추)

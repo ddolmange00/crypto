@@ -66,7 +66,7 @@ IR=IC·√BR Grinold, Stein shrinkage). ①slice-D·C-1·C-2가 이미 적용. �
 - **S1 sizing chain 무결**: `_compute_combined_mult` 승법 — ④-E 신규 factor 는 [floor,cap] 클램프 + NaN/≤0 가드.
 - **S1 학습 격리**: engine_name="ZoneScenario"(scenario_fire.py:96). ④-B carry 가 source-engine-keyed 증거를
   학습루프 읽는 곳에 넣으면 격리 깨짐(§6 codex_required).
-- **observe-first**: ④-B는 기록만(is_valid/sizing 무시, byte-identical). enforce(④-D/E)는 데이터+Codex 게이트.
+- **observe-first**: ④-B는 기록만(is_valid/sizing 무시, byte-identical). enforce(④-D/E)는 데이터+Codex 게이트. (observe-first 문구 폐기 — ④-D′ score-ensemble로 enforce 완료, PHASE_STATUS ④)
 
 ## 4. 빌드 슬라이스 (E-slice, 안전등급 — 대표님 정정 반영: 데이터검증 제일 마지막)
 

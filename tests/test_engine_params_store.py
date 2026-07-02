@@ -63,10 +63,10 @@ def test_persist_merges_existing(tmp_path):
 # 소비 게이트 (default OFF)
 # ─────────────────────────────────────────────────────────────────────────────
 def test_get_override_disabled_returns_none(tmp_path, monkeypatch):
-    monkeypatch.delenv("CRYPTO_ENGINE_PARAMS_ENABLED", raising=False)  # default OFF
+    monkeypatch.setenv("CRYPTO_ENGINE_PARAMS_ENABLED", "0")  # explicit OFF (2026-07-02 default ON 전환)
     monkeypatch.setenv("CRYPTO_ENGINE_PARAMS_PATH", str(tmp_path / "ep.json"))
     save_engine_params({"atr_sl_mult": 1.9}, path=tmp_path / "ep.json")
-    assert get_override("atr_sl_mult") is None  # OFF → 소비 안 함
+    assert get_override("atr_sl_mult") is None  # explicit OFF → 소비 안 함
 
 
 def test_get_override_enabled_returns_value(tmp_path, monkeypatch):
@@ -111,7 +111,7 @@ def test_resolver_env_wins_over_learned(tmp_path, monkeypatch):
 
 
 def test_resolver_disabled_ignores_learned(tmp_path, monkeypatch):
-    monkeypatch.delenv("CRYPTO_ENGINE_PARAMS_ENABLED", raising=False)  # OFF
+    monkeypatch.setenv("CRYPTO_ENGINE_PARAMS_ENABLED", "0")  # explicit OFF (default ON 전환)
     monkeypatch.setenv("CRYPTO_ENGINE_PARAMS_PATH", str(tmp_path / "ep.json"))
     monkeypatch.delenv("CRYPTO_TH__ATR_SL_MULT", raising=False)
     save_engine_params({"atr_sl_mult": 1.95}, path=tmp_path / "ep.json")

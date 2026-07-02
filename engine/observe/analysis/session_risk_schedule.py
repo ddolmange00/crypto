@@ -205,7 +205,7 @@ def _session_dynamic_enabled() -> bool:
 
 
 def _session_dynamic_enforce() -> bool:
-    return _flag_on(os.getenv("CRYPTO_SESSION_DYNAMIC_ENFORCE"))
+    return _flag_on(os.getenv("CRYPTO_SESSION_DYNAMIC_ENFORCE", "1"))  # 2026-07-02 도리: enforce ON
 
 
 def _upgrade_enabled() -> bool:
@@ -217,8 +217,8 @@ def _upgrade_enabled() -> bool:
 
 
 def _event_resolve_enabled() -> bool:
-    # FOMC/econ 자동감지(현재 prod 에서 dead 인 BLOCK 분기 활성화) — 최대 변화라 별도 flag, default OFF.
-    return _flag_on(os.getenv("CRYPTO_SESSION_EVENT_RESOLVE_ENABLED"))
+    # FOMC/econ 자동감지 BLOCK 분기 — 2026-07-02 도리: ON(과차단 관측 시 정비 OFF).
+    return _flag_on(os.getenv("CRYPTO_SESSION_EVENT_RESOLVE_ENABLED", "1"))
 
 
 def _rvol_thresholds() -> Tuple[float, float]:
@@ -334,7 +334,7 @@ def get_session_context(
     """현재 세션 + 진입 허가. D4 동적 레이어(regime×RVOL×events)를 정적 base 위에 적용.
 
     동작 등급:
-      - ``CRYPTO_SESSION_DYNAMIC_ENABLED`` OFF(default) → 정적 결과 byte-identical.
+      - ``CRYPTO_SESSION_DYNAMIC_ENABLED`` env=0(rollback) → 정적 결과 byte-identical (default ON).
       - ENABLED=1, ENFORCE=0(observe) → 동적 계산·불일치 로깅, **정적 permission/liq 반환**(무변경).
       - ENABLED=1, ENFORCE=1(enforce) → 동적 조정된 permission/liq 반환.
 

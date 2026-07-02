@@ -28,9 +28,9 @@ def _reset(monkeypatch):
 
 
 def _enable(monkeypatch, enforce=False):
+    # ENFORCE 는 2026-07-02 부터 default ON → 모드를 항상 명시(observe="0" rollback).
     monkeypatch.setenv("CRYPTO_SESSION_DYNAMIC_ENABLED", "1")
-    if enforce:
-        monkeypatch.setenv("CRYPTO_SESSION_DYNAMIC_ENFORCE", "1")
+    monkeypatch.setenv("CRYPTO_SESSION_DYNAMIC_ENFORCE", "1" if enforce else "0")
 
 
 # ── A. 롤백 정체성 (flag OFF → static byte-identical) ──────────────────
@@ -113,7 +113,7 @@ def test_weekend_off_quiet_not_blocked(monkeypatch):
 
 # ── E. observe vs enforce ────────────────────────────────────────────
 def test_observe_returns_static_but_flags_would_change(monkeypatch):
-    _enable(monkeypatch, enforce=False)   # observe
+    _enable(monkeypatch, enforce=False)   # observe (ENFORCE 명시 "0" rollback)
     c = S.get_session_context(_US, btc_rvol_ratio=1.0, regime="OFF")
     assert c.entry_permission == "ALLOWED"        # 정적 반환(무변경)
     assert c.base_permission == "ALLOWED" and c.dynamic_applied is True   # would-downgrade
@@ -124,6 +124,12 @@ def test_enforce_returns_dynamic(monkeypatch):
     _enable(monkeypatch, enforce=True)
     c = S.get_session_context(_US, btc_rvol_ratio=1.0, regime="OFF")
     assert c.entry_permission == "CAUTIOUS"
+
+
+def test_default_unset_enforce_returns_dynamic(monkeypatch):
+    # 2026-07-02 도리: ENABLED·ENFORCE 미설정(default) = 동적 enforce (autouse _reset 이 delenv).
+    c = S.get_session_context(_US, btc_rvol_ratio=1.0, regime="OFF")
+    assert c.entry_permission == "CAUTIOUS" and c.dynamic_applied is True
 
 
 # ── F. degradation (중립 폴백) ───────────────────────────────────────
@@ -191,9 +197,10 @@ def test_internal_regime_resolution(monkeypatch):
     assert c.entry_permission == "CAUTIOUS" and c.regime == "OFF"
 
 
-# ── J. 이벤트 자동감지 flag (default off) ─────────────────────────────
-def test_resolve_events_off_by_default_does_not_block(monkeypatch):
+# ── J. 이벤트 자동감지 flag (default ON — 2026-07-02, "0"=rollback) ───
+def test_resolve_events_explicit_off_does_not_block(monkeypatch):
     _enable(monkeypatch, enforce=True)
+    monkeypatch.setenv("CRYPTO_SESSION_EVENT_RESOLVE_ENABLED", "0")  # 명시 OFF(rollback)
     # FOMC 날짜(_ALL_FOMC) + resolve_events=True 이지만 EVENT_RESOLVE flag OFF → 차단 안 함.
     fomc_date = datetime(2026, 1, 28, 19, 0, tzinfo=timezone.utc)  # 2026-01-28 ∈ _ALL_FOMC?
     c = S.get_session_context(fomc_date, btc_rvol_ratio=1.0, regime="NEUTRAL", resolve_events=True)

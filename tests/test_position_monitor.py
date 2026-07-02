@@ -184,8 +184,8 @@ def test_tp1_scalp_50pct(tmp_path):
 
 
 def test_tp1_d6_vol_partial_off_is_identity(tmp_path, monkeypatch):
-    """D6 slice2: CRYPTO_EXIT_VOL_PARTIAL_ENABLED off(default) → 정적 50% 청산(byte-identical)."""
-    monkeypatch.delenv("CRYPTO_EXIT_VOL_PARTIAL_ENABLED", raising=False)
+    """D6 slice2: CRYPTO_EXIT_VOL_PARTIAL_ENABLED explicit off → 정적 50% 청산(rollback 경로)."""
+    monkeypatch.setenv("CRYPTO_EXIT_VOL_PARTIAL_ENABLED", "0")
     monkeypatch.setenv("CRYPTO_VOL_STATE_ENABLED", "1")
     settings = _make_settings(tmp_path)
     broker = PaperBroker(settings)
@@ -218,8 +218,8 @@ def test_d6_maxhold_enforce_panic_cuts_time_stop(tmp_path, monkeypatch):
     monkeypatch.setenv("CRYPTO_VOL_STATE_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_MAX_HOLD_SCALP_MIN", "60")
     settings = _make_settings(tmp_path)
-    # off: max_hold 60 > 40분 보유 → TIME_STOP 미발화(포지션 잔존).
-    monkeypatch.delenv("CRYPTO_EXIT_VOL_MAXHOLD_ENABLED", raising=False)
+    # 명시 off(rollback — default 는 ON, 2026-07-02): max_hold 60 > 40분 → TIME_STOP 미발화(포지션 잔존).
+    monkeypatch.setenv("CRYPTO_EXIT_VOL_MAXHOLD_ENABLED", "0")
     broker = PaperBroker(settings)
     _open_long(broker, "BTCUSDT", qty=0.10, price=65000.0,
                stop_loss=64000.0, take_profit=66000.0, take_profit_2=67000.0)

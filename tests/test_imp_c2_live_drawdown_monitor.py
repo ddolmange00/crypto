@@ -23,9 +23,14 @@ def _clear_env(monkeypatch):
         monkeypatch.delenv(key, raising=False)
 
 
-# ── flag default OFF ────────────────────────────────────────────────────
+# ── flag default ON (2026-07-02 도리: 검증완료=default ON) ──────────────
 
-def test_default_off():
+def test_default_on():
+    assert is_enabled() is True
+
+
+def test_explicit_off_rollback(monkeypatch):
+    monkeypatch.setenv("CRYPTO_LIVE_DD_MONITOR_ENABLED", "0")
     assert is_enabled() is False
 
 

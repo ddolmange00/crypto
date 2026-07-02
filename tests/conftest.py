@@ -93,6 +93,26 @@ def _isolate_phase6_overhaul_flags_in_tests(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_ladder_maker_lifecycle_flags_in_tests(monkeypatch):
+    """IMP-284 ③-C / P3 (2026-06-29, 2026-07-02 default ON 반영) env 격리 — `.env` 의
+    ladder/maker 실주문 배선 플래그(`CRYPTO_PAPER_RESTING_SIM_ENABLED`·
+    `CRYPTO_LIMIT_ORDER_ENABLED`·`CRYPTO_LADDER_EXECUTE_ENABLED`·
+    `CRYPTO_PENDING_MAKER_LIFECYCLE_ENABLED`)가 import bot 의 load_dotenv(override=True) 로
+    os.environ 에 누출되면 코드 default 를 검증하는 단위테스트가 순서-의존 flaky 가 된다.
+    delenv 로 **코드 default(2026-07-02 부터 ON)** 에 떨어뜨려 격리한다 — env 값이 아닌
+    코드 default 가 테스트 기준. OFF(rollback) 동작 검증은 각 테스트가
+    monkeypatch.setenv(k, "0") 로 명시(autouse 뒤 실행이라 우선), ON 활성 동작은
+    test_ladder_execute.py `_ladder_exec_env` 등이 setenv "1" 로 명시 검증."""
+    for _k in (
+        "CRYPTO_PAPER_RESTING_SIM_ENABLED",
+        "CRYPTO_LIMIT_ORDER_ENABLED",
+        "CRYPTO_LADDER_EXECUTE_ENABLED",
+        "CRYPTO_PENDING_MAKER_LIFECYCLE_ENABLED",
+    ):
+        monkeypatch.delenv(_k, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_divergence_baseline(monkeypatch, tmp_path):
     """A5 (2026-06-07) — 괴리 baseline 영속 파일을 per-test tmp 로 격리 + 싱글톤 리셋.
 

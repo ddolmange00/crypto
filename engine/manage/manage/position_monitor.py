@@ -562,6 +562,7 @@ class PositionMonitor:
                     except Exception:  # noqa: BLE001 — R 실패 시 tp1_hit/promoted_at 만으로 판정
                         _fav_r = None
                     time_stop_max_hold = _tb.resolve_max_hold(position, favorable_r=_fav_r)
+                    _native_hold_d6 = time_stop_max_hold  # D6 lengthen 캡 산출용(ATS override 前)
                     # 적응형 시간제한: RUNNER(추세 살아있는 favorable winner)면 native→엔진별 cap 연장
                     # (XRP 60분 컷 방지). SCALP 도 trend proof 시 연장하되 hard cap + giveback 으로
                     # 무한보유/추세죽음 차단. R9: enabled(default ON)=live 연장 / off=native 컷(observe 제거).
@@ -602,7 +603,15 @@ class PositionMonitor:
                     try:
                         _mhvs = (vol_state_by_symbol.get(symbol)
                                  if vol_state_by_symbol is not None else None)
-                        time_stop_max_hold = _tb.apply_vol_state_to_max_hold(time_stop_max_hold, _mhvs)
+                        # Codex S2 합성: calm 연장 상한 = native + ATS 엔진캡 (미상 시 연장 안 함)
+                        try:
+                            from engine.manage.manage.adaptive_time_stop import _extend_cap_for_engine
+                            _lengthen_cap_d6 = int(_native_hold_d6) + max(
+                                0, int(_extend_cap_for_engine(getattr(position, "signal_engine", "") or "")))
+                        except Exception:  # noqa: BLE001 — 캡 산출 실패=연장 금지(보수)
+                            _lengthen_cap_d6 = None
+                        time_stop_max_hold = _tb.apply_vol_state_to_max_hold(
+                            time_stop_max_hold, _mhvs, lengthen_cap=_lengthen_cap_d6)
                     except Exception:  # noqa: BLE001 — 실패 시 기존 값(보수)
                         pass
                     # IMP-290: fill grace — 체결 후 grace 분 미만이면 TIME_STOP 유예.

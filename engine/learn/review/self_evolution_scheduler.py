@@ -11,7 +11,7 @@
 적대검수 C3: 실행 시 diff 알림(notify_fn 주입).
 
 행동 영향: 일일 Loop A 가 weapon_weights.json 생성 → 적용훅(default ON) 소비 → 선택 변경.
-→ **`CRYPTO_SELF_EVOLUTION_SCHEDULER_ENABLED` default OFF** (Activation Board 로 명시 활성).
+→ **`CRYPTO_SELF_EVOLUTION_SCHEDULER_ENABLED` default ON** (2026-07-02 도리 — WFA 게이트가 mutation 방어, env=0 rollback).
 """
 
 from __future__ import annotations
@@ -32,8 +32,8 @@ _STATE_PATH = Settings.self_evolution_scheduler_path
 
 
 def scheduler_enabled() -> bool:
-    """자가발전 스케줄러 활성. 행동 영향(weapon_weights 생성→소비) → default OFF."""
-    raw = os.environ.get("CRYPTO_SELF_EVOLUTION_SCHEDULER_ENABLED")
+    """자가발전 스케줄러 활성. default ON (2026-07-02 도리 집행: 검증완료 기능=ON, OFF=정비용 rollback) — WFA 게이트가 mutation 을 방어."""
+    raw = os.environ.get("CRYPTO_SELF_EVOLUTION_SCHEDULER_ENABLED", "1")
     if raw is None:
         return False
     return raw.strip().lower() not in ("0", "false", "no", "off", "")

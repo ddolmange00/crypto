@@ -87,7 +87,7 @@ def _resolve_enabled() -> bool:
 
 
 def _resolve_enforce() -> bool:
-    return _flag_on(os.getenv("CRYPTO_RVOL_TOD_ENFORCE"))
+    return _flag_on(os.getenv("CRYPTO_RVOL_TOD_ENFORCE", "1"))  # 2026-07-02 도리: observe→enforce ON
 
 
 def _ttl_seconds() -> float:

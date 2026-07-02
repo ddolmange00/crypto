@@ -21,6 +21,8 @@ from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
+
+from engine.execute.execution.order_query import OrderQueryResult
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen

@@ -94,7 +94,7 @@ watcher-pass: WATCH ─mark가 zone 근접─▶ APPROACH_CONFIRM ─B5 approach
 | **keep**(독립 유지) | LiquidationRecover, FearGreedExtreme + 잔여 10(CVD·FVG·NakedPOC·Elliott·Keltner·LiquidityGap·MaxPain·VWAPBand·VWAPReclaim·VolContraction) | diversity 보존(feedback_signal_diversity) — 잔여 10은 후속 감사 |
 | **retire** | CrowdedSqueeze | edge 중복(Funding+LSR) |
 
-### 로드맵 (의존순, observe-first, 3-플래그 롤백 byte-identical)
+### 로드맵 (의존순, 1줄-rollback 플래그)
 | P | 작업 | 모드 | dep |
 |---|---|---|---|
 | ~~**P0**~~ ✅ | `scenario_queue` backbone (즉발신호→큐 분리, pullback_queue 일반화) | observe(큐+journal) | — |

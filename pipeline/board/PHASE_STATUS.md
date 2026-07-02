@@ -33,11 +33,10 @@
 2. **구현계획** — 같은 `flow/<layer>/<pkg>.md` 에 설계(공식·수치근거·실코드 매핑·계약).
 3. **구현** — 실코드에 바로 갈아끼움(0-A 추정 금지: 수정 전 함수전문·반환·import·호출부 read).
 4. **검수** — 버그 사냥 + **개선 아이디어 발굴**을 꼼꼼·다관점으로. *완료 차단 게이트가 아니라* 더 좋게
-   만드는 입력이다. **Codex 가용 시** 영역매칭 슬래시(order/risk/broker/게이트=`/codex-safety`, signal·
-   learning_loop 수식=`/codex-quant`, 일반=`/codex-review`, 구조=`/gpt-structure`); **Codex 다운/일몰 후**
-   자체 `/deep-review`(focus 매칭) + 역할 에이전트 ≥2 적대렌즈(REFUTE). **둘 다 쓰면 가산**(상세 = AGENTS
-   §Work Method / `.claude/rules/codex_delegation.md`). **S0(실거래 누수 / kill_switch·심볼제한 우회 /
-   lookahead)만 발견 즉시 차단**, 나머지는 5번에서 흡수해 더 강하게 만든다.
+   만드는 입력이다. review_priority 변경 = `/deep-review`(focus: order-path/learning-loop/signal-side/
+   general) + `/indie-review`(로컬 deepseek-r1, 모델-독립) **둘 다**(가산) + 역할 에이전트 ≥2 적대렌즈
+   (REFUTE). (상세 = AGENTS §Work Method / `.claude/rules/review_stack.md`.) **S0(실거래 누수 /
+   kill_switch·심볼제한 우회 / lookahead)만 발견 즉시 차단**, 나머지는 5번에서 흡수해 더 강하게 만든다.
 5. **보완** — 검수 발견을 반영해 재구현.
 6. **검수** — 보완분 재확인.
 
@@ -112,6 +111,21 @@ producer→consumer 로 이어진다. 아래가 끊긴/엉킨/유령 배선 = St
 - **④ 진입발주**: STEP4 6-named-scenario 상태머신이 "MR retest 와 동일=불필요"인지 미종결 → 재평가해
   필요시 빌드, 불필요 확정 시 문서에 근거 명기. WS scalp fast-path(W1) 합류.
 - **③ 지지저항**: zone-strength family 정교화(직교 family 추가). 가중치 IC 보정·등급 AUC 는 Stage 2(봇 ON).
+
+### 1-C. ⭐ 전략 번들층 (대표님 2026-07-02 — 현재 ACTIVE 트랙)
+
+> SSOT = `flow/STRATEGY_LAYER_DESIGN.md` (§1 계약·§1.5 발화 3모드 E/S/R-fire·§3 로스터). 근거 =
+> 냉정진단 `session_20260702_2117`(HARD_SL −49.5R = 역국면 진입 단일 실패모드, 플래그 435 중 전략성 3).
+> 전략 = default ON, OFF는 정비용 일시(도리). default-OFF 잔재 청산 완료(지침 24건 + 플래그 16종 ON,
+> ENV_FLAGS_HISTORY 1·2차 원장).
+
+- ✅ S1 선언 레지스트리 (`config/strategies.py` — 전략A/B/Z/R + validate, 테스트 10종) — session_20260702_2330
+- ✅ S2 E/R-fire 소속 태깅 (resolve_signal_owner→carry→ZoneScenario strategy_id/fire_mode 영속, 행동불변)
+- ⬜ **S3 regime_condition 소비 ← 다음 세션 시작점** — 전략A alignment(역국면 dip 차단, HARD_SL 직격),
+  TrendPhase S2 소비(memory project_market_phase_surgery)와 합류. **첫 행동변화 = review_priority 최중검수**
+  (/deep-review order-path + /indie-review + safety-reviewer·quant-reviewer 2-lens).
+- ⬜ S4 gate/sizing/manage 주입(전략R scout_only 포함) ⬜ S5 rollup by_strategy 성적표
+- ⬜ S6 전략 정비 lifecycle 영속 ⬜ S7 S-fire K-of-N 합성(multi_tf_confluence 일반화)
 
 ---
 

@@ -21,7 +21,7 @@
 **TOP (실측 edge·구현가능·빈 곳 직격)**:
 1. ⭐ **Amihud illiquidity (ILLIQ = |daily return|/dollar volume)** — 정적 명단 tier 를 *측정된 유동성*으로 보강. 출처 Brauneis et al. JBF 2021([sciencedirect S0378426620303022]) — "Amihud/Kyle-Obizhaeva 가 거래소간 유동성 차이 가장 신뢰성 식별". **REAL**(단 illiquidity-*premium* 수익예측은 크립토 약함 → 리스크/sizing 입력으로만, 방향예측 금지). 매핑=`tier.py` `compute_amihud(candles_1d)` 연속 illiq→분위 tier(정적 fallback). 데이터=일봉+24h volume(보유), 추가 API 0. **observe-safe·즉시 빌드 가능**.
 2. **Square-root market-impact sizing** (impact ∝ √(Q/V)) — 저유동 심볼 사이즈 √법칙 축소. 출처 Bouchaud √-law(arxiv 1811.05230). **REAL**(코어 √, universal). ⚠️Talos sigmoid "4bp" 수치=벤더, 기각. **이미 `slippage_model.walk_slippage_bps`/`estimate_max_qty_within_bps` 존재하나 `CRYPTO_SLIPPAGE_WALK_ENABLED=0`(OFF)** → 검증 후 활성화+sizing 연결. order-path/risk=codex_required(S1), 마지막.
-3. **micro-cap manipulation 가드** (volume-spike + depth-collapse + spread-spike 동시) — 출처 arxiv 2504.15790(펌프 전 거래량 70% 1h내 압축·dormancy→발산→재수렴). **REAL 시그니처**(수익분포 수치는 무관, 기각). alt_gate squeeze 일부 중복 → 진짜 additive=depth-collapse+spread-spike 조합. observe-first.
+3. **micro-cap manipulation 가드** (volume-spike + depth-collapse + spread-spike 동시) — 출처 arxiv 2504.15790(펌프 전 거래량 70% 1h내 압축·dormancy→발산→재수렴). **REAL 시그니처**(수익분포 수치는 무관, 기각). alt_gate squeeze 일부 중복 → 진짜 additive 조합(depth-collapse+spread-spike)을 alt_gate에 직접 배선(근거수치 명기).
 
 **TIER2**: ④size/momentum 팩터(Liu-Tsyvinski-Wu JoF 2022 — 장기 cross-section, 선물 방향엔 약·horizon 불일치) ⑤sector rotation(`compute_sector_strength` **이미 존재** relative_strength.py:158 → 소비처 배선 확인, novelty=배선) ⑥Roll/CHL spread proxy(orderbook 결측 fallback).
 

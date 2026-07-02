@@ -24,7 +24,7 @@
 - **F-clean** `regime.py` — `allow_long/allow_short/short_tp_mode` dead 방향-veto 프로퍼티 3개 제거(prod 소비 0) + docstring "bull 숏차단/bear 롱차단"→소프트 prior 명시 + test_regime 정리. **도리#1 회귀 방지**(미래 세션의 방향-veto 재도입 함정 제거).
 - **M-1** `regime_classifier.py` — **Variance Ratio + Efficiency Ratio record-only 축**(SOTA T1). `efficiency_ratio`/`variance_ratio` 순수함수(폐형식·lookahead-safe·fail-soft) + classify_trend_range 에 `vr/er/vr_state/er_state/trend_range_4ax`(4축 strict-majority) 추가. **2축 `trend_range` byte-identical**(기존 소비자 무영향). Hurst 단기윈도우 불안정 보완. cohort 가 2축 vs 4축 변별력 비교.
 
-**backlog (Stage1 observe / 데이터·codex 게이트)**: T2 MSM 또는 HAR-RV vol forecast(`vol_state` 현재값뿐 → 별도 vol_forecast 모듈, learning-adjacent codex) · T3 Regime Transition Matrix(MI-002, RegimeStateStore 위 observe) · TIER2 BOCD/HMM filtered(lookahead 주의 S0)/Signature-MMD(R4+) · _BLOCK_REGIME_LABELS down_chop 확장(cohort 후) · docstring 경로 오타 정정.
+**backlog (Stage1 — observe 계층 모듈, learning-adjacent는 독립검수)**: T2 MSM 또는 HAR-RV vol forecast(`vol_state` 현재값뿐 → 별도 vol_forecast 모듈, learning-adjacent codex) · T3 Regime Transition Matrix(MI-002, RegimeStateStore 위 observe) · TIER2 BOCD/HMM filtered(lookahead 주의 S0)/Signature-MMD(R4+) · _BLOCK_REGIME_LABELS down_chop 확장(cohort 후) · docstring 경로 오타 정정.
 
 ## 5. 완료사항
 | 항목 | 일자 | 검증 | 커밋 |

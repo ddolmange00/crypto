@@ -1,6 +1,6 @@
 """IMP-A2 — LIMIT 주문 + Exchange-native STOP/TP 단위 테스트.
 
-옵션 default OFF 보장 + ON 시 동작 검증.
+옵션 default ON(2026-07-02 도리: 검증완료=default ON) + 명시 OFF(rollback) 동작 검증.
 
 PaperBroker:
 - LIMIT 가격이 mark 대비 favorable → 즉시 체결, 슬리피지 0
@@ -73,11 +73,22 @@ def _virtual_settings(tmp_path: Path) -> Settings:
 
 # ── 옵션 플래그 ──────────────────────────────────────────────────────────
 
-def test_limit_default_off():
+def test_limit_default_on():
+    # 2026-07-02 도리: 검증완료 기능 = 미설정(default) ON.
+    assert is_limit_order_enabled() is True
+
+
+def test_limit_explicit_off_rollback(monkeypatch):
+    monkeypatch.setenv("CRYPTO_LIMIT_ORDER_ENABLED", "0")
     assert is_limit_order_enabled() is False
 
 
-def test_protection_default_off():
+def test_protection_default_on():
+    assert is_exchange_native_protection_enabled() is True
+
+
+def test_protection_explicit_off_rollback(monkeypatch):
+    monkeypatch.setenv("CRYPTO_EXCHANGE_NATIVE_PROTECTION_ENABLED", "0")
     assert is_exchange_native_protection_enabled() is False
 
 
@@ -115,7 +126,8 @@ def test_disaster_stop_env_on(monkeypatch):
 
 # ── PaperBroker LIMIT 시뮬 ──────────────────────────────────────────────
 
-def test_paper_limit_default_off_rejected(tmp_path):
+def test_paper_limit_explicit_off_rejected(tmp_path, monkeypatch):
+    monkeypatch.setenv("CRYPTO_LIMIT_ORDER_ENABLED", "0")  # rollback 경로 보존
     broker = PaperBroker(_paper_settings(tmp_path))
     req = OrderRequest(
         symbol="BTCUSDT",
@@ -429,7 +441,8 @@ def _make_virtual_broker(tmp_path, fake_client) -> "BinanceFuturesVirtualBroker"
     return broker
 
 
-def test_virtual_limit_default_off_rejected(tmp_path):
+def test_virtual_limit_explicit_off_rejected(tmp_path, monkeypatch):
+    monkeypatch.setenv("CRYPTO_LIMIT_ORDER_ENABLED", "0")  # rollback 경로 보존
     fake_client = MagicMock()
     broker = _make_virtual_broker(tmp_path, fake_client)
     req = OrderRequest(
@@ -779,7 +792,8 @@ def test_virtual_place_protective_orders_normalizes_short_prices_to_tick(tmp_pat
 
 
 def test_virtual_auto_protection_hook_explicit_off(tmp_path, monkeypatch):
-    """explicit OFF rollback — 진입 성공해도 protective 호출 X."""
+    """explicit OFF rollback — 진입 성공해도 protective 호출 X (protection+disaster 둘 다 OFF)."""
+    monkeypatch.setenv("CRYPTO_EXCHANGE_NATIVE_PROTECTION_ENABLED", "0")
     monkeypatch.setenv("CRYPTO_EXCHANGE_NATIVE_DISASTER_STOP_ENABLED", "0")
     fake_client = MagicMock()
     fake_client.new_order.return_value = {
@@ -817,7 +831,8 @@ def test_virtual_auto_protection_hook_on(tmp_path, monkeypatch):
 
 
 def test_virtual_auto_disaster_stop_hook_on_without_take_profit(tmp_path, monkeypatch):
-    """disaster STOP 옵션 ON — 진입 성공 직후 STOP 전용 fail-safe 발주."""
+    """disaster STOP 옵션 ON (full protection 명시 OFF) — 진입 성공 직후 STOP 전용 fail-safe 발주."""
+    monkeypatch.setenv("CRYPTO_EXCHANGE_NATIVE_PROTECTION_ENABLED", "0")
     monkeypatch.setenv("CRYPTO_EXCHANGE_NATIVE_DISASTER_STOP_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_EXCHANGE_NATIVE_DISASTER_STOP_BUFFER_BPS", "50")
     fake_client = MagicMock()
@@ -928,7 +943,8 @@ def test_imp327_full_close_cancels_orphan_when_native_on(tmp_path, monkeypatch):
 
 
 def test_imp327_full_close_skips_cancel_when_native_off(tmp_path, monkeypatch):
-    """native OFF → 거래소 보호주문 자체가 없으므로 cancel skip (불필요 API 회피)."""
+    """native OFF(protection+disaster 둘 다 명시 OFF) → 거래소 보호주문 자체가 없으므로 cancel skip (불필요 API 회피)."""
+    monkeypatch.setenv("CRYPTO_EXCHANGE_NATIVE_PROTECTION_ENABLED", "0")
     monkeypatch.setenv("CRYPTO_EXCHANGE_NATIVE_DISASTER_STOP_ENABLED", "0")
     fake_client = MagicMock()
     fake_client.new_order.return_value = _filled_close_resp("0.01")

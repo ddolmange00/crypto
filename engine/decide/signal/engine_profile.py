@@ -1423,6 +1423,13 @@ def build_entry_decision(
             "elig_strength": _ctx.get("elig_strength", 0.0),
             **_consensus_obs,                          # P2: ② √N_eff 합의(consensus_boost_v2 등) record-only
         }
+        # S2 (전략층, 2026-07-02): E/R-fire 소속 태깅 — STRATEGY_LAYER_DESIGN §1.5. 태깅만
+        # (사이징/게이트 주입은 S4) — 실패해도 enqueue 를 막지 않는다.
+        try:
+            from config.strategies import resolve_signal_owner
+            _carry["strategy_id"], _carry["fire_mode"] = resolve_signal_owner(str(chosen_engine or ""))
+        except Exception:  # noqa: BLE001
+            pass
         maybe_enqueue_scenario(
             snapshot, chosen_side, chosen_engine,
             decision_id=decision_id,

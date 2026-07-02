@@ -34,9 +34,9 @@ def _open_parent(b, side=OrderSide.BUY, qty=0.01, mark=100.0):
     return b.submit_order(OrderRequest(symbol="BTCUSDT", side=side, quantity=qty), mark)
 
 
-# ── 행동보존: resting-sim OFF(default) ──────────────────────────
-def test_resting_sim_off_post_only_no_cross_rejected_ioc(tmp_path, monkeypatch):
-    monkeypatch.delenv("CRYPTO_PAPER_RESTING_SIM_ENABLED", raising=False)
+# ── 행동보존: resting-sim 명시 OFF(rollback — default 는 ON, 2026-07-02) ──
+def test_resting_sim_explicit_off_post_only_no_cross_rejected_ioc(tmp_path, monkeypatch):
+    monkeypatch.setenv("CRYPTO_PAPER_RESTING_SIM_ENABLED", "0")
     b = _broker(tmp_path)
     r = b.submit_order(_limit(OrderSide.BUY, 98.0), 100.0)
     assert r.status == OrderStatus.REJECTED   # OFF → 기존 IOC(post_only 무시)

@@ -73,9 +73,9 @@ executor→risk_engine.evaluate_order` 단일 수렴(검증됨). 전략=의견�
   에서 **weapon_weights 학습가중 적용**(apply_learned_weights_to_candidates). 엔진 내부에 directional veto 잔존
   (`direction_block`·`trend_pullback`의 conjunctive return None).
 - **출력**: 후보 리스트(chosen + bases).
-- **⚠️ 갭 (★0-fill 직결)**: **analysis_score 스케일이 0~35**(funnel 실측 min6/max34/mean19)인데 하류 등급
-  cutoff(grade_min)은 **0~100 가정(64)**. 엔진 `analysis.score` 산출이 저-스케일 = 후속 게이트 전멸의 1차 원인.
-  엔진별 score 공식 정합·정규화 미비.
+- **✅ 갭 해소(2026-06-29 P1a, 2026-07-02 실증)**: (구) analysis_score 0~35 vs cutoff 64 스케일 미스매치로
+  "수학적 100% 차단" 진단 → P1a(grade.py 전 등급 allow_entry + C=scout 0.25×)로 차단 해제. 실측: 6일간 42 fill,
+  7/2 하루 24건 체결(냉정진단 세션). 잔여 과제 = 스케일 정합 자체(엔진 score 정규화)는 P2 상수 근거화에서.
 
 ### ③ Decide-enqueue — 진입결정→시나리오 좌표
 - **입력**: chosen 후보 + snapshot.
@@ -95,9 +95,9 @@ executor→risk_engine.evaluate_order` 단일 수렴(검증됨). 전략=의견�
   `grade.classify_grade`(:37, **score-ensemble 단일관문**: directional/quality veto 가 score_penalty 로 합류,
   곱붕괴 해소) — `gate_score` vs `q_cutoff`(=tier_policy.entry_score_min) 비교.
 - **출력**: fire signal(좌표 frozen) → executor. 또는 blocked(reason).
-- **⚠️ 갭 (★0-fill 직결)**: `gate_score`(setup cond_sat×100 또는 엔진 score, 실측 0~26) < `q_cutoff`(grade_min
-  60~67) → **수학적 100% 차단**. score-ensemble 곱붕괴는 고쳤으나 **base score↔cutoff 스케일 미스매치** 잔존.
-  TP 재앵커 churn·thesis D2 RR 과민도 fire 차단 기여.
+- **✅ 갭 해소(2026-06-29 P1a, 2026-07-02 실증)**: (구) gate_score↔q_cutoff 스케일 미스매치 100% 차단 →
+  P1a 등급차단 폐기로 해제(fill 실증 동일). 현 fire 차단 상위(실측 저널): SEQ live RR 83·duplicate 54·
+  setup_quality 49 — "0-fill"이 아니라 selectivity 단계. 스케일 정합은 P2 상수 근거화 과제.
 
 ### ⑤ RiskGate — 파산방지 게이트
 - **입력**: OrderRequest + RiskContext(equity·open_positions·mark·daily_pnl).

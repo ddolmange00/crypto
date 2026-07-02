@@ -42,8 +42,8 @@ logger = logging.getLogger(__name__)
 
 
 def is_pending_maker_lifecycle_enabled() -> bool:
-    """pending maker lifecycle pass 활성화. default OFF — leg2/maker 실주문 배선(Slice5/6) 전까지 inert."""
-    return os.getenv("CRYPTO_PENDING_MAKER_LIFECYCLE_ENABLED", "0").strip().lower() \
+    """pending maker lifecycle pass 활성화. default ON (2026-07-02 도리 집행: 검증완료 기능=ON, OFF=정비용 rollback) — Slice5/6 배선 완료(IMP-284)."""
+    return os.getenv("CRYPTO_PENDING_MAKER_LIFECYCLE_ENABLED", "1").strip().lower() \
         in ("1", "true", "yes", "on")
 
 

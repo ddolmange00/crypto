@@ -64,6 +64,7 @@ def build_zone_scenario(
     decision_id: str = "",
     trade_style: str = "scalp",
     carry: Optional[dict] = None,
+    block_reason: Optional[list] = None,
 ) -> Optional[ZoneScenario]:
     """step4 디스패처(2026-06-16, STEP4_NAMED_SCENARIOS_DESIGN.md): scenario_type 별 진입 기하.
     scenario_type 미지정 시 _route_scenario_type(engine,side)로 결정. 신규 named 시나리오(non-MR)는 전부
@@ -82,9 +83,11 @@ def build_zone_scenario(
         #   MR deep SL 은 이들을 RR<1 로 reject → tight SL 이 공급 복원(STEP4 S1/S2 합성테스트 확인).
         return _build_meanreversion(snapshot, side, engine, decision_id=decision_id,
                                     trade_style=trade_style, carry=carry,
-                                    sl_mode="tight", out_scenario_type=st)
+                                    sl_mode="tight", out_scenario_type=st,
+                                    block_reason=block_reason)
     return _build_meanreversion(snapshot, side, engine, decision_id=decision_id,
-                                trade_style=trade_style, carry=carry)
+                                trade_style=trade_style, carry=carry,
+                                block_reason=block_reason)
 
 
 # step4 S1 (Codex S2 narrow): breakout-retest 는 *구조-레벨 돌파*(수평/패턴 레벨 = retest 존재) 엔진만.
@@ -158,6 +161,7 @@ def _build_meanreversion(
     carry: Optional[dict] = None,
     sl_mode: str = "deep",
     out_scenario_type: str = ST_MEAN_REVERSION,
+    block_reason: Optional[list] = None,
 ) -> Optional[ZoneScenario]:
     """ENTRY_CORE_REBUILD B2 — TF-aware strength-graded S/R(sr_levels) 에서 진입 시나리오 좌표 산출.
 
@@ -178,38 +182,44 @@ def _build_meanreversion(
       · born_pct 불변: long enter1<mark / short enter1>mark 아니면 None — '되돌아옴 진입' 강제(끝물 FOMO 차단).
     산출 불가(zone 부재/좌표 무효/스타일 미상) 시 None(큐 오염 차단).
     """
+    def _blk(tag: str):
+        # #3 계측(2026-07-02): enqueue block 사유 out-param — 관측 전용, 좌표/게이트 로직 무영향
+        if block_reason is not None:
+            block_reason.append(tag)
+        return None
+
     side_l = str(side or "").lower()
     if side_l not in ("long", "short"):
-        return None
+        return _blk("side_invalid")
     # S2 (2026-06-14 deep-review): 빈 engine = fire 시 regime_side polarity 판정 불가(eng='ZoneScenario'
     # → legacy 오분류) → 큐 오염 차단. 정상 producer 는 항상 채움(edge 가드). (counter-trend hard-veto 는
     # 방향 재설계 site2 에서 폐기 — polarity 는 이제 favorability 품질점수에만 영향.)
     if not str(engine or "").strip():
-        return None
+        return _blk("engine_empty")
 
     # D7 — trade_style → 참조 TF(StyleSpec.sr_tfs). normalize 미상은 explicit None(broad except 금지,
     #   좌표불변 버그 마스킹 회피). maybe_enqueue 의 try/except 가 defense-in-depth 로 추가 감쌈.
     from engine.execute.execution.trade_style_policy import get_style_spec, normalize_style
     _style = normalize_style(trade_style)
     if _style is None:
-        return None
+        return _blk("style_unknown")
     sr_tfs = get_style_spec(_style).sr_tfs
 
     mark = float(getattr(snapshot, "mark_price", 0.0) or 0.0)
     if mark <= 0:
-        return None
+        return _blk("mark_invalid")
     srmap = build_sr_map(snapshot, tfs=sr_tfs)
     if srmap is None:
-        return None
+        return _blk("sr_map_missing")
     ssr = select_style_sr(srmap, sr_tfs, mark)
     target = ssr.nearest_support if side_l == "long" else ssr.nearest_resistance
     opposite = ssr.nearest_resistance if side_l == "long" else ssr.nearest_support
     if target is None or opposite is None:
-        return None
+        return _blk("no_target_zone")
     # D1 — straddle(현재가가 zone 내부) = '되돌아옴 대기' 전제 붕괴(즉발 추격). target is opposite(동일
     #   band) 도 동치. → 큐 미적재(fail-closed). opposite.role 단독 reject 는 불필요(enter1<tp 불변이 흡수).
     if target is opposite or getattr(target, "role", "") == "straddle":
-        return None
+        return _blk("straddle")
 
     # floor/ceil zone TF 의 ATR (구조 zone 스케일 반영 — 단일 15m ATR 폐기). 무효 시 target TF fallback.
     def _atr_of(tf: str) -> float:
@@ -220,7 +230,7 @@ def _build_meanreversion(
     if side_l == "long":
         enter1 = float(target.hi)
         if not (enter1 < mark):                # born_pct 불변: 진입이 현재가 아래(되돌아옴)
-            return None
+            return _blk("born_pct")
         if sl_mode == "tight":
             deeper_zone = None    # breakout-retest: 단일 leg(거짓돌파 위로 평단추가 금지) + SL=broken zone 바로 아래
         else:
@@ -232,7 +242,7 @@ def _build_meanreversion(
         floor_zone = deeper_zone if deeper_zone is not None else target
         atr = _atr_of(floor_zone.tf) or _atr_of(target.tf)
         if atr <= 0:
-            return None
+            return _blk("atr_invalid")
         structural_sl = float(floor_zone.lo) - _sl_buffer_atr() * atr
         # tp = enter1 위 *최근접* 구조(all_zones — fire refresh_fire_coords 와 동일 pool·기준). 구
         #   tp=opposite.lo(=select_style_sr.nearest_resistance, **mark 기준**)는 P0b center-라우팅으로
@@ -247,7 +257,7 @@ def _build_meanreversion(
     else:  # short (미러)
         enter1 = float(target.lo)
         if not (enter1 > mark):                # born_pct 불변(미러)
-            return None
+            return _blk("born_pct")
         if sl_mode == "tight":
             deeper_zone = None    # (S3 breakdown short 미러) 단일 leg + SL=broken zone 바로 위
         else:
@@ -258,7 +268,7 @@ def _build_meanreversion(
         ceil_zone = deeper_zone if deeper_zone is not None else target
         atr = _atr_of(ceil_zone.tf) or _atr_of(target.tf)
         if atr <= 0:
-            return None
+            return _blk("atr_invalid")
         structural_sl = float(ceil_zone.hi) + _sl_buffer_atr() * atr
         # tp = enter1 아래 *최근접* 구조(미러 — fire underfoot 와 동일 pool·기준). 구 tp=opposite.hi(mark
         #   기준 nearest_support)의 center-라우팅 과대설정 → fire tp_room_blocked 동일근본. enter1 기준 통일.
@@ -272,17 +282,17 @@ def _build_meanreversion(
     # 불변 검증 (좌표 무효 → None, 큐 오염 차단)
     coords = [enter1, structural_sl, tp]
     if not all(isinstance(x, (int, float)) and math.isfinite(x) and x > 0 for x in coords):
-        return None
+        return _blk("coords_invalid")
     if side_l == "long":
         if not (structural_sl < enter1 < tp):
-            return None
+            return _blk("coord_invariant")
         if enter2 is not None and not (structural_sl < enter2 < enter1):
-            return None  # enter2 는 enter1 과 SL 사이(평단·SL 너머 금지)
+            return _blk("coord_invariant_leg2")  # enter2 는 enter1 과 SL 사이(평단·SL 너머 금지)
     else:
         if not (tp < enter1 < structural_sl):
-            return None
+            return _blk("coord_invariant")
         if enter2 is not None and not (enter1 < enter2 < structural_sl):
-            return None
+            return _blk("coord_invariant_leg2")
 
     # Phase 1-1b (2026-06-14): 최소 SL 거리 가드. stop_floor carve-out 으로 zone 진입은 노이즈 floor 를
     # 안 타므로(executor.py:528 zone skip), 구조 SL 이 노이즈보다 tight 하면 *즉시손절* 위험이 노출된다.
@@ -291,7 +301,7 @@ def _build_meanreversion(
     # 임계=_min_sl_pct(stop_floor 노이즈 플로어 재사용). buffer(0.25×ATR)만으론 저ATR alt 에서 부족한 게 근본.
     _min_dist = _min_sl_pct() * float(enter1)
     if abs(float(enter1) - float(structural_sl)) < _min_dist:
-        return None
+        return _blk("min_sl_distance")
     if enter2 is not None and abs(float(enter2) - float(structural_sl)) < _min_dist:
         enter2 = None
 
@@ -321,7 +331,7 @@ def _build_meanreversion(
     #    통과(fail-soft 보수). room 은 fav_target=tp(=enter1 위 최근접 구조)로 산출 → enqueue tp ≡ room ≡
     #    fire tp_room(enter1 기준 overhead) 3종 동일 좌표(panel 2026-06-16, center-routing churn 근본 정합).
     if eqr is not None and not room_sufficient:
-        return None
+        return _blk("room_insufficient")
     # ② RR 게이트: 계획 진입가 기준 RR<SEQ_RR_ABS_MIN(=1.0)=수학적 -EV → 컷. fire D2(thesis
     #    eqs_poor)와 *동일 SSOT*(compute_rr/grade_from_rr) — enqueue 가 그 거부를 앞당김(신규임계 0, 0-A).
     #    ⚠️ 임계 1.0 고정(1.5 금지 — 현 큐 RR 0.17~0.96 전부 컷되어 진입 0 지속). 수학적 -EV 만 거부.
@@ -340,7 +350,7 @@ def _build_meanreversion(
         _rr_basis = enter1
     _entry_rr = compute_rr(_rr_basis, structural_sl, tp, side_l)
     if _entry_rr is None or grade_from_rr(_entry_rr) == "poor":
-        return None
+        return _blk("rr_poor")
 
     _c = carry or {}   # Phase 1.5 S2: ThesisBuilder 그룹 A 운반(decision-time 판단 보존). S3 전 미소비.
     return ZoneScenario(
@@ -372,6 +382,8 @@ def _build_meanreversion(
         elig_verdict=str(_c.get("elig_verdict") or ""),
         elig_engine_net_r=_c.get("elig_engine_net_r"),
         elig_strength=float(_c.get("elig_strength") or 0.0),
+        strategy_id=_c.get("strategy_id"),                        # S2 전략층 귀속(§1.5)
+        fire_mode=str(_c.get("fire_mode") or ""),
     )
 
 

@@ -41,7 +41,8 @@ def is_ladder_execute_enabled() -> bool:
     분할. binance_virtual + pending maker lifecycle ON + trade_logger 존재가 추가 전제(executor
     preflight — paper/미연결은 leg2 resting 불가). is_ladder_enabled 도 함께 ON 이어야 plan 생성됨.
     """
-    return os.getenv("CRYPTO_LADDER_EXECUTE_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on")
+    # default ON (2026-07-02 도리 집행: 검증완료 기능=ON, OFF=정비용 rollback)
+    return os.getenv("CRYPTO_LADDER_EXECUTE_ENABLED", "1").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _ladder_engines() -> frozenset:
