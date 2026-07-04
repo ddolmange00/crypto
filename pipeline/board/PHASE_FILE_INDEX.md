@@ -78,7 +78,7 @@ These files may contain the word "Phase", but they are not active execution boar
 
 | File group | Treatment | How to use |
 |---|---|---|
-| `docs/research/**` | Research reference | Not project execution Phase. |
+| `~/aibrain/domains/invest/crypto/{references,research}` | 재사용 지식 — 2026-07-04 aibrain 이관(docs/research 삭제) | Not project execution Phase. |
 | `docs/strategy/**` | Strategy/design reference | Not active Phase. |
 | `pipeline/briefs/**` | Historical brief | Not active Phase. |
 | `pipeline/blog/**` | Historical narrative | Not active Phase. |

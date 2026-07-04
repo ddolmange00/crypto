@@ -24,7 +24,8 @@ tags: [crypto, governance, placement]
 | 교차프로젝트 지식·스킬·도구 | `~/aibrain/`(guide·main·domains 3버킷) | 활용가이드 + 공용키트 + 도메인지식 + 흡수원장(guide/LEDGER) |
 | backlog 이력 | `pipeline/board/REGISTRY.md`(동결) | append-only 아카이브 |
 | 범용 행동도리·가드 | `AGENTS.md` + `project_brain/engine/POLICY.md`·`APPROVAL.md` | 도리 SSOT |
-| 정적 레퍼런스(불변자료) | `docs/`(REFERENCES_100·architecture 등) | 읽기전용 참고 |
+| 정적 레퍼런스(아키텍처 historical) | `docs/`(architecture·strategy historical 스냅샷) | 읽기전용 참고 |
+| **재사용 지식(참고문헌·리서치·매매법 조사)** | `~/aibrain/domains/invest/crypto/{references,research}` | 프로젝트엔 포인터만, 지식 본체는 aibrain |
 | **렌더된 시각화 산출물(.html·.svg·.png 다이어그램/차트)** | `docs/architecture/` + 그 README 표 등록 의무 | **루트 금지.** 같은 주제=기존 파일 **갱신**(신설 X), 세대교체 시 구본 삭제 |
 
 ## 신규 doc 결정 트리
@@ -74,7 +75,8 @@ tags: [crypto, ...]                                            # 필수
 
 - **`pipeline/results/`**: 세션결과는 누적된다. **분기마다** 6개월 초과분을 `pipeline/results/_archive/<YYYY-Q#>/` 로 이동(삭제 아님). ⚠️ 이동 전 `rg -l "results/session_<파일>" --glob '!_archive/**'` 로 참조 확인(참조 있으면 보존). git 추적이라 가역.
 - **`flow/`**: 패키지당 1파일 유지. 새 슬라이스는 그 파일에 날짜 섹션 추가(새 파일 금지).
-- **`docs/` 겹침**: 활성 설계는 `pipeline/board`가 canonical. `docs/{architecture,strategy,reviews,research}` 는 **정적/역사 참고**로만(활성 작업 두지 말 것). `docs/REFERENCES_100.md` = 불변 레퍼런스(유지).
+- **`docs/` 겹침**: 활성 설계는 `pipeline/board`가 canonical. `docs/{architecture,strategy,reviews}` 는 **historical 참고**로만(활성 작업 두지 말 것).
+- **재사용 지식은 aibrain 이관(2026-07-04)**: 참고문헌·리서치·매매법 조사(구 `docs/REFERENCES_100.md`·`docs/research/`)는 `~/aibrain/domains/invest/crypto/{references,research}` 백과사전으로 이관 완료. 프로젝트엔 살아있는 최신(flow 설계·코드)만 — 구현에 녹은 지식자료는 프로젝트에 남기지 않고 aibrain에서 꺼내 쓴다. 중복은 aibrain README ⭐핵심에 in-place 통합(새 파일 금지).
 - **시각화 산출물(.html 등)**: 같은 주제(예: "매매 파이프라인 다이어그램")는 **1~2개 유지** — 새 그림이 필요하면 기존 파일을 갱신하고, 표현방식이 달라 신설했으면 superseded 구본을 삭제한다(git 가역). 2026-07-03 기준 파이프라인 시각화가 5개까지 증식했던 것이 반면교사(hook이 .md만 감시해 .html이 사각지대였음 — hook 확장으로 봉합).
 
 ## 은퇴된 시스템 (다시 만들지 말 것)

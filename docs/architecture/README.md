@@ -5,7 +5,6 @@
 ## 현황
 | 파일 | 내용 |
 |---|---|
-| SYSTEM_ARCHITECTURE.md | 전체 아키텍처 설계 |
 | system_overview.html | 시각화 참고 자료. CLI/Phase 권위 문서가 아님 |
 | trading_pipeline_diagram.html | 매매 파이프라인(단일주문경로)+전략번들층(A/B/Z/R)+포지션관리 8액션+불변 안전장치 한눈에 보는 정적 다이어그램. 2026-07-03 실코드 대조 스냅샷. 시각화 참고 자료, Phase 권위 문서 아님(권위=PHASE_STATUS.md) |
 | pipeline_3d.html | 매매 파이프라인 3D 시각화(2026-07-03, 루트 오생성분 이관). 시각화 참고 자료 |
