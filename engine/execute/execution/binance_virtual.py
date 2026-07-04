@@ -857,6 +857,9 @@ class BinanceFuturesVirtualBroker(Broker):
                             "exit_target_density": getattr(p, "exit_target_density", 0),
                             "scenario_basis": getattr(p, "scenario_basis", "") or "",
                             "scenario_type": getattr(p, "scenario_type", "") or "",
+                            # S4 (전략층): 소유 태그 persist(재시작 보존).
+                            "strategy_id": getattr(p, "strategy_id", "") or "",
+                            "fire_mode": getattr(p, "fire_mode", "") or "",
                         }
                         for sym, p in self._positions.items()
                     },
@@ -1088,6 +1091,9 @@ class BinanceFuturesVirtualBroker(Broker):
                     exit_target_density=int(meta.get("exit_target_density", 0) or 0),
                     scenario_basis=str(meta.get("scenario_basis", "") or ""),
                     scenario_type=str(meta.get("scenario_type", "") or ""),
+                    # S4 (전략층): 소유 태그 복원(구버전 meta = 키 없음 → "" 하위호환).
+                    strategy_id=str(meta.get("strategy_id", "") or ""),
+                    fire_mode=str(meta.get("fire_mode", "") or ""),
                 )
             except (TypeError, ValueError) as exc:
                 logger.warning(
@@ -1153,6 +1159,9 @@ class BinanceFuturesVirtualBroker(Broker):
                     exit_target_density=int(meta.get("exit_target_density", 0) or 0),
                     scenario_basis=str(meta.get("scenario_basis", "") or ""),
                     scenario_type=str(meta.get("scenario_type", "") or ""),
+                    # S4 (전략층): 소유 태그 복원(구버전 meta = 키 없음 → "" 하위호환).
+                    strategy_id=str(meta.get("strategy_id", "") or ""),
+                    fire_mode=str(meta.get("fire_mode", "") or ""),
                 )
             except (TypeError, ValueError) as exc:
                 logger.warning(
@@ -2548,6 +2557,9 @@ class BinanceFuturesVirtualBroker(Broker):
                         exit_target_density=int(getattr(request, "exit_target_density", 0) or 0),
                         scenario_basis=getattr(request, "scenario_basis", "") or "",
                         scenario_type=getattr(request, "scenario_type", "") or "",
+                        # S4 (전략층): 발화 소유 태그 복사(첫 진입만).
+                        strategy_id=getattr(request, "strategy_id", "") or "",
+                        fire_mode=getattr(request, "fire_mode", "") or "",
                     )
                 else:
                     total_quantity = current.quantity + request.quantity
@@ -2596,6 +2608,9 @@ class BinanceFuturesVirtualBroker(Broker):
                 exit_target_density=int(getattr(request, "exit_target_density", 0) or 0),
                 scenario_basis=getattr(request, "scenario_basis", "") or "",
                 scenario_type=getattr(request, "scenario_type", "") or "",
+                # S4 (전략층): 발화 소유 태그 복사(첫 진입만).
+                strategy_id=getattr(request, "strategy_id", "") or "",
+                fire_mode=getattr(request, "fire_mode", "") or "",
             )
             return
         if request.reduce_only:

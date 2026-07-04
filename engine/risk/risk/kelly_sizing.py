@@ -166,6 +166,7 @@ def compute_kelly_size(
     avg_loss_r: Optional[float] = None,
     sample_size: Optional[int] = None,
     trade_style: Optional[str] = None,
+    fraction_override: Optional[float] = None,
 ) -> KellySizeResult:
     """Kelly fraction 기반 권장 risk_pct 계산.
 
@@ -185,11 +186,26 @@ def compute_kelly_size(
         trade_style: 해당 사이징의 trade_style(scalp/day/swing). 계산엔 직접 영향 X —
             ``reason`` 에만 부착(어느 (engine,style) cell 로 사이징했는지 감사 가시화).
             실제 style 분할은 상류 history builder(get_pnl_r_history_by_signal)가 수행한다.
+        fraction_override: S4(전략층) 전략별 Kelly fraction — None=전역 env(CRYPTO_KELLY_FRACTION,
+            기본 half-Kelly). 유효범위 (0,1] 밖/비유한 값은 무시(전역 유지, byte-identical).
 
     Returns:
         KellySizeResult — risk_pct 는 항상 [0, kelly_max_pct] 범위.
     """
     fb = max(0.0, min(fallback_pct, kelly_max_pct()))
+    # S4 (전략층): 전략 선언 fraction 이 유효하면 전역 env 대신 사용(계산·보고 일관 적용).
+    # deep-review S2 보완: **explicit env 최우선(불변규약 1)** — CRYPTO_KELLY_FRACTION 이 명시
+    # 설정된 경우 전략 override 를 무시한다(운영자 전역 리스크 축소가 전략 선언에 밀리지 않도록;
+    # threshold 계층의 env > strategy 우선순위와 일관). env 미설정 시에만 전략 fraction 적용.
+    frac_eff = kelly_fraction()
+    _env_frac_set = (os.getenv("CRYPTO_KELLY_FRACTION") or "").strip() != ""
+    if fraction_override is not None and not _env_frac_set:
+        try:
+            _fo = float(fraction_override)
+            if _fo == _fo and 0.0 < _fo <= 1.0:
+                frac_eff = _fo
+        except (TypeError, ValueError):
+            pass
     # S5(P2-1): reason 접두 라벨(관측성 — 사이징/수식 무영향). style 미지정 시 빈 문자열.
     _style_tag = f"style={str(trade_style).strip().lower()} " if trade_style else ""
 
@@ -200,7 +216,7 @@ def compute_kelly_size(
         eq = -1.0
     if eq <= 0 or eq != eq or eq == float("inf"):
         return KellySizeResult(
-            risk_pct=0.0, fraction_applied=kelly_fraction(),
+            risk_pct=0.0, fraction_applied=frac_eff,
             full_kelly=None, sample_size=0,
             win_rate=None, payoff_ratio=None,
             reason="equity<=0 or invalid", used_fallback=False,
@@ -209,14 +225,14 @@ def compute_kelly_size(
     # ─── Toggle OFF
     if not is_kelly_enabled():
         return KellySizeResult(
-            risk_pct=fb, fraction_applied=kelly_fraction(),
+            risk_pct=fb, fraction_applied=frac_eff,
             full_kelly=None, sample_size=0,
             win_rate=None, payoff_ratio=None,
             reason=f"{_style_tag}CRYPTO_KELLY_ENABLED=0 → fallback", used_fallback=True,
         )
 
     min_sample = kelly_min_sample()
-    frac = kelly_fraction()
+    frac = frac_eff
     cap = kelly_max_pct()
     # ⭐P1(§a) scout 바닥: edge 사유(음수/zero-win/sub-floor)로 0(no-entry) 반환하던 자리를 eighth-Kelly
     # scout 로 floor(死의 나선 차단). fb(=base 의도)×scout_fraction, cap 이하. fb=0(degenerate) → scout=0.

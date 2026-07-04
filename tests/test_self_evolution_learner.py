@@ -133,7 +133,7 @@ def _pair(i, engine="TrendPullback", entry=100.0, sl=95.0, exit_=110.0):
 
 
 # ── S1-WFA: run_evolution_from_trades 는 이제 purged walk-forward 게이트를 거친다 ──────
-# (설계 flow/learn/ai_native/WFA_GATE_DESIGN.md §8). effectful mutation = OOS-validated only.
+# (설계 flow/10_learn/structure.md §8). effectful mutation = OOS-validated only.
 # 단일 시간대 trade(_pair)는 OOS fold 가 비어 fail-closed(무mutation)되므로, mutation 경로를
 # 검증하는 테스트는 train(early)+oos(late) 두 시간대로 분할된 trade 를 공급해야 한다.
 _WFA_TRAIN_O, _WFA_TRAIN_C = "2026-01-01T00:00:00+00:00", "2026-01-01T02:00:00+00:00"

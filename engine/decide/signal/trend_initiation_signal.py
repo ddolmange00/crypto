@@ -1,6 +1,6 @@
 """engine/decide/signal/trend_initiation_signal.py — S2-(b): 추세 초입 진입 생성 (대칭).
 
-설계 SSOT = flow/MARKET_PHASE_READING_REDESIGN.md §3-2 (반창고 수술 B-1). 대표님 교정(2026-06-30):
+설계 SSOT = flow/01_observe_market/structure.md §3-2 (반창고 수술 B-1). 대표님 교정(2026-06-30):
 "초입 숏" 편중이 아니라 **추세 초입의 *맞는 방향*** — 하락 초입→숏 / 상승 초입(바닥)→롱 *대칭*.
 
 문제(대표님 3대 중 ②): 봇이 "추세 시작을 감지 못한다". `trend_reversal`(CHoCH/BOS)이 풍부히 감지하나

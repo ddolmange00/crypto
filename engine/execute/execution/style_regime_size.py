@@ -1,6 +1,6 @@
 """engine/execute/execution/style_regime_size.py — §d phase-fit: trade_style × regime(phase) 소프트 사이즈 모듈레이션.
 
-설계 SSOT = flow/GRADED_ENTRY_LIFECYCLE_DEEP_SPEC.md §d (trade_style × regime 차등 생애주기).
+설계 SSOT = flow/09_manage/structure.md §d (trade_style × regime 차등 생애주기).
 
 문제(§d): 같은 사이징을 모든 style×regime 에 쓰면 phase-mismatch 에서 출혈한다 — scalp 은
 *rotational/accumulation*(chop)에서 노이즈를 우위로 쓰지만 *clean expansion*(trend)에선 강함을 fade 하다

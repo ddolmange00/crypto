@@ -12,7 +12,7 @@
 진짜 -EV 차단은 score 가 아니라 enqueue RR<1·coord·risk_engine·kill_switch 가 담당(별도 하드캐스케이드).
 (P1b 후속: 게이트 입력을 side-neutral 셋업품질로 전환 → 방향-편향 제거. 현 P1a 는 scout 해금만.)
 
-Ref: 자체 정책 (CLAUDE.md §0 + memory feedback_high_return.md + flow/GRADED_ENTRY_LIFECYCLE_DEEP_SPEC §a)
+Ref: 자체 정책 (CLAUDE.md §0 + memory feedback_high_return.md + flow/07_entry/structure.md §a)
 """
 
 from __future__ import annotations

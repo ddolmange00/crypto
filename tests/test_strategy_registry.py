@@ -25,6 +25,14 @@ def test_breakout_copy_matches_source():
     assert _BREAKOUT_RETEST_ENGINE_NAMES == _BREAKOUT_RETEST_ENGINES
 
 
+def test_sweep_split_union_matches_source():
+    """전략S swing/scalp 2분할 사본의 합집합 ≡ zone_scenario 원본 (drift 차단 + 분할 무손실)."""
+    from engine.observe.analysis.zone_scenario import _SWEEP_RECLAIM_ENGINES
+    from config.strategies import _SWEEP_SWING_ENGINE_NAMES, _SWEEP_SCALP_ENGINE_NAMES
+    assert (_SWEEP_SWING_ENGINE_NAMES | _SWEEP_SCALP_ENGINE_NAMES) == _SWEEP_RECLAIM_ENGINES
+    assert not (_SWEEP_SWING_ENGINE_NAMES & _SWEEP_SCALP_ENGINE_NAMES)  # 겹침 0 (한 엔진=한 전략)
+
+
 def test_default_state_is_active():
     """도리: 전략 default ON — OFF 는 정비용 일시 상태만."""
     from dataclasses import fields
@@ -210,3 +218,163 @@ def test_zone_scenario_carries_strategy_tags():
                           target_lo=1.0, target_hi=2.0, atr=0.1, enter1=2.0,
                           structural_sl=1.5, tp=3.0)
     assert legacy.strategy_id is None and legacy.fire_mode == ""
+
+
+# ── S4 (§5.6): entry_condition 판정기 + 어휘 + validate 확장 ─────────────────────
+def test_scenario_type_vocab_matches_source():
+    """_VALID_SCENARIO_TYPES 사본 ≡ decide/scenario/types.py ST_* 원본 (drift 차단)."""
+    from engine.decide.scenario import types as st
+    from config.strategies import _VALID_SCENARIO_TYPES
+    origin = {
+        st.ST_MEAN_REVERSION, st.ST_BREAKOUT_RETEST_LONG, st.ST_SUPPORT_BREAKDOWN_SHORT,
+        st.ST_SWEEP_RECLAIM_LONG, st.ST_SWEEP_RECLAIM_SHORT,
+    }
+    assert _VALID_SCENARIO_TYPES == frozenset(origin)
+
+
+def test_seq_mode_vocab_matches_source():
+    """_VALID_SEQ_MODES ⊆ seq_quality 진입 모드(SKIP 제외 — 진입 아님)."""
+    from engine.risk.risk import seq_quality as sq
+    from config.strategies import _VALID_SEQ_MODES
+    assert _VALID_SEQ_MODES == frozenset({
+        sq.ENTER_NOW, sq.ENTER_LIMIT, sq.ENTER_LIMIT_CONSERVATIVE, sq.QUEUE_PULLBACK,
+    })
+
+
+def test_b_roster_scenario_types_are_live_vocab():
+    """전략B 선언 라벨이 실어휘(S4 교정 회귀 — 구 'breakout-retest' 는 매치 불가였음)."""
+    from config.strategies import STRATEGIES, _VALID_SCENARIO_TYPES
+    b = STRATEGIES["B_breakout_day"]
+    assert b.entry_condition.scenario_types == frozenset(
+        {"breakout_retest_long", "support_breakdown_short"})
+    assert b.entry_condition.scenario_types <= _VALID_SCENARIO_TYPES
+
+
+def test_entry_condition_met_scenario_and_rr():
+    from config.strategies import EntryCond, EntryCtx, entry_condition_met
+    cond = EntryCond(scenario_types=frozenset({"breakout_retest_long"}), min_rr=1.3)
+    ok, _ = entry_condition_met(cond, EntryCtx(scenario_type="breakout_retest_long", rr=2.0))
+    assert ok
+    ok, reasons = entry_condition_met(cond, EntryCtx(scenario_type="", rr=2.0))  # MR 라벨
+    assert not ok and any("scenario" in r for r in reasons)
+    ok, reasons = entry_condition_met(cond, EntryCtx(scenario_type="breakout_retest_long", rr=1.0))
+    assert not ok and any("rr" in r for r in reasons)
+
+
+def test_entry_condition_met_fail_open_on_missing_observation():
+    """관측불가(None)·NaN rr = 통과(입증 못하면 억제 안 함) · 조건 None = 통과."""
+    from config.strategies import EntryCond, EntryCtx, entry_condition_met
+    cond = EntryCond(scenario_types=frozenset({"breakout_retest_long"}), min_rr=1.3,
+                     seq_modes=frozenset({"QUEUE_PULLBACK"}))
+    assert entry_condition_met(cond, EntryCtx())[0]                       # 전부 None
+    assert entry_condition_met(cond, EntryCtx(rr=float("nan"),
+                                              scenario_type=None))[0]    # NaN=관측불가
+    assert entry_condition_met(EntryCond(), EntryCtx(scenario_type="", rr=0.1,
+                                                     seq_mode="ENTER_NOW"))[0]  # 조건 없음
+
+
+def test_entry_condition_met_seq_mode_contract():
+    """seq_modes 판정기 계약(라이브 소비는 §5.6 defer — fire 경로 입력은 항상 None)."""
+    from config.strategies import EntryCond, EntryCtx, entry_condition_met
+    cond = EntryCond(seq_modes=frozenset({"QUEUE_PULLBACK"}))
+    assert entry_condition_met(cond, EntryCtx(seq_mode="QUEUE_PULLBACK"))[0]
+    ok, reasons = entry_condition_met(cond, EntryCtx(seq_mode="ENTER_NOW"))
+    assert not ok and any("seq" in r for r in reasons)
+
+
+def test_resolve_owner_entry_filter_demotes_and_keeps():
+    """S4: 전략B 엔진이 MR 기하("")로 발화 → B 소속 불가 → R 강등. 실어휘 매치 → B 유지."""
+    from config.strategies import EntryCtx, resolve_signal_owner
+    sid, fm = resolve_signal_owner("BullFlag", entry_ctx=EntryCtx(scenario_type=""))
+    assert (sid, fm) == ("R_research", "R")
+    sid, fm = resolve_signal_owner(
+        "BullFlag", entry_ctx=EntryCtx(scenario_type="breakout_retest_long"))
+    assert (sid, fm) == ("B_breakout_day", "E")
+
+
+def test_validate_catches_bad_s4_declarations(monkeypatch):
+    """validate_registry S4 확장: 무효 scenario_type/seq_mode/min_rr/kelly/max_concurrent/
+    grade_curve/gate_overrides 전부 적발."""
+    import config.strategies as st
+    bad = st.StrategySpec(
+        strategy_id="BAD", label="bad", engines=frozenset({"TrendPullback"}),
+        entry_condition=st.EntryCond(
+            seq_modes=frozenset({"SKIP"}),                    # 진입 아님
+            scenario_types=frozenset({"breakout-retest"}),    # 구 라벨(매치 불가)
+            min_rr=-1.0,
+        ),
+        sizing_policy=st.SizingCond(grade_curve="turbo", kelly_fraction=1.5, max_concurrent=0),
+        gate_overrides={"grade_min": "seventy"},
+    )
+    monkeypatch.setitem(st.STRATEGIES, "BAD", bad)
+    errors = "\n".join(st.validate_registry())
+    for token in ("scenario_type", "seq_mode", "min_rr", "grade_curve",
+                  "kelly_fraction", "max_concurrent", "gate_overrides"):
+        assert token in errors, f"미적발: {token}\n{errors}"
+
+
+def test_gate_override_keys_match_resolver_baseline():
+    """_GATE_OVERRIDE_KEY_KINDS 사본 ≡ threshold_resolver._BASELINE_THRESHOLDS 키 (drift 차단)."""
+    from engine.decide.grade.threshold_resolver import _BASELINE_THRESHOLDS
+    from config.strategies import _GATE_OVERRIDE_KEY_KINDS
+    assert set(_GATE_OVERRIDE_KEY_KINDS) == set(_BASELINE_THRESHOLDS)
+    for k, baseline in _BASELINE_THRESHOLDS.items():
+        kind = _GATE_OVERRIDE_KEY_KINDS[k]
+        if isinstance(baseline, bool):
+            assert kind == "bool", k
+        elif isinstance(baseline, list):
+            assert kind == "list2" and len(baseline) == 2, k
+        else:
+            assert kind in ("num", "num_0_100"), k
+
+
+def test_validate_catches_unknown_and_misshapen_gate_override_keys(monkeypatch):
+    """S4 검수 보완: 미지 키(오타) + list 키 scalar 선언 + grade_min 범위 밖 적발."""
+    import config.strategies as st
+    bad = st.StrategySpec(
+        strategy_id="BAD2", label="bad2", engines=frozenset({"TrendPullback"}),
+        gate_overrides={"grade_minn": 70, "rsi_long": 55, "grade_min": 140},
+    )
+    monkeypatch.setitem(st.STRATEGIES, "BAD2", bad)
+    errors = "\n".join(st.validate_registry())
+    assert "미지 키" in errors and "grade_minn" in errors
+    assert "2원소" in errors
+    assert "[0,100]" in errors
+
+
+def test_validate_catches_inf_and_negative_gate_overrides(monkeypatch):
+    """deep-review S2/S3: inf(→OverflowError 유발)·음수 gate_override 를 선언측에서 차단."""
+    import config.strategies as st
+    bad = st.StrategySpec(
+        strategy_id="BAD3", label="bad3", engines=frozenset({"TrendPullback"}),
+        gate_overrides={"adx_min": float("inf"), "atr_sl_mult": -1.0},
+        entry_condition=st.EntryCond(min_rr=float("inf")),
+        sizing_policy=st.SizingCond(kelly_fraction=float("inf")),
+    )
+    monkeypatch.setitem(st.STRATEGIES, "BAD3", bad)
+    errors = "\n".join(st.validate_registry())
+    assert "유한 수치여야" in errors      # adx_min=inf
+    assert "음수 불가" in errors          # atr_sl_mult=-1.0
+    assert "min_rr" in errors and "유한" in errors
+    assert "kelly_fraction" in errors
+
+
+def test_validate_catches_bad_macro_vol_vocab(monkeypatch):
+    """deep-review S3: macro_states/vol_states 오타 어휘 적발(구 미검사 → 영구 R 강등)."""
+    import config.strategies as st
+    bad = st.StrategySpec(
+        strategy_id="BAD4", label="bad4", engines=frozenset({"TrendPullback"}),
+        regime_condition=st.RegimeCond(macro_states=frozenset({"bull"}),
+                                       vol_states=frozenset({"clam"})),
+    )
+    monkeypatch.setitem(st.STRATEGIES, "BAD4", bad)
+    errors = "\n".join(st.validate_registry())
+    assert "무효 macro_state" in errors and "bull" in errors
+    assert "무효 vol_state" in errors and "clam" in errors
+
+
+def test_valid_macro_vol_vocab_matches_ctx_normalization():
+    """_VALID_MACRO_STATES/_VALID_VOL_STATES 가 regime_ctx_from_snapshot 정규화 어휘와 일치."""
+    from config.strategies import _VALID_MACRO_STATES, _VALID_VOL_STATES
+    assert _VALID_MACRO_STATES == frozenset({"on", "neutral", "off"})
+    assert _VALID_VOL_STATES == frozenset({"calm", "normal", "elevated", "panic"})

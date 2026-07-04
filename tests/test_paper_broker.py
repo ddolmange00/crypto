@@ -163,3 +163,39 @@ def test_imp353_persist_disabled_is_in_memory_only(tmp_path, monkeypatch):
     )
     assert broker._persist_enabled is False
     assert not ppath.exists()  # 영속 OFF → 디스크 무기록
+
+
+def test_s4_strategy_tags_copy_and_persist_round_trip(tmp_path, monkeypatch):
+    """S4 (전략층): OrderRequest strategy_id/fire_mode → Position 복사 → 디스크 → 재시작 복원.
+    구버전 디스크(키 부재) = "" 하위호환."""
+    monkeypatch.setenv("CRYPTO_PAPER_PERSIST_ENABLED", "1")
+    ppath = tmp_path / "positions_paper.json"
+    settings = Settings(
+        paper_order_log=tmp_path / "orders.jsonl",
+        paper_positions_path=ppath,
+    ).validate()
+
+    b1 = PaperBroker(settings)
+    r = b1.submit_order(OrderRequest(
+        symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.01, leverage=3,
+        stop_loss=50_000.0, signal_engine="TrendPullback",
+        strategy_id="A_pullback_swing", fire_mode="E",
+    ), market_price=60_000.0)
+    assert r.status == OrderStatus.FILLED
+    assert b1.positions["BTCUSDT"].strategy_id == "A_pullback_swing"
+    assert b1.positions["BTCUSDT"].fire_mode == "E"
+
+    b2 = PaperBroker(settings)          # 재시작 복원
+    assert b2.positions["BTCUSDT"].strategy_id == "A_pullback_swing"
+    assert b2.positions["BTCUSDT"].fire_mode == "E"
+
+    # 구버전 디스크 하위호환: 태그 키 제거 후 복원 → ""
+    import json
+    payload = json.loads(ppath.read_text())
+    for pos in payload["positions"].values():
+        pos.pop("strategy_id", None)
+        pos.pop("fire_mode", None)
+    ppath.write_text(json.dumps(payload))
+    b3 = PaperBroker(settings)
+    assert b3.positions["BTCUSDT"].strategy_id == ""
+    assert b3.positions["BTCUSDT"].fire_mode == ""

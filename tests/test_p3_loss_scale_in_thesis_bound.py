@@ -1,6 +1,6 @@
 """P3 (2026-06-29) — 테제-바운드 손실측 scale-in 불변식 회귀 lock.
 
-설계 SSOT = flow/GRADED_ENTRY_LIFECYCLE_DEEP_SPEC.md §b + GRADED_ENTRY_POSITION_LIFECYCLE_DESIGN.md §6.5.
+설계 SSOT = flow/09_manage/structure.md §b + §6.5.
 
 P3 핵심 = 손실 영역(역행) 물타기를 마틴게일이 아닌 *규율 scale-in* 으로 박제. 본 테스트는 그 불변식을
 회귀로 잠근다(이미 구현된 P2 토대 + S1 eager-cancel 의 *행동 계약*):

@@ -1,6 +1,6 @@
 """engine/observe/regime/trend_phase.py — 연속 추세국면(TrendPhase) 합성층.
 
-SSOT 설계 = ``flow/MARKET_PHASE_READING_REDESIGN.md`` §3-1 (반창고 수술, 2026-06-30).
+SSOT 설계 = ``flow/01_observe_market/structure.md`` §3-1 (반창고 수술, 2026-06-30).
 
 문제(대표님): 봇이 "지지 닿음=롱" 한 가지만 알아 *틀린 국면*에 진입한다 — 하락 초입(추세시작)엔
 숏쳐야 하는데 dip-long 으로 칼날을 잡고, 하락 끝물(capitulation 후 바닥)엔 롱쳐야 하는데 이미

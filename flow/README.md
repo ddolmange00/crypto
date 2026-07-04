@@ -1,74 +1,40 @@
-# flow/ — 매매흐름 엔진별 계획 문서 (중앙화 인덱스)
+---
+type: board
+status: active
+updated: 2026-07-04
+tags: [crypto, flow, index, restructure]
+---
 
-> 🗺️ **시스템이 어떻게 작동하나 한눈에 = [`SYSTEM_FLOW_MAP.md`](SYSTEM_FLOW_MAP.md)** (실 런타임 file:line +
-> 단계별 사고과정 + 현재 미흡/부족 알고리즘). 엔진별 상세 계획은 아래 `<layer>/<pkg>/plan.md`.
+# flow/ — 매매 흐름 설계 SSOT (10 컴포넌트)
 
-> 2026-06-20: 엔진 소스 폴더에 흩어져 있던 계획 README 를 **flow/ 한곳으로 중앙화**.
-> **2026-06-21 — engine 폴더 1:1 미러 규칙(대표님)**: flow 는 `engine/<layer>/<pkg>/` 폴더구조를 **그대로 미러**.
-> 차이는 leaf 내용물뿐 — engine 엔 알고리즘 `.py`, flow 엔 그 자리에 **`plan.md`(계획→완료보고서) + `research.md`(자료조사)
-> 2파일**. 즉 **`flow/<layer>/<pkg>/{plan,research}.md`**. 코드는 그대로 `engine/<layer>/<pkg>/`(소스 잡음 0).
-> 매 leaf 작업: 자료조사(research.md)→구현계획(plan.md)→구현/감사·보완→검수→완성 시 plan.md 를 **완료보고서**로 갱신.
-> (구 `flow/<layer>/<pkg>.md` 단일파일 규칙은 폐기 — 기존 4개 analysis/signal/scenario/monitor 는 폴더형으로 점진 이전.)
+> **2026-07-04 재편**: 매매 과정을 흐름 순서 10개 컴포넌트로 재편. 구 `engine/<layer>/<pkg>/` 1:1 미러 구조 → 매매 흐름 순서 폴더. 각 컴포넌트 폴더에 3파일(`plan`·`research`·`structure`)만.
+> 마스터맵 = `pipeline/board/FLOW_RESTRUCTURE_MAP.md`(구 pipeline/tasks 작업기록에서 distill).
+>
+> **문서 거버넌스(대표님 2026-07-04):** 영구 설계 SSOT = 이 flow/. 임시 작업기록 = `pipeline/tasks/`(구현되면 삭제). 재사용 지식(참고문헌·리서치) = `aibrain/domains/invest/crypto/`(프로젝트엔 포인터만). 프로젝트 폴더엔 살아있는 최신만.
 
-## 매매흐름 (코드 = engine/<layer>/<pkg>, import = engine.<layer>.<pkg>.*)
+## 10 컴포넌트 (흐름 순서)
 
-```
-observe/  ① 시장관측      analysis · scanner · regime · market_context
-decide/   ②③④ 시나리오·논거  signal · scenario · thesis · grade
-risk/     리스크 게이트     risk
-execute/  ④ 발주          entry · execution
-manage/   ⑤ 포지션관리     manage · monitor
-learn/    ⑦ 학습          review · ai_native
-infra/    인프라          common · state · policy · ops · notify · ws · backtest
-```
-흐름: observe → decide → risk(게이트) → execute(발주) → manage(보유·청산) → learn(귀속·자가발전).
+| # | 폴더 | 역할 (답하는 질문) | engine |
+|---|---|---|---|
+| 01 | `01_observe_market` | 시장·매크로 국면이 지금 무엇인가 | 40 |
+| 02 | `02_observe_symbol` | 이 심볼의 데이터·지표·실시간 상태 | 51 |
+| 03 | `03_levels` | 손절·익절·SR·피보·전고저는 얼마인가 (계산 SSOT) | 10 |
+| 04 | `04_strategy` | 어느 국면에 어떤 레시피로 (전략 라이브러리) | 7 |
+| 05 | `05_scenario` | 언제·어디서 들어가나 (계획형 시나리오 + 신호엔진) | 59 |
+| 06 | `06_reactive` | 급변을 즉시 올라타나 (반응형 단타) | 13 |
+| 07 | `07_entry` | 진입·게이트·발주 (EV·순노출) | 75 |
+| 08 | `08_risk` | 리스크 게이트 + 사이즈 증가 재검증 (불가침) | 25 |
+| 09 | `09_manage` | 포지션 관리 (승격·축소·불타기·손절익절) | 59 |
+| 10 | `10_learn` | 성적표·학습·성과 되먹임 | 46 |
 
-> **🔁 미러 스윕 진행상황·재개 = [MIRROR_SWEEP.md](MIRROR_SWEEP.md)** (22 leaf 체크리스트 + 루프 절차 + 재개 프롬프트, SSOT).
+각 폴더 3파일: **plan**(작업 계획·흡수 이력) · **research**(설계 근거) · **structure**(최종 형태 = 입출력 계약·결정 기준·현재 구현 파일 매핑·개편 방향·연결).
 
-## 작업 방식 = Skeleton-First (대표님 /goal 2026-06-20)
+## 재편 밖 (유지)
 
-> 목표(북극성): "이론적으로 최고의 정보로 만든, 세계 최고 수익률의 코인 선물 자동매매 시스템." 안전은 제약(코드 가드)이지 목표가 아니다.
-> 권위 SSOT = `pipeline/board/PHASE_STATUS.md` §Work Method + `AGENTS.md` §Work Method. flow/ 는 그 뼈대 spine 의 엔진별 상세.
+- `SYSTEM_FLOW_MAP.md` — 전역 실런타임 운영맵(10컴포넌트를 횡단하는 file:line 흐름). 컴포넌트 하나에 안 속함 → 루트 잔존.
+- `infra/` — 운영 도구(백테스트·대시보드·텔레그램). `engine/infra/` 코드에 대응하며 매매 판단 로직이 아님(별도 트랙).
 
-- **2단계**: Stage 1 = **이론적 완성**(뼈대=5컴포넌트 단일경로 설계+구현 + **살붙이기**=구현 엔진 점검·보완·보수·기능추가, 관찰모드 없이 실경로 갈아끼움) → Stage 2 = 이론 완성 *후* 실데이터로 세부 수치만 조정. ⚠️ 뼈대만으론 데이터 안 좋아짐 — 살붙이기 이론완성이 먼저(대표님 2026-06-21). **봇 = 연결/작동 체크 용 단발만 → 즉시 종료.**
-- **슬라이스 절차**: `자료조사 → 구현계획 → 구현(갈아엎기) → 검수 → 보완 → 검수`.
-  - **자료조사 = 설치된 검색 CLI 스택 최대 활용**: Exa(`mcporter call exa.web_search_exa`)→fetch(Exa/Jina)→blocked면 insane-search→다출처 종합 deep-research + 트위터/유튜브/GitHub/RSS(agent-reach, **read-only**). 검색결과=가설→실코드 대조.
-  - **검수 = Codex(영역매칭 슬래시) + 자체 `/deep-review`·역할에이전트 ≥2 적대렌즈, 둘 다 가산** — 버그+개선아이디어 발굴이지 완료 차단 게이트 아님(S0만 즉시 차단). 상세 = AGENTS §Work Method.
-  - 성능검증(AUC/IC/PF)은 전 컴포넌트 완성+봇 ON 후 "제일 마지막".
+## 두 되먹임 루프 (자가발전)
 
-## 2계층 문서 구조 (대표님 2026-06-19, 위치 갱신 2026-06-20)
-- **전역 = Phase**(`pipeline/board/PHASE_STATUS.md`+`phase/` 3뷰): 전체 시퀀싱 + 뼈대 spine 표 + 끊긴 배선 추적.
-- **엔진 계획 = `flow/<layer>/<pkg>/plan.md`**: 그 엔진 대표 소개 + 업그레이드 계획 → 완료 시 완료보고서
-  (목적/구조도/설계/목표/완료사항/감사보고서).
-- **자료조사 = `flow/<layer>/<pkg>/research.md`**: 자료조사·생성적 아이디어·감사 findings 를 날짜로 누적.
-- **순서**: 전역 phase 엔진지정 → research.md(조사) → plan.md(계획) → 구현/감사·보완 → 검수 → plan.md 완료보고서 → phase DONE.
-- 생성적 아이디어 렌즈 매 슬라이스(feedback_generative_idea_lens_each_slice).
-
-## 5 컴포넌트 ↔ 엔진계획 인덱스 (찾기용)
-
-| # 컴포넌트 | 상태 | 엔진계획(flow/) | 설계 SSOT(pipeline/board/) | 코드(engine/) |
-|---|---|---|---|---|
-| **① 시장분석** | ✅ A→A' 완료 | [observe/analysis](observe/analysis/plan.md) | MARKET_ANALYSIS_OBSERVE_REDESIGN.md | observe/analysis·scanner·regime |
-| **② 차트패턴/방향** | ✅ C-1~C-6 완료 | [decide/signal](decide/signal/plan.md) | SIGNAL_SCENARIO_REDESIGN.md | decide/signal(~50 엔진) |
-| **③ 지지저항** | 🔵 이론 구현됨, family/IC 정교화 | [observe/analysis](observe/analysis/plan.md) | SR_OBSERVE_REDESIGN.md | observe/analysis(zone_score·sr_levels) |
-| **④ 진입발주** | 🔵 ④-D′ 실교체 완료, 시나리오 상태머신·WS scalp 잔여 | [decide/scenario](decide/scenario/plan.md) | ENTRY_ORDER_REDESIGN.md, STEP4_NAMED_SCENARIOS_DESIGN.md | decide/scenario·thesis·grade, execute |
-| **⑤ 포지션관리** | 🟢 출구엔진 빌드(~85-90%)·미러스윕 #12/#13 감사 S0/S1=0 (stale "DOC-ONLY" 정정) — 갭=시나리오 라우팅 소비 | [manage/manage](manage/manage/plan.md)·[manage/monitor](manage/monitor/plan.md) | POSITION_MANAGE_REDESIGN.md | manage/manage·monitor |
-
-> ①과 ③은 둘 다 observe/analysis 엔진(코드 공유)이라 계획도 [observe/analysis/plan.md](observe/analysis/plan.md)
-> 한 파일에 ① 슬라이스(A~E)·③ 슬라이스(R-1~)로 섹션 구분돼 누적된다.
-
-## 엔진 → 계획 doc 상태 (전체)
-
-| layer/pkg | 컴포넌트 | flow/ 계획 |
-|---|---|---|
-| **observe/analysis** | ①시장분석·③지지저항 | ✅ [observe/analysis](observe/analysis/plan.md) |
-| observe/scanner·regime·market_context | ①시장분석(데이터/레짐/맥락) | ⬜ TBD(필요 시 flow/observe/…) |
-| **decide/signal** | ②차트패턴 | ✅ [decide/signal](decide/signal/plan.md) |
-| decide/scenario·thesis·grade | ④진입·등급 | ⬜ TBD |
-| risk/risk | 안전 | ⬜ TBD |
-| execute/entry·execution | ④발주 | ⬜ TBD |
-| manage/manage·monitor | ⑤포지션관리 | ⬜ TBD |
-| learn/review·ai_native | ⑦학습 | ⬜ TBD |
-
-> ⬜ TBD = 착수 시 `flow/<layer>/<pkg>/` 폴더 생성(`research.md`+`plan.md` 쌍). 템플릿 = observe/analysis/{research,plan}.md 참고.
-> 미러 스윕 진행: ✅ observe/analysis(2026-06-21 감사완료) → 다음 observe/market_context → scanner → regime → decide/… 순.
+- **성과 → 전략**: 10_learn 성적표(by_strategy·승격 코호트) → 04_strategy 레시피 파라미터 갱신.
+- **사이즈 증가 → 재검증**: 09_manage 승격·불타기 → 08_risk 게이트 재통과(청산가 이동 검증). 축소는 즉시.

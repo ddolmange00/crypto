@@ -2,11 +2,11 @@
 
 (grade, style, symbol) → leverage 매핑.
 
-| 스타일  | A+   | A   | B   |
-|---------|------|-----|-----|
-| scalp   | 10x  | 7x  | 5x  | (BTC 기준)
-| day     | 8x   | 6x  | 4x  | (BTC 기준, scalp↔swing 보간 잠정값 — TBD-data P5 cohort)
-| swing   | 5x   | 4x  | 3x  | (BTC 기준)
+| 스타일  | A+   | A   | B   | C(scout) |
+|---------|------|-----|-----|----------|
+| scalp   | 10x  | 7x  | 5x  | 4x  | (BTC 기준)
+| day     | 8x   | 6x  | 4x  | 3x  | (BTC 기준, scalp↔swing 보간 잠정값 — TBD-data P5 cohort)
+| swing   | 5x   | 4x  | 3x  | 2x  | (BTC 기준)
 
 심볼 계수:
 - BTCUSDT: 1.0
@@ -23,23 +23,32 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from engine.decide.grade.grade import GRADE_A, GRADE_A_PLUS, GRADE_B
+from engine.decide.grade.grade import GRADE_A, GRADE_A_PLUS, GRADE_B, GRADE_C
 
 
 # 스타일 × 등급 → BTC 기준 레버리지
 # ⚠️ TF_STYLE_SR_REDESIGN P1: ("day", grade) 행 = scalp↔swing 보간 잠정값(A+8/A6/B4). 0-A 준수 —
 #    직관 아닌 인접 두 행의 산술 보간이며, day 스타일이 live 에 유입되는 P2 owner 전환 전까지 dormant.
 #    정확값은 P5 reconstructor net-R cohort(n≥30 forward/OOS) 도출 예정(TBD-data).
+# S4 (전략층, 2026-07-03): C(scout) 행 정식화 — P1a(C=차단→scout 0.25× 진입) 이후 C 가 unknown
+#    1x 폴백으로 떨어지던 과축소 해소. 값 = 기존 사다리 단간 감쇠비의 산술 연장(quant 검수 재계산:
+#    6단간비 평균 0.7302 — B×r 반올림 결과는 r∈[0.70,0.80) 전 구간에서 4/3/2 로 동일=강건):
+#    scalp 5→4 / day 4→3 / swing 3→2. 직관 신설 아님. risk 는 grade_sizing 0.25×가 주채널이고
+#    leverage 는 margin/notional 축 — notional 은 IMP-225 절대캡(0.50E)이 구 대비 최대 2×로 절단
+#    (quant 검수 §7 정량). margin-of-safety: B 행 미만 보수 유지. 정밀값은 Stage-2 scout cohort 대상.
 _LEVERAGE_TABLE: dict = {
     ("scalp", GRADE_A_PLUS): 10,
     ("scalp", GRADE_A):       7,
     ("scalp", GRADE_B):       5,
+    ("scalp", GRADE_C):       4,   # S4 (B×0.72 연장)
     ("day",   GRADE_A_PLUS):  8,   # TBD-data (scalp10↔swing5 보간)
     ("day",   GRADE_A):       6,   # TBD-data (scalp7↔swing4 보간)
     ("day",   GRADE_B):       4,   # TBD-data (scalp5↔swing3 보간)
+    ("day",   GRADE_C):       3,   # S4 (B×0.72 연장)
     ("swing", GRADE_A_PLUS):  5,
     ("swing", GRADE_A):       4,
     ("swing", GRADE_B):       3,
+    ("swing", GRADE_C):       2,   # S4 (B×0.72 연장)
 }
 
 # 심볼별 변동성 계수 (BTC=1.0 기준)
@@ -69,7 +78,8 @@ def resolve_leverage(
     """등급/스타일/심볼/상한 → 최종 레버리지.
 
     Args:
-        grade: GRADE_A_PLUS / GRADE_A / GRADE_B (C는 진입 차단되므로 호출되지 않음)
+        grade: GRADE_A_PLUS / GRADE_A / GRADE_B / GRADE_C — S4: C(scout) 행 정식화.
+            (구 "C는 진입 차단" docstring 은 P1a(2026-06-29) scout 진입 전환 이후 stale — 교정.)
         style: "scalp" / "day" / "swing"
         symbol: "BTCUSDT" 등
         max_leverage: settings.max_leverage 절대 상한

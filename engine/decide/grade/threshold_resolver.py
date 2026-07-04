@@ -31,6 +31,7 @@ Tier lookup uses :func:`engine.observe.market_context.tier.classify_symbol_tier`
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
 import time
@@ -290,17 +291,65 @@ def _coerce(key: str, value: Any) -> Any:
     return value
 
 
-def _override_from_env(key: str, current: Any) -> Any:
-    """Per-key override 레이어. 우선순위: env > 학습(engine_params.json) > current(YAML/baseline).
+def _try_coerce(key: str, value: Any) -> Tuple[bool, Any]:
+    """override 층용 coerce — (성공 여부, 값). _coerce 는 실패 시 baseline 을 반환해 실패를
+    구분 못 하므로(S4 quant F2), baseline 과의 동일성 검사가 아닌 **형상 사전검증**으로 판정:
+    list-baseline 키는 길이 일치 sequence 만, scalar 키는 변환 가능성만 확인."""
+    baseline = _BASELINE_THRESHOLDS.get(key)
+    try:
+        if isinstance(baseline, bool):
+            return True, _coerce(key, value)
+        if isinstance(baseline, list):
+            if (isinstance(value, Sequence) and not isinstance(value, str)
+                    and len(list(value)) == len(baseline)):
+                return True, [float(x) for x in value]
+            return False, None
+        if isinstance(baseline, int):
+            fv = float(value)
+            if not math.isfinite(fv):     # inf/nan → int() 는 OverflowError/ValueError
+                return False, None
+            return True, int(fv)
+        if isinstance(baseline, float):
+            return True, float(value)
+        return True, value
+    except (TypeError, ValueError, OverflowError):
+        # deep-review S3: int(float('1e999'))=OverflowError 는 (TypeError,ValueError) 밖이라
+        # 구 코드에서 resolve() 밖까지 전파돼 스캔 loud-fail — 층 무시(fall-through)로 흡수.
+        return False, None
 
-    - env ``CRYPTO_TH__<KEY>`` (grid·수동, 최우선)
-    - **R10-4 학습 파라미터** (`engine_params_store`, Loop B holdout 채택값) — env 없을 때만 (live 소비)
+
+def _override_from_env(
+    key: str,
+    current: Any,
+    strategy_overrides: Optional[Dict[str, Any]] = None,
+) -> Any:
+    """Per-key override 레이어. 우선순위: env > **전략**(S4) > 학습(engine_params.json) > current(YAML/baseline).
+
+    - env ``CRYPTO_TH__<KEY>`` (grid·수동, 최우선 — 전략층 불변규약 1 "explicit env wins")
+    - **S4 전략 gate_overrides** (`config/strategies.py` StrategySpec.gate_overrides) — 번들의
+      의도적 선언이 전역 학습값에 밀리지 않는다(전략 계약 보존). 소유 전략이 있는 발화 경로만
+      주입되며 미주입(None/키 부재) 시 아래 층과 byte-identical.
+    - **R10-4 학습 파라미터** (`engine_params_store`, Loop B holdout 채택값)
     """
+    # S4 quant 검수(F2): override 층의 coerce 실패는 baseline 격하가 아니라 **그 층 무시**
+    # (fall-through — garbage env/선언이 YAML 셀값을 무음으로 baseline 까지 끌어내리지 않는다).
+    # cell 값 자체의 coerce(resolve_by_tier 루프)는 기존대로 baseline 폴백이 옳다.
     env_name = f"CRYPTO_TH__{key.upper()}"
     raw = os.getenv(env_name)
     if raw is not None and raw.strip() != "":
-        return _coerce(key, raw)
-    # R10-4: 학습된 threshold (engine_params.json) — env 없을 때만. 비활성/미존재 시 None.
+        ok, coerced = _try_coerce(key, raw)
+        if ok:
+            return coerced
+        logger.warning("[threshold_resolver] env %s=%r coerce 실패 — env 층 무시", env_name, raw)
+    if strategy_overrides:
+        sval = strategy_overrides.get(key)
+        if sval is not None:
+            ok, coerced = _try_coerce(key, sval)
+            if ok:
+                return coerced
+            logger.warning("[threshold_resolver] strategy override %s=%r coerce 실패 — 전략 층 무시",
+                           key, sval)
+    # R10-4: 학습된 threshold (engine_params.json) — env/전략 없을 때만. 비활성/미존재 시 None.
     from engine.decide.grade.engine_params_store import get_override
     learned = get_override(key)
     if learned is not None:
@@ -397,12 +446,17 @@ def resolve_by_tier(
     style: str = "scalp",
     regime: str = "neutral",
     vol_state: Optional[str] = None,
+    strategy_overrides: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Return the full threshold dict for a *tier* (without symbol lookup).
 
     AB-0026 D1: ``vol_state``(calm/normal/elevated/panic) 가 주어지고 flag ON 이면
     ATR geometry(atr_sl/tp·vol_mult·grade_min)에 곱연산 factor 적용(키스톤 동적화).
     None/flag OFF → 무변경(기존 동작 = backward compat).
+
+    S4 (전략층): ``strategy_overrides``(StrategySpec.gate_overrides) 가 주어지면 per-key 로
+    env 다음·학습 이전 우선순위로 삽입(_override_from_env 참조). vol_state factor 는 기존처럼
+    최후 곱(전략 선언값도 변동성 동적화 대상 — 셀값과 동일 취급). None/빈 dict → 무변경.
     """
     tier = normalize_tier(tier)
     style = normalize_style(style)
@@ -420,7 +474,7 @@ def resolve_by_tier(
     for key, baseline in _BASELINE_THRESHOLDS.items():
         value = cell.get(key, baseline)
         value = _coerce(key, value)
-        value = _override_from_env(key, value)
+        value = _override_from_env(key, value, strategy_overrides)
         out[key] = value
     out = _apply_vol_state_factor(out, vol_state)  # AB-0026 D1
     return out
@@ -431,6 +485,7 @@ def resolve(
     style: str = "scalp",
     regime: str = "neutral",
     vol_state: Optional[str] = None,
+    strategy_overrides: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Symbol-aware lookup — classifies tier via SSOT and resolves cell.
 
@@ -443,7 +498,9 @@ def resolve(
     """
     from engine.observe.market_context.tier import classify_symbol_tier
     tier = classify_symbol_tier(symbol)
-    return resolve_by_tier(tier, style, regime, vol_state=vol_state)
+    return resolve_by_tier(
+        tier, style, regime, vol_state=vol_state, strategy_overrides=strategy_overrides,
+    )
 
 
 def resolve_meta(

@@ -4,7 +4,7 @@
 
 # S/R 품질 엔진 설계 — micro-pivot → 의미 있는 TF-aware 구조 S/R (SSOT) [SUPERSEDED]
 
-> 상위 권위 = `flow/decide/signal/TF_STYLE_SR_REDESIGN.md`. 본 문서는 그 **P5(cohort 채점)·P6(per-TF SL enforce)** 의
+> 상위 권위 = `flow/03_levels/structure.md`(TF_STYLE_SR_REDESIGN 계열). 본 문서는 그 **P5(cohort 채점)·P6(per-TF SL enforce)** 의
 > "S/R *레벨 품질*" 축을 상세화한다. 재설계 P4 가 측정한 *TF-선택* 결함에, 본 설계가 *레벨-품질* 결함을 더한다.
 > 작성 2026-06-14. 근거 = 라이브 검증(아래 §1) + 실코드 매핑(§2). 메모리 [[project_tf_style_sr_redesign]].
 > 작업방식 = 재설계 본문과 동일(퀀트/경제 박사 서브에이전트 + Codex 적대검증). 임계는 데이터-도출(직관 금지 0-A).

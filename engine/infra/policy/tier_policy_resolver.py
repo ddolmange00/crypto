@@ -156,10 +156,17 @@ def _env_int(name: str, default: int, *, lo: int = 0, hi: int = 100) -> int:
         return default
 
 
-def _entry_score_min(symbol: str, style: str, regime: str, tier: str, vol_state=None) -> int:
+def _entry_score_min(
+    symbol: str, style: str, regime: str, tier: str, vol_state=None,
+    strategy_gate_overrides=None,
+) -> int:
     try:
         # AB-0026 D1: vol_state 전달 → panic 등 고변동서 grade_min 가산(진입 엄격). flag OFF면 무변경.
-        thresholds = resolve_thresholds(symbol, style, regime, vol_state=vol_state)
+        # S4 (전략층): 소유 전략의 gate_overrides 를 resolver strategy 계층으로 전달(None=무변경).
+        thresholds = resolve_thresholds(
+            symbol, style, regime, vol_state=vol_state,
+            strategy_overrides=strategy_gate_overrides,
+        )
         base = int(thresholds.get("grade_min", 60))
     except Exception:  # noqa: BLE001
         base = 60
@@ -194,6 +201,7 @@ def resolve_tier_policy(
     style: str = "scalp",
     regime: str = "neutral",
     vol_state=None,
+    strategy_gate_overrides=None,
 ) -> TierPolicy:
     safe_symbol = str(symbol or "").strip().upper()
     tier = classify_symbol_tier(safe_symbol)
@@ -212,7 +220,10 @@ def resolve_tier_policy(
         tier=tier,
         style=safe_style,
         regime=safe_regime,
-        entry_score_min=_entry_score_min(safe_symbol, safe_style, safe_regime, tier, vol_state),
+        entry_score_min=_entry_score_min(
+            safe_symbol, safe_style, safe_regime, tier, vol_state,
+            strategy_gate_overrides=strategy_gate_overrides,
+        ),
         allowed_actions=_allowed_actions(tier),
         max_addon_qty_ratio=_env_float(
             f"CRYPTO_POLICY_MAX_ADDON_RATIO_{suffix}",

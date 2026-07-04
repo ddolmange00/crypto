@@ -110,6 +110,12 @@ def _seen_path(session_id: str) -> str:
 # Root-level .md files that legitimately live at the repo root (allowlist).
 _MD_ROOT_ALLOW = {"Home.md", "CLAUDE.md", "AGENTS.md", "GEMINI.md", "README.md"}
 
+# Rendered visualization artifacts — SSOT = docs/architecture/ (DOC_PLACEMENT §시각화 산출물).
+# Root allowlist: system_architecture.html (historical handoff 보존 예외 — PROJECT_FILE_INDEX).
+_ARTIFACT_EXT = (".html", ".svg", ".png")
+_ARTIFACT_ROOT_ALLOW = {"system_architecture.html"}
+_ARTIFACT_HOME_PREFIXES = ("docs/", "viz/", "reports/", "dashboard", ".claude/")
+
 
 def _md_placement_warn(rel: str) -> str:
     """Non-blocking nudge when a new .md lands at the repo root off-allowlist.
@@ -128,9 +134,33 @@ def _md_placement_warn(rel: str) -> str:
     return ""
 
 
+def _artifact_placement_warn(rel: str) -> str:
+    """Non-blocking nudge for rendered artifacts (.html/.svg/.png) outside their SSOT.
+
+    2026-07-03: 루트 pipeline_3d.html 사고 — 기존 가드가 .md 만 감시해 시각화 HTML 이
+    사각지대였다(파이프라인 다이어그램 html 5개 증식). 루트 생성은 항상 경고,
+    지정 홈(docs/·viz/·reports/·dashboard·.claude/) 밖 서브폴더 생성도 안내.
+    Alert only — placement is the lead's call (DOC_PLACEMENT.md = SSOT).
+    """
+    if not rel.endswith(_ARTIFACT_EXT):
+        return ""
+    if "/" not in rel and rel not in _ARTIFACT_ROOT_ALLOW:
+        return (
+            f"📂 시각화 산출물이 레포 루트에 생성됨: {rel} — DOC_PLACEMENT.md 위반. "
+            "docs/architecture/ 로 옮기고 그 README 표에 등록. 같은 주제는 기존 파일 갱신 우선. "
+            "(강제 아님 — 알림)"
+        )
+    if "/" in rel and not rel.startswith(_ARTIFACT_HOME_PREFIXES):
+        return (
+            f"📂 시각화 산출물이 지정 홈 밖에 생성됨: {rel} — 시각화 SSOT=docs/architecture/ "
+            "(README 표 등록). 의도된 예외면 무시 가능. (강제 아님 — 알림)"
+        )
+    return ""
+
+
 def _handle_edit(tool_input: dict, project_dir: str) -> None:
     file_path = tool_input.get("file_path") or tool_input.get("filePath") or ""
-    if not file_path.endswith((".py", ".md")) or not os.path.isfile(file_path):
+    if not file_path.endswith((".py", ".md") + _ARTIFACT_EXT) or not os.path.isfile(file_path):
         sys.exit(0)
     rel = (
         file_path[len(project_dir):].lstrip("/")
@@ -140,6 +170,10 @@ def _handle_edit(tool_input: dict, project_dir: str) -> None:
     messages = []
     if file_path.endswith(".md"):
         messages.append(_md_placement_warn(rel))
+        _emit("\n\n".join(m for m in messages if m))
+        return
+    if file_path.endswith(_ARTIFACT_EXT):
+        messages.append(_artifact_placement_warn(rel))
         _emit("\n\n".join(m for m in messages if m))
         return
     compile_result = subprocess.run(

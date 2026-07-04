@@ -1,6 +1,6 @@
 """engine/manage/manage/exit_route_prior.py — ⑤-P4 archetype 출구 라우팅 관측 (record-only).
 
-⑤ 포지션관리 A→A' 슬라이스 ⑤-P4. 설계 SSOT = flow/manage/monitor.md §6.
+⑤ 포지션관리 A→A' 슬라이스 ⑤-P4. 설계 SSOT = flow/09_manage/structure.md §6.
 
 ## 왜 (진짜 갭)
 출구머신(chandelier trail · adaptive time-stop · breakeven-R)이 전부 scenario-agnostic — Position.scenario_type

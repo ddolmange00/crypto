@@ -78,11 +78,11 @@
 
 | # 컴포넌트 | 단계 위치 | 현 상태 | flow (계획·설계·자료, 엔진별 1곳) | 코드(engine/) |
 |---|---|---|---|---|
-| **① 시장분석** | Stage 1 | ✅ 설계+구현 (A→A′) | [flow/observe/analysis](../../flow/observe/analysis/) (plan·research·설계) | observe/analysis·scanner·regime |
-| **② 차트패턴/방향** | Stage 1 | ✅ 설계+구현 (C-1~C-6) | [flow/decide/signal](../../flow/decide/signal/) (plan·research·설계) | decide/signal |
-| **③ 지지저항** | Stage 1 | ✅ 직교 family(deriv liq·vnode hvn) 빌드+배선+lock(R1 `7e513dd`). 남은 IC/AUC·I-2 WS·I-5 Deribit=Stage-2/데이터·인프라 게이트 | [flow/observe/analysis](../../flow/observe/analysis/) (SR 설계 co-located) | observe/analysis(zone_score·sr_levels) |
-| **④ 진입발주** | Stage 1 | ✅ ④-D′ + STEP4 6-named-scenario + W1 WS-scalp. ✅ **score-ensemble 갈아엎기 완료(2026-06-26, S4a-d)**: 진입 게이트 veto-chain(곱붕괴=fill≈0 근본) → 단일 score_min 관문(classify_grade). 활성 fill-path directional/quality veto(zone_aux 품질/adx·thesis soft·regime_engine)가 penalty 로 합류, 안전 불변식만 hard cascade. 전 슬라이스 /deep-review order-path S0/S1=0. 남은 conviction 승격·dedup·좌표정밀화=Stage-2 | [flow/decide/scenario](../../flow/decide/scenario/) (ENTRY_ORDER·ENTRY_GATE·STEP4 설계 co-located) | decide/scenario·thesis·grade, execute |
-| **⑤ 포지션관리** | Stage 1 | ✅ **전부 완료(enforce live 고정)** — S0a+S1+S2+S3(TP)+S4(thesis 무효화 청산)+S5(구조 SL backstop, GPT+Codex S0=0)+P1+carry P2/P3/P4. **observe 토글 제거→검증설계 live(df62ebc, 대표님 도리)**. 수치 cohort 튜닝=Stage 2. ✅ **R9 완료(2026-06-23)**: 타 컴포넌트 observe/enforce 토글 13게이트 sweep 종료(검증설계 live 11 + 데이터반증/미검증 비활성무기 OFF 2: over_extension·D6 exit_vol 3종). 전 게이트 Codex S0/S1=0. SSOT=STAGE1_REMAINING_PLAN R9 | [flow/manage/manage](../../flow/manage/manage/) (POSITION_MANAGE·S5 설계 co-located) | manage/manage·monitor |
+| **① 시장분석** | Stage 1 | ✅ 설계+구현 (A→A′) | [flow/01_observe_market](../../flow/01_observe_market/) (plan·research·설계) | observe/analysis·scanner·regime |
+| **② 차트패턴/방향** | Stage 1 | ✅ 설계+구현 (C-1~C-6) | [flow/04_strategy](../../flow/04_strategy/) (plan·research·설계) | decide/signal |
+| **③ 지지저항** | Stage 1 | ✅ 직교 family(deriv liq·vnode hvn) 빌드+배선+lock(R1 `7e513dd`). 남은 IC/AUC·I-2 WS·I-5 Deribit=Stage-2/데이터·인프라 게이트 | [flow/03_levels](../../flow/03_levels/) (SR 설계 co-located) | observe/analysis(zone_score·sr_levels) |
+| **④ 진입발주** | Stage 1 | ✅ ④-D′ + STEP4 6-named-scenario + W1 WS-scalp. ✅ **score-ensemble 갈아엎기 완료(2026-06-26, S4a-d)**: 진입 게이트 veto-chain(곱붕괴=fill≈0 근본) → 단일 score_min 관문(classify_grade). 활성 fill-path directional/quality veto(zone_aux 품질/adx·thesis soft·regime_engine)가 penalty 로 합류, 안전 불변식만 hard cascade. 전 슬라이스 /deep-review order-path S0/S1=0. 남은 conviction 승격·dedup·좌표정밀화=Stage-2 | [flow/05_scenario](../../flow/05_scenario/) (ENTRY_ORDER·ENTRY_GATE·STEP4 설계 co-located) | decide/scenario·thesis·grade, execute |
+| **⑤ 포지션관리** | Stage 1 | ✅ **전부 완료(enforce live 고정)** — S0a+S1+S2+S3(TP)+S4(thesis 무효화 청산)+S5(구조 SL backstop, GPT+Codex S0=0)+P1+carry P2/P3/P4. **observe 토글 제거→검증설계 live(df62ebc, 대표님 도리)**. 수치 cohort 튜닝=Stage 2. ✅ **R9 완료(2026-06-23)**: 타 컴포넌트 observe/enforce 토글 13게이트 sweep 종료(검증설계 live 11 + 데이터반증/미검증 비활성무기 OFF 2: over_extension·D6 exit_vol 3종). 전 게이트 Codex S0/S1=0. SSOT=STAGE1_REMAINING_PLAN R9 | [flow/09_manage](../../flow/09_manage/) (POSITION_MANAGE·S5 설계 co-located) | manage/manage·monitor |
 
 > ①·③ 은 둘 다 observe/analysis 엔진(코드 공유) → 계획도 한 파일에 슬라이스 구분 누적.
 
@@ -114,7 +114,7 @@ producer→consumer 로 이어진다. 아래가 끊긴/엉킨/유령 배선 = St
 
 ### 1-C. ⭐ 전략 번들층 (대표님 2026-07-02 — 현재 ACTIVE 트랙)
 
-> SSOT = `flow/STRATEGY_LAYER_DESIGN.md` (§1 계약·§1.5 발화 3모드 E/S/R-fire·§3 로스터). 근거 =
+> SSOT = `flow/04_strategy/structure.md` (§1 계약·§1.5 발화 3모드 E/S/R-fire·§3 로스터). 근거 =
 > 냉정진단 `session_20260702_2117`(HARD_SL −49.5R = 역국면 진입 단일 실패모드, 플래그 435 중 전략성 3).
 > 전략 = default ON, OFF는 정비용 일시(도리). default-OFF 잔재 청산 완료(지침 24건 + 플래그 16종 ON,
 > ENV_FLAGS_HISTORY 1·2차 원장).
@@ -127,9 +127,18 @@ producer→consumer 로 이어진다. 아래가 끊긴/엉킨/유령 배선 = St
   앞으로 호이스트(fire 경로 phase-blind 해소 — S2-a trend_phase_size 도 이 경로 실작동 시작). 검수 4채널
   S0/S1 잔존 0(2-lens Fable + deep-review order-path + indie-review). pytest 전건 PASS.
   ⚠️행동규모: A/B 소속 14엔진 외 전 엔진 발화 = R-fire scout — 대표님 판단으로 로스터 확장 조정 가능.
-- ⬜ **S4 gate/sizing/manage 주입 ← 다음 세션 시작점**(전략R scout_only·leverage C행 정식화 포함)
-- ⬜ S5 rollup by_strategy 성적표(⚠️발화 태그 SSOT=journal strategy_reresolve+signal carry — 큐 birth 태그만
-  읽으면 강등분 오귀속, session_20260703_0315 §defer 계약 준수)
+- ✅ **S4 gate/sizing/manage 주입**(2026-07-03, session_20260703_0600) — gate_overrides→threshold_resolver
+  strategy 계층(env>strategy>학습>YAML) · scout_only grade 강제 일반화(spec 소비, 구 fire_mode=="R"
+  하드코딩 대체) · 전략 max_concurrent 캡(style별) · kelly fraction_override(explicit env 우선) ·
+  leverage C행(scalp4/day3/swing2) · EntryCond 소비(전략B scenario_types 실어휘 교정+fire-time entry_ctx
+  필터) · OrderRequest/Position 태그 영속(S5 토대). ⭐**deep-review order-path 보완 5건**: inf/OverflowError
+  체인 봉합 · gate_overrides 음수가드 · kelly explicit env 우선 · **demote 큐 write-back**(block-revert 후
+  birth 무증거 복권 봉합=역국면 dip 차단 의도 보존) · 문서/어휘. 검수 4채널 S0/S1 잔존 0(2-lens Fable +
+  deep-review could_not_break S0 전축 반증실패 + indie-review). pytest 5,892 PASS.
+  ⚠️defer(비차단): style-mutation 캡탈출 · gate_overrides 13키 미소비 · manage/seq 소비 보류(§defer 계약).
+- ⬜ **S5 rollup by_strategy 성적표 ← 다음 세션 시작점**(⚠️발화 태그 SSOT=journal strategy_reresolve
+  (old_* 보존)+signal carry — 큐 birth 태그만 읽으면 강등분 오귀속. demote write-back 으로 현재 유효 태그는
+  rec 보유하나 birth 복원은 journal. + leg2 OrderRequest 태그 관통도 이때. session_20260703_0600 §defer 준수)
 - ⬜ S6 전략 정비 lifecycle 영속 ⬜ S7 S-fire K-of-N 합성(multi_tf_confluence 일반화)
 
 ---

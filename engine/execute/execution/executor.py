@@ -370,13 +370,24 @@ class Executor:
                 regime=grade_regime,
                 entry_score_min=int(round(state.q_cutoff)),
             )
-            # S3 (전략층, STRATEGY_LAYER_DESIGN §1.5 규칙 3): R-fire(탐사·무소속/국면강등) = grade 강제
-            # C(scout) — 기존 grade_factor 0.25× 사슬이 사이즈 캡. allow_entry 불변(차단 아님 — 신호는
-            # 살리고 위험은 사이즈로). strategy_id 가 truthy(실존 catchall 소유)일 때만: 빈 레지스트리/
-            # 미태깅 신호는 무영향(§6 parity — 전면 scout 화 방지).
+            # S3→S4 (전략층, STRATEGY_LAYER_DESIGN §1.5 규칙 3 · §5.6-5②): scout 강제 = **소유 전략
+            # spec 의 sizing_policy.grade_curve=="scout_only" 소비**(S4 정식화 — 구 `fire_mode=="R"`
+            # 하드코딩 대체. 전략R 선언이 scout_only 라 R-fire 행동 동일 + E-fire scout_only 전략
+            # 일반화). grade 강제 C → 기존 grade_factor 0.25× 사슬이 사이즈 캡. allow_entry 불변
+            # (차단 아님 — 신호는 살리고 위험은 사이즈로). strategy_id truthy + 레지스트리 실존
+            # spec 일 때만: 빈 레지스트리/미태깅 신호는 무영향(§6 parity — 전면 scout 화 방지).
+            _scout_spec = None
+            try:
+                _sid_g = str(getattr(signal, "strategy_id", "") or "")
+                if _sid_g:
+                    from config.strategies import get_strategy as _gs
+                    _scout_spec = _gs(_sid_g)
+            except Exception as _ss_exc:  # noqa: BLE001 — 전략층 조회 실패가 grade 판정 안 깸
+                logger.warning("[strategy-layer] scout spec 조회 실패(강제 무발동 진행): %s", _ss_exc)
+                _scout_spec = None
             if (
-                str(getattr(signal, "fire_mode", "") or "") == "R"
-                and str(getattr(signal, "strategy_id", "") or "")
+                _scout_spec is not None
+                and _scout_spec.sizing_policy.grade_curve == "scout_only"
                 and state.grade_decision.grade != "C"
             ):
                 from dataclasses import replace as _dc_replace
@@ -384,7 +395,7 @@ class Executor:
                 state.grade_decision = _dc_replace(
                     state.grade_decision,
                     grade="C",
-                    reason=f"{state.grade_decision.reason} → C (R-fire scout 강제, "
+                    reason=f"{state.grade_decision.reason} → C (scout_only 강제, "
                            f"strategy={getattr(signal, 'strategy_id', '')})",
                 )
                 if self._journal is not None:
@@ -393,6 +404,8 @@ class Executor:
                             "symbol": getattr(signal, "symbol", None),
                             "side": getattr(signal, "side", None),
                             "strategy_id": str(getattr(signal, "strategy_id", "")),
+                            "fire_mode": str(getattr(signal, "fire_mode", "") or ""),
+                            "grade_curve": "scout_only",
                             "pre_grade": _pre_grade,
                             "gate_score": float(state.gate_score),
                         })
@@ -443,9 +456,27 @@ class Executor:
         _grade_regime = regime_from_bias_verdict(
             getattr(bias, "verdict", None) if bias else None
         )
+        # S4 (전략층, STRATEGY_LAYER_DESIGN §5.6): 소유 전략 spec 1회 조회 → gate_overrides/
+        # sizing_policy 주입에 재사용. 미태깅(strategy_id="")·미등록 = None → 전 주입 무발동
+        # (§6 빈 레지스트리 parity). fail-soft — 전략층 조회 실패가 주문경로를 깨지 않는다.
+        _owner_spec = None
+        try:
+            _sid = str(getattr(signal, "strategy_id", "") or "")
+            if _sid:
+                from config.strategies import get_strategy as _get_strategy
+                _owner_spec = _get_strategy(_sid)
+        except Exception as _spec_exc:  # noqa: BLE001
+            # safety 검수 S2: fail-open 은 유지하되 무로그 침묵 금지 — 조회가 지속 실패하면
+            # gate_overrides/캡이 조용히 무력화되므로 가시화한다.
+            logger.warning("[strategy-layer] owner spec 조회 실패(주입 무발동 진행): %s", _spec_exc)
+            _owner_spec = None
         tier_policy = resolve_tier_policy(
             signal.symbol, _grade_style, _grade_regime,
             vol_state=getattr(snapshot, "vol_state", None),  # AB-0026 D1
+            strategy_gate_overrides=(
+                dict(_owner_spec.gate_overrides)
+                if _owner_spec is not None and _owner_spec.gate_overrides else None
+            ),
         )
 
         # R4-① regime feed divergence observe (2026-06-11): 엔진 geometry/preset 는 snapshot.regime
@@ -562,6 +593,47 @@ class Executor:
         _guard_block = self._apply_entry_guards(signal, grade_decision)
         if _guard_block is not None:
             return _guard_block
+
+        # S4 (전략층, §1.5 규칙 3 · §5.6-5③): 전략 내 동시 포지션 캡 — spec.sizing_policy.
+        # max_concurrent 선언 시 같은 (strategy_id, trade_style) 오픈 포지션이 캡 이상이면 차단
+        # (예: 전략R scout 난사 방지 — style별 동시 1개). 포트폴리오 캡 계열(전역 캡은 전략
+        # 무인지라 대체 불가). 구태그("") 포지션은 미집계(fail-open — 재시작 전 레거시 포지션이
+        # 신규 진입을 영구 잠그지 않는다. S5 귀속 누적 후 자연 해소).
+        if (
+            _owner_spec is not None
+            and _owner_spec.sizing_policy.max_concurrent is not None
+        ):
+            try:
+                _cap = int(_owner_spec.sizing_policy.max_concurrent)
+                _sig_style = str(getattr(signal, "trade_style", "") or "scalp").lower()
+                _held = sum(
+                    1 for _p in (context.open_positions or {}).values()
+                    if str(getattr(_p, "strategy_id", "") or "") == _owner_spec.strategy_id
+                    and str(getattr(getattr(_p, "trade_style", ""), "value",
+                                    getattr(_p, "trade_style", "")) or "").lower() == _sig_style
+                )
+                if _held >= _cap:
+                    if self._journal is not None:
+                        try:
+                            self._journal.append_event("strategy_max_concurrent_blocked", {
+                                "symbol": signal.symbol, "side": signal.side,
+                                "strategy_id": _owner_spec.strategy_id,
+                                "trade_style": _sig_style, "held": _held, "cap": _cap,
+                            })
+                        except Exception:  # noqa: BLE001
+                            pass
+                    return ExecutionReport(
+                        status="blocked",
+                        symbol=signal.symbol,
+                        reason=(f"strategy_max_concurrent: {_owner_spec.strategy_id}"
+                                f" {_sig_style} {_held}/{_cap}"),
+                        grade=grade_decision.grade,
+                    )
+            except Exception as _cap_exc:  # noqa: BLE001 — 캡 판정 실패는 진입을 막지 않는다(fail-open,
+                # 집계 오류가 주문경로를 깨지 않음 — 위험은 전역 캡·중복가드가 별도 커버).
+                # safety 검수 S2: 무로그 침묵 금지 — 지속 실패 시 캡 영구 무력화 가시화.
+                logger.warning("[strategy-layer] max_concurrent 캡 판정 실패(fail-open 진행): %s",
+                               _cap_exc)
 
         # ⭐ IMP-372 (2026-06-06) — 진입 stale 체결가 → 가짜 0분 TP1 → 학습오염 수정.
         # 진입 MARKET 이 signal.entry_price(=15m 캔들 close, 신호가)로 체결되던 버그
@@ -879,6 +951,8 @@ class Executor:
             # broker→Position enum 변환 enum-safe.
             trade_style=style,
             regime=_grade_regime,
+            # S4 (전략층, §5.6-8): 발화 소유 태그 carry → broker 가 Position 으로 복사·영속.
+            # S5 rollup by_strategy 귀속 + 전략 max_concurrent 집계의 토대. 미태깅은 ""(무영향).
         )
         # Overhaul P3 (2026-06-12, observe-only): zone 시나리오 구조좌표를 진입 request 에 동반 기록.
         # **유일 populate 사이트** — risk gate(아래) 前·broker submit 前이라 Position 까지 persist 되되
@@ -2031,12 +2105,25 @@ class Executor:
         if is_kelly_enabled():
             try:
                 base = float(self._settings.max_risk_per_trade_pct)
+                # S4 (전략층, §5.6-5④): 소유 전략의 kelly_fraction override(None=전역 half-Kelly).
+                _kelly_frac_override = None
+                try:
+                    _sid_k = str(getattr(signal, "strategy_id", "") or "")
+                    if _sid_k:
+                        from config.strategies import get_strategy as _gs_k
+                        _spec_k = _gs_k(_sid_k)
+                        if _spec_k is not None:
+                            _kelly_frac_override = _spec_k.sizing_policy.kelly_fraction
+                except Exception as _kf_exc:  # noqa: BLE001 — 전략층 조회 실패는 kelly 기존 경로 유지
+                    logger.warning("[strategy-layer] kelly override 조회 실패(전역 유지): %s", _kf_exc)
+                    _kelly_frac_override = None
                 kr = compute_kelly_size(
                     signal_name=getattr(signal, "engine_name", "") or "unknown",
                     equity=context.equity,
                     pnl_r_history=pnl_r_history,
                     fallback_pct=base,
                     trade_style=getattr(signal, "trade_style", None),  # S5(P2-1): cell 감사 라벨
+                    fraction_override=_kelly_frac_override,
                 )
                 if base > 0 and kr.risk_pct >= 0:
                     kelly_factor = kr.risk_pct / base

@@ -702,7 +702,7 @@ def test_r_fire_forces_scout_grade(monkeypatch, tmp_path):
     assert result.block is None
     assert result.grade_decision.grade == "C"
     assert result.grade_decision.allow_entry is True          # 차단 아님 — scout 진입
-    assert "R-fire scout" in result.grade_decision.reason
+    assert "scout_only 강제" in result.grade_decision.reason  # S4: spec.grade_curve 소비로 일반화
     assert any(et == "r_fire_scout_grade" and p["pre_grade"] == "A+" for et, p in events)
 
 
@@ -737,3 +737,111 @@ def test_r_fire_already_c_no_double_journal(monkeypatch, tmp_path):
     result = executor._run_initial_entry_gates(sig, None, object())
     assert result.grade_decision.grade == "C"
     assert "r_fire_scout_grade" not in events
+
+
+# ── S4 (전략층 §5.6): scout_only spec 소비 일반화 + 전략 max_concurrent 캡 ─────────
+def test_scout_only_spec_forces_c_even_for_e_fire(monkeypatch, tmp_path):
+    """S4 일반화: grade 강제의 근거 = fire_mode 하드코딩이 아니라 **소유 spec 의
+    grade_curve=='scout_only'** — scout_only 전략은 E-fire 라도 C 강제."""
+    executor = _s3_executor(tmp_path)
+    monkeypatch.setattr(executor, "_build_initial_entry_gate_stages",
+                        _s3_stage_builder(), raising=False)
+    sig = TradeSignal(symbol="BTCUSDT", side="long", entry_price=100, stop_loss=95,
+                      take_profit_1=105, take_profit_2=110, reason="t",
+                      analysis_score=85, strategy_id="R_research", fire_mode="E")
+    result = executor._run_initial_entry_gates(sig, None, object())
+    assert result.grade_decision.grade == "C"
+    assert result.grade_decision.allow_entry is True
+
+
+def test_unknown_strategy_id_no_force(monkeypatch, tmp_path):
+    """레지스트리에 없는 strategy_id(구 큐 잔재/롤백 후) = spec 부재 → 강제 금지(§6 parity)."""
+    executor = _s3_executor(tmp_path)
+    monkeypatch.setattr(executor, "_build_initial_entry_gate_stages",
+                        _s3_stage_builder(), raising=False)
+    sig = TradeSignal(symbol="BTCUSDT", side="long", entry_price=100, stop_loss=95,
+                      take_profit_1=105, take_profit_2=110, reason="t",
+                      analysis_score=85, strategy_id="GHOST_removed", fire_mode="R")
+    result = executor._run_initial_entry_gates(sig, None, object())
+    assert result.grade_decision.grade == "A+"
+
+
+def _s4_cap_harness(monkeypatch, tmp_path, positions):
+    """max_concurrent 캡 지점(entry_guards 직후)까지 도달하는 최소 하니스."""
+    settings = Settings(paper_positions_path=tmp_path / "p.json",
+                        paper_order_log=tmp_path / "o.jsonl").validate()
+    broker = PaperBroker(settings)
+    executor = Executor(settings, broker, RiskEngine(settings))
+    monkeypatch.setattr(
+        executor, "_run_initial_entry_gates",
+        lambda sig, snapshot, tier_policy, **kw: types.SimpleNamespace(
+            block=None, gate_score=85.0, q_cutoff=60,
+            grade_decision=GradeDecision("C", True, "scout")),
+        raising=False)
+    monkeypatch.setattr(executor, "_apply_entry_guards", lambda sig, gd: None)
+    context = RiskContext(equity=10_000.0, open_positions=positions,
+                          mark_prices={"BTCUSDT": 100})
+    return executor, context
+
+
+def test_strategy_max_concurrent_blocks_same_style(monkeypatch, tmp_path):
+    """전략R(max_concurrent=1) — 같은 (strategy_id, style) 오픈 포지션 존재 시 차단(§1.5 규칙 3)."""
+    held = {"ETHUSDT": types.SimpleNamespace(strategy_id="R_research", trade_style="scalp")}
+    executor, context = _s4_cap_harness(monkeypatch, tmp_path, held)
+    sig = TradeSignal(symbol="BTCUSDT", side="long", entry_price=100, stop_loss=95,
+                      take_profit_1=105, take_profit_2=110, reason="t", analysis_score=85,
+                      strategy_id="R_research", fire_mode="R")
+    report = executor.execute_signal(sig, context)
+    assert report.status == "blocked"
+    assert "strategy_max_concurrent" in report.reason
+
+
+def _s4_downstream_sentinel(monkeypatch, executor):
+    """캡 통과 증거 — 캡 바로 하류(reprice→seq)에 도달하면 고유 reason 으로 차단."""
+    monkeypatch.setattr(
+        executor_module, "evaluate_entry_reprice",
+        lambda sig, risk_context, snapshot, *, enabled: RepriceResult(
+            REPRICE_OK, sig, live_ref=100.0, drift_bps=0.0,
+            threshold_bps=30.0, reason="test_ok"))
+    monkeypatch.setattr(
+        executor, "_apply_seq_gate",
+        lambda sig, snapshot, fire_ts, original_entry_price, grade_decision, tier_policy: (
+            ExecutionReport(status="blocked", symbol=sig.symbol, reason="sentinel_reached"),
+            1.0, "ENTER_NOW"))
+
+
+def test_strategy_max_concurrent_ignores_other_style_and_untagged(monkeypatch, tmp_path):
+    """다른 style·미태깅("") 포지션은 캡 미집계(fail-open — 레거시 포지션이 신규를 안 잠금)."""
+    held = {
+        "ETHUSDT": types.SimpleNamespace(strategy_id="R_research", trade_style="swing"),
+        "XRPUSDT": types.SimpleNamespace(strategy_id="", trade_style="scalp"),
+    }
+    executor, context = _s4_cap_harness(monkeypatch, tmp_path, held)
+    _s4_downstream_sentinel(monkeypatch, executor)
+    sig = TradeSignal(symbol="BTCUSDT", side="long", entry_price=100, stop_loss=95,
+                      take_profit_1=105, take_profit_2=110, reason="t", analysis_score=85,
+                      strategy_id="R_research", fire_mode="R")
+    report = executor.execute_signal(sig, context)
+    assert report.reason == "sentinel_reached"   # 캡 통과(미차단) 후 하류 도달
+
+
+def test_no_cap_when_spec_has_no_max_concurrent(monkeypatch, tmp_path):
+    """max_concurrent 미선언 전략(전략A) = 캡 무발동(전역 캡만)."""
+    held = {"ETHUSDT": types.SimpleNamespace(strategy_id="A_pullback_swing", trade_style="scalp")}
+    executor, context = _s4_cap_harness(monkeypatch, tmp_path, held)
+    _s4_downstream_sentinel(monkeypatch, executor)
+    sig = TradeSignal(symbol="BTCUSDT", side="long", entry_price=100, stop_loss=95,
+                      take_profit_1=105, take_profit_2=110, reason="t", analysis_score=85,
+                      strategy_id="A_pullback_swing", fire_mode="E")
+    report = executor.execute_signal(sig, context)
+    assert report.reason == "sentinel_reached"
+
+
+def test_order_request_carries_strategy_tags():
+    """OrderRequest/Position 태그 필드 계약(S5 귀속 토대) — default "" 하위호환."""
+    from engine.execute.execution.base import OrderRequest, OrderSide
+    req = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=1.0,
+                       strategy_id="A_pullback_swing", fire_mode="E")
+    assert req.strategy_id == "A_pullback_swing" and req.fire_mode == "E"
+    bare = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=1.0)
+    assert bare.strategy_id == "" and bare.fire_mode == ""

@@ -147,10 +147,12 @@ def test_env_override_grade_min(monkeypatch):
 
 
 def test_env_override_invalid_falls_back(monkeypatch):
+    """S4 quant F2 봉합으로 의미론 교정: garbage env = env 층 무시(fall-through) —
+    구 동작(baseline 격하)은 YAML 셀 설정을 무음으로 끌어내리는 결함이었다. 셀값 유지가 옳다."""
+    clean = tr.resolve("BTCUSDT", "scalp", "neutral")
     monkeypatch.setenv("CRYPTO_TH__GRADE_MIN", "not_a_number")
     profile = tr.resolve("BTCUSDT", "scalp", "neutral")
-    # baseline returned by _coerce when conversion fails
-    assert profile["grade_min"] == tr._BASELINE_THRESHOLDS["grade_min"]
+    assert profile["grade_min"] == clean["grade_min"]   # 셀값 보존(무시), baseline 격하 아님
 
 
 def test_env_override_bool_truthy(monkeypatch):
@@ -262,3 +264,90 @@ def test_kwargs_spread_no_collision():
 
     result = consumer(**profile)
     assert result == 50  # BTC scalp neutral grade_min (YAML 튜닝 2026-05-24)
+
+
+# ── S4 (전략층 §5.6-3): strategy_overrides 계층 — env > strategy > 학습 > YAML ────
+def test_strategy_overrides_beat_cell_value():
+    base = tr.resolve("BTCUSDT", "scalp", "neutral")
+    out = tr.resolve("BTCUSDT", "scalp", "neutral",
+                     strategy_overrides={"grade_min": base["grade_min"] + 12})
+    assert out["grade_min"] == base["grade_min"] + 12
+    # 다른 키는 무변경(per-key 삽입)
+    assert out["atr_sl_mult"] == base["atr_sl_mult"]
+
+
+def test_env_beats_strategy_override(monkeypatch):
+    """불변규약 1: explicit env 최우선."""
+    monkeypatch.setenv("CRYPTO_TH__GRADE_MIN", "91")
+    out = tr.resolve("BTCUSDT", "scalp", "neutral", strategy_overrides={"grade_min": 40})
+    assert out["grade_min"] == 91
+
+
+def test_strategy_override_beats_learned(monkeypatch):
+    """번들 선언 > 전역 학습값(engine_params) — 전략 계약이 전역 학습에 안 밀림."""
+    from engine.decide.grade import engine_params_store as eps
+    monkeypatch.setattr(eps, "get_override",
+                        lambda key: 33 if key == "grade_min" else None)
+    out = tr.resolve("BTCUSDT", "scalp", "neutral", strategy_overrides={"grade_min": 77})
+    assert out["grade_min"] == 77
+    learned_only = tr.resolve("BTCUSDT", "scalp", "neutral")
+    assert learned_only["grade_min"] == 33
+
+
+def test_strategy_override_coerced_and_none_ignored():
+    out = tr.resolve("BTCUSDT", "scalp", "neutral",
+                     strategy_overrides={"grade_min": "70", "adx_min": None})
+    assert out["grade_min"] == 70 and isinstance(out["grade_min"], int)
+    base = tr.resolve("BTCUSDT", "scalp", "neutral")
+    assert out["adx_min"] == base["adx_min"]        # None 값 = 미선언 취급
+
+
+def test_tier_policy_passes_strategy_gate_overrides(monkeypatch):
+    """resolve_tier_policy 경유 grade_min → entry_score_min 반영(§5.6-4)."""
+    from engine.infra.policy.tier_policy_resolver import resolve_tier_policy
+    for k in ("CRYPTO_POLICY_ENTRY_MIN_BTC", "CRYPTO_POLICY_ENTRY_MIN_MAJOR"):
+        monkeypatch.delenv(k, raising=False)
+    base = resolve_tier_policy("BTCUSDT", "scalp", "neutral")
+    injected = resolve_tier_policy("BTCUSDT", "scalp", "neutral",
+                                   strategy_gate_overrides={"grade_min": base.entry_score_min + 9})
+    assert injected.entry_score_min == base.entry_score_min + 9
+
+
+def test_garbage_override_layer_falls_through_not_baseline(monkeypatch):
+    """S4 quant F2 봉합: override 층 coerce 실패 = 그 층 무시(fall-through) — YAML/셀값을
+    baseline 으로 무음 격하하지 않는다. (env 층·strategy 층 동일 규칙.)"""
+    base = tr.resolve("BTCUSDT", "scalp", "neutral")
+    # strategy 층: list-baseline 키에 scalar 선언 → 층 무시 → 셀값 유지
+    out = tr.resolve("BTCUSDT", "scalp", "neutral", strategy_overrides={"rsi_long": 55})
+    assert out["rsi_long"] == base["rsi_long"]
+    # env 층: garbage → 층 무시 → strategy 층이 이어받음
+    monkeypatch.setenv("CRYPTO_TH__GRADE_MIN", "garbage")
+    out2 = tr.resolve("BTCUSDT", "scalp", "neutral", strategy_overrides={"grade_min": 72})
+    assert out2["grade_min"] == 72
+
+
+def test_try_coerce_absorbs_overflow_not_escape():
+    """deep-review S3: int-키에 inf/1e999 는 int() OverflowError → (False,None) 흡수(그 층 무시).
+    구 코드는 OverflowError 가 resolve() 밖까지 전파돼 스캔 loud-fail."""
+    from engine.decide.grade import threshold_resolver as gtr
+    assert gtr._try_coerce("adx_min", "1e999") == (False, None)
+    assert gtr._try_coerce("adx_min", float("inf")) == (False, None)
+    assert gtr._try_coerce("grade_min", float("nan")) == (False, None)
+    # 정상값은 여전히 통과
+    ok, val = gtr._try_coerce("adx_min", "25")
+    assert ok and val == 25
+
+
+def test_inf_env_override_falls_through_no_crash(monkeypatch):
+    """CRYPTO_TH__ADX_MIN=1e999 가 resolve() 를 깨지 않고 층 무시로 흡수(셀값 유지)."""
+    clean = tr.resolve("BTCUSDT", "scalp", "neutral")
+    monkeypatch.setenv("CRYPTO_TH__ADX_MIN", "1e999")
+    out = tr.resolve("BTCUSDT", "scalp", "neutral")   # 예외 없이 반환
+    assert out["adx_min"] == clean["adx_min"]
+
+
+def test_inf_strategy_override_falls_through(monkeypatch):
+    clean = tr.resolve("BTCUSDT", "scalp", "neutral")
+    out = tr.resolve("BTCUSDT", "scalp", "neutral",
+                     strategy_overrides={"adx_min": float("inf")})
+    assert out["adx_min"] == clean["adx_min"]   # inf 층 무시(baseline 격하 아님)

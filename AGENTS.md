@@ -1,8 +1,8 @@
 # CRYPTO PROJECT - Agent Instructions
 
 > **⭐ 상속 체인 (2026-07-02 공통/전용 분리):** 범용 지침은 **`~/aibrain/main/` 통합 키트**를 상속한다 —
-> `instructions/MAIN.md`(핵심5+15원칙, 모든 프로젝트 공용) · `instructions/PIPELINE.md`(자료조사→설계→구현→검수→보완 5단계 × 에이전트 × 도구 × flow) · `agents/`(DOCTRINE 규율·ROLES 원형·DISPATCH 소환·REVIEW 검수·deep-review.js). 전역 에이전트 `~/.claude/agents/`(code-reviewer·test-auditor)는 모든 프로젝트 자동 소환.
-> **본 AGENTS.md는 그 위에 CRYPTO 도메인 delta만 정의한다** — 실거래 red line·endpoint allowlist·skeleton-first work method·review_priority 영역·domain skill routing. 충돌 시 이 파일(도메인) 우선, 그 외 범용은 aibrain MAIN.md. 자산 흡수·환류 = `~/aibrain/guide/`(INDEX 허브·LEDGER 원장·CONTRIBUTION_LOOP).
+> `instructions/PRINCIPLES.md`(핵심5+15원칙+엔지니어링 A~I+목표계약+품질 하네스, 모든 프로젝트 공용) · `instructions/PIPELINE.md`(자료조사→설계→구현→검수→보완 5단계 × 에이전트 × 도구 × flow) · `agents/AGENTS.md`(규율·원형·소환·검수 통합·deep-review.js). 전역 에이전트 `~/.claude/agents/`(code-reviewer·test-auditor)는 모든 프로젝트 자동 소환.
+> **본 AGENTS.md는 그 위에 CRYPTO 도메인 delta만 정의한다** — 실거래 red line·endpoint allowlist·skeleton-first work method·review_priority 영역·domain skill routing. 충돌 시 이 파일(도메인) 우선, 그 외 범용은 aibrain PRINCIPLES.md. 자산 흡수·환류 = `~/aibrain/guide/`(INDEX 허브·LEDGER 원장·GUIDE §2 환류).
 
 ## Project Root
 
@@ -274,7 +274,7 @@ Vetting Gate(8범주) + 대표님 승인 원칙 불변.
 > AGENTS/CLAUDE/_SHARED_DOCTRINE/Capability Map 에 fold ⑥4 code guard 불변("최고급"≠가드 완화).
 
 > **Standing CONTRIBUTION loop — outbound (대표님 2026-06-27).** aibrain 은 양방향: 이 프로젝트가 교차프로젝트
-> 재사용 자산(스킬/훅/도리/방법론/도구)을 완성하면 위로 승격한다. SSOT=`~/aibrain/guide/CONTRIBUTION_LOOP.md`.
+> 재사용 자산(스킬/훅/도리/방법론/도구)을 완성하면 위로 승격한다. SSOT=`~/aibrain/guide/GUIDE.md` §2.
 > ①완성 시 "repo 밖에서도 유용?" 자문 ②일반화(경로/심볼/키 제거 — 구체 원본은 여기 유지) ③`~/aibrain/main/
 > instructions/`(범용) 또는 `domains/<d>/`(도메인) + frontmatter `origin: project:crypto`·`maturity`
 > ④`~/aibrain/guide/LEDGER.md` §1-c 등록. 게이트 아닌 상시 자문 — code guards 불변.
@@ -365,7 +365,16 @@ back by removing the block from `.claude/settings.json`.
 - Do not perform broad formatting-only rewrites.
 - Do not rename public modules, dataclasses, enums, or config keys unless the task explicitly requires it.
 - Prefer the smallest coherent patch that satisfies the active Phase objective.
-- **File placement (SSOT = `pipeline/board/DOC_PLACEMENT.md`).** New code goes to its layer folder, not the repo root: domain logic → `engine/<layer>/`, app/runtime → `bot_app/`, ops/analysis scripts → `scripts/<category>/` (analysis·research·ops·diagnostics·llm·viz), tests → `tests/`. Root holds only entrypoints (`main.py`·`bot.py`·`backtest.py`) + config. New `.md` follows the DOC_PLACEMENT SSOT table and carries the required frontmatter (`type`/`status`/`updated`/`tags`).
+- **File placement (SSOT = `pipeline/board/DOC_PLACEMENT.md`) — 루트 신설 금지 앵커.** 새 파일은 아래 유형→지정위치로만. 어디에도 안 맞으면 **만들지 마라**(임시=scratchpad·`/tmp`).
+  | 유형 | 지정 위치 |
+  |---|---|
+  | 도메인 로직 .py | `engine/<layer>/<pkg>/` (app/runtime=`bot_app/`) |
+  | 운영·분석·진단·시각화 **코드** .py | `scripts/<analysis\|research\|ops\|diagnostics\|llm\|viz>/` |
+  | **렌더된 시각화 산출물**(.html·.svg·.png 다이어그램) | `docs/architecture/` + README 표 등록. 같은 주제=기존 파일 **갱신**(신설 X) |
+  | 설계·자료조사 .md | `flow/<layer>/<pkg>/` (패키지당 누적, 새 파일 X) + frontmatter |
+  | 세션 결과 .md | `pipeline/results/session_<날짜>_<주제>.md` + frontmatter |
+  | 테스트 | `tests/test_<대상>.py` |
+  Root holds only entrypoints (`main.py`·`bot.py`·`backtest.py`) + config. 위반 전례: 루트 `pipeline_3d.html`(2026-07-03, docs/architecture/로 이관됨).
 
 ## Dependency Discipline
 

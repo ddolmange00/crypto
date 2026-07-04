@@ -16,7 +16,7 @@ candidate -> max() -> build_entry_decision -> maybe_enqueue_scenario -> scenario
 (build_scenario_signal 이 좌표 재산출) -> executor. ``EntryPlanBuilder`` 가 붙이는 ``entry_plan`` 도
 라이브에서 미소비(fire 가 자체 plan 재부착)다 = handoff 메타데이터일 뿐. 따라서 2-leg/blended-평단 RR
 같은 진입 *결정* 로직은 이 facade 가 아니라 **scenario enqueue/fire 경로**에 얹어야 한다(facade 에만
-얹으면 dead data = 이중구현 함정). 상세 = flow/execute/entry/plan.md.
+얹으면 dead data = 이중구현 함정). 상세 = flow/07_entry/structure.md.
 """
 
 from engine.execute.entry.types import (

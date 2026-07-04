@@ -204,7 +204,7 @@ def evolve_min_ts() -> str:
 
 
 # ── WFA(purged walk-forward) 게이트 튜너블 (S1 — in-sample snooping 차단) ──────────
-# 설계: flow/learn/ai_native/WFA_GATE_DESIGN.md (§8 권위 알고리즘, Codex thread 019eed8e).
+# 설계: flow/10_learn/structure.md (§8 권위 알고리즘, Codex thread 019eed8e).
 # 기본값=문헌 prior(López de Prado purged WFA·CLT 하한, 0-A) — 데이터 튜닝은 봇 ON 후 제일 마지막.
 
 
@@ -608,7 +608,7 @@ def _walk_forward_gate(
 ) -> tuple[dict[str, float], Optional[str], str]:
     """S1: purged walk-forward acceptance gate — in-sample snooping 차단(hygiene gate).
 
-    설계 SSOT: flow/learn/ai_native/WFA_GATE_DESIGN.md §8 (Codex thread 019eed8e).
+    설계 SSOT: flow/10_learn/structure.md §8 (Codex thread 019eed8e).
 
     train(close_ts<=t_cut) fold 에서 weapon delta 산출 → OOS(open_ts>t_cut+embargo) fold 에 *동일
     산식*을 재적용(min_cell→min_oos)해 **방향일치**(train·OOS delta 부호 동일)한 delta 만 통과

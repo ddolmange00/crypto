@@ -135,6 +135,10 @@ class OrderRequest:
     exit_target_density: int = 0                       # = ZoneScenario.density (B2 target zone 다양성)
     scenario_basis: str = ""                           # 출처 태그 e.g. "zone_scenario:<engine>"
     scenario_type: str = ""                            # = ZoneScenario.scenario_type (출구 라우팅/cohort 귀속 라벨, record-only)
+    # S4 (전략층, STRATEGY_LAYER_DESIGN §5.6-8): 발화 소유 태그 — broker 가 Position 으로 복사.
+    # signal_engine carry 선례와 동일 패턴. S5 rollup by_strategy 귀속 + 전략 max_concurrent 집계 토대.
+    strategy_id: str = ""                              # 소유 전략 (예: "A_pullback_swing", ""=미태깅)
+    fire_mode: str = ""                                # "E"|"R"(발화 모드, §1.5), ""=미태깅
 
     def __post_init__(self) -> None:
         if self.quantity <= 0:
@@ -228,6 +232,10 @@ class Position:
     exit_target_density: int = 0                       # = ZoneScenario.density
     scenario_basis: str = ""                           # 출처 태그 e.g. "zone_scenario:<engine>"
     scenario_type: str = ""                            # = ZoneScenario.scenario_type (출구 라우팅/cohort 귀속 라벨, record-only)
+    # S4 (전략층): 발화 소유 태그 — OrderRequest 에서 복사(첫 진입만, add-on/leg2 는 leg1 태그 보존).
+    # S5 rollup by_strategy 귀속 + 전략 max_concurrent 집계용. 구버전 디스크 복원 = ""(미태깅, 하위호환).
+    strategy_id: str = ""
+    fire_mode: str = ""
 
     def __post_init__(self) -> None:
         # IMP-SLLOCK: SL mutation 직렬화용 per-position RLock. dataclass field 가 아닌

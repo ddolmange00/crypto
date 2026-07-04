@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CRYPTO_PROJECT — 매매 파이프라인 & 파일구조</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --panel2:#1d2129; --line:#2a2f3a;
+    --text:#e8eaed; --sub:#9aa2b1; --mute:#6b7280;
+    --accent:#5b8cff; --accent-dim:#22304f;
+    --warn:#e0a13c; --warn-dim:#3d3120;
+    --danger:#e0546b; --danger-dim:#3a1f27; --danger-line:#5a2e3a;
+    --mono:'SF Mono',ui-monospace,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box;}
+  body{
+    margin:0; background:var(--bg); color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;
+    padding:40px 20px 60px;
+  }
+  .wrap{max-width:1080px; margin:0 auto;}
+  code{font-family:var(--mono);}
+  .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);}
+
+  /* header */
+  .header{display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:10px; margin-bottom:6px; border-bottom:1px solid var(--line); padding-bottom:16px;}
+  .header h1{font-size:21px; font-weight:700; letter-spacing:-0.3px; margin:0;}
+  .header .meta{font-size:12px; color:var(--sub); margin-top:5px;}
+  .badge{font-size:11px; color:var(--danger); border:1px solid var(--danger-line); background:var(--danger-dim); padding:5px 11px; border-radius:6px; font-weight:600; white-space:nowrap;}
+
+  /* entry points */
+  .entry{display:flex; gap:9px; align-items:center; flex-wrap:wrap; margin:20px 0 6px; font-size:12.5px; color:var(--sub);}
+  .chip{background:var(--panel2); border:1px solid var(--line); padding:3px 9px; border-radius:5px; color:var(--text); font-family:var(--mono); font-size:12px;}
+
+  /* section label */
+  .section-label{font-size:12px; color:var(--sub); font-weight:700; margin:26px 0 10px; letter-spacing:0.1px;}
+  .section-label .hint{font-weight:400; color:var(--mute);}
+
+  /* pipeline */
+  .pipeline{display:flex; flex-wrap:wrap; align-items:stretch;}
+  .stage{
+    flex:1 1 135px; min-width:130px; max-width:165px;
+    background:var(--panel); border:1px solid var(--accent-dim); border-top:3px solid var(--accent);
+    border-radius:9px; padding:12px 13px; margin:4px;
+  }
+  .stage .name{font-size:12.5px; font-weight:700; letter-spacing:0.2px;}
+  .stage .sub{font-size:10.5px; color:var(--sub); margin-top:4px; line-height:1.4;}
+  .stage .path{font-size:9.5px; color:var(--mute); margin-top:7px; font-family:var(--mono); line-height:1.4;}
+  .arrow{display:flex; align-items:center; color:var(--mute); font-size:15px; padding:0 2px;}
+
+  /* strategy layer */
+  .strategy-box{margin-top:6px; padding:16px 18px; background:var(--panel); border:1px solid var(--line); border-radius:10px;}
+  .strategy-box .head{display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:12px;}
+  .strategy-box .head .title{font-size:13px; font-weight:700;}
+  .strategy-box .head .title .hint{color:var(--mute); font-weight:400; font-size:11.5px;}
+  .strategy-box .head .status{font-size:11px; color:var(--warn);}
+  .strategy-grid{display:grid; grid-template-columns:repeat(4,1fr); gap:10px;}
+  .strategy-card{background:var(--panel2); border:1px solid var(--line); border-radius:8px; padding:11px 12px;}
+  .strategy-card.dim{border-color:var(--warn-dim); opacity:0.8;}
+  .strategy-card .id{font-size:12.5px; font-weight:700;}
+  .strategy-card .desc{font-size:10.5px; color:var(--sub); margin-top:3px;}
+  .strategy-card .eng{font-size:9.5px; color:var(--mute); margin-top:6px;}
+  .strategy-card .eng.warn{color:var(--warn);}
+
+  /* s-slice callout */
+  .callout{margin-top:12px; padding:12px 14px; background:var(--panel2); border:1px dashed var(--line); border-radius:8px; font-size:11px; color:var(--sub); line-height:1.7;}
+  .callout b{color:var(--text);}
+  .callout .tag{display:inline-block; font-family:var(--mono); font-size:10px; background:var(--bg); border:1px solid var(--line); border-radius:4px; padding:1px 6px; margin-right:5px; color:var(--accent);}
+
+  /* two column */
+  .two-col{display:grid; grid-template-columns:1.35fr 1fr; gap:14px; margin-top:22px;}
+  @media(max-width:700px){ .two-col{grid-template-columns:1fr;} .strategy-grid{grid-template-columns:repeat(2,1fr);} }
+
+  .card{background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px 18px;}
+  .card .title{font-size:13px; font-weight:700; margin-bottom:3px;}
+  .card .title .hint{color:var(--mute); font-weight:400; font-size:11px;}
+  .card .desc{font-size:10.5px; color:var(--sub); margin-bottom:12px;}
+  .action-chips{display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px;}
+  .action-chip{font-size:10.5px; background:var(--panel2); border:1px solid var(--line); border-radius:5px; padding:4px 9px; font-family:var(--mono);}
+  .card .note{font-size:10.5px; color:var(--sub); line-height:1.6;}
+  .card .note code{color:var(--text);}
+
+  .safety{background:var(--danger-dim); border:1px solid var(--danger-line);}
+  .safety .title{color:var(--danger);}
+  .safety-list{display:flex; flex-direction:column; gap:8px; font-size:10.5px; color:#f0d5da; line-height:1.5;}
+  .safety-list code{color:#ffd9df;}
+
+  /* footer */
+  .footer{margin-top:20px; font-size:10.5px; color:var(--mute); display:flex; gap:20px; flex-wrap:wrap; border-top:1px solid var(--line); padding-top:16px;}
+  .footer code{color:var(--sub);}
+  .stamp{margin-top:22px; font-size:10px; color:var(--mute); text-align:right;}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <h1 class="sr-only">CRYPTO_PROJECT 코인선물 자동매매 시스템의 실제 파일 구조, Observe→Scenario→Thesis→RiskGate→Execution→Manage→Learn 단일 주문 경로, 전략 번들층(A/B/Z/R), 포지션 관리 8액션, 실거래 차단 안전장치, 전략층 S-slice 진행상황을 보여주는 다이어그램</h1>
+
+  <div class="header">
+    <div>
+      <h1>CRYPTO_PROJECT — 매매 파이프라인 &amp; 파일구조</h1>
+      <div class="meta">실코드 기준(bot_app/scan.py · engine/ · config/strategies.py · flow/STRATEGY_LAYER_DESIGN.md) · 2026-07-03 확인</div>
+    </div>
+    <div class="badge">실거래 완전 차단 · paper / testnet 전용</div>
+  </div>
+
+  <div class="entry">
+    <span style="color:var(--mute);">실행 진입점</span>
+    <span class="chip">bot.py</span><span style="color:var(--mute);">(Telegram 상시봇)</span>
+    <span style="color:var(--mute);">·</span>
+    <span class="chip">main.py --once</span><span style="color:var(--mute);">(1회 스캔)</span>
+    <span style="color:var(--mute);">→ 오케스트레이션</span>
+    <span class="chip">bot_app/scan.py</span>
+  </div>
+
+  <div class="section-label">주문 단일경로 <span class="hint">— 전략은 우회 불가(코드 가드), 이미 live 배선 완료</span></div>
+  <div class="pipeline">
+    <div class="stage"><div class="name">OBSERVE</div><div class="sub">시장분석 · 지지저항</div><div class="path">observe/scanner, analysis, regime</div></div>
+    <div class="arrow">&rarr;</div>
+    <div class="stage"><div class="name">SCENARIO</div><div class="sub">차트패턴 · 시나리오화</div><div class="path">decide/scenario, signal(30+엔진)</div></div>
+    <div class="arrow">&rarr;</div>
+    <div class="stage"><div class="name">THESIS</div><div class="sub">매매논거 구성</div><div class="path">decide/thesis</div></div>
+    <div class="arrow">&rarr;</div>
+    <div class="stage"><div class="name">RISK GATE</div><div class="sub">킬스위치 · 사이징 · 상관</div><div class="path">risk/risk(kelly · correlation · kill_switch)</div></div>
+    <div class="arrow">&rarr;</div>
+    <div class="stage"><div class="name">EXECUTION</div><div class="sub">발주 · 게이트 · 체결</div><div class="path">execute/execution, entry</div></div>
+    <div class="arrow">&rarr;</div>
+    <div class="stage"><div class="name">MANAGE</div><div class="sub">보유 포지션 관리</div><div class="path">manage/manage, monitor</div></div>
+    <div class="arrow">&rarr;</div>
+    <div class="stage"><div class="name">LEARN</div><div class="sub">귀속 · 오답노트 · 리뷰</div><div class="path">learn/review, ai_native</div></div>
+  </div>
+
+  <div class="section-label" style="margin-bottom:0;">전략 번들층</div>
+  <div class="strategy-box">
+    <div class="head">
+      <div class="title">config/strategies.py <span class="hint">— 의견 생산자(StrategyOpinion), 주문엔진 아님</span></div>
+      <div class="status">S1 · S2 완료 · S3(국면조건 소비) 다음 세션 시작점</div>
+    </div>
+    <div class="strategy-grid">
+      <div class="strategy-card">
+        <div class="id">전략A</div>
+        <div class="desc">순국면 눌림목 스윙</div>
+        <div class="eng">TrendPullback 등 4개 엔진 · swing</div>
+      </div>
+      <div class="strategy-card">
+        <div class="id">전략B</div>
+        <div class="desc">breakout-retest 데이</div>
+        <div class="eng">DonchianVolBreakout 등 10개 엔진 · day</div>
+      </div>
+      <div class="strategy-card dim">
+        <div class="id">전략Z</div>
+        <div class="desc">counter-extreme fade</div>
+        <div class="eng warn">정비중 OFF (paper &minus;12R)</div>
+      </div>
+      <div class="strategy-card">
+        <div class="id">전략R</div>
+        <div class="desc">탐사 (무소속 신호 흡수)</div>
+        <div class="eng">catchall · scout_only 사이징</div>
+      </div>
+    </div>
+
+    <div class="callout">
+      <b>S-slice 진행상황</b> — 발주(paper/testnet 체결)는 전략층과 무관하게 이미 진행 중이다. 각 슬라이스가 바꾸는 것:<br>
+      <span class="tag">S1</span>선언만, 소비자 0 (무해) &nbsp;·&nbsp;
+      <span class="tag">S2</span>scan 단계 소속 태깅, <b>행동불변</b> (완료) &nbsp;·&nbsp;
+      <span class="tag">S3</span><b>첫 행동변화</b> — 전략A 역국면 dip 진입을 실제 차단 (다음 세션) &nbsp;·&nbsp;
+      <span class="tag">S4</span>게이트 임계 · 사이징 · 관리 프로파일을 전략별로 주입 (이후)<br>
+      → S3·S4는 "발주 가능/불가능"이 아니라 이미 살아있는 발주 경로의 <b>필터링 폭과 사이징</b>을 전략별로 정교화하는 단계.
+    </div>
+  </div>
+
+  <div class="two-col">
+    <div class="card">
+      <div class="title">⑤ 포지션관리 상세 <span class="hint">— engine/manage/manage/</span></div>
+      <div class="desc">전부 완료 · live 고정 (수치 튜닝만 Stage 2 잔여)</div>
+      <div class="action-chips">
+        <span class="action-chip">TIGHTEN_SL</span>
+        <span class="action-chip">TRAIL_LOOSE</span>
+        <span class="action-chip">TRAIL_TIGHT</span>
+        <span class="action-chip">EXTEND_HORIZON</span>
+        <span class="action-chip">DOWNGRADE_HORIZON</span>
+        <span class="action-chip">PARTIAL_EXIT</span>
+        <span class="action-chip">FULL_EXIT</span>
+        <span class="action-chip">ADD_PARTIAL</span>
+      </div>
+      <div class="note">
+        <code>engine/learn/ai_native/</code>(LLM)이 관리액션을 <b style="color:var(--text);">제안</b> →
+        <code>position_monitor.py</code> · <code>stop_tighten_guard.py</code> · <code>partial_exit.py</code> · <code>chandelier_stop.py</code> 등
+        결정적 정책이 <b style="color:var(--text);">최종 승인 · 클램프</b>한다. 안전 제약 충돌 시 정책이 항상 LLM 출력을 덮는다.
+      </div>
+    </div>
+
+    <div class="card safety">
+      <div class="title">불변 안전장치 <span class="hint" style="color:var(--sub);">— 코드 가드 (무조건)</span></div>
+      <div class="safety-list">
+        <div>① mainnet 실주문 영구 차단 — 서명 · 전송 전 <code>RuntimeError</code></div>
+        <div>② <code>kill_switch.py</code> — should_block_entry/exit 우회 금지</div>
+        <div>③ 심볼 제한 — <code>config/settings.py</code> (기본 BTCUSDT · ETHUSDT)</div>
+        <div>④ 주문 단일경로 — broker/executor 직접호출 · Thesis 우회 금지</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="footer">
+    <span>브로커: <code>paper_broker.py</code>(섀도우 기본러너, 메인넷 가격기반) · <code>binance_virtual.py</code>(테스트넷 데모)</span>
+    <span>알림: <code>engine/infra/notify/telegram.py</code></span>
+    <span>학습: <code>engine/learn/review/</code>(data_rollup · mistake_ledger · attribution)</span>
+  </div>
+
+  <div class="stamp">CRYPTO_PROJECT 실코드 대조 확인 · 2026-07-03</div>
+
+</div>
+</body>
+</html>

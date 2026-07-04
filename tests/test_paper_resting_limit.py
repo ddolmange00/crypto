@@ -1,6 +1,6 @@
 """S4 (2026-06-29) — PaperBroker resting LIMIT 시뮬 (섀도우 ladder leg2/maker 검증).
 
-설계 SSOT = flow/execute/execution/PAPER_RESTING_LIMIT_DESIGN.md.
+설계 SSOT = flow/07_entry/structure.md.
 핵심: post-only LIMIT → resting(NEW), monitor tick mark cross → 체결(메인넷-가격, testnet X).
 검수보완: 무조건 resting(③)·parent 존재검사 고아차단(②)·kill 게이트(⑦)·simulate-after-SL 순서(#4).
 """

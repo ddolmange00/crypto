@@ -1,0 +1,43 @@
+---
+type: design
+status: active
+updated: 2026-07-04
+component: entry
+tags: [crypto, entry, plan]
+---
+
+# 07_entry — 작업 계획
+
+> `structure.md` = 최종 형태 권위. 이 파일 = 거기 도달하는 작업 계획(날짜 누적).
+> ★★review_priority(order-path·사이징·broker) — 각 order-path 변경은 2-lens REFUTE(safety-reviewer + quant-reviewer) 필수.
+
+## 개편 슬라이스
+1. **RR 하드컷 폐지 → EV 판단** — 현재 RR≥1.0 3중 강제(SEQ_LIVE_RR_MIN 1.3·RR_ABS_MIN 1.0·blended)를 EV=승률×RR로 대체. -EV 하드플로어(coord·min_sl·risk·kill)만 하드 차단.
+2. **분위수 등급 + scout-tier**(§a 녹이기) — `grade.py classify_grade` binary cutoff 폐기→분위수 등급, `grade_sizing.py` 3-tier 이산→연속 곡선 + scout(C 0.25×≠0). 단조 불변식 유지(test_grade_threshold_contract). 0-fill 즉효.
+3. **side-neutral 셋업품질 게이트** — `_apply_setup_quality_gate` cond_sat(IMP-255)을 진입 score 권위로, confluence 방향점수는 soft tilt(±)로 강등(방향 채점 매립=도리#1 위반 방지, G1 심층해부).
+4. **심볼당 방향 충돌 순노출 조정** — duplicate_position_guard 이진 차단 → 순노출 조정 신설.
+5. **반응형 데이터 경로 배선** — 06_reactive `tier1_dispatcher`→`execute_signal`을 게이트/사이징 경로에 정식 배선(scenario와 동일 게이트).
+6. **coid 멱등**(구현완료·sign-off 대기) — deterministic coid + lost-response reconcile, seam :933 pass-through.
+7. **paper resting LIMIT 시뮬**(S4a~S4e) — 섀도우에서 ladder leg2·maker 진입 검증(binance_virtual 전환 아님).
+
+## 흡수 이력 (구 flow distill — 2026-07-04 재편)
+### execute/entry (facade — 미러 스윕 #10, S0/S1=0)
+- scan 엔진 → 진입 후보 정규화 facade(`MarketContext→SignalResult→EntryScenario→EntryDecision→EntryPlan`). broker/risk/submit 미접촉 data-only. EntryEngine 게이트 DORMANT(`for_executor_handoff`), entry_plan dead-data — 진짜 결정 downstream. **blended-RR hook=scenario 경로**(facade 아님).
+
+### execute/execution (발주·브로커 — 미러 스윕 #11, 최대 66파일, S0/S1=0 감사시점)
+- 발주 단일 chokepoint `risk_submit.submit_order_with_risk_gate`(evaluate_order→allowed면만 submit). 유일 비게이트 raw=event_reduce None-branch(ALL_BLOCK fix 적용).
+- mainnet 차단 3중 게이트(allowlist demo-fapi → settings.validate·broker init·client init raise). `_base_url` init 후 불변. mainnet fapi 참조는 전부 공개 GET 마켓데이터(정책 허용).
+- 사이징 체인 `_compute_combined_mult`(8-factor 곱)→clamp(default OFF)→risk_budget→qty=min(예산/risk_unit, notional cap, abs cap). sm≤0 skip, NaN/Inf→1.0. RiskEngine per-trade cap 백스톱.
+- ladder leg2/pending-maker(IMP-284, default OFF): leg1 MARKET + leg2 post-only LIMIT(구조 지지선), maker_registry 멱등 reserve→finalize, SL 터치 시 leg2 즉시취소.
+- ⭐coid 멱등 double-fill S1(구현완료·Codex sign-off, 대표님 sign-off 대기): deterministic coid + lost-response reconcile(MARKET 전용, LIMIT maker leg2 orphan 방지).
+- ⬆️ 업그레이드: §a 사이징(grade_factor 연속 곡선·kelly confidence_frac) + §b scale-in(ladder_plan·leg_risk_budget·leg2_placement) — 기존 executor/ladder 업그레이드 + dormant 녹이기(규율과 함께).
+
+### decide/grade (등급→레버리지/사이징 — 미러 스윕 #8, S0/S1=0)
+- `classify_grade(score)` → A+(≥80)/A(≥70)/B(≥60)/C(<cutoff). threshold_resolver(20KB) regime/tier/vol_state/funding cutoff. 등급↔레버리지 단조성 정상(역전 0), 사이징 부호 정확, lookahead 없음(engine_params=offline holdout+default OFF), kill 우회 불가(grade=evaluate_order 상류 tightening).
+- ⬆️ §a: classify_grade binary cutoff 폐기→분위수, grade_sizing 3-tier→연속+scout. G1: analysis_score base=confluence(방향-편향, 역추세 셋업 붕괴 6~34) → 분위수 + side-neutral cond_sat 권위.
+
+### PAPER_RESTING_LIMIT_DESIGN (섀도우 resting LIMIT)
+- 핵심 차단 1점: `pending_maker_submit.py:112`가 status NEW만 WORKING 전이하는데 paper는 NEW 미반환 → S4a(resting store + OrderStatus.NEW 반환). S4b(monitor tick cross-check, lookahead 0=현재 mark만). S4c(lifecycle paper 어댑터). S4d(leg2 gate 완화). S4e(SL-hit cancel 훅). 활성=`CRYPTO_PAPER_RESTING_SIM_ENABLED`(신규)+ladder+lifecycle 플래그. mainnet 누수 0(내부 시뮬).
+
+### GRADED_ENTRY §a (사이징 부분만 — §b/c는 09_manage)
+- §a 3층 곱: score→분위수 등급(cutoff 폐기) → 등급별 사이즈 곡선(A+1.0/A0.7/B0.5/scout0.25/-EV 0) → kelly confidence_frac(n→quarter/eighth, James-Stein shrinkage). Stage-1=구조 도입(prior 계수), Stage-2=분위수 경계·n 임계 데이터 정합.

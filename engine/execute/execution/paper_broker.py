@@ -90,7 +90,7 @@ def is_paper_resting_sim_enabled() -> bool:
     monitor tick(`simulate_resting_fills`)이 메인넷-가격 mark 로 cross 를 평가해 체결한다. 목적:
     testnet 없이 paper 섀도우(메인넷 REST 가격)에서 ladder leg2/maker 진입 resting 생애주기 검증.
     OFF(env=0)면 기존 IOC 동작(post_only 무시).
-    설계 SSOT = flow/execute/execution/PAPER_RESTING_LIMIT_DESIGN.md.
+    설계 SSOT = flow/07_entry/structure.md.
     """
     raw = os.getenv("CRYPTO_PAPER_RESTING_SIM_ENABLED", "1")
     return raw.strip().lower() not in {"0", "false", "no", "off", ""}
@@ -405,6 +405,9 @@ class PaperBroker(Broker):
                 exit_target_density=int(getattr(request, "exit_target_density", 0) or 0),
                 scenario_basis=getattr(request, "scenario_basis", "") or "",
                 scenario_type=getattr(request, "scenario_type", "") or "",
+                # S4 (전략층): 발화 소유 태그 복사(첫 진입만 — pyramid/leg2 는 leg1 태그 보존).
+                strategy_id=getattr(request, "strategy_id", "") or "",
+                fire_mode=getattr(request, "fire_mode", "") or "",
             )
             return
 
@@ -448,6 +451,9 @@ class PaperBroker(Broker):
                 exit_target_density=int(getattr(request, "exit_target_density", 0) or 0),
                 scenario_basis=getattr(request, "scenario_basis", "") or "",
                 scenario_type=getattr(request, "scenario_type", "") or "",
+                # S4 (전략층): 발화 소유 태그 복사(첫 진입만 — pyramid/leg2 는 leg1 태그 보존).
+                strategy_id=getattr(request, "strategy_id", "") or "",
+                fire_mode=getattr(request, "fire_mode", "") or "",
             )
             return
 
@@ -470,7 +476,7 @@ class PaperBroker(Broker):
 
     # ─────────────────────────────────────────────────────────────────────────
     # S4 (2026-06-29): paper resting LIMIT 시뮬 — monitor tick 이 메인넷 mark 로 cross 평가·체결.
-    # 설계 SSOT = flow/execute/execution/PAPER_RESTING_LIMIT_DESIGN.md.
+    # 설계 SSOT = flow/07_entry/structure.md.
     # ─────────────────────────────────────────────────────────────────────────
     def simulate_resting_fills(self, mark_prices: Dict[str, float]) -> List[OrderResult]:
         """resting post-only LIMIT 을 *현재 tick mark* 로 cross 평가 → 체결(positions 병합).
@@ -684,6 +690,9 @@ class PaperBroker(Broker):
                             "exit_target_density": getattr(p, "exit_target_density", 0),
                             "scenario_basis": getattr(p, "scenario_basis", "") or "",
                             "scenario_type": getattr(p, "scenario_type", "") or "",
+                            # S4 (전략층): 소유 태그 persist(재시작 보존 — max_concurrent 집계/귀속).
+                            "strategy_id": getattr(p, "strategy_id", "") or "",
+                            "fire_mode": getattr(p, "fire_mode", "") or "",
                         }
                         for sym, p in self._positions.items()
                     },
@@ -771,6 +780,9 @@ class PaperBroker(Broker):
             exit_target_density=int(d.get("exit_target_density", 0) or 0),
             scenario_basis=d.get("scenario_basis", "") or "",
             scenario_type=d.get("scenario_type", "") or "",
+            # S4 (전략층): 구버전 디스크 = 키 없음 → ""(미태깅, 하위호환 — 캡 집계서 미집계).
+            strategy_id=d.get("strategy_id", "") or "",
+            fire_mode=d.get("fire_mode", "") or "",
         )
 
     def _record_order(self, result: OrderResult) -> None:

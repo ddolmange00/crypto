@@ -1,6 +1,6 @@
 """config/strategies.py — 전략 번들 선언 레지스트리 (S1, 2026-07-02).
 
-설계 SSOT = flow/STRATEGY_LAYER_DESIGN.md (§1 계약 · §1.5 발화 3모드 · §3 초기 로스터).
+설계 SSOT = flow/04_strategy/structure.md (§1 계약 · §1.5 발화 3모드 · §3 초기 로스터).
 대표님 도리: 전략 = {엔진셋 + 시장상황 조건 + 진입/사이징/관리 정책} 번들, **default ON** —
 OFF(DISABLED_MAINTENANCE)는 성과부진/업그레이드 정비 중 *일시* 상태만('검증 후 켜기' 게이트 금지).
 
@@ -13,6 +13,7 @@ PRESETS 의 클래스명이 아님). 정합은 tests/test_strategy_registry.py �
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Dict, FrozenSet, List, Mapping, Optional, Tuple
 
@@ -28,6 +29,11 @@ VALID_PHASES = frozenset({
     "accumulation", "markup", "distribution", "markdown_early",
     "markdown_mid", "capitulation", "bottoming", "undetermined",
 })
+
+# macro/vol 관측 어휘 — regime_ctx_from_snapshot 정규화 셋과 동일(SSOT). validate_registry 가
+# RegimeCond.macro_states/vol_states 선언을 이 셋으로 대조(deep-review S3: 오타 셋 = 영구 R 강등).
+_VALID_MACRO_STATES = frozenset({"on", "neutral", "off"})
+_VALID_VOL_STATES = frozenset({"calm", "normal", "elevated", "panic"})
 
 
 @dataclass(frozen=True)
@@ -46,7 +52,9 @@ class RegimeCond:
 @dataclass(frozen=True)
 class EntryCond:
     """진입 조건 delta — 전략이 허용하는 진입 방식만 통과(그 외 SEQ/시나리오는 이 전략 소속으로 발화 불가)."""
-    seq_modes: Optional[FrozenSet[str]] = None        # {"ENTER_NOW","ENTER_LIMIT","QUEUE_PULLBACK"}
+    # 허용 진입모드 셋 — SSOT = _VALID_SEQ_MODES(4모드: ENTER_NOW/ENTER_LIMIT/
+    # ENTER_LIMIT_CONSERVATIVE/QUEUE_PULLBACK). ⚠️라이브 소비는 §5.6 defer(현재 항상 통과).
+    seq_modes: Optional[FrozenSet[str]] = None
     min_rr: Optional[float] = None                     # 전략 자체 RR 하한(전역 게이트보다 엄격한 쪽만 유효)
     scenario_types: Optional[FrozenSet[str]] = None    # zone_scenario ST_* 라벨
 
@@ -56,7 +64,9 @@ class SizingCond:
     """사이징 정책 — 기존 grade_sizing/kelly 곡선 위의 전략 delta."""
     grade_curve: str = "default"                       # "default" | "scout_only"(탐사 강제 0.25×)
     kelly_fraction: Optional[float] = None             # None = 전역(half-Kelly)
-    max_concurrent: Optional[int] = None               # 전략 내 동시 포지션 캡(None=전역 캡만)
+    # 전략 내 같은 (strategy_id, trade_style) 동시 포지션 캡 — §1.5 규칙 3 "style별 동시 1개"
+    # 의미론(S4 quant 검수 F4 로 단일화: 신호 style 은 엔진 소유라 전략R cap=1 = style별 각 1).
+    max_concurrent: Optional[int] = None               # None=전역 캡만
 
 
 @dataclass(frozen=True)
@@ -103,6 +113,16 @@ _BREAKOUT_RETEST_ENGINE_NAMES = frozenset({
     "BullFlag", "FallingWedge", "CupAndHandle",
     "DoubleBottom", "InverseHeadAndShoulders",
 })
+# 스윕/거짓돌파 반전 = style 로 2분할(swing 구조적 vs scalp 청산). style 은 엔진(신호)이 소유하므로
+# 전략도 style 별로 갈라, 미래 manage_policy 주입 시 swing 관리가 scalp 엔진에 걸리는 꼬임을 예방.
+# 합집합 SSOT = zone_scenario._SWEEP_RECLAIM_ENGINES(AlBrooks/MaxPain carve-out 제외). drift 는
+# tests/test_strategy_registry.py 가 (swing ∪ scalp) == 원본 대조.
+_SWEEP_SWING_ENGINE_NAMES = frozenset({
+    "WyckoffSpring", "WyckoffUTAD", "HTFSwingFailure",
+})
+_SWEEP_SCALP_ENGINE_NAMES = frozenset({
+    "LiquidationRecover", "Tier1LiquidationReentry",
+})
 
 STRATEGIES: Dict[str, StrategySpec] = {
     "A_pullback_swing": StrategySpec(
@@ -123,10 +143,38 @@ STRATEGIES: Dict[str, StrategySpec] = {
             trend_phase_stages=frozenset({"markup", "bottoming", "markdown_early", "markdown_mid"}),
         ),
         trade_style="day",
+        # S4: zone_scenario ST_* 실어휘로 교정(구 "breakout-retest"/"breakdown-short" 는 어떤 rec
+        # scenario_type 과도 매치 불가 = 선언 무효였음). SSOT = engine/decide/scenario/types.py.
         entry_condition=EntryCond(scenario_types=frozenset({
-            "breakout-retest", "breakdown-short",
+            "breakout_retest_long", "support_breakdown_short",
         })),
         priority=55,
+    ),
+    # 스윕반전 = style 로 2분할(엔진이 style 소유 — swing 엔진은 swing 전략, scalp 엔진은 scalp 전략).
+    # 국면 무관(regime_condition 비움): 거짓돌파의 *반대*로 진입하는 게 본질 → alignment 걸면 자기차단.
+    # 상호배타는 engines/scenario_type(sweep_reclaim_*)으로 성립. 둘 다 priority 58(엔진이 한쪽에만
+    # 소속 → tie-break 불발).
+    "S_sweep_reversal_swing": StrategySpec(
+        strategy_id="S_sweep_reversal_swing",
+        label="전략S(스윙) — 구조적 스윕/거짓돌파 반전",
+        engines=_SWEEP_SWING_ENGINE_NAMES,
+        regime_condition=RegimeCond(),
+        trade_style="swing",
+        entry_condition=EntryCond(scenario_types=frozenset({
+            "sweep_reclaim_long", "sweep_reclaim_short",
+        })),
+        priority=58,   # A(60) > S(58) > B(55): 거짓돌파 fade 라 돌파(B)보다 소유권 우선
+    ),
+    "S_sweep_reversal_scalp": StrategySpec(
+        strategy_id="S_sweep_reversal_scalp",
+        label="전략S(스캘프) — 청산 스윕 반등",
+        engines=_SWEEP_SCALP_ENGINE_NAMES,
+        regime_condition=RegimeCond(),
+        trade_style="scalp",
+        entry_condition=EntryCond(scenario_types=frozenset({
+            "sweep_reclaim_long", "sweep_reclaim_short",
+        })),
+        priority=58,
     ),
     "Z_counter_extreme_fade": StrategySpec(
         strategy_id="Z_counter_extreme_fade",
@@ -241,6 +289,80 @@ def regime_condition_met(cond: RegimeCond, ctx: RegimeCtx) -> Tuple[bool, Tuple[
     return (not reasons), tuple(reasons)
 
 
+# ── S4: entry_condition 판정 (STRATEGY_LAYER_DESIGN §5.6) ────────────────────
+# 어휘 사본 — SSOT = engine/decide/scenario/types.py ST_* (drift 는 tests/test_strategy_registry.py
+# 가 원본 대조). ""(ST_MEAN_REVERSION)는 legacy MR 라벨 — 선언 가능 어휘에 포함.
+_VALID_SCENARIO_TYPES = frozenset({
+    "",  # ST_MEAN_REVERSION (legacy MR 기하)
+    "breakout_retest_long", "support_breakdown_short",
+    "sweep_reclaim_long", "sweep_reclaim_short",
+})
+# SSOT = engine/risk/risk/seq_quality.py 진입 모드(SKIP 은 진입이 아니므로 allowlist 어휘에서 제외).
+_VALID_SEQ_MODES = frozenset({
+    "ENTER_NOW", "ENTER_LIMIT", "ENTER_LIMIT_CONSERVATIVE", "QUEUE_PULLBACK",
+})
+
+# gate_overrides 허용 키·형상 사본 — SSOT = engine/decide/grade/threshold_resolver._BASELINE_THRESHOLDS
+# (drift 는 tests/test_strategy_registry.py 가 원본 대조). S4 검수(safety/quant S2): 키 실재성 미검증
+# 이면 오타 키가 무음 사장되고, list-형 키(rsi_*)에 scalar 선언 시 _coerce 가 셀값을 baseline 으로
+# 무음 격하시키는 footgun → 선언측에서 키+형상+범위를 강제한다. 값 의미는 resolver 가 소유.
+_GATE_OVERRIDE_KEY_KINDS: Dict[str, str] = {
+    "rsi_long": "list2", "rsi_short": "list2",
+    "ema_pullback_pct": "num", "vol_mult": "num",
+    "atr_sl_mult": "num", "atr_tp1_mult": "num", "atr_tp2_mult": "num",
+    "grade_min": "num_0_100", "adx_min": "num",
+    "adx_block": "bool", "confirm_candle": "bool",
+    "max_open_per_tier": "num", "correlation_block_rho": "num",
+    "funding_extreme": "num",
+}
+
+
+@dataclass(frozen=True)
+class EntryCtx:
+    """소유권 판정용 진입 컨텍스트 — 전부 기존 산출물(신규 계산 0). None = 관측불가(통과).
+
+    scenario_type: ZoneScenario/rec 의 scenario_type 라벨("" = legacy MR — 유효 관측값).
+    rr:            leg1 구조 RR = (tp−enter1)/(enter1−structural_sl) side-signed (fire 경로 조립).
+    seq_mode:      executor SEQ 4-mode. ⚠️S4 라이브 소비 보류(§5.6 defer — fire-time 은 항상 None):
+                   executor seq 게이트가 fire-time QUEUE_PULLBACK 을 차단 모드로 취급하므로
+                   allowlist 소비는 전략A E-fire 전멸 → 소비 지점 재정의 필요(대표님 확인 대상).
+    """
+    scenario_type: Optional[str] = None
+    rr: Optional[float] = None
+    seq_mode: Optional[str] = None
+
+
+def entry_condition_met(cond: EntryCond, ctx: EntryCtx) -> Tuple[bool, Tuple[str, ...]]:
+    """전략 entry_condition × 진입 컨텍스트 → (충족 여부, 불충족 사유들). 순수·결정론.
+
+    규칙(regime_condition_met 와 동일 규약 — 실패 사유 전부 누적, fail-open):
+    - 필드 None = 조건 없음(통과). ctx 관측불가(None) = 통과(입증 못하면 억제하지 않는다).
+    - scenario_types: ctx.scenario_type ∈ 셋. ""(MR)도 유효 관측값 — None 과 구분.
+    - min_rr: ctx.rr < min_rr 이면 실패(전역 게이트보다 엄격한 쪽만 유효 — 소유권 필터라
+      전역 RR 게이트와 별 채널, 실패=강등이지 차단 아님). NaN rr 은 관측불가로 통과.
+    - seq_modes: ctx.seq_mode ∈ 셋 (라이브 입력은 §5.6 defer 로 항상 None=통과 — 계약 완결용).
+    """
+    reasons: list = []
+
+    if cond.scenario_types is not None and ctx.scenario_type is not None:
+        if ctx.scenario_type not in cond.scenario_types:
+            reasons.append(
+                f"scenario: {ctx.scenario_type or 'MR'} ∉ {sorted(cond.scenario_types) or ['MR']}"
+            )
+
+    if cond.min_rr is not None and ctx.rr is not None:
+        rr = ctx.rr
+        if rr == rr:  # NaN 은 관측불가 취급(통과)
+            if rr < cond.min_rr:
+                reasons.append(f"rr: {rr:.2f} < min_rr {cond.min_rr:.2f}")
+
+    if cond.seq_modes is not None and ctx.seq_mode is not None:
+        if ctx.seq_mode not in cond.seq_modes:
+            reasons.append(f"seq: {ctx.seq_mode} ∉ {sorted(cond.seq_modes)}")
+
+    return (not reasons), tuple(reasons)
+
+
 def active_strategies() -> List[StrategySpec]:
     """ACTIVE 전략(우선순위 내림차순). catchall 포함."""
     return sorted(
@@ -255,7 +377,13 @@ def strategies_for_engine(engine_logical_name: str) -> List[StrategySpec]:
 
 
 def catchall_strategy() -> Optional[StrategySpec]:
-    """R-fire 흡수 전략(ACTIVE 인 catchall). 없으면 None(무소속 신호는 drop — 비권장 구성)."""
+    """R-fire 흡수 전략(ACTIVE 인 catchall). 없으면 None.
+
+    ⚠️ None 반환 시 무소속 신호는 **drop 이 아니라** (None,"R") 로 태깅만 되고 소비층(executor)이
+    scout 강제/캡/override 를 무발동한 채 진행한다(§6 빈 레지스트리 parity — resolve_signal_owner
+    docstring 참조). 즉 catchall(전략R) 정비 OFF = 무소속 탐사 신호가 정상 grade 풀사이즈로 집행됨
+    (scout 0.25× 캡 소실, 리스크 방향 역전) — 롤백/정비 시 유의(deep-review S3, 비권장 구성).
+    """
     for s in active_strategies():
         if s.is_catchall:
             return s
@@ -273,21 +401,28 @@ def assigned_engines() -> FrozenSet[str]:
 def resolve_signal_owner(
     engine_logical_name: str,
     regime_ctx: Optional[RegimeCtx] = None,
+    entry_ctx: Optional[EntryCtx] = None,
 ) -> Tuple[Optional[str], str]:
     """E/R-fire 소속판정(§1.5 규칙 1·3) — (strategy_id|None, fire_mode "E"|"R").
 
-    소속 ACTIVE 전략 중 **regime_condition 충족**(S3) 전략이 있으면 priority 최상위가 소유(E-fire).
-    전멸(무소속 또는 전 소속 전략 국면 불충족 — 예: 역국면 dip 의 전략A)이면 catchall(전략R)로
-    R-fire 강등(신호는 살리고 위험은 scout 사이즈로 캡 — §1.5 규칙 3). catchall 도 정비중이면
-    (None, "R") — 소비층은 태깅만 하고 drop/강등하지 않는다(S2 계약·§6 빈 레지스트리 parity).
+    소속 ACTIVE 전략 중 **regime_condition 충족**(S3) + **entry_condition 충족**(S4) 전략이 있으면
+    priority 최상위가 소유(E-fire). 전멸(무소속 또는 전 소속 전략 조건 불충족 — 예: 역국면 dip 의
+    전략A, MR 기하로 발화한 전략B 엔진)이면 catchall(전략R)로 R-fire 강등(신호는 살리고 위험은
+    scout 사이즈로 캡 — §1.5 규칙 3). catchall 도 정비중이면 (None, "R") — 소비층은 태깅만 하고
+    drop/강등하지 않는다(S2 계약·§6 빈 레지스트리 parity).
 
-    regime_ctx=None 이면 국면 필터 없이 소속만 판정(S2 동작 보존 — ctx 조립 불가 호출부 호환).
+    regime_ctx/entry_ctx=None 이면 해당 필터 없이 판정(기존 호출부 호환 — S2/S3 동작 보존).
     """
     owners = strategies_for_engine(engine_logical_name)
     if regime_ctx is not None:
         owners = [
             s for s in owners
             if regime_condition_met(s.regime_condition, regime_ctx)[0]
+        ]
+    if entry_ctx is not None:
+        owners = [
+            s for s in owners
+            if entry_condition_met(s.entry_condition, entry_ctx)[0]
         ]
     if owners:
         return owners[0].strategy_id, "E"
@@ -312,6 +447,56 @@ def validate_registry() -> List[str]:
         rc = s.regime_condition
         if rc.trend_phase_stages is not None and not rc.trend_phase_stages <= VALID_PHASES:
             errors.append(f"{sid}: 무효 phase {sorted(rc.trend_phase_stages - VALID_PHASES)}")
+        # deep-review S3: macro_states/vol_states 어휘 미검사(비대칭) — 오타 셋 선언 시 그 전략이
+        # 관측 가능한 모든 상태에서 영구 소유 불가(무음 R 강등). phases/scenario/seq 와 동등 방어.
+        if rc.macro_states is not None and not rc.macro_states <= _VALID_MACRO_STATES:
+            errors.append(f"{sid}: 무효 macro_state {sorted(rc.macro_states - _VALID_MACRO_STATES)}")
+        if rc.vol_states is not None and not rc.vol_states <= _VALID_VOL_STATES:
+            errors.append(f"{sid}: 무효 vol_state {sorted(rc.vol_states - _VALID_VOL_STATES)}")
+        # S4: entry_condition / sizing_policy / gate_overrides 선언 무결성
+        ec = s.entry_condition
+        if ec.scenario_types is not None and not ec.scenario_types <= _VALID_SCENARIO_TYPES:
+            errors.append(
+                f"{sid}: 무효 scenario_type {sorted(ec.scenario_types - _VALID_SCENARIO_TYPES)}"
+            )
+        if ec.seq_modes is not None and not ec.seq_modes <= _VALID_SEQ_MODES:
+            errors.append(f"{sid}: 무효 seq_mode {sorted(ec.seq_modes - _VALID_SEQ_MODES)}")
+        # deep-review S2: math.isfinite — inf 는 `v==v`(NaN만 배제)를 통과해 downstream OverflowError
+        # 유발(int-키 coerce → grade_min baseline 무음 완화). 유한성으로 선언측에서 차단.
+        if ec.min_rr is not None and not (isinstance(ec.min_rr, (int, float))
+                                          and math.isfinite(ec.min_rr) and ec.min_rr > 0):
+            errors.append(f"{sid}: min_rr({ec.min_rr}) 은 유한 양수여야")
+        sp = s.sizing_policy
+        if sp.grade_curve not in ("default", "scout_only"):
+            errors.append(f"{sid}: 무효 grade_curve {sp.grade_curve}")
+        if sp.kelly_fraction is not None and not (
+            isinstance(sp.kelly_fraction, (int, float)) and math.isfinite(sp.kelly_fraction)
+            and 0.0 < sp.kelly_fraction <= 1.0
+        ):
+            errors.append(f"{sid}: kelly_fraction({sp.kelly_fraction}) 은 (0,1] 이어야")
+        if sp.max_concurrent is not None and sp.max_concurrent < 1:
+            errors.append(f"{sid}: max_concurrent({sp.max_concurrent}) 은 ≥1 이어야")
+        for k, v in dict(s.gate_overrides).items():
+            kind = _GATE_OVERRIDE_KEY_KINDS.get(k)
+            if kind is None:
+                errors.append(f"{sid}: gate_overrides 미지 키 {k!r}(허용 키 밖 — 오타/은퇴 키)")
+                continue
+            if kind == "bool":
+                if not isinstance(v, bool):
+                    errors.append(f"{sid}: gate_overrides[{k}]={v!r} 는 bool 이어야")
+            elif kind == "list2":
+                if not (isinstance(v, (list, tuple)) and len(v) == 2
+                        and all(isinstance(x, (int, float)) and not isinstance(x, bool)
+                                and math.isfinite(x) for x in v)):
+                    errors.append(f"{sid}: gate_overrides[{k}]={v!r} 는 [low, high] 유한 2원소여야")
+            else:  # num / num_0_100 — deep-review S3: 음수/비유한 차단(SL 부호·게이트 완화 방향 방어).
+                if not (isinstance(v, (int, float)) and not isinstance(v, bool)
+                        and math.isfinite(v)):
+                    errors.append(f"{sid}: gate_overrides[{k}]={v!r} 는 유한 수치여야")
+                elif kind == "num_0_100" and not (0 <= v <= 100):
+                    errors.append(f"{sid}: gate_overrides[{k}]={v!r} 는 [0,100] 범위여야")
+                elif kind == "num" and v < 0:
+                    errors.append(f"{sid}: gate_overrides[{k}]={v!r} 는 음수 불가")
         if s.fire.k_of_n is not None:
             if s.fire.k_of_n < 2 or s.fire.k_of_n > len(s.engines):
                 errors.append(f"{sid}: k_of_n({s.fire.k_of_n}) 은 2..len(engines) 여야")

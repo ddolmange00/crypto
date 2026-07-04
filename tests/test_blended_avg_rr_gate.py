@@ -1,6 +1,6 @@
 """graded-entry §b/B3 — 평단(blended-avg) RR 게이트 순수 helper 테스트.
 
-설계 SSOT = flow/GRADED_ENTRY_LIFECYCLE_DEEP_SPEC.md §b/B3.
+설계 SSOT = flow/09_manage/structure.md §b/B3.
 게이트 핵심 도리: 나쁜 *추가*(평단을 SL 쪽으로 밀어 RR<RR_abs_min)만 막고, 초기 진입은 안 막는다.
 """
 from __future__ import annotations

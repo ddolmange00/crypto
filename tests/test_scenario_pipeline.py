@@ -813,7 +813,10 @@ def test_fire_time_reresolve_demotes_counter_phase_to_r(monkeypatch):
     assert callback(rec, "leg1", 100.0) == "filled"
     assert captured[0]["strategy_id"] == "R_research"
     assert captured[0]["fire_mode"] == "R"
-    assert rec["strategy_id"] == "A_pullback_swing"     # 큐 원본 비파괴(사본 갱신)
+    # deep-review S2 (demote-lost-on-revert) 봉합: 강등을 원본 rec 에 write-back — 구 '큐 비파괴'
+    # 계약이 '마지막 증거 기반 판정 영속'으로 교체(block-revert 재시도 후 birth 복권 차단).
+    assert rec["strategy_id"] == "R_research"
+    assert rec["fire_mode"] == "R"
     ev = [e for e in journal if e.get("event") == "strategy_reresolve"]
     assert len(ev) == 1
     assert ev[0]["old_strategy_id"] == "A_pullback_swing" and ev[0]["strategy_id"] == "R_research"
@@ -881,3 +884,124 @@ def test_fire_time_reresolve_failsoft_keeps_birth_tags(monkeypatch):
            "strategy_id": "A_pullback_swing", "fire_mode": "E"}
     assert callback(rec, "leg1", 100.0) == "filled"
     assert captured[0]["strategy_id"] == "A_pullback_swing"
+
+
+# ── S4 (§5.6-2): fire-time entry_condition 소유권 필터 ────────────────────────────
+def test_fire_time_entry_filter_demotes_mr_scenario_for_b_engine(monkeypatch):
+    """전략B 엔진이 MR 기하("")로 fire → B 소속 불가(scenario_types 불일치) → R 강등."""
+    captured, journal = [], []
+    snap = types.SimpleNamespace(
+        symbol="ETHUSDT",
+        trend_phase=_S3Phase("markup", +0.6),   # 국면은 정합(B stages/alignment 통과)
+        regime="neutral", vol_state="normal",
+    )
+    callback = _s3_fire_harness(monkeypatch, snap, captured, journal)
+    rec = {"symbol": "ETHUSDT", "side": "long", "engine": "BullFlag",
+           "scenario_id": "s1", "decision_id": "d1", "scenario_type": "",
+           "strategy_id": "B_breakout_day", "fire_mode": "E"}
+    assert callback(rec, "leg1", 100.0) == "filled"
+    assert captured[0]["strategy_id"] == "R_research"
+    assert captured[0]["fire_mode"] == "R"
+    assert [e for e in journal if e.get("event") == "strategy_reresolve"]
+
+
+def test_fire_time_entry_filter_keeps_matching_scenario(monkeypatch):
+    """실어휘 scenario_type 매치 = 전략B E-fire 유지(무소음)."""
+    captured, journal = [], []
+    snap = types.SimpleNamespace(
+        symbol="ETHUSDT",
+        trend_phase=_S3Phase("markup", +0.6),
+        regime="neutral", vol_state="normal",
+    )
+    callback = _s3_fire_harness(monkeypatch, snap, captured, journal)
+    rec = {"symbol": "ETHUSDT", "side": "long", "engine": "BullFlag",
+           "scenario_type": "breakout_retest_long",
+           "strategy_id": "B_breakout_day", "fire_mode": "E"}
+    assert callback(rec, "leg1", 100.0) == "filled"
+    assert captured[0]["strategy_id"] == "B_breakout_day"
+    assert captured[0]["fire_mode"] == "E"
+    assert not [e for e in journal if e.get("event") == "strategy_reresolve"]
+
+
+def test_fire_time_min_rr_demotes_thin_rr_from_a(monkeypatch):
+    """전략A min_rr=1.3 — 구조 RR 0.6 시나리오는 순국면이어도 A 소속 불가 → R 강등."""
+    captured, journal = [], []
+    snap = types.SimpleNamespace(
+        symbol="ETHUSDT",
+        trend_phase=_S3Phase("markup", +0.6),
+        regime="neutral", vol_state="normal",
+    )
+    callback = _s3_fire_harness(monkeypatch, snap, captured, journal)
+    rec = {"symbol": "ETHUSDT", "side": "long", "engine": "TrendPullback",
+           "enter1": 100.0, "structural_sl": 95.0, "tp": 103.0,   # rr = 3/5 = 0.6
+           "strategy_id": "A_pullback_swing", "fire_mode": "E"}
+    assert callback(rec, "leg1", 100.0) == "filled"
+    assert captured[0]["strategy_id"] == "R_research"
+    assert captured[0]["fire_mode"] == "R"
+
+
+def test_fire_time_entry_demote_only_without_phase_evidence(monkeypatch):
+    """phase 증거 결손 = full re-resolve 금지(F1) — 단 entry 증거(rec)는 실존하므로
+    birth E owner 의 entry 위반은 R 강등(demote-only). birth R 은 어떤 경우도 승격 없음."""
+    captured, journal = [], []
+    snap = types.SimpleNamespace(symbol="ETHUSDT", trend_phase=None,
+                                 regime="neutral", vol_state="normal")
+    callback = _s3_fire_harness(monkeypatch, snap, captured, journal)
+    rec_e = {"symbol": "ETHUSDT", "side": "long", "engine": "BullFlag",
+             "scenario_type": "",                                   # B 위반(MR)
+             "strategy_id": "B_breakout_day", "fire_mode": "E"}
+    assert callback(rec_e, "leg1", 100.0) == "filled"
+    assert captured[0]["strategy_id"] == "R_research"               # 강등만
+    assert captured[0]["fire_mode"] == "R"
+    captured.clear()
+    rec_r = {"symbol": "ETHUSDT", "side": "long", "engine": "BullFlag",
+             "scenario_type": "breakout_retest_long",               # entry 는 정합
+             "strategy_id": "R_research", "fire_mode": "R"}
+    assert callback(rec_r, "leg1", 100.0) == "filled"
+    assert captured[0]["strategy_id"] == "R_research"               # 무증거 승격 없음
+    assert captured[0]["fire_mode"] == "R"
+
+
+# ── deep-review S2/S3 보완: 강등 write-back(데모 유실 봉합) + demote-only state 검사 ────
+def test_fire_time_demotion_persists_across_evidence_gap(monkeypatch):
+    """deep-review S2 회귀(demote-lost-on-revert): pass N 증거 강등이 원본 rec 에 write-back →
+    pass N+1 증거결손(phase None)에서 birth E 로 무증거 복권되지 않는다."""
+    rec = {"symbol": "ETHUSDT", "side": "long", "engine": "TrendPullback",
+           "enter1": 100.0, "structural_sl": 95.0, "tp": 110.0,
+           "strategy_id": "A_pullback_swing", "fire_mode": "E"}
+    # pass N: 역국면 증거 → R 강등 + 원본 write-back
+    cap1, jr1 = [], []
+    snap_counter = types.SimpleNamespace(
+        symbol="ETHUSDT", trend_phase=_S3Phase("markdown_early", -0.7),
+        regime="neutral", vol_state="normal")
+    cb1 = _s3_fire_harness(monkeypatch, snap_counter, cap1, jr1)
+    assert cb1(rec, "leg1", 100.0) == "filled"
+    assert rec["strategy_id"] == "R_research" and rec["fire_mode"] == "R"   # write-back
+    # pass N+1: 증거결손 → demote-only 는 이제 R(write-back)에서 출발 → 복권 없음
+    cap2, jr2 = [], []
+    snap_gap = types.SimpleNamespace(
+        symbol="ETHUSDT", trend_phase=None, regime="neutral", vol_state="normal")
+    cb2 = _s3_fire_harness(monkeypatch, snap_gap, cap2, jr2)
+    assert cb2(rec, "leg1", 100.0) == "filled"
+    assert cap2[0]["strategy_id"] == "R_research"   # birth(E) 복권 안 됨
+    assert cap2[0]["fire_mode"] == "R"
+
+
+def test_fire_time_demote_only_demotes_disabled_birth_strategy(monkeypatch):
+    """deep-review S3(disabled-params): 증거결손 경로에서 birth 전략이 정비 OFF(state≠ACTIVE)면
+    R 강등 — §1.5 규칙 5 '정비 OFF=발화 중단' 을 fire 무증거 경로에서도 보존."""
+    import dataclasses
+    import config.strategies as st
+    disabled_a = dataclasses.replace(st.STRATEGIES["A_pullback_swing"],
+                                     state=st.STRATEGY_DISABLED_MAINTENANCE)
+    monkeypatch.setitem(st.STRATEGIES, "A_pullback_swing", disabled_a)
+    cap, jr = [], []
+    snap = types.SimpleNamespace(
+        symbol="ETHUSDT", trend_phase=None, regime="neutral", vol_state="normal")
+    cb = _s3_fire_harness(monkeypatch, snap, cap, jr)
+    rec = {"symbol": "ETHUSDT", "side": "long", "engine": "TrendPullback",
+           "enter1": 100.0, "structural_sl": 95.0, "tp": 110.0,   # entry_condition 은 통과(rr 2.0)
+           "strategy_id": "A_pullback_swing", "fire_mode": "E"}
+    assert cb(rec, "leg1", 100.0) == "filled"
+    assert cap[0]["strategy_id"] == "R_research"   # 정비 OFF birth → R 강등
+    assert cap[0]["fire_mode"] == "R"

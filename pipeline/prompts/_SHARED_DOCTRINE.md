@@ -143,6 +143,13 @@
 4. 최근 `pipeline/results/session_*`(다른 세션 결과)
 5. 본 파일(`_SHARED_DOCTRINE.md`) + 역할 SSOT(`pipeline/prompts/<role>.md`)
 
+## ⑥-A 파일 배치 (SSOT=`pipeline/board/DOC_PLACEMENT.md` — 루트 신설 금지)
+
+- 새 .py = `engine/<layer>/<pkg>/` 또는 `scripts/<category>/`. 렌더된 시각화 산출물(.html/.svg/.png) =
+  `docs/architecture/`(README 표 등록, 같은 주제=기존 파일 갱신). 설계·조사 .md = `flow/<layer>/<pkg>/`(누적, 새 파일 X).
+  세션결과 = `pipeline/results/session_*`. 신규 .md = frontmatter(type/status/updated/tags) 필수.
+  **레포 루트·임의 위치에 만들지 말 것 — 애매하면 만들지 말고 lead 에 배치 질의(임시=`/tmp`).**
+
 ## ⑥ 스타일
 
 - **정밀 > 장황.** 모든 줄이 성능을 올려야 한다 — 필러 금지. 추측을 줄이고 검증을 늘린다.

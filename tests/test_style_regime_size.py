@@ -1,6 +1,6 @@
 """§d phase-fit (STYLE_SEPARATION 완성, 2026-06-30) — trade_style × regime(phase) 소프트 사이즈 모듈레이션.
 
-설계 SSOT = flow/GRADED_ENTRY_LIFECYCLE_DEEP_SPEC.md §d. classify_regime_cell 은 monkeypatch 로 격리
+설계 SSOT = flow/09_manage/structure.md §d. classify_regime_cell 은 monkeypatch 로 격리
 (cell→factor 매핑 로직만 검증; cell 산출은 regime_cell 자체 테스트 영역)."""
 from __future__ import annotations
 

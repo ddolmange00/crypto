@@ -423,6 +423,10 @@ def build_scenario_fire_callback(
         from engine.decide.scenario.scenario_fire import build_scenario_signal as build_scenario_signal_fn
 
     def _fire(rec, leg, mark):
+        # deep-review S2 (demote-lost-on-revert): 원본 큐 rec 참조 보관 — strategy 재판정 강등을
+        # 여기에 write-back 해야 block-revert 재시도·재시작 경계에서 '마지막 증거 기반 판정'이
+        # 유지된다(로컬 rec 은 좌표 재앵커에서 사본으로 재바인딩되므로 원본과 분리 보관).
+        _orig_rec = rec
         try:
             # fire-time 좌표 재앵커/free-fall (build_scenario_signal *전* — signal·entry_plan 모두 재앵커 rec 로
             # 일관 생성; frozen TradeSignal 사후 mutation 불가 회피, Codex S1 2026-06-21). free-fall=skip,
@@ -469,15 +473,60 @@ def build_scenario_fire_callback(
                 # 재판정 skip — 판정기의 fail-open 이 "birth 때 증거로 강등된 R"을 무증거로 E 풀사이즈
                 # 복권시키는 경로 차단. 데이터 결손은 태그를 어느 방향으로도 안 바꾼다(birth 유지).
                 try:
-                    from config.strategies import regime_ctx_from_snapshot as _rcs, resolve_signal_owner as _rso
+                    from config.strategies import (
+                        STRATEGY_ACTIVE as _ST_ACTIVE,
+                        EntryCtx as _ECtx,
+                        catchall_strategy as _catchall,
+                        entry_condition_met as _ecm,
+                        get_strategy as _gstrat,
+                        regime_ctx_from_snapshot as _rcs,
+                        resolve_signal_owner as _rso,
+                    )
+                    # S4 (§5.6-2): entry_ctx 조립 — scenario_type(rec, ""=MR 유효 관측값·키 부재=None)
+                    # + leg1 구조 RR side-signed. seq_mode=None(§5.6 defer — executor seq 게이트와
+                    # 의미론 충돌로 라이브 소비 보류). 좌표 비유한/역부호 = rr None(관측불가 통과).
+                    _rr0 = None
+                    try:
+                        _e0 = float(rec.get("enter1") or 0.0)
+                        _sl0 = float(rec.get("structural_sl") or 0.0)
+                        _tp0 = float(rec.get("tp") or 0.0)
+                        _side0 = str(rec.get("side") or "").lower()
+                        # quant 검수 S3: side 미상(garbage)은 산술 자체를 관측불가로 — 암묵 short 취급 금지.
+                        if _e0 > 0 and _sl0 > 0 and _tp0 > 0 and _side0 in ("long", "short"):
+                            _risk0 = (_e0 - _sl0) if _side0 == "long" else (_sl0 - _e0)
+                            _rew0 = (_tp0 - _e0) if _side0 == "long" else (_e0 - _tp0)
+                            if _risk0 > 0 and _rew0 == _rew0:
+                                _rr0 = _rew0 / _risk0
+                    except (TypeError, ValueError):
+                        _rr0 = None
+                    _ectx0 = _ECtx(scenario_type=rec.get("scenario_type"), rr=_rr0, seq_mode=None)
                     _has_phase_evidence = getattr(_snap0, "trend_phase", None) is not None
                     if _has_phase_evidence:
                         _sid1, _fm1 = _rso(
                             str(rec.get("engine") or ""),
                             _rcs(_snap0, str(rec.get("side") or "")),
+                            entry_ctx=_ectx0,
                         )
                     else:
-                        _sid1, _fm1 = rec.get("strategy_id"), rec.get("fire_mode")  # birth 유지
+                        # phase 증거 결손 = full re-resolve 금지(F1 — regime 필터 없는 재판정이
+                        # birth-강등 R 을 무증거로 E 복권시킬 수 있음). 단 entry 증거(rec 자체)는
+                        # 실존하므로 **birth owner 의 entry_condition/state 검사 → 실패 시 R 강등**
+                        # (demote-only — 승격 없음, S4 §5.6-2). deep-review S3(disabled-params):
+                        # birth 전략이 정비 OFF(state≠ACTIVE)면도 강등 — full re-resolve 는 active
+                        # 필터로 자동 처리되나 이 무증거 경로는 birth spec state 를 명시 검사해야 함
+                        # (§1.5 규칙 5 '정비 OFF = 발화 중단' 을 fire 경로에서도 보존).
+                        _sid1, _fm1 = rec.get("strategy_id"), rec.get("fire_mode")  # birth 기본
+                        try:
+                            if str(_fm1 or "") == "E" and str(_sid1 or ""):
+                                _bspec = _gstrat(str(_sid1))
+                                if _bspec is not None and (
+                                    getattr(_bspec, "state", _ST_ACTIVE) != _ST_ACTIVE
+                                    or not _ecm(_bspec.entry_condition, _ectx0)[0]
+                                ):
+                                    _r0 = _catchall()
+                                    _sid1, _fm1 = (_r0.strategy_id if _r0 else None), "R"
+                        except Exception:  # noqa: BLE001 — demote-only 검사 실패=birth 유지
+                            pass
                     if (_sid1, _fm1) != (rec.get("strategy_id"), rec.get("fire_mode")):
                         try:
                             from engine.decide.scenario.scenario_queue import journal_event as _je1
@@ -493,6 +542,16 @@ def build_scenario_fire_callback(
                                     rec.get("symbol", ""), leg,
                                     rec.get("strategy_id"), rec.get("fire_mode"), _sid1, _fm1)
                         rec = {**rec, "strategy_id": _sid1, "fire_mode": _fm1}
+                        # deep-review S2 (demote-lost-on-revert): 원본 큐 rec 에도 write-back →
+                        # block-revert 재시도/재시작 후 다음 pass 가 '마지막 증거 기반 판정'에서
+                        # 출발(birth 로 되돌아가 무증거 복권되던 경로 봉합). blocked→revert 시
+                        # scenario_queue 가 survivors 를 _save 하므로 디스크에도 영속. S5 귀속은
+                        # journal strategy_reresolve(old_* 보존)로 birth 복원 가능 — 계약 무손실.
+                        try:
+                            _orig_rec["strategy_id"] = _sid1
+                            _orig_rec["fire_mode"] = _fm1
+                        except Exception:  # noqa: BLE001 - write-back 실패는 fire 진행 무영향
+                            pass
                 except Exception as _sr0:  # noqa: BLE001 - 재판정 실패=birth 태그 유지(fail-soft)
                     logger.debug("[scenario_fire] %s strategy re-resolve skip: %s", rec.get("symbol", ""), _sr0)
             signal = build_scenario_signal_fn(rec, leg, mark)

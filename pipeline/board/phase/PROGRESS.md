@@ -11,9 +11,9 @@
 
 | 컴포넌트 | 상태 | 한 줄 (상세=엔진 README) |
 |---|---|---|
-| ① 시장분석 (Observe) | ✅ A→A' 완료 | 토대+A~E 슬라이스 완료. [flow/observe/analysis](../../../flow/observe/analysis.md) |
-| ② 차트패턴 (Scenario) | ✅ C-1~C-6 완료 | 방향=setup SSOT, signal_quality/scenario_classifier 등. [flow/decide/signal](../../../flow/decide/signal.md) |
-| **③ 지지저항 (Observe)** ← **활성** | 🔄 R-1~R-3 | ZoneStrength 배선·approach·forward검증(AUC0.49→R-4 필수). [flow/observe/analysis](../../../flow/observe/analysis.md) |
+| ① 시장분석 (Observe) | ✅ A→A' 완료 | 토대+A~E 슬라이스 완료. [flow/01_observe_market/structure.md](../../../flow/01_observe_market/structure.md) |
+| ② 차트패턴 (Scenario) | ✅ C-1~C-6 완료 | 방향=setup SSOT, signal_quality/scenario_classifier 등. [flow/04_strategy/structure.md](../../../flow/04_strategy/structure.md) |
+| **③ 지지저항 (Observe)** ← **활성** | 🔄 R-1~R-3 | ZoneStrength 배선·approach·forward검증(AUC0.49→R-4 필수). [flow/03_levels/structure.md](../../../flow/03_levels/structure.md) |
 | ③ 지지/저항 | 🟢 성숙 | TF_STYLE_SR P0~P4 라이브 관측 → P5 cohort. (analysis 내) |
 | ④ 진입발주 (Execution) | ⏳ 대기 | 6시나리오 S0/S1 검증완료. [engine/execute/execution](../../../engine/execute/execution/)·scenario·thesis |
 | ⑤ 포지션관리 (Manage) | 🔴 빈칸 | 전용 설계 없음. [engine/manage/manage](../../../engine/manage/manage/) |

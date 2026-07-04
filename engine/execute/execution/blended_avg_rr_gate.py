@@ -1,6 +1,6 @@
 """engine/execute/execution/blended_avg_rr_gate.py — graded-entry §b/B3 평단(blended-avg) RR 게이트 (순수).
 
-설계 SSOT = `flow/GRADED_ENTRY_LIFECYCLE_DEEP_SPEC.md` §b/B3 (도입설계 `9c22af3`).
+설계 SSOT = `flow/09_manage/structure.md` §b/B3 (도입설계 `9c22af3`).
 
 2-leg(이상) 분할진입에서 *leg2 추가(=평단 이동)가 RR 을 수학적 -EV 선(RR_abs_min) 아래로
 떨어뜨리는지* 판정하는 **순수 게이트**(주문/상태변경 X). 메모리 fill≈0 교훈 반영:

@@ -1,6 +1,6 @@
 """engine/execute/execution/trend_phase_size.py — S2-(a): TrendPhase 역국면 진입 소프트 사이즈 축소.
 
-설계 SSOT = flow/MARKET_PHASE_READING_REDESIGN.md §3-2 / §4 (S2). 반창고 수술 B-1(도리#1 정합).
+설계 SSOT = flow/01_observe_market/structure.md §3-2 / §4 (S2). 반창고 수술 B-1(도리#1 정합).
 
 문제(대표님): 봇이 *하락 초입*(markdown)에 "지지선 dip → 롱"으로 칼날을 잡아 손절난다. 근본 = 진입
 방향이 국면(phase)과 무관하게 결정됨.
