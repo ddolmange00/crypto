@@ -1,14 +1,14 @@
 ---
 type: research
 status: active
-updated: 2026-07-04
+updated: 2026-07-05
 component: strategy
 tags: [crypto, strategy, research]
 ---
 
 # 04_strategy — 자료조사·근거
 
-> 전략 번들층(레시피 선택·발화 권위·정비 lifecycle)의 설계 근거. 실코드·감사·문헌 근거 누적. SSOT = `flow/STRATEGY_LAYER_DESIGN.md`.
+> 전략 번들층(레시피 선택·발화 권위·정비 lifecycle)의 설계 근거. 실코드·감사·문헌 근거 누적. SSOT = `structure.md`(계약·완성위상) + `plan.md`(슬라이스) — 원본 설계서는 git `e67614a^:flow/STRATEGY_LAYER_DESIGN.md` 아카이브(골격 흡수 완료 2026-07-05 P0-1b).
 
 ## 왜 전략 번들층인가 (냉정진단 실측)
 - CRYPTO_* 플래그 435개 중 전략성 3개(`CRYPTO_TRADING_MODE`·`active_preset`+`CRYPTO_AB_SHADOW_PRESETS`·`CRYPTO_REGIME_SWITCHING_ENABLED`) — 나머지 ~430은 부품 토글. "전략 하나 추가" 불가능 = 번들 축이 엔진셋(PRESETS) 하나뿐(조건·게이트·사이징·관리가 전역 env로 수평 분해).
@@ -35,7 +35,7 @@ tags: [crypto, strategy, research]
 - deep-review 보완 5건: inf/overflow 가드 · kelly env 우선 · **demote 큐 write-back**(birth 무증거 복권 봉합) · 문서. S1~S3 커밋(9c51893). S4는 working tree(2026-07-03 시점).
 - ⚠️ 동일 증거 이중 축소: 역국면 A→R 강등(0.25×) 위에 S2-a trend_phase_size(≤0.3×)가 곱으로 겹침(0.075×) — 채널 구분(귀속/등급 vs 사이징)으로 의도된 down-only, Stage-2 cohort 정합 대상. kelly scout 바닥이 死나선 하한.
 
-## SIGNAL_SCENARIO_REDESIGN 흡수 (엔진 로스터/등록 — 04 귀속분)
+## SIGNAL_SCENARIO_REDESIGN 흡수 (엔진 로스터/등록 — 04 귀속분, 아카이브 git `e67614a^:flow/decide/signal/SIGNAL_SCENARIO_REDESIGN.md`)
 - **C-6 EngineRegistry 통합 = roster SSOT**(`engine_roster.py`): 진짜 갭 = 엔진 풀 둘(main scan taxonomy + WS fast-path Tier1 3종)인데 NAME roster SSOT 부재 → 의미맵 드리프트 미강제. `@register_engine` 자체등록=미구현(docstring 약속만, 연기). lifecycle 필터=이미 bot+main 공유 통합.
 - 미러스윕 #5 감사(~86 엔진파일, 4그룹): **S0/S1=0**(forming-drop 이중방어·부호 전엔진 가드·공개GET 경계 clean). docstring 드리프트 3건 정정(observe-safe).
 - SOTA: online engine eligibility(regret-balancing/EWMA — batch 정적 맵 → 셀별 시퀀셜 갱신, learning_loop) · consensus 페어상관 실측(ρ_cross 하드코딩 → side_corr 실측, 단 결합가중 Equal 유지=과적합 회피).
@@ -44,3 +44,9 @@ tags: [crypto, strategy, research]
 - engines 실소유(S7) — 전략이 엔진 활성셋 소유 전까지 선언≠실권한.
 - 국면 SSOT 단일화 — trend_phase 소비 경로 일원화(S/R·scenario 각자 읽는 산개 제거).
 - style별 전략 파라미터 데이터 근거 = 봇 ON cohort 후 확정(0-A).
+
+## 2026-07-05 — 외부 SOTA 교차검증: 다전략 운용 (전면 감사 자료조사 트랙, 다출처)
+
+- **Allocation 합의 = risk budgeting(리스크예산) > 순수 성과가중**: 학술 주류는 "기대수익 추정은 부정확하니 리스크 기여를 배분"(risk budgeting/ERC). 순수 성과가중 = 집중·과최적화 위험. 단 performance-weighted vs ERC 명확한 우열 비교는 **미검증**. ERC 한계 = 닫힌 해 없음 + **스트레스 시 상관→1 수렴으로 분산 소멸**(정확히 분산이 필요한 순간). 출처: [arXiv 2603.15511 risk budgeting](https://arxiv.org/pdf/2603.15511) · [AQR Understanding Risk Parity](https://www.aqr.com/-/media/AQR/Documents/Insights/White-Papers/Understanding-Risk-Parity.pdf) · [arXiv 2106.09055 reward-risk parity](https://arxiv.org/pdf/2106.09055).
+- **Meta-labeling = 조건부 유효**(만능 아님 — 반증 실존): primary(방향)+secondary(실행여부/사이즈) 분리. 도움 조건 = **규칙기반/재량적 primary 의 오탐 청소**(고recall→precision 전환). 반증: end-to-end ML primary 엔 개선 불가("같은 오렌지 두 번 못 짠다"), grid-search 실증서 평균 Sharpe 하락 — 깨진 방향신호는 못 고침. 출처: [Hudson & Thames](https://hudsonthames.org/meta-labeling-a-toy-example/) · [QuantConnect "Not a Silver Bullet"](https://www.quantconnect.com/forum/discussion/14706/why-meta-labeling-is-not-a-silver-bullet/).
+- **우리 시사점**: ① 우리 EV 게이트+shrinkage-Kelly = **meta-labeling 의 결정론적 등가물**(방향=엔진, 실행여부·크기=게이트) — 규칙기반 엔진 구조라 "도움 조건"에 이미 부합. **ML meta-model 신설 = 데이터 축적 전 과설계(기각)**. ② 레지스트리는 소유권+priority(tie-break)만 — **전략-레벨 risk budget 층 부재** → plan.md P3-4 신설 근거. ③ correlation binary veto → 연속 risk-contribution 감쇠 = 검토 가치(08_risk 소관, defer).

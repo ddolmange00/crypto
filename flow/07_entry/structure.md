@@ -8,7 +8,7 @@ tags: [crypto, entry, gate, order, ev, sizing, grade, broker, restructure]
 
 # 07_entry — 구조도
 
-> 시나리오/반응 신호를 받아 **진입 결정·게이트·발주**한다(EV·순노출 조정 → grade·사이징 → OrderRequest). 10-컴포넌트 재편(마스터맵 = `pipeline/tasks/2026-07-04_flow_10component_restructure.md`)의 07번 — engine 75파일, 최대 컴포넌트. 이 파일 = 최종 형태 권위(plan=계획, research=근거).
+> 시나리오/반응 신호를 받아 **진입 결정·게이트·발주**한다(EV·순노출 조정 → grade·사이징 → OrderRequest). 10-컴포넌트 재편(마스터맵 = `pipeline/board/FLOW_RESTRUCTURE_MAP.md`)의 07번 — engine 75파일, 최대 컴포넌트. 이 파일 = 최종 형태 권위(plan=계획, research=근거).
 > ★★review_priority: order_execution·position_sizing·gate_policy·broker_adapter — 실거래누수 1순위. 불변(코드가드): mainnet 실주문 절대차단(3중 게이트)·전 발주 kill_switch 상류 경유·방향 hard-veto 0(도리#1).
 
 ## 1. 역할 (답하는 유일 질문)

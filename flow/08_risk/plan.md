@@ -1,7 +1,7 @@
 ---
 type: design
 status: active
-updated: 2026-07-04
+updated: 2026-07-05
 component: risk
 tags: [crypto, risk, plan]
 ---
@@ -40,5 +40,12 @@ tags: [crypto, risk, plan]
 
 ## 흡수 이력 (구 flow distill — 2026-07-04 재편)
 - `flow/risk/risk/plan.md`·`research.md` — 미러 스윕 #9 완료보고서 + SOTA 자료조사(Kelly·vol-target·kill-switch·correlation·liquidation) + 5렌즈 감사 findings.
-- `flow/GRADED_ENTRY_LIFECYCLE_DEEP_SPEC.md` §a(confidence_frac/shrinkage)·§b(projected-heat 파산방지 바운드) — kelly_sizing/risk_engine 업그레이드 부분.
-- `flow/GRADED_ENTRY_POSITION_LIFECYCLE_DESIGN.md` §5 파산방지 불변식(총위험≤초기예산·projected-total heat·add 캡·상관/dup/청산버퍼).
+- `flow/GRADED_ENTRY_LIFECYCLE_DEEP_SPEC.md` §a(confidence_frac/shrinkage)·§b(projected-heat 파산방지 바운드) — kelly_sizing/risk_engine 업그레이드 부분(아카이브 git `e67614a^:flow/GRADED_ENTRY_LIFECYCLE_DEEP_SPEC.md`).
+- `flow/GRADED_ENTRY_POSITION_LIFECYCLE_DESIGN.md` §5 파산방지 불변식(총위험≤초기예산·projected-total heat·add 캡·상관/dup/청산버퍼) — 아카이브 git `e67614a^:flow/GRADED_ENTRY_POSITION_LIFECYCLE_DESIGN.md`.
+
+## 최종 아키텍처 정렬 (2026-07-05 전면 감사 — SYSTEM_FLOW_MAP Part B~D)
+
+- **⭐ P1 최우선 (이번 감사 유일 S1 = F1)**: 청산버퍼가 `1/leverage` 뿐 — **SL 위치·MMR 무참조**(`risk_engine.py:577,643` 실확인). 고레버리지+wide-SL 조합이면 SL 발화 전에 청산 → 계획 손실(per-trade cap) 초과. **"SL 이 청산가+MMR 안쪽" 하드 게이트 신설 = 등급차등 레버리지(레버리지 상향) 착수 전 선결.** 설계 = Fable, 구현 = Opus+2-lens. (관련: `liquidation_map.py` observe-only 미배선 — 재사용 후보.)
+- **슬라이스 1(재검증 루프) = F9 재확인, 우선순위 P3-3.** 단 **사실 교정**: heat 는 이미 projected-total(`risk_engine.py:405-421` — 기존 포지션 Σ(mark−SL)×qty + 신규 합산 게이트, 실확인). 본 plan §⭐ 의 "현 current+new order 만" 서술과 structure.md 동일 취지 서술은 재검증 대상 — 잔여 진짜 갭 = ①사이즈증가 시 **청산가 이동 검증** ②SL=None 포지션 heat 기여 0(:402-404) 정직화 ③fail-closed OFF 시 타 심볼 mark 누락 언더카운트(`risk_submit.py:25` 단일심볼 mark). **structure.md heat 서술 재검증·정정 = P3-3(재검증 루프) 슬라이스에 포함해 해소**(위험요소 귀속 — 착수 시 실코드 재대조 후 정정, 승인 게이트 유지).
+- **F4 (P3-4 인접)**: 상관조정 heat — correlation_guard binary BLOCK 유지 위에 **연속 risk-contribution 감쇠 가산**(외부 합의: binary veto 보다 연속 감쇠, research.md). 다심볼 확장 전. + 전략-레벨 risk budget 층(04 공동).
+- **모델 티어**: F1 게이트·risk budget 설계 = Fable · 구현 = Opus · REFUTE = Opus 하한 + **Fable 상향**(리스크 게이트 = §7-0 고위험 적대검수) · 백로그 정리 = Sonnet.

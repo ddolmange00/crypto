@@ -43,7 +43,7 @@ tags: [crypto, scenario, research]
 - ⚠️ 안전 hinge(Codex 5 S1): leg분할 사이징 미배선 → F2(게이트)+F3(leg weights/risk_budget)+carve-out 원자 필수(leg1 풀사이즈=2배위험). SL=leg2 아래(scale-in, 물타기 아님). duplicate_guard carve-out 좁게. 학습 net-R=실체결가 기준만(blended 가정 금지). born_pct 불변(blended=RR 계산값 전용, enter1 basis 대체 금지).
 - 정본 hook = scenario_queue 2-leg(System B) — facade entry_plan은 라이브 미소비(이중구현 함정). IMP-284 ladder와 이중구현 금지.
 
-## 신호엔진 무기군 근거 (SIGNAL_SCENARIO_REDESIGN — 05 귀속분)
+## 신호엔진 무기군 근거 (SIGNAL_SCENARIO_REDESIGN — 05 귀속분, 아카이브 git `e67614a^:flow/decide/signal/SIGNAL_SCENARIO_REDESIGN.md`)
 - 결함 = ①과 동형("어떤 신호냐"가 아니라 "어떻게 합치고 등급매기나"). 수동 보너스·가산 boost → 상관 이중카운트(ρ̄0.5·34엔진=N_eff~1.9), conviction AUC 0.49.
 - **핵심 이론(Lo-Mamaysky-Wang 2000)**: 차트패턴은 정보 운반하나 정보≠수익 — edge=확인조건(volume·location·HTF). folklore(대칭삼각/페넌트/표준플래그/wedge) 방향 trigger 차단.
 - 시나리오 분류기: geometry+volume+approach → thesis_type. Spring vs Breakdown 판별(load-bearing): fork=reclaim(3조건 — 1~2% 관통·abnormal vol·다음봉 종가 reclaim). order-flow state: absorption→anticipatory / exhaustion→suppress(1m −EV 치료).

@@ -8,7 +8,7 @@ tags: [crypto, manage, position, pyramid, scale-in, promote, exit, lifecycle, re
 
 # 09_manage — 구조도
 
-> 진입 후 보유~청산까지 **포지션 생애주기 관리**(승격·축소·불타기·손절익절 실행). 10-컴포넌트 재편(마스터맵 = `pipeline/tasks/2026-07-04_flow_10component_restructure.md`)의 09번. 이 파일 = 이 컴포넌트의 최종 형태 권위(plan=계획, research=근거). 상세 = plan.md·research.md 로 distill.
+> 진입 후 보유~청산까지 **포지션 생애주기 관리**(승격·축소·불타기·손절익절 실행). 10-컴포넌트 재편(마스터맵 = `pipeline/board/FLOW_RESTRUCTURE_MAP.md`)의 09번. 이 파일 = 이 컴포넌트의 최종 형태 권위(plan=계획, research=근거). 상세 = plan.md·research.md 로 distill.
 
 ## 1. 역할 (답하는 유일 질문)
 "이 오픈 포지션을 지금 어떻게 관리하는가(키울까·줄일까·컷할까·이익 확보할까)?" — 진입≠관리 유연 전환. `position_monitor.check_and_act` 가 매 틱 엄격 우선순위로 출구/관리 액션 판정. **출구·추가 = 항상 reduce_only(청산) 또는 risk_gate 경유(증액), 직접 broker 금지. SL = no-retreat ratchet(절대 안 넓힘).** 관리가 평범한 진입을 수익전환하는 알파엔진("포지션 관리의 神").

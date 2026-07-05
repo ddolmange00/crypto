@@ -49,3 +49,29 @@
 
 ### 백로그
 - deflated-Sharpe/WFE 게이트(§6 Codex) · Sharpe TF-aware annualization · fee VIP 파라미터+slippage 모델 · intrabar 보수 SL-first 옵션 · break-even 분류 문서화.
+
+---
+
+## 2026-07-05 — 외부 SOTA 교차검증: 레퍼런스 아키텍처·패리티 표준 (전면 감사 자료조사 트랙, P4 검증 스파인 근거)
+
+### 오픈소스 레퍼런스 3축 비교 (다출처)
+| 프로젝트 | 파이프라인 | 백테-라이브 통합 | 상태영속·복구 |
+|---|---|---|---|
+| **NautilusTrader** | event-driven + MessageBus, 단일스레드 결정론 코어 | **최상급 "no code changes"** — 단일 코드경로, 클록 추상화(backtest=데이터 타임스탬프, live=자연시간) | **crash-only**(startup=recovery 동일경로) + startup 시 venue report **reconciliation** |
+| **Freqtrade** | loop 폴링(~5s 순차) | 부분 패리티 — 같은 전략코드지만 콜백 빈도 상이(공식 문서가 discrepancy 명시) | SQLite 영속, on-exchange 주문 재탐색 "best-effort" |
+| **Hummingbot** | clock-tick(1s) 하이브리드 | V2 "backtestable" 표방 — 완전 패리티 **미검증** | connector 가 API 제출 前 in-flight 추적. 재시작 reconciliation 미검증 |
+
+출처: [Nautilus Architecture](https://nautilustrader.io/docs/latest/concepts/architecture) · [Nautilus Live/Reconciliation](https://nautilustrader.io/docs/latest/concepts/live) · [Freqtrade Bot Basics](https://www.freqtrade.io/en/stable/bot-basics/) · [Hummingbot Architecture](https://hummingbot.org/blog/hummingbot-architecture---part-1/). Jesse/OctoBot 세부 = 미검증.
+
+### event-driven vs loop 폴링 (개인 규모 판정)
+- 합의: event-driven 의 진짜 이득은 latency 가 아니라 **①백테-라이브 코드 재사용 ②lookahead 원천차단 ③체결 현실성**. 개인 규모(분봉~시간봉·심볼 2~15)는 **loop 로 충분** — 전환 필요 지점은 intra-bar 정밀이 손익에 유의미해질 때·다venue 동시성뿐. "신뢰성 있는 지루한 시스템 > 화려한 시스템." 출처: [QuantStart Event-Driven Backtesting](https://www.quantstart.com/articles/Event-Driven-Backtesting-with-Python-Part-I/) · [Nautilus README](https://github.com/nautechsystems/nautilus_trader).
+- **판정: 우리 시스템 event-bus 전환 기각(오버엔지니어링).** 실익의 본질 = "백테 하니스가 라이브와 같은 콜백경로를 쓰는가" → **패리티(P4)가 정답, 전면 재작성 아님**. 차용 최상 = Nautilus reconciliation 계약·crash-only(우리는 사실상 구현 — 계약 명문화만, P5-3).
+
+### 백테-라이브 패리티 표준 처방 (기존 감사 findings 의 외부 grounding)
+- **lookahead**: 신호=완성 캔들 종가, 진입=**다음 캔들 open**, 멀티-TF=상위 캔들 close 1-shift(가장 흔한 누설 벡터). 자동탐지 도구(Freqtrade lookahead-analysis)도 불완전(merge_asof 우회 실사례 issue #12507). → 우리 forming-bar drop 수정(위 2026-06-22 절)과 정합, "진입=exact fill" S1 은 next-open 모델로 정직화 대상.
+- **fill 모델**: 최대 위험 = **touch-fill 낙관**(봉 극값 스침=체결 가정). limit 은 adverse selection("fill and be killed")으로 백테 승률 체계적 과대평가 — penetration delta(가격 관통 요구)가 완화 표준(VectorBT PRO "limit delta"). → 위 "intrabar TP-first 낙관" S1·"체결 현실화 옵션" 아이디어의 외부 근거. PaperBroker resting 시뮬도 동일 검증 대상(07 probe).
+- **비용**: taker/maker fee + funding + slippage 3종 필수, 예상보다 **높게** 잡는 보수 마진이 관행. perp funding = 월 수 % carry(Freqtrade 도 funding 부재 시 "inaccurate" 공식 경고). → fee 0.04% vs 실 0.05%·slippage 0·funding 미반영 S2 의 우선순위 상향 근거.
+- 출처: [Freqtrade Backtesting](https://www.freqtrade.io/en/stable/backtesting/) · [Lookahead-analysis](https://www.freqtrade.io/en/stable/lookahead-analysis/) · [issue #12507](https://github.com/freqtrade/freqtrade/issues/12507) · [arXiv 2407.16527](https://arxiv.org/pdf/2407.16527) · [arXiv 2502.18625](https://arxiv.org/pdf/2502.18625).
+
+### P4 "one path, two clocks" 방향 (SYSTEM_FLOW_MAP Part C 스파인 C)
+- 현 simulator = 신호+일부 게이트만 공유하는 별도 근사(scenario/thesis/EV/risk_engine/manage 미경유 — grep 0건 실증). 목표 = 시뮬레이터가 라이브 결정 spine 을 **동일 함수로 직접 호출**하고 클록만 교체. 최소 패리티(EV 게이트+risk_engine 통과)부터 증분 — EV prior 실배선(Stage-2) 전 선결이 원칙, 불가하면 "prior 검증=라이브 cohort 로만" 계약 명시(10_learn plan 참조).

@@ -8,7 +8,7 @@ tags: [crypto, learn, review, attribution, cohort, rollup, self-evolution, wfa, 
 
 # 10_learn — 구조도
 
-> 성적표·학습·성과 되먹임의 **단일 집계·귀속 SSOT**. 10-컴포넌트 재편(마스터맵 = `pipeline/tasks/2026-07-04_flow_10component_restructure.md`)의 10번(마지막). 이 파일 = 이 컴포넌트의 최종 형태 권위(plan=계획, research=근거).
+> 성적표·학습·성과 되먹임의 **단일 집계·귀속 SSOT**. 10-컴포넌트 재편(마스터맵 = `pipeline/board/FLOW_RESTRUCTURE_MAP.md`)의 10번(마지막). 이 파일 = 이 컴포넌트의 최종 형태 권위(plan=계획, research=근거).
 
 ## 1. 역할 (답하는 유일 질문)
 "방금 끝난 매매들이 **어떤 전략·스타일·승격 코호트에서 얼마의 net-R을 냈고, 무엇을 갱신해야 하는가?"** — 청산 결과를 충실히 수집·귀속·집계해 **국면 레시피 파라미터로 되먹인다.** 결정·진입은 하지 않는다(그건 04·05·07·08·09). 학습은 항상 **결정시점 이후 데이터를 소비하지 않는다(lookahead=S0, 불가침)** — 학습 오류는 파라미터 오염을 거쳐 전 엔진으로 번진다.

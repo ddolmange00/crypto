@@ -1,7 +1,7 @@
 ---
 type: design
 status: active
-updated: 2026-07-04
+updated: 2026-07-05
 component: learn
 tags: [crypto, learn, plan]
 ---
@@ -26,3 +26,11 @@ tags: [crypto, learn, plan]
 - `learn/review/plan.md`·`research.md` — cohort net-R SSOT·survivorship 격리 3축·인과창 lookahead 가드·shadow forward sampling·감사 findings(S0/S1=0 + 보완 3건).
 - `learn/ai_native/plan.md`·`research.md`(학습 부분) — self_evolution 3-loop·weapon_weight 학습·S1(ARMED·OOS 부재)·SOTA(FinPos CVaR·PPO bounded·embargo lookahead). ⚠️ LLM order-path 부분(orchestrator·action_executor 등)은 09_manage로 distill(본 컴포넌트는 학습만).
 - `learn/ai_native/WFA_GATE_DESIGN.md` — weapon_weight WFA/OOS 게이트 v2 권위 알고리즘(event-interval purge·train-only·OOS 방향일치·env 튜너블·fail-closed).
+
+## 최종 아키텍처 정렬 (2026-07-05 전면 감사 — SYSTEM_FLOW_MAP Part B~D)
+
+- **판정: 유지.** S5 by_strategy rollup = P3-2(전략 risk budget·성과→전략 되먹임의 데이터 선행). 봉합 선행(roster 드리프트) 우선순위 불변.
+- **EV prior 검증 경로 확정(F2 종속 — 2026-07-05 판정)**: 백테가 EV 게이트(is_negative_ev)·risk_engine 미경유(해당 호출 grep 0건 실증 — grade/사이징 일부는 라이브 함수 공유) → **② "prior 검증은 메인넷-가격 페이퍼 라이브 cohort 로만" 계약을 현행 채택**(성능=메인넷-가격 페이퍼 도리와 정합). P4 최소 패리티 완성 시 ①(백테 검증)로 승격 — 그 전까지 백테 수치로 EV 파라미터 결정 금지(SYSTEM_FLOW_MAP 스파인 C 판정과 동일).
+- **문서 교정 반영**: engine_params 는 죽은 store 아님 — `threshold_resolver.py` R10-4 가 `engine_params_store.get_override` 실소비(env/전략 override 부재 시 폴백, 비활성/미존재 시 None — 실코드 확인). 구 "삭제 or 배선 결정" backlog 는 "배선됨(R10-4)"으로 종결. WFA sign-off 대기 상태만 유지.
+- **LLM lookahead 검수(09 공동)**: Profit Mirage 류 memorization·시점정합 교훈 → 우리 LLM 컨텍스트·회고 memory 의 시점정합을 `/deep-review learning-loop` 로 검수(S0 후보).
+- **모델 티어**: rollup 스키마 설계 = Fable~Opus · 집계 구현 = Opus · 문서 교정 = Sonnet.

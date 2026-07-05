@@ -1,7 +1,7 @@
 ---
 type: design
 status: active
-updated: 2026-07-04
+updated: 2026-07-05
 component: scenario
 tags: [crypto, scenario, plan]
 ---
@@ -34,6 +34,12 @@ tags: [crypto, scenario, plan]
 - `flow/decide/scenario/ENTRY_ORDER_REDESIGN.md` — ④ A→A' 결합/결정(effective_breadth) + 2-leg 블렌딩 RR 게이트(§7).
 - `flow/decide/scenario/STEP4_NAMED_SCENARIOS_DESIGN.md` — 6-named-scenario 기하 + 7-상태머신 불요 종결.
 - `flow/decide/scenario/ZONE_SCENARIO_OVERHAUL.md` — 즉발신호→zone 사전시나리오 전면 재설계(P0~P7 로드맵·2-pass 상태머신·38엔진 처분).
-- `flow/decide/signal/SIGNAL_SCENARIO_REDESIGN.md` — ②차트패턴/방향 A→A'(합의 결합·folklore 차단·시나리오 분류기). 05(합의 결합·시나리오 분류) 귀속분.
+- `flow/decide/signal/SIGNAL_SCENARIO_REDESIGN.md`(아카이브 git `e67614a^:flow/decide/signal/SIGNAL_SCENARIO_REDESIGN.md`) — ②차트패턴/방향 A→A'(합의 결합·folklore 차단·시나리오 분류기). 05(합의 결합·시나리오 분류) 귀속분.
 - `flow/decide/thesis/plan.md`·`research.md` — thesis fire-veto 감사(방향 hard-veto ZERO).
 - `flow/decide/signal/plan.md`·`research.md` — C-1~C-6 캠페인(scenario_classifier·order_flow_state observe). 05 시나리오 조립 귀속분.
+
+## 최종 아키텍처 정렬 (2026-07-05 전면 감사 — SYSTEM_FLOW_MAP Part B~D)
+
+- **판정: 유지.** enqueue EV SSOT(`zone_scenario.py:355` is_negative_ev) 통일 실코드 재확인. 2-pass 상태머신(scan-pass 큐잉 ↔ watcher-pass fire)·큐 영속 구조는 재설계 불요 — **이벤트버스 전환 기각**(개인 규모 오버엔지니어링, 다출처 합의 — Part C-1).
+- **배정**: P4 백테 패리티의 핵심 재사용 대상 = `build_zone_scenario`·watcher 상태전이(`evaluate_scenario_pass`) — 시뮬레이터가 **동일 함수를 직접 호출**(one path, two clocks). 신호엔진 7군 재배치(byte-identical)·좌표정밀화(Stage-2) 슬라이스 유지.
+- **모델 티어**: 패리티 아키텍처 설계 = Fable · 7군 재배치 = Sonnet · 구현·2-lens 검수 = Opus.

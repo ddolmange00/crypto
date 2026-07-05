@@ -1,7 +1,7 @@
 ---
 type: design
 status: active
-updated: 2026-07-04
+updated: 2026-07-05
 component: observe_market
 tags: [crypto, observe, market, plan]
 ---
@@ -41,3 +41,9 @@ tags: [crypto, observe, market, plan]
 ## backlog / 다음
 - BTC anchor 배선(G6, 비용 무) · trend-phase 소진축 소비처 확대 · polymarket FOMC prior 배선.
 - regime pkg = review_priority 인접 → order-path 소비 변경 시 2-lens(safety+quant).
+
+## 최종 아키텍처 정렬 (2026-07-05 전면 감사 — SYSTEM_FLOW_MAP Part B~D)
+
+- **판정: 유지.** regime=soft prior·방향 hard-veto 금지 도리가 적대 렌즈로 재확인(방향 veto 0). 기존 4슬라이스 유효, 재설계 불요.
+- **배정**: F10 funnel 상류 계측(로드맵 P5-4) — score_funnel 이 후보선정 *이전*(macro override·shadow filter) 미계측 → 이 구간 차단도 funnel 에 잡히게 확장. conviction AUC 재측정(G5)은 fill cohort 후 Stage-2 유지(변경 없음).
+- **모델 티어**: 슬라이스 1~4 구현 = Opus · funnel 계측 확장 = Sonnet~Opus.

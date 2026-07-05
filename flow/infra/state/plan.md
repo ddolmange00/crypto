@@ -1,5 +1,7 @@
 # infra/state — 상태 영속·정합 (완료보고서 · 엔진 대표 소개)
 
+> ⚠️ 라벨 정정(2026-07-05 전면감사 P0-2): 본 파일 = **미러 스윕 완료보고서(감사 아카이브)** — 전향 작업계획(plan)이 아님. 신규 계획은 해당 10컴포넌트 `plan.md` 또는 `flow/SYSTEM_FLOW_MAP.md` Part D(로드맵) 소관.
+
 > 미러 스윕 #17 leaf 완료(2026-06-22). engine 미러 = `engine/infra/state/` (620 LOC, 7 파일).
 > 자료조사·감사 = [research.md](research.md).
 > **상태: ✅ 감사완료 — S0=0. S1×2: ①singleton TOCTOU(chip task_18fce6db) ②비원자 write(보완 적용=atomic_io 전환).**

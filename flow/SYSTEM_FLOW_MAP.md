@@ -1,176 +1,210 @@
-# CRYPTO_PROJECT — 시스템 운영 맵 (팩트 기반, 2026-06-29)
+# CRYPTO_PROJECT — 시스템 설계·운영 맵 (SSOT)
 
-> **이 파일 = "봇이 실제로 어떻게 작동하나"를 한눈에 보는 라이브 운영맵.** 각 단계: 입력→사고과정(결정로직)→
-> 출력→`file:line`→⚠️현재 미흡/부족 알고리즘. 대표님이 보며 어디 보완할지 찾는 용도.
-> 작성=실코드 직접 검증(0-A, 추측 금지). 코드 바뀌면 이 파일 갱신.
-> ⚠️ **stale 문서 대체**: `docs/architecture/SYSTEM_ARCHITECTURE.md`(옛 engine/scanner·signal 경로·scenario 0언급)·
-> `ARCHITECTURE_MAP_2026-06-17.md`(폴더 reorg 완료분)는 superseded → 이 파일이 운영맵 SSOT.
-> 컴포넌트 spine = `pipeline/board/PHASE_STATUS.md` · 엔진별 계획 = `flow/<layer>/<pkg>/plan.md`.
+> **역할 3겹**: ① 라이브 운영맵(봇이 실제로 어떻게 작동하나) ② **전면 감사 결과**(2026-07-05, /goal-lock 4렌즈 병렬 감사) ③ **최종 목표 아키텍처 + 로드맵**(어디로 가나, 모델 3-티어 분배 포함).
+> 작성 = 실코드 직접 검증(0-A, 추측 금지). 코드 바뀌면 해당 절 갱신. 컴포넌트별 상세 = `flow/<NN_component>/{structure,plan,research}.md`.
+> **spine 단일 축 = flow/ 10컴포넌트**(README.md). PHASE_STATUS의 구 5컴포넌트 표는 이 축으로 승계 대상(로드맵 P0-3) — 이원 넘버링은 본판에서 폐기 판정.
+> 이전판(2026-06-29)의 stale 서술 3건(grade C=0 차단 · engine_params "죽은 no-op" · EV 개편 미반영)은 실코드 재검증으로 **교정 완료**(Part B-5).
 
 ---
 
-## 0. 런타임 골격 (bot.py — 스레드 6개 병렬)
+## Part A — 런타임 골격 (실측 2026-07-05)
 
-`bot.py:322 main()` 이 데몬 스레드를 띄운다(`bot_app/loops.py`):
+### A-1. 스레드 구조 (bot.py `main()` → bot_app/loops.py, 데몬 12+2종)
 
-| 스레드 | 주기 | 역할 | 핵심 함수 |
+| 스레드 | 진입함수 | 주기 | 역할 |
 |---|---|---|---|
-| **scan** | `scan_interval`(기본 30s) | 진입 탐색 1사이클 | `_scan_loop`(loops:843) → `_run_scan_once_impl`(scan.py:73) |
-| **monitor** | 30s | 보유 포지션 관리 | `_monitor_loop`(loops:1001) → `PositionMonitor.check_and_act`(position_monitor:241) |
-| **safety** | exchange 60s/stable 300s | 거래소 사고·depeg → kill_switch | `_safety_monitor_loop`(loops:1472) |
-| **rollup** | 일 1회(KST gate) | 학습 데이터 집계+prune | `run_daily_rollup`(loops:837) |
-| dashboard | 주기 | crypto_dashboard.json export | `_maybe_export_crypto_dashboard` |
-| prune | 60s | freq-kill prune | — |
+| scan-loop | `loops.py:845 _scan_loop` | 30s | 진입 탐색 + **scenario watcher fire**(단독) |
+| position-monitor | `loops.py:1041 _monitor_loop` | 5s | 보유 포지션 관리(`check_and_act`) |
+| reconcile-bg | `loops.py:872` | 90s | positionRisk fast-fetch 재조정 |
+| safety-monitor | `loops.py:1553` | 10s tick | 거래소 사고·depeg → kill_switch |
+| data-rollup | `loops.py:822` | KST 일경계 | 학습 집계+prune |
+| ws-kline-consumer / WS fast-path | `loops.py:321` / `fast_path_runner.py`→`loops.py:571` | 이벤트 | **enqueue-only** (즉시발주 없음) |
+| 기타 | heartbeat(1h)·freq-kill-prune(60s)·dashboard(10s)·morning-bias·pending-maker(OFF)·self-evo(OFF)·live-dd(OFF) | — | — |
 
-> **실거래 차단 불변**: broker=testnet(demo-fapi)/paper 만. mainnet 주문 경로 `RuntimeError`. 잔액 0.
+공유 상태 = `bot_app/state.py` BotState 싱글톤 + 3락(`_state_lock`·`_scan_execution_lock`·`_last_snapshots_lock`). 단일 프로세스 = `bot.py:329` flock 강제.
 
----
-
-## 1. 단일경로 한눈 (주문은 이 경로로만)
+### A-2. 주문 단일경로 (실증 — 우회/병렬 주문경로 없음)
 
 ```
-[Observe]  market data → MarketSnapshot → analysis(bias·regime·SR zone·MTF)
-   │  (snapshot + context dict)
-[Decide-signal]  18+ 엔진 → 후보(analysis_score) ─(엔진내부 directional veto)
-   │
-[Decide-enqueue]  build_entry_decision(conviction·evidence tilt) → maybe_enqueue_scenario
-   │              → build_zone_scenario(enter1/enter2/SL/tp 좌표·born_pct·room·RR 게이트) → 큐
-   │
-[Watcher]  scenario_queue: 가격이 enter1 좌표 도달 감시 → fire
-   │
-[Decide-fire]  pipeline precheck → thesis_builder(D2 RR·D3 regime soft·무효화) → classify_grade(단일 score관문)
-   │
-[RiskGate]  risk_engine.evaluate_order (kill·심볼·daily_loss·corr·heat·concurrent·cap·청산버퍼·leverage)
-   │
-[Execution]  executor → 사이징(combined_mult 8-factor) → broker(testnet/paper) 발주
-   │
-[Manage]  position_monitor: TP/SL·thesis 무효화 청산(S4)·구조SL(S5)·trail·partial   ← monitor loop(30s)
-   │
-[Learn]  trade_logger → reconstruct → attribution·weapon_weights·data_rollup
+[01·02 Observe]  LiveMarketDataClient → MarketSnapshot + context (REST 30s + WS fast-path)
+[03 Levels]      sr_levels/zone_score → SR·피보·swing 좌표 SSOT (1-e 일원화 완료)
+[04 Strategy]    전략 레지스트리(config/strategies.py) — 발화귀속 strategy_id·fire_mode E/S/R 태깅
+[05 Scenario]    18+ 신호엔진 → build_entry_decision(engine_profile.py:1320)
+                 → maybe_enqueue_scenario(pipeline.py:730) → build_zone_scenario(zone_scenario.py:58)
+                 → 큐 영속(enqueue_scenario:292 → _save:266 → data/state/scenario_queue.json)
+[06 Reactive]    WS 급변 경로 — REST scan 과 동일 build_entry_decision 으로 합류(enqueue-only)
+   │ (watcher: scan 스레드 _maybe_scenario_pass — WATCH→APPROACH→ENTER 좌표 도달 시 fire)
+[07 Entry]       build_scenario_signal(scenario_fire.py:69) → executor.execute_signal(executor.py:222)
+                 → thesis_builder(D2 EV·D3 regime soft·무효화) → classify_grade(단일 score 관문)
+                 → 사이징 _compute_combined_mult(8-factor: ev·seq·kelly·damper·grade·lves·confluence·vol)
+                 → OrderRequest 조립(executor.py:933 — ⭐seam 급소#1)
+[08 RiskGate]    risk_engine.evaluate_order(executor.py:982) — kill·심볼·daily_loss·corr·heat(projected-total)
+                 ·concurrent·per-trade cap·청산버퍼·leverage → RiskDecision(reasons 전수 누적 + funnel 계측)
+[Broker]         submit_order(executor.py:1000 — 유일 발주 지점) → binance_virtual(testnet)/paper. mainnet raise
+[09 Manage]      PositionMonitor.check_and_act(position_monitor.py:241) — TP/SL·thesis 무효화 청산(S4)
+                 ·구조 SL backstop(S5)·trail·partial + LLM 제안(action_executor 결정론 가드)
+[10 Learn]       trade_logger → reconstruct(net-R SSOT) → attribution·weapon_weights(라이브 적용)·data_rollup
 ```
-**우회/병렬 주문경로 없음** — main(REST scan)·fastpath(WS scalp) 둘 다 `maybe_enqueue_scenario→watcher→fire→
-executor→risk_engine.evaluate_order` 단일 수렴(검증됨). 전략=의견생산자(StrategyOpinion)지 주문엔진 아님.
 
----
+**EV 축 (2026-07 개편, 이전판 미반영분)**: enqueue(`zone_scenario.py:355`)와 fire(`thesis_builder.py:246`)가 **동일 `is_negative_ev` SSOT** — RR 하드컷은 EV(승률×RR) 축으로 재표현됨(커밋 656d091·0aa8f3d). 승률 prior shrinkage 헬퍼(`win_prior.py`)는 계산-only, 진입 미배선(Stage-2).
 
-## 2. 단계별 상세 (입력→사고과정→출력→file:line→⚠️갭)
+### A-3. 상태 영속·복구 (재시작 계약)
 
-### ① Observe — 시장관측
-- **입력**: Binance 공개 GET(candles 15m/1h/4h/1d·mark·funding·OI·LSR)·yfinance(NDX/SPX/VIX/DXY/10Y)·뉴스.
-- **사고과정**: `market_data.LiveMarketDataClient` 가 `MarketSnapshot` 조립 → `engine/observe/analysis`(daily_bias=
-  LONG/SHORT/NEUTRAL/STAND_DOWN verdict·session_risk·market_state_score·**SR zone**(sr_levels/zone_score = 진입좌표
-  의 구조 원천)·MTF 정렬) + `engine/observe/regime`(regime_classifier = trend×vol×funding×OI→레짐 verdict, 재계산
-  아닌 합성).
-- **출력**: MarketSnapshot + context(175+ 피처 = entry_decisions 에 기록되는 그 context).
-- **⚠️ 갭**: (a) 방향은 **setup 주도**(지지=롱/저항=숏)로 확정됐으나 regime 은 soft prior(방향 veto 아님). (b)
-  market_state_score conviction AUC≈0.49(무변별, [[project_conviction_uninformative]]) — 증거 *품질*이 근본
-  과제. (c) SR zone IC/AUC 가중·등급 단조성 = Stage-2(봇 ON 데이터). (d) orderbook-wall·Deribit GEX 등 직교
-  family = WS/외부소스 인프라 미착수.
+| 복구됨 (디스크) | 유실 (in-memory) |
+|---|---|
+| scenario_queue·cooldown·pullback_queue / kill_switch(fail-CLOSED)+freq_kill / risk_state(daily_pnl KST) / position_state 메타 / 포지션(paper=디스크 SSOT·binance_virtual=거래소 reconcile+디스크 메타) / maker registry | `_last_snapshots`(첫 스캔 전 WS enqueue 불가) / 엔진 내부 상태(second_entry stop-out·HTF 쿨다운) / DD peak / event dedup / monitor 글리치 카운터 |
 
-### ② Decide-signal — 후보 생성
-- **입력**: MarketSnapshot.
-- **사고과정**: `engine/decide/signal` 18+ 엔진 각자 발화 조건 → 후보(`analysis_score` 부여). `scan.py:698-700`
-  에서 **weapon_weights 학습가중 적용**(apply_learned_weights_to_candidates). 엔진 내부에 directional veto 잔존
-  (`direction_block`·`trend_pullback`의 conjunctive return None).
-- **출력**: 후보 리스트(chosen + bases).
-- **✅ 갭 해소(2026-06-29 P1a, 2026-07-02 실증)**: (구) analysis_score 0~35 vs cutoff 64 스케일 미스매치로
-  "수학적 100% 차단" 진단 → P1a(grade.py 전 등급 allow_entry + C=scout 0.25×)로 차단 해제. 실측: 6일간 42 fill,
-  7/2 하루 24건 체결(냉정진단 세션). 잔여 과제 = 스케일 정합 자체(엔진 score 정규화)는 P2 상수 근거화에서.
+startup=recovery 동일경로(crash-only 성격)는 사실상 구현됨 — 계약 명문화만 미비(P5-3). **미확인**: binance_virtual 재시작 시 거래소측 조건부주문(STOP/TP) 재무장 여부(메타 복구만 확인) — probe 대상.
 
-### ③ Decide-enqueue — 진입결정→시나리오 좌표
-- **입력**: chosen 후보 + snapshot.
-- **사고과정**: `engine_profile.build_entry_decision`(:1316) — conviction(bases 종합)·evidence tilt(±5, ④-D′)·
-  `analysis_score` carry → `maybe_enqueue_scenario`(pipeline:631) → `zone_scenario.build_zone_scenario`(:58→
-  `_build_meanreversion`:151): SR zone 에서 **enter1(첫 접점)·enter2(더 깊은 평단)·structural_sl(zone 너머)·
-  tp(반대 zone)** 좌표 산출. 불변식 `enter1>enter2>SL`. 게이트: born_pct(되돌아옴 진입 강제=끝물 FOMO 차단)·
-  room_sufficient(:323)·RR≥1(:330). 통과 시 `scenario_queue.enqueue_scenario`.
-- **출력**: ZoneScenario(좌표+carry) → 큐. **이 좌표가 fire 권위**(signal SL 은 carry 에 키조차 없음).
-- **⚠️ 갭**: (a) born_pct/room/RR 통과해야만 enqueue(funnel: 18 pass/36 block) — 좌표 무공간 셋업 다수 차단.
-  (b) blended-avg RR 게이트(분할진입 평단 RR) = 설계만, 미구현. (c) 분할진입(enter2) 실발주 dormant(LADDER_EXECUTE=0).
+### A-4. 단계별 현행 갭 (교정판 — 구 G1~G7 승계)
 
-### ④ Watcher → Fire — 큐→점화
-- **입력**: 큐의 ZoneScenario + 라이브 mark.
-- **사고과정**: `scenario_queue` watcher 가 가격이 enter1 좌표 도달 감시(끝물 추격 X, 되돌아옴 대기) →
-  `pipeline` fire precheck → `thesis_builder`(D2 order-RR·D3 regime soft enforce·G2 reversal 면제·무효화 체크) →
-  `grade.classify_grade`(:37, **score-ensemble 단일관문**: directional/quality veto 가 score_penalty 로 합류,
-  곱붕괴 해소) — `gate_score` vs `q_cutoff`(=tier_policy.entry_score_min) 비교.
-- **출력**: fire signal(좌표 frozen) → executor. 또는 blocked(reason).
-- **✅ 갭 해소(2026-06-29 P1a, 2026-07-02 실증)**: (구) gate_score↔q_cutoff 스케일 미스매치 100% 차단 →
-  P1a 등급차단 폐기로 해제(fill 실증 동일). 현 fire 차단 상위(실측 저널): SEQ live RR 83·duplicate 54·
-  setup_quality 49 — "0-fill"이 아니라 selectivity 단계. 스케일 정합은 P2 상수 근거화 과제.
-
-### ⑤ RiskGate — 파산방지 게이트
-- **입력**: OrderRequest + RiskContext(equity·open_positions·mark·daily_pnl).
-- **사고과정**: `risk_engine.evaluate_order`(:211) reasons *누적*(early-return 아님) → kill_switch(:217)·심볼제한·
-  daily_loss −3%·correlation(ρ≥0.8 동방향)·portfolio_heat(:366 Σrisk/equity)·concurrent cap·per-trade risk cap·
-  liquidation_buffer·leverage cap. `allowed=not reasons`(:451). **#3 funnel 계측 부착**(어느 게이트가 fill-block).
-- **출력**: RiskDecision(allowed·reasons). 통과만 발주.
-- **⚠️ 갭**: 현재 risk_gate 도달 0건(상류서 다 막힘 — funnel 실증). heat 가 add(물타기) 시 projected-total 아닌
-  current 기준(숨은레버리지 후보). corr-adjusted heat·SEQ 축 미배선.
-
-### ⑥ Execution — 사이징·발주
-- **입력**: 허용된 fire signal.
-- **사고과정**: `executor._execute_signal_locked` → 게이트 트리오(over_ext·fee_edge·low_vol)·setup_quality
-  (`_apply_setup_quality_gate`:1304, cond_sat×100)·`classify_grade`(:366) → **사이징** `_compute_combined_mult`
-  (:1982, **8-factor 곱**: ev·seq·**kelly**(Half Kelly)·damper·**grade**(A+1.2/A1.0/B0.75/**C0=차단**)·lves·
-  confluence·vol_target) → qty → duplicate_guard(:1474) → broker(binance_virtual/paper, mainnet raise).
-- **출력**: 체결 → Position. trade_logger 기록.
-- **⚠️ 갭 (★)**: grade_sizing **이진(C=0 차단)·3-tier 이산** — 연속 차등 아님. conviction sizing 미포함(AUC0.49).
-  maker 진입(fee drag↓) dormant(MAKER_ENTRY=0). = 대표님 "등급 차등 진입" 비전 미구현(graded-entry §a).
-
-### ⑦ Manage — 포지션 생애주기 (monitor loop 30s)
-- **입력**: 보유 Position + 라이브 mark/snapshot.
-- **사고과정**: `PositionMonitor.check_and_act`(:241) — TP/SL 관리·dynamic_tp 재앵커·trail·partial_exit·**thesis
-  무효화 청산(S4**:507, `invalidated_by_scenario`=구조 종가이탈/MSS flip→reduce_only 전량, 종가확인 필수)·
-  **구조 SL backstop(S5**:537, no-retreat). LLM 관리=`action_executor`(TIGHTEN/TRAIL/PARTIAL/FULL).
-- **출력**: 관리 액션(청산·SL조정·부분익절) → broker(reduce_only).
-- **⚠️ 갭 (★ 대표님 비전 핵심)**: **scale-in(물타기)·pyramiding dormant**(ADDON=0, "paper 검증후켜기"로 떠돎)·
-  **HEDGE_SMALL** LLM-gated·dormant. exit_vol 적응 3종 dormant(데이터반증). = "관리로 수익전환" 알파엔진 미가동.
-  설계는 완료(graded-entry §b/§c/§6.5 결정트리), 구현 대기.
-
-### ⑧ Learn — 학습 폐회로
-- **입력**: trade_log/journal·entry_decisions·response_log.
-- **사고과정**: `trade_logger`→`reconstruct_positions`(net-R SSOT)→`attribution`(엔진귀속)·`weapon_weights`
-  (candidate 가중, ②서 실적용)·`data_rollup`(일일 집계+prune, 14d). entry_decisions=IC 분석 먹이(슬림 코덱).
-- **출력**: weapon weights(라이브 적용)·rollup·attribution.
-- **⚠️ 갭**: 폐회로 대부분 **사실상 Kelly sizing + weapon_weights 만 작동**. engine_params·conviction sizing·
-  self_evolution 가중 = no-op/observe. 성능 데이터(IC/AUC/net-R cohort) 축적=봇 ON 후 Stage-2.
-
----
-
-## 3. ⭐ 현재 시스템 핵심 미흡/부족 (대표님 review용 종합)
-
-| # | 영역 | 미흡/부족 (팩트) | 해결 트랙 |
+| # | 위치 | 갭 (실코드 검증) | 상태 |
 |---|---|---|---|
-| **G1** | ②④⑥ score↔cutoff | ✅ **P1a 구현완료(`bafed42`, 2026-06-29)**: grade-C 하드차단→scout 진입(allow_entry=True·size 0.25), loops WS/fastpath 정합, safety REFUTE S0/S1=0. ⚠️봇 재시작 적용. 후속 P1b=게이트 입력 side-neutral 전환. ─ (근본 해부)： 진입 채점 base=`confluence.analyze_snapshot`(:216 `50+MTF×12+bias×0.35`, :279 롱기준)=**방향-편향**. 강세정렬~80/역추세 셋업~3붕괴 → 6~34. **절대 cutoff 64를 방향점수에 걸면=de-facto directional veto(도리#1 위반 매립)** + 엔진별 스케일 불일치(confluence 50+/tier1 65~70/역추세 3~34). | §a 정밀화: **side-neutral 셋업품질로 게이트**(cond_sat 이미 존재)·**분위수 등급(절대 cutoff 폐기)**·confluence 방향점수=soft tilt 강등. P1 |
-| **G2** | ⑥ 사이징 | (2026-06-29 해부) grade_sizing 3-tier 이산(A+1.2/A1.0/B0.75); **C는 sizing 도달 전 classify_grade 게이트(allow_entry=False)서 차단**(C=0=게이트차단). 사이징이 **방향-편향 grade(G1)에 종속**→역추세 좋은자리=C=사이즈0. conviction=combined_mult 8-factor에 **부재**(무변별 G5). | §a: side-neutral 품질등급 **연속**+scout(C 소액진입)+confidence_frac+shrinkage. **conviction sizing은 G5 해소 전 OFF 유지**(노이즈 사이징 금지). |
-| **G3** | ⑦ 관리 알파 | (2026-06-29 해부) **pyramiding(불타기=수익측 anti-martingale, R트리거)은 live-path 완전배선**(scan:1069+monitor:1263), `is_addon_enabled` 플래그만 OFF=켜기준비됨(저위험). **물타기(손실측 scale-in)는 미구현**=evaluate_addon에 손실측 분기 없음(동방향 재발화+수익시만). HEDGE_SMALL=action_executor LLM 배선, 결정적 트리거 없음. | §b 손실측 scale-in **신규 분기**(테제생존+enter2+Σrisk캡)·§c hedge 결정트리거. 불타기는 P3서 플래그+규율확인. |
-| **G4** | ③ enqueue | (2026-06-29 해부) ladder 실발주=executor:744 배선됨·LADDER_EXECUTE=0 off. blended-RR=entry/__init__.py:17 **계산되나 라이브 미소비**(fire 자체 plan 재부착)=반쯤 떠돎. 현 enqueue RR=**단일 enter1 RR≥1.0**, 주석 "큐 RR 0.17~0.96 전부 컷=진입0 지속". | §b: **2-leg 평단 디폴트+blended-RR로 좋은기하 셋업 구제**(enter1 RR<1이 enter2 평단으로 RR≥1 회복) — *빡센 게이트 아님*. ladder 플래그 통합. P2 |
-| **G5** | ① 증거품질 | (2026-06-29 해부) **인프라 구축됨**(conviction 측정/게이팅 디커플 `_MEASUREMENT_PROFILES`+real key_conditions, `analyze_zone_score` component IC+다중공선성 도구) **but 데이터 차단**: conviction AUC 재측정·SR IC 둘 다 닫힌-거래 cohort 필요→fill 필요→**G1 종속**. | **G5 = G1 하류**: G1(fill)→cohort 축적→AUC/IC 측정→재가중. 그 전 conviction sizing OFF(G2)·SR 등가중 prior. Stage-2 |
-| **G6** | ⑧ 학습 | (2026-06-29 해부) **라이브 폐회로**: self_evolution(evolve_weight_floor/ceil/shrinkage)→weapon_weights→candidate(scan:698)+Kelly(net-R)+data_rollup. **죽은 no-op**: `engine_params`(load_engine_params 소비처 grep 0=로드만, 미사용 store)·conviction sizing(off, G2/G5). 라이브 폐회로도 **데이터 기아(0-fill=G1 종속)**. | engine_params=삭제 or 배선 결정(no dormant limbo 도리). 나머지=G1 후 cohort 로 efficacy 측정(Stage-2). |
-| **G7** | ① 공급원 | (2026-06-29 해부 — **맵 초안보다 많이 구축됨, 정직 교정**) WS fast-path=`fast_path_runner` **default ON 라이브**(scenario 라우팅). `orderbook.py`·`deribit_skew_client`·`taker_flow_client` 존재. zone_score deriv-liq(R-4)+vnode-hvn(R-4b) family 배선됨. **실제 잔여**: orderbook-wall→zone family 편입·Deribit GEX(skew는 있음)·이들 IC가중(G5 종속). | 큰 인프라 갭 아님. orderbook-wall family·GEX=소규모 추가, IC가중=Stage-2(G5 후). |
+| G1 | 07 게이트 | ~~score↔cutoff 100% 차단~~ → **P1a 해소**(grade.py:62 scout allow_entry=True, 42 fill 실증). 잔여 = side-neutral 분위수 등급 정밀화 | EV Stage-2 트랙 |
+| G2 | 07 사이징 | grade 3-tier 이산 + C=scout 0.25×(차단 아님 — 이전판 "C=0 차단" 서술 폐기). conviction sizing 은 G5 해소 전 OFF 유지 | EV Stage-2 |
+| G3 | 09 관리알파 | 불타기=배선완료·플래그 OFF / 물타기(손실측 scale-in)=미구현 / HEDGE=보류([[project_hedge_deferred_oneway_blocker]]) | 기존 트랙 |
+| G4 | 05 enqueue | ~~RR 하드컷~~ → EV 축 통일 완료. blended-RR 라이브 소비·ladder 플래그 통합 잔여 | EV Stage-2 |
+| G5 | 01 증거품질 | conviction AUC≈0.49 — fill cohort 축적 후 재측정(G1 하류) | Stage-2(데이터) |
+| G6 | 10 학습 | ~~engine_params 죽은 no-op~~ → **교정**: threshold_resolver R10-4 가 `engine_params_store.get_override` 실소비(env/전략 override 부재 시). 잔여 = by_strategy rollup 부재(S5) | P3 |
+| G7 | 02 공급원 | WS 라이브·clients 구축됨. 잔여 = orderbook-wall family·GEX 소규모 + **rate governor 부재**(신규 발견 F6) | P5 |
 
-### ⭐ G1~G7 루프 종합 (2026-06-29 심층해부 후 — 의존성 구조·임계경로)
-```
-G1(0-fill: 방향편향 점수+절대cutoff=directional veto)  ← ★루트 블로커
- ├─ G2(사이징): G1의 grade에 종속(역추세=C=사이즈0). G1 고치면 동반.
- ├─ G4(enqueue RR): blended-평단으로 좋은기하 구제 = G1 보완(독립 구현가능).
- ├─ G3(관리알파): 불타기=배선완료·플래그off / 물타기=§b 신규(독립).
- └─ G5(증거품질)·G6(학습 efficacy): **G1 하류** — fill 없으면 cohort 없어 측정불가.
-G7(공급원): 대부분 이미 구축(WS라이브·clients·family). 잔여 소규모+G5 종속.
-```
-- **임계경로 = G1 먼저**(fill 복원) → cohort 생김 → G5/G6 측정·재가중 가능. G1 없이는 G5/G6/Stage-2 전부 무의미.
-- G1 의 *진짜* 근본 = **점수가 방향-편향**(setup-quality 아님) + **절대 cutoff = directional veto**(도리#1 위반 매립).
-  단순 "스케일 64 낮추기"가 아니라 **side-neutral 셋업품질 + 분위수 등급 + 방향점수 soft 강등**이 정답.
-- 떠돌이 dormant 정직: 불타기(pyramiding)·ladder·WS=배선완료·플래그/규율만, 물타기·hedge 결정트리거·orderbook
-  family·GEX=실제 신규. engine_params=죽은 store(삭제/배선 결정).
+---
 
-> G1~G4 = Stage-1 이론완성(설계 완료, 구현 대기). G5~G7 = Stage-2(봇 ON 데이터) 또는 인프라.
-> 떠돌이 dormant(ADDON·LADDER·MAKER 등)는 그냥 켜기 아닌 §규율과 통합 시 졸업(각 엔진 plan.md `⬆️ 업그레이드 계획`).
+## Part B — 전면 감사 결과 (2026-07-05, /goal-lock 4렌즈 병렬)
 
-## 4. 안전 불변식 (코드 가드 — 이것만 불가침)
-mainnet 주문 영구차단(raise) · kill_switch should_block 우회금지 · 심볼제한 · 주문 단일경로 · 진입 SL필수+
-방향검증 · per-trade/daily/leverage/청산버퍼 cap · duplicate_guard. (상세 PHASE_STATUS §불변제약.)
+> 렌즈: ①문서층 전수 감사 ②engine 실구현 구조 감사 ③적대 아키텍처 검증(REFUTE) ④외부 SOTA 자료조사(다출처 교차). 방법 = 서브에이전트 4병렬 + lead 실코드 스팟 재검증. 상세 근거는 각 컴포넌트 plan.md·research.md 에 분배.
 
-## 5. 갱신 규칙
-코드 변경 시 해당 단계 file:line·사고과정·갭 갱신. 새 갭 발견 시 §3 표에 추가. 엔진별 상세는 `flow/<layer>/<pkg>/plan.md`.
+### B-1. 판정 요약
+
+**S0 = 0건.** mainnet 주문 raise·kill_switch fail-CLOSED(WS 3경로 전부 `should_block_entry` 통과)·심볼제한·주문 단일경로(발주 seam 1개)·flock 단일프로세스 — 안전 코어 클린. **아키텍처 골격(10컴포넌트·단일경로)은 외부 합의와 정합 — 재설계 아닌 "완결"이 정답**(Part C-1).
+
+### B-2. Findings (S1~S3, 실코드 accepted 만 — uncertain 은 별도 표기)
+
+| # | 등급 | Finding | 근거 | 트리거 조건 |
+|---|---|---|---|---|
+| F1 | **S1** | **청산버퍼가 SL·MMR 무참조** — `liquidation_buffer = 1/leverage` 뿐(`risk_engine.py:577,643`). SL 이 청산가 밖이어도 통과 → 고레버리지+wide-SL 시 SL 전에 청산 | 실코드 확정 | **레버리지 상향 전 선결**(P1) |
+| F2 | S2 | **백테-라이브 패리티 부재** — simulator 는 신호엔진·classify_grade·grade_sizing·leverage_policy 는 라이브 함수 공유하나(simulator.py:1078,1113), **scenario/thesis/EV 게이트(is_negative_ev)/risk_engine/manage 는 미경유**(해당 호출 grep 0건 실증). EV·승률 prior 를 백테로 검증 불가 | 2렌즈 교차 + REFUTE 보정 | prior 백테검증 ①승격의 전제(P4) |
+| F3 | S2 | **스레드 슈퍼바이저 부재** — scan/monitor 데몬이 루프 scaffolding 예외로 죽으면 조용히 정지(재시작·알림 없음). freq-kill 만 독립 backstop | loops.py 구조 | 상시(P5-1) |
+| F4 | S2 | **상관조정 heat 부재** — heat=단순합(projected-total 은 맞음, `risk_engine.py:405-421`), correlation_guard 는 binary BLOCK 만. ρ0.65~0.79 동방향 바스켓 과소측정. +SL=None 포지션 heat 기여 0(:402-404) | 실코드 확정 | 다심볼 확장 전(P3-4) |
+| F5 | S2 | **broker Protocol 누수** — `base.py:341` Protocol 은 3면인데 loops/scan/monitor 가 Protocol 밖 메서드(resting 계열·`_positions` 등) 직접 호출 + `_mode=="paper"` 문자열 분기 | 실코드 확정 | 다거래소 확장 전(P6-1) |
+| F6 | S2 | **rate governor 부재** — `binance_live_client.py:683` `_get` 이 429 를 URLError 와 동일 처리(backoff·Retry-After 없음), 4워커 공유 governor 없음 | 실코드 확정 | 심볼 10+ 확장 전(P5-2) |
+| F7 | S2 | 네트워크 과민 kill 트립 — 핑 3연속 실패(60s)→entry_only. ~3분 블립이 전 진입 차단(자동복구는 있음) | exchange_incident_monitor | 상시(P5-⑤ 완화 검토) |
+| F8 | S2 | 엔트리락↔브로커락 분리 — executor `_ENTRY_LOCKS` vs monitor `_position_guard` 가 심볼 단위 단일 임계영역 아님. leg2-orphan 방어를 순서 규율로 손수 관리 | 실코드 확정 | latent(락 기본 ON) — P6-③ 락 통합 |
+| F9 | S2 | **9→8 사이즈증가 재검증 루프 미배선** — add-on leg 은 evaluate_order 개별 통과하나 청산가 이동 검증 없음(F1 과 결합 시 증폭) | 08/09 structure 교차 | 불타기 ON 전(P3-3) |
+| F10 | S3 | funnel 상류 사각 — score_funnel 이 후보선정 이전(macro override·shadow filter) 미계측 | score_funnel 범위 | P5-4 |
+| F11 | S3 | 거대함수 — `check_and_act`≈1123줄·`_run_scan_once_impl`≈1227줄·`_execute_signal_locked` 실측≈605줄(**W6 의 505 기록은 drift**) + legacy shim 2 | 실측 | opportunistic(P6-2) |
+
+**Uncertain (실측 probe 로 확정할 것 — §7-8 ④)**: (a) PaperBroker resting LIMIT 이 touch-fill 인가 penetration 요구인가(백테·페이퍼 승률 신뢰도 급소) (b) EV 게이트 funding-drag 반영 여부 (c) 멀티-TF 상위캔들 1-shift 존재 여부(lookahead 표준 처방) (d) **LLM 컨텍스트 시점정합**(news publish-time vs ingest-time — lookahead S0 후보, `/deep-review learning-loop` 대상) (e) binance_virtual 재시작 시 거래소측 STOP/TP 재무장.
+
+### B-3. 설계 기준 10 평가 (적대 렌즈 판정)
+
+| 기준 | 판정 | 한줄 근거 |
+|---|---|---|
+| 설계 일관성 | **강** | 단일경로 수렴 실증 + EV SSOT 통일. 문서-코드 소폭 drift 만 |
+| 장애 복구 | **강** | flock·디스크 영속·reconcile·fire-after-save 멱등. 슈퍼바이저만 부재(F3) |
+| 확장성(다전략·다심볼) | 중 | 전략 태그 배선됨. risk budget 층·rate governor 부재(F4·F6) |
+| 유지보수성 | 중 | 계층 명확·env SSOT. 거대함수 3(F11)·kernel 역-import(P6-1) |
+| 실전 적용 가능성 | 중 | 재시작 견고. 실거래 미검증(정책상 차단 중) |
+| 실시간 안정성 | 중 | per-symbol 부분격리·락 기본 ON. 429 backoff 없음(F6) |
+| 리스크 관리 완성도 | 중 | projected-heat·cap 다층·Kelly 가드 완비. F1(청산버퍼)·F4 가 구멍 |
+| 전략 확장 가능성 | 중 | StrategyOpinion 분리·로스터 실코드 정합. 실권한 배선 진행중(S5~) |
+| 성능 병목 | 중 | 30s REST+4워커 — 현 규모 적정. 심볼↑ 시 F6 이 병목 |
+| **백테스트 가능성** | **약** | F2 — 유일한 "약" 등급. 검증 스파인 신설 근거 |
+
+### B-4. 문서층 무결성 (문서 감사 렌즈)
+
+- **Dangling SSOT 위임(최우선)**: (발견 당시) 10개 structure.md 전부가 부재 파일을 마스터맵으로 참조 → **✅ P0-1a 교정 완료(2026-07-05, Sonnet — 10파일 전부 `pipeline/board/FLOW_RESTRUCTURE_MAP.md` 로, 잔존 0 검증)**. 부재 설계문서 9종 = **✅ P0-1b 종결(2026-07-05, Fable 판정: 전건 재포인팅·복원 기각)** — 9종 전부 재편 커밋 `e67614a` 의 의도적 distill 삭제로 확인, 원본 앵커 = `git e67614a^:<원경로>`. 유일한 실질 유실(GRADED §d 스타일 차등 설계표)은 09_manage/research.md 에 흡수, 현재형 SSOT 위임(04 3파일) 전부 실체+아카이브 앵커로 교체, 06 정식화 슬라이스에 잔여 상세 흡수 의무 lock(Opus 집행, 12파일).
+- **이원 spine**: PHASE_STATUS 5컴포넌트(2026-06-20) ↔ flow 10컴포넌트(2026-07-04)가 다른 분해축 — ② 라벨-실체 불일치(전략 vs 신호엔진)·④ 번호 충돌(05 vs 07)·02/10 은 spine 에 없음. "Stage-1/2" 라벨이 시스템 층위와 컴포넌트 슬라이스 층위에서 다른 의미로 재사용. → **10컴포넌트 축으로 단일화**(P0-3).
+- **plan↔structure §6 텍스트 중복** 다수 + infra plan.md 는 계획이 아닌 완료보고서(파일명-내용 불일치) → P0-2(경량).
+- 되먹임 루프 2개(성과→전략 / 사이즈증가→재검증)는 문서상 정직하게 "미완+봉합점 명시" — 갭 추적 건전.
+
+### B-5. 이전판 교정 (문서-코드 역전, 재발방지: 발화 전 실코드 재검증)
+
+1. ~~"grade C=0 차단"~~ → `classify_grade` C 는 scout 진입(allow_entry=True, size 0.25×) — grade.py:62 실확인.
+2. ~~"engine_params 죽은 no-op"~~ → threshold_resolver R10-4 실소비 확인(위 G6).
+3. ~~"heat 가 projected-total 아닌 current 기준"~~ → projected-total 맞음(risk_engine.py:405-421). 진짜 잔여 갭 = 청산가 이동 재검증(F9)·SL-None 0기여·상관 미조정(F4). ⚠️ 08_risk/structure.md 의 동일 취지 서술도 재검증 필요(plan.md 에 기록).
+
+### B-6. 외부 SOTA 대조 결론 (자료조사 렌즈 — 상세·출처 = 각 research.md)
+
+우리 스택(하이브리드 폴링+WS / EV=승률×RR / Bühlmann-동형 shrinkage / Half-Kelly+cap / LLM 제안+결정론 가드)은 **6주제 전반에서 학술·실무 합의와 정합**. 차용 가치 최상 = Nautilus **reconciliation 계약**·**crash-only**(둘 다 우리는 사실상 구현 — 계약 명문화만). event-driven 전면 전환 = 개인 규모 오버엔지니어링(다출처 수렴). LLM 알파 주장 = hype 실증(Profit Mirage·Alpha Illusion — cutoff 이후 Sharpe 51~62% 붕괴) → LLM 은 확장이 아니라 **가드 완결성**.
+
+---
+
+## Part C — 최종 목표 아키텍처
+
+### C-0. 북극성 (재정의 — 대표님 2026-07-05 승인 방향)
+
+목표는 "완벽한 진입·완벽한 익절"이 아니라 **장기 기대수익(EV) 극대화 + 리스크 최소화**다. 조작 가능한 4변수로 분해:
+`장기 성장 = f( 기회 빈도(01~06 상류 — 진입 0건이면 성장 0) × EV>0 선별(07) × 정확한 사이징(07/08) × 파산 확률 0(08) × 실현 RR 관리(09 — 조기청산 MFE 유실 방지) × 학습 되먹임 속도(10→04) )`
+— 예측 정확도가 아니라 이 **6개 레버**가 시스템이 통제하는 축이다(REFUTE 보정: 빈도·관리 레버 추가 — 진입 0건 사태·early-exit opportunity cost 실사가 반례였음). 롱/숏 대칭 기회포착 = 방향은 setup 주도(지지=롱/저항=숏, 하드 방향 veto 금지 도리 유지).
+
+### C-1. 파이프라인 판정: **01~10 유지** (폐기 기각 — 근거 4)
+
+1. **단계 적절성**: 10컴포넌트가 실런타임 단일경로와 1:1 대응(A-2 실증) — 각 단계가 답하는 질문이 상호배타·누락 없음. 과도하지도(각 폴더 3파일 규율 안착) 부족하지도(관측→좌표→전략→계획/반응→진입→리스크→관리→학습 전 구간 커버) 않음.
+2. **순서 정당**: 리스크게이트(08)가 발주 직전, 관리(09)·학습(10)이 하류 — Nautilus RiskEngine 배치와 동형(업계 표준).
+3. **이벤트 기반 전면 전환 기각**: 다출처 합의 — 개인 규모(분봉~시간봉·심볼≤15)는 loop 충분. event-driven 의 진짜 이득(백테-라이브 코드 재사용·lookahead 원천차단)은 이벤트버스 없이 **패리티(스파인 C)로 달성 가능**. 전면 재작성 리스크 > 이득.
+4. **병렬화**: 이미 12+ 데몬 병렬 + WS fast-path. 추가 병렬화(심볼 확장)는 rate governor(F6)가 선결이지 구조 문제 아님.
+
+**폐기하는 것(via negativa)**: ① PHASE_STATUS 5컴포넌트 이원 spine(10컴포넌트로 단일화) ② "Stage-1/2" 라벨의 컴포넌트 내부 재사용(슬라이스 번호로 대체) ③ 이전판 stale 서술 3건(B-5) ④ legacy shim 2파일(opportunistic) ⑤ ML meta-model 신설·multi-agent LLM 확장·event-bus 전환(전부 현 단계 과설계 판정).
+
+### C-2. 목표 아키텍처 = 4 스파인 (기존 구조 위 "완결" 캠페인)
+
+**스파인 A — 결정(EV) 완결** `01→07`: EV Stage-2 완주(승률 prior shrinkage — k 를 EPV/VHM 로 이론 정박, 연구 정본과 동형 확인) → side-neutral 분위수 등급+scout 정밀화 → 06 reactive 정식화(다근거 게이트+빈도 잠금) → 전략층 실권한(S5 by_strategy → S6 lifecycle → S7 K-of-N). 방향성 신호는 soft tilt, 하드 veto 금지 불변.
+
+**스파인 B — 리스크 완결** `08`: ① F1 청산버퍼-SL-MMR 교차게이트("SL 이 청산가+MMR 안쪽" 하드 게이트 — 레버리지 상향 선결) ② F9 사이즈증가 재검증 루프(09 승격/불타기 → 08 재통과, 청산가 이동 검증) ③ **전략-레벨 risk budget 층**(성과가중이 아닌 리스크예산 배분 — risk budgeting 학술 정합, 스트레스 시 상관→1 한계 인지) ④ F4 상관조정 heat 는 연속감쇠로(binary veto 유지 위에 가산, defer 가능) ⑤ drawdown↑→Kelly fraction↓ 결합(MTZ 1차 근거). Half-Kelly 0.5 유지(quarter 도 이론 정당하나 0.5 = 합리적 중앙값).
+
+**스파인 C — 검증 신설(최대 갭 = 유일한 "약" 등급)** `infra/backtest`: 목표 = **"one path, two clocks"** — 시뮬레이터가 라이브 결정 spine(signal→build_zone_scenario→watcher 상태전이→thesis/EV→risk_engine→combined_mult 사이징)을 **동일 함수로 직접 호출**하고 클록만 교체. 최소 패리티(EV 게이트+risk_engine 통과)부터 증분. fill 모델 정직화: touch-fill 낙관 폐기(penetration delta 요구)·funding drag·maker adverse-selection 보수 마진. **prior 검증 경로 판정(2026-07-05 확정 — 애매 금지)**: 현행 계약 = **② prior 검증은 메인넷-가격 페이퍼 라이브 cohort 로만**(성능=메인넷-가격 페이퍼 도리와 정합). P4 최소 패리티 완성 시 ①(백테 검증)로 승격 — 그 전까지 백테 수치로 EV 파라미터를 결정하지 않는다.
+
+**스파인 D — 운영(가용성·관측) 완결** `infra/ops`: ① 스레드 슈퍼바이저+사망 텔레그램 알림(F3) ② rate governor(429 backoff·Retry-After·weight budget — 심볼 확장 전제조건, F6) ③ reconciliation·crash-only 계약 명문화(현 구현을 Nautilus 계약 형태로 lock — A-3 의 "미확인" 포함) ④ funnel 상류 계측(F10) ⑤ LLM 가드 완결성 — 시점정합 lookahead 검수(uncertain-d, S0 후보) + 결정론 가드(staleness·drift cap·SL-retreat 방지) 유지. LLM 역할 확장 금지.
+
+### C-3. 스테이지-2 목표 대응표
+
+| 요구 | 대응 | 위치 |
+|---|---|---|
+| 다중 전략 운용 | 레지스트리(있음) + 전략 risk budget(B-③) + by_strategy 성적표(S5) = 성과→전략 되먹임 완결 | 04·08·10 |
+| 다중 거래소 | **지금 확장 안 함** — Broker Protocol 계약 승격(resting/persist/reconcile 표면 명시, F5)만 선행. 어댑터는 실거래 전환 결정 후 | 07·infra |
+| 실시간/백테 통합 | 스파인 C ("one path, two clocks") | infra/backtest |
+| 완전한 리스크 관리 | 스파인 B (F1 선결) | 08 |
+| 관측 가능성 | funnel 전구간 + journal/entry_decisions(있음) + 사망 알림 | infra/ops |
+| 장애 복구 | 이미 "강" — reconciliation 계약 명문화 + 슈퍼바이저 | infra |
+| 전략 검증 자동화 | 백테 패리티 + WFA 재가동(10) + shadow cohort | infra·10 |
+| AI/LLM 통합 | proposer+결정론 가드 유지(학술 정합 확인) — 확장 억제, 가드 완결 | 09 |
+| 인간 개입 최소화 | 학습 폐회로 완결(10→04) + 승인 게이트는 정책급만. 단 실거래 전환·레버리지 상향은 영구 인간 게이트 | 10 |
+
+### C-4. 재설계가 "아닌" 이유 (냉정 판정 요약)
+
+4렌즈 교차 결론: 실패 지점은 골격이 아니라 **①미봉합 되먹임 루프 2개 ②검증 인프라 부재(F2) ③확장 축마다 걸리는 latent 결함(F1·F4~F6·F9) ④이원 문서 권위**다. 골격 폐기·재작성은 S0=0 인 안전 코어와 실증된 단일경로를 버리고 위 4개를 그대로 이식하는 행위 — 기각. "처음부터 다시 설계"의 올바른 해석 = **북극성 4변수(C-0)로 전 컴포넌트를 재정렬하는 완결 캠페인**(Part D).
+
+---
+
+## Part D — 로드맵 + 모델 3-티어 분배
+
+### D-1. 우선순위 로드맵 (의존성 순 — 상세: P0~P3 = 각 컴포넌트 plan.md "최종 아키텍처 정렬" 절 · P4 = infra/backtest/research.md 2026-07-05 절 · P5~P6 = 본 맵 스파인 D·B-2 표가 SSOT)
+
+| P | 캠페인 | 항목 | 트리거/선결 |
+|---|---|---|---|
+| **P0** | 문서 무결성 | ✅ **완료(2026-07-05)** — ①dangling 교정(마스터맵 10건 Sonnet + 부재 9종 재포인팅 판정·집행 Fable/Opus, §d 흡수 포함) ②infra plan 라벨 정정(Sonnet 7건) ③spine 10컴포넌트 단일화(PHASE_STATUS 승계, lead) ④W6 drift 정정(≈605 실측) | ✅ |
+| **P1** | 안전 선결 | F1 청산버퍼-SL-MMR 하드 게이트 | **레버리지 상향 전 필수** |
+| **P2** | 현 트랙 완주 | 07 EV Stage-2(k=EPV/VHM 정박·분위수 등급·seq p_win) + **uncertain probe 5건**(resting fill·funding drag·HTF shift·LLM 시점정합·STOP/TP 재무장). prior 파라미터 검증 = 스파인 C 판정(② 라이브 cohort) 준수 | 진행 중 |
+| **P3** | 되먹임 봉합 | ①OrderRequest seam(executor.py:933 급소#1) ②S5 by_strategy rollup ③F9 재검증 루프 ④전략 risk budget ⑤DD↑→Kelly fraction↓ 결합(스파인 B-⑤, 08 §a) | P2 후 |
+| **P4** | 검증 스파인 | 백테 최소 패리티(EV+risk_engine) → watcher/사이징 → fill 정직화 | P2 와 병행 가능 — 완성 시 prior 검증 ①승격(스파인 C 판정) |
+| **P5** | 운영 스파인 | ①슈퍼바이저+사망알림 ②rate governor ③reconciliation 계약 명문화 ④funnel 상류 ⑤F7 네트워크 kill 과민 완화 검토 | 심볼 확장 전 |
+| **P6** | 구조 위생 | ①broker Protocol 승격·kernel(base.py) 위치 재고(대규모 — 신중, shim 경유 단계적) ②거대함수 분할·legacy shim(터치 시 동반) ③F8 엔트리락↔브로커락 심볼 단위 통합 | opportunistic |
+
+### D-2. 모델 3-티어 작업 분배 (§7-0 정합 — 비용 우선)
+
+| 티어 | 배정 기준 | 이 로드맵에서 |
+|---|---|---|
+| **Fable** | 최종 의사결정·시스템 철학·엔진 구조 재설계·리스크 모델 설계·비가역 판단·고위험 적대검수 | P1 게이트 설계 + **P1·P3 REFUTE 상향**(리스크 게이트·사이징 seam = review_priority 고위험, §7-0), P4 패리티 아키텍처 설계, 스파인 A~D 설계 판정, 레버리지·실거래 정책 판단 |
+| **Opus** | 중급 설계·시스템 분석·아키텍처 검증·구현·일반 검수(검수 하한)·조사·종합 | P1~P5 구현 전반, 일반 2-lens REFUTE 검수(고위험 P1·P3 는 Fable 상향), uncertain probe 실측, 백테 패리티 구현, 자료조사 |
+| **Sonnet** | 단순 리팩토링·파일 정리·문서 생성·코드 매핑·구조 시각화·대량 반복 편집 | P0 dangling 참조 일괄 교정, 문서 정리·시각화, P6 shim 정리, 대량 형식 변환 |
+
+> 검수 하한 = opus 고정(sonnet 검수 금지). 고위험(진입·사이징·리스크·청산) 변경 = 거동보존 슬라이스 + 2-lens REFUTE + `/indie-review` 가산(review_stack SSOT).
+
+---
+
+## Part E — 안전 불변식 + 갱신 규칙
+
+**불가침(코드 가드 4종)**: mainnet 주문 영구차단(raise) · kill_switch `should_block_*` 우회금지 · 심볼제한 · 주문 단일경로(전략=의견 생산자). + 진입 SL 필수·per-trade/daily/leverage/청산버퍼 cap·duplicate_guard. 상세 = PHASE_STATUS §불변제약.
+
+**갱신 규칙**: 코드 변경 시 해당 절(A-2/A-4)의 file:line·갭 갱신. 새 발견은 B-2 표에 F# 추가. 감사급 재검증은 로드맵 캠페인 완료 시. 컴포넌트 상세는 각 `flow/<NN>/plan.md` — 본 맵은 횡단 SSOT 만 유지(중복 서술 금지).

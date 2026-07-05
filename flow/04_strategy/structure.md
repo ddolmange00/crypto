@@ -8,7 +8,7 @@ tags: [crypto, strategy, bundle, regime, engine-roster, restructure]
 
 # 04_strategy — 구조도
 
-> 국면별 매매 레시피 라이브러리(상류) — 시나리오(05)에 재료(엔진셋+조건+파라미터)를 공급하는 **전략 번들층**. 10-컴포넌트 재편(마스터맵 = `pipeline/tasks/2026-07-04_flow_10component_restructure.md`)의 04번. 이 파일 = 최종 형태 권위(plan=계획, research=근거). 실체 SSOT = `config/strategies.py` + `flow/STRATEGY_LAYER_DESIGN.md`.
+> 국면별 매매 레시피 라이브러리(상류) — 시나리오(05)에 재료(엔진셋+조건+파라미터)를 공급하는 **전략 번들층**. 10-컴포넌트 재편(마스터맵 = `pipeline/board/FLOW_RESTRUCTURE_MAP.md`)의 04번. 이 파일 = 최종 형태 권위(plan=계획, research=근거). 실체 SSOT = `config/strategies.py` + 본 파일 §2(계약)·research.md(발화 3모드) — 원본 설계서(189줄)는 git `e67614a^:flow/STRATEGY_LAYER_DESIGN.md` 아카이브(골격 흡수 완료 2026-07-05 P0-1b).
 
 ## 1. 역할 (답하는 유일 질문)
 "지금 이 국면에서 어떤 매매 레시피(상호배타 전략)를 쓰고, 그 전략은 어떤 엔진셋·진입조건·사이징·관리 파라미터를 쓰는가?" — **레시피 선택만.** 방향 판단(setup 소유)·좌표 계산(03)·발주(07)는 하지 않는다. 전략은 **참고 의견 생산자(번들 정책)**지 주문 엔진이 아니다. 주문은 항상 `Observe→Scenario→Thesis→RiskGate→Execution→Manage` 단일경로.

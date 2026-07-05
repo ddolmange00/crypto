@@ -1,7 +1,7 @@
 ---
 type: research
 status: active
-updated: 2026-07-04
+updated: 2026-07-05
 component: entry
 tags: [crypto, entry, research]
 ---
@@ -48,3 +48,9 @@ tags: [crypto, entry, research]
 - coid 멱등 대표님 sign-off 대기.
 - 심볼당 방향 충돌 순노출 조정 신설.
 - duplicate-guard fail-direction 통일 · post-only reject telemetry · slippage walk-aware size cap(Stage-2).
+
+## 2026-07-05 — 외부 SOTA 교차검증: EV 프레임워크·shrinkage 정본 대조 (전면 감사 자료조사 트랙)
+
+- **EV 게이트 정본 정합**: `Expectancy = 승률×평균이익 − 패율×평균손실`(Van Tharp 정본). "EV≤0 이면 어떤 사이징·규율로도 수익 불가" = EV>0 이 사이징보다 상위 필요조건. 승률 단독 무의미 — **승률×RR 이 축**(우리 EV Stage-1 축과 동일). 표본 최소 30, 명료하려면 100~200 거래. 출처: [Van Tharp expectancy](https://vantharpinstitute.com/tharp-think-trading-concepts/) · [승률×RR 상호작용](https://journalplus.co/learn/guides/win-rate-vs-risk-reward/).
+- ⭐**shrinkage 식 = Bühlmann credibility 와 정확 동형**: 우리 `prior+(raw−prior)·n/(n+k)` 는 Bühlmann Z=n/(n+k)(k=EPV/VHM) 그 자체이며 Beta-Binomial 후행평균과 같은 것의 두 얼굴 — Bailey(1950)·Mayerson(1964)이 베이지안 정확해임을 증명한 확립 정본(임의 발명 아님). **k 는 임의 튜닝이 아니라 EPV/VHM(셋업내분산/셋업간분산)으로 이론 정박 가능** → Stage-2 k 산정의 이론 경로(커밋 8fa632f 방향 재확인). 출처: [Bühlmann 정본(openacttexts)](https://openacttexts.github.io/Loss-Data-Analytics/ChapCredibility.html) · [CAS 스터디노트](https://thecasinstitute.org/wp-content/uploads/2019/01/Exam-3-Study-Note-Credibility01162019.pdf) · [Beta-Binomial priors](https://optimumsportsperformance.com/blog/using-beta-binomial-regression-to-set-priors-for-different-sample-sizes/).
+- **fill 모델 경고(외부합의 → probe 대상)**: limit 주문은 **adverse selection**("fill and be killed" — 질 주문은 잘 채워지고 이길 주문은 안 채워짐)으로 touch-fill 가정 백테/페이퍼 승률이 체계적 과대평가. → PaperBroker resting LIMIT touch vs penetration probe(plan.md P2)의 직접 근거. perp funding = 월 수 % carry → EV 게이트 funding-drag 반영 여부 probe. 출처: [arXiv 2407.16527](https://arxiv.org/pdf/2407.16527) · [arXiv 2502.18625](https://arxiv.org/pdf/2502.18625).

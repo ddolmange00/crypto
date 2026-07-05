@@ -6,6 +6,7 @@
 > 차단·kill_switch·심볼 제한·주문 단일경로)만 불변이고, 그 외 작업을 지연시키는 관찰우선·cohort·게이트
 > 문구는 이 보드에 없다.
 > Role: active Phase 권위 SSOT. Last rewrite: 2026-06-20 (skeleton-first 재정렬 — `/goal`).
+> **Spine 승계: 2026-07-05** — 컴포넌트 축을 flow/ **10컴포넌트로 단일화**(전면 감사 P0-3, 이원 넘버링 폐기). 횡단 로드맵(P0~P6)·감사 findings SSOT = `flow/SYSTEM_FLOW_MAP.md` Part B~D.
 > 구 보드(Phase 0~7 / Roadmap v4 R0~R7 / Activation Board / Backlog-by-Phase)는 **git 이력 + `REGISTRY.md`(동결)
 > + `phase/DONE.md`** 에 보존. 그 옛 phase 번호·observe/enforce 게이트는 active 실행 순서가 아니다.
 
@@ -72,19 +73,25 @@
 
 ---
 
-## 컴포넌트 인덱스 = 뼈대 spine (SSOT)
+## 컴포넌트 인덱스 = 뼈대 spine (SSOT — 2026-07-05 10컴포넌트 승계)
 
-뼈대 추적의 단일 권위는 아래 5컴포넌트 표다. 엔진별 자료조사·설계·완료 상세 = `flow/<layer>/<pkg>.md`.
+뼈대 추적의 단일 권위는 아래 **flow/ 10컴포넌트 표**다(구 5컴포넌트 표는 본 절에서 승계·폐기 — 매핑은 표 아래, 이력 유실 0). 컴포넌트별 상세 = `flow/<NN_component>/{structure,plan,research}.md` · 횡단 로드맵(P0~P6) = `flow/SYSTEM_FLOW_MAP.md` Part D.
 
-| # 컴포넌트 | 단계 위치 | 현 상태 | flow (계획·설계·자료, 엔진별 1곳) | 코드(engine/) |
-|---|---|---|---|---|
-| **① 시장분석** | Stage 1 | ✅ 설계+구현 (A→A′) | [flow/01_observe_market](../../flow/01_observe_market/) (plan·research·설계) | observe/analysis·scanner·regime |
-| **② 차트패턴/방향** | Stage 1 | ✅ 설계+구현 (C-1~C-6) | [flow/04_strategy](../../flow/04_strategy/) (plan·research·설계) | decide/signal |
-| **③ 지지저항** | Stage 1 | ✅ 직교 family(deriv liq·vnode hvn) 빌드+배선+lock(R1 `7e513dd`). 남은 IC/AUC·I-2 WS·I-5 Deribit=Stage-2/데이터·인프라 게이트 | [flow/03_levels](../../flow/03_levels/) (SR 설계 co-located) | observe/analysis(zone_score·sr_levels) |
-| **④ 진입발주** | Stage 1 | ✅ ④-D′ + STEP4 6-named-scenario + W1 WS-scalp. ✅ **score-ensemble 갈아엎기 완료(2026-06-26, S4a-d)**: 진입 게이트 veto-chain(곱붕괴=fill≈0 근본) → 단일 score_min 관문(classify_grade). 활성 fill-path directional/quality veto(zone_aux 품질/adx·thesis soft·regime_engine)가 penalty 로 합류, 안전 불변식만 hard cascade. 전 슬라이스 /deep-review order-path S0/S1=0. 남은 conviction 승격·dedup·좌표정밀화=Stage-2 | [flow/05_scenario](../../flow/05_scenario/) (ENTRY_ORDER·ENTRY_GATE·STEP4 설계 co-located) | decide/scenario·thesis·grade, execute |
-| **⑤ 포지션관리** | Stage 1 | ✅ **전부 완료(enforce live 고정)** — S0a+S1+S2+S3(TP)+S4(thesis 무효화 청산)+S5(구조 SL backstop, GPT+Codex S0=0)+P1+carry P2/P3/P4. **observe 토글 제거→검증설계 live(df62ebc, 대표님 도리)**. 수치 cohort 튜닝=Stage 2. ✅ **R9 완료(2026-06-23)**: 타 컴포넌트 observe/enforce 토글 13게이트 sweep 종료(검증설계 live 11 + 데이터반증/미검증 비활성무기 OFF 2: over_extension·D6 exit_vol 3종). 전 게이트 Codex S0/S1=0. SSOT=STAGE1_REMAINING_PLAN R9 | [flow/09_manage](../../flow/09_manage/) (POSITION_MANAGE·S5 설계 co-located) | manage/manage·monitor |
+| # | 컴포넌트 | 현 상태 (구현 증거 기준) | 다음 ⬜ |
+|---|---|---|---|
+| 01 | [observe_market](../../flow/01_observe_market/) | ✅ A→A′ 설계+구현 · regime=soft prior 도리 재확인(감사) | regime SSOT 단일화·BTC앵커·소진축(4슬라이스) |
+| 02 | [observe_symbol](../../flow/02_observe_symbol/) | ✅ 수집·지표·미시구조 라이브(스윕 #2·#3 S0=0) | provenance T1~T5 · **rate governor(P5-②, 심볼확장 선결)** |
+| 03 | [levels](../../flow/03_levels/) | ✅ 좌표 계산 SSOT(1-a~1-e, 커밋 7c06ac8) | style별 squeeze/min_sl 분기(07 연동) |
+| 04 | [strategy](../../flow/04_strategy/) | 🔶 S1~S4 ✅(레지스트리·E/R-fire 태깅·국면조건·gate/sizing/manage 주입) | **S5 rollup by_strategy ← ACTIVE 다음** · S6 lifecycle · S7 S-fire |
+| 05 | [scenario](../../flow/05_scenario/) | ✅ ZONE 오버홀 + STEP4 + score-ensemble Stage-1(구 ④ 갈아엎기 승계, S0/S1=0) | 신호엔진 7군 재배치 · 좌표정밀화(Stage-2) |
+| 06 | [reactive](../../flow/06_reactive/) | 🔶 WS 경로 라이브(W1 봉합) — 문서 정식화 미완 | 정식화 4슬라이스 + 경로 확정 probe |
+| 07 | [entry](../../flow/07_entry/) | 🔶 EV Stage-1+S2 ✅(RR하드컷→EV 축, 656d091·0aa8f3d) | **EV Stage-2 ← ACTIVE** · probe 5건(P2) |
+| 08 | [risk](../../flow/08_risk/) | ✅ 감사 clean(스윕 #9) · Kelly scout 바닥(死나선 차단) | **F1 청산버퍼-SL-MMR 게이트(P1 — 레버리지 상향 선결)** · 재검증 루프(P3-③) |
+| 09 | [manage](../../flow/09_manage/) | ✅ ⑤ A→A′ 전부 완료(enforce live 고정, 구 ⑤ 승계) | 불타기 되돌림 트리거 · dup carve-out · 승격 성적표 |
+| 10 | [learn](../../flow/10_learn/) | ✅ 감사 clean(#14·#15) + WFA 게이트 구현 | 봉합 선행(roster 드리프트) · S5 rollup(04 공동) · WFA sign-off |
 
-> ①·③ 은 둘 다 observe/analysis 엔진(코드 공유) → 계획도 한 파일에 슬라이스 구분 누적.
+> **구 5컴포넌트 → 10컴포넌트 매핑(승계 기록)**: ①시장분석→01+02 분리 · ②차트패턴/방향→신호엔진=05 하위·전략 번들=04(구 표의 ②→flow/04 링크는 라벨-실체 불일치였음 — 해소) · ③지지저항→03 · ④진입발주→05(시나리오)+06(반응)+07(발주)+08(리스크) 4분할 · ⑤포지션관리→09 · 학습(구 표에 없음)→10. 구 표의 상세 이력 서술(④ score-ensemble·⑤ S0a~S5/R9 등)은 flow/05·09 plan.md 완료 이력에 이미 distill 되어 있음.
+> **라벨 규율**: "Stage-1/Stage-2"는 시스템 층위(이론완성/데이터튜닝) 전용 — 컴포넌트 내부 단계는 "슬라이스 N"으로 표기한다(단 "EV Stage-1/2"는 07 문서의 고유명사로 예외 유지).
 
 ---
 
@@ -102,7 +109,7 @@ producer→consumer 로 이어진다. 아래가 끊긴/엉킨/유령 배선 = St
 | W3 | ✅ **종결(2026-06-23, 대표님 게이트): RETIRE** — entry 좌표 SSOT = zone-scenario 구조좌표. LLM entry-override 부활 안 함(B5 FOMO-치료 재유입·fire-coord S0·오귀속 회피). LLM=진입후 관리 전담. bot_app/scan.py:1338 명문화, dead 호출 무해·telemetry 잔존 | (LLM 진입조정 필요 시 = 신규 기능 설계, vestige 부활 아님) |
 | W4 | **학습 폐회로 = Kelly 1개** | weapon weights·engine_params 가 no-op → 사실상 Kelly sizing 만 작동 | Stage 2(봇 ON 데이터) 의존 — Stage 1 에선 배선 경로만 확보 |
 | W5 | ✅ **명료화(R6)** — `manage/monitor`=전략건강 STOP 권고모니터(preset_safety, 테스트 10·flow 문서화)=유령아닌 별개 관심사. `__init__` docstring 에 manage/manage(포지션 생애주기) 경계 명시 | (통합=봇 monitor_loop 일일호출=관측-안전 후속, 봇 ON 시) |
-| W6 | 🔵 **executor 정리 완료(R7)** — `_execute_signal_locked` 668→505(gate 트리오 extract, Codex 행동보존). `_run_scan_once_impl`(1273)·`check_and_act`(1068) = doctrine-defer(opportunistic, 해당 함수 터치 시 동반) | 단계 경계로 분할(위생). 핵심경로 비차단 |
+| W6 | 🔵 **executor 정리 완료(R7)** — `_execute_signal_locked` 668→505(gate 트리오 extract, Codex 행동보존) → **2026-07-05 실측 ≈605 재증가(drift)**. `_run_scan_once_impl`(실측 ≈1227)·`check_and_act`(실측 ≈1123) = doctrine-defer(opportunistic, 해당 함수 터치 시 동반 — 로드맵 P6-②) | 단계 경계로 분할(위생). 핵심경로 비차단 |
 
 ### 1-B. 컴포넌트 잔여 (이론 완성)
 

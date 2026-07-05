@@ -8,7 +8,7 @@ tags: [crypto, observe, symbol, data, indicators, microstructure, ws, provenance
 
 # 02_observe_symbol — 구조도
 
-> 이 심볼의 데이터·지표·실시간 상태가 지금 무엇인가를 답하는 **순수 관측층**(심볼별). 10-컴포넌트 재편(마스터맵 = `pipeline/tasks/2026-07-04_flow_10component_restructure.md`)의 02번. 이 파일 = 이 컴포넌트의 최종 형태 권위(plan=계획, research=근거).
+> 이 심볼의 데이터·지표·실시간 상태가 지금 무엇인가를 답하는 **순수 관측층**(심볼별). 10-컴포넌트 재편(마스터맵 = `pipeline/board/FLOW_RESTRUCTURE_MAP.md`)의 02번. 이 파일 = 이 컴포넌트의 최종 형태 권위(plan=계획, research=근거).
 
 ## 1. 역할 (답하는 유일 질문)
 "이 심볼의 데이터·지표·실시간 상태가 지금 무엇인가?" — **순수 관측·계산만.** klines/오더북/청산맵/LSR/funding + WS 틱을 수집·정규화하고 지표(EMA/RSI/ADX/ATR/BB)·미시구조(OBI/TFI/CVD)를 산출해 **심볼 상태벡터(record)**를 낸다. 방향 판단·진입 결정은 하지 않는다(그건 05·06·07). 모든 하류의 심볼 데이터 진입점 = **provenance의 뿌리**.

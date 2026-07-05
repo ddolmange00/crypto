@@ -8,7 +8,7 @@ tags: [crypto, reactive, ws, tier1, scalp, low-latency, restructure]
 
 # 06_reactive — 구조도
 
-> WS 틱/오더북 다근거 트리거 → **급변 즉시 진입**(반응형 단타, 저지연·시나리오 우회). 10-컴포넌트 재편(마스터맵 = `pipeline/tasks/2026-07-04_flow_10component_restructure.md`)의 06번. 이 파일 = 이 컴포넌트의 최종 형태 권위(plan=계획, research=근거).
+> WS 틱/오더북 다근거 트리거 → **급변 즉시 진입**(반응형 단타, 저지연·시나리오 우회). 10-컴포넌트 재편(마스터맵 = `pipeline/board/FLOW_RESTRUCTURE_MAP.md`)의 06번. 이 파일 = 이 컴포넌트의 최종 형태 권위(plan=계획, research=근거).
 > ⚠️ **structure 신규 작성 비중 큼**: 기존 flow 대응(decide/thesis)이 얇아 이 컴포넌트는 흡수 소스가 빈약하다(마스터맵 명시). 아래 계약·결정기준은 실코드(engine 13파일) 직접 read 기반 신규 서술이다.
 
 ## 1. 역할 (답하는 유일 질문)
@@ -55,7 +55,7 @@ tags: [crypto, reactive, ws, tier1, scalp, low-latency, restructure]
 - **신규 경로(현재 뼈대 미표현).** reactive는 계획형 시나리오(05)와 별도 경로로 아직 flow 문서에 정식화되지 않았다 — 이 structure가 첫 정식 서술.
 - **신호 좌표 존중 · born_pct 되돌림 강제 해제.** 반응형은 급변 순간 진입이라 "97% born_pct 되돌림 대기"(스윙 계획형 규율, 05_scenario 소유)를 강제하면 이벤트를 놓친다. reactive는 신호가 준 좌표로 즉시 진입, born_pct 되돌림 강제는 05에만 남긴다.
 - **다근거 게이트 명문화** — 단일근거 발화 방지 규율을 dispatcher/신호 계약에 고정(현재는 개별 신호 임계로 흩어짐).
-- 수렴 flow: **흡수 소스 빈약**(마스터맵 명시) — 기존 flow의 STYLE_SEPARATION_DESIGN/TF_STYLE_SR_REDESIGN에서 "스캘핑=초~분, style=엔진 소유" 원칙만 distill(→ plan.md). 대부분 신규 서술.
+- 수렴 flow: **흡수 소스 빈약**(마스터맵 명시) — 기존 flow의 STYLE_SEPARATION_DESIGN/TF_STYLE_SR_REDESIGN(아카이브 git `e67614a^:flow/decide/signal/{STYLE_SEPARATION_DESIGN,TF_STYLE_SR_REDESIGN}.md`)에서 "스캘핑=초~분, style=엔진 소유" 원칙만 distill(→ plan.md). 대부분 신규 서술.
 
 ## 7. 연결
 - 상류: 02_observe_symbol (WS 틱·오더북·청산맵·펀딩·분봉)

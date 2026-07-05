@@ -8,7 +8,7 @@ tags: [crypto, risk, gate, sizing, kelly, kill_switch, revalidation, restructure
 
 # 08_risk — 구조도
 
-> 모든 자동 진입·사이즈증가의 **단일 chokepoint 안전 게이트 + 재검증 루프**(불가침 안전층). 10-컴포넌트 재편(마스터맵 = `pipeline/tasks/2026-07-04_flow_10component_restructure.md`)의 08번. 이 파일 = 이 컴포넌트의 최종 형태 권위(plan=계획, research=근거). 상세 감사·SOTA = plan.md·research.md 로 distill.
+> 모든 자동 진입·사이즈증가의 **단일 chokepoint 안전 게이트 + 재검증 루프**(불가침 안전층). 10-컴포넌트 재편(마스터맵 = `pipeline/board/FLOW_RESTRUCTURE_MAP.md`)의 08번. 이 파일 = 이 컴포넌트의 최종 형태 권위(plan=계획, research=근거). 상세 감사·SOTA = plan.md·research.md 로 distill.
 
 ## 1. 역할 (답하는 유일 질문)
 "이 진입/사이즈증가 요청은 통과해도 안전한가, 얼마나 크게 실을 수 있는가?" — **차단(gate) + 사이징(sizing)만.** 방향 판단은 하지 않는다(도리#1 — 방향=setup 주도, 게이트는 품질·안전·집중도만 enforce). `Observe→Scenario→Thesis→[RiskGate]→Execution→Manage` 단일경로에서 주문 발주 *직전* 마지막 관문이자, **관리 루프의 사이즈증가(승격·불타기)가 다시 통과해야 하는 재검증 루프.** 안전은 목표가 아니라 제약(코드가드)이다.

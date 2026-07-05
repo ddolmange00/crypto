@@ -1,7 +1,7 @@
 ---
 type: research
 status: active
-updated: 2026-07-04
+updated: 2026-07-05
 component: learn
 tags: [crypto, learn, research]
 ---
@@ -47,3 +47,9 @@ tags: [crypto, learn, research]
 - per-engine net-R 부트스트랩 CI(engine_health mean<floor 단순비교에 epoch_metrics ci_stats LCB 재사용 → 소표본 false-suppress 감소).
 - exit-fill artifact 위생 확장(mistake_ledger가 entry_stale/external_close 2축만 — worst_fill_vs_trigger_bps IMP-337 미커버).
 - CVaR 노출 상한(ADD/HEDGE, FinPos) · OOD 동적 shrinkage(FineFT) — 대부분 LLM order-path(09_manage) 걸침, codex_required.
+
+## 2026-07-05 — 외부 SOTA 교차검증: 검증 규율 보강 (전면 감사 자료조사 트랙)
+
+- **미검증 백테 주장 붕괴 실증(우리 WFA/OOS 규율의 외부 근거)**: LLM 트레이딩 실증 19편 중 time-consistent split 2편·거래비용 명시 1편·독립재현 0편, cutoff 이후 재평가 시 Sharpe 51~62% 붕괴(Profit Mirage), 다른 윈도우+비용 반영 시 부호 반전(FinMem +23%→−22%) — in-sample 수치를 load-bearing 하게 쓰지 않는 우리 규율(WFA 게이트·purged split·design-first-data-last)이 정확히 이 실패모드의 방어. 출처 = 09_manage/research.md 2026-07-05 절(동일 트랙, 중복 수록 안 함).
+- **EV prior 검증 경로(F2 종속 — plan.md 참조)**: 백테가 라이브 결정 spine 미실행 상태에서 `win_prior` 를 백테로 검증 불가 — ① P4 백테 패리티 후 백테 검증 or ② "라이브 cohort 로만" 계약 명시 중 **명시 선택** 필요. 외부 합의(백테-라이브 패리티 표준)는 infra/backtest/research.md 2026-07-05 절.
+- **LLM 컨텍스트 시점정합**: 기존 Agentic Trading embargo 서술(위 §학습루프 SOTA) 재확인 + Oracle Fallacy(회고 memory 가 미래 정보 포함) 구체 실증 추가 — `/deep-review learning-loop` 검수 항목으로 승격(S0 후보, 09 공동).

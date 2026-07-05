@@ -1,7 +1,7 @@
 ---
 type: design
 status: active
-updated: 2026-07-04
+updated: 2026-07-05
 component: observe_symbol
 tags: [crypto, observe, symbol, plan]
 ---
@@ -36,3 +36,10 @@ tags: [crypto, observe, symbol, plan]
 - provenance 토대 T1~T5 = 묶음 슬라이스 권장(전부 `market_data.get_snapshot`/공용 SSOT record-only).
 - WS-CVD 활성화 = forming-drop + dedup 선결 후 toggle PR과 묶음(S0 승격 주의).
 - M-2/M-4/M-5 = order-path/risk = codex_required + 봇ON 데이터. 성능검증(IC/PF) = 제일 마지막.
+
+## 최종 아키텍처 정렬 (2026-07-05 전면 감사 — SYSTEM_FLOW_MAP Part B~D)
+
+- **판정: 유지.** WS 재연결·mainnet 경계 clean 재확인. 기존 4슬라이스 유효.
+- **배정: P5-2 rate governor(F6, 신규)** — `binance_live_client.py:683` `_get` 이 429 를 URLError 와 동일 삼킴(backoff·Retry-After·weight budget 부재), 4워커 공유 governor 없음 → 심볼 10+ 확장의 전제조건. provenance T1(freshness 거버넌스)과 자연 결합 슬라이스.
+- **P2 probe(외부합의 대조)**: 멀티-TF 상위캔들 1-shift(완성캔들 close 기준) 존재 여부 실측 — lookahead 표준 처방 대조. 02 데이터 조립 소관.
+- **모델 티어**: rate governor 구현 = Opus(+2-lens) · probe = Opus.

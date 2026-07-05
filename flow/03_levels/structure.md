@@ -8,7 +8,7 @@ tags: [crypto, levels, sr, fibonacci, stop, tp, restructure]
 
 # 03_levels — 구조도
 
-> 손절·익절·지지저항·피보나치·전고저의 **단일 계산 SSOT**. 10-컴포넌트 재편(마스터맵 = `pipeline/tasks/2026-07-04_flow_10component_restructure.md`)의 03번. 이 파일 = 이 컴포넌트의 최종 형태 권위(plan=계획, research=근거).
+> 손절·익절·지지저항·피보나치·전고저의 **단일 계산 SSOT**. 10-컴포넌트 재편(마스터맵 = `pipeline/board/FLOW_RESTRUCTURE_MAP.md`)의 03번. 이 파일 = 이 컴포넌트의 최종 형태 권위(plan=계획, research=근거).
 
 ## 1. 역할 (답하는 유일 질문)
 "이 가격 좌표(지지·저항·손절·익절·되돌림·전고저)는 얼마인가?" — **순수 계산만.** 방향 판단·진입 결정은 하지 않는다(그건 04_strategy·05_scenario·07_entry). 모든 컴포넌트가 레벨을 여기서만 가져간다.

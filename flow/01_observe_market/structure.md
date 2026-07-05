@@ -8,7 +8,7 @@ tags: [crypto, observe, market, regime, macro, phase, soft-prior, restructure]
 
 # 01_observe_market — 구조도
 
-> 시장·매크로 국면이 지금 무엇인가를 답하는 **순수 관측층**(심볼-무관 상위 맥락). 10-컴포넌트 재편(마스터맵 = `pipeline/tasks/2026-07-04_flow_10component_restructure.md`)의 01번. 이 파일 = 이 컴포넌트의 최종 형태 권위(plan=계획, research=근거).
+> 시장·매크로 국면이 지금 무엇인가를 답하는 **순수 관측층**(심볼-무관 상위 맥락). 10-컴포넌트 재편(마스터맵 = `pipeline/board/FLOW_RESTRUCTURE_MAP.md`)의 01번. 이 파일 = 이 컴포넌트의 최종 형태 권위(plan=계획, research=근거).
 
 ## 1. 역할 (답하는 유일 질문)
 "지금 시장·매크로 국면이 무엇인가?" — **순수 관측만.** 매크로(NDX/SPX/VIX/DXY)·뉴스·이벤트(FOMC)·BTC 앵커·레짐(추세/횡보/변동성)·trend-phase(초입/끝물)를 읽어 **국면 라벨 + 소프트 prior**를 낸다. 방향을 *생성하거나 막지 않는다*(도리#1 — 방향=setup 주도, regime/macro=soft prior). 심볼별 데이터는 하지 않는다(그건 02_observe_symbol).

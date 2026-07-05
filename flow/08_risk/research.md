@@ -1,7 +1,7 @@
 ---
 type: research
 status: active
-updated: 2026-07-04
+updated: 2026-07-05
 component: risk
 tags: [crypto, risk, research]
 ---
@@ -70,3 +70,9 @@ tags: [crypto, risk, research]
 ## 미해결·후속
 - projected-total heat 임계·Σ위험 불변식 수치 = GRADED §b prior + 봇ON cohort 정합(Stage-2).
 - Kelly confidence_frac n 임계(~300)·shrinkage 계수 = 문헌 prior 후 실데이터 정합(0-A, design-first-data-last).
+
+## 2026-07-05 — 외부 SOTA 교차검증: Kelly 1차출처·vol targeting·상관 (전면 감사 자료조사 트랙)
+
+- ⭐**MacLean-Thorp-Ziemba 1차 논문 직접 대조**(§A 기존 서술 정밀화): full Kelly 는 "성장률-최적, 단 추정 정확할 때만". 평균 추정오차가 분산·공분산 대비 **20:2:1 로 치명적**, **overbetting > underbetting**(비대칭 — 과대가 과소보다 훨씬 비쌈), 2×Kelly = 무위험 성장률로 붕괴. half-Kelly(δ=−1) = 성장 ≤25% 희생으로 음성장 보호. ⚠️ "half=75%성장/25%분산" 수치는 2차 근사이며 **MTZ 1차는 "half Kelly 도 대drawdown 잔존" 경고 — "half 면 안전" 인용 금지**. drawdown↑→fraction↓ 결합은 1차 확인. 출처: [MacLean-Thorp-Ziemba(Berkeley)](https://www.stat.berkeley.edu/~aldous/157/Papers/Good_Bad_Kelly.pdf) · [Kelly 원식](https://en.wikipedia.org/wiki/Kelly_criterion) · [불확실성 하 Kelly 시뮬](https://matthewdowney.github.io/uncertainty-kelly-criterion-optimal-bet-size.html). → **현 Half-Kelly 0.5 + cap 유지 판정**(quarter 도 이론 정당하나 성장 희생 비용 — 0.5 = 합리적 중앙값).
+- **Vol targeting = "항상 유효" 아님**(§B 보강): Sharpe 개선·MDD 감소 실증 다수(예: MDD −30.8%→−13.8%)이나 글로벌 주식시장 실패·drawdown 악화 사례 존재(Conditional Volatility Targeting). Kelly f*=μ/σ² 와 구조 정합(둘 다 σ² 반비례)이나 **정량 결합 공식은 미검증** — vol_target×kelly 곱 결합 시 이중 감쇠 여부는 자체 검증 필요. 출처: [Man Group](https://www.man.com/insights/the-impact-of-volatility-targeting) · [Conditional Volatility Targeting(FAJ)](https://www.tandfonline.com/doi/full/10.1080/0015198X.2020.1790853).
+- **상관 관리 합의**(§D 보강): 동일방향 고상관 동시진입 = 실질 단일 베팅 — binary veto 보다 **연속 risk-contribution 감쇠**가 학술 정합. 단 correlation_guard 는 안전가드라 binary BLOCK **유지 위에 가산**(제거 아님) — F4/P3-4 인접, defer 가능.

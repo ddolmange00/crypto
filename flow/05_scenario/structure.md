@@ -8,7 +8,7 @@ tags: [crypto, scenario, zone, queue, thesis, signal-engines, restructure]
 
 # 05_scenario — 구조도
 
-> 언제·어디서 들어가는가 — 전략(04)의 재료를 받아 **계획형 진입 시나리오**를 조립하는 층. zone 좌표 + 큐 + 생애주기 상태기계. 10-컴포넌트 재편(마스터맵 = `pipeline/tasks/2026-07-04_flow_10component_restructure.md`)의 05번. 이 파일 = 최종 형태 권위(plan=계획, research=근거).
+> 언제·어디서 들어가는가 — 전략(04)의 재료를 받아 **계획형 진입 시나리오**를 조립하는 층. zone 좌표 + 큐 + 생애주기 상태기계. 10-컴포넌트 재편(마스터맵 = `pipeline/board/FLOW_RESTRUCTURE_MAP.md`)의 05번. 이 파일 = 최종 형태 권위(plan=계획, research=근거).
 
 ## 1. 역할 (답하는 유일 질문)
 "이 전략·레벨·심볼상태에서 *언제(생애주기 상태)·어디(zone 좌표)* 진입 시나리오를 세우는가?" — **시나리오 조립·큐잉·fire 재검증만.** 방향(setup 소유)·좌표 계산(03)·최종 발주/사이징(07)·리스크 게이트(08)는 하지 않는다. 계획형 진입(즉발 반응은 06_reactive)의 사전 시나리오를 짠다.
@@ -71,4 +71,4 @@ tags: [crypto, scenario, zone, queue, thesis, signal-engines, restructure]
   - **thesis 05 귀속의 경계**: thesis_builder 실체는 fire 경로(`pipeline.py:187`)라 05(시나리오 생애주기의 fire 재검증)로 귀속(마스터맵 결정 C). 단 veto가 방향 hard-veto로 회귀하면 도리#1 위반 = 최우선 감사축 — active veto는 D1/D2/D6(방향무관)만, D3 regime veto는 폐기 confirmed. `decide/signal/thesis_builder`는 thin re-export wrapper(중복 아님, [shim]).
   - **zone_scenario·trend_reversal 물리 거주 = observe/analysis** → 소유 경계 문서화(좌표 조립=05 시나리오 로직, 좌표 계산 원료=03/02). born_pct 부호 = enqueue↔fire tp 앵커 동일계산 필수(과거 tp_room center-routing 불일치 사고).
   - **전략 상류화 미완(04 latent_coupling 미러)**: 현재 신호엔진이 사실상 단독 발화(엔진 firing이 시나리오 생성 유도) — 전략(04)이 engines 실소유하기 전까지 05는 엔진 신호를 받아 사후 조립. "엔진 최하류 발화 → 전략 상류 소유" 방향 역전이 04·05 공동 미완.
-  - 신호엔진 34종 = SIGNAL_SCENARIO_REDESIGN(합의 결합 IR=IC√N_eff) + DIRECTION_LOGIC(방향=setup) 도리 상속. 엔진 로스터/lifecycle 소유는 04.
+  - 신호엔진 34종 = SIGNAL_SCENARIO_REDESIGN(합의 결합 IR=IC√N_eff, 아카이브 git `e67614a^:flow/decide/signal/SIGNAL_SCENARIO_REDESIGN.md`) + DIRECTION_LOGIC(방향=setup, 아카이브 git `e67614a^:flow/decide/signal/DIRECTION_LOGIC_REDESIGN.md`) 도리 상속. 엔진 로스터/lifecycle 소유는 04.
