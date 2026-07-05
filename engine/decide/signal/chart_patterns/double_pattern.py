@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Any, List, Optional
 
 from engine.observe.analysis.indicators import find_swing_highs, find_swing_lows
-from engine.decide.signal.chart_patterns.base import ChartPatternEngine, PatternResult
+from engine.decide.signal.chart_patterns.base import ChartPatternEngine, PatternResult, _TP1_FRAC, _TP2_FRAC
 
 _SWING_LR = 3            # swing 좌우 봉수(15m 견고성)
 _MIN_SEP = 5             # 두 극단 사이 최소 봉 간격(같은 극단 방지)
@@ -20,8 +20,6 @@ _MAX_LOOKBACK = 40       # 2차 극단이 최근 N봉 내(stale 패턴 배제)
 _PRICE_TOL_ATR = 1.0     # 두 극단 가격 유사 허용(ATR배수)
 _PRICE_TOL_PCT = 0.015   # 또는 1.5%(둘 중 큰 값)
 _SL_BUFFER_ATR = 0.25
-_TP1_FRAC = 0.6          # measured move 부분
-_TP2_FRAC = 1.0
 
 
 class DoubleBottomEngine(ChartPatternEngine):

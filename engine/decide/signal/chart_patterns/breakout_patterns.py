@@ -10,13 +10,11 @@ from __future__ import annotations
 from typing import Any, List, Optional
 
 from engine.observe.analysis.indicators import find_swing_highs, find_swing_lows
-from engine.decide.signal.chart_patterns.base import ChartPatternEngine, PatternResult
+from engine.decide.signal.chart_patterns.base import ChartPatternEngine, PatternResult, _TP1_FRAC, _TP2_FRAC
 from engine.decide.signal.chart_patterns.triangle import _slope_per_bar, _recent_swings
 
 _SWING_LR = 3
 _SL_BUFFER_ATR = 0.5
-_TP1_FRAC = 0.6
-_TP2_FRAC = 1.0
 
 
 class RangeBreakoutEngine(ChartPatternEngine):
