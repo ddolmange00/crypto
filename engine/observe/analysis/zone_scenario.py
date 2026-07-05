@@ -332,16 +332,19 @@ def _build_meanreversion(
     #    fire tp_room(enter1 기준 overhead) 3종 동일 좌표(panel 2026-06-16, center-routing churn 근본 정합).
     if eqr is not None and not room_sufficient:
         return _blk("room_insufficient")
-    # ② RR 게이트: 계획 진입가 기준 RR<SEQ_RR_ABS_MIN(=1.0)=수학적 -EV → 컷. fire D2(thesis
-    #    eqs_poor)와 *동일 SSOT*(compute_rr/grade_from_rr) — enqueue 가 그 거부를 앞당김(신규임계 0, 0-A).
-    #    ⚠️ 임계 1.0 고정(1.5 금지 — 현 큐 RR 0.17~0.96 전부 컷되어 진입 0 지속). 수학적 -EV 만 거부.
+    # ② -EV 게이트(EV Stage-1, 2026-07-05): 계획 진입가 기준 EV<0 → 컷. EV=p_win×RR−(1−p_win)×1R.
+    #    현행 RR<SEQ_RR_ABS_MIN rr_poor 컷 = breakeven 승률 가정의 EV<0 — is_negative_ev SSOT 로 재표현.
+    #    default(ABS_MIN=1.0) 라이브 **byte-identical**(2-lens REFUTE 실측, round-3 격자 발산 0).
+    #    Stage-2=등급/setup 별 p_win 차등(진입 확대) — ⚠️그때 fire D2(thesis_builder grade_from_rr=='poor')도
+    #    is_negative_ev 로 통일 필요(2-lens S2 latent: 이원화 시 EV 통과→fire 재거부 churn). 신규 임계 0(0-A).
+    #    squeeze/room/min_sl 등 -EV·안전 하드플로어 전부 불변(이 컷은 마지막 단일 컷).
     # RC2(2026-06-29): 2-leg 시나리오는 structural_sl 이 leg2 *아래* 라 leg1→SL RR 이 계획 RR 을 **과소평가**
     #    (P2 blended_avg_rr_gate 와 불일치) → 정당 laddered setup 까지 -EV 오판(FIL scalp 0.35→1.06·BTC swing
     #    0.63→1.24·ETH short swing 0.71→1.01 flip). 계획 평단(정적 테이퍼 0.6/0.4 보수, ladder_weights default
     #    정합)으로 RR 평가 → P2 정합. 단일-leg 은 enter1 그대로(불변). **측정 교정이지 selectivity 완화 아님**:
     #    진짜 -EV 는 blended 로도 통과 못함(XRP scalp 0.15→0.15·NEAR short scalp 0.04→0.15 유지, probe 검증).
     #    정밀 dynamic-weight RR 은 leg2 add 시점 blended_avg_rr_gate(P2/§b B3)가 재검(여긴 coarse 사전필터).
-    from engine.observe.analysis.entry_quality_score import compute_rr, grade_from_rr
+    from engine.observe.analysis.entry_quality_score import compute_rr, is_negative_ev
     if enter2 is not None:
         from engine.execute.execution.blended_avg_rr_gate import blended_avg_entry, STATIC_BLENDED_LEG_WEIGHTS
         _w1, _w2 = STATIC_BLENDED_LEG_WEIGHTS   # SSOT(갭감사 2026-06-30: 2곳 0.6/0.4 drift 방지)
@@ -349,7 +352,7 @@ def _build_meanreversion(
     else:
         _rr_basis = enter1
     _entry_rr = compute_rr(_rr_basis, structural_sl, tp, side_l)
-    if _entry_rr is None or grade_from_rr(_entry_rr) == "poor":
+    if is_negative_ev(_entry_rr):   # rr None(산출불가)→True 포함, EV<0 ⟺ 현행 rr_poor(byte-identical)
         return _blk("rr_poor")
 
     _c = carry or {}   # Phase 1.5 S2: ThesisBuilder 그룹 A 운반(decision-time 판단 보존). S3 전 미소비.

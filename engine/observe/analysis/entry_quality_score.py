@@ -21,6 +21,7 @@ EQS 는 이 중 **계획 진입가(entry_price) 기준 RR + grade** 를 *단일 
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass
 from typing import Optional
 
@@ -94,6 +95,54 @@ def compute_rr(entry_price, stop_loss, take_profit_1, side) -> Optional[float]:
     return round(reward / risk, 3)
 
 
+# ── EV Stage-1 (2026-07-05, 07_entry EV 개편): RR 하드컷의 암묵 가정을 명시적 승률(p_win) 축으로 ────
+# 현행 rr_poor 컷(grade_from_rr=='poor' ⟺ RR<SEQ_RR_ABS_MIN)은 "보상<리스크=구조적 −EV"(위 §11-13)
+# = **암묵적으로 breakeven 승률을 가정한 EV<0 컷**이다. 이를 명시적 EV 로 표현:
+#   EV(R) = p_win×RR − (1−p_win)×loss_r.  균일 p_win 에선 EV 는 RR 의 단조증가 함수.
+# Stage-1 = 구조 도입(p_win = 현행 rr_poor 컷의 암묵 breakeven → 거동 완전 보존).
+# Stage-2 = 등급/setup 별 p_win 차등(cohort) → 고승률 셋업이 낮은 RR 도 통과(진입 확대).
+# 직관 하드코딩 금지(0-A): p_win 미설정 시 SEQ_RR_ABS_MIN 에서 유도(신규 임계 0), env override 우선.
+_EV_LOSS_R = 1.0   # SL 도달 = 1R 손실(표준). reward=RR×risk 이므로 EV 는 R 단위.
+
+
+def default_win_prior() -> float:
+    """Stage-1 균일 승률 prior. 미설정 시 현행 rr_poor 컷(RR<SEQ_RR_ABS_MIN=구조적 −EV)의 암묵
+    breakeven 승률 = 1/(1+SEQ_RR_ABS_MIN) 로 유도 → EV<0 ⟺ RR<SEQ_RR_ABS_MIN 거동 완전 보존
+    (SEQ_RR_ABS_MIN=1.0 → p=0.5). Stage-2 에서 등급/setup 별 차등으로 대체.
+    env=CRYPTO_EV_WIN_PRIOR(0<p<1 직접 지정 시 우선, 0-A 하드코딩 회피)."""
+    raw = os.getenv("CRYPTO_EV_WIN_PRIOR")
+    if raw not in (None, ""):
+        try:
+            p = float(raw)
+            if 0.0 < p < 1.0:
+                return p
+        except (TypeError, ValueError):
+            pass
+    return 1.0 / (1.0 + SEQ_RR_ABS_MIN)
+
+
+def entry_ev(rr: Optional[float], p_win: Optional[float] = None,
+             loss_r: float = _EV_LOSS_R) -> Optional[float]:
+    """진입 기대값 EV(R 단위) = p_win×RR − (1−p_win)×loss_r. rr None → None.
+    p_win None → default_win_prior(). p 는 (0,1) 로 클램프 — **default 경로 포함**(미래 Stage-2 에서
+    default_win_prior 가 cohort 값 p=1.0 반환 시 EV=RR 폭주 방어, quant-reviewer S3 2026-07-05)."""
+    if rr is None:
+        return None
+    p = default_win_prior() if p_win is None else float(p_win)
+    p = min(max(p, 1e-6), 1.0 - 1e-6)
+    return p * float(rr) - (1.0 - p) * float(loss_r)
+
+
+def is_negative_ev(rr: Optional[float], p_win: Optional[float] = None) -> bool:
+    """진입 −EV 하드플로어 판정. rr None(산출불가) → True(거부, 현행 `rr is None` 거부 보존).
+    p_win 기본(default_win_prior) → EV<0 ⟺ RR<SEQ_RR_ABS_MIN ⟺ 현행 grade_from_rr=='poor' rr_poor 컷.
+    ⚠️ **거동 동치 범위(2-lens REFUTE 실측 2026-07-05)**: default SEQ_RR_ABS_MIN=1.0(라이브)에선
+    p=0.5(정확 이진)라 round-3 격자 전 rr 에서 **byte-identical**(발산 0, 실측). env override(≠1.0)로 p 가
+    비이진이면 rr==SEQ_RR_ABS_MIN 경계 1틱에서 발산 가능(신 컷이 미세 보수적=더 거부, 진입 1건·자금영향 0)."""
+    ev = entry_ev(rr, p_win)
+    return ev is None or ev < 0.0
+
+
 def compute_entry_quality_score(
     entry_price,
     stop_loss,
@@ -127,4 +176,7 @@ __all__ = [
     "compute_entry_quality_score",
     "compute_rr",
     "grade_from_rr",
+    "entry_ev",
+    "is_negative_ev",
+    "default_win_prior",
 ]
