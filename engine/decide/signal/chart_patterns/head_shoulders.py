@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Any, List, Optional
 
 from engine.observe.analysis.indicators import find_swing_highs, find_swing_lows
-from engine.decide.signal.chart_patterns.base import ChartPatternEngine, PatternResult
+from engine.decide.signal.chart_patterns.base import ChartPatternEngine, PatternResult, _TP1_FRAC, _TP2_FRAC
 
 _SWING_LR = 3
 _MIN_SEP = 4
@@ -21,8 +21,6 @@ _SHOULDER_TOL_ATR = 1.2     # 양 어깨 가격 유사(ATR배수)
 _SHOULDER_TOL_PCT = 0.02
 _HEAD_MARGIN_ATR = 0.5      # 머리가 어깨보다 최소 이만큼 높/낮아야(명확한 head)
 _SL_BUFFER_ATR = 0.25
-_TP1_FRAC = 0.6
-_TP2_FRAC = 1.0
 
 
 class HeadAndShouldersEngine(ChartPatternEngine):
