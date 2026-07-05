@@ -22,6 +22,22 @@ def _isolate_kill_switch(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_ev_pwin_source(monkeypatch, tmp_path):
+    """EV Stage-2 p_win accessor(engine_health)가 테스트에서 로컬 실 trade_log 를 읽지 않도록 격리.
+
+    _TRADE_LOG → tmp 부재 파일(load_raw_trades=[]) = 데이터 없음 → resolve_entry_p_win 은
+    이론 prior(trend 0.40/revert 0.55)로 **결정적**(로컬 실데이터 의존 비결정 테스트 방지 —
+    kill_switch 격리와 동일 위생). test_engine_health 는 trades= 명시 주입, test_win_prior 는
+    compute_engine_health 스텁이라 무영향."""
+    import engine.decide.grade.win_prior as _wp
+    import engine.learn.review.engine_health as _eh
+    monkeypatch.setattr(_eh, "_TRADE_LOG", tmp_path / "trade_log_isolated.json")
+    _wp._PWIN_CACHE.clear()
+    yield
+    _wp._PWIN_CACHE.clear()
+
+
+@pytest.fixture(autouse=True)
 def _isolate_ai_native_persistent_logs(monkeypatch, tmp_path):
     """IMP-373 (2026-06-06) — 어떤 테스트도 AI Native / review 의 *프로덕션* 영속
     파일을 건드리지 못하게 per-test tmp 로 강제한다.

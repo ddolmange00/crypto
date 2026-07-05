@@ -410,3 +410,23 @@ CRYPTO_AINC_DIAG_INTERVAL_SEC=300           # 관리 파이프라인 진단 롤�
 - **CRYPTO_LIQ_GATE_MMR=0.0065**: 격리 one-way 청산가 추정용 maintenance margin rate. tier-1 MMR 상충(0.004↔0.0065) 중 보수(큰) 값 = SIGNED leverageBracket 실측 확정 전 이론 prior. validate `0≤mmr<0.5`.
 - **CRYPTO_LIQ_GATE_BUFFER_MULT=1.5**: SL 이 확보해야 할 청산거리 대비 안전배수(margin-of-safety: funding drift·mark-last 스프레드·청산 슬리피지). validate `≥1.0`. 차단 조건 `liq_dist < buffer_mult × sl_dist`.
 - 배선 = `risk_engine.py` `_evaluate_entry`/`_evaluate_short_entry` 2지점(기존 `1/leverage` 검사 병존). 순수함수 = `engine/risk/risk/liquidation_gate.py`. 공식 = Binance USDT-M 격리 one-way 닫힌형(1차출처 재현 검증). 과차단 0 검증(C행 대표값 무발동) + 전건 pytest 5944 PASS.
+
+## 2026-07-05 — P2 probe: 게이트 MMR 심볼별 실측 정밀화
+- **CRYPTO_LIQ_GATE_MMR_BY_SYMBOL=** (신설, JSON dict — 기존 SYMBOL_RISK_MULTIPLIER 파서 재사용): 미설정 시 P2 실측 기본표(SIGNED leverageBracket@demo-fapi 2026-07-05) — BTCUSDT 0.004(tier-1 0~50k) · ETHUSDT 0.005(0~100k) · SOLUSDT 0.010(0~50k) · XRPUSDT 0.006(tier-2 — abs cap 5k 경계 보수). ⚠️ testnet 값, mainnet 동일성 미확인 — 분기별 재실측 권장. validate: 각 값 finite & [0,0.5).
+- **CRYPTO_LIQ_GATE_MMR 0.0065→0.01 상향**: 역할 강등 — dict 미포함 미지 심볼의 보수 폴백(SOL 실측 0.010 이 구 이론 prior 0.0065 초과 실증). 10x 문턱 0.004→6.43%/0.01→6.06%, 실 SL 1~3% 라 무발동 불변.
+
+## 2026-07-05 — EV Stage-2 P2: p_win 차등 배선 + seq EV 통일
+- **CRYPTO_SEQ_EV_MARGIN_LIMIT= / CRYPTO_SEQ_EV_MARGIN_NOW=** (신설, 명시 override 전용): seq `decide_entry_mode` 매트릭스의 EV-margin. **미설정=기존 RR env 유도**(`default_win_prior()×(1+RR_th)−1` — ABS_MIN=1.0 기본에서 limit=0.15R·now=0.5R, p_win 미주입 시 구 RR 비교와 byte-identical, 격자 전수 증명 tests/test_seq_ev_parity.py). R 단위 EV 라 0/음수 유효, NaN 거부.
+- **CRYPTO_EV_PWIN_CACHE_TTL_SEC=300** (신설): `win_prior.resolve_entry_p_win` 의 engine_health(Kelly W 동일 SSOT) TTL 캐시 — 후보당 디스크 재읽기 금지. 배선 3지점(enqueue zone_scenario·fire D2 thesis_builder·seq executor) 동일 p_win 소스. flip 리플레이(최근 20k): 개방 73·엄격화 6,649(추세형 breakeven 1.0→1.5~1.77 · 회귀형 →0.818). 차등 조정은 기존 CRYPTO_EV_PRIOR_TREND/REVERT·CRYPTO_EV_SHRINK_K(_SCALP) 로만(토글 신설 금지 도리).
+
+## 2026-07-05 — EV Stage-2 P2 검수 보완 (3채널 findings: 정합성·정직화)
+- **CRYPTO_EV_TREND_EXTRA_ENGINES=** (신설, 콤마 목록 override): EV-prior 전용 추세형 집합(`win_prior._EV_TREND_EXTRA`, 기본=`TrendInitiation,AlBrooks2ndEntry`). polarity 집합 `regime_side_gate._TREND_FOLLOWING` 은 방향 게이트 소유라 **불변** — 신규 추세 엔진이 EV 게이트에서 revert prior(0.55)로 silent 완화되던 갭만 봉합(B, S2). 미설정=기본집합. 설정 시 기본집합 대체(polarity 집합은 항상 trend 유지).
+- **A(S1)**: seq p_win 키 = `source_engine or engine_name`(executor `_apply_seq_gate`) — enqueue·fire D2·seq 3지점 origin-engine 통일(env 아님, 코드 정합). flip 재측정: 개방 73·**엄격화 6,758**(B 재분류 +109). entry_decisions 는 origin-engine 키라 리플레이는 byte-identical, A 효과는 라이브 executor seq 게이트에서 발현.
+- **C(방어)**: `CRYPTO_EV_SHRINK_K(_SCALP)` 음수 시 `max(0,k)` 클램프(구 -n & n=n → ZeroDivisionError). `CRYPTO_SEQ_EV_MARGIN_*` NaN 검사 → `math.isfinite`(±inf 완화 구멍 봉합). `CRYPTO_LIQ_GATE_MMR_BY_SYMBOL` 오형식 값 fail-loud(ConfigurationError). env 기본값·판정 무변경(방어/정직화만).
+
+## 2026-07-05 — ⚠️ 추세형 EV 차단 임시 un-gate (대표님 판정 — env default 만, 공식 불변)
+> 사유: 추세 스캘핑 알고리즘 **미완성** → 낮은 페이퍼 승률(raw≈0.36)로 조기 차단 방지. **완성 시스템 승률 실측 후 문헌값 복귀 = 그때 차단 재도입.** shrinkage/EV 공식 절대 불변 — env 기본값만.
+- **CRYPTO_EV_PRIOR_TREND=0.505** (default 변경 0.40→0.505): 추세형 이론 prior 를 Stage-1 균일 0.50 중립 근처로(미세 상방=raw 하방 드리프트 상쇄). 문헌값 0.40 = docstring 보존, env override 로 즉시 복귀.
+- **CRYPTO_EV_SHRINK_K=5000 / CRYPTO_EV_SHRINK_K_SCALP=5000** (default 변경 150/70→5000): 미완성-알고 raw 비중 대폭 축소(prior 지배). 문헌값 150/70 보존. **⚠️ 표본 n≫500 이면 raw 재지배 → 차단 재발 = 본질적 시한부**(margin-of-safety, 완성 전 재점검).
+- **flip 리플레이 실증(계산-only, 최근 20k)**: 조정 후 개방 73·**엄격화 0**(전 추세형 p_win≈0.504~0.505 breakeven≈0.98<1.0 → RR1.0 신호 통과=Stage-1 중립 복귀 · 회귀형 0.55 불변 open 유지). 조정 전(문헌 0.40/150/70)=엄격화 6,758. 회귀가드 = `test_win_prior::test_trend_scalp_ungate_baseline_default`.
+- 차등 조정은 여전히 기존 CRYPTO_EV_PRIOR_TREND/REVERT·CRYPTO_EV_SHRINK_K(_SCALP) env 로만(토글 신설 0 — 방식 개편 도리).

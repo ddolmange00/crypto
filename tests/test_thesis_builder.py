@@ -43,13 +43,30 @@ def test_eqs_poor_blocks():
 
 
 # ── RC2-(D): 2-leg fire-D2 = blended-avg RR (대표님 결정 ⓐ feasible 실현) ──────
-def test_eqs_2leg_blended_passes_where_leg1_only_poor():
+def test_eqs_2leg_blended_passes_where_leg1_only_poor(monkeypatch):
     """2-leg(enter2) 은 leg1(mark)→deep-SL RR<1 이라도 계획 평단(blended) RR≥1 이면 fire-D2 통과.
     long mark=100, deep sl=92.5, tp=106, enter2=95: leg1 RR=(106-100)/(100-92.5)=0.80<1(구 차단) /
-    blended avg=0.6·100+0.4·95=98 → RR=(106-98)/(98-92.5)=1.45≥1 → eqs 통과(enqueue↔fire SSOT 정렬)."""
+    blended avg=0.6·100+0.4·95=98 → RR=(106-98)/(98-92.5)=1.45≥1 → eqs 통과(enqueue↔fire SSOT 정렬).
+    (blended-basis 정렬 검증 — EV Stage-2 p_win 차등과 무관, prior 0.5 로 구 breakeven 고정.)"""
+    monkeypatch.setenv("CRYPTO_EV_PRIOR_TREND", "0.5")
     rec = _rec(sl=92.5, tp=106.0, target_hi=100.0, enter2=95.0)
     th, reasons = build_thesis(rec, "leg1", mark=100.0)
     assert th is not None and "eqs_poor" not in reasons and th.eqs != "poor"
+
+
+def test_fire_d2_ev_uses_setup_p_win(monkeypatch):
+    """EV Stage-2 P2 경계 케이스(plan.md S2-a): 회귀형(prior 0.55, breakeven 0.818) rr=0.9 통과 ·
+    추세형(prior 0.40 문헌값 명시, breakeven 1.5) rr=1.2 거부 — fire D2 가 enqueue 와 동일 p_win 차등.
+    ⚠️ default prior 은 현재 임시 baseline(0.505 un-gate)이라 차단 공식 검증엔 **문헌값 0.40 명시**."""
+    # 회귀형: FearGreedExtreme(비추세) rr=(102.7−100)/(100−97)=0.9 → EV=+0.045 → 통과
+    th, reasons = build_thesis(
+        _rec(engine="FearGreedExtreme", sl=97.0, tp=102.7, target_hi=100.0), "leg1", mark=100.0)
+    assert "eqs_poor" not in reasons
+    # 추세형: Breakdown rr=(103.6−100)/3=1.2, 문헌 prior 0.40 → EV(1.2, 0.40)=−0.12 → eqs_poor
+    monkeypatch.setenv("CRYPTO_EV_PRIOR_TREND", "0.40")
+    th2, reasons2 = build_thesis(
+        _rec(engine="Breakdown", sl=97.0, tp=103.6, target_hi=100.0), "leg1", mark=100.0)
+    assert "eqs_poor" in reasons2
 
 
 def test_eqs_single_leg_still_blocks_low_rr():
@@ -158,8 +175,10 @@ def test_over_extension_not_evaluated_by_thesis(monkeypatch):
 
 
 # ── 그룹 C: regime *방향* hard-block 은 ThesisBuilder 가 판정 안 함(executor 소유) ──
-def test_regime_side_NOT_evaluated():
+def test_regime_side_NOT_evaluated(monkeypatch):
     # counter-trend 처럼 보이는 rec(short) + 좋은 좌표 + 그룹A/B 트리거 없음 → 방향 이유로 막지 않음
+    # (방향 무개입 검증 — EV Stage-2 p_win 차등과 무관, prior 0.5 로 구 breakeven 고정.)
+    monkeypatch.setenv("CRYPTO_EV_PRIOR_TREND", "0.5")
     th, reasons = build_thesis(_rec(side="short", sl=103.0, tp=97.0, engine="Breakdown"),
                                "leg1", mark=100.0)
     assert th.is_valid

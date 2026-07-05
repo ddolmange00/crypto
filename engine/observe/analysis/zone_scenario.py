@@ -352,8 +352,12 @@ def _build_meanreversion(
     else:
         _rr_basis = enter1
     _entry_rr = compute_rr(_rr_basis, structural_sl, tp, side_l)
-    if is_negative_ev(_entry_rr):   # rr None(산출불가)→True 포함, EV<0 ⟺ 현행 rr_poor(byte-identical)
-        return _blk("rr_poor")
+    # EV Stage-2 P2: p_win = 셋업별 shrunk 승률(engine_health TTL 캐시, 데이터 없음→setup prior fail-soft).
+    # 효과: 회귀형(prior 0.55) breakeven RR 1.0→0.818(개방) · 추세형(0.40)→1.5(엄격화).
+    # 배선 전 flip 리플레이(최근 20k entry_decisions): 개방 73 · 엄격화 6,649 — plan.md S2-a 의도 방향.
+    from engine.decide.grade.win_prior import resolve_entry_p_win
+    if is_negative_ev(_entry_rr, p_win=resolve_entry_p_win(engine, trade_style)):
+        return _blk("rr_poor")   # rr None(산출불가)→True 포함(현행 보존)
 
     _c = carry or {}   # Phase 1.5 S2: ThesisBuilder 그룹 A 운반(decision-time 판단 보존). S3 전 미소비.
     return ZoneScenario(

@@ -22,6 +22,7 @@ from bot_app.state import (
     _last_snapshots,
     _last_snapshots_lock,
     _consume_entry_param_decision,
+    get_ws_latest_close,
 )
 from bot_app.valuation import _get_valuation_price, _price_authority, _ws_price_for_monitor_enabled
 from bot_app.status import _build_status_message
@@ -368,7 +369,9 @@ def _ws_kline_consumer() -> None:
         ws_snap = _dc.replace(snap, candles_1m=candles_1m)
         # W1 보완(Codex S2): mark_price 도 최신 1m close 로 갱신 — build_zone_scenario 의 S/R map·born_pct 가
         # WS 신호 시점 가격 기준이 되도록(REST snap 의 stale mark 방지). close≤0 면 기존 mark 유지(fail-soft).
-        _ws_fresh_mark = float(getattr(candles_1m[-1], "close", 0.0) or 0.0)
+        # S1 (2026-07-05): 신선가 소스는 버퍼 [-1](이제 closed 봉 전용)이 아니라 forming 포함 최신 이벤트
+        # close 캐시(_on_kline 이 매 이벤트 기록) — forming close 가 제공하던 신선 mark 의미론 보존.
+        _ws_fresh_mark = get_ws_latest_close(symbol.upper()) or 0.0
         if _ws_fresh_mark > 0:
             ws_snap = _dc.replace(ws_snap, mark_price=_ws_fresh_mark)
 

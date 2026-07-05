@@ -538,6 +538,8 @@ def test_long_tp_anchors_to_nearest_structure_above_enter1(monkeypatch):
                                                       nearest_resistance=far_res))
     monkeypatch.delenv("CRYPTO_SCENARIO_SL_BUFFER_ATR", raising=False)
     monkeypatch.delenv("CRYPTO_STOP_FLOOR_PCT", raising=False)
+    # EV Stage-2 p_win 차등과 무관한 tp-앵커 기하 검증 — prior 0.5 로 구 breakeven(1.0) 고정.
+    monkeypatch.setenv("CRYPTO_EV_PRIOR_TREND", "0.5")
     scn = zs.build_zone_scenario(_snap(mark), "long", "TrendPullback", trade_style="day")
     assert scn is not None
     assert scn.enter1 == 100.0
@@ -559,6 +561,8 @@ def test_short_tp_anchors_to_nearest_structure_below_enter1(monkeypatch):
                                                       nearest_resistance=target))
     monkeypatch.delenv("CRYPTO_SCENARIO_SL_BUFFER_ATR", raising=False)
     monkeypatch.delenv("CRYPTO_STOP_FLOOR_PCT", raising=False)
+    # EV Stage-2 p_win 차등과 무관한 tp-앵커 기하 검증 — prior 0.5 로 구 breakeven(1.0) 고정.
+    monkeypatch.setenv("CRYPTO_EV_PRIOR_TREND", "0.5")
     scn = zs.build_zone_scenario(_snap(mark), "short", "Breakdown", trade_style="day")
     assert scn is not None
     assert scn.enter1 == 100.0
@@ -605,6 +609,8 @@ def test_breakout_retest_long_tight_sl(monkeypatch):
         _gz("1h", 108, 110, mark, 2),   # 다음 상위 저항 (tp)
     ])
     _patch(monkeypatch, sm)
+    # EV Stage-2 p_win 차등과 무관한 breakout-retest 기하 검증 — prior 0.5 로 구 breakeven(1.0) 고정.
+    monkeypatch.setenv("CRYPTO_EV_PRIOR_TREND", "0.5")
     scn = zs.build_zone_scenario(_snap(mark), "long", "DonchianVolumeBreakout", trade_style="day")
     assert scn is not None
     assert scn.scenario_type == "breakout_retest_long"
@@ -613,6 +619,28 @@ def test_breakout_retest_long_tight_sl(monkeypatch):
     assert scn.enter2 is None                 # single-leg(평단추가 금지)
     assert scn.tp == 108.0                    # overhead
     assert scn.structural_sl < scn.enter1 < scn.tp
+
+
+def test_enqueue_ev_gate_uses_setup_p_win(monkeypatch):
+    """EV Stage-2 P2 배선 실증: enqueue rr_poor 컷이 셋업별 p_win 을 소비.
+    추세형(DonchianVolumeBreakout) prior 0.40(문헌값 명시)→breakeven 1.5 는 rr≈1.43 기하에서 차단(None),
+    동일 기하가 prior 0.5(breakeven 1.0)면 통과 — p_win 차등이 실제 판정을 바꾼다(공식 검증).
+    ⚠️ default prior 은 현재 임시 baseline(0.505, un-gate)이라 여기선 **문헌값 0.40 을 명시**해 차단 공식을 검증."""
+    mark = 105.0
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 100, 103, mark, 3),
+        _gz("1h", 95, 97, mark, 2),
+        _gz("1h", 108, 110, mark, 2),
+    ])
+    _patch(monkeypatch, sm)
+    # 문헌 prior 0.40 명시(임시 un-gate default 0.505 우회 — 차단 공식 검증): rr≈1.43 < 1.5 → 차단
+    monkeypatch.setenv("CRYPTO_EV_PRIOR_TREND", "0.40")
+    blocked = zs.build_zone_scenario(_snap(mark), "long", "DonchianVolumeBreakout", trade_style="day")
+    assert blocked is None
+    # prior 0.5 → 동일 기하 통과
+    monkeypatch.setenv("CRYPTO_EV_PRIOR_TREND", "0.5")
+    passed = zs.build_zone_scenario(_snap(mark), "long", "DonchianVolumeBreakout", trade_style="day")
+    assert passed is not None
 
 
 def test_momentum_short_routes_to_mr(monkeypatch):

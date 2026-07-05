@@ -601,12 +601,15 @@ class RiskEngine:
                 reasons.append("Approximate liquidation buffer is too small")
 
         # P1: SL 이 강제청산가 대비 안전배수 안쪽이면 차단(SL 발화 전 청산 방지).
+        # P2: mmr = 심볼별 실측 tier-1(leverageBracket), 미지 심볼은 보수 폴백(liq_gate_mmr).
         liq_reason = check_sl_liquidation_buffer(
             mark_price,
             request.stop_loss,
             request.leverage,
             "long",
-            mmr=self._settings.liq_gate_mmr,
+            mmr=self._settings.liq_gate_mmr_by_symbol.get(
+                request.symbol.upper(), self._settings.liq_gate_mmr
+            ),
             buffer_mult=self._settings.liq_gate_buffer_mult,
         )
         if liq_reason:
@@ -683,12 +686,15 @@ class RiskEngine:
                 reasons.append("Approximate liquidation buffer is too small")
 
         # P1: SL 이 강제청산가 대비 안전배수 안쪽이면 차단(SL 발화 전 청산 방지).
+        # P2: mmr = 심볼별 실측 tier-1(leverageBracket), 미지 심볼은 보수 폴백(liq_gate_mmr).
         liq_reason = check_sl_liquidation_buffer(
             mark_price,
             request.stop_loss,
             request.leverage,
             "short",
-            mmr=self._settings.liq_gate_mmr,
+            mmr=self._settings.liq_gate_mmr_by_symbol.get(
+                request.symbol.upper(), self._settings.liq_gate_mmr
+            ),
             buffer_mult=self._settings.liq_gate_buffer_mult,
         )
         if liq_reason:

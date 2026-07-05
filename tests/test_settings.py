@@ -239,3 +239,42 @@ def test_liq_gate_env_roundtrip(monkeypatch):
     s = load_settings()
     assert s.liq_gate_mmr == 0.004
     assert s.liq_gate_buffer_mult == 2.0
+
+
+def test_liq_gate_mmr_by_symbol_defaults_and_env(monkeypatch):
+    """P2 실측: 기본 dict(BTC 0.004·ETH 0.005·SOL 0.010·XRP 0.006) + JSON env override 왕복."""
+    monkeypatch.delenv("CRYPTO_LIQ_GATE_MMR_BY_SYMBOL", raising=False)
+    monkeypatch.delenv("CRYPTO_LIQ_GATE_MMR", raising=False)
+    s = load_settings()
+    assert s.liq_gate_mmr_by_symbol == {
+        "BTCUSDT": 0.004, "ETHUSDT": 0.005, "SOLUSDT": 0.010, "XRPUSDT": 0.006,
+    }
+    assert s.liq_gate_mmr == 0.01  # 미지 심볼 보수 폴백(SOL 실측 0.010 > 구 prior 0.0065)
+    monkeypatch.setenv("CRYPTO_LIQ_GATE_MMR_BY_SYMBOL", '{"BTCUSDT":0.005,"SOLUSDT":0.012}')
+    s2 = load_settings()
+    assert s2.liq_gate_mmr_by_symbol == {"BTCUSDT": 0.005, "SOLUSDT": 0.012}
+
+
+def test_liq_gate_mmr_by_symbol_validate_rejects_bad_values():
+    """P2: dict 값 validate — [0, 0.5) 밖·비유한·비수치·비dict reject."""
+    for bad in (0.5, -0.001, float("nan"), float("inf")):
+        with pytest.raises(ConfigurationError, match="liq_gate_mmr_by_symbol"):
+            Settings(liq_gate_mmr_by_symbol={"BTCUSDT": bad}).validate()
+    with pytest.raises(ConfigurationError, match="must be numeric"):
+        Settings(liq_gate_mmr_by_symbol={"BTCUSDT": "abc"}).validate()
+    with pytest.raises(ConfigurationError, match="must be a dict"):
+        Settings(liq_gate_mmr_by_symbol=None).validate()
+
+
+def test_liq_gate_mmr_by_symbol_coerces_str_to_float():
+    """C5: str "0.004" 값은 validate 통과 후 **float 로 저장**(런타임 산술 TypeError 방지)."""
+    s = Settings(liq_gate_mmr_by_symbol={"BTCUSDT": "0.004", "ETHUSDT": 0.005}).validate()
+    assert s.liq_gate_mmr_by_symbol == {"BTCUSDT": 0.004, "ETHUSDT": 0.005}
+    assert all(isinstance(v, float) for v in s.liq_gate_mmr_by_symbol.values())
+
+
+def test_liq_gate_mmr_by_symbol_env_bad_value_fails_loud(monkeypatch):
+    """C5: JSON env 오형식 값(비수치)은 bare ValueError 아닌 ConfigurationError(fail-loud)."""
+    monkeypatch.setenv("CRYPTO_LIQ_GATE_MMR_BY_SYMBOL", '{"SOLUSDT":"abc"}')
+    with pytest.raises(ConfigurationError, match="must be numeric"):
+        load_settings()

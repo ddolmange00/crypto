@@ -9,6 +9,7 @@ bot.py 가 4500+ 줄로 비대해져 분할하는 과정의 키스톤. BotState 
 """
 from __future__ import annotations
 
+import math
 import threading
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
@@ -80,6 +81,13 @@ _last_snapshots_lock = threading.Lock()
 _entry_param_decision_ts_by_symbol: Dict[str, str] = {}
 _entry_param_decision_ts_lock = threading.Lock()
 
+# S1 (2026-07-05): WS kline forming-close 신선가 캐시.
+# _on_kline() 이 forming/closed 모든 kline 이벤트의 close 를 기록하고, _ws_kline_consumer() 가
+# fresh mark 로 읽는다. WS 캔들 버퍼(WSCandleBuffer)는 closed 봉 전용으로 좁혀졌으므로(repaint/
+# lookahead 차단), 버퍼 [-1] 이 아니라 이 캐시가 "매 이벤트 신선가" 의미론을 담당한다.
+_ws_latest_close_by_symbol: Dict[str, float] = {}
+_ws_latest_close_lock = threading.Lock()
+
 
 def _remember_entry_param_decision(symbol: str, decision_ts: str) -> None:
     sym = str(symbol or "").upper()
@@ -96,3 +104,30 @@ def _consume_entry_param_decision(symbol: str) -> Optional[str]:
         return None
     with _entry_param_decision_ts_lock:
         return _entry_param_decision_ts_by_symbol.pop(sym, None)
+
+
+def record_ws_latest_close(symbol: str, close: float) -> None:
+    """WS kline 이벤트(forming/closed 무관) close 를 심볼별 최신가로 기록.
+
+    _on_kline() 이 매 이벤트마다 호출한다. close≤0(파싱 이상)은 무시해 stale 미갱신
+    (fresh mark 소비처가 기존 값 유지 → fail-soft)."""
+    sym = str(symbol or "").upper()
+    if not sym:
+        return
+    try:
+        px = float(close)
+    except (TypeError, ValueError):
+        return
+    if not math.isfinite(px) or px <= 0:  # NaN/inf/≤0 은 stale 미갱신(mark_price 오염 차단)
+        return
+    with _ws_latest_close_lock:
+        _ws_latest_close_by_symbol[sym] = px
+
+
+def get_ws_latest_close(symbol: str) -> Optional[float]:
+    """심볼별 최신 WS kline close 반환. 미기록이면 None."""
+    sym = str(symbol or "").upper()
+    if not sym:
+        return None
+    with _ws_latest_close_lock:
+        return _ws_latest_close_by_symbol.get(sym)

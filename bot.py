@@ -116,6 +116,7 @@ from bot_app.state import (  # noqa: E402
     _entry_param_decision_ts_lock,
     _remember_entry_param_decision,
     _consume_entry_param_decision,
+    record_ws_latest_close,
 )
 
 # [P8 2026-06-19] 가격/valuation helper 는 bot_valuation 으로 추출(bot.py orchestrator 분리).
@@ -846,9 +847,14 @@ def main() -> None:
                     sym = payload.get("s", "")
                     if not sym:
                         return
-                    _ws_buf.push(sym, candle)
-                    # 봉 확정(is_closed=True)일 때만 평가 트리거
+                    # S1 (2026-07-05): fresh mark 는 forming 봉의 close 를 매 이벤트마다 기록해 유지
+                    # (버퍼가 아니라 이 캐시가 "신선가" 담당 — 아래 버퍼는 closed 봉 전용으로 좁힘).
+                    record_ws_latest_close(sym, candle.close)
+                    # 봉 확정(is_closed=True)일 때만 버퍼 push + 평가 트리거.
+                    # forming 봉을 버퍼에 넣으면 scalp 엔진 [-1] 이 미완성봉을 완성봉으로 오독(repaint·
+                    # lookahead) → 버퍼 = 완성봉 SSOT(WS·REST·백테 통일). REST 경로는 이미 forming-drop.
                     if payload.get("k", {}).get("x", False):
+                        _ws_buf.push(sym, candle)
                         try:
                             _ws_kq.put_nowait((sym, "1m"))
                         except _queue.Full:

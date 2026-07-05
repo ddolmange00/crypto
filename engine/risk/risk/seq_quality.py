@@ -433,15 +433,53 @@ def compute_signal_health(
     )
 
 
-def decide_entry_mode(health: SignalHealth) -> EntryModeDecision:
-    """진입 모드 결정 (Stage 3 매트릭스).
+def _seq_ev_margins() -> "tuple[float, float]":
+    """(margin_limit, margin_now) — EV Stage-2 S2-b: 기존 RR env 에서 **호출 시** 유도.
+
+    margin = default_win_prior()×(1+RR_th)−1 (= entry_ev(RR_th) — EV 는 rr 의 단조 아핀변환이라
+    p_win 미주입 시 `entry_ev(rr)≥margin ⟺ rr≥RR_th` 완전 등가 = 거동보존, 격자 전수 테스트
+    tests/test_seq_ev_parity.py). 신규 env CRYPTO_SEQ_EV_MARGIN_LIMIT/_NOW 는 **명시 override 전용**
+    (미설정=유도값 — 방식 개편 도리: 신규 임계 0). margin 은 R 단위 EV 라 0/음수도 유효 설정.
+    """
+    import math as _math
+    from engine.observe.analysis.entry_quality_score import default_win_prior
+    p0 = default_win_prior()
+    m_limit = p0 * (1.0 + SEQ_LIVE_RR_MIN) - 1.0
+    m_now = p0 * (1.0 + SEQ_RR_ENTER_NOW) - 1.0
+    for key, derived in (("CRYPTO_SEQ_EV_MARGIN_LIMIT", m_limit),
+                         ("CRYPTO_SEQ_EV_MARGIN_NOW", m_now)):
+        raw = os.getenv(key)
+        if raw not in (None, ""):
+            try:
+                v = float(raw)
+                if _math.isfinite(v):   # NaN/±inf 거부 (0/음수는 유효 — EV margin).
+                    # ±inf 는 EV 게이트를 통째로 뒤집으므로(−inf → Fresh rr=1.0 을 ENTER_NOW) 거부.
+                    if key.endswith("LIMIT"):
+                        m_limit = v
+                    else:
+                        m_now = v
+            except (TypeError, ValueError):
+                pass
+    return m_limit, m_now
+
+
+def decide_entry_mode(health: SignalHealth, p_win: Optional[float] = None) -> EntryModeDecision:
+    """진입 모드 결정 (Stage 3 매트릭스 — EV Stage-2 S2-b: RR 문턱의 EV-margin 등가 재표현).
 
     평가 우선순위:
       1) momentum=Broken → SKIP
       2) drift_quality="얇은 추격" → QUEUE_PULLBACK
-      3) live_rr < SEQ_RR_ABS_MIN → SKIP (절대)
-      4) age × R:R 매트릭스
+      3) is_negative_ev(rr, p_win) → SKIP (구 `rr<SEQ_RR_ABS_MIN` 절대 floor 의 EV SSOT 재표현.
+         rr None 은 기존대로 4)-전단 보수 통과 유지 — 거동보존)
+      4) age × EV-margin 매트릭스 (margin = 기존 RR env 유도, _seq_ev_margins)
+
+    p_win: 셋업별 shrunk 승률(win_prior.resolve_entry_p_win — 슬라이스 2에서 executor 주입).
+    None=현행(default_win_prior 균일 breakeven) — **판정(mode·size_mult) byte-identical**
+    (격자 전수 대조 tests/test_seq_ev_parity.py). 주입 시 enqueue/fire 와 동일 EV 축으로
+    자동 차등([[project_seq_rr_gate_lock]] 마진락 완화 동반).
     """
+    from engine.observe.analysis.entry_quality_score import entry_ev, is_negative_ev
+
     # 1) Broken momentum
     if health.momentum == "Broken":
         return EntryModeDecision(SKIP, 0.0, "momentum Broken (RSI<40 or price<EMA50)")
@@ -454,43 +492,48 @@ def decide_entry_mode(health: SignalHealth) -> EntryModeDecision:
         )
 
     rr = health.live_rr
-    # 3) 절대 R:R floor
-    if rr is not None and rr < SEQ_RR_ABS_MIN:
+    # 3) EV 하드플로어 (구 절대 R:R floor — enqueue/fire 와 동일 SSOT is_negative_ev).
+    #    rr None 가드: 기존 거동(데이터 없음 → 아래 ENTER_LIMIT 보수)을 보존 — is_negative_ev(None)=True
+    #    를 그대로 쓰면 SKIP 으로 바뀌므로 명시 분리.
+    if rr is not None and is_negative_ev(rr, p_win):
+        _ev0 = entry_ev(rr, p_win)
         return EntryModeDecision(
             SKIP, 0.0,
-            f"live R:R {rr:.2f} < {SEQ_RR_ABS_MIN} 절대 SKIP",
+            f"EV {_ev0:.2f}R < 0 (live R:R {rr:.2f}) 절대 SKIP",
         )
 
     if rr is None:
         # 데이터 없음 — 보수 통과
         return EntryModeDecision(ENTER_LIMIT, 1.0, "live_rr unknown → ENTER_LIMIT 보수")
 
+    ev = entry_ev(rr, p_win)
+    m_limit, m_now = _seq_ev_margins()
     label = health.age_label
     rvol = health.rvol
 
     # Fresh
     if label == "Fresh":
-        if rr >= SEQ_RR_ENTER_NOW:
-            return EntryModeDecision(ENTER_NOW, 1.0, f"Fresh + R:R≥{SEQ_RR_ENTER_NOW}")
-        if rr >= SEQ_LIVE_RR_MIN:
+        if ev >= m_now:
+            return EntryModeDecision(ENTER_NOW, 1.0, f"Fresh + EV {ev:.2f}R≥{m_now:.2f}R")
+        if ev >= m_limit:
             return EntryModeDecision(
                 ENTER_LIMIT_CONSERVATIVE, SEQ_SIZE_FRESH_CONS,
-                f"Fresh + R:R {SEQ_LIVE_RR_MIN}~{SEQ_RR_ENTER_NOW} (×{SEQ_SIZE_FRESH_CONS})",
+                f"Fresh + EV {m_limit:.2f}~{m_now:.2f}R (×{SEQ_SIZE_FRESH_CONS})",
             )
-        return EntryModeDecision(QUEUE_PULLBACK, 1.0, f"Fresh + R:R<{SEQ_LIVE_RR_MIN} → 풀백 대기")
+        return EntryModeDecision(QUEUE_PULLBACK, 1.0, f"Fresh + EV<{m_limit:.2f}R → 풀백 대기")
 
     # Warm
     if label == "Warm":
-        if rr >= SEQ_RR_ENTER_NOW and health.momentum == "Intact":
-            return EntryModeDecision(ENTER_LIMIT, 1.0, f"Warm + R:R≥{SEQ_RR_ENTER_NOW} + Intact")
-        return EntryModeDecision(QUEUE_PULLBACK, 1.0, f"Warm + R:R<{SEQ_RR_ENTER_NOW} or !Intact → 풀백 대기")
+        if ev >= m_now and health.momentum == "Intact":
+            return EntryModeDecision(ENTER_LIMIT, 1.0, f"Warm + EV≥{m_now:.2f}R + Intact")
+        return EntryModeDecision(QUEUE_PULLBACK, 1.0, f"Warm + EV<{m_now:.2f}R or !Intact → 풀백 대기")
 
     # Stale
     if label == "Stale":
-        if rr >= SEQ_RR_ENTER_NOW and rvol is not None and rvol > SEQ_RVOL_MOM_HIGH:
+        if ev >= m_now and rvol is not None and rvol > SEQ_RVOL_MOM_HIGH:
             return EntryModeDecision(
                 ENTER_LIMIT_CONSERVATIVE, SEQ_SIZE_STALE,
-                f"Stale + R:R≥{SEQ_RR_ENTER_NOW} + RVOL>{SEQ_RVOL_MOM_HIGH} (×{SEQ_SIZE_STALE})",
+                f"Stale + EV≥{m_now:.2f}R + RVOL>{SEQ_RVOL_MOM_HIGH} (×{SEQ_SIZE_STALE})",
             )
         return EntryModeDecision(QUEUE_PULLBACK, 1.0, "Stale → 풀백 대기")
 

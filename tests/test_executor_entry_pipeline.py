@@ -845,3 +845,52 @@ def test_order_request_carries_strategy_tags():
     assert req.strategy_id == "A_pullback_swing" and req.fire_mode == "E"
     bare = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=1.0)
     assert bare.strategy_id == "" and bare.fire_mode == ""
+
+
+def _seq_gate_captures_engine(monkeypatch, tmp_path, signal):
+    """_apply_seq_gate 가 resolve_entry_p_win 에 넘기는 엔진 키를 캡처(A: source_engine SSOT)."""
+    import engine.decide.grade.win_prior as _wp
+    import engine.risk.risk.seq_quality as _seq
+
+    captured = {}
+
+    def _fake_resolve(engine, trade_style=""):
+        captured["engine"] = engine
+        return 0.5
+    monkeypatch.setattr(_wp, "resolve_entry_p_win", _fake_resolve)
+    # compute_signal_health/decide_entry_mode 는 게이트를 실제로 통과시킬 필요 없음 — health 스텁.
+    monkeypatch.setattr(executor_module, "compute_signal_health",
+                        lambda *a, **k: _seq.SignalHealth(
+                            age_min=1.0, age_score=90, age_label="Fresh",
+                            drift_quality="보통 지속", momentum="Intact",
+                            live_rr=2.0, rvol=1.5, data_complete=True))
+    monkeypatch.setenv("CRYPTO_SEQ_HEALTH_OBSERVE_ENABLED", "0")
+
+    settings = Settings(
+        paper_positions_path=tmp_path / "positions.json",
+        paper_order_log=tmp_path / "orders.jsonl",
+    ).validate()
+    broker = PaperBroker(settings)
+    executor = Executor(settings, broker, RiskEngine(settings))
+    executor._apply_seq_gate(signal, None, fire_ts=0.0, original_entry_price=100.0,
+                             grade_decision=None, tier_policy=None)
+    return captured
+
+
+def test_seq_gate_uses_source_engine_for_zone_fire(monkeypatch, tmp_path):
+    """A(S1): zone-fire 신호(engine_name=ZoneScenario, source_engine=원엔진)는 seq p_win 을
+    **원엔진 키**로 resolve — enqueue/fire D2 와 3지점 SSOT 통일(마진락 완화 경로 방지)."""
+    sig = _signal()
+    object.__setattr__(sig, "engine_name", "ZoneScenario")
+    object.__setattr__(sig, "source_engine", "TrendPullback")
+    captured = _seq_gate_captures_engine(monkeypatch, tmp_path, sig)
+    assert captured["engine"] == "TrendPullback"   # 원엔진 축(ZoneScenario 아님)
+
+
+def test_seq_gate_falls_back_to_engine_name_when_no_source(monkeypatch, tmp_path):
+    """A(S1): source_engine 빈값(비-scenario 신호)이면 engine_name 폴백(무회귀)."""
+    sig = _signal()
+    object.__setattr__(sig, "engine_name", "Breakdown")
+    object.__setattr__(sig, "source_engine", "")
+    captured = _seq_gate_captures_engine(monkeypatch, tmp_path, sig)
+    assert captured["engine"] == "Breakdown"

@@ -1716,7 +1716,17 @@ class Executor:
                 signal, snapshot, fire_ts=fire_ts,
                 fire_price=original_entry_price,
             )
-            decision_seq = decide_entry_mode(health)
+            # EV Stage-2 P2: enqueue/fire 와 **동일 p_win 소스** 주입 — seq 이원화 해소
+            # ([[project_seq_rr_gate_lock]] 마진락 자동 완화). fail-soft(데이터 없음→setup prior).
+            # source_engine=원엔진(zone-fire 는 engine_name="ZoneScenario", 원엔진은 source_engine).
+            # enqueue(zone_scenario)·fire D2(thesis_builder)와 3지점 SSOT 통일 —
+            # regime_side_gate polarity 선례(regime_side_gate.py:97) 동일 (Codex/deep-review S1).
+            from engine.decide.grade.win_prior import resolve_entry_p_win
+            _seq_p_win = resolve_entry_p_win(
+                getattr(signal, "source_engine", "") or getattr(signal, "engine_name", "") or "",
+                getattr(signal, "trade_style", "") or "",
+            )
+            decision_seq = decide_entry_mode(health, p_win=_seq_p_win)
             seq_mode = decision_seq.mode
             seq_size_mult = decision_seq.size_mult
             import os as _os
@@ -1726,7 +1736,7 @@ class Executor:
                         signal, snapshot, fire_ts=fire_ts,
                         fire_price=original_entry_price, derive_from_candles=True,
                     )
-                    _d_rev = decide_entry_mode(_h_rev)
+                    _d_rev = decide_entry_mode(_h_rev, p_win=_seq_p_win)
                     if _d_rev.mode != seq_mode and self._journal is not None:
                         self._journal.append_event("seq_health_observe", {
                             "symbol": signal.symbol, "side": signal.side,

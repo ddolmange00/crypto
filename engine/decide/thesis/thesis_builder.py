@@ -241,9 +241,12 @@ def build_thesis(
     rr = compute_rr(_rr_basis, sl, tp, side)
     eqs_grade = grade_from_rr(rr)   # confidence(_compute_confidence)·eqs 필드용 — 유지
     # D2 컷을 enqueue rr_poor(zone_scenario)와 **동일 EV SSOT**(is_negative_ev)로 통일 — enqueue↔fire
-    # 이원화 제거(2-lens S2 latent, 2026-07-05). is_negative_ev(rr)=(rr None) or EV<0, default
-    # p_win=0.5 → `rr is None or rr<SEQ_RR_ABS_MIN` = 현행 거동 보존. Stage-2 p_win 차등 시 fire 자동 동반.
-    if is_negative_ev(rr):
+    # 이원화 제거(2-lens S2 latent, 2026-07-05).
+    # EV Stage-2 P2: enqueue 와 **동일 p_win 소스**(resolve_entry_p_win — engine_health TTL 캐시,
+    # fail-soft prior) 주입 — enqueue EV 통과 → fire 재거부 churn 방지(동일 engine/style → 동일 p_win).
+    from engine.decide.grade.win_prior import resolve_entry_p_win
+    if is_negative_ev(rr, p_win=resolve_entry_p_win(
+            str(rec.get("engine") or ""), str(rec.get("trade_style") or ""))):
         disq.append("eqs_poor")
 
     # D3 — [방향 재설계 site3, 도리#1] regime_block HARD-VETO 폐기. 구 v1 은 trend_follow ∧ momentum_block

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import os
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -19,6 +19,17 @@ ALLOWED_MODES = (PAPER_MODE, BINANCE_VIRTUAL_MODE)
 
 class ConfigurationError(ValueError):
     """Raised when configuration violates project safety rules."""
+
+
+# P2 probe (2026-07-05): 심볼별 tier-1 MMR — SIGNED leverageBracket 실측@demo-fapi.
+# testnet 값이며 mainnet 동일성 미확인, 분기별 재실측 권장. abs notional cap(0.5×equity=5k)
+# 기준 전 심볼 tier-1 범위(XRP 만 tier-1 상한 5k 경계 → 보수로 tier-2 값 채택).
+LIQ_GATE_MMR_BY_SYMBOL_DEFAULT = {
+    "BTCUSDT": 0.004,   # tier-1 0~50k
+    "ETHUSDT": 0.005,   # tier-1 0~100k
+    "SOLUSDT": 0.010,   # tier-1 0~50k
+    "XRPUSDT": 0.006,   # tier-2 5k~10k (tier-1 0~5k=0.005)
+}
 
 
 def _env_float(name: str, default: float) -> float:
@@ -88,10 +99,15 @@ class Settings:
     max_consecutive_losses: int = 3
     min_liquidation_buffer_pct: float = 0.05
     # P1 청산버퍼-SL-MMR 하드 게이트 (SL 이 강제청산가 너머/과근접이면 SL 발화 전 청산됨).
-    # mmr: tier-1 MMR 상충(0.004 vs 0.0065) 중 보수(큰) 값 — SIGNED leverageBracket 실측
-    #      확정 전 이론 prior. buffer_mult: margin-of-safety(funding drift·mark-last 스프레드·
-    #      청산 슬리피지).
-    liq_gate_mmr: float = 0.0065
+    # liq_gate_mmr: 심볼별 dict 미포함 심볼의 폴백 — 미지 알트 보수 상한 0.01
+    #      (P2 probe: SOL tier-1 실측 0.010 이 기존 이론 prior 0.0065 초과 실증).
+    # liq_gate_mmr_by_symbol: P2 실측표 SSOT = 모듈 상수 LIQ_GATE_MMR_BY_SYMBOL_DEFAULT
+    #      (2026-07-05 SIGNED leverageBracket 실측@demo-fapi — 근거·한계 주석은 상수 정의부).
+    # buffer_mult: margin-of-safety(funding drift·mark-last 스프레드·청산 슬리피지).
+    liq_gate_mmr: float = 0.01
+    liq_gate_mmr_by_symbol: dict = field(
+        default_factory=lambda: dict(LIQ_GATE_MMR_BY_SYMBOL_DEFAULT)
+    )
     liq_gate_buffer_mult: float = 1.5
     scan_interval_seconds: int = 30
     monitor_interval_seconds: int = 5
@@ -332,6 +348,26 @@ class Settings:
             raise ConfigurationError("Liquidation buffer percent must be in [0, 1]")
         if not 0 <= self.liq_gate_mmr < 0.5:
             raise ConfigurationError("liq_gate_mmr must be in [0, 0.5)")
+        # P2 실측 dict: 각 값 numeric & finite & [0, 0.5) (symbol_risk_multiplier validate 관용구).
+        if not isinstance(self.liq_gate_mmr_by_symbol, dict):
+            raise ConfigurationError("liq_gate_mmr_by_symbol must be a dict")
+        _coerced_mmr: dict = {}
+        for sym, v in self.liq_gate_mmr_by_symbol.items():
+            if not isinstance(sym, str):
+                raise ConfigurationError("liq_gate_mmr_by_symbol keys must be strings")
+            try:
+                fv = float(v)
+            except (TypeError, ValueError) as exc:
+                raise ConfigurationError(
+                    f"liq_gate_mmr_by_symbol['{sym}'] must be numeric"
+                ) from exc
+            if not (math.isfinite(fv) and 0 <= fv < 0.5):
+                raise ConfigurationError(
+                    f"liq_gate_mmr_by_symbol['{sym}']={fv} must be finite and in [0, 0.5)"
+                )
+            _coerced_mmr[sym] = fv   # str "0.004" 통과분을 float 로 저장 → 런타임 산술 TypeError 방지
+        # frozen dataclass — object.__setattr__ 로 coerce 저장(validate 는 self 반환 계약 유지).
+        object.__setattr__(self, "liq_gate_mmr_by_symbol", _coerced_mmr)
         # REFUTE S3: inf>=1.0 은 True 라 통과하던 구멍 → finite 명시(mmr 은 기존
         # 범위검사 `0<=x<0.5` 가 NaN/inf 를 자동 거부 — 무변경).
         if not (math.isfinite(self.liq_gate_buffer_mult) and self.liq_gate_buffer_mult >= 1.0):
@@ -469,7 +505,12 @@ def load_settings(mode: Optional[str] = None) -> Settings:
         max_daily_loss_pct=_env_float("MAX_DAILY_LOSS_PCT", 0.03),
         max_consecutive_losses=_env_int("MAX_CONSECUTIVE_LOSSES", 3),
         min_liquidation_buffer_pct=_env_float("MIN_LIQUIDATION_BUFFER_PCT", 0.05),
-        liq_gate_mmr=_env_float("CRYPTO_LIQ_GATE_MMR", 0.0065),
+        liq_gate_mmr=_env_float("CRYPTO_LIQ_GATE_MMR", 0.01),
+        # JSON dict env — 기존 dict-env 관용구 재사용(SYMBOL_RISK_MULTIPLIER 와 동일 파서).
+        liq_gate_mmr_by_symbol=(
+            _env_symbol_risk_multiplier("CRYPTO_LIQ_GATE_MMR_BY_SYMBOL")
+            or dict(LIQ_GATE_MMR_BY_SYMBOL_DEFAULT)
+        ),
         liq_gate_buffer_mult=_env_float("CRYPTO_LIQ_GATE_BUFFER_MULT", 1.5),
         scan_interval_seconds=_env_int("SCAN_INTERVAL_SECONDS", 30),
         monitor_interval_seconds=_env_int("MONITOR_INTERVAL_SECONDS", 5),
@@ -557,7 +598,11 @@ def _env_symbol_risk_multiplier(name: str) -> Optional[dict]:
         ) from exc
     if not isinstance(parsed, dict):
         raise ConfigurationError(f"{name} must decode to a JSON object/dict")
-    return {str(k).upper(): float(v) for k, v in parsed.items()}
+    try:
+        return {str(k).upper(): float(v) for k, v in parsed.items()}
+    except (TypeError, ValueError) as exc:
+        # C5: 오형식(예: {"SOLUSDT":"abc"})을 bare ValueError 아닌 ConfigurationError 로 통일(fail-loud).
+        raise ConfigurationError(f"{name} values must be numeric") from exc
 
 
 def _env_preset_per_symbol(name: str) -> Optional[dict]:

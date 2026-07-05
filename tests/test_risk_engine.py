@@ -893,6 +893,41 @@ def test_nan_equity_exempts_reduce_only_exit():
     assert any("Equity must be a finite number" in r for r in d2.reasons)
 
 
+def test_liq_gate_mmr_resolves_by_symbol():
+    """P2 실측: BTC 는 by_symbol 0.004 적용 — SL 6.2% @10x 는 0.004 문턱(6.43%) 아래라 통과
+    (폴백 0.01 이었다면 문턱 6.06% 로 차단됐을 기하 = resolve 실증). 차단 케이스 reason 에도
+    mmr=0.004 명시 확인."""
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+    # SL 6.2% below (65000 × 0.938 = 60,970)
+    pass_req = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.001,
+                            leverage=10, stop_loss=60_970.0)
+    d = risk.evaluate_order(pass_req, make_context())
+    assert d.allowed
+    assert not any("liquidation_buffer" in r for r in d.reasons)
+    # SL 8% 차단 케이스 — reason 문자열에 심볼별 mmr 값 명시
+    block_req = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.001,
+                             leverage=10, stop_loss=59_800.0)
+    d2 = risk.evaluate_order(block_req, make_context())
+    assert not d2.allowed
+    liq_reasons = [r for r in d2.reasons if "stop_loss_beyond_liquidation_buffer" in r]
+    assert liq_reasons and "mmr=0.004" in liq_reasons[0]
+
+
+def test_liq_gate_mmr_fallback_for_unknown_symbol():
+    """P2 실측: dict 미포함 심볼은 보수 폴백 0.01 — 차단 reason 에 mmr=0.01 명시."""
+    settings = Settings(symbols=("DOGEUSDT",)).validate()
+    risk = RiskEngine(settings)
+    ctx = RiskContext(equity=10_000, open_positions={},
+                      mark_prices={"DOGEUSDT": 100.0})
+    req = OrderRequest(symbol="DOGEUSDT", side=OrderSide.BUY, quantity=0.01,
+                       leverage=10, stop_loss=92.0)  # SL 8% > 폴백 문턱 6.06%
+    d = risk.evaluate_order(req, ctx)
+    assert not d.allowed
+    liq_reasons = [r for r in d.reasons if "stop_loss_beyond_liquidation_buffer" in r]
+    assert liq_reasons and "mmr=0.01" in liq_reasons[0]
+
+
 def test_risk_engine_blocks_nan_quantity():
     """deep-review 2차 B: NaN quantity 는 OrderRequest 양수검증(nan<=0 False)도 관통 → 명시 차단."""
     settings = Settings().validate()
