@@ -29,7 +29,7 @@ from engine.observe.analysis.reversal_candle import detect_reversal_candles
 from engine.observe.analysis.technical import wilder_atr
 from engine.observe.analysis.volatility import apply_sltp_multiplier
 from engine.observe.scanner.market_data import MarketSnapshot
-from engine.decide.signal.fade_geometry import fade_sl_tp
+from engine.decide.signal.setup_primitives import fade_sl_tp
 from engine.decide.signal.trend_pullback import TradeSignal
 
 _ATR_PERIOD = 14

@@ -35,7 +35,7 @@ from engine.observe.analysis.volatility import apply_sltp_multiplier
 from engine.observe.scanner.market_data import MarketSnapshot
 from engine.observe.scanner.taker_flow_client import get_default_taker_client
 from engine.decide.signal.setup_primitives import spot_perp_cvd_conditions
-from engine.decide.signal.fade_geometry import fade_sl_tp
+from engine.decide.signal.setup_primitives import fade_sl_tp
 from engine.decide.signal.trend_pullback import TradeSignal
 
 _ATR_PERIOD = 14

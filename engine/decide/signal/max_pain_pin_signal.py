@@ -31,7 +31,7 @@ from engine.observe.analysis.volatility import apply_sltp_multiplier
 from engine.observe.scanner.deribit_skew_client import get_default_client
 from engine.observe.scanner.market_data import MarketSnapshot
 from engine.decide.signal.setup_primitives import max_pain_pin_conditions
-from engine.decide.signal.fade_geometry import fade_sl_tp
+from engine.decide.signal.setup_primitives import fade_sl_tp
 from engine.decide.signal.trend_pullback import TradeSignal
 
 _ATR_PERIOD = 14
