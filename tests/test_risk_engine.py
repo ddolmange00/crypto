@@ -759,3 +759,194 @@ def test_risk_engine_funnel_skips_reduce_only(monkeypatch):
                       mark_prices={"BTCUSDT": 65_000})
     risk.evaluate_order(req, ctx)
     assert not calls, "reduce_only 는 funnel 기록 제외"
+
+
+# ── P1 청산버퍼-SL-MMR 하드 게이트 통합 ──────────────────────────────────
+
+def test_liq_gate_no_fire_on_c_row_reps():
+    """현행 무발동 실증: 레버리지 C행 대표값(scalp 10x SL 1%·swing 2x SL 3%)은
+    청산버퍼 게이트를 저촉하지 않고 허용 → 거동보존 증명."""
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+    # scalp 10x, SL 1% below mark(65000 → 64350). sl_dist 1% << 문턱 6.27% → 통과.
+    scalp = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.01,
+                         leverage=10, stop_loss=64_350.0)
+    d_scalp = risk.evaluate_order(scalp, make_context())
+    assert d_scalp.allowed
+    assert not any("liquidation_buffer" in r for r in d_scalp.reasons)
+
+    # swing 2x, SL 3% below(63050). sl_dist 3% < 문턱(lev2 → liq_dist 크게 여유) → 통과.
+    swing = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.01,
+                         leverage=2, stop_loss=63_050.0)
+    d_swing = risk.evaluate_order(swing, make_context())
+    assert d_swing.allowed
+    assert not any("liquidation_buffer" in r for r in d_swing.reasons)
+
+
+def test_liq_gate_blocks_long_sl_beyond_liquidation_buffer():
+    """lev=10 + SL 8% → 청산버퍼 안쪽 → 차단 + P1 사유 포함."""
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+    req = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.001,
+                       leverage=10, stop_loss=59_800.0)  # 65000×0.92
+    d = risk.evaluate_order(req, make_context())
+    assert not d.allowed
+    assert any("stop_loss_beyond_liquidation_buffer" in r for r in d.reasons)
+
+
+def test_liq_gate_blocks_short_sl_beyond_liquidation_buffer():
+    """short 대칭: lev=10 + SL 8% above → 차단."""
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+    req = OrderRequest(symbol="BTCUSDT", side=OrderSide.SELL, quantity=0.001,
+                       leverage=10, stop_loss=70_200.0)  # 65000×1.08
+    d = risk.evaluate_order(req, make_context())
+    assert not d.allowed
+    assert any("stop_loss_beyond_liquidation_buffer" in r for r in d.reasons)
+
+
+def test_liq_gate_reasons_accumulate_not_early_return():
+    """차단 케이스에서 기존 사유(per-trade risk cap)와 P1 사유가 공존 = early-return 아님."""
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+    # SL 8% (sl_dist 8% > 문턱) + qty 커서 per-trade risk cap 도 초과.
+    req = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.05,
+                       leverage=10, stop_loss=59_800.0)
+    d = risk.evaluate_order(req, make_context())
+    assert not d.allowed
+    assert any("Order risk exceeds per-trade risk cap" in r for r in d.reasons)
+    assert any("stop_loss_beyond_liquidation_buffer" in r for r in d.reasons)
+
+
+def test_risk_engine_blocks_nan_stop_loss_long():
+    """REFUTE S2 근본치: NaN SL 은 부호검증·risk cap 을 전부 관통하던 구멍 → 명시 차단."""
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+    req = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.01,
+                       stop_loss=float("nan"))
+    d = risk.evaluate_order(req, make_context())
+    assert not d.allowed
+    assert any("finite" in r for r in d.reasons)
+
+
+def test_risk_engine_blocks_nan_stop_loss_short():
+    """short 대칭: NaN SL 차단."""
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+    req = OrderRequest(symbol="BTCUSDT", side=OrderSide.SELL, quantity=0.01,
+                       stop_loss=float("nan"))
+    d = risk.evaluate_order(req, make_context())
+    assert not d.allowed
+    assert any("finite" in r for r in d.reasons)
+
+
+def test_risk_engine_blocks_nan_mark_price():
+    """deep-review 2차 A: NaN mark 는 캡·부호검증·게이트 비교를 전부 관통(probe 실증
+    allowed=True) → 명시 차단. 대조군(정상 mark, 동일 주문)은 게이트가 차단."""
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+    req = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.001,
+                       leverage=10, stop_loss=59_800.0)  # SL 8% — 정상 mark 면 게이트 차단 기하
+    nan_ctx = RiskContext(equity=10_000, open_positions={},
+                          mark_prices={"BTCUSDT": float("nan")})
+    d = risk.evaluate_order(req, nan_ctx)
+    assert not d.allowed
+    assert any("Missing positive mark price" in r for r in d.reasons)
+    # 대조군: 정상 mark → 게이트 사유로 차단 (NaN 이 차단을 우회하던 관통의 대조 확인)
+    d_ctrl = risk.evaluate_order(req, make_context())
+    assert not d_ctrl.allowed
+    assert any("stop_loss_beyond_liquidation_buffer" in r for r in d_ctrl.reasons)
+
+
+def test_risk_engine_blocks_nan_equity():
+    """deep-review 2차 B: NaN equity 는 모든 캡 비교가 False 로 무제한 통과 → 명시 차단."""
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+    ctx = RiskContext(equity=float("nan"), open_positions={},
+                      mark_prices={"BTCUSDT": 65_000})
+    req = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.01,
+                       stop_loss=64_000)
+    d = risk.evaluate_order(req, ctx)
+    assert not d.allowed
+    assert any("Equity must be a finite number" in r for r in d.reasons)
+
+
+def test_nan_equity_exempts_reduce_only_exit():
+    """3차 교정: equity finite 검사는 IMP-362 equity<=0 면제와 동일 패턴으로 reduce_only 청산
+    면제(보호 SL 청산 차단 = 포지션 무방비 잔류 방지). 비-reduce_only 진입은 차단 유지."""
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+    existing = Position(symbol="BTCUSDT", side=PositionSide.LONG, quantity=0.01,
+                        entry_price=65_000, leverage=10)
+    ctx = RiskContext(equity=float("nan"), open_positions={"BTCUSDT": existing},
+                      mark_prices={"BTCUSDT": 65_000})
+    # reduce_only 청산 → equity finite 사유 부재 (다른 사유는 무관)
+    close_req = OrderRequest(symbol="BTCUSDT", side=OrderSide.SELL, quantity=0.01,
+                             reduce_only=True)
+    d = risk.evaluate_order(close_req, ctx)
+    assert not any("Equity must be a finite number" in r for r in d.reasons)
+    # 대조: 비-reduce_only 진입 + NaN equity → 차단 유지
+    entry_req = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.01,
+                             stop_loss=64_000)
+    d2 = risk.evaluate_order(entry_req, ctx)
+    assert not d2.allowed
+    assert any("Equity must be a finite number" in r for r in d2.reasons)
+
+
+def test_risk_engine_blocks_nan_quantity():
+    """deep-review 2차 B: NaN quantity 는 OrderRequest 양수검증(nan<=0 False)도 관통 → 명시 차단."""
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+    req = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=float("nan"),
+                       stop_loss=64_000)
+    d = risk.evaluate_order(req, make_context())
+    assert not d.allowed
+    assert any("Quantity must be a finite number" in r for r in d.reasons)
+
+
+def test_record_trade_result_ignores_non_finite_pnl():
+    """deep-review 2차 C: NaN pnl 1건이 daily_pnl 누산기를 영구 NaN 화(브레이크 침묵 무력화
+    + consecutive_losses 오리셋) → 무시(+경고)로 브레이크 무결성 보존."""
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+    risk.record_trade_result(-100.0)
+    risk.record_trade_result(-50.0)
+    before = risk.get_risk_context_update()
+    assert before["daily_pnl"] == -150.0 and before["consecutive_losses"] == 2
+
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        risk.record_trade_result(bad)
+    after = risk.get_risk_context_update()
+    assert after == before  # 불변 (NaN 누산도, consecutive 오리셋도 없음)
+
+
+def test_liq_gate_absent_on_reduce_only_exit():
+    """회귀가드: reduce_only 청산(wide-SL 기하)은 게이트 경로 밖 — 게이트 사유 부재 + 허용."""
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+    existing = Position(symbol="BTCUSDT", side=PositionSide.LONG, quantity=0.01,
+                        entry_price=65_000, leverage=10)
+    req = OrderRequest(symbol="BTCUSDT", side=OrderSide.SELL, quantity=0.01,
+                       stop_loss=55_000, reduce_only=True)  # wide-SL 기하 (진입이면 차단 거리)
+    ctx = RiskContext(equity=10_000, open_positions={"BTCUSDT": existing},
+                      mark_prices={"BTCUSDT": 65_000})
+    d = risk.evaluate_order(req, ctx)
+    assert d.allowed
+    assert not any("liquidation_buffer" in r for r in d.reasons)
+
+
+def test_liq_gate_no_fire_on_c_row_reps_short():
+    """회귀가드: short C행 대표값(10x SL 1%·2x SL 3% above)도 게이트 무발동."""
+    settings = Settings().validate()
+    risk = RiskEngine(settings)
+    scalp = OrderRequest(symbol="BTCUSDT", side=OrderSide.SELL, quantity=0.01,
+                         leverage=10, stop_loss=65_650.0)  # +1%
+    d_scalp = risk.evaluate_order(scalp, make_context())
+    assert d_scalp.allowed
+    assert not any("liquidation_buffer" in r for r in d_scalp.reasons)
+
+    swing = OrderRequest(symbol="BTCUSDT", side=OrderSide.SELL, quantity=0.01,
+                         leverage=2, stop_loss=66_950.0)  # +3%
+    d_swing = risk.evaluate_order(swing, make_context())
+    assert d_swing.allowed
+    assert not any("liquidation_buffer" in r for r in d_swing.reasons)

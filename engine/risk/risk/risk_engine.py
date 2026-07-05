@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import threading
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
@@ -16,6 +17,7 @@ from engine.risk.risk.kill_switch import (
     protective_exit_carveout_enabled,
     format_kill_status,
 )
+from engine.risk.risk.liquidation_gate import check_sl_liquidation_buffer
 from engine.time_utils import today_kst
 
 logger = logging.getLogger(__name__)
@@ -172,6 +174,12 @@ class RiskEngine:
 
     def record_trade_result(self, realized_pnl: float) -> None:
         """체결 후 손익 기록. Executor에서 호출."""
+        # deep-review 2차 (S2): NaN 1건이 daily_pnl 누산기를 영구 NaN 화(일손실·연속손실 브레이크
+        # 비교가 전부 False = 침묵 무력화, 디스크 영속으로 고정 + nan<0 False 라 연속손실도 오리셋)
+        # — 무시(+경고)가 유일하게 브레이크 무결성을 보존하는 방향.
+        if not math.isfinite(realized_pnl):
+            logger.warning("record_trade_result: non-finite pnl ignored: %r", realized_pnl)
+            return
         # Codex F3: counter RMW + 영속을 락으로 직렬화 (동시 close 의 lost-update 차단).
         with self._state_lock:
             self._maybe_rollover_locked()  # 일 경계 리셋(같은 날이면 no-op)
@@ -249,6 +257,16 @@ class RiskEngine:
         )
         if context.equity <= 0 and not _equity_exit_exempt:
             reasons.append("Equity must be positive")
+        # deep-review 2차 (S1): NaN equity/quantity 는 모든 캡 비교(notional·risk·heat)가 False 로
+        # 관통되어 무제한 통과 → 명시 차단 (reasons 누적 — early-return 아님).
+        # 3차 교정: equity finite 는 IMP-362 equity<=0 면제와 동일 패턴(_equity_exit_exempt)으로
+        # reduce_only 청산 면제 — 보호 SL 청산 차단은 위험 방향(포지션 무방비 잔류,
+        # ALL_BLOCK protective-SL carve-out 과 동일 도리). quantity finite 는 무조건 유지
+        # (계좌상태 아닌 주문 자체 무결성 — NaN qty 는 청산도 실행 불능·회계 오염).
+        if not math.isfinite(context.equity) and not _equity_exit_exempt:
+            reasons.append("Equity must be a finite number")
+        if not math.isfinite(request.quantity):
+            reasons.append("Quantity must be a finite number")
         # Loss-limit gates are entry brakes. Reduce-only exits and partial exits
         # must remain available so the bot can lower risk after the limit trips.
         if not request.reduce_only:
@@ -526,7 +544,8 @@ class RiskEngine:
                 reasons.append("Max open positions reached")
 
         mark_price = context.mark_prices.get(request.symbol) or request.price
-        if mark_price is None or mark_price <= 0:
+        # deep-review 2차 (S1): NaN mark 는 모든 비교가 False 라 캡·부호검증·게이트를 관통 → 명시 차단.
+        if mark_price is None or not math.isfinite(mark_price) or mark_price <= 0:
             reasons.append("Missing positive mark price")
             return
 
@@ -559,6 +578,9 @@ class RiskEngine:
 
         if request.stop_loss is None:
             reasons.append("Entry requires a stop loss")
+        elif not math.isfinite(request.stop_loss):
+            # REFUTE S2: NaN 은 모든 비교가 False 라 부호검증·risk cap 을 관통 → 명시 차단.
+            reasons.append("Stop loss must be a finite number")
         elif request.stop_loss <= 0 or request.stop_loss >= mark_price:
             reasons.append("Long stop loss must be below mark price")
         else:
@@ -578,6 +600,18 @@ class RiskEngine:
             if liquidation_buffer < self._settings.min_liquidation_buffer_pct:
                 reasons.append("Approximate liquidation buffer is too small")
 
+        # P1: SL 이 강제청산가 대비 안전배수 안쪽이면 차단(SL 발화 전 청산 방지).
+        liq_reason = check_sl_liquidation_buffer(
+            mark_price,
+            request.stop_loss,
+            request.leverage,
+            "long",
+            mmr=self._settings.liq_gate_mmr,
+            buffer_mult=self._settings.liq_gate_buffer_mult,
+        )
+        if liq_reason:
+            reasons.append(liq_reason)
+
     def _evaluate_short_entry(
         self,
         request: OrderRequest,
@@ -593,7 +627,8 @@ class RiskEngine:
                 reasons.append("Max open positions reached")
 
         mark_price = context.mark_prices.get(request.symbol) or request.price
-        if mark_price is None or mark_price <= 0:
+        # deep-review 2차 (S1): NaN mark 는 모든 비교가 False 라 캡·부호검증·게이트를 관통 → 명시 차단.
+        if mark_price is None or not math.isfinite(mark_price) or mark_price <= 0:
             reasons.append("Missing positive mark price")
             return
 
@@ -625,6 +660,9 @@ class RiskEngine:
 
         if request.stop_loss is None:
             reasons.append("Short entry requires a stop loss")
+        elif not math.isfinite(request.stop_loss):
+            # REFUTE S2: NaN 은 모든 비교가 False 라 부호검증·risk cap 을 관통 → 명시 차단.
+            reasons.append("Stop loss must be a finite number")
         elif request.stop_loss <= 0 or request.stop_loss <= mark_price:
             reasons.append("Short stop loss must be above mark price")
         else:
@@ -643,6 +681,18 @@ class RiskEngine:
             liquidation_buffer = 1 / request.leverage
             if liquidation_buffer < self._settings.min_liquidation_buffer_pct:
                 reasons.append("Approximate liquidation buffer is too small")
+
+        # P1: SL 이 강제청산가 대비 안전배수 안쪽이면 차단(SL 발화 전 청산 방지).
+        liq_reason = check_sl_liquidation_buffer(
+            mark_price,
+            request.stop_loss,
+            request.leverage,
+            "short",
+            mmr=self._settings.liq_gate_mmr,
+            buffer_mult=self._settings.liq_gate_buffer_mult,
+        )
+        if liq_reason:
+            reasons.append(liq_reason)
 
     def _evaluate_short_exit(
         self,

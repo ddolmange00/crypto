@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -86,6 +87,12 @@ class Settings:
     max_daily_loss_pct: float = 0.03
     max_consecutive_losses: int = 3
     min_liquidation_buffer_pct: float = 0.05
+    # P1 청산버퍼-SL-MMR 하드 게이트 (SL 이 강제청산가 너머/과근접이면 SL 발화 전 청산됨).
+    # mmr: tier-1 MMR 상충(0.004 vs 0.0065) 중 보수(큰) 값 — SIGNED leverageBracket 실측
+    #      확정 전 이론 prior. buffer_mult: margin-of-safety(funding drift·mark-last 스프레드·
+    #      청산 슬리피지).
+    liq_gate_mmr: float = 0.0065
+    liq_gate_buffer_mult: float = 1.5
     scan_interval_seconds: int = 30
     monitor_interval_seconds: int = 5
     data_dir: Path = PROJECT_ROOT / "data"
@@ -323,6 +330,12 @@ class Settings:
             raise ConfigurationError("Max consecutive losses must be at least 1")
         if not 0 <= self.min_liquidation_buffer_pct <= 1:
             raise ConfigurationError("Liquidation buffer percent must be in [0, 1]")
+        if not 0 <= self.liq_gate_mmr < 0.5:
+            raise ConfigurationError("liq_gate_mmr must be in [0, 0.5)")
+        # REFUTE S3: inf>=1.0 은 True 라 통과하던 구멍 → finite 명시(mmr 은 기존
+        # 범위검사 `0<=x<0.5` 가 NaN/inf 를 자동 거부 — 무변경).
+        if not (math.isfinite(self.liq_gate_buffer_mult) and self.liq_gate_buffer_mult >= 1.0):
+            raise ConfigurationError("liq_gate_buffer_mult must be finite and >= 1.0")
         if self.binance_recv_window_ms <= 0:
             raise ConfigurationError("Binance recv window must be positive")
         if not 0 < self.swing_pyramid_leg1_qty_pct <= 1:
@@ -456,6 +469,8 @@ def load_settings(mode: Optional[str] = None) -> Settings:
         max_daily_loss_pct=_env_float("MAX_DAILY_LOSS_PCT", 0.03),
         max_consecutive_losses=_env_int("MAX_CONSECUTIVE_LOSSES", 3),
         min_liquidation_buffer_pct=_env_float("MIN_LIQUIDATION_BUFFER_PCT", 0.05),
+        liq_gate_mmr=_env_float("CRYPTO_LIQ_GATE_MMR", 0.0065),
+        liq_gate_buffer_mult=_env_float("CRYPTO_LIQ_GATE_BUFFER_MULT", 1.5),
         scan_interval_seconds=_env_int("SCAN_INTERVAL_SECONDS", 30),
         monitor_interval_seconds=_env_int("MONITOR_INTERVAL_SECONDS", 5),
         binance_virtual_base_url=os.getenv(

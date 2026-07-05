@@ -405,3 +405,8 @@ CRYPTO_AINC_DIAG_INTERVAL_SEC=300           # 관리 파이프라인 진단 롤�
 - **CRYPTO_ENGINE_PARAMS_ENABLED → ON**: 소비층 배선 완비·파일 부재 시 no-op(무해). 생산측(save 배선)은 P3 학습 폐루프.
 - **전환 제외(사유 확정)**: CRYPTO_MTF_SWING_ENABLED(엔진 자체 미배선 — 스윙게이트 S2-b에서 녹여넣기 or 삭제) · CRYPTO_AINC_UNIVERSE_LLM(호출자 0 — 삭제 후보) · 정당 opt-in 17종(켜면 역효과: DRY_RUN=실행 정지, ALLOW_LOOSEN=한도 완화, LEG2_FIXED_FALLBACK=0-A 위반, VOL_TARGET_SIZE_UP=Q1 안전결함 선결 등 — 1차 기록 참조).
 - 검증: pytest 전건 PASS(EXIT=0). 낙진 수리 = default 단언 개명 + explicit-off(env=0) rollback 경로 보존(assert 약화 0).
+
+## 2026-07-05 — P1 청산버퍼-SL-MMR 하드 게이트 (F1, 유일 S1)
+- **CRYPTO_LIQ_GATE_MMR=0.0065**: 격리 one-way 청산가 추정용 maintenance margin rate. tier-1 MMR 상충(0.004↔0.0065) 중 보수(큰) 값 = SIGNED leverageBracket 실측 확정 전 이론 prior. validate `0≤mmr<0.5`.
+- **CRYPTO_LIQ_GATE_BUFFER_MULT=1.5**: SL 이 확보해야 할 청산거리 대비 안전배수(margin-of-safety: funding drift·mark-last 스프레드·청산 슬리피지). validate `≥1.0`. 차단 조건 `liq_dist < buffer_mult × sl_dist`.
+- 배선 = `risk_engine.py` `_evaluate_entry`/`_evaluate_short_entry` 2지점(기존 `1/leverage` 검사 병존). 순수함수 = `engine/risk/risk/liquidation_gate.py`. 공식 = Binance USDT-M 격리 one-way 닫힌형(1차출처 재현 검증). 과차단 0 검증(C행 대표값 무발동) + 전건 pytest 5944 PASS.

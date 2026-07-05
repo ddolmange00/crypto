@@ -82,7 +82,7 @@ startup=recovery 동일경로(crash-only 성격)는 사실상 구현됨 — 계�
 
 | # | 등급 | Finding | 근거 | 트리거 조건 |
 |---|---|---|---|---|
-| F1 | **S1** | **청산버퍼가 SL·MMR 무참조** — `liquidation_buffer = 1/leverage` 뿐(`risk_engine.py:577,643`). SL 이 청산가 밖이어도 통과 → 고레버리지+wide-SL 시 SL 전에 청산 | 실코드 확정 | **레버리지 상향 전 선결**(P1) |
+| F1 | ~~S1~~ | **✅ 해소(2026-07-05 P1)** — (구) `1/leverage` 뿐·SL/MMR 무참조 → `liquidation_gate.py` 신설(isolated one-way 닫힌형, 1차출처 워크드예제 검증) + 양 진입 evaluator 배선(차단 = liq_dist < 1.5×sl_dist, env 2키). 부수 봉합: **NaN class fail-closed**(SL·mark·equity·qty·record_trade_result)·lev=1 short 교정·equity 검사 reduce_only 면제(IMP-362 정합). 검수 = 2-lens REFUTE(Fable)+deep-review 36에이전트+indie, S0=0 | pytest 5,961 전건 | ✅ 완료 (MMR 심볼별 실측 = P2 probe) |
 | F2 | S2 | **백테-라이브 패리티 부재** — simulator 는 신호엔진·classify_grade·grade_sizing·leverage_policy 는 라이브 함수 공유하나(simulator.py:1078,1113), **scenario/thesis/EV 게이트(is_negative_ev)/risk_engine/manage 는 미경유**(해당 호출 grep 0건 실증). EV·승률 prior 를 백테로 검증 불가 | 2렌즈 교차 + REFUTE 보정 | prior 백테검증 ①승격의 전제(P4) |
 | F3 | S2 | **스레드 슈퍼바이저 부재** — scan/monitor 데몬이 루프 scaffolding 예외로 죽으면 조용히 정지(재시작·알림 없음). freq-kill 만 독립 backstop | loops.py 구조 | 상시(P5-1) |
 | F4 | S2 | **상관조정 heat 부재** — heat=단순합(projected-total 은 맞음, `risk_engine.py:405-421`), correlation_guard 는 binary BLOCK 만. ρ0.65~0.79 동방향 바스켓 과소측정. +SL=None 포지션 heat 기여 0(:402-404) | 실코드 확정 | 다심볼 확장 전(P3-4) |
@@ -90,7 +90,7 @@ startup=recovery 동일경로(crash-only 성격)는 사실상 구현됨 — 계�
 | F6 | S2 | **rate governor 부재** — `binance_live_client.py:683` `_get` 이 429 를 URLError 와 동일 처리(backoff·Retry-After 없음), 4워커 공유 governor 없음 | 실코드 확정 | 심볼 10+ 확장 전(P5-2) |
 | F7 | S2 | 네트워크 과민 kill 트립 — 핑 3연속 실패(60s)→entry_only. ~3분 블립이 전 진입 차단(자동복구는 있음) | exchange_incident_monitor | 상시(P5-⑤ 완화 검토) |
 | F8 | S2 | 엔트리락↔브로커락 분리 — executor `_ENTRY_LOCKS` vs monitor `_position_guard` 가 심볼 단위 단일 임계영역 아님. leg2-orphan 방어를 순서 규율로 손수 관리 | 실코드 확정 | latent(락 기본 ON) — P6-③ 락 통합 |
-| F9 | S2 | **9→8 사이즈증가 재검증 루프 미배선** — add-on leg 은 evaluate_order 개별 통과하나 청산가 이동 검증 없음(F1 과 결합 시 증폭) | 08/09 structure 교차 | 불타기 ON 전(P3-3) |
+| F9 | S2 | **9→8 사이즈증가 재검증 루프 미배선** — 일반 add-on(ADD_PARTIAL·pyramid, risk_submit 경유)은 evaluate_order 통과(P1 게이트가 단독-at-mark 보수 근사로 적용)하나 **blended 평단 청산가 검증 없음** + **ladder leg2 resting 체결은 evaluate_order 자체를 미경유**(실코드 확정 — P1 조사). P3-3 = blended 재추정 + leg2 훅 | 실코드 확정(P1 recon) | 불타기 ON 전(P3-3) |
 | F10 | S3 | funnel 상류 사각 — score_funnel 이 후보선정 이전(macro override·shadow filter) 미계측 | score_funnel 범위 | P5-4 |
 | F11 | S3 | 거대함수 — `check_and_act`≈1123줄·`_run_scan_once_impl`≈1227줄·`_execute_signal_locked` 실측≈605줄(**W6 의 505 기록은 drift**) + legacy shim 2 | 실측 | opportunistic(P6-2) |
 
@@ -184,7 +184,7 @@ startup=recovery 동일경로(crash-only 성격)는 사실상 구현됨 — 계�
 | P | 캠페인 | 항목 | 트리거/선결 |
 |---|---|---|---|
 | **P0** | 문서 무결성 | ✅ **완료(2026-07-05)** — ①dangling 교정(마스터맵 10건 Sonnet + 부재 9종 재포인팅 판정·집행 Fable/Opus, §d 흡수 포함) ②infra plan 라벨 정정(Sonnet 7건) ③spine 10컴포넌트 단일화(PHASE_STATUS 승계, lead) ④W6 drift 정정(≈605 실측) | ✅ |
-| **P1** | 안전 선결 | F1 청산버퍼-SL-MMR 하드 게이트 | **레버리지 상향 전 필수** |
+| **P1** | 안전 선결 | ✅ **완료(2026-07-05)** — F1 게이트 구현+3차 보완(NaN class·lev1 short·IMP-362 정합), 3채널 검수 S0=0, 상세 = 08 plan | ✅ (레버리지 상향 잠금 해제 조건 충족) |
 | **P2** | 현 트랙 완주 | 07 EV Stage-2(k=EPV/VHM 정박·분위수 등급·seq p_win) + **uncertain probe 5건**(resting fill·funding drag·HTF shift·LLM 시점정합·STOP/TP 재무장). prior 파라미터 검증 = 스파인 C 판정(② 라이브 cohort) 준수 | 진행 중 |
 | **P3** | 되먹임 봉합 | ①OrderRequest seam(executor.py:933 급소#1) ②S5 by_strategy rollup ③F9 재검증 루프 ④전략 risk budget ⑤DD↑→Kelly fraction↓ 결합(스파인 B-⑤, 08 §a) | P2 후 |
 | **P4** | 검증 스파인 | 백테 최소 패리티(EV+risk_engine) → watcher/사이징 → fill 정직화 | P2 와 병행 가능 — 완성 시 prior 검증 ①승격(스파인 C 판정) |

@@ -215,3 +215,27 @@ def test_tp1_qty_pct_accepts_valid_fractions():
     s = Settings(scalp_tp1_qty_pct=0.50, swing_tp1_qty_pct=0.33).validate()
     assert s.scalp_tp1_qty_pct == 0.50
     assert s.swing_tp1_qty_pct == 0.33
+
+
+def test_liq_gate_buffer_mult_rejects_non_finite():
+    """REFUTE S3: inf>=1.0 은 True 라 통과하던 구멍 → finite 명시 거부."""
+    for bad in (float("inf"), float("nan"), 0.9):
+        with pytest.raises(ConfigurationError, match="liq_gate_buffer_mult"):
+            Settings(liq_gate_buffer_mult=bad).validate()
+
+
+def test_liq_gate_mmr_boundary_rejects():
+    """deep-review 2차 G⑥: mmr 경계 — 0.5(상한 개구간)·음수 reject. (NaN/inf 는 범위검사
+    `0<=x<0.5` 관용구가 자동 거부.)"""
+    for bad in (0.5, 0.6, -0.001, float("nan"), float("inf")):
+        with pytest.raises(ConfigurationError, match="liq_gate_mmr"):
+            Settings(liq_gate_mmr=bad).validate()
+
+
+def test_liq_gate_env_roundtrip(monkeypatch):
+    """deep-review 2차 G⑥: env 2키 → load_settings 반영 왕복."""
+    monkeypatch.setenv("CRYPTO_LIQ_GATE_MMR", "0.004")
+    monkeypatch.setenv("CRYPTO_LIQ_GATE_BUFFER_MULT", "2.0")
+    s = load_settings()
+    assert s.liq_gate_mmr == 0.004
+    assert s.liq_gate_buffer_mult == 2.0
