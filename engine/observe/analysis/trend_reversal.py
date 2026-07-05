@@ -21,6 +21,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import List, Optional, Sequence, Tuple
 
+from engine.observe.analysis.indicators import find_swing_highs, find_swing_lows
 from engine.observe.analysis.reversal_candle import detect_reversal_candles
 from engine.observe.analysis.technical import ema_series, rsi
 
@@ -170,18 +171,14 @@ def _find_pivots(
 ) -> Tuple[List[Tuple[int, float]], List[Tuple[int, float]]]:
     """fractal pivot high/low — 좌우 half 봉보다 극값인 중심봉. (index, price) 리스트.
 
-    마지막 half 봉은 우측 확정이 안 돼 pivot 후보에서 제외(lookahead 안전·확정만).
+    계산 SSOT = indicators.find_swing(strict=False — ==max(window) 관대 tie 거동과 동치, 레벨 SSOT 1-b).
+    마지막 half 봉은 우측 확정이 안 돼 제외 — indicators range(left, n-right) 가드와 동일(lookahead 안전·확정만).
     """
-    pivot_highs: List[Tuple[int, float]] = []
-    pivot_lows: List[Tuple[int, float]] = []
     n = min(len(highs), len(lows))
-    for i in range(half, n - half):
-        window_h = highs[i - half:i + half + 1]
-        window_l = lows[i - half:i + half + 1]
-        if highs[i] == max(window_h):
-            pivot_highs.append((i, highs[i]))
-        if lows[i] == min(window_l):
-            pivot_lows.append((i, lows[i]))
+    h = list(highs)[:n]
+    lo = list(lows)[:n]
+    pivot_highs = [(i, h[i]) for i in find_swing_highs(h, half, half, strict=False)]
+    pivot_lows = [(i, lo[i]) for i in find_swing_lows(lo, half, half, strict=False)]
     return pivot_highs, pivot_lows
 
 
