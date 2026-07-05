@@ -35,7 +35,7 @@ tags: [crypto, levels, sr, fibonacci, stop, tp, restructure]
 |---|---|---|
 | `engine/observe/analysis/sr_levels.py` | SR 빌더 SSOT | |
 | `engine/observe/analysis/key_levels.py` | swing 감지 | [중복] `_detect_swings` ↔ sr_levels `_raw_swing_levels` |
-| `engine/observe/analysis/fibonacci.py` | 피보나치 | 소비처 15곳 산개 |
+| `engine/observe/analysis/fibonacci.py` | 피보나치 SSOT | 소비처(fib_pullback·leg2·sr_levels aux) 전부 `detect_fib_levels`/`FibonacciLevels` 참조. elliott 0.382/0.618 = 파동이론 상수(정당한 다른 방식, 통합 대상 아님) |
 | `engine/observe/analysis/confluence.py` · `zone_score.py` | 겹침/강도 | |
 | `engine/observe/analysis/exit_depth.py` | TP vs 구조깊이 | [걸침 09_manage] |
 | `engine/risk/risk/stop_floor.py` | 손절 바닥 | [걸침 08_risk 폴더 거주] |
@@ -45,8 +45,9 @@ tags: [crypto, levels, sr, fibonacci, stop, tp, restructure]
 
 ## 6. 개편 방향
 - **개편 1단계 핵심 = SSOT 수렴.** 현재 손절 로직 24파일·익절 17파일·전고저 8곳에 중복 재구현 → 이 10개로 수렴하고 소비처 전부 참조로 리팩터.
-- 중복 제거: `key_levels._detect_swings` ↔ `sr_levels._raw_swing_levels` 통합.
-- style별 분기: squeeze fee_floor·min_sl_distance를 style-blind(전 style 단일 상수) → style별(단타/스윙)로 — 진입 0건(scalp squeeze) 근본 대응.
+- ✅ 중복 제거: `key_levels._detect_swings` ↔ `sr_levels._raw_swing_levels` 통합(1-a/1-b, indicators 위임).
+- ✅ **1-e SR·피보 참조 일원화(2026-07-05)**: SR 참조는 이미 SSOT 통일(B1). 피보 소비처 전수 → 유일 결함 = `sr_levels._raw_aux_levels` 가 `fib.golden_pocket_low()`(property 오호출)로 TypeError→`except:pass` 삼켜 fib 계열이 SR aux 에 **영영 미기여**하던 silent 결함 봉합(property 접근으로 교정 + 회귀 lock `test_raw_aux_levels_emits_fib_family`). ⚠️ **거동 변경**: fib golden pocket 이 SR 후보 풀에 신규 유입 → SR zone/nearest/squeeze 좌표 이동 가능. 섀도우(paper/binance_virtual)에서 no_sr·squeeze·진입건수 관찰 대상(git 가역).
+- style별 분기: squeeze fee_floor·min_sl_distance를 style-blind(전 style 단일 상수) → style별(단타/스윙)로 — 진입 0건(scalp squeeze) 근본 대응. **(1-e 잔여, 2단계 진입경로 style분리와 연동)**
 
 ## 7. 연결
 - 상류: 02_observe_symbol (캔들·지표)

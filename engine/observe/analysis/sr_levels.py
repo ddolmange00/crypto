@@ -194,7 +194,10 @@ def _raw_aux_levels(candles: Sequence[object], tf: str, mark: float
         lb = min(60, len(candles))
         fib = detect_fib_levels(candles, lookback=lb) if lb >= 10 else None
         if fib is not None:
-            for p in (fib.golden_pocket_low(), fib.golden_pocket_high()):
+            # golden_pocket_low/high 는 @property (fibonacci.py:47,51) — 호출 아님.
+            # 구판 fib.golden_pocket_low() 는 float 을 호출해 TypeError → except:pass 에 삼켜져
+            # fib 계열이 SR aux 에 영영 미기여하던 silent 결함(1-e 봉합, 2026-07-05).
+            for p in (fib.golden_pocket_low, fib.golden_pocket_high):
                 if isinstance(p, (int, float)) and p > 0:
                     out.append((float(p), "fib", 0.0))
     except Exception:  # noqa: BLE001
