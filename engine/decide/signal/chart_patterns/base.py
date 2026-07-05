@@ -26,6 +26,9 @@ from engine.decide.signal.trend_pullback import TradeSignal
 _TP1_FRAC = 0.6
 _TP2_FRAC = 1.0
 
+# swing 좌우 봉수(15m 견고성) — find_swing_highs/lows 좌우 lookback. 5개 서브클래스 공통(전부 3).
+_SWING_LR = 3
+
 
 @dataclass(frozen=True)
 class PatternResult:
