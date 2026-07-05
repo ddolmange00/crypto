@@ -37,7 +37,7 @@ from engine.observe.analysis.technical import wilder_atr
 from engine.observe.analysis.volatility import apply_sltp_multiplier
 from engine.observe.scanner.market_data import MarketSnapshot
 from engine.decide.signal.setup_primitives import crowd_fade_conditions
-from engine.decide.signal.threshold_resolver import resolve as _resolve_th
+from engine.decide.signal.fade_geometry import fade_sl_tp
 from engine.decide.signal.trend_pullback import TradeSignal
 
 _ATR_PERIOD = 14
@@ -139,43 +139,11 @@ class CrowdFadeEngine:
         if atr_value is None or not math.isfinite(atr_value) or atr_value <= 0:
             return None
 
-        try:
-            _th = _resolve_th(
-                snapshot.symbol, "scalp",
-                getattr(snapshot, "regime", "neutral"),
-                vol_state=getattr(snapshot, "vol_state", None),
-            )
-            sl_mult = float(_th.get("atr_sl_mult", 1.30))
-            tp1_mult = float(_th.get("atr_tp1_mult", 1.80))
-            tp2_mult = float(_th.get("atr_tp2_mult", 3.00))
-        except Exception:  # noqa: BLE001
-            sl_mult, tp1_mult, tp2_mult = 1.30, 1.80, 3.00
-        tp1_r = max(0.5, tp1_mult / sl_mult) if sl_mult > 0 else 1.38
-        tp2_r = max(tp1_r, tp2_mult / sl_mult) if sl_mult > 0 else 2.31
-
         entry = float(candles[-1].close)
-        last = candles[-1]
-        last_high = float(getattr(last, "high", entry) or entry)
-        last_low = float(getattr(last, "low", entry) or entry)
-
-        if side == "short":
-            stop_loss = max(entry + sl_mult * atr_value, last_high + 0.10 * atr_value)
-            risk = stop_loss - entry
-            if risk <= 0:
-                return None
-            take_profit_1 = entry - tp1_r * risk
-            take_profit_2 = entry - tp2_r * risk
-            if not (take_profit_2 <= take_profit_1 < entry < stop_loss):
-                return None
-        else:
-            stop_loss = min(entry - sl_mult * atr_value, last_low - 0.10 * atr_value)
-            risk = entry - stop_loss
-            if risk <= 0:
-                return None
-            take_profit_1 = entry + tp1_r * risk
-            take_profit_2 = entry + tp2_r * risk
-            if not (stop_loss < entry < take_profit_1 <= take_profit_2):
-                return None
+        _geom = fade_sl_tp(snapshot, candles, atr_value, side)
+        if _geom is None:
+            return None
+        stop_loss, take_profit_1, take_profit_2 = _geom
 
         adjusted = apply_sltp_multiplier(
             entry_price=entry, stop_loss=stop_loss,
