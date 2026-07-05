@@ -15,6 +15,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import List, Optional, Sequence, Tuple
 
+from engine.observe.analysis.indicators import find_swing_highs, find_swing_lows
+
 
 @dataclass(frozen=True)
 class KeyLevel:
@@ -134,22 +136,23 @@ def analyze_key_levels(
 # ------------------------------------------------------------------
 
 def _detect_swings(candles: Sequence[object], lookback: int = 20) -> List[KeyLevel]:
-    """Fractal-based swing high/low detection: 5-bar fractal."""
+    """5-bar fractal swing high/low. 계산 SSOT = indicators.find_swing_highs/lows(strict=False —
+    center==max(window) 관대 tie 거동과 동치). i 순서 보존으로 거동 불변(레벨 SSOT 수렴 1-a)."""
     levels: List[KeyLevel] = []
     candles_list = list(candles)[-lookback:]
     if len(candles_list) < 5:
         return levels
 
-    for i in range(2, len(candles_list) - 2):
-        highs = [float(getattr(candles_list[j], "high", 0) or 0) for j in range(i - 2, i + 3)]
-        lows = [float(getattr(candles_list[j], "low", 0) or 0) for j in range(i - 2, i + 3)]
-        h_center = highs[2]
-        l_center = lows[2]
+    highs = [float(getattr(c, "high", 0) or 0) for c in candles_list]
+    lows = [float(getattr(c, "low", 0) or 0) for c in candles_list]
+    swing_high_idx = set(find_swing_highs(highs, 2, 2, strict=False))
+    swing_low_idx = set(find_swing_lows(lows, 2, 2, strict=False))
 
-        if h_center == max(highs) and h_center > 0:
-            levels.append(KeyLevel(h_center, "swing_high", "intraday", strength=2))
-        if l_center == min(lows) and l_center > 0:
-            levels.append(KeyLevel(l_center, "swing_low", "intraday", strength=2))
+    for i in range(2, len(candles_list) - 2):
+        if i in swing_high_idx and highs[i] > 0:
+            levels.append(KeyLevel(highs[i], "swing_high", "intraday", strength=2))
+        if i in swing_low_idx and lows[i] > 0:
+            levels.append(KeyLevel(lows[i], "swing_low", "intraday", strength=2))
 
     return levels
 

@@ -415,25 +415,39 @@ def adx(
 # Helpers: 종가 시리즈에서 swing high/low 검출 (다이버전스 등에서 사용)
 # ───────────────────────────────────────────────────────────────────────────
 
-def find_swing_highs(values: Sequence[float], left: int = 2, right: int = 2) -> List[int]:
-    """양쪽 left/right 봉보다 모두 높은 봉의 인덱스 리스트."""
+def find_swing_highs(values: Sequence[float], left: int = 2, right: int = 2,
+                     strict: bool = True) -> List[int]:
+    """양쪽 left/right 봉보다 높은 봉의 인덱스 리스트. strict=True 는 `>`(기존 거동),
+    strict=False 는 `>=` — 평평한 고점 tie 포함(center==max(window) 5-bar fractal 거동과 동치)."""
     n = len(values)
     out: List[int] = []
     for i in range(left, n - right):
         v = values[i]
-        if all(v > values[i - k] for k in range(1, left + 1)) and \
-           all(v > values[i + k] for k in range(1, right + 1)):
+        if strict:
+            ok = (all(v > values[i - k] for k in range(1, left + 1)) and
+                  all(v > values[i + k] for k in range(1, right + 1)))
+        else:
+            ok = (all(v >= values[i - k] for k in range(1, left + 1)) and
+                  all(v >= values[i + k] for k in range(1, right + 1)))
+        if ok:
             out.append(i)
     return out
 
 
-def find_swing_lows(values: Sequence[float], left: int = 2, right: int = 2) -> List[int]:
+def find_swing_lows(values: Sequence[float], left: int = 2, right: int = 2,
+                    strict: bool = True) -> List[int]:
+    """strict=True 는 `<`(기존), strict=False 는 `<=` — 평평한 저점 tie 포함(center==min 거동과 동치)."""
     n = len(values)
     out: List[int] = []
     for i in range(left, n - right):
         v = values[i]
-        if all(v < values[i - k] for k in range(1, left + 1)) and \
-           all(v < values[i + k] for k in range(1, right + 1)):
+        if strict:
+            ok = (all(v < values[i - k] for k in range(1, left + 1)) and
+                  all(v < values[i + k] for k in range(1, right + 1)))
+        else:
+            ok = (all(v <= values[i - k] for k in range(1, left + 1)) and
+                  all(v <= values[i + k] for k in range(1, right + 1)))
+        if ok:
             out.append(i)
     return out
 
