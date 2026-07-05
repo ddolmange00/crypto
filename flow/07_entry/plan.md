@@ -14,7 +14,8 @@ tags: [crypto, entry, plan]
 ## 개편 슬라이스
 1. **RR 하드컷 폐지 → EV 판단** — 현재 RR≥1.0 3중 강제(SEQ_LIVE_RR_MIN 1.3·RR_ABS_MIN 1.0·blended)를 EV=승률×RR로 대체. -EV 하드플로어(coord·min_sl·risk·kill)만 하드 차단.
    - ✅**Stage-1(2026-07-05, EV 구조 도입)**: `entry_quality_score.py` EV SSOT(`entry_ev`·`is_negative_ev`·`default_win_prior`, EV=p_win×RR−(1−p_win)×1R) + `zone_scenario` enqueue rr_poor 컷을 EV 축으로 재표현. default p_win=1/(1+SEQ_RR_ABS_MIN)=0.5 → **라이브 byte-identical**(2-lens REFUTE 실측, round-3 격자 발산 0). 2-lens·pytest S0=0.
-   - ⬜**Stage-2 전제(2-lens S2 latent_coupling — 착수 전 필수)**: 등급/setup 별 p_win 차등(cohort) 도입 시 ①**fire D2(`thesis_builder.py` `grade_from_rr=='poor'`)도 `is_negative_ev`로 통일**(이원화 시 EV 통과→fire 재거부 churn 방지) ②`seq_quality.py:458` RR_ABS SKIP도 EV로 ③blended는 leg2-only(진입 비차단, 변경 불요). p_win prior=승률/gap 데이터 실측 후(design-first-data-last). env override(ABS_MIN≠1.0) 시 경계 1틱 발산은 문서 lock 완료(자금영향 0).
+   - ✅**S2 이원화 핵심 해결(2026-07-05)**: fire D2(`thesis_builder.py:243`)를 `is_negative_ev`로 통일 → enqueue↔fire 동일 EV SSOT(거동 보존, `eqs_grade`는 confidence/eqs 필드용 유지). Stage-2 p_win 차등 시 fire 자동 동반.
+   - ⬜**Stage-2 잔여**: ①`seq_quality.py:458`(live_rr 타이밍+내부 RR 매트릭스 1.3/2.0)는 `:458`만 EV로 바꾸면 seq 내부 이원화 → **seq 전체 p_win 재설계와 함께** 통일(지금 부분 변경 회피) ②등급/setup 별 p_win 차등(cohort=진입 확대)=승률/gap 데이터 실측 후(design-first-data-last) ③blended는 leg2-only(변경 불요). env override(ABS_MIN≠1.0) 경계 1틱 발산=문서 lock(자금영향 0).
 2. **분위수 등급 + scout-tier**(§a 녹이기) — `grade.py classify_grade` binary cutoff 폐기→분위수 등급, `grade_sizing.py` 3-tier 이산→연속 곡선 + scout(C 0.25×≠0). 단조 불변식 유지(test_grade_threshold_contract). 0-fill 즉효.
 3. **side-neutral 셋업품질 게이트** — `_apply_setup_quality_gate` cond_sat(IMP-255)을 진입 score 권위로, confluence 방향점수는 soft tilt(±)로 강등(방향 채점 매립=도리#1 위반 방지, G1 심층해부).
 4. **심볼당 방향 충돌 순노출 조정** — duplicate_position_guard 이진 차단 → 순노출 조정 신설.

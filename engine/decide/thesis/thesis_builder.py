@@ -37,7 +37,7 @@ import logging
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
-from engine.observe.analysis.entry_quality_score import compute_rr, grade_from_rr
+from engine.observe.analysis.entry_quality_score import compute_rr, grade_from_rr, is_negative_ev
 
 logger = logging.getLogger("crypto.engine.decide.thesis.thesis_builder")
 
@@ -239,8 +239,11 @@ def build_thesis(
         except (TypeError, ValueError):
             _rr_basis = m
     rr = compute_rr(_rr_basis, sl, tp, side)
-    eqs_grade = grade_from_rr(rr)
-    if rr is None or eqs_grade == "poor":
+    eqs_grade = grade_from_rr(rr)   # confidence(_compute_confidence)·eqs 필드용 — 유지
+    # D2 컷을 enqueue rr_poor(zone_scenario)와 **동일 EV SSOT**(is_negative_ev)로 통일 — enqueue↔fire
+    # 이원화 제거(2-lens S2 latent, 2026-07-05). is_negative_ev(rr)=(rr None) or EV<0, default
+    # p_win=0.5 → `rr is None or rr<SEQ_RR_ABS_MIN` = 현행 거동 보존. Stage-2 p_win 차등 시 fire 자동 동반.
+    if is_negative_ev(rr):
         disq.append("eqs_poor")
 
     # D3 — [방향 재설계 site3, 도리#1] regime_block HARD-VETO 폐기. 구 v1 은 trend_follow ∧ momentum_block
