@@ -67,12 +67,15 @@ def setup_win_prior(engine: str) -> float:
 
 
 def shrink_k(trade_style: str = "") -> float:
-    """credibility shrinkage 상수 k (클수록 이론 prior 지배). 문헌: Sukhov scalp 10/swing 30,
-    shrunk_ic 50. 실측 저신뢰(과거 -EV·극빈)라 보수적으로 상향(실측 약가중). env 보정."""
+    """credibility shrinkage 상수 k (클수록 이론 prior 지배). 문헌 시작점: Sukhov scalp 10/swing 30,
+    shrunk_ic 50. **대표님 2026-07-05 판정 = 이론 prior 주도**(실측이 과거 -EV 시기·극빈이라 저신뢰) →
+    상향. 기본 swing 150/scalp 70: probe k-스윕상 주력 ZoneScenario(n81 raw0.407) breakeven 1.0(현행
+    동등=조임 해소)·실측 35% 반영(이론 65% 주도). 표본 재축적되면 n↑로 자동 실측 수렴. env 보정(섀도우
+    관찰 후 하향 가능) — 동결 아님(0-A, forward)."""
     s = str(trade_style or "").lower()
     if "scalp" in s:
-        return _env_float("CRYPTO_EV_SHRINK_K_SCALP", 20.0)
-    return _env_float("CRYPTO_EV_SHRINK_K", 40.0)
+        return _env_float("CRYPTO_EV_SHRINK_K_SCALP", 70.0)
+    return _env_float("CRYPTO_EV_SHRINK_K", 150.0)
 
 
 def shrunk_p_win(engine: str, trade_style: str,

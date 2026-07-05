@@ -34,7 +34,10 @@ def test_shrunk_missing_data_returns_prior():
     assert shrunk_p_win("TrendPullback", "swing", None, 100) == 0.40
 
 
-def test_shrunk_formula():
+def test_shrunk_formula(monkeypatch):
+    # k 고정(기본값 변경에 안정적)
+    monkeypatch.setenv("CRYPTO_EV_SHRINK_K", "40")
+    monkeypatch.setenv("CRYPTO_EV_SHRINK_K_SCALP", "20")
     # raw 0.3, prior 0.55(revert), n=40, k=40(swing) → 0.55+(0.3-0.55)*40/80 = 0.425
     assert abs(shrunk_p_win("ZoneScenario", "swing", 0.3, 40) - 0.425) < 1e-9
     # n→∞ → raw
@@ -52,10 +55,11 @@ def test_shrunk_clamped():
 
 
 def test_shrink_k_by_style():
-    assert shrink_k("scalp") == 20.0
-    assert shrink_k("SCALP_3m") == 20.0
-    assert shrink_k("swing") == 40.0
-    assert shrink_k("") == 40.0
+    # 대표님 2026-07-05 이론 주도 판정 → 기본 swing 150/scalp 70(실측 저신뢰 상향)
+    assert shrink_k("scalp") == 70.0
+    assert shrink_k("SCALP_3m") == 70.0
+    assert shrink_k("swing") == 150.0
+    assert shrink_k("") == 150.0
 
 
 def test_env_override(monkeypatch):
