@@ -12,9 +12,8 @@ from __future__ import annotations
 from typing import Any, List, Optional
 
 from engine.observe.analysis.indicators import find_swing_highs, find_swing_lows
-from engine.decide.signal.chart_patterns.base import ChartPatternEngine, PatternResult, _TP1_FRAC, _TP2_FRAC
+from engine.decide.signal.chart_patterns.base import ChartPatternEngine, PatternResult, _TP1_FRAC, _TP2_FRAC, _SWING_LR
 
-_SWING_LR = 3
 _MIN_SEP = 4
 _MAX_LOOKBACK = 45
 _SHOULDER_TOL_ATR = 1.2     # 양 어깨 가격 유사(ATR배수)
