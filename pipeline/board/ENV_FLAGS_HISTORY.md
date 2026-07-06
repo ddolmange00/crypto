@@ -430,3 +430,7 @@ CRYPTO_AINC_DIAG_INTERVAL_SEC=300           # 관리 파이프라인 진단 롤�
 - **CRYPTO_EV_SHRINK_K=5000 / CRYPTO_EV_SHRINK_K_SCALP=5000** (default 변경 150/70→5000): 미완성-알고 raw 비중 대폭 축소(prior 지배). 문헌값 150/70 보존. **⚠️ 표본 n≫500 이면 raw 재지배 → 차단 재발 = 본질적 시한부**(margin-of-safety, 완성 전 재점검).
 - **flip 리플레이 실증(계산-only, 최근 20k)**: 조정 후 개방 73·**엄격화 0**(전 추세형 p_win≈0.504~0.505 breakeven≈0.98<1.0 → RR1.0 신호 통과=Stage-1 중립 복귀 · 회귀형 0.55 불변 open 유지). 조정 전(문헌 0.40/150/70)=엄격화 6,758. 회귀가드 = `test_win_prior::test_trend_scalp_ungate_baseline_default`.
 - 차등 조정은 여전히 기존 CRYPTO_EV_PRIOR_TREND/REVERT·CRYPTO_EV_SHRINK_K(_SCALP) env 로만(토글 신설 0 — 방식 개편 도리).
+
+## 2026-07-07 — boot STOP/TP verify/re-arm (P2 probe-e GAP-A/B 봉합)
+- **CRYPTO_BOOT_PROTECTION_REARM_ENABLED=1** (신설, default ON): binance_virtual 재시작 `_reconcile_with_exchange` 거래소-성공 경로 말미에 openAlgoOrders 1회 조회 → 복구 포지션(SL 보유)별 protective STOP verify. **GAP-B**(진입 시 algo 발주 실패 → 거래소 STOP 부재) = 디스크 SL(ratchet 반영)로 재발주. **GAP-A**(ratchet 후 거래소 STOP 이 wider 고정) = 존재 protective STOP 전수 수집 → 최타이트 trigger 기준 ≥1틱 tighter 판정 시 신규 발주 성공 후 전부 취소(fail-safe 순서). disaster `dsl-` 제외, TP 는 부재 시만, 전 실패 warning+계속(부팅 crash 금지), tighten-only(`_protective_sl_write_allowed` — SL 후퇴 불가). =0 롤백(구 거동: verify 없음, 거래소 잔존에만 의존).
+- 검수: 2-lens REFUTE(safety·quant opus) S0=0 + indie(deepseek-r1 — 전 findings rejected, reduce_only=False 제안은 강기각). 잔여 uncertain = demo openAlgoOrders 응답 필드명 라이브 probe(방어적 파싱으로 degrade-safe). pytest 전건 PASS(EXIT=0).

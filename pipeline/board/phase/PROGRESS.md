@@ -15,12 +15,16 @@
 | 04 | [strategy](../../../flow/04_strategy/) | 🔶 S1~S4 ✅ | **S5 rollup by_strategy** · S6 lifecycle · S7 S-fire |
 | 05 | [scenario](../../../flow/05_scenario/) | ✅ ZONE+STEP4+EV Stage-1 | 신호엔진 7군 재배치·좌표정밀화 |
 | 06 | [reactive](../../../flow/06_reactive/) | 🔶 WS 라이브 | 정식화 4슬라이스 |
-| 07 | [entry](../../../flow/07_entry/) | 🔶 EV Stage-1+2 ✅ | probe 5건·분위수 등급 정밀화 |
+| 07 | [entry](../../../flow/07_entry/) | 🔶 EV Stage-1+2 ✅ · probe 5건 ✅(07-07) | 분위수 등급 정밀화·Stage-2 WR 실측 |
 | 08 | [risk](../../../flow/08_risk/) | ✅ 청산버퍼 게이트(P1) | 재검증 루프(F9)·전략 risk budget |
 | 09 | [manage](../../../flow/09_manage/) | ✅ ⑤ A→A′ | 불타기 되돌림·dup carve-out |
 | 10 | [learn](../../../flow/10_learn/) | ✅ WFA 게이트 | S5 rollup(04 공동)·WFA sign-off |
 
-## 지금 무엇을 하고 있나 (2026-07-06)
+## 지금 무엇을 하고 있나 (2026-07-07)
+
+- 🔄 **P2→P6 완주 루프 가동**(Fable 지휘 + opus/sonnet 서브에이전트 3-티어). 1회차 = P2 잔여 uncertain probe 5건
+  **전건 확정**(S0=0 — touch-fill/funding미반영/lookahead없음/시점정합클린/재무장없음). 증거 =
+  [session_20260707](../../results/session_20260707_p2_uncertain_probes.md). 후속 착수 = GAP-B 재무장 봉합(S1)·P3 스펙.
 
 - ✅ **추세 스캘핑 진단 + L1+L2 구조완성**(07/05 EV Stage-2 P2 후속) — HTF 정렬 게이트(Scalp1m/Alma/Day5m) +
   scalp TP resolver SSOT + momentum fee floor. 2-lens S0=0, pytest 6009. 상세 =
@@ -32,4 +36,4 @@
 
 - **Stage-2 실측**: 봇 ON → L1 게이트 後 추세 WR 재측정 → EV 문헌값(PRIOR_TREND 0.40) 복귀 판단.
 - **P3 되먹임 봉합**(SYSTEM_FLOW_MAP Part D): OrderRequest seam·S5 by_strategy rollup·F9 재검증 루프·전략 risk budget·DD↓Kelly.
-- 미해결 S2: EV p_win venue 소스=binance_virtual(가짜SL) 봉합.
+- ~~미해결 S2: EV p_win venue 소스=binance_virtual(가짜SL)~~ → ✅ L3-b/T5 해소 확인(2026-07-07 — `resolve_learning_venue` paper 고정, trade_logger·attribution·data_rollup·win_prior 전 경로 실배선 grep 검증).

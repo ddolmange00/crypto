@@ -55,7 +55,7 @@
 |---|---|
 | scenario_queue·cooldown·pullback_queue / kill_switch(fail-CLOSED)+freq_kill / risk_state(daily_pnl KST) / position_state 메타 / 포지션(paper=디스크 SSOT·binance_virtual=거래소 reconcile+디스크 메타) / maker registry | `_last_snapshots`(첫 스캔 전 WS enqueue 불가) / 엔진 내부 상태(second_entry stop-out·HTF 쿨다운) / DD peak / event dedup / monitor 글리치 카운터 |
 
-startup=recovery 동일경로(crash-only 성격)는 사실상 구현됨 — 계약 명문화만 미비(P5-3). **미확인**: binance_virtual 재시작 시 거래소측 조건부주문(STOP/TP) 재무장 여부(메타 복구만 확인) — probe 대상.
+startup=recovery 동일경로(crash-only 성격)는 사실상 구현됨 — 계약 명문화만 미비(P5-3). ~~미확인: STOP/TP 재무장~~ → ✅ probe 확정(2026-07-07): 재시작 시 재발주 없음 — 거래소 algo 잔존 의존(PERSISTS_ON_EXCHANGE). 갭 = B-2 uncertain(e) 참조(GAP-B S1 봉합 착수).
 
 ### A-4. 단계별 현행 갭 (교정판 — 구 G1~G7 승계)
 
@@ -97,7 +97,7 @@ startup=recovery 동일경로(crash-only 성격)는 사실상 구현됨 — 계�
 | F10 | S3 | **P5-4** | ⬜ | funnel 상류 사각 — score_funnel 이 후보선정 이전(macro override·shadow filter) 미계측 | score_funnel 범위 |
 | F11 | S3 | **P6-2** | ⬜ | 거대함수 — `check_and_act`≈1123줄·`_run_scan_once_impl`≈1227줄·`_execute_signal_locked`≈605줄(**W6 의 505 기록은 drift**) + legacy shim 2. 트리거=opportunistic | 실측 |
 
-**Uncertain (실측 probe 로 확정할 것 — §7-8 ④)**: (a) PaperBroker resting LIMIT 이 touch-fill 인가 penetration 요구인가(백테·페이퍼 승률 신뢰도 급소) (b) EV 게이트 funding-drag 반영 여부 (c) 멀티-TF 상위캔들 1-shift 존재 여부(lookahead 표준 처방) (d) **LLM 컨텍스트 시점정합**(news publish-time vs ingest-time — lookahead S0 후보, `/deep-review learning-loop` 대상) (e) binance_virtual 재시작 시 거래소측 STOP/TP 재무장.
+**Uncertain → ✅ 전건 probe 확정 (2026-07-07, opus 5기 병렬 + Fable 판정 — 상세 증거 = `pipeline/results/session_20260707_p2_uncertain_probes.md`)**: (a) paper resting LIMIT = **touch-fill 확정**(paper_broker.py:505-508 등호포함·체결가=limit·슬리피지0·전량 — ladder leg2 한정 낙관편향, S2 → P4 fill 정직화) (b) EV funding-drag = **미반영 확정**(entry_ev=순수 p×RR−(1−p)·1R, fee_edge_gate 에도 funding 항 없음 — trade_style별 보유시간 입력 부재가 선결, S3 defer) (c) 멀티-TF lookahead = **없음 확정**(CRYPTO_DROP_FORMING_BAR=1 기본 미완봉 드롭 + 백테 4중 가드 클린. 부수 S2 2건: 백테 scalp 저TF 미공급→15m fallback 비동형·`_TF_MAP` 슬롯 시맨틱 latent → P4 스코프) (d) LLM 시점정합 = **lookahead 없음 확정**(publish-ts 전구간 보존·forward-only 기록·학습 재수집 0. 부수 S2 latent: news_feed point-in-time(as_of) 가드 부재 — 뉴스-aware 백테/replay 착수 시 선제 가드 의무 lock) (e) STOP/TP 재무장 = **HYBRID + PERSISTS_ON_EXCHANGE 확정**(재시작 재발주 없음 — 거래소 algo 잔존 의존. GAP-A ratchet drift S2 · GAP-B 진입시 algo 발주실패 포지션 재시작창 무방비 S1(데모 한정) · 평시 verify/re-arm 부재 → 봉합 = boot reconcile verify/re-arm 슬라이스, P5-3 선행 착수).
 
 ### B-3. 설계 기준 10 평가 (적대 렌즈 판정)
 
@@ -196,7 +196,7 @@ startup=recovery 동일경로(crash-only 성격)는 사실상 구현됨 — 계�
 |---|---|---|---|
 | **P0** | 문서 무결성 | ✅ **완료(2026-07-05)** — ①dangling 교정(마스터맵 10건 Sonnet + 부재 9종 재포인팅 판정·집행 Fable/Opus, §d 흡수 포함) ②infra plan 라벨 정정(Sonnet 7건) ③spine 10컴포넌트 단일화(PHASE_STATUS 승계, lead) ④W6 drift 정정(≈605 실측) | ✅ |
 | **P1** | 안전 선결 | **[해소: F1✅]** ✅ **완료(2026-07-05)** — F1 게이트 구현+3차 보완(NaN class·lev1 short·IMP-362 정합), 3채널 검수 S0=0, 상세 = 08 plan | ✅ (레버리지 상향 잠금 해제 조건 충족) |
-| **P2** | 현 트랙 완주 | 07 EV Stage-2(k·분위수·seq p_win 배선) ✅(38f543e). **추세 스캘핑 보완 완료(2026-07-06)**: L1 HTF 게이트·L2 scalp TP SSOT(`ff48618`)·L3 EV 추세등재+**학습 venue=paper**(`b077637`)·T5 학습경로 전수통일(`846b010`) — 전 검수 S0=0. 잔여 uncertain probe 5건(resting fill·funding drag·HTF shift·LLM 시점정합·STOP/TP 재무장). prior 파라미터 검증 = 스파인 C(② 라이브 cohort) | 🔶 코어 완료 · **Stage-2 실측 대기**(봇 paper 가동→문헌값 복귀=차단 재도입) |
+| **P2** | 현 트랙 완주 | 07 EV Stage-2(k·분위수·seq p_win 배선) ✅(38f543e). **추세 스캘핑 보완 완료(2026-07-06)**: L1 HTF 게이트·L2 scalp TP SSOT(`ff48618`)·L3 EV 추세등재+**학습 venue=paper**(`b077637`)·T5 학습경로 전수통일(`846b010`) — 전 검수 S0=0. ✅ **uncertain probe 5건 전건 확정(2026-07-07** — B-2 uncertain 절·session_20260707 참조, 후속 = P4 fill정직화·P5-3 재무장 봉합·S3 funding defer**)**. prior 파라미터 검증 = 스파인 C(② 라이브 cohort) | 🔶 probe 완료 · **Stage-2 실측 대기**(봇 paper 가동중→표본 축적 후 문헌값 복귀=차단 재도입) |
 | **P3** | 되먹임 봉합 | **[해소: F4·F9]** ①OrderRequest seam(executor.py:933 급소#1) ②S5 by_strategy rollup ③**F9** 재검증 루프(P3-3=blended 재추정+leg2 훅) ④전략 risk budget ⑤DD↑→Kelly fraction↓ 결합(스파인 B-⑤, 08 §a) · **F4**(P3-4 상관조정 heat) | P2 후 |
 | **P4** | 검증 스파인 | **[해소: F2]** 백테 최소 패리티(EV+risk_engine) → watcher/사이징 → fill 정직화 | P2 와 병행 가능 — 완성 시 prior 검증 ①승격(스파인 C 판정) |
 | **P5** | 운영 스파인 | **[해소: F3·F6·F7·F10]** ①슈퍼바이저+사망알림(**F3**, P5-1) ②rate governor(**F6**, P5-2) ③reconciliation 계약 명문화 ④funnel 상류(**F10**, P5-4) ⑤네트워크 kill 과민 완화(**F7**, P5-5) | 심볼 확장 전 |
