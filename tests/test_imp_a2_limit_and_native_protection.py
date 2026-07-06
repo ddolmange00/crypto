@@ -1101,3 +1101,298 @@ def test_imp346_orphan_cancel_uses_algo_cancel(tmp_path):
     fake_client.cancel_algo_order.assert_any_call(client_algo_id="sl-zzz")
     fake_client.cancel_algo_order.assert_any_call(client_algo_id="tp-yyy")
     fake_client.cancel_order.assert_not_called()  # legacy 경로 미사용
+
+
+# ── boot protection re-arm (GAP-A/B) — _rearm_protective_orders_on_boot ─────
+# 진입 시 protective 발주 실패(GAP-B) 또는 ratchet 후 wider 거래소 STOP 고정(GAP-A)을
+# 재시작 reconcile 성공 경로에서 정합화. disaster STOP('dsl-')은 backstop 이므로 불가침.
+
+def _seed_pos(broker, side, stop_loss, tp=None):
+    broker._positions["BTCUSDT"] = Position(
+        symbol="BTCUSDT", quantity=0.01, entry_price=100_000.0, leverage=3,
+        side=side, stop_loss=stop_loss, take_profit_1=tp,
+    )
+    return broker._positions["BTCUSDT"]
+
+
+def test_boot_rearm_places_stop_when_absent(tmp_path):
+    """(i) 거래소 STOP 부재(GAP-B) → 디스크 SL 로 STOP 재발주(취소 없음)."""
+    fake_client = MagicMock()
+    fake_client.list_open_algo_orders.return_value = []  # STOP 부재
+    fake_client.place_stop_market_order.return_value = {"clientOrderId": "sl-new", "orderId": 9}
+    broker = _make_virtual_broker(tmp_path, fake_client)
+    _seed_pos(broker, PositionSide.LONG, 99_000.0)
+    broker._rearm_protective_orders_on_boot()
+    fake_client.place_stop_market_order.assert_called_once()
+    kwargs = fake_client.place_stop_market_order.call_args.kwargs
+    assert kwargs["side"] == "SELL"  # LONG 청산방향
+    assert kwargs["reduce_only"] is True
+    assert kwargs["stop_price"] == pytest.approx(99_000.0)
+    assert kwargs["client_order_id"].startswith("sl-")
+    fake_client.cancel_algo_order.assert_not_called()
+
+
+def test_boot_rearm_tightens_wider_stop_then_cancels_old(tmp_path):
+    """(ii) wider 거래소 STOP + tighter 디스크 SL(GAP-A) → 신규 발주 후 구주문 취소(순서 검증)."""
+    fake_client = MagicMock()
+    fake_client.list_open_algo_orders.return_value = [
+        {
+            "symbol": "BTCUSDT", "side": "SELL", "type": "STOP_MARKET",
+            "reduceOnly": True, "triggerPrice": "98000", "algoId": 111,
+            "clientAlgoId": "sl-old",
+        },
+    ]
+    fake_client.place_stop_market_order.return_value = {"clientOrderId": "sl-new", "orderId": 9}
+    broker = _make_virtual_broker(tmp_path, fake_client)
+    _seed_pos(broker, PositionSide.LONG, 99_000.0)  # 99_000 > 98_000 = LONG 타이트
+    broker._rearm_protective_orders_on_boot()
+    # 신규 tighter STOP 발주
+    fake_client.place_stop_market_order.assert_called_once()
+    assert fake_client.place_stop_market_order.call_args.kwargs["stop_price"] == pytest.approx(99_000.0)
+    # 구 STOP 취소(algoId 우선)
+    fake_client.cancel_algo_order.assert_called_once_with(algo_id=111)
+    # fail-safe 순서: 발주가 취소보다 먼저.
+    names = [c[0] for c in fake_client.mock_calls]
+    assert names.index("place_stop_market_order") < names.index("cancel_algo_order")
+
+
+def test_boot_rearm_multiple_stops_uses_tightest_and_cancels_all(tmp_path):
+    """2-lens S2 fix: 동일 심볼 protective STOP 다중 잔존(wider 2건) → 비교 기준 =
+    가장 타이트한 trigger(LONG=max), GAP-A 참이면 신규 발주 성공 후 수집분 *전부* 취소."""
+    fake_client = MagicMock()
+    fake_client.list_open_algo_orders.return_value = [
+        {   # wider #1 (98_500, 둘 중 타이트) — 순회 첫 건(마지막 순회분만 보존하던 구 결함 검출용)
+            "symbol": "BTCUSDT", "side": "SELL", "type": "STOP_MARKET",
+            "reduceOnly": True, "triggerPrice": "98500", "algoId": 201,
+            "clientAlgoId": "sl-old1",
+        },
+        {   # wider #2 (98_000) — 마지막 순회분. 기준은 이것(98_000)이 아니라 max=98_500.
+            "symbol": "BTCUSDT", "side": "SELL", "type": "STOP_MARKET",
+            "reduceOnly": True, "triggerPrice": "98000", "algoId": 202,
+            "clientAlgoId": "sl-old2",
+        },
+    ]
+    fake_client.place_stop_market_order.return_value = {"clientOrderId": "sl-new", "orderId": 9}
+    broker = _make_virtual_broker(tmp_path, fake_client)
+    _seed_pos(broker, PositionSide.LONG, 99_000.0)  # 디스크 SL 99_000 > 98_500(최타이트 기준)
+    broker._rearm_protective_orders_on_boot()
+    # 신규 tighter STOP 1건 발주
+    fake_client.place_stop_market_order.assert_called_once()
+    assert fake_client.place_stop_market_order.call_args.kwargs["stop_price"] == pytest.approx(99_000.0)
+    # 수집된 protective STOP *전부*(2건) 취소 — algoId 우선
+    assert fake_client.cancel_algo_order.call_count == 2
+    fake_client.cancel_algo_order.assert_any_call(algo_id=201)
+    fake_client.cancel_algo_order.assert_any_call(algo_id=202)
+    # fail-safe 순서: 발주가 모든 취소보다 먼저.
+    names = [c[0] for c in fake_client.mock_calls]
+    place_idx = names.index("place_stop_market_order")
+    cancel_indices = [i for i, n in enumerate(names) if n == "cancel_algo_order"]
+    assert cancel_indices and all(place_idx < i for i in cancel_indices)
+
+
+def test_boot_rearm_multiple_stops_noop_when_tightest_already_tighter(tmp_path):
+    """다중 STOP 중 최타이트(99_500)가 디스크 SL(99_000)보다 이미 타이트 → no-op.
+    wider 1건(98_000)이 남아 있어도 기준은 최타이트 — 중복/wider 잔존은 no-op 시
+    허용(IMP-327 후속 정리, 과설계 금지)."""
+    fake_client = MagicMock()
+    fake_client.list_open_algo_orders.return_value = [
+        {
+            "symbol": "BTCUSDT", "side": "SELL", "type": "STOP_MARKET",
+            "reduceOnly": True, "triggerPrice": "98000", "algoId": 301,
+            "clientAlgoId": "sl-w",
+        },
+        {
+            "symbol": "BTCUSDT", "side": "SELL", "type": "STOP_MARKET",
+            "reduceOnly": True, "triggerPrice": "99500", "algoId": 302,
+            "clientAlgoId": "sl-t",
+        },
+    ]
+    broker = _make_virtual_broker(tmp_path, fake_client)
+    _seed_pos(broker, PositionSide.LONG, 99_000.0)
+    broker._rearm_protective_orders_on_boot()
+    fake_client.place_stop_market_order.assert_not_called()
+    fake_client.cancel_algo_order.assert_not_called()
+
+
+def test_boot_rearm_noop_when_stop_equal_or_tighter(tmp_path):
+    """(iii) 거래소 STOP 이 디스크 SL 과 동가/이미 더 타이트 → no-op(재발주·취소 없음)."""
+    fake_client = MagicMock()
+    # equal(99_000) 케이스
+    fake_client.list_open_algo_orders.return_value = [
+        {
+            "symbol": "BTCUSDT", "side": "SELL", "type": "STOP_MARKET",
+            "reduceOnly": True, "triggerPrice": "99000", "algoId": 1, "clientAlgoId": "sl-a",
+        },
+    ]
+    broker = _make_virtual_broker(tmp_path, fake_client)
+    _seed_pos(broker, PositionSide.LONG, 99_000.0)
+    broker._rearm_protective_orders_on_boot()
+    fake_client.place_stop_market_order.assert_not_called()
+    fake_client.cancel_algo_order.assert_not_called()
+
+    # 거래소 STOP 이 이미 더 타이트(99_500 > 99_000 = LONG 더 타이트)한 경우도 no-op.
+    fake_client2 = MagicMock()
+    fake_client2.list_open_algo_orders.return_value = [
+        {
+            "symbol": "BTCUSDT", "side": "SELL", "type": "STOP_MARKET",
+            "reduceOnly": True, "triggerPrice": "99500", "algoId": 2, "clientAlgoId": "sl-b",
+        },
+    ]
+    broker2 = _make_virtual_broker(tmp_path, fake_client2)
+    _seed_pos(broker2, PositionSide.LONG, 99_000.0)
+    broker2._rearm_protective_orders_on_boot()
+    fake_client2.place_stop_market_order.assert_not_called()
+    fake_client2.cancel_algo_order.assert_not_called()
+
+
+def test_boot_rearm_list_query_failure_soft(tmp_path):
+    """(iv) list_open_algo_orders 예외 → crash 없이 warning, 발주/취소 시도 안 함."""
+    from engine.execute.execution.binance_virtual import BinanceVirtualError
+    fake_client = MagicMock()
+    fake_client.list_open_algo_orders.side_effect = BinanceVirtualError("boom")
+    broker = _make_virtual_broker(tmp_path, fake_client)
+    _seed_pos(broker, PositionSide.LONG, 99_000.0)
+    broker._rearm_protective_orders_on_boot()  # 예외 전파 없어야 함
+    fake_client.place_stop_market_order.assert_not_called()
+    fake_client.cancel_algo_order.assert_not_called()
+
+
+def test_boot_rearm_env_off_noop(tmp_path, monkeypatch):
+    """(v) CRYPTO_BOOT_PROTECTION_REARM_ENABLED=0 → 조회조차 안 함(rollback)."""
+    monkeypatch.setenv("CRYPTO_BOOT_PROTECTION_REARM_ENABLED", "0")
+    fake_client = MagicMock()
+    broker = _make_virtual_broker(tmp_path, fake_client)
+    _seed_pos(broker, PositionSide.LONG, 99_000.0)
+    broker._rearm_protective_orders_on_boot()
+    fake_client.list_open_algo_orders.assert_not_called()
+    fake_client.place_stop_market_order.assert_not_called()
+
+
+def test_boot_rearm_skips_position_without_stop_loss(tmp_path):
+    """(vi) stop_loss=None 포지션 → 대상 제외(조회조차 불필요)."""
+    fake_client = MagicMock()
+    broker = _make_virtual_broker(tmp_path, fake_client)
+    _seed_pos(broker, PositionSide.LONG, None)
+    broker._rearm_protective_orders_on_boot()
+    fake_client.list_open_algo_orders.assert_not_called()
+    fake_client.place_stop_market_order.assert_not_called()
+
+
+def test_boot_rearm_leaves_disaster_stop_intact(tmp_path):
+    """disaster STOP('dsl-')만 있고 protective STOP 부재 → protective 재발주(GAP-B),
+    disaster backstop 은 취소하지 않는다(coexist)."""
+    fake_client = MagicMock()
+    fake_client.list_open_algo_orders.return_value = [
+        {
+            "symbol": "BTCUSDT", "side": "SELL", "type": "STOP_MARKET",
+            "reduceOnly": True, "triggerPrice": "95000", "algoId": 77, "clientAlgoId": "dsl-x",
+        },
+    ]
+    fake_client.place_stop_market_order.return_value = {"clientOrderId": "sl-new", "orderId": 9}
+    broker = _make_virtual_broker(tmp_path, fake_client)
+    _seed_pos(broker, PositionSide.LONG, 99_000.0)
+    broker._rearm_protective_orders_on_boot()
+    fake_client.place_stop_market_order.assert_called_once()  # protective 재발주
+    fake_client.cancel_algo_order.assert_not_called()  # disaster 유지
+
+
+def test_boot_rearm_short_uses_buy_and_tightens_down(tmp_path):
+    """SHORT: 청산방향 BUY, 디스크 SL 이 거래소 STOP 보다 아래(=SHORT 타이트)면 tighten."""
+    fake_client = MagicMock()
+    fake_client.list_open_algo_orders.return_value = [
+        {
+            "symbol": "BTCUSDT", "side": "BUY", "type": "STOP_MARKET",
+            "reduceOnly": True, "triggerPrice": "102000", "algoId": 5, "clientAlgoId": "sl-s",
+        },
+    ]
+    fake_client.place_stop_market_order.return_value = {"clientOrderId": "sl-new", "orderId": 9}
+    broker = _make_virtual_broker(tmp_path, fake_client)
+    _seed_pos(broker, PositionSide.SHORT, 101_000.0)  # 101_000 < 102_000 = SHORT 타이트
+    broker._rearm_protective_orders_on_boot()
+    kwargs = fake_client.place_stop_market_order.call_args.kwargs
+    assert kwargs["side"] == "BUY"
+    assert kwargs["stop_price"] == pytest.approx(101_000.0)
+    fake_client.cancel_algo_order.assert_called_once_with(algo_id=5)
+
+
+def test_boot_rearm_places_tp_only_when_absent(tmp_path):
+    """TP 부재 + STOP 존재(동가)면 TP 만 재발주, STOP 은 no-op."""
+    fake_client = MagicMock()
+    fake_client.list_open_algo_orders.return_value = [
+        {
+            "symbol": "BTCUSDT", "side": "SELL", "type": "STOP_MARKET",
+            "reduceOnly": True, "triggerPrice": "99000", "algoId": 1, "clientAlgoId": "sl-a",
+        },
+    ]
+    fake_client.place_take_profit_market_order.return_value = {"clientOrderId": "tp-new", "orderId": 8}
+    broker = _make_virtual_broker(tmp_path, fake_client)
+    _seed_pos(broker, PositionSide.LONG, 99_000.0, tp=101_000.0)
+    broker._rearm_protective_orders_on_boot()
+    fake_client.place_stop_market_order.assert_not_called()  # STOP 동가 no-op
+    fake_client.place_take_profit_market_order.assert_called_once()
+    tp_kwargs = fake_client.place_take_profit_market_order.call_args.kwargs
+    assert tp_kwargs["side"] == "SELL"
+    assert tp_kwargs["stop_price"] == pytest.approx(101_000.0)
+    assert tp_kwargs["client_order_id"].startswith("tp-")
+
+
+def test_boot_rearm_skips_tp_when_present(tmp_path):
+    """TP 존재 → 중복 발주 금지(no-op)."""
+    fake_client = MagicMock()
+    fake_client.list_open_algo_orders.return_value = [
+        {
+            "symbol": "BTCUSDT", "side": "SELL", "type": "STOP_MARKET",
+            "reduceOnly": True, "triggerPrice": "99000", "algoId": 1, "clientAlgoId": "sl-a",
+        },
+        {
+            "symbol": "BTCUSDT", "side": "SELL", "type": "TAKE_PROFIT_MARKET",
+            "reduceOnly": True, "triggerPrice": "101000", "algoId": 2, "clientAlgoId": "tp-a",
+        },
+    ]
+    broker = _make_virtual_broker(tmp_path, fake_client)
+    _seed_pos(broker, PositionSide.LONG, 99_000.0, tp=101_000.0)
+    broker._rearm_protective_orders_on_boot()
+    fake_client.place_take_profit_market_order.assert_not_called()
+    fake_client.place_stop_market_order.assert_not_called()
+
+
+def test_boot_rearm_disk_only_path_does_not_rearm(tmp_path, monkeypatch):
+    """거래소 통신 실패(disk-only 폴백)에서는 re-arm 미호출(거래소 상태 미확인 → verify 불가)."""
+    from engine.execute.execution.binance_virtual import BinanceVirtualError
+    monkeypatch.setenv("CRYPTO_POSITION_RECONCILE_ENABLED", "1")  # conftest OFF 재정의
+    fake_client = MagicMock()
+    fake_client.get_position_risk.side_effect = BinanceVirtualError("down")
+    fake_client.get_account_balance.return_value = 100_000.0
+    called = {"rearm": 0}
+
+    def _spy(self):
+        called["rearm"] += 1
+
+    monkeypatch.setattr(
+        "engine.execute.execution.binance_virtual.BinanceFuturesVirtualBroker."
+        "_rearm_protective_orders_on_boot",
+        _spy,
+    )
+    # 디스크 메타 없음 → _restore_from_disk_only 는 즉시 return, re-arm 미호출.
+    _make_virtual_broker(tmp_path, fake_client)
+    assert called["rearm"] == 0
+
+
+def test_boot_rearm_invoked_on_exchange_success_reconcile(tmp_path, monkeypatch):
+    """거래소 통신 성공 reconcile 경로 끝에서 re-arm 호출됨(배선 검증)."""
+    monkeypatch.setenv("CRYPTO_POSITION_RECONCILE_ENABLED", "1")
+    fake_client = MagicMock()
+    fake_client.get_position_risk.return_value = []  # 성공(포지션 0)
+    fake_client.get_account_balance.return_value = 100_000.0
+    called = {"rearm": 0}
+
+    def _spy(self):
+        called["rearm"] += 1
+
+    monkeypatch.setattr(
+        "engine.execute.execution.binance_virtual.BinanceFuturesVirtualBroker."
+        "_rearm_protective_orders_on_boot",
+        _spy,
+    )
+    _make_virtual_broker(tmp_path, fake_client)
+    assert called["rearm"] == 1

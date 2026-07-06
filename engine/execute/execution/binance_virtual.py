@@ -82,6 +82,10 @@ _ALGO_ORDER_ENABLED_ENV = "CRYPTO_BINANCE_ALGO_ORDER_ENABLED"
 # 소진 / -4116 duplicate) 후 origClientOrderId 로 실체결을 조회·정산해, REJECTED 오판→scenario_queue
 # 재발주→중복체결 체인을 끊는다. default ON(안전 불변식). =0 롤백 = 예외→즉시 REJECTED(진단용).
 _LOST_RESPONSE_RECONCILE_ENV = "CRYPTO_LOST_RESPONSE_RECONCILE_ENABLED"
+# 부팅 reconcile 후 거래소-native 보호주문(STOP/TP) verify + re-arm 토글(default ON).
+# 진입 시 protective 발주 실패로 거래소 STOP 이 없는 포지션(GAP-B), 또는 ratchet 으로 디스크 SL 이
+# 진입시점 wider 거래소 STOP 보다 타이트해진 포지션(GAP-A)을 재시작 시 정합화한다. =0 롤백.
+_BOOT_PROTECTION_REARM_ENABLED_ENV = "CRYPTO_BOOT_PROTECTION_REARM_ENABLED"
 
 
 class BinanceVirtualError(RuntimeError):
@@ -682,6 +686,49 @@ def _protective_sl_write_allowed(
     return pending_stop <= cur
 
 
+def is_boot_protection_rearm_enabled() -> bool:
+    """부팅 reconcile 후 거래소-native 보호주문(STOP/TP) verify + re-arm 여부. default ON.
+
+    ``CRYPTO_BOOT_PROTECTION_REARM_ENABLED=0`` 이면 rollback(재시작 시 verify/재발주 skip).
+    verify 는 거래소 통신 성공 경로(``_reconcile_with_exchange``)에서만 수행 —
+    거래소 상태를 못 읽은 disk-only 폴백은 검증 기준이 없어 대상 아님.
+    """
+    raw = os.getenv(_BOOT_PROTECTION_REARM_ENABLED_ENV, "1")
+    return raw.strip().lower() not in {"0", "false", "no", "off", ""}
+
+
+def _algo_order_is_reduce_only(order: dict) -> bool:
+    """openAlgoOrders row 의 reduceOnly 를 bool/문자열 모두 허용해 정규화한다."""
+    val = order.get("reduceOnly")
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        return val.strip().lower() in {"true", "1", "yes", "on"}
+    return False
+
+
+def _algo_order_trigger_price(order: dict) -> Optional[float]:
+    """조건부 algo 주문의 트리거 가격. 발주 시 ``triggerPrice`` 로 보내므로 우선하고,
+    legacy/변형 응답의 ``stopPrice`` 를 폴백으로 읽는다(양수만 유효)."""
+    for key in ("triggerPrice", "stopPrice"):
+        raw = order.get(key)
+        if raw is None:
+            continue
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if value > 0:
+            return value
+    return None
+
+
+def _algo_order_coid(order: dict) -> str:
+    """발주 시 심은 clientAlgoId(protective 'sl-'/disaster 'dsl-'/TP 'tp-'). 응답 별칭
+    ``clientOrderId`` 폴백."""
+    return str(order.get("clientAlgoId") or order.get("clientOrderId") or "")
+
+
 class BinanceFuturesVirtualBroker(Broker):
     """Risk-gated Binance Futures testnet broker adapter."""
 
@@ -1108,6 +1155,9 @@ class BinanceFuturesVirtualBroker(Broker):
             )
         else:
             logger.info("IMP-100 — exchange returned no open positions")
+        # 거래소 통신 성공 경로에서만 보호주문 verify/re-arm(disk-only 폴백은 미호출 —
+        # 거래소 상태 미확인이라 verify 불가). 실패는 warning + 계속(부팅 crash 금지).
+        self._rearm_protective_orders_on_boot()
 
     def _restore_from_disk_only(self, disk_meta: Dict[str, dict]) -> None:
         """거래소 fetch 실패 시 디스크 metadata 기반 복원 (degraded)."""
@@ -2442,6 +2492,205 @@ class BinanceFuturesVirtualBroker(Broker):
                     "reduce-only 주문 잔존 가능(다음 entry/close IMP-327 정리 대기).",
                     symbol, coid, exc,
                 )
+
+    def _rearm_protective_orders_on_boot(self) -> None:
+        """부팅 reconcile 후 거래소-native 보호주문(STOP/TP) verify + re-arm (GAP-A/B).
+
+        ``_reconcile_with_exchange`` 의 거래소 통신 성공 경로 끝에서만 호출된다. 두 갭:
+          - GAP-B: 진입 시 protective 발주가 실패해 재시작 후 거래소에 STOP 이 아예 없는
+            포지션 → 디스크 복구된 stop_loss(ratchet 반영값)로 STOP 재발주.
+          - GAP-A: STOP 은 있으나 진입시점 wider 값 고정 — 디스크 SL 이 더 타이트(ratchet)
+            → 새 tighter STOP 먼저 발주 → 성공 후 구 STOP 취소(fail-safe 순서: 취소부터
+            하면 발주 실패 시 무방비 윈도우). 동가/이미 타이트/트리거 불명 → no-op.
+        TP 는 부재 시에만 재발주(중복 발주 금지). disaster STOP(coid 'dsl-')은 backstop
+        이므로 건드리지 않는다. 모든 거래소 호출 실패는 warning + 계속(부팅 crash 금지 —
+        soft 폴링 겹 잔존). 부팅 init 단일 스레드 경로이므로 _position_guard 불요.
+        """
+        # 지연 import: paper_broker 의 protection 토글(순환 방지 — 기존 관행, line ~1370).
+        from engine.execute.execution.paper_broker import (
+            is_exchange_native_protection_enabled,
+        )
+        if not (
+            is_exchange_native_protection_enabled()
+            and is_boot_protection_rearm_enabled()
+        ):
+            return
+        # stop_loss 가 있는 복구 포지션만 대상(SL 없으면 verify 기준 부재 → skip).
+        targets = {
+            sym: pos
+            for sym, pos in self._positions.items()
+            if pos is not None and pos.stop_loss is not None and pos.stop_loss > 0
+        }
+        if not targets:
+            return
+        # 심볼별 재조회 남발 금지 — 전체 open algo 1회 조회.
+        try:
+            open_algos = self._client.list_open_algo_orders()
+        except (BinanceVirtualError, AttributeError) as exc:
+            logger.warning(
+                "[IMP-A2] boot protection re-arm: open algo 주문 조회 실패 (%s) — "
+                "보호주문 verify/재발주 skip(soft 폴링 겹 잔존)",
+                exc,
+            )
+            return
+        for symbol, position in targets.items():
+            try:
+                self._rearm_symbol_protection(symbol, position, open_algos or [])
+            except (BinanceVirtualError, ValueError) as exc:
+                logger.warning(
+                    "[IMP-A2] boot protection re-arm %s 실패: %s (다음 관리 틱 대기)",
+                    symbol, exc,
+                )
+
+    def _rearm_symbol_protection(
+        self, symbol: str, position: Position, open_algos: list,
+    ) -> None:
+        """단일 심볼 보호주문 verify + re-arm. disaster STOP('dsl-')은 제외(backstop 유지)."""
+        reduce_side = "SELL" if position.side == PositionSide.LONG else "BUY"
+        # 심볼+reduce_side reduce-only algo 주문 분류(disaster 'dsl-' STOP 제외).
+        # 2-lens S2 fix: protective STOP 다중 잔존 가능(재시도 부분성공 등) → 전수 수집.
+        # 비교 기준 = 가장 타이트한 trigger(LONG=max/SHORT=min). trigger 파싱 불가건은
+        # 기준 산출에서 제외하되 GAP-A 취소 대상 리스트에는 유지(중복 STOP 정리).
+        protective_stops: list = []  # (coid, algo_id, trigger_price|None)
+        tp_present = False
+        for order in open_algos:
+            if not isinstance(order, dict):
+                continue
+            if order.get("symbol") != symbol:
+                continue
+            if str(order.get("side", "")).upper() != reduce_side:
+                continue
+            if not _algo_order_is_reduce_only(order):
+                continue
+            otype = str(order.get("type", "")).upper()
+            coid = _algo_order_coid(order)
+            if otype == "STOP_MARKET":
+                if coid.startswith("dsl-"):
+                    continue  # disaster backstop — 건드리지 않음
+                protective_stops.append(
+                    (coid, order.get("algoId"), _algo_order_trigger_price(order)),
+                )
+            elif otype == "TAKE_PROFIT_MARKET":
+                tp_present = True
+        disk_sl = float(position.stop_loss)
+        normalized_sl = self._normalize_protective_price(
+            symbol, disk_sl, position, purpose="stop",
+        )
+        if not protective_stops:
+            # GAP-B: 거래소 STOP 부재 → 디스크 SL 로 재발주.
+            self._place_rearm_stop(symbol, reduce_side, position.quantity, normalized_sl)
+            logger.info(
+                "[IMP-A2] boot re-arm %s STOP 재발주(GAP-B, 거래소 STOP 부재) "
+                "side=%s qty=%.8f stop=%.4f",
+                symbol, reduce_side, position.quantity, normalized_sl,
+            )
+        else:
+            # 기준 = 수집분 중 가장 타이트한 trigger. 전건 파싱 불가면 기준 불명 → no-op
+            # (판정 불가 시 현행 유지 — 중복 잔존은 IMP-327 후속 정리, 과설계 금지).
+            triggers = [t for (_c, _a, t) in protective_stops if t is not None]
+            tightest_trigger: Optional[float] = None
+            if triggers:
+                tightest_trigger = (
+                    max(triggers)
+                    if position.side == PositionSide.LONG
+                    else min(triggers)
+                )
+            eps = self._protection_price_epsilon(symbol, normalized_sl)
+            # 디스크 SL 이 보호방향(_protective_sl_write_allowed)이고 1틱 이상 타이트할 때만 갱신.
+            if (
+                tightest_trigger is not None
+                and _protective_sl_write_allowed(
+                    position.side, tightest_trigger, normalized_sl,
+                )
+                and abs(normalized_sl - tightest_trigger) > eps
+            ):
+                # GAP-A: 새 tighter STOP 먼저 발주 → 성공 후 구 protective STOP *전부* 취소
+                # (fail-safe 순서 + 중복 STOP 동시 정리). 개별 취소 실패는 helper 가 warning.
+                self._place_rearm_stop(
+                    symbol, reduce_side, position.quantity, normalized_sl,
+                )
+                logger.info(
+                    "[IMP-A2] boot re-arm %s STOP tighten(GAP-A) side=%s qty=%.8f "
+                    "tightest_old_stop=%.4f new_stop=%.4f (구 STOP %d건 취소)",
+                    symbol, reduce_side, position.quantity, tightest_trigger,
+                    normalized_sl, len(protective_stops),
+                )
+                for old_coid, old_algo_id, _old_trigger in protective_stops:
+                    self._cancel_rearm_stop(symbol, old_coid, old_algo_id)
+        # TP: 부재 시에만 재발주(존재 시 중복 발주 금지).
+        tp_price = position.take_profit_1
+        if not tp_present and tp_price is not None and tp_price > 0:
+            normalized_tp = self._normalize_protective_price(
+                symbol, float(tp_price), position, purpose="take_profit",
+            )
+            tp_coid = f"tp-{uuid4().hex[:12]}"
+            self._client.place_take_profit_market_order(
+                symbol=symbol,
+                side=reduce_side,
+                quantity=position.quantity,
+                stop_price=normalized_tp,
+                reduce_only=True,
+                client_order_id=tp_coid,
+            )
+            logger.info(
+                "[IMP-A2] boot re-arm %s TP 재발주(부재) side=%s qty=%.8f tp=%.4f",
+                symbol, reduce_side, position.quantity, normalized_tp,
+            )
+
+    def _protection_price_epsilon(self, symbol: str, price: float) -> float:
+        """가격 동가 판정 ε — 심볼 tick 의 절반(둘 다 tick 정렬 → 1틱 이동만 갱신 유발),
+        tick 미상이면 상대 1e-6 폴백(기존 코드 가격비교 관행)."""
+        tick = self._get_symbol_filter_values(symbol).get("tick_size", 0.0) or 0.0
+        if tick > 0:
+            return tick * 0.5
+        return abs(price) * 1e-6
+
+    def _place_rearm_stop(
+        self, symbol: str, reduce_side: str, quantity: float, stop_price: float,
+    ) -> None:
+        """protective STOP re-arm 발주(coid 'sl-' — place_protective_orders 와 동일 prefix)."""
+        self._client.place_stop_market_order(
+            symbol=symbol,
+            side=reduce_side,
+            quantity=quantity,
+            stop_price=stop_price,
+            reduce_only=True,
+            client_order_id=f"sl-{uuid4().hex[:12]}",
+        )
+
+    def _cancel_rearm_stop(
+        self, symbol: str, coid: str, algo_id: Optional[int],
+    ) -> None:
+        """GAP-A 구 protective STOP 정밀 취소(algoId 우선, 없으면 coid). 실패는 warning +
+        계속 — 신규 tighter STOP 은 이미 발주됨(구 STOP 잔존 < 무방비). silent 금지."""
+        try:
+            if is_binance_algo_order_enabled():
+                if algo_id is not None:
+                    self._client.cancel_algo_order(algo_id=algo_id)
+                elif coid:
+                    self._client.cancel_algo_order(client_algo_id=coid)
+                else:
+                    logger.warning(
+                        "[IMP-A2] boot re-arm %s 구 STOP cancel skip — 식별자 부재", symbol,
+                    )
+                    return
+            elif coid:
+                self._client.cancel_order(symbol, orig_client_order_id=coid)
+            else:
+                logger.warning(
+                    "[IMP-A2] boot re-arm %s 구 STOP cancel skip — 식별자 부재", symbol,
+                )
+                return
+            logger.info(
+                "[IMP-A2] boot re-arm %s 구 STOP cancel OK (algoId=%s coid=%s)",
+                symbol, algo_id, coid,
+            )
+        except BinanceVirtualError as exc:
+            logger.warning(
+                "[IMP-A2] boot re-arm %s 구 STOP cancel 실패 (algoId=%s coid=%s): %s — "
+                "stale STOP 잔존 가능(다음 entry/close IMP-327 정리)",
+                symbol, algo_id, coid, exc,
+            )
 
     def _build_fill(
         self,
