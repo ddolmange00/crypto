@@ -48,5 +48,5 @@
 
 검증 산출: 회귀 전수 PASS(매 섹터). deep-review(32에이전트) 게이트 S1 해소. 잔존 S2~4·S3~5(defer 가능, S0/S1=0).
 
-## 기존 완료 (PHASE_STATUS 활성 보드 — SSOT 거기)
-방어/관측 기능 다수 ON(EQS·TrapRisk·MSS·분봉·A/B/C시나리오 observe 등) — 상세 [PHASE_STATUS.md](../PHASE_STATUS.md) §Activation Board(🟢 활성) + §Imported Session Results.
+## 기존 완료 (기존 완료(구 PHASE_STATUS 활성보드 — 은퇴, 상세는 git 이력))
+방어/관측 기능 다수 ON(EQS·TrapRisk·MSS·분봉·A/B/C시나리오 observe 등) — 상세 [phase/PROGRESS.md](PROGRESS.md) §Activation Board(🟢 활성) + §Imported Session Results.

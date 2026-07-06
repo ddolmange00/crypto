@@ -131,19 +131,19 @@
   - **S0** 실거래누수·정책위반·lookahead·학습오염 / **S1** 리스크오산·stoploss버그·silent scan-break
   - **S2** logic/edge / **S3** style/refactor
   - 🚫 **S0 즉시 차단**: 채택된 S0(실거래누수·kill_switch 우회·lookahead)가 있으면 해소 전 진행 금지. S1~S3은 보완 입력 — 완료 차단 게이트 아님(defer·기록 후 계속).
-- **read-only 역할은 코드·Phase 상태 수정 금지.** 서브에이전트는 `PHASE_STATUS.md` 를 갱신하지 않는다
+- **read-only 역할은 코드·Phase 상태 수정 금지.** 서브에이전트는 `pipeline/board/phase/PROGRESS.md` 를 갱신하지 않는다
   (lead 전용, 구현 증거+테스트 후).
 
 ## ⑤ 권위 파일 (작업 전 필독 — 현재 진실)
 
 1. `AGENTS.md`(현재 세션 지침) · `CLAUDE.md` §0(행동원칙)
-2. `pipeline/board/PHASE_STATUS.md`(현재 Phase·next-task — **유일 Phase 권위**; REGISTRY/
+2. `pipeline/board/pipeline/board/phase/PROGRESS.md`(현재 Phase·next-task — **유일 Phase 권위**; REGISTRY/
    HANDOFF/CLAUDE 의 과거 Phase 번호로 추정 금지)
 3. `pipeline/board/PROJECT_FILE_INDEX.md`(파일 분류)
 4. 최근 `pipeline/results/session_*`(다른 세션 결과)
 5. 본 파일(`_SHARED_DOCTRINE.md`) + 역할 SSOT(`pipeline/prompts/<role>.md`)
 
-## ⑥-A 파일 배치 (SSOT=`pipeline/board/DOC_PLACEMENT.md` — 루트 신설 금지)
+## ⑥-A 파일 배치 (SSOT=`docs/governance/DOC_PLACEMENT.md` — 루트 신설 금지)
 
 - 새 .py = `engine/<layer>/<pkg>/` 또는 `scripts/<category>/`. 렌더된 시각화 산출물(.html/.svg/.png) =
   `docs/architecture/`(README 표 등록, 같은 주제=기존 파일 갱신). 설계·조사 .md = `flow/<layer>/<pkg>/`(누적, 새 파일 X).

@@ -8,7 +8,7 @@
 ## New Session Read Order
 
 1. `AGENTS.md` for behavior, safety, scope, and reporting rules.
-2. `pipeline/board/PHASE_STATUS.md` for current Phase and next task.
+2. `pipeline/board/phase/PROGRESS.md` for current Phase and next task.
 3. `pipeline/board/PHASE_FILE_INDEX.md` when old Phase labels conflict.
 4. This file when deciding whether a file is active source, reference-only, generated output, or cleanup candidate.
 5. Latest `pipeline/results/session_*` report when another session may have changed status.
@@ -18,20 +18,20 @@
 
 ## Active Authority Files
 
-> ⭐ 2026-06-27: 현 운영 = `PHASE_STATUS` + `flow/` + memory + `~/aibrain`. **신규 doc 배치·가지치기 규칙 = [DOC_PLACEMENT.md](DOC_PLACEMENT.md)**(쓰기측; 이 파일은 읽기측 분류).
+> ⭐ 2026-06-27: 현 운영 = `phase/PROGRESS` + `flow/` + memory + `~/aibrain`. **신규 doc 배치·가지치기 규칙 = [DOC_PLACEMENT.md](DOC_PLACEMENT.md)**(쓰기측; 이 파일은 읽기측 분류).
 > ⛔ `project_brain/state·knowledge`(자율 OODA 뇌·CHARTER·MISSION·306 ideas) = 2026-06-27 **은퇴**(`~/CRYPTO_project_brain_archive_20260627.tar.gz`). `project_brain/engine`(도리)만 유지.
 
 | File | Role |
 |---|---|
-| `pipeline/board/PHASE_STATUS.md` | **현 운영 권위** — Phase 보드·다음작업·컴포넌트 상태. |
+| `pipeline/board/phase/PROGRESS.md` | **현 운영 권위** — Phase 보드·다음작업·컴포넌트 상태. |
 | `flow/<layer>/<pkg>.md` | 슬라이스 작업 SSOT(조사·계획·구현, 날짜 누적). |
-| `pipeline/board/DOC_PLACEMENT.md` | 신규 doc 배치 + 가지치기 규칙(증식 방지). |
+| `docs/governance/DOC_PLACEMENT.md` | 신규 doc 배치 + 가지치기 규칙(증식 방지). |
 | `~/aibrain/` | 교차프로젝트 지식·스킬·도구 + 흡수원장. |
 | `project_brain/engine/POLICY.md` · `APPROVAL.md` · `project_brain/CHECKS.md` | 범용 가드레일·승인경계·검증(휴면 kit 中 유지 도리). |
 | `AGENTS.md` | Active agent operating instructions. |
-| `pipeline/board/PHASE_STATUS.md` | Only active Phase board and next-task source. |
+| `pipeline/board/phase/PROGRESS.md` | Only active Phase board and next-task source. |
 | `pipeline/board/PHASE_FILE_INDEX.md` | Legacy Phase label mapping and Phase-document authority order. |
-| `pipeline/board/PHASE_GATE_CHECKLISTS.md` | Phase completion checklist companion; not a replacement for `PHASE_STATUS.md`. |
+| `docs/governance/PHASE_GATE_CHECKLISTS.md` | Phase completion checklist companion; not a replacement for `phase/PROGRESS.md`. |
 | `pipeline/board/PROJECT_FILE_INDEX.md` | File/folder role map and cleanup triage. |
 | `pipeline/results/SESSION_RESULT_TEMPLATE.md` | Required session-result structure. |
 | `pipeline/results/ROLE_OUTPUT_CONTRACT.md` | Required output contract for specialist role results. |
@@ -93,7 +93,7 @@
 
 | Path | Treatment |
 |---|---|
-| `docs/HANDOFF_CODEX.md` | Technical handoff snapshot. Actionable backlog has been imported into `PHASE_STATUS.md`; do not infer active Phase from it. |
+| `docs/HANDOFF_CODEX.md` | Technical handoff snapshot. Actionable backlog has been imported into `phase/PROGRESS.md`; do not infer active Phase from it. |
 | `CLAUDE.md` | Historical Claude context. Active instructions live in `AGENTS.md`. |
 | `docs/LEAD.md` | Historical lead notes. |
 | `pipeline/results/_archive/briefs/**` | Historical round briefs. |
@@ -151,6 +151,6 @@
 
 1. Prefer classification over deletion when a file may contain evidence, credentials, runtime state, or backtest data.
 2. Delete only generated noise that is clearly not project evidence, such as `.DS_Store`.
-3. Do not merge historical session reports into active docs; import only actionable status into `PHASE_STATUS.md` and keep the source report as evidence.
+3. Do not merge historical session reports into active docs; import only actionable status into `phase/PROGRESS.md` and keep the source report as evidence.
 4. Do not rewrite broad docs just for formatting. Fix stale operational facts, Phase conflicts, and unsafe examples.
 5. When a cleanup changes active guidance, create a session result under `pipeline/results/session_YYYYMMDD_HHMM_<topic>.md`.

@@ -9,9 +9,9 @@
 
 | Rank | File | Role |
 |---|---|---|
-| 0 | `project_brain/AUTHORITY.md` + `project_brain/state/backlog/` | ⭐ 2026-06-06 신규 운영층. **활성 backlog SSOT = `project_brain/state/backlog/` (AB-####)**; AUTHORITY.md 가 Phase 권위로 PHASE_STATUS 를 가리킨다. |
-| 1 | `pipeline/board/PHASE_STATUS.md` | Current v2 execution Phase, next work, and legacy label mapping. This is the only active Phase authority. |
-| 2 | `pipeline/results/session_*` | Saved evidence from other sessions. Use to update `PHASE_STATUS.md`. |
+| 0 | `project_brain/AUTHORITY.md` + `project_brain/state/backlog/` | ⭐ 2026-06-06 신규 운영층. **활성 backlog SSOT = `project_brain/state/backlog/` (AB-####)**; AUTHORITY.md 가 Phase 권위로 phase/PROGRESS 를 가리킨다. |
+| 1 | `pipeline/board/phase/PROGRESS.md` | Current v2 execution Phase, next work, and legacy label mapping. This is the only active Phase authority. |
+| 2 | `pipeline/results/session_*` | Saved evidence from other sessions. Use to update `phase/PROGRESS.md`. |
 | 3 | `pipeline/board/REGISTRY.md` | Detailed IMP backlog and historical status. Phase numbers here are backlog labels. |
 | 4 | `pipeline/board/PROJECT_FILE_INDEX.md` | Repository file/folder role map and cleanup triage. Use it to avoid stale docs, generated files, and secret backups. |
 | 5 | `HANDOFF_CODEX.md`, `CLAUDE.md`, `LEAD.md`, `pipeline/rounds/**` | Historical/context references. Do not infer active Phase from these files. |
@@ -25,7 +25,7 @@
 | Phase 0 | DONE | Runtime safety and testnet baseline. Regression guard only. |
 | Phase 1 | DONE | Entry signal, tier, risk, and logging foundation. |
 | Phase 2 | DONE | Policy evidence and tier quality. Keep as regression guard while Phase 3 uses the evidence. |
-| Phase 3 | ACTIVE | LLM dynamic position manager operationalization. Next task: Phase 3 AI Native action evidence collection in explicit paper-shadow mode or current `binance_virtual_applied` mode, as reported by `PHASE_STATUS.md`. |
+| Phase 3 | ACTIVE | LLM dynamic position manager operationalization. Next task: Phase 3 AI Native action evidence collection in explicit paper-shadow mode or current `binance_virtual_applied` mode, as reported by `phase/PROGRESS.md`. |
 | Phase 4 | PARTIAL | Backtest/shadow fidelity and validation pipeline. |
 | Phase 5 | PARTIAL | Execution hardening and exchange-native protection on Binance virtual/testnet only. |
 | Phase 6 | BLOCKED | Data-driven self-evolution and policy tuning; blocked on data and Phase 4/5 validation. |
@@ -51,7 +51,7 @@ These files may contain the word "Phase", but they are not active execution boar
 
 | File | Treatment | Reason |
 |---|---|---|
-| `HANDOFF_CODEX.md` | Reference only | Technical snapshot. Remaining actionable items have been imported into `PHASE_STATUS.md`. |
+| `HANDOFF_CODEX.md` | Reference only | Technical snapshot. Remaining actionable items have been imported into `phase/PROGRESS.md`. |
 | `CLAUDE.md` | Reference only | Historical Claude context. Use only for evidence, not current phase order. |
 | `LEAD.md` | Reference only | Older lead notes and phase language. Do not use for active order. |
 | `pipeline/rounds/**` | Processed history | Round reports are historical evidence. |
@@ -90,6 +90,6 @@ These files may contain the word "Phase", but they are not active execution boar
 When a new session report mentions a Phase:
 
 1. Check whether it refers to the current v2 execution sequence or to a legacy/registry label.
-2. If it is a legacy/registry label, map it through `PHASE_STATUS.md`.
-3. If it changes implementation status, update `PHASE_STATUS.md` first.
+2. If it is a legacy/registry label, map it through `phase/PROGRESS.md`.
+3. If it changes implementation status, update `phase/PROGRESS.md` first.
 4. Update `REGISTRY.md` only for IMP-level status changes or detailed backlog evidence.

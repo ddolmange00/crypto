@@ -12,17 +12,18 @@
 
 Before planning or changing code in a new session:
 
-- **Current operating SSOT (read these):** `pipeline/board/PHASE_STATUS.md` (Phase/design authority — 유일
-  Phase 권위) · `flow/<layer>/<pkg>/` (engine plan·design·research) · `pipeline/tasks/<date>_<slug>.md`
-  (지시 1건 in-flight 작업기록, 완료시 distill 후 삭제) · `pipeline/results/session_*` (evidence — 타 세션
-  완료 확인) · auto-recalled memory · `~/aibrain/` (교차프로젝트 지식/흡수원장).
+- **Current operating SSOT (read these):** `flow/SYSTEM_FLOW_MAP.md` (**설계·목표 아키텍처·로드맵 P0~P6·
+  운영도리·안전불변식 — 유일 설계 권위**) · `pipeline/board/phase/PROGRESS.md` (**진행상태·다음작업** — 구
+  PHASE_STATUS 은퇴 2026-07-06 승계) · `flow/<layer>/<pkg>/` (engine plan·design·research) ·
+  `pipeline/tasks/<date>_<slug>.md` (지시 1건 in-flight 작업기록, 완료시 distill 후 삭제) ·
+  `pipeline/results/session_*` (evidence — 타 세션 완료 확인) · auto-recalled memory · `~/aibrain/`.
 - **`project_brain/` = DORMANT archive (retired 2026-06-27, 외부 tar 아카이브)** — 더 읽지 않음. 단
   `project_brain/engine/`(POLICY/APPROVAL/EVOLUTION) + AUTHORITY/PROFILE/CHECKS 는 유지(§0·검증게이트 참조).
-  backlog 이력 = `pipeline/board/REGISTRY.md`(frozen — IMP 상세 필요시만 read); active backlog = PHASE_STATUS 보드.
+  backlog 이력 = `pipeline/board/REGISTRY.md`(frozen — IMP 상세 필요시만 read); active 진행 = `phase/PROGRESS.md`.
 - **Orientation map (bootstrap 1회): `pipeline/SESSION_EXECUTION_FLOW.md`** — 세션 실행 구조 다이어그램.
 - Phase 추론 금지 소스: `REGISTRY.md`, `docs/HANDOFF_CODEX.md`, `CLAUDE.md`, 옛 라운드 리포트 등 historical
-  "Phase" 라벨 파일(옛 Phase 0~7 / Roadmap R0~R7 numbering 은 historical). 라벨 충돌 시 `PHASE_STATUS.md`
-  우선 + 파일 처리상태는 `pipeline/board/PHASE_FILE_INDEX.md`.
+  "Phase" 라벨 파일(옛 Phase 0~7 / Roadmap R0~R7 numbering 은 historical). 상태 충돌 시 `phase/PROGRESS.md`
+  (진행)·`flow/SYSTEM_FLOW_MAP.md`(설계) 우선.
 - 편집 전 경계 재확인: Binance mainnet 차단 · 권장 runtime = `binance_virtual` · stock-side 파일 범위 밖.
 - Phase status 갱신은 저장된 세션결과+테스트+실파일 근거로만(의도만으로 완료 표기 금지).
 
@@ -73,7 +74,7 @@ Before planning or changing code in a new session:
 
 **성능검증(AUC / IC / PF / net-R 비교)은 전 컴포넌트 완성 + 봇 ON 후 "제일 마지막".** 미완성 설계의 성능
 데이터로 설계 방향을 틀지 말 것(validator 는 만들어 두되 최종검증용으로 보관, 매 슬라이스 돌려 방향 틀지
-않는다). 컴포넌트 spine·끊긴 배선 추적은 `pipeline/board/PHASE_STATUS.md`, 엔진별 상세는
+않는다). 컴포넌트 spine·끊긴 배선 추적은 `pipeline/board/phase/PROGRESS.md`, 엔진별 상세는
 `flow/<layer>/<pkg>.md`.
 
 ## Owner Intent / Architecture-First Rule
@@ -147,7 +148,7 @@ Before starting substantial implementation:
 
 ## Execution Guardrails (Skeleton-First)
 
-The active development path is the skeleton-first 2-stage plan in `pipeline/board/PHASE_STATUS.md`
+The active development path is the skeleton-first 2-stage plan in `pipeline/board/phase/PROGRESS.md`
 (Stage 1 = wire the 5-component skeleton on the single order path; Stage 2 = post-tuning after the bot is ON).
 The old v3 critical path is **superseded** — do not resurrect it as the active order
 (서사 = `pipeline/board/TOOLING_LEDGER.md` §6).
@@ -166,7 +167,7 @@ the line, then restart the bot.`; read-only 도구는 "실행 중단 = rollback,
 
 ## Candidate Evaluation and Parameter Sensitivity
 
-> ⛔ **default-OFF 금지 (SSOT = `pipeline/board/PHASE_STATUS.md` 불변제약).** 구현+검증된 엔진/알고리즘은
+> ⛔ **default-OFF 금지 (SSOT = `pipeline/board/phase/PROGRESS.md` 불변제약).** 구현+검증된 엔진/알고리즘은
 > **default ON**. OFF 는 *효과분리(A/B)* 때만. 저TF 는 백테 무효(스윙 전용) → ON 관측이 곧 검증·승격 근거.
 > (폐기된 옛 lifecycle 배너 원문 = `pipeline/board/TOOLING_LEDGER.md` §5.)
 
@@ -210,7 +211,7 @@ Non-trivial 작업은 generic 단일 패스 대신 적절한 전문 역할로 �
   REGISTRY·프롬프트·세션결과·인덱스 문서 · `blog-writer`/`blog-reviewer`/`media-planner`=블로그·공개물
   (검증된 로컬 파일 기반, 시크릿·live-trading 암시 금지) · `notion-publisher`=명시 요청 시에만.
 - 같은 파일/공용 인터페이스에 코드작성 에이전트 동시 투입 금지 — lead 가 충돌해결·통합 소유.
-  서브에이전트는 `PHASE_STATUS.md` 직접 갱신 금지(lead 전용, 구현증거+테스트 후).
+  서브에이전트는 `phase/PROGRESS.md` 직접 갱신 금지(lead 전용, 구현증거+테스트 후).
 - 세션결과에 사용한 역할/에이전트·각자 조사범위·채택/기각 산출을 기록.
 
 ## Installed Skill Routing
@@ -294,7 +295,7 @@ Vetting Gate(8범주) + 대표님 승인 원칙 불변.
   추출 시 summary/evidence/assumptions/safety/verification/routing 분리, 라우팅 = `apply now`/`REGISTRY
   candidate`/`Phase defer`/`reject`.
 - `REGISTRY.md` 는 추적 가능할 만큼 구체적일 때만; 상세 스펙 필요 시만 `~/aibrain/domains/invest/crypto/
-  ideas/IMP-XXX_*.md`. **소스만으로 `PHASE_STATUS.md` 갱신 금지**(구현증거+테스트).
+  ideas/IMP-XXX_*.md`. **소스만으로 `phase/PROGRESS.md` 갱신 금지**(구현증거+테스트).
 - 장문 저작권 원문·시크릿·API 키·계정 식별자·token 보존 금지. 소스↔로컬 코드 충돌 시 로컬 코드 먼저 조사.
 
 ## System Implementation Goal
@@ -365,7 +366,7 @@ back by removing the block from `.claude/settings.json`.
 - Do not perform broad formatting-only rewrites.
 - Do not rename public modules, dataclasses, enums, or config keys unless the task explicitly requires it.
 - Prefer the smallest coherent patch that satisfies the active Phase objective.
-- **File placement (SSOT = `pipeline/board/DOC_PLACEMENT.md`) — 루트 신설 금지 앵커.** 새 파일은 아래 유형→지정위치로만. 어디에도 안 맞으면 **만들지 마라**(임시=scratchpad·`/tmp`).
+- **File placement (SSOT = `docs/governance/DOC_PLACEMENT.md`) — 루트 신설 금지 앵커.** 새 파일은 아래 유형→지정위치로만. 어디에도 안 맞으면 **만들지 마라**(임시=scratchpad·`/tmp`).
   | 유형 | 지정 위치 |
   |---|---|
   | 도메인 로직 .py | `engine/<layer>/<pkg>/` (app/runtime=`bot_app/`) |
@@ -488,7 +489,7 @@ After code changes:
 
 ## Phase Status Update Rules
 
-- Only update `PHASE_STATUS.md` when implementation evidence exists.
+- Only update `phase/PROGRESS.md` when implementation evidence exists.
 - Evidence must include changed files, tests run, test result, and any relevant session result file.
 - Do not mark a Phase complete from code inspection alone.
 - Do not mark a Phase complete if related tests failed, were skipped, or were not run.

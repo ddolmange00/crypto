@@ -179,6 +179,14 @@ startup=recovery 동일경로(crash-only 성격)는 사실상 구현됨 — 계�
 
 ## Part D — 로드맵 + 모델 3-티어 분배
 
+> **진행 상태 보드**(각 컴포넌트 현 상태·다음 = active) = `pipeline/board/phase/PROGRESS.md`. 완료 로그 = `phase/DONE.md`. 본 Part D = 로드맵(무엇을·어떤 순서로) SSOT.
+
+### D-0. 운영 도리 (구 PHASE_STATUS "작업 방식" 승계 — 2026-07-06 은퇴)
+
+- **2단계 원칙**: Stage 1(이론적 완성 — 뼈대 + 살붙이기, 관찰모드 없이 실경로에 갈아끼움, 데이터로 미완성 방향 틀지 않음) → Stage 2(이론 완성 *후* 봇 데이터로 임계 세부 튜닝). 미완 상태에서 Stage 2로 내려가지 않는다(미완성 설계의 데이터=쓰레기).
+- **각 슬라이스 절차**: 자료조사(이중트랙) → 구현계획(flow/<comp>) → 구현(갈아엎기, 0-A) → 검수(2-lens REFUTE + /indie, S0만 차단) → 보완 → 검수. 상세 = [[feedback_standard_work_workflow]] / PRINCIPLES §7-8.
+- **불변 제약(코드 가드 4종)** = Part E. 그 외엔 "안전을 위해 관찰/지연/OFF" 하지 않는다 — 검증된 설계는 바로 실경로.
+
 ### D-1. 우선순위 로드맵 (의존성 순 — 상세: P0~P3 = 각 컴포넌트 plan.md "최종 아키텍처 정렬" 절 · P4 = infra/backtest/research.md 2026-07-05 절 · P5~P6 = 본 맵 스파인 D·B-2 표가 SSOT)
 
 | P | 캠페인 | 항목 | 트리거/선결 |

@@ -7,7 +7,7 @@
 - `AGENTS.md`
 - `pipeline/board/PHASE_STATUS.md`
 - `pipeline/board/PROJECT_FILE_INDEX.md`
-- `pipeline/board/PHASE_GATE_CHECKLISTS.md`
+- `docs/governance/PHASE_GATE_CHECKLISTS.md`
 - `pipeline/results/session_20260525_1201_phase_3a_signal_score_hook.md`
 - `bot.py`
 - `engine/learn/ai_native/signal_score_cache.py`
@@ -22,7 +22,7 @@
 3. Files changed:
 - `scripts/llm_action_ledger.py`
 - `tests/test_llm_action_ledger.py`
-- `pipeline/board/PHASE_GATE_CHECKLISTS.md`
+- `docs/governance/PHASE_GATE_CHECKLISTS.md`
 - `pipeline/board/PHASE_STATUS.md`
 - `pipeline/board/README.md`
 - `pipeline/board/PHASE_FILE_INDEX.md`

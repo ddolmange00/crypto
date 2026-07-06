@@ -1,13 +1,15 @@
 # CRYPTO_PROJECT — Claude 컨텍스트 가이드
 
 > Reference only: 본 파일은 과거 Claude 세션 컨텍스트 + 도메인 규칙이다.
-> 현재 세션 지침은 `AGENTS.md`, 현재 Phase 권위는 `pipeline/board/PHASE_STATUS.md`, 파일/문서 분류 기준은 `pipeline/board/PROJECT_FILE_INDEX.md`를 우선한다.
+> 현재 세션 지침은 `AGENTS.md`, **설계·목표 아키텍처·로드맵 권위는 `flow/SYSTEM_FLOW_MAP.md`, 진행상태는 `pipeline/board/phase/PROGRESS.md`**(2026-07-06 PHASE_STATUS 은퇴 승계), 파일/문서 분류 기준은 `pipeline/board/PROJECT_FILE_INDEX.md`를 우선한다.
 > 마지막 업데이트: 2026-07-02 (Codex 스택 완전 제거 → 검수 SSOT=`.claude/rules/review_stack.md` · paper=섀도우 기본 러너 재서술)
 
 ## ⭐ Session Bootstrap (2026-06-27 — 현 운영 체계)
 
 > **현 운영 SSOT (이것을 읽는다):**
-> 1. **Phase/설계 권위** = `pipeline/board/PHASE_STATUS.md` (현재 Phase·다음 작업).
+> 1. **설계·목표 아키텍처·로드맵(P0~P6)·운영도리·안전불변식 권위** = `flow/SYSTEM_FLOW_MAP.md` (Part A~E).
+>    **진행상태(컴포넌트 현 상태·다음 작업)** = `pipeline/board/phase/PROGRESS.md` (+ `phase/{DONE,DETAIL}.md`).
+>    *(구 `PHASE_STATUS.md`는 2026-07-06 은퇴 → 위 둘로 단일화. 은퇴 tombstone 이 redirect.)*
 > 2. **슬라이스 작업** = `flow/<layer>/<pkg>.md` (조사·계획·구현 누적).
 > 3. **세션 증거** = `pipeline/results/session_*`.
 > 4. **영속 사실(메모리)** = 자동 recall 되는 memory 파일.
@@ -15,13 +17,13 @@
 >
 > **`project_brain/` = 휴면 아카이브 (2026-06-27 은퇴).** 과거 자율 OODA 뇌(state·knowledge·CHARTER·MISSION·306 ideas)는 외부 tar(`~/CRYPTO_project_brain_archive_20260627.tar.gz`)로 은퇴 — 더 읽지 않는다(skeleton-first 전환으로 superseded). **단 `project_brain/engine/`(범용 가드 POLICY/APPROVAL/EVOLUTION) + AUTHORITY/PROFILE/CHECKS 는 유지** — 아래 §0·검증게이트가 참조하는 도리다.
 > - 범용 행동원칙 상세 = `project_brain/engine/POLICY.md`(P1~P9). 승인 경계 = `project_brain/engine/APPROVAL.md`. 검증 = `project_brain/CHECKS.md`.
-> - backlog 이력 = `pipeline/board/REGISTRY.md`(동결). active backlog = PHASE_STATUS 보드.
+> - backlog 이력 = `pipeline/board/REGISTRY.md`(동결). active 진행 = `pipeline/board/phase/PROGRESS.md`.
 
 ## Session Bootstrap — Phase 운영 보드 (도메인 layer)
 
-현재 Phase와 다음 작업은 `pipeline/board/PHASE_STATUS.md`를 확인한다. 상세 IMP backlog history는 `pipeline/board/REGISTRY.md`(동결). 다른 세션의 완료 결과는 `pipeline/results/session_*`에 저장하고, Phase 갱신은 그 저장 결과와 실제 검증 근거를 기준으로만 한다.
+현재 진행상태와 다음 작업은 `pipeline/board/phase/PROGRESS.md`, 로드맵·설계는 `flow/SYSTEM_FLOW_MAP.md`를 확인한다(구 PHASE_STATUS 은퇴 승계). 상세 IMP backlog history는 `pipeline/board/REGISTRY.md`(동결). 다른 세션의 완료 결과는 `pipeline/results/session_*`에 저장하고, 진행 갱신은 그 저장 결과와 실제 검증 근거를 기준으로만 한다.
 
-`REGISTRY.md`, `docs/HANDOFF_CODEX.md`, 본 파일의 과거 Phase 번호는 active 실행 순서가 아니다. Phase 라벨이 충돌하면 `PHASE_STATUS.md`를 우선하고, 잔존 Phase 파일의 처리 상태는 `pipeline/board/PHASE_FILE_INDEX.md`를 확인한다.
+`REGISTRY.md`, `docs/HANDOFF_CODEX.md`, 본 파일의 과거 Phase 번호는 active 실행 순서가 아니다. 상태가 충돌하면 `phase/PROGRESS.md`(진행)·`flow/SYSTEM_FLOW_MAP.md`(설계)를 우선한다.
 
 ---
 
@@ -197,6 +199,7 @@ CRYPTO_SEQ_EV_MARGIN_LIMIT= ; CRYPTO_SEQ_EV_MARGIN_NOW= ; CRYPTO_EV_PWIN_CACHE_T
 CRYPTO_EV_PRIOR_TREND=0.505 ; CRYPTO_EV_PRIOR_REVERT=0.55 ; CRYPTO_EV_SHRINK_K=5000 ; CRYPTO_EV_SHRINK_K_SCALP=5000 ; CRYPTO_EV_TREND_EXTRA_ENGINES=   # ⚠️임시 un-gate(대표님 2026-07-05): 추세 스캘핑 알고리즘 미완성→낮은 페이퍼승률 조기차단 방지. 문헌값=PRIOR_TREND 0.40·k 150/70(알고리즘 보완+실측 후 복귀=차단 재도입). 상세 ENV_FLAGS_HISTORY
 # Multi-TF 엔진 (1m/3m/5m/15m + confluence)
 CRYPTO_MULTI_TF_ENABLED=1 ; CRYPTO_MTF_MIN_CONFLUENCE=2
+CRYPTO_LOWTF_HTF_ALIGN_ENABLED=1   # L1 추세진단(2026-07-06): 저TF 추세엔진(Scalp1m/Alma/Day5m)에 1h EMA20/50 정렬 게이트(역행 chop 진입 차단, Day15m 패턴). =0 rollback
 CRYPTO_SCALP_1M_ENABLED=1 ; CRYPTO_SCALP_1M_VOL_MULT=1.5 ; CRYPTO_SCALP_1M_RR_TARGET=1.5
 CRYPTO_SCALP_3M_ENABLED=1 ; CRYPTO_SCALP_3M_RSI_LOW=35.0 ; CRYPTO_SCALP_3M_RSI_HIGH=65.0 ; CRYPTO_SCALP_3M_RR_TARGET=1.5
 CRYPTO_DAY_5M_ENABLED=1 ; CRYPTO_DAY_5M_ST_PERIOD=10 ; CRYPTO_DAY_5M_ST_MULT=3.0 ; CRYPTO_DAY_5M_VOL_MULT=1.2 ; CRYPTO_DAY_5M_RR_TARGET=1.5

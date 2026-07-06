@@ -15,5 +15,5 @@
 
 > **📚 지식 자료(참고문헌 100선·차트분석 11원칙·5채널 리서치)는 aibrain 이관됨(2026-07-04)** → `~/aibrain/domains/invest/crypto/{references,research}`. 프로젝트엔 살아있는 최신(flow 설계·코드)만 둔다. 재사용 지식은 aibrain 백과사전에서 꺼내 쓴다.
 
-> **계획·진행 현황은 여기 아님** → 전역=[pipeline/board/PHASE_STATUS.md](../pipeline/board/PHASE_STATUS.md)
+> **계획·진행 현황은 여기 아님** → 전역=[pipeline/board/pipeline/board/phase/PROGRESS.md](../pipeline/board/pipeline/board/phase/PROGRESS.md)
 > (+phase/ 3뷰) · 엔진별 계획=[flow/README.md](../flow/README.md)(2026-06-20 engine/→flow/ 중앙화). docs/ 는 *지식·아키텍처 참조* 전용.

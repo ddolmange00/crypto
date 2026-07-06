@@ -8,7 +8,7 @@
 flowchart TD
   subgraph P0["0 · 세션 적재"]
     A0["자동주입<br/>CLAUDE.md · review_stack.md · MEMORY.md<br/>skills 목록 · .claude/agents 등록 · settings.json hooks 활성"]
-    A1["부트스트랩 읽기<br/>aibrain CHARTER→MISSION→AUTHORITY→STATUS→JOURNAL<br/>→ PHASE_STATUS.md → AGENTS.md"]
+    A1["부트스트랩 읽기<br/>aibrain CHARTER→MISSION→AUTHORITY→STATUS→JOURNAL<br/>→ pipeline/board/phase/PROGRESS.md → AGENTS.md"]
     A0 --> A1
   end
   subgraph P1["1 · 규칙 숙지"]
@@ -59,7 +59,7 @@ flowchart TD
   end
   subgraph AF["5 · 종료 후"]
     F1["session_result 기록 · 메모리/REGISTRY/backlog 갱신"]
-    F2["PHASE_STATUS 증거 있을 때만 · 보고 핵심요약(완료/리스크/차단/다음)"]
+    F2["phase/PROGRESS 증거 있을 때만 · 보고 핵심요약(완료/리스크/차단/다음)"]
   end
 
   P0 --> P1 --> P2

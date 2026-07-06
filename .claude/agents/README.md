@@ -30,7 +30,7 @@ prose.
 | `backtester` | +Bash | Run backtest.py/pytest, return numbers (no edits). Use after signal/risk/param changes needing numeric proof (PF/win rate/MDD) — distinct from quant-reviewer's formula REFUTE |
 | `qa` | +Bash | Run pytest/imports/kill-switch checks (no edits). Use after any implementation for regression confirmation (or lead runs directly) |
 | `coder` | +Edit/Write/Bash | Narrow-scope implementation from lead's file list |
-| `doc-curator` | Read/Edit/Write/Grep/Glob | Reconcile active docs (not PHASE_STATUS) |
+| `doc-curator` | Read/Edit/Write/Grep/Glob | Reconcile active docs (not phase/PROGRESS) |
 | `material-analyst` | +Write(intake)/Web | Mine source material → intake record |
 | `blog-writer` | +Write/Edit/Web | Draft posts from verified files |
 | `blog-reviewer` | Read/Grep/Glob | Fact-check a draft (read-only) |
@@ -61,7 +61,7 @@ prose.
   so adversarial S0/S1 verification goes to the **independent review stack**
   (`/deep-review` + `/indie-review` — local non-Claude model). See
   `.claude/rules/review_stack.md §1·§6`.
-- The lead session owns integration and `PHASE_STATUS.md`; never run two
+- The lead session owns integration and `pipeline/board/phase/PROGRESS.md`; never run two
   writing agents on the same file.
 - All agents inherit `CLAUDE.md` + `AGENTS.md` doctrine automatically and are
   additionally guarded by the PreToolUse safety hook.

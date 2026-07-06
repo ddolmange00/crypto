@@ -5,7 +5,7 @@
 
 2. Files inspected:
 - `pipeline/board/PHASE_STATUS.md`
-- `pipeline/board/PHASE_GATE_CHECKLISTS.md`
+- `docs/governance/PHASE_GATE_CHECKLISTS.md`
 - `pipeline/board/REGISTRY.md`
 - `engine/decide/signal/alt_gate.py`
 - `engine/decide/signal/alt_specific/alt_score.py`

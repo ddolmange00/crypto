@@ -22,7 +22,7 @@ and LLM action ledger review.
 ## Changed files
 
 - `pipeline/results/ROLE_OUTPUT_CONTRACT.md`: added the shared specialist-role output contract.
-- `pipeline/board/PHASE_GATE_CHECKLISTS.md`: added universal and phase-specific Done gates.
+- `docs/governance/PHASE_GATE_CHECKLISTS.md`: added universal and phase-specific Done gates.
 - `scripts/phase_gate_checklist.py`: added CLI parser for Phase gate checklist lookup.
 - `scripts/session_bootstrap.py`: added fresh-session operational briefing helper.
 - `scripts/llm_action_ledger.py`: added AI Native journal summary and validation helper.

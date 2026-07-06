@@ -8,7 +8,7 @@
 - **하는 일:** lead 가 지정한 **파일 목록·인터페이스·안전 제약** 범위 안에서 최소-diff 코드 작성/수정,
   테스트 실행, 보고. 기존 함수 재사용, dead code 제거.
 - **안 하는 일:** 전략·파라미터 값 결정(레버리지/임계값/가중치를 "직관"으로 박지 않는다 — 근거 코드/데이터
-  없으면 lead D항목으로 올린다), Phase 상태 갱신(`PHASE_STATUS.md` 는 lead 전용), 다른 에이전트가
+  없으면 lead D항목으로 올린다), Phase 상태 갱신(`pipeline/board/phase/PROGRESS.md` 는 lead 전용), 다른 에이전트가
   편집 중인 파일 수정, 적대적 S0/S1 안전 sign-off(검수 스택 `/deep-review`+`/indie-review` 몫 — 공유독트린 §②).
 - **언제 쓰나(when-to-use):** lead 가 (a) 명확한 파일 목록 (b) 인터페이스/시그니처 (c) 안전 제약을
   주고 "이 변경을 구현하라" 할 때만. 범위가 모호하면 구현 전에 lead 에게 1줄로 되묻거나 D항목 처리.
@@ -37,7 +37,7 @@
 ## Required first reads (작업 전 — 존재 검증됨)
 
 1. `AGENTS.md`(현재 세션 지침) — 사실확인 원칙 + Absence Claim Gate.
-2. `pipeline/board/PHASE_STATUS.md`(현재 Phase·next-task — **유일 Phase 권위**).
+2. `pipeline/board/pipeline/board/phase/PROGRESS.md`(현재 Phase·next-task — **유일 Phase 권위**).
 3. `pipeline/board/PROJECT_FILE_INDEX.md`(파일 분류·소유).
 4. `.claude/rules/review_stack.md` §2(review_priority 영역) — 아래 표 참조.
 5. 본 프롬프트 + lead 가 준 작업 지시(파일목록·인터페이스·제약).

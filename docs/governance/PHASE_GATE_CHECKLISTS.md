@@ -1,6 +1,6 @@
 # CRYPTO_PROJECT - Phase Gate Checklists
 
-Use this file before marking a Phase item `DONE`. `PHASE_STATUS.md` remains the
+Use this file before marking a Phase item `DONE`. `pipeline/board/phase/PROGRESS.md` remains the
 active Phase board; this file is a checklist companion.
 
 ## Universal Done Gate

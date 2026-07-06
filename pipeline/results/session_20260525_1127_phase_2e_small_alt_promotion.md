@@ -7,7 +7,7 @@
 - `AGENTS.md`
 - `pipeline/board/PHASE_STATUS.md`
 - `pipeline/board/PROJECT_FILE_INDEX.md`
-- `pipeline/board/PHASE_GATE_CHECKLISTS.md`
+- `docs/governance/PHASE_GATE_CHECKLISTS.md`
 - `pipeline/board/REGISTRY.md`
 - `pipeline/results/session_20260525_1114_phase_status_sync.md`
 - `pipeline/results/session_20260525_1042_phase_2d_small_alt_hard_gate.md`

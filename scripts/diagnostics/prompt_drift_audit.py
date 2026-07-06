@@ -60,7 +60,7 @@ RULES: Sequence[Rule] = (
         "stale_claude_section_reference",
         "error",
         re.compile(r"CLAUDE\.md\s*(§|section|섹션)"),
-        "Active prompts must reference AGENTS.md / PHASE_STATUS.md, not CLAUDE.md sections.",
+        "Active prompts must reference AGENTS.md / pipeline/board/phase/PROGRESS.md, not CLAUDE.md sections.",
     ),
     Rule(
         "embedded_old_round_brief",

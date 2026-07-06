@@ -1,37 +1,35 @@
-# Phase PROGRESS — 한눈에 진행도 (CRYPTO_PROJECT)
+# Phase PROGRESS — 현행 진행 보드 (CRYPTO_PROJECT)
 
-> 대표님 지시(2026-06-14): phase 기록을 3분류 — **PROGRESS(이 파일·한눈에)** / [DONE](DONE.md)(완료) / [DETAIL](DETAIL.md)(디테일).
-> ⚠️ active phase 권위 SSOT 는 여전히 `pipeline/board/PHASE_STATUS.md`. 본 3파일은 *뷰/인덱스*(중복 SSOT 금지 — 가리킬 뿐).
-> 갱신: 섹터/Phase 전환마다 이 보드 1줄 + DONE append + DETAIL 포인터.
+> **활성 진행상태 SSOT**(2026-07-06 PHASE_STATUS 은퇴 승계). 설계·목표 아키텍처·로드맵(P0~P6)·안전 불변식 =
+> `flow/SYSTEM_FLOW_MAP.md`(단일 권위). 컴포넌트별 상세 = `flow/<NN_component>/{structure,plan,research}.md`.
+> 완료 로그 = [DONE](DONE.md) · 디테일 포인터 = [DETAIL](DETAIL.md). 이 파일 = "지금 어디까지 왔나 + 다음"만.
+> 작업 방식(Stage1 이론완성→Stage2 데이터튜닝, 슬라이스 절차) = SYSTEM_FLOW_MAP Part D 운영도리 + `docs/governance/`.
 
-## 지금 무엇을 하고 있나 (2026-06-19)
-**활성 트랙 = 5컴포넌트 업그레이드 캠페인** (SSOT: [UPGRADE_MASTER_PLAN.md](../UPGRADE_MASTER_PLAN.md))
-깨끗해진 7계층 뼈대 위에서 각 컴포넌트를 *자료조사+설계+구현*으로 하나씩 A→A' 업그레이드.
-엔진별 상세 계획 = 각 `flow/<layer>/<pkg>.md`([flow/README](../../../flow/README.md) 인덱스, 2026-06-20 engine/→flow/ 이전). 본 phase = 전역 시퀀싱.
+## 컴포넌트 진행 (10-spine — 상세=SYSTEM_FLOW_MAP Part A-2·C)
 
-| 컴포넌트 | 상태 | 한 줄 (상세=엔진 README) |
-|---|---|---|
-| ① 시장분석 (Observe) | ✅ A→A' 완료 | 토대+A~E 슬라이스 완료. [flow/01_observe_market/structure.md](../../../flow/01_observe_market/structure.md) |
-| ② 차트패턴 (Scenario) | ✅ C-1~C-6 완료 | 방향=setup SSOT, signal_quality/scenario_classifier 등. [flow/04_strategy/structure.md](../../../flow/04_strategy/structure.md) |
-| **③ 지지저항 (Observe)** ← **활성** | 🔄 R-1~R-3 | ZoneStrength 배선·approach·forward검증(AUC0.49→R-4 필수). [flow/03_levels/structure.md](../../../flow/03_levels/structure.md) |
-| ③ 지지/저항 | 🟢 성숙 | TF_STYLE_SR P0~P4 라이브 관측 → P5 cohort. (analysis 내) |
-| ④ 진입발주 (Execution) | ⏳ 대기 | 6시나리오 S0/S1 검증완료. [engine/execute/execution](../../../engine/execute/execution/)·scenario·thesis |
-| ⑤ 포지션관리 (Manage) | 🔴 빈칸 | 전용 설계 없음. [engine/manage/manage](../../../engine/manage/manage/) |
-| ⑦ 학습 (Learning) | 🟡 부분 | Loop A 라이브, B/C 미가동. [engine/learn/review](../../../engine/learn/review/) |
+| # | 컴포넌트 | 상태 | 다음 |
+|---|---|---|---|
+| 01 | [observe_market](../../../flow/01_observe_market/) | ✅ A→A′ | regime SSOT 단일화·BTC앵커·소진축 |
+| 02 | [observe_symbol](../../../flow/02_observe_symbol/) | ✅ 라이브 | rate governor(심볼확장 선결) |
+| 03 | [levels](../../../flow/03_levels/) | ✅ 좌표 SSOT(1-a~1-e) | style별 squeeze/min_sl 분기 |
+| 04 | [strategy](../../../flow/04_strategy/) | 🔶 S1~S4 ✅ | **S5 rollup by_strategy** · S6 lifecycle · S7 S-fire |
+| 05 | [scenario](../../../flow/05_scenario/) | ✅ ZONE+STEP4+EV Stage-1 | 신호엔진 7군 재배치·좌표정밀화 |
+| 06 | [reactive](../../../flow/06_reactive/) | 🔶 WS 라이브 | 정식화 4슬라이스 |
+| 07 | [entry](../../../flow/07_entry/) | 🔶 EV Stage-1+2 ✅ | probe 5건·분위수 등급 정밀화 |
+| 08 | [risk](../../../flow/08_risk/) | ✅ 청산버퍼 게이트(P1) | 재검증 루프(F9)·전략 risk budget |
+| 09 | [manage](../../../flow/09_manage/) | ✅ ⑤ A→A′ | 불타기 되돌림·dup carve-out |
+| 10 | [learn](../../../flow/10_learn/) | ✅ WFA 게이트 | S5 rollup(04 공동)·WFA sign-off |
 
-**자율 빌드 루프**: 각 컴포넌트를 박사패널 2-pass 사이클(연구→구현→검수→보완→재검수)로 완성 후 다음.
+## 지금 무엇을 하고 있나 (2026-07-06)
 
-## 관리체계 (2026-06-14 신설 — 3/3 ✅)
-- ✅ 외부시스템 관리: [`ops/`](../../../ops/README.md) (대시보드·텔레그램 한눈에, 코드 비파괴 인덱싱)
-- ✅ Phase 3분할: PROGRESS(이파일)/DONE/DETAIL (PHASE_STATUS=권위 SSOT 유지)
-- ✅ 자료 분류: aibrain `knowledge/materials/MAT-###` + `_maps/Material-Index`(모듈/시스템별 Dataview) + `_material_template`(통제어휘). _inbox 2갈래(아이디어/자료) 흐름.
+- ✅ **추세 스캘핑 진단 + L1+L2 구조완성**(07/05 EV Stage-2 P2 후속) — HTF 정렬 게이트(Scalp1m/Alma/Day5m) +
+  scalp TP resolver SSOT + momentum fee floor. 2-lens S0=0, pytest 6009. 상세 =
+  [session_20260706](../../results/session_20260706_trend_scalp_rootcause_diagnosis.md).
+- ✅ **문서 거버넌스 정리**(2026-07-06) — PHASE_STATUS 은퇴→SYSTEM_FLOW_MAP+본 보드 단일화, 작업방식→docs/governance/,
+  완료문서→superseded, STRATEGY_LAYER_DESIGN(중복본) 삭제.
 
-## 직전 완료 트랙 (참고 — 상세 DONE.md)
-- **7계층 뼈대 정리 P1~P8+P7** (2026-06-19): bot.py 5740→1030줄, signal/analysis/execution 계층 분리,
-  risk→execution 의존역전. byte-identical·회귀0·Codex S0/S1=0. 지도=[[ARCHITECTURE_MAP_2026-06-17]].
-- **매매 재설계 R0~R6 / Phase 1.5 ThesisBuilder** (2026-06-14~): 뼈대 정리 + 5컴포넌트 캠페인으로 흡수·재편.
-  잔여 결정(키스톤 D-conf 등)·미배선은 해당 컴포넌트(④진입/⑦학습) 업그레이드에서 처리.
+## 다음 (대표님 방향 대기)
 
-## 다음 1~2 스텝
-1. ① 시장분석 슬라이스 C (confluence 6그룹 Score 교체, codex_required) — 박사 2-pass 사이클.
-2. 이어서 D(conviction 교체)·E(BTC anchor/ADX-Hurst/basis) → ② 차트패턴.
+- **Stage-2 실측**: 봇 ON → L1 게이트 後 추세 WR 재측정 → EV 문헌값(PRIOR_TREND 0.40) 복귀 판단.
+- **P3 되먹임 봉합**(SYSTEM_FLOW_MAP Part D): OrderRequest seam·S5 by_strategy rollup·F9 재검증 루프·전략 risk budget·DD↓Kelly.
+- 미해결 S2: EV p_win venue 소스=binance_virtual(가짜SL) 봉합.

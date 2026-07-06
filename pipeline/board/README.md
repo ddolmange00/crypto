@@ -1,68 +1,34 @@
-# improvements/ — 개선 아이디어 관리 폴더
+# pipeline/board/ — 운영 보드 (인덱스·이력·레퍼런스)
 
-## 구조
+> 2026-07-06 재편: phase/plan 설계 문서 산재 정리 + PHASE_STATUS 은퇴. 이 폴더 = **인덱스·backlog 이력·
+> env/도구 레퍼런스**만. 활성 설계·진행상태·작업방식은 아래 SSOT로 이관.
 
-```
-improvements/
-  PHASE_STATUS.md      ← 현재 실행 Phase + 다음 작업 (운영 보드, 우선 확인)
-  PHASE_FILE_INDEX.md  ← 잔존 Phase 문서 처리 상태/참고 우선순위
-  PROJECT_FILE_INDEX.md ← 프로젝트 파일/폴더 역할 + 정리 후보 분류
-  REGISTRY.md          ← 전체 아이디어 목록 + backlog Phase 배정 + 상태
-  README.md            ← 이 파일
-  ../material_intake/   ← 사용자가 준 자료에서 아이디어 추출/분류 기록
-  ../orchestrator.md     ← 작업 성격별 에이전트/역할 라우팅 가이드
-  ../prompts/researcher.md ← 구현 전 코드베이스/자료 조사 전담 프롬프트
-  ../prompts/material_idea_analyst.md ← 자료 분석/아이디어 도출용 재사용 프롬프트
-  ../prompts/blog_writer.md ← 블로그 글 생성용 프롬프트
-  ../prompts/blog_reviewer.md ← 블로그 초안 검수용 프롬프트
-  ../prompts/media_planner.md ← 블로그 미디어/다이어그램 기획 프롬프트
-  ../prompts/notion_publisher.md ← 노션 업로드/발행 프롬프트
-  ../blog/               ← 개발일지/블로그 초안과 발행본
-  ideas/
-    IMP-XXX_제목.md    ← 개별 아이디어 상세 스펙
-```
+## 현 운영 SSOT (여기 아님 — 가리킬 뿐)
 
-## 운영 기준
-
-- 현재 실행 Phase는 `PHASE_STATUS.md`만 기준으로 한다.
-- `REGISTRY.md`의 Phase 번호는 backlog 분류이며, active 실행 순서를 자동으로 대체하지 않는다.
-- `HANDOFF_CODEX.md`, `CLAUDE.md`, 과거 round/session 문서의 Phase 번호는 처리된 이력 또는 참고 자료다.
-- Phase 문서 간 충돌이 있으면 `PHASE_STATUS.md` → `PHASE_FILE_INDEX.md` → `REGISTRY.md` 순서로 판단한다.
-- 파일/폴더 용도나 삭제·보존 판단은 `PROJECT_FILE_INDEX.md`를 먼저 확인한다.
-- 사용자가 자료를 주면 `pipeline/material_intake/`에 먼저 source-based idea record를 남긴 뒤, 구체화된 아이디어만 `REGISTRY.md` 또는 `ideas/IMP-XXX_*.md`로 승격한다.
-
-## 사용 규칙
-
-1. **새 아이디어** → 먼저 `PHASE_STATUS.md`의 현재 Phase에 흡수 가능한지 판단
-2. **현재 Phase 밖 아이디어** → `REGISTRY.md` 미분류 대기 또는 적절한 backlog Phase에 추가
-3. **자료 기반 아이디어** → `pipeline/material_intake/YYYYMMDD_HHMM_<slug>.md`에 근거와 routing 기록
-4. **구체화 필요** → `ideas/IMP-XXX_제목.md` 개별 파일 작성
-5. **Phase 완료 후** → `PHASE_STATUS.md`를 먼저 갱신하고 필요 시 `REGISTRY.md` 상태를 ✅ 완료 또는 ❌ 기각으로 업데이트
-6. **기각 이유** → 개별 파일에 "기각 이유" 섹션 추가 후 보존
-
-## 현재 실행 순서 v2
-
-| 순서 | Phase | 상태 |
-|---|---|---|
-| 1 | Phase 0 - Runtime safety and testnet baseline | DONE |
-| 2 | Phase 1 - Entry signal, tier, risk, and logging foundation | DONE |
-| 3 | Phase 2 - Policy evidence and tier quality | DONE |
-| 4 | Phase 3 - LLM dynamic position manager operationalization | ACTIVE |
-| 5 | Phase 4 - Backtest/shadow fidelity and validation pipeline | PARTIAL |
-| 6 | Phase 5 - Execution hardening and exchange-native protection | PARTIAL |
-| 7 | Phase 6 - Data-driven self-evolution and policy tuning | BLOCKED |
-| 8 | Phase 7 - Cleanup, API adoption, and deferred infrastructure | DEFERRED |
-
-현재 바로 이어서 할 작업은 `PHASE_STATUS.md`의 `Current Work Queue`에 있는
-`Phase 3 paper-shadow dry-run evidence collection`다.
-
-## Legacy backlog Phase
-
-아래 표는 `REGISTRY.md`의 과거 backlog Phase 분류다. 현재 실행 순서가 아니다.
-
-| Registry Phase | 처리 상태 |
+| 무엇 | SSOT |
 |---|---|
-| 1~5 | 대부분 처리됨/기록 보존 |
-| 6~7 | 부분 처리됨, 운영 검증 대기 항목 포함 |
-| 8 | hook backlog reference. 현재 v2 Phase 3/4/5/7로 항목별 매핑 |
-| 9 | 현재 v2 Phase 6. 데이터 누적 후 진행 |
+| **설계·목표 아키텍처·로드맵(P0~P6)·운영도리·안전불변식** | `flow/SYSTEM_FLOW_MAP.md` (Part A~E, 단일 설계 권위) |
+| **진행상태(컴포넌트 현상태·다음)·완료 로그** | `pipeline/board/phase/{PROGRESS,DONE,DETAIL}.md` |
+| **엔진별 계획·설계·자료조사** | `flow/<NN_component>/{structure,plan,research}.md` |
+| **작업방식·거버넌스(문서배치·완료게이트)** | `docs/governance/` |
+| **세션 증거** | `pipeline/results/session_*` |
+
+## 이 폴더에 남는 것 (인덱스·이력·레퍼런스)
+
+| 파일 | 역할 |
+|---|---|
+| `phase/PROGRESS.md` · `DONE.md` · `DETAIL.md` | 진행 보드 / 완료 로그 / 디테일 포인터 (활성 진행 SSOT) |
+| `PROJECT_FILE_INDEX.md` | 레포 파일·폴더 역할 분류(읽기측) |
+| `ENV_FLAGS_HISTORY.md` | env 플래그 도입근거·이력 SSOT (CLAUDE.md §4 참조) |
+| `FLOW_RESTRUCTURE_MAP.md` | flow 10컴포넌트 재편 마스터맵 (10 structure.md 참조) |
+| `TOOLING_LEDGER.md` | 설치 도구·MCP·스킬 원장 |
+| `REGISTRY.md` (동결) | 과거 IMP backlog 이력 아카이브 (append-only, active 순서 아님) |
+| `PHASE_FILE_INDEX.md` | (레거시) 옛 Phase 라벨 처리상태 — 10컴포넌트 단일화로 대부분 obsolete |
+| `PHASE_STATUS.md` | **은퇴 tombstone** (2026-07-06 → SYSTEM_FLOW_MAP + phase/PROGRESS 로 redirect) |
+| `superseded/` · `reports/` | 은퇴 설계·완료 캠페인 아카이브 / 진단 리포트 |
+
+## 규칙
+
+- 새 문서 배치·가지치기 규칙 = `docs/governance/DOC_PLACEMENT.md`(쓰기측 SSOT). 완료 게이트 = `docs/governance/PHASE_GATE_CHECKLISTS.md`.
+- 진행 갱신은 저장된 세션결과 + 테스트 + 실파일 근거로만(의도만으로 완료 표기 금지). 서브에이전트는 phase 보드 직접 갱신 금지(lead 전용).
+- 새 아이디어 = SYSTEM_FLOW_MAP 로드맵에 흡수 가능한지 먼저 판단 → 아니면 REGISTRY(미분류) 또는 `ideas/IMP-XXX_*.md`.

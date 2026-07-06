@@ -11,7 +11,7 @@
 | 구조(모듈화) | [PIPELINE_RESTRUCTURE_PLAN.md](../PIPELINE_RESTRUCTURE_PLAN.md) |
 | 활성 backlog(AB) | `project_brain/state/backlog/` (SSOT) |
 | backlog 히스토리 | [REGISTRY.md](../REGISTRY.md) (동결 archive) |
-| active phase 권위 | [PHASE_STATUS.md](../PHASE_STATUS.md) (§Backlog By Phase·§Current Work Queue·§Deferred) |
+| active phase 권위 | [phase/PROGRESS.md](PROGRESS.md) (§Backlog By Phase·§Current Work Queue·§Deferred) |
 
 ## 잔존 작업 큐 (재설계, 우선순)
 1. **Phase 1.5 S3** — ThesisBuilder veto 실배선(scenario_queue dispatch, S1-fix revert 패턴 = 설계 §4-3). 🚦 대표님 D-conf/D5/D-side/D-ev 확인.

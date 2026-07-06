@@ -1,6 +1,6 @@
 # Session Result — 데이터 레이어 캠페인 D-2 + E 완료 (2026-06-28)
 
-> 봇 OFF 전제. SSOT = `pipeline/board/DATA_LAYER_AUDIT_REDESIGN.md`. tar 백업 `~/CRYPTO_data_archive_d2_20260628_044020.tar.gz`(40M, pre-D-2 v1 entry_decisions 원본 포함=복구가능).
+> 봇 OFF 전제. SSOT = `pipeline/board/superseded/DATA_LAYER_AUDIT_REDESIGN.md`. tar 백업 `~/CRYPTO_data_archive_d2_20260628_044020.tar.gz`(40M, pre-D-2 v1 entry_decisions 원본 포함=복구가능).
 
 ## 요약
 "데이터가 제일 중요"(대표님) 캠페인의 마지막 두 단계 **D-2(폴더 재분류) + E(양식 슬림화)** 완료 → 캠페인 A~E 전부 종료. 매매 런타임 안전 불변(2-lens REFUTE S0/S1=0).

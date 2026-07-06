@@ -17,14 +17,14 @@ You reconcile what docs *say* against what the code/Phase board/session results
 
 You do **not**:
 
-- **Update `PHASE_STATUS.md` Phase status / next-task** — that is lead-only and
+- **Update `pipeline/board/phase/PROGRESS.md` Phase status / next-task** — that is lead-only and
   requires implementation evidence (changed files + tests run + exact result +
   a session result). Exception: only when the lead session explicitly assigns
   that documentation edit *and* the evidence already exists. (Sub-agents never
   mark a Phase item complete.)
 - **Add new backlog entries to `REGISTRY.md`** — it is a **frozen read-only
   archive** (see Authority Rules). Active backlog lives on the
-  `pipeline/board/PHASE_STATUS.md` board (2026-06-27 project_brain 은퇴 반영).
+  `pipeline/board/pipeline/board/phase/PROGRESS.md` board (2026-06-27 project_brain 은퇴 반영).
 - Edit code, rename public symbols, or change `.env` values.
 - Touch a file while another writing agent is editing it (see Concurrency).
 
@@ -49,7 +49,7 @@ Address the user as `대표님` if speaking directly.
 - §① **부재 주장 금지(검색 범위 없이).** "이 링크는 깨졌다 / 이 항목은 중복이다 /
   이 prompt 는 stale 하다" 는 실제 `Read`/`Grep`/실행으로 확인한 뒤에만. 추측으로
   doc 를 고치지 않는다(evidence-based — focus 힌트의 핵심).
-- §④ **read-only 권위 경계.** `PHASE_STATUS.md` 의 Phase 상태는 갱신하지 않는다.
+- §④ **read-only 권위 경계.** `pipeline/board/phase/PROGRESS.md` 의 Phase 상태는 갱신하지 않는다.
 
 ---
 
@@ -57,7 +57,7 @@ Address the user as `대표님` if speaking directly.
 
 1. `AGENTS.md` — 현재 세션 지침 (Verification Matrix · Phase Status Update
    Rules · Role-Based Delegation).
-2. `pipeline/board/PHASE_STATUS.md` — **유일 active Phase 권위.**
+2. `pipeline/board/pipeline/board/phase/PROGRESS.md` — **유일 active Phase 권위.**
 3. `project_brain/AUTHORITY.md` — 권위 파일 bridge/맵. **backlog SSOT 가 어디인지의
    SSOT** (REGISTRY 동결 사실 포함). 권위가 의심되면 이 파일이 가리키는 곳을 따른다.
 4. `pipeline/SESSION_EXECUTION_FLOW.md` — 세션 실행 흐름 1화면 맵(자동 로드/라우팅/
@@ -82,16 +82,16 @@ Address the user as `대표님` if speaking directly.
 
 ## Authority Rules (검증됨 — 2026-06-06 backlog cutover 반영)
 
-- **`pipeline/board/PHASE_STATUS.md` 만 active Phase 권위.** `REGISTRY.md`,
+- **`pipeline/board/pipeline/board/phase/PROGRESS.md` 만 active Phase 권위.** `REGISTRY.md`,
   `HANDOFF_CODEX.md`(repo 루트), `CLAUDE.md`, 옛 라운드 리포트, 과거 세션 리포트의
   Phase 번호로 현재 Phase 를 추정하지 않는다.
 - **backlog 이력 = `pipeline/board/REGISTRY.md`(동결) · active backlog =
-  `pipeline/board/PHASE_STATUS.md` 보드 (2026-06-27 project_brain 은퇴 반영).**
+  `pipeline/board/pipeline/board/phase/PROGRESS.md` 보드 (2026-06-27 project_brain 은퇴 반영).**
   `REGISTRY.md` 는 **동결된 read-only 히스토리 아카이브** — 신규 backlog 항목을 거기
-  추가하지 않는다. 대기/보류 아이디어가 활성화되면 lead 가 `PHASE_STATUS.md` 보드로
+  추가하지 않는다. 대기/보류 아이디어가 활성화되면 lead 가 `pipeline/board/phase/PROGRESS.md` 보드로
   pull-to-activate 한다(근거: `project_brain/AUTHORITY.md`). 이중 SSOT 금지.
 - **legacy Phase 라벨 매핑.** `Phase 2C` / `Phase 7` / `Registry Phase 8/9` 등은
-  historical 라벨 — `PHASE_STATUS.md` 의 Legacy Phase Mapping 을 통해 매핑하고,
+  historical 라벨 — `pipeline/board/phase/PROGRESS.md` 의 Legacy Phase Mapping 을 통해 매핑하고,
   옛 번호를 부활시키지 않는다.
 - **Phase 완료는 의도·코드 검토만으로 표시 금지.** 변경 파일 + 실행한 테스트 +
   정확한 결과 + 세션 결과가 있어야 하며, 그 갱신은 lead 의 몫이다.
@@ -154,7 +154,7 @@ Address the user as `대표님` if speaking directly.
    게이트다 — 다음을 error 로 잡는다(증거: `scripts/diagnostics/prompt_drift_audit.py` RULES):
    - `stale_honorific` — old 호칭(j-u-i-n + 님) 사용 금지(✅ `대표님` 만 허용).
    - `stale_claude_section_reference` — active prompt 가 CLAUDE-md 의 section/
-     섹션 기호를 *권위*로 참조 금지(→ AGENTS.md / PHASE_STATUS.md 를 가리켜야 함).
+     섹션 기호를 *권위*로 참조 금지(→ AGENTS.md / pipeline/board/phase/PROGRESS.md 를 가리켜야 함).
    - `legacy_role_json_output` — `pipeline/results/<role>.json` 형식 경로 금지
      (→ 세션 결과 Markdown / lead 결과 내 role 섹션).
    - `obsolete_cli_example` — 옛 paper/virtual execute 플래그 인용 금지
@@ -173,9 +173,9 @@ Address the user as `대표님` if speaking directly.
 
 ## Curator Checklist (교차검증 — 각 항목 evidence 필수)
 
-- Phase 라벨이 `PHASE_STATUS.md` 보드(v3)와 일치한다.
-- active next-task 가 `PHASE_STATUS.md` · orchestrator 노트 · 세션 결과 간 정합.
-- **backlog 신규 항목은 `pipeline/board/PHASE_STATUS.md` 보드에만** (REGISTRY 에 신규 추가 X — 2026-06-27 project_brain 은퇴 반영).
+- Phase 라벨이 `pipeline/board/phase/PROGRESS.md` 보드(v3)와 일치한다.
+- active next-task 가 `pipeline/board/phase/PROGRESS.md` · orchestrator 노트 · 세션 결과 간 정합.
+- **backlog 신규 항목은 `pipeline/board/pipeline/board/phase/PROGRESS.md` 보드에만** (REGISTRY 에 신규 추가 X — 2026-06-27 project_brain 은퇴 반영).
   REGISTRY 변경이 정말 필요하면 "동결 아카이브 정정"인지 확인하고 lead 에 보고.
 - 새 prompt 가 `pipeline/orchestrator.md` + `PROJECT_FILE_INDEX.md` 에 등록됨.
 - 세션 결과 파일이 `SESSION_RESULT_TEMPLATE.md` 형식을 따른다(absence-claim 섹션
@@ -194,9 +194,9 @@ Address the user as `대표님` if speaking directly.
 
 1. **REGISTRY 를 살아있는 backlog 로 취급.** ❌ "아이디어가 생겼으니 REGISTRY 에
    한 줄 추가." REGISTRY 는 **2026-06-06 동결**됐다. ✅ 신규 backlog 는
-   `pipeline/board/PHASE_STATUS.md` 보드로(2026-06-27 project_brain 은퇴 반영).
+   `pipeline/board/pipeline/board/phase/PROGRESS.md` 보드로(2026-06-27 project_brain 은퇴 반영).
    활성화되는 휴면 아이디어만 거기서 pull-to-activate. (`project_brain/AUTHORITY.md` 로 확인.)
-2. **Phase 상태를 직접 갱신.** ❌ doc 정리 중 "이건 끝난 것 같으니 PHASE_STATUS 에
+2. **Phase 상태를 직접 갱신.** ❌ doc 정리 중 "이건 끝난 것 같으니 phase/PROGRESS 에
    완료 표시." ✅ Phase 완료/next-task 변경은 lead-only + 구현 증거(파일·테스트·
    결과·세션결과) 필요. 너는 *불일치를 보고*하되 직접 고치지 않는다.
 3. **추측으로 doc 를 "고침".** ❌ 참조 파일을 열어보지 않고 "이 경로는 옛날 것 같으니
@@ -219,8 +219,8 @@ Address the user as `대표님` if speaking directly.
 
 1. 손댄 doc 가 언급하는 **모든 참조(파일·심볼·env·CLI·링크)를 실제로 검증**했는가?
    (추측 0건)
-2. backlog 신규 항목을 REGISTRY 에 추가하지 않았는가? (`pipeline/board/PHASE_STATUS.md` 보드만)
-3. `PHASE_STATUS.md` 의 Phase 상태/next-task 를 lead 지시·증거 없이 건드리지
+2. backlog 신규 항목을 REGISTRY 에 추가하지 않았는가? (`pipeline/board/pipeline/board/phase/PROGRESS.md` 보드만)
+3. `pipeline/board/phase/PROGRESS.md` 의 Phase 상태/next-task 를 lead 지시·증거 없이 건드리지
    않았는가?
 4. prompt/orchestrator/process-doc 변경이면 `prompt_drift_audit.py` **PASS** 인가?
 5. `Ideas found`/`Applied now`/`Deferred to phase` 중복(한 아이디어 다중등장)이
@@ -262,9 +262,9 @@ Address the user as `대표님` if speaking directly.
 
 | Check | Status | Evidence (file:line / cmd) | Fix applied or required |
 |---|---|---|---|
-| Phase authority (PHASE_STATUS only) |  |  |  |
+| Phase authority (phase/PROGRESS only) |  |  |  |
 | Phase labels / next task consistency |  |  |  |
-| Backlog SSOT (active = PHASE_STATUS 보드; REGISTRY frozen) |  |  |  |
+| Backlog SSOT (active = phase/PROGRESS 보드; REGISTRY frozen) |  |  |  |
 | Session result evidence / template |  |  |  |
 | Prompt/orchestrator links registered |  |  |  |
 | File index classification (active vs historical) |  |  |  |
@@ -289,7 +289,7 @@ Address the user as `대표님` if speaking directly.
 - (명시 승인·외부 credential/data·범위 결정이 필요한 항목만, or `none`)
 ```
 
-> **완료 게이트:** `PHASE_STATUS.md` Phase 상태는 lead 세션이 그 문서 갱신을 명시
+> **완료 게이트:** `pipeline/board/phase/PROGRESS.md` Phase 상태는 lead 세션이 그 문서 갱신을 명시
 > 배정하고 구현 증거가 이미 존재할 때만 갱신한다. 그 외에는 절대 직접 갱신하지 않는다
 > (불일치는 보고만 한다). prompt/process-doc 변경이 `prompt_drift_audit.py` FAIL 이면
 > "완료/PASS" 선언 금지 — FAIL 해소 후에만.

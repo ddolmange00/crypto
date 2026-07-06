@@ -16,7 +16,7 @@ from typing import Dict, List, Optional, Sequence
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PHASE_STATUS = ROOT / "pipeline" / "board" / "PHASE_STATUS.md"
+PHASE_STATUS = ROOT / "pipeline" / "board" / "phase" / "PROGRESS.md"
 RESULTS_DIR = ROOT / "pipeline" / "results"
 SESSION_NAME_RE = re.compile(r"session_(\d{8})_(\d{4})")
 
@@ -70,7 +70,7 @@ def build_bootstrap(limit: int = 3) -> Dict[str, object]:
         "latest_session_results": latest,
         "required_first_reads": [
             "AGENTS.md",
-            "pipeline/board/PHASE_STATUS.md",
+            "pipeline/board/phase/PROGRESS.md",
             "pipeline/board/PROJECT_FILE_INDEX.md",
             "latest relevant pipeline/results/session_*",
         ],

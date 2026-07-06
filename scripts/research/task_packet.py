@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
 from scripts.diagnostics.impact_scope import classify_paths
 
 
-PHASE_STATUS = ROOT / "pipeline" / "board" / "PHASE_STATUS.md"
+PHASE_STATUS = ROOT / "pipeline" / "board" / "phase" / "PROGRESS.md"
 
 
 def parse_phase_status(text: str) -> Dict[str, str]:
