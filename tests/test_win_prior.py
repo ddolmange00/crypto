@@ -31,14 +31,15 @@ def test_is_trend_following_ssot():
 
 
 def test_ev_trend_extra_classifies_new_trend_engines():
-    """S2: polarity 집합 밖 추세형 엔진(TrendInitiation·AlBrooks2ndEntry)이 EV prior 에서 trend 로.
-
-    이전엔 revert prior(0.55)로 silent 완화되던 갭. _EV_TREND_EXTRA 로 봉합."""
+    """S2: polarity 집합 밖 추세형 엔진(TrendInitiation·AlBrooks2ndEntry·MTFConfluenceSwing)이
+    EV prior 에서 trend 로. 이전엔 revert prior(0.55)로 silent 완화되던 갭. _EV_TREND_EXTRA 로 봉합."""
     assert is_trend_following("TrendInitiation")
     assert is_trend_following("AlBrooks2ndEntry")
+    assert is_trend_following("MTFConfluenceSwing")   # L3-a(진단 2026-07-06 RC-5)
     # trend prior(임시 baseline 0.505, 구: 0.55 revert) — B 는 revert→trend 분류 교정이 요지
     assert setup_win_prior("TrendInitiation") == prior_trend()
     assert setup_win_prior("AlBrooks2ndEntry") == prior_trend()
+    assert setup_win_prior("MTFConfluenceSwing") == prior_trend()
     assert setup_win_prior("TrendInitiation") != prior_revert()
 
 

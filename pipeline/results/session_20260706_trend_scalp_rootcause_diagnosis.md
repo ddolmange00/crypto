@@ -50,6 +50,33 @@
 
 ---
 
+## 7-C. L3 (latent 봉합 + 학습 venue 교정, 2026-07-06 — 대표님 판정)
+
+**L3-a — MTFConfluenceSwing 추세 로스터 등재(RC-5)**: `win_prior._EV_TREND_EXTRA_DEFAULT`에 추가 →
+EV에서 revert prior(0.55) 오분류 제거(is_trend_following=True, setup_win_prior=trend). 1-line + 주석.
+
+**L3-b — 학습 venue = paper 고정(신규 S2 봉합)**: EV p_win·Kelly W가 `resolve_active_venue()`=런타임
+binance_virtual(가짜SL testnet net-R, IMP-352)에서 학습하던 것을 `resolve_learning_venue()` 신설(default
+paper·env `CRYPTO_LEARNING_VENUE` override·필터OFF=None)로 전환. 전환 지점 = win_prior(EV p_win) +
+trade_logger `get_pnl_r_history_by_signal` **모듈+인스턴스 양쪽**(라이브 Kelly=인스턴스) + status mirror.
+런타임/리포팅(dashboard·status)은 resolve_active_venue 유지.
+
+**검수(learning_loop 최중)**: 2-lens REFUTE(quant+safety) + /indie-review(deepseek, learning-loop focus).
+- ⭐**T1(S2, 양렌즈 accepted)**: 초기 diff가 **모듈레벨(테스트 전용) get_pnl_r_history_by_signal만 전환**,
+  라이브 Kelly=**인스턴스 메서드(trade_logger.py:1449)** 미전환 → EV(paper)/Kelly(bv) 이원화 상존.
+  **봉합 완료**: 인스턴스도 resolve_learning_venue + 가드 테스트(런타임 bv→학습 paper 확증·롤백 검증).
+- **T5(S2, 양렌즈)**: self_evolution(weapon_weights)·data_rollup·attribution 등 다른 학습경로 미전환 =
+  학습소스 부분 이원화. self_evolution=dry-run OFF라 라이브 무해 → docstring 범위 정직화(§3-J) +
+  **follow-up: 학습경로 venue 전수 통일**(CRYPTO_AINC_EVOLVE_DRY_RUN=0 배선 전).
+- T2(死나선)·T3(test-compat)·T6(lookahead)·T7(롤백) = rejected(견고). indie "lookahead S0" = 오탐(2-lens 반증).
+- **S0=0**. pytest **6011 passed**(+resolve_learning_venue·T1 가드).
+
+⚠️ **즉효 낮음(의도)**: paper trend 표본 극빈(TrendPullback n=3·Day5m n=2 < min_sample 20) → Kelly=fallback·
+EV=prior 폴백(안전). 즉 올바른 아키텍처지만 paper 데이터 축적하며 활성화(= "완성후 실측" 정합). 봇 paper
+가동으로 데이터 쌓여야 학습 실효. **Stage-2 실측 = 대표님 봇 가동 몫.**
+
+---
+
 ## 7-B. 구현 (대표님 판정 = L1+L2 함께 "구조 완성", 2026-07-06)
 
 **L1 — HTF 정렬 게이트 (RC-1 처방)** — 저TF 추세엔진에 1h EMA20/50 정렬 필터:

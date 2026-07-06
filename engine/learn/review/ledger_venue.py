@@ -72,10 +72,40 @@ def resolve_active_venue(env_path: Optional[Path] = None) -> Optional[str]:
 
     이 함수만 flag/env 를 읽는다(boundary). 반환값을 reconstruct_positions/
     build_learning_positions/filter_trades_by_venue 에 venue 로 명시 전달한다.
+
+    ⚠️ **런타임(reporting/display) 전용** — 학습·사이징(EV p_win·Kelly W)은 런타임 venue 가
+    binance_virtual(가짜SL testnet, IMP-352)일 때 무효 데이터를 학습하므로 `resolve_learning_venue`
+    를 쓴다(L3-b 진단 2026-07-06). 대시보드·리포트·status 는 런타임 실적 표시라 본 함수 유지.
     """
     if not ledger_venue_filter_enabled():
         return None
     return active_ledger_venue(env_path)
+
+
+def resolve_learning_venue(env_path: Optional[Path] = None) -> Optional[str]:
+    """학습·사이징(EV p_win·Kelly W) 전용 venue — **런타임 venue 와 분리**(L3-b 2026-07-06).
+
+    default = ``paper``(메인넷-가격 유효 성과 소스). binance_virtual net-R 은 가짜SL testnet
+    (IMP-352)이라 학습/사이징에 쓰지 않는다 — 런타임이 binance_virtual 이어도 학습은 paper 로
+    고정한다 — 이원화 방지: 라이브 EV=win_prior.resolve_entry_p_win · 라이브 Kelly=TradeLogger.
+    get_pnl_r_history_by_signal(인스턴스) **둘 다** 본 함수 사용(2-lens T1 검증). env `CRYPTO_LEARNING_VENUE`:
+    'active'=구 런타임 venue 폴백(롤백) · 'paper'/'binance_virtual'=명시 override.
+    필터 비활성(CRYPTO_LEDGER_VENUE_FILTER_ENABLED=0)=None(전체 — resolve_active_venue 와 동일 규율,
+    테스트/롤백 정합). paper 표본이 min_sample 미달이면 Kelly=fallback·EV=prior 폴백(死나선/공백 안전).
+
+    ⚠️ **범위 한정(§3-J, 2-lens T5)**: *진입 EV/Kelly* 만 전환. 다른 학습경로(self_evolution
+    weapon_weights·data_rollup 집계·attribution)는 아직 resolve_active_venue(런타임) 유지 = 학습소스
+    부분 이원화. self_evolution dry-run default(OFF)라 현재 라이브 무해하나, CRYPTO_AINC_EVOLVE_DRY_RUN=0
+    배선 전 이들도 본 함수로 통일 필요(follow-up: 학습경로 venue 전수 통일).
+    """
+    raw = os.getenv("CRYPTO_LEARNING_VENUE", "").strip().lower()
+    if raw == "active":
+        return resolve_active_venue(env_path)          # 롤백: 구 런타임 venue 동작
+    if raw in (PAPER, BINANCE_VIRTUAL):
+        return raw                                     # 명시 override
+    if not ledger_venue_filter_enabled():
+        return None                                    # 필터 OFF → 전체(테스트/롤백)
+    return PAPER                                        # default: 유효 성과 소스
 
 
 def filter_trades_by_venue(trades: List[dict], venue: Optional[str]) -> List[dict]:

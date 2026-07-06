@@ -681,14 +681,15 @@ def get_pnl_r_history_by_signal(
     """signal_name(engine_name) 기준 R배수 이력 — Kelly 동적 사이징 입력용.
 
     IMP-051 → IMP-304 → IMP-347: 포지션 단위(partial+full 병합) net-R(hygiene ON). `_r_history_from_positions` 위임.
-    IMP-354: active venue 만으로 R-history 구성(paper 활성 시 과거 binance_virtual net-R 미혼입).
+    IMP-354 → **L3-b(2026-07-06)**: 학습 venue = **resolve_learning_venue**(paper 고정) 로 R-history 구성 —
+    런타임 binance_virtual 가짜SL net-R(IMP-352)을 Kelly 사이징에 미혼입. EV p_win(win_prior)과 동일 SSOT.
     S5(P2-1): ``trade_style`` 지정 시 (signal, style) cell 분할 — cell 표본<min_sample 이면
     engine-pool 폴백(starve 회피). None=기존 engine-pool(byte-identical).
     """
-    from engine.learn.review.ledger_venue import resolve_active_venue
+    from engine.learn.review.ledger_venue import resolve_learning_venue
     return _r_history_from_positions(
         _load(), signal_name, limit=limit, symbol=symbol,
-        venue=resolve_active_venue(), trade_style=trade_style,
+        venue=resolve_learning_venue(), trade_style=trade_style,
     )
 
 
@@ -719,8 +720,8 @@ def get_pnl_r_history_status_by_signal(
         "require_trade_style": _kelly_rhistory_require_trade_style() if hygiene else False,
         "min_sample": kelly_min_sample(),
     }
-    from engine.learn.review.ledger_venue import resolve_active_venue
-    _venue = resolve_active_venue()  # IMP-354: Kelly R-history 와 동일 venue 기준
+    from engine.learn.review.ledger_venue import resolve_learning_venue
+    _venue = resolve_learning_venue()  # L3-b: Kelly R-history(get_pnl_r_history_by_signal)와 동일 venue
     try:
         all_pos = reconstruct_positions(trades, venue=_venue).positions
         status["n_reconstructed"] = len(all_pos)
@@ -1457,15 +1458,16 @@ class TradeLogger:
 
         IMP-051 → IMP-304: 포지션 단위(partial+full 병합) R — closer-단위 이중계상 차단.
         `_r_history_from_positions`(reconstructor SSOT) 위임.
-        IMP-354: 봇 런타임 Kelly 사이징의 실제 경로 — active venue 만으로 R-history 구성
-        (paper 활성 시 과거 binance_virtual net-R 미혼입, Codex S1).
+        IMP-354 → **L3-b(2026-07-06)**: 봇 런타임 Kelly 사이징의 실제 경로(pipeline.py:75) —
+        학습 venue = **resolve_learning_venue**(paper 고정). 런타임 binance_virtual 가짜SL net-R
+        (IMP-352)을 Kelly W 에 미혼입, EV p_win(win_prior)과 동일 SSOT(이원화 방지 — 2-lens T1 봉합).
         S5(P2-1): ``trade_style`` 지정 시 (signal, style) cell 분할 — cell 표본<min_sample 이면
         engine-pool 폴백. None=기존 거동(byte-identical).
         """
-        from engine.learn.review.ledger_venue import resolve_active_venue
+        from engine.learn.review.ledger_venue import resolve_learning_venue
         with self._lock:
             trades = self._load()
         return _r_history_from_positions(
             trades, signal_name, limit=limit, symbol=symbol,
-            venue=resolve_active_venue(), trade_style=trade_style,
+            venue=resolve_learning_venue(), trade_style=trade_style,
         )

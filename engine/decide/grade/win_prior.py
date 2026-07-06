@@ -22,10 +22,11 @@ EV = p_win×RR − (1−p_win)×1R (entry_quality_score) 의 p_win 을 **셋업 
 
 순수 함수(계산 only) + accessor(`resolve_entry_p_win` — engine_health TTL 캐시 로드, Stage-2 P2).
 
-## 정직화 lock (P2 probe 2026-07-05, plan.md §정직화)
-raw 실측(engine_health win_rate)은 **페이퍼 회계 기준** — touch-fill 상방편향(resting)·funding
-무청구 venue(swing 실거래 대비 0.05~0.5R 낙관). k prior 주도가 소표본·편향을 흡수하는
-것이 현 방어 — 실계좌 전환 전 cohort 보정 재검토(silent 금지).
+## 정직화 lock (P2 probe 2026-07-05 · L3-b venue 봉합 2026-07-06)
+raw 실측(engine_health win_rate)은 **페이퍼 회계 기준** — L3-b(resolve_learning_venue)로 학습
+venue=paper 고정(런타임 binance_virtual 가짜SL testnet net-R 학습 배제, IMP-352). 잔여 편향 =
+touch-fill 상방(resting)·funding 무청구(swing 실거래 대비 0.05~0.5R 낙관). k prior 주도가
+소표본·편향을 흡수하는 것이 현 방어 — 실계좌 전환 전 cohort 보정 재검토(silent 금지).
 
 ## ⚠️ 임시 baseline (대표님 2026-07-05 — 추세형 EV 차단 un-gate, env default 만·공식 불변)
 추세 스캘핑 알고리즘 **미완성** → 낮은 페이퍼 승률(raw≈0.36)로 조기 차단 방지. **문헌 정박값 =
@@ -82,9 +83,12 @@ def prior_revert() -> float:
 # 밖이라, EV 게이트에서 revert prior(0.55)로 silent 완화되던 갭을 봉합한다(각 trade_log 표본 존재).
 #   TrendInitiation  — 추세 초입 진입(crypto_engine_taxonomy: engine_name="TrendInitiation")
 #   AlBrooks2ndEntry — 손절 후 2차(추세 재개) 진입(engine_name="AlBrooks2ndEntry")
+#   MTFConfluenceSwing — 4h+1h HTF 정렬 pullback continuation(추세추종 로직, RR 2.5R high-RR).
+#     L3-a(진단 2026-07-06 RC-5): regime_engine_gate._TREND_ENGINES엔 있으나 여기/polarity엔
+#     미등재라 EV에서 revert prior(0.55) 오분류 → p_win 과대추정 봉합. engine_name="MTFConfluenceSwing".
 # ⭐ 신규 추세 엔진 등록 체크리스트: polarity(side gate)도 필요하면 regime_side_gate._TREND_FOLLOWING,
 #   EV prior 분류만 필요하면 여기(_EV_TREND_EXTRA). polarity 집합은 방향 게이트 소유라 함부로 추가 금지.
-_EV_TREND_EXTRA_DEFAULT = frozenset({"TrendInitiation", "AlBrooks2ndEntry"})
+_EV_TREND_EXTRA_DEFAULT = frozenset({"TrendInitiation", "AlBrooks2ndEntry", "MTFConfluenceSwing"})
 
 
 def _ev_trend_extra() -> frozenset:
@@ -155,7 +159,8 @@ def shrunk_p_win(engine: str, trade_style: str,
 
 
 # ── Stage-2 P2: p_win accessor (engine_health TTL 캐시 — 후보당 디스크 재읽기 금지) ──────────
-# 캐시 키 = active venue (kelly get_pnl_r_history_by_signal 과 동일 venue SSOT — IMP-354 정합).
+# 캐시 키 = learning venue(L3-b 2026-07-06: paper 고정, kelly get_pnl_r_history_by_signal 과 동일
+# resolve_learning_venue SSOT — 이원화 방지). 런타임 binance_virtual 가짜SL 은 학습에서 배제.
 _PWIN_CACHE: dict = {}   # venue -> (loaded_monotonic_ts, health_dict)
 
 
@@ -171,8 +176,10 @@ def _load_engine_health_cached() -> dict:
     로드 실패/데이터 없음 → 빈 dict(fail-soft — resolve_entry_p_win 이 setup prior 로 폴백).
     """
     try:
-        from engine.learn.review.ledger_venue import resolve_active_venue
-        venue = resolve_active_venue()
+        # L3-b(진단 2026-07-06): 학습 venue = paper 고정(런타임 binance_virtual 가짜SL 학습 차단).
+        # Kelly W(get_pnl_r_history_by_signal)와 동일 소스 유지(이원화 방지) — 둘 다 resolve_learning_venue.
+        from engine.learn.review.ledger_venue import resolve_learning_venue
+        venue = resolve_learning_venue()
     except Exception:  # noqa: BLE001 — venue 조회 실패도 fail-soft
         venue = "paper"
     now = time.monotonic()

@@ -13,6 +13,7 @@ from engine.learn.review.ledger_venue import (
     active_ledger_venue,
     filter_trades_by_venue,
     resolve_active_venue,
+    resolve_learning_venue,
 )
 from engine.learn.review.position_reconstructor import (
     build_learning_positions,
@@ -38,6 +39,27 @@ def test_active_ledger_venue_and_resolve(monkeypatch):
     assert resolve_active_venue() == "paper"
     monkeypatch.setenv("CRYPTO_LEDGER_VENUE_FILTER_ENABLED", "0")
     assert resolve_active_venue() is None  # 비활성 → 전체
+
+
+def test_resolve_learning_venue(monkeypatch):
+    """L3-b(2026-07-06): 학습 venue = paper 고정(런타임과 분리). EV p_win·Kelly W 공용 SSOT."""
+    monkeypatch.delenv("CRYPTO_LEARNING_VENUE", raising=False)
+    monkeypatch.setenv("CRYPTO_BROKER", "binance_virtual")   # 런타임 = testnet(가짜SL)
+    monkeypatch.setenv("CRYPTO_LEDGER_VENUE_FILTER_ENABLED", "1")
+    # 핵심: 런타임 binance_virtual 이어도 학습은 paper 로 분리
+    assert resolve_active_venue() == "binance_virtual"
+    assert resolve_learning_venue() == "paper"
+    # 롤백: CRYPTO_LEARNING_VENUE=active → 구 런타임 venue 동작
+    monkeypatch.setenv("CRYPTO_LEARNING_VENUE", "active")
+    assert resolve_learning_venue() == "binance_virtual"
+    # 명시 override
+    monkeypatch.setenv("CRYPTO_LEARNING_VENUE", "paper")
+    assert resolve_learning_venue() == "paper"
+    # 필터 OFF(테스트 기본·롤백) → None(전체), resolve_active_venue 와 동일 규율
+    monkeypatch.delenv("CRYPTO_LEARNING_VENUE", raising=False)
+    monkeypatch.setenv("CRYPTO_LEDGER_VENUE_FILTER_ENABLED", "0")
+    assert resolve_learning_venue() is None
+    assert resolve_active_venue() is None
 
 
 def _mixed_log(tmp_path):
@@ -103,6 +125,24 @@ def test_instance_kelly_rhistory_venue_isolation(tmp_path, monkeypatch):
     # 필터 OFF → 전체(2개)
     monkeypatch.setenv("CRYPTO_LEDGER_VENUE_FILTER_ENABLED", "0")
     assert len(tl.get_pnl_r_history_by_signal("Eng")) == 2
+
+
+def test_instance_kelly_uses_learning_venue_not_runtime(tmp_path, monkeypatch):
+    """L3-b(2026-07-06, 2-lens T1): 라이브 Kelly instance method 는 **런타임 venue 가 binance_virtual
+    이어도** 학습은 paper(resolve_learning_venue)로 — 가짜SL testnet net-R 미혼입. EV p_win 과 동일 SSOT."""
+    monkeypatch.setenv("CRYPTO_LEDGER_VENUE_FILTER_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_KELLY_RHISTORY_HYGIENE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_BROKER", "binance_virtual")   # 런타임 = testnet(가짜SL)
+    monkeypatch.delenv("CRYPTO_LEARNING_VENUE", raising=False)
+    tl = TradeLogger(log_path=tmp_path / "trade_log.json")
+    _mixed_log(tmp_path)   # paper 승리(+) + binance_virtual 손실(가짜SL) 동일 ledger
+    # 런타임 bv 이지만 학습 venue=paper → paper 승리 1개만(binance_virtual 손실 제외)
+    r = tl.get_pnl_r_history_by_signal("Eng")
+    assert len(r) == 1 and r[0] > 0
+    # 롤백: CRYPTO_LEARNING_VENUE=active → 구 런타임(bv) 학습 = binance_virtual 손실만
+    monkeypatch.setenv("CRYPTO_LEARNING_VENUE", "active")
+    r_rb = tl.get_pnl_r_history_by_signal("Eng")
+    assert len(r_rb) == 1 and r_rb[0] < 0   # binance_virtual 손실
 
 
 def test_close_matching_no_cross_venue(tmp_path):
