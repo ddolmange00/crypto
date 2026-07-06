@@ -847,6 +847,56 @@ def test_order_request_carries_strategy_tags():
     assert bare.strategy_id == "" and bare.fire_mode == ""
 
 
+def _capture_order_request(monkeypatch, tmp_path):
+    """execute_signal 이 조립해 리스크 게이트(evaluate_order)로 넘기는 OrderRequest 캡처.
+    evaluate_order 는 :982 지점 — 생성자(:933)+scenario replace(:972) 직후·submit(:1000) 직전
+    이라 broker 가 받는 request 와 동일 객체. 하류 게이트 통과 여부와 무관하게 seam 만 검증."""
+    executor, context = _s4_cap_harness(monkeypatch, tmp_path, {})
+    monkeypatch.setattr(
+        executor_module, "evaluate_entry_reprice",
+        lambda sig, risk_context, snapshot, *, enabled: RepriceResult(
+            REPRICE_OK, sig, live_ref=100.0, drift_bps=0.0,
+            threshold_bps=30.0, reason="test_ok"))
+    monkeypatch.setattr(executor, "_apply_seq_gate",
+                        lambda *a, **k: (None, 1.0, "ENTER_NOW"), raising=False)
+    # seq→construction 사이 게이트/사이징 passthrough(seam 만 격리 — 거동 검증 아님).
+    monkeypatch.setattr(executor, "_apply_low_vol_gate",
+                        lambda *a, **k: (None, 1.0), raising=False)
+    monkeypatch.setattr(executor, "_apply_over_extension_gate",
+                        lambda *a, **k: (None, 1.0), raising=False)
+    monkeypatch.setattr(executor, "_apply_fee_edge_gate",
+                        lambda *a, **k: None, raising=False)
+    monkeypatch.setattr(executor, "_position_size",
+                        lambda *a, **k: 0.1, raising=False)
+    captured = []
+    real_eval = executor._risk_engine.evaluate_order
+    monkeypatch.setattr(
+        executor._risk_engine, "evaluate_order",
+        lambda request, ctx: captured.append(request) or real_eval(request, ctx),
+        raising=False)
+    return executor, context, captured
+
+
+def test_execute_signal_carries_strategy_id_to_order_request(monkeypatch, tmp_path):
+    """P3-1: 발화 소유 strategy_id/fire_mode 가 OrderRequest 생성자 seam 으로 carry(broker→Position 토대)."""
+    executor, context, captured = _capture_order_request(monkeypatch, tmp_path)
+    sig = TradeSignal(symbol="BTCUSDT", side="long", entry_price=100, stop_loss=95,
+                      take_profit_1=105, take_profit_2=110, reason="t", analysis_score=85,
+                      strategy_id="A_pullback_swing", fire_mode="E")
+    executor.execute_signal(sig, context)
+    assert captured, "evaluate_order 미도달(생성자 상류 차단?)"
+    assert captured[0].strategy_id == "A_pullback_swing"
+    assert captured[0].fire_mode == "E"
+
+
+def test_execute_signal_untagged_order_request_defaults_empty(monkeypatch, tmp_path):
+    """미태깅 signal → OrderRequest.strategy_id/fire_mode == "" (거동 무변경)."""
+    executor, context, captured = _capture_order_request(monkeypatch, tmp_path)
+    executor.execute_signal(_signal(), context)   # _signal() = strategy_id/fire_mode 미설정
+    assert captured and captured[0].strategy_id == ""
+    assert captured[0].fire_mode == ""
+
+
 def _seq_gate_captures_engine(monkeypatch, tmp_path, signal):
     """_apply_seq_gate 가 resolve_entry_p_win 에 넘기는 엔진 키를 캡처(A: source_engine SSOT)."""
     import engine.decide.grade.win_prior as _wp

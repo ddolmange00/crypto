@@ -953,6 +953,10 @@ class Executor:
             regime=_grade_regime,
             # S4 (전략층, §5.6-8): 발화 소유 태그 carry → broker 가 Position 으로 복사·영속.
             # S5 rollup by_strategy 귀속 + 전략 max_concurrent 집계의 토대. 미태깅은 ""(무영향).
+            # P3-1: 단일 조립점 정합 — signal(위 replace, 스코프 내)의 birth 태그를
+            # 생성자에서 직접 carry. 미태깅 signal = ""(broker getattr 폴백과 거동 동일).
+            strategy_id=getattr(signal, "strategy_id", "") or "",
+            fire_mode=getattr(signal, "fire_mode", "") or "",
         )
         # Overhaul P3 (2026-06-12, observe-only): zone 시나리오 구조좌표를 진입 request 에 동반 기록.
         # **유일 populate 사이트** — risk gate(아래) 前·broker submit 前이라 Position 까지 persist 되되
@@ -1392,6 +1396,8 @@ class Executor:
                 signal_engine=getattr(signal, "engine_name", "") or "",
                 decision_id=getattr(signal, "decision_id", "") or "",
                 ttl_deadline_ms=ttl_ms, submit_fn=_submit_fn,
+                strategy_id=getattr(signal, "strategy_id", "") or "",
+                fire_mode=getattr(signal, "fire_mode", "") or "",
             )
             if self._journal is not None:
                 try:

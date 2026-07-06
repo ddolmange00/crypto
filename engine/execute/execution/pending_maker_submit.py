@@ -61,6 +61,8 @@ def submit_post_only_limit_and_reserve(
     decision_id: Optional[str],
     ttl_deadline_ms: Optional[int],
     submit_fn: Callable[[OrderRequest], Any],
+    strategy_id: str = "",
+    fire_mode: str = "",
 ) -> MakerSubmitResult:
     """post-only LIMIT reserve→submit→registry transition. submit_fn(OrderRequest)→OrderResult."""
     side_str = "BUY" if side == OrderSide.BUY else "SELL"
@@ -93,6 +95,10 @@ def submit_post_only_limit_and_reserve(
         price=limit_price, post_only=True, leverage=int(leverage),
         stop_loss=stop_loss, take_profit=take_profit_1, take_profit_2=take_profit_2,
         signal_engine=signal_engine or "", client_order_id=client_order_id,
+        # P3-1: leg2 재발주도 birth 태그 carry(signal_engine 선례 동일). 정상 leg2 체결은
+        # parent add-on(broker 가 leg1 태그 보존)이라 무영향, leg1 부재 즉시-fresh-open 엣지만 태깅.
+        strategy_id=strategy_id or "",
+        fire_mode=fire_mode or "",
     )
     try:
         result = submit_fn(request)

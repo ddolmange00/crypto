@@ -91,3 +91,22 @@ def test_immediate_fill_left_for_lifecycle(tmp_path):
     # lifecycle 이 get_order 로 FILLED 확인 후 귀속/종결.
     rec = reg.get("leg2-1")
     assert rec.status == STATUS_WORKING and rec.order_id == 777
+
+
+def test_leg2_carries_birth_strategy_id(tmp_path):
+    # P3-1: birth strategy_id/fire_mode 가 leg2 재발주 OrderRequest 로 carry(signal_engine 선례 동일).
+    reg = _reg(tmp_path)
+    submitted = []
+    _submit(reg, lambda req: submitted.append(req) or _result(OrderStatus.NEW, "555"),
+            strategy_id="A_pullback_swing", fire_mode="E")
+    assert submitted[0].strategy_id == "A_pullback_swing"
+    assert submitted[0].fire_mode == "E"
+
+
+def test_leg2_untagged_strategy_id_defaults_empty(tmp_path):
+    # 미태깅(default) → "" (무영향, broker getattr 폴백과 거동 동일).
+    reg = _reg(tmp_path)
+    submitted = []
+    _submit(reg, lambda req: submitted.append(req) or _result(OrderStatus.NEW, "555"))
+    assert submitted[0].strategy_id == ""
+    assert submitted[0].fire_mode == ""
