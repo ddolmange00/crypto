@@ -44,9 +44,10 @@
 [09 Manage]      PositionMonitor.check_and_act(position_monitor.py:241) — TP/SL·thesis 무효화 청산(S4)
                  ·구조 SL backstop(S5)·trail·partial + LLM 제안(action_executor 결정론 가드)
 [10 Learn]       trade_logger → reconstruct(net-R SSOT) → attribution·weapon_weights(라이브 적용)·data_rollup
+                 (학습·성과분석 venue = **paper 고정** `resolve_learning_venue`, L3-b/T5 — 가짜SL testnet 학습배제)
 ```
 
-**EV 축 (2026-07 개편, 이전판 미반영분)**: enqueue(`zone_scenario.py:355`)와 fire(`thesis_builder.py:246`)가 **동일 `is_negative_ev` SSOT** — RR 하드컷은 EV(승률×RR) 축으로 재표현됨(커밋 656d091·0aa8f3d). 승률 prior shrinkage 헬퍼(`win_prior.py`)는 계산-only, 진입 미배선(Stage-2).
+**EV 축 (2026-07 개편)**: enqueue(`zone_scenario.py:355`)와 fire(`thesis_builder.py:246`)가 **동일 `is_negative_ev` SSOT** — RR 하드컷은 EV(승률×RR) 축으로 재표현(656d091·0aa8f3d). 승률 prior shrinkage(`win_prior.py`)는 **enqueue·fire·seq 3점 배선 완료**(P2, 38f543e) — `resolve_entry_p_win`이 engine_health(**학습 venue=paper 고정**, L3-b/T5)에서 shrunk_p_win 주입. ⚠️**추세형 EV 차단은 알고리즘 미완성으로 임시 un-gate**(대표님 판정, `win_prior` env default 만): **추세 스캘핑 보완 완료(2026-07-06 커밋 `ff48618`~`846b010`)** — L1 HTF 정렬 게이트(Scalp1m/Alma/Day5m)·L2 scalp TP resolver SSOT·L3-a MTFConfluence 추세등재·L3-b+T5 학습 venue=paper. **다음=Stage-2 실측(봇 paper 가동)→문헌값(PRIOR_TREND 0.40·k150/70) 복귀=EV 추세 차단 재도입**. 상세=`pipeline/results/session_20260706_*` · 07/10 plan.md.
 
 ### A-3. 상태 영속·복구 (재시작 계약)
 
@@ -193,7 +194,7 @@ startup=recovery 동일경로(crash-only 성격)는 사실상 구현됨 — 계�
 |---|---|---|---|
 | **P0** | 문서 무결성 | ✅ **완료(2026-07-05)** — ①dangling 교정(마스터맵 10건 Sonnet + 부재 9종 재포인팅 판정·집행 Fable/Opus, §d 흡수 포함) ②infra plan 라벨 정정(Sonnet 7건) ③spine 10컴포넌트 단일화(PHASE_STATUS 승계, lead) ④W6 drift 정정(≈605 실측) | ✅ |
 | **P1** | 안전 선결 | ✅ **완료(2026-07-05)** — F1 게이트 구현+3차 보완(NaN class·lev1 short·IMP-362 정합), 3채널 검수 S0=0, 상세 = 08 plan | ✅ (레버리지 상향 잠금 해제 조건 충족) |
-| **P2** | 현 트랙 완주 | 07 EV Stage-2(k=EPV/VHM 정박·분위수 등급·seq p_win) + **uncertain probe 5건**(resting fill·funding drag·HTF shift·LLM 시점정합·STOP/TP 재무장). prior 파라미터 검증 = 스파인 C 판정(② 라이브 cohort) 준수 | 진행 중 |
+| **P2** | 현 트랙 완주 | 07 EV Stage-2(k·분위수·seq p_win 배선) ✅(38f543e). **추세 스캘핑 보완 완료(2026-07-06)**: L1 HTF 게이트·L2 scalp TP SSOT(`ff48618`)·L3 EV 추세등재+**학습 venue=paper**(`b077637`)·T5 학습경로 전수통일(`846b010`) — 전 검수 S0=0. 잔여 uncertain probe 5건(resting fill·funding drag·HTF shift·LLM 시점정합·STOP/TP 재무장). prior 파라미터 검증 = 스파인 C(② 라이브 cohort) | 🔶 코어 완료 · **Stage-2 실측 대기**(봇 paper 가동→문헌값 복귀=차단 재도입) |
 | **P3** | 되먹임 봉합 | ①OrderRequest seam(executor.py:933 급소#1) ②S5 by_strategy rollup ③F9 재검증 루프 ④전략 risk budget ⑤DD↑→Kelly fraction↓ 결합(스파인 B-⑤, 08 §a) | P2 후 |
 | **P4** | 검증 스파인 | 백테 최소 패리티(EV+risk_engine) → watcher/사이징 → fill 정직화 | P2 와 병행 가능 — 완성 시 prior 검증 ①승격(스파인 C 판정) |
 | **P5** | 운영 스파인 | ①슈퍼바이저+사망알림 ②rate governor ③reconciliation 계약 명문화 ④funnel 상류 ⑤F7 네트워크 kill 과민 완화 검토 | 심볼 확장 전 |
