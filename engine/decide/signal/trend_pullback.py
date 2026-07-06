@@ -256,9 +256,15 @@ class TrendPullbackSignalEngine:
             risk_per_unit = last.close - stop_loss
             if risk_per_unit <= 0:
                 return None
+            # L2 (진단 2026-07-06): scalp TP 도 resolver tp_mult SSOT 사용(swing 과 통일).
+            # 기존 하드코딩 1R/2R 은 resolver atr_tp1_mult 를 드롭 → RR 1:1(breakeven 50%)
+            # 저-WR 추세에 구조적 -EV. tp/sl 비율로 config-governed(YAML=Stage-2 tunable),
+            # fee floor 유지. (rr1≥1 이 정상 — YAML scalp tp1_mult≥sl_mult.)
+            rr1 = tp1_mult / max(sl_mult, 0.01)
+            rr2 = tp2_mult / max(sl_mult, 0.01)
             min_tp_dist = last.close * _MIN_SCALP_TP_FACTOR
-            take_profit_1 = max(last.close + risk_per_unit, last.close + min_tp_dist)
-            take_profit_2 = max(last.close + (2 * risk_per_unit), last.close + min_tp_dist * 2)
+            take_profit_1 = max(last.close + risk_per_unit * rr1, last.close + min_tp_dist)
+            take_profit_2 = max(last.close + risk_per_unit * rr2, last.close + min_tp_dist * 2)
 
         adjusted = apply_sltp_multiplier(
             entry_price=last.close,

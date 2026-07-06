@@ -45,6 +45,8 @@ from engine.decide.signal.multi_tf._common import (
     env_flag,
     env_float,
     env_int,
+    htf_trend_bias,
+    lowtf_htf_align_enabled,
 )
 from engine.decide.signal.trend_pullback import TradeSignal
 
@@ -155,6 +157,13 @@ class Scalp1mAlmaSignalEngine:
             return None
         if side == "short" and analysis.block_short:
             return None
+
+        # RC-1 (진단 2026-07-06): 1h 추세 역행 저TF 진입 차단(Scalp1m 과 동일 게이트).
+        # htf_bias None(1h 불충분/flat)=fail-open. 라이브에선 1h EMA20/50 정렬만 통과.
+        if lowtf_htf_align_enabled():
+            htf_bias = htf_trend_bias(snapshot.candles_1h)
+            if htf_bias is not None and side != htf_bias:
+                return None
 
         # Stochastic %K/%D cross 확인 (3,3 smoothing 기본)
         stoch_vals = stochastic_series(highs, lows, closes, self._stoch_period, 3, 3)

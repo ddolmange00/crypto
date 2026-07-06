@@ -33,6 +33,11 @@ _DEFAULT_VOL_MULT = 1.3
 _DEFAULT_ADX_MIN = 20.0
 _STOCH_OVERBOUGHT = 80.0
 _STOCH_OVERSOLD = 20.0
+# L2 (진단 2026-07-06): scalp fee floor + resolver TP SSOT (TrendPullback 동일 값).
+_MIN_SCALP_TP_FACTOR = 0.003          # 왕복 수수료(0.04%×2)×3 + 여유 ≈ 0.3%
+_DEFAULT_SL_MULT = 1.20               # resolver 실패 시 scalp 폴백(btc.scalp SSOT)
+_DEFAULT_TP1_MULT = 1.30
+_DEFAULT_TP2_MULT = 2.50
 
 from engine.decide.signal.threshold_resolver import resolve as _resolve_th
 
@@ -89,9 +94,21 @@ class MomentumBurstSignalEngine:
                 float(_th.get("adx_min", _DEFAULT_ADX_MIN)),
                 _DEFAULT_ADX_MIN,
             )
+            # L2 (진단 2026-07-06): TP 도 resolver SSOT (기존 하드코딩 RR 1:1 → config-governed RR).
+            _sl_mult = float(_th.get("atr_sl_mult", _DEFAULT_SL_MULT))
+            _tp1_mult = float(_th.get("atr_tp1_mult", _DEFAULT_TP1_MULT))
+            _tp2_mult = float(_th.get("atr_tp2_mult", _DEFAULT_TP2_MULT))
         except (ImportError, KeyError, ValueError, TypeError):
             _vol_mult = _DEFAULT_VOL_MULT
             _adx_min = _DEFAULT_ADX_MIN
+            _sl_mult, _tp1_mult, _tp2_mult = _DEFAULT_SL_MULT, _DEFAULT_TP1_MULT, _DEFAULT_TP2_MULT
+        # RR 비율 (reward:risk) = tp_mult/sl_mult — **무차원**이라 엔진 자체 risk 에 곱하면 그 비율의
+        # reward:risk 를 준다. MomentumBurst 는 SL=1.5×ATR(분출 생존 위해 의도적으로 resolver
+        # sl_mult 보다 넓음) → TP=1.5ATR×rr 로 reward:실risk=rr 유지(rr1≥1=breakeven≤50%, RR 1:1 탈피).
+        # ⚠️ latent(§3-J, 2-lens T5): 비율 분모(_sl_mult)≠실 SL(1.5ATR) — YAML tp_mult 재튜닝 시
+        # MomentumBurst 의 실 RR 도 함께 이동함을 인지(Stage-2 실측 확정 대상). rr1≥1=YAML 감사 보장.
+        _rr1 = _tp1_mult / max(_sl_mult, 0.01)
+        _rr2 = _tp2_mult / max(_sl_mult, 0.01)
 
         # 거래량 확인
         last = snapshot.candles_15m[-1]
@@ -124,8 +141,11 @@ class MomentumBurstSignalEngine:
             if sl >= entry:
                 return None
             risk = entry - sl
-            tp1 = entry + risk          # R:R 1:1
-            tp2 = entry + 2 * risk      # R:R 1:2
+            # L2 (진단 2026-07-06): config-governed RR(resolver) + fee floor
+            # (기존 RR 1:1 breakeven 50%·fee floor 부재 → 저-WR 추세 -EV 봉합).
+            min_tp = entry * _MIN_SCALP_TP_FACTOR
+            tp1 = max(entry + risk * _rr1, entry + min_tp)
+            tp2 = max(entry + risk * _rr2, entry + min_tp * 2)
             return TradeSignal(
                 symbol=snapshot.symbol,
                 side="long",
@@ -164,8 +184,10 @@ class MomentumBurstSignalEngine:
             if sl <= entry:
                 return None
             risk = sl - entry
-            tp1 = entry - risk
-            tp2 = entry - 2 * risk
+            # L2 (진단 2026-07-06): config-governed RR + fee floor (long 대칭).
+            min_tp = entry * _MIN_SCALP_TP_FACTOR
+            tp1 = min(entry - risk * _rr1, entry - min_tp)
+            tp2 = min(entry - risk * _rr2, entry - min_tp * 2)
             return TradeSignal(
                 symbol=snapshot.symbol,
                 side="short",

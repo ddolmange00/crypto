@@ -188,3 +188,47 @@ def test_imp329_day5m_profile_uses_supertrend_flip():
     assert "supertrend_flip" in prof.key_conditions
     assert "volume_confirm" in prof.key_conditions
     assert "volume_surge" not in prof.key_conditions  # 옛 부적합 단일조건 제거
+
+
+# ── RC-1 HTF 정렬 게이트 배선 검증 (진단 2026-07-06) ──────────────────────
+
+def _htf_candles(direction: str, n: int = 60):
+    out = []
+    for i in range(n):
+        p = 100.0 + (i * 0.3 if direction == "up" else -i * 0.3)
+        ts = _NOW - timedelta(hours=(n - i))
+        out.append(_candle(ts, p, p + 0.2, p - 0.2, p, 1000.0))
+    return out
+
+
+def _snapshot_htf(candles_15m, candles_1h, symbol="BTCUSDT"):
+    return MarketSnapshot(
+        symbol=symbol,
+        mark_price=candles_15m[-1].close,
+        funding_rate=0.0001,
+        candles_15m=candles_15m,
+        candles_1h=candles_1h,
+    )
+
+
+def test_htf_counter_1h_rejects_bull_flip():
+    """5m bull flip 이 1h 하락추세 역행 → RC-1 게이트 차단(배선 확인)."""
+    candles = _build_st_bull_flip_series()
+    snap = _snapshot_htf(candles, _htf_candles("down"))
+    engine = Day5mSignalEngine()
+    with patch("engine.decide.signal.multi_tf.day_5m_signal.analyze_snapshot",
+               return_value=_mock_analysis(score=60)):
+        sig = engine.evaluate(snap)
+    assert sig is None
+
+
+def test_htf_aligned_1h_allows_bull_flip():
+    """5m bull flip + 1h 상승추세 정렬 → 발화."""
+    candles = _build_st_bull_flip_series()
+    snap = _snapshot_htf(candles, _htf_candles("up"))
+    engine = Day5mSignalEngine()
+    with patch("engine.decide.signal.multi_tf.day_5m_signal.analyze_snapshot",
+               return_value=_mock_analysis(score=60)):
+        sig = engine.evaluate(snap)
+    assert sig is not None
+    assert sig.side == "long"

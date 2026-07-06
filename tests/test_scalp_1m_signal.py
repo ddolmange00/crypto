@@ -213,3 +213,86 @@ def test_env_flag_disables(monkeypatch):
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is None
+
+
+# ── RC-1 HTF 정렬 게이트 (진단 2026-07-06) ────────────────────────────────
+
+def _htf_candles(direction: str, n: int = 60):
+    """1h HTF 시리즈 (monotonic). direction='up'(EMA20>EMA50) | 'down'(EMA20<EMA50)."""
+    out = []
+    for i in range(n):
+        p = 100.0 + (i * 0.3 if direction == "up" else -i * 0.3)
+        ts = _NOW - timedelta(hours=(n - i))
+        out.append(_candle(ts, p, p + 0.2, p - 0.2, p, 1000.0))
+    return out
+
+
+def _snapshot_htf(candles_15m, candles_1h, symbol="BTCUSDT"):
+    return MarketSnapshot(
+        symbol=symbol,
+        mark_price=candles_15m[-1].close,
+        funding_rate=0.0001,
+        candles_15m=candles_15m,
+        candles_1h=candles_1h,
+    )
+
+
+def _bull_snap_with_htf(direction: str):
+    candles = _build_bull_cross_series()
+    last = candles[-1]
+    candles[-1] = _candle(last.timestamp, last.open, last.high, last.low, last.close, last.volume * 3.0)
+    return _snapshot_htf(candles, _htf_candles(direction))
+
+
+def test_htf_trend_bias_helper():
+    from engine.decide.signal.multi_tf._common import htf_trend_bias
+    assert htf_trend_bias(_htf_candles("up")) == "long"
+    assert htf_trend_bias(_htf_candles("down")) == "short"
+    assert htf_trend_bias([]) is None                    # 빈 → fail-open
+    assert htf_trend_bias(_htf_candles("up", n=40)) is None  # < 50봉 불충분 → fail-open
+
+
+def test_htf_aligned_1h_allows_long():
+    """1h 상승추세 + 1m bull cross = 정렬 → 발화."""
+    snap = _bull_snap_with_htf("up")
+    engine = Scalp1mSignalEngine()
+    with patch("engine.decide.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
+               return_value=_mock_analysis(score=60)):
+        sig = engine.evaluate(snap)
+    assert sig is not None
+    assert sig.side == "long"
+
+
+def test_htf_counter_1h_rejects_long():
+    """1h 하락추세 + 1m bull cross = 역행 chop 진입 → RC-1 차단."""
+    snap = _bull_snap_with_htf("down")
+    engine = Scalp1mSignalEngine()
+    with patch("engine.decide.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
+               return_value=_mock_analysis(score=60)):
+        sig = engine.evaluate(snap)
+    assert sig is None
+
+
+def test_htf_gate_flag_off_bypasses(monkeypatch):
+    """CRYPTO_LOWTF_HTF_ALIGN_ENABLED=0 → 게이트 무영향(rollback parity, 역행도 통과)."""
+    monkeypatch.setenv("CRYPTO_LOWTF_HTF_ALIGN_ENABLED", "0")
+    snap = _bull_snap_with_htf("down")
+    engine = Scalp1mSignalEngine()
+    with patch("engine.decide.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
+               return_value=_mock_analysis(score=60)):
+        sig = engine.evaluate(snap)
+    assert sig is not None
+    assert sig.side == "long"
+
+
+def test_htf_empty_1h_fail_open():
+    """1h 미공급(빈 리스트) → fail-open(기존 backtest/static 거동보존) → 발화."""
+    candles = _build_bull_cross_series()
+    last = candles[-1]
+    candles[-1] = _candle(last.timestamp, last.open, last.high, last.low, last.close, last.volume * 3.0)
+    snap = _snapshot_htf(candles, [])
+    engine = Scalp1mSignalEngine()
+    with patch("engine.decide.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
+               return_value=_mock_analysis(score=60)):
+        sig = engine.evaluate(snap)
+    assert sig is not None

@@ -258,9 +258,13 @@ class BreakdownSignalEngine:
             risk_per_unit = stop_loss - last.close
             if risk_per_unit <= 0:
                 return None
+            # L2 (진단 2026-07-06): scalp TP 도 resolver tp_mult SSOT 사용(swing·TrendPullback 통일).
+            # 기존 하드코딩 1R/2R 은 RR 1:1(breakeven 50%) 저-WR 추세 -EV. config-governed, fee floor 유지.
+            rr1 = tp1_mult / max(sl_mult, 0.01)
+            rr2 = tp2_mult / max(sl_mult, 0.01)
             min_tp_dist = last.close * _MIN_SCALP_TP_FACTOR
-            take_profit_1 = min(last.close - risk_per_unit, last.close - min_tp_dist)
-            take_profit_2 = min(last.close - (2 * risk_per_unit), last.close - min_tp_dist * 2)
+            take_profit_1 = min(last.close - risk_per_unit * rr1, last.close - min_tp_dist)
+            take_profit_2 = min(last.close - risk_per_unit * rr2, last.close - min_tp_dist * 2)
 
         adjusted = apply_sltp_multiplier(
             entry_price=last.close,

@@ -179,3 +179,58 @@ def test_min_bars_check(monkeypatch):
     snap = _snap(cs)
     eng = Scalp1mAlmaSignalEngine()
     assert eng.evaluate(snap) is None
+
+
+# ── RC-1 HTF 정렬 게이트 배선 검증 (진단 2026-07-06) ──────────────────────
+
+def _htf_1h(direction: str, n: int = 60) -> List[Candle]:
+    now = datetime.now(timezone.utc)
+    out = []
+    for i in range(n):
+        p = 100.0 + (i * 0.3 if direction == "up" else -i * 0.3)
+        out.append(Candle(timestamp=now - timedelta(hours=(n - i)),
+                          open=p, high=p + 0.2, low=p - 0.2, close=p, volume=1000.0))
+    return out
+
+
+def _snap_htf(candles_1m: List[Candle], candles_1h: List[Candle],
+              symbol: str = "BTCUSDT") -> MarketSnapshot:
+    return MarketSnapshot(
+        symbol=symbol,
+        mark_price=candles_1m[-1].close,
+        funding_rate=0.0001,
+        candles_1m=candles_1m,
+        candles_15m=candles_1m,
+        candles_1h=candles_1h,
+    )
+
+
+def test_htf_gate_invoked_and_blocks_in_alma(monkeypatch):
+    """RC-1 게이트 배선 확인(견고) — Scalp1mAlma 는 ALMA 돌파+%K<80 동시성이 tight 해
+    완전 발화 fixture 가 비현실적(기존 테스트도 방어적). 대신 ALMA breakout 을 통과하는
+    _candles_bull 로 게이트 라인 도달을 보장하고, htf_trend_bias 를 counter('short')로 패치해
+    (1) 게이트가 실제 호출되는지 (2) 역행 시 None 반환하는지 확증한다."""
+    from unittest.mock import MagicMock, patch
+    monkeypatch.setenv("CRYPTO_ALMA_STOCH_ENABLED", "1")
+
+    def _nonblock():
+        v = MagicMock(); v.sltp_multiplier = 1.0
+        a = MagicMock(); a.verdict = "ALLOW_LONG"; a.score = 60; a.reasons = ()
+        a.volatility = v; a.block_long = False; a.block_short = False
+        return a
+
+    called = {"hit": False}
+
+    def _fake_bias(candles_1h, *a, **kw):
+        called["hit"] = True
+        return "short"  # long 신호와 역행 → 게이트 차단 유도
+
+    bull = _candles_bull()  # ALMA breakout=True → 게이트 라인 도달 보장
+    eng = Scalp1mAlmaSignalEngine()
+    with patch("engine.decide.signal.multi_tf.scalp_1m_alma_signal.analyze_snapshot",
+               return_value=_nonblock()), \
+         patch("engine.decide.signal.multi_tf.scalp_1m_alma_signal.htf_trend_bias",
+               side_effect=_fake_bias):
+        sig = eng.evaluate(_snap_htf(bull, _htf_1h("up")))
+    assert called["hit"], "HTF 게이트가 Scalp1mAlma evaluate 경로에서 호출되지 않음(배선 누락)"
+    assert sig is None, "counter HTF bias 인데 신호 차단 안 됨"

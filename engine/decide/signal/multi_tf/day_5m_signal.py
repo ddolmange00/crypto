@@ -37,6 +37,8 @@ from engine.decide.signal.multi_tf._common import (
     env_flag,
     env_float,
     env_int,
+    htf_trend_bias,
+    lowtf_htf_align_enabled,
 )
 from engine.decide.signal.trend_pullback import TradeSignal
 
@@ -212,6 +214,13 @@ class Day5mSignalEngine:
             return None
         if side == "short" and analysis.block_short:
             return None
+
+        # RC-1 (진단 2026-07-06): 5m Supertrend flip 이 1h 추세 역행 시 chop whipsaw.
+        # htf_bias None(1h 불충분/flat)=fail-open. 라이브에선 1h EMA20/50 정렬만 통과.
+        if lowtf_htf_align_enabled():
+            htf_bias = htf_trend_bias(snapshot.candles_1h)
+            if htf_bias is not None and side != htf_bias:
+                return None
 
         volumes = [c.volume for c in candles]
         avg_vol = average_volume(volumes, _VOL_LOOKBACK)
