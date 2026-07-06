@@ -760,9 +760,9 @@ def load_clean_engine_cells(trades: Optional[list[dict]] = None) -> dict[str, di
         clean_stats_by_cell,
         reconstruct_positions,
     )
-    from engine.learn.review.ledger_venue import resolve_active_venue
-    # IMP-354: active venue 만으로 학습 셀 구성(paper 활성 시 과거 binance_virtual 미혼입).
-    res = reconstruct_positions(trades, venue=resolve_active_venue())
+    from engine.learn.review.ledger_venue import resolve_learning_venue
+    # IMP-354 → L3-b/T5(2026-07-06): 학습 venue=paper(resolve_learning_venue) 로 학습 셀 구성 — 런타임 binance_virtual 가짜SL 미혼입.
+    res = reconstruct_positions(trades, venue=resolve_learning_venue())
     # IMP-337 (S1-4 P4): window 필터 + fill_artifact 가드(괴리 과다 testnet 체결 제외).
     positions = apply_fill_artifact_guard(_filter_positions_by_window(res.positions))
     return clean_stats_by_cell(positions, by_regime=False)
@@ -793,13 +793,13 @@ def run_evolution_from_trades(
         reconstruct_positions,
     )
     _trades = trades if trades is not None else _read_trade_log()
-    from engine.learn.review.ledger_venue import resolve_active_venue
+    from engine.learn.review.ledger_venue import resolve_learning_venue
     # IMP-337 (S1-4 P4): window 필터 + fill_artifact 가드. digest 도 가드 후 집합 기준 — usable
     # evidence 가 진짜 학습 입력과 일치해야 watermark(no_new_evidence)가 정확.
-    # IMP-354: active venue prefilter(paper↔binance_virtual weapon delta 혼입 차단).
+    # IMP-354 → T5: 학습 venue(paper) prefilter — 가짜SL binance_virtual weapon delta 혼입 차단.
     positions = apply_fill_artifact_guard(
         _filter_positions_by_window(
-            reconstruct_positions(_trades, venue=resolve_active_venue()).positions
+            reconstruct_positions(_trades, venue=resolve_learning_venue()).positions
         )
     )
     cells = clean_stats_by_cell(positions, by_regime=False)

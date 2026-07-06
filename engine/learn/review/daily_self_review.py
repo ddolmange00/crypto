@@ -40,7 +40,7 @@ from typing import Any, Optional
 from engine.learn.review.archive_jsonl import load_jsonl_with_archives
 from engine.learn.review.position_reconstructor import reconstruct_positions
 from engine.learn.review.ledger_venue import (
-    resolve_active_venue,
+    resolve_learning_venue,
     filter_trades_by_venue,
     PROJECT_ENV_PATH,
 )
@@ -169,10 +169,10 @@ def _pair_closed_trades_for_date(trades: list[dict], target_date: str) -> list[d
     ``position_reconstructor.reconstruct_positions`` 가 결정적으로 병합·수수료 합산·R(초기기준)
     산출한 CleanPosition 을 소비한다. 날짜 필터는 포지션 최종 청산 ts(``close_ts``) 기준.
     """
-    # venue 정합(Codex S3 2026-06-09): reconstructor 와 아래 표시용 메타맵을 같은 active venue
+    # venue 정합(Codex S3 2026-06-09): reconstructor 와 아래 표시용 메타맵을 같은 학습 venue(paper)
     # 기준으로 만든다. 초입에서 한 번 필터하지 않으면 동일 (open_ts,symbol,direction) 의 타 venue
     # opener 가 entry_reason/exit_reason/symbol_tier 메타를 오염시킨다(helper 자체 일관성).
-    trades = filter_trades_by_venue(trades, resolve_active_venue(PROJECT_ENV_PATH))
+    trades = filter_trades_by_venue(trades, resolve_learning_venue(PROJECT_ENV_PATH))
     recon = reconstruct_positions(trades)
 
     # 표시용 메타(exit_reason/entry_reason/symbol_tier) best-effort 복구.
@@ -258,10 +258,10 @@ def collect_day_metrics(target_date: str, trades: Optional[list[dict]] = None) -
     """
     if trades is None:
         trades = _load_trades()
-    # venue 정합(Codex S2 2026-06-09): opened/closed 를 같은 active venue 기준으로 정렬.
+    # venue 정합(Codex S2 2026-06-09): opened/closed 를 같은 학습 venue(paper) 기준으로 정렬.
     # 미필터면 opened 는 전체(testnet 포함)·closed 는 paper-only(_pair_…가 내부 venue 필터)
     # 로 갈려 n_opened/n_closed 기준이 불일치한다. 여기서 한 번 필터 → 둘 다 동일 venue.
-    trades = filter_trades_by_venue(trades, resolve_active_venue(PROJECT_ENV_PATH))
+    trades = filter_trades_by_venue(trades, resolve_learning_venue(PROJECT_ENV_PATH))
     opened = _opened_on_date(trades, target_date)
     closed = _pair_closed_trades_for_date(trades, target_date)
 

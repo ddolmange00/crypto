@@ -81,6 +81,13 @@ tags: [crypto, entry, plan]
 - **⚠️ margin-of-safety(임시성 명시)**: k 5000 이라도 표본 n 이 크게 늘면(예 Breakdown n≫500) raw(0.36)가 다시 지배 → trend p_win<0.50 재발 = 차단 재등장. 즉 이 un-gate 는 **본질적으로 시한부** — 추세 알고리즘 완성 전 재점검 필수(silent 방치 금지).
 - **복귀 조건**: 추세 스캘핑 알고리즘 보완 + **완성 시스템의 실측 승률** 확보 → 문헌값(PRIOR_TREND 0.40 · k 150/70) 복귀 = 그때 EV 기반 추세 차단 재도입. 회귀가드 = `tests/test_win_prior.py::test_trend_scalp_ungate_baseline_default`(문헌값 복귀 시 이 테스트가 깨지며 "의도적 baseline 이었음" 명시).
 
+### 복귀조건 '알고리즘 보완' 진행 (2026-07-06 — 대표님 지시 실행, session_20260706)
+- ✅ **진단 완료**: 워크플로 6병렬(외부이론2·내부엔진맵2·게이트커버리지·데이터) + lead 실측 probe. 근본=① HTF 미정렬 chop 발화 ② RR 1:1 breakeven 미달 ③ EV un-gate로 방어부재. Day15m(유일 HTF)이 양venue 최선.
+- ✅ **L1 HTF 정렬 게이트 · L2 scalp TP resolver SSOT** (커밋 `ff48618`, 상세=05_scenario/plan.md) — 진단 RC-1·RC-2 처방.
+- ✅ **L3-a MTFConfluenceSwing 추세등재** (커밋 `b077637`) — `win_prior._EV_TREND_EXTRA`에 추가(추세추종 로직인데 EV에서 revert prior 0.55 오분류 봉합, RC-5). is_trend_following=True → trend prior.
+- ✅ **L3-b 학습 venue=paper 고정** (커밋 `b077637`, 상세=10_learn/plan.md) — EV p_win·Kelly W가 런타임 binance_virtual(가짜SL) 학습하던 것 봉합. 문헌값 복귀 시 유효 paper 승률로 판정하게 됨(RC-3 prep).
+- ⬜ **다음 = Stage-2 실측**: L1+L2+L3이 엔진 거동 근본변경 + 학습 paper 전환 → **봇 paper 가동으로 개선 WR 실측** 후 문헌값(0.40·150/70) 복귀 = EV 추세 차단 재도입. (paper trend 표본 극빈 n<20 → 현재 Kelly/EV 폴백, 데이터 축적 필요.)
+
 ## 최종 아키텍처 정렬 (2026-07-05 전면 감사 — SYSTEM_FLOW_MAP Part B~D)
 
 - **판정: 유지 — EV Stage-2 가 로드맵 P2 최우선 트랙.** 외부 정본 대조(research.md 2026-07-05): EV=승률×RR 축은 Van Tharp expectancy 정본 정합, shrinkage 식 `prior+(raw−prior)·n/(n+k)` 는 **Bühlmann credibility 와 정확 동형**(Beta-Binomial 후행평균의 다른 얼굴 — 임의 발명 아님). → **k 를 EPV/VHM(셋업내분산/셋업간분산)으로 이론 정박** 가능(8fa632f 방향 재확인). Half-Kelly 0.5 **유지 판정**(quarter 도 이론 정당하나 0.5=합리적 중앙값. MTZ 1차: "half 도 대drawdown 잔존" — "half=안전" 인용 금지).

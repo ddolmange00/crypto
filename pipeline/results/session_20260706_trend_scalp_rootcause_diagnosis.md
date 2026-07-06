@@ -66,10 +66,18 @@ trade_logger `get_pnl_r_history_by_signal` **모듈+인스턴스 양쪽**(라이
   라이브 Kelly=**인스턴스 메서드(trade_logger.py:1449)** 미전환 → EV(paper)/Kelly(bv) 이원화 상존.
   **봉합 완료**: 인스턴스도 resolve_learning_venue + 가드 테스트(런타임 bv→학습 paper 확증·롤백 검증).
 - **T5(S2, 양렌즈)**: self_evolution(weapon_weights)·data_rollup·attribution 등 다른 학습경로 미전환 =
-  학습소스 부분 이원화. self_evolution=dry-run OFF라 라이브 무해 → docstring 범위 정직화(§3-J) +
-  **follow-up: 학습경로 venue 전수 통일**(CRYPTO_AINC_EVOLVE_DRY_RUN=0 배선 전).
+  학습소스 부분 이원화 → **✅ 후속 완료(아래 7-D)**.
 - T2(死나선)·T3(test-compat)·T6(lookahead)·T7(롤백) = rejected(견고). indie "lookahead S0" = 오탐(2-lens 반증).
 - **S0=0**. pytest **6011 passed**(+resolve_learning_venue·T1 가드).
+
+## 7-D. T5 follow-up 완료 — 학습경로 venue 전수 통일 (2026-07-06)
+
+resolve_learning_venue(paper)를 **전 학습·성과분석 경로**로 확장: `data_rollup`·`self_evolution`(×2)·
+`threshold_advisor`·`attribution`·`weekly_review`·`daily_self_review` 6파일 15건 전환. 유지(런타임)=display
+(dashboard·status)·position 회계(trade_logger merge/gross)·diagnostic scripts.
+**검수(learning_loop 최중, 2-lens REFUTE)**: **S0=0·S1=0, U1~U5 전 반증**(양 렌즈). ⭐U1 검증=weekly/daily 는
+순수 display 아니라 self_evolution_scheduler(Loop C)·improvement_proposer 학습 입력→paper 정합. **이원화 0**
+(weekly가 paper positions 1회 구성→attribution 전달). test-compat byte-identical, pytest **6011**.
 
 ⚠️ **즉효 낮음(의도)**: paper trend 표본 극빈(TrendPullback n=3·Day5m n=2 < min_sample 20) → Kelly=fallback·
 EV=prior 폴백(안전). 즉 올바른 아키텍처지만 paper 데이터 축적하며 활성화(= "완성후 실측" 정합). 봇 paper

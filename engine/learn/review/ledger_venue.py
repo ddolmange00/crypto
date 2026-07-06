@@ -93,10 +93,11 @@ def resolve_learning_venue(env_path: Optional[Path] = None) -> Optional[str]:
     필터 비활성(CRYPTO_LEDGER_VENUE_FILTER_ENABLED=0)=None(전체 — resolve_active_venue 와 동일 규율,
     테스트/롤백 정합). paper 표본이 min_sample 미달이면 Kelly=fallback·EV=prior 폴백(死나선/공백 안전).
 
-    ⚠️ **범위 한정(§3-J, 2-lens T5)**: *진입 EV/Kelly* 만 전환. 다른 학습경로(self_evolution
-    weapon_weights·data_rollup 집계·attribution)는 아직 resolve_active_venue(런타임) 유지 = 학습소스
-    부분 이원화. self_evolution dry-run default(OFF)라 현재 라이브 무해하나, CRYPTO_AINC_EVOLVE_DRY_RUN=0
-    배선 전 이들도 본 함수로 통일 필요(follow-up: 학습경로 venue 전수 통일).
+    **적용 범위(§3-J, T5 follow-up 완료 2026-07-06)**: 전 학습·성과분석 경로 통일 —
+    진입 EV p_win·Kelly W + data_rollup(weapon_weights/engine_params 집계)·self_evolution·
+    threshold_advisor(AI 학습)·attribution·weekly_review·daily_self_review(net-R 분석)가 **전부
+    본 함수 사용**(가짜SL 학습 오염 원천 차단, 학습소스 이원화 0). resolve_active_venue 잔존 = display
+    (dashboard·status)·position 회계(trade_logger merge/gross stats)·diagnostic scripts = 런타임 정당.
     """
     raw = os.getenv("CRYPTO_LEARNING_VENUE", "").strip().lower()
     if raw == "active":

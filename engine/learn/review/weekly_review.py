@@ -112,12 +112,12 @@ def build_weekly_review(trades: List[dict], decisions: List[dict]) -> WeeklyRevi
     from engine.learn.review.attribution import attribution_report
     from engine.learn.review.position_reconstructor import clean_stats_by_cell, build_learning_positions
     from engine.learn.review.confidence_calibration import build_opener_decision_ids
-    from engine.learn.review.ledger_venue import resolve_active_venue, PROJECT_ENV_PATH
+    from engine.learn.review.ledger_venue import resolve_learning_venue, PROJECT_ENV_PATH
 
     # 학습 SSOT(IMP-347/337/372): fill-artifact guard 경유 — bare reconstruct 가 우회하던
     # entry-stale fake-win·fill-divergence 오염을 attribution·conviction·engine_net_r 입력에서 차단.
     positions = build_learning_positions(
-        trades, venue=resolve_active_venue(PROJECT_ENV_PATH), apply_fill_guard=True,
+        trades, venue=resolve_learning_venue(PROJECT_ENV_PATH), apply_fill_guard=True,
     )
     cells = clean_stats_by_cell(positions, by_regime=False)
     attribution = attribution_report(

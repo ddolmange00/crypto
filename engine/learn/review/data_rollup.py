@@ -319,8 +319,8 @@ def rollup_day(day_kst: str, *, data_dir: Optional[str] = None, reports_dir: Opt
         raw = json.loads(_src("trade_log.json", data_dir, reports_dir).read_text(encoding="utf-8"))
         if isinstance(raw, list):
             from engine.learn.review.position_reconstructor import reconstruct_positions
-            from engine.learn.review.ledger_venue import resolve_active_venue, PROJECT_ENV_PATH
-            all_positions = reconstruct_positions(raw, venue=resolve_active_venue(PROJECT_ENV_PATH)).positions
+            from engine.learn.review.ledger_venue import resolve_learning_venue, PROJECT_ENV_PATH
+            all_positions = reconstruct_positions(raw, venue=resolve_learning_venue(PROJECT_ENV_PATH)).positions
             # close_ts 는 KST(iso_now_kst, offset-aware) — 최종 청산일 기준 배정.
             tl_positions = [p for p in all_positions
                             if _kst_day(getattr(p, "close_ts", None)) == day_kst]
