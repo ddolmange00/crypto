@@ -125,7 +125,7 @@ startup=recovery 동일경로(crash-only 성격)는 사실상 구현됨 — 계�
 
 1. ~~"grade C=0 차단"~~ → `classify_grade` C 는 scout 진입(allow_entry=True, size 0.25×) — grade.py:62 실확인.
 2. ~~"engine_params 죽은 no-op"~~ → threshold_resolver R10-4 실소비 확인(위 G6).
-3. ~~"heat 가 projected-total 아닌 current 기준"~~ → projected-total 맞음(risk_engine.py:405-421). 진짜 잔여 갭 = 청산가 이동 재검증(F9)·SL-None 0기여·상관 미조정(F4). ⚠️ 08_risk/structure.md 의 동일 취지 서술도 재검증 필요(plan.md 에 기록).
+3. ~~"heat 가 projected-total 아닌 current 기준"~~ → projected-total 맞음(risk_engine.py:399 `for _sym,_pos in context.open_positions.items()` Σ 전 open position+신규). 진짜 잔여 갭 = 청산가 이동 재검증(F9)·SL-None 0기여·상관 미조정(F4). ✅ **08_risk/structure.md 의 동일 stale 서술(§6·§7 "current+new order 만")도 정정 완료(2026-07-06 — 실코드 재확인)**.
 
 ### B-6. 외부 SOTA 대조 결론 (자료조사 렌즈 — 상세·출처 = 각 research.md)
 
