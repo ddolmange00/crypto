@@ -855,6 +855,13 @@ class BacktestSimulator:
         self.last_scenario_aborted: Dict[str, int] = {}  # abort 사유별(invalidated/runaway/expired) 수
         self.last_scenario_grade_blocked: int = 0  # fire 봉 grade.allow_entry=False 차단 수(직진입 차단과 동형)
         self.last_scenario_alt_blocked: int = 0    # fire 봉 alt_gate 차단 수(S2 — 직진입 parity)
+        # funnel 자기검증(lead probe S2, 2026-07-07): silent 종결 경로 4종 계측 + scenario 전용 EV/risk 미러.
+        self.last_scenario_ev_blocked: int = 0        # fire 봉 EV 차단(scenario 전용 — last_ev_blocked 에도 합산)
+        self.last_scenario_risk_blocked: int = 0      # fire 봉 risk deny(scenario 전용 — last_risk_blocked 에도 합산)
+        self.last_scenario_fire_signal_none: int = 0  # build_scenario_signal None(좌표무결성/min-SL 거부)
+        self.last_scenario_fire_size_none: int = 0    # 사이징 불가(sl/risk_per_unit/quantity ≤0)
+        self.last_scenario_fire_guard_skip: int = 0   # fire 전제 guard 실패(enter1≤0·포지션 잔존·style 미상)
+        self.last_scenario_leftover: int = 0          # 데이터 종료 시 미종결(WATCH/APPROACH) 큐 잔여
 
     def get_last_gate_rejections(self) -> Dict[str, int]:
         """Return alt_gate rejection counts from the latest run."""
@@ -884,17 +891,27 @@ class BacktestSimulator:
         }
 
     def get_last_scenario_stats(self) -> dict:
-        """P4 Slice-2: 최근 run 의 scenario 큐 funnel(적재/진입/abort) — use_scenario_path 전용.
+        """P4 Slice-2: 최근 run 의 scenario 큐 funnel — use_scenario_path 전용, **자기검증 가능**(lead
+        probe S2, 2026-07-07). 모든 enqueued 시나리오는 정확히 한 항에 종결 귀속된다 — silent 경로 0:
 
-        silent 제외 금지: 시나리오 경로가 진입을 얼마나 큐잉/성사/중단(사유별)했는지 표기한다.
-        OFF 경로는 큐를 쓰지 않으므로 enqueued=fired=0, aborted={}.
+        불변식: ``enqueued == fired + Σaborted + ev_blocked + risk_blocked + grade_blocked
+                 + alt_blocked + fire_signal_none + fire_size_none + fire_guard_skip + leftover``
+
+        ev_blocked/risk_blocked 는 **scenario 전용** 카운터(직진입 겸용 last_ev_blocked/last_risk_blocked
+        에도 합산 유지 — 전체 리포트 호환). OFF 경로는 큐를 쓰지 않으므로 전 항 0/{}.
         """
         return {
             "enqueued": self.last_scenario_enqueued,
             "fired": self.last_scenario_fired,
             "aborted": dict(self.last_scenario_aborted),
+            "ev_blocked": self.last_scenario_ev_blocked,
+            "risk_blocked": self.last_scenario_risk_blocked,
             "grade_blocked": self.last_scenario_grade_blocked,
             "alt_blocked": self.last_scenario_alt_blocked,
+            "fire_signal_none": self.last_scenario_fire_signal_none,
+            "fire_size_none": self.last_scenario_fire_size_none,
+            "fire_guard_skip": self.last_scenario_fire_guard_skip,
+            "leftover": self.last_scenario_leftover,
         }
 
     def get_last_enriched_validation(self) -> dict:
@@ -1004,18 +1021,27 @@ class BacktestSimulator:
         risk_settings,
         daily_pnl: float,
         consecutive_losses: int,
+        fail_reason_out: Optional[List[str]] = None,
     ) -> Optional["_OpenPosition"]:
         """사이징 + risk_engine 게이트 + _OpenPosition 생성 SSOT(직진입/scenario-fire 공용).
 
         반환 _OpenPosition(진입) 또는 None(사이징 불가/risk deny — 각 지점 continue 등가). risk deny 시
         last_risk_blocked + reasons 집계. 구 직진입 인라인 로직(Slice-1)을 **byte-identical** 추출한
         것이라 use_scenario_path OFF 경로 결과 불변(공용화로 사이징·risk 로직 이원화 제거).
+
+        fail_reason_out(funnel 자기검증, lead probe S2): None 반환 시 사유 태그("sizing"|"risk")를
+        append — scenario fire 가 fire_size_none vs risk_blocked 로 귀속. 직진입은 미전달(무영향).
         """
-        if sl <= 0:
+        def _fail(tag: str):
+            if fail_reason_out is not None:
+                fail_reason_out.append(tag)
             return None
+
+        if sl <= 0:
+            return _fail("sizing")
         risk_per_unit = abs(entry - sl)
         if risk_per_unit <= 0:
-            return None
+            return _fail("sizing")
         # P1a 사이징 parity: live executor 의 grade_sizing(A+1.2/A1.0/B0.75/C scout 0.25)를 백테에도 적용
         # (구: 백테가 grade 무관 full size → C scout 진입을 full 로 과대모델). live combined_mult 와 정합.
         from engine.execute.execution.grade_sizing import get_multiplier as _grade_mult
@@ -1032,7 +1058,7 @@ class BacktestSimulator:
         if _abs_notional_pct > 0:
             quantity = min(quantity, (balance * _abs_notional_pct) / entry)
         if quantity <= 0:
-            return None
+            return _fail("sizing")
         initial_risk_usdt = quantity * risk_per_unit
 
         # ---- risk_engine 게이트 (라이브 RiskEngine.evaluate_order 동일 SSOT) ----
@@ -1067,7 +1093,7 @@ class BacktestSimulator:
                 self.last_risk_block_reasons[_rk] = (
                     self.last_risk_block_reasons.get(_rk, 0) + 1
                 )
-            return None
+            return _fail("risk")
 
         # 등급 × trade_style 조합 TP 정책 결정 (Step 12). swing trailing: TP2 ceiling 제거(trailing SL 만).
         tp_policy = resolve_tp_policy(grade, style)
@@ -1145,9 +1171,13 @@ class BacktestSimulator:
 
         snapshot/btc_snapshot(S2, lead REFUTE 2026-07-07): config.apply_alt_gate 시 호출부(Step 1c)가
         fire 봉 기준으로 빌드해 전달 — 직진입과 동일 SSOT evaluate_alt_gate 를 EV 다음(직진입 동일 순서)에
-        적용. None(alt_gate OFF)이면 skip."""
+        적용. None(alt_gate OFF)이면 skip.
+
+        funnel 자기검증(lead probe S2): 모든 None 반환 경로는 전용 카운터에 귀속(silent 종결 금지) —
+        fire_signal_none / ev / alt / grade / guard(style 미상) / size / risk(get_last_scenario_stats 불변식)."""
         fire_signal = build_scenario_signal(rec, "leg1", enter1)
         if fire_signal is None:
+            self.last_scenario_fire_signal_none += 1
             return None
         # EV 게이트(Slice-1 SSOT). prior 는 원엔진(source_engine)으로 setup 유형 반영 — fire_signal.
         # engine_name='ZoneScenario' 는 revert prior 로 고정돼 추세형 setup 을 완화하므로 source_engine 사용.
@@ -1160,7 +1190,8 @@ class BacktestSimulator:
             fire_signal.entry_price, fire_signal.stop_loss, fire_signal.take_profit_1, fire_signal.side
         )
         if is_negative_ev(_rr, setup_win_prior(_engine_for_prior)):
-            self.last_ev_blocked += 1
+            self.last_ev_blocked += 1              # 전체(직진입 겸용) 리포트 카운터 — 기존 호환
+            self.last_scenario_ev_blocked += 1     # scenario funnel 전용(불변식 항)
             return None
         # alt_gate(S2 — 직진입 parity, 동일 SSOT). 차단/예외 = 미진입 + alt_blocked 집계 + 기존
         # gate-rejection 기록(직진입 라벨 동형). 예외는 직진입 graceful-skip 동형(1봉 예외로 abort 금지).
@@ -1196,11 +1227,14 @@ class BacktestSimulator:
         try:
             style = resolve_trade_style(fire_signal)
         except ValueError:
+            # fire 전제 guard(style 미상=fail-closed, 직진입 continue 동형) — funnel guard 항 귀속.
+            self.last_scenario_fire_guard_skip += 1
             return None
         lev_decision = resolve_leverage(
             grade_decision.grade, style, config.symbol, config.max_leverage
         )
-        return self._size_risk_open(
+        _fail_reasons: List[str] = []
+        _pos = self._size_risk_open(
             signal=fire_signal,
             entry=float(enter1),
             sl=fire_signal.stop_loss,
@@ -1217,7 +1251,16 @@ class BacktestSimulator:
             risk_settings=risk_settings,
             daily_pnl=daily_pnl,
             consecutive_losses=consecutive_losses,
+            fail_reason_out=_fail_reasons,
         )
+        if _pos is None:
+            # 사이징 실패 vs risk deny 귀속(fail_reason_out) — risk 는 last_risk_blocked(겸용)에 이미
+            # 집계됐고 scenario 전용 미러만 추가. silent 종결 금지(funnel 불변식).
+            if "risk" in _fail_reasons:
+                self.last_scenario_risk_blocked += 1
+            else:
+                self.last_scenario_fire_size_none += 1
+        return _pos
 
     def run(self, config: BacktestConfig) -> List[ClosedTrade]:
         """P4 Slice-1: 라이브 런타임 상태(kill_switch·funnel) 격리 하에 백테 실행.
@@ -1247,6 +1290,12 @@ class BacktestSimulator:
         self.last_scenario_aborted = {}
         self.last_scenario_grade_blocked = 0
         self.last_scenario_alt_blocked = 0
+        self.last_scenario_ev_blocked = 0
+        self.last_scenario_risk_blocked = 0
+        self.last_scenario_fire_signal_none = 0
+        self.last_scenario_fire_size_none = 0
+        self.last_scenario_fire_guard_skip = 0
+        self.last_scenario_leftover = 0
 
         # P4 Slice-2: 진입 경로 플래그 + in-memory scenario 큐. 단일-포지션 시뮬 제약상 큐는 최대 1개
         # 시나리오만 보유(pending 이면 신규 enqueue 금지) — 라이브 duplicate guard 정합. 큐 rec 는
@@ -1553,7 +1602,10 @@ class BacktestSimulator:
                     _scenario_queue.clear()
                 elif _new_state == ENTER_1:
                     _enter1 = float(_rec.get("enter1") or 0.0)
-                    if open_position is None and _enter1 > 0:
+                    if not (open_position is None and _enter1 > 0):
+                        # fire 전제 guard 실패(enter1≤0/포지션 잔존) — silent 종결 금지(funnel 불변식).
+                        self.last_scenario_fire_guard_skip += 1
+                    else:
                         _fire_regime = _resolve_bar_regime(candle)
                         # S2(alt parity): apply_alt_gate 시 fire 봉 기준 snapshot/btc_snapshot 빌드
                         # (직진입 Step 2 와 동일 빌더·enriched 적용 — lookahead-safe 동일 경계).
@@ -1838,6 +1890,11 @@ class BacktestSimulator:
                 "Entry at bar %d: %s %s @ %.4f SL=%.4f TP1=%.4f",
                 i, best_signal.side, config.symbol, entry, sl, best_signal.take_profit_1,
             )
+
+        # P4 Slice-2 funnel 자기검증: 데이터 종료 시 미종결(WATCH/APPROACH) 큐 잔여 — leftover 항 귀속
+        # (모든 enqueued 는 fired/aborted/차단/leftover 중 정확히 1곳에 종결, silent 경로 0).
+        if _scenario_path and _scenario_queue:
+            self.last_scenario_leftover += len(_scenario_queue)
 
         # ---- Step 3: Close any remaining open position at last bar ----
         if open_position is not None:

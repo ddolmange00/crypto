@@ -135,13 +135,27 @@ class _AlwaysLongEngine:
 
 
 def _mk_scenario(enter1=99.0, sl=97.0, tp=105.0, target_lo=98.5, target_hi=99.0,
-                 side="long", engine="TrendPullbackSignalEngine"):
+                 side="long", engine="TrendPullbackSignalEngine", trade_style="scalp"):
     return ZoneScenario(
         symbol="BTCUSDT", side=side, engine=engine, enqueue_ts="",
         target_lo=target_lo, target_hi=target_hi, atr=1.0,
         enter1=enter1, structural_sl=sl, tp=tp,
-        trade_style="scalp", analysis_score=90, scenario_id="test-sid",
+        trade_style=trade_style, analysis_score=90, scenario_id="test-sid",
     )
+
+
+def _assert_funnel_invariant(sim: BacktestSimulator) -> dict:
+    """funnel 자기검증(lead probe S2): 모든 enqueued 는 정확히 1항에 종결 — silent 경로 0.
+
+    불변식: enqueued == fired + Σaborted + ev_blocked + risk_blocked + grade_blocked
+            + alt_blocked + fire_signal_none + fire_size_none + fire_guard_skip + leftover
+    """
+    s = sim.get_last_scenario_stats()
+    total = (s["fired"] + sum(s["aborted"].values()) + s["ev_blocked"] + s["risk_blocked"]
+             + s["grade_blocked"] + s["alt_blocked"] + s["fire_signal_none"]
+             + s["fire_size_none"] + s["fire_guard_skip"] + s["leftover"])
+    assert s["enqueued"] == total, s
+    return s
 
 
 def _make_sim(monkeypatch, engine, candles: List[Candle]) -> BacktestSimulator:
@@ -195,7 +209,9 @@ def test_off_uses_direct_entry_and_zero_scenario_counters(monkeypatch):
     trades = sim.run(BacktestConfig(symbol="BTCUSDT", primary_tf="15m", apply_alt_gate=False))
     assert len(trades) == 1                       # 직진입 성사
     assert sim.get_last_scenario_stats() == {
-        "enqueued": 0, "fired": 0, "aborted": {}, "grade_blocked": 0, "alt_blocked": 0,
+        "enqueued": 0, "fired": 0, "aborted": {}, "ev_blocked": 0, "risk_blocked": 0,
+        "grade_blocked": 0, "alt_blocked": 0, "fire_signal_none": 0, "fire_size_none": 0,
+        "fire_guard_skip": 0, "leftover": 0,
     }
 
 
@@ -213,6 +229,7 @@ def test_scenario_path_enqueue_approach_enter_fills_at_enter1(monkeypatch):
     assert trades[0].entry_time == candles[102].timestamp    # 결정봉 아니라 fire(도달) 봉
     assert sim.last_scenario_enqueued == 1                   # 단일-시나리오(재적재 없음)
     assert sim.last_scenario_fired == 1
+    _assert_funnel_invariant(sim)                            # 1 enqueued == 1 fired
 
 
 def test_enqueue_injects_deterministic_p_win(monkeypatch):
@@ -247,6 +264,8 @@ def test_scenario_fire_ev_gate_blocks_negative_ev(monkeypatch):
     assert trades == []
     assert sim.last_scenario_fired == 0
     assert sim.get_last_ev_blocked() >= 1
+    s = _assert_funnel_invariant(sim)
+    assert s["ev_blocked"] >= 1                              # scenario 전용 미러도 집계
 
 
 def test_scenario_fire_risk_gate_blocks_on_leverage_cap(monkeypatch):
@@ -266,6 +285,8 @@ def test_scenario_fire_risk_gate_blocks_on_leverage_cap(monkeypatch):
     assert sim.get_last_ev_blocked() == 0             # EV 통과(RR=3)
     assert sim.get_last_risk_blocked() >= 1
     assert "Leverage exceeds configured cap" in sim.last_risk_block_reasons
+    s = _assert_funnel_invariant(sim)
+    assert s["risk_blocked"] >= 1                            # scenario 전용 미러도 집계
 
 
 def test_scenario_fire_grade_gate_blocks_disallowed_entry(monkeypatch):
@@ -291,6 +312,7 @@ def test_scenario_fire_grade_gate_blocks_disallowed_entry(monkeypatch):
     assert sim.get_last_ev_blocked() == 0                    # EV 통과(RR=3) — grade 관문에서 차단
     assert sim.last_scenario_grade_blocked >= 1
     assert sim.get_last_scenario_stats()["grade_blocked"] >= 1
+    _assert_funnel_invariant(sim)
 
 
 def test_scenario_fire_alt_gate_blocks(monkeypatch):
@@ -313,6 +335,64 @@ def test_scenario_fire_alt_gate_blocks(monkeypatch):
     assert sim.get_last_ev_blocked() == 0                    # EV 통과(RR=3) — alt 관문에서 차단
     assert sim.get_last_scenario_stats()["alt_blocked"] >= 1
     assert sim.last_gate_rejections.get("btc_stronger", 0) >= 1
+    _assert_funnel_invariant(sim)
+
+
+# ── funnel 자기검증: silent 종결 경로 4종 (lead probe S2, 2026-07-07) ──────────
+def test_scenario_fire_signal_none_counted(monkeypatch):
+    """build_scenario_signal None(좌표무결성/min-SL 거부) → fire_signal_none 귀속(미진입)."""
+    monkeypatch.setattr(sim_mod, "build_zone_scenario", lambda *a, **k: _mk_scenario())
+    monkeypatch.setattr(sim_mod, "build_scenario_signal", lambda rec, leg, mark: None)
+    candles = _enter_candles()
+    sim = _make_sim(monkeypatch, _AlwaysLongEngine(), candles)
+    trades = sim.run(BacktestConfig(symbol="BTCUSDT", primary_tf="15m",
+                                    apply_alt_gate=False, use_scenario_path=True))
+    assert trades == []
+    s = _assert_funnel_invariant(sim)
+    assert s["fire_signal_none"] >= 1
+
+
+def test_scenario_fire_size_none_counted(monkeypatch):
+    """사이징 불가(max_risk_per_trade_pct=0 → quantity=0) → fire_size_none 귀속(risk deny 와 구분)."""
+    monkeypatch.setattr(sim_mod, "build_zone_scenario", lambda *a, **k: _mk_scenario())
+    candles = _enter_candles()
+    sim = _make_sim(monkeypatch, _AlwaysLongEngine(), candles)
+    trades = sim.run(BacktestConfig(symbol="BTCUSDT", primary_tf="15m", apply_alt_gate=False,
+                                    use_scenario_path=True, max_risk_per_trade_pct=0.0))
+    assert trades == []
+    s = _assert_funnel_invariant(sim)
+    assert s["fire_size_none"] >= 1
+    assert s["risk_blocked"] == 0                            # sizing 실패 ≠ risk deny(귀속 분리)
+
+
+def test_scenario_fire_guard_skip_on_invalid_style(monkeypatch):
+    """fire 전제 guard(style 미상 → resolve_trade_style ValueError) → fire_guard_skip 귀속."""
+    monkeypatch.setattr(sim_mod, "build_zone_scenario",
+                        lambda *a, **k: _mk_scenario(trade_style="weird"))
+    candles = _enter_candles()
+    sim = _make_sim(monkeypatch, _AlwaysLongEngine(), candles)
+    trades = sim.run(BacktestConfig(symbol="BTCUSDT", primary_tf="15m",
+                                    apply_alt_gate=False, use_scenario_path=True))
+    assert trades == []
+    s = _assert_funnel_invariant(sim)
+    assert s["fire_guard_skip"] >= 1
+
+
+def test_scenario_leftover_counted_at_end_of_data(monkeypatch):
+    """데이터 종료 시 미종결(WATCH, TTL 미만) 큐 잔여 → leftover 귀속(불변식 합 보존).
+
+    swing TTL(1440분 ≫ 30봉×15m=450분)로 만료 없이 WATCH 고착 채 데이터 종료를 유발
+    (scalp TTL 60분은 최소 캔들수 110 제약상 종료 전에 expired abort 로 소진돼 leftover 불가)."""
+    monkeypatch.setattr(sim_mod, "build_zone_scenario",
+                        lambda *a, **k: _mk_scenario(trade_style="swing"))
+    # bar100 enqueue 후 zone 밖 flat(WATCH 고착) 채 bar129 데이터 종료.
+    candles = _flat(100.2, 100.5, 100.0, 100.3, 0, 130)
+    sim = _make_sim(monkeypatch, _AlwaysLongEngine(), candles)
+    trades = sim.run(BacktestConfig(symbol="BTCUSDT", primary_tf="15m",
+                                    apply_alt_gate=False, use_scenario_path=True))
+    assert trades == []
+    s = _assert_funnel_invariant(sim)
+    assert s["leftover"] == 1 and s["enqueued"] == 1
 
 
 # ── (vi) TTL 만료 · runaway abort · 포지션-보유 중 enqueue 금지 ────────────────
@@ -327,6 +407,7 @@ def test_scenario_ttl_expiry_aborts_without_entry(monkeypatch):
     assert trades == []
     assert sim.last_scenario_fired == 0
     assert sim.last_scenario_aborted.get("expired", 0) >= 1
+    _assert_funnel_invariant(sim)                            # 재적재 반복분도 전부 귀속(abort/leftover)
 
 
 def test_scenario_runaway_aborts_without_entry(monkeypatch):
@@ -348,6 +429,7 @@ def test_scenario_runaway_aborts_without_entry(monkeypatch):
     assert trades == []
     assert sim.last_scenario_fired == 0
     assert sim.last_scenario_aborted.get("runaway", 0) >= 1
+    _assert_funnel_invariant(sim)
 
 
 def test_no_enqueue_while_position_held(monkeypatch):
@@ -363,3 +445,4 @@ def test_no_enqueue_while_position_held(monkeypatch):
     assert len(trades) == 1
     assert sim.last_scenario_enqueued == 1   # 보유 중 재적재 없음
     assert sim.last_scenario_fired == 1
+    _assert_funnel_invariant(sim)
