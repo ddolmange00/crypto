@@ -438,3 +438,10 @@ CRYPTO_AINC_DIAG_INTERVAL_SEC=300           # 관리 파이프라인 진단 롤�
 ## 2026-07-07 — F9 재검증 + P5-1 슈퍼바이저 (P3-3·P5-1)
 - **CRYPTO_LEG2_REARM_REVALIDATION_ENABLED=1** (신설, default ON): resting leg2 체결 전 blended 평단 청산버퍼 재검증(F9-b) — paper=fill 직전, binance_virtual=lifecycle 45s 주기, 위반 시 취소(fail-open: 데이터 부족=no-op). =0 롤백은 F9-b 만(F9-a 게이트는 P1 패턴대로 플래그 없음 — 완화는 LIQ_GATE_BUFFER_MULT/MMR env).
 - **CRYPTO_THREAD_SUPERVISOR_ENABLED=1** (신설, default ON): 핵심 데몬 4종(scan/monitor/reconcile/safety) 워치독 60s — 사망 시 텔레그램 경보+재기동, 10분 3회 초과 시 포기 경보 1회. =0 워치독 미기동(1h heartbeat 만).
+
+## 2026-07-07 — P5-2 rate governor · P3-⑤ DD taper · P4-3a fill 정직화
+- **CRYPTO_RATE_GOVERNOR_ENABLED=1** (신설): binance_live_client 429/418 공유 쿨다운(Retry-After 존중·지수 backoff 2s→×2 cap 60s·per-call 대기 캡 10s·4워커 공유). =0 구 거동.
+- **CRYPTO_DD_SIZE_TAPER_ENABLED=1 · CRYPTO_DD_TAPER_START=0.05 · CRYPTO_DD_TAPER_FULL=0.15 · CRYPTO_DD_TAPER_FLOOR=0.25** (신설): equity peak DD 기반 사이징 taper — 최종 damper=min(연속손실, dd)(이중감쇠 방지). 이론 prior(kill 문턱 0.15 정합) — Stage-2 실측 튜닝 대상. 단위=소수 fraction.
+- **CRYPTO_DD_PEAK_SANITY_MAX=0.25** (신설): 디스크 peak 로드 시 함의 DD>0.25 면 폐기·재초기화(demo 잔고 리셋 stale peak 허위 kill 방지 — 실 대형 DD 는 kill_switch 영속이 커버).
+- **CRYPTO_BACKTEST_NEXT_OPEN_ENTRY=1 · CRYPTO_BACKTEST_CONSERVATIVE_FILL=1 · CRYPTO_BACKTEST_FILL_PENETRATION_BPS=1** (신설, 백테 전용): 진입=다음 봉 open·TP penetration(SL touch 유지). =0 구 touch/exact-close.
+- **CRYPTO_PAPER_RESTING_CONSERVATIVE_FILL=1 · CRYPTO_PAPER_RESTING_PENETRATION_BPS=1** (신설): paper resting leg2 touch→penetration(체결가=limit 유지). probe-a 낙관편향 봉합. =0 구 touch.
