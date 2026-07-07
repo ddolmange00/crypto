@@ -1213,6 +1213,10 @@ class Executor:
                     # P3-2 (S5 by_strategy): 전략 귀속 태그 carry(P3-1 전파 strategy_id/fire_mode).
                     # 미태깅 신호 = "" → data_rollup by_strategy 의 "untagged" 버킷.
                     strategy_id=getattr(signal, "strategy_id", "") or "",
+                    # 엔진 귀속 SSOT: scenario fire 는 signal="ZoneScenario" 로 발원 엔진을 가려
+                    # source_engine 에만 원엔진이 잔존 → 이를 trade_log 에 보존(비-scenario 신호는
+                    # source_engine="" → data_rollup by_strategy 가 기존 signal 로 폴백).
+                    source_engine=getattr(signal, "source_engine", "") or "",
                     fire_mode=getattr(signal, "fire_mode", "") or "",
                     **quality_meta,
                 )

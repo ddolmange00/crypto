@@ -118,6 +118,7 @@ def log_trade(
     leverage: Optional[int] = None,
     trade_style: Optional[str] = None,
     strategy_id: str = "",
+    source_engine: str = "",
     fire_mode: str = "",
 ) -> str:
     """Record a trade. Returns the generated trade id.
@@ -216,6 +217,11 @@ def log_trade(
         # reconstructor 가 opener.strategy_id 를 CleanPosition 으로 carry → data_rollup by_strategy 집계.
         if strategy_id:
             entry["strategy_id"] = str(strategy_id)
+        # 엔진 귀속 SSOT: scenario 단일경로 이후 signal="ZoneScenario" 로 붕괴한 발원 엔진을
+        # 보존(진입 hook 이 signal.source_engine 전달). reconstructor 가 opener.source_engine 을
+        # CleanPosition 으로 carry → data_rollup by_strategy 가 source_engine 우선 집계.
+        if source_engine:
+            entry["source_engine"] = str(source_engine)
         if fire_mode:
             entry["fire_mode"] = str(fire_mode)
         _attach_quality_fields(
@@ -935,6 +941,7 @@ class TradeLogger:
         leverage: Optional[int] = None,
         trade_style: Optional[str] = None,
         strategy_id: str = "",
+        source_engine: str = "",
         fire_mode: str = "",
     ) -> str:
         """Record a trade. Returns the generated trade id.
@@ -1038,6 +1045,11 @@ class TradeLogger:
             # reconstructor 가 opener.strategy_id 를 CleanPosition 으로 carry → data_rollup by_strategy 집계.
             if strategy_id:
                 entry["strategy_id"] = str(strategy_id)
+            # 엔진 귀속 SSOT: scenario 단일경로 이후 signal="ZoneScenario" 로 붕괴한 발원 엔진을
+            # 보존(진입 hook 이 signal.source_engine 전달). reconstructor 가 opener.source_engine 을
+            # CleanPosition 으로 carry → data_rollup by_strategy 가 source_engine 우선 집계.
+            if source_engine:
+                entry["source_engine"] = str(source_engine)
             if fire_mode:
                 entry["fire_mode"] = str(fire_mode)
             _attach_quality_fields(

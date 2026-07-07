@@ -62,6 +62,10 @@ class CleanPosition:
     # attribution 키 — data_rollup.aggregate_trade_log_positions 가 (strategy_id, signal, direction)
     # by_strategy 집계에 소비. 미태깅("")은 "untagged" 버킷으로 격리(실전략 키 병합 금지).
     strategy_id: str = ""
+    # 엔진 귀속 SSOT: opener.source_engine carry(발원 엔진 — scenario 단일경로 이후 signal 은
+    # "ZoneScenario" 로 붕괴, 원엔진은 source_engine 에만 잔존). data_rollup by_strategy 가 signal
+    # 차원을 (source_engine or signal) 로 해소. 미보존 opener → ""(기존 signal 폴백, 하위호환).
+    source_engine: str = ""
     build_id: str = ""            # 진입 시점 코드 버전 (Phase 2 stamp) — epoch 귀속용(Phase 4)
     # IMP-307: evidence watermark 용 식별자(자가발전 동일-데이터 재학습 차단). reconstruct 가 채움.
     opener_id: str = ""
@@ -103,6 +107,9 @@ class OpenPartialRealized:
     # closed cohort(positions)만 소비하고 open_partials 는 미소비이나, signal 처럼 attribution 키를
     # 함께 보존한다(누락 시 미래 open-partial by_strategy 뷰에서 재배선 필요).
     strategy_id: str = ""
+    # 엔진 귀속 SSOT: opener.source_engine carry — CleanPosition 대칭 유지(미래 open-partial
+    # by_strategy 뷰가 source_engine 우선 해소를 재배선 없이 소비하도록). 미보존 opener → "".
+    source_engine: str = ""
 
 
 @dataclass
@@ -300,6 +307,7 @@ def reconstruct_positions(trades: List[dict], *, venue: Optional[str] = None) ->
                                 closed_qty=round(cq, 8),  # Codex S3: leg 별 기록 → leg qty
                                 opener_qty=round(_oq, 8),
                                 strategy_id=str(opener.get("strategy_id", "") or ""),
+                                source_engine=str(opener.get("source_engine", "") or ""),
                             ))
             continue  # still open — 학습 대상 아님 (P&L 미확정)
         if not closers:
@@ -460,6 +468,9 @@ def reconstruct_positions(trades: List[dict], *, venue: Optional[str] = None) ->
             # P3-2 (S5 by_strategy): opener strategy_id carry(미태깅 opener → ""). signal 처럼
             # 결정적 attribution 키 — data_rollup by_strategy 가 (strategy_id, signal, direction) 분할에 소비.
             strategy_id=str(opener.get("strategy_id", "") or ""),
+            # 엔진 귀속 SSOT: opener source_engine carry(발원 엔진). data_rollup by_strategy 가
+            # signal 차원을 (source_engine or signal) 로 해소 — scenario "ZoneScenario" 붕괴 복원.
+            source_engine=str(opener.get("source_engine", "") or ""),
             build_id=str(opener.get("build_id", "") or ""),  # Phase 4: epoch 귀속 (진입 버전)
             # IMP-307 watermark id: opener + 청산 leg 식별자(ts 최신=final). 동일 evidence digest 용.
             opener_id=str(oid),

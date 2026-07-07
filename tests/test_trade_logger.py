@@ -474,3 +474,40 @@ def test_module_log_trade_stores_strategy_tags(tmp_path, monkeypatch):
     rec = json.loads(log_path.read_text())[-1]
     assert rec["strategy_id"] == "B_breakout_day"
     assert rec["fire_mode"] == "R"
+
+
+# ── 엔진 귀속 SSOT: source_engine 태그 저장 (scenario "ZoneScenario" 붕괴 복원) ──
+
+def test_instance_log_trade_stores_source_engine(tmp_path):
+    """인스턴스 log_trade: open 레코드에 source_engine 저장(발원 엔진 — by_strategy 귀속 복원 토대)."""
+    import json
+    tl = _logger(tmp_path)
+    tl.log_trade(
+        symbol="BTCUSDT", side="BUY", direction="LONG", qty=0.1, price=70000.0,
+        signal="ZoneScenario", source_engine="TrendPullback",
+    )
+    rec = json.loads((tmp_path / "test_log.json").read_text())[-1]
+    assert rec["source_engine"] == "TrendPullback"
+
+
+def test_instance_log_trade_untagged_omits_source_engine(tmp_path):
+    """미보존(기본 "") → source_engine 키 미기록(레거시 parity — rollup 이 signal 폴백 판정)."""
+    import json
+    tl = _logger(tmp_path)
+    tl.log_trade(symbol="BTCUSDT", side="BUY", direction="LONG", qty=0.1, price=70000.0)
+    rec = json.loads((tmp_path / "test_log.json").read_text())[-1]
+    assert "source_engine" not in rec
+
+
+def test_module_log_trade_stores_source_engine(tmp_path, monkeypatch):
+    """모듈-레벨 log_trade(시그니처 이원화 — 동시 갱신): source_engine 저장."""
+    import json
+    import engine.learn.review.trade_logger as tlmod
+    log_path = tmp_path / "mod_log.json"
+    monkeypatch.setattr(tlmod, "_LOG_PATH", str(log_path))
+    tlmod.log_trade(
+        symbol="ETHUSDT", side="SELL", direction="SHORT", qty=1.0, price=3000.0,
+        signal="ZoneScenario", source_engine="Breakdown",
+    )
+    rec = json.loads(log_path.read_text())[-1]
+    assert rec["source_engine"] == "Breakdown"

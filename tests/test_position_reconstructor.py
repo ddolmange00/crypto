@@ -319,3 +319,24 @@ def test_strategy_id_untagged_defaults_empty():
     res = reconstruct_positions([O, C])
     assert res.n_closed() == 1
     assert res.positions[0].strategy_id == ""
+
+
+# ── 엔진 귀속 SSOT: opener.source_engine → CleanPosition carry ──────────────────
+
+def test_source_engine_carried_to_clean_position():
+    """opener.source_engine 가 CleanPosition 으로 carry(발원 엔진 — signal 대칭 attribution 키)."""
+    O = _open("o1", pair_id="c1")
+    O["source_engine"] = "TrendPullback"
+    C = _close("c1", "o1")
+    res = reconstruct_positions([O, C])
+    assert res.n_closed() == 1
+    assert res.positions[0].source_engine == "TrendPullback"
+
+
+def test_source_engine_missing_defaults_empty():
+    """source_engine 미보유 opener(레거시) → CleanPosition.source_engine == "" (signal 폴백 parity)."""
+    O = _open("o1", pair_id="c1")
+    C = _close("c1", "o1")
+    res = reconstruct_positions([O, C])
+    assert res.n_closed() == 1
+    assert res.positions[0].source_engine == ""

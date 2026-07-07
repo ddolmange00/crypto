@@ -393,3 +393,45 @@ def test_rollup_day_by_strategy_venue_filter_e2e(tmp_path, monkeypatch):
     assert tl["closed"] == 1                                     # paper 만
     assert tl["by_strategy"]["A_pullback_swing|Day15m|LONG"]["count"] == 1
     assert "binance_virtual" not in str(tl)                      # bv 포지션 미유입
+
+
+# ── 엔진 귀속 SSOT: by_strategy 키의 signal 차원 = source_engine or signal ────────
+
+def test_by_strategy_key_prefers_source_engine():
+    """source_engine 보유(scenario "ZoneScenario" 붕괴) → by_strategy 키가 발원 엔진으로 해소.
+    signal 미보유 레코드는 기존 signal 폴백 — 혼재 케이스가 각각 다른 버킷으로 정직 분리."""
+    from engine.learn.review.position_reconstructor import reconstruct_positions
+    # scenario 신호: signal="ZoneScenario" 이나 원엔진은 source_engine
+    o_scen = _opener("o1", "ZoneScenario", "LONG", price=100.0, sl=95.0)
+    o_scen["strategy_id"] = "A_pullback_swing"
+    o_scen["source_engine"] = "TrendPullback"
+    # 레거시(source_engine 미보존): signal 로 폴백
+    o_leg = _opener("o2", "Breakdown", "SHORT", price=100.0, sl=105.0,
+                    ts="2026-05-31T12:00:00+09:00")
+    o_leg["strategy_id"] = "B_breakout_day"
+    trades = [
+        o_scen, _closer("c1", "o1", "LONG", price=105.0),
+        o_leg, _closer("c2", "o2", "SHORT", price=95.0,
+                       ts="2026-05-31T13:00:00+09:00"),
+    ]
+    positions = reconstruct_positions(trades).positions
+    out = dr.aggregate_trade_log_positions(positions)
+    bs = out["by_strategy"]
+    # scenario → source_engine(TrendPullback) 로 해소 (ZoneScenario 로 붕괴 안 함)
+    assert bs["A_pullback_swing|TrendPullback|LONG"]["count"] == 1
+    assert "A_pullback_swing|ZoneScenario|LONG" not in bs
+    # 레거시 → signal(Breakdown) 폴백
+    assert bs["B_breakout_day|Breakdown|SHORT"]["count"] == 1
+
+
+def test_by_signal_direction_unchanged_with_source_engine():
+    """by_signal_direction 은 source_engine 무시(byte-identical) — signal 차원 유지(회귀 0)."""
+    from engine.learn.review.position_reconstructor import reconstruct_positions
+    o = _opener("o1", "ZoneScenario", "LONG", price=100.0, sl=95.0)
+    o["source_engine"] = "TrendPullback"
+    trades = [o, _closer("c1", "o1", "LONG", price=105.0)]
+    positions = reconstruct_positions(trades).positions
+    out = dr.aggregate_trade_log_positions(positions)
+    # by_signal_direction 키는 여전히 원래 signal(ZoneScenario) — source_engine 미적용
+    assert out["by_signal_direction"]["ZoneScenario|LONG"]["count"] == 1
+    assert "TrendPullback|LONG" not in out["by_signal_direction"]

@@ -242,8 +242,11 @@ def aggregate_trade_log_positions(positions: List[Any]) -> Dict[str, Any]:
     포지션의 final-close 가 그 날에 속하는지(날짜 배정)는 호출자가 필터한다.
     pnl_pct = CleanPosition.pnl_pct(=net/notional·fee반영), net-R = r_multiple_net.
 
-    P3-2 (S5): additive `by_strategy` 축(키 = strategy_id|signal|direction, 미태깅="untagged"
-    격리) — 값 구조는 `by_signal_direction` 동형. 코호트 위생(deep-review A 교정 2026-07-07):
+    P3-2 (S5): additive `by_strategy` 축(키 = strategy_id|src_or_signal|direction, 미태깅="untagged"
+    격리) — 값 구조는 `by_signal_direction` 동형. 엔진 귀속 SSOT(2026-07-07): 키의 signal 차원은
+    `source_engine or signal` — scenario 단일경로 이후 signal="ZoneScenario" 로 붕괴한 발원 엔진을
+    복원하고(source_engine 있으면 원엔진), 미보존 레코드는 기존 signal 로 폴백(하위호환). `by_signal_direction`
+    은 무변경(source_engine 미적용 — byte-identical, 기존 소비자 무영향). 코호트 위생(deep-review A 교정 2026-07-07):
       · venue 필터 = 호출자 상속(rollup_day → reconstruct_positions(venue=resolve_learning_venue)).
       · fill-artifact 격리(entry_stale_fake_win/fill_artifact/external_close_estimate) =
         **by_strategy 축 자체 적용**(apply_fill_artifact_guard — 전략 성과 되먹임용 clean cohort).
@@ -300,7 +303,10 @@ def aggregate_trade_log_positions(positions: List[Any]) -> Dict[str, Any]:
         # 미태깅(strategy_id="") = "untagged" 버킷으로 격리 — 실전략 키와 병합 금지
         # (pre-tagging 레거시/무소속 R-fire 정직화). 태깅 신호만 실 strategy_id 키로 귀속.
         strategy = str(getattr(p, "strategy_id", "") or "") or "untagged"
-        _accumulate(by_strat[f"{strategy}|{signal}|{direction}"], p)
+        # 엔진 귀속 SSOT: signal 차원 = source_engine(발원 엔진) 우선, 없으면 기존 signal 폴백
+        # (하위호환 — scenario "ZoneScenario" 붕괴 복원). by_signal_direction 은 위 루프 무변경.
+        src_or_signal = str(getattr(p, "source_engine", "") or "") or signal
+        _accumulate(by_strat[f"{strategy}|{src_or_signal}|{direction}"], p)
     return {
         "closed": len(positions),
         "by_signal_direction": _finalize(by),
