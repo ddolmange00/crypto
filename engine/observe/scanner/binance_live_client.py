@@ -8,6 +8,7 @@ hammering Binance rate limits during multi-symbol scans.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import threading
@@ -19,6 +20,8 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from engine.observe.scanner.market_data import Candle
+
+logger = logging.getLogger(__name__)
 
 BINANCE_FAPI_BASE = "https://fapi.binance.com"
 
@@ -113,6 +116,100 @@ _INTERVAL_MINUTES: Dict[str, int] = {
 }
 
 _DEFAULT_TIMEOUT = 10
+
+
+# ----------------------------------------------------------------------
+# Shared rate-limit governor (F6 — SYSTEM_FLOW_MAP)
+# ----------------------------------------------------------------------
+# One process runs a parallel scan ThreadPool (market_data.get_snapshots_parallel)
+# over 10+ symbols; every worker shares the *same* Binance IP rate budget. On a
+# 429 (rate limit) / 418 (IP auto-ban) the exchange escalates to a hard ban if
+# clients keep hammering. A single client-scoped cooldown wouldn't help sibling
+# workers, so the cooldown lives at *module* scope and is shared by all workers.
+#
+# Behaviour (kept deliberately simple — no per-request weight budget model):
+#   - Before each _get, if a cooldown window is open, sleep until it expires
+#     (capped per-call so a worker never blocks indefinitely) then proceed.
+#   - On 429/418: honour Retry-After if present, else exponential backoff
+#     (base → ×2, capped), open a shared cooldown, WARN once per window.
+#   - The 429/418 response itself still returns via the normal failure path
+#     (None) — no retry loop here; the caller degrades and retries next tick.
+_GOVERNOR_MAX_WAIT_SEC = 10.0        # per-call sleep cap (no infinite wait)
+_GOVERNOR_BACKOFF_BASE_SEC = 2.0     # first no-Retry-After cooldown
+_GOVERNOR_BACKOFF_CAP_SEC = 60.0     # exponential backoff ceiling
+
+_governor_lock = threading.Lock()
+_governor_cooldown_until = 0.0       # time.monotonic() deadline (0 = idle)
+_governor_backoff_sec = 0.0          # current no-header backoff level (0 = reset)
+
+
+def _rate_governor_enabled() -> bool:
+    raw = os.getenv("CRYPTO_RATE_GOVERNOR_ENABLED", "1")
+    return raw.strip().lower() not in ("0", "", "false", "no", "off")
+
+
+def _governor_wait() -> None:
+    """Block until any open cooldown window expires (per-call cap applied)."""
+    with _governor_lock:
+        until = _governor_cooldown_until
+    remaining = until - time.monotonic()
+    if remaining > 0:
+        time.sleep(min(remaining, _GOVERNOR_MAX_WAIT_SEC))
+
+
+def _governor_parse_retry_after(exc: urllib.error.HTTPError) -> Optional[float]:
+    """Retry-After header → seconds (float), or None if absent/unparseable.
+
+    Binance sends an integer seconds value. HTTP-date form (RFC 7231) is not
+    parsed — it falls back to exponential backoff (None)."""
+    headers = getattr(exc, "headers", None)
+    if headers is None:
+        return None
+    raw = headers.get("Retry-After")
+    if raw is None:
+        return None
+    try:
+        val = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(val) or val <= 0:
+        return None
+    return val
+
+
+def _governor_note_rate_limit(code: int, retry_after: Optional[float]) -> None:
+    """Open (or leave) a shared cooldown after a 429/418. WARN once per window."""
+    global _governor_cooldown_until, _governor_backoff_sec
+    with _governor_lock:
+        now = time.monotonic()
+        if _governor_cooldown_until > now:
+            # A sibling worker already opened this cooldown window for the same
+            # rate-limit burst → don't escalate backoff or re-log (spam guard).
+            return
+        if retry_after is not None:
+            duration = retry_after
+        else:
+            prev = _governor_backoff_sec
+            duration = (
+                _GOVERNOR_BACKOFF_BASE_SEC
+                if prev <= 0
+                else min(prev * 2.0, _GOVERNOR_BACKOFF_CAP_SEC)
+            )
+            _governor_backoff_sec = duration
+        _governor_cooldown_until = now + duration
+    logger.warning(
+        "Binance rate limit (HTTP %s) — opening shared governor cooldown %.1fs",
+        code,
+        duration,
+    )
+
+
+def _governor_note_success() -> None:
+    """Reset the exponential backoff level after a clean response."""
+    global _governor_backoff_sec
+    if _governor_backoff_sec:
+        with _governor_lock:
+            _governor_backoff_sec = 0.0
 
 
 class BinanceLiveClient:
@@ -682,14 +779,27 @@ class BinanceLiveClient:
 
     def _get(self, path: str) -> Any:
         url = f"{BINANCE_FAPI_BASE}{path}"
+        governor = _rate_governor_enabled()
+        if governor:
+            _governor_wait()
         try:
             req = urllib.request.Request(
                 url,
                 headers={"User-Agent": "CryptoProject/1.0"},
             )
             with urllib.request.urlopen(req, timeout=_DEFAULT_TIMEOUT) as resp:
-                return json.loads(resp.read().decode())
-        except (urllib.error.URLError, urllib.error.HTTPError, json.JSONDecodeError, OSError):
+                data = json.loads(resp.read().decode())
+            if governor:
+                _governor_note_success()
+            return data
+        except urllib.error.HTTPError as exc:
+            # HTTPError is a subclass of URLError → must precede it. 429 (rate
+            # limit) / 418 (IP ban) open the shared cooldown; every other HTTP
+            # status keeps the legacy behaviour (return None, caller degrades).
+            if governor and exc.code in (429, 418):
+                _governor_note_rate_limit(exc.code, _governor_parse_retry_after(exc))
+            return None
+        except (urllib.error.URLError, json.JSONDecodeError, OSError):
             return None
 
     def _get_cache(self, key: str) -> Any:
