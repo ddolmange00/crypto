@@ -64,3 +64,20 @@
 
 ### 완료 게이트
 - `python3 -m pytest tests/ -q` → EXIT=0, 실패 마크 0 (6,029+ 전건 통과, coder 인용 "6029 passed in 71.93s").
+
+## 루프 4~5회차 — P3-2(S5)·P4 Slice-1 + deep-review 라운드 (2026-07-07)
+
+### 구현
+- **P3-2 S5 by_strategy rollup**: strategy_id/fire_mode 를 trade_logger(모듈/인스턴스 양쪽)→reconstructor(CleanPosition/OpenPartialRealized)→data_rollup `by_strategy` 축(키 strategy|signal|direction)으로 관통. untagged("") 격리 버킷. TrendInitiation taxonomy 로스터+ENGINE_THESIS=BREAKOUT 등재(전략 소속은 성적표 데이터 선행 defer — R catchall 유지 lock 테스트).
+- **P4 Slice-1 백테 패리티**: simulator 에 EV 게이트(`is_negative_ev`+`setup_win_prior` 결정론 — engine_health 디스크 미접촉, prior 검증=라이브 cohort 계약 준수) + `risk_engine.evaluate_order`(fresh, RiskContext=balance/open/mark/daily_pnl(KST)/consec). kill/funnel 모듈 전역 tmp 치환 양방향 격리.
+
+### 검수 (3채널 — learning_loop 최중검수 규정)
+- **deep-review(42 agents)**: confirmed 30 → 중복 정리 8뿌리, S0=0. 핵심 적중: ①by_strategy fill-artifact 미격리+docstring 허위 ②TrendInitiation BREAKOUT 등재가 HTF-veto 대상화(침묵 거동변화 — taxonomy 소비처만 검사하고 thesis 소비처 누락) ③백테 게이트-사이징 config 발산(CLI 노브 무력화·abs-notional 비대칭·심볼 대소문자 0-trade) ④격리 비재진입 latent ⑤사유 first-only 집계.
+- **indie(deepseek-r1)**: 전 findings rejected(일반론·분할 artifact·defaultdict 오독 — 실코드 반증).
+- **보완 전건 적용**: by_strategy=guarded 코호트(by_signal_direction 은 byte-identical 유지)·HTF 면제 `_HTF_VETO_EXCLUDE_ENGINES+=TrendInitiation`(Day5m 동일 원리, lead ground-truth)·게이트-사이징 동일 기준화+live abs-clamp 미러·심볼 upper 단일점·비재진입 락(fail-loud)·사유 전수 집계+CLI/JSON 노출·untagged sentinel 레지스트리 가드·테스트 보강(guard 혼재/e2e venue/HTF 면제/노브 실효/소문자/daily 브레이크/funnel write 격리/env pin).
+
+### 완료 게이트
+- learn 측 단일 런: EXIT=0, 6050 tests 실패 마커 0. P4 측 확정 런(scratchpad/p4_full_suite.log 09:24): 100% 완주 실패 마커 0.
+
+### Backlog (pre-existing S3 — 이번 슬라이스 무관, 기록)
+- rollup 자정-교차 shadow 청산/다운타임 일자 영구 누락(재계산 경로 없음) · signal.side 비정규값('LONG')시 사이징-주문방향 분열(현재 risk_engine SL 부호검증이 차단) · Kelly R-history blanket except 무로그 → base-size 강등 가능. + completeness: engine_name "" → revert prior silent 적용(백테 EV) · weapon_weights 라이브 store 백테 로드 seam(P4 Slice-3 검토) · 현행 un-gate env(0.505)에서 백테 EV 게이트 실효 낮음(의도된 임시상태와 정합).

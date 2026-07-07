@@ -12,13 +12,13 @@
 | 01 | [observe_market](../../../flow/01_observe_market/) | ✅ A→A′ | regime SSOT 단일화·BTC앵커·소진축 |
 | 02 | [observe_symbol](../../../flow/02_observe_symbol/) | ✅ 라이브 | rate governor(심볼확장 선결) |
 | 03 | [levels](../../../flow/03_levels/) | ✅ 좌표 SSOT(1-a~1-e) | style별 squeeze/min_sl 분기 |
-| 04 | [strategy](../../../flow/04_strategy/) | 🔶 S1~S4 ✅ | **S5 rollup by_strategy** · S6 lifecycle · S7 S-fire |
+| 04 | [strategy](../../../flow/04_strategy/) | 🔶 S1~S5 ✅(S5 07-07) | S6 lifecycle · S7 S-fire · TrendInitiation 소속(성적표 데이터 후) |
 | 05 | [scenario](../../../flow/05_scenario/) | ✅ ZONE+STEP4+EV Stage-1 | 신호엔진 7군 재배치·좌표정밀화 |
 | 06 | [reactive](../../../flow/06_reactive/) | 🔶 WS 라이브 | 정식화 4슬라이스 |
 | 07 | [entry](../../../flow/07_entry/) | 🔶 EV Stage-1+2 ✅ · probe 5건 ✅(07-07) | 분위수 등급 정밀화·Stage-2 WR 실측 |
 | 08 | [risk](../../../flow/08_risk/) | ✅ 청산버퍼 게이트(P1) | 재검증 루프(F9)·전략 risk budget |
 | 09 | [manage](../../../flow/09_manage/) | ✅ ⑤ A→A′ | 불타기 되돌림·dup carve-out |
-| 10 | [learn](../../../flow/10_learn/) | ✅ WFA 게이트 | S5 rollup(04 공동)·WFA sign-off |
+| 10 | [learn](../../../flow/10_learn/) | ✅ WFA 게이트 · S5 rollup ✅(07-07) | WFA sign-off |
 
 ## 지금 무엇을 하고 있나 (2026-07-07)
 
