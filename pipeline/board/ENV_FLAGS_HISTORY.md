@@ -445,3 +445,6 @@ CRYPTO_AINC_DIAG_INTERVAL_SEC=300           # 관리 파이프라인 진단 롤�
 - **CRYPTO_DD_PEAK_SANITY_MAX=0.25** (신설): 디스크 peak 로드 시 함의 DD>0.25 면 폐기·재초기화(demo 잔고 리셋 stale peak 허위 kill 방지 — 실 대형 DD 는 kill_switch 영속이 커버).
 - **CRYPTO_BACKTEST_NEXT_OPEN_ENTRY=1 · CRYPTO_BACKTEST_CONSERVATIVE_FILL=1 · CRYPTO_BACKTEST_FILL_PENETRATION_BPS=1** (신설, 백테 전용): 진입=다음 봉 open·TP penetration(SL touch 유지). =0 구 touch/exact-close.
 - **CRYPTO_PAPER_RESTING_CONSERVATIVE_FILL=1 · CRYPTO_PAPER_RESTING_PENETRATION_BPS=1** (신설): paper resting leg2 touch→penetration(체결가=limit 유지). probe-a 낙관편향 봉합. =0 구 touch.
+
+## 2026-07-07 — P5-⑤ kill 과민 완화 (F7)
+- **CRYPTO_INCIDENT_PING_FAIL_COUNT=5** (구 CRYPTO_INCIDENT_FAIL_WARN=3 승계·완화) · **CRYPTO_INCIDENT_PING_FAIL_MIN_SEC=120** (신설 AND 지속조건, 0=카운트만): 네트워크 블립의 entry_only 과민 트립 흡수. ⚠️의미론: 기본값에서 COUNT(5)==CRIT(5) → 연속-실패 트립의 entry_only 구간 공집합(즉시 all_block — 5연속≈4분+ 실장애 판정, SL carve-out 유지). 구 매핑([3,5)=entry_only) 복원 = 3/0.
