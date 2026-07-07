@@ -65,7 +65,7 @@
 
 ### event-driven vs loop 폴링 (개인 규모 판정)
 - 합의: event-driven 의 진짜 이득은 latency 가 아니라 **①백테-라이브 코드 재사용 ②lookahead 원천차단 ③체결 현실성**. 개인 규모(분봉~시간봉·심볼 2~15)는 **loop 로 충분** — 전환 필요 지점은 intra-bar 정밀이 손익에 유의미해질 때·다venue 동시성뿐. "신뢰성 있는 지루한 시스템 > 화려한 시스템." 출처: [QuantStart Event-Driven Backtesting](https://www.quantstart.com/articles/Event-Driven-Backtesting-with-Python-Part-I/) · [Nautilus README](https://github.com/nautechsystems/nautilus_trader).
-- **판정: 우리 시스템 event-bus 전환 기각(오버엔지니어링).** 실익의 본질 = "백테 하니스가 라이브와 같은 콜백경로를 쓰는가" → **패리티(P4)가 정답, 전면 재작성 아님**. 차용 최상 = Nautilus reconciliation 계약·crash-only(우리는 사실상 구현 — 계약 명문화만, P5-3).
+- **판정: 우리 시스템 event-bus 전환 기각(오버엔지니어링).** 실익의 본질 = "백테 하니스가 라이브와 같은 콜백경로를 쓰는가" → **패리티(P4)가 정답, 전면 재작성 아님**. 차용 최상 = Nautilus reconciliation 계약·crash-only(우리는 사실상 구현 — 계약 명문화 = **P5-3 ✅완료 2026-07-07**, `flow/infra/state/plan.md §6`).
 
 ### 백테-라이브 패리티 표준 처방 (기존 감사 findings 의 외부 grounding)
 - **lookahead**: 신호=완성 캔들 종가, 진입=**다음 캔들 open**, 멀티-TF=상위 캔들 close 1-shift(가장 흔한 누설 벡터). 자동탐지 도구(Freqtrade lookahead-analysis)도 불완전(merge_asof 우회 실사례 issue #12507). → 우리 forming-bar drop 수정(위 2026-06-22 절)과 정합, "진입=exact fill" S1 은 next-open 모델로 정직화 대상.

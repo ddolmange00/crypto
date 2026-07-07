@@ -60,7 +60,7 @@ tags: [crypto, manage, plan]
 
 - **판정: 유지.** SL no-retreat·무효화 청산(S4)·구조 SL backstop(S5) enforce 스택 = 감사 "장애복구 강" 판정의 기둥. 기존 3슬라이스 유효.
 - **LLM 스탠스 확정(외부 합의 — research.md 2026-07-05)**: proposer(LLM 제안) + 결정론 가드(action_executor: staleness·drift cap·SL-retreat 방지) 구조는 2025~26 학술 권장과 **정확히 일치**. → multi-agent debate 류 **확장 기각**, 방향 = 가드 완결성 강화만. LLM 알파 백테 주장(FinMem/TradingAgents류)은 hype 실증(cutoff 이후 Sharpe 51~62% 붕괴) — 인용 금지.
-- **P2 probe**: ① LLM 컨텍스트 시점정합(news publish-time vs ingest-time·회고 memory Oracle Fallacy) = lookahead **S0 후보** → `/deep-review learning-loop`(10_learn 공동) ② binance_virtual 재시작 시 거래소측 STOP/TP 조건부주문 **재무장 여부** 실측(메타 복구만 확인됨 — 미확인 항목).
+- **P2 probe**: ① LLM 컨텍스트 시점정합(news publish-time vs ingest-time·회고 memory Oracle Fallacy) = lookahead **S0 후보** → `/deep-review learning-loop`(10_learn 공동) ② ~~binance_virtual 재시작 시 거래소측 STOP/TP 재무장 여부(미확인)~~ → ✅ **확정(2026-07-07 probe)**: 재시작 재발주 없음·거래소 algo 잔존(PERSISTS_ON_EXCHANGE), 봉합 = boot re-arm(GAP-A/B). 계약·잔여 uncertain(demo-fapi algo 서버측 TTL 라이브 probe) = `flow/infra/state/plan.md §6`.
 - **F9 (P3-3)**: 승격·불타기 사이즈증가 → 08 재통과 훅의 09쪽 배선 — **불타기 ON(dormant 녹이기) 전 선결**. F1(청산버퍼-SL 게이트)과 결합 시 증폭 리스크라 순서 고정: F1 → F9 → ADDON ON.
 - **모델 티어**: 역행 결정로직·헷지 재개 판단 = Fable · 구현 = Opus · REFUTE = Opus 하한 + 청산·SL 거동변경분 **Fable 상향**(§7-0 고위험 적대검수).
 - **P0-1b 흡수분 후속 의무(위험요소 해소 귀속)**: §d 스타일 차등표(research.md §d — RR플로어·add캡·테이퍼·컷규율·time-stop)는 **문헌 prior 수치**다 — 개편 슬라이스 1(불타기 되돌림 트리거)·Stage-2 cohort 정합 착수 시 **§d 수치를 함께 실측 보정**한다(자의적 하드코딩 금지 0-A, design-first-data-last). 06 잔여 상세(STYLE/TF 원본) 흡수는 06 슬라이스 1 lock 준수.

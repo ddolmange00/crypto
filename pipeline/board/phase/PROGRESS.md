@@ -22,9 +22,11 @@
 
 ## 지금 무엇을 하고 있나 (2026-07-07)
 
-- 🔄 **P2→P6 완주 루프 가동**(Fable 지휘 + opus/sonnet 서브에이전트 3-티어). 1회차 = P2 잔여 uncertain probe 5건
-  **전건 확정**(S0=0 — touch-fill/funding미반영/lookahead없음/시점정합클린/재무장없음). 증거 =
-  [session_20260707](../../results/session_20260707_p2_uncertain_probes.md). 후속 착수 = GAP-B 재무장 봉합(S1)·P3 스펙.
+- 🔄 **P2→P6 완주 루프 가동**(Fable 지휘 + opus/sonnet 3-티어). 1~6회차 완료: P2 probe 5건 전건 확정(S0=0) →
+  재무장 봉합(GAP-A/B) → P3-①seam·②S5 rollup·③F9 → P4 Slice-1(백테 EV+risk 패리티) → P5-①슈퍼바이저·③계약 명문화.
+  검수 = deep-review 42agents + Fable REFUTE + 2-lens + indie, 전 라운드 S0=0. 증거 =
+  [session_20260707](../../results/session_20260707_p2_uncertain_probes.md). 진행 중 = P5-② rate governor.
+  잔여 = P3-④risk budget(성적표 데이터 대기)·⑤DD-Kelly·⑥F4(defer) · P4 Slice-2/3 · P5-④⑤ · P6.
 
 - ✅ **추세 스캘핑 진단 + L1+L2 구조완성**(07/05 EV Stage-2 P2 후속) — HTF 정렬 게이트(Scalp1m/Alma/Day5m) +
   scalp TP resolver SSOT + momentum fee floor. 2-lens S0=0, pytest 6009. 상세 =
