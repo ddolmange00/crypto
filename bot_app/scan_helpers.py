@@ -708,6 +708,15 @@ def _shadow_only_exec_filter(candidates: List[Any]) -> List[Any]:
                         ", ".join(getattr(s, "engine_name", "?") for s in shadow))
         except Exception as _sh_exc:  # noqa: BLE001 — shadow 기록 실패는 흡수(실행 흐름 무영향)
             logger.debug("[engine_lifecycle] shadow log skip: %s", _sh_exc)
+        # F10 상류 funnel 계측(record-only) — shadow 상태 엔진 신호가 후보선정 이전 실행에서 제외됨.
+        try:
+            from engine.decide.signal.score_funnel import record_funnel
+            for s in shadow:
+                record_funnel("scan.shadow_exec_filter", "block", path="scan",
+                              symbol=getattr(s, "symbol", None), side=getattr(s, "side", None),
+                              reason=getattr(s, "engine_name", "") or None)
+        except Exception:  # noqa: BLE001 — 계측 실패가 실행 흐름 무영향(fail-soft)
+            logger.debug("[funnel] shadow_exec_filter record skip")
     return executable
 
 
@@ -764,6 +773,17 @@ def _filter_macro_override(candidates: List[Any]) -> List[Any]:
             "[macro_override] %d 매크로후보 양보(반대방향 per-symbol setup 우선) — 개별구조 주도",
             _dropped,
         )
+        # F10 상류 funnel 계측(record-only) — 매크로 후보가 반대방향 setup 우선으로 후보선정 이전 드롭됨.
+        try:
+            from engine.decide.signal.score_funnel import record_funnel
+            _kept_ids = {id(c) for c in kept}
+            for c in candidates:
+                if id(c) not in _kept_ids:
+                    record_funnel("scan.macro_override", "block", path="scan",
+                                  symbol=getattr(c, "symbol", None), side=getattr(c, "side", None),
+                                  reason=getattr(c, "engine_name", "") or None)
+        except Exception:  # noqa: BLE001 — 계측 실패가 필터 흐름 무영향(fail-soft)
+            logger.debug("[funnel] macro_override record skip")
     return kept
 
 

@@ -55,6 +55,17 @@ from bot_app.scan_helpers import (
 logger = logging.getLogger("bot")
 
 
+def _record_scan_drop(gate: str, *, symbol=None, side=None, reason=None) -> None:
+    """F10 상류 funnel 계측 — 후보선정(``max(candidates)``) 이전 드롭 지점을 기존 record_funnel(block)로
+    기록한다. **record-only**(판정/거동 무변경, path="scan" 로 하류 stage 와 구분). record_funnel 자체가
+    fail-soft 이나 import 실패까지 흡수 — 계측 실패가 스캔을 절대 깨지 않게(기존 funnel 관행)하되 로그는 남긴다."""
+    try:
+        from engine.decide.signal.score_funnel import record_funnel
+        record_funnel(gate, "block", path="scan", symbol=symbol, side=side, reason=reason)
+    except Exception:  # noqa: BLE001 — 계측 실패가 스캔 흐름 무영향(fail-soft)
+        logger.debug("[funnel] scan drop record skip: %s", gate)
+
+
 def _run_scan_once(*, try_lock: bool = False) -> Optional[str]:
     """IMP-349: _run_scan_once_impl 직렬화 래퍼.
 
@@ -106,6 +117,7 @@ def _run_scan_once_impl() -> Optional[str]:
 
     # Daily bias STAND_DOWN 게이팅 — None(미생성)은 차단하지 않음
     if daily_bias_verdict == "STAND_DOWN":
+        _record_scan_drop("scan.bias_stand_down", reason="daily_bias_stand_down")
         logger.info("Daily bias STAND_DOWN — scan skipped")
         return None
 
@@ -121,6 +133,8 @@ def _run_scan_once_impl() -> Optional[str]:
             _btc_rvol = market_rvol_ratio("BTCUSDT", "15m")  # bellwether, 실패=None=중립
         session = get_session_context(btc_rvol_ratio=_btc_rvol, resolve_events=True)
         if session.entry_permission == "BLOCKED":
+            _record_scan_drop("scan.session_blocked",
+                              reason=str(getattr(session, "reason", "")) or None)
             logger.info("Session BLOCKED (%s) — scan skipped", session.reason)
             return None
     except (NameError, AttributeError, ImportError, TypeError, KeyError):
@@ -649,6 +663,7 @@ def _run_scan_once_impl() -> Optional[str]:
         from engine.learn.review.a5_positioning_observe import observe_positioning
         observe_positioning(snapshot)
         if not candidates:
+            _record_scan_drop("scan.no_candidates", symbol=getattr(snapshot, "symbol", None))
             continue
 
         # Multi-TF confluence 집계: multi-TF 엔진 시그널만 추출하여 grade/score_boost 적용
@@ -683,6 +698,7 @@ def _run_scan_once_impl() -> Optional[str]:
             else:
                 # confluence 없음(단일 미달 or 방향 불일치) — multi-TF 개별 시그널 제거
                 candidates = [s for s in candidates if s.engine_name not in _mtf_engine_names]
+                _record_scan_drop("scan.mtf_no_confluence", symbol=getattr(snapshot, "symbol", None))
                 if not candidates:
                     continue
 
