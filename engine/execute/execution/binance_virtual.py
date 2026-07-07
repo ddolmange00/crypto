@@ -823,7 +823,9 @@ class BinanceFuturesVirtualBroker(Broker):
                 )
 
     def _position_guard(self):
-        """_positions 임계구역 컨텍스트매니저. flag ON → RLock(직렬화), OFF → no-op(기존 동작).
+        """_positions 임계구역 컨텍스트매니저. flag ON → RLock(직렬화), OFF → no-op(기존 동작). = 락 계층 L2.
+
+        ⭐ 락 계층 SSOT = executor.py `_ENTRY_LOCKS` 정의부(L1~L5 표·순서 불변식·L1·L2 통합금지 근거).
 
         ⚠️ 범위 한정(codex S2): '_positions dict 구조 + Position 필드 직접 조작'만 감싼다.
         REST 네트워크 호출(new_order/cancel/get_position_risk)은 절대 이 안에 두지 말 것

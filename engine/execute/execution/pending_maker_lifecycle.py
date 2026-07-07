@@ -165,6 +165,8 @@ def run_pending_maker_fill_pass(
                     summary.deferred += 1
                     continue
             # 2) ledger 성공 후에만 registry 원자 종결(applied=E + terminal status + finalized_at).
+            # leg2-orphan 방어 체인 #6/6 (SSOT 주석 = engine/execute/execution/base.py snapshot_parent_position):
+            # ledger 귀속 성공 후에만 registry 종결 → 부분귀속/중복종결 없는 exactly-once.
             registry.update(
                 coid, status=mapping.mapped_status,
                 applied_executed_qty=decision.new_applied_executed_qty,

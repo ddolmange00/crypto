@@ -1178,6 +1178,7 @@ def _pending_maker_lifecycle_loop(interval_seconds: int = 45) -> None:
             # blended 평단 청산버퍼 위반 시 취소(거래소 체결 개입 불가라 사전 취소). 판정불가/데이터
             # 부족은 helper None(fail-open) → 취소 안 함(오취소=기회 상실). env=0 rollback.
             def _blended_liq_reject(rec):
+                from engine.execute.execution.base import snapshot_parent_position
                 from engine.execute.execution.maker_order_registry import INTENT_LADDER_LEG2
                 from engine.risk.risk.liquidation_gate import (
                     check_blended_addon_liquidation_buffer,
@@ -1190,19 +1191,13 @@ def _pending_maker_lifecycle_loop(interval_seconds: int = 45) -> None:
                 _settings = getattr(risk_engine, "_settings", None) if risk_engine is not None else None
                 if _settings is None:
                     return None
-                _guard = getattr(broker, "_position_guard", None)
-                if _guard is not None:
-                    with _guard():
-                        _p = broker.positions.get(rec.symbol)
-                        _snap = None if _p is None else (
-                            _p.entry_price, _p.quantity, _p.stop_loss, _p.leverage)
-                else:
-                    _p = broker.positions.get(rec.symbol)
-                    _snap = None if _p is None else (
-                        _p.entry_price, _p.quantity, _p.stop_loss, _p.leverage)
-                if _snap is None:
+                # leg2-orphan 방어 체인 #2/6 (SSOT 주석 = engine/execute/execution/base.py
+                # snapshot_parent_position). L2 재조회 원자만 단일화 — None→fail-open 후속판정은 유지.
+                _psnap = snapshot_parent_position(broker, rec.symbol)
+                if _psnap is None:
                     return None  # parent flat → parent_flat 취소가 처리(fail-open).
-                _p_entry, _p_qty, _p_sl, _p_lev = _snap
+                _p_entry, _p_qty, _p_sl, _p_lev = (
+                    _psnap.entry_price, _psnap.quantity, _psnap.stop_loss, _psnap.leverage)
                 _side = "long" if str(rec.side).upper() == "BUY" else "short"
                 try:
                     _new_qty = float(rec.orig_qty)
@@ -1222,6 +1217,8 @@ def _pending_maker_lifecycle_loop(interval_seconds: int = 45) -> None:
                 )
 
             # 1) 취소 pass 먼저(parent_flat/TTL/TP1/kill/phase/blended-liq) → 2) finalize pass(체결확정/부분귀속/정리).
+            # leg2-orphan 방어 체인 #5/6 (SSOT 주석 = engine/execute/execution/base.py snapshot_parent_position):
+            # 취소(parent_flat 등)가 체결확정보다 먼저 — 죽은 테제 leg2 를 finalize 귀속 前 정리.
             csum = run_pending_maker_cancel_pass(
                 registry, cancel_order=_cancel, get_position_state=_pos_state,
                 kill_block=_kill_block, now_ms=_now_ms, now_iso=_now_iso,
@@ -1510,6 +1507,8 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
             # 죽은 테제 고아 fill = 마틴게일(invariant#3 위반). check_and_act 직후 flat 된 symbol 의 leg2 를
             # eager 취소(SL callback 과 멱등 → _sl_closed_symbols 제외). simulate_resting_fills(아래) *前*
             # 실행 → same-tick paper fill 도 차단(binance_virtual=거래소 resting 을 즉시 cancel REST).
+            # leg2-orphan 방어 체인 #3/6 (SSOT 주석 = engine/execute/execution/base.py snapshot_parent_position):
+            # check_and_act 로 flat 된 symbol 의 working/resting leg2 를 데몬-lag 0 으로 eager 취소.
             _flat_after_check = _positions_before - set(broker.positions.keys())
             for _fsym in (_flat_after_check - _sl_closed_symbols):
                 _eager_cancel_leg2(_fsym, "parent_flat")
@@ -1517,6 +1516,9 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
             # 실행 — SL/TP 집행이 먼저 parent flat 을 반영한 뒤 simulate → parent 부재 leg2(고아)를 broker
             # 가 체결거부(same-tick SL 우선). 현재 tick mark(현재가, lookahead 0). paper 전용(getattr 가드 —
             # binance_virtual 은 거래소가 resting 처리하므로 메서드 부재 → skip). 설계=PAPER_RESTING_LIMIT_DESIGN.md.
+            # leg2-orphan 방어 체인 #4/6 (SSOT 주석 = engine/execute/execution/base.py snapshot_parent_position):
+            # paper resting cross-check 를 check_and_act *이후* 실행 → same-tick SL 우선 반영 후 simulate,
+            # parent 부재 leg2(고아)를 broker 가 체결거부.
             _sim_resting = getattr(broker, "simulate_resting_fills", None)
             if callable(_sim_resting):
                 try:

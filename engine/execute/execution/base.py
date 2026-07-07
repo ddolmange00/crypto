@@ -8,7 +8,7 @@ import threading
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import Dict, Optional, Protocol
+from typing import Any, Dict, Optional, Protocol
 
 
 class OrderSide(str, Enum):
@@ -376,3 +376,67 @@ def order_is_partial_fill(result: OrderResult) -> bool:
 
 def order_is_pending_without_fill(result: OrderResult) -> bool:
     return order_status_value(result) == "new" and getattr(result, "fill", None) is None
+
+
+@dataclass(frozen=True)
+class ParentPositionSnapshot:
+    """L2(`_position_guard`) 락 하에서 복사한 parent position 필드 스냅샷(불변).
+
+    필드 *값*을 복사해 담는다(Position 참조가 아니라 값) — 락 해제 뒤 parent 가
+    mutate 되어도 스냅샷은 재조회 시점 값을 보존한다(원자성). 좌표계는 raw(coerce 없음):
+    소비처가 기존과 동일하게 `float(...)`/`int(...)`로 강제한다(거동보존).
+    """
+
+    symbol: str
+    side: Any
+    quantity: Any
+    entry_price: Any
+    stop_loss: Any
+    leverage: Any
+
+
+def snapshot_parent_position(broker, symbol) -> Optional["ParentPositionSnapshot"]:
+    """leg2-orphan 방어 체인의 **공통 원자** — L2(`_position_guard`) 스냅샷으로 parent(symbol) 재조회.
+
+    ladder leg2(2차 눌림 지정가)는 parent(leg1) 이 아직 살아있을 때만 유효하다. parent 가
+    이미 flat/축소됐는데 leg2 가 체결되면 = 죽은 테제 고아 신규진입(마틴게일). 이를 막는
+    방어 체인이 여러 지점에 흩어져 있고, 그 중 **'L2 락 하에서 parent 를 원자 재조회'** 원자만
+    여기로 단일화한다(F8 재판정 (c), 2026-07-07). parent 부재면 ``None`` — 각 소비처의
+    후속 판정(fallback/skip/None 위임)은 소비처에 그대로 남긴다(거동 무변경).
+
+    leg2-orphan 방어 체인 전수 목록(6개소):
+      #1/6 executor.py `_submit_ladder_leg2` — leg2 submit 직전 parent 스냅샷 재조회→qty 검증 (본 helper 사용)
+      #2/6 bot_app/loops.py `_blended_liq_reject` — F9-b re-arm parent 재조회(blended 청산버퍼 재평가) (본 helper 사용)
+      #3/6 bot_app/loops.py `_flat_after_check` — check_and_act 후 flat 된 symbol 의 leg2 eager cancel(parent_flat)
+      #4/6 bot_app/loops.py `simulate_resting_fills` 호출 순서 — paper resting cross-check 를 check_and_act *이후*(same-tick SL 우선→고아 leg2 거부)
+      #5/6 bot_app/loops.py cancel pass → finalize pass 순서 — 취소(parent_flat 등) 먼저, 체결확정 나중
+      #6/6 engine/execute/execution/pending_maker_lifecycle.py — ladder ledger opener 귀속 후에만 registry 원자 종결(exactly-once)
+
+    ⚠️ 락 계층 SSOT = executor.py `_ENTRY_LOCKS` 정의부. L2 는 broker 의 `_position_guard`
+    (paper_broker/binance_virtual). REST/디스크 I/O 는 이 안에 두지 않는다(락 밖 — SL 집행 블로킹 방지).
+    """
+    guard = getattr(broker, "_position_guard", None)
+    if guard is not None:
+        with guard():
+            pos = broker.positions.get(symbol)
+            if pos is None:
+                return None
+            return ParentPositionSnapshot(
+                symbol=symbol,
+                side=pos.side,
+                quantity=pos.quantity,
+                entry_price=pos.entry_price,
+                stop_loss=pos.stop_loss,
+                leverage=pos.leverage,
+            )
+    pos = broker.positions.get(symbol)
+    if pos is None:
+        return None
+    return ParentPositionSnapshot(
+        symbol=symbol,
+        side=pos.side,
+        quantity=pos.quantity,
+        entry_price=pos.entry_price,
+        stop_loss=pos.stop_loss,
+        leverage=pos.leverage,
+    )

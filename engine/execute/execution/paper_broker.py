@@ -186,7 +186,9 @@ class PaperBroker(Broker):
         return list(self._orders)
 
     def _position_guard(self):
-        """_positions 임계구역 컨텍스트매니저 (IMP-353, binance_virtual `_position_guard` 동형).
+        """_positions 임계구역 컨텍스트매니저 (IMP-353, binance_virtual `_position_guard` 동형). = 락 계층 L2.
+
+        ⭐ 락 계층 SSOT = executor.py `_ENTRY_LOCKS` 정의부(L1~L5 표·순서 불변식·L1·L2 통합금지 근거).
 
         flag ON → RLock(scan↔monitor write-write 직렬화), OFF → no-op(기존 동작/롤백).
         ⚠️ 범위 한정: '_positions dict 구조 + Position 필드 직접 조작'만 감싼다. 디스크 I/O 는

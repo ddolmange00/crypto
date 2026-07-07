@@ -19,6 +19,7 @@ from engine.execute.execution.base import (
     order_has_fill,
     order_is_partial_fill,
     scenario_coord_observe_enabled,
+    snapshot_parent_position,
 )
 from engine.risk.risk.fee_edge_gate import (
     evaluate_fee_edge,
@@ -60,6 +61,23 @@ from engine.risk.risk.seq_quality import (
 from engine.decide.signal.trend_pullback import TradeSignal
 
 
+# ═══════════════════════════════════════════════════════════════════════════
+# 락 계층 SSOT (F8 재판정, 2026-07-07 — lead=Fable 확정) — 이 블록이 전 락 계층의 단일 권위.
+# ─────────────────────────────────────────────────────────────────────────────
+#  이름 | 정의 위치                                        | 보호 대상
+#  L1   | executor.py `_ENTRY_LOCKS`(_entry_lock_for, 아래) | 심볼당 진입 직렬화(동일 심볼 중복 발주 차단)
+#  L2   | paper_broker/binance_virtual `_position_guard`    | `_positions` dict 구조 + Position 필드 RMW write-write
+#  L3   | paper_broker/binance_virtual `_save_lock`         | 디스크 snapshot+tmp.replace 직렬화(stale save 방지)
+#  L4   | base.py Position `_sl_lock`(__post_init__)        | per-position SL mutation 직렬화
+#  L5   | maker_order_registry `_lock`                      | maker working-order registry RMW
+#
+#  순서 불변식(중첩 acquire 시): L1 → L2 → L4 → L5, 그리고 L3 → L2.
+#  · monitor(청산/관리 루프)는 **L1 을 절대 잡지 않는다** — SL/TP 집행은 진입 락에 블로킹되면
+#    안 되기 때문(SL 무차단 설계, IMP-353/367). monitor 는 L2/L4 만 사용.
+#  · **L1·L2 통합 금지**(2026-07-07 F8 재판정): 통합하면 monitor 의 SL 집행이 진입 직렬화(L1)에
+#    묶여 집행 지연 S1 이 재도입된다. 두 락은 목적·보유자·보유시간이 달라 분리 유지가 정답.
+#  · L2 범위 한정: '_positions dict 구조 + Position 필드 조작'만. REST/디스크 I/O 는 락 밖.
+# ═══════════════════════════════════════════════════════════════════════════
 _ENTRY_LOCKS_GUARD = threading.Lock()
 _ENTRY_LOCKS: dict[str, threading.RLock] = {}
 
@@ -1292,17 +1310,12 @@ class Executor:
             if risk_unit2 <= 0 or leg2.qty <= 0:
                 return
 
-            # parent snapshot(broker position; fallback leg1 fill). guard 내 스냅샷.
-            guard = getattr(self._broker, "_position_guard", None)
-            if guard is not None:
-                with guard():
-                    _pos = self._broker.positions.get(signal.symbol)
-                    p_qty = float(_pos.quantity) if _pos is not None else 0.0
-                    p_entry = float(_pos.entry_price) if _pos is not None else 0.0
-            else:
-                _pos = self._broker.positions.get(signal.symbol)
-                p_qty = float(_pos.quantity) if _pos is not None else 0.0
-                p_entry = float(_pos.entry_price) if _pos is not None else 0.0
+            # parent snapshot(broker position; fallback leg1 fill).
+            # leg2-orphan 방어 체인 #1/6 (SSOT 주석 = engine/execute/execution/base.py
+            # snapshot_parent_position). L2 재조회 원자만 단일화 — fallback(leg1 fill)/skip 판정은 아래 유지.
+            _psnap = snapshot_parent_position(self._broker, signal.symbol)
+            p_qty = float(_psnap.quantity) if _psnap is not None else 0.0
+            p_entry = float(_psnap.entry_price) if _psnap is not None else 0.0
             if p_qty <= 0 or p_entry <= 0:
                 p_qty = float(getattr(leg1_result.fill, "quantity", 0) or 0)
                 p_entry = float(getattr(leg1_result.fill, "price", 0) or 0)

@@ -73,3 +73,19 @@ tags: [crypto, entry, gate, order, ev, sizing, grade, broker, restructure]
 - 하류: 08_risk(evaluate_order·kill·kelly·leverage 게이트 — 발주 직전 경유) · 09_manage(체결 포지션 관리) · broker(발주)
 - 되먹임: 10_learn(진입 성적표 — 등급 코호트·EV 정합·blended actual vs planned)
 - **latent_coupling 주의(PRINCIPLES §3-J):** `seq_quality.py`는 물리적으로 `engine/risk/risk/`에 거주하나 본질은 **진입 품질**(SEQ 4-mode: 발화 후 시간·드리프트·RVOL·실시간 RR로 진입 모드 분기)이지 리스크 게이트가 아니다 → 소유(진입품질 = 07_entry)와 거주(risk 폴더)를 문서로 분리. 마찬가지로 grade/threshold_resolver/grade_sizing은 `decide/grade`·`execute/execution` 거주하나 08_risk 사이징과 걸침 — 계산·분류(등급)=07, 리스크 바운드(kelly cap·leverage cap)=08 경계.
+
+## 8. 동시성 · 락 계층 (F8 재판정 SSOT, 2026-07-07)
+> **코드 SSOT = `executor.py` `_ENTRY_LOCKS` 정의부 주석 블록**(본 절은 그 미러). 브로커 L2 정의부는 그 SSOT 로 크로스레퍼런스.
+
+| 락 | 정의 위치 | 보호 대상 |
+|---|---|---|
+| **L1** | `executor.py` `_ENTRY_LOCKS`(`_entry_lock_for`) | 심볼당 진입 직렬화(동일 심볼 중복 발주 차단) |
+| **L2** | `paper_broker`/`binance_virtual` `_position_guard` | `_positions` dict 구조 + Position 필드 RMW write-write |
+| **L3** | 브로커 `_save_lock` | 디스크 snapshot+tmp.replace 직렬화(stale save 방지) |
+| **L4** | `base.py` Position `_sl_lock` | per-position SL mutation 직렬화 |
+| **L5** | `maker_order_registry` `_lock` | maker working-order registry RMW |
+
+- **순서 불변식(중첩 acquire):** L1 → L2 → L4 → L5, 그리고 L3 → L2.
+- **monitor 는 L1 을 절대 잡지 않는다** — SL/TP 집행이 진입 락에 블로킹되면 안 됨(SL 무차단 설계, IMP-353/367). monitor 는 L2/L4 만.
+- **F8 재판정 요지(락 통합 기각):** L1·L2 **통합 금지**. 통합 시 monitor 의 SL 집행이 진입 직렬화(L1)에 묶여 집행 지연 S1 재도입. 두 락은 목적·보유자·보유시간이 달라 분리 유지가 정답. F8 은 락 통합 대신 **(b) 문서화 + (c) leg2-orphan 방어 원자 단일화**로 집행.
+- **leg2-orphan 방어 체인(6개소, SSOT = `base.py snapshot_parent_position`):** ①executor `_submit_ladder_leg2` parent 스냅샷 ②loops `_blended_liq_reject` re-arm 재조회 ③loops `_flat_after_check` eager cancel ④loops `simulate_resting_fills` 순서(same-tick SL 우선) ⑤loops cancel→finalize 순서 ⑥`pending_maker_lifecycle` exactly-once 종결. 그중 'L2 락 하 parent 원자 재조회' 원자만 helper 로 단일화(①②), 나머지는 태그 주석으로 체인 추적.
