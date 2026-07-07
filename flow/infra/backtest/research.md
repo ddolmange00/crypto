@@ -79,4 +79,5 @@
 ## 2026-07-07 — scenario-path 검증 런 1차 (P4 Slice-2 사후)
 - BTC 3y 15m OFF vs ON: trades 2890→1091(−62%), expectancy −0.202→−0.114R, MDD 68→39%, PF 0.77→0.83 — 전 리스크 지표 개선이나 **여전히 PF<1 → default 전환·prior ①승격 보류**(추가: ETH 런·funnel 카운터 재측정 후 재판정).
 - funnel 561 미상 → ev 553+risk 8 해명 + silent 4경로 불변식 카운터화(커밋 참조).
-- **tp2 dead-target(설계 defer)**: scenario tp2 = MR 반전 경계 *너머* 0.5×(tp1−entry) — 가격이 경계에서 되돌아 BE 청산되므로 구조적 도달 불가(tp2 exit 0건, OFF 는 8.7%). 방향은 보수(성과 과소평가). 재정의(경계 내 partial/trailing) = 전략급 설계 판정 대기 — 05_scenario/09_manage 공동.
+- **tp2 관찰 교정(2026-07-07 ETH 런으로 반증)**: BTC ON(구코드 런)의 tp2=0 관찰로 "MR 경계 너머 = 구조적 도달 불가" 가설을 세웠으나, **ETH ON(신코드: p_win 주입·grade/alt 게이트·funnel 카운터 포함)은 tp2 exit 221건(13.5%)** — 과일반화였음. tp2 는 도달 가능하며 BTC tp2=0 은 구코드/심볼 특이 관찰. tp2 기하 재정의 판단은 근거 부족으로 기각(현행 유지), BTC 신코드 재런 시 재확인만.
+- **ETH ON 결과(신코드)**: trades 1637(OFF 2202), PF 0.81(OFF 0.895), expectancy −0.088R(동일), MDD 44.7%(OFF 37.0%) — ETH 는 ON 열위(BTC 는 대폭 개선·심볼별 혼재). **funnel 불변식 실전 정합**: 5410=1275+3331+784+20+0(silent 전항 0). 판정 = default 전환·prior ①승격 보류 유지(양쪽 PF<1 — 전 엔진·min_score=0 토처 설정, 실 판정=paper 관찰).
