@@ -216,6 +216,9 @@ from bot_app.loops import (  # noqa: E402
     _monitor_loop,
     _safety_monitor_loop,
     _morning_bias_loop,
+    _thread_supervisor_loop,
+    ThreadSupervisor,
+    is_thread_supervisor_enabled,
     route_fast_path_signal_to_scenario,
 )
 
@@ -576,14 +579,23 @@ def main() -> None:
     except Exception as _audit_exc:  # noqa: BLE001
         logger.warning("Boot audit hook failed (non-fatal): %s", _audit_exc)
 
+    # F3 (2026-07-07 P5-1): 핵심 데몬 스레드 슈퍼바이저 — 아래 4개 데몬을 팩토리 경유로
+    # 생성·등록해, 루프 scaffolding 예외로 죽으면 워치독이 재기동 + 텔레그램 경보(backstop).
+    # 팩토리는 기존 Thread 생성 로직을 감싼 것(로직 무변경, 호출 위치만 팩토리 경유).
+    _thread_supervisor = ThreadSupervisor(alert_fn=bot.send)
+
     # 백그라운드 스레드: 주기적 스캔
-    scan_thread = threading.Thread(
-        target=_scan_loop,
-        args=(args.scan_interval,),
-        daemon=True,
-        name="scan-loop",
-    )
-    scan_thread.start()
+    def _make_scan_thread() -> threading.Thread:
+        t = threading.Thread(
+            target=_scan_loop,
+            args=(args.scan_interval,),
+            daemon=True,
+            name="scan-loop",
+        )
+        t.start()
+        return t
+    scan_thread = _make_scan_thread()
+    _thread_supervisor.register("scan-loop", _make_scan_thread, scan_thread)
 
     # 백그라운드 스레드: heartbeat (IMP-074) — 텔레그램에 주기적 alive ping.
     _heartbeat_h = float(os.getenv("CRYPTO_HEARTBEAT_HOUR", "1") or 1)
@@ -626,26 +638,35 @@ def main() -> None:
         rollup_thread.start()
 
     # 백그라운드 스레드: 포지션 SL/TP 모니터링 (MONITOR_INTERVAL_SECONDS, 기본 5초)
-    monitor_thread = threading.Thread(
-        target=_monitor_loop,
-        args=(settings.monitor_interval_seconds,),
-        daemon=True,
-        name="position-monitor",
-    )
-    monitor_thread.start()
+    def _make_monitor_thread() -> threading.Thread:
+        t = threading.Thread(
+            target=_monitor_loop,
+            args=(settings.monitor_interval_seconds,),
+            daemon=True,
+            name="position-monitor",
+        )
+        t.start()
+        return t
+    monitor_thread = _make_monitor_thread()
+    _thread_supervisor.register("position-monitor", _make_monitor_thread, monitor_thread)
 
     # S1-4: background reconciler (CRYPTO_BG_RECONCILE_ENABLED). monitor hot path 에서
     # positionRisk REST(429 60s sleep)를 격리 — open position 시 주기적 fast-fetch 로 broker
     # snapshot cache 갱신, monitor 는 reconcile_runtime(allow_fetch=False)로 그 cache 만 사용.
     if os.environ.get("CRYPTO_BG_RECONCILE_ENABLED", "1").strip().lower() not in ("0", "", "false", "no", "off"):
         _bg_recon_interval = int(os.getenv("CRYPTO_BG_RECONCILE_INTERVAL_SEC", "90") or "90")
-        reconcile_bg_thread = threading.Thread(
-            target=_reconcile_snapshot_loop,
-            args=(_bg_recon_interval,),
-            daemon=True,
-            name="reconcile-bg",
-        )
-        reconcile_bg_thread.start()
+
+        def _make_reconcile_bg_thread() -> threading.Thread:
+            t = threading.Thread(
+                target=_reconcile_snapshot_loop,
+                args=(_bg_recon_interval,),
+                daemon=True,
+                name="reconcile-bg",
+            )
+            t.start()
+            return t
+        reconcile_bg_thread = _make_reconcile_bg_thread()
+        _thread_supervisor.register("reconcile-bg", _make_reconcile_bg_thread, reconcile_bg_thread)
         logger.info("S1-4 background reconciler started (interval=%ds)", _bg_recon_interval)
 
     # IMP-284 ③-C Slice3: pending maker(ladder leg2 / 223B) 주문 lifecycle 데몬.
@@ -803,13 +824,31 @@ def main() -> None:
         logger.warning("[IMP-208] AI Native orchestrator init failed: %s", _ainc_exc)
 
     # 백그라운드 스레드: 안전망 모니터 (Stablecoin / Exchange — Step 16 운영 통합)
-    safety_thread = threading.Thread(
-        target=_safety_monitor_loop,
-        args=(300, 60, 10),   # stablecoin 5분 / exchange 1분 / tick 10초
-        daemon=True,
-        name="safety-monitor",
-    )
-    safety_thread.start()
+    def _make_safety_thread() -> threading.Thread:
+        t = threading.Thread(
+            target=_safety_monitor_loop,
+            args=(300, 60, 10),   # stablecoin 5분 / exchange 1분 / tick 10초
+            daemon=True,
+            name="safety-monitor",
+        )
+        t.start()
+        return t
+    safety_thread = _make_safety_thread()
+    _thread_supervisor.register("safety-monitor", _make_safety_thread, safety_thread)
+
+    # F3 (2026-07-07 P5-1): 스레드 슈퍼바이저 워치독 데몬 기동 — 위 4개 등록 데몬을 60s 주기
+    # is_alive() 점검 → 사망 시 팩토리 재기동 + 경보. env CRYPTO_THREAD_SUPERVISOR_ENABLED=0 미기동.
+    if is_thread_supervisor_enabled():
+        supervisor_thread = threading.Thread(
+            target=_thread_supervisor_loop,
+            args=(_thread_supervisor, int(os.getenv("CRYPTO_THREAD_SUPERVISOR_INTERVAL_SEC", "60") or "60")),
+            daemon=True,
+            name="thread-supervisor",
+        )
+        supervisor_thread.start()
+        logger.info("[F3] thread supervisor started — watching=%s", _thread_supervisor.registered_names())
+    else:
+        logger.info("[F3] thread supervisor disabled (CRYPTO_THREAD_SUPERVISOR_ENABLED=0)")
 
     # 실시간 WebSocket 클라이언트 (Step 18 운영 통합)
     # testnet endpoint 기본 (CLAUDE.md §2 paper/binance_virtual 정책)

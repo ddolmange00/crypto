@@ -780,6 +780,156 @@ def _live_dd_monitor_loop(interval_seconds: int) -> None:
         except Exception as exc:  # noqa: BLE001
             logger.warning("[IMP-C2] live DD monitor iteration failed: %s", exc)
 
+# ------------------------------------------------------------------
+# F3 (2026-07-07 P5-1): Thread supervisor — 핵심 데몬 스레드 생존 감시 + 재기동.
+# scan-loop/position-monitor/reconcile-bg/safety-monitor 등이 루프 scaffolding 예외로
+# 죽으면 조용히 정지(재시작·알림 없음). 이 워치독이 60s 주기로 is_alive() 를 점검해
+# 사망 시 팩토리 재기동 + 텔레그램 경보하는 backstop.
+# ------------------------------------------------------------------
+_THREAD_SUPERVISOR_WINDOW_SEC = 600   # crash-loop 판정 롤링 윈도우 (10분)
+_THREAD_SUPERVISOR_MAX_RESTARTS = 3   # 윈도우 내 허용 재기동 횟수 (초과 시 포기)
+
+
+def is_thread_supervisor_enabled() -> bool:
+    """F3 스레드 슈퍼바이저 활성 여부. env CRYPTO_THREAD_SUPERVISOR_ENABLED(기본 1).
+    =0 이면 워치독 미기동(rollback)."""
+    return os.getenv("CRYPTO_THREAD_SUPERVISOR_ENABLED", "1").strip().lower() not in (
+        "0", "", "false", "no", "off",
+    )
+
+
+class _SupervisedThread:
+    """감시 대상 1건 — (thread, factory, name) + crash-loop 롤링 상태."""
+
+    __slots__ = ("name", "factory", "thread", "_restart_ts", "given_up", "_giveup_alerted")
+
+    def __init__(self, name: str, factory: Any, thread: Any) -> None:
+        self.name = name
+        self.factory = factory
+        self.thread = thread
+        self._restart_ts: List[float] = []
+        self.given_up = False
+        self._giveup_alerted = False
+
+
+class ThreadSupervisor:
+    """등록된 핵심 데몬 스레드의 is_alive() 를 주기 점검 → 사망 시 팩토리 재기동 + 경보.
+
+    등록 방식 = (name, factory, thread) — factory() 는 새 daemon 스레드를 생성·start 후
+    반환하는 callable(기존 스레드 생성 로직을 감싼 것, 로직 자체는 무변경).
+
+    crash-loop 가드: 스레드당 롤링 윈도우(기본 10분) 내 재기동이 max_restarts(기본 3)에
+    도달하면 재기동을 포기하고 "수동 개입 필요" 경보를 1회만 발송(스팸 방지).
+
+    ⚠️ 최후 백스톱 없음: 이 슈퍼바이저 스레드 자체가 죽으면 정지 감지 채널은 heartbeat_loop
+    (1h alive ping)만 남는다. 슈퍼바이저는 daemon 이며 check_once() 예외는
+    _thread_supervisor_loop 이 fail-soft 로 감싼다.
+    """
+
+    def __init__(
+        self,
+        alert_fn: Any = None,
+        window_sec: int = _THREAD_SUPERVISOR_WINDOW_SEC,
+        max_restarts: int = _THREAD_SUPERVISOR_MAX_RESTARTS,
+    ) -> None:
+        self._alert_fn = alert_fn
+        self._window_sec = window_sec
+        self._max_restarts = max_restarts
+        self._entries: List[_SupervisedThread] = []
+        self._lock = threading.Lock()
+
+    def register(self, name: str, factory: Any, thread: Any) -> None:
+        """감시 대상 등록. factory() = 새 daemon 스레드 생성·start 후 반환하는 callable."""
+        with self._lock:
+            self._entries.append(_SupervisedThread(name, factory, thread))
+
+    def registered_names(self) -> List[str]:
+        with self._lock:
+            return [e.name for e in self._entries]
+
+    def _alert(self, msg: str) -> None:
+        if self._alert_fn is None:
+            return
+        try:
+            self._alert_fn(msg)
+        except Exception as exc:  # noqa: BLE001 — 경보 실패해도 감시·재기동 계속
+            logger.warning("[thread-supervisor] alert send failed: %s", exc)
+
+    def check_once(self, now: Optional[float] = None) -> None:
+        """등록 스레드 전수 1회 점검. 사망 → (①ERROR log ②경보 ③팩토리 재기동),
+        crash-loop 초과 → 재기동 포기 + 1회 경보.
+
+        S2 보완(2026-07-07): /stop 이 워치독 sleep 중 발동하면 데몬들이 정상 종료했는데
+        사망으로 오인해 헛재기동+오경보 → 점검 초입에 shutdown 재확인, set 이면 즉시
+        return(재기동·경보 0)."""
+        with _state_lock:
+            if _state._shutdown_requested:
+                return
+        now = time.time() if now is None else now
+        with self._lock:
+            entries = list(self._entries)
+        for e in entries:
+            if e.given_up:
+                continue
+            thread = e.thread
+            if thread is not None and thread.is_alive():
+                continue
+            # ① ERROR 로그
+            logger.error("[thread-supervisor] thread '%s' died (is_alive=False)", e.name)
+            # crash-loop 윈도우 prune 후 초과 판정
+            e._restart_ts = [t for t in e._restart_ts if now - t <= self._window_sec]
+            if len(e._restart_ts) >= self._max_restarts:
+                e.given_up = True
+                logger.error(
+                    "[thread-supervisor] thread '%s' exceeded %d restarts within %ds — GIVING UP "
+                    "(manual intervention required)",
+                    e.name, self._max_restarts, self._window_sec,
+                )
+                if not e._giveup_alerted:
+                    e._giveup_alerted = True
+                    self._alert(
+                        f"🚨 <b>스레드 재기동 포기</b>\n"
+                        f"'{e.name}' — {self._window_sec // 60}분 내 {self._max_restarts}회 재기동 초과\n"
+                        f"수동 개입 필요 (봇 재시작 검토)"
+                    )
+                continue
+            # ② 텔레그램 경보 (실패해도 계속)
+            self._alert(f"⚠️ <b>스레드 사망 감지</b>\n'{e.name}' 정지 → 재기동 시도")
+            # ③ 팩토리로 재기동
+            try:
+                e.thread = e.factory()
+                e._restart_ts.append(now)
+                logger.info(
+                    "[thread-supervisor] thread '%s' restarted (%d/%d in %ds window)",
+                    e.name, len(e._restart_ts), self._max_restarts, self._window_sec,
+                )
+            except Exception as exc:  # noqa: BLE001 — 재기동 실패도 봇 죽이지 않음
+                logger.error("[thread-supervisor] thread '%s' restart failed: %s", e.name, exc)
+
+
+def _thread_supervisor_loop(supervisor: ThreadSupervisor, interval_seconds: int = 60) -> None:
+    """F3 워치독 데몬 — interval_seconds 주기로 supervisor.check_once() 호출.
+
+    ⚠️ 최후 백스톱 없음(ThreadSupervisor docstring 참조): 이 loop 가 죽으면 heartbeat_loop
+    (1h alive ping)이 유일한 정지 감지 채널. shutdown 요청 시 정상 종료.
+    """
+    logger.info(
+        "[thread-supervisor] watchdog started (interval=%ds, watching=%s)",
+        interval_seconds, supervisor.registered_names(),
+    )
+    while True:
+        with _state_lock:
+            shutdown = _state._shutdown_requested
+        if shutdown:
+            logger.info("[thread-supervisor] watchdog exiting (shutdown)")
+            return
+        time.sleep(interval_seconds)
+        try:
+            supervisor.check_once()
+        except Exception as exc:  # noqa: BLE001 — fail-soft (감시자 자신 보호)
+            logger.warning("[thread-supervisor] check cycle failed: %s", exc)
+
+
 def _freq_kill_prune_loop(interval_seconds: int = 60) -> None:
     """CLAUDE.md §6-3 (2026-05-23): freq-kill prune 독립 백그라운드 스케줄러.
 
@@ -1024,11 +1174,59 @@ def _pending_maker_lifecycle_loop(interval_seconds: int = 45) -> None:
                 from engine.observe.regime.trend_phase import is_confirmed_counter_flip
                 return is_confirmed_counter_flip(tp, leg_side)
 
-            # 1) 취소 pass 먼저(parent_flat/TTL/TP1/kill/phase) → 2) finalize pass(체결확정/부분귀속/정리).
+            # F9-b: resting leg2(binance_virtual working maker) 를 현재 parent 상태 기준으로 재평가 —
+            # blended 평단 청산버퍼 위반 시 취소(거래소 체결 개입 불가라 사전 취소). 판정불가/데이터
+            # 부족은 helper None(fail-open) → 취소 안 함(오취소=기회 상실). env=0 rollback.
+            def _blended_liq_reject(rec):
+                from engine.execute.execution.maker_order_registry import INTENT_LADDER_LEG2
+                from engine.risk.risk.liquidation_gate import (
+                    check_blended_addon_liquidation_buffer,
+                    leg2_rearm_revalidation_enabled,
+                )
+                if not leg2_rearm_revalidation_enabled():
+                    return None
+                if (getattr(rec, "intent", None) or "") != INTENT_LADDER_LEG2:
+                    return None
+                _settings = getattr(risk_engine, "_settings", None) if risk_engine is not None else None
+                if _settings is None:
+                    return None
+                _guard = getattr(broker, "_position_guard", None)
+                if _guard is not None:
+                    with _guard():
+                        _p = broker.positions.get(rec.symbol)
+                        _snap = None if _p is None else (
+                            _p.entry_price, _p.quantity, _p.stop_loss, _p.leverage)
+                else:
+                    _p = broker.positions.get(rec.symbol)
+                    _snap = None if _p is None else (
+                        _p.entry_price, _p.quantity, _p.stop_loss, _p.leverage)
+                if _snap is None:
+                    return None  # parent flat → parent_flat 취소가 처리(fail-open).
+                _p_entry, _p_qty, _p_sl, _p_lev = _snap
+                _side = "long" if str(rec.side).upper() == "BUY" else "short"
+                try:
+                    _new_qty = float(rec.orig_qty)
+                    _new_entry = float(rec.price)
+                    _new_sl = float(rec.stop_loss) if rec.stop_loss is not None else None
+                    _existing_sl = float(_p_sl) if _p_sl is not None else None
+                    _lev_eff = max(int(rec.leverage or 1), int(_p_lev or 1))
+                except (TypeError, ValueError):
+                    return None
+                return check_blended_addon_liquidation_buffer(
+                    _p_qty, _p_entry, _existing_sl,
+                    _new_qty, _new_entry, _new_sl,
+                    _lev_eff, _side,
+                    mmr=_settings.liq_gate_mmr_by_symbol.get(
+                        rec.symbol.upper(), _settings.liq_gate_mmr),
+                    buffer_mult=_settings.liq_gate_buffer_mult,
+                )
+
+            # 1) 취소 pass 먼저(parent_flat/TTL/TP1/kill/phase/blended-liq) → 2) finalize pass(체결확정/부분귀속/정리).
             csum = run_pending_maker_cancel_pass(
                 registry, cancel_order=_cancel, get_position_state=_pos_state,
                 kill_block=_kill_block, now_ms=_now_ms, now_iso=_now_iso,
-                get_phase_counter_flip=_phase_counter_flip)
+                get_phase_counter_flip=_phase_counter_flip,
+                get_blended_liq_reject=_blended_liq_reject)
             summ = run_pending_maker_fill_pass(
                 registry, query_order=_query, get_local_position=_pos,
                 ledger=trade_logger, now_iso=_now_iso)
