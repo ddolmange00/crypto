@@ -985,3 +985,61 @@ def test_liq_gate_no_fire_on_c_row_reps_short():
     d_swing = risk.evaluate_order(swing, make_context())
     assert d_swing.allowed
     assert not any("liquidation_buffer" in r for r in d_swing.reasons)
+
+
+# ── F9-a: add-on blended 평단 청산버퍼 (evaluate_order) ──────────────────────
+
+def _addon_settings():
+    # 캡류(notional/risk)가 마스킹하지 않도록 큰 equity 로 blended 청산버퍼만 발동시킨다.
+    return Settings().validate()
+
+
+def test_f9a_solo_new_entry_passes_liq(monkeypatch):
+    """단독(기존 포지션 없음) 신규 진입: SL 이 청산버퍼 안이면 통과 — 회귀 대조."""
+    settings = _addon_settings()
+    risk = RiskEngine(settings)
+    ctx = RiskContext(
+        equity=100_000_000, open_positions={}, mark_prices={"BTCUSDT": 65_000})
+    request = OrderRequest(
+        symbol="BTCUSDT", side=OrderSide.BUY, quantity=1.0, leverage=10,
+        stop_loss=62_000,  # sl_dist 4.6% < BTC liq 문턱(~6.4%) → 단독 통과
+    )
+    decision = risk.evaluate_order(request, ctx)
+    assert decision.allowed
+
+
+def test_f9a_addon_blocked_by_blended_liq():
+    """동방향 add-on: 단독은 통과하나 blended 평단이 청산버퍼 위반 → 차단."""
+    settings = _addon_settings()
+    risk = RiskEngine(settings)
+    existing = Position(
+        symbol="BTCUSDT", quantity=0.5, entry_price=60_000, leverage=10,
+        side=PositionSide.LONG, stop_loss=59_000)
+    ctx = RiskContext(
+        equity=100_000_000, open_positions={"BTCUSDT": existing},
+        mark_prices={"BTCUSDT": 65_000})
+    request = OrderRequest(
+        symbol="BTCUSDT", side=OrderSide.BUY, quantity=1.0, leverage=10,
+        stop_loss=62_000)  # 단독은 통과(위 테스트)하나 blended 평단(≈63,333)에선 위반
+    decision = risk.evaluate_order(request, ctx)
+    assert not decision.allowed
+    assert any("blended_addon_" in r for r in decision.reasons)
+
+
+def test_f9a_opposite_direction_no_blended_check():
+    """반대방향(one-way) 진입은 blended 미적용 — one-way reason 만(회귀 0)."""
+    settings = _addon_settings()
+    risk = RiskEngine(settings)
+    existing = Position(
+        symbol="BTCUSDT", quantity=0.5, entry_price=60_000, leverage=10,
+        side=PositionSide.LONG, stop_loss=59_000)
+    ctx = RiskContext(
+        equity=100_000_000, open_positions={"BTCUSDT": existing},
+        mark_prices={"BTCUSDT": 65_000})
+    request = OrderRequest(
+        symbol="BTCUSDT", side=OrderSide.SELL, quantity=1.0, leverage=10,
+        stop_loss=68_000)
+    decision = risk.evaluate_order(request, ctx)
+    assert not decision.allowed
+    assert any("one_way_mode_opposite_position" in r for r in decision.reasons)
+    assert not any("blended_addon_" in r for r in decision.reasons)

@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import math
+import os
 from typing import Optional
 
 
@@ -140,4 +141,75 @@ def check_sl_liquidation_buffer(
     except Exception as exc:  # noqa: BLE001 — 이론상 불가하나 fail-closed(차단) 보장.
         return f"stop_loss_beyond_liquidation_buffer: computation_failed({exc})"
 
+    return None
+
+
+def leg2_rearm_revalidation_enabled() -> bool:
+    """F9-b: resting leg2 체결 前 blended 청산버퍼 재검증 활성화. default ON, =0 rollback.
+
+    F9-a(risk_engine 게이트 정합)는 플래그 없이 항상 적용 — 본 플래그는 F9-b(paper resting
+    fill 전 재검증 / binance_virtual lifecycle 재평가)만 gate 한다.
+    """
+    return os.getenv("CRYPTO_LEG2_REARM_REVALIDATION_ENABLED", "1").strip().lower() \
+        not in ("0", "false", "no", "off")
+
+
+def check_blended_addon_liquidation_buffer(
+    existing_quantity: Optional[float],
+    existing_entry: Optional[float],
+    existing_stop_loss: Optional[float],
+    new_quantity: Optional[float],
+    new_entry: Optional[float],
+    new_stop_loss: Optional[float],
+    leverage: int,
+    side: str,
+    *,
+    mmr: float,
+    buffer_mult: float,
+) -> Optional[str]:
+    """동방향 add-on 후 blended 평단 기준 청산버퍼 검사(순수).
+
+    단독-at-mark 근사(check_sl_liquidation_buffer 단독 호출)가 놓치는 '평단 이동으로 청산가가
+    SL 안쪽으로 당겨지는' add-on 케이스를 잡는다. F9-a(risk_engine 진입 게이트)·F9-b(resting
+    leg2 체결 前 재검증) 공용 SSOT — 세 소비지점(risk_engine·paper_broker·pending lifecycle)
+    이 동일 로직을 재사용(이원화 방지).
+
+    - blended entry = Σ(qty·price)/Σqty (기존 leg + 신규 leg) — blended_avg_rr_gate.blended_avg_entry 재사용.
+    - 참조점 = blended entry(at-entry projection; check_sl_liquidation_buffer 의 첫 인자로 위임 →
+      sl_dist·liq_dist 모두 blended entry 기준으로 내부 일관).
+    - 보수 SL = 청산가에 더 가까운(=위험한) 쪽: long → min(SL), short → max(SL).
+      한쪽 SL 만 유효하면 그것 사용, 둘 다 부재/비유한이면 None(판정 불가 → fail-open).
+    - 산출 불가(평단 None·side 부정·qty 캐스팅 실패)면 None(fail-open — 오차단/오취소 방지;
+      확실한 위반에만 차단). leverage 는 add-on 후 실효 레버(호출부에서 max(기존,신규) 주입).
+
+    Returns: 차단 사유("blended_addon_" 접두), 통과/판정불가 시 None.
+    """
+    if side not in ("long", "short"):
+        return None
+    # blended_avg_entry 의 무거운 의존(entry_quality_score)은 lazy — 여기선 순수 평단만 사용하나
+    # 모듈 import 시점 결합 회피 위해 함수-지역 import(blended_avg_rr_gate 자체 패턴 동형).
+    from engine.execute.execution.blended_avg_rr_gate import blended_avg_entry
+
+    try:
+        eq = float(existing_quantity) if existing_quantity is not None else 0.0
+        nq = float(new_quantity) if new_quantity is not None else 0.0
+    except (TypeError, ValueError):
+        return None
+    blended = blended_avg_entry([(eq, existing_entry), (nq, new_entry)])
+    if blended is None:
+        return None
+
+    sls = [
+        s for s in (existing_stop_loss, new_stop_loss)
+        if isinstance(s, (int, float)) and math.isfinite(s)
+    ]
+    if not sls:
+        return None  # 유효 SL 없음 → 판정 불가(fail-open; 상류 "requires a stop loss" 가 별도 차단).
+    conservative_sl = min(sls) if side == "long" else max(sls)
+
+    reason = check_sl_liquidation_buffer(
+        blended, conservative_sl, leverage, side, mmr=mmr, buffer_mult=buffer_mult,
+    )
+    if reason:
+        return f"blended_addon_{reason}"
     return None

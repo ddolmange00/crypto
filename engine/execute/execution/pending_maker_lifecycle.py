@@ -238,6 +238,7 @@ def run_pending_maker_cancel_pass(
     now_ms: int,
     now_iso: str,
     get_phase_counter_flip: Optional[Callable[[str, Any], bool]] = None,
+    get_blended_liq_reject: Optional[Callable[[MakerOrderRecord], Optional[str]]] = None,
 ) -> CancelPassSummary:
     """working maker 주문 취소 트리거 평가 + 취소 요청 1회 pass.
 
@@ -245,6 +246,9 @@ def run_pending_maker_cancel_pass(
     get_phase_counter_flip(symbol, leg_side) → bool (S3): leg2 방향에 역행하는 확정 추세전환 여부
     (None=미공급 → phase 게이트 미적용, backward-compat). 이미 cancel 진행중(CANCEL_REQUESTED/UNKNOWN)도
     재평가(재시도). 종결은 finalize pass 가 확정.
+    get_blended_liq_reject(record) → Optional[str] (F9-b): resting leg2 체결 시 blended 평단
+    청산버퍼 위반 사유(있으면 취소), None=위반없음/판정불가(fail-open). None 미공급 → 재검증
+    미적용(backward-compat). evaluate_cancel 가 취소 결정하지 않은 record 에만 추가 평가한다.
     """
     from engine.execute.execution.pending_maker_cancel import evaluate_cancel
 
@@ -281,15 +285,24 @@ def run_pending_maker_cancel_pass(
         decision = evaluate_cancel(
             rec, now_ms=now_ms, position_exists=exists, position_side=side,
             tp1_hit=tp1_hit, kill_block=kill_block, phase_counter_flip=_phase_flip)
-        if not decision.should_cancel:
+        # F9-b: evaluate_cancel 가 취소 안 하는 record 만 blended 청산버퍼 재검증(추가 취소 트리거).
+        _reval_reason = None
+        if not decision.should_cancel and get_blended_liq_reject is not None:
+            try:
+                _reval_reason = get_blended_liq_reject(rec)
+            except Exception as exc:  # noqa: BLE001 — 재검증 산출 실패 → 보수(취소 안 함, 기존 가드 유지)
+                logger.warning("[pending_maker_cancel] blended liq reject read failed %s: %s", coid, exc)
+                _reval_reason = None
+        if not decision.should_cancel and not _reval_reason:
             summary.skipped += 1
             continue
+        _cancel_reason = decision.reason if decision.should_cancel else _reval_reason
         ok = _request_cancel(registry, coid, rec, cancel_order=cancel_order,
-                             reason=decision.reason, now_iso=now_iso)
+                             reason=_cancel_reason, now_iso=now_iso)
         if ok:
             summary.cancel_requested += 1
             logger.info("[pending_maker_cancel] cancel requested %s %s: %s",
-                        coid, rec.symbol, decision.reason)
+                        coid, rec.symbol, _cancel_reason)
         else:
             summary.cancel_unknown += 1
     return summary

@@ -174,3 +174,46 @@ def test_query_resting_order_lifecycle_states(tmp_path, monkeypatch):
     assert float(q2.executed_qty) == pytest.approx(0.01)
     q3 = normalize_order_response(b.query_resting_order("absent", fallback_symbol="BTCUSDT"))
     assert q3.status == "CANCELED" and q3.final
+
+
+# ── F9-b: resting leg2 체결 前 blended 청산버퍼 재검증 (위반→취소 / env=0 skip) ──
+def _addon_parent_and_leg2(b, leg2_sl):
+    # parent long lev10 sl96 @100(MARKET) + leg2 resting BUY @100 lev10 sl=leg2_sl.
+    b.submit_order(OrderRequest(
+        symbol="BTCUSDT", side=OrderSide.BUY, quantity=1.0, leverage=10,
+        stop_loss=96.0), 100.0)
+    b.submit_order(OrderRequest(
+        symbol="BTCUSDT", side=OrderSide.BUY, quantity=1.0, order_type=OrderType.LIMIT,
+        price=100.0, post_only=True, leverage=10, stop_loss=leg2_sl,
+        client_order_id="leg2-liq"), 100.0)
+
+
+def test_f9b_paper_leg2_blended_liq_violation_cancels(tmp_path, monkeypatch):
+    monkeypatch.setenv("CRYPTO_PAPER_RESTING_SIM_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_LEG2_REARM_REVALIDATION_ENABLED", "1")
+    b = _broker(tmp_path)
+    _addon_parent_and_leg2(b, leg2_sl=92.0)   # blended 평단(≈100) 기준 SL 92 → 청산버퍼 위반
+    filled = b.simulate_resting_fills({"BTCUSDT": 100.0})   # 100<=100 cross
+    assert filled == []                        # 위반 → 체결거부
+    assert not b.resting_orders()              # 취소(영구잔존 방지)
+    assert b.positions["BTCUSDT"].quantity == pytest.approx(1.0)  # leg2 미병합(parent 유지)
+
+
+def test_f9b_paper_leg2_env_off_skips_revalidation(tmp_path, monkeypatch):
+    monkeypatch.setenv("CRYPTO_PAPER_RESTING_SIM_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_LEG2_REARM_REVALIDATION_ENABLED", "0")  # F9-b skip
+    b = _broker(tmp_path)
+    _addon_parent_and_leg2(b, leg2_sl=92.0)   # 동일 위반이지만 재검증 skip
+    filled = b.simulate_resting_fills({"BTCUSDT": 100.0})
+    assert len(filled) == 1                    # env=0 → 재검증 미적용 → 정상 체결
+    assert b.positions["BTCUSDT"].quantity == pytest.approx(2.0)
+
+
+def test_f9b_paper_leg2_safe_sl_fills_normally(tmp_path, monkeypatch):
+    monkeypatch.setenv("CRYPTO_PAPER_RESTING_SIM_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_LEG2_REARM_REVALIDATION_ENABLED", "1")
+    b = _broker(tmp_path)
+    _addon_parent_and_leg2(b, leg2_sl=98.0)   # SL 여유(sl_dist 2%) → 청산버퍼 통과
+    filled = b.simulate_resting_fills({"BTCUSDT": 100.0})
+    assert len(filled) == 1                    # 위반 아님 → 정상 체결
+    assert b.positions["BTCUSDT"].quantity == pytest.approx(2.0)

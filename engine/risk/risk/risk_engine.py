@@ -17,7 +17,10 @@ from engine.risk.risk.kill_switch import (
     protective_exit_carveout_enabled,
     format_kill_status,
 )
-from engine.risk.risk.liquidation_gate import check_sl_liquidation_buffer
+from engine.risk.risk.liquidation_gate import (
+    check_blended_addon_liquidation_buffer,
+    check_sl_liquidation_buffer,
+)
 from engine.time_utils import today_kst
 
 logger = logging.getLogger(__name__)
@@ -529,6 +532,46 @@ class RiskEngine:
                 f"equity*{abs_pct:.2f}={cap:.2f}"
             )
 
+    def _check_blended_addon_liq(
+        self,
+        request: OrderRequest,
+        context: RiskContext,
+        mark_price: float,
+        side: str,
+        reasons: List[str],
+    ) -> None:
+        """F9-a: 동방향 add-on 이면 blended 평단 기준 청산버퍼도 검증(단독 판정에 순수 가산).
+
+        단독-at-mark 청산버퍼(check_sl_liquidation_buffer)는 신규 leg 만 보므로 평단 이동으로
+        청산가가 SL 안쪽으로 당겨지는 add-on 을 놓친다. 기존 동방향 포지션이 있으면
+        (기존 leg + 신규 leg@mark) blended 평단으로 재검증하고, 위반 시 사유를 append 한다
+        (단독·blended 중 하나라도 차단이면 차단 = 보수 min-판정). 신규/반대방향 진입은
+        existing 부재·side 불일치로 no-op(회귀 0). SL 은 청산가에 더 가까운(위험한) 쪽을
+        helper 내부에서 보수 선택. leverage 는 add-on 실효(max(신규,기존)).
+        """
+        existing = context.open_positions.get(request.symbol)
+        if existing is None:
+            return
+        pos_is_long = getattr(existing, "side", None) == PositionSide.LONG
+        if (side == "long") != pos_is_long:
+            return  # 반대방향(one-way reason 이 별도 차단) → blended 미적용.
+        blended_reason = check_blended_addon_liquidation_buffer(
+            getattr(existing, "quantity", None),
+            getattr(existing, "entry_price", None),
+            getattr(existing, "stop_loss", None),
+            request.quantity,
+            mark_price,
+            request.stop_loss,
+            max(request.leverage, int(getattr(existing, "leverage", 1) or 1)),
+            side,
+            mmr=self._settings.liq_gate_mmr_by_symbol.get(
+                request.symbol.upper(), self._settings.liq_gate_mmr
+            ),
+            buffer_mult=self._settings.liq_gate_buffer_mult,
+        )
+        if blended_reason:
+            reasons.append(blended_reason)
+
     def _evaluate_entry(
         self,
         request: OrderRequest,
@@ -615,6 +658,9 @@ class RiskEngine:
         if liq_reason:
             reasons.append(liq_reason)
 
+        # F9-a: add-on 은 blended 평단 기준 청산버퍼도 검증(단독 판정에 순수 가산).
+        self._check_blended_addon_liq(request, context, mark_price, "long", reasons)
+
     def _evaluate_short_entry(
         self,
         request: OrderRequest,
@@ -699,6 +745,9 @@ class RiskEngine:
         )
         if liq_reason:
             reasons.append(liq_reason)
+
+        # F9-a: add-on 은 blended 평단 기준 청산버퍼도 검증(단독 판정에 순수 가산).
+        self._check_blended_addon_liq(request, context, mark_price, "short", reasons)
 
     def _evaluate_short_exit(
         self,

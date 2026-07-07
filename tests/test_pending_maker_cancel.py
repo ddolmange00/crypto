@@ -282,3 +282,34 @@ def test_cancel_pass_phase_callable_exception_conservative(tmp_path):
         get_phase_counter_flip=_raise)
     assert csum.skipped == 1 and csum.cancel_requested == 0
     assert reg.get("leg2-1").status == STATUS_WORKING
+
+
+# ── F9-b: blended 청산버퍼 재검증 취소 트리거 (get_blended_liq_reject) ──────────
+
+def test_cancel_pass_blended_liq_reject_triggers_cancel(tmp_path):
+    # parent 생존(evaluate_cancel=skip) 이어도 blended 청산버퍼 위반이면 추가 취소.
+    reg = _reg(tmp_path)
+    reg.add(_leg2())
+    cancelled = []
+    csum = run_pending_maker_cancel_pass(
+        reg, cancel_order=lambda r: cancelled.append(r.client_order_id) or True,
+        get_position_state=lambda s: (True, "LONG", False),
+        kill_block=False, now_ms=0, now_iso="2026-06-05T00:00:00+09:00",
+        get_blended_liq_reject=lambda r: "blended_addon_stop_loss_beyond_liquidation_buffer: x")
+    assert csum.cancel_requested == 1 and cancelled == ["leg2-1"]
+    rec = reg.get("leg2-1")
+    assert rec.status == STATUS_CANCEL_REQUESTED
+    assert rec.cancel_reason.startswith("blended_addon_")
+
+
+def test_cancel_pass_blended_liq_none_no_cancel(tmp_path):
+    # 위반 없음(None=fail-open/통과) → 취소 안 함(기존 거동 유지).
+    reg = _reg(tmp_path)
+    reg.add(_leg2())
+    csum = run_pending_maker_cancel_pass(
+        reg, cancel_order=lambda r: True,
+        get_position_state=lambda s: (True, "LONG", False),
+        kill_block=False, now_ms=0, now_iso="2026-06-05T00:00:00+09:00",
+        get_blended_liq_reject=lambda r: None)
+    assert csum.skipped == 1 and csum.cancel_requested == 0
+    assert reg.get("leg2-1").status == STATUS_WORKING

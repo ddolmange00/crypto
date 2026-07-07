@@ -8,6 +8,7 @@ import math
 import pytest
 
 from engine.risk.risk.liquidation_gate import (
+    check_blended_addon_liquidation_buffer,
     check_sl_liquidation_buffer,
     estimate_isolated_liquidation_price,
 )
@@ -182,3 +183,61 @@ def test_gate_fail_closed_non_finite_params():
         reason = check_sl_liquidation_buffer(100.0, 92.0, 10, "long", **kwargs)
         assert reason is not None
         assert "non_finite_params" in reason
+
+
+# ── F9-a/F9-b: check_blended_addon_liquidation_buffer (blended 평단 청산버퍼) ──
+
+def test_blended_addon_blocks_when_avg_shifts_liq_inside_sl():
+    # blended entry=100(=(1×100+1×100)/2), lev=10 mmr=0.004 → liq_dist=9.64%.
+    # 보수 SL long=min(96,92)=92 → sl_dist=8% → 1.5×8=12 > 9.64 → 차단.
+    reason = check_blended_addon_liquidation_buffer(
+        1.0, 100.0, 96.0,   # existing (qty, entry, sl)
+        1.0, 100.0, 92.0,   # new (qty, entry, sl)
+        10, "long", mmr=0.004, buffer_mult=1.5,
+    )
+    assert reason is not None
+    assert reason.startswith("blended_addon_")
+
+
+def test_blended_addon_passes_when_buffer_ample():
+    # 동일 blended=100 이나 두 SL 모두 95(sl_dist 5%) → 1.5×5=7.5 < 9.64 → 통과(None).
+    reason = check_blended_addon_liquidation_buffer(
+        1.0, 100.0, 95.0,
+        1.0, 100.0, 95.0,
+        10, "long", mmr=0.004, buffer_mult=1.5,
+    )
+    assert reason is None
+
+
+def test_blended_addon_conservative_sl_long_uses_min():
+    # existing_sl=95(안전) new_sl=92(위험). long 보수=min→92 → 차단(min 선택 증명).
+    reason = check_blended_addon_liquidation_buffer(
+        1.0, 100.0, 95.0,
+        1.0, 100.0, 92.0,
+        10, "long", mmr=0.004, buffer_mult=1.5,
+    )
+    assert reason is not None
+
+
+def test_blended_addon_conservative_sl_short_uses_max():
+    # short: liq 위쪽. blended=100, lev10 mmr0.004 → liq=100×1.1/1.004≈109.5618, liq_dist≈9.5618%.
+    # 보수 SL short=max(105,108)=108 → sl_dist=8% → 1.5×8=12 > 9.5618 → 차단. (Fable REFUTE 수치교정 2026-07-07)
+    reason = check_blended_addon_liquidation_buffer(
+        1.0, 100.0, 105.0,
+        1.0, 100.0, 108.0,
+        10, "short", mmr=0.004, buffer_mult=1.5,
+    )
+    assert reason is not None
+    assert reason.startswith("blended_addon_")
+
+
+def test_blended_addon_fail_open_on_missing_data():
+    # existing_entry None → 평단 None → fail-open(None, 오차단 방지).
+    assert check_blended_addon_liquidation_buffer(
+        1.0, None, 92.0, 1.0, 100.0, 92.0, 10, "long", mmr=0.004, buffer_mult=1.5) is None
+    # SL 둘 다 None → 판정 불가 → None.
+    assert check_blended_addon_liquidation_buffer(
+        1.0, 100.0, None, 1.0, 100.0, None, 10, "long", mmr=0.004, buffer_mult=1.5) is None
+    # side 부정 → None.
+    assert check_blended_addon_liquidation_buffer(
+        1.0, 100.0, 92.0, 1.0, 100.0, 92.0, 10, "sideways", mmr=0.004, buffer_mult=1.5) is None

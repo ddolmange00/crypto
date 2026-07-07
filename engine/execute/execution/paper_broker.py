@@ -39,6 +39,10 @@ from engine.execute.execution.base import (
     sl_mutation_lock_enabled,
 )
 from engine.execute.execution.trade_style_policy import coerce_to_valid_style
+from engine.risk.risk.liquidation_gate import (
+    check_blended_addon_liquidation_buffer,
+    leg2_rearm_revalidation_enabled,
+)
 from engine.time_utils import now_kst
 
 
@@ -523,6 +527,30 @@ class PaperBroker(Broker):
                     logger.info(
                         "[paper_resting] orphan-blocked %s: parent 부재/반대방향 → leg2 체결거부+취소", coid)
                     continue
+                # F9-b: resting leg2 체결 前 blended 평단 청산버퍼 재검증(위반 → 체결거부+취소).
+                # 평단 이동으로 청산가가 SL 안쪽으로 당겨지는지 fill 직전 확인. 데이터 부족/판정불가는
+                # helper 가 None(fail-open) → 정상 체결(오취소=기회 상실 방지). env=0 rollback.
+                if leg2_rearm_revalidation_enabled():
+                    _reval_side = "long" if _parent.side == PositionSide.LONG else "short"
+                    _reval_reason = check_blended_addon_liquidation_buffer(
+                        getattr(_parent, "quantity", None),
+                        getattr(_parent, "entry_price", None),
+                        getattr(_parent, "stop_loss", None),
+                        req.quantity,
+                        ro.limit_price,
+                        req.stop_loss,
+                        max(req.leverage, int(getattr(_parent, "leverage", 1) or 1)),
+                        _reval_side,
+                        mmr=self._settings.liq_gate_mmr_by_symbol.get(
+                            req.symbol.upper(), self._settings.liq_gate_mmr),
+                        buffer_mult=self._settings.liq_gate_buffer_mult,
+                    )
+                    if _reval_reason:
+                        del self._resting_orders[coid]
+                        logger.warning(
+                            "[paper_resting] leg2 blended 청산버퍼 위반 → 체결거부+취소 %s: %s",
+                            coid, _reval_reason)
+                        continue
                 fill_price = ro.limit_price  # 지정가 체결(슬리피지 0)
                 fee = req.quantity * fill_price * self._settings.fee_rate
                 if req.side == OrderSide.BUY:
