@@ -81,3 +81,18 @@
 
 ### Backlog (pre-existing S3 — 이번 슬라이스 무관, 기록)
 - rollup 자정-교차 shadow 청산/다운타임 일자 영구 누락(재계산 경로 없음) · signal.side 비정규값('LONG')시 사이징-주문방향 분열(현재 risk_engine SL 부호검증이 차단) · Kelly R-history blanket except 무로그 → base-size 강등 가능. + completeness: engine_name "" → revert prior silent 적용(백테 EV) · weapon_weights 라이브 store 백테 로드 seam(P4 Slice-3 검토) · 현행 un-gate env(0.505)에서 백테 EV 게이트 실효 낮음(의도된 임시상태와 정합).
+
+## 루프 6회차 — P3-3(F9)·P5-1(F3) + 검수 라운드 (2026-07-07)
+
+### 구현
+- **F9 재검증 루프**: F9-a = liquidation_gate 신규 순수 helper `check_blended_addon_liquidation_buffer`(blended_avg_entry 재사용·보수 SL(long min/short max)·lev=max·min(단독,blended) append-only) 를 양 진입 evaluator 에 배선. F9-b = paper `simulate_resting_fills` fill 직전 + binance_virtual pending-maker lifecycle(45s) 주기 재검증 → 위반 시 취소(fail-open). env `CRYPTO_LEG2_REARM_REVALIDATION_ENABLED`(F9-b 만, 기본 ON).
+- **P5-1 스레드 슈퍼바이저**: 워치독 60s(scan/monitor/reconcile/safety 4데몬), 사망 → ERROR+텔레그램+팩토리 재기동, crash-loop 가드(10분 3회→포기 경보 1회), shutdown 재확인(헛재기동 억제). env `CRYPTO_THREAD_SUPERVISOR_ENABLED`(기본 ON). 백스톱 채널 = 1h heartbeat.
+
+### 검수 (F9 = Fable 상향 REFUTE + opus safety breadth + indie / P5-1 = safety breadth)
+- **Fable quant REFUTE**: 반증 7종 전부 실패 — 청산가 닫힌형 재도출·보수성 증명(min SL·max lev 양방향 보수)·append-only·fail-open/closed 경계 전수. S0=0.
+- **safety breadth(opus)**: S2 1건 accepted(shutdown race → 보완 완료) · S2 uncertain 1건(binance cancel 실패 시 leg2 체결 잔존 — 거래소 물리 한계, 문서화 accept) · S3(F9-a 롤백 플래그 부재) = P1 게이트 선례 정합으로 rejected.
+- **indie**: accepted 0(mmr 심볼 정규화 힌트 → 실코드 3곳 전부 `.upper()` 확인 기각).
+- **잔존 기록(S3)**: binance leg2 fill-race(사전취소 best-effort — 체결 개입 불가) · TOCTOU 1-tick(다음 tick parent_side_flip 커버) · 보수 SL over-block-only(안전 방향) · mmr tier-1 고정표의 add-on tier 진입 과소추정(pre-existing, buffer 1.5 흡수).
+
+### 완료 게이트
+- lead 최종 전체 pytest: **EXIT=0, F/E 마커 0**.

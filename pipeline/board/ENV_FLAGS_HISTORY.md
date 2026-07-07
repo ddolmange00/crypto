@@ -434,3 +434,7 @@ CRYPTO_AINC_DIAG_INTERVAL_SEC=300           # 관리 파이프라인 진단 롤�
 ## 2026-07-07 — boot STOP/TP verify/re-arm (P2 probe-e GAP-A/B 봉합)
 - **CRYPTO_BOOT_PROTECTION_REARM_ENABLED=1** (신설, default ON): binance_virtual 재시작 `_reconcile_with_exchange` 거래소-성공 경로 말미에 openAlgoOrders 1회 조회 → 복구 포지션(SL 보유)별 protective STOP verify. **GAP-B**(진입 시 algo 발주 실패 → 거래소 STOP 부재) = 디스크 SL(ratchet 반영)로 재발주. **GAP-A**(ratchet 후 거래소 STOP 이 wider 고정) = 존재 protective STOP 전수 수집 → 최타이트 trigger 기준 ≥1틱 tighter 판정 시 신규 발주 성공 후 전부 취소(fail-safe 순서). disaster `dsl-` 제외, TP 는 부재 시만, 전 실패 warning+계속(부팅 crash 금지), tighten-only(`_protective_sl_write_allowed` — SL 후퇴 불가). =0 롤백(구 거동: verify 없음, 거래소 잔존에만 의존).
 - 검수: 2-lens REFUTE(safety·quant opus) S0=0 + indie(deepseek-r1 — 전 findings rejected, reduce_only=False 제안은 강기각). 잔여 uncertain = demo openAlgoOrders 응답 필드명 라이브 probe(방어적 파싱으로 degrade-safe). pytest 전건 PASS(EXIT=0).
+
+## 2026-07-07 — F9 재검증 + P5-1 슈퍼바이저 (P3-3·P5-1)
+- **CRYPTO_LEG2_REARM_REVALIDATION_ENABLED=1** (신설, default ON): resting leg2 체결 전 blended 평단 청산버퍼 재검증(F9-b) — paper=fill 직전, binance_virtual=lifecycle 45s 주기, 위반 시 취소(fail-open: 데이터 부족=no-op). =0 롤백은 F9-b 만(F9-a 게이트는 P1 패턴대로 플래그 없음 — 완화는 LIQ_GATE_BUFFER_MULT/MMR env).
+- **CRYPTO_THREAD_SUPERVISOR_ENABLED=1** (신설, default ON): 핵심 데몬 4종(scan/monitor/reconcile/safety) 워치독 60s — 사망 시 텔레그램 경보+재기동, 10분 3회 초과 시 포기 경보 1회. =0 워치독 미기동(1h heartbeat 만).
