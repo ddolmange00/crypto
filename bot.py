@@ -731,6 +731,7 @@ def main() -> None:
             LiveDrawdownMonitor,
             is_enabled as _live_dd_on,
             get_interval_sec as _live_dd_interval,
+            register_active_monitor as _register_live_dd,
         )
         if _live_dd_on():
             def _on_delev(state) -> None:
@@ -773,9 +774,13 @@ def main() -> None:
                 on_deleverage=_on_delev,
                 on_kill=_on_kill,
                 initial_peak=initial_equity if initial_equity > 0 else None,
+                # P3-⑤: DD peak 디스크 영속(재시작 유실 해소 — flow/infra/state/plan.md §6.4).
+                persist_path=str(settings.live_dd_peak_path),
             )
             with _state_lock:
                 _state.live_dd_monitor = _live_dd_mon
+            # P3-⑤: 사이징 taper(executor)가 현재 dd 를 읽도록 활성 monitor 등록.
+            _register_live_dd(_live_dd_mon)
             live_dd_thread = threading.Thread(
                 target=_live_dd_monitor_loop,
                 args=(_live_dd_interval(),),

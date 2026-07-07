@@ -22,6 +22,18 @@ def _isolate_kill_switch(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_live_dd_active_monitor():
+    """P3-⑤: live_drawdown_monitor 모듈 registry(_active_monitor) 를 매 테스트 후 리셋.
+
+    한 테스트가 register_active_monitor(mon) 후 리셋을 잊으면 이후 테스트의 executor 사이징
+    경로(get_current_dd_pct)가 stale monitor 의 dd 를 읽어 오염된다 — kill_switch 격리와 동일 위생.
+    """
+    from engine.risk.risk.live_drawdown_monitor import register_active_monitor
+    yield
+    register_active_monitor(None)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_ev_pwin_source(monkeypatch, tmp_path):
     """EV Stage-2 p_win accessor(engine_health)가 테스트에서 로컬 실 trade_log 를 읽지 않도록 격리.
 

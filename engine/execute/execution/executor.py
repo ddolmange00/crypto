@@ -2158,13 +2158,23 @@ class Executor:
             except Exception:  # noqa: BLE001 — Kelly 장애 시 fallback (1.0)
                 kelly_factor = 1.0
 
-        # IMP-066: Drawdown Damper — 연속 손실 시 사이즈 단계 축소(default OFF).
+        # IMP-066: Drawdown Damper — 연속 손실 시 사이즈 단계 축소(default ON).
         damper_factor = 1.0
         try:
             from engine.risk.risk.drawdown_damper import get_size_multiplier
             damper_factor = get_size_multiplier(int(getattr(context, "consecutive_losses", 0)))
         except Exception:  # noqa: BLE001
             damper_factor = 1.0
+        # P3-⑤ (스파인 B-⑤): equity drawdown↑ → 사이징↓ taper. LiveDrawdownMonitor 현재 dd 를
+        # streak damper 와 min 결합(곱 아님 — 이중감쇠 방지). monitor OFF/미가동/peak 미형성 → 1.0(fail-open).
+        # dd 경로 실패해도 streak damper 는 유지(사이즈 축소 방향만).
+        try:
+            from engine.risk.risk.drawdown_damper import get_dd_factor
+            from engine.risk.risk.live_drawdown_monitor import get_current_dd_pct
+            dd_factor = get_dd_factor(get_current_dd_pct())
+            damper_factor = min(damper_factor, dd_factor)
+        except Exception as _dd_exc:  # noqa: BLE001 — DD taper 실패는 streak damper 유지(fail-open)
+            logger.debug("dd_taper factor eval failed: %s", _dd_exc)
 
         # IMP-012: Grade-based sizing differential (default OFF).
         grade_factor = 1.0

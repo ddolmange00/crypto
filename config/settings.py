@@ -172,6 +172,7 @@ class Settings:
     # 이므로 중간 subdir 제거(double-nest data/state/state·data/state/cache 방지). 둘 다 data/state/ 안착.
     freq_kill_path: Path = rt_state_dir / "freq_kill_deque.json"
     risk_state_path: Path = rt_state_dir / "risk_state.json"
+    live_dd_peak_path: Path = rt_state_dir / "live_dd_peak.json"
     enforce_ready_alerted_path: Path = rt_state_dir / "enforce_ready_alerted.json"
     funnel_events_path: Path = rt_state_dir / "funnel_events.jsonl"
     pending_actions_path: Path = rt_state_dir / "pending_actions.jsonl"

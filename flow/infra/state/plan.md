@@ -120,7 +120,7 @@ A-3 우측 열 = 재시작 시 유실되나 **소비처 부재 또는 보수적 
 |---|---|
 | `_last_snapshots` | 첫 REST 스캔 전엔 WS 급변 경로가 좌표 없음 → enqueue 안 함(무해, 첫 스캔 후 채워짐) |
 | 엔진 내부 상태(second_entry stop-out·HTF 쿨다운) | 리셋 시 최악 1회 재진입 — 디스크 cooldown·duplicate_guard 가 백스톱 |
-| **DD peak** | live-dd 스레드 OFF(A-1). drawdown↑→Kelly fraction↓ 결합이 **미배선**(P3-⑤ / 스파인 B-⑤ 선결) → 소비처 부재라 유실 무해. **배선 시 디스크 영속 선결 필요** |
+| ~~**DD peak**~~ (해소 2026-07-07) | **디스크 영속됨**(P3-⑤ / 스파인 B-⑤ 배선 완료). 소유자 `live_drawdown_monitor.py`(`LiveDrawdownMonitor` peak), 영속 위치 `settings.live_dd_peak_path`(`data/state/live_dd_peak.json`), 복구 규칙 = `__init__` 시 disk peak 로드 → 현재 equity 와 max 채택(atomic write, 손상→fail-safe 재초기화), 유실 허용 = 보수적(재초기화=낮은 peak=감쇠 완화, 사이즈 상향 아님). 소비처 = drawdown↑→사이징 taper(`drawdown_damper.get_dd_factor`, executor damper 사슬 min 결합). |
 | event dedup | 최악 1회 중복 알림/이벤트(비-매매) |
 | monitor 글리치 카운터 | 리셋=보수적(누적 초기화, 정상 관리로 복귀) |
 
