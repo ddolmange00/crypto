@@ -130,11 +130,17 @@ def _run_one_backtest(config):
     try:
         sim = BacktestSimulator()
         trades = sim.run(config)
-        return (config, trades, sim.get_last_gate_rejections(), sim.get_last_enriched_validation())
+        return (
+            config,
+            trades,
+            sim.get_last_gate_rejections(),
+            sim.get_last_enriched_validation(),
+            sim.get_last_spine_gate_stats(),
+        )
     except Exception as exc:  # noqa: BLE001
         logger.error("Backtest worker failed for %s/%s: %s",
                      config.symbol, config.primary_tf, exc, exc_info=True)
-        return (config, None, {}, {})
+        return (config, None, {}, {}, {})
 
 
 def main() -> None:
@@ -256,11 +262,11 @@ def main() -> None:
         logger.info("Parallel backtest: %d workers × %d timeframes", workers, len(configs))
         with Pool(workers) as pool:
             outputs = pool.map(_run_one_backtest, configs)
-        for config, trades, gate_rejections, enriched_validation in outputs:
+        for config, trades, gate_rejections, enriched_validation, spine_gate_stats in outputs:
             if trades is None:
                 continue
             metrics = compute_metrics(trades, config.initial_balance)
-            print_report(metrics, config, trades, gate_rejections)
+            print_report(metrics, config, trades, gate_rejections, spine_gate_stats)
             all_results.append({
                 "symbol": symbol,
                 "timeframe": config.primary_tf,
@@ -268,6 +274,7 @@ def main() -> None:
                 "metrics": _metrics_to_dict(metrics),
                 "gate_rejections": gate_rejections,
                 "enriched_validation": enriched_validation,
+                "spine_gate_stats": spine_gate_stats,
             })
     else:
         for config in configs:
@@ -276,13 +283,14 @@ def main() -> None:
                 trades: List[ClosedTrade] = simulator.run(config)
                 gate_rejections = simulator.get_last_gate_rejections()
                 enriched_validation = simulator.get_last_enriched_validation()
+                spine_gate_stats = simulator.get_last_spine_gate_stats()
             except Exception as exc:
                 logger.error("Backtest failed for %s/%s: %s",
                              symbol, config.primary_tf, exc, exc_info=True)
                 continue
 
             metrics = compute_metrics(trades, config.initial_balance)
-            print_report(metrics, config, trades, gate_rejections)
+            print_report(metrics, config, trades, gate_rejections, spine_gate_stats)
             all_results.append({
                 "symbol": symbol,
                 "timeframe": config.primary_tf,
@@ -290,6 +298,7 @@ def main() -> None:
                 "metrics": _metrics_to_dict(metrics),
                 "gate_rejections": gate_rejections,
                 "enriched_validation": enriched_validation,
+                "spine_gate_stats": spine_gate_stats,
             })
 
     if not all_results:

@@ -13,6 +13,7 @@ def print_report(
     config: BacktestConfig,
     trades: List[ClosedTrade],
     gate_rejections: Optional[Dict[str, int]] = None,
+    spine_gate_stats: Optional[dict] = None,
 ) -> None:
     """Print a formatted backtest report to stdout."""
     sep = "=" * 64
@@ -44,6 +45,20 @@ def print_report(
         for reason, count in sorted_reasons[:10]:
             print(f"    {count:>5}  {reason}")
         print(thin)
+
+    # P4 Slice-1 C4: 라이브 spine 게이트(EV+risk) 스킵 집계 — silent 제외 금지 원칙(진입을 줄인
+    # 게이트는 얼마나/왜 줄였는지 표기). BacktestSimulator.get_last_spine_gate_stats() 산출.
+    if spine_gate_stats:
+        ev_blocked = int(spine_gate_stats.get("ev_blocked", 0) or 0)
+        risk_blocked = int(spine_gate_stats.get("risk_blocked", 0) or 0)
+        if ev_blocked or risk_blocked:
+            print(f"  EV-gate skips : {ev_blocked}")
+            print(f"  Risk skips    : {risk_blocked}")
+            risk_reasons = spine_gate_stats.get("risk_block_reasons") or {}
+            sorted_risk = sorted(risk_reasons.items(), key=lambda item: (-item[1], item[0]))
+            for reason, count in sorted_risk[:10]:
+                print(f"    {count:>5}  {reason}")
+            print(thin)
 
     if metrics.total_trades == 0:
         print("  No trades generated.")

@@ -39,13 +39,16 @@ class _OneShotEngine:
             return None
         self._used = True
         entry = snapshot.mark_price
+        # P4 Slice-1: RR=(1.03-1)/(1-0.98)=1.5 (+EV). 구 tp1=1.005(RR 0.25)는 always-on EV
+        # 게이트(is_negative_ev)에 -EV 로 걸려 진입이 제외됨 → 본 alt_gate 테스트 취지(alt_gate
+        # 거동)를 유지하려면 시그널이 EV 게이트를 통과해야 하므로 +EV geometry 로 갱신.
         return TradeSignal(
             symbol=snapshot.symbol,
             side="long",
             entry_price=entry,
             stop_loss=entry * 0.98,
-            take_profit_1=entry * 1.005,
-            take_profit_2=entry * 1.01,
+            take_profit_1=entry * 1.03,
+            take_profit_2=entry * 1.06,
             reason="one-shot test signal",
             analysis_score=self._score,
             analysis_verdict="test",

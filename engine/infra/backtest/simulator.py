@@ -22,13 +22,18 @@ Lookahead 안전성 (검증됨 — #22 Codex /codex-quant + backtester 2렌즈):
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import math
+import tempfile
+import threading
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from config.settings import Settings
 from engine.infra.backtest.data_loader import load_candles
 from engine.infra.backtest.enriched_data_loader import (
     EnrichedPoint,
@@ -46,6 +51,16 @@ from engine.risk.risk.tp_policy import (
     resolve_tp_policy,
 )
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
+# P4 Slice-1 (라이브 결정 spine parity): EV 게이트 + risk_engine 을 라이브와 동일 SSOT 로 재사용
+# (백테 낙관 편향 축소 — 두 게이트 모두 진입을 줄이는 방향만). rr=라이브 compute_rr, EV 판정=
+# is_negative_ev, p_win=setup_win_prior(engine_health 디스크 미read → 백테 재현성 보존).
+from engine.observe.analysis.entry_quality_score import compute_rr, is_negative_ev
+from engine.decide.grade.win_prior import setup_win_prior
+from engine.risk.risk.risk_engine import RiskContext, RiskEngine
+from engine.execute.execution.base import OrderRequest, OrderSide
+from engine.time_utils import KST as _KST
+import engine.risk.risk.kill_switch as _kill_switch_module
+import engine.decide.signal.score_funnel as _score_funnel_module
 from engine.decide.signal.al_brooks_second_entry_signal import AlBrooksSecondEntryEngine
 from engine.decide.signal.alt_gate import evaluate_alt_gate
 from engine.decide.signal.breakdown_signal import BreakdownSignalEngine
@@ -107,6 +122,59 @@ _ENRICHED_PERIOD_BY_TF: Dict[str, str] = {
 
 # Warmup candles: first N primary bars are skipped to let EMA(50) stabilise
 _WARMUP_BARS = 100
+
+
+def _kst_date_key(ts: datetime) -> str:
+    """UTC 캔들 timestamp → KST 거래일 키(YYYY-MM-DD). risk_engine 의 KST 일경계(today_kst,
+    _maybe_rollover_locked)와 동일 기준으로 백테 daily_pnl·연속손실을 리셋하기 위함."""
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=timezone.utc)
+    return ts.astimezone(_KST).date().isoformat()
+
+
+# E(deep-review): 격리 스왑은 프로세스-전역 private 경로 치환 — 중첩/동시 run 이면 원복 시점에
+# 라이브 kill 경로가 다른 run 의 tmp 로 오지정될 수 있다(latent). 비재진입 락으로 fail-loud.
+_RUNTIME_ISOLATION_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _isolated_runtime_state():
+    """백테 실행 동안 라이브 런타임 상태 파일(kill_switch·freq·funnel)을 tmp 로 격리.
+
+    RiskEngine.evaluate_order 는 인스턴스가 아니라 **모듈레벨** should_block_entry()/
+    should_block_exit()(kill_switch._KILL_PATH 디스크 read)와 record_funnel(score_funnel.
+    _DEFAULT_FUNNEL_LOG 디스크 write)을 호출한다. 격리하지 않으면 백테가 (a)라이브 kill tripped
+    상태를 읽어 전 진입이 차단되거나(오염) (b)라이브 kill/funnel 파일을 생성/누적한다. 실행 동안만
+    세 경로를 존재하지 않는 tmp 로 치환하고 종료 시 원복(try/finally). should_block_entry/exit
+    로직 자체는 불변 — 우회가 아니라 *상태 소스만* 백테-로컬로(conftest._isolate_kill_switch 와
+    동일 격리 기법).
+
+    ⚠️ 전제 = **단일 프로세스 연구 도구**(프로세스-전역 경로 치환). 같은 프로세스에서 중첩/동시
+    run 은 원복 순서가 꼬여 라이브 경로 오지정 위험 → 비재진입 락으로 즉시 RuntimeError(fail-loud).
+    backtest.py --parallel 은 multiprocessing(프로세스별 전역 분리)이라 무관.
+    """
+    if not _RUNTIME_ISOLATION_LOCK.acquire(blocking=False):
+        raise RuntimeError(
+            "_isolated_runtime_state: 중첩/동시 백테 격리 감지 — 단일 프로세스에서 simulator.run 은 "
+            "직렬로만 실행하십시오(전역 kill/funnel 경로 스왑이 겹치면 라이브 경로 오지정 위험)."
+        )
+    try:
+        _orig_kill = _kill_switch_module._KILL_PATH
+        _orig_freq = _kill_switch_module._FREQ_PATH
+        _orig_funnel = _score_funnel_module._DEFAULT_FUNNEL_LOG
+        with tempfile.TemporaryDirectory(prefix="bt_runtime_state_") as _tmp:
+            _tmpd = Path(_tmp)
+            _kill_switch_module._KILL_PATH = str(_tmpd / "kill_switch.json")
+            _kill_switch_module._FREQ_PATH = str(_tmpd / "freq_kill_deque.json")
+            _score_funnel_module._DEFAULT_FUNNEL_LOG = _tmpd / "funnel_events.jsonl"
+            try:
+                yield
+            finally:
+                _kill_switch_module._KILL_PATH = _orig_kill
+                _kill_switch_module._FREQ_PATH = _orig_freq
+                _score_funnel_module._DEFAULT_FUNNEL_LOG = _orig_funnel
+    finally:
+        _RUNTIME_ISOLATION_LOCK.release()
 
 
 @dataclass
@@ -586,10 +654,33 @@ class BacktestSimulator:
         self.last_gate_rejections: Dict[str, int] = {}
         self.last_gate_rejection_examples: List[dict] = []
         self.last_enriched_validation: dict = {}
+        # P4 Slice-1: 라이브 결정 spine parity 게이트 스킵 카운터(백테 낙관 편향 축소 계측).
+        self.last_ev_blocked: int = 0        # EV<0(is_negative_ev) 로 제외된 진입 수
+        self.last_risk_blocked: int = 0      # RiskEngine.evaluate_order deny 로 제외된 진입 수
+        self.last_risk_block_reasons: Dict[str, int] = {}  # deny 사유(상위 1개) 집계
 
     def get_last_gate_rejections(self) -> Dict[str, int]:
         """Return alt_gate rejection counts from the latest run."""
         return dict(self.last_gate_rejections)
+
+    def get_last_ev_blocked(self) -> int:
+        """Return count of entries skipped by the EV gate (is_negative_ev) in the latest run."""
+        return self.last_ev_blocked
+
+    def get_last_risk_blocked(self) -> int:
+        """Return count of entries skipped by RiskEngine.evaluate_order in the latest run."""
+        return self.last_risk_blocked
+
+    def get_last_spine_gate_stats(self) -> dict:
+        """C4(deep-review): 라이브 spine 게이트(EV+risk) 스킵 집계 — backtest.py CLI/report JSON 노출용.
+
+        silent 제외 금지 원칙: 게이트가 진입을 줄이면 리포트에 얼마나/왜 줄었는지 표기한다.
+        """
+        return {
+            "ev_blocked": self.last_ev_blocked,
+            "risk_blocked": self.last_risk_blocked,
+            "risk_block_reasons": dict(self.last_risk_block_reasons),
+        }
 
     def get_last_enriched_validation(self) -> dict:
         """Return enriched-data coverage metadata from the latest run."""
@@ -680,11 +771,28 @@ class BacktestSimulator:
             })
 
     def run(self, config: BacktestConfig) -> List[ClosedTrade]:
+        """P4 Slice-1: 라이브 런타임 상태(kill_switch·funnel) 격리 하에 백테 실행.
+
+        _run 이 추가한 RiskEngine.evaluate_order 는 모듈레벨 should_block_entry()(kill 디스크
+        read)·record_funnel()(funnel 디스크 write)을 호출하므로, 라이브 파일을 읽/쓰지 못하게
+        _isolated_runtime_state 로 감싼다(라이브 kill 오염·funnel 누적 차단, run 종료 시 원복).
+        """
+        with _isolated_runtime_state():
+            return self._run(config)
+
+    def _run(self, config: BacktestConfig) -> List[ClosedTrade]:
+        # P4 Slice-1 D: 심볼 대소문자 1회 정규화(단일 지점). Settings.symbols 는 upper 로 스코프되는데
+        # OrderRequest 가 raw 소문자면 'outside approved universe' 로 전량 0-trade(probe 재현) —
+        # 여기서 정규화해 이후 모든 소비처(load_candles·OrderRequest·mark_prices·alt_gate ref)가 upper.
+        config = replace(config, symbol=str(config.symbol or "").upper())
         # 매 run 시작 시 2차 진입 메타 엔진 상태 초기화 (이전 백테스트와 격리)
         self._second_entry.clear_history()
         self.last_gate_rejections = {}
         self.last_gate_rejection_examples = []
         self.last_enriched_validation = {}
+        self.last_ev_blocked = 0
+        self.last_risk_blocked = 0
+        self.last_risk_block_reasons = {}
 
         # preset 활성 엔진만 inner로 사용 — 비활성 엔진 시그널이 2차로 새는 것 방지
         base_engines = [e for e in self._engines if e is not self._second_entry]
@@ -777,6 +885,26 @@ class BacktestSimulator:
         open_position: Optional[_OpenPosition] = None
         closed_trades: List[ClosedTrade] = []
 
+        # P4 Slice-1: fresh 메모리 RiskEngine(enable_persistence 미호출 → 디스크 daily_pnl/kill I/O 없음).
+        # symbols 를 백테 심볼로 스코프(universe 체크는 config 범위이지 낙관편향 아님 — 알트 백테를
+        # 막지 않기 위함). daily_pnl/연속손실은 백테 내에서 로컬 추적해 context 로 주입(라이브
+        # loss-limit 진입 브레이크 재현).
+        # C1(deep-review): 게이트-사이징 동일 기준화 — 사이징은 config.max_risk_per_trade_pct×grade_mult
+        # 인데 gate 가 code-default(0.015) 면 CLI --risk-pct>0.015 시 전 진입 silent 차단(연구 노브
+        # 무력화). gate 완화가 아니라 사이징과 동일 소스로 정합화(라이브도 사이징 base=gate base 동일
+        # 구조 — executor._position_size risk_budget=settings.max_risk_per_trade_pct 기반).
+        # max_leverage 는 code-default(10)와 config 중 큰 쪽 — resolve_leverage 가 이미
+        # config.max_leverage 로 applied lev 를 캡하므로 gate 는 false-deny 방지만(진입 확대 아님).
+        _risk_settings = Settings(
+            symbols=(config.symbol,),
+            max_risk_per_trade_pct=float(config.max_risk_per_trade_pct),
+            max_leverage=max(int(Settings.max_leverage), int(config.max_leverage)),
+        )
+        _risk_engine = RiskEngine(_risk_settings)
+        _bt_daily_pnl: float = 0.0
+        _bt_daily_date: Optional[str] = None
+        _bt_consecutive_losses: int = 0
+
         # task #9 / IMP-237 (2/2): dynamic-regime parity infrastructure.
         # per-date 메모(레짐은 일 단위 변경) + 과거 US 일지수(yfinance) + BTC 4h/1d 추세 캔들.
         _regime_by_date: Dict[str, str] = {}
@@ -826,6 +954,14 @@ class BacktestSimulator:
         for i in range(_WARMUP_BARS, total_bars):
             candle = primary_candles[i]
 
+            # P4 Slice-1: KST 거래일 경계에서 daily_pnl·연속손실 리셋(risk_engine _maybe_rollover
+            # 대응 — 일손실/연속손실 한도는 '당일' 진입 브레이크).
+            _bt_date_key = _kst_date_key(candle.timestamp)
+            if _bt_date_key != _bt_daily_date:
+                _bt_daily_date = _bt_date_key
+                _bt_daily_pnl = 0.0
+                _bt_consecutive_losses = 0
+
             # ---- Step 1a: Update trailing SL (A+ 등급, TP1 hit 후) ----
             if (
                 open_position is not None
@@ -870,6 +1006,10 @@ class BacktestSimulator:
                     )
                     balance += forced.pnl_usdt
                     closed_trades.append(forced)
+                    _bt_daily_pnl += forced.pnl_usdt
+                    _bt_consecutive_losses = (
+                        _bt_consecutive_losses + 1 if forced.pnl_usdt < 0 else 0
+                    )
                     open_position = None
 
             # ---- Step 1b: Try close ----
@@ -878,6 +1018,10 @@ class BacktestSimulator:
                 if closed is not None:
                     balance += closed.pnl_usdt
                     closed_trades.append(closed)
+                    _bt_daily_pnl += closed.pnl_usdt
+                    _bt_consecutive_losses = (
+                        _bt_consecutive_losses + 1 if closed.pnl_usdt < 0 else 0
+                    )
                     # AlBrooks 2차 진입 meta — SL hit 등록
                     if closed.exit_reason == "sl":
                         self._second_entry.register_stop_out(
@@ -972,6 +1116,20 @@ class BacktestSimulator:
                     best_signal = replace(best_signal, analysis_score=best_score)
 
             if best_score < config.min_score:
+                continue
+
+            # ---- P4 Slice-1: EV 게이트 (라이브 진입 EV 하드플로어 SSOT is_negative_ev 재사용) ----
+            # RR<breakeven(구조적 −EV) 진입 제외 = 백테 낙관 편향 축소(진입 감소 방향만). rr 은 라이브와
+            # 동일 compute_rr(계획 진입가 기준), p_win 은 setup_win_prior(추세/회귀 CRYPTO_EV_PRIOR_*,
+            # engine_health 디스크 미read → 백테 재현성 보존 + "prior 검증=라이브 cohort" 계약 준수).
+            _ev_rr = compute_rr(
+                best_signal.entry_price,
+                best_signal.stop_loss,
+                best_signal.take_profit_1,
+                best_signal.side,
+            )
+            if is_negative_ev(_ev_rr, setup_win_prior(best_signal.engine_name)):
+                self.last_ev_blocked += 1
                 continue
 
             if config.apply_alt_gate:
@@ -1119,10 +1277,53 @@ class BacktestSimulator:
             max_qty = (balance * notional_cap_pct) / entry
             quantity = min(quantity, max_qty)
 
+            # P4 Slice-1 C2(deep-review): live executor _position_size 의 leverage-독립 절대
+            # notional 선클램프 미러(executor.py:2340-2343 — quantity_by_abs=equity×abs_pct/entry).
+            # 미러하지 않으면 lev≥3 타이트SL 코호트가 gate _check_abs_notional_cap 에서 전량
+            # deny(probe: SIM DENIED vs LIVE allowed) — live 는 사이징에서 먼저 줄여 집행한다.
+            _abs_notional_pct = getattr(_risk_settings, "max_abs_notional_pct", 0.0) or 0.0
+            if _abs_notional_pct > 0:
+                quantity = min(quantity, (balance * _abs_notional_pct) / entry)
+
             if quantity <= 0:
                 continue
 
             initial_risk_usdt = quantity * risk_per_unit
+
+            # ---- P4 Slice-1: risk_engine 게이트 (라이브 RiskEngine.evaluate_order 동일 SSOT) ----
+            # 라이브가 차단할 진입(레버리지·notional·per-trade risk·청산버퍼·일손실·연속손실·SL부호)을
+            # 백테도 제외 = 낙관 편향 축소(진입 감소 방향만). 백테는 단일 포지션(진입 시점 open_position
+            # is None) → open_positions={}. mark=계획 진입가(entry). daily_pnl/연속손실은 로컬 추적값 주입.
+            _risk_request = OrderRequest(
+                symbol=config.symbol,
+                side=OrderSide.BUY if best_signal.side == "long" else OrderSide.SELL,
+                quantity=quantity,
+                price=entry,
+                leverage=max(1, int(applied_leverage)),
+                reduce_only=False,
+                stop_loss=sl,
+                take_profit=best_signal.take_profit_1,
+                trade_style=style,
+                regime=_bar_regime,
+            )
+            _risk_context = RiskContext(
+                equity=balance,
+                open_positions={},
+                mark_prices={config.symbol: entry},
+                daily_pnl=_bt_daily_pnl,
+                consecutive_losses=_bt_consecutive_losses,
+            )
+            _risk_decision = _risk_engine.evaluate_order(_risk_request, _risk_context)
+            if not _risk_decision.allowed:
+                self.last_risk_blocked += 1
+                # C3(deep-review): evaluate_order 는 전 차단사유 누적 설계(first-block-wins 아님,
+                # risk_engine.py:469 주석) — reasons[0] 만 세면 공동발화 사유가 유실. 전수 집계.
+                for _reason in _risk_decision.reasons:
+                    _rk = str(_reason).split(":", 1)[0].strip()[:48] or "risk_unknown"
+                    self.last_risk_block_reasons[_rk] = (
+                        self.last_risk_block_reasons.get(_rk, 0) + 1
+                    )
+                continue
 
             # 등급 × trade_style 조합 TP 정책 결정 (Step 12)
             # swing: 큰 추세 trailing 극대화 / scalp: 기존 빠른 회수 정책
