@@ -117,6 +117,8 @@ def log_trade(
     regime: str = "",
     leverage: Optional[int] = None,
     trade_style: Optional[str] = None,
+    strategy_id: str = "",
+    fire_mode: str = "",
 ) -> str:
     """Record a trade. Returns the generated trade id.
 
@@ -210,6 +212,12 @@ def log_trade(
                 pass
         if trade_style:
             entry["trade_style"] = str(trade_style)
+        # P3-2 (S5 by_strategy): 전략 귀속 태그(진입 hook 이 signal.strategy_id/fire_mode 전달).
+        # reconstructor 가 opener.strategy_id 를 CleanPosition 으로 carry → data_rollup by_strategy 집계.
+        if strategy_id:
+            entry["strategy_id"] = str(strategy_id)
+        if fire_mode:
+            entry["fire_mode"] = str(fire_mode)
         _attach_quality_fields(
             entry,
             spread_bps=spread_bps,
@@ -926,6 +934,8 @@ class TradeLogger:
         sl_basis: str = "",
         leverage: Optional[int] = None,
         trade_style: Optional[str] = None,
+        strategy_id: str = "",
+        fire_mode: str = "",
     ) -> str:
         """Record a trade. Returns the generated trade id.
 
@@ -1024,6 +1034,12 @@ class TradeLogger:
                     pass
             if trade_style:
                 entry["trade_style"] = str(trade_style)
+            # P3-2 (S5 by_strategy): 전략 귀속 태그(진입 hook 이 signal.strategy_id/fire_mode 전달).
+            # reconstructor 가 opener.strategy_id 를 CleanPosition 으로 carry → data_rollup by_strategy 집계.
+            if strategy_id:
+                entry["strategy_id"] = str(strategy_id)
+            if fire_mode:
+                entry["fire_mode"] = str(fire_mode)
             _attach_quality_fields(
                 entry,
                 spread_bps=spread_bps,

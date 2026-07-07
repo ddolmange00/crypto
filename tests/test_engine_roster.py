@@ -19,10 +19,10 @@ from engine.decide.signal.sl_basis_registry import resolve_sl_basis
 
 
 def test_roster_unions_both_pools():
-    """main scan(taxonomy 50) + WS fast-path(3) = 53, dedup."""
+    """main scan(taxonomy 51 — P3-2 TrendInitiation 등재) + WS fast-path(3) = 54, dedup."""
     roster = live_engine_logical_names()
-    assert len(roster) == 53
-    assert len(ALL_LIVE_ENGINE_CLASSES) == 53
+    assert len(roster) == 54
+    assert len(ALL_LIVE_ENGINE_CLASSES) == 54
     # WS Tier1 3종이 roster 에 포함(main taxonomy 밖이지만 union 됨)
     for n in ("Tier1OBIExtreme", "Tier1FundingCliff", "Tier1LiquidationReentry"):
         assert n in roster, n
@@ -73,3 +73,14 @@ def test_class_to_logical_overrides_and_strip():
 def test_roster_matches_thesis_keys_exactly():
     """roster == ENGINE_THESIS 키집합(양방향 완전 일치 = 단일 SSOT 정합)."""
     assert live_engine_logical_names() == frozenset(ENGINE_THESIS)
+
+
+def test_trend_initiation_registered_and_catchall_unchanged():
+    """P3-2: TrendInitiation taxonomy 등재 후 거동 중립 — 로스터 포함 + BREAKOUT thesis(lead 판정)
+    + 전략 무소속(어떤 StrategySpec.engines 에도 없음 — 데이터 선행 defer) → R catchall 귀속 불변."""
+    assert "TrendInitiation" in live_engine_logical_names()
+    assert resolve_thesis_type("TrendInitiation") == ThesisType.BREAKOUT
+    from config.strategies import STRATEGIES, resolve_signal_owner
+    for sid, s in STRATEGIES.items():
+        assert "TrendInitiation" not in s.engines, f"{sid}: 전략 소속 금지(데이터 선행 defer)"
+    assert resolve_signal_owner("TrendInitiation") == ("R_research", "R")

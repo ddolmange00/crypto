@@ -298,3 +298,24 @@ def test_non_finite_opener_entry_quarantined():
     res = reconstruct_positions([O, C])
     assert res.n_closed() == 0
     assert any(q.get("reason") == "non_finite_closer" for q in res.quarantined)
+
+
+# ── P3-2 (S5 by_strategy): opener.strategy_id → CleanPosition carry ────────────
+
+def test_strategy_id_carried_to_clean_position():
+    """opener.strategy_id 가 CleanPosition 으로 carry(signal 대칭 attribution 키)."""
+    O = _open("o1", pair_id="c1")
+    O["strategy_id"] = "A_pullback_swing"
+    C = _close("c1", "o1")
+    res = reconstruct_positions([O, C])
+    assert res.n_closed() == 1
+    assert res.positions[0].strategy_id == "A_pullback_swing"
+
+
+def test_strategy_id_untagged_defaults_empty():
+    """strategy_id 미보유 opener(레거시) → CleanPosition.strategy_id == "" (미태깅 parity)."""
+    O = _open("o1", pair_id="c1")
+    C = _close("c1", "o1")
+    res = reconstruct_positions([O, C])
+    assert res.n_closed() == 1
+    assert res.positions[0].strategy_id == ""

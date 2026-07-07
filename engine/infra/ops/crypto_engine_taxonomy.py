@@ -45,6 +45,7 @@ _CRYPTO_ENGINE_LABELS = {
     "Scalp3mSignalEngine": "Scalp3m",
     "Day5mSignalEngine": "Day5m",
     "Day15mSignalEngine": "Day15m",
+    "TrendInitiationSignalEngine": "TrendInitiation",
     "AlBrooksSecondEntryEngine": "AlBrooks2ndEntry",
     "KeltnerRSISignalEngine": "KeltnerRSI",
     "Scalp1mAlmaSignalEngine": "Scalp1mALMA",
@@ -97,6 +98,7 @@ _CRYPTO_ENGINE_DESCRIPTIONS = {
     "Scalp3m": "3분 BB/RSI 평균회귀",
     "Day5m": "5분 추세 전환",
     "Day15m": "15분 HTF 정렬",
+    "TrendInitiation": "추세 초입 확정전환 진입",
     "AlBrooks2ndEntry": "손절 후 2차 진입",
     "KeltnerRSI": "Keltner + RSI 평균회귀",
     "Scalp1mALMA": "ALMA/Stoch 1분 단타",
@@ -150,6 +152,9 @@ _CRYPTO_RUNTIME_ENGINE_CLASSES = (
     "Scalp3mSignalEngine",
     "Day5mSignalEngine",
     "Day15mSignalEngine",
+    # P3-2 무결성 봉합(2026-07-07): S2-(b) 추세초입 엔진(default ON, trend_initiation_signal.is_enabled)
+    # 로스터 등재. 표시/roster-only — 라이브 발주/사이징/catchall 귀속 무변경(소비처 = dashboard 2 + engine_roster).
+    "TrendInitiationSignalEngine",
     "AlBrooksSecondEntryEngine",
 )
 _CRYPTO_ENTRY_PLUGIN_SPECS = (

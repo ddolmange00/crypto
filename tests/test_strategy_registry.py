@@ -378,3 +378,16 @@ def test_valid_macro_vol_vocab_matches_ctx_normalization():
     from config.strategies import _VALID_MACRO_STATES, _VALID_VOL_STATES
     assert _VALID_MACRO_STATES == frozenset({"on", "neutral", "off"})
     assert _VALID_VOL_STATES == frozenset({"calm", "normal", "elevated", "panic"})
+
+
+def test_validate_catches_untagged_sentinel_and_pipe_in_strategy_id(monkeypatch):
+    """P3-2 H: strategy_id='untagged'(rollup sentinel 버킷)·'|'(집계 키 구분자) 선언 차단."""
+    import config.strategies as st
+    bad_sentinel = st.StrategySpec(
+        strategy_id="untagged", label="bad", engines=frozenset({"TrendPullback"}))
+    bad_pipe = st.StrategySpec(
+        strategy_id="A|B", label="bad", engines=frozenset({"TrendPullback"}))
+    monkeypatch.setitem(st.STRATEGIES, "untagged", bad_sentinel)
+    monkeypatch.setitem(st.STRATEGIES, "A|B", bad_pipe)
+    errors = "\n".join(st.validate_registry())
+    assert "sentinel" in errors and "구분자" in errors

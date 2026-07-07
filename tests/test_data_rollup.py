@@ -298,3 +298,98 @@ def test_run_daily_rollup_prunes_archive_aware_learning_logs(tmp_path, monkeypat
 def test_disabled_returns_none(monkeypatch):
     monkeypatch.setenv("CRYPTO_DATA_ROLLUP_ENABLED", "0")
     assert dr.run_daily_rollup(now=datetime(2026, 6, 1, 1, 0, tzinfo=KST)) is None
+
+
+# ── P3-2 (S5): by_strategy 축 (additive) ─────────────────────────────────────
+
+def test_aggregate_by_strategy_tagged_and_untagged_isolated():
+    """태깅/미태깅 혼재: 미태깅은 'untagged' 버킷으로 격리 — 실전략 키에 병합 금지."""
+    from engine.learn.review.position_reconstructor import reconstruct_positions
+    o_tagged = _opener("o1", "Day15m", "LONG", price=100.0, sl=95.0)
+    o_tagged["strategy_id"] = "A_pullback_swing"
+    o_untagged = _opener("o2", "Day15m", "LONG", price=100.0, sl=95.0,
+                         ts="2026-05-31T12:00:00+09:00")  # 태그 없음 (레거시)
+    trades = [
+        o_tagged,
+        _closer("c1", "o1", "LONG", price=105.0),                        # win
+        o_untagged,
+        _closer("c2", "o2", "LONG", price=105.0, ts="2026-05-31T13:00:00+09:00"),  # win
+    ]
+    positions = reconstruct_positions(trades).positions
+    out = dr.aggregate_trade_log_positions(positions)
+    bs = out["by_strategy"]
+    # 같은 signal|direction(Day15m|LONG)이라도 strategy 로 분리 — 병합되지 않음
+    assert bs["A_pullback_swing|Day15m|LONG"]["count"] == 1
+    assert bs["untagged|Day15m|LONG"]["count"] == 1
+    assert "A_pullback_swing|Day15m|LONG" in bs and "untagged|Day15m|LONG" in bs
+    # by_signal_direction 은 두 포지션 합산(축 무관 — 무변경 회귀)
+    assert out["by_signal_direction"]["Day15m|LONG"]["count"] == 2
+
+
+def test_aggregate_by_strategy_schema_matches_by_signal_direction():
+    """by_strategy 버킷 값 구조 = by_signal_direction 동형(net-R 포함) + 기존 스키마 회귀 0."""
+    from engine.learn.review.position_reconstructor import reconstruct_positions
+    o = _opener("o1", "Breakdown", "SHORT", price=100.0, sl=105.0)
+    o["strategy_id"] = "B_breakout_day"
+    trades = [o, _closer("c1", "o1", "SHORT", price=105.0)]  # loss
+    positions = reconstruct_positions(trades).positions
+    out = dr.aggregate_trade_log_positions(positions)
+    # 기존 스키마 회귀: closed + by_signal_direction 유지
+    assert out["closed"] == 1
+    assert "by_signal_direction" in out
+    # by_strategy additive
+    assert set(out["by_strategy"]["B_breakout_day|Breakdown|SHORT"].keys()) == set(
+        out["by_signal_direction"]["Breakdown|SHORT"].keys())
+    assert out["by_strategy"]["B_breakout_day|Breakdown|SHORT"]["win_rate_pct"] == 0.0
+
+
+def test_by_strategy_excludes_fill_artifact_but_by_signal_direction_keeps(monkeypatch):
+    """deep-review A: entry_stale_fake_win 혼합 → by_signal_direction 엔 집계(역사적 미격리 유지),
+    by_strategy(전략 성과 되먹임 clean cohort)에선 제외."""
+    monkeypatch.setenv("CRYPTO_ENTRY_STALE_QUARANTINE_ENABLED", "1")
+    from engine.learn.review.position_reconstructor import CleanPosition
+
+    def _pos(strategy_id, fake_win):
+        return CleanPosition(
+            symbol="BTCUSDT", direction="LONG", signal="Day15m",
+            open_ts="2026-05-31T10:00:00+09:00", close_ts="2026-05-31T11:00:00+09:00",
+            avg_entry_price=100.0, total_qty=1.0, n_legs=1, has_addon=False,
+            gross_pnl=5.0, total_fee=0.1, net_pnl=4.9, pnl_pct=4.9, outcome="win",
+            r_multiple=1.0, r_multiple_net=0.98,
+            strategy_id=strategy_id, entry_stale_fake_win=fake_win,
+        )
+
+    positions = [_pos("A_pullback_swing", False), _pos("A_pullback_swing", True)]
+    out = dr.aggregate_trade_log_positions(positions)
+    # 미격리 축: 둘 다 집계 (기존 소비자 byte-identical)
+    assert out["by_signal_direction"]["Day15m|LONG"]["count"] == 2
+    # guarded 축: 가짜 win 제외 → 1
+    assert out["by_strategy"]["A_pullback_swing|Day15m|LONG"]["count"] == 1
+
+
+def test_rollup_day_by_strategy_venue_filter_e2e(tmp_path, monkeypatch):
+    """deep-review A: rollup_day e2e — 학습 venue(paper) 외 binance_virtual 포지션은
+    trade_log 집계(by_strategy 포함)에서 제외(venue 필터 호출자 상속 실증)."""
+    import json as _json
+    monkeypatch.setenv("CRYPTO_LEARNING_VENUE", "paper")
+    o_paper = _opener("o1", "Day15m", "LONG", price=100.0, sl=95.0)
+    o_paper["mode"] = "paper"
+    o_paper["strategy_id"] = "A_pullback_swing"
+    c_paper = _closer("c1", "o1", "LONG", price=105.0)
+    c_paper["mode"] = "paper"
+    o_bv = _opener("o2", "Day15m", "LONG", price=100.0, sl=95.0,
+                   ts="2026-05-31T12:00:00+09:00")
+    o_bv["mode"] = "binance_virtual"
+    o_bv["strategy_id"] = "A_pullback_swing"
+    c_bv = _closer("c2", "o2", "LONG", price=105.0, ts="2026-05-31T13:00:00+09:00")
+    c_bv["mode"] = "binance_virtual"
+    data_dir = tmp_path / "data"
+    reports_dir = tmp_path / "reports"
+    data_dir.mkdir(); reports_dir.mkdir()
+    (data_dir / "trade_log.json").write_text(
+        _json.dumps([o_paper, c_paper, o_bv, c_bv]), encoding="utf-8")
+    agg = dr.rollup_day("2026-05-31", data_dir=str(data_dir), reports_dir=str(reports_dir))
+    tl = agg["trade_log"]
+    assert tl["closed"] == 1                                     # paper 만
+    assert tl["by_strategy"]["A_pullback_swing|Day15m|LONG"]["count"] == 1
+    assert "binance_virtual" not in str(tl)                      # bv 포지션 미유입

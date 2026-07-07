@@ -241,13 +241,18 @@ def aggregate_trade_log_positions(positions: List[Any]) -> Dict[str, Any]:
     → `position_reconstructor`(opener당 1포지션 병합·net-R·fee반영) 결과만 받아 집계한다.
     포지션의 final-close 가 그 날에 속하는지(날짜 배정)는 호출자가 필터한다.
     pnl_pct = CleanPosition.pnl_pct(=net/notional·fee반영), net-R = r_multiple_net.
+
+    P3-2 (S5): additive `by_strategy` 축(키 = strategy_id|signal|direction, 미태깅="untagged"
+    격리) — 값 구조는 `by_signal_direction` 동형. 코호트 위생(deep-review A 교정 2026-07-07):
+      · venue 필터 = 호출자 상속(rollup_day → reconstruct_positions(venue=resolve_learning_venue)).
+      · fill-artifact 격리(entry_stale_fake_win/fill_artifact/external_close_estimate) =
+        **by_strategy 축 자체 적용**(apply_fill_artifact_guard — 전략 성과 되먹임용 clean cohort).
+      · by_signal_direction 은 역사적 미격리 코호트 그대로(byte-identical — 기존 소비자 무영향).
     """
-    by: Dict[str, Dict[str, Any]] = defaultdict(
-        lambda: {"count": 0, "wins": 0, "pnl_sum": 0.0, "fee_sum": 0.0, "net_r": []})
-    for p in positions:
-        signal = getattr(p, "signal", None) or "?"
-        direction = getattr(p, "direction", None) or "?"
-        b = by[f"{signal}|{direction}"]
+    def _new_bucket() -> Dict[str, Any]:
+        return {"count": 0, "wins": 0, "pnl_sum": 0.0, "fee_sum": 0.0, "net_r": []}
+
+    def _accumulate(b: Dict[str, Any], p: Any) -> None:
         b["count"] += 1
         if str(getattr(p, "outcome", "")) == "win":
             b["wins"] += 1
@@ -259,21 +264,48 @@ def aggregate_trade_log_positions(positions: List[Any]) -> Dict[str, Any]:
         nr = getattr(p, "r_multiple_net", None)
         if nr is not None:
             b["net_r"].append(float(nr))
-    out = {}
-    for k, b in by.items():
-        n = b["count"]
-        nr = b["net_r"]
-        out[k] = {
-            "count": n,
-            "win_rate_pct": round(b["wins"] / n * 100.0, 1) if n else None,
-            "sum_pnl_pct": round(b["pnl_sum"], 4),
-            "sum_fee": round(b["fee_sum"], 4),
-            # IMP-318(#3): fee 반영 net-R(학습 신호) — gross 대비 신뢰.
-            "sum_net_r": round(sum(nr), 4) if nr else 0.0,
-            "mean_net_r": round(sum(nr) / len(nr), 4) if nr else None,
-            "n_net_r": len(nr),
-        }
-    return {"closed": len(positions), "by_signal_direction": out}
+
+    def _finalize(by_map: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+        out: Dict[str, Any] = {}
+        for k, b in by_map.items():
+            n = b["count"]
+            nr = b["net_r"]
+            out[k] = {
+                "count": n,
+                "win_rate_pct": round(b["wins"] / n * 100.0, 1) if n else None,
+                "sum_pnl_pct": round(b["pnl_sum"], 4),
+                "sum_fee": round(b["fee_sum"], 4),
+                # IMP-318(#3): fee 반영 net-R(학습 신호) — gross 대비 신뢰.
+                "sum_net_r": round(sum(nr), 4) if nr else 0.0,
+                "mean_net_r": round(sum(nr) / len(nr), 4) if nr else None,
+                "n_net_r": len(nr),
+            }
+        return out
+
+    by: Dict[str, Dict[str, Any]] = defaultdict(_new_bucket)
+    # P3-2 (S5): 전략×신호×방향 additive 축. 기존 by_signal_direction 은 무변경(소비자 무영향).
+    by_strat: Dict[str, Dict[str, Any]] = defaultdict(_new_bucket)
+    for p in positions:
+        signal = getattr(p, "signal", None) or "?"
+        direction = getattr(p, "direction", None) or "?"
+        _accumulate(by[f"{signal}|{direction}"], p)
+    # deep-review A (2026-07-07): by_strategy = guarded cohort — 가짜 win artifact(entry_stale
+    # fake-win / fill_vs_trigger 괴리 / 미검증 추정 외부청산)가 전략 성과 귀속을 오염하지 않게
+    # 학습위생 가드 SSOT(apply_fill_artifact_guard) 재사용. by_signal_direction 은 위 루프의
+    # 역사적 미격리 코호트 유지(byte-identical).
+    from engine.learn.review.position_reconstructor import apply_fill_artifact_guard
+    for p in apply_fill_artifact_guard(list(positions)):
+        signal = getattr(p, "signal", None) or "?"
+        direction = getattr(p, "direction", None) or "?"
+        # 미태깅(strategy_id="") = "untagged" 버킷으로 격리 — 실전략 키와 병합 금지
+        # (pre-tagging 레거시/무소속 R-fire 정직화). 태깅 신호만 실 strategy_id 키로 귀속.
+        strategy = str(getattr(p, "strategy_id", "") or "") or "untagged"
+        _accumulate(by_strat[f"{strategy}|{signal}|{direction}"], p)
+    return {
+        "closed": len(positions),
+        "by_signal_direction": _finalize(by),
+        "by_strategy": _finalize(by_strat),
+    }
 
 
 # ─── file IO ─────────────────────────────────────────────────────────────────

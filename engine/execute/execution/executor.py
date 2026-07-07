@@ -1192,6 +1192,10 @@ class Executor:
                     leverage=getattr(lev_decision, "leverage", None),
                     trade_style=getattr(getattr(request, "trade_style", None), "value", None)
                     or getattr(request, "trade_style", None),
+                    # P3-2 (S5 by_strategy): 전략 귀속 태그 carry(P3-1 전파 strategy_id/fire_mode).
+                    # 미태깅 신호 = "" → data_rollup by_strategy 의 "untagged" 버킷.
+                    strategy_id=getattr(signal, "strategy_id", "") or "",
+                    fire_mode=getattr(signal, "fire_mode", "") or "",
                     **quality_meta,
                 )
             except Exception as exc:  # noqa: BLE001

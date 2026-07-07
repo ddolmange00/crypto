@@ -434,3 +434,43 @@ def test_log_trade_stores_decision_id_and_seq_meta_on_open(tmp_path):
     assert rec["decision_id"] == "abc123def456"
     assert rec["entry_mode"] == "ENTER_LIMIT"
     assert rec["size_mult"] == 0.8
+
+
+# ── P3-2 (S5 by_strategy): strategy_id / fire_mode 태그 저장 ──────────────────
+
+def test_instance_log_trade_stores_strategy_tags_on_open(tmp_path):
+    """인스턴스 log_trade: open 레코드에 strategy_id/fire_mode 저장(by_strategy 귀속 토대)."""
+    import json
+    tl = _logger(tmp_path)
+    tl.log_trade(
+        symbol="BTCUSDT", side="BUY", direction="LONG", qty=0.1, price=70000.0,
+        signal="TrendPullback", strategy_id="A_pullback_swing", fire_mode="E",
+    )
+    rec = json.loads((tmp_path / "test_log.json").read_text())[-1]
+    assert rec["strategy_id"] == "A_pullback_swing"
+    assert rec["fire_mode"] == "E"
+
+
+def test_instance_log_trade_untagged_omits_strategy_keys(tmp_path):
+    """미태깅(기본 "") → strategy_id/fire_mode 키 미기록(레거시 parity — untagged 버킷은 rollup 이 판정)."""
+    import json
+    tl = _logger(tmp_path)
+    tl.log_trade(symbol="BTCUSDT", side="BUY", direction="LONG", qty=0.1, price=70000.0)
+    rec = json.loads((tmp_path / "test_log.json").read_text())[-1]
+    assert "strategy_id" not in rec
+    assert "fire_mode" not in rec
+
+
+def test_module_log_trade_stores_strategy_tags(tmp_path, monkeypatch):
+    """모듈-레벨 log_trade(시그니처 이원화 — 동시 갱신): strategy_id/fire_mode 저장."""
+    import json
+    import engine.learn.review.trade_logger as tlmod
+    log_path = tmp_path / "mod_log.json"
+    monkeypatch.setattr(tlmod, "_LOG_PATH", str(log_path))
+    tlmod.log_trade(
+        symbol="ETHUSDT", side="SELL", direction="SHORT", qty=1.0, price=3000.0,
+        signal="Breakdown", strategy_id="B_breakout_day", fire_mode="R",
+    )
+    rec = json.loads(log_path.read_text())[-1]
+    assert rec["strategy_id"] == "B_breakout_day"
+    assert rec["fire_mode"] == "R"

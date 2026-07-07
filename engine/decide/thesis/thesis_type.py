@@ -62,6 +62,9 @@ ENGINE_THESIS: dict = {
                                                        #  방향 commitment = BREAKOUT 계열(눌림/fade 아님). enum 에
                                                        #  trend-change 멤버 없음 → BREAKOUT 가 최근접. ⚠️단 flip 이
                                                        #  새 HTF 정의 → HTF-veto 면제 유지(signal_quality 참조).
+    "TrendInitiation": ThesisType.BREAKOUT,            # P3-2(lead 판정 2026-07-07): 확정 CHoCH/BOS flip
+                                                       #  (KIND_CONFIRMED, trend_initiation_signal.py:71-73)
+                                                       #  = 구조 돌파 → 그 방향 지속 진입 = BREAKOUT 정합.
     # chart_patterns — 공유 base.py 트리거 = neckline/trigger-line 돌파(Explore 감사 전건 high)
     "AscendingTriangle": ThesisType.BREAKOUT,
     "DescendingTriangle": ThesisType.BREAKOUT,

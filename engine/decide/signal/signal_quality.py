@@ -26,7 +26,8 @@ geometry 비중 최저(10) = 기하학적 모양(대칭삼각·페넌트) 자체
 HTF 역행 veto 는 **continuation thesis(TREND_PULLBACK/BREAKOUT)에만** 적용. reversal thesis
 (SUPPORT_BOUNCE/LIQUIDITY_SWEEP/RANGE_REVERSAL)는 역추세가 곧 논거(지지반등롱이 하락추세서 정당,
 DIRECTION_LOGIC_REDESIGN 잠금) → veto 면제. UNKNOWN 도 fail-safe 면제. C-5(2026-06-20) med-conflict
-해소 후 명시 면제 = Day5m 만(trend-flip = 새 HTF 정의). CVDDivergence(continuation 확정)는 veto 적용 교정,
+해소 후 명시 면제 = Day5m + TrendInitiation(P3-2, 2026-07-07 — 둘 다 confirmed trend-flip = 새 HTF
+추세 탄생이라 lagging HTF 역행이 구조적). CVDDivergence(continuation 확정)는 veto 적용 교정,
 MaxPainPin(RANGE_REVERSAL 교정)은 자동 면제(아래 _HTF_VETO_EXCLUDE_ENGINES 참조). 블랭킷 HTF veto =
 제거됐던 방향 하드게이트 재도입 = S1 회귀 → 반드시 thesis 가드.
 
@@ -78,7 +79,9 @@ _CONTINUATION_THESES = frozenset({ThesisType.TREND_PULLBACK, ThesisType.BREAKOUT
 #  · CVDDivergence: TREND_PULLBACK(genuine continuation, 1h EMA+DI 정렬 요구) 확정 → HTF 역행은 진짜
 #    위험(상위TF 역행 bounce) → 면제 해제 = veto 적용(교정, C-5). reversal 아님.
 #  · MaxPainPin: RANGE_REVERSAL(reversal) 확정 → _CONTINUATION_THESES 밖 = 자동 면제(명시 불요) → 제거.
-_HTF_VETO_EXCLUDE_ENGINES = frozenset({"Day5m"})
+#  · TrendInitiation(P3-2, lead 판정 2026-07-07): Day5m 동일 원리 — KIND_CONFIRMED CHoCH/BOS flip =
+#    새 HTF 추세 탄생 → lagging HTF 는 구조적 역행이라 veto 시 정당한 초입 진입 전건 오차단 = 면제.
+_HTF_VETO_EXCLUDE_ENGINES = frozenset({"Day5m", "TrendInitiation"})
 
 # 임계 (설계/연구 prior — forward 보정 대상).
 _HTF_OPPOSE_STRONG = 2      # |signed_align| ≥ 2 (상위 4TF 중 2+ 역행) = 강한 HTF 역행

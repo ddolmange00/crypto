@@ -58,6 +58,10 @@ class CleanPosition:
     # R-history 분할용(엔진명만으론 scalp~swing 혼합 pooling = sizing EV 오염, Codex S2).
     # "" = 레거시 미계측(trade_style 부재 opener) → style-blind pool 로 처리(byte-identical).
     trade_style: str = ""
+    # P3-2 (S5 by_strategy): opener.strategy_id carry(미태깅 opener → ""). signal 처럼 결정적
+    # attribution 키 — data_rollup.aggregate_trade_log_positions 가 (strategy_id, signal, direction)
+    # by_strategy 집계에 소비. 미태깅("")은 "untagged" 버킷으로 격리(실전략 키 병합 금지).
+    strategy_id: str = ""
     build_id: str = ""            # 진입 시점 코드 버전 (Phase 2 stamp) — epoch 귀속용(Phase 4)
     # IMP-307: evidence watermark 용 식별자(자가발전 동일-데이터 재학습 차단). reconstruct 가 채움.
     opener_id: str = ""
@@ -95,6 +99,10 @@ class OpenPartialRealized:
     net_realized: float
     closed_qty: float
     opener_qty: float
+    # P3-2: opener.strategy_id carry(미태깅 → ""). signal 대칭 유지 — 현재 by_strategy 집계는
+    # closed cohort(positions)만 소비하고 open_partials 는 미소비이나, signal 처럼 attribution 키를
+    # 함께 보존한다(누락 시 미래 open-partial by_strategy 뷰에서 재배선 필요).
+    strategy_id: str = ""
 
 
 @dataclass
@@ -291,6 +299,7 @@ def reconstruct_positions(trades: List[dict], *, venue: Optional[str] = None) ->
                                 net_realized=round(_lnet, 8),
                                 closed_qty=round(cq, 8),  # Codex S3: leg 별 기록 → leg qty
                                 opener_qty=round(_oq, 8),
+                                strategy_id=str(opener.get("strategy_id", "") or ""),
                             ))
             continue  # still open — 학습 대상 아님 (P&L 미확정)
         if not closers:
@@ -448,6 +457,9 @@ def reconstruct_positions(trades: List[dict], *, venue: Optional[str] = None) ->
             # style-separation S5(P2-1): opener trade_style carry(미계측 opener → ""). signal 처럼
             # 결정적 attribution 키 — Kelly history builder 가 (signal, trade_style) cell 분할에 소비.
             trade_style=str(opener.get("trade_style", "") or ""),
+            # P3-2 (S5 by_strategy): opener strategy_id carry(미태깅 opener → ""). signal 처럼
+            # 결정적 attribution 키 — data_rollup by_strategy 가 (strategy_id, signal, direction) 분할에 소비.
+            strategy_id=str(opener.get("strategy_id", "") or ""),
             build_id=str(opener.get("build_id", "") or ""),  # Phase 4: epoch 귀속 (진입 버전)
             # IMP-307 watermark id: opener + 청산 leg 식별자(ts 최신=final). 동일 evidence digest 용.
             opener_id=str(oid),

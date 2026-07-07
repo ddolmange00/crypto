@@ -171,3 +171,11 @@ def test_frozen_dataclass():
     assert isinstance(sq, SignalQuality)
     with pytest.raises(Exception):
         sq.quality_score = 1.0  # type: ignore[misc]
+
+def test_trend_initiation_htf_veto_exempt():
+    """P3-2(lead 판정 2026-07-07): TrendInitiation = BREAKOUT 등재 후에도 HTF veto 면제 —
+    KIND_CONFIRMED flip = 새 HTF 추세 탄생(Day5m 동일 원리, lagging HTF 오차단 방지)."""
+    ctx = {"htf_trend_align_score": -4, "rvol_15m": 1.5}
+    sq = compute_signal_quality("long", "TrendInitiation", ctx)
+    assert sq.thesis_type == "breakout"
+    assert "htf_opposition_continuation" not in sq.vetoes

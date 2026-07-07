@@ -436,6 +436,11 @@ def validate_registry() -> List[str]:
     for sid, s in STRATEGIES.items():
         if sid != s.strategy_id:
             errors.append(f"{sid}: 키≠strategy_id({s.strategy_id})")
+        # P3-2 H (deep-review 2026-07-07): rollup by_strategy 키 충돌 가드 — "untagged" 는 미태깅
+        # sentinel 버킷, "|" 는 집계 키 구분자(strategy|signal|direction) → 선언측에서 원천 차단.
+        if s.strategy_id == "untagged" or "|" in s.strategy_id:
+            errors.append(
+                f"{sid}: strategy_id 에 'untagged'(sentinel)·'|'(rollup 키 구분자) 금지")
         if s.state not in VALID_STRATEGY_STATES:
             errors.append(f"{sid}: 무효 state {s.state}")
         if s.trade_style not in VALID_STYLES:
