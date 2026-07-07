@@ -56,24 +56,39 @@ def _ping_url() -> str:
 # 임계값 (default — env override 가능)
 _LATENCY_WARN_MS = 2000.0
 _LATENCY_CRIT_MS = 5000.0
-_CONSECUTIVE_FAIL_WARN = 3
-_CONSECUTIVE_FAIL_CRIT = 5
+_PING_FAIL_COUNT_DEFAULT = 5    # 연속 ping 실패 트립 문턱 (구 3 → 5 완화, F7 네트워크 kill 과민 완화)
+_PING_FAIL_MIN_SEC_DEFAULT = 120.0  # 첫 실패로부터 최소 지속(초) — AND 조건. 0=지속조건 없음
+_CONSECUTIVE_FAIL_CRIT = 5      # 연속 ping 실패 → critical(all_block) 승격 문턱
 
 
-def _fail_warn_threshold() -> int:
-    """ping 연속실패 → warn(entry_only) 트립 임계. default 3 보존(미설정=byte-identical).
-    배경: testnet WS keepalive(1011) 끊김·flaky 로컬 네트워크에서 REST ping 3연속 실패가 잦아
-    entry_only 가 과민 트립(2026-06-26 진단). 안정 네트워크면 default, flaky 환경은 상향 권장.
+def _ping_fail_count() -> int:
+    """ping 연속실패 → 트립 문턱(entry_only 트립의 eligibility 하한). default 5 (구 3에서 완화, F7).
+
+    배경(F7 네트워크 kill 과민 완화): 구 warn 문턱 3연속(≈수십초 블립)이 순수 네트워크 블립에서
+    entry_only 를 과민 트립 → 전 진입 차단. rate governor 신설로 429 오탐은 감소, 남은 오탐=순수
+    네트워크 블립. 문턱을 5 로 올려(+ MIN_SEC AND 조건) 짧은 블립을 흡수한다.
     안전: 임계 상향은 *실거래 누수와 무관*(testnet/paper) — 진짜 거래소 장애는 latency_crit/announcement
-    가 별도 포착하고 auto-recover(IMP-291)가 회복. window(history_size)≤설정값이면 트립 불가(더 관대)."""
+    가 별도 포착하고 auto-recover(IMP-291)가 회복. 트립을 *어렵게만* 하는 완화(kill 경로 자체 불변).
+    window(history_size)≤설정값이면 트립 불가(더 관대). 구 거동 복원 = COUNT=3 / MIN_SEC=0."""
     try:
-        return max(1, int(os.getenv("CRYPTO_INCIDENT_FAIL_WARN", str(_CONSECUTIVE_FAIL_WARN))))
+        return max(1, int(os.getenv("CRYPTO_INCIDENT_PING_FAIL_COUNT", str(_PING_FAIL_COUNT_DEFAULT))))
     except (TypeError, ValueError):
-        return _CONSECUTIVE_FAIL_WARN
+        return _PING_FAIL_COUNT_DEFAULT
+
+
+def _ping_fail_min_sec() -> float:
+    """연속 ping 실패 트립의 최소 지속시간(초) — 첫 실패로부터 최신 실패 샘플까지 경과. AND 조건.
+    default 120. 0=지속조건 없음(카운트만 = 구 거동). 구 거동 복원 = COUNT=3 / MIN_SEC=0.
+    경과는 fail streak 의 (최신 실패 timestamp - 첫 실패 timestamp) 로 측정(=관측된 실패 window 폭)."""
+    try:
+        return max(0.0, float(os.getenv("CRYPTO_INCIDENT_PING_FAIL_MIN_SEC", str(_PING_FAIL_MIN_SEC_DEFAULT))))
+    except (TypeError, ValueError):
+        return _PING_FAIL_MIN_SEC_DEFAULT
 
 
 def _fail_crit_threshold() -> int:
-    """ping 연속실패 → critical(all_block) 트립 임계. default 5 보존."""
+    """ping 연속실패 → critical(all_block) 승격 문턱. default 5 보존.
+    eligibility(COUNT+MIN_SEC) 통과 후, fails≥이 값이면 all_block, 그 미만이면 entry_only(warn)."""
     try:
         return max(1, int(os.getenv("CRYPTO_INCIDENT_FAIL_CRIT", str(_CONSECUTIVE_FAIL_CRIT))))
     except (TypeError, ValueError):
@@ -214,19 +229,34 @@ class ExchangeIncidentMonitor:
             else:
                 break
 
+        # 연속 실패 streak 의 지속시간(초) = 최신 실패 - 첫 실패 timestamp (관측된 실패 window 폭).
+        # F7: entry_only 과민 트립 완화 — 짧은 네트워크 블립을 흡수하기 위한 AND 지속조건.
+        if consecutive_fails > 0:
+            streak = samples[-consecutive_fails:]
+            fail_elapsed_sec = streak[-1].timestamp - streak[0].timestamp
+        else:
+            fail_elapsed_sec = 0.0
+
+        # 연속-실패 트립 eligibility: 문턱(COUNT) AND 최소 지속(MIN_SEC, 0=조건없음).
+        min_sec = _ping_fail_min_sec()
+        duration_ok = (min_sec <= 0.0) or (fail_elapsed_sec >= min_sec)
+        consec_trip_eligible = (consecutive_fails >= _ping_fail_count()) and duration_ok
+
         latencies = [s.latency_ms for s in samples if s.success and s.latency_ms is not None]
         avg_latency = sum(latencies) / len(latencies) if latencies else None
 
         # 심각도 판단 (임계는 env override 가능 — testnet flaky 네트워크 과민 완화)
-        if consecutive_fails >= _fail_crit_threshold():
+        # 연속-실패 경로는 eligibility 통과 시에만 트립: COUNT≤fails<CRIT → warn(entry_only),
+        # fails≥CRIT → critical(all_block). 로그/reason 에 카운트·지속초 포함(진단성).
+        if consec_trip_eligible and consecutive_fails >= _fail_crit_threshold():
             severity = "critical"
-            reason = f"binance_outage_consecutive_fails_{consecutive_fails}"
+            reason = f"binance_outage_consecutive_fails_{consecutive_fails}_dur_{fail_elapsed_sec:.0f}s"
         elif avg_latency is not None and avg_latency >= _LATENCY_CRIT_MS:
             severity = "critical"
             reason = f"binance_latency_critical_{avg_latency:.0f}ms"
-        elif consecutive_fails >= _fail_warn_threshold():
+        elif consec_trip_eligible:
             severity = "warn"
-            reason = f"binance_unstable_consecutive_fails_{consecutive_fails}"
+            reason = f"binance_unstable_consecutive_fails_{consecutive_fails}_dur_{fail_elapsed_sec:.0f}s"
         elif avg_latency is not None and avg_latency >= _LATENCY_WARN_MS:
             severity = "warn"
             reason = f"binance_latency_warn_{avg_latency:.0f}ms"

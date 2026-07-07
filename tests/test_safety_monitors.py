@@ -92,6 +92,18 @@ def _const_pinger(success: bool, latency_ms: Optional[float]):
     return lambda: HealthSample(timestamp=0.0, latency_ms=latency_ms, success=success)
 
 
+def _timed_fail_pinger(interval_sec: float):
+    """호출마다 실패 샘플을 interval 간격 증가 timestamp 로 반환(지속시간 주입, F7 테스트용)."""
+    state = {"t": 0.0}
+
+    def _ping():
+        ts = state["t"]
+        state["t"] += interval_sec
+        return HealthSample(timestamp=ts, latency_ms=None, success=False)
+
+    return _ping
+
+
 def test_exchange_normal_health_no_trigger():
     """정상 latency 100ms → ok."""
     monitor = ExchangeIncidentMonitor(pinger=_const_pinger(True, 100.0))
@@ -101,20 +113,68 @@ def test_exchange_normal_health_no_trigger():
     assert report.severity == "ok"
 
 
-def test_exchange_consecutive_fails_warn():
-    """연속 3회 실패 → warn → entry_only."""
-    monitor = ExchangeIncidentMonitor(pinger=_const_pinger(False, None))
+# ── F7: 네트워크 kill 과민 완화 (COUNT + MIN_SEC AND 조건) ──────────────────
+
+def test_exchange_4_consecutive_below_count_no_trip(monkeypatch):
+    """(i) 4연속(<COUNT 기본5) → 미트립. 지속시간 충분해도 카운트 미달이면 트립 없음."""
+    monkeypatch.delenv("CRYPTO_INCIDENT_PING_FAIL_COUNT", raising=False)  # default 5
+    monkeypatch.delenv("CRYPTO_INCIDENT_PING_FAIL_MIN_SEC", raising=False)  # default 120
+    monitor = ExchangeIncidentMonitor(pinger=_timed_fail_pinger(60.0), history_size=5)
+    for _ in range(4):  # timestamps 0,60,120,180 → 지속 180s(>120)나 4<5
+        monitor.auto_trigger()
+    report = monitor.check_health()
+    assert report.consecutive_fails == 4
+    assert report.severity == "ok"
+    assert is_kill_active() is False
+
+
+def test_exchange_5_consecutive_and_duration_trips(monkeypatch):
+    """(ii) 5연속 + 120s 경과 → 트립 (COUNT=CRIT=5 기본 → all_block). reason 에 카운트·지속초."""
+    monkeypatch.delenv("CRYPTO_INCIDENT_PING_FAIL_COUNT", raising=False)
+    monkeypatch.delenv("CRYPTO_INCIDENT_PING_FAIL_MIN_SEC", raising=False)
+    monitor = ExchangeIncidentMonitor(pinger=_timed_fail_pinger(30.0), history_size=5)
+    for _ in range(5):  # timestamps 0,30,60,90,120 → 지속 120s
+        monitor.auto_trigger()
+    report = monitor.check_health()
+    assert report.consecutive_fails == 5
+    assert report.severity in ("warn", "critical")
+    assert is_kill_active() is True
+    info = get_kill_info()
+    assert "consecutive_fails_5" in info["reason"]  # 진단성: 연속 카운트
+    assert "dur_120s" in info["reason"]              # 진단성: 지속초
+
+
+def test_exchange_5_consecutive_but_short_duration_no_trip(monkeypatch):
+    """(iii) 5연속이나 지속<120s → 미트립 (지속시간 AND 조건 미충족)."""
+    monkeypatch.delenv("CRYPTO_INCIDENT_PING_FAIL_COUNT", raising=False)
+    monkeypatch.delenv("CRYPTO_INCIDENT_PING_FAIL_MIN_SEC", raising=False)
+    monitor = ExchangeIncidentMonitor(pinger=_timed_fail_pinger(20.0), history_size=5)
+    for _ in range(5):  # timestamps 0,20,40,60,80 → 지속 80s(<120)
+        monitor.auto_trigger()
+    report = monitor.check_health()
+    assert report.consecutive_fails == 5
+    assert report.severity == "ok"
+    assert is_kill_active() is False
+
+
+def test_exchange_legacy_count3_minsec0_immediate_entry_only(monkeypatch):
+    """(iv) env COUNT=3 / MIN_SEC=0 → 구 거동 복원(3연속 즉시 entry_only)."""
+    monkeypatch.setenv("CRYPTO_INCIDENT_PING_FAIL_COUNT", "3")
+    monkeypatch.setenv("CRYPTO_INCIDENT_PING_FAIL_MIN_SEC", "0")
+    monitor = ExchangeIncidentMonitor(pinger=_const_pinger(False, None))  # timestamp=0.0
     monitor.auto_trigger()  # 1회
     monitor.auto_trigger()  # 2회
-    monitor.auto_trigger()  # 3회
+    monitor.auto_trigger()  # 3회 → 즉시 트립
     info = get_kill_info()
     assert is_kill_active() is True
     assert info["mode"] == "entry_only"
     assert "consecutive_fails" in info["reason"]
 
 
-def test_exchange_consecutive_fails_critical():
-    """연속 5회 실패 → critical → all_block."""
+def test_exchange_legacy_5_consecutive_critical(monkeypatch):
+    """구 거동(COUNT=3/MIN_SEC=0)에서 5연속 → critical(all_block)."""
+    monkeypatch.setenv("CRYPTO_INCIDENT_PING_FAIL_COUNT", "3")
+    monkeypatch.setenv("CRYPTO_INCIDENT_PING_FAIL_MIN_SEC", "0")
     monitor = ExchangeIncidentMonitor(pinger=_const_pinger(False, None))
     for _ in range(5):
         monitor.auto_trigger()
@@ -225,6 +285,7 @@ def test_imp291_auto_recover_after_ok_ticks(monkeypatch):
     """outage 트립 후 health ok 가 N회 연속이면 킬스위치 자동 해제."""
     monkeypatch.setenv("CRYPTO_INCIDENT_AUTO_RECOVER", "1")
     monkeypatch.setenv("CRYPTO_INCIDENT_RECOVER_OK_TICKS", "3")
+    monkeypatch.setenv("CRYPTO_INCIDENT_PING_FAIL_MIN_SEC", "0")  # F7: 지속조건 OFF(카운트만) — auto-recover 초점
     # 처음 5회 실패 → critical(all_block) 트립, 이후 ok
     samples = [(False, None)] * 5 + [(True, 100.0)] * 5
     monitor = ExchangeIncidentMonitor(pinger=_switching_pinger(samples), history_size=5)
@@ -256,6 +317,7 @@ def test_imp291_does_not_recover_non_health_reason(monkeypatch):
 def test_imp291_auto_recover_disabled(monkeypatch):
     """플래그 OFF면 outage 트립이 자동 해제되지 않는다."""
     monkeypatch.setenv("CRYPTO_INCIDENT_AUTO_RECOVER", "0")
+    monkeypatch.setenv("CRYPTO_INCIDENT_PING_FAIL_MIN_SEC", "0")  # F7: 지속조건 OFF(카운트만)
     samples = [(False, None)] * 5 + [(True, 100.0)] * 5
     monitor = ExchangeIncidentMonitor(pinger=_switching_pinger(samples), history_size=5)
     for _ in range(10):
@@ -268,6 +330,8 @@ def test_imp291_flapping_does_not_recover(monkeypatch):
     """S2: ok/fail flapping 은 '연속 health ok' 충족 못 해 자동 해제 안 됨."""
     monkeypatch.setenv("CRYPTO_INCIDENT_AUTO_RECOVER", "1")
     monkeypatch.setenv("CRYPTO_INCIDENT_RECOVER_OK_TICKS", "3")
+    monkeypatch.setenv("CRYPTO_INCIDENT_PING_FAIL_COUNT", "3")   # F7: history_size=3 창에서 트립하도록 구 거동 문턱
+    monkeypatch.setenv("CRYPTO_INCIDENT_PING_FAIL_MIN_SEC", "0")  # 지속조건 OFF(카운트만)
     # 5연속 실패로 트립 → 이후 ok/fail 교대 (최근 샘플 실패 시 카운터 리셋되어 3 못 채움)
     samples = [(False, None)] * 5 + [(True, 100.0), (False, None)] * 10
     monitor = ExchangeIncidentMonitor(pinger=_switching_pinger(samples), history_size=3)
