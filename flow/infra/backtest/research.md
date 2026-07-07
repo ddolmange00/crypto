@@ -75,3 +75,8 @@
 
 ### P4 "one path, two clocks" 방향 (SYSTEM_FLOW_MAP Part C 스파인 C)
 - 현 simulator = 신호+일부 게이트만 공유하는 별도 근사(scenario/thesis/EV/risk_engine/manage 미경유 — grep 0건 실증). 목표 = 시뮬레이터가 라이브 결정 spine 을 **동일 함수로 직접 호출**하고 클록만 교체. 최소 패리티(EV 게이트+risk_engine 통과)부터 증분 — EV prior 실배선(Stage-2) 전 선결이 원칙, 불가하면 "prior 검증=라이브 cohort 로만" 계약 명시(10_learn plan 참조).
+
+## 2026-07-07 — scenario-path 검증 런 1차 (P4 Slice-2 사후)
+- BTC 3y 15m OFF vs ON: trades 2890→1091(−62%), expectancy −0.202→−0.114R, MDD 68→39%, PF 0.77→0.83 — 전 리스크 지표 개선이나 **여전히 PF<1 → default 전환·prior ①승격 보류**(추가: ETH 런·funnel 카운터 재측정 후 재판정).
+- funnel 561 미상 → ev 553+risk 8 해명 + silent 4경로 불변식 카운터화(커밋 참조).
+- **tp2 dead-target(설계 defer)**: scenario tp2 = MR 반전 경계 *너머* 0.5×(tp1−entry) — 가격이 경계에서 되돌아 BE 청산되므로 구조적 도달 불가(tp2 exit 0건, OFF 는 8.7%). 방향은 보수(성과 과소평가). 재정의(경계 내 partial/trailing) = 전략급 설계 판정 대기 — 05_scenario/09_manage 공동.
