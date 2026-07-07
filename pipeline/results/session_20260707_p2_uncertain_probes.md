@@ -107,3 +107,9 @@
 - TF 필드 시맨틱 정합(candles_*=실 TF — L1 게이트 오판정 latent 뿌리 제거) + 저TF 네이티브 슬롯(기본 OFF byte-identical) + LTF 경계=bar close 승격(결정시점 패리티, lookahead 아님 — REFUTE 수기 재구성 검증) + 3m interval.
 - 검수: lookahead REFUTE 전 벡터 기각·indie 클린. 기록(S3): byte-identical 테스트는 대수 동치로 성립(순환 지적 수용) · _FIELD_BARS 4h/1d 개수 라이브와 스왑(pre-existing) · candles tuple→list(무해).
 - P4 잔여 = Slice-2(scenario 좌표 경유) 단독.
+
+## 루프 10~11회차 — P4 완주 + P6 F8 재판정 (2026-07-07 종결)
+
+- **P4 Slice-2**(`a07d13c`): scenario 좌표 경유 — `_next_state` 가 이미 순수함수라 리팩터 0으로 3핵심 SSOT 공유(옵션 b). 캔들 클록 계약·abort-first 투영 어댑터·fire 시 EV→alt→grade→risk 패리티. REFUTE accepted 2건(engine_health 디스크 read 시간누설 → p_win 주입 seam / alt_gate 누락) 즉시 봉합. S3 기록: zone-cooldown 미미러(관대)·1봉 granularity(보수)·직진입 byte-identical 은 대수 정합+테스트로 성립(git diff 최종대조는 순환성 지적 수용).
+- **P6-3 F8**(`4a2358e`): 원 finding(락 통합) **재판정 기각** — 조사로 L1/L2 분리가 SL 무차단 의도설계(IMP-353/367)임을 확정, 통합=S1 재도입. 대체 해소 = 락 계층 SSOT 문서화 + leg2-orphan 방어 6개소 단일 helper 구조화(거동보존 증명). F5/F11 = 트리거-게이트 defer.
+- **캠페인 최종 상태**: P0✅ P1✅ P2🔶(probe 완료·Stage-2 실측=표본 대기) P3🔶(①②③⑤✅·④데이터 대기·⑥defer) P4✅ P5✅ P6🔶(F8✅·F5/F11 트리거 대기). **전 검수 라운드 S0=0 유지. 최종 pytest 6164 전건 PASS(EXIT=0).**

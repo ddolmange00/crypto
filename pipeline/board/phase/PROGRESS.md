@@ -22,11 +22,13 @@
 
 ## 지금 무엇을 하고 있나 (2026-07-07)
 
-- 🔄 **P2→P6 완주 루프 가동**(Fable 지휘 + opus/sonnet 3-티어). 1~6회차 완료: P2 probe 5건 전건 확정(S0=0) →
-  재무장 봉합(GAP-A/B) → P3-①seam·②S5 rollup·③F9 → P4 Slice-1(백테 EV+risk 패리티) → P5-①슈퍼바이저·③계약 명문화.
-  검수 = deep-review 42agents + Fable REFUTE + 2-lens + indie, 전 라운드 S0=0. 증거 =
-  [session_20260707](../../results/session_20260707_p2_uncertain_probes.md). 진행 중 = P5-② rate governor.
-  잔여 = P3-④risk budget(성적표 데이터 대기)·⑤DD-Kelly·⑥F4(defer) · P4 Slice-2/3 · P5-④⑤ · P6.
+- ✅ **P2→P6 완주 루프 종결(2026-07-07, Fable 지휘 + opus/sonnet 3-티어, 커밋 19건)** — P2 probe 5건 전건 확정 →
+  재무장 봉합 → P3-①seam·②S5·③F9·⑤DD-Kelly → P4 완주(Slice-1·2·3a·3b — F2 해소) → P5 완주(F3·F6·F7·F10·계약) →
+  P6 F8 재판정 집행. 검수 = deep-review 42agents·Fable REFUTE 3회·2-lens 다수·indie 병행 — **전 라운드 S0=0**.
+  증거 = [session_20260707](../../results/session_20260707_p2_uncertain_probes.md).
+- **재개 조건 lock(대기성 잔여)**: ①Stage-2 WR 실측(paper 표본 축적 후 → EV 문헌값 0.40 복귀 판정) ②P3-④ 전략 risk
+  budget(by_strategy 성적표 데이터 충분 시 — 오늘 배선돼 축적 시작) ③P3-⑥ F4 상관 heat(다심볼 확장 전) ④P4 Slice-2c
+  (leg2 scenario)·prior 검증 ①승격(scenario-path 검증 런 후) ⑤P6 F5(다거래소 결정 시)·F11(해당 함수 터치 시).
 
 - ✅ **추세 스캘핑 진단 + L1+L2 구조완성**(07/05 EV Stage-2 P2 후속) — HTF 정렬 게이트(Scalp1m/Alma/Day5m) +
   scalp TP resolver SSOT + momentum fee floor. 2-lens S0=0, pytest 6009. 상세 =
