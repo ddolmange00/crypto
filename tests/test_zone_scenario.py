@@ -117,6 +117,48 @@ def test_s2_enqueue_rr_gate_blended_for_2leg(monkeypatch):
     assert zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day") is None
 
 
+def test_p_win_injected_skips_engine_health_read(monkeypatch):
+    """P4 Slice-2 S1(2026-07-07): p_win 주입 시 resolve_entry_p_win(engine_health 디스크 read) 미호출
+    — 백테 결정론 seam. 주입값이 EV 판정에 실사용됨을 rr=0.4 기하로 확인(p 0.9→통과 / 0.5→rr_poor)."""
+    import engine.decide.grade.win_prior as wp
+
+    def _must_not_call(*a, **k):
+        raise AssertionError("resolve_entry_p_win must not be called when p_win is injected")
+
+    monkeypatch.setattr(wp, "resolve_entry_p_win", _must_not_call)
+    mark = 100.5
+    # 단일-leg: target[98,100] enter1=100, res[101.2,102](lo>mark → 유효 opposite) → tp=101.2,
+    # SL=98−0.25×2=97.5 → RR=(101.2−100)/(100−97.5)=0.48 ∈ (breakeven(0.9)=0.111, breakeven(0.5)=1.0).
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 98, 100, mark, 3), _gz("1h", 101.2, 102, mark, 2),
+    ])
+    _patch(monkeypatch, sm)
+    # p_win=0.9 → breakeven RR≈0.111 < 0.48 → +EV 통과(scenario 생성, health 미read).
+    scn = zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day", p_win=0.9)
+    assert scn is not None and scn.enter1 == 100.0
+    # p_win=0.5 → breakeven RR=1.0 > 0.48 → -EV rr_poor 거부(주입값이 판정을 실제로 좌우).
+    blk = []
+    assert zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day",
+                                  p_win=0.5, block_reason=blk) is None
+    assert blk[-1] == "rr_poor"
+
+
+def test_p_win_default_none_uses_live_resolver(monkeypatch):
+    """S1 회귀(a): p_win 미주입(None=기본) 시 현행 resolve_entry_p_win 경로 그대로(라이브 byte-identical)."""
+    import engine.decide.grade.win_prior as wp
+    calls = []
+    monkeypatch.setattr(wp, "resolve_entry_p_win",
+                        lambda eng, style: calls.append((eng, style)) or 0.55)
+    mark = 105.0
+    sm = _srmap(mark, {"1h": 2.0}, [   # test_long_coords 기하(RR 게이트 통과)
+        _gz("1h", 98, 100, mark, 3), _gz("1h", 93, 95, mark, 2), _gz("1h", 109, 111, mark, 2),
+    ])
+    _patch(monkeypatch, sm)
+    scn = zs.build_zone_scenario(_snap(mark), "long", "TrendPullback", trade_style="day")
+    assert scn is not None
+    assert calls == [("TrendPullback", "day")]   # 기존 resolver 경로 유지(1회 호출)
+
+
 def test_s2_enqueue_room_gate_rejects_insufficient(monkeypatch):
     """S2: room 산출됐는데 부족(room_sufficient=False)이면 RR≥1 이어도 enqueue 거부(None)."""
     mark = 105.0

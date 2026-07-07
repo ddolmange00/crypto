@@ -65,6 +65,7 @@ def build_zone_scenario(
     trade_style: str = "scalp",
     carry: Optional[dict] = None,
     block_reason: Optional[list] = None,
+    p_win: Optional[float] = None,
 ) -> Optional[ZoneScenario]:
     """step4 디스패처(2026-06-16, STEP4_NAMED_SCENARIOS_DESIGN.md): scenario_type 별 진입 기하.
     scenario_type 미지정 시 _route_scenario_type(engine,side)로 결정. 신규 named 시나리오(non-MR)는 전부
@@ -73,6 +74,10 @@ def build_zone_scenario(
       · sweep-reclaim(_SWEEP_RECLAIM_ENGINES)+long/short → sweep-reclaim (S2)
       · 구조-레벨 breakdown(_BREAKDOWN_SHORT_ENGINES)+short → breakdown-short (S3)
     그 외(MR 엔진 SupportBounce/TrendPullback·미등록·제외 래퍼 AlBrooks/MaxPain) → legacy MR(byte-identical).
+
+    p_win (P4 Slice-2 S1, 2026-07-07): -EV enqueue 게이트의 승률 주입 seam. None(기본=라이브)이면
+    현행 resolve_entry_p_win(engine_health TTL 캐시 — 디스크 read) 그대로(byte-identical). 백테가
+    setup_win_prior 결정론 값을 주입해 라이브 engine_health 디스크 read(재현성/시간누설)를 차단한다.
     """
     st = scenario_type if scenario_type is not None else _route_scenario_type(engine, side)
     if st in _TIGHT_SCENARIO_TYPES:   # known constant 만 tight(임의 문자열→MR, Codex S3 방어)
@@ -84,10 +89,10 @@ def build_zone_scenario(
         return _build_meanreversion(snapshot, side, engine, decision_id=decision_id,
                                     trade_style=trade_style, carry=carry,
                                     sl_mode="tight", out_scenario_type=st,
-                                    block_reason=block_reason)
+                                    block_reason=block_reason, p_win=p_win)
     return _build_meanreversion(snapshot, side, engine, decision_id=decision_id,
                                 trade_style=trade_style, carry=carry,
-                                block_reason=block_reason)
+                                block_reason=block_reason, p_win=p_win)
 
 
 # step4 S1 (Codex S2 narrow): breakout-retest 는 *구조-레벨 돌파*(수평/패턴 레벨 = retest 존재) 엔진만.
@@ -162,6 +167,7 @@ def _build_meanreversion(
     sl_mode: str = "deep",
     out_scenario_type: str = ST_MEAN_REVERSION,
     block_reason: Optional[list] = None,
+    p_win: Optional[float] = None,
 ) -> Optional[ZoneScenario]:
     """ENTRY_CORE_REBUILD B2 — TF-aware strength-graded S/R(sr_levels) 에서 진입 시나리오 좌표 산출.
 
@@ -355,8 +361,12 @@ def _build_meanreversion(
     # EV Stage-2 P2: p_win = 셋업별 shrunk 승률(engine_health TTL 캐시, 데이터 없음→setup prior fail-soft).
     # 효과: 회귀형(prior 0.55) breakeven RR 1.0→0.818(개방) · 추세형(0.40)→1.5(엄격화).
     # 배선 전 flip 리플레이(최근 20k entry_decisions): 개방 73 · 엄격화 6,649 — plan.md S2-a 의도 방향.
-    from engine.decide.grade.win_prior import resolve_entry_p_win
-    if is_negative_ev(_entry_rr, p_win=resolve_entry_p_win(engine, trade_style)):
+    # P4 Slice-2 S1(2026-07-07): p_win 인자 주입 시 그 값 사용(백테 결정론 — engine_health 디스크 미read).
+    # None(기본=라이브 경로)이면 현행 resolve_entry_p_win 그대로(byte-identical).
+    if p_win is None:
+        from engine.decide.grade.win_prior import resolve_entry_p_win
+        p_win = resolve_entry_p_win(engine, trade_style)
+    if is_negative_ev(_entry_rr, p_win=p_win):
         return _blk("rr_poor")   # rr None(산출불가)→True 포함(현행 보존)
 
     _c = carry or {}   # Phase 1.5 S2: ThesisBuilder 그룹 A 운반(decision-time 판단 보존). S3 전 미소비.

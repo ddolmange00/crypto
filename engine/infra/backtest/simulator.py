@@ -60,6 +60,22 @@ from engine.decide.grade.win_prior import setup_win_prior
 from engine.risk.risk.risk_engine import RiskContext, RiskEngine
 from engine.execute.execution.base import OrderRequest, OrderSide
 from engine.time_utils import KST as _KST
+# P4 Slice-2 (2026-07-07) — scenario 좌표 경유 백테("one path, two clocks"). 라이브 scenario 순수
+# 함수(planner/state-machine/fire adapter)를 그대로 import 재사용(라이브 코드 무변경). _next_state·
+# _ttl_min 은 module-private 이나 상태전이/TTL SSOT 라 재사용(lead 설계 — 백테가 별도 상태머신을
+# 신설하면 이원화). 캔들 클록으로 elapsed/state_elapsed 를 주입해 벽시계 대신 봉 timestamp 만 사용.
+from engine.observe.analysis.zone_scenario import build_zone_scenario
+from engine.decide.scenario.scenario_fire import build_scenario_signal
+from engine.decide.scenario.scenario_queue import _next_state, _ttl_min
+from engine.decide.scenario.types import (
+    ABORT,
+    APPROACH_CONFIRM,
+    ENTER_1,
+    EXPIRED,
+    INVALIDATED,
+    RUNAWAY,
+    WATCH,
+)
 import engine.risk.risk.kill_switch as _kill_switch_module
 import engine.decide.signal.score_funnel as _score_funnel_module
 from engine.decide.signal.al_brooks_second_entry_signal import AlBrooksSecondEntryEngine
@@ -309,6 +325,12 @@ class BacktestConfig:
     # 15m 폴백 대신 native 저TF 를 소비(라이브 동형). default False = 구 거동 byte-identical
     # (데이터 로드 비용·기존 백테 재현성 보존). env CRYPTO_BACKTEST_LOAD_LOW_TF 로도 override.
     load_low_tf: bool = False
+    # P4 Slice-2 (2026-07-07): 진입 경로 = zone 시나리오 좌표 경유("one path, two clocks").
+    # True → best_signal 확정 후 직진입 대신 build_zone_scenario 로 시나리오를 in-memory 큐에 적재하고,
+    # 매 봉 캔들 클록으로 _next_state 상태전이(WATCH→APPROACH_CONFIRM→ENTER_1)를 돌려 좌표(enter1)에
+    # 도달한 봉에서만 build_scenario_signal→EV/risk 게이트→진입한다(라이브 scenario 경로 parity).
+    # default False → 구 Slice-1 직진입 경로 byte-identical(직진입 코드 무변경).
+    use_scenario_path: bool = False
 
 
 @dataclass
@@ -734,6 +756,55 @@ def _short_sl_priority(
     return None
 
 
+def _scenario_bar_transition(rec, bar, elapsed_min: float, state_elapsed_min: float, tp_pen: float):
+    """P4 Slice-2 — OHLC 봉 → (new_state, abort_reason|None). 스칼라-mark predicate ``_next_state``
+    (라이브 상태머신, 무변경)를 mark 투영별로 호출하는 얇은 어댑터(라이브 순수성 유지).
+
+    투영/순서 (lead 설계 — 보수 고정):
+      ┌───────────────────────┬──────────────┬──────────────┐
+      │ 판정                   │ long mark    │ short mark   │
+      ├───────────────────────┼──────────────┼──────────────┤
+      │ ① abort.invalidated    │ bar.low      │ bar.high     │  (adverse extreme = SL 방향)
+      │ ① abort.runaway        │ bar.high     │ bar.low      │  (opposite extreme = thesis 이탈)
+      │ ① abort.expiry         │ elapsed_min (mark 무관)     │
+      │ ② touch/전이(ENTER_1)  │ bar.low      │ bar.high     │  (favorable extreme) + penetration
+      └───────────────────────┴──────────────┴──────────────┘
+    ① **abort 우선**(invalidated > runaway > expiry): 하나라도 발화하면 그 봉은 abort 로 종결하고
+       진입을 시도하지 않는다(= 보수). ② abort 없으면 favorable extreme 로 자연 전이(WATCH→APPROACH
+       →ENTER_1). ENTER_1 도달은 Slice-3a penetration(``enter1×(1∓tp_pen)`` 관통)을 **추가** 요구 —
+       미달이면 APPROACH_CONFIRM 로 보류(미진입, limit 성 체결 정합).
+    long 은 adverse(SL)==favorable(enter) 둘 다 ``bar.low`` (short 둘 다 ``bar.high``) → 실제 호출은
+       2 투영(겸용 favorable + opposite). 큐 rec 은 항상 WATCH/APPROACH_CONFIRM(ENTER 후 즉시 제거)
+       이라 ENTER_2/leg2 상태는 발생하지 않는다.
+    라이브 대비 차이 기록(lead S3 — 보수 방향): 라이브는 pass 주기(분)마다 스칼라 mark 를 시간순 평가하나
+       백테는 1봉 granularity(봉 극단 투영)라 봉 내 시간순서 미상 → abort 우선 고정(같은 봉 abort+touch
+       공존 시 항상 abort 종결 = 진입 기회 일부 상실, 낙관 편향 없음).
+    """
+    side = str(rec.get("side") or "").lower()
+    hi = float(bar.high)
+    lo = float(bar.low)
+    fav = lo if side == "long" else hi   # invalidated(adverse) == enter(favorable) 동일 극단
+    opp = hi if side == "long" else lo   # runaway 극단
+    # ① abort: favorable 투영은 invalidated/expiry, opposite 투영은 runaway/expiry 를 노출한다.
+    _ns_f, _ar_f = _next_state(rec, fav, elapsed_min, state_elapsed_min)
+    if _ar_f == INVALIDATED:
+        return ABORT, INVALIDATED
+    _ns_o, _ar_o = _next_state(rec, opp, elapsed_min, state_elapsed_min)
+    if _ar_o == RUNAWAY:
+        return ABORT, RUNAWAY
+    if EXPIRED in (_ar_f, _ar_o):
+        return ABORT, EXPIRED
+    # ② 전이: favorable extreme 결과가 자연 전이. ENTER_1 은 penetration 추가 요구(미달=보류).
+    if _ns_f == ENTER_1:
+        enter1 = float(rec.get("enter1") or 0.0)
+        if enter1 > 0:
+            reached = (lo <= enter1 * (1.0 - tp_pen)) if side == "long" \
+                else (hi >= enter1 * (1.0 + tp_pen))
+            if not reached:
+                return APPROACH_CONFIRM, None   # 터치했으나 penetration 미달 → 보류(미진입)
+    return _ns_f, _ar_f
+
+
 class BacktestSimulator:
     """Run all 5 signal engines over historical candle data."""
 
@@ -778,6 +849,12 @@ class BacktestSimulator:
         self.last_risk_block_reasons: Dict[str, int] = {}  # deny 사유(상위 1개) 집계
         # P4 Slice-3a: 최근 run 의 fill 모델(next-open/penetration 적용 여부) — 리포트 표기용.
         self.last_fill_model: Dict[str, str] = {}
+        # P4 Slice-2: scenario 경로 사용 시 큐 funnel 계측(리포트 표기 — silent 제외 금지).
+        self.last_scenario_enqueued: int = 0     # build_zone_scenario 로 큐 적재된 시나리오 수
+        self.last_scenario_fired: int = 0        # ENTER_1 도달 후 실제 진입 성사 수
+        self.last_scenario_aborted: Dict[str, int] = {}  # abort 사유별(invalidated/runaway/expired) 수
+        self.last_scenario_grade_blocked: int = 0  # fire 봉 grade.allow_entry=False 차단 수(직진입 차단과 동형)
+        self.last_scenario_alt_blocked: int = 0    # fire 봉 alt_gate 차단 수(S2 — 직진입 parity)
 
     def get_last_gate_rejections(self) -> Dict[str, int]:
         """Return alt_gate rejection counts from the latest run."""
@@ -802,6 +879,22 @@ class BacktestSimulator:
             "risk_block_reasons": dict(self.last_risk_block_reasons),
             # P4 Slice-3a: fill 모델(진입 next-open / TP penetration) 적용 여부.
             "fill_model": dict(self.last_fill_model),
+            # P4 Slice-2: scenario 경로 큐 funnel(use_scenario_path OFF 이면 전부 0/{}).
+            "scenario": self.get_last_scenario_stats(),
+        }
+
+    def get_last_scenario_stats(self) -> dict:
+        """P4 Slice-2: 최근 run 의 scenario 큐 funnel(적재/진입/abort) — use_scenario_path 전용.
+
+        silent 제외 금지: 시나리오 경로가 진입을 얼마나 큐잉/성사/중단(사유별)했는지 표기한다.
+        OFF 경로는 큐를 쓰지 않으므로 enqueued=fired=0, aborted={}.
+        """
+        return {
+            "enqueued": self.last_scenario_enqueued,
+            "fired": self.last_scenario_fired,
+            "aborted": dict(self.last_scenario_aborted),
+            "grade_blocked": self.last_scenario_grade_blocked,
+            "alt_blocked": self.last_scenario_alt_blocked,
         }
 
     def get_last_enriched_validation(self) -> dict:
@@ -892,6 +985,240 @@ class BacktestSimulator:
                 "timestamp": timestamp.isoformat(),
             })
 
+    def _size_risk_open(
+        self,
+        *,
+        signal,
+        entry: float,
+        sl: float,
+        grade: str,
+        style: str,
+        applied_leverage,
+        best_score,
+        engine_id: str,
+        entry_time,
+        balance: float,
+        config: "BacktestConfig",
+        bar_regime: str,
+        risk_engine,
+        risk_settings,
+        daily_pnl: float,
+        consecutive_losses: int,
+    ) -> Optional["_OpenPosition"]:
+        """사이징 + risk_engine 게이트 + _OpenPosition 생성 SSOT(직진입/scenario-fire 공용).
+
+        반환 _OpenPosition(진입) 또는 None(사이징 불가/risk deny — 각 지점 continue 등가). risk deny 시
+        last_risk_blocked + reasons 집계. 구 직진입 인라인 로직(Slice-1)을 **byte-identical** 추출한
+        것이라 use_scenario_path OFF 경로 결과 불변(공용화로 사이징·risk 로직 이원화 제거).
+        """
+        if sl <= 0:
+            return None
+        risk_per_unit = abs(entry - sl)
+        if risk_per_unit <= 0:
+            return None
+        # P1a 사이징 parity: live executor 의 grade_sizing(A+1.2/A1.0/B0.75/C scout 0.25)를 백테에도 적용
+        # (구: 백테가 grade 무관 full size → C scout 진입을 full 로 과대모델). live combined_mult 와 정합.
+        from engine.execute.execution.grade_sizing import get_multiplier as _grade_mult
+        quantity = (balance * config.max_risk_per_trade_pct * _grade_mult(grade)) / risk_per_unit
+        # Notional cap = balance × max_order_notional_pct(0.25) × applied_leverage.
+        # 등급별 차등: A+ swing(5x) BTC → 125% notional, B scalp(5x) BTC → 125%.
+        notional_cap_pct = 0.25 * max(1, applied_leverage)
+        max_qty = (balance * notional_cap_pct) / entry
+        quantity = min(quantity, max_qty)
+        # P4 Slice-1 C2(deep-review): live executor _position_size 의 leverage-독립 절대 notional
+        # 선클램프 미러(executor.py — quantity_by_abs=equity×abs_pct/entry). 미러하지 않으면 lev≥3
+        # 타이트SL 코호트가 gate _check_abs_notional_cap 에서 전량 deny → live 는 사이징에서 먼저 줄인다.
+        _abs_notional_pct = getattr(risk_settings, "max_abs_notional_pct", 0.0) or 0.0
+        if _abs_notional_pct > 0:
+            quantity = min(quantity, (balance * _abs_notional_pct) / entry)
+        if quantity <= 0:
+            return None
+        initial_risk_usdt = quantity * risk_per_unit
+
+        # ---- risk_engine 게이트 (라이브 RiskEngine.evaluate_order 동일 SSOT) ----
+        # 라이브가 차단할 진입(레버리지·notional·per-trade risk·청산버퍼·일손실·연속손실·SL부호)을
+        # 백테도 제외. 백테는 단일 포지션 → open_positions={}. mark=진입가(entry). daily_pnl/연속손실 주입.
+        _risk_request = OrderRequest(
+            symbol=config.symbol,
+            side=OrderSide.BUY if signal.side == "long" else OrderSide.SELL,
+            quantity=quantity,
+            price=entry,
+            leverage=max(1, int(applied_leverage)),
+            reduce_only=False,
+            stop_loss=sl,
+            take_profit=signal.take_profit_1,
+            trade_style=style,
+            regime=bar_regime,
+        )
+        _risk_context = RiskContext(
+            equity=balance,
+            open_positions={},
+            mark_prices={config.symbol: entry},
+            daily_pnl=daily_pnl,
+            consecutive_losses=consecutive_losses,
+        )
+        _risk_decision = risk_engine.evaluate_order(_risk_request, _risk_context)
+        if not _risk_decision.allowed:
+            self.last_risk_blocked += 1
+            # C3(deep-review): evaluate_order 는 전 차단사유 누적 설계(first-block-wins 아님) —
+            # reasons[0] 만 세면 공동발화 사유가 유실. 전수 집계.
+            for _reason in _risk_decision.reasons:
+                _rk = str(_reason).split(":", 1)[0].strip()[:48] or "risk_unknown"
+                self.last_risk_block_reasons[_rk] = (
+                    self.last_risk_block_reasons.get(_rk, 0) + 1
+                )
+            return None
+
+        # 등급 × trade_style 조합 TP 정책 결정 (Step 12). swing trailing: TP2 ceiling 제거(trailing SL 만).
+        tp_policy = resolve_tp_policy(grade, style)
+        if style == "swing" and tp_policy.trail_mode == TRAIL_DONCHIAN:
+            effective_tp2 = math.inf if signal.side == "long" else -math.inf
+        else:
+            effective_tp2 = signal.take_profit_2
+
+        return _OpenPosition(
+            side=signal.side,
+            entry_price=entry,
+            stop_loss=sl,
+            take_profit_1=signal.take_profit_1,
+            take_profit_2=effective_tp2,
+            quantity=quantity,
+            quantity_remaining=quantity,
+            tp1_hit=False,
+            entry_time=entry_time,
+            engine_id=engine_id,
+            analysis_score=best_score,
+            initial_risk_usdt=initial_risk_usdt,
+            grade=grade,
+            tp_policy=tp_policy,
+            regime=bar_regime,
+        )
+
+    def _scenario_maybe_enqueue(self, queue: List[dict], snapshot, signal, bar_ts) -> None:
+        """P4 Slice-2 — best_signal 로 zone 시나리오(build_zone_scenario) 생성 후 큐 적재(라이브 planner
+        재사용). 단일-시나리오 불변상 이 지점 큐는 비어있다(호출 전 pending guard 통과). build_zone_scenario
+        가 None(zone 부재/좌표무효/-EV) 이면 미적재(라이브 maybe_enqueue parity).
+
+        p_win 주입(S1, lead REFUTE 2026-07-07): planner 내부 -EV 게이트의 resolve_entry_p_win 은 라이브
+        engine_health **디스크 read**(백테 재현성/시간누설 계약 위반) → setup_win_prior(직진입 EV 게이트·
+        _scenario_fire 와 동일 결정론 소스)를 주입해 차단. 라이브 경로(p_win 미주입=None)는 불변.
+
+        라이브 대비 차이 기록(lead S3 — 코드 변경 아님, 관대 방향): 라이브 enqueue_scenario 의
+        zone-cooldown(terminal-ABORT 후 동일 zone 재적재 쿨다운)·suppress/replace 병합은 미미러 —
+        abort 직후 다음 신호 봉에 같은 zone 이 즉시 재적재될 수 있다(Slice-2c 검토)."""
+        _engine_name = str(getattr(signal, "engine_name", "") or "")
+        try:
+            scn = build_zone_scenario(
+                snapshot,
+                str(getattr(signal, "side", "") or "").lower(),
+                _engine_name,
+                decision_id=str(getattr(signal, "decision_id", "") or ""),
+                trade_style=str(getattr(signal, "trade_style", "") or "scalp"),
+                p_win=setup_win_prior(_engine_name),
+            )
+        except Exception as exc:  # noqa: BLE001 — planner 실패는 백테 중단 금지(라이브 maybe_enqueue parity)
+            logger.debug("scenario enqueue planner failed: %s", exc)
+            return
+        if scn is None:
+            return
+        rec = scn.as_dict()
+        # 라이브 enqueue parity: ttl_min 은 style-aware(build_zone_scenario 는 0.0 으로 남김 → _ttl_min 로
+        # 보충, enqueue_scenario 와 동일). 캔들 클록 앵커(datetime) 추가 — _next_state 는 이 키를 안 읽고
+        # elapsed 인자를 소비하므로 rec 오염 없음.
+        rec["ttl_min"] = rec.get("ttl_min") or _ttl_min(rec.get("trade_style"))
+        rec["state"] = WATCH
+        rec["_enqueue_bar_ts"] = bar_ts
+        rec["_last_transition_bar_ts"] = bar_ts
+        rec["enqueue_ts"] = bar_ts.isoformat()
+        rec["last_transition_ts"] = bar_ts.isoformat()
+        queue.append(rec)
+        self.last_scenario_enqueued += 1
+
+    def _scenario_fire(
+        self, rec: dict, enter1: float, entry_time, bar_regime: str, balance: float,
+        config: "BacktestConfig", risk_engine, risk_settings, daily_pnl: float,
+        consecutive_losses: int, snapshot=None, btc_snapshot=None,
+    ) -> Optional["_OpenPosition"]:
+        """P4 Slice-2 — ENTER_1 도달 봉의 진입 성사. build_scenario_signal(leg1, mark=enter1) →
+        Slice-1 EV 게이트 + alt_gate + risk 게이트를 그 fire 봉에서 적용(EV 1회 — build_thesis 미호출,
+        이중 게이트 금지). 체결가 = enter1(limit 정합, next-open 아님). 반환 _OpenPosition|None.
+
+        snapshot/btc_snapshot(S2, lead REFUTE 2026-07-07): config.apply_alt_gate 시 호출부(Step 1c)가
+        fire 봉 기준으로 빌드해 전달 — 직진입과 동일 SSOT evaluate_alt_gate 를 EV 다음(직진입 동일 순서)에
+        적용. None(alt_gate OFF)이면 skip."""
+        fire_signal = build_scenario_signal(rec, "leg1", enter1)
+        if fire_signal is None:
+            return None
+        # EV 게이트(Slice-1 SSOT). prior 는 원엔진(source_engine)으로 setup 유형 반영 — fire_signal.
+        # engine_name='ZoneScenario' 는 revert prior 로 고정돼 추세형 setup 을 완화하므로 source_engine 사용.
+        _engine_for_prior = str(
+            getattr(fire_signal, "source_engine", "")
+            or getattr(fire_signal, "engine_name", "")
+            or ""
+        )
+        _rr = compute_rr(
+            fire_signal.entry_price, fire_signal.stop_loss, fire_signal.take_profit_1, fire_signal.side
+        )
+        if is_negative_ev(_rr, setup_win_prior(_engine_for_prior)):
+            self.last_ev_blocked += 1
+            return None
+        # alt_gate(S2 — 직진입 parity, 동일 SSOT). 차단/예외 = 미진입 + alt_blocked 집계 + 기존
+        # gate-rejection 기록(직진입 라벨 동형). 예외는 직진입 graceful-skip 동형(1봉 예외로 abort 금지).
+        if config.apply_alt_gate and snapshot is not None:
+            try:
+                gate_result = evaluate_alt_gate(fire_signal, snapshot, btc_snapshot)
+            except Exception as exc:  # noqa: BLE001 — 직진입 graceful skip 동형
+                self.last_scenario_alt_blocked += 1
+                self._record_gate_rejection(
+                    symbol=fire_signal.symbol, side=fire_signal.side, tier="unknown",
+                    reason=f"alt_gate_error:{exc.__class__.__name__}", timestamp=entry_time,
+                )
+                return None
+            if not gate_result.passed:
+                self.last_scenario_alt_blocked += 1
+                self._record_gate_rejection(
+                    symbol=fire_signal.symbol, side=fire_signal.side, tier=gate_result.tier,
+                    reason=gate_result.block_reason, timestamp=entry_time,
+                )
+                return None
+        grade_decision = classify_grade(
+            fire_signal.analysis_score,
+            symbol=config.symbol,
+            style=fire_signal.trade_style or "scalp",
+            regime=bar_regime,
+        )
+        # grade 관문(lead 승인 2026-07-07 — 라이브 executor fire 경로 parity, 직진입 allow_entry
+        # 차단과 동형·보수 방향). 현행 classify_grade 는 P1a 이후 전 등급 allow_entry=True(scout
+        # 해금)라 평시 no-op 방어선이나, 정책 재도입/threshold override 시 백테가 자동 추종한다.
+        if not grade_decision.allow_entry:
+            self.last_scenario_grade_blocked += 1
+            return None
+        try:
+            style = resolve_trade_style(fire_signal)
+        except ValueError:
+            return None
+        lev_decision = resolve_leverage(
+            grade_decision.grade, style, config.symbol, config.max_leverage
+        )
+        return self._size_risk_open(
+            signal=fire_signal,
+            entry=float(enter1),
+            sl=fire_signal.stop_loss,
+            grade=grade_decision.grade,
+            style=style,
+            applied_leverage=lev_decision.leverage,
+            best_score=fire_signal.analysis_score,
+            engine_id=str(getattr(fire_signal, "engine_name", "") or "ZoneScenario"),
+            entry_time=entry_time,
+            balance=balance,
+            config=config,
+            bar_regime=bar_regime,
+            risk_engine=risk_engine,
+            risk_settings=risk_settings,
+            daily_pnl=daily_pnl,
+            consecutive_losses=consecutive_losses,
+        )
+
     def run(self, config: BacktestConfig) -> List[ClosedTrade]:
         """P4 Slice-1: 라이브 런타임 상태(kill_switch·funnel) 격리 하에 백테 실행.
 
@@ -915,6 +1242,17 @@ class BacktestSimulator:
         self.last_ev_blocked = 0
         self.last_risk_blocked = 0
         self.last_risk_block_reasons = {}
+        self.last_scenario_enqueued = 0
+        self.last_scenario_fired = 0
+        self.last_scenario_aborted = {}
+        self.last_scenario_grade_blocked = 0
+        self.last_scenario_alt_blocked = 0
+
+        # P4 Slice-2: 진입 경로 플래그 + in-memory scenario 큐. 단일-포지션 시뮬 제약상 큐는 최대 1개
+        # 시나리오만 보유(pending 이면 신규 enqueue 금지) — 라이브 duplicate guard 정합. 큐 rec 는
+        # ZoneScenario.as_dict() + 캔들 클록 앵커(_enqueue_bar_ts/_last_transition_bar_ts, datetime).
+        _scenario_path = bool(getattr(config, "use_scenario_path", False))
+        _scenario_queue: List[dict] = []
 
         # P4 Slice-3a: fill 정직화 플래그(run 시작 시 1회 read — 재현성·overhead 최소화).
         _next_open_entry = _backtest_next_open_entry_enabled()
@@ -1079,6 +1417,37 @@ class BacktestSimulator:
             _regime_btc_4h_ts = [c.timestamp for c in _regime_btc_4h]
             _regime_btc_1d_ts = [c.timestamp for c in _regime_btc_1d]
 
+        def _resolve_bar_regime(_c) -> str:
+            """진입 봉의 regime 해석 SSOT(직진입/scenario-fire 공용). static config.regime 또는
+            dynamic_regime(daily_bias verdict, per-date 캐시 + FOMC stand-down per-bar override).
+            입력 lookahead-safe(US 일지수 확정 후·BTC 추세 strict-< 슬라이스). 순수(캐시 population
+            외 부작용 없음) — 직진입 경로 결과 byte-identical(구 인라인 로직 그대로 추출)."""
+            _r = config.regime
+            if not config.dynamic_regime:
+                return _r
+            _dk = str(_c.timestamp)[:10]
+            _cached = _regime_by_date.get(_dk)
+            if _cached is None:
+                _us_idx = (
+                    _us_indices_series.at_or_before(_c.timestamp)
+                    if _us_indices_series is not None else None
+                )
+                _b4 = _closed_higher_slice(_regime_btc_4h, _regime_btc_4h_ts, _c.timestamp, 60)
+                _b1 = _closed_higher_slice(_regime_btc_1d, _regime_btc_1d_ts, _c.timestamp, 60)
+                _bias = _gen_daily_bias(
+                    us_indices=_us_idx,
+                    btc_candles_4h=_b4,
+                    btc_candles_1d=_b1,
+                    fetch_live_market_data=False,
+                )
+                _cached = _regime_from_verdict(_bias.verdict)
+                _regime_by_date[_dk] = _cached
+            _r = _cached
+            # FOMC stand-down 은 장중 윈도우(발표 4h 전~발표)라 date 캐시와 별개로 per-bar override → off.
+            if _fomc_releases and fomc_macro_events_at(_c.timestamp, _fomc_releases):
+                _r = "off"
+            return _r
+
         total_bars = len(primary_candles)
         logger.info("Total bars: %d (skipping first %d warmup)", total_bars, _WARMUP_BARS)
 
@@ -1165,8 +1534,68 @@ class BacktestSimulator:
                         if open_position.quantity_remaining <= 0:
                             open_position = None
 
+            # ---- Step 1c (P4 Slice-2): scenario 큐 상태전이/진입/abort (캔들 클록) ----
+            # 큐 rec 을 현재 봉 OHLC 로 1-pass 전이(라이브 evaluate_scenario_pass 의 봉-클록 대응).
+            # 클록 계약(패리티 급소): elapsed_min/state_elapsed_min 은 **캔들 timestamp 차이만** 사용
+            # (벽시계 datetime.now 금지) — 라이브는 wall-clock, 백테는 bar-clock ("two clocks").
+            if _scenario_path and _scenario_queue:
+                _rec = _scenario_queue[0]   # 단일-시나리오 불변(큐 비어있지 않으면 open_position None)
+                _elapsed_min = (candle.timestamp - _rec["_enqueue_bar_ts"]).total_seconds() / 60.0
+                _state_elapsed_min = (
+                    candle.timestamp - _rec["_last_transition_bar_ts"]
+                ).total_seconds() / 60.0
+                _new_state, _abort = _scenario_bar_transition(
+                    _rec, candle, _elapsed_min, _state_elapsed_min, _tp_pen
+                )
+                if _new_state == ABORT:
+                    _ar = _abort or "unknown"
+                    self.last_scenario_aborted[_ar] = self.last_scenario_aborted.get(_ar, 0) + 1
+                    _scenario_queue.clear()
+                elif _new_state == ENTER_1:
+                    _enter1 = float(_rec.get("enter1") or 0.0)
+                    if open_position is None and _enter1 > 0:
+                        _fire_regime = _resolve_bar_regime(candle)
+                        # S2(alt parity): apply_alt_gate 시 fire 봉 기준 snapshot/btc_snapshot 빌드
+                        # (직진입 Step 2 와 동일 빌더·enriched 적용 — lookahead-safe 동일 경계).
+                        _fire_snap = None
+                        _fire_btc_snap = None
+                        if config.apply_alt_gate:
+                            _fire_snap = _build_snapshot(
+                                config.symbol, primary_tf, primary_candles, i, context_tf_data
+                            )
+                            _fire_snap = _apply_enriched_point(
+                                _fire_snap,
+                                enriched_series.at_or_before(
+                                    candle.timestamp, max_age_ms=enriched_max_age_ms
+                                ),
+                            )
+                            if config.symbol.upper() == alt_gate_ref_symbol:
+                                _fire_btc_snap = _fire_snap
+                            else:
+                                _fire_btc_snap = _build_reference_snapshot(
+                                    alt_gate_ref_symbol, primary_tf, btc_primary_candles,
+                                    btc_primary_timestamps, candle.timestamp, btc_context_tf_data,
+                                )
+                        _pos = self._scenario_fire(
+                            _rec, _enter1, candle.timestamp, _fire_regime, balance, config,
+                            _risk_engine, _risk_settings, _bt_daily_pnl, _bt_consecutive_losses,
+                            snapshot=_fire_snap, btc_snapshot=_fire_btc_snap,
+                        )
+                        if _pos is not None:
+                            open_position = _pos
+                            self.last_scenario_fired += 1
+                    _scenario_queue.clear()   # ENTER 후 제거(leg2/scale-in = Slice-2c 후속, 범위 밖)
+                elif _new_state != _rec.get("state"):
+                    _rec["state"] = _new_state
+                    _rec["_last_transition_bar_ts"] = candle.timestamp
+                    _rec["last_transition_ts"] = candle.timestamp.isoformat()
+
             # ---- Step 2: Entry evaluation (only if no open position) ----
             if open_position is not None:
+                continue
+            # P4 Slice-2 단일-시나리오 불변: 대기 시나리오가 있으면 신규 enqueue 안 함(라이브
+            # duplicate guard 정합). 큐 비어있지 않음 ⟹ open_position None 이 이 지점에서 보장된다.
+            if _scenario_path and _scenario_queue:
                 continue
 
             # IMP-035: 시간대 기반 진입 차단
@@ -1247,6 +1676,14 @@ class BacktestSimulator:
                     best_signal = replace(best_signal, analysis_score=best_score)
 
             if best_score < config.min_score:
+                continue
+
+            # ---- P4 Slice-2: scenario 경로 = 직진입 대신 zone 시나리오 큐 적재(라이브 planner 재사용) ----
+            # best_signal 확정 후 build_zone_scenario 로 좌표 산출 → 큐 적재. 이후 진입 게이트(EV/risk)는
+            # 좌표 도달 fire 시점(Step 1c)에 적용(라이브 scenario 경로 parity). 직진입 게이트(EV/alt/grade/
+            # 사이징)는 여기서 건너뛴다 — one-path 는 fire 시점 단일 통과("이중 게이트 금지").
+            if _scenario_path:
+                self._scenario_maybe_enqueue(_scenario_queue, snapshot, best_signal, candle.timestamp)
                 continue
 
             # ---- P4 Slice-1: EV 게이트 (라이브 진입 EV 하드플로어 SSOT is_negative_ev 재사용) ----
@@ -1335,34 +1772,7 @@ class BacktestSimulator:
             # task #9 / IMP-237 (2/2): per-bar regime (live executor 와 동일 SSOT).
             # daily_bias verdict → regime_from_bias_verdict. 레짐은 일 단위 → date 메모.
             # 입력은 lookahead-safe(US 일지수 21:00 UTC 확정 후 / BTC 추세 strict-< 슬라이스).
-            _bar_regime = config.regime
-            if config.dynamic_regime:
-                _date_key = str(candle.timestamp)[:10]
-                _cached = _regime_by_date.get(_date_key)
-                if _cached is None:
-                    _us_idx = (
-                        _us_indices_series.at_or_before(candle.timestamp)
-                        if _us_indices_series is not None else None
-                    )
-                    _b4 = _closed_higher_slice(
-                        _regime_btc_4h, _regime_btc_4h_ts, candle.timestamp, 60
-                    )
-                    _b1 = _closed_higher_slice(
-                        _regime_btc_1d, _regime_btc_1d_ts, candle.timestamp, 60
-                    )
-                    _bias = _gen_daily_bias(
-                        us_indices=_us_idx,
-                        btc_candles_4h=_b4,
-                        btc_candles_1d=_b1,
-                        fetch_live_market_data=False,
-                    )
-                    _cached = _regime_from_verdict(_bias.verdict)
-                    _regime_by_date[_date_key] = _cached
-                _bar_regime = _cached
-                # FOMC stand-down 은 장중 윈도우(발표 4h 전~발표)라 date 캐시와 별개로 per-bar
-                # override → off (live daily_bias §2 stand_down 이 STAND_DOWN→off 강제하는 것과 동일).
-                if _fomc_releases and fomc_macro_events_at(candle.timestamp, _fomc_releases):
-                    _bar_regime = "off"
+            _bar_regime = _resolve_bar_regime(candle)
 
             grade_decision = classify_grade(
                 best_score,
@@ -1400,102 +1810,29 @@ class BacktestSimulator:
                 entry = primary_candles[i + 1].open
             else:
                 entry = best_signal.entry_price
-            sl    = best_signal.stop_loss
+            sl = best_signal.stop_loss
 
-            if sl <= 0:
-                continue
-
-            risk_per_unit = abs(entry - sl)
-            if risk_per_unit <= 0:
-                continue
-
-            # P1a 사이징 parity: live executor 의 grade_sizing(A+1.2/A1.0/B0.75/C scout 0.25)를 백테에도 적용
-            # (구: 백테가 grade 무관 full size → C scout 진입을 full 로 과대모델). live combined_mult 와 정합.
-            from engine.execute.execution.grade_sizing import get_multiplier as _grade_mult
-            quantity = (balance * config.max_risk_per_trade_pct * _grade_mult(grade_decision.grade)) / risk_per_unit
-            # Notional cap = balance × max_order_notional_pct(0.25) × applied_leverage.
-            # 등급별 차등: A+ swing(5x) BTC → 125% notional, B scalp(5x) BTC → 125%.
-            notional_cap_pct = 0.25 * max(1, applied_leverage)
-            max_qty = (balance * notional_cap_pct) / entry
-            quantity = min(quantity, max_qty)
-
-            # P4 Slice-1 C2(deep-review): live executor _position_size 의 leverage-독립 절대
-            # notional 선클램프 미러(executor.py:2340-2343 — quantity_by_abs=equity×abs_pct/entry).
-            # 미러하지 않으면 lev≥3 타이트SL 코호트가 gate _check_abs_notional_cap 에서 전량
-            # deny(probe: SIM DENIED vs LIVE allowed) — live 는 사이징에서 먼저 줄여 집행한다.
-            _abs_notional_pct = getattr(_risk_settings, "max_abs_notional_pct", 0.0) or 0.0
-            if _abs_notional_pct > 0:
-                quantity = min(quantity, (balance * _abs_notional_pct) / entry)
-
-            if quantity <= 0:
-                continue
-
-            initial_risk_usdt = quantity * risk_per_unit
-
-            # ---- P4 Slice-1: risk_engine 게이트 (라이브 RiskEngine.evaluate_order 동일 SSOT) ----
-            # 라이브가 차단할 진입(레버리지·notional·per-trade risk·청산버퍼·일손실·연속손실·SL부호)을
-            # 백테도 제외 = 낙관 편향 축소(진입 감소 방향만). 백테는 단일 포지션(진입 시점 open_position
-            # is None) → open_positions={}. mark=계획 진입가(entry). daily_pnl/연속손실은 로컬 추적값 주입.
-            _risk_request = OrderRequest(
-                symbol=config.symbol,
-                side=OrderSide.BUY if best_signal.side == "long" else OrderSide.SELL,
-                quantity=quantity,
-                price=entry,
-                leverage=max(1, int(applied_leverage)),
-                reduce_only=False,
-                stop_loss=sl,
-                take_profit=best_signal.take_profit_1,
-                trade_style=style,
-                regime=_bar_regime,
-            )
-            _risk_context = RiskContext(
-                equity=balance,
-                open_positions={},
-                mark_prices={config.symbol: entry},
+            # 사이징 + risk_engine 게이트 + 포지션 생성 = _size_risk_open SSOT(직진입/scenario-fire 공용).
+            open_position = self._size_risk_open(
+                signal=best_signal,
+                entry=entry,
+                sl=sl,
+                grade=grade_decision.grade,
+                style=style,
+                applied_leverage=applied_leverage,
+                best_score=best_score,
+                engine_id=best_engine_id,
+                entry_time=candle.timestamp,
+                balance=balance,
+                config=config,
+                bar_regime=_bar_regime,
+                risk_engine=_risk_engine,
+                risk_settings=_risk_settings,
                 daily_pnl=_bt_daily_pnl,
                 consecutive_losses=_bt_consecutive_losses,
             )
-            _risk_decision = _risk_engine.evaluate_order(_risk_request, _risk_context)
-            if not _risk_decision.allowed:
-                self.last_risk_blocked += 1
-                # C3(deep-review): evaluate_order 는 전 차단사유 누적 설계(first-block-wins 아님,
-                # risk_engine.py:469 주석) — reasons[0] 만 세면 공동발화 사유가 유실. 전수 집계.
-                for _reason in _risk_decision.reasons:
-                    _rk = str(_reason).split(":", 1)[0].strip()[:48] or "risk_unknown"
-                    self.last_risk_block_reasons[_rk] = (
-                        self.last_risk_block_reasons.get(_rk, 0) + 1
-                    )
+            if open_position is None:
                 continue
-
-            # 등급 × trade_style 조합 TP 정책 결정 (Step 12)
-            # swing: 큰 추세 trailing 극대화 / scalp: 기존 빠른 회수 정책
-            tp_policy = resolve_tp_policy(grade_decision.grade, style)
-
-            # Swing trailing 모드: TP2 고정 ceiling 제거 → trailing SL만으로 exit
-            # Long : TP2 = +inf  → candle.high >= +inf 항상 False (TP2 exit 없음)
-            # Short: TP2 = -inf  → candle.low  <= -inf 항상 False (TP2 exit 없음)
-            if style == "swing" and tp_policy.trail_mode == TRAIL_DONCHIAN:
-                effective_tp2 = math.inf if best_signal.side == "long" else -math.inf
-            else:
-                effective_tp2 = best_signal.take_profit_2
-
-            open_position = _OpenPosition(
-                side=best_signal.side,
-                entry_price=entry,
-                stop_loss=sl,
-                take_profit_1=best_signal.take_profit_1,
-                take_profit_2=effective_tp2,
-                quantity=quantity,
-                quantity_remaining=quantity,
-                tp1_hit=False,
-                entry_time=candle.timestamp,
-                engine_id=best_engine_id,
-                analysis_score=best_score,
-                initial_risk_usdt=initial_risk_usdt,
-                grade=grade_decision.grade,
-                tp_policy=tp_policy,
-                regime=_bar_regime,
-            )
 
             logger.debug(
                 "Entry at bar %d: %s %s @ %.4f SL=%.4f TP1=%.4f",
