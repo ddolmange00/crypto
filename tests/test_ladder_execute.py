@@ -85,10 +85,11 @@ def _executor(tmp_path, mode):
 
 
 def _sig():
+    # 2026-07-07: ladder 자격이 trade_style(day/swing) 기준 → execute 경로 검증 위해 swing 명시.
     return TradeSignal(
         symbol="BTCUSDT", side="long", entry_price=100.0, stop_loss=98.0,
         take_profit_1=104.0, take_profit_2=106.0, reason="t",
-        engine_name="FibonacciPullback", analysis_score=85)
+        engine_name="FibonacciPullback", analysis_score=85, trade_style="swing")
 
 
 def _ctx(broker):

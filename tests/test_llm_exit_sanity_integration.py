@@ -169,9 +169,11 @@ def test_time_stop_with_llm_reject_defers(tmp_path, monkeypatch):
     pos.opened_at = datetime.now(timezone.utc) - timedelta(minutes=65)
 
     monitor = _monitor(broker, settings)
+    # W2(2026-07-07): 손실측 mark(64500, SL 64000 미hit) — LLM defer gate 는 PnL 무관이나 이익
+    # 러너는 W2 부분익절로 갈리므로, TIME_STOP 전량청산 LLM 게이트는 손실측 mark 로 검증.
     # 1차 — defer
-    monitor.check_and_act({"BTCUSDT": 65500.0})
+    monitor.check_and_act({"BTCUSDT": 64500.0})
     assert "BTCUSDT" in broker.positions
     # 2차 — 청산
-    monitor.check_and_act({"BTCUSDT": 65500.0})
+    monitor.check_and_act({"BTCUSDT": 64500.0})
     assert "BTCUSDT" not in broker.positions

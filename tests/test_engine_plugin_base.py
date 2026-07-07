@@ -246,3 +246,25 @@ def test_active_subset_flag_off_returns_all(lifecycle, monkeypatch):
     engines = [_NamedEngine("Keep1"), _NamedEngine("Fixme")]
     kept, excluded = active_subset(engines)
     assert len(kept) == 2 and excluded == []  # flag OFF → 강제 parity
+
+
+def test_plugin_wrapper_resolves_canonical_name_and_excludable(lifecycle):
+    """2026-07-07 버그fix 회귀: EntrySignalPlugin 래퍼가 suffix 미제거 클래스명을 반환해
+    플러그인 엔진 전체가 정식 논리명으로 정비 OFF 불가였다(FearGreedExtreme 억제 실집행에서 발견).
+    래퍼 engine_name = 정식 resolve 규칙과 동일해야 하고, active_subset 이 정식 키로 제외해야 한다."""
+    from engine.execute.entry.plugins import EntrySignalPlugin
+    from engine.decide.signal.engine_registry import active_subset, resolve_logical_name
+    from engine.decide.signal.fear_greed_signal import FearGreedExtremeEngine
+    lc = lifecycle
+    wrapper = EntrySignalPlugin(
+        plugin_id="FearGreedExtremeEngine",
+        env_key="CRYPTO_FEAR_GREED_ENABLED",
+        engine=FearGreedExtremeEngine(),
+    )
+    # 래퍼 논리명 == 정식 논리명(suffix-strip) — 키공간 단일화
+    assert wrapper.engine_name == "FearGreedExtreme"
+    assert resolve_logical_name(wrapper) == "FearGreedExtreme"
+    # 정식 키로 정비 OFF → 래퍼도 제외
+    lc.set_state("FearGreedExtreme", lc.DISABLED_MAINTENANCE, reason="test")
+    kept, excluded = active_subset([wrapper])
+    assert kept == [] and excluded == ["FearGreedExtreme"]

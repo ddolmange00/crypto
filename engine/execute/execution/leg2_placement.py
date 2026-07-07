@@ -4,8 +4,8 @@
 전략 layer.** 기존 `ladder_plan` 의 고정 `entry∓risk×0.33`(blind fraction) 을 대체.
 
 설계(GPT 상의 2026-06-03): 전략 함수들이 후보(Leg2Candidate) 생성 → selector 가 불변식 통과
-후보 중 priority 최상위 1개 채택. **structural 후보 없으면 reject**(observe 단계 기본=single-leg
-유지, fixed_fraction 자동 사용 안 함 — env 명시 시만).
+후보 중 priority 최상위 1개 채택. structural 후보 우선이나 **없으면 fixed_fraction fallback 으로
+leg2 보장**(day·swing 2차진입 필수 — CRYPTO_LADDER_LEG2_ALLOW_FIXED_FALLBACK default ON, 2026-07-07).
 
 ⚠️ 순수 계산 — 주문/사이징/상태 변경 0. 실제 leg2 제출은 MVP③-C(pending lifecycle). 본 모듈은
 가격만 고른다. risk 합산 cap 은 `leg_risk_budget.allocate_leg_risk` 가 별도 강제.
@@ -58,7 +58,10 @@ def _leg2_fraction() -> float:
 
 
 def _allow_fixed_fallback() -> bool:
-    return os.getenv("CRYPTO_LADDER_LEG2_ALLOW_FIXED_FALLBACK", "0").strip().lower() in ("1", "true", "yes", "on")
+    # 대표님 2026-07-07: day·swing = 2차진입 필수 → 구조 후보 없어도 고정 fraction fallback 으로
+    # leg2 보장(default ON). ladder 자격 자체가 day/swing 로 제한되므로 fallback 영향도 그 두 style 만.
+    # OFF(="0") = 구 reject→single-leg 거동(정비/rollback 용).
+    return os.getenv("CRYPTO_LADDER_LEG2_ALLOW_FIXED_FALLBACK", "1").strip().lower() in ("1", "true", "yes", "on")
 
 
 _DEFAULT_PRIORITY = ("fib_golden_pocket", "fib_deepest_above_sl", "nearest_swing")

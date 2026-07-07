@@ -741,7 +741,9 @@ class Executor:
         # 실제 leg1/leg2 집행은 MVP③-C(pending lifecycle) 까지 미적용. default OFF(inert).
         try:
             from engine.execute.execution.ladder_plan import build_ladder_plan, is_ladder_eligible
-            if is_ladder_eligible(getattr(signal, "engine_name", "")):
+            # 자격 = trade_style(day/swing) 기준(2026-07-07). observe 는 style 확정(아래 resolve) 전이라
+            # signal.trade_style 속성 직접 사용(normalize 가 enum/str/None 흡수 — 관측 non-behavioral).
+            if is_ladder_eligible(getattr(signal, "trade_style", None)):
                 # IMP-324: leg2 구조지지선(피보/스윙) 계산용 1h 캔들 전달.
                 _lp_candles = (
                     tuple(getattr(snapshot, "candles_1h", ()) or ())
@@ -871,7 +873,7 @@ class Executor:
                 _mode == "paper" and is_paper_resting_sim_enabled())
             if (
                 is_ladder_execute_enabled()
-                and is_ladder_eligible(getattr(signal, "engine_name", ""))
+                and is_ladder_eligible(style)  # 자격 = 확정 trade_style(day/swing) 기준(2026-07-07)
                 and _venue_ok
                 and self._trade_logger is not None
             ):

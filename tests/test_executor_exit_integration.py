@@ -58,10 +58,12 @@ def test_integration_time_stop_triggers(tmp_path, monkeypatch):
     pos.trade_style = TradeStyle.SCALP
     # opened_at 65분 전
     pos.opened_at = datetime.now(timezone.utc) - timedelta(minutes=65)
+    pos.max_favorable_r = 0.2  # L1: peak≥0.1 → early_loss_cut 면제(TIME_STOP mechanic 격리)
 
     monitor = _monitor(broker, settings)
-    # 현재가는 TP/SL 범위 내 (65500)
-    actions = monitor.check_and_act({"BTCUSDT": 65500.0})
+    # 현재가는 TP/SL 범위 내, 손실측(64500) — W2(2026-07-07): 이익 러너는 부분익절+트레일이므로
+    # 전량 시간컷 mechanic 은 손실측 mark 로 검증(손실 러너는 W2 무관 전량 시간컷).
+    actions = monitor.check_and_act({"BTCUSDT": 64500.0})
 
     assert "BTCUSDT" not in broker.positions, "time_stop 시 전량 청산"
     assert any("TIME_STOP" in a for a in actions)
@@ -218,16 +220,22 @@ def test_integration_time_stop_when_no_barrier(tmp_path, monkeypatch):
     broker = PaperBroker(settings)
     _open_long(broker, "BTCUSDT", 0.01, 65000.0, sl=64000.0, tp1=66000.0, tp2=67000.0)
     broker._positions["BTCUSDT"].opened_at = datetime.now(timezone.utc) - timedelta(minutes=65)
+    broker._positions["BTCUSDT"].max_favorable_r = 0.2  # L1: peak≥0.1 → early_loss_cut 면제(TIME_STOP 격리)
     monitor = _monitor(broker, settings)
-    actions = monitor.check_and_act({"BTCUSDT": 65200.0})  # 보유초과, SL/TP 미도달
+    actions = monitor.check_and_act({"BTCUSDT": 64500.0})  # 보유초과, 손실측 SL/TP 미도달(W2 무관 전량컷)
     assert "BTCUSDT" not in broker.positions
     assert any("TIME_STOP" in a for a in actions)
 
 
 def test_integration_time_stop_full_close_over_tp1_partial(tmp_path, monkeypatch):
-    """보유초과 + TP1(부분) 도달 → **TIME_STOP 전량청산 우선**(전량종료 보존, 부분 아님)."""
+    """보유초과 + TP1(부분) 도달 → **TIME_STOP 전량청산 우선**(전량종료 보존, 부분 아님).
+
+    W2(2026-07-07): 이익 러너 TIME_STOP 부분익절 도입으로 이 IMP-306 전량-우선 규칙은 rollback
+    경로(CRYPTO_TIMESTOP_PROFIT_PARTIAL_ENABLED=0)에서만 성립 — flag OFF 로 그 경로를 고정 검증.
+    default-ON(이익 러너 → 부분+트레일)은 test_position_monitor::test_w2_* 가 커버."""
     monkeypatch.setenv("CRYPTO_TRIPLE_BARRIER_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_MAX_HOLD_SCALP_MIN", "60")
+    monkeypatch.setenv("CRYPTO_TIMESTOP_PROFIT_PARTIAL_ENABLED", "0")  # W2 rollback = IMP-306 전량우선
     settings = _make_settings(tmp_path)
     broker = PaperBroker(settings)
     _open_long(broker, "BTCUSDT", 0.10, 65000.0, sl=64000.0, tp1=66000.0, tp2=67000.0)

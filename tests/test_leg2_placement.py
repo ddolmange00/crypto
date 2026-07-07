@@ -89,8 +89,12 @@ def test_select_picks_fib_golden_pocket(monkeypatch):
 
 
 def test_select_skips_invariant_violating_fib_then_rejects(monkeypatch):
-    """골든포켓이 전부 SL 아래/entry 근접 → 불변식 위반 → 구조후보 없음 → single-leg."""
-    monkeypatch.delenv("CRYPTO_LADDER_LEG2_ALLOW_FIXED_FALLBACK", raising=False)
+    """골든포켓이 전부 SL 아래/entry 근접 → 불변식 위반 → 구조후보 없음 → reject(rollback 경로).
+
+    2026-07-07: fixed fallback 이 기본 ON(day/swing leg2 보장)으로 바뀜 → 순수 reject 거동은
+    fallback OFF(정비/rollback) 에서만. 여기선 그 rollback 경로를 명시 검증.
+    """
+    monkeypatch.setenv("CRYPTO_LADDER_LEG2_ALLOW_FIXED_FALLBACK", "0")
     # entry 102 sl 100 (risk 2): 0.618=90(SL 아래), 0.5=101.9(entry 근접) → 둘 다 위반
     _patch_fib(monkeypatch, _FL("uptrend", {0.5: 101.9, 0.618: 90.0}))
     ctx = Leg2PlacementContext(side="long", entry_price=102.0, structural_sl=100.0,
@@ -102,7 +106,8 @@ def test_select_skips_invariant_violating_fib_then_rejects(monkeypatch):
 
 
 def test_select_no_structural_returns_single_leg(monkeypatch):
-    monkeypatch.delenv("CRYPTO_LADDER_LEG2_ALLOW_FIXED_FALLBACK", raising=False)
+    # rollback 경로(fixed fallback OFF): 구조후보 없으면 single-leg. 기본 ON 은 2026-07-07 변경.
+    monkeypatch.setenv("CRYPTO_LADDER_LEG2_ALLOW_FIXED_FALLBACK", "0")
     ctx = Leg2PlacementContext(side="long", entry_price=100.0, structural_sl=90.0, candles_1h=())
     pl = select_leg2_placement(ctx)
     assert pl.valid is False and pl.price is None

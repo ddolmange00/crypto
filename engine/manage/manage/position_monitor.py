@@ -54,6 +54,15 @@ def _journal_would_thesis_exit(event: dict) -> None:
         pass
 
 
+def _timestop_profit_partial_enabled() -> bool:
+    """W2(2026-07-07 승자 조기컷 S1): TIME_STOP due 시 이익 중(favorable_r>0)·TP1 미도달 포지션은
+    전량 시간컷 대신 부분익절 + 트레일 전환(러너 기회비용 회수). default ON. =0(env
+    CRYPTO_TIMESTOP_PROFIT_PARTIAL_ENABLED=0) → 전량 시간컷 구거동으로 rollback. 손실 중
+    (favorable_r<=0) 은 이 플래그와 무관하게 항상 전량 시간컷(거동 불변)."""
+    raw = os.getenv("CRYPTO_TIMESTOP_PROFIT_PARTIAL_ENABLED", "1").strip().lower()
+    return raw not in ("0", "false", "no", "off", "")
+
+
 def _structural_sl_buffer_atr() -> float:
     """⑤-S5 구조 SL = structural_invalidation ∓ (buffer×ATR). buffer=wick-hunt 면역용(자료조사 §2: obvious
     레벨 너머 buffer 필수). 0-A 초기값 0.5(GPT 검수 승인) — Stage2 cohort 0.5/0.75/1.0 비교(코인 wick 깊음).
@@ -75,6 +84,21 @@ def _journal_would_manage_route(event: dict) -> None:
     try:
         _WOULD_MANAGE_ROUTE_JOURNAL.parent.mkdir(parents=True, exist_ok=True)
         with _WOULD_MANAGE_ROUTE_JOURNAL.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(event, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+# L1(2026-07-08) early_loss_cut 발동 관측 journal. obs_reports_dir 재사용(신규 settings 경로 불필요).
+_EARLY_LOSS_CUT_JOURNAL = Settings.would_manage_route_path.parent / "early_loss_cut.jsonl"
+
+
+def _journal_early_loss_cut(event: dict) -> None:
+    """L1 조기 손실컷(early_loss_cut) 발동 이벤트 append(fail-soft). 이후 실측 EV 대조용
+    (컷 트리거 순EV 가 캘리브레이션 +0.243R/트리거와 일치하나 검증). 실 청산은 _close_full 이 수행."""
+    try:
+        _EARLY_LOSS_CUT_JOURNAL.parent.mkdir(parents=True, exist_ok=True)
+        with _EARLY_LOSS_CUT_JOURNAL.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(event, ensure_ascii=False) + "\n")
     except OSError:
         pass
@@ -778,6 +802,54 @@ class PositionMonitor:
                 ):
                     continue
 
+                # ── L1(2026-07-08): EARLY_LOSS_CUT — 조기 손실컷 (BE-R *직전* 평가) ──────
+                # 데이터(mfe_path 73포지션, reconstructor SSOT): hold≥N분·peak favorable_r<X·TP1 미체결
+                # 루저를 −1.05R 전 ~−0.24R 서 salvage → 순EV +0.243R/트리거(n=24). 삽입점 정당화:
+                #   • 위(347) MAX_LOSS_R 백스톱 · (367) should_block_exit(kill_switch) continue 뒤 →
+                #     최상단 안전가드(파산선 백스톱·킬스위치)를 존중(그 continue 에 안 닿는 정상 tick 만 도달).
+                #   • 아래 SL(964)·TIME_STOP(1090) 블록 *前* → SL/시간컷보다 먼저 조기 salvage(설계 목표).
+                #   • BE-R/trail/TP 블록 前 → 컷 대상은 아직 BE arm 도 안 된(peak<0.1R) 루저라 순서 무해.
+                # 두 가드(설계 정합):
+                #   • not _sl_hit_now — 이미 SL 가격 도달 시엔 SL 블록이 SL 라벨·정확 손익으로 소유(salvage
+                #     기회는 이미 지남). early_loss_cut 이 실제 SL hit 를 EARLY_LOSS_CUT 로 재라벨→attribution
+                #     오염 방지. early_loss_cut 은 'SL 前 표류 소손실' 전용(설계 목표 = -1.05R 전 조기 salvage).
+                #   • not _freeze — divergent(testnet 튐) 부정확 좌표로 재량 청산 금지(tp_downward/pre_tp_trail/
+                #     mfe observer 와 동일 정책). SL 발화만 _freeze 에서 H3 bounded, 재량 컷은 정상 tick 한정.
+                # 입력(hold_minutes·max_favorable_r·_fav_r·tp1_hit)은 위 TIME_STOP/MFE-peak 블록서 이미 산출.
+                # 전량청산(_close_full)이라 포지션당 1회 자연 보장. fail-soft(이후 BE-R/SL/TIME_STOP 무영향).
+                try:
+                    from engine.manage.manage.early_loss_cut import (
+                        early_loss_cut_enabled, should_early_loss_cut,
+                    )
+                    if not _sl_hit_now and not _freeze and early_loss_cut_enabled() and should_early_loss_cut(
+                        hold_minutes=hold_minutes,
+                        peak_favorable_r=getattr(position, "max_favorable_r", None),
+                        current_favorable_r=_fav_r,
+                        tp1_hit=bool(getattr(position, "tp1_hit", False)),
+                    ):
+                        _elc_peak = getattr(position, "max_favorable_r", None)
+                        if self._close_full(symbol, position, mark, exit_reason="EARLY_LOSS_CUT"):
+                            direction = "롱" if is_long else "숏"
+                            actions.append(
+                                f"✂️ EARLY_LOSS_CUT: {symbol} {direction} @ {mark:.4f}"
+                                f" (보유 {hold_minutes}min·peak_r={_elc_peak})")
+                            self._record_response(
+                                symbol, position, action="EARLY_LOSS_CUT",
+                                trigger=f"조기 손실컷 {hold_minutes}min peak_r={_elc_peak}",
+                                mark=mark, keys=_resp_keys)
+                            _journal_early_loss_cut({
+                                "ts": datetime.now(timezone.utc).isoformat(),
+                                "symbol": symbol, "side": side_str,
+                                "hold_min": int(hold_minutes),
+                                "peak_r": (round(float(_elc_peak), 4) if _elc_peak is not None else None),
+                                "current_r": (round(float(_fav_r), 4) if _fav_r is not None else None),
+                                "mark": float(mark),
+                                "decision_id": _resp_keys.get("decision_id", ""),
+                            })
+                            continue
+                except Exception as exc:  # noqa: BLE001 — 조기컷 실패는 기존 BE-R/SL/TIME_STOP 흐름 무영향
+                    logger.warning("early_loss_cut evaluation failed %s: %s", symbol, exc)
+
                 # ── 0. BE-R 트리거 (IMP-061) — SL 체크 *전* 갱신.
                 # +R multiple 도달 시 SL을 entry로 옮겨 손익 역전 방어.
                 # default OFF (CRYPTO_BREAKEVEN_R_ENABLED). idempotent (be_moved_by_r flag).
@@ -1079,6 +1151,87 @@ class PositionMonitor:
                 # SL/TP2 가 실제 발화했으면 위에서 continue 되어 여기 안 옴(정확 attribution).
                 # defer 판정은 상단(ratchet 前)서 이미 1회 완료 → 여기선 재호출 안 함(PnL-neutral).
                 if time_stop_due:
+                    # W2(2026-07-07 승자 조기컷 S1): 이익 중(favorable_r>0)·TP1 미도달 러너는 전량 시간컷이
+                    # 러너 기회비용을 버린다(실측 TIME_STOP 126건 meanR +0.002=본전컷). → 전량청산 대신
+                    # 부분익절(TP1 partial SSOT 비율 재사용) + SL→BE 후 기존 트레일(pre_tp_profit_trail·
+                    # giveback·SL 블록)에 remainder 관리 이양(트레일 전환). 손실 중(favorable_r<=0)·플래그
+                    # OFF 는 기존대로 전량 시간컷(거동 불변 — 손실측 방치 금지). 부분익절은 포지션당 1회
+                    # (time_stop_partial_done — F1 로 broker save/load 영속, 재시작에도 1회 보장).
+                    # F2(2-lens 수렴 2026-07-08, quant S2-1 보완): 게이트 하한 = **BE offset 의 R 환산**
+                    # (= max(fee_offset, r_offset)/risk_dist). fav_r 이 이 값 미만이면 BE ratchet SL 이 현재가
+                    # 너머 → 다음 틱 즉시 스톱아웃 = 2단계 전량컷인데 잔량이 SL 라벨로 오염 기록. r_offset(0.2R)만
+                    # 쓰면 fee_offset 지배(타이트 스톱<0.5%) 구간을 못 막아 오염 잔존 → be_offset_r 로 완결.
+                    # 그 구간은 기존 전량 TIME_STOP(정직 라벨) 유지 — 부분전환 편익은 fav_r > BE도달R 에서만.
+                    try:
+                        from engine.manage.manage.breakeven_r import be_offset_r as _be_offset_r
+                        _ts_partial_floor = _be_offset_r(position)
+                        if not math.isfinite(_ts_partial_floor) or _ts_partial_floor <= 0:
+                            # risk_dist 미상 등 → be_buffer_r(r_offset) 로 폴백(최소 0.2R 보장, 구 거동 하한).
+                            from engine.manage.manage.breakeven_r import be_buffer_r as _be_buffer_r
+                            _ts_partial_floor = _be_buffer_r()
+                    except Exception:  # noqa: BLE001 — 접근자 실패 시 보수(구 전량컷 측)
+                        _ts_partial_floor = float("inf")
+                    _ts_profit_runner = (
+                        _timestop_profit_partial_enabled()
+                        and _fav_r is not None and math.isfinite(_fav_r)
+                        and _fav_r > _ts_partial_floor
+                        and not position.tp1_hit
+                    )
+                    if _ts_profit_runner:
+                        if not getattr(position, "time_stop_partial_done", False):  # F1: 정식 필드(영속)
+                            # 부분 비율 = TP1 partial SSOT(scalp/swing_tp1_qty_pct) 재사용(settings 검증 0<pct<1).
+                            _ts_ratio = (
+                                self._settings.swing_tp1_qty_pct
+                                if position.trade_style == TradeStyle.SWING
+                                else self._settings.scalp_tp1_qty_pct
+                            )
+                            _ts_close_qty = position.quantity * _ts_ratio
+                            _ts_old_sl = position.stop_loss
+                            # SL→BE ratchet(재사용) — remainder 를 최소 본전에 lock(sub-trigger 이익이
+                            # 원 SL 로 되돌아 손실 전환하는 것 차단). ratchet_breakeven_stop = 보호방향 only.
+                            try:
+                                from engine.manage.manage.breakeven_r import ratchet_breakeven_stop
+                                _ts_be_sl = ratchet_breakeven_stop(position)
+                            except Exception as exc:  # noqa: BLE001
+                                logger.warning("time_stop partial breakeven precompute failed %s: %s", symbol, exc)
+                                _ts_be_sl = position.entry_price
+                            # be_stop_loss=None: mark_partial_tp1=False 라 broker 원자 BE 경로 미사용
+                            # (tp1_hit 세팅 안 함 → pre_tp_profit_trail 이 remainder 를 계속 트레일).
+                            # SL→BE 는 아래에서 monitor 가 직접 적용(TP1 OFF-path 미러).
+                            if self._close_partial(
+                                symbol, position, mark, _ts_close_qty,
+                                exit_reason="TIME_STOP_PARTIAL",
+                                exit_vol_state=_exit_vol_state,
+                            ):
+                                position.time_stop_partial_done = True  # F1: 영속 필드(broker save/load)
+                                if _ts_be_sl is not None:
+                                    if sl_mutation_lock_enabled() and hasattr(position, "set_stop_loss"):
+                                        position.set_stop_loss(_ts_be_sl)
+                                    else:
+                                        position.stop_loss = _ts_be_sl
+                                # F1: fill-time persist 는 위 _close_partial *중*에 일어나 flag=False 로
+                                # 스냅됨 → mutation(flag·BE SL) 직후 best-effort 재영속(다음 fill 전
+                                # 재시작 시 유실→재-partial churn 차단). 실패는 fail-soft(매매 우선).
+                                try:
+                                    _ts_save = getattr(self._broker, "_save_positions_to_disk", None)
+                                    if callable(_ts_save):
+                                        _ts_save()
+                                except Exception:  # noqa: BLE001
+                                    pass
+                                direction = "롱" if is_long else "숏"
+                                style_tag = f"[{position.trade_style.upper()}]"
+                                actions.append(
+                                    f"⏰ TIME_STOP 부분익절+트레일 {style_tag}: {symbol} {direction} @ {mark:.4f}"
+                                    f" ({int(_ts_ratio * 100)}% 익절, fav_r={_fav_r:.2f}R, 잔량 트레일)"
+                                )
+                                self._record_response(
+                                    symbol, position, action="TIME_STOP_PARTIAL",
+                                    trigger=f"이익 러너 시간초과 {hold_minutes}min ≥ {time_stop_max_hold}min",
+                                    mark=mark, keys=_resp_keys,
+                                    old_sl=_ts_old_sl, new_sl=position.stop_loss)
+                        # 이익 러너(신규 부분익절이든 이미 완료든) → 전량 시간컷 안 함(트레일 관리).
+                        continue
+                    # 손실 중(favorable_r<=0) or 플래그 OFF → 기존 전량 시간컷(거동 불변).
                     if self._close_full(symbol, position, mark, exit_reason="TIME_STOP",
                                         exit_vol_state=_exit_vol_state):
                         direction = "롱" if is_long else "숏"

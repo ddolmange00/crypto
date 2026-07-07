@@ -27,6 +27,14 @@ def adaptive_time_stop_enabled() -> bool:
     return raw not in ("0", "false", "no", "off", "")
 
 
+def scalp_runner_extend_enabled() -> bool:
+    """W1(2026-07-07 승자 조기컷 봉합): scalp 스타일 RUNNER 도 engine native cap 까지 연장 허용
+    (default ON). =0(env CRYPTO_SCALP_RUNNER_EXTEND_ENABLED=0) → 기존 S4-b style-0 clamp 로
+    rollback(scalp 연장 항상 0). adaptive_time_stop_enabled 와 동일 falsey 규약."""
+    raw = os.getenv("CRYPTO_SCALP_RUNNER_EXTEND_ENABLED", "1").strip().lower()
+    return raw not in ("0", "false", "no", "off", "")
+
+
 def _env_float(name: str, default: float) -> float:
     try:
         return float(os.getenv(name, str(default)))
@@ -130,10 +138,24 @@ def evaluate_time_stop_extension(
     # 미제공(None) → 기존 engine-only(backward compat). 미상 style → bound 생략(engine-only).
     if trade_style is not None:
         try:
-            from engine.execute.execution.trade_style_policy import normalize_style, STYLE_SPECS
+            from engine.execute.execution.trade_style_policy import (
+                normalize_style, STYLE_SPECS, SCALP,
+            )
             _s = normalize_style(trade_style)
             if _s is not None:
-                cap = min(cap, STYLE_SPECS[_s].extend_cap_min)
+                if _s == SCALP and scalp_runner_extend_enabled():
+                    # W1(2026-07-07 승자 조기컷 S1): scalp 의 STYLE_SPECS[SCALP].extend_cap_min=0 이
+                    # min()-clamp 로 scalp 스타일의 연장을 *항상 0* 으로 만들어 → RUNNER 판정돼도 연장 0
+                    # = adaptive extension 전체가 scalp 에서 dead code 였다(Breakdown 등 기본-scalp
+                    # 추세엔진이 60분 native 하드컷 → TIME_STOP 지배, 실측 Breakdown 22/48). S4-b style-
+                    # clamp 은 "scalp=초단타=연장금지"를 가정하나, 추세 엔진은 style=scalp 여도 추세가
+                    # 살아있으면(RUNNER) 연장돼야 한다. 상한 SSOT = **engine cap**(_ENGINE_EXTEND_CAP,
+                    # 위 line 의 cap): 이미 per-engine 연장상한 권위 테이블이라(추세엔진 240, 진짜 초단타
+                    # Scalp1m/3m=0) style-0 clamp 만 우회하면 Scalp1m 은 engine cap=0 → 그대로 연장 금지
+                    # 유지(초단타 edge 보존). 즉 scalp-runner 연장상한 = 그 엔진 native cap → cap 유지.
+                    pass
+                else:
+                    cap = min(cap, STYLE_SPECS[_s].extend_cap_min)
         except Exception:  # noqa: BLE001 — style bound 실패는 engine-only(보수)
             pass
     proof_r = _env_float("CRYPTO_ATS_PROOF_R", 0.5)
@@ -169,6 +191,7 @@ def evaluate_time_stop_extension(
 
 __all__ = [
     "adaptive_time_stop_enabled",
+    "scalp_runner_extend_enabled",
     "TimeStopDecision",
     "evaluate_time_stop_extension",
 ]

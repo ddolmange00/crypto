@@ -22,7 +22,11 @@ def is_exit_profile_enabled() -> bool:
 # 엔진별 (chandelier_mult, be_trigger_r). GPT-Pro 매트릭스. 미등재 → 스타일 fallback.
 #   추세형: 와이드 trail(2.75) + 늦은 BE(1.0R) — 추세 풀백 견디고 러너 키움.
 #   진짜 스윙: 가장 와이드(3.25) + 늦은 BE(1.0R).
-#   초단타/역추세: 타이트 trail(1.5~1.75) + 빠른 BE(0.4~0.5R) — 빠른 회전·손실보호.
+#   초단타/역추세: 타이트 trail(1.5~1.75) + BE 0.8R — trail 은 빠른 회전용, BE 는 승자 이익잠금.
+#   ⭐ W3(2026-07-08, mfe_path 73포지션 reconstructor SSOT): scalp/역추세 BE trigger 0.4~0.5→0.8R.
+#     근거: 0.4R 도달 후 0R 되눌림 9건 = 최종 승자 7 vs 패자 2(3.5:1 러너킬). 패자는 peak 중앙 0.12R
+#     이라 0.4R BE 를 애초에 못 arm → 0.4R BE 는 손실보호엔 무력하고 승자만 죽였다. BE 역할 = 손실
+#     보호가 아니라 승자 이익잠금 → 0.8R 부터 arm(러너에 room). 손실보호는 별도 early_loss_cut(L1)로.
 _ENGINE_PROFILE = {
     # 추세형
     "Breakdown": (2.75, 1.0),
@@ -41,22 +45,22 @@ _ENGINE_PROFILE = {
     "WyckoffUTAD": (2.5, 0.9),
     "HTFSwingFailure": (2.75, 0.9),
     "ElliottWave": (2.5, 0.9),
-    # 초단타 — 타이트
-    "Scalp1m": (1.75, 0.4),
-    "Scalp1mAlma": (1.75, 0.4),
-    "Scalp3m": (1.75, 0.5),
-    # 역추세/평균회귀 — 가장 타이트
-    "FundingContrarian": (1.5, 0.4),
-    "LongShortRatioExtreme": (1.5, 0.4),
-    "LongShortRatioFlatFunding": (1.5, 0.4),  # Phase 4 포켓 — 원본 LSR 동일 청산 프로필(Codex S1)
-    "CrowdedSqueeze": (1.5, 0.4),
-    "KeltnerRSI": (1.5, 0.5),
+    # 초단타 — 타이트 trail + BE 0.8R(W3: 승자 이익잠금, 러너킬 방지)
+    "Scalp1m": (1.75, 0.8),
+    "Scalp1mAlma": (1.75, 0.8),
+    "Scalp3m": (1.75, 0.8),
+    # 역추세/평균회귀 — 가장 타이트 trail + BE 0.8R(W3)
+    "FundingContrarian": (1.5, 0.8),
+    "LongShortRatioExtreme": (1.5, 0.8),
+    "LongShortRatioFlatFunding": (1.5, 0.8),  # Phase 4 포켓 — 원본 LSR 동일 청산 프로필(Codex S1)
+    "CrowdedSqueeze": (1.5, 0.8),
+    "KeltnerRSI": (1.5, 0.8),
 }
 # trade_style fallback(엔진 미등재 시). 3-tier(scalp/day/swing) — day 는 swing<day<scalp 중간 trail.
 _STYLE_PROFILE = {
     "swing": (3.0, 1.0),
     "day": (2.75, 0.8),    # S1(STYLE_SEPARATION): day tier fallback. 미등재 day 가 default 로 떨어지던 것 봉합(Day5m 프로필 일관, 신규수치 0)
-    "scalp": (2.0, 0.5),
+    "scalp": (2.0, 0.8),   # W3(2026-07-08): BE trigger 0.5→0.8R(승자 이익잠금·러너킬 방지)
 }
 
 

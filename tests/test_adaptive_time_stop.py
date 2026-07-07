@@ -107,10 +107,26 @@ def test_s4b_none_style_backward_compat():
     assert d.extended and d.effective_max_hold == 240
 
 
-def test_s4b_scalp_style_disables_extension():
-    """scalp(extend_cap=0) → engine cap 240 이어도 연장 0(min(240,0)=0 ≤ native)."""
+def test_w1_scalp_runner_extends_to_engine_cap():
+    """W1(2026-07-07): scalp 스타일 RUNNER 도 engine native cap 까지 연장(default ON).
+    S4-b style-0 clamp 이 scalp 연장을 *항상 0* 으로 죽여 dead-code 였던 것 봉합 —
+    Breakdown(기본 scalp·engine cap 240) + RUNNER → 240 연장."""
+    d = _ev_style("scalp", engine="Breakdown", native=60)
+    assert d.extended and d.runner and d.effective_max_hold == 240
+
+
+def test_w1_scalp_runner_extend_flag_off_rollback(monkeypatch):
+    """W1 rollback: CRYPTO_SCALP_RUNNER_EXTEND_ENABLED=0 → 기존 style-0 clamp(scalp 연장 0=native 컷)."""
+    monkeypatch.setenv("CRYPTO_SCALP_RUNNER_EXTEND_ENABLED", "0")
     d = _ev_style("scalp", engine="Breakdown", native=60)
     assert not d.extended and d.effective_max_hold == 60
+
+
+def test_w1_true_scalp_engine_still_no_extend():
+    """W1: 진짜 초단타 엔진(Scalp1m engine cap=0)은 scalp-runner 연장 허용돼도 engine cap 0 →
+    연장 금지 유지(초단타 edge 보존 — style-0 우회가 engine cap 을 넘지 않음)."""
+    d = _ev_style("scalp", engine="Scalp1m", native=2, hold=2)
+    assert not d.extended and d.effective_max_hold == 2
 
 
 def test_s4b_day_style_caps_high_engine():

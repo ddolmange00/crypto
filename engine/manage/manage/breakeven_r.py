@@ -53,6 +53,16 @@ def _env_float_safe(name: str, default: float) -> float:
         return default
 
 
+def be_buffer_r() -> float:
+    """BE 이동 buffer(R 단위) 공개 접근자 — `CRYPTO_BREAKEVEN_BUFFER_R`(기본 0.2) SSOT.
+
+    2026-07-08 quant REFUTE F2 소비처: TIME_STOP 이익-러너 부분전환 게이트가 이 값 미만
+    fav_r 에서 발동하면 BE SL 이 현재가를 넘어 다음 틱 즉시 스톱아웃(라벨만 SL 로 오염) →
+    monitor 게이트가 이 buffer 를 하한으로 재사용한다(별도 상수 신설 금지 — 소스 단일화).
+    """
+    return max(0.0, _env_float_safe("CRYPTO_BREAKEVEN_BUFFER_R", _DEFAULT_BUFFER_R))
+
+
 def is_enabled() -> bool:
     return os.getenv("CRYPTO_BREAKEVEN_R_ENABLED", "1").strip() not in (
         "0", "false", "False", "no", "off", "",
@@ -117,7 +127,7 @@ def compute_be_offset_raw(
     fee_rate = max(0.0, float(fee_rate))
     slippage_bps = max(0.0, float(slippage_bps))
     fee_mult = max(0.0, _env_float_safe("CRYPTO_BREAKEVEN_FEE_BUFFER_MULT", _DEFAULT_FEE_BUFFER_MULT))
-    buffer_r = max(0.0, _env_float_safe("CRYPTO_BREAKEVEN_BUFFER_R", _DEFAULT_BUFFER_R))
+    buffer_r = be_buffer_r()  # 공개 접근자 재사용(값 보존 — 소스 단일화 2026-07-08)
 
     # IMP-321(#5): 왕복비용 공식 cost_model SSOT 위임(값 보존 — 2·fee + 2·slip).
     from engine.execute.execution.cost_model import round_trip_cost_pct
@@ -151,6 +161,27 @@ def compute_be_offset(position: Position) -> float:
         position.entry_price,
         position.initial_stop_loss,
     )
+
+
+def be_offset_r(position: Position) -> float:
+    """BE offset 을 **R 단위**로 환산(= compute_be_offset / initial_risk_dist). 항상 ≥ 0.
+
+    2026-07-08 quant REFUTE S2-1 소비처: TIME_STOP 이익-러너 부분전환 게이트(F2)가 잔량을
+    "즉시 스톱아웃되지 않을" 만큼만 통과시키려면, fav_r 이 **BE SL 이 현재가에 도달하는 최소 R**
+    를 넘어야 한다. 그 최소 R = BE offset(가격) / risk_dist = max(fee_offset, r_offset)/risk_dist
+    = max(fee_offset_R, buffer_r). be_buffer_r()(=r_offset 성분만)로는 **타이트 스톱(fee_offset
+    지배, 스톱거리<~0.5%)** 구간을 못 커버해 잔량이 즉시 SL 로 청산·오라벨된다(F2 가 없애려던 결함).
+    initial_risk_dist≤0(미상 SL)면 0.0(보수 — 게이트 무력화 아님, 호출부가 fallback).
+    """
+    try:
+        entry = float(position.entry_price or 0.0)
+        isl = float(position.initial_stop_loss or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    risk_dist = abs(entry - isl)
+    if risk_dist <= 0:
+        return 0.0
+    return compute_be_offset(position) / risk_dist
 
 
 def compute_breakeven_stop(position: Position) -> Optional[float]:

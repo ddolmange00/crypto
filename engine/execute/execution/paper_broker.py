@@ -735,6 +735,7 @@ class PaperBroker(Broker):
                             "initial_entry_price": getattr(p, "initial_entry_price", None),
                             "pre_promotion_tp1": getattr(p, "pre_promotion_tp1", None),  # IMP-366
                             "max_favorable_r": getattr(p, "max_favorable_r", None),  # IMP-359
+                            "time_stop_partial_done": bool(getattr(p, "time_stop_partial_done", False)),  # W2 F1
                             "be_moved_by_r": p.be_moved_by_r,
                             "tp1_hit": p.tp1_hit,
                             "partial_tp1_done": p.partial_tp1_done,
@@ -837,6 +838,7 @@ class PaperBroker(Broker):
             initial_entry_price=d.get("initial_entry_price"),
             pre_promotion_tp1=d.get("pre_promotion_tp1"),  # IMP-366
             max_favorable_r=d.get("max_favorable_r"),  # IMP-359
+            time_stop_partial_done=bool(d.get("time_stop_partial_done", False)),  # W2 F1(구버전 키없음→False)
             # Overhaul P3 (observe-only): zone 구조좌표 복원(구버전 디스크 → 키 없으면 default = 하위호환).
             structural_exit_target=d.get("structural_exit_target"),
             structural_invalidation=d.get("structural_invalidation"),

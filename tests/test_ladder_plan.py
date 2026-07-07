@@ -7,20 +7,22 @@ from engine.execute.execution.ladder_plan import build_ladder_plan, is_ladder_el
 from engine.decide.signal.trend_pullback import TradeSignal
 
 
-def _sig(engine="FibonacciPullback", side="long", entry=100.0, take_profit_1=None):
+def _sig(engine="FibonacciPullback", side="long", entry=100.0, take_profit_1=None, trade_style="swing"):
     # §b/B3 게이트 추가(2026-06-29): 평단 RR≥1 통과하도록 TP 를 side-방향 현실값으로(기존 고정 101.0
     # 은 long RR=0.5·short 역방향 = 비현실 fixture → 게이트 정당차단). leg2 placement/qty 는 tp 무관.
+    # 2026-07-07: ladder 자격이 style 기준(day/swing)으로 바뀌어 fixture 기본 trade_style="swing".
     if take_profit_1 is None:
         take_profit_1 = entry * 1.05 if str(side).lower() == "long" else entry * 0.95
     tp2 = entry * 1.08 if str(side).lower() == "long" else entry * 0.92
     return TradeSignal(symbol="BTCUSDT", side=side, entry_price=entry, stop_loss=99.0,
-                       take_profit_1=take_profit_1, take_profit_2=tp2, reason="t", engine_name=engine)
+                       take_profit_1=take_profit_1, take_profit_2=tp2, reason="t",
+                       engine_name=engine, trade_style=trade_style)
 
 
 @pytest.fixture(autouse=True)
 def _ladder_env(monkeypatch):
     monkeypatch.setenv("CRYPTO_LADDER_ENTRY_ENABLED", "1")
-    monkeypatch.delenv("CRYPTO_LADDER_ENTRY_ENGINES", raising=False)
+    monkeypatch.delenv("CRYPTO_LADDER_STYLES", raising=False)  # 기본 LADDER_STYLES(day/swing) 사용
     monkeypatch.setenv("CRYPTO_LADDER_LEG2_RISK_FRACTION", "0.33")
     monkeypatch.setenv("CRYPTO_LADDER_LEG_WEIGHTS", "0.5,0.5")
     # IMP-324: 구조 leg2(피보/스윙) 가 기본. 캔들 없는 기존 fixed-fraction 테스트는
@@ -30,17 +32,27 @@ def _ladder_env(monkeypatch):
 
 def test_disabled_by_default(monkeypatch):
     monkeypatch.setenv("CRYPTO_LADDER_ENTRY_ENABLED", "0")
-    assert is_ladder_eligible("FibonacciPullback") is False
+    assert is_ladder_eligible("swing") is False
     p = build_ladder_plan(signal=_sig(), structural_sl=98.0, equity=10000, risk_pct=0.01,
                           combined_mult=1.0)
     assert not p.eligible and p.reason == "ladder_disabled"
 
 
-def test_momentum_engine_not_whitelisted():
-    # Breakdown(돌파형) → plan 미생성(단발 유지)
-    p = build_ladder_plan(signal=_sig(engine="Breakdown"), structural_sl=98.0,
+def test_scalp_style_not_eligible():
+    # 대표님 2026-07-07: scalp = 1차 단발(2차 없음). engine 무관 — style 이 결정.
+    assert is_ladder_eligible("scalp") is False
+    p = build_ladder_plan(signal=_sig(engine="FibonacciPullback", trade_style="scalp"),
+                          structural_sl=98.0, equity=10000, risk_pct=0.01, combined_mult=1.0)
+    assert not p.eligible and p.reason == "style_not_eligible"
+
+
+def test_day_and_swing_styles_eligible():
+    # 단타(day)·스윙(swing) 둘 다 2차진입 자격 — 엔진 이름 무관.
+    assert is_ladder_eligible("day") is True
+    assert is_ladder_eligible("swing") is True
+    p = build_ladder_plan(signal=_sig(engine="Breakdown", trade_style="day"), structural_sl=98.0,
                           equity=10000, risk_pct=0.01, combined_mult=1.0)
-    assert not p.eligible and p.reason == "engine_not_whitelisted"
+    assert p.eligible and len(p.legs) == 2
 
 
 def test_meanrev_engine_builds_2leg():
@@ -127,10 +139,11 @@ def test_sl_wrong_side_rejected():
     assert not p.eligible and p.reason == "sl_wrong_side"
 
 
-def test_env_engine_override(monkeypatch):
-    monkeypatch.setenv("CRYPTO_LADDER_ENTRY_ENGINES", "Breakdown,Day5m")
-    assert is_ladder_eligible("Breakdown") is True
-    assert is_ladder_eligible("Scalp3m") is False  # 더 이상 기본목록 아님
+def test_env_style_override(monkeypatch):
+    # CRYPTO_LADDER_STYLES override — 기본 {day,swing} 를 임의 style 집합으로 대체.
+    monkeypatch.setenv("CRYPTO_LADDER_STYLES", "scalp")
+    assert is_ladder_eligible("scalp") is True
+    assert is_ladder_eligible("swing") is False  # override 로 기본목록(day/swing) 대체됨
 
 
 def test_leg2_fraction_env(monkeypatch):

@@ -224,6 +224,10 @@ class Position:
     # monitor 가 매 틱 max(prev, current_fav_r) 로 갱신. giveback(peak−현재 R) 판정 + 재시작
     # 보존(peak 소실 시 giveback 미발화 → 익절잠금 누락 방지)에 필요. [[feedback_promote_preserve_scalp_profit]]
     max_favorable_r: Optional[float] = None
+    # W2 F1 (2-lens 수렴 2026-07-08): TIME_STOP 이익-러너 부분익절의 포지션당 1회 가드. 비영속
+    # setattr 였을 때 재시작 시 유실 → 잔량 재-partial(0.5^n churn+수수료+중복 레코드) 가능이라
+    # 정식 필드 승격 + broker save/load 영속(max_favorable_r 선례 미러).
+    time_stop_partial_done: bool = False
     # Overhaul P3 (2026-06-12): zone 시나리오 구조좌표(observe-only, persist). broker 가 진입 시
     # OrderRequest 에서 복사(첫 진입만 — add-on/pyramid 는 current 만 변경하므로 leg1 좌표 보존).
     # **청산/SL/TP/사이징 로직은 이 필드를 읽지 않는다**(순수 기록 — 회고 cohort 채점용, P6 선결).

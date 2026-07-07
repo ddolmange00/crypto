@@ -167,7 +167,10 @@ _CRYPTO_ENTRY_PLUGIN_SPECS = (
     EntryPluginSpec("CRYPTO_HTF_SWING_FAILURE_ENABLED", "HTFSwingFailureEngine", "engine.decide.signal.htf_swing_failure_signal", None),
     EntryPluginSpec("CRYPTO_LONG_SHORT_RATIO_ENABLED", "LongShortRatioExtremeEngine", "engine.decide.signal.long_short_ratio_signal", None),
     EntryPluginSpec("CRYPTO_LSR_FLAT_FUNDING_ENABLED", "LongShortRatioFlatFundingEngine", "engine.decide.signal.long_short_ratio_signal", None),
-    EntryPluginSpec("CRYPTO_FEAR_GREED_ENABLED", "FearGreedExtremeEngine", "engine.decide.signal.fear_greed_signal", None),
+    # 2026-07-07 부검(대표님 승인 OFF): 통계확신 -EV(n51 meanR -0.267, CI[-0.45,-0.09] 0제외) —
+    # 사인=HARD_SL 22건 -18.54R(극단공포 knife-catching 100% LONG) + swing논지×1.5ATR×scalp강등 구조모순.
+    # default-OFF(weapon-toggle, env=1 가역). 부활은 capitulation 확증 재설계로만(reversal 엔진 흡수 권장).
+    EntryPluginSpec("CRYPTO_FEAR_GREED_ENABLED", "FearGreedExtremeEngine", "engine.decide.signal.fear_greed_signal", None, False, False),
     EntryPluginSpec("CRYPTO_SUPPORT_DIP_LONG_ENABLED", "SupportDipLongEngine", "engine.decide.signal.support_dip_long_signal"),
     EntryPluginSpec("CRYPTO_VWAP_BAND_REVERSION_ENABLED", "VWAPBandReversionEngine", "engine.decide.signal.vwap_band_reversion_signal"),
     EntryPluginSpec("CRYPTO_NAKED_POC_ENABLED", "NakedPOCRevisitEngine", "engine.decide.signal.naked_poc_revisit_signal"),

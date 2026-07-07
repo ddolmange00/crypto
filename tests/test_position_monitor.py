@@ -226,8 +226,11 @@ def test_d6_maxhold_enforce_panic_cuts_time_stop(tmp_path, monkeypatch):
     p = broker._positions["BTCUSDT"]
     p.trade_style = TradeStyle.SCALP
     p.opened_at = datetime.now(timezone.utc) - timedelta(minutes=40)
+    p.max_favorable_r = 0.2  # L1: peak≥0.1 → early_loss_cut 면제(maxhold 로직 검증 격리)
     monitor = _make_monitor(broker, settings)
-    monitor.check_and_act({"BTCUSDT": 65500.0}, vol_state_by_symbol={"BTCUSDT": "panic"})
+    # W2(2026-07-07): mark 는 손실측(64500, SL 64000 미hit) — vol-maxhold enforce 검증을 W2 이익
+    # 러너 부분익절과 분리(손실 러너는 W2 무관 전량 시간컷 유지).
+    monitor.check_and_act({"BTCUSDT": 64500.0}, vol_state_by_symbol={"BTCUSDT": "panic"})
     assert "BTCUSDT" in broker.positions, "off: 40<60 → TIME_STOP 미발화, 잔존"
 
     # enforce: panic → max_hold 30 < 40분 → TIME_STOP 발화(전량청산).
@@ -238,9 +241,210 @@ def test_d6_maxhold_enforce_panic_cuts_time_stop(tmp_path, monkeypatch):
     p2 = broker2._positions["BTCUSDT"]
     p2.trade_style = TradeStyle.SCALP
     p2.opened_at = datetime.now(timezone.utc) - timedelta(minutes=40)
+    p2.max_favorable_r = 0.2  # L1: peak≥0.1 → early_loss_cut 면제(maxhold 로직 검증 격리)
     monitor2 = _make_monitor(broker2, settings)
-    monitor2.check_and_act({"BTCUSDT": 65500.0}, vol_state_by_symbol={"BTCUSDT": "panic"})
+    monitor2.check_and_act({"BTCUSDT": 64500.0}, vol_state_by_symbol={"BTCUSDT": "panic"})
     assert "BTCUSDT" not in broker2.positions, "enforce panic: max_hold 30<40 → TIME_STOP 전량청산"
+
+
+# ── W2 (2026-07-07 승자 조기컷 S1): 이익 러너 TIME_STOP → 부분익절 + 트레일 전환 ──────────────
+
+def test_w2_timestop_profit_partial_and_trail(tmp_path):
+    """이익 중(fav_r>0)·TP1 미도달 러너가 TIME_STOP due → 전량청산 대신 50% 부분익절 + SL→BE.
+    잔량은 잔존(트레일 관리 이양). trend 미전달 → W1 연장 없음(native 컷 due)."""
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.10, price=65000.0,
+               stop_loss=64000.0, take_profit=66000.0, take_profit_2=67000.0)
+    p = broker._positions["BTCUSDT"]
+    p.trade_style = TradeStyle.SCALP
+    p.opened_at = datetime.now(timezone.utc) - timedelta(minutes=120)  # >60 native, grace 밖
+    monitor = _make_monitor(broker, settings)
+    # mark 65300 = +0.3R(이익), TP1(66000) 미도달.
+    actions = monitor.check_and_act({"BTCUSDT": 65300.0})
+    assert "BTCUSDT" in broker.positions, "이익 러너는 전량 시간컷 금지(부분+트레일)"
+    rem = broker.positions["BTCUSDT"].quantity
+    assert abs(rem - 0.05) < 0.002, f"50% 부분익절 → 잔량 ≈0.05 (got {rem})"
+    assert any("부분익절" in a for a in actions), f"부분익절 액션 없음: {actions}"
+    # SL→BE ratchet: 원 SL(64000) 위로 이동(≈entry 65000).
+    assert broker.positions["BTCUSDT"].stop_loss > 64000.0
+    assert not broker.positions["BTCUSDT"].tp1_hit, "time_stop partial 은 tp1_hit 를 세우지 않음"
+
+    # 2차 틱: 여전히 due·이익이나 _time_stop_partial_done 가드 → 재-partial 없음(잔량 불변).
+    monitor.check_and_act({"BTCUSDT": 65300.0})
+    assert "BTCUSDT" in broker.positions
+    assert abs(broker.positions["BTCUSDT"].quantity - 0.05) < 0.002, "재-partial 금지(1회)"
+
+
+def test_w2_f2_subbuffer_profit_full_timestop(tmp_path):
+    """F2(2-lens 수렴 2026-07-08): 0<fav_r≤BE buffer(0.2R) 구간은 부분전환 금지 — BE SL 이 현재가
+    너머라 다음 틱 즉시 SL 스톱아웃(TIME_STOP 이 SL 로 라벨 오염)이므로 전량 TIME_STOP(정직 라벨) 유지."""
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.10, price=65000.0,
+               stop_loss=64000.0, take_profit=66000.0, take_profit_2=67000.0)
+    p = broker._positions["BTCUSDT"]
+    p.trade_style = TradeStyle.SCALP
+    p.opened_at = datetime.now(timezone.utc) - timedelta(minutes=120)
+    p.max_favorable_r = 0.2  # L1 조기손실컷 면제(peak≥0.1) — TIME_STOP 경로 격리
+    monitor = _make_monitor(broker, settings)
+    # mark 65100 = +0.1R — 이익이지만 BE buffer(0.2R) 미만 → 부분전환 없이 전량 시간컷.
+    actions = monitor.check_and_act({"BTCUSDT": 65100.0})
+    assert "BTCUSDT" not in broker.positions, "sub-buffer 이익은 전량 시간컷(부분전환 금지)"
+    assert any("TIME_STOP 집행" in a for a in actions), f"전량 TIME_STOP 액션 없음: {actions}"
+
+
+def test_w2_f2_tight_stop_fee_dominated_floor(tmp_path):
+    """quant S2-1(2026-07-08): 타이트 스톱(<0.5%)은 fee_offset 이 r_offset(0.2R) 초과 → 게이트 하한이
+    be_offset_r 로 올라가, fav_r 이 0.2R 은 넘지만 fee-도달R 미만이면 부분전환 금지(전량 TIME_STOP).
+    entry 65000·SL 64740(0.4%, risk_dist=260): r_offset=52, fee_offset=round_trip(0.001)·65000=65
+    → be_offset=65 price → be_offset_r=65/260≈0.25R. fav_r=+0.22R(mark 65057.2)은 0.2 초과·0.25 미만."""
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.10, price=65000.0,
+               stop_loss=64740.0, take_profit=66000.0, take_profit_2=67000.0)
+    p = broker._positions["BTCUSDT"]
+    p.trade_style = TradeStyle.SCALP
+    p.opened_at = datetime.now(timezone.utc) - timedelta(minutes=120)
+    p.max_favorable_r = 0.5  # L1 면제
+    monitor = _make_monitor(broker, settings)
+    # mark 65057.2 → fav_r=(65057.2-65000)/260≈+0.22R: r_offset floor(0.2)는 넘으나 be_offset_r(0.25) 미만.
+    actions = monitor.check_and_act({"BTCUSDT": 65057.2})
+    assert "BTCUSDT" not in broker.positions, "fee-지배 타이트 스톱: 0.2<fav<0.25R 는 전량 TIME_STOP(부분전환 금지)"
+    assert any("TIME_STOP 집행" in a for a in actions), f"전량 TIME_STOP 아님: {actions}"
+
+
+def test_w2_f1_partial_done_persists_restart(tmp_path, monkeypatch):
+    """F1(2-lens 수렴 2026-07-08): time_stop_partial_done 이 broker save/load 로 영속 —
+    재시작(새 broker 인스턴스) 후에도 재-partial 금지(0.5^n churn 차단).
+    IMP-353 선례 미러: persist env 재활성(conftest 전역 OFF) + positions_path 명시."""
+    monkeypatch.setenv("CRYPTO_PAPER_PERSIST_ENABLED", "1")
+    settings = Settings(
+        paper_order_log=tmp_path / "orders.jsonl",
+        paper_positions_path=tmp_path / "positions_paper.json",
+        scalp_tp1_qty_pct=0.50,
+        swing_tp1_qty_pct=0.33,
+        scalp_to_swing_min_profit_pct=1.5,
+        swing_pyramid_max_legs=2,
+        swing_pyramid_profit_pct=1.0,
+    ).validate()
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.10, price=65000.0,
+               stop_loss=64000.0, take_profit=66000.0, take_profit_2=67000.0)
+    p = broker._positions["BTCUSDT"]
+    p.trade_style = TradeStyle.SCALP
+    p.opened_at = datetime.now(timezone.utc) - timedelta(minutes=120)
+    monitor = _make_monitor(broker, settings)
+    monitor.check_and_act({"BTCUSDT": 65300.0})  # +0.3R > buffer → 부분익절 발화
+    assert broker.positions["BTCUSDT"].time_stop_partial_done is True
+    # 재시작 모사: 같은 상태경로의 새 broker 가 디스크에서 복원.
+    broker2 = PaperBroker(settings)
+    p2 = broker2.positions.get("BTCUSDT")
+    assert p2 is not None and p2.time_stop_partial_done is True, "재시작 후 플래그 영속"
+    qty_before = p2.quantity
+    monitor2 = _make_monitor(broker2, settings)
+    monitor2.check_and_act({"BTCUSDT": 65300.0})
+    assert "BTCUSDT" in broker2.positions
+    assert abs(broker2.positions["BTCUSDT"].quantity - qty_before) < 1e-9, "재시작 후 재-partial 금지"
+
+
+def test_w2_timestop_loss_full_cut_unchanged(tmp_path):
+    """손실 중(fav_r<=0) 포지션은 W2 무관하게 기존대로 전량 시간컷(거동 불변)."""
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.10, price=65000.0,
+               stop_loss=64000.0, take_profit=66000.0, take_profit_2=67000.0)
+    p = broker._positions["BTCUSDT"]
+    p.trade_style = TradeStyle.SCALP
+    p.opened_at = datetime.now(timezone.utc) - timedelta(minutes=120)
+    p.max_favorable_r = 0.2  # L1: peak≥0.1 → early_loss_cut 면제(무버가 시간초과 = TIME_STOP 소관)
+    monitor = _make_monitor(broker, settings)
+    # mark 64500 = -0.5R(손실), SL(64000) 미hit.
+    actions = monitor.check_and_act({"BTCUSDT": 64500.0})
+    assert "BTCUSDT" not in broker.positions, "손실 러너 → 전량 시간컷(불변)"
+    assert any("TIME_STOP 집행" in a for a in actions), f"전량 시간컷 액션 없음: {actions}"
+
+
+def test_w2_flag_off_profit_full_cut_rollback(tmp_path, monkeypatch):
+    """CRYPTO_TIMESTOP_PROFIT_PARTIAL_ENABLED=0 → 이익 러너도 전량 시간컷(구거동 rollback)."""
+    monkeypatch.setenv("CRYPTO_TIMESTOP_PROFIT_PARTIAL_ENABLED", "0")
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.10, price=65000.0,
+               stop_loss=64000.0, take_profit=66000.0, take_profit_2=67000.0)
+    p = broker._positions["BTCUSDT"]
+    p.trade_style = TradeStyle.SCALP
+    p.opened_at = datetime.now(timezone.utc) - timedelta(minutes=120)
+    monitor = _make_monitor(broker, settings)
+    actions = monitor.check_and_act({"BTCUSDT": 65300.0})  # 이익이지만 flag OFF
+    assert "BTCUSDT" not in broker.positions, "flag OFF → 이익 러너도 전량 시간컷"
+    assert any("TIME_STOP 집행" in a for a in actions)
+
+
+# ── L1 EARLY_LOSS_CUT (조기 손실컷) ─────────────────────────────────────────────
+
+def test_early_loss_cut_fires_on_stalled_loser(tmp_path):
+    """hold≥10분·peak favorable_r<0.1R·현재 loss·TP1 미체결 → 전량 조기 손실컷(BE-R/SL/TIME_STOP 前)."""
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.10, price=65000.0,
+               stop_loss=64000.0, take_profit=66000.0, take_profit_2=67000.0)
+    p = broker._positions["BTCUSDT"]
+    p.trade_style = TradeStyle.SCALP
+    p.opened_at = datetime.now(timezone.utc) - timedelta(minutes=12)  # ≥10, native 60 미만(TIME_STOP 미due)
+    monitor = _make_monitor(broker, settings)
+    # mark 64760 = (64760-65000)/1000 = -0.24R(loss). SL(64000) 미hit. peak 미설정 → 현재값(loss)<0.1.
+    actions = monitor.check_and_act({"BTCUSDT": 64760.0})
+    assert "BTCUSDT" not in broker.positions, "정체 루저 → 조기 손실컷 전량청산"
+    assert any("EARLY_LOSS_CUT" in a for a in actions), f"조기컷 액션 없음: {actions}"
+
+
+def test_early_loss_cut_not_fired_peak_reached(tmp_path):
+    """peak favorable_r≥0.1R(진짜 무브 왔던 포지션) → 조기컷 대상 아님(포지션 유지)."""
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.10, price=65000.0,
+               stop_loss=64000.0, take_profit=66000.0, take_profit_2=67000.0)
+    p = broker._positions["BTCUSDT"]
+    p.trade_style = TradeStyle.SCALP
+    p.opened_at = datetime.now(timezone.utc) - timedelta(minutes=12)
+    p.max_favorable_r = 0.5  # 과거 0.5R 도달 → peak≥0.1
+    monitor = _make_monitor(broker, settings)
+    actions = monitor.check_and_act({"BTCUSDT": 64760.0})  # 현재 loss 이나 peak 0.5
+    assert "BTCUSDT" in broker.positions, "peak 도달 포지션은 조기컷 금지"
+    assert not any("EARLY_LOSS_CUT" in a for a in actions)
+
+
+def test_early_loss_cut_flag_off_rollback(tmp_path, monkeypatch):
+    """CRYPTO_EARLY_LOSS_CUT_ENABLED=0 → 조기컷 미발동(포지션 유지 = rollback)."""
+    monkeypatch.setenv("CRYPTO_EARLY_LOSS_CUT_ENABLED", "0")
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.10, price=65000.0,
+               stop_loss=64000.0, take_profit=66000.0, take_profit_2=67000.0)
+    p = broker._positions["BTCUSDT"]
+    p.trade_style = TradeStyle.SCALP
+    p.opened_at = datetime.now(timezone.utc) - timedelta(minutes=12)
+    monitor = _make_monitor(broker, settings)
+    actions = monitor.check_and_act({"BTCUSDT": 64760.0})  # 조기컷 조건 충족이나 flag OFF
+    assert "BTCUSDT" in broker.positions, "flag OFF → 조기컷 미발동(포지션 유지)"
+    assert not any("EARLY_LOSS_CUT" in a for a in actions)
+
+
+def test_early_loss_cut_blocked_by_kill_switch(tmp_path, reset_kill_state):
+    """ALL_BLOCK 킬스위치 활성 → should_block_exit continue 뒤라 조기컷도 미발동(안전가드 존중)."""
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.10, price=65000.0,
+               stop_loss=64000.0, take_profit=66000.0, take_profit_2=67000.0)
+    p = broker._positions["BTCUSDT"]
+    p.trade_style = TradeStyle.SCALP
+    p.opened_at = datetime.now(timezone.utc) - timedelta(minutes=12)
+    ks.set_kill(active=True, reason="긴급정지 테스트", mode="all_block")
+    monitor = _make_monitor(broker, settings)
+    actions = monitor.check_and_act({"BTCUSDT": 64760.0})  # 조기컷 조건 충족이나 ALL_BLOCK
+    assert "BTCUSDT" in broker.positions, "ALL_BLOCK → 조기컷 미발동(SL 미hit 이라 보호SL carveout 도 안 함)"
+    assert not any("EARLY_LOSS_CUT" in a for a in actions)
 
 
 def test_tp1_d6_misconfig_nan_pct_guarded(tmp_path):

@@ -75,7 +75,7 @@ def test_wmr_mr_prior_no_extend(monkeypatch):
                            hold_minutes=10, native_max_hold=60, freeze=False)
     assert w["archetype"] == "mr_bounce"
     assert w["would_trail_mult"] == pytest.approx(1.5)    # FundingContrarian proxy
-    assert w["would_be_proof_r"] == pytest.approx(0.4)
+    assert w["would_be_proof_r"] == pytest.approx(0.8)    # W3(2026-07-08): mr proxy BE 0.4→0.8R
     assert w["would_time_cap_min"] == 60                  # cap 0<=native → 연장 금지(native 유지)
     assert w["would_time_extended"] is False
 

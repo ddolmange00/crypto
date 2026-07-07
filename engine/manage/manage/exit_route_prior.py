@@ -23,7 +23,7 @@ ratchet_breakeven_stop 체인을 그 좌표로 재호출한다. generic 값은 �
 - 신규 토글 0(도리#6): 항상 산출(호출부에서 fail-soft try/except). 수치=문헌/설계 prior(0-A, IC-reweightable,
   데이터 재보정=Stage2). archetype prior 근거: BREAKOUT_RETEST/MOMENTUM_BREAKDOWN=추세지속(넓은 trail 2.75·
   긴 cap 240·늦은 BE 1.0R), SWEEP_RECLAIM=reversal(2.5/240/0.9), MR_BOUNCE=평균회귀(타이트 1.5·연장금지 cap 0·
-  이른 BE 0.4R). 값은 exit_profile/_ENGINE_EXTEND_CAP 의 proxy 엔진 프로필에서 그대로 온다.
+  BE 0.8R[W3]). 값은 exit_profile/_ENGINE_EXTEND_CAP 의 proxy 엔진 프로필에서 그대로 온다.
 """
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ from engine.decide.scenario.types import (
 #   breakout_retest    → TrendPullback    (2.75 trail / 1.0 BE / 240 cap)
 #   momentum_breakdown → Breakdown        (2.75 / 1.0 / 240)
 #   sweep_reclaim      → WyckoffSpring    (2.5  / 0.9 / 240)
-#   mr_bounce          → FundingContrarian(1.5  / 0.4 / 0=연장금지)
+#   mr_bounce          → FundingContrarian(1.5  / 0.8 / 0=연장금지)  # W3(2026-07-08): BE 0.4→0.8R
 _ARCH_PROXY_ENGINE = {
     ARCH_BREAKOUT_RETEST: "TrendPullback",
     ARCH_MOMENTUM_BREAKDOWN: "Breakdown",

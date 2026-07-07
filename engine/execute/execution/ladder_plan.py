@@ -7,12 +7,12 @@
 open-order reconcile 가 없어 leg2 GTC LIMIT 을 제출하고 "나중 체결"을 기대하면 S1(GPT 검증).
 본 모듈은 plan 만 만들고, 집행은 후속 슬라이스가 담당.
 
-엔진 whitelist(조건부 — mean-reversion/눌림형만 2-leg): DEFAULT + env override
-(엔진셋 env override 패턴). momentum/돌파형은 plan 미생성(단발 유지).
+자격(대표님 2026-07-07): **trade_style 기준** — day·swing 은 2-leg 필수, scalp 은 단발.
+구 "스윙 엔진 화이트리스트"(엔진 이름) 폐기. env CRYPTO_LADDER_STYLES override.
 
 leg2 가격(IMP-324): `leg2_placement.select_leg2_placement` 위임 — **구조 지지선**(피보 골든포켓/
-스윙 저고점) 우선, 구조 후보 없으면 single-leg(고정 fraction 은 env 명시 시만 fallback).
-구 방식(entry∓risk×0.33 blind fraction)은 폐기.
+스윙 저고점) 우선. day·swing 은 2차 필수이므로 구조 후보 없으면 **고정 fraction fallback 으로
+leg2 보장**(CRYPTO_LADDER_LEG2_ALLOW_FIXED_FALLBACK default ON, 2026-07-07 — 구 reject→single-leg 폐기).
 flag `CRYPTO_LADDER_ENTRY_ENABLED`(default ON — explicit OFF is rollback/diagnostic).
 """
 from __future__ import annotations
@@ -24,10 +24,10 @@ from typing import Any, Optional, Tuple
 
 from engine.execute.execution.leg_risk_budget import allocate_leg_risk
 
-# IMP-324: **진짜 스윙 풀백/구조 엔진만**(주인님 "스윙 한정" 결정). 단타(Scalp3m)·
-# 모멘텀(Breakdown)·grade-swing(Day15m) 제외. MTFConfluenceSwing=진짜 4H+1H 스윙.
-DEFAULT_LADDER_ENGINES = frozenset(
-    {"FibonacciPullback", "WyckoffSpring", "WyckoffUTAD", "MTFConfluenceSwing", "TrendPullback"})
+# 2차진입(leg2) 자격 = **trade_style 기준**(대표님 2026-07-07 결정): day·swing 은 2차진입 필수,
+# scalp 은 1차 단발. 구 IMP-324 "진짜 스윙 엔진 화이트리스트"(엔진 이름 기준·스윙 한정)는 폐기 —
+# 엔진이 아니라 style 이 leg 수를 결정한다(단타도 2-leg). env CRYPTO_LADDER_STYLES 로 override.
+LADDER_STYLES = frozenset({"day", "swing"})
 
 
 def is_ladder_enabled() -> bool:
@@ -45,11 +45,11 @@ def is_ladder_execute_enabled() -> bool:
     return os.getenv("CRYPTO_LADDER_EXECUTE_ENABLED", "1").strip().lower() in ("1", "true", "yes", "on")
 
 
-def _ladder_engines() -> frozenset:
-    raw = os.getenv("CRYPTO_LADDER_ENTRY_ENGINES", "").strip()
+def _ladder_styles() -> frozenset:
+    raw = os.getenv("CRYPTO_LADDER_STYLES", "").strip()
     if not raw:
-        return DEFAULT_LADDER_ENGINES
-    return frozenset(s.strip() for s in raw.split(",") if s.strip())
+        return LADDER_STYLES
+    return frozenset(s.strip().lower() for s in raw.split(",") if s.strip())
 
 
 def _blended_noise_k() -> float:
@@ -106,8 +106,14 @@ class LadderPlan:
     leg2_placement: Any = None   # IMP-324: Leg2Placement 메타(전략/레벨/reject 사유 — 저널·관측)
 
 
-def is_ladder_eligible(engine_name: str) -> bool:
-    return is_ladder_enabled() and (str(engine_name or "") in _ladder_engines())
+def is_ladder_eligible(trade_style: Any) -> bool:
+    """2차진입 자격 = trade_style ∈ {day, swing}(scalp 단발). 대표님 2026-07-07 — 엔진 아닌 style 기준.
+
+    trade_style 은 str("day"/"swing"/"scalp") 또는 TradeStyle enum(둘 다 normalize_style 이 흡수).
+    미상/None → False(단발). is_ladder_enabled() 와 AND(전역 rollback 플래그 존중).
+    """
+    from engine.execute.execution.trade_style_policy import normalize_style
+    return is_ladder_enabled() and (normalize_style(trade_style) in _ladder_styles())
 
 
 def build_ladder_plan(
@@ -121,8 +127,9 @@ def build_ladder_plan(
 ) -> LadderPlan:
     """2-leg 분할진입 plan (순수). 부적격/무효 시 eligible=False (호출자는 단발 유지).
 
-    IMP-324: leg2 = `leg2_placement.select_leg2_placement`(구조 지지선: 피보/스윙). 구조 후보
-    없으면(candles 부족 등) placement.valid=False → 분할 안 함(single-leg). 고정 0.33 폐기.
+    IMP-324: leg2 = `leg2_placement.select_leg2_placement`(구조 지지선: 피보/스윙) 우선.
+    자격 = trade_style ∈ {day, swing}(2026-07-07). day/swing 은 구조 후보 없어도 고정 fraction
+    fallback 으로 leg2 보장(2차진입 필수). scalp/style-미상 → style_not_eligible(단발).
     """
     engine = str(getattr(signal, "engine_name", "") or "")
     side = str(getattr(signal, "side", "") or "").lower()
@@ -134,8 +141,9 @@ def build_ladder_plan(
 
     if not is_ladder_enabled():
         return _no("ladder_disabled")
-    if engine not in _ladder_engines():
-        return _no("engine_not_whitelisted")
+    from engine.execute.execution.trade_style_policy import normalize_style
+    if normalize_style(getattr(signal, "trade_style", None)) not in _ladder_styles():
+        return _no("style_not_eligible")
     if side not in ("long", "short") or entry <= 0:
         return _no("bad_signal")
     sl = float(structural_sl or 0.0)

@@ -13,7 +13,7 @@ from engine.execute.execution import chandelier_stop as cs
 def test_profile_default_on_without_env(monkeypatch):
     monkeypatch.delenv("CRYPTO_EXIT_PROFILE_ENABLED", raising=False)
     assert resolve_chandelier_mult("Scalp1m", "scalp", 3.0) == 1.75
-    assert resolve_be_trigger_r("Scalp1m", "scalp", 1.0) == 0.4
+    assert resolve_be_trigger_r("Scalp1m", "scalp", 1.0) == 0.8  # W3: 0.4→0.8R
 
 
 def test_profile_off_returns_default(monkeypatch):
@@ -31,9 +31,28 @@ def test_trend_engine_wide_trail(monkeypatch):
 
 def test_scalp_engine_tight_trail(monkeypatch):
     monkeypatch.setenv("CRYPTO_EXIT_PROFILE_ENABLED", "1")
-    # 초단타 = 타이트(1.75) + 빠른 BE(0.4).
+    # 초단타 = 타이트 trail(1.75) + BE 0.8R(W3: 승자 이익잠금·러너킬 방지).
     assert resolve_chandelier_mult("Scalp1m", "scalp", 3.0) == 1.75
-    assert resolve_be_trigger_r("Scalp1m", "scalp", 1.0) == 0.4
+    assert resolve_be_trigger_r("Scalp1m", "scalp", 1.0) == 0.8
+    # 역추세/평균회귀도 W3 로 0.8R.
+    assert resolve_be_trigger_r("FundingContrarian", "scalp", 1.0) == 0.8
+    assert resolve_be_trigger_r("KeltnerRSI", "scalp", 1.0) == 0.8
+
+
+def test_scalp_style_fallback_be_trigger(monkeypatch):
+    monkeypatch.setenv("CRYPTO_EXIT_PROFILE_ENABLED", "1")
+    # 미등재 scalp 엔진 → style fallback BE 0.8R(W3). trail 2.0 불변.
+    assert resolve_chandelier_mult("SomeScalpEngine", "scalp", 9.9) == 2.0
+    assert resolve_be_trigger_r("SomeScalpEngine", "scalp", 9.9) == 0.8
+
+
+def test_swing_day_be_trigger_unchanged(monkeypatch):
+    monkeypatch.setenv("CRYPTO_EXIT_PROFILE_ENABLED", "1")
+    # W3 불변식: swing/day 값은 변경 안 됨.
+    assert resolve_be_trigger_r("MTFConfluenceSwing", "swing", 0.5) == 1.0
+    assert resolve_be_trigger_r("Day5m", "day", 0.5) == 0.8
+    assert resolve_be_trigger_r("UnknownSwing", "swing", 0.5) == 1.0  # swing style fallback
+    assert resolve_be_trigger_r("UnknownDay", "day", 0.5) == 0.8      # day style fallback
 
 
 def test_counter_trend_tightest(monkeypatch):
@@ -92,11 +111,15 @@ def test_be_trigger_profile_via_should_move(monkeypatch):
     monkeypatch.setenv("CRYPTO_BREAKEVEN_R_MULTIPLE", "1.0")  # env default 1.0
     monkeypatch.delenv("CRYPTO_BREAKEVEN_FEE_AWARE_ENABLED", raising=False)
     import engine.execute.execution.breakeven_r as ber
-    # Scalp1m 빠른 BE(0.4R): R=0.5 면 발동(0.5≥0.4)이어야. entry 100, sl 90(R=10), mark 105(R=0.5).
+    # W3 scalp BE(0.8R): entry 100, sl 90(R=10). 0.5R(mark 105) 면 미발동(0.5<0.8), 0.8R(mark 108) 발동.
     p = Position(symbol="BTCUSDT", quantity=1.0, entry_price=100.0, leverage=1,
                  side=PositionSide.LONG, stop_loss=90.0, signal_engine="Scalp1m",
                  trade_style=TradeStyle.SCALP)
-    assert ber.should_move_to_breakeven(p, 105.0) is True   # 0.5R ≥ 0.4R(scalp profile)
+    assert ber.should_move_to_breakeven(p, 105.0) is False  # 0.5R < 0.8R(W3 scalp profile)
+    p_arm = Position(symbol="BTCUSDT", quantity=1.0, entry_price=100.0, leverage=1,
+                     side=PositionSide.LONG, stop_loss=90.0, signal_engine="Scalp1m",
+                     trade_style=TradeStyle.SCALP)
+    assert ber.should_move_to_breakeven(p_arm, 108.0) is True  # 0.8R ≥ 0.8R(W3 scalp profile)
     # 추세형 늦은 BE(1.0R): 같은 0.5R 면 미발동.
     p2 = Position(symbol="BTCUSDT", quantity=1.0, entry_price=100.0, leverage=1,
                   side=PositionSide.LONG, stop_loss=90.0, signal_engine="TrendPullback",
