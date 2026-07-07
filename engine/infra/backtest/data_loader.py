@@ -30,11 +30,12 @@ _LIMIT = 1500
 _RETRY_COUNT = 3
 _RETRY_DELAY = 2.0  # seconds
 
-_VALID_INTERVALS = {"1m", "5m", "15m", "30m", "1h", "2h", "4h", "1d", "1w"}
+_VALID_INTERVALS = {"1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "1d", "1w"}
 
 # Interval → milliseconds per candle
 _INTERVAL_MS: dict[str, int] = {
     "1m":   60_000,
+    "3m":   180_000,
     "5m":   300_000,
     "15m":  900_000,
     "30m":  1_800_000,

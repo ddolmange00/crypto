@@ -126,21 +126,49 @@ def _backtest_fill_penetration() -> float:
 
 
 # ---------------------------------------------------------------------------
-# Timeframe mapping: primary_tf → (tf_for_15m_slot, tf_for_1h_slot, tf_for_4h_slot, tf_for_1d_slot)
-# MarketSnapshot.candles_15m is the primary slot, 1h/4h/1d are higher TF slots.
+# P4 Slice-3b (2026-07-07) — 라이브 MarketSnapshot 시맨틱 정합.
+#
+# 구식 _TF_MAP(positional slot)은 primary_tf≠15m 일 때 candles_15m 슬롯에 primary 를,
+# candles_1h/4h/1d 슬롯에 *상대적* 상위 TF 를 담아 필드명↔실 TF 가 어긋났다(§3-J latent):
+# 예) primary=5m → candles_1h 슬롯에 실제 15m 이 담겨 L1 HTF 게이트 htf_trend_bias(candles_1h)
+# 가 엉뚱한 TF 로 판정. 라이브 MarketSnapshot 계약은 **각 candles_* 필드 = 실 TF** 다.
+#
+# 재편: 각 candles_* 필드에 그 필드의 실 TF 를 담는다.
+#  · primary 캔들 → 자기 native 필드(candles_{primary_tf}, 예 primary=1m→candles_1m).
+#  · HTF 앵커(_HTF_ANCHORS 중 primary 보다 strict-higher) → candles_15m/1h/4h/1d(실 TF).
+#    (15m 포함: 라이브는 candles_15m 상시 적재 — alt_gate/day_15m 가 candles_15m 소비. sub-15m
+#     primary 에서 이를 비우면 alt_gate/day_15m 커버리지가 조용히 저하되므로 앵커에 포함.)
+#  · 저TF(_LOW_TFS 중 primary 보다 strict-lower) → candles_1m/3m/5m — load_low_tf ON 시에만.
+# primary=15m 경로는 앵커=[1h,4h,1d]·저TF 미적재로 구 거동 byte-identical(운영 기본, 회귀 0).
 # ---------------------------------------------------------------------------
-_TF_MAP: Dict[str, Tuple[str, str, str, str]] = {
-    "1m":  ("1m",  "5m",  "15m", "1h"),
-    "5m":  ("5m",  "15m", "1h",  "4h"),
-    "15m": ("15m", "1h",  "4h",  "1d"),
-    "30m": ("30m", "1h",  "4h",  "1d"),
-    "1h":  ("1h",  "4h",  "1d",  "1d"),
-    "4h":  ("4h",  "1d",  "1d",  "1w"),
-    "1d":  ("1d",  "1d",  "1w",  "1w"),
-    "1w":  ("1w",  "1w",  "1w",  "1w"),
+_TF_TO_FIELD: Dict[str, str] = {
+    "1m": "candles_1m",
+    "3m": "candles_3m",
+    "5m": "candles_5m",
+    "15m": "candles_15m",
+    "30m": "candles_30m",
+    "1h": "candles_1h",
+    "4h": "candles_4h",
+    "1d": "candles_1d",
+    "1w": "candles_1w",
+}
+# TF 순위(분) — strict-higher/lower 판정용.
+_TF_RANK: Dict[str, int] = {
+    "1m": 1, "3m": 3, "5m": 5, "15m": 15, "30m": 30,
+    "1h": 60, "4h": 240, "1d": 1440, "1w": 10080,
+}
+# HTF 앵커 — primary 보다 strict-higher 인 것만 native 필드에 실 TF 로 적재(항상).
+_HTF_ANCHORS: Tuple[str, ...] = ("15m", "1h", "4h", "1d")
+# 저TF native series — primary 보다 strict-lower 인 것만, load_low_tf ON 시 적재.
+_LOW_TFS: Tuple[str, ...] = ("1m", "3m", "5m")
+# 필드별 슬라이스 봉수(indicator warmup 충분치). primary 필드는 slot_primary(100) 사용.
+_FIELD_BARS: Dict[str, int] = {
+    "candles_1m": 200, "candles_3m": 200, "candles_5m": 200,
+    "candles_15m": 100, "candles_1h": 60, "candles_4h": 60, "candles_1d": 100,
 }
 _ENRICHED_PERIOD_BY_TF: Dict[str, str] = {
     "1m": "5m",
+    "3m": "5m",
     "5m": "5m",
     "15m": "15m",
     "30m": "30m",
@@ -149,6 +177,28 @@ _ENRICHED_PERIOD_BY_TF: Dict[str, str] = {
     "1d": "1d",
     "1w": "1d",
 }
+
+
+def _backtest_load_low_tf(config_value: bool) -> bool:
+    """저TF(1m/3m/5m) native 슬롯 적재 여부. default = config.load_low_tf(기본 False → 구 거동
+    byte-identical). env CRYPTO_BACKTEST_LOAD_LOW_TF 설정 시 override(CLI 편의). ON 이면 scalp
+    엔진(Scalp1m/3m/Day5m)이 15m 폴백 대신 native 저TF 슬롯을 소비(라이브 parity)."""
+    raw = os.getenv("CRYPTO_BACKTEST_LOAD_LOW_TF")
+    if raw is None:
+        return bool(config_value)
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _resolve_context_tfs(primary_tf: str, load_low_tf: bool) -> List[str]:
+    """primary 외 적재할 context TF 목록(실 TF). HTF 앵커=strict-higher, 저TF=strict-lower(옵션).
+
+    앵커와 저TF 는 primary 기준 disjoint(strict 비교)라 dedup 불필요 · primary 자신은 제외된다.
+    """
+    p_rank = _TF_RANK[primary_tf]
+    tfs: List[str] = [tf for tf in _HTF_ANCHORS if _TF_RANK[tf] > p_rank]
+    if load_low_tf:
+        tfs += [tf for tf in _LOW_TFS if _TF_RANK[tf] < p_rank]
+    return tfs
 
 # Warmup candles: first N primary bars are skipped to let EMA(50) stabilise
 _WARMUP_BARS = 100
@@ -254,6 +304,11 @@ class BacktestConfig:
     # btc.d/basis/김프 등 live 네트워크 성분은 daily_bias(fetch_live_market_data=False)로 제외.
     dynamic_regime: bool = False
     regime_reference_symbol: str = "BTCUSDT"
+    # P4 Slice-3b (2026-07-07) backtest-live 저TF parity. True → 1m/3m/5m native 캔들을
+    # candles_1m/3m/5m 슬롯에 적재(닫힌 봉만, no-lookahead) → scalp 엔진(Scalp1m/3m/Day5m)이
+    # 15m 폴백 대신 native 저TF 를 소비(라이브 동형). default False = 구 거동 byte-identical
+    # (데이터 로드 비용·기존 백테 재현성 보존). env CRYPTO_BACKTEST_LOAD_LOW_TF 로도 override.
+    load_low_tf: bool = False
 
 
 @dataclass
@@ -301,59 +356,72 @@ def _engine_id(engine) -> str:
 
 def _build_snapshot(
     symbol: str,
+    primary_tf: str,
     primary_candles: List[Candle],
     i: int,
-    higher_tf_data: Dict[str, List[Candle]],
-    tf_slots: Tuple[str, str, str, str],
+    context_tf_data: Dict[str, List[Candle]],
 ) -> MarketSnapshot:
-    """Build a MarketSnapshot at bar i without lookahead bias.
+    """Build a MarketSnapshot at bar i without lookahead bias (live semantic parity).
 
     primary_candles[:i+1] are available (inclusive of current bar i).
-    Higher-TF candles: only those whose close_time <= primary_candles[i].timestamp.
+    ``context_tf_data`` maps *real* TF key(예 "1h") → 그 TF 전체 캔들. 각 필드에는 자기 실 TF 를
+    담는다: primary 는 native 필드(candles_{primary_tf}), context TF 는 자기 native 필드.
+
+    닫힌-봉 경계(2벌 — 정직 서술):
+    - **HTF 앵커**(primary 보다 높은 TF): ``bar.timestamp + tf_delta <= current_ts``(primary 봉 i
+      **open** 기준) — pre-existing 보수 semantics 유지(라이브 대비 ≤1봉 보수, 변경 금지).
+    - **저TF**(``_LOW_TFS``, primary 보다 낮은 TF): 경계 = primary 봉 i **close**(=open+primary_delta).
+      백테 결정 시점은 봉 i close 인데 open 기준이면 저TF 가 최대 1 primary봉 stale — bar i 내부에서
+      닫힌 저TF 봉은 결정 시점에 실재 정보이므로 포함이 진짜 라이브 패리티(lookahead 아님, lead
+      REFUTE 검증). 미래 봉(bar i close 이후 닫힘)은 여전히 미포함.
     """
     current_bar = primary_candles[i]
     current_ts = current_bar.timestamp
+    # 저TF 경계 = primary 봉 i close 시각(open + primary TF duration).
+    bar_i_close = current_ts + timedelta(minutes=_TF_RANK[primary_tf])
+    p_rank = _TF_RANK[primary_tf]
 
-    # Primary slot (candles_15m): last 100 primary bars up to and including i
+    # Primary slot: last 100 primary bars up to and including i (native 필드에 배치)
     slot_primary = primary_candles[max(0, i - 99): i + 1]
 
-    def _higher_slice(tf_key: str, count: int) -> List[Candle]:
-        if tf_key == tf_slots[0]:
-            # Same as primary — use primary slice
-            return slot_primary[-count:]
-        bars = higher_tf_data.get(tf_key, [])
+    def _ctx_slice(tf_key: str, count: int) -> List[Candle]:
+        bars = context_tf_data.get(tf_key, [])
         if not bars:
             return []
-        # lookahead fix (2026-06-07 lookahead sweep, S0): HTF 바는 open+tf_duration 에 '닫힌다'.
-        # 과거 `b.timestamp < current_ts`(open time)는 current_ts 를 **포함하는 forming HTF 바**
-        # (종가=미래)를 끼워넣어 백테를 인플레했다 — 15m primary 의 3/4 바가 미완성 1h 바를 봄.
-        # live(_drop_forming_bar)는 닫힌 바만 쓰므로 parity 도 깨졌었다. tf_duration 을 바 간격으로
-        # 도출(문자열파싱 불필요)해 **닫힌 바만**(open+tf_delta ≤ current_ts) 포함.
+        # lookahead fix (2026-06-07 lookahead sweep, S0): 봉은 open+tf_duration 에 '닫힌다'.
+        # 과거 `b.timestamp < current_ts`(open time)는 current_ts 를 **포함하는 forming 봉**(종가=미래)
+        # 을 끼워넣어 백테를 인플레했다. tf_duration 을 바 간격으로 도출해 **닫힌 바만** 포함.
+        # cutoff: HTF=bar i open(보수, pre-existing) / 저TF=bar i close(결정시점 패리티 — docstring).
+        cutoff = bar_i_close if _TF_RANK[tf_key] < p_rank else current_ts
         if len(bars) >= 2:
             tf_delta = bars[1].timestamp - bars[0].timestamp
-            eligible = [b for b in bars if b.timestamp + tf_delta <= current_ts]
+            eligible = [b for b in bars if b.timestamp + tf_delta <= cutoff]
         else:
-            eligible = [b for b in bars if b.timestamp < current_ts]  # 단일 바 폴백
+            eligible = [b for b in bars if b.timestamp < cutoff]  # 단일 바 폴백
         return eligible[-count:] if eligible else []
 
-    # Deduplicate slots that share the same TF key
-    tf_1h_key  = tf_slots[1]
-    tf_4h_key  = tf_slots[2]
-    tf_1d_key  = tf_slots[3]
+    # 필드별 캔들 배치(각 필드 = 실 TF). primary → native 필드, context TF → native 필드.
+    candles_by_field: Dict[str, List[Candle]] = {
+        _TF_TO_FIELD[primary_tf]: list(slot_primary),
+    }
+    for tf_key in context_tf_data:
+        field = _TF_TO_FIELD[tf_key]
+        candles_by_field[field] = _ctx_slice(tf_key, _FIELD_BARS.get(field, 60))
 
-    candles_1h = _higher_slice(tf_1h_key, 60)
-    candles_4h = _higher_slice(tf_4h_key, 60)   # 4h 60봉 = 10일
-    candles_1d = _higher_slice(tf_1d_key, 100)  # 일목 필요 78봉(52+26) + 여유
-
-    _bt_vs = _bt_vol_state_obj(candles_1h)  # AB-0026/0028 D1
+    _bt_vs = _bt_vol_state_obj(candles_by_field.get("candles_1h", []))  # AB-0026/0028 D1
     return MarketSnapshot(
         symbol=symbol,
         mark_price=current_bar.close,
         funding_rate=0.0,
-        candles_15m=list(slot_primary),
-        candles_1h=list(candles_1h),
-        candles_4h=tuple(candles_4h),
-        candles_1d=tuple(candles_1d),
+        candles_15m=candles_by_field.get("candles_15m", []),
+        candles_1h=candles_by_field.get("candles_1h", []),
+        candles_4h=candles_by_field.get("candles_4h", ()),
+        candles_1d=candles_by_field.get("candles_1d", ()),
+        candles_1m=candles_by_field.get("candles_1m", ()),
+        candles_3m=candles_by_field.get("candles_3m", ()),
+        candles_5m=candles_by_field.get("candles_5m", ()),
+        candles_30m=candles_by_field.get("candles_30m", ()),
+        candles_1w=candles_by_field.get("candles_1w", ()),
         open_interest_change_pct=None,
         long_short_ratio=None,
         liquidation_usdt=None,
@@ -417,17 +485,17 @@ def _closed_higher_slice(
 
 def _build_reference_snapshot(
     symbol: str,
+    primary_tf: str,
     primary_candles: List[Candle],
     candle_timestamps: List[datetime],
     current_ts: datetime,
-    higher_tf_data: Dict[str, List[Candle]],
-    tf_slots: Tuple[str, str, str, str],
+    context_tf_data: Dict[str, List[Candle]],
 ) -> Optional[MarketSnapshot]:
     """Build a reference-symbol snapshot without looking past current_ts."""
     ref_i = _find_candle_index_at_or_before(candle_timestamps, current_ts)
     if ref_i is None:
         return None
-    return _build_snapshot(symbol, primary_candles, ref_i, higher_tf_data, tf_slots)
+    return _build_snapshot(symbol, primary_tf, primary_candles, ref_i, context_tf_data)
 
 
 def _apply_enriched_point(
@@ -864,11 +932,15 @@ class BacktestSimulator:
             inner = [e for e in base_engines if _engine_id(e) in config.enabled_engines]
         self._second_entry.attach_inner_engines(inner)
 
-        if config.primary_tf not in _TF_MAP:
-            raise ValueError(f"Unsupported primary_tf '{config.primary_tf}'. Valid: {sorted(_TF_MAP)}")
+        if config.primary_tf not in _TF_TO_FIELD:
+            raise ValueError(
+                f"Unsupported primary_tf '{config.primary_tf}'. Valid: {sorted(_TF_TO_FIELD)}"
+            )
 
-        tf_slots = _TF_MAP[config.primary_tf]
-        primary_tf, tf_1h, tf_4h, tf_1d = tf_slots
+        primary_tf = config.primary_tf
+        # P4 Slice-3b: primary 외 적재할 context TF(실 TF) — HTF 앵커(strict-higher) + 저TF(옵션).
+        _load_low_tf = _backtest_load_low_tf(config.load_low_tf)
+        context_tfs = _resolve_context_tfs(primary_tf, _load_low_tf)
 
         logger.info("Backtest start: %s / %s, %d years", config.symbol, config.primary_tf, config.years)
 
@@ -895,24 +967,21 @@ class BacktestSimulator:
             series=enriched_series,
         )
 
-        # Download higher-TF candles (deduplicate same TF)
-        higher_tf_data: Dict[str, List[Candle]] = {}
-        unique_higher = set()
-        for tf_key in (tf_1h, tf_4h, tf_1d):
-            if tf_key != primary_tf and tf_key not in unique_higher:
-                unique_higher.add(tf_key)
-                logger.info("Loading higher TF: %s", tf_key)
-                higher_tf_data[tf_key] = load_candles(config.symbol, tf_key, config.years)
+        # Download context-TF candles (실 TF 키로 적재 — 각 필드 native TF 배치용)
+        context_tf_data: Dict[str, List[Candle]] = {}
+        for tf_key in context_tfs:
+            logger.info("Loading context TF: %s", tf_key)
+            context_tf_data[tf_key] = load_candles(config.symbol, tf_key, config.years)
 
         alt_gate_ref_symbol = str(config.alt_gate_reference_symbol or "BTCUSDT").upper()
         btc_primary_candles: List[Candle] = []
         btc_primary_timestamps: List[datetime] = []
-        btc_higher_tf_data: Dict[str, List[Candle]] = {}
+        btc_context_tf_data: Dict[str, List[Candle]] = {}
         if config.apply_alt_gate:
             if config.symbol.upper() == alt_gate_ref_symbol:
                 btc_primary_candles = primary_candles
                 btc_primary_timestamps = [c.timestamp for c in primary_candles]
-                btc_higher_tf_data = higher_tf_data
+                btc_context_tf_data = context_tf_data
             else:
                 try:
                     logger.info(
@@ -926,9 +995,9 @@ class BacktestSimulator:
                         config.years,
                     )
                     btc_primary_timestamps = [c.timestamp for c in btc_primary_candles]
-                    for tf_key in unique_higher:
-                        logger.info("Loading alt_gate reference higher TF: %s/%s", alt_gate_ref_symbol, tf_key)
-                        btc_higher_tf_data[tf_key] = load_candles(
+                    for tf_key in context_tfs:
+                        logger.info("Loading alt_gate reference context TF: %s/%s", alt_gate_ref_symbol, tf_key)
+                        btc_context_tf_data[tf_key] = load_candles(
                             alt_gate_ref_symbol,
                             tf_key,
                             config.years,
@@ -941,7 +1010,7 @@ class BacktestSimulator:
                     )
                     btc_primary_candles = []
                     btc_primary_timestamps = []
-                    btc_higher_tf_data = {}
+                    btc_context_tf_data = {}
 
         balance = config.initial_balance
         open_position: Optional[_OpenPosition] = None
@@ -1106,7 +1175,7 @@ class BacktestSimulator:
                 if start_h <= candle.timestamp.hour <= end_h:
                     continue
 
-            snapshot = _build_snapshot(config.symbol, primary_candles, i, higher_tf_data, tf_slots)
+            snapshot = _build_snapshot(config.symbol, primary_tf, primary_candles, i, context_tf_data)
             enriched_point = enriched_series.at_or_before(
                 candle.timestamp,
                 max_age_ms=enriched_max_age_ms,
@@ -1200,11 +1269,11 @@ class BacktestSimulator:
                 else:
                     btc_snapshot = _build_reference_snapshot(
                         alt_gate_ref_symbol,
+                        primary_tf,
                         btc_primary_candles,
                         btc_primary_timestamps,
                         candle.timestamp,
-                        btc_higher_tf_data,
-                        tf_slots,
+                        btc_context_tf_data,
                     )
                 try:
                     gate_result = evaluate_alt_gate(best_signal, snapshot, btc_snapshot)
