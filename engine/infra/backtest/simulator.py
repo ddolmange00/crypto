@@ -25,6 +25,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import math
+import os
 import tempfile
 import threading
 from bisect import bisect_left, bisect_right
@@ -94,6 +95,35 @@ from engine.decide.signal.multi_tf.day_15m_signal import Day15mSignalEngine
 from engine.decide.signal.auxiliary_booster import compute_auxiliary_boost
 
 logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# P4 Slice-3a (2026-07-07) — fill 정직화(백테 수익 과대평가 축소, 진입/체결을 줄이는 방향만).
+# 셋 다 default ON(보수 기본). =0 시 각각 구 낙관 거동으로 rollback.
+# ---------------------------------------------------------------------------
+def _backtest_next_open_entry_enabled() -> bool:
+    """진입 체결가 = 신호 확정 봉 close(구 낙관) 대신 **다음 봉 open**(라이브 next-bar market
+    fill parity). default ON. =0 → 구 exact-close 진입."""
+    return os.getenv("CRYPTO_BACKTEST_NEXT_OPEN_ENTRY", "1").strip().lower() \
+        not in ("0", "false", "no", "off", "")
+
+
+def _backtest_conservative_fill_enabled() -> bool:
+    """TP 체결 판정을 touch(등호포함, 구 낙관) → **penetration**(지정가 관통 요구)으로 보수화.
+    SL 은 touch 유지(스톱마켓은 touch 가 현실적 = 더 잘 발화하는 쪽이 보수). default ON. =0 → 구 touch."""
+    return os.getenv("CRYPTO_BACKTEST_CONSERVATIVE_FILL", "1").strip().lower() \
+        not in ("0", "false", "no", "off", "")
+
+
+def _backtest_fill_penetration() -> float:
+    """TP 지정가 관통 요구 delta(fraction). default 1bp(0.0001) — 보수 최소값(Stage-2 튜닝 대상).
+    체결가는 TP 지정가 유지 — delta 는 '체결 여부' 판정에만 적용."""
+    raw = os.getenv("CRYPTO_BACKTEST_FILL_PENETRATION_BPS", "1")
+    try:
+        return max(0.0, float(raw)) / 10_000.0
+    except (TypeError, ValueError):
+        return 0.0001
+
 
 # ---------------------------------------------------------------------------
 # Timeframe mapping: primary_tf → (tf_for_15m_slot, tf_for_1h_slot, tf_for_4h_slot, tf_for_1d_slot)
@@ -430,6 +460,7 @@ def _try_close_position(
     pos: _OpenPosition,
     candle: Candle,
     fee_rate: float,
+    tp_pen: float = 0.0,
 ) -> Optional[ClosedTrade]:
     """Evaluate one candle against an open position.
 
@@ -437,23 +468,26 @@ def _try_close_position(
     Intra-bar priority:
     - Bearish candle (close < open): SL checked first for longs (short favoured TP first)
     - Bullish candle (close > open): TP checked first for longs (long favoured)
+
+    ``tp_pen`` (P4 Slice-3a): TP 지정가 관통 요구 delta(fraction). >0 이면 touch(등호) 대신
+    penetration 을 요구해 TP 체결을 보수화한다(limit 성 체결만). SL 은 touch 유지(=0 미적용).
     """
     is_bullish = candle.close >= candle.open
 
     if pos.side == "long":
         if is_bullish:
             # TP priority
-            return _long_tp_priority(pos, candle, fee_rate)
+            return _long_tp_priority(pos, candle, fee_rate, tp_pen)
         else:
             # SL priority
-            return _long_sl_priority(pos, candle, fee_rate)
+            return _long_sl_priority(pos, candle, fee_rate, tp_pen)
     else:  # short
         if is_bullish:
             # SL priority for shorts on bullish candle
-            return _short_sl_priority(pos, candle, fee_rate)
+            return _short_sl_priority(pos, candle, fee_rate, tp_pen)
         else:
             # TP priority for shorts on bearish candle
-            return _short_tp_priority(pos, candle, fee_rate)
+            return _short_tp_priority(pos, candle, fee_rate, tp_pen)
 
 
 def _make_closed_trade(
@@ -540,12 +574,16 @@ def _long_tp_priority(
     pos: _OpenPosition,
     candle: Candle,
     fee_rate: float,
+    tp_pen: float = 0.0,
 ) -> Optional[ClosedTrade]:
-    """Bullish candle: TP checked before SL for long positions."""
-    if not pos.tp1_hit and candle.high >= pos.take_profit_1:
+    """Bullish candle: TP checked before SL for long positions.
+
+    P4 Slice-3a: TP 는 지정가 ``×(1+tp_pen)`` 관통을 요구(penetration, 보수). SL 은 touch 유지.
+    """
+    if not pos.tp1_hit and candle.high >= pos.take_profit_1 * (1.0 + tp_pen):
         return _handle_long_tp1(pos, candle, fee_rate)
 
-    if pos.tp1_hit and candle.high >= pos.take_profit_2:
+    if pos.tp1_hit and candle.high >= pos.take_profit_2 * (1.0 + tp_pen):
         qty = pos.quantity_remaining
         return _make_closed_trade(pos, pos.take_profit_2, candle.timestamp, "tp2", qty, fee_rate)
 
@@ -560,16 +598,20 @@ def _long_sl_priority(
     pos: _OpenPosition,
     candle: Candle,
     fee_rate: float,
+    tp_pen: float = 0.0,
 ) -> Optional[ClosedTrade]:
-    """Bearish candle: SL checked before TP for long positions."""
+    """Bearish candle: SL checked before TP for long positions.
+
+    P4 Slice-3a: SL 은 touch 유지(보수). TP 는 지정가 ``×(1+tp_pen)`` 관통 요구.
+    """
     if candle.low <= pos.stop_loss:
         qty = pos.quantity_remaining
         return _make_closed_trade(pos, pos.stop_loss, candle.timestamp, "sl", qty, fee_rate)
 
-    if not pos.tp1_hit and candle.high >= pos.take_profit_1:
+    if not pos.tp1_hit and candle.high >= pos.take_profit_1 * (1.0 + tp_pen):
         return _handle_long_tp1(pos, candle, fee_rate)
 
-    if pos.tp1_hit and candle.high >= pos.take_profit_2:
+    if pos.tp1_hit and candle.high >= pos.take_profit_2 * (1.0 + tp_pen):
         qty = pos.quantity_remaining
         return _make_closed_trade(pos, pos.take_profit_2, candle.timestamp, "tp2", qty, fee_rate)
 
@@ -580,12 +622,16 @@ def _short_tp_priority(
     pos: _OpenPosition,
     candle: Candle,
     fee_rate: float,
+    tp_pen: float = 0.0,
 ) -> Optional[ClosedTrade]:
-    """Bearish candle: TP checked before SL for short positions."""
-    if not pos.tp1_hit and candle.low <= pos.take_profit_1:
+    """Bearish candle: TP checked before SL for short positions.
+
+    P4 Slice-3a: TP 는 지정가 ``×(1−tp_pen)`` 관통을 요구(short 대칭, 보수). SL 은 touch 유지.
+    """
+    if not pos.tp1_hit and candle.low <= pos.take_profit_1 * (1.0 - tp_pen):
         return _handle_short_tp1(pos, candle, fee_rate)
 
-    if pos.tp1_hit and candle.low <= pos.take_profit_2:
+    if pos.tp1_hit and candle.low <= pos.take_profit_2 * (1.0 - tp_pen):
         qty = pos.quantity_remaining
         return _make_closed_trade(pos, pos.take_profit_2, candle.timestamp, "tp2", qty, fee_rate)
 
@@ -600,16 +646,20 @@ def _short_sl_priority(
     pos: _OpenPosition,
     candle: Candle,
     fee_rate: float,
+    tp_pen: float = 0.0,
 ) -> Optional[ClosedTrade]:
-    """Bullish candle: SL checked before TP for short positions."""
+    """Bullish candle: SL checked before TP for short positions.
+
+    P4 Slice-3a: SL 은 touch 유지(보수). TP 는 지정가 ``×(1−tp_pen)`` 관통 요구.
+    """
     if candle.high >= pos.stop_loss:
         qty = pos.quantity_remaining
         return _make_closed_trade(pos, pos.stop_loss, candle.timestamp, "sl", qty, fee_rate)
 
-    if not pos.tp1_hit and candle.low <= pos.take_profit_1:
+    if not pos.tp1_hit and candle.low <= pos.take_profit_1 * (1.0 - tp_pen):
         return _handle_short_tp1(pos, candle, fee_rate)
 
-    if pos.tp1_hit and candle.low <= pos.take_profit_2:
+    if pos.tp1_hit and candle.low <= pos.take_profit_2 * (1.0 - tp_pen):
         qty = pos.quantity_remaining
         return _make_closed_trade(pos, pos.take_profit_2, candle.timestamp, "tp2", qty, fee_rate)
 
@@ -658,6 +708,8 @@ class BacktestSimulator:
         self.last_ev_blocked: int = 0        # EV<0(is_negative_ev) 로 제외된 진입 수
         self.last_risk_blocked: int = 0      # RiskEngine.evaluate_order deny 로 제외된 진입 수
         self.last_risk_block_reasons: Dict[str, int] = {}  # deny 사유(상위 1개) 집계
+        # P4 Slice-3a: 최근 run 의 fill 모델(next-open/penetration 적용 여부) — 리포트 표기용.
+        self.last_fill_model: Dict[str, str] = {}
 
     def get_last_gate_rejections(self) -> Dict[str, int]:
         """Return alt_gate rejection counts from the latest run."""
@@ -680,6 +732,8 @@ class BacktestSimulator:
             "ev_blocked": self.last_ev_blocked,
             "risk_blocked": self.last_risk_blocked,
             "risk_block_reasons": dict(self.last_risk_block_reasons),
+            # P4 Slice-3a: fill 모델(진입 next-open / TP penetration) 적용 여부.
+            "fill_model": dict(self.last_fill_model),
         }
 
     def get_last_enriched_validation(self) -> dict:
@@ -793,6 +847,14 @@ class BacktestSimulator:
         self.last_ev_blocked = 0
         self.last_risk_blocked = 0
         self.last_risk_block_reasons = {}
+
+        # P4 Slice-3a: fill 정직화 플래그(run 시작 시 1회 read — 재현성·overhead 최소화).
+        _next_open_entry = _backtest_next_open_entry_enabled()
+        _tp_pen = _backtest_fill_penetration() if _backtest_conservative_fill_enabled() else 0.0
+        self.last_fill_model = {
+            "entry": "next_open" if _next_open_entry else "signal_close",
+            "tp_fill": (f"penetration({_tp_pen * 10_000:.1f}bp)" if _tp_pen > 0 else "touch"),
+        }
 
         # preset 활성 엔진만 inner로 사용 — 비활성 엔진 시그널이 2차로 새는 것 방지
         base_engines = [e for e in self._engines if e is not self._second_entry]
@@ -1014,7 +1076,7 @@ class BacktestSimulator:
 
             # ---- Step 1b: Try close ----
             if open_position is not None:
-                closed = _try_close_position(open_position, candle, config.fee_rate)
+                closed = _try_close_position(open_position, candle, config.fee_rate, _tp_pen)
                 if closed is not None:
                     balance += closed.pnl_usdt
                     closed_trades.append(closed)
@@ -1257,7 +1319,18 @@ class BacktestSimulator:
             applied_leverage = lev_decision.leverage
 
             # Position sizing
-            entry = best_signal.entry_price
+            # P4 Slice-3a: 진입 체결가 = 신호 확정 봉 close(구 낙관) 대신 **다음 봉 open**(라이브
+            # next-bar market fill parity — 체결 과대평가 축소). 신호 결정은 봉 i(close)까지 정보로
+            # 확정, 체결만 봉 i+1 open 으로 미룬다(no-lookahead: i+1 open 은 결정에 안 쓰이고 fill 가에만).
+            # 마지막 봉 신호는 다음 봉이 없어 미진입(fill 불가). SL/TP 좌표는 신호 유지 → 아래
+            # risk_per_unit/RR/사이징/청산버퍼가 실체결가(entry) 기준으로 자연 재산출된다. entry_time
+            # 은 신호(결정) 봉 유지(구 거동 — 진입가만 교체). env=0 시 구 exact-close.
+            if _next_open_entry:
+                if i + 1 >= total_bars:
+                    continue
+                entry = primary_candles[i + 1].open
+            else:
+                entry = best_signal.entry_price
             sl    = best_signal.stop_loss
 
             if sl <= 0:

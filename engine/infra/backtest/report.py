@@ -33,6 +33,11 @@ def print_report(
     print(f"  Max leverage  : {config.max_leverage}x")
     print(f"  Fee rate      : {config.fee_rate * 100:.3f}%/side")
     print(f"  Alt-gate      : {'on' if config.apply_alt_gate else 'off'}")
+    # P4 Slice-3a: fill 모델(진입 next-open / TP penetration) 표기 — 낙관 편향 축소 적용 여부 가시화.
+    fill_model = (spine_gate_stats or {}).get("fill_model") or {}
+    if fill_model:
+        print(f"  Fill model    : entry={fill_model.get('entry', '?')}  "
+              f"tp={fill_model.get('tp_fill', '?')}")
     print(thin)
 
     if gate_rejections:

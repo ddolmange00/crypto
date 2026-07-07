@@ -100,6 +100,25 @@ def is_paper_resting_sim_enabled() -> bool:
     return raw.strip().lower() not in {"0", "false", "no", "off", ""}
 
 
+def _paper_resting_conservative_fill_enabled() -> bool:
+    """P4 Slice-3a (2026-07-07): resting LIMIT cross 판정을 등호포함 touch(구 낙관) →
+    **penetration**(지정가 관통 요구)으로 보수화. 페이퍼 leg2 체결 과대평가(touch=낙관, probe-a
+    확정) 축소. 체결가는 limit 유지(maker 정합) — penetration 은 cross '판정'에만 적용.
+    default ON. =0/false/no/off → 기존 touch(롤백)."""
+    raw = os.getenv("CRYPTO_PAPER_RESTING_CONSERVATIVE_FILL", "1")
+    return raw.strip().lower() not in {"0", "false", "no", "off", ""}
+
+
+def _paper_resting_penetration() -> float:
+    """P4 Slice-3a: resting cross penetration delta(fraction). default 1bp(0.0001) — 보수 최소값
+    (Stage-2 튜닝 대상). BUY 는 mark < limit×(1−pen), SELL 은 mark > limit×(1+pen) 일 때만 체결."""
+    raw = os.getenv("CRYPTO_PAPER_RESTING_PENETRATION_BPS", "1")
+    try:
+        return max(0.0, float(raw)) / 10_000.0
+    except (TypeError, ValueError):
+        return 0.0001
+
+
 @dataclass
 class _RestingOrder:
     """미체결 post-only LIMIT (paper resting). monitor tick 이 mark cross 로 체결/취소."""
@@ -486,7 +505,9 @@ class PaperBroker(Broker):
         """resting post-only LIMIT 을 *현재 tick mark* 로 cross 평가 → 체결(positions 병합).
 
         ⚠️ lookahead 금지: 판정은 호출자가 넘긴 현재가(mark_prices) 만 사용(미래 캔들/종가 X).
-        cross: BUY → mark ≤ limit(가격이 내려와 지정가 도달) / SELL → mark ≥ limit. 체결가=limit(슬리피지 0,
+        cross(P4 Slice-3a, default penetration): BUY → mark < limit×(1−pen) / SELL → mark > limit×(1+pen)
+        — 지정가를 pen(기본 1bp)만큼 관통해야 체결. env CRYPTO_PAPER_RESTING_CONSERVATIVE_FILL=0 → 구
+        touch(BUY mark ≤ limit / SELL mark ≥ limit, 등호 포함) 복원. 체결가=limit(슬리피지 0,
         기존 LIMIT fill 과 동형). reduce_only resting 은 없음(진입 전용) → _open_or_add_* 만. 반환=체결 결과 목록.
         """
         if not self._resting_orders:
@@ -500,16 +521,28 @@ class PaperBroker(Broker):
         except Exception:  # noqa: BLE001 — kill 조회 실패는 보수적으로 체결 진행 안 함
             return []
         filled: List[OrderResult] = []
+        # P4 Slice-3a: cross 판정 보수화 플래그(tick 1회 read — resting 루프 밖). ON 이면 등호포함
+        # touch 대신 penetration 요구(체결 과대평가 축소). OFF(=0) 시 구 touch 등호 포함.
+        _conservative = _paper_resting_conservative_fill_enabled()
+        _pen = _paper_resting_penetration() if _conservative else 0.0
         with self._position_guard():
             for coid, ro in list(self._resting_orders.items()):
                 req = ro.request
                 mark = mark_prices.get(req.symbol)
                 if mark is None or mark <= 0:
                     continue
-                if req.side == OrderSide.BUY:
-                    cross = mark <= ro.limit_price
+                if _conservative:
+                    # penetration: 지정가를 delta 만큼 관통해야 체결(touch 낙관 제거).
+                    if req.side == OrderSide.BUY:
+                        cross = mark < ro.limit_price * (1.0 - _pen)
+                    else:
+                        cross = mark > ro.limit_price * (1.0 + _pen)
                 else:
-                    cross = mark >= ro.limit_price
+                    # 구 touch(등호 포함) — env=0 rollback.
+                    if req.side == OrderSide.BUY:
+                        cross = mark <= ro.limit_price
+                    else:
+                        cross = mark >= ro.limit_price
                 if not cross:
                     continue
                 # ⭐ 검수보완 ②: 고아 차단. paper resting = ladder leg2(add-only) → parent 포지션이

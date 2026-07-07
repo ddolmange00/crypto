@@ -89,10 +89,55 @@ def test_resting_fill_blends_avg_entry(tmp_path, monkeypatch):
     b = _broker(tmp_path)
     _open_parent(b, mark=100.0)                  # leg1 MARKET 100(슬리피지)
     b.submit_order(_limit(OrderSide.BUY, 98.0), 100.0)  # leg2 resting 98
-    b.simulate_resting_fills({"BTCUSDT": 98.0})
+    b.simulate_resting_fills({"BTCUSDT": 97.9})   # P4 Slice-3a: 98 관통(penetration default) → 체결
     pos = b.positions["BTCUSDT"]
     assert pos.quantity == pytest.approx(0.02)
+    # 체결가=limit(98) 유지 → blend 평단은 mark 무관 ≈(100+98)/2.
     assert pos.entry_price == pytest.approx(99.0, abs=0.05)  # ≈(100+98)/2, leg1 슬리피지 허용
+
+
+# ── P4 Slice-3a: cross 판정 보수화(touch → penetration) ─────────────
+def test_resting_touch_no_fill_under_penetration(tmp_path, monkeypatch):
+    """default(conservative ON): mark==limit 등호 touch 는 미체결(관통 필요)."""
+    monkeypatch.setenv("CRYPTO_PAPER_RESTING_SIM_ENABLED", "1")
+    monkeypatch.delenv("CRYPTO_PAPER_RESTING_CONSERVATIVE_FILL", raising=False)
+    monkeypatch.delenv("CRYPTO_PAPER_RESTING_PENETRATION_BPS", raising=False)
+    b = _broker(tmp_path)
+    _open_parent(b)                                       # long parent
+    b.submit_order(_limit(OrderSide.BUY, 98.0), 100.0)    # leg2 resting @98
+    assert b.simulate_resting_fills({"BTCUSDT": 98.0}) == []   # 98==98 touch → 미체결
+    assert len(b.resting_orders()) == 1                        # resting 유지
+
+
+def test_resting_penetration_fills(tmp_path, monkeypatch):
+    """default: 지정가를 delta 관통하면 체결(BUY mark<limit, SELL mark>limit)."""
+    monkeypatch.setenv("CRYPTO_PAPER_RESTING_SIM_ENABLED", "1")
+    monkeypatch.delenv("CRYPTO_PAPER_RESTING_CONSERVATIVE_FILL", raising=False)
+    monkeypatch.delenv("CRYPTO_PAPER_RESTING_PENETRATION_BPS", raising=False)
+    # long: 98 관통(97.9<97.99)
+    b = _broker(tmp_path)
+    _open_parent(b, side=OrderSide.BUY, mark=100.0)
+    b.submit_order(_limit(OrderSide.BUY, 98.0), 100.0)
+    filled = b.simulate_resting_fills({"BTCUSDT": 97.9})
+    assert len(filled) == 1 and filled[0].fill.price == pytest.approx(98.0)  # 체결가=limit
+    # short: 102 관통(102.1>102.01)
+    b2 = _broker(tmp_path)
+    _open_parent(b2, side=OrderSide.SELL, mark=100.0)
+    b2.submit_order(_limit(OrderSide.SELL, 102.0), 100.0)
+    assert b2.simulate_resting_fills({"BTCUSDT": 102.0}) == []   # 102==102 touch → 미체결
+    filled2 = b2.simulate_resting_fills({"BTCUSDT": 102.1})
+    assert len(filled2) == 1 and filled2[0].fill.price == pytest.approx(102.0)
+
+
+def test_resting_conservative_off_touch_fills(tmp_path, monkeypatch):
+    """env=0 rollback: 구 touch(등호 포함) 동작 — mark==limit 체결."""
+    monkeypatch.setenv("CRYPTO_PAPER_RESTING_SIM_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_PAPER_RESTING_CONSERVATIVE_FILL", "0")
+    b = _broker(tmp_path)
+    _open_parent(b)
+    b.submit_order(_limit(OrderSide.BUY, 98.0), 100.0)
+    filled = b.simulate_resting_fills({"BTCUSDT": 98.0})   # 98<=98 구 touch → 체결
+    assert len(filled) == 1 and filled[0].fill.price == pytest.approx(98.0)
 
 
 def test_short_resting_cross(tmp_path, monkeypatch):
@@ -193,7 +238,7 @@ def test_f9b_paper_leg2_blended_liq_violation_cancels(tmp_path, monkeypatch):
     monkeypatch.setenv("CRYPTO_LEG2_REARM_REVALIDATION_ENABLED", "1")
     b = _broker(tmp_path)
     _addon_parent_and_leg2(b, leg2_sl=92.0)   # blended 평단(≈100) 기준 SL 92 → 청산버퍼 위반
-    filled = b.simulate_resting_fills({"BTCUSDT": 100.0})   # 100<=100 cross
+    filled = b.simulate_resting_fills({"BTCUSDT": 99.9})   # P4 Slice-3a: 100 관통 → cross
     assert filled == []                        # 위반 → 체결거부
     assert not b.resting_orders()              # 취소(영구잔존 방지)
     assert b.positions["BTCUSDT"].quantity == pytest.approx(1.0)  # leg2 미병합(parent 유지)
@@ -204,7 +249,7 @@ def test_f9b_paper_leg2_env_off_skips_revalidation(tmp_path, monkeypatch):
     monkeypatch.setenv("CRYPTO_LEG2_REARM_REVALIDATION_ENABLED", "0")  # F9-b skip
     b = _broker(tmp_path)
     _addon_parent_and_leg2(b, leg2_sl=92.0)   # 동일 위반이지만 재검증 skip
-    filled = b.simulate_resting_fills({"BTCUSDT": 100.0})
+    filled = b.simulate_resting_fills({"BTCUSDT": 99.9})   # P4 Slice-3a: 100 관통 → cross
     assert len(filled) == 1                    # env=0 → 재검증 미적용 → 정상 체결
     assert b.positions["BTCUSDT"].quantity == pytest.approx(2.0)
 
@@ -214,6 +259,6 @@ def test_f9b_paper_leg2_safe_sl_fills_normally(tmp_path, monkeypatch):
     monkeypatch.setenv("CRYPTO_LEG2_REARM_REVALIDATION_ENABLED", "1")
     b = _broker(tmp_path)
     _addon_parent_and_leg2(b, leg2_sl=98.0)   # SL 여유(sl_dist 2%) → 청산버퍼 통과
-    filled = b.simulate_resting_fills({"BTCUSDT": 100.0})
+    filled = b.simulate_resting_fills({"BTCUSDT": 99.9})   # P4 Slice-3a: 100 관통 → cross
     assert len(filled) == 1                    # 위반 아님 → 정상 체결
     assert b.positions["BTCUSDT"].quantity == pytest.approx(2.0)

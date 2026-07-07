@@ -95,8 +95,8 @@ def test_thesis_cut_parent_flat_rejects_and_cancels_leg2(tmp_path, monkeypatch):
     b.submit_order(OrderRequest(symbol="BTCUSDT", side=OrderSide.SELL, quantity=0.01,
                                 reduce_only=True), 100.0)
     assert "BTCUSDT" not in b.positions  # parent flat
-    # leg2 가격 도달(98≤98 cross) — 그러나 parent 부재 → 고아 체결거부 + resting 제거
-    filled = b.simulate_resting_fills({"BTCUSDT": 98.0})
+    # leg2 가격 도달(P4 Slice-3a: 97.9 로 98 관통) — 그러나 parent 부재 → 고아 체결거부 + resting 제거
+    filled = b.simulate_resting_fills({"BTCUSDT": 97.9})
     assert filled == []                       # 죽은 테제 물타기 차단
     assert not b.resting_orders()             # 고아 영구잔존 방지(store 정리)
     assert "BTCUSDT" not in b.positions       # 고아 신규진입 안 생김
@@ -108,7 +108,7 @@ def test_thesis_alive_parent_present_leg2_fills(tmp_path, monkeypatch):
     b.submit_order(OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.01), 100.0)
     b.submit_order(OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.01,
                                 order_type=OrderType.LIMIT, price=98.0, post_only=True), 100.0)
-    filled = b.simulate_resting_fills({"BTCUSDT": 98.0})
+    filled = b.simulate_resting_fills({"BTCUSDT": 97.9})   # P4 Slice-3a: 98 관통 → cross
     assert len(filled) == 1                    # 테제 생존 → 계획된 평단 체결
     assert not b.resting_orders()
     assert b.positions["BTCUSDT"].quantity == pytest.approx(0.02)  # leg1+leg2 병합
