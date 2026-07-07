@@ -102,3 +102,8 @@
 - **P5-② rate governor**(`330edf7`) · **P3-⑤ DD peak 영속+taper**(`2f675b7` — Fable REFUTE 단위/경계/min 증명) · **P4-3a fill 정직화**(`203265c` — next-open·penetration 4방향 보수 검산) · **P5-④ funnel 상류 6지점**(`fc343fd`) · **P5-⑤ kill 과민 완화**(`6bac51a` — entry_only 공집합 의미론 lead 승인).
 - **P5 캠페인 완주** — F3·F6·F7·F10 + 계약 명문화 전건 해소. 전 라운드 S0=0, 최종 전건 pytest PASS(6127), 봇 재기동 반영.
 - 잔여 로드맵: P3-④(by_strategy 성적표 데이터 축적 대기)·P3-⑥ F4(다심볼 확장 트리거 defer) · P4 Slice-2(scenario 경유 — Fable 설계 필요)·Slice-3b(저TF 슬롯·_TF_MAP) · P6(F5 Protocol·F8 락 통합·F11 거대함수 — opportunistic).
+
+## 루프 9회차 — P4 Slice-3b (2026-07-07)
+- TF 필드 시맨틱 정합(candles_*=실 TF — L1 게이트 오판정 latent 뿌리 제거) + 저TF 네이티브 슬롯(기본 OFF byte-identical) + LTF 경계=bar close 승격(결정시점 패리티, lookahead 아님 — REFUTE 수기 재구성 검증) + 3m interval.
+- 검수: lookahead REFUTE 전 벡터 기각·indie 클린. 기록(S3): byte-identical 테스트는 대수 동치로 성립(순환 지적 수용) · _FIELD_BARS 4h/1d 개수 라이브와 스왑(pre-existing) · candles tuple→list(무해).
+- P4 잔여 = Slice-2(scenario 좌표 경유) 단독.
