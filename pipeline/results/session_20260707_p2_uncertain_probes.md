@@ -96,3 +96,9 @@
 
 ### 완료 게이트
 - lead 최종 전체 pytest: **EXIT=0, F/E 마커 0**.
+
+## 루프 7~8회차 — P5 완주 + P3-⑤ + P4-3a (2026-07-07)
+
+- **P5-② rate governor**(`330edf7`) · **P3-⑤ DD peak 영속+taper**(`2f675b7` — Fable REFUTE 단위/경계/min 증명) · **P4-3a fill 정직화**(`203265c` — next-open·penetration 4방향 보수 검산) · **P5-④ funnel 상류 6지점**(`fc343fd`) · **P5-⑤ kill 과민 완화**(`6bac51a` — entry_only 공집합 의미론 lead 승인).
+- **P5 캠페인 완주** — F3·F6·F7·F10 + 계약 명문화 전건 해소. 전 라운드 S0=0, 최종 전건 pytest PASS(6127), 봇 재기동 반영.
+- 잔여 로드맵: P3-④(by_strategy 성적표 데이터 축적 대기)·P3-⑥ F4(다심볼 확장 트리거 defer) · P4 Slice-2(scenario 경유 — Fable 설계 필요)·Slice-3b(저TF 슬롯·_TF_MAP) · P6(F5 Protocol·F8 락 통합·F11 거대함수 — opportunistic).
