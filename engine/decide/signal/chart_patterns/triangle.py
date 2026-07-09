@@ -12,16 +12,13 @@ from __future__ import annotations
 from typing import Any, List, Optional, Tuple
 
 from engine.observe.analysis.indicators import find_swing_highs, find_swing_lows
-from engine.decide.signal.chart_patterns.base import ChartPatternEngine, PatternResult
+from engine.decide.signal.chart_patterns.base import ChartPatternEngine, PatternResult, _TP1_FRAC, _TP2_FRAC, _SWING_LR
 
-_SWING_LR = 3
 _WINDOW = 45                 # 삼각형 형성 관측 윈도우(봉)
 _MIN_PTS = 3                 # 추세선 최소 swing 점수
 _FLAT_SLOPE_ATR = 0.05       # |기울기|(ATR/bar) < 이값 = 평탄
 _TREND_SLOPE_ATR = 0.05      # |기울기| ≥ 이값 = 추세선(상승/하락)
 _SL_BUFFER_ATR = 0.5
-_TP1_FRAC = 0.6
-_TP2_FRAC = 1.0
 
 
 def _slope_per_bar(points: List[Tuple[int, float]]) -> Optional[float]:

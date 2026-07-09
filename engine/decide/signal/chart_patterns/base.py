@@ -21,6 +21,14 @@ from engine.observe.analysis.technical import wilder_atr
 from engine.observe.scanner.market_data import MarketSnapshot
 from engine.decide.signal.trend_pullback import TradeSignal
 
+# 측정목표(measured move) TP 비율 — 패턴 높이/깊이/pole_move 대비 TP1=60%, TP2=100% 투영.
+# 5개 서브클래스(double/head_shoulders/wedge_cup/triangle/breakout) 공통 SSOT.
+_TP1_FRAC = 0.6
+_TP2_FRAC = 1.0
+
+# swing 좌우 봉수(15m 견고성) — find_swing_highs/lows 좌우 lookback. 5개 서브클래스 공통(전부 3).
+_SWING_LR = 3
+
 
 @dataclass(frozen=True)
 class PatternResult:
