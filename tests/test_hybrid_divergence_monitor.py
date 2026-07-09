@@ -100,18 +100,25 @@ def test_freeze_blocks_pre_tp_trail_when_divergent(tmp_path, monkeypatch):
     """divergent tick: PRE_TP_TRAIL(SL ratchet) freeze — SL 안 변함."""
     monkeypatch.setenv("CRYPTO_PRE_TP_PROFIT_TRAIL_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_PRE_TP_TRAIL_TRIGGER_R", "0.5")
-    monkeypatch.setenv("CRYPTO_PRE_TP_TRAIL_ATR_MULT", "2.0")
     settings = _settings(tmp_path)
     broker = PaperBroker(settings)
     _open_long(broker, "BTCUSDT", 0.01, 100.0, stop_loss=99.0, take_profit=110.0)
     pos = broker.positions["BTCUSDT"]
     sl_before = pos.stop_loss
     monitor = PositionMonitor(broker, settings, RiskEngine(settings))
-    # mark=100.8(+0.8R ≥0.5 → 정상이면 trail), divergent → freeze → SL 불변
+    # mark=100.8(+0.8R ≥0.5 → 정상이면 구조 스윙 trail 발동), divergent → freeze → SL 불변.
+    # 캔들(스윙로우 100.5)을 실제로 공급해 freeze 부재 시 trail 이 발동할 조건을 갖춘다
+    # → 이 assertion 이 freeze 게이트를 실제로 검증(false-comfort 방지).
+    _C = type("C", (), {})
+    _cs = []
+    for _ in range(45):
+        _c = _C(); _c.low = 100.5; _c.high = 105.0; _c.open = _c.close = 102.0
+        _cs.append(_c)
     state = build_divergence_state("BTCUSDT", 100.8, 99.5)  # 130bps divergent
     assert state.is_divergent
     monitor.check_and_act(
         {"BTCUSDT": 100.8}, atr_by_symbol={"BTCUSDT": 0.1},
+        candles_by_symbol={"BTCUSDT": tuple(_cs)},
         divergence_state_by_symbol={"BTCUSDT": state},
     )
     assert pos.stop_loss == sl_before  # freeze — SL ratchet 안 됨

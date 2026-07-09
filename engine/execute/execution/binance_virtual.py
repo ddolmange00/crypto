@@ -909,6 +909,7 @@ class BinanceFuturesVirtualBroker(Broker):
                             "scenario_type": getattr(p, "scenario_type", "") or "",
                             # S4 (전략층): 소유 태그 persist(재시작 보존).
                             "strategy_id": getattr(p, "strategy_id", "") or "",
+                            "entry_score": int(getattr(p, "entry_score", 0) or 0),  # E 승격 타점(영속)
                             "fire_mode": getattr(p, "fire_mode", "") or "",
                         }
                         for sym, p in self._positions.items()
@@ -1144,6 +1145,7 @@ class BinanceFuturesVirtualBroker(Broker):
                     scenario_type=str(meta.get("scenario_type", "") or ""),
                     # S4 (전략층): 소유 태그 복원(구버전 meta = 키 없음 → "" 하위호환).
                     strategy_id=str(meta.get("strategy_id", "") or ""),
+                    entry_score=int(meta.get("entry_score", 0) or 0),  # E 승격 타점(reconcile 영속)
                     fire_mode=str(meta.get("fire_mode", "") or ""),
                 )
             except (TypeError, ValueError) as exc:
@@ -1216,6 +1218,7 @@ class BinanceFuturesVirtualBroker(Broker):
                     scenario_type=str(meta.get("scenario_type", "") or ""),
                     # S4 (전략층): 소유 태그 복원(구버전 meta = 키 없음 → "" 하위호환).
                     strategy_id=str(meta.get("strategy_id", "") or ""),
+                    entry_score=int(meta.get("entry_score", 0) or 0),  # E 승격 타점(reconcile 영속)
                     fire_mode=str(meta.get("fire_mode", "") or ""),
                 )
             except (TypeError, ValueError) as exc:
@@ -2813,6 +2816,7 @@ class BinanceFuturesVirtualBroker(Broker):
                         scenario_type=getattr(request, "scenario_type", "") or "",
                         # S4 (전략층): 발화 소유 태그 복사(첫 진입만).
                         strategy_id=getattr(request, "strategy_id", "") or "",
+                        entry_score=int(getattr(request, "entry_score", 0) or 0),  # E 승격 타점 게이트
                         fire_mode=getattr(request, "fire_mode", "") or "",
                     )
                 else:
@@ -2864,6 +2868,7 @@ class BinanceFuturesVirtualBroker(Broker):
                 scenario_type=getattr(request, "scenario_type", "") or "",
                 # S4 (전략층): 발화 소유 태그 복사(첫 진입만).
                 strategy_id=getattr(request, "strategy_id", "") or "",
+                entry_score=int(getattr(request, "entry_score", 0) or 0),  # E 승격 타점 게이트
                 fire_mode=getattr(request, "fire_mode", "") or "",
             )
             return

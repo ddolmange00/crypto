@@ -79,6 +79,12 @@ Before planning or changing code in a new session:
 
 ## Owner Intent / Architecture-First Rule
 
+> ⭐ **예시≠근본 (대표님 2026-07-09, 최우선):** 대표님이 든 예시는 **예시일 뿐이다.** 그 예시 문자·수치·
+> 변수명 안에서만 사고하지 마라 — **왜 그 예시를 들었는지(근본 의도)를 먼저 떠올려라.** 대표님은 변수명이
+> 안 떠올라서, 개념을 전달하려고 예시를 든다. 예시를 그대로 구현하면 근본을 놓친다. 예시 뒤의 *이유*를
+> 잡아 그 근본을 충족하는 최선을 설계하라(예시는 그 근본의 한 샘플·evidence vector). 이건 모든 예시·
+> 전략명·수치·사례 해석의 상위 규칙이다. [[feedback_example_is_not_the_root]]
+
 대표님이 드는 예시·전략명·코인 사고·진입/청산 사례 = **의도 설명용 샘플**. 명시적 "이 예시만 구현"이
 아닌 한, 목표는 예시 하나가 아니라 **예시를 포함하는 큰 틀**이다. Before implementation, state or record:
 

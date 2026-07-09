@@ -110,6 +110,32 @@ def test_promotion_already_swing_blocked():
     assert mgr.check_promotion(pos, mark) is False
 
 
+def test_promotion_score_gate_blocks_low_entry_score(monkeypatch):
+    """E(2026-07-09) 타점 게이트: entry_score < 임계면 승격 제외(수익·추세 충족해도)."""
+    monkeypatch.setenv("CRYPTO_PROMOTION_MIN_SCORE", "70")
+    mgr = StyleManager(_make_settings())
+    pos = _make_long_pos(entry_price=65000.0, trade_style="scalp")
+    pos.entry_score = 50  # < 70 = 저품질 진입
+    assert mgr.check_promotion(pos, 65000.0 * 1.016, trend="bullish") is False
+
+
+def test_promotion_score_gate_passes_high_entry_score(monkeypatch):
+    """E 타점 게이트: entry_score ≥ 임계 + 수익·추세 → 승격."""
+    monkeypatch.setenv("CRYPTO_PROMOTION_MIN_SCORE", "70")
+    mgr = StyleManager(_make_settings())
+    pos = _make_long_pos(entry_price=65000.0, trade_style="scalp")
+    pos.entry_score = 80  # ≥ 70 = 고품질 진입
+    assert mgr.check_promotion(pos, 65000.0 * 1.016, trend="bullish") is True
+
+
+def test_promotion_score_gate_default_off_byte_identical(monkeypatch):
+    """default 임계 0 → 타점 게이트 무효(기존 거동 보존). entry_score 0 이어도 승격."""
+    monkeypatch.delenv("CRYPTO_PROMOTION_MIN_SCORE", raising=False)
+    mgr = StyleManager(_make_settings())
+    pos = _make_long_pos(entry_price=65000.0, trade_style="scalp")  # entry_score default 0
+    assert mgr.check_promotion(pos, 65000.0 * 1.016, trend="bullish") is True
+
+
 # ── promote_to_swing ──────────────────────────────────────────────────────────
 
 def test_promote_to_swing_long(monkeypatch):
@@ -561,3 +587,24 @@ def test_s4b_scalp_still_blocked_from_pyramid():
     pos = _make_long_pos(trade_style="scalp", pyramid_legs=0)
     result, qty = mgr.check_pyramid(pos, 65000.0 * 1.015)
     assert result is False and qty == 0.0
+
+
+def test_entry_score_survives_disk_restore():
+    """E 타점 영속(researcher 정합조건): entry_score 가 deserialize(재시작 복원) 후 보존 +
+    구버전 디스크(키 없음) → 0 하위호환. 누락 시 재시작 후 승격 게이트 오판."""
+    from engine.execute.execution.paper_broker import PaperBroker
+    _d = PaperBroker._deserialize_position
+    p = _d({"symbol": "BTCUSDT", "quantity": 0.1, "entry_price": 65000.0, "entry_score": 80})
+    assert p.entry_score == 80
+    p_old = _d({"symbol": "BTCUSDT", "quantity": 0.1, "entry_price": 65000.0})  # 구버전 키 없음
+    assert p_old.entry_score == 0
+
+
+def test_promotion_min_score_inf_nan_guard(monkeypatch):
+    """quant REFUTE S3: CRYPTO_PROMOTION_MIN_SCORE=inf/nan/음수 → 0(게이트 무효, int(inf) crash 회피)."""
+    from engine.execute.execution.style_manager import promotion_min_score
+    for bad in ("inf", "-inf", "nan", "-5", "abc", ""):
+        monkeypatch.setenv("CRYPTO_PROMOTION_MIN_SCORE", bad)
+        assert promotion_min_score() == 0, f"{bad} → 0 방어 실패"
+    monkeypatch.setenv("CRYPTO_PROMOTION_MIN_SCORE", "70.5")
+    assert promotion_min_score() == 70  # 유효 소수 → int

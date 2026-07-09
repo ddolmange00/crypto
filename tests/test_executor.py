@@ -40,6 +40,44 @@ def _sizing_setup(tmp_path):
     return executor, signal, ctx
 
 
+def test_size_scale_scales_budget_and_combined_mult_invariant(tmp_path, monkeypatch):
+    """SIZE 노브 회귀방지(2026-07-08 2-lens REFUTE 적발): kelly-ON(기본)에서 SIZE 가 상쇄되면 안 됨.
+    버그(kelly base=effective)면 kelly_factor=risk_pct/effective 로 size_scale 만큼 축소돼
+    risk_budget 의 effective 와 상쇄 → SIZE 무효. 수정(kelly base=unscaled) 검증:
+    (1) combined_mult(kelly_factor 포함)은 size_scale 에 **불변**(상쇄면 cm3<cm1),
+    (2) _position_size 는 size_scale 로 **선형 스케일**(risk-bound 구간)."""
+    monkeypatch.setenv("CRYPTO_FEE_EDGE_GATE_ENABLED", "0")
+    monkeypatch.setenv("CRYPTO_STOP_FLOOR_ENABLED", "0")
+    monkeypatch.setenv("CRYPTO_KELLY_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_KELLY_MIN_SAMPLE", "20")
+    hist = [2.0] * 14 + [-1.0] * 6           # p=0.7,b=2 → f*=0.55 → positive-edge kelly_factor>1
+    grade = type("G", (), {"grade": "B"})()
+    sig = TradeSignal(symbol="BTCUSDT", side="long", entry_price=100, stop_loss=90,
+                      take_profit_1=105, take_profit_2=110, reason="t", analysis_score=85)
+
+    def _exec(scale):
+        s = Settings(paper_order_log=tmp_path / f"o{scale}.jsonl", size_scale=scale).validate()
+        b = PaperBroker(s)
+        return Executor(s, b, RiskEngine(s)), b
+
+    e1, b1 = _exec(1.0)
+    e3, b3 = _exec(3.0)
+    ctx1 = RiskContext(equity=b1.cash_balance, open_positions=b1.positions, mark_prices={"BTCUSDT": 100})
+    ctx3 = RiskContext(equity=b3.cash_balance, open_positions=b3.positions, mark_prices={"BTCUSDT": 100})
+
+    # (1) combined_mult 은 size_scale 에 불변 — 상쇄 버그면 cm3 = cm1/3 로 작아짐
+    cm1 = e1._compute_combined_mult(sig, ctx1, None, grade, 1.0, 1.0, hist)
+    cm3 = e3._compute_combined_mult(sig, ctx3, None, grade, 1.0, 1.0, hist)
+    assert cm1 == pytest.approx(cm3)
+    assert cm1 > 1.0                          # positive-edge kelly path 실제 탐(무의미 통과 아님)
+
+    # (2) risk-bound(stop 10%·leverage 20 → notional 여유): SIZE 3× → 포지션 3×
+    q1 = e1._position_size(sig, ctx1, 20, size_multiplier=1.0)
+    q3 = e3._position_size(sig, ctx3, 20, size_multiplier=1.0)
+    assert q1 > 0
+    assert q3 == pytest.approx(3.0 * q1)
+
+
 def test_position_size_zero_multiplier_returns_zero(tmp_path):
     """IMP-308 S1: size_multiplier<=0(kelly no-entry 등) → 0 qty(skip). 이전엔 1.0 뒤집힘 버그."""
     executor, signal, ctx = _sizing_setup(tmp_path)

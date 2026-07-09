@@ -61,6 +61,24 @@ def _coerce(v: Any) -> float:
         return 0.0
 
 
+def _swing_extreme(candles: Any, n: int, is_long: bool) -> Optional[float]:
+    """최근 n봉 스윙 극값 — long=min(low)(지지선), short=max(high)(저항선). 부족/이상 시 None.
+
+    apply_structural_stop(진입 시점)과 compute_structural_trail_candidate(보유 중 트레일)의
+    공용 스윙 탐지 SSOT — 이원화 방지(대표님 도리 ③).
+    """
+    cs = list(candles or ())
+    if len(cs) < n:
+        return None
+    window = cs[-n:]
+    try:
+        if is_long:
+            return min(_coerce(c.low) for c in window)
+        return max(_coerce(c.high) for c in window)
+    except (AttributeError, ValueError):
+        return None
+
+
 def apply_structural_stop(
     signal: Any, candles: Any, atr: Optional[float],
 ) -> Tuple[Any, Optional[str]]:
@@ -86,19 +104,9 @@ def apply_structural_stop(
     from engine.execute.execution.trade_style_policy import get_style_sl_geometry
     _geo = get_style_sl_geometry(getattr(signal, "trade_style", None))
 
-    cs = list(candles or ())
     n = max(2, int(round(_lookback() * _geo.lookback_mult)))  # S3: scalp ×1.0 → 무변
-    if len(cs) < n:
-        return signal, None
-    window = cs[-n:]
-    try:
-        if is_long:
-            swing = min(_coerce(c.low) for c in window)
-        else:
-            swing = max(_coerce(c.high) for c in window)
-    except (AttributeError, ValueError):
-        return signal, None
-    if swing <= 0:
+    swing = _swing_extreme(candles, n, is_long)  # 공용 SSOT (거동보존 추출)
+    if swing is None or swing <= 0:
         return signal, None
 
     buf = max(0.0, _coerce(atr)) * _atr_buffer() * _geo.width_mult  # S3: scalp ×1.0 → 무변
@@ -147,3 +155,35 @@ def apply_structural_stop(
     except (TypeError, ValueError):
         return signal, None
     return new_signal, detail
+
+
+def compute_structural_trail_candidate(
+    position: Any, candles: Any, atr: Optional[float],
+) -> Optional[float]:
+    """보유 중 구조 트레일 SL candidate — 최근 스윙 극값 ∓ ATR버퍼 (ratchet 은 호출자 몫).
+
+    대표님 2026-07-08: ATR mark-추종 트레일("팍 쪼임") 대신 **새 지지선(스윙로우)** 기반 트레일.
+    "밑에서 횡보하다 기존 손절선보다 위에 새 지지선 생기면 그 위로 적당한 버퍼 두고 끌어올림."
+    apply_structural_stop(진입)과 동일 스윙 SSOT(_swing_extreme)·style geometry 재사용 — 이원화 X.
+    진입 시점 structural_stop 이 초기 넓은 스톱을 잡고, 이 함수가 보유 중 새 스윙 형성 시 상향.
+
+    Returns: candidate SL(호출자가 ratchet-only 로 적용). 산출 불가 시 None(호출자 ATR fallback).
+    """
+    from engine.execute.execution.base import PositionSide
+    side = str(getattr(position, "side", "") or "")
+    _sv = getattr(position, "side", None)
+    is_long = (_sv == PositionSide.LONG) or side.lower().endswith("long")
+    if not (is_long or (_sv == PositionSide.SHORT) or side.lower().endswith("short")):
+        return None
+    a = max(0.0, _coerce(atr))
+    if a <= 0:
+        return None
+    from engine.execute.execution.trade_style_policy import get_style_sl_geometry
+    _geo = get_style_sl_geometry(getattr(position, "trade_style", None))
+    n = max(2, int(round(_lookback() * _geo.lookback_mult)))
+    swing = _swing_extreme(candles, n, is_long)
+    if swing is None or swing <= 0:
+        return None
+    buf = a * _atr_buffer() * _geo.width_mult
+    cand = (swing - buf) if is_long else (swing + buf)
+    return cand if cand > 0 else None

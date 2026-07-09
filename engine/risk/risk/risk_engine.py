@@ -634,7 +634,7 @@ class RiskEngine:
                 sym_mult = float(self._settings.symbol_risk_multiplier.get(
                     request.symbol.upper(), 1.0
                 ))
-            max_risk = context.equity * self._settings.max_risk_per_trade_pct * sym_mult
+            max_risk = context.equity * self._settings.effective_max_risk_per_trade_pct * sym_mult
             if risk_amount > max_risk + 1e-8:
                 reasons.append("Order risk exceeds per-trade risk cap")
 
@@ -722,7 +722,7 @@ class RiskEngine:
                 sym_mult = float(self._settings.symbol_risk_multiplier.get(
                     request.symbol.upper(), 1.0
                 ))
-            max_risk = context.equity * self._settings.max_risk_per_trade_pct * sym_mult
+            max_risk = context.equity * self._settings.effective_max_risk_per_trade_pct * sym_mult
             if risk_amount > max_risk + 1e-8:
                 reasons.append("Order risk exceeds per-trade risk cap")
 

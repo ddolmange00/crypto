@@ -301,6 +301,27 @@ def apply_persona_to_signal(signal: Any, snap: Any) -> Tuple[Any, Optional[str]]
         tp2_mult=tp2_m,
         min_tp1_r=_env_float("CRYPTO_PERSONA_MIN_TP1_R", 1.0),
     )
+    # SL 조임 금지 — 고정 거동(대표님 2026-07-08 방식 확정, env 토글 아님):
+    # persona 는 구조 지지선 기반 넓은 스톱을 *좁히지 않는다*. persona 재산출 SL 이 원본 엔진 SL
+    # 보다 좁으면(진입 쪽으로 당기면) persona 전체를 skip 하고 원본(넓은) SL+TP geometry 를 유지한다.
+    # persona 가 SL 을 *넓히는* 통과 분기(SWING_TREND 2.0×ATR 등)는 정상 적용 — 이 게이트는 조임만
+    # 차단한다(통과 분기의 TP 는 persona TP 로 재산출되며 이 게이트 범위 밖).
+    # 근거 = 타이트 스톱 payoff 0.54 vs 넓은 스톱 1.27(2026-07-08 실측). 안전 가드: 원본이 sane
+    # 범위(≤MAX_SL_PCT, 파라미터)로 넓을 때만 보존 — 원본이 cap 초과(degenerate/near-zero SL 포함)면
+    # fall-through 시켜 persona 가 5% cap 을 적용하게 한다(over-wide 원본 방어).
+    orig_sl = float(getattr(signal, "stop_loss", 0) or 0)
+    _entry = float(getattr(signal, "entry_price", 0) or 0)
+    if orig_sl > 0 and _entry > 0:
+        _narrower = (sl > orig_sl) if is_long else (sl < orig_sl)
+        _max_sl_pct = _env_float("CRYPTO_PERSONA_MAX_SL_PCT", 0.05)
+        _orig_sane = abs(_entry - orig_sl) / _entry <= _max_sl_pct
+        if _narrower and _orig_sane:
+            logger.info(
+                "PERSONA SL 조임거부 %s side=%s persona=%s SL %.6f→%.6f — 원본(넓은) 유지",
+                getattr(signal, "symbol", "?"), getattr(signal, "side", "?"),
+                persona, orig_sl, sl,
+            )
+            return signal, None
     # SL/TP 가 NaN / 무한 / inverted 면 원본 보존
     if not (sl > 0 and tp1 > 0 and tp2 > 0):
         return signal, None

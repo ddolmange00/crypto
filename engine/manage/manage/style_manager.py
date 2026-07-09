@@ -89,6 +89,20 @@ def promotion_floor_min_r() -> float:
     return v if (math.isfinite(v) and v >= 0) else 0.5  # Codex S2: nan/음수 방어
 
 
+def promotion_min_score() -> int:
+    """E(대표님 2026-07-09) 승격 "타점" 게이트 — 진입 시점 analysis_score(Position.entry_score) 최소 임계.
+    저품질 진입(낮은 방향-편향 confluence)은 스윙 승격 제외. **default 0 = 게이트 무효(기존 거동 보존)** —
+    대표님이 env 로 상향(예 70=A급). 관례값+forward 튜닝(load-bearing 아님). nan/inf/음수 방어
+    (promotion_floor_min_r 패턴 일관 — int(inf) OverflowError 회피, quant REFUTE S3)."""
+    try:
+        f = float(os.getenv("CRYPTO_PROMOTION_MIN_SCORE", "0"))
+    except (TypeError, ValueError):
+        return 0
+    if not math.isfinite(f) or f < 0:  # nan/±inf/음수 → 0(게이트 무효)
+        return 0
+    return int(f)
+
+
 class StyleManager:
     """단타/스윙 스타일 전환 및 추매 관리."""
 
@@ -126,7 +140,12 @@ class StyleManager:
         if profit_pct < self._settings.scalp_to_swing_min_profit_pct:
             return False
 
-        # ⭐ Gap1 — 추세전환 확인 게이트 (default OFF: 기존 수익률-only 동작 보존).
+        # ⭐ E(대표님 2026-07-09) 타점 게이트 — 진입 품질(entry_score=진입시점 analysis_score) 최소 임계
+        # 미만이면 승격 제외("타점 좋으면 스윙 전환"). default 임계 0=무효(기존 거동 보존). getattr-safe.
+        if int(getattr(position, "entry_score", 0) or 0) < promotion_min_score():
+            return False
+
+        # ⭐ Gap1 — 추세전환 확인 게이트 (default ON: 추세가 포지션 방향과 일치할 때만 승격).
         if require_trend_flip_for_promotion():
             favored = "bullish" if position.side.value == "long" else "bearish"
             if trend != favored:
@@ -335,7 +354,11 @@ class StyleManager:
         return True
 
     def check_pyramid(self, position, mark_price: float) -> Tuple[bool, float]:
-        """추매(불타기) 가능 여부 + 수량 반환.
+        """⚠️ DEPRECATED(2026-07-09): 불타기 결정 SSOT = `pyramiding_engine.evaluate_addon`(대표님 4조건).
+        이 %-profit 트리거는 이원화 제거로 **프로덕션 미호출**(monitor 는 evaluate_addon 사용). 테스트/표시
+        (commands_state swing_pyramid_*)만 잔존 — 후속 정리 대상(S3). 신규 소비 금지.
+
+        추매(불타기) 가능 여부 + 수량 반환.
 
         S4-b: SWING 뿐 아니라 DAY 도 추매 대상(구식엔 SWING 만이라 DAY 가 추세 추매서 누락). 추매 임계·
         leg 비율(swing_pyramid_*)은 day 공유(day 전용값은 P5 cohort). 추매는 profit_pct·max_legs 게이트.

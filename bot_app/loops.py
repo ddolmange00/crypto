@@ -1488,6 +1488,20 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
             except Exception as _cc_exc:  # noqa: BLE001 — observe 사이드카, 모니터 무영향
                 logger.debug("monitor closed-close build failed: %s", _cc_exc)
 
+            # 구조 트레일(pre-TP) 캔들 사이드카 — 같은 _monitor_snaps 에서 15m 캔들 추출(추가 fetch 0).
+            # position_monitor 가 pre_tp_profit_trail 로 넘겨 최근 스윙로우 기반 트레일 산출(대표님 2026-07-08).
+            _candles_by_symbol: Dict[str, Any] = {}
+            try:
+                for _snap in _monitor_snaps:
+                    _c15 = getattr(_snap, "candles_15m", None)
+                    if _c15:
+                        _candles_by_symbol[str(_snap.symbol).upper()] = _c15
+            except Exception as _cbs_exc:  # noqa: BLE001 — 트레일 사이드카, 모니터 무영향
+                logger.debug("monitor candles build failed: %s", _cbs_exc)
+
+            # 불타기 뉴스 게이트(악재면 차단만) — daily_bias verdict 전역 캐시(state.py, lock 하 read).
+            with _state_lock:
+                _monitor_news_verdict = getattr(_state, "daily_bias_verdict", None)
             actions = monitor.check_and_act(
                 mark_prices,
                 atr_by_symbol=_atr_by_symbol or None,
@@ -1495,6 +1509,8 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
                 vol_state_by_symbol=_vol_state_by_symbol or None,
                 mss_4h_by_symbol=_mss_4h_by_symbol or None,
                 closed_close_by_symbol=_closed_close_by_symbol or None,
+                candles_by_symbol=_candles_by_symbol or None,
+                news_verdict=_monitor_news_verdict,
                 # H2: freeze/TP skip 은 authority=hybrid 일 때만(mark=testnet 좌표). 그 외 None.
                 divergence_state_by_symbol=(
                     _divergence_state_by_symbol if _price_authority() == "hybrid" else None

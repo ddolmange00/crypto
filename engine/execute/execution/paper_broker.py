@@ -432,6 +432,7 @@ class PaperBroker(Broker):
                 scenario_type=getattr(request, "scenario_type", "") or "",
                 # S4 (전략층): 발화 소유 태그 복사(첫 진입만 — pyramid/leg2 는 leg1 태그 보존).
                 strategy_id=getattr(request, "strategy_id", "") or "",
+                entry_score=int(getattr(request, "entry_score", 0) or 0),  # E 승격 타점 게이트
                 fire_mode=getattr(request, "fire_mode", "") or "",
             )
             return
@@ -478,6 +479,7 @@ class PaperBroker(Broker):
                 scenario_type=getattr(request, "scenario_type", "") or "",
                 # S4 (전략층): 발화 소유 태그 복사(첫 진입만 — pyramid/leg2 는 leg1 태그 보존).
                 strategy_id=getattr(request, "strategy_id", "") or "",
+                entry_score=int(getattr(request, "entry_score", 0) or 0),  # E 승격 타점 게이트
                 fire_mode=getattr(request, "fire_mode", "") or "",
             )
             return
@@ -756,6 +758,7 @@ class PaperBroker(Broker):
                             "scenario_type": getattr(p, "scenario_type", "") or "",
                             # S4 (전략층): 소유 태그 persist(재시작 보존 — max_concurrent 집계/귀속).
                             "strategy_id": getattr(p, "strategy_id", "") or "",
+                            "entry_score": int(getattr(p, "entry_score", 0) or 0),  # E 승격 타점(영속)
                             "fire_mode": getattr(p, "fire_mode", "") or "",
                         }
                         for sym, p in self._positions.items()
@@ -847,6 +850,7 @@ class PaperBroker(Broker):
             scenario_type=d.get("scenario_type", "") or "",
             # S4 (전략층): 구버전 디스크 = 키 없음 → ""(미태깅, 하위호환 — 캡 집계서 미집계).
             strategy_id=d.get("strategy_id", "") or "",
+            entry_score=int(d.get("entry_score", 0) or 0),  # E 승격 타점(구버전 키없음→0 하위호환)
             fire_mode=d.get("fire_mode", "") or "",
         )
 

@@ -395,7 +395,7 @@ def test_add_partial_submits_market_buy(monkeypatch, tmp_path):
 def test_add_partial_disabled_by_env(monkeypatch, tmp_path):
     monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "j.jsonl"))
     monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
-    monkeypatch.delenv("CRYPTO_ADDON_ENABLED", raising=False)
+    monkeypatch.setenv("CRYPTO_ADDON_ENABLED", "0")  # default ON(2026-07-09) → 명시 OFF 로 disabled 검증
     broker = _MockBroker(OrderStatus.FILLED)
     risk = _RiskEngineStub()
     ex = ActionExecutor(broker, kill_switch_check=lambda action: False, risk_engine=risk)

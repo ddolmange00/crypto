@@ -95,6 +95,11 @@ class Settings:
     max_same_direction_positions: int = 4   # RC3: 1→4 방향당캡 완화(BTC롱+ETH롱 등 동시 롱 허용=등급차등 다중진입)
     max_order_notional_pct: float = 0.25
     max_risk_per_trade_pct: float = 0.015
+    # 진입 magnitude 노브 (대표님 2026-07-08): CRYPTO_SIZE_SCALE(1~100, default 10). size_scale=값/10
+    # → default 10=1.0×(현행), 100=10×. 시드 비율은 병목 아님(정확한 진입·관리가 수익 결정) → 스케일업
+    # 허용. base max_risk(≤5% 검증)에 곱해 executor·risk_engine 공통 SSOT(effective_max_risk_per_trade_pct)로
+    # 소비 → 이원화 없음. 하드 레일(notional·청산버퍼·leverage·kill)은 이 하류에서 별도 enforce(SIZE 로 못 뚫음).
+    size_scale: float = 1.0
     max_daily_loss_pct: float = 0.03
     max_consecutive_losses: int = 3
     min_liquidation_buffer_pct: float = 0.05
@@ -310,6 +315,14 @@ class Settings:
     # OFF 면 기존(취약) 동작 = 신호가로 MARKET 체결(체결가≠평가가 desync 재발).
     entry_live_mark_reprice_enabled: bool = True
 
+    @property
+    def effective_max_risk_per_trade_pct(self) -> float:
+        """SIZE 노브 적용 실효 per-trade risk = base(≤5% 검증) × size_scale(=CRYPTO_SIZE_SCALE/10).
+        executor(_position_size·kelly base·ladder)·risk_engine(risk cap 검증) 공통 SSOT — 이 하나만
+        곱해 전 사이징 경로가 SIZE 를 일관 반영(이원화 방지). 하드 레일(notional/청산버퍼/leverage/kill)은
+        이 값 하류에서 별도 enforce → SIZE 로 못 뚫음."""
+        return self.max_risk_per_trade_pct * self.size_scale
+
     def validate(self) -> "Settings":
         mode = self.mode.lower()
         if mode not in ALLOWED_MODES:
@@ -341,6 +354,10 @@ class Settings:
             raise ConfigurationError("Max risk per trade percent must be in (0, 1)")
         if self.max_risk_per_trade_pct > 0.05:
             raise ConfigurationError("Max risk per trade must not exceed 5% (0.05)")
+        # SIZE 노브(대표님 2026-07-08): base(≤5%)에 곱하는 스케일. CRYPTO_SIZE_SCALE 1~100 → /10 = [0.1, 10].
+        # base 는 여전히 ≤5% 검증(위) — SIZE 는 그 위 명시 스케일업. 하드 레일(notional/청산버퍼)이 실현 캡.
+        if not 0 < self.size_scale <= 10.0:
+            raise ConfigurationError("size_scale must be in (0, 10] (CRYPTO_SIZE_SCALE 1~100)")
         if not 0 < self.max_daily_loss_pct < 1:
             raise ConfigurationError("Max daily loss percent must be in (0, 1)")
         if self.max_consecutive_losses < 1:
@@ -503,6 +520,8 @@ def load_settings(mode: Optional[str] = None) -> Settings:
         max_same_direction_positions=_env_int("MAX_SAME_DIRECTION_POSITIONS", 4),   # RC3: 1→4
         max_order_notional_pct=_env_float("MAX_ORDER_NOTIONAL_PCT", 0.25),
         max_risk_per_trade_pct=_env_float("MAX_RISK_PER_TRADE_PCT", 0.015),
+        # SIZE 노브: 1~100 clamp 후 /10 → [0.1, 10.0], default 10→1.0×(현행). _env_float 가 NaN/무효→10.
+        size_scale=min(max(_env_float("CRYPTO_SIZE_SCALE", 10.0), 1.0), 100.0) / 10.0,
         max_daily_loss_pct=_env_float("MAX_DAILY_LOSS_PCT", 0.03),
         max_consecutive_losses=_env_int("MAX_CONSECUTIVE_LOSSES", 3),
         min_liquidation_buffer_pct=_env_float("MIN_LIQUIDATION_BUFFER_PCT", 0.05),

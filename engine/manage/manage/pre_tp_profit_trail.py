@@ -6,21 +6,25 @@
 
 해법: **매 monitor 틱 실행**(LLM 무관) 되는 결정론적 트레일 —
 - TP1 *전* 에만 동작(TP1 후엔 Chandelier 가 인계).
-- favorable_r ≥ trigger 면(충분히 이익) SL 을 `mark ∓ ATR×mult` 로 트레일(가격 따라 올라가고
-  눌림에도 ratchet-only 로 유지 = 중간이익 잠금). ATR×mult 거리라 노이즈밖.
+- favorable_r ≥ trigger 면(충분히 이익) SL 을 **최근 스윙로우(구조 지지선) ∓ ATR 버퍼**로 트레일한다.
+  대표님 2026-07-08 방식 확정: 구 `mark ∓ ATR×mult`(mark-추종 "팍 쪼임")를 삭제 —
+  가격에 SL 을 바짝 붙여 정상 눌림/반등에 winner 를 조기절단하던 근본을 제거하고, **밑에서 새
+  지지선(스윙로우)이 형성되면 그 위 적당 버퍼로만 끌어올린다**(진입 structural_stop 과 동일 방식).
+- 진입 시점 structural_stop 이 초기 넓은 스톱을 잡고, 본 트레일이 보유 중 새 스윙 형성 시 상향.
+  산출은 `structural_stop.compute_structural_trail_candidate`(_swing_extreme·style geometry SSOT 재사용).
 - **early-SL-guard 와 일관**(allow_sl_tighten 통과) + ratchet-only(절대 완화/역행 X) + 단방향.
 - BE_R/Chandelier 와 중복 없음(트리거·구간 분리).
 
-플래그: CRYPTO_PRE_TP_PROFIT_TRAIL_ENABLED(default ON) / _TRIGGER_R(0.5 — 데이터근거前 잠정)
-        / _ATR_MULT(2.0 — 노이즈밖 여유, chandelier 보다 roomy).
+플래그: CRYPTO_PRE_TP_PROFIT_TRAIL_ENABLED(default ON) / _TRIGGER_R(0.5 — 데이터근거前 잠정).
+        스윙 lookback·버퍼는 structural_stop SSOT(CRYPTO_STRUCTURAL_STOP_*) 재사용 — 이원화 X.
 """
 from __future__ import annotations
 
 import os
 from typing import Any, Optional
 
-from engine.execute.execution.base import PositionSide
 from engine.manage.manage.chandelier_stop import update_position_sl_ratchet
+from engine.execute.execution.structural_stop import compute_structural_trail_candidate
 # R3 dedup(2026-06-13): _favorable_r verbatim copy → r_multiples SSOT 위임(inline 동작 정확 보존).
 from engine.execute.execution.r_multiples import favorable_r as _favorable_r
 
@@ -52,25 +56,14 @@ def _trigger_r(trade_style: str = "") -> float:
         return 0.5
 
 
-def _atr_mult(trade_style: str = "") -> float:
-    # IMP-331: 스윙/day 는 더 넓게 trail(추세 러너 살림). 값 근거=chandelier 3.0 일관. scalp 2.0.
-    if _uses_swing_trail(trade_style):
-        try:
-            v = float(os.getenv("CRYPTO_PRE_TP_TRAIL_ATR_MULT_SWING", "3.0"))
-        except (TypeError, ValueError):
-            return 3.0
-        return v if v > 0 else 3.0
-    try:
-        v = float(os.getenv("CRYPTO_PRE_TP_TRAIL_ATR_MULT", "2.0"))
-    except (TypeError, ValueError):
-        return 2.0
-    return v if v > 0 else 2.0
-
-
-def apply_pre_tp_profit_trail(position: Any, mark: float, atr: Optional[float]) -> bool:
+def apply_pre_tp_profit_trail(
+    position: Any, mark: float, atr: Optional[float], candles: Any = None,
+) -> bool:
     """pre-TP1 결정론 이익 트레일 1 cycle. Returns True if SL ratcheted.
 
     매 틱 호출. tp1_hit 후엔 no-op(Chandelier 인계). favorable_r<trigger 면 no-op.
+    ``candles`` = 트레일 TF 캔들(모니터가 스냅샷에서 공급, 기본 15m). 미공급/부족이면
+    구조 스윙 산출 불가 → 이번 틱 no-op(mark-추종 fallback 없음 — 방식 교체, 대표님 2026-07-08).
     """
     if not is_enabled():
         return False
@@ -89,17 +82,16 @@ def apply_pre_tp_profit_trail(position: Any, mark: float, atr: Optional[float]) 
     if atr_f <= 0 or atr_f != atr_f:
         return False
 
-    # IMP-331: trade_style 별 trigger/atr_mult (swing 은 늦게·넓게 → 노이즈 내성↑).
-    # enum/str 그대로 전달 — _uses_swing_trail 가 .value 처리(런타임 TradeStyle enum 대응).
+    # IMP-331: trade_style 별 trigger (swing/day 는 늦게 1.0R → 노이즈 내성↑, scalp 0.5R).
     _ts = getattr(position, "trade_style", "")
     fav_r = _favorable_r(position, mark_f)
     if fav_r is None or fav_r < _trigger_r(_ts):
         return False  # 아직 충분히 이익 아님 → 트레일 안 함(swing 1.0R / scalp 0.5R)
 
-    is_long = position.side == PositionSide.LONG
-    offset = atr_f * _atr_mult(_ts)
-    candidate = (mark_f - offset) if is_long else (mark_f + offset)
-    if candidate <= 0:
+    # 구조 스윙로우(지지선) ∓ ATR버퍼 — 진입 structural_stop 과 동일 SSOT(_swing_extreme·style geometry).
+    # mark-추종 아님: 새 지지선 형성 시 그 위로만 끌어올림(팍 쪼임 제거). 산출 불가(캔들 부족)면 no-op.
+    candidate = compute_structural_trail_candidate(position, candles, atr_f)
+    if candidate is None or candidate <= 0:
         return False
 
     # early-SL-guard 일관성: 조기/우호부족 시 조임 금지 (favorable_r≥trigger 라 통상 통과)

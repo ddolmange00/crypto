@@ -38,6 +38,11 @@
 
 ## 다음 (대표님 방향 대기)
 
+- ⚠️🔴 **[최우선·루프] 손익 비대칭 방식 개편 (대표님 2026-07-08 지시)** — 큐 SSOT = [session_20260708](../../results/session_20260708_pnl_asymmetry_slices.md). 다음 세션 `/loop` 진입:
+  - **B-0 (도리 위반 시정 최우선)**: 이번 세션이 방식 개편을 **env 토글/중복 함수**로 한 위반 3건을 **코드 교체**로 전환 — ①`CRYPTO_PERSONA_SL_WIDEN_ONLY` env→persona 조임 방식 코드 교체 ②`CRYPTO_COMBINED_MULT_FLOOR`/`MAX_RISK_PER_TRADE_PCT` env→Kelly scout 나선 방식 코드 교체 ③`compute_structural_trail_candidate` 중복함수→기존 pre_tp/chandelier ATR 방식을 구조 방식으로 교체. **env=무기/전략 on/off만·방식개편=코드교체·중복금지**([[feedback_no_env_toggle_for_system_redesign]]). 봇 현재 잘못된 env 라이브 중→시정 후 재기동.
+  - **B(구조 트레일)→D(불타기 pyramiding 조건부)→E(단타→스윙 승격)** 순차. 각 코드 교체 + 2-lens REFUTE + pytest + forward.
+  - **유지(정당)**: [A] risk_submit 전 포지션 mark 공급(코드수정) · `_swing_extreme` SSOT 추출. 진단 데이터(payoff 0.68·배율 Kelly scout 0.125 붕괴·leg2 체결0) 전부 실측 확정.
+  - 09 manage 상태 = 트레일 ATR→구조 방식 개편 착수(B-1 primitive 완료·미배선).
 - **Stage-2 실측**: 봇 ON → L1 게이트 後 추세 WR 재측정 → EV 문헌값(PRIOR_TREND 0.40) 복귀 판단.
 - **P3 되먹임 봉합**(SYSTEM_FLOW_MAP Part D): OrderRequest seam·S5 by_strategy rollup·F9 재검증 루프·전략 risk budget·DD↓Kelly.
 - ~~미해결 S2: EV p_win venue 소스=binance_virtual(가짜SL)~~ → ✅ L3-b/T5 해소 확인(2026-07-07 — `resolve_learning_venue` paper 고정, trade_logger·attribution·data_rollup·win_prior 전 경로 실배선 grep 검증).

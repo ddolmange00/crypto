@@ -26,7 +26,7 @@ from __future__ import annotations
 import logging
 import math
 import os
-from typing import Optional
+from typing import Any, Optional
 
 from engine.execute.execution.base import Position, PositionSide
 
@@ -252,6 +252,7 @@ def apply_chandelier_trailing(
     atr: Optional[float],
     multiplier: Optional[float] = None,
     vol_state: Optional[str] = None,
+    candles: Any = None,
 ) -> bool:
     """1 cycle 실행 헬퍼: recent_extreme 갱신 + chandelier SL 산출 + ratchet 적용.
 
@@ -259,6 +260,9 @@ def apply_chandelier_trailing(
 
     ``vol_state`` (D6, AB-0027, R9 2026-06-23 on/off): off(default) → 무영향, on → trail mult 를
     vol_state 배수로 조정(panic wider noise-stop 회피 / calm tighter). ratchet 단방향이라 loosening 도 SL 후퇴 없음.
+
+    ``candles`` (A→A', 대표님 2026-07-08): 마감봉 candles(15m) — ER 추세강도 기반 **동적** base mult
+    산정용(resolve_dynamic_trail_mult). None/부족 시 engine/style dict prior fallback = 기존 거동.
     """
     if not is_enabled():
         return False
@@ -275,10 +279,15 @@ def apply_chandelier_trailing(
     fallback_mult = multiplier if multiplier is not None else get_atr_mult()
     # 진입유형별 trail 배수(추세형 와이드 / 스캘프·역추세 타이트). 프로파일 OFF면 fallback 그대로.
     # multiplier 인자가 명시되면(호출자 강제) 그것 우선 — 프로파일은 env 기본 경로만 대체.
+    _used_dynamic = False
     if multiplier is None:
         try:
-            from engine.execute.execution.exit_profile import resolve_chandelier_mult
-            fallback_mult = resolve_chandelier_mult(
+            # A→A'(대표님 2026-07-08): ER 추세강도 기반 동적 mult(강추세→와이드/chop→타이트,
+            # Kaminski-Lo 앵커). candles 미공급/표본부족 → 내부에서 engine/style dict prior fallback
+            # (resolve_chandelier_mult) → 기존 거동 보존. 동적 OFF 도 dict rollback.
+            from engine.execute.execution.exit_profile import resolve_dynamic_trail_mult
+            fallback_mult, _used_dynamic = resolve_dynamic_trail_mult(
+                candles,
                 getattr(position, "signal_engine", "") or "",
                 getattr(position, "trade_style", None),
                 fallback_mult,
@@ -287,7 +296,11 @@ def apply_chandelier_trailing(
             pass
     # D6 (AB-0027): vol_state 배수 — engine/style delta(위) 다음, LLM override/clamp(아래) 전.
     # off/observe → 무변경. orthogonal: 위=signal축, 여기=macro-vol축.
-    fallback_mult = _apply_vol_state_to_mult(fallback_mult, vol_state, position)
+    # ⚠️ ER 동적 mult 가 실제 산정된 경우(_used_dynamic) vol_state 곱 **skip** — 단일 적응축 유지
+    # (이론 researcher: ER-추세 × vol 다중 적응층 stacking=curve-fit·forward 귀속 오염). fallback(dict)
+    # 경로에선 기존대로 vol 적용(거동 보존). ER 검증 후 vol 재합류는 별도 판단.
+    if not _used_dynamic:
+        fallback_mult = _apply_vol_state_to_mult(fallback_mult, vol_state, position)
     # IMP-121: LLM TRAIL action 이 setattr 한 position.trail_atr_mult 우선 사용
     # (default OFF — env 토글 CRYPTO_TRAIL_DYNAMIC_MULT_ENABLED 필요). [1.0,4.0] clamp 포함.
     mult = resolve_position_mult(position, fallback_mult)

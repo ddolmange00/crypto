@@ -730,17 +730,39 @@ def test_pyramid_swing_triggers(tmp_path, monkeypatch):
     pos.tp1_hit = False
     pos.pyramid_legs = 0
     pos.initial_quantity = 0.10
+    pos.max_favorable_r = 1.8  # peak 1.8; mark 66200 → cur R ~1.2 → retrace ~0.6 ∈ [0.2,1.0]
 
-    mark = entry * 1.012  # +1.2% (기준 1.0% 초과)
+    # 불타기 SSOT(evaluate_addon) 통합: R≥임계 + **살짝꺾였다 반등확인**(candles 해머 + peak retrace)
+    # → 추매 + SL raise. 구 %-profit(check_pyramid) 트리거 폐기 반영(2026-07-08).
+    # mark 66200 (slippage 반영 후에도 R>1.0 확보 — 진입가가 slippage 로 65000 위).
+    mark = 66200.0
+    _C = type("C", (), {})
+
+    def _c(o, h, l, cl):
+        x = _C(); x.open = o; x.high = h; x.low = l; x.close = cl; return x
+    # 마지막 봉 = 해머(long 반등): 작은 몸통 + 긴 아래꼬리 + 미미한 위꼬리 (shape 기반, 절대값 무관)
+    candles = [_c(101, 101.5, 100.5, 101.0), _c(100.8, 101, 100.5, 100.7), _c(100.5, 100.65, 99.0, 100.6)]
+    sl_before = pos.stop_loss
+
+    # Grok 모델-독립 검수 S1(2026-07-09) 회귀방지: 추매 후 legs 증가·SL-raise 가 재영속되는지 —
+    # save 호출 시점의 pyramid_legs 를 기록해 **증가 후(=1)** 저장이 있었는지 확인(scan IMP-353 대칭).
+    _saved_legs = []
+    _orig_save = broker._save_positions_to_disk
+    broker._save_positions_to_disk = lambda: (
+        _saved_legs.append(broker.positions["BTCUSDT"].pyramid_legs) or _orig_save())
 
     monitor = _make_monitor(broker, settings)
-    actions = monitor.check_and_act({"BTCUSDT": mark})
+    actions = monitor.check_and_act({"BTCUSDT": mark}, candles_by_symbol={"BTCUSDT": candles})
 
     assert any("추매" in a for a in actions)
     # 추매 후 포지션 수량 증가
     refreshed = broker.positions.get("BTCUSDT")
     assert refreshed is not None
     assert refreshed.quantity > 0.10
+    # SL raise(evaluate_addon: 직전 평단으로 상향) — 구 check_pyramid 엔 없던 안전
+    assert refreshed.stop_loss > sl_before
+    # ⭐ Grok S1: legs 증가(=1) 후 재영속 발생 확인(누락 시 재시작 후 undercount)
+    assert 1 in _saved_legs, f"pyramid_legs 증가 후 재영속 누락 — saved={_saved_legs}"
 
 
 def test_pyramid_scalp_blocked(tmp_path, monkeypatch):

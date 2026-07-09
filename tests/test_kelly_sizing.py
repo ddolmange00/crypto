@@ -43,35 +43,33 @@ def test_kelly_positive_edge_half_applied(monkeypatch):
     assert not r.used_fallback
 
 
-def test_kelly_negative_edge_scout_floor(monkeypatch):
-    """⭐P1(§a, 2026-06-29): win 30% → edge 음수. 구 risk_pct=0(no-entry) 폐기 →
-    eighth-Kelly scout 바닥(base×0.125). Kelly≠-EV 하드플로어(死의 나선 차단). fallback_pct
-    기본 0.02·cap 0.05 → scout = 0.02×0.125 = 0.0025."""
+def test_kelly_negative_edge_neutral_base(monkeypatch):
+    """⭐방식 확정(대표님 2026-07-08): win 30% → edge 음수. 구 scout(base×0.125 나선) 삭제 →
+    **중립 base(fallback_pct)**. Kelly≠-EV 하드플로어(死의 나선 차단). fallback_pct 기본 0.02·
+    cap 0.05 → neutral = min(0.02, 0.05) = 0.02(붕괴 없음)."""
     monkeypatch.setenv("CRYPTO_KELLY_ENABLED", "1")
-    monkeypatch.delenv("CRYPTO_KELLY_SCOUT_FRACTION", raising=False)
     r = compute_kelly_size(
         "test", equity=10_000.0,
         win_rate=0.3, avg_win_r=1.0, avg_loss_r=1.0,
         sample_size=50,
     )
     assert r.full_kelly is not None and r.full_kelly < 0
-    assert r.risk_pct == pytest.approx(0.0025)   # 0.02(base) × 0.125(eighth)
-    assert "scout floor" in r.reason
-    assert not r.used_fallback
+    assert r.risk_pct == pytest.approx(0.02)     # 중립 base(0.125 나선 삭제)
+    assert "neutral base" in r.reason
+    assert r.used_fallback
 
 
-def test_kelly_tiny_positive_edge_floored_to_scout(monkeypatch):
-    """⭐P1(§a): positive 이지만 sub-scout 인 edge 도 scout 바닥으로 floor(항상 scout 바닥).
-    win 50.2%, payoff 1 → f*=0.004, half=0.002 < scout(0.02×0.125=0.0025) → 0.0025."""
+def test_kelly_tiny_positive_edge_floored_to_neutral(monkeypatch):
+    """⭐방식 확정: positive 이지만 sub-fb 인 edge 도 **중립 base(fb)**로 floor(조임 X).
+    win 50.2%, payoff 1 → f*=0.004, half=0.002 < neutral(0.02) → 0.02."""
     monkeypatch.setenv("CRYPTO_KELLY_FRACTION", "0.5")
     monkeypatch.setenv("CRYPTO_KELLY_MAX_PCT", "0.05")
-    monkeypatch.delenv("CRYPTO_KELLY_SCOUT_FRACTION", raising=False)
     r = compute_kelly_size(
         "test", equity=10_000.0,
         win_rate=0.502, avg_win_r=1.0, avg_loss_r=1.0, sample_size=50,
     )
     assert r.full_kelly is not None and r.full_kelly > 0   # positive edge
-    assert r.risk_pct == pytest.approx(0.0025)             # but floored to scout
+    assert r.risk_pct == pytest.approx(0.02)               # floored to neutral base
     assert "floor@" in r.reason
 
 
@@ -118,20 +116,19 @@ def test_kelly_from_history_sufficient_positive_edge(monkeypatch):
     assert not r.used_fallback
 
 
-def test_kelly_history_no_wins_sufficient_sample_scout_floor(monkeypatch):
-    """⭐P1(§a, 대표님 2026-06-29 "항상 scout 바닥"): 표본 충분 + 승리 0건(검증손실)이라도
-    no-entry(0%) 아닌 eighth-Kelly scout 바닥. IMP-347 의 'proven loss→no entry'를 §a 가 대체
-    (Kelly≠-EV 하드플로어, 차단=RR<1/risk; testnet scout 로 死의나선 차단). scout=0.02×0.125=0.0025."""
+def test_kelly_history_no_wins_sufficient_sample_neutral_base(monkeypatch):
+    """⭐방식 확정(대표님 2026-07-08): 표본 충분 + 승리 0건(검증손실)이라도 no-entry(0%)·
+    scout(1/8 나선) 아닌 **중립 base(fb)**. 손실 신호를 조여봐야 손실 — 중립 사이징, 차단=RR<1/risk.
+    死의나선(0-fill) 방지. neutral = min(fb 0.02, cap) = 0.02."""
     monkeypatch.setenv("CRYPTO_KELLY_MIN_SAMPLE", "5")
-    monkeypatch.delenv("CRYPTO_KELLY_SCOUT_FRACTION", raising=False)
     r = compute_kelly_size(
         "test", equity=10_000.0,
         pnl_r_history=[-1.0] * 10,
         fallback_pct=0.02,
     )
-    assert not r.used_fallback
-    assert r.risk_pct == pytest.approx(0.0025)
-    assert "scout floor" in r.reason
+    assert r.used_fallback
+    assert r.risk_pct == pytest.approx(0.02)
+    assert "neutral base" in r.reason
 
 
 def test_kelly_history_no_losses_falls_back(monkeypatch):

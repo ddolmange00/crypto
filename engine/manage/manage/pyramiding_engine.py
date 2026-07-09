@@ -12,7 +12,7 @@
   시점에만 trigger 평가
 - **단계별 SL raise** — 추매 직후 SL을 직전 평균진입가로 상승 (위험관리)
 - **페르소나 라우팅** — IMP-087 SSOT 활용
-- **default OFF** — paper 검증 후 활성화
+- **default ON**(대표님 2026-07-09 활성) — 4조건(evaluate_addon)+rebound+risk_engine 게이트가 선별. env=0 롤백.
 
 페르소나별 정책 (코드 SSOT, env는 ON/OFF + global hard-cap만)
 ==============================================================
@@ -23,7 +23,7 @@ COUNTER_SCALP : 금지 (역추세 위험 가중)
 ADOPTED_*     : 본체 페르소나 정책 그대로 (접두사 제거 후 매핑)
 
 환경변수
-- CRYPTO_ADDON_ENABLED (default 0)
+- CRYPTO_ADDON_ENABLED (default 1 = ON, 2026-07-09; =0 롤백)
 - CRYPTO_ADDON_MAX_TOTAL_QTY_MULT (default 2.0 — initial_quantity 대비 총 누적 한도)
 """
 from __future__ import annotations
@@ -63,8 +63,12 @@ from engine.infra.common.env import env_bool as _env_bool  # R1: env commons SSO
 
 
 def is_addon_enabled() -> bool:
-    """Shared runtime gate for every add-on/pyramiding execution path."""
-    return _env_bool("CRYPTO_ADDON_ENABLED", False)
+    """Shared runtime gate for every add-on/pyramiding execution path.
+
+    대표님 2026-07-09 활성: default **ON**(무기 장착, anti-dormancy [[feedback_no_dormant_finish_and_integrate]]).
+    불타기 4조건(evaluate_addon)·rebound·risk_engine 전 게이트가 선별 → 무분별 추매 아님. env=0 롤백.
+    """
+    return _env_bool("CRYPTO_ADDON_ENABLED", True)
 
 
 from engine.infra.common.env import env_float as _env_float  # R1: env commons SSOT (byte-identical)
@@ -118,14 +122,23 @@ def evaluate_addon(
     *,
     signal_side: str,
     enabled: Optional[bool] = None,
+    trend_aligned: Optional[bool] = None,
+    news_adverse: bool = False,
+    rebound_confirmed: Optional[bool] = None,
 ) -> AddonDecision:
-    """동방향 시그널 재발화 시점에 호출. 추매 여부 + 수량 + 새 SL 결정.
+    """동방향 재진입 시점(monitor 반등확인 / scan 재발화)에 호출. 추매 여부 + 수량 + 새 SL 결정.
 
     parameters
     ----------
     position : 기존 포지션 (broker._positions[symbol])
     mark     : 현재가 (시그널 entry_price)
-    signal_side : "long" / "short" — 신규 시그널 방향
+    signal_side : "long" / "short" — 신규 시그널/포지션 방향
+
+    대표님 4조건 게이트(2026-07-08, None=skip=하위호환·트리거별 면제):
+    - trend_aligned : 추세건강. False → block(역행/약추세). None=미평가 skip.
+    - news_adverse  : **악재면 차단만**(positive 요구 아님, 도리 "뉴스≠진입게이트" 정합). True → block.
+    - rebound_confirmed : "살짝 꺾였다 반등확인"(monitor 전용 트리거). False → block. None=skip(scan 재발화).
+    (①수익중 = 아래 R-multiple 트리거로 이미 강제.)
     """
     if enabled is None:
         enabled = is_addon_enabled()
@@ -166,6 +179,15 @@ def evaluate_addon(
             persona=core,
             reason=f"tier_policy:{tier_policy.tier}:max_pyramid_legs",
         )
+
+    # 3-c. 대표님 4조건 게이트(2026-07-08). None/False default = 하위호환(scan 재발화 트리거는
+    #      rebound 면제 → None). news_adverse=악재면 차단만(positive 요구 아님).
+    if news_adverse:
+        return AddonDecision(False, persona=core, reason="news_adverse")
+    if trend_aligned is False:
+        return AddonDecision(False, persona=core, reason="trend_unhealthy")
+    if rebound_confirmed is False:
+        return AddonDecision(False, persona=core, reason="rebound_unconfirmed")
 
     # 4. R-multiple 트리거
     r = _compute_r_multiple(position, mark)
@@ -224,4 +246,49 @@ def evaluate_addon(
     )
 
 
-__all__ = ["AddonDecision", "evaluate_addon", "is_addon_enabled"]
+def _rebound_retrace_band() -> Tuple[float, float]:
+    """"살짝 꺾였다" retrace 밴드 [min,max] R(peak 대비). 관례값+env 튜닝(load-bearing 아님·forward)."""
+    lo = _env_float("CRYPTO_ADDON_REBOUND_RETRACE_MIN_R", 0.2)
+    hi = _env_float("CRYPTO_ADDON_REBOUND_RETRACE_MAX_R", 1.0)
+    return (min(lo, hi), max(lo, hi))
+
+
+def is_rebound_confirmed(position: Position, mark: float, candles: Any) -> bool:
+    """대표님 "살짝 꺾였다 반등확인" — peak(max_favorable_r) 대비 **소폭 되돌림** 발생 AND **반등 캔들**.
+
+    구성(재사용, 신설 금지): peak 대비 retrace ∈ [min,max]R(소폭=추세유지) + `detect_reversal_candles`
+    (해머/도지/인글러핑/모닝스타 등). 되돌림 없음(신고가)·과대 되돌림(추세훼손)·데이터 부족 → False.
+    monitor 틱에서 산출해 `evaluate_addon(rebound_confirmed=...)` 로 주입.
+
+    ⚠️ cur = **execution_r** — peak(`position.max_favorable_r`)이 monitor 에서 `compute_r_multiple`
+    (=execution_r, breakeven_r) 로 갱신되므로 **동일 좌표계**라야 retrace=peak−cur 정합(2-lens 확인:
+    favorable_r 로 섞으면 사과-오렌지). ⚠️ 의존성(2-lens S3): max_favorable_r 갱신은 monitor 에서
+    triple_barrier(_tb) enabled 시에만 → _tb OFF 면 peak stale/None → rebound False(fail-closed, 안전방향).
+    _tb default ON.
+    """
+    try:
+        from engine.execute.execution.r_multiples import execution_r
+        cur_r = execution_r(position, mark)
+    except Exception:  # noqa: BLE001
+        return False
+    if cur_r is None:
+        return False
+    peak_r = getattr(position, "max_favorable_r", None)
+    if peak_r is None:
+        return False
+    try:
+        retrace = float(peak_r) - float(cur_r)
+    except (TypeError, ValueError):
+        return False
+    lo, hi = _rebound_retrace_band()
+    if not (lo <= retrace <= hi):
+        return False  # 되돌림 없음(신고가) 또는 과대(추세훼손) → 반등 트리거 아님
+    side = position.side.value if hasattr(position.side, "value") else str(position.side)
+    try:
+        from engine.observe.analysis.reversal_candle import detect_reversal_candles
+        return bool(detect_reversal_candles(list(candles or ()), side=str(side).lower()))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+__all__ = ["AddonDecision", "evaluate_addon", "is_addon_enabled", "is_rebound_confirmed"]

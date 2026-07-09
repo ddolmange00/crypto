@@ -20,6 +20,15 @@ from engine.execute.execution.chandelier_stop import (
 )
 
 
+def _candles_from_closes(closes):
+    _C = type("C", (), {})
+    out = []
+    for v in closes:
+        c = _C(); c.close = float(v); c.high = float(v) + 0.5; c.low = float(v) - 0.5
+        out.append(c)
+    return tuple(out)
+
+
 def _make_position(side: PositionSide, entry: float, sl: float | None = None) -> Position:
     return Position(
         symbol="BTCUSDT",
@@ -270,3 +279,46 @@ def test_sl_ratchet_rejects_inf():
     pos_l = _make_position(PositionSide.LONG, entry=65000.0, sl=64000.0)
     assert update_position_sl_ratchet(pos_l, float("inf")) is False
     assert pos_l.stop_loss == 64000.0
+
+
+# ── A→A' ER 동적 mult 배선 통합 (대표님 2026-07-08) ───────────────────────────
+
+def test_dynamic_mult_wires_er_to_wider_trail_in_strong_trend(monkeypatch):
+    """배선 검증(false-comfort 방지): 강추세 candles(ER=1)→와이드 mult 3.5→더 넓은(낮은) long SL,
+    chop(ER≈0)→타이트 2.0. ER→mult→SL 관통 확인. (LLM override off=fixture, vol off)."""
+    monkeypatch.setenv("CRYPTO_EXIT_PROFILE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_DYNAMIC_TRAIL_MULT_ENABLED", "1")
+    monkeypatch.delenv("CRYPTO_DYNAMIC_TRAIL_MULT_LO", raising=False)
+    monkeypatch.delenv("CRYPTO_DYNAMIC_TRAIL_MULT_HI", raising=False)
+    trend_candles = _candles_from_closes([100 + i for i in range(25)])       # ER=1 → 3.5
+    chop_candles = _candles_from_closes([100 + (i % 2) for i in range(25)])  # ER≈0 → 1.5
+
+    pos_t = _make_position(PositionSide.LONG, entry=65000.0)
+    pos_c = _make_position(PositionSide.LONG, entry=65000.0)
+    apply_chandelier_trailing(pos_t, mark_price=66000.0, atr=200.0, candles=trend_candles)
+    apply_chandelier_trailing(pos_c, mark_price=66000.0, atr=200.0, candles=chop_candles)
+    assert pos_t.stop_loss == pytest.approx(66000.0 - 200.0 * 3.5)  # 65300
+    assert pos_c.stop_loss == pytest.approx(66000.0 - 200.0 * 1.5)  # 65700
+    assert pos_t.stop_loss < pos_c.stop_loss  # 강추세 = 더 넓은 트레일(러너 주행)
+
+
+def test_dynamic_mult_no_candles_falls_back_to_static(monkeypatch):
+    """candles 미공급 → dict/default fallback = 기존 거동(배선 전 byte-identical 보장)."""
+    monkeypatch.setenv("CRYPTO_EXIT_PROFILE_ENABLED", "0")  # profile off → default env mult(3.0)
+    pos = _make_position(PositionSide.LONG, entry=65000.0)
+    apply_chandelier_trailing(pos, mark_price=66000.0, atr=200.0, candles=None)
+    assert pos.stop_loss == pytest.approx(66000.0 - 200.0 * get_atr_mult())  # 静的 3.0
+
+
+def test_dynamic_mult_skips_vol_state_when_er_active(monkeypatch):
+    """단일 적응축(이론 researcher): ER 동적 활성 시 vol_state 곱 skip. vol=panic 이어도 mult=순수 ER(3.5).
+    vol 적용됐다면 3.5×1.60→clamp 4.0(SL 65200)이 됐을 것 — 65300 이면 skip 확인."""
+    monkeypatch.setenv("CRYPTO_EXIT_PROFILE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_DYNAMIC_TRAIL_MULT_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_EXIT_VOL_CHANDELIER_ENABLED", "1")  # vol ON (default)
+    monkeypatch.delenv("CRYPTO_DYNAMIC_TRAIL_MULT_LO", raising=False)
+    monkeypatch.delenv("CRYPTO_DYNAMIC_TRAIL_MULT_HI", raising=False)
+    trend = _candles_from_closes([100 + i for i in range(25)])  # ER=1 → 3.5
+    pos = _make_position(PositionSide.LONG, entry=65000.0)
+    apply_chandelier_trailing(pos, mark_price=66000.0, atr=200.0, vol_state="panic", candles=trend)
+    assert pos.stop_loss == pytest.approx(66000.0 - 200.0 * 3.5)  # 65300 = 순수 ER, vol 미적용

@@ -9,7 +9,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from engine.execute.execution.base import (
     OrderFill,
@@ -271,12 +271,16 @@ class PositionMonitor:
         vol_state_by_symbol: Optional[Dict[str, str]] = None,
         mss_4h_by_symbol: Optional[Dict[str, str]] = None,
         closed_close_by_symbol: Optional[Dict[str, float]] = None,
+        candles_by_symbol: Optional[Dict[str, Any]] = None,
+        news_verdict: Optional[str] = None,
     ) -> List[str]:
         """Open positions를 mark_prices와 비교해 SL/TP 집행 + 스타일 관리.
 
         Args:
             mark_prices: {symbol: mark_price}
             atr_by_symbol: {symbol: atr} — Chandelier 트레일링 SL 산출용. 없으면 chandelier skip.
+            candles_by_symbol: {symbol: candles(기본 15m)} — pre-TP 구조 스윙 트레일 산출용.
+                없으면 구조 트레일 skip(대표님 2026-07-08 방식 교체 — mark-추종 fallback 없음).
             trend_by_symbol: {symbol: "bullish"/"bearish"} — Gap1 추세전환 승격 게이트용.
                 None 이면 승격 추세-게이트(옵션 ON 시)는 trend 미확인으로 간주.
 
@@ -936,12 +940,13 @@ class PositionMonitor:
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("btc_fast_sl evaluation failed %s: %s", symbol, exc)
 
-                # ── 0c. IMP(2026-06-01): pre-TP 결정론 이익 트레일 (LLM 무관·매틱·전심볼).
-                # TP1 전 + favorable_r≥trigger 면 mark∓ATR×mult 로 ratchet 트레일 → 중간이익 잠금
-                # (calm 포지션이 LLM 드문 리뷰로 무방비되던 공백 메움). early-guard 일관·단방향.
+                # ── 0c. IMP(2026-06-01, 방식교체 2026-07-08): pre-TP 결정론 이익 트레일 (LLM 무관·매틱·전심볼).
+                # TP1 전 + favorable_r≥trigger 면 **최근 스윙로우(구조 지지선) ∓ ATR버퍼**로 ratchet 트레일
+                # → 중간이익 잠금(구 mark-추종 "팍 쪼임" 삭제). candles_by_symbol(15m) 공급. early-guard 일관·단방향.
                 try:
                     from engine.manage.manage.pre_tp_profit_trail import apply_pre_tp_profit_trail
                     _ptt_atr = atr_by_symbol.get(symbol) if atr_by_symbol is not None else None
+                    _ptt_candles = candles_by_symbol.get(symbol) if candles_by_symbol is not None else None
                     _old_ptt_sl = position.stop_loss
                     # R9(2026-06-23): 'trend-alive 보류'를 트레일 tighten *前*에 판정해 live 적용.
                     # RUNNER(추세alive+이익입증+giveback작음) 면 이번 cycle 트레일 tighten skip(러너 room).
@@ -977,7 +982,7 @@ class PositionMonitor:
                     except Exception as _ptd_exc:  # noqa: BLE001 — defer 판정 실패=보수(defer 안 함=트레일 정상)
                         logger.debug("pre_tp_trail_defer skip %s: %s", symbol, _ptd_exc)
                     # 트레일 적용 — defer(RUNNER) 면 skip(러너 room). _freeze 면 skip(divergent tick).
-                    if not _ptd_defer and not _freeze and apply_pre_tp_profit_trail(position, mark, _ptt_atr):
+                    if not _ptd_defer and not _freeze and apply_pre_tp_profit_trail(position, mark, _ptt_atr, _ptt_candles):
                         _direction = "롱" if is_long else "숏"
                         actions.append(
                             f"📈 이익트레일(pre-TP): {symbol} {_direction} @ {mark:.4f}"
@@ -991,7 +996,7 @@ class PositionMonitor:
 
                 # ── 0d. IMP-359: Pre-TP MFE Giveback Capture (R9: observe 제거 → live) ──────
                 # peak(max_favorable_r) 도달 후 되돌림 시 SL 을 locked-profit 으로 ratchet → 익절 확보.
-                # pre_tp_trail(ATR 거리)이 저변동에서 못 챙기는 갭 보완(peak 대비 되돌린 비율 기준).
+                # pre_tp_trail(구조 스윙)이 저변동에서 못 챙기는 갭 보완(peak 대비 되돌린 비율 기준).
                 # enabled(default ON)=no-retreat ratchet 실적용 / off=판정 NONE(rollback).
                 # _freeze(divergent testnet mark)면 부정확 좌표라 skip(IMP-356/pre_tp 와 동일 정책).
                 # ⚠️ R9(Codex S1) trail_defer 와 의도된 *계층* 보호(상호배타 아님): giveback 0.3~0.5R
@@ -1420,15 +1425,37 @@ class PositionMonitor:
                         # 승격 직후 추매는 다음 check_and_act에서 판단 (동일 루프에서 금지)
                         continue
 
-                # ── 5. 스윙 추매(불타기) 체크 ────────────────────────────────────
+                # ── 5. 불타기(pyramiding) — 대표님 4조건(수익중+추세건강+뉴스악재차단+살짝꺾였다반등) ──
+                # SSOT=evaluate_addon(구 check_pyramid %-트리거 폐기=이원화 제거). rebound=주 트리거,
+                # trend/news=게이트. evaluate_addon 이 R·persona·SL-raise·total cap 결정.
                 try:
-                    from engine.manage.manage.pyramiding_engine import is_addon_enabled
+                    from engine.manage.manage.pyramiding_engine import (
+                        is_addon_enabled, evaluate_addon, is_rebound_confirmed,
+                    )
                     addon_enabled = is_addon_enabled()
                 except Exception:  # noqa: BLE001
                     addon_enabled = False
-                should_pyramid, pyramid_qty = (
-                    style_mgr.check_pyramid(position, mark) if (addon_enabled and not _freeze) else (False, 0.0)  # H2: divergent tick freeze(pyramid)
-                )
+                _addon = None
+                if addon_enabled and not _freeze:  # H2: divergent tick freeze(pyramid)
+                    _pyr_candles = candles_by_symbol.get(symbol) if candles_by_symbol is not None else None
+                    _pyr_trend = (trend_by_symbol or {}).get(symbol)  # "bullish"/"bearish"/None
+                    _trend_aligned = None
+                    if _pyr_trend in ("bullish", "bearish"):
+                        _trend_aligned = (_pyr_trend == "bullish") if is_long else (_pyr_trend == "bearish")
+                    # 뉴스=악재면 차단만(대표님 2026-07-08): daily_bias 역방향/STAND_DOWN → adverse veto.
+                    _news_adverse = False
+                    if news_verdict:
+                        _nv = str(news_verdict).upper()
+                        _news_adverse = (_nv == "STAND_DOWN"
+                                         or (is_long and _nv == "SHORT_FAVORED")
+                                         or ((not is_long) and _nv == "LONG_FAVORED"))
+                    _addon = evaluate_addon(
+                        position, mark, signal_side=side_str.lower(), enabled=True,
+                        trend_aligned=_trend_aligned, news_adverse=_news_adverse,
+                        rebound_confirmed=is_rebound_confirmed(position, mark, _pyr_candles),
+                    )
+                should_pyramid = bool(_addon and _addon.should_add)
+                pyramid_qty = _addon.qty if should_pyramid else 0.0
                 if should_pyramid:
                     allowed, pyramid_qty, reason = self._pyramid_policy_qty(symbol, position, pyramid_qty)
                     if not allowed:
@@ -1437,6 +1464,20 @@ class PositionMonitor:
                     added = self._pyramid_add(symbol, position, mark, pyramid_qty)
                     if added:
                         position.pyramid_legs += 1
+                        # SL-raise(evaluate_addon: 직전 평단으로 상향, no-retreat 락) — 구 check_pyramid
+                        # 엔 없던 안전(researcher latent_coupling 봉합). 추매 후 평단 이동분 반영.
+                        if _addon is not None and _addon.new_stop_loss is not None:
+                            from engine.manage.manage.chandelier_stop import update_position_sl_ratchet
+                            update_position_sl_ratchet(position, _addon.new_stop_loss)
+                        # ⭐ Grok 모델-독립 검수 S1(2026-07-09): pyramid_legs 증가·SL-raise 를 재영속
+                        # (scan IMP-353 대칭). 누락 시 재시작 전 disk=legs undercount+SL unraised → 재기동 후
+                        # 과다 추매 허용·profit-lock 유실. Claude 2-lens 가 놓친 지점(교차검증 성과).
+                        _pyr_save = getattr(self._broker, "_save_positions_to_disk", None)
+                        if callable(_pyr_save):
+                            try:
+                                _pyr_save()
+                            except Exception as _pyr_save_exc:  # noqa: BLE001 — persist 실패는 경고(추매 자체는 성립)
+                                logger.warning("PYRAMID_ADD SSOT persist failed %s: %s", symbol, _pyr_save_exc)
                         direction = "롱" if is_long else "숏"
                         actions.append(
                             f"🔺 추매(불타기) {position.pyramid_legs}차: "
@@ -1482,15 +1523,17 @@ class PositionMonitor:
                         _old_sl = position.stop_loss
                         _vs = (vol_state_by_symbol.get(symbol)
                                if vol_state_by_symbol is not None else None)  # D6: 현재 vol_state
+                        _chand_candles = (candles_by_symbol.get(symbol)
+                                          if candles_by_symbol is not None else None)  # A→A' ER 동적 mult
                         _ratcheted = _chand.apply_chandelier_trailing(
-                            position, mark, _atr, vol_state=_vs,
+                            position, mark, _atr, vol_state=_vs, candles=_chand_candles,
                         )
                         if _ratcheted and position.stop_loss is not None:
                             direction = "롱" if is_long else "숏"
                             actions.append(
                                 f"🔧 Chandelier ratchet: {symbol} {direction} "
                                 f"SL {_old_sl:.4f} → {position.stop_loss:.4f} "
-                                f"(ATR×{_chand.get_atr_mult():.1f})"
+                                f"(ER-동적 trail)"  # A→A': mult 는 ER 추세강도 동적 — 정적 배수 표기 제거(2026-07-08)
                             )
                             self._record_response(
                                 symbol, position, action="CHANDELIER", trigger="ATR trail",

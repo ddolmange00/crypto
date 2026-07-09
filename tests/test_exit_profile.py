@@ -5,9 +5,22 @@ chandelier apply 가 프로파일 배수를 소비하는지 통합 확인.
 """
 from __future__ import annotations
 
+import pytest
+
 from engine.execute.execution.base import Position, PositionSide, TradeStyle
-from engine.execute.execution.exit_profile import resolve_chandelier_mult, resolve_be_trigger_r
+from engine.execute.execution.exit_profile import (
+    resolve_chandelier_mult, resolve_be_trigger_r, resolve_dynamic_trail_mult,
+)
 from engine.execute.execution import chandelier_stop as cs
+
+
+def _candles_from_closes(closes):
+    _C = type("C", (), {})
+    out = []
+    for v in closes:
+        c = _C(); c.close = float(v); c.high = float(v) + 0.5; c.low = float(v) - 0.5
+        out.append(c)
+    return tuple(out)
 
 
 def test_profile_default_on_without_env(monkeypatch):
@@ -27,6 +40,85 @@ def test_trend_engine_wide_trail(monkeypatch):
     # 추세형 = 와이드(2.75) + 늦은 BE(1.0).
     assert resolve_chandelier_mult("TrendPullback", "swing", 3.0) == 2.75
     assert resolve_be_trigger_r("TrendPullback", "swing", 0.5) == 1.0
+
+
+# ── A→A' ER-적응 동적 트레일 mult (대표님 2026-07-08) ──────────────────────────
+
+def test_dynamic_trail_strong_trend_wide(monkeypatch):
+    """강추세(ER=1, 단조 상승) → 와이드 mult=hi(default 3.5) + used_dynamic=True. Kaminski-Lo(러너 주행)."""
+    monkeypatch.setenv("CRYPTO_EXIT_PROFILE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_DYNAMIC_TRAIL_MULT_ENABLED", "1")
+    monkeypatch.delenv("CRYPTO_DYNAMIC_TRAIL_MULT_LO", raising=False)
+    monkeypatch.delenv("CRYPTO_DYNAMIC_TRAIL_MULT_HI", raising=False)
+    candles = _candles_from_closes([100 + i for i in range(25)])  # 단조 → ER=1
+    m, used = resolve_dynamic_trail_mult(candles, "Scalp1m", "scalp", 3.0)
+    assert m == pytest.approx(3.5)
+    assert used is True  # ER 경로 → 호출자가 vol skip
+
+
+def test_dynamic_trail_chop_tight(monkeypatch):
+    """chop(ER≈0, 진동) → 타이트 mult=lo(default 1.5). 이익 반납방지."""
+    monkeypatch.setenv("CRYPTO_EXIT_PROFILE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_DYNAMIC_TRAIL_MULT_ENABLED", "1")
+    monkeypatch.delenv("CRYPTO_DYNAMIC_TRAIL_MULT_LO", raising=False)
+    monkeypatch.delenv("CRYPTO_DYNAMIC_TRAIL_MULT_HI", raising=False)
+    candles = _candles_from_closes([100 + (i % 2) for i in range(25)])  # 100,101,100,... → net 0
+    m, used = resolve_dynamic_trail_mult(candles, "TrendPullback", "swing", 3.0)
+    assert m == pytest.approx(1.5)
+    assert used is True
+
+
+def test_dynamic_trail_lo_hi_misconfig_no_direction_reversal(monkeypatch):
+    """quant REFUTE §3-J: lo>hi 오설정(lo=4,hi=2)이어도 min/max 정렬 → 강추세(ER=1)=여전히 wide(hi=4)."""
+    monkeypatch.setenv("CRYPTO_EXIT_PROFILE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_DYNAMIC_TRAIL_MULT_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_DYNAMIC_TRAIL_MULT_LO", "4.0")  # 오설정: lo>hi
+    monkeypatch.setenv("CRYPTO_DYNAMIC_TRAIL_MULT_HI", "2.0")
+    candles = _candles_from_closes([100 + i for i in range(25)])  # ER=1
+    m, used = resolve_dynamic_trail_mult(candles, "Scalp1m", "scalp", 3.0)
+    assert m == pytest.approx(4.0)  # 정렬 후 hi=4 → 강추세=wide(방향 역전 안 됨)
+    assert used is True
+
+
+def test_dynamic_trail_insufficient_candles_falls_back_to_dict(monkeypatch):
+    """표본부족(<window+1) → engine/style dict prior fallback(폐기 아님) + used_dynamic=False(vol 적용됨)."""
+    monkeypatch.setenv("CRYPTO_EXIT_PROFILE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_DYNAMIC_TRAIL_MULT_ENABLED", "1")
+    candles = _candles_from_closes([100 + i for i in range(5)])  # 5 < 21
+    m, used = resolve_dynamic_trail_mult(candles, "Scalp1m", "scalp", 3.0)
+    assert m == 1.75  # Scalp1m dict
+    assert used is False  # fallback → 호출자가 vol 적용(기존 거동)
+
+
+def test_dynamic_trail_off_uses_dict(monkeypatch):
+    """동적 OFF → engine dict rollback, used_dynamic=False."""
+    monkeypatch.setenv("CRYPTO_EXIT_PROFILE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_DYNAMIC_TRAIL_MULT_ENABLED", "0")
+    candles = _candles_from_closes([100 + i for i in range(25)])
+    m, used = resolve_dynamic_trail_mult(candles, "TrendPullback", "swing", 3.0)
+    assert m == 2.75  # dict
+    assert used is False
+
+
+def test_dynamic_trail_profile_off_returns_default(monkeypatch):
+    """exit profile OFF → default(무프로파일), used_dynamic=False."""
+    monkeypatch.setenv("CRYPTO_EXIT_PROFILE_ENABLED", "0")
+    candles = _candles_from_closes([100 + i for i in range(25)])
+    m, used = resolve_dynamic_trail_mult(candles, "TrendPullback", "swing", 3.0)
+    assert m == 3.0
+    assert used is False
+
+
+def test_dynamic_trail_params_env_tunable_and_clamped(monkeypatch):
+    """magnitude=env 튜닝(load-bearing 아님). HI=5(>천장 4) 설정도 clamp[1,4] → 4.0(D6/LLM 일관)."""
+    monkeypatch.setenv("CRYPTO_EXIT_PROFILE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_DYNAMIC_TRAIL_MULT_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_DYNAMIC_TRAIL_MULT_LO", "1.5")
+    monkeypatch.setenv("CRYPTO_DYNAMIC_TRAIL_MULT_HI", "5.0")  # >4 → clamp
+    candles = _candles_from_closes([100 + i for i in range(25)])  # ER=1 → hi=5 → clamp 4.0
+    m, used = resolve_dynamic_trail_mult(candles, "Scalp1m", "scalp", 3.0)
+    assert m == pytest.approx(4.0)
+    assert used is True
 
 
 def test_scalp_engine_tight_trail(monkeypatch):

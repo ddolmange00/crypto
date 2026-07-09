@@ -34,11 +34,18 @@ def _pos(*, symbol="BTCUSDT", side=PositionSide.LONG, entry=100.0, qty=1.0, init
 # ── enable/disable ────────────────────────────────────
 
 def test_disabled_returns_false(monkeypatch):
-    monkeypatch.delenv("CRYPTO_ADDON_ENABLED", raising=False)
+    monkeypatch.setenv("CRYPTO_ADDON_ENABLED", "0")  # default ON(2026-07-09) → 명시 OFF 로 disabled 검증
     pos = _pos()
     out = evaluate_addon(pos, mark=102.0, signal_side="long")  # 2R 도달
     assert out.should_add is False
     assert out.reason == "disabled"
+
+
+def test_default_on_2026_07_09(monkeypatch):
+    """대표님 2026-07-09 활성: env 미설정 → default ON(is_addon_enabled True)."""
+    from engine.execute.execution.pyramiding_engine import is_addon_enabled
+    monkeypatch.delenv("CRYPTO_ADDON_ENABLED", raising=False)
+    assert is_addon_enabled() is True
 
 
 def test_enabled_explicit_param_overrides_env(monkeypatch):
@@ -226,3 +233,109 @@ def test_unknown_engine_name_maps_to_scalp_burst(monkeypatch):
     out = evaluate_addon(pos, mark=102.0, signal_side="long")
     assert out.should_add is True
     assert out.persona == PERSONA_SCALP_BURST
+
+
+# ── 대표님 4조건 게이트 (2026-07-08) ────────────────────────────────
+
+def test_news_adverse_blocks(monkeypatch):
+    """뉴스 악재 → 차단(대표님: 악재면 차단만)."""
+    monkeypatch.setenv("CRYPTO_ADDON_ENABLED", "1")
+    out = evaluate_addon(_pos(), mark=102.0, signal_side="long", news_adverse=True)
+    assert out.should_add is False and out.reason == "news_adverse"
+
+
+def test_trend_unhealthy_blocks(monkeypatch):
+    """추세건강 미충족(trend_aligned=False) → 차단."""
+    monkeypatch.setenv("CRYPTO_ADDON_ENABLED", "1")
+    out = evaluate_addon(_pos(), mark=102.0, signal_side="long", trend_aligned=False)
+    assert out.should_add is False and out.reason == "trend_unhealthy"
+
+
+def test_rebound_unconfirmed_blocks(monkeypatch):
+    """반등 미확인(rebound_confirmed=False) → 차단."""
+    monkeypatch.setenv("CRYPTO_ADDON_ENABLED", "1")
+    out = evaluate_addon(_pos(), mark=102.0, signal_side="long", rebound_confirmed=False)
+    assert out.should_add is False and out.reason == "rebound_unconfirmed"
+
+
+def test_gates_pass_allows_add(monkeypatch):
+    """4조건 통과(trend True·news False·rebound True) + R 충족 → add."""
+    monkeypatch.setenv("CRYPTO_ADDON_ENABLED", "1")
+    out = evaluate_addon(_pos(), mark=102.0, signal_side="long",
+                         trend_aligned=True, news_adverse=False, rebound_confirmed=True)
+    assert out.should_add is True
+
+
+def test_gates_default_backward_compat(monkeypatch):
+    """게이트 미지정(default None/False) → 기존 거동과 동일(하위호환·scan 재발화 rebound 면제)."""
+    monkeypatch.setenv("CRYPTO_ADDON_ENABLED", "1")
+    a = evaluate_addon(_pos(), mark=102.0, signal_side="long")
+    b = evaluate_addon(_pos(), mark=102.0, signal_side="long",
+                       trend_aligned=None, news_adverse=False, rebound_confirmed=None)
+    assert a.should_add == b.should_add is True
+
+
+# ── is_rebound_confirmed (살짝 꺾였다 반등확인, 재사용 조합) ──────────────
+
+def _hammer_candles():
+    _C = type("C", (), {})
+    rows = [(101, 101.5, 100.5, 101.0), (100.8, 101.0, 100.5, 100.7), (100.5, 100.65, 99.0, 100.6)]
+    out = []
+    for o, h, l, c in rows:
+        x = _C(); x.open = o; x.high = h; x.low = l; x.close = c; out.append(x)
+    return out
+
+
+def _ascending_bull_candles():
+    _C = type("C", (), {})
+    rows = [(100, 101, 100, 101), (101, 102, 101, 102), (102, 103, 102, 103)]  # 패턴 없음
+    out = []
+    for o, h, l, c in rows:
+        x = _C(); x.open = o; x.high = h; x.low = l; x.close = c; out.append(x)
+    return out
+
+
+def test_rebound_confirmed_pullback_plus_reversal():
+    from engine.execute.execution.pyramiding_engine import is_rebound_confirmed
+    pos = _pos()  # long entry100 isl98(risk2); mark102 → cur_r 1.0
+    pos.max_favorable_r = 1.5  # retrace = 1.5-1.0 = 0.5 ∈ [0.2,1.0] + 해머 → True
+    assert is_rebound_confirmed(pos, mark=102.0, candles=_hammer_candles()) is True
+
+
+def test_rebound_false_at_new_high():
+    from engine.execute.execution.pyramiding_engine import is_rebound_confirmed
+    pos = _pos(); pos.max_favorable_r = 1.0  # retrace 0 < 0.2 → 되돌림 없음
+    assert is_rebound_confirmed(pos, mark=102.0, candles=_hammer_candles()) is False
+
+
+def test_rebound_false_too_deep():
+    from engine.execute.execution.pyramiding_engine import is_rebound_confirmed
+    pos = _pos(); pos.max_favorable_r = 3.0  # retrace 2.0 > 1.0 → 추세훼손
+    assert is_rebound_confirmed(pos, mark=102.0, candles=_hammer_candles()) is False
+
+
+def test_rebound_false_no_reversal_candle():
+    from engine.execute.execution.pyramiding_engine import is_rebound_confirmed
+    pos = _pos(); pos.max_favorable_r = 1.5  # retrace in band이나 반등캔들 없음
+    assert is_rebound_confirmed(pos, mark=102.0, candles=_ascending_bull_candles()) is False
+
+
+def test_rebound_false_no_peak():
+    from engine.execute.execution.pyramiding_engine import is_rebound_confirmed
+    pos = _pos()  # max_favorable_r 미설정 → None → False
+    assert is_rebound_confirmed(pos, mark=102.0, candles=_hammer_candles()) is False
+
+
+def test_rebound_confirmed_short_bearish_reversal():
+    """F3(2-lens 보완): short 반등확인 대칭 — 되돌림 후 bearish 반전캔들(슈팅스타) → True."""
+    from engine.execute.execution.pyramiding_engine import is_rebound_confirmed
+    pos = _pos(side=PositionSide.SHORT, entry=100.0, isl=102.0)  # short risk 2
+    pos.max_favorable_r = 1.0  # peak 1.0; mark 99 → cur 0.5 → retrace 0.5 ∈ [0.2,1.0]
+    _C = type("C", (), {})
+
+    def _c(o, h, l, cl):
+        x = _C(); x.open = o; x.high = h; x.low = l; x.close = cl; return x
+    # 마지막 봉 = 슈팅스타: 긴 위꼬리 + 작은 몸통 + 미미한 아래꼬리 (bearish 반전)
+    candles = [_c(99.5, 99.6, 99.4, 99.5), _c(99.7, 99.8, 99.6, 99.7),
+               _c(99.95, 101.0, 99.88, 99.90)]
+    assert is_rebound_confirmed(pos, mark=99.0, candles=candles) is True

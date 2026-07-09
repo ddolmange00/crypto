@@ -751,7 +751,7 @@ class Executor:
                 )
                 _lp = build_ladder_plan(
                     signal=signal, structural_sl=signal.stop_loss,
-                    equity=context.equity, risk_pct=self._settings.max_risk_per_trade_pct,
+                    equity=context.equity, risk_pct=self._settings.effective_max_risk_per_trade_pct,
                     combined_mult=1.0,  # observe: base mult (구조검증용 — 실 budget 은 ③-C)
                     candles_1h=_lp_candles,
                 )
@@ -889,7 +889,7 @@ class Executor:
                     _lp_x = build_ladder_plan(
                         signal=signal, structural_sl=signal.stop_loss,
                         equity=context.equity,
-                        risk_pct=(self._settings.max_risk_per_trade_pct
+                        risk_pct=(self._settings.effective_max_risk_per_trade_pct
                                   * self._symbol_risk_mult(signal.symbol)),
                         combined_mult=combined_mult, candles_1h=_lp_c,
                     )
@@ -977,6 +977,9 @@ class Executor:
             # 생성자에서 직접 carry. 미태깅 signal = ""(broker getattr 폴백과 거동 동일).
             strategy_id=getattr(signal, "strategy_id", "") or "",
             fire_mode=getattr(signal, "fire_mode", "") or "",
+            # E(승격 타점 게이트, 2026-07-09): 진입 시점 analysis_score carry → broker Position.entry_score.
+            # check_promotion 이 소비("타점 좋으면"). strategy_id carry 선례 동일 패턴.
+            entry_score=int(getattr(signal, "analysis_score", 0) or 0),
         )
         # Overhaul P3 (2026-06-12, observe-only): zone 시나리오 구조좌표를 진입 request 에 동반 기록.
         # **유일 populate 사이트** — risk gate(아래) 前·broker submit 前이라 Position 까지 persist 되되
@@ -2143,6 +2146,12 @@ class Executor:
         kelly_factor = 1.0
         if is_kelly_enabled():
             try:
+                # ⚠️ kelly base 는 **UNSCALED** max_risk (size_scale 미적용) — 의도적.
+                # kelly_factor = risk_pct/base 이고 risk_budget(2358) 은 effective(=base×size_scale)를
+                # 곱하므로, base 에도 size_scale 을 넣으면 분모·분자에서 **상쇄되어 SIZE 노브가 무효화**된다
+                # (2026-07-08 2-lens REFUTE 적발). base=unscaled 라야 size_scale 이 risk_budget 에서 살아남아
+                # 실제 스케일업이 포지션에 도달한다(risk_engine cap 도 effective 라 대칭 — SIZE 로 qty·cap 동반
+                # 스케일, notional·청산버퍼가 실현 상한). ← 여기 effective 로 되돌리지 말 것.
                 base = float(self._settings.max_risk_per_trade_pct)
                 # S4 (전략층, §5.6-5④): 소유 전략의 kelly_fraction override(None=전역 half-Kelly).
                 _kelly_frac_override = None
@@ -2355,7 +2364,7 @@ class Executor:
         # (.env SYMBOL_RISK_MULTIPLIER 0.8/0.8/0.7)를 full-risk 사이징 → validation cap(sym_mult 적용)
         # 초과로 'risk exceeds cap' 거부되던 비대칭(R4-5) 봉합. 이제 설정 의도대로 *축소 사이징*
         # (risk-감소 방향). symbol_risk_multiplier 미설정(None)·dict 부재 심볼(BTC)=1.0 → byte-identical.
-        risk_budget = (context.equity * self._settings.max_risk_per_trade_pct
+        risk_budget = (context.equity * self._settings.effective_max_risk_per_trade_pct
                        * sm * self._symbol_risk_mult(signal.symbol))
         # notional cap = risk_engine 과 동일한 공식 (grade/event 배수 제외)
         # risk_engine 이 nm 모르므로 executor도 동일 기준으로 계산해야 blocking 안 됨

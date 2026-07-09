@@ -1101,8 +1101,26 @@ def _run_scan_once_impl() -> Optional[str]:
                         continue
                 else:
                     _addon_mark = signal.entry_price
+                # 대표님 4조건 게이트(2-lens S2-1: monitor 와 대칭). rebound=None — scan 재발화 자체가
+                # 추세 재확인 트리거(별도 반등 불요). trend/news veto 는 동일 적용(악재면 차단만).
+                _is_long_sig = str(signal.side).lower() == "long"
+                _addon_trend = None
+                try:
+                    from engine.observe.analysis.technical import trend_direction_from_candles
+                    _t = trend_direction_from_candles(getattr(snapshot, "candles_1h", ()) or ())
+                    if _t in ("bullish", "bearish"):
+                        _addon_trend = (_t == "bullish") if _is_long_sig else (_t == "bearish")
+                except Exception:  # noqa: BLE001
+                    _addon_trend = None
+                _addon_news_adverse = False
+                if daily_bias_verdict:
+                    _nv = str(daily_bias_verdict).upper()
+                    _addon_news_adverse = (_nv == "STAND_DOWN"
+                                           or (_is_long_sig and _nv == "SHORT_FAVORED")
+                                           or ((not _is_long_sig) and _nv == "LONG_FAVORED"))
                 _addon = evaluate_addon(
                     _existing, mark=_addon_mark, signal_side=signal.side,
+                    trend_aligned=_addon_trend, news_adverse=_addon_news_adverse,
                 )
                 logger.info(
                     "[IMP-088] eval %s existing=%s should_add=%s reason=%s persona=%s",

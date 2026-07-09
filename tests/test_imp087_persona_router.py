@@ -206,7 +206,9 @@ def test_router_preserves_signal_when_context_insufficient(monkeypatch):
 
 def test_router_short_persona_levels_correctly_inverted(monkeypatch):
     monkeypatch.setenv("CRYPTO_PERSONA_ROUTER_ENABLED", "1")
-    sig = _signal(side="short", entry=100.0, sl=101.0, tp1=99.0, tp2=98.0)
+    # 조임금지 고정거동 하에서 SHORT 재산출 검증 — 원본 SL 을 자살스톱(100.1, 0.1%)으로 두어
+    # persona(1.0×ATR)가 *넓히며* 통과하게 함(inversion 정상 산출 확인).
+    sig = _signal(side="short", entry=100.0, sl=100.1, tp1=99.0, tp2=98.0)
     snap = _Snapshot(
         symbol="BTCUSDT", mark_price=100.0,
         candles_15m=_range(40), candles_1h=_range(60),
@@ -253,10 +255,16 @@ def _signal_full(trade_style="scalp", score=0):
 
 
 def test_imp273_preserve_explicit_off_persona_still_crushes(monkeypatch):
-    """preserve explicit OFF: swing/high-score 라도 persona 가 SL/TP 재산출(rollback path)."""
+    """preserve explicit OFF: swing/high-score 라도 persona 가 SL/TP 재산출(rollback path).
+    조임금지 고정거동과 preserve 게이트를 격리하기 위해 원본 SL 을 자살스톱(99.9)으로 둠 →
+    persona 가 넓히며 통과(재산출 확인)."""
     monkeypatch.setenv("CRYPTO_PERSONA_ROUTER_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_PERSONA_PRESERVE_SWING_ENABLED", "0")
-    sig = _signal_full(trade_style="swing", score=90)
+    sig = TradeSignal(
+        symbol="BTCUSDT", side="long", entry_price=100.0,
+        stop_loss=99.9, take_profit_1=105.0, take_profit_2=110.0,
+        reason="t", trade_style="swing", analysis_score=90,
+    )
     routed, persona = apply_persona_to_signal(sig, _range_snap())
     assert persona is not None
     assert routed.take_profit_1 != sig.take_profit_1
@@ -288,9 +296,58 @@ def test_imp273_preserve_on_low_score_scalp_still_crushed(monkeypatch):
     monkeypatch.setenv("CRYPTO_PERSONA_ROUTER_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_PERSONA_PRESERVE_SWING_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_PERSONA_PRESERVE_MIN_SCORE", "75")
-    sig = _signal_full(trade_style="scalp", score=50)
+    # 저score gating 검증 — 조임금지와 격리 위해 자살스톱(99.9)으로 persona 통과 유도.
+    sig = TradeSignal(
+        symbol="BTCUSDT", side="long", entry_price=100.0,
+        stop_loss=99.9, take_profit_1=105.0, take_profit_2=110.0,
+        reason="t", trade_style="scalp", analysis_score=50,
+    )
     routed, persona = apply_persona_to_signal(sig, _range_snap())
     assert persona is not None
+
+
+def test_widen_only_rejects_narrowing_keeps_original(monkeypatch):
+    """대표님 2026-07-08: 조임금지 고정거동 — persona 가 SL 을 좁히면 원본(넓은) geometry 유지."""
+    monkeypatch.setenv("CRYPTO_PERSONA_ROUTER_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_PERSONA_PRESERVE_SWING_ENABLED", "0")  # preserve 우회 → persona 진입
+    # 원본 SL 95 = 5% 넓은 스톱. range 시장 SCALP_REVERT(1.0×ATR) 은 이보다 좁게 재산출 → 거부
+    sig = _signal_full(trade_style="scalp", score=50)
+    routed, persona = apply_persona_to_signal(sig, _range_snap())
+    assert persona is None
+    assert routed is sig
+    assert routed.stop_loss == sig.stop_loss  # 원본 넓은 SL 보존
+
+
+def test_widen_only_allows_widening(monkeypatch):
+    """조임금지 고정거동이라도 persona 가 SL 을 *넓히면* 정상 적용(조임만 거부)."""
+    monkeypatch.setenv("CRYPTO_PERSONA_ROUTER_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_PERSONA_PRESERVE_SWING_ENABLED", "0")
+    # 원본 SL 99.9 = 0.1% 자살스톱. persona 재산출(1.0×ATR)이 이보다 넓음 → 적용
+    sig = TradeSignal(
+        symbol="BTCUSDT", side="long", entry_price=100.0,
+        stop_loss=99.9, take_profit_1=105.0, take_profit_2=110.0,
+        reason="t", trade_style="scalp", analysis_score=50,
+    )
+    routed, persona = apply_persona_to_signal(sig, _range_snap())
+    assert persona is not None
+    assert routed.stop_loss < sig.stop_loss  # persona 가 SL 을 넓힘(진입에서 멀어짐)
+
+
+def test_widen_only_overwide_orig_falls_through_to_cap(monkeypatch):
+    """safety/quant REFUTE 가드: 원본 SL 이 MAX_SL_PCT(5%) 초과로 넓으면 보존하지 않고
+    persona 재산출(5% cap)로 fall-through — degenerate/over-wide 원본 방어."""
+    monkeypatch.setenv("CRYPTO_PERSONA_ROUTER_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_PERSONA_PRESERVE_SWING_ENABLED", "0")
+    monkeypatch.setenv("CRYPTO_PERSONA_MAX_SL_PCT", "0.05")
+    # 원본 SL 90 = 10% 거리(5% cap 초과) → sane 아님 → fall-through → persona 재산출
+    sig = TradeSignal(
+        symbol="BTCUSDT", side="long", entry_price=100.0,
+        stop_loss=90.0, take_profit_1=105.0, take_profit_2=110.0,
+        reason="t", trade_style="scalp", analysis_score=50,
+    )
+    routed, persona = apply_persona_to_signal(sig, _range_snap())
+    assert persona is not None  # over-wide 원본은 보존 안 됨
+    assert routed.stop_loss > sig.stop_loss  # persona 가 5% 이내로 재산출(90→>90)
 
 
 def test_imp273_preserve_respects_router_disabled(monkeypatch):

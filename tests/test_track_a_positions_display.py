@@ -59,7 +59,7 @@ def test_positions_shows_sl_tp_pct(monkeypatch):
 
 
 def test_positions_addon_off_shows_unset(monkeypatch):
-    monkeypatch.delenv("CRYPTO_ADDON_ENABLED", raising=False)
+    monkeypatch.setenv("CRYPTO_ADDON_ENABLED", "0")  # default ON(2026-07-09) → 명시 OFF 로 미설정 표시 검증
     pos = _long_pos()
     _setup(monkeypatch, pos, mark=101000.0)
     out = bot.handle_positions({})
