@@ -10,8 +10,11 @@
   - Funding contrarian: Funding rate mean-reversion (historical avg ≈ 0.01%)
 """
 
+import logging
 from dataclasses import dataclass, field
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 # 각 축 최대 점수: 8축 × 12.5 = 100점 만점
 _AXIS_MAX = 12.5
@@ -282,16 +285,20 @@ def compute_alt_score(
         block_entry = True
         block_reason = f"spread_too_wide: {spread_pct:.4%} > {_SPREAD_BLOCK_PCT:.4%}"
 
-    # 조건 2: BTC 역방향 + 점수 낮음
+    # 조건 2: BTC 역방향 + 점수 낮음 — ⭐veto 제거(도리#1, 2026-07-10 대표님).
+    # 방향=setup 주도(지지선 롱은 하락장에서도 정당한 역추세 좋은자리). major_alt 는 이미 P1b
+    # (2026-06-29, alt_gate.py:550)에서 btc_misalign veto→OBSERVE 전환했는데 small_alt(이 경로)만
+    # block_entry=True 가 남아있던 비대칭 잔재 → 원천차단이 하락장 지지선 롱을 사멸시킴. 이제 관측만
+    # (기록). btc 정렬은 _score_btc_alignment 의 소프트 점수로만 반영(hard veto 아님).
     if not block_entry:
         btc_misaligned = (
             (effective_side == "long" and btc_direction == "down") or
             (effective_side == "short" and btc_direction == "up")
         )
         if btc_misaligned and total_score < _BTC_MISALIGN_SCORE_THRESHOLD:
-            block_entry = True
-            block_reason = (
-                f"btc_misaligned({btc_direction}) + low_score({total_score:.1f})"
+            logger.info(
+                "[alt_score] OBSERVE(no-veto) %s %s — btc_misaligned(%s) + low_score(%.1f)",
+                symbol, effective_side, btc_direction, total_score,
             )
 
     # 조건 3: 펀딩 극단값에서 같은 방향 진입 → crowded trade

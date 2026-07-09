@@ -54,8 +54,11 @@ def test_spread_too_wide_blocks():
     assert result.confidence == 0.0
 
 
-def test_btc_misaligned_low_score():
-    """BTC down 인데 long 시도 + score < 40 → block."""
+def test_btc_misaligned_low_score_no_longer_blocks():
+    """⭐도리#1(2026-07-10 대표님): BTC down + long + score<40 = btc_misalign veto 제거.
+
+    하락장 지지선 롱은 원천차단하지 않고 관측만(major_alt P1b 정합) — 방향=setup 주도.
+    btc 정렬은 _score_btc_alignment 소프트 점수로만 반영(hard veto 아님)."""
     result = compute_alt_score(
         symbol="ARBUSDT",
         rvol=0.8,               # 낮은 거래량
@@ -68,8 +71,8 @@ def test_btc_misaligned_low_score():
         spread_pct=0.0006,      # 보통 수준
         tfi=-0.5,               # taker sell 우세
     )
-    assert result.block_entry is True
-    assert "btc_misaligned" in result.block_reason
+    assert result.block_entry is False           # veto 제거 — 방향으로 더는 차단 안 함
+    assert "btc_misaligned" not in result.block_reason
     assert result.total_score < 40.0, f"Expected score < 40, got {result.total_score}"
 
 

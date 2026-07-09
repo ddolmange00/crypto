@@ -53,9 +53,9 @@ def _c15(*, hammer=True, oversold=True):
         out.append(Candle(_NOW, last_close + 0.2, last_close + 0.25,
                           last_close - 1.3, last_close, 1000.0))
     else:
-        # 평범한 봉 (반전캔들 아님)
+        # 평범한 봉(반전캔들 아님) — close 는 지지 근접 유지(반전캔들 유무만 격리, 지지 뚫림 방지)
         out.append(Candle(_NOW, last_close, last_close + 0.6,
-                          last_close - 0.6, last_close - 0.5, 1000.0))
+                          last_close - 0.6, last_close, 1000.0))
     return out
 
 
@@ -119,8 +119,24 @@ def test_no_fire_when_not_oversold():
     assert _run(_snapshot(c15=_c15(oversold=False))) is None
 
 
-def test_no_fire_without_reversal_candle():
+def test_fires_without_reversal_candle_by_default():
+    """⭐2026-07-10 대표님: 반전캔들 필수→선택. 지지선 '닿음'만으로 첫 진입(반전 불요, 기본 완화)."""
+    sig = _run(_snapshot(c15=_c15(hammer=False)))
+    assert sig is not None and sig.side == "long"
+
+
+def test_no_fire_without_reversal_candle_when_required(monkeypatch):
+    """반전캔들 필수는 opt-in — CRYPTO_SUPPORT_DIP_REQUIRE_REVERSAL=1 이면 기존 거동(롤백)."""
+    monkeypatch.setenv("CRYPTO_SUPPORT_DIP_REQUIRE_REVERSAL", "1")
     assert _run(_snapshot(c15=_c15(hammer=False))) is None
+
+
+def test_reversal_candle_grants_quality_bonus():
+    """반전캔들 확정 시 analysis_score 가점('닿고 반등' 우대) — 단순 닿음보다 높은 점수."""
+    sig_with = _run(_snapshot(c15=_c15(hammer=True)))
+    sig_without = _run(_snapshot(c15=_c15(hammer=False)))
+    assert sig_with is not None and sig_without is not None
+    assert sig_with.analysis_score > sig_without.analysis_score
 
 
 def test_no_fire_without_strong_support():
@@ -178,13 +194,17 @@ def test_support_rejects_weak_strength():
     assert _nearest_strong_support(_report([swing]), 100.3, 0.005) is None
 
 
-def test_no_fire_on_doji_only_reversal():
-    """Codex S2-2: 도지만 있는 마지막 봉(방향성 없음) → 진입 안 함."""
+def test_doji_only_reversal_fires_by_default_blocks_when_required(monkeypatch):
+    """⭐2026-07-10: 반전캔들 필수→선택. 도지(방향성 없는 반전)여도 기본은 지지 '닿음'으로 발화.
+
+    Codex S2-2(도지-only 차단) 거동은 CRYPTO_SUPPORT_DIP_REQUIRE_REVERSAL=1 opt-in 으로 보존."""
     c15 = _c15()
     # 마지막 봉을 도지로 교체(작은 몸통, 대칭 꼬리 — 해머/핀바 아님)
     px = c15[-1].close
     c15[-1] = Candle(c15[-1].timestamp, px, px + 1.5, px - 1.5, px + 0.02, 1000.0)
-    assert _run(_snapshot(c15=c15)) is None
+    assert _run(_snapshot(c15=c15)) is not None            # 기본 완화: 닿음 발화
+    monkeypatch.setenv("CRYPTO_SUPPORT_DIP_REQUIRE_REVERSAL", "1")
+    assert _run(_snapshot(c15=c15)) is None                # 필수 시: 방향성 반전 아니면 차단
 
 
 # ── S2-(c) 반창고 수술: capitulation guard 2-state (bottoming 끝물 롱 재활성) ──────────────

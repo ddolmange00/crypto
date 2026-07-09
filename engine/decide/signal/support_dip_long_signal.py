@@ -59,6 +59,28 @@ def _proximity_pct() -> float:
         return 0.005
 
 
+def _require_reversal_candle() -> bool:
+    """SupportDip 반전캔들 확정 필수 여부. 기본 False(완화 2026-07-10 대표님).
+
+    주요 지지선 '닿음'(근접)만으로 첫 진입 허용 — 대표님 "지지선 닿거나 닿고 반등이면 롱".
+    반등 확인·포지션 보강은 2차진입 예산(max_total_margin_pct + ladder)이 담당하므로 첫 진입을
+    반전캔들 확정까지 요구할 필요 없음. falling-knife 는 위 capitulation 가드가 별도 차단.
+    반전캔들 확정 시 analysis_score 가점(품질 반영). =1 이면 기존(반전캔들 필수) 롤백."""
+    return os.environ.get("CRYPTO_SUPPORT_DIP_REQUIRE_REVERSAL", "0").strip().lower() in (
+        "1", "true", "yes", "on"
+    )
+
+
+def _reversal_quality_bonus() -> int:
+    """반전캔들 확정 시 analysis_score 가점(2026-07-10). '닿음'(반전 없음) vs '닿고 반등'(반전 확정)
+    품질 차등 — 반등 확인된 진입에 등급 우대 → 큰 사이즈, 단순 닿음은 낮은 등급 → scout 사이즈.
+    confluence_bonus(at_support +8)와 동일 스케일 기본. 0 = 가점 없음."""
+    try:
+        return int(os.environ.get("CRYPTO_SUPPORT_DIP_REVERSAL_BONUS", "8"))
+    except (TypeError, ValueError):
+        return 8
+
+
 def _sl_atr_factor() -> float:
     try:
         return float(os.environ.get("CRYPTO_SUPPORT_DIP_SL_ATR_FACTOR", "0.5"))
@@ -204,12 +226,14 @@ class SupportDipLongEngine:
         if support is None:
             return None
 
-        # 4. 15m 반전캔들 확정 (long) — 방향성 패턴만(도지/인사이드 제외, Codex S2-2)
+        # 4. 15m 반전캔들 — ⭐완화(2026-07-10 대표님): 필수→선택. 지지선 '닿음'만으로 첫 진입 허용
+        # ("닿거나 닿고 반등" — 반등확인은 2차진입 예산이 보강). 방향성 패턴만(도지/인사이드 제외).
+        # 반전캔들 확정 시 아래 analysis_score 가점(품질↑). 필수 복원 = CRYPTO_SUPPORT_DIP_REQUIRE_REVERSAL=1.
         rev_patterns = [
             p for p in detect_reversal_candles(list(candles_15m), "long")
             if p not in _AMBIGUOUS_PATTERNS
         ]
-        if not rev_patterns:
+        if _require_reversal_candle() and not rev_patterns:
             return None
 
         # ── Risk / TP ──
@@ -258,7 +282,9 @@ class SupportDipLongEngine:
             take_profit_2=final_tp2,
             reason=reason,
             # Codex S3: key_level confluence_bonus(at_support +8) 반영(AB 설계 정합).
-            analysis_score=analysis.score + int(getattr(report, "confluence_bonus", 0)),
+            # ⭐2026-07-10: 반전캔들 확정 시 품질 가점('닿고 반등' 우대). 단순 '닿음'은 가점 0(낮은 등급).
+            analysis_score=(analysis.score + int(getattr(report, "confluence_bonus", 0))
+                            + (_reversal_quality_bonus() if rev_patterns else 0)),
             analysis_verdict=analysis.verdict,
             analysis_reasons=analysis.reasons,
             trade_style="scalp",   # 역추세 = 타이트 관리
