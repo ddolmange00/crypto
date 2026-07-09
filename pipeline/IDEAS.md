@@ -2,11 +2,28 @@
 
 > 총괄책임자가 작업 중 발견하거나 떠올린 아이디어를 즉시 기록.
 > 주인님 검토 후 D- 항목으로 승격하거나 폐기.
-> 마지막 업데이트: 2026-05-17
+> 마지막 업데이트: 2026-07-09
 
 ---
 
 ## 📌 검토 대기 (주인님 확인 필요)
+
+---
+
+### 💡 IDEA-불장단타왕 — 유튜브 단타기법 3후보 (조사일 2026-07-09)
+
+**분류**: 진입품질 / 익절 / 사이징
+**난이도**: 중간
+**출처**: aibrain `domains/invest/crypto/research/traders_crypto.md §1-12`(자막 4영상 정독+적대검증). ⚠️ 재량 트레이더 단일출처 — 실코드 대조 후 채택.
+
+**✅ 이중검증 완료(2026-07-09) — 내부 실코드 대조(researcher×3) + 외부 이론 REFUTE(Grok 라이브웹). 유튜버 3규칙 원형 전부 기각, 잔여 observe 피처 2개만 flow 편입.** 상세 = `flow/03_levels/plan.md` §관측 피처 후보.
+
+1. ~~VWMA100 익절 앵커~~ → **기각**. Grok: VWMA100 무조건 1차익절 = folklore, 표준 아님. session VWAP이 옳은 앵커고 우리는 이미 2개 엔진(`vwap_band_reversion`·`vwap_reclaim`)에서 TP앵커로 사용. **잔여 = `dist_session_vwap` observe 지표**(일반 노출 미비 → flow/03 후보).
+2. ~~MA 접근 각도~~ → **기각**. Grok: 기하 각도=스케일의존 folklore. 증거 있는 velocity 축은 `approach_character.py`가 이미 보유. **잔여 = `prior_touch_count` observe**(weak~moderate 근거, 미계산 → flow/03 후보).
+3. ~~저변동 사이징↓~~ → **기각**. 우리 `vol_target_sizing.py`가 Moreira-Muir 학술 근거로 저변동=size↑(정반대) + fee-drag 조건부 size↓ 이미 존재. "한방청산"은 `liquidation_gate` 기방어. 유튜버 규칙 도입 = 학술설계 역행(regression).
+
+**❌ 도입 금지(마틴게일)**: 그의 수납매·"배율 높여 물타기"(손실측 avg-down)는 우리 `마틴게일 데몬-lag 가드`와 충돌. 채택 안 함.
+**✅ 최대 수확(부수효과)**: 유튜버 통설(거래량=근본·1:1 홀짝배제·롱메인·selectivity)이 우리 백테 교훈과 독립 수렴 = 현 설계 방향 **모델-독립 확증**. 그리고 그의 "옳은 버전"(velocity 접근·VWAP 앵커·vol-targeting)을 **우리 봇이 이미 더 정교하게 보유** = 신규 작업 대부분 불요. 잔여 = observe 피처 2개(Stage-2 코호트 후에만 결정경로).
 
 ---
 
