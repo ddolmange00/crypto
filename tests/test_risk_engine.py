@@ -128,7 +128,7 @@ def test_d8_off_regime_tightens_concurrent_blocks_new_entry(monkeypatch):
     """D8 통합: enforce + OFF → concurrent cap 5*0.6=3, 4 open ≥ 3 → 신규 진입 차단."""
     monkeypatch.setenv("CRYPTO_D8_DYNAMIC_LIMITS_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_D8_DYNAMIC_LIMITS_ENFORCE", "1")
-    settings = Settings(max_concurrent_positions=5).validate()
+    settings = Settings(max_concurrent_positions=5, enforce_position_count_caps=True).validate()
     risk = RiskEngine(settings)
     request = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.001,
                            stop_loss=64_000, regime="off")
@@ -201,7 +201,7 @@ def test_risk_engine_blocks_when_kill_switch_is_tripped():
 
 
 def test_risk_engine_blocks_new_position_count_limit():
-    settings = Settings(max_open_positions=1).validate()
+    settings = Settings(max_open_positions=1, enforce_position_count_caps=True).validate()
     risk = RiskEngine(settings)
     context = RiskContext(
         equity=10_000,
@@ -250,7 +250,7 @@ def test_risk_engine_blocks_trade_risk_above_cap():
 
 def test_risk_engine_blocks_second_long_correlation_risk():
     """BTC 롱 보유 중 ETH 롱 신규 진입 → correlation risk 차단."""
-    settings = Settings(max_same_direction_positions=1).validate()
+    settings = Settings(max_same_direction_positions=1, enforce_position_count_caps=True).validate()
     risk = RiskEngine(settings)
     context = RiskContext(
         equity=10_000,

@@ -292,6 +292,24 @@ class Settings:
     max_portfolio_heat_pct: float = 0.06    # RC3(2026-06-30): 0(OFF)→6% ON — count캡 완화의 파산방어 SSOT
                                             # (Σ실현위험/equity ≤ 6% ≈ full-risk 1.5%×4개). 개수↑+총위험 bound.
 
+    # ── 총노출 증거금 예산 (2026-07-10 대표님 지시 — count 동시보유 한도 폐기 대체) ──────────
+    # 주식봇처럼 "시드(equity)의 X%까지만 총 진입"을 증거금(margin) 기준으로 관리.
+    #   used_margin = Σ(qty_i × mark_i / leverage_i) for all open positions.
+    #   신규/추가 진입은 (used_margin + new_margin) ≤ equity × max_total_margin_pct 안에서만.
+    # 정상 진입 경로(executor._position_size)는 잔여 예산만큼 *축소진입*(size-down),
+    # RiskEngine.evaluate_order 는 축소 안 거친 경로(add-on/leg2/LLM)의 최종 안전망(초과 시 차단).
+    # 1.0 = 증거금 100% 소진까지 진입 허용(레버리지 비례로 명목 노출은 그 이상). 0 이면 미적용(무제한).
+    # 환경변수: CRYPTO_MAX_TOTAL_MARGIN_PCT (float, >= 0)
+    max_total_margin_pct: float = 1.0
+
+    # ── count(개수) 기반 동시보유 한도 마스터 스위치 (2026-07-10 대표님 지시) ──────────────
+    # False(기본) = 개수 기반 진입 차단 5종을 전부 비활성 → 진입 총량은 오직 총노출 증거금
+    # 예산(max_total_margin_pct)으로만 관리(주식봇 방식). 대상: strategy_max_concurrent(전략별),
+    # max_concurrent_positions, max_open_positions, max_same_direction_positions, max_open_per_tier.
+    # 유지(마스터 무관): duplicate_guard(동일심볼)·correlation_guard(ρ)·heat·kill_switch.
+    # True = 기존 count 캡 거동 복원(롤백). 환경변수: CRYPTO_ENFORCE_POSITION_COUNT_CAPS
+    enforce_position_count_caps: bool = False
+
     # ── Codex 안전감사 강건화 (2026-06-05, IMP-362~365) ──────────────────────
     # 전부 정합성/버그 수정 → default ON (CLAUDE.md: 버그수정은 ON 기본).
     # OFF 면 각 항목 기존(취약) 동작으로 롤백.
@@ -429,6 +447,8 @@ class Settings:
             raise ConfigurationError("min_24h_volume_usdt must be >= 0")
         if self.max_concurrent_positions < 0:
             raise ConfigurationError("max_concurrent_positions must be >= 0")
+        if self.max_total_margin_pct < 0:
+            raise ConfigurationError("max_total_margin_pct must be >= 0")
         if not 0 <= self.max_single_symbol_pct <= 1:
             raise ConfigurationError("max_single_symbol_pct must be in [0, 1]")
         if not 0 <= self.max_abs_notional_pct <= 1:
@@ -579,6 +599,8 @@ def load_settings(mode: Optional[str] = None) -> Settings:
             "CRYPTO_CORRELATION_BLOCK_THRESHOLD", 0.80
         ),
         max_portfolio_heat_pct=_env_float("CRYPTO_MAX_PORTFOLIO_HEAT", 0.06),   # RC3: 0→6% ON(파산방어)
+        max_total_margin_pct=_env_float("CRYPTO_MAX_TOTAL_MARGIN_PCT", 1.0),    # 2026-07-10: 시드% 총노출 예산(margin)
+        enforce_position_count_caps=_env_bool("CRYPTO_ENFORCE_POSITION_COUNT_CAPS", False),  # 2026-07-10: count 동시보유 한도 마스터(기본 OFF)
         # Codex 안전감사 강건화 (IMP-362~365) — default ON, OFF 로 롤백.
         reduce_only_equity_exempt_enabled=_env_bool(
             "CRYPTO_REDUCE_ONLY_EQUITY_EXEMPT_ENABLED", True

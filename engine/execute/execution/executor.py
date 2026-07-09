@@ -49,7 +49,12 @@ from engine.risk.risk.duplicate_position_guard import (
 )
 from engine.risk.risk.kelly_sizing import compute_kelly_size, is_kelly_enabled
 from engine.risk.risk.leverage_policy import resolve_leverage
-from engine.risk.risk.risk_engine import RiskContext, RiskDecision, RiskEngine
+from engine.risk.risk.risk_engine import (
+    RiskContext,
+    RiskDecision,
+    RiskEngine,
+    compute_used_margin,
+)
 from engine.infra.policy.tier_policy_resolver import TierPolicy, resolve_tier_policy
 from engine.decide.signal.grade import classify_grade
 from engine.risk.risk.seq_quality import (
@@ -619,7 +624,8 @@ class Executor:
         # 무인지라 대체 불가). 구태그("") 포지션은 미집계(fail-open — 재시작 전 레거시 포지션이
         # 신규 진입을 영구 잠그지 않는다. S5 귀속 누적 후 자연 해소).
         if (
-            _owner_spec is not None
+            self._settings.enforce_position_count_caps
+            and _owner_spec is not None
             and _owner_spec.sizing_policy.max_concurrent is not None
         ):
             try:
@@ -2399,4 +2405,17 @@ class Executor:
         if abs_notional_pct > 0:
             quantity_by_abs = (context.equity * abs_notional_pct) / signal.entry_price
             raw_quantity = min(raw_quantity, quantity_by_abs)
+        # 총노출 증거금 예산 축소진입 (2026-07-10 — count 동시보유 한도 폐기 대체):
+        # 잔여 예산(equity×max_total_margin_pct − 기존 사용증거금)만큼만 신규 진입.
+        # 신규주문 증거금 = qty×entry/leverage ≤ 잔여 → qty ≤ 잔여×leverage/entry.
+        # 잔여 ≤ 0 이면 0 qty(진입 안 함). 잔여가 작아 qty 가 min_notional 미달이면
+        # RiskEngine 이 최종 차단(별도 floor 불요). compute_used_margin = risk_engine SSOT 공유.
+        max_total_margin_pct = getattr(self._settings, "max_total_margin_pct", 0.0) or 0.0
+        if max_total_margin_pct > 0:
+            used_margin = compute_used_margin(context.open_positions, context.mark_prices)
+            remaining_budget = context.equity * max_total_margin_pct - used_margin
+            if remaining_budget <= 0:
+                return 0.0
+            quantity_by_budget = remaining_budget * max(1, applied_leverage) / signal.entry_price
+            raw_quantity = min(raw_quantity, quantity_by_budget)
         return floor(raw_quantity * 100_000_000) / 100_000_000

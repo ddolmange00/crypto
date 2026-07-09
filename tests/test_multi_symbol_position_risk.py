@@ -47,6 +47,7 @@ def test_max_concurrent_positions_blocks_new_symbol():
         max_open_positions=10,
         max_concurrent_positions=5,
         max_same_direction_positions=10,
+        enforce_position_count_caps=True,   # 2026-07-10: count 캡 마스터 하에서만 발동
     ).validate()
     risk = RiskEngine(settings)
     positions = {

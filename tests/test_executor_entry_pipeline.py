@@ -768,8 +768,10 @@ def test_unknown_strategy_id_no_force(monkeypatch, tmp_path):
 
 def _s4_cap_harness(monkeypatch, tmp_path, positions):
     """max_concurrent 캡 지점(entry_guards 직후)까지 도달하는 최소 하니스."""
+    # strategy_max_concurrent 캡은 2026-07-10부터 enforce_position_count_caps 마스터 하에서만 발동.
     settings = Settings(paper_positions_path=tmp_path / "p.json",
-                        paper_order_log=tmp_path / "o.jsonl").validate()
+                        paper_order_log=tmp_path / "o.jsonl",
+                        enforce_position_count_caps=True).validate()
     broker = PaperBroker(settings)
     executor = Executor(settings, broker, RiskEngine(settings))
     monkeypatch.setattr(

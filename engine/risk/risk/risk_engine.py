@@ -49,6 +49,33 @@ class RiskContext:
     consecutive_losses: int = 0
 
 
+def compute_used_margin(
+    open_positions: Optional[Dict[str, Position]],
+    mark_prices: Optional[Dict[str, float]],
+) -> float:
+    """전 오픈 포지션의 사용 증거금 합계 = Σ(qty_i × mark_i / leverage_i).
+
+    총노출 증거금 예산(``max_total_margin_pct``)의 계산 SSOT(2026-07-10 — count 동시보유
+    한도 폐기 대체). executor._position_size(잔여 예산만큼 축소진입)와
+    RiskEngine.evaluate_order(초과 차단 안전망)가 **동일 함수**를 공유해 이원화 방지.
+    mark 불명/비양수 → entry_price 폴백(진입 자본 근사). leverage 최소 1 clamp.
+    """
+    total = 0.0
+    for _sym, _pos in (open_positions or {}).items():
+        _mark = mark_prices.get(_sym) if mark_prices else None
+        if _mark is None or not math.isfinite(_mark) or _mark <= 0:
+            _mark = getattr(_pos, "entry_price", 0.0)
+        if _mark is None or not math.isfinite(_mark) or _mark <= 0:
+            continue
+        try:
+            _lev = max(1, int(getattr(_pos, "leverage", 1) or 1))
+        except (TypeError, ValueError):
+            _lev = 1
+        _qty = getattr(_pos, "quantity", 0.0) or 0.0
+        total += (_qty * _mark) / _lev
+    return total
+
+
 @dataclass(frozen=True)
 class RiskDecision:
     allowed: bool
@@ -303,7 +330,7 @@ class RiskEngine:
                 if (pos.side == PositionSide.LONG) == new_is_long
             )
             max_same_dir = self._settings.max_same_direction_positions
-            if same_dir_count >= max_same_dir:
+            if self._settings.enforce_position_count_caps and same_dir_count >= max_same_dir:
                 direction_label = "long" if new_is_long else "short"
                 reasons.append(
                     f"correlation risk: {same_dir_count} {direction_label} position(s) "
@@ -317,7 +344,7 @@ class RiskEngine:
                 max_concurrent, getattr(request, "regime", "neutral") or "neutral",
                 open_count=len(context.open_positions), symbol=request.symbol,
             )
-            if max_concurrent > 0:
+            if self._settings.enforce_position_count_caps and max_concurrent > 0:
                 # 신규 symbol 추가 시에만 cap 적용 (기존 symbol 증액은 통과)
                 if request.symbol not in context.open_positions:
                     if len(context.open_positions) >= max_concurrent:
@@ -332,7 +359,8 @@ class RiskEngine:
             try:
                 from engine.decide.grade.threshold_resolver import resolve as _resolve_th
                 from engine.observe.market_context.tier import classify_symbol_tier
-                if request.symbol not in context.open_positions:
+                if (self._settings.enforce_position_count_caps
+                        and request.symbol not in context.open_positions):
                     _new_tier = classify_symbol_tier(request.symbol)
                     _th_t = _resolve_th(
                         request.symbol,
@@ -439,6 +467,26 @@ class RiskEngine:
                         reasons.append(
                             f"portfolio_heat_cap: current={_current_heat:.4f}"
                             f" + new={_new_heat:.4f} > max={_max_heat:.4f}"
+                        )
+
+            # 총노출 증거금 예산 (2026-07-10 — count 동시보유 한도 폐기 대체): 사용증거금 합 +
+            # 신규주문증거금 ≤ equity × max_total_margin_pct. 정상 진입은 executor._position_size
+            # 가 잔여만큼 축소(size-down)해 통과하므로, 여기 차단은 축소를 거치지 않은 경로
+            # (add-on/leg2/LLM)의 예산 초과에 대한 최종 안전망. 계산 = compute_used_margin(SSOT).
+            _max_total_margin = getattr(self._settings, "max_total_margin_pct", 0.0) or 0.0
+            if _max_total_margin > 0 and context.equity > 0:
+                _used_margin = compute_used_margin(
+                    context.open_positions, context.mark_prices
+                )
+                _new_mark = context.mark_prices.get(request.symbol) or request.price
+                if _new_mark and math.isfinite(_new_mark) and _new_mark > 0:
+                    _new_margin = (request.quantity * _new_mark) / max(1, request.leverage)
+                    _budget = context.equity * _max_total_margin
+                    if _used_margin + _new_margin > _budget + 1e-8:
+                        reasons.append(
+                            f"total_margin_budget_cap: used={_used_margin:.2f}"
+                            f" + new={_new_margin:.2f} > "
+                            f"equity*{_max_total_margin:.2f}={_budget:.2f}"
                         )
 
         if request.side == OrderSide.BUY:
@@ -582,7 +630,8 @@ class RiskEngine:
             reasons.append("Entry order cannot be reduce-only")
 
         position_count = len(context.open_positions)
-        if request.symbol not in context.open_positions:
+        if (self._settings.enforce_position_count_caps
+                and request.symbol not in context.open_positions):
             if position_count >= self._settings.max_open_positions:
                 reasons.append("Max open positions reached")
 
@@ -671,7 +720,8 @@ class RiskEngine:
             reasons.append("Short entry order cannot be reduce-only")
 
         position_count = len(context.open_positions)
-        if request.symbol not in context.open_positions:
+        if (self._settings.enforce_position_count_caps
+                and request.symbol not in context.open_positions):
             if position_count >= self._settings.max_open_positions:
                 reasons.append("Max open positions reached")
 
