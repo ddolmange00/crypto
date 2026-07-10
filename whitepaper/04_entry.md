@@ -318,13 +318,13 @@ zone 구조좌표(`structural_exit_target`/`structural_invalidation`/`scenario_t
 - **문서 drift**: 같은 함수를 SYSTEM_FLOW_MAP은 "8-factor", docstring은 "9 factor"로 부르는데 실제는 10개다(§1.10). 배수를 추가할 때마다 곱에 한 줄 더 붙이는 방식이 이 drift를 낳는다 — 구조가 "더하기 쉽게" 설계되어 통제가 안 된다.
 
 **진단 2 — grade 이산 tier의 정보 손실.**
-`classify_grade`는 연속 `gate_score`를 A+/A/B/C 4단 이산으로 접은 뒤(§1.7), `grade_sizing`이 다시 1.20/1.00/0.75/0.25의 이산 배수로 되돌린다. score 69와 70은 사실상 동일 edge인데 사이즈가 0.75→1.00로 33% 점프한다(경계 불연속). 게다가 이 사이즈 스케줄(1.20/1.00/0.75/0.25)은 **forward net-R cohort 검증이 없는 직관값**이다(grade_sizing docstring도 "historically higher edge"라고만 명시). 등급은 본질적으로 승률 prior의 이산 근사인데, 이미 §1.5에 연속 shrunk p_win이 있으므로 **등급을 별도 사이즈 축으로 두는 것 자체가 이중화**다.
+`classify_grade`는 연속 `gate_score`를 A+/A/B/C 4단 이산으로 접은 뒤(§1.7), `grade_sizing`이 다시 1.20/1.00/0.75/0.25의 이산 배수로 되돌린다. score 69와 70은 사실상 동일 edge인데 사이즈가 0.75→1.00로 33% 점프한다(경계 불연속). 게다가 이 사이즈 스케줄(1.20/1.00/0.75/0.25)은 **과거 체결 net-R cohort 검증이 없는 직관값**이다(grade_sizing docstring도 "historically higher edge"라고만 명시). 등급은 본질적으로 승률 prior의 이산 근사인데, 이미 §1.5에 연속 shrunk p_win이 있으므로 **등급을 별도 사이즈 축으로 두는 것 자체가 이중화**다.
 
 **진단 3 — conviction AUC≈0.49 = 무변별 신호.**
 `conviction`은 AUC 0.49(동전 던지기)로 승패를 변별하지 못한다(D5 OFF, confidence 순위신호로만 잔존). 그럼에도 `entry_evidence`·`conviction`·`n_bases`가 Thesis에 실려 다니며 record-only로 유지된다. 죽은 신호가 파이프라인에 상주하는 것은 유지보수 부채다.
 
 **진단 4 — EV prior 임시 un-gate = 게이트가 사실상 꺼져 있음.**
-현재 `prior_trend=0.505 · k=5000`은 **추세형 EV 차단을 무력화**한 상태다(§1.5). shrunk p_win이 raw(0.36)를 거의 무시하고 prior(0.505)에 고정되어 모든 추세형 RR≥1.0 신호가 통과한다. 이는 대표님 판정 하의 의도된 임시 조치이나, **현 시스템의 진입 선별력은 "RR≥1.0"이라는 구 하드컷과 실질적으로 동일**하다는 뜻이다. EV 축의 이론적 우아함(승률×RR)이 파라미터로 인해 실현되지 못하고 있다. 시한부이며(n↑ 시 raw 재지배), 복귀 경로(문헌값 + 실측 승률)가 lock되어 있으나, 그 전까지 "EV 게이트가 작동한다"는 서술은 정직하지 않다.
+현재 `prior_trend=0.505 · k=5000`은 **추세형 EV 차단을 무력화**한 상태다(§1.5). shrunk p_win이 raw(0.36)를 거의 무시하고 prior(0.505)에 고정되어 모든 추세형 RR≥1.0 신호가 통과한다. 이는 대표님 판정 하의 의도된 임시 조치이나, **현 시스템의 진입 선별력은 "RR≥1.0"이라는 구 하드컷과 실질적으로 동일**하다는 뜻이다. EV 축의 이론적 우아함(승률×RR)이 파라미터로 인해 실현되지 못하고 있다. 시한부이며(n↑ 시 raw 재지배), 복귀 경로(과거 체결·백테 오프라인 검증으로 문헌값 적합성 확인 후 즉시 교체 — §2-4 S1)가 정의되어 있으나, 그 전까지 "EV 게이트가 작동한다"는 서술은 정직하지 않다.
 
 **진단 5 — EV가 funding·fee drag를 반영하지 않음.**
 `entry_ev = p×RR − (1−p)·1R`은 순수 기하 RR만 본다. perp funding(월 수 %)·왕복 fee는 EV에서 빠져 있다(probe 확정, B-2 uncertain-b). swing처럼 보유가 긴 스타일에서 EV가 체계적으로 낙관 편향된다. `fee_edge_gate`가 별도로 존재하나 EV 축과 통합되어 있지 않다.
@@ -354,11 +354,11 @@ score  ──(캘리브레이션)──▶  p_win  ──(RR과 결합)──▶
 **① score → p_win 캘리브레이션(현행 이산 등급 대체).**
 연속 `gate_score`(side-neutral cond_sat 권위, §1.6)를 **캘리브레이션된 승률로 사상**한다. 등급 4-tier와 grade_sizing 이산 배수를 폐기하고, 이미 있는 shrunk p_win 체계로 흡수한다.
 ```
-p_side = calibrate(gate_score)          # isotonic/Platt, forward cohort로 학습(단조 강제)
+p_side = calibrate(gate_score)          # isotonic/Platt, 과거 체결 cohort 오프라인 학습(단조 강제)
 p_win  = shrunk_p_win(engine, style, raw=engine_health.win_rate, n)   # §1.5 그대로
 p̂     = combine(p_side, p_win)         # 두 승률 신호의 credibility-가중 결합(단일 확률로)
 ```
-- `calibrate`는 forward net-R cohort로 학습한 단조 함수(직관값 아님) — score→승률 매핑이 검증될 때까지는 **identity 근사 + shrinkage로 소표본 방어**(현행 default 0.5 prior와 연속적으로 연결).
+- `calibrate`는 **과거 체결 cohort(오프라인)로 학습·단조성 검증한 단조 함수**(직관값 아님) — 학습 표본이 부족한 구간은 shrinkage가 소표본을 방어(현행 default 0.5 prior와 연속적으로 연결). 검증 전 곱셈 경로를 병행 관측(record-only)하지 않고, 오프라인 검증 완료 후 등급 배수를 교체한다.
 - 등급 라벨(A+/A/B/C)은 **표시·감사용으로만** 잔존(사이즈 결정에서 제거) — 이산 점프 소멸.
 
 **② EV — funding·fee 편입.**
@@ -376,15 +376,15 @@ size_pct = clamp( fraction · f_kelly , [0, cap] )   # fraction=0.5 Half, cap=5%
 qty      = (equity · size_pct · symbol_risk_mult) / risk_per_unit
 ```
 - **곱셈 10-factor를 이 한 줄로 대체**한다. p̂가 이미 등급·conviction·confluence·EV의 정보를 흡수하므로 grade_factor·ev_size_mult·confluence_factor는 소멸(이중 카운팅 제거).
-- **⚠️ b 정의 교체(공식 변경, 스케일 급변 위험)**: 현행 `compute_kelly_size`(kelly_sizing.py:13·136·241)는 `b = avg_win/avg_loss`(**이력 실현 R** payoff)를 쓰는데, 재설계 `f=(rr·p̂−(1−p̂))/rr`는 `b = RR`(**계획 RR**)이다. 같은 Half-Kelly 골격이라도 **b의 소스가 이력→계획으로 바뀌면 사이즈 스케일이 급변**할 수 있다(계획 RR은 대개 이력 payoff보다 크므로 f가 커지는 방향). 이는 리라벨이 아닌 **공식 교체**이므로 전환 시 백테 패리티(스파인 C, one-path-two-clocks)로 사이즈 분포 발산을 측정하고 2-lens REFUTE를 거친다(S3에서 집행).
+- **⚠️ b 정의 교체(공식 변경, 스케일 급변 위험)**: 현행 `compute_kelly_size`(kelly_sizing.py:13·136·241)는 `b = avg_win/avg_loss`(**이력 실현 R** payoff)를 쓰는데, 재설계 `f=(rr·p̂−(1−p̂))/rr`는 `b = RR`(**계획 RR**)이다. 같은 Half-Kelly 골격이라도 **b의 소스가 이력→계획으로 바뀌면 사이즈 스케일이 급변**할 수 있다(계획 RR은 대개 이력 payoff보다 크므로 f가 커지는 방향). 이는 리라벨이 아닌 **공식 교체**이므로, 교체(S3) 전에 **과거 체결·백테 패리티(스파인 C, one-path-two-clocks)로 사이즈 분포 발산을 오프라인 측정**하고 2-lens 적대 REFUTE로 확정한 뒤 곱셈 경로를 전면 교체한다(섀도우 병행 없음).
 - "축소만" 배수들(damper·vol_target·style_regime·trend_phase·lves)은 **곱이 아니라 목적함수의 제약/조정으로 재편**: DD taper·vol targeting은 `fraction`을 낮추는 단일 스칼라로 결합(`min` 결합 유지, 기하 붕괴 방지), 국면/스타일 mismatch는 p̂ 자체를 낮추는 prior 조정으로(방향 veto 아님, 도리#1). 결과적으로 **모든 조정이 "확률을 바꾸거나 fraction을 바꾸는" 두 채널로만** 들어간다 — 로그 공간 가산성이 해석 가능해진다.
 - Kelly의 neutral floor(2026-07-08 방식 확정) 유지: 死의 나선(0-fill) 방지.
 
 **④ 파라미터 근거(직관 하드코딩 금지).**
 - `fraction=0.5`: MTZ·Sukhov 합의 중앙값(자료조사 B). quarter도 이론 정당하나 half가 성장/DD 균형점.
 - `cap=5%`: 현행 유지(파산확률 0 제약, 05_risk와 정합).
-- prior(trend 0.40 / revert 0.55)·k(150/70): **문헌값 복귀가 목표**(현 임시 0.505/5000은 알고리즘 완성 후 해제). k는 `estimate_shrink_k_epv_vhm`로 EPV/VHM 이론 정박(자료조사 D).
-- `calibrate`: forward cohort 학습, 검증 전엔 identity+shrinkage.
+- prior(trend 0.40 / revert 0.55)·k(150/70): **문헌값 복귀가 목표**. 현 임시 0.505/5000은 과거 체결·백테 오프라인 검증으로 문헌값 적합성을 확인한 즉시 교체(un-gate 해제, §2-4 S1 — 알고리즘 보완분은 커밋 `ff48618`~`846b010`로 이미 반영). k는 `estimate_shrink_k_epv_vhm`로 EPV/VHM 이론 정박(자료조사 D).
+- `calibrate`: 과거 체결 cohort 오프라인 학습·단조성 검증 후 교체 투입(검증 전 병행 관측 없음, shrinkage로 소표본 방어).
 
 **의사코드(정점 진입 결정 함수):**
 ```python
@@ -416,14 +416,14 @@ def decide_entry(signal, ctx, snapshot) -> EntryDecision:
 
 ### 2-4 이행 경로
 
-정점은 골격 폐기가 아니라 **"곱셈 사이징 → 단일 확률-EV-Kelly 체계"로의 완결**이다. 거동보존 슬라이스부터.
+정점은 골격 폐기가 아니라 **"곱셈 사이징 → 단일 확률-EV-Kelly 체계"로의 완결**이다. **이행 원칙(전면 교체)**: 각 단계는 ①검증(과거 체결·백테 replay·2-lens 적대 REFUTE·pytest)을 **교체 전 오프라인 완료** → ②기존 파일 수정 or 삭제 후 신규(전면 교체) → ③교체 후 구 로직·이행용 플래그 잔존 금지. 의존 순서는 유지하되 각 단계 = 교체 슬라이스다(섀도우 병행·record-only 관측·측정 게이트 후 실배선 없음).
 
-| 단계 | 작업 | 거동 | 검증 |
-|---|---|---|---|
-| **S0** | EV에 cost_R(funding/fee) 편입 — `fee_edge_gate`를 EV 항으로 흡수(계산-only, 게이트 위치 불변) | 거의 보존(fee_edge와 동치 재표현) | flip 리플레이 발산 측정 + 2-lens REFUTE |
-| **S1** | `estimate_shrink_k_epv_vhm` 배선 → k 이론 정박(문헌값 150/70 복귀 준비) | prior/k만 변경(공식 불변) | 추세 알고리즘 완성 + Stage-2 실측 승률(봇 paper) 후 |
-| **S2** | score→p_win `calibrate` 도입(identity+shrinkage로 시작) → grade 이산 tier를 감사 라벨로 강등 | grade_factor 이산 점프 소멸 | forward net-R cohort로 calibrate 단조성 검증 |
-| **S3** | 곱셈 combined_mult → 단일 Kelly `f=(rr·p̂−(1−p̂))/rr`. 축소배수를 fraction/prior 2채널로 재편 | 사이즈 체계 전환(고위험) | 백테 패리티(스파인 C, one-path-two-clocks) + Fable 상향 REFUTE + /indie |
-| **S4** | conviction/entry_evidence record-only 필드 정리(via-negativa) | 무해(dead-data 제거) | grep 소비처 0 확인 |
+| 단계 | 교체 작업(기존 수정/삭제 → 신규 전면) | 오프라인 검증(교체 전 완료) |
+|---|---|---|
+| **S0** | `fee_edge_gate`를 삭제하고 `entry_ev`에 `cost_R`(funding/fee) 항을 편입 — 별도 게이트 → EV 항 단일화 | 과거 체결 flip replay로 fee_edge 대비 발산 오프라인 측정 + 2-lens REFUTE → 확정 후 게이트 삭제·EV 항 교체 |
+| **S1** | `win_prior.py` env default를 문헌값(0.40·k150/70)으로 교체 + `estimate_shrink_k_epv_vhm` 배선(k EPV/VHM 정박). 임시 0.505/5000·un-gate 잔재 삭제 | 과거 체결·백테 오프라인으로 문헌값 적합성(추세 차단 재도입 시 net-R 개선) 검증 → 확정 후 **즉시 교체(un-gate 해제)**. 회귀가드 `test_trend_scalp_ungate_baseline_default` 갱신 |
+| **S2** | `classify_grade`/`grade_sizing` 이산 배수 경로를 삭제하고 `calibrate(gate_score)→p̂` 연속 사상으로 교체. 등급 라벨은 감사 표시용만 잔존 | 과거 체결 net-R cohort로 calibrate 단조성 오프라인 검증 → grade_factor 이산 점프 소멸 확인 후 교체 |
+| **S3** | 곱셈 `_compute_combined_mult`(10-factor) **전면 삭제** → 단일 Kelly `f=(rr·p̂−(1−p̂))/rr`로 교체. **구 factor 코드(grade_factor·ev_size_mult·confluence_factor 등)·FLOOR 잔재 삭제**, 축소배수는 fraction/prior 2채널로 재편 | 과거 체결·백테 패리티(스파인 C, one-path-two-clocks)로 사이즈 분포 발산 오프라인 측정 + 2-lens 적대 REFUTE → 확정 후 곱셈 경로 삭제·단일 Kelly 전면 교체 |
+| **S4** | conviction/entry_evidence record-only 필드·소비 코드 삭제(via-negativa) | grep 소비처 0 오프라인 확인 후 삭제 |
 
-**선결 의존성:** S2·S3의 파라미터(calibrate·prior·k)는 **백테 패리티(F2 해소, 스파인 C)와 라이브 cohort 축적** 없이는 검증 불가 — 그 전까지는 이론 prior 주도(현행 방어)를 유지하고 실측으로 수렴시킨다(design-first-data-last). 추세형 EV 차단 재도입은 알고리즘 완성이 하드 선결이다.
+**선결 의존성(의존 순서 유지, 각 단계 = 교체 슬라이스):** S2·S3의 파라미터(calibrate·prior·k)는 **과거 체결·백테 패리티(F2 해소, 스파인 C)로 교체 전 오프라인 확정**한다 — 라이브 cohort 축적·섀도우 병행을 기다리지 않는다. 검증 표본이 부족한 구간은 shrinkage(이론 prior)가 소표본을 방어하되, 이는 이행용 임시 배선이 아니라 통계적 방어이며 교체 후에도 잔존 로직이 아니다. 추세형 EV 차단 재도입(S1)은 과거 데이터로 문헌값 적합성이 확인되면 **즉시 교체**한다(알고리즘 보완분은 커밋 반영 완료).

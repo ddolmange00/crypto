@@ -365,7 +365,7 @@ WS fast-path runner(`fast_path_runner.py`, 별도 스레드, env `CRYPTO_WS_FAST
 
 - **레인지/chop 전략 부재** — chop에서 도는 유일한 것은 fade 엔진들인데 전략 소속이 Z(정비 OFF)뿐. 레인지 국면을 커버하는 ACTIVE 전략이 없어, chop 시 추세 전략(A/B)이 역국면 강등되면 R-fire scout로만 흐른다.
 - **숏 edge 미검증** — `_BREAKDOWN_SHORT_ENGINES`·Breakdown·UTAD는 short-edge-unproven([[feedback_short_edge_unproven]]). setup-driven이라 방향철학엔 부합하나 cohort 실측 전.
-- **추세 스캘핑 승률 ~36%** — HTF 미정렬 chop + RR 1:1 breakeven 미달이 근본(L1 게이트로 부분 봉합, Stage-2 실측 대기).
+- **추세 스캘핑 승률 ~36%** — HTF 미정렬 chop + RR 1:1 breakeven 미달이 근본(L1 게이트로 부분 봉합, 과거 데이터 오프라인 백테 실측으로 확정 대기).
 - **Z 정비 OFF의 공백** — 극단 fade의 day/swing 커버리지가 통째로 비어 있음(Z는 scalp만).
 
 **(B) 엔진 중복·과잉 — fade family가 N_eff를 붕괴시킨다.**
@@ -379,7 +379,7 @@ contrarian/fade 엔진이 8종(FundingContrarian·LSR·LSRFlatFunding·CrowdFade
 - **doc/code default 표류(6건)** — LiquidityGap·CrowdedSqueeze·Donchian·SessionRange·Scalp1mAlma·KeltnerRSI의 docstring "default 0"이 코드 default ON과 상충. 운영자가 "꺼져있다"고 오판할 위험.
 - **선언≠실권한** — 전략 engines 미소유로 엔진이 사실상 단독 발화(E-fire는 사후 태그). S-fire(K-of-N 합의)는 미구현(S7).
 
-**(D) EV 게이트 임시 un-gate** — 추세형 PRIOR_TREND=0.505·k5000는 문헌값(0.40·k150/70)을 우회한 임시값. Stage-2 실측 전까지 추세 신호의 진짜 −EV가 통과 가능.
+**(D) EV 게이트 임시 un-gate** — 추세형 PRIOR_TREND=0.505·k5000는 문헌값(0.40·k150/70)을 우회한 임시값. 과거 데이터 오프라인 백테 실측으로 문헌값 복귀·교체하기 전까지 추세 신호의 진짜 −EV가 통과 가능.
 
 **(E) 시나리오 상태기계의 정직한 미봉합** — reclaim/sweep wick 깊이·retest 깊이·approach_k·enter2 도달률이 전부 placeholder(env). 데이터 결정 대기(0-A).
 
@@ -393,7 +393,7 @@ contrarian/fade 엔진이 8종(FundingContrarian·LSR·LSRFlatFunding·CrowdFade
 - **다전략 allocation = risk budgeting > 순수 성과가중**(학술 주류; ERC — 순수 성과가중은 집중·과최적화). 단 ERC는 닫힌 해 없음 + 스트레스 시 상관→1 수렴(분산 소멸). [arXiv 2603.15511] · [AQR Risk Parity].
 - **Meta-labeling = 조건부 유효**(만능 아님) — 규칙기반 primary의 오탐 청소에만 도움, end-to-end ML primary엔 개선 불가. 우리 EV 게이트+shrinkage-Kelly가 이미 **meta-labeling의 결정론적 등가물**(방향=엔진, 실행여부·크기=게이트). → **ML meta-model 신설 = 과설계(기각)**. [Hudson&Thames] · [QuantConnect].
 - **차트패턴 = 정보 운반하나 정보≠수익**(Lo-Mamaysky-Wang 2000) — edge는 확인조건(volume·location·HTF). folklore 방향 trigger 차단이 정당. Mt.Gox 실증(Springer 2025): 패턴 edge는 2011-14 비효율 초기시장 한정 → 오늘날 BTC/ETH 선물 edge 가정 금지.
-- **시나리오 FSM** — Nautilus FillModel(prob_fill_on_limit Bernoulli) · triple-barrier/first-hitting-time(López de Prado) 시나리오 terminal 3-set 동형 · Freqtrade timeout/doomed-evict/cooldown/dedup — 현 구현이 이미 자체 재발명. **이벤트버스 전면 전환 = 개인 규모 오버엔지니어링(기각)**.
+- **시나리오 FSM** — Nautilus FillModel(prob_fill_on_limit Bernoulli) · triple-barrier/first-hitting-time(López de Prado) 시나리오 terminal 3-set 동형 · Freqtrade timeout/doomed-evict/cooldown/dedup — 현 구현이 이미 자체 재발명. **이벤트버스 전면 전환 = 복잡도 대비 edge 이득 없음(기각·기술 재판정)** — 현 2-pass 상태기계가 FillModel·triple-barrier terminal 3-set·timeout/doomed-evict/cooldown/dedup을 이미 동등 구현하고 단일 주문경로 불변식이 충족돼 있어, 전면 재작성은 지연·신규 장애 모드·배선 복잡도만 더하고 예측 edge를 늘리지 않는다(자원 제약이 아니라 이득 부재가 기각 근거).
 - **LLM 알파 = hype 실증**(Profit Mirage·Alpha Illusion, cutoff 이후 Sharpe 51~62% 붕괴) → LLM은 확장이 아니라 가드 완결.
 
 **(나) WebSearch 신규 보강(2026-07):**
@@ -426,7 +426,7 @@ contrarian/fade 엔진이 8종(FundingContrarian·LSR·LSRFlatFunding·CrowdFade
 각 StrategySpec 에 risk_budget_pct 필드 추가(성과가중 아님 — 리스크 기여 배분).
 08 risk_engine 소비: heat 계산 시 strategy_id 별 Σrisk ≤ strategy.risk_budget_pct·equity.
   스트레스(상관→1) 인지: 동방향 바스켓은 correlation-adjusted heat(F4)로 예산 조기 소진.
-데이터 선행: S5 by_strategy 성적표(정비 on/off 근거) → budget 배정.
+데이터 선행: S5 by_strategy 성적표(백테 패리티 F2가 생성하는 오프라인 net-R 포함, 정비 on/off 근거) → budget 배정.
 ```
 
 #### 2-3-2 엔진 계약 표준화
@@ -440,8 +440,8 @@ evaluate(snapshot) -> Optional[SignalOpinion]
   - fire 좌표 권위는 zone_scenario(엔진 coords는 관측/reactive 참조만).
   - default_enabled 는 taxonomy SSOT 단일 소스(docstring drift 6건 정정 = 코드값으로 통일).
 ```
-- **결합기 상관 할인** — conviction/effective_breadth를 `IR=IC·√N_eff`, `N_eff=N/(1+(N−1)ρ̄)` 실측 ρ로(현 Equal 가중 위 side_corr 실측). fade family 이중카운트 해소. conviction AUC>0.55 forward 검증 전까지 순위신호로만(veto 승격 금지).
-- **born-runaway 처방** — momentum 엔진(reach_rate 낮음)은 zone-풀백 부적합 판정 → 엔진별 라우팅: 구조-레벨 엔진만 zone retest, momentum-impulse 엔진은 reactive 즉시좌표(단 단일경로 enqueue 유지) 또는 reachability filter. 이것이 zone 모델의 근본 미스핏 해소. **⚠️ 선결 계약(현 코드와의 모순):** "momentum-impulse 엔진 즉시좌표"는 진입가가 현재가 근처/추격 방향이 되므로 **현행 born_pct 불변식(`zone_scenario.py:238-239`/`265-266`, 되돌아옴 강제)과 정면 충돌**한다 — 현 코드는 모든 enqueue 경로에 born_pct를 무차별 적용하므로 즉시좌표는 그대로면 `_blk("born_pct")`로 전량 차단돼 **구현 불가**하다. 따라서 이 처방은 **born_pct 면제 플래그(또는 momentum-impulse 전용 별도 좌표 계약) 신설이 선결**이며, 면제는 끝물추격(−18.5R) 재발 위험을 다시 여는 S0-인접 변경이라 reachability filter(면제 없이 도달 불가 신호를 애초 억제) 쪽이 도리#3 보존에 더 안전한 대안이다. 즉시좌표 채택 시 면제 스코프를 momentum-impulse 엔진로 명시 한정하고 별도 게이트로 캡해야 한다.
+- **결합기 상관 할인** — conviction/effective_breadth를 `IR=IC·√N_eff`, `N_eff=N/(1+(N−1)ρ̄)` 실측 ρ로(현 Equal 가중 위 side_corr 실측). fade family 이중카운트 해소. conviction AUC는 **과거 데이터 오프라인 백테로 검증** → >0.55 통과 시 배선(미통과 시 순위신호로만, veto 승격 금지 — 라이브 병행 관측 아님).
+- **born-runaway 처방** — momentum 엔진(reach_rate 낮음)은 zone-풀백 부적합 판정 → 엔진별 라우팅: 구조-레벨 엔진만 zone retest, momentum-impulse 엔진은 reactive 즉시좌표(단 단일경로 enqueue 유지) 또는 reachability filter. 이것이 zone 모델의 근본 미스핏 해소. **⚠️ 선결 계약(현 코드와의 모순):** "momentum-impulse 엔진 즉시좌표"는 진입가가 현재가 근처/추격 방향이 되므로 **현행 born_pct 불변식(`zone_scenario.py:238-239`/`265-266`, 되돌아옴 강제)과 정면 충돌**한다 — 현 코드는 모든 enqueue 경로에 born_pct를 무차별 적용하므로 즉시좌표는 그대로면 `_blk("born_pct")`로 전량 차단돼 **구현 불가**하다. 따라서 이 처방은 **zone 적합성 라우팅의 정식 계약**으로 설계한다(이행용 임시 플래그 아님): 엔진을 born_pct-적합(구조-레벨 retest)과 born_pct-부적합(momentum-impulse 즉시좌표)으로 라우팅하고, 후자에는 `born_pct` 되돌림 강제 대신 momentum-impulse 전용 좌표 계약을 항구 규칙으로 부여한다. 단 즉시좌표는 끝물추격(−18.5R) 재발 위험을 여는 S0-인접 변경이라, ⓐ reachability filter(도달 불가 신호를 애초 억제 — 면제 없이 도리#3 보존)를 기본 채택하고 ⓑ 즉시좌표 라우팅을 쓸 경우 스코프를 momentum-impulse 엔진으로 명시 한정 + 별도 게이트 캡한다. 어느 쪽이든 교체 전 과거 데이터 오프라인 백테로 reach_rate·born_pct 분포를 검증한다.
 
 #### 2-3-3 시나리오 상태기계 재설계(의사코드 수준)
 
@@ -458,11 +458,11 @@ def resolve_fire(candidates_window, strategy):
     return EFire_or_RFire(...)                       # 현행 경로
 
 # named-scenario 좌표 정밀화 (Stage-2, 데이터 결정 — 하드코딩 금지)
-approach_k   = calibrate_from_live(reach_rate_distribution)      # 현 0.5 placeholder
-runaway_k    = calibrate_from_live(missed_vs_stopped)            # 현 1.5
-enter2_reach = calibrate_from_live(leg2_fill_distribution)       # enter2 도달율
+approach_k   = calibrate_from_backtest(reach_rate_distribution)  # 과거 캔들 replay, 현 0.5 placeholder
+runaway_k    = calibrate_from_backtest(missed_vs_stopped)        # 오프라인, 현 1.5
+enter2_reach = calibrate_from_backtest(leg2_fill_distribution)   # 오프라인 enter2 도달율
 
-# EV 게이트 정상화 (Stage-2 실측 후)
+# EV 게이트 정상화 (과거 데이터 오프라인 백테 실측 후 즉시 교체)
 p_win_trend  = 0.40   # 문헌값 복귀 (현 임시 0.505)
 shrink_k     = {swing:150, scalp:70}                            # 현 임시 5000
 # → is_negative_ev 가 추세형 −EV 재차단 (enqueue·fire·seq 3점 동일 SSOT)
@@ -476,23 +476,23 @@ simulator.replay(candles):
     → EV·grade·risk 패리티 (라이브 함수 직접 호출, 클록만 교체)
 ```
 
-**상태기계 자체는 재설계 불요**(7-상태기계 불요 확정 유지 — 엔진 firing이 이벤트 검출 수행). 재설계 대상은 (1)파라미터를 placeholder→데이터, (2)S-fire 배선, (3)엔진별 zone 적합성 라우팅.
+**상태기계 자체는 재설계 불요**(7-상태기계 불요 확정 유지 — 엔진 firing이 이벤트 검출 수행). 재설계 대상은 (1)파라미터를 placeholder→과거 데이터 오프라인 백테값으로 교체, (2)S-fire 배선, (3)엔진별 zone 적합성 라우팅.
 
 ---
 
 ### 2-4 이행 경로
 
-의존성 순(SYSTEM_FLOW_MAP 로드맵 P2~P6 정합):
+의존성 순(SYSTEM_FLOW_MAP 로드맵 P2~P6 정합). 업그레이드는 구 로직을 살려둔 관측 병행이 아니라 **전면 교체**로 완결한다 — 각 단계는 검증(과거 데이터 오프라인 백테·백테 패리티 replay·적대 REFUTE·pytest)을 **교체 전 오프라인에서 완료**한 뒤 기존 로직을 수정/삭제 교체하고 이행용 플래그를 남기지 않는다. 의존 순서는 유지하되 각 단계는 관측 단계가 아니라 교체 슬라이스다.
 
-| 단계 | 작업 | 선결 | 트랙 |
+| 단계 | 교체 작업 | 교체 전 오프라인 검증 | 선결 |
 |---|---|---|---|
-| **1. default drift 정정** | docstring "default 0"→코드값 통일(6건), style/resolver label 정합(§3-J 4엔진) | 없음(문서·저위험) | 즉시(Sonnet) |
-| **2. S5 by_strategy 성적표** | 태그→journal→rollup 완주(부분 완료) → 전략별 net-R | OrderRequest seam ✅ | 데이터 축적 |
-| **3. 국면×스타일 매트릭스** | R_range_scalp 신설(fade family 번들) + Z 재설계, 전략-레벨 risk_budget 필드 | S5 성적표(budget 근거) · 08 heat 소비 | Fable 설계·Opus 구현 |
-| **4. EV 게이트 정상화** | 봇 paper 가동 → 추세형 승률 실측 → PRIOR_TREND 0.40·k150/70 복귀 = −EV 재차단 | 백테 패리티(P4) · Stage-2 cohort | 실측 대기 |
-| **5. named-scenario 좌표 정밀화** | approach_k·runaway_k·enter2 도달율·wick 깊이 = 라이브 분포 결정 | 봇 ON cohort(0-A) | Stage-2 |
-| **6. S-fire(S7) 물질화** | K-of-N 합의 평가기(multi_tf_confluence 일반화) → 엔진 단독발화 소멸, engines 실소유 | S5·매트릭스 안착 | 최종위상 |
-| **7. 결합기 상관 할인** | conviction/effective_breadth ρ 실측 반영, AUC>0.55 forward 후 veto 승격 검토 | fill cohort | Stage-2(데이터) |
+| **1. default drift 정정** | docstring "default 0"→코드값 통일(6건), style/resolver label 정합(§3-J 4엔진) | 문서 diff·pytest(라벨 정합) | 없음(문서·저위험) |
+| **2. S5 by_strategy 성적표** | 태그→journal→rollup 완주 → 전략별 net-R(백테 패리티 F2가 오프라인 생성) | 백테 패리티 회귀 pytest | OrderRequest seam ✅ · F2 |
+| **3. 국면×스타일 매트릭스** | R_range_scalp 신설(fade family 번들) + Z 재설계, 전략-레벨 risk_budget 필드 배선 | S5 오프라인 net-R로 budget 근거 검증 + validate_registry pytest | 2 · 08 heat 소비 |
+| **4. EV 게이트 정상화** | PRIOR_TREND 0.40·k150/70 복귀 = 추세형 −EV 재차단(임시 un-gate 교체) | 과거 데이터 오프라인 백테로 추세형 승률 실측(교체 전) | 백테 패리티(P4) |
+| **5. named-scenario 좌표 정밀화** | approach_k·runaway_k·enter2 도달율·wick 깊이를 placeholder→백테값 교체 | 과거 캔들 replay 오프라인 분포 결정(라이브 관측 아님) | P4 백테 패리티 |
+| **6. S-fire(S7) 물질화** | K-of-N 합의 평가기(multi_tf_confluence 일반화) 배선 → 엔진 단독발화 소멸, engines 실소유 | 오프라인 백테로 합의-발화 net-R 검증 + pytest | 3·5 안착 |
+| **7. 결합기 상관 할인** | conviction/effective_breadth ρ 실측 반영, AUC 통과 시 veto 승격 검토 | ρ·AUC를 과거 데이터 오프라인 백테로 실측(>0.55 통과 시 교체) | P4 백테 패리티 |
 
 **불변식 재확인(전 단계):** 실거래 차단 · kill 우회금지 · 주문 단일경로(전략=의견 생산자) · regime 소프트 prior · lookahead 금지. 재설계도 이 위에서 — 어느 단계도 born_pct 불변식·fail-CLOSED 안전레인·발주 seam 단일성을 건드리지 않는다.
 

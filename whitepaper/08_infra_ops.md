@@ -246,7 +246,7 @@ WS scalp 소비는 `_ws_kline_consumer`(§1-2)가 담당하며 scan 경로와 �
 | **Freqtrade** | loop 폴링(~5s 순차) | 부분 패리티 — 같은 전략코드지만 콜백 빈도 상이(공식 문서가 discrepancy 명시) | SQLite 영속, on-exchange 주문 재탐색 "best-effort" |
 | **Hummingbot** | clock-tick(1s) 하이브리드 | V2 "backtestable" 표방 — 완전 패리티 **미검증** | connector in-flight 추적, 재시작 reconciliation 미검증 |
 
-합의: event-driven 의 진짜 이득은 latency 가 아니라 **①백테-라이브 코드 재사용 ②lookahead 원천차단 ③체결 현실성**이다. 개인 규모(분봉~시간봉·심볼 2~15)는 loop 로 충분 — 전환 필요 지점은 intra-bar 정밀이 손익에 유의미해질 때·다venue 동시성뿐. "신뢰성 있는 지루한 시스템 > 화려한 시스템."(QuantStart, Nautilus README). **판정: event-bus 전면 전환 기각(오버엔지니어링).** 실익의 본질 = "백테 하니스가 라이브와 같은 콜백경로를 쓰는가" → 패리티(스파인 C)가 정답.
+합의: event-driven 의 진짜 이득은 latency 가 아니라 **①백테-라이브 코드 재사용 ②lookahead 원천차단 ③체결 현실성**이다 — 그리고 이 세 이득은 **런타임 스레딩 모델과 직교**한다. NautilusTrader 가 버스와 parity 를 커플링한 것은 처음부터 그렇게 설계됐기 때문이지 parity 가 버스를 *요구*하기 때문이 아니다. 셋 다 결정 스파인을 라이브와 공유하는 패리티(스파인 C: 동일 함수 공유 + 클록 추상)로 얻어지며, 런타임을 버스로 갈아엎을 필요가 없다. "신뢰성 있는 지루한 시스템 > 화려한 시스템."(QuantStart, Nautilus README). **event-bus 전면 전환의 채택 여부 판정은 §2-3(기술 근거 재판정)으로 이관** — 자료조사에서는 "실이득이 아키텍처와 직교한다"는 사실만 확정한다.
 
 **B. Crash-only design.** Candea & Fox(HotOS IX, 2003)의 정의: "stop=crash, start=recover" — 프로그램을 멈추는 유일한 방법은 크래시, 재개하는 유일한 방법은 복구다. 별도 shutdown/startup 코드를 제거해 그 경로에 숨는 버그를 없앤다. **복구 코드가 매 기동마다 실행되므로 자주 검증돼 신뢰도가 오른다**(microreboot 는 컴포넌트 복구를 411~825ms 로 가속). 우리 봇의 `bot.py main()`은 사실상 이 성격이다(정상/크래시 동일 복구 경로) — 남은 일은 **계약의 명문화**(P5-3 ✅ `state/plan.md §6`)와, "복구가 매 기동 실행돼 자주 검증된다"는 이점을 살리기 위한 **부팅 reconcile self-test**다.
 출처: [Candea & Fox, Crash-Only Software (HotOS IX)](https://www.usenix.org/legacy/events/hotos03/tech/full_papers/candea/candea.pdf) · [Wikipedia: Crash-only software](https://en.wikipedia.org/wiki/Crash-only_software).
@@ -261,12 +261,22 @@ WS scalp 소비는 `_ws_kline_consumer`(§1-2)가 담당하며 scan 경로와 �
 
 북극성 = 골격 폐기가 아니라 **런타임 기반을 "가용성·관측성·검증가능성"으로 완결**한다. 불변식(실거래 차단·kill 우회 금지·주문 단일경로·단일 프로세스 flock)은 전부 유지한다.
 
-**런타임 이상형 판정 — 이벤트 버스/큐를 도입할 것인가? → 부분적으로만.**
+**런타임 이상형 판정 — event-bus 전면 전환을 할 것인가? (기술 근거 재판정 · 팀 작업력 + 서버 증설 가능 전제)**
 
-전면 event-bus 는 기각(§2-2-A). 그러나 현 폴링-스레드 모델의 두 약점(스레드 간 암묵 결합, 관측 파편화)을 완화하는 **국소적 큐/계측 도입**은 정당하다:
+작업 주체는 클로드 에이전트 팀이고 서버·하드웨어·AI 구독은 필요 시 증설 가능하다 — 따라서 판정은 **노동·자원 제약("개인 규모")이 아니라 순수 기술 근거**로만 한다. event-driven 재설계 vs 폴링 유지를 네 축으로 평가한다:
 
-- **유지**: 데몬 폴링 루프(scan 30s·monitor 5s), 단일 프로세스 flock, 단일 발주 seam. 이것은 개인 규모에 최적이며 실측 안전하다.
-- **도입(국소)**: 이미 있는 3개 이벤트 큐(WS kline queue·scenario queue·pending-maker registry)를 **일급 계측 대상**으로 승격 — 큐 깊이·적체·drop 을 대시보드/journal 로 노출. 새 버스가 아니라 기존 큐의 관측화다.
+- **백테-라이브 parity**: event-driven 의 유일한 진짜 이득(§2-2-A)이나, 이 이득은 **런타임 스레딩 모델과 직교**한다. NautilusTrader 가 버스와 parity 를 커플링한 것은 설계 우연이지 parity 가 버스를 *요구*하기 때문이 아니다. 우리는 결정 스파인(signal→scenario→thesis/EV→risk→manage)을 라이브와 **동일 함수로 공유 + 클록만 교체**(스파인 C)해 parity 를 retrofit 한다 — 버스 없이 실이득의 본질을 얻는다. **이 축은 event-bus 를 정당화하지 않는다**(스파인 C 로 흡수, ⑤).
+- **심볼 확장**: 확장의 병목은 스레딩 모델이 아니라 **API weight 예산**(rate governor, F6)과 WS 활용이다. event-bus 는 거래소 weight 소비를 줄이지 않는다 — 같은 심볼 수면 같은 요청량이다. 4워커 공유 토큰버킷 + WS push 가 심볼 확장을 감당하며 이는 폴링 모델 위에서 완결된다. **이 축도 event-bus 를 요구하지 않는다.**
+- **저지연**: 연구 합의상 event-driven 의 이득은 *latency 가 아니다*(§2-2-A). 분봉~시간봉 스윙·스캘프 지평에서 intra-bar sub-second 실행은 edge 가 아니며, 반응형 급변 경로는 이미 WS push(enqueue-only)로 존재한다. 초단위 실행이 edge 가 되는 지평(HFT)은 별개 시스템 문제로, 팀·서버가 있어도 본 시스템의 매매 지평(전략의 시간프레임) 자체가 바뀌지 않는 한 해당 없다. **이 축도 해당 없음.**
+- **장애 격리**: event-driven 이 기술적으로 이득을 줄 수 있는 **유일한 축**이다 — MessageBus + 격리 핸들러는 크래시 컴포넌트를 공유-프로세스 데몬보다 잘 봉쇄한다. 그러나 (a) 현 시스템은 thread-supervisor + per-symbol 부분격리 + crash-only 복구로 이미 "강" 등급 장애복구를 갖고 있고, (b) 이 격리 이득은 *버스를 요구하지 않는다* — 슈퍼바이저 이중화·외부 프로세스 워치독·컴포넌트 프로세스 분리로 증분 획득 가능하다.
+
+**종합 판정: event-bus 전면 전환 = 기각. 단 근거는 "개인 규모"가 아니라 기술이다:** ① parity(유일한 실이득)는 아키텍처와 직교 → 스파인 C 로 흡수, 버스 불요 ② 전면 버스 재작성은 **검증된 S0=0 안전코어**(단일 발주 seam·kill fail-CLOSED·flock 싱글톤·실거래 3중 게이트·보호주문 boot 재무장)를 새 substrate 에서 전부 재구현·재검증해야 한다 — 8불변식을 byte 단위로 다시 증명하는 오프라인 검증 부담이 얻는 이득에 비해 과대하다. **서버·팀이 있어도 이 계산은 바뀌지 않는다**(제약이 노동·하드웨어가 아니라 안전코어 회귀 위험이므로) ③ 심볼 확장·저지연은 각각 rate governor·WS 로 해결(버스 무관) ④ 장애 격리(유일한 버스 이득 축)는 슈퍼바이저 이중화·외부 워치독으로 버스 없이 획득.
+
+**따라서 채택되는 것 — 팀·서버 전제에서 "개인 규모라 국소적으로" 축소하지 않는다:**
+
+- **스파인 C(백테 parity)**: event-driven 의 실이득을 함수 공유로 retrofit(⑤·§2-4). 도리 B 전면 교체(분기 근사 삭제·플래그 제거).
+- **3개 이벤트 큐(WS kline·scenario·pending-maker)의 일급 계측 승격**: 큐 깊이·적체·drop 노출(③). "개인 규모라 국소적으로"가 아니라 관측 결함(§2-1 ④)을 정확히 봉합하는 기술적 조치다.
+- **장애 격리 강화 = 슈퍼바이저 이중화 + 외부 프로세스 워치독**(②): 이전엔 "잔여 개선"으로 미뤘으나, 무중단 가동 트레이딩 시스템에 기술적으로 정당하므로 **정식 채택으로 승격**(스케일 축소 근거 제거).
 
 **① 상태 저장 계약 (crash-only 완결).** 현 `state/plan.md §6` 계약을 부팅 self-test 로 강화한다:
 
@@ -295,33 +305,33 @@ def boot_reconcile_selftest(broker, risk_engine, position_store) -> ReconcileRep
 | 장애 | 감지 | 복구 | 잔여 위험 |
 |---|---|---|---|
 | 프로세스 크래시/재시작 | 재기동 자체 | crash-only 동일경로(§1-6) + boot self-test(①) | 데모 algo 서버측 만료(uncertain, self-test last-verified 로 노출) |
-| 데몬 스레드 사망 | F3 슈퍼바이저 `is_alive()` 60s | 팩토리 재기동 + 경보, 3회 초과 포기 경보 | 슈퍼바이저 자신 사망 → heartbeat(1h)만. **개선: 슈퍼바이저 이중화 or 외부 프로세스 워치독** |
+| 데몬 스레드 사망 | F3 슈퍼바이저 `is_alive()` 60s | 팩토리 재기동 + 경보, 3회 초과 포기 경보 | 슈퍼바이저 자신 사망 → heartbeat(1h)만. **채택: 슈퍼바이저 이중화 + 외부 프로세스 워치독**(무중단 가동에 기술적으로 정당 — 스케일 무관 정식 채택) |
 | 거래소 429/418 | (개선 필요) weight budget governor | Retry-After 준수 + 요청 정지 | 현 governor 는 사후 쿨다운만(F6) → **능동 예산 도입** |
 | 거래소 STOP 유실 | boot re-arm(재시작) / runtime verify(무중단) | GAP-B 재발주 / disaster STOP backstop | 무중단 장기가동 중 만료(uncertain) → runtime verify 주기화 |
 | WS 끊김 | `is_fresh()` 게이팅 | REST baseline 백스톱(reconcile-bg 90s) | REST 폴백 시 latency↑(무해, 좌표 없으면 enqueue 안 함) |
 | 킬스위치 디스크 손상 | read-on-check | **fail-CLOSED**(진입 차단, 청산 허용) | 없음(안전방향) |
 | DD 임계 초과 | live-dd-monitor(OFF 기본) | entry-only kill + 사이징 taper | monitor OFF 시 미감지 → **ON 검토(peak 디스크 영속됨)** |
 
-**③ 관측성 완결.** funnel 을 진입 파이프 **전구간**(macro override·shadow filter 상류 포함)으로 확장(F10 잔여) + 3개 큐 깊이·API weight 소진율·락 경합을 대시보드 `crypto_dashboard.json`에 additive 필드로 노출(display-only 불변 유지). 새 서버·도구를 만들지 않고 기존 export 계약에 얹는다.
+**③ 관측성 완결.** funnel 을 진입 파이프 **전구간**(macro override·shadow filter 상류 포함)으로 확장(F10 잔여) + 3개 큐 깊이·API weight 소진율·락 경합을 대시보드 `crypto_dashboard.json`에 additive 필드로 노출(display-only 불변 유지). additive 필드는 관측 결함을 봉합하는 **기술적 최소 조치**라 충분하다(via-negativa — 스케일 때문이 아니라 정확히 그만큼이 필요). 별도 metrics·alerting 서비스가 장애 격리 요구로 정당화되는 시점엔 서버 증설이 제약이 아니므로 그때 기술 근거로 재판정한다.
 
 **④ rate governor (F6 완결).** 사후 쿨다운(현행)에 **능동 weight budget** 을 추가: 4워커 공유 토큰버킷(분당 예산 = 유효 limit 의 보수 비율), 요청 전 예산 확인·초과 시 대기, 429 수신 시 Retry-After 준수 + 전 워커 정지, 418 은 재시도 절대 금지. 심볼 확장의 선결 조건(§2-2-C). ⚠️ **한계 수치는 하드코딩 금지**: §2-2-C 의 2,400/분은 Binance USDⓈ-M **mainnet** 공식 문서값이며 **testnet 실한계는 상이할 수 있다**(문서 미명시 구간 존재). 예산 상한은 상수 리터럴이 아니라 ①공식 문서 재확인 + ②실측(429/`X-MBX-USED-WEIGHT` 헤더 관측)으로 검증한 유효 limit 을 **env 설정값**으로 노출해야 한다 — 검증 전에는 보수 비율(예 limit 의 50%)로 두되 그 limit 자체를 미검증 하드코딩하지 않는다.
 
-**⑤ 백테 parity (스파인 C 완결).** "one path, two clocks" — simulator 가 라이브 결정 spine(signal→build_zone_scenario→watcher 상태전이→thesis/EV→risk_engine→combined_mult)을 **동일 함수로 호출**하고 클록만 교체(P4 `use_scenario_path`를 검증 후 기본 ON 승격). fill 정직화(penetration ✅·funding drag·maker adverse-selection 보수 마진) + deflated-Sharpe/WFE 채택 게이트. prior 검증 권위는 최소 패리티 완성 시 라이브 cohort → 백테로 승격.
+**⑤ 백테 parity (스파인 C — 도리 B 전면 교체).** "one path, two clocks" — simulator 가 라이브 결정 spine(signal→build_zone_scenario→watcher 상태전이→thesis/EV→risk_engine→combined_mult)을 **동일 함수로 호출**하고 클록만 교체한다. 이행 = 도리 B(관측-병행 없이 전면 교체): ①**교체 전 오프라인 검증** — scenario-path 백테 replay 가 라이브 함수와 결과 일치(parity)함을 과거 데이터로 확정(BTC·ETH 다심볼 + 2-lens REFUTE + pytest) ②검증 통과 시 **분기 근사 경로를 삭제하고 scenario-path 를 유일 경로로 교체**(`use_scenario_path` 플래그 제거 — 이중경로·이행 플래그 잔존 0) ③fill 정직화(penetration ✅·funding drag·maker adverse-selection 보수 마진)·deflated-Sharpe/WFE 게이트를 같은 교체 슬라이스에 포함. prior 검증 권위는 교체 완료와 동시에 라이브 cohort → 백테로 이관(라이브 관측-병행 유예 없음).
 
 ### 2-4. 이행 경로
 
-기존 대비 갭과 마이그레이션 순서(전부 "완결" 캠페인, 골격 무변경). 대부분 P4~P6 로 이미 착수/완료됐고, 잔여는 트리거-게이트 defer:
+기존 대비 갭과 마이그레이션 순서. 골격(단일 프로세스 flock·단일 발주 seam·crash-only·kill fail-CLOSED)은 폐기가 아니라 완결하되, **개별 컴포넌트 교체는 도리 B — 관측-병행(record-only/shadow) 없이, 검증(replay·백테·REFUTE·pytest)은 교체 전 오프라인 완료 후 전면 교체, 이행 플래그·구 로직 잔존 0.** 대부분 P4~P6 로 이미 착수/완료됐고, 잔여는 트리거-게이트 defer:
 
 | 순서 | 항목 | 상태 | 트리거/선결 |
 |---|---|---|---|
 | 1 | 슈퍼바이저 + 사망 알림(F3) | ✅ P5-1 `5e31c2b` | 완료(슈퍼바이저 이중화는 잔여 개선) |
-| 2 | rate governor 쿨다운(F6 1차) | ✅ P5-2 `330edf7` | 완료 · **능동 weight budget = 심볼 10+ 확장 전** |
+| 2 | rate governor 쿨다운(F6 1차) | ✅ P5-2 `330edf7` | 완료 · **능동 weight budget = 심볼 확장 선결**(도리 B: 429/418 replay 로 오프라인 검증 → 쿨다운-only 경로를 토큰버킷 governor 로 전면 교체, 사후-쿨다운 잔재 없이) |
 | 3 | reconciliation·crash-only 계약 명문화 | ✅ P5-3 `7edc5d1` | 완료 · **boot self-test(①) = 얇은 래퍼로 후속** |
 | 4 | funnel 상류 계측(F10) | ✅ P5-4 `fc343fd` 6지점 | 완료 · **전구간 확장 + 큐/weight 계측 = 관측 완결 후속** |
 | 5 | kill 과민 완화(F7) | ✅ P5-5 `6bac51a` | 완료(5연속+120s AND) |
-| 6 | 백테 parity spine(F2) | ✅ P4 `a07d13c` 최소 패리티 | scenario-path 검증 런 통과 시 기본 ON 승격 → prior ①승격 |
+| 6 | 백테 parity spine(F2) | ✅ P4 `a07d13c` 최소 패리티 | 도리 B: **교체 전 오프라인 parity replay 통과 → 분기 근사 삭제·scenario-path 유일화(`use_scenario_path` 플래그 제거) → prior 백테 이관**(관측-병행 유예 없음) |
 | 7 | broker Protocol 승격(F5) | ⬜ defer | **다거래소 확장 결정 시**(resting/persist/reconcile 표면 명시) |
 | 8 | 거대함수 분해(F11) | ⬜ defer | **해당 함수 터치 시 동반**(opportunistic) |
 | 9 | 데모 algo TTL uncertain 확정 | ⬜ | 데모 거래소 algo TTL 라이브 관측(runtime verify 주기화) |
 
-핵심 원칙: **이행은 골격을 갈아엎지 않는다.** 단일 프로세스 flock·단일 발주 seam·crash-only 복구·kill fail-CLOSED 는 전부 그대로 두고, 그 위에 관측·검증·rate 예산 층만 얹어 "무엇 위에서 도나"를 가용성·관측성·검증가능성으로 완결한다. 다거래소·능동 governor 같은 확장 항목은 실거래 전환 결정(영구 인간 게이트)과 심볼 확장 트리거에 걸어 defer 한다.
+핵심 원칙 두 가지. **(1) 골격은 갈아엎지 않는다** — 단일 프로세스 flock·단일 발주 seam·crash-only 복구·kill fail-CLOSED 는 그대로 두고 그 위에 관측·검증·rate 예산·장애격리 층을 얹어 "무엇 위에서 도나"를 가용성·관측성·검증가능성으로 완결한다. **(2) 컴포넌트 교체는 도리 B 전면 교체** — governor·parity·self-test 같은 개별 항목을 바꿀 때는 구 로직을 살려두고 관측하는 record-only/shadow/병행 이행을 쓰지 않는다. 검증은 replay·백테·REFUTE·pytest 로 **교체 전 오프라인** 완료하고, 통과하면 기존 파일을 수정하거나 삭제-후-신규로 **전면 교체**하며, 교체 후 이행용 플래그·구 경로는 남기지 않는다(의존 순서는 유지하되 각 단계 = 교체 슬라이스). 다거래소·능동 governor 같은 확장 항목은 실거래 전환 결정(영구 인간 게이트)과 심볼 확장 트리거에 걸어 defer 하되, 착수 시엔 이 도리 B 방식으로 교체한다. **판정 근거에서 "개인 규모"는 쓰지 않는다**(작업 주체 = 에이전트 팀, 서버 증설 가능 — 기각/축소는 기술 근거로만).

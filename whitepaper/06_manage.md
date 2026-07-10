@@ -295,7 +295,7 @@ flow/09_manage/research.md 흡수분(R-multiple scale-out·constant-max-loss·�
 **① MAE/MFE 기반 exit 최적화** ([QuantifiedStrategies](https://www.quantifiedstrategies.com/maximum-adverse-excursion-and-maximum-favorable-excursion/), [TradesViz](https://www.tradesviz.com/blog/mfe-mae-charts/), [SpreadsheetsHub](https://spreadsheetshub.com/blogs/articles/how-to-track-mfe-and-mae-to-optimize-exit-strategies)):
 - MAE/MFE = John Sweeney(1990s, TASC) 도입 → Van Tharp(1998) 대중화. 우리 `mfe_path_observer`·`max_favorable_r` 가 정확히 이 계보.
 - **exit efficiency 65~80% 가 well-optimized**, <60% = 체계적 조기청산. **평균 MFE vs 평균 실현익 비교가 단일 최대·최고비용 문제**("80 pips MFE → 35 pips 실현" = 절반 미만 포착). → 우리 실측 capture 50% 는 정확히 이 병리.
-- 표본: setup 당 최소 30~40건, **영구 파라미터 변경 전 80~100건**. → Stage-2 cohort 정합의 표본 하한 근거.
+- 표본: setup 당 최소 30~40건, **영구 파라미터 변경 전 80~100건**. → 파라미터 교체 전 과거 체결 오프라인 검증의 표본 하한 근거.
 
 **② 부분익절 vs 러너(EV 구조)** ([Metriclan](https://www.metriclan.com/blog/partial-profit-taking), [TradersSecondBrain](https://traderssecondbrain.com/guides/take-profit-methods), [arXiv 2604.27150](https://arxiv.org/pdf/2604.27150)):
 - **edge 의 출처가 결정**: 승률형 edge → full exit, 비대칭 러너형 edge → trailing. 매 거래 부분익절 = 설계 R/R 을 사후 변경(expectancy 저하). → 우리 payoff 0.76 은 **러너형인데 부분익절이 러너를 죽이는** 미스매치 의심.
@@ -330,15 +330,15 @@ flow/09_manage/research.md 흡수분(R-multiple scale-out·constant-max-loss·�
 
 #### 파라미터 근거 (문헌 prior + 실측 보정 대상)
 
-| 파라미터 | 값 | 근거 | Stage-2 보정 |
+| 파라미터 | 값 | 근거 | 오프라인 검증 데이터(교체 전) |
 |---|---|---|---|
-| proof_r(S1→S2) | 0.5R | ats/giveback/trail_defer 일관(현 SSOT) + "패자 peak 중앙 0.11R" 실측 = 0.5R 은 명확 분리선 | mfe_path peak 분포 p50/p75 |
-| early_loss_cut(peak<0.1R, 10min) | +0.243R/트리거(n=24) | 실측 캘리브레이션(reconstructor). X≥0.2R 음수 | 봇ON cohort 재캘리 |
-| giveback_cap(S2→S3) | 0.5R | trail_defer/ats 일관 + Chandelier(22,3.0) 문헌 | engine×regime cell |
+| proof_r(S1→S2) | 0.5R | ats/giveback/trail_defer 일관(현 SSOT) + "패자 peak 중앙 0.11R" 실측 = 0.5R 은 명확 분리선 | 과거 체결 mfe_path peak 분포 p50/p75 |
+| early_loss_cut(peak<0.1R, 10min) | +0.243R/트리거(n=24) | 실측 캘리브레이션(reconstructor). X≥0.2R 음수 | 과거 체결 cohort 오프라인 재캘리 |
+| giveback_cap(S2→S3) | 0.5R | trail_defer/ats 일관 + Chandelier(22,3.0) 문헌 | 과거 체결 engine×regime cell |
 | BE trigger | 추세 1.0R/scalp 0.8R | W3 실측(0.4R 역효과 확정: 되눌림 승자:패자 3.5:1) | — |
-| Chandelier mult | 3.0(ER 동적) | BTC 일봉 PF 1.61 vs 고정, ATR stopout −34% | ER 보간 검증 |
-| TP1 partial | scalp 50%/swing 33% | 문헌 "75% fraction" 은 더 공격적 — 재검 후보 | payoff cohort |
-| **스톱거리 하한** | **재설계 핵심** | fee_R 증폭(0.70% 스톱 → −1.12R). 구조 레버 = **min_sl_pct 상향**(주축) + maker 라우팅(보완). ~~R fee-inclusive~~ = cost_R 이중반영으로 기각 | 실측 fee identity |
+| Chandelier mult | 3.0(ER 동적) | BTC 일봉 PF 1.61 vs 고정, ATR stopout −34% | 과거 데이터 ER 보간 검증 |
+| TP1 partial | scalp 50%/swing 33% | 문헌 "75% fraction" 은 더 공격적 — 재검 후보 | 과거 체결 payoff cohort |
+| **스톱거리 하한** | **재설계 핵심** | fee_R 증폭(0.70% 스톱 → −1.12R). 구조 레버 = **min_sl_pct 상향**(주축) + maker 라우팅(보완). ~~R fee-inclusive~~ = cost_R 이중반영으로 기각 | 과거 체결 fee identity(오프라인) |
 
 **⭐ 손익비대칭 근본 레버(Part 1 미반영 = 재설계 신규)**: 실현 −1.12R 은 "타이트 스톱이 왕복 fee 를 증폭"하는 회계적 필연이다. 근본 레버 = **최소 스톱거리 하한(왕복 fee 대비)**: 스톱거리 하한을 `min_sl_pct`(현 0.70% 중앙)에서 문헌 MAE 분포·왕복 fee 배수 기준으로 상향해 fee_R(11.4%)을 구조적으로 축소한다(maker 라우팅은 보완축).
 - **⚠️ fee-inclusive R 재정의 = 기각(lead 판정 2026-07-10, 기록만)**: "risk 분모에 왕복 fee 를 포함해 R 을 재정의"하는 대안은 **04 EV 의 `cost_R` 항과 이중반영**되므로 채택하지 않는다(교차계약 1). fee/funding 비용의 단일 반영 지점은 04 EV 의 `cost_R` 하나이며, **회계 R 좌표계는 SL-거리 기반(현행) 유지**한다. 06 의 근본 레버는 R 재정의가 아니라 **스톱거리 하한**으로 확정한다. 이는 04_entry(사이징 min_sl_pct)·08_risk 공동 슬라이스이되, R 좌표계 자체는 건드리지 않는다.
@@ -398,7 +398,7 @@ def manage(position, ctx):  # ctx = mark, atr, trend, candles, vol_state, mss, c
 
 `classify_state` 가 **RUNNER/EXHAUSTION 판정의 단일 SSOT**(현재 5곳 중복 제거) — same-tick 모순·임계 drift 원천 봉합. 상태 전이는 매 틱 재산출(fresh-recompute, stale 저장 안 함).
 
-**⚠️ 위 의사코드의 그룹핑 ≠ 집행 순서 변경(모호성 제거)**: 위 라우팅은 정책의 *논리적 소속*을 상태별로 묶어 보인 것이고, **1단계 이행(거동보존)에서는 Part 1 §1-1의 25단계 집행 순서를 그대로 보존**한다. 즉 slice-1 = `classify_state`를 5곳에서 단일 함수로 추출해 각 소비처가 위임하되 **각 게이트의 발화 순서·조건은 byte-identical 불변**(계산-only, 판정 SSOT 통일만). 의사코드처럼 **게이트를 상태 블록으로 재배치(순서 변경)하는 것은 별도 슬라이스**이며, 순서 변경 각각에 대해 회귀 계약(같은 입력 → 같은 집행 액션·SL/TP write 시퀀스)을 세운 뒤에만 집행한다(§2-4 순서 참조).
+**⚠️ 위 의사코드 = 교체 목표 구조(모호성 제거)**: 위 상태별 라우팅은 25단계 순차 게이트를 대체할 **최종 상태기계 구조**다. 이행은 거동보존 중간 관측 층을 두지 않고, **과거 포지션 replay 회귀 검증**(같은 입력 → 같은 집행 액션·SL/TP write 시퀀스 패리티 + same-tick 모순·임계 drift 제거)을 **교체 전 오프라인 완료**한 뒤, Part 1 §1-1의 25단계 체인 파일을 **수정/삭제하고 상태기계로 전면 교체**한다. `classify_state` 단일 SSOT 추출과 상태별 라우팅 재배치는 분리된 관측 슬라이스가 아니라, replay 패리티가 오프라인 확인되면 한 번에 교체되는 단일 교체분이다(§2-4).
 
 **불변식 준수 확인**: ①실거래 차단(mode 게이트 유지) ②kill_switch carve-out(보호 SL 만, 관리·TP·진입 차단) ③주문 단일경로(close_full/close_partial/pyramid_add 전부 risk_submit) ④사이즈 증가 risk gate 재통과(pyramid/promote/ADD_PARTIAL) ⑤SL no-retreat(set_stop_loss lock). regime/macro 는 soft(사이즈/선별만, 방향 hard-veto 없음).
 
@@ -410,14 +410,13 @@ def manage(position, ctx):  # ctx = mark, atr, trend, candles, vol_state, mss, c
 
 ### 2-4 이행 경로
 
-정책급/민감(진입·사이징·리스크·청산) 변경은 **거동보존 슬라이스부터**, 실배선은 검증+2-lens REFUTE(청산·SL 거동변경분 고위험 적대검수) 후. 순서 고정:
+정책급/민감(진입·사이징·리스크·청산) 변경은 **교체 전 오프라인 검증 완료 → 전면 교체**(기존 파일 수정/삭제 후 신규, 이행용 관측 층·플래그 잔존 금지). 검증+2-lens 적대 REFUTE(청산·SL 거동변경분 고위험 적대검수)는 교체 전 오프라인. 순서 고정(의존 순서 유지, 각 = 교체 슬라이스):
 
-1. **[거동보존] `classify_state` SSOT 추출(집행 순서 불변)**: 현 5곳(ats/tp_downward/trail_defer/giveback/classify_runner_state)의 RUNNER/EXHAUSTION 판정을 단일 함수로 통합, 각 소비처를 위임. **Part 1 §1-1 25단계 발화 순서·조건은 그대로 보존**(계산-only, 판정 SSOT 통일만) — 의사코드의 상태별 그룹핑은 논리 소속 표현일 뿐 순서 변경 아님. byte-identical 검증 → 임계 drift 제거만. 회귀테스트: 5모듈 판정 일치. **순서 재배치는 별도 슬라이스**(각각 회귀 계약 후).
-2. **[거동보존] 상태기계 관측 층**: `classify_state` 결과를 mfe_path 에 기록(현 observe 패턴), 실 라우팅은 미변경. cohort 로 상태 전이 분포·오분류 측정.
-3. **[거동변경, 2-lens] min 스톱거리 하한**: 손익비대칭 근본 레버. 04_entry(사이징 min_sl_pct)·08_risk 공동. 실측 fee identity(−1.12R = fee_R 11.4%)를 forward 검증 후 **min_sl_pct 상향**(주축) + maker 라우팅(보완). ~~R fee-inclusive 재정의~~는 04 EV `cost_R` 이중반영으로 **기각**(교차계약 1) — R 좌표계는 SL-거리 기반 불변. **최고위험 = safety+quant REFUTE + 대표님 승인 게이트.**
-4. **[거동변경] 불타기 되돌림 트리거 완결**: 죽은 `swing_pyramid_pullback_pct`(0.5%) 배선 + rebound_confirmed 를 scan·monitor 양경로 통일. §d 스타일별 add 캡·테이퍼 실측 보정(F1→F9→ADDON 순서 이미 잠금해제).
-5. **[거동변경] 승격 성적표 봉합**: 진입 태그 보존 필드 추가(진입 SCALP ≠ 보유 SWING 오귀속 제거, §3-J latent). 10_learn by_style·승격 코호트 무결성.
-6. **[문서] SSOT 드리프트 해소**: `SYSTEM_FLOW_MAP.md`·`structure.md §3` 를 수술 후 실코드에 정합(이 06_manage.md 를 정본으로).
-7. **[보류 유지] 물타기 사전계획 leg2 / 헤지**: duplicate guard carve-out 08_risk 조율(사전계획/anti-martingale 한정) · 헤지 = one-way venue 해소 후 재개.
+1. **[교체] 25단계 게이트 체인 → 4상태 상태기계 전면 교체**: `classify_state` 를 RUNNER/EXHAUSTION 판정 단일 SSOT로 삼고 상태별 라우팅으로 교체(현 5곳 ats/tp_downward/trail_defer/giveback/classify_runner_state의 중복 판정 삭제). **교체 전 오프라인 검증** = 과거 포지션 replay 회귀(같은 입력 → 같은 집행 액션·SL/TP write 시퀀스 패리티) 확인 + same-tick 모순·임계 drift 제거 확인 → 확정 후 Part 1 §1-1의 25단계 체인 파일을 수정/삭제하고 상태기계 배선. 거동보존 관측 층·순서 불변 중간 슬라이스를 두지 않는다(replay 패리티가 그 역할을 오프라인에서 대체).
+2. **[교체, 2-lens] min 스톱거리 하한**: 손익비대칭 근본 레버. 04_entry(사이징 min_sl_pct)·08_risk 공동. 과거 체결 fee identity(−1.12R = fee_R 11.4%)를 **오프라인 검증**한 뒤 **min_sl_pct 상향**(주축) + maker 라우팅(보완)으로 교체. ~~R fee-inclusive 재정의~~는 04 EV `cost_R` 이중반영으로 **기각**(교차계약 1) — R 좌표계는 SL-거리 기반 불변. **최고위험 = safety+quant REFUTE + 대표님 승인 게이트(모두 교체 전 오프라인).**
+3. **[교체] 불타기 되돌림 트리거 완결**: 죽은 `swing_pyramid_pullback_pct`(0.5%) 배선 + rebound_confirmed 를 scan·monitor 양경로 통일. 과거 체결 오프라인 검증(anti-martingale·Σrisk 캡·SL no-retreat 불변 확인) 후 교체. §d 스타일별 add 캡·테이퍼는 과거 데이터 오프라인 보정(F1→F9→ADDON 순서 이미 잠금해제).
+4. **[교체] 승격 성적표 봉합**: 진입 태그 보존 필드 추가(진입 SCALP ≠ 보유 SWING 오귀속 제거, §3-J latent). 과거 코호트 오프라인 재귀속 검증 후 교체. 10_learn by_style·승격 코호트 무결성.
+5. **[문서] SSOT 드리프트 해소**: `SYSTEM_FLOW_MAP.md`·`structure.md §3` 를 수술 후 실코드에 정합(이 06_manage.md 를 정본으로).
+6. **[보류 유지] 물타기 사전계획 leg2 / 헤지**: duplicate guard carve-out 08_risk 조율(사전계획/anti-martingale 한정) · 헤지 = one-way venue 해소 후 재개.
 
-각 슬라이스는 완료 게이트(검증 명령 실행·출력 인용) + `[원인][수정][영향][검증][잔여위험]` 보고. Stage-1 = 문헌 prior 도입, Stage-2 = 봇ON cohort 로 셀 수치 보정(design-first-data-last).
+각 슬라이스는 완료 게이트(검증 명령 실행·출력 인용) + `[원인][수정][영향][검증][잔여위험]` 보고. 파라미터 셀 수치는 문헌 prior 위에 **과거 체결·replay 데이터 오프라인 검증으로 확정한 뒤 교체**한다(라이브 cohort 축적을 기다리지 않는다).

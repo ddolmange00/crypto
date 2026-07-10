@@ -73,8 +73,10 @@ tags: [crypto, whitepaper, overview, philosophy, invariants, roadmap, ssot]
 | **regime/macro = 소프트 prior** | 국면·매크로·BTC 앵커·conviction은 사이즈·선별·prior만 조절. **방향 hard-veto ZERO**(도리#1). 2026-06-15 confluence·regime_side_gate·thesis D3 전부 폐기. | 01·03·04·05·06 전부 |
 | **학습 = 가드 아래 되먹임** | net-R SSOT(수수료 반영·진입시점 불변) · 학습 venue=paper 고정 · lookahead 3중 차단 · 클램프·최소표본·fail-closed. 무효 데이터로 배우느니 안 배운다. | 07 |
 | **crash-only 복구** | 정상 시작이든 크래시 재기동이든 동일 경로로 디스크 상태 복구. 별도 recovery 모드 없음 → 복구 코드가 매 기동 검증됨. | 08 §1-6 |
-| **과정 무겁게 · 산출 얇게** | 조사·검수·거동보존 슬라이스는 무겁게, 산출물은 via-negativa로 얇게. dead weight(zone_score·dead 학습경로)는 부채로 인식. | 02·07 §2 |
-| **측정 없이 배선 없음** | 관측을 결정에 연결하되(관측 연옥 졸업), 연결은 forward AUC>0.55 / Park-Irwin 게이트 통과 뒤에만. | 01·02·03·07 §2 |
+| **과정 무겁게 · 산출 얇게** | 조사·검수·교체 전 오프라인 검증은 무겁게, 산출물은 via-negativa로 얇게. dead weight(zone_score·dead 학습경로)는 부채로 인식. | 02·07 §2 |
+| **배선 전 오프라인 검증 필수** | 관측을 결정에 연결하되(관측 연옥 졸업), 연결은 **라이브 관측-병행이 아니라 과거 데이터 오프라인 검증**(백테·CPCV·replay·AUC>0.55·Park-Irwin·pytest) 통과 뒤에만. 검증은 교체 *전* 오프라인에서 끝낸다. | 01·02·03·07 §2 |
+| **팀 스케일 (개인 규모 판정 금지)** | 작업 주체 = 클로드 에이전트 팀, 서버·하드웨어·AI 구독은 필요 시 증설 가능. **"개인 규모/1인/개인 봇"을 기각·범위축소 근거로 쓰지 않는다** — 기각/채택은 오직 기술 근거(회귀 위험·아키텍처 직교·확장 병목 등)로. | 08 §2-3(event-bus 재판정) |
+| **재설계 = 전면 교체 (도리 B)** | 컴포넌트를 바꿀 땐 구 시스템을 살려두고 신 로직을 관측(record-only/shadow/dry-run/병행)하는 이행을 쓰지 않는다. **검증은 교체 전 오프라인**(백테·replay·REFUTE·pytest) 완료 → 기존 파일 수정 or 삭제-후-신규로 **전면 교체** → 교체 후 구 로직·이행 플래그 잔존 0. 의존 순서는 유지하되 각 단계 = 교체 슬라이스. | 07·08 §2-4 |
 
 ---
 
@@ -103,46 +105,45 @@ tags: [crypto, whitepaper, overview, philosophy, invariants, roadmap, ssot]
 
 | 축 | 무엇 | 어느 파일에서 반복되나 | 공통 해제 조건 |
 |---|---|---|---|
-| **A. 관측→결정 배선(측정 연옥 졸업)** | 값진 신호가 `record-only`로 축적만 되고 결정에 안 닿음 — BTC 앵커·conviction·zone_score·S-fire·weapon_weights·engine_params·by_strategy | **01·02·03·04·07 전부** (이 시스템의 최대 반복 실패 모드) | forward AUC>0.55 / Park-Irwin / CPCV 게이트 통과 후에만 배선 |
+| **A. 관측→결정 배선(측정 연옥 졸업)** | 값진 신호가 `record-only`로 축적만 되고 결정에 안 닿음 — BTC 앵커·conviction·zone_score·S-fire·weapon_weights·engine_params·by_strategy | **01·02·03·04·07 전부** (이 시스템의 최대 반복 실패 모드) | **과거 데이터 오프라인** forward AUC>0.55 / Park-Irwin / CPCV 게이트 통과 후 **전면 배선**(라이브 관측-병행 없이 — 도리 B) |
 | **B. EV prior un-gate 해제** | 추세형 `PRIOR_TREND=0.505·k=5000`(임시) → 문헌값 `0.40·k150/70` 복귀 = EV 추세 차단 재도입 | 03 §2·04 §1.5·07 §1.4.2 (값 3파일 일치) | 추세 스캘핑 알고리즘 완성 + Stage-2 봇 paper 실측 승률 |
 | **C. shrinkage k 통일** | k값 3종 산재(weapon 20 / EV 5000 / 문헌 150·70)를 Bühlmann `k=EPV/VHM`(`estimate_shrink_k_epv_vhm`) 단일 SSOT로 | 01 §2·04 §2·07 §2 (R1) | 전략/엔진 패널 표본 축적(VHM 추정 가능) |
 | **D. R 좌표계 확정(회계 R=SL-거리 유지)** | 실현 −1.12R = 타이트 스톱이 왕복 fee 증폭(회계적 필연). **판정(lead)**: 회계 R 은 SL-거리 분모 그대로 유지하고 fee/funding 은 **EV `cost_R` 단일 지점**에서만 반영한다 — 06 의 fee-inclusive R 재정의는 리스크 이중반영(분모 fee + EV fee) 위험이라 **기각**. 06 레버는 R 분모 변경이 아니라 **최소 스톱거리 하한**으로 왕복-fee 증폭을 막는다 | 04 §2(cost_R 단일 반영)·05 §2(tail/R한도)·06 §2(최소 스톱거리 하한) | **04+05+06 공동 슬라이스** · 실측 fee identity forward 검증 |
 | **E. 곱셈 사이징 → 단일 확률-EV-Kelly** | 10-factor 곱(이중카운트·기하붕괴) → 단일 p̂→EV→Kelly. 축소배수는 fraction/prior 2채널로 | 04 §2(핵심)·05 §2(4층 예산이 이를 감쌈)·06(dd→fraction 정합) | 백테 패리티(F2) + 2-lens REFUTE |
 | **F. 국면×스타일 매트릭스 + 상관조정** | 전략 커버리지 9셀 완결(레인지 전략 신설·fade 번들) · 상관 이중카운트 보상(BR_eff·cluster budget·N_eff) | 03(전략 매트릭스)·05(cluster 예산)·01(BR_eff)·07(by_strategy) | S5 by_strategy 성적표 소비 배선 |
 | **G. 확률 국면(soft posterior)** | 이산 regime 라벨 → JM/BOCPD posterior 확률 → threshold cell soft-weight | 01 §2(핵심) | filtered/forward-only(lookahead 금지) + P4 패리티 |
-| **H. 백테-라이브 패리티(one-path-two-clocks)** | 시뮬레이터가 scenario/thesis/EV/risk/manage를 우회 → 라이브 함수 공유·클록만 교체 | 03·04·05·07·08 **전부의 선결** | F2 spine C(`use_scenario_path` 검증 후 기본 ON) |
+| **H. 백테-라이브 패리티(one-path-two-clocks)** | 시뮬레이터가 scenario/thesis/EV/risk/manage를 우회 → 라이브 함수 공유·클록만 교체 | 03·04·05·07·08 **전부의 선결** | F2 spine C — 오프라인 parity replay 통과 후 **분기 근사 삭제·`use_scenario_path` 플래그 제거**(도리 B 전면 교체) |
 
 ### 5-2. 의존 순서 (무엇이 무엇에 선행하나)
 
-재설계는 **거동보존 슬라이스(byte-identical·계산-only) 먼저 → 관측 후 → 실배선** 순으로만 진행한다. 파일 경계를 넘는 전역 순서:
+재설계는 **교체 전 오프라인 검증 → 전면 교체** 순으로만 진행한다(도리 B — 라이브 관측-병행 단계 없음). 의존 순서 자체는 유지하되, 구 로드맵의 "거동보존 record-only 병행" 단계는 제거하고 "측정 게이트"는 **교체 전 오프라인 검증**으로 흡수한다. 파일 경계를 넘는 전역 순서:
 
 ```
-0단계 [기반·거동무관]
-   · 백테 패리티 F2 (축 H) ── 거의 모든 파라미터 검증의 선결
+0단계 [기반·order-path 무관]
+   · 백테 패리티 F2 (축 H, 도리 B 전면 교체) ── 거의 모든 파라미터 검증의 선결
    · provenance/freshness 집행 (01 M1) · 문서-코드 드리프트 정정 (02 M0·06·08)
         │
-1단계 [거동보존 record-only 병행]
-   · regime posterior 병기(01 M2) · HAR-RV vol_forecast(01 M3) · zone tier 라벨(02 M1)
-   · classify_state SSOT 추출(06) · k 자동정박 관측(07 M2) · trials ledger(07 M3)
+1단계 [교체 전 오프라인 검증·게이트 구축 — 배선의 관문]
+   · 과거 데이터로 검증할 설계: regime posterior(01 M2)·HAR-RV vol_forecast(01 M3)·zone tier(02 M1)·classify_state SSOT(06)·k 자동정박(07 M2)
+   · 오프라인 검증 게이트 구축: Park-Irwin(02 M3)·CPCV+PBO/DSR(07 M3·M4)·conviction AUC(01 M4)
+   · (라이브 거동 무변경 — 단, record-only "병행 관측"이 아니라 과거 데이터 오프라인 검증이다. 통과하면 곧바로 2단계 교체로 넘어간다)
         │
-2단계 [측정 게이트 신설 — 배선의 관문]
-   · Park-Irwin gate(02 M3) · CPCV+PBO/DSR 게이트(07 M4) · A' conviction AUC 측정(01 M4)
-        │
-3단계 [거동변경 — 게이트 통과 후에만, 2-lens REFUTE]
+2단계 [거동변경 = 오프라인 게이트 통과 후 전면 교체, 2-lens REFUTE]
    · R 좌표계 재정의(축 D, 04+05+06 공동) ← 가장 넓은 파급
    · EV prior 복귀(축 B) ← 추세 알고리즘 완성 하드 선결
    · 단일 Kelly 전환(축 E) · cluster/tail 리스크 층(05) · regime soft-weight 승격(01 M6)
+   · (각 항목: 분기 근사·구 상수·이행 플래그를 삭제하며 전면 교체 — 병행 잔존 0)
         │
-4단계 [신규 자동화 — sign-off]
+3단계 [신규 자동화 = 전면 교체·sign-off]
    · BTC 앵커/conviction size 배선(01 M5·M7) · Thompson bandit(07 M8) · S-fire 물질화(03)
    · 전략 risk budget 배선(축 F) · SL geometry 통합(02 M7, 최대 위험)
 ```
 
-**전역 순서 원칙**: ①안전강화(05 P1 주간·max-DD 브레이커)는 order-path 무관이라 최우선 ②측정 게이트(2단계)가 모든 거동변경(3~4단계)의 하드 선결 — 게이트 없이 파라미터를 live화하면 data-snooping 재방 ③가장 파급이 넓은 **R 좌표계 재정의(축 D)**와 **EV prior 복귀(축 B)**는 각각 04+05+06 공동 슬라이스·추세 알고리즘 완성이라는 무거운 선결을 가지므로 3단계에 배치.
+**전역 순서 원칙**: ①안전강화(05 P1 주간·max-DD 브레이커)는 order-path 무관이라 최우선 ②**교체 전 오프라인 검증·게이트(1단계)가 모든 거동변경(2~3단계)의 하드 선결** — 게이트 없이 파라미터를 live화하면 data-snooping 재방. 단 게이트는 라이브 관측-병행으로 얻는 게 아니라 과거 데이터 오프라인에서 통과시킨 뒤 곧바로 교체한다(도리 B) ③가장 파급이 넓은 **R 좌표계 재정의(축 D)**와 **EV prior 복귀(축 B)**는 각각 04+05+06 공동 슬라이스·추세 알고리즘 완성이라는 무거운 선결을 가지므로 2단계에 배치 ④교체 후 구 로직·이행 플래그 잔존 0 — 07·08 §2-4 가 이 도리 B 표준을 이미 이행하며, 01·02·04·05·06 의 이행 표현도 같은 표준으로 정합한다.
 
 ### 5-3. 재설계가 절대 건드리지 않는 것 (via-negativa 기각 목록)
 
-전 파일 공통: event-bus 전면 전환 · ML meta-model 신설 · multi-agent LLM 확장 · 7-상태기계 · fade 엔진 통합(다양성 보존, 번들만) · 방향 hard-veto 재도입 — **전부 개인 규모 과설계 or 도리#1 회귀로 기각**. 재설계는 "완결"이지 "교체"가 아니다.
+전 파일 공통: event-bus 전면 전환 · ML meta-model 신설 · multi-agent LLM 확장 · 7-상태기계 · fade 엔진 통합(다양성 보존, 번들만) · 방향 hard-veto 재도입 — **전부 기술 근거로 기각("개인 규모"는 근거로 쓰지 않는다)**: event-bus 전면 전환 = parity 이득이 아키텍처와 직교 + 검증된 S0=0 안전코어 회귀 위험(08 §2-3, 팀·서버가 있어도 성립하는 판정) · ML meta-model/multi-agent = 실제 실패 지점(되먹임·검증 인프라)을 안 건드리는 복잡도 추가 · 방향 hard-veto = 도리#1 회귀. **골격(단일경로·SSOT·불변식)은 폐기가 아니라 완결하되, 개별 컴포넌트를 바꿀 땐 구 로직 관측-병행 없이 전면 교체(도리 B)한다** — "골격 완결"과 "컴포넌트 전면 교체"는 층위가 다르다.
 
 ---
 

@@ -279,17 +279,17 @@ portfolio_risk = sqrt( wᵀ Σ w )
 
 R-한도(SL 정상 체결 가정) 위에, crypto tail을 명시 반영.
 
-**ES/tail 계산 정의 골격(값은 Stage-2 실측 선결 — 직관 하드코딩 금지, 0-A)**:
+**ES/tail 계산 정의 골격(값은 과거 청산·체결 데이터 오프라인 검증 선결 — 직관 하드코딩 금지, 0-A)**:
 ```
 ES_α = E[ loss | loss ≥ VaR_α ]        # 임계 초과 평균손실(VaR가 아니라 ES — Basel Endgame 정합)
-  · 신뢰수준 α        = 99%(tail) 후보 — 값은 slippage cohort 실측 후 확정
+  · 신뢰수준 α        = 99%(tail) 후보 — 값은 과거 slippage 데이터 오프라인 검증 후 확정
   · horizon           = 포지션 예상 보유 스타일별(scalp≈분·swing≈일) — 청산 이벤트 window와 정합
-  · 표본              = 메인넷-가격 페이퍼 실현 slippage cohort(Stage-2), 표본 하한 80~100건
+  · 표본              = 과거 청산·체결 실현 slippage 데이터(오프라인 — 2025-10 캐스케이드 등 실측 이벤트 포함), 표본 하한 80~100건
   · lookahead 금지     = 손실 분포는 point-in-time만(진입 시점 이후 데이터로 tail 추정 금지 = one-path-two-clocks 계약)
 ```
-값(α·배수·표본 cell)은 **전부 Stage-2 실측으로 확정**하며, 그 전까지는 문헌 tail 상한을 보수 prior로만 쓴다(design-first-data-last). "직관 하드코딩된 tail 배수"는 금지.
+값(α·배수·표본 cell)은 **전부 과거 청산·체결 데이터 오프라인 검증으로 확정**한 뒤 교체 투입하며, 문헌 tail 상한은 그 검증의 보수 prior로만 쓴다. "직관 하드코딩된 tail 배수"는 금지.
 
-- **청산-우선 사이징**: per-trade cap을 `min(R_normal, R_liq_tail)`로. R_liq_tail = 청산 슬리피지(예: 계획 손실의 1.5~2배, **이 배수도 위 실측 대상**)를 가정한 최악 손실이 예산 내인가. 청산버퍼 게이트(C12/C13)를 **사이징 입력**으로 승격(현재는 사후 차단만).
+- **청산-우선 사이징**: per-trade cap을 `min(R_normal, R_liq_tail)`로. R_liq_tail = 청산 슬리피지(예: 계획 손실의 1.5~2배, **이 배수도 위 오프라인 검증 대상**)를 가정한 최악 손실이 예산 내인가. 청산버퍼 게이트(C12/C13)를 **사이징 입력**으로 승격(현재는 사후 차단만).
 - **net skew 한도**: 계정 롱/숏 net exposure(베타 조정)에 한도. 2025-10 캐스케이드의 롱 편중(85~90%)이 시스템 tail을 만들었으므로, 한 방향 편중을 상한. 방향 veto가 아니라 **크기 상한**(안전 사유 — 불변식 준수).
 - **funding-spike 선제 de-risk**: funding 급등 시 reduce_only 경로 재사용으로 축소(캐스케이드 선행 신호).
 
@@ -309,7 +309,7 @@ ES_α = E[ loss | loss ≥ VaR_α ]        # 임계 초과 평균손실(VaR가 �
 | 일/주/max-DD | 3% / 7% / 15% | prop-desk 표준(4~5% 일반보다 보수) + KlawTrade 7-trigger |
 | 총 heat R_acct | 6% | 현행 유지(상관조정으로 실효 강화) |
 | buffer_mult | 1.5 | 청산 슬리피지·funding drift margin-of-safety |
-| cluster w | 상관행렬 유도 | 직관 하드코딩 금지 — Σ에서 유도, Stage-2 실측 정합 |
+| cluster w | 상관행렬 유도 | 직관 하드코딩 금지 — Σ에서 유도, 과거 데이터 오프라인 정합 |
 
 drawdown↑ → Kelly fraction↓ 결합(MTZ 1차)을 damper와 통합: `f_eff = f_base × dd_factor`. vol_target×kelly 이중감쇠는 **min 결합**(곱 금지, research.md B 미검증 경고 준수).
 
@@ -350,18 +350,18 @@ def evaluate_order(request, context) -> RiskDecision:
 
 ### 2-4 이행 경로
 
-**원칙**: 거동보존(byte-identical·계산-only) 슬라이스부터, 정책급/민감(진입·사이징·리스크)은 검증+2-lens REFUTE 후. 급소·이원화는 착수 시점 사전 분리(§3-J).
+**원칙(전면 교체)**: 각 단계는 ①검증(과거 청산·체결 데이터 백테·replay·2-lens 적대 REFUTE·pytest)을 **교체 전 오프라인 완료** → ②기존 게이트 파일 수정 or 삭제 후 신규 층(전면) → ③교체 후 구 로직·이행용 플래그·observe-only 배선 잔존 금지. 의존 순서는 유지하되 각 단계 = 교체 슬라이스다(섀도우 병행·observe-diff 후 enforce 없음). 급소·이원화는 착수 시점 사전 분리(§3-J).
 
-| 단계 | 슬라이스 | 성격 | 검증 | 선결 |
+| 단계 | 교체 슬라이스(기존 수정/삭제 → 신규) | 성격 | 오프라인 검증(교체 전 완료) | 선결 |
 |---|---|---|---|---|
-| P1 | 계정 다층 브레이커(주간·max-DD peak) + cooldown_until | 안전강화(order-path 무관, 우선) | live_dd peak 영속 + 게이트, pytest | — |
-| P2 | 상관조정 heat(√N_eff / sqrt(wᵀΣw)) — observe-diff 선행 | 계산-only 후 enforce | observe로 선형합 대비 편차 측정 → enforce | 다심볼 라이브 |
-| P3 | cluster 예산 층 + net skew 한도 | 정책급 | 2-lens REFUTE(safety+quant), backtest | P2 |
-| P4 | F9 사이즈증가 후 청산가 이동 재검증 + Σ위험 불변식 | 정책급(승인 게이트) | 청산가 이동 probe, 마틴게일 차단 테스트 | — |
-| P5 | tail 오버레이(청산-우선 사이징·funding de-risk) | 정책급 | ES 추정 vs 실측 slippage cohort | Stage-2 데이터 |
-| P6 | Kelly √N_eff haircut + confidence_frac/shrinkage | 사이징 정밀화 | 문헌 prior → 실데이터 정합(design-first-data-last) | order-path 승인 |
+| P1 | 계정 다층 브레이커(주간·max-DD peak) + cooldown_until 신규 층 배선 | 안전강화(order-path 무관, 우선) | live_dd peak 영속 + 게이트 pytest(오프라인) → 교체 | — |
+| P2 | 선형합 heat 코드 삭제 → 상관조정 heat(√N_eff / sqrt(wᵀΣw))로 전면 교체 | 계산 로직 전면 교체 | 과거 다심볼 체결 데이터로 선형합 대비 편차 오프라인 측정 + pytest → 확정 후 교체(observe-diff 후 enforce 아님) | 과거 다심볼 데이터 |
+| P3 | cluster 예산 층 + net skew 한도 신설(교체) | 정책급 | 2-lens 적대 REFUTE(safety+quant) + 과거 데이터 backtest(오프라인) → 교체 | P2 |
+| P4 | F9 사이즈증가 후 청산가 이동 재검증 + Σ위험 불변식 배선(교체) | 정책급(승인 게이트) | 청산가 이동 probe·마틴게일 차단 테스트(오프라인) → 교체 | — |
+| P5 | tail 오버레이(청산-우선 사이징·funding de-risk)로 R-캡 교체 | 정책급 | ES 추정 vs 과거 청산·slippage 데이터 오프라인 검증 → 교체 | 과거 청산·체결 데이터 |
+| P6 | Kelly √N_eff haircut + confidence_frac/shrinkage로 사이징 교체 | 사이징 정밀화 | 문헌 prior → 과거 데이터 오프라인 정합 검증 → 교체 | order-path 승인 |
 
-**마이그레이션 순서 근거**: 안전강화(P1)는 order-path를 안 건드리므로 최우선(공백 = 즉시 위험). 상관조정(P2→P3)은 observe-diff로 편차를 먼저 계량한 뒤 enforce(측정 환경≠실제 로직 금지, §3-G). tail(P5)은 실측 slippage cohort가 선결(직관 하드코딩 금지, 0-A). 전 단계 공통: 방향 hard-veto 도입 금지 — 모든 신규 게이트는 **안전(비방향) 사유**로만 차단하고 사이즈 감쇠는 ≤1.0(상향 없음).
+**마이그레이션 순서 근거**: 안전강화(P1)는 order-path를 안 건드리므로 최우선(공백 = 즉시 위험). 상관조정(P2→P3)은 과거 다심볼 체결 데이터로 선형합 대비 편차를 오프라인 계량·확정한 뒤 선형합 로직을 전면 교체한다(observe-diff 후 enforce 아님 — 측정 환경≠실제 로직 금지, §3-G). tail(P5)은 과거 청산·slippage 데이터 오프라인 검증이 교체 선결(직관 하드코딩 금지, 0-A). 전 단계 공통: 방향 hard-veto 도입 금지 — 모든 신규 게이트는 **안전(비방향) 사유**로만 차단하고 사이즈 감쇠는 ≤1.0(상향 없음).
 
 ---
 

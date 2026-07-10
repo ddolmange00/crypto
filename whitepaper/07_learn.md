@@ -426,7 +426,7 @@ D1·D2 의 근본 해법. 학습 입력을 2계층으로 재정의한다:
 - **실현 코호트**(현행): CleanPosition net-R — 유일한 진실이지만 느리다.
 - **반사실 코호트**(신설): 게이트 차단·점수 경쟁 탈락 후보의 shadow would_net_pnl(비용 차감) — 이미 수집 중(§1.1.2)이며 lookahead-clean(refresh 시점 mark 만).
 
-용도 분리가 핵심이다: 반사실 코호트는 **절대 성과(사이징·EV)에는 쓰지 않고**(체결 불확실성·큐잉 미반영 — 낙관 편향), **상대 선택(T1 weapon 가중)의 보조 증거로만** 쓴다. 구체적으로: 엔진 i 의 posterior 갱신에 실현 net-R 은 가중 1.0, shadow net 은 가중 `λ`(초기 상한 0.3)로 혼입. **한계 명시**: shadow would_net_pnl 은 ①**체결 불확실성**(가상 신호가 실제로 그 가격에 체결됐을지 미확인) ②**큐잉/부분체결 미반영**(maker 대기·큐 우선순위·슬리피지 무모델) 때문에 절대 성과로는 낙관 편향이다 — 그래서 사이징·EV(절대) 금지, 상대 선택의 보조 증거로만. **λ 는 T2(실측 후 승격)**: 초기 λ 의 문헌 근거가 없음을 인정하고, paper 실현 vs shadow 동일신호 쌍의 **실측 괴리로 λ 를 보정한 뒤 사람 승인(T2)으로만 라이브 혼입**한다 — 승인 전까지 λ=0(shadow 제외, dry-run delta 비교만, M5). 이로써 "선택된 엔진만 배운다"의 self-confirming 고리가 끊기고 표본이 결정 수 단위(일 수천)로 확장된다.
+용도 분리가 핵심이다: 반사실 코호트는 **절대 성과(사이징·EV)에는 쓰지 않고**(체결 불확실성·큐잉 미반영 — 낙관 편향), **상대 선택(T1 weapon 가중)의 보조 증거로만** 쓴다. 구체적으로: 엔진 i 의 posterior 갱신에 실현 net-R 은 가중 1.0, shadow net 은 가중 `λ`(초기 상한 0.3)로 혼입. **한계 명시**: shadow would_net_pnl 은 ①**체결 불확실성**(가상 신호가 실제로 그 가격에 체결됐을지 미확인) ②**큐잉/부분체결 미반영**(maker 대기·큐 우선순위·슬리피지 무모델) 때문에 절대 성과로는 낙관 편향이다 — 그래서 사이징·EV(절대) 금지, 상대 선택의 보조 증거로만. **λ 는 T2 파라미터(사람 승인 — 도리 B 오프라인 검증)**: 초기 λ 의 문헌 근거가 없음을 인정하고, **과거 데이터에서** paper 실현 vs shadow 동일신호 쌍의 실측 괴리로 λ 를 오프라인 산정·CPCV 검증한 뒤 사람 승인(T2)으로 라이브 혼입한다 — 검증·승인 전까지 shadow 는 학습 입력에서 제외하고, 승인 시 shadow 를 입력에 **전면 혼입 교체**한다(라이브 dry-run/record-only 병행 관측 단계 없음). 이로써 "선택된 엔진만 배운다"의 self-confirming 고리가 끊기고 표본이 결정 수 단위(일 수천)로 확장된다.
 
 #### R3. T1 선택 가중의 정점 — 할인 Thompson sampling (bounded), LCB+WFA 를 승격 전 baseline 으로
 
@@ -443,7 +443,7 @@ daily_allocation():
 ```
 
 - 왜 Thompson 인가: 탐색이 posterior 불확실성에 **비례**해 자동 배분된다 — 표본 적은 엔진이 floor 에 눌려 영원히 표본을 못 얻는 현 구조(탐색=floor 의 부산물)의 원리적 해소. 할인 γ 는 EXP3 계열의 비정상성 교훈(2-2 ①)의 보수적 이식이다.
-- 왜 baseline 을 버리지 않나: bandit 의 이득은 표본이 있어야 실증된다. **승격 조건 명시** — paper 실현 코호트 엔진당 n≥100 축적 + 6주 이상 LCB 방식과 병행 shadow 운전에서 누적 net-R 우위 확인 전까지는 현 LCB+WFA 가 유일한 commit 경로다(§7-8⑤ 거동보존).
+- 왜 baseline 을 버리지 않나: bandit 의 이득은 표본이 있어야 실증된다. **승격 조건 명시(도리 B — 오프라인 실증 후 전면 교체)** — paper 실현 코호트(엔진당 n≥100)로 할인 Thompson posterior vs LCB+WFA 를 **CPCV 백테로 오프라인 비교**해 누적 net-R 우위를 실증하기 전까지는 현 LCB+WFA 가 유일 commit 경로다. 실증 통과 시 commit 경로를 **전면 교체**한다(LCB 경로 삭제·이행 플래그 없음 — 라이브 병행 운전 유예 없음).
 
 #### R4. 검증 게이트의 정점 — WFA 단일분할 → CPCV + 크기 + 다중검정 3중
 
@@ -455,8 +455,10 @@ T1 commit 게이트를 다음으로 승격:
 
 #### R5. 반쪽 폐회로 2개의 완결
 
-- **S5 → 전략 risk budget**(생산→소비 배선): 일일 rollup 의 by_strategy `mean_net_r`·`n_net_r` 을 R1 shrinkage 로 수축한 전략 스코어 → **전략별 Kelly fraction 배수 `clamp(budget_mult, 0.5, 1.5)` 제안**을 생성하되 적용은 T2(사람 승인) — 사이징은 유계 선택이 아니라 파라미터이기 때문이다. 성적표에 무결성 지표(untagged 비율 >20% 시 제안 정지, roster 커버리지) 동봉(D3).
-- **engine_params**(생산 배선 or 제거): param_optimizer holdout 채택 경로를 주간 스케줄(Loop B)로 배선하고 R4 게이트(CPCV+PBO)를 공유하거나, 분기 내 배선 계획이 없으면 **store 소비 코드를 유지한 채 생산 미정임을 G6 원장에 재명시**. "코드가 있는데 안 도는" 상태의 방치가 D6 부채의 원형이므로 둘 중 하나를 명시 결정한다(제안: 배선 — R10-4 소비가 이미 검증돼 있어 한계효용이 크다).
+두 반쪽 폐회로는 **관측 유예 없이 "배선 or 종결"을 즉시 확정**한다(도리 B — 검증은 과거 데이터 오프라인, 이후 전면 교체):
+
+- **S5 → 전략 risk budget**(생산→소비 배선): 일일 rollup 의 by_strategy `mean_net_r`·`n_net_r` 을 R1 shrinkage 로 수축한 전략 스코어 → **전략별 Kelly fraction 배수 `clamp(budget_mult, 0.5, 1.5)`**. 매핑을 과거 by_strategy 성적표로 오프라인 검증 → T2(사람 승인) → 사이저 소비에 **배선 교체**(사이징은 유계 선택이 아니라 파라미터라 T2). 성적표에 무결성 지표(untagged 비율 >20% 시 제안 정지, roster 커버리지) 동봉(D3). record-only 제안 limbo 로 방치하지 않는다.
+- **engine_params**(생산 배선 or 종결 — 즉시 결정): param_optimizer holdout 채택 경로를 주간 스케줄(Loop B)로 배선하고 R4 게이트(CPCV+PBO)를 공유하거나, 배선하지 않을 거면 **소비 store 코드까지 삭제**(dead 방치 금지, R6 와 일관). "코드가 있는데 안 도는" 상태의 방치가 D6 부채의 원형이므로 둘 중 하나를 지금 명시 결정한다 — **제안: 배선**(R10-4 소비가 이미 검증돼 있어 한계효용이 크다).
 
 #### R6. 위생의 정점 — 빼기
 
@@ -478,18 +480,20 @@ T1 commit 게이트를 다음으로 승격:
 
 불변식 재확인: 실거래 절대 차단·kill_switch 우회 금지 — 학습층은 재설계 후에도 주문 경로에 손대지 않는다(선택 가중·파라미터 제안까지만). lookahead 금지 — 인과창·purge·embargo·shadow running-mark 전부 유지·강화. 학습→라이브 반영 = 클램프·최소표본·fail-closed 게이트 필수 — T1/T2 정의 자체에 내장.
 
-### 2-4 이행 경로 (기존→정점, 거동보존 슬라이스 순)
+### 2-4 이행 경로 (기존→정점 · 도리 B: 교체 전 오프라인 검증 → 전면 교체)
+
+> 권한 계층 T0~T3(R0)은 유지한다 — 자동화 범위 설계이지 관측-병행 이행이 아니다. 단 각 항목의 **도입 자체는 전면 교체**로 배선한다: 검증(과거 데이터 CPCV·백테·replay·pytest·REFUTE)은 **교체 전 오프라인** 완료하고, 통과하면 기존 파일 수정 or 삭제-후-신규로 교체하며, 교체 후 dry-run/record-only/병행-shadow 관측 단계·이행 플래그·구 로직은 남기지 않는다. T2 항목의 사람 승인은 도리 B 위반이 아니다(승인은 관측-병행이 아니라 권한 게이트).
 
 | 단계 | 내용 | 거동 영향 | 선결 |
 |---|---|---|---|
 | M0 | **실측 probe**: evolution_history rationale 분포·weapon_weights.json 존재·engine_health n 분포 확인(D1 판정 확정) | 없음(읽기) | — |
 | M1 | **위생(R6)**: dead 3종 제거·gross API rename·record-only 소비자 명시 | 없음(dead/표시) | M0 |
-| M2 | **k 자동 정박(R1)**: estimate_shrink_k_epv_vhm 를 일일 rollup 에 배선(계산·기록만) → 추정 k vs 현행 상수 병행 관측 → 문헌값 복귀 시점에 T2 승인으로 전환 | 없음(계산-only)→T2 | M0 |
-| M3 | **trials ledger + PBO/DSR 리포팅(R4-3)**: 게이트 시도 전수 영속 + 분기 PBO 산출(record-only) | 없음(기록) | — |
-| M4 | **CPCV 게이트 승격(R4-1·2)**: _walk_forward_gate 를 다분할·크기 하한으로 확장 — 통과 조건이 엄격해지는 방향만(완화 없음, fail-closed 유지) | 있음(더 보수) — 2-lens REFUTE 후 | M3 |
-| M5 | **counterfactual 코호트(R2)**: shadow→학습 입력 λ-가중 혼입, 먼저 dry-run(delta 비교 기록)으로 실현-only 대비 차이 관측 → T2 승인 후 활성 | 관측→있음 | M0·λ 실측 |
-| M6 | **S5 소비 배선(R5)**: by_strategy → 전략 risk budget 제안 생성(record-only) → 사람 승인 파이프 | 제안=없음, 적용=T2 | 표본 축적 |
-| M7 | **engine_params Loop B 배선(R5)**: param_optimizer 주간 스케줄 + R4 게이트 공유 | 있음 — sign-off | M4 |
-| M8 | **Thompson 승격(R3)**: 병행 shadow 운전 우위 실증 후 commit 경로 교체 | 있음 — sign-off | M4·M5·n≥100 |
+| M2 | **k 자동 정박(R1)**: 과거 패널로 estimate_shrink_k_epv_vhm vs 현행 상수 오프라인 검증 → T2 승인 → 상수 리터럴을 자동 추정으로 **전면 교체**(현행 k 상수 제거) | 교체(T2) | M0 |
+| M3 | **trials ledger + PBO/DSR 감사 게이트(R4-3)**: 게이트 시도 전수 영속 + 주간 오프라인 PBO/DSR 산출 → PBO>0.5·DSR<0.95 시 T3 에스컬레이션(실효 게이트 — 관측-only 아님) | 오프라인 감사 | — |
+| M4 | **CPCV 게이트 승격(R4-1·2)**: _walk_forward_gate 를 다분할·크기 하한으로 **전면 교체**(단일분할 삭제) — 통과 조건이 엄격해지는 방향만(완화 없음, fail-closed 유지) | 있음(더 보수) — 교체 전 오프라인 백테+2-lens REFUTE | M3 |
+| M5 | **counterfactual 코호트(R2)**: 과거 paper 실현 vs shadow 페어로 λ 오프라인 산정·CPCV 검증 → T2 승인 → shadow 를 학습 입력에 **혼입 교체**(dry-run/병행 플래그 없음) | 교체(T2) | M0·λ 오프라인 검증 |
+| M6 | **S5 배선 or 종결(R5)**: 과거 by_strategy 성적표로 risk budget 매핑 오프라인 검증 → T2 승인 → Kelly 배수 소비 **배선 교체**(무결성 게이트 포함); 미배선 결정 시 축 명시 종결 | 교체(T2) | 표본 축적 |
+| M7 | **engine_params Loop B 배선(R5)**: param_optimizer 주간 스케줄 배선 + R4 게이트 공유 — 소비 store 는 이미 검증됨, 생산만 교체 배선 | 있음 — sign-off | M4 |
+| M8 | **Thompson 승격(R3)**: 과거 코호트 CPCV 백테로 LCB+WFA 대비 우위 오프라인 실증 → commit 경로 **전면 교체**(LCB 경로 삭제) | 교체 — sign-off | M4·M5·n≥100 |
 
-순서 원리: 거동 무변경(M0~M3) → 보수화(M4) → 관측 후 활성(M5·M6) → 신규 자동화(M7·M8). 각 단계는 독립 롤백 가능(env/파일 단위)하며, WFA sign-off 대기·EV 문헌값 복귀 등 기존 lock 은 해당 단계(M4·M2)에 흡수된다.
+순서 원리(도리 B): 각 항목이 **교체 전 오프라인 검증 → 전면 교체**를 독립적으로 밟는다. M0~M3 은 후속 교체의 검증 인프라(probe·위생·k 검증·주간 감사 게이트)를 세우고, M4~M8 은 게이트·코호트·commit 경로의 실제 교체 슬라이스다 — 어느 단계도 라이브 관측-병행(record-only/shadow/dry-run)으로 배선을 유예하지 않는다. 롤백은 git/파일 단위(이행용 env 플래그를 남기지 않는다). WFA sign-off 대기·EV 문헌값 복귀 등 기존 lock 은 해당 단계의 **오프라인 검증**에 흡수된다. 의존 순서는 유지한다.

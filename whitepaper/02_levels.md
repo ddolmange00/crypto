@@ -296,27 +296,27 @@ level_strength(zone) =
 1. 비용 포함(왕복 taker + funding drag).
 2. OOS/walk-forward(백테 패리티 스파인 C — "one path, two clocks").
 3. **랜덤-레벨 대조 baseline**(같은 거리에 임의 레벨을 놓고 net-R 비교 — 레벨이 랜덤보다 나은가).
-통과 전에는 observe-only(현행 zone_score와 동일 지위). 이 게이트가 "0-A prior → forward-confirm" 루프를 비공식 관행에서 코드 계약으로 승격한다.
+세 관문은 전부 **오프라인 검증**(비용 산입·walk-forward·랜덤-레벨 대조 백테)이다 — 통과 전에는 라이브 게이트/사이징에 load-bearing 금지(파라미터 미배선), 오프라인 3관문을 통과하면 즉시 전면 배선/교체(라이브 관측 대기 아님). 이 게이트가 "0-A prior → 오프라인 백테 confirm → 교체" 루프를 비공식 관행에서 코드 계약으로 승격한다.
 
 **결정 5 — squeeze/room을 nearest-only에서 계단식(laddered) room으로**. P-6 근본. 현행 squeeze = nearest 반대구조 하나까지 gap. 재설계: room = **enter1 위/아래 모든 구조까지의 계단식 부분 room 합**(각 구조를 부분 TP 후보로, 결정 1의 T1/T2 강도 가중). fee_floor 임계(0.16%)는 유지(산수적 정당)하되 측정 틀을 "다음 하나"에서 "구조 사다리"로 확장 → 저변동장에서도 중간 구조로 부분 익절 room 인정. anchored-VWAP·POC를 계단 노드로 포함(주제2 근거).
 
-**결정 6 — zone_score dead weight 처분(via-negativa)**. P-2. 두 갈래 중 택1: (a) 결정 2·4로 **게이트된 활성화**(Stage-2 cohort가 실제로 돌 때) 또는 (b) Stage-2가 임박하지 않으면 zf_*/zstr_* 44필드 emit·`grade_zones`를 **프룬**(매 스캔 CPU 부채 제거, 필요 시 git에서 복원). 권장 = **(b) 프룬 후 결정 4 게이트를 통과할 최소 feature만 재도입** — "언젠가 쓸지도" 인프라 전체를 상시 emit하는 것은 결과물 복잡도 부채(via-negativa 기본값=빼기). 단, 청산-cluster·anchored-VWAP(T1/T2 신규 신호)는 결정 1에서 first-class로 신설하므로 순증이 아니라 교체다.
+**결정 6 — zone_score dead weight 처분(via-negativa)**. P-2. 두 갈래 중 택1: (a) 결정 2·4의 **오프라인 Park-Irwin 게이트를 통과하면 연속강도를 전면 배선**(구 grade_zones 삭제 교체) 또는 (b) 게이트 harness가 아직이면 zf_*/zstr_* 44필드 emit·`grade_zones`를 **프룬**(매 스캔 CPU 부채 제거, 필요 시 git에서 복원). 권장 = **(b) 프룬 후 결정 4 게이트를 통과할 최소 feature만 재도입** — "언젠가 쓸지도" 인프라 전체를 상시 emit하는 것은 결과물 복잡도 부채(via-negativa 기본값=빼기). 단, 청산-cluster·anchored-VWAP(T1/T2 신규 신호)는 결정 1에서 first-class로 신설하므로 순증이 아니라 교체다.
 
 **불변식(재설계 준수)**: 실거래 절대 차단 · kill_switch fail-CLOSED · 주문 단일경로 · **레벨은 방향 veto 금지**(confluence 강도는 soft 품질점수, side는 setup이 결정) · lookahead 금지(closed-candle only, anchored-VWAP anchor도 확정봉·명시 실험). T2/T3(청산·OB/FVG/fib)는 단독 게이트 절대 금지(reflexive/folklore) — 강도 가산·co-locate만.
 
 ### 2-4 이행 경로
 
-기존→정점 갭을 **거동보존 슬라이스부터**(byte-identical→검증→실배선) 밟는다. 정책급/민감(진입·SL) 변경은 2-lens REFUTE + 섀도우(paper) 관찰 후.
+기존→정점 갭을 **전면 교체 슬라이스**로 밟는다 — 각 슬라이스는 검증(과거 데이터 오프라인 백테·랜덤-레벨 대조·회귀 pytest·2-lens REFUTE)을 **교체 전 오프라인에서 완료**한 뒤 기존 로직을 수정/삭제 교체하고 이행용 플래그를 남기지 않는다. 정책급/민감(진입·SL) 변경도 라이브 섀도우 병행이 아니라 오프라인 백테+REFUTE로 선검증한다.
 
 | # | 슬라이스 | 성격 | 선행/게이트 |
 |---|---|---|---|
 | M0 | **문서 정합(P-1)**: structure.md의 "confluence.py=SR" 오기를 zone_score/mtf_confluence_mult로 정정 | 문서-only, 거동 무변경 | 즉시 |
 | M1 | **family에 `tier` 필드 부착(결정 1)**: 기존 5-family를 T1/T2/T3로 분류만(강도·anchor 자격 로직 미변경) | byte-identical(라벨 부착) | M0 |
-| M2 | **anchored-VWAP·round-number·liquidation-cluster를 T1/T2 family로 신설**: sr_levels aux에 producer 추가, **강도 가산만**(anchor 자격·squeeze 로직 불변) | observe 순증(좌표 불변) | M1, 결정 6-b 프룬과 동시(순증 아님) |
+| M2 | **anchored-VWAP·round-number·liquidation-cluster를 T1/T2 family로 신설**: sr_levels aux producer 교체(결정 6-b 프룬과 동시 — 순증 아닌 교체), 좌표 불변 | 과거 캔들 오프라인 백테로 신설 family 기여·회귀 0 검증 | M1 |
 | M3 | **Park-Irwin gate 프레임 신설(결정 4)**: 랜덤-레벨 baseline harness + 비용/OOS 관문을 스파인 C(백테 패리티)에 연결 | 신규 검증 인프라 | flow F2(백테 패리티) 선행 |
-| M4 | **confluence 연속강도 승격 + grade_zones 프룬(결정 2·6)**: zone_score 연속강도를 강도 SSOT로, 이진 등급 폐기 | observe→강도 정본(게이트 미연결 유지) | M3(게이트 준비) |
-| M5 | **anchor 자격 규칙 배선(결정 1)**: T3-only 존 anchor 박탈·T1우선. **진입좌표 변경** → 2-lens REFUTE + 섀도우 | 거동 변경(민감) | M4 + Park-Irwin PASS |
-| M6 | **계단식 room(결정 5)**: squeeze/room을 nearest→laddered로. **진입 게이트 변경** | 거동 변경(민감) | M5 + 섀도우 no_sr/진입건수 관찰 |
+| M4 | **confluence 연속강도로 grade_zones 이진등급 교체(결정 2·6)**: zone_score 연속강도를 강도 SSOT로 전면 교체, 이진 S/A/B/C 삭제 | grade_zones 폐기 회귀 pytest + 오프라인 IC 검증(load-bearing은 M3 Park-Irwin 통과 후) | M3 |
+| M5 | **anchor 자격 규칙 배선(결정 1)**: T3-only 존 anchor 박탈·T1우선 = 진입좌표 전면 교체 | M4 + Park-Irwin 오프라인 PASS + 2-lens REFUTE(교체 전) | M4 |
+| M6 | **계단식 room(결정 5)**: squeeze/room을 nearest→laddered로 전면 교체 | M5 + 과거 데이터 오프라인 백테로 no_sr/진입건수·net-R 검증(교체 전) | M5 |
 | M7 | **SL geometry 통합(결정 3)**: structural_sl을 두 경로 공통 SL 생산자로, 40-엔진 native SL을 seed로 축소. **최대 위험(전 엔진 SL 이동)** | 거동 변경(고위험) | M5 + 전 엔진 회귀 + 청산버퍼 게이트(flow F1) 정합 |
 
-**핵심 순서 원칙**: M0–M2는 거동보존(라벨·observe 순증)이라 즉시 가능. M3(검증 게이트)가 M5–M7(거동 변경)의 **전제** — Park-Irwin gate 없이 파라미터를 live화하면 Park-Irwin이 경고한 data-snooping 재방이다. M7(SL 통합)은 전 엔진 SL을 움직이므로 flow 스파인 B(청산버퍼 F1) 완결 후 최후에. style geometry width_mult(day/swing) 같은 미검증 배수는 M3 게이트 통과 전까지 scalp=1.0 byte-identical 유지(현행 lock).
+**핵심 순서 원칙**: M0–M1은 라벨·문서 교체라 즉시, M2는 좌표 불변 producer 교체(오프라인 백테 후). M3(오프라인 검증 게이트)가 M5–M7(진입·SL 거동 변경)의 **전제** — Park-Irwin gate 없이 파라미터를 live화하면 Park-Irwin이 경고한 data-snooping 재방이다. M7(SL 통합)은 전 엔진 SL을 움직이므로 flow 스파인 B(청산버퍼 F1) 완결 후 최후에. style geometry width_mult(day/swing) 같은 미검증 배수는 M3 게이트 통과 전까지 scalp=1.0 byte-identical 유지(현행 lock).

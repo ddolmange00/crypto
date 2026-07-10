@@ -254,9 +254,9 @@ BTC 앵커(1-14), conviction/RS per-TF, trend_phase 상당 부분이 전부 `ent
 
 **④ 크립토 perp 미시구조.** perp가 크립토 선물 거래량 ~93%. CEX가 가격발견 주도(DEX 대비 통합도 +61%, 정보흐름 CEX→DEX 단방향). **funding-OI-liquidation 3자 결합이 inflection 예측 신호**: crowded side 프리미엄 하락 → funding 하락 → contrarian 유인 소멸 → unwind 가속(지속 극단 funding이 최대 반전 선행). = 본 시스템의 funding percentile·top-trader LSR·OI change 배선의 학술 정합. ([Perp microstructure econometrics, MDPI 2227-7072/14/5/103](https://www.mdpi.com/2227-7072/14/5/103); [Two-tiered funding rate markets, MDPI 2227-7390/14/2/346](https://www.mdpi.com/2227-7390/14/2/346))
 
-**⑤ 결합 아키텍처(기존 flow research 흡수).** BR_eff = N/(1+(N−1)ρ̄)(Buckle 2004)로 상관 이중카운트(D2-②) 보상. 그룹간 등가중(DeMiguel-Garlappi-Uppal 2009 — 1/N > 최적화 OOS). IR = IC√BR(Grinold-Kahn). conviction = |Score|·√BR_eff·shrunk_IC, **방향 veto 금지 · AUC>0.55 전까지 size 배선 OFF**.
+**⑤ 결합 아키텍처(기존 flow research 흡수).** BR_eff = N/(1+(N−1)ρ̄)(Buckle 2004)로 상관 이중카운트(D2-②) 보상. 그룹간 등가중(DeMiguel-Garlappi-Uppal 2009 — 1/N > 최적화 OOS). IR = IC√BR(Grinold-Kahn). conviction = |Score|·√BR_eff·shrunk_IC, **방향 veto 금지 · AUC는 과거 데이터 오프라인 백테로 검증해 >0.55 통과 시 size 배선(라이브 병행 관측 아님)**.
 
-**⑥ 검증 한계 명시.** 위 수치(λ, HAR 성분수, IC₀, ρ̄)는 문헌 prior이며 본 시스템 데이터로 재검증 전. 단일출처 단정 금지 — 파라미터는 emit-raw → forward-IC → 재가중(0-A). JM/RAFT는 타 자산 검증이 주라 크립토 perp 일반화는 forward cohort 필요.
+**⑥ 검증 한계 명시.** 위 수치(λ, HAR 성분수, IC₀, ρ̄)는 문헌 prior이며 본 시스템 데이터로 재검증 전. 단일출처 단정 금지 — 파라미터는 과거 크립토 perp 데이터 오프라인 백테로 IC 추정 → 재가중(0-A). JM/RAFT는 타 자산 검증이 주라 크립토 perp 일반화는 교체 전 오프라인 백테 검증 필요.
 
 ---
 
@@ -266,7 +266,7 @@ BTC 앵커(1-14), conviction/RS per-TF, trend_phase 상당 부분이 전부 `ent
 
 #### 2-3-a. 데이터 소스 계약 (provenance 집행 — D4 해소)
 
-모든 소스가 단일 record 계약을 통과한다(record-only Stage1 → enforce Stage2):
+모든 소스가 단일 DataPoint 계약을 통과한다(현 mark-only staleness를 전 소스로 **전면 교체** — record-only 관측 단계 없이 quality down-weight를 국면·conviction 결합에 직접 배선; 정확성은 교체 전 과거 스냅샷 replay로 오프라인 검증):
 
 ```
 DataPoint{ value, source, as_of_utc, age_sec, is_stale, is_blocked, quality∈[0,1] }
@@ -308,7 +308,7 @@ conviction = |Score| · √BR_eff · shrunk_IC
 
 - **G6(regime·BTC anchor·DXY) = 게이트/prior, 가법 아님**: Score를 *가중*(size_mult)하거나 demote만. **방향 veto 절대 금지(도리#1 불변)**.
 - **BTC 앵커 배선(D1 해소)**: `btc_multitf_state.trend_confidence`를 G6 소프트 가중으로 실배선 — `btc_thesis_aligned`가 conviction의 size_mult에 기여(정렬 시 +, 역행 시 demote), **방향 강제 없음**. FOMO 재발 방지 = 하드 방향차단 금지.
-- **enforce 게이트**: conviction→size 배선은 **forward AUC>0.55** 전까지 OFF(관측). 이 게이트를 벗어나기 위해 fill cohort 축적을 P4 백테 패리티/paper 라이브로 선결(F5→G1 하류 해소).
+- **배선 선결 = 오프라인 AUC 검증**: conviction→size 배선 전에 conviction의 예측력을 **과거 데이터 오프라인 백테(P4 백테 패리티가 생성하는 결정론 fill)로 AUC>0.55 검증** — 통과하면 즉시 전면 교체 배선, 미통과면 가산 하드코딩 conviction을 배선하지 않는다(라이브 병행 관측 아님). fill cohort를 라이브로 축적해 대기하던 관측 연옥(F5→G1)을 오프라인 백테로 원천 대체.
 
 #### 2-3-d. 출력 스키마 (통합 MarketState — D5 완화)
 
@@ -336,30 +336,30 @@ MarketState{
 | regime state K | 3~4 | JM/HMM 크립토 관행(low/high-vol + trend) |
 | ADX/Hurst/VR/ER 임계 | 25/20·0.55/0.45·1.2/0.8·0.4/0.2 | Wilder·Peters·Lo-MacKinlay·Kaufman(현행 유지) |
 | winsor / z | ±3σ | A' 정규화 표준 |
-| ρ̄ (BR_eff) | 0.8/0.1 emit-raw | Buckle 2004, forward-IC 재추정 |
+| ρ̄ (BR_eff) | 0.8/0.1 시작값 | Buckle 2004, 오프라인 백테 IC 재추정 |
 | conviction enforce AUC | >0.55 | 무변별(0.49) 대비 최소 판별력 |
 | HAR-RV 성분 | RV_d/w/m | Corsi HAR 표준 |
 
-전부 문헌 prior이며 **env 노출 + forward 보정 대상**(동결 아님).
+전부 문헌 prior이며 **env 노출 + 교체 전 오프라인 백테 보정 대상**(동결 아님).
 
 ---
 
-### 2-4. 이행 경로 (거동보존 슬라이스 우선)
+### 2-4. 이행 경로 (전면 교체 슬라이스 — 오프라인 검증 후 교체)
 
-현행 골격 위에 완결하는 순서. 정책급(진입·사이징 영향) 슬라이스는 거동 무변경 → 검증 → 2-lens REFUTE 후 실배선.
+업그레이드는 확인된 결함(D1~D5) + 이론값 근거가 있어 하는 것이므로 구 로직을 살려둔 관측 병행이 아니라 **전면 교체**로 완결한다. 각 슬라이스는 ①검증(백테·과거 스냅샷 replay·적대 REFUTE·pytest)을 **교체 전 오프라인에서 완료** → ②기존 파일 수정/삭제 후 신규로 교체 → ③구 로직·이행용 플래그 잔존 0. 의존 순서는 유지하되 각 단계는 관측 단계가 아니라 교체 슬라이스다.
 
-| # | 슬라이스 | 성격 | 선결 |
+| # | 교체 슬라이스 | 교체 전 오프라인 검증 | 의존 |
 |---|---|---|---|
-| **M1** | provenance 계약 전 소스 확장(2-3-a) | 거동보존(record-only emit) | 없음 — 즉시 |
-| **M2** | JM/BOCPD regime posterior를 **record-only**로 병행 산출(2-3-b) | 거동보존(현 라벨과 병기, 소비 미변경) | M1(feature quality) |
-| **M3** | HAR-RV vol_forecast record-only(vol_state 병기) | 거동보존 | M1 |
-| **M4** | A' 결합 conviction record-only + AUC 측정 | 거동보존 | M1·fill cohort |
-| **M5** | **BTC 앵커 G6 소프트 가중 실배선**(2-3-c) | 거동변경(size_mult) | M4 AUC>0.55 + 2-lens REFUTE |
-| **M6** | regime posterior를 threshold cell soft-weight로 승격 | 거동변경 | M2 forward 검증(P4 패리티) |
-| **M7** | conviction→size 배선 | 거동변경 | M5 + Stage-2 paper cohort |
-| **M8** | MarketState 통합 스키마 + 어휘 정리(D5) | 리팩터(거동보존) | M2~M4 안착 |
+| **M1** | provenance 계약을 전 소스로 교체(2-3-a): mark-only staleness → 전 소스 staleness + quality down-weight를 국면·conviction 결합에 배선 | pytest(계약) + 과거 스냅샷 replay로 stale down-weight 정확성·회귀 0 | 없음 |
+| **M2** | JM regime posterior가 macro_bias 하드-임계 이산 라벨을 교체(2-3-b) | 과거 크립토 perp 캔들 오프라인 백테로 whipsaw 감소·regime 정확도 검증 + filtered/forward-only lookahead REFUTE | M1 |
+| **M3** | HAR-RV vol_forecast가 vol_state(ATR percentile 현재값)를 교체 | 과거 RV 오프라인 백테 QLIKE 오차(현 vol_state 대비) | M1 |
+| **M4** | A' 결합 conviction이 가산 하드코딩 conviction/daily_bias를 교체(2-3-c) | 과거 fill(P4 백테 패리티 결정론 생성) 오프라인 백테로 AUC>0.55 검증 — 미통과면 교체 보류 | M1·P4 백테 패리티 |
+| **M5** | BTC 앵커 G6 소프트 가중을 conviction size_mult에 배선 | M4 오프라인 AUC 통과 + 2-lens REFUTE(방향 veto 0 확인, 도리#1) | M4 |
+| **M6** | regime posterior를 threshold cell soft-weight로 배선 | M2 오프라인 백테 패리티(P4) | M2 |
+| **M7** | conviction→size 실배선 완료(가산 하드코딩 최종 제거) | M4·M5 오프라인 백테 패리티 | M5 |
+| **M8** | MarketState 통합 스키마 교체 + 6개 국면 어휘 정리(D5) | 리팩터 회귀 pytest(소비 byte-identical) | M2~M4 |
 
-**불변 제약(전 슬라이스)**: regime/macro/BTC anchor/conviction = 소프트 prior, 방향 hard-veto 금지 · 공개 GET/WS만 · forming-drop 유지(lookahead 0) · JM은 filtered/forward-only. **핵심 원칙**: 관측을 결정에 연결하되(D1 해소), 연결은 forward AUC 게이트를 통과한 뒤에만(측정 없는 배선 금지) — 관측 연옥을 "정직한 게이트 통과"로 졸업시킨다.
+**불변 제약(전 슬라이스)**: regime/macro/BTC anchor/conviction = 소프트 prior, 방향 hard-veto 금지 · 공개 GET/WS만 · forming-drop 유지(lookahead 0) · JM은 filtered/forward-only. **핵심 원칙**: 관측을 결정에 전면 교체로 연결하되(D1 해소), 신호 예측력(AUC)의 검증은 **과거 데이터 오프라인 백테**로 교체 전에 수행한다(라이브 병행 관측 아님) — record-only 영구 대기(관측 연옥)를 원천 제거한다.
 
 ---
 
