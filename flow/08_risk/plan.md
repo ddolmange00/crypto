@@ -35,7 +35,7 @@ tags: [crypto, risk, plan]
 ## 백로그 (전 컴포넌트 완성+봇ON 후 데이터검증 — design-first-data-last)
 - 안전강화(order-path 무관, 우선): weekly/max-DD breaker · kill cooldown_until.
 - order-path(대표님+독립검수): Kelly haircut(√N_eff) · Kelly cap 정렬 · maker fee_edge.
-- observe→enforce(quant): corr-adjusted heat · SEQ momentum/drift 축 배선 · funding de-risk · regime size-taper.
+- 전면 교체(quant — 교체 전 오프라인 검증): corr-adjusted heat · SEQ momentum/drift 축 배선 · funding de-risk · regime size-taper.
 - 타 컴포넌트: atomic_io pid-tmp(infra) · live_dd peak 영속(enable 시).
 
 ## 흡수 이력 (구 flow distill — 2026-07-04 재편)

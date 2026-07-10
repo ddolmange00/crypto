@@ -164,7 +164,6 @@ The old v3 critical path is **superseded** — do not resurrect it as the active
 - **Recovery/backup = truthful evidence 보존** — `data/trade_log.json`·`data/kill_switch.json`·AI Native
   journals·position state·daily-review 리포트를 매매이력 조작/삭제 없이 보호.
 - **Honest completion**: 슬라이스 완료 선언은 변경파일+실행된 테스트 출력 근거(의도·단일 unit test 아님).
-  observe-first 게이트가 아니라 정직성이다.
 
 모든 신규 feature IMP 는 1줄 rollback 문구 포함(권장: `Rollback: set CRYPTO_XXX_ENABLED=0 in .env or remove
 the line, then restart the bot.`; read-only 도구는 "실행 중단 = rollback, 주문/리스크/정책/.env 무변경" 명시).

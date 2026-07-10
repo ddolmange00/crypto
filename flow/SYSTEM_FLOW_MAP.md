@@ -210,7 +210,7 @@ startup=recovery 동일경로(crash-only 성격)는 사실상 구현됨. **✅ �
 | **Opus** | 중급 설계·시스템 분석·아키텍처 검증·구현·일반 검수(검수 하한)·조사·종합 | P1~P5 구현 전반, 일반 2-lens REFUTE 검수(고위험 P1·P3 는 Fable 상향), uncertain probe 실측, 백테 패리티 구현, 자료조사 |
 | **Sonnet** | 단순 리팩토링·파일 정리·문서 생성·코드 매핑·구조 시각화·대량 반복 편집 | P0 dangling 참조 일괄 교정, 문서 정리·시각화, P6 shim 정리, 대량 형식 변환 |
 
-> 검수 하한 = opus 고정(sonnet 검수 금지). 고위험(진입·사이징·리스크·청산) 변경 = 거동보존 슬라이스 + 2-lens REFUTE + `/indie-review` 가산(review_stack SSOT).
+> 검수 하한 = opus 고정(sonnet 검수 금지). 고위험(진입·사이징·리스크·청산) 변경 = 교체 전 오프라인 검증(백테·replay) + 2-lens REFUTE + `/indie-review` 가산(review_stack SSOT).
 
 ---
 
