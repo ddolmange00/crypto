@@ -312,7 +312,7 @@ def boot_reconcile_selftest(broker, risk_engine, position_store) -> ReconcileRep
 | 킬스위치 디스크 손상 | read-on-check | **fail-CLOSED**(진입 차단, 청산 허용) | 없음(안전방향) |
 | DD 임계 초과 | live-dd-monitor(OFF 기본) | entry-only kill + 사이징 taper | monitor OFF 시 미감지 → **ON 검토(peak 디스크 영속됨)** |
 
-**③ 관측성 완결.** funnel 을 진입 파이프 **전구간**(macro override·shadow filter 상류 포함)으로 확장(F10 잔여) + 3개 큐 깊이·API weight 소진율·락 경합을 대시보드 `crypto_dashboard.json`에 additive 필드로 노출(display-only 불변 유지). additive 필드는 관측 결함을 봉합하는 **기술적 최소 조치**라 충분하다(via-negativa — 스케일 때문이 아니라 정확히 그만큼이 필요). 별도 metrics·alerting 서비스가 장애 격리 요구로 정당화되는 시점엔 서버 증설이 제약이 아니므로 그때 기술 근거로 재판정한다.
+**③ 관측성 완결.** funnel 을 진입 파이프 **전구간**(macro override·shadow filter 상류 포함)으로 확장(F10 잔여) + 3개 큐 깊이·API weight 소진율·락 경합을 대시보드 `crypto_dashboard.json`에 additive 필드로 노출(display-only 불변 유지). additive 필드는 관측 결함을 봉합하는 **기술적 최소 조치**라 충분하다(via-negativa — 스케일 때문이 아니라 정확히 그만큼이 필요). 별도 metrics·alerting 서비스는 장애 격리 요구가 실제로 발생하는 시점에 기술 근거로 재판정한다.
 
 **④ rate governor (F6 완결).** 사후 쿨다운(현행)에 **능동 weight budget** 을 추가: 4워커 공유 토큰버킷(분당 예산 = 유효 limit 의 보수 비율), 요청 전 예산 확인·초과 시 대기, 429 수신 시 Retry-After 준수 + 전 워커 정지, 418 은 재시도 절대 금지. 심볼 확장의 선결 조건(§2-2-C). ⚠️ **한계 수치는 하드코딩 금지**: §2-2-C 의 2,400/분은 Binance USDⓈ-M **mainnet** 공식 문서값이며 **testnet 실한계는 상이할 수 있다**(문서 미명시 구간 존재). 예산 상한은 상수 리터럴이 아니라 ①공식 문서 재확인 + ②실측(429/`X-MBX-USED-WEIGHT` 헤더 관측)으로 검증한 유효 limit 을 **env 설정값**으로 노출해야 한다 — 검증 전에는 보수 비율(예 limit 의 50%)로 두되 그 limit 자체를 미검증 하드코딩하지 않는다.
 
