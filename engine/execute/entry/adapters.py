@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import logging
 from typing import Any, Optional
 
 from engine.execute.entry.types import MarketContext, SignalFunction, SignalResult
 from engine.decide.signal.base import engine_logical_name
+from trade.strategy.registry import EngineRegistry
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def _score_confidence(score: Any) -> float:
@@ -57,7 +61,10 @@ def signal_engine_to_function(engine: Any) -> SignalFunction:
     name = engine_logical_name(engine)
 
     def _evaluate(context: MarketContext) -> Optional[SignalResult]:
-        raw = engine.evaluate(context.snapshot)
+        # F-1: per-engine 예외 격리. 한 엔진 evaluate 예외가 그 심볼 후보 전체를
+        # 전멸(fail-closed)시키지 않도록 safe_evaluate 로 감싼다 — 예외 엔진만 None
+        # (fail-soft) + warning 로그, 나머지 후보는 생존(북극성 정합).
+        raw = EngineRegistry.safe_evaluate(engine, context.snapshot, logger=_LOGGER)
         if raw is None:
             return None
         if isinstance(raw, SignalResult):

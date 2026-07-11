@@ -21,16 +21,6 @@ class EntryEngine:
         self._max_news_risk = float(max_news_risk)
         self._require_trigger = bool(require_trigger)
 
-    @classmethod
-    def for_executor_handoff(cls) -> "EntryEngine":
-        """Keep source-engine candidates flowing to executor-owned entry gates."""
-        return cls(
-            min_score=0.0,
-            min_confidence=0.0,
-            max_news_risk=1.01,
-            require_trigger=False,
-        )
-
     def evaluate(
         self,
         context: MarketContext,

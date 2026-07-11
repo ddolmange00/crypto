@@ -37,16 +37,26 @@ def evaluate_entry_plans(
     entry_engine: EntryEngine | None = None,
     plan_builder: EntryPlanBuilder | None = None,
 ) -> EntryPipelineResult:
-    """Run market context -> signals -> scenarios -> decisions -> plans."""
+    """Run market context -> signals -> scenarios -> decisions -> plans.
+
+    Scan handoff (no ``entry_engine`` given): the executor owns the real entry
+    gates, so every candidate is approved directly and the DORMANT facade gate is
+    skipped (via-negativa — removes the per-candidate ``EntryEngine`` no-op; see the
+    :mod:`engine.execute.entry` module docstring). Passing an explicit
+    ``entry_engine`` runs the full gate path (non-scan callers / unit tests).
+    """
     context = build_market_context(snapshot)
     signal_functions = build_signal_functions(engines)
     scenarios = tuple(ScenarioGenerator(signal_functions).generate(context))
-    engine = entry_engine or EntryEngine.for_executor_handoff()
     builder = plan_builder or EntryPlanBuilder()
     decisions: list[EntryDecision] = []
     plans: list[EntryPlan] = []
     for scenario in scenarios:
-        decision = engine.evaluate(context, (scenario,))
+        if entry_engine is None:
+            # Handoff: approve directly (risk_pct=0 — sizing is executor-owned here).
+            decision = EntryDecision(True, "approved", scenario=scenario)
+        else:
+            decision = entry_engine.evaluate(context, (scenario,))
         decisions.append(decision)
         plan = builder.build(decision)
         if plan is not None:

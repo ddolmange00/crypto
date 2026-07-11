@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+import logging
 import types
 
 from engine.execute.entry.adapters import signal_engine_to_function, trade_signal_to_signal_result
@@ -9,7 +10,11 @@ from engine.execute.entry.entry_engine import EntryEngine
 from engine.execute.entry.entry_plan import EntryPlanBuilder
 from engine.execute.entry.pipeline import evaluate_entry_plans
 from engine.execute.entry.scenario_generator import ScenarioGenerator
-from engine.execute.entry.signal_registry import build_signal_functions, evaluate_trade_signals
+from engine.execute.entry.signal_registry import (
+    build_signal_functions,
+    evaluate_signal_results,
+    evaluate_trade_signals,
+)
 from engine.execute.entry.types import EntryScenario, MarketContext, SignalResult
 from engine.decide.signal.trend_pullback import TradeSignal
 
@@ -97,6 +102,58 @@ def test_signal_engine_adapter_calls_existing_evaluate_contract_once():
     assert result is not None
     assert result.name == "AdapterEngine"
     assert result.source_signal.engine_name == "AdapterEngine"
+
+
+def test_signal_engine_adapter_isolates_per_engine_evaluate_failure(caplog):
+    """F-1: a raising engine is fail-soft (None) and does not take down peers."""
+
+    class BoomEngine:
+        engine_name = "Boom"
+
+        def evaluate(self, snapshot):
+            raise RuntimeError("boom")
+
+    class OkEngine:
+        engine_name = "Ok"
+
+        def evaluate(self, snapshot):
+            return _trade_signal(engine_name="Ok")
+
+    snapshot = types.SimpleNamespace(symbol="BTCUSDT", mark_price=100.0, regime="neutral")
+    context = build_market_context(snapshot)
+    fns = build_signal_functions([BoomEngine(), OkEngine()])
+
+    with caplog.at_level(logging.WARNING, logger="engine.execute.entry.adapters"):
+        results = evaluate_signal_results(context, fns)
+
+    assert [result.name for result in results] == ["Ok"]
+    assert "BoomEngine" in caplog.text
+
+
+def test_entry_pipeline_isolates_failing_engine_and_keeps_other_candidates(caplog):
+    """F-1 end-to-end: one engine raising in the scan handoff keeps the rest alive."""
+
+    class BoomEngine:
+        engine_name = "Boom"
+
+        def evaluate(self, snapshot):
+            raise RuntimeError("kaboom")
+
+    class OkEngine:
+        engine_name = "Ok"
+
+        def evaluate(self, snapshot):
+            return _trade_signal(engine_name="Ok", score=88)
+
+    snapshot = types.SimpleNamespace(
+        symbol="BTCUSDT", mark_price=100.0, regime="neutral", news_risk=0.0
+    )
+
+    with caplog.at_level(logging.WARNING, logger="engine.execute.entry.adapters"):
+        result = evaluate_entry_plans(snapshot, [BoomEngine(), OkEngine()])
+
+    assert [plan.signal.engine_name for plan in result.plans] == ["Ok"]
+    assert "BoomEngine" in caplog.text
 
 
 def test_scenario_generator_collects_signals_and_sorts_by_score():
