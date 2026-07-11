@@ -11,7 +11,7 @@ import os
 from typing import Any, List
 
 from engine.execute.entry.plugins import EntrySignalPlugin, engine_class_name
-from engine.infra.ops.crypto_engine_taxonomy import _CRYPTO_ENTRY_PLUGIN_SPECS
+from trade.strategy.registry import _CRYPTO_ENTRY_PLUGIN_SPECS
 
 logger = logging.getLogger(__name__)
 

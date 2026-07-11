@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
-from engine.infra.ops.crypto_engine_taxonomy import (
+from trade.strategy.registry import (
     _CRYPTO_ENTRY_PLUGIN_FLAGS,
     _CRYPTO_ENTRY_PLUGIN_SPECS,
 )
@@ -349,7 +349,7 @@ def collect_crypto_env_usages(paths: Iterable[Path]) -> List[EnvKeyUsage]:
     usages.extend(
         EnvKeyUsage(
             key=spec.flag,
-            path="engine/infra/ops/crypto_engine_taxonomy.py",
+            path="trade/strategy/registry.py",
             line=0,
             reader="EntryPluginSpec",
             default=("1" if spec.default_enabled else "0"),   # C-5: folklore=default-OFF

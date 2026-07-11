@@ -231,14 +231,14 @@ def run_once(
     # AlBrooks 2차 진입 메타 wrapper — 모든 base 엔진을 inner로 사용.
     # Phase 4 (Codex S2): inner 엔진도 정비 lifecycle 반영(bot.py 와 일관 — 정비OFF 엔진이
     # 2차진입 inner 소스로 우회 참조 차단). 기본 lifecycle=parity.
-    from engine.decide.signal.engine_registry import active_subset as _active_subset_inner
+    from trade.strategy.registry import active_subset as _active_subset_inner
     _inner_engines, _ = _active_subset_inner(_base_engines)
     second_entry_engine.attach_inner_engines(_inner_engines)
     _engines = _base_engines + [second_entry_engine]
 
     # Phase 2 (2026-06-13 재설계): --once 도 엔진 정비 lifecycle 을 라이브 스캔과 일관 적용
-    # (engine_registry.active_subset 공용). 기본 lifecycle=parity. DISABLED_MAINTENANCE 만 제외.
-    from engine.decide.signal.engine_registry import active_subset
+    # (trade.strategy.registry.active_subset 공용). 기본 lifecycle=parity. DISABLED_MAINTENANCE 만 제외.
+    from trade.strategy.registry import active_subset
     _active_engines, _excluded = active_subset(_engines)
     if _excluded:
         print(f"[engine_lifecycle] 정비중 제외: {', '.join(_excluded)}")
@@ -249,7 +249,7 @@ def run_once(
         # Phase 4 (재설계, Codex S1): shadow-only(EXPERIMENTAL/AUTO_SUPPRESSED) 엔진 신호는 --once 도
         # 실행 제외(bot.py 라이브와 일관 — 기본 lifecycle=parity). shadow 기록은 라이브 경로 전담.
         try:
-            from engine.decide.signal.engine_registry import partition_shadow
+            from trade.strategy.registry import partition_shadow
             candidates, _shadow = partition_shadow(candidates)
         except Exception:  # noqa: BLE001 — 분리 실패 시 원본 그대로(매매 우선)
             pass

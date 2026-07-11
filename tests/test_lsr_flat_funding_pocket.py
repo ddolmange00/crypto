@@ -6,7 +6,7 @@ funding 게이트(정본 ±0.00005)·논리명·base 위임·engine_name 치환�
 from types import SimpleNamespace
 
 from engine.decide.signal.long_short_ratio_signal import LongShortRatioFlatFundingEngine
-from engine.decide.signal.engine_registry import resolve_logical_name
+from trade.strategy.registry import resolve_logical_name
 
 
 def test_logical_name_is_distinct():

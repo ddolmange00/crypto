@@ -99,9 +99,9 @@ class CryptoPaths:
 
 # ─── V2 engine-label 메타 (pnl_server 와 동일) ──────────────────────────────
 
-# IMP-351 Phase2: 엔진 분류(taxonomy) 상수·헬퍼를 crypto_engine_taxonomy 로 분리(behavior-preserving).
+# IMP-351 Phase2: 엔진 분류(taxonomy) 상수·헬퍼(W2-S2 이주로 trade.strategy.registry 로 통합).
 # re-export 로 기존 _CRYPTO_* / _crypto_engine_* 참조·테스트 호출 보존(monkeypatch 표면 없음).
-from engine.infra.ops.crypto_engine_taxonomy import (  # noqa: F401
+from trade.strategy.registry import (  # noqa: F401
     _CRYPTO_ENGINE_LABELS,
     _CRYPTO_ENGINE_DESCRIPTIONS,
     _CRYPTO_RUNTIME_ENGINE_CLASSES,
@@ -1071,7 +1071,7 @@ def load_crypto_data(
     growth = build_growth(series_viz, starting_balance, recon_positions or [], btc_closes_by_date=btc_closes)
 
     # Phase 4: epoch 성과 귀속 — in-place 변경(version_log flags) 단위로 net-R 비교 + 표본게이트.
-    # 새 entry plugin 포함 플래그(분리형)는 epoch 안 끊음. 완전한 목록은 crypto_engine_taxonomy 의
+    # 새 entry plugin 포함 플래그(분리형)는 epoch 안 끊음. 완전한 목록은 trade.strategy.registry 의
     # _CRYPTO_ENTRY_PLUGIN_FLAGS 가 SSOT다. bot.py 쪽 추가분을 여기서 다시 하드코딩하지 않는다.
     # 미인식 엔진은 epoch 절단되되 unclassified_flags 로 노출 → owner 가 재분류(안전망).
     from engine.learn.review.epoch_metrics import build_epochs

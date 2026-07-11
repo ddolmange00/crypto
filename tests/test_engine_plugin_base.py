@@ -129,16 +129,16 @@ def test_hot_reload_on_external_change(lifecycle, tmp_path):
     assert lc.get_state("HotEngine") == lc.DISABLED_MAINTENANCE  # 무재시작 반영
 
 
-# ── engine_registry.py ─────────────────────────────────────────────
+# ── trade/strategy/registry.py (구 engine_registry) ─────────────────
 def test_resolve_logical_name_suffix_strip():
-    from engine.decide.signal.engine_registry import resolve_logical_name
+    from trade.strategy.registry import resolve_logical_name
     assert resolve_logical_name(_StubSignalEngine()) == "StubLogical"  # 속성 우선
     assert resolve_logical_name(_NoNameEngine()) == "_NoName"          # "Engine" strip
 
 
 def test_resolve_logical_name_real_engines():
     """suffix-strip 이 실제 엔진의 논리명(signal engine_name)과 일치하는지 현실 검증."""
-    from engine.decide.signal.engine_registry import resolve_logical_name
+    from trade.strategy.registry import resolve_logical_name
     from engine.decide.signal.fear_greed_signal import FearGreedExtremeEngine
     from engine.decide.signal.long_short_ratio_signal import LongShortRatioExtremeEngine
     from engine.decide.signal.trend_pullback import TrendPullbackSignalEngine
@@ -151,7 +151,7 @@ def test_resolve_logical_name_real_engines():
 
 def test_resolve_logical_name_irregular_overrides():
     """suffix-strip 이 틀리는 irregular 엔진은 override map 으로 실제 논리명 보장(Codex S2)."""
-    from engine.decide.signal.engine_registry import resolve_logical_name
+    from trade.strategy.registry import resolve_logical_name
     from engine.decide.signal.fvg_signal import FVGSignalEngine
     from engine.decide.signal.al_brooks_second_entry_signal import AlBrooksSecondEntryEngine
     assert resolve_logical_name(FVGSignalEngine()) == "FVGSignal"            # strip→FVG 교정
@@ -160,7 +160,7 @@ def test_resolve_logical_name_irregular_overrides():
 
 def test_registry_default_parity(lifecycle):
     """기본 lifecycle(전부 ACTIVE) → active_instances == 등록 전체(parity)."""
-    from engine.decide.signal.engine_registry import EngineRegistry
+    from trade.strategy.registry import EngineRegistry
     reg = EngineRegistry()
     a, b, c = _StubSignalEngine(), _NoNameEngine(), _StubSignalEngine()
     reg.register(a, logical_name="A")
@@ -171,7 +171,7 @@ def test_registry_default_parity(lifecycle):
 
 
 def test_registry_maintenance_excludes(lifecycle):
-    from engine.decide.signal.engine_registry import EngineRegistry
+    from trade.strategy.registry import EngineRegistry
     lc = lifecycle
     reg = EngineRegistry()
     reg.register(_StubSignalEngine(), logical_name="Keep")
@@ -199,12 +199,12 @@ class _NeedsCandlesEngine:
 
 
 def test_safe_evaluate_isolates_exception():
-    from engine.decide.signal.engine_registry import EngineRegistry
+    from trade.strategy.registry import EngineRegistry
     assert EngineRegistry.safe_evaluate(_BoomEngine(), object()) is None  # 예외 격리
 
 
 def test_safe_evaluate_data_requirements_skip():
-    from engine.decide.signal.engine_registry import EngineRegistry
+    from trade.strategy.registry import EngineRegistry
     from types import SimpleNamespace
     snap_empty = SimpleNamespace(candles_1w=())
     snap_full = SimpleNamespace(candles_1w=[1, 2, 3])
@@ -222,14 +222,14 @@ class _NamedEngine:
 
 
 def test_active_subset_parity_default(lifecycle):
-    from engine.decide.signal.engine_registry import active_subset
+    from trade.strategy.registry import active_subset
     engines = [_NamedEngine("E1"), _NamedEngine("E2"), _NamedEngine("E3")]
     kept, excluded = active_subset(engines)
     assert kept == engines and excluded == []  # 기본=parity, 순서·동일성 보존
 
 
 def test_active_subset_excludes_maintenance(lifecycle):
-    from engine.decide.signal.engine_registry import active_subset
+    from trade.strategy.registry import active_subset
     lc = lifecycle
     engines = [_NamedEngine("Keep1"), _NamedEngine("Fixme"), _NamedEngine("Keep2")]
     lc.set_state("Fixme", lc.DISABLED_MAINTENANCE)
@@ -239,7 +239,7 @@ def test_active_subset_excludes_maintenance(lifecycle):
 
 
 def test_active_subset_flag_off_returns_all(lifecycle, monkeypatch):
-    from engine.decide.signal.engine_registry import active_subset
+    from trade.strategy.registry import active_subset
     lc = lifecycle
     lc.set_state("Fixme", lc.DISABLED_MAINTENANCE)
     monkeypatch.setenv("CRYPTO_ENGINE_LIFECYCLE_FILTER_ENABLED", "0")
@@ -253,7 +253,7 @@ def test_plugin_wrapper_resolves_canonical_name_and_excludable(lifecycle):
     플러그인 엔진 전체가 정식 논리명으로 정비 OFF 불가였다(FearGreedExtreme 억제 실집행에서 발견).
     래퍼 engine_name = 정식 resolve 규칙과 동일해야 하고, active_subset 이 정식 키로 제외해야 한다."""
     from engine.execute.entry.plugins import EntrySignalPlugin
-    from engine.decide.signal.engine_registry import active_subset, resolve_logical_name
+    from trade.strategy.registry import active_subset, resolve_logical_name
     from engine.decide.signal.fear_greed_signal import FearGreedExtremeEngine
     lc = lifecycle
     wrapper = EntrySignalPlugin(

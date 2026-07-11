@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Dict, List, Tuple
 
 from engine.infra.ops.crypto_dashboard_env import crypto_env_flag
-from engine.infra.ops.crypto_engine_taxonomy import (
+from trade.strategy.registry import (
     _CRYPTO_ENGINE_DESCRIPTIONS,
     _CRYPTO_IMPLEMENTED_ENGINE_CLASSES,
     _CRYPTO_ENTRY_PLUGIN_FLAG_BY_CLASS,

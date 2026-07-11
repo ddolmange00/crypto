@@ -2,7 +2,7 @@
 
 모든 시그널 엔진의 *구조적* 인터페이스(PEP 544 Protocol). 기존 엔진은 이미
 ``evaluate(snapshot) -> Optional[TradeSignal]`` 을 만족하므로 상속/수정 없이 자동 conform
-(structural typing) — 기존 코드 무변경. ``engine_registry`` 가 이 Protocol 로 엔진을 다룬다.
+(structural typing) — 기존 코드 무변경. ``trade.strategy.registry`` 가 이 Protocol 로 엔진을 다룬다.
 
 ⚠️ 순수 계약 정의 — 런타임 동작 없음, import 부담 0. ``TradeSignal``/``MarketSnapshot`` 은
 ``TYPE_CHECKING`` 한정(순환 import 회피).

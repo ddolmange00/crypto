@@ -81,7 +81,7 @@ def prior_revert() -> float:
 # 전용(counter-trend side gate)이라 함부로 추가하면 방향 게이트 거동이 바뀐다 → EV prior 분류만
 # 넓히는 별도 집합을 둔다. 아래 2엔진은 추세형(문헌 low-WR/high-RR base-rate)인데 polarity 집합
 # 밖이라, EV 게이트에서 revert prior(0.55)로 silent 완화되던 갭을 봉합한다(각 trade_log 표본 존재).
-#   TrendInitiation  — 추세 초입 진입(crypto_engine_taxonomy: engine_name="TrendInitiation")
+#   TrendInitiation  — 추세 초입 진입(trade.strategy.registry: engine_name="TrendInitiation")
 #   AlBrooks2ndEntry — 손절 후 2차(추세 재개) 진입(engine_name="AlBrooks2ndEntry")
 #   MTFConfluenceSwing — 4h+1h HTF 정렬 pullback continuation(추세추종 로직, RR 2.5R high-RR).
 #     L3-a(진단 2026-07-06 RC-5): regime_engine_gate._TREND_ENGINES엔 있으나 여기/polarity엔

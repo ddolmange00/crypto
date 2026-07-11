@@ -4,7 +4,7 @@ from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from engine.infra.ops.crypto_engine_taxonomy import _CRYPTO_ENTRY_PLUGIN_SPECS
+from trade.strategy.registry import _CRYPTO_ENTRY_PLUGIN_SPECS
 
 ENTRY_SYSTEM_STAGE_ORDER = (
     "market_context",

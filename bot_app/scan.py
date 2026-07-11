@@ -317,7 +317,7 @@ def _run_scan_once_impl() -> Optional[str]:
         # 정비OFF 한 엔진이 AlBrooks 2차진입 소스로 우회 참조되는 것 차단(top-level 필터와 일관).
         # 기본 lifecycle=parity. per-scan 호출이라 hot-reload(무재시작) 유효.
         try:
-            from engine.decide.signal.engine_registry import active_subset as _active_subset_inner
+            from trade.strategy.registry import active_subset as _active_subset_inner
             merged_inner, _inner_excluded = _active_subset_inner(merged_inner)
             if _inner_excluded:
                 logger.info("[engine_lifecycle] AlBrooks inner 정비중 제외: %s", ", ".join(_inner_excluded))

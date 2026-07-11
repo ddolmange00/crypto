@@ -405,7 +405,7 @@ class Executor:
             try:
                 _sid_g = str(getattr(signal, "strategy_id", "") or "")
                 if _sid_g:
-                    from config.strategies import get_strategy as _gs
+                    from trade.strategy.strategies import get_strategy as _gs
                     _scout_spec = _gs(_sid_g)
             except Exception as _ss_exc:  # noqa: BLE001 — 전략층 조회 실패가 grade 판정 안 깸
                 logger.warning("[strategy-layer] scout spec 조회 실패(강제 무발동 진행): %s", _ss_exc)
@@ -425,7 +425,7 @@ class Executor:
             )
             if _fire_mode_g == "R" and _scout_curve_g != "scout_only":
                 try:
-                    from config.strategies import get_strategy as _gs_r
+                    from trade.strategy.strategies import get_strategy as _gs_r
                     _r_spec = _gs_r("R_research")
                 except Exception as _rr_exc:  # noqa: BLE001 — 폴백 조회 실패가 grade 판정 안 깸
                     logger.warning("[strategy-layer] R_research 폴백 spec 조회 실패: %s", _rr_exc)
@@ -515,7 +515,7 @@ class Executor:
         try:
             _sid = str(getattr(signal, "strategy_id", "") or "")
             if _sid:
-                from config.strategies import get_strategy as _get_strategy
+                from trade.strategy.strategies import get_strategy as _get_strategy
                 _owner_spec = _get_strategy(_sid)
         except Exception as _spec_exc:  # noqa: BLE001
             # safety 검수 S2: fail-open 은 유지하되 무로그 침묵 금지 — 조회가 지속 실패하면
@@ -2213,7 +2213,7 @@ class Executor:
                 try:
                     _sid_k = str(getattr(signal, "strategy_id", "") or "")
                     if _sid_k:
-                        from config.strategies import get_strategy as _gs_k
+                        from trade.strategy.strategies import get_strategy as _gs_k
                         _spec_k = _gs_k(_sid_k)
                         if _spec_k is not None:
                             _kelly_frac_override = _spec_k.sizing_policy.kelly_fraction

@@ -326,7 +326,7 @@ def _override_from_env(
     """Per-key override 레이어. 우선순위: env > **전략**(S4) > 학습(engine_params.json) > current(YAML/baseline).
 
     - env ``CRYPTO_TH__<KEY>`` (grid·수동, 최우선 — 전략층 불변규약 1 "explicit env wins")
-    - **S4 전략 gate_overrides** (`config/strategies.py` StrategySpec.gate_overrides) — 번들의
+    - **S4 전략 gate_overrides** (`trade/strategy/strategies.py` StrategySpec.gate_overrides) — 번들의
       의도적 선언이 전역 학습값에 밀리지 않는다(전략 계약 보존). 소유 전략이 있는 발화 경로만
       주입되며 미주입(None/키 부재) 시 아래 층과 byte-identical.
     - **R10-4 학습 파라미터** (`engine_params_store`, Loop B holdout 채택값)

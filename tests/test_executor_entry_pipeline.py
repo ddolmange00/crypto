@@ -738,7 +738,7 @@ def test_r_fire_orphan_no_force_when_catchall_stripped(monkeypatch, tmp_path):
     executor = _s3_executor(tmp_path)
     monkeypatch.setattr(executor, "_build_initial_entry_gate_stages",
                         _s3_stage_builder(), raising=False)
-    import config.strategies as _cs
+    import trade.strategy.strategies as _cs
     monkeypatch.setattr(_cs, "get_strategy", lambda _sid: None)
     orphan = TradeSignal(symbol="BTCUSDT", side="long", entry_price=100, stop_loss=95,
                          take_profit_1=105, take_profit_2=110, reason="t",

@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from engine.decide.signal.engine_roster import (
+from trade.strategy.registry import (
     ALL_LIVE_ENGINE_CLASSES,
     WS_FAST_PATH_ENGINE_CLASSES,
     class_to_logical,
@@ -80,7 +80,7 @@ def test_trend_initiation_registered_and_catchall_unchanged():
     + 전략 무소속(어떤 StrategySpec.engines 에도 없음 — 데이터 선행 defer) → R catchall 귀속 불변."""
     assert "TrendInitiation" in live_engine_logical_names()
     assert resolve_thesis_type("TrendInitiation") == ThesisType.BREAKOUT
-    from config.strategies import STRATEGIES, resolve_signal_owner
+    from trade.strategy.strategies import STRATEGIES, resolve_signal_owner
     for sid, s in STRATEGIES.items():
         assert "TrendInitiation" not in s.engines, f"{sid}: 전략 소속 금지(데이터 선행 defer)"
     assert resolve_signal_owner("TrendInitiation") == ("R_research", "R")

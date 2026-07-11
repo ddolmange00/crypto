@@ -25,7 +25,7 @@ class EntrySignalPlugin:
         # (active_subset이 래퍼의 이 프로퍼티를 resolve — 코어 엔진만 매칭되던 latent bug).
         # 정식 resolve 규칙(명시 engine_name 속성 → override map → suffix-strip)으로 통일.
         # import는 호출 시점(순환 import 방지 — execute.entry ↔ decide.signal).
-        from engine.decide.signal.engine_registry import resolve_logical_name
+        from trade.strategy.registry import resolve_logical_name
         return resolve_logical_name(self.engine)
 
     def evaluate(self, snapshot: Any) -> Any:

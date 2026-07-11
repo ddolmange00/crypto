@@ -1,17 +1,34 @@
-"""crypto_engine_taxonomy.py — 엔진 분류(taxonomy) 상수·헬퍼 (IMP-351 아키텍처 정리 Phase 2).
+"""trade/strategy/registry.py — 엔진 taxonomy + plug-in registry + 라이브 roster 통합 SSOT.
 
-crypto_dashboard_state.py(2997줄)가 비대해져 분할하는 과정. 엔진 라벨/설명/클래스/스코프
-매핑 상수와 순수 분류 헬퍼를 단일 모듈로 분리한다.
+W2-S2 이주(2026-07-11): 아래 3모듈을 한 파일의 3섹션으로 **물리 병합**(함수·상수 byte-identical,
+시그니처 무변경). 로직 변경 0 — import 경로만 `trade.strategy.registry` 로 수렴.
+  - 섹션 1 = 구 engine/infra/ops/crypto_engine_taxonomy.py (엔진 분류 상수·헬퍼)
+  - 섹션 2 = 구 engine/decide/signal/engine_registry.py (plug-in registry: active_subset/partition_shadow/
+             resolve_logical_name/safe_evaluate + EngineRegistry)
+  - 섹션 3 = 구 engine/decide/signal/engine_roster.py (두 풀 union 라이브 엔진 NAME roster)
 
-⚠️ behavior-preserving: 코드 이동(MOVE)만, 로직 변경 0. crypto_dashboard_state 는 본 모듈에서
-re-export 하여 기존 `crypto_dashboard_state._CRYPTO_ENGINE_LABELS` / `._crypto_engine_label(...)`
-참조와 테스트 직접 호출이 모두 동일 객체·동작을 유지한다(monkeypatch 표면 없음 = 순수 데이터/함수).
-본 모듈은 crypto_dashboard_state 를 import 하지 않는다(no cycle).
+⚠️ 상향 의존(허용·의도): 본 모듈은 엔진 lifecycle/base Protocol 을 소비하기 위해 engine.decide.signal
+   {engine_lifecycle, base} 를 import 한다(strategy → engine 방향). 엔진 클래스 파일(engine/decide/
+   signal/*)은 아직 구위치이며 W2-S4 에서 trade/strategy/engines/ 로 이주 예정 — 그 전까지 이 상향
+   의존은 유지된다. lifecycle/base 는 config.settings·stdlib 만 의존하므로 순환 없음(단방향).
 """
 from __future__ import annotations
 
+import logging
+import os
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
+
+from engine.decide.signal import engine_lifecycle as _lc
+from engine.decide.signal.base import engine_logical_name
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 섹션 1 — 엔진 분류(taxonomy) 상수·헬퍼 (구 crypto_engine_taxonomy.py, IMP-351 Phase 2)
+# ═══════════════════════════════════════════════════════════════════════════
+# crypto_dashboard_state 는 본 섹션에서 re-export 하여 기존 `_CRYPTO_ENGINE_LABELS` /
+# `_crypto_engine_label(...)` 참조와 테스트 직접 호출이 모두 동일 객체·동작을 유지한다
+# (monkeypatch 표면 없음 = 순수 데이터/함수).
 
 
 @dataclass(frozen=True)
@@ -265,3 +282,187 @@ def _crypto_engine_scope(class_name: str) -> str:
     if class_name in _CRYPTO_BACKTEST_ONLY_ENGINE_CLASSES:
         return "backtest_only"
     return "historical"
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 섹션 2 — 엔진 plug-in registry (구 engine_registry.py, Phase 2 2026-06-13 재설계)
+# ═══════════════════════════════════════════════════════════════════════════
+# 라이브-인 부분 = 모듈 free function(active_subset/partition_shadow/resolve_logical_name,
+# bot.py+main.py 공유). EngineRegistry *클래스*는 test-only(프로덕션 미인스턴스화). 라이브 엔진
+# NAME roster SSOT = 섹션 3(두 풀 union, C-6). 의미맵 coverage = test_engine_roster.
+
+_STRIP_SUFFIXES = ("SignalEngine", "Engine", "Signal")
+
+# suffix-strip 이 signal 의 실제 engine_name 과 불일치하는 irregular 엔진(전수 조사 2026-06-13).
+# 이 맵이 없으면 해당 엔진을 논리명으로 정비OFF 해도 매칭 실패(Codex S2). class명 → 실제 논리명.
+_CLASS_LOGICAL_OVERRIDES = {
+    "FVGSignalEngine": "FVGSignal",              # strip→"FVG" ≠ "FVGSignal"
+    "AlBrooksSecondEntryEngine": "AlBrooks2ndEntry",  # strip→"AlBrooksSecondEntry" ≠ "AlBrooks2ndEntry"
+}
+
+
+def active_subset(
+    engines: List[Any], *, env_flag: str = "CRYPTO_ENGINE_LIFECYCLE_FILTER_ENABLED"
+) -> Tuple[List[Any], List[str]]:
+    """정비중(DISABLED_MAINTENANCE) 엔진을 제외한 평가 대상 + 제외된 논리명 목록.
+
+    bot.py(라이브 스캔) + main.py(--once) 공용 — 엔진 정비 on/off 가 두 경로 모두 일관 적용.
+    기본 lifecycle(전부 ACTIVE) → 제외 0 = parity. ``env_flag`` OFF → 원본 그대로.
+    어떤 예외도 원본 반환(fail-safe — 매매/스캔 흐름 우선). 순서 보존.
+    """
+    if os.getenv(env_flag, "1").strip().lower() in ("0", "false", "no", "off"):
+        return list(engines), []
+    try:
+        kept: List[Any] = []
+        excluded: List[str] = []
+        for e in engines:
+            name = resolve_logical_name(e)
+            if _lc.is_excluded_from_eval(name):
+                excluded.append(name)
+            else:
+                kept.append(e)
+        return kept, excluded
+    except Exception:  # noqa: BLE001 — 필터 실패 시 원본 그대로(매매 우선)
+        return list(engines), []
+
+
+def partition_shadow(candidates: List[Any]) -> Tuple[List[Any], List[Any]]:
+    """후보 신호를 (executable, shadow_only)로 분리 — engine_name lifecycle is_shadow_only 기준.
+
+    shadow_only(EXPERIMENTAL/AUTO_SUPPRESSED) 엔진 신호는 *평가는 됐지만 실발주 금지* → executable
+    에서 제외. bot.py(라이브) + main.py(--once) 공용 = 두 실행 경로 일관 차단. 순서 보존, 순수
+    (로깅 없음 — 호출부가 shadow 기록 결정). 기본 lifecycle(전부 ACTIVE)=shadow 빈 리스트(parity)."""
+    executable: List[Any] = []
+    shadow: List[Any] = []
+    for s in candidates:
+        if _lc.is_shadow_only(getattr(s, "engine_name", "") or ""):
+            shadow.append(s)
+        else:
+            executable.append(s)
+    return executable, shadow
+
+
+def resolve_logical_name(instance: Any) -> str:
+    """엔진 인스턴스 → 논리명. engine_name 속성 → override map → 클래스명 suffix-strip."""
+    raw = engine_logical_name(instance)          # 보통 클래스명(속성 없을 때)
+    cls = type(instance).__name__
+    if raw != cls:
+        return raw                                # 명시 engine_name 속성 보유 → 그대로
+    if cls in _CLASS_LOGICAL_OVERRIDES:
+        return _CLASS_LOGICAL_OVERRIDES[cls]      # irregular(FVG/AlBrooks) 교정
+    name = cls
+    for suf in _STRIP_SUFFIXES:
+        if name.endswith(suf) and len(name) > len(suf):
+            return name[: -len(suf)]
+    return name
+
+
+class EngineRegistry:
+    """엔진 인스턴스 + lifecycle 상태 SSOT. bot.py 가 1개 인스턴스를 보유."""
+
+    def __init__(self) -> None:
+        self._engines: Dict[str, Any] = {}   # logical_name -> instance
+        self._order: List[str] = []           # 등록 순서 보존(평가 순서 안정성)
+
+    def register(self, instance: Any, *, logical_name: Optional[str] = None) -> str:
+        """엔진 등록(중복 논리명은 최신 인스턴스로 덮어쓰되 순서 보존). 논리명 반환."""
+        name = logical_name or resolve_logical_name(instance)
+        if name not in self._engines:
+            self._order.append(name)
+        self._engines[name] = instance
+        return name
+
+    def register_all(self, instances: List[Any]) -> List[str]:
+        return [self.register(e) for e in instances]
+
+    def get(self, name: str) -> Optional[Any]:
+        return self._engines.get(name)
+
+    def all_names(self) -> List[str]:
+        return list(self._order)
+
+    def all_instances(self) -> List[Any]:
+        return [self._engines[n] for n in self._order]
+
+    def active_instances(self) -> List[Any]:
+        """평가 제외(DISABLED_MAINTENANCE) 안 된 엔진만. 기본 lifecycle=전부 → parity."""
+        return [self._engines[n] for n in self._order if not _lc.is_excluded_from_eval(n)]
+
+    def shadow_only_names(self) -> List[str]:
+        """평가하되 실발주 막힌(EXPERIMENTAL/AUTO_SUPPRESSED) 엔진 논리명."""
+        return [n for n in self._order if _lc.is_shadow_only(n)]
+
+    def state_of(self, name: str) -> str:
+        return _lc.get_state(name)
+
+    def states_summary(self) -> Dict[str, str]:
+        """{논리명: lifecycle 상태} — 대시보드/운영 표시용."""
+        return {n: _lc.get_state(n) for n in self._order}
+
+    @staticmethod
+    def safe_evaluate(
+        instance: Any, snapshot: Any, *, logger: Optional[logging.Logger] = None
+    ) -> Optional[Any]:
+        """data_requirements 체크(있으면) + try/except→None. 한 엔진 예외가 스캔을 안 깨게.
+
+        data_requirements(frozenset[str]): snapshot 의 필수 속성명. 하나라도 None/빈 시퀀스면
+        평가 skip(None). 아직 어떤 엔진도 이 속성을 안 가지므로(신규 계약) 현 엔진엔 무영향.
+        """
+        try:
+            reqs = getattr(instance, "data_requirements", None)
+            if reqs:
+                for attr in reqs:
+                    val = getattr(snapshot, attr, None)
+                    if val is None or (hasattr(val, "__len__") and len(val) == 0):
+                        return None
+            return instance.evaluate(snapshot)
+        except Exception as exc:  # noqa: BLE001 — 엔진 예외 격리(스캔 흐름 보호)
+            if logger is not None:
+                logger.warning("engine evaluate fail %s: %s", type(instance).__name__, exc)
+            return None
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 섹션 3 — 라이브 엔진 roster SSOT (구 engine_roster.py, C-6 2026-06-20)
+# ═══════════════════════════════════════════════════════════════════════════
+# 두 풀(main scan taxonomy[섹션 1] + WS fast-path) union 한 라이브 엔진 NAME roster 단일 SSOT.
+# 의미맵 coverage 테스트가 이걸 기준으로 드리프트(엔진 추가했는데 thesis/group/sl_basis 누락)를
+# 강제 검출. *NAME 통합만* — 풀 조립방식·발화·order 경로 불변(behavioral 변경 0, byte-identical).
+# class_name↔logical_name 두 키공간은 섹션 2의 suffix-strip + overrides 재사용(재구현 0).
+
+# WS fast-path 엔진(fast_path_runner.py:38-47, IMP-246) — main-scan taxonomy 밖 별도 풀.
+# ⚠️ SSOT 주의: 이 튜플이 fast_path_runner 가 인스턴스화하는 Tier1 클래스와 일치해야 함
+#   (test_engine_roster 가 교차검증). 신규 WS 엔진 추가 시 여기 + fast_path_runner 동시 갱신.
+WS_FAST_PATH_ENGINE_CLASSES: Tuple[str, ...] = (
+    "Tier1OBIExtremeSignal",
+    "Tier1FundingCliffSignal",
+    "Tier1LiquidationReentrySignal",
+)
+
+# 라이브 엔진 클래스명 union SSOT (main scan + WS fast-path). dedup, 순서 보존.
+ALL_LIVE_ENGINE_CLASSES: Tuple[str, ...] = tuple(dict.fromkeys(
+    tuple(_CRYPTO_IMPLEMENTED_ENGINE_CLASSES) + WS_FAST_PATH_ENGINE_CLASSES
+))
+
+
+def class_to_logical(class_name: str) -> str:
+    """클래스명 → 논리명(문자열 경로 — 인스턴스 불요). resolve_logical_name(섹션 2)의 *문자열*
+    버전: override map(irregular FVG/AlBrooks) → suffix-strip(SignalEngine/Engine/Signal). 동일 규칙 재사용.
+    """
+    c = str(class_name or "")
+    if c in _CLASS_LOGICAL_OVERRIDES:
+        return _CLASS_LOGICAL_OVERRIDES[c]
+    for suf in _STRIP_SUFFIXES:
+        if c.endswith(suf) and len(c) > len(suf):
+            return c[: -len(suf)]
+    return c
+
+
+def live_engine_logical_names() -> FrozenSet[str]:
+    """라이브 엔진 논리명 단일 roster(두 풀 union). 의미맵 coverage 테스트의 기준 SSOT.
+
+    ⚠️ "라이브" = *구현·등록된* 엔진 coverage 집합(=의미맵이 커버해야 할 대상)이지, **현재 env 로 켜진
+    active subset 이 아님**(Codex 표현주의). 즉 C-5 folklore(default_enabled=False)도 포함 — "구현됐으니
+    thesis/sl_basis 매핑은 있어야 한다"가 coverage lock 의 취지. 현재 활성 엔진 수와 혼동 금지.
+    """
+    return frozenset(class_to_logical(c) for c in ALL_LIVE_ENGINE_CLASSES)

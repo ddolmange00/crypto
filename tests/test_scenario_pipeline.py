@@ -876,7 +876,7 @@ def test_fire_time_reresolve_failsoft_keeps_birth_tags(monkeypatch):
     captured, journal = [], []
     snap = types.SimpleNamespace(symbol="ETHUSDT", trend_phase=_S3Phase("markdown_early", -0.7),
                                  regime="", vol_state="")
-    import config.strategies as st
+    import trade.strategy.strategies as st
     callback = _s3_fire_harness(monkeypatch, snap, captured, journal)
     monkeypatch.setattr(st, "resolve_signal_owner",
                         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
@@ -991,7 +991,7 @@ def test_fire_time_demote_only_demotes_disabled_birth_strategy(monkeypatch):
     """deep-review S3(disabled-params): 증거결손 경로에서 birth 전략이 정비 OFF(state≠ACTIVE)면
     R 강등 — §1.5 규칙 5 '정비 OFF=발화 중단' 을 fire 무증거 경로에서도 보존."""
     import dataclasses
-    import config.strategies as st
+    import trade.strategy.strategies as st
     disabled_a = dataclasses.replace(st.STRATEGIES["A_pullback_swing"],
                                      state=st.STRATEGY_DISABLED_MAINTENANCE)
     monkeypatch.setitem(st.STRATEGIES, "A_pullback_swing", disabled_a)

@@ -662,11 +662,11 @@ def _lifecycle_active_engines(engines: List[Any]) -> List[Any]:
 
     대표님 미션의 "엔진 on/off 정비용" 작동 지점 — engine_lifecycle 에서 DISABLED_MAINTENANCE
     인 엔진은 매매가 참조 안 하게 평가 리스트에서 뺀다. **기본 lifecycle(전부 ACTIVE)에서는
-    아무것도 제외 안 됨 = byte-identical parity.** 필터 코어는 engine_registry.active_subset
+    아무것도 제외 안 됨 = byte-identical parity.** 필터 코어는 trade.strategy.registry.active_subset
     (main.py --once 와 공용). rollback=CRYPTO_ENGINE_LIFECYCLE_FILTER_ENABLED=0.
     """
     try:
-        from engine.decide.signal.engine_registry import active_subset
+        from trade.strategy.registry import active_subset
         kept, excluded = active_subset(engines)
         if excluded:
             logger.info("[engine_lifecycle] 정비중 제외: %s", ", ".join(excluded))
@@ -686,7 +686,7 @@ def _shadow_only_exec_filter(candidates: List[Any]) -> List[Any]:
     ):
         return candidates
     try:
-        from engine.decide.signal.engine_registry import partition_shadow
+        from trade.strategy.registry import partition_shadow
         executable, shadow = partition_shadow(candidates)
     except Exception:  # noqa: BLE001 — 분리 실패 시 원본 그대로(매매 우선)
         return candidates

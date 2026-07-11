@@ -15,7 +15,7 @@ Bull/BearFlag·Rising/FallingWedge)은 evaluate()가 **순수 geometry**(거래�
 - **B** (방향 bias 있으나 약함, 확인 필요): AscendingTriangle·DescendingTriangle·RangeBreakout.
   수평 S/R + 경사 = 방향성(대칭삼각보다 강) but 확인조건 의존.
 - **C_folklore** (방향 edge 없음, 순수 geometry — Lo 2000): SymmetricalTriangle·BullFlag·BearFlag·
-  RisingWedge·FallingWedge. 방향 trigger 부적합 → weapon-toggle OFF(C-5, crypto_engine_taxonomy).
+  RisingWedge·FallingWedge. 방향 trigger 부적합 → weapon-toggle OFF(C-5, trade.strategy.registry).
 
 ## 도리 정합
 - **observe label**: pattern_tier = 기록만(어떤 게이트/사이징/주문도 안 읽음, byte-identical). C-7 등급이
@@ -46,7 +46,7 @@ PATTERN_TIER: dict = {
     "FallingWedge": "C_folklore",
 }
 
-# folklore(방향 trigger 차단 대상) — weapon-toggle default-OFF 와 정합(crypto_engine_taxonomy).
+# folklore(방향 trigger 차단 대상) — weapon-toggle default-OFF 와 정합(trade.strategy.registry).
 FOLKLORE_ENGINES = frozenset(k for k, v in PATTERN_TIER.items() if v == "C_folklore")
 
 

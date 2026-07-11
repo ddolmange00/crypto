@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from engine.infra.ops.crypto_engine_taxonomy import _CRYPTO_ENTRY_PLUGIN_FLAGS
+from trade.strategy.registry import _CRYPTO_ENTRY_PLUGIN_FLAGS
 from engine.learn.review.epoch_metrics import (
     _ci_z,
     _norm_ppf,

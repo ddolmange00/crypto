@@ -1425,7 +1425,7 @@ def build_entry_decision(
         # 태생부터 R-fire 강등 태깅. fire-time fresh 재판정은 pipeline._fire 가 권위(§5.5-4).
         # 실패해도 enqueue 를 막지 않는다.
         try:
-            from config.strategies import regime_ctx_from_snapshot, resolve_signal_owner
+            from trade.strategy.strategies import regime_ctx_from_snapshot, resolve_signal_owner
             _carry["strategy_id"], _carry["fire_mode"] = resolve_signal_owner(
                 str(chosen_engine or ""),
                 regime_ctx_from_snapshot(snapshot, chosen_side),

@@ -12,9 +12,9 @@
 
 ⚠️ 배선 현황(2026-06-13 P4 완료): **두 경로 모두 라이브 배선됨**.
    - DISABLED_MAINTENANCE: 평가에서 제외(bot.py _lifecycle_active_engines / main.py active_subset,
-     engine_registry.active_subset, CRYPTO_ENGINE_LIFECYCLE_FILTER_ENABLED).
+     trade.strategy.registry.active_subset, CRYPTO_ENGINE_LIFECYCLE_FILTER_ENABLED).
    - EXPERIMENTAL/AUTO_SUPPRESSED(is_shadow_only): *평가는 하되 실발주 제외*(shadow) — bot.py
-     _shadow_only_exec_filter + main.py partition_shadow(engine_registry.partition_shadow 공용),
+     _shadow_only_exec_filter + main.py partition_shadow(trade.strategy.registry.partition_shadow 공용),
      CRYPTO_ENGINE_SHADOW_EXEC_BLOCK_ENABLED. shadow 신호는 shadow_runner 로 관측 기록(주문 X).
    미등록 엔진의 기본 상태 = ACTIVE → 기본 lifecycle 에서 byte-identical parity.
    영속 파일이 없거나 손상 → 전부 ACTIVE(fail-soft).

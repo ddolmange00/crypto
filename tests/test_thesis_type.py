@@ -63,7 +63,7 @@ def test_no_registered_engine_is_unknown():
 def test_live_engine_roster_covered():
     # C-6: hand-maintained roster → engine_roster SSOT(두 풀 union) derive. 신규 엔진 추가 시
     # taxonomy/fast_path 만 갱신하면 roster 자동 반영 → ENGINE_THESIS 누락을 test_engine_roster 가 강제.
-    from engine.decide.signal.engine_roster import live_engine_logical_names
+    from trade.strategy.registry import live_engine_logical_names
     missing = live_engine_logical_names() - set(ENGINE_THESIS)
     assert not missing, f"미분류 엔진: {missing}"
 

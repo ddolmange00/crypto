@@ -7,8 +7,8 @@ import importlib
 import pytest
 
 import bot
-import engine.infra.ops.crypto_engine_taxonomy as engine_taxonomy
-from engine.infra.ops.crypto_engine_taxonomy import _CRYPTO_ENTRY_PLUGIN_FLAGS
+import trade.strategy.registry as engine_taxonomy
+from trade.strategy.registry import _CRYPTO_ENTRY_PLUGIN_FLAGS
 from engine.execute.entry.plugins import EntrySignalPlugin
 from engine.decide.signal.crowded_squeeze_signal import CrowdedSqueezeSignalEngine
 from engine.decide.signal.donchian_volume_breakout_signal import DonchianVolumeBreakoutSignalEngine

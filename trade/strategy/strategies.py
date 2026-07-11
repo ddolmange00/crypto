@@ -1,4 +1,4 @@
-"""config/strategies.py — 전략 번들 선언 레지스트리 (S1, 2026-07-02).
+"""trade/strategy/strategies.py — 전략 번들 선언 레지스트리 (S1, 2026-07-02 · W2-S2 이주).
 
 설계 SSOT = flow/04_strategy/structure.md (§1 계약 · §1.5 발화 3모드 · §3 초기 로스터).
 대표님 도리: 전략 = {엔진셋 + 시장상황 조건 + 진입/사이징/관리 정책} 번들, **default ON** —
@@ -8,8 +8,8 @@ S1 = 선언만(소비자 0 — 무해). 소비 배선: S2(scan resolve — E-fir
 S3(regime_condition 판정), S4(gate/sizing/manage 주입), S5(귀속), S7(S-fire K-of-N 합성).
 env 플래그 신설 금지 — 전략 파라미터는 전부 spec 필드(explicit env 는 trading_modes override rule 로 우선).
 
-엔진 이름 = **논리명**(engine_roster.live_engine_logical_names / engine_lifecycle 와 동일 어휘 —
-PRESETS 의 클래스명이 아님). 정합은 tests/test_strategy_registry.py 가 roster 대조로 강제.
+엔진 이름 = **논리명**(trade.strategy.registry.live_engine_logical_names / engine_lifecycle 와 동일
+어휘 — PRESETS 의 클래스명이 아님). 정합은 tests/test_strategy_registry.py 가 roster 대조로 강제.
 """
 from __future__ import annotations
 

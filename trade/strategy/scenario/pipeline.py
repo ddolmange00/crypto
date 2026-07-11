@@ -476,7 +476,7 @@ def build_scenario_fire_callback(
                 # 재판정 skip — 판정기의 fail-open 이 "birth 때 증거로 강등된 R"을 무증거로 E 풀사이즈
                 # 복권시키는 경로 차단. 데이터 결손은 태그를 어느 방향으로도 안 바꾼다(birth 유지).
                 try:
-                    from config.strategies import (
+                    from trade.strategy.strategies import (
                         STRATEGY_ACTIVE as _ST_ACTIVE,
                         EntryCtx as _ECtx,
                         catchall_strategy as _catchall,
