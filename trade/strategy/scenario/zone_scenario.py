@@ -377,7 +377,7 @@ def _build_meanreversion(
     #    정합)으로 RR 평가 → P2 정합. 단일-leg 은 enter1 그대로(불변). **측정 교정이지 selectivity 완화 아님**:
     #    진짜 -EV 는 blended 로도 통과 못함(XRP scalp 0.15→0.15·NEAR short scalp 0.04→0.15 유지, probe 검증).
     #    정밀 dynamic-weight RR 은 leg2 add 시점 blended_avg_rr_gate(P2/§b B3)가 재검(여긴 coarse 사전필터).
-    from trade.entry.entry_quality_score import compute_rr, is_negative_ev
+    from trade.entry.entry_quality_score import compute_rr, cost_r_from_geometry, is_negative_ev
     if enter2 is not None:
         from engine.execute.execution.blended_avg_rr_gate import blended_avg_entry, STATIC_BLENDED_LEG_WEIGHTS
         _w1, _w2 = STATIC_BLENDED_LEG_WEIGHTS   # SSOT(갭감사 2026-06-30: 2곳 0.6/0.4 drift 방지)
@@ -385,6 +385,9 @@ def _build_meanreversion(
     else:
         _rr_basis = enter1
     _entry_rr = compute_rr(_rr_basis, structural_sl, tp, side_l)
+    # E3(2026-07-12): fee/slippage 를 cost_R 로 EV 에 편입 — fire D2/seq 와 3점 동일 SSOT(is_negative_ev
+    # 이원화 방지). funding 미주입(parity: 구 fee_edge 무funding). _rr_basis/structural_sl = compute_rr 와 동일 geometry.
+    _entry_cost_r = cost_r_from_geometry(_rr_basis, structural_sl, trade_style, side_l)
     # EV Stage-2 P2: p_win = 셋업별 shrunk 승률(engine_health TTL 캐시, 데이터 없음→setup prior fail-soft).
     # 효과: 회귀형(prior 0.55) breakeven RR 1.0→0.818(개방) · 추세형(0.40)→1.5(엄격화).
     # 배선 전 flip 리플레이(최근 20k entry_decisions): 개방 73 · 엄격화 6,649 — plan.md S2-a 의도 방향.
@@ -393,8 +396,8 @@ def _build_meanreversion(
     if p_win is None:
         from trade.entry.win_prior import resolve_entry_p_win
         p_win = resolve_entry_p_win(engine, trade_style)
-    if is_negative_ev(_entry_rr, p_win=p_win):
-        return _blk("rr_poor")   # rr None(산출불가)→True 포함(현행 보존)
+    if is_negative_ev(_entry_rr, p_win=p_win, cost_r=_entry_cost_r):
+        return _blk("rr_poor")   # rr None(산출불가)→True 포함(현행 보존). cost_R=fee 반영(E3)
 
     _c = carry or {}   # Phase 1.5 S2: ThesisBuilder 그룹 A 운반(decision-time 판단 보존). S3 전 미소비.
     return ZoneScenario(

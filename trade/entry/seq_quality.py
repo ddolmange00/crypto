@@ -463,13 +463,14 @@ def _seq_ev_margins() -> "tuple[float, float]":
     return m_limit, m_now
 
 
-def decide_entry_mode(health: SignalHealth, p_win: Optional[float] = None) -> EntryModeDecision:
+def decide_entry_mode(health: SignalHealth, p_win: Optional[float] = None,
+                      cost_r: float = 0.0) -> EntryModeDecision:
     """진입 모드 결정 (Stage 3 매트릭스 — EV Stage-2 S2-b: RR 문턱의 EV-margin 등가 재표현).
 
     평가 우선순위:
       1) momentum=Broken → SKIP
       2) drift_quality="얇은 추격" → QUEUE_PULLBACK
-      3) is_negative_ev(rr, p_win) → SKIP (구 `rr<SEQ_RR_ABS_MIN` 절대 floor 의 EV SSOT 재표현.
+      3) is_negative_ev(rr, p_win, cost_r) → SKIP (구 `rr<SEQ_RR_ABS_MIN` 절대 floor 의 EV SSOT 재표현.
          rr None 은 기존대로 4)-전단 보수 통과 유지 — 거동보존)
       4) age × EV-margin 매트릭스 (margin = 기존 RR env 유도, _seq_ev_margins)
 
@@ -477,6 +478,9 @@ def decide_entry_mode(health: SignalHealth, p_win: Optional[float] = None) -> En
     None=현행(default_win_prior 균일 breakeven) — **판정(mode·size_mult) byte-identical**
     (격자 전수 대조 tests/test_seq_ev_parity.py). 주입 시 enqueue/fire 와 동일 EV 축으로
     자동 차등([[project_seq_rr_gate_lock]] 마진락 완화 동반).
+    cost_r(E3, 2026-07-12): fee/slippage R-환산 비용 — **step-3 −EV 하드플로어에만** 주입(enqueue/fire
+    와 3점 SSOT). 기본 0.0 → 매트릭스(step-4 timing)는 불변 = parity 테스트 byte-identical. cost_r>0 →
+    하드플로어 조임(일방 stricter-superset: 통과 케이스 tiering 불변, marginal SKIP 만 추가, research §C).
     """
     from .entry_quality_score import entry_ev, is_negative_ev
 
@@ -495,8 +499,8 @@ def decide_entry_mode(health: SignalHealth, p_win: Optional[float] = None) -> En
     # 3) EV 하드플로어 (구 절대 R:R floor — enqueue/fire 와 동일 SSOT is_negative_ev).
     #    rr None 가드: 기존 거동(데이터 없음 → 아래 ENTER_LIMIT 보수)을 보존 — is_negative_ev(None)=True
     #    를 그대로 쓰면 SKIP 으로 바뀌므로 명시 분리.
-    if rr is not None and is_negative_ev(rr, p_win):
-        _ev0 = entry_ev(rr, p_win)
+    if rr is not None and is_negative_ev(rr, p_win, cost_r=cost_r):
+        _ev0 = entry_ev(rr, p_win, cost_r=cost_r)
         return EntryModeDecision(
             SKIP, 0.0,
             f"EV {_ev0:.2f}R < 0 (live R:R {rr:.2f}) 절대 SKIP",

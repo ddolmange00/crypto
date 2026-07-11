@@ -16,7 +16,7 @@ _EXECUTOR = ROOT / "trade" / "entry" / "executor.py"
 ENTRY_GATES = {
     "is_duplicate_entry": "중복 포지션 가드(영구 중복 차단)",
     "classify_seq": "SEQ 진입품질 게이트(drop/shadow/execute)",
-    "evaluate_fee_edge": "fee-adjusted 손익분기 승률 게이트",
+    "_evaluate_fee_edge_ev": "fee-adjusted 손익분기 승률 게이트(E3: cost_R EV 축 재배선)",
     "over_extension_gate": "끝물 FOMO 진입 차단(2-factor)",
     "evaluate_sr_entry_gate": "S/R 인식 게이트(지지선 숏/저항선 롱 차단)",
     "evaluate_reversal_entry_gate": "G-REVERSAL 게이트(추세전환 역행 차단)",

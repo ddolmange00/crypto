@@ -21,10 +21,6 @@ from engine.execute.execution.base import (
     scenario_coord_observe_enabled,
     snapshot_parent_position,
 )
-from engine.risk.risk.fee_edge_gate import (
-    evaluate_fee_edge,
-    is_fee_edge_gate_enabled,
-)
 from trade.levels.stops import (
     apply_stop_floor,
     is_stop_floor_enabled,
@@ -1819,7 +1815,14 @@ class Executor:
                 getattr(signal, "source_engine", "") or getattr(signal, "engine_name", "") or "",
                 getattr(signal, "trade_style", "") or "",
             )
-            decision_seq = decide_entry_mode(health, p_win=_seq_p_win)
+            # E3(2026-07-12): fee/slippage cost_R — enqueue/fire D2 와 3점 동일 SSOT(step-3 −EV 하드플로어).
+            # 계획 geometry(signal.entry_price/stop_loss) 기준(fee_edge 게이트와 동일 계획-비용). funding 미주입(parity).
+            from trade.entry.entry_quality_score import cost_r_from_geometry
+            _seq_cost_r = cost_r_from_geometry(
+                getattr(signal, "entry_price", None), getattr(signal, "stop_loss", None),
+                getattr(signal, "trade_style", "") or "", getattr(signal, "side", ""),
+            )
+            decision_seq = decide_entry_mode(health, p_win=_seq_p_win, cost_r=_seq_cost_r)
             seq_mode = decision_seq.mode
             seq_size_mult = decision_seq.size_mult
             import os as _os
@@ -1829,7 +1832,7 @@ class Executor:
                         signal, snapshot, fire_ts=fire_ts,
                         fire_price=original_entry_price, derive_from_candles=True,
                     )
-                    _d_rev = decide_entry_mode(_h_rev, p_win=_seq_p_win)
+                    _d_rev = decide_entry_mode(_h_rev, p_win=_seq_p_win, cost_r=_seq_cost_r)
                     if _d_rev.mode != seq_mode and self._journal is not None:
                         self._journal.append_event("seq_health_observe", {
                             "symbol": signal.symbol, "side": signal.side,
@@ -2076,23 +2079,47 @@ class Executor:
                 )
         return None, lves_size_mult
 
+    def _evaluate_fee_edge_ev(self, signal):
+        """fee-adjusted 손익분기 게이트 판정 — E3(2026-07-12): 구 evaluate_fee_edge 를 EV 축(cost_R)으로 재배선.
+
+        신 판정량 = `breakeven_wr=(1+cost_r)/(rr+1)` (구 fee_edge (risk+cost)/(reward+risk) **동일량**,
+        research §C). slippage 0.0005 포함(parity 조건). funding 미주입(구 fee_edge 무funding parity).
+        반환 (block, reason, breakeven_wr|None) — 구 evaluate_fee_edge (block, reason) 결정 보존 +
+        classify_fee_edge 입력용 wr. degenerate/wrong-side → fail-CLOSED 차단(IMP-309 승계).
+        """
+        from trade.entry.gate_policy import (
+            fee_edge_breakeven_ceiling, fee_edge_breakeven_wr,
+        )
+        be_wr = fee_edge_breakeven_wr(
+            signal.entry_price, signal.stop_loss, signal.take_profit_1,
+            signal.side, getattr(signal, "trade_style", None),
+            funding_rate=None,   # parity: 구 fee_edge 무funding (research §C, swing funding=후속 배선)
+        )
+        if be_wr is None:
+            # IMP-309 fail-CLOSED: entry/tp/sl 결측·비정상·비유한·degenerate·wrong-side → 차단.
+            return True, ("fee_edge_invalid_geometry_blocked "
+                          "(incomplete/degenerate/wrong-side entry/tp/sl)"), None
+        ceiling = fee_edge_breakeven_ceiling()
+        if be_wr > ceiling:
+            return True, f"breakeven_wr={be_wr:.3f}>ceiling={ceiling:.2f}", be_wr
+        return False, f"breakeven_wr={be_wr:.3f}<=ceiling={ceiling:.2f}_ok", be_wr
+
     def _apply_fee_edge_gate(self, signal, grade_decision, tier_policy, snapshot):
         """fee-adjusted 손익분기 승률 게이트 stage (R7 추출, 2026-06-22 — extract-method, 행동보존).
 
         RR+수수료 → 손익분기 승률 p* 상한 초과 시 SKIP. IMP-282 3단 분류(EXECUTE=data_gen 통과 /
         SHADOW=shadow 기록 후 차단 / drop=미기록 차단). block → ExecutionReport 반환, 아니면 None.
-        원 인라인과 byte-identical.
+        E3(2026-07-12): 판정량 소스만 EV 축(cost_R)으로 교체(_evaluate_fee_edge_ev) — 3단 분류·저널·
+        shadow·return 구조는 불변(운영 연속성).
         """
+        from trade.entry.gate_policy import is_fee_edge_gate_enabled
         if is_fee_edge_gate_enabled():
-            fee_block, fee_reason = evaluate_fee_edge(signal, self._settings.fee_rate)
+            fee_block, fee_reason, _fe_wr = self._evaluate_fee_edge_ev(signal)
             if fee_block:
                 # IMP-282: 3단 분류 (legacy → 항상 shadow = 기존 차단동작 보존).
                 from trade.entry.gate_policy import (
                     classify_fee_edge, GATE_EXECUTE, GATE_SHADOW,
                 )
-                from engine.risk.risk.fee_edge_gate import compute_breakeven_wr
-                _fe_metrics = compute_breakeven_wr(signal, self._settings.fee_rate)
-                _fe_wr = _fe_metrics[0] if _fe_metrics else None
                 _fe_verdict = classify_fee_edge(_fe_wr)
                 if _fe_verdict.tier == GATE_EXECUTE:
                     # data_gen: marginal fee_edge → 테스트넷 체결 전환(자본보호 해제, 데이터 생성).

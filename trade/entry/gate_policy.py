@@ -84,6 +84,47 @@ def _fee_drop_floor() -> float:
     return _env_float("CRYPTO_GATE_FEE_DROP_FLOOR", 0.62)
 
 
+# ── fee_edge 게이트 config + breakeven (E3, 2026-07-12: 구 engine/risk/risk/fee_edge_gate.py 흡수) ──
+# fee_edge 를 별도 게이트에서 EV 축(entry_quality_score.cost_r)으로 통합. 토글·상한·손익분기 승률
+# 산출을 gate_policy(fee_edge 분류 SSOT)로 이주. breakeven_wr=(1+cost_r)/(rr+1) == 구 (risk+cost)/
+# (reward+risk) 동일량(research §C). 임계(0.55/0.62)·SHADOW/DROP 라우팅은 classify_fee_edge 불변.
+
+def is_fee_edge_gate_enabled() -> bool:
+    """fee_edge 손익분기 게이트 활성 여부(구 fee_edge_gate.is_fee_edge_gate_enabled 승계).
+    env CRYPTO_FEE_EDGE_GATE_ENABLED (default 1=ON, 출혈신호 차단; =0 시 no-op)."""
+    raw = os.getenv("CRYPTO_FEE_EDGE_GATE_ENABLED", "1").strip().lower()
+    return raw in ("1", "true", "yes", "on")
+
+
+def fee_edge_breakeven_ceiling() -> float:
+    """손익분기 승률 상한(구 fee_edge_gate._breakeven_ceiling 승계). 범위 밖이면 default 0.45.
+    env CRYPTO_FEE_EDGE_BREAKEVEN_CEILING."""
+    try:
+        value = float(os.getenv("CRYPTO_FEE_EDGE_BREAKEVEN_CEILING", "0.45"))
+    except (TypeError, ValueError):
+        return 0.45
+    if not 0.0 < value < 1.0:
+        return 0.45
+    return value
+
+
+def fee_edge_breakeven_wr(entry, sl, tp1, side, style, *, funding_rate=None):
+    """진입 손익분기 승률 = (1+cost_r)/(rr+1) — 구 fee_edge_gate.compute_breakeven_wr **동일량**
+    (research §C E3 등가). cost_r 로 slippage(0.0005)/funding 편입(EV 축 단일 비용 소스).
+
+    degenerate/wrong-side/non-finite geometry → **None(fail-CLOSED)**: compute_rr 이 None(entry/tp/sl
+    결측·비정상·역방향·역행)을 반환하면 그대로 None → 호출부가 차단(IMP-309 승계). funding_rate None =
+    parity(구 fee_edge 무funding — research §C: slippage 포함이 parity 조건이고 funding 은 후속 배선)."""
+    from trade.entry.entry_quality_score import (
+        breakeven_win_rate, compute_rr, cost_r_from_geometry,
+    )
+    rr = compute_rr(entry, sl, tp1, side)
+    if rr is None:
+        return None
+    cr = cost_r_from_geometry(entry, sl, style, side, funding_rate=funding_rate)
+    return breakeven_win_rate(rr, cr)
+
+
 def classify_fee_edge(breakeven_wr) -> GateVerdict:
     """fee_edge 차단을 drop/shadow/execute 로 분류.
 

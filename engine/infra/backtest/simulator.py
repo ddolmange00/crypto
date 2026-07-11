@@ -55,7 +55,7 @@ from engine.observe.scanner.market_data import Candle, MarketSnapshot
 # P4 Slice-1 (라이브 결정 spine parity): EV 게이트 + risk_engine 을 라이브와 동일 SSOT 로 재사용
 # (백테 낙관 편향 축소 — 두 게이트 모두 진입을 줄이는 방향만). rr=라이브 compute_rr, EV 판정=
 # is_negative_ev, p_win=setup_win_prior(engine_health 디스크 미read → 백테 재현성 보존).
-from trade.entry.entry_quality_score import compute_rr, is_negative_ev
+from trade.entry.entry_quality_score import compute_rr, cost_r_from_geometry, is_negative_ev
 from trade.entry.win_prior import setup_win_prior
 from engine.risk.risk.risk_engine import RiskContext, RiskEngine
 from engine.execute.execution.base import OrderRequest, OrderSide
@@ -1192,7 +1192,12 @@ class BacktestSimulator:
         _rr = compute_rr(
             fire_signal.entry_price, fire_signal.stop_loss, fire_signal.take_profit_1, fire_signal.side
         )
-        if is_negative_ev(_rr, setup_win_prior(_engine_for_prior)):
+        # E3 후속(quant REFUTE S2): live 3점(enqueue/D2/seq)과 동일 cost_r 주입 — live↔백테 EV
+        # 이원화 봉합(백테가 live 보다 낙관이면 이후 파라미터 판정 오염). funding 미주입 = live parity.
+        _cost = cost_r_from_geometry(
+            fire_signal.entry_price, fire_signal.stop_loss, None, fire_signal.side
+        )
+        if is_negative_ev(_rr, setup_win_prior(_engine_for_prior), cost_r=_cost):
             self.last_ev_blocked += 1              # 전체(직진입 겸용) 리포트 카운터 — 기존 호환
             self.last_scenario_ev_blocked += 1     # scenario funnel 전용(불변식 항)
             return None
@@ -1751,7 +1756,11 @@ class BacktestSimulator:
                 best_signal.take_profit_1,
                 best_signal.side,
             )
-            if is_negative_ev(_ev_rr, setup_win_prior(best_signal.engine_name)):
+            # E3 후속(quant REFUTE S2): live 3점과 동일 cost_r 주입(live↔백테 EV 이원화 봉합)
+            _ev_cost = cost_r_from_geometry(
+                best_signal.entry_price, best_signal.stop_loss, None, best_signal.side
+            )
+            if is_negative_ev(_ev_rr, setup_win_prior(best_signal.engine_name), cost_r=_ev_cost):
                 self.last_ev_blocked += 1
                 continue
 

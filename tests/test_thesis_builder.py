@@ -177,9 +177,11 @@ def test_over_extension_not_evaluated_by_thesis(monkeypatch):
 # ── 그룹 C: regime *방향* hard-block 은 ThesisBuilder 가 판정 안 함(executor 소유) ──
 def test_regime_side_NOT_evaluated(monkeypatch):
     # counter-trend 처럼 보이는 rec(short) + 좋은 좌표 + 그룹A/B 트리거 없음 → 방향 이유로 막지 않음
-    # (방향 무개입 검증 — EV Stage-2 p_win 차등과 무관, prior 0.5 로 구 breakeven 고정.)
+    # (방향 무개입 검증 — EV Stage-2 p_win 차등과 무관, prior 0.5.)
+    # ⚠️ E3(cost_R): rr=1.0·p=0.5 는 fee-aware EV floor(비용 −0.04R)에 걸리므로 D2 와 무관하게
+    # RR 여유(short sl=103·tp=95.5 → rr=1.5, EV≈+0.21R)를 둬 D3(방향) 미평가만 격리 검증.
     monkeypatch.setenv("CRYPTO_EV_PRIOR_TREND", "0.5")
-    th, reasons = build_thesis(_rec(side="short", sl=103.0, tp=97.0, engine="Breakdown"),
+    th, reasons = build_thesis(_rec(side="short", sl=103.0, tp=95.5, engine="Breakdown"),
                                "leg1", mark=100.0)
     assert th.is_valid
     assert not any(k in r for r in reasons for k in ("side", "direction", "counter", "regime_side"))

@@ -37,7 +37,9 @@ import logging
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
-from trade.entry.entry_quality_score import compute_rr, grade_from_rr, is_negative_ev
+from trade.entry.entry_quality_score import (
+    compute_rr, cost_r_from_geometry, grade_from_rr, is_negative_ev,
+)
 
 logger = logging.getLogger("crypto.engine.decide.thesis.thesis_builder")
 
@@ -245,8 +247,11 @@ def build_thesis(
     # EV Stage-2 P2: enqueue 와 **동일 p_win 소스**(resolve_entry_p_win — engine_health TTL 캐시,
     # fail-soft prior) 주입 — enqueue EV 통과 → fire 재거부 churn 방지(동일 engine/style → 동일 p_win).
     from trade.entry.win_prior import resolve_entry_p_win
+    # E3(2026-07-12): fee/slippage cost_R 편입 — enqueue/seq 와 3점 동일 SSOT. _rr_basis/sl = compute_rr 와
+    # 동일 geometry. funding 미주입(parity). cost_R>0 → EV 조임(fee_edge 등가 흡수, research §C filled BP=0).
+    _d2_cost_r = cost_r_from_geometry(_rr_basis, sl, str(rec.get("trade_style") or ""), side)
     if is_negative_ev(rr, p_win=resolve_entry_p_win(
-            str(rec.get("engine") or ""), str(rec.get("trade_style") or ""))):
+            str(rec.get("engine") or ""), str(rec.get("trade_style") or "")), cost_r=_d2_cost_r):
         disq.append("eqs_poor")
 
     # D3 — [방향 재설계 site3, 도리#1] regime_block HARD-VETO 폐기. 구 v1 은 trend_follow ∧ momentum_block

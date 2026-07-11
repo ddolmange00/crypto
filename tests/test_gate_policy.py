@@ -4,7 +4,6 @@ from __future__ import annotations
 import pytest
 
 from trade.entry import gate_policy as gp
-from engine.risk.risk.fee_edge_gate import compute_breakeven_wr
 
 
 @pytest.fixture(autouse=True)
@@ -126,25 +125,20 @@ def test_data_gen_seq_none_rr_is_shadow(monkeypatch):
     assert gp.classify_seq("SKIP", None).tier == gp.GATE_SHADOW
 
 
-# ─── compute_breakeven_wr 회귀 (fee_edge 리팩토링 동작 불변) ─────────────────
+# ─── fee_edge_breakeven_wr 회귀 (E3: 구 compute_breakeven_wr → cost_R EV 축 동일량) ─────────────
 
-def test_compute_breakeven_wr_matches_formula():
-    sig = type("S", (), {"entry_price": 100.0, "take_profit_1": 100.6,
-                         "stop_loss": 99.6})()
-    m = compute_breakeven_wr(sig, 0.0004)
-    assert m is not None
-    be_wr, reward, risk, cost = m
-    # reward=0.006, risk=0.004, cost=2*0.0004+0.0005=0.0013
-    assert round(reward, 6) == 0.006
-    assert round(risk, 6) == 0.004
-    assert round(cost, 6) == 0.0013
-    assert round(be_wr, 4) == round((0.004 + 0.0013) / (0.006 + 0.004), 4)
+def test_fee_edge_breakeven_wr_matches_formula(monkeypatch):
+    """E3: (1+cost_r)/(rr+1) == 구 fee_edge (risk+cost)/(reward+risk) 동일량 (research §C).
+    reward 0.6% / risk 0.4% / cost = 2*0.0004(fee) + 0.0005(slippage 승계) = 0.0013."""
+    monkeypatch.delenv("FEE_RATE", raising=False)   # 결정론(default 0.0004)
+    be_wr = gp.fee_edge_breakeven_wr(100.0, 99.6, 100.6, "long", "scalp")
+    assert be_wr is not None
+    assert round(be_wr, 4) == round((0.004 + 0.0013) / (0.006 + 0.004), 4)  # == 0.53
 
 
-def test_compute_breakeven_wr_degenerate_returns_none():
-    sig = type("S", (), {"entry_price": 100.0, "take_profit_1": 0.0,
-                         "stop_loss": 99.0})()
-    assert compute_breakeven_wr(sig, 0.0004) is None
+def test_fee_edge_breakeven_wr_degenerate_returns_none():
+    """degenerate geometry(tp1=0) → compute_rr None → fail-CLOSED(None → 호출부 차단)."""
+    assert gp.fee_edge_breakeven_wr(100.0, 99.0, 0.0, "long", "scalp") is None
 
 
 # ─── executor end-to-end: data_gen execute 전환이 진입 차단을 해제하는지 ──────

@@ -17,6 +17,13 @@ EQS 는 이 중 **계획 진입가(entry_price) 기준 RR + grade** 를 *단일 
     LIVE_RR_MIN/RR_ENTER_NOW)를 **import 재사용** → EQS grade 가 SEQ 진입모드와 1:1 매핑.
  3. **RR 은 계획 진입가 기준**(자리 자체 품질) — SEQ live_rr 은 현재가 기준(드리프트 반영).
     둘은 보완재(EQS=자리, SEQ=타이밍)이지 중복 아님.
+
+⚠️ E3 문서 lock (2026-07-12 — cost_R 편입 / p̂ 종속):
+ - **EV 차단력은 p̂ 종속**. 현행 추세형 EV 임시 un-gate(prior 0.505·k 5000, win_prior.py) 하에서는
+   is_negative_ev 가 RR≥1 하드컷과 사실상 동치라, **p̂ un-gate(S1/E4) 해제 전 "EV=유일 차단축"으로 단정 금지**.
+ - **cost_R 은 구 fee_edge_gate 등가 승계**: `breakeven_wr=(risk+cost)/(reward+risk)`(fee_edge) ==
+   `(1+cost_R)/(RR+1)`(EV) — 동일량(research §C). **slippage_buffer 0.0005 포함이 parity 조건**
+   (미포함 시 revert 계열 무음 완화). funding 은 현재 미주입(parity: 구 fee_edge 도 무funding).
 """
 from __future__ import annotations
 
@@ -121,25 +128,144 @@ def default_win_prior() -> float:
     return 1.0 / (1.0 + SEQ_RR_ABS_MIN)
 
 
+# ── E3 cost_R (2026-07-12): fee/slippage/funding 을 R(위험거리) 단위 비용으로 편입 ──────────────
+# 구 fee_edge_gate(별도 게이트)를 EV 축 단일 항으로 흡수. `breakeven_wr=(risk+cost)/(reward+risk)`
+# == `(1+cost_R)/(RR+1)` 동일량(research §C). cost_R 은 is_negative_ev(3점 SSOT: enqueue/thesis-D2/seq)
+# 와 fee_edge 재배선(gate_policy.fee_edge_breakeven_wr)의 **단일 비용 소스**(이원화 방지, §7-8③).
+_FUNDING_SETTLE_MIN = 480   # Binance 8h funding settle 주기(분) — research §A-3
+
+
+def _slippage_buffer() -> float:
+    """구 fee_edge_gate 의 operator knob CRYPTO_FEE_EDGE_SLIPPAGE_BUFFER 승계(default 0.0005).
+    env 거버넌스: 기존 knob 무단 제거 금지 — slippage 포함이 fee_edge parity 조건(research §C)."""
+    try:
+        v = float(os.getenv("CRYPTO_FEE_EDGE_SLIPPAGE_BUFFER", "0.0005"))
+        if math.isfinite(v) and v >= 0.0:
+            return v
+    except (TypeError, ValueError):
+        pass
+    return 0.0005
+
+
+def _fee_rate() -> float:
+    """편도 수수료율 — settings.fee_rate 와 동일 소스(env FEE_RATE, 기본 0.0004) 승계.
+    settings.validate 와 동일 범위(0≤x<0.01) 밖이면 default."""
+    raw = os.getenv("FEE_RATE")
+    if raw not in (None, ""):
+        try:
+            v = float(raw)
+            if 0.0 <= v < 0.01 and math.isfinite(v):
+                return v
+        except (TypeError, ValueError):
+            pass
+    return 0.0004
+
+
+def _side_sign(side) -> float:
+    """funding 방향 부호 — long +1(펀딩=비용), short −1(펀딩=수취). 미상 → +1(보수: 비용 취급)."""
+    return -1.0 if str(side or "").lower() in ("short", "sell") else 1.0
+
+
+def _style_settle_crossings(style) -> int:
+    """스타일 expected_hold(StyleSpec.max_hold_native_min) 기준 funding settle 경계 교차 횟수.
+    scalp/day=0, swing 만 >0 (research §A-3: swing 1일 보유=3주기). 미상 style → 0(funding 무시)."""
+    try:
+        from trade.entry.trade_style_policy import get_style_spec, normalize_style
+        s = normalize_style(style)
+        if s is None:
+            return 0
+        return int(get_style_spec(s).max_hold_native_min // _FUNDING_SETTLE_MIN)
+    except Exception:  # noqa: BLE001 — style 해석 실패 = funding 무시(0, 보수)
+        return 0
+
+
+def cost_r(style, risk_pct, *, side=None, funding_rate: Optional[float] = None,
+           expected_settle_crossings: Optional[int] = None) -> float:
+    """진입 비용을 R(위험거리) 단위로 환산 = (2·fee + slippage_buffer + funding_term) / risk_pct.
+
+      · fee = _fee_rate()(settings.fee_rate 승계) 왕복 → 2·fee
+      · slippage_buffer = env CRYPTO_FEE_EDGE_SLIPPAGE_BUFFER(구 knob 승계, 기본 0.0005 — parity 조건)
+      · funding_term = _side_sign(side)·funding_rate·settle_교차횟수
+        (funding_rate None → 0 = parity: 구 fee_edge 도 funding 미반영. scalp/day 교차 0 → funding 0)
+
+    risk_pct = |entry − sl|/entry (구 fee_edge risk_pct 와 동일 단위). risk_pct≤0/비유한 → 0.0
+    (호출부가 compute_rr None 으로 이미 fail-CLOSED — cost_r 는 유효 geometry 와만 페어된다)."""
+    try:
+        rp = float(risk_pct)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(rp) or rp <= 0.0:
+        return 0.0
+    base = 2.0 * _fee_rate() + _slippage_buffer()
+    fund = 0.0
+    if funding_rate is not None:
+        try:
+            fr = float(funding_rate)
+        except (TypeError, ValueError):
+            fr = 0.0
+        if math.isfinite(fr) and fr != 0.0:
+            cx = (expected_settle_crossings if expected_settle_crossings is not None
+                  else _style_settle_crossings(style))
+            try:
+                fund = _side_sign(side) * fr * float(cx)
+            except (TypeError, ValueError):
+                fund = 0.0
+    return (base + fund) / rp
+
+
+def cost_r_from_geometry(entry, sl, style, side, *, funding_rate: Optional[float] = None,
+                         expected_settle_crossings: Optional[int] = None) -> float:
+    """진입 계획 geometry(entry, sl)에서 risk_pct 산출 → cost_r. degenerate → 0.0
+    (호출부가 compute_rr None 으로 fail-CLOSED). 3점 EV 게이트 + fee_edge 재배선 공용 seam."""
+    try:
+        e = float(entry)
+        s = float(sl)
+    except (TypeError, ValueError):
+        return 0.0
+    if not (math.isfinite(e) and math.isfinite(s)) or e <= 0.0:
+        return 0.0
+    return cost_r(style, abs(e - s) / e, side=side, funding_rate=funding_rate,
+                  expected_settle_crossings=expected_settle_crossings)
+
+
+def breakeven_win_rate(rr: Optional[float], cost_r: float = 0.0) -> Optional[float]:
+    """진입 손익분기 승률 p* = (1 + cost_r)/(rr + 1) — EV(p*, rr, cost_r)=0 인 승률.
+    구 fee_edge_gate `breakeven_wr=(risk+cost)/(reward+risk)` 와 **동일량**(research §C E3 등가).
+    rr None → None(산출불가). (파라미터 cost_r=위 cost_r() 산출값; 함수명과 동일 라벨은 EV 축 SSOT 명명.)"""
+    if rr is None:
+        return None
+    try:
+        r = float(rr)
+    except (TypeError, ValueError):
+        return None
+    denom = r + 1.0
+    if denom <= 0.0:
+        return None
+    return (1.0 + float(cost_r)) / denom
+
+
 def entry_ev(rr: Optional[float], p_win: Optional[float] = None,
-             loss_r: float = _EV_LOSS_R) -> Optional[float]:
-    """진입 기대값 EV(R 단위) = p_win×RR − (1−p_win)×loss_r. rr None → None.
+             cost_r: float = 0.0, loss_r: float = _EV_LOSS_R) -> Optional[float]:
+    """진입 기대값 EV(R 단위) = p_win×RR − (1−p_win)×loss_r − cost_r. rr None → None.
     p_win None → default_win_prior(). p 는 (0,1) 로 클램프 — **default 경로 포함**(미래 Stage-2 에서
-    default_win_prior 가 cohort 값 p=1.0 반환 시 EV=RR 폭주 방어, quant-reviewer S3 2026-07-05)."""
+    default_win_prior 가 cohort 값 p=1.0 반환 시 EV=RR 폭주 방어, quant-reviewer S3 2026-07-05).
+    cost_r(E3, 2026-07-12): fee/slippage/funding R-환산 비용. **기본 0.0 → 기존 호출부 byte-identical**."""
     if rr is None:
         return None
     p = default_win_prior() if p_win is None else float(p_win)
     p = min(max(p, 1e-6), 1.0 - 1e-6)
-    return p * float(rr) - (1.0 - p) * float(loss_r)
+    return p * float(rr) - (1.0 - p) * float(loss_r) - float(cost_r)
 
 
-def is_negative_ev(rr: Optional[float], p_win: Optional[float] = None) -> bool:
+def is_negative_ev(rr: Optional[float], p_win: Optional[float] = None,
+                   cost_r: float = 0.0) -> bool:
     """진입 −EV 하드플로어 판정. rr None(산출불가) → True(거부, 현행 `rr is None` 거부 보존).
-    p_win 기본(default_win_prior) → EV<0 ⟺ RR<SEQ_RR_ABS_MIN ⟺ 현행 grade_from_rr=='poor' rr_poor 컷.
-    ⚠️ **거동 동치 범위(2-lens REFUTE 실측 2026-07-05)**: default SEQ_RR_ABS_MIN=1.0(라이브)에선
+    p_win 기본(default_win_prior)·cost_r=0 → EV<0 ⟺ RR<SEQ_RR_ABS_MIN ⟺ 현행 grade_from_rr=='poor' 컷.
+    ⚠️ **거동 동치 범위(2-lens REFUTE 실측 2026-07-05)**: default SEQ_RR_ABS_MIN=1.0(라이브)·cost_r=0 에선
     p=0.5(정확 이진)라 round-3 격자 전 rr 에서 **byte-identical**(발산 0, 실측). env override(≠1.0)로 p 가
-    비이진이면 rr==SEQ_RR_ABS_MIN 경계 1틱에서 발산 가능(신 컷이 미세 보수적=더 거부, 진입 1건·자금영향 0)."""
-    ev = entry_ev(rr, p_win)
+    비이진이면 rr==SEQ_RR_ABS_MIN 경계 1틱에서 발산 가능(신 컷이 미세 보수적=더 거부, 진입 1건·자금영향 0).
+    cost_r>0(E3 3점 주입) → breakeven_wr 상승 = 일방 stricter(fee 반영, research §C filled BP=0)."""
+    ev = entry_ev(rr, p_win, cost_r=cost_r)
     return ev is None or ev < 0.0
 
 
@@ -179,4 +305,7 @@ __all__ = [
     "entry_ev",
     "is_negative_ev",
     "default_win_prior",
+    "cost_r",
+    "cost_r_from_geometry",
+    "breakeven_win_rate",
 ]
