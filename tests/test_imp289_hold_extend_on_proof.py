@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 import pytest
 
 from engine.execute.execution.base import Position, PositionSide, TradeStyle
-from engine.execute.execution import triple_barrier as tb
+from trade.manage import triple_barrier as tb
 
 
 def _pos(*, engine="Day15m", style=TradeStyle.SWING, tp1_hit=False, promoted_at=None):

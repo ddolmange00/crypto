@@ -33,7 +33,7 @@ import logging
 from typing import Any, Optional, Tuple
 
 from engine.execute.execution.base import Position, PositionSide
-from engine.manage.manage.persona_classifier import (
+from .persona_classifier import (
     PERSONA_COUNTER_SCALP,
     PERSONA_SCALP_BURST,
     PERSONA_SCALP_REVERT,

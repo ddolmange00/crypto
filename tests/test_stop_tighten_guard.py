@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from engine.execute.execution.stop_tighten_guard import allow_sl_tighten
+from trade.manage.stop_tighten_guard import allow_sl_tighten
 from engine.execute.execution.base import PositionSide
 
 

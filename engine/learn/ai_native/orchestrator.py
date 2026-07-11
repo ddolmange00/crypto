@@ -639,7 +639,7 @@ class AINativeOrchestrator:
             try:
                 opened = getattr(position, "opened_at", None)
                 if opened is not None:
-                    from engine.manage.manage.triple_barrier import resolve_max_hold
+                    from trade.manage.triple_barrier import resolve_max_hold
                     max_hold = resolve_max_hold(position)
                     hold_min = (time.time() - opened.timestamp()) / 60.0
                     if max_hold and max_hold > 0 and hold_min >= _time_stop_trigger_frac() * max_hold:

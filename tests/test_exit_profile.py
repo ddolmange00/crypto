@@ -11,7 +11,7 @@ from engine.execute.execution.base import Position, PositionSide, TradeStyle
 from engine.execute.execution.exit_profile import (
     resolve_chandelier_mult, resolve_be_trigger_r, resolve_dynamic_trail_mult,
 )
-from engine.execute.execution import chandelier_stop as cs
+from trade.manage import chandelier_stop as cs
 
 
 def _candles_from_closes(closes):
@@ -202,7 +202,7 @@ def test_be_trigger_profile_via_should_move(monkeypatch):
     monkeypatch.setenv("CRYPTO_BREAKEVEN_R_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_BREAKEVEN_R_MULTIPLE", "1.0")  # env default 1.0
     monkeypatch.delenv("CRYPTO_BREAKEVEN_FEE_AWARE_ENABLED", raising=False)
-    import engine.execute.execution.breakeven_r as ber
+    import trade.manage.breakeven_r as ber
     # W3 scalp BE(0.8R): entry 100, sl 90(R=10). 0.5R(mark 105) 면 미발동(0.5<0.8), 0.8R(mark 108) 발동.
     p = Position(symbol="BTCUSDT", quantity=1.0, entry_price=100.0, leverage=1,
                  side=PositionSide.LONG, stop_loss=90.0, signal_engine="Scalp1m",

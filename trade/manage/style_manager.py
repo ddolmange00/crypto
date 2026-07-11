@@ -300,7 +300,7 @@ class StyleManager:
         floor_secured = False
         if promotion_secure_floor_enabled():
             from engine.execute.execution.r_multiples import execution_r
-            from engine.manage.manage.breakeven_r import compute_be_offset_raw
+            from .breakeven_r import compute_be_offset_raw
             _fav_r = execution_r(position, mark_price)
             if _fav_r is not None and math.isfinite(_fav_r) and _fav_r >= promotion_floor_min_r():
                 _off = compute_be_offset_raw(position.entry_price, position.initial_stop_loss)

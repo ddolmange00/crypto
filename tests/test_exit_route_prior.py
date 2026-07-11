@@ -12,7 +12,7 @@ from trade.strategy.scenario.types import (
     ST_SWEEP_RECLAIM_LONG, ST_SWEEP_RECLAIM_SHORT, archetype_for_scenario_type,
 )
 from engine.execute.execution.base import Position, PositionSide, TradeStyle
-from engine.manage.manage.exit_route_prior import classify_archetype, would_manage_route
+from trade.manage.exit_route_prior import classify_archetype, would_manage_route
 
 
 def _pos(*, side=PositionSide.LONG, scenario_type="", signal_engine="",

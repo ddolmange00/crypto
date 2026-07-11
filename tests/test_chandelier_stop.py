@@ -1,4 +1,4 @@
-"""Tests for engine.execute.execution.chandelier_stop — Chuck Le Beau (1990) trailing SL.
+"""Tests for trade.manage.chandelier_stop — Chuck Le Beau (1990) trailing SL.
 
 ⭐ 2026-05-23 cranky-wilbur Phase A.
 """
@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 import pytest
 
 from engine.execute.execution.base import Position, PositionSide, TradeStyle
-from engine.execute.execution.chandelier_stop import (
+from trade.manage.chandelier_stop import (
     apply_chandelier_trailing,
     compute_chandelier_sl,
     resolve_position_mult,

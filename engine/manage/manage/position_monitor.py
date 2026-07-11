@@ -297,9 +297,9 @@ class PositionMonitor:
         `CRYPTO_AI_NATIVE_ENABLED=1` && `CRYPTO_AINC_POSITION_MGR_HOOK=1` 인
         경우에만 ActionExecutor 인스턴스 attach 표시만 함. 실제 호출 X.
         """
-        from engine.manage.manage.style_manager import StyleManager
-        from engine.manage.manage import chandelier_stop as _chand
-        from engine.manage.manage import triple_barrier as _tb
+        from trade.manage.style_manager import StyleManager
+        from trade.manage import chandelier_stop as _chand
+        from trade.manage import triple_barrier as _tb
         style_mgr = StyleManager(self._settings)
 
         actions: List[str] = []
@@ -371,7 +371,7 @@ class PositionMonitor:
                 _ml_cap = _max_loss_r_cap()
                 if _ml_cap is not None:
                     try:
-                        from engine.manage.manage.breakeven_r import compute_r_multiple as _mlr_crm
+                        from trade.manage.breakeven_r import compute_r_multiple as _mlr_crm
                         _ml_fav = _mlr_crm(position, mark)
                     except Exception:  # noqa: BLE001
                         _ml_fav = None
@@ -585,7 +585,7 @@ class PositionMonitor:
                 if _tb.is_enabled() and position.opened_at is not None:
                     # IMP-289 (Option C): favorable_r 전달 → SWING 입증 시 native→swing 확장.
                     try:
-                        from engine.manage.manage.breakeven_r import compute_r_multiple
+                        from trade.manage.breakeven_r import compute_r_multiple
                         _fav_r = compute_r_multiple(position, mark)
                     except Exception:  # noqa: BLE001 — R 실패 시 tp1_hit/promoted_at 만으로 판정
                         _fav_r = None
@@ -595,7 +595,7 @@ class PositionMonitor:
                     # (XRP 60분 컷 방지). SCALP 도 trend proof 시 연장하되 hard cap + giveback 으로
                     # 무한보유/추세죽음 차단. R9: enabled(default ON)=live 연장 / off=native 컷(observe 제거).
                     try:
-                        from engine.manage.manage.adaptive_time_stop import (
+                        from trade.manage.adaptive_time_stop import (
                             adaptive_time_stop_enabled, evaluate_time_stop_extension,
                         )
                         if adaptive_time_stop_enabled():   # R9: observe 제거 → enabled=live 연장 / off=native
@@ -633,7 +633,7 @@ class PositionMonitor:
                                  if vol_state_by_symbol is not None else None)
                         # Codex S2 합성: calm 연장 상한 = native + ATS 엔진캡 (미상 시 연장 안 함)
                         try:
-                            from engine.manage.manage.adaptive_time_stop import _extend_cap_for_engine
+                            from trade.manage.adaptive_time_stop import _extend_cap_for_engine
                             _lengthen_cap_d6 = int(_native_hold_d6) + max(
                                 0, int(_extend_cap_for_engine(getattr(position, "signal_engine", "") or "")))
                         except Exception:  # noqa: BLE001 — 캡 산출 실패=연장 금지(보수)
@@ -664,7 +664,7 @@ class PositionMonitor:
                 # archetype별 출구 cohort 토대. 자체 try/except fail-soft(이후 TIME_STOP/BE/chandelier 절대 미차단).
                 # 입력(_fav_r·time_stop_max_hold·_ats_native·max_favorable_r)은 위 TIME_STOP 블록서 이미 산출됨.
                 try:
-                    from engine.manage.manage.exit_route_prior import would_manage_route as _wmr_fn
+                    from trade.manage.exit_route_prior import would_manage_route as _wmr_fn
                     _wmr_native = _ats_native if _ats_native is not None else time_stop_max_hold
                     _wmr_trend = (trend_by_symbol or {}).get(symbol)
                     _wmr_aligned = None
@@ -719,7 +719,7 @@ class PositionMonitor:
                 # _freeze 면 skip(부정확 좌표).
                 if not _freeze:
                     try:
-                        from engine.manage.manage.tp_downward import (
+                        from trade.manage.tp_downward import (
                             evaluate_tp_downward, tp_downward_enabled,
                         )
                         if tp_downward_enabled():
@@ -822,7 +822,7 @@ class PositionMonitor:
                 # 입력(hold_minutes·max_favorable_r·_fav_r·tp1_hit)은 위 TIME_STOP/MFE-peak 블록서 이미 산출.
                 # 전량청산(_close_full)이라 포지션당 1회 자연 보장. fail-soft(이후 BE-R/SL/TIME_STOP 무영향).
                 try:
-                    from engine.manage.manage.early_loss_cut import (
+                    from trade.manage.early_loss_cut import (
                         early_loss_cut_enabled, should_early_loss_cut,
                     )
                     if not _sl_hit_now and not _freeze and early_loss_cut_enabled() and should_early_loss_cut(
@@ -858,7 +858,7 @@ class PositionMonitor:
                 # +R multiple 도달 시 SL을 entry로 옮겨 손익 역전 방어.
                 # default OFF (CRYPTO_BREAKEVEN_R_ENABLED). idempotent (be_moved_by_r flag).
                 try:
-                    from engine.manage.manage.breakeven_r import apply_breakeven_r
+                    from trade.manage.breakeven_r import apply_breakeven_r
                     if not _freeze and apply_breakeven_r(position, mark):  # H2: divergent tick freeze(testnet 튐 SL ratchet 금지)
                         direction = "롱" if is_long else "숏"
                         actions.append(
@@ -944,7 +944,7 @@ class PositionMonitor:
                 # TP1 전 + favorable_r≥trigger 면 **최근 스윙로우(구조 지지선) ∓ ATR버퍼**로 ratchet 트레일
                 # → 중간이익 잠금(구 mark-추종 "팍 쪼임" 삭제). candles_by_symbol(15m) 공급. early-guard 일관·단방향.
                 try:
-                    from engine.manage.manage.pre_tp_profit_trail import apply_pre_tp_profit_trail
+                    from trade.manage.pre_tp_profit_trail import apply_pre_tp_profit_trail
                     _ptt_atr = atr_by_symbol.get(symbol) if atr_by_symbol is not None else None
                     _ptt_candles = candles_by_symbol.get(symbol) if candles_by_symbol is not None else None
                     _old_ptt_sl = position.stop_loss
@@ -955,9 +955,9 @@ class PositionMonitor:
                     # 무관). EXHAUSTION(giveback>cap)엔 defer 안 함=트레일 정상 이익잠금. codex_required(SL 경로).
                     _ptd_defer = False
                     try:
-                        from engine.manage.manage import pre_tp_trail_defer as _ptd
+                        from trade.manage import pre_tp_trail_defer as _ptd
                         if _ptd.is_enabled() and not _freeze:
-                            from engine.manage.manage.breakeven_r import compute_r_multiple as _ptd_crm
+                            from trade.manage.breakeven_r import compute_r_multiple as _ptd_crm
                             try:
                                 _ptd_fav = _ptd_crm(position, mark)
                             except Exception:  # noqa: BLE001 — R 실패는 None(보수=defer 안 함)
@@ -1005,12 +1005,12 @@ class PositionMonitor:
                 # (위험 아님) — ATR-노이즈컷은 피하되 profit floor 는 확보. Stage-2 cohort 로 결합효과 검증.
                 if not _freeze:
                     try:
-                        from engine.manage.manage.pre_tp_giveback import evaluate_giveback
+                        from trade.manage.pre_tp_giveback import evaluate_giveback
                         _gb_dec = evaluate_giveback(
                             position, mark, getattr(position, "max_favorable_r", None), _fav_r
                         )
                         if _gb_dec.action == "RATCHET":
-                            from engine.manage.manage.chandelier_stop import (
+                            from trade.manage.chandelier_stop import (
                                 update_position_sl_ratchet,
                             )
                             _old_gb_sl = position.stop_loss
@@ -1094,7 +1094,7 @@ class PositionMonitor:
                 # old-TP2 hit attribution 을 숨기지 않도록(due 면 TP2 hit 이 정확한 청산).
                 if not time_stop_due and not _freeze:  # H2: divergent tick freeze(TP2 reanchor)
                     try:
-                        from engine.manage.manage.dynamic_tp_reanchor import apply_dynamic_tp2_reanchor
+                        from trade.manage.dynamic_tp_reanchor import apply_dynamic_tp2_reanchor
                         _re_atr = atr_by_symbol.get(symbol) if atr_by_symbol is not None else None
                         _re_trend = (trend_by_symbol or {}).get(symbol)
                         _re = apply_dynamic_tp2_reanchor(
@@ -1168,11 +1168,11 @@ class PositionMonitor:
                     # 쓰면 fee_offset 지배(타이트 스톱<0.5%) 구간을 못 막아 오염 잔존 → be_offset_r 로 완결.
                     # 그 구간은 기존 전량 TIME_STOP(정직 라벨) 유지 — 부분전환 편익은 fav_r > BE도달R 에서만.
                     try:
-                        from engine.manage.manage.breakeven_r import be_offset_r as _be_offset_r
+                        from trade.manage.breakeven_r import be_offset_r as _be_offset_r
                         _ts_partial_floor = _be_offset_r(position)
                         if not math.isfinite(_ts_partial_floor) or _ts_partial_floor <= 0:
                             # risk_dist 미상 등 → be_buffer_r(r_offset) 로 폴백(최소 0.2R 보장, 구 거동 하한).
-                            from engine.manage.manage.breakeven_r import be_buffer_r as _be_buffer_r
+                            from trade.manage.breakeven_r import be_buffer_r as _be_buffer_r
                             _ts_partial_floor = _be_buffer_r()
                     except Exception:  # noqa: BLE001 — 접근자 실패 시 보수(구 전량컷 측)
                         _ts_partial_floor = float("inf")
@@ -1195,7 +1195,7 @@ class PositionMonitor:
                             # SL→BE ratchet(재사용) — remainder 를 최소 본전에 lock(sub-trigger 이익이
                             # 원 SL 로 되돌아 손실 전환하는 것 차단). ratchet_breakeven_stop = 보호방향 only.
                             try:
-                                from engine.manage.manage.breakeven_r import ratchet_breakeven_stop
+                                from trade.manage.breakeven_r import ratchet_breakeven_stop
                                 _ts_be_sl = ratchet_breakeven_stop(position)
                             except Exception as exc:  # noqa: BLE001
                                 logger.warning("time_stop partial breakeven precompute failed %s: %s", symbol, exc)
@@ -1285,7 +1285,7 @@ class PositionMonitor:
                         # off/observe → 무변경. 라이브 partial 경로(여기)에만 적용 — standalone
                         # apply_partial_tp1 은 미사용(double-scale 방지). 현재 vol_state.
                         try:
-                            from engine.manage.manage.partial_exit import apply_vol_state_to_partial_pct
+                            from trade.manage.partial_exit import apply_vol_state_to_partial_pct
                             _pvs = (vol_state_by_symbol.get(symbol)
                                     if vol_state_by_symbol is not None else None)
                             tp1_ratio = apply_vol_state_to_partial_pct(tp1_ratio, _pvs)
@@ -1308,7 +1308,7 @@ class PositionMonitor:
                         # 실패 시 SL 조기 타이트닝 방지). broker 가 체결 성공 시 lock 안에서 qty/flag
                         # 와 함께 원자 적용·영속 → crash 후 'tp1_hit=True + old SL' 유실 차단.
                         try:
-                            from engine.manage.manage.breakeven_r import ratchet_breakeven_stop
+                            from trade.manage.breakeven_r import ratchet_breakeven_stop
                             _be_sl = ratchet_breakeven_stop(position)
                         except Exception as exc:  # noqa: BLE001
                             logger.warning("tp1 breakeven ratchet precompute failed %s: %s", symbol, exc)
@@ -1429,7 +1429,7 @@ class PositionMonitor:
                 # SSOT=evaluate_addon(구 check_pyramid %-트리거 폐기=이원화 제거). rebound=주 트리거,
                 # trend/news=게이트. evaluate_addon 이 R·persona·SL-raise·total cap 결정.
                 try:
-                    from engine.manage.manage.pyramiding_engine import (
+                    from trade.manage.pyramiding_engine import (
                         is_addon_enabled, evaluate_addon, is_rebound_confirmed,
                     )
                     addon_enabled = is_addon_enabled()
@@ -1467,7 +1467,7 @@ class PositionMonitor:
                         # SL-raise(evaluate_addon: 직전 평단으로 상향, no-retreat 락) — 구 check_pyramid
                         # 엔 없던 안전(researcher latent_coupling 봉합). 추매 후 평단 이동분 반영.
                         if _addon is not None and _addon.new_stop_loss is not None:
-                            from engine.manage.manage.chandelier_stop import update_position_sl_ratchet
+                            from trade.manage.chandelier_stop import update_position_sl_ratchet
                             update_position_sl_ratchet(position, _addon.new_stop_loss)
                         # ⭐ Grok 모델-독립 검수 S1(2026-07-09): pyramid_legs 증가·SL-raise 를 재영속
                         # (scan IMP-353 대칭). 누락 시 재시작 전 disk=legs undercount+SL unraised → 재기동 후

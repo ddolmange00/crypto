@@ -499,7 +499,7 @@ def _ws_kline_consumer() -> None:
         # 수행 → 관리되면 자동 해제. default ON(CRYPTO_WS_ORPHAN_ENTRY_BLOCK), OFF 시 기존 동작.
         if broker is not None:
             try:
-                from engine.manage.manage.position_adopter import (
+                from trade.manage.position_adopter import (
                     find_orphan_position_symbols,
                     is_entry_block_on_orphan_enabled,
                 )
@@ -653,7 +653,7 @@ def route_fast_path_signal_to_scenario(signal: Any) -> bool:
     # orphan 진입차단 (scan/WS-scalp 불변식 — 미관리 orphan 위 신규진입 방지).
     if broker is not None:
         try:
-            from engine.manage.manage.position_adopter import (
+            from trade.manage.position_adopter import (
                 find_orphan_position_symbols,
                 is_entry_block_on_orphan_enabled,
             )

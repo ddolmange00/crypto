@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 import pytest
 
 from engine.execute.execution.base import Position, PositionSide, TradeStyle
-from engine.execute.execution.chandelier_stop import (
+from trade.manage.chandelier_stop import (
     apply_chandelier_trailing, _apply_vol_state_to_mult,
 )
 from trade.entry.threshold_resolver import chandelier_vol_factor

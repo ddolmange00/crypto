@@ -30,7 +30,7 @@ from engine.execute.execution.base import Position, PositionSide
 
 def test_imp119_compute_be_offset_raw_explicit_disabled(monkeypatch):
     monkeypatch.setenv("CRYPTO_BREAKEVEN_FEE_AWARE_ENABLED", "0")
-    from engine.execute.execution.breakeven_r import compute_be_offset_raw
+    from trade.manage.breakeven_r import compute_be_offset_raw
 
     # OFF → 0.0 always (legacy entry preserved in simulator)
     assert compute_be_offset_raw(100.0, 98.0) == 0.0
@@ -42,7 +42,7 @@ def test_imp119_compute_be_offset_raw_with_explicit_fee(monkeypatch):
     monkeypatch.delenv("CRYPTO_BREAKEVEN_BUFFER_R", raising=False)
     monkeypatch.delenv("CRYPTO_BREAKEVEN_FEE_BUFFER_MULT", raising=False)
     monkeypatch.delenv("SLIPPAGE_BPS", raising=False)
-    from engine.execute.execution.breakeven_r import compute_be_offset_raw
+    from trade.manage.breakeven_r import compute_be_offset_raw
 
     # entry=100, sl=98, risk=2; fee_rate explicit=0.001 (=0.1%)
     # fee_pct = 2·0.001 + 2·(1bps/10000) = 0.0022; fee_offset = 0.0022·100·1.0 = 0.22
@@ -142,7 +142,7 @@ def _make_pos(side: PositionSide = PositionSide.LONG, entry: float = 100.0,
 
 def test_imp121_dynamic_mult_explicit_off(monkeypatch):
     monkeypatch.setenv("CRYPTO_TRAIL_DYNAMIC_MULT_ENABLED", "0")
-    from engine.execute.execution.chandelier_stop import dynamic_mult_enabled, resolve_position_mult
+    from trade.manage.chandelier_stop import dynamic_mult_enabled, resolve_position_mult
 
     p = _make_pos()
     p.trail_atr_mult = 1.0  # LLM set, but explicit toggle OFF
@@ -152,7 +152,7 @@ def test_imp121_dynamic_mult_explicit_off(monkeypatch):
 
 def test_imp121_dynamic_mult_uses_position_attr(monkeypatch):
     monkeypatch.setenv("CRYPTO_TRAIL_DYNAMIC_MULT_ENABLED", "1")
-    from engine.execute.execution.chandelier_stop import resolve_position_mult
+    from trade.manage.chandelier_stop import resolve_position_mult
 
     p = _make_pos()
     p.trail_atr_mult = 1.5
@@ -164,7 +164,7 @@ def test_imp121_dynamic_mult_clamped_to_bound(monkeypatch):
     monkeypatch.setenv("CRYPTO_TRAIL_DYNAMIC_MULT_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_TRAIL_MULT_MIN", "1.0")
     monkeypatch.setenv("CRYPTO_TRAIL_MULT_MAX", "4.0")
-    from engine.execute.execution.chandelier_stop import resolve_position_mult
+    from trade.manage.chandelier_stop import resolve_position_mult
 
     p = _make_pos()
     # LLM tried 10.0 — clamp to 4.0
@@ -177,7 +177,7 @@ def test_imp121_dynamic_mult_clamped_to_bound(monkeypatch):
 
 def test_imp121_dynamic_mult_falls_back_on_invalid(monkeypatch):
     monkeypatch.setenv("CRYPTO_TRAIL_DYNAMIC_MULT_ENABLED", "1")
-    from engine.execute.execution.chandelier_stop import resolve_position_mult
+    from trade.manage.chandelier_stop import resolve_position_mult
 
     p = _make_pos()
     p.trail_atr_mult = None
@@ -391,7 +391,7 @@ def _candles(values, base_ts: datetime, step_min: int):
 
 def test_imp123_mtf_blend_default_off(monkeypatch):
     monkeypatch.delenv("CRYPTO_PERSONA_MTF_BLEND_ENABLED", raising=False)
-    from engine.execute.execution.persona_classifier import _compute_atr_mtf_blend
+    from trade.manage.persona_classifier import _compute_atr_mtf_blend
 
     snap = SimpleNamespace(candles_1h=_candles([100] * 20, datetime.now(timezone.utc), 60))
     # OFF → return atr_15m unchanged
@@ -401,7 +401,7 @@ def test_imp123_mtf_blend_default_off(monkeypatch):
 def test_imp123_mtf_blend_lifts_squeeze_atr(monkeypatch):
     monkeypatch.setenv("CRYPTO_PERSONA_MTF_BLEND_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_PERSONA_MTF_BLEND_FACTOR", "0.25")
-    from engine.execute.execution.persona_classifier import _compute_atr_mtf_blend
+    from trade.manage.persona_classifier import _compute_atr_mtf_blend
 
     # 1h candle close oscillates wider → ATR_1h ~= 2
     closes_1h = [100 + (i % 2) * 4 for i in range(20)]  # alternating ±4
@@ -416,7 +416,7 @@ def test_imp123_mtf_blend_lifts_squeeze_atr(monkeypatch):
 def test_imp123_mtf_blend_keeps_15m_when_15m_already_larger(monkeypatch):
     monkeypatch.setenv("CRYPTO_PERSONA_MTF_BLEND_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_PERSONA_MTF_BLEND_FACTOR", "0.25")
-    from engine.execute.execution.persona_classifier import _compute_atr_mtf_blend
+    from trade.manage.persona_classifier import _compute_atr_mtf_blend
 
     snap = SimpleNamespace(
         candles_1h=_candles([100, 100.5, 100, 100.5] * 5, datetime.now(timezone.utc), 60),
@@ -427,7 +427,7 @@ def test_imp123_mtf_blend_keeps_15m_when_15m_already_larger(monkeypatch):
 
 def test_imp123_mtf_blend_safe_when_1h_missing(monkeypatch):
     monkeypatch.setenv("CRYPTO_PERSONA_MTF_BLEND_ENABLED", "1")
-    from engine.execute.execution.persona_classifier import _compute_atr_mtf_blend
+    from trade.manage.persona_classifier import _compute_atr_mtf_blend
 
     snap = SimpleNamespace(candles_1h=())  # empty
     assert _compute_atr_mtf_blend(snap, atr_15m=0.5, atr_period=14) == 0.5

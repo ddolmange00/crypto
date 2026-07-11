@@ -480,7 +480,7 @@ class ActionExecutor:
             # IMP-286: 조기 SL 조임 가드 — 진입 직후(min_hold 전) + 우호이동 부족 시 차단.
             # _dispatch 엔 live mark 없음 → mark=entry(우호 0 가정)로 hold-time 게이트 동작(보수).
             try:
-                from engine.manage.manage.stop_tighten_guard import allow_sl_tighten
+                from trade.manage.stop_tighten_guard import allow_sl_tighten
                 _mark = params.get("mark") or params.get("current_price") \
                     or getattr(position, "entry_price", None) or 0.0
                 _ok, _why = allow_sl_tighten(position, float(new_sl), float(_mark))
@@ -635,7 +635,7 @@ class ActionExecutor:
 
         current_price: 검증된 live mark — ADD_PARTIAL 의 new_sl wrong-side 가드(S1)에 사용."""
         from engine.execute.execution.base import OrderRequest, OrderSide, OrderType, PositionSide
-        from engine.manage.manage.pyramiding_engine import is_addon_enabled
+        from trade.manage.pyramiding_engine import is_addon_enabled
         # S4: position.trade_style 은 TradeStyle enum — str(enum)='TradeStyle.DAY' 라 broker 경계에서
         # coerce 가 invalid→scalp 로 변질(day/swing 유실, Codex S2). .value 추출하는 coerce_to_valid_style 사용.
         from trade.entry.trade_style_policy import coerce_to_valid_style
@@ -733,7 +733,7 @@ class ActionExecutor:
                     # SL 만 미적용(기존 SL 유지)하고 add-on 주문 자체는 진행. (mark=live 가용)
                     _sl_guard_ok = True
                     try:
-                        from engine.manage.manage.stop_tighten_guard import allow_sl_tighten
+                        from trade.manage.stop_tighten_guard import allow_sl_tighten
                         _sl_guard_ok, _ = allow_sl_tighten(position, new_sl, mark)
                     except Exception:  # noqa: BLE001 — 가드 실패는 간섭 안 함
                         _sl_guard_ok = True

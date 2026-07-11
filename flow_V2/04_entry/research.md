@@ -128,3 +128,12 @@ basis: [whitepaper/04_entry.md, trade/strategy/DESIGN.md, flow_V2/README.md]
 8. wrapper 중복 5~6파일.
 9. count 캡 5종 마스터 OFF 뒤 잔존 — dead 판정 필요(G16이 실효 대체).
 10. Tier1Dispatcher 라이브 인스턴스화 0건 — 삭제 후보.
+
+## §C. E3 선행 실측 — fee_edge→cost_R flip replay (opus 분석, 2026-07-12)
+
+- **⭐구조 등가 발견:** fee_edge `breakeven_wr=(risk+cost)/(reward+risk)`(fee_edge_gate.py:112, cost=2·fee+**slippage 0.0005**)와 신 EV의 `(1+cost_R)/(RR+1)`은 **동일량** — 두 게이트는 같은 값을 다른 임계(실효 0.55[GATE_MODE=data_gen 3단] vs p̂)와 비교할 뿐. flip = 임계차 + cost 구성차로 결정.
+- **⭐백서 공식의 slippage 누락 = 무음 완화:** 백서 cost_R(2·fee+funding·hold) 그대로면 revert 계열 BLOCK→PASS 14,647/27,590(53% 개방, 사후 net-R mean −0.547R = 전부 −EV 개방). **slippage 포함 시** revert = 실효 fee_edge와 near-parity(경계 32건), filled 251건 = 일방 stricter-superset(BP=0, trend p̂ 0.505 조임 누적 −1.91R 회피).
+- **경계 대칭 확인:** div0·wrong-side·degenerate = 양 게이트 모두 fail-CLOSED(안전). fee 소스 = settings.fee_rate 0.0004 왕복 0.08% 동일 승계(parity).
+- **판정: 채택 + 필수 조정 3건** — (a) cost_R에 slippage_buffer 0.0005 포함(미반영=기각) (b) funding 항 = `side_sign·funding·settle_교차횟수`(long +/short −, scalp·day=교차 0=funding 0 → §A-3 정합, swing 민감도 +0.70R@elevated·9settle) (c) 문서 lock: E3 차단력은 p̂ 종속 — p̂ un-gate(S1) 해제 전 "EV=유일 차단축" 서술 금지.
+- 정직 한계: shadow 표본=contrarian 3엔진(trend 0건)·전 구간 −EV 시기(net-R 사후검증 편향 — 주근거=구조 등가)·실 funding 스냅샷 부재(문헌 민감도만).
+- 스크립트: scratchpad/e3_flip_replay.py.

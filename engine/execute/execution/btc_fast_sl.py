@@ -80,7 +80,7 @@ def _favorable_move(position: Any, mark: float) -> float:
 def _early_guard_ok(position: Any, candidate_sl: float, mark: float) -> bool:
     """IMP-286: 진입 직후 조기 SL 조임 차단 가드 (fail-soft → 실패시 허용=기존동작)."""
     try:
-        from engine.manage.manage.stop_tighten_guard import allow_sl_tighten
+        from trade.manage.stop_tighten_guard import allow_sl_tighten
         ok, _ = allow_sl_tighten(position, candidate_sl, mark)
         return ok
     except Exception:  # noqa: BLE001

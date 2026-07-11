@@ -44,7 +44,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from engine.execute.execution.base import Position, PositionSide, sl_mutation_lock_enabled
-from engine.manage.manage.persona_classifier import (
+from .persona_classifier import (
     PERSONA_COUNTER_SCALP as _CORE_COUNTER,
     PERSONA_SCALP_BURST as _CORE_BURST,
     PERSONA_SCALP_REVERT as _CORE_REVERT,

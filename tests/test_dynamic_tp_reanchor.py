@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 
 from engine.execute.execution.base import Position, PositionSide
-from engine.execute.execution.dynamic_tp_reanchor import apply_dynamic_tp2_reanchor
+from trade.manage.dynamic_tp_reanchor import apply_dynamic_tp2_reanchor
 
 
 def _pos(side=PositionSide.LONG, entry=100.0, isl=95.0, sl=100.0, tp2=108.0,

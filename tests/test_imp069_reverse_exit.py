@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 import bot
-from engine.execute.execution import reverse_exit as rx
+from trade.manage import reverse_exit as rx
 from engine.execute.execution.base import Position, PositionSide
 
 

@@ -26,8 +26,8 @@ import pytest
 from engine.execute.execution.base import (
     OrderRequest, OrderSide, OrderType, Position, PositionSide,
 )
-from engine.execute.execution.persona_classifier import PERSONA_SWING_TREND
-from engine.execute.execution.pyramiding_engine import evaluate_addon
+from trade.manage.persona_classifier import PERSONA_SWING_TREND
+from trade.manage.pyramiding_engine import evaluate_addon
 from engine.execute.execution.paper_broker import PaperBroker
 from config.settings import Settings
 

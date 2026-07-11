@@ -8,7 +8,7 @@ import importlib
 
 import pytest
 
-import engine.execute.execution.pre_tp_trail_defer as g
+import trade.manage.pre_tp_trail_defer as g
 
 
 @pytest.fixture(autouse=True)

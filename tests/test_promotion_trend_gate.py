@@ -12,7 +12,7 @@ import pytest
 
 from engine.observe.analysis.technical import ema, trend_direction_from_candles
 from engine.execute.execution.base import PositionSide, TradeStyle
-from engine.execute.execution.style_manager import (
+from trade.manage.style_manager import (
     StyleManager,
     require_trend_flip_for_promotion,
 )

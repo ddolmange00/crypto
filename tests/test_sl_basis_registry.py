@@ -96,7 +96,7 @@ def test_persona_router_stamps_native_when_not_applied(monkeypatch):
                       reason="x", engine_name="WyckoffSpring")
     # apply_persona_to_signal 가 (signal, None) 반환하도록 강제 → 미적용
     monkeypatch.setattr(
-        "engine.execute.execution.persona_classifier.apply_persona_to_signal",
+        "trade.manage.persona_classifier.apply_persona_to_signal",
         lambda s, snap: (s, None))
     out = bot._apply_persona_router_to_signal(sig, snapshot=None)
     assert out.sl_basis == "combined:swing+atr"
@@ -116,7 +116,7 @@ def test_persona_router_stamps_persona_atr_when_applied(monkeypatch):
         return routed, "SCALP_BURST"
 
     monkeypatch.setattr(
-        "engine.execute.execution.persona_classifier.apply_persona_to_signal", _fake)
+        "trade.manage.persona_classifier.apply_persona_to_signal", _fake)
     out = bot._apply_persona_router_to_signal(sig, snapshot=None)
     assert out.sl_basis == "persona_atr"
 

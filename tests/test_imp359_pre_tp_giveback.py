@@ -16,7 +16,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from engine.execute.execution.base import Position, PositionSide  # noqa: E402
-from engine.execute.execution import pre_tp_giveback as G  # noqa: E402
+from trade.manage import pre_tp_giveback as G  # noqa: E402
 
 
 def _long(entry=100.0, sl=98.0, tp1_hit=False):

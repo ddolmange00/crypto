@@ -425,7 +425,7 @@ def _run_scan_once_impl() -> Optional[str]:
     # open/close 기록은 여기서 추정해서 쓰지 않는다.
     try:
         if broker is not None and broker.positions:
-            from engine.manage.manage.position_adopter import (
+            from trade.manage.position_adopter import (
                 adopt_orphan_positions,
                 find_orphan_position_symbols,
                 is_apply_enabled as _adoption_apply_enabled,
@@ -954,7 +954,7 @@ def _run_scan_once_impl() -> Optional[str]:
         # = 위 IMP-059 score_delta 변이의 live consumer(signal.analysis_score ≥ min_score 비교). 과거
         # 주석은 "default OFF"로 stale 오기였음 → score 변이 삭제 시 reverse_exit 거동 변화 주의(2026-06-30 교정).
         try:
-            from engine.manage.manage import reverse_exit as _rev
+            from trade.manage import reverse_exit as _rev
             from engine.execute.execution.base import (
                 OrderRequest,
                 OrderSide,
@@ -1058,7 +1058,7 @@ def _run_scan_once_impl() -> Optional[str]:
         # 추매 트리거 시 broker._pyramid_add 발주 + SL raise + 신규 진입 skip.
         # default OFF (env CRYPTO_ADDON_ENABLED=1 활성화).
         try:
-            from engine.manage.manage.pyramiding_engine import evaluate_addon
+            from trade.manage.pyramiding_engine import evaluate_addon
             _existing = _entry_param_existing
             if _existing is not None:
                 # IMP-284 ③-C Slice6: pending leg2(working maker)면 추매 skip(fail-closed) — add-on

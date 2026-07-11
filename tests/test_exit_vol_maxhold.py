@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.execute.execution.triple_barrier import (
+from trade.manage.triple_barrier import (
     apply_vol_state_to_max_hold, _exit_vol_maxhold_enabled,
 )
 from trade.entry.threshold_resolver import max_hold_vol_factor

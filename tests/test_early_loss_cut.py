@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 
-from engine.manage.manage.early_loss_cut import (
+from trade.manage.early_loss_cut import (
     early_loss_cut_enabled,
     should_early_loss_cut,
 )

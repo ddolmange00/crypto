@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from config.settings import Settings
-from engine.execute.execution import triple_barrier as tb
+from trade.manage import triple_barrier as tb
 from engine.execute.execution.base import (
     OrderRequest, OrderSide, Position, PositionSide, TradeStyle,
 )

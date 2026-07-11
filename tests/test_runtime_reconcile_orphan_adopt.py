@@ -21,7 +21,7 @@ from engine.execute.execution.binance_virtual import (
     BinanceFuturesVirtualBroker,
     BinanceVirtualError,
 )
-from engine.execute.execution.position_adopter import (
+from trade.manage.position_adopter import (
     find_orphan_position_symbols,
     is_entry_block_on_orphan_enabled,
 )

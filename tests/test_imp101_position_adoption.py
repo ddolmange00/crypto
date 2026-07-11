@@ -12,7 +12,7 @@ from typing import Tuple
 import pytest
 
 from engine.execute.execution.base import Position, PositionSide
-from engine.execute.execution.position_adopter import (
+from trade.manage.position_adopter import (
     PERSONA_COUNTER_SCALP,
     PERSONA_SCALP_BURST,
     PERSONA_SCALP_REVERT,

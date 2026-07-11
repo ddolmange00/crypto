@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.execute.execution.partial_exit import (
+from trade.manage.partial_exit import (
     apply_vol_state_to_partial_pct, _exit_vol_partial_enabled,
 )
 from trade.entry.threshold_resolver import partial_pct_vol_factor

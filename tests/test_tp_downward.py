@@ -7,7 +7,7 @@
 """
 from __future__ import annotations
 
-from engine.execute.execution.tp_downward import evaluate_tp_downward
+from trade.manage.tp_downward import evaluate_tp_downward
 
 
 def _ev(side="long", mark=105.0, atr=2.0, fav=1.5, peak=1.6, aligned=True, tp1=110.0, tp2=115.0):

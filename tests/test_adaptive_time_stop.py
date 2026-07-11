@@ -7,7 +7,7 @@
 """
 from __future__ import annotations
 
-from engine.execute.execution.adaptive_time_stop import evaluate_time_stop_extension
+from trade.manage.adaptive_time_stop import evaluate_time_stop_extension
 
 
 def _ev(engine="Breakdown", native=60, fav=1.0, peak=1.1, aligned=True, hold=60):

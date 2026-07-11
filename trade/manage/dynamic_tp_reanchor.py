@@ -109,7 +109,7 @@ def apply_dynamic_tp2_reanchor(
     # Codex S2: re-anchor 의 give-back 보호는 Chandelier SL trail 이 담당 → Chandelier OFF 면
     # TP2 만 밀고 보호층이 없어짐 → 전제 붕괴. Chandelier 활성 시에만 재앵커링(self-consistent).
     try:
-        from engine.manage.manage import chandelier_stop as _chand
+        from . import chandelier_stop as _chand
         if not _chand.is_enabled():
             return ReanchorResult(False, getattr(position, "take_profit_2", None), None, "chandelier_off")
     except Exception:  # noqa: BLE001

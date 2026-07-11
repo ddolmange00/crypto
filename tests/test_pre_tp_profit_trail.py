@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.execute.execution.pre_tp_profit_trail import apply_pre_tp_profit_trail
+from trade.manage.pre_tp_profit_trail import apply_pre_tp_profit_trail
 from engine.execute.execution.base import PositionSide
 
 # structural_stop SSOT 상수(테스트 기대값 유도) — CRYPTO_STRUCTURAL_STOP_ATR_BUFFER 기본 0.25.

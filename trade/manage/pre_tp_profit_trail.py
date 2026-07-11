@@ -23,7 +23,7 @@ from __future__ import annotations
 import os
 from typing import Any, Optional
 
-from engine.manage.manage.chandelier_stop import update_position_sl_ratchet
+from .chandelier_stop import update_position_sl_ratchet
 from trade.levels.stops import compute_structural_trail_candidate
 # R3 dedup(2026-06-13): _favorable_r verbatim copy → r_multiples SSOT 위임(inline 동작 정확 보존).
 from engine.execute.execution.r_multiples import favorable_r as _favorable_r
@@ -96,7 +96,7 @@ def apply_pre_tp_profit_trail(
 
     # early-SL-guard 일관성: 조기/우호부족 시 조임 금지 (favorable_r≥trigger 라 통상 통과)
     try:
-        from engine.manage.manage.stop_tighten_guard import allow_sl_tighten
+        from .stop_tighten_guard import allow_sl_tighten
         ok, _ = allow_sl_tighten(position, candidate, mark_f)
         if not ok:
             return False

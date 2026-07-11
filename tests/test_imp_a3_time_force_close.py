@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from engine.execute.execution import triple_barrier as _tb
+from trade.manage import triple_barrier as _tb
 from engine.execute.execution.base import Position, PositionSide, TradeStyle
 
 

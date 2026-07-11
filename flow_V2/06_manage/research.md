@@ -104,7 +104,7 @@ R-multiple scale-out·최적정지(Ekström/MDPI)·불타기 테이퍼 / MAE·MF
 
 ### B-6. 개선 후보 관찰
 
-1. legacy shim 4종(persona_classifier·stop_tighten_guard·reverse_exit·position_adopter — execute 거주 re-export) — 이주 시 삭제+테스트 경로 통일.
+1. legacy shim — §B 조사는 4종으로 기재했으나 **M-A 실측 정정(2026-07-12): 16종**(engine/execute/execution/의 위성 18모듈 전부에 대한 11줄 순수 wrapper, position_monitor shim만 M-B 잔류). M-A에서 16종 전량 삭제+테스트 경로 통일 완료.
 2. partial_exit.apply_partial_tp1 = hot-path dead(monitor는 vol_state 비율만 사용, double-scale 방지 주석 :1286).
 3. style_manager.check_pyramid DEPRECATED + 죽은 config swing_pyramid_pullback_pct(소비 0) — 백서 §2-4-3 "되돌림 트리거 완결" 지정.
 4. **RUNNER/EXHAUSTION 판정 5곳 중복**(adaptive_time_stop·tp_downward·pre_tp_trail_defer·pre_tp_giveback·classify_runner_state 각자 proof_r/giveback env 재계산 → same-tick 모순 가능) — 백서 classify_state 단일 SSOT 교체의 골자.

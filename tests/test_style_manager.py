@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from config.settings import Settings
 from engine.execute.execution.base import Position, PositionSide, TradeStyle
-from engine.execute.execution.style_manager import StyleManager, _SWING_SL_ATR_MULT, _SWING_TP1_RR, _SWING_TP2_RR
+from trade.manage.style_manager import StyleManager, _SWING_SL_ATR_MULT, _SWING_TP1_RR, _SWING_TP2_RR
 
 
 def _make_settings() -> Settings:
@@ -602,7 +602,7 @@ def test_entry_score_survives_disk_restore():
 
 def test_promotion_min_score_inf_nan_guard(monkeypatch):
     """quant REFUTE S3: CRYPTO_PROMOTION_MIN_SCORE=inf/nan/음수 → 0(게이트 무효, int(inf) crash 회피)."""
-    from engine.execute.execution.style_manager import promotion_min_score
+    from trade.manage.style_manager import promotion_min_score
     for bad in ("inf", "-inf", "nan", "-5", "abc", ""):
         monkeypatch.setenv("CRYPTO_PROMOTION_MIN_SCORE", bad)
         assert promotion_min_score() == 0, f"{bad} → 0 방어 실패"

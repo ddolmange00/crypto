@@ -159,7 +159,7 @@ def _apply_persona_router_to_signal(
 ) -> Any:
     """Apply the IMP-087 SL/TP router consistently across entry paths."""
     try:
-        from engine.manage.manage.persona_classifier import apply_persona_to_signal
+        from trade.manage.persona_classifier import apply_persona_to_signal
 
         routed, applied_persona = apply_persona_to_signal(signal, snapshot)
         if applied_persona:

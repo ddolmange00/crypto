@@ -76,8 +76,8 @@ def would_manage_route(
     from engine.execute.execution.exit_profile import (
         resolve_be_trigger_r, resolve_chandelier_mult,
     )
-    from engine.manage.manage.breakeven_r import ratchet_breakeven_stop, trigger_multiple
-    from engine.manage.manage.chandelier_stop import compute_chandelier_sl, get_atr_mult
+    from .breakeven_r import ratchet_breakeven_stop, trigger_multiple
+    from .chandelier_stop import compute_chandelier_sl, get_atr_mult
 
     is_long = position.side == PositionSide.LONG
     side_lc = "long" if is_long else "short"
@@ -108,7 +108,7 @@ def would_manage_route(
     would_time_ext: Optional[bool] = None
     gen_time_ext: Optional[bool] = None
     if native_max_hold is not None:
-        from engine.manage.manage.adaptive_time_stop import evaluate_time_stop_extension
+        from .adaptive_time_stop import evaluate_time_stop_extension
         # S4-b: 여기선 style bound 미적용 — 이 함수는 record-only 로 *archetype vs generic 엔진 라우팅*
         # prior 를 비교하는 게 목적(style 직교). live 경로(position_monitor)만 style cap bound 적용.
         _would = evaluate_time_stop_extension(

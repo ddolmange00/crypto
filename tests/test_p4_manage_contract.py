@@ -1,4 +1,8 @@
-"""P4 Manage layer ownership and legacy execution import parity."""
+"""Manage layer ownership contract (Wave 3 M-A).
+
+위성 관리 모듈은 ``trade.manage.*`` 로 이주됐다. 상태기계 ``position_monitor`` 는
+아직 ``engine.manage.manage`` 잔류(M-B 상태기계 교체 소속). 레거시 execute-path
+re-export 래퍼는 위성에 대해 제거됐다(이중 거주 0)."""
 
 from __future__ import annotations
 
@@ -6,8 +10,8 @@ import importlib
 from pathlib import Path
 
 
-P4_MANAGE_MODULES = (
-    "position_monitor",
+# 위성 = trade.manage.* 로 이주 (M-A). early_loss_cut·exit_route_prior 는 전용 테스트 소유.
+TRADE_MANAGE_SATELLITES = (
     "style_manager",
     "persona_classifier",
     "pyramiding_engine",
@@ -26,65 +30,63 @@ P4_MANAGE_MODULES = (
     "reverse_exit",
 )
 
-
-def test_manage_modules_are_legacy_execution_modules():
-    representative_exports = {
-        "position_monitor": ("PositionMonitor", "PositionUpdate"),
-        "style_manager": ("StyleManager",),
-        "persona_classifier": ("apply_persona_to_signal", "classify_persona"),
-        "pyramiding_engine": ("AddonDecision", "evaluate_addon"),
-        "position_adopter": ("adopt_orphan_positions", "compute_dynamic_levels"),
-        "triple_barrier": ("ExitDecision", "evaluate_triple_barrier"),
-        "chandelier_stop": ("compute_chandelier_sl", "apply_chandelier_trailing"),
-        "breakeven_r": ("compute_r_multiple", "apply_breakeven_r"),
-        "dynamic_tp_reanchor": ("ReanchorResult", "apply_dynamic_tp2_reanchor"),
-        "pre_tp_giveback": ("GivebackDecision", "evaluate_giveback"),
-        "pre_tp_profit_trail": ("apply_pre_tp_profit_trail",),
-        "pre_tp_trail_defer": ("TrailDeferDecision", "evaluate_trail_defer"),
-        "partial_exit": ("ExitAction", "apply_partial_tp1"),
-        "tp_downward": ("TPDownDecision", "evaluate_tp_downward"),
-        "adaptive_time_stop": ("TimeStopDecision", "evaluate_time_stop_extension"),
-        "stop_tighten_guard": ("allow_sl_tighten",),
-        "reverse_exit": ("ReverseExitDecision", "evaluate"),
-    }
-    for name in P4_MANAGE_MODULES:
-        manage_mod = importlib.import_module(f"engine.manage.manage.{name}")
-        legacy_mod = importlib.import_module(f"engine.execute.execution.{name}")
-        assert legacy_mod is manage_mod
-        assert Path(legacy_mod.__file__) == Path(manage_mod.__file__)
-        for export_name in representative_exports[name]:
-            assert getattr(legacy_mod, export_name) is getattr(manage_mod, export_name)
+# position_monitor = 상태기계, engine.manage.manage 잔류 (M-B).
+REPRESENTATIVE_EXPORTS = {
+    "style_manager": ("StyleManager",),
+    "persona_classifier": ("apply_persona_to_signal", "classify_persona"),
+    "pyramiding_engine": ("AddonDecision", "evaluate_addon"),
+    "position_adopter": ("adopt_orphan_positions", "compute_dynamic_levels"),
+    "triple_barrier": ("ExitDecision", "evaluate_triple_barrier"),
+    "chandelier_stop": ("compute_chandelier_sl", "apply_chandelier_trailing"),
+    "breakeven_r": ("compute_r_multiple", "apply_breakeven_r"),
+    "dynamic_tp_reanchor": ("ReanchorResult", "apply_dynamic_tp2_reanchor"),
+    "pre_tp_giveback": ("GivebackDecision", "evaluate_giveback"),
+    "pre_tp_profit_trail": ("apply_pre_tp_profit_trail",),
+    "pre_tp_trail_defer": ("TrailDeferDecision", "evaluate_trail_defer"),
+    "partial_exit": ("apply_vol_state_to_partial_pct", "get_partial_pct"),
+    "tp_downward": ("TPDownDecision", "evaluate_tp_downward"),
+    "adaptive_time_stop": ("TimeStopDecision", "evaluate_time_stop_extension"),
+    "stop_tighten_guard": ("allow_sl_tighten",),
+    "reverse_exit": ("ReverseExitDecision", "evaluate"),
+}
 
 
-def test_core_manage_contract_objects_remain_available():
-    position_monitor = importlib.import_module("engine.manage.manage.position_monitor")
-    style_manager = importlib.import_module("engine.manage.manage.style_manager")
-    persona = importlib.import_module("engine.manage.manage.persona_classifier")
-    pyramiding = importlib.import_module("engine.manage.manage.pyramiding_engine")
-    adopter = importlib.import_module("engine.manage.manage.position_adopter")
-    triple_barrier = importlib.import_module("engine.manage.manage.triple_barrier")
-    chandelier = importlib.import_module("engine.manage.manage.chandelier_stop")
-    breakeven = importlib.import_module("engine.manage.manage.breakeven_r")
-    partial_exit = importlib.import_module("engine.manage.manage.partial_exit")
-    reverse_exit = importlib.import_module("engine.manage.manage.reverse_exit")
-
-    assert hasattr(position_monitor, "PositionMonitor")
-    assert hasattr(position_monitor, "PositionUpdate")
-    assert hasattr(style_manager, "StyleManager")
-    assert hasattr(persona, "apply_persona_to_signal")
-    assert hasattr(pyramiding, "evaluate_addon")
-    assert hasattr(adopter, "adopt_orphan_positions")
-    assert hasattr(triple_barrier, "evaluate_triple_barrier")
-    assert hasattr(chandelier, "apply_chandelier_trailing")
-    assert hasattr(breakeven, "apply_breakeven_r")
-    assert hasattr(partial_exit, "apply_partial_tp1")
-    assert hasattr(reverse_exit, "evaluate")
+def test_satellites_live_in_trade_manage_with_exports():
+    for name in TRADE_MANAGE_SATELLITES:
+        module = importlib.import_module(f"trade.manage.{name}")
+        assert Path(module.__file__).parent.name == "manage"
+        assert Path(module.__file__).parents[1].name == "trade"
+        for export_name in REPRESENTATIVE_EXPORTS[name]:
+            assert hasattr(module, export_name), f"{name}.{export_name} missing"
 
 
-def test_production_callers_use_manage_paths_for_p4_modules():
+def test_position_monitor_stays_in_engine_manage():
+    """상태기계는 M-B 소속 — 아직 engine.manage.manage 잔류."""
+    module = importlib.import_module("engine.manage.manage.position_monitor")
+    assert hasattr(module, "PositionMonitor")
+    assert hasattr(module, "PositionUpdate")
+
+
+def test_legacy_execute_wrappers_removed_for_satellites():
+    """위성에 대한 engine.execute.execution.* re-export 래퍼는 삭제됐다(이중 거주 0)."""
+    for name in TRADE_MANAGE_SATELLITES:
+        try:
+            importlib.import_module(f"engine.execute.execution.{name}")
+        except ModuleNotFoundError:
+            continue
+        raise AssertionError(
+            f"legacy execute-path wrapper engine.execute.execution.{name} still importable"
+        )
+
+
+def test_no_production_caller_uses_legacy_satellite_paths():
+    """프로덕션 소비처는 위성을 trade.manage.* 로만 import — 구경로 잔존 0."""
     root = Path(__file__).resolve().parents[1]
-    banned = tuple(f"engine.execute.execution.{name}" for name in P4_MANAGE_MODULES)
-    banned_from_package = tuple(f"from engine.execute.execution import {name}" for name in P4_MANAGE_MODULES)
+    banned = tuple(
+        f"engine.execute.execution.{name}" for name in TRADE_MANAGE_SATELLITES
+    ) + tuple(
+        f"engine.manage.manage.{name}" for name in TRADE_MANAGE_SATELLITES
+    )
     skipped_parts = {
         ".git",
         ".mypy_cache",
@@ -93,35 +95,13 @@ def test_production_callers_use_manage_paths_for_p4_modules():
         "__pycache__",
         "tests",
     }
-    legacy_wrapper_paths = {
-        root / "engine" / "execute" / "execution" / f"{name}.py" for name in P4_MANAGE_MODULES
-    }
     offenders: list[str] = []
-
     for path in root.rglob("*.py"):
         if any(part in skipped_parts for part in path.parts):
             continue
-        if path in legacy_wrapper_paths:
-            continue
         source = path.read_text()
-        for banned_import in banned + banned_from_package:
+        for banned_import in banned:
             if banned_import in source:
-                offenders.append(f"{path.relative_to(root)} imports {banned_import}")
-
-    assert offenders == []
-
-
-def test_manage_modules_do_not_depend_on_legacy_execution_wrappers():
-    root = Path(__file__).resolve().parents[1]
-    banned = tuple(f"engine.execute.execution.{name}" for name in P4_MANAGE_MODULES)
-    banned_from_package = tuple(f"from engine.execute.execution import {name}" for name in P4_MANAGE_MODULES)
-    offenders: list[str] = []
-
-    for name in P4_MANAGE_MODULES:
-        path = root / "engine" / "manage" / "manage" / f"{name}.py"
-        source = path.read_text()
-        for banned_import in banned + banned_from_package:
-            if banned_import in source:
-                offenders.append(f"{path.relative_to(root)} imports {banned_import}")
+                offenders.append(f"{path.relative_to(root)} references {banned_import}")
 
     assert offenders == []

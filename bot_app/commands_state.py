@@ -321,7 +321,7 @@ def handle_positions(_msg: dict) -> str:
         return (price - entry) / entry * 100 if is_long else (entry - price) / entry * 100
 
     try:
-        from engine.manage.manage.pyramiding_engine import is_addon_enabled as _addon_on
+        from trade.manage.pyramiding_engine import is_addon_enabled as _addon_on
         _addon_enabled = _addon_on()
     except Exception:  # noqa: BLE001
         _addon_enabled = False
@@ -373,7 +373,7 @@ def handle_positions(_msg: dict) -> str:
             _cur_pct_txt = f" ({cur_pct:+.2f}%)" if cur_pct is not None else ""
             upnl_str = f"\n  {upnl_emoji} 미실현: <b>{upnl:+,.2f} USDT</b>{_cur_pct_txt}"
             try:
-                from engine.manage.manage.breakeven_r import compute_r_multiple
+                from trade.manage.breakeven_r import compute_r_multiple
                 r = compute_r_multiple(pos, mark)
                 if r is not None:
                     r_str = f" ({r:+.2f}R)"

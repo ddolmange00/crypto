@@ -6,13 +6,13 @@ from datetime import datetime, timezone
 import pytest
 
 from engine.execute.execution.base import Position, PositionSide
-from engine.execute.execution.persona_classifier import (
+from trade.manage.persona_classifier import (
     PERSONA_COUNTER_SCALP,
     PERSONA_SCALP_BURST,
     PERSONA_SCALP_REVERT,
     PERSONA_SWING_TREND,
 )
-from engine.execute.execution.pyramiding_engine import AddonDecision, evaluate_addon
+from trade.manage.pyramiding_engine import AddonDecision, evaluate_addon
 
 
 def _pos(*, symbol="BTCUSDT", side=PositionSide.LONG, entry=100.0, qty=1.0, initial_qty=1.0,
@@ -43,7 +43,7 @@ def test_disabled_returns_false(monkeypatch):
 
 def test_default_on_2026_07_09(monkeypatch):
     """대표님 2026-07-09 활성: env 미설정 → default ON(is_addon_enabled True)."""
-    from engine.execute.execution.pyramiding_engine import is_addon_enabled
+    from trade.manage.pyramiding_engine import is_addon_enabled
     monkeypatch.delenv("CRYPTO_ADDON_ENABLED", raising=False)
     assert is_addon_enabled() is True
 
@@ -296,39 +296,39 @@ def _ascending_bull_candles():
 
 
 def test_rebound_confirmed_pullback_plus_reversal():
-    from engine.execute.execution.pyramiding_engine import is_rebound_confirmed
+    from trade.manage.pyramiding_engine import is_rebound_confirmed
     pos = _pos()  # long entry100 isl98(risk2); mark102 → cur_r 1.0
     pos.max_favorable_r = 1.5  # retrace = 1.5-1.0 = 0.5 ∈ [0.2,1.0] + 해머 → True
     assert is_rebound_confirmed(pos, mark=102.0, candles=_hammer_candles()) is True
 
 
 def test_rebound_false_at_new_high():
-    from engine.execute.execution.pyramiding_engine import is_rebound_confirmed
+    from trade.manage.pyramiding_engine import is_rebound_confirmed
     pos = _pos(); pos.max_favorable_r = 1.0  # retrace 0 < 0.2 → 되돌림 없음
     assert is_rebound_confirmed(pos, mark=102.0, candles=_hammer_candles()) is False
 
 
 def test_rebound_false_too_deep():
-    from engine.execute.execution.pyramiding_engine import is_rebound_confirmed
+    from trade.manage.pyramiding_engine import is_rebound_confirmed
     pos = _pos(); pos.max_favorable_r = 3.0  # retrace 2.0 > 1.0 → 추세훼손
     assert is_rebound_confirmed(pos, mark=102.0, candles=_hammer_candles()) is False
 
 
 def test_rebound_false_no_reversal_candle():
-    from engine.execute.execution.pyramiding_engine import is_rebound_confirmed
+    from trade.manage.pyramiding_engine import is_rebound_confirmed
     pos = _pos(); pos.max_favorable_r = 1.5  # retrace in band이나 반등캔들 없음
     assert is_rebound_confirmed(pos, mark=102.0, candles=_ascending_bull_candles()) is False
 
 
 def test_rebound_false_no_peak():
-    from engine.execute.execution.pyramiding_engine import is_rebound_confirmed
+    from trade.manage.pyramiding_engine import is_rebound_confirmed
     pos = _pos()  # max_favorable_r 미설정 → None → False
     assert is_rebound_confirmed(pos, mark=102.0, candles=_hammer_candles()) is False
 
 
 def test_rebound_confirmed_short_bearish_reversal():
     """F3(2-lens 보완): short 반등확인 대칭 — 되돌림 후 bearish 반전캔들(슈팅스타) → True."""
-    from engine.execute.execution.pyramiding_engine import is_rebound_confirmed
+    from trade.manage.pyramiding_engine import is_rebound_confirmed
     pos = _pos(side=PositionSide.SHORT, entry=100.0, isl=102.0)  # short risk 2
     pos.max_favorable_r = 1.0  # peak 1.0; mark 99 → cur 0.5 → retrace 0.5 ∈ [0.2,1.0]
     _C = type("C", (), {})

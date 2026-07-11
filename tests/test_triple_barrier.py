@@ -1,4 +1,4 @@
-"""Tests for engine.execute.execution.triple_barrier — Lopez de Prado (2018).
+"""Tests for trade.manage.triple_barrier — Lopez de Prado (2018).
 
 ⭐ 2026-05-23 cranky-wilbur Phase A.
 """
@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from engine.execute.execution.base import Position, PositionSide, TradeStyle
-from engine.execute.execution.triple_barrier import (
+from trade.manage.triple_barrier import (
     evaluate_triple_barrier,
     get_max_hold_minutes,
     is_enabled,

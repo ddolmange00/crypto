@@ -7,7 +7,7 @@ from typing import Tuple
 
 import pytest
 
-from engine.execute.execution.persona_classifier import (
+from trade.manage.persona_classifier import (
     PERSONA_COUNTER_SCALP,
     PERSONA_SCALP_BURST,
     PERSONA_SCALP_REVERT,
