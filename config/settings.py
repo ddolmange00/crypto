@@ -241,7 +241,6 @@ class Settings:
     scalp_to_swing_min_profit_pct: float = 1.5   # 단타→스윙 승격 최소 수익률 (%)
     swing_pyramid_max_legs: int = 2              # 스윙 최대 추매 횟수
     swing_pyramid_profit_pct: float = 1.0        # 추매 트리거 최소 수익률 (%)
-    swing_pyramid_pullback_pct: float = 0.5      # 추매 트리거 풀백 비율 (%)
     swing_pyramid_leg1_qty_pct: float = 0.50     # 1차 추매 수량 비율 (초기 수량 대비)
     swing_pyramid_leg2_qty_pct: float = 0.30     # 2차 추매 수량 비율 (초기 수량 대비)
 
@@ -570,7 +569,6 @@ def load_settings(mode: Optional[str] = None) -> Settings:
         scalp_to_swing_min_profit_pct=_env_float("SCALP_TO_SWING_MIN_PROFIT_PCT", 1.5),
         swing_pyramid_max_legs=_env_int("SWING_PYRAMID_MAX_LEGS", 2),
         swing_pyramid_profit_pct=_env_float("SWING_PYRAMID_PROFIT_PCT", 1.0),
-        swing_pyramid_pullback_pct=_env_float("SWING_PYRAMID_PULLBACK_PCT", 0.5),
         swing_pyramid_leg1_qty_pct=_env_float("SWING_PYRAMID_LEG1_QTY_PCT", 0.50),
         swing_pyramid_leg2_qty_pct=_env_float("SWING_PYRAMID_LEG2_QTY_PCT", 0.30),
         entry_block_utc_hour_start=(

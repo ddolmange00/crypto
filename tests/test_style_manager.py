@@ -431,71 +431,6 @@ def test_promote_guard_default_mode_is_observe(monkeypatch):
     assert pos.pre_promotion_tp1 == 66000.0
 
 
-# ── check_pyramid ─────────────────────────────────────────────────────────────
-
-def test_pyramid_scalp_blocked():
-    """trade_style=scalp → (False, 0.0)."""
-    mgr = StyleManager(_make_settings())
-    pos = _make_long_pos(trade_style="scalp", pyramid_legs=0)
-    result, qty = mgr.check_pyramid(pos, 65000.0 * 1.015)
-    assert result is False
-    assert qty == 0.0
-
-
-def test_pyramid_swing_leg1():
-    """SWING +1.2% → (True, initial_qty * 0.5)."""
-    mgr = StyleManager(_make_settings())
-    pos = _make_long_pos(
-        entry_price=65000.0, trade_style="swing", pyramid_legs=0,
-        quantity=0.10,
-    )
-    mark = 65000.0 * 1.012  # +1.2%, 기준 1.0% 초과
-
-    result, qty = mgr.check_pyramid(pos, mark)
-
-    assert result is True
-    assert abs(qty - 0.10 * 0.50) < 0.0001  # 0.05
-
-
-def test_pyramid_swing_leg2():
-    """pyramid_legs=1 → (True, initial_qty * 0.3)."""
-    mgr = StyleManager(_make_settings())
-    pos = _make_long_pos(
-        entry_price=65000.0, trade_style="swing", pyramid_legs=1,
-        quantity=0.10,
-    )
-    mark = 65000.0 * 1.012
-
-    result, qty = mgr.check_pyramid(pos, mark)
-
-    assert result is True
-    assert abs(qty - 0.10 * 0.30) < 0.0001  # 0.03
-
-
-def test_pyramid_max_reached():
-    """pyramid_legs=2(최대) → (False, 0.0)."""
-    mgr = StyleManager(_make_settings())
-    pos = _make_long_pos(trade_style="swing", pyramid_legs=2, quantity=0.10)
-    mark = 65000.0 * 1.020
-
-    result, qty = mgr.check_pyramid(pos, mark)
-
-    assert result is False
-    assert qty == 0.0
-
-
-def test_pyramid_tp1_hit_blocked():
-    """tp1_hit=True → (False, 0.0)."""
-    mgr = StyleManager(_make_settings())
-    pos = _make_long_pos(trade_style="swing", tp1_hit=True, pyramid_legs=0, quantity=0.10)
-    mark = 65000.0 * 1.020
-
-    result, qty = mgr.check_pyramid(pos, mark)
-
-    assert result is False
-    assert qty == 0.0
-
-
 # ── IMP-374: 승격 secure floor + 최소 R 게이트 ────────────────────────────────
 
 def test_imp374_secure_floor_short(monkeypatch):
@@ -552,7 +487,7 @@ def test_imp374_floor_off_legacy_widen(monkeypatch):
     assert abs(pos.stop_loss - (entry + 1000 * _SWING_SL_ATR_MULT)) < 0.01  # 66500 widen
 
 
-# ── S4-b: DAY tier 도 승격/추매 참여 (구식엔 SCALP/SWING 만 → DAY 영구 방치) ──
+# ── S4-b: DAY tier 도 승격 참여 (구식엔 SCALP/SWING 만 → DAY 영구 방치) ──
 
 def test_s4b_promotion_day_above_threshold():
     """DAY +1.6% + trend aligned → check_promotion=True (구식엔 SCALP 만이라 False 였음)."""
@@ -571,22 +506,6 @@ def test_s4b_promotion_day_promotes_to_swing(monkeypatch):
     pos = _make_long_pos(entry_price=65000.0, stop_loss=64000.0, trade_style="day")
     assert mgr.promote_to_swing(pos, 65000.0 * 1.02) is True
     assert pos.trade_style == TradeStyle.SWING
-
-
-def test_s4b_pyramid_day_eligible():
-    """DAY +1.2% → 추매 (True, qty) (구식엔 SWING 만이라 False 였음)."""
-    mgr = StyleManager(_make_settings())
-    pos = _make_long_pos(entry_price=65000.0, trade_style="day", pyramid_legs=0, quantity=0.10)
-    result, qty = mgr.check_pyramid(pos, 65000.0 * 1.012)
-    assert result is True and qty > 0
-
-
-def test_s4b_scalp_still_blocked_from_pyramid():
-    """SCALP 은 여전히 추매 차단(byte-identical) — DAY 만 추가."""
-    mgr = StyleManager(_make_settings())
-    pos = _make_long_pos(trade_style="scalp", pyramid_legs=0)
-    result, qty = mgr.check_pyramid(pos, 65000.0 * 1.015)
-    assert result is False and qty == 0.0
 
 
 def test_entry_score_survives_disk_restore():

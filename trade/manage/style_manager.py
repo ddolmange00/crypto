@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import math
 import os
-from typing import Optional, Tuple
+from typing import Optional
 
 from engine.execute.execution.base import TradeStyle
 
@@ -359,43 +359,3 @@ class StyleManager:
             position.stop_loss, position.take_profit_1, position.take_profit_2,
         )
         return True
-
-    def check_pyramid(self, position, mark_price: float) -> Tuple[bool, float]:
-        """⚠️ DEPRECATED(2026-07-09): 불타기 결정 SSOT = `pyramiding_engine.evaluate_addon`(대표님 4조건).
-        이 %-profit 트리거는 이원화 제거로 **프로덕션 미호출**(monitor 는 evaluate_addon 사용). 테스트/표시
-        (commands_state swing_pyramid_*)만 잔존 — 후속 정리 대상(S3). 신규 소비 금지.
-
-        추매(불타기) 가능 여부 + 수량 반환.
-
-        S4-b: SWING 뿐 아니라 DAY 도 추매 대상(구식엔 SWING 만이라 DAY 가 추세 추매서 누락). 추매 임계·
-        leg 비율(swing_pyramid_*)은 day 공유(day 전용값은 P5 cohort). 추매는 profit_pct·max_legs 게이트.
-
-        Returns: (should_pyramid, qty)
-        """
-        if position.trade_style not in (TradeStyle.SWING, TradeStyle.DAY):
-            return False, 0.0
-        if position.pyramid_legs >= self._settings.swing_pyramid_max_legs:
-            return False, 0.0
-        if position.tp1_hit:
-            return False, 0.0  # TP1 이미 도달 후 추매 금지
-
-        # 수익률 체크
-        if position.side.value == "long":
-            profit_pct = (mark_price - position.entry_price) / position.entry_price * 100
-        else:
-            profit_pct = (position.entry_price - mark_price) / position.entry_price * 100
-
-        if profit_pct < self._settings.swing_pyramid_profit_pct:
-            return False, 0.0
-
-        # 수량: initial_quantity 대비 leg별 비율 (settings에서 관리)
-        ratios = [
-            self._settings.swing_pyramid_leg1_qty_pct,
-            self._settings.swing_pyramid_leg2_qty_pct,
-        ]
-        ratio = ratios[position.pyramid_legs] if position.pyramid_legs < len(ratios) else 0.20
-        qty = position.initial_quantity * ratio
-        if qty <= 0:
-            return False, 0.0
-
-        return True, qty

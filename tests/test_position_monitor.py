@@ -733,7 +733,7 @@ def test_pyramid_swing_triggers(tmp_path, monkeypatch):
     pos.max_favorable_r = 1.8  # peak 1.8; mark 66200 → cur R ~1.2 → retrace ~0.6 ∈ [0.2,1.0]
 
     # 불타기 SSOT(evaluate_addon) 통합: R≥임계 + **살짝꺾였다 반등확인**(candles 해머 + peak retrace)
-    # → 추매 + SL raise. 구 %-profit(check_pyramid) 트리거 폐기 반영(2026-07-08).
+    # → 추매 + SL raise. 구 %-profit 트리거 폐기 반영(2026-07-08).
     # mark 66200 (slippage 반영 후에도 R>1.0 확보 — 진입가가 slippage 로 65000 위).
     mark = 66200.0
     _C = type("C", (), {})
@@ -759,7 +759,7 @@ def test_pyramid_swing_triggers(tmp_path, monkeypatch):
     refreshed = broker.positions.get("BTCUSDT")
     assert refreshed is not None
     assert refreshed.quantity > 0.10
-    # SL raise(evaluate_addon: 직전 평단으로 상향) — 구 check_pyramid 엔 없던 안전
+    # SL raise(evaluate_addon: 직전 평단으로 상향) — 구 %-profit 트리거엔 없던 안전
     assert refreshed.stop_loss > sl_before
     # ⭐ Grok S1: legs 증가(=1) 후 재영속 발생 확인(누락 시 재시작 후 undercount)
     assert 1 in _saved_legs, f"pyramid_legs 증가 후 재영속 누락 — saved={_saved_legs}"

@@ -1436,7 +1436,7 @@ class PositionMonitor:
                         continue
 
                 # ── 5. 불타기(pyramiding) — 대표님 4조건(수익중+추세건강+뉴스악재차단+살짝꺾였다반등) ──
-                # SSOT=evaluate_addon(구 check_pyramid %-트리거 폐기=이원화 제거). rebound=주 트리거,
+                # SSOT=evaluate_addon(구 %-profit 트리거 폐기=이원화 제거). rebound=주 트리거,
                 # trend/news=게이트. evaluate_addon 이 R·persona·SL-raise·total cap 결정.
                 try:
                     from trade.manage.pyramiding_engine import (
@@ -1474,8 +1474,8 @@ class PositionMonitor:
                     added = self._pyramid_add(symbol, position, mark, pyramid_qty)
                     if added:
                         position.pyramid_legs += 1
-                        # SL-raise(evaluate_addon: 직전 평단으로 상향, no-retreat 락) — 구 check_pyramid
-                        # 엔 없던 안전(researcher latent_coupling 봉합). 추매 후 평단 이동분 반영.
+                        # SL-raise(evaluate_addon: 직전 평단으로 상향, no-retreat 락) — 구 %-profit 트리거엔
+                        # 없던 안전(researcher latent_coupling 봉합). 추매 후 평단 이동분 반영.
                         if _addon is not None and _addon.new_stop_loss is not None:
                             from trade.manage.chandelier_stop import update_position_sl_ratchet
                             update_position_sl_ratchet(position, _addon.new_stop_loss)
