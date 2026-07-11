@@ -14,8 +14,8 @@ import math
 from datetime import datetime, timedelta, timezone
 
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
-from engine.decide.signal import trendline_bounce_signal as tbs
-from engine.decide.signal.trendline_bounce_signal import TrendlineBounceSignalEngine
+from trade.strategy.engines import trendline_bounce_signal as tbs
+from trade.strategy.engines.trendline_bounce_signal import TrendlineBounceSignalEngine
 from trade.levels.sources.trendline import Trendline
 
 _T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)

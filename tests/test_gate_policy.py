@@ -150,7 +150,7 @@ def test_compute_breakeven_wr_degenerate_returns_none():
 # ─── executor end-to-end: data_gen execute 전환이 진입 차단을 해제하는지 ──────
 
 def _signal(entry, tp1, sl, score=85):
-    from engine.decide.signal.trend_pullback import TradeSignal
+    from trade.strategy.engines.trend_pullback import TradeSignal
     return TradeSignal(symbol="BTCUSDT", side="long", entry_price=entry,
                        stop_loss=sl, take_profit_1=tp1, take_profit_2=tp1 + (tp1 - entry),
                        reason="gate-test", analysis_score=score)

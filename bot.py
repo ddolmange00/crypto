@@ -463,7 +463,7 @@ def main() -> None:
     bot = TelegramCommandBot(token, chat_id)
 
     # AlBrooks 2차 진입 메타 엔진 싱글톤 — stop-out 상태 유지를 위해 main에서 1회 생성
-    from engine.decide.signal.al_brooks_second_entry_signal import AlBrooksSecondEntryEngine
+    from trade.strategy.engines.al_brooks_second_entry_signal import AlBrooksSecondEntryEngine
     second_entry_engine_instance = AlBrooksSecondEntryEngine()
     # inner engines는 _run_scan_once() 첫 호출 시 매 스캔마다 attach (엔진 인스턴스 갱신 대응)
     logger.info("AlBrooksSecondEntryEngine initialized")

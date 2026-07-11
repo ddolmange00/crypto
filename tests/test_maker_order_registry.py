@@ -219,7 +219,7 @@ def test_atomic_save_no_tmp_left(tmp_path):
 # ── executor 진입 게이트 통합(maker ON 시 working order 차단) ───────────────
 
 def _make_long_signal():
-    from engine.decide.signal.trend_pullback import TradeSignal
+    from trade.strategy.engines.trend_pullback import TradeSignal
     return TradeSignal(
         symbol="BTCUSDT", side="long", entry_price=100, stop_loss=95,
         take_profit_1=105, take_profit_2=110, reason="test", analysis_score=85,

@@ -152,8 +152,9 @@ def test_active_env_has_no_disallowed_crypto_toggles():
 def test_default_system_values_are_code_defaults_not_env_overrides():
     env = load_env_key_values(Path(".env"))
     # P8: bot.py 의 env-사용 코드가 bot_scan.py 등 bot_*.py 모듈로 분리됨 → 전체 glob 스캔.
+    # W2-S4(2026-07-11): 엔진 is_enabled() env 기본값이 trade/strategy/engines/ 로 물리 이주 → 스캔 대상에 trade/ 추가.
     usages = collect_crypto_env_usages(
-        [*sorted(Path(".").glob("bot*.py")), *sorted(Path("bot_app").glob("*.py")), Path("engine"), Path("config"), Path("scripts")]
+        [*sorted(Path(".").glob("bot*.py")), *sorted(Path("bot_app").glob("*.py")), Path("engine"), Path("config"), Path("scripts"), Path("trade")]
     )
     usage_by_key = {}
     for usage in usages:

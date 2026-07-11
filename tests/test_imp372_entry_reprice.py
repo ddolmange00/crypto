@@ -30,7 +30,7 @@ from engine.learn.review.position_reconstructor import (
 )
 from engine.learn.review.trade_logger import TradeLogger
 from engine.risk.risk.risk_engine import RiskContext, RiskEngine
-from engine.decide.signal.trend_pullback import TradeSignal
+from trade.strategy.engines.trend_pullback import TradeSignal
 
 
 def _sig(side, entry, sl, tp1, tp2, symbol="BTCUSDT", score=85, engine=""):

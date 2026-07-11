@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 
 from config.settings import Settings
 from engine.execute.execution.executor import ExecutionReport
-from engine.decide.signal.trend_pullback import TradeSignal
+from trade.strategy.engines.trend_pullback import TradeSignal
 
 if TYPE_CHECKING:
     from engine.manage.manage.position_monitor import PositionUpdate

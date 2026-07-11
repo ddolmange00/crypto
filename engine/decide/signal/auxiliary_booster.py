@@ -31,7 +31,7 @@ import os
 from typing import List, Optional, Sequence
 
 from engine.observe.scanner.market_data import MarketSnapshot
-from engine.decide.signal.trend_pullback import TradeSignal
+from trade.strategy.engines.trend_pullback import TradeSignal
 
 logger = logging.getLogger(__name__)
 

@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
-from engine.decide.signal.multi_tf.day_5m_signal import Day5mSignalEngine, _supertrend
+from trade.strategy.engines.multi_tf.day_5m_signal import Day5mSignalEngine, _supertrend
 
 
 _NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -87,7 +87,7 @@ def test_bull_supertrend_flip_long():
     candles = _build_st_bull_flip_series()
     snap = _snapshot(candles)
     engine = Day5mSignalEngine()
-    with patch("engine.decide.signal.multi_tf.day_5m_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.multi_tf.day_5m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is not None
@@ -101,7 +101,7 @@ def test_bear_supertrend_flip_short():
     candles = _build_st_bear_flip_series()
     snap = _snapshot(candles)
     engine = Day5mSignalEngine()
-    with patch("engine.decide.signal.multi_tf.day_5m_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.multi_tf.day_5m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60, verdict="ALLOW_SHORT")):
         sig = engine.evaluate(snap)
     assert sig is not None
@@ -117,7 +117,7 @@ def test_volume_below_threshold_rejects_flip():
     candles[-1] = _candle(last.timestamp, last.open, last.high, last.low, last.close, 1000.0)
     snap = _snapshot(candles)
     engine = Day5mSignalEngine()
-    with patch("engine.decide.signal.multi_tf.day_5m_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.multi_tf.day_5m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -133,7 +133,7 @@ def test_no_flip_returns_none():
         candles.append(_candle(ts, p - 0.2, p + 0.3, p - 0.4, p, base_vol))
     snap = _snapshot(candles)
     engine = Day5mSignalEngine()
-    with patch("engine.decide.signal.multi_tf.day_5m_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.multi_tf.day_5m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -143,7 +143,7 @@ def test_block_long_vetos_bull_flip():
     candles = _build_st_bull_flip_series()
     snap = _snapshot(candles)
     engine = Day5mSignalEngine()
-    with patch("engine.decide.signal.multi_tf.day_5m_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.multi_tf.day_5m_signal.analyze_snapshot",
                return_value=_mock_analysis(block_long=True)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -154,7 +154,7 @@ def test_env_flag_disables(monkeypatch):
     monkeypatch.setenv("CRYPTO_DAY_5M_ENABLED", "0")
     snap = _snapshot(candles)
     engine = Day5mSignalEngine()
-    with patch("engine.decide.signal.multi_tf.day_5m_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.multi_tf.day_5m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -167,7 +167,7 @@ def test_imp329_emits_setup_conditions_and_passes_cond_sat():
     candles = _build_st_bull_flip_series()
     snap = _snapshot(candles)
     engine = Day5mSignalEngine()
-    with patch("engine.decide.signal.multi_tf.day_5m_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.multi_tf.day_5m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is not None
@@ -216,7 +216,7 @@ def test_htf_counter_1h_rejects_bull_flip():
     candles = _build_st_bull_flip_series()
     snap = _snapshot_htf(candles, _htf_candles("down"))
     engine = Day5mSignalEngine()
-    with patch("engine.decide.signal.multi_tf.day_5m_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.multi_tf.day_5m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -227,7 +227,7 @@ def test_htf_aligned_1h_allows_bull_flip():
     candles = _build_st_bull_flip_series()
     snap = _snapshot_htf(candles, _htf_candles("up"))
     engine = Day5mSignalEngine()
-    with patch("engine.decide.signal.multi_tf.day_5m_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.multi_tf.day_5m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is not None

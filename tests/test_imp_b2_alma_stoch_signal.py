@@ -9,7 +9,7 @@ import pytest
 
 from engine.observe.analysis.technical import alma, alma_series
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
-from engine.decide.signal.multi_tf.scalp_1m_alma_signal import (
+from trade.strategy.engines.multi_tf.scalp_1m_alma_signal import (
     Scalp1mAlmaSignalEngine,
     is_enabled,
 )
@@ -227,9 +227,9 @@ def test_htf_gate_invoked_and_blocks_in_alma(monkeypatch):
 
     bull = _candles_bull()  # ALMA breakout=True → 게이트 라인 도달 보장
     eng = Scalp1mAlmaSignalEngine()
-    with patch("engine.decide.signal.multi_tf.scalp_1m_alma_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.multi_tf.scalp_1m_alma_signal.analyze_snapshot",
                return_value=_nonblock()), \
-         patch("engine.decide.signal.multi_tf.scalp_1m_alma_signal.htf_trend_bias",
+         patch("trade.strategy.engines.multi_tf.scalp_1m_alma_signal.htf_trend_bias",
                side_effect=_fake_bias):
         sig = eng.evaluate(_snap_htf(bull, _htf_1h("up")))
     assert called["hit"], "HTF 게이트가 Scalp1mAlma evaluate 경로에서 호출되지 않음(배선 누락)"

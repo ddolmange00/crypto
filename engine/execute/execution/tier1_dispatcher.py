@@ -30,20 +30,20 @@ from typing import Awaitable, Callable, Dict, Optional
 
 from engine.execute.execution.executor import ExecutionReport, Executor
 from engine.risk.risk.risk_engine import RiskContext
-from engine.decide.signal.tier1_funding_cliff import (
+from trade.strategy.engines.tier1_funding_cliff import (
     MarkPriceEvent,
     Tier1FundingCliffSignal,
 )
-from engine.decide.signal.tier1_liquidation_reentry import (
+from trade.strategy.engines.tier1_liquidation_reentry import (
     LiquidationEvent,
     Tier1LiquidationReentrySignal,
 )
-from engine.decide.signal.tier1_obi_extreme import (
+from trade.strategy.engines.tier1_obi_extreme import (
     DepthEvent,
     Tier1OBIExtremeSignal,
     TradeFlowSample,
 )
-from engine.decide.signal.trend_pullback import TradeSignal
+from trade.strategy.engines.trend_pullback import TradeSignal
 
 
 logger = logging.getLogger(__name__)

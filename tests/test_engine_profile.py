@@ -342,7 +342,7 @@ def test_measurement_profiles_decoupled_from_gating():
 def test_measurement_helper_keys_match_profiles():
     """emit helper 키 == 측정 프로필 key_conditions → strength 가 0.5 generic fallback 안 됨."""
     import engine.decide.signal.engine_profile as ep
-    from engine.decide.signal.setup_primitives import (
+    from trade.strategy.engines.setup_primitives import (
         crowd_fade_conditions, spot_perp_cvd_conditions,
         max_pain_pin_conditions, mtf_confluence_conditions)
     cf = crowd_fade_conditions(z=3.0, thr=2.0, div=0.4, taker=0.7, side="short")
@@ -360,7 +360,7 @@ def test_measurement_helper_keys_match_profiles():
 
 def test_fade_conditions_sign_correct_by_side():
     """fade 엔진 부호: side 별 taker/perp_chase 가 올바른 방향으로 강해진다(부호 뒤집힘 차단)."""
-    from engine.decide.signal.setup_primitives import crowd_fade_conditions, spot_perp_cvd_conditions
+    from trade.strategy.engines.setup_primitives import crowd_fade_conditions, spot_perp_cvd_conditions
     # CrowdFade short: taker<1 일수록 강 / long: taker>1 일수록 강
     s_strong = crowd_fade_conditions(z=2.0, thr=2.0, div=0.1, taker=0.70, side="short")["taker_aggression"]
     s_weak = crowd_fade_conditions(z=2.0, thr=2.0, div=0.1, taker=0.95, side="short")["taker_aggression"]
@@ -378,7 +378,7 @@ def test_fade_conditions_sign_correct_by_side():
 
 def test_measurement_helpers_denom_guards():
     """env-misconfig 분모(thr/min_oi/pullback_tol/min_rvol/rs denom)=0 → 0.5 fallback(크래시 X)."""
-    from engine.decide.signal.setup_primitives import (
+    from trade.strategy.engines.setup_primitives import (
         crowd_fade_conditions, spot_perp_cvd_conditions,
         max_pain_pin_conditions, mtf_confluence_conditions)
     assert crowd_fade_conditions(z=1.0, thr=0.0, div=0.1, taker=0.9, side="short")["div_zscore_extreme"] == 0.5

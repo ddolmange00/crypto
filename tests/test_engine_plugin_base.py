@@ -7,7 +7,7 @@ import os
 
 import pytest
 
-from engine.decide.signal import base as eng_base
+from trade.strategy.engines import base as eng_base
 
 
 # ── base.py — Protocol & 논리명 resolution ─────────────────────────
@@ -38,7 +38,7 @@ def test_engine_logical_name_priority():
 
 def test_real_engine_conforms_protocol():
     # 실제 엔진(수정 없이) 구조적 적합 — 상속 불요(PEP 544)
-    from engine.decide.signal.fear_greed_signal import FearGreedExtremeEngine
+    from trade.strategy.engines.fear_greed_signal import FearGreedExtremeEngine
     assert isinstance(FearGreedExtremeEngine(), eng_base.SignalEngineProtocol)
     # ⚠️ 현실: 대다수 엔진은 인스턴스/모듈에 engine_name 을 안 노출(논리명은 TradeSignal 에만).
     # → helper 는 안정적 식별자인 클래스명 fallback. 논리명(FearGreedExtreme) 매핑은 registry(P2-2)
@@ -50,7 +50,7 @@ def test_real_engine_conforms_protocol():
 @pytest.fixture()
 def lifecycle(tmp_path, monkeypatch):
     monkeypatch.setenv("CRYPTO_ENGINE_LIFECYCLE_PATH", str(tmp_path / "lc.json"))
-    import engine.decide.signal.engine_lifecycle as lc
+    import trade.strategy.engines.engine_lifecycle as lc
     importlib.reload(lc)
     lc._reset_for_test()
     yield lc
@@ -139,10 +139,10 @@ def test_resolve_logical_name_suffix_strip():
 def test_resolve_logical_name_real_engines():
     """suffix-strip 이 실제 엔진의 논리명(signal engine_name)과 일치하는지 현실 검증."""
     from trade.strategy.registry import resolve_logical_name
-    from engine.decide.signal.fear_greed_signal import FearGreedExtremeEngine
-    from engine.decide.signal.long_short_ratio_signal import LongShortRatioExtremeEngine
-    from engine.decide.signal.trend_pullback import TrendPullbackSignalEngine
-    from engine.decide.signal.breakdown_signal import BreakdownSignalEngine
+    from trade.strategy.engines.fear_greed_signal import FearGreedExtremeEngine
+    from trade.strategy.engines.long_short_ratio_signal import LongShortRatioExtremeEngine
+    from trade.strategy.engines.trend_pullback import TrendPullbackSignalEngine
+    from trade.strategy.engines.breakdown_signal import BreakdownSignalEngine
     assert resolve_logical_name(FearGreedExtremeEngine()) == "FearGreedExtreme"
     assert resolve_logical_name(LongShortRatioExtremeEngine()) == "LongShortRatioExtreme"
     assert resolve_logical_name(TrendPullbackSignalEngine()) == "TrendPullback"
@@ -152,8 +152,8 @@ def test_resolve_logical_name_real_engines():
 def test_resolve_logical_name_irregular_overrides():
     """suffix-strip 이 틀리는 irregular 엔진은 override map 으로 실제 논리명 보장(Codex S2)."""
     from trade.strategy.registry import resolve_logical_name
-    from engine.decide.signal.fvg_signal import FVGSignalEngine
-    from engine.decide.signal.al_brooks_second_entry_signal import AlBrooksSecondEntryEngine
+    from trade.strategy.engines.fvg_signal import FVGSignalEngine
+    from trade.strategy.engines.al_brooks_second_entry_signal import AlBrooksSecondEntryEngine
     assert resolve_logical_name(FVGSignalEngine()) == "FVGSignal"            # strip→FVG 교정
     assert resolve_logical_name(AlBrooksSecondEntryEngine()) == "AlBrooks2ndEntry"  # 교정
 
@@ -254,7 +254,7 @@ def test_plugin_wrapper_resolves_canonical_name_and_excludable(lifecycle):
     래퍼 engine_name = 정식 resolve 규칙과 동일해야 하고, active_subset 이 정식 키로 제외해야 한다."""
     from engine.execute.entry.plugins import EntrySignalPlugin
     from trade.strategy.registry import active_subset, resolve_logical_name
-    from engine.decide.signal.fear_greed_signal import FearGreedExtremeEngine
+    from trade.strategy.engines.fear_greed_signal import FearGreedExtremeEngine
     lc = lifecycle
     wrapper = EntrySignalPlugin(
         plugin_id="FearGreedExtremeEngine",

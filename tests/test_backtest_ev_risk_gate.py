@@ -21,7 +21,7 @@ import pytest
 from engine.infra.backtest import simulator as sim_mod
 from engine.infra.backtest.simulator import BacktestConfig, BacktestSimulator, _kst_date_key
 from engine.observe.scanner.market_data import Candle
-from engine.decide.signal.trend_pullback import TradeSignal
+from trade.strategy.engines.trend_pullback import TradeSignal
 
 
 _START = datetime(2026, 1, 1, tzinfo=timezone.utc)

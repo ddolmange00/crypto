@@ -236,7 +236,7 @@ def test_executor_logs_shadow_without_touching_exchange_or_registry(tmp_path, mo
     from engine.execute.execution.paper_broker import PaperBroker
     from engine.risk.risk.risk_engine import RiskContext, RiskEngine
     from engine.observe.scanner.market_data import MarketSnapshot
-    from engine.decide.signal.trend_pullback import TradeSignal
+    from trade.strategy.engines.trend_pullback import TradeSignal
 
     settings = Settings(paper_order_log=tmp_path / "orders.jsonl").validate()
     broker = PaperBroker(settings)

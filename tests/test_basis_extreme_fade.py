@@ -11,10 +11,10 @@ from unittest.mock import MagicMock, patch
 
 from engine.observe.scanner.binance_live_client import BinanceLiveClient
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
-from engine.decide.signal.basis_extreme_fade_signal import BasisExtremeFadeEngine, is_enabled
+from trade.strategy.engines.basis_extreme_fade_signal import BasisExtremeFadeEngine, is_enabled
 
 _N = datetime(2026, 1, 1, tzinfo=timezone.utc)
-_PATCH = "engine.decide.signal.basis_extreme_fade_signal.analyze_snapshot"
+_PATCH = "trade.strategy.engines.basis_extreme_fade_signal.analyze_snapshot"
 
 
 def _mock_analysis(block_long=False, block_short=False):

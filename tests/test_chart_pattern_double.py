@@ -4,7 +4,7 @@
 """
 from types import SimpleNamespace
 
-from engine.decide.signal.chart_patterns.double_pattern import DoubleBottomEngine, DoubleTopEngine
+from trade.strategy.engines.chart_patterns.double_pattern import DoubleBottomEngine, DoubleTopEngine
 
 
 def _c(close, ts, hi=None, lo=None):

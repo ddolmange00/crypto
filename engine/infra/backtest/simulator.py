@@ -78,35 +78,35 @@ from trade.strategy.scenario.types import (
 )
 import engine.risk.risk.kill_switch as _kill_switch_module
 import engine.decide.signal.score_funnel as _score_funnel_module
-from engine.decide.signal.al_brooks_second_entry_signal import AlBrooksSecondEntryEngine
+from trade.strategy.engines.al_brooks_second_entry_signal import AlBrooksSecondEntryEngine
 from engine.decide.signal.alt_gate import evaluate_alt_gate
-from engine.decide.signal.breakdown_signal import BreakdownSignalEngine
-from engine.decide.signal.cvd_divergence_signal import CVDDivergenceSignalEngine
-from engine.decide.signal.elliott_wave_signal import ElliottWaveSignalEngine
-from engine.decide.signal.fibonacci_pullback_signal import FibonacciPullbackSignalEngine
-from engine.decide.signal.funding_contrarian_signal import FundingContrarianSignalEngine
-from engine.decide.signal.fvg_signal import FVGSignalEngine
-from engine.decide.signal.long_short_ratio_signal import LongShortRatioExtremeEngine
-from engine.decide.signal.crowded_squeeze_signal import CrowdedSqueezeSignalEngine
-from engine.decide.signal.donchian_volume_breakout_signal import DonchianVolumeBreakoutSignalEngine
-from engine.decide.signal.session_range_breakout_signal import SessionRangeBreakoutSignalEngine
-from engine.decide.signal.funding_flow import FundingFlowSignalEngine
+from trade.strategy.engines.breakdown_signal import BreakdownSignalEngine
+from trade.strategy.engines.cvd_divergence_signal import CVDDivergenceSignalEngine
+from trade.strategy.engines.elliott_wave_signal import ElliottWaveSignalEngine
+from trade.strategy.engines.fibonacci_pullback_signal import FibonacciPullbackSignalEngine
+from trade.strategy.engines.funding_contrarian_signal import FundingContrarianSignalEngine
+from trade.strategy.engines.fvg_signal import FVGSignalEngine
+from trade.strategy.engines.long_short_ratio_signal import LongShortRatioExtremeEngine
+from trade.strategy.engines.crowded_squeeze_signal import CrowdedSqueezeSignalEngine
+from trade.strategy.engines.donchian_volume_breakout_signal import DonchianVolumeBreakoutSignalEngine
+from trade.strategy.engines.session_range_breakout_signal import SessionRangeBreakoutSignalEngine
+from trade.strategy.engines.funding_flow import FundingFlowSignalEngine
 from engine.decide.signal.grade import classify_grade
 from engine.execute.execution.trade_style_policy import resolve_trade_style  # TF_STYLE_SR_REDESIGN
-from engine.decide.signal.liquidation_recover import LiquidationRecoverSignalEngine
-from engine.decide.signal.momentum_burst_signal import MomentumBurstSignalEngine
-from engine.decide.signal.trend_pullback import TradeSignal, TrendPullbackSignalEngine
-from engine.decide.signal.volatility_contraction import VolatilityContractionSignalEngine
-from engine.decide.signal.vwap_reclaim_signal import VWAPReclaimSignalEngine
-from engine.decide.signal.wyckoff_spring_signal import WyckoffSpringEngine
-from engine.decide.signal.wyckoff_utad_signal import WyckoffUTADEngine
-from engine.decide.signal.htf_swing_failure_signal import HTFSwingFailureEngine
-from engine.decide.signal.fear_greed_signal import FearGreedExtremeEngine
+from trade.strategy.engines.liquidation_recover import LiquidationRecoverSignalEngine
+from trade.strategy.engines.momentum_burst_signal import MomentumBurstSignalEngine
+from trade.strategy.engines.trend_pullback import TradeSignal, TrendPullbackSignalEngine
+from trade.strategy.engines.volatility_contraction import VolatilityContractionSignalEngine
+from trade.strategy.engines.vwap_reclaim_signal import VWAPReclaimSignalEngine
+from trade.strategy.engines.wyckoff_spring_signal import WyckoffSpringEngine
+from trade.strategy.engines.wyckoff_utad_signal import WyckoffUTADEngine
+from trade.strategy.engines.htf_swing_failure_signal import HTFSwingFailureEngine
+from trade.strategy.engines.fear_greed_signal import FearGreedExtremeEngine
 # IMP-047: Multi-TF 엔진 백테스트 통합 (2026-05-23)
-from engine.decide.signal.multi_tf.scalp_1m_signal import Scalp1mSignalEngine
-from engine.decide.signal.multi_tf.scalp_3m_signal import Scalp3mSignalEngine
-from engine.decide.signal.multi_tf.day_5m_signal import Day5mSignalEngine
-from engine.decide.signal.multi_tf.day_15m_signal import Day15mSignalEngine
+from trade.strategy.engines.multi_tf.scalp_1m_signal import Scalp1mSignalEngine
+from trade.strategy.engines.multi_tf.scalp_3m_signal import Scalp3mSignalEngine
+from trade.strategy.engines.multi_tf.day_5m_signal import Day5mSignalEngine
+from trade.strategy.engines.multi_tf.day_15m_signal import Day15mSignalEngine
 # IMP-B2: 보조 엔진 confluence score boosting (2026-05-23)
 from engine.decide.signal.auxiliary_booster import compute_auxiliary_boost
 

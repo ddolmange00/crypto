@@ -18,7 +18,7 @@ from engine.decide.signal.alt_gate import (
     _get_btc_direction_from_snapshot,
     evaluate_alt_gate,
 )
-from engine.decide.signal.trend_pullback import TradeSignal
+from trade.strategy.engines.trend_pullback import TradeSignal
 
 _NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
 _BASE = 65_000.0

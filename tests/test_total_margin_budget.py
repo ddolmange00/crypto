@@ -124,7 +124,7 @@ import pytest
 
 from engine.execute.execution.executor import Executor
 from engine.execute.execution.paper_broker import PaperBroker
-from engine.decide.signal.trend_pullback import TradeSignal
+from trade.strategy.engines.trend_pullback import TradeSignal
 
 
 def _sizing_settings(tmp_path, total_pct):

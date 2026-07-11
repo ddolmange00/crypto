@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.decide.signal.tier1_obi_extreme import (
+from trade.strategy.engines.tier1_obi_extreme import (
     DepthEvent,
     Tier1OBIExtremeSignal,
     TradeFlowSample,

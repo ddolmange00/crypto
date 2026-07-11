@@ -90,7 +90,7 @@ def test_trade_log_omits_empty_sl_basis(tmp_path):
 def test_persona_router_stamps_native_when_not_applied(monkeypatch):
     """persona 미적용 → signal.sl_basis = 엔진 native."""
     import bot
-    from engine.decide.signal.trend_pullback import TradeSignal
+    from trade.strategy.engines.trend_pullback import TradeSignal
     sig = TradeSignal(symbol="BTCUSDT", side="long", entry_price=70000.0,
                       stop_loss=69000.0, take_profit_1=72000.0, take_profit_2=73000.0,
                       reason="x", engine_name="WyckoffSpring")
@@ -105,7 +105,7 @@ def test_persona_router_stamps_native_when_not_applied(monkeypatch):
 def test_persona_router_stamps_persona_atr_when_applied(monkeypatch):
     """persona 적용(override) → signal.sl_basis = persona_atr (native 아님)."""
     import bot
-    from engine.decide.signal.trend_pullback import TradeSignal
+    from trade.strategy.engines.trend_pullback import TradeSignal
     sig = TradeSignal(symbol="BTCUSDT", side="long", entry_price=70000.0,
                       stop_loss=69000.0, take_profit_1=72000.0, take_profit_2=73000.0,
                       reason="x", engine_name="WyckoffSpring")
@@ -136,7 +136,7 @@ def test_override_basis_disabled(monkeypatch):
 
 
 def _sig(engine="WyckoffSpring", sl_basis="combined:swing+atr"):
-    from engine.decide.signal.trend_pullback import TradeSignal
+    from trade.strategy.engines.trend_pullback import TradeSignal
     return TradeSignal(symbol="BTCUSDT", side="long", entry_price=70000.0,
                        stop_loss=69000.0, take_profit_1=72000.0, take_profit_2=73000.0,
                        reason="x", engine_name=engine, sl_basis=sl_basis)

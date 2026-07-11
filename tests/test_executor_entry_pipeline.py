@@ -7,7 +7,7 @@ from engine.execute.execution.executor import ExecutionReport, Executor
 from engine.execute.execution.paper_broker import PaperBroker
 from engine.risk.risk.risk_engine import RiskContext, RiskEngine
 from engine.decide.signal.grade import GradeDecision
-from engine.decide.signal.trend_pullback import TradeSignal
+from trade.strategy.engines.trend_pullback import TradeSignal
 
 
 def _signal():

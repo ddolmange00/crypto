@@ -2,7 +2,7 @@
 
 레벨 SSOT 수렴 1-c: 4엔진 byte-identical 복붙 → 단일 헬퍼. 부호 정합·극단 보장·None 케이스 lock.
 """
-from engine.decide.signal.setup_primitives import fade_sl_tp
+from trade.strategy.engines.setup_primitives import fade_sl_tp
 
 
 class _C:

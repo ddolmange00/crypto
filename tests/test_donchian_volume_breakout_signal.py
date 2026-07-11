@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
-from engine.decide.signal.donchian_volume_breakout_signal import (
+from trade.strategy.engines.donchian_volume_breakout_signal import (
     DonchianVolumeBreakoutSignalEngine,
     is_enabled,
 )
@@ -114,8 +114,8 @@ def test_long_breakout_requires_prior_channel_close_break_and_volume():
     engine = DonchianVolumeBreakoutSignalEngine(enabled=True, rsi_long_max=101.0)
 
     with (
-        patch("engine.decide.signal.donchian_volume_breakout_signal.analyze_snapshot", return_value=_analysis()),
-        patch("engine.decide.signal.donchian_volume_breakout_signal.calc_rsi", return_value=55.0),
+        patch("trade.strategy.engines.donchian_volume_breakout_signal.analyze_snapshot", return_value=_analysis()),
+        patch("trade.strategy.engines.donchian_volume_breakout_signal.calc_rsi", return_value=55.0),
     ):
         sig = engine.evaluate(_snapshot(direction="long"))
 
@@ -130,8 +130,8 @@ def test_short_breakout_requires_prior_channel_close_break_and_volume():
     engine = DonchianVolumeBreakoutSignalEngine(enabled=True, rsi_short_min=0.0)
 
     with (
-        patch("engine.decide.signal.donchian_volume_breakout_signal.analyze_snapshot", return_value=_analysis()),
-        patch("engine.decide.signal.donchian_volume_breakout_signal.calc_rsi", return_value=45.0),
+        patch("trade.strategy.engines.donchian_volume_breakout_signal.analyze_snapshot", return_value=_analysis()),
+        patch("trade.strategy.engines.donchian_volume_breakout_signal.calc_rsi", return_value=45.0),
     ):
         sig = engine.evaluate(_snapshot(direction="short"))
 
@@ -145,8 +145,8 @@ def test_no_signal_when_volume_does_not_confirm_breakout():
     engine = DonchianVolumeBreakoutSignalEngine(enabled=True, rsi_long_max=101.0)
 
     with (
-        patch("engine.decide.signal.donchian_volume_breakout_signal.analyze_snapshot", return_value=_analysis()),
-        patch("engine.decide.signal.donchian_volume_breakout_signal.calc_rsi", return_value=55.0),
+        patch("trade.strategy.engines.donchian_volume_breakout_signal.analyze_snapshot", return_value=_analysis()),
+        patch("trade.strategy.engines.donchian_volume_breakout_signal.calc_rsi", return_value=55.0),
     ):
         assert engine.evaluate(_snapshot(direction="long", volume=1100.0)) is None
 
@@ -155,8 +155,8 @@ def test_no_signal_when_latest_wicks_but_close_does_not_break_channel():
     engine = DonchianVolumeBreakoutSignalEngine(enabled=True, rsi_long_max=101.0)
 
     with (
-        patch("engine.decide.signal.donchian_volume_breakout_signal.analyze_snapshot", return_value=_analysis()),
-        patch("engine.decide.signal.donchian_volume_breakout_signal.calc_rsi", return_value=55.0),
+        patch("trade.strategy.engines.donchian_volume_breakout_signal.analyze_snapshot", return_value=_analysis()),
+        patch("trade.strategy.engines.donchian_volume_breakout_signal.calc_rsi", return_value=55.0),
     ):
         assert engine.evaluate(_snapshot(direction="long", close_break=False)) is None
 
@@ -166,9 +166,9 @@ def test_confluence_block_is_respected():
 
     with (
         patch(
-            "engine.decide.signal.donchian_volume_breakout_signal.analyze_snapshot",
+            "trade.strategy.engines.donchian_volume_breakout_signal.analyze_snapshot",
             return_value=_analysis(block_long=True),
         ),
-        patch("engine.decide.signal.donchian_volume_breakout_signal.calc_rsi", return_value=55.0),
+        patch("trade.strategy.engines.donchian_volume_breakout_signal.calc_rsi", return_value=55.0),
     ):
         assert engine.evaluate(_snapshot(direction="long")) is None

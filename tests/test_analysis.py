@@ -14,7 +14,7 @@ from engine.observe.analysis.reversal_candle import (
 from engine.observe.analysis.session_risk_schedule import get_session_context
 from engine.observe.analysis.volatility import apply_sltp_multiplier
 from engine.observe.scanner.market_data import Candle, StaticMarketDataClient
-from engine.decide.signal.trend_pullback import TrendPullbackSignalEngine
+from trade.strategy.engines.trend_pullback import TrendPullbackSignalEngine
 
 
 def test_confluence_allows_static_pullback_snapshot():

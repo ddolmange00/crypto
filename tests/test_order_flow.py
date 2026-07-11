@@ -14,7 +14,7 @@ from engine.observe.analysis.order_flow import (
     compute_simple_ofi,
     cvd_values,
 )
-from engine.decide.signal.cvd_divergence_signal import CVDDivergenceSignalEngine
+from trade.strategy.engines.cvd_divergence_signal import CVDDivergenceSignalEngine
 
 
 @dataclass

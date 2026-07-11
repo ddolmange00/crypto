@@ -65,7 +65,7 @@ from engine.risk.risk.seq_quality import (
     decide_entry_mode,
     is_seq_enabled,
 )
-from engine.decide.signal.trend_pullback import TradeSignal
+from trade.strategy.engines.trend_pullback import TradeSignal
 
 
 # ═══════════════════════════════════════════════════════════════════════════

@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
-from engine.decide.signal.multi_tf.scalp_1m_signal import Scalp1mSignalEngine
+from trade.strategy.engines.multi_tf.scalp_1m_signal import Scalp1mSignalEngine
 
 
 _NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -105,7 +105,7 @@ def test_bull_ema_cross_with_volume_and_stoch_long():
 
     snap = _snapshot(candles)
     engine = Scalp1mSignalEngine()
-    with patch("engine.decide.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.multi_tf.scalp_1m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is not None
@@ -127,7 +127,7 @@ def test_bear_ema_cross_with_volume_short():
 
     snap = _snapshot(candles)
     engine = Scalp1mSignalEngine()
-    with patch("engine.decide.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.multi_tf.scalp_1m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=55, verdict="ALLOW_SHORT")):
         sig = engine.evaluate(snap)
     assert sig is not None
@@ -143,7 +143,7 @@ def test_volume_below_threshold_rejected():
 
     snap = _snapshot(candles)
     engine = Scalp1mSignalEngine()
-    with patch("engine.decide.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.multi_tf.scalp_1m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -154,7 +154,7 @@ def test_no_cross_returns_none():
     # Flat series → no EMA cross.
     snap = _snapshot(candles)
     engine = Scalp1mSignalEngine()
-    with patch("engine.decide.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.multi_tf.scalp_1m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -167,7 +167,7 @@ def test_atr_sl_calculation_long():
 
     snap = _snapshot(candles)
     engine = Scalp1mSignalEngine(rr_target=1.5)
-    with patch("engine.decide.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.multi_tf.scalp_1m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is not None
@@ -185,7 +185,7 @@ def test_block_long_vetos_signal():
 
     snap = _snapshot(candles)
     engine = Scalp1mSignalEngine()
-    with patch("engine.decide.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.multi_tf.scalp_1m_signal.analyze_snapshot",
                return_value=_mock_analysis(block_long=True)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -195,7 +195,7 @@ def test_unsupported_symbol_rejected():
     candles = _build_bull_cross_series()
     snap = _snapshot(candles, symbol="DOGEUSDT")
     engine = Scalp1mSignalEngine()
-    with patch("engine.decide.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.multi_tf.scalp_1m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -209,7 +209,7 @@ def test_env_flag_disables(monkeypatch):
 
     snap = _snapshot(candles)
     engine = Scalp1mSignalEngine()
-    with patch("engine.decide.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.multi_tf.scalp_1m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -245,7 +245,7 @@ def _bull_snap_with_htf(direction: str):
 
 
 def test_htf_trend_bias_helper():
-    from engine.decide.signal.multi_tf._common import htf_trend_bias
+    from trade.strategy.engines.multi_tf._common import htf_trend_bias
     assert htf_trend_bias(_htf_candles("up")) == "long"
     assert htf_trend_bias(_htf_candles("down")) == "short"
     assert htf_trend_bias([]) is None                    # 빈 → fail-open
@@ -256,7 +256,7 @@ def test_htf_aligned_1h_allows_long():
     """1h 상승추세 + 1m bull cross = 정렬 → 발화."""
     snap = _bull_snap_with_htf("up")
     engine = Scalp1mSignalEngine()
-    with patch("engine.decide.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.multi_tf.scalp_1m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is not None
@@ -267,7 +267,7 @@ def test_htf_counter_1h_rejects_long():
     """1h 하락추세 + 1m bull cross = 역행 chop 진입 → RC-1 차단."""
     snap = _bull_snap_with_htf("down")
     engine = Scalp1mSignalEngine()
-    with patch("engine.decide.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.multi_tf.scalp_1m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -278,7 +278,7 @@ def test_htf_gate_flag_off_bypasses(monkeypatch):
     monkeypatch.setenv("CRYPTO_LOWTF_HTF_ALIGN_ENABLED", "0")
     snap = _bull_snap_with_htf("down")
     engine = Scalp1mSignalEngine()
-    with patch("engine.decide.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.multi_tf.scalp_1m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is not None
@@ -292,7 +292,7 @@ def test_htf_empty_1h_fail_open():
     candles[-1] = _candle(last.timestamp, last.open, last.high, last.low, last.close, last.volume * 3.0)
     snap = _snapshot_htf(candles, [])
     engine = Scalp1mSignalEngine()
-    with patch("engine.decide.signal.multi_tf.scalp_1m_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.multi_tf.scalp_1m_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is not None

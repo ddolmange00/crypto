@@ -23,7 +23,7 @@ def _sig(engine_name):
 def lifecycle(tmp_path, monkeypatch):
     monkeypatch.setenv("CRYPTO_ENGINE_LIFECYCLE_PATH", str(tmp_path / "lc.json"))
     monkeypatch.delenv("CRYPTO_ENGINE_SHADOW_EXEC_BLOCK_ENABLED", raising=False)
-    import engine.decide.signal.engine_lifecycle as lc
+    import trade.strategy.engines.engine_lifecycle as lc
     importlib.reload(lc)
     lc._reset_for_test()
     # log_shadow_signal 모킹(실 기록 회피)

@@ -21,7 +21,7 @@ from typing import Any, Dict, Optional
 from dataclasses import replace
 from engine.execute.entry.types import EntryPlan
 from trade.strategy.scenario.policy import scenario_min_sl_pct
-from engine.decide.signal.trend_pullback import TradeSignal
+from trade.strategy.engines.trend_pullback import TradeSignal
 
 # TP2 = 구조 TP(다음 반대 zone) 너머 이 비율만큼 확장(추세 연장 여지). 보수.
 _TP2_EXTENSION = 0.5

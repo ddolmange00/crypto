@@ -166,22 +166,22 @@ def _run_scan_once_impl() -> Optional[str]:
     except Exception as _trd_exc:  # noqa: BLE001 — observe, 스캔 흐름 무영향
         logger.debug("tradeability observe skip: %s", _trd_exc)
 
-    from engine.decide.signal.trend_pullback import TrendPullbackSignalEngine
-    from engine.decide.signal.breakdown_signal import BreakdownSignalEngine
-    from engine.decide.signal.volatility_contraction import VolatilityContractionSignalEngine
-    from engine.decide.signal.liquidation_recover import LiquidationRecoverSignalEngine
-    from engine.decide.signal.funding_flow import FundingFlowSignalEngine
-    from engine.decide.signal.fibonacci_pullback_signal import FibonacciPullbackSignalEngine
-    from engine.decide.signal.momentum_burst_signal import MomentumBurstSignalEngine
-    from engine.decide.signal.elliott_wave_signal import ElliottWaveSignalEngine
-    from engine.decide.signal.vwap_reclaim_signal import VWAPReclaimSignalEngine
-    from engine.decide.signal.cvd_divergence_signal import CVDDivergenceSignalEngine
-    from engine.decide.signal.funding_contrarian_signal import FundingContrarianSignalEngine
-    from engine.decide.signal.wyckoff_spring_signal import WyckoffSpringEngine
-    from engine.decide.signal.wyckoff_utad_signal import WyckoffUTADEngine
-    from engine.decide.signal.fvg_signal import FVGSignalEngine
-    from engine.decide.signal.trend_initiation_signal import TrendInitiationSignalEngine
-    from engine.decide.signal.multi_tf import (
+    from trade.strategy.engines.trend_pullback import TrendPullbackSignalEngine
+    from trade.strategy.engines.breakdown_signal import BreakdownSignalEngine
+    from trade.strategy.engines.volatility_contraction import VolatilityContractionSignalEngine
+    from trade.strategy.engines.liquidation_recover import LiquidationRecoverSignalEngine
+    from trade.strategy.engines.funding_flow import FundingFlowSignalEngine
+    from trade.strategy.engines.fibonacci_pullback_signal import FibonacciPullbackSignalEngine
+    from trade.strategy.engines.momentum_burst_signal import MomentumBurstSignalEngine
+    from trade.strategy.engines.elliott_wave_signal import ElliottWaveSignalEngine
+    from trade.strategy.engines.vwap_reclaim_signal import VWAPReclaimSignalEngine
+    from trade.strategy.engines.cvd_divergence_signal import CVDDivergenceSignalEngine
+    from trade.strategy.engines.funding_contrarian_signal import FundingContrarianSignalEngine
+    from trade.strategy.engines.wyckoff_spring_signal import WyckoffSpringEngine
+    from trade.strategy.engines.wyckoff_utad_signal import WyckoffUTADEngine
+    from trade.strategy.engines.fvg_signal import FVGSignalEngine
+    from trade.strategy.engines.trend_initiation_signal import TrendInitiationSignalEngine
+    from trade.strategy.engines.multi_tf import (
         Scalp1mSignalEngine,
         Scalp3mSignalEngine,
         Day5mSignalEngine,

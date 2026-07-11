@@ -48,7 +48,7 @@ def main(argv=None):
                   f"mean={h['net_r_mean']:+.3f} win={wr:>4s}  → {h['recommendation']}")
 
     if args.apply:
-        from engine.decide.signal import engine_lifecycle as lc
+        from trade.strategy.engines import engine_lifecycle as lc
         excl = set(args.exclude)
         applied = []
         for eng, h in health.items():

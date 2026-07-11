@@ -26,9 +26,9 @@ from engine.infra.backtest.simulator import (
     _resolve_context_tfs,
 )
 from engine.observe.scanner.market_data import Candle
-from engine.decide.signal.multi_tf.scalp_1m_signal import Scalp1mSignalEngine
-from engine.decide.signal.multi_tf.scalp_3m_signal import Scalp3mSignalEngine
-from engine.decide.signal.multi_tf.day_5m_signal import Day5mSignalEngine
+from trade.strategy.engines.multi_tf.scalp_1m_signal import Scalp1mSignalEngine
+from trade.strategy.engines.multi_tf.scalp_3m_signal import Scalp3mSignalEngine
+from trade.strategy.engines.multi_tf.day_5m_signal import Day5mSignalEngine
 
 _START = datetime(2026, 1, 1, tzinfo=timezone.utc)
 

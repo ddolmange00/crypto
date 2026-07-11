@@ -6,14 +6,14 @@ from unittest.mock import MagicMock, patch
 
 from trade.levels.sources.key import KeyLevel
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
-from engine.decide.signal.support_dip_long_signal import (
+from trade.strategy.engines.support_dip_long_signal import (
     SupportDipLongEngine,
     _nearest_strong_support,
     is_enabled,
 )
 
 _NOW = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
-_PATCH = "engine.decide.signal.support_dip_long_signal.analyze_snapshot"
+_PATCH = "trade.strategy.engines.support_dip_long_signal.analyze_snapshot"
 
 
 def _mock_analysis(block_long=False, score=50, sltp_mult=1.0, safety_block=False):

@@ -16,7 +16,7 @@ import pytest
 
 from engine.observe.analysis.indicators import keltner_channel
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
-from engine.decide.signal.keltner_rsi_signal import (
+from trade.strategy.engines.keltner_rsi_signal import (
     KeltnerRSISignalEngine,
     is_enabled,
 )

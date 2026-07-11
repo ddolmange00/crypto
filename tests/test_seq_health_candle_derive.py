@@ -129,7 +129,7 @@ def test_observe_block_does_not_mutate_sizing(tmp_path, monkeypatch):
     from engine.execute.execution.executor import Executor
     from engine.execute.execution.paper_broker import PaperBroker
     from engine.risk.risk.risk_engine import RiskContext, RiskEngine
-    from engine.decide.signal.trend_pullback import TradeSignal
+    from trade.strategy.engines.trend_pullback import TradeSignal
 
     class _FakeJournal:
         def __init__(self):

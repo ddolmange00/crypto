@@ -10,11 +10,11 @@ from unittest.mock import MagicMock, patch
 
 from engine.observe.scanner.deribit_skew_client import MaxPainResult
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
-from engine.decide.signal.max_pain_pin_signal import MaxPainPinEngine, is_enabled
+from trade.strategy.engines.max_pain_pin_signal import MaxPainPinEngine, is_enabled
 
 _N = datetime(2026, 1, 1, tzinfo=timezone.utc)
-_AN = "engine.decide.signal.max_pain_pin_signal.analyze_snapshot"
-_CLIENT = "engine.decide.signal.max_pain_pin_signal.get_default_client"
+_AN = "trade.strategy.engines.max_pain_pin_signal.analyze_snapshot"
+_CLIENT = "trade.strategy.engines.max_pain_pin_signal.get_default_client"
 
 
 def _mock_analysis(block_long=False, block_short=False):

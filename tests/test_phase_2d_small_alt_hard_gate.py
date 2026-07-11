@@ -25,7 +25,7 @@ from engine.decide.signal.alt_gate import (
     _is_phase_2d_hard_gate_enabled,
     evaluate_alt_gate,
 )
-from engine.decide.signal.trend_pullback import TradeSignal
+from trade.strategy.engines.trend_pullback import TradeSignal
 
 
 @pytest.fixture(autouse=True)

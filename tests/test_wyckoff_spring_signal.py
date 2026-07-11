@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
-from engine.decide.signal.wyckoff_spring_signal import WyckoffSpringEngine
+from trade.strategy.engines.wyckoff_spring_signal import WyckoffSpringEngine
 
 
 _NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -91,7 +91,7 @@ def test_spring_signal_generated_two_bar_pattern():
     candles = _make_spring_candles()
     snap = _snapshot(candles)
     engine = WyckoffSpringEngine()
-    with patch("engine.decide.signal.wyckoff_spring_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.wyckoff_spring_signal.analyze_snapshot",
                return_value=_mock_analysis(score=55)):
         sig = engine.evaluate(snap)
     assert sig is not None
@@ -106,7 +106,7 @@ def test_spring_signal_same_bar_reclaim():
     candles = _make_spring_candles(same_bar_reclaim=True)
     snap = _snapshot(candles)
     engine = WyckoffSpringEngine()
-    with patch("engine.decide.signal.wyckoff_spring_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.wyckoff_spring_signal.analyze_snapshot",
                return_value=_mock_analysis(score=55)):
         sig = engine.evaluate(snap)
     assert sig is not None
@@ -117,7 +117,7 @@ def test_spring_blocked_no_wick_below_swing_low():
     candles = _make_spring_candles(spring_low=105.0)  # wick stays above swing_low
     snap = _snapshot(candles)
     engine = WyckoffSpringEngine()
-    with patch("engine.decide.signal.wyckoff_spring_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.wyckoff_spring_signal.analyze_snapshot",
                return_value=_mock_analysis(score=55)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -127,7 +127,7 @@ def test_spring_blocked_volume_too_low():
     candles = _make_spring_candles(spring_vol=900.0)  # below 1.5× avg
     snap = _snapshot(candles)
     engine = WyckoffSpringEngine()
-    with patch("engine.decide.signal.wyckoff_spring_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.wyckoff_spring_signal.analyze_snapshot",
                return_value=_mock_analysis(score=55)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -137,7 +137,7 @@ def test_spring_blocked_reclaim_volume_too_high():
     candles = _make_spring_candles(reclaim_vol=3000.0)  # higher than spring_vol
     snap = _snapshot(candles)
     engine = WyckoffSpringEngine()
-    with patch("engine.decide.signal.wyckoff_spring_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.wyckoff_spring_signal.analyze_snapshot",
                return_value=_mock_analysis(score=55)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -147,7 +147,7 @@ def test_spring_blocked_by_analysis_block_long():
     candles = _make_spring_candles()
     snap = _snapshot(candles)
     engine = WyckoffSpringEngine()
-    with patch("engine.decide.signal.wyckoff_spring_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.wyckoff_spring_signal.analyze_snapshot",
                return_value=_mock_analysis(score=55, block_long=True)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -167,7 +167,7 @@ def test_spring_shadow_records_on_directional_block():
     candles = _make_spring_candles()
     snap = _snapshot(candles)
     engine = WyckoffSpringEngine()
-    with patch("engine.decide.signal.wyckoff_spring_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.wyckoff_spring_signal.analyze_snapshot",
                return_value=_clean_analysis(block_long=True)), \
          patch("engine.learn.review.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
          patch.dict("os.environ", {"CRYPTO_REVERSAL_BEAR_BYPASS_SHADOW": "1"}):
@@ -182,7 +182,7 @@ def test_spring_no_shadow_when_safety_block():
     candles = _make_spring_candles()
     snap = _snapshot(candles)
     engine = WyckoffSpringEngine()
-    with patch("engine.decide.signal.wyckoff_spring_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.wyckoff_spring_signal.analyze_snapshot",
                return_value=_clean_analysis(block_long=True, vol_block=True)), \
          patch("engine.learn.review.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
          patch.dict("os.environ", {"CRYPTO_REVERSAL_BEAR_BYPASS_SHADOW": "1"}):
@@ -196,7 +196,7 @@ def test_spring_no_shadow_when_disabled():
     candles = _make_spring_candles()
     snap = _snapshot(candles)
     engine = WyckoffSpringEngine()
-    with patch("engine.decide.signal.wyckoff_spring_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.wyckoff_spring_signal.analyze_snapshot",
                return_value=_clean_analysis(block_long=True)), \
          patch("engine.learn.review.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
          patch.dict("os.environ", {"CRYPTO_REVERSAL_BEAR_BYPASS_SHADOW": "0"}):
@@ -210,7 +210,7 @@ def test_spring_real_path_unchanged_no_record():
     candles = _make_spring_candles()
     snap = _snapshot(candles)
     engine = WyckoffSpringEngine()
-    with patch("engine.decide.signal.wyckoff_spring_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.wyckoff_spring_signal.analyze_snapshot",
                return_value=_clean_analysis(block_long=False)), \
          patch("engine.learn.review.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
          patch.dict("os.environ", {"CRYPTO_REVERSAL_BEAR_BYPASS_SHADOW": "1"}):
@@ -235,7 +235,7 @@ def test_spring_blocked_insufficient_candles():
         candles.append(_candle(ts, 110.0, 111.0, 109.0, 110.0, 1000.0))
     snap = _snapshot(candles)
     engine = WyckoffSpringEngine()
-    with patch("engine.decide.signal.wyckoff_spring_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.wyckoff_spring_signal.analyze_snapshot",
                return_value=_mock_analysis(score=55)):
         sig = engine.evaluate(snap)
     assert sig is None

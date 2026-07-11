@@ -15,7 +15,7 @@ from engine.infra.backtest.engine_presets import resolve_preset
 from engine.learn.review.shadow_runner import log_shadow_signal
 from engine.decide.signal.alt_gate import evaluate_alt_gate
 from engine.decide.signal.multi_tf_confluence import combine_multi_tf_signals
-from engine.decide.signal.trend_pullback import TradeSignal
+from trade.strategy.engines.trend_pullback import TradeSignal
 
 logger = logging.getLogger("crypto.engine.learn.review.shadow_preset_runtime")
 
@@ -79,13 +79,13 @@ def shadow_only_engines_for_preset(preset_name: str) -> list[Any]:
     preset = str(preset_name or "").upper()
     engines: list[Any] = []
     if preset == "SQUEEZE_LAB":
-        from engine.decide.signal.crowded_squeeze_signal import CrowdedSqueezeSignalEngine
-        from engine.decide.signal.long_short_ratio_signal import LongShortRatioExtremeEngine
+        from trade.strategy.engines.crowded_squeeze_signal import CrowdedSqueezeSignalEngine
+        from trade.strategy.engines.long_short_ratio_signal import LongShortRatioExtremeEngine
 
         engines.extend([CrowdedSqueezeSignalEngine(enabled=True), LongShortRatioExtremeEngine()])
     if preset in {"BREAKOUT_LAB", "SESSION_RANGE_LAB"}:
-        from engine.decide.signal.donchian_volume_breakout_signal import DonchianVolumeBreakoutSignalEngine
-        from engine.decide.signal.session_range_breakout_signal import SessionRangeBreakoutSignalEngine
+        from trade.strategy.engines.donchian_volume_breakout_signal import DonchianVolumeBreakoutSignalEngine
+        from trade.strategy.engines.session_range_breakout_signal import SessionRangeBreakoutSignalEngine
 
         engines.extend([
             DonchianVolumeBreakoutSignalEngine(enabled=True),

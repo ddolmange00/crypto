@@ -3,7 +3,7 @@ from urllib.parse import parse_qs
 from config.settings import Settings
 from engine.execute.execution.executor import ExecutionReport
 from engine.infra.notify.telegram import TelegramNotifier
-from engine.decide.signal.trend_pullback import TradeSignal
+from trade.strategy.engines.trend_pullback import TradeSignal
 
 
 def make_signal():

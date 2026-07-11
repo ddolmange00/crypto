@@ -5,7 +5,7 @@ funding 게이트(정본 ±0.00005)·논리명·base 위임·engine_name 치환�
 """
 from types import SimpleNamespace
 
-from engine.decide.signal.long_short_ratio_signal import LongShortRatioFlatFundingEngine
+from trade.strategy.engines.long_short_ratio_signal import LongShortRatioFlatFundingEngine
 from trade.strategy.registry import resolve_logical_name
 
 
@@ -26,7 +26,7 @@ def test_funding_gate_blocks_non_flat():
 def test_funding_flat_delegates_and_renames(monkeypatch):
     e = LongShortRatioFlatFundingEngine()
     # base evaluate 가 신호를 내면, funding_flat 일 때 그 신호를 engine_name 치환해 반환
-    from engine.decide.signal.trend_pullback import TradeSignal
+    from trade.strategy.engines.trend_pullback import TradeSignal
     stub = TradeSignal(
         symbol="ETHUSDT", side="short", entry_price=100.0, stop_loss=101.0,
         take_profit_1=98.5, take_profit_2=97.5, reason="LSR=3.0 극단",

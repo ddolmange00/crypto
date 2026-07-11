@@ -55,13 +55,13 @@ def test_smoke_import_settings():
 
 def test_smoke_import_signal_engines():
     """주요 시그널 엔진 import (TRIPLE_CROWN + ETH_CROWN + SOL_CROWN)."""
-    from engine.decide.signal.elliott_wave_signal import ElliottWaveSignalEngine
-    from engine.decide.signal.momentum_burst_signal import MomentumBurstSignalEngine
-    from engine.decide.signal.breakdown_signal import BreakdownSignalEngine
-    from engine.decide.signal.wyckoff_spring_signal import WyckoffSpringEngine
-    from engine.decide.signal.trend_pullback import TrendPullbackSignalEngine
-    from engine.decide.signal.vwap_reclaim_signal import VWAPReclaimSignalEngine
-    from engine.decide.signal.cvd_divergence_signal import CVDDivergenceSignalEngine
+    from trade.strategy.engines.elliott_wave_signal import ElliottWaveSignalEngine
+    from trade.strategy.engines.momentum_burst_signal import MomentumBurstSignalEngine
+    from trade.strategy.engines.breakdown_signal import BreakdownSignalEngine
+    from trade.strategy.engines.wyckoff_spring_signal import WyckoffSpringEngine
+    from trade.strategy.engines.trend_pullback import TrendPullbackSignalEngine
+    from trade.strategy.engines.vwap_reclaim_signal import VWAPReclaimSignalEngine
+    from trade.strategy.engines.cvd_divergence_signal import CVDDivergenceSignalEngine
     # 인스턴스화 + evaluate 메서드 존재
     for cls in [
         ElliottWaveSignalEngine, MomentumBurstSignalEngine, BreakdownSignalEngine,

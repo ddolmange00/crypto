@@ -18,7 +18,7 @@ from decimal import Decimal
 import pytest
 
 from config.settings import Settings
-from engine.decide.signal.trend_pullback import TradeSignal
+from trade.strategy.engines.trend_pullback import TradeSignal
 from engine.execute.execution.executor import Executor
 from engine.execute.execution.maker_order_registry import (
     INTENT_LADDER_LEG2,

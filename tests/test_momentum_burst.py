@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.decide.signal.momentum_burst_signal import MomentumBurstSignalEngine
+from trade.strategy.engines.momentum_burst_signal import MomentumBurstSignalEngine
 
 
 def test_engine_instantiates():
@@ -82,7 +82,7 @@ def _mom_fire(snap):
     nb.verdict = "ALLOW_LONG"; nb.score = 50; nb.reasons = ()
     nb.volatility = MagicMock(sltp_multiplier=1.0)
     nb.block_long = False; nb.block_short = False
-    mod = "engine.decide.signal.momentum_burst_signal."
+    mod = "trade.strategy.engines.momentum_burst_signal."
     with patch(mod + "analyze_snapshot", return_value=nb), \
          patch(mod + "macd_series", return_value=[mk(hist=-1.0), mk(hist=1.0)]), \
          patch(mod + "stochastic_series",

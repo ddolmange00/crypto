@@ -16,7 +16,7 @@ from engine.execute.entry.signal_registry import (
     evaluate_trade_signals,
 )
 from engine.execute.entry.types import EntryScenario, MarketContext, SignalResult
-from engine.decide.signal.trend_pullback import TradeSignal
+from trade.strategy.engines.trend_pullback import TradeSignal
 
 
 def _trade_signal(

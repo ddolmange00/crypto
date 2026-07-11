@@ -11,11 +11,11 @@ from unittest.mock import MagicMock, patch
 
 from engine.observe.analysis.divergence_baseline import get_cvd_provider
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
-from engine.decide.signal.spot_perp_cvd_signal import SpotPerpCVDEngine, is_enabled
+from trade.strategy.engines.spot_perp_cvd_signal import SpotPerpCVDEngine, is_enabled
 
 _N = datetime(2026, 1, 1, tzinfo=timezone.utc)
-_AN = "engine.decide.signal.spot_perp_cvd_signal.analyze_snapshot"
-_CLIENT = "engine.decide.signal.spot_perp_cvd_signal.get_default_taker_client"
+_AN = "trade.strategy.engines.spot_perp_cvd_signal.analyze_snapshot"
+_CLIENT = "trade.strategy.engines.spot_perp_cvd_signal.get_default_taker_client"
 
 
 def _mock_analysis(block_long=False, block_short=False):

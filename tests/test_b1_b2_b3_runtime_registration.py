@@ -10,12 +10,12 @@ import bot
 import trade.strategy.registry as engine_taxonomy
 from trade.strategy.registry import _CRYPTO_ENTRY_PLUGIN_FLAGS
 from engine.execute.entry.plugins import EntrySignalPlugin
-from engine.decide.signal.crowded_squeeze_signal import CrowdedSqueezeSignalEngine
-from engine.decide.signal.donchian_volume_breakout_signal import DonchianVolumeBreakoutSignalEngine
-from engine.decide.signal.keltner_rsi_signal import KeltnerRSISignalEngine
-from engine.decide.signal.liquidity_gap_signal import LiquidityGapSignalEngine
-from engine.decide.signal.multi_tf.scalp_1m_alma_signal import Scalp1mAlmaSignalEngine
-from engine.decide.signal.session_range_breakout_signal import SessionRangeBreakoutSignalEngine
+from trade.strategy.engines.crowded_squeeze_signal import CrowdedSqueezeSignalEngine
+from trade.strategy.engines.donchian_volume_breakout_signal import DonchianVolumeBreakoutSignalEngine
+from trade.strategy.engines.keltner_rsi_signal import KeltnerRSISignalEngine
+from trade.strategy.engines.liquidity_gap_signal import LiquidityGapSignalEngine
+from trade.strategy.engines.multi_tf.scalp_1m_alma_signal import Scalp1mAlmaSignalEngine
+from trade.strategy.engines.session_range_breakout_signal import SessionRangeBreakoutSignalEngine
 
 
 @pytest.fixture(autouse=True)

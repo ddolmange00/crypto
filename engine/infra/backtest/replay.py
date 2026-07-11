@@ -8,7 +8,7 @@ from typing import Callable, Iterable, List, Optional
 from config.settings import Settings
 from engine.learn.review.trade_journal import TradeJournal
 from engine.observe.scanner.market_data import MarketSnapshot
-from engine.decide.signal.trend_pullback import TradeSignal, TrendPullbackSignalEngine
+from trade.strategy.engines.trend_pullback import TradeSignal, TrendPullbackSignalEngine
 
 
 @dataclass(frozen=True)

@@ -6,11 +6,11 @@ from unittest.mock import MagicMock, patch
 
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
 from engine.observe.analysis.technical import ema_series
-from engine.decide.signal.trend_pullback import TrendPullbackSignalEngine
-from engine.decide.signal.breakdown_signal import BreakdownSignalEngine
-from engine.decide.signal.volatility_contraction import VolatilityContractionSignalEngine
-from engine.decide.signal.liquidation_recover import LiquidationRecoverSignalEngine
-from engine.decide.signal.funding_flow import FundingFlowSignalEngine
+from trade.strategy.engines.trend_pullback import TrendPullbackSignalEngine
+from trade.strategy.engines.breakdown_signal import BreakdownSignalEngine
+from trade.strategy.engines.volatility_contraction import VolatilityContractionSignalEngine
+from trade.strategy.engines.liquidation_recover import LiquidationRecoverSignalEngine
+from trade.strategy.engines.funding_flow import FundingFlowSignalEngine
 
 
 # ── 공통 상수 ─────────────────────────────────────────────────────────────────
@@ -173,7 +173,7 @@ class TestTrendPullbackSignalEngine:
         engine = TrendPullbackSignalEngine(max_funding_rate=0.0005)
 
         with patch(
-            "engine.decide.signal.trend_pullback.analyze_snapshot",
+            "trade.strategy.engines.trend_pullback.analyze_snapshot",
             return_value=_mock_analysis(verdict="ALLOW_LONG", score=60),
         ):
             signal = engine.evaluate(snap)
@@ -199,7 +199,7 @@ class TestTrendPullbackSignalEngine:
         engine = TrendPullbackSignalEngine()
 
         with patch(
-            "engine.decide.signal.trend_pullback.analyze_snapshot",
+            "trade.strategy.engines.trend_pullback.analyze_snapshot",
             return_value=_mock_analysis(verdict="ALLOW_LONG", score=60),
         ):
             signal = engine.evaluate(snap)
@@ -221,7 +221,7 @@ class TestTrendPullbackSignalEngine:
         engine = TrendPullbackSignalEngine(max_funding_rate=0.0005)
 
         with patch(
-            "engine.decide.signal.trend_pullback.analyze_snapshot",
+            "trade.strategy.engines.trend_pullback.analyze_snapshot",
             return_value=_mock_analysis(verdict="ALLOW_LONG", score=60),
         ):
             signal = engine.evaluate(snap)
@@ -249,7 +249,7 @@ class TestBreakdownSignalEngine:
 
         # AVOID는 통과 (BLOCK만 차단)
         with patch(
-            "engine.decide.signal.breakdown_signal.analyze_snapshot",
+            "trade.strategy.engines.breakdown_signal.analyze_snapshot",
             return_value=_mock_analysis(verdict="AVOID", score=40),
         ):
             signal = engine.evaluate(snap)
@@ -274,7 +274,7 @@ class TestBreakdownSignalEngine:
         engine = BreakdownSignalEngine()
 
         with patch(
-            "engine.decide.signal.breakdown_signal.analyze_snapshot",
+            "trade.strategy.engines.breakdown_signal.analyze_snapshot",
             return_value=_mock_analysis(verdict="AVOID", score=40),
         ):
             signal = engine.evaluate(snap)
@@ -335,7 +335,7 @@ def _make_tight_squeeze_candles_15m(base, count=60):
     40..58봉 : 매우 좁은 레인지 → current_bb width 낮춤 → squeeze=True
     마지막 봉: BB upper 상방 돌파 + 거래량 급증
     """
-    from engine.decide.signal.volatility_contraction import _bollinger_bands as _bb
+    from trade.strategy.engines.volatility_contraction import _bollinger_bands as _bb
     candles = []
     # 0..19봉: 정적
     for i in range(20):
@@ -365,7 +365,7 @@ def _make_tight_squeeze_candles_15m(base, count=60):
 
 def _make_tight_squeeze_breakdown_15m(base, count=60):
     """BB 스퀴즈 후 하방 돌파 패턴 (squeeze=True 보장)."""
-    from engine.decide.signal.volatility_contraction import _bollinger_bands as _bb
+    from trade.strategy.engines.volatility_contraction import _bollinger_bands as _bb
     candles = []
     for i in range(20):
         ts = _NOW - timedelta(minutes=15 * (count - i))
@@ -406,7 +406,7 @@ class TestVolatilityContractionSignalEngine:
         engine = VolatilityContractionSignalEngine()
 
         with patch(
-            "engine.decide.signal.volatility_contraction.analyze_snapshot",
+            "trade.strategy.engines.volatility_contraction.analyze_snapshot",
             return_value=_mock_analysis(verdict="ALLOW_LONG", score=60),
         ):
             signal = engine.evaluate(snap)
@@ -430,7 +430,7 @@ class TestVolatilityContractionSignalEngine:
         engine = VolatilityContractionSignalEngine()
 
         with patch(
-            "engine.decide.signal.volatility_contraction.analyze_snapshot",
+            "trade.strategy.engines.volatility_contraction.analyze_snapshot",
             return_value=_mock_analysis(verdict="ALLOW_LONG", score=60),
         ):
             signal = engine.evaluate(snap)
@@ -460,7 +460,7 @@ class TestVolatilityContractionSignalEngine:
         engine = VolatilityContractionSignalEngine()
 
         with patch(
-            "engine.decide.signal.volatility_contraction.analyze_snapshot",
+            "trade.strategy.engines.volatility_contraction.analyze_snapshot",
             return_value=_mock_analysis(verdict="ALLOW_LONG", score=60),
         ):
             signal = engine.evaluate(snap)
@@ -551,7 +551,7 @@ class TestLiquidationRecoverSignalEngine:
         engine = LiquidationRecoverSignalEngine(liq_threshold=200_000.0)
 
         with patch(
-            "engine.decide.signal.liquidation_recover.analyze_snapshot",
+            "trade.strategy.engines.liquidation_recover.analyze_snapshot",
             return_value=_mock_analysis(verdict="ALLOW_LONG", score=60),
         ):
             signal = engine.evaluate(snap)
@@ -576,7 +576,7 @@ class TestLiquidationRecoverSignalEngine:
         engine = LiquidationRecoverSignalEngine(liq_threshold=200_000.0)
 
         with patch(
-            "engine.decide.signal.liquidation_recover.analyze_snapshot",
+            "trade.strategy.engines.liquidation_recover.analyze_snapshot",
             return_value=_mock_analysis(verdict="ALLOW_LONG", score=60),
         ):
             signal = engine.evaluate(snap)
@@ -599,7 +599,7 @@ class TestLiquidationRecoverSignalEngine:
         engine = LiquidationRecoverSignalEngine(liq_threshold=200_000.0)
 
         with patch(
-            "engine.decide.signal.liquidation_recover.analyze_snapshot",
+            "trade.strategy.engines.liquidation_recover.analyze_snapshot",
             return_value=_mock_analysis(verdict="ALLOW_LONG", score=60),
         ):
             signal = engine.evaluate(snap)
@@ -629,7 +629,7 @@ class TestLiquidationRecoverSignalEngine:
     def test_liq_recover_shadow_on_directional_block(self):
         # block_long(방향성) + shadow ON → long 실발화 None 이지만 would-fire shadow 기록.
         engine = LiquidationRecoverSignalEngine(liq_threshold=200_000.0)
-        with patch("engine.decide.signal.liquidation_recover.analyze_snapshot",
+        with patch("trade.strategy.engines.liquidation_recover.analyze_snapshot",
                    return_value=self._clean_block_analysis(block_long=True)), \
              patch("engine.learn.review.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
              patch.dict("os.environ", {"CRYPTO_REVERSAL_BEAR_BYPASS_SHADOW": "1"}):
@@ -640,7 +640,7 @@ class TestLiquidationRecoverSignalEngine:
 
     def test_liq_recover_no_shadow_when_safety_block(self):
         engine = LiquidationRecoverSignalEngine(liq_threshold=200_000.0)
-        with patch("engine.decide.signal.liquidation_recover.analyze_snapshot",
+        with patch("trade.strategy.engines.liquidation_recover.analyze_snapshot",
                    return_value=self._clean_block_analysis(block_long=True, vol_block=True)), \
              patch("engine.learn.review.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
              patch.dict("os.environ", {"CRYPTO_REVERSAL_BEAR_BYPASS_SHADOW": "1"}):
@@ -650,7 +650,7 @@ class TestLiquidationRecoverSignalEngine:
     def test_liq_recover_real_long_unchanged_no_record(self):
         # block_long False → 실발화(기존) + shadow 기록 안 함.
         engine = LiquidationRecoverSignalEngine(liq_threshold=200_000.0)
-        with patch("engine.decide.signal.liquidation_recover.analyze_snapshot",
+        with patch("trade.strategy.engines.liquidation_recover.analyze_snapshot",
                    return_value=self._clean_block_analysis(block_long=False)), \
              patch("engine.learn.review.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
              patch.dict("os.environ", {"CRYPTO_REVERSAL_BEAR_BYPASS_SHADOW": "1"}):
@@ -677,7 +677,7 @@ class TestLiquidationRecoverSignalEngine:
         engine = LiquidationRecoverSignalEngine(liq_threshold=200_000.0)
 
         with patch(
-            "engine.decide.signal.liquidation_recover.analyze_snapshot",
+            "trade.strategy.engines.liquidation_recover.analyze_snapshot",
             return_value=_mock_analysis(verdict="ALLOW_LONG", score=60),
         ):
             signal = engine.evaluate(snap)
@@ -700,7 +700,7 @@ class TestLiquidationRecoverSignalEngine:
         engine = LiquidationRecoverSignalEngine(liq_threshold=200_000.0)
 
         with patch(
-            "engine.decide.signal.liquidation_recover.analyze_snapshot",
+            "trade.strategy.engines.liquidation_recover.analyze_snapshot",
             return_value=_mock_analysis(verdict="ALLOW_LONG", score=60),
         ):
             signal = engine.evaluate(snap)
@@ -764,7 +764,7 @@ class TestFundingFlowSignalEngine:
         engine = FundingFlowSignalEngine(funding_neutral_max=0.0001, oi_expansion_min_pct=3.0)
 
         with patch(
-            "engine.decide.signal.funding_flow.analyze_snapshot",
+            "trade.strategy.engines.funding_flow.analyze_snapshot",
             return_value=_mock_analysis(verdict="ALLOW_LONG", score=60),
         ):
             signal = engine.evaluate(snap)
@@ -789,7 +789,7 @@ class TestFundingFlowSignalEngine:
         engine = FundingFlowSignalEngine(funding_neutral_max=0.0001, oi_expansion_min_pct=3.0)
 
         with patch(
-            "engine.decide.signal.funding_flow.analyze_snapshot",
+            "trade.strategy.engines.funding_flow.analyze_snapshot",
             return_value=_mock_analysis(verdict="ALLOW_LONG", score=60),
         ):
             signal = engine.evaluate(snap)
@@ -812,7 +812,7 @@ class TestFundingFlowSignalEngine:
         engine = FundingFlowSignalEngine(funding_neutral_max=0.0001, oi_expansion_min_pct=3.0)
 
         with patch(
-            "engine.decide.signal.funding_flow.analyze_snapshot",
+            "trade.strategy.engines.funding_flow.analyze_snapshot",
             return_value=_mock_analysis(verdict="ALLOW_LONG", score=60),
         ):
             signal = engine.evaluate(snap)
@@ -835,7 +835,7 @@ class TestFundingFlowSignalEngine:
         engine = FundingFlowSignalEngine(funding_neutral_max=0.0001, oi_expansion_min_pct=3.0)
 
         with patch(
-            "engine.decide.signal.funding_flow.analyze_snapshot",
+            "trade.strategy.engines.funding_flow.analyze_snapshot",
             return_value=_mock_analysis(verdict="ALLOW_LONG", score=60),
         ):
             signal = engine.evaluate(snap)

@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
-from engine.decide.signal.fvg_signal import FVGSignalEngine
+from trade.strategy.engines.fvg_signal import FVGSignalEngine
 
 
 _NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -139,7 +139,7 @@ def test_bullish_fvg_detected_and_mid_revisit_entry():
 
     snap = _snapshot(candles)
     engine = FVGSignalEngine()
-    with patch("engine.decide.signal.fvg_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.fvg_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is not None
@@ -160,7 +160,7 @@ def test_bearish_fvg_detected_and_mid_revisit_entry():
 
     snap = _snapshot(candles)
     engine = FVGSignalEngine()
-    with patch("engine.decide.signal.fvg_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.fvg_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is not None
@@ -178,7 +178,7 @@ def test_non_fvg_3bar_window_rejected():
 
     snap = _snapshot(candles)
     engine = FVGSignalEngine()
-    with patch("engine.decide.signal.fvg_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.fvg_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -197,7 +197,7 @@ def test_fvg_without_mid_revisit_rejected():
 
     snap = _snapshot(candles)
     engine = FVGSignalEngine()
-    with patch("engine.decide.signal.fvg_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.fvg_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -214,7 +214,7 @@ def test_sl_tp_atr_based_calculation_long():
 
     snap = _snapshot(candles)
     engine = FVGSignalEngine(rr_target=1.5)
-    with patch("engine.decide.signal.fvg_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.fvg_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is not None
@@ -239,7 +239,7 @@ def test_block_long_blocks_long_but_allows_short():
 
     snap = _snapshot(candles)
     engine = FVGSignalEngine()
-    with patch("engine.decide.signal.fvg_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.fvg_signal.analyze_snapshot",
                return_value=_mock_analysis(block_long=True, block_short=False)):
         sig = engine.evaluate(snap)
     # Long blocked. No short FVG exists in this series, so engine returns None.
@@ -256,7 +256,7 @@ def test_block_short_blocks_short_mirror():
 
     snap = _snapshot(candles)
     engine = FVGSignalEngine()
-    with patch("engine.decide.signal.fvg_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.fvg_signal.analyze_snapshot",
                return_value=_mock_analysis(block_short=True, block_long=False)):
         sig = engine.evaluate(snap)
     # Short blocked. No bullish FVG present → None overall.
@@ -274,7 +274,7 @@ def test_dogeusdt_accepted():
 
     snap = _snapshot(candles, symbol="DOGEUSDT")
     engine = FVGSignalEngine()
-    with patch("engine.decide.signal.fvg_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.fvg_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is None or sig.symbol == "DOGEUSDT"
@@ -285,7 +285,7 @@ def test_insufficient_candles_returns_none_safely():
     candles = _baseline_series(20)  # default lookback=50 → far below threshold
     snap = _snapshot(candles)
     engine = FVGSignalEngine()
-    with patch("engine.decide.signal.fvg_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.fvg_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -302,7 +302,7 @@ def test_env_flag_disables_engine(monkeypatch):
     monkeypatch.setenv("CRYPTO_FVG_SIGNAL_ENABLED", "0")
     snap = _snapshot(candles)
     engine = FVGSignalEngine()
-    with patch("engine.decide.signal.fvg_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.fvg_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -324,7 +324,7 @@ def test_stale_fvg_already_traded_through_rejected():
 
     snap = _snapshot(candles)
     engine = FVGSignalEngine()
-    with patch("engine.decide.signal.fvg_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.fvg_signal.analyze_snapshot",
                return_value=_mock_analysis(score=60)):
         sig = engine.evaluate(snap)
     assert sig is None

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from engine.learn.review import shadow_preset_runtime as spr
 from engine.learn.review import shadow_runner as sr
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
-from engine.decide.signal.trend_pullback import TradeSignal
+from trade.strategy.engines.trend_pullback import TradeSignal
 
 
 def _snapshot(symbol: str = "BTCUSDT") -> MarketSnapshot:

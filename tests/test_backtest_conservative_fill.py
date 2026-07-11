@@ -23,7 +23,7 @@ from engine.infra.backtest.simulator import (
     _try_close_position,
 )
 from engine.observe.scanner.market_data import Candle
-from engine.decide.signal.trend_pullback import TradeSignal
+from trade.strategy.engines.trend_pullback import TradeSignal
 
 
 _START = datetime(2026, 1, 1, tzinfo=timezone.utc)

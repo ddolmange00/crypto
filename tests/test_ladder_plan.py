@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from engine.execute.execution.ladder_plan import build_ladder_plan, is_ladder_eligible
-from engine.decide.signal.trend_pullback import TradeSignal
+from trade.strategy.engines.trend_pullback import TradeSignal
 
 
 def _sig(engine="FibonacciPullback", side="long", entry=100.0, take_profit_1=None, trade_style="swing"):

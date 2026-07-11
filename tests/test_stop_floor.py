@@ -29,7 +29,7 @@ def _rr(sig):
 
 # frozen TradeSignal 로 dataclasses.replace 경로까지 검증하기 위한 헬퍼
 def _trade_signal(entry, sl, tp1, tp2):
-    from engine.decide.signal.trend_pullback import TradeSignal
+    from trade.strategy.engines.trend_pullback import TradeSignal
     return TradeSignal(
         symbol="BTCUSDT", side="long" if tp1 >= entry else "short",
         entry_price=entry, stop_loss=sl, take_profit_1=tp1, take_profit_2=tp2,
@@ -62,7 +62,7 @@ def test_no_change_when_already_wide(monkeypatch):
 
 
 def _trade_signal_style(style, entry, sl, tp1, tp2):
-    from engine.decide.signal.trend_pullback import TradeSignal
+    from trade.strategy.engines.trend_pullback import TradeSignal
     return TradeSignal(
         symbol="BTCUSDT", side="long" if tp1 >= entry else "short",
         entry_price=entry, stop_loss=sl, take_profit_1=tp1, take_profit_2=tp2,
@@ -178,7 +178,7 @@ def test_zone_scenario_entry_skips_floor(monkeypatch):
     SL 을 0.40% 로 넓히고 TP 를 0.1797→0.19+ 로 스케일(=실제 ADA 롱 버그)."""
     monkeypatch.setenv("CRYPTO_STOP_FLOOR_ENABLED", "1")
     monkeypatch.delenv("CRYPTO_STOP_FLOOR_PCT", raising=False)
-    from engine.decide.signal.trend_pullback import TradeSignal
+    from trade.strategy.engines.trend_pullback import TradeSignal
     sig = TradeSignal(
         symbol="ADAUSDT", side="long",
         entry_price=0.1735, stop_loss=0.17319, take_profit_1=0.1797, take_profit_2=0.1850,
@@ -195,7 +195,7 @@ def test_non_zone_entry_still_floors(monkeypatch):
     """대칭 회귀: sl_basis 가 zone 이 아니면 기존대로 floor 적용(carve-out 과대적용 방지)."""
     monkeypatch.setenv("CRYPTO_STOP_FLOOR_ENABLED", "1")
     monkeypatch.delenv("CRYPTO_STOP_FLOOR_PCT", raising=False)
-    from engine.decide.signal.trend_pullback import TradeSignal
+    from trade.strategy.engines.trend_pullback import TradeSignal
     sig = TradeSignal(
         symbol="ADAUSDT", side="long",
         entry_price=0.1735, stop_loss=0.17319, take_profit_1=0.1797, take_profit_2=0.1850,
@@ -250,7 +250,7 @@ def test_executor_zone_entry_skips_floor(monkeypatch, tmp_path):
     monkeypatch.setenv("CRYPTO_FEE_EDGE_GATE_ENABLED", "0")
     journal = _JournalStub()
     ex, broker, ctx = _executor_ctx(tmp_path, journal)
-    from engine.decide.signal.trend_pullback import TradeSignal
+    from trade.strategy.engines.trend_pullback import TradeSignal
     sig = TradeSignal(
         symbol="BTCUSDT", side="long", entry_price=100.0, stop_loss=99.9,  # 0.1% 자살스탑
         take_profit_1=100.6, take_profit_2=101.2, reason="zone", analysis_score=85,

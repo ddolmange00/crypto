@@ -135,7 +135,7 @@ def test_invalid_ceiling_falls_back(monkeypatch):
 # ── 통합: 실제 Executor.execute_signal 경로에서 게이트 작동 검증 ──────────────
 
 def _tier1_like_signal():
-    from engine.decide.signal.trend_pullback import TradeSignal
+    from trade.strategy.engines.trend_pullback import TradeSignal
     # tier1 funding_cliff 기하: reward 0.6% / risk 0.4% → p*≈0.53 > ceiling 0.45
     return TradeSignal(
         symbol="BTCUSDT", side="long", entry_price=100.0,

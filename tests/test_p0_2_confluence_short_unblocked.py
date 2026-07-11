@@ -29,8 +29,8 @@ from dataclasses import replace
 
 from engine.observe.analysis.confluence import analyze_snapshot
 from engine.observe.scanner.market_data import StaticMarketDataClient
-from engine.decide.signal.breakdown_signal import BreakdownSignalEngine
-from engine.decide.signal.wyckoff_utad_signal import WyckoffUTADEngine
+from trade.strategy.engines.breakdown_signal import BreakdownSignalEngine
+from trade.strategy.engines.wyckoff_utad_signal import WyckoffUTADEngine
 
 
 def _risk_off_snapshot(symbol: str = "BTCUSDT"):

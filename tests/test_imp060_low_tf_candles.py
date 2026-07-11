@@ -10,9 +10,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
-from engine.decide.signal.multi_tf.scalp_1m_signal import Scalp1mSignalEngine
-from engine.decide.signal.multi_tf.scalp_3m_signal import Scalp3mSignalEngine
-from engine.decide.signal.multi_tf.day_5m_signal import Day5mSignalEngine
+from trade.strategy.engines.multi_tf.scalp_1m_signal import Scalp1mSignalEngine
+from trade.strategy.engines.multi_tf.scalp_3m_signal import Scalp3mSignalEngine
+from trade.strategy.engines.multi_tf.day_5m_signal import Day5mSignalEngine
 
 
 _NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)

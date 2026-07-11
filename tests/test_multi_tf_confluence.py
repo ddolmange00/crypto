@@ -7,7 +7,7 @@ from engine.decide.signal.multi_tf_confluence import (
     MultiTFConfluence,
     combine_multi_tf_signals,
 )
-from engine.decide.signal.trend_pullback import TradeSignal
+from trade.strategy.engines.trend_pullback import TradeSignal
 
 
 def _sig(engine_name: str, side: str = "long", score: int = 60, symbol: str = "BTCUSDT") -> TradeSignal:

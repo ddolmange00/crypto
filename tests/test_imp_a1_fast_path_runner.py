@@ -24,10 +24,10 @@ from typing import List
 
 import pytest
 
-from engine.decide.signal.tier1_funding_cliff import Tier1FundingCliffSignal
-from engine.decide.signal.tier1_liquidation_reentry import Tier1LiquidationReentrySignal
-from engine.decide.signal.tier1_obi_extreme import Tier1OBIExtremeSignal
-from engine.decide.signal.trend_pullback import TradeSignal
+from trade.strategy.engines.tier1_funding_cliff import Tier1FundingCliffSignal
+from trade.strategy.engines.tier1_liquidation_reentry import Tier1LiquidationReentrySignal
+from trade.strategy.engines.tier1_obi_extreme import Tier1OBIExtremeSignal
+from trade.strategy.engines.trend_pullback import TradeSignal
 from engine.infra.ws.binance_ws_client import StreamEvent, StreamType
 from engine.infra.ws.fast_path_runner import (
     FastPathRunner,

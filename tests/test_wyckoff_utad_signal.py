@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
-from engine.decide.signal.wyckoff_utad_signal import WyckoffUTADEngine
+from trade.strategy.engines.wyckoff_utad_signal import WyckoffUTADEngine
 
 
 _NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -84,7 +84,7 @@ def test_utad_signal_generated_two_bar_pattern():
     candles = _make_utad_candles()
     snap = _snapshot(candles)
     engine = WyckoffUTADEngine()
-    with patch("engine.decide.signal.wyckoff_utad_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.wyckoff_utad_signal.analyze_snapshot",
                return_value=_mock_analysis(score=55)):
         sig = engine.evaluate(snap)
     assert sig is not None
@@ -99,7 +99,7 @@ def test_utad_signal_same_bar_reclaim():
     candles = _make_utad_candles(same_bar_reclaim=True)
     snap = _snapshot(candles)
     engine = WyckoffUTADEngine()
-    with patch("engine.decide.signal.wyckoff_utad_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.wyckoff_utad_signal.analyze_snapshot",
                return_value=_mock_analysis(score=55)):
         sig = engine.evaluate(snap)
     assert sig is not None
@@ -110,7 +110,7 @@ def test_utad_blocked_no_wick_above_swing_high():
     candles = _make_utad_candles(upthrust_high=115.0)
     snap = _snapshot(candles)
     engine = WyckoffUTADEngine()
-    with patch("engine.decide.signal.wyckoff_utad_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.wyckoff_utad_signal.analyze_snapshot",
                return_value=_mock_analysis(score=55)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -120,7 +120,7 @@ def test_utad_blocked_volume_too_low():
     candles = _make_utad_candles(upthrust_vol=900.0)
     snap = _snapshot(candles)
     engine = WyckoffUTADEngine()
-    with patch("engine.decide.signal.wyckoff_utad_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.wyckoff_utad_signal.analyze_snapshot",
                return_value=_mock_analysis(score=55)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -130,7 +130,7 @@ def test_utad_blocked_reclaim_volume_too_high():
     candles = _make_utad_candles(reclaim_vol=3000.0)
     snap = _snapshot(candles)
     engine = WyckoffUTADEngine()
-    with patch("engine.decide.signal.wyckoff_utad_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.wyckoff_utad_signal.analyze_snapshot",
                return_value=_mock_analysis(score=55)):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -140,7 +140,7 @@ def test_utad_blocked_by_analysis_block_short():
     candles = _make_utad_candles()
     snap = _snapshot(candles)
     engine = WyckoffUTADEngine()
-    with patch("engine.decide.signal.wyckoff_utad_signal.analyze_snapshot",
+    with patch("trade.strategy.engines.wyckoff_utad_signal.analyze_snapshot",
                return_value=_mock_analysis(score=55, block_short=True)):
         sig = engine.evaluate(snap)
     assert sig is None

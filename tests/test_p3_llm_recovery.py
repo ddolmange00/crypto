@@ -96,7 +96,7 @@ def test_required_keys_still_enforced_with_schema(monkeypatch):
 
 
 def _entry_signal():
-    from engine.decide.signal.trend_pullback import TradeSignal
+    from trade.strategy.engines.trend_pullback import TradeSignal
     return TradeSignal(
         symbol="BTCUSDT", side="long", entry_price=100.0, stop_loss=99.0,
         take_profit_1=102.0, take_profit_2=103.0, reason="test",

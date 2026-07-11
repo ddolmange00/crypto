@@ -7,10 +7,12 @@ W2-S2 이주(2026-07-11): 아래 3모듈을 한 파일의 3섹션으로 **물리
              resolve_logical_name/safe_evaluate + EngineRegistry)
   - 섹션 3 = 구 engine/decide/signal/engine_roster.py (두 풀 union 라이브 엔진 NAME roster)
 
-⚠️ 상향 의존(허용·의도): 본 모듈은 엔진 lifecycle/base Protocol 을 소비하기 위해 engine.decide.signal
-   {engine_lifecycle, base} 를 import 한다(strategy → engine 방향). 엔진 클래스 파일(engine/decide/
-   signal/*)은 아직 구위치이며 W2-S4 에서 trade/strategy/engines/ 로 이주 예정 — 그 전까지 이 상향
-   의존은 유지된다. lifecycle/base 는 config.settings·stdlib 만 의존하므로 순환 없음(단방향).
+W2-S4 이주(2026-07-11): 엔진 클래스 파일(구 engine/decide/signal/*.py) + 엔진 전용 공용 모듈
+(``base``·``engine_lifecycle``·``setup_primitives``·``multi_tf/_common``·``chart_patterns/base``)
+을 `trade/strategy/engines/` 로 물리 이주 — 상향 의존(strategy → engine) 해소, 본 모듈은
+이제 동일 패키지 하위(`trade.strategy.engines`)만 소비한다(로직 변경 0). 조립층 모듈
+(`engine_profile`·`entry_evidence`·`thesis_builder`·`grade`·`threshold_resolver` 등)은
+`engine/decide/signal/` 에 그대로 남는다(executor/risk/gate_policy 공유 소비 — 이주 대상 아님).
 """
 from __future__ import annotations
 
@@ -19,8 +21,8 @@ import os
 from dataclasses import dataclass
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
-from engine.decide.signal import engine_lifecycle as _lc
-from engine.decide.signal.base import engine_logical_name
+from trade.strategy.engines import engine_lifecycle as _lc
+from trade.strategy.engines.base import engine_logical_name
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -177,46 +179,46 @@ _CRYPTO_RUNTIME_ENGINE_CLASSES = (
     "AlBrooksSecondEntryEngine",
 )
 _CRYPTO_ENTRY_PLUGIN_SPECS = (
-    EntryPluginSpec("CRYPTO_KELTNER_RSI_ENABLED", "KeltnerRSISignalEngine", "engine.decide.signal.keltner_rsi_signal"),
-    EntryPluginSpec("CRYPTO_ALMA_STOCH_ENABLED", "Scalp1mAlmaSignalEngine", "engine.decide.signal.multi_tf.scalp_1m_alma_signal"),
-    EntryPluginSpec("CRYPTO_LIQUIDITY_GAP_ENABLED", "LiquidityGapSignalEngine", "engine.decide.signal.liquidity_gap_signal"),
-    EntryPluginSpec("CRYPTO_CROWDED_SQUEEZE_ENABLED", "CrowdedSqueezeSignalEngine", "engine.decide.signal.crowded_squeeze_signal"),
-    EntryPluginSpec("CRYPTO_DONCHIAN_VOLUME_ENABLED", "DonchianVolumeBreakoutSignalEngine", "engine.decide.signal.donchian_volume_breakout_signal"),
-    EntryPluginSpec("CRYPTO_SESSION_RANGE_BREAKOUT_ENABLED", "SessionRangeBreakoutSignalEngine", "engine.decide.signal.session_range_breakout_signal"),
-    EntryPluginSpec("CRYPTO_HTF_SWING_FAILURE_ENABLED", "HTFSwingFailureEngine", "engine.decide.signal.htf_swing_failure_signal", None),
-    EntryPluginSpec("CRYPTO_LONG_SHORT_RATIO_ENABLED", "LongShortRatioExtremeEngine", "engine.decide.signal.long_short_ratio_signal", None),
-    EntryPluginSpec("CRYPTO_LSR_FLAT_FUNDING_ENABLED", "LongShortRatioFlatFundingEngine", "engine.decide.signal.long_short_ratio_signal", None),
+    EntryPluginSpec("CRYPTO_KELTNER_RSI_ENABLED", "KeltnerRSISignalEngine", "trade.strategy.engines.keltner_rsi_signal"),
+    EntryPluginSpec("CRYPTO_ALMA_STOCH_ENABLED", "Scalp1mAlmaSignalEngine", "trade.strategy.engines.multi_tf.scalp_1m_alma_signal"),
+    EntryPluginSpec("CRYPTO_LIQUIDITY_GAP_ENABLED", "LiquidityGapSignalEngine", "trade.strategy.engines.liquidity_gap_signal"),
+    EntryPluginSpec("CRYPTO_CROWDED_SQUEEZE_ENABLED", "CrowdedSqueezeSignalEngine", "trade.strategy.engines.crowded_squeeze_signal"),
+    EntryPluginSpec("CRYPTO_DONCHIAN_VOLUME_ENABLED", "DonchianVolumeBreakoutSignalEngine", "trade.strategy.engines.donchian_volume_breakout_signal"),
+    EntryPluginSpec("CRYPTO_SESSION_RANGE_BREAKOUT_ENABLED", "SessionRangeBreakoutSignalEngine", "trade.strategy.engines.session_range_breakout_signal"),
+    EntryPluginSpec("CRYPTO_HTF_SWING_FAILURE_ENABLED", "HTFSwingFailureEngine", "trade.strategy.engines.htf_swing_failure_signal", None),
+    EntryPluginSpec("CRYPTO_LONG_SHORT_RATIO_ENABLED", "LongShortRatioExtremeEngine", "trade.strategy.engines.long_short_ratio_signal", None),
+    EntryPluginSpec("CRYPTO_LSR_FLAT_FUNDING_ENABLED", "LongShortRatioFlatFundingEngine", "trade.strategy.engines.long_short_ratio_signal", None),
     # 2026-07-07 부검(대표님 승인 OFF): 통계확신 -EV(n51 meanR -0.267, CI[-0.45,-0.09] 0제외) —
     # 사인=HARD_SL 22건 -18.54R(극단공포 knife-catching 100% LONG) + swing논지×1.5ATR×scalp강등 구조모순.
     # default-OFF(weapon-toggle, env=1 가역). 부활은 capitulation 확증 재설계로만(reversal 엔진 흡수 권장).
-    EntryPluginSpec("CRYPTO_FEAR_GREED_ENABLED", "FearGreedExtremeEngine", "engine.decide.signal.fear_greed_signal", None, False, False),
-    EntryPluginSpec("CRYPTO_SUPPORT_DIP_LONG_ENABLED", "SupportDipLongEngine", "engine.decide.signal.support_dip_long_signal"),
-    EntryPluginSpec("CRYPTO_VWAP_BAND_REVERSION_ENABLED", "VWAPBandReversionEngine", "engine.decide.signal.vwap_band_reversion_signal"),
-    EntryPluginSpec("CRYPTO_NAKED_POC_ENABLED", "NakedPOCRevisitEngine", "engine.decide.signal.naked_poc_revisit_signal"),
-    EntryPluginSpec("CRYPTO_BASIS_EXTREME_FADE_ENABLED", "BasisExtremeFadeEngine", "engine.decide.signal.basis_extreme_fade_signal"),
-    EntryPluginSpec("CRYPTO_CROWD_FADE_ENABLED", "CrowdFadeEngine", "engine.decide.signal.crowd_fade_signal"),
-    EntryPluginSpec("CRYPTO_MAX_PAIN_PIN_ENABLED", "MaxPainPinEngine", "engine.decide.signal.max_pain_pin_signal"),
-    EntryPluginSpec("CRYPTO_SPOT_PERP_CVD_ENABLED", "SpotPerpCVDEngine", "engine.decide.signal.spot_perp_cvd_signal"),
-    EntryPluginSpec("CRYPTO_MTF_SWING_ENABLED", "MTFConfluenceSwingSignal", "engine.decide.signal.multi_tf.mtf_confluence_swing", None),
-    EntryPluginSpec("CRYPTO_CHART_DOUBLE_BOTTOM_ENABLED", "DoubleBottomEngine", "engine.decide.signal.chart_patterns.double_pattern", None, True),
-    EntryPluginSpec("CRYPTO_CHART_DOUBLE_TOP_ENABLED", "DoubleTopEngine", "engine.decide.signal.chart_patterns.double_pattern", None, True),
-    EntryPluginSpec("CRYPTO_CHART_HNS_ENABLED", "HeadAndShouldersEngine", "engine.decide.signal.chart_patterns.head_shoulders", None, True),
-    EntryPluginSpec("CRYPTO_CHART_INV_HNS_ENABLED", "InverseHeadAndShouldersEngine", "engine.decide.signal.chart_patterns.head_shoulders", None, True),
-    EntryPluginSpec("CRYPTO_CHART_ASC_TRIANGLE_ENABLED", "AscendingTriangleEngine", "engine.decide.signal.chart_patterns.triangle", None, True),
-    EntryPluginSpec("CRYPTO_CHART_DESC_TRIANGLE_ENABLED", "DescendingTriangleEngine", "engine.decide.signal.chart_patterns.triangle", None, True),
+    EntryPluginSpec("CRYPTO_FEAR_GREED_ENABLED", "FearGreedExtremeEngine", "trade.strategy.engines.fear_greed_signal", None, False, False),
+    EntryPluginSpec("CRYPTO_SUPPORT_DIP_LONG_ENABLED", "SupportDipLongEngine", "trade.strategy.engines.support_dip_long_signal"),
+    EntryPluginSpec("CRYPTO_VWAP_BAND_REVERSION_ENABLED", "VWAPBandReversionEngine", "trade.strategy.engines.vwap_band_reversion_signal"),
+    EntryPluginSpec("CRYPTO_NAKED_POC_ENABLED", "NakedPOCRevisitEngine", "trade.strategy.engines.naked_poc_revisit_signal"),
+    EntryPluginSpec("CRYPTO_BASIS_EXTREME_FADE_ENABLED", "BasisExtremeFadeEngine", "trade.strategy.engines.basis_extreme_fade_signal"),
+    EntryPluginSpec("CRYPTO_CROWD_FADE_ENABLED", "CrowdFadeEngine", "trade.strategy.engines.crowd_fade_signal"),
+    EntryPluginSpec("CRYPTO_MAX_PAIN_PIN_ENABLED", "MaxPainPinEngine", "trade.strategy.engines.max_pain_pin_signal"),
+    EntryPluginSpec("CRYPTO_SPOT_PERP_CVD_ENABLED", "SpotPerpCVDEngine", "trade.strategy.engines.spot_perp_cvd_signal"),
+    EntryPluginSpec("CRYPTO_MTF_SWING_ENABLED", "MTFConfluenceSwingSignal", "trade.strategy.engines.multi_tf.mtf_confluence_swing", None),
+    EntryPluginSpec("CRYPTO_CHART_DOUBLE_BOTTOM_ENABLED", "DoubleBottomEngine", "trade.strategy.engines.chart_patterns.double_pattern", None, True),
+    EntryPluginSpec("CRYPTO_CHART_DOUBLE_TOP_ENABLED", "DoubleTopEngine", "trade.strategy.engines.chart_patterns.double_pattern", None, True),
+    EntryPluginSpec("CRYPTO_CHART_HNS_ENABLED", "HeadAndShouldersEngine", "trade.strategy.engines.chart_patterns.head_shoulders", None, True),
+    EntryPluginSpec("CRYPTO_CHART_INV_HNS_ENABLED", "InverseHeadAndShouldersEngine", "trade.strategy.engines.chart_patterns.head_shoulders", None, True),
+    EntryPluginSpec("CRYPTO_CHART_ASC_TRIANGLE_ENABLED", "AscendingTriangleEngine", "trade.strategy.engines.chart_patterns.triangle", None, True),
+    EntryPluginSpec("CRYPTO_CHART_DESC_TRIANGLE_ENABLED", "DescendingTriangleEngine", "trade.strategy.engines.chart_patterns.triangle", None, True),
     # C-5 (2026-06-20): folklore(순수 geometry, 방향 edge 없음 — Lo 2000) = default-OFF 차단(weapon-toggle,
     # env=1 로 가역 재활성). pattern_reliability.FOLKLORE_ENGINES 와 정합.
-    EntryPluginSpec("CRYPTO_CHART_SYM_TRIANGLE_ENABLED", "SymmetricalTriangleEngine", "engine.decide.signal.chart_patterns.triangle", None, True, False),
-    EntryPluginSpec("CRYPTO_CHART_RANGE_BREAKOUT_ENABLED", "RangeBreakoutEngine", "engine.decide.signal.chart_patterns.breakout_patterns", None, True),
-    EntryPluginSpec("CRYPTO_CHART_BULL_FLAG_ENABLED", "BullFlagEngine", "engine.decide.signal.chart_patterns.breakout_patterns", None, True, False),
-    EntryPluginSpec("CRYPTO_CHART_BEAR_FLAG_ENABLED", "BearFlagEngine", "engine.decide.signal.chart_patterns.breakout_patterns", None, True, False),
-    EntryPluginSpec("CRYPTO_CHART_RISING_WEDGE_ENABLED", "RisingWedgeEngine", "engine.decide.signal.chart_patterns.wedge_cup", None, True, False),
-    EntryPluginSpec("CRYPTO_CHART_FALLING_WEDGE_ENABLED", "FallingWedgeEngine", "engine.decide.signal.chart_patterns.wedge_cup", None, True, False),
-    EntryPluginSpec("CRYPTO_CHART_CUP_HANDLE_ENABLED", "CupAndHandleEngine", "engine.decide.signal.chart_patterns.wedge_cup", None, True),
+    EntryPluginSpec("CRYPTO_CHART_SYM_TRIANGLE_ENABLED", "SymmetricalTriangleEngine", "trade.strategy.engines.chart_patterns.triangle", None, True, False),
+    EntryPluginSpec("CRYPTO_CHART_RANGE_BREAKOUT_ENABLED", "RangeBreakoutEngine", "trade.strategy.engines.chart_patterns.breakout_patterns", None, True),
+    EntryPluginSpec("CRYPTO_CHART_BULL_FLAG_ENABLED", "BullFlagEngine", "trade.strategy.engines.chart_patterns.breakout_patterns", None, True, False),
+    EntryPluginSpec("CRYPTO_CHART_BEAR_FLAG_ENABLED", "BearFlagEngine", "trade.strategy.engines.chart_patterns.breakout_patterns", None, True, False),
+    EntryPluginSpec("CRYPTO_CHART_RISING_WEDGE_ENABLED", "RisingWedgeEngine", "trade.strategy.engines.chart_patterns.wedge_cup", None, True, False),
+    EntryPluginSpec("CRYPTO_CHART_FALLING_WEDGE_ENABLED", "FallingWedgeEngine", "trade.strategy.engines.chart_patterns.wedge_cup", None, True, False),
+    EntryPluginSpec("CRYPTO_CHART_CUP_HANDLE_ENABLED", "CupAndHandleEngine", "trade.strategy.engines.chart_patterns.wedge_cup", None, True),
     # S7 trade-rebuild(2026-07-11, D10-ⓐ): 빗각 터치 반등 전략 엔진. default ON(페이퍼 섀도우 즉시
     # 배선, 결과 나쁘면 env=0 가역 OFF). enabled_func=None → 로더가 default_enabled=True 로 게이트.
     # ⚠️ 반드시 리스트 *끝*에 append — 앞 인덱스 삽입 시 test_b1_b2_b3 순서 핀 파손.
-    EntryPluginSpec("CRYPTO_TRENDLINE_BOUNCE_ENABLED", "TrendlineBounceSignalEngine", "engine.decide.signal.trendline_bounce_signal", None),
+    EntryPluginSpec("CRYPTO_TRENDLINE_BOUNCE_ENABLED", "TrendlineBounceSignalEngine", "trade.strategy.engines.trendline_bounce_signal", None),
 )
 _CRYPTO_ENTRY_PLUGIN_FLAGS = tuple(
     (spec.flag, spec.class_name)

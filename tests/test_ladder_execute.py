@@ -21,7 +21,7 @@ from engine.execute.execution.maker_order_registry import (
     reset_maker_working_order_registry_singleton,
 )
 from engine.risk.risk.risk_engine import RiskContext, RiskEngine
-from engine.decide.signal.trend_pullback import TradeSignal
+from trade.strategy.engines.trend_pullback import TradeSignal
 
 
 class _FakeVirtualBroker:

@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 
 def _mk_signal(side="long", entry=50000.0, sl=49000.0):
-    from engine.decide.signal.trend_pullback import TradeSignal
+    from trade.strategy.engines.trend_pullback import TradeSignal
     return TradeSignal(
         symbol="BTCUSDT", side=side,
         entry_price=entry, stop_loss=sl,

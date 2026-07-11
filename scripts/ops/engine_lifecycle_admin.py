@@ -24,7 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
-from engine.decide.signal import engine_lifecycle as lc  # noqa: E402
+from trade.strategy.engines import engine_lifecycle as lc  # noqa: E402
 
 # 참고용 알려진 논리명(signal engine_name). 디스커버리용 — disable/enable 은 임의 이름 허용.
 _KNOWN = [

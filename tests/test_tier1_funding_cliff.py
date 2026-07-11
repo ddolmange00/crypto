@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.decide.signal.tier1_funding_cliff import (
+from trade.strategy.engines.tier1_funding_cliff import (
     MarkPriceEvent,
     Tier1FundingCliffSignal,
 )

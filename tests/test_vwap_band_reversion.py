@@ -7,10 +7,10 @@ from unittest.mock import MagicMock, patch
 
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
 from engine.observe.analysis.vwap import compute_vwap
-from engine.decide.signal.vwap_band_reversion_signal import VWAPBandReversionEngine, is_enabled
+from trade.strategy.engines.vwap_band_reversion_signal import VWAPBandReversionEngine, is_enabled
 
 _N = datetime(2026, 1, 1, tzinfo=timezone.utc)
-_PATCH = "engine.decide.signal.vwap_band_reversion_signal.analyze_snapshot"
+_PATCH = "trade.strategy.engines.vwap_band_reversion_signal.analyze_snapshot"
 
 
 def _mock_analysis(block_long=False, block_short=False):

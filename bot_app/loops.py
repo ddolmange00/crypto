@@ -327,8 +327,8 @@ def _ws_kline_consumer() -> None:
     """
     import queue as _queue
     import dataclasses as _dc
-    from engine.decide.signal.multi_tf import Scalp1mSignalEngine, Scalp3mSignalEngine
-    from engine.decide.signal.multi_tf.scalp_1m_alma_signal import Scalp1mAlmaSignalEngine
+    from trade.strategy.engines.multi_tf import Scalp1mSignalEngine, Scalp3mSignalEngine
+    from trade.strategy.engines.multi_tf.scalp_1m_alma_signal import Scalp1mAlmaSignalEngine
     from engine.decide.signal.multi_tf_confluence import combine_multi_tf_signals
     from engine.decide.signal.grade import classify_grade
 

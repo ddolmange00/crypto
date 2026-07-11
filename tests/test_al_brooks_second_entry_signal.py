@@ -4,8 +4,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
-from engine.decide.signal.al_brooks_second_entry_signal import AlBrooksSecondEntryEngine
-from engine.decide.signal.trend_pullback import TradeSignal
+from trade.strategy.engines.al_brooks_second_entry_signal import AlBrooksSecondEntryEngine
+from trade.strategy.engines.trend_pullback import TradeSignal
 
 
 _NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)

@@ -6,8 +6,12 @@ engine/decide/signal/ 에서 engine/execute/execution/ 로 이동. 구 위치는
 근거: dispatcher 는 signal 층에 있으면서 Executor·RiskContext 를 직접 호출(0-ARCH 위반:
 "전략(signal)이 executor 직접 호출 금지"). Executor 호출은 Execution 층 책임이므로 이동.
 3개 디텍터(funding_cliff·liquidation_reentry·obi_extreme)는 TradeSignal *생산자*(의견)이고
-ws/fast_path_runner 가 직접 소비 → signal 잔류(이동 대상 아님).
+ws/fast_path_runner 가 직접 소비 → dispatcher(execution) 로는 병합 대상 아님(producer 잔류).
 execution→signal 은 이미 executor 등 5개 파일에 존재하는 확립 패턴(새 교차방향 아님).
+
+W2-S4(2026-07-11): 3개 디텍터의 producer 정본 위치가 `engine/decide/signal/` →
+`trade/strategy/engines/` 로 물리 이주(registry.py ALL_LIVE_ENGINE_CLASSES SSOT, 55엔진 일괄).
+위 취지(dispatcher 로 병합 안 됨)는 불변, 경로만 갱신.
 """
 
 from __future__ import annotations
@@ -26,12 +30,17 @@ def test_tier1_dispatcher_is_legacy_signal_module():
 
 
 def test_tier1_detectors_remain_in_signal():
-    """3개 디텍터는 signal 생산자로 잔류(이동 대상 아님)."""
+    """3개 디텍터는 signal 생산자로 잔류(execution/dispatcher 로는 이동 대상 아님).
+
+    W2-S4(2026-07-11): 55개 엔진 물리 이주로 producer 정본 위치가 trade/strategy/engines/ 로
+    수렴(registry.py ALL_LIVE_ENGINE_CLASSES SSOT). 본 테스트의 원래 취지(디텍터가 dispatcher
+    execution/ 층으로 병합되지 않았는가)는 유지하되 경로만 신위치로 갱신.
+    """
     root = Path(__file__).resolve().parents[1]
     for name in ("tier1_funding_cliff", "tier1_liquidation_reentry", "tier1_obi_extreme"):
-        sig_path = root / "engine" / "decide" / "signal" / f"{name}.py"
-        assert sig_path.exists(), f"{name} 가 signal 에서 사라짐"
-        # 디텍터는 execution 으로 이동되지 않았어야 함
+        engines_path = root / "trade" / "strategy" / "engines" / f"{name}.py"
+        assert engines_path.exists(), f"{name} 가 trade/strategy/engines 에서 사라짐"
+        # 디텍터는 execution(dispatcher) 으로 이동되지 않았어야 함
         assert not (root / "engine" / "execute" / "execution" / f"{name}.py").exists()
 
 

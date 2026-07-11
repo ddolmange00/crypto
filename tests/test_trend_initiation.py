@@ -11,7 +11,7 @@ from types import SimpleNamespace as S
 import pytest
 
 from engine.observe.scanner.market_data import Candle
-from engine.decide.signal.trend_initiation_signal import TrendInitiationSignalEngine, is_enabled
+from trade.strategy.engines.trend_initiation_signal import TrendInitiationSignalEngine, is_enabled
 
 _T0 = datetime(2026, 6, 6, tzinfo=timezone.utc)
 

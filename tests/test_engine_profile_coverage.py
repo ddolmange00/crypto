@@ -21,7 +21,7 @@ from pathlib import Path
 
 from engine.decide.signal.engine_profile import _PROFILES, _PROFILE_EXEMPT
 
-_SIGNAL_DIR = Path(__file__).resolve().parent.parent / "engine" / "decide" / "signal"
+_SIGNAL_DIR = Path(__file__).resolve().parent.parent / "trade" / "strategy" / "engines"  # W2-S4(2026-07-11) 이주
 _PAT = re.compile(r'engine_name\s*=\s*"([A-Za-z0-9_]+)"')
 
 

@@ -7,7 +7,7 @@ Project has two funding-cliff implementations:
      `microstructure` field, scored by engine.observe.analysis.confluence.
      ✅ Connected.
 
-  B) engine.decide.signal.tier1_funding_cliff.Tier1FundingCliffSignal —
+  B) trade.strategy.engines.tier1_funding_cliff.Tier1FundingCliffSignal —
      WS-event-driven, requires asyncio EventDispatcher; NOT wired into
      bot.py / main.py. Tracked separately as IMP-070.
 

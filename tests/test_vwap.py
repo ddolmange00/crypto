@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from engine.observe.analysis.vwap import compute_vwap
-from engine.decide.signal.vwap_reclaim_signal import VWAPReclaimSignalEngine
+from trade.strategy.engines.vwap_reclaim_signal import VWAPReclaimSignalEngine
 
 
 @dataclass

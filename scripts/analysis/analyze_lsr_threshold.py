@@ -50,7 +50,7 @@ ENTRY_DECISIONS = Settings.entry_decisions_path
 
 # 절대 임계 = 신호 모듈 SSOT(매직넘버 드리프트 방지). import 실패 시 실측 상수 폴백.
 try:
-    from engine.decide.signal.long_short_ratio_signal import (
+    from trade.strategy.engines.long_short_ratio_signal import (
         _LSR_LONG_EXTREME as LSR_LONG_EXTREME,
         _LSR_SHORT_EXTREME as LSR_SHORT_EXTREME,
     )

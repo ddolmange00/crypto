@@ -16,7 +16,7 @@ from engine.execute.execution.persona_classifier import (
     classify_persona,
     derive_levels,
 )
-from engine.decide.signal.trend_pullback import TradeSignal
+from trade.strategy.engines.trend_pullback import TradeSignal
 
 
 @dataclass

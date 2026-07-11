@@ -4,7 +4,7 @@ import logging
 from typing import Any, Optional
 
 from engine.execute.entry.types import MarketContext, SignalFunction, SignalResult
-from engine.decide.signal.base import engine_logical_name
+from trade.strategy.engines.base import engine_logical_name
 from trade.strategy.registry import EngineRegistry
 
 _LOGGER = logging.getLogger(__name__)
