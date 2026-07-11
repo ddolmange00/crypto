@@ -256,6 +256,20 @@ def test_lw_small_sample_converges_to_target():
     assert delta == pytest.approx(1.0)
 
 
+def test_lw_two_obs_discrete_delta_can_be_zero():
+    """T=2 이산 ±1 시그널: 완전 동조 2×2(이미 constant-corr) → γ̂=0 경로로 δ̂=0(현행 거동 고정).
+
+    LW δ̂ 닫힌형의 소표본 코너 — T=2(≥2 라 소표본 δ̂=1 조기수렴 우회)이고 타깃 F=표본 S 라 γ̂(타깃-표본
+    Frobenius 거리)=0 → shrink 불필요 분기(δ̂=0, Σ̂=S). (다른 경로: γ̂>0 이나 π̂−ρ̂≤0 → κ̂≤0 → δ̂=0.)
+    이는 **연구용 오프라인 추정기**의 거동으로, 런타임 결합은 side_corr(engine_corr_map) 경로라 이 δ̂ 를
+    소비하지 않는다 → 라이브 무영향(mixing docstring 정직 표기: 런타임=side_corr 벡티드값, LW=오프라인 실증).
+    소표본이라도 δ̂=0(전량 표본) 은 이론상 유계·유효(Σ̂ 유한) — 현행 거동을 회귀 가드로 pin."""
+    Sigma, delta, r_bar = m.ledoit_wolf_constant_corr([[1.0, 1.0], [-1.0, -1.0]])
+    assert delta == pytest.approx(0.0)
+    assert r_bar == pytest.approx(1.0)              # 완전 양의 동조 → 평균 off-diag 상관 = 1
+    assert Sigma == [[1.0, 1.0], [1.0, 1.0]]        # γ̂=0 분기 → Σ̂ = 표본 S 그대로
+
+
 def test_lw_heterogeneous_corr_low_delta():
     """페어상관이 이질적(블록구조)이면 constant-corr 타깃이 poor-fit → γ̂ 큼 → δ̂ 낮음(표본 유지).
 

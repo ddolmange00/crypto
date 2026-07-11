@@ -16,7 +16,12 @@
      (예: VWAPBandReversion below_2σ→롱=가격이 아래로 신장), 엔진의 "시장 신장 부호"를
      stretch = -side_sign(long=+1) 로 정의하고 strength(analysis_score) 를 가중치로 둔다.
        alpha = Σ(stretch_i·w_i) / sqrt(Σ w_i²)   (양수 = 위로 과신장/과열, 음수 = 아래로 과신장)
-     |alpha| ≥ 임계(env CRYPTO_RANGE_ALPHA_Z, 기본 2.0 ≈ 4엔진 순합의)일 때만 발화.
+     상관 할인(아래) 뒤 |alpha_adj| ≥ 임계(env CRYPTO_RANGE_ALPHA_Z, 기본 1.0)일 때만 발화. 임계는
+     상관-보정된 α(진짜 독립 증거의 z-스케일) 기준 — 1.0 = 순 독립증거 1σ 이상. 순 개수 임계(√K)를
+     N_eff 할인 *전* 스케일로 잡아 할인 *후* 값에 그대로 적용하면(구 기본 2.0) 스케일 불일치로
+     prior 0.8 지배 구간에서 8엔진 전원합의도 α_adj≈1.10<2.0 → 수학적 발화불가(데드락). 그래서 임계를
+     할인-후 z-스케일(1.0)로 재정의한다. ARM 국면 게이트·1σ 신장 전제·펀딩 틸트가 co-gate 로 이미
+     선별을 수행한다(임계 단독이 셀렉터가 아님). 미검증 prior — 페이퍼 성적으로 보정.
      신호 방향 = **-sign(alpha)** = 과신장을 되돌리는 fade 방향(= 발화 엔진들의 가중 합의 방향).
      구성 엔진 표결은 운영자 on/off(lifecycle 억제·taxonomy 플래그 OFF)를 존중해 제외한다
      (다양성 보존은 개별 독립 발화경로 몫). 상관된 votes 인플레는 mixing SSOT(effective_breadth,
@@ -34,6 +39,12 @@
 ±ATR 버퍼, TP2=반대 1σ or 2.5R. 기존 VWAPBandReversion 기하(vwap_band_reversion_signal.py) 재사용
 → sl_basis="combined:vwap+atr" 정합. 신호 방향과 VWAP 위치가 불일치(예: long 인데 가격이 중앙 위)
 하면 중앙회귀 기하가 성립 불가 → 미발화(fail-safe).
+  좌표 게이트는 두 독립 필터를 실코드 순서대로 적용하며 신호는 **둘 다** 통과해야 성립한다:
+  ① **1σ 신장 전제** — entry 가 fade 방향 1σ 밴드 외곽 이상(long=lower_1σ 이하 / short=upper_1σ 이상)
+     이어야 fade 여지(과신장)가 있다(미신장 = 미발화). VWAPBandReversion 밴드 기하 재사용.
+  ② **RR1≥1 게이트** — 중앙(VWAP)까지의 보상(long=tp1−entry / short=entry−tp1)이 밴드+ATR버퍼 리스크
+     이상이어야 한다(보상<리스크 = 퇴화 seed → 미발화). ①이 진입 여지를, ②가 중앙회귀 보상이 리스크를
+     덮는지를 각각 검문 — 상호보완(둘은 서로를 함의하지 않으므로 순차 AND 로 둘 다 요구).
 
 **그리드 금지(연구 B-3):** 대칭가격 그리드는 기대값 0(수익이 전부 드리프트 의존 = 위장된 short-vol
 꼬리폭탄, peer-reviewed) → 번들은 단일 방향 fade 1포지션·단일 예산으로만 운용한다(격자 배치 금지).
@@ -42,7 +53,7 @@ trade_style="scalp"(역추세 타이트). engine_name="RangeBundle". env: CRYPTO
 (taxonomy plugin 게이트, default ON, =0 가역 OFF).
 
 ⚠️ 미검증 prior(0-A, load-bearing 금지 — 페이퍼 섀도우 성적표로 자체 확정 대상): CRYPTO_RANGE_ALPHA_Z
-(2.0), CRYPTO_RANGE_FUNDING_TILT(5.0), _ER_ARM(0.30), _SL_ATR_BUFFER(0.5), 점수 상수. ADX/Hurst
+(1.0), CRYPTO_RANGE_FUNDING_TILT(5.0), _ER_ARM(0.30), _SL_ATR_BUFFER(0.5), 점수 상수. ADX/Hurst
 임계는 regime_classifier 의 문헌값(Wilder ADX 20/25 · Lo Hurst 0.45/0.55) 재사용(SSOT 단일).
 """
 from __future__ import annotations
@@ -87,7 +98,9 @@ _SCORE_BASE = 55                  # 기저 점수(fade 엔진 baseline 정합). 
 _SCORE_ALPHA_K = 8.0              # |alpha| 임계 초과분당 점수 가산. 미검증 prior.
 _SCORE_FLOOR = 50
 _SCORE_CAP = 70
-_DEFAULT_ALPHA_Z = 2.0            # |alpha| 발화 임계(≈4엔진 순합의). env CRYPTO_RANGE_ALPHA_Z. 미검증 prior.
+_DEFAULT_ALPHA_Z = 1.0            # |alpha_adj| 발화 임계 = 상관-보정 α 1σ(N_eff 할인 *후* 값 기준). 구
+#                                   2.0=할인 전 √K 스케일을 할인 후 값에 오적용→prior0.8 데드락(8엔진 전원
+#                                   합의도 α_adj≈1.10<2.0). env CRYPTO_RANGE_ALPHA_Z. 미검증 prior.
 _DEFAULT_FUNDING_TILT = 5.0       # 펀딩 수취/지불 ±틸트. env CRYPTO_RANGE_FUNDING_TILT. 미검증 prior.
 
 
@@ -103,9 +116,11 @@ def _alpha_z() -> float:
 
 def _funding_tilt() -> float:
     try:
-        return float(os.environ.get("CRYPTO_RANGE_FUNDING_TILT", _DEFAULT_FUNDING_TILT))
+        v = float(os.environ.get("CRYPTO_RANGE_FUNDING_TILT", _DEFAULT_FUNDING_TILT))
     except (TypeError, ValueError):
         return _DEFAULT_FUNDING_TILT
+    # 부호 반전 오설정 가드: 음수 틸트는 수취측 감산·지불측 가산으로 틸트 방향을 뒤집는다 → 0 하한 클램프.
+    return max(0.0, v)
 
 
 def _safe_eval(engine: object, snapshot: MarketSnapshot) -> Optional[TradeSignal]:

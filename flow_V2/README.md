@@ -29,7 +29,7 @@ tags: [crypto, flow_v2, trade-rebuild, campaign, ssot]
 | 단계 | 백서 | trade/ 목적지 | 성격 | 상태 |
 |---|---|---|---|---|
 | **02_levels** | 02_levels.md | `trade/levels/` | **Wave 1** — 4폴더 산재 11모듈 단일화 + 빗각 전략 라이브 | 🟢 **완료**(2026-07-11, 8커밋 b9c076b~c48b761 · pytest 6306 EXIT=0 · deep-review 41에이전트 S0/S1=0 · 기록=`02_levels/result.md`) |
-| 03_strategy_scenario | 03_strategy_scenario.md | `trade/strategy/` | Wave 2 — 엔진 계약·mixing·9셀 매트릭스·시나리오 + 수익레버 #1·#2·#4 + 이관분(F-1·H-7·vwap/liq 배선) | 🟠 구현 중(/loop) — S1 ✅ 3b69af6 · S2 ✅ c92e354 · S3 ✅ 86c01fa · S4 ✅ e8ddf3b(엔진 53파일, ⚠️style 3엔진=별도 슬라이스 등록: probe로 scalp↔swing 임계 실차이 확인) / S5(⭐결합기, opus) 진행 → S6~S9 |
+| 03_strategy_scenario | 03_strategy_scenario.md | `trade/strategy/` | Wave 2 — 엔진 계약·mixing·9셀 매트릭스·시나리오 + 수익레버 #1·#2·#4 + 이관분(F-1·H-7·vwap/liq 배선) | 🟠 구현 중(/loop) — S1~S4 ✅(이주) · S5 ✅ e2c01b2(⭐레버#2 결합기) · **S6 ✅ 9aabb13(⭐레버#4 RangeBundle 라이브, roster 56 — 2-lens S0/S1=0·억제전파·1σ전제·N_eff할인)** / grok 검수 진행 → S7(H-7)·S8(⭐레버#1)·S9. ⚠️등록: style 3엔진·count-ladder 판정(페이퍼 성적 후)·RangeBundle 발화빈도 관찰(N_eff 보수화) |
 | 04_entry | 04_entry.md | `trade/entry/` | Wave 3 — EV·등급·사이징·OrderRequest seam | ⚪ 대기 |
 | 06_manage | 06_manage.md | `trade/manage/` | Wave 3 — 5초 관리 루프 | ⚪ 대기 |
 | 07_learn | 07_learn.md | `trade/learn/` | Wave 4 — 되먹임 (최중검수, learning-loop S0 규율) | ⚪ 대기 |
@@ -37,6 +37,7 @@ tags: [crypto, flow_v2, trade-rebuild, campaign, ssot]
 | 05_risk | 05_risk.md | `trade/risk/` | Wave 5 — [틀·안전코어] byte-identical 이주 | ⚪ 대기 |
 | 08_infra_ops | 08_infra_ops.md | `trade/execute/`·`trade/infra/` | Wave 5 — [틀·안전코어] byte-identical 이주 + engine/ 소멸 | ⚪ 대기 |
 | F2_backtest_parity | 00 §5-1 축 H | `trade/infra/backtest` | Wave 1~2 병행 — 거동 교체 검증의 선결 인프라 | ⚪ 대기 |
+| **알파 팩토리(post-rebuild)** | — | `trade/strategy/engines/` | **재구축 완주 후 상시 루프(대표님 2026-07-11)**: 진입 전략 알파 조사→구체화→플러그인 구현·등재→검수(2-lens+grok)→배선→페이퍼 성적으로 기존 전략 보완/OFF — 신규 생산+기존 업그레이드 반복 | ⚪ Wave 2~5 완주 후 개시 |
 
 상태 어휘: ⚪ 대기 · 🔵 리서치 · 🟡 계획 · 🟠 구현 · 🟢 완료(result.md + 검증 출력 존재 시에만).
 
@@ -55,5 +56,5 @@ Wave 1 자체 파일의 채택 findings(무터치 발화·hvn 절단·내부 car
 ## 검증 게이트 (전 단계 공통)
 
 - 구조 이주 포함 슬라이스: `python3 -m pytest tests/ -q` 전체 PASS + 변경 모듈 import 검증 + 구 경로 참조 grep 0건.
-- 거동 변경 슬라이스: 위 + 오프라인 백테/replay 근거 + 2-lens REFUTE(safety-reviewer + quant-reviewer, S0=0) — review_priority 영역은 `/deep-review` + `/indie-review` 가산.
+- 거동 변경 슬라이스: 위 + 오프라인 백테/replay 근거 + 2-lens REFUTE(safety-auditor + quant-reviewer, S0=0) — review_priority 영역은 `/deep-review` + `/indie-review` 가산.
 - 완료 선언은 result.md에 검증 명령 출력 인용이 있을 때만.

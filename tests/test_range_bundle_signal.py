@@ -7,9 +7,11 @@ RangeBundle = fade family(8엔진) 복합 z-알파 1포지션. 개별 엔진 무
 
 W2-S6 REFUTE accepted 보강: ① lifecycle 억제(shadow/정비)·taxonomy 플래그 OFF 구성엔진의 번들
 표결 제외(운영자 on/off 존중) ② 신장 전제(entry 가 fade 방향 1σ 밴드 외곽) + RR1<1 퇴화 seed 차단
-③ 독립성 보정(상관 votes 인플레 할인 alpha·√(N_eff/K)) ④ 등가중 4엔진 정확경계(|alpha|=2.0 발화)·
-weight-floor(score=0 → 1표)·funding None 중립. corr lookup 은 zero-corr 로 격리(patched fixture)해
-기존 발화 경로가 α 불변임을 보장, 고상관은 별도 pin 으로 축소 확인.
+③ 독립성 보정(상관 votes 인플레 할인 alpha·√(N_eff/K)) ④ 발화 임계 = 상관-보정 α 1σ(env 기본 1.0 =
+N_eff 할인 *후* z-스케일; 구 2.0 은 할인 전 √K 스케일 오적용→prior0.8 데드락)·weight-floor(score=0 →
+1표)·funding None 중립·음수 틸트 0 클램프. corr lookup 은 zero-corr 로 격리(patched fixture)해 기존
+발화 경로가 α 불변(α_adj=√K)임을 보장, 고상관은 별도 pin 으로 축소(마진 합의 발화→미발화), prior 0.8
+미측정 8엔진 전원합의 발화 pin 으로 데드락 수정(구 2.0 미발화 → 신 1.0 발화)을 손계산과 함께 확인.
 """
 from __future__ import annotations
 
@@ -156,8 +158,10 @@ def test_alpha_sign_long_when_engines_fade_down(patched):
 
 
 def test_below_threshold_no_fire(patched):
-    """2엔진만 합의 → |alpha|≈1.41 < 2.0 → 미발화."""
-    assert _engine_with(["short", "short"]).evaluate(_Snap()) is None
+    """부분 합의(2 short + 1 long, 상쇄) → zero-corr α_adj = 60/√10800 ≈ 0.58 < 1.0 → 미발화.
+
+    새 임계(1.0 = 상관-보정 α 1σ)에서도 순 방향증거가 1σ 미만이면 차단(순 개수 아닌 z-스케일)."""
+    assert _engine_with(["short", "short", "long"]).evaluate(_Snap(close=100.0)) is None
 
 
 def test_conflicting_engines_cancel_no_fire(patched):
@@ -245,17 +249,25 @@ def test_neff_discount_zero_corr_alpha_unchanged(patched):
 
 
 def test_neff_discount_high_corr_shrinks_alpha(patched, monkeypatch):
-    """ρ̄ 高(강상관 0.95) → N_eff↓ → α 축소 → 동일 5 short 미발화(votes 인플레 할인)."""
+    """ρ̄ 高(강상관 0.95) → N_eff↓ → α_adj 축소 → 마진 합의(4 short + 1 long)를 발화→미발화로 전환.
+
+    새 임계(1.0)에선 등가중 unanimous(α_adj=√K≥1)는 할인만으론 못 막으므로(N_eff∈[1,N]→√N_eff≥1),
+    할인의 실효를 *마진* 합의로 검증: 4s+1l raw α=180/√18000≈1.342. zero-corr(patched)→α_adj=1.342
+    발화 / ρ̄=0.95 → N_eff=br_eff(5,0.95)≈1.042 → α_adj=1.342·√(1.042/5)≈0.612 < 1.0 미발화(votes 인플레 할인)."""
+    assert _engine_with(["short"] * 4 + ["long"]).evaluate(_Snap(close=100.0)) is not None
     monkeypatch.setattr(rb, "load_corr_lookup", lambda *a, **k: (lambda x, y: 0.95))
-    assert _engine_with(["short"] * 5).evaluate(_Snap(close=100.0)) is None
+    assert _engine_with(["short"] * 4 + ["long"]).evaluate(_Snap(close=100.0)) is None
 
 
 # ── 경계·weight-floor·funding None ───────────────────────────────────────────
-def test_equal_weight_four_engines_exact_boundary_fires(patched):
-    """등가중 4 short → |alpha|=2.0 정확경계(≥임계, 경계 포함) → 발화. 3표(√3≈1.73)면 미발화."""
+def test_equal_weight_fire_scale_and_boundary(patched):
+    """새 임계(1.0) 하 등가중 zero-corr 발화 스케일 = α_adj=√K, 경계 ≥ 포함(inclusive).
+
+    4 short → α_adj=√4=2.0 발화 / 1 short(k=1, 할인 없음) → α_adj=√1=1.0 정확경계 → ≥1.0 이므로 발화.
+    임계 미달 케이스(2s+1l≈0.58)는 test_below_threshold_no_fire 가 커버."""
     sig = _engine_with(["short"] * 4).evaluate(_Snap(close=100.0))
-    assert sig is not None and sig.side == "short"
-    assert _engine_with(["short"] * 3).evaluate(_Snap(close=100.0)) is None
+    assert sig is not None and sig.side == "short"                          # √4=2.0 ≥ 1.0
+    assert _engine_with(["short"]).evaluate(_Snap(close=100.0)) is not None  # √1=1.0 경계 포함(발화)
 
 
 def test_weight_floor_score_zero_still_counts(patched):
@@ -273,43 +285,78 @@ def test_funding_none_neutral_no_tilt(patched):
 
 
 # ── 운영자 on/off 표결 제외 (lifecycle 억제 + taxonomy 플래그) ────────────────
+# 표결 제외 검증 구성(새 임계 1.0): E0/E1 short(w100) + E2 long(w75, 상시 반대) + E3 short(w100, 피제외).
+# E3 포함 → 3 short+1 long α_adj=225/√35625≈1.19 ≥1.0 발화 / E3 제외 → 2 short+1 long α_adj=125/√25625
+# ≈0.78 <1.0 미발화. 제외가 표를 실제로 빼는지를 마진 있게(1.19 vs 0.78) 검증(구 4→3표 √K 경계는 임계
+# 1.0 에선 둘 다 발화라 무효 → 반대표를 상시 배치해 제외의 실효를 분리).
+_VOTE_SIDES = ["short", "short", "long", "short"]
+_VOTE_SCORES = [100, 100, 75, 100]
+
+
 def test_lifecycle_shadow_engine_excluded_from_vote(patched, monkeypatch):
-    """lifecycle shadow(EXPERIMENTAL/AUTO_SUPPRESSED) 구성엔진은 번들 표결에서 제외 → 표수 감소로 미발화."""
+    """lifecycle shadow(EXPERIMENTAL/AUTO_SUPPRESSED) 구성엔진은 번들 표결에서 제외 → 표 감소로 미발화."""
     monkeypatch.setattr(rb._lc, "is_excluded_from_eval", lambda name: False)
-    # 4 short = |alpha|2.0 발화 경계. 그 중 E3 을 shadow 억제 → 3표 → |alpha|<2 → 미발화.
+    # E3(short 지지표)을 shadow 억제 → 2 short+1 long(α_adj≈0.78) → 미발화.
     monkeypatch.setattr(rb._lc, "is_shadow_only", lambda name: name == "E3")
-    assert _engine_with(["short"] * 4).evaluate(_Snap(close=100.0)) is None
-    # 대조: 억제 없음 → 4표 → 발화.
+    assert _engine_with(_VOTE_SIDES, _VOTE_SCORES).evaluate(_Snap(close=100.0)) is None
+    # 대조: 억제 없음 → E3 포함 3 short+1 long(α_adj≈1.19) → 발화.
     monkeypatch.setattr(rb._lc, "is_shadow_only", lambda name: False)
-    assert _engine_with(["short"] * 4).evaluate(_Snap(close=100.0)) is not None
+    assert _engine_with(_VOTE_SIDES, _VOTE_SCORES).evaluate(_Snap(close=100.0)) is not None
 
 
 def test_lifecycle_maintenance_engine_excluded_from_vote(patched, monkeypatch):
-    """정비중(DISABLED_MAINTENANCE, is_excluded_from_eval) 구성엔진도 표결 제외."""
+    """정비중(DISABLED_MAINTENANCE, is_excluded_from_eval) 구성엔진도 표결 제외 → E3(지지표) 제외 시 미발화."""
     monkeypatch.setattr(rb._lc, "is_shadow_only", lambda name: False)
     monkeypatch.setattr(rb._lc, "is_excluded_from_eval", lambda name: name == "E3")
-    assert _engine_with(["short"] * 4).evaluate(_Snap(close=100.0)) is None
+    assert _engine_with(_VOTE_SIDES, _VOTE_SCORES).evaluate(_Snap(close=100.0)) is None
 
 
 def test_env_off_taxonomy_engine_excluded_from_vote(patched, monkeypatch):
-    """taxonomy 플래그 OFF 구성엔진(VWAPBandReversion)은 번들 표결 제외 → 운영자 off 존중."""
+    """taxonomy 플래그 OFF 구성엔진(VWAPBandReversion)은 번들 표결 제외 → 운영자 off 존중.
+
+    E0/E1 short(w100) + E2 long(w75, 상시 반대) + VWAPBandReversion short(w100, 플래그 게이트).
+    flag on → 3 short+1 long(α_adj≈1.19) 발화 / flag off → VWAP 제외 2 short+1 long(α_adj≈0.78) 미발화."""
     monkeypatch.setattr(rb._lc, "is_shadow_only", lambda name: False)
     monkeypatch.setattr(rb._lc, "is_excluded_from_eval", lambda name: False)
-    fakes = [_FakeEngine("short", 60, name=f"E{i}") for i in range(3)]
-    fakes.append(_FakeEngine("short", 60, name="VWAPBandReversion"))
+    fakes = [_FakeEngine("short", 100, name="E0"), _FakeEngine("short", 100, name="E1"),
+             _FakeEngine("long", 75, name="E2"),
+             _FakeEngine("short", 100, name="VWAPBandReversion")]
     eng = RangeBundleSignalEngine()
     eng._engines = tuple(fakes)
     monkeypatch.setenv("CRYPTO_VWAP_BAND_REVERSION_ENABLED", "1")
-    assert eng.evaluate(_Snap(close=100.0)) is not None      # 4표(flag on) → 발화
+    assert eng.evaluate(_Snap(close=100.0)) is not None      # flag on → 발화
     monkeypatch.setenv("CRYPTO_VWAP_BAND_REVERSION_ENABLED", "0")
-    assert eng.evaluate(_Snap(close=100.0)) is None          # flag off → 3표 → 미발화
+    assert eng.evaluate(_Snap(close=100.0)) is None          # flag off → VWAP 제외 → 미발화
 
 
 def test_alpha_z_nonpositive_env_falls_back(patched, monkeypatch):
-    """CRYPTO_RANGE_ALPHA_Z ≤0 오설정 → 기본값(2.0) 폴백(임계 무력화 방지) → 2표는 여전히 미발화."""
+    """CRYPTO_RANGE_ALPHA_Z ≤0 오설정 → 기본값(1.0) 폴백(임계 무력화 방지) → 부분합의는 여전히 미발화.
+
+    ≤0 이 그대로 쓰이면 abs(alpha)<0 이 항상 False → 게이트 무력화(전량 발화). 폴백이 이를 막는지를
+    sub-1σ 합의(2s+1l, α_adj≈0.58)로 검증 — 폴백 실패 시 발화, 정상 폴백 시 미발화."""
     monkeypatch.setenv("CRYPTO_RANGE_ALPHA_Z", "0")
     assert rb._alpha_z() == rb._DEFAULT_ALPHA_Z
-    assert _engine_with(["short", "short"]).evaluate(_Snap(close=100.0)) is None
+    assert _engine_with(["short", "short", "long"]).evaluate(_Snap(close=100.0)) is None
+
+
+def test_funding_tilt_negative_env_clamped(monkeypatch):
+    """CRYPTO_RANGE_FUNDING_TILT 음수 오설정 → 0 하한 클램프(수취/지불 부호 반전 차단, S3 가드)."""
+    monkeypatch.setenv("CRYPTO_RANGE_FUNDING_TILT", "-5")
+    assert rb._funding_tilt() == pytest.approx(0.0)
+    monkeypatch.setenv("CRYPTO_RANGE_FUNDING_TILT", "3.5")
+    assert rb._funding_tilt() == pytest.approx(3.5)   # 양수는 그대로
+
+
+def test_prior08_eight_engine_unanimous_fires_under_new_threshold(patched, monkeypatch):
+    """S1 데드락 수정 pin: 미측정 페어(prior ρ̄=0.8) 하 8엔진 전원합의가 새 임계(1.0)에서 발화.
+
+    손계산: raw α=√8=2.8284, N_eff=br_eff(8,0.8)=8/(1+7·0.8)=8/6.6=1.2121,
+    α_adj=α·√(N_eff/8)=2.8284·√(1.2121/8)=√1.2121≈1.1010.
+    구 임계 2.0: 1.1010 < 2.0 → 데드락(전원합의도 수학적 발화불가). 신 임계 1.0: 1.1010 ≥ 1.0 → 발화.
+    load_corr_lookup 을 전 페어 None(미측정) 으로 격리 → effective_breadth 기본 rho_prior(0.8) 경로."""
+    monkeypatch.setattr(rb, "load_corr_lookup", lambda *a, **k: (lambda x, y: None))
+    sig = _engine_with(["short"] * 8).evaluate(_Snap(close=100.0))
+    assert sig is not None and sig.side == "short"
 
 
 # ── 5-SSOT 등재 계약 (monkeypatch 불요 — 실 레지스트리) ───────────────────────
