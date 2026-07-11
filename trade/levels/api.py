@@ -28,7 +28,7 @@ from math import isfinite
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from engine.observe.analysis.technical import wilder_atr
-from trade.levels.model import GradedZone, SRLevelMap, StyleSR, TFLevels
+from trade.levels.model import GradedZone, SRLevelMap, StyleSR, TFLevels, tier_for_families
 from trade.levels.sources.fib import raw_fib_levels
 from trade.levels.sources.swing import raw_swing_levels
 from trade.levels.sources.volume_profile import raw_volume_profile_levels
@@ -221,6 +221,8 @@ def build_tf_levels(candles: Sequence[object], tf: str, mark: float) -> Optional
             prominence_atr=round(prom, 4), touch_count=tc, volume_at_level=round(vol, 2),
             family_density=len(fams), age_bars=age, width_atr=round((hi - lo) / atr, 4),
             families=fams, n_levels=n,
+            # D2(S3): 증거 등급 라벨만 부착 — 좌표(lo/hi/center)·selector·강도 무변경(min family tier).
+            tier=tier_for_families(fams),
         )
         # P0b(2026-06-15): center 단일 라우팅 — 한 zone 은 한 리스트만. 구 straddle 이중계상
         # (z.lo<mark→supports ∧ z.hi>mark→resistances)이 한 band 를 지지·저항 양쪽에 넣어
