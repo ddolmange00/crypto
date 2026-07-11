@@ -117,6 +117,7 @@ def log_trade(
     regime: str = "",
     leverage: Optional[int] = None,
     trade_style: Optional[str] = None,
+    entry_trade_style: Optional[str] = None,
     strategy_id: str = "",
     source_engine: str = "",
     fire_mode: str = "",
@@ -213,6 +214,12 @@ def log_trade(
                 pass
         if trade_style:
             entry["trade_style"] = str(trade_style)
+        # M-E (2026-07-12): 진입 시점 스타일 태그(신규 키·append-only·하위호환). 청산 레코드의
+        # trade_style 은 승격 반영된 보유 스타일(SWING)이라, 진입 SCALP≠보유 SWING 재귀속을 위해
+        # 진입 태그를 별도 스탬프한다(exit 경로가 position.entry_trade_style.value 전달). 읽기 소비(재귀속)
+        # 는 Wave4 learn — 여기선 데이터 축적만(지금부터 쌓여야 재귀속 가능). 기존 trade_style 대체 금지.
+        if entry_trade_style:
+            entry["entry_trade_style"] = str(entry_trade_style)
         # P3-2 (S5 by_strategy): 전략 귀속 태그(진입 hook 이 signal.strategy_id/fire_mode 전달).
         # reconstructor 가 opener.strategy_id 를 CleanPosition 으로 carry → data_rollup by_strategy 집계.
         if strategy_id:
@@ -941,6 +948,7 @@ class TradeLogger:
         sl_basis: str = "",
         leverage: Optional[int] = None,
         trade_style: Optional[str] = None,
+        entry_trade_style: Optional[str] = None,
         strategy_id: str = "",
         source_engine: str = "",
         fire_mode: str = "",
@@ -1051,6 +1059,11 @@ class TradeLogger:
                     pass
             if trade_style:
                 entry["trade_style"] = str(trade_style)
+            # M-E (2026-07-12): 진입 시점 스타일 태그(신규 키·append-only·하위호환). 청산 레코드의
+            # trade_style 은 승격 반영된 보유 스타일이라, 진입 SCALP≠보유 SWING 재귀속을 위해 진입
+            # 태그를 별도 스탬프(exit 경로가 position.entry_trade_style.value 전달). 소비=Wave4 learn.
+            if entry_trade_style:
+                entry["entry_trade_style"] = str(entry_trade_style)
             # P3-2 (S5 by_strategy): 전략 귀속 태그(진입 hook 이 signal.strategy_id/fire_mode 전달).
             # reconstructor 가 opener.strategy_id 를 CleanPosition 으로 carry → data_rollup by_strategy 집계.
             if strategy_id:

@@ -126,6 +126,8 @@ def execute_position_reduce(
                 exit_reason=f"EVENT_REDUCE:{event_name}",
                 leverage=getattr(pos, "leverage", None),
                 trade_style=str(getattr(pos, "trade_style", "scalp") or "scalp"),
+                # M-E: 진입 태그(승격 반영 안 됨) — close 레코드 재귀속 데이터.
+                entry_trade_style=getattr(getattr(pos, "entry_trade_style", None), "value", None),
             )
 
         logger.info(

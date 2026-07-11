@@ -948,6 +948,8 @@ class ActionExecutor:
             return
         from engine.execute.execution.exit_accounting import log_position_exit, broker_mode
         _style = getattr(getattr(position, "trade_style", None), "value", None)
+        # M-E (2026-07-12): 진입 태그(승격 반영 안 됨) — close 레코드 재귀속 데이터.
+        _entry_style = getattr(getattr(position, "entry_trade_style", None), "value", None)
         try:
             _remaining = float(meta.get("remaining_qty") or 0.0)
         except (TypeError, ValueError):
@@ -968,6 +970,7 @@ class ActionExecutor:
             exit_reason=exit_reason,
             leverage=getattr(position, "leverage", None),
             trade_style=_style,
+            entry_trade_style=_entry_style,  # M-E: 진입 태그(재귀속용)
         )
 
     # ── Journal ─────────────────────────────────────────────────────────────

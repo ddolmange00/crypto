@@ -42,6 +42,7 @@ def log_position_exit(
     exit_vol_state: Optional[str] = None,
     leverage: Optional[int] = None,
     trade_style: Optional[str] = None,
+    entry_trade_style: Optional[str] = None,
 ) -> bool:
     """청산 close 원장 1건 기록. 성공 T/F. trade_logger None/잘못된 direction/qty·price≤0 → False(no-op).
 
@@ -79,6 +80,7 @@ def log_position_exit(
             exit_vol_state=exit_vol_state,
             leverage=leverage,
             trade_style=trade_style,
+            entry_trade_style=entry_trade_style,  # M-E: 진입 태그 close 레코드 스탬프(재귀속용)
         )
         return True
     except Exception as exc:  # noqa: BLE001 — fail-soft: 기록 실패가 청산 흐름 차단 금지

@@ -248,6 +248,12 @@ class Position:
     # check_promotion 이 소비("타점 좋으면" 스윙 승격). 재시작/reconcile 후에도 보존돼야 승격 정합 →
     # serialize/deserialize·save/reconcile 전 지점 배선. 구버전 디스크 복원=0(미태깅, 하위호환).
     entry_score: int = 0
+    # M-E (Wave3, 2026-07-12): 진입 시점 trade_style 보존(§3-J latent 봉합). promote_to_swing 이
+    # trade_style 을 SWING 으로 in-place 덮어쓰면 진입 태그(SCALP) 소실 → 10_learn by_style cohort·
+    # reconstructor 귀속이 "SWING 진입"으로 오귀속(실제 SCALP→승격). entry_trade_style 은 __post_init__
+    # 에서 trade_style 로 초기화(진입 시점 캡처)되고 승격 후에도 불변 → 진입 SCALP ≠ 보유 SWING 을
+    # 분리 귀속. 생산·영속 전용 — 읽기 소비(재귀속)는 Wave4 learn. 구버전 디스크 복원=None→trade_style 폴백.
+    entry_trade_style: Optional[TradeStyle] = None
 
     def __post_init__(self) -> None:
         # IMP-SLLOCK: SL mutation 직렬화용 per-position RLock. dataclass field 가 아닌
@@ -261,6 +267,13 @@ class Position:
             self.initial_quantity = self.quantity
         if isinstance(self.trade_style, str):
             self.trade_style = TradeStyle(self.trade_style)
+        # M-E (2026-07-12): entry_trade_style = 진입 시점 스타일. str→enum 정규화(디스크 복원) 후,
+        # None(신규 진입 or 구버전 디스크 = 키 없음)이면 현재 trade_style 로 초기화 = 진입 시점 캡처
+        # (신규) / trade_style 폴백(구 포지션, 하위호환). 이후 promote 는 이 값을 덮지 않는다.
+        if isinstance(self.entry_trade_style, str):
+            self.entry_trade_style = TradeStyle(self.entry_trade_style)
+        if self.entry_trade_style is None:
+            self.entry_trade_style = self.trade_style
         # IMP-061: initial_stop_loss 첫 진입 시 stop_loss 복사 (R 계산 기준 고정).
         if self.initial_stop_loss is None and self.stop_loss is not None:
             self.initial_stop_loss = self.stop_loss

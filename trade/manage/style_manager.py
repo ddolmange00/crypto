@@ -285,6 +285,13 @@ class StyleManager:
             position.pre_promotion_tp1 = scalp_tp1
 
         # 검증 통과 후에만 포지션 수정
+        # M-E (2026-07-12): trade_style 덮어쓰기 전에 진입 태그 보존(멱등 — 최초 1회만).
+        # __post_init__ 이 진입 시점 이미 SCALP 로 초기화하므로 정상 흐름에선 no-op이나, 구 디스크
+        # 복원 등으로 None 인 케이스를 대비한 fail-safe. 이미 값이 있으면 불변(승격이 진입 태그를
+        # 오염시키지 않도록 = 오귀속 제거의 핵심). trade_style 은 아래에서 SWING 으로 덮어써 관리
+        # 정책이 현 보유 스타일(SWING) 기준으로 동작(거동 불변).
+        if getattr(position, "entry_trade_style", None) is None:
+            position.entry_trade_style = position.trade_style
         position.trade_style = TradeStyle.SWING
         # IMP-SLLOCK (P0 정합): SCALP→SWING 승격은 SL 을 ×1.5 넓힌다(=후퇴). 프로젝트 정책
         # (PHASE_STATUS 2026-05-26 line 357)은 이 넓힘을 no-retreat 위반(P0)으로 본다. 플래그 ON

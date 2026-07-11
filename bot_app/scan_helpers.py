@@ -93,6 +93,8 @@ def _log_reverse_exit_fill(
                 exit_reason="REVERSE_SIGNAL_EXIT",
                 leverage=_lev,
                 trade_style=_style,
+                # M-E: 진입 태그(승격 반영 안 됨) — close 레코드 재귀속 데이터.
+                entry_trade_style=getattr(getattr(position, "entry_trade_style", None), "value", None),
             )
         if full_close and position_store is not None:
             position_store.remove(symbol)

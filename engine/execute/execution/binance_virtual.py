@@ -897,6 +897,12 @@ class BinanceFuturesVirtualBroker(Broker):
                             # trade_style 미영속 → SCALP 퇴행 → swing 포지션이 60min
                             # time-stop 으로 조기청산되던 버그. 승격 상태를 디스크에 보존.
                             "trade_style": p.trade_style.value if hasattr(p.trade_style, "value") else str(p.trade_style),
+                            # M-E (2026-07-12): 진입 태그 영속(승격 후 SCALP≠SWING 재귀속용). enum→.value.
+                            "entry_trade_style": (
+                                p.entry_trade_style.value
+                                if hasattr(getattr(p, "entry_trade_style", None), "value")
+                                else getattr(p, "entry_trade_style", None)
+                            ),
                             # Track A (2026-06-01): 승격 시각 보존 (재시작 후 이력 표시).
                             "promoted_at": p.promoted_at.isoformat() if getattr(p, "promoted_at", None) else None,
                             "trail_atr_mult": getattr(p, "trail_atr_mult", None),
@@ -1131,6 +1137,8 @@ class BinanceFuturesVirtualBroker(Broker):
                     # Track D fix (2026-06-01): 승격된 swing 스타일 복원 (구버전 디스크 →
                     # 키 없으면 "scalp" 기본 = 하위호환). Position.__post_init__ 이 str→enum 변환.
                     trade_style=meta.get("trade_style") or "scalp",
+                    # M-E: 진입 태그 복원(구버전 키없음→None→__post_init__ 가 trade_style 로 폴백, 하위호환).
+                    entry_trade_style=meta.get("entry_trade_style") or None,
                     promoted_at=promoted_at,  # Track A: 승격 이력 복원
                     # IMP-297: 디스크 meta 의 첫 진입가 복원(없으면 __post_init__ 이 거래소 avg fallback).
                     initial_entry_price=meta.get("initial_entry_price"),
@@ -1205,6 +1213,8 @@ class BinanceFuturesVirtualBroker(Broker):
                     trail_atr_mult=meta.get("trail_atr_mult"),
                     # Track D fix (2026-06-01): 승격된 swing 스타일 복원 (disk-only degraded 경로).
                     trade_style=meta.get("trade_style") or "scalp",
+                    # M-E: 진입 태그 복원(구버전 키없음→None→__post_init__ 가 trade_style 로 폴백, 하위호환).
+                    entry_trade_style=meta.get("entry_trade_style") or None,
                     promoted_at=promoted_at,  # Track A: 승격 이력 복원
                     initial_entry_price=meta.get("initial_entry_price"),  # IMP-297
                     pre_promotion_tp1=meta.get("pre_promotion_tp1"),  # IMP-366

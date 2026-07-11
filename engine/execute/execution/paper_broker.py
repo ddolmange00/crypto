@@ -799,6 +799,12 @@ class PaperBroker(Broker):
                             "initial_quantity": p.initial_quantity,
                             "signal_engine": p.signal_engine,
                             "trade_style": p.trade_style.value if hasattr(p.trade_style, "value") else str(p.trade_style),
+                            # M-E (2026-07-12): 진입 태그 영속(승격 후 SCALP≠SWING 재귀속용). enum→.value.
+                            "entry_trade_style": (
+                                p.entry_trade_style.value
+                                if hasattr(getattr(p, "entry_trade_style", None), "value")
+                                else getattr(p, "entry_trade_style", None)
+                            ),
                             "promoted_at": p.promoted_at.isoformat() if getattr(p, "promoted_at", None) else None,
                             "trail_atr_mult": getattr(p, "trail_atr_mult", None),
                             "recent_high": getattr(p, "recent_high", None),
@@ -911,6 +917,8 @@ class PaperBroker(Broker):
             take_profit_2=d.get("take_profit_2"),
             tp1_hit=bool(d.get("tp1_hit", False)),
             trade_style=TradeStyle(d.get("trade_style", "scalp")),
+            # M-E: 진입 태그 복원(구버전 키없음→None→__post_init__ 가 trade_style 로 폴백, 하위호환).
+            entry_trade_style=d.get("entry_trade_style") or None,
             pyramid_legs=int(d.get("pyramid_legs", 0) or 0),
             initial_quantity=float(d.get("initial_quantity", 0.0) or 0.0),
             opened_at=datetime.fromisoformat(opened) if opened else None,
