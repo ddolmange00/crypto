@@ -72,7 +72,7 @@ def classify_grade(
             cutoff = _THRESHOLD_B
     elif symbol is not None:
         try:
-            from engine.decide.grade.threshold_resolver import resolve as _resolve_th
+            from .threshold_resolver import resolve as _resolve_th
             _th = _resolve_th(symbol, style, regime)
             _gm = _th.get("grade_min")
             if isinstance(_gm, (int, float)) and _gm > 0:

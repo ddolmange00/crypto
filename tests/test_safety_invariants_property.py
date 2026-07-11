@@ -20,7 +20,7 @@ from hypothesis import strategies as st
 
 from engine.execute.execution.executor import _resolve_combined_mult_clamp
 from engine.execute.execution.setup_quality_gate import compute_rr
-from engine.risk.risk.kelly_sizing import compute_kelly_size, kelly_max_pct
+from trade.entry.kelly_sizing import compute_kelly_size, kelly_max_pct
 
 
 # --------------------------------------------------------------------------- #

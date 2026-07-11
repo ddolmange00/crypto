@@ -383,7 +383,7 @@ def main() -> None:
     # IMP-075 (8차 검수 — 결함 8): tier_thresholds.yaml 부팅 시 검증.
     # 누락/오타 시 silent baseline degrade 차단 — 운영자에게 즉시 알림.
     try:
-        from engine.decide.signal.threshold_resolver import validate_yaml_at_startup
+        from trade.entry.threshold_resolver import validate_yaml_at_startup
         _yaml_ok, _yaml_msg = validate_yaml_at_startup()
         if _yaml_ok:
             logger.info(_yaml_msg)

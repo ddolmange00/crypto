@@ -7,7 +7,7 @@ computes those inputs from snapshot.candles_15m (forming-dropped closed bars).
 These tests pin: (a) default (derive_from_candles=False) preserves the current
 N/A behavior exactly — no gate behavior change; (b) derive=True populates the axes.
 """
-from engine.decide.signal.seq_quality import _derive_candle_inputs, compute_signal_health
+from trade.entry.seq_quality import _derive_candle_inputs, compute_signal_health
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
 
 
@@ -80,7 +80,7 @@ def test_direct_snapshot_fields_take_priority_over_candles():
 
 
 # ── deep-review 2026-06-11: SEQ momentum/drift side-blind 반전 결함 교정 ──
-from engine.decide.signal.seq_quality import _momentum_state, _drift_quality
+from trade.entry.seq_quality import _momentum_state, _drift_quality
 
 
 def test_momentum_short_side_is_mirrored_not_inverted():

@@ -10,7 +10,7 @@ from engine.observe.analysis.vol_state import (
     CALM, ELEVATED, NORMAL, PANIC, UNKNOWN,
     compute_vol_state, _percentile_rank,
 )
-from engine.decide.signal.threshold_resolver import resolve
+from trade.entry.threshold_resolver import resolve
 
 _N = datetime(2026, 1, 1, tzinfo=timezone.utc)
 

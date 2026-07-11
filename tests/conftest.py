@@ -60,7 +60,7 @@ def _isolate_ev_pwin_source(monkeypatch, tmp_path):
     이론 prior(trend 0.40/revert 0.55)로 **결정적**(로컬 실데이터 의존 비결정 테스트 방지 —
     kill_switch 격리와 동일 위생). test_engine_health 는 trades= 명시 주입, test_win_prior 는
     compute_engine_health 스텁이라 무영향."""
-    import engine.decide.grade.win_prior as _wp
+    import trade.entry.win_prior as _wp
     import engine.learn.review.engine_health as _eh
     monkeypatch.setattr(_eh, "_TRADE_LOG", tmp_path / "trade_log_isolated.json")
     _wp._PWIN_CACHE.clear()

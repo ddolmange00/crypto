@@ -43,7 +43,7 @@ _MIN_CANDLES = _SWING_LOOKBACK + _PATTERN_WINDOW + _ATR_PERIOD + 5  # 71+
 _DEFAULT_VOL_MULT = 1.5            # 이전 _SPRING_VOL_MULT
 _DEFAULT_SL_ATR_FACTOR = 0.30      # 이전 _SL_ATR_MULT (Wyckoff 고유 factor)
 
-from engine.decide.signal.threshold_resolver import resolve as _resolve_th
+from trade.entry.threshold_resolver import resolve as _resolve_th
 
 # H-04: TF별 swing lookback 고정 (검수 §H-04)
 # 15m=20봉(5h), 1h=30봉(30h), 4h/1d=50봉 그대로

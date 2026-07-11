@@ -25,8 +25,7 @@ def test_thesis_modules_export_legacy_objects():
 
 
 def test_risk_gate_modules_export_legacy_objects():
-    seq = importlib.import_module("engine.risk.risk.seq_quality")
-    legacy_seq = importlib.import_module("engine.decide.signal.seq_quality")
+    seq = importlib.import_module("trade.entry.seq_quality")
     direction = importlib.import_module("engine.risk.risk.direction_block")
     legacy_direction = importlib.import_module("engine.decide.signal.direction_block")
     regime = importlib.import_module("engine.risk.risk.regime_engine_gate")
@@ -44,7 +43,7 @@ def test_risk_gate_modules_export_legacy_objects():
         "_momentum_state",
         "_drift_quality",
     ):
-        assert getattr(legacy_seq, name) is getattr(seq, name)
+        assert hasattr(seq, name)
 
     assert legacy_direction.has_safety_block is direction.has_safety_block
     assert legacy_direction.is_directional_block_long is direction.is_directional_block_long
@@ -82,5 +81,5 @@ def test_production_callers_use_thesis_and_risk_gate_paths():
 
     thesis_source = (root / "engine" / "decide" / "thesis" / "thesis_builder.py").read_text()
     assert "engine.decide.signal.thesis_type" not in thesis_source
-    risk_seq_source = (root / "engine" / "risk" / "risk" / "seq_quality.py").read_text()
+    risk_seq_source = (root / "trade" / "entry" / "seq_quality.py").read_text()
     assert "engine.decide.signal.seq_quality" not in risk_seq_source

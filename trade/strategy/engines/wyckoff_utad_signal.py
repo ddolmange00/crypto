@@ -27,7 +27,7 @@ from engine.observe.analysis.technical import wilder_atr
 from engine.observe.analysis.volatility import apply_sltp_multiplier
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
 from trade.strategy.engines.trend_pullback import TradeSignal
-from engine.decide.signal.threshold_resolver import resolve as _resolve_th  # IMP-256: Spring 미러링
+from trade.entry.threshold_resolver import resolve as _resolve_th  # IMP-256: Spring 미러링
 
 
 

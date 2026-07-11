@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from engine.decide.signal import threshold_resolver as tr
+from trade.entry import threshold_resolver as tr
 
 
 # Every key the resolver must always return.
@@ -329,7 +329,7 @@ def test_garbage_override_layer_falls_through_not_baseline(monkeypatch):
 def test_try_coerce_absorbs_overflow_not_escape():
     """deep-review S3: int-키에 inf/1e999 는 int() OverflowError → (False,None) 흡수(그 층 무시).
     구 코드는 OverflowError 가 resolve() 밖까지 전파돼 스캔 loud-fail."""
-    from engine.decide.grade import threshold_resolver as gtr
+    from trade.entry import threshold_resolver as gtr
     assert gtr._try_coerce("adx_min", "1e999") == (False, None)
     assert gtr._try_coerce("adx_min", float("inf")) == (False, None)
     assert gtr._try_coerce("grade_min", float("nan")) == (False, None)

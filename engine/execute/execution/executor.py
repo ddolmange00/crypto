@@ -31,7 +31,7 @@ from trade.levels.stops import (
 )
 from engine.execute.execution import low_vol_entry_gate
 from engine.execute.execution import over_extension_gate
-from engine.execute.execution.trade_style_policy import resolve_trade_style  # TF_STYLE_SR_REDESIGN
+from trade.entry.trade_style_policy import resolve_trade_style  # TF_STYLE_SR_REDESIGN
 from engine.execute.execution.entry_reprice import (  # IMP-372
     evaluate_entry_reprice,
     is_enabled as entry_reprice_enabled,
@@ -47,8 +47,8 @@ from engine.risk.risk.duplicate_position_guard import (
     is_duplicate_entry,
     is_duplicate_guard_enabled,
 )
-from engine.risk.risk.kelly_sizing import compute_kelly_size, is_kelly_enabled
-from engine.risk.risk.leverage_policy import resolve_leverage
+from trade.entry.kelly_sizing import compute_kelly_size, is_kelly_enabled
+from trade.entry.leverage_policy import resolve_leverage
 from engine.risk.risk.risk_engine import (
     RiskContext,
     RiskDecision,
@@ -57,8 +57,8 @@ from engine.risk.risk.risk_engine import (
     pending_resting_margin,
 )
 from engine.infra.policy.tier_policy_resolver import TierPolicy, resolve_tier_policy
-from engine.decide.signal.grade import classify_grade
-from engine.risk.risk.seq_quality import (
+from trade.entry.grade import classify_grade
+from trade.entry.seq_quality import (
     QUEUE_PULLBACK,
     SKIP,
     compute_signal_health,
@@ -1814,7 +1814,7 @@ class Executor:
             # source_engine=원엔진(zone-fire 는 engine_name="ZoneScenario", 원엔진은 source_engine).
             # enqueue(zone_scenario)·fire D2(thesis_builder)와 3지점 SSOT 통일 —
             # regime_side_gate polarity 선례(regime_side_gate.py:97) 동일 (Codex/deep-review S1).
-            from engine.decide.grade.win_prior import resolve_entry_p_win
+            from trade.entry.win_prior import resolve_entry_p_win
             _seq_p_win = resolve_entry_p_win(
                 getattr(signal, "source_engine", "") or getattr(signal, "engine_name", "") or "",
                 getattr(signal, "trade_style", "") or "",
@@ -1861,7 +1861,7 @@ class Executor:
 
         if seq_mode in (SKIP, QUEUE_PULLBACK):
             # IMP-282: 3단 분류 (legacy → 항상 shadow = 기존 차단동작 보존).
-            from engine.execute.execution.gate_policy import (
+            from trade.entry.gate_policy import (
                 classify_seq, GATE_EXECUTE, GATE_SHADOW,
             )
             _seq_reason = decision_seq.reason if seq_mode else ""
@@ -2087,7 +2087,7 @@ class Executor:
             fee_block, fee_reason = evaluate_fee_edge(signal, self._settings.fee_rate)
             if fee_block:
                 # IMP-282: 3단 분류 (legacy → 항상 shadow = 기존 차단동작 보존).
-                from engine.execute.execution.gate_policy import (
+                from trade.entry.gate_policy import (
                     classify_fee_edge, GATE_EXECUTE, GATE_SHADOW,
                 )
                 from engine.risk.risk.fee_edge_gate import compute_breakeven_wr
@@ -2270,7 +2270,7 @@ class Executor:
         # P1a 이후 C=scout 0.25× 캡. 구 'default OFF' 서술은 stale). 비활성 시 get_multiplier=1.0.
         grade_factor = 1.0
         try:
-            from engine.execute.execution.grade_sizing import get_multiplier as _grade_mult
+            from trade.entry.grade_sizing import get_multiplier as _grade_mult
             grade_factor = _grade_mult(grade_decision.grade)
         except Exception:  # noqa: BLE001
             grade_factor = 1.0

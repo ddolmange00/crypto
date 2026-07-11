@@ -81,7 +81,7 @@ def apply_vol_state_to_partial_pct(base_pct: float, vol_state: Optional[str]) ->
     if not _exit_vol_partial_enabled() or vol_state is None:
         return base_pct
     try:
-        from engine.decide.signal.threshold_resolver import partial_pct_vol_factor
+        from trade.entry.threshold_resolver import partial_pct_vol_factor
         factor = partial_pct_vol_factor(vol_state)
     except Exception:  # noqa: BLE001 — 실패 시 무변경(보수)
         return base_pct

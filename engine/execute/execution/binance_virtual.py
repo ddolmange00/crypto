@@ -47,7 +47,7 @@ from engine.execute.execution.base import (
     PositionSide,
     sl_mutation_lock_enabled,
 )
-from engine.execute.execution.trade_style_policy import coerce_to_valid_style
+from trade.entry.trade_style_policy import coerce_to_valid_style
 # codex S3 (2026-06-03): price_metrics 는 math/typing 만 의존하는 neutral leaf 모듈
 # (engine import 0 → 순환 없음). _build_fill 함수-로컬 import 였으나 item 2 로 _build_fill
 # 이 _position_guard() 안에서 실행되면서 'lock 보유 중 import lock' 경로가 생겨 모듈 스코프로

@@ -93,7 +93,7 @@ def _mom_fire(snap):
 
 def test_momentum_scalp_tp_uses_resolver_rr():
     """발화 시 TP1/TP2 가 하드코딩 1R/2R 가 아니라 resolver tp_mult/sl_mult 비율(≥1)이어야."""
-    from engine.decide.signal.threshold_resolver import resolve
+    from trade.entry.threshold_resolver import resolve
     th = resolve("BTCUSDT", "scalp", "neutral")
     exp_rr1 = th["atr_tp1_mult"] / th["atr_sl_mult"]
     exp_rr2 = th["atr_tp2_mult"] / th["atr_sl_mult"]

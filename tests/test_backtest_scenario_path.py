@@ -235,7 +235,7 @@ def test_scenario_path_enqueue_approach_enter_fills_at_enter1(monkeypatch):
 def test_enqueue_injects_deterministic_p_win(monkeypatch):
     """(S1, lead REFUTE 2026-07-07) _scenario_maybe_enqueue 가 build_zone_scenario 에
     p_win=setup_win_prior(engine_name)(결정론 — engine_health 디스크 미read)을 주입."""
-    from engine.decide.grade.win_prior import setup_win_prior
+    from trade.entry.win_prior import setup_win_prior
 
     captured: dict = {}
 

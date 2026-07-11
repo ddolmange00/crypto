@@ -48,7 +48,7 @@ def _squeeze_detail(srmap, sr_tfs, mark: float) -> dict:
 
 def _eval(snapshot, side: str, style: str) -> tuple:
     """게이트 시퀀스 재현 → (reason, detail_dict). detail 에 실제값·임계·margin."""
-    from engine.execute.execution.trade_style_policy import get_style_spec, normalize_style
+    from trade.entry.trade_style_policy import get_style_spec, normalize_style
     from trade.levels.api import build_sr_map, select_style_sr
     side_l = side.lower()
     _style = normalize_style(style)
@@ -81,7 +81,7 @@ def _eval(snapshot, side: str, style: str) -> tuple:
         tp = float(opposite.hi)
         structural_sl = float(target.hi) + 0.25 * float(srmap.by_tf.get(target.tf).atr if srmap.by_tf.get(target.tf) else 0)
     try:
-        from engine.observe.analysis.entry_quality_score import (
+        from trade.entry.entry_quality_score import (
             SEQ_RR_ABS_MIN, compute_rr, grade_from_rr,
         )
         rr = compute_rr(enter1, structural_sl, tp, side_l)

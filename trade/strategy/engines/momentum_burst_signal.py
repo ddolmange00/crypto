@@ -39,7 +39,7 @@ _DEFAULT_SL_MULT = 1.20               # resolver 실패 시 scalp 폴백(btc.sca
 _DEFAULT_TP1_MULT = 1.30
 _DEFAULT_TP2_MULT = 2.50
 
-from engine.decide.signal.threshold_resolver import resolve as _resolve_th
+from trade.entry.threshold_resolver import resolve as _resolve_th
 
 
 class MomentumBurstSignalEngine:

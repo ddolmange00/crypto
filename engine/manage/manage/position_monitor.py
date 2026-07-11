@@ -28,7 +28,7 @@ from engine.execute.execution.external_close_accounting import (
     is_ghost_drop_accounting_enabled,
 )
 from engine.execute.execution.risk_submit import submit_order_with_risk_gate
-from engine.execute.execution.trade_style_policy import coerce_to_valid_style  # S4-b: enum→'day'/'swing' (str(enum) scalp 변질 차단)
+from trade.entry.trade_style_policy import coerce_to_valid_style  # S4-b: enum→'day'/'swing' (str(enum) scalp 변질 차단)
 from engine.infra.policy.tier_policy_resolver import resolve_tier_policy
 from engine.learn.review.mfe_path_observer import (  # IMP-356: MFE-path 관측(순수 기록)
     mfe_path_observer_enabled,

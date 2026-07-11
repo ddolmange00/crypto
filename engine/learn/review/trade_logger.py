@@ -678,7 +678,7 @@ def _r_history_from_positions(
     # emit → 엔진명만 keyed 시 R-history 가 style 혼합 pooling = Kelly sizing EV 오염(Codex S2).
     # cell 표본 ≥ Kelly min_sample 이면 style-cell 사용, 미달이면 engine-pool 폴백(표본 starve
     # 회피 — 봇 ON cohort 누적 전까지 현행 거동 유지 = 순수 additive). limit 은 선택 풀에 적용.
-    from engine.risk.risk.kelly_sizing import kelly_min_sample
+    from trade.entry.kelly_sizing import kelly_min_sample
     style_rs = [r for _, r, s in rows if s == style_u]
     if len(style_rs) >= kelly_min_sample():
         return _truncate(style_rs)
@@ -717,7 +717,7 @@ def get_pnl_r_history_status_by_signal(
     silent fallback 방지 — net-R/window 로 표본이 줄어 Kelly 가 fallback(min_sample 미충족)
     으로 떨어지는지 가시화한다. 정책/사이징 변경 없음(순수 조회).
     """
-    from engine.risk.risk.kelly_sizing import kelly_min_sample
+    from trade.entry.kelly_sizing import kelly_min_sample
     from engine.learn.review.position_reconstructor import (
         apply_fill_artifact_guard,
         reconstruct_positions,

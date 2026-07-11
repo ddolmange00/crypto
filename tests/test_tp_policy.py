@@ -9,7 +9,7 @@ from trade.levels.targets import (
     compute_donchian_trail_short,
     resolve_tp_policy,
 )
-from engine.decide.signal.grade import GRADE_A, GRADE_A_PLUS, GRADE_B
+from trade.entry.grade import GRADE_A, GRADE_A_PLUS, GRADE_B
 
 
 def test_a_plus_policy_uses_trailing():

@@ -222,7 +222,7 @@ def apply_vol_state_to_max_hold(base_hold: int, vol_state: Optional[str], *, len
     if not _exit_vol_maxhold_enabled() or vol_state is None:
         return base_hold
     try:
-        from engine.decide.signal.threshold_resolver import max_hold_vol_factor
+        from trade.entry.threshold_resolver import max_hold_vol_factor
         factor = max_hold_vol_factor(vol_state)
     except Exception:  # noqa: BLE001 — 실패 시 무변경(보수)
         return base_hold

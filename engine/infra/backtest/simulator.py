@@ -43,7 +43,7 @@ from engine.infra.backtest.enriched_data_loader import (
     period_ms,
 )
 from engine.infra.backtest.engine_presets import ALWAYS_ON_META
-from engine.risk.risk.leverage_policy import resolve_leverage
+from trade.entry.leverage_policy import resolve_leverage
 from trade.levels.targets import (
     TRAIL_DONCHIAN,
     TPPolicy,
@@ -55,8 +55,8 @@ from engine.observe.scanner.market_data import Candle, MarketSnapshot
 # P4 Slice-1 (라이브 결정 spine parity): EV 게이트 + risk_engine 을 라이브와 동일 SSOT 로 재사용
 # (백테 낙관 편향 축소 — 두 게이트 모두 진입을 줄이는 방향만). rr=라이브 compute_rr, EV 판정=
 # is_negative_ev, p_win=setup_win_prior(engine_health 디스크 미read → 백테 재현성 보존).
-from engine.observe.analysis.entry_quality_score import compute_rr, is_negative_ev
-from engine.decide.grade.win_prior import setup_win_prior
+from trade.entry.entry_quality_score import compute_rr, is_negative_ev
+from trade.entry.win_prior import setup_win_prior
 from engine.risk.risk.risk_engine import RiskContext, RiskEngine
 from engine.execute.execution.base import OrderRequest, OrderSide
 from engine.time_utils import KST as _KST
@@ -91,8 +91,8 @@ from trade.strategy.engines.crowded_squeeze_signal import CrowdedSqueezeSignalEn
 from trade.strategy.engines.donchian_volume_breakout_signal import DonchianVolumeBreakoutSignalEngine
 from trade.strategy.engines.session_range_breakout_signal import SessionRangeBreakoutSignalEngine
 from trade.strategy.engines.funding_flow import FundingFlowSignalEngine
-from engine.decide.signal.grade import classify_grade
-from engine.execute.execution.trade_style_policy import resolve_trade_style  # TF_STYLE_SR_REDESIGN
+from trade.entry.grade import classify_grade
+from trade.entry.trade_style_policy import resolve_trade_style  # TF_STYLE_SR_REDESIGN
 from trade.strategy.engines.liquidation_recover import LiquidationRecoverSignalEngine
 from trade.strategy.engines.momentum_burst_signal import MomentumBurstSignalEngine
 from trade.strategy.engines.trend_pullback import TradeSignal, TrendPullbackSignalEngine
@@ -1044,7 +1044,7 @@ class BacktestSimulator:
             return _fail("sizing")
         # P1a 사이징 parity: live executor 의 grade_sizing(A+1.2/A1.0/B0.75/C scout 0.25)를 백테에도 적용
         # (구: 백테가 grade 무관 full size → C scout 진입을 full 로 과대모델). live combined_mult 와 정합.
-        from engine.execute.execution.grade_sizing import get_multiplier as _grade_mult
+        from trade.entry.grade_sizing import get_multiplier as _grade_mult
         quantity = (balance * config.max_risk_per_trade_pct * _grade_mult(grade)) / risk_per_unit
         # Notional cap = balance × max_order_notional_pct(0.25) × applied_leverage.
         # 등급별 차등: A+ swing(5x) BTC → 125% notional, B scalp(5x) BTC → 125%.

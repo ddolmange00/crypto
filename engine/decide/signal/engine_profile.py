@@ -692,7 +692,7 @@ def _build_decision_context(
                 # 해제" 판정은 H-9(오프라인 AUC 게이트) 소관. target zone = select_style_sr(signal style TF,
                 # zone_scenario 와 동일 SSOT — Codex S1) · approach_mod=R-2 · mtf=R-5(전부 강도 입력 유지).
                 try:
-                    from engine.execute.execution.trade_style_policy import get_style_spec, normalize_style
+                    from trade.entry.trade_style_policy import get_style_spec, normalize_style
                     from trade.levels.api import select_style_sr as _ssel, mtf_confluence_mult as _mcm
                     from trade.levels.cluster import (
                         compute_zone_features as _czf,
@@ -841,7 +841,7 @@ def _build_decision_context(
             # compute_expected_net_r/compute_tp_structure_fit 은 StyleSR 을 duck-type(.nearest_support/_resistance
             # .lo/.hi/.density) 그대로 재사용(수식 무변경). record-only(소비자 0 — 진입결정·사이징 무관, 검증완료).
             from trade.levels.api import select_directional_sr as _sdsr2
-            from engine.execute.execution.trade_style_policy import get_style_spec as _gss2, normalize_style as _nst2
+            from trade.entry.trade_style_policy import get_style_spec as _gss2, normalize_style as _nst2
             _zstyle = _nst2(trade_style) or "day"     # 미상 시 day(15m/1h) 기본 ladder
             _ztfs = _gss2(_zstyle).sr_tfs
             if _srmap is not None and mark > 0:
@@ -946,7 +946,7 @@ def _build_decision_context(
         "CRYPTO_EQS_OBSERVE_ENABLED", "1"
     ).strip().lower() not in ("0", "false", "no", "off", "")):
         try:
-            from engine.observe.analysis.entry_quality_score import compute_entry_quality_score
+            from trade.entry.entry_quality_score import compute_entry_quality_score
             _eqs = compute_entry_quality_score(
                 entry_price, stop_loss, take_profit_1, side,
                 room_fav_r=ctx.get("eqr_room_fav_r"),

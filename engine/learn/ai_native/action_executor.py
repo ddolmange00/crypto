@@ -589,7 +589,7 @@ class ActionExecutor:
                 pass
             new_tp2 = params.get("new_tp2")
             # S4: 2칸 점프(→swing) 대신 한 칸 사다리(scalp→day→swing) — day 를 건너뛰지 않음.
-            from engine.execute.execution.trade_style_policy import step_style
+            from trade.entry.trade_style_policy import step_style
             _new_style = step_style(getattr(position, "trade_style", None), "up")
             try:
                 if new_tp2 is not None:
@@ -606,7 +606,7 @@ class ActionExecutor:
         if action == "DOWNGRADE_HORIZON":
             new_tp1 = params.get("new_tp1")
             # S4: 2칸 점프(→scalp) 대신 한 칸 사다리(swing→day→scalp) — day downgrade 시 scalp 변질 차단.
-            from engine.execute.execution.trade_style_policy import step_style
+            from trade.entry.trade_style_policy import step_style
             _new_style = step_style(getattr(position, "trade_style", None), "down")
             try:
                 if new_tp1 is not None:
@@ -638,7 +638,7 @@ class ActionExecutor:
         from engine.manage.manage.pyramiding_engine import is_addon_enabled
         # S4: position.trade_style 은 TradeStyle enum — str(enum)='TradeStyle.DAY' 라 broker 경계에서
         # coerce 가 invalid→scalp 로 변질(day/swing 유실, Codex S2). .value 추출하는 coerce_to_valid_style 사용.
-        from engine.execute.execution.trade_style_policy import coerce_to_valid_style
+        from trade.entry.trade_style_policy import coerce_to_valid_style
 
         symbol = str(getattr(position, "symbol", "") or "")
         pos_side = getattr(position, "side", None)

@@ -5,8 +5,8 @@ memory/feedback_high_return.md 정책 검증.
 
 from __future__ import annotations
 
-from engine.risk.risk.leverage_policy import resolve_leverage
-from engine.decide.signal.grade import (
+from trade.entry.leverage_policy import resolve_leverage
+from trade.entry.grade import (
     GRADE_A,
     GRADE_A_PLUS,
     GRADE_B,
@@ -170,14 +170,14 @@ def test_decision_includes_reason():
 # ── S4 (전략층 §5.6-7): C(scout) 행 정식화 — 구 unknown 1x 폴백 과축소 해소 ────────
 def test_grade_c_rows_formalized_btc():
     """C 행 = 기존 사다리 감쇠비(B×0.72 반올림) 연장: scalp 4 / day 3 / swing 2."""
-    from engine.risk.risk.leverage_policy import resolve_leverage
+    from trade.entry.leverage_policy import resolve_leverage
     assert resolve_leverage("C", "scalp", "BTCUSDT", 20).leverage == 4
     assert resolve_leverage("C", "day", "BTCUSDT", 20).leverage == 3
     assert resolve_leverage("C", "swing", "BTCUSDT", 20).leverage == 2
 
 
 def test_grade_c_symbol_factor_and_cap():
-    from engine.risk.risk.leverage_policy import resolve_leverage
+    from trade.entry.leverage_policy import resolve_leverage
     d = resolve_leverage("C", "scalp", "ETHUSDT", 20)   # 4 × 0.8 = 3.2 → 3
     assert d.leverage == 3
     assert resolve_leverage("C", "scalp", "BTCUSDT", 2).leverage == 2   # max cap
@@ -185,6 +185,6 @@ def test_grade_c_symbol_factor_and_cap():
 
 def test_unknown_grade_still_falls_back_1x():
     """C 행 추가 후에도 진짜 unknown 은 최보수 1x 폴백 유지."""
-    from engine.risk.risk.leverage_policy import resolve_leverage
+    from trade.entry.leverage_policy import resolve_leverage
     d = resolve_leverage("Z", "scalp", "BTCUSDT", 20)
     assert d.leverage == 1 and "fallback" in d.reason

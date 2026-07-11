@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.risk.risk.kelly_sizing import (
+from trade.entry.kelly_sizing import (
     compute_kelly_size,
     is_kelly_enabled,
     kelly_fraction,
@@ -190,7 +190,7 @@ def test_kelly_fraction_clamped(monkeypatch):
 
 # ── S4 (전략층 §5.6-6): 전략별 kelly fraction override ───────────────────────────
 def test_fraction_override_scales_risk():
-    from engine.risk.risk.kelly_sizing import compute_kelly_size
+    from trade.entry.kelly_sizing import compute_kelly_size
     # 약한 엣지(f*=0.04)로 cap(0.05) 미포화 구간에서 fraction 효과를 직접 관측.
     kw = dict(win_rate=0.52, avg_win_r=1.0, avg_loss_r=1.0, sample_size=100)
     base = compute_kelly_size("t", 10_000, fallback_pct=0.02, **kw)
@@ -203,7 +203,7 @@ def test_fraction_override_scales_risk():
 
 def test_fraction_override_invalid_ignored():
     """(0,1] 밖·비유한 override 는 무시(전역 유지 — byte-identical)."""
-    from engine.risk.risk.kelly_sizing import compute_kelly_size
+    from trade.entry.kelly_sizing import compute_kelly_size
     kw = dict(win_rate=0.6, avg_win_r=1.5, avg_loss_r=1.0, sample_size=100)
     base = compute_kelly_size("t", 10_000, fallback_pct=0.02, **kw)
     for bad in (1.5, 0.0, -0.25, float("nan"), "x"):
@@ -213,7 +213,7 @@ def test_fraction_override_invalid_ignored():
 
 def test_explicit_env_beats_strategy_fraction_override(monkeypatch):
     """deep-review S2: 불변규약 1 — explicit CRYPTO_KELLY_FRACTION 이 전략 override 를 이긴다."""
-    from engine.risk.risk.kelly_sizing import compute_kelly_size
+    from trade.entry.kelly_sizing import compute_kelly_size
     monkeypatch.setenv("CRYPTO_KELLY_FRACTION", "0.25")
     kw = dict(win_rate=0.52, avg_win_r=1.0, avg_loss_r=1.0, sample_size=100)
     r = compute_kelly_size("t", 10_000, fallback_pct=0.02, fraction_override=1.0, **kw)
@@ -222,7 +222,7 @@ def test_explicit_env_beats_strategy_fraction_override(monkeypatch):
 
 def test_strategy_fraction_applies_when_env_unset(monkeypatch):
     """env 미설정 시에는 전략 override 가 전역 default(0.5)를 대체."""
-    from engine.risk.risk.kelly_sizing import compute_kelly_size
+    from trade.entry.kelly_sizing import compute_kelly_size
     monkeypatch.delenv("CRYPTO_KELLY_FRACTION", raising=False)
     kw = dict(win_rate=0.52, avg_win_r=1.0, avg_loss_r=1.0, sample_size=100)
     r = compute_kelly_size("t", 10_000, fallback_pct=0.02, fraction_override=0.25, **kw)

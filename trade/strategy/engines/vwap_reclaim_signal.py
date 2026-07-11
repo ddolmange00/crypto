@@ -40,7 +40,7 @@ _DEFAULT_VOL_MULT = 1.5         # 이전 하드코딩
 _DEFAULT_ADX_TREND_MIN = 25.0   # 이전 하드코딩
 # IMP-252: _ADX_MEAN_REVERT_MAX(=0.0) 상수 제거 — 평균회귀(2σ) 블록이 도달 불가 死코드여서 함께 제거.
 
-from engine.decide.signal.threshold_resolver import resolve as _resolve_th
+from trade.entry.threshold_resolver import resolve as _resolve_th
 
 
 class VWAPReclaimSignalEngine:

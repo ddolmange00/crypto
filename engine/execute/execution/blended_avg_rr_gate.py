@@ -80,7 +80,7 @@ def blended_rr(
     if avg is None:
         return None
     # 지연 import — entry_quality_score 의 무거운 의존(observe) 을 모듈 import 시점에 끌어오지 않음.
-    from engine.observe.analysis.entry_quality_score import compute_rr
+    from trade.entry.entry_quality_score import compute_rr
     return compute_rr(avg, stop_loss, take_profit, side)
 
 

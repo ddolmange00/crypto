@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from engine.execute.execution.trade_style_policy import normalize_style
+from trade.entry.trade_style_policy import normalize_style
 from engine.infra.common.env import env_bool as _env_bool, env_float as _env_float
 
 

@@ -234,7 +234,7 @@ def test_scenario_type_vocab_matches_source():
 
 def test_seq_mode_vocab_matches_source():
     """_VALID_SEQ_MODES ⊆ seq_quality 진입 모드(SKIP 제외 — 진입 아님)."""
-    from engine.risk.risk import seq_quality as sq
+    from trade.entry import seq_quality as sq
     from trade.strategy.strategies import _VALID_SEQ_MODES
     assert _VALID_SEQ_MODES == frozenset({
         sq.ENTER_NOW, sq.ENTER_LIMIT, sq.ENTER_LIMIT_CONSERVATIVE, sq.QUEUE_PULLBACK,
@@ -315,7 +315,7 @@ def test_validate_catches_bad_s4_declarations(monkeypatch):
 
 def test_gate_override_keys_match_resolver_baseline():
     """_GATE_OVERRIDE_KEY_KINDS 사본 ≡ threshold_resolver._BASELINE_THRESHOLDS 키 (drift 차단)."""
-    from engine.decide.grade.threshold_resolver import _BASELINE_THRESHOLDS
+    from trade.entry.threshold_resolver import _BASELINE_THRESHOLDS
     from trade.strategy.strategies import _GATE_OVERRIDE_KEY_KINDS
     assert set(_GATE_OVERRIDE_KEY_KINDS) == set(_BASELINE_THRESHOLDS)
     for k, baseline in _BASELINE_THRESHOLDS.items():

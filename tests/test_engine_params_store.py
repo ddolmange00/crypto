@@ -95,7 +95,7 @@ def test_resolver_uses_learned_when_enabled(tmp_path, monkeypatch):
     monkeypatch.setenv("CRYPTO_ENGINE_PARAMS_PATH", str(tmp_path / "ep.json"))
     monkeypatch.delenv("CRYPTO_TH__ATR_SL_MULT", raising=False)
     save_engine_params({"atr_sl_mult": 1.95}, path=tmp_path / "ep.json")
-    from engine.decide.signal.threshold_resolver import resolve_by_tier
+    from trade.entry.threshold_resolver import resolve_by_tier
     cell = resolve_by_tier("btc", "scalp", "neutral")
     assert cell["atr_sl_mult"] == 1.95  # 학습값 소비
 
@@ -105,7 +105,7 @@ def test_resolver_env_wins_over_learned(tmp_path, monkeypatch):
     monkeypatch.setenv("CRYPTO_ENGINE_PARAMS_PATH", str(tmp_path / "ep.json"))
     monkeypatch.setenv("CRYPTO_TH__ATR_SL_MULT", "1.1")
     save_engine_params({"atr_sl_mult": 1.95}, path=tmp_path / "ep.json")
-    from engine.decide.signal.threshold_resolver import resolve_by_tier
+    from trade.entry.threshold_resolver import resolve_by_tier
     cell = resolve_by_tier("btc", "scalp", "neutral")
     assert cell["atr_sl_mult"] == 1.1  # env(grid·수동) 최우선
 
@@ -115,6 +115,6 @@ def test_resolver_disabled_ignores_learned(tmp_path, monkeypatch):
     monkeypatch.setenv("CRYPTO_ENGINE_PARAMS_PATH", str(tmp_path / "ep.json"))
     monkeypatch.delenv("CRYPTO_TH__ATR_SL_MULT", raising=False)
     save_engine_params({"atr_sl_mult": 1.95}, path=tmp_path / "ep.json")
-    from engine.decide.signal.threshold_resolver import resolve_by_tier
+    from trade.entry.threshold_resolver import resolve_by_tier
     cell = resolve_by_tier("btc", "scalp", "neutral")
     assert cell["atr_sl_mult"] != 1.95  # OFF → 학습 무시, YAML/baseline 사용

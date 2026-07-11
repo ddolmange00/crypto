@@ -87,7 +87,7 @@ def test_straddle_band_routed_one_side():
 def test_select_style_sr_uses_only_style_tfs():
     snap = _snap()
     m = build_sr_map(snap)
-    from engine.execute.execution.trade_style_policy import get_style_spec
+    from trade.entry.trade_style_policy import get_style_spec
     for style, expect in (("scalp", {"1m", "5m", "15m"}),
                           ("day", {"15m", "1h"}),
                           ("swing", {"4h", "1d", "1w"})):
@@ -105,7 +105,7 @@ def test_swing_and_scalp_get_different_tf_coords():
     """재설계 핵심: scalp 와 swing 이 *다른 TF* 좌표를 받아야 함(merged 1h blind 해소)."""
     snap = _snap()
     m = build_sr_map(snap)
-    from engine.execute.execution.trade_style_policy import get_style_spec
+    from trade.entry.trade_style_policy import get_style_spec
     scalp = select_style_sr(m, get_style_spec("scalp").sr_tfs, snap.mark_price)
     swing = select_style_sr(m, get_style_spec("swing").sr_tfs, snap.mark_price)
     # scalp 은 저 TF(1m/5m/15m), swing 은 고 TF(4h/1d/1w) 에서 선택

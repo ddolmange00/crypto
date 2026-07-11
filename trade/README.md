@@ -39,7 +39,7 @@ infra/      [틀]  상태 영속·WS·notify·ops                               
 |---|---|---|
 | `levels/` | observe/analysis/{sr_levels,key_levels,fibonacci,zone_score,exit_depth} · risk/risk/{stop_floor,tp_policy} · execute/execution/structural_stop · decide/signal/sl_basis_registry — trade/levels→engine 상향 import = **실측 9개 모듈**(indicators·technical·grade·effective_breadth·entry_quality·volume_profile·trade_style_policy·base(PositionSide)·liquidation_gate; primitives find_swing/wilder_atr 은 광범위 엔진 공용이라 Wave 5까지 잔류, 나머지는 Wave별 순차 해소), zone_scenario는 Wave 2 소속 | 🟢 Wave 1 완료(S1~S7) — 설계 = `trade/levels/DESIGN.md` |
 | `strategy/` | decide/signal/*(엔진 53파일 → `engines/`, byte-identical) · decide/scenario/*(pipeline·queue·fire·zone_scenario → `scenario/`) · config/strategies.py → `strategies.py` · engine_taxonomy+engine_registry+engine_roster → `registry.py` · 신설 `mixing.py`(레버 #2 결합기) — **잔류(engine/)**: 조립층 engine_profile·entry_evidence·thesis_builder·grade·threshold_resolver·trade_style_policy 는 executor/risk/gate_policy 공유 소비라 Wave 3+ 이주(전략층은 소비만) | 🟢 Wave 2 완료(S1~S9, 커밋 3b69af6~b2501b2) — 설계 = `trade/strategy/DESIGN.md` |
-| `entry/` | execute/execution/executor.py(진입부)·seq·sizing·grade | ⚪ |
+| `entry/` | ✅위성 10모듈(E1, 2026-07-12): entry_quality_score·win_prior·grade·grade_sizing·threshold_resolver·seq_quality·kelly_sizing·leverage_policy·trade_style_policy·gate_policy(구 4폴더 산재→수렴, wrapper 3 삭제, AST-identical) — **잔여**: executor.py 진입부 절단(E2)·거동 슬라이스 E3~E7 | 🟠 Wave 3 진행(E1 완료) |
 | `manage/` | manage/* (position_monitor 등) | ⚪ |
 | `learn/` | learn/* | ⚪ |
 | `observe/` | observe/scanner/* 등 수집 계층 | ⚪ |

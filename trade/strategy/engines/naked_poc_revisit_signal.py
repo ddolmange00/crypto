@@ -24,7 +24,7 @@ from engine.observe.analysis.technical import wilder_atr
 from engine.observe.analysis.volatility import apply_sltp_multiplier
 from engine.observe.analysis.volume_profile import compute_volume_profile
 from engine.observe.scanner.market_data import MarketSnapshot
-from engine.decide.signal.threshold_resolver import resolve as _resolve_th
+from trade.entry.threshold_resolver import resolve as _resolve_th
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 _ATR_PERIOD = 14

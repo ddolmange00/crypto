@@ -27,7 +27,7 @@ from __future__ import annotations
 import os
 from typing import Optional
 
-from engine.decide.signal.grade import GRADE_A, GRADE_A_PLUS, GRADE_B, GRADE_C
+from .grade import GRADE_A, GRADE_A_PLUS, GRADE_B, GRADE_C
 
 
 DEFAULT_A_PLUS = 1.20

@@ -12,8 +12,8 @@ import os
 from dataclasses import dataclass
 from typing import Optional
 
-from engine.decide.grade.threshold_resolver import normalize_regime, normalize_style
-from engine.decide.grade.threshold_resolver import resolve as resolve_thresholds
+from trade.entry.threshold_resolver import normalize_regime, normalize_style
+from trade.entry.threshold_resolver import resolve as resolve_thresholds
 from engine.observe.market_context.tier import (
     TIER_BTC,
     TIER_MAJOR_ALT,

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.execute.execution import gate_policy as gp
+from trade.entry import gate_policy as gp
 from engine.risk.risk.fee_edge_gate import compute_breakeven_wr
 
 

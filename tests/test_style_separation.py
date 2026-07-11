@@ -3,7 +3,7 @@
 3-tier(scalp/day/swing) SSOT 가 소비처에서 누락되거나 단조성이 깨지는 회귀를 CI 가 잡는다
 (한쪽만 고치고 day 를 빠뜨리는 것 방지). 슬라이스 S1~S5 진행하며 항목 추가.
 """
-from engine.execute.execution.trade_style_policy import STYLE_SPECS, SCALP, DAY, SWING
+from trade.entry.trade_style_policy import STYLE_SPECS, SCALP, DAY, SWING
 from engine.execute.execution.exit_profile import _STYLE_PROFILE
 
 
@@ -36,7 +36,7 @@ def test_exit_profile_day_present_and_monotonic():
 
 def test_threshold_day_interpolation():
     """S2: threshold day 셀이 scalp↔swing 중간 (collapse 해소). scalp/swing 무변경."""
-    from engine.decide.grade.threshold_resolver import resolve_by_tier, normalize_style
+    from trade.entry.threshold_resolver import resolve_by_tier, normalize_style
     assert normalize_style("day") == "day"      # 보존(scalp collapse 안 함)
     assert normalize_style("xyz") == "scalp"    # garbage → scalp fallback
     for tier in ("btc", "major_alt", "small_alt"):
@@ -54,7 +54,7 @@ def test_seq_age_multiplier_monotone():
 
     age staleness 허용도가 보유 horizon 에 비례(scalp 1.0 byte-identical). day 만 빠뜨리면 회귀 가드.
     """
-    from engine.risk.risk.seq_quality import _style_age_multiplier
+    from trade.entry.seq_quality import _style_age_multiplier
     sc = _style_age_multiplier(SCALP)
     dy = _style_age_multiplier(DAY)
     sw = _style_age_multiplier(SWING)
@@ -70,7 +70,7 @@ def test_sl_geometry_monotone_scalp_identity():
 
     scalp=1.0 → structural_stop/stop_floor byte-identical. day 만 빠뜨리면 회귀 가드.
     """
-    from engine.execute.execution.trade_style_policy import get_style_sl_geometry
+    from trade.entry.trade_style_policy import get_style_sl_geometry
     sc = get_style_sl_geometry(SCALP)
     dy = get_style_sl_geometry(DAY)
     sw = get_style_sl_geometry(SWING)
@@ -84,7 +84,7 @@ def test_sl_geometry_monotone_scalp_identity():
 
 def test_s4_step_style_one_rung_ladder():
     """S4: EXTEND/DOWNGRADE 가 한 칸 사다리(scalp↔day↔swing) — day 건너뛰기/변질 차단."""
-    from engine.execute.execution.trade_style_policy import step_style
+    from trade.entry.trade_style_policy import step_style
     # up (EXTEND): scalp→day→swing(상한)
     assert step_style(SCALP, "up") == DAY
     assert step_style(DAY, "up") == SWING
@@ -179,7 +179,7 @@ def test_s5_clean_position_carries_trade_style():
 def test_s5_kelly_history_style_cell_when_sufficient():
     """(engine, style) cell 이 min_sample 이상이면 style-cell R 만 반환(혼합 pool 아님)."""
     from engine.learn.review.trade_logger import _r_history_from_positions
-    from engine.risk.risk.kelly_sizing import kelly_min_sample
+    from trade.entry.kelly_sizing import kelly_min_sample
     n = kelly_min_sample()
     trades = []
     for i in range(n + 5):  # swing wins (net-R ≈ +2)
@@ -196,7 +196,7 @@ def test_s5_kelly_history_style_cell_when_sufficient():
 def test_s5_kelly_history_falls_back_to_pool_when_cell_sparse():
     """style-cell < min_sample → engine-pool 폴백(표본 starve 회피). pool=양/음 혼합."""
     from engine.learn.review.trade_logger import _r_history_from_positions
-    from engine.risk.risk.kelly_sizing import kelly_min_sample
+    from trade.entry.kelly_sizing import kelly_min_sample
     n = kelly_min_sample()
     trades = []
     for i in range(n + 5):
@@ -213,7 +213,7 @@ def test_s5_kelly_history_falls_back_to_pool_when_cell_sparse():
 def test_s5_kelly_history_none_style_byte_identical():
     """trade_style=None → 기존 engine-pool 과 동일(순수 additive — 회귀 없음)."""
     from engine.learn.review.trade_logger import _r_history_from_positions
-    from engine.risk.risk.kelly_sizing import kelly_min_sample
+    from trade.entry.kelly_sizing import kelly_min_sample
     n = kelly_min_sample()
     trades = []
     for i in range(n + 5):
@@ -235,7 +235,7 @@ def test_s5_kelly_history_style_filter_before_limit():
     반환. 만약 limit 을 먼저 적용했다면 최신 scalp 만 남아 style cell=빈 → engine-pool 퇴행.
     """
     from engine.learn.review.trade_logger import _r_history_from_positions
-    from engine.risk.risk.kelly_sizing import kelly_min_sample
+    from trade.entry.kelly_sizing import kelly_min_sample
     n = kelly_min_sample()
     trades = []
     for i in range(n):  # swing wins — 이른 ts(오래됨)
@@ -252,7 +252,7 @@ def test_s5_kelly_history_enum_trade_style_matches():
     """Codex S2 회귀가드: enum trade_style(str=='TradeStyle.X')도 .value 추출로 cell 매칭."""
     from engine.learn.review.trade_logger import _r_history_from_positions
     from engine.execute.execution.base import TradeStyle
-    from engine.risk.risk.kelly_sizing import kelly_min_sample
+    from trade.entry.kelly_sizing import kelly_min_sample
     assert str(TradeStyle.SWING) == "TradeStyle.SWING"  # naive .lower() 면 'swing' cell 불일치
     n = kelly_min_sample()
     trades = []
@@ -268,7 +268,7 @@ def test_s5_kelly_history_enum_trade_style_matches():
 
 def test_s5_compute_kelly_size_reason_labels_style():
     """compute_kelly_size 가 reason 에 style 라벨 부착(수식 무영향 — 관측성)."""
-    from engine.risk.risk.kelly_sizing import compute_kelly_size, kelly_min_sample
+    from trade.entry.kelly_sizing import compute_kelly_size, kelly_min_sample
     hist = [2.0, -1.0] * kelly_min_sample()  # 양 edge 충분 표본
     no_style = compute_kelly_size("ENG", 10000.0, pnl_r_history=hist, fallback_pct=0.02)
     styled = compute_kelly_size("ENG", 10000.0, pnl_r_history=hist, fallback_pct=0.02, trade_style="swing")

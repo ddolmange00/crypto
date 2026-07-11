@@ -232,7 +232,7 @@ def _build_meanreversion(
 
     # D7 — trade_style → 참조 TF(StyleSpec.sr_tfs). normalize 미상은 explicit None(broad except 금지,
     #   좌표불변 버그 마스킹 회피). maybe_enqueue 의 try/except 가 defense-in-depth 로 추가 감쌈.
-    from engine.execute.execution.trade_style_policy import get_style_spec, normalize_style
+    from trade.entry.trade_style_policy import get_style_spec, normalize_style
     _style = normalize_style(trade_style)
     if _style is None:
         return _blk("style_unknown")
@@ -377,7 +377,7 @@ def _build_meanreversion(
     #    정합)으로 RR 평가 → P2 정합. 단일-leg 은 enter1 그대로(불변). **측정 교정이지 selectivity 완화 아님**:
     #    진짜 -EV 는 blended 로도 통과 못함(XRP scalp 0.15→0.15·NEAR short scalp 0.04→0.15 유지, probe 검증).
     #    정밀 dynamic-weight RR 은 leg2 add 시점 blended_avg_rr_gate(P2/§b B3)가 재검(여긴 coarse 사전필터).
-    from engine.observe.analysis.entry_quality_score import compute_rr, is_negative_ev
+    from trade.entry.entry_quality_score import compute_rr, is_negative_ev
     if enter2 is not None:
         from engine.execute.execution.blended_avg_rr_gate import blended_avg_entry, STATIC_BLENDED_LEG_WEIGHTS
         _w1, _w2 = STATIC_BLENDED_LEG_WEIGHTS   # SSOT(갭감사 2026-06-30: 2곳 0.6/0.4 drift 방지)
@@ -391,7 +391,7 @@ def _build_meanreversion(
     # P4 Slice-2 S1(2026-07-07): p_win 인자 주입 시 그 값 사용(백테 결정론 — engine_health 디스크 미read).
     # None(기본=라이브 경로)이면 현행 resolve_entry_p_win 그대로(byte-identical).
     if p_win is None:
-        from engine.decide.grade.win_prior import resolve_entry_p_win
+        from trade.entry.win_prior import resolve_entry_p_win
         p_win = resolve_entry_p_win(engine, trade_style)
     if is_negative_ev(_entry_rr, p_win=p_win):
         return _blk("rr_poor")   # rr None(산출불가)→True 포함(현행 보존)
@@ -480,7 +480,7 @@ def refresh_fire_coords(rec: dict, mark: float, snapshot) -> Tuple[Optional[dict
         enter1 = float(rec.get("enter1") or 0.0)
         if not (enter1 > 0 and math.isfinite(enter1)):
             return None, None                    # enter1 결손=검증불가 → frozen 진행(fail-soft)
-        from engine.execute.execution.trade_style_policy import get_style_spec, normalize_style
+        from trade.entry.trade_style_policy import get_style_spec, normalize_style
         _style = normalize_style(rec.get("trade_style"))
         if _style is None:
             return None, None                    # 스타일 미상=검증불가 → frozen 진행

@@ -15,7 +15,7 @@ from engine.observe.analysis.indicators import rsi_series
 from engine.observe.analysis.reversal_candle import eval_pullback_quality
 from engine.observe.analysis.technical import ema_series, rsi as calc_rsi, wilder_atr
 # IMP-075 (S-5 검수 반영): top-level import — 함수 내부 중복 import 제거.
-from engine.decide.signal.threshold_resolver import resolve as _resolve_th
+from trade.entry.threshold_resolver import resolve as _resolve_th
 from engine.observe.analysis.volatility import apply_sltp_multiplier
 from engine.observe.analysis.volume_analysis import analyze_volume
 from engine.observe.scanner.market_data import MarketSnapshot

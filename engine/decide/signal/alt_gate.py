@@ -28,7 +28,7 @@ from engine.decide.signal.alt_specific.sector_map import get_sector
 from engine.decide.signal.alt_specific.alt_score import compute_alt_score, AltSignalResult
 from engine.decide.signal.alt_specific.alt_relative_strength import compute_alt_btc_rs  # IMP-056
 from engine.decide.signal.tier_classifier import classify_symbol_tier, TIER_BTC, TIER_MAJOR_ALT  # IMP-055
-from engine.execute.execution.trade_style_policy import normalize_style  # S2-b: style SSOT
+from trade.entry.trade_style_policy import normalize_style  # S2-b: style SSOT
 
 logger = logging.getLogger(__name__)
 

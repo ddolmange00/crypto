@@ -1,7 +1,7 @@
 """tests/test_win_prior.py — EV Stage-2 셋업별 승률 prior + shrinkage (2026-07-05)."""
 from __future__ import annotations
 
-from engine.decide.grade.win_prior import (
+from trade.entry.win_prior import (
     prior_trend, prior_revert, is_trend_following,
     setup_win_prior, shrink_k, shrunk_p_win,
 )
@@ -107,7 +107,7 @@ def test_trend_scalp_ungate_baseline_default(monkeypatch):
     조기 차단 방지. **대표값 추세 scalp 엔진(Breakdown raw 0.36, n 큰 케이스)이 RR=1.0(Stage-1 중립)·
     RR=1.5 에서 EV 게이트 통과**함을 default env 로 고정. 나중에 문헌값(0.40/150/70) 복귀 시 이 테스트가
     깨지며 "의도적 baseline 이었음"을 명시(silent 회귀 방지). 공식 불변 — default 값만."""
-    from engine.observe.analysis.entry_quality_score import is_negative_ev
+    from trade.entry.entry_quality_score import is_negative_ev
     # Breakdown = 추세형(polarity SSOT). raw 0.36, n=47(현 페이퍼) 대표.
     p = shrunk_p_win("Breakdown", "scalp", 0.36, 47)
     assert p >= 0.50, f"trend scalp shrunk p_win={p:.4f} < 0.50 → RR=1.0 신호 차단됨(un-gate 실패)"
@@ -142,8 +142,8 @@ def test_env_override(monkeypatch):
 
 import pytest
 
-import engine.decide.grade.win_prior as win_prior_mod
-from engine.decide.grade.win_prior import estimate_shrink_k_epv_vhm, resolve_entry_p_win
+import trade.entry.win_prior as win_prior_mod
+from trade.entry.win_prior import estimate_shrink_k_epv_vhm, resolve_entry_p_win
 
 
 @pytest.fixture(autouse=True)
@@ -272,7 +272,7 @@ def test_resolve_entry_p_win_integration_real_trade_log(monkeypatch, tmp_path):
     이 **shrunk 값(prior 아님)** 을 반환. 실측혼합 경로 end-to-end 커버리지(구 0)."""
     import json
     import engine.learn.review.engine_health as eh
-    import engine.decide.grade.win_prior as wp
+    import trade.entry.win_prior as wp
 
     # SL=95, entry=100 → 1R=5. 승리(price=105=+1R)·패배(price=95=−1R) 혼합.
     # ZoneScenario(revert prior 0.55) 엔진에 승 6 / 패 2 = raw win_rate 0.75, n=8.

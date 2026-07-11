@@ -6,7 +6,7 @@ decide_entry_mode 의 RR 문턱 → EV-margin 등가 재표현이 p_win 미주�
 """
 from __future__ import annotations
 
-from engine.risk.risk.seq_quality import (
+from trade.entry.seq_quality import (
     ENTER_LIMIT,
     ENTER_LIMIT_CONSERVATIVE,
     ENTER_NOW,

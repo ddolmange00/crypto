@@ -46,7 +46,7 @@ _DEFAULT_ATR_SL_MULT_SWING = 1.80     # btc.swing.neutral.atr_sl_mult
 _DEFAULT_RSI_SHORT_LOW = 30           # 이전 하드코딩 30 (과매도 컷, 숏용)
 
 # IMP-075 (S-5): top-level resolver import (함수 내 중복 import 제거).
-from engine.decide.signal.threshold_resolver import resolve as _resolve_th
+from trade.entry.threshold_resolver import resolve as _resolve_th
 
 
 def _breakdown_funding_gate_mode() -> str:

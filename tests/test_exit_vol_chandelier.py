@@ -15,7 +15,7 @@ from engine.execute.execution.base import Position, PositionSide, TradeStyle
 from engine.execute.execution.chandelier_stop import (
     apply_chandelier_trailing, _apply_vol_state_to_mult,
 )
-from engine.decide.signal.threshold_resolver import chandelier_vol_factor
+from trade.entry.threshold_resolver import chandelier_vol_factor
 
 
 @pytest.fixture(autouse=True)

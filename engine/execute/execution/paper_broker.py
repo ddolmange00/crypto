@@ -38,7 +38,7 @@ from engine.execute.execution.base import (
     TradeStyle,
     sl_mutation_lock_enabled,
 )
-from engine.execute.execution.trade_style_policy import coerce_to_valid_style
+from trade.entry.trade_style_policy import coerce_to_valid_style
 from engine.risk.risk.liquidation_gate import (
     check_blended_addon_liquidation_buffer,
     leg2_rearm_revalidation_enabled,

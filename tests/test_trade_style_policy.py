@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from engine.execute.execution.trade_style_policy import (
+from trade.entry.trade_style_policy import (
     DAY,
     SCALP,
     SWING,

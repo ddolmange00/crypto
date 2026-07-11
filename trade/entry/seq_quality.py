@@ -27,7 +27,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Any, Optional
 
 from engine.decide.grade.seq_thresholds import SEQ_LIVE_RR_MIN, SEQ_RR_ABS_MIN, SEQ_RR_ENTER_NOW
-from engine.execute.execution.trade_style_policy import normalize_style, STYLE_SPECS, SCALP
+from .trade_style_policy import normalize_style, STYLE_SPECS, SCALP
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -442,7 +442,7 @@ def _seq_ev_margins() -> "tuple[float, float]":
     (미설정=유도값 — 방식 개편 도리: 신규 임계 0). margin 은 R 단위 EV 라 0/음수도 유효 설정.
     """
     import math as _math
-    from engine.observe.analysis.entry_quality_score import default_win_prior
+    from .entry_quality_score import default_win_prior
     p0 = default_win_prior()
     m_limit = p0 * (1.0 + SEQ_LIVE_RR_MIN) - 1.0
     m_now = p0 * (1.0 + SEQ_RR_ENTER_NOW) - 1.0
@@ -478,7 +478,7 @@ def decide_entry_mode(health: SignalHealth, p_win: Optional[float] = None) -> En
     (격자 전수 대조 tests/test_seq_ev_parity.py). 주입 시 enqueue/fire 와 동일 EV 축으로
     자동 차등([[project_seq_rr_gate_lock]] 마진락 완화 동반).
     """
-    from engine.observe.analysis.entry_quality_score import entry_ev, is_negative_ev
+    from .entry_quality_score import entry_ev, is_negative_ev
 
     # 1) Broken momentum
     if health.momentum == "Broken":

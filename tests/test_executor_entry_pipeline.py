@@ -6,7 +6,7 @@ from engine.execute.execution import executor as executor_module
 from engine.execute.execution.executor import ExecutionReport, Executor
 from engine.execute.execution.paper_broker import PaperBroker
 from engine.risk.risk.risk_engine import RiskContext, RiskEngine
-from engine.decide.signal.grade import GradeDecision
+from trade.entry.grade import GradeDecision
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 
@@ -927,8 +927,8 @@ def test_execute_signal_untagged_order_request_defaults_empty(monkeypatch, tmp_p
 
 def _seq_gate_captures_engine(monkeypatch, tmp_path, signal):
     """_apply_seq_gate 가 resolve_entry_p_win 에 넘기는 엔진 키를 캡처(A: source_engine SSOT)."""
-    import engine.decide.grade.win_prior as _wp
-    import engine.risk.risk.seq_quality as _seq
+    import trade.entry.win_prior as _wp
+    import trade.entry.seq_quality as _seq
 
     captured = {}
 

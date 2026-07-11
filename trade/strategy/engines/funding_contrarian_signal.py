@@ -28,7 +28,7 @@ from engine.observe.analysis.confluence import analyze_snapshot
 from engine.observe.analysis.indicators import adx
 from engine.observe.analysis.technical import ema_series, rsi as calc_rsi, wilder_atr
 from engine.observe.scanner.market_data import MarketSnapshot
-from engine.decide.signal.threshold_resolver import (
+from trade.entry.threshold_resolver import (
     resolve as _resolve_th,
     funding_extreme_dynamic_enabled as _funding_dyn_on,
 )

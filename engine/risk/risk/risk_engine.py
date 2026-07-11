@@ -434,7 +434,7 @@ class RiskEngine:
             # YAML cell 의 max_open_per_tier (BTC=2, small_alt off=1) 활용 —
             # 같은 tier 내 동시 보유 cap. 신규 symbol 진입 시에만 체크.
             try:
-                from engine.decide.grade.threshold_resolver import resolve as _resolve_th
+                from trade.entry.threshold_resolver import resolve as _resolve_th
                 from engine.observe.market_context.tier import classify_symbol_tier
                 if (self._settings.enforce_position_count_caps
                         and request.symbol not in context.open_positions):
@@ -464,7 +464,7 @@ class RiskEngine:
             # 사용 — 정적 0.80 단일 임계 대신 신규 진입 심볼의 tier 기준.
             try:
                 from engine.risk.risk.correlation_guard import is_correlated_entry_blocked
-                from engine.decide.grade.threshold_resolver import resolve as _rt
+                from trade.entry.threshold_resolver import resolve as _rt
                 _th_corr = _rt(
                     request.symbol,
                     getattr(request, "trade_style", "scalp") or "scalp",

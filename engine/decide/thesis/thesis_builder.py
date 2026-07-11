@@ -37,7 +37,7 @@ import logging
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
-from engine.observe.analysis.entry_quality_score import compute_rr, grade_from_rr, is_negative_ev
+from trade.entry.entry_quality_score import compute_rr, grade_from_rr, is_negative_ev
 
 logger = logging.getLogger("crypto.engine.decide.thesis.thesis_builder")
 
@@ -244,7 +244,7 @@ def build_thesis(
     # 이원화 제거(2-lens S2 latent, 2026-07-05).
     # EV Stage-2 P2: enqueue 와 **동일 p_win 소스**(resolve_entry_p_win — engine_health TTL 캐시,
     # fail-soft prior) 주입 — enqueue EV 통과 → fire 재거부 churn 방지(동일 engine/style → 동일 p_win).
-    from engine.decide.grade.win_prior import resolve_entry_p_win
+    from trade.entry.win_prior import resolve_entry_p_win
     if is_negative_ev(rr, p_win=resolve_entry_p_win(
             str(rec.get("engine") or ""), str(rec.get("trade_style") or ""))):
         disq.append("eqs_poor")

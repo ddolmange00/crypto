@@ -157,7 +157,7 @@ def apply_stop_floor(
     # swing 의 타이트 SL 을 충분히 넓히지 못함(스윙 조기청산). signal.trade_style(SSOT carry)로 width_mult
     # 적용 — scalp ×1.0 = byte-identical, swing 은 더 큰 최소거리. widen-only·RR보존·fee_edge 심판 불변.
     # 미상/None → scalp(가장 타이트 = fail-safe). (StyleSpec.sl_basis 소비 = 설계 근본원인 #1 배선.)
-    from engine.execute.execution.trade_style_policy import get_style_sl_geometry
+    from trade.entry.trade_style_policy import get_style_sl_geometry
     _geo = get_style_sl_geometry(getattr(signal, "trade_style", None))
 
     floor_dist = _floor_pct() * _geo.width_mult * entry
@@ -298,7 +298,7 @@ def apply_structural_stop(
     # 이미 신호에 실려 있음(executor resolve_trade_style 와 동일 소스) → SL 스테이지(executor:569)가
     # style 결정(:810) 前이어도 여기서 직접 읽어 적용 가능(executor 순서 재배치 불요 = SL 좌표 S0 회귀 회피).
     # 미상/None → scalp 배수(1.0) = byte-identical. swing 은 더 깊은 lookback·넓은 buffer/cap.
-    from engine.execute.execution.trade_style_policy import get_style_sl_geometry
+    from trade.entry.trade_style_policy import get_style_sl_geometry
     _geo = get_style_sl_geometry(getattr(signal, "trade_style", None))
 
     n = max(2, int(round(_lookback() * _geo.lookback_mult)))  # S3: scalp ×1.0 → 무변
@@ -375,7 +375,7 @@ def compute_structural_trail_candidate(
     a = max(0.0, _coerce(atr))
     if a <= 0:
         return None
-    from engine.execute.execution.trade_style_policy import get_style_sl_geometry
+    from trade.entry.trade_style_policy import get_style_sl_geometry
     _geo = get_style_sl_geometry(getattr(position, "trade_style", None))
     n = max(2, int(round(_lookback() * _geo.lookback_mult)))
     swing = _swing_extreme(candles, n, is_long)

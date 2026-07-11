@@ -138,7 +138,7 @@ def evaluate_time_stop_extension(
     # 미제공(None) → 기존 engine-only(backward compat). 미상 style → bound 생략(engine-only).
     if trade_style is not None:
         try:
-            from engine.execute.execution.trade_style_policy import (
+            from trade.entry.trade_style_policy import (
                 normalize_style, STYLE_SPECS, SCALP,
             )
             _s = normalize_style(trade_style)

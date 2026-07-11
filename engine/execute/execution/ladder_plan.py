@@ -112,7 +112,7 @@ def is_ladder_eligible(trade_style: Any) -> bool:
     trade_style 은 str("day"/"swing"/"scalp") 또는 TradeStyle enum(둘 다 normalize_style 이 흡수).
     미상/None → False(단발). is_ladder_enabled() 와 AND(전역 rollback 플래그 존중).
     """
-    from engine.execute.execution.trade_style_policy import normalize_style
+    from trade.entry.trade_style_policy import normalize_style
     return is_ladder_enabled() and (normalize_style(trade_style) in _ladder_styles())
 
 
@@ -145,7 +145,7 @@ def build_ladder_plan(
 
     if not is_ladder_enabled():
         return _no("ladder_disabled")
-    from engine.execute.execution.trade_style_policy import normalize_style
+    from trade.entry.trade_style_policy import normalize_style
     if normalize_style(getattr(signal, "trade_style", None)) not in _ladder_styles():
         return _no("style_not_eligible")
     if side not in ("long", "short") or entry <= 0:

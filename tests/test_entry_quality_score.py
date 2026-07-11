@@ -4,7 +4,7 @@
 """
 import pytest
 
-from engine.observe.analysis.entry_quality_score import (
+from trade.entry.entry_quality_score import (
     EntryQualityScore,
     compute_entry_quality_score,
     compute_rr,
@@ -14,7 +14,7 @@ from engine.observe.analysis.entry_quality_score import (
     default_win_prior,
 )
 from engine.decide.grade.seq_thresholds import SEQ_RR_ABS_MIN
-from engine.decide.signal.seq_quality import (
+from trade.entry.seq_quality import (
     SEQ_RR_ABS_MIN,
     SEQ_LIVE_RR_MIN,
     SEQ_RR_ENTER_NOW,

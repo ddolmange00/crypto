@@ -330,7 +330,7 @@ def _ws_kline_consumer() -> None:
     from trade.strategy.engines.multi_tf import Scalp1mSignalEngine, Scalp3mSignalEngine
     from trade.strategy.engines.multi_tf.scalp_1m_alma_signal import Scalp1mAlmaSignalEngine
     from engine.decide.signal.multi_tf_confluence import combine_multi_tf_signals
-    from engine.decide.signal.grade import classify_grade
+    from trade.entry.grade import classify_grade
 
     scalp1m = Scalp1mSignalEngine()
     scalp3m = Scalp3mSignalEngine()
@@ -640,7 +640,7 @@ def route_fast_path_signal_to_scenario(signal: Any) -> bool:
     # 등급 필터 — P1a(2026-06-29): grade=="C" 하드차단 폐기 → allow_entry 게이트(scan/WS-scalp 정합).
     # C=scout 진입(차단 아님). -EV/risk 는 enqueue·risk_engine 가 별도 차단.
     try:
-        from engine.decide.signal.grade import classify_grade
+        from trade.entry.grade import classify_grade
         style = str(getattr(signal, "trade_style", "scalp") or "scalp")
         grade_info = classify_grade(int(getattr(signal, "analysis_score", 0) or 0), symbol, style, "on")
         if not grade_info.allow_entry:

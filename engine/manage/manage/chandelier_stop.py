@@ -228,7 +228,7 @@ def _apply_vol_state_to_mult(
     if not _exit_vol_chandelier_enabled() or vol_state is None:
         return base_mult
     try:
-        from engine.decide.signal.threshold_resolver import chandelier_vol_factor
+        from trade.entry.threshold_resolver import chandelier_vol_factor
         factor = chandelier_vol_factor(vol_state)
     except Exception:  # noqa: BLE001 — 실패 시 무변경(보수)
         return base_mult

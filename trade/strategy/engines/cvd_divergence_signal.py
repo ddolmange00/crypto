@@ -44,7 +44,7 @@ _MIN_BARS_1H = 50
 _DEFAULT_ADX_MIN = 20.0
 _DEFAULT_VOL_MIN_MULT = 1.0
 
-from engine.decide.signal.threshold_resolver import resolve as _resolve_th
+from trade.entry.threshold_resolver import resolve as _resolve_th
 
 
 class CVDDivergenceSignalEngine:

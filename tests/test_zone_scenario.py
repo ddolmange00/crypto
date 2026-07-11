@@ -122,7 +122,7 @@ def test_s2_enqueue_rr_gate_blended_for_2leg(monkeypatch):
 def test_p_win_injected_skips_engine_health_read(monkeypatch):
     """P4 Slice-2 S1(2026-07-07): p_win 주입 시 resolve_entry_p_win(engine_health 디스크 read) 미호출
     — 백테 결정론 seam. 주입값이 EV 판정에 실사용됨을 rr=0.4 기하로 확인(p 0.9→통과 / 0.5→rr_poor)."""
-    import engine.decide.grade.win_prior as wp
+    import trade.entry.win_prior as wp
 
     def _must_not_call(*a, **k):
         raise AssertionError("resolve_entry_p_win must not be called when p_win is injected")
@@ -147,7 +147,7 @@ def test_p_win_injected_skips_engine_health_read(monkeypatch):
 
 def test_p_win_default_none_uses_live_resolver(monkeypatch):
     """S1 회귀(a): p_win 미주입(None=기본) 시 현행 resolve_entry_p_win 경로 그대로(라이브 byte-identical)."""
-    import engine.decide.grade.win_prior as wp
+    import trade.entry.win_prior as wp
     calls = []
     monkeypatch.setattr(wp, "resolve_entry_p_win",
                         lambda eng, style: calls.append((eng, style)) or 0.55)

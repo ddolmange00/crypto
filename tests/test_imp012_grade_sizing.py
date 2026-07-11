@@ -3,14 +3,14 @@ from __future__ import annotations
 
 import pytest
 
-from engine.execute.execution.grade_sizing import (
+from trade.entry.grade_sizing import (
     DEFAULT_A,
     DEFAULT_A_PLUS,
     DEFAULT_B,
     get_multiplier,
     is_enabled,
 )
-from engine.decide.signal.grade import GRADE_A, GRADE_A_PLUS, GRADE_B, GRADE_C
+from trade.entry.grade import GRADE_A, GRADE_A_PLUS, GRADE_B, GRADE_C
 
 
 def test_default_enabled(monkeypatch):
