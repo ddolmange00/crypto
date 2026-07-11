@@ -22,6 +22,25 @@ def _isolate_kill_switch(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_maker_order_registry(monkeypatch, tmp_path):
+    """R-2: maker_order_registry 싱글톤을 per-test tmp 로 격리 + 리셋.
+
+    pending_resting_margin() 이 executor 사이징 / RiskEngine 안전망에 배선되며 registry
+    싱글톤(기본 data/state/maker_entry_orders.json — 실운영 WORKING leg2 포함 가능)을 읽으므로,
+    격리 없으면 예산 테스트가 라이브 resting 예약을 흡수해 비결정적으로 깨진다(kill_switch 격리와
+    동일 위생). 자체 경로를 setenv 하는 테스트는 test-body monkeypatch 가 override(autouse 뒤 실행).
+    """
+    from engine.execute.execution.maker_order_registry import (
+        reset_maker_working_order_registry_singleton,
+    )
+    monkeypatch.setenv(
+        "CRYPTO_MAKER_ORDER_REGISTRY_PATH", str(tmp_path / "maker_entry_orders.json"))
+    reset_maker_working_order_registry_singleton()
+    yield
+    reset_maker_working_order_registry_singleton()
+
+
+@pytest.fixture(autouse=True)
 def _isolate_live_dd_active_monitor():
     """P3-⑤: live_drawdown_monitor 모듈 registry(_active_monitor) 를 매 테스트 후 리셋.
 

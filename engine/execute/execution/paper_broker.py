@@ -19,7 +19,7 @@ import os
 import threading
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass, fields
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 from uuid import uuid4
@@ -124,6 +124,18 @@ def _paper_resting_penetration() -> float:
         return 0.0001
 
 
+def _paper_resting_ttl_minutes() -> int:
+    """paper resting(post-only leg2) 만료 TTL(분). pending_maker/registry 가 ttl_deadline_ms 를
+    산정하는 **동일 SSOT**(env `CRYPTO_LADDER_LEG2_TTL_MIN`, default 120 — executor
+    ._execute_ladder_leg2 의 ttl_ms 와 같은 키·기본값)를 재사용한다(임의 상수 신설 금지).
+    현재 post-only resting 생성 경로 = ladder leg2 only(simulate_resting_fills orphan-gate 주석
+    참조)라 이 키가 정합. 파싱 실패 → 120(env 계약과 동일 fallback)."""
+    try:
+        return max(1, int(os.getenv("CRYPTO_LADDER_LEG2_TTL_MIN", "120") or "120"))
+    except (TypeError, ValueError):
+        return 120
+
+
 @dataclass
 class _RestingOrder:
     """미체결 post-only LIMIT (paper resting). monitor tick 이 mark cross 로 체결/취소."""
@@ -131,6 +143,10 @@ class _RestingOrder:
     request: OrderRequest
     limit_price: float
     created_at: datetime
+    # F2 (R-2 마감): 만료 시각(submit 시점 = created_at + TTL). None=구 레코드(부팅 복원 하위호환)
+    # → simulate_resting_fills 가 TTL 검사 skip(fail-open, 기존 거동). 다운타임 중 만료된 stale
+    # resting 이 첫 cancel pass(~45s) 전 첫 monitor tick(~30s)에 체결되던 창을 봉합.
+    expires_at: Optional[datetime] = None
 
 
 class PaperBroker(Broker):
@@ -256,9 +272,12 @@ class PaperBroker(Broker):
             # 다음 tick simulate 가 체결(paper 슬리피지 0 → maker/taker 무차별). resting-sim OFF/non-post_only
             # 는 아래 IOC 분기(행동보존).
             if request.post_only and is_paper_resting_sim_enabled():
+                _created = self._clock()
                 self._resting_orders[order_id] = _RestingOrder(
                     order_id=order_id, request=request,
-                    limit_price=float(request.price), created_at=self._clock(),
+                    limit_price=float(request.price), created_at=_created,
+                    # F2: TTL SSOT(pending_maker/registry ttl_deadline_ms 동일 원천)에서 만료 주입.
+                    expires_at=_created + timedelta(minutes=_paper_resting_ttl_minutes()),
                 )
                 return OrderResult(
                     order_id=order_id, status=OrderStatus.NEW, request=request,
@@ -541,9 +560,20 @@ class PaperBroker(Broker):
         # R-1: resting store 가 이 tick 에서 변경됐는지(체결 외에 고아/청산버퍼 취소 포함) 추적 —
         # 변경 시 SSOT 영속(취소만 있고 체결 0 인 tick 도 디스크 반영, 재시작 시 유령 resting 방지).
         _store_changed = False
+        _now = self._clock()
         with self._position_guard():
             for coid, ro in list(self._resting_orders.items()):
                 req = ro.request
+                # F2 (R-2 마감): 만료된 resting 은 cross 여부·mark 유무와 무관하게 체결 보류 + 취소.
+                # 부팅 복원 시 다운타임 중 TTL 경과한 stale 주문이 첫 cancel pass 전 체결되는 창 봉합.
+                # expires_at=None(구 레코드) → 검사 skip(fail-open, 기존 거동 — 하위호환).
+                if ro.expires_at is not None and _now >= ro.expires_at:
+                    del self._resting_orders[coid]
+                    _store_changed = True
+                    logger.info(
+                        "[paper_resting] TTL-expired %s → 체결보류+취소(expires_at=%s)",
+                        coid, ro.expires_at)
+                    continue
                 mark = mark_prices.get(req.symbol)
                 if mark is None or mark <= 0:
                     continue
@@ -808,10 +838,13 @@ class PaperBroker(Broker):
                     with tmp.open("w", encoding="utf-8") as fh:
                         json.dump(payload, fh, sort_keys=True)
                     tmp.replace(self._positions_path)
-                except OSError:
+                # R-2 latent: json.dump 직렬화 실패((TypeError/ValueError) — 미래 비-primitive
+                # 필드가 payload 에 섞이면 발생)를 in-memory 체결 후 상류로 전파하면 desync 를
+                # 만든다 → OSError 와 동형으로 tmp 정리 후 warning+계속(저장 실패=상태 미영속뿐).
+                except (OSError, TypeError, ValueError):
                     tmp.unlink(missing_ok=True)
                     raise
-            except OSError as exc:
+            except (OSError, TypeError, ValueError) as exc:
                 logger.warning("IMP-353 — paper state save failed: %s", exc)
 
     def _load_state_from_disk(self) -> None:
@@ -935,17 +968,21 @@ class PaperBroker(Broker):
             "request": cls._serialize_order_request(ro.request),
             "limit_price": ro.limit_price,
             "created_at": ro.created_at.isoformat() if ro.created_at else None,
+            "expires_at": ro.expires_at.isoformat() if ro.expires_at else None,  # F2
         }
 
     @classmethod
     def _deserialize_resting_order(cls, d: dict) -> _RestingOrder:
-        """dict → _RestingOrder(재시작 복원). created_at 부재 시 now_kst() fail-soft."""
+        """dict → _RestingOrder(재시작 복원). created_at 부재 시 now_kst() fail-soft.
+        F2: expires_at 부재(구 레코드) → None(TTL 검사 skip=fail-open, 기존 거동 유지)."""
         created = d.get("created_at")
+        expires = d.get("expires_at")
         return _RestingOrder(
             order_id=d["order_id"],
             request=cls._deserialize_order_request(d["request"]),
             limit_price=float(d["limit_price"]),
             created_at=datetime.fromisoformat(created) if created else now_kst(),
+            expires_at=datetime.fromisoformat(expires) if expires else None,
         )
 
     @staticmethod

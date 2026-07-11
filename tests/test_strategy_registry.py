@@ -380,6 +380,20 @@ def test_valid_macro_vol_vocab_matches_ctx_normalization():
     assert _VALID_VOL_STATES == frozenset({"calm", "normal", "elevated", "panic"})
 
 
+def test_validate_catches_catchall_without_scout_only(monkeypatch):
+    """R-2 ③ (safety F-3): catchall 은 sizing_policy.grade_curve='scout_only' 강제 — grade_curve 를
+    default 로 편집하면 scout 폴백(0.25× 캡)이 무음 no-op(위험 방향 역전) → 선언측에서 차단."""
+    import config.strategies as st
+    bad = st.StrategySpec(
+        strategy_id="R_bad_catchall", label="bad catchall", engines=frozenset(),
+        is_catchall=True,
+        sizing_policy=st.SizingCond(grade_curve="default"),   # scout_only 위반
+    )
+    monkeypatch.setitem(st.STRATEGIES, "R_bad_catchall", bad)
+    errors = "\n".join(st.validate_registry())
+    assert "scout_only" in errors and "catchall" in errors
+
+
 def test_validate_catches_untagged_sentinel_and_pipe_in_strategy_id(monkeypatch):
     """P3-2 H: strategy_id='untagged'(rollup sentinel 버킷)·'|'(집계 키 구분자) 선언 차단."""
     import config.strategies as st

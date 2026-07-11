@@ -117,6 +117,41 @@ def test_cancel_persists_zero_resting_on_restart(tmp_path):
     assert b3.resting_orders() == {}
 
 
+# ── F2 (R-2 마감): 다운타임 중 TTL 경과한 stale resting 은 복원 후 첫 simulate tick 에서 체결 보류+취소 ──
+def test_expired_resting_skipped_and_cancelled_on_restore(tmp_path):
+    """복원된 stale resting 이 mark 관통에도 체결 0 + 취소(첫 cancel pass 前 체결 창 봉합).
+    expires_at 직렬화 왕복 + simulate_resting_fills TTL 게이트 pin."""
+    from datetime import timedelta
+    from engine.time_utils import now_kst
+
+    settings = _settings(tmp_path)
+    b1 = PaperBroker(settings)
+    b1.submit_order(_leg2(price=98.0, qty=0.01, coid="leg2-exp"), 100.0)
+    # 다운타임 경과 시뮬: expires_at 을 과거로 밀어 저장(재시작 시 stale 로 복원).
+    b1.resting_orders()["leg2-exp"].expires_at = now_kst() - timedelta(minutes=1)
+    b1._save_positions_to_disk()
+
+    b2 = PaperBroker(settings)                             # 재시작 복원(expires_at 과거)
+    assert "leg2-exp" in b2.resting_orders()              # 복원됨
+    filled = b2.simulate_resting_fills({"BTCUSDT": 90.0})  # 98 깊이 관통(정상이면 체결)
+    assert filled == []                                    # ⭐ TTL 만료 → 체결 0
+    assert "leg2-exp" not in b2.resting_orders()          # 취소 처리(store 제거)
+
+
+def test_unexpired_resting_still_fills_after_restore(tmp_path):
+    """대조군: TTL 미경과(submit 시 expires_at=+120m) resting 은 복원 후 정상 체결 — TTL 게이트가
+    정상 주문을 막지 않음(F2 회귀 방지)."""
+    settings = _settings(tmp_path)
+    b1 = PaperBroker(settings)
+    _open_parent(b1)                                       # leg2 add-only 전제(parent BUY)
+    b1.submit_order(_leg2(price=98.0, qty=0.01, coid="leg2-live"), 100.0)
+
+    b2 = PaperBroker(settings)                             # 재시작 복원(만료 전)
+    filled = b2.simulate_resting_fills({"BTCUSDT": 97.0})  # 98 관통 → 체결
+    assert len(filled) == 1
+    assert "leg2-live" not in b2.resting_orders()          # 체결 소진
+
+
 # ── ⑤ R-3: 유일 큐잉 경로 예외 시 무음 삼킴 대신 warning 로깅(거동 fail-soft 불변) ──
 def test_r3_maybe_enqueue_scenario_logs_on_exception(monkeypatch, caplog):
     import engine.decide.scenario.pipeline as _pipe

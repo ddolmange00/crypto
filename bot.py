@@ -670,18 +670,25 @@ def main() -> None:
         logger.info("S1-4 background reconciler started (interval=%ds)", _bg_recon_interval)
 
     # IMP-284 ③-C Slice3: pending maker(ladder leg2 / 223B) 주문 lifecycle 데몬.
-    # working maker 주문 폴링 → 체결 흡수 확인 → ledger 귀속 + registry 종결. default OFF —
-    # leg2/maker 실주문 배선(Slice5/6) 전까지 registry 가 비어 inert.
+    # working maker 주문 폴링 → 체결 흡수 확인 → ledger 귀속 + registry 종결. default ON
+    # (is_pending_maker_lifecycle_enabled 기본 "1" — Slice5/6 실주문 배선 완료; 구 'default OFF' stale).
     from engine.execute.execution.pending_maker_lifecycle import is_pending_maker_lifecycle_enabled
     if is_pending_maker_lifecycle_enabled():
         _pml_interval = int(os.getenv("CRYPTO_PENDING_MAKER_LIFECYCLE_INTERVAL_SEC", "45") or "45")
-        pml_thread = threading.Thread(
-            target=_pending_maker_lifecycle_loop,
-            args=(_pml_interval,),
-            daemon=True,
-            name="pending-maker-lifecycle",
-        )
-        pml_thread.start()
+
+        def _make_pml_thread() -> threading.Thread:
+            t = threading.Thread(
+                target=_pending_maker_lifecycle_loop,
+                args=(_pml_interval,),
+                daemon=True,
+                name="pending-maker-lifecycle",
+            )
+            t.start()
+            return t
+        pml_thread = _make_pml_thread()
+        # P5-1: 핵심 데몬 워치독 등록(사망 감지→재기동+경보) — position-monitor/reconcile-bg 와 동형.
+        # leg2 체결 귀속/registry 종결 데몬이 조용히 죽으면 학습 ledger 오염이라 감시 대상 정합.
+        _thread_supervisor.register("pending-maker-lifecycle", _make_pml_thread, pml_thread)
         logger.info("IMP-284 pending maker lifecycle started (interval=%ds)", _pml_interval)
 
     # 백그라운드 스레드: 매일 아침 바이어스 레포트

@@ -54,6 +54,7 @@ from engine.risk.risk.risk_engine import (
     RiskDecision,
     RiskEngine,
     compute_used_margin,
+    pending_resting_margin,
 )
 from engine.infra.policy.tier_policy_resolver import TierPolicy, resolve_tier_policy
 from engine.decide.signal.grade import classify_grade
@@ -409,6 +410,32 @@ class Executor:
             except Exception as _ss_exc:  # noqa: BLE001 — 전략층 조회 실패가 grade 판정 안 깸
                 logger.warning("[strategy-layer] scout spec 조회 실패(강제 무발동 진행): %s", _ss_exc)
                 _scout_spec = None
+            # R-2 근본원인③ (scout 봉쇄 침식): fire_mode=="R"(탐사 강등) 인데 소유 spec 이
+            # scout_only 를 강제하지 못하는 상태 = catchall 전략R 정비 OFF → resolve_signal_owner
+            # 가 (None,"R") 반환 → strategy_id 공백/미존재 → _scout_spec None. 이때 미검증 탐사
+            # 신호가 풀사이즈로 집행되면 misconfig 가 *위험 방향*으로 실패한다(scout 0.25× 캡 소실,
+            # deep-review 가 지목한 "리스크 방향 역전"). → R_research 스펙(선언 SSOT)의 scout_only
+            # 정책으로 보수 폴백해 grade C 강제(0.25× 사이즈 캡 사슬). 상수 중복 없음(스펙 참조).
+            # ⚠️ R_research 자체가 레지스트리에서 제거된 경우(get_strategy None)만 폴백 무발동 —
+            # 이는 scout catchall 이 선언조차 안 된 진짜 stripped 레지스트리이므로 전면 scout 화
+            # 방지(§6 parity)를 유지한다. E-fire 는 본 폴백 대상 아님(fire_mode 게이트).
+            _fire_mode_g = str(getattr(signal, "fire_mode", "") or "")
+            _scout_curve_g = (
+                _scout_spec.sizing_policy.grade_curve if _scout_spec is not None else None
+            )
+            if _fire_mode_g == "R" and _scout_curve_g != "scout_only":
+                try:
+                    from config.strategies import get_strategy as _gs_r
+                    _r_spec = _gs_r("R_research")
+                except Exception as _rr_exc:  # noqa: BLE001 — 폴백 조회 실패가 grade 판정 안 깸
+                    logger.warning("[strategy-layer] R_research 폴백 spec 조회 실패: %s", _rr_exc)
+                    _r_spec = None
+                if _r_spec is not None and _r_spec.sizing_policy.grade_curve == "scout_only":
+                    _scout_spec = _r_spec
+                    logger.warning(
+                        "[strategy-layer] R-fire scout spec 미해소(strategy_id=%r) → "
+                        "R_research scout_only 보수 폴백 적용(grade C 강제)",
+                        str(getattr(signal, "strategy_id", "") or ""))
             if (
                 _scout_spec is not None
                 and _scout_spec.sizing_policy.grade_curve == "scout_only"
@@ -470,7 +497,8 @@ class Executor:
         pnl_r_history: Optional[list] = None,
         score_penalty: float = 0.0,
     ) -> ExecutionReport:
-        # 1. 등급 분류 (C는 진입 차단)
+        # 1. 등급 분류 (P1a/2026-06-29 이후 전 등급 allow_entry=True — C는 진입 차단이 아니라
+        #    scout 소액 진입: grade_factor 0.25× 사이즈 캡. 구 'C=차단' 서술은 stale)
         # IMP-075 (8차 검수 — 결함 1): tier-aware grade_min 적용.
         # 9차 검수 결함 9-D: bias verdict → regime 매핑 추가 (Phase 4 진입).
         _grade_style = getattr(signal, "trade_style", None) or "scalp"
@@ -2231,7 +2259,8 @@ class Executor:
         except Exception as _dd_exc:  # noqa: BLE001 — DD taper 실패는 streak damper 유지(fail-open)
             logger.debug("dd_taper factor eval failed: %s", _dd_exc)
 
-        # IMP-012: Grade-based sizing differential (default OFF).
+        # IMP-012: Grade-based sizing differential (default ON — grade_sizing.is_enabled 기본 "1";
+        # P1a 이후 C=scout 0.25× 캡. 구 'default OFF' 서술은 stale). 비활성 시 get_multiplier=1.0.
         grade_factor = 1.0
         try:
             from engine.execute.execution.grade_sizing import get_multiplier as _grade_mult
@@ -2414,7 +2443,13 @@ class Executor:
         max_total_margin_pct = getattr(self._settings, "max_total_margin_pct", 0.0) or 0.0
         if max_total_margin_pct > 0:
             used_margin = compute_used_margin(context.open_positions, context.mark_prices)
-            remaining_budget = context.equity * max_total_margin_pct - used_margin
+            # R-2 ①: resting(미체결 leg2/maker) 확정 커밋 증거금도 예산에서 차감(가산 보수).
+            pending_margin = pending_resting_margin(
+                default_leverage=getattr(self._settings, "default_leverage", 1)
+            )
+            remaining_budget = (
+                context.equity * max_total_margin_pct - used_margin - pending_margin
+            )
             if remaining_budget <= 0:
                 return 0.0
             quantity_by_budget = remaining_budget * max(1, applied_leverage) / signal.entry_price

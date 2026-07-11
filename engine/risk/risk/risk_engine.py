@@ -76,6 +76,83 @@ def compute_used_margin(
     return total
 
 
+def pending_resting_margin(
+    registry: Optional[object] = None,
+    *,
+    default_leverage: int = 1,
+    exclude_coid: Optional[str] = None,
+) -> float:
+    """resting(미체결·WORKING) maker 진입 주문이 확정 커밋하는 증거금 합계 (R-2 예약 SSOT).
+
+    거래소/paper 에 resting 중인 leg2·maker LIMIT 은 체결 시 증거금을 확정 커밋하지만
+    ``compute_used_margin``(오픈 포지션만 합산)에는 계상되지 않는다 → resting 동안(TTL 최장
+    120분) 타 심볼 진입이 그 헤드룸을 소진해 Σ증거금 > equity×max_total_margin_pct 가 될 수
+    있다(deep-review R-2 근본원인①). 본 함수가 그 예약분을 별도로 집계해 소비처(executor
+    사이징 · RiskEngine 안전망)가 ``used_margin`` 과 **가산**하게 한다 — ``compute_used_margin``
+    시그니처/순수성은 보존(회귀면 최소; 소비처 2곳만 +1줄).
+
+    데이터 원천 = maker_order_registry(디스크 영속·venue 무관)의 blocking(미종결) 레코드.
+    margin_i = residual_qty_i × price_i / leverage_i,  residual = orig_qty − executed_qty.
+    (체결된 부분은 오픈 포지션으로 흡수돼 ``compute_used_margin`` 이 이미 계상 → 잔여만 예약.)
+    체결→흡수 사이(거래소 executed 반영 vs registry.executed_qty 폴링 갱신 지연)에는 residual 이
+    실제보다 커 **과대예약**(보수 방향)이 될 수 있으나 진입을 더 *억제*할 뿐이라 허용한다.
+
+    ``exclude_coid`` (F1, R-2 마감): 지정 시 그 client_order_id 레코드를 합산에서 제외한다. 소비처
+    중 RiskEngine 안전망은 leg2/maker 주문을 registry 예약(check_and_reserve=SUBMITTING blocking)한
+    **뒤** 그 주문 자신을 evaluate_order 로 통과시키므로, 여기서 그 주문의 pending 예약(1회) + 안전망의
+    ``_new_margin``(1회)이 겹쳐 **자기-이중계상**(헤드룸∈[1×,2×) 구간 체계적 오거부)이 된다 →
+    평가 대상 coid 를 제외해 정확히 1회(=_new_margin)만 계상. 기본 None=기존 거동(제외 없음). executor
+    ``_position_size`` 는 신규 진입 사이징(자기 레코드가 아직 registry 에 없음)이라 미지정(무영향).
+
+    leverage: 레코드에 기록된 int 를 사용(생산 경로 submit_post_only_limit_and_reserve 가 항상
+    주입). 미기록(legacy/corrupt record) → ``default_leverage``(호출부가 settings.default_leverage
+    주입)로 해소. ⚠️ ``compute_used_margin`` 과 **min-1 clamp 만 동일**하고 결손 lev 폴백은 다르다:
+    used 는 하드코딩 1, pending 은 default_leverage(settings 기본=3). 생산 경로가 항상 int leverage 를
+    주입하므로 라이브에서 결손 record 도달 확률 ≈0(clamp 규칙만 공유, 임의 상수 하드코딩 아님).
+    registry unhealthy/load 실패 → 0.0(가산 예약을 못 하는 것뿐, 기존 baseline 보다 관대해지지
+    않음 — 안전 불변식: 예약은 진입을 더 허용하는 방향으로 바뀌지 않는다).
+    """
+    try:
+        if registry is None:
+            from engine.execute.execution.maker_order_registry import (
+                get_maker_working_order_registry,
+            )
+            registry = get_maker_working_order_registry()
+        if registry is None:
+            return 0.0
+        records = registry.load()
+    except Exception as exc:  # noqa: BLE001 — registry 불가 → 예약 0(가산만 하는 보수 함수)
+        logger.warning("[pending_resting_margin] registry unavailable → 0: %s", exc)
+        return 0.0
+    try:
+        _def_lev = max(1, int(default_leverage))
+    except (TypeError, ValueError):
+        _def_lev = 1
+    total = 0.0
+    for _coid, _rec in (records or {}).items():
+        if exclude_coid is not None and _coid == exclude_coid:
+            continue  # F1: 평가 중인 주문 자신의 예약 레코드 제외(자기-이중계상 방지)
+        if not getattr(_rec, "is_blocking", False):
+            continue  # 종결(FILLED/CANCELED/EXPIRED/REJECTED) → 커밋 없음
+        try:
+            _orig = float(_rec.orig_qty or 0)
+            _exe = float(_rec.executed_qty or 0)
+            _px = float(_rec.price or 0)
+        except (TypeError, ValueError):
+            continue
+        _residual = _orig - _exe
+        if _residual <= 0 or _px <= 0 or not math.isfinite(_px):
+            continue
+        _lev_raw = getattr(_rec, "leverage", None)
+        try:
+            _lev = int(_lev_raw) if _lev_raw is not None else _def_lev
+        except (TypeError, ValueError):
+            _lev = _def_lev
+        _lev = max(1, _lev)
+        total += (_residual * _px) / _lev
+    return total
+
+
 @dataclass(frozen=True)
 class RiskDecision:
     allowed: bool
@@ -478,13 +555,21 @@ class RiskEngine:
                 _used_margin = compute_used_margin(
                     context.open_positions, context.mark_prices
                 )
+                # R-2 ①: resting(미체결 leg2/maker) 확정 커밋 증거금도 예산에서 예약(가산 보수).
+                # F1: 이 주문 자신이 이미 registry 에 예약(SUBMITTING)된 leg2/maker 면 그 coid 를
+                # 제외해 pending(자기 예약)+_new_margin 자기-이중계상 방지(제외 후에도 _new_margin 으로 1회 계상).
+                _pending_margin = pending_resting_margin(
+                    default_leverage=getattr(self._settings, "default_leverage", 1),
+                    exclude_coid=getattr(request, "client_order_id", None),
+                )
                 _new_mark = context.mark_prices.get(request.symbol) or request.price
                 if _new_mark and math.isfinite(_new_mark) and _new_mark > 0:
                     _new_margin = (request.quantity * _new_mark) / max(1, request.leverage)
                     _budget = context.equity * _max_total_margin
-                    if _used_margin + _new_margin > _budget + 1e-8:
+                    if _used_margin + _pending_margin + _new_margin > _budget + 1e-8:
                         reasons.append(
                             f"total_margin_budget_cap: used={_used_margin:.2f}"
+                            f" + pending={_pending_margin:.2f}"
                             f" + new={_new_margin:.2f} > "
                             f"equity*{_max_total_margin:.2f}={_budget:.2f}"
                         )

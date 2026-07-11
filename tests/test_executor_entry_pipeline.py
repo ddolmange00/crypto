@@ -706,8 +706,8 @@ def test_r_fire_forces_scout_grade(monkeypatch, tmp_path):
     assert any(et == "r_fire_scout_grade" and p["pre_grade"] == "A+" for et, p in events)
 
 
-def test_e_fire_and_untagged_grades_unchanged(monkeypatch, tmp_path):
-    """E-fire·미태깅(빈 레지스트리 §6 parity)은 grade 무개입 — 전면 scout 화 방지."""
+def test_e_fire_untagged_grade_unchanged(monkeypatch, tmp_path):
+    """E-fire 미태깅(§6 parity)은 grade 무개입 — 전면 scout 화 방지(R-2 폴백은 R-fire 전용)."""
     executor = _s3_executor(tmp_path)
     monkeypatch.setattr(executor, "_build_initial_entry_gate_stages",
                         _s3_stage_builder(), raising=False)
@@ -715,7 +715,31 @@ def test_e_fire_and_untagged_grades_unchanged(monkeypatch, tmp_path):
                         take_profit_1=105, take_profit_2=110, reason="t",
                         analysis_score=85, strategy_id="A_pullback_swing", fire_mode="E")
     assert executor._run_initial_entry_gates(e_sig, None, object()).grade_decision.grade == "A+"
-    # (None,"R") = catchall 부재/빈 레지스트리 → strategy_id "" → 강제 금지(parity)
+
+
+def test_r_fire_orphan_forces_scout_fallback(monkeypatch, tmp_path):
+    """R-2 근본원인③: (None,"R") 오펀(strategy_id 공백, fire_mode="R") = catchall 전략R 정비
+    OFF → 미검증 탐사 신호. 구 §6 parity(풀사이즈 A+)는 deep-review 가 지목한 '리스크 방향
+    역전'이라 R_research scout_only 보수 폴백으로 grade C 강제(fail-safe)."""
+    executor = _s3_executor(tmp_path)
+    monkeypatch.setattr(executor, "_build_initial_entry_gate_stages",
+                        _s3_stage_builder(), raising=False)
+    orphan = TradeSignal(symbol="BTCUSDT", side="long", entry_price=100, stop_loss=95,
+                         take_profit_1=105, take_profit_2=110, reason="t",
+                         analysis_score=85, strategy_id="", fire_mode="R")
+    result = executor._run_initial_entry_gates(orphan, None, object())
+    assert result.grade_decision.grade == "C"
+    assert result.grade_decision.allow_entry is True   # scout 진입(차단 아님)
+
+
+def test_r_fire_orphan_no_force_when_catchall_stripped(monkeypatch, tmp_path):
+    """R_research 가 레지스트리에서 제거된 진짜 stripped 상태(get_strategy None) → 폴백 무발동
+    (§6 parity 유지 — scout catchall 미선언 시 전면 scout 화 방지)."""
+    executor = _s3_executor(tmp_path)
+    monkeypatch.setattr(executor, "_build_initial_entry_gate_stages",
+                        _s3_stage_builder(), raising=False)
+    import config.strategies as _cs
+    monkeypatch.setattr(_cs, "get_strategy", lambda _sid: None)
     orphan = TradeSignal(symbol="BTCUSDT", side="long", entry_price=100, stop_loss=95,
                          take_profit_1=105, take_profit_2=110, reason="t",
                          analysis_score=85, strategy_id="", fire_mode="R")
@@ -754,8 +778,10 @@ def test_scout_only_spec_forces_c_even_for_e_fire(monkeypatch, tmp_path):
     assert result.grade_decision.allow_entry is True
 
 
-def test_unknown_strategy_id_no_force(monkeypatch, tmp_path):
-    """레지스트리에 없는 strategy_id(구 큐 잔재/롤백 후) = spec 부재 → 강제 금지(§6 parity)."""
+def test_unknown_strategy_id_r_fire_forces_scout_fallback(monkeypatch, tmp_path):
+    """레지스트리에 없는 strategy_id(구 큐 잔재/롤백 후)라도 fire_mode="R" 이면 R_research
+    scout_only 폴백으로 grade C 강제(R-2 근본원인③ fail-safe — 미검증 신호 풀사이즈 차단).
+    ⚠️ E-fire(정상 소속)는 본 폴백 대상 아님 — fire_mode 게이트로 분리(전면 scout 화 방지)."""
     executor = _s3_executor(tmp_path)
     monkeypatch.setattr(executor, "_build_initial_entry_gate_stages",
                         _s3_stage_builder(), raising=False)
@@ -763,7 +789,7 @@ def test_unknown_strategy_id_no_force(monkeypatch, tmp_path):
                       take_profit_1=105, take_profit_2=110, reason="t",
                       analysis_score=85, strategy_id="GHOST_removed", fire_mode="R")
     result = executor._run_initial_entry_gates(sig, None, object())
-    assert result.grade_decision.grade == "A+"
+    assert result.grade_decision.grade == "C"
 
 
 def _s4_cap_harness(monkeypatch, tmp_path, positions):

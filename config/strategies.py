@@ -382,9 +382,12 @@ def catchall_strategy() -> Optional[StrategySpec]:
     """R-fire 흡수 전략(ACTIVE 인 catchall). 없으면 None.
 
     ⚠️ None 반환 시 무소속 신호는 **drop 이 아니라** (None,"R") 로 태깅만 되고 소비층(executor)이
-    scout 강제/캡/override 를 무발동한 채 진행한다(§6 빈 레지스트리 parity — resolve_signal_owner
-    docstring 참조). 즉 catchall(전략R) 정비 OFF = 무소속 탐사 신호가 정상 grade 풀사이즈로 집행됨
-    (scout 0.25× 캡 소실, 리스크 방향 역전) — 롤백/정비 시 유의(deep-review S3, 비권장 구성).
+    태깅만 하고 진행한다(§6 빈 레지스트리 parity — resolve_signal_owner docstring 참조).
+    R-2 ③ 이후: (None,"R") 오펀이라도 executor 가 `get_strategy("R_research")`(상태 무관) 의
+    scout_only spec 으로 보수 폴백해 **grade C 강제(scout 0.25× 캡 유지)** 한다 → 정비 OFF(catchall
+    비-ACTIVE)여도 위험 방향 역전이 재개방되지 않는다. 폴백 **무발동**은 R_research 자체가
+    STRATEGIES 에서 완전 제거된 진짜 stripped 레지스트리(get_strategy None)에서만 — 그때만 무소속
+    탐사 신호가 정상 grade 풀사이즈 집행(전면 scout 화 방지 parity 유지, 비권장 구성).
     """
     for s in active_strategies():
         if s.is_catchall:
@@ -476,6 +479,11 @@ def validate_registry() -> List[str]:
         sp = s.sizing_policy
         if sp.grade_curve not in ("default", "scout_only"):
             errors.append(f"{sid}: 무효 grade_curve {sp.grade_curve}")
+        # R-2 ③ (safety F-3): catchall(전략R)은 scout_only 강제. grade_curve 를 default 로 편집하면
+        # scout 폴백(0.25× 캡)이 무음 no-op → 미검증 R-fire 신호가 풀사이즈 집행돼 위험 방향 역전
+        # 재개방(executor R-fire 폴백이 scout_only spec 소유를 조건으로 요구). 선언측에서 차단.
+        if s.is_catchall and sp.grade_curve != "scout_only":
+            errors.append(f"{sid}: catchall 은 sizing_policy.grade_curve='scout_only' 강제")
         if sp.kelly_fraction is not None and not (
             isinstance(sp.kelly_fraction, (int, float)) and math.isfinite(sp.kelly_fraction)
             and 0.0 < sp.kelly_fraction <= 1.0
