@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from engine.decide.signal import sl_basis_registry as slb
+from trade.levels import basis as slb
 from engine.learn.review.trade_logger import TradeLogger
 
 
@@ -201,7 +201,7 @@ def test_stop_floor_restamps_sl_basis_when_fired(monkeypatch):
     monkeypatch.setenv("CRYPTO_SL_BASIS_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_STOP_FLOOR_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_STOP_FLOOR_PCT", "0.01")  # 1% 플로어 → 0.3% 스탑 강제 확장
-    from engine.risk.risk.stop_floor import apply_stop_floor
+    from trade.levels.stops import apply_stop_floor
     sig = _sig(sl_basis="persona_atr")  # entry 70000, sl 69000 → 1.43% (>1% 라 미발화)
     import dataclasses
     tight = dataclasses.replace(sig, stop_loss=69790.0)  # 0.3% → 1% 플로어 발화
@@ -216,7 +216,7 @@ def test_stop_floor_noop_keeps_label(monkeypatch):
     """스탑이 이미 충분히 넓으면 no-op → 라벨/스탑 불변."""
     monkeypatch.setenv("CRYPTO_STOP_FLOOR_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_STOP_FLOOR_PCT", "0.0035")
-    from engine.risk.risk.stop_floor import apply_stop_floor
+    from trade.levels.stops import apply_stop_floor
     sig = _sig(sl_basis="persona_atr")  # 1.43% > 0.35% → no-op
     floored, detail = apply_stop_floor(sig, atr=None)
     assert detail is None and floored is sig

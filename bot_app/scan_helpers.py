@@ -177,7 +177,7 @@ def _apply_persona_router_to_signal(
         # 이후 LLM 진입파라미터/거리플로어가 SL 을 또 바꾸면 그 헬퍼가 재스탬프(last writer 소유).
         # fail-soft — 라벨 부착 실패가 진입 흐름을 막지 않는다.
         try:
-            from engine.decide.signal.sl_basis_registry import executed_sl_basis
+            from trade.levels.basis import executed_sl_basis
             from dataclasses import replace as _slb_replace
             _basis = executed_sl_basis(
                 getattr(routed, "engine_name", "") or "", bool(applied_persona))
@@ -206,7 +206,7 @@ def _apply_llm_entry_parameters_to_signal(
         if meta.get("applied"):
             # IMP-280 (3d): LLM 이 SL 을 sl_atr_mult 로 재산출 → sl_basis 재스탬프(last writer).
             try:
-                from engine.decide.signal.sl_basis_registry import override_basis
+                from trade.levels.basis import override_basis
                 from dataclasses import replace as _slb_replace
                 _b = override_basis("llm")
                 if _b:
@@ -264,7 +264,7 @@ def _apply_entry_distance_floor_to_signal(
             # TP-only floor 는 SL basis 불변 → 재스탬프 안 함.
             if "sl_floor" in _flags:
                 try:
-                    from engine.decide.signal.sl_basis_registry import override_basis
+                    from trade.levels.basis import override_basis
                     from dataclasses import replace as _slb_replace
                     _b = override_basis("floor")
                     if _b:

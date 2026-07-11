@@ -52,7 +52,7 @@ def test_imp119_compute_be_offset_raw_with_explicit_fee(monkeypatch):
 
 def _sim_pos(side: str, entry: float, sl: float, tp1: float, tp2: float):
     """Build a SimpleNamespace mimicking simulator's _OpenPosition for BE tests."""
-    from engine.risk.risk.tp_policy import TPPolicy, TRAIL_NONE
+    from trade.levels.targets import TPPolicy, TRAIL_NONE
 
     return SimpleNamespace(
         symbol="BTCUSDT",

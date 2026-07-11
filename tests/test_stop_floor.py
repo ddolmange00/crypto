@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.risk.risk.stop_floor import apply_stop_floor, is_stop_floor_enabled
+from trade.levels.stops import apply_stop_floor, is_stop_floor_enabled
 
 
 class _Sig:

@@ -1,11 +1,19 @@
-"""IMP-280 (3d) — 엔진별 stop-loss "정직 라벨" 레지스트리.
+"""trade/levels/basis.py — 엔진별 stop-loss "정직 라벨" 레지스트리 (구 sl_basis_registry.py, Wave1 S5 2026-07-11).
 
-경험 로그가 손절 결과를 *어떤 방식의 스탑*에 귀속시킬지 학습하려면, 각 신호의 SL 이
+구 `engine/decide/signal/sl_basis_registry.py` 에서 **로직 무변경 이동**(도리 B — 구파일 삭제).
+
+IMP-280 (3d): 경험 로그가 손절 결과를 *어떤 방식의 스탑*에 귀속시킬지 학습하려면, 각 신호의 SL 이
 실제로 무엇에 근거하는지(ATR 배수 / 스윙 구조 / 고정% / 청산존 …)를 정직하게 기록해야 한다.
 
 ⚠️ 날조 금지 원칙 (CLAUDE.md 0-A): 아래 라벨은 추정이 아니라 **각 엔진의 실제 stop_loss
 산출 코드를 직접 읽어** 매핑한 것이다. (2026-06-01 서브에이전트 4기 병렬 감사 — 파일·라인·수식
 근거 확보). 엔진이 SL 공식을 바꾸면 이 표도 같이 갱신해야 한다(드리프트 방지 주석 동봉).
+
+⭐ 보존 불변식 (research §A-10):
+- last-writer 체인(native → persona → llm → floor → structural → zone_scenario).
+- `"zone_scenario"` 문자열 = **전 carve-out 트리거 키**(stop_floor/structural_stop/regime_side_gate/
+  support_resistance_gate 분기 — 변경 시 동시 회귀). 절대 변경 금지.
+- 비활성/미등록 → "" 계약(날조 대신 미상).
 
 통제 어휘 (categorical):
   atr      — stop = entry ± k×ATR

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.execute.execution.structural_stop import apply_structural_stop
+from trade.levels.stops import apply_structural_stop
 from engine.decide.signal.trend_pullback import TradeSignal
 
 

@@ -918,7 +918,7 @@ def _build_decision_context(
                 if (entry_price and stop_loss and side and take_profit_1 and os.getenv(
                     "CRYPTO_EXIT_DEPTH_OBSERVE_ENABLED", "1"
                 ).strip().lower() not in ("0", "false", "no", "off", "")):
-                    from engine.observe.analysis.exit_depth import compute_tp_structure_fit
+                    from trade.levels.targets import compute_tp_structure_fit
                     _edf = compute_tp_structure_fit(entry_price, stop_loss, take_profit_1, side, ssr)
                     if _edf is not None:
                         ctx["tp1_r"] = _edf["tp1_r"]
@@ -1349,7 +1349,7 @@ def build_entry_decision(
     decision_ts = iso_now_kst()
     # IMP-280 (3d): 엔진 native SL basis (persona override 이전 = 엔진 의도). 미상이면 "".
     try:
-        from engine.decide.signal.sl_basis_registry import resolve_sl_basis
+        from trade.levels.basis import resolve_sl_basis
         sl_basis = resolve_sl_basis(chosen_engine)
     except Exception:  # noqa: BLE001
         sl_basis = ""

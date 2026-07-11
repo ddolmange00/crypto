@@ -15,7 +15,7 @@ from engine.decide.signal.engine_roster import (
     live_engine_logical_names,
 )
 from engine.decide.thesis.thesis_type import ENGINE_THESIS, ThesisType, resolve_thesis_type
-from engine.decide.signal.sl_basis_registry import resolve_sl_basis
+from trade.levels.basis import resolve_sl_basis
 
 
 def test_roster_unions_both_pools():

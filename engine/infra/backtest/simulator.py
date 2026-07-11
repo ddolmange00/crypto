@@ -44,7 +44,7 @@ from engine.infra.backtest.enriched_data_loader import (
 )
 from engine.infra.backtest.engine_presets import ALWAYS_ON_META
 from engine.risk.risk.leverage_policy import resolve_leverage
-from engine.risk.risk.tp_policy import (
+from trade.levels.targets import (
     TRAIL_DONCHIAN,
     TPPolicy,
     compute_donchian_trail_long,

@@ -1,11 +1,11 @@
-"""§16-3 exit_depth.compute_tp_structure_fit (engine/observe/analysis/exit_depth.py).
+"""§16-3 exit_depth.compute_tp_structure_fit (trade/levels/targets.py).
 
 핀: beyond/at/short_of_structure 분류(long/short) · tp1_r/room_fav_r/ratio · 반대 zone 없거나 bad
    input → None · 배선 byte-identical(env OFF).
 """
 import types
 
-from engine.observe.analysis.exit_depth import compute_tp_structure_fit
+from trade.levels.targets import compute_tp_structure_fit
 
 
 def _zm(res_lo=None, sup_hi=None):

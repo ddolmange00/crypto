@@ -25,7 +25,7 @@ from engine.risk.risk.fee_edge_gate import (
     evaluate_fee_edge,
     is_fee_edge_gate_enabled,
 )
-from engine.risk.risk.stop_floor import (
+from trade.levels.stops import (
     apply_stop_floor,
     is_stop_floor_enabled,
 )
@@ -1924,7 +1924,7 @@ class Executor:
         이미 구조 SL 이라 skip. signal 재할당(widen) → 반환. journal 부수효과 보존. 원 인라인과 byte-identical.
         """
         try:
-            from engine.execute.execution.structural_stop import (
+            from trade.levels.stops import (
                 apply_structural_stop, is_structural_stop_enabled,
             )
             _is_zone_entry = str(getattr(signal, "sl_basis", "") or "") == "zone_scenario"

@@ -188,7 +188,7 @@ def test_zero_atr_flat_candles_returns_none():
 def test_engine_registered_across_roster_thesis_sl_basis():
     from engine.decide.signal.engine_roster import live_engine_logical_names
     from engine.decide.thesis.thesis_type import resolve_thesis_type, ThesisType
-    from engine.decide.signal.sl_basis_registry import resolve_sl_basis
+    from trade.levels.basis import resolve_sl_basis
     from config.strategies import resolve_signal_owner
 
     assert "TrendlineBounce" in live_engine_logical_names()

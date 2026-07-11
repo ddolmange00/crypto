@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from engine.risk.risk.tp_policy import (
+from trade.levels.targets import (
     TRAIL_DONCHIAN,
     TRAIL_NONE,
     compute_donchian_trail_long,

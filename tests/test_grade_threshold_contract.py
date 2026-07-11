@@ -62,14 +62,14 @@ def test_risk_and_policy_no_longer_import_grade_thresholds_from_signal():
     root = Path(__file__).resolve().parents[1]
     files = {
         "risk/leverage": root / "engine" / "risk" / "risk" / "leverage_policy.py",
-        "risk/tp": root / "engine" / "risk" / "risk" / "tp_policy.py",
+        "levels/targets": root / "trade" / "levels" / "targets.py",  # 구 risk/tp_policy.py (Wave1 S5 이주)
         "risk/engine": root / "engine" / "risk" / "risk" / "risk_engine.py",
         "policy/tier": root / "engine" / "infra" / "policy" / "tier_policy_resolver.py",
     }
     sources = {name: path.read_text() for name, path in files.items()}
 
     assert "engine.decide.signal.grade" not in sources["risk/leverage"]
-    assert "engine.decide.signal.grade" not in sources["risk/tp"]
+    assert "engine.decide.signal.grade" not in sources["levels/targets"]
     assert "engine.decide.signal.threshold_resolver" not in sources["risk/engine"]
     assert "engine.decide.signal.threshold_resolver" not in sources["policy/tier"]
     assert "engine.decide.signal.tier_classifier" not in sources["risk/engine"]
