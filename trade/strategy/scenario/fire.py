@@ -20,6 +20,7 @@ from typing import Any, Dict, Optional
 
 from dataclasses import replace
 from engine.execute.entry.types import EntryPlan
+from trade.strategy.mixing import clamp_consensus_mult
 from trade.strategy.scenario.policy import scenario_min_sl_pct
 from trade.strategy.engines.trend_pullback import TradeSignal
 
@@ -65,6 +66,15 @@ def _safe_score(v: Any, default: int = 55) -> int:
         return s if s > 0 else default
     except (TypeError, ValueError):
         return default
+
+
+def _safe_mult(v: Any, default: float = 1.0) -> float:
+    """carry consensus_size_mult → [MIN, MAX] 유효 양의 float. 누락/0/음수/비숫자/NaN → default(중립 1.0).
+
+    소비 seam 재클램프(W2-S5 S2): 디스크 rec 손상·env drift 로 mixing 산출 밖 값이 들어와도
+    [MIN, MAX] 로 유계 보장(SSOT=mixing.clamp_consensus_mult — scan-time 산출과 동일 경계).
+    """
+    return clamp_consensus_mult(v, default)
 
 
 def build_scenario_signal(rec: Dict[str, Any], leg: str, mark: float) -> Optional[TradeSignal]:
@@ -146,6 +156,9 @@ def build_scenario_signal(rec: Dict[str, Any], leg: str, mark: float) -> Optiona
         # 미태깅(pre-S2 잔존 rec/빈 레지스트리) = ""(무영향, §6 parity).
         strategy_id=str(rec.get("strategy_id") or ""),
         fire_mode=str(rec.get("fire_mode") or ""),
+        # W2-S5(레버 #2): scan-time ρ̂-shrinkage 합의 배수 carry → executor combined_mult 소비.
+        # 누락/corrupt rec → 1.0(중립, _safe_mult). scenario 가 유일 큐잉 경로라 전 진입에 관통(I-10).
+        consensus_size_mult=_safe_mult(rec.get("consensus_size_mult")),
         entry_factors=(
             f"scenario {leg} (가격이 zone 도달 — 끝물 추격 아님)",
             f"orig_engine={_orig_engine}",

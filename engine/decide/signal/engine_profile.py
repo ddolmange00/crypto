@@ -1400,6 +1400,29 @@ def build_entry_decision(
         _consensus_obs = _cons_v2(candidates or []).as_observe_dict()
     except Exception:  # noqa: BLE001 — observe carry 실패는 진입 무영향
         _consensus_obs = {}
+    # W2-S5(레버 #2): ρ̂-shrinkage 합의 사이즈 배수 산출(scan-time — 동시발화 후보군이 여기서만 존재).
+    # 같은 심볼·side 동의 엔진 수 K + 그들의 side_corr ρ̄ → 연속 배수 ∈[MIN,MAX](하드게이트 금지).
+    # carry → scenario rec → fire signal → executor._compute_combined_mult(CRYPTO_MIXING_ENABLED). fail-soft:
+    # 실패/맵 부재 → 1.0(중립). ρ̂ 소스 = 기존 engine_corr_map.json side_corr(신규 수집 신설 0).
+    #
+    # ⭐ frozen-coordinate 도리 정합(lock): 이 배수는 **scan 시점에 1회 산출**되어 scenario rec 에 실려
+    #   큐에 동결된다 — fire 시점에 재계산하지 않는다(zone 좌표·stop_floor 등 다른 scan-time 좌표와 동일
+    #   동결 규율, project_flow_10component_restructure §frozen-coordinate). 큐 체류 중 후보군이 바뀌어도
+    #   진입 배수는 발화 판정을 촉발한 그 순간의 breadth 를 반영 → look-변동 없는 결정적 사이징.
+    # ⭐ F2 채널 역할 문서화: 동시발화 동의정보는 3채널에 유계 반영된다 — ① score boost(consensus_boost_v2,
+    #   engine_consensus, record-only) = 신호 **선별/등급**, ② conviction tilt(analysis_score) = 진입 결정값,
+    #   ③ consensus_factor(본 배수) = **사이징**(load-bearing). 역할이 분리돼 이중카운트가 아니다. 개수 기반
+    #   count-ladder(구 라이브 boost) 를 본 √N_eff 배수로 **대체할지 여부는 페이퍼 성적 확정 후 판정**(현재는
+    #   병존 — sizing 채널만 실측 breadth 로 전환, 선별/등급 채널은 기존 유지).
+    _consensus_size_mult = 1.0
+    try:
+        from trade.strategy.mixing import consensus_size_mult as _consensus_mult, load_corr_lookup
+        _cm_res = _consensus_mult(candidates or [chosen_signal], chosen_signal,
+                                  corr_lookup=load_corr_lookup())
+        _consensus_size_mult = float(_cm_res.size_mult)
+        _consensus_obs.update(_cm_res.as_dict())   # 관측 carry(k_agree·ρ̄·N_eff — cohort 분석용)
+    except Exception:  # noqa: BLE001 — 결합기 실패는 진입 무영향(중립 1.0)
+        _consensus_size_mult = 1.0
     # P1 scan-pass(ZONE_SCENARIO_OVERHAUL) → B5 단일 알고리즘: zone 시나리오 좌표 산출+enqueue.
     # is_scenario_entry_enabled() 항상 True(방식 토글 폐기) → 진입의 유일 큐잉 경로. fail-soft.
     # [15단계맵 P1 봉합 2026-06-15] 커플링 해소: bot.py 가 build_entry_decision 을 *로깅 플래그와 무관하게
@@ -1419,6 +1442,8 @@ def build_entry_decision(
             "elig_engine_net_r": _ctx.get("elig_engine_net_r"),
             "elig_strength": _ctx.get("elig_strength", 0.0),
             **_consensus_obs,                          # P2: ② √N_eff 합의(consensus_boost_v2 등) record-only
+            # W2-S5 레버 #2: load-bearing 배수(fire→executor) — obs 의 rounded 값 뒤에 unrounded 로 override.
+            "consensus_size_mult": _consensus_size_mult,
         }
         # S2 (전략층, 2026-07-02): E/R-fire 소속 태깅 — STRATEGY_LAYER_DESIGN §1.5.
         # S3: regime_condition 합류 — 소속 전략의 국면조건 불충족(예: 역국면 dip 의 전략A)이면

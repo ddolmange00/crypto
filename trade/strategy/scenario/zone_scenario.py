@@ -403,6 +403,7 @@ def _build_meanreversion(
         elig_strength=float(_c.get("elig_strength") or 0.0),
         strategy_id=_c.get("strategy_id"),                        # S2 전략층 귀속(§1.5)
         fire_mode=str(_c.get("fire_mode") or ""),
+        consensus_size_mult=float(_c.get("consensus_size_mult") or 1.0),   # W2-S5 레버 #2 배수 carry
     )
 
 

@@ -2190,9 +2190,9 @@ class Executor:
     ) -> float:
         """진입 사이즈 배수 사슬 (R2-B sizing 추출, 2026-06-13 — extract-method, 행동보존).
 
-        9 factor 곱(ev·seq·kelly·damper·grade·lves·confluence·vol_target·style_regime) → IMP-378 clamp.
-        journal 부수효과(confluence/vol_target/clamp 이벤트) 보존. 원 인라인(_execute_signal_locked)
-        과 byte-identical 로직 — 위치만 메서드로 캡슐화(진입 검수 단위화).
+        factor 곱(ev·seq·kelly·damper·grade·lves·confluence·vol_target·style_regime·trend_phase·
+        consensus[W2-S5]) → IMP-378 clamp. journal 부수효과(confluence/vol_target/consensus/clamp 이벤트)
+        보존. consensus_factor 외 원 인라인(_execute_signal_locked)과 byte-identical(off=1.0).
         """
         # ⭐ 2026-05-23 cranky-wilbur: event vol-catch size_multiplier 결선.
         ev_size_mult = self._resolve_event_size_multiplier()
@@ -2340,10 +2340,32 @@ class Executor:
         except Exception:  # noqa: BLE001 — 모듈레이션 실패는 사이즈 흐름 무영향(1.0 폴백)
             trend_phase_factor = 1.0
 
+        # W2-S5(레버 #2, 2026-07-11): ρ̂-shrinkage 다엔진 합의 사이즈 배수. scan-time(build_entry_decision)
+        # 에서 동시발화 후보군의 side_corr ρ̄ 로 산출→carry→signal 관통(I-10). 동의 많고 상관 낮을수록 ↑
+        # (독립 breadth 보상), 비동의 시 <1.0. 하드 발화게이트 아님(연속 배수 — breadth 보존). CRYPTO_MIXING_
+        # ENABLED(기본 1). off=1.0(byte-identical). 배수는 하류 combined_mult clamp·risk_engine cap 아래에서
+        # 동작(우회 아님). 값 부재/비-scenario 경로=1.0(중립, fail-safe).
+        consensus_factor = 1.0
+        try:
+            import os as _os_cm
+            if _os_cm.getenv("CRYPTO_MIXING_ENABLED", "1").strip().lower() not in (
+                "0", "false", "no", "off", ""
+            ):
+                # W2-S5 S2: 소비 seam 재클램프 — carry 값을 [MIN, MAX] 로 재클램프(디스크 rec 손상·env
+                # drift 방어). NaN/음수/0 → 1.0(중립). SSOT=mixing._mult_bounds(scan-time 산출과 동일 경계).
+                from trade.strategy.mixing import clamp_consensus_mult as _clamp_cm
+                consensus_factor = _clamp_cm(getattr(signal, "consensus_size_mult", 1.0))
+                if consensus_factor != 1.0 and self._journal is not None:
+                    self._journal.append_event("consensus_size_mult", {
+                        "symbol": signal.symbol, "side": signal.side,
+                        "factor": consensus_factor})
+        except Exception:  # noqa: BLE001 — 결합 배수 실패는 사이즈 흐름 무영향(1.0 폴백)
+            consensus_factor = 1.0
+
         combined_mult = (
             ev_size_mult * seq_size_mult * kelly_factor * damper_factor * grade_factor
             * lves_size_mult * confluence_factor * vol_target_factor * style_regime_factor
-            * trend_phase_factor
+            * trend_phase_factor * consensus_factor
         )
         # IMP-378: env-gated ceiling/floor on the unclamped product (default OFF → no-op).
         combined_mult, _cm_bound, _cm_info = _resolve_combined_mult_clamp(combined_mult)
@@ -2422,6 +2444,16 @@ class Executor:
         # (risk-감소 방향). symbol_risk_multiplier 미설정(None)·dict 부재 심볼(BTC)=1.0 → byte-identical.
         risk_budget = (context.equity * self._settings.effective_max_risk_per_trade_pct
                        * sm * self._symbol_risk_mult(signal.symbol))
+        # W2-S5(레버 #2, 2026-07-11): 사이징 배수(consensus 포함 combined_mult)>1.0 이 risk-binding
+        # 진입에서 per-trade risk cap 을 넘기면 RiskEngine 이 주문을 통째 리젝("Order risk exceeds
+        # per-trade risk cap") → 진입 churn + 부스트 상방 사망. → risk_budget 을 cap 상당으로 clamp:
+        # 리젝 대신 cap-사이즈 진입. cap 산식 = RiskEngine._evaluate_{long,short}_entry 의 max_risk 와
+        # 동일(equity × effective_max_risk_per_trade_pct × sym_mult, risk_engine.py:771/860) — 이원화
+        # 방지 위해 같은 설정·같은 _symbol_risk_mult 재사용. RiskEngine 게이트 본체는 무변경(백스톱 유지 —
+        # 우회 아님). sm≤1.0(cap 이하 배수) → min 무영향(byte-identical).
+        _per_trade_risk_cap = (context.equity * self._settings.effective_max_risk_per_trade_pct
+                               * self._symbol_risk_mult(signal.symbol))
+        risk_budget = min(risk_budget, _per_trade_risk_cap)
         # notional cap = risk_engine 과 동일한 공식 (grade/event 배수 제외)
         # risk_engine 이 nm 모르므로 executor도 동일 기준으로 계산해야 blocking 안 됨
         notional_cap_pct = self._settings.max_order_notional_pct * max(1, applied_leverage)

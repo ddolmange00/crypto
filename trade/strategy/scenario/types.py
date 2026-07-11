@@ -94,6 +94,7 @@ class ZoneScenario:
     elig_strength: float = 0.0
     strategy_id: Optional[str] = None   # S2 전략층(2026-07-02): 소유 전략 귀속 키(§1.5)
     fire_mode: str = ""                 # "E"(엔진트리거·전략소유) | "R"(탐사) | "S"(합성, S7)
+    consensus_size_mult: float = 1.0    # W2-S5(레버 #2): ρ̂-shrinkage 합의 사이즈 배수 carry(scan→fire→executor)
 
     def as_dict(self) -> dict:
         return asdict(self)

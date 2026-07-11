@@ -87,6 +87,9 @@ class TradeSignal:
     # 판정에 소비. 기본 ""(비-scenario/단위신호·빈 레지스트리) = 무영향(§6 parity).
     strategy_id: str = ""
     fire_mode: str = ""                # "E"(전략소유) | "R"(탐사 scout) | "S"(합성, S7)
+    # W2-S5(레버 #2): 다엔진 ρ̂-shrinkage 합의 사이즈 배수(scan-time 산출→carry→fire). 기본 1.0(중립,
+    # 단독 발화·비-scenario 경로 무영향). executor._compute_combined_mult 이 CRYPTO_MIXING_ENABLED 시 소비.
+    consensus_size_mult: float = 1.0
 
 
 class TrendPullbackSignalEngine:

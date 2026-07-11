@@ -47,6 +47,11 @@ class EngineConsensus:
     groups: Tuple[str, ...] = field(default_factory=tuple)
 
     def as_observe_dict(self) -> dict:
+        # ⚠️ 라벨 혼동 주의(latent, W2-S5): 여기 `consensus_eff_groups` 는 P2 **직교그룹 prior** 기반
+        # 유효 그룹 수(rho_bar_from_groups·n_eff_from_corr, record-only 진단 척도)다. W2-S5 결합기가
+        # carry 하는 `consensus_n_eff_agree`(mixing.ConsensusSizeResult) 는 **동시발화 엔진의 실측
+        # side_corr** 기반 유효 breadth(load-bearing 사이즈 배수 입력)로 **다른 개념·다른 소스**다.
+        # 둘은 의도적으로 병존(prior 진단 vs 실측 사이징) — 한쪽을 다른 쪽으로 대체·혼용하지 말 것.
         return {
             "consensus_side": self.side, "consensus_n_engines": self.n_engines,
             "consensus_n_groups": self.n_groups, "consensus_eff_groups": round(self.effective_groups, 4),

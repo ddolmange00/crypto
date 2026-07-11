@@ -448,3 +448,14 @@ CRYPTO_AINC_DIAG_INTERVAL_SEC=300           # 관리 파이프라인 진단 롤�
 
 ## 2026-07-07 — P5-⑤ kill 과민 완화 (F7)
 - **CRYPTO_INCIDENT_PING_FAIL_COUNT=5** (구 CRYPTO_INCIDENT_FAIL_WARN=3 승계·완화) · **CRYPTO_INCIDENT_PING_FAIL_MIN_SEC=120** (신설 AND 지속조건, 0=카운트만): 네트워크 블립의 entry_only 과민 트립 흡수. ⚠️의미론: 기본값에서 COUNT(5)==CRIT(5) → 연속-실패 트립의 entry_only 구간 공집합(즉시 all_block — 5연속≈4분+ 실장애 판정, SL carve-out 유지). 구 매핑([3,5)=entry_only) 복원 = 3/0.
+
+## 2026-07-11 — W2-S5 다엔진 합의 사이즈 배수 (수익 레버 #2 — ρ̂-shrinkage breadth)
+> 설계 SSOT = `flow_V2/03_strategy_scenario` Track B-1. 다엔진 동시발화의 결합은 '개수'가 아니라 **effective breadth**(상관 할인 후 독립 베팅 수 `N_eff=N/(1+(N−1)ρ̄)`, Buckle 2004)다. 합의를 하드 발화게이트가 아니라 **연속 사이즈 배수**로 써야 breadth(√N_eff, Grinold)를 보존하며 공격적 사이즈업이 가능. scan-time(`build_entry_decision`)에서 동시발화 후보군 side_corr ρ̄ 로 배수 산출→scenario rec carry(frozen-coordinate)→fire signal→`executor._compute_combined_mult`(9→10 factor). ρ̂ 소스 = 기존 `data/engine_corr_map.json` `pairs[*].side_corr`(신규 수집 신설 0).
+- **CRYPTO_MIXING_ENABLED=1** (신설, default ON): consensus_factor 소비 게이트. =0 → 배수 미적용(combined_mult byte-identical to 구 거동). off/false/no/"" 도 OFF 취급.
+- **CRYPTO_MIXING_CONSENSUS_MULT_MIN=0.7 · CRYPTO_MIXING_CONSENSUS_MULT_MAX=1.5** (신설, 미검증 prior): 배수 클램프 하/상한. MIN>0(0 금지 — 비동의 시에도 진입 0 사이즈 방지), MAX≥1. **페이퍼 성적 확정 대상**(하드코딩 최종값 아님).
+- **CRYPTO_MIXING_CONSENSUS_SCALE=2.0** (신설, 미검증 prior): tanh 포화 스케일. 배수 = 1+(MAX−1)·tanh((net−1)/SCALE)(net≥1) / 1−(1−MIN)·tanh((1−net)/SCALE)(net<1). net=N_eff_agree−N_eff_disagree, baseline(단독) net=1 → 배수 1.0(중립). 예: K=3 완전독립 → net=3 → 1.3808.
+- **CRYPTO_MIXING_RHO_PRIOR=0.8** (신설, 미검증 prior): ρ̂ 미측정 페어 상관 prior(보수 = 높은 상관 가정 → N_eff↓ → 배수 억제). 상관 불명 시 과대 부스트 금지. prior 0.8 asymptote N_eff→1.25 → 미측정 상한 배수 ≤1.06(정확히 1.0 아님).
+- **CRYPTO_MIXING_CORR_MAP_PATH=** (신설, 미설정=`data/engine_corr_map.json`): 런타임 ρ̂ 제공자 경로. 상대경로는 repo 루트 기준. 부재/손상 → 빈 lookup(fail-safe prior).
+- **CRYPTO_MIXING_CORR_MAP_TTL_SEC=300** (신설): corr map 캐시 TTL(초, mtime 미검사 — 재빌드 반영 최대 TTL 지연). low_confidence 페어(cofire<min)는 조회 제외.
+- **CRYPTO_MIXING_EWMA_LAMBDA=0.97** (신설, **오프라인 전용**): `OnlineCorrEstimator` EWMA λ(RiskMetrics). 런타임 consensus_size_mult 경로 미사용 — LW(EWMA→shrinkage) 정식 추정기는 오프라인 검증 스크립트(`scripts/analysis/mixing_consensus_distribution.py`)에서만. 런타임 승격은 별도 슬라이스.
+- **안전·정합**: 배수는 하류 `combined_mult` clamp(IMP-378)·RiskEngine per-trade risk cap **아래에서** 동작(우회 아님). ⭐ **risk-cap 클램프(surgery #1)**: 배수>1.0 이 risk-binding 진입에서 per-trade cap 초과 시 RiskEngine 통째 리젝(churn) → executor `_position_size` 가 risk_budget 을 cap 상당(equity×effective_max_risk_per_trade_pct×sym_mult, risk_engine.py:771/860 동일 산식)으로 clamp → 리젝 대신 cap-사이즈 진입(RiskEngine 게이트 본체 무변경=백스톱). 소비 seam(fire `_safe_mult`·executor)에서 carry 값 [MIN,MAX] 재클램프(디스크 rec 손상 방어). 검수 = 2-lens REFUTE(safety·quant) + `test_mixing.py`·`test_mixing_consumer.py`.

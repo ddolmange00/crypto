@@ -29,7 +29,7 @@ tags: [crypto, flow_v2, trade-rebuild, campaign, ssot]
 | 단계 | 백서 | trade/ 목적지 | 성격 | 상태 |
 |---|---|---|---|---|
 | **02_levels** | 02_levels.md | `trade/levels/` | **Wave 1** — 4폴더 산재 11모듈 단일화 + 빗각 전략 라이브 | 🟢 **완료**(2026-07-11, 8커밋 b9c076b~c48b761 · pytest 6306 EXIT=0 · deep-review 41에이전트 S0/S1=0 · 기록=`02_levels/result.md`) |
-| 03_strategy_scenario | 03_strategy_scenario.md | `trade/strategy/` | Wave 2 — 엔진 계약·mixing·9셀 매트릭스·시나리오 + 이관분(F-1 facade 예외격리·H-7 TP2 소유권·vwap/liq 배선) | 🔵 리서치 진행(/loop 자율 캠페인) |
+| 03_strategy_scenario | 03_strategy_scenario.md | `trade/strategy/` | Wave 2 — 엔진 계약·mixing·9셀 매트릭스·시나리오 + 수익레버 #1·#2·#4 + 이관분(F-1·H-7·vwap/liq 배선) | 🟠 구현 중(/loop) — S1 ✅ 3b69af6 · S2 ✅ c92e354 · S3 ✅ 86c01fa · S4 ✅ e8ddf3b(엔진 53파일, ⚠️style 3엔진=별도 슬라이스 등록: probe로 scalp↔swing 임계 실차이 확인) / S5(⭐결합기, opus) 진행 → S6~S9 |
 | 04_entry | 04_entry.md | `trade/entry/` | Wave 3 — EV·등급·사이징·OrderRequest seam | ⚪ 대기 |
 | 06_manage | 06_manage.md | `trade/manage/` | Wave 3 — 5초 관리 루프 | ⚪ 대기 |
 | 07_learn | 07_learn.md | `trade/learn/` | Wave 4 — 되먹임 (최중검수, learning-loop S0 규율) | ⚪ 대기 |
