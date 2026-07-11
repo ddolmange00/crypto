@@ -10,6 +10,11 @@ tags: [crypto, whitepaper, levels, sr, fibonacci, stop, tp, zone, ssot]
 
 > 답하는 질문: **"이 가격 좌표(지지·저항·손절·익절·되돌림·전고저·존)는 얼마인가?"** — 순수 계산만. 방향 판단·진입 결정은 하지 않는다(그것은 03 전략·시나리오, 04 진입). 시스템의 모든 컴포넌트가 가격 좌표를 **여기서만** 가져간다. flow 대응 = `flow/03_levels`.
 
+> **정오표 (Wave 1, 2026-07-11 — 본문 스냅샷 보존, 아래 반증만 추가):**
+> - **H-1** §1.7 "position_monitor(라이브 관리)의 tp_policy 소비" 서술 **반증** — `resolve_tp_policy` 라이브 소비자 0(grade×style TP1 차등·Donchian 트레일은 백테 `simulator.py` 전용). position_monitor 는 `settings.scalp/swing_tp1_qty_pct` 를 직접 사용.
+> - **H-9** P-2 "zone_score observe-only" **부분 반증** — `zstr_sup_strength`/`zstr_res_strength` 2필드는 `apply_evidence_tilt`(entry_evidence.py, 기본 ON)가 소비해 `analysis_score` ±5 tilt = **order-path load-bearing**. 나머지 42필드(zf_* 전부 + 비-strength zstr_*)는 진짜 record-only.
+> - 상세 = `flow_V2/02_levels/research.md §0`.
+
 ---
 
 ## Part 1 — 기존 매매 시스템

@@ -70,6 +70,20 @@ def test_extracted_stage_called(call):
     )
 
 
+def test_structural_stop_stage_precedes_stop_floor_stage():
+    """F14: 진입경로에서 _apply_structural_stop_stage 호출이 _apply_stop_floor_stage 호출보다 앞
+    (구조 SL widen → 그 위에 최소거리 floor). 순서가 뒤집히면 sl_basis last-writer 체인(structural→floor,
+    basis.py)과 어긋난다. 기존 presence-only pin(EXTRACTED_STAGE_CALLS) 강화 = 순서까지 고정."""
+    src = _src()
+    i_struct = src.find("self._apply_structural_stop_stage(")
+    i_floor = src.find("self._apply_stop_floor_stage(")
+    assert i_struct != -1 and i_floor != -1, "두 stage 호출부가 모두 존재해야 함."
+    assert i_struct < i_floor, (
+        "structural_stop stage 가 stop_floor stage 보다 먼저 호출돼야 함 — 순서 역전 시 "
+        "sl_basis 체인(structural→floor)·이중 widen 회귀."
+    )
+
+
 def test_entry_paths_route_through_execute_signal():
     """5 진입경로(scan/WS/Tier1/main.py/scenario)가 executor.execute_signal 또는 scenario_fire 경유."""
     paths = {

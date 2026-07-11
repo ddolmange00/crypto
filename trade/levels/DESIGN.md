@@ -37,7 +37,9 @@ sources/*  (레벨 후보 생산자 — 1 기준점 = 1 파일; 공통 계약 ca
 ```
 
 - primitives(`find_swing_highs/lows`·`wilder_atr`)는 **engine/observe/analysis** 에 잔류(레벨 밖 다수 엔진 공용,
-  Wave 5 처리) — trade/levels 가 상향 import(잠정 의존 1건).
+  Wave 5 처리) — trade/levels→engine 상향 import는 **실측 9개 모듈**(indicators·technical·grade·effective_breadth·
+  entry_quality·volume_profile·trade_style_policy·chart_patterns base·liquidation_gate; deep-review S3
+  upward-import-understated 정정 2026-07-11). 후속 wave 이주 때마다 이 목록이 줄어드는 것이 정상 방향.
 
 ## 소스 표 (sources/ 8파일)
 

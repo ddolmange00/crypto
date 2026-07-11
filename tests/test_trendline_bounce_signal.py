@@ -148,6 +148,31 @@ def test_close_above_line_within_margin_returns_none(monkeypatch):
     assert TrendlineBounceSignalEngine().evaluate(_snap(candles)) is None
 
 
+# ②''' 선을 전혀 안 건드린 봉(무터치)인데 양봉+마진 reclaim → None (deep-review tlb-no-touch-fire 역용) ──
+def test_no_touch_bullish_reclaim_returns_none(monkeypatch):
+    """A-1 repro 역용: 트리거 봉 low·close 가 선에서 0.4~0.45×ATR 떠 있어(선 미접촉) 반등 마진은 넘지만
+    터치가 없다 → tol 0.1×ATR(<margin 0.25×ATR)이 발화 차단. 구 tol 0.5×ATR 이면 오발화하던 경로.
+    유효 support 주입 + 트리거 봉 low=line+0.4×ATR(미터치)·close=line+0.45×ATR·양봉·고거래량 → evaluate()=None."""
+    from engine.observe.analysis.technical import wilder_atr
+    base = _ascending_support()
+    atr = wilder_atr(base, tbs._ATR_PERIOD)
+    assert atr is not None and atr > 0
+    # 선을 트리거 low 아래 0.4×ATR 로 앵커 → low=line+0.4×ATR(>tol 0.1×ATR = 미터치),
+    # close=line+0.45×ATR(>margin 0.25×ATR = reclaim 통과), 양봉(open<close). low 는 원 last 와 동일 →
+    # ATR 불변(무터치가 유일 실패 게이트). high 를 low+0.1×ATR 로 타이트하게 두어 TR 팽창 방지.
+    line_val = float(base[-1].low) - 0.4 * atr
+    low = line_val + 0.40 * atr
+    openp = line_val + 0.42 * atr
+    close = line_val + 0.45 * atr
+    high = line_val + 0.50 * atr
+    candles = base[:-1] + [_mk(len(base) - 1, openp, high, low, close, base[-1].volume)]
+    injected = Trendline(
+        kind="support", slope=0.0, intercept=math.log(line_val), touches=5, tf="15m",
+        anchor_bar_ts=candles[0].timestamp, current_value=line_val, n_bars=len(candles))
+    monkeypatch.setattr(tbs, "detect_trendlines", lambda *a, **k: [injected])
+    assert TrendlineBounceSignalEngine().evaluate(_snap(candles)) is None
+
+
 # ③ 거래량 미달 → None ──
 def test_low_volume_returns_none():
     assert TrendlineBounceSignalEngine().evaluate(

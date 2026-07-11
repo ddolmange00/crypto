@@ -37,7 +37,7 @@ infra/      [틀]  상태 영속·WS·notify·ops                               
 
 | trade/ | 이주 원천 (engine/) | 상태 |
 |---|---|---|
-| `levels/` | observe/analysis/{sr_levels,key_levels,fibonacci,zone_score,exit_depth} · risk/risk/{stop_floor,tp_policy} · execute/execution/structural_stop · decide/signal/sl_basis_registry — primitives(find_swing·wilder_atr)는 Wave 5까지 engine 잔류(광범위 엔진 소비), zone_scenario는 Wave 2 소속 | 🟢 Wave 1 완료(S1~S7) — 설계 = `trade/levels/DESIGN.md` |
+| `levels/` | observe/analysis/{sr_levels,key_levels,fibonacci,zone_score,exit_depth} · risk/risk/{stop_floor,tp_policy} · execute/execution/structural_stop · decide/signal/sl_basis_registry — trade/levels→engine 상향 import = **실측 9개 모듈**(indicators·technical·grade·effective_breadth·entry_quality·volume_profile·trade_style_policy·base(PositionSide)·liquidation_gate; primitives find_swing/wilder_atr 은 광범위 엔진 공용이라 Wave 5까지 잔류, 나머지는 Wave별 순차 해소), zone_scenario는 Wave 2 소속 | 🟢 Wave 1 완료(S1~S7) — 설계 = `trade/levels/DESIGN.md` |
 | `strategy/` | decide/signal/* · decide/scenario/* · config/strategies.py | ⚪ |
 | `entry/` | execute/execution/executor.py(진입부)·seq·sizing·grade | ⚪ |
 | `manage/` | manage/* (position_monitor 등) | ⚪ |

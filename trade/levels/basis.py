@@ -10,7 +10,12 @@ IMP-280 (3d): 경험 로그가 손절 결과를 *어떤 방식의 스탑*에 귀
 근거 확보). 엔진이 SL 공식을 바꾸면 이 표도 같이 갱신해야 한다(드리프트 방지 주석 동봉).
 
 ⭐ 보존 불변식 (research §A-10):
-- last-writer 체인(native → persona → llm → floor → structural → zone_scenario).
+- last-writer 체인(native → persona → llm → structural → floor → zone_scenario) — executor 스테이지
+  순서상 structural(executor.py:744)이 floor(:793)보다 **먼저** 스탬프되므로, floor 가 structural 을
+  덮어쓸 수 있다(둘 다 적용되면 실집행 sl_basis="floor").
+- ⚠️ 'floor' 라벨은 **두 메커니즘**에서 스탬프된다: (i) scan 시점 entry_distance_floor(entry×min_sl_pct)
+  (ii) executor 시점 stops.apply_stop_floor(override_basis("floor")). 현재 둘 다 동일 "floor" 문자열 →
+  귀속 입도 손실. **라벨 분리 판정 = Wave 4 learn 슬라이스**.
 - `"zone_scenario"` 문자열 = **전 carve-out 트리거 키**(stop_floor/structural_stop/regime_side_gate/
   support_resistance_gate 분기 — 변경 시 동시 회귀). 절대 변경 금지.
 - 비활성/미등록 → "" 계약(날조 대신 미상).

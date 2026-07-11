@@ -11,9 +11,13 @@ log(price) 공간에서 비관통(선 ≤ 모든 low / ≥ 모든 high) 최강 �
 
 발화 조건 (long; short 는 resistance 미러):
   1. support 빗각 유효(터치 ≥ 산출기 _MIN_TOUCHES).
-  2. 마지막 확정봉 low 가 빗각 현재값 터치: ``low ≤ current_value + tol`` (tol = ATR 상대, 산출기 축).
-  3. 반등 확인: ``close > current_value + 0.25×ATR`` (마진 reclaim — 비관통 fit 상
-     close>line 은 자명하므로 마진 필수) ∧ ``close > open`` (양봉).
+  2. 트리거(마지막 확정) 봉 low 가 빗각의 1봉 연장값 터치: ``low ≤ value_at(n_bars) + tol``.
+     line=과거 확정봉만으로 fit(자기참조 제거), value_at(n_bars)=그 선을 트리거 봉으로 1봉 연장한 값.
+     tol = ``_TOUCH_TOL_K × ATR`` = 0.1×ATR 근접 밴드(price-space).
+  3. 반등 확인: ``close > value_at(n_bars) + _RECLAIM_MARGIN_K×ATR`` (0.25×ATR 마진 reclaim — 비관통
+     fit 상 close>line 은 자명하므로 마진 필수) ∧ ``close > open`` (양봉).
+     ⚠️ 구조 제약 _TOUCH_TOL_K(0.1) < _RECLAIM_MARGIN_K(0.25): 터치=선 근접, 반등=선에서 이탈.
+     → 선을 전혀 안 건드린 봉(low 가 선+0.1~0.25×ATR 구간)은 터치 실패로 발화 불가.
   4. 거래량 ≥ ``_VOL_MULT`` × 직전 20봉 평균.
   5. 빗각 기울기 방향 정합: support long 은 slope ≥ 0(상승/수평)만 — 급락 채널 하단 매수 배제.
 
@@ -41,8 +45,12 @@ from trade.levels.sources.trendline import detect_trendlines
 _ATR_PERIOD = 14
 # 15m 최소 봉 수: detect_trendlines(_MIN_BARS=20) + 직전 20봉 거래량 평균(21) 여유 → 30.
 _MIN_BARS_15M = 30
-# 터치 band(ATR 상대) — 산출기 trendline._TOL_K=0.5 와 동일 축(price-space ≈ 0.5×ATR). 미검증 prior.
-_TOUCH_TOL_K = 0.5
+# 터치 band(price-space ATR 배수) = _TOUCH_TOL_K × ATR. 미검증 prior.
+# ⚠️ 구조 제약: _TOUCH_TOL_K < _RECLAIM_MARGIN_K 필수 — 터치는 "선 근접", 반등은 "선에서 이탈".
+# deep-review(Wave1) tlb-no-touch-fire: 구 0.5 는 반등 마진 0.25 보다 넓어, 선을 전혀 안 건드린 봉
+# (low·close 둘 다 line+0.25~0.5×ATR)이 "터치 후 반등"으로 오발화(런타임 재현 확정) → 0.1 로 축소.
+# 산출기 trendline._TOL_K=0.5(fit 시 log-space 관통 허용치)와는 별개 축(엔진 소비 시점 터치 판정).
+_TOUCH_TOL_K = 0.1
 _VOL_LOOKBACK = 20
 _VOL_MULT = 1.2          # 거래량 확인 배수(직전 20봉 평균 대비). 미검증 prior.
 _SL_ATR_BUFFER = 0.25    # 빗각 무효화 버퍼(current_value ∓ 0.25×ATR). 미검증 prior.

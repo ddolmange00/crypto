@@ -42,6 +42,17 @@ def test_unknown_grade_falls_back_to_safe_default():
     assert p.close_at_tp1 is False
 
 
+def test_tp_policy_table_grade_style_fields():
+    """F15: grade×style 테이블 필드 고정(tp1_qty_pct·trail_mode·trail_lookback) — 드리프트 가드.
+    day 스타일은 swing 테이블로 라우팅(resolve_tp_policy: trade_style in {swing,day})."""
+    aps = resolve_tp_policy("A+", "swing")
+    assert (aps.tp1_qty_pct, aps.trail_mode, aps.trail_lookback) == (0.3, TRAIL_DONCHIAN, 20)
+    ad = resolve_tp_policy("A", "day")   # day → swing 테이블
+    assert (ad.tp1_qty_pct, ad.trail_mode, ad.trail_lookback) == (0.5, TRAIL_DONCHIAN, 10)
+    bs = resolve_tp_policy("B", "scalp")
+    assert (bs.tp1_qty_pct, bs.trail_mode, bs.trail_lookback) == (1.0, TRAIL_NONE, 0)
+
+
 # ── donchian trailing ────────────────────────────────────────────────────
 
 def test_donchian_long_trail_raises_sl():

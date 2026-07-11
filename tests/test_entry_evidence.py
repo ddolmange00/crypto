@@ -93,6 +93,19 @@ def test_tilt_empty_and_clamp_and_failsoft():
     assert apply_evidence_tilt(None, {"of_state": "absorption", "of_state_confidence": 1.0}, 2.0, "long") is None
 
 
+def test_engine_profile_emits_zstr_strength_via_cluster_ssot():
+    """F13 (H-9 producer 측 pin): engine_profile 이 zstr_sup/res_strength 를 ctx 에 emit + cluster SSOT
+    (compute_zone_strength/features)로 산출. 이 2필드가 apply_evidence_tilt(위 consumer 테스트)의 order-path
+    입력이므로, emit 드롭/키명 변경 시 tilt favorability 가 조용히 소실(H-9 회귀). 소스-레벨 pin —
+    _build_decision_context 는 전 TF _srmap 산출이 무거워 emit 코드블록 존재+키명으로 고정(방식 = 소스 grep)."""
+    from pathlib import Path
+    src = (Path(__file__).resolve().parents[1] / "engine" / "decide" / "signal"
+           / "engine_profile.py").read_text(encoding="utf-8", errors="ignore")
+    assert 'ctx[f"zstr_{_side}_strength"]' in src                # 양측(sup/res) emit 키명
+    assert "compute_zone_strength" in src and "compute_zone_features" in src  # cluster SSOT 산출 경로
+    assert "trade.levels.cluster" in src                         # 승계 SSOT import
+
+
 def test_carry_into_zone_scenario_and_thesis():
     # ZoneScenario 에 entry_evidence/analysis_score_raw 필드 존재 + as_dict 자동영속
     from engine.decide.scenario.types import ZoneScenario

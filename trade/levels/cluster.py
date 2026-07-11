@@ -268,6 +268,11 @@ def _norm_hvn_score(center: float, vp_hist, vp_pmin: float, vp_bsize: float) -> 
     별개 정보). 거리 curve 아니라 _prox 미사용(node 강도지 근접 아님). 무효/범위밖 → None."""
     if not vp_hist or vp_bsize <= 0 or center <= 0:
         return None
+    # 하단 범위밖 명시 가드(deep-review S2): center<vp_pmin 이면 (center−pmin)/bsize<0 인데 int() 의
+    # 0-방향 절단이 (pmin−bsize, pmin) 구간을 idx 0 으로 오귀속 → docstring 계약("범위밖→None") 위반.
+    # idx 산출 前 하단 컷(상단 범위밖은 아래 idx>=len(vp_hist) 가드가 유지).
+    if float(center) < float(vp_pmin):
+        return None
     try:
         idx = int((float(center) - float(vp_pmin)) / float(vp_bsize))
     except (TypeError, ValueError, ZeroDivisionError):

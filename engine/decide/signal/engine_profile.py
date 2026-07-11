@@ -1130,8 +1130,9 @@ def _build_decision_context(
     # ∩ OI_up ∩ (high_rvol ∨ funding_flat). regime_classifier 는 *재계산 아님* — 위에서 이미 산출된 ctx
     # 스칼라(regime/trend_1h·4h/rvol_15m/funding_rate/oi_change_pct)를 analyze_conditional_ev 와 동일
     # 버킷으로 합성(SSOT). 행동 무변경 observe(진입결정·conviction·attribution·사이징·주문 무관).
-    # enforce(verdict→진입차단)는 별도작업: cohort n≥30(analyze_regime_ev.py)+/codex-quant 후. **기본 OFF**
-    # (byte-identical) — analyzer 는 raw 필드에서 재유도하므로 이 키 없이도 측정. 임계는 §Part 2 실측치(직관 아님).
+    # enforce(verdict→진입차단)는 별도작업: cohort n≥30(analyze_regime_ev.py)+/codex-quant 후. **기본 ON**
+    # (record-only, byte-identical — _regime_engine_observe_enabled() 기본 "1") — analyzer 는 raw 필드에서
+    # 재유도하므로 이 키 없이도 측정. 임계는 §Part 2 실측치(직관 아님).
     if _regime_engine_observe_enabled():
         try:
             from engine.observe.regime.regime_classifier import classify_momentum_verdict
@@ -1156,7 +1157,8 @@ def _build_decision_context(
     # 가치: ① 조건-aware(LSR funding_flat 포켓 보존 — Kelly 글로벌은 LSR 통째 차단) ② eligibility 층
     # (candidate-selection/gate_policy 인접, sizing 아님). 맵=data/eligibility_map.json(net-R SSOT,
     # build_eligibility_map.py). 행동 무변경 observe(진입결정·conviction·attribution·사이징·주문 무관 —
-    # 어떤 소비자도 이 키를 읽지 않음, regime_verdict 와 동일). **기본 OFF**(byte-identical) — 맵 부재
+    # 어떤 소비자도 이 키를 읽지 않음, regime_verdict 와 동일). **기본 ON**(record-only, byte-identical —
+    # _eligibility_observe_enabled() 기본 "1") — 맵 부재
     # 시에도 None(미기록). enforce(verdict→억제/축소)는 forward cohort n≥30(analyze_eligibility_cohort.py)
     # + /codex-quant 후 별도. risk-monotonic(suppress 강도=−EV 깊이 비례) — blanket 아님.
     if engine and _eligibility_observe_enabled():

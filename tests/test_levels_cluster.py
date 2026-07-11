@@ -410,7 +410,10 @@ def test_r4b_hvn_lvn_node_score():
     hist = tuple([100.0] * 10 + [1000.0] + [100.0] * 9)
     assert _norm_hvn_score(100.5, hist, 90.0, 1.0) == 1.0      # POC bucket = HVN
     assert _norm_hvn_score(95.5, hist, 90.0, 1.0) == 0.1       # 저볼륨 = LVN
-    assert _norm_hvn_score(200.0, hist, 90.0, 1.0) is None     # 범위밖 → None
+    assert _norm_hvn_score(200.0, hist, 90.0, 1.0) is None     # 상단 범위밖 → None
+    # deep-review S2: 하단 범위밖(center<pmin) 은 int() 0-방향 절단이 idx 0 오귀속 → 명시 가드로 None.
+    # (수정 전엔 (10.0,2.0,5.0),pmin=100,bsize=1,center=99.5 → idx 0 → hist[0]/peak=1.0 으로 새던 경로.)
+    assert _norm_hvn_score(99.5, (10.0, 2.0, 5.0), 100.0, 1.0) is None
     assert _norm_hvn_score(100.0, (), 90.0, 1.0) is None       # 빈 hist
     assert _norm_hvn_score(100.0, hist, 90.0, 0.0) is None     # bsize≤0
     # family 추가 → fam_q 'vnode', as_observe zf_hvn_score

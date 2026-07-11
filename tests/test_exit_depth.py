@@ -74,3 +74,20 @@ def test_wiring_disabled_byte_identical(monkeypatch):
     ctx = _build_decision_context(_full_snap(closes), regime="bear", symbol="BTCUSDT",
                                   entry_price=117.5, stop_loss=116.0, side="long", take_profit_1=125.0)
     assert not any(k.startswith("tp1_r") or k == "tp_vs_structure" for k in ctx)
+
+
+# ── F15: exit_depth enabled 경로 pin (test_wiring_disabled_byte_identical 의 짝) ──
+def test_exit_depth_enabled_path_computes_and_emits(monkeypatch):
+    """① 계산 SSOT: 정상 입력 → compute_tp_structure_fit 이 tp1_r/room_fav_r/tp_vs_structure 산출값 반환.
+    ② 배선 enabled: env ON → _build_decision_context 가 tp1_r/tp_vs_structure 를 ctx 에 emit(OFF=byte-identical 의 짝)."""
+    # ① 계산 SSOT (3필드 값 계약)
+    r = compute_tp_structure_fit(100.0, 98.0, 106.0, "long", _zm(res_lo=110.0))
+    assert r is not None
+    assert r["tp1_r"] == 3.0 and r["room_fav_r"] == 5.0 and r["tp_vs_structure"] == "short_of_structure"
+    # ② 배선 enabled 경로 (env ON → emit)
+    monkeypatch.setenv("CRYPTO_EXIT_DEPTH_OBSERVE_ENABLED", "1")
+    from engine.decide.signal.engine_profile import _build_decision_context
+    closes = [100.0 + i for i in range(19)] + [118.5, 118.3, 118.1, 117.9, 117.7, 117.5]
+    ctx = _build_decision_context(_full_snap(closes), regime="bear", symbol="BTCUSDT",
+                                  entry_price=117.5, stop_loss=116.0, side="long", take_profit_1=125.0)
+    assert "tp1_r" in ctx and "tp_vs_structure" in ctx

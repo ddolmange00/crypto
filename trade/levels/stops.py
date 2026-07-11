@@ -3,8 +3,11 @@
 구 `engine/risk/risk/stop_floor.py`(P1) + `engine/execute/execution/structural_stop.py`(IMP-284) 에서
 **로직 무변경 이동**(도리 B — 구파일 2종 삭제). 함수 시그니처·수식·임계·분기 전량 보존.
 
-executor 스테이지 순서(structural → floor)와 zone-entry carve-out 은 executor 호출측이 소유 —
-본 모듈은 계산 primitive 만 제공하며 순서/호출 분기는 변경 대상이 아니다.
+executor 스테이지 순서(structural → floor)는 executor 호출측이 소유 — 본 모듈은 계산 primitive 만
+제공하며 순서 배치는 변경 대상이 아니다. zone-entry carve-out(sl_basis=="zone_scenario" → no-op)은
+**모듈 내부 + executor 호출측 이중 방어**다(Wave1 S5, deep-review): apply_stop_floor(:141)·
+apply_structural_stop 서두가 자체 carve-out 하고, structural 경로는 executor 호출부
+(_apply_structural_stop_stage:1930 부근)도 별도 가드한다(stop_floor 경로는 내부 carve-out 단일).
 
 ══════════════════════════════════════════════════════════════════════════════
 SECTION 1 — stop_floor (최소 스탑 거리 플로어, P1)
@@ -273,6 +276,10 @@ def apply_structural_stop(
     """
     if not is_structural_stop_enabled():
         return signal, None
+    # zone_scenario 진입은 구조(zone)가 SL/TP 좌표를 이미 확정 → structural widen 이 그 좌표를 덮으면 안 됨.
+    # apply_stop_floor(:141) 의 carve-out 과 대칭인 모듈 내부 방어(executor 호출측 가드와 이중 — deep-review S2).
+    if str(getattr(signal, "sl_basis", "") or "") == "zone_scenario":
+        return signal, None
     side = str(getattr(signal, "side", "") or "").lower()
     is_long = side == "long"
     if side not in ("long", "short"):
@@ -280,6 +287,11 @@ def apply_structural_stop(
     entry = _coerce(getattr(signal, "entry_price", None))
     sl = _coerce(getattr(signal, "stop_loss", None))
     if entry <= 0 or sl <= 0:
+        return signal, None
+    # wrong-side 가드(deep-review S2): long 인데 sl≥entry / short 인데 sl≤entry = 잘못된 방향의 SL.
+    # 뒤집지 않고 무변경 반환 — 하류 _position_size 의 risk_per_unit≤0 → 0-qty 차단이 원래 방어선이므로
+    # 여기서 SL 을 재계산해 부호를 "고쳐" 넣으면 그 방어선을 우회(진입이 새는) 위험. 원 신호 그대로 통과.
+    if (is_long and sl >= entry) or ((not is_long) and sl <= entry):
         return signal, None
 
     # S3: SL geometry style-aware (STYLE_SEPARATION_DESIGN). signal.trade_style 가 SSOT carry 로

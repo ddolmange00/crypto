@@ -1888,7 +1888,8 @@ class Executor:
     def _apply_stop_floor_stage(self, signal, snapshot):
         """최소 스탑거리 floor stage (R2-B 추출, 2026-06-13 — extract-method, 행동보존).
 
-        IMP-P1: 저TF scalp 의 sub-노이즈 스탑을 floor 까지 확장(+TP 동일배율). default OFF.
+        IMP-P1: 저TF scalp 의 sub-노이즈 스탑을 floor 까지 확장(+TP 동일배율). default ON
+        (CRYPTO_STOP_FLOOR_ENABLED 미설정=활성, is_stop_floor_enabled() 기본 "1").
         signal 재할당(floor 적용) → 반환. journal 보존. 원 인라인과 byte-identical.
         """
         if is_stop_floor_enabled():

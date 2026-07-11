@@ -113,3 +113,21 @@ def test_s3_scalp_and_unknown_byte_identical():
     out_sc, _ = apply_structural_stop(_sig_style("scalp", sl=99.7), candles, atr=0.0)
     out_def, _ = apply_structural_stop(_sig(sl=99.7), candles, atr=0.0)  # trade_style 미지정=scalp
     assert out_sc.stop_loss == pytest.approx(97.0) == pytest.approx(out_def.stop_loss)
+
+
+# ── deep-review S2 pins: 모듈 내부 zone carve-out + wrong-side 가드 ──
+
+def test_zone_scenario_signal_noop():
+    """sl_basis=='zone_scenario' → 모듈 내부 carve-out 으로 no-op(구조좌표 보존, executor 가드와 이중)."""
+    candles = [_candle(101, 99.0) for _ in range(10)]  # 평소라면 스윙 99.0 으로 widen 될 입력
+    sig = TradeSignal(symbol="BTCUSDT", side="long", entry_price=100.0, stop_loss=99.7,
+                      take_profit_1=100.6, take_profit_2=101.2, reason="t", sl_basis="zone_scenario")
+    out, detail = apply_structural_stop(sig, candles, atr=0.0)
+    assert detail is None and out is sig and out.stop_loss == 99.7
+
+
+def test_wrong_side_long_sl_above_entry_noop():
+    """wrong-side(long entry=100, sl=103≥entry) → 뒤집지 않고 무변경 반환(0-qty 차단이 원래 방어선)."""
+    candles = [_candle(101, 99.0) for _ in range(10)]
+    out, detail = apply_structural_stop(_sig(side="long", entry=100.0, sl=103.0), candles, atr=0.0)
+    assert detail is None and out.stop_loss == 103.0
