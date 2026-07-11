@@ -79,13 +79,13 @@
 | `pipeline/material_intake/**` | Source-based idea extraction records. Use as intake evidence; promote concrete ideas to `REGISTRY.md` before treating them as backlog. |
 | `pipeline/prompts/material_idea_analyst.md` | Prompt to analyze user-provided materials against current code and extract Phase-routed ideas. |
 | `pipeline/prompts/researcher.md` | Read-only prompt for codebase/source research before implementation. |
-| `pipeline/prompts/execution_safety_reviewer.md` | Read-only prompt for broker/order/risk/TP-SL/Binance endpoint/LLM action safety review. |
+| `pipeline/prompts/execution_safety_auditor.md` | Read-only prompt for broker/order/risk/TP-SL/Binance endpoint/LLM action safety review. |
 | `pipeline/prompts/documentation_curator.md` | Prompt for Phase, REGISTRY, orchestrator, prompt, file-index, and session-result consistency cleanup. |
 | `pipeline/prompts/blog_writer.md` | Prompt for CRYPTO_PROJECT blog draft generation. |
 | `pipeline/prompts/blog_reviewer.md` | Prompt for blog draft review before publication. |
 | `pipeline/prompts/media_planner.md` | Prompt for blog diagrams, screenshots, charts, and media planning. |
 | `pipeline/prompts/notion_publisher.md` | Prompt for explicit user-approved Notion publishing. |
-| `pipeline/orchestrator.md` | Role routing guide for choosing Researcher, Coder, QA, Backtester, Material Idea Analyst, Execution/Safety Reviewer, and Documentation Curator passes. |
+| `pipeline/orchestrator.md` | Role routing guide for choosing Researcher, Coder, QA, Backtester, Material Idea Analyst, Execution/Safety Auditor, and Documentation Curator passes. |
 
 ---
 

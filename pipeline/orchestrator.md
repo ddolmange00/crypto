@@ -15,7 +15,7 @@
 | 코드 버그 수정 / 기능 구현 | Coder | session result section or `pipeline/results/session_*` |
 | 구현 후 단위·회귀 테스트 | QA | session result section or `pipeline/results/session_*` |
 | 시그널/파라미터 성능 검증 | Backtester | session result section or `pipeline/results/session_*` |
-| 실행/주문/리스크 안전성 검토 | Execution/Safety Reviewer | session result section or `pipeline/results/session_*` |
+| 실행/주문/리스크 안전성 검토 | Execution/Safety Auditor | session result section or `pipeline/results/session_*` |
 | 문서/Phase/REGISTRY 정리 | Documentation Curator | session result section or `pipeline/results/session_*` |
 | 블로그 글 생성 / 개발일지 작성 | Blog Writer | `pipeline/blog/drafts/YYYY-MM-DD_<slug>.md` |
 | 블로그 초안 검수 | Blog Reviewer | session result section or `pipeline/results/session_*` |
@@ -31,7 +31,7 @@ Specialist prompts:
 | Coder | `pipeline/prompts/coder.md` |
 | Backtester | `pipeline/prompts/backtester.md` |
 | QA | `pipeline/prompts/qa.md` |
-| Execution/Safety Reviewer | `pipeline/prompts/execution_safety_reviewer.md` |
+| Execution/Safety Auditor | `pipeline/prompts/execution_safety_auditor.md` |
 | Documentation Curator | `pipeline/prompts/documentation_curator.md` |
 | Blog Writer | `pipeline/prompts/blog_writer.md` |
 | Blog Reviewer | `pipeline/prompts/blog_reviewer.md` |
@@ -62,12 +62,12 @@ Specialist prompts:
 7. Spawn or run QA after Coder for any behavior change.
 8. Spawn or run Backtester when signal/risk/strategy/execution changes could
    alter performance or selection behavior.
-9. Spawn or run Execution/Safety Reviewer for broker, order type, TP/SL,
+9. Spawn or run Execution/Safety Auditor for broker, order type, TP/SL,
    reduce-only, duplicate guard, reconnect, partial fill, Binance endpoint, or
    LLM action execution changes.
 10. Do not run two code-writing agents on the same file, dataclass, enum, public
    config key, or shared interface at the same time.
-11. Researcher, Material Idea Analyst, QA, Backtester, and Execution/Safety Reviewer are
+11. Researcher, Material Idea Analyst, QA, Backtester, and Execution/Safety Auditor are
    read-only unless the lead explicitly assigns a documentation/report update.
 12. Sub-agents do not decide Phase completion. Lead updates `pipeline/board/phase/PROGRESS.md`
    only after evidence and tests.
@@ -85,11 +85,11 @@ Specialist prompts:
 |---|---|---|
 | Small doc/process update | Lead only | Documentation Curator |
 | Material analysis / idea mining | Material Idea Analyst + Researcher | Backtester for data claims |
-| Narrow bug fix | Researcher + Coder + QA | Execution/Safety Reviewer if execution/risk touched |
+| Narrow bug fix | Researcher + Coder + QA | Execution/Safety Auditor if execution/risk touched |
 | Signal or indicator feature | Researcher + Coder + QA + Backtester | Material Idea Analyst if source-driven |
-| Risk policy change | Researcher + Coder + QA + Execution/Safety Reviewer | Backtester if performance changes |
-| Broker/order/execution change | Researcher + Coder + QA + Execution/Safety Reviewer | Backtester for PnL/slippage effects |
-| LLM TP/SL manager change | Researcher + Coder + QA + Execution/Safety Reviewer | Backtester/shadow reviewer |
+| Risk policy change | Researcher + Coder + QA + Execution/Safety Auditor | Backtester if performance changes |
+| Broker/order/execution change | Researcher + Coder + QA + Execution/Safety Auditor | Backtester for PnL/slippage effects |
+| LLM TP/SL manager change | Researcher + Coder + QA + Execution/Safety Auditor | Backtester/shadow reviewer |
 | Phase board or REGISTRY update | Researcher + Documentation Curator | Material Idea Analyst if source-driven |
 | Blog post / development log | Blog Writer + Blog Reviewer | Researcher for fact-heavy posts |
 | Media-heavy blog post | Blog Writer + Media Planner + Blog Reviewer | Notion Publisher after approval |
@@ -271,7 +271,7 @@ session result의 Backtester section 또는 `pipeline/results/session_YYYYMMDD_H
 2. Researcher: 관련 파일/테스트/세션 결과/공식 문서 read-only 조사
 3. Lead: 조사 결과로 적용 범위, 안전 제약, 테스트 매트릭스 확정
 4. Coder: 비중복 파일 범위만 구현
-5. Execution/Safety Reviewer: execution/risk/LLM action 변경이면 안전 검토
+5. Execution/Safety Auditor: execution/risk/LLM action 변경이면 안전 검토
 6. Backtester: BACKTEST_REQUIRED이면 성능/회귀 검증
 7. QA: 독립 테스트와 import/smoke 검증
 8. Lead: 결과 취합 → REGISTRY/phase/PROGRESS/session result 업데이트 → 대표님 최종 보고

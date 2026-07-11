@@ -51,7 +51,7 @@ token 은 url 에 f-string raw 삽입(`/bot{token}/`). scheme 없는 base→`Val
 - [x] ① 자료조사 — exa telegram 봇 알림/명령 보안 SOTA(Nova Quant: token=비밀·timeout·admin 원격제어) → research.md.
 - [x] ② 구조매핑 — 2모듈(notifier/command-bot) + bot.py 명령 등록부(본 §2).
 - [x] ③ 정밀감사 — 리드 2파일 전문 read + 명령별 동작/order-path 추적.
-- [x] ④ 검수 — safety-reviewer 1렌즈(REFUTE) + **Codex xhigh 2축 REFUTE**(token 누수·kill 인증). ⭐Codex 가 self-stack "token 누수 이론상만" 을 REFUTE→S1 재현(CPython 3.9.6).
+- [x] ④ 검수 — safety-auditor 1렌즈(REFUTE) + **Codex xhigh 2축 REFUTE**(token 누수·kill 인증). ⭐Codex 가 self-stack "token 누수 이론상만" 을 REFUTE→S1 재현(CPython 3.9.6).
 - [x] ⑤ 보완 3건 — token redaction(양 모듈)·fail-CLOSED allowlist+strip·no-raise 계약 복원.
 - [x] ⑥ 재검수 — pytest 22 PASS(notify, 회귀테스트 4 포함) + 85 PASS(position_monitor/pipeline 소비처) + import OK.
 - [x] ⑦ 완료보고서(본 문서) + research.md + MIRROR_SWEEP §3 #20.
@@ -63,7 +63,7 @@ token 은 url 에 f-string raw 삽입(`/bot{token}/`). scheme 없는 base→`Val
 **결론: S0=0 · S2=0.** ⭐**S1=1(token 로그 누수) → 수정 완료.** 명령 order-path 누수 0·kill 우회 0·allowlist 우회 0·injection 0·crash 전파 0.
 
 ### ⭐ S1 — token 로그 누수 (Codex xhigh 재현, 수정 완료)
-self-stack(safety-reviewer)이 "token 누수 이론상만" 으로 판정 → **Codex 가 독립 REFUTE 로 실재현**: scheme 없는 api_base→ValueError(full-url), malformed token→InvalidURL(token-path) 가 raw 로깅 시 token 누수. **이 캠페인 최고가치 패턴**(self-stack 맹점을 독립 2차 모델이 적발, #12 ratchet-SL·#13 preset_safety·#15 weapon_weight 에 이어 5회째). 수정=양 모듈 `_redact` + 회귀테스트(Codex repro 그대로 재현·마스킹 단언).
+self-stack(safety-auditor)이 "token 누수 이론상만" 으로 판정 → **Codex 가 독립 REFUTE 로 실재현**: scheme 없는 api_base→ValueError(full-url), malformed token→InvalidURL(token-path) 가 raw 로깅 시 token 누수. **이 캠페인 최고가치 패턴**(self-stack 맹점을 독립 2차 모델이 적발, #12 ratchet-SL·#13 preset_safety·#15 weapon_weight 에 이어 5회째). 수정=양 모듈 `_redact` + 회귀테스트(Codex repro 그대로 재현·마스킹 단언).
 
 ### ⭐ 보안 게이트 하드닝 (fail-CLOSED)
 chat_id allowlist = kill 토글의 유일 게이트인데 class 자체엔 빈-allowlist 가드 부재(production 은 bot.py:337 의존). → strip 저장 + `not allowlist→거부` 로 class-level fail-CLOSED(owner-lockout 도 동시 수정).

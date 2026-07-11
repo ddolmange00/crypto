@@ -64,7 +64,7 @@ Before planning or changing code in a new session:
 4. **검수** — 버그 사냥 + **개선 아이디어 발굴**을 *꼼꼼하게, 다관점으로*. 완료 차단 게이트가 아니라
    시스템을 더 좋게 만드는 입력이다. review_priority 변경 = `/deep-review`(focus = order-path /
    learning-loop / signal-side / general) + `/indie-review`(로컬 deepseek-r1, 모델-독립) **둘 다**(순수 가산)
-   + 역할 에이전트 **≥2 distinct lens 적대(REFUTE)** 검수(safety-reviewer + qa/backtester 등). 자체 에이전트는
+   + 역할 에이전트 **≥2 distinct lens 적대(REFUTE)** 검수(safety-auditor + qa/backtester 등). 자체 에이전트는
    *맥락독립이지 모델독립 아님*(Claude 맹점 공유) → 모델-독립 커버는 `/indie-review`, 최고위험 S0 는 대표님
    ChatGPT-웹 수동 교차. 모든 finding 은 실코드 대조 후 accepted/rejected/uncertain 3분류. **S0(실거래 누수 /
    kill_switch·심볼제한 우회 / lookahead)만 발견 즉시 차단**, S1~S3 은 5번에서 흡수해 더 강하게 만든다.
@@ -212,7 +212,7 @@ Non-trivial 작업은 generic 단일 패스 대신 적절한 전문 역할로 �
   검증(read-only) · `material-analyst`=대표님 자료 마이닝(`pipeline/material_intake/` 기록 선행) ·
   `coder`=범위·파일·인터페이스·안전제약 확정 후에만(좁은 파일리스트, 무관 리팩터 금지) ·
   `backtester`=signal/파라미터/리스크의 성과 증거 · `qa`=구현 후 독립검증(테스트·import·안전제약) ·
-  `safety-reviewer`=broker/order/position/risk/동시성/endpoint/TP·SL 변경 · `doc-curator`=Phase 보드·
+  `safety-auditor`=broker/order/position/risk/동시성/endpoint/TP·SL 변경 · `doc-curator`=Phase 보드·
   REGISTRY·프롬프트·세션결과·인덱스 문서 · `blog-writer`/`blog-reviewer`/`media-planner`=블로그·공개물
   (검증된 로컬 파일 기반, 시크릿·live-trading 암시 금지) · `notion-publisher`=명시 요청 시에만.
 - 같은 파일/공용 인터페이스에 코드작성 에이전트 동시 투입 금지 — lead 가 충돌해결·통합 소유.
@@ -243,11 +243,11 @@ Non-trivial 작업은 generic 단일 패스 대신 적절한 전문 역할로 �
 | OpenAI 제품 정보 | `openai-docs` + 공식 OpenAI 출처 | |
 | 문서/슬라이드/시트/PDF | `documents` `presentations` `spreadsheets` `pdf` | 레이아웃 중요 시 렌더 검증 |
 | UI/브라우저 검증 | `playwright` / Browser plugin | frontend·대시보드·리포트 변경 후 |
-| 보안 리뷰/위협모델 | `security-best-practices` `security-threat-model` `safety-reviewer` | broker/API/LLM/order-path 보안작업 필수 |
+| 보안 리뷰/위협모델 | `security-best-practices` `security-threat-model` `safety-auditor` | broker/API/LLM/order-path 보안작업 필수 |
 | 공개문장 다듬기 | `humanizer-zh` + blog roles | 사실 불확실성 은폐·인용 제거·안전발견 완화 금지 |
 | 의사결정 품질/지표 해석/버퍼·게이트 산정 | `thinking-*` skills (`thinking-models` = entry point) | 지표해석=`bayesian`/`probabilistic`(base-rate 먼저) · buffer/임계=`margin-of-safety` · 게이트 추가前=`via-negativa`(안전가드 제외) · 가역성=`reversibility` · 그 외 라우팅 상세 = 원장 §3 + CLAUDE.md 0-SKILL |
 | 관측성/계측 | `observability-and-instrumentation` + `trade_logger`/`trade_journal`/`response_log` | 기능과 동시에 telemetry(사후 아님). `scripts/` diagnose_*/monitor_* 패턴과 페어 |
-| 보안 하드닝/시크릿 | `security-and-hardening` + `security-best-practices`, `safety-reviewer` | 4 code guard 를 보완(절대 완화 금지) |
+| 보안 하드닝/시크릿 | `security-and-hardening` + `security-best-practices`, `safety-auditor` | 4 code guard 를 보완(절대 완화 금지) |
 | 고위험 적대 자기검수 | `doubt-driven-development` + `/deep-review` + `thinking-red-team`/`thinking-pre-mortem` | review_priority 작업의 in-flight posture. 맥락-독립이지 모델-독립 아님 |
 | 모델-독립 적대검수 | `/indie-review` → `scripts/llm/independent_review.py` (기본 = 로컬 ollama `deepseek-r1:7b`) | **LOCAL-ONLY 표준**(유출0·무료); 외부는 `INDIE_REVIEW_ALLOW_EXTERNAL=1` 옵트인만. `/deep-review` 와 둘 다(가산). 상세 = `.claude/rules/review_stack.md` |
 

@@ -19,9 +19,9 @@ tags: [crypto, flow, index, restructure]
 | 01 | `01_observe_market` | 시장·매크로 국면이 지금 무엇인가 | 40 |
 | 02 | `02_observe_symbol` | 이 심볼의 데이터·지표·실시간 상태 | 51 |
 | 03 | `03_levels` | 손절·익절·SR·피보·전고저는 얼마인가 (계산 SSOT) — 🪦 2026-07-11 은퇴 → `trade/levels/DESIGN.md` + `flow_V2/02_levels/` | 10 |
-| 04 | `04_strategy` | 어느 국면에 어떤 레시피로 (전략 라이브러리) | 7 |
-| 05 | `05_scenario` | 언제·어디서 들어가나 (계획형 시나리오 + 신호엔진) | 59 |
-| 06 | `06_reactive` | 급변을 즉시 올라타나 (반응형 단타) | 13 |
+| 04 | `04_strategy` | 어느 국면에 어떤 레시피로 (전략 라이브러리) — 🪦 2026-07-11 은퇴 → `trade/strategy/DESIGN.md` + `flow_V2/03_strategy_scenario/` | 7 |
+| 05 | `05_scenario` | 언제·어디서 들어가나 (계획형 시나리오 + 신호엔진) — 🪦 2026-07-11 은퇴 → `trade/strategy/DESIGN.md` + `flow_V2/03_strategy_scenario/` | 59 |
+| 06 | `06_reactive` | 급변을 즉시 올라타나 (반응형 단타) — 🪦 2026-07-11 은퇴 → `trade/strategy/DESIGN.md` + `flow_V2/03_strategy_scenario/` | 13 |
 | 07 | `07_entry` | 진입·게이트·발주 (EV·순노출) | 75 |
 | 08 | `08_risk` | 리스크 게이트 + 사이즈 증가 재검증 (불가침) | 25 |
 | 09 | `09_manage` | 포지션 관리 (승격·축소·불타기·손절익절) | 59 |

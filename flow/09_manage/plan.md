@@ -31,7 +31,7 @@ tags: [crypto, manage, plan]
 - **불타기 vs 물타기 구분(G3 심층해부)**: `evaluate_addon`(pyramiding_engine.py:115)은 live-path 완전배선(scan.py:1069 + position_monitor:1263), ADDON=0 플래그만 off. **수익측 불타기만**(동방향 시그널 재발화 + R트리거 = anti-martingale). 손실측 규율 scale-in = 사전계획 resting leg2(P2)로만, 반응적 물타기 영구금지(test_p3 음성 lock). 둘 혼동 금지.
 
 ## 안전등급 · 검수
-- 추가진입/헷지=entry-like order-path · 청산/SL=liquidation_logic 최고위험 → 슬라이스마다 `safety-reviewer`+`quant-reviewer`(REFUTE) + `/deep-review`+`/indie-review`. 마틴게일/손실2배 차단(무효화 시 추가·헷지 중단→CUT, unwind 트리거 없는 헷지 금지) 회귀가드 필수.
+- 추가진입/헷지=entry-like order-path · 청산/SL=liquidation_logic 최고위험 → 슬라이스마다 `safety-auditor`+`quant-reviewer`(REFUTE) + `/deep-review`+`/indie-review`. 마틴게일/손실2배 차단(무효화 시 추가·헷지 중단→CUT, unwind 트리거 없는 헷지 금지) 회귀가드 필수.
 - SL no-retreat SSOT(base.py set_stop_loss, long ns>cf·short ns<cf) — 모든 SL write 경유. 승격 ×1.5 넓힘도 거부(sl_mutation_lock_enabled default ON). S0(실거래/kill/lookahead) 즉시차단.
 
 ## ✅ 완료 이력 (구 flow #12·#13 + ⑤ A→A' distill)

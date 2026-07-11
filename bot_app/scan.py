@@ -828,7 +828,7 @@ def _run_scan_once_impl() -> Optional[str]:
 
         # 반창고 수술(2026-06-30, MARKET_PHASE_READING_REDESIGN §3-4 S0): alt_gate(IMP-052)·
         # micro_gate(IMP-055) 의 SCAN-단계 observe 블록 *삭제*. 둘 다 P1b 에서 이미 no-drop(차단
-        # 안 함)으로 격하돼 *순수 observe 로그 + shadow 기록*만 남았고(live consumer 0 — safety-reviewer
+        # 안 함)으로 격하돼 *순수 observe 로그 + shadow 기록*만 남았고(live consumer 0 — safety-auditor
         # 2026-06-30 검증: enqueue:721 상류 + fire 가 signal 미참조), 방향성 alt/micro veto 는 도리#1 위반
         # 잔재였다. 방향·품질의 진짜 SSOT = fire-time zone_aux(zone_entry_quality.py) + (신규)TrendPhase
         # 합성층. shadow blocked-opportunity 기록(=구 기계적 게이트 telemetry)은 폐기 대상이라 함께 제거.
@@ -841,7 +841,7 @@ def _run_scan_once_impl() -> Optional[str]:
 
             # ADX 트렌드강도 → score_delta(소프트 패널티). 반창고 수술(2026-06-30 S0): adx_gate 의
             # observe 블록-로그 + shadow 기록 *삭제*(no-drop telemetry 잔재). _adx_block 플래그는
-            # 아래 score_delta(reverse_exit default-ON 이 읽음, safety-reviewer 2026-06-30) + 857 로그
+            # 아래 score_delta(reverse_exit default-ON 이 읽음, safety-auditor 2026-06-30) + 857 로그
             # 분기에서 계속 사용하므로 보존. (소진/추세강도의 진짜 SSOT = fire-time zone_aux + TrendPhase.)
             _adx_block, _adx_score_delta, _adx_reason = check_adx_tier(snapshot, _f059_tier)
 

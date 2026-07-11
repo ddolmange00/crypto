@@ -102,7 +102,7 @@ def classify_paths(paths: Iterable[str]) -> Dict[str, object]:
         required_roles.append("Coder")
         required_roles.append("QA")
     if scopes & SAFETY_REVIEW_SCOPES:
-        required_roles.append("Execution/Safety Reviewer")
+        required_roles.append("Execution/Safety Auditor")
     if scopes & BACKTEST_SCOPES:
         required_roles.append("Backtester")
     if scopes & DOC_CURATOR_SCOPES:

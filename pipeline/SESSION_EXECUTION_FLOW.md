@@ -27,7 +27,7 @@ flowchart TD
   end
   subgraph AG["네이티브 서브에이전트 · description 자동선택"]
     G1["researcher · RO"]
-    G2["safety-reviewer · RO"]
+    G2["safety-auditor · RO"]
     G3["backtester · +Bash RO"]
     G4["qa · +Bash RO"]
     G5["coder · Edit/Write"]

@@ -19,10 +19,10 @@ tags: [crypto, risk, plan]
 - **불변식(마틴게일/숨은레버리지 차단)**: ①추가 후 총위험 ≤ 초기 테제 리스크 예산(leg_risk_budget Σ고정 일반화) ②heat/RoR = **projected-total**(전 add 완료 기준 — 현 current+new order 만 → 숨은 레버리지 차단) ③테제 무효화 → 추가 영구중단 + 컷(09_manage S4) ④add 캡·총qty≤2×.
 - **실코드 매핑**: `risk_engine.py:366 portfolio_heat` — projected-total heat(add 완료 기준 산정). 승격·불타기 사이즈증가는 `submit_order_with_risk_gate`(risk_submit.py) 경유 유지 + heat 산정을 add-완료 기준으로.
 - **축소 즉시**: reduce_only 청산은 심볼 universe 면제(risk_engine.py:230-238) 패턴대로 게이트 없이 즉시(동적 축소 포지션 갇힘 방지).
-- **안전등급**: ★최고 안전영역 → order-path/risk/사이징 = 슬라이스마다 `safety-reviewer`+`quant-reviewer`(REFUTE) + `/deep-review`+`/indie-review`. lookahead(Kelly history 미래누설) 주의. S0(실거래/kill/lookahead) 즉시차단, 마틴게일-안전캡 누락=S1 즉시보완.
+- **안전등급**: ★최고 안전영역 → order-path/risk/사이징 = 슬라이스마다 `safety-auditor`+`quant-reviewer`(REFUTE) + `/deep-review`+`/indie-review`. lookahead(Kelly history 미래누설) 주의. S0(실거래/kill/lookahead) 즉시차단, 마틴게일-안전캡 누락=S1 즉시보완.
 
 ## ✅ 완료 이력 (구 flow 미러 스윕 #9 distill — 2026-06-22)
-- **감사완료 S0/S1=0**(코드변경 0, audit-only). 5렌즈 자급 적대 하니스(2 safety-reviewer + 2 researcher + 1 completeness-critic) 전 23파일 + 리드 직접 read + Codex MCP 독립 2차모델 confirmatory. pytest 480 PASS(risk suite).
+- **감사완료 S0/S1=0**(코드변경 0, audit-only). 5렌즈 자급 적대 하니스(2 safety-auditor + 2 researcher + 1 completeness-critic) 전 23파일 + 리드 직접 read + Codex MCP 독립 2차모델 confirmatory. pytest 480 PASS(risk suite).
 - 코드증명된 안전 invariant: kill-switch 우위(Policy 3, carve-out triple-gate) · carve-out SL-배타성(protective_sl_exit 유일 생산지 position_monitor:1345) · D8 tighten-only(min(static,tighter), allow_loosen default False) · 방향 hard-veto ZERO(direction/news/regime 전부 safety-only/disaster-only/observe) · lookahead 없음 · 사이징 부호/div0.
 - Codex 독립검수 1건 보완: **event_reduce None-branch 게이트우회(S2, event_reduce_executor.py:62-68 risk_engine=None→broker 직접 = ALL_BLOCK 우회)** — reduce_only·production 주입·testnet 이라 S0 아님. 백로그(should_block_exit 일관화 / risk_engine 필수화, order-path).
 

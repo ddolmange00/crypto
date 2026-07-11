@@ -4,7 +4,7 @@ Project-scoped Claude Code sub-agents. Each is a thin native wrapper around the
 canonical role spec in `pipeline/prompts/<role>.md` (SSOT) — the body summarizes
 the role and points back to the prompt so content never drifts.
 
-> **🔗 aibrain 통일 표준 상속(2026-07-02):** 규율·원형·소환·검수·파이프라인 = `~/aibrain/main/agents/`(DOCTRINE·ROLES·DISPATCH·REVIEW·deep-review.js) + `~/aibrain/main/instructions/PIPELINE.md`. **전역 에이전트**(모든 프로젝트 자동 소환) `~/.claude/agents/`: `code-reviewer`·`test-auditor`(범용 검수) — CRYPTO 11개 도메인 에이전트와 병용. ⚠️ **전역 `researcher` ↔ 본 프로젝트 `researcher` 이름충돌 → 프로젝트가 오버라이드**(의도적: CRYPTO researcher=코드전용 no-Bash, 웹조사는 agent-reach 직접). CRYPTO 도메인 에이전트(safety-reviewer·backtester 등)는 전역이 대체 못 함(보존).
+> **🔗 aibrain 통일 표준 상속(2026-07-02):** 규율·원형·소환·검수·파이프라인 = `~/aibrain/main/agents/`(DOCTRINE·ROLES·DISPATCH·REVIEW·deep-review.js) + `~/aibrain/main/instructions/PIPELINE.md`. **전역 에이전트**(모든 프로젝트 자동 소환) `~/.claude/agents/`: `code-reviewer`·`test-auditor`(범용 검수) — CRYPTO 11개 도메인 에이전트와 병용. ⚠️ **전역 `researcher` ↔ 본 프로젝트 `researcher` 이름충돌 → 프로젝트가 오버라이드**(의도적: CRYPTO researcher=코드전용 no-Bash, 웹조사는 agent-reach 직접). CRYPTO 도메인 에이전트(safety-auditor·backtester 등)는 전역이 대체 못 함(보존).
 
 **Shared doctrine (always-on).** Every wrapper references
 `pipeline/prompts/_SHARED_DOCTRINE.md` (§⓪ owner-intent/architecture-before-example · §① fact-discipline 0-A/0-D · §② role-division
@@ -25,8 +25,8 @@ prose.
 | Agent | Tools | Role |
 |---|---|---|
 | `researcher` | Read/Grep/Glob/Web | Map facts before implementation (read-only) |
-| `safety-reviewer` | Read/Grep/Glob | Breadth pre-pass on execution/risk (NOT a Codex replacement) |
-| `quant-reviewer` | Read/Grep/Glob | Adversarial REFUTE lens: formula/sign/lookahead/fee/sample-size/attribution/NaN — 2-lens standard pair with safety-reviewer |
+| `safety-auditor` | Read/Grep/Glob (opus) | Breadth safety audit on execution/risk (구 safety-reviewer, 2026-07-11 개명 — VERIFY -auditor 계약) |
+| `quant-reviewer` | Read/Grep/Glob | Adversarial REFUTE lens: formula/sign/lookahead/fee/sample-size/attribution/NaN — 2-lens standard pair with safety-auditor |
 | `backtester` | +Bash | Run backtest.py/pytest, return numbers (no edits). Use after signal/risk/param changes needing numeric proof (PF/win rate/MDD) — distinct from quant-reviewer's formula REFUTE |
 | `qa` | +Bash | Run pytest/imports/kill-switch checks (no edits). Use after any implementation for regression confirmation (or lead runs directly) |
 | `coder` | +Edit/Write/Bash | Narrow-scope implementation from lead's file list |
@@ -42,21 +42,13 @@ prose.
 - **Examples are not implementation targets by default.** 대표님 examples/strategy names/cases
   must be generalized into the system layer and common contract first. Strategies
   produce opinion/evidence for Thesis; they do not submit orders or create execution paths.
-- **Skill-aware by default.** Use installed skills/plugins/connectors before custom workflows:
-  OpenAI/Codex questions -> `openai-docs`; browser/UI -> Browser or `playwright`;
-  external web/social/video/RSS research -> `agent-reach` plus `agent-reach doctor --json`;
-  public blocked/WAF URL diagnostics -> guarded `insane-search`;
-  `/goal` / bounded execution contracts -> `qiaomu-goal-meta-skill` plus `.claude/commands/goal.md`;
-  docs/slides/sheets/PDF -> Documents/Presentations/Spreadsheets/pdf; security -> security skills;
-  bugs -> `systematic-debugging`; completion claims -> `verification-before-completion`;
-  testable behavior changes -> `test-driven-development`; public prose cleanup -> `humanizer-zh`.
-  Installed Superpowers-derived skills are individual Codex skills only. Agent-Reach is installed
-  core-only; cookie/login channels stay task-gated. Insane Search is installed only as a guarded
-  Codex skill; full Claude plugin/marketplace flow, automatic dependency install, browser-cookie
-  import, and login/paywall bypass stay gated. Qiaomu Goal Meta Skill is installed only as a guarded
-  Codex skill and upgrades `/goal` preflight contracts without replacing project execution rules.
-  claude-mem, GitNexus, and Superpowers full plugin/hooks
-  remain reference-only until vetted and explicitly approved for install under `AGENTS.md`.
+- **Skill-aware by default.** Use installed skills/plugins/connectors before custom
+  workflows. 현행 스킬 지도 SSOT = `~/aibrain/main/skills/README.md`(핵심 6무브 + 2군 +
+  승격 스킬 + §프로젝트 배포 매핑) — 여기 목록을 복제하지 않는다(드리프트 방지).
+  자주 쓰는 라우팅: 외부 웹/소셜 조사 -> `investigate`(+`agent-reach`); 버그 ->
+  `systematic-debugging`/`root-cause-trace`; 검수 finding 판별 -> `fp-check`; 동류 버그
+  전수 -> `variant-analysis`; 목표 계약 -> `goal-lock`. (구 Codex-시대 스킬 서술은
+  2026-07-11 제거 — 해당 도구들은 은퇴/미설치.)
 - **Claude sub-agents = breadth/parallelism.** They share Claude's blind spots,
   so adversarial S0/S1 verification goes to the **independent review stack**
   (`/deep-review` + `/indie-review` — local non-Claude model). See

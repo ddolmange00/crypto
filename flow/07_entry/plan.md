@@ -9,7 +9,7 @@ tags: [crypto, entry, plan]
 # 07_entry — 작업 계획
 
 > `structure.md` = 최종 형태 권위. 이 파일 = 거기 도달하는 작업 계획(날짜 누적).
-> ★★review_priority(order-path·사이징·broker) — 각 order-path 변경은 2-lens REFUTE(safety-reviewer + quant-reviewer) 필수.
+> ★★review_priority(order-path·사이징·broker) — 각 order-path 변경은 2-lens REFUTE(safety-auditor + quant-reviewer) 필수.
 
 ## 개편 슬라이스
 1. **RR 하드컷 폐지 → EV 판단** — 현재 RR≥1.0 3중 강제(SEQ_LIVE_RR_MIN 1.3·RR_ABS_MIN 1.0·blended)를 EV=승률×RR로 대체. -EV 하드플로어(coord·min_sl·risk·kill)만 하드 차단.

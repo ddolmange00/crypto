@@ -74,9 +74,9 @@ severity:
 
 - **병렬 캡 = 동시 3~5.** 그 이상은 조정 오버헤드가 이득을 잡아먹는다. 프롬프트에 개수·범위 명시(막연한 "병렬화" 금지).
 - **서브에이전트는 공짜가 아니다.** multi-agent ≈ 단일 대비 ~15x 토큰 + 상호의존 작업엔 열위. **흡수하는 verbose 출력 > 기동 오버헤드일 때만** 스폰(pytest/백테/대용량 로그 위임 등). 구현 자체는 위임 대상 아님.
-- **named agent 우선 결정트리:** ①정의된 역할 매핑(검증·백테·QA·문서·자료분석)? → named agent(researcher/safety-reviewer/backtester/qa/doc-curator/material-analyst…) ②역할 무관 단발 탐색? → Explore ③역할 무관 병렬 기계작업(N파일 동형)? → general-purpose ×N. read-only 역할은 도구레이어에서 mutation 불가.
-- **적대검증 서브에이전트 조건:** ①**≥2 distinct lens**(safety-reviewer + quant/qa 등) ②**적대 프레이밍(REFUTE)** ③결과 실코드 대조 후 채택. 서브는 lead 와 모델 맹점을 부분 공유 → S0 은 모델-독립 채널(③/④) 교차 권장.
-- **2-lens 표준 = `safety-reviewer` + `quant-reviewer`(REFUTE)** — 실행/안전 breadth + 수식·부호·lookahead·통계 적대 재계산. SSOT = `pipeline/prompts/execution_safety_reviewer.md` / `pipeline/prompts/quant_reviewer.md`.
+- **named agent 우선 결정트리:** ①정의된 역할 매핑(검증·백테·QA·문서·자료분석)? → named agent(researcher/safety-auditor/backtester/qa/doc-curator/material-analyst…) ②역할 무관 단발 탐색? → Explore ③역할 무관 병렬 기계작업(N파일 동형)? → general-purpose ×N. read-only 역할은 도구레이어에서 mutation 불가.
+- **적대검증 서브에이전트 조건:** ①**≥2 distinct lens**(safety-auditor + quant/qa 등) ②**적대 프레이밍(REFUTE)** ③결과 실코드 대조 후 채택. 서브는 lead 와 모델 맹점을 부분 공유 → S0 은 모델-독립 채널(③/④) 교차 권장.
+- **2-lens 표준 = `safety-auditor` + `quant-reviewer`(REFUTE)** — 실행/안전 breadth + 수식·부호·lookahead·통계 적대 재계산. SSOT = `pipeline/prompts/execution_safety_auditor.md` / `pipeline/prompts/quant_reviewer.md`.
 - **artifact handoff 의무.** 각 서브에이전트는 `pipeline/results/ROLE_OUTPUT_CONTRACT.md` 형식의 구조화 산출로 반환, lead 가 병합. 자유서술 합치기 금지.
 - **severity 분류 = §3 고정.** 외부 워크플로의 임의 퍼센트 기준을 들여오지 않는다. S0만 hard-block.
 

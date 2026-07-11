@@ -61,7 +61,7 @@
 - 작업 시작 전 현재 환경에 이미 설치된 skill/plugin/MCP/connector/local script 가 있는지 확인하고,
   있으면 custom workflow 보다 먼저 쓴다. 대표적인 로컬 우선순위:
   - 코드/아키텍처 탐색: `researcher` + `rg` + repo authority docs.
-  - 구현: `coder`, 검증: `qa`/`safety-reviewer` + `/deep-review`·`/indie-review`.
+  - 구현: `coder`, 검증: `qa`/`safety-auditor` + `/deep-review`·`/indie-review`.
   - OpenAI/Codex 최신 정보: `openai-docs` + 공식 OpenAI 출처.
   - 브라우저/UI: `playwright` 또는 Browser plugin.
   - 문서/슬라이드/시트/PDF: Documents/Presentations/Spreadsheets/pdf skills.
@@ -126,7 +126,7 @@
 - 결과는 `pipeline/results/ROLE_OUTPUT_CONTRACT.md` 형식으로 — lead 가 추측 없이 병합 가능하게.
   필수: role·task·files_inspected·files_changed·evidence·tests_run·decision·applied_now·
   deferred_to_phase·blocked_items. 부재주장은 `absence_claim_verification` 동반.
-- **검수/분석 역할**(safety-reviewer·quant-reviewer·qa·blog-reviewer·material-analyst)은 발견을 **severity
+- **검수/분석 역할**(safety-auditor·quant-reviewer·qa·blog-reviewer·material-analyst)은 발견을 **severity
   S0~S3 × accepted/rejected/uncertain**(각 `file:line` + 근거 1줄)으로. 등급:
   - **S0** 실거래누수·정책위반·lookahead·학습오염 / **S1** 리스크오산·stoploss버그·silent scan-break
   - **S2** logic/edge / **S3** style/refactor

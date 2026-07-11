@@ -38,7 +38,7 @@ infra/      [틀]  상태 영속·WS·notify·ops                               
 | trade/ | 이주 원천 (engine/) | 상태 |
 |---|---|---|
 | `levels/` | observe/analysis/{sr_levels,key_levels,fibonacci,zone_score,exit_depth} · risk/risk/{stop_floor,tp_policy} · execute/execution/structural_stop · decide/signal/sl_basis_registry — trade/levels→engine 상향 import = **실측 9개 모듈**(indicators·technical·grade·effective_breadth·entry_quality·volume_profile·trade_style_policy·base(PositionSide)·liquidation_gate; primitives find_swing/wilder_atr 은 광범위 엔진 공용이라 Wave 5까지 잔류, 나머지는 Wave별 순차 해소), zone_scenario는 Wave 2 소속 | 🟢 Wave 1 완료(S1~S7) — 설계 = `trade/levels/DESIGN.md` |
-| `strategy/` | decide/signal/* · decide/scenario/* · config/strategies.py | ⚪ |
+| `strategy/` | decide/signal/*(엔진 53파일 → `engines/`, byte-identical) · decide/scenario/*(pipeline·queue·fire·zone_scenario → `scenario/`) · config/strategies.py → `strategies.py` · engine_taxonomy+engine_registry+engine_roster → `registry.py` · 신설 `mixing.py`(레버 #2 결합기) — **잔류(engine/)**: 조립층 engine_profile·entry_evidence·thesis_builder·grade·threshold_resolver·trade_style_policy 는 executor/risk/gate_policy 공유 소비라 Wave 3+ 이주(전략층은 소비만) | 🟢 Wave 2 완료(S1~S9, 커밋 3b69af6~b2501b2) — 설계 = `trade/strategy/DESIGN.md` |
 | `entry/` | execute/execution/executor.py(진입부)·seq·sizing·grade | ⚪ |
 | `manage/` | manage/* (position_monitor 등) | ⚪ |
 | `learn/` | learn/* | ⚪ |
@@ -47,4 +47,4 @@ infra/      [틀]  상태 영속·WS·notify·ops                               
 | `execute/` | execute/execution/{binance_virtual,paper_broker,…} [byte-identical] | ⚪ |
 | `infra/` | infra/* | ⚪ |
 
-> 현재 이주 완료 = `levels/`(Wave 1, S1~S7) — 나머지 계층은 아직 전부 `engine/`이다. 각 폴더·DESIGN.md는 해당 wave 슬라이스와 함께 생성된다(빈 스텁 사전 생성 금지).
+> 현재 이주 완료 = `levels/`(Wave 1) + `strategy/`(Wave 2) — 나머지 계층은 아직 전부 `engine/`이다(전략층 조립 모듈·안전코어 포함). 각 폴더·DESIGN.md는 해당 wave 슬라이스와 함께 생성된다(빈 스텁 사전 생성 금지).

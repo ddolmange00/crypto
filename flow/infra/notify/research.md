@@ -2,7 +2,7 @@
 
 > 미러 스윕 #20 leaf. engine 미러 = `engine/infra/notify/` (650 LOC, 3 파일). Telegram 알림(notifier) + long-poll 명령 봇. review_optional 이나 **명령 봇이 kill-switch 토글·close-all·stop 노출** → 안전 경계 검수 대상.
 > 권위: 진행 = `flow/MIRROR_SWEEP.md` / 완료보고서 = `flow/infra/notify/plan.md`.
-> 검수 = 리드 직접 read(2파일 전문) + safety-reviewer 1렌즈(REFUTE) + **Codex xhigh 2축 REFUTE** + 자급검증(4 회귀테스트).
+> 검수 = 리드 직접 read(2파일 전문) + safety-auditor 1렌즈(REFUTE) + **Codex xhigh 2축 REFUTE** + 자급검증(4 회귀테스트).
 
 ---
 
@@ -12,11 +12,11 @@
 
 ---
 
-## 2026-06-22 — ③④⑤ 정밀 감사 (safety-reviewer 1렌즈 + Codex xhigh 2축 REFUTE)
+## 2026-06-22 — ③④⑤ 정밀 감사 (safety-auditor 1렌즈 + Codex xhigh 2축 REFUTE)
 
 ### 결론: **S0 = 0 · S2 = 0.** ⭐**S1 = 1(token 로그 누수, Codex 재현)** → 보완 완료. + 보안 게이트 fail-CLOSED 하드닝.
 
-### 렌즈 A — safety-reviewer(Claude breadth, REFUTE)
+### 렌즈 A — safety-auditor(Claude breadth, REFUTE)
 - **chat_id allowlist 우회 = NO**: `telegram_bot.py:200` 단일 게이트, `bot.py:337` 빈 chat_id 부팅차단(production fail-OPEN 도달불가). edited_message 동일 게이트. str==str 견고.
 - **명령 order-path 누수 = NO(S0=0)**: kill/killoff/killall/stop/scan/policy_enqueue 어느 것도 신규 주문 발주·kill_switch 우회 없음. killoff=owner-only 의도된 토글, killall=ALL_BLOCK(보호 SL carve-out 유지=포지션 SL無 방치 없음), scan=단일 risk-gated 경로, policy_enqueue=offline queue only.
 - **HTML injection = NO**: 외부문자열 전부 `html.escape`. **crash 전파 = NO**: 전 `send_*` 호출부 try/except 격리(position_monitor·pipeline:344).

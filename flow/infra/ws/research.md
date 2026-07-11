@@ -2,7 +2,7 @@
 
 > 미러 스윕 #21 leaf. engine 미러 = `engine/infra/ws/` (1620 LOC, 6 파일). WebSocket 실시간 마켓데이터 인프라 — 공개 스트림(aggTrade/depth/forceOrder/kline/markPrice) + 계좌 user-data(ACCOUNT_UPDATE).
 > 권위: 진행 = `flow/MIRROR_SWEEP.md` / 완료보고서 = `flow/infra/ws/plan.md`.
-> 검수 = safety-reviewer 1렌즈(fast_path+ws_client+dispatcher+candle_buffer, REFUTE) + 리드 직접 read(user_data_stream) + **Codex xhigh(user_data_stream 단일파일 2번째 렌즈)** + 자급검증(websockets 누수 실증 + 4 회귀테스트).
+> 검수 = safety-auditor 1렌즈(fast_path+ws_client+dispatcher+candle_buffer, REFUTE) + 리드 직접 read(user_data_stream) + **Codex xhigh(user_data_stream 단일파일 2번째 렌즈)** + 자급검증(websockets 누수 실증 + 4 회귀테스트).
 
 ---
 
@@ -12,11 +12,11 @@
 
 ---
 
-## 2026-06-22 — ③④⑤ 정밀 감사 (safety-reviewer 1렌즈 + 리드 read + Codex xhigh)
+## 2026-06-22 — ③④⑤ 정밀 감사 (safety-auditor 1렌즈 + 리드 read + Codex xhigh)
 
 ### 결론: **S0 = 0 · S1 = 0** (live). ⭐**S2 = 1(listenKey 로그 누수, 실증)** + latent S0-hardening(base_url) + S3(cleanup) → 보완 완료.
 
-### 렌즈 A — safety-reviewer(fast_path/ws_client/dispatcher/candle_buffer, REFUTE)
+### 렌즈 A — safety-auditor(fast_path/ws_client/dispatcher/candle_buffer, REFUTE)
 - ⭐**fast_path order-path 누수 = NO**: `FastPathRunner` 발화는 `signal_callback` 한 곳뿐, bot.py 콜백 `_fast_path_signal_handler`(bot.py:954-973)=**notify-only**(telegram+로깅). executor/broker/SL/청산 호출 0 → risk_gate/kill_switch 우회 *가능 경로 자체가 없음*(주문 안 함). **dormant**(`CRYPTO_WS_FAST_PATH_ENABLED` default OFF + not paper 게이트).
 - **mainnet 계좌 누수 = NO**: `DEFAULT_WS_BASE`=testnet, 공개 4스트림만(`_build_stream_names` :122-133), listenKey/userData 없음. mainnet 상수 존재하나 런타임 선택 불가. 설령 mainnet=공개 마켓데이터 GET=§2 허용.
 - **reconnect backoff = YES**: 지수(1,2,4,8,30)+상한, stop/restart wake. tight-loop 아님. 콜백 예외 격리(stream 생존). candle close-guard(`k.x` closed 일 때만 enqueue).

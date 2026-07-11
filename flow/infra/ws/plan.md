@@ -50,7 +50,7 @@ listenKey 는 connect URL 에 직접 삽입(`{base}/{listenKey}`). websockets `I
 
 - [x] ① 자료조사 — exa binance futures WS SOTA(공식 connector reconnect/combined-stream) → research.md.
 - [x] ② 구조매핑 — 6파일 dormant/LIVE + 공개vs계좌 갈래(본 §2).
-- [x] ③ 정밀감사 — safety-reviewer 1렌즈(4파일 REFUTE) + 리드 read(user_data_stream) + websockets 누수 실증.
+- [x] ③ 정밀감사 — safety-auditor 1렌즈(4파일 REFUTE) + 리드 read(user_data_stream) + websockets 누수 실증.
 - [x] ④ 검수 — **Codex xhigh(user_data_stream 2번째 렌즈)**: read-only CONFIRM·delta/ghost-drop CONFIRM correct·testnet CONFIRM, listenKey 누수 S2·base_url latent S0-hardening·stop S3 적발.
 - [x] ⑤ 보완 3건 — listenKey redaction·base_url mainnet-reject 가드(§2)·keepalive thread join.
 - [x] ⑥ 재검수 — pytest 18(user_data_stream, 회귀 4) + 45(ws 전체) PASS + import OK.

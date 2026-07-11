@@ -81,7 +81,7 @@ sources/*  (레벨 후보 생산자 — 1 기준점 = 1 파일; 공통 계약 ca
 ## 정직 기록 (백테-라이브 발산·order-path 잠재결합)
 
 - **H-1** (CONFIRMED): `resolve_tp_policy` 의 라이브 소비자 없음 — grade×style TP1 차등·Donchian 트레일은 **백테 simulator 에만** 존재. position_monitor 는 `settings.scalp/swing_tp1_qty_pct` 직접 사용. 라이브 배선 판정 = **Wave 3(06_manage)**. (백서 02 §1.7 "position_monitor 소비" 서술은 반증됨.)
-- **H-7** (CONFIRMED): TP2 좌표(`tp+0.5×(tp−mark)`)가 좌표 SSOT 밖 `scenario_fire.py` 에 분산(`_TP2_EXTENSION=0.5`). 좌표 소유권 이관 = **Wave 2(03_strategy_scenario)**.
+- **H-7** (RESOLVED W2-S7, 4ecc717): TP2 좌표(`tp±0.5×|tp−anchor|`)가 좌표 SSOT `trade/strategy/scenario/zone_scenario.py`(`compute_tp2`·`_TP2_EXTENSION=0.5`)로 이관 — **enter1 앵커**(구 fire-mark 앵커에서 전환; 오프라인 505 fire 실측이 research 방향예측 반증 = 좁아짐 441/넓어짐 18/동일 46 + 구 앵커 불변식 위반 9건 제거 + sim/라이브 앵커 통일). fire.py 는 `ZoneScenario.tp2` 직접 소비(구 큐 레코드만 fire-mark 폴백). (백서 02 §H-7 서술 = 이관 완료.)
 - **H-9** (CONFIRMED, S4 반증): `zstr_sup/res_strength` 2필드는 record-only 가 아니라 `apply_evidence_tilt`(env 기본 ON)가 소비해 `analysis_score ±5 tilt` = **order-path load-bearing**(fire/grade 반영). tilt 유지 vs de-wire 판정 = **D4-b**(M3 AUC 게이트 선행). 나머지 42필드(zf_* 전부 + 비-strength zstr_*)는 진짜 record-only → S4 에서 상시 emit 프룬.
 - **신규 소스 파라미터 전부 미검증 prior**: vwap/liquidation/trendline 의 상수(스윙 폭·터치 임계·tol·버킷 가중·funding gain 등)는 문헌 표준 부재 또는 peer 부정 → **load-bearing 금지**. Park-Irwin 3관문(비용·OOS·랜덤레벨 대조)으로 자체 확정 전까지 강도 가산 금지(현재 trendline만 engine native 전략으로 라이브, 나쁘면 전략 OFF).
 
