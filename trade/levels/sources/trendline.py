@@ -44,7 +44,7 @@ class Trendline:
     kind: str                # "support" | "resistance"
     slope: float             # log(price) 기울기 / 봉
     intercept: float         # bar_index=0 에서의 log(price)
-    touches: int             # tol 이내로 선에 닿은 봉 수(≥ _MIN_TOUCHES)
+    touches: int             # tol 이내 독립 터치 클러스터 수(연속 접촉봉=1터치, ≥ _MIN_TOUCHES)
     tf: str
     anchor_bar_ts: object    # 최초 피벗(앵커) 봉의 timestamp
     current_value: float     # 현재봉(마지막 확정봉) 기준 선값(price)
@@ -130,11 +130,15 @@ def _fit_one(pivot_idx: Sequence[int], log_prices: Sequence[float], all_log: Seq
         return None
     _, slope, intercept = best
 
-    # 터치: |log(price) − 선| ≤ tol_log 인 봉 수(비관통 방향의 극값 시리즈 기준).
+    # 터치: |log(price) − 선| ≤ tol_log 인 **독립 클러스터** 수 — 연속 접촉봉은 1터치로 계수.
+    # (봉 수 계수는 선에 붙어 기는 구간을 이중계상해 "3회 독립 테스트" prior 와 괴리 — quant REFUTE S2 교정)
     touches = 0
+    prev_touch = False
     for i in range(n):
-        if abs(all_log[i] - (slope * i + intercept)) <= tol_log:
+        is_touch = abs(all_log[i] - (slope * i + intercept)) <= tol_log
+        if is_touch and not prev_touch:
             touches += 1
+        prev_touch = is_touch
     if touches < _MIN_TOUCHES:
         return None
     anchor_idx = int(pivot_idx[0])

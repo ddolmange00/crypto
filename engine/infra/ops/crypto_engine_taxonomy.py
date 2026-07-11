@@ -78,6 +78,7 @@ _CRYPTO_ENGINE_LABELS = {
     "RisingWedgeEngine": "RisingWedge",
     "FallingWedgeEngine": "FallingWedge",
     "CupAndHandleEngine": "CupAndHandle",
+    "TrendlineBounceSignalEngine": "TrendlineBounce",
 }
 _CRYPTO_ENGINE_DESCRIPTIONS = {
     "TrendPullback": "추세 눌림 진입",
@@ -131,6 +132,7 @@ _CRYPTO_ENGINE_DESCRIPTIONS = {
     "RisingWedge": "차트패턴 rising wedge",
     "FallingWedge": "차트패턴 falling wedge",
     "CupAndHandle": "차트패턴 cup and handle",
+    "TrendlineBounce": "빗각(사선) 추세선 터치 반등",
     "ADOPTED": "거래소 기존 포지션 입양 기록",
 }
 _CRYPTO_RUNTIME_ENGINE_CLASSES = (
@@ -194,6 +196,10 @@ _CRYPTO_ENTRY_PLUGIN_SPECS = (
     EntryPluginSpec("CRYPTO_CHART_RISING_WEDGE_ENABLED", "RisingWedgeEngine", "engine.decide.signal.chart_patterns.wedge_cup", None, True, False),
     EntryPluginSpec("CRYPTO_CHART_FALLING_WEDGE_ENABLED", "FallingWedgeEngine", "engine.decide.signal.chart_patterns.wedge_cup", None, True, False),
     EntryPluginSpec("CRYPTO_CHART_CUP_HANDLE_ENABLED", "CupAndHandleEngine", "engine.decide.signal.chart_patterns.wedge_cup", None, True),
+    # S7 trade-rebuild(2026-07-11, D10-ⓐ): 빗각 터치 반등 전략 엔진. default ON(페이퍼 섀도우 즉시
+    # 배선, 결과 나쁘면 env=0 가역 OFF). enabled_func=None → 로더가 default_enabled=True 로 게이트.
+    # ⚠️ 반드시 리스트 *끝*에 append — 앞 인덱스 삽입 시 test_b1_b2_b3 순서 핀 파손.
+    EntryPluginSpec("CRYPTO_TRENDLINE_BOUNCE_ENABLED", "TrendlineBounceSignalEngine", "engine.decide.signal.trendline_bounce_signal", None),
 )
 _CRYPTO_ENTRY_PLUGIN_FLAGS = tuple(
     (spec.flag, spec.class_name)

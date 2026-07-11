@@ -88,6 +88,7 @@ _KNOWN_ENGINES: tuple[str, ...] = (
     "Tier1OBIExtreme",
     "TrendInitiation",
     "TrendPullback",
+    "TrendlineBounce",
     "VWAPBandReversion",
     "VWAPReclaim",
     "VolatilityContraction",

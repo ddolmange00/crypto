@@ -85,6 +85,10 @@ ENGINE_THESIS: dict = {
     "NakedPOCRevisit": ThesisType.SUPPORT_BOUNCE,      # 미체결 POC 반등
     "FVGSignal": ThesisType.SUPPORT_BOUNCE,            # FVG mid 반등
     "SupportDipLong": ThesisType.SUPPORT_BOUNCE,       # 주요 지지(strength≥4) 반등
+    "TrendlineBounce": ThesisType.SUPPORT_BOUNCE,      # S7: 빗각(동적 지지/저항선) 터치 후 reclaim 반등·
+                                                       #  거부(trendline_bounce_signal.py evaluate) = 지지/저항
+                                                       #  밴드 반등 계열(VWAPReclaim 동적지지 reclaim 정합). resistance
+                                                       #  미러 short 도 동일 밴드 거부. ⚠️ 순수 분류(주문 무영향).
     # ── LIQUIDITY_SWEEP (스톱헌트/스윕 후 반전) ──
     "AlBrooks2ndEntry": ThesisType.LIQUIDITY_SWEEP,    # 직전 스톱아웃 후 재진입(유동성 grab)
     "WyckoffSpring": ThesisType.LIQUIDITY_SWEEP,       # swing_low 스프링(거짓 하락돌파)

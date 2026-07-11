@@ -19,10 +19,10 @@ from engine.decide.signal.sl_basis_registry import resolve_sl_basis
 
 
 def test_roster_unions_both_pools():
-    """main scan(taxonomy 51 — P3-2 TrendInitiation 등재) + WS fast-path(3) = 54, dedup."""
+    """main scan(taxonomy 52 — S7 TrendlineBounce 등재) + WS fast-path(3) = 55, dedup."""
     roster = live_engine_logical_names()
-    assert len(roster) == 54
-    assert len(ALL_LIVE_ENGINE_CLASSES) == 54
+    assert len(roster) == 55
+    assert len(ALL_LIVE_ENGINE_CLASSES) == 55
     # WS Tier1 3종이 roster 에 포함(main taxonomy 밖이지만 union 됨)
     for n in ("Tier1OBIExtreme", "Tier1FundingCliff", "Tier1LiquidationReentry"):
         assert n in roster, n

@@ -79,6 +79,7 @@ SL_BASIS_BY_ENGINE: Dict[str, str] = {
     "DonchianVolumeBreakout": "combined:donchian+atr",  # max(channel_bound, entry−mult×atr) donchian_volume_breakout_signal.py:236,248
     "FibonacciPullback": "combined:fib+atr",            # fib 0.786/swing ∓ 0.3×atr (fib 우세) fibonacci_pullback_signal.py:107,152
     "Day5m": "combined:supertrend+atr",                 # min(st_line, entry−0.5×atr) day_5m_signal.py:234,243
+    "TrendlineBounce": "combined:trendline+atr",        # 빗각 current_value ∓ 0.25×atr(빗각=DOMINANT 무효화 앵커) trendline_bounce_signal.py:_build(_SL_ATR_BUFFER) (S7)
     # ── 메타(승계) ────────────────────────────────────────────────
     "AlBrooks2ndEntry": "inherited",     # stop_loss = chosen(inner).stop_loss  al_brooks_second_entry_signal.py:216
     # ── Phase 5 차트패턴(2026-06-13) — SL = 패턴 극단(swing) ± 0.25~0.5×atr buffer ─────────────
