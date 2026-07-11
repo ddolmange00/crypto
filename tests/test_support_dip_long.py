@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
-from engine.observe.analysis.key_levels import KeyLevel
+from trade.levels.sources.key import KeyLevel
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
 from engine.decide.signal.support_dip_long_signal import (
     SupportDipLongEngine,

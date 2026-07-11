@@ -9,7 +9,7 @@
     - 주요 *저항선* 근접 → 롱 금지(거부 down). 그 자리는 숏 자리.
     - 허용(좋은 셋업): 숏+저항, 롱+지지. (이 게이트는 *불리한 방향*만 막는다.)
 
-검증된 `engine.observe.analysis.key_levels.analyze_key_levels` 재사용. "주요"=strength≥임계(PDL/PWL=4~5,
+검증된 `trade.levels.sources.key.analyze_key_levels` 재사용. "주요"=strength≥임계(PDL/PWL=4~5,
 intraday swing=2 제외). [재설계 2026-06-15, ②] **상시 enforce**(mode 토글 폐기, 도리#6). zone-entry
 (engine_name=="ZoneScenario"/sl_basis=="zone_scenario")는 면제(zone 이 방향+room+RR 이미 강제, S3).
 short-into-support=불트랩 차단(proximity, 검증, capitulation 예외). long-into-resistance=room 휴리스틱
@@ -26,7 +26,7 @@ import os
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from engine.observe.analysis.key_levels import analyze_key_levels
+from trade.levels.sources.key import analyze_key_levels
 from engine.observe.analysis.technical import rsi as _rsi
 
 logger = logging.getLogger(__name__)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from engine.observe.analysis.fibonacci import (
+from trade.levels.sources.fib import (
     EXTENSION_LEVELS,
     RETRACEMENT_LEVELS,
     detect_fib_levels,

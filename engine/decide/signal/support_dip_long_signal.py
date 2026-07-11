@@ -24,7 +24,7 @@ import os
 from typing import Any, Optional
 
 from engine.observe.analysis.confluence import analyze_snapshot
-from engine.observe.analysis.key_levels import analyze_key_levels
+from trade.levels.sources.key import analyze_key_levels
 from engine.observe.analysis.reversal_candle import detect_reversal_candles
 from engine.observe.analysis.technical import (
     candle_values,

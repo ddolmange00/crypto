@@ -196,7 +196,7 @@ class _FL:
 
 def test_leg2_uses_structural_fib_when_candles_present(monkeypatch):
     """구조 후보(피보 골든포켓) 존재 → leg2 = 피보 레벨(고정 0.33 아님). priority 상 구조 우선."""
-    import engine.observe.analysis.fibonacci as fib
+    import trade.levels.sources.fib as fib
     # uptrend 골든포켓 0.618=99.34? 명확히 구분되게 0.618=99.0(불변식 통과), 0.5=99.6
     monkeypatch.setattr(fib, "detect_fib_levels", lambda *a, **k: _FL("uptrend", {0.5: 99.6, 0.618: 99.0}))
     candles = tuple(_Candle(100, 100, 100) for _ in range(60))

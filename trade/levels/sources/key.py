@@ -1,5 +1,8 @@
 """Key support and resistance level detection.
 
+trade-rebuild Wave 1 S2: engine/observe/analysis/key_levels.py 를 로직 무변경 이주.
+라운드넘버 산출(_find_round_numbers)은 sources/round_number.py 로 분리(find_round_numbers).
+
 Identifies significant price levels from:
 - Previous Day High/Low (PDH/PDL)
 - Previous Week High/Low (PWH/PWL)
@@ -16,6 +19,7 @@ from dataclasses import dataclass
 from typing import List, Optional, Sequence, Tuple
 
 from engine.observe.analysis.indicators import find_swing_highs, find_swing_lows
+from trade.levels.sources.round_number import find_round_numbers
 
 
 @dataclass(frozen=True)
@@ -98,7 +102,7 @@ def analyze_key_levels(
         levels.extend(swing_levels)
 
     # Psychological round numbers near current price
-    round_levels = _find_round_numbers(current_price, count=3)
+    round_levels = find_round_numbers(current_price, count=3)
     levels.extend(round_levels)
 
     # Filter levels too far from current price (>10%)
@@ -154,24 +158,6 @@ def _detect_swings(candles: Sequence[object], lookback: int = 20) -> List[KeyLev
         if i in swing_low_idx and lows[i] > 0:
             levels.append(KeyLevel(lows[i], "swing_low", "intraday", strength=2))
 
-    return levels
-
-
-def _find_round_numbers(price: float, count: int = 3) -> List[KeyLevel]:
-    """Generate nearby round number levels."""
-    if price <= 0:
-        return []
-
-    # Determine step size based on price magnitude
-    magnitude = 10 ** (len(str(int(price))) - 2)  # e.g., BTC~95000 → step=1000
-    step = max(magnitude, 100.0)
-
-    base = round(price / step) * step
-    levels: List[KeyLevel] = []
-    for offset in range(-count, count + 1):
-        level_price = base + offset * step
-        if level_price > 0 and abs(level_price - price) / price <= 0.10:
-            levels.append(KeyLevel(level_price, "round_number", "1d", strength=2))
     return levels
 
 

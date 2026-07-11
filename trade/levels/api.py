@@ -27,9 +27,11 @@ import os
 from math import isfinite
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from engine.observe.analysis.indicators import find_swing_highs, find_swing_lows
 from engine.observe.analysis.technical import wilder_atr
 from trade.levels.model import GradedZone, SRLevelMap, StyleSR, TFLevels
+from trade.levels.sources.fib import raw_fib_levels
+from trade.levels.sources.swing import raw_swing_levels
+from trade.levels.sources.volume_profile import raw_volume_profile_levels
 
 # snapshot TF → 캔들 속성 (market_data.MarketSnapshot 와 정합)
 _TF_ATTR = {
@@ -38,8 +40,6 @@ _TF_ATTR = {
     "1w": "candles_1w", "1mo": "candles_1mo",
 }
 
-# multi-scale swing 후보 폭 (±N봉). micro-pivot(±2) 편향 완화 — 컷이 아니라 후보 확장.
-_SWING_SCALES: Tuple[int, ...] = (2, 3, 5)
 # band 병합 허용오차 계수 (×ATR_of_TF). 잠정 — 데이터-도출 대상(0-A, 직관 아님).
 _TOL_ATR_MULT = 0.5
 # MERGE_TOL %-상한 (×price). 고-ATR TF(1d/1w)에서 0.5×ATR 가 가격의 6~11%로 폭발 → 인접레벨 무한
@@ -52,8 +52,6 @@ _MAX_BAND_WIDTH_ATR = 1.0
 # aux key_levels/round 거리캡 |p-mark|/mark. 무캡 시 저가코인 라운드(1.0/1.3 등)가 가격의 8~10배로
 # emit 돼 '비상식 major'(대표님 지적) 유발 → 이 비율 초과 레벨 drop. 잠정 — P6 검증.
 _AUX_DIST_CAP_PCT = 0.15
-# prominence 측정 윈도(봉). swing 봉 양옆으로 이 폭 내 반대 극값 대비 솟은 정도.
-_PROM_WINDOW = 10
 # touch 판정: 레벨 band 를 이 비율(×ATR)만큼 확장해 봉 range 와 교차 검사.
 _TOUCH_TOL_ATR_MULT = 0.25
 _ATR_PERIOD = 14
@@ -103,64 +101,26 @@ def _candles(snapshot, tf: str) -> List[object]:
     return list(getattr(snapshot, attr, ()) or ())
 
 
-def _raw_swing_levels(highs: Sequence[float], lows: Sequence[float], atr: float
-                      ) -> List[Tuple[float, str, float]]:
-    """multi-scale fractal swing → [(price, family, prominence_atr)]. 레벨 수식 재작성 아님(find_swing 재사용)."""
-    out: List[Tuple[float, str, float]] = []
-    n = len(highs)
-    if n < 5 or atr <= 0:
-        return out
-    for scale in _SWING_SCALES:
-        for i in find_swing_highs(highs, scale, scale):
-            lo_w = max(0, i - _PROM_WINDOW)
-            hi_w = min(n, i + _PROM_WINDOW + 1)
-            base = min(lows[lo_w:hi_w]) if hi_w > lo_w else lows[i]
-            prom = max(0.0, (highs[i] - base) / atr)
-            if highs[i] > 0:
-                out.append((float(highs[i]), "swing", prom))
-        for i in find_swing_lows(lows, scale, scale):
-            lo_w = max(0, i - _PROM_WINDOW)
-            hi_w = min(n, i + _PROM_WINDOW + 1)
-            base = max(highs[lo_w:hi_w]) if hi_w > lo_w else highs[i]
-            prom = max(0.0, (base - lows[i]) / atr)
-            if lows[i] > 0:
-                out.append((float(lows[i]), "swing", prom))
-    return out
-
-
 def _raw_aux_levels(candles: Sequence[object], tf: str, mark: float
                     ) -> List[Tuple[float, str, float]]:
-    """vpvr(POC/VAH/VAL)·fib(golden pocket)·(1d/1w 한정)key_levels(pdh/pdl/pwh/pwl/round).
-    전부 기존 생산자 재사용. prominence=0.0(swing 전용 측정; 강도는 touch/density 가 보완)."""
+    """vpvr(POC/VAH/VAL)·fib(golden pocket)·(1d/1w 한정)key_levels(pdh/pdl/pwh/pwl/round) 조립.
+    각 소스 = trade/levels/sources 의 생산자(swing 은 별도). prominence=0.0(swing 전용 측정; 강도는
+    touch/density 가 보완). aux 3곳 except:pass fail-open — 한 소스 실패가 map 전체를 안 깨게(삼킴 거동 보존)."""
     out: List[Tuple[float, str, float]] = []
-    # volume profile (그 TF 거래량 노드)
+    # volume profile (그 TF 거래량 노드) — sources/volume_profile.py
     try:
-        from engine.observe.analysis.volume_profile import compute_volume_profile
-        vp = compute_volume_profile(candles, buckets=20)
-        if vp is not None:
-            for p in (vp.poc, vp.vah, vp.val):
-                if isinstance(p, (int, float)) and p > 0:
-                    out.append((float(p), "vpvr", 0.0))
+        out.extend(raw_volume_profile_levels(candles))
     except Exception:  # noqa: BLE001 — 한 소스 실패가 map 을 깨지 않게
         pass
-    # fibonacci golden pocket (그 TF swing)
+    # fibonacci golden pocket (그 TF swing) — sources/fib.py
     try:
-        from engine.observe.analysis.fibonacci import detect_fib_levels
-        lb = min(60, len(candles))
-        fib = detect_fib_levels(candles, lookback=lb) if lb >= 10 else None
-        if fib is not None:
-            # golden_pocket_low/high 는 @property (fibonacci.py:47,51) — 호출 아님.
-            # 구판 fib.golden_pocket_low() 는 float 을 호출해 TypeError → except:pass 에 삼켜져
-            # fib 계열이 SR aux 에 영영 미기여하던 silent 결함(1-e 봉합, 2026-07-05).
-            for p in (fib.golden_pocket_low, fib.golden_pocket_high):
-                if isinstance(p, (int, float)) and p > 0:
-                    out.append((float(p), "fib", 0.0))
+        out.extend(raw_fib_levels(candles))
     except Exception:  # noqa: BLE001
         pass
-    # key_levels (일·주봉 구조 + round) — 1d/1w 에서만 의미
+    # key_levels (일·주봉 구조 + round) — 1d/1w 에서만 의미. sources/key.py
     if tf in ("1d", "1w"):
         try:
-            from engine.observe.analysis.key_levels import analyze_key_levels
+            from trade.levels.sources.key import analyze_key_levels
             kl = analyze_key_levels(mark, candles, None)
             for lv in kl.levels:
                 p = _f(getattr(lv, "price", 0.0))
@@ -234,7 +194,7 @@ def build_tf_levels(candles: Sequence[object], tf: str, mark: float) -> Optional
     highs = [_f(getattr(c, "high", 0.0)) for c in cc]
     lows = [_f(getattr(c, "low", 0.0)) for c in cc]
 
-    raw = _raw_swing_levels(highs, lows, atr) + _raw_aux_levels(cc, tf, mark)
+    raw = raw_swing_levels(highs, lows, atr) + _raw_aux_levels(cc, tf, mark)
     raw = [(p, f, pr) for (p, f, pr) in raw if p > 0]
     if not raw:
         return None

@@ -9,7 +9,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from engine.execute.execution import support_resistance_gate as gate
-from engine.observe.analysis.key_levels import KeyLevel, KeyLevelsReport
+from trade.levels.sources.key import KeyLevel, KeyLevelsReport
 
 
 def _report(levels):

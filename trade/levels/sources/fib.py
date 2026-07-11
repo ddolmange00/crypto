@@ -1,5 +1,7 @@
 """피보나치 되돌림/확장 자동 검출 모듈.
 
+trade-rebuild Wave 1 S2: engine/observe/analysis/fibonacci.py 를 로직 무변경 이주(co-locate).
+
 PDF §3.3 기준:
 - 비율: 0.236, 0.382, 0.5, 0.618, 0.786
 - 확장: 1.272, 1.382, 1.5, 1.618, 2.618, 4.236
@@ -17,7 +19,7 @@ Refs: #79 VWAP은 별도(Step 15), 피보 자체는 자체 정책
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional, Sequence
+from typing import List, Optional, Sequence, Tuple
 
 from engine.observe.analysis.indicators import find_swing_highs, find_swing_lows
 
@@ -150,3 +152,21 @@ def detect_fib_levels(
         current_price=current_price,
         in_golden_pocket=in_pocket,
     )
+
+
+def raw_fib_levels(candles: Sequence[object]) -> List[Tuple[float, str, float]]:
+    """골든포켓(0.5~0.618) 되돌림대 → [(price, "fib", 0.0)]. detect_fib_levels 재사용.
+
+    trade/levels/api.py `_raw_aux_levels` 의 fib 생산부를 로직 무변경 이주(co-locate).
+    ⭐보존(research §A-3): golden_pocket_low/high 는 @property(호출 아님) — 구판이 float 을 호출해
+    TypeError→except:pass 삼킴으로 fib 계열이 SR aux 에 영영 미기여하던 결함(1-e 봉합, 2026-07-05) lock.
+    fail-open(한 소스 실패가 map 전체를 안 깨게)은 호출측(api._raw_aux_levels)의 except:pass 가 담당.
+    """
+    out: List[Tuple[float, str, float]] = []
+    lb = min(60, len(candles))
+    fib = detect_fib_levels(candles, lookback=lb) if lb >= 10 else None
+    if fib is not None:
+        for p in (fib.golden_pocket_low, fib.golden_pocket_high):
+            if isinstance(p, (int, float)) and p > 0:
+                out.append((float(p), "fib", 0.0))
+    return out

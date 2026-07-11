@@ -4,7 +4,7 @@
 핵심 = key_levels 의 center==max(window) 관대 tie 거동이 indicators strict=False(>=) 와 동치임을 고정.
 strict=True(default) 는 기존 > 거동(sr_levels 소비) 무영향.
 """
-from engine.observe.analysis.key_levels import _detect_swings
+from trade.levels.sources.key import _detect_swings
 from engine.observe.analysis.indicators import find_swing_highs, find_swing_lows
 
 

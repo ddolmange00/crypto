@@ -272,7 +272,7 @@ def test_fib_golden_pocket_is_property_not_method():
     """1-e (2026-07-05): golden_pocket_low/high 는 @property(호출 아님).
     구판 sr_levels._raw_aux_levels 가 fib.golden_pocket_low() 로 float 을 호출 → TypeError →
     except:pass 에 삼켜져 fib 계열이 SR aux 에 영영 미기여하던 결함 lock. 메서드로 되돌리면 실패."""
-    from engine.observe.analysis.fibonacci import FibonacciLevels
+    from trade.levels.sources.fib import FibonacciLevels
     fl = FibonacciLevels(
         direction="uptrend", swing_low=95.0, swing_high=105.0,
         swing_low_idx=0, swing_high_idx=5,
@@ -286,7 +286,7 @@ def test_fib_golden_pocket_is_property_not_method():
 def test_raw_aux_levels_emits_fib_family(monkeypatch):
     """1-e (2026-07-05): fib golden pocket 이 실제로 SR aux 레벨('fib' family)로 유입되는지 lock.
     property 오호출 회귀(fib 계열 silent drop) 재발 방지."""
-    import engine.observe.analysis.fibonacci as fibmod
+    import trade.levels.sources.fib as fibmod
     from trade.levels.api import _raw_aux_levels
 
     fl = fibmod.FibonacciLevels(

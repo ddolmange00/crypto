@@ -21,7 +21,7 @@ import logging
 from typing import Optional
 
 from engine.observe.analysis.confluence import analyze_snapshot
-from engine.observe.analysis.fibonacci import detect_fib_levels
+from trade.levels.sources.fib import detect_fib_levels
 from engine.observe.analysis.indicators import adx
 from engine.observe.analysis.technical import ema_series, wilder_atr
 from engine.observe.scanner.market_data import MarketSnapshot

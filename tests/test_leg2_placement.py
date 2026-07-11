@@ -28,7 +28,7 @@ class _FL:
 
 
 def _patch_fib(monkeypatch, fl):
-    import engine.observe.analysis.fibonacci as fib
+    import trade.levels.sources.fib as fib
     monkeypatch.setattr(fib, "detect_fib_levels", lambda *a, **k: fl)
 
 

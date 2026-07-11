@@ -148,7 +148,7 @@ def _fib_levels(ctx: Leg2PlacementContext):
     if len(candles) < _fib_lookback_1h():
         return None
     try:
-        from engine.observe.analysis.fibonacci import detect_fib_levels
+        from trade.levels.sources.fib import detect_fib_levels
         fl = detect_fib_levels(candles, lookback=_fib_lookback_1h())
     except Exception:  # noqa: BLE001
         return None
