@@ -6,6 +6,7 @@ execution internals.
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Optional
@@ -13,6 +14,8 @@ from typing import Any, Callable, Mapping, Optional
 from engine.observe.analysis.zone_scenario import build_zone_scenario
 from engine.execute.execution.entry_pipeline import run_entry_gate_stages
 from engine.decide.scenario.scenario_queue import enqueue_scenario, is_scenario_entry_enabled
+
+logger = logging.getLogger("crypto.engine.decide.scenario.pipeline")
 
 try:  # #3 계측(2026-06-28): enqueue funnel 텔레메트리(fail-soft·no-op 폴백 — enqueue 경로 절대 무영향)
     from engine.decide.signal.score_funnel import record_funnel as _record_funnel
@@ -759,7 +762,9 @@ def maybe_enqueue_scenario(
             return enqueue_scenario(scenario)
         _record_funnel("enqueue", "block", path="enqueue", symbol=_sym, side=side,
                        reason=(_blk_reasons[-1] if _blk_reasons else None))
-    except Exception:  # noqa: BLE001 - scenario observe failure must not break scanning
+    except Exception as _sc_exc:  # noqa: BLE001 - scenario observe failure must not break scanning
+        # R-3: fail-soft(스캔 비차단) 거동 불변, 무음 삼킴만 로깅으로 가시화.
+        logger.warning("[scenario] build/enqueue failed (scanning 무영향): %r", _sc_exc)
         return None
     return None
 

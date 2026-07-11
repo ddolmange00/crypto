@@ -18,7 +18,7 @@ import logging
 import os
 import threading
 from contextlib import nullcontext
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
@@ -53,6 +53,11 @@ Clock = Callable[[], datetime]
 # IMP-353: nullcontext() 는 stateless·재진입 안전 → 모듈 singleton 공유 OK
 # (binance_virtual._NULL_POSITION_GUARD 와 동형).
 _PAPER_NULL_POSITION_GUARD = nullcontext()
+
+# R-1 (2026-07-11): resting 주문 디스크 복원 시 OrderRequest 스키마 drift 를 흡수하는 유효
+# 필드 집합. deserialize 가 이 집합에 있는 키만 통과시켜, 구버전(키 부재→default)·신버전
+# (신규 키→무시) 양방향 호환을 보장한다(생성자 TypeError 방지).
+_ORDER_REQUEST_FIELDS = frozenset(f.name for f in fields(OrderRequest))
 
 
 def _paper_positions_lock_enabled() -> bool:
@@ -143,7 +148,10 @@ class PaperBroker(Broker):
         self._cash_balance = settings.starting_balance_usdt
         self._positions: Dict[str, Position] = {}
         # S4 (2026-06-29): paper resting LIMIT(post-only) 보관 — _position_guard 로 _positions 와 동일 직렬화.
-        # in-memory(재시작 시 유실=안전: leg2 사라져 leg1 단일 잔존; registry WORKING 은 lifecycle 이 정리).
+        # R-1 (2026-07-11): _positions 와 동일 등급으로 디스크 영속(_save_positions_to_disk 의
+        # resting_orders/filled_resting 필드 + 부팅 복원). 구 in-memory 전용 시 재시작 중 leg2 체결이
+        # query_resting_order 에서 CANCELED 로 오분류돼 ladder 귀속(merge_ladder_leg_entry) 미호출 →
+        # trade_log opener qty ≠ 포지션 qty = 학습 ledger 오염되던 것을 봉합.
         self._resting_orders: Dict[str, _RestingOrder] = {}
         # S4c: 체결된 resting 의 fill 기록 — lifecycle query 어댑터(query_resting_order)가 FILLED 판정·귀속에 사용.
         self._filled_resting: Dict[str, OrderFill] = {}
@@ -216,8 +224,9 @@ class PaperBroker(Broker):
             else:
                 result = self._fill_locked(order_id, request, market_price)
         self._record_order(result)
-        # IMP-353: 체결 시에만 SSOT 영속(REJECTED 는 포지션·현금 무변동). I/O 는 락 밖.
-        if self._persist_enabled and result.status == OrderStatus.FILLED:
+        # IMP-353/R-1: 체결(포지션·현금 변동) 또는 resting 적재(NEW — resting store 변동) 시 SSOT
+        # 영속(REJECTED 는 무변동 → skip). NEW = _fill_locked 의 post-only resting 생성 유일 경로. I/O 는 락 밖.
+        if self._persist_enabled and result.status in (OrderStatus.FILLED, OrderStatus.NEW):
             self._save_positions_to_disk()
         return result
 
@@ -529,6 +538,9 @@ class PaperBroker(Broker):
         # touch 대신 penetration 요구(체결 과대평가 축소). OFF(=0) 시 구 touch 등호 포함.
         _conservative = _paper_resting_conservative_fill_enabled()
         _pen = _paper_resting_penetration() if _conservative else 0.0
+        # R-1: resting store 가 이 tick 에서 변경됐는지(체결 외에 고아/청산버퍼 취소 포함) 추적 —
+        # 변경 시 SSOT 영속(취소만 있고 체결 0 인 tick 도 디스크 반영, 재시작 시 유령 resting 방지).
+        _store_changed = False
         with self._position_guard():
             for coid, ro in list(self._resting_orders.items()):
                 req = ro.request
@@ -561,6 +573,7 @@ class PaperBroker(Broker):
                 _exp_side = PositionSide.LONG if req.side == OrderSide.BUY else PositionSide.SHORT
                 if _parent is None or _parent.side != _exp_side:
                     del self._resting_orders[coid]
+                    _store_changed = True
                     logger.info(
                         "[paper_resting] orphan-blocked %s: parent 부재/반대방향 → leg2 체결거부+취소", coid)
                     continue
@@ -584,6 +597,7 @@ class PaperBroker(Broker):
                     )
                     if _reval_reason:
                         del self._resting_orders[coid]
+                        _store_changed = True
                         logger.warning(
                             "[paper_resting] leg2 blended 청산버퍼 위반 → 체결거부+취소 %s: %s",
                             coid, _reval_reason)
@@ -604,22 +618,29 @@ class PaperBroker(Broker):
                     order_id=coid, status=OrderStatus.FILLED, request=req, fill=fill))
                 self._filled_resting[coid] = fill   # S4c: lifecycle query 어댑터용 체결기록
                 # 검수보완 S3: 체결기록 무한증가 방지(캡 1000, 삽입순 오래된 것 제거). lifecycle finalize 후
-                # registry terminal skip 으로 재조회 없으나 보수적 캡(재시작 시 어차피 리셋=in-memory).
+                # registry terminal skip 으로 재조회 없으나 보수적 캡(R-1 이후 디스크 영속 대상 → 캡이 영속 크기도 제한).
                 if len(self._filled_resting) > 1000:
                     for _old in list(self._filled_resting.keys())[:-1000]:
                         del self._filled_resting[_old]
                 del self._resting_orders[coid]
+                _store_changed = True
         # 디스크 I/O·기록은 락 밖(submit_order 패턴 동형).
         for res in filled:
             self._record_order(res)
-        if filled and self._persist_enabled:
+        # R-1: 체결 또는 취소(고아/청산버퍼)로 resting/filled store 가 바뀌었으면 SSOT 영속.
+        if _store_changed and self._persist_enabled:
             self._save_positions_to_disk()
         return filled
 
     def cancel_resting(self, client_order_id: str) -> bool:
         """resting post-only LIMIT 1건 취소(거래소 cancel 등가, paper 는 store 제거). 있으면 True."""
         with self._position_guard():
-            return self._resting_orders.pop(client_order_id, None) is not None
+            removed = self._resting_orders.pop(client_order_id, None) is not None
+        # R-1: 취소(lifecycle TTL/parent_flat evict 포함)도 SSOT 반영 — 재시작 시 취소된 resting 이
+        # 유령으로 되살아나 오귀속되는 것 방지. I/O 는 락 밖(submit_order 패턴 동형).
+        if removed and self._persist_enabled:
+            self._save_positions_to_disk()
+        return removed
 
     def cancel_symbol_resting(self, symbol: str) -> int:
         """특정 symbol 의 모든 resting LIMIT 즉시 취소(SL-hit 훅 — 고아 leg2 차단). 반환=취소 개수."""
@@ -627,6 +648,9 @@ class PaperBroker(Broker):
             coids = [c for c, ro in self._resting_orders.items() if ro.request.symbol == symbol]
             for c in coids:
                 del self._resting_orders[c]
+        # R-1: 취소도 SSOT 반영. I/O 는 락 밖.
+        if coids and self._persist_enabled:
+            self._save_positions_to_disk()
         return len(coids)
 
     def resting_orders(self) -> Dict[str, _RestingOrder]:
@@ -763,6 +787,16 @@ class PaperBroker(Broker):
                         }
                         for sym, p in self._positions.items()
                     },
+                    # R-1: resting/filled resting 을 positions 와 동일 등급으로 영속(재시작 시 leg2
+                    # 체결이 CANCELED 오분류돼 학습 ledger 오염되던 것 봉합). _position_guard 하 스냅샷.
+                    "resting_orders": {
+                        coid: self._serialize_resting_order(ro)
+                        for coid, ro in self._resting_orders.items()
+                    },
+                    "filled_resting": {
+                        coid: self._serialize_fill(fill)
+                        for coid, fill in self._filled_resting.items()
+                    },
                 }
             try:
                 self._positions_path.parent.mkdir(parents=True, exist_ok=True)
@@ -805,10 +839,27 @@ class PaperBroker(Broker):
                 restored += 1
             except (KeyError, ValueError, TypeError) as exc:
                 logger.warning("IMP-353 — paper position load skip %s: %s", sym, exc)
-        if restored:
+        # R-1: resting/filled resting 복원(구 스키마 = 키 부재 → 빈 dict fail-soft, 기동 무영향).
+        # 개별 항목 손상은 skip(부팅 죽이지 않음) — 최악의 경우 그 한 건만 유실.
+        r_restored = 0
+        for coid, rd in (data.get("resting_orders", {}) or {}).items():
+            try:
+                self._resting_orders[coid] = self._deserialize_resting_order(rd)
+                r_restored += 1
+            except (KeyError, ValueError, TypeError) as exc:
+                logger.warning("R-1 — paper resting order load skip %s: %s", coid, exc)
+        f_restored = 0
+        for coid, fd in (data.get("filled_resting", {}) or {}).items():
+            try:
+                self._filled_resting[coid] = self._deserialize_fill(fd)
+                f_restored += 1
+            except (KeyError, ValueError, TypeError) as exc:
+                logger.warning("R-1 — paper filled-resting load skip %s: %s", coid, exc)
+        if restored or r_restored or f_restored:
             logger.info(
-                "IMP-353 — paper state restored: %d position(s), cash=%.2f",
-                restored, self._cash_balance,
+                "IMP-353/R-1 — paper state restored: %d position(s), %d resting, "
+                "%d filled-resting, cash=%.2f",
+                restored, r_restored, f_restored, self._cash_balance,
             )
 
     @staticmethod
@@ -852,6 +903,72 @@ class PaperBroker(Broker):
             strategy_id=d.get("strategy_id", "") or "",
             entry_score=int(d.get("entry_score", 0) or 0),  # E 승격 타점(구버전 키없음→0 하위호환)
             fire_mode=d.get("fire_mode", "") or "",
+        )
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # R-1 (2026-07-11): resting/filled resting 직렬화 헬퍼 — positions 영속과 동일 등급.
+    # OrderRequest/OrderFill 은 frozen dataclass → enum(.value)·datetime(isoformat)만 변환하고
+    # 나머지 필드는 asdict 그대로(JSON-safe primitive). 복원은 유효 필드 필터로 스키마 drift 흡수.
+    # 체결 시뮬 수식·포지션 병합 회계는 무접촉(순수 상태 영속).
+    # ─────────────────────────────────────────────────────────────────────────
+    @staticmethod
+    def _serialize_order_request(req: OrderRequest) -> dict:
+        """OrderRequest(frozen) → JSON-safe dict. side/order_type enum → .value(내부 소문자)."""
+        d = asdict(req)
+        d["side"] = req.side.value
+        d["order_type"] = req.order_type.value
+        return d
+
+    @staticmethod
+    def _deserialize_order_request(d: dict) -> OrderRequest:
+        """dict → OrderRequest. 유효 필드만 통과(구/신 스키마 호환) + side/order_type enum 복원."""
+        kwargs = {k: v for k, v in d.items() if k in _ORDER_REQUEST_FIELDS}
+        kwargs["side"] = OrderSide(kwargs["side"])
+        kwargs["order_type"] = OrderType(kwargs.get("order_type", OrderType.LIMIT.value))
+        return OrderRequest(**kwargs)
+
+    @classmethod
+    def _serialize_resting_order(cls, ro: _RestingOrder) -> dict:
+        """_RestingOrder → JSON-safe dict(요청·지정가·생성시각)."""
+        return {
+            "order_id": ro.order_id,
+            "request": cls._serialize_order_request(ro.request),
+            "limit_price": ro.limit_price,
+            "created_at": ro.created_at.isoformat() if ro.created_at else None,
+        }
+
+    @classmethod
+    def _deserialize_resting_order(cls, d: dict) -> _RestingOrder:
+        """dict → _RestingOrder(재시작 복원). created_at 부재 시 now_kst() fail-soft."""
+        created = d.get("created_at")
+        return _RestingOrder(
+            order_id=d["order_id"],
+            request=cls._deserialize_order_request(d["request"]),
+            limit_price=float(d["limit_price"]),
+            created_at=datetime.fromisoformat(created) if created else now_kst(),
+        )
+
+    @staticmethod
+    def _serialize_fill(fill: OrderFill) -> dict:
+        """OrderFill(frozen) → JSON-safe dict. side enum → .value + timestamp isoformat."""
+        d = asdict(fill)
+        d["side"] = fill.side.value
+        d["timestamp"] = fill.timestamp.isoformat() if fill.timestamp else None
+        return d
+
+    @staticmethod
+    def _deserialize_fill(d: dict) -> OrderFill:
+        """dict → OrderFill(재시작 복원). timestamp 부재 시 now_kst() fail-soft."""
+        ts = d.get("timestamp")
+        return OrderFill(
+            symbol=d["symbol"],
+            side=OrderSide(d["side"]),
+            quantity=float(d["quantity"]),
+            price=float(d["price"]),
+            fee=float(d["fee"]),
+            slippage_bps=float(d.get("slippage_bps", 0.0) or 0.0),
+            timestamp=datetime.fromisoformat(ts) if ts else now_kst(),
+            realized_pnl=float(d.get("realized_pnl", 0.0) or 0.0),
         )
 
     def _record_order(self, result: OrderResult) -> None:

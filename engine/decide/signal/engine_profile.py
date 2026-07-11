@@ -1440,8 +1440,10 @@ def build_entry_decision(
             trade_style=str(getattr(chosen_signal, "trade_style", "") or "scalp"),
             carry=_carry,
         )
-    except Exception:  # noqa: BLE001 — scenario observe 실패는 진입 결정 무영향
-        pass
+    except Exception as _sc_exc:  # noqa: BLE001 — scenario observe 실패는 진입 결정 무영향(fail-soft)
+        # R-3: 무음 삼킴 제거 — maybe_enqueue_scenario 는 진입의 유일 큐잉 경로라 조용히 실패하면
+        # 진입이 멎어도 원인 불가시. fail-soft 거동은 불변, 관측(warning)만 추가.
+        logger.warning("[scenario] maybe_enqueue_scenario failed (진입 결정 무영향): %r", _sc_exc)
 
     return EntryDecision(
         ts=decision_ts,
