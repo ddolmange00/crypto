@@ -9,7 +9,7 @@ import types
 from collections import defaultdict
 
 import engine.observe.analysis.zone_scenario as zs
-from engine.observe.analysis.sr_levels import GradedZone, SRLevelMap, StyleSR, TFLevels
+from trade.levels.model import GradedZone, SRLevelMap, StyleSR, TFLevels
 
 
 def _gz(tf, lo, hi, mark, dens=2):
@@ -484,7 +484,7 @@ def test_refresh_long_tp_blocked_through_straddle(monkeypatch):
 
 def test_refresh_empty_by_tf_frozen_proceed(monkeypatch):
     """build_sr_map 가 빈 SRLevelMap(by_tf={}) 반환(캔들부족)=검증불가 → frozen 진행."""
-    from engine.observe.analysis.sr_levels import SRLevelMap
+    from trade.levels.model import SRLevelMap
     monkeypatch.setattr(zs, "build_sr_map", lambda s, tfs=None: SRLevelMap(current_price=105.0, by_tf={}))
     assert zs.refresh_fire_coords(_rec(), 105.0, _snap()) == (None, None)
 

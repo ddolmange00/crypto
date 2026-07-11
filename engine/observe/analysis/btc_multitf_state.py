@@ -172,7 +172,7 @@ def build_btc_multitf_state(snapshot: Any) -> Optional[BtcMultiTFState]:
     support_dist = resist_dist = None
     n_zones = 0
     try:
-        from engine.observe.analysis.sr_levels import build_sr_map, select_directional_sr
+        from trade.levels.api import build_sr_map, select_directional_sr
         _btf = ("1h", "4h", "1d")
         srmap = build_sr_map(snapshot, tfs=_btf)
         if srmap is not None and srmap.by_tf and float(mark) > 0:

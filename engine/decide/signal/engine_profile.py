@@ -642,13 +642,13 @@ def _build_decision_context(
         # 전 TF 1회 산출 → 아래 zone(near/major/room) 블록과 공유(중복 build 0).
         if mark > 0:
             try:
-                from engine.observe.analysis.sr_levels import build_sr_map as _bsm
+                from trade.levels.api import build_sr_map as _bsm
                 _srmap = _bsm(snapshot)
             except Exception:  # noqa: BLE001 — observe, 산출 실패는 진입 무관
                 _srmap = None
             if _srmap is not None:
                 # 방향성 선택(지지=현재가 아래·저항=위) — straddle 양쪽노출 역전/겹침 차단(표시 명확).
-                from engine.observe.analysis.sr_levels import (select_directional_sr as _sdsr,
+                from trade.levels.api import (select_directional_sr as _sdsr,
                                                        select_significant_sr as _sssr)
                 for _tf in ("15m", "1h", "4h"):
                     _d = _sdsr(_srmap, (_tf,), mark)
@@ -679,7 +679,7 @@ def _build_decision_context(
                 # (도리#6 토글없음, grep=0 보장). 산출 실패=진입 무관(observe).
                 try:
                     from engine.execute.execution.trade_style_policy import get_style_spec, normalize_style
-                    from engine.observe.analysis.sr_levels import select_style_sr as _ssel
+                    from trade.levels.api import select_style_sr as _ssel
                     from engine.observe.analysis.zone_score import (
                         compute_zone_features as _czf,
                         compute_zone_strength as _czs,
@@ -707,7 +707,7 @@ def _build_decision_context(
                             _amod = _asm(_appr_char, _role)
                             # R-5 (SR_OBSERVE_REDESIGN.md §4): cross-TF 동가격 합류 → strength 승수(placeholder
                             # 1.0 치료). _srmap(전-TF, 위에서 1회 산출) read-only(좌표 불변). 재계산 0.
-                            from engine.observe.analysis.sr_levels import mtf_confluence_mult as _mcm
+                            from trade.levels.api import mtf_confluence_mult as _mcm
                             _mtf = _mcm(_srmap, float(getattr(_zt, "center", 0.0) or 0.0), _role,
                                         getattr(_zt, "tf", ""))
                             for _zk, _zv in _czs(_feat, approach_mod=_amod, mtf_zone_mult=_mtf).as_observe_dict().items():
@@ -840,7 +840,7 @@ def _build_decision_context(
             # 진입좌표(zone_scenario)와 *동일* select_style_sr(style 참조 TF) = 표시-코어 정합(대표님 "거울").
             # compute_expected_net_r/compute_tp_structure_fit 은 StyleSR 을 duck-type(.nearest_support/_resistance
             # .lo/.hi/.density) 그대로 재사용(수식 무변경). record-only(소비자 0 — 진입결정·사이징 무관, 검증완료).
-            from engine.observe.analysis.sr_levels import select_directional_sr as _sdsr2
+            from trade.levels.api import select_directional_sr as _sdsr2
             from engine.execute.execution.trade_style_policy import get_style_spec as _gss2, normalize_style as _nst2
             _zstyle = _nst2(trade_style) or "day"     # 미상 시 day(15m/1h) 기본 ladder
             _ztfs = _gss2(_zstyle).sr_tfs

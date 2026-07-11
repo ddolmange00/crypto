@@ -27,7 +27,7 @@ _CORE = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT",
 def _squeeze_detail(srmap, sr_tfs, mark: float) -> dict:
     """no_sr 시 squeeze gap vs fee_floor 산출(분석용 근사 — 실 null 은 select_style_sr).
     gap = 최근접 저항.lo(위) − 최근접 지지.hi(아래). 한쪽 구조 부재면 no_structure."""
-    from engine.observe.analysis.sr_levels import _squeeze_tol
+    from trade.levels.api import _squeeze_tol
     pool = []
     for t in sr_tfs:
         tl = srmap.by_tf.get(t)
@@ -49,7 +49,7 @@ def _squeeze_detail(srmap, sr_tfs, mark: float) -> dict:
 def _eval(snapshot, side: str, style: str) -> tuple:
     """게이트 시퀀스 재현 → (reason, detail_dict). detail 에 실제값·임계·margin."""
     from engine.execute.execution.trade_style_policy import get_style_spec, normalize_style
-    from engine.observe.analysis.sr_levels import build_sr_map, select_style_sr
+    from trade.levels.api import build_sr_map, select_style_sr
     side_l = side.lower()
     _style = normalize_style(style)
     if _style is None:

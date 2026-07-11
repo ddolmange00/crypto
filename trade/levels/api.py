@@ -1,4 +1,4 @@
-"""engine/observe/analysis/sr_levels.py — TF-aware strength-graded S/R 단일 생산자 (B1, 2026-06-14).
+"""trade/levels/api.py — TF-aware strength-graded S/R 단일 생산자 (B1, 2026-06-14).
 
 ENTRY_CORE_REBUILD §2. 기존 두 S/R 생산자
   (A) engine_profile._nearest_sr   = per-TF micro-pivot(±2봉, 강도 미측정)
@@ -18,17 +18,18 @@ ENTRY_CORE_REBUILD §2. 기존 두 S/R 생산자
   구 straddle 이중계상(lo<mark→지지 ∧ hi>mark→저항 양쪽)이 select_style_sr 를 SUP==RES 로 퇴화시키던
   것 폐기. role 라벨(support/resistance/straddle)은 lo/hi 기준 유지(zone_scenario D1·deeper 가드용).
 
+dataclass(GradedZone·TFLevels·SRLevelMap·StyleSR)는 trade/levels/model.py.
 순수 read-only. None-safe·div0/NaN 가드(0-C). 캔들 부족 TF 는 graceful skip.
 """
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
 from math import isfinite
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from engine.observe.analysis.indicators import find_swing_highs, find_swing_lows
 from engine.observe.analysis.technical import wilder_atr
+from trade.levels.model import GradedZone, SRLevelMap, StyleSR, TFLevels
 
 # snapshot TF → 캔들 속성 (market_data.MarketSnapshot 와 정합)
 _TF_ATTR = {
@@ -85,52 +86,6 @@ def _squeeze_tol(mark: float) -> float:
         return 0.0
     from engine.observe.analysis.entry_quality import resolve_taker_fee_rate
     return _squeeze_env("CRYPTO_SR_SQUEEZE_FEE_K", 2.0) * (2.0 * resolve_taker_fee_rate()) * m
-
-
-@dataclass(frozen=True)
-class GradedZone:
-    """한 TF 의 S/R band + 강도 raw feature (가중치 미적용 — cohort 가 변별)."""
-    tf: str
-    center: float
-    lo: float
-    hi: float
-    role: str                  # "support" | "resistance" | "straddle"(현재가 관통)
-    prominence_atr: float      # 주변 윈도 반대극값 대비 솟은 폭 / ATR_TF (swing 기여 max)
-    touch_count: int           # 가격이 band±tol 안으로 들어온 봉 수(재테스트 횟수)
-    volume_at_level: float     # touch 봉 거래량 합
-    family_density: int        # 서로 다른 source family 수(swing/vpvr/fib/key/round)
-    age_bars: int              # 마지막 touch 이후 경과 봉 수(작을수록 신선)
-    width_atr: float           # (hi-lo)/ATR_TF
-    families: Tuple[str, ...]
-    n_levels: int              # raw 기여 레벨 수
-
-    @property
-    def density(self) -> int:
-        """ZoneMap.Zone duck-type 소비자(compute_expected_net_r getattr(zone,'density',0)) 호환 별칭.
-        GradedZone 의 1차 신뢰도 = family_density. silent 0 degrade 차단(B3b S3)."""
-        return self.family_density
-
-
-@dataclass(frozen=True)
-class TFLevels:
-    tf: str
-    atr: float
-    supports: Tuple[GradedZone, ...]      # center 내림차순(가까운 순 아님 — 선택은 build 에서)
-    resistances: Tuple[GradedZone, ...]
-
-
-@dataclass(frozen=True)
-class SRLevelMap:
-    current_price: float
-    by_tf: Dict[str, TFLevels] = field(default_factory=dict)
-
-
-@dataclass(frozen=True)
-class StyleSR:
-    """스타일 참조 TF 들에서 고른 최근접 S/R (진입좌표·카드 SSOT)."""
-    tfs: Tuple[str, ...]
-    nearest_support: Optional[GradedZone]
-    nearest_resistance: Optional[GradedZone]
 
 
 def _f(x, default: float = 0.0) -> float:

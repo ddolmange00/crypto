@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 
-from engine.observe.analysis.sr_levels import GradedZone
+from trade.levels.model import GradedZone
 from engine.observe.analysis import zone_score as zs
 
 
@@ -412,7 +412,7 @@ def test_negative_weights_coverage_stays_bounded():
 def test_r4_liq_proximity_orthogonal_family():
     from engine.observe.analysis.zone_score import (
         ZoneScoreContext, compute_zone_features, compute_zone_strength)
-    from engine.observe.analysis.sr_levels import GradedZone
+    from trade.levels.model import GradedZone
     zone = GradedZone(tf="15m", center=100.0, lo=100.0, hi=100.5, role="support",
         prominence_atr=1.5, touch_count=4, volume_at_level=5000.0, family_density=1,
         age_bars=3, width_atr=0.1, families=("swing",), n_levels=1)
@@ -445,7 +445,7 @@ def test_r4_liq_proximity_finite_guards():
 def test_r4b_hvn_lvn_node_score():
     from engine.observe.analysis.zone_score import (
         ZoneScoreContext, compute_zone_features, compute_zone_strength, _norm_hvn_score)
-    from engine.observe.analysis.sr_levels import GradedZone
+    from trade.levels.model import GradedZone
     # bucket10=POC(1000), 나머지 저볼륨(100). pmin=90,bsize=1 → price=90+idx
     hist = tuple([100.0] * 10 + [1000.0] + [100.0] * 9)
     assert _norm_hvn_score(100.5, hist, 90.0, 1.0) == 1.0      # POC bucket = HVN
@@ -479,7 +479,7 @@ def test_r4b_build_volume_histogram():
 
 # ── R-5: mtf_confluence_mult (cross-TF 동가격 합류 승수) ──
 def test_r5_mtf_confluence_mult():
-    from engine.observe.analysis.sr_levels import (
+    from trade.levels.api import (
         mtf_confluence_mult, SRLevelMap, TFLevels, GradedZone)
     def z(c):
         return GradedZone(tf="x", center=c, lo=c - 1, hi=c + 1, role="support", prominence_atr=1,

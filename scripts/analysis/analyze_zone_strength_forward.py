@@ -37,7 +37,7 @@ if str(ROOT) not in sys.path:
 
 # 재사용(재구현 0): klines fetch + forward 라벨러 + 상수 — analyze_sr_quality SSOT.
 from scripts.analysis.analyze_sr_quality import _klines, _react  # noqa: E402
-from engine.observe.analysis.sr_levels import (  # noqa: E402
+from trade.levels.api import (  # noqa: E402
     build_tf_levels, select_directional_sr, SRLevelMap,
 )
 from engine.observe.analysis.zone_score import (  # noqa: E402

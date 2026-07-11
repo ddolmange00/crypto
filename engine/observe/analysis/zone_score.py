@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from engine.observe.analysis.effective_breadth import br_eff_from_groups
-from engine.observe.analysis.sr_levels import GradedZone
+from trade.levels.model import GradedZone
 
 
 def _clamp01(v: float) -> float:
