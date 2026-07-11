@@ -43,9 +43,11 @@ verdict: 완료 — S0/S1=0, 슬라이스 8커밋, 봇 라이브
 - **H-9**: "zone_score 소비자 0" 반증 — zstr strength 2필드는 entry_evidence tilt(기본 ON) order-path 입력. → 옵션 A(byte-identical 보존) + D4-b(오프라인 AUC 판정) 등록. S4 coder의 착수 전 STOP이 적발.
 - **codec APPEND-ONLY**: 지시문대로 키 삭제했으면 과거 v2 레코드 전체 오독 — coder가 실코드 대조로 회피.
 
-## 잔여 (전부 명시 배정 — 침묵 0)
+## 잔여 (2026-07-11 오후 대표님 지시 "한 사이클 완결"로 즉시 청산)
 
-- **R-1** paper leg2 재시작 귀속 유실(S2, 학습 오염 직결) → 우선 독립 슬라이스. **R-2** resting 증거금 미예약 + scout 봉쇄 침식(S2) → risk 슬라이스(2-lens 필수). **R-3** enqueue 무음 삼킴(S2) → Wave 2. **R-4** codec 키 위생·floor 라벨 분리 → Wave 4. **R-5** 빗각 ATR 채널·long 선평가 편향(S3) → 페이퍼 성적 관찰.
+- **R-1 ✅ b680408** — paper resting/filled 디스크 영속+부팅 복원(체결→재시작→FILLED pin). **R-2 ✅ 9131d33** — 증거금 예약 SSOT(+2-lens 교차 적발 F1 자기예약 이중계상 제거·부팅 TTL 창·catchall validator)·scout 폴백·kill-resting pin, 2-lens REFUTE(safety+quant 손재계산) S0/S1=0. **R-3 ✅ b680408** — 큐잉 경로 warning 로깅.
+- **R-4** → Wave 4(codec 스키마는 학습층 이주와 함께가 이원화 방지). **R-5 + F-2' 신선도 창·venue 태깅** → 관측 데이터 축적 필요(진짜 선결)만 잔존.
+- R-1/R-2 검수 방식 기록: 직전 deep-review(41 에이전트)가 동일 영역을 커버한 직후라 이번 슬라이스는 2-lens(REFUTE·손 재계산·교차 적발 실증) + pin 테스트로 충족 판정 — 차기 wave의 deep-review pass에 이 diff 포함해 재확인.
 - **D4-b** zstr tilt 유지/해제 = M3 오프라인 AUC 판정. **M3~M7**(Park-Irwin·anchor 자격·계단식 room·SL geometry 통합) = F2 백테 패리티 선결.
 - **Wave 2 이관**: H-7(TP2 소유권) · F-1(scan facade 예외 격리) · vwap/liquidation 소스의 기존 전략 배선.
 - 마감 수술(c48b761)의 stops/빗각 거동 변경분은 refuter 런타임 재현 기반 + pin 고정 — 차기 wave 검수 pass에서 재확인 대상으로 표기.

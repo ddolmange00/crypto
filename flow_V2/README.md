@@ -44,11 +44,11 @@ tags: [crypto, flow_v2, trade-rebuild, campaign, ssot]
 
 | # | finding (S2 이상) | 배정 |
 |---|---|---|
-| R-1 | **paper resting leg2 체결 직후 재시작 → 체결이 CANCELED 오분류** — ledger 귀속 영구 소실, opener qty↔포지션 발산(학습 venue=paper라 net-R 오염 직결). `_filled_resting` in-memory 전용이 뿌리 | **독립 수정 슬라이스(우선)** — 05_risk/08_infra wave 대기 없이 착수 가능 |
-| R-2 | **resting leg2 증거금 미예약** — compute_used_margin이 오픈 포지션만 합산, 교차 심볼 인터리빙으로 max_total_margin_pct 초과 가능. + scout 봉쇄 2축 침식(max_concurrent 마스터OFF·전략R 정비OFF 시 grade 강제 소실)·kill 후 leg2 체결 race | **risk 슬라이스(2-lens 필수)** — 05_risk wave 또는 선행 독립 |
-| R-3 | **maybe_enqueue_scenario 2중 무음 except** — 유일 큐잉 경로 예외 시 로그 0, 진입만 조용히 0 | Wave 2(03_strategy 이주 시 로깅 배선) |
-| R-4 | codec 미등록 1~2자 키 silent 오복원 + iter 비-dict 라인 크래시 · 'floor' 라벨 이중 스탬퍼 귀속 합산 | Wave 4(07_learn) |
-| R-5 | trendline 트리거봉 ATR 채널 자기확장(S3) · TrendlineBounce long 선평가 편향(S3) | 페이퍼 성적표 관찰로 판정 |
+| R-1 | paper resting 재시작 귀속 유실 | 🟢 **완료** b680408 — 영속+부팅 복원, 체결→재시작→FILLED pin |
+| R-2 | resting 증거금 미예약 + scout 봉쇄 침식 + kill-resting race | 🟢 **완료** 9131d33 — pending_resting_margin 예약(자기예약 이중계상 F1 제거)·scout 폴백(+validator)·TTL 창 봉합·kill 취소 pin. 2-lens REFUTE S0/S1=0 |
+| R-3 | 큐잉 경로 무음 except | 🟢 **완료** b680408 — warning 로깅(거동 불변) |
+| R-4 | codec 미등록 short-key 오복원·iter 크래시 · 'floor' 라벨 이중 스탬퍼 분리 | Wave 4(07_learn — 학습층 이주와 함께, codec 스키마 변경은 단독 수정이 오히려 이원화 위험) |
+| R-5 | trendline ATR 채널 자기확장·long 선평가 편향(S3) · F-2' 혼합 신선도 창 발화율 · venue registry 공유 태깅 | 페이퍼 성적표/재기동 로그 **관측 데이터 필요**(선결) — 축적 후 판정 |
 
 Wave 1 자체 파일의 채택 findings(무터치 발화·hvn 절단·내부 carve-out·wrong-side 가드·문서 정합·테스트 핀)는 S6 마감 배치에서 수정 완료 처리. zstr 값-동일성은 lead A/B probe 실측으로 확정(5,184 조합 동일, 불일치=생산불가 2h TF뿐 — flow_V2/02_levels/result.md).
 
