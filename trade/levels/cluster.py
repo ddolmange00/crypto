@@ -1,31 +1,42 @@
-"""engine/observe/analysis/zone_score.py — S/R Zone 점수엔진 합성층 (S1: raw feature 정규화 emit).
+"""trade/levels/cluster.py — S/R zone 연속강도 합성 (구 zone_score.py 승계, Wave1 S4 2026-07-11).
 
-대표님 §6 'S/R 산출 엔진' 재설계. 박사패널(미시구조/통계/퀀트/행동재무) 연구·합의 + 적대검토
-(ACCEPT-WITH-CORRECTIONS, 2026-06-15) 기반. SSOT 설계근거: project_pre_entry_pipeline_gap 메모리.
+구 `engine/observe/analysis/zone_score.py` 에서 **연속강도 경로만 로직 무변경 이동**(도리 B — 구파일 삭제):
+GradedZone raw feature 정규화(compute_zone_features) → 승법 결합 강도(compute_zone_strength).
+`grade_zones`(이진 S/A/B/C — folklore 터치임계, 라이브 소비자 0)는 백서 02 결정 2·6-b 로 프룬
+(복원 필요 시 git 이력의 zone_score.py).
 
-## 설계 불변식 (연구 established — 잠정 아님)
-1. **가중합 지금 하드코딩 금지.** 정당 경로 = ①component raw [0,1] emit(observe, *본 S1*) → ②component별
-   IC(feature_ic.spearman_ic) → ③IC>0 만 그룹보정 가중 → ④합성(S3). 데이터없는 Σwᵢxᵢ 하드코딩은
-   conviction AUC 0.49 무변별 실패 재방(confidence_calibration 실증). → **본 모듈은 정규화 feature 만
-   내놓고 weighted-sum/grade/role 은 후속 슬라이스**(S2 IC측정 → S3 가중합 → S4 등급 단조성 검증).
-2. **정규화 SSOT 재사용** (새 곡선 발명 금지 = component 비교불가+과적합): setup_primitives 임계앵커 규약
-   = 의미있는 임계에서 0.5, 임계의 2×극단에서 1.0, 모두 _clamp01([0,1]). 본 모듈 _clamp01 동형.
-3. **GradedZone(frozen) 절대 미수정.** 본 모듈은 GradedZone 의 6 raw feature(prominence_atr/touch_count/
-   volume_at_level/family_density/age_bars/width_atr)를 *입력* 받아 정규화만 한다(sr_levels.py:76-98).
-4. **다중공선성 주의(S3 처리):** prominence/touch/volume/family 는 같은 OHLC 파생 → S3 가중합 시 그룹보정
-   (가격기하 그룹 내부 max, 유동성 그룹 가산) + effective-N(ρ̂). 본 S1 은 raw emit 이라 무관(가중 안 함).
+## 소비 지형 (S4 기준 — 정직 표기)
+- **라이브(order-path)**: engine_profile 이 `zstr_{sup,res}_strength` 2필드만 emit →
+  entry_evidence.apply_evidence_tilt 의 favorability 입력(analysis_score ±5 tilt = fire/grade 결정값).
+  이 경로는 byte-identical 보존 대상 — "zstr tilt 유지 vs 해제" 판정은 H-9(오프라인 AUC 게이트) 소관.
+- **오프라인**: scripts/analysis/analyze_zone_strength_forward.py(R-3 AUC 검증) + 과거 entry_decisions
+  zf_* 로그 IC 분석(analyze_zone_score.py). zf_*/나머지 zstr_* 상시 emit 은 S4 에서 프룬
+  (H-8 — 소비자 0 인 record-only 직렬화 부채).
+- **강도점수를 라이브 게이트/사이징에 신규 배선 금지** — 소비 게이트는 M3/M4(Park-Irwin) 후.
 
-## 정직 표기 (적대검토 시정)
-- 정규화 *방법*(임계앵커·역U·지수감쇠 형태)은 established(문헌+코드 검증).
-- 구체 *계수*(PROM_REF·역U peak·TAU 등)는 weak_shadow_tune = 연구 prior 출발점, 섀도우 매매결과로 보정
-  (0-A 진의: 추측 아닌 연구합의값, cohort/섀도우로 점진 수정 — feedback_0a_research_consensus_not_guess).
-  각 상수에 confidence 주석.
+## 보존 불변식 (flow_V2/02_levels/research.md §A-5 ⭐ — 유실 = 회귀)
+1. **None = 결측(0 위장 금지)** — 결측 feature 는 honest-cap(full Σw 로 나눔, present-mass 재정규화가
+   약 feature 를 승격하던 것 차단) + coverage 로 데이터 불완전을 정직 표기.
+2. **정규화 SSOT 재사용**(새 곡선 발명 금지): setup_primitives 임계앵커 규약 = 의미있는 임계에서 0.5,
+   임계의 2×극단에서 1.0, 모두 _clamp01([0,1]).
+3. **GradedZone(frozen) 절대 미수정** — 순수 함수(부작용 0). 전 산출 구조 frozen.
+4. `_norm_width` NaN/비유한/음수 → 0.0(Codex S2) · `_wt` 비음수(Codex S3) · noisy-OR 이중카운트 차단
+   (s_vol = touch-bar 거래량 ⊕ VP proximity, 가산 아님).
+5. retest 역U(peak=3) 보존(§4.1 log 아님). dead τ "2h" 엔트리는 승계 시 제거
+   (H-5 — sr_levels._TF_ATTR 에 2h TF 부재, plan D8 선반영).
+
+## 정직 표기 (구 zone_score 헤더 승계)
+- 정규화 *방법*(임계앵커·역U·지수감쇠 형태)은 established(문헌+코드 검증). 구체 *계수*(PROM_REF·역U
+  peak·TAU 등)는 weak_shadow_tune = 연구 prior 출발점, 섀도우 매매결과로 보정(0-A 진의: 추측 아닌
+  연구합의값 — feedback_0a_research_consensus_not_guess). 각 상수에 confidence 주석.
+- 가중합 하드코딩 금지: _BASE_PRIOR_WEIGHTS 는 문헌 prior(IC-reweightable named dict) — IC>0 그룹보정
+  가중으로 교체 예정(동결 아님). conviction AUC 0.49 무변별 실패 재방 금지.
 """
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, Optional, Tuple
 
 from engine.observe.analysis.effective_breadth import br_eff_from_groups
 from trade.levels.model import GradedZone
@@ -62,9 +73,10 @@ _FAMILY_MAX = 5.0            # established(sr_levels family 5종)
 
 # Recency: 지수감쇠 exp(-age/τ). 형태=established(실무표준 Bookmap/arXiv 2101.07410). τ(반감기 봉수)
 # TF별 차등 = weak_shadow_tune(LTF<HTF 단조 이론확정, 절대값은 age_bars↔hold-rate half-life 역산 필요).
+# [S4/H-5] dead τ "2h" 제거 — sr_levels._TF_ATTR 에 2h TF 부재(도달 불가 엔트리).
 _RECENCY_TAU_BARS = {        # weak_shadow_tune (절대 τ), 단조성(LTF 빠름<HTF 느림)은 이론확정
     "1m": 60.0, "3m": 60.0, "5m": 60.0, "15m": 48.0,
-    "30m": 60.0, "1h": 72.0, "2h": 70.0, "4h": 60.0,
+    "30m": 60.0, "1h": 72.0, "4h": 60.0,
     "1d": 30.0, "1w": 20.0, "1mo": 12.0,
 }
 _RECENCY_TAU_DEFAULT = 60.0  # τ 미상 TF
@@ -86,11 +98,10 @@ _EMA_PERIOD_MULT_DEFAULT = 0.5
 
 @dataclass(frozen=True)
 class ZoneFeatures:
-    """GradedZone → 정규화 [0,1] component feature (가중치 미적용 — S3 가 IC>0 으로 가중).
+    """GradedZone → 정규화 [0,1] component feature (가중치 미적용 — IC>0 가중은 후속 게이트).
 
-    None = 산출 불가(입력 데이터 부재) → S3 가중합 시 *가용 component 만으로 재정규화*(결측이 점수 안 깎음).
-    각 필드는 §6 component 의 *부분* — VP(POC/VAH/VAL)·VWAP·EMA·anchored·liq·orderbook 은 별도 producer
-    (후속 슬라이스). 본 S1 은 GradedZone 즉시가용 6 raw feature 정규화만.
+    None = 산출 불가(입력 데이터 부재) → 가중합 시 honest-cap(결측이 점수를 정직하게 깎음, 승격 금지).
+    각 필드는 §6 component 의 *부분* — VP(POC/VAH/VAL)·VWAP·EMA·liq·vnode 는 ctx(ZoneScoreContext) 주입.
     """
     tf: str
     pivot_prominence: float          # §6-1 Pivot strength (prominence 축)
@@ -106,7 +117,9 @@ class ZoneFeatures:
     hvn_score: Optional[float] = None       # R-4b HVN/LVN volume-node 강도(구조 흡수 family; ctx 필요)
 
     def as_observe_dict(self) -> Dict[str, float]:
-        """entry_decisions observe 기록용 (None 드롭 — 결측 키 미기록 = false 0 차단)."""
+        """정규화 feature dict (None 드롭 — 결측 키 미기록 = false 0 차단).
+
+        [S4] 라이브 상시 emit 은 프룬됨(H-8) — 현 소비자 = 오프라인 분석/테스트(불변식 표면)."""
         out: Dict[str, float] = {
             "zf_pivot_prominence": self.pivot_prominence,
             "zf_retest": self.retest,
@@ -179,7 +192,7 @@ def _norm_volume(volume_at_level: float, vol_ref: float) -> Optional[float]:
     근거: 거래량 long-tail → v/vol_ref 의 log-ratio = log1p(v/vol_ref)/log1p(2.0).
     SSOT 2×극단 앵커: v=2×vol_ref → 1.0, v=0 → 0.0 (그 사이 log-saturation). [Codex S2: 구
     log1p(v)/(2·log1p(vol_ref)) 는 2×에서 1.0 안 됨 = 주석/수식 불일치 → 교정.]
-    vol_ref 부재/≤0 또는 v 비유한 → None(결측, S3 재정규화가 흡수)."""
+    vol_ref 부재/≤0 또는 v 비유한 → None(결측, honest-cap 이 흡수)."""
     if vol_ref is None or vol_ref <= 0:
         return None
     try:
@@ -187,7 +200,7 @@ def _norm_volume(volume_at_level: float, vol_ref: float) -> Optional[float]:
     except (TypeError, ValueError):
         return None
     if not math.isfinite(v) or v < 0:
-        return None     # NaN/음수 거래량 = 데이터 결함 → 결측(0 으로 위장 금지, S3 재정규화 흡수)
+        return None     # NaN/음수 거래량 = 데이터 결함 → 결측(0 으로 위장 금지)
     denom = math.log1p(2.0)
     norm = math.log1p(v / vol_ref) / denom if denom > 0 else 0.0
     return _clamp01(norm)
@@ -195,8 +208,8 @@ def _norm_volume(volume_at_level: float, vol_ref: float) -> Optional[float]:
 
 @dataclass(frozen=True)
 class ZoneScoreContext:
-    """zone proximity component(VP/VWAP/EMA) 산출 입력 — snapshot 에서 1회 산출해 주입.
-    전부 Optional(결측 → 해당 feature None, S3 재정규화 흡수). atr>0 필수(proximity 척도)."""
+    """zone proximity component(VP/VWAP/EMA/liq/vnode) 산출 입력 — snapshot 에서 1회 산출해 주입.
+    전부 Optional(결측 → 해당 feature None, honest-cap 흡수). atr>0 필수(proximity 척도)."""
     atr: float
     poc: Optional[float] = None
     vah: Optional[float] = None
@@ -286,9 +299,9 @@ def compute_zone_features(
     vol_ref: Optional[float] = None,
     ctx: Optional[ZoneScoreContext] = None,
 ) -> ZoneFeatures:
-    """GradedZone → ZoneFeatures (정규화 [0,1], 가중치 미적용 = observe).
+    """GradedZone → ZoneFeatures (정규화 [0,1], 가중치 미적용).
 
-    순수 함수(부작용 0, GradedZone frozen 미변경). 소비자 = S2 IC 분석 / entry_decisions observe.
+    순수 함수(부작용 0, GradedZone frozen 미변경). 소비자 = compute_zone_strength / 오프라인 분석.
     vol_ref = touch-bar 거래량 정규화 기준(median bar volume). None 이면 volume_at_level=None.
     ctx = VP/VWAP/EMA proximity 산출 입력(ZoneScoreContext). None 또는 atr≤0 이면 proximity feature 전부 None.
     """
@@ -320,17 +333,15 @@ def compute_zone_features(
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════════════
-# S3 (slice B, 2026-06-19) — ZoneStrength 결합 (§4.1, MARKET_ANALYSIS_OBSERVE_REDESIGN.md §4.1)
+# ZoneStrength 결합 (§4.1, MARKET_ANALYSIS_OBSERVE_REDESIGN.md §4.1 — 구 zone_score S3 slice B)
 # ══════════════════════════════════════════════════════════════════════════════════════════════
 # 박사패널(퀀트+TA, 2026-06-19) 압박검증 교정 반영:
 #   ① s_vol = volume_at_level ⊕ vp_proximity noisy-OR (1 볼륨족 — 이중카운트 차단, §4.3)
 #   ② s_approach = 분리 주입 modifier(approach_character.py 별도 모듈 — fired-entry signal, 레이어위반 방지)
 #   ③ width_precision = 강도에서 제외(실행 좌표 정밀도 관심사 — 강한 broad HVN shelf 벌점 방지)
 #   ④ 결측 볼륨 = honest-cap(full Σw 로 나눔 — present-mass 재정규화가 약 feature 승격하던 것 차단) + coverage
-#   ⑤ grade = 절대 floor + 분위 하이브리드(약한 scan 의 least-bad 가짜 S 차단)
-#   ⑥ mtf_zone_mult = 주입 placeholder(1.0) — cross-TF same-price matcher 부재 → 다음 슬라이스 defer
-# 도리 정합: 가중치=문헌 prior(0-A, IC-reweightable named dict)·observe-only(사이징 미연결, AUC>0.55 전까지)·
-# retest 역U 보존(§4.1 log 아님)·volume_at_POC 없음→vol_ref(median bar vol) 사용(GradedZone 미보유).
+# 도리 정합: 가중치=문헌 prior(0-A, IC-reweightable named dict)·retest 역U 보존(§4.1 log 아님)·
+# volume_at_POC 없음→vol_ref(median bar vol) 사용(GradedZone 미보유).
 
 # 결합 prior 가중(established 형태=승법 anchor×가법 base / weak_shadow_tune 계수 — IC 로 교체, 동결 아님).
 _BASE_PRIOR_WEIGHTS: Dict[str, float] = {
@@ -350,10 +361,8 @@ _CONF_FAMILY_WEIGHTS: Dict[str, float] = {  # §4.3 family prior(multiplier 입�
 }
 
 _ZS_APPROACH_CLAMP = 0.5          # approach_mod 경계(±) → hold mult [0.5,1.5] (§4.4)
-_ZS_GRADE_MIN_POPULATION = 4      # 이하 = 분위 무의미 → 중립 'B'(false precision 차단)
 _ZS_FLOOR_COVERAGE = 0.5          # 절대floor: 데이터 coverage 하한
 _ZS_FLOOR_PROM = 0.10             # 절대floor: micro-pivot 노이즈 배제(prominence 정규화값)
-_ZS_S_GRADE_ABS_MIN = 0.50        # 'S' 절대 하한(약한 scan 가짜 S 차단)
 
 
 def _finite_or(v: object, default: float = 0.0) -> float:
@@ -379,11 +388,10 @@ def _noisy_or(*vals: Optional[float]) -> Optional[float]:
 
 @dataclass(frozen=True)
 class ZoneStrength:
-    """ZoneFeatures → 단일 강도 점수(§4.1). observe-only(사이징/게이팅 미연결).
+    """ZoneFeatures → 단일 강도 점수(§4.1).
 
     strength = Q_base · (1+s_conf) · mtf_zone_mult · (1+approach_mod)  (전부 승법 magnet).
-    grade 는 population 분위라 grade_zones() 가 별도 산출(단일 zone 분위 불가).
-    """
+    [S4] grade_zones(이진 population 분위)는 프룬 — 연속 strength 가 유일 산출(소비 게이트 = M3/M4)."""
     strength: float            # 연속 강도(≥0)
     q_base: float              # 가법 base [0,1] (honest-capped)
     s_conf: float              # confluence multiplier 입력 [0,1]
@@ -392,6 +400,7 @@ class ZoneStrength:
     floor_ok: bool             # 절대floor 통과(touch≥1 ∧ prom≥micro ∧ coverage≥thr)
 
     def as_observe_dict(self) -> Dict[str, float]:
+        """진단 dict. [S4] 라이브 emit 은 strength 1필드만(engine_profile) — 본 dict 는 오프라인/테스트."""
         return {
             "zs_strength": self.strength, "zs_q_base": self.q_base, "zs_s_conf": self.s_conf,
             "zs_coverage": self.coverage, "zs_family_confluence": self.family_confluence,
@@ -406,12 +415,12 @@ def compute_zone_strength(
     mtf_zone_mult: float = 1.0,
     weights: Optional[Dict[str, float]] = None,
 ) -> ZoneStrength:
-    """ZoneFeatures → ZoneStrength (§4.1 승법 결합, observe-only). 순수 함수.
+    """ZoneFeatures → ZoneStrength (§4.1 승법 결합). 순수 함수.
 
     approach_mod = §4.4 hold/break(R-2 주입 approach_strength_mod; study hold-ratio +0.233 orderly /
         −0.483 panic / 0 neutral, approaching 일치 zone 에만). [−0.5,0.5] 클램프.
-    mtf_zone_mult = §4.2 cross-TF magnet(주입; slice B 미산출 → 1.0). 비유한/≤0 → 1.0.
-    weights = base prior(None=_BASE_PRIOR_WEIGHTS). S3 IC 단계가 ic_weight(shrunk_ic) 로 교체.
+    mtf_zone_mult = §4.2 cross-TF magnet(주입 — trade.levels.api.mtf_confluence_mult). 비유한/≤0 → 1.0.
+    weights = base prior(None=_BASE_PRIOR_WEIGHTS). IC 게이트 단계가 ic_weight(shrunk_ic) 로 교체.
     """
     w = weights or _BASE_PRIOR_WEIGHTS
     # ① s_vol = 볼륨족 noisy-OR(touch-bar 거래량 ⊕ VP proximity) — 이중카운트 차단
@@ -460,7 +469,7 @@ def compute_zone_strength(
     amod = max(-_ZS_APPROACH_CLAMP, min(_ZS_APPROACH_CLAMP, _finite_or(approach_mod, 0.0)))
     strength = q_base * (1.0 + s_conf) * mtf * (1.0 + amod)
 
-    # ⑤ 절대 floor(분위 전 게이트)
+    # 절대 floor
     floor_ok = (
         features.retest > _TOUCH_CURVE[0]               # touch≥1 (touch=0 → 정확히 0.20)
         and features.pivot_prominence >= _ZS_FLOOR_PROM  # micro-pivot 노이즈 배제
@@ -472,46 +481,7 @@ def compute_zone_strength(
     )
 
 
-def grade_zones(zones: Sequence[ZoneStrength]) -> List[str]:
-    """population 분위 + 절대 floor 하이브리드 등급(§4.1 grade=quantile + TA 절대floor 교정).
-
-    ⚠️ **offline validator 전용(라이브 미연결, production 소비자 0 = 의도).** population 분위라 라이브 단일
-    zone 에선 부적합(n<min 가드→중립 B=false precision). 라이브 강도=compute_zone_strength(연속). 등급 AUC 는
-    Stage 2(봇ON). 근거 = SR_OBSERVE_REDESIGN.md:54. 코드 제거 금지(Stage 2 validator 로 필요).
-
-    floor 실패 → 'C'(분위 무관). floor 통과분 내에서만 분위(least-bad 가짜 S 차단).
-    population < _ZS_GRADE_MIN_POPULATION → 중립 'B'(분위 무의미, false precision 차단).
-    'S' 는 분위 top10% ∧ 절대 strength≥_ZS_S_GRADE_ABS_MIN 둘 다(약한 scan 가짜 S 차단).
-    """
-    n = len(zones)
-    if n == 0:
-        return []
-    if n < _ZS_GRADE_MIN_POPULATION:
-        # 분위 무의미 → 중립. 단 floor-fail 은 'C' 유지(floor-fail→C 불변식 우선, Codex S2).
-        return ["B" if z.floor_ok else "C" for z in zones]
-    passers = [z.strength for z in zones if z.floor_ok]
-    n_pass = len(passers)
-    grades: List[str] = []
-    for z in zones:
-        if not z.floor_ok:
-            grades.append("C")
-            continue
-        if n_pass < _ZS_GRADE_MIN_POPULATION:
-            grades.append("B")   # floor 통과했으나 분위 표본 부족 → 중립
-            continue
-        p = sum(1 for s in passers if s <= z.strength) / n_pass
-        if p >= 0.90 and z.strength >= _ZS_S_GRADE_ABS_MIN:
-            grades.append("S")
-        elif p >= 0.70:
-            grades.append("A")
-        elif p >= 0.40:
-            grades.append("B")
-        else:
-            grades.append("C")
-    return grades
-
-
 __all__ = [
     "ZoneFeatures", "ZoneScoreContext", "compute_zone_features",
-    "ZoneStrength", "compute_zone_strength", "grade_zones",
+    "ZoneStrength", "compute_zone_strength",
 ]

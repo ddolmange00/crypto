@@ -8,8 +8,9 @@ strength decile 이 hold-rate 와 단조 증가하는지(등급 정당화) offli
 방법(lookahead 차단 — analyze_sr_quality 규율 재사용):
  - 각 bar i(warmup 후) candles[:i+1] *만* 으로 build_tf_levels(find_swing=right-confirmation → 미확정
    swing 미포함) → nearest 지지/저항 GradedZone.
- - 그 zone 의 ZoneStrength 를 *재계산 없이 라이브와 동일 함수*(compute_zone_features→compute_zone_strength)로
-   산출. ctx(VP/VWAP/EMA proximity)는 hist 에서 빌드(engine_profile._zone_score_ctx 로직 동형).
+ - 그 zone 의 ZoneStrength 를 *재계산 없이 라이브와 동일 함수*(compute_zone_features→compute_zone_strength,
+   S4 이후 trade.levels.cluster)로 산출. ctx(VP/VWAP/EMA proximity)는 hist 에서 빌드
+   (engine_profile._zone_strength_ctx 로직 동형).
  - forward 라벨: fwd 봉 [i+1, i+K] 에서 _react(zone, side) → (tested, reacted=hold/break). detection 은
    과거봉, 라벨은 미래봉 = 누설 없음.
  - tested 표본만 (strength, reacted) 적재 → decile hold-rate 단조성 + compute_auc(strength, hold).
@@ -40,7 +41,7 @@ from scripts.analysis.analyze_sr_quality import _klines, _react  # noqa: E402
 from trade.levels.api import (  # noqa: E402
     build_tf_levels, select_directional_sr, SRLevelMap,
 )
-from engine.observe.analysis.zone_score import (  # noqa: E402
+from trade.levels.cluster import (  # noqa: E402  (S4: 구 engine/observe/analysis/zone_score 승계)
     compute_zone_features, compute_zone_strength, ZoneScoreContext,
 )
 from engine.observe.analysis.volume_profile import compute_volume_profile  # noqa: E402
@@ -56,7 +57,7 @@ _N_DECILES = 10
 
 
 def _build_ctx(hist, atr: float):
-    """hist → (vol_ref, ZoneScoreContext) — engine_profile._zone_score_ctx 로직 동형(재구현 아닌 미러)."""
+    """hist → (vol_ref, ZoneScoreContext) — engine_profile._zone_strength_ctx 로직 동형(재구현 아닌 미러)."""
     vols = sorted(float(getattr(c, "volume", 0.0) or 0.0) for c in hist[-20:])
     vol_ref = vols[len(vols) // 2] if vols else None
     if atr <= 0:
@@ -66,7 +67,7 @@ def _build_ctx(hist, atr: float):
         vw = compute_vwap(hist)
         closes = [float(getattr(c, "close", 0.0) or 0.0) for c in hist]
         emas = tuple((p, ema_series(closes, p)[-1]) for p in (20, 50, 100, 200) if len(closes) >= p)
-        # R-4: liq density map(hist 캔들, lookahead-safe) → 직교 family 입력(라이브 _zone_score_ctx 동형)
+        # R-4: liq density map(hist 캔들, lookahead-safe) → 직교 family 입력(라이브 _zone_strength_ctx 동형)
         _liq = ()
         try:
             from engine.observe.analysis.liquidation_map import build_liquidation_density_map

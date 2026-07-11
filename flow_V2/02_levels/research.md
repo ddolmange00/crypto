@@ -22,6 +22,8 @@ tracks: [internal-terrain(opus researcher), external-gaps(opus investigate)]
 
 **함의:** H-1은 P-3(SL 이원성)의 **TP측 대응물** — 백테-라이브 발산의 실재 증거. Wave 3(manage)에서 라이브 배선 판정 필요. H-7은 Wave 2(scenario) 이관. 백서 02 §1.7의 해당 문장은 plan.md에서 정정 기록.
 
+| H-9 | **(S4 구현 중 반증, 2026-07-11)** A-5·H-8의 "zone_score 라이브 소비자 0" 판정은 **부분 오류** — `zstr_sup_strength`/`zstr_res_strength` 2필드는 `apply_evidence_tilt`(entry_evidence.py:97, env 기본 ON)가 소비해 `analysis_score` ±5 tilt = **order-path load-bearing**(fire/grade 반영). 백서 02 P-2("observe-only")도 백서 03 §1.3 ④-D′(tilt 입력에 zstr 명시)와 모순 | **CONFIRMED** (S4 coder STOP 발견, lead 채택) | engine_profile.py:718-719 emit → :1398 tilt 호출 → entry_evidence.py:97 read → :1421 analysis_score. pin = tests/test_entry_evidence.py. 나머지 42필드(zf_* 전부+비-strength zstr_*)는 진짜 record-only(codec 직렬화만) |
+
 ---
 
 ## Track A — 내부 지형 전수 지도 (opus researcher, file:line 실측)

@@ -504,20 +504,21 @@ _ZS_TF_CANDLE = {
 }
 
 
-def _zone_score_ctx(snapshot: Any, tf: str, liq_levels=()):
-    """zone_score proximity 입력(vol_ref, ZoneScoreContext) 을 *target zone 자체 TF* 캔들에서 산출.
-    Codex S1: 15m 고정이 아니라 zone TF 로 VP/VWAP/EMA/ATR 을 맞춰야 proximity 가 정합(예: 4h target zone
-    을 15m VP 로 재면 오염). 반환 (vol_ref, ctx). 데이터<10 또는 atr≤0 → ctx=None(proximity feature None).
+def _zone_strength_ctx(snapshot: Any, tf: str, liq_levels=()):
+    """zone 연속강도(trade.levels.cluster) proximity 입력(vol_ref, ZoneScoreContext)을 *target zone 자체
+    TF* 캔들에서 산출. Codex S1: 15m 고정이 아니라 zone TF 로 VP/VWAP/EMA/ATR 을 맞춰야 proximity 가 정합
+    (예: 4h target zone 을 15m VP 로 재면 오염). 반환 (vol_ref, ctx). 데이터<10 또는 atr≤0 → ctx=None
+    (proximity feature None).
     R-4: liq_levels=((price,weight),...) — 호출부 조기산출 _lqm 재사용(재계산 0) → ctx.liq_levels 주입."""
     try:
         from engine.observe.analysis.technical import wilder_atr, ema_series
         from engine.observe.analysis.volume_profile import compute_volume_profile
         from engine.observe.analysis.vwap import compute_vwap
-        from engine.observe.analysis.zone_score import ZoneScoreContext
+        from trade.levels.cluster import ZoneScoreContext
     except Exception:  # noqa: BLE001
         return None, None
-    # Codex S2: 본문 산출 예외를 여기서 흡수(ctx=None) — proximity 실패가 6 GradedZone feature emit 까지
-    # 날리지 않게(outer except 로 떨어지면 zf 통째 누락). proximity 실패 = (None,None) → 6 feature 만 emit.
+    # Codex S2: 본문 산출 예외를 여기서 흡수(ctx=None) — proximity 실패가 강도 산출까지 날리지 않게.
+    # proximity 실패 = (None,None) → base feature 만으로 강도 산출(honest-cap 이 결측 흡수).
     try:
         cs = list(getattr(snapshot, _ZS_TF_CANDLE.get(str(tf or ""), ""), ()) or ())
         if len(cs) < 10:
@@ -542,7 +543,7 @@ def _zone_score_ctx(snapshot: Any, tf: str, liq_levels=()):
             liq_levels=tuple(liq_levels or ()),   # R-4 직교 family(호출부 _lqm 재사용)
             vp_hist=_hist, vp_pmin=_pmin, vp_bsize=_bsize,   # R-4b HVN/LVN
         )
-    except Exception:  # noqa: BLE001 — proximity 산출 실패 = 6 feature 보존(ctx None)
+    except Exception:  # noqa: BLE001 — proximity 산출 실패 = base feature 보존(ctx None)
         return None, None
 
 
@@ -586,9 +587,9 @@ def _build_decision_context(
     # 파생 (candles 순수 계산, fail-soft)
     mark = 0.0          # 함수 스코프 — per-TF 사다리 + 아래 zone 블록 공유(B4)
     _srmap = None       # B4: sr_levels 단일 SSOT(전 TF 1회 산출) — 구식 _nearest_sr·build_zone_map 대체
-    _liq_levels: tuple = ()   # R-4: 청산 magnet (price,weight) — _lqm 블록서 채워 zf zone-strength 직교 family로 재사용
+    _liq_levels: tuple = ()   # R-4: 청산 magnet (price,weight) — _lqm 블록서 채워 zone 강도(zstr) 직교 family로 재사용
     # R-2 (2026-06-20, SR_OBSERVE_REDESIGN.md §4) — approach_character 1회 조기산출(zone try 와 *독립*).
-    # zf ZoneStrength approach_mod + 아래 appr_* emit 양쪽이 동일 결과 재사용 = 이중계산 회피(순수 함수).
+    # zstr strength 의 approach_mod + 아래 appr_* emit 양쪽이 동일 결과 재사용 = 이중계산 회피(순수 함수).
     # zone try throw 와 무관하게 appr_* 가 종전처럼 산출되도록 *밖*에 둠(결합 회귀 차단). flag OFF → None.
     _appr_char = None
     if side and os.getenv("CRYPTO_APPROACH_CHAR_OBSERVE_ENABLED", "1").strip().lower() not in (
@@ -634,7 +635,7 @@ def _build_decision_context(
                 ctx["liq_magnet_dn_w"] = _dn["weight"]
                 ctx["liq_magnet_dn_dist"] = _dn["distance_pct"]
             # R-4 (SR_OBSERVE_REDESIGN.md §4): 동일 _lqm *재사용*(재계산 0) → zone-strength 직교 family 입력.
-            # 양방향 청산 클러스터 (price, notional_weight) → 아래 zf 블록 _zone_score_ctx 로 전달.
+            # 양방향 청산 클러스터 (price, notional_weight) → 아래 zone 강도 블록 _zone_strength_ctx 로 전달.
             if _lqm is not None:
                 _liq_levels = tuple(
                     (float(z.price), float(getattr(z, "notional_weight", 0.0) or 0.0))
@@ -676,50 +677,39 @@ def _build_decision_context(
                 ctx["sr_15m_sup_hi"] = float(_s15.hi) if _s15 is not None else None
                 ctx["sr_15m_res_lo"] = float(_r15.lo) if _r15 is not None else None
                 ctx["sr_15m_res_hi"] = float(_r15.hi) if _r15 is not None else None
-                # [S/R zone_score S1+rest, 2026-06-15] setup *target* zone(style-매칭) 정규화 feature
-                # record-only emit → S2 IC(feature_ic) 측정 토대. 가중합/등급 없음(연구 established: IC 후 S3).
-                # Codex S1: 15m 고정이 아니라 *실제 진입 target*(select_style_sr, signal style TF=zone_scenario
-                # 와 동일 SSOT) 을 스코어해야 S3 가중이 진입 zone 과 정합. proximity 도 target zone TF 로 산출
-                # (_zone_score_ctx). **소비자 0 = observe(byte-additive)** — 진입결정·방향·사이징 zf_* 미소비
-                # (도리#6 토글없음, grep=0 보장). 산출 실패=진입 무관(observe).
+                # [Wave1 S4 프룬 2026-07-11, H-8] 구 zf_*/zstr_* 44필드 상시 emit 제거 — 라이브 소비
+                # 필드는 zstr_{sup,res}_strength 2개뿐(entry_evidence.apply_evidence_tilt favorability
+                # 입력 → analysis_score ±5 tilt = order-path). 이 2필드와 산출 경로(_zone_strength_ctx
+                # →compute_zone_features→compute_zone_strength, 승계=trade.levels.cluster)는 byte-identical
+                # 유지. 나머지 42필드(zf_* 전부 + zstr_* q_base/s_conf/coverage/family_confluence/floor_ok/
+                # approach_mod/mtf_mult)는 소비자 0(record-only 직렬화 부채) → emit 중단. 과거 로그 복원
+                # 인덱스는 entry_decision_codec._CONTEXT_KEYS 에 보존(APPEND-ONLY). "zstr tilt 유지 vs
+                # 해제" 판정은 H-9(오프라인 AUC 게이트) 소관. target zone = select_style_sr(signal style TF,
+                # zone_scenario 와 동일 SSOT — Codex S1) · approach_mod=R-2 · mtf=R-5(전부 강도 입력 유지).
                 try:
                     from engine.execute.execution.trade_style_policy import get_style_spec, normalize_style
-                    from trade.levels.api import select_style_sr as _ssel
-                    from engine.observe.analysis.zone_score import (
+                    from trade.levels.api import select_style_sr as _ssel, mtf_confluence_mult as _mcm
+                    from trade.levels.cluster import (
                         compute_zone_features as _czf,
                         compute_zone_strength as _czs,
                     )
+                    from engine.observe.analysis.approach_character import approach_strength_mod as _asm
                     _style = normalize_style(trade_style)
                     if _style:
                         _ssr = _ssel(_srmap, get_style_spec(_style).sr_tfs, mark)
-                        for _pfx, _zt in (("zf_sup_", _ssr.nearest_support),
-                                          ("zf_res_", _ssr.nearest_resistance)):
+                        for _side, _zt in (("sup", _ssr.nearest_support),
+                                           ("res", _ssr.nearest_resistance)):
                             if _zt is None:
                                 continue
-                            _vr, _zc = _zone_score_ctx(snapshot, getattr(_zt, "tf", ""), _liq_levels)
+                            _vr, _zc = _zone_strength_ctx(snapshot, getattr(_zt, "tf", ""), _liq_levels)
                             _feat = _czf(_zt, vol_ref=_vr, ctx=_zc)
-                            for _zk, _zv in _feat.as_observe_dict().items():
-                                ctx[_pfx + _zk[3:]] = _zv      # zf_sup_pivot_prominence ...
-                            # R-1 (2026-06-20, SR_OBSERVE_REDESIGN.md §4) — ZoneStrength 결합 배선
-                            # (슬라이스 B 가 만든 compute_zone_strength 가 소비자 0=미배선이던 G1 해소).
-                            # 동일 ZoneFeatures *재사용*(재계산 0) → 승법 결합 strength/grade-input 기록.
-                            # zstr_ prefix(zone scenario 의 zs_enter1 등과 구분). mtf=R-5(현재 1.0).
-                            # R-2: approach_mod = 조기산출 _appr_char → approach_strength_mod(다가가는 zone 에만
-                            # study hold-ratio 적용). observe-only(사이징/게이팅 미연결, byte-identical).
-                            _side = "sup" if _pfx == "zf_sup_" else "res"
                             _role = "support" if _side == "sup" else "resistance"
-                            from engine.observe.analysis.approach_character import approach_strength_mod as _asm
                             _amod = _asm(_appr_char, _role)
-                            # R-5 (SR_OBSERVE_REDESIGN.md §4): cross-TF 동가격 합류 → strength 승수(placeholder
-                            # 1.0 치료). _srmap(전-TF, 위에서 1회 산출) read-only(좌표 불변). 재계산 0.
-                            from trade.levels.api import mtf_confluence_mult as _mcm
                             _mtf = _mcm(_srmap, float(getattr(_zt, "center", 0.0) or 0.0), _role,
                                         getattr(_zt, "tf", ""))
-                            for _zk, _zv in _czs(_feat, approach_mod=_amod, mtf_zone_mult=_mtf).as_observe_dict().items():
-                                ctx[f"zstr_{_side}_{_zk[3:]}"] = _zv   # zstr_sup_strength ...
-                            ctx[f"zstr_{_side}_approach_mod"] = round(_amod, 4)   # 적용 mod 기록(진단)
-                            ctx[f"zstr_{_side}_mtf_mult"] = round(_mtf, 4)        # R-5 cross-TF 합류 승수
-                except Exception:  # noqa: BLE001 — observe, 산출 실패는 진입 무관
+                            ctx[f"zstr_{_side}_strength"] = _czs(
+                                _feat, approach_mod=_amod, mtf_zone_mult=_mtf).strength
+                except Exception:  # noqa: BLE001 — 산출 실패는 진입 비차단(fail-soft — tilt 는 결측 신호 재정규화)
                     pass
         if len(c15) >= 15 and mark > 0:
             atr = wilder_atr(c15, 14)

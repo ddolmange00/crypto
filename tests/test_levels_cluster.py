@@ -1,14 +1,15 @@
-"""zone_score S1 (raw feature 정규화) 테스트.
+"""trade/levels/cluster (연속강도) 테스트 — 구 tests/test_zone_score.py 승계 (Wave1 S4, 2026-07-11).
 
-[S/R Zone 점수엔진 재설계 2026-06-15] 박사패널 연구 기반. 본 S1 = GradedZone 6 raw feature →
-정규화 [0,1] (가중합/등급 없음 — S3 이후). 검증: 정규화 단조성·역U·지수감쇠·micro floor·결측 None·clamp.
+[S/R Zone 점수엔진 재설계 2026-06-15] 박사패널 연구 기반. GradedZone raw feature → 정규화 [0,1] →
+승법 결합 강도(compute_zone_strength). 검증: 정규화 단조성·역U·지수감쇠·micro floor·결측 None·clamp·
+honest-cap·noisy-OR·절대 floor. grade_zones(이진 S/A/B/C)는 S4 프룬 — 해당 케이스 삭제(git 이력 복원 가능).
 """
 from __future__ import annotations
 
 import math
 
 from trade.levels.model import GradedZone
-from engine.observe.analysis import zone_score as zs
+from trade.levels import cluster as zc
 
 
 def _zone(*, tf="1h", center=100.0, prominence_atr=1.0, touch_count=2, volume_at_level=1000.0,
@@ -24,8 +25,8 @@ def _zone(*, tf="1h", center=100.0, prominence_atr=1.0, touch_count=2, volume_at
 # ── prominence (임계앵커 + micro floor) ───────────────────────────────────────
 def test_prominence_anchor_monotonic():
     """1×ATR≈0.5, 2×ATR=1.0, 단조증가."""
-    f1 = zs.compute_zone_features(_zone(prominence_atr=1.0)).pivot_prominence
-    f2 = zs.compute_zone_features(_zone(prominence_atr=2.0)).pivot_prominence
+    f1 = zc.compute_zone_features(_zone(prominence_atr=1.0)).pivot_prominence
+    f2 = zc.compute_zone_features(_zone(prominence_atr=2.0)).pivot_prominence
     assert abs(f1 - 0.5) < 1e-9          # 1×ATR = 0.5 앵커
     assert f2 == 1.0                      # 2×ATR = 1.0
     assert f1 < f2
@@ -33,21 +34,21 @@ def test_prominence_anchor_monotonic():
 
 def test_prominence_micro_floor_damped():
     """0.5×ATR 미만 micro-pivot 은 감쇠(×0.3)."""
-    micro = zs.compute_zone_features(_zone(prominence_atr=0.3)).pivot_prominence
-    normal = zs.compute_zone_features(_zone(prominence_atr=1.0)).pivot_prominence
+    micro = zc.compute_zone_features(_zone(prominence_atr=0.3)).pivot_prominence
+    normal = zc.compute_zone_features(_zone(prominence_atr=1.0)).pivot_prominence
     # 0.3/2.0=0.15 → ×0.3 = 0.045
     assert micro < 0.1
     assert micro < normal
 
 
 def test_prominence_clamps_at_1():
-    assert zs.compute_zone_features(_zone(prominence_atr=10.0)).pivot_prominence == 1.0
+    assert zc.compute_zone_features(_zone(prominence_atr=10.0)).pivot_prominence == 1.0
 
 
 # ── retest 역U 곡선 ───────────────────────────────────────────────────────────
 def test_retest_inverted_u_peak_at_3():
     """역U: 3회 peak, 5회 < 3회 (흡수역설)."""
-    vals = {n: zs.compute_zone_features(_zone(touch_count=n)).retest for n in range(7)}
+    vals = {n: zc.compute_zone_features(_zone(touch_count=n)).retest for n in range(7)}
     assert vals[3] == 1.0                 # peak
     assert vals[1] < vals[2] < vals[3]    # 상승부 단조
     assert vals[5] < vals[3]              # 과테스트 감쇠
@@ -55,55 +56,64 @@ def test_retest_inverted_u_peak_at_3():
 
 
 def test_retest_overtest_6plus():
-    assert zs.compute_zone_features(_zone(touch_count=8)).retest == zs._TOUCH_OVERTEST
+    assert zc.compute_zone_features(_zone(touch_count=8)).retest == zc._TOUCH_OVERTEST
 
 
 # ── family diversity ──────────────────────────────────────────────────────────
 def test_family_diversity_normalized():
-    assert zs.compute_zone_features(_zone(family_density=5)).family_diversity == 1.0
-    assert zs.compute_zone_features(_zone(family_density=1)).family_diversity == 0.2
+    assert zc.compute_zone_features(_zone(family_density=5)).family_diversity == 1.0
+    assert zc.compute_zone_features(_zone(family_density=1)).family_diversity == 0.2
     # 5 초과는 clamp
-    assert zs.compute_zone_features(_zone(family_density=9)).family_diversity == 1.0
+    assert zc.compute_zone_features(_zone(family_density=9)).family_diversity == 1.0
 
 
 # ── recency 지수감쇠 ──────────────────────────────────────────────────────────
 def test_recency_decay_monotonic_and_floor():
     """age↑ → recency↓, floor 0.2."""
-    fresh = zs.compute_zone_features(_zone(age_bars=0, tf="1h")).recency
-    old = zs.compute_zone_features(_zone(age_bars=200, tf="1h")).recency
+    fresh = zc.compute_zone_features(_zone(age_bars=0, tf="1h")).recency
+    old = zc.compute_zone_features(_zone(age_bars=200, tf="1h")).recency
     assert fresh == 1.0                    # age 0 = exp(0) = 1
-    assert old == zs._RECENCY_FLOOR        # 충분히 오래 = floor
-    mid = zs.compute_zone_features(_zone(age_bars=72, tf="1h")).recency
+    assert old == zc._RECENCY_FLOOR        # 충분히 오래 = floor
+    mid = zc.compute_zone_features(_zone(age_bars=72, tf="1h")).recency
     assert old <= mid < fresh              # 단조
 
 
 def test_recency_tau_differs_by_tf():
     """같은 age 라도 LTF(빠른 감쇠) < HTF(느린 감쇠)."""
     age = 48
-    ltf = zs.compute_zone_features(_zone(age_bars=age, tf="15m")).recency  # τ=48
-    htf = zs.compute_zone_features(_zone(age_bars=age, tf="1h")).recency   # τ=72
+    ltf = zc.compute_zone_features(_zone(age_bars=age, tf="15m")).recency  # τ=48
+    htf = zc.compute_zone_features(_zone(age_bars=age, tf="1h")).recency   # τ=72
     assert ltf < htf                       # 15m 가 더 많이 감쇠
+
+
+def test_recency_dead_tau_2h_removed():
+    """H-5(S4): dead τ '2h' 엔트리 제거 — sr_levels._TF_ATTR 에 2h TF 부재. 미상 TF 는 default τ."""
+    assert "2h" not in zc._RECENCY_TAU_BARS
+    # 미상 TF → _RECENCY_TAU_DEFAULT 로 산출(폴백 거동 유지)
+    f = zc.compute_zone_features(_zone(age_bars=60, tf="2h")).recency
+    expected = max(zc._RECENCY_FLOOR, math.exp(-60 / zc._RECENCY_TAU_DEFAULT))
+    assert abs(f - expected) < 1e-9
 
 
 # ── width precision ───────────────────────────────────────────────────────────
 def test_width_precision_inverse():
     """좁을수록 1, _WIDTH_REF_ATR 이상이면 0."""
-    narrow = zs.compute_zone_features(_zone(width_atr=0.1)).width_precision
-    wide = zs.compute_zone_features(_zone(width_atr=1.0)).width_precision
+    narrow = zc.compute_zone_features(_zone(width_atr=0.1)).width_precision
+    wide = zc.compute_zone_features(_zone(width_atr=1.0)).width_precision
     assert narrow > wide
     assert wide == 0.0                     # 1.0 = ref → 0
-    assert zs.compute_zone_features(_zone(width_atr=2.0)).width_precision == 0.0  # clamp
+    assert zc.compute_zone_features(_zone(width_atr=2.0)).width_precision == 0.0  # clamp
 
 
 # ── volume (vol_ref 필요, 없으면 None) ────────────────────────────────────────
 def test_volume_none_without_ref():
-    f = zs.compute_zone_features(_zone(volume_at_level=5000.0))
+    f = zc.compute_zone_features(_zone(volume_at_level=5000.0))
     assert f.volume_at_level is None       # vol_ref 미제공 → None
     assert "zf_volume_at_level" not in f.as_observe_dict()  # 결측 키 미기록
 
 
 def test_volume_normalized_with_ref():
-    f = zs.compute_zone_features(_zone(volume_at_level=5000.0), vol_ref=2500.0)
+    f = zc.compute_zone_features(_zone(volume_at_level=5000.0), vol_ref=2500.0)
     assert f.volume_at_level is not None
     assert 0.0 <= f.volume_at_level <= 1.0
     assert "zf_volume_at_level" in f.as_observe_dict()
@@ -111,27 +121,27 @@ def test_volume_normalized_with_ref():
 
 def test_volume_2x_ref_anchors_at_1():
     """Codex S2 회귀: v=2×vol_ref → 1.0 (SSOT 2×극단 앵커)."""
-    f = zs.compute_zone_features(_zone(volume_at_level=2000.0), vol_ref=1000.0)
+    f = zc.compute_zone_features(_zone(volume_at_level=2000.0), vol_ref=1000.0)
     assert abs(f.volume_at_level - 1.0) < 1e-9
     # v=0 → 0
-    f0 = zs.compute_zone_features(_zone(volume_at_level=0.0), vol_ref=1000.0)
+    f0 = zc.compute_zone_features(_zone(volume_at_level=0.0), vol_ref=1000.0)
     assert f0.volume_at_level == 0.0
 
 
 def test_volume_nan_returns_none():
-    f = zs.compute_zone_features(_zone(volume_at_level=float("nan")), vol_ref=1000.0)
+    f = zc.compute_zone_features(_zone(volume_at_level=float("nan")), vol_ref=1000.0)
     assert f.volume_at_level is None
 
 
 # ── 전 feature [0,1] clamp + observe dict ─────────────────────────────────────
 def test_all_features_in_range():
-    f = zs.compute_zone_features(_zone(), vol_ref=1000.0)
+    f = zc.compute_zone_features(_zone(), vol_ref=1000.0)
     for k, v in f.as_observe_dict().items():
         assert 0.0 <= v <= 1.0, f"{k}={v} out of [0,1]"
 
 
 def test_observe_dict_keys():
-    f = zs.compute_zone_features(_zone(), vol_ref=1000.0)
+    f = zc.compute_zone_features(_zone(), vol_ref=1000.0)
     d = f.as_observe_dict()
     for k in ("zf_pivot_prominence", "zf_retest", "zf_family_diversity",
               "zf_recency", "zf_width_precision", "zf_volume_at_level"):
@@ -140,7 +150,7 @@ def test_observe_dict_keys():
 
 # ── NaN / 결측 안전 ───────────────────────────────────────────────────────────
 def test_nan_safe():
-    f = zs.compute_zone_features(_zone(prominence_atr=float("nan"), width_atr=float("nan")))
+    f = zc.compute_zone_features(_zone(prominence_atr=float("nan"), width_atr=float("nan")))
     assert f.pivot_prominence == 0.0
     assert f.width_precision == 0.0   # Codex S2: NaN width → 중립 0(max precision 1.0 으로 새던 것 차단)
 
@@ -148,14 +158,14 @@ def test_nan_safe():
 def test_graded_zone_not_mutated():
     """GradedZone(frozen) 미변경 — 순수 함수."""
     z = _zone(prominence_atr=1.5, touch_count=3)
-    zs.compute_zone_features(z, vol_ref=1000.0)
+    zc.compute_zone_features(z, vol_ref=1000.0)
     assert z.prominence_atr == 1.5 and z.touch_count == 3   # 불변
 
 
 # ── S1-rest: VP/VWAP/EMA proximity (ctx) ──────────────────────────────────────
 def test_proximity_none_without_ctx():
     """ctx 없으면 proximity feature 전부 None (S1 backward-compat)."""
-    f = zs.compute_zone_features(_zone(), vol_ref=1000.0)
+    f = zc.compute_zone_features(_zone(), vol_ref=1000.0)
     assert f.vp_proximity is None and f.vwap_proximity is None and f.ema_proximity is None
     d = f.as_observe_dict()
     assert "zf_vp_proximity" not in d and "zf_vwap_proximity" not in d
@@ -163,9 +173,9 @@ def test_proximity_none_without_ctx():
 
 def test_vp_proximity_poc_strongest():
     """zone.center==POC → vp_proximity=1.0 (거리 0). 멀면 감쇠."""
-    ctx_at = zs.ZoneScoreContext(atr=1.0, poc=100.0, vah=110.0, val=90.0)
-    near = zs.compute_zone_features(_zone(center=100.0), ctx=ctx_at).vp_proximity
-    far = zs.compute_zone_features(_zone(center=105.0), ctx=ctx_at).vp_proximity
+    ctx_at = zc.ZoneScoreContext(atr=1.0, poc=100.0, vah=110.0, val=90.0)
+    near = zc.compute_zone_features(_zone(center=100.0), ctx=ctx_at).vp_proximity
+    far = zc.compute_zone_features(_zone(center=105.0), ctx=ctx_at).vp_proximity
     assert abs(near - 1.0) < 1e-9          # center==POC, dist 0
     assert far < near
 
@@ -173,55 +183,55 @@ def test_vp_proximity_poc_strongest():
 def test_vp_va_weaker_than_poc():
     """VAH 근접(×0.7) < POC 근접(×1.0) 같은 거리."""
     # center=110 == VAH (dist 0 to VAH=0.7), POC=100 (dist 10 → 작음)
-    ctx = zs.ZoneScoreContext(atr=1.0, poc=100.0, vah=110.0, val=90.0)
-    f = zs.compute_zone_features(_zone(center=110.0), ctx=ctx).vp_proximity
+    ctx = zc.ZoneScoreContext(atr=1.0, poc=100.0, vah=110.0, val=90.0)
+    f = zc.compute_zone_features(_zone(center=110.0), ctx=ctx).vp_proximity
     assert abs(f - 0.7) < 1e-9             # VAH 정확 위, ×0.7
 
 
 def test_vwap_proximity():
-    ctx = zs.ZoneScoreContext(atr=1.0, vwap=100.0)
-    f = zs.compute_zone_features(_zone(center=100.0), ctx=ctx)
+    ctx = zc.ZoneScoreContext(atr=1.0, vwap=100.0)
+    f = zc.compute_zone_features(_zone(center=100.0), ctx=ctx)
     assert abs(f.vwap_proximity - 1.0) < 1e-9
     # vwap 결측 → None
-    f2 = zs.compute_zone_features(_zone(center=100.0), ctx=zs.ZoneScoreContext(atr=1.0))
+    f2 = zc.compute_zone_features(_zone(center=100.0), ctx=zc.ZoneScoreContext(atr=1.0))
     assert f2.vwap_proximity is None
 
 
 def test_ema_period_hierarchy():
     """EMA200(×1.0) > EMA20(×0.70) 같은 거리(둘 다 center)."""
-    ctx200 = zs.ZoneScoreContext(atr=1.0, emas=((200, 100.0),))
-    ctx20 = zs.ZoneScoreContext(atr=1.0, emas=((20, 100.0),))
-    f200 = zs.compute_zone_features(_zone(center=100.0), ctx=ctx200).ema_proximity
-    f20 = zs.compute_zone_features(_zone(center=100.0), ctx=ctx20).ema_proximity
+    ctx200 = zc.ZoneScoreContext(atr=1.0, emas=((200, 100.0),))
+    ctx20 = zc.ZoneScoreContext(atr=1.0, emas=((20, 100.0),))
+    f200 = zc.compute_zone_features(_zone(center=100.0), ctx=ctx200).ema_proximity
+    f20 = zc.compute_zone_features(_zone(center=100.0), ctx=ctx20).ema_proximity
     assert abs(f200 - 1.0) < 1e-9          # 200, dist 0, ×1.0
     assert abs(f20 - 0.70) < 1e-9          # 20, dist 0, ×0.70
     assert f200 > f20
 
 
 def test_ema_proximity_none_empty():
-    f = zs.compute_zone_features(_zone(center=100.0), ctx=zs.ZoneScoreContext(atr=1.0, emas=()))
+    f = zc.compute_zone_features(_zone(center=100.0), ctx=zc.ZoneScoreContext(atr=1.0, emas=()))
     assert f.ema_proximity is None
 
 
 def test_proximity_atr_zero_none():
     """atr≤0 → proximity 전부 None(척도 무효)."""
-    ctx = zs.ZoneScoreContext(atr=0.0, poc=100.0, vwap=100.0, emas=((200, 100.0),))
-    f = zs.compute_zone_features(_zone(center=100.0), ctx=ctx)
+    ctx = zc.ZoneScoreContext(atr=0.0, poc=100.0, vwap=100.0, emas=((200, 100.0),))
+    f = zc.compute_zone_features(_zone(center=100.0), ctx=ctx)
     assert f.vp_proximity is None and f.vwap_proximity is None and f.ema_proximity is None
 
 
 def test_proximity_in_observe_dict():
-    ctx = zs.ZoneScoreContext(atr=1.0, poc=100.0, vwap=100.0, emas=((200, 100.0),))
-    d = zs.compute_zone_features(_zone(center=100.0), vol_ref=1000.0, ctx=ctx).as_observe_dict()
+    ctx = zc.ZoneScoreContext(atr=1.0, poc=100.0, vwap=100.0, emas=((200, 100.0),))
+    d = zc.compute_zone_features(_zone(center=100.0), vol_ref=1000.0, ctx=ctx).as_observe_dict()
     for k in ("zf_vp_proximity", "zf_vwap_proximity", "zf_ema_proximity"):
         assert k in d and 0.0 <= d[k] <= 1.0
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# S3 (slice B) — ZoneStrength 결합 (§4.1, 박사패널 교정 반영)
+# ZoneStrength 결합 (§4.1, 박사패널 교정 반영 — 구 zone_score S3 slice B)
 # ══════════════════════════════════════════════════════════════════════════════
-from engine.observe.analysis.zone_score import (  # noqa: E402
-    ZoneFeatures, ZoneStrength, compute_zone_strength, grade_zones, _noisy_or,
+from trade.levels.cluster import (  # noqa: E402
+    ZoneFeatures, ZoneStrength, compute_zone_strength, _noisy_or,
 )
 
 
@@ -295,7 +305,7 @@ def test_orthogonal_deriv_vnode_families_grow_confluence():
 
 
 def test_orthogonal_family_features_emit_to_observe_dict():
-    """deriv/vnode feature 가 observe dict 에 emit(소비=observe record; 회귀 시 측정 누락 가드)."""
+    """deriv/vnode feature 가 observe dict 에 포함(오프라인 분석 표면; 회귀 시 측정 누락 가드)."""
     d = _feat(liq_proximity=0.7, hvn_score=0.6).as_observe_dict()
     assert d.get("zf_liq_proximity") == 0.7
 
@@ -325,7 +335,7 @@ def test_strength_nan_safe():
 
 # ── 절대 floor ───────────────────────────────────────────────────────────────
 def test_floor_fails_on_zero_touch():
-    from engine.observe.analysis.zone_score import _TOUCH_CURVE
+    from trade.levels.cluster import _TOUCH_CURVE
     z = compute_zone_strength(_feat(retest=_TOUCH_CURVE[0]))   # touch=0
     assert z.floor_ok is False
 
@@ -347,56 +357,6 @@ def test_floor_fails_when_coverage_below_threshold():
     assert z.coverage < 0.5 and z.floor_ok is False
 
 
-# ── grade 하이브리드 ─────────────────────────────────────────────────────────
-def test_grade_tiny_population_neutral_B():
-    zs_list = [compute_zone_strength(_feat()) for _ in range(3)]
-    assert grade_zones(zs_list) == ["B", "B", "B"]
-    assert grade_zones([]) == []
-
-
-def test_grade_floor_fail_is_C():
-    # floor 실패(touch=0) zone 은 population 커도 'C'
-    from engine.observe.analysis.zone_score import _TOUCH_CURVE
-    strong = [compute_zone_strength(_feat(family_diversity=1.0, vwap_proximity=0.9)) for _ in range(5)]
-    weak = compute_zone_strength(_feat(retest=_TOUCH_CURVE[0]))   # floor fail
-    grades = grade_zones(strong + [weak])
-    assert grades[-1] == "C"
-
-
-def test_grade_no_fake_S_on_weak_scan():
-    """약한 scan(전부 strength<0.5) → 분위 top10% 라도 'S' 안 나옴(절대 하한)."""
-    weak_zones = [compute_zone_strength(_feat(pivot_prominence=0.2, retest=0.45, recency=0.3,
-                                              volume_at_level=0.1, family_diversity=0.0))
-                  for _ in range(10)]
-    grades = grade_zones(weak_zones)
-    assert "S" not in grades          # 절대 strength<0.5 → 가짜 S 차단
-
-
-def test_grade_strong_population_has_S():
-    import random  # noqa: F401 — 결정적: strength 다양화로 분위 형성
-    zones = []
-    for i in range(10):
-        fd = i / 10.0
-        zones.append(compute_zone_strength(_feat(family_diversity=fd, vwap_proximity=0.9,
-                                                 ema_proximity=0.9, volume_at_level=0.9,
-                                                 retest=1.0, pivot_prominence=1.0, recency=1.0)))
-    grades = grade_zones(zones)
-    assert "S" in grades and "A" in grades    # 강한 population 은 S/A 분화
-
-
-# ── 2-pass 보완(Codex S2/S3) ─────────────────────────────────────────────────
-def test_grade_tiny_population_floor_fail_stays_C():
-    """Codex S2: n<4 라도 floor-fail 은 'B' 승격 금지 → 'C' (floor-fail→C 불변식)."""
-    from engine.observe.analysis.zone_score import _TOUCH_CURVE
-    zs_list = [compute_zone_strength(_feat(retest=_TOUCH_CURVE[0])) for _ in range(3)]  # touch=0 floor-fail
-    assert grade_zones(zs_list) == ["C", "C", "C"]
-    # 혼합: 통과 1 + 실패 2
-    mixed = [compute_zone_strength(_feat()),
-             compute_zone_strength(_feat(retest=_TOUCH_CURVE[0])),
-             compute_zone_strength(_feat(pivot_prominence=0.05))]
-    assert grade_zones(mixed) == ["B", "C", "C"]
-
-
 def test_negative_weights_coverage_stays_bounded():
     """Codex S3: 음수/비유한 가중 → coverage [0,1] 밖 안 나감(비음수 강제)."""
     w = {"s_vol": -1.0, "retest": 1.0, "pivot_prominence": 1.0, "recency": 1.0}
@@ -410,7 +370,7 @@ def test_negative_weights_coverage_stays_bounded():
 
 # ── R-4: liq_proximity 직교 family (청산 magnet) ──
 def test_r4_liq_proximity_orthogonal_family():
-    from engine.observe.analysis.zone_score import (
+    from trade.levels.cluster import (
         ZoneScoreContext, compute_zone_features, compute_zone_strength)
     from trade.levels.model import GradedZone
     zone = GradedZone(tf="15m", center=100.0, lo=100.0, hi=100.5, role="support",
@@ -435,7 +395,7 @@ def test_r4_liq_proximity_orthogonal_family():
 
 
 def test_r4_liq_proximity_finite_guards():
-    from engine.observe.analysis.zone_score import _norm_liq_proximity
+    from trade.levels.cluster import _norm_liq_proximity
     assert _norm_liq_proximity(100.0, (), 2.0) is None          # 빈 levels
     assert _norm_liq_proximity(100.0, ((100.0, 0.5),), 0.0) is None  # atr≤0
     assert _norm_liq_proximity(100.0, ((float("nan"), 0.5),), 2.0) is None  # NaN level → cands 빔
@@ -443,7 +403,7 @@ def test_r4_liq_proximity_finite_guards():
 
 # ── R-4b: HVN/LVN volume-node family ──
 def test_r4b_hvn_lvn_node_score():
-    from engine.observe.analysis.zone_score import (
+    from trade.levels.cluster import (
         ZoneScoreContext, compute_zone_features, compute_zone_strength, _norm_hvn_score)
     from trade.levels.model import GradedZone
     # bucket10=POC(1000), 나머지 저볼륨(100). pmin=90,bsize=1 → price=90+idx

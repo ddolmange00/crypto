@@ -58,6 +58,10 @@ _CONTEXT_KEYS: tuple = (
     'sr_1h_sup', 'sr_4h_res', 'sr_4h_sig_res', 'sr_4h_sig_sup', 'sr_4h_sup', 'tier', 'tp1_r',
     'tp_room_ratio', 'tp_vs_structure', 'trend_15m', 'trend_1d', 'trend_1h', 'trend_1m',
     'trend_1mo', 'trend_1w', 'trend_30m', 'trend_3m', 'trend_4h', 'trend_5m', 'trend_range',
+    # ── [Wave1 S4 2026-07-11] 아래 zf_* 22키 + zstr_* 중 *_strength 2키 제외 12키는 writer(engine_profile)
+    # 가 emit 중단(H-8 프룬) — 신규 레코드엔 미출현. 단 APPEND-ONLY 라 **삭제 금지**(삭제=인덱스 시프트=
+    # 과거 v2 레코드 오독→학습오염). 인덱스 예약으로 유지. zs_*(zone scenario 좌표)·zstr_sup_strength·
+    # zstr_res_strength 는 현행 emit(라이브). ──
     'zf_res_ema_proximity', 'zf_res_family_diversity', 'zf_res_hvn_score', 'zf_res_liq_proximity',
     'zf_res_pivot_prominence', 'zf_res_recency', 'zf_res_retest', 'zf_res_volume_at_level',
     'zf_res_vp_proximity', 'zf_res_vwap_proximity', 'zf_res_width_precision', 'zf_sup_ema_proximity',

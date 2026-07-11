@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """S/R zone_score S2 — component IC + 다중공선성 상관행렬 (S3 가중치 도출 토대).
 
-zone_score S1/S1-rest 가 진입마다 9 component 정규화 feature(zf_sup_*/zf_res_*)를 entry_decisions
-context 에 observe 기록(zone_score.py). 본 분석기는 forward net-R(reconstruct SSOT)과 join 해:
+⚠️ [Wave1 S4 2026-07-11] zf_* 상시 emit 은 프룬됨(H-8, 강도 SSOT = trade/levels/cluster.py) — 본 분석기는
+**프룬 이전 과거 entry_decisions 로그 전용**(신규 데이터 미축적). 재계측이 필요하면 emit 복원이 선행.
+
+구 zone_score S1/S1-rest 가 진입마다 9 component 정규화 feature(zf_sup_*/zf_res_*)를 entry_decisions
+context 에 observe 기록했다. 본 분석기는 forward net-R(reconstruct SSOT)과 join 해:
 - **component 별 Spearman IC**(feature↔net-R) + verdict(KEEP/DROP/INSUFFICIENT) — IC>0 만 S3 가중 대상
   (IC≤0 = 무변별/역방향 → weight 0). 박사패널 established: 가중 전 IC 측정(conviction AUC 0.49 재방 차단).
 - **component 간 상관행렬**(다중공선성 — 같은 OHLC 파생 그룹 정량). |corr| 높은 쌍 = S3 그룹보정 대상
@@ -28,7 +31,7 @@ from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-
 from engine.learn.review.entry_decision_codec import decode_record  # noqa: E402  E: 슬림 context 복원
 ENTRY_DECISIONS = Settings.entry_decisions_path
 
-# zone_score.py ZoneFeatures.as_observe_dict 키(zf_ 접두 제거) — SSOT 와 동기 유지.
+# 구 zone_score(현 trade/levels/cluster.py) ZoneFeatures.as_observe_dict 키(zf_ 접두 제거) — 과거 로그 스키마.
 _COMPONENTS = [
     "pivot_prominence", "retest", "family_diversity", "recency", "width_precision",
     "volume_at_level", "vp_proximity", "vwap_proximity", "ema_proximity",
@@ -147,8 +150,8 @@ def analyze(path: Path = ENTRY_DECISIONS, venue: str = "paper", min_n: int = 20)
     keep = [c for c, v in comp_ic.items() if v["verdict"] == "KEEP+"]
     n_joined = len(joined)
     if n_joined == 0:
-        verdict = ("데이터 없음 — 봇이 zone_score(zf_*) 계측 진입을 종료까지 누적해야 "
-                   "(S1-rest 재시작 후 VP/VWAP/EMA proximity 포함).")
+        verdict = ("데이터 없음 — zf_* emit 은 S4(2026-07-11)에서 프룬됨(신규 미축적). "
+                   "본 분석기는 프룬 이전 과거 로그 전용 — 재계측하려면 emit 복원 선행.")
     elif n_joined < min_n:
         verdict = f"INSUFFICIENT: joined n={n_joined} < {min_n} — 섀도우 누적 대기(rows={len(rows)})."
     else:

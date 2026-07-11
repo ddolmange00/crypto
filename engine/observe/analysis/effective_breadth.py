@@ -14,8 +14,8 @@ cross_engine_confluence.py 는 직교그룹을 세지만 **raw 그룹 *수*** �
 ## 설계 불변식 (연구 established — 잠정 아님)
 1. **effective breadth** : `IR = IC·√BR`(Grinold-Kahn). 상관 N개 신호의 *독립* 정보 = `N/(1+(N−1)ρ̄)`
    (Buckle 2004 / Clarke-deSilva-Thorley). 3개(ρ̄0.8)→1.25, 6개(ρ̄0)→6.0. 개수 아닌 breadth 가 신호.
-2. **N_eff(상관행렬)** : 페어 상관이 주어지면 `(Σ1)² / ΣΣρ_ij` = 유효 독립 families 수(zone_score.py:16
-   §4 다중공선성 effective-N(ρ̂) 와 동형).
+2. **N_eff(상관행렬)** : 페어 상관이 주어지면 `(Σ1)² / ΣΣρ_ij` = 유효 독립 families 수
+   (trade/levels/cluster.py — 구 zone_score — §4 다중공선성 effective-N(ρ̂) 와 동형).
 3. **IC shrinkage** : 저표본 IC 는 skill 과대평가 → `IC·n/(n+k)`(Stein/Bayes prior=0). k=50~100.
    측정 전 prior IC₀=0.03(전 신호 동일=1/N 등가중). |IC|<0.02 = 노이즈(가중 0).
 4. **순수 함수·부작용 0.** 결합 *오케스트레이션*(MarketSnapshot 읽기)은 호출부. 본 모듈은 수학만.
@@ -39,7 +39,7 @@ _RHO_CROSS_GROUP = 0.1    # 그룹간 페어 상관 prior(~직교 정보소스)
 
 
 def _finite(v: object, default: float = 0.0) -> float:
-    """float 변환 + NaN/inf → default (zone_score._clamp01 위생 동형)."""
+    """float 변환 + NaN/inf → default (trade.levels.cluster._clamp01 위생 동형)."""
     try:
         f = float(v)  # type: ignore[arg-type]
     except (TypeError, ValueError):
