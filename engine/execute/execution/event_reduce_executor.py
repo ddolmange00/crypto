@@ -128,6 +128,8 @@ def execute_position_reduce(
                 trade_style=str(getattr(pos, "trade_style", "scalp") or "scalp"),
                 # M-E: 진입 태그(승격 반영 안 됨) — close 레코드 재귀속 데이터.
                 entry_trade_style=getattr(getattr(pos, "entry_trade_style", None), "value", None),
+                # E5-잔여: 진입 시점 score — close 레코드 calibrate 재측정 데이터.
+                entry_score=getattr(pos, "entry_score", None),
             )
 
         logger.info(

@@ -151,6 +151,7 @@ def test_reverse_exit_fill_logs_close_and_removes_full_close_state():
         "leverage": 1,
         "trade_style": "scalp",
         "entry_trade_style": "scalp",  # M-E: 진입 태그(승격 미반영) close 레코드 스탬프
+        "entry_score": 0,  # E5-잔여: 진입 시점 score(기본 0) close 레코드 스탬프
     }]
     assert removed == ["BTCUSDT"]
 

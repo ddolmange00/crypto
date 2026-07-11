@@ -1974,6 +1974,9 @@ class PositionMonitor:
             # M-E (2026-07-12): 진입 시점 스타일(승격 반영 안 됨) — close 레코드에 별도 스탬프해
             # 진입 SCALP≠보유 SWING 재귀속 데이터 축적(소비=Wave4 learn).
             _entry_style = getattr(getattr(position, "entry_trade_style", None), "value", None)
+            # E5-잔여 (2026-07-12): 진입 시점 analysis_score — close 레코드에 스탬프해 calibrate 재측정
+            # 데이터 축적(소비=Wave4). Position.entry_score 는 int(기본 0), 미보유 극단만 None.
+            _entry_score = getattr(position, "entry_score", None)
             # IMP-326(#9): inline 중복 제거 → price_metrics SSOT(동일 산식·값 보존).
             from engine.execute.execution.price_metrics import fill_vs_trigger_bps as _fvt_bps
             fill_vs_trigger_bps = _fvt_bps(getattr(fill, "price", None), trigger_price)
@@ -1995,6 +1998,7 @@ class PositionMonitor:
                 leverage=_lev,
                 trade_style=_style,
                 entry_trade_style=_entry_style,  # M-E: 진입 태그(재귀속용)
+                entry_score=_entry_score,  # E5-잔여: 진입 시점 score(calibrate 재측정용)
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("trade_logger exit hook failed %s: %s", symbol, exc)

@@ -95,6 +95,8 @@ def _log_reverse_exit_fill(
                 trade_style=_style,
                 # M-E: 진입 태그(승격 반영 안 됨) — close 레코드 재귀속 데이터.
                 entry_trade_style=getattr(getattr(position, "entry_trade_style", None), "value", None),
+                # E5-잔여: 진입 시점 score — close 레코드 calibrate 재측정 데이터.
+                entry_score=getattr(position, "entry_score", None),
             )
         if full_close and position_store is not None:
             position_store.remove(symbol)

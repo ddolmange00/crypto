@@ -118,6 +118,7 @@ def log_trade(
     leverage: Optional[int] = None,
     trade_style: Optional[str] = None,
     entry_trade_style: Optional[str] = None,
+    entry_score: Optional[int] = None,
     strategy_id: str = "",
     source_engine: str = "",
     fire_mode: str = "",
@@ -220,6 +221,16 @@ def log_trade(
         # 는 Wave4 learn — 여기선 데이터 축적만(지금부터 쌓여야 재귀속 가능). 기존 trade_style 대체 금지.
         if entry_trade_style:
             entry["entry_trade_style"] = str(entry_trade_style)
+        # E5-잔여 (Wave3, 2026-07-12): 진입 시점 analysis_score 를 opener·close 레코드에 별도 스탬프
+        # (신규 키·append-only·하위호환). E5 실측: gate_score/entry_score 가 어떤 로그에도 영속되지
+        # 않아 calibrate 재측정 데이터 자체가 부재(S2). Position.entry_score 는 broker 왕복에만 보존되고
+        # opener/close 레코드로는 버려짐 → 지금부터 축적해야 향후 재측정 가능. 읽기 소비(calibrate)는
+        # Wave4 재측정 몫 — 여기선 생산·영속만. 0=미채점(레거시/복원)도 유효 데이터라 명시 기록(키 부재≠0).
+        if entry_score is not None:
+            try:
+                entry["entry_score"] = int(entry_score)
+            except (TypeError, ValueError):
+                pass
         # P3-2 (S5 by_strategy): 전략 귀속 태그(진입 hook 이 signal.strategy_id/fire_mode 전달).
         # reconstructor 가 opener.strategy_id 를 CleanPosition 으로 carry → data_rollup by_strategy 집계.
         if strategy_id:
@@ -949,6 +960,7 @@ class TradeLogger:
         leverage: Optional[int] = None,
         trade_style: Optional[str] = None,
         entry_trade_style: Optional[str] = None,
+        entry_score: Optional[int] = None,
         strategy_id: str = "",
         source_engine: str = "",
         fire_mode: str = "",
@@ -1064,6 +1076,14 @@ class TradeLogger:
             # 태그를 별도 스탬프(exit 경로가 position.entry_trade_style.value 전달). 소비=Wave4 learn.
             if entry_trade_style:
                 entry["entry_trade_style"] = str(entry_trade_style)
+            # E5-잔여 (Wave3, 2026-07-12): 진입 시점 analysis_score 스탬프(신규 키·append-only·하위호환).
+            # opener/close 레코드로 버려지던 entry_score 를 지금부터 축적해 calibrate 재측정 데이터 확보.
+            # 소비=Wave4 재측정. 0=미채점도 유효(키 부재≠0). 상세=module log_trade 동일 주석.
+            if entry_score is not None:
+                try:
+                    entry["entry_score"] = int(entry_score)
+                except (TypeError, ValueError):
+                    pass
             # P3-2 (S5 by_strategy): 전략 귀속 태그(진입 hook 이 signal.strategy_id/fire_mode 전달).
             # reconstructor 가 opener.strategy_id 를 CleanPosition 으로 carry → data_rollup by_strategy 집계.
             if strategy_id:
