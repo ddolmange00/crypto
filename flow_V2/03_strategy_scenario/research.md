@@ -66,6 +66,7 @@ zone_scenario 6프로덕션+사본1+테스트3 · pipeline 2 · scenario_queue �
 경로: scan.py:649→…→signal_registry.py:19-24→adapters.py:59 `engine.evaluate()` **무방비**. 엔진 1개 raise → 그 심볼 후보 전멸(fail-closed). WS-scalp 경로는 coarse 격리 존재(loops.py:379-386) — **완전 무격리는 REST facade 한정**. **fix = adapters.py:65를 `EngineRegistry.safe_evaluate(engine, snapshot, logger=…)`로 교체(시그니처 정합 확인됨)**. 제약: test_entry_system_facade.py:331-346 문자열 pin(engine_registry import는 안전) · 거동 fail-closed→fail-soft 변경(더 많은 진입 = 북극성 정합) → 신설 테스트와 함께 교체.
 
 ### A-7. H-7 확정 (TP2 소유권 = 거동 변경, byte-identical 아님)
+> **⭐실측 정정(W2-S7 오프라인 검증, 2026-07-11)**: 아래 ②의 방향 예측("enqueue 앵커 이주 시 TP2 체계적으로 넓어짐")은 라이브 505 fire 실측으로 **반증** — 실제는 좁아짐 441/넓어짐 18/동일 46(long fire=touch-return이라 fire-mark≤enter1 → 구 앵커가 과확장). 신 enter1-앵커 = 보수 방향 + 구 앵커 불변식 위반 9건 제거 + sim/라이브 앵커 통일(F2 정합). §7-8④ 실증 사례. 교체 커밋 = 4ecc717.
 3중 결합: ①fire-time tp 재앵커(pipeline.py:455-457) 후 TP2 계산 — enqueue 동결과 충돌(tp2도 재앵커 필요) ②앵커 mark 차이: enqueue mark > fire mark(born_pct) → enqueue 이주 시 TP2 체계적으로 넓어짐(방향성 값 변경) ③test_scenario_fire.py:18/:35 하드핀 필파손. +simulator는 mark=enter1 호출(:1178)이라 백테 TP2 앵커가 이미 라이브와 미세 상이(F2 parity 재검 대상). **처방: ZoneScenario에 tp2 필드+재앵커 확장(I-16)+테스트·parity 동반 한 슬라이스, 오프라인 백테로 값-변경 방향 확인 후 교체.**
 
 ////
