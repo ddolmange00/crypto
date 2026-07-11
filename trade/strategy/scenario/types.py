@@ -95,6 +95,8 @@ class ZoneScenario:
     strategy_id: Optional[str] = None   # S2 전략층(2026-07-02): 소유 전략 귀속 키(§1.5)
     fire_mode: str = ""                 # "E"(엔진트리거·전략소유) | "R"(탐사) | "S"(합성, S7)
     consensus_size_mult: float = 1.0    # W2-S5(레버 #2): ρ̂-shrinkage 합의 사이즈 배수 carry(scan→fire→executor)
+    tp2: Optional[float] = None         # W2-S7(H-7): TP2 확장좌표 SSOT — enqueue 시 enter1 앵커로 산출(zone_scenario.compute_tp2),
+                                        #   refresh 재앵커 반영. None(구 큐 레코드/재시작 하위호환) = fire 가 fire-mark 앵커 폴백.
 
     def as_dict(self) -> dict:
         return asdict(self)

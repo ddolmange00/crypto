@@ -38,6 +38,23 @@ _TIGHT_SCENARIO_TYPES = frozenset({
     ST_BREAKOUT_RETEST_LONG, ST_SWEEP_RECLAIM_LONG, ST_SWEEP_RECLAIM_SHORT, ST_SUPPORT_BREAKDOWN_SHORT,
 })
 
+# W2-S7(H-7): TP2 = 구조 TP(다음 반대 zone) 너머 이 비율만큼 확장(추세 연장 여지). 보수.
+# 좌표 SSOT(zone_scenario)로 이관(구 scenario_fire._TP2_EXTENSION) — enqueue enter1 앵커 산출 + refresh 재앵커.
+_TP2_EXTENSION = 0.5
+
+
+def compute_tp2(tp: float, anchor: float, side: str) -> float:
+    """TP2 확장좌표 = tp ± _TP2_EXTENSION×|tp − anchor| (side 대칭).
+
+    anchor = 확장 기준점. **enqueue/refresh = enter1**(좌표 SSOT — 구조 기준, I-16 정합);
+    구 큐 레코드 fallback(fire.py)만 fire-mark. long: tp 위로 확장 / short: tp 아래로 확장.
+    """
+    tp = float(tp)
+    anchor = float(anchor)
+    if str(side or "").lower() == "long":
+        return tp + _TP2_EXTENSION * (tp - anchor)
+    return tp - _TP2_EXTENSION * (anchor - tp)
+
 
 def _sl_buffer_atr() -> float:
     """structural_sl = 최저/최고 진입 zone 너머 buffer×ATR (structural_stop _ATR_BUFFER 정합)."""
@@ -384,6 +401,7 @@ def _build_meanreversion(
         enter1=float(enter1),
         structural_sl=float(structural_sl),
         tp=float(tp),
+        tp2=compute_tp2(float(tp), float(enter1), side_l),   # W2-S7(H-7): TP2 좌표 SSOT(enter1 앵커=구조 기준)
         enter2=float(enter2) if enter2 is not None else None,
         density=density,
         room_sufficient=room_sufficient,
@@ -490,7 +508,9 @@ def refresh_fire_coords(rec: dict, mark: float, snapshot) -> Tuple[Optional[dict
                 _blk = min(overhead)
                 _nr = (_blk - enter1) / enter1 * 100.0
                 _pr = (frozen_tp - enter1) / enter1 * 100.0
-                return {"tp": _blk, "reanchor_margin": f"new_room={_nr:.3f}% planned={_pr:.3f}%"}, None
+                # W2-S7(H-7·I-16): tp2 도 재앵커 tp 기준 동일규칙(enter1 앵커) 재계산 → stale tp2 차단.
+                return {"tp": _blk, "tp2": compute_tp2(_blk, enter1, "long"),
+                        "reanchor_margin": f"new_room={_nr:.3f}% planned={_pr:.3f}%"}, None
         else:  # short (미러)
             if not any(float(z.hi) >= m for z in all_zones):
                 return None, "no_resistance"
@@ -500,10 +520,12 @@ def refresh_fire_coords(rec: dict, mark: float, snapshot) -> Tuple[Optional[dict
                 _blk = max(underfoot)
                 _nr = (enter1 - _blk) / enter1 * 100.0
                 _pr = (enter1 - frozen_tp) / enter1 * 100.0
-                return {"tp": _blk, "reanchor_margin": f"new_room={_nr:.3f}% planned={_pr:.3f}%"}, None
+                # W2-S7(H-7·I-16): tp2 도 재앵커 tp 기준 동일규칙(enter1 앵커, 미러) 재계산 → stale tp2 차단.
+                return {"tp": _blk, "tp2": compute_tp2(_blk, enter1, "short"),
+                        "reanchor_margin": f"new_room={_nr:.3f}% planned={_pr:.3f}%"}, None
         return None, None                        # 통과 → frozen 좌표 그대로 발주
     except Exception:  # noqa: BLE001 — G5 검증 자체 실패=fail-soft frozen 진행(과차단·crash 금지)
         return None, None
 
 
-__all__ = ["build_zone_scenario", "refresh_fire_coords"]
+__all__ = ["build_zone_scenario", "refresh_fire_coords", "compute_tp2"]

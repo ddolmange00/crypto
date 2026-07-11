@@ -74,7 +74,7 @@ trade/levels/
 
 - 순서 원칙: S1→S2는 연속(좌표 SSOT 이동), S3·S4는 병행 가능, S5는 S1 후 언제든, S6·S7 최후(S7은 S3의 trendline.py 선결).
 - **vwap/liquidation 소스의 전략 배선 지도(D10-ⓐ 후속)**: anchored VWAP → 기존 `VWAPReclaim`(세션 VWAP) 강화 또는 AVWAP reclaim 전략 신설, 청산 클러스터 → `LiquidationRecover`·`Tier1LiquidationReentry`의 레벨 컨텍스트 주입 — 기존 엔진 거동 변경이므로 Wave 2(전략층 개서) 슬라이스로 등록(여기서 배선 누락 금지).
-- **검수**: stops/basis는 review_priority(stop_loss_logic) — S5 후 `safety-reviewer`+`quant-reviewer` 2-lens REFUTE 필수, S0=0 확인. 전체 완료 시 `/deep-review` 권장.
+- **검수**: stops/basis는 review_priority(stop_loss_logic) — S5 후 `safety-auditor`+`quant-reviewer` 2-lens REFUTE 필수, S0=0 확인. 전체 완료 시 `/deep-review` 권장.
 - **봇 운영**: 각 슬라이스 커밋 후 봇 재시작 필요(import 경로 변경). 슬라이스 사이 시스템은 항상 온전(단일 거주).
 
 ## 4. DESIGN.md 규격 (대표님 요구 "열면 보이는 설계")

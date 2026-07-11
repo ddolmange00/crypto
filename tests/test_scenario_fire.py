@@ -5,17 +5,25 @@ rec → MARKET TradeSignal(구조 SL/TP) 변환 + 좌표 무결성 가드 검증
 from engine.execute.execution.scenario_fire import build_scenario_signal
 
 
-def _rec(side="long", sl=100.0, tp=110.0, engine="Breakdown", did="d1"):
-    return {"symbol": "ETHUSDT", "side": side, "structural_sl": sl, "tp": tp,
-            "engine": engine, "trade_style": "swing", "decision_id": did}
+def _rec(side="long", sl=100.0, tp=110.0, engine="Breakdown", did="d1", enter1=None, tp2=None):
+    r = {"symbol": "ETHUSDT", "side": side, "structural_sl": sl, "tp": tp,
+         "engine": engine, "trade_style": "swing", "decision_id": did}
+    if enter1 is not None:
+        r["enter1"] = enter1
+    if tp2 is not None:
+        r["tp2"] = tp2
+    return r
 
 
 def test_long_signal_built():
-    sig = build_scenario_signal(_rec("long", 100.0, 110.0), "leg1", mark=104.0)
+    # W2-S7(H-7): TP2 = 좌표 SSOT(rec.tp2, enqueue enter1 앵커) 직접 소비 — fire-mark 재계산 폐기.
+    #   tp2 = tp + 0.5×(tp − enter1) = 110 + 0.5×(110 − 102) = 114.0 (zone_scenario.compute_tp2 손계산).
+    sig = build_scenario_signal(_rec("long", 100.0, 110.0, enter1=102.0, tp2=114.0), "leg1", mark=104.0)
     assert sig is not None
     assert sig.side == "long" and sig.entry_price == 104.0
     assert sig.stop_loss == 100.0 and sig.take_profit_1 == 110.0
-    assert sig.take_profit_2 == 110.0 + 0.5 * (110.0 - 104.0)   # 113.0
+    assert sig.take_profit_2 == 114.0                          # enter1(102) 앵커 — carry 직접 소비
+    assert sig.stop_loss < sig.entry_price < sig.take_profit_1 <= sig.take_profit_2   # 좌표 불변식
     assert sig.engine_name == "ZoneScenario"       # source 분리(원 엔진은 reason/entry_factors)
     assert "Breakdown" in sig.reason               # 원 엔진 추적 가능
     assert any("Breakdown" in f for f in sig.entry_factors)
@@ -29,10 +37,25 @@ def test_long_signal_built():
 
 
 def test_short_signal_built():
-    sig = build_scenario_signal(_rec("short", sl=110.0, tp=100.0), "leg2", mark=106.0)
+    # W2-S7(H-7) 미러: tp2 = tp − 0.5×(enter1 − tp) = 100 − 0.5×(103 − 100) = 98.5 (enter1 앵커 carry).
+    sig = build_scenario_signal(_rec("short", sl=110.0, tp=100.0, enter1=103.0, tp2=98.5), "leg2", mark=106.0)
     assert sig is not None and sig.side == "short"
     assert sig.take_profit_1 < sig.entry_price < sig.stop_loss
-    assert sig.take_profit_2 == 100.0 - 0.5 * (106.0 - 100.0)   # 97.0
+    assert sig.take_profit_2 == 98.5                            # enter1(103) 앵커 — carry 직접 소비
+    assert sig.take_profit_2 < sig.take_profit_1               # 좌표 불변식(short: tp2 가 tp1 아래)
+
+
+def test_tp2_fallback_legacy_record_no_tp2():
+    """구 큐 레코드(tp2 키 부재 — 재시작 하위호환) → fire-mark 앵커 폴백(구 거동 보존).
+
+    W2-S7(H-7) 전 디스크에 남은 rec 은 tp2 가 없다 → compute_tp2(tp, mark, side) 폴백(구 scenario_fire 공식과 동치).
+    """
+    # long: tp2 = 110 + 0.5×(110 − 104) = 113.0 (fire-mark 104 앵커 폴백)
+    sig = build_scenario_signal(_rec("long", 100.0, 110.0), "leg1", mark=104.0)
+    assert sig.take_profit_2 == 110.0 + 0.5 * (110.0 - 104.0)   # 113.0
+    # short: tp2 = 100 − 0.5×(106 − 100) = 97.0 (fire-mark 106 앵커 폴백)
+    sig_s = build_scenario_signal(_rec("short", sl=110.0, tp=100.0), "leg2", mark=106.0)
+    assert sig_s.take_profit_2 == 100.0 - 0.5 * (106.0 - 100.0)  # 97.0
 
 
 def test_long_invalid_coords_none():

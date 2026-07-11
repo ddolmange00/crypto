@@ -454,7 +454,10 @@ def build_scenario_fire_callback(
                         return "skipped"
                     if _upd0 and _upd0.get("tp") is not None:
                         _old0 = rec.get("tp")
-                        rec = {**rec, "tp": float(_upd0["tp"])}   # 재앵커 사본(큐 원본 비파괴) → build_scenario_signal·thesis 일관
+                        _reanchor = {"tp": float(_upd0["tp"])}
+                        if _upd0.get("tp2") is not None:   # W2-S7(H-7·I-16): tp2 도 재앵커 반영(stale tp2 차단)
+                            _reanchor["tp2"] = float(_upd0["tp2"])
+                        rec = {**rec, **_reanchor}   # 재앵커 사본(큐 원본 비파괴) → build_scenario_signal·thesis 일관
                         try:
                             _je({"ts": _utc_iso(), "event": "fire_coords_reanchor",
                                  "scenario_id": rec.get("scenario_id", ""), "decision_id": rec.get("decision_id", ""),

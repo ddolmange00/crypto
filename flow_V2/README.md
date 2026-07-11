@@ -29,7 +29,7 @@ tags: [crypto, flow_v2, trade-rebuild, campaign, ssot]
 | 단계 | 백서 | trade/ 목적지 | 성격 | 상태 |
 |---|---|---|---|---|
 | **02_levels** | 02_levels.md | `trade/levels/` | **Wave 1** — 4폴더 산재 11모듈 단일화 + 빗각 전략 라이브 | 🟢 **완료**(2026-07-11, 8커밋 b9c076b~c48b761 · pytest 6306 EXIT=0 · deep-review 41에이전트 S0/S1=0 · 기록=`02_levels/result.md`) |
-| 03_strategy_scenario | 03_strategy_scenario.md | `trade/strategy/` | Wave 2 — 엔진 계약·mixing·9셀 매트릭스·시나리오 + 수익레버 #1·#2·#4 + 이관분(F-1·H-7·vwap/liq 배선) | 🟠 구현 중(/loop) — S1~S4 ✅(이주) · S5 ✅ e2c01b2(⭐레버#2 결합기) · **S6 ✅ 9aabb13(⭐레버#4 RangeBundle 라이브, roster 56 — 2-lens S0/S1=0·억제전파·1σ전제·N_eff할인)** / grok 검수 진행 → S7(H-7)·S8(⭐레버#1)·S9. ⚠️등록: style 3엔진·count-ladder 판정(페이퍼 성적 후)·RangeBundle 발화빈도 관찰(N_eff 보수화) |
+| 03_strategy_scenario | 03_strategy_scenario.md | `trade/strategy/` | Wave 2 — 엔진 계약·mixing·9셀 매트릭스·시나리오 + 수익레버 #1·#2·#4 + 이관분(F-1·H-7·vwap/liq 배선) | 🟠 구현 중(/loop) — S1~S4 ✅(이주) · S5 ✅ e2c01b2(⭐레버#2) · S6 ✅ 9aabb13+**ec8fc09(grok 3중검수 완결 — 임계 데드락 해소·ALPHA_Z 1.0 corrected-α 스케일)** / S7(H-7 TP2 소유권, 오프라인 검증 선행) 진행 → S8(⭐레버#1)·S9. ⚠️등록: style 3엔진·count-ladder 판정·RangeBundle 발화빈도(페이퍼 성적) |
 | 04_entry | 04_entry.md | `trade/entry/` | Wave 3 — EV·등급·사이징·OrderRequest seam | ⚪ 대기 |
 | 06_manage | 06_manage.md | `trade/manage/` | Wave 3 — 5초 관리 루프 | ⚪ 대기 |
 | 07_learn | 07_learn.md | `trade/learn/` | Wave 4 — 되먹임 (최중검수, learning-loop S0 규율) | ⚪ 대기 |

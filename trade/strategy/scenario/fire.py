@@ -22,10 +22,8 @@ from dataclasses import replace
 from engine.execute.entry.types import EntryPlan
 from trade.strategy.mixing import clamp_consensus_mult
 from trade.strategy.scenario.policy import scenario_min_sl_pct
+from trade.strategy.scenario.zone_scenario import compute_tp2
 from trade.strategy.engines.trend_pullback import TradeSignal
-
-# TP2 = 구조 TP(다음 반대 zone) 너머 이 비율만큼 확장(추세 연장 여지). 보수.
-_TP2_EXTENSION = 0.5
 
 
 def _scenario_entry_coid(rec: Dict[str, Any], leg: str) -> Optional[str]:
@@ -105,11 +103,19 @@ def build_scenario_signal(rec: Dict[str, Any], leg: str, mark: float) -> Optiona
     if side == "long":
         if not (sl < m < tp):
             return None
-        tp2 = tp + _TP2_EXTENSION * (tp - m)
     else:
         if not (tp < m < sl):
             return None
-        tp2 = tp - _TP2_EXTENSION * (m - tp)
+    # W2-S7(H-7): TP2 = 좌표 SSOT(ZoneScenario.tp2 — enqueue enter1 앵커, refresh 재앵커 반영) 직접 소비.
+    #   None(구 큐 레코드/재시작 하위호환 — tp2 키 없는 디스크 rec)만 fire-mark 앵커 폴백(구 거동, compute_tp2 SSOT).
+    _tp2_carry = rec.get("tp2")
+    if _tp2_carry is None:
+        tp2 = compute_tp2(tp, m, side)
+    else:
+        try:
+            tp2 = float(_tp2_carry)
+        except (TypeError, ValueError):
+            tp2 = compute_tp2(tp, m, side)   # corrupt carry → fire-mark 앵커 폴백(예외 전파 방지, _safe_* 패턴)
 
     # Phase S2 (2026-06-14 deep-review): fire-시점 최소 SL 거리 가드. 1-1b 가드는 enqueue-time enter1
     # 기준이고 stop_floor carve-out(1-1, zone=floor skip)으로 floor 도 안 타므로, fire mark 가 enter1 을

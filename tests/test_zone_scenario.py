@@ -62,8 +62,9 @@ def test_long_coords(monkeypatch):
     assert scn.enter2 == 95.0             # deeper support.hi
     assert scn.structural_sl == 93.0 - 0.5  # deeper.lo − 0.25×ATR(1h=2.0)
     assert scn.tp == 109.0                # resistance.lo
+    assert scn.tp2 == 109.0 + 0.5 * (109.0 - 100.0)   # W2-S7(H-7): tp2 = tp + 0.5×(tp − enter1) = 113.5
     assert scn.density == 3               # target.family_density(명시 매핑)
-    assert scn.structural_sl < scn.enter2 < scn.enter1 < scn.tp
+    assert scn.structural_sl < scn.enter2 < scn.enter1 < scn.tp <= scn.tp2
     assert isinstance(scn.room_fav_r, float) and scn.room_fav_r > 0
 
 
@@ -80,7 +81,8 @@ def test_short_coords(monkeypatch):
     assert scn.enter2 == 105.0           # deeper resistance.lo
     assert scn.structural_sl == 107.0 + 0.5  # deeper.hi + 0.25×2
     assert scn.tp == 92.0                # support.hi
-    assert scn.tp < scn.enter1 < scn.enter2 < scn.structural_sl
+    assert scn.tp2 == 92.0 - 0.5 * (100.0 - 92.0)   # W2-S7(H-7) 미러: tp2 = tp − 0.5×(enter1 − tp) = 88.0
+    assert scn.tp2 < scn.tp < scn.enter1 < scn.enter2 < scn.structural_sl
 
 
 def test_s2_enqueue_rr_gate_rejects_low_rr(monkeypatch):
@@ -465,6 +467,8 @@ def test_refresh_long_tp_room_blocked(monkeypatch):
     _u, _r = zs.refresh_fire_coords(_rec(tp=109.0), mark, _snap(mark))
     # 2026-06-21 재앵커: binary block 폐기 → 신규구조(min overhead=102)로 TP 정정(updates, skip 아님). RR=build_thesis D2.
     assert _r is None and _u is not None and _u["tp"] == 102.0
+    # W2-S7(H-7·I-16): tp2 도 재앵커 tp(102) 기준 enter1(100) 앵커 재계산 = 102 + 0.5×(102−100) = 103.0(stale 차단).
+    assert _u["tp2"] == 102.0 + 0.5 * (102.0 - 100.0)
 
 
 def test_refresh_long_tp_blocked_through_straddle(monkeypatch):
@@ -528,6 +532,8 @@ def test_refresh_short_tp_room_blocked(monkeypatch):
     _u, _r = zs.refresh_fire_coords(_rec(side="short", sl=104.0, tp=92.0), mark, _snap(mark))
     # 2026-06-21 재앵커: 신규구조(max underfoot=98)로 TP 정정(updates, skip 아님)
     assert _r is None and _u is not None and _u["tp"] == 98.0
+    # W2-S7(H-7·I-16) 미러: tp2 = 98 − 0.5×(enter1(100) − 98) = 97.0 (재앵커 tp 기준 stale 차단).
+    assert _u["tp2"] == 98.0 - 0.5 * (100.0 - 98.0)
 
 
 def test_refresh_srmap_none_frozen_proceed(monkeypatch):
