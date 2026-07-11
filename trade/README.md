@@ -1,0 +1,50 @@
+---
+type: code-map
+status: active
+updated: 2026-07-11
+tags: [crypto, trade, architecture, single-order-path, ssot]
+---
+
+# trade/ — 매매 시스템 본체 (whitepaper 목차의 물질화)
+
+> **이 트리의 규칙 하나:** 폴더 순서 = 매매 흐름 순서. 관측 → 레벨 → 전략/시나리오 → 진입 → 리스크 → 집행 → 관리 → 학습이 **하나의 주문 단일경로**로 흐르고, 각 폴더를 열면 그 단계의 설계(무엇을 입력받아 → 어떤 알고리즘으로 → 무엇을 내놓나)가 `DESIGN.md`와 파일 구조 자체로 보인다.
+> 설계 기준서 = `whitepaper/`(00~08). 캠페인 진행 기록 = `flow_V2/`. 이주 중에는 이 README의 이주 지도가 "지금 어디까지 trade/인가"의 SSOT다.
+
+## 조감도 (whitepaper 00 §2 — 단일 주문경로)
+
+```
+observe/    [틀]  시장·심볼 관측 → MarketSnapshot (단일 진입점, forming-drop)   = 백서 01
+levels/           가격 좌표 SSOT: 소스별 후보(1기준점=1파일) → 병합·강도 → SL/TP geometry = 백서 02
+strategy/         엔진(의견 생산자) → mixing(상관할인 결합) → 전략 매트릭스 → 시나리오 큐 = 백서 03
+entry/            EV·등급·사이징 → OrderRequest 조립 (⭐발주 seam 유일 조립점)   = 백서 04
+risk/       [틀]  evaluate_order = 발주 직전 유일 chokepoint · kill_switch     = 백서 05
+execute/    [틀]  broker.submit_order = 유일 발주 지점 (mainnet 3중 게이트)     = 백서 08
+manage/           5초 monitor: SL/TP·트레일·승격·부분청산 (SL no-retreat)      = 백서 06
+learn/            trade_log → net-R SSOT → attribution → prior 되먹임          = 백서 07
+infra/      [틀]  상태 영속·WS·notify·ops                                       = 백서 08
+```
+
+`[틀]` = 대표님 지정 고정 프레임 — 데이터 수집과 발주경로. 전략층이 그 사이에서 "무엇을 받아(contract) 어떻게 섞고(mixing) 어떤 리스크로(risk_budget) 신호를 내는지"를 소유한다. 안전코어(kill_switch·mainnet 게이트·chokepoint)는 개선 대상이 아니라 제약(byte-identical 이주만).
+
+## 서브패키지 계약
+
+- 각 서브패키지는 `DESIGN.md`(living 설계)를 갖는다 — **TF별 입력 → 알고리즘 → 출력** 표 + 파라미터의 근거(문헌/실측, 직관 하드코딩 금지) + 백서 해당 절 승계 링크. 이주 완료 순간 백서 Part 1/2를 승계·구체화하며, 구 `flow/<comp>/` 문서는 은퇴한다.
+- 가격 좌표는 `levels/`에서만 생산(소비처 로컬 재계산 금지). net-R은 `learn/` reconstructor에서만.
+- 불변식 I1~I8(백서 00 §4) — 실거래 절대 차단 · kill_switch 우회 금지 · 주문 단일경로 · regime=소프트 prior(방향 hard-veto 금지) · lookahead 금지 · 사이즈 증가=리스크 재통과 · SL no-retreat · 좌표 SSOT.
+- 이주 규칙(도리 B): 한 컴포넌트가 trade/로 오면 **같은 슬라이스에서 구 engine/ 경로 삭제** — 이중 거주 0, 이행 플래그 0.
+
+## 이주 지도 (현황 SSOT — 슬라이스 완료마다 갱신)
+
+| trade/ | 이주 원천 (engine/) | 상태 |
+|---|---|---|
+| `levels/` | observe/analysis/{sr_levels,key_levels,fibonacci,zone_score,exit_depth} · risk/risk/{stop_floor,tp_policy} · execute/execution/structural_stop · decide/signal/sl_basis_registry — primitives(find_swing·wilder_atr)는 Wave 5까지 engine 잔류(광범위 엔진 소비), zone_scenario는 Wave 2 소속 | 🟡 계획 완료(flow_V2/02_levels/plan.md S1~S6) |
+| `strategy/` | decide/signal/* · decide/scenario/* · config/strategies.py | ⚪ |
+| `entry/` | execute/execution/executor.py(진입부)·seq·sizing·grade | ⚪ |
+| `manage/` | manage/* (position_monitor 등) | ⚪ |
+| `learn/` | learn/* | ⚪ |
+| `observe/` | observe/scanner/* 등 수집 계층 | ⚪ |
+| `risk/` | risk/risk/{risk_engine,kill_switch,…} [byte-identical] | ⚪ |
+| `execute/` | execute/execution/{binance_virtual,paper_broker,…} [byte-identical] | ⚪ |
+| `infra/` | infra/* | ⚪ |
+
+> 현재 코드 이주 0건 — 라이브 시스템은 아직 전부 `engine/`이다. 이 문서는 골격 선언이며, 각 폴더·DESIGN.md는 해당 wave 슬라이스와 함께 생성된다(빈 스텁 사전 생성 금지).
