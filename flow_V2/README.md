@@ -28,7 +28,7 @@ tags: [crypto, flow_v2, trade-rebuild, campaign, ssot]
 
 | 단계 | 백서 | trade/ 목적지 | 성격 | 상태 |
 |---|---|---|---|---|
-| **02_levels** | 02_levels.md | `trade/levels/` | **Wave 1** — 4폴더 산재 11모듈 단일화 + 정점 개선 | 🟠 구현 중 — S1 ✅ cd0de62 · S2 ✅ 56b4d43 · S3 ✅ 97dc056 · **S7 ✅ 6a2e31f(빗각 전략 라이브, 2-lens S0=0)** · S4 ✅ b497c51(H-9 반증 반영 옵션 A) / S5 진행 → S6(문서+deep/indie-review) |
+| **02_levels** | 02_levels.md | `trade/levels/` | **Wave 1** — 4폴더 산재 11모듈 단일화 + 빗각 전략 라이브 | 🟢 **완료**(2026-07-11, 8커밋 b9c076b~c48b761 · pytest 6306 EXIT=0 · deep-review 41에이전트 S0/S1=0 · 기록=`02_levels/result.md`) |
 | 03_strategy_scenario | 03_strategy_scenario.md | `trade/strategy/` | Wave 2 — 엔진 계약·mixing·9셀 매트릭스·시나리오 | ⚪ 대기 |
 | 04_entry | 04_entry.md | `trade/entry/` | Wave 3 — EV·등급·사이징·OrderRequest seam | ⚪ 대기 |
 | 06_manage | 06_manage.md | `trade/manage/` | Wave 3 — 5초 관리 루프 | ⚪ 대기 |
