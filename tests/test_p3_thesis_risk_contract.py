@@ -61,7 +61,7 @@ def test_production_callers_use_thesis_and_risk_gate_paths():
     root = Path(__file__).resolve().parents[1]
     production_files = {
         "executor": root / "engine" / "execute" / "execution" / "executor.py",
-        "scenario_pipeline": root / "engine" / "decide" / "scenario" / "pipeline.py",
+        "scenario_pipeline": root / "trade" / "strategy" / "scenario" / "pipeline.py",
         "support_dip": root / "engine" / "decide" / "signal" / "support_dip_long_signal.py",
         "wyckoff_spring": root / "engine" / "decide" / "signal" / "wyckoff_spring_signal.py",
         "liquidation_recover": root / "engine" / "decide" / "signal" / "liquidation_recover.py",

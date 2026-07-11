@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.decide.scenario.types import (
+from trade.strategy.scenario.types import (
     ST_BREAKOUT_RETEST_LONG, ST_MEAN_REVERSION, ST_SUPPORT_BREAKDOWN_SHORT,
     ST_SWEEP_RECLAIM_LONG, ST_SWEEP_RECLAIM_SHORT, archetype_for_scenario_type,
 )

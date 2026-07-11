@@ -11,11 +11,11 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Optional
 
-from engine.observe.analysis.zone_scenario import build_zone_scenario
+from trade.strategy.scenario.zone_scenario import build_zone_scenario
 from engine.execute.execution.entry_pipeline import run_entry_gate_stages
-from engine.decide.scenario.scenario_queue import enqueue_scenario, is_scenario_entry_enabled
+from trade.strategy.scenario.queue import enqueue_scenario, is_scenario_entry_enabled
 
-logger = logging.getLogger("crypto.engine.decide.scenario.pipeline")
+logger = logging.getLogger("crypto.trade.strategy.scenario.pipeline")
 
 try:  # #3 계측(2026-06-28): enqueue funnel 텔레메트리(fail-soft·no-op 폴백 — enqueue 경로 절대 무영향)
     from engine.decide.signal.score_funnel import record_funnel as _record_funnel
@@ -159,10 +159,10 @@ def evaluate_scenario_fire_prechecks(
         return ScenarioFirePrecheckResult("skipped", None)
 
     if journal_event_fn is None:
-        from engine.decide.scenario.scenario_queue import journal_event as journal_event_fn
+        from trade.strategy.scenario.queue import journal_event as journal_event_fn
 
     if refresh_fire_coords_fn is None:
-        from engine.observe.analysis.zone_scenario import refresh_fire_coords as refresh_fire_coords_fn
+        from trade.strategy.scenario.zone_scenario import refresh_fire_coords as refresh_fire_coords_fn
 
     try:
         # fire-time 좌표 검증: free-fall=skip. tp 재앵커(updates)는 _fire 가 build_scenario_signal *전* 처리
@@ -423,7 +423,7 @@ def build_scenario_fire_callback(
 ):
     """Build the scenario_queue fire callback used by the watcher pass."""
     if build_scenario_signal_fn is None:
-        from engine.decide.scenario.scenario_fire import build_scenario_signal as build_scenario_signal_fn
+        from trade.strategy.scenario.fire import build_scenario_signal as build_scenario_signal_fn
 
     def _fire(rec, leg, mark):
         # deep-review S2 (demote-lost-on-revert): 원본 큐 rec 참조 보관 — strategy 재판정 강등을
@@ -438,8 +438,8 @@ def build_scenario_fire_callback(
             _snap0 = fire_context.snapshot_for(rec.get("symbol", ""))
             if _snap0 is not None:
                 try:
-                    from engine.observe.analysis.zone_scenario import refresh_fire_coords as _rfc
-                    from engine.decide.scenario.scenario_queue import journal_event as _je
+                    from trade.strategy.scenario.zone_scenario import refresh_fire_coords as _rfc
+                    from trade.strategy.scenario.queue import journal_event as _je
                     _upd0, _skip0 = _rfc(rec, float(mark), _snap0)
                     if _skip0:
                         try:
@@ -532,7 +532,7 @@ def build_scenario_fire_callback(
                             pass
                     if (_sid1, _fm1) != (rec.get("strategy_id"), rec.get("fire_mode")):
                         try:
-                            from engine.decide.scenario.scenario_queue import journal_event as _je1
+                            from trade.strategy.scenario.queue import journal_event as _je1
                             _je1({"ts": _utc_iso(), "event": "strategy_reresolve",
                                   "scenario_id": rec.get("scenario_id", ""), "decision_id": rec.get("decision_id", ""),
                                   "symbol": rec.get("symbol", ""), "side": rec.get("side", ""), "leg": leg,
@@ -604,7 +604,7 @@ def build_scenario_fire_callback_if_enabled(
 ):
     """Return a scenario fire callback when scenario execution is enabled."""
     if execute_enabled_fn is None:
-        from engine.decide.scenario.scenario_queue import is_scenario_execute_enabled as execute_enabled_fn
+        from trade.strategy.scenario.queue import is_scenario_execute_enabled as execute_enabled_fn
     if not execute_enabled_fn():
         return None
     return build_scenario_fire_callback(
@@ -640,7 +640,7 @@ def run_scenario_watcher_pass(
 ) -> int:
     """Run scenario_queue one-pass evaluation and log transition summary."""
     if evaluate_pass_fn is None:
-        from engine.decide.scenario.scenario_queue import evaluate_scenario_pass as evaluate_pass_fn
+        from trade.strategy.scenario.queue import evaluate_scenario_pass as evaluate_pass_fn
 
     transitions = evaluate_pass_fn(
         lambda symbol: marks.get(symbol),

@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Optional, Sequence, Tuple
 
 # scenario_type 상수(라우팅 일치 비교용) — types.py SSOT 재사용.
-from engine.decide.scenario.types import (
+from trade.strategy.scenario.types import (
     ST_MEAN_REVERSION,
     ST_BREAKOUT_RETEST_LONG,
     ST_SUPPORT_BREAKDOWN_SHORT,

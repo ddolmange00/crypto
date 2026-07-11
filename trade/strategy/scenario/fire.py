@@ -1,6 +1,7 @@
-"""engine/decide/scenario/scenario_fire.py — zone scenario 실발주 어댑터 (Phase 6, 2026-06-13 재설계).
+"""trade/strategy/scenario/fire.py — zone scenario 실발주 어댑터 (Phase 6, 2026-06-13 재설계).
 
 [2026-06-17 P5] engine/execute/execution/ → engine/decide/scenario/ 이동(구 경로=re-export wrapper).
+[Wave 2 S1 2026-07-11] engine/decide/scenario/scenario_fire.py → trade/strategy/scenario/fire.py 이주(로직 무변경).
 
 
 born_pct 97%(진입이 last.close=끝물에 발생) 근본치료. scenario_queue 가 가격이 zone 좌표(enter1/
@@ -19,7 +20,7 @@ from typing import Any, Dict, Optional
 
 from dataclasses import replace
 from engine.execute.entry.types import EntryPlan
-from engine.decide.scenario.policy import scenario_min_sl_pct
+from trade.strategy.scenario.policy import scenario_min_sl_pct
 from engine.decide.signal.trend_pullback import TradeSignal
 
 # TP2 = 구조 TP(다음 반대 zone) 너머 이 비율만큼 확장(추세 연장 여지). 보수.

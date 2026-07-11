@@ -203,7 +203,7 @@ def build_ladder_plan(
     # leg1 2배위험 구조상 불가). 메모리 fill≈0 교훈: 초기진입은 §a 등급이 판정 — 여기선 *나쁜 추가만*
     # 막고 단일진입은 유지(진입 봉쇄 아님). B3·B4 둘 다 충족해야 leg2 발주(RR 게이트는 평단이 SL 에
     # 붙어 분모↓로 RR 이 *커지는* 경우를 못 잡으므로 B4 거리가드가 별도 필수).
-    from engine.decide.scenario.policy import scenario_min_sl_pct
+    from trade.strategy.scenario.policy import scenario_min_sl_pct
     from engine.execute.execution.blended_avg_rr_gate import (
         blended_avg_entry, passes_blended_rr_gate,
     )

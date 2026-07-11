@@ -1,7 +1,8 @@
-"""engine/decide/scenario/scenario_queue.py — Zone 시나리오 진입 backbone (P0, observe·2026-06-12).
+"""trade/strategy/scenario/queue.py — Zone 시나리오 진입 backbone (P0, observe·2026-06-12).
 
 [2026-06-17 P5] engine/execute/execution/ → engine/decide/scenario/ 이동(구 경로=re-export wrapper).
-상태/저널 파일 경로는 Path(__file__).parents[3]=프로젝트 루트(2026-06-19 7계층 nesting 후 깊이 3).
+[Wave 2 S1 2026-07-11] engine/decide/scenario/scenario_queue.py → trade/strategy/scenario/queue.py 이주(로직 무변경).
+상태/저널 파일 경로는 config.settings.PROJECT_ROOT 앵커(파일 위치 무관 — 이주해도 큐 레코드 그대로 read).
 
 
 ZONE_SCENARIO_OVERHAUL §5 P0. 즉발 신호(엔진 evaluate→같은 봉 발주)를 폐기하고, 진입을
@@ -45,7 +46,7 @@ from config.settings import PROJECT_ROOT, Settings  # 경로 SSOT (DATA_LAYER_AU
 # 시나리오 계약 re-export 허브(decide 층 SSOT) — ST_*/BROKEN/RETESTING/RECLAIMED 는 모듈 내 직접 사용은
 # 없어도 **re-export 계약**(test_scenario_contract_boundary 가 강제: 소비자는 execution 이 아닌 여기서 import).
 # "미사용 import" 로 보여도 제거 금지(P4 2026-06-21 회귀로 확인). S2 sweep-reclaim 착수 시 본체에서 사용.
-from engine.decide.scenario.types import (
+from trade.strategy.scenario.types import (
     ABORT,
     APPROACH_CONFIRM,
     BROKEN,

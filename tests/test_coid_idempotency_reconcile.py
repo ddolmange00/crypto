@@ -32,7 +32,7 @@ from engine.execute.execution.order_query import (
     normalize_order_response,
     error_result,
 )
-from engine.decide.scenario.scenario_fire import (
+from trade.strategy.scenario.fire import (
     _scenario_entry_coid,
     build_scenario_signal,
 )

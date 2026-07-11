@@ -1,7 +1,7 @@
 import logging
 import types
 
-from engine.decide.scenario.pipeline import (
+from trade.strategy.scenario.pipeline import (
     ScenarioFireContext,
     ScenarioFireOrderResult,
     ScenarioFirePrecheckResult,
@@ -780,8 +780,8 @@ class _S3Phase:
 
 
 def _s3_fire_harness(monkeypatch, snapshot, captured, journal):
-    import engine.observe.analysis.zone_scenario as zs
-    import engine.decide.scenario.scenario_queue as sq
+    import trade.strategy.scenario.zone_scenario as zs
+    import trade.strategy.scenario.queue as sq
     monkeypatch.setattr(zs, "refresh_fire_coords", lambda rec, mark, snap: ({}, None))
     monkeypatch.setattr(sq, "journal_event", journal.append)
     signal = types.SimpleNamespace(symbol="ETHUSDT", side="long")

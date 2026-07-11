@@ -1,10 +1,10 @@
 import ast
 import inspect
 
-from engine.observe.analysis import zone_scenario
+from trade.strategy.scenario import zone_scenario
 from engine.execute.execution import scenario_queue
 from engine.execute.execution import scenario_fire
-from engine.decide.scenario import types as scenario_types
+from trade.strategy.scenario import types as scenario_types
 
 
 def test_zone_scenario_uses_scenario_contract_not_execution_queue():
@@ -33,10 +33,10 @@ def test_zone_scenario_uses_scenario_contract_not_execution_queue():
     assert scenario_queue.ST_MEAN_REVERSION == scenario_types.ST_MEAN_REVERSION
 
 
-def test_scenario_fire_uses_neutral_policy_not_analysis_internals():
+def test_scenario_fire_uses_neutral_policy_not_zone_scenario_internals():
     source = inspect.getsource(scenario_fire)
 
-    assert "from engine.observe.analysis.zone_scenario import _min_sl_pct" not in source
+    assert "from trade.strategy.scenario.zone_scenario import _min_sl_pct" not in source
 
 
 def test_zone_scenario_no_longer_exports_enqueue_wrapper():

@@ -91,7 +91,7 @@ def test_entry_paths_route_through_execute_signal():
         "bot_scan.py": "scan core (→_maybe_scenario_pass→scenario 게이트)",  # P8 Tier5b: scan core 이동
         "engine/execute/execution/tier1_dispatcher.py": "Tier1 fast-path",  # P6: signal→execution 이동
         "main.py": "--once CLI",
-        "engine/decide/scenario/scenario_fire.py": "zone scenario",  # P5: execution→scenario 이동
+        "trade/strategy/scenario/fire.py": "zone scenario",  # Wave 2 S1: decide/scenario→trade/strategy/scenario 이주
     }
     # scan core 는 _maybe_scenario_pass 로 scenario 게이트(→build_scenario_signal/execute_signal)를 경유한다.
     for rel, desc in paths.items():

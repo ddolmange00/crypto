@@ -108,7 +108,7 @@ def test_engine_profile_emits_zstr_strength_via_cluster_ssot():
 
 def test_carry_into_zone_scenario_and_thesis():
     # ZoneScenario 에 entry_evidence/analysis_score_raw 필드 존재 + as_dict 자동영속
-    from engine.decide.scenario.types import ZoneScenario
+    from trade.strategy.scenario.types import ZoneScenario
     z = ZoneScenario(symbol="X", side="long", engine="E", enqueue_ts="t", target_lo=99.0,
                      target_hi=100.0, atr=1.0, enter1=99.5, structural_sl=98.0, tp=102.0,
                      entry_evidence=1.23, analysis_score=72, analysis_score_raw=68)

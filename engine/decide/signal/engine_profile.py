@@ -880,7 +880,7 @@ def _build_decision_context(
                 ):
                     try:
                         from engine.decide.signal.scenario_classifier import classify_scenario
-                        from engine.observe.analysis.zone_scenario import _route_scenario_type
+                        from trade.strategy.scenario.zone_scenario import _route_scenario_type
                         _tz = _sup if side == "long" else _res
                         _c15 = _g("candles_15m") or ()
                         if _tz is not None and _c15:
@@ -1086,7 +1086,7 @@ def _build_decision_context(
         "CRYPTO_ZONE_SCENARIO_OBSERVE_ENABLED", "1"
     ).strip().lower() not in ("0", "false", "no", "off", "")):
         try:
-            from engine.observe.analysis.zone_scenario import build_zone_scenario
+            from trade.strategy.scenario.zone_scenario import build_zone_scenario
             # B3b(S2): 실 trade_style 전달 — scalp 기본 시 DAY/SWING 진입의 zs_* observe 가 scalp TF
             # 좌표로 오염되던 것 교정. 미상 시 enqueue 경로(:1088)와 동일 'scalp' 폴백.
             _zs = build_zone_scenario(snapshot, side, engine, trade_style=trade_style or "scalp")
@@ -1405,7 +1405,7 @@ def build_entry_decision(
     # [15단계맵 P1 봉합 2026-06-15] 커플링 해소: bot.py 가 build_entry_decision 을 *로깅 플래그와 무관하게
     # 항상* 호출하도록 디커플(enqueue=진입 메커니즘, 로깅 플래그는 _ed_log 만 게이트). =0 시 진입 멎던 버그 제거.
     try:
-        from engine.decide.scenario.pipeline import maybe_enqueue_scenario
+        from trade.strategy.scenario.pipeline import maybe_enqueue_scenario
         _carry = {
             "conviction": conviction,
             "entry_evidence": _entry_evidence,   # ④-D′ 진단/귀속 carry(부차 — 실채널은 analysis_score tilt)

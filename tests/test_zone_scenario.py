@@ -1,4 +1,4 @@
-"""ENTRY_CORE_REBUILD B2 — zone_scenario planner (engine/observe/analysis/zone_scenario.py).
+"""ENTRY_CORE_REBUILD B2 — zone_scenario planner (trade/strategy/scenario/zone_scenario.py).
 
 진입좌표 생산자가 sr_levels(TF-aware strength-graded S/R)를 소비. 핀:
  · enter1/enter2/sl/tp = style TF S/R band 경계(long/short 대칭) · 불변(sl<enter1<tp) · room(B3 duck-type)
@@ -8,7 +8,7 @@
 import types
 from collections import defaultdict
 
-import engine.observe.analysis.zone_scenario as zs
+import trade.strategy.scenario.zone_scenario as zs
 from trade.levels.model import GradedZone, SRLevelMap, StyleSR, TFLevels
 
 

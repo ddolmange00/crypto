@@ -64,10 +64,10 @@ from engine.time_utils import KST as _KST
 # 함수(planner/state-machine/fire adapter)를 그대로 import 재사용(라이브 코드 무변경). _next_state·
 # _ttl_min 은 module-private 이나 상태전이/TTL SSOT 라 재사용(lead 설계 — 백테가 별도 상태머신을
 # 신설하면 이원화). 캔들 클록으로 elapsed/state_elapsed 를 주입해 벽시계 대신 봉 timestamp 만 사용.
-from engine.observe.analysis.zone_scenario import build_zone_scenario
-from engine.decide.scenario.scenario_fire import build_scenario_signal
-from engine.decide.scenario.scenario_queue import _next_state, _ttl_min
-from engine.decide.scenario.types import (
+from trade.strategy.scenario.zone_scenario import build_zone_scenario
+from trade.strategy.scenario.fire import build_scenario_signal
+from trade.strategy.scenario.queue import _next_state, _ttl_min
+from trade.strategy.scenario.types import (
     ABORT,
     APPROACH_CONFIRM,
     ENTER_1,

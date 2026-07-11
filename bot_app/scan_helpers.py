@@ -578,7 +578,7 @@ def _maybe_scenario_pass(snapshots: List[Any], settings: Any, *, bias: Any = Non
         # ⚠️ executor.execute_signal **full-gate 경유**(kill/duplicate/fee_edge/SEQ/risk) — risk_submit
         # 직행 금지. broker=paper/binance_virtual(mainnet 누수 0).
         from engine.risk.risk.risk_engine import RiskContext as _RC
-        from engine.decide.scenario.pipeline import run_scenario_runtime_pass
+        from trade.strategy.scenario.pipeline import run_scenario_runtime_pass
 
         def _increment_scenario_execution_count():
             with _state_lock:

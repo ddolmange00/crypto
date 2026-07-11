@@ -12,7 +12,7 @@ from engine.decide.signal.scenario_classifier import (
     ScenarioClass,
     classify_scenario,
 )
-from engine.decide.scenario.types import (
+from trade.strategy.scenario.types import (
     ST_MEAN_REVERSION,
     ST_SWEEP_RECLAIM_LONG,
     ST_SUPPORT_BREAKDOWN_SHORT,

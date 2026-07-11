@@ -1023,7 +1023,7 @@ class Executor:
         # (fail-soft — 관측 산출이 진입을 절대 막지 않음). 좌표=B2 band 경계(ATR 아님, 주인님 비전).
         if scenario_coord_observe_enabled():
             try:
-                from engine.observe.analysis.zone_scenario import build_zone_scenario
+                from trade.strategy.scenario.zone_scenario import build_zone_scenario
                 # B3b(S2): 실 trade_style 전달 — scalp 기본 시 DAY/SWING 의 Position structural metadata 가
                 # scalp TF 좌표로 오염되던 것 교정(observe 전용, 주문/SL/사이징 무관).
                 _scn = build_zone_scenario(

@@ -154,14 +154,14 @@ def test_unexpired_resting_still_fills_after_restore(tmp_path):
 
 # ── ⑤ R-3: 유일 큐잉 경로 예외 시 무음 삼킴 대신 warning 로깅(거동 fail-soft 불변) ──
 def test_r3_maybe_enqueue_scenario_logs_on_exception(monkeypatch, caplog):
-    import engine.decide.scenario.pipeline as _pipe
+    import trade.strategy.scenario.pipeline as _pipe
 
     def _boom(*_a, **_k):
         raise RuntimeError("injected boom")
 
     monkeypatch.setattr(_pipe, "build_zone_scenario", _boom)
     snap = _types.SimpleNamespace(symbol="BTCUSDT")
-    with caplog.at_level(logging.WARNING, logger="crypto.engine.decide.scenario.pipeline"):
+    with caplog.at_level(logging.WARNING, logger="crypto.trade.strategy.scenario.pipeline"):
         res = _pipe.maybe_enqueue_scenario(snap, "long", "trend_pullback")
     assert res is None                                 # fail-soft 거동 불변(예외 삼킴 유지)
     assert "build/enqueue failed" in caplog.text       # 무음 삼킴 제거 pin

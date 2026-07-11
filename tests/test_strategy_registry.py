@@ -18,16 +18,16 @@ def test_roster_consistency():
         assert s.engines <= roster, f"{sid}: 미상 엔진 {sorted(s.engines - roster)}"
 
 
-def test_breakout_copy_matches_source():
-    """전략B 엔진셋 사본 ≡ zone_scenario 원본 (drift 차단)."""
-    from engine.observe.analysis.zone_scenario import _BREAKOUT_RETEST_ENGINES
+def test_breakout_engine_names_import_from_source():
+    """전략B 엔진셋 = zone_scenario 원본 import (W2-S1 사본 폐지 — 동일 객체 identity 로 SSOT 단일화 검증)."""
+    from trade.strategy.scenario.zone_scenario import _BREAKOUT_RETEST_ENGINES
     from config.strategies import _BREAKOUT_RETEST_ENGINE_NAMES
-    assert _BREAKOUT_RETEST_ENGINE_NAMES == _BREAKOUT_RETEST_ENGINES
+    assert _BREAKOUT_RETEST_ENGINE_NAMES is _BREAKOUT_RETEST_ENGINES   # 사본 아닌 import(동일 frozenset)
 
 
 def test_sweep_split_union_matches_source():
-    """전략S swing/scalp 2분할 사본의 합집합 ≡ zone_scenario 원본 (drift 차단 + 분할 무손실)."""
-    from engine.observe.analysis.zone_scenario import _SWEEP_RECLAIM_ENGINES
+    """전략S swing/scalp 2분할(strategies 소유)의 합집합 ≡ zone_scenario 원본 (drift 차단 + 분할 무손실)."""
+    from trade.strategy.scenario.zone_scenario import _SWEEP_RECLAIM_ENGINES
     from config.strategies import _SWEEP_SWING_ENGINE_NAMES, _SWEEP_SCALP_ENGINE_NAMES
     assert (_SWEEP_SWING_ENGINE_NAMES | _SWEEP_SCALP_ENGINE_NAMES) == _SWEEP_RECLAIM_ENGINES
     assert not (_SWEEP_SWING_ENGINE_NAMES & _SWEEP_SCALP_ENGINE_NAMES)  # 겹침 0 (한 엔진=한 전략)
@@ -192,7 +192,7 @@ def test_resolve_owner_empty_registry_parity(monkeypatch):
 
 def test_scenario_signal_carries_strategy_tags():
     """S3-⑤: build_scenario_signal 이 rec 태그를 TradeSignal 로 carry(미태깅=''(parity))."""
-    from engine.decide.scenario.scenario_fire import build_scenario_signal
+    from trade.strategy.scenario.fire import build_scenario_signal
     rec = {"symbol": "BTCUSDT", "side": "long", "engine": "TrendPullback",
            "structural_sl": 95.0, "tp": 110.0, "trade_style": "swing",
            "decision_id": "d1", "analysis_score": 70,
@@ -207,7 +207,7 @@ def test_scenario_signal_carries_strategy_tags():
 
 def test_zone_scenario_carries_strategy_tags():
     """S2 배선: carry의 strategy_id/fire_mode가 ZoneScenario 계약에 보존(구 레코드 하위호환 default)."""
-    from engine.decide.scenario.types import ZoneScenario
+    from trade.strategy.scenario.types import ZoneScenario
     sc = ZoneScenario(symbol="BTCUSDT", side="long", engine="TrendPullback", enqueue_ts="",
                       target_lo=1.0, target_hi=2.0, atr=0.1, enter1=2.0,
                       structural_sl=1.5, tp=3.0,
@@ -222,8 +222,8 @@ def test_zone_scenario_carries_strategy_tags():
 
 # ── S4 (§5.6): entry_condition 판정기 + 어휘 + validate 확장 ─────────────────────
 def test_scenario_type_vocab_matches_source():
-    """_VALID_SCENARIO_TYPES 사본 ≡ decide/scenario/types.py ST_* 원본 (drift 차단)."""
-    from engine.decide.scenario import types as st
+    """_VALID_SCENARIO_TYPES 사본 ≡ trade/strategy/scenario/types.py ST_* 원본 (drift 차단)."""
+    from trade.strategy.scenario import types as st
     from config.strategies import _VALID_SCENARIO_TYPES
     origin = {
         st.ST_MEAN_REVERSION, st.ST_BREAKOUT_RETEST_LONG, st.ST_SUPPORT_BREAKDOWN_SHORT,

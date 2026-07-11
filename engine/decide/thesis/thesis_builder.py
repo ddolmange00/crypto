@@ -24,7 +24,7 @@ SOFT(approach_panic)는 차단 대신 score_penalty 로 강등 → executor clas
 
 임계 원칙(0-A): 새 직관 임계 금지 — 전부 기존 캘리브값 재사용(SEQ RR SSOT·regime momentum 셀 버킷).
 
-S3: fire-시점 veto **배선됨**(행동변경 키스톤). **배선 위치 = `engine/decide/scenario/pipeline.py:187`
+S3: fire-시점 veto **배선됨**(행동변경 키스톤). **배선 위치 = `trade/strategy/scenario/pipeline.py`
 `evaluate_scenario_fire_prechecks`**(2026-06-16 bot.py→pipeline 이전, bot.py 직접참조 0). execute *전*
 build_thesis 호출 → is_valid=False 면 "blocked" 반환 → scenario_queue 가 leg revert+retry(무발주). 모든
 disqualifier 는 fire-시점 fresh(stale carry veto 0). recompute/게이트 예외는 전부 fail-soft(over-block·

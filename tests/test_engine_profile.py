@@ -269,7 +269,7 @@ def test_build_entry_decision_reuses_existing_decision_id():
 def test_build_entry_decision_carries_decision_scalars(monkeypatch):
     """Phase 1.5 S2 (ADA 처방 키스톤·learning_loop): build_entry_decision 이 decision-time 스칼라
     (conviction/n_bases/analysis_score/regime_verdict/elig/btc)를 carry 로 maybe_enqueue_scenario 에 전파."""
-    import engine.decide.scenario.pipeline as scenario_pipeline
+    import trade.strategy.scenario.pipeline as scenario_pipeline
     captured = {}
 
     def _capture(snapshot, side, engine, *, decision_id="", trade_style="scalp", carry=None):

@@ -1,4 +1,6 @@
-"""engine/observe/analysis/zone_scenario.py — P1: zone 시나리오 planner (순수, 2026-06-12).
+"""trade/strategy/scenario/zone_scenario.py — P1: zone 시나리오 planner (순수, 2026-06-12).
+
+[Wave 2 S1 2026-07-11] engine/observe/analysis/ → trade/strategy/scenario/ 이주(로직 무변경).
 
 ZONE_SCENARIO_OVERHAUL §5 P1. 엔진이 *방향(side)* 만 주면, **B2 ConfluenceZoneMap 의 가격 band
 경계에서 진입 시나리오 좌표(enter1·enter2·structural_sl·tp)를 산출**한다(ATR 배수 아님 — 주인님 비전).
@@ -21,8 +23,8 @@ import os
 from typing import Optional, Tuple
 
 from trade.levels.api import build_sr_map, select_style_sr
-from engine.decide.scenario.policy import scenario_min_sl_pct
-from engine.decide.scenario.types import (
+from trade.strategy.scenario.policy import scenario_min_sl_pct
+from trade.strategy.scenario.types import (
     ST_BREAKOUT_RETEST_LONG,
     ST_MEAN_REVERSION,
     ST_SUPPORT_BREAKDOWN_SHORT,

@@ -105,19 +105,16 @@ class StrategySpec:
 
 
 # ── 초기 로스터 (STRATEGY_LAYER_DESIGN §3 — 냉정진단 데이터가 정한 구성) ──────
-_BREAKOUT_RETEST_ENGINE_NAMES = frozenset({
-    # SSOT = engine/observe/analysis/zone_scenario.py `_BREAKOUT_RETEST_ENGINES` (S1 시점 사본 —
-    # zone_scenario 는 Wave 2 소속이라 아직 engine/ 잔류, trade/levels 로 미이주. drift 는
-    # tests/test_strategy_registry.py 가 원본 대조로 차단)
-    "DonchianVolumeBreakout", "SessionRangeBreakout", "RangeBreakout",
-    "AscendingTriangle", "SymmetricalTriangle",
-    "BullFlag", "FallingWedge", "CupAndHandle",
-    "DoubleBottom", "InverseHeadAndShoulders",
-})
+# 엔진셋 SSOT = trade/strategy/scenario/zone_scenario.py `_BREAKOUT_RETEST_ENGINES`
+# (Wave 2 S1 이주 완료 — 수동 사본 폐기, import 전환. strategies→zone_scenario 단방향, 순환 없음).
+# drift 는 tests/test_strategy_registry.py 가 원본 identity 대조로 차단.
+from trade.strategy.scenario.zone_scenario import (
+    _BREAKOUT_RETEST_ENGINES as _BREAKOUT_RETEST_ENGINE_NAMES,
+)
 # 스윕/거짓돌파 반전 = style 로 2분할(swing 구조적 vs scalp 청산). style 은 엔진(신호)이 소유하므로
 # 전략도 style 별로 갈라, 미래 manage_policy 주입 시 swing 관리가 scalp 엔진에 걸리는 꼬임을 예방.
-# 합집합 SSOT = engine/observe/analysis/zone_scenario.py `_SWEEP_RECLAIM_ENGINES`(AlBrooks/MaxPain
-# carve-out 제외; zone_scenario 는 Wave 2 소속 — engine/ 잔류). drift 는
+# 합집합 SSOT = trade/strategy/scenario/zone_scenario.py `_SWEEP_RECLAIM_ENGINES`(AlBrooks/MaxPain
+# carve-out 제외; swing/scalp 분할은 strategies 소유). drift 는
 # tests/test_strategy_registry.py 가 (swing ∪ scalp) == 원본 대조.
 _SWEEP_SWING_ENGINE_NAMES = frozenset({
     "WyckoffSpring", "WyckoffUTAD", "HTFSwingFailure",
@@ -146,7 +143,7 @@ STRATEGIES: Dict[str, StrategySpec] = {
         ),
         trade_style="day",
         # S4: zone_scenario ST_* 실어휘로 교정(구 "breakout-retest"/"breakdown-short" 는 어떤 rec
-        # scenario_type 과도 매치 불가 = 선언 무효였음). SSOT = engine/decide/scenario/types.py.
+        # scenario_type 과도 매치 불가 = 선언 무효였음). SSOT = trade/strategy/scenario/types.py.
         entry_condition=EntryCond(scenario_types=frozenset({
             "breakout_retest_long", "support_breakdown_short",
         })),
@@ -292,7 +289,7 @@ def regime_condition_met(cond: RegimeCond, ctx: RegimeCtx) -> Tuple[bool, Tuple[
 
 
 # ── S4: entry_condition 판정 (STRATEGY_LAYER_DESIGN §5.6) ────────────────────
-# 어휘 사본 — SSOT = engine/decide/scenario/types.py ST_* (drift 는 tests/test_strategy_registry.py
+# 어휘 사본 — SSOT = trade/strategy/scenario/types.py ST_* (drift 는 tests/test_strategy_registry.py
 # 가 원본 대조). ""(ST_MEAN_REVERSION)는 legacy MR 라벨 — 선언 가능 어휘에 포함.
 _VALID_SCENARIO_TYPES = frozenset({
     "",  # ST_MEAN_REVERSION (legacy MR 기하)
