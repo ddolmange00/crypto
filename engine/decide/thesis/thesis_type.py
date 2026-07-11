@@ -113,6 +113,9 @@ ENGINE_THESIS: dict = {
     "SpotPerpCVD": ThesisType.RANGE_REVERSAL,          # spot/perp CVD divergence fade
     "Tier1FundingCliff": ThesisType.RANGE_REVERSAL,    # 정산 직전 펀딩 극단 fade
     "Tier1OBIExtreme": ThesisType.RANGE_REVERSAL,      # 오더북 imbalance 극단 fade
+    "RangeBundle": ThesisType.RANGE_REVERSAL,          # W2-S6: fade family(8엔진) 복합 z-알파 번들 —
+                                                       #  레인지 ARM 게이트(ADX<20∧Hurst<0.45) + 중앙(VWAP)
+                                                       #  회귀 fade = 극단 평균회귀 계열(구성원 전건 RANGE_REVERSAL).
 }
 
 

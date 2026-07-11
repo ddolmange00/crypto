@@ -15,7 +15,7 @@ def test_classify_paths_routes_execution_and_prompt_work():
     assert result["backtest_required"] is True
     assert result["safety_review_required"] is True
     assert result["prompt_audit_required"] is True
-    assert "Execution/Safety Reviewer" in result["required_roles"]
+    assert "Execution/Safety Auditor" in result["required_roles"]
     assert "Documentation Curator" in result["required_roles"]
 
 
@@ -48,7 +48,7 @@ def test_task_packet_includes_roles_checks_and_safety_boundaries():
     )
 
     assert "Review execution safety" in packet
-    assert "Execution/Safety Reviewer" in packet
+    assert "Execution/Safety Auditor" in packet
     assert "python3 scripts/diagnostics/safety_invariant_check.py" in packet
     assert "Do not add live/mainnet execution code or flags." in packet
     assert "Keep changes testnet-only." in packet

@@ -312,6 +312,11 @@ _PROFILE_EXEMPT: frozenset = frozenset({
     # setup_quality_gate 자동편입(entry 게이팅 변경, behavioral) → 백테 동반 별도 IMP 까지 generic
     # DEFAULT 의식적 사용. 발화/forward cohort 후 _MEASUREMENT_PROFILES 부여 검토(Stage-2).
     "TrendlineBounce",
+    # W2-S6 RangeBundle (레인지 fade family 복합 z-알파 번들, 2026-07-11 default ON paper 섀도우) —
+    # setup-quality 는 구성 8엔진 합성 z-알파(번들 고유 차원)라 generic 추출기 미커버. _PROFILES 편입 시
+    # setup_quality_gate 자동편입(entry 게이팅 변경, behavioral) → 백테 동반 별도 IMP 까지 generic
+    # DEFAULT 의식적 사용. 발화/forward cohort 후 _MEASUREMENT_PROFILES 부여 검토(Stage-2).
+    "RangeBundle",
     # ⬇ 아래 3종(+위 MTFConfluenceSwing)은 게이팅 EXEMPT 유지하되 _MEASUREMENT_PROFILES 에
     #   real key_conditions 부여(엔진 setup_conditions emit) → strength 는 더 이상 generic DEFAULT 아님.
     # IMP-377 A5 CrowdFade (군중↔스마트머니 괴리 동적 z fade) — 측정프로필 有(게이팅 EXEMPT).

@@ -175,6 +175,19 @@ STRATEGIES: Dict[str, StrategySpec] = {
         })),
         priority=58,
     ),
+    # W2-S6 (2026-07-11, 수익 레버 #4 · whitepaper 03 §2-3-1 매트릭스 [레인지×scalp] 공백 셀):
+    # RangeBundle 논리엔진(fade family 8종 복합 z-알파 번들) 1개를 소유하는 레인지 fade 전략.
+    # regime_condition 없음 — ARM 게이트(ADX<20∧Hurst<0.45∧ER<0.30)가 엔진 내장(중복 억제 방지).
+    # priority=45: Z(40, 정비중) < 45 < B(55)/S(58)/A(60) — 신규 미검증 fade 번들(구조 전략 하위).
+    #   RangeBundle 은 이 전략에만 소속(tie-break 무발동 — 값은 정렬 안정성용).
+    "R_range_scalp": StrategySpec(
+        strategy_id="R_range_scalp",
+        label="전략R_range — 레인지 fade family 복합 번들(scalp)",
+        engines=frozenset({"RangeBundle"}),
+        regime_condition=RegimeCond(),   # ARM 게이트가 엔진 내장 → 전략층 국면조건 없음
+        trade_style="scalp",
+        priority=45,
+    ),
     "Z_counter_extreme_fade": StrategySpec(
         strategy_id="Z_counter_extreme_fade",
         label="전략Z — counter-extreme fade (정비중: paper −12R, 국면조건 결합 업그레이드 대기)",

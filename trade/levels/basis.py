@@ -82,6 +82,7 @@ SL_BASIS_BY_ENGINE: Dict[str, str] = {
     "SessionRangeBreakout": "combined:swing+atr",   # max(range_mid, entry−mult×atr) session_range_breakout_signal.py:332-356
     "SupportDipLong": "combined:support+atr",   # support.price − sl_atr_factor×atr  support_dip_long_signal.py (AB-0023)
     "VWAPBandReversion": "combined:vwap+atr",   # vwap 2σ 밴드 ± sl_atr_mult×atr  vwap_band_reversion_signal.py (AB-0029)
+    "RangeBundle": "combined:vwap+atr",          # vwap 2σ 밴드 ± _SL_ATR_BUFFER×atr(VWAPBandReversion 기하 재사용)  range_bundle_signal.py (W2-S6)
     "NakedPOCRevisit": "atr",                   # entry ∓ sl_atr_mult×atr (POC는 TP타깃)  naked_poc_revisit_signal.py (AB-0029)
     "BasisExtremeFade": "combined:swing+atr",   # max/min(entry∓sl_mult×atr, 신호캔들극단∓0.1×atr) — Codex S2: wick 길면 캔들극단(즉시 구조)이 지배 가능 → 둘 다 입력  basis_extreme_fade_signal.py (AB-0029 E7)
     "CrowdFade": "combined:swing+atr",          # max/min(entry∓sl_mult×atr, 신호캔들극단∓0.1×atr) — BasisExtremeFade 와 동일 geometry  crowd_fade_signal.py (IMP-377 A5)

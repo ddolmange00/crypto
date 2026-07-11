@@ -19,10 +19,10 @@ from trade.levels.basis import resolve_sl_basis
 
 
 def test_roster_unions_both_pools():
-    """main scan(taxonomy 52 — S7 TrendlineBounce 등재) + WS fast-path(3) = 55, dedup."""
+    """main scan(taxonomy 53 — S7 TrendlineBounce + W2-S6 RangeBundle 등재) + WS fast-path(3) = 56, dedup."""
     roster = live_engine_logical_names()
-    assert len(roster) == 55
-    assert len(ALL_LIVE_ENGINE_CLASSES) == 55
+    assert len(roster) == 56
+    assert len(ALL_LIVE_ENGINE_CLASSES) == 56
     # WS Tier1 3종이 roster 에 포함(main taxonomy 밖이지만 union 됨)
     for n in ("Tier1OBIExtreme", "Tier1FundingCliff", "Tier1LiquidationReentry"):
         assert n in roster, n

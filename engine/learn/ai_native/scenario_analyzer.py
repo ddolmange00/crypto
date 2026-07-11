@@ -77,6 +77,7 @@ _KNOWN_ENGINES: tuple[str, ...] = (
     "MaxPainPin",
     "MomentumBurst",
     "NakedPOCRevisit",
+    "RangeBundle",
     "Scalp1m",
     "Scalp1mAlma",
     "Scalp3m",
