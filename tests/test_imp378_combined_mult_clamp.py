@@ -1,6 +1,6 @@
 """tests/test_imp378_combined_mult_clamp.py — combined_mult env-gated clamp.
 
-`engine.execute.execution.executor._resolve_combined_mult_clamp()` + its use right before
+`trade.entry.executor._resolve_combined_mult_clamp()` + its use right before
 `_position_size()` in `Executor.execute()`.
 
 배경: `combined_mult` 은 독립 배수들의 *무클램프 곱*
@@ -34,7 +34,7 @@ def _mk_ctx(equity=10000.0):
 
 
 def _mk_engine():
-    from engine.execute.execution.executor import Executor
+    from trade.entry.executor import Executor
     from config.settings import Settings
     engine = object.__new__(Executor)
     engine._settings = Settings()
@@ -42,7 +42,7 @@ def _mk_engine():
 
 
 def _clamp(*args, **kwargs):
-    from engine.execute.execution.executor import _resolve_combined_mult_clamp
+    from trade.entry.executor import _resolve_combined_mult_clamp
     return _resolve_combined_mult_clamp(*args, **kwargs)
 
 

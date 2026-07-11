@@ -108,7 +108,7 @@ def test_flag_default_on(monkeypatch):
 
 def test_executor_wires_setup_quality():
     # R2-B (2026-06-13): setup_quality gate 가 _apply_setup_quality_gate 로 추출 — 호출 배선 + 메서드 내부 검증.
-    from engine.execute.execution import executor as ex
+    from trade.entry import executor as ex
     helper_src = inspect.getsource(ex.Executor._build_initial_entry_gate_stages)
     runner_src = inspect.getsource(ex.Executor._run_initial_entry_gates)
     execute_src = inspect.getsource(ex.Executor._execute_signal_locked)

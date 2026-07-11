@@ -115,6 +115,13 @@ R-multiple scale-out·최적정지(Ekström/MDPI)·불타기 테이퍼 / MAE·MF
 
 **S0/S1 = 0**(전부 이주 이전부터의 latent S2/S3). 안전코어 clean.
 
+## §D. M-B 선행 — check_and_act 골든마스터 하니스 (2026-07-12 구축 완료)
+
+- **위치:** scratchpad/mb_golden/{harness.py, parity_check.py, fixtures_v1.jsonl}. 재실행 = `python3 harness.py --out fixtures_v2.jsonl`(기본 --n 260 --seed 20260712) → `python3 parity_check.py fixtures_v1.jsonl fixtures_v2.jsonl`.
+- **커버리지:** 260 합성 생애주기(19 아키타입 × side × style × 4심볼), 관리 게이트 라이브 기본값 ON 고정. 트리거 분포 = BE_R 136·BTC_FAST_SL 97·TP1 92·승격 51·Chandelier 51·SL 33·GIVEBACK 21·조기손실컷 18·TIME_STOP 15·부분화 14·THESIS 14·ALL_BLOCK 보호SL 9·PYRAMID 7·TP2 재앵커 5·TP2 3. 결정론 = 2회 독립 실행 md5 동일·self-parity 260/260 PASS(라이브 봇 동시 가동 중에도 데이터 격리 확인).
+- **패리티 기준(M-B 완료 게이트):** MUST = ①broker submit 시퀀스(side·qty·reduce_only·protective_sl_exit·partial_tp1·be_stop_loss·leverage·filled) ②틱말 포지션 스냅샷(SL/TP/플래그 15필드, round8) ③actions_norm 순서. ALLOWED = 로그 문자열·observe 저널·float 포맷. 발산 = plan.md 일시정지 조건.
+- **한계:** LLM exit-sanity·ainc·reconcile 경로 제외(범위 밖 명시) · 구조 pre-TP 트레일/SL backstop은 exercised-but-no-op(M-B가 이 분기를 바꾸면 캔들 윈도 보강 필요) · 다단 pyramiding thin(M-D 몫) · 캔들=시드 재생성(harness.py RNG 소비 순서 = load-bearing, 수정 금지).
+
 ## §C. M-C 선행 실측 — 승자 MAE 분포 (opus 분석, 2026-07-12, paper venue·reconstructor SSOT)
 
 - **데이터:** `mae_pct`/`mfe_pct` = trade_log close-레그 stamped(trade_logger.py:1342-1352, paper 269건 중 268 존재). 성과 = reconstruct_positions(net-R). 현행 floor = entry_distance_floor.py:75/:83 `max(0.20%, 2×roundtrip_cost)` ≈ **0.20%**. 스톱거리 실측 중앙 **0.71%**(n=427) — 백서 전제 일치.

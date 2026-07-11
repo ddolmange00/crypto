@@ -18,13 +18,13 @@ from contextlib import contextmanager
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from engine.execute.execution.executor import _resolve_combined_mult_clamp
+from trade.entry.executor import _resolve_combined_mult_clamp
 from engine.execute.execution.setup_quality_gate import compute_rr
 from trade.entry.kelly_sizing import compute_kelly_size, kelly_max_pct
 
 
 # --------------------------------------------------------------------------- #
-# combined_mult clamp (IMP-378) — engine/execute/execution/executor.py
+# combined_mult clamp (IMP-378) — trade/entry/executor.py
 # --------------------------------------------------------------------------- #
 @contextmanager
 def _clamp_env(cap=None, floor=None):

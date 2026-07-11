@@ -126,7 +126,7 @@ def test_nan_close_returns_empty():
 # ── deep-review S2: executor observe block must NOT mutate sizing (no-mutation contract) ──
 def test_observe_block_does_not_mutate_sizing(tmp_path, monkeypatch):
     from config.settings import Settings
-    from engine.execute.execution.executor import Executor
+    from trade.entry.executor import Executor
     from engine.execute.execution.paper_broker import PaperBroker
     from engine.risk.risk.risk_engine import RiskContext, RiskEngine
     from trade.strategy.engines.trend_pullback import TradeSignal

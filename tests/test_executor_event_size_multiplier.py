@@ -1,6 +1,6 @@
 """tests/test_executor_event_size_multiplier.py — event vol-catch size_multiplier 결선.
 
-`engine.execute.execution.executor.Executor._position_size()` 의 ``size_multiplier`` 인자 +
+`trade.entry.executor.Executor._position_size()` 의 ``size_multiplier`` 인자 +
 ``_resolve_event_size_multiplier()`` 동작 검증.
 
 학술 backing: 코인 단타 보고서 §4.2.2 — D+1h~D+7h FOMC/CPI/MSTR earnings 후 변동성
@@ -28,7 +28,7 @@ def _mk_ctx(equity=10000.0):
 
 
 def _mk_engine():
-    from engine.execute.execution.executor import Executor
+    from trade.entry.executor import Executor
     from config.settings import Settings
     engine = object.__new__(Executor)
     engine._settings = Settings()

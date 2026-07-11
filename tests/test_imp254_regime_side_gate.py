@@ -111,7 +111,7 @@ def test_snapshot_none_legacy(monkeypatch):
 #     [방향 재설계 site2] counter-trend hard-veto(side_permission_blocked/block_layer regime_side) 폐기 →
 #     gate 는 effective_score 만 산출(차단 없음), grade 로 전달.
 def test_executor_wires_regime_side_before_grade():
-    from engine.execute.execution import executor as _ex
+    from trade.entry import executor as _ex
     helper_src = inspect.getsource(_ex.Executor._build_initial_entry_gate_stages)
     runner_src = inspect.getsource(_ex.Executor._run_initial_entry_gates)
     execute_src = inspect.getsource(_ex.Executor._execute_signal_locked)

@@ -1,7 +1,7 @@
 from urllib.parse import parse_qs
 
 from config.settings import Settings
-from engine.execute.execution.executor import ExecutionReport
+from trade.entry.executor import ExecutionReport
 from engine.infra.notify.telegram import TelegramNotifier
 from trade.strategy.engines.trend_pullback import TradeSignal
 

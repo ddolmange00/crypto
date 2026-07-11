@@ -3,7 +3,7 @@ from engine.execute.execution.entry_pipeline import (
     InitialEntryGateState,
     run_entry_gate_stages,
 )
-from engine.execute.execution.executor import ExecutionReport
+from trade.entry.executor import ExecutionReport
 
 
 def test_entry_pipeline_exports_initial_gate_state_contract():

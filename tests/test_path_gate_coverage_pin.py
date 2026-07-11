@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-_EXECUTOR = ROOT / "engine" / "execute" / "execution" / "executor.py"
+_EXECUTOR = ROOT / "trade" / "entry" / "executor.py"
 
 # executor.execute_signal 진입 경로가 적용해야 하는 게이트(드롭=자본/파산선 위험).
 ENTRY_GATES = {

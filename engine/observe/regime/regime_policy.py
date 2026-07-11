@@ -2,7 +2,7 @@
 
 task #9 / IMP-237 (2/2) backtest-live regime parity.
 
-문제: live executor(`engine/execute/execution/executor.py`)는 `bias.verdict`(DailyBiasReport)를
+문제: live executor(`trade/entry/executor.py`)는 `bias.verdict`(DailyBiasReport)를
 grade regime 으로 매핑하는데, 그 매핑이 executor 안에 인라인이라 backtest simulator 가
 재현할 공유 진입점이 없었음 → simulator 는 `config.regime` 정적값(기본 "neutral")만 사용
 → backtest 의 grade_min cutoff 가 live 와 달라짐(parity gap).

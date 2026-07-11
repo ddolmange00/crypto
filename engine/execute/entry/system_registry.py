@@ -75,13 +75,13 @@ def _static_components() -> tuple[EntrySystemComponent, ...]:
             name="ExecutorRiskGates",
             stage="risk_router",
             kind="risk_gate_router",
-            module_path="engine.execute.execution.executor",
+            module_path="trade.entry.executor",
         ),
         EntrySystemComponent(
             name="OrderExecutor",
             stage="order_executor",
             kind="order_executor",
-            module_path="engine.execute.execution.executor",
+            module_path="trade.entry.executor",
         ),
     )
 

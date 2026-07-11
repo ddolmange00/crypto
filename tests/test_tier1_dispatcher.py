@@ -17,7 +17,7 @@ from typing import List, Optional
 
 import pytest
 
-from engine.execute.execution.executor import ExecutionReport
+from trade.entry.executor import ExecutionReport
 from engine.risk.risk.risk_engine import RiskContext
 from engine.decide.signal.tier1_dispatcher import Tier1Dispatcher
 from trade.strategy.engines.tier1_funding_cliff import (

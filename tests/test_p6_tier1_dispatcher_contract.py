@@ -76,4 +76,4 @@ def test_tier1_dispatcher_routes_through_executor():
     root = Path(__file__).resolve().parents[1]
     src = (root / "engine" / "execute" / "execution" / "tier1_dispatcher.py").read_text()
     assert "execute_signal" in src
-    assert "from engine.execute.execution.executor import" in src
+    assert "from trade.entry.executor import" in src

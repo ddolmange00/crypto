@@ -1,7 +1,7 @@
 """Tier 1 event dispatcher — routes WS events to event-driven signals.
 
 Sits *downstream* of :mod:`engine.infra.ws.event_dispatcher` (sub-agent X) and
-*upstream* of :class:`engine.execute.execution.executor.Executor`. The WS layer
+*upstream* of :class:`trade.entry.executor.Executor`. The WS layer
 classifies raw stream frames into Tier 1 events; this dispatcher evaluates
 the three Tier 1 signals (liquidation re-entry / OBI extreme / funding
 cliff), enforces priority + per-symbol cooldown, and invokes
@@ -28,7 +28,7 @@ import time
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Dict, Optional
 
-from engine.execute.execution.executor import ExecutionReport, Executor
+from trade.entry.executor import ExecutionReport, Executor
 from engine.risk.risk.risk_engine import RiskContext
 from trade.strategy.engines.tier1_funding_cliff import (
     MarkPriceEvent,

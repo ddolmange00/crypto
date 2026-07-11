@@ -19,7 +19,7 @@ import pytest
 
 from config.settings import Settings
 from trade.strategy.engines.trend_pullback import TradeSignal
-from engine.execute.execution.executor import Executor
+from trade.entry.executor import Executor
 from engine.execute.execution.maker_order_registry import (
     INTENT_LADDER_LEG2,
     MakerOrderRecord,

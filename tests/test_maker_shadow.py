@@ -232,7 +232,7 @@ def test_executor_logs_shadow_without_touching_exchange_or_registry(tmp_path, mo
     _patch_tick(monkeypatch)
 
     from config.settings import Settings
-    from engine.execute.execution.executor import Executor
+    from trade.entry.executor import Executor
     from engine.execute.execution.paper_broker import PaperBroker
     from engine.risk.risk.risk_engine import RiskContext, RiskEngine
     from engine.observe.scanner.market_data import MarketSnapshot

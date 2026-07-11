@@ -584,7 +584,7 @@ def _force_legacy_gate_mode_in_tests(monkeypatch):
 def _isolate_combined_mult_clamp_in_tests(monkeypatch):
     """IMP-378 env 격리 — `CRYPTO_COMBINED_MULT_CAP` / `CRYPTO_COMBINED_MULT_FLOOR` 가
     운영 `.env`(import bot 의 load_dotenv(override=True)) 또는 다른 경로로 os.environ 에
-    누출되면, `engine.execute.execution.executor._resolve_combined_mult_clamp()` 가 combined_mult
+    누출되면, `trade.entry.executor._resolve_combined_mult_clamp()` 가 combined_mult
     에 ceiling/floor 를 적용 → executor 사이징 테스트(byte-identical no-op 가정)와 다른
     엔진 사이징 단위테스트가 비결정적으로 흔들린다. 이 두 변수는 production 튜너블
     (CLAUDE.md §4)이므로 다른 ~20개 CRYPTO_* 격리 픽스처와 동일한 hole 방지 대상이다.

@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from config.settings import Settings
-from engine.execute.execution.executor import ExecutionReport
+from trade.entry.executor import ExecutionReport
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 if TYPE_CHECKING:

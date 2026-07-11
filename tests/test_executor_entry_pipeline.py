@@ -2,8 +2,8 @@ import types
 
 from config.settings import Settings
 from engine.execute.execution.entry_reprice import REPRICE_OK, RepriceResult
-from engine.execute.execution import executor as executor_module
-from engine.execute.execution.executor import ExecutionReport, Executor
+from trade.entry import executor as executor_module
+from trade.entry.executor import ExecutionReport, Executor
 from engine.execute.execution.paper_broker import PaperBroker
 from engine.risk.risk.risk_engine import RiskContext, RiskEngine
 from trade.entry.grade import GradeDecision

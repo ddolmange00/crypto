@@ -12,7 +12,7 @@ import time
 import pytest
 
 from config.settings import Settings
-from engine.execute.execution.executor import Executor
+from trade.entry.executor import Executor
 from engine.execute.execution.paper_broker import PaperBroker
 from engine.risk.risk.risk_engine import RiskContext, RiskEngine
 from trade.strategy.engines.trend_pullback import TradeSignal

@@ -59,7 +59,7 @@ def test_risk_gate_modules_export_legacy_objects():
 def test_production_callers_use_thesis_and_risk_gate_paths():
     root = Path(__file__).resolve().parents[1]
     production_files = {
-        "executor": root / "engine" / "execute" / "execution" / "executor.py",
+        "executor": root / "trade" / "entry" / "executor.py",
         "scenario_pipeline": root / "trade" / "strategy" / "scenario" / "pipeline.py",
         "support_dip": root / "trade" / "strategy" / "engines" / "support_dip_long_signal.py",
         "wyckoff_spring": root / "trade" / "strategy" / "engines" / "wyckoff_spring_signal.py",

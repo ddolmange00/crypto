@@ -353,7 +353,7 @@ def main() -> None:
     # CRYPTO_BROKER=paper → 메인넷-가격 PaperBroker(testnet 가짜 SL 오염 제거, PnL 메인넷 좌표).
     from config.settings import BINANCE_VIRTUAL_MODE, PAPER_MODE, load_settings
     from engine.execute.execution.binance_virtual import BinanceFuturesVirtualBroker
-    from engine.execute.execution.executor import Executor
+    from trade.entry.executor import Executor
     from engine.risk.risk.risk_engine import RiskEngine
     from engine.observe.scanner.market_data import LiveMarketDataClient
     from engine.infra.notify.telegram import TelegramNotifier
