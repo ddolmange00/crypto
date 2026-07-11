@@ -16,6 +16,8 @@ fee_edge/SEQ/risk) 경유**로만 발주한다 — risk_submit 직행 금지(게
 from __future__ import annotations
 
 import hashlib
+import logging
+import math
 from typing import Any, Dict, Optional
 
 from dataclasses import replace
@@ -24,6 +26,8 @@ from trade.strategy.mixing import clamp_consensus_mult
 from trade.strategy.scenario.policy import scenario_min_sl_pct
 from trade.strategy.scenario.zone_scenario import compute_tp2
 from trade.strategy.engines.trend_pullback import TradeSignal
+
+logger = logging.getLogger("crypto.trade.strategy.scenario.fire")
 
 
 def _scenario_entry_coid(rec: Dict[str, Any], leg: str) -> Optional[str]:
@@ -75,6 +79,33 @@ def _safe_mult(v: Any, default: float = 1.0) -> float:
     return clamp_consensus_mult(v, default)
 
 
+def _safe_tp2(carry: Any, tp1: float, mark: float, side: str) -> Optional[float]:
+    """carry tp2 → 유한·양수·방향정합(long: tp2≥tp1 / short: tp2≤tp1) 검증(소비 seam 방어, W2-S9 S2).
+
+    None/누락/NaN/inf/≤0/부호역전 carry → `compute_tp2`(SSOT, fire-mark 앵커) 재산출 폴백. 폴백도
+    무효(short 극단기하 ≤0 등)면 None(tp2 는 **보조 청산 좌표** — TP2 레그 생략, 발주 차단 아님;
+    Position store 가 `take_profit_2 is not None` 로 처리). _safe_score/_safe_mult 손상 carry 방어
+    패턴과 대칭 — 같은 rec 의 sibling carry 는 방어되는데 tp2 만 무검증이던 비대칭 봉합.
+    """
+    def _ok(x: float) -> bool:
+        if not math.isfinite(x) or x <= 0.0:
+            return False
+        return x >= tp1 if side == "long" else x <= tp1
+
+    try:
+        t = float(carry)
+        if _ok(t):
+            return t
+    except (TypeError, ValueError):
+        pass
+    fb = compute_tp2(tp1, mark, side)
+    if fb is not None and _ok(fb):
+        return fb
+    logger.warning("scenario tp2 무효(carry=%r fallback=%r) → None(TP2 레그 생략) side=%s tp1=%s mark=%s",
+                   carry, fb, side, tp1, mark)
+    return None
+
+
 def build_scenario_signal(rec: Dict[str, Any], leg: str, mark: float) -> Optional[TradeSignal]:
     """scenario record(dict) + leg + 현재 mark → MARKET 진입 TradeSignal. 좌표 무효 시 None.
 
@@ -107,15 +138,10 @@ def build_scenario_signal(rec: Dict[str, Any], leg: str, mark: float) -> Optiona
         if not (tp < m < sl):
             return None
     # W2-S7(H-7): TP2 = 좌표 SSOT(ZoneScenario.tp2 — enqueue enter1 앵커, refresh 재앵커 반영) 직접 소비.
-    #   None(구 큐 레코드/재시작 하위호환 — tp2 키 없는 디스크 rec)만 fire-mark 앵커 폴백(구 거동, compute_tp2 SSOT).
-    _tp2_carry = rec.get("tp2")
-    if _tp2_carry is None:
-        tp2 = compute_tp2(tp, m, side)
-    else:
-        try:
-            tp2 = float(_tp2_carry)
-        except (TypeError, ValueError):
-            tp2 = compute_tp2(tp, m, side)   # corrupt carry → fire-mark 앵커 폴백(예외 전파 방지, _safe_* 패턴)
+    #   None(구 큐 레코드/재시작 하위호환 — tp2 키 없는 디스크 rec) 또는 손상(NaN/inf/≤0/방향역전) carry →
+    #   compute_tp2(SSOT, fire-mark 앵커) 재산출 폴백. 폴백도 무효(short 극단기하)면 None(보조 좌표 —
+    #   TP2 레그 생략, 발주 차단 아님). _safe_score/_safe_mult 소비 seam 방어 패턴과 대칭(W2-S9 S2).
+    tp2 = _safe_tp2(rec.get("tp2"), tp, m, side)
 
     # Phase S2 (2026-06-14 deep-review): fire-시점 최소 SL 거리 가드. 1-1b 가드는 enqueue-time enter1
     # 기준이고 stop_floor carve-out(1-1, zone=floor skip)으로 floor 도 안 타므로, fire mark 가 enter1 을

@@ -115,7 +115,9 @@ ENGINE_THESIS: dict = {
     "Tier1OBIExtreme": ThesisType.RANGE_REVERSAL,      # 오더북 imbalance 극단 fade
     "RangeBundle": ThesisType.RANGE_REVERSAL,          # W2-S6: fade family(8엔진) 복합 z-알파 번들 —
                                                        #  레인지 ARM 게이트(ADX<20∧Hurst<0.45) + 중앙(VWAP)
-                                                       #  회귀 fade = 극단 평균회귀 계열(구성원 전건 RANGE_REVERSAL).
+                                                       #  회귀 fade = 극단 평균회귀 계열. 구성원 7/8 이
+                                                       #  RANGE_REVERSAL, Scalp3m 만 SUPPORT_BOUNCE(위 :84) —
+                                                       #  번들 순효과는 중앙회귀 fade 라 RANGE_REVERSAL 분류.
 }
 
 

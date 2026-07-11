@@ -2,7 +2,10 @@
 
 rec → MARKET TradeSignal(구조 SL/TP) 변환 + 좌표 무결성 가드 검증.
 """
+import math
+
 from engine.execute.execution.scenario_fire import build_scenario_signal
+from trade.strategy.scenario.zone_scenario import compute_tp2
 
 
 def _rec(side="long", sl=100.0, tp=110.0, engine="Breakdown", did="d1", enter1=None, tp2=None):
@@ -124,3 +127,47 @@ def test_analysis_score_corrupt_defaults_55():
     assert build_scenario_signal(rec, "leg1", mark=104.0).analysis_score == 55
     rec["analysis_score"] = "abc"
     assert build_scenario_signal(rec, "leg1", mark=104.0).analysis_score == 55
+
+
+# ── W2-S9 S2: tp2 carry 검증 가드(finite ∧ >0 ∧ 방향정합, 위반 시 compute_tp2 폴백 / None) ──────
+def test_tp2_carry_nan_falls_back():
+    """NaN carry → compute_tp2(fire-mark) 폴백(무검증 통과 차단). long: 110+0.5×(110−104)=113."""
+    sig = build_scenario_signal(_rec("long", 100.0, 110.0, tp2=float("nan")), "leg1", mark=104.0)
+    assert sig is not None and sig.take_profit_2 == 113.0
+
+
+def test_tp2_carry_inf_falls_back():
+    """inf carry → 폴백 113.0(float('inf') 는 ValueError 안 나므로 finite 가드 필수)."""
+    sig = build_scenario_signal(_rec("long", 100.0, 110.0, tp2=float("inf")), "leg1", mark=104.0)
+    assert sig is not None and sig.take_profit_2 == 113.0
+
+
+def test_tp2_carry_wrong_direction_falls_back():
+    """long 인데 tp2(90)<tp1(110) 부호역전 → 폴백 113.0(방향정합 위반 차단). short 미러(105>tp1)도 폴백."""
+    sig = build_scenario_signal(_rec("long", 100.0, 110.0, tp2=90.0), "leg1", mark=104.0)
+    assert sig is not None and sig.take_profit_2 == 113.0
+    sig_s = build_scenario_signal(_rec("short", sl=110.0, tp=100.0, tp2=105.0), "leg1", mark=106.0)
+    assert sig_s is not None and sig_s.take_profit_2 == 97.0   # 폴백 compute_tp2(100,106,short)
+
+
+def test_tp2_carry_valid_preserved():
+    """정상 carry(방향정합·양수·유한)는 그대로 소비(폴백 안 함)."""
+    sig = build_scenario_signal(_rec("long", 100.0, 110.0, tp2=120.0), "leg1", mark=104.0)
+    assert sig is not None and sig.take_profit_2 == 120.0
+
+
+def test_tp2_short_extreme_geometry_none():
+    """short 극단기하(fallback compute_tp2 ≤0)에선 tp2=None(보조 좌표 생략, 발주는 정상)."""
+    # short: sl=40, tp=10, mark=31 → 좌표(tp<mark<sl)·min_sl 통과. tp2 carry None →
+    #   fallback compute_tp2(10,31,short)=10−0.5×21=−0.5 ≤0 → None.
+    sig = build_scenario_signal(_rec("short", sl=40.0, tp=10.0), "leg1", mark=31.0)
+    assert sig is not None                     # 발주 신호는 성립(차단 아님)
+    assert sig.take_profit_2 is None           # tp2 만 생략(보조 좌표)
+
+
+def test_compute_tp2_short_negative_returns_none():
+    """zone_scenario SSOT: short 확장이 ≤0 산출 시 None(tp2-negative-short 봉합)."""
+    assert compute_tp2(30.0, 100.0, "short") is None      # 30−0.5×70 = −5 ≤0
+    assert compute_tp2(110.0, 102.0, "long") == 114.0     # long 정상(항상 >tp>0)
+    _v = compute_tp2(100.0, 103.0, "short")               # 100−0.5×3 = 98.5 (정상 short)
+    assert _v == 98.5 and math.isfinite(_v)

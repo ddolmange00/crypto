@@ -35,7 +35,7 @@ def is_ladder_enabled() -> bool:
 
 
 def is_ladder_execute_enabled() -> bool:
-    """IMP-284 ③-C Slice6: leg1/leg2 **실발주** 게이트. default OFF.
+    """IMP-284 ③-C Slice6: leg1/leg2 **실발주** 게이트. default ON(2026-07-02 도리 집행 — 아래 반환값 "1").
 
     ON 시 적격 엔진 진입을 leg1(MARKET, plan.legs[0].qty) + leg2(post-only LIMIT, 구조지지선)로
     분할. binance_virtual + pending maker lifecycle ON + trade_logger 존재가 추가 전제(executor
@@ -124,12 +124,16 @@ def build_ladder_plan(
     risk_pct: float,
     combined_mult: float = 1.0,
     candles_1h: Any = None,
+    risk_budget_cap: Optional[float] = None,
 ) -> LadderPlan:
     """2-leg 분할진입 plan (순수). 부적격/무효 시 eligible=False (호출자는 단발 유지).
 
     IMP-324: leg2 = `leg2_placement.select_leg2_placement`(구조 지지선: 피보/스윙) 우선.
     자격 = trade_style ∈ {day, swing}(2026-07-07). day/swing 은 구조 후보 없어도 고정 fraction
     fallback 으로 leg2 보장(2차진입 필수). scalp/style-미상 → style_not_eligible(단발).
+
+    risk_budget_cap (W2-S9 S1): per-trade risk cap. 지정 시 총 leg risk 예산이 단일주문 경로와 동일한
+      cap 을 넘지 못하게 clamp(allocate_leg_risk 위임 — 배수 상방 leg 분할 우회 봉합).
     """
     engine = str(getattr(signal, "engine_name", "") or "")
     side = str(getattr(signal, "side", "") or "").lower()
@@ -193,6 +197,7 @@ def build_ladder_plan(
     rp = allocate_leg_risk(
         equity=equity, risk_pct=risk_pct, combined_mult=combined_mult,
         structural_sl=sl, side=side, leg_entries=[entry, leg2], leg_weights=[w1, w2],
+        risk_budget_cap=risk_budget_cap,
     )
     if not rp.valid:
         return _no(f"risk_alloc:{rp.reason}", placement)

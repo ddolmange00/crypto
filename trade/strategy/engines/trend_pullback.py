@@ -45,7 +45,7 @@ class TradeSignal:
     entry_price: float
     stop_loss: float
     take_profit_1: float
-    take_profit_2: float
+    take_profit_2: Optional[float]   # None = TP2 레그 없음(보조 좌표 — 소비측 `is not None` 가드; W2-S9 S2)
     reason: str
     analysis_score: int = 0
     analysis_score_raw: int = 0   # ④-D′: A' tilt 前 엔진 raw(학습 귀속 — scan candidate 는 raw, post-fire 보존용)

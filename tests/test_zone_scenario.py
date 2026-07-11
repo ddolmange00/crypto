@@ -392,6 +392,32 @@ def test_carry_none_defaults(monkeypatch):
     assert scn.btc_thesis_aligned is None and scn.elig_verdict == ""
 
 
+def test_consensus_size_mult_carry_3hop(monkeypatch):
+    """W2-S9 S2: 레버 #2 consensus_size_mult 운반 사슬 3-hop 관통 pin — 비중립 1.37 이 fire TradeSignal
+    까지 보존. 어느 hop(zone_scenario.py:424 키 · fire.py:167 키)이 rename/오타로 회귀하면 중립 1.0 으로
+    조용히 죽는데 스위트는 green 이던 침묵 실패 지점을 덮는다. 실 큐 직렬화 경로(as_dict) 관통."""
+    from trade.strategy.scenario.fire import build_scenario_signal
+    mark = 105.0
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 98, 100, mark, 3), _gz("1h", 93, 95, mark, 2), _gz("1h", 109, 111, mark, 2),
+    ])
+    _patch(monkeypatch, sm)
+    # hop 1→2: scan carry(engine_profile.py:1451) → ZoneScenario.consensus_size_mult(zone_scenario.py:424)
+    scn = zs.build_zone_scenario(_snap(mark), "long", "TrendPullback", trade_style="day",
+                                 carry={"consensus_size_mult": 1.37})
+    assert scn is not None and scn.consensus_size_mult == 1.37
+    # hop 3: 큐 직렬화(as_dict — records.append 실경로)
+    rec = scn.as_dict()
+    assert rec["consensus_size_mult"] == 1.37
+    # hop 4: fire signal(fire.py:167 _safe_mult)
+    sig = build_scenario_signal(rec, "leg1", mark=100.0)   # sl<100<tp 좌표 통과
+    assert sig is not None and sig.consensus_size_mult == 1.37
+    # 회귀(키 유실) 시 소비 seam 이 중립 1.0 으로 fail-soft(_safe_mult) — 침묵 신경중화 관측 근거.
+    rec.pop("consensus_size_mult")
+    sig_missing = build_scenario_signal(rec, "leg1", mark=100.0)
+    assert sig_missing is not None and sig_missing.consensus_size_mult == 1.0
+
+
 def test_carry_end_to_end_into_thesis(monkeypatch):
     """carry(regime_verdict) 전파 보존. [방향 재설계 site3] regime 은 더 이상 veto 안 함 — fresh recompute
     block 이어도 regime_verdict_fire 만 journal 기록(소프트), is_valid=True(발화)."""

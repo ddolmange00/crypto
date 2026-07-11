@@ -77,3 +77,29 @@ def test_invalid_inputs():
                                  structural_sl=99.0, side="long", leg_entries=[]).valid
     assert not allocate_leg_risk(equity=1000, risk_pct=0.01, combined_mult=1.0,
                                  structural_sl=99.0, side="xxx", leg_entries=[100.0]).valid
+
+
+def test_risk_budget_cap_clamps_boosted_total():
+    # W2-S9 S1: 배수>1.0 로 부풀린 총 leg risk 가 per-trade cap 을 넘지 못하게 clamp
+    #   (ladder 분할 0.6/0.4 로 각 leg 이 per-order cap 아래로 슬립하던 우회 봉합).
+    equity, risk_pct, cap = 10000.0, 0.01, 100.0   # cap = equity×risk_pct×sym_mult(=1.0)
+    _kw = dict(equity=equity, risk_pct=risk_pct, combined_mult=1.5, structural_sl=98.0,
+               side="long", leg_entries=[100.0, 99.5], leg_weights=[0.6, 0.4])
+    # (1) cap 미지정(구 거동) — 총 risk = 1.5×cap(cap 초과 허용 = S1 결함).
+    p_uncapped = allocate_leg_risk(**_kw)
+    assert p_uncapped.total_risk == pytest.approx(1.5 * cap)
+    # (2) cap 지정(수정 후) — Σ(qty_i×|entry_i−sl|) = 총 risk ≤ per-trade cap.
+    p_capped = allocate_leg_risk(**_kw, risk_budget_cap=cap)
+    assert p_capped.total_risk == pytest.approx(cap)
+    assert p_capped.total_risk <= cap + 1e-6
+    # 레그 분배(0.6/0.4)·불변식 Σleg==budget 은 보존.
+    assert p_capped.legs[0].risk == pytest.approx(0.6 * cap)
+    assert p_capped.legs[1].risk == pytest.approx(0.4 * cap)
+
+
+def test_risk_budget_cap_noop_below_cap():
+    # cap 이하 배수(0.8)는 budget<cap 이라 min no-op(byte-identical) — 축소 방향 배수 보존.
+    p = allocate_leg_risk(equity=10000.0, risk_pct=0.01, combined_mult=0.8, structural_sl=98.0,
+                          side="long", leg_entries=[100.0, 99.5], leg_weights=[0.6, 0.4],
+                          risk_budget_cap=100.0)
+    assert p.total_risk == pytest.approx(80.0)

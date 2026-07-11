@@ -1099,6 +1099,9 @@ class BacktestSimulator:
         tp_policy = resolve_tp_policy(grade, style)
         if style == "swing" and tp_policy.trail_mode == TRAIL_DONCHIAN:
             effective_tp2 = math.inf if signal.side == "long" else -math.inf
+        elif signal.take_profit_2 is None:
+            # tp2 산출 불가(fire seam Optional) = TP2 천장 없음 — 라이브 소비처의 `is not None` 가드와 동일 의미
+            effective_tp2 = math.inf if signal.side == "long" else -math.inf
         else:
             effective_tp2 = signal.take_profit_2
 

@@ -75,7 +75,7 @@ from engine.observe.regime.regime_classifier import (
 )
 from engine.observe.scanner.market_data import MarketSnapshot
 from trade.strategy.engines import engine_lifecycle as _lc
-from trade.strategy.mixing import effective_breadth, load_corr_lookup
+from trade.strategy.mixing import consensus_rho_prior, effective_breadth, load_corr_lookup
 from trade.strategy.engines.basis_extreme_fade_signal import BasisExtremeFadeEngine
 from trade.strategy.engines.crowd_fade_signal import CrowdFadeEngine
 from trade.strategy.engines.funding_contrarian_signal import FundingContrarianSignalEngine
@@ -90,6 +90,10 @@ logger = logging.getLogger("crypto.trade.strategy.engines.range_bundle")
 
 _ATR_PERIOD = 14
 _MIN_CANDLES = 30                 # classify_trend_range(ADX 2·14+1) + VWAP/ATR 여유
+_MIN_CONTRIBUTORS = 2             # 번들 발화 최소 동의 엔진 수(합의 계약 복원, W2-S9 S2). K=1 은
+#                                   alpha=±w/√(w²)=±1.0 항등이라 strict z-임계(1.0)를 weight 무관하게
+#                                   통과 → '복합 합의 번들'이 단일 엔진 복제기로 퇴화. 최소 2 엔진 합의
+#                                   요구(단일 엔진의 *독립* 발화 경로는 그대로 보존 = 다양성 불변).
 _ER_ARM = 0.30                    # Kaufman ER ARM 임계(미검증 prior — regime range 0.20 < 0.30 < trend 0.40)
 _WEIGHT_FLOOR = 1.0               # strength 가중치 하한(analysis_score 0 방어 — 발화=최소 1표)
 _SL_ATR_BUFFER = 0.5              # 밴드 경계 밖 ATR 버퍼(VWAPBandReversion 기하 미러). 미검증 prior.
@@ -255,7 +259,8 @@ class RangeBundleSignalEngine:
             contributors.append(f"{eng_name}:{side}")
             contrib_engines.append(eng_name)
 
-        if not contributors or sumsq <= 0.0:
+        # W2-S9 S2: 최소 2 엔진 합의 요구(K=1 은 α=±1.0 항등 → 단일 엔진 복제기 퇴화, _MIN_CONTRIBUTORS 참조).
+        if len(contributors) < _MIN_CONTRIBUTORS or sumsq <= 0.0:
             return None
         alpha = num / math.sqrt(sumsq)
         if not math.isfinite(alpha):
@@ -263,10 +268,14 @@ class RangeBundleSignalEngine:
         # ── 독립성 보정: 상관된 votes 인플레 할인 (mixing SSOT 재사용 — 이원화 금지) ──
         # 같은 정보원·시장베타를 공유하는 fade 엔진이 동시발화하면 '개수'가 breadth 를 과대평가
         # (Grinold). N_eff=N/(1+(N−1)ρ̄)(Buckle 2004)로 상관 할인 → α_adj=α·√(N_eff/K). 미측정 페어는
-        # mixing 과 동일 prior(effective_breadth 기본 RHO_PRIOR) 재사용. ρ̄=0→불변, ρ̄↑→축소(임계 유지).
+        # mixing 과 동일 prior(consensus_rho_prior()=env CRYPTO_MIXING_RHO_PRIOR) 재사용. ρ̄=0→불변, ρ̄↑→축소.
         k_contrib = len(contrib_engines)
         if k_contrib > 1:
-            n_eff = effective_breadth(load_corr_lookup(), contrib_engines)
+            # W2-S9 S2: rho_prior 를 mixing SSOT(env CRYPTO_MIXING_RHO_PRIOR)에서 읽어 전달 — 사이징
+            # (consensus_size_mult)과 동일 prior 재사용(이원화 방지). 미전달 시 모듈 상수 0.8 폴백이라
+            # env 재보정이 발화 채널에 반영 안 되던 config-fork 봉합.
+            n_eff = effective_breadth(load_corr_lookup(), contrib_engines,
+                                      rho_prior=consensus_rho_prior())
             if math.isfinite(n_eff) and n_eff > 0.0:
                 alpha *= math.sqrt(n_eff / k_contrib)
                 if not math.isfinite(alpha):

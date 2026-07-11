@@ -43,17 +43,25 @@ _TIGHT_SCENARIO_TYPES = frozenset({
 _TP2_EXTENSION = 0.5
 
 
-def compute_tp2(tp: float, anchor: float, side: str) -> float:
+def compute_tp2(tp: float, anchor: float, side: str) -> Optional[float]:
     """TP2 확장좌표 = tp ± _TP2_EXTENSION×|tp − anchor| (side 대칭).
 
     anchor = 확장 기준점. **enqueue/refresh = enter1**(좌표 SSOT — 구조 기준, I-16 정합);
     구 큐 레코드 fallback(fire.py)만 fire-mark. long: tp 위로 확장 / short: tp 아래로 확장.
+
+    ⚠️ W2-S9 S2: short 극단기하(tp < anchor/3)에선 `tp − 0.5×(anchor−tp)` ≤ 0 이 산출될 수 있다 →
+       None 반환(무의미 좌표 차단). tp2 는 **보조 청산 좌표**라 발주 불변식이 아니다 — 소비측(fire·
+       Position store)이 None 을 'TP2 레그 없음'으로 처리(position_monitor `take_profit_2 is not None` 가드).
     """
     tp = float(tp)
     anchor = float(anchor)
     if str(side or "").lower() == "long":
-        return tp + _TP2_EXTENSION * (tp - anchor)
-    return tp - _TP2_EXTENSION * (anchor - tp)
+        tp2 = tp + _TP2_EXTENSION * (tp - anchor)
+    else:
+        tp2 = tp - _TP2_EXTENSION * (anchor - tp)
+    if not (math.isfinite(tp2) and tp2 > 0.0):
+        return None
+    return tp2
 
 
 def _sl_buffer_atr() -> float:

@@ -57,11 +57,16 @@ def allocate_leg_risk(
     side: str,
     leg_entries: Sequence[float],
     leg_weights: Optional[Sequence[float]] = None,
+    risk_budget_cap: Optional[float] = None,
 ) -> LadderRiskPlan:
     """공유 구조 SL 기준 레그별 qty 사전배분 (풀체결 risk = budget 고정).
 
     side: "long"/"short". leg_entries: 레그별 진입가(>0). leg_weights: budget 분배(미지정=균등).
     invalid 시 valid=False + reason, legs=().
+
+    risk_budget_cap (W2-S9 S1): per-trade risk cap. 지정(>0) 시 budget = min(equity×risk%×mult, cap) —
+      배수(combined_mult>1.0)로 부풀린 총 leg risk 가 단일주문 경로(executor `_position_size`)와 동일한
+      per-trade cap 을 넘지 못하게 clamp(사이징 이원화·leg 분할 우회 봉합). None/≤0 → 무클램프(구 거동).
     """
     s = str(side or "").lower()
     is_long = s == "long"
@@ -98,6 +103,9 @@ def allocate_leg_risk(
         weights = [w / wsum for w in weights]  # 정규화
 
     budget = equity * risk_pct * _sanitize_mult(combined_mult)
+    # W2-S9 S1: per-trade risk cap clamp — 배수 상방을 단일주문 경로와 동일 cap 으로 유계(이원화 방지).
+    if risk_budget_cap is not None and risk_budget_cap > 0:
+        budget = min(budget, float(risk_budget_cap))
     if budget <= 0:
         return _bad("zero_budget")
 

@@ -195,6 +195,27 @@ def test_clamp_consensus_mult_bounds_and_neutralizes(monkeypatch):
         assert m.clamp_consensus_mult(bad) == pytest.approx(1.0)   # 손상 → 중립
 
 
+def test_mult_max_below_one_promoted_to_one(monkeypatch):
+    """W2-S9 S3: CRYPTO_MIXING_CONSENSUS_MULT_MAX<1 오설정 → hi=max(1.0,hi)로 1.0 승격(무음이던 거동 pin).
+
+    부스트 상한 <1 은 무의미(억제는 MIN 노브) → 승격이 정상(위험 확대 아님). 경고 로그는 부수 관측."""
+    monkeypatch.delenv("CRYPTO_MIXING_CONSENSUS_MULT_MIN", raising=False)
+    monkeypatch.setenv("CRYPTO_MIXING_CONSENSUS_MULT_MAX", "0.9")
+    _lo, _hi, _sc, _rho = m._mult_bounds()
+    assert _hi == pytest.approx(1.0)                            # 0.9 → 1.0 승격
+    assert m.clamp_consensus_mult(1.4) == pytest.approx(1.0)    # MAX 승격 → 배수 1.0 캡
+
+
+def test_consensus_rho_prior_reads_env(monkeypatch):
+    """W2-S9 S2: consensus_rho_prior() = env CRYPTO_MIXING_RHO_PRIOR 해석(RangeBundle 과 공유 SSOT)."""
+    monkeypatch.delenv("CRYPTO_MIXING_RHO_PRIOR", raising=False)
+    assert m.consensus_rho_prior() == pytest.approx(m._DEFAULT_RHO_PRIOR)   # 미설정 → 0.8
+    monkeypatch.setenv("CRYPTO_MIXING_RHO_PRIOR", "0.3")
+    assert m.consensus_rho_prior() == pytest.approx(0.3)                    # env 반영
+    monkeypatch.setenv("CRYPTO_MIXING_RHO_PRIOR", "9")                      # 범위밖 → [0,1] 클램프
+    assert m.consensus_rho_prior() == pytest.approx(1.0)
+
+
 # ══════════════════════════════════════════════════════════════════════════════════════════
 # Ledoit-Wolf constant-correlation shrinkage — δ̂ 닫힌형·조립·경계
 # ══════════════════════════════════════════════════════════════════════════════════════════
@@ -301,6 +322,14 @@ def test_online_estimator_recovers_positive_correlation():
         est.update({"A": "long" if s > 0 else "short", "B": "long" if s > 0 else "short"})
     corr = est.correlation()
     assert corr[0][1] > 0.8
+
+
+def test_online_estimator_lambda_from_env_string():
+    """W2-S9 S3: CRYPTO_MIXING_EWMA_LAMBDA 소비 경로 — 오프라인 스크립트가 `os.getenv() or 0.97` 을
+    lambda_ 로 넘긴다(문자열). _finite sanitize 로 문자열 λ 반영·비숫자/None → 0.97 폴백."""
+    assert m.OnlineCorrEstimator(["A", "B"], lambda_="0.90").lambda_ == pytest.approx(0.90)
+    assert m.OnlineCorrEstimator(["A", "B"], lambda_="bad").lambda_ == pytest.approx(m._DEFAULT_LAMBDA)
+    assert m.OnlineCorrEstimator(["A", "B"], lambda_=None).lambda_ == pytest.approx(m._DEFAULT_LAMBDA)
 
 
 def test_online_estimator_zero_variance_safe():

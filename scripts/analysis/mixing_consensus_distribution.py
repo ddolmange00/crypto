@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import statistics
 import sys
 from collections import deque
@@ -109,7 +110,9 @@ def run(path: Path, tail: int, top_engines: int) -> int:
     top_engs = [e for e, _ in sorted(
         ((e, meta.get("n_fires", 0)) for e, meta in (corr_map.get("engines") or {}).items()),
         key=lambda kv: -kv[1])[:top_engines]]
-    est = mx.OnlineCorrEstimator(top_engs, lambda_=0.97)
+    # W2-S9 S3: 문서화된 CRYPTO_MIXING_EWMA_LAMBDA(mixing.py:52·ENV_FLAGS_HISTORY '오프라인 전용')를
+    # 실제 소비 — 유령 노브 해소. 미설정/비숫자 → 0.97 기본(OnlineCorrEstimator._finite 가 sanitize).
+    est = mx.OnlineCorrEstimator(top_engs, lambda_=os.getenv("CRYPTO_MIXING_EWMA_LAMBDA") or 0.97)
     obs_matrix: List[List[float]] = []
     idx = {e: i for i, e in enumerate(top_engs)}
 

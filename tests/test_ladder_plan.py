@@ -100,6 +100,20 @@ def test_static_leg_weights_decreasing_default(monkeypatch):
     assert w1b >= w2b
 
 
+def test_risk_budget_cap_clamps_boosted_ladder():
+    # W2-S9 S1: combined_mult>1.0(consensus 부스트)로 부풀린 총 leg risk 가 per-trade cap 을 넘지 못하게
+    #   build_ladder_plan 이 clamp 위임 — Σ(qty_i×|entry_i−sl|) ≤ cap(단일주문 경로와 동일 불변식).
+    cap = 100.0   # equity×risk_pct×sym_mult = 10000×0.01×1.0
+    _kw = dict(signal=_sig(entry=100.0, take_profit_1=108.0), structural_sl=98.0,
+               equity=10000, risk_pct=0.01, combined_mult=1.5)
+    p_uncapped = build_ladder_plan(**_kw)
+    assert p_uncapped.eligible and p_uncapped.total_risk == pytest.approx(1.5 * cap)  # 구 거동=초과
+    p_capped = build_ladder_plan(**_kw, risk_budget_cap=cap)
+    assert p_capped.eligible and len(p_capped.legs) == 2
+    assert p_capped.total_risk <= cap + 1e-6                     # 수정 후 = cap 이내
+    assert p_capped.total_risk == pytest.approx(cap)
+
+
 def test_blended_noise_gate_rejects_avg_pinned_to_sl(monkeypatch):
     # §b/B4: leg2 가 SL 바로 위 → 평단이 SL 노이즈권 → RR 은 높아도(B3 통과) B4 가 reject.
     # leg2_placement 거리가드 해제 + RISK_FRACTION 0.97(leg2≈SL+0.06) 로 평단을 SL 에 핀.

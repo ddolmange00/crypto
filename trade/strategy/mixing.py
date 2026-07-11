@@ -38,6 +38,7 @@ build_engine_corr_map.py 가 이미 소비하는 소스와 **동일**. 런타임
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import threading
@@ -47,6 +48,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from engine.observe.analysis.effective_breadth import br_eff  # N_eff SSOT(Buckle 2004) — 재사용
+
+logger = logging.getLogger("crypto.trade.strategy.mixing")
+_warned_mult_max_below_one = False   # env-drift MAX<1 무음 승격 경고 1회 게이트(hot-path 스팸 방지)
 
 # ── 미검증 prior 상수 (env override — 페이퍼 성적 확정 대상, 하드코딩 최종값 아님) ────────────────
 _DEFAULT_LAMBDA = 0.97          # EWMA λ(research 0.94~0.97 중 상단 — 느린 적응/안정). CRYPTO_MIXING_EWMA_LAMBDA
@@ -371,10 +375,29 @@ def _mult_bounds() -> Tuple[float, float, float, float]:
     scale = _env_float("CRYPTO_MIXING_CONSENSUS_SCALE", _DEFAULT_SCALE)
     rho_prior = _env_float("CRYPTO_MIXING_RHO_PRIOR", _DEFAULT_RHO_PRIOR)
     lo = max(0.01, min(1.0, lo))          # 0 금지·1 이하
+    if hi < 1.0:                          # MAX<1 오설정 → 1.0 무음 승격이던 것을 1회 경고(W2-S9 S3 관측성)
+        global _warned_mult_max_below_one
+        if not _warned_mult_max_below_one:
+            logger.warning(
+                "CRYPTO_MIXING_CONSENSUS_MULT_MAX=%.4f < 1.0 → 1.0 으로 승격(무효). MAX 는 강한 독립합의 "
+                "상한이라 <1 은 무의미 — 부스트 억제는 MIN(현재 %.4f) 노브로. env 재보정 오설정 점검.",
+                hi, lo)
+            _warned_mult_max_below_one = True
     hi = max(1.0, hi)                     # 1 이상
     scale = scale if scale > 1e-9 else _DEFAULT_SCALE
     rho_prior = max(0.0, min(1.0, rho_prior))
     return lo, hi, scale, rho_prior
+
+
+def consensus_rho_prior() -> float:
+    """미측정 페어 상관 prior (env CRYPTO_MIXING_RHO_PRIOR 해석 — `consensus_size_mult` 와 동일 SSOT).
+
+    `effective_breadth`/`average_pairwise_corr` 의 rho_prior 인자로 넘겨 **사이징(consensus)·발화
+    (RangeBundle α 할인) 두 소비자가 같은 prior** 를 쓰게 한다(이원화 방지 — 운영자가 env 로 prior 를
+    재보정하면 양쪽 채널에 동시 반영). W2-S9 S2: RangeBundle 이 이 값 없이 모듈 상수 0.8 로 폴백하던
+    config-fork 봉합.
+    """
+    return _mult_bounds()[3]
 
 
 def clamp_consensus_mult(v: Any, default: float = 1.0) -> float:

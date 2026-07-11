@@ -264,30 +264,38 @@ class TelegramNotifier:
             price_line += f" | 등급: <b>{html.escape(signal.grade)}</b>"
         lines.append(price_line)
 
-        # SL 퍼센트 (방향 고려)
+        # SL 퍼센트 (방향 고려). tp2 는 None(TP2 레그 없음, W2-S9 S2 보조좌표)이면 표기 생략(display fail-safe).
+        _has_tp2 = isinstance(tp2, (int, float)) and tp2 > 0
         if entry > 0:
             if signal.side == "long":
                 sl_pct = (sl - entry) / entry * 100
                 tp1_pct = (tp1 - entry) / entry * 100
-                tp2_pct = (tp2 - entry) / entry * 100
+                tp2_pct = (tp2 - entry) / entry * 100 if _has_tp2 else 0.0
             else:
                 sl_pct = (entry - sl) / entry * 100
                 tp1_pct = (entry - tp1) / entry * 100
-                tp2_pct = (entry - tp2) / entry * 100
+                tp2_pct = (entry - tp2) / entry * 100 if _has_tp2 else 0.0
             if leverage and leverage > 0:
                 lines.append(
                     f"🛑 SL: ${sl:,.2f} (가격 {sl_pct:+.1f}% | {leverage}x≈{sl_pct * leverage:+.1f}% ROE)"
                 )
-                lines.append(
-                    f"🎯 TP1: ${tp1:,.2f} (가격 {tp1_pct:+.1f}% | {leverage}x≈{tp1_pct * leverage:+.1f}% ROE)"
-                    f" → TP2: ${tp2:,.2f} (가격 {tp2_pct:+.1f}% | {leverage}x≈{tp2_pct * leverage:+.1f}% ROE)"
-                )
+                _tp_line = f"🎯 TP1: ${tp1:,.2f} (가격 {tp1_pct:+.1f}% | {leverage}x≈{tp1_pct * leverage:+.1f}% ROE)"
+                if _has_tp2:
+                    _tp_line += (f" → TP2: ${tp2:,.2f} (가격 {tp2_pct:+.1f}% |"
+                                 f" {leverage}x≈{tp2_pct * leverage:+.1f}% ROE)")
+                lines.append(_tp_line)
             else:
                 lines.append(f"🛑 SL: ${sl:,.2f} (가격 {sl_pct:+.1f}%)")
-                lines.append(f"🎯 TP1: ${tp1:,.2f} (가격 {tp1_pct:+.1f}%) → TP2: ${tp2:,.2f} (가격 {tp2_pct:+.1f}%)")
+                _tp_line = f"🎯 TP1: ${tp1:,.2f} (가격 {tp1_pct:+.1f}%)"
+                if _has_tp2:
+                    _tp_line += f" → TP2: ${tp2:,.2f} (가격 {tp2_pct:+.1f}%)"
+                lines.append(_tp_line)
         else:
             lines.append(f"🛑 SL: <code>{sl:.8f}</code>")
-            lines.append(f"🎯 TP1: <code>{tp1:.8f}</code> → TP2: <code>{tp2:.8f}</code>")
+            _tp_line = f"🎯 TP1: <code>{tp1:.8f}</code>"
+            if _has_tp2:
+                _tp_line += f" → TP2: <code>{tp2:.8f}</code>"
+            lines.append(_tp_line)
 
         lines.append(f"📊 스코어: {signal.analysis_score}/100")
 

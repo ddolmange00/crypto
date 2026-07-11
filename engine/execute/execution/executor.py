@@ -921,16 +921,23 @@ class Executor:
                     # R4-5: ladder budget 도 sym_mult 적용(단일주문 _position_size 와 대칭) — 그동안
                     # ladder 경로가 max_risk_per_trade_pct 만 써 listed symbol 의 reduced cap 의도를
                     # 누락하던 잔여 비대칭(Codex S1) 봉합. risk_pct×sym_mult → leg1/leg2 budget 모두 축소.
+                    # W2-S9(S1): risk_budget_cap = 단일주문 경로와 동일 per-trade cap → ladder 총 leg
+                    # risk 가 cap 을 넘지 못하게 clamp(배수 상방 leg 분할 우회 봉합, 사이징 이원화 방지).
                     _lp_x = build_ladder_plan(
                         signal=signal, structural_sl=signal.stop_loss,
                         equity=context.equity,
                         risk_pct=(self._settings.effective_max_risk_per_trade_pct
                                   * self._symbol_risk_mult(signal.symbol)),
                         combined_mult=combined_mult, candles_1h=_lp_c,
+                        risk_budget_cap=self._per_trade_risk_cap(context.equity, signal.symbol),
                     )
                     if _lp_x.eligible and len(_lp_x.legs) == 2 and _lp_x.legs[0].qty > 0:
                         _ladder_exec = _lp_x
-                        quantity = _lp_x.legs[0].qty   # leg1 = plan 배분(나머지는 leg2)
+                        # W2-S9(S1): leg1 도 단일주문 _position_size qty(총증거금 예산 clamp[:2482] 반영)와
+                        # min — legs[0].qty 통째 덮어쓰기가 margin budget 을 우회하던 비대칭 봉합(per-trade
+                        # risk cap 은 risk_budget_cap 로 이미 반영). 정상(예산 여유) 시 leg1<single 이라
+                        # 무영향, 예산 tight 시에만 leg1 축소(보호 방향).
+                        quantity = min(quantity, _lp_x.legs[0].qty)   # leg1 = plan 배분(나머지는 leg2)
                         logger.info(
                             "[IMP-284] ladder EXECUTE %s leg1=%.8f leg2=%.8f@%.6f (w=%.2f/%.2f)",
                             signal.symbol, _lp_x.legs[0].qty, _lp_x.legs[1].qty,
@@ -2397,6 +2404,18 @@ class Executor:
         except (TypeError, ValueError):
             return 1.0
 
+    def _per_trade_risk_cap(self, equity: float, symbol: str) -> float:
+        """per-trade risk cap (SSOT — 단일주문 `_position_size` · ladder `build_ladder_plan` 공유).
+
+        cap = equity × effective_max_risk_per_trade_pct × sym_mult
+        (= RiskEngine._evaluate_{long,short}_entry 의 max_risk, risk_engine.py:771/860 동일식).
+        사이징 배수(consensus/kelly/grade 등 combined_mult)>1.0 이 이 cap 을 넘기면 **두 경로 모두**
+        cap 으로 clamp — per-trade 위험 불변식을 leg 분할(ladder)에서도 보존(W2-S9 S1: ladder 무클램프
+        비대칭 봉합). RiskEngine 게이트 본체는 무변경(백스톱 유지 — 우회 아님). sm≤1.0 → 무영향.
+        """
+        return (equity * self._settings.effective_max_risk_per_trade_pct
+                * self._symbol_risk_mult(symbol))
+
     def _position_size(
         self,
         signal: TradeSignal,
@@ -2444,16 +2463,13 @@ class Executor:
         # (risk-감소 방향). symbol_risk_multiplier 미설정(None)·dict 부재 심볼(BTC)=1.0 → byte-identical.
         risk_budget = (context.equity * self._settings.effective_max_risk_per_trade_pct
                        * sm * self._symbol_risk_mult(signal.symbol))
-        # W2-S5(레버 #2, 2026-07-11): 사이징 배수(consensus 포함 combined_mult)>1.0 이 risk-binding
-        # 진입에서 per-trade risk cap 을 넘기면 RiskEngine 이 주문을 통째 리젝("Order risk exceeds
-        # per-trade risk cap") → 진입 churn + 부스트 상방 사망. → risk_budget 을 cap 상당으로 clamp:
-        # 리젝 대신 cap-사이즈 진입. cap 산식 = RiskEngine._evaluate_{long,short}_entry 의 max_risk 와
-        # 동일(equity × effective_max_risk_per_trade_pct × sym_mult, risk_engine.py:771/860) — 이원화
-        # 방지 위해 같은 설정·같은 _symbol_risk_mult 재사용. RiskEngine 게이트 본체는 무변경(백스톱 유지 —
-        # 우회 아님). sm≤1.0(cap 이하 배수) → min 무영향(byte-identical).
-        _per_trade_risk_cap = (context.equity * self._settings.effective_max_risk_per_trade_pct
-                               * self._symbol_risk_mult(signal.symbol))
-        risk_budget = min(risk_budget, _per_trade_risk_cap)
+        # W2-S5(레버 #2, 2026-07-11)/W2-S9(S1): 사이징 배수(consensus 포함 combined_mult)>1.0 이
+        # risk-binding 진입에서 per-trade risk cap 을 넘기면 RiskEngine 이 주문을 통째 리젝("Order risk
+        # exceeds per-trade risk cap") → 진입 churn + 부스트 상방 사망. → risk_budget 을 cap 상당으로
+        # clamp: 리젝 대신 cap-사이즈 진입. cap = _per_trade_risk_cap(SSOT — ladder build_ladder_plan
+        # 과 동일 clamp 식, 사이징 이원화 방지). RiskEngine 게이트 본체는 무변경(백스톱 유지 — 우회 아님).
+        # sm≤1.0(cap 이하 배수) → min 무영향(byte-identical).
+        risk_budget = min(risk_budget, self._per_trade_risk_cap(context.equity, signal.symbol))
         # notional cap = risk_engine 과 동일한 공식 (grade/event 배수 제외)
         # risk_engine 이 nm 모르므로 executor도 동일 기준으로 계산해야 blocking 안 됨
         notional_cap_pct = self._settings.max_order_notional_pct * max(1, applied_leverage)

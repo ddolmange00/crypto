@@ -261,13 +261,34 @@ def test_neff_discount_high_corr_shrinks_alpha(patched, monkeypatch):
 
 # ── 경계·weight-floor·funding None ───────────────────────────────────────────
 def test_equal_weight_fire_scale_and_boundary(patched):
-    """새 임계(1.0) 하 등가중 zero-corr 발화 스케일 = α_adj=√K, 경계 ≥ 포함(inclusive).
+    """새 임계(1.0) 하 등가중 zero-corr 발화 스케일 = α_adj=√K. 4 short → √4=2.0 발화.
 
-    4 short → α_adj=√4=2.0 발화 / 1 short(k=1, 할인 없음) → α_adj=√1=1.0 정확경계 → ≥1.0 이므로 발화.
-    임계 미달 케이스(2s+1l≈0.58)는 test_below_threshold_no_fire 가 커버."""
+    임계 미달 케이스(2s+1l≈0.58)는 test_below_threshold_no_fire 가 커버. 단일 엔진(K=1) 경계는
+    W2-S9 S2 K≥2 합의 요구로 미발화(test_single_engine_no_fire_requires_consensus 참조)."""
     sig = _engine_with(["short"] * 4).evaluate(_Snap(close=100.0))
     assert sig is not None and sig.side == "short"                          # √4=2.0 ≥ 1.0
-    assert _engine_with(["short"]).evaluate(_Snap(close=100.0)) is not None  # √1=1.0 경계 포함(발화)
+
+
+def test_single_engine_no_fire_requires_consensus(patched):
+    """W2-S9 S2: K=1 단독 발화 거부(합의 계약 복원) — α=±w/√(w²)=±1.0 항등이 strict 임계(1.0)를
+    weight 무관하게 통과하던 '단일 엔진 복제기' 퇴화 차단. K=2 동의는 그대로 통과(발화)."""
+    assert _engine_with(["short"]).evaluate(_Snap(close=100.0)) is None       # K=1 → 미발화
+    sig = _engine_with(["short", "short"]).evaluate(_Snap(close=100.0))        # K=2 → 발화(α_adj=√2)
+    assert sig is not None and sig.side == "short"
+
+
+def test_rho_prior_env_reused_by_bundle_discount(patched, monkeypatch):
+    """W2-S9 S2: 미측정 페어 α 할인이 mixing env(CRYPTO_MIXING_RHO_PRIOR)를 소비(이원화 봉합).
+
+    5 short + 1 long(raw α=4/√6=1.633) 미측정(corr None) 마진 케이스: prior 0.8(default) → N_eff=1.2
+    → α_adj≈0.73<1.0 미발화 / prior 0.3 → N_eff=2.4 → α_adj≈1.03≥1.0 발화. env 를 만졌을 때 번들
+    발화 selectivity 가 실제로 따라 변함을 pin(구: 하드코딩 0.8 로 env 무시)."""
+    monkeypatch.setattr(rb, "load_corr_lookup", lambda *a, **k: (lambda x, y: None))  # 전 페어 미측정
+    monkeypatch.delenv("CRYPTO_MIXING_RHO_PRIOR", raising=False)                        # default 0.8
+    assert _engine_with(["short"] * 5 + ["long"]).evaluate(_Snap(close=100.0)) is None
+    monkeypatch.setenv("CRYPTO_MIXING_RHO_PRIOR", "0.3")                                # prior 낮춤
+    sig = _engine_with(["short"] * 5 + ["long"]).evaluate(_Snap(close=100.0))
+    assert sig is not None and sig.side == "short"
 
 
 def test_weight_floor_score_zero_still_counts(patched):
