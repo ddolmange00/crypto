@@ -37,7 +37,7 @@ infra/      [틀]  상태 영속·WS·notify·ops                               
 
 | trade/ | 이주 원천 (engine/) | 상태 |
 |---|---|---|
-| `levels/` | observe/analysis/{sr_levels,key_levels,fibonacci,zone_score,exit_depth} · risk/risk/{stop_floor,tp_policy} · execute/execution/structural_stop · decide/signal/sl_basis_registry — primitives(find_swing·wilder_atr)는 Wave 5까지 engine 잔류(광범위 엔진 소비), zone_scenario는 Wave 2 소속 | 🟡 계획 완료(flow_V2/02_levels/plan.md S1~S6) |
+| `levels/` | observe/analysis/{sr_levels,key_levels,fibonacci,zone_score,exit_depth} · risk/risk/{stop_floor,tp_policy} · execute/execution/structural_stop · decide/signal/sl_basis_registry — primitives(find_swing·wilder_atr)는 Wave 5까지 engine 잔류(광범위 엔진 소비), zone_scenario는 Wave 2 소속 | 🟢 Wave 1 완료(S1~S7) — 설계 = `trade/levels/DESIGN.md` |
 | `strategy/` | decide/signal/* · decide/scenario/* · config/strategies.py | ⚪ |
 | `entry/` | execute/execution/executor.py(진입부)·seq·sizing·grade | ⚪ |
 | `manage/` | manage/* (position_monitor 등) | ⚪ |
@@ -47,4 +47,4 @@ infra/      [틀]  상태 영속·WS·notify·ops                               
 | `execute/` | execute/execution/{binance_virtual,paper_broker,…} [byte-identical] | ⚪ |
 | `infra/` | infra/* | ⚪ |
 
-> 현재 코드 이주 0건 — 라이브 시스템은 아직 전부 `engine/`이다. 이 문서는 골격 선언이며, 각 폴더·DESIGN.md는 해당 wave 슬라이스와 함께 생성된다(빈 스텁 사전 생성 금지).
+> 현재 이주 완료 = `levels/`(Wave 1, S1~S7) — 나머지 계층은 아직 전부 `engine/`이다. 각 폴더·DESIGN.md는 해당 wave 슬라이스와 함께 생성된다(빈 스텁 사전 생성 금지).

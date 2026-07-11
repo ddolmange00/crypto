@@ -106,8 +106,9 @@ class StrategySpec:
 
 # ── 초기 로스터 (STRATEGY_LAYER_DESIGN §3 — 냉정진단 데이터가 정한 구성) ──────
 _BREAKOUT_RETEST_ENGINE_NAMES = frozenset({
-    # SSOT = engine/observe/analysis/zone_scenario._BREAKOUT_RETEST_ENGINES (S1 시점 사본 —
-    # drift 는 tests/test_strategy_registry.py 가 원본 대조로 차단)
+    # SSOT = engine/observe/analysis/zone_scenario.py `_BREAKOUT_RETEST_ENGINES` (S1 시점 사본 —
+    # zone_scenario 는 Wave 2 소속이라 아직 engine/ 잔류, trade/levels 로 미이주. drift 는
+    # tests/test_strategy_registry.py 가 원본 대조로 차단)
     "DonchianVolumeBreakout", "SessionRangeBreakout", "RangeBreakout",
     "AscendingTriangle", "SymmetricalTriangle",
     "BullFlag", "FallingWedge", "CupAndHandle",
@@ -115,7 +116,8 @@ _BREAKOUT_RETEST_ENGINE_NAMES = frozenset({
 })
 # 스윕/거짓돌파 반전 = style 로 2분할(swing 구조적 vs scalp 청산). style 은 엔진(신호)이 소유하므로
 # 전략도 style 별로 갈라, 미래 manage_policy 주입 시 swing 관리가 scalp 엔진에 걸리는 꼬임을 예방.
-# 합집합 SSOT = zone_scenario._SWEEP_RECLAIM_ENGINES(AlBrooks/MaxPain carve-out 제외). drift 는
+# 합집합 SSOT = engine/observe/analysis/zone_scenario.py `_SWEEP_RECLAIM_ENGINES`(AlBrooks/MaxPain
+# carve-out 제외; zone_scenario 는 Wave 2 소속 — engine/ 잔류). drift 는
 # tests/test_strategy_registry.py 가 (swing ∪ scalp) == 원본 대조.
 _SWEEP_SWING_ENGINE_NAMES = frozenset({
     "WyckoffSpring", "WyckoffUTAD", "HTFSwingFailure",
