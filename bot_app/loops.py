@@ -1269,7 +1269,7 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
             if broker is None or not broker.positions:
                 continue
 
-            from engine.manage.manage.position_monitor import PositionMonitor
+            from trade.manage.position_monitor import PositionMonitor
             from engine.observe.scanner.binance_live_client import BinanceLiveClient
             from datetime import datetime, timezone as _tz
 

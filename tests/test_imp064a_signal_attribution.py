@@ -15,7 +15,7 @@ import pytest
 from engine.execute.execution.base import OrderRequest, OrderSide, Position, PositionSide
 from engine.execute.execution.paper_broker import PaperBroker
 from engine.execute.execution.binance_virtual import BinanceFuturesVirtualBroker
-from engine.execute.execution.position_monitor import PositionMonitor
+from trade.manage.position_monitor import PositionMonitor
 from engine.risk.risk.risk_engine import RiskEngine
 from config.settings import Settings
 

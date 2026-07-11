@@ -166,7 +166,7 @@ def test_pass_terminal_query_but_not_absorbed_not_pruned(tmp_path):
 def test_pyramid_add_blocked_by_pending_leg2(monkeypatch):
     # IMP-284 Slice6: pending leg2(working maker) 존재 시 monitor 추매 fail-closed skip.
     import types
-    import engine.execute.execution.position_monitor as pm
+    import trade.manage.position_monitor as pm
     import engine.execute.execution.pending_maker_lifecycle as pml
     import engine.execute.execution.maker_order_registry as mor
 

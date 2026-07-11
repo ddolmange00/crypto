@@ -267,7 +267,7 @@ def run_once(
     # 포지션 모니터: 체결 직후 SL/TP 조건을 한 번 점검한다
     monitor_actions: List[str] = []
     if broker is not None and broker.positions:
-        from engine.manage.manage.position_monitor import PositionMonitor
+        from trade.manage.position_monitor import PositionMonitor
         mark_prices = {
             snap.symbol: snap.mark_price
             for snap in snapshots

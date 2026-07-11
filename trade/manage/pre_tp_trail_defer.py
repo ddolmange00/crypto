@@ -38,21 +38,8 @@ def is_enabled() -> bool:
     return raw not in ("0", "false", "no", "off", "")
 
 
-def _env_float(name: str, default: float) -> float:
-    try:
-        return float(os.getenv(name, str(default)))
-    except (TypeError, ValueError):
-        return default
-
-
-def _proof_r() -> float:
-    # RUNNER 입증 최소 favorable_r. adaptive_time_stop CRYPTO_ATS_PROOF_R 와 동일 기본(0.5) — 정의 일관.
-    return _env_float("CRYPTO_PRE_TP_TRAIL_DEFER_PROOF_R", 0.5)
-
-
-def _giveback_cap() -> float:
-    # peak 대비 되돌림 허용. 초과 = 추세죽음(EXHAUSTION) → 보류 안 함(트레일이 이익 잠금). ats 와 동일 기본.
-    return _env_float("CRYPTO_PRE_TP_TRAIL_DEFER_GIVEBACK_R", 0.5)
+# ⚠️ 임계(proof_r/giveback_cap)는 M-B(2026-07-12)에 lifecycle_state 통합 env(CRYPTO_MANAGE_PROOF_R/
+# GIVEBACK_CAP)로 이주 — 구 CRYPTO_PRE_TP_TRAIL_DEFER_PROOF_R/GIVEBACK_R 은 deprecated(단일 SSOT).
 
 
 @dataclass(frozen=True)
@@ -69,6 +56,7 @@ def evaluate_trail_defer(
     trend_aligned: Optional[bool],
     favorable_r: Optional[float],
     max_favorable_r: Optional[float],
+    runner: Optional[bool] = None,
 ) -> TrailDeferDecision:
     """추세 살아있으면(RUNNER) 트레일 tighten 보류 권고. adaptive_time_stop RUNNER 판정 이식.
 
@@ -77,9 +65,24 @@ def evaluate_trail_defer(
     - favorable_r<proof → 미입증(아직 충분한 이익 아님) → 트레일 정상.
     - max_favorable_r None(재시작/legacy 첫 tick) → giveback 과소평가 위험 → 보류 보류(보수, ats S2 동일).
     - giveback>cap → 추세 죽음(EXHAUSTION) → 보류 안 함(트레일이 이익 잠금 = 옳음).
+
+    runner: **M-B classify_state SSOT 주입**(2026-07-12). 프로덕션(check_and_act)은 TREND_ALIVE 여부를
+        넘겨 RUNNER 를 독립 재계산하지 않는다(5곳 중복·same-tick 모순 제거). None(직접/레거시 호출)이면
+        내부 판정(임계 = 통합 env CRYPTO_MANAGE_PROOF_R/GIVEBACK_CAP).
     """
-    proof = _proof_r()
-    gcap = _giveback_cap()
+    if runner is not None:
+        # classify_state SSOT 주입: would_defer = TREND_ALIVE(러너) 여부. giveback_r 은 관측용 산출.
+        gb: Optional[float] = None
+        try:
+            if (favorable_r is not None and max_favorable_r is not None
+                    and math.isfinite(float(favorable_r)) and math.isfinite(float(max_favorable_r))):
+                gb = max(0.0, float(max_favorable_r) - float(favorable_r))
+        except (TypeError, ValueError):
+            gb = None
+        return TrailDeferDecision(bool(runner), bool(runner), gb, favorable_r, "state_injected")
+    from trade.manage.lifecycle_state import manage_proof_r, manage_giveback_cap
+    proof = manage_proof_r()
+    gcap = manage_giveback_cap()
     if trend_aligned is not True:
         return TrailDeferDecision(False, False, None, favorable_r, "trend_not_aligned")
     # Codex S1: NaN/inf 차단 — non-finite 가 `nan<proof`(False)·`nan>cap`(False) 통과로 would_defer=True

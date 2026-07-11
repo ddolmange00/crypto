@@ -18,7 +18,7 @@ import pytest
 from config.settings import Settings
 from engine.execute.execution.base import OrderRequest, OrderSide, TradeStyle, PositionSide
 from engine.execute.execution.paper_broker import PaperBroker
-from engine.execute.execution.position_monitor import PositionMonitor
+from trade.manage.position_monitor import PositionMonitor
 from engine.risk.risk.risk_engine import RiskEngine
 
 

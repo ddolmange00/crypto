@@ -19,7 +19,7 @@ from trade.entry.executor import ExecutionReport
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 if TYPE_CHECKING:
-    from engine.manage.manage.position_monitor import PositionUpdate
+    from trade.manage.position_monitor import PositionUpdate
 
 
 Transport = Callable[[Request, float], bytes]

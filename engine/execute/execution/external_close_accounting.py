@@ -10,7 +10,7 @@
 
 본 모듈은 ghost-drop 시 **실현손익을 거래소 SSOT(userTrades)에서 산출**하는 순수
 (I/O 없는) 헬퍼를 제공한다. 실거래 무접촉 — 회계/기록 전용. PositionMonitor 가 이 결과로
-``record_trade_result`` + ``_log_exit`` 를 호출한다(engine/execute/execution/position_monitor.py).
+``record_trade_result`` + ``_log_exit`` 를 호출한다(trade/manage/position_monitor.py).
 
 실현손익 SSOT = userTrades (positionRisk 는 청산 후 stale 가능 — feedback_exchange_position_ssot).
 ``realizedPnl`` 은 commission 제외 gross — ``BinanceFuturesVirtualBroker._build_fill`` 의

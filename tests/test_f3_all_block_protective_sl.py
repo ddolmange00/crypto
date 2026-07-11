@@ -10,7 +10,7 @@ from pathlib import Path
 from config.settings import Settings
 from engine.execute.execution.base import OrderRequest, OrderSide, Position, PositionSide
 from engine.execute.execution.paper_broker import PaperBroker
-from engine.execute.execution.position_monitor import PositionMonitor
+from trade.manage.position_monitor import PositionMonitor
 import engine.risk.risk.kill_switch as ks
 from engine.risk.risk.kill_switch import (
     protective_exit_carveout_enabled,

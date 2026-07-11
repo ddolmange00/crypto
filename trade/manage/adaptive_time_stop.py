@@ -35,13 +35,6 @@ def scalp_runner_extend_enabled() -> bool:
     return raw not in ("0", "false", "no", "off", "")
 
 
-def _env_float(name: str, default: float) -> float:
-    try:
-        return float(os.getenv(name, str(default)))
-    except (TypeError, ValueError):
-        return default
-
-
 def _env_int(name: str, default: int) -> int:
     try:
         return int(os.getenv(name, str(default)))
@@ -114,6 +107,7 @@ def evaluate_time_stop_extension(
     trend_aligned: Optional[bool],
     hold_minutes: int,
     trade_style: Optional[str] = None,
+    runner: Optional[bool] = None,
 ) -> TimeStopDecision:
     """RUNNER(추세 winner)면 native_max_hold 를 엔진별 cap 까지 연장.
 
@@ -127,6 +121,9 @@ def evaluate_time_stop_extension(
             이 상태판정은 position_state.classify_runner_state(peak None→EXHAUSTION)와 동일.
         trend_aligned: 추세가 포지션 방향과 정렬(bullish&long / bearish&short). None → 미상(보수적 False).
         hold_minutes: 현재 보유(분).
+        runner: **M-B classify_state SSOT 주입**(2026-07-12). 프로덕션(check_and_act)은 이 값을 넘겨
+            RUNNER 를 독립 재계산하지 않는다(5곳 중복·same-tick 모순 제거). None(직접/레거시 호출)이면
+            내부에서 판정(임계 = 통합 env CRYPTO_MANAGE_PROOF_R/GIVEBACK_CAP, 구 CRYPTO_ATS_* fallback).
 
     RUNNER = trend_aligned AND favorable_r≥proof_r AND (peak−fav)≤giveback_cap.
     연장: RUNNER AND cap>native AND hold<cap → effective=cap. 아니면 native(컷).
@@ -158,32 +155,38 @@ def evaluate_time_stop_extension(
                     cap = min(cap, STYLE_SPECS[_s].extend_cap_min)
         except Exception:  # noqa: BLE001 — style bound 실패는 engine-only(보수)
             pass
-    proof_r = _env_float("CRYPTO_ATS_PROOF_R", 0.5)
-    giveback_cap = _env_float("CRYPTO_ATS_GIVEBACK_R", 0.5)
-
-    # cap 이 native 이하(연장 금지 엔진/짧은 cap) → 연장 없음.
+    # cap 이 native 이하(연장 금지 엔진/짧은 cap) → 연장 없음(RUNNER 여부와 독립 — 상태 주입 前 판정).
     if cap <= native_max_hold:
         return TimeStopDecision(native_max_hold, False, False, f"no_extend:cap={cap}<=native")
 
-    fav = favorable_r if favorable_r is not None else None
-    if fav is None or fav < proof_r:
-        return TimeStopDecision(
-            native_max_hold, False, False,
-            f"not_proven:fav={fav}<proof={proof_r}")
-    if trend_aligned is not True:
-        return TimeStopDecision(native_max_hold, False, False, "trend_not_aligned")
-    # Codex S2: peak 미상(max_favorable_r None — 재시작/legacy 첫 tick)이면 giveback 과소평가 →
-    # 연장 보류(다음 tick peak 세팅 후 재판정). enforce 연장은 peak 확정 후에만.
-    if max_favorable_r is None:
-        return TimeStopDecision(native_max_hold, False, False, "unknown_peak")
-    giveback = max(0.0, float(max_favorable_r) - float(fav))
-    if giveback > giveback_cap:
-        # peak 대비 많이 되돌림 = 추세 죽음(EXHAUSTION) → 연장 안 함(native 컷).
-        return TimeStopDecision(
-            native_max_hold, False, False,
-            f"exhaustion:giveback={giveback:.2f}>{giveback_cap}")
+    if runner is None:
+        # 레거시/직접 호출 경로: RUNNER 를 내부 판정. 임계 = 통합 SSOT env(lifecycle_state) —
+        # 구 CRYPTO_ATS_PROOF_R/GIVEBACK_R(deprecated)은 fallback 으로만 존중(기본 0.5 불변).
+        from trade.manage.lifecycle_state import manage_proof_r, manage_giveback_cap
+        proof_r = manage_proof_r()
+        giveback_cap = manage_giveback_cap()
+        fav = favorable_r if favorable_r is not None else None
+        if fav is None or fav < proof_r:
+            return TimeStopDecision(
+                native_max_hold, False, False,
+                f"not_proven:fav={fav}<proof={proof_r}")
+        if trend_aligned is not True:
+            return TimeStopDecision(native_max_hold, False, False, "trend_not_aligned")
+        # Codex S2: peak 미상(max_favorable_r None — 재시작/legacy 첫 tick)이면 giveback 과소평가 →
+        # 연장 보류(다음 tick peak 세팅 후 재판정). enforce 연장은 peak 확정 후에만.
+        if max_favorable_r is None:
+            return TimeStopDecision(native_max_hold, False, False, "unknown_peak")
+        giveback = max(0.0, float(max_favorable_r) - float(fav))
+        if giveback > giveback_cap:
+            # peak 대비 많이 되돌림 = 추세 죽음(EXHAUSTION) → 연장 안 함(native 컷).
+            return TimeStopDecision(
+                native_max_hold, False, False,
+                f"exhaustion:giveback={giveback:.2f}>{giveback_cap}")
+    elif not runner:
+        # classify_state SSOT 주입: RUNNER(TREND_ALIVE) 아님 → native 컷(독립 재계산 제거).
+        return TimeStopDecision(native_max_hold, False, False, "state_not_runner")
 
-    # RUNNER 확정. hard cap 도달 전까지 연장(무한보유 방지: hold≥cap 이면 native 반환=컷).
+    # RUNNER 확정(내부판정 or 주입). hard cap 도달 전까지 연장(무한보유 방지: hold≥cap 이면 native 반환=컷).
     if hold_minutes >= cap:
         return TimeStopDecision(cap, False, True, f"runner_but_cap_reached:cap={cap}")
     return TimeStopDecision(cap, True, True, f"runner_extend:{native_max_hold}->{cap}")

@@ -29,7 +29,7 @@ FROZEN_EXIT_REASONS = {
 
 # 택소노미가 등장해야 하는 청산-로직 소스(R2-C 추출 대상).
 _EXIT_SOURCES = [
-    "engine/manage/manage/position_monitor.py",
+    "trade/manage/position_monitor.py",
     "engine/execute/execution/exit_accounting.py",
     "engine/learn/ai_native/action_executor.py",
     "engine/risk/risk/event_position_reducer.py",
@@ -58,7 +58,7 @@ def test_exit_reason_present_in_source(reason):
 def test_close_function_defaults_unchanged():
     """_close_full/_close_partial 기본 exit_reason 이 FULL_CLOSE/PARTIAL_CLOSE 인지 고정."""
     import inspect
-    from engine.execute.execution.position_monitor import PositionMonitor
+    from trade.manage.position_monitor import PositionMonitor
     full_sig = inspect.signature(PositionMonitor._close_full)
     part_sig = inspect.signature(PositionMonitor._close_partial)
     assert full_sig.parameters["exit_reason"].default == "FULL_CLOSE"

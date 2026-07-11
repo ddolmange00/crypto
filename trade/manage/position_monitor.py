@@ -29,6 +29,11 @@ from engine.execute.execution.external_close_accounting import (
 )
 from engine.execute.execution.risk_submit import submit_order_with_risk_gate
 from trade.entry.trade_style_policy import coerce_to_valid_style  # S4-b: enum→'day'/'swing' (str(enum) scalp 변질 차단)
+from trade.manage.lifecycle_state import (  # M-B: 4-상태 단일 SSOT(RUNNER/EXHAUSTION 5곳 중복 제거)
+    TREND_ALIVE,
+    classify_state,
+    runner_state_of,
+)
 from engine.infra.policy.tier_policy_resolver import resolve_tier_policy
 from engine.learn.review.mfe_path_observer import (  # IMP-356: MFE-path 관측(순수 기록)
     mfe_path_observer_enabled,
@@ -569,52 +574,74 @@ class PositionMonitor:
                 except Exception as _ssl_exc:  # noqa: BLE001 — backstop 산출 실패는 기존 SL/관리 흐름 무영향
                     logger.debug("structural_sl backstop skip %s: %s", symbol, _ssl_exc)
 
-                # ── 0. Triple Barrier Time stop (Lopez de Prado 2018) ───────────
-                # IMP-306: **due 판정만 여기서**(close 는 SL/TP2 後·TP1 前 으로 이동).
-                # 가격청산(SL/TP2 전량)이 실제 발생했으면 그쪽 우선(정확 attribution). due 면 TP1
-                # 부분청산보다 먼저 전량 TIME_STOP(전량종료 보존). max_hold 는 ratchet/SL 前 1회 계산
-                # (resolve_max_hold 가 tp1_hit/promoted_at proof 의존 → 위치 이동 시 값 변동 방지).
-                # ⭐ 2026-05-23 cranky-wilbur Phase A / IMP-A3 (2026-05-25) 엔진별 분봉
-                time_stop_due = False
-                time_stop_max_hold = None
-                _fav_r = None  # IMP-356: observer hook 이 _tb disabled 시에도 참조 → 블록 밖 초기화
-                # 적응형 시간제한 결정 관측값(mfe_path 기록용 — enforce 검증 데이터 축적).
-                _ats_native = None    # 적응형 override 前 native max_hold
-                _ats_runner = None    # RUNNER(추세 살아있음) 판정
-                _ats_reason = ""      # 결정 사유(runner_extend/exhaustion/not_proven/...)
-                if _tb.is_enabled() and position.opened_at is not None:
-                    # IMP-289 (Option C): favorable_r 전달 → SWING 입증 시 native→swing 확장.
+                # ── 상태기계(백서 06 §2-3) 전제 A: favorable_r + MFE peak (triple_barrier 게이트 밖) ─────
+                # peak-feed 커플링 해소(plan 판정4·§3-J): favorable_r/peak 산출을 _tb.is_enabled() 밖으로 —
+                # _tb OFF 여도 손실측 관리(early_loss_cut·giveback·W2)가 살아있게 한다(기본 ON이라 패리티 무영향).
+                _fav_r = None  # IMP-356: observer hook 이 _tb disabled 시에도 참조 → 초기화
+                if position.opened_at is not None:
                     try:
                         from trade.manage.breakeven_r import compute_r_multiple
                         _fav_r = compute_r_multiple(position, mark)
                     except Exception:  # noqa: BLE001 — R 실패 시 tp1_hit/promoted_at 만으로 판정
                         _fav_r = None
+                # IMP-359: MFE peak(max_favorable_r) 갱신 — giveback 판정·재시작 보존·상태분류 전제.
+                # _tb 게이트 밖·ats 前으로 이동(구조 SSOT). _fav_r None/비유한이면 skip(이전 peak 유지).
+                if _fav_r is not None and math.isfinite(_fav_r):
+                    _prev_peak = getattr(position, "max_favorable_r", None)
+                    # 신규 또는 오염된(nan/inf) prev 는 _fav_r 로 정화(Codex 참고 위생).
+                    if _prev_peak is None or not math.isfinite(_prev_peak):
+                        position.max_favorable_r = _fav_r
+                    else:
+                        position.max_favorable_r = max(_prev_peak, _fav_r)
+
+                # ── 전제 B: classify_state = RUNNER/EXHAUSTION 단일 SSOT (5곳 중복 삭제·same-tick 모순 봉합) ──
+                # 매 틱 1회 산출(fresh-recompute, stale 저장 안 함). RUNNER/EXHAUSTION 에 민감한 소비자
+                # (ats 연장·tp_downward 하향·pre_tp_trail_defer 보류)에 _state_runner 주입 → 독립 재계산 제거.
+                _sym_trend_state = (trend_by_symbol or {}).get(symbol)
+                _state_aligned = None
+                if _sym_trend_state in ("bullish", "bearish"):
+                    _state_aligned = (_sym_trend_state == "bullish") if is_long else (_sym_trend_state == "bearish")
+                _state = classify_state(
+                    favorable_r=_fav_r,
+                    max_favorable_r=getattr(position, "max_favorable_r", None),
+                    trend_aligned=_state_aligned,
+                    hold_minutes=hold_minutes,
+                    within_grace=_tb.within_fill_grace(hold_minutes),
+                    tp1_hit=bool(getattr(position, "tp1_hit", False)),
+                )
+                _state_runner = (_state == TREND_ALIVE)
+
+                # ── 0. Triple Barrier Time stop (Lopez de Prado 2018) — due 판정(집행은 SL/TP2 後·TP1 前) ──
+                # IMP-306: **due 판정만 여기서**. 가격청산(SL/TP2 전량) 우선(정확 attribution). due 면 TP1
+                # 부분청산보다 먼저 전량 TIME_STOP. max_hold 는 ratchet/SL 前 1회 계산(resolve_max_hold =
+                # tp1_hit/promoted_at proof 의존). ⭐ cranky-wilbur Phase A / IMP-A3 엔진별 분봉.
+                time_stop_due = False
+                time_stop_max_hold = None
+                _ats_native = None    # 적응형 override 前 native max_hold(관측)
+                _ats_runner = None    # RUNNER(추세 살아있음) — 관측(mfe_path)
+                _ats_reason = ""      # 결정 사유(관측)
+                if _tb.is_enabled() and position.opened_at is not None:
+                    # IMP-289 (Option C): favorable_r 전달 → SWING 입증 시 native→swing 확장.
                     time_stop_max_hold = _tb.resolve_max_hold(position, favorable_r=_fav_r)
                     _native_hold_d6 = time_stop_max_hold  # D6 lengthen 캡 산출용(ATS override 前)
-                    # 적응형 시간제한: RUNNER(추세 살아있는 favorable winner)면 native→엔진별 cap 연장
-                    # (XRP 60분 컷 방지). SCALP 도 trend proof 시 연장하되 hard cap + giveback 으로
-                    # 무한보유/추세죽음 차단. R9: enabled(default ON)=live 연장 / off=native 컷(observe 제거).
+                    # 적응형 시간제한: RUNNER(TREND_ALIVE=추세 살아있는 winner)면 native→엔진별 cap 연장
+                    # (XRP 60분 컷 방지). RUNNER 판정 = classify_state 단일 SSOT 주입(독립 재계산 제거).
+                    # R9: enabled(default ON)=live 연장 / off=native 컷(observe 제거).
                     try:
                         from trade.manage.adaptive_time_stop import (
                             adaptive_time_stop_enabled, evaluate_time_stop_extension,
                         )
                         if adaptive_time_stop_enabled():   # R9: observe 제거 → enabled=live 연장 / off=native
-                            _sym_trend_ats = (trend_by_symbol or {}).get(symbol)
-                            _trend_aligned = None
-                            if _sym_trend_ats in ("bullish", "bearish"):
-                                _trend_aligned = (
-                                    (_sym_trend_ats == "bullish") if is_long
-                                    else (_sym_trend_ats == "bearish")
-                                )
                             _ats_native = time_stop_max_hold  # override 前 native 보존(관측)
                             _ats = evaluate_time_stop_extension(
                                 engine_name=getattr(position, "signal_engine", "") or "",
                                 native_max_hold=time_stop_max_hold,
                                 favorable_r=_fav_r,
                                 max_favorable_r=getattr(position, "max_favorable_r", None),
-                                trend_aligned=_trend_aligned,
+                                trend_aligned=_state_aligned,
                                 hold_minutes=hold_minutes,
                                 trade_style=getattr(position, "trade_style", None),  # S4-b: style cap bound
+                                runner=_state_runner,   # ← classify_state SSOT 주입(독립 재계산 제거)
                             )
                             _ats_runner = bool(_ats.runner)
                             _ats_reason = _ats.reason
@@ -648,15 +675,6 @@ class PositionMonitor:
                         and hold_minutes >= time_stop_max_hold
                         and not _tb.within_fill_grace(hold_minutes)
                     )
-                # IMP-359: MFE peak(max_favorable_r) 갱신 — giveback 판정·재시작 보존용.
-                # _fav_r None(_tb disabled/R 실패)·비유한(Codex S2)이면 skip(이전 peak 유지).
-                if _fav_r is not None and math.isfinite(_fav_r):
-                    _prev_peak = getattr(position, "max_favorable_r", None)
-                    # 신규 또는 오염된(nan/inf) prev 는 _fav_r 로 정화(Codex 참고 위생).
-                    if _prev_peak is None or not math.isfinite(_prev_peak):
-                        position.max_favorable_r = _fav_r
-                    else:
-                        position.max_favorable_r = max(_prev_peak, _fav_r)
 
                 # ── ⑤-P4: archetype 출구 라우팅 관측(would_manage_route) — record-only ───────────
                 # scenario_type→archetype 분류 후 archetype별 trail/time-stop/BE 가 '무엇일지'를 현 generic
@@ -734,6 +752,7 @@ class PositionMonitor:
                                 trend_aligned=_td_aligned,
                                 take_profit_1=position.take_profit_1, take_profit_2=position.take_profit_2,
                                 stop_loss=position.stop_loss,  # S2 가드: ratchet-SL 너머 손실측 TP 차단(미러스윕 #12)
+                                runner=_state_runner,  # M-B: classify_state SSOT 주입(EXHAUSTION 독립 재계산 제거)
                             )
                             if _td.should_lower:
                                 logger.info(
@@ -758,20 +777,10 @@ class PositionMonitor:
                 # _freeze(divergent testnet mark)면 부정확 좌표라 skip(위 MFE/MAE update 와 동일 정책).
                 # LLM defer continue(아래) 前에 기록해 매 틱 궤적 보존.
                 if not _freeze and mfe_path_observer_enabled():
-                    # precedence SSOT observe (2026-06-12): 통합 RUNNER/EXHAUSTION/NEUTRAL 판정을
-                    # 매 틱 기록 → 기존 ats_runner 와 나란히 두고 임계 drift(독립 모듈 불일치) 측정.
-                    # 행동 무변경(기록만). enforce(ats/tp_downward/giveback 가 본 SSOT 소비)는 cohort+codex 후.
-                    _runner_state = ""
-                    try:
-                        from engine.execute.execution.position_state import classify_runner_state
-                        _ps_trend = (trend_by_symbol or {}).get(symbol)
-                        _ps_aligned = None
-                        if _ps_trend in ("bullish", "bearish"):
-                            _ps_aligned = (_ps_trend == "bullish") if is_long else (_ps_trend == "bearish")
-                        _runner_state = classify_runner_state(
-                            _fav_r, getattr(position, "max_favorable_r", None), _ps_aligned)
-                    except Exception:  # noqa: BLE001 — 관측 라벨 산출 실패는 매매 무영향
-                        _runner_state = ""
+                    # precedence SSOT observe (2026-06-12): 통합 RUNNER/EXHAUSTION/NEUTRAL 판정을 매 틱 기록.
+                    # M-B(2026-07-12): 통합 SSOT = classify_state(위 _state). enforce 소비자(ats/tp_downward/
+                    # trail_defer)가 _state_runner 를 이미 주입받아 drift 원천 봉합 — 관측 라벨도 동일 SSOT 파생.
+                    _runner_state = runner_state_of(_state)
                     try:
                         record_mfe_path_point(
                             symbol=symbol,
@@ -969,7 +978,8 @@ class PositionMonitor:
                                                 else (_ptd_trend == "bearish"))
                             _ptd_dec = _ptd.evaluate_trail_defer(
                                 trend_aligned=_ptd_aligned, favorable_r=_ptd_fav,
-                                max_favorable_r=getattr(position, "max_favorable_r", None))
+                                max_favorable_r=getattr(position, "max_favorable_r", None),
+                                runner=_state_runner)  # M-B: classify_state SSOT 주입(RUNNER 독립 재계산 제거)
                             _ptd_defer = _ptd_dec.would_defer
                             self._record_response(
                                 symbol, position, action="PRE_TP_TRAIL_DEFER",

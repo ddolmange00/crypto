@@ -90,7 +90,7 @@ def test_smoke_import_execution():
 
 def test_smoke_import_monitor():
     """IMP-034 안전장치 monitor 모듈."""
-    from engine.manage.monitor.preset_safety import (
+    from trade.manage.preset_safety import (
         evaluate_preset_safety, SafetyVerdict
     )
     assert callable(evaluate_preset_safety)

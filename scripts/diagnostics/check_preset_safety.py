@@ -25,7 +25,7 @@ from pathlib import Path
 # 프로젝트 루트 sys.path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from engine.manage.monitor.preset_safety import evaluate_preset_safety, SafetyVerdict
+from trade.manage.preset_safety import evaluate_preset_safety, SafetyVerdict
 
 
 def _emit(verdict: SafetyVerdict, symbol: str, json_out: bool) -> int:

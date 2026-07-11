@@ -254,7 +254,7 @@ KILL_SWITCH_GATE_ANCHORS = (
     ("engine/risk/risk/kill_switch.py", "def should_block_entry"),
     ("engine/risk/risk/kill_switch.py", "def should_block_exit"),
     ("engine/risk/risk/risk_engine.py", "should_block_entry"),
-    ("engine/manage/manage/position_monitor.py", "should_block_exit"),
+    ("trade/manage/position_monitor.py", "should_block_exit"),
 )
 
 

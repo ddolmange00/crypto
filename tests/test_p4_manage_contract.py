@@ -1,8 +1,8 @@
-"""Manage layer ownership contract (Wave 3 M-A).
+"""Manage layer ownership contract (Wave 3 M-A + M-B).
 
-위성 관리 모듈은 ``trade.manage.*`` 로 이주됐다. 상태기계 ``position_monitor`` 는
-아직 ``engine.manage.manage`` 잔류(M-B 상태기계 교체 소속). 레거시 execute-path
-re-export 래퍼는 위성에 대해 제거됐다(이중 거주 0)."""
+위성 관리 모듈(M-A)에 더해 상태기계 ``position_monitor``·``preset_safety`` 도 ``trade.manage.*``
+로 이주 완료(M-B). 레거시 execute-path re-export 래퍼·position_monitor shim 은 전부 제거됐다
+(이중 거주 0)."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ TRADE_MANAGE_SATELLITES = (
     "reverse_exit",
 )
 
-# position_monitor = 상태기계, engine.manage.manage 잔류 (M-B).
+# position_monitor = 상태기계, trade.manage 이주 완료 (M-B).
 REPRESENTATIVE_EXPORTS = {
     "style_manager": ("StyleManager",),
     "persona_classifier": ("apply_persona_to_signal", "classify_persona"),
@@ -60,11 +60,28 @@ def test_satellites_live_in_trade_manage_with_exports():
             assert hasattr(module, export_name), f"{name}.{export_name} missing"
 
 
-def test_position_monitor_stays_in_engine_manage():
-    """상태기계는 M-B 소속 — 아직 engine.manage.manage 잔류."""
-    module = importlib.import_module("engine.manage.manage.position_monitor")
+def test_position_monitor_lives_in_trade_manage():
+    """상태기계 position_monitor·preset_safety 는 trade.manage 로 이주됨(M-B)."""
+    module = importlib.import_module("trade.manage.position_monitor")
+    assert Path(module.__file__).parent.name == "manage"
+    assert Path(module.__file__).parents[1].name == "trade"
     assert hasattr(module, "PositionMonitor")
     assert hasattr(module, "PositionUpdate")
+    ps = importlib.import_module("trade.manage.preset_safety")
+    assert Path(ps.__file__).parent.name == "manage"
+    assert hasattr(ps, "evaluate_preset_safety")
+
+
+def test_legacy_position_monitor_paths_removed():
+    """position_monitor 구경로(engine.manage.manage / engine.execute.execution shim)는 삭제됨(M-B)."""
+    for legacy in ("engine.manage.manage.position_monitor",
+                   "engine.execute.execution.position_monitor",
+                   "engine.manage.monitor.preset_safety"):
+        try:
+            importlib.import_module(legacy)
+        except ModuleNotFoundError:
+            continue
+        raise AssertionError(f"legacy path {legacy} still importable")
 
 
 def test_legacy_execute_wrappers_removed_for_satellites():

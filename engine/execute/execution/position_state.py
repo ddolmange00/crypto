@@ -19,24 +19,11 @@ runner_state 를 *기록*(mfe_path)해 기존 ats_runner 와 나란히 두고 **
 """
 from __future__ import annotations
 
-import math
-import os
 from typing import Optional
 
 RUNNER = "RUNNER"            # 추세 살아있음 — 승자 보호(연장 허용, 익절컷 보류)
 EXHAUSTION = "EXHAUSTION"    # 이익확보됐는데 추세 죽음/되돌림 — 익절확보(연장 금지)
 NEUTRAL = "NEUTRAL"          # 분류 불가(이익 미확보 = proof 미달)
-
-
-def _env_float(name: str, default: float) -> float:
-    raw = os.getenv(name)
-    if raw is None or raw.strip() == "":
-        return default
-    try:
-        v = float(raw)
-    except (TypeError, ValueError):
-        return default
-    return v if math.isfinite(v) else default
 
 
 def classify_runner_state(
@@ -61,20 +48,16 @@ def classify_runner_state(
     차이 = 그 행동-cap 차이(알려진 차이지 노이즈 아님). enforce 시 ats/tp_downward/giveback 의 *상태*
     판정은 본 SSOT 로 통일하고, 각자의 *행동* 자격(lock_min·cap)은 그대로 둔다(상태≠행동).
     """
-    pr = proof_r if proof_r is not None else _env_float("CRYPTO_ATS_PROOF_R", 0.5)
-    gc = giveback_cap if giveback_cap is not None else _env_float("CRYPTO_ATS_GIVEBACK_R", 0.5)
-    if favorable_r is None or not math.isfinite(float(favorable_r)):
-        return NEUTRAL
-    fav = float(favorable_r)
-    if fav < pr:
-        return NEUTRAL
-    # peak 미상/오염 → giveback 평가 불가 → RUNNER 확정 불가(ats 와 동일 보수 = EXHAUSTION).
-    if max_favorable_r is None or not math.isfinite(float(max_favorable_r)):
-        return EXHAUSTION
-    giveback = max(0.0, float(max_favorable_r) - fav)
-    if trend_aligned is True and giveback <= gc:
-        return RUNNER
-    return EXHAUSTION
+    # ⚠️ SUPERSEDED (M-B, 2026-07-12): 프로덕션(check_and_act)은 이제
+    # trade.manage.lifecycle_state.classify_state 단일 SSOT 를 소비한다(5곳 중복 제거). 본 함수는
+    # 그 코어(classify_runner_core)에 위임하는 레거시 어댑터(단위 테스트·하위호환 유지). 임계 default
+    # 는 통합 env(CRYPTO_MANAGE_PROOF_R/GIVEBACK_CAP)로 이동하되 구 CRYPTO_ATS_* 를 fallback 으로 존중.
+    from trade.manage.lifecycle_state import (
+        classify_runner_core, manage_proof_r, manage_giveback_cap,
+    )
+    pr = proof_r if proof_r is not None else manage_proof_r()
+    gc = giveback_cap if giveback_cap is not None else manage_giveback_cap()
+    return classify_runner_core(favorable_r, max_favorable_r, trend_aligned, pr, gc)
 
 
 __all__ = ["classify_runner_state", "RUNNER", "EXHAUSTION", "NEUTRAL"]

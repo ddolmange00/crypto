@@ -81,7 +81,7 @@ def test_mss_4h_from_snapshot_passthrough(monkeypatch):
 def test_position_monitor_observe_wired_no_close():
     """#3b: position_monitor check_and_act 가 would_thesis_exit 를 observe(기록)하되 *청산은 안 함*."""
     import inspect
-    from engine.execute.execution import position_monitor as _pm
+    from trade.manage import position_monitor as _pm
     src = inspect.getsource(_pm.PositionMonitor.check_and_act)
     assert "mss_4h_by_symbol" in src                 # 사이드카 수신
     assert "invalidated_by_scenario" in src          # ⑤-S1 SSOT(scenario별 무효화) 사용

@@ -6,7 +6,7 @@ signal_engine/trade_style 를 OrderRequest 에 전파.
 """
 from __future__ import annotations
 
-import engine.execute.execution.position_monitor as pm
+import trade.manage.position_monitor as pm
 import pytest
 from engine.execute.execution.base import OrderStatus, PositionSide
 

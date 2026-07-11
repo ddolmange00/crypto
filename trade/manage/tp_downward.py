@@ -61,16 +61,20 @@ def evaluate_tp_downward(
     take_profit_1: Optional[float],
     take_profit_2: Optional[float],
     stop_loss: Optional[float] = None,
+    runner: Optional[bool] = None,
 ) -> TPDownDecision:
     """EXHAUSTION 시 TP1/TP2 하향(조기익절) 제안. RUNNER/미입증/현재가안쪽 → no-op.
 
     Args:
         side: "long"/"short". trend_aligned: 추세 정렬(None=미상).
         favorable_r/max_favorable_r: 현재/peak R. take_profit_*: 현재 TP.
+        runner: **M-B classify_state SSOT 주입**(2026-07-12). 프로덕션(check_and_act)은 이 값(TREND_ALIVE
+            여부)을 넘겨 RUNNER 를 독립 재계산하지 않는다(5곳 중복·same-tick 모순 제거). None(직접/레거시
+            호출)이면 내부 판정(giveback_cap = 통합 env CRYPTO_MANAGE_GIVEBACK_CAP, 구 CRYPTO_TP_DOWN_GIVEBACK_R
+            deprecated → CRYPTO_ATS_GIVEBACK_R fallback).
     """
     is_long = str(side).lower() == "long"
     lock_min_r = _env_float("CRYPTO_TP_DOWN_LOCK_MIN_R", 1.0)
-    giveback_cap = _env_float("CRYPTO_TP_DOWN_GIVEBACK_R", 0.5)
     atr_mult = _env_float("CRYPTO_TP_DOWN_ATR_MULT", 0.5)
 
     if mark is None or mark <= 0 or atr is None or atr <= 0:
@@ -80,11 +84,14 @@ def evaluate_tp_downward(
         # 아직 확보 이익 부족 → 하향 안 함(어설픈 조기익절 방지).
         return TPDownDecision(False, reason=f"not_enough_profit:fav={fav}<{lock_min_r}")
 
-    # EXHAUSTION 판정: 추세 죽음(미정렬) OR peak 대비 큰 되돌림. trend_aligned=True AND giveback 작음
-    # = RUNNER → TP 하향 금지(승자컷 방지).
+    # EXHAUSTION 판정 = classify_state SSOT. trend_aligned=True AND giveback 작음 = RUNNER(TREND_ALIVE)
+    # → TP 하향 금지(승자컷 방지). runner 주입이면 재계산 안 함(단일 SSOT); None 이면 내부 판정.
+    # ⚠️ 이 지점은 fav≥lock_min_r(≥1.0>proof 0.5)라 classify_state 의 proof 조건은 이미 충족(동치).
     peak = max_favorable_r if max_favorable_r is not None else fav
     giveback = max(0.0, float(peak) - float(fav))
-    runner = (trend_aligned is True) and (giveback <= giveback_cap)
+    if runner is None:
+        from trade.manage.lifecycle_state import manage_giveback_cap
+        runner = (trend_aligned is True) and (giveback <= manage_giveback_cap())
     if runner:
         return TPDownDecision(False, reason="runner_no_lower")
 

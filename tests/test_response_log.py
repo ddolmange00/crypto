@@ -129,7 +129,7 @@ def test_record_response_via_monitor_method(tmp_path, monkeypatch):
     """IMP-280 3c: PositionMonitor._record_response → response_log (join 키 포함)."""
     monkeypatch.setenv("CRYPTO_RESPONSE_LOG_ENABLED", "1")
     monkeypatch.setattr(rl, "_PATH", tmp_path / "rl.jsonl")
-    from engine.execute.execution.position_monitor import PositionMonitor
+    from trade.manage.position_monitor import PositionMonitor
     from engine.execute.execution.base import PositionSide
     pm = PositionMonitor(broker=None, settings=None)
     pos = type("P", (), {

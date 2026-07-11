@@ -13,8 +13,11 @@ import trade.manage.pre_tp_trail_defer as g
 
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
+    # M-B(2026-07-12): 임계 env 통합 — CRYPTO_MANAGE_PROOF_R/GIVEBACK_CAP(구 CRYPTO_PRE_TP_TRAIL_DEFER_*
+    # + CRYPTO_ATS_* fallback). 격리 위해 통합·레거시 env 전부 클린.
     for k in ("CRYPTO_PRE_TP_TRAIL_DEFER_ENABLED", "CRYPTO_PRE_TP_TRAIL_DEFER_PROOF_R",
-              "CRYPTO_PRE_TP_TRAIL_DEFER_GIVEBACK_R"):
+              "CRYPTO_PRE_TP_TRAIL_DEFER_GIVEBACK_R", "CRYPTO_MANAGE_PROOF_R",
+              "CRYPTO_MANAGE_GIVEBACK_CAP", "CRYPTO_ATS_PROOF_R", "CRYPTO_ATS_GIVEBACK_R"):
         monkeypatch.delenv(k, raising=False)
     importlib.reload(g)
     yield
@@ -82,8 +85,9 @@ def test_nan_inf_conservative():
 
 # ── env 튜닝 ────────────────────────────────────────────────────────────────
 def test_proof_and_giveback_env(monkeypatch):
-    monkeypatch.setenv("CRYPTO_PRE_TP_TRAIL_DEFER_PROOF_R", "1.0")
-    monkeypatch.setenv("CRYPTO_PRE_TP_TRAIL_DEFER_GIVEBACK_R", "0.3")
+    # M-B: 통합 env 쌍(구 CRYPTO_PRE_TP_TRAIL_DEFER_PROOF_R/GIVEBACK_R 은 deprecated) — 거동 계약 동일.
+    monkeypatch.setenv("CRYPTO_MANAGE_PROOF_R", "1.0")
+    monkeypatch.setenv("CRYPTO_MANAGE_GIVEBACK_CAP", "0.3")
     importlib.reload(g)
     # fav 0.8 < 1.0 proof → 미입증
     assert g.evaluate_trail_defer(trend_aligned=True, favorable_r=0.8, max_favorable_r=0.8).would_defer is False

@@ -92,7 +92,7 @@ def _isolate_ai_native_persistent_logs(monkeypatch, tmp_path):
     import engine.decide.signal.engine_profile as _engine_profile
     import engine.learn.review.self_evolution_scheduler as _evo_scheduler
     import engine.decide.signal.score_funnel as _score_funnel  # S4b funnel 텔레메트리 격리
-    import engine.manage.manage.position_monitor as _position_monitor  # L1(2026-07-08) early_loss_cut journal
+    import trade.manage.position_monitor as _position_monitor  # L1(2026-07-08) early_loss_cut journal
 
     monkeypatch.setattr(_response_log, "_PATH", tmp_path / "response_log.jsonl", raising=True)
     monkeypatch.setattr(_engine_profile, "_LOG_PATH", tmp_path / "entry_decisions.jsonl", raising=True)
