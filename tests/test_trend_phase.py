@@ -178,3 +178,23 @@ def test_counter_flip_unconfirmed_false():
 def test_counter_flip_none_false():
     assert is_confirmed_counter_flip(None, "long") is False
     assert is_confirmed_counter_flip(_rev("none", "none"), "long") is False
+
+
+def test_h2_capitulation_lazy_import_path_resolves():
+    """W5-S0 pin (H-2, flow_V2/01_observation/research.md §0): trend_phase 의 capitulation lazy
+    import 는 `except Exception → capit=False` 로 흡수되므로, 이주로 경로가 끊겨도 테스트가
+    아니라 침묵 거동변화(감지 영구 False)로 나타난다. 이 pin 은 trend_phase **소스가 실제로
+    참조하는 import 문자열**을 추출해 import 가능함을 검증 — 이주 시 소스 개서를 따라간다."""
+    import importlib
+    import inspect
+    import re
+
+    import engine.observe.regime.trend_phase as tp_mod
+
+    src = inspect.getsource(tp_mod)
+    m = re.search(r"from ([\w.]+) import (detect_capitulation_breakdown)", src)
+    assert m, "trend_phase 에서 capitulation lazy import 문을 찾지 못함 — 제거됐다면 pin 도 갱신"
+    mod = importlib.import_module(m.group(1))
+    assert callable(getattr(mod, m.group(2), None)), (
+        f"{m.group(1)}.{m.group(2)} import 불가 — capitulation 감지가 침묵 False 로 퇴화한다(H-2)"
+    )
