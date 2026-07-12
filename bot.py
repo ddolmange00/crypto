@@ -334,7 +334,7 @@ def main() -> None:
     # ⭐ 2026-05-24 신설 — 다중 봇 가동 차단 (근본 원인 수정).
     # orphan/duplicate ledger 사고(SOLUSDT SHORT 4건 동시 발주) 영구 방지.
     # 기존 봇 가동 중이면 즉시 abort. env CRYPTO_SINGLETON_GUARD_ENABLED=0 으로 비활성 가능.
-    from engine.infra.state.singleton_guard import acquire_or_exit as _singleton_acquire
+    from trade.infra.state.singleton_guard import acquire_or_exit as _singleton_acquire
     _singleton_acquire()
 
     # 환경변수 확인
@@ -473,7 +473,7 @@ def main() -> None:
     logger.info("AlBrooksSecondEntryEngine initialized")
 
     # PositionStateStore 초기화 — SL/TP 메타데이터 디스크 영속화 (재시작 후 참조용)
-    from engine.infra.state.position_state import PositionStateStore
+    from trade.infra.state.position_state import PositionStateStore
     _pos_store_path = settings.state_dir / "position_state.json"
     position_store_instance = PositionStateStore(_pos_store_path)
     # ⭐ 2026-05-24 — broker 와 sync (IMP-100 reconcile 결과 반영).

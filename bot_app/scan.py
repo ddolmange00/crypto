@@ -1243,7 +1243,7 @@ def _run_scan_once_impl() -> Optional[str]:
                                         slippage_bps=getattr(_add_result.fill, "slippage_bps", None),
                                     )
                                 if _addon_position_store is not None and _addon_pos is not None:
-                                    from engine.infra.state.position_state import PositionRecord
+                                    from trade.infra.state.position_state import PositionRecord
                                     _addon_side_obj = getattr(_addon_pos, "side", None)
                                     _addon_side = (
                                         _addon_side_obj.value

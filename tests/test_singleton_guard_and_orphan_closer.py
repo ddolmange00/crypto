@@ -23,7 +23,7 @@ from trade.learn.orphan_closer import (
     is_apply_enabled as orphan_apply_enabled,
     is_enabled as orphan_enabled,
 )
-from engine.infra.state.singleton_guard import (
+from trade.infra.state.singleton_guard import (
     _read_lock,
     is_enabled,
     lock_path,
@@ -44,7 +44,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 _CHILD_SCRIPT = textwrap.dedent(
     """
     import os, sys, time
-    from engine.infra.state.singleton_guard import acquire_or_exit
+    from trade.infra.state.singleton_guard import acquire_or_exit
     # barrier: 모든 워커가 import 를 끝낸 뒤 동시에 acquire 를 호출하도록 동기화(최대 contention).
     _bar = os.environ.get("SG_BARRIER")
     if _bar:

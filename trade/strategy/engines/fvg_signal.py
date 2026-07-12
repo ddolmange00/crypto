@@ -91,7 +91,7 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
-from engine.infra.common.env import env_flag as _env_flag  # R1: env commons SSOT (byte-identical)
+from trade.infra.common.env import env_flag as _env_flag  # R1: env commons SSOT (byte-identical)
 
 
 def _select_candles(snapshot: MarketSnapshot, tf: str) -> Sequence[Candle]:

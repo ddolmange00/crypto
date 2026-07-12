@@ -50,10 +50,10 @@ PERSONA_SCALP_REVERT = "SCALP_REVERT"
 PERSONA_COUNTER_SCALP = "COUNTER_SCALP"
 
 
-from engine.infra.common.env import env_float as _env_float  # R1: env commons SSOT (byte-identical)
+from trade.infra.common.env import env_float as _env_float  # R1: env commons SSOT (byte-identical)
 
 
-from engine.infra.common.env import env_bool as _env_bool  # R1: env commons SSOT (byte-identical)
+from trade.infra.common.env import env_bool as _env_bool  # R1: env commons SSOT (byte-identical)
 
 
 def _clip(value: float, lo: float, hi: float) -> float:

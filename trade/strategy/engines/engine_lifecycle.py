@@ -27,7 +27,7 @@ import threading
 from typing import Dict, List, Optional
 
 from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D-2)
-from engine.infra.common.atomic_io import atomic_write_json  # R1-4: atomic write SSOT
+from trade.infra.common.atomic_io import atomic_write_json  # R1-4: atomic write SSOT
 
 # ── 상태 상수 ──────────────────────────────────────────────────────
 ACTIVE = "ACTIVE"

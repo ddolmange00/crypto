@@ -59,7 +59,7 @@ _POLICY = {
 }
 
 
-from engine.infra.common.env import env_bool as _env_bool  # R1: env commons SSOT (byte-identical)
+from trade.infra.common.env import env_bool as _env_bool  # R1: env commons SSOT (byte-identical)
 
 
 def is_addon_enabled() -> bool:
@@ -71,7 +71,7 @@ def is_addon_enabled() -> bool:
     return _env_bool("CRYPTO_ADDON_ENABLED", True)
 
 
-from engine.infra.common.env import env_float as _env_float  # R1: env commons SSOT (byte-identical)
+from trade.infra.common.env import env_float as _env_float  # R1: env commons SSOT (byte-identical)
 
 
 _KNOWN_PERSONAS = {

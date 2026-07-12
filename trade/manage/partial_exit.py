@@ -35,7 +35,7 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
-from engine.infra.common.env import env_bool as _env_bool  # R1: env commons SSOT (byte-identical)
+from trade.infra.common.env import env_bool as _env_bool  # R1: env commons SSOT (byte-identical)
 
 
 def is_enabled() -> bool:

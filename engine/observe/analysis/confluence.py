@@ -483,7 +483,7 @@ def analyze_snapshot(snapshot: object) -> CryptoAnalysisReport:
 # Tier-1 free-stack helpers (microstructure / macro_bias / events)
 # ----------------------------------------------------------------------
 
-from engine.infra.common.env import env_flag as _env_flag  # R1: env commons SSOT (byte-identical)
+from trade.infra.common.env import env_flag as _env_flag  # R1: env commons SSOT (byte-identical)
 
 
 def _score_microstructure(

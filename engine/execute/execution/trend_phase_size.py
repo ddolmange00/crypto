@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from engine.infra.common.env import env_bool as _env_bool, env_float as _env_float
+from trade.infra.common.env import env_bool as _env_bool, env_float as _env_float
 
 # 역국면 축소 floor (과축소 방지). |bias|=1(최강 역국면) 에서 factor=floor.
 _FLOOR_DEFAULT = 0.3

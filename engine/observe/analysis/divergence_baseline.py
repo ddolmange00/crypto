@@ -136,7 +136,7 @@ class DivergenceBaselineProvider:
             self._dirty = False
             self._since_flush = 0
         try:
-            from engine.infra.common.atomic_io import atomic_write_json  # R1-4 SSOT (ensure_ascii=True 보존)
+            from trade.infra.common.atomic_io import atomic_write_json  # R1-4 SSOT (ensure_ascii=True 보존)
             atomic_write_json(self._path, snapshot, indent=None, ensure_ascii=True)
             return True
         except OSError:

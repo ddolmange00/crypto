@@ -10,7 +10,7 @@ import os
 from dataclasses import dataclass
 from typing import Mapping, Tuple
 
-from engine.infra.common.env import env_flag as _env_flag
+from trade.infra.common.env import env_flag as _env_flag
 from engine.observe.market_context.tier import TIER_BTC, TIER_MAJOR_ALT, TIER_SMALL_ALT
 
 __all__ = ("score_micro_by_tier", "check_micro_hard_block")

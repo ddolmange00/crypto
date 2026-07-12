@@ -83,7 +83,7 @@ class MultiTFConfluence:
         }
 
 
-from engine.infra.common.env import env_flag as _env_flag  # R1: env commons SSOT (byte-identical)
+from trade.infra.common.env import env_flag as _env_flag  # R1: env commons SSOT (byte-identical)
 
 
 def _env_int(name: str, default: int) -> int:

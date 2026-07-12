@@ -1,13 +1,13 @@
 """tests/test_common_env.py — env 파서 commons SSOT (R1, 2026-06-13).
 
-engine/infra/common/env.py 가 흡수한 cluster#0(AST-동일) 의미를 핀. 세 함수는 의미가 다르므로
+trade/infra/common/env.py(W5-S1 이주)가 흡수한 cluster#0(AST-동일) 의미를 핀. 세 함수는 의미가 다르므로
 (특히 "" 빈문자열 처리) 별개임을 고정 — 미래 변경이 발산 변종과 섞이지 않게.
 """
 from __future__ import annotations
 
 import pytest
 
-from engine.infra.common.env import env_bool, env_flag, env_float
+from trade.infra.common.env import env_bool, env_flag, env_float
 
 
 @pytest.fixture(autouse=True)

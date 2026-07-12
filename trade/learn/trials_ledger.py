@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
-from engine.infra.common.atomic_io import atomic_write_json  # atomic write SSOT (R1-4)
+from trade.infra.common.atomic_io import atomic_write_json  # atomic write SSOT (R1-4)
 
 _ROSTER_SEED_NOTE = "roster-seed (auto-derived from live_engine_logical_names + STRATEGIES)"
 _DEFAULT_IMPLICIT_MULT = 2.0  # HLZ: 미발표·폐기 시도 ≥ 발표 시도(보수 doubling). prior — 튜닝값 아님.

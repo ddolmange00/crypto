@@ -115,7 +115,7 @@ def _upsert_position_state_from_broker(
     if position_store is None or broker is None or signal is None:
         return False
     try:
-        from engine.infra.state.position_state import PositionRecord
+        from trade.infra.state.position_state import PositionRecord
 
         broker_pos = broker.positions.get(signal.symbol)
         real_qty = (

@@ -175,7 +175,7 @@ def _save(records: List[dict]) -> bool:
     않아 '디스크 잔존 record 재방출=observe 이중카운트'(deep-review S2)를 차단한다.
     """
     try:
-        from engine.infra.common.atomic_io import atomic_write_json  # R1-4 SSOT (byte-identical)
+        from trade.infra.common.atomic_io import atomic_write_json  # R1-4 SSOT (byte-identical)
         atomic_write_json(_STATE_PATH, records, indent=None)
         return True
     except OSError:

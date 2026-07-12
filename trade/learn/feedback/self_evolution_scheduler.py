@@ -101,7 +101,7 @@ def load_state(path: Optional[Path] = None) -> SchedulerState:
 
 def save_state(state: SchedulerState, path: Optional[Path] = None) -> None:
     p = path or _STATE_PATH
-    from engine.infra.common.atomic_io import atomic_write_json  # R1-4 SSOT (ensure_ascii=True 보존)
+    from trade.infra.common.atomic_io import atomic_write_json  # R1-4 SSOT (ensure_ascii=True 보존)
     atomic_write_json(p, {"last_daily_date": state.last_daily_date,
                           "last_weekly_label": state.last_weekly_label},
                       indent=None, ensure_ascii=True)

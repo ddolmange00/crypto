@@ -191,7 +191,7 @@ def get_macro_regime(force_refresh: bool = False) -> MacroRegimeSnapshot:
         if source != "degraded":
             if hyst_min > 0:
                 try:
-                    from engine.infra.state.regime_state import RegimeStateStore
+                    from trade.infra.state.regime_state import RegimeStateStore
                     store = RegimeStateStore(_hysteresis_store_path(), min_duration_minutes=hyst_min)
                     rec = store.propose(
                         rr_upper, reason=(";".join(reasons) or "macro"), now=_utc_now())

@@ -27,7 +27,7 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Optional, Union
 
-from engine.infra.common.atomic_io import atomic_write_json  # R1-4: atomic write SSOT (영속 동작 보존)
+from trade.infra.common.atomic_io import atomic_write_json  # R1-4: atomic write SSOT (영속 동작 보존)
 from engine.time_utils import iso_now_kst
 from config.settings import Settings  # 경로 SSOT (DATA_LAYER_AUDIT §5-B/§5-D)
 

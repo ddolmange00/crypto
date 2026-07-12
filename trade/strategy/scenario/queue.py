@@ -230,7 +230,7 @@ def _cooldown_load() -> dict:
 def _cooldown_save(d: dict) -> None:
     # atomic(tmp→replace, _save 와 동일 SSOT) — 부분쓰기 시 JSON decode 실패→{}로 cooldown 풀리는 것 차단(Codex S2).
     try:
-        from engine.infra.common.atomic_io import atomic_write_json
+        from trade.infra.common.atomic_io import atomic_write_json
         _COOLDOWN_PATH.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_json(_COOLDOWN_PATH, d, indent=None)
     except OSError:
@@ -267,7 +267,7 @@ def _load() -> List[dict]:
 def _save(records: List[dict]) -> bool:
     """atomic(tmp→replace). 실패=False → caller 가 transition 미커밋(이중카운트 차단, pullback 패턴)."""
     try:
-        from engine.infra.common.atomic_io import atomic_write_json  # R1-4 SSOT (byte-identical)
+        from trade.infra.common.atomic_io import atomic_write_json  # R1-4 SSOT (byte-identical)
         atomic_write_json(_STATE_PATH, records, indent=None)
         return True
     except OSError:

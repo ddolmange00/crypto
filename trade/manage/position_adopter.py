@@ -69,10 +69,10 @@ _PERSONA_TO_ADOPTED = {
 }
 
 
-from engine.infra.common.env import env_float as _env_float  # R1: env commons SSOT (byte-identical)
+from trade.infra.common.env import env_float as _env_float  # R1: env commons SSOT (byte-identical)
 
 
-from engine.infra.common.env import env_bool as _env_bool  # R1: env commons SSOT (byte-identical)
+from trade.infra.common.env import env_bool as _env_bool  # R1: env commons SSOT (byte-identical)
 
 
 def is_orphan_position(position: Position) -> bool:

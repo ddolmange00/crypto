@@ -60,7 +60,7 @@ _ADX_PERIOD = 14
 _ADX_MIN_CANDLES = 2 * _ADX_PERIOD + 5   # ADX(14) 계산 최소 봉 수
 
 
-from engine.infra.common.env import env_flag as _env_flag  # R1: env commons SSOT (byte-identical)
+from trade.infra.common.env import env_flag as _env_flag  # R1: env commons SSOT (byte-identical)
 
 
 def _compute_rsi(candles: list) -> Optional[float]:

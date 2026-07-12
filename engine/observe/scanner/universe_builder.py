@@ -36,10 +36,10 @@ _BINANCE_FAPI_BASE = "https://fapi.binance.com"
 _DEFAULT_TIMEOUT = 10
 
 
-from engine.infra.common.env import env_float as _env_float  # R1: env commons SSOT (byte-identical)
+from trade.infra.common.env import env_float as _env_float  # R1: env commons SSOT (byte-identical)
 
 
-from engine.infra.common.env import env_bool as _env_bool  # R1: env commons SSOT (byte-identical)
+from trade.infra.common.env import env_bool as _env_bool  # R1: env commons SSOT (byte-identical)
 
 
 def fetch_24h_quote_volume(symbol: str, _client: Any = None) -> Optional[float]:

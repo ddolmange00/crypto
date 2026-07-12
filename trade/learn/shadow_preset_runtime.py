@@ -34,7 +34,7 @@ class ShadowPresetConfig:
     dedup_min: int = _DEFAULT_DEDUP_MIN
 
 
-from engine.infra.common.env import env_bool as _env_bool  # R1: env commons SSOT (byte-identical)
+from trade.infra.common.env import env_bool as _env_bool  # R1: env commons SSOT (byte-identical)
 
 
 def _env_int(name: str, default: int, *, minimum: int = 0) -> int:

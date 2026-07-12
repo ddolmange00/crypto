@@ -25,7 +25,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable, List, Optional
 
-from engine.infra.common.atomic_io import atomic_write_json  # R1-4 atomic write SSOT
+from trade.infra.common.atomic_io import atomic_write_json  # R1-4 atomic write SSOT
 
 logger = logging.getLogger(__name__)
 

@@ -30,7 +30,7 @@ from typing import Optional, Tuple
 
 # R3 (2026-06-13): indicators/technical 함수레벨 lazy(engine.observe.analysis.__init__ eager confluence→regime
 # 순환 차단 — engine/observe/regime/ 물리이동 대비). 동작 byte-identical.
-from engine.infra.state.regime_state import RegimeStateStore
+from trade.infra.state.regime_state import RegimeStateStore
 
 logger = logging.getLogger("crypto.engine.observe.regime.regime_cell")
 
