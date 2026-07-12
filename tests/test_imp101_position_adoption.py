@@ -332,3 +332,152 @@ def test_with_trend_none_falls_back_to_scalp_burst():
     persona, _, _, _, _ = result
     # ADX 강할 수도 있지만 with_trend None → SWING_TREND 진입 불가 → BURST/REVERT
     assert persona in (PERSONA_SCALP_BURST, PERSONA_SCALP_REVERT)
+
+
+# ── W5-S6b #3 (adoption-TOCTOU): scan adopt 순회가 broker._position_guard 스냅샷 하 수행 ──
+
+def test_scan_adoption_runs_under_position_guard(monkeypatch):
+    """find→adopt→find 전 구간이 _position_guard 보유 상태에서 수행되는지 pin."""
+    import contextlib
+    from bot_app.scan import _find_and_adopt_orphans_locked
+
+    class _GuardSpyBroker:
+        def __init__(self, positions):
+            self._positions = positions
+            self.guard_held = False
+            self.guard_entered = 0
+
+        @contextlib.contextmanager
+        def _position_guard(self):
+            self.guard_held = True
+            self.guard_entered += 1
+            try:
+                yield
+            finally:
+                self.guard_held = False
+
+        @property
+        def positions(self):
+            return dict(self._positions)
+
+    pos = _make_position(stop_loss=None, signal_engine="")
+    broker = _GuardSpyBroker({"BTCUSDT": pos})
+    seen_under_guard = []
+
+    import trade.manage.position_adopter as _pa
+    real_find = _pa.find_orphan_position_symbols
+    real_adopt = _pa.adopt_orphan_positions
+
+    def _spy_find(positions):
+        seen_under_guard.append(broker.guard_held)
+        return real_find(positions)
+
+    def _spy_adopt(positions, snaps, **kw):
+        seen_under_guard.append(broker.guard_held)
+        return real_adopt(positions, snaps, **kw)
+
+    monkeypatch.setattr(_pa, "find_orphan_position_symbols", _spy_find)
+    monkeypatch.setattr(_pa, "adopt_orphan_positions", _spy_adopt)
+
+    unmanaged, adopted, remaining, attempted = _find_and_adopt_orphans_locked(broker, {})
+    assert attempted is True
+    assert unmanaged == ["BTCUSDT"]
+    assert adopted == []                # snapshot 없음 → defer
+    assert remaining == ["BTCUSDT"]
+    assert broker.guard_entered == 1    # 단일 스냅샷(락 1회) — find↔adopt 사이 TOCTOU 창 없음
+    assert seen_under_guard == [True, True, True]   # find, adopt, find 전부 guard 하
+    assert broker.guard_held is False   # 종료 후 해제
+
+
+def test_scan_adoption_survives_concurrent_del(monkeypatch):
+    """동시 del 경합 시뮬 — guard(RLock) 직렬화로 'dict changed size' 크래시 없이 완주."""
+    import threading
+    import contextlib
+    from bot_app.scan import _find_and_adopt_orphans_locked
+
+    lock = threading.RLock()
+
+    class _RaceBroker:
+        def __init__(self, positions):
+            self._positions = positions
+
+        @contextlib.contextmanager
+        def _position_guard(self):
+            with lock:
+                yield
+
+        @property
+        def positions(self):
+            with lock:
+                return dict(self._positions)
+
+    positions = {
+        f"SYM{i}USDT": _make_position(symbol=f"SYM{i}USDT", stop_loss=None)
+        for i in range(20)
+    }
+    broker = _RaceBroker(positions)
+
+    stop = threading.Event()
+    errors = []
+
+    def _mutator():
+        i = 0
+        while not stop.is_set():
+            i += 1
+            try:
+                with broker._position_guard():
+                    key = f"MUT{i}USDT"
+                    broker._positions[key] = _make_position(symbol=key, stop_loss=None)
+                    broker._positions.pop(key, None)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+                return
+
+    t = threading.Thread(target=_mutator, daemon=True)
+    t.start()
+    try:
+        for _ in range(50):
+            _find_and_adopt_orphans_locked(broker, {})  # snapshot 없음 → 순회만(defer)
+    finally:
+        stop.set()
+        t.join(timeout=5)
+    assert errors == []
+
+
+def test_scan_adoption_guardless_broker_fallback():
+    """_position_guard 미보유 브로커(테스트 더블) → nullcontext 기존 무락 경로(거동 불변)."""
+    from bot_app.scan import _find_and_adopt_orphans_locked
+
+    class _Plain:
+        def __init__(self, positions):
+            self._positions = positions
+
+        @property
+        def positions(self):
+            return dict(self._positions)
+
+    pos = _make_position(stop_loss=None)
+    broker = _Plain({"BTCUSDT": pos})
+    unmanaged, adopted, remaining, attempted = _find_and_adopt_orphans_locked(broker, {})
+    assert attempted is True and unmanaged == ["BTCUSDT"] and remaining == ["BTCUSDT"]
+
+
+def test_scan_adoption_disabled_blocks_without_adopt(monkeypatch):
+    """adoption disabled + orphan 존재 → adopt 미시도(attempted=False) — 호출부 진입차단 계약."""
+    from bot_app.scan import _find_and_adopt_orphans_locked
+
+    monkeypatch.setenv("CRYPTO_ADOPTION_ENABLED", "0")
+
+    class _Plain:
+        def __init__(self, positions):
+            self._positions = positions
+
+        @property
+        def positions(self):
+            return dict(self._positions)
+
+    pos = _make_position(stop_loss=None)
+    broker = _Plain({"BTCUSDT": pos})
+    unmanaged, adopted, remaining, attempted = _find_and_adopt_orphans_locked(broker, {})
+    assert attempted is False and adopted == [] and remaining == ["BTCUSDT"]
+    assert pos.stop_loss is None  # 미시도 확인

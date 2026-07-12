@@ -103,6 +103,11 @@ def _isolate_ai_native_persistent_logs(monkeypatch, tmp_path):
     monkeypatch.setattr(
         _position_monitor, "_EARLY_LOSS_CUT_JOURNAL",
         tmp_path / "early_loss_cut.jsonl", raising=True)
+    # W5-S6b #2 ghost pending journal — 모듈 상수(import-time). 격리 누락 시 ghost 회계 테스트가
+    # 실 data/state/ghost_acct_pending.jsonl 에 합성 pending 을 누적(early_loss_cut 사고 동형).
+    monkeypatch.setattr(
+        _position_monitor, "_GHOST_ACCT_PENDING_JOURNAL",
+        tmp_path / "ghost_acct_pending.jsonl", raising=True)
 
 
 @pytest.fixture(autouse=True)

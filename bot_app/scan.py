@@ -55,6 +55,38 @@ from bot_app.scan_helpers import (
 logger = logging.getLogger("bot")
 
 
+def _find_and_adopt_orphans_locked(broker, snapshots_by_sym):
+    """W5-S6b #3 (adoption-TOCTOU): orphan 탐지→adopt(직접 필드 대입)→잔여 재탐지를 브로커
+    ``_position_guard()``(RLock) **한 스냅샷 안에서** 수행한다.
+
+    구 코드(:434-443)는 ``broker._positions`` 를 무락 순회·mutation — monitor(5s SL/TP)·
+    reconcile ghost-drop(del)과 동시 변형 race("dict changed size during iteration" 크래시 +
+    find↔adopt 사이 TOCTOU). guard 미보유 브로커(테스트 더블 등)는 기존 무락 경로 유지
+    (nullcontext — 거동 불변). SL 대입 자체는 adopt 내부의 set_stop_loss(no-retreat) 경로 불변.
+    lock 순서 = _position_guard(L2) → per-position SL lock — broker fill 경로와 동일(역전 없음).
+
+    Returns:
+        (unmanaged, adopted, remaining, attempted)
+        attempted=False — adoption disabled 인데 orphan 존재(adopt 미시도, 호출부가 진입차단).
+    """
+    from contextlib import nullcontext
+    from trade.manage.position_adopter import (
+        adopt_orphan_positions,
+        find_orphan_position_symbols,
+        is_apply_enabled,
+    )
+    positions = getattr(broker, "_positions", broker.positions)
+    _guard = getattr(broker, "_position_guard", None)
+    _cm = _guard() if callable(_guard) else nullcontext()
+    with _cm:
+        unmanaged = find_orphan_position_symbols(positions)
+        if unmanaged and not is_apply_enabled():
+            return unmanaged, [], list(unmanaged), False
+        adopted = adopt_orphan_positions(positions, snapshots_by_sym)
+        remaining = find_orphan_position_symbols(positions)
+    return unmanaged, adopted, remaining, True
+
+
 def _record_scan_drop(gate: str, *, symbol=None, side=None, reason=None) -> None:
     """F10 상류 funnel 계측 — 후보선정(``max(candidates)``) 이전 드롭 지점을 기존 record_funnel(block)로
     기록한다. **record-only**(판정/거동 무변경, path="scan" 로 하류 stage 와 구분). record_funnel 자체가
@@ -425,23 +457,18 @@ def _run_scan_once_impl() -> Optional[str]:
     # open/close 기록은 여기서 추정해서 쓰지 않는다.
     try:
         if broker is not None and broker.positions:
-            from trade.manage.position_adopter import (
-                adopt_orphan_positions,
-                find_orphan_position_symbols,
-                is_apply_enabled as _adoption_apply_enabled,
-            )
             _snapshots_by_sym = {s.symbol: s for s in snapshots}
-            _positions_for_adoption = getattr(broker, "_positions", broker.positions)
-            _unmanaged = find_orphan_position_symbols(_positions_for_adoption)
-            if _unmanaged and not _adoption_apply_enabled():
+            # W5-S6b #3: find→adopt→find 를 broker._position_guard 스냅샷 하에서(TOCTOU 봉합).
+            _unmanaged, _adopted, _remaining_unmanaged, _adopt_attempted = (
+                _find_and_adopt_orphans_locked(broker, _snapshots_by_sym)
+            )
+            if _unmanaged and not _adopt_attempted:
                 logger.warning(
                     "[IMP-101] unmanaged/orphan position(s) detected: %s. "
                     "Adoption disabled; blocking new entries until managed metadata exists.",
                     _unmanaged,
                 )
                 return None
-            _adopted = adopt_orphan_positions(_positions_for_adoption, _snapshots_by_sym)
-            _remaining_unmanaged = find_orphan_position_symbols(_positions_for_adoption)
             if _remaining_unmanaged:
                 logger.warning(
                     "[IMP-101] unmanaged/orphan position(s) remain after adoption attempt: %s. "

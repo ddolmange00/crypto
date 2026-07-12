@@ -31,6 +31,49 @@ from trade.execute.maker_order_registry import (
 
 logger = logging.getLogger(__name__)
 
+# W5-S6b #1 (leg2-lost-ack-orphan): submit 예외 후 get_order 조회에서 "거래소에 살아있다/체결됐다"
+# 로 인정하는 상태 집합. NEW/PARTIALLY_FILLED = live working(lifecycle 폴링이 흡수),
+# FILLED = 즉시체결과 동일 취급(terminal 저장 시 lifecycle skip→ledger 귀속 누락이라 WORKING 유지
+# — 아래 immediate_{filled} 경로와 동일 계약). 그 외 종결(CANCELED/EXPIRED/REJECTED)·조회실패·
+# 부재는 기존 remove(차단 영구화 방지).
+_LIVE_AFTER_SUBMIT_ERROR_STATUSES = ("NEW", "PARTIALLY_FILLED", "FILLED")
+
+
+def _query_live_after_submit_error(
+    query_fn: Optional[Callable[[], Any]], client_order_id: str,
+) -> Optional[tuple]:
+    """submit 예외 후 거래소 실접수 여부 확인 (W5-S6b #1).
+
+    submit_fn 예외는 "미발주"가 아니라 **응답유실(거래소 실접수)** 일 수 있다 — 그때 무조건
+    registry.remove() 하면 live LIMIT 이 registry 밖 orphan(lifecycle 폴링 대상 이탈)이 된다.
+    binance_virtual._reconcile_lost_response 는 MARKET 전용 불변식(LIMIT 의도적 제외) — LIMIT
+    의 lost-ack 은 여기 submit 층이 소유한다.
+
+    반환: (status_str, order_id_int|None) — 거래소가 live/체결을 확인한 경우만.
+          None — query_fn 미주입 / 조회 실패 / ok=False / 종결무체결 → 호출부 기존 remove(보수).
+    """
+    if query_fn is None:
+        return None
+    try:
+        q = query_fn()
+    except Exception as exc:  # noqa: BLE001 — 조회 실패 = 실접수 불명 → 기존 remove 계약 유지
+        logger.warning(
+            "[pending_maker_submit] lost-ack 조회 실패 %s: %s — 기존 remove(보수)",
+            client_order_id, exc,
+        )
+        return None
+    if q is None or not getattr(q, "ok", False):
+        return None
+    status = str(getattr(q, "status", "") or "").upper()
+    if status not in _LIVE_AFTER_SUBMIT_ERROR_STATUSES:
+        return None
+    order_id = getattr(q, "order_id", None)
+    try:
+        order_id_int = int(order_id) if order_id is not None else None
+    except (TypeError, ValueError):
+        order_id_int = None
+    return status, order_id_int
+
 
 @dataclass(frozen=True)
 class MakerSubmitResult:
@@ -63,6 +106,7 @@ def submit_post_only_limit_and_reserve(
     submit_fn: Callable[[OrderRequest], Any],
     strategy_id: str = "",
     fire_mode: str = "",
+    query_fn: Optional[Callable[[], Any]] = None,
 ) -> MakerSubmitResult:
     """post-only LIMIT reserve→submit→registry transition. submit_fn(OrderRequest)→OrderResult."""
     side_str = "BUY" if side == OrderSide.BUY else "SELL"
@@ -102,7 +146,22 @@ def submit_post_only_limit_and_reserve(
     )
     try:
         result = submit_fn(request)
-    except Exception as exc:  # noqa: BLE001 — submit 실패 → reserve cleanup(차단 영구화 방지)
+    except Exception as exc:  # noqa: BLE001 — submit 실패 → 실접수 확인 후 remove 판정(W5-S6b #1)
+        # 예외가 응답유실(거래소 실접수)이면 live LIMIT orphan — query_fn(get_order)으로 확인해
+        # live/체결이면 registry 유지(WORKING, lifecycle 폴링 흡수). 조회 실패/부재/종결무체결은
+        # 기존 remove(차단 영구화 방지 계약 유지 — coid dedup(-4116)+adopter 가 잔여 backstop).
+        live = _query_live_after_submit_error(query_fn, client_order_id)
+        if live is not None:
+            _status_str, _oid = live
+            registry.update(client_order_id, status=STATUS_WORKING, order_id=_oid)
+            logger.warning(
+                "[pending_maker_submit] submit error %s: %s — 거래소 실접수 확인(%s) → registry 유지",
+                client_order_id, exc, _status_str,
+            )
+            return MakerSubmitResult(
+                True, f"submit_error_live:{_status_str.lower()}",
+                client_order_id, _oid, STATUS_WORKING,
+            )
         logger.warning("[pending_maker_submit] submit error %s: %s — reserve cleanup", client_order_id, exc)
         registry.remove(client_order_id)
         return MakerSubmitResult(False, "submit_error", client_order_id)

@@ -1389,6 +1389,15 @@ class Executor:
                 return submit_order_with_risk_gate(
                     self._broker, self._risk_engine, req, float(leg2.entry_price))
 
+            # W5-S6b #1 (leg2-lost-ack-orphan): submit 예외 시 거래소 실접수 확인용 조회 주입.
+            # binance_virtual 만 _client.get_order 보유 — paper 는 로컬 시뮬(응답유실 벡터 없음)
+            # 이라 미주입(None) = 기존 remove 거동 유지.
+            _query_fn = None
+            _lc_client = getattr(self._broker, "_client", None)
+            if _lc_client is not None and callable(getattr(_lc_client, "get_order", None)):
+                def _query_fn(_sym=signal.symbol, _coid=coid, _cl=_lc_client):
+                    return _cl.get_order(_sym, orig_client_order_id=_coid)
+
             res = submit_post_only_limit_and_reserve(
                 registry, client_order_id=coid, symbol=signal.symbol, side=side,
                 quantity=leg2_qty, limit_price=float(leg2.entry_price), intent=INTENT_LADDER_LEG2,
@@ -1400,6 +1409,7 @@ class Executor:
                 ttl_deadline_ms=ttl_ms, submit_fn=_submit_fn,
                 strategy_id=getattr(signal, "strategy_id", "") or "",
                 fire_mode=getattr(signal, "fire_mode", "") or "",
+                query_fn=_query_fn,
             )
             if self._journal is not None:
                 try:

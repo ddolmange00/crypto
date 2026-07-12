@@ -6,9 +6,11 @@ import logging
 import math
 import os
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from trade.execute.base import (
@@ -97,6 +99,84 @@ def _journal_would_manage_route(event: dict) -> None:
 
 # L1(2026-07-08) early_loss_cut 발동 관측 journal. obs_reports_dir 재사용(신규 settings 경로 불필요).
 _EARLY_LOSS_CUT_JOURNAL = Settings.would_manage_route_path.parent / "early_loss_cut.jsonl"
+
+# W5-S6b #2 (ghost-close-accounting-crash-window): ghost-drop 탐지~회계 완료 사이 크래시 시
+# 손실 카운팅(record_trade_result)·학습 기록(_log_exit)이 영구 유실되던 창의 봉합 journal.
+# 탐지 시점 pending append → 회계 완료 시 resolved append → 재기동 후 첫 check_and_act 가
+# 미해소 pending 을 재회계(replay). 경로 SSOT = Settings(pending_actions.jsonl 관례 동일).
+_GHOST_ACCT_PENDING_JOURNAL = Settings.ghost_acct_pending_path
+
+
+def _serialize_ghost_position(position) -> Optional[dict]:
+    """ghost pending 영속용 position 스냅샷 직렬화 — _account_external_close/_log_exit 소비
+    필드만(side/entry/qty/SL/opened_at/attribution). 직렬화 불가(entry/qty 무효)는 None."""
+    def _f(name):
+        v = getattr(position, name, None)
+        try:
+            return float(v) if v is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    entry = _f("entry_price")
+    qty = _f("quantity")
+    if entry is None or qty is None or entry <= 0 or qty <= 0:
+        return None
+    opened_at = getattr(position, "opened_at", None)
+    try:
+        opened_iso = opened_at.isoformat() if opened_at is not None else None
+    except (AttributeError, TypeError, ValueError):
+        opened_iso = None
+    return {
+        "side": "LONG" if getattr(position, "side", None) == PositionSide.LONG else "SHORT",
+        "entry_price": entry,
+        "quantity": qty,
+        "stop_loss": _f("stop_loss"),
+        "opened_at": opened_iso,
+        "signal_engine": getattr(position, "signal_engine", "") or "",
+        "trade_style": getattr(getattr(position, "trade_style", None), "value", None),
+        "entry_trade_style": getattr(getattr(position, "entry_trade_style", None), "value", None),
+        "entry_score": getattr(position, "entry_score", None),
+        "leverage": getattr(position, "leverage", None),
+    }
+
+
+def _rehydrate_ghost_position(data) -> Optional[SimpleNamespace]:
+    """pending 레코드 → _account_external_close 가 소비 가능한 position 유사 객체 복원."""
+    if not isinstance(data, dict):
+        return None
+    try:
+        entry = float(data.get("entry_price") or 0.0)
+        qty = float(data.get("quantity") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if entry <= 0 or qty <= 0:
+        return None
+    opened_at = None
+    raw_oa = data.get("opened_at")
+    if raw_oa:
+        try:
+            opened_at = datetime.fromisoformat(str(raw_oa))
+        except (TypeError, ValueError):
+            opened_at = None
+
+    def _style(v):
+        try:
+            return TradeStyle(v) if v else None
+        except ValueError:
+            return None
+
+    return SimpleNamespace(
+        side=(PositionSide.LONG if data.get("side") == "LONG" else PositionSide.SHORT),
+        entry_price=entry,
+        quantity=qty,
+        stop_loss=data.get("stop_loss"),
+        opened_at=opened_at,
+        signal_engine=data.get("signal_engine") or "",
+        trade_style=_style(data.get("trade_style")),
+        entry_trade_style=_style(data.get("entry_trade_style")),
+        entry_score=data.get("entry_score"),
+        leverage=data.get("leverage"),
+    )
 
 
 def _journal_early_loss_cut(event: dict) -> None:
@@ -277,6 +357,11 @@ class PositionMonitor:
         # 교차-재시작 중복(S2 stale disk restore)은 별도 — 본 set 은 미커버(잔여, 회계 범위 밖
         # 알림은 미변경).
         self._externally_closed_seen: set[str] = set()
+        # W5-S6b #2: 재기동 후 미해소 ghost pending 재회계는 프로세스당 1회(첫 check_and_act).
+        # _ghost_pending_own_ids = 이 프로세스가 방금 영속한 pending — replay 대상 아님(같은 틱
+        # 수집분을 replay 가 이중 소비하는 것 차단; 그 건들은 루프 끝 일괄 회계가 소유).
+        self._ghost_pending_replayed = False
+        self._ghost_pending_own_ids: set[str] = set()
         # #3b: would_thesis_exit dedup — MSS flip 지속 시 매 tick 재기록(cohort 과대계산·hot-loop I/O)
         # 방지. 키=symbol|side|entry|mss → invalidation episode 당 1회만 기록(Codex S2/S3). cap clear.
         self._wte_seen: set[str] = set()
@@ -347,8 +432,9 @@ class PositionMonitor:
         actions: List[str] = []
         # QA(2026-06-07 Codex S2): ghost-drop 회계는 userTrades REST 를 부르므로 SL/TP 관리
         # 루프 '이후'로 미룬다(5xx 5s sleep/timeout 이 다른 포지션 SL/TP 평가를 지연시키지 않게).
-        # 여기엔 (symbol, ghost-drop 직전 스냅샷 position) 만 모아두고 루프 끝에서 일괄 회계.
-        _ghost_accounting: List[Tuple[str, object]] = []
+        # 여기엔 (symbol, ghost-drop 직전 스냅샷 position, 탐지시각, pending_id) 만 모아두고
+        # 루프 끝에서 일괄 회계 (pending_id = W5-S6b #2 디스크 영속 레코드 키).
+        _ghost_accounting: List[Tuple[str, object, Optional[int], Optional[str]]] = []
 
         # IMP-203 Sprint 4-C stub — AI Native hook is part of the default system.
         if os.environ.get("CRYPTO_AI_NATIVE_ENABLED", "1") not in ("0", "", "false") \
@@ -386,13 +472,82 @@ class PositionMonitor:
                     # QA(2026-06-07 Codex S1): 알림과 별개로 회계도 반영(record_trade_result +
                     # trade_logger). 알림은 추정치지만 회계는 userTrades(SSOT)로 실현손익 산출.
                     # 회계 자체는 REST(userTrades)를 부르므로 SL/TP 루프 이후로 미룬다(S2) —
-                    # 여기선 스냅샷 + 탐지시각만 수집.
-                    _ghost_accounting.append((_ghost, _pre_drop.get(_ghost), _detected_ms))
+                    # 여기선 스냅샷 + 탐지시각만 수집. W5-S6b #2: 수집~회계 사이 크래시로 회계가
+                    # 영구 유실되지 않게 탐지 즉시 pending 을 디스크 영속(fail-soft).
+                    _pending_id = self._persist_ghost_pending(
+                        _ghost, _pre_drop.get(_ghost), _detected_ms,
+                    )
+                    _ghost_accounting.append(
+                        (_ghost, _pre_drop.get(_ghost), _detected_ms, _pending_id)
+                    )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("runtime reconcile failed: %s", exc)
 
         for symbol, position in list(self._broker.positions.items()):
             try:
+                mark = mark_prices.get(symbol)
+
+                # ── Phase 6 (2026-06-13 재설계): MAX_LOSS_R 백스톱 (최우선) ──────────
+                # SL 가격과 *독립*한 절대 R-cap. _fav_r ≤ -cap 이면 강제 protective 청산(파산선 사수).
+                # ⚠️ should_block_exit() *위*에 둬서 ALL_BLOCK 에서도 동작(protective_sl=True →
+                # F3 carve-out 으로 risk gate 면제). Codex S1: 기존엔 should_block_exit continue 아래라
+                # ALL_BLOCK+SL미hit 시 미발화였음. default 2.5R ON(_max_loss_r_cap 미설정=2.5R 활성;
+                # 빈 문자열 CRYPTO_MAX_LOSS_R_CAP="" 만 OFF). testnet 튐 고려 cap 보수적.
+                # W5-S6b #4 (slless-position-skips-maxloss): 구 코드는 no-SL continue 가 이 백스톱보다
+                # 선행 → SL-less 포지션은 전 백스톱 스킵(대폭락 무방어 방치). 백스톱을 no-SL continue
+                # *앞*으로 이동 + SL-less(R 산출 불가)는 %-기반 보수 백스톱으로 커버.
+                if mark is not None and mark > 0:
+                    _ml_cap = _max_loss_r_cap()
+                    if _ml_cap is not None:
+                        try:
+                            from trade.manage.breakeven_r import compute_r_multiple as _mlr_crm
+                            _ml_fav = _mlr_crm(position, mark)
+                        except Exception:  # noqa: BLE001
+                            _ml_fav = None
+                        if _ml_fav is not None and _ml_fav <= -_ml_cap:
+                            if self._close_full(symbol, position, mark,
+                                                exit_reason="max_loss_r_backstop", protective_sl=True):
+                                logger.warning("[max_loss_r] %s 강제청산 fav_r=%.2f ≤ -%.2f",
+                                               symbol, _ml_fav, _ml_cap)
+                                continue
+                        elif _ml_fav is None and position.stop_loss is None:
+                            # SL-less 는 R(initial SL 의존) 산출 불가 → %-기반 보수 백스톱.
+                            # 임계 유도(신규 env 0): adoption 이 부여 가능한 최대 SL 거리
+                            # CRYPTO_ADOPT_MAX_SL_PCT(기본 5% — position_adopter hard-cap SSOT)
+                            # × MAX_LOSS_R cap = "허용 최악 SL 이었어도 -cap R" 인 역행 지점
+                            # (등가 주장 정직화 — 2-lens REFUTE 2026-07-12: "R 백스톱 등가"는
+                            # SL 거리=ADOPT_MAX_SL_PCT(5%) 가정에서만 성립. tight-SL 스타일
+                            # 기준으론 훨씬 느슨한 **절대 바닥**이다 — 단 SL-less 는 R 산출
+                            # 자체가 불가한 최후 방어선이므로 방향은 안전(무방어→방어).
+                            # exit_reason 은 동일 taxonomy 재사용(학습 join 무파편).
+                            # adopter 가 통상 1사이클 내 SL 부여 — 본 백스톱은 비유니버스 심볼·
+                            # candle 부족 defer 잔여 케이스만 잡는 최후 방어선.
+                            from trade.infra.common.env import env_float as _ml_env_float
+                            try:
+                                _ml_entry = float(getattr(position, "entry_price", 0.0) or 0.0)
+                            except (TypeError, ValueError):
+                                _ml_entry = 0.0
+                            _max_sl_pct = _ml_env_float("CRYPTO_ADOPT_MAX_SL_PCT", 0.05)
+                            if not (math.isfinite(_max_sl_pct) and _max_sl_pct > 0):
+                                _max_sl_pct = 0.05
+                            if _ml_entry > 0:
+                                _adverse = (
+                                    (_ml_entry - mark) if position.side == PositionSide.LONG
+                                    else (mark - _ml_entry)
+                                ) / _ml_entry
+                                _pct_cap = _ml_cap * _max_sl_pct
+                                if _adverse >= _pct_cap:
+                                    if self._close_full(
+                                            symbol, position, mark,
+                                            exit_reason="max_loss_r_backstop", protective_sl=True):
+                                        logger.warning(
+                                            "[max_loss_r] %s SL-less %%백스톱 강제청산 "
+                                            "adverse=%.2f%% ≥ %.2f%% (cap %.1fR × ADOPT_MAX_SL_PCT %.1f%%)",
+                                            symbol, _adverse * 100.0, _pct_cap * 100.0,
+                                            _ml_cap, _max_sl_pct * 100.0,
+                                        )
+                                        continue
+
                 if position.stop_loss is None:
                     logger.warning(
                         "Unmanaged position %s has no stop_loss; automatic position "
@@ -401,29 +556,8 @@ class PositionMonitor:
                     )
                     continue
 
-                mark = mark_prices.get(symbol)
                 if mark is None or mark <= 0:
                     continue
-
-                # ── Phase 6 (2026-06-13 재설계): MAX_LOSS_R 백스톱 (최우선) ──────────
-                # SL 가격과 *독립*한 절대 R-cap. _fav_r ≤ -cap 이면 강제 protective 청산(파산선 사수).
-                # ⚠️ should_block_exit() *위*에 둬서 ALL_BLOCK 에서도 동작(protective_sl=True →
-                # F3 carve-out 으로 risk gate 면제). Codex S1: 기존엔 should_block_exit continue 아래라
-                # ALL_BLOCK+SL미hit 시 미발화였음. default 2.5R ON(_max_loss_r_cap 미설정=2.5R 활성;
-                # 빈 문자열 CRYPTO_MAX_LOSS_R_CAP="" 만 OFF). testnet 튐 고려 cap 보수적.
-                _ml_cap = _max_loss_r_cap()
-                if _ml_cap is not None:
-                    try:
-                        from trade.manage.breakeven_r import compute_r_multiple as _mlr_crm
-                        _ml_fav = _mlr_crm(position, mark)
-                    except Exception:  # noqa: BLE001
-                        _ml_fav = None
-                    if _ml_fav is not None and _ml_fav <= -_ml_cap:
-                        if self._close_full(symbol, position, mark,
-                                            exit_reason="max_loss_r_backstop", protective_sl=True):
-                            logger.warning("[max_loss_r] %s 강제청산 fav_r=%.2f ≤ -%.2f",
-                                           symbol, _ml_fav, _ml_cap)
-                            continue
 
                 # ALL_BLOCK 모드에서는 자동 청산도 차단 (entry_only는 청산 허용)
                 if should_block_exit():
@@ -1615,11 +1749,18 @@ class PositionMonitor:
                 )
                 continue
 
+        # W5-S6b #2: 재기동 후 미해소 pending(이전 프로세스가 수집~회계 사이 크래시) 재회계.
+        # 이번 틱 신규 수집분(아래)보다 먼저 — 시간순 보존 + dedup(seen-set)이 신규분과 교차 검증.
+        self._replay_pending_ghost_accounting(mark_prices)
+
         # QA(2026-06-07 Codex S1/S2): ghost-drop 회계 — SL/TP 관리 루프 이후 일괄 실행(위 수집).
         # userTrades REST 가 다른 포지션 SL/TP 평가를 지연시키지 않게 루프 밖. 각 회계는 내부에서
         # try/except 로 격리 — 한 건 실패가 나머지/리턴을 막지 않는다.
-        for _ghost, _ghost_pos, _detected_ms in _ghost_accounting:
-            self._account_external_close(_ghost, _ghost_pos, mark_prices, _detected_ms)
+        # W5-S6b #2: 회계 완료(True) 시 pending 해소 마킹 — 실패(False)는 미해소로 남겨 재기동 재회계.
+        for _ghost, _ghost_pos, _detected_ms, _pending_id in _ghost_accounting:
+            _acct_ok = self._account_external_close(_ghost, _ghost_pos, mark_prices, _detected_ms)
+            if _acct_ok and _pending_id is not None:
+                self._mark_ghost_pending_resolved(_pending_id)
 
         return actions
 
@@ -1787,10 +1928,156 @@ class PositionMonitor:
         except (AttributeError, TypeError, ValueError):
             return None
 
+    # ── W5-S6b #2: ghost-drop 회계 crash-window 봉합 (pending 디스크 영속 + 재기동 재회계) ──
+
+    def _persist_ghost_pending(self, symbol: str, position, detected_ms: Optional[int]) -> Optional[str]:
+        """ghost 탐지 시점 pending 회계 레코드 append(fail-soft). 반환 = pending_id(실패 None).
+
+        영속 실패해도 인메모리 회계(기존 거동)는 그대로 진행 — 봉합은 순수 가산(안전 방향:
+        영속 실패 = 구 거동으로 degrade, 회계 자체는 불변)."""
+        if position is None:
+            return None
+        try:
+            snap = _serialize_ghost_position(position)
+            if snap is None:
+                return None  # entry/qty 무효 — 회계도 skip 하는 케이스(영속 무의미)
+            pid = f"{symbol}|{detected_ms}|{uuid.uuid4().hex[:8]}"
+            rec = {
+                "kind": "pending", "id": pid, "symbol": symbol,
+                "detected_ms": detected_ms, "position": snap,
+            }
+            path = _GHOST_ACCT_PENDING_JOURNAL
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            self._ghost_pending_own_ids.add(pid)  # replay 이중 소비 차단(이 프로세스 소유분)
+            return pid
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[ghost_drop_acct] pending persist failed %s: %s", symbol, exc)
+            return None
+
+    @staticmethod
+    def _append_ghost_accounted(dedup_key: str) -> None:
+        """dedup 키 디스크 영속(fail-soft) — 2-lens S2 봉합(2026-07-12): in-memory seen-set 은
+        재기동에 비영속이라 '회계 커밋→resolved 마커' 사이 크래시에서 replay 이중 카운팅.
+        **부호 인지 순서**로 양방향 보수 보장: verified WIN(risk_realized>0)은 record **전**
+        기록(at-most-once — 크래시 시 win 미반영 = daily_pnl 미완화), loss/추정(≤0)은 record
+        **후** 기록(at-least-once — 크래시 시 loss 이중 = 킬 조기, 보수). 재기동 replay 는
+        이 키들을 seen-set 에 시딩해 dedup."""
+        try:
+            path = _GHOST_ACCT_PENDING_JOURNAL
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"kind": "accounted", "key": dedup_key}) + "\n")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[ghost_drop_acct] accounted persist failed(%s): %s", dedup_key, exc)
+
+    @staticmethod
+    def _mark_ghost_pending_resolved(pending_id: str) -> None:
+        """회계 완료 해소 마킹 append(fail-soft). 마킹 실패 = 재기동 시 재회계 시도로 남는데,
+        재회계는 dedup(terminal_id/identity — accounted 키 디스크 시딩 포함)이 이중 카운팅을
+        차단한다."""
+        try:
+            path = _GHOST_ACCT_PENDING_JOURNAL
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"kind": "resolved", "id": pending_id}) + "\n")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[ghost_drop_acct] pending resolve mark failed %s: %s", pending_id, exc)
+
+    def _replay_pending_ghost_accounting(self, mark_prices) -> None:
+        """재기동 후 미해소 pending 재회계 (프로세스당 1회 — 첫 check_and_act).
+
+        이전 프로세스가 수집(pending append)~회계 완료(resolved append) 사이에 죽었으면 그
+        회계(손실 카운팅 + 학습 기록)가 영구 유실되던 창을 봉합한다. 잔여 마이크로 창 =
+        record_trade_result 성공 직후~resolved append 사이 크래시 → 재회계 이중 카운팅.
+        방향 정직화(2-lens REFUTE 2026-07-12): **손실 케이스는 보수**(킬을 이르게 당김)지만
+        **verified WIN(native TP 체결) 케이스는 daily_pnl 이중 가산 = 완화 방향**이 될 수 있다
+        (in-memory dedup 이 재기동에 비영속). 창이 마이크로(µs급)·희귀 ghost 한정이라 수용 잔여
+        — 완전 봉인 = terminal_id dedup 디스크 영속(risk_engine 멱등 키, 후속 판정).
+        replay 시 mark 미가용 심볼은 추정 폴백이 SL→entry 로 내려가며 risk 반영은 어차피
+        conservative_risk_pnl(≤0) — 안전 방향 유지. 파일은 replay 시 미해소만 남겨 원자 재작성
+        (compaction — 무한 성장 방지)."""
+        if self._ghost_pending_replayed:
+            return
+        self._ghost_pending_replayed = True
+        try:
+            path = _GHOST_ACCT_PENDING_JOURNAL
+            if not path.exists():
+                return
+            pendings: Dict[str, dict] = {}
+            with path.open("r", encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue
+                    pid = rec.get("id")
+                    if not pid:
+                        continue
+                    if rec.get("kind") == "pending":
+                        pendings[pid] = rec
+                    elif rec.get("kind") == "resolved":
+                        pendings.pop(pid, None)
+            # accounted 키 시딩(2-lens S2 봉합): kind 필터를 pid 요구 앞에 두지 않도록 별도 패스 —
+            # accounted 레코드는 id 없이 key 만 갖는다. seen-set 시딩으로 replay 재회계가 dedup skip.
+            accounted_keys: list[str] = []
+            with path.open("r", encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue
+                    if rec.get("kind") == "accounted" and rec.get("key"):
+                        accounted_keys.append(str(rec["key"]))
+            self._externally_closed_seen.update(accounted_keys)
+            # compaction: 미해소 pending + (pending 잔존 시) accounted 키만 남겨 원자 재작성 —
+            # resolved 쌍 무한 누적 방지. pending 0 이면 accounted 도 소거(replay 불가 = 키 불요).
+            tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+            with tmp.open("w", encoding="utf-8") as fh:
+                for rec in pendings.values():
+                    fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                if pendings:
+                    for key in accounted_keys[-500:]:
+                        fh.write(json.dumps({"kind": "accounted", "key": key}) + "\n")
+            os.replace(tmp, path)
+            # 이 프로세스가 같은 틱에 방금 영속한 pending 은 replay 대상 아님(루프 끝 일괄
+            # 회계가 소유 — replay 가 소비하면 같은 청산을 두 번 fetch/회계). 파일에는 유지.
+            replayable = {
+                pid: rec for pid, rec in pendings.items()
+                if pid not in self._ghost_pending_own_ids
+            }
+            if not replayable:
+                return
+            logger.warning(
+                "[ghost_drop_acct] 미해소 pending %d건 재회계 시도(crash-window replay)",
+                len(replayable),
+            )
+            for pid, rec in replayable.items():
+                pos = _rehydrate_ghost_position(rec.get("position"))
+                symbol = rec.get("symbol")
+                if pos is None or not symbol:
+                    self._mark_ghost_pending_resolved(pid)  # 복원 불가 — 무한 재시도 방지 종결
+                    continue
+                if self._account_external_close(symbol, pos, mark_prices, rec.get("detected_ms")):
+                    self._mark_ghost_pending_resolved(pid)
+        except Exception as exc:  # noqa: BLE001 — replay 실패가 관리 루프를 막지 않는다
+            logger.warning("[ghost_drop_acct] pending replay failed: %s", exc)
+
     def _account_external_close(
         self, symbol: str, position, mark_prices, detected_ms: Optional[int] = None,
-    ) -> None:
+    ) -> bool:
         """ghost-drop(외부/native 청산) 회계 반영 — risk_engine + trade_logger (QA 2026-06-07).
+
+        반환(W5-S6b #2): True = 회계 종결(성공/정당 no-op: flag OFF·소비자 부재·entry/qty 무효·
+        dedup skip — pending 해소 대상). False = 내부 예외(조회/기록 실패) — pending 미해소로
+        남겨 재기동 시 재회계.
 
         거래소 native STOP(disaster_stop)·외부·수동 청산은 ``_close_full`` 을 안 거치고
         reconcile_runtime 의 ghost-drop 으로만 감지된다 → 그동안 (1) ``record_trade_result``
@@ -1812,9 +2099,9 @@ class PositionMonitor:
         부재 시 no-op. 회계 실패가 청산 흐름을 막지 않게 전체 try/except.
         """
         if not is_ghost_drop_accounting_enabled() or position is None:
-            return
+            return True
         if self._risk_engine is None and self._trade_logger is None:
-            return  # 회계 소비자 없음 → no-op
+            return True  # 회계 소비자 없음 → no-op
         try:
             is_long = getattr(position, "side", None) == PositionSide.LONG
             entry = float(getattr(position, "entry_price", 0.0) or 0.0)
@@ -1824,7 +2111,7 @@ class PositionMonitor:
                     "[ghost_drop_acct] %s skip: entry/qty invalid (entry=%s qty=%s)",
                     symbol, entry, qty,
                 )
-                return
+                return True
 
             opened_at = getattr(position, "opened_at", None)
             sl = getattr(position, "stop_loss", None)
@@ -1900,7 +2187,7 @@ class PositionMonitor:
                 logger.info(
                     "[ghost_drop_acct] %s dedup skip (already accounted: %s)", symbol, dedup_key,
                 )
-                return
+                return True
 
             # (1) risk_engine SSOT — 일손실/연속손실 카운팅(킬스위치 게이트). _close_full 규약과
             # 동일: realized==0(브레이크이븐)은 skip(연속손실 카운터 오염 방지). ⚠️ Codex 안전감사
@@ -1913,6 +2200,11 @@ class PositionMonitor:
                     is_long=is_long, entry=entry, stop_loss=sl, mark=mark, qty=qty,
                 )
             )
+            # 부호 인지 accounted 마커(2-lens S2 봉합): verified WIN(>0)은 side-effect **전**
+            # 영속(at-most-once — 크래시 시 win 미반영 = daily_pnl 완화 방향 차단). loss/추정
+            # (≤0)은 side-effect 후(아래) — 크래시 시 이중 loss = 킬 조기(보수). 양방향 안전측.
+            if risk_realized > 0:
+                self._append_ghost_accounted(dedup_key)
             if self._risk_engine is not None and risk_realized != 0.0:
                 try:
                     self._risk_engine.record_trade_result(risk_realized)
@@ -1956,13 +2248,18 @@ class PositionMonitor:
                     pair_open_ts_max=pair_hint,
                 )
 
+            # loss/추정(≤0) accounted 마커 — record+_log_exit 완료 **후** 영속(at-least-once).
+            if risk_realized <= 0:
+                self._append_ghost_accounted(dedup_key)
             # bound (Codex S2): ghost-drop 은 희귀하나 장기 run 무한증가 방지 — cap 초과 시 clear
             # (best-effort dedup; history 소실은 희귀 재-account 위험뿐, 안전 불변식엔 무영향).
             if len(self._externally_closed_seen) >= 2000:
                 self._externally_closed_seen.clear()
             self._externally_closed_seen.add(dedup_key)
+            return True
         except Exception as exc:  # noqa: BLE001
             logger.warning("[ghost_drop_acct] external close accounting failed %s: %s", symbol, exc)
+            return False  # W5-S6b #2: pending 미해소 유지 → 재기동 시 재회계
 
     def _close_partial(
         self,

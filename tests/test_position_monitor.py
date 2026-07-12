@@ -1531,3 +1531,145 @@ def test_s5_skipped_when_s4_closes(tmp_path):
     assert "BTCUSDT" not in broker.positions                  # S4 가 청산
     assert any("thesis 무효화" in a for a in actions)
     assert not any("구조 SL backstop" in a for a in actions)  # S5 미실행
+
+
+# ── W5-S6b #4 (slless-position-skips-maxloss): SL-less %-기반 보수 백스톱 ──────
+
+def test_slless_long_crash_forces_pct_backstop_close(tmp_path):
+    """SL-less LONG 대폭락 → %-백스톱 강제 청산 (구: no-SL continue 가 전 백스톱 스킵 = 방치).
+
+    임계 유도 = MAX_LOSS_R cap(2.5) × CRYPTO_ADOPT_MAX_SL_PCT(0.05) = 12.5% 역행.
+    65000 → 55000 = -15.4% > 12.5% → 강제 청산."""
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.01, price=65000.0, stop_loss=None)
+    monitor = _make_monitor(broker, settings)
+
+    monitor.check_and_act({"BTCUSDT": 55000.0})
+
+    assert "BTCUSDT" not in broker.positions
+
+
+def test_slless_short_crash_forces_pct_backstop_close(tmp_path):
+    """SL-less SHORT 대폭등(역행) → 동일 %-백스톱 (side 부호 대칭)."""
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_short(broker, "BTCUSDT", qty=0.01, price=65000.0, stop_loss=None)
+    monitor = _make_monitor(broker, settings)
+
+    monitor.check_and_act({"BTCUSDT": 75000.0})  # +15.4% 역행 > 12.5%
+
+    assert "BTCUSDT" not in broker.positions
+
+
+def test_slless_below_pct_backstop_keeps_position(tmp_path):
+    """임계 미만 역행(-7.7% < 12.5%)은 기존 거동(no-SL 방치 경고 + 유지) — test_sl_none_skipped 와 정합."""
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.01, price=65000.0, stop_loss=None)
+    monitor = _make_monitor(broker, settings)
+
+    monitor.check_and_act({"BTCUSDT": 60000.0})
+
+    assert "BTCUSDT" in broker.positions
+
+
+def test_slless_backstop_off_when_cap_disabled(tmp_path, monkeypatch):
+    """CRYPTO_MAX_LOSS_R_CAP=""(명시 OFF) → %-백스톱도 함께 OFF(기존 rollback 계약 상속)."""
+    monkeypatch.setenv("CRYPTO_MAX_LOSS_R_CAP", "")
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.01, price=65000.0, stop_loss=None)
+    monitor = _make_monitor(broker, settings)
+
+    monitor.check_and_act({"BTCUSDT": 55000.0})
+
+    assert "BTCUSDT" in broker.positions
+
+
+# ── W5-S6b #2 (ghost-close-accounting-crash-window): pending 영속 + 재기동 재회계 ──
+
+def test_ghost_accounting_crash_then_restart_accounts_exactly_once(tmp_path):
+    """수집 후 회계 중 크래시 시뮬 → 재기동 상당(새 monitor) 첫 check_and_act 가 pending 을
+    소비해 record_trade_result 정확히 1회 + EXTERNAL_CLOSE 학습 기록 복원."""
+    settings = _make_settings(tmp_path)
+    pos = _ghost_position("BTCUSDT", PositionSide.LONG, entry=65000.0, sl=64000.0)
+    trades = {"BTCUSDT": [_ut("SELL", 0.01, 63900.0, -12.0, 0.0255, 5000)]}
+    broker = _AccountingGhostBroker({"BTCUSDT": pos}, ["BTCUSDT"], user_trades=trades)
+    risk = _CountingRiskEngine(settings)
+    tl = _make_trade_logger(tmp_path)
+    monitor = PositionMonitor(broker, settings, risk, trade_logger=tl)
+
+    # 회계 함수가 죽는 크래시 시뮬(수집→pending 영속은 완료된 뒤).
+    def _crash(*a, **kw):
+        raise RuntimeError("simulated crash during accounting")
+    monitor._account_external_close = _crash
+
+    with pytest.raises(RuntimeError):
+        monitor.check_and_act({"BTCUSDT": 63950.0})
+    assert risk.recorded == []  # 크래시 — 구 코드였다면 이 회계는 영구 유실
+
+    # 재기동 상당: 새 프로세스 = 새 monitor(인메모리 dedup/플래그 초기화).
+    broker2 = _AccountingGhostBroker({}, [], user_trades=trades)
+    monitor2 = PositionMonitor(broker2, settings, risk, trade_logger=tl)
+    monitor2.check_and_act({"BTCUSDT": 63950.0})
+
+    assert risk.recorded == [pytest.approx(-12.0)]  # 정확히 1회 복원
+    rows = tl._load()
+    closes = [r for r in rows if r.get("exit_reason") == "EXTERNAL_CLOSE"]
+    assert len(closes) == 1
+
+    # 3차 기동: 해소 마킹됨 → 재회계 없음(이중 카운팅 금지).
+    broker3 = _AccountingGhostBroker({}, [], user_trades=trades)
+    monitor3 = PositionMonitor(broker3, settings, risk, trade_logger=tl)
+    monitor3.check_and_act({"BTCUSDT": 63950.0})
+    assert risk.recorded == [pytest.approx(-12.0)]  # 불변(1회 그대로)
+
+
+def test_ghost_accounting_committed_but_unresolved_not_double_counted(tmp_path):
+    """2-lens S2 봉합 pin(crash-after-accounting): 회계 side-effect(record+log+accounted 마커)
+    커밋 후 resolved 마킹 **전** 크래시 → 재기동 replay 가 record_trade_result 를 재호출하지
+    않는다(디스크 accounted 키 시딩 dedup). 구 코드는 in-memory seen 만이라 verified WIN 에서
+    daily_pnl 이중 가산(일손실 게이트 완화 방향)이 가능했다."""
+    settings = _make_settings(tmp_path)
+    pos = _ghost_position("BTCUSDT", PositionSide.LONG, entry=65000.0, sl=64000.0)
+    trades = {"BTCUSDT": [_ut("SELL", 0.01, 63900.0, -12.0, 0.0255, 5000)]}
+    broker = _AccountingGhostBroker({"BTCUSDT": pos}, ["BTCUSDT"], user_trades=trades)
+    risk = _CountingRiskEngine(settings)
+    tl = _make_trade_logger(tmp_path)
+    monitor = PositionMonitor(broker, settings, risk, trade_logger=tl)
+
+    # resolved 마킹만 실패하는 크래시 시뮬 — 회계(record+log+accounted 마커)는 전부 커밋됨.
+    def _resolved_crash(pending_id):
+        raise RuntimeError("simulated crash before resolved marker")
+    monitor._mark_ghost_pending_resolved = _resolved_crash
+
+    with pytest.raises(RuntimeError):                    # 프로세스 사망 상당
+        monitor.check_and_act({"BTCUSDT": 63950.0})
+    assert risk.recorded == [pytest.approx(-12.0)]      # 1회 커밋됨
+
+    # 재기동 상당 — pending 은 미해소로 남았지만 accounted 키 시딩이 재회계를 dedup skip.
+    broker2 = _AccountingGhostBroker({}, [], user_trades=trades)
+    monitor2 = PositionMonitor(broker2, settings, risk, trade_logger=tl)
+    monitor2.check_and_act({"BTCUSDT": 63950.0})
+    assert risk.recorded == [pytest.approx(-12.0)], "committed-but-unresolved 가 이중 카운팅됨"
+    rows = tl._load()
+    closes = [r for r in rows if r.get("exit_reason") == "EXTERNAL_CLOSE"]
+    assert len(closes) == 1                              # 학습 기록도 1회
+
+
+def test_ghost_accounting_completed_pending_not_replayed_after_restart(tmp_path):
+    """정상 완주(회계 성공 → resolved 마킹) 후 재기동 → replay 0건(이중 카운팅 금지)."""
+    settings = _make_settings(tmp_path)
+    pos = _ghost_position("BTCUSDT", PositionSide.LONG, entry=65000.0, sl=64000.0)
+    trades = {"BTCUSDT": [_ut("SELL", 0.01, 63900.0, -12.0, 0.0255, 5000)]}
+    broker = _AccountingGhostBroker({"BTCUSDT": pos}, ["BTCUSDT"], user_trades=trades)
+    risk = _CountingRiskEngine(settings)
+    monitor = PositionMonitor(broker, settings, risk)
+    monitor.check_and_act({"BTCUSDT": 63950.0})
+    assert risk.recorded == [pytest.approx(-12.0)]
+
+    broker2 = _AccountingGhostBroker({}, [], user_trades=trades)
+    monitor2 = PositionMonitor(broker2, settings, risk)
+    monitor2.check_and_act({"BTCUSDT": 63950.0})
+    assert risk.recorded == [pytest.approx(-12.0)]  # 재기동 후 재회계 없음

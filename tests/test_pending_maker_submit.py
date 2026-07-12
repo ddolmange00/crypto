@@ -83,6 +83,65 @@ def test_submit_exception_cleans_reservation(tmp_path):
     assert reg.get("leg2-1") is None  # cleanup
 
 
+# ── W5-S6b #1 (leg2-lost-ack-orphan): submit 예외 = 응답유실일 수 있다 → get_order 확인 후 판정 ──
+
+def _q(ok=True, status="NEW", order_id=888):
+    return types.SimpleNamespace(ok=ok, status=status, order_id=order_id)
+
+
+def test_submit_exception_live_new_keeps_registry(tmp_path):
+    """submit 예외 + 거래소 조회 NEW(실접수) → registry 유지(WORKING, lifecycle 폴링 흡수)."""
+    reg = _reg(tmp_path)
+    def _boom(req):
+        raise RuntimeError("timeout-after-accept")
+    r = _submit(reg, _boom, query_fn=lambda: _q(status="NEW", order_id=888))
+    assert r.ok and r.reason == "submit_error_live:new"
+    rec = reg.get("leg2-1")
+    assert rec is not None and rec.status == STATUS_WORKING and rec.order_id == 888
+
+
+def test_submit_exception_live_partial_fill_keeps_registry(tmp_path):
+    reg = _reg(tmp_path)
+    def _boom(req):
+        raise RuntimeError("5xx")
+    r = _submit(reg, _boom, query_fn=lambda: _q(status="PARTIALLY_FILLED", order_id=999))
+    assert r.ok and r.reason == "submit_error_live:partially_filled"
+    rec = reg.get("leg2-1")
+    assert rec is not None and rec.status == STATUS_WORKING and rec.order_id == 999
+
+
+def test_submit_exception_query_absent_removes(tmp_path):
+    """조회 실패(ok=False — NOT_FOUND/네트워크) → 기존 remove(차단 영구화 방지 계약 유지)."""
+    reg = _reg(tmp_path)
+    def _boom(req):
+        raise RuntimeError("network")
+    r = _submit(reg, _boom, query_fn=lambda: _q(ok=False, status=None, order_id=None))
+    assert not r.ok and r.reason == "submit_error"
+    assert reg.get("leg2-1") is None
+
+
+def test_submit_exception_query_raises_removes(tmp_path):
+    """조회 자체가 예외 → 기존 remove(보수)."""
+    reg = _reg(tmp_path)
+    def _boom(req):
+        raise RuntimeError("network")
+    def _qboom():
+        raise RuntimeError("query network down")
+    r = _submit(reg, _boom, query_fn=_qboom)
+    assert not r.ok and r.reason == "submit_error"
+    assert reg.get("leg2-1") is None
+
+
+def test_submit_exception_final_canceled_removes(tmp_path):
+    """조회 성공이지만 종결무체결(CANCELED) = 거래소 확인 무주문 → remove."""
+    reg = _reg(tmp_path)
+    def _boom(req):
+        raise RuntimeError("timeout")
+    r = _submit(reg, _boom, query_fn=lambda: _q(status="CANCELED", order_id=777))
+    assert not r.ok and r.reason == "submit_error"
+    assert reg.get("leg2-1") is None
+
+
 def test_immediate_fill_left_for_lifecycle(tmp_path):
     reg = _reg(tmp_path)
     r = _submit(reg, lambda req: _result(OrderStatus.FILLED, "777"))

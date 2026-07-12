@@ -181,6 +181,9 @@ class Settings:
     enforce_ready_alerted_path: Path = rt_state_dir / "enforce_ready_alerted.json"
     funnel_events_path: Path = rt_state_dir / "funnel_events.jsonl"
     pending_actions_path: Path = rt_state_dir / "pending_actions.jsonl"
+    # W5-S6b #2 (ghost-close-accounting-crash-window): ghost-drop 탐지~회계 완료 사이 크래시로
+    # 손실 카운팅·학습 기록이 영구 유실되지 않게, 탐지 시점 pending 회계 레코드를 영속하는 journal.
+    ghost_acct_pending_path: Path = rt_state_dir / "ghost_acct_pending.jsonl"
     crypto_dashboard_path: Path = dashboard_dir / "crypto_dashboard.json"
     healthcheck_log_path: Path = logs_dir / "healthcheck.log"
     # straggler 수렴 (DATA_LAYER §5-D-2 Commit 1 — settings 필드 부재였던 module-level 경로.
