@@ -12,7 +12,7 @@ from typing import List, Sequence, Tuple
 
 def raw_volume_profile_levels(candles: Sequence[object]) -> List[Tuple[float, str, float]]:
     """그 TF 거래량 노드(POC/VAH/VAL). compute_volume_profile 재사용."""
-    from engine.observe.analysis.volume_profile import compute_volume_profile
+    from trade.observe.analysis.volume_profile import compute_volume_profile
 
     out: List[Tuple[float, str, float]] = []
     vp = compute_volume_profile(candles, buckets=20)

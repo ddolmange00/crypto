@@ -125,14 +125,14 @@ def _quality_metadata_from_snapshot(snapshot: Optional[object]) -> dict:
         return {}
     out: dict = {}
     try:
-        from engine.observe.analysis.orderbook import compute_spread_bps
+        from trade.observe.analysis.orderbook import compute_spread_bps
         spread = compute_spread_bps(getattr(snapshot, "orderbook", None) or {})
         if spread is not None:
             out["spread_bps"] = spread
     except Exception as exc:  # noqa: BLE001
         logger.debug("quality spread extraction failed: %s", exc)
     try:
-        from engine.observe.analysis.volatility import classify_volatility_regime
+        from trade.observe.analysis.volatility import classify_volatility_regime
         report = classify_volatility_regime(
             tuple(getattr(snapshot, "candles_15m", ()) or ())
         )
@@ -1855,7 +1855,7 @@ class Executor:
         if is_stop_floor_enabled():
             _floor_atr = None
             try:
-                from engine.observe.analysis.technical import wilder_atr
+                from trade.observe.analysis.technical import wilder_atr
                 _candles = (
                     tuple(getattr(snapshot, "candles_15m", ()) or ())
                     if snapshot is not None else ()
@@ -1896,7 +1896,7 @@ class Executor:
                 )
                 _ss_atr = None
                 try:
-                    from engine.observe.analysis.technical import wilder_atr
+                    from trade.observe.analysis.technical import wilder_atr
                     if _ss_candles:
                         _ss_atr = wilder_atr(_ss_candles, 14)
                 except Exception:  # noqa: BLE001
@@ -1927,7 +1927,7 @@ class Executor:
         lves_size_mult = 1.0
         if low_vol_entry_gate.is_enabled():
             try:
-                from engine.observe.analysis.volatility import classify_volatility_regime
+                from trade.observe.analysis.volatility import classify_volatility_regime
                 _lv_candles = (
                     tuple(getattr(snapshot, "candles_15m", ()) or ())
                     if snapshot is not None else ()

@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass
 from typing import Sequence
 
-from engine.observe.analysis.indicators import adx
+from trade.observe.analysis.indicators import adx
 from engine.observe.regime.regime import (
     REGIME_BEAR,
     REGIME_BULL,

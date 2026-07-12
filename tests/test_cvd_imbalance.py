@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import math
 
-from engine.observe.analysis.cvd_imbalance import net_taker_imbalance, spot_perp_divergence
+from trade.observe.analysis.cvd_imbalance import net_taker_imbalance, spot_perp_divergence
 
 
 def test_imbalance_all_buy_is_plus_one():

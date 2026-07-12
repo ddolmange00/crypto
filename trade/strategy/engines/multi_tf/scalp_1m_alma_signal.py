@@ -35,9 +35,9 @@ import os
 from typing import Optional, Sequence
 
 from engine.observe.analysis.confluence import analyze_snapshot
-from engine.observe.analysis.indicators import stochastic_series
-from engine.observe.analysis.technical import alma_series, wilder_atr
-from engine.observe.analysis.volatility import apply_sltp_multiplier
+from trade.observe.analysis.indicators import stochastic_series
+from trade.observe.analysis.technical import alma_series, wilder_atr
+from trade.observe.analysis.volatility import apply_sltp_multiplier
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
 from trade.strategy.engines.multi_tf._common import (
     ALLOWED_SYMBOLS,

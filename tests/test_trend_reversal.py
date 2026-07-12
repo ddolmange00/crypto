@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from engine.observe.scanner.market_data import Candle
-from engine.observe.analysis.trend_reversal import (
+from trade.observe.analysis.trend_reversal import (
     BEARISH,
     BULLISH,
     HORIZON_BOTH,

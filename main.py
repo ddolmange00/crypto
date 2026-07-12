@@ -92,7 +92,7 @@ def _build_monitor_atr_by_symbol(
     wanted = {str(s).upper() for s in (symbols or []) if str(s or "").strip()}
     atr_by_symbol: Dict[str, float] = {}
     try:
-        from engine.observe.analysis.technical import wilder_atr
+        from trade.observe.analysis.technical import wilder_atr
     except Exception:
         return atr_by_symbol
     for snap in snapshots or []:
@@ -290,7 +290,7 @@ def run_once(
             # Gap1: 1h EMA 추세 → scalp→swing 추세전환 승격 게이트용.
             trend_by_symbol = {}
             try:
-                from engine.observe.analysis.technical import trend_direction_from_candles
+                from trade.observe.analysis.technical import trend_direction_from_candles
                 for snap in snapshots:
                     _t = trend_direction_from_candles(getattr(snap, "candles_1h", ()) or ())
                     if _t:

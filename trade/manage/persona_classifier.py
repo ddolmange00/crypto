@@ -34,8 +34,8 @@ import dataclasses
 import logging
 from typing import Any, Optional, Tuple
 
-from engine.observe.analysis.indicators import adx as compute_adx
-from engine.observe.analysis.technical import ema, wilder_atr
+from trade.observe.analysis.indicators import adx as compute_adx
+from trade.observe.analysis.technical import ema, wilder_atr
 from engine.decide.signal.tier_classifier import (
     TIER_BTC,
     TIER_SMALL_ALT,

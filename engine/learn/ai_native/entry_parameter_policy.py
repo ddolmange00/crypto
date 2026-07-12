@@ -17,7 +17,7 @@ from typing import Any, Optional
 
 from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
 from engine.learn.ai_native.llm_client import ModelRole, gbnf_schema_enabled, generate_json
-from engine.observe.analysis.technical import wilder_atr
+from trade.observe.analysis.technical import wilder_atr
 from engine.time_utils import iso_now_kst
 
 logger = logging.getLogger("crypto.engine.learn.ai_native.entry_parameter_policy")

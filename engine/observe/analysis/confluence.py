@@ -7,23 +7,23 @@ from dataclasses import asdict, dataclass, field
 from typing import Mapping, Optional, Tuple
 
 from engine.observe.analysis.events import EventRiskReport, score_crypto_event_risk
-from engine.observe.analysis.ichimoku import compute_ichimoku, ichimoku_score_bonus
-from engine.observe.analysis.intraday_pattern import compute_intraday_score
+from trade.observe.analysis.ichimoku import compute_ichimoku, ichimoku_score_bonus
+from trade.observe.analysis.intraday_pattern import compute_intraday_score
 from engine.observe.analysis.market_state_score import (
     MarketStateResult,
     compute_market_state_score,
 )
-from engine.observe.analysis.ma_alignment import compute_ma_alignment
+from trade.observe.analysis.ma_alignment import compute_ma_alignment
 from engine.observe.analysis.market_bias import (
     MarketBiasReport,
     evaluate_market_bias,
     macro_only_score,
 )
-from engine.observe.analysis.multi_timeframe import MultiTimeframeReport, analyze_multi_timeframe
-from engine.observe.analysis.orderbook import OrderbookReport, analyze_orderbook
+from trade.observe.analysis.multi_timeframe import MultiTimeframeReport, analyze_multi_timeframe
+from trade.observe.analysis.orderbook import OrderbookReport, analyze_orderbook
 from engine.observe.regime.regime import REGIME_BEAR, REGIME_BULL, RegimeReport, classify_regime
-from engine.observe.analysis.volatility import VolatilityReport, classify_volatility_regime
-from engine.observe.analysis.volume_profile import compute_volume_profile
+from trade.observe.analysis.volatility import VolatilityReport, classify_volatility_regime
+from trade.observe.analysis.volume_profile import compute_volume_profile
 
 
 MAX_ORDERBOOK_SCORE_IMPACT = 12
@@ -114,7 +114,7 @@ def _safe_market_state(snapshot, multi_timeframe, market_bias, orderbook, loc) -
         # record 전 z=lookahead 0). 미관측(테스트/positioning 미실행) → None → G3 기존 3입력 폴백.
         _cvd_div = _cvd_z = None
         try:
-            from engine.observe.analysis.divergence_baseline import get_cvd_provider
+            from trade.observe.analysis.divergence_baseline import get_cvd_provider
             _cvd_pair = get_cvd_provider().last_signed(getattr(snapshot, "symbol", None))
             if _cvd_pair is not None:
                 _cvd_div, _cvd_z = _cvd_pair
@@ -304,8 +304,8 @@ def analyze_snapshot(snapshot: object) -> CryptoAnalysisReport:
     # IMP-057: VWAP 위치 → 계층별 score 가산 (BTC=±15, Major=±10, Small=±5)
     if _env_flag("CRYPTO_VWAP_SCORE_ENABLED", default=True):
         try:
-            from engine.observe.analysis.vwap import compute_vwap
-            from engine.observe.market_context.tier import classify_symbol_tier as _cts
+            from trade.observe.analysis.vwap import compute_vwap
+            from trade.observe.market_context.tier import classify_symbol_tier as _cts
             _candles_15m_vwap = getattr(snapshot, "candles_15m", None) or ()
             if len(_candles_15m_vwap) >= 10:
                 _vwap_v = compute_vwap(_candles_15m_vwap)
@@ -346,8 +346,8 @@ def analyze_snapshot(snapshot: object) -> CryptoAnalysisReport:
     micro = getattr(snapshot, "microstructure", None)
     if micro and _env_flag("CRYPTO_MICROSTRUCTURE_ENABLED", default=True):
         # IMP-055: 계층별 차등 마이크로스트럭처 스코어링
-        from engine.observe.market_context.micro_score import score_micro_by_tier
-        from engine.observe.market_context.tier import classify_symbol_tier
+        from trade.observe.market_context.micro_score import score_micro_by_tier
+        from trade.observe.market_context.tier import classify_symbol_tier
         _micro_tier = classify_symbol_tier(symbol)
         ms_score, ms_reason, ms_side_pref = score_micro_by_tier(micro, _micro_tier)
         score += ms_score

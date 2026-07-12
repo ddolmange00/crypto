@@ -292,7 +292,7 @@ def _r47_candles(n=40):
 def test_r47_canonical_adx_matches_gate_indicators():
     """_canonical_adx == indicators.adx(.adx) (게이트와 동일 값) — R4-7 일원화 핵심."""
     from engine.learn.ai_native.snapshot_builders import _canonical_adx
-    from engine.observe.analysis.indicators import adx as _gate_adx
+    from trade.observe.analysis.indicators import adx as _gate_adx
     cs = _r47_candles(40)
     highs = [c.high for c in cs]; lows = [c.low for c in cs]; closes = [c.close for c in cs]
     gate = _gate_adx(highs, lows, closes, period=14)

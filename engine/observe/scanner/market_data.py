@@ -40,10 +40,10 @@ def _resolve_market_regime() -> str:
 def _compute_vol_state_obj(candles):
     """AB-0026 D1: candles_1h → VolState 객체. 실패/부족 시 unknown(factor 중립)."""
     try:
-        from engine.observe.analysis.vol_state import compute_vol_state
+        from trade.observe.analysis.vol_state import compute_vol_state
         return compute_vol_state(candles)
     except Exception:  # noqa: BLE001
-        from engine.observe.analysis.vol_state import VolState, UNKNOWN
+        from trade.observe.analysis.vol_state import VolState, UNKNOWN
         return VolState(UNKNOWN, 0.0, 50.0, False, 0)
 
 

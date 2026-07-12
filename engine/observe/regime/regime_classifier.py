@@ -39,8 +39,8 @@ from __future__ import annotations
 import math
 from typing import List, Optional, Sequence
 
-from engine.observe.analysis.hurst import hurst_exponent
-from engine.observe.analysis.indicators import adx
+from trade.observe.analysis.hurst import hurst_exponent
+from trade.observe.analysis.indicators import adx
 
 # ── 버킷 경계 (analyze_conditional_ev._features 와 동일 — §Part 2 진단이 산출한 그 구간; 직관 아님) ──
 # funding sign: pos > +0.00005, neg < −0.00005, else flat (±0.0 → flat).

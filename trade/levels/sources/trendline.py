@@ -1,7 +1,7 @@
 """trade/levels/sources/trendline.py — 빗각(사선/추세선) 자동 검출 (trade-rebuild Wave 1 S3).
 
 입력      → 확정봉 캔들(closed only; forming-drop 은 상류 market_data._closed_candles IMP-250 이 담당) + tf + atr.
-알고리즘  → ①log(price) 공간에서 스윙 피벗(engine.observe.analysis.indicators.find_swing_highs/lows 재사용 —
+알고리즘  → ①log(price) 공간에서 스윙 피벗(trade.observe.analysis.indicators.find_swing_highs/lows 재사용 —
              재구현 금지; 피벗은 right-confirmation 필요 → 마지막 _SWING_RIGHT 봉은 피벗 불가 = lookahead-free)
            ②support 후보 = 피벗 low 들에 최소자승 seed slope → slope 수치 최적화(하드 제약: 선이 *모든* low
              아래 = 비관통; b=min_i(log_low_i − m·i) 로 최강 지지선). resistance = 미러(모든 high 위).
@@ -21,7 +21,7 @@ import math
 from dataclasses import dataclass
 from typing import List, Optional, Sequence, Tuple
 
-from engine.observe.analysis.indicators import find_swing_highs, find_swing_lows
+from trade.observe.analysis.indicators import find_swing_highs, find_swing_lows
 
 try:  # numpy 가용 시 polyfit seed(가용 확인: python3 -c "import numpy" → 1.26.4). 부재 시 순수 python 폴백.
     import numpy as _np

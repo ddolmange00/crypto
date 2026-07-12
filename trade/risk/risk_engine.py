@@ -435,7 +435,7 @@ class RiskEngine:
             # 같은 tier 내 동시 보유 cap. 신규 symbol 진입 시에만 체크.
             try:
                 from trade.entry.threshold_resolver import resolve as _resolve_th
-                from engine.observe.market_context.tier import classify_symbol_tier
+                from trade.observe.market_context.tier import classify_symbol_tier
                 if (self._settings.enforce_position_count_caps
                         and request.symbol not in context.open_positions):
                     _new_tier = classify_symbol_tier(request.symbol)

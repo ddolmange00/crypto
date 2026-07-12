@@ -38,7 +38,7 @@ import os
 from typing import Optional
 
 from engine.observe.analysis.confluence import analyze_snapshot  # IMP-256: 매크로 게이트
-from engine.observe.analysis.orderbook import (
+from trade.observe.analysis.orderbook import (
     compute_imbalance,
     compute_spread_bps,
     detect_liquidity_gap,

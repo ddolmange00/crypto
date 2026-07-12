@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from engine.observe.analysis.ma_alignment import compute_ma_alignment
-from engine.observe.analysis.volume_profile import compute_volume_profile
+from trade.observe.analysis.ma_alignment import compute_ma_alignment
+from trade.observe.analysis.volume_profile import compute_volume_profile
 
 
 @dataclass

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from engine.observe.market_context.tier import (
+from trade.observe.market_context.tier import (
     TIER_BTC,
     TIER_MAJOR_ALT,
     TIER_SMALL_ALT,

@@ -6,7 +6,7 @@
 """
 import types
 
-from engine.observe.analysis.approach_character import classify_approach_character
+from trade.observe.analysis.approach_character import classify_approach_character
 
 
 def _c(close, volume=100.0):
@@ -146,7 +146,7 @@ def test_wiring_enabled_records_keys(monkeypatch):
 
 # ── R-2: approach_strength_mod (ZoneStrength approach_mod 입력) ──
 def test_approach_strength_mod():
-    from engine.observe.analysis.approach_character import (
+    from trade.observe.analysis.approach_character import (
         approach_strength_mod, _APPROACH_MOD_ORDERLY, _APPROACH_MOD_PANIC,
     )
     # study 비율: orderly 0.74/0.60-1>0, panic 0.31/0.60-1<0

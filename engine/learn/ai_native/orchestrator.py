@@ -512,12 +512,12 @@ class AINativeOrchestrator:
     def _classify_reversal(self, snapshot: Any) -> Optional[Any]:
         """AB-0020: snapshot 캔들 → TrendReversalReport. snapshot 없거나 실패 시 None.
 
-        순수 분류기(engine.observe.analysis.trend_reversal) — 부작용 없음. lazy import.
+        순수 분류기(trade.observe.analysis.trend_reversal) — 부작용 없음. lazy import.
         """
         if snapshot is None:
             return None
         try:
-            from engine.observe.analysis.trend_reversal import classify_trend_reversal
+            from trade.observe.analysis.trend_reversal import classify_trend_reversal
             return classify_trend_reversal(
                 candles_5m=getattr(snapshot, "candles_5m", None),
                 candles_15m=getattr(snapshot, "candles_15m", None),

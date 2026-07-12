@@ -34,9 +34,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Optional, Sequence, Tuple
 
-from engine.observe.analysis.approach_character import classify_approach_character
-from engine.observe.analysis.technical import ema_series, rsi
-from engine.observe.analysis.trend_reversal import (
+from trade.observe.analysis.approach_character import classify_approach_character
+from trade.observe.analysis.technical import ema_series, rsi
+from trade.observe.analysis.trend_reversal import (
     BEARISH,
     BULLISH,
     KIND_CONFIRMED,

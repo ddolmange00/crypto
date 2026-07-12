@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import Dict, Mapping, Optional, Sequence
 
-from engine.observe.analysis.technical import candle_values, ema, rsi
+from trade.observe.analysis.technical import candle_values, ema, rsi
 
 
 TIMEFRAME_WEIGHTS: Dict[str, float] = {

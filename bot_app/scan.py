@@ -1108,7 +1108,7 @@ def _run_scan_once_impl() -> Optional[str]:
                 _is_long_sig = str(signal.side).lower() == "long"
                 _addon_trend = None
                 try:
-                    from engine.observe.analysis.technical import trend_direction_from_candles
+                    from trade.observe.analysis.technical import trend_direction_from_candles
                     _t = trend_direction_from_candles(getattr(snapshot, "candles_1h", ()) or ())
                     if _t in ("bullish", "bearish"):
                         _addon_trend = (_t == "bullish") if _is_long_sig else (_t == "bearish")

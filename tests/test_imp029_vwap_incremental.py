@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from engine.observe.analysis.vwap import (
+from trade.observe.analysis.vwap import (
     IncrementalVWAP,
     clear_vwap_cache,
     compute_vwap,

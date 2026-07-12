@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
-from engine.observe.analysis.vwap import compute_vwap
+from trade.observe.analysis.vwap import compute_vwap
 from trade.strategy.engines.vwap_band_reversion_signal import VWAPBandReversionEngine, is_enabled
 
 _N = datetime(2026, 1, 1, tzinfo=timezone.utc)

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import List, Sequence, Tuple
 
-from engine.observe.analysis.indicators import find_swing_highs, find_swing_lows
+from trade.observe.analysis.indicators import find_swing_highs, find_swing_lows
 
 # multi-scale swing 후보 폭 (±N봉). micro-pivot(±2) 편향 완화 — 컷이 아니라 후보 확장.
 _SWING_SCALES: Tuple[int, ...] = (2, 3, 5)

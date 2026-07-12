@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from trade.levels.sources.key import analyze_key_levels
-from engine.observe.analysis.technical import rsi as _rsi
+from trade.observe.analysis.technical import rsi as _rsi
 
 logger = logging.getLogger(__name__)
 

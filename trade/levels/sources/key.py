@@ -18,7 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import List, Optional, Sequence, Tuple
 
-from engine.observe.analysis.indicators import find_swing_highs, find_swing_lows
+from trade.observe.analysis.indicators import find_swing_highs, find_swing_lows
 from trade.levels.sources.round_number import find_round_numbers
 
 

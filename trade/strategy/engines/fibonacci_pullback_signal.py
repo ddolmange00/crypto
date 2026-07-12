@@ -22,8 +22,8 @@ from typing import Optional
 
 from engine.observe.analysis.confluence import analyze_snapshot
 from trade.levels.sources.fib import detect_fib_levels
-from engine.observe.analysis.indicators import adx
-from engine.observe.analysis.technical import ema_series, wilder_atr
+from trade.observe.analysis.indicators import adx
+from trade.observe.analysis.technical import ema_series, wilder_atr
 from engine.observe.scanner.market_data import MarketSnapshot
 from trade.strategy.engines.trend_pullback import TradeSignal
 

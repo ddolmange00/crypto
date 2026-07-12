@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from engine.observe.analysis.orderbook import detect_liquidity_gap
+from trade.observe.analysis.orderbook import detect_liquidity_gap
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
 from trade.strategy.engines.liquidity_gap_signal import (
     LiquidityGapSignalEngine,

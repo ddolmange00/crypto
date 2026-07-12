@@ -20,7 +20,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional, Sequence
 
-from engine.observe.analysis.technical import ema_series
+from trade.observe.analysis.technical import ema_series
 
 
 # 표준 4개 EMA

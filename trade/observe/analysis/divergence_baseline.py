@@ -24,7 +24,7 @@ from collections import deque
 from pathlib import Path
 from typing import Deque, Dict, List, Optional, Tuple
 
-from engine.observe.analysis.positioning import divergence_zscore
+from trade.observe.analysis.positioning import divergence_zscore
 from config.settings import Settings  # 경로 SSOT (DATA_LAYER_AUDIT §5-D): settings.<X>_path 단일
 
 _LOCK = threading.RLock()

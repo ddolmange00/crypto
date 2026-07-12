@@ -26,8 +26,8 @@ import os
 from dataclasses import dataclass
 from typing import Optional
 
-from engine.observe.analysis.indicators import adx
-from engine.observe.analysis.technical import candle_values
+from trade.observe.analysis.indicators import adx
+from trade.observe.analysis.technical import candle_values
 
 # Codex S3: private execution 상수 import 제거 — 본 모듈에 명시 정의(계층 결합 회피).
 # Codex S2: 1m/3m scalp 엔진(Scalp1m/Scalp1mAlma/Scalp3m)은 **1h ADX 로 판정하면 과억제** →

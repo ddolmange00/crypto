@@ -256,7 +256,7 @@ def evaluate_from_signal(signal: Any, snapshot: Any) -> Optional[OverExtensionVe
         closes = [float(getattr(c, "close", 0) or 0) for c in candles]
         vols = [float(getattr(c, "volume", 0) or 0) for c in candles]
 
-        from engine.observe.analysis.technical import wilder_atr, rsi as _rsi
+        from trade.observe.analysis.technical import wilder_atr, rsi as _rsi
         atr = wilder_atr(candles, 14) or 0.0
         atr_pct = (atr / entry) if entry > 0 and atr > 0 else None
         rsi_val = _rsi(closes, 14)
@@ -265,7 +265,7 @@ def evaluate_from_signal(signal: Any, snapshot: Any) -> Optional[OverExtensionVe
         vwap = None
         position_band = ""
         try:
-            from engine.observe.analysis.vwap import compute_vwap
+            from trade.observe.analysis.vwap import compute_vwap
             vw = compute_vwap(candles)
             vwap = float(getattr(vw, "vwap", 0.0) or 0.0) or None
             position_band = str(getattr(vw, "position", "") or "")
@@ -280,7 +280,7 @@ def evaluate_from_signal(signal: Any, snapshot: Any) -> Optional[OverExtensionVe
         # CVD slope (use_ws False = candle-approx; tick CVD 는 P3 후속)
         cvd_slope = None
         try:
-            from engine.observe.analysis.order_flow import compute_cvd_series
+            from trade.observe.analysis.order_flow import compute_cvd_series
             cvd = compute_cvd_series(candles)
             if cvd and len(cvd) >= 7:
                 cvals = [float(getattr(p, "cumulative", getattr(p, "value", 0.0)) or 0.0) for p in cvd]
@@ -311,7 +311,7 @@ def evaluate_from_signal(signal: Any, snapshot: Any) -> Optional[OverExtensionVe
         # HTF EMA(1h EMA20/50) 정렬
         htf_aligned = None
         try:
-            from engine.observe.analysis.technical import ema_series
+            from trade.observe.analysis.technical import ema_series
             c1h = getattr(snapshot, "candles_1h", None) or ()
             c1h = [float(getattr(c, "close", 0) or 0) for c in c1h]
             if len(c1h) >= 50:

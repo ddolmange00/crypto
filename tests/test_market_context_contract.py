@@ -7,9 +7,9 @@ from pathlib import Path
 
 
 def test_market_context_exports_tier_micro_and_sector_contracts():
-    tier = importlib.import_module("engine.observe.market_context.tier")
-    micro_score = importlib.import_module("engine.observe.market_context.micro_score")
-    sector = importlib.import_module("engine.observe.market_context.sector")
+    tier = importlib.import_module("trade.observe.market_context.tier")
+    micro_score = importlib.import_module("trade.observe.market_context.micro_score")
+    sector = importlib.import_module("trade.observe.market_context.sector")
 
     assert tier.classify_symbol_tier("BTCUSDT") == tier.TIER_BTC
     assert tier.classify_symbol_tier("ETHUSDT") == tier.TIER_MAJOR_ALT
@@ -30,9 +30,9 @@ def test_market_context_exports_tier_micro_and_sector_contracts():
 
 
 def test_legacy_signal_imports_reexport_market_context_objects():
-    market_tier = importlib.import_module("engine.observe.market_context.tier")
-    market_micro = importlib.import_module("engine.observe.market_context.micro_score")
-    market_sector = importlib.import_module("engine.observe.market_context.sector")
+    market_tier = importlib.import_module("trade.observe.market_context.tier")
+    market_micro = importlib.import_module("trade.observe.market_context.micro_score")
+    market_sector = importlib.import_module("trade.observe.market_context.sector")
 
     legacy_tier = importlib.import_module("engine.decide.signal.tier_classifier")
     legacy_micro = importlib.import_module("engine.decide.signal.tiered_micro_scorer")
@@ -55,7 +55,7 @@ def test_analysis_no_longer_imports_market_context_from_signal():
     assert "engine.decide.signal.tiered_micro_scorer" not in confluence
     assert "engine.decide.signal.alt_specific.sector_map" not in relative_strength
     assert "engine.decide.signal.seq_quality" not in entry_quality
-    assert "engine.observe.market_context.tier" in confluence
-    assert "engine.observe.market_context.micro_score" in confluence
-    assert "engine.observe.market_context.sector" in relative_strength
+    assert "trade.observe.market_context.tier" in confluence
+    assert "trade.observe.market_context.micro_score" in confluence
+    assert "trade.observe.market_context.sector" in relative_strength
     assert "engine.decide.grade.seq_thresholds" in entry_quality

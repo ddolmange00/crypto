@@ -475,10 +475,10 @@ def _build_snapshot(
 def _bt_vol_state_obj(candles_1h):
     """AB-0026/0028 D1: backtest 1h 슬라이스(과거만) → VolState. 실패/부족 시 unknown."""
     try:
-        from engine.observe.analysis.vol_state import compute_vol_state
+        from trade.observe.analysis.vol_state import compute_vol_state
         return compute_vol_state(list(candles_1h))
     except Exception:  # noqa: BLE001
-        from engine.observe.analysis.vol_state import VolState, UNKNOWN
+        from trade.observe.analysis.vol_state import VolState, UNKNOWN
         return VolState(UNKNOWN, 0.0, 50.0, False, 0)
 
 

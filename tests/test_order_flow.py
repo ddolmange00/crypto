@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from engine.observe.analysis.liquidation_map import (
+from trade.observe.analysis.liquidation_map import (
     estimate_liquidation_zones,
     nearest_long_liq_distance_pct,
     nearest_short_liq_distance_pct,
 )
-from engine.observe.analysis.order_flow import (
+from trade.observe.analysis.order_flow import (
     compute_cvd_series,
     compute_simple_ofi,
     cvd_values,

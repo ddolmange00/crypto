@@ -22,7 +22,7 @@ from pathlib import Path
 os.chdir(str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from engine.observe.analysis.baseline_warmstart import warmstart_cvd, warmstart_positioning  # noqa: E402
+from trade.observe.analysis.baseline_warmstart import warmstart_cvd, warmstart_positioning  # noqa: E402
 
 
 def _default_symbols() -> list:

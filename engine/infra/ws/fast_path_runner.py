@@ -32,7 +32,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional
 
-from engine.observe.analysis.orderbook import compute_imbalance, compute_weighted_imbalance
+from trade.observe.analysis.orderbook import compute_imbalance, compute_weighted_imbalance
 from trade.strategy.engines.tier1_funding_cliff import (
     MarkPriceEvent,
     Tier1FundingCliffSignal,

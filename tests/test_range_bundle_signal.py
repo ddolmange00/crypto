@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.observe.analysis.vwap import VWAPValue
+from trade.observe.analysis.vwap import VWAPValue
 import trade.strategy.engines.range_bundle_signal as rb
 from trade.strategy.engines.range_bundle_signal import RangeBundleSignalEngine
 from trade.strategy.engines.trend_pullback import TradeSignal

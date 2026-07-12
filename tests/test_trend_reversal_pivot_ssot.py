@@ -3,7 +3,7 @@
 _find_pivots 자체 fractal(==max/min) 제거 → indicators.find_swing(strict=False) 위임.
 거동 불변 두 성질 lock: ① ==max(window) 관대 tie ② 마지막 half 봉 제외(lookahead 안전).
 """
-from engine.observe.analysis.trend_reversal import _find_pivots
+from trade.observe.analysis.trend_reversal import _find_pivots
 
 
 def test_find_pivots_clear_pivot():

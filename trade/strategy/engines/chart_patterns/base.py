@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
-from engine.observe.analysis.technical import wilder_atr
+from trade.observe.analysis.technical import wilder_atr
 from engine.observe.scanner.market_data import MarketSnapshot
 from trade.strategy.engines.trend_pullback import TradeSignal
 
@@ -84,7 +84,7 @@ class ChartPatternEngine:
         # continuation 패턴: 추세 존재(ADX) 요구. reversal 은 제외(고ADX서 형성).
         if self.requires_trend:
             try:
-                from engine.observe.analysis.indicators import adx
+                from trade.observe.analysis.indicators import adx
                 _a = adx([c.high for c in candles], [c.low for c in candles],
                          [c.close for c in candles], period=14)
                 if _a is None or _a.adx < self._adx_min:

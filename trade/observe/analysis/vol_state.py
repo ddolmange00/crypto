@@ -13,7 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import List, Optional, Sequence
 
-from engine.observe.analysis.technical import true_ranges
+from trade.observe.analysis.technical import true_ranges
 
 # 상태 라벨
 CALM = "calm"

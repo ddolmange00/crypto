@@ -19,10 +19,10 @@ import os
 from typing import Any, List, Optional
 
 from engine.observe.analysis.confluence import analyze_snapshot
-from engine.observe.analysis.reversal_candle import detect_reversal_candles
-from engine.observe.analysis.technical import wilder_atr
-from engine.observe.analysis.volatility import apply_sltp_multiplier
-from engine.observe.analysis.volume_profile import compute_volume_profile
+from trade.observe.analysis.reversal_candle import detect_reversal_candles
+from trade.observe.analysis.technical import wilder_atr
+from trade.observe.analysis.volatility import apply_sltp_multiplier
+from trade.observe.analysis.volume_profile import compute_volume_profile
 from engine.observe.scanner.market_data import MarketSnapshot
 from trade.entry.threshold_resolver import resolve as _resolve_th
 from trade.strategy.engines.trend_pullback import TradeSignal

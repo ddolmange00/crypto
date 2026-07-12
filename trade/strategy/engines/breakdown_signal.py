@@ -21,16 +21,16 @@ import os
 from typing import Optional
 
 from engine.observe.analysis.confluence import analyze_snapshot
-from engine.observe.analysis.divergence import (
+from trade.observe.analysis.divergence import (
     DIV_BEARISH_HIDDEN,
     DIV_BEARISH_REGULAR,
     find_divergence,
 )
-from engine.observe.analysis.indicators import rsi_series
-from engine.observe.analysis.reversal_candle import eval_short_setup_quality
-from engine.observe.analysis.technical import ema_series, rsi as calc_rsi, wilder_atr
-from engine.observe.analysis.volatility import apply_sltp_multiplier
-from engine.observe.analysis.volume_analysis import analyze_volume
+from trade.observe.analysis.indicators import rsi_series
+from trade.observe.analysis.reversal_candle import eval_short_setup_quality
+from trade.observe.analysis.technical import ema_series, rsi as calc_rsi, wilder_atr
+from trade.observe.analysis.volatility import apply_sltp_multiplier
+from trade.observe.analysis.volume_analysis import analyze_volume
 from engine.observe.scanner.market_data import MarketSnapshot
 from trade.strategy.engines.trend_pullback import TradeSignal
 
@@ -186,7 +186,7 @@ class BreakdownSignalEngine:
         # off(기본)=parity, .env=enforce(D2 결정). 접근성격은 이미 entry ctx observe(B5).
         if _breakdown_orderly_gate_mode() == "enforce":
             try:
-                from engine.observe.analysis.approach_character import classify_approach_character
+                from trade.observe.analysis.approach_character import classify_approach_character
                 _ac = classify_approach_character(snapshot, "short")
                 if (_ac is not None and _ac.get("character") == "panic"
                         and _ac.get("thesis_aligned") is False):

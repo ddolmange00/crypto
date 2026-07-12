@@ -6,18 +6,18 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from engine.observe.analysis.confluence import analyze_snapshot
-from engine.observe.analysis.divergence import (
+from trade.observe.analysis.divergence import (
     DIV_BULLISH_HIDDEN,
     DIV_BULLISH_REGULAR,
     find_divergence,
 )
-from engine.observe.analysis.indicators import rsi_series
-from engine.observe.analysis.reversal_candle import eval_pullback_quality
-from engine.observe.analysis.technical import ema_series, rsi as calc_rsi, wilder_atr
+from trade.observe.analysis.indicators import rsi_series
+from trade.observe.analysis.reversal_candle import eval_pullback_quality
+from trade.observe.analysis.technical import ema_series, rsi as calc_rsi, wilder_atr
 # IMP-075 (S-5 검수 반영): top-level import — 함수 내부 중복 import 제거.
 from trade.entry.threshold_resolver import resolve as _resolve_th
-from engine.observe.analysis.volatility import apply_sltp_multiplier
-from engine.observe.analysis.volume_analysis import analyze_volume
+from trade.observe.analysis.volatility import apply_sltp_multiplier
+from trade.observe.analysis.volume_analysis import analyze_volume
 from engine.observe.scanner.market_data import MarketSnapshot
 
 

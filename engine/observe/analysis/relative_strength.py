@@ -28,7 +28,7 @@ import os
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from engine.observe.market_context.sector import get_sector
+from trade.observe.market_context.sector import get_sector
 
 logger = logging.getLogger(__name__)
 

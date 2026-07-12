@@ -271,7 +271,7 @@ def _derive_candle_inputs(snapshot: Any) -> dict:
     if any(not _math.isfinite(x) for x in closes):
         return {}
     try:
-        from engine.observe.analysis.technical import rsi as _rsi_fn, ema as _ema_fn
+        from trade.observe.analysis.technical import rsi as _rsi_fn, ema as _ema_fn
     except ImportError:
         return {}
     out: dict = {}

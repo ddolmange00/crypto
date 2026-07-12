@@ -558,7 +558,7 @@ def evaluate_scenario_pass(mark_price_fn: Callable[[str], Optional[float]],
             # observe-only(게이트 안 함). snapshot_fn 없거나 산출 불가 시 생략(fail-soft).
             if new_state == APPROACH_CONFIRM and snapshot_fn is not None:
                 try:
-                    from engine.observe.analysis.approach_character import classify_approach_character
+                    from trade.observe.analysis.approach_character import classify_approach_character
                     _snap = snapshot_fn(r.get("symbol", ""))
                     if _snap is not None:
                         _appr = classify_approach_character(_snap, r.get("side", ""))

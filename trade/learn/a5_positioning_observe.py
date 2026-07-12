@@ -18,9 +18,9 @@ import threading
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
-from engine.observe.analysis.cvd_imbalance import net_taker_imbalance, spot_perp_divergence
-from engine.observe.analysis.divergence_baseline import get_cvd_provider, get_default_provider
-from engine.observe.analysis.positioning import classify_taker_flow, compute_divergence
+from trade.observe.analysis.cvd_imbalance import net_taker_imbalance, spot_perp_divergence
+from trade.observe.analysis.divergence_baseline import get_cvd_provider, get_default_provider
+from trade.observe.analysis.positioning import classify_taker_flow, compute_divergence
 from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
 
 logger = logging.getLogger(__name__)

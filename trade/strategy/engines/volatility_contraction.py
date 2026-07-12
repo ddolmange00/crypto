@@ -23,17 +23,17 @@ import os
 from typing import List, Optional, Sequence
 
 from engine.observe.analysis.confluence import analyze_snapshot
-from engine.observe.analysis.divergence import (
+from trade.observe.analysis.divergence import (
     DIV_BEARISH_HIDDEN,
     DIV_BEARISH_REGULAR,
     DIV_BULLISH_HIDDEN,
     DIV_BULLISH_REGULAR,
     find_divergence,
 )
-from engine.observe.analysis.indicators import rsi_series
+from trade.observe.analysis.indicators import rsi_series
 from engine.observe.analysis.rvol_tod_provider import gate_volume_baseline
-from engine.observe.analysis.technical import ema_series, rsi as calc_rsi, wilder_atr
-from engine.observe.analysis.volatility import apply_sltp_multiplier
+from trade.observe.analysis.technical import ema_series, rsi as calc_rsi, wilder_atr
+from trade.observe.analysis.volatility import apply_sltp_multiplier
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
 from trade.strategy.engines.trend_pullback import TradeSignal
 

@@ -9,7 +9,7 @@ import math
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
-from engine.observe.analysis.divergence_baseline import get_default_provider
+from trade.observe.analysis.divergence_baseline import get_default_provider
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
 from trade.strategy.engines.crowd_fade_signal import CrowdFadeEngine, is_enabled
 

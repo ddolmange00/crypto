@@ -285,7 +285,7 @@ def is_rebound_confirmed(position: Position, mark: float, candles: Any) -> bool:
         return False  # 되돌림 없음(신고가) 또는 과대(추세훼손) → 반등 트리거 아님
     side = position.side.value if hasattr(position.side, "value") else str(position.side)
     try:
-        from engine.observe.analysis.reversal_candle import detect_reversal_candles
+        from trade.observe.analysis.reversal_candle import detect_reversal_candles
         return bool(detect_reversal_candles(list(candles or ()), side=str(side).lower()))
     except Exception:  # noqa: BLE001
         return False

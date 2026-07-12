@@ -4,7 +4,7 @@
 """
 from dataclasses import dataclass
 
-from engine.observe.analysis.liquidity_trap_risk import compute_liquidity_trap_risk
+from trade.observe.analysis.liquidity_trap_risk import compute_liquidity_trap_risk
 
 
 @dataclass

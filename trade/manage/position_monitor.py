@@ -731,7 +731,7 @@ class PositionMonitor:
                     # (CVD 단독 무효화 금지; 미관측/키불일치 → None 폴백).
                     _wmr_cvd_div = _wmr_cvd_z = None
                     try:
-                        from engine.observe.analysis.divergence_baseline import get_cvd_provider
+                        from trade.observe.analysis.divergence_baseline import get_cvd_provider
                         _cvd_pair = get_cvd_provider().last_signed(symbol)
                         if _cvd_pair is not None:
                             _wmr_cvd_div, _wmr_cvd_z = _cvd_pair

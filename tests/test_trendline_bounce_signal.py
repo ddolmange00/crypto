@@ -153,7 +153,7 @@ def test_no_touch_bullish_reclaim_returns_none(monkeypatch):
     """A-1 repro 역용: 트리거 봉 low·close 가 선에서 0.4~0.45×ATR 떠 있어(선 미접촉) 반등 마진은 넘지만
     터치가 없다 → tol 0.1×ATR(<margin 0.25×ATR)이 발화 차단. 구 tol 0.5×ATR 이면 오발화하던 경로.
     유효 support 주입 + 트리거 봉 low=line+0.4×ATR(미터치)·close=line+0.45×ATR·양봉·고거래량 → evaluate()=None."""
-    from engine.observe.analysis.technical import wilder_atr
+    from trade.observe.analysis.technical import wilder_atr
     base = _ascending_support()
     atr = wilder_atr(base, tbs._ATR_PERIOD)
     assert atr is not None and atr > 0

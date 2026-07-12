@@ -35,7 +35,7 @@ import logging
 from typing import Any, Optional, Sequence
 
 from engine.observe.analysis.confluence import analyze_snapshot
-from engine.observe.analysis.technical import ema_series, wilder_atr
+from trade.observe.analysis.technical import ema_series, wilder_atr
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
 from trade.strategy.engines.multi_tf._common import (
     ALLOWED_SYMBOLS,

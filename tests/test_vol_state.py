@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from engine.observe.scanner.market_data import Candle
-from engine.observe.analysis.vol_state import (
+from trade.observe.analysis.vol_state import (
     CALM, ELEVATED, NORMAL, PANIC, UNKNOWN,
     compute_vol_state, _percentile_rank,
 )

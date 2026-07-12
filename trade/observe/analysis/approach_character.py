@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from engine.observe.analysis.technical import rsi
+from trade.observe.analysis.technical import rsi
 
 # ── 임계값 (support_bounce_study / resistance_reject_study 실증치, 직관 하드코딩 아님) ──────────
 _RSI_OVERSOLD = 30.0      # support 패닉(capitulation breakdown) — RSI<30

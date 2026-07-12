@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from typing import Optional, Sequence
 
-from engine.observe.analysis.technical import ema_series
+from trade.observe.analysis.technical import ema_series
 
 
 def _build_allowed_symbols() -> frozenset:

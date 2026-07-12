@@ -21,9 +21,9 @@ import urllib.error
 import urllib.request
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from engine.observe.analysis.cvd_imbalance import net_taker_imbalance, spot_perp_divergence
-from engine.observe.analysis.divergence_baseline import get_cvd_provider, get_default_provider
-from engine.observe.analysis.positioning import compute_divergence
+from trade.observe.analysis.cvd_imbalance import net_taker_imbalance, spot_perp_divergence
+from trade.observe.analysis.divergence_baseline import get_cvd_provider, get_default_provider
+from trade.observe.analysis.positioning import compute_divergence
 
 logger = logging.getLogger(__name__)
 

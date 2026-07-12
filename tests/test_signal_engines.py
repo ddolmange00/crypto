@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
-from engine.observe.analysis.technical import ema_series
+from trade.observe.analysis.technical import ema_series
 from trade.strategy.engines.trend_pullback import TrendPullbackSignalEngine
 from trade.strategy.engines.breakdown_signal import BreakdownSignalEngine
 from trade.strategy.engines.volatility_contraction import VolatilityContractionSignalEngine

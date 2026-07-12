@@ -22,14 +22,14 @@ from __future__ import annotations
 import os
 from typing import Optional
 
-from engine.observe.analysis.technical import wilder_atr
+from trade.observe.analysis.technical import wilder_atr
 from engine.observe.scanner.market_data import MarketSnapshot
 from engine.observe.regime.trend_phase import (
     PHASE_BOTTOMING,
     PHASE_MARKDOWN_EARLY,
     PHASE_MARKUP,
 )
-from engine.observe.analysis.trend_reversal import BEARISH, BULLISH, KIND_CONFIRMED
+from trade.observe.analysis.trend_reversal import BEARISH, BULLISH, KIND_CONFIRMED
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 _FALSE_SET = {"0", "false", "no", "off", ""}

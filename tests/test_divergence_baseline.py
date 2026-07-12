@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 
-from engine.observe.analysis.divergence_baseline import DivergenceBaselineProvider
+from trade.observe.analysis.divergence_baseline import DivergenceBaselineProvider
 
 
 def _prov(tmp_path, maxlen=288):

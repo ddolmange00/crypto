@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import List, Optional, Sequence
 
-from engine.observe.analysis.indicators import find_swing_highs, find_swing_lows
+from trade.observe.analysis.indicators import find_swing_highs, find_swing_lows
 
 # ── 파라미터: 미검증 prior — 자체 검증(랜덤 anchor 대조) 대상(0-A, load-bearing 금지) ──
 _SWING_LEFT = 3          # 스윙 프랙탈 좌폭(봉). trendline.py/fib.py 정합.

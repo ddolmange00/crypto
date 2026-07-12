@@ -3,7 +3,7 @@
 MarketSnapshot → LLMReviewer 입력용 TFState dict + MicroSnapshot 변환.
 
 기존 모듈 재활용:
-- `engine.observe.analysis.multi_timeframe.analyze_timeframe` — EMA/RSI/trend
+- `trade.observe.analysis.multi_timeframe.analyze_timeframe` — EMA/RSI/trend
 - `engine.learn.ai_native.quant_collector._vol_z_from_candles` — 거래량 z-score
 - `snapshot.microstructure` (이미 LiveMarketDataClient 가 채움)
 
@@ -122,7 +122,7 @@ def _canonical_adx(candles: list, period: int = 14) -> Optional[float]:
             if h is None or l is None or cl is None:
                 return None
             highs.append(float(h)); lows.append(float(l)); closes.append(float(cl))
-        from engine.observe.analysis.indicators import adx as _indicators_adx
+        from trade.observe.analysis.indicators import adx as _indicators_adx
         res = _indicators_adx(highs, lows, closes, period=period)
         return float(res.adx) if res is not None else None
     except Exception:  # noqa: BLE001 — 추출/정본 산출 실패는 None(0.0 폴백), 매매 무영향
@@ -139,7 +139,7 @@ def _build_tf_state(candles: list, timeframe: str) -> TFState:
 
     # multi_timeframe.analyze_timeframe 활용
     try:
-        from engine.observe.analysis.multi_timeframe import analyze_timeframe
+        from trade.observe.analysis.multi_timeframe import analyze_timeframe
         report = analyze_timeframe(candles, timeframe)
     except Exception as exc:  # noqa: BLE001
         logger.debug("[snapshot_builders] analyze_timeframe fail %s: %s", timeframe, exc)

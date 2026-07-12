@@ -21,9 +21,9 @@ import logging
 from dataclasses import dataclass, field
 from typing import List, Optional, Sequence, Tuple
 
-from engine.observe.analysis.indicators import find_swing_highs, find_swing_lows
-from engine.observe.analysis.reversal_candle import detect_reversal_candles
-from engine.observe.analysis.technical import ema_series, rsi
+from trade.observe.analysis.indicators import find_swing_highs, find_swing_lows
+from trade.observe.analysis.reversal_candle import detect_reversal_candles
+from trade.observe.analysis.technical import ema_series, rsi
 
 logger = logging.getLogger("crypto.engine.observe.analysis.trend_reversal")
 

@@ -14,7 +14,7 @@ from typing import List
 
 import pytest
 
-from engine.observe.analysis.indicators import keltner_channel
+from trade.observe.analysis.indicators import keltner_channel
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
 from trade.strategy.engines.keltner_rsi_signal import (
     KeltnerRSISignalEngine,

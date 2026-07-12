@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any, List, Optional
 
-from engine.observe.analysis.indicators import find_swing_highs, find_swing_lows
+from trade.observe.analysis.indicators import find_swing_highs, find_swing_lows
 from trade.strategy.engines.chart_patterns.base import ChartPatternEngine, PatternResult, _TP1_FRAC, _TP2_FRAC, _SWING_LR
 
 _MIN_SEP = 4

@@ -107,7 +107,7 @@ def invalidated_by_scenario(
 def mss_4h_from_snapshot(snapshot: Any) -> Optional[str]:
     """snapshot.candles_4h → 4H MSS flip 방향(bot monitor 사이드카용). 순수·fail-soft(실패 None)."""
     try:
-        from engine.observe.analysis.trend_reversal import detect_structure_shift
+        from trade.observe.analysis.trend_reversal import detect_structure_shift
         return detect_structure_shift(getattr(snapshot, "candles_4h", None))
     except Exception:  # noqa: BLE001 — 산출 실패 None(무효화 아님)
         return None

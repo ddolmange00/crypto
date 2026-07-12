@@ -5,7 +5,7 @@
 strict=True(default) 는 기존 > 거동(sr_levels 소비) 무영향.
 """
 from trade.levels.sources.key import _detect_swings
-from engine.observe.analysis.indicators import find_swing_highs, find_swing_lows
+from trade.observe.analysis.indicators import find_swing_highs, find_swing_lows
 
 
 class _C:

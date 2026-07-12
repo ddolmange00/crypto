@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from engine.observe.analysis.liquidation_map import estimate_liquidation_zones
+from trade.observe.analysis.liquidation_map import estimate_liquidation_zones
 
 
 def _candles(snapshot: Any):

@@ -174,7 +174,7 @@ def _make_candle(open_price: float, close_price: float, volume: float):
 
 def test_cvd_values_default_ohlcv_path():
     """use_ws=False → OHLCV 근사 경로 (기존 동작)."""
-    from engine.observe.analysis.order_flow import cvd_values
+    from trade.observe.analysis.order_flow import cvd_values
     candles = [
         _make_candle(100, 101, 5),   # 양봉 → +5
         _make_candle(101, 100, 3),   # 음봉 → -3
@@ -186,7 +186,7 @@ def test_cvd_values_default_ohlcv_path():
 
 def test_cvd_values_ws_fallback_when_insufficient():
     """use_ws=True지만 accumulator에 데이터 부족 → OHLCV fallback."""
-    from engine.observe.analysis.order_flow import cvd_values
+    from trade.observe.analysis.order_flow import cvd_values
     reset_global_accumulator()  # WS 데이터 0건 보장
     candles = [
         _make_candle(100, 101, 5),
@@ -200,7 +200,7 @@ def test_cvd_values_ws_fallback_when_insufficient():
 def test_cvd_values_ws_used_when_sufficient():
     """use_ws=True + accumulator에 충분한 데이터 → WS CVD 사용."""
     from datetime import datetime, timezone
-    from engine.observe.analysis.order_flow import cvd_values
+    from trade.observe.analysis.order_flow import cvd_values
     reset_global_accumulator()
     acc = get_global_accumulator()
     # 5개 bucket × +1.0
@@ -257,7 +257,7 @@ def test_cvd_values_drops_forming_bucket_via_candle_ts():
     order_flow.cvd_values 통합 경로 — 봉(마감)과 CVD(마감) 1-bar 정렬 + 미래누설 차단(S0).
     """
     from datetime import datetime, timezone
-    from engine.observe.analysis.order_flow import cvd_values
+    from trade.observe.analysis.order_flow import cvd_values
 
     reset_global_accumulator()
     acc = get_global_accumulator()
@@ -289,7 +289,7 @@ def test_cvd_values_fail_closed_when_no_timestamp():
 
     None end_bucket_ms 로 WS 를 forming 포함 호출하면 fail-OPEN(누설). fail-CLOSED 회귀가드.
     """
-    from engine.observe.analysis.order_flow import cvd_values
+    from trade.observe.analysis.order_flow import cvd_values
     reset_global_accumulator()
     acc = get_global_accumulator()
     base = (1_700_000_000_000 // 900_000) * 900_000
@@ -308,7 +308,7 @@ def test_cvd_values_fail_closed_when_no_timestamp():
 def test_cvd_values_tz_naive_timestamp_treated_as_utc():
     """Codex S2(R9 D-4a): tz-naive datetime 은 UTC 간주 — 로컬 해석 누설 방지."""
     from datetime import datetime
-    from engine.observe.analysis.order_flow import cvd_values
+    from trade.observe.analysis.order_flow import cvd_values
     reset_global_accumulator()
     acc = get_global_accumulator()
     base = (1_700_000_000_000 // 900_000) * 900_000

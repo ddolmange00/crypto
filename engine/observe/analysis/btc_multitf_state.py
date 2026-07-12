@@ -119,7 +119,7 @@ def build_btc_multitf_state(snapshot: Any) -> Optional[BtcMultiTFState]:
     아니라 해당 TF per_tf_trend=None + confidence 분모 미포함**(전 TF 부족이면 confidence 0 인 state).
     """
     try:
-        from engine.observe.analysis.technical import trend_direction_from_candles as _tdc
+        from trade.observe.analysis.technical import trend_direction_from_candles as _tdc
     except Exception:  # noqa: BLE001
         return None
 

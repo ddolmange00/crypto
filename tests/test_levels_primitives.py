@@ -6,8 +6,8 @@
 """
 from __future__ import annotations
 
-from engine.observe.analysis.indicators import find_swing_highs, find_swing_lows
-from engine.observe.analysis.technical import wilder_atr
+from trade.observe.analysis.indicators import find_swing_highs, find_swing_lows
+from trade.observe.analysis.technical import wilder_atr
 from trade.levels.sources.key import analyze_key_levels
 from trade.levels.sources.round_number import find_round_numbers
 

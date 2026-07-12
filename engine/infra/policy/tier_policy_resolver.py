@@ -14,7 +14,7 @@ from typing import Optional
 
 from trade.entry.threshold_resolver import normalize_regime, normalize_style
 from trade.entry.threshold_resolver import resolve as resolve_thresholds
-from engine.observe.market_context.tier import (
+from trade.observe.market_context.tier import (
     TIER_BTC,
     TIER_MAJOR_ALT,
     TIER_SMALL_ALT,

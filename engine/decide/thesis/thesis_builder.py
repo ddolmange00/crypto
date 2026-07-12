@@ -152,7 +152,7 @@ def _recompute_momentum_verdict(snapshot: Any) -> Optional[dict]:
     회피, safety G3), trend SSOT=trend_direction_from_candles. rvol 식만 1줄 mirror(드리프트 시 동기 필요).
     반환 dict(momentum_verdict/block_reasons/…) 또는 입력 전부 미상 시 None. 캔들 부족=입력 None→graceful.
     """
-    from engine.observe.analysis.technical import trend_direction_from_candles
+    from trade.observe.analysis.technical import trend_direction_from_candles
     from engine.observe.regime.regime_cell import classify_regime_cell
     from engine.observe.regime.regime_classifier import classify_momentum_verdict
     cell, _ = classify_regime_cell(snapshot)
@@ -278,7 +278,7 @@ def build_thesis(
     if snapshot is not None:
         # D6 — approach=panic ∧ thesis 역행(접근 성격이 진입방향과 역drift = 붕괴 시그니처) → SOFT(감점).
         try:
-            from engine.observe.analysis.approach_character import classify_approach_character
+            from trade.observe.analysis.approach_character import classify_approach_character
             _appr = classify_approach_character(snapshot, side)
             if (_appr is not None and _appr.get("character") == "panic"
                     and _appr.get("thesis_aligned") is False):

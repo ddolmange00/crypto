@@ -3,7 +3,7 @@
 주인님 지시(2026-06-08): "하락→상승 전환구간에도 계속 숏쳐서 손실이 큼. 추세전환 구간에
 대응하도록." 기존 regime_side_gate 는 *steady-state* regime(현 추세)로 방향을 보므로 전환
 *초기*(아직 하락 라벨이지만 bullish_flip 시작)를 못 잡는다. 본 게이트는 검증된 결정론 분류기
-``engine.observe.analysis.trend_reversal.classify_trend_reversal`` 를 진입 직전에 호출해, **신호 방향이
+``trade.observe.analysis.trend_reversal.classify_trend_reversal`` 를 진입 직전에 호출해, **신호 방향이
 감지된 추세전환과 반대**(숏인데 bullish_flip / 롱인데 bearish_flip)면 진입을 차단한다.
 
 - LLM 무관(orchestrator scenario trigger 와 별개; 그건 CRYPTO_TREND_REVERSAL_ENABLED, R9: mode 폐기).
@@ -21,7 +21,7 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
-from engine.observe.analysis.trend_reversal import (
+from trade.observe.analysis.trend_reversal import (
     BEARISH,
     BULLISH,
     KIND_CONFIRMED,

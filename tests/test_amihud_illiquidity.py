@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from engine.observe.market_context.tier import compute_amihud_illiquidity
+from trade.observe.market_context.tier import compute_amihud_illiquidity
 
 
 def _c(close, volume):

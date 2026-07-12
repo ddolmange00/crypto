@@ -36,7 +36,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from engine.observe.analysis.technical import wilder_atr
+from trade.observe.analysis.technical import wilder_atr
 from engine.observe.scanner.market_data import MarketSnapshot
 from trade.strategy.engines.multi_tf._common import average_volume
 from trade.strategy.engines.trend_pullback import TradeSignal

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import Optional, Sequence
 
-from engine.observe.analysis.technical import atr, candle_values, rolling_atr_pct
+from trade.observe.analysis.technical import atr, candle_values, rolling_atr_pct
 
 
 @dataclass(frozen=True)

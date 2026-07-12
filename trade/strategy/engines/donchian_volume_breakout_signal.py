@@ -29,8 +29,8 @@ from typing import Optional, Sequence
 
 from engine.observe.analysis.confluence import analyze_snapshot
 from engine.observe.analysis.rvol_tod_provider import gate_volume_baseline
-from engine.observe.analysis.technical import ema_series, rsi as calc_rsi, wilder_atr
-from engine.observe.analysis.volatility import apply_sltp_multiplier
+from trade.observe.analysis.technical import ema_series, rsi as calc_rsi, wilder_atr
+from trade.observe.analysis.volatility import apply_sltp_multiplier
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
 from trade.strategy.engines.trend_pullback import TradeSignal
 

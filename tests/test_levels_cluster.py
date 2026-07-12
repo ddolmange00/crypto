@@ -428,7 +428,7 @@ def test_r4b_hvn_lvn_node_score():
 
 
 def test_r4b_build_volume_histogram():
-    from engine.observe.analysis.volume_profile import build_volume_histogram
+    from trade.observe.analysis.volume_profile import build_volume_histogram
     import types
     cs = [types.SimpleNamespace(high=101.0 + i % 3, low=99.0 + i % 3, close=100.0 + i % 3, volume=10.0 * (i + 1))
           for i in range(30)]

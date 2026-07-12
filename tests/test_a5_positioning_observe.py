@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from engine.observe.analysis.divergence_baseline import get_default_provider
+from trade.observe.analysis.divergence_baseline import get_default_provider
 from trade.learn.a5_positioning_observe import observe_positioning
 
 
@@ -79,7 +79,7 @@ def test_cvd_observe_records_baseline(monkeypatch):
     # A2: _observe_cvd 가 spot-perp 괴리를 cvd baseline 에 누적.
     from unittest.mock import MagicMock
     import engine.observe.scanner.taker_flow_client as tfc
-    from engine.observe.analysis.divergence_baseline import get_cvd_provider
+    from trade.observe.analysis.divergence_baseline import get_cvd_provider
     from trade.learn.a5_positioning_observe import _observe_cvd
     client = MagicMock()
     client.get_perp_taker_bars.return_value = [(100.0, 35.0)] * 60  # perp imb -0.3
@@ -133,7 +133,7 @@ def test_journal_confluence_transition_and_gate(monkeypatch, tmp_path):
 
 
 def test_provider_autoflush(tmp_path):
-    from engine.observe.analysis.divergence_baseline import DivergenceBaselineProvider
+    from trade.observe.analysis.divergence_baseline import DivergenceBaselineProvider
     path = str(tmp_path / "div.json")
     p = DivergenceBaselineProvider(path=path, autoflush_every=3)
     p.record("BTCUSDT", 0.1)

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace as C
 
-from engine.observe.analysis.liquidation_map import (
+from trade.observe.analysis.liquidation_map import (
     build_liquidation_density_map as build,
     strongest_liq_magnet as magnet,
     estimate_liquidation_zones,

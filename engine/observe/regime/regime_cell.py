@@ -77,8 +77,8 @@ def classify_regime_cell(snapshot: object) -> Tuple[str, str]:
 
     cell_key ∈ {up,down,flat}_{trend,chop} 또는 'unknown'(데이터 부족/산출 불가).
     """
-    from engine.observe.analysis.indicators import adx                       # R3 lazy(순환 차단)
-    from engine.observe.analysis.technical import trend_direction_from_candles  # R3 lazy(순환 차단)
+    from trade.observe.analysis.indicators import adx                       # R3 lazy(순환 차단)
+    from trade.observe.analysis.technical import trend_direction_from_candles  # R3 lazy(순환 차단)
     candles = list(getattr(snapshot, "candles_1h", ()) or ())
     if len(candles) < _MIN_CANDLES:
         return "unknown", "insufficient_1h_candles"

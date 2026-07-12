@@ -12,7 +12,7 @@ import math
 from dataclasses import dataclass
 from typing import Iterable, List, Optional, Sequence, Tuple
 
-from engine.observe.analysis.technical import _as_float, ema_series, sma
+from trade.observe.analysis.technical import _as_float, ema_series, sma
 
 
 # ───────────────────────────────────────────────────────────────────────────
@@ -487,7 +487,7 @@ def keltner_channel(
     Returns:
         KeltnerBand 또는 None (데이터 부족).
     """
-    from engine.observe.analysis.technical import wilder_atr
+    from trade.observe.analysis.technical import wilder_atr
     if not candles or len(candles) < max(period, atr_period) + 1:
         return None
     closes = [_as_float(c.close) for c in candles]
@@ -513,7 +513,7 @@ def keltner_channel_series(
 
     rolling 계산. 데이터 부족 시 빈 리스트.
     """
-    from engine.observe.analysis.technical import wilder_atr
+    from trade.observe.analysis.technical import wilder_atr
     min_bars = max(period, atr_period) + 1
     if not candles or len(candles) < min_bars:
         return []

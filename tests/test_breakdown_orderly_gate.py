@@ -36,7 +36,7 @@ def _eval_with_approach(monkeypatch, mode, approach):
     snap = _breakdown_snapshot()
     with patch("trade.strategy.engines.breakdown_signal.analyze_snapshot",
                return_value=_mock_analysis(verdict="AVOID", score=40)), \
-         patch("engine.observe.analysis.approach_character.classify_approach_character",
+         patch("trade.observe.analysis.approach_character.classify_approach_character",
                return_value=approach):
         return engine.evaluate(snap)
 

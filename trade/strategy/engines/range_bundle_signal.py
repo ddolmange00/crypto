@@ -63,8 +63,8 @@ import math
 import os
 from typing import List, Optional, Tuple
 
-from engine.observe.analysis.technical import candle_values, wilder_atr
-from engine.observe.analysis.vwap import compute_vwap
+from trade.observe.analysis.technical import candle_values, wilder_atr
+from trade.observe.analysis.vwap import compute_vwap
 from engine.observe.regime.regime_classifier import (
     _ADX_RANGE,      # 20.0 — Wilder ADX 횡보 임계(문헌 SSOT)
     _ADX_TREND,      # 25.0 — Wilder ADX 강추세 임계(KILL)

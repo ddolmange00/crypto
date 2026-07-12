@@ -25,14 +25,14 @@ from typing import Any, Optional
 
 from engine.observe.analysis.confluence import analyze_snapshot
 from trade.levels.sources.key import analyze_key_levels
-from engine.observe.analysis.reversal_candle import detect_reversal_candles
-from engine.observe.analysis.technical import (
+from trade.observe.analysis.reversal_candle import detect_reversal_candles
+from trade.observe.analysis.technical import (
     candle_values,
     rsi,
     trend_direction_from_candles,
     wilder_atr,
 )
-from engine.observe.analysis.volatility import apply_sltp_multiplier
+from trade.observe.analysis.volatility import apply_sltp_multiplier
 from engine.observe.scanner.market_data import MarketSnapshot
 from trade.strategy.engines.trend_pullback import TradeSignal
 

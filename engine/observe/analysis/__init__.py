@@ -7,9 +7,9 @@ project paper-only and exchange-independent.
 from engine.observe.analysis.confluence import CryptoAnalysisReport, analyze_snapshot
 from engine.observe.analysis.events import EventRiskReport, score_crypto_event_risk
 from engine.observe.analysis.market_bias import MarketBiasReport, evaluate_market_bias
-from engine.observe.analysis.multi_timeframe import TimeframeReport, analyze_multi_timeframe
-from engine.observe.analysis.orderbook import OrderbookReport, analyze_orderbook
-from engine.observe.analysis.volatility import VolatilityReport, classify_volatility_regime
+from trade.observe.analysis.multi_timeframe import TimeframeReport, analyze_multi_timeframe
+from trade.observe.analysis.orderbook import OrderbookReport, analyze_orderbook
+from trade.observe.analysis.volatility import VolatilityReport, classify_volatility_regime
 
 __all__ = [
     "CryptoAnalysisReport",

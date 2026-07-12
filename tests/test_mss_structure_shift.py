@@ -5,7 +5,7 @@
 import math
 from dataclasses import dataclass
 
-from engine.observe.analysis.trend_reversal import detect_structure_shift
+from trade.observe.analysis.trend_reversal import detect_structure_shift
 
 
 @dataclass

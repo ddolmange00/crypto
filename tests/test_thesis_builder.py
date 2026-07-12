@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import engine.observe.analysis.approach_character as ac
+import trade.observe.analysis.approach_character as ac
 import trade.execute.over_extension_gate as oeg
 from engine.decide.thesis.thesis_builder import Thesis, build_thesis
 

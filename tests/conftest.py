@@ -176,7 +176,7 @@ def _isolate_divergence_baseline(monkeypatch, tmp_path):
     monkeypatch.setenv("CRYPTO_CVD_BASELINE_PATH", str(tmp_path / "cvd_divergence_baseline.json"))
     monkeypatch.setenv("CRYPTO_EDGE_OBSERVE_JOURNAL", str(tmp_path / "edge_observe.jsonl"))
     monkeypatch.setenv("CRYPTO_BTC_OBSERVE_PATH", str(tmp_path / "btc_observe.json"))  # DATA_LAYER §5-D 격리
-    import engine.observe.analysis.divergence_baseline as _div_base
+    import trade.observe.analysis.divergence_baseline as _div_base
     _div_base.reset_default_provider()
     _div_base.reset_cvd_provider()
     import trade.learn.a5_positioning_observe as _a5obs

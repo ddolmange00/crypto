@@ -179,7 +179,7 @@ def build_ladder_plan(
         _sel = getattr(placement, "selected", None)
         _atr1h = None
         try:
-            from engine.observe.analysis.technical import wilder_atr
+            from trade.observe.analysis.technical import wilder_atr
             _c = tuple(candles_1h or ())
             if _c:
                 _atr1h = wilder_atr(_c, 14)

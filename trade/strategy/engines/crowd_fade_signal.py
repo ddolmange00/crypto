@@ -30,11 +30,11 @@ import os
 from typing import Any, List, Optional
 
 from engine.observe.analysis.confluence import analyze_snapshot
-from engine.observe.analysis.divergence_baseline import get_default_provider
-from engine.observe.analysis.positioning import compute_divergence
-from engine.observe.analysis.reversal_candle import detect_reversal_candles
-from engine.observe.analysis.technical import wilder_atr
-from engine.observe.analysis.volatility import apply_sltp_multiplier
+from trade.observe.analysis.divergence_baseline import get_default_provider
+from trade.observe.analysis.positioning import compute_divergence
+from trade.observe.analysis.reversal_candle import detect_reversal_candles
+from trade.observe.analysis.technical import wilder_atr
+from trade.observe.analysis.volatility import apply_sltp_multiplier
 from engine.observe.scanner.market_data import MarketSnapshot
 from trade.strategy.engines.setup_primitives import crowd_fade_conditions
 from trade.strategy.engines.setup_primitives import fade_sl_tp

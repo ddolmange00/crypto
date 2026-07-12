@@ -26,8 +26,8 @@ from typing import Any, Callable, Dict, List, Optional
 
 from engine.observe.analysis.cross_engine_confluence import _group_of
 from engine.observe.analysis.effective_breadth import br_eff_from_groups
-from engine.observe.analysis.indicators import adx
-from engine.observe.analysis.technical import rsi, trend_direction_from_candles
+from trade.observe.analysis.indicators import adx
+from trade.observe.analysis.technical import rsi, trend_direction_from_candles
 from engine.time_utils import iso_now_kst
 from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
 
@@ -516,9 +516,9 @@ def _zone_strength_ctx(snapshot: Any, tf: str, liq_levels=()):
     (proximity feature None).
     R-4: liq_levels=((price,weight),...) — 호출부 조기산출 _lqm 재사용(재계산 0) → ctx.liq_levels 주입."""
     try:
-        from engine.observe.analysis.technical import wilder_atr, ema_series
-        from engine.observe.analysis.volume_profile import compute_volume_profile
-        from engine.observe.analysis.vwap import compute_vwap
+        from trade.observe.analysis.technical import wilder_atr, ema_series
+        from trade.observe.analysis.volume_profile import compute_volume_profile
+        from trade.observe.analysis.vwap import compute_vwap
         from trade.levels.cluster import ZoneScoreContext
     except Exception:  # noqa: BLE001
         return None, None
@@ -539,7 +539,7 @@ def _zone_strength_ctx(snapshot: Any, tf: str, liq_levels=()):
         emas = tuple((p, ema_series(closes, p)[-1]) for p in (20, 50, 100, 200) if len(closes) >= p)
         # R-4b: HVN/LVN node 분류용 volume 히스토그램(같은 zone-TF cs) → ctx. compute_volume_profile 과
         # 동일 cs(중복 build 1회 추가 — VolumeProfile 은 요약만 노출해 히스토그램 재사용 불가, frozen 보존 우선).
-        from engine.observe.analysis.volume_profile import build_volume_histogram
+        from trade.observe.analysis.volume_profile import build_volume_histogram
         _vh = build_volume_histogram(cs)
         _hist, _pmin, _bsize = _vh if _vh else ((), 0.0, 0.0)
         return vol_ref, ZoneScoreContext(
@@ -601,12 +601,12 @@ def _build_decision_context(
         "0", "false", "no", "off", ""
     ):
         try:
-            from engine.observe.analysis.approach_character import classify_approach_character as _cac
+            from trade.observe.analysis.approach_character import classify_approach_character as _cac
             _appr_char = _cac(snapshot, side)
         except Exception:  # noqa: BLE001 — observe, 산출 실패는 진입 무관
             _appr_char = None
     try:
-        from engine.observe.analysis.technical import trend_direction_from_candles, wilder_atr
+        from trade.observe.analysis.technical import trend_direction_from_candles, wilder_atr
         c1h = _g("candles_1h") or ()
         c4h = _g("candles_4h") or ()
         c15 = _g("candles_15m") or ()
@@ -627,7 +627,7 @@ def _build_decision_context(
         # 슬라이스 E-4 (설계 §3.3a/§6 D3): forward 청산 density map(OI×leverage proxy=volume-by-price) 의
         # 양방향 최강 자석(거리·강도) observe — sweep-then-reverse 자석 cohort 측정. 행동 무변경(ctx 기록만).
         if len(c1h) >= 51 and mark > 0:
-            from engine.observe.analysis.liquidation_map import (
+            from trade.observe.analysis.liquidation_map import (
                 build_liquidation_density_map, strongest_liq_magnet,
             )
             _lqm = build_liquidation_density_map(c1h)
@@ -698,7 +698,7 @@ def _build_decision_context(
                         compute_zone_features as _czf,
                         compute_zone_strength as _czs,
                     )
-                    from engine.observe.analysis.approach_character import approach_strength_mod as _asm
+                    from trade.observe.analysis.approach_character import approach_strength_mod as _asm
                     _style = normalize_style(trade_style)
                     if _style:
                         _ssr = _ssel(_srmap, get_style_spec(_style).sr_tfs, mark)
@@ -738,7 +738,7 @@ def _build_decision_context(
         "0", "false", "no", "off", ""
     ):
         try:
-            from engine.observe.analysis.technical import trend_direction_from_candles as _tdc
+            from trade.observe.analysis.technical import trend_direction_from_candles as _tdc
             _tf_specs = (
                 ("trend_5m", "candles_5m", 20, 50),    # B1(2026-06-13): 분봉 단기추세 통합(Trend Layer 2층)
                 ("trend_3m", "candles_3m", 20, 50),
@@ -970,7 +970,7 @@ def _build_decision_context(
         "CRYPTO_LIQ_TRAP_OBSERVE_ENABLED", "1"
     ).strip().lower() not in ("0", "false", "no", "off", "")):
         try:
-            from engine.observe.analysis.liquidity_trap_risk import compute_liquidity_trap_risk
+            from trade.observe.analysis.liquidity_trap_risk import compute_liquidity_trap_risk
             _ltr = compute_liquidity_trap_risk(side, entry_price, take_profit_1, snapshot)
             if _ltr is not None:
                 ctx["liq_trap_distance_pct"] = _ltr["liq_trap_distance_pct"]
@@ -989,7 +989,7 @@ def _build_decision_context(
         "0", "false", "no", "off", ""
     )):
         try:
-            from engine.observe.analysis.trend_reversal import detect_structure_shift
+            from trade.observe.analysis.trend_reversal import detect_structure_shift
             _side_dir = "bullish_flip" if str(side).lower() == "long" else "bearish_flip"
             _mss_1h = detect_structure_shift(_g("candles_1h"))
             _mss_15m = detect_structure_shift(_g("candles_15m"))
@@ -1200,7 +1200,7 @@ def _build_decision_context(
     # M-1 (market_context 미러스윕 #2): Amihud 비유동성 observe metric. record-only — classify_symbol_tier
     # (risk 소비)는 불변. 정적 tier→측정유동성 토대(tier 연속화 enforce=M-4 forward 후). _g 일봉 재사용.
     try:
-        from engine.observe.market_context.tier import compute_amihud_illiquidity
+        from trade.observe.market_context.tier import compute_amihud_illiquidity
         _illiq = compute_amihud_illiquidity(_g("candles_1d"))
         if _illiq is not None:
             ctx["amihud_illiq"] = _illiq

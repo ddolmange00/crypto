@@ -66,7 +66,7 @@ from trade.infra.common.env import env_flag as _env_flag  # R1: env commons SSOT
 def _compute_rsi(candles: list) -> Optional[float]:
     """캔들 리스트 → RSI(14). 데이터 부족 시 None."""
     # ImportError(technical 모듈 rename=코드버그)는 try 밖 → 표면화(0-A, _compute_adx 와 동일 split).
-    from engine.observe.analysis.technical import rsi as calc_rsi
+    from trade.observe.analysis.technical import rsi as calc_rsi
     # float 변환만 graceful: malformed candle(close=None·비수치)은 데이터 실패 → None.
     try:
         closes = [float(c.close) for c in candles]
@@ -84,7 +84,7 @@ def _compute_adx(candles: list) -> Optional[float]:
     if len(candles) < _ADX_MIN_CANDLES:
         return None
     # ImportError(indicators 모듈 rename=코드버그)는 try 밖 → 표면화(0-A·graceful 마스킹 금지).
-    from engine.observe.analysis.indicators import adx
+    from trade.observe.analysis.indicators import adx
     # float 변환만 graceful: malformed candle(high/low/close=None·비수치)은 데이터 실패 → None.
     try:
         highs  = [float(c.high)  for c in candles]

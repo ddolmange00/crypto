@@ -25,7 +25,7 @@ Key design choices
 * ``override_env(key)`` lets a specific tunable be overridden via
   ``CRYPTO_TH__<KEY>`` env var for fast tuning without YAML edits.
 
-Tier lookup uses :func:`engine.observe.market_context.tier.classify_symbol_tier`
+Tier lookup uses :func:`trade.observe.market_context.tier.classify_symbol_tier`
 (SSOT) — adding a new symbol there propagates here automatically.
 """
 from __future__ import annotations
@@ -496,7 +496,7 @@ def resolve(
     do ``func(**resolver.resolve(symbol))`` without polluting kwargs.
     Use :func:`resolve_meta` for the (tier, style, regime) triple.
     """
-    from engine.observe.market_context.tier import classify_symbol_tier
+    from trade.observe.market_context.tier import classify_symbol_tier
     tier = classify_symbol_tier(symbol)
     return resolve_by_tier(
         tier, style, regime, vol_state=vol_state, strategy_overrides=strategy_overrides,
@@ -513,7 +513,7 @@ def resolve_meta(
     Separate from ``resolve()`` so the threshold dict stays a clean
     numeric mapping (safe for ``**kwargs`` spread, ``dict.items()`` iter).
     """
-    from engine.observe.market_context.tier import classify_symbol_tier
+    from trade.observe.market_context.tier import classify_symbol_tier
     safe_sym = str(symbol or "").upper()
     return {
         "symbol": safe_sym,

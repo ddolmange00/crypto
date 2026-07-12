@@ -24,14 +24,14 @@ import logging
 from typing import Optional
 
 from engine.observe.analysis.confluence import analyze_snapshot
-from engine.observe.analysis.divergence import (
+from trade.observe.analysis.divergence import (
     DIV_BEARISH_REGULAR,
     DIV_BULLISH_REGULAR,
     find_divergence,
 )
-from engine.observe.analysis.elliott import detect_wave_pattern
-from engine.observe.analysis.indicators import adx, rsi_series
-from engine.observe.analysis.technical import ema_series, wilder_atr
+from trade.observe.analysis.elliott import detect_wave_pattern
+from trade.observe.analysis.indicators import adx, rsi_series
+from trade.observe.analysis.technical import ema_series, wilder_atr
 from engine.observe.scanner.market_data import MarketSnapshot
 from trade.strategy.engines.trend_pullback import TradeSignal
 

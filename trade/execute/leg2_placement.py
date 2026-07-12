@@ -208,7 +208,7 @@ def strat_nearest_swing(ctx: Leg2PlacementContext) -> Tuple[Leg2Candidate, ...]:
     if len(candles) < 20:
         return ()
     try:
-        from engine.observe.analysis.indicators import find_swing_highs, find_swing_lows
+        from trade.observe.analysis.indicators import find_swing_highs, find_swing_lows
     except Exception:  # noqa: BLE001
         return ()
     is_long = _is_long(ctx.side)

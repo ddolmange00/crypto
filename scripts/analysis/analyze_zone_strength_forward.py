@@ -44,10 +44,10 @@ from trade.levels.api import (  # noqa: E402
 from trade.levels.cluster import (  # noqa: E402  (S4: 구 engine/observe/analysis/zone_score 승계)
     compute_zone_features, compute_zone_strength, ZoneScoreContext,
 )
-from engine.observe.analysis.volume_profile import compute_volume_profile  # noqa: E402
-from engine.observe.analysis.vwap import compute_vwap  # noqa: E402
-from engine.observe.analysis.technical import ema_series  # noqa: E402
-from engine.observe.analysis.approach_character import (  # noqa: E402
+from trade.observe.analysis.volume_profile import compute_volume_profile  # noqa: E402
+from trade.observe.analysis.vwap import compute_vwap  # noqa: E402
+from trade.observe.analysis.technical import ema_series  # noqa: E402
+from trade.observe.analysis.approach_character import (  # noqa: E402
     classify_approach_character, approach_strength_mod,
 )
 from trade.learn.confidence_calibration import compute_auc  # noqa: E402
@@ -70,7 +70,7 @@ def _build_ctx(hist, atr: float):
         # R-4: liq density map(hist 캔들, lookahead-safe) → 직교 family 입력(라이브 _zone_strength_ctx 동형)
         _liq = ()
         try:
-            from engine.observe.analysis.liquidation_map import build_liquidation_density_map
+            from trade.observe.analysis.liquidation_map import build_liquidation_density_map
             _lqm = build_liquidation_density_map(hist)
             if _lqm is not None:
                 _liq = tuple((float(z.price), float(getattr(z, "notional_weight", 0.0) or 0.0))
