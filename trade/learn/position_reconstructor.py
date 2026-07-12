@@ -895,18 +895,24 @@ def clean_stats_by_cell(
 
     Args:
         positions: ``reconstruct_positions(...).positions`` (정화된 CLOSED 포지션).
-        by_regime: True → 셀 키 ``f"{signal}|{regime}"`` (regime 미상은 ``_UNKNOWN_``
+        by_regime: True → 셀 키 ``f"{engine}|{regime}"`` (regime 미상은 ``_UNKNOWN_``
             버킷 — 조용한 누락이 아니라 명시적 미상; 학습기가 글로벌 풀로 처리).
-            False → 셀 키 ``signal`` (regime 무시, engine 단위 집계).
+            False → 셀 키 ``engine`` (regime 무시, engine 단위 집계).
+
+    엔진 키 = ``source_engine or signal`` (W4 L-D keying 정합, 2026-07-12) — engine_health(:75-88)·
+    data_rollup(:308)·suppression 소비자와 동형. 구 ``pos.signal`` 단독 keying 은 시나리오 단일경로(S8)
+    이후 전 신규 opener 를 ``"ZoneScenario"`` 단일 셀로 붕괴시켜, self_evolution weapon-weight 학습이
+    소비자(weighted_aggregator lookup 키=원엔진명)와 영구 불일치하는 유령 키를 산출했다. source_engine
+    미보존 레거시(orphan)는 signal 폴백 잔존(하위호환·무해).
 
     Returns:
         ``{cell_key: clean_stats(cell_positions), ...}`` (cell_key 정렬).
-        각 셀 dict 에 ``signal`` / ``regime`` 분해 키도 부착.
+        각 셀 dict 에 ``signal``(=해소된 엔진명) / ``regime`` 분해 키도 부착.
     """
     cells: dict[str, List[CleanPosition]] = {}
     meta: dict[str, tuple] = {}
     for p in positions:
-        sig = p.signal or "UNKNOWN"
+        sig = (getattr(p, "source_engine", "") or p.signal or "UNKNOWN")
         if by_regime:
             reg = p.regime or _UNKNOWN_REGIME
             key = f"{sig}|{reg}"

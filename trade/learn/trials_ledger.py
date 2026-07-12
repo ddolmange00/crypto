@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
+from engine.infra.common.atomic_io import atomic_write_json  # atomic write SSOT (R1-4)
 
 _ROSTER_SEED_NOTE = "roster-seed (auto-derived from live_engine_logical_names + STRATEGIES)"
 _DEFAULT_IMPLICIT_MULT = 2.0  # HLZ: 미발표·폐기 시도 ≥ 발표 시도(보수 doubling). prior — 튜닝값 아님.
@@ -122,8 +123,11 @@ def seed_if_missing(path: Optional[Path] = None, *, now: Optional[datetime] = No
     ]
     if not existing or appended:
         merged = existing + appended
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
+        # atomic write(tmp+os.replace) SSOT 위임(2026-07-12 deep-review tl-trials-ledger-nonatomic-write).
+        # 구 p.write_text 는 비원자 — write 도중 크래시 시 truncated JSON → load_trials 가 [] 반환 →
+        # 다음 seed 가 전 로스터를 새 registered_at 으로 재생성('최초 등록 시각 보존' 계약 침묵 소실).
+        # atomic_write_json 인자(indent=2·ensure_ascii=False·no trailing newline) = 구 출력 byte-identical.
+        atomic_write_json(p, merged, indent=2, ensure_ascii=False)
         return merged
     return existing
 

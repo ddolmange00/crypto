@@ -126,6 +126,18 @@ def _position_style(position) -> str:
     return str(getattr(style, "value", style) or "scalp")
 
 
+def _llm_exit_requery_interval_sec() -> float:
+    """포지션당 exit-sanity LLM 재질의 최소 간격(초). default 300(진단 주기 재사용).
+
+    관리 진단 롤업과 동일 주기(CRYPTO_AINC_DIAG_INTERVAL_SEC)를 재사용한다(신규 env 없음).
+    0/음수 → 쿨다운 비활성(구동작). 파싱 실패 → 300.
+    """
+    try:
+        return float(os.environ.get("CRYPTO_AINC_DIAG_INTERVAL_SEC", "300"))
+    except (TypeError, ValueError):
+        return 300.0
+
+
 def _llm_exit_should_defer(
     symbol: str,
     exit_reason: str,
@@ -140,6 +152,8 @@ def _llm_exit_should_defer(
         - ``CRYPTO_LLM_EXIT_SANITY_ENABLED=0`` 시 즉시 False (지연 없음).
         - position._llm_exit_deferred_at 이 이미 set 되어 있으면 두 번째 trigger
           → 즉시 False (defer 1회 만 허용, 무한 보류 방지).
+        - **재질의 쿨다운(W4 hot-loop 유계화, 2026-07-12)**: 직전 질의로부터
+          _llm_exit_requery_interval_sec() 미경과면 blocking LLM 을 호출하지 않고 즉시 False.
         - LLM verdict REJECT + non-fallback + confidence >= 0.6 시:
           position._llm_exit_deferred_at = time.time() 기록 후 True 반환 (1 cycle defer).
         - 그 외 모두 False.
@@ -151,8 +165,27 @@ def _llm_exit_should_defer(
     # 이미 1회 deferred → 두 번째는 정상 청산.
     if getattr(position, "_llm_exit_deferred_at", None) is not None:
         return False
+    # W4 hot-loop 유계화(deep-review ts-partial-fail-llm-hotloop / llm-exit-sanity-hotloop-residual):
+    # 채택 REJECT 만 _llm_exit_deferred_at 을 세워 재질의를 끊고 approve/fallback/저신뢰는 무상태라,
+    # 청산이 반복 실패(브로커 거부·min-lot·전량컷 미도달)하는 포지션에서 매 틱 blocking LLM(≤30s)이
+    # 재호출된다(순차 관리 루프 → 타 포지션 SL/TP 평가 지연). 질의 *시도 자체*에 포지션당 쿨다운을 걸어
+    # 호출 빈도만 유계화한다 — 판정 로직 불변(쿨다운 중엔 defer 없이 정상 청산 진행 = 손실보호 안전측).
+    now = time.time()
+    interval = _llm_exit_requery_interval_sec()
+    if interval > 0:
+        last_q = getattr(position, "_llm_exit_last_query_ts", None)
+        if last_q is not None:
+            try:
+                if (now - float(last_q)) < interval:
+                    return False
+            except (TypeError, ValueError):
+                pass
     try:
         from utils.llm_async_check import ask_exit_sanity_blocking
+        try:
+            setattr(position, "_llm_exit_last_query_ts", now)
+        except Exception:  # noqa: BLE001
+            pass
         entry = float(position.entry_price) if position.entry_price else 0.0
         position_meta = {
             "side": "long" if position.side == PositionSide.LONG else "short",

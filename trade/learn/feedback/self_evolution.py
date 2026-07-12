@@ -515,7 +515,9 @@ def derive_weapon_deltas_from_cells(
       - target = 1 + gain×shrunk_net_r, **clamp[floor, ceil]**.
       - 단일 갱신 **|Δ|≤delta_cap** (하드, EMA 와 분리 — 느린 적응).
       - **weight floor>0** — 부진 엔진도 0 으로 죽이지 않음(death 방지).
-    키: trade_log signal(=runtime ``engine_name``) — aggregator lookup 키와 일치(직교: 선택용).
+    키: ``source_engine or signal``(=원엔진 ``engine_name``, W4 L-D keying 정합 2026-07-12) —
+        aggregator lookup 키(scan 후보 원엔진명)와 일치(직교: 선택용). 시나리오 단일경로(S8) 이후
+        signal 은 ``"ZoneScenario"`` 로 붕괴하므로 clean_stats_by_cell 이 source_engine 우선 해소.
 
     min_cell_override: WFA 게이트가 OOS fold(작은 표본)에서 *동일 신호*(상대중심화 포함)를
         재산출해 train delta 와 방향일치를 비교할 때 사용(min_cell 을 min_oos 로 낮춤). None=기본.

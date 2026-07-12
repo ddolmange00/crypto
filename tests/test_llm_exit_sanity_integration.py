@@ -189,6 +189,48 @@ def test_time_stop_profit_partial_bounds_llm_calls(tmp_path, monkeypatch):
     assert calls["n"] == after_tick1, "partial 후 TIME_STOP LLM 재호출 금지(hot-loop 봉합)"
 
 
+def test_llm_exit_requery_cooldown_bounds_repeated_reject(monkeypatch):
+    """W4 hot-loop 잔여 봉합 pin(ts-partial-fail-llm-hotloop / llm-exit-sanity-hotloop-residual):
+    청산이 반복 실패(브로커 거부·min-lot)해 approve verdict 로 defer 미채택이 지속돼도,
+    포지션당 재질의 쿨다운으로 blocking LLM 호출은 N 틱에 걸쳐 상한(1회)으로 유계화된다.
+    쿨다운 中엔 defer 없이 정상 청산으로 진행(판정 로직 불변·손실보호 안전측)."""
+    from types import SimpleNamespace
+    import utils.llm_async_check as llm_async
+    from trade.manage.position_monitor import _llm_exit_should_defer
+    from engine.execute.execution.base import PositionSide as _PS
+
+    monkeypatch.setenv("CRYPTO_LLM_EXIT_SANITY_ENABLED", "1")
+    calls = {"n": 0}
+
+    def _stub(symbol, exit_reason, position_meta, market_meta=None):
+        calls["n"] += 1
+        return SimpleNamespace(approve=True, fallback=False, confidence=0.9, reason="ok")
+
+    monkeypatch.setattr(llm_async, "ask_exit_sanity_blocking", _stub)
+
+    def _mk_pos():
+        return SimpleNamespace(
+            side=_PS.LONG, entry_price=65000.0, stop_loss=64000.0,
+            take_profit_1=66000.0, take_profit_2=67000.0,
+            trade_style=TradeStyle.SCALP, leverage=5,
+        )
+
+    # 기본 쿨다운(300s=진단 주기) — 반복 거부 8틱에서 호출 상한 1회.
+    monkeypatch.setenv("CRYPTO_AINC_DIAG_INTERVAL_SEC", "300")
+    pos = _mk_pos()
+    for _ in range(8):
+        assert _llm_exit_should_defer("BTCUSDT", "TIME_STOP", pos, 63500.0, -2.0, 65) is False
+    assert calls["n"] == 1, "재질의 쿨다운으로 N 틱에 blocking LLM ≤1회"
+
+    # 대조군: 쿨다운 비활성(0) → 틱마다 재질의(구 hot-loop 거동 = 이 가드가 유계화의 원인임을 증명).
+    monkeypatch.setenv("CRYPTO_AINC_DIAG_INTERVAL_SEC", "0")
+    calls["n"] = 0
+    pos2 = _mk_pos()
+    for _ in range(4):
+        _llm_exit_should_defer("BTCUSDT", "TIME_STOP", pos2, 63500.0, -2.0, 65)
+    assert calls["n"] == 4, "쿨다운 OFF → 매 틱 재질의(유계화 부재 시 hot-loop)"
+
+
 def test_time_stop_with_llm_reject_defers(tmp_path, monkeypatch):
     """Triple Barrier TIME_STOP 발화 시에도 LLM gate 작동."""
     monkeypatch.setenv("CRYPTO_TRIPLE_BARRIER_ENABLED", "1")

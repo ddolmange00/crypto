@@ -93,7 +93,11 @@ def _matches(
 ) -> bool:
     if decision.get("symbol") != getattr(pos, "symbol", None):
         return False
-    if (decision.get("chosen_engine") or "") != (getattr(pos, "signal", "") or ""):
+    # W4 L-D keying 정합(2026-07-12): 원엔진 = source_engine or signal. 시나리오 단일경로(S8) 이후
+    # pos.signal 은 "ZoneScenario" 로 붕괴하고 원엔진은 source_engine 에만 잔존 — decision.chosen_engine
+    # (원엔진명)과 비교하려면 source_engine 우선 해소해야 fuzzy 링크가 성립(engine_health/data_rollup 동형).
+    pos_engine = getattr(pos, "source_engine", "") or getattr(pos, "signal", "") or ""
+    if (decision.get("chosen_engine") or "") != pos_engine:
         return False
     if (decision.get("side") or "").lower() != (getattr(pos, "direction", "") or "").lower():
         return False
@@ -115,7 +119,9 @@ def _build_link(decision: dict, pos: Any) -> dict:
     return {
         "decision": decision,
         "symbol": getattr(pos, "symbol", ""),
-        "engine": getattr(pos, "signal", ""),
+        # W4 L-D keying 정합(2026-07-12): engine 축 = source_engine or signal(원엔진). engine_health·
+        # data_rollup·suppression 소비자와 동형 — 시나리오 "ZoneScenario" 붕괴를 원엔진으로 해소.
+        "engine": getattr(pos, "source_engine", "") or getattr(pos, "signal", "") or "",
         "conviction": float(decision.get("conviction", 0.0) or 0.0),
         "outcome": getattr(pos, "outcome", ""),
         "net_pnl": float(getattr(pos, "net_pnl", 0.0) or 0.0),
@@ -252,26 +258,21 @@ def run_attribution(
     entry_decisions.jsonl + trade_log.json(→reconstruct) 소비. 파일 없으면 빈 리포트.
     Loop C(소견 주간문서)·Loop D(매칭 학습)·L2 활성 검증의 입력.
     """
-    import json
     from pathlib import Path
 
     from trade.learn.position_reconstructor import build_learning_positions
     from trade.learn.confidence_calibration import build_opener_decision_ids
     from trade.learn.ledger_venue import resolve_learning_venue, PROJECT_ENV_PATH
+    from trade.learn.entry_decision_codec import load_entry_decisions
     from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
 
     dpath = Path(decisions_path or Settings.entry_decisions_path)  # 경로 SSOT (byte-id)
     tpath = Path(trades_path or Settings.trade_log_path)  # 경로 SSOT (byte-id)
 
-    decisions: List[dict] = []
-    if dpath.exists():
-        for line in dpath.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if line:
-                try:
-                    decisions.append(json.loads(line))
-                except json.JSONDecodeError:
-                    continue
+    # entry_decisions 소비는 codec 경계 계약(entry_decision_codec.py:18) 경유 — raw json.loads 우회 금지
+    # (2026-07-12 deep-review attribution-bypasses-codec). load_entry_decisions 가 v2 인코딩 context 를
+    # full-key 로 복원(top-level/bases 는 byte-identical) → 미래 context 피처 소비 시 silent None 결손 차단.
+    decisions: List[dict] = load_entry_decisions(dpath)
 
     # R3 (2026-06-13): raw 읽기 SSOT 위임(byte-identical list-or-[]; build_learning_positions
     # 입력 trades 불변 — 학습경로 무영향, §6 Codex 확인).

@@ -55,11 +55,18 @@ def test_resolve_learning_venue(monkeypatch):
     # 명시 override
     monkeypatch.setenv("CRYPTO_LEARNING_VENUE", "paper")
     assert resolve_learning_venue() == "paper"
-    # 필터 OFF(테스트 기본·롤백) → None(전체), resolve_active_venue 와 동일 규율
+    # W4 dual-blast 봉합(2026-07-12): display 필터 롤백 플래그(=0)는 학습 보호(paper 고정)를
+    # 해제하지 않는다 — resolve_active_venue 는 None(표시 전체)이지만 학습은 paper 유지.
     monkeypatch.delenv("CRYPTO_LEARNING_VENUE", raising=False)
     monkeypatch.setenv("CRYPTO_LEDGER_VENUE_FILTER_ENABLED", "0")
-    assert resolve_learning_venue() is None
+    assert resolve_learning_venue() == "paper"
     assert resolve_active_venue() is None
+    # 전체 혼합 학습은 CRYPTO_LEARNING_VENUE=all 명시 opt-in 으로만(오염 감수)
+    monkeypatch.setenv("CRYPTO_LEARNING_VENUE", "all")
+    assert resolve_learning_venue() is None
+    # 필터 플래그가 다시 ON 이어도 all 명시는 전체 유지(플래그 무관 = 분리 증명)
+    monkeypatch.setenv("CRYPTO_LEDGER_VENUE_FILTER_ENABLED", "1")
+    assert resolve_learning_venue() is None
 
 
 def _mixed_log(tmp_path):
@@ -97,6 +104,22 @@ def test_build_learning_positions_venue(tmp_path):
     paper = build_learning_positions(trades, venue="paper", apply_fill_guard=False)
     assert len(paper) == 1
     assert paper[0].avg_entry_price == pytest.approx(60000.0)
+
+
+def test_display_filter_off_keeps_learning_paper(tmp_path, monkeypatch):
+    """W4 dual-blast 봉합: 표시 필터 롤백(=0)에서도 학습 코호트는 paper 만 유지.
+
+    resolve_learning_venue → build_learning_positions 소비 체인이 binance_virtual
+    가짜SL 표본을 학습에 혼입하지 않음을 pin(구 결합은 =0 시 전체 혼합=오염-학습).
+    """
+    trades = _mixed_log(tmp_path)
+    monkeypatch.delenv("CRYPTO_LEARNING_VENUE", raising=False)
+    monkeypatch.setenv("CRYPTO_LEDGER_VENUE_FILTER_ENABLED", "0")   # display 롤백
+    learn_venue = resolve_learning_venue()
+    assert learn_venue == "paper"                                   # 플래그=0 무관, 학습은 paper
+    learn = build_learning_positions(trades, venue=learn_venue, apply_fill_guard=False)
+    assert len(learn) == 1 and learn[0].avg_entry_price == pytest.approx(60000.0)
+    assert all((p.r_multiple or 0) > 0 for p in learn)              # 가짜SL 손실 표본 미혼입
 
 
 def test_close_matching_no_cross_venue(tmp_path):

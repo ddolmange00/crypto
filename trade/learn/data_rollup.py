@@ -346,7 +346,12 @@ def _atomic_write_json(path: Path, data: Any) -> None:
 
 def rollup_day(day_kst: str, *, data_dir: Optional[str] = None, reports_dir: Optional[str] = None) -> Dict[str, Any]:
     """그날(KST) raw 를 읽어 집계 dict 생성 (멱등·재계산). data_dir=None=settings SSOT(프로덕션)."""
-    ed = _filter_day_jsonl(_read_jsonl(_src("entry_decisions.jsonl", data_dir, reports_dir)), day_kst, "ts")
+    # entry_decisions 는 codec 경계 계약(entry_decision_codec.py:18) 경유 — raw json.loads 우회 금지
+    # (2026-07-12 deep-review codec-consumer-contract-bypass). load_entry_decisions 가 v2 인코딩 context 를
+    # full-key 복원(top-level 'ts' 등은 byte-identical → _filter_day_jsonl 무영향). shadow/journal 은
+    # codec 대상 아님(별도 스키마) → _read_jsonl 유지.
+    from trade.learn.entry_decision_codec import load_entry_decisions
+    ed = _filter_day_jsonl(load_entry_decisions(_src("entry_decisions.jsonl", data_dir, reports_dir)), day_kst, "ts")
     sh = _filter_day_jsonl(_read_jsonl(_src("shadow_trades.jsonl", data_dir, reports_dir)), day_kst, "ts")
     jr = _filter_day_jsonl(_read_jsonl(_src("trade_journal.jsonl", data_dir, reports_dir)), day_kst, "timestamp")
     # trade_log: IMP-318(#3) — full 집합을 SSOT 재구성(opener당 1포지션·net-R) 후 **final-close

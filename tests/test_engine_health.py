@@ -59,14 +59,20 @@ def test_empty_trades_yields_empty(monkeypatch):
     assert h == {}
 
 
-def test_scenario_timed_separated_by_source_engine_name(monkeypatch):
-    """zone scenario-timed 진입은 engine_name='ZoneScenario'(source 분리)라 원 엔진 net-R 비오염 (Codex S1)."""
+def test_signal_keying_orphan_fallback_when_no_source_engine(monkeypatch):
+    """W4 L-D orphan 폴백 계약 pin(구 'scenario 분리' 계약은 L-D 로 폐기 — engine_health.py:75-80).
+
+    ⚠️ 이 테스트는 **source_engine 미보존(orphan)** 케이스만 검증한다: _pos() fixture 는
+    source_engine 속성이 없어 keying=`source_engine or signal` 이 signal 로 폴백한다(하위호환).
+    현행 라이브 데이터는 opener 에 source_engine 을 스탬프하므로(position_reconstructor.py:440,618)
+    시나리오 발화는 원엔진으로 pooling 된다 — 그 계약은 test_ld_keying_source_engine_priority 가 pin.
+    즉 여기서 'ZoneScenario' 가 분리되는 건 원엔진 비오염 가드가 아니라 orphan 폴백일 뿐이다."""
     positions = ([_pos("Breakdown", -0.3, opener_id="imm1"),
                   _pos("Breakdown", -0.3, opener_id="imm2"),
-                  _pos("ZoneScenario", +0.5, opener_id="scn1")])  # scenario-timed = 별도 signal
+                  _pos("ZoneScenario", +0.5, opener_id="scn1")])  # orphan(source_engine 미보존)
     _patch_positions(monkeypatch, positions)
     h = eh.compute_engine_health("paper", min_n=1, net_r_floor=-0.10, trades=[{"x": 1}])
-    # 원 엔진은 즉시진입 2건만(−0.3×2), scenario 는 ZoneScenario 로 분리(원 엔진 비오염)
+    # source_engine 부재 → signal 폴백: Breakdown 2건·ZoneScenario 1건으로 분리(폴백 결과)
     assert h["Breakdown"]["n"] == 2 and h["Breakdown"]["net_r_mean"] == -0.3
     assert "ZoneScenario" in h and h["ZoneScenario"]["n"] == 1
     assert h["ZoneScenario"]["net_r_mean"] == 0.5

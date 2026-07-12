@@ -252,8 +252,14 @@ def _disable_ledger_venue_filter_in_tests(monkeypatch):
     """IMP-354 — 테스트 중 venue 필터 OFF (전체 ledger). 실 운영 default ON 이지만 test fixture
     는 log_trade default mode='paper' 인데 active venue 는 'binance_virtual'(미설정)이라, 필터
     ON 이면 fixture trade 가 전량 걸러진다. venue 필터 자체 검증은 전용 테스트가 명시적으로
-    재활성화(setenv "1" + CRYPTO_BROKER)한다. (실 운영은 라이브가 settings.mode 로 태깅해 정합.)"""
+    재활성화(setenv "1" + CRYPTO_BROKER)한다. (실 운영은 라이브가 settings.mode 로 태깅해 정합.)
+
+    W4 dual-blast 봉합(2026-07-12) 후속: 학습 venue 는 위 display 플래그와 **분리**되어 미설정=paper
+    고정이므로(ledger_venue.resolve_learning_venue), 무태그 fixture(규약상 binance_virtual 취급)가
+    학습 경로 테스트에서 전량 걸러진다 — 테스트 기본은 명시 opt-in 'all'(전체)로 정렬. 프로덕션
+    default(paper 고정)·플래그 분리 자체는 test_imp354_ledger_venue 가 delenv 로 별도 pin."""
     monkeypatch.setenv("CRYPTO_LEDGER_VENUE_FILTER_ENABLED", "0")
+    monkeypatch.setenv("CRYPTO_LEARNING_VENUE", "all")
 
 
 @pytest.fixture(autouse=True)

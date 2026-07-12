@@ -12,6 +12,7 @@ watch/keep)를 낸다. 운영자(또는 scripts/engine_health_report.py --apply)
 """
 from __future__ import annotations
 
+import logging
 import math
 import os
 from collections import defaultdict
@@ -19,6 +20,8 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
+
+logger = logging.getLogger(__name__)
 
 _TRADE_LOG = Settings.trade_log_path  # 경로 SSOT (byte-id)
 
@@ -63,13 +66,21 @@ def compute_engine_health(
     try:
         from trade.learn.position_reconstructor import build_learning_positions
     except ImportError:
+        logger.warning("[engine_health] build_learning_positions import 실패 — p_win prior 강등({})")
         return {}
     rows = trades if trades is not None else _load_trades()
     if not rows:
         return {}
     try:
         positions = build_learning_positions(rows, venue=venue, apply_fill_guard=True)
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        # fail-soft 폴백은 설계(win_prior 가 prior 서빙)지만 침묵 강등은 관측 불가 → warning 1줄
+        # (2026-07-12 deep-review eh-silent-exception-swallow-blinds-pwin). '입력 전량 소실'과 '표본 0'을
+        # 구분하는 신호 — 오염 row/소비 회귀가 전 엔진 p_win 을 prior 로 강등시킬 때 로그로 가시화.
+        logger.warning(
+            "[engine_health] build_learning_positions 실패(venue=%s, rows=%d) — p_win prior 강등: %s",
+            venue, len(rows), exc,
+        )
         return {}
 
     # W4 L-D keying 정합(2026-07-12, 오프라인 분석 확정): keying = source_engine or signal —

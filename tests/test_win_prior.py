@@ -287,7 +287,7 @@ def test_resolve_entry_p_win_integration_real_trade_log(monkeypatch, tmp_path):
     (tmp_path / "trade_log_isolated.json").write_text(json.dumps(rows), encoding="utf-8")
     assert eh._TRADE_LOG == tmp_path / "trade_log_isolated.json"   # 격리 경로 확인
 
-    # 실 health 계산(스텁 아님). conftest 가 venue 필터 OFF → resolve_active_venue()=None → 전체 ledger.
+    # 실 health 계산(스텁 아님). conftest 가 CRYPTO_LEARNING_VENUE=all(테스트 기본) → 전체 ledger.
     # resolve_entry_p_win → _load_engine_health_cached → compute_engine_health(None) 실경로 통과.
     monkeypatch.setenv("CRYPTO_EV_SHRINK_K", "8")   # k=8, n=8 → 실측 50% 반영
     wp._PWIN_CACHE.clear()

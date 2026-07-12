@@ -90,10 +90,13 @@ def resolve_learning_venue(env_path: Optional[Path] = None) -> Optional[str]:
     고정한다 — 이원화 방지: raw p̂ 공급 = engine_health(본 함수 venue)이고, 라이브 EV 게이트
     (win_prior.resolve_entry_p_win)와 라이브 Kelly(E6 단일 kelly_fraction_from_rr — 동일 shrunk
     win_prior p̂ 소비) **둘 다** 그 값을 쓴다(구 get_pnl_r_history_by_signal 은 L-C orphan 삭제).
-    env `CRYPTO_LEARNING_VENUE`:
-    'active'=구 런타임 venue 폴백(롤백) · 'paper'/'binance_virtual'=명시 override.
-    필터 비활성(CRYPTO_LEDGER_VENUE_FILTER_ENABLED=0)=None(전체 — resolve_active_venue 와 동일 규율,
-    테스트/롤백 정합). paper 표본이 min_sample 미달이면 Kelly=fallback·EV=prior 폴백(死나선/공백 안전).
+    env `CRYPTO_LEARNING_VENUE`(학습 venue 의 **유일** 제어 — W4 dual-blast 봉합 2026-07-12):
+    'active'=구 런타임 venue 폴백(롤백) · 'paper'/'binance_virtual'=명시 override · 'all'=명시 전체
+    혼합(학습 오염 감수, 명시 opt-in). **미설정=paper 고정** — display/런타임 필터 롤백 플래그
+    (CRYPTO_LEDGER_VENUE_FILTER_ENABLED)와 **분리**한다: 그 플래그는 대시보드 표시 롤백용이므로
+    이를 =0 으로 두어도 학습 보호(paper 고정)는 풀리지 않는다(구 결합은 misconfig 시 가짜SL
+    binance_virtual net-R 을 EV p_win·Kelly·self_evolution·rollup 에 침묵 재유입시키는
+    CONTAMINATED-LEARN 방향 실패였음). paper 표본이 min_sample 미달이면 Kelly=fallback·EV=prior 폴백.
 
     **적용 범위(§3-J, T5 follow-up 완료 2026-07-06)**: 전 학습·성과분석 경로 통일 —
     진입 EV p_win·Kelly W + data_rollup(weapon_weights/engine_params 집계)·self_evolution·
@@ -106,8 +109,10 @@ def resolve_learning_venue(env_path: Optional[Path] = None) -> Optional[str]:
         return resolve_active_venue(env_path)          # 롤백: 구 런타임 venue 동작
     if raw in (PAPER, BINANCE_VIRTUAL):
         return raw                                     # 명시 override
-    if not ledger_venue_filter_enabled():
-        return None                                    # 필터 OFF → 전체(테스트/롤백)
+    if raw == "all":
+        return None                                    # 명시 전체 혼합(학습 오염 감수, opt-in)
+    # display 필터 플래그(CRYPTO_LEDGER_VENUE_FILTER_ENABLED)와 분리 — 표시 롤백이 학습 보호를
+    # 해제하지 않는다(W4 dual-blast 봉합). 전체 혼합은 CRYPTO_LEARNING_VENUE=all 명시로만.
     return PAPER                                        # default: 유효 성과 소스
 
 

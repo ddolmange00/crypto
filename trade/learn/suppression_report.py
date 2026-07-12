@@ -276,6 +276,7 @@ _CAVEATS = [
     "DSR 근사 한계: annualization 안 함(per-trade R 단위 Sharpe), skew/kurtosis 보정 미적용(정규 근사), V=소수 엔진 dispersion 추정(노이즈).",
     "N 하한 성격: explicit N=로스터 하한(과소평가), implicit 배수=HLZ prior(튜닝값 아님), ρ̂ 할인은 corr map 존재 시에만.",
     "READ-ONLY: 라이브 소비 0 — 어떤 경로도 이 판정으로 엔진을 자동 OFF 하지 않는다(페이퍼 성적 축적 후 별도 판정).",
+    "BH family: n>=min_n(판정 대상) 엔진의 p-value 만 FDR family 에 포함 — insufficient 소표본은 m/kmax 왜곡 방지 위해 제외.",
 ]
 
 
@@ -316,7 +317,12 @@ def build_suppression_report(
     n_eff = float(counts["effective"])
     sr0 = _expected_max_sharpe_h0(sr_var, n_eff) if sr_var is not None else None
 
-    bh_sig = bh_significant(pvals, a)
+    # BH FDR family = 판정 대상(n>=min_n) 엔진의 p-value 만 포함(2026-07-12 deep-review
+    # suppression-bh-family-includes-insufficient). insufficient(n<min_n) 엔진은 분류에서 보류되므로
+    # (:332) 그 p-value 를 family 에 넣으면 m/kmax 를 왜곡해 정상 표본 엔진의 bh_significant_neg 판정을
+    # 양방향으로 뒤집을 수 있다. 정직화: 판정 못 쓰는 소표본은 family 에서 제외. (p_value_neg 표시는 전 엔진 유지.)
+    bh_family = {eng: p for eng, p in pvals.items() if len(by_engine.get(eng, [])) >= mn}
+    bh_sig = bh_significant(bh_family, a)
 
     engines_out: Dict[str, dict] = {}
     for eng, nrs in by_engine.items():
