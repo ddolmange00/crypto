@@ -41,10 +41,10 @@ infra/      [틀]  상태 영속·WS·notify·ops                               
 | `strategy/` | decide/signal/*(엔진 53파일 → `engines/`, byte-identical) · decide/scenario/*(pipeline·queue·fire·zone_scenario → `scenario/`) · config/strategies.py → `strategies.py` · engine_taxonomy+engine_registry+engine_roster → `registry.py` · 신설 `mixing.py`(레버 #2 결합기) — **잔류(engine/)**: 조립층 engine_profile·entry_evidence·thesis_builder·grade·threshold_resolver·trade_style_policy 는 executor/risk/gate_policy 공유 소비라 Wave 3+ 이주(전략층은 소비만) | 🟢 Wave 2 완료(S1~S9, 커밋 3b69af6~b2501b2) — 설계 = `trade/strategy/DESIGN.md` |
 | `entry/` | ✅위성 10모듈(E1, 2026-07-12): entry_quality_score·win_prior·grade·threshold_resolver·seq_quality·kelly_sizing·leverage_policy·trade_style_policy·gate_policy + executor(E2 byte-identical) — E3 cost_R 통합·E6 단일 Kelly(scout 캡 계약)·E7 via-negativa·grade_sizing 은퇴(E8-a) 완료. 설계 = trade/entry/DESIGN.md | 🟢 Wave 3 완료(E1~E8) |
 | `manage/` | ✅위성 18모듈(M-A, 2026-07-12): triple_barrier·breakeven_r·chandelier_stop·style_manager·pyramiding·early_loss_cut·tp_downward·pre_tp_*(3)·dynamic_tp_reanchor·partial_exit(dead 청산)·stop_tighten_guard·persona·exit_route_prior·reverse_exit·adopter 등(execute shim 16종 삭제, AST-identical 17/18+dead-only 1) + position_monitor·lifecycle_state(M-B 상태기계, 패리티 260/260)·M-D 이원화 제거·M-E 승격 태그 — 설계 = trade/manage/DESIGN.md | 🟢 Wave 3 완료(M-A~M-F) |
-| `learn/` | learn/* | ⚪ |
-| `observe/` | observe/scanner/* 등 수집 계층 | ⚪ |
-| `risk/` | risk/risk/{risk_engine,kill_switch,…} [byte-identical] | ⚪ |
-| `execute/` | execute/execution/{binance_virtual,paper_broker,…} [byte-identical] | ⚪ |
-| `infra/` | infra/* | ⚪ |
+| `learn/` | ✅ Wave 4(L-A~L-H + 배치 A/B/C, 40모듈) + Wave 5 S8/S9(engine_params_store·ai_native 16·llm_advisor) | 🟢 완료 |
+| `observe/` | ✅ Wave 5 S4/S5(87파일 — scanner·analysis·regime·market_context + 루트 위성 4) | 🟢 완료 |
+| `risk/` | ✅ Wave 5 S3(16파일 — kill_switch BYTE-IDENTICAL·adaptive_grade via-negativa 삭제) | 🟢 완료 |
+| `execute/` | ✅ Wave 5 S2/S6a(순수 33+브로커 9 — paper_broker BYTE-IDENTICAL·mainnet 3중 게이트 보존) + S6b crash-window 4건 봉합 | 🟢 완료 |
+| `infra/` | ✅ Wave 5 S1/S7(common·state·ws·notify·ops·policy·backtest 42) + S9 time_utils | 🟢 완료 |
 
-> 현재 이주 완료 = `levels/`(W1) + `strategy/`(W2) + `entry/`·`manage/`(W3) — 잔여 = learn(W4)·observe/risk/execute/infra(W5, 안전코어 byte-identical)·전략층 조립 모듈(engine_profile 등). 각 폴더·DESIGN.md는 해당 wave 슬라이스와 함께 생성된다(빈 스텁 사전 생성 금지).
+> 🏁 **이주 캠페인 완주(2026-07-13, Wave 1~5)** — `engine/` 트리 소멸(커밋 710c2d9, 삭제-pin `tests/test_w5_engine_tree_removed.py`). 전 컴포넌트 = trade/ 단일 트리. 조립층(engine_profile 등)은 `trade/strategy/` 루트, 플러그인 facade 는 `trade/strategy/entry_system/`, thesis·score_funnel 은 `trade/entry/`. 기록 = flow_V2/08_infra_ops/result.md.

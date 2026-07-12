@@ -38,7 +38,7 @@
 
 ## 다음 (대표님 방향 대기)
 
-- ⭐ **마감 순서 확정(대표님 2026-07-12)**: ①Wave 5(risk·execute·infra 틀 이주 + engine/ 소멸 — trade/ 재구축 캠페인 완주, SSOT=flow_V2/README) → ②전략 알파 구현(알파 팩토리 루프 가동) → ③**텔레그램 알림 포맷/UI 정비 + 오류 sweep**(유령 포지션 사건의 "Binance 서버" 오해문구類 전수 점검 — 개별 문구는 0aad3ad 선봉합됨) → ④**대시보드 스톡봇에서 분리 → 크립토 전용 버전**(현행 = STOCKBOT_V3(9101) passthrough, [[project_dashboard_arch]]) — 여기까지가 마무리.
+- ⭐ **마감 순서 확정(대표님 2026-07-12)**: ①~~Wave 5~~ 🏁 **완주(2026-07-13)** — engine/ 트리 소멸(S0~S9, 커밋 c39ea0d·8d54805~710c2d9 · AST-identical 증거 전 슬라이스 · crash-window 4건 봉합 · 매 슬라이스 pytest EXIT=0+재기동 8회 Boot audit OK. 기록=flow_V2/08_infra_ops/result.md) → ②전략 알파 구현(알파 팩토리 루프 가동 — **다음**) → ③**텔레그램 알림 포맷/UI 정비 + 오류 sweep**(유령 포지션 사건의 "Binance 서버" 오해문구類 전수 점검 — 개별 문구는 0aad3ad 선봉합됨. + W5 defer: O-6 소속 재배치 4건·docstring 구경로 정리·백서 01/05/08 정오표·news_classifier 배선/삭제 판정) → ④**대시보드 스톡봇에서 분리 → 크립토 전용 버전**(현행 = STOCKBOT_V3(9101) passthrough, [[project_dashboard_arch]]) — 여기까지가 마무리.
 
 - ⚠️🔴 **[최우선·루프] 손익 비대칭 방식 개편 (대표님 2026-07-08 지시)** — 큐 SSOT = [session_20260708](../../results/session_20260708_pnl_asymmetry_slices.md). 다음 세션 `/loop` 진입:
   - **B-0 (도리 위반 시정 최우선)**: 이번 세션이 방식 개편을 **env 토글/중복 함수**로 한 위반 3건을 **코드 교체**로 전환 — ①`CRYPTO_PERSONA_SL_WIDEN_ONLY` env→persona 조임 방식 코드 교체 ②`CRYPTO_COMBINED_MULT_FLOOR`/`MAX_RISK_PER_TRADE_PCT` env→Kelly scout 나선 방식 코드 교체 ③`compute_structural_trail_candidate` 중복함수→기존 pre_tp/chandelier ATR 방식을 구조 방식으로 교체. **env=무기/전략 on/off만·방식개편=코드교체·중복금지**([[feedback_no_env_toggle_for_system_redesign]]). 봇 현재 잘못된 env 라이브 중→시정 후 재기동.
