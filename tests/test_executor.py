@@ -63,11 +63,13 @@ def test_size_scale_scales_budget_and_kelly_fraction_invariant(tmp_path, monkeyp
     ctx1 = RiskContext(equity=b1.cash_balance, open_positions=b1.positions, mark_prices={"BTCUSDT": 100})
     ctx3 = RiskContext(equity=b3.cash_balance, open_positions=b3.positions, mark_prices={"BTCUSDT": 100})
 
-    # (1) size_pct(=배수×EFF) 은 size_scale 에 불변 — SIZE 는 per-trade cap(EFF)만 스케일, Kelly 판정 불변
+    # (1) W3-S1 클램프 재배열 이후 계약: 배수 = min(kelly_pct/EFF, 1.0)×축소축. rr=4 는 kelly_pct가
+    #     cap(5%)에 포화 → 양 스케일 모두 EFF 상한(배수 1.0) — Kelly 판정(f·kelly_pct)은 scale 불변,
+    #     SIZE 도달은 (2)의 선형 스케일이 G21 핵심 가드(구 "size_pct 불변" pin 은 선곱 시절 계약).
     m1 = e1._compute_size_mult(sig, ctx1, None, 1.0, 1.0)
     m3 = e3._compute_size_mult(sig, ctx3, None, 1.0, 1.0)
-    assert m1 > 0                             # positive-edge kelly path 실제 탐(무의미 통과 아님)
-    assert m1 * eff1 == pytest.approx(m3 * eff3)   # size_pct 불변(SIZE 상쇄 없음)
+    assert m1 == pytest.approx(1.0)           # positive-edge saturation(무의미 통과 아님 — f>0 필요)
+    assert m3 == pytest.approx(1.0)
 
     # (2) risk-bound(stop 10%·leverage 20 → notional 여유): SIZE 3× → 포지션 3×
     q1 = e1._position_size(sig, ctx1, 20, size_multiplier=1.0)

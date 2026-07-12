@@ -2273,10 +2273,15 @@ class Executor:
             except Exception:  # noqa: BLE001 — E-fire 스펙 조회 실패 = 무캡(전면 scout 화 방지, §6 parity)
                 scout_mult = 1.0
 
-        frac_eff = base_fraction * reduce_min * consensus_factor * scout_mult
         cap = kelly_max_pct()
 
         # ── 단일 Kelly (b=계획 RR, p̂=shrunk win_prior) — grade/ev/confluence 흡수 ──
+        # ⭐클램프 순서(W3 마감 deep-review S1, 2026-07-12): 축소축·scout·consensus 는 Kelly 원값이
+        # 아니라 **EFF 로 바운드된 Kelly 예산에 후곱**한다. 선곱(구 E6 초판)은 un-gate prior 에서
+        # f_kelly 가 EFF 의 3~10배라 damper 0.5·scout 0.25 를 곱해도 cap 위 → min(·,EFF) 재클램프에
+        # 전부 지워짐(3연패 damper·SEQ 보수·scout 탐사캡 침묵 무력화 = 구 곱셈 대비 리스크 계약 위반).
+        # 후곱 = 축소축 항상 실효 + Kelly 상방은 cap 지배(기존 확정) + consensus>1 은 축소 상쇄만
+        # 가능(_position_size min(·,EFF) 재클램프로 EFF 초과 불가) — 구 시스템 실효 거동과 수렴.
         if is_kelly_enabled():
             from trade.entry.entry_quality_score import compute_rr
             from trade.entry.win_prior import resolve_entry_p_win
@@ -2284,22 +2289,27 @@ class Executor:
                 getattr(signal, "entry_price", None), getattr(signal, "stop_loss", None),
                 getattr(signal, "take_profit_1", None), getattr(signal, "side", ""),
             )
-            if rr is None or rr <= 0:
-                # 좌표 산정 불가(상류 RR<1/coord/EV 게이트가 이미 차단) → flat 폴백(축소축·consensus만).
-                size_pct = _eff * reduce_min * consensus_factor * scout_mult
+            if rr is None:
+                # 좌표 데이터 부재(비시나리오 무TP 신호 등) → flat 폴백(구 kelly no-op parity).
+                kelly_bounded = 1.0
+            elif rr <= 0:
+                # 산출됐으나 퇴화(reward≈0 → round 0.0 포함) — 최악 geometry 가 flat 풀사이즈를 받는
+                # 역전 방지(deep-review S2 rr-rounds-to-zero): no-size.
+                kelly_bounded = 0.0
             else:
                 # source_engine=원엔진(zone-fire 는 engine_name="ZoneScenario") — seq/thesis/enqueue 3점 SSOT.
                 p_hat = resolve_entry_p_win(
                     getattr(signal, "source_engine", "") or getattr(signal, "engine_name", "") or "",
                     getattr(signal, "trade_style", "") or "",
                 )
-                size_pct = frac_eff * kelly_fraction_from_rr(rr, p_hat)
+                _kelly_pct = min(max(base_fraction * kelly_fraction_from_rr(rr, p_hat), 0.0), cap)
+                kelly_bounded = min(_kelly_pct / _eff, 1.0)   # Kelly 예산(엣지 비례) — EFF 상한
         else:
-            # Kelly OFF 백오프(operator knob CRYPTO_KELLY_ENABLED=0) → flat per-trade(EFF), 축소축·consensus만.
-            size_pct = _eff * reduce_min * consensus_factor * scout_mult
+            # Kelly OFF 백오프(operator knob CRYPTO_KELLY_ENABLED=0) → flat per-trade(EFF).
+            kelly_bounded = 1.0
 
-        size_pct = min(max(size_pct, 0.0), cap)         # floor=0(死의 나선 방어는 상류 EV 게이트로 이관)
-        return size_pct / _eff                           # per-trade base 대비 배수(_position_size·ladder 공유)
+        size_mult = kelly_bounded * reduce_min * consensus_factor * scout_mult
+        return max(size_mult, 0.0)                       # per-trade base 대비 배수(_position_size·ladder 공유)
 
     def _symbol_risk_mult(self, symbol: str) -> float:
         """R4-5: 심볼별 risk multiplier (RiskEngine validation[risk_engine:551/617]과 동일 lookup).
