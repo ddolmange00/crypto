@@ -26,7 +26,7 @@ from trade.execute.base import (
     OrderStatus,
     PositionSide,
 )
-from engine.risk.risk.risk_engine import RiskDecision
+from trade.risk.risk_engine import RiskDecision
 
 
 # ── Mock Broker / Position ─────────────────────────────────────────────────

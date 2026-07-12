@@ -284,7 +284,7 @@ class ActionExecutor:
         try:
             if self._kill_check is not None:
                 return bool(self._kill_check(action))
-            from engine.risk.risk.kill_switch import (
+            from trade.risk.kill_switch import (
                 should_block_entry, should_block_exit, protective_exit_carveout_enabled,
             )
             if action in ("ADD_PARTIAL", "HEDGE_SMALL"):

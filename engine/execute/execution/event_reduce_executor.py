@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from engine.risk.risk.event_position_reducer import ReduceResult
+from trade.risk.event_position_reducer import ReduceResult
 
 
 def execute_position_reduce(
@@ -33,7 +33,7 @@ def execute_position_reduce(
     청산은 다른 exit 경로와 동일 risk gate 경유(reduce_only 면제 규약 불변).
     """
     import logging
-    logger = logging.getLogger("engine.risk.risk.event_position_reducer")
+    logger = logging.getLogger("trade.risk.event_position_reducer")
     from trade.execute.base import OrderRequest, OrderSide, order_has_fill
 
     pos_side = getattr(pos, "side", None)
@@ -73,7 +73,7 @@ def execute_position_reduce(
             # (나머지 reduce_only 면제 게이트는 청산 보존 위해 그대로 — 동작 변화 = ALL_BLOCK
             #  차단 추가 1건뿐, 발주 확대 0. de-risk 자체는 carve-out 철학상 막지 않으나 ALL_BLOCK
             #  긴급정지 시엔 production 과 동일하게 차단되어야 일관.)
-            from engine.risk.risk.kill_switch import should_block_exit
+            from trade.risk.kill_switch import should_block_exit
             if should_block_exit():
                 logger.info(
                     "[event_reducer] %s reduce skip — ALL_BLOCK kill active (no risk_engine)", symbol

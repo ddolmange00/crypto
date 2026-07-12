@@ -309,7 +309,7 @@ _VALID_SCENARIO_TYPES = frozenset({
     "breakout_retest_long", "support_breakdown_short",
     "sweep_reclaim_long", "sweep_reclaim_short",
 })
-# SSOT = engine/risk/risk/seq_quality.py 진입 모드(SKIP 은 진입이 아니므로 allowlist 어휘에서 제외).
+# SSOT = trade/entry/seq_quality.py 진입 모드(SKIP 은 진입이 아니므로 allowlist 어휘에서 제외).
 _VALID_SEQ_MODES = frozenset({
     "ENTER_NOW", "ENTER_LIMIT", "ENTER_LIMIT_CONSERVATIVE", "QUEUE_PULLBACK",
 })

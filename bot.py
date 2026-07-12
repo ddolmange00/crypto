@@ -358,7 +358,7 @@ def main() -> None:
     from config.settings import BINANCE_VIRTUAL_MODE, PAPER_MODE, load_settings
     from engine.execute.execution.binance_virtual import BinanceFuturesVirtualBroker
     from trade.entry.executor import Executor
-    from engine.risk.risk.risk_engine import RiskEngine
+    from trade.risk.risk_engine import RiskEngine
     from engine.observe.scanner.market_data import LiveMarketDataClient
     from engine.infra.notify.telegram import TelegramNotifier
 
@@ -738,7 +738,7 @@ def main() -> None:
     # IMP-C2 (2026-05-25): Live Drawdown Monitor — equity peak vs current 추적.
     # default OFF (CRYPTO_LIVE_DD_MONITOR_ENABLED). ON 시 60s 주기 모니터링.
     try:
-        from engine.risk.risk.live_drawdown_monitor import (
+        from trade.risk.live_drawdown_monitor import (
             LiveDrawdownMonitor,
             is_enabled as _live_dd_on,
             get_interval_sec as _live_dd_interval,
@@ -766,7 +766,7 @@ def main() -> None:
                     state.dd_pct * 100, state.peak, state.current,
                 )
                 try:
-                    from engine.risk.risk.kill_switch import set_kill
+                    from trade.risk.kill_switch import set_kill
                     set_kill(True, reason="live_dd_kill", mode="entry_only")
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("[IMP-C2] kill_switch activation failed: %s", exc)

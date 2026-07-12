@@ -134,9 +134,9 @@ def _is_bottoming(snapshot: Any) -> bool:
         return False
 
 
-# 안전블록 SSOT 는 engine/risk/risk/direction_block.py 로 이전(§16 B5 — 전 reversal 엔진 공유).
+# 안전블록 SSOT 는 trade/risk/direction_block.py 로 이전(§16 B5 — 전 reversal 엔진 공유).
 # 호환 alias 유지(behavior-identical, 호출부 무변경).
-from engine.risk.risk.direction_block import has_safety_block as _has_safety_block
+from trade.risk.direction_block import has_safety_block as _has_safety_block
 
 
 def _nearest_strong_support(report: Any, current_price: float, proximity: float) -> Optional[Any]:

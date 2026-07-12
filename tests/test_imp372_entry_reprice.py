@@ -29,7 +29,7 @@ from trade.learn.position_reconstructor import (
     reconstruct_positions,
 )
 from trade.learn.trade_logger import TradeLogger
-from engine.risk.risk.risk_engine import RiskContext, RiskEngine
+from trade.risk.risk_engine import RiskContext, RiskEngine
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 

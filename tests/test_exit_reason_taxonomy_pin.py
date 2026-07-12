@@ -32,7 +32,7 @@ _EXIT_SOURCES = [
     "trade/manage/position_monitor.py",
     "engine/execute/execution/exit_accounting.py",
     "engine/learn/ai_native/action_executor.py",
-    "engine/risk/risk/event_position_reducer.py",
+    "trade/risk/event_position_reducer.py",
 ]
 
 

@@ -61,7 +61,7 @@ from trade.entry.entry_quality_score import (
     is_negative_ev,
 )
 from trade.entry.win_prior import setup_win_prior
-from engine.risk.risk.risk_engine import RiskContext, RiskEngine
+from trade.risk.risk_engine import RiskContext, RiskEngine
 from trade.execute.base import OrderRequest, OrderSide
 from engine.time_utils import KST as _KST
 # P4 Slice-2 (2026-07-07) — scenario 좌표 경유 백테("one path, two clocks"). 라이브 scenario 순수
@@ -80,7 +80,7 @@ from trade.strategy.scenario.types import (
     RUNAWAY,
     WATCH,
 )
-import engine.risk.risk.kill_switch as _kill_switch_module
+import trade.risk.kill_switch as _kill_switch_module
 import engine.decide.signal.score_funnel as _score_funnel_module
 from trade.strategy.engines.al_brooks_second_entry_signal import AlBrooksSecondEntryEngine
 from engine.decide.signal.alt_gate import evaluate_alt_gate

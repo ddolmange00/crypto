@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_risk_reducer_has_no_execution_import():
     """역방향 엣지 제거: event_position_reducer 는 engine.execute.execution 을 import 하지 않는다."""
-    tree = ast.parse((ROOT / "engine" / "risk" / "risk" / "event_position_reducer.py").read_text())
+    tree = ast.parse((ROOT / "trade" / "risk" / "event_position_reducer.py").read_text())
     offenders = []
     for n in ast.walk(tree):
         if isinstance(n, ast.ImportFrom) and n.module and "engine.execute.execution" in n.module:
@@ -29,7 +29,7 @@ def test_executor_lives_in_execution_and_imports_result_from_risk():
     """실행 executor 는 Execution 층, ReduceResult 는 Risk 에서 import(정방향)."""
     from engine.execute.execution.event_reduce_executor import execute_position_reduce  # noqa: F401
     src = (ROOT / "engine" / "execute" / "execution" / "event_reduce_executor.py").read_text()
-    assert "from engine.risk.risk.event_position_reducer import ReduceResult" in src
+    assert "from trade.risk.event_position_reducer import ReduceResult" in src
 
 
 def test_bot_loops_injects_executor():
@@ -42,7 +42,7 @@ def test_bot_loops_injects_executor():
 
 def test_reduce_qty_decided_in_risk_not_executor():
     """reduce_qty(=original_qty*reduce_pct round)는 Risk 가 결정 — executor 는 재계산/재라운딩 금지(이중라운딩 방지)."""
-    risk_src = (ROOT / "engine" / "risk" / "risk" / "event_position_reducer.py").read_text()
+    risk_src = (ROOT / "trade" / "risk" / "event_position_reducer.py").read_text()
     exe_src = (ROOT / "engine" / "execute" / "execution" / "event_reduce_executor.py").read_text()
     assert "reduce_qty = round(original_qty * reduce_pct, 8)" in risk_src
     assert "reduce_qty = round(" not in exe_src  # executor 는 reduce_qty 를 받기만 함

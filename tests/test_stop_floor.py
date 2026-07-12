@@ -220,7 +220,7 @@ def _executor_ctx(tmp_path, journal):
     from config.settings import Settings
     from trade.entry.executor import Executor
     from engine.execute.execution.paper_broker import PaperBroker
-    from engine.risk.risk.risk_engine import RiskContext, RiskEngine
+    from trade.risk.risk_engine import RiskContext, RiskEngine
     settings = Settings(paper_order_log=tmp_path / "o.jsonl").validate()
     broker = PaperBroker(settings)
     ex = Executor(settings, broker, RiskEngine(settings), journal=journal)

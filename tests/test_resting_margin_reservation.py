@@ -33,7 +33,7 @@ from engine.execute.execution.maker_order_registry import (
 )
 from engine.execute.execution.paper_broker import PaperBroker
 from engine.execute.execution.pending_maker_lifecycle import run_pending_maker_cancel_pass
-from engine.risk.risk.risk_engine import RiskContext, RiskEngine, pending_resting_margin
+from trade.risk.risk_engine import RiskContext, RiskEngine, pending_resting_margin
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────

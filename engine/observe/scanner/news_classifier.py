@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
-from engine.risk.risk.news_sentiment_gate import classify_headline
+from trade.risk.news_sentiment_gate import classify_headline
 
 # 호재/악재 방향 키워드 — social_monitor_client._classify_headline 에서 *이식*(SSOT 수렴).
 # S2 에서 social_monitor_client 가 본 코어를 사용하도록 전환(중복 제거). 포팅 충실성 = byte-identical.

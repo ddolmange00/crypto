@@ -152,7 +152,7 @@ class StablecoinMonitor:
         if report is None or not report.should_trigger_kill:
             return report
 
-        from engine.risk.risk.kill_switch import set_kill
+        from trade.risk.kill_switch import set_kill
         mode = "all_block" if report.severity == "critical" else "entry_only"
         set_kill(active=True, reason=report.trigger_reason, mode=mode)
         logger.warning(

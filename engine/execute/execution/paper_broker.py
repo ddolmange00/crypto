@@ -39,7 +39,7 @@ from trade.execute.base import (
     sl_mutation_lock_enabled,
 )
 from trade.entry.trade_style_policy import coerce_to_valid_style
-from engine.risk.risk.liquidation_gate import (
+from trade.risk.liquidation_gate import (
     check_blended_addon_liquidation_buffer,
     leg2_rearm_revalidation_enabled,
 )
@@ -563,7 +563,7 @@ class PaperBroker(Broker):
         # 검수보완 ⑦: kill_switch 진입차단 중이면 resting 체결 보류(submit 후 kill 트립 → 신규진입 방지,
         # 정책3 — risk gate evaluate_order 와 동일 조건). 체결만 보류, resting 은 유지(해제 후 재평가).
         try:
-            from engine.risk.risk.kill_switch import should_block_entry
+            from trade.risk.kill_switch import should_block_entry
             if should_block_entry():
                 return []
         except Exception:  # noqa: BLE001 — kill 조회 실패는 보수적으로 체결 진행 안 함

@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from typing import Awaitable, Callable, Dict, Optional
 
 from trade.entry.executor import ExecutionReport, Executor
-from engine.risk.risk.risk_engine import RiskContext
+from trade.risk.risk_engine import RiskContext
 from trade.strategy.engines.tier1_funding_cliff import (
     MarkPriceEvent,
     Tier1FundingCliffSignal,

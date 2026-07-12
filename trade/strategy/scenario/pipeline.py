@@ -369,7 +369,7 @@ def handle_scenario_fire_post_fill(
 
     try:
         if check_freq_kill_fn is None:
-            from engine.risk.risk.kill_switch import check_freq_kill as check_freq_kill_fn
+            from trade.risk.kill_switch import check_freq_kill as check_freq_kill_fn
         check_freq_kill_fn(signal.symbol, "BUY" if signal.side == "long" else "SELL")
         fire_context.increment_execution_count()
         fire_context.upsert_position_state(signal)

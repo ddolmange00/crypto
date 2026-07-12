@@ -39,7 +39,7 @@ from trade.learn.mfe_path_observer import (  # IMP-356: MFE-path 관측(순수 �
     mfe_path_observer_enabled,
     record_mfe_path_point,
 )
-from engine.risk.risk.kill_switch import should_block_exit, protective_exit_carveout_enabled
+from trade.risk.kill_switch import should_block_exit, protective_exit_carveout_enabled
 from engine.time_utils import KST
 from config.settings import PROJECT_ROOT, Settings  # 경로 SSOT (DATA_LAYER_AUDIT §5-B/§5-D-2)
 

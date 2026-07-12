@@ -16,7 +16,7 @@ from trade.execute.base import OrderRequest, OrderSide, TradeStyle
 from engine.execute.execution.paper_broker import PaperBroker
 from trade.manage.position_monitor import PositionMonitor
 from trade.execute.price_divergence import build_divergence_state
-from engine.risk.risk.risk_engine import RiskEngine
+from trade.risk.risk_engine import RiskEngine
 
 
 def _settings(tmp_path: Path) -> Settings:

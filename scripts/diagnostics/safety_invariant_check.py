@@ -141,7 +141,7 @@ def scan_file(path: Path, root: Path = ROOT) -> List[Issue]:
                     stripped,
                 )
             )
-        if rel_path.startswith(("engine/execute/execution/", "engine/risk/risk/", "engine/learn/ai_native/")) and ROUND_ORDER_RE.search(line):
+        if rel_path.startswith(("engine/execute/execution/", "trade/risk/", "engine/learn/ai_native/")) and ROUND_ORDER_RE.search(line):
             issues.append(
                 Issue(
                     rel_path,
@@ -251,9 +251,9 @@ def format_text(issues: Sequence[Dict[str, object]]) -> str:
 # 정책3 기계화 (2026-07-02): kill_switch 게이트가 주문/청산 경로에서 배선 해제되면 error.
 # 의미적 약화(예: 무조건 False 반환)는 정적으로 못 잡는다 — review_stack 검수 도메인.
 KILL_SWITCH_GATE_ANCHORS = (
-    ("engine/risk/risk/kill_switch.py", "def should_block_entry"),
-    ("engine/risk/risk/kill_switch.py", "def should_block_exit"),
-    ("engine/risk/risk/risk_engine.py", "should_block_entry"),
+    ("trade/risk/kill_switch.py", "def should_block_entry"),
+    ("trade/risk/kill_switch.py", "def should_block_exit"),
+    ("trade/risk/risk_engine.py", "should_block_entry"),
     ("trade/manage/position_monitor.py", "should_block_exit"),
 )
 
@@ -326,7 +326,7 @@ def scan_text_line(path: Path, line_no: int, line: str) -> List[Issue]:
                 stripped,
             )
         )
-    if rel_path.startswith(("engine/execute/execution/", "engine/risk/risk/", "engine/learn/ai_native/")) and ROUND_ORDER_RE.search(line):
+    if rel_path.startswith(("engine/execute/execution/", "trade/risk/", "engine/learn/ai_native/")) and ROUND_ORDER_RE.search(line):
         issues.append(
             Issue(
                 rel_path,

@@ -96,7 +96,7 @@ def _run_scan_once_impl() -> Optional[str]:
 
     # freq_kill 데큐 prune — 거래가 없어도 윈도우 만료 시 자동 해제.
     try:
-        from engine.risk.risk.kill_switch import prune_freq_kill
+        from trade.risk.kill_switch import prune_freq_kill
         prune_freq_kill()
     except Exception:  # noqa: BLE001
         pass
@@ -154,7 +154,7 @@ def _run_scan_once_impl() -> Optional[str]:
     # 케이스는 이미 위에서 return(통합 게이트화=enforce 는 별도 작업, 그땐 이 컴퓨트를 게이트 앞으로). fail-soft.
     try:
         from engine.observe.analysis.tradeability import compute_tradeability
-        from engine.risk.risk.kill_switch import should_block_entry as _ks_block
+        from trade.risk.kill_switch import should_block_entry as _ks_block
         _trd = compute_tradeability(
             bias_verdict=daily_bias_verdict,
             session_permission=getattr(session, "entry_permission", None),
@@ -188,7 +188,7 @@ def _run_scan_once_impl() -> Optional[str]:
         Day15mSignalEngine,
     )
     from engine.decide.signal.multi_tf_confluence import combine_multi_tf_signals
-    from engine.risk.risk.risk_engine import RiskContext
+    from trade.risk.risk_engine import RiskContext
     from engine.infra.backtest.engine_presets import resolve_preset, ALWAYS_ON_META
 
     # AlBrooks 2차 진입 메타 엔진 — _state에 싱글톤으로 보관하여 stop-out 상태 유지
@@ -389,7 +389,7 @@ def _run_scan_once_impl() -> Optional[str]:
     # correlation_guard.get_correlation() 가 동적 ρ 우선 사용 → ETH-SOL 같은
     # 정적 ρ 0.82 페어가 실시간 시장 상황 따라 통과/차단 결정되도록 변경.
     try:
-        from engine.risk.risk import rolling_correlation as _rc
+        from trade.risk import rolling_correlation as _rc
         if _rc.is_dynamic_enabled():
             for _snap in snapshots:
                 _rc.update_closes(_snap.symbol, getattr(_snap, "candles_1d", ()))
@@ -907,7 +907,7 @@ def _run_scan_once_impl() -> Optional[str]:
                 )
             continue
 
-        from engine.risk.risk.risk_engine import RiskContext
+        from trade.risk.risk_engine import RiskContext
         ctx_update = risk_engine.get_risk_context_update() if risk_engine is not None else {}
         # IMP-364: portfolio heat 정확 계산 위해 전 오픈 포지션 mark 를 _last_snapshots
         # 캐시로 채움 (후보 mark 만 넣으면 기존 포지션 heat 누락 → cap 우회).

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from engine.risk.risk.entry_danger_guard import (
+from trade.risk.entry_danger_guard import (
     entry_danger_block_reason,
     is_ws_scalp_event_guard_enabled,
 )

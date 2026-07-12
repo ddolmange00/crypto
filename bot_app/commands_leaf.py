@@ -254,7 +254,7 @@ def handle_bias(_msg: dict) -> str:
 
 def handle_kill(_msg: dict) -> str:
     """킬스위치 발동 (신규진입 차단, 청산 허용)."""
-    from engine.risk.risk.kill_switch import set_kill, is_kill_active, format_kill_status
+    from trade.risk.kill_switch import set_kill, is_kill_active, format_kill_status
     if is_kill_active():
         label = format_kill_status(short=False)
         return f"⛔ 현재 킬스위치 활성: {label}\n/killoff 로 해제"
@@ -263,12 +263,12 @@ def handle_kill(_msg: dict) -> str:
 
 def handle_killoff(_msg: dict) -> str:
     """킬스위치 해제."""
-    from engine.risk.risk.kill_switch import reset_kill
+    from trade.risk.kill_switch import reset_kill
     reset_kill(reason="Telegram /killoff")
     return "✅ 킬스위치 해제됨 — 정상 매매 재개"
 
 def handle_killall(_msg: dict) -> str:
     """전면차단 — 진입+청산 모두 차단."""
-    from engine.risk.risk.kill_switch import set_kill
+    from trade.risk.kill_switch import set_kill
     set_kill(True, reason="Telegram /killall", mode="all_block")
     return "🚨 <b>전면차단 (ALL_BLOCK)</b> — 진입+청산 모두 차단\n/killoff 로 해제"

@@ -74,8 +74,8 @@ def test_smoke_import_signal_engines():
 
 def test_smoke_import_risk_modules():
     """risk_engine + kill_switch import."""
-    from engine.risk.risk.risk_engine import RiskEngine, RiskContext
-    from engine.risk.risk.kill_switch import is_kill_active, should_block_entry
+    from trade.risk.risk_engine import RiskEngine, RiskContext
+    from trade.risk.kill_switch import is_kill_active, should_block_entry
     assert callable(is_kill_active)
     assert callable(should_block_entry)
 

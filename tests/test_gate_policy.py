@@ -167,7 +167,7 @@ def _executor_and_context(tmp_path):
     from config.settings import Settings
     from trade.entry.executor import Executor
     from engine.execute.execution.paper_broker import PaperBroker
-    from engine.risk.risk.risk_engine import RiskContext, RiskEngine
+    from trade.risk.risk_engine import RiskContext, RiskEngine
     settings = Settings(paper_order_log=tmp_path / "orders.jsonl").validate()
     broker = PaperBroker(settings)
     executor = Executor(settings, broker, RiskEngine(settings))

@@ -9,7 +9,7 @@
 
 from config.settings import Settings
 from trade.execute.base import OrderRequest, OrderSide, Position, PositionSide
-from engine.risk.risk.risk_engine import (
+from trade.risk.risk_engine import (
     RiskContext,
     RiskEngine,
     compute_used_margin,

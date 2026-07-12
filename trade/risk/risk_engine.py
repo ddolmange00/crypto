@@ -10,14 +10,14 @@ from typing import Dict, List, Optional, Tuple
 
 from config.settings import Settings
 from trade.execute.base import OrderRequest, OrderSide, Position, PositionSide
-from engine.risk.risk.kill_switch import (
+from trade.risk.kill_switch import (
     KillSwitch,
     should_block_entry,
     should_block_exit,
     protective_exit_carveout_enabled,
     format_kill_status,
 )
-from engine.risk.risk.liquidation_gate import (
+from trade.risk.liquidation_gate import (
     check_blended_addon_liquidation_buffer,
     check_sl_liquidation_buffer,
 )
@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 # D8 (AB-0027): regime risk-OFF 시 한도 타이트닝(tighten-only). import 실패 → identity(정적값).
 try:
-    from engine.risk.risk.regime_limits import (
+    from trade.risk.regime_limits import (
         resolve_concurrent_cap as _d8_concurrent_cap,
         resolve_single_symbol_pct as _d8_single_symbol_pct,
     )
@@ -463,7 +463,7 @@ class RiskEngine:
             # YAML cell 의 correlation_block_rho (BTC 0.85~0.90 / small_alt 0.65~0.70)
             # 사용 — 정적 0.80 단일 임계 대신 신규 진입 심볼의 tier 기준.
             try:
-                from engine.risk.risk.correlation_guard import is_correlated_entry_blocked
+                from trade.risk.correlation_guard import is_correlated_entry_blocked
                 from trade.entry.threshold_resolver import resolve as _rt
                 _th_corr = _rt(
                     request.symbol,

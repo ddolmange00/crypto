@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 import config.settings as settings_module
-import engine.risk.risk.kill_switch as ks_module
+import trade.risk.kill_switch as ks_module
 
 
 @pytest.fixture(autouse=True)
@@ -47,7 +47,7 @@ def _isolate_live_dd_active_monitor():
     한 테스트가 register_active_monitor(mon) 후 리셋을 잊으면 이후 테스트의 executor 사이징
     경로(get_current_dd_pct)가 stale monitor 의 dd 를 읽어 오염된다 — kill_switch 격리와 동일 위생.
     """
-    from engine.risk.risk.live_drawdown_monitor import register_active_monitor
+    from trade.risk.live_drawdown_monitor import register_active_monitor
     yield
     register_active_monitor(None)
 

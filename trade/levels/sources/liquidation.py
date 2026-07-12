@@ -3,7 +3,7 @@
 입력      → symbol · mark_price · open_interest(유효성 게이트) · funding_rate.
 알고리즘  → A계열 전방 투영(research Track B 주제3): 레버리지 버킷 L∈{5,10,25,50,100,125} 별로
              long 청산가·short 청산가 산출. ⚠️ 청산가 수식은 research 의 근사(P×(1∓1/L))가 아니라
-             프로젝트 SSOT `engine.risk.risk.liquidation_gate.estimate_isolated_liquidation_price`
+             프로젝트 SSOT `trade.risk.liquidation_gate.estimate_isolated_liquidation_price`
              (Binance 격리 one-way 닫힌형: long=P(1−1/L)/(1−mmr), short=P(1+1/L)/(1+mmr))을 *재사용*
              한다(0-A — 재정의 금지, risk 게이트와 단일 SSOT). mmr = 심볼별 실측표
              `config.settings.LIQ_GATE_MMR_BY_SYMBOL_DEFAULT` 재사용(미지 심볼 = 보수 폴백 _FALLBACK_MMR).
@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from typing import List, Optional
 
 from config.settings import LIQ_GATE_MMR_BY_SYMBOL_DEFAULT
-from engine.risk.risk.liquidation_gate import estimate_isolated_liquidation_price
+from trade.risk.liquidation_gate import estimate_isolated_liquidation_price
 
 # ── 파라미터: 미검증 prior — B계열 실측 확보 전까지 load-bearing 금지(0-A). ──
 # 레버리지 버킷(research A계열 표준). 버킷별 가중 = 균등(1.0) 가정 = 미검증(실 leverage 분포 비공개).

@@ -115,7 +115,7 @@ from datetime import datetime as _dt, timezone as _tz
 from trade.execute.base import (
     OrderFill, OrderRequest, OrderResult, OrderStatus, PositionSide,
 )
-from engine.risk.risk.risk_engine import RiskDecision
+from trade.risk.risk_engine import RiskDecision
 
 
 @_dc

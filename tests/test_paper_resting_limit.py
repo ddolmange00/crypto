@@ -175,7 +175,7 @@ def test_orphan_blocked_opposite_side(tmp_path, monkeypatch):
 # ── kill 게이트 (검수 ⑦) ────────────────────────────────────────
 def test_kill_switch_blocks_simulate(tmp_path, monkeypatch):
     monkeypatch.setenv("CRYPTO_PAPER_RESTING_SIM_ENABLED", "1")
-    monkeypatch.setattr("engine.risk.risk.kill_switch.should_block_entry", lambda: True)
+    monkeypatch.setattr("trade.risk.kill_switch.should_block_entry", lambda: True)
     b = _broker(tmp_path)
     _open_parent(b)
     b.submit_order(_limit(OrderSide.BUY, 98.0), 100.0)

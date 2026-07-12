@@ -647,8 +647,8 @@ def test_route_fast_path_killswitch_blocks(monkeypatch):
     with bot_state._state_lock:
         bot_state._state.broker = None
         bot_state._state.daily_bias_verdict = None
-    import engine.risk.risk.entry_danger_guard as edg
-    import engine.risk.risk.kill_switch as ks
+    import trade.risk.entry_danger_guard as edg
+    import trade.risk.kill_switch as ks
     monkeypatch.setattr(edg, "is_ws_scalp_event_guard_enabled", lambda: False)
     monkeypatch.setattr(ks, "should_block_entry", lambda: True)
     try:

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.risk.risk.drawdown_damper import (
+from trade.risk.drawdown_damper import (
     DEFAULT_SCHEDULE,
     dd_taper_enabled,
     get_dd_factor,

@@ -145,7 +145,7 @@ def test_backtest_isolates_live_kill_switch(monkeypatch):
     """라이브 kill(entry_only)이 active 여도 백테 진입은 차단되지 않고, 백테가 라이브 kill
     파일을 읽지도(전멸 오염) 쓰지도 않음. conftest 가 _KILL_PATH 를 per-test tmp 로 격리해둔
     상태에서 그 파일에 active kill 을 세운 뒤 검증."""
-    from engine.risk.risk.kill_switch import set_kill, should_block_entry
+    from trade.risk.kill_switch import set_kill, should_block_entry
 
     set_kill(active=True, reason="live kill — must NOT affect backtest", mode="entry_only")
     assert should_block_entry() is True   # 실행 전 라이브 kill active 확인
@@ -166,7 +166,7 @@ def test_backtest_isolates_live_kill_switch(monkeypatch):
 
 
 def _kill_switch_path() -> str:
-    import engine.risk.risk.kill_switch as ks
+    import trade.risk.kill_switch as ks
     return ks._KILL_PATH
 
 

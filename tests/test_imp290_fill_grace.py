@@ -17,7 +17,7 @@ from trade.execute.base import (
 )
 from engine.execute.execution.paper_broker import PaperBroker
 from trade.manage.position_monitor import PositionMonitor
-from engine.risk.risk.risk_engine import RiskEngine
+from trade.risk.risk_engine import RiskEngine
 
 
 @pytest.fixture(autouse=True)

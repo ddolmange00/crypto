@@ -234,7 +234,7 @@ def test_executor_logs_shadow_without_touching_exchange_or_registry(tmp_path, mo
     from config.settings import Settings
     from trade.entry.executor import Executor
     from engine.execute.execution.paper_broker import PaperBroker
-    from engine.risk.risk.risk_engine import RiskContext, RiskEngine
+    from trade.risk.risk_engine import RiskContext, RiskEngine
     from engine.observe.scanner.market_data import MarketSnapshot
     from trade.strategy.engines.trend_pullback import TradeSignal
 

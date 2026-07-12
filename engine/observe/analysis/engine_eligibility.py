@@ -9,7 +9,7 @@
   손실 sink(§2-2):  LSR×funding_neg −0.599R(n9) · FearGreed×* 전부 −EV(포켓 0).
 
 ## 왜 Kelly 위/앞단의 *별도* 층인가 (2-1 Kelly audit, 중복 아님)
-Kelly(``engine/risk/risk/kelly_sizing.py``, executor:1197)는 per-engine net-R 로 음수 엣지 엔진을 차단
+Kelly(``trade/entry/kelly_sizing.py``, executor:1197)는 per-engine net-R 로 음수 엣지 엔진을 차단
 (full_kelly≤0 → risk_pct=0)하지만 세 가지 한계가 있다:
   (a) **글로벌·조건-blind** — 엔진 전체 net-R 로만 판단 → LSR 글로벌 −0.264R 이면 LSR 을 *통째로*
       죽여 +EV 인 ``LSR×funding_flat`` 포켓까지 사살한다. 본 층은 그 포켓을 *보존*한다.

@@ -9,7 +9,7 @@ from __future__ import annotations
 from uuid import uuid4
 
 from trade.execute.base import Broker, OrderRequest, OrderResult, OrderStatus, PositionSide
-from engine.risk.risk.risk_engine import RiskContext, RiskEngine
+from trade.risk.risk_engine import RiskContext, RiskEngine
 
 
 def build_risk_context(

@@ -21,7 +21,7 @@ from trade.execute.base import (
     Position,
     PositionSide,
 )
-from engine.risk.risk.event_position_reducer import EventPositionReducer as _EPR, ReduceResult
+from trade.risk.event_position_reducer import EventPositionReducer as _EPR, ReduceResult
 from engine.execute.execution.event_reduce_executor import execute_position_reduce
 
 
@@ -396,8 +396,8 @@ class TestEventReducerRealBroker:
         monkeypatch.setenv("CRYPTO_EVENT_REDUCE_PCT", "0.5")
         monkeypatch.setenv("CRYPTO_EVENT_REDUCE_MIN_IMPACT", "4")
         from trade.execute.base import OrderRequest
-        from engine.risk.risk.risk_engine import RiskEngine
-        import engine.risk.risk.risk_engine as re_mod
+        from trade.risk.risk_engine import RiskEngine
+        import trade.risk.risk_engine as re_mod
 
         # disk 킬스위치 의존성 제거 — 결정적 테스트 (in-memory KillSwitch 는 기본 untripped).
         monkeypatch.setattr(re_mod, "should_block_exit", lambda: False)

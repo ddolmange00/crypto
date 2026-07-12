@@ -188,7 +188,7 @@ def evaluate_news_triggers(
     Returns:
         중복 제외 high-severity 트리거 리스트(impact 내림차순).
     """
-    from engine.risk.risk.news_sentiment_gate import classify_headline
+    from trade.risk.news_sentiment_gate import classify_headline
 
     if now_ts is None:
         now_ts = time.time()

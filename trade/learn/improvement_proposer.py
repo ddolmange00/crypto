@@ -67,7 +67,7 @@ def _from_loss_streak(anomaly: Anomaly) -> Improvement:
         rationale=f"loss_streak={ev.get('max_streak')} ({ev.get('start_ts')} ~ {ev.get('end_ts')})",
         direction=(
             "STOCKBOT_V2 의 risk_governor 패턴 (연속 3 손절 → 60분 cooldown) 이식 검토. "
-            "기존 engine/risk/risk/risk_engine.py 에 session-aware multiplier 추가"
+            "기존 trade/risk/risk_engine.py 에 session-aware multiplier 추가"
         ),
         expected_effect="losing streak 시 자동 사이즈 축소로 drawdown 가속 차단",
         phase="Phase 5",

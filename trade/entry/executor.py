@@ -42,7 +42,7 @@ from trade.execute.entry_pipeline import (
     run_entry_gate_stages,
 )
 from trade.execute.maker_entry import maker_entry_enabled  # IMP-223B Slice2
-from engine.risk.risk.duplicate_position_guard import (
+from trade.risk.duplicate_position_guard import (
     is_duplicate_entry,
     is_duplicate_guard_enabled,
 )
@@ -53,7 +53,7 @@ from trade.entry.kelly_sizing import (
     kelly_max_pct,
 )
 from trade.entry.leverage_policy import resolve_leverage
-from engine.risk.risk.risk_engine import (
+from trade.risk.risk_engine import (
     RiskContext,
     RiskDecision,
     RiskEngine,
@@ -1516,7 +1516,7 @@ class Executor:
         fail-open(예외=무감점). penalty 값 SSOT = score_funnel.quality_penalty.
         """
         try:
-            from engine.risk.risk.regime_engine_gate import evaluate_regime_fit as _rfit
+            from trade.risk.regime_engine_gate import evaluate_regime_fit as _rfit
             _fit = _rfit(snapshot, getattr(signal, "engine_name", ""))
             # R9(2026-06-23): suppress ⟹ enabled ⟹ should_block (off 면 suppress=False=무감점).
             if _fit.suppress:
@@ -2169,13 +2169,13 @@ class Executor:
         # IMP-066/P3-⑤: Drawdown Damper(streak) min LiveDrawdownMonitor dd (G22 이중감쇠 방지 보존).
         damper_factor = 1.0
         try:
-            from engine.risk.risk.drawdown_damper import get_size_multiplier
+            from trade.risk.drawdown_damper import get_size_multiplier
             damper_factor = get_size_multiplier(int(getattr(context, "consecutive_losses", 0)))
         except Exception:  # noqa: BLE001
             damper_factor = 1.0
         try:
-            from engine.risk.risk.drawdown_damper import get_dd_factor
-            from engine.risk.risk.live_drawdown_monitor import get_current_dd_pct
+            from trade.risk.drawdown_damper import get_dd_factor
+            from trade.risk.live_drawdown_monitor import get_current_dd_pct
             damper_factor = min(damper_factor, get_dd_factor(get_current_dd_pct()))
         except Exception as _dd_exc:  # noqa: BLE001 — DD taper 실패는 streak damper 유지(fail-open)
             logger.debug("dd_taper factor eval failed: %s", _dd_exc)
@@ -2183,7 +2183,7 @@ class Executor:
         # D5 (AB-0027): vol-targeting — vol_state 이산 리스크예산 배수(downside-only). journal 보존.
         vol_target_factor = 1.0
         try:
-            from engine.risk.risk.vol_target_sizing import (
+            from trade.risk.vol_target_sizing import (
                 get_vol_target_factor as _vt_factor,
                 vol_target_sizing_enabled as _vt_enabled,
             )

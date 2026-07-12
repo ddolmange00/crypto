@@ -20,7 +20,7 @@ def _mk_signal(side="long", entry=50000.0, sl=49000.0):
 
 
 def _mk_ctx(equity=10000.0):
-    from engine.risk.risk.risk_engine import RiskContext
+    from trade.risk.risk_engine import RiskContext
     return RiskContext(equity=equity, open_positions={}, mark_prices={})
 
 

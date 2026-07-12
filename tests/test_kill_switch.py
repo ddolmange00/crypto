@@ -10,8 +10,8 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import engine.risk.risk.kill_switch as ks_module
-from engine.risk.risk.kill_switch import (
+import trade.risk.kill_switch as ks_module
+from trade.risk.kill_switch import (
     KillMode,
     KillSwitch,
     check_freq_kill,

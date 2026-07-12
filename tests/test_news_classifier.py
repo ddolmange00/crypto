@@ -7,7 +7,7 @@ from engine.observe.scanner.news_classifier import (
     NewsAssessment, assess_headline, assess_batch, _classify_direction,
 )
 from engine.observe.scanner import social_monitor_client as smc
-from engine.risk.risk.news_sentiment_gate import classify_headline
+from trade.risk.news_sentiment_gate import classify_headline
 
 
 # ── 직교 3축 분리 (FP 근본해소) ────────────────────────────────────────────

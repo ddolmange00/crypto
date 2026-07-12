@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.risk.risk.regime_limits import resolve_concurrent_cap, resolve_single_symbol_pct
+from trade.risk.regime_limits import resolve_concurrent_cap, resolve_single_symbol_pct
 
 
 @pytest.fixture(autouse=True)

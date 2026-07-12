@@ -14,9 +14,9 @@ from pathlib import Path
 
 from config.settings import Settings
 from trade.execute.base import OrderRequest, OrderSide, Position, PositionSide
-import engine.risk.risk.kill_switch as ks_module
-from engine.risk.risk.kill_switch import should_block_entry, should_block_exit, set_kill
-from engine.risk.risk.risk_engine import RiskContext, RiskEngine
+import trade.risk.kill_switch as ks_module
+from trade.risk.kill_switch import should_block_entry, should_block_exit, set_kill
+from trade.risk.risk_engine import RiskContext, RiskEngine
 
 
 def _patch_kill_path(monkeypatch, tmp_path: Path) -> Path:

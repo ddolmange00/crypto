@@ -18,7 +18,7 @@ opt-in provider = **Groq `llama-3.3-70b-versatile`** (`--provider groq`):
 
 사용:
     python3 scripts/independent_review.py --diff                                  # 로컬 deepseek-r1 (기본)
-    python3 scripts/independent_review.py engine/risk/risk/risk_engine.py --focus order-path
+    python3 scripts/independent_review.py trade/risk/risk_engine.py --focus order-path
     python3 scripts/independent_review.py f1.py --provider groq --context "비민감 IMP-XXX"  # 외부(승인필요)
 
 환경변수:

@@ -89,7 +89,7 @@ def _fee_drop_floor() -> float:
     return _env_float("CRYPTO_GATE_FEE_DROP_FLOOR", 0.62)
 
 
-# ── fee_edge 게이트 config + breakeven (E3, 2026-07-12: 구 engine/risk/risk/fee_edge_gate.py 흡수) ──
+# ── fee_edge 게이트 config + breakeven (E3, 2026-07-12: 구 fee_edge_gate.py(구 risk 층) 흡수) ──
 # fee_edge 를 별도 게이트에서 EV 축(entry_quality_score.cost_r)으로 통합. 토글·상한·손익분기 승률
 # 산출을 gate_policy(fee_edge 분류 SSOT)로 이주. breakeven_wr=(1+cost_r)/(rr+1) == 구 (risk+cost)/
 # (reward+risk) 동일량(research §C). 임계(0.55/0.62)·SHADOW/DROP 라우팅은 classify_fee_edge 불변.

@@ -294,7 +294,7 @@ class ExchangeIncidentMonitor:
             ann_reason = self.check_announcements(announcement_texts)
 
         if report.should_trigger_kill or ann_reason:
-            from engine.risk.risk.kill_switch import set_kill
+            from trade.risk.kill_switch import set_kill
             # 공지가 발견되면 무조건 critical (all_block)
             if ann_reason:
                 mode = "all_block"
@@ -329,7 +329,7 @@ class ExchangeIncidentMonitor:
             return
         if self._consecutive_ok < _recover_ok_ticks():
             return
-        from engine.risk.risk.kill_switch import get_kill_info, is_kill_active, reset_kill_if_reason
+        from trade.risk.kill_switch import get_kill_info, is_kill_active, reset_kill_if_reason
         if not is_kill_active():
             return
         info = get_kill_info()

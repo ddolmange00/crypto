@@ -5,7 +5,7 @@ from trade.execute.entry_reprice import REPRICE_OK, RepriceResult
 from trade.entry import executor as executor_module
 from trade.entry.executor import ExecutionReport, Executor
 from engine.execute.execution.paper_broker import PaperBroker
-from engine.risk.risk.risk_engine import RiskContext, RiskEngine
+from trade.risk.risk_engine import RiskContext, RiskEngine
 from trade.entry.grade import GradeDecision
 from trade.strategy.engines.trend_pullback import TradeSignal
 
@@ -602,7 +602,7 @@ def test_score_penalty_clamps_at_zero(monkeypatch, tmp_path):
 # ── S4d: regime_engine_gate binary suppress → score_penalty 강등 ──
 def test_regime_engine_suppress_returns_penalty_not_block(monkeypatch, tmp_path):
     """[S4d] regime_engine suppress → (penalty>0, reason) 반환(ExecutionReport block 아님). off→(0,"")."""
-    import engine.risk.risk.regime_engine_gate as reg
+    import trade.risk.regime_engine_gate as reg
     settings = Settings(paper_positions_path=tmp_path / "p.json", paper_order_log=tmp_path / "o.jsonl").validate()
     executor = Executor(settings, PaperBroker(settings), RiskEngine(settings))
     fit = types.SimpleNamespace(suppress=True, reason="trend_engine+range", engine_class="trend",
@@ -641,7 +641,7 @@ def test_regime_engine_stage_closure_e2e(monkeypatch, tmp_path):
     """[S4d e2e] real _regime_engine_stage 클로저(우회 아님): evaluate_regime_fit suppress →
     state.gate_penalty 누적(+=) + funnel 'penalty' 기록 + journal 'regime_engine_penalty'(signal_blocked 아님).
     deep-review cov-regime-engine-stage-closure: autouse 픽스처가 게이트 OFF 라 실클로저 미커버였던 갭."""
-    import engine.risk.risk.regime_engine_gate as reg
+    import trade.risk.regime_engine_gate as reg
     import engine.decide.signal.score_funnel as sf
     from trade.execute.entry_pipeline import InitialEntryGateState
     from engine.decide.signal.score_funnel import aggregate_funnel, quality_penalty

@@ -30,7 +30,7 @@ class ScopeRule:
 SCOPE_RULES: Sequence[ScopeRule] = (
     ScopeRule("signal", ("engine/decide/signal/",), suffixes=(".py",)),
     ScopeRule("analysis", ("engine/observe/analysis/",), suffixes=(".py",)),
-    ScopeRule("risk", ("engine/risk/risk/",), suffixes=(".py",)),
+    ScopeRule("risk", ("trade/risk/",), suffixes=(".py",)),
     ScopeRule("execution", ("engine/execute/execution/",), suffixes=(".py",)),
     ScopeRule("llm", ("engine/learn/ai_native/",), suffixes=(".py",)),
     ScopeRule("scanner", ("engine/observe/scanner/", "engine/infra/ws/"), suffixes=(".py",)),

@@ -1,6 +1,6 @@
 """trade/levels/targets.py — TP/청산깊이 계층: tp_policy + exit_depth 통합 (Wave1 S5 2026-07-11).
 
-구 `engine/risk/risk/tp_policy.py` + `engine/observe/analysis/exit_depth.py` 에서
+구 `tp_policy.py`(구 risk 층) + `engine/observe/analysis/exit_depth.py` 에서
 **로직 무변경 이동**(도리 B — 구파일 2종 삭제). 함수 시그니처·수식·임계·분기 전량 보존.
 
 ⚠️ H-1 (research §0 CONFIRMED): tp_policy 의 **라이브 소비자는 백테 simulator 뿐**이다.

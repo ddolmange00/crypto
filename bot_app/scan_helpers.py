@@ -358,7 +358,7 @@ def _evaluate_news_entry_gate(
     반환 (blocked: bool, reason: str). reason="" 이면 통과.
     """
     try:
-        from engine.risk.risk.news_sentiment_gate import get_default_gate
+        from trade.risk.news_sentiment_gate import get_default_gate
         blocked, event = get_default_gate().should_block_entry(
             now_ts=now_ts,
             symbol=getattr(signal, "symbol", None),
@@ -431,7 +431,7 @@ def _ingest_news_gate_events_from_snapshots(snapshots: List[Any]) -> int:
 
     [도리#6] enable 토글 폐기 — 항상 ingest(fire-시점 news 게이트의 데이터 선행조건)."""
     try:
-        from engine.risk.risk.news_sentiment_gate import ingest_social_events
+        from trade.risk.news_sentiment_gate import ingest_social_events
         social_events: List[dict] = []
         for snapshot in snapshots:
             social_events.extend(list(getattr(snapshot, "social_events", ()) or ()))
@@ -581,7 +581,7 @@ def _maybe_scenario_pass(snapshots: List[Any], settings: Any, *, bias: Any = Non
         # *돌아왔을 때* MARKET 진입(born_pct 97% 근본치료 = 끝물 추격 아님).
         # ⚠️ executor.execute_signal **full-gate 경유**(kill/duplicate/fee_edge/SEQ/risk) — risk_submit
         # 직행 금지. broker=paper/binance_virtual(mainnet 누수 0).
-        from engine.risk.risk.risk_engine import RiskContext as _RC
+        from trade.risk.risk_engine import RiskContext as _RC
         from trade.strategy.scenario.pipeline import run_scenario_runtime_pass
 
         def _increment_scenario_execution_count():

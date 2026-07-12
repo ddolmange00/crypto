@@ -1,6 +1,6 @@
 """P0 Fee-adjusted 손익분기 승률 게이트 — E3(2026-07-12) cost_R EV 축 재배선 후 검증.
 
-구 engine/risk/risk/fee_edge_gate.py(별도 게이트)는 삭제되고 EV 축(entry_quality_score.cost_r)
+구 fee_edge_gate.py(구 risk 층 별도 게이트)는 삭제되고 EV 축(entry_quality_score.cost_r)
 으로 통합됐다. 판정량 `breakeven_wr=(1+cost_r)/(rr+1)`은 구 `(risk+cost)/(reward+risk)`와 **동일량**
 (research §C). 본 파일은 구 14케이스를 신 경로(gate_policy.fee_edge_* / entry_quality_score.cost_r /
 executor._evaluate_fee_edge_ev)로 이식(의미 보존) + E3 등가 pin·cost_r 단위 테스트를 추가한다.
@@ -143,7 +143,7 @@ def _executor_and_context(tmp_path):
     from config.settings import Settings
     from trade.entry.executor import Executor
     from engine.execute.execution.paper_broker import PaperBroker
-    from engine.risk.risk.risk_engine import RiskContext, RiskEngine
+    from trade.risk.risk_engine import RiskContext, RiskEngine
     settings = Settings(paper_order_log=tmp_path / "orders.jsonl").validate()
     broker = PaperBroker(settings)
     executor = Executor(settings, broker, RiskEngine(settings))

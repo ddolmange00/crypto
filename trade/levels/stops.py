@@ -1,6 +1,6 @@
 """trade/levels/stops.py — SL 확장 계층: stop_floor + structural_stop 통합 (Wave1 S5 2026-07-11).
 
-구 `engine/risk/risk/stop_floor.py`(P1) + `engine/execute/execution/structural_stop.py`(IMP-284) 에서
+구 `stop_floor.py`(P1, 구 risk 층) + `engine/execute/execution/structural_stop.py`(IMP-284) 에서
 **로직 무변경 이동**(도리 B — 구파일 2종 삭제). 함수 시그니처·수식·임계·분기 전량 보존.
 
 executor 스테이지 순서(structural → floor)는 executor 호출측이 소유 — 본 모듈은 계산 primitive 만

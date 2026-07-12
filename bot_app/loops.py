@@ -438,7 +438,7 @@ def _ws_kline_consumer() -> None:
         # 토론 결정(2026-05-29): 발표 순간 자동 스캘프는 EV 음수 → 기본 차단.
         # 재량 기회는 CRYPTO_WS_SCALP_EVENT_GUARD=0 으로 opt-out (주인님 수동 판단 시).
         try:
-            from engine.risk.risk.entry_danger_guard import (
+            from trade.risk.entry_danger_guard import (
                 entry_danger_block_reason,
                 is_ws_scalp_event_guard_enabled,
             )
@@ -455,7 +455,7 @@ def _ws_kline_consumer() -> None:
 
         # kill switch 체크 — 우회 절대 금지 (CLAUDE.md §2)
         try:
-            from engine.risk.risk.kill_switch import should_block_entry
+            from trade.risk.kill_switch import should_block_entry
             if should_block_entry():
                 logger.info("[WS-SCALP] kill switch active — skip %s", symbol)
                 _consume_entry_param_decision(symbol)
@@ -615,7 +615,7 @@ def route_fast_path_signal_to_scenario(signal: Any) -> bool:
 
     # 급성-위험 게이트 (scan/WS-scalp 정합) — STAND_DOWN / session BLOCKED(FOMC/CPI).
     try:
-        from engine.risk.risk.entry_danger_guard import (
+        from trade.risk.entry_danger_guard import (
             entry_danger_block_reason,
             is_ws_scalp_event_guard_enabled,
         )
@@ -629,7 +629,7 @@ def route_fast_path_signal_to_scenario(signal: Any) -> bool:
 
     # kill switch — 우회 절대 금지 (CLAUDE.md §2, fail-CLOSED). WS-scalp 와 동일 fail-direction.
     try:
-        from engine.risk.risk.kill_switch import should_block_entry
+        from trade.risk.kill_switch import should_block_entry
         if should_block_entry():
             logger.info("[fast_path] kill switch active — skip %s", symbol)
             return False
@@ -946,7 +946,7 @@ def _freq_kill_prune_loop(interval_seconds: int = 60) -> None:
             return
         time.sleep(interval_seconds)
         try:
-            from engine.risk.risk.kill_switch import prune_freq_kill
+            from trade.risk.kill_switch import prune_freq_kill
             prune_freq_kill()
         except Exception as exc:  # noqa: BLE001
             logger.warning("freq-kill prune loop iteration failed: %s", exc)
@@ -1059,7 +1059,7 @@ def _pending_maker_lifecycle_loop(interval_seconds: int = 45) -> None:
     from engine.execute.execution.pending_maker_lifecycle import (
         run_pending_maker_cancel_pass, run_pending_maker_fill_pass,
     )
-    from engine.risk.risk.kill_switch import should_block_entry
+    from trade.risk.kill_switch import should_block_entry
     from engine.time_utils import iso_now_kst
 
     # Slice4 preflight: ladder leg2 귀속은 trade_logger 필요. 없으면 ladder finalize 영구 defer →
@@ -1180,7 +1180,7 @@ def _pending_maker_lifecycle_loop(interval_seconds: int = 45) -> None:
             def _blended_liq_reject(rec):
                 from trade.execute.base import snapshot_parent_position
                 from engine.execute.execution.maker_order_registry import INTENT_LADDER_LEG2
-                from engine.risk.risk.liquidation_gate import (
+                from trade.risk.liquidation_gate import (
                     check_blended_addon_liquidation_buffer,
                     leg2_rearm_revalidation_enabled,
                 )
@@ -1714,7 +1714,7 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
 
             # IMP-049: FOMC/CPI 이벤트 전 포지션 자동 축소
             try:
-                from engine.risk.risk.event_position_reducer import EventPositionReducer
+                from trade.risk.event_position_reducer import EventPositionReducer
                 from engine.observe.scanner.event_calendar_client import EventCalendarClient
                 from engine.execute.execution.event_reduce_executor import execute_position_reduce
                 # loop 1회 생성·재사용 — dedup(_reduced_events) 보존 (위 _event_reducer 주석 참조).
@@ -1828,7 +1828,7 @@ def _safety_monitor_loop(
 
         # KillSwitch 상태 변화 알림 (활성↔해제)
         try:
-            from engine.risk.risk.kill_switch import is_kill_active, get_kill_info
+            from trade.risk.kill_switch import is_kill_active, get_kill_info
             cur_active = is_kill_active()
             if cur_active != prev_kill_active and bot_ref:
                 info = get_kill_info()

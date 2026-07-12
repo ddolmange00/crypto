@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from config.settings import LIQ_GATE_MMR_BY_SYMBOL_DEFAULT
-from engine.risk.risk.liquidation_gate import estimate_isolated_liquidation_price
+from trade.risk.liquidation_gate import estimate_isolated_liquidation_price
 from trade.levels.model import GradedZone, tier_for_families
 from trade.levels.sources.liquidation import LiqCluster, project_liq_clusters
 from trade.levels.sources.trendline import Trendline, detect_trendlines

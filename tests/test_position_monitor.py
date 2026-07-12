@@ -11,8 +11,8 @@ from config.settings import Settings
 from trade.execute.base import OrderRequest, OrderSide, PositionSide, TradeStyle
 from engine.execute.execution.paper_broker import PaperBroker
 from trade.manage.position_monitor import PositionMonitor
-from engine.risk.risk.risk_engine import RiskEngine
-import engine.risk.risk.kill_switch as ks
+from trade.risk.risk_engine import RiskEngine
+import trade.risk.kill_switch as ks
 
 
 # ── 공통 픽스처 ────────────────────────────────────────────────────────────────

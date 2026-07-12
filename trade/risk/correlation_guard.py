@@ -116,7 +116,7 @@ def get_correlation(
         return matrix.get(_key(a, b))
     # IMP-068: dynamic rolling ρ first when enabled.
     try:
-        from engine.risk.risk import rolling_correlation as _roll
+        from trade.risk import rolling_correlation as _roll
         if _roll.is_dynamic_enabled():
             dyn = _roll.compute_correlation(a, b)
             if dyn is not None:

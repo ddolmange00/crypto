@@ -20,7 +20,7 @@ from engine.execute.execution.maker_order_registry import (
     STATUS_WORKING, get_maker_working_order_registry,
     reset_maker_working_order_registry_singleton,
 )
-from engine.risk.risk.risk_engine import RiskContext, RiskEngine
+from trade.risk.risk_engine import RiskContext, RiskEngine
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 

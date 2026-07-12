@@ -7,7 +7,7 @@ import math
 
 import pytest
 
-from engine.risk.risk.liquidation_gate import (
+from trade.risk.liquidation_gate import (
     check_blended_addon_liquidation_buffer,
     check_sl_liquidation_buffer,
     estimate_isolated_liquidation_price,

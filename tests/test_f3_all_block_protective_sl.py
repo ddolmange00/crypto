@@ -11,13 +11,13 @@ from config.settings import Settings
 from trade.execute.base import OrderRequest, OrderSide, Position, PositionSide
 from engine.execute.execution.paper_broker import PaperBroker
 from trade.manage.position_monitor import PositionMonitor
-import engine.risk.risk.kill_switch as ks
-from engine.risk.risk.kill_switch import (
+import trade.risk.kill_switch as ks
+from trade.risk.kill_switch import (
     protective_exit_carveout_enabled,
     set_kill,
     should_block_exit,
 )
-from engine.risk.risk.risk_engine import RiskContext, RiskEngine
+from trade.risk.risk_engine import RiskContext, RiskEngine
 
 
 def _patch_kill(monkeypatch, tmp_path: Path):

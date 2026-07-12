@@ -112,7 +112,7 @@ find {data_dir} -name "*.json" -o -name "*.csv" -o -name "*.md" | head -20
 
 4. **Position Sizing**: Kelly cap / max position 현실성
    ```bash
-   grep -rn "kelly\\|max_position\\|size_cap" engine/risk_rules.py pipeline/backtest_round*/
+   grep -rn "kelly\\|max_position\\|size_cap" trade/entry/kelly_sizing.py trade/risk/risk_engine.py pipeline/backtest_round*/
    ```
 
 5. **Curve Fitting**: 특정 기간만 잘 나오는 파라미터

@@ -16,7 +16,7 @@ from config.settings import Settings
 from trade.execute.base import OrderRequest, OrderSide, TradeStyle
 from engine.execute.execution.paper_broker import PaperBroker
 from trade.manage.position_monitor import PositionMonitor
-from engine.risk.risk.risk_engine import RiskEngine
+from trade.risk.risk_engine import RiskEngine
 
 import engine.llm_advisor as adv
 
