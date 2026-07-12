@@ -114,7 +114,7 @@ def pending_resting_margin(
     """
     try:
         if registry is None:
-            from engine.execute.execution.maker_order_registry import (
+            from trade.execute.maker_order_registry import (
                 get_maker_working_order_registry,
             )
             registry = get_maker_working_order_registry()

@@ -13,8 +13,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from trade.execute.base import OrderRequest, OrderSide, Position, PositionSide
-from engine.execute.execution.paper_broker import PaperBroker
-from engine.execute.execution.binance_virtual import BinanceFuturesVirtualBroker
+from trade.execute.paper_broker import PaperBroker
+from trade.execute.binance_virtual import BinanceFuturesVirtualBroker
 from trade.manage.position_monitor import PositionMonitor
 from trade.risk.risk_engine import RiskEngine
 from config.settings import Settings

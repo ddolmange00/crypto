@@ -897,7 +897,7 @@ class ActionExecutor:
                 order_is_pending_without_fill,
                 order_status_value,
             )
-            from engine.execute.execution.risk_submit import submit_order_with_risk_gate
+            from trade.execute.risk_submit import submit_order_with_risk_gate
             result = submit_order_with_risk_gate(
                 self._broker,
                 self._risk_engine,
@@ -946,7 +946,7 @@ class ActionExecutor:
         """
         if not (self._trade_logger is not None and meta and meta.get("success")):
             return
-        from engine.execute.execution.exit_accounting import log_position_exit, broker_mode
+        from trade.execute.exit_accounting import log_position_exit, broker_mode
         _style = getattr(getattr(position, "trade_style", None), "value", None)
         # M-E (2026-07-12): 진입 태그(승격 반영 안 됨) — close 레코드 재귀속 데이터.
         _entry_style = getattr(getattr(position, "entry_trade_style", None), "value", None)

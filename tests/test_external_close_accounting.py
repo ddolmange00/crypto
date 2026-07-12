@@ -14,7 +14,7 @@ import os
 import pytest
 
 from trade.execute.base import Position, PositionSide
-from engine.execute.execution.external_close_accounting import (
+from trade.execute.external_close_accounting import (
     compute_external_close_pnl,
     conservative_risk_pnl,
     estimate_external_exit_price,

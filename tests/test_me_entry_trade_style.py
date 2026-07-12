@@ -22,7 +22,7 @@ from trade.execute.base import (
     PositionSide,
     TradeStyle,
 )
-from engine.execute.execution.paper_broker import PaperBroker
+from trade.execute.paper_broker import PaperBroker
 from trade.manage.style_manager import StyleManager
 
 

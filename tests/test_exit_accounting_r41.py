@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from engine.execute.execution.exit_accounting import log_position_exit, broker_mode
+from trade.execute.exit_accounting import log_position_exit, broker_mode
 
 
 class _FakeLogger:

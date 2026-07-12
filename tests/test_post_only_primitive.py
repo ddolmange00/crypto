@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from trade.execute.base import OrderRequest, OrderSide, OrderType
-from engine.execute.execution.binance_virtual import BinanceFuturesVirtualBroker
+from trade.execute.binance_virtual import BinanceFuturesVirtualBroker
 
 
 def _bp(request):

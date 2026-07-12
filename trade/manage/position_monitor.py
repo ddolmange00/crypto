@@ -21,13 +21,13 @@ from trade.execute.base import (
     order_is_pending_without_fill,
     sl_mutation_lock_enabled,
 )
-from engine.execute.execution.external_close_accounting import (
+from trade.execute.external_close_accounting import (
     compute_external_close_pnl,
     conservative_risk_pnl,
     estimate_external_exit_price,
     is_ghost_drop_accounting_enabled,
 )
-from engine.execute.execution.risk_submit import submit_order_with_risk_gate
+from trade.execute.risk_submit import submit_order_with_risk_gate
 from trade.entry.trade_style_policy import coerce_to_valid_style  # S4-b: enum→'day'/'swing' (str(enum) scalp 변질 차단)
 from trade.manage.lifecycle_state import (  # M-B: 4-상태 단일 SSOT(RUNNER/EXHAUSTION 5곳 중복 제거)
     TREND_ALIVE,
@@ -2092,11 +2092,11 @@ class PositionMonitor:
         # add-on 이 같은 symbol qty 를 늘리면 leg2 finalizer 가 over_expected FAIL_CLOSED 에 빠져
         # 영구 미귀속(Codex S1-2). lifecycle ON 일 때만 체크(OFF/empty registry → no-op).
         try:
-            from engine.execute.execution.pending_maker_lifecycle import (
+            from trade.execute.pending_maker_lifecycle import (
                 is_pending_maker_lifecycle_enabled,
             )
             if is_pending_maker_lifecycle_enabled():
-                from engine.execute.execution.maker_order_registry import (
+                from trade.execute.maker_order_registry import (
                     get_maker_working_order_registry,
                 )
                 _reg = get_maker_working_order_registry()

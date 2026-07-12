@@ -511,7 +511,7 @@ def test_s4b_promotion_day_promotes_to_swing(monkeypatch):
 def test_entry_score_survives_disk_restore():
     """E 타점 영속(researcher 정합조건): entry_score 가 deserialize(재시작 복원) 후 보존 +
     구버전 디스크(키 없음) → 0 하위호환. 누락 시 재시작 후 승격 게이트 오판."""
-    from engine.execute.execution.paper_broker import PaperBroker
+    from trade.execute.paper_broker import PaperBroker
     _d = PaperBroker._deserialize_position
     p = _d({"symbol": "BTCUSDT", "quantity": 0.1, "entry_price": 65000.0, "entry_score": 80})
     assert p.entry_score == 80

@@ -60,7 +60,7 @@ def execute_position_reduce(
         # risk gate 를 거친다(reduce_only 는 entry/leverage/loss/correlation 게이트
         # 면제 — ALL_BLOCK·심볼·equity 만 적용). risk_engine 미주입 시 broker 직접.
         if risk_engine is not None:
-            from engine.execute.execution.risk_submit import submit_order_with_risk_gate
+            from trade.execute.risk_submit import submit_order_with_risk_gate
             result = submit_order_with_risk_gate(
                 broker, risk_engine, req, mark_price,
             )
@@ -111,7 +111,7 @@ def execute_position_reduce(
         # R4-1: 청산 close 원장 기록(누락 봉합) — build_learning_positions net-R cohort 에
         # event-reduce 청산 반영. fill 가격/수수료 SSOT. fail-soft(헬퍼 내부). pair_id 자동매칭.
         if trade_logger is not None:
-            from engine.execute.execution.exit_accounting import log_position_exit, broker_mode
+            from trade.execute.exit_accounting import log_position_exit, broker_mode
             log_position_exit(
                 trade_logger,
                 symbol=symbol,

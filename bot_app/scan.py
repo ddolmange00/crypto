@@ -408,7 +408,7 @@ def _run_scan_once_impl() -> Optional[str]:
             _resync = getattr(broker, "resync_cash_balance_with_exchange", None)
             if callable(_resync):
                 _resync()  # broker 내부 default 간격으로 self-throttle
-            from engine.execute.execution.binance_virtual import (
+            from trade.execute.binance_virtual import (
                 _reconcile_adopt_orphans_enabled as _adopt_orphans_on,
             )
             if _adopt_orphans_on() and not broker.positions:
@@ -982,7 +982,7 @@ def _run_scan_once_impl() -> Optional[str]:
                     getattr(_existing_pos, "quantity", 0.0) or 0.0
                 )
                 _close_mark = _get_valuation_price(signal.symbol) or signal.entry_price  # IMP-295
-                from engine.execute.execution.risk_submit import submit_order_with_risk_gate
+                from trade.execute.risk_submit import submit_order_with_risk_gate
                 _close_result = submit_order_with_risk_gate(
                     broker,
                     risk_engine,
@@ -1067,11 +1067,11 @@ def _run_scan_once_impl() -> Optional[str]:
                 # qty 증가가 leg2 finalizer over_expected FAIL_CLOSED 유발 방지(Codex S1-2).
                 _maker_blocked = False
                 try:
-                    from engine.execute.execution.pending_maker_lifecycle import (
+                    from trade.execute.pending_maker_lifecycle import (
                         is_pending_maker_lifecycle_enabled,
                     )
                     if is_pending_maker_lifecycle_enabled():
-                        from engine.execute.execution.maker_order_registry import (
+                        from trade.execute.maker_order_registry import (
                             get_maker_working_order_registry,
                         )
                         _mreg = get_maker_working_order_registry()
@@ -1136,7 +1136,7 @@ def _run_scan_once_impl() -> Optional[str]:
                         order_has_fill,
                         order_is_pending_without_fill,
                     )
-                    from engine.execute.execution.risk_submit import submit_order_with_risk_gate
+                    from trade.execute.risk_submit import submit_order_with_risk_gate
                     from engine.infra.policy.tier_policy_resolver import resolve_tier_policy
                     _trade_style = getattr(_existing, "trade_style", "scalp") or "scalp"
                     _trade_style = str(getattr(_trade_style, "value", _trade_style) or "scalp")

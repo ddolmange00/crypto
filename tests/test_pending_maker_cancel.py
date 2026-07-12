@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 
-from engine.execute.execution.maker_order_registry import (
+from trade.execute.maker_order_registry import (
     INTENT_LADDER_LEG2,
     INTENT_MAKER_ENTRY,
     MakerOrderRecord,
@@ -22,7 +22,7 @@ from engine.execute.execution.maker_order_registry import (
 )
 from trade.execute.order_query import OrderQueryResult
 from trade.execute.pending_maker_cancel import evaluate_cancel
-from engine.execute.execution.pending_maker_lifecycle import (
+from trade.execute.pending_maker_lifecycle import (
     cancel_symbol_working_orders,
     run_pending_maker_cancel_pass,
     run_pending_maker_fill_pass,

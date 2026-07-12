@@ -831,7 +831,7 @@ class Executor:
             # S4d (2026-06-29): leg2 발주 venue — binance_virtual(거래소 resting) 또는
             # paper resting 시뮬(메인넷-가격 cross, testnet 회피). 대표님 방향=섀도우 검증.
             _mode = getattr(self._settings, "mode", "paper")
-            from engine.execute.execution.paper_broker import is_paper_resting_sim_enabled
+            from trade.execute.paper_broker import is_paper_resting_sim_enabled
             _venue_ok = _mode == "binance_virtual" or (
                 _mode == "paper" and is_paper_resting_sim_enabled())
             if (
@@ -840,7 +840,7 @@ class Executor:
                 and _venue_ok
                 and self._trade_logger is not None
             ):
-                from engine.execute.execution.pending_maker_lifecycle import (
+                from trade.execute.pending_maker_lifecycle import (
                     is_pending_maker_lifecycle_enabled,
                 )
                 if is_pending_maker_lifecycle_enabled():
@@ -1284,10 +1284,10 @@ class Executor:
         import time
         import uuid
         from trade.execute.base import OrderSide
-        from engine.execute.execution.maker_order_registry import (
+        from trade.execute.maker_order_registry import (
             INTENT_LADDER_LEG2, get_maker_working_order_registry,
         )
-        from engine.execute.execution.pending_maker_submit import submit_post_only_limit_and_reserve
+        from trade.execute.pending_maker_submit import submit_post_only_limit_and_reserve
         try:
             leg2 = plan.legs[1]
             sl = signal.stop_loss
@@ -1355,7 +1355,7 @@ class Executor:
                 filt = _gf(signal.symbol) or {}
                 step = float(filt.get("step_size", 0) or 0)
                 if step > 0:
-                    from engine.execute.execution.binance_virtual import apply_lot_size
+                    from trade.execute.binance_virtual import apply_lot_size
                     leg2_qty = apply_lot_size(leg2_qty, step)
                 min_qty = float(filt.get("min_qty", 0) or 0)
                 min_notional = float(filt.get("min_notional", 0) or 0)
@@ -1383,7 +1383,7 @@ class Executor:
             # Codex S1: leg2 risk gate 는 **fresh context**(leg1 체결 반영)로 평가해야 한다 —
             # 진입前 stale context 는 leg1 노출을 누락해 abs_notional/heat 과소계상. risk_submit
             # 가 broker 현재상태로 context 재구성(leg1 포함).
-            from engine.execute.execution.risk_submit import submit_order_with_risk_gate
+            from trade.execute.risk_submit import submit_order_with_risk_gate
 
             def _submit_fn(req):
                 return submit_order_with_risk_gate(
@@ -1662,7 +1662,7 @@ class Executor:
         if not _maker_guard_active:
             try:
                 from trade.execute.ladder_plan import is_ladder_execute_enabled as _ile
-                from engine.execute.execution.pending_maker_lifecycle import (
+                from trade.execute.pending_maker_lifecycle import (
                     is_pending_maker_lifecycle_enabled as _ipl,
                 )
                 _maker_guard_active = _ile() and _ipl()
@@ -1670,7 +1670,7 @@ class Executor:
                 _maker_guard_active = False
         if _maker_guard_active:
             try:
-                from engine.execute.execution.maker_order_registry import (
+                from trade.execute.maker_order_registry import (
                     get_maker_working_order_registry,
                 )
                 _reg = get_maker_working_order_registry()

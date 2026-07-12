@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from config.settings import BINANCE_VIRTUAL_MODE, PAPER_MODE, Settings
 from trade.execute.base import OrderRequest, OrderSide, TradeStyle
-from engine.execute.execution.paper_broker import PaperBroker
+from trade.execute.paper_broker import PaperBroker
 
 
 def _paper_settings():
@@ -31,7 +31,7 @@ def _bv_broker(tmp_path):
         binance_virtual_positions_path=tmp_path / "positions.json",
     ).validate()
     return __import__(
-        "engine.execute.execution.binance_virtual", fromlist=["BinanceFuturesVirtualBroker"]
+        "trade.execute.binance_virtual", fromlist=["BinanceFuturesVirtualBroker"]
     ).BinanceFuturesVirtualBroker(settings, client=_ReconcileClient(position_risk=[]))
 
 

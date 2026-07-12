@@ -24,7 +24,7 @@ from trade.execute.base import (
     OrderStatus,
     OrderType,
 )
-from engine.execute.execution.binance_virtual import (
+from trade.execute.binance_virtual import (
     BinanceFuturesVirtualBroker,
     BinanceVirtualError,
 )

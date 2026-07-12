@@ -22,7 +22,7 @@ from trade.execute.base import (
     OrderStatus,
     PositionSide,
 )
-from engine.execute.execution.paper_broker import PaperBroker
+from trade.execute.paper_broker import PaperBroker
 
 
 @pytest.fixture(autouse=True)

@@ -135,7 +135,7 @@ def test_enabled_default_on(monkeypatch):
 # ── max_favorable_r 영속 round-trip ─────────────────────────────────────────
 
 def test_max_favorable_r_persist_paper():
-    from engine.execute.execution.paper_broker import PaperBroker
+    from trade.execute.paper_broker import PaperBroker
     d = {"symbol": "BTCUSDT", "quantity": 1.0, "entry_price": 100.0, "leverage": 3,
          "side": "long", "stop_loss": 98.0, "max_favorable_r": 1.25}
     pos = PaperBroker._deserialize_position(d)

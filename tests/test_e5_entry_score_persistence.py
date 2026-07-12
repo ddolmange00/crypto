@@ -25,7 +25,7 @@ from trade.execute.base import (
     Position,
     PositionSide,
 )
-from engine.execute.execution.paper_broker import PaperBroker
+from trade.execute.paper_broker import PaperBroker
 
 
 def _settings(tmp_path=None) -> Settings:

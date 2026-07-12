@@ -28,7 +28,7 @@ from trade.execute.base import (
 )
 from trade.manage.persona_classifier import PERSONA_SWING_TREND
 from trade.manage.pyramiding_engine import evaluate_addon
-from engine.execute.execution.paper_broker import PaperBroker
+from trade.execute.paper_broker import PaperBroker
 from config.settings import Settings
 
 

@@ -16,7 +16,7 @@ except ImportError:
     pass
 
 from config.settings import BINANCE_VIRTUAL_MODE, Settings, load_settings
-from engine.execute.execution.binance_virtual import BinanceFuturesVirtualBroker
+from trade.execute.binance_virtual import BinanceFuturesVirtualBroker
 from trade.entry.executor import ExecutionReport
 from engine.infra.notify.telegram import TelegramNotifier
 from trade.learn.trade_journal import TradeJournal

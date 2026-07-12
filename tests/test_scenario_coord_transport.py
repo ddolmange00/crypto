@@ -11,7 +11,7 @@ from config.settings import Settings
 from trade.execute.base import (
     OrderRequest, OrderSide, Position, PositionSide, scenario_coord_observe_enabled,
 )
-from engine.execute.execution.paper_broker import PaperBroker
+from trade.execute.paper_broker import PaperBroker
 
 
 def _settings(tmp_path: Path) -> Settings:

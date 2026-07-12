@@ -13,7 +13,7 @@ from trade.execute.low_vol_entry_gate import (
     evaluate_entry_sufficiency,
 )
 from trade.entry.executor import Executor
-from engine.execute.execution.paper_broker import PaperBroker
+from trade.execute.paper_broker import PaperBroker
 from trade.risk.risk_engine import RiskContext, RiskEngine
 from trade.strategy.engines.trend_pullback import TradeSignal
 

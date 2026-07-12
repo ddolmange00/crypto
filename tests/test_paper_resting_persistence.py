@@ -16,7 +16,7 @@ import pytest
 from config.settings import Settings
 from trade.execute.base import OrderRequest, OrderSide, OrderStatus, OrderType
 from trade.execute.order_query import normalize_order_response
-from engine.execute.execution.paper_broker import PaperBroker
+from trade.execute.paper_broker import PaperBroker
 
 
 @pytest.fixture(autouse=True)

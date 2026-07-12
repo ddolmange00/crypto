@@ -22,7 +22,7 @@ from trade.execute.base import (
     PositionSide,
 )
 from trade.risk.event_position_reducer import EventPositionReducer as _EPR, ReduceResult
-from engine.execute.execution.event_reduce_executor import execute_position_reduce
+from trade.execute.event_reduce_executor import execute_position_reduce
 
 
 def EventPositionReducer(*args, **kwargs):  # noqa: N802
@@ -352,7 +352,7 @@ class TestEventReducerRealBroker:
 
     def _paper_broker(self, tmp_path, monkeypatch):
         from config.settings import Settings
-        from engine.execute.execution.paper_broker import PaperBroker
+        from trade.execute.paper_broker import PaperBroker
         # 디스크 영속 OFF — 테스트 격리(이전 런의 data/positions_paper.json 미로드).
         monkeypatch.setenv("CRYPTO_PAPER_PERSIST_ENABLED", "0")
         settings = Settings(

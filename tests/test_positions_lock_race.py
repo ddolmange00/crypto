@@ -23,8 +23,8 @@ import pytest
 
 from config.settings import BINANCE_VIRTUAL_MODE, Settings
 from trade.execute.base import OrderRequest, OrderSide, PositionSide, Position
-from engine.execute.execution import binance_virtual as bv
-from engine.execute.execution.binance_virtual import (
+from trade.execute import binance_virtual as bv
+from trade.execute.binance_virtual import (
     BinanceFuturesVirtualBroker,
     BinanceVirtualError,
 )

@@ -12,7 +12,7 @@ from config.settings import Settings
 from trade.execute.base import (
     OrderRequest, OrderSide, OrderStatus, OrderType, PositionSide,
 )
-from engine.execute.execution.paper_broker import PaperBroker
+from trade.execute.paper_broker import PaperBroker
 
 
 @pytest.fixture(autouse=True)

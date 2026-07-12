@@ -16,7 +16,7 @@ from trade.execute.base import (
     OrderFill, OrderRequest, OrderResult, OrderSide, OrderStatus, OrderType,
     Position, PositionSide,
 )
-from engine.execute.execution.maker_order_registry import (
+from trade.execute.maker_order_registry import (
     STATUS_WORKING, get_maker_working_order_registry,
     reset_maker_working_order_registry_singleton,
 )
@@ -117,7 +117,7 @@ def test_pending_leg2_blocks_new_entry(tmp_path, _ladder_exec_env):
     # Codex S1-2: pending leg2 working 이 있는데 포지션은 없는 edge(포지션 닫혔으나 leg2 resting)
     # → maker working-order 가드가 신규 진입 차단(duplicate guard 백스톱). ladder ON 에서 가드 발동.
     from decimal import Decimal
-    from engine.execute.execution.maker_order_registry import MakerOrderRecord, STATUS_WORKING
+    from trade.execute.maker_order_registry import MakerOrderRecord, STATUS_WORKING
     ex, broker = _executor(tmp_path, "binance_virtual")
     reg = get_maker_working_order_registry()
     reg.add(MakerOrderRecord(

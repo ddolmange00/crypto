@@ -4,7 +4,7 @@ from config.settings import Settings
 from trade.execute.entry_reprice import REPRICE_OK, RepriceResult
 from trade.entry import executor as executor_module
 from trade.entry.executor import ExecutionReport, Executor
-from engine.execute.execution.paper_broker import PaperBroker
+from trade.execute.paper_broker import PaperBroker
 from trade.risk.risk_engine import RiskContext, RiskEngine
 from trade.entry.grade import GradeDecision
 from trade.strategy.engines.trend_pullback import TradeSignal

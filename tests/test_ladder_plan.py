@@ -174,7 +174,7 @@ def _exec_report(tmp_path, ladder_on, monkeypatch, tag):
     monkeypatch.setenv("CRYPTO_LADDER_ENTRY_ENABLED", "1" if ladder_on else "0")
     from config.settings import Settings
     from trade.entry.executor import Executor
-    from engine.execute.execution.paper_broker import PaperBroker
+    from trade.execute.paper_broker import PaperBroker
     from trade.risk.risk_engine import RiskContext, RiskEngine
     settings = Settings(paper_order_log=tmp_path / f"o_{tag}.jsonl").validate()
     broker = PaperBroker(settings)

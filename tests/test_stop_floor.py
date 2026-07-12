@@ -219,7 +219,7 @@ class _JournalStub:
 def _executor_ctx(tmp_path, journal):
     from config.settings import Settings
     from trade.entry.executor import Executor
-    from engine.execute.execution.paper_broker import PaperBroker
+    from trade.execute.paper_broker import PaperBroker
     from trade.risk.risk_engine import RiskContext, RiskEngine
     settings = Settings(paper_order_log=tmp_path / "o.jsonl").validate()
     broker = PaperBroker(settings)

@@ -233,7 +233,7 @@ def test_executor_logs_shadow_without_touching_exchange_or_registry(tmp_path, mo
 
     from config.settings import Settings
     from trade.entry.executor import Executor
-    from engine.execute.execution.paper_broker import PaperBroker
+    from trade.execute.paper_broker import PaperBroker
     from trade.risk.risk_engine import RiskContext, RiskEngine
     from trade.observe.scanner.market_data import MarketSnapshot
     from trade.strategy.engines.trend_pullback import TradeSignal
@@ -242,7 +242,7 @@ def test_executor_logs_shadow_without_touching_exchange_or_registry(tmp_path, mo
     broker = PaperBroker(settings)
 
     # registry write 금지 감시
-    import engine.execute.execution.maker_order_registry as reg_mod
+    import trade.execute.maker_order_registry as reg_mod
     calls = {"add": 0, "update": 0}
     monkeypatch.setattr(reg_mod.MakerWorkingOrderRegistry, "add",
                         lambda self, rec: calls.__setitem__("add", calls["add"] + 1))

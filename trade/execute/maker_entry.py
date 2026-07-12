@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from trade.execute.base import OrderSide
-from engine.execute.execution.binance_virtual import apply_price_tick  # 재사용(중복 발산 방지)
+from trade.execute.binance_virtual import apply_price_tick  # 재사용(중복 발산 방지)
 
 
 # ── 플래그 (per-engine; default OFF — 전략·execution 변경, Activation Board) ──────

@@ -31,7 +31,8 @@ SCOPE_RULES: Sequence[ScopeRule] = (
     ScopeRule("signal", ("engine/decide/signal/",), suffixes=(".py",)),
     ScopeRule("analysis", ("engine/observe/analysis/",), suffixes=(".py",)),
     ScopeRule("risk", ("trade/risk/",), suffixes=(".py",)),
-    ScopeRule("execution", ("engine/execute/execution/",), suffixes=(".py",)),
+    # W5-S6a(2026-07-12): execution 층 물리 이주 — 신경로가 정본, 구경로는 재생성 방어로 유지.
+    ScopeRule("execution", ("trade/execute/", "engine/execute/execution/"), suffixes=(".py",)),
     ScopeRule("llm", ("engine/learn/ai_native/",), suffixes=(".py",)),
     ScopeRule("scanner", ("engine/observe/scanner/", "engine/infra/ws/"), suffixes=(".py",)),
     ScopeRule("review", ("trade/learn/",), suffixes=(".py",)),

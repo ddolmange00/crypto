@@ -15,7 +15,7 @@ from trade.manage import triple_barrier as tb
 from trade.execute.base import (
     OrderRequest, OrderSide, Position, PositionSide, TradeStyle,
 )
-from engine.execute.execution.paper_broker import PaperBroker
+from trade.execute.paper_broker import PaperBroker
 from trade.manage.position_monitor import PositionMonitor
 from trade.risk.risk_engine import RiskEngine
 

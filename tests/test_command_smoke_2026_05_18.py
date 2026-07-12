@@ -82,8 +82,8 @@ def test_smoke_import_risk_modules():
 
 def test_smoke_import_execution():
     """paper_broker + binance_virtual import."""
-    from engine.execute.execution.paper_broker import PaperBroker
-    from engine.execute.execution.binance_virtual import BinanceFuturesVirtualBroker
+    from trade.execute.paper_broker import PaperBroker
+    from trade.execute.binance_virtual import BinanceFuturesVirtualBroker
     assert PaperBroker is not None
     assert BinanceFuturesVirtualBroker is not None
 

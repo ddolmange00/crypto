@@ -31,7 +31,7 @@ from trade.execute.base import (
     OrderStatus,
     PositionSide,
 )
-from engine.execute.execution.binance_virtual import BinanceFuturesVirtualBroker
+from trade.execute.binance_virtual import BinanceFuturesVirtualBroker
 
 
 class FakeBinanceClient:

@@ -6,7 +6,7 @@ import pytest
 
 from config.settings import Settings
 from trade.entry.executor import Executor
-from engine.execute.execution.paper_broker import PaperBroker
+from trade.execute.paper_broker import PaperBroker
 from trade.risk.risk_engine import RiskContext, RiskEngine
 from trade.strategy.engines.trend_pullback import TradeSignal
 

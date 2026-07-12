@@ -1054,9 +1054,9 @@ def _pending_maker_lifecycle_loop(interval_seconds: int = 45) -> None:
     default OFF(CRYPTO_PENDING_MAKER_LIFECYCLE_ENABLED). 데몬은 예외로 죽지 않는다(다음 tick 재시도).
     """
     import types as _types
-    from engine.execute.execution.binance_virtual import BinanceVirtualError
-    from engine.execute.execution.maker_order_registry import get_maker_working_order_registry
-    from engine.execute.execution.pending_maker_lifecycle import (
+    from trade.execute.binance_virtual import BinanceVirtualError
+    from trade.execute.maker_order_registry import get_maker_working_order_registry
+    from trade.execute.pending_maker_lifecycle import (
         run_pending_maker_cancel_pass, run_pending_maker_fill_pass,
     )
     from trade.risk.kill_switch import should_block_entry
@@ -1179,7 +1179,7 @@ def _pending_maker_lifecycle_loop(interval_seconds: int = 45) -> None:
             # 부족은 helper None(fail-open) → 취소 안 함(오취소=기회 상실). env=0 rollback.
             def _blended_liq_reject(rec):
                 from trade.execute.base import snapshot_parent_position
-                from engine.execute.execution.maker_order_registry import INTENT_LADDER_LEG2
+                from trade.execute.maker_order_registry import INTENT_LADDER_LEG2
                 from trade.risk.liquidation_gate import (
                     check_blended_addon_liquidation_buffer,
                     leg2_rearm_revalidation_enabled,
@@ -1284,15 +1284,15 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
                 경로 공용(P3 §6.5 불변식#3). binance_virtual=maker registry cancel, paper=
                 cancel_symbol_resting. lifecycle ON 일 때만(default OFF). 멱등(중복 호출 무해)."""
                 try:
-                    from engine.execute.execution.pending_maker_lifecycle import (
+                    from trade.execute.pending_maker_lifecycle import (
                         cancel_symbol_working_orders, is_pending_maker_lifecycle_enabled,
                     )
                     if not is_pending_maker_lifecycle_enabled():
                         return
                     _cl = getattr(broker, "_client", None)
                     if _cl is not None and hasattr(_cl, "cancel_order"):
-                        from engine.execute.execution.binance_virtual import BinanceVirtualError
-                        from engine.execute.execution.maker_order_registry import (
+                        from trade.execute.binance_virtual import BinanceVirtualError
+                        from trade.execute.maker_order_registry import (
                             get_maker_working_order_registry,
                         )
                         from engine.time_utils import iso_now_kst as _iso
@@ -1716,7 +1716,7 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
             try:
                 from trade.risk.event_position_reducer import EventPositionReducer
                 from trade.observe.scanner.event_calendar_client import EventCalendarClient
-                from engine.execute.execution.event_reduce_executor import execute_position_reduce
+                from trade.execute.event_reduce_executor import execute_position_reduce
                 # loop 1회 생성·재사용 — dedup(_reduced_events) 보존 (위 _event_reducer 주석 참조).
                 if _event_reducer is None:
                     _event_reducer = EventPositionReducer(

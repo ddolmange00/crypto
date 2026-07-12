@@ -361,14 +361,14 @@ def collect_crypto_env_usages(paths: Iterable[Path]) -> List[EnvKeyUsage]:
         [
             EnvKeyUsage(
                 key="CRYPTO_EXCHANGE_NATIVE_DISASTER_STOP_ENABLED",
-                path="engine/execute/execution/binance_virtual.py",
+                path="trade/execute/binance_virtual.py",
                 line=0,
                 reader="os.getenv_constant",
                 default="1",
             ),
             EnvKeyUsage(
                 key="CRYPTO_EXCHANGE_NATIVE_DISASTER_STOP_BUFFER_BPS",
-                path="engine/execute/execution/binance_virtual.py",
+                path="trade/execute/binance_virtual.py",
                 line=0,
                 reader="os.getenv_constant",
                 default="50",

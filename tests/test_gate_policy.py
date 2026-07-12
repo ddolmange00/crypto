@@ -166,7 +166,7 @@ def _signal(entry, tp1, sl, score=85):
 def _executor_and_context(tmp_path):
     from config.settings import Settings
     from trade.entry.executor import Executor
-    from engine.execute.execution.paper_broker import PaperBroker
+    from trade.execute.paper_broker import PaperBroker
     from trade.risk.risk_engine import RiskContext, RiskEngine
     settings = Settings(paper_order_log=tmp_path / "orders.jsonl").validate()
     broker = PaperBroker(settings)

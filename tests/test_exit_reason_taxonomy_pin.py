@@ -30,7 +30,7 @@ FROZEN_EXIT_REASONS = {
 # 택소노미가 등장해야 하는 청산-로직 소스(R2-C 추출 대상).
 _EXIT_SOURCES = [
     "trade/manage/position_monitor.py",
-    "engine/execute/execution/exit_accounting.py",
+    "trade/execute/exit_accounting.py",
     "engine/learn/ai_native/action_executor.py",
     "trade/risk/event_position_reducer.py",
 ]
@@ -70,7 +70,7 @@ def test_exit_accounting_default_reasons():
     class _LG:
         def __init__(self): self.kw = None
         def log_trade(self, **kw): self.kw = kw; return "id"
-    from engine.execute.execution.exit_accounting import log_position_exit
+    from trade.execute.exit_accounting import log_position_exit
     lg = _LG()
     log_position_exit(lg, symbol="BTCUSDT", direction="LONG", qty=1, price=100, partial=False)
     assert lg.kw["exit_reason"] == "FULL_CLOSE"

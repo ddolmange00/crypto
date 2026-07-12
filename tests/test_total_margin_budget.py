@@ -123,7 +123,7 @@ import math
 import pytest
 
 from trade.entry.executor import Executor
-from engine.execute.execution.paper_broker import PaperBroker
+from trade.execute.paper_broker import PaperBroker
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 

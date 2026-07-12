@@ -20,7 +20,7 @@ import pytest
 from config.settings import Settings
 from trade.strategy.engines.trend_pullback import TradeSignal
 from trade.entry.executor import Executor
-from engine.execute.execution.maker_order_registry import (
+from trade.execute.maker_order_registry import (
     INTENT_LADDER_LEG2,
     MakerOrderRecord,
     MakerWorkingOrderRegistry,
@@ -31,8 +31,8 @@ from engine.execute.execution.maker_order_registry import (
     get_maker_working_order_registry,
     reset_maker_working_order_registry_singleton,
 )
-from engine.execute.execution.paper_broker import PaperBroker
-from engine.execute.execution.pending_maker_lifecycle import run_pending_maker_cancel_pass
+from trade.execute.paper_broker import PaperBroker
+from trade.execute.pending_maker_lifecycle import run_pending_maker_cancel_pass
 from trade.risk.risk_engine import RiskContext, RiskEngine, pending_resting_margin
 
 

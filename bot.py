@@ -356,7 +356,7 @@ def main() -> None:
     # IMP-353: 브로커 venue 선택 — default binance_virtual(현행 라이브 경로, 무영향).
     # CRYPTO_BROKER=paper → 메인넷-가격 PaperBroker(testnet 가짜 SL 오염 제거, PnL 메인넷 좌표).
     from config.settings import BINANCE_VIRTUAL_MODE, PAPER_MODE, load_settings
-    from engine.execute.execution.binance_virtual import BinanceFuturesVirtualBroker
+    from trade.execute.binance_virtual import BinanceFuturesVirtualBroker
     from trade.entry.executor import Executor
     from trade.risk.risk_engine import RiskEngine
     from trade.observe.scanner.market_data import LiveMarketDataClient
@@ -435,7 +435,7 @@ def main() -> None:
         if _paper_mode:
             # IMP-353: 메인넷-가격 PaperBroker — submit_order(market_price=signal.entry_price)
             # 가 메인넷 캔들 기반 가격으로 체결 → PnL 메인넷 좌표(testnet 가짜 SL 오염 제거).
-            from engine.execute.execution.paper_broker import PaperBroker
+            from trade.execute.paper_broker import PaperBroker
             broker = PaperBroker(settings)
             logger.info("✅ PaperBroker (메인넷-가격 paper) 초기화 완료 — IMP-353")
         else:
@@ -676,7 +676,7 @@ def main() -> None:
     # IMP-284 ③-C Slice3: pending maker(ladder leg2 / 223B) 주문 lifecycle 데몬.
     # working maker 주문 폴링 → 체결 흡수 확인 → ledger 귀속 + registry 종결. default ON
     # (is_pending_maker_lifecycle_enabled 기본 "1" — Slice5/6 실주문 배선 완료; 구 'default OFF' stale).
-    from engine.execute.execution.pending_maker_lifecycle import is_pending_maker_lifecycle_enabled
+    from trade.execute.pending_maker_lifecycle import is_pending_maker_lifecycle_enabled
     if is_pending_maker_lifecycle_enabled():
         _pml_interval = int(os.getenv("CRYPTO_PENDING_MAKER_LIFECYCLE_INTERVAL_SEC", "45") or "45")
 

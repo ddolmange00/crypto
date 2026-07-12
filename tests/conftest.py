@@ -30,7 +30,7 @@ def _isolate_maker_order_registry(monkeypatch, tmp_path):
     격리 없으면 예산 테스트가 라이브 resting 예약을 흡수해 비결정적으로 깨진다(kill_switch 격리와
     동일 위생). 자체 경로를 setenv 하는 테스트는 test-body monkeypatch 가 override(autouse 뒤 실행).
     """
-    from engine.execute.execution.maker_order_registry import (
+    from trade.execute.maker_order_registry import (
         reset_maker_working_order_registry_singleton,
     )
     monkeypatch.setenv(

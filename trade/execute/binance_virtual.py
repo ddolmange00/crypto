@@ -1429,7 +1429,7 @@ class BinanceFuturesVirtualBroker(Broker):
             # native/disaster 보호가 켜져 있을 때만 dropped 심볼의 보호주문을 정리한다
             # (_position_guard 밖 — REST). 실패는 경고(orphan < 무방비; 다음 정리 대기).
             try:
-                from engine.execute.execution.paper_broker import (
+                from trade.execute.paper_broker import (
                     is_exchange_native_protection_enabled,
                 )
                 if (
@@ -1830,7 +1830,7 @@ class BinanceFuturesVirtualBroker(Broker):
             # 자동 발주. reduce_only 청산엔 발주 안함 (포지션 종료 케이스).
             if not request.reduce_only:
                 try:
-                    from engine.execute.execution.paper_broker import (
+                    from trade.execute.paper_broker import (
                         is_exchange_native_protection_enabled,
                     )
                     _native_protect_on = is_exchange_native_protection_enabled()
@@ -1894,7 +1894,7 @@ class BinanceFuturesVirtualBroker(Broker):
                 # 은 STOP 유지 → 수량 정합은 별건(검수 S1 #2).
                 if applied_request.symbol not in self._positions:
                     try:
-                        from engine.execute.execution.paper_broker import (
+                        from trade.execute.paper_broker import (
                             is_exchange_native_protection_enabled,
                         )
                         if (
@@ -2042,7 +2042,7 @@ class BinanceFuturesVirtualBroker(Broker):
             return "Leverage exceeds configured cap"
         # IMP-A2 (2026-05-25): LIMIT 옵션 ON 시 허용.
         if request.order_type == OrderType.LIMIT:
-            from engine.execute.execution.paper_broker import is_limit_order_enabled
+            from trade.execute.paper_broker import is_limit_order_enabled
             if not is_limit_order_enabled():
                 return "Binance virtual v0 supports market orders only (CRYPTO_LIMIT_ORDER_ENABLED=0)"
             if request.price is None or request.price <= 0:
@@ -2525,7 +2525,7 @@ class BinanceFuturesVirtualBroker(Broker):
         soft 폴링 겹 잔존). 부팅 init 단일 스레드 경로이므로 _position_guard 불요.
         """
         # 지연 import: paper_broker 의 protection 토글(순환 방지 — 기존 관행, line ~1370).
-        from engine.execute.execution.paper_broker import (
+        from trade.execute.paper_broker import (
             is_exchange_native_protection_enabled,
         )
         if not (
