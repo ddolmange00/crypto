@@ -32,10 +32,10 @@ tags: [crypto, flow_v2, trade-rebuild, campaign, ssot]
 | 03_strategy_scenario | 03_strategy_scenario.md | `trade/strategy/` | Wave 2 — 엔진 계약·mixing·9셀 매트릭스·시나리오 + 수익레버 #1·#2·#4 + 이관분(F-1·H-7·vwap/liq 배선) | 🟢 **완료**(2026-07-12) — S1~S4(이주) · S5 e2c01b2(⭐레버#2) · S6 9aabb13+ec8fc09(grok 3중검수) · S7 4ecc717(TP2 enter1 앵커, research 방향예측 반증) · S8 b2501b2(⭐레버#1 즉시진입 STOP — 게이트 정상 작동) · **S9 검수 2채널 완료**: indie(deepseek-r1-24k, 구체주장 전건 rejected) + deep-review(46에이전트, S1 ladder-cap-bypass 등) → 보완 **a4194a5** + quant REFUTE → **S0/S1 잔존 0**. pytest 6402 EXIT=0. defer 배정 = `03_strategy_scenario/result.md` §S9 표. ⚠️등록: style 3엔진·count-ladder 판정·RangeBundle 발화빈도 |
 | 04_entry | 04_entry.md | `trade/entry/` | Wave 3 — EV·등급·사이징·OrderRequest seam | 🟢 **완료**(2026-07-12, E1~E8) — 이주 12모듈+단일 Kelly(E6)+cost_R 통합(E3)+via-negativa(E7)+knob 은퇴(E8-a). 판정 종결 2건(E4 un-gate 유지·E5 calibrate 기각). 기록 = `04_entry/result.md`, 설계 = `trade/entry/DESIGN.md` |
 | 06_manage | 06_manage.md | `trade/manage/` | Wave 3 — 5초 관리 루프 | 🟢 **완료**(2026-07-12, M-A~M-F) — 이주 21모듈+4상태 classify_state SSOT(M-B, ⭐골든마스터 260/260×3)+승격 태그(M-E)+이원화 제거(M-D). 판정 종결 2건(M-C floor 기각·M-B2 재제한 기각/no-op). 기록 = `06_manage/result.md`, 설계 = `trade/manage/DESIGN.md` |
-| 07_learn | 07_learn.md | `trade/learn/` | Wave 4 — 되먹임 (최중검수, learning-loop S0 규율) | ⚪ 대기 |
-| 01_observation | 01_observation.md | `trade/observe/` | Wave 5 — [틀] 수집 계층 이주(개서 최소) | ⚪ 대기 |
-| 05_risk | 05_risk.md | `trade/risk/` | Wave 5 — [틀·안전코어] byte-identical 이주 | ⚪ 대기 |
-| 08_infra_ops | 08_infra_ops.md | `trade/execute/`·`trade/infra/` | Wave 5 — [틀·안전코어] byte-identical 이주 + engine/ 소멸 | ⚪ 대기 |
+| 07_learn | 07_learn.md | `trade/learn/` | Wave 4 — 되먹임 (최중검수, learning-loop S0 규율) | 🟢 **완료**(2026-07-12, L-A~L-H 8커밋 + 검수배치 A/B/C 928c0a9·bb4ba6c·69181dd) — 40모듈 이주·keying 정합·venue dual-blast 분리·WFA lookahead 방어확인(S0=0)·freq-kill 원자화. 기록=`07_learn/result.md`+`pipeline/results/session_20260712_w4_review_batches.md` |
+| 01_observation | 01_observation.md | `trade/observe/` | Wave 5 — [틀] 수집 계층 이주(개서 최소) | 🔵 리서치(2026-07-12 착수) |
+| 05_risk | 05_risk.md | `trade/risk/` | Wave 5 — [틀·안전코어] byte-identical 이주 | 🔵 리서치(2026-07-12 착수) |
+| 08_infra_ops | 08_infra_ops.md | `trade/execute/`·`trade/infra/` | Wave 5 — [틀·안전코어] byte-identical 이주 + engine/ 소멸 + W3 crash-window 5건 흡수 | 🔵 리서치(2026-07-12 착수) |
 | F2_backtest_parity | 00 §5-1 축 H | `trade/infra/backtest` | Wave 1~2 병행 — 거동 교체 검증의 선결 인프라 | ⚪ 대기 |
 | **알파 팩토리(post-rebuild)** | — | `trade/strategy/engines/` | **재구축 완주 후 상시 루프(대표님 2026-07-11)**: 진입 전략 알파 조사→구체화→플러그인 구현·등재→검수(2-lens+grok)→배선→페이퍼 성적으로 기존 전략 보완/OFF — 신규 생산+기존 업그레이드 반복 | ⚪ Wave 2~5 완주 후 개시 |
 
