@@ -1673,3 +1673,77 @@ def test_ghost_accounting_completed_pending_not_replayed_after_restart(tmp_path)
     monitor2 = PositionMonitor(broker2, settings, risk)
     monitor2.check_and_act({"BTCUSDT": 63950.0})
     assert risk.recorded == [pytest.approx(-12.0)]  # 재기동 후 재회계 없음
+
+
+# ── W5 마감 deep-review #6/#7/#8: LOSS record-fail at-least-once + ALL_BLOCK 하 백스톱 발화 ──
+
+class _RaisingRiskEngine(RiskEngine):
+    """record_trade_result 가 항상 raise(risk_state.json 쓰기 실패 시뮬)."""
+
+    def __init__(self, settings):
+        super().__init__(settings)
+        self.attempts = 0
+
+    def record_trade_result(self, realized_pnl: float) -> None:
+        self.attempts += 1
+        raise RuntimeError("simulated risk_state write failure")
+
+
+def test_ghost_loss_record_failure_bails_and_replay_reaccounts_once(tmp_path):
+    """#6: LOSS record_trade_result 실패 → _account_external_close 가 False 반환(accounted/resolved
+    미기록·trade_logger 미기록 bail) → 재기동 replay 가 정확히 1회 재회계(at-least-once 보존).
+    구 코드는 마커+True 로 손실 영구 미카운팅(비보수 방향)."""
+    settings = _make_settings(tmp_path)
+    pos = _ghost_position("BTCUSDT", PositionSide.LONG, entry=65000.0, sl=64000.0)
+    trades = {"BTCUSDT": [_ut("SELL", 0.01, 63900.0, -12.0, 0.0255, 5000)]}
+    broker = _AccountingGhostBroker({"BTCUSDT": pos}, ["BTCUSDT"], user_trades=trades)
+    raising = _RaisingRiskEngine(settings)
+    tl = _make_trade_logger(tmp_path)
+    monitor = PositionMonitor(broker, settings, raising, trade_logger=tl)
+
+    monitor.check_and_act({"BTCUSDT": 63950.0})
+    assert raising.attempts == 1                                   # record 시도됨(실패)
+    # bail: _log_exit 前 반환 → EXTERNAL_CLOSE 학습 close 미기록(이중 방지)
+    assert not [r for r in tl._load() if r.get("exit_reason") == "EXTERNAL_CLOSE"]
+
+    # 재기동: 정상 risk engine → replay 가 pending 소비해 정확히 1회 재회계
+    broker2 = _AccountingGhostBroker({}, [], user_trades=trades)
+    risk2 = _CountingRiskEngine(settings)
+    monitor2 = PositionMonitor(broker2, settings, risk2, trade_logger=tl)
+    monitor2.check_and_act({"BTCUSDT": 63950.0})
+    assert risk2.recorded == [pytest.approx(-12.0)]                # at-least-once 보존(유실 0)
+    closes = [r for r in tl._load() if r.get("exit_reason") == "EXTERNAL_CLOSE"]
+    assert len(closes) == 1                                        # 이중 미기록
+
+
+def test_slless_pct_backstop_fires_under_all_block(tmp_path, monkeypatch):
+    """#7: SL-less %-백스톱이 ALL_BLOCK(should_block_exit True) 하에서도 발화 — 백스톱을
+    should_block_exit *위*에 둔 이유(SL 없는 포지션이 킬 중 무방어 방치되지 않게)를 pin.
+    SL 이 None 이라 protective-SL carve-out 은 발화 불가 = 청산은 오직 %-백스톱뿐(격리)."""
+    monkeypatch.setattr("trade.manage.position_monitor.should_block_exit", lambda: True)
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.01, price=65000.0, stop_loss=None)
+    monitor = _make_monitor(broker, settings)
+
+    monitor.check_and_act({"BTCUSDT": 55000.0})   # -15.4% > 12.5% 임계
+
+    assert "BTCUSDT" not in broker.positions       # ALL_BLOCK 에도 %-백스톱이 청산
+
+
+def test_max_loss_r_backstop_fires_with_sl_under_all_block(tmp_path, monkeypatch):
+    """#8: R-기반 MAX_LOSS_R 백스톱(SL 존재·fav_r≤-cap)이 ALL_BLOCK 하에서도 발화하고
+    exit_reason=max_loss_r_backstop 로 청산(플레인 SL 아님 — R-백스톱 경로 실행 증명)."""
+    monkeypatch.setattr("trade.manage.position_monitor.should_block_exit", lambda: True)
+    settings = _make_settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", qty=0.01, price=65000.0, stop_loss=64000.0)
+    broker.positions["BTCUSDT"].initial_stop_loss = 64000.0   # 1R=1000 명시
+    tl = _make_trade_logger(tmp_path)
+    monitor = PositionMonitor(broker, settings, RiskEngine(settings), trade_logger=tl)
+
+    monitor.check_and_act({"BTCUSDT": 62000.0})   # fav_r=(62000-65000)/1000=-3.0 ≤ -2.5 cap
+
+    assert "BTCUSDT" not in broker.positions
+    closes = [r for r in tl._load() if r.get("exit_reason") == "max_loss_r_backstop"]
+    assert len(closes) == 1, f"R-백스톱 exit_reason 미기록: {[r.get('exit_reason') for r in tl._load()]}"

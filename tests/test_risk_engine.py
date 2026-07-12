@@ -1043,3 +1043,52 @@ def test_f9a_opposite_direction_no_blended_check():
     assert not decision.allowed
     assert any("one_way_mode_opposite_position" in r for r in decision.reasons)
     assert not any("blended_addon_" in r for r in decision.reasons)
+
+
+# ── W5 마감 deep-review #1: in-memory KillSwitch.tripped reduce_only carve-out ──
+# in-mem `tripped` 분기가 disk 경로(entry-block=reduce_only 면제, ALL_BLOCK=protective 면제)와
+# 계약 통일 — 보호 SL/청산이 갇히지 않게(fail-CLOSED on entry / fail-OPEN on exit). 구 코드는
+# 무조건 차단(비대칭 latent_coupling §3-J). 현 dormant(생산 .trip() 0)이나 미래 배선 대비 pin.
+
+def _long_exit_context():
+    return RiskContext(
+        equity=10_000,
+        open_positions={"BTCUSDT": Position("BTCUSDT", 0.01, 65_000, 5, PositionSide.LONG,
+                                            stop_loss=64_000)},
+        mark_prices={"BTCUSDT": 65_000},
+    )
+
+
+def test_inmem_killswitch_blocks_new_entry():
+    """in-mem tripped 는 신규 진입(reduce_only=False)을 여전히 차단(fail-CLOSED on entry)."""
+    ks = KillSwitch()
+    ks.trip("emergency")
+    risk = RiskEngine(Settings().validate(), kill_switch=ks)
+    request = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.01, stop_loss=64_000)
+    decision = risk.evaluate_order(request, make_context())
+    assert not decision.allowed
+    assert any("Kill switch active" in r for r in decision.reasons)
+
+
+def test_inmem_killswitch_allows_reduce_only_exit():
+    """in-mem tripped 라도 reduce_only 청산은 통과(fail-OPEN on exit — 포지션 갇힘 방지)."""
+    ks = KillSwitch()
+    ks.trip("emergency")
+    risk = RiskEngine(Settings().validate(), kill_switch=ks)
+    request = OrderRequest(symbol="BTCUSDT", side=OrderSide.SELL, quantity=0.01, reduce_only=True)
+    decision = risk.evaluate_order(request, _long_exit_context())
+    assert decision.allowed, f"reduce_only 청산이 in-mem killswitch 에 차단됨: {decision.reasons}"
+    assert not any("Kill switch active" in r for r in decision.reasons)
+
+
+def test_inmem_killswitch_allows_protective_sl_exit():
+    """보호 SL 청산(protective_sl_exit reduce_only)은 어떤 disk 경로에서도 면제 — in-mem 도 동일."""
+    ks = KillSwitch()
+    ks.trip("emergency")
+    risk = RiskEngine(Settings().validate(), kill_switch=ks)
+    request = OrderRequest(
+        symbol="BTCUSDT", side=OrderSide.SELL, quantity=0.01,
+        reduce_only=True, protective_sl_exit=True,
+    )
+    decision = risk.evaluate_order(request, _long_exit_context())
+    assert decision.allowed, f"보호 SL 청산이 in-mem killswitch 에 갇힘: {decision.reasons}"

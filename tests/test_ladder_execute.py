@@ -173,3 +173,49 @@ def test_execute_off_full_market_no_leg2(tmp_path, monkeypatch):
     assert all(o.order_type == OrderType.MARKET for o in broker.submitted)
     assert len([o for o in broker.submitted if o.order_type == OrderType.LIMIT]) == 0
     reset_maker_working_order_registry_singleton()
+
+
+# ── W5 마감 deep-review #9: executor→pending_maker query_fn 배선 e2e ──
+# executor 가 broker._client.get_order 로 query_fn 클로저를 조립·전달하는지(leg2 REJECTED
+# 반환=lost-response 시 실접수 확인 → orphan 방지) end-to-end pin. 구 테스트는 _client=object()
+# (get_order 없음)이라 배선 미검증이었음.
+
+class _LostResponseLimitBroker(_FakeVirtualBroker):
+    """leg2 LIMIT 을 REJECTED 반환(binance_virtual lost-response 시뮬) + _client.get_order 는
+    실접수(NEW) 확인 — executor 가 query_fn 을 조립·전달했다면 registry WORKING 유지돼야."""
+
+    def __init__(self):
+        super().__init__()
+        import types as _t
+        self._client = _t.SimpleNamespace(
+            get_order=lambda symbol, orig_client_order_id=None: _t.SimpleNamespace(
+                ok=True, status="NEW", order_id=7777),
+        )
+
+    def submit_order(self, request, market_price):
+        if request.order_type == OrderType.LIMIT:
+            self.submitted.append(request)
+            return OrderResult(order_id=None, status=OrderStatus.REJECTED,
+                               request=request, reason="lost-response", fill=None)
+        return super().submit_order(request, market_price)
+
+
+def test_leg2_lost_ack_query_fn_wired_keeps_working(tmp_path, _ladder_exec_env):
+    from config.settings import Settings
+    from trade.entry.executor import Executor
+    from trade.learn.trade_logger import TradeLogger
+    settings = Settings(
+        mode="binance_virtual", paper_order_log=tmp_path / "o.jsonl",
+        max_abs_notional_pct=1.0, max_order_notional_pct=1.0,
+    ).validate()
+    broker = _LostResponseLimitBroker()
+    ex = Executor(settings, broker, RiskEngine(settings),
+                  trade_logger=TradeLogger(log_path=str(tmp_path / "trade_log.json")))
+
+    ex.execute_signal(_sig(), _ctx(broker))
+
+    # query_fn 배선 성공 → REJECTED 반환에도 get_order 실접수 확인 → registry WORKING(order_id 갱신).
+    reg = get_maker_working_order_registry()
+    working = reg.working_orders_for("BTCUSDT")
+    assert len(working) == 1 and working[0].status == STATUS_WORKING
+    assert working[0].order_id == 7777   # get_order 가 준 실접수 id

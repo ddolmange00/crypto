@@ -84,6 +84,37 @@ class MakerSubmitResult:
     status: Optional[str] = None      # registry 최종 status
 
 
+def _keep_working_if_live(
+    registry: "MakerWorkingOrderRegistry",
+    client_order_id: str,
+    query_fn: Optional[Callable[[], Any]],
+    *,
+    reason_prefix: str,
+    log_ctx: str,
+) -> Optional[MakerSubmitResult]:
+    """submit 실패(예외 또는 REJECTED 반환) 후 거래소 실접수 확인 → live/체결이면 registry 를
+    WORKING 유지하고 성공 결과 반환, 아니면 None(호출부가 기존 remove 계약 유지).
+
+    binance_virtual 는 LIMIT lost-response(응답유실=실접수 가능)를 예외가 아닌 **REJECTED
+    OrderResult 반환**으로 신호한다(MARKET 전용 reconcile — binance_virtual.py:1711). 따라서
+    예외 경로뿐 아니라 REJECTED-반환 경로도 이 확인을 거쳐야 live LIMIT orphan 을 막는다
+    (W5 마감 deep-review #3: S6b #1 이 예외만 처리해 명명 벡터 미커버였음).
+    """
+    live = _query_live_after_submit_error(query_fn, client_order_id)
+    if live is None:
+        return None
+    _status_str, _oid = live
+    registry.update(client_order_id, status=STATUS_WORKING, order_id=_oid)
+    logger.warning(
+        "[pending_maker_submit] %s %s — 거래소 실접수 확인(%s) → registry 유지",
+        log_ctx, client_order_id, _status_str,
+    )
+    return MakerSubmitResult(
+        True, f"{reason_prefix}:{_status_str.lower()}",
+        client_order_id, _oid, STATUS_WORKING,
+    )
+
+
 def submit_post_only_limit_and_reserve(
     registry: MakerWorkingOrderRegistry,
     *,
@@ -150,18 +181,12 @@ def submit_post_only_limit_and_reserve(
         # 예외가 응답유실(거래소 실접수)이면 live LIMIT orphan — query_fn(get_order)으로 확인해
         # live/체결이면 registry 유지(WORKING, lifecycle 폴링 흡수). 조회 실패/부재/종결무체결은
         # 기존 remove(차단 영구화 방지 계약 유지 — coid dedup(-4116)+adopter 가 잔여 backstop).
-        live = _query_live_after_submit_error(query_fn, client_order_id)
-        if live is not None:
-            _status_str, _oid = live
-            registry.update(client_order_id, status=STATUS_WORKING, order_id=_oid)
-            logger.warning(
-                "[pending_maker_submit] submit error %s: %s — 거래소 실접수 확인(%s) → registry 유지",
-                client_order_id, exc, _status_str,
-            )
-            return MakerSubmitResult(
-                True, f"submit_error_live:{_status_str.lower()}",
-                client_order_id, _oid, STATUS_WORKING,
-            )
+        kept = _keep_working_if_live(
+            registry, client_order_id, query_fn,
+            reason_prefix="submit_error_live", log_ctx=f"submit error {exc} —",
+        )
+        if kept is not None:
+            return kept
         logger.warning("[pending_maker_submit] submit error %s: %s — reserve cleanup", client_order_id, exc)
         registry.remove(client_order_id)
         return MakerSubmitResult(False, "submit_error", client_order_id)
@@ -185,7 +210,16 @@ def submit_post_only_limit_and_reserve(
         registry.update(client_order_id, status=STATUS_WORKING, order_id=order_id_int)
         return MakerSubmitResult(True, f"immediate_{status}", client_order_id, order_id_int, STATUS_WORKING)
 
-    # REJECTED / 기타 → reserve cleanup (leg1 은 유지; degraded mode).
+    # REJECTED / 기타 → 실접수 확인(W5 마감 #3: binance_virtual 는 LIMIT lost-response 를
+    # 예외가 아닌 REJECTED 반환으로 신호 → live/체결이면 orphan 방지 위해 WORKING 유지).
+    # 진성 reject(margin/-4116 등)는 거래소에 order 부재/종결 → query None → 아래 remove(구거동).
+    kept = _keep_working_if_live(
+        registry, client_order_id, query_fn,
+        reason_prefix="rejected_but_live", log_ctx="submit rejected —",
+    )
+    if kept is not None:
+        return kept
+    # reserve cleanup (leg1 은 유지; degraded mode).
     registry.remove(client_order_id)
     reason = getattr(result, "reason", None) or status
     logger.info("[pending_maker_submit] submit rejected %s: %s — reserve removed", client_order_id, reason)

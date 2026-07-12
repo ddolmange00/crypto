@@ -326,7 +326,12 @@ class RiskEngine:
     def evaluate_order(self, request: OrderRequest, context: RiskContext) -> RiskDecision:
         reasons: List[str] = []
 
-        if self._kill_switch.tripped:
+        # in-memory kill switch = entry-block 계약(fail-CLOSED on entry / fail-OPEN on exit).
+        # reduce_only 청산은 면제 — disk entry-block(:아래 `should_block_entry() and not
+        # reduce_only`)·ALL_BLOCK(protective_sl 면제)와 동일하게 보호 SL/청산이 갇히지 않게 한다.
+        # (W5 마감 deep-review #1: 구 무조건 차단은 두 disk 경로와 비대칭 latent_coupling §3-J —
+        #  현 dormant(생산 .trip() 0)이나 미래 배선 시 보호 SL 청산 trapping. 착수 시점 계약 통일.)
+        if self._kill_switch.tripped and not request.reduce_only:
             reasons.append(f"Kill switch active: {self._kill_switch.reason}")
         # Also check disk-persisted kill switch (survives restarts)
         if should_block_entry() and not request.reduce_only:

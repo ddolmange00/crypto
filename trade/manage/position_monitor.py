@@ -2205,13 +2205,25 @@ class PositionMonitor:
             # (≤0)은 side-effect 후(아래) — 크래시 시 이중 loss = 킬 조기(보수). 양방향 안전측.
             if risk_realized > 0:
                 self._append_ghost_accounted(dedup_key)
+            _record_ok = True
             if self._risk_engine is not None and risk_realized != 0.0:
                 try:
                     self._risk_engine.record_trade_result(risk_realized)
                 except Exception as exc:  # noqa: BLE001
+                    _record_ok = False
                     logger.warning(
                         "[ghost_drop_acct] record_trade_result failed %s: %s", symbol, exc,
                     )
+            # W5 마감 deep-review #6: LOSS(≤0) record 실패 시 side-effect 미완료 상태로 bail →
+            # accounted/resolved 미기록·False 반환으로 재기동 replay 가 (risk 회계 + trade_logger)
+            # 전체를 재수행(at-least-once 보존 — 손실 영구 미카운팅=비보수 방향 차단). _log_exit 前
+            # 반환이라 학습 close 이중기록도 없음. WIN 은 마커가 이미 side-effect 前이라 무관(at-most-once).
+            if risk_realized <= 0 and not _record_ok:
+                logger.warning(
+                    "[ghost_drop_acct] %s LOSS record 실패 → 미해소 유지·replay 재시도(at-least-once)",
+                    symbol,
+                )
+                return False
 
             # (2) trade_logger — 학습 귀속 + net-R 재구성 close 레코드. 합성 OrderFill 로
             # _close_full/_close_partial 과 동일 _log_exit 경로 재사용(DRY). fill.realized_pnl 은

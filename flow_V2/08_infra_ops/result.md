@@ -54,4 +54,44 @@ scope: Wave 5 통합 결과(01/05/08 — 01·05 result.md 는 본 문서 참조)
 
 ## 검수
 - 슬라이스 내 2-lens: S6b(safety-auditor+quant-reviewer — S0/S1=0, 수렴 S2 즉시 봉합).
-- 마감 deep-review(order-path, 12파일·설계 3참조): 실행 — 결과는 본 문서 하단에 추기.
+
+### 마감 deep-review 결과 (order-path, 2026-07-13 · 커밋 wf_25ec804e-56d)
+하니스: `.claude/workflows/deep-review.js`, 23 에이전트·6 렌즈(mainnet_leak_bypass·risk_stoploss·concurrency·contract_lie·coverage_critic·boundary)·에러 0·subagent 3.9M tok. **결론 = S0/S1 잔존 0**(마이그레이션 검증 통과). confirmed 10건 전부 S2/S3. 병행: pytest 전체 EXIT=0(clean 베이스라인) + lead 독립 ground-truth(dead engine.* 런타임 참조 0 = repo 전체 live import·importlib·monkeypatch·module_path 문자열 0 / S6b 부호 마커 fail-safe 실코드 확인 / **S6b #3 adoption-TOCTOU 직접 검수 — 하니스 미개봉이나 lead 가 정독: `_find_and_adopt_orphans_locked` guard→SL leaf 단일 스냅샷·역전 없음·nullcontext 폴백 = sound**).
+
+| # | id | 등급 | 3분류 | lead 판정(0-A 대조) |
+|---|---|---|---|---|
+| 1 | inmem-killswitch-blocks-reduceonly-exit | S2 | **accepted** | risk_engine.py:329-330 in-mem `tripped` 분기가 disk 경로(:332 entry-block=reduce_only 면제, :343 ALL_BLOCK=protective 면제)와 달리 carve-out 0 → 보호 SL 청산까지 REJECT. **단 DORMANT 확정**: 생산 `.trip()` 0건·RiskEngine(kill_switch=) 주입 0(main.py:191·bot.py:444 무인자=default tripped False). latent_coupling(§3-J) — 착수 시점 봉합 권고 |
+| 2 | ghost-loss-double-count-on-restart | S2 | **accepted** | position_monitor.py:2210 record→:2253 LOSS 마커 창 크래시 시 재기동 replay 이중 차감. **방향 보수**(loss 과대=킬 조기). 기존 defer(멱등키)와 동일 사안 — KST 자정 롤오버 자기해소 |
+| 3 | leg2-lostack-unreachable-on-limit-reject | S2 | **accepted** | binance_virtual LIMIT lost-response=REJECTED **반환**(raise 아님, MARKET 전용 reconcile) → pending_maker_submit `except`(query_fn recovery) 미발동 → REJECTED 브랜치(:188) registry.remove=orphan. **S6b #1 이 명명벡터를 실제로 못 막음**. 단 binance_virtual(테스트넷) 한정·실거래/paper 무관 |
+| 4 | ghost-win-atmostonce-failsoft-marker | S3 | **rejected** | 하니스 자체 repro_valid=False(내부 반증). 마커 fail-soft 의존 이론적 |
+| 5 | ghost-journal-grows-unbounded-in-process | S3 | accepted | pending jsonl compaction=프로세스당 1회(replay). 장수 프로세스 누적 — 재기동 빈번(W5 중 8회)이라 저임팩트 |
+| 6 | ghost-acct-returns-true-on-swallowed-record | S3 | **accepted** | :2211 record_trade_result 예외 삼킨 뒤 :2253 LOSS 마커+:2259 True → resolved 마킹=손실 영구 미카운팅(at-least-once 위반, **비보수 방향**). 단 record 예외=디스크 I/O 실패 극희귀 |
+| 7 | cov-slless-backstop-under-all-block-untested | S3 | accepted | SL-less %-백스톱 ALL_BLOCK 하 발화 테스트 0 |
+| 8 | cov-r-based-max-loss-backstop-fire-untested | S3 | accepted | MAX_LOSS_R 백스톱 발화(SL존재·fav_r≤-cap) 기능 테스트 0 |
+| 9 | cov-executor-leg2-lost-ack-query-fn-wiring-untested | S3 | accepted | executor→pending_maker query_fn 배선 e2e 미테스트 |
+| 10 | ghost-win-replay-phantom-loss | S3 | accepted | 재기동 WIN 재회계 시 userTrades 미가용=보수 phantom loss. 방향 보수·학습품질 저하 |
+
+- **refuted 5**(오탐 제거): seen-set clear·win-marker-untested·paper-resting-margin-bypass·reduceonly-toctou·min-qty-dust-close — 하니스 내부 독립 skeptic 이 기각.
+- **could_not_break 7**: 검증 시도했으나 결함 못 만듦(mainnet 게이트·evaluate_order 초크포인트·SL ratchet 등 건전 추정).
+- **completeness critic 지적 2**: (a) **"BYTE-IDENTICAL" 주장 과장** — kill_switch.py:31·paper_broker.py:46 각 import 1줄 차이(engine.time_utils→trade.infra.common.time_utils)=AST-identical/import-only 가 정확(lead diff 실측 2/2 확인). (b) adoption-TOCTOU 미개봉 → lead 가 직접 보완 검수(위, sound).
+
+### 마감 봉합 완료 (2026-07-13, 대표님 "전체 봉합 #1+#3+#6+테스트" 지시)
+전체 pytest EXIT=0 · 2-lens REFUTE(safety-auditor + quant-reviewer) **accepted S0/S1 = 0**(두 렌즈 수렴 — #1·#6=net safety improvement, #3=orphan-prevention 확장·진성 reject 무오분류) · except-path 리팩터 byte-diff 거동보존 확인(reason `submit_error_live:{status}` 동일).
+
+| # | 봉합 | 파일 | pin |
+|---|---|---|---|
+| #1 | in-mem killswitch `and not request.reduce_only`(fail-OPEN on exit 계약 통일 — §3-J latent_coupling 해소) | trade/risk/risk_engine.py | test_risk_engine.py ×3 |
+| #3 | `_keep_working_if_live` 헬퍼 + REJECTED-반환 경로 query_fn recovery(S6b #1 명명벡터 실효화) | trade/execute/pending_maker_submit.py | test_pending_maker_submit.py ×4 |
+| #6 | LOSS record 실패 시 bail(`return False`, `_log_exit` 前)=at-least-once 보존(구 비보수 회귀 봉합) | trade/manage/position_monitor.py | test_position_monitor.py ×1 |
+| #7·#8 | ALL_BLOCK 하 slless %-백스톱·R-백스톱 발화 | (테스트) | test_position_monitor.py ×2 |
+| #9 | executor→pending_maker query_fn 배선 e2e | (테스트) | test_ladder_execute.py ×1 |
+
+### 잔여 defer (S0/S1 없음 — 보완 입력)
+| 항목 | 등급 | 배정 |
+|---|---|---|
+| #2 ghost-loss restart 이중차감 + verified→estimate replay 키 drift(#10) — risk_engine 멱등키 도입으로 완전봉인 | S2 | 후속(2-lens uncertain 교차 — KST 롤오버 자기해소·문서화된 pre-existing) |
+| #5 pending jsonl in-process 무한증가(재기동 시 compaction) | S3 | 저임팩트(재기동 빈번) — defer |
+| order_query -2013 propagation-lag 순간 orphan(pre-existing, adopter backstop 의존) | S2 | 브로커 정비 단계 |
+| H-3 news_classifier 소비 0 배선/삭제 판정 | S3 | 텔레그램 단계 |
+| result.md/memory "byte-identical"→"AST-identical(import 1줄)" 정정 + docstring 구경로 실제 61건(구 "~25") | S3 | 문서 정오표 슬라이스 |
+| indie-review(모델-독립, deepseek-r1-24k --diff) | — | **3연속 환각** — 미존재 파일(order-pipe.py·flow_V2_081·_sig_and_backagent)·미존재 코드 날조, grounded 부분은 vacuous/의도 오해. accepted=0. 모델-독립 채널 저신뢰 재확인(2-lens+lead ground-truth 로 커버) |

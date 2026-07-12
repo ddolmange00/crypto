@@ -169,3 +169,51 @@ def test_leg2_untagged_strategy_id_defaults_empty(tmp_path):
     _submit(reg, lambda req: submitted.append(req) or _result(OrderStatus.NEW, "555"))
     assert submitted[0].strategy_id == ""
     assert submitted[0].fire_mode == ""
+
+
+# ── W5 마감 deep-review #3: REJECTED-반환 경로도 실접수 확인(binance_virtual LIMIT lost-response
+#    는 예외가 아닌 REJECTED OrderResult 반환으로 신호 → S6b #1 예외-전용 recovery 는 미도달이었음) ──
+
+def test_rejected_but_live_keeps_registry(tmp_path):
+    """submit_fn 이 REJECTED '반환'해도 거래소 조회가 NEW(실접수)면 orphan 방지 위해 WORKING 유지."""
+    reg = _reg(tmp_path)
+    r = _submit(
+        reg,
+        lambda req: _result(OrderStatus.REJECTED, reason="lost-response"),
+        query_fn=lambda: _q(status="NEW", order_id=888),
+    )
+    assert r.ok and r.reason == "rejected_but_live:new"
+    rec = reg.get("leg2-1")
+    assert rec is not None and rec.status == STATUS_WORKING and rec.order_id == 888
+
+
+def test_rejected_but_live_filled_keeps_registry(tmp_path):
+    """REJECTED 반환 + 조회 FILLED(응답유실 사이 체결) → WORKING 유지(lifecycle 이 흡수·귀속)."""
+    reg = _reg(tmp_path)
+    r = _submit(
+        reg,
+        lambda req: _result(OrderStatus.REJECTED, reason="timeout"),
+        query_fn=lambda: _q(status="FILLED", order_id=901),
+    )
+    assert r.ok and r.reason == "rejected_but_live:filled"
+    assert reg.get("leg2-1").status == STATUS_WORKING
+
+
+def test_genuine_reject_with_query_absent_removes(tmp_path):
+    """진성 reject(거래소에 order 부재/종결) → query None → 기존 remove(구거동 유지)."""
+    reg = _reg(tmp_path)
+    r = _submit(
+        reg,
+        lambda req: _result(OrderStatus.REJECTED, reason="-2010 insufficient margin"),
+        query_fn=lambda: _q(ok=False, status=None, order_id=None),
+    )
+    assert not r.ok and r.reason.startswith("rejected")
+    assert reg.get("leg2-1") is None
+
+
+def test_rejected_paper_no_query_fn_removes(tmp_path):
+    """paper(query_fn 미주입)는 REJECTED 반환 시 기존 remove 거동 그대로(응답유실 벡터 없음)."""
+    reg = _reg(tmp_path)
+    r = _submit(reg, lambda req: _result(OrderStatus.REJECTED, reason="rej"))  # query_fn 없음
+    assert not r.ok and r.reason.startswith("rejected")
+    assert reg.get("leg2-1") is None
