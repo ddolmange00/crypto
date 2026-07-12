@@ -951,3 +951,26 @@ def clean_stats_by_cell(
         stat["regime"] = reg
         out[key] = stat
     return out
+
+
+def clean_stats_by_key(
+    positions: List[CleanPosition],
+    *,
+    key_fn,
+    untagged_label: str = "untagged",
+) -> dict:
+    """포지션을 임의 키(``key_fn(p)``)로 그룹화한 per-key ``clean_stats``.
+
+    ``clean_stats_by_cell``(engine 고정 키)의 일반화 sibling — strategy_id·trade_style 등 **다른 축**의
+    주기 성과 뷰용(전략/스타일 단위 성적표). ``clean_stats``(per-cohort SSOT) 재사용, 엔진 keying 로직은
+    불변(별도 함수라 회귀 0). 빈/None 키는 ``untagged_label`` 버킷으로 격리(실키 병합 금지 — 붕괴 방지).
+    """
+    groups: dict[str, List[CleanPosition]] = {}
+    for p in positions:
+        try:
+            raw = key_fn(p)
+        except Exception:  # noqa: BLE001 — 키 산출 실패는 untagged 로 격리(집계 크래시 방지)
+            raw = None
+        k = (str(raw).strip() if raw is not None else "") or untagged_label
+        groups.setdefault(k, []).append(p)
+    return {k: clean_stats(groups[k]) for k in sorted(groups)}

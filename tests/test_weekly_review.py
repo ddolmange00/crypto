@@ -155,3 +155,52 @@ def test_build_weekly_review_no_window_is_cumulative(tmp_path):
     )
     rv = build_weekly_review(trades, [])  # lookback=0·min/max="" → 전체
     assert rv.n_positions == 2 and "EngA" in rv.engine_net_r and "EngB" in rv.engine_net_r
+
+
+# ── 전략/스타일 단위 성과 뷰 (뼈대: 주기 by_strategy/by_style, 2026-07-13) ──
+
+def test_run_weekly_review_includes_strategy_and_style_stats(tmp_path):
+    """주간 뷰에 by_strategy·by_style 성과가 포함(전략 단위 판정 토대). strategy_id 태깅 opener."""
+    def _tagged(pair, sid, style, close_ts, open_ts):
+        return [
+            {"id": f"o{pair}", "symbol": "BTCUSDT", "direction": "LONG", "side": "BUY",
+             "pair_id": f"c{pair}", "price": 100.0, "qty": 1.0, "signal": "EngX",
+             "strategy_id": sid, "trade_style": style, "initial_entry_price": 100.0,
+             "initial_stop_loss": 95.0, "ts": open_ts},
+            {"id": f"c{pair}", "symbol": "BTCUSDT", "direction": "LONG", "side": "SELL",
+             "pair_id": f"o{pair}", "price": 105.0, "qty": 1.0, "note": "full_close", "ts": close_ts},
+        ]
+    trades = (
+        _tagged("1", "A_pullback_swing", "swing", "2026-07-15T01:00:00+00:00", "2026-07-15T00:00:00+00:00")
+        + _tagged("2", "R_research", "scalp", "2026-07-15T03:00:00+00:00", "2026-07-15T02:00:00+00:00")
+    )
+    tp = tmp_path / "trade_log.json"
+    tp.write_text(_json.dumps(trades), encoding="utf-8")
+    rv = run_weekly_review(trades_path=str(tp), decisions_path=str(tmp_path / "n.jsonl"),
+                           week_label="2026-W29")["review"]
+    assert "strategy_stats" in rv and "style_stats" in rv
+    assert "A_pullback_swing" in rv["strategy_stats"] and "R_research" in rv["strategy_stats"]
+    assert "swing" in rv["style_stats"] and "scalp" in rv["style_stats"]
+    # 마크다운에도 섹션 노출
+    md = run_weekly_review(trades_path=str(tp), decisions_path=str(tmp_path / "n.jsonl"),
+                           week_label="2026-W29")["markdown"]
+    assert "전략 단위 성과" in md and "스타일 단위 성과" in md
+
+
+def test_style_stats_uses_promotion_invariant_entry_style(tmp_path):
+    """승격 포지션(보유=swing, 진입=scalp)은 by_style 에서 **entry**(scalp) 버킷으로 귀속 —
+    trade_style 오귀속(SWING) 방지(quant REFUTE S2-1)."""
+    trades = [
+        {"id": "op", "symbol": "BTCUSDT", "direction": "LONG", "side": "BUY", "pair_id": "cp",
+         "price": 100.0, "qty": 1.0, "signal": "EngX", "trade_style": "swing",  # 관리 중 승격됨
+         "entry_trade_style": "scalp",  # 진입 시점 = scalp (승격-불변 키)
+         "initial_entry_price": 100.0, "initial_stop_loss": 95.0,
+         "ts": "2026-07-15T00:00:00+00:00"},
+        {"id": "cp", "symbol": "BTCUSDT", "direction": "LONG", "side": "SELL", "pair_id": "op",
+         "price": 105.0, "qty": 1.0, "note": "full_close", "ts": "2026-07-15T01:00:00+00:00"},
+    ]
+    tp = tmp_path / "trade_log.json"
+    tp.write_text(_json.dumps(trades), encoding="utf-8")
+    rv = run_weekly_review(trades_path=str(tp), decisions_path=str(tmp_path / "n.jsonl"),
+                           week_label="2026-W29")["review"]
+    assert "scalp" in rv["style_stats"] and "swing" not in rv["style_stats"]  # 진입 style 로 귀속

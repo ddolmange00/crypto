@@ -391,3 +391,29 @@ def test_filter_close_ts_upper_only_excludes_unparseable():
           _types.SimpleNamespace(close_ts="")]  # 필터 활성 → 파싱불가 보수 제외
     out = _fpc(ps, max_ts="2026-07-20T00:00:00+00:00")
     assert [p.close_ts for p in out] == ["2026-07-14T00:00:00+00:00"]
+
+
+# ── clean_stats_by_key (임의 축 성과 뷰 — strategy/style, 2026-07-13) ──
+
+from trade.learn.position_reconstructor import clean_stats_by_key as _csk
+
+
+def _cp(strategy, outcome, net_pnl, rnet):
+    return _types.SimpleNamespace(
+        strategy_id=strategy, trade_style="swing", outcome=outcome,
+        net_pnl=net_pnl, r_multiple=rnet, r_multiple_net=rnet, pnl_pct=0.0)
+
+
+def test_clean_stats_by_key_groups_and_isolates_untagged():
+    ps = [_cp("A", "win", 10.0, 1.0), _cp("A", "loss", -5.0, -0.5),
+          _cp("", "win", 3.0, 0.3)]   # 빈 키 → untagged 버킷 격리
+    out = _csk(ps, key_fn=lambda p: p.strategy_id)
+    assert set(out) == {"A", "untagged"}
+    assert out["A"]["n_closed"] == 2 and out["untagged"]["n_closed"] == 1
+    assert out["A"]["avg_net_r"] == 0.25  # (1.0 + -0.5)/2
+
+
+def test_clean_stats_by_key_bad_key_fn_isolated_not_crash():
+    ps = [_cp("A", "win", 1.0, 1.0)]
+    out = _csk(ps, key_fn=lambda p: 1/0)   # 키 산출 실패 → untagged 격리, 크래시 없음
+    assert set(out) == {"untagged"} and out["untagged"]["n_closed"] == 1

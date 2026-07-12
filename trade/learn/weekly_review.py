@@ -49,6 +49,8 @@ class WeeklyReview:
     loss_modes: dict                   # {calc_error, wrong_match, unknown}
     conviction_stats: dict
     recommendations: List[Recommendation] = field(default_factory=list)
+    strategy_stats: dict = field(default_factory=dict)  # {strategy_id: clean_stats} (전략 단위 성과)
+    style_stats: dict = field(default_factory=dict)     # {trade_style: clean_stats} (scalp/day/swing)
 
     def to_dict(self) -> dict:
         return {
@@ -58,6 +60,8 @@ class WeeklyReview:
             "loss_modes": self.loss_modes,
             "conviction_stats": self.conviction_stats,
             "recommendations": [vars(r) for r in self.recommendations],
+            "strategy_stats": self.strategy_stats,
+            "style_stats": self.style_stats,
         }
 
 
@@ -142,7 +146,9 @@ def build_weekly_review(
     max_ts: str = "",
 ) -> WeeklyReview:
     from trade.learn.attribution import attribution_report
-    from trade.learn.position_reconstructor import clean_stats_by_cell, build_learning_positions
+    from trade.learn.position_reconstructor import (
+        clean_stats_by_cell, clean_stats_by_key, build_learning_positions,
+    )
     from trade.learn.confidence_calibration import build_opener_decision_ids
     from trade.learn.ledger_venue import resolve_learning_venue, PROJECT_ENV_PATH
 
@@ -159,6 +165,15 @@ def build_weekly_review(
         decisions, positions, opener_decision_ids=build_opener_decision_ids(trades),
     )
     engine_net_r = {k: v.get("avg_net_r") for k, v in cells.items()}
+    # 전략/스타일 단위 성과(같은 windowed 코호트 재사용 — 뷰 축만 다름). strategy_id/trade_style 은
+    # CleanPosition 에 carry 됨. 미태깅은 "untagged" 버킷 격리(실전략 키 붕괴 방지, clean_stats_by_key).
+    strategy_stats = clean_stats_by_key(positions, key_fn=lambda p: getattr(p, "strategy_id", ""))
+    # by_style 은 **승격-불변** entry_trade_style 로 귀속(quant REFUTE S2-1) — trade_style 은 승격
+    # 반영 보유 스타일이라 scalp→swing 승격분이 SWING 으로 오귀속. entry_trade_style 은 결측 시
+    # trade_style byte-identical 폴백 내장(position_reconstructor.py:617-619) = 레거시 동일·신규 robust.
+    style_stats = clean_stats_by_key(
+        positions, key_fn=lambda p: getattr(p, "entry_trade_style", ""),
+    )
     return WeeklyReview(
         n_positions=len(positions),
         n_linked_decisions=attribution.get("n_linked", 0),
@@ -166,6 +181,8 @@ def build_weekly_review(
         loss_modes=attribution.get("loss_modes", {}),
         conviction_stats=attribution.get("conviction_stats", {}),
         recommendations=_derive_recommendations(cells, attribution),
+        strategy_stats=strategy_stats,
+        style_stats=style_stats,
     )
 
 
@@ -180,6 +197,23 @@ def format_markdown(review: WeeklyReview, *, week_label: str = "") -> str:
     ]
     for eng, nr in sorted(review.engine_net_r.items(), key=lambda x: (x[1] or 0.0)):
         lines.append(f"- {eng}: {nr if nr is None else round(nr, 4)}")
+
+    def _stats_block(title: str, stats: dict) -> List[str]:
+        """전략/스타일 단위 성과 블록(n·승률·avg net R). net R 오름차순(부진 먼저)."""
+        out = ["", title]
+        if not stats:
+            return out + ["- (데이터 없음)"]
+        for key, st in sorted(stats.items(), key=lambda x: (x[1].get("avg_net_r") or 0.0)):
+            nr = st.get("avg_net_r")
+            out.append(
+                f"- {key}: n={int(st.get('n_closed', 0) or 0)} "
+                f"WR={float(st.get('win_rate', 0.0) or 0.0):.1f}% "
+                f"netR={nr if nr is None else round(nr, 4)}"
+            )
+        return out
+
+    lines += _stats_block("## 전략 단위 성과 (by_strategy · fee 반영)", review.strategy_stats)
+    lines += _stats_block("## 스타일 단위 성과 (scalp/day/swing · fee 반영)", review.style_stats)
     lines += ["", "## conviction 구간별 승률", f"- {review.conviction_stats or '(링크 데이터 누적 중)'}",
               "", "## 소견 / 사람 승인 체크리스트", ""]
     if not review.recommendations:
