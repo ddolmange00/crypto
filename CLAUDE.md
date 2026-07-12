@@ -120,30 +120,32 @@ LiveMarketDataClient (Binance + yfinance + 뉴스)
 | `engine/observe/analysis/daily_bias_report.py` | LONG_FAVORED / SHORT_FAVORED / NEUTRAL / STAND_DOWN |
 | `engine/observe/analysis/session_risk_schedule.py` | KST 세션별 ALLOWED / CAUTIOUS / BLOCKED |
 | `engine/observe/analysis/reversal_candle.py` | 반전 캔들 패턴 감지 + 눌림목 품질 평가 |
-| `engine/decide/signal/trend_pullback.py` | 롱 시그널 (EMA 눌림 + 거래량) |
-| `engine/decide/signal/breakdown_signal.py` | 숏 시그널 (1h 하락추세 + 15m 데드캣 이탈) |
-| `engine/risk/risk/risk_engine.py` | 리스크 게이트 (킬스위치 + 레버리지 + 일손실 한도) |
-| `engine/risk/risk/kill_switch.py` | KillMode 킬스위치 (디스크 영속 + freq-kill) |
-| `engine/risk/risk/kelly_sizing.py` | **Phase B (2026-05-23)**: Half Kelly 동적 risk_pct (Thorp 1962, ×0.5 + max 5% cap) |
-| `engine/risk/risk/duplicate_position_guard.py` | **Phase B (2026-05-23)**: 동일 symbol 미청산 position 영구 차단 |
-| `engine/risk/risk/correlation_guard.py` | **Phase D (2026-05-23)**: 고상관 (ρ≥0.80) 동시 방향 진입 차단 (`is_correlated_entry_blocked`) |
+| `trade/strategy/engines/trend_pullback.py` | 롱 시그널 (EMA 눌림 + 거래량) — 2026-07-12 Wave 2 이주(구 `engine/decide/signal/trend_pullback.py`) |
+| `trade/strategy/engines/breakdown_signal.py` | 숏 시그널 (1h 하락추세 + 15m 데드캣 이탈) — Wave 2 이주(구 `engine/decide/signal/breakdown_signal.py`) |
+| `engine/risk/risk/risk_engine.py` | 리스크 게이트 (킬스위치 + 레버리지 + 일손실 한도) — 05_risk, Wave 5 이주 대기 |
+| `engine/risk/risk/kill_switch.py` | KillMode 킬스위치 (디스크 영속 + freq-kill) — 05_risk, Wave 5 이주 대기 |
+| `trade/entry/kelly_sizing.py` | **Phase B (2026-05-23)** → 2026-07-12 Wave 3 E1/E6 재설계: Half Kelly `f=(rr·p̂−(1−p̂))/rr` 단일 사이징(구 `engine/risk/risk/kelly_sizing.py`) |
+| `engine/risk/risk/duplicate_position_guard.py` | **Phase B (2026-05-23)**: 동일 symbol 미청산 position 영구 차단 — 05_risk, Wave 5 이주 대기 |
+| `engine/risk/risk/correlation_guard.py` | **Phase D (2026-05-23)**: 고상관 (ρ≥0.80) 동시 방향 진입 차단 (`is_correlated_entry_blocked`) — 05_risk, Wave 5 이주 대기 |
 | `config/universe.py` | **Phase D (2026-05-23)**: Universe tier (default 10 / extended 15 / custom) + symbol 메타 (leverage_max/min_notional/tick_size/price_precision) |
 | `engine/observe/scanner/universe_builder.py` | **Phase D (2026-05-23)**: `build_universe(tier)` — 24h volume + extreme funding 필터 적용 |
-| `engine/decide/signal/seq_quality.py` | **Phase B (2026-05-23)**: SEQ 4-mode 진입 품질 (ENTER_NOW / ENTER_LIMIT / QUEUE_PULLBACK / SKIP) |
-| `engine/decide/signal/multi_tf/scalp_1m_signal.py` | **2026-05-23**: 1m scalp — EMA(9/21) cross + Stoch %K + 거래량(prev-5 ×1.5+) |
-| `engine/decide/signal/multi_tf/scalp_3m_signal.py` | **2026-05-23**: 3m scalp — BB(20,2σ) 역추세 + RSI 35/65 극단 |
-| `engine/decide/signal/multi_tf/day_5m_signal.py` | **2026-05-23**: 5m day — Supertrend(10,3) flip + 거래량(prev-10 ×1.2+) |
-| `engine/decide/signal/multi_tf/day_15m_signal.py` | **2026-05-23**: 15m day — 1h HTF (EMA20/50) 정렬 + 15m EMA20 풀백 + breakout 트리거 |
-| `engine/decide/signal/multi_tf_confluence.py` | **2026-05-23**: 4-TF 동시 발화 등급 (D/B/A/S) + score boost (+5/+12/+20/+30) |
-| `engine/execute/execution/paper_broker.py` | 페이퍼 브로커 (롱/숏 회계) |
-| `engine/execute/execution/binance_virtual.py` | Binance 테스트넷 브로커 |
-| `engine/infra/notify/telegram.py` | 체결 알림 / 바이어스 알림 |
-| `engine/infra/notify/telegram_bot.py` | Telegram long polling 봇 엔진 |
-| `engine/learn/review/trade_logger.py` | JSON 매매 로그 (BUY-SELL 쌍 매칭 + P&L) |
-| `engine/learn/review/trade_journal.py` | JSONL 이벤트 저널 |
+| `trade/entry/seq_quality.py` | **Phase B (2026-05-23)** → Wave 3 E1 이주: SEQ 4-mode 진입 품질 (ENTER_NOW / ENTER_LIMIT / QUEUE_PULLBACK / SKIP)(구 `engine/decide/signal/seq_quality.py` 는 wrapper였고 본체는 `engine/risk/risk/seq_quality.py` — 둘 다 소멸, `trade/entry/`로 수렴) |
+| `trade/strategy/engines/multi_tf/scalp_1m_signal.py` | **2026-05-23** → Wave 2 이주: 1m scalp — EMA(9/21) cross + Stoch %K + 거래량(prev-5 ×1.5+) |
+| `trade/strategy/engines/multi_tf/scalp_3m_signal.py` | **2026-05-23** → Wave 2 이주: 3m scalp — BB(20,2σ) 역추세 + RSI 35/65 극단 |
+| `trade/strategy/engines/multi_tf/day_5m_signal.py` | **2026-05-23** → Wave 2 이주: 5m day — Supertrend(10,3) flip + 거래량(prev-10 ×1.2+) |
+| `trade/strategy/engines/multi_tf/day_15m_signal.py` | **2026-05-23** → Wave 2 이주: 15m day — 1h HTF (EMA20/50) 정렬 + 15m EMA20 풀백 + breakout 트리거 |
+| `engine/decide/signal/multi_tf_confluence.py` | **2026-05-23**: 4-TF 동시 발화 등급 (D/B/A/S) + score boost (+5/+12/+20/+30) — 미이주(Wave 2 범위 밖) |
+| `engine/execute/execution/paper_broker.py` | 페이퍼 브로커 (롱/숏 회계) — 08_infra_ops, Wave 5 이주 대기 |
+| `engine/execute/execution/binance_virtual.py` | Binance 테스트넷 브로커 — 08_infra_ops, Wave 5 이주 대기 |
+| `engine/infra/notify/telegram.py` | 체결 알림 / 바이어스 알림 — 08_infra_ops, Wave 5 이주 대기 |
+| `engine/infra/notify/telegram_bot.py` | Telegram long polling 봇 엔진 — 08_infra_ops, Wave 5 이주 대기 |
+| `engine/learn/review/trade_logger.py` | JSON 매매 로그 (BUY-SELL 쌍 매칭 + P&L) — 07_learn, Wave 4 이주 대기 |
+| `engine/learn/review/trade_journal.py` | JSONL 이벤트 저널 — 07_learn, Wave 4 이주 대기 |
 | `bot.py` | Telegram 봇 메인 러너 |
 | `main.py` | CLI 진입점 (--once / --health / --daily-bias) |
 | `config/settings.py` | 전체 설정 SSOT |
+
+> **Wave 2·3 이주 안내(2026-07-11~12, `flow_V2/README.md` SSOT):** `trade/strategy/`(전략층, 02_levels+03_strategy_scenario 완료) · `trade/entry/`(진입, 04_entry 완료) · `trade/manage/`(관리, 06_manage 완료)가 물리 이주 완료됐다. 위 표의 `engine/risk/risk/`·`engine/execute/execution/`(브로커)·`engine/infra/notify/`·`engine/learn/review/`·`engine/observe/`는 아직 이주 전(각 Wave 4~5 대기) — **현존 경로 그대로 유효**하다.
 
 ### 핵심 데이터 구조
 
@@ -151,7 +153,7 @@ LiveMarketDataClient (Binance + yfinance + 뉴스)
 |---|---|---|
 | `Candle` | `engine/observe/scanner/market_data.py` | timestamp, open, high, low, close, volume |
 | `MarketSnapshot` | `engine/observe/scanner/market_data.py` | symbol, mark_price, funding_rate, candles_15m, candles_1h, candles_4h, candles_1d |
-| `TradeSignal` | `engine/decide/signal/trend_pullback.py` | symbol, side, entry_price, stop_loss, take_profit_1/2, reason |
+| `TradeSignal` | `trade/strategy/engines/trend_pullback.py` | symbol, side, entry_price, stop_loss, take_profit_1/2, reason — Wave 2 이주(구 `engine/decide/signal/trend_pullback.py`) |
 | `RiskContext` | `engine/risk/risk/risk_engine.py` | equity, open_positions, mark_prices, daily_pnl |
 | `DailyBiasReport` | `engine/observe/analysis/daily_bias_report.py` | verdict, confidence, score, reasons |
 | `SessionContext` | `engine/observe/analysis/session_risk_schedule.py` | session, entry_permission, liquidity_score |

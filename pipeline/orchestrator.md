@@ -146,7 +146,7 @@ engine/observe/analysis/confluence.py
 engine/risk/risk/risk_engine.py
 engine/risk/risk/leverage_policy.py
 engine/risk/risk/tp_policy.py
-engine/execute/execution/executor.py
+trade/entry/executor.py                   # 2026-07-12 Wave 3 이주(구 engine/execute/execution/executor.py)
 config/settings.py
 ```
 

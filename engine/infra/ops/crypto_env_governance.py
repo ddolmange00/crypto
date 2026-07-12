@@ -184,7 +184,8 @@ DEFAULT_SYSTEM_ENV_VALUES = {
     "CRYPTO_EXIT_VOL_MAXHOLD_ENABLED": "1",  # 2026-07-02 default ON (downside-only 단축=보수화)
     "CRYPTO_EXIT_VOL_PARTIAL_ENABLED": "1",  # 2026-07-02 2차 전환(R9 보류 해제)
     "CRYPTO_FUNDING_EXTREME_DYNAMIC_ENABLED": "1",
-    "CRYPTO_GRADE_SIZING_ENABLED": "1",
+    # CRYPTO_GRADE_SIZING_ENABLED 은퇴 — E8-a(2026-07-12) grade tier 사이징 폐기(E5 비단조·A+≈C WR)로
+    # grade_sizing 모듈 삭제. live=단일 Kelly(E6), 백테=classify_grade 라벨만, scout 캡=executor 상수 0.25.
     "CRYPTO_LADDER_ENTRY_ENABLED": "1",
     "CRYPTO_NEWS_FEED_ENABLED": "1",
     "CRYPTO_ORPHAN_AUTO_CLOSE": "1",

@@ -76,9 +76,9 @@
 | 분석 | `engine/observe/analysis/indicators.py`·`technical.py`·`confluence.py`·`reversal_candle.py`·`vwap.py`·`key_levels.py`·`divergence.py` | 지표·통합게이트·패턴 |
 | 레짐 (2종 — 혼동 금지) | `engine/observe/analysis/regime.py`(bull/bear/range TA 분류) **vs** `engine/macro_regime_provider.py`(macro risk on/neutral/off **SSOT**, IMP-362; `engine/observe/analysis/` 아님) | 둘은 **다른 개념**. 직접 `compute_macro_bias` 호출 금지 — provider 경유 |
 | 바이어스/세션 | `daily_bias_report.py`, `session_risk_schedule.py` | 일일 방향·세션 진입허가 |
-| 리스크 | `risk_engine.py`·`kill_switch.py`·`leverage_policy.py`·`tp_policy.py`·`correlation_guard.py`·`duplicate_position_guard.py`·`stop_floor.py`·`drawdown_damper.py` | 게이트·킬·가드 |
-| 사이징 (2종 — 혼동 금지) | `engine/risk/risk/kelly_sizing.py`(**활성** — executor 가 `compute_kelly_size`/`is_kelly_enabled` import) **vs** `engine/risk/risk/kelly.py`(헬퍼 전용, executor 미배선) | 동적 사이징은 `kelly_sizing.py`. `kelly.py` 는 순수 헬퍼 |
-| 실행 | `engine/execute/execution/executor.py`(grade→style→leverage→sizing→order 파이프라인), `paper_broker.py`, `binance_virtual.py`(테스트넷 브로커), `position_monitor.py`(SL/TP 라이브 관리), `gate_policy.py` | 실거래 누수 1순위 영역 |
+| 리스크 | `risk_engine.py`·`kill_switch.py`·`trade/entry/leverage_policy.py`(Wave 3 이주)·`tp_policy.py`⚠️·`correlation_guard.py`·`duplicate_position_guard.py`·`stop_floor.py`⚠️·`drawdown_damper.py` | 게이트·킬·가드. ⚠️`tp_policy.py`/`stop_floor.py`는 저장소에 그 이름으로 더는 없음 — 관련 테스트(`test_tp_policy.py`/`test_stop_floor.py`)는 `trade/levels/{targets,stops}.py`(Wave 1, 02_levels)를 import 한다. 이 리스크 표기는 미확인(정정 대상, Wave 3 범위 밖) |
+| 사이징 (2종 — 혼동 금지) | `trade/entry/kelly_sizing.py`(**활성** — executor 가 `compute_kelly_size`/`is_kelly_enabled` import, Wave 3 이주, 구 `engine/risk/risk/kelly_sizing.py`) **vs** `kelly.py`(헬퍼 전용) | 동적 사이징은 `kelly_sizing.py`. ⚠️`kelly.py`는 저장소에 없음(미확인 — 이미 삭제됐거나 애초에 오기, Wave 3 범위 밖) |
+| 실행 | `trade/entry/executor.py`(grade→style→leverage→sizing→order 파이프라인, 2026-07-12 Wave 3 이주), `engine/execute/execution/paper_broker.py`, `binance_virtual.py`(테스트넷 브로커), `trade/manage/position_monitor.py`(SL/TP 라이브 관리, Wave 3 이주), `trade/entry/gate_policy.py`(Wave 3 이주) | 실거래 누수 1순위 영역 |
 | 스캐너/데이터 | `engine/observe/scanner/market_data.py`(LiveMarketDataClient), `binance_live_client.py`·`binance_ws_client.py`·`news_feed.py`·`taker_flow_client.py`·`us_market_client.py` | 데이터 통합·공개 GET |
 | 리뷰/백테 | `engine/learn/review/trade_logger.py`·`trade_journal.py`, `engine/infra/backtest/simulator.py`(zero-lookahead)·`report.py`·`engine_presets.py` | 로깅·저널·백테 |
 | 설정/봇 | `config/settings.py`(설정 SSOT), `bot.py`(봇 러너), `main.py`(CLI) | |
@@ -120,14 +120,14 @@
 
 | 영역 | 대표 파일 | 검증 focus |
 |---|---|---|
-| order_execution | `engine/execute/execution/executor.py`, `binance_virtual.py` | `order-path` |
+| order_execution | `trade/entry/executor.py`(2026-07-12 Wave 3 이주), `engine/execute/execution/binance_virtual.py` | `order-path` |
 | risk_engine | `engine/risk/risk/risk_engine.py` | `order-path` |
-| position_sizing | `kelly_sizing.py`, executor 의 `combined_mult`/qty 산출 | `order-path` |
-| liquidation_logic | `position_monitor.py`, 청산/관리 액션 | `order-path` |
+| position_sizing | `trade/entry/kelly_sizing.py`, executor 의 단일 Kelly `_compute_size_mult`/qty 산출(구 `combined_mult` 10-factor 곱은 E6 로 전면 삭제됨) | `order-path` |
+| liquidation_logic | `trade/manage/position_monitor.py`(Wave 3 이주), 청산/관리 액션 | `order-path` |
 | stop_loss_logic | SL 산출·persona·`stop_floor`·`sl_basis` | `order-path` |
 | portfolio_allocation | `correlation_guard.py`·`duplicate_position_guard.py`·heat·concurrent cap | `order-path` |
 | broker_adapter | `binance_virtual.py`/`paper_broker.py` (실거래 누수 1순위) | `order-path` |
-| gate_policy | `engine/execute/execution/gate_policy.py`(fee_edge/seq/alt 3단) | `order-path` |
+| gate_policy | `trade/entry/gate_policy.py`(fee_edge/seq/alt 3단, Wave 3 이주) | `order-path` |
 | **learning_loop** | `engine_profile`·`engine_params_store`·`shadow`·attribution/conviction·suppression·decision_id/sl_basis/response_log 체인 | **`learning-loop` 최중검수** (학습 오염 = 전 엔진 오염) |
 
 선택(보통 Claude 단독): report_ui·dashboard·telegram·logging·metrics·docs·env_example.

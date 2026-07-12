@@ -8,6 +8,8 @@ tags: [crypto, entry, gate, order, ev, sizing, grade, broker, restructure]
 
 # 07_entry — 구조도
 
+> ⚠️ **경로 stale — trade/ 승계 (2026-07-12)**: 이 문서가 가리키는 `engine/execute/execution/executor.py`·`engine/decide/signal/{grade,seq_quality}.py`·`engine/risk/risk/{kelly_sizing,leverage_policy,seq_quality}.py` 등은 Wave 3(04_entry)에서 `trade/entry/`로 이주 완료됐다. 현재 SSOT = `whitepaper/04_entry.md`(+말미 정오표) · `flow_V2/04_entry/{research,plan}.md` · `trade/entry/DESIGN.md`. 아래 본문은 engine/ 시대 설계 기록으로만 참조.
+
 > 시나리오/반응 신호를 받아 **진입 결정·게이트·발주**한다(EV·순노출 조정 → grade·사이징 → OrderRequest). 10-컴포넌트 재편(마스터맵 = `pipeline/board/FLOW_RESTRUCTURE_MAP.md`)의 07번 — engine 75파일, 최대 컴포넌트. 이 파일 = 최종 형태 권위(plan=계획, research=근거).
 > ★★review_priority: order_execution·position_sizing·gate_policy·broker_adapter — 실거래누수 1순위. 불변(코드가드): mainnet 실주문 절대차단(3중 게이트)·전 발주 kill_switch 상류 경유·방향 hard-veto 0(도리#1).
 

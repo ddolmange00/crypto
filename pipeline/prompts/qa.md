@@ -86,17 +86,17 @@ python3 -m pytest tests/ -q 2>&1 | tail -15
 ```bash
 cd /Users/ljm/CRYPTO_PROJECT
 python3 -c "
-from engine.decide.signal.trend_pullback import TrendPullbackSignalEngine
-from engine.decide.signal.breakdown_signal import BreakdownSignalEngine
+from trade.strategy.engines.trend_pullback import TrendPullbackSignalEngine
+from trade.strategy.engines.breakdown_signal import BreakdownSignalEngine
 from engine.risk.risk.risk_engine import RiskEngine
-from engine.execute.execution.executor import Executor
+from trade.entry.executor import Executor
 from engine.execute.execution.paper_broker import PaperBroker
 from engine.execute.execution.binance_virtual import BinanceFuturesVirtualBroker
 from engine.risk.risk.kill_switch import should_block_entry, should_block_exit
 print('import OK')
 "
 ```
-(2026-06 검증: 위 7개 import 전부 통과.) 변경 파일이 다른 모듈이면 **그 모듈도 import 줄에 추가**한다.
+(2026-06 검증: 위 7개 import 전부 통과. ⚠️2026-07-11/12 Wave 2·3 이주로 경로 정정: `TrendPullbackSignalEngine`/`BreakdownSignalEngine` = `engine.decide.signal.*`→`trade.strategy.engines.*`, `Executor` = `engine.execute.execution.executor`→`trade.entry.executor`.) 변경 파일이 다른 모듈이면 **그 모듈도 import 줄에 추가**한다.
 
 ### 4-3. 변경 모듈 smoke 실행
 

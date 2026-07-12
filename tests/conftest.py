@@ -297,18 +297,6 @@ def _disable_llm_in_tests(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _disable_grade_sizing_in_tests(monkeypatch):
-    """Grade sizing 기본 OFF — import bot의 load_dotenv(override=True) env 오염 방어.
-
-    CRYPTO_GRADE_SIZING_ENABLED=1 이 os.environ 에 주입되면 A+ 등급 ×1.2 사이징이
-    활성화되어 notional=3600 > concentration_cap=3000 으로 blocked 반환.
-    executor/llm_executor 테스트 기본값을 보호. grade_sizing 자체 테스트는
-    monkeypatch.setenv("CRYPTO_GRADE_SIZING_ENABLED", "1") 으로 재활성.
-    """
-    monkeypatch.setenv("CRYPTO_GRADE_SIZING_ENABLED", "0")
-
-
-@pytest.fixture(autouse=True)
 def _disable_dynamic_slippage_in_tests(monkeypatch):
     """Dynamic slippage 기본 OFF — IMP-119 회귀 fix (2026-05-26).
 

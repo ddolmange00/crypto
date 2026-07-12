@@ -1,5 +1,7 @@
 # CRYPTO_PROJECT — Codex Pro 기술 인수인계 리포트
 
+> ⚠️ **경로 stale — trade/ 승계 (2026-07-12)**: 이 문서(2026-05-25 스냅샷) 안의 `engine/execute/execution/executor.py`·`engine/decide/signal/trend_pullback.py` 등 진입·전략층 경로는 이후 Wave 2·3 재구축으로 `trade/strategy/`·`trade/entry/`·`trade/manage/`로 이주됐다(현재 SSOT = `whitepaper/`+`flow_V2/`). 아래는 그 이전 시점의 역사 기록으로만 참조.
+
 > **Phase 주의**: 이 문서는 2026-05-25 기준 기술 인수인계 스냅샷이다. 현재 실행 Phase와 다음 작업은 `pipeline/board/PHASE_STATUS.md`가 우선한다. 이 문서 안의 Phase 번호는 과거/참고 기록이며 active 실행 순서를 대체하지 않는다.
 > **작성 기준**: 실제 코드 직접 검증 (CLAUDE.md §0-A 추정 금지)
 > **작성 일자**: 2026-05-25

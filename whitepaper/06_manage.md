@@ -420,3 +420,16 @@ def manage(position, ctx):  # ctx = mark, atr, trend, candles, vol_state, mss, c
 6. **[보류 유지] 물타기 사전계획 leg2 / 헤지**: duplicate guard carve-out 08_risk 조율(사전계획/anti-martingale 한정) · 헤지 = one-way venue 해소 후 재개.
 
 각 슬라이스는 완료 게이트(검증 명령 실행·출력 인용) + `[원인][수정][영향][검증][잔여위험]` 보고. 파라미터 셀 수치는 문헌 prior 위에 **과거 체결·replay 데이터 오프라인 검증으로 확정한 뒤 교체**한다(라이브 cohort 축적을 기다리지 않는다).
+
+////
+
+## 정오표 (Wave 3 실측, 2026-07-12)
+
+> 본문(Part 1·Part 2)은 2026-07-10 Grok 검수 스냅샷 그대로 **무수정**(고정 스냅샷 원칙). 아래는 Wave 3 실측·구현이 갱신한 사실만 append 기록한다. 판정 SSOT = `flow_V2/06_manage/{research,plan}.md`(판정을 요약 전재, 재해석 없음).
+
+| # | 구 서술(백서 위치) | 실측 판정 | 근거 |
+|---|---|---|---|
+| 1 | §2-3 파라미터표·§2-4-2 "min 스톱거리 하한 상향 = **재설계 핵심**"(min_sl_pct 상향이 fee_R 축소의 주축 레버) | **기각 확정(2026-07-12 오프라인 반사실 백테)**: paper 251건 CLOSED 포지션 × Binance 1m klines 전량(판정불가 0건)으로 static-stop 재판정. 후보 floor 0.35/0.50/0.55/0.70% **전부 ΔEV band가 0을 관통**(0.35%=no-op·0.50~0.70%는 [−9.4,+13.0]R까지 폭만 넓고 부호 불확정). fee 꼬리는 실제 압축(p90 21.3%→11.4%, +1.74R)하나 승자 R 축소(−9.70R)가 상회해 **순손실**. 패자 회복도 34%뿐(2/3은 스톱-헌트가 아니라 방향 오류). **손익비대칭의 fee 축은 04_entry E3의 `cost_R`(EV 항, slippage 포함)·selectivity로 이관** — 06 단독의 스톱거리 상향 레버는 폐기, maker 라우팅만 보완축으로 잔존(별도 판정 대기). | research.md §C-2("⭐floor 상향 기각") · plan.md M-C 행("기각 확정") |
+| 2 | §2-3 상태표의 게이트별 상태 스코프(S0 SEED "EARLY_LOSS_CUT 무장" · S1 PROOF "손실측 능동: EARLY_LOSS_CUT" · S2 TREND-ALIVE "pre-TP giveback(floor lock)" · S3 EXHAUSTION "tp_downward(TP 당김)") | M-B2 오프라인 반사실 백테(2026-07-12) 판정 3건: ① **giveback → TREND_ALIVE 한정 = 기각(−EV)**. giveback 발동 순간 자체가 되돌림이라 fav<proof인 경우가 56~67%(TREND_ALIVE 밖)이고, 억제 대상은 peak 0.6~0.85R sub-러너의 **유일한 이익 floor**(tp_downward는 fav≥1.0R 요구라 그 공백을 보상 못 함) → **현행처럼 상태 무관 발화를 유지**(상태 스코프 제한을 배선하지 않는다). ② early_loss_cut → SEED/PROOF 한정 = predicate(`peak<0.1R`)가 이미 구조적으로 그 밖 발동을 막아 **무효 no-op**(라이브 10/10 확인). ③ tp_downward → EXHAUSTION 한정 = M-B의 runner 주입 + `fav≥1.0R` 요구로 **이미 배선 성립(no-op)**. 즉 4상태 기계 골격(§2-3 표) 자체는 채택됐으나 게이트별 상태 재제한은 giveback 1건만 거부되고 나머지 2건은 이미 무해(교체 불필요)였다. `classify_state`(4상태 단일 SSOT)는 구 `classify_runner_state` RUNNER/EXHAUSTION 판정 코어에 **byte-identical 위임**(중복 5곳 제거, 기본 임계 proof_r/giveback_cap=0.5R 불변 = 골든마스터 패리티 유지)으로 구현 완료(커밋 `3ef9277`). | research.md §B-2(M-B2 행) · plan.md M-B2 행("판정 종결(거동 변경 0)") · `trade/manage/lifecycle_state.py` docstring("byte-identical...5번째 중복 제거") |
+| 3 | §1-7/§2-4-3 "죽은 config `swing_pyramid_pullback_pct`(개편 대상, 되돌림 트리거로 배선 예정)" | M-D 판정(커밋 `d52f4a4`) = **배선 대신 삭제**. `is_rebound_confirmed`가 이미 R-좌표 되돌림 깊이 `[0.2R, 1.0R]`로 판정 중(대표님 규율 이미 충족) — %-키(`pullback_pct`) 배선은 **좌표계 이원화**가 됐을 것이라 기각. `pullback_pct` dead 키 + `style_manager.check_pyramid`(DEPRECATED) + 테스트 7건 청산, scan·monitor 양경로 모두 `evaluate_addon` 단일 SSOT로 이미 통일돼 있음을 확인(런타임 byte-identical, 발동 이력 n=2 전수 검증). | plan.md M-D 행("판정 b=삭제") · research.md §B-6-3 |
+| 4 | §1-6 "latent coupling — 승격이 `trade_style`을 in-place 덮어써 진입 태그(SCALP) 소실 → 10_learn 성적표 오귀속(개편 6, 미봉합)" | **완료.** `entry_trade_style` 필드로 진입 태그를 별도 보존하도록 배선(커밋 `d1c9d90`, `style_manager.py:293-294` — 최초 1회만 설정 후 보존, 승격이 `trade_style`을 SWING으로 덮어써도 `entry_trade_style`은 SCALP로 남는다). SCALP→승격 시 보유 스타일과 진입 태그가 분리돼 성적표 오귀속이 제거됐다. | plan.md M-E 행 · `trade/manage/style_manager.py:293-294` |

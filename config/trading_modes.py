@@ -16,8 +16,9 @@ Each preset specifies overrides for:
                         MAX_CONSECUTIVE_LOSSES / CRYPTO_MAX_PORTFOLIO_HEAT
     2. Safety toggles — CRYPTO_DRAWDOWN_DAMPER_ENABLED / CRYPTO_BREAKEVEN_R_ENABLED
                         (R9 2026-06-23: confirmation_candle·cross_engine_filter 삭제 — dead 게이트)
-    3. Edge toggles   — CRYPTO_GRADE_SIZING_ENABLED / CRYPTO_REVERSE_EXIT_ENABLED
-    4. Sizing tuning  — CRYPTO_GRADE_SIZE_A_PLUS
+    3. Edge toggles   — CRYPTO_REVERSE_EXIT_ENABLED
+                        (E8-a 2026-07-12: CRYPTO_GRADE_SIZING_ENABLED / CRYPTO_GRADE_SIZE_*
+                        은퇴 — grade tier 사이징 폐기[E5 비단조], 단일 Kelly 대체[E6])
 
 Override rule (explicit env wins):
     If ``os.environ`` *already has* a variable when ``apply_mode`` runs,
@@ -98,10 +99,6 @@ _PROFILES: Dict[str, Dict[str, str]] = {
         "CRYPTO_DRAWDOWN_DAMPER_ENABLED":      "0",
         "CRYPTO_BREAKEVEN_R_ENABLED":          "1",
         "CRYPTO_BREAKEVEN_R_MULTIPLE":         "1.5",
-        "CRYPTO_GRADE_SIZING_ENABLED":         "1",
-        "CRYPTO_GRADE_SIZE_A_PLUS":            "1.50",
-        "CRYPTO_GRADE_SIZE_A":                 "1.20",
-        "CRYPTO_GRADE_SIZE_B":                 "0.80",
         "CRYPTO_REVERSE_EXIT_ENABLED":         "1",
         "CRYPTO_REVERSE_EXIT_MIN_SCORE":       "75",
         # Phase 6 (IMP-080/087/088/100/101)
@@ -123,10 +120,6 @@ _PROFILES: Dict[str, Dict[str, str]] = {
         "CRYPTO_DRAWDOWN_DAMPER_ENABLED":      "1",
         "CRYPTO_BREAKEVEN_R_ENABLED":          "1",
         "CRYPTO_BREAKEVEN_R_MULTIPLE":         "1.0",
-        "CRYPTO_GRADE_SIZING_ENABLED":         "1",
-        "CRYPTO_GRADE_SIZE_A_PLUS":            "1.30",
-        "CRYPTO_GRADE_SIZE_A":                 "1.00",
-        "CRYPTO_GRADE_SIZE_B":                 "0.75",
         "CRYPTO_REVERSE_EXIT_ENABLED":         "1",
         "CRYPTO_REVERSE_EXIT_MIN_SCORE":       "70",
         "CRYPTO_POSITION_RECONCILE_ENABLED":   "1",
@@ -147,10 +140,6 @@ _PROFILES: Dict[str, Dict[str, str]] = {
         "CRYPTO_DRAWDOWN_DAMPER_ENABLED":      "1",
         "CRYPTO_BREAKEVEN_R_ENABLED":          "1",
         "CRYPTO_BREAKEVEN_R_MULTIPLE":         "1.0",
-        "CRYPTO_GRADE_SIZING_ENABLED":         "1",
-        "CRYPTO_GRADE_SIZE_A_PLUS":            "1.20",
-        "CRYPTO_GRADE_SIZE_A":                 "1.00",
-        "CRYPTO_GRADE_SIZE_B":                 "0.75",
         "CRYPTO_REVERSE_EXIT_ENABLED":         "0",
         "CRYPTO_REVERSE_EXIT_MIN_SCORE":       "70",
         "CRYPTO_POSITION_RECONCILE_ENABLED":   "1",
@@ -171,10 +160,6 @@ _PROFILES: Dict[str, Dict[str, str]] = {
         "CRYPTO_DRAWDOWN_DAMPER_ENABLED":      "1",
         "CRYPTO_BREAKEVEN_R_ENABLED":          "1",
         "CRYPTO_BREAKEVEN_R_MULTIPLE":         "0.8",
-        "CRYPTO_GRADE_SIZING_ENABLED":         "1",
-        "CRYPTO_GRADE_SIZE_A_PLUS":            "1.10",
-        "CRYPTO_GRADE_SIZE_A":                 "0.90",
-        "CRYPTO_GRADE_SIZE_B":                 "0.60",
         "CRYPTO_REVERSE_EXIT_ENABLED":         "1",
         "CRYPTO_REVERSE_EXIT_MIN_SCORE":       "65",
         "CRYPTO_POSITION_RECONCILE_ENABLED":   "1",
@@ -195,10 +180,6 @@ _PROFILES: Dict[str, Dict[str, str]] = {
         "CRYPTO_DRAWDOWN_DAMPER_ENABLED":      "1",
         "CRYPTO_BREAKEVEN_R_ENABLED":          "1",
         "CRYPTO_BREAKEVEN_R_MULTIPLE":         "0.7",
-        "CRYPTO_GRADE_SIZING_ENABLED":         "1",
-        "CRYPTO_GRADE_SIZE_A_PLUS":            "1.00",
-        "CRYPTO_GRADE_SIZE_A":                 "0.80",
-        "CRYPTO_GRADE_SIZE_B":                 "0.50",
         "CRYPTO_REVERSE_EXIT_ENABLED":         "1",
         "CRYPTO_REVERSE_EXIT_MIN_SCORE":       "60",
         "CRYPTO_POSITION_RECONCILE_ENABLED":   "1",

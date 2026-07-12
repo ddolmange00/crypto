@@ -61,7 +61,7 @@ class EntryCond:
 
 @dataclass(frozen=True)
 class SizingCond:
-    """사이징 정책 — 기존 grade_sizing/kelly 곡선 위의 전략 delta."""
+    """사이징 정책 — 단일 Kelly(trade/entry) 위의 전략 delta(scout_only=탐사 캡 0.25× 계약)."""
     grade_curve: str = "default"                       # "default" | "scout_only"(탐사 강제 0.25×)
     kelly_fraction: Optional[float] = None             # None = 전역(half-Kelly)
     # 전략 내 같은 (strategy_id, trade_style) 동시 포지션 캡 — §1.5 규칙 3 "style별 동시 1개"
