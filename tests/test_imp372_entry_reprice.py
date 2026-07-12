@@ -12,7 +12,7 @@
 import pytest
 
 from config.settings import Settings
-from engine.execute.execution.entry_reprice import (
+from trade.execute.entry_reprice import (
     REPRICE_DISABLED,
     REPRICE_OK,
     REPRICE_REANCHORED,

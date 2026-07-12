@@ -7,8 +7,8 @@ helper 결정 로직 + executor 배선(ON block·size_down / OFF no-op) 검증.
 import pytest
 
 from config.settings import Settings
-from engine.execute.execution import low_vol_entry_gate as gate
-from engine.execute.execution.low_vol_entry_gate import (
+from trade.execute import low_vol_entry_gate as gate
+from trade.execute.low_vol_entry_gate import (
     EntrySufficiencyVerdict,
     evaluate_entry_sufficiency,
 )

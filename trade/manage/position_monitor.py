@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from engine.execute.execution.base import (
+from trade.execute.base import (
     OrderFill,
     OrderRequest,
     OrderSide,
@@ -472,7 +472,7 @@ class PositionMonitor:
                     and (getattr(_div, "is_divergent", False) or not getattr(_div, "valid", True))
                 )  # codex: invalid(mainnet 비교불가)도 fail-closed(보수적 freeze/TP skip)
                 _mn_px = getattr(_div, "mainnet_price", None) if _div is not None else None
-                from engine.execute.execution.price_divergence import sl_confirm_ticks as _sl_confirm_fn
+                from trade.execute.price_divergence import sl_confirm_ticks as _sl_confirm_fn
                 _sl_confirm = _sl_confirm_fn()  # H3 SL bounded defer 확인 틱(1~2)
 
                 # 공통: 보유시간 계산
@@ -956,7 +956,7 @@ class PositionMonitor:
                 # ── 0b. Phase 2C-B BTC fast SL / regime response.
                 # BTC 전용이며 기존 SL을 더 타이트하게 ratchet 할 뿐, 주문 실행은 하지 않는다.
                 try:
-                    from engine.execute.execution.btc_fast_sl import apply_btc_fast_sl
+                    from trade.execute.btc_fast_sl import apply_btc_fast_sl
                     _atr = atr_by_symbol.get(symbol) if atr_by_symbol is not None else None
                     # H2: divergent tick freeze — testnet 튐 가격으로 SL ratchet 금지
                     _fast_sl = apply_btc_fast_sl(position, mark, _atr) if not _freeze else None
@@ -2058,7 +2058,7 @@ class PositionMonitor:
             # 데이터 축적(소비=Wave4). Position.entry_score 는 int(기본 0), 미보유 극단만 None.
             _entry_score = getattr(position, "entry_score", None)
             # IMP-326(#9): inline 중복 제거 → price_metrics SSOT(동일 산식·값 보존).
-            from engine.execute.execution.price_metrics import fill_vs_trigger_bps as _fvt_bps
+            from trade.execute.price_metrics import fill_vs_trigger_bps as _fvt_bps
             fill_vs_trigger_bps = _fvt_bps(getattr(fill, "price", None), trigger_price)
             self._trade_logger.log_trade(
                 symbol=symbol,

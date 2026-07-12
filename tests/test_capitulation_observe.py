@@ -63,7 +63,7 @@ def test_capitulation_label_failsoft_short_candles(monkeypatch):
 
 def test_capitulation_label_failsoft_on_exception(monkeypatch):
     # detect 가 예외를 던져도 키는 present + False (qa 감사: None 모호성 제거).
-    import engine.execute.execution.support_resistance_gate as srg
+    import trade.execute.support_resistance_gate as srg
 
     def _boom(snapshot):
         raise RuntimeError("boom")

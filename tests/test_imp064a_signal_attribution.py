@@ -12,7 +12,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from engine.execute.execution.base import OrderRequest, OrderSide, Position, PositionSide
+from trade.execute.base import OrderRequest, OrderSide, Position, PositionSide
 from engine.execute.execution.paper_broker import PaperBroker
 from engine.execute.execution.binance_virtual import BinanceFuturesVirtualBroker
 from trade.manage.position_monitor import PositionMonitor

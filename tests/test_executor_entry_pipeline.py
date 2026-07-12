@@ -1,7 +1,7 @@
 import types
 
 from config.settings import Settings
-from engine.execute.execution.entry_reprice import REPRICE_OK, RepriceResult
+from trade.execute.entry_reprice import REPRICE_OK, RepriceResult
 from trade.entry import executor as executor_module
 from trade.entry.executor import ExecutionReport, Executor
 from engine.execute.execution.paper_broker import PaperBroker
@@ -643,7 +643,7 @@ def test_regime_engine_stage_closure_e2e(monkeypatch, tmp_path):
     deep-review cov-regime-engine-stage-closure: autouse 픽스처가 게이트 OFF 라 실클로저 미커버였던 갭."""
     import engine.risk.risk.regime_engine_gate as reg
     import engine.decide.signal.score_funnel as sf
-    from engine.execute.execution.entry_pipeline import InitialEntryGateState
+    from trade.execute.entry_pipeline import InitialEntryGateState
     from engine.decide.signal.score_funnel import aggregate_funnel, quality_penalty
 
     funnel_log = tmp_path / "funnel_e2e.jsonl"
@@ -867,7 +867,7 @@ def test_no_cap_when_spec_has_no_max_concurrent(monkeypatch, tmp_path):
 
 def test_order_request_carries_strategy_tags():
     """OrderRequest/Position 태그 필드 계약(S5 귀속 토대) — default "" 하위호환."""
-    from engine.execute.execution.base import OrderRequest, OrderSide
+    from trade.execute.base import OrderRequest, OrderSide
     req = OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=1.0,
                        strategy_id="A_pullback_swing", fire_mode="E")
     assert req.strategy_id == "A_pullback_swing" and req.fire_mode == "E"

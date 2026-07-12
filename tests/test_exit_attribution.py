@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import trade.manage.position_monitor as pm
 import pytest
-from engine.execute.execution.base import OrderStatus, PositionSide
+from trade.execute.base import OrderStatus, PositionSide
 
 
 class _Pos:

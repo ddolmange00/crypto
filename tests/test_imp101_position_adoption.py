@@ -11,7 +11,7 @@ from typing import Tuple
 
 import pytest
 
-from engine.execute.execution.base import Position, PositionSide
+from trade.execute.base import Position, PositionSide
 from trade.manage.position_adopter import (
     PERSONA_COUNTER_SCALP,
     PERSONA_SCALP_BURST,

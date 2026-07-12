@@ -91,7 +91,7 @@ def classify_order_flow_state(verdict: Any, *,
 
     if thresholds is None:
         try:
-            from engine.execute.execution.over_extension_gate import _thresholds
+            from trade.execute.over_extension_gate import _thresholds
             ext_block, ext_mid, flow_strong_thr, _sm = _thresholds()
         except Exception:  # noqa: BLE001 — fail-soft prior(over_ext 기본값과 동대역)
             ext_block, ext_mid, flow_strong_thr = 0.80, 0.55, 0.5

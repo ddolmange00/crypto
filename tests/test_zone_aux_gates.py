@@ -8,8 +8,8 @@
 """
 from types import SimpleNamespace
 
-import engine.execute.execution.zone_entry_quality as zq
-from engine.execute.execution.regime_side_gate import _TREND_FOLLOWING
+import trade.execute.zone_entry_quality as zq
+from trade.execute.regime_side_gate import _TREND_FOLLOWING
 
 _TF_ENGINE = sorted(_TREND_FOLLOWING)[0]   # 추세추종 엔진 1개
 

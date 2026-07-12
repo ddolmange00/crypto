@@ -5,7 +5,7 @@
 import types
 
 import bot
-import engine.execute.execution.scenario_queue as sq
+import trade.strategy.scenario.queue as sq
 
 
 def _snap(sym, mark):

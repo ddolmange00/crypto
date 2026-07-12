@@ -2,8 +2,8 @@ import ast
 import inspect
 
 from trade.strategy.scenario import zone_scenario
-from engine.execute.execution import scenario_queue
-from engine.execute.execution import scenario_fire
+from trade.strategy.scenario import queue as scenario_queue
+from trade.strategy.scenario import fire as scenario_fire
 from trade.strategy.scenario import types as scenario_types
 
 
@@ -21,12 +21,12 @@ def test_zone_scenario_uses_scenario_contract_not_execution_queue():
     queue_contract_imports = [
         alias.name
         for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom) and node.module == "engine.execute.execution.scenario_queue"
+        if isinstance(node, ast.ImportFrom) and node.module == "trade.strategy.scenario.queue"
         for alias in node.names
         if alias.name in forbidden_names
     ]
 
-    assert "engine.execute.execution.scenario_queue" not in source
+    assert "trade.strategy.scenario.queue" not in source
     assert queue_contract_imports == []
     assert scenario_queue.ZoneScenario is scenario_types.ZoneScenario
     assert scenario_queue.ST_BREAKOUT_RETEST_LONG == scenario_types.ST_BREAKOUT_RETEST_LONG

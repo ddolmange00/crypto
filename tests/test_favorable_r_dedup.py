@@ -5,8 +5,8 @@
 """
 import pytest
 
-from engine.execute.execution.base import PositionSide
-from engine.execute.execution.r_multiples import favorable_r
+from trade.execute.base import PositionSide
+from trade.execute.r_multiples import favorable_r
 from trade.manage.pre_tp_profit_trail import _favorable_r as pre_tp_fav
 from trade.manage.stop_tighten_guard import _favorable_r as guard_fav
 

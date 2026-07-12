@@ -188,7 +188,7 @@ class SupportDipLongEngine:
         if _capitulation_guard_enabled():
             try:
                 # decouple: 순수 탐지 함수 직접 호출(SR 게이트 예외 flag 와 분리, Codex S2).
-                from engine.execute.execution.support_resistance_gate import detect_capitulation_breakdown
+                from trade.execute.support_resistance_gate import detect_capitulation_breakdown
                 if detect_capitulation_breakdown(snapshot):
                     # S2-(c) 반창고 수술 (2026-06-30, MARKET_PHASE_READING_REDESIGN §3-2): capitulation
                     # *2-state*. 진행중(falling-knife)엔 차단 유지하되, TrendPhase 가 **bottoming**(소진 후

@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 
 from config.settings import Settings
-from engine.execute.execution.base import (
+from trade.execute.base import (
     OrderRequest, OrderSide, OrderStatus, OrderType, PositionSide,
 )
 from engine.execute.execution.paper_broker import PaperBroker
@@ -205,7 +205,7 @@ def test_cancel_symbol_resting(tmp_path, monkeypatch):
 # ── lifecycle query 어댑터(S4c) 계약 ────────────────────────────
 def test_query_resting_order_lifecycle_states(tmp_path, monkeypatch):
     monkeypatch.setenv("CRYPTO_PAPER_RESTING_SIM_ENABLED", "1")
-    from engine.execute.execution.order_query import normalize_order_response
+    from trade.execute.order_query import normalize_order_response
     b = _broker(tmp_path)
     _open_parent(b)
     b.submit_order(OrderRequest(

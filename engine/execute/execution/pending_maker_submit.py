@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Callable, Optional
 
-from engine.execute.execution.base import OrderRequest, OrderSide, OrderType, OrderStatus
+from trade.execute.base import OrderRequest, OrderSide, OrderType, OrderStatus
 from engine.execute.execution.maker_order_registry import (
     MakerOrderRecord,
     MakerWorkingOrderRegistry,

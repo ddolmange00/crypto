@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import engine.risk.risk.risk_engine as risk_mod
 from config.settings import Settings
-from engine.execute.execution.base import OrderRequest, OrderSide
+from trade.execute.base import OrderRequest, OrderSide
 from engine.risk.risk.risk_engine import RiskContext, RiskEngine
 
 

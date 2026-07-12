@@ -65,7 +65,7 @@ def _is_trend_following(engine: str) -> bool:
     """G2 SSOT 재사용(regime_side_gate._TREND_FOLLOWING). 추세추종 엔진만 adx 대상 —
     reversal/지지반등/contrarian 면제(저-ADX 가 정상인 역추세 zone 보호). import 실패→면제(과차단 금지)."""
     try:
-        from engine.execute.execution.regime_side_gate import _TREND_FOLLOWING
+        from trade.execute.regime_side_gate import _TREND_FOLLOWING
         return str(engine or "") in _TREND_FOLLOWING
     except Exception:  # noqa: BLE001 — import 드리프트 시 면제(보수)
         return False

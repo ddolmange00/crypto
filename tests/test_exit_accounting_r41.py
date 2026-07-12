@@ -112,7 +112,7 @@ def test_r41_helper_close_reconstructs_as_closed(tmp_path):
 from dataclasses import dataclass as _dc
 from datetime import datetime as _dt, timezone as _tz
 
-from engine.execute.execution.base import (
+from trade.execute.base import (
     OrderFill, OrderRequest, OrderResult, OrderStatus, PositionSide,
 )
 from engine.risk.risk.risk_engine import RiskDecision

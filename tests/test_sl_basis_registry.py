@@ -184,7 +184,7 @@ def test_floor_helper_restamps_floor_only_when_sl_floored(monkeypatch):
     sig = _sig(sl_basis="atr")
     routed = dataclasses.replace(sig, stop_loss=69500.0)
     monkeypatch.setattr(
-        "engine.execute.execution.entry_distance_floor.enforce_entry_distance_floor",
+        "trade.execute.entry_distance_floor.enforce_entry_distance_floor",
         lambda s, settings=None: (routed, {"applied": True, "flags": ["sl_floor"],
                                            "new_levels": {"stop_loss": 69500.0}}))
     out = bot._apply_entry_distance_floor_to_signal(sig, settings=None)
@@ -198,7 +198,7 @@ def test_floor_helper_no_restamp_for_tp_only(monkeypatch):
     sig = _sig(sl_basis="atr")
     routed = dataclasses.replace(sig, take_profit_1=72500.0)
     monkeypatch.setattr(
-        "engine.execute.execution.entry_distance_floor.enforce_entry_distance_floor",
+        "trade.execute.entry_distance_floor.enforce_entry_distance_floor",
         lambda s, settings=None: (routed, {"applied": True, "flags": ["tp1_floor"],
                                            "new_levels": {"tp1": 72500.0}}))
     out = bot._apply_entry_distance_floor_to_signal(sig, settings=None)

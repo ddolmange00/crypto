@@ -11,7 +11,7 @@ from trade.strategy.scenario.types import (
     ST_BREAKOUT_RETEST_LONG, ST_MEAN_REVERSION, ST_SUPPORT_BREAKDOWN_SHORT,
     ST_SWEEP_RECLAIM_LONG, ST_SWEEP_RECLAIM_SHORT, archetype_for_scenario_type,
 )
-from engine.execute.execution.base import Position, PositionSide, TradeStyle
+from trade.execute.base import Position, PositionSide, TradeStyle
 from trade.manage.exit_route_prior import classify_archetype, would_manage_route
 
 

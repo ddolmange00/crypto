@@ -8,7 +8,7 @@ from types import SimpleNamespace as S
 
 import pytest
 
-from engine.execute.execution.trend_phase_size import trend_phase_size_factor
+from trade.execute.trend_phase_size import trend_phase_size_factor
 
 
 def _snap(bias):

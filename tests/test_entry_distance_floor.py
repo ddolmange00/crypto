@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from engine.execute.execution.entry_distance_floor import enforce_entry_distance_floor
+from trade.execute.entry_distance_floor import enforce_entry_distance_floor
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 

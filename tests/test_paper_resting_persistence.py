@@ -14,8 +14,8 @@ import types as _types
 import pytest
 
 from config.settings import Settings
-from engine.execute.execution.base import OrderRequest, OrderSide, OrderStatus, OrderType
-from engine.execute.execution.order_query import normalize_order_response
+from trade.execute.base import OrderRequest, OrderSide, OrderStatus, OrderType
+from trade.execute.order_query import normalize_order_response
 from engine.execute.execution.paper_broker import PaperBroker
 
 

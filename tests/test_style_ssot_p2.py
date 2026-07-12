@@ -15,7 +15,7 @@ from __future__ import annotations
 import pytest
 
 from config.settings import PAPER_MODE, Settings
-from engine.execute.execution.base import TradeStyle
+from trade.execute.base import TradeStyle
 from trade.entry.executor import Executor
 from engine.execute.execution.paper_broker import PaperBroker
 from engine.risk.risk.risk_engine import RiskContext, RiskEngine

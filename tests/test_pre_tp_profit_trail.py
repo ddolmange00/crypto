@@ -8,7 +8,7 @@ from __future__ import annotations
 import pytest
 
 from trade.manage.pre_tp_profit_trail import apply_pre_tp_profit_trail
-from engine.execute.execution.base import PositionSide
+from trade.execute.base import PositionSide
 
 # structural_stop SSOT 상수(테스트 기대값 유도) — CRYPTO_STRUCTURAL_STOP_ATR_BUFFER 기본 0.25.
 _ATR_BUFFER = 0.25
@@ -85,7 +85,7 @@ def test_imp331_swing_no_trail_at_0_8r():
 def test_imp331_swing_enum_runtime_recognized():
     """codex S1 회귀방지: 런타임 Position.trade_style 은 TradeStyle.SWING **enum**.
     enum 미인식 시 scalp 0.5R 로 빠져 0.8R 에 발동하던 버그 — enum 도 1.0R trigger 인식 박제."""
-    from engine.execute.execution.base import TradeStyle
+    from trade.execute.base import TradeStyle
     p = _pos(entry=100.0, sl=99.0, init_sl=99.0, style=TradeStyle.SWING)
     assert apply_pre_tp_profit_trail(p, mark=100.8, atr=0.1, candles=_candles(low=100.5)) is False
     assert p.stop_loss == 99.0

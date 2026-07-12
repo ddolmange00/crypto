@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from trade.manage.stop_tighten_guard import allow_sl_tighten
-from engine.execute.execution.base import PositionSide
+from trade.execute.base import PositionSide
 
 
 def _pos(side=PositionSide.LONG, entry=100.0, sl=99.0, init_sl=99.0, opened_min_ago=0.0):

@@ -15,7 +15,7 @@ _SCOUT_SIZE_MULT = 0.25
 from typing import Optional, Tuple
 
 from config.settings import Settings
-from engine.execute.execution.base import (
+from trade.execute.base import (
     Broker,
     OrderRequest,
     OrderSide,
@@ -28,20 +28,20 @@ from trade.levels.stops import (
     apply_stop_floor,
     is_stop_floor_enabled,
 )
-from engine.execute.execution import low_vol_entry_gate
-from engine.execute.execution import over_extension_gate
+from trade.execute import low_vol_entry_gate
+from trade.execute import over_extension_gate
 from trade.entry.trade_style_policy import resolve_trade_style  # TF_STYLE_SR_REDESIGN
-from engine.execute.execution.entry_reprice import (  # IMP-372
+from trade.execute.entry_reprice import (  # IMP-372
     evaluate_entry_reprice,
     is_enabled as entry_reprice_enabled,
     resolve_live_entry_ref,
 )
-from engine.execute.execution.entry_pipeline import (
+from trade.execute.entry_pipeline import (
     InitialEntryGateResult as _InitialEntryGateResult,
     InitialEntryGateState as _InitialEntryGateState,
     run_entry_gate_stages,
 )
-from engine.execute.execution.maker_entry import maker_entry_enabled  # IMP-223B Slice2
+from trade.execute.maker_entry import maker_entry_enabled  # IMP-223B Slice2
 from engine.risk.risk.duplicate_position_guard import (
     is_duplicate_entry,
     is_duplicate_guard_enabled,
@@ -704,7 +704,7 @@ class Executor:
         # ⚠️ 이 observe 블록만 inert. 실 leg1/leg2 집행은 아래 별도 execute 경로(#IMP-284 ladder EXECUTE)
         # 에서 수행하며 is_ladder_execute_enabled default ON(2026-07-02) — 여기 주석의 'OFF' 는 관측용.
         try:
-            from engine.execute.execution.ladder_plan import build_ladder_plan, is_ladder_eligible
+            from trade.execute.ladder_plan import build_ladder_plan, is_ladder_eligible
             # 자격 = trade_style(day/swing) 기준(2026-07-07). observe 는 style 확정(아래 resolve) 전이라
             # signal.trade_style 속성 직접 사용(normalize 가 enum/str/None 흡수 — 관측 non-behavioral).
             if is_ladder_eligible(getattr(signal, "trade_style", None)):
@@ -825,7 +825,7 @@ class Executor:
         # leg1 체결 후 발주(아래). 부적격/실패 시 _ladder_exec=None → 기존 전량 MARKET 유지.
         _ladder_exec = None
         try:
-            from engine.execute.execution.ladder_plan import (
+            from trade.execute.ladder_plan import (
                 build_ladder_plan, is_ladder_eligible, is_ladder_execute_enabled,
             )
             # S4d (2026-06-29): leg2 발주 venue — binance_virtual(거래소 resting) 또는
@@ -883,7 +883,7 @@ class Executor:
         # cap 발동 시 ladder 분할 취소(작은 qty 단일 MARKET). leg2(maker LIMIT)는 slippage 무관.
         # ⚠️ 봇 OFF — snapshot.orderbook 실데이터는 봇 ON 후. sizing 축소방향(과대주문↓)=안전.
         try:
-            from engine.execute.execution.slippage_model import (
+            from trade.execute.slippage_model import (
                 is_walk_enabled, estimate_max_qty_within_bps, walk_max_bps,
             )
             if is_walk_enabled() and snapshot is not None:
@@ -1283,7 +1283,7 @@ class Executor:
         import os
         import time
         import uuid
-        from engine.execute.execution.base import OrderSide
+        from trade.execute.base import OrderSide
         from engine.execute.execution.maker_order_registry import (
             INTENT_LADDER_LEG2, get_maker_working_order_registry,
         )
@@ -1427,7 +1427,7 @@ class Executor:
         _q_cutoff = float(tier_policy.entry_score_min)
         _gate_score = gate_score
         try:
-            from engine.execute.execution.setup_quality_gate import (
+            from trade.execute.setup_quality_gate import (
                 setup_quality_gate_enabled as _sq_on,
                 has_verified_profile as _sq_has,
                 evaluate_setup_quality as _sq_eval,
@@ -1497,7 +1497,7 @@ class Executor:
         """
         _gate_score = float(signal.analysis_score)
         try:
-            from engine.execute.execution.regime_side_gate import evaluate_regime_side as _rsg_eval
+            from trade.execute.regime_side_gate import evaluate_regime_side as _rsg_eval
             _rs = _rsg_eval(signal, snapshot, cutoff=float(tier_policy.entry_score_min))
             _gate_score = _rs.effective_score   # 방향 veto 없음 — 품질점수만 grade 로
         except (NameError, AttributeError, ImportError, TypeError, KeyError):
@@ -1552,7 +1552,7 @@ class Executor:
         additive 보호 → fail-OPEN(게이트 버그가 전 진입 정지 금지, 0-A loud). block 시 ExecutionReport, 통과 None.
         """
         try:
-            from engine.execute.execution.reversal_entry_gate import (
+            from trade.execute.reversal_entry_gate import (
                 evaluate_reversal_entry_gate as _rev_eval,
             )
             _rev = _rev_eval(signal, snapshot)
@@ -1594,7 +1594,7 @@ class Executor:
         (게이트 버그가 전 진입 정지 금지, 0-A loud). block 시 ExecutionReport, 통과 None.
         """
         try:
-            from engine.execute.execution.support_resistance_gate import (
+            from trade.execute.support_resistance_gate import (
                 evaluate_sr_entry_gate as _sr_eval,
             )
             _sr = _sr_eval(signal, snapshot)
@@ -1661,7 +1661,7 @@ class Executor:
         _maker_guard_active = maker_entry_enabled()
         if not _maker_guard_active:
             try:
-                from engine.execute.execution.ladder_plan import is_ladder_execute_enabled as _ile
+                from trade.execute.ladder_plan import is_ladder_execute_enabled as _ile
                 from engine.execute.execution.pending_maker_lifecycle import (
                     is_pending_maker_lifecycle_enabled as _ipl,
                 )
@@ -1777,7 +1777,7 @@ class Executor:
         # R3-② observe: QUEUE_PULLBACK 신호를 in-process 풀백 대기큐에 기록(진입 흐름 무변경).
         if seq_mode == QUEUE_PULLBACK:
             try:
-                from engine.execute.execution.pullback_queue import enqueue as _pbq_enqueue
+                from trade.execute.pullback_queue import enqueue as _pbq_enqueue
                 _pbq_enqueue(signal.symbol, signal.side, getattr(signal, "engine_name", "") or "",
                              signal.entry_price, signal.stop_loss,
                              decision_id=getattr(signal, "decision_id", "") or "")
@@ -2202,7 +2202,7 @@ class Executor:
         # §d (STYLE_SEPARATION): trade_style × regime(phase) 소프트 사이즈 모듈레이션(down-only ≤1.0).
         style_regime_factor = 1.0
         try:
-            from engine.execute.execution.style_regime_size import style_regime_size_factor
+            from trade.execute.style_regime_size import style_regime_size_factor
             style_regime_factor = style_regime_size_factor(
                 getattr(signal, "trade_style", None), snapshot)
             if style_regime_factor != 1.0 and self._journal is not None:
@@ -2215,7 +2215,7 @@ class Executor:
         # S2-(a): TrendPhase 역국면 진입 down-only 축소(|phase_bias| 비례). 방향 veto 아님(도리#1, size만).
         trend_phase_factor = 1.0
         try:
-            from engine.execute.execution.trend_phase_size import trend_phase_size_factor
+            from trade.execute.trend_phase_size import trend_phase_size_factor
             trend_phase_factor = trend_phase_size_factor(snapshot, signal.side)
             if trend_phase_factor != 1.0 and self._journal is not None:
                 _tp = getattr(snapshot, "trend_phase", None)

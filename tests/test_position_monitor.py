@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from config.settings import Settings
-from engine.execute.execution.base import OrderRequest, OrderSide, PositionSide, TradeStyle
+from trade.execute.base import OrderRequest, OrderSide, PositionSide, TradeStyle
 from engine.execute.execution.paper_broker import PaperBroker
 from trade.manage.position_monitor import PositionMonitor
 from engine.risk.risk.risk_engine import RiskEngine
@@ -992,7 +992,7 @@ class _RecordingNotifier:
 
 
 def _ghost_position(symbol: str, side: PositionSide, entry: float, sl: float):
-    from engine.execute.execution.base import Position
+    from trade.execute.base import Position
     return Position(
         symbol=symbol, quantity=0.01, entry_price=entry, leverage=5,
         side=side, stop_loss=sl, take_profit_1=entry * 1.01,

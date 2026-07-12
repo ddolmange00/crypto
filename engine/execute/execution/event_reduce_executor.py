@@ -34,7 +34,7 @@ def execute_position_reduce(
     """
     import logging
     logger = logging.getLogger("engine.risk.risk.event_position_reducer")
-    from engine.execute.execution.base import OrderRequest, OrderSide, order_has_fill
+    from trade.execute.base import OrderRequest, OrderSide, order_has_fill
 
     pos_side = getattr(pos, "side", None)
     # PositionSide(str, Enum): .value == "long" or "short"

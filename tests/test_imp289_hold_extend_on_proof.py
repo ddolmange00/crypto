@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from engine.execute.execution.base import Position, PositionSide, TradeStyle
+from trade.execute.base import Position, PositionSide, TradeStyle
 from trade.manage import triple_barrier as tb
 
 

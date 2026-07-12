@@ -1,5 +1,5 @@
 from config.settings import BINANCE_VIRTUAL_MODE, Settings
-from engine.execute.execution.base import OrderRequest, OrderSide, OrderStatus, Position, PositionSide
+from trade.execute.base import OrderRequest, OrderSide, OrderStatus, Position, PositionSide
 from engine.execute.execution.binance_virtual import (
     BinanceFuturesVirtualBroker,
     BinanceVirtualError,

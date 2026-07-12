@@ -12,10 +12,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from config.settings import Settings
-from engine.execute.execution.base import OrderRequest, OrderSide, TradeStyle
+from trade.execute.base import OrderRequest, OrderSide, TradeStyle
 from engine.execute.execution.paper_broker import PaperBroker
 from trade.manage.position_monitor import PositionMonitor
-from engine.execute.execution.price_divergence import build_divergence_state
+from trade.execute.price_divergence import build_divergence_state
 from engine.risk.risk.risk_engine import RiskEngine
 
 

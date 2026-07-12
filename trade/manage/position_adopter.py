@@ -43,7 +43,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from engine.execute.execution.base import Position, PositionSide, sl_mutation_lock_enabled
+from trade.execute.base import Position, PositionSide, sl_mutation_lock_enabled
 from .persona_classifier import (
     PERSONA_COUNTER_SCALP as _CORE_COUNTER,
     PERSONA_SCALP_BURST as _CORE_BURST,

@@ -12,6 +12,8 @@ execution→signal 은 이미 executor 등 5개 파일에 존재하는 확립 �
 W2-S4(2026-07-11): 3개 디텍터의 producer 정본 위치가 `engine/decide/signal/` →
 `trade/strategy/engines/` 로 물리 이주(registry.py ALL_LIVE_ENGINE_CLASSES SSOT, 55엔진 일괄).
 위 취지(dispatcher 로 병합 안 됨)는 불변, 경로만 갱신.
+W5-S2(2026-07-12): dispatcher 정본이 `engine/execute/execution/` → `trade/execute/` 로 물리 이주
+(AST-identical). 취지 불변, 경로만 갱신.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from pathlib import Path
 
 
 def test_tier1_dispatcher_is_legacy_signal_module():
-    exec_mod = importlib.import_module("engine.execute.execution.tier1_dispatcher")
+    exec_mod = importlib.import_module("trade.execute.tier1_dispatcher")
     legacy_mod = importlib.import_module("engine.decide.signal.tier1_dispatcher")
     assert legacy_mod is exec_mod
     assert Path(legacy_mod.__file__) == Path(exec_mod.__file__)
@@ -74,6 +76,6 @@ def test_production_callers_use_execution_path_for_tier1_dispatcher():
 def test_tier1_dispatcher_routes_through_executor():
     """이동 후에도 발주 오케스트레이터가 executor.execute_signal 경유(게이트 우회 아님)."""
     root = Path(__file__).resolve().parents[1]
-    src = (root / "engine" / "execute" / "execution" / "tier1_dispatcher.py").read_text()
+    src = (root / "trade" / "execute" / "tier1_dispatcher.py").read_text()
     assert "execute_signal" in src
     assert "from trade.entry.executor import" in src

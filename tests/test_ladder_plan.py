@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.execute.execution.ladder_plan import build_ladder_plan, is_ladder_eligible
+from trade.execute.ladder_plan import build_ladder_plan, is_ladder_eligible
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 
@@ -91,7 +91,7 @@ def test_static_leg_weights_decreasing_default(monkeypatch):
     # §b/B2: 동적 weights OFF → 정적 fallback default 0.6,0.4(decreasing, leg1≥leg2).
     monkeypatch.setenv("CRYPTO_LADDER_DYNAMIC_WEIGHTS", "0")
     monkeypatch.delenv("CRYPTO_LADDER_LEG_WEIGHTS", raising=False)
-    from engine.execute.execution.ladder_plan import _leg_weights
+    from trade.execute.ladder_plan import _leg_weights
     w1, w2 = _leg_weights()
     assert w1 == pytest.approx(0.6) and w2 == pytest.approx(0.4)
     # env 로 증가형(leg2>leg1) 줘도 swap 으로 decreasing 강제.

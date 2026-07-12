@@ -8,7 +8,7 @@ import pytest
 
 from engine.learn.ai_native.action_executor import ActionExecutor
 from engine.learn.ai_native.schemas import LLMReviewResponse
-from engine.execute.execution.base import Position, PositionSide, TradeStyle
+from trade.execute.base import Position, PositionSide, TradeStyle
 
 
 def _resp(action, params):

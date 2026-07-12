@@ -10,7 +10,7 @@ from __future__ import annotations
 import types
 from decimal import Decimal
 
-from engine.execute.execution.base import OrderRequest, OrderSide, OrderStatus, OrderType
+from trade.execute.base import OrderRequest, OrderSide, OrderStatus, OrderType
 from engine.execute.execution.maker_order_registry import (
     INTENT_LADDER_LEG2,
     MakerOrderRecord,

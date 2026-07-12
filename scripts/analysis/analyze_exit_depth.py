@@ -35,7 +35,7 @@ ENTRY_DECISIONS = Settings.entry_decisions_path
 def _is_mr(engine: str) -> bool:
     """MR/역추세/초단타(=TP@구조 처방 대상) 여부 — exit_profile SSOT 재사용."""
     try:
-        from engine.execute.execution.exit_profile import is_tp_extend_denied
+        from trade.execute.exit_profile import is_tp_extend_denied
         return bool(is_tp_extend_denied(engine))
     except Exception:  # noqa: BLE001
         return False

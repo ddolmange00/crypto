@@ -176,7 +176,7 @@ def test_imp329_emits_setup_conditions_and_passes_cond_sat():
     assert sc["supertrend_flip"] == 1.0          # 신호 발생 = flip 확정
     assert 0.0 <= sc["volume_confirm"] <= 1.0    # vol_mult 정규화 강도
     # 측정봉 정합 → cond_sat ≥ cond_min(0.5) 통과
-    from engine.execute.execution.setup_quality_gate import condition_satisfaction, cond_min
+    from trade.execute.setup_quality_gate import condition_satisfaction, cond_min
     assert condition_satisfaction(sig, snap) >= cond_min()
 
 

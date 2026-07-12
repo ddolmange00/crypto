@@ -106,7 +106,7 @@ def is_trend_following(engine: str) -> bool:
     """
     eng = str(engine or "")
     try:
-        from engine.execute.execution.regime_side_gate import _TREND_FOLLOWING
+        from trade.execute.regime_side_gate import _TREND_FOLLOWING
         return eng in _TREND_FOLLOWING or eng in _ev_trend_extra()
     except Exception:  # noqa: BLE001 — SSOT 조회 실패 = fail-strict(trend prior 폴백, non-trend 완화 대신)
         logger.warning("win_prior.is_trend_following: _TREND_FOLLOWING SSOT 조회 실패 → "

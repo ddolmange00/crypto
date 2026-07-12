@@ -33,7 +33,7 @@ import os
 from dataclasses import dataclass
 from typing import Optional
 
-from engine.execute.execution.cost_model import round_trip_cost_pct
+from trade.execute.cost_model import round_trip_cost_pct
 
 
 def _env_bool(name: str, default: bool) -> bool:

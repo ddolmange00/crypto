@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
 
-from engine.execute.execution.base import Position, PositionSide, TradeStyle
+from trade.execute.base import Position, PositionSide, TradeStyle
 
 logger = logging.getLogger(__name__)
 
@@ -333,7 +333,7 @@ def evaluate_triple_barrier(
     # IMP-289: favorable_r 전달 → SWING 입증 시 native→swing horizon 확장.
     _fav_r: Optional[float] = None
     try:
-        from engine.execute.execution.r_multiples import execution_r
+        from trade.execute.r_multiples import execution_r
         _fav_r = execution_r(position, current_price)
     except Exception:  # noqa: BLE001 — R 산출 실패는 입증신호 미제공(tp1_hit/promoted_at 만 사용)
         _fav_r = None

@@ -72,8 +72,8 @@ def would_manage_route(
     으로 *동일 helper* 재호출해 나란히 반환 → cohort 가 'archetype 라우팅 vs 현 generic' divergence 직접 측정.
     native_max_hold None(_tb disabled)이면 time-stop mirror 생략(would/gen_time_* = None).
     """
-    from engine.execute.execution.base import PositionSide
-    from engine.execute.execution.exit_profile import (
+    from trade.execute.base import PositionSide
+    from trade.execute.exit_profile import (
         resolve_be_trigger_r, resolve_chandelier_mult,
     )
     from .breakeven_r import ratchet_breakeven_stop, trigger_multiple

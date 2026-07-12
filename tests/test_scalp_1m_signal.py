@@ -115,7 +115,7 @@ def test_bull_ema_cross_with_volume_and_stoch_long():
     # IMP-329: 1m volume_surge 강도 emit → setup_quality 가 generic 15m 대신 사용 →
     # cond_sat 측정봉 정합 통과(15m 오차단 해소).
     assert sig.setup_conditions and "volume_surge" in sig.setup_conditions
-    from engine.execute.execution.setup_quality_gate import condition_satisfaction, cond_min
+    from trade.execute.setup_quality_gate import condition_satisfaction, cond_min
     assert condition_satisfaction(sig, snap) >= cond_min()
     assert sig.stop_loss < sig.entry_price < sig.take_profit_1 <= sig.take_profit_2
 

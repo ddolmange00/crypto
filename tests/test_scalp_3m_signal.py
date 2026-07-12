@@ -102,7 +102,7 @@ def test_bb_lower_touch_rsi_oversold_long():
     # IMP-329: 3m rsi_room 강도 emit → setup_quality 가 generic 15m RSI 대신 사용 →
     # cond_sat 측정봉 정합 통과(3m 극단신호인데 15m 중립이라 0.49 오차단되던 문제 해소).
     assert sig.setup_conditions and "rsi_room" in sig.setup_conditions
-    from engine.execute.execution.setup_quality_gate import condition_satisfaction, cond_min
+    from trade.execute.setup_quality_gate import condition_satisfaction, cond_min
     assert condition_satisfaction(sig, snap) >= cond_min()
 
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from engine.execute.execution import support_resistance_gate as gate
+from trade.execute import support_resistance_gate as gate
 from trade.levels.sources.key import KeyLevel, KeyLevelsReport
 
 

@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from engine.execute.execution import pullback_queue as pbq
+from trade.execute import pullback_queue as pbq
 
 
 @pytest.fixture(autouse=True)

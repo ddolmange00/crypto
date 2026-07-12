@@ -90,7 +90,7 @@ def test_coerce_invalid_to_scalp():
 
 def test_normalize_enum_safe():
     # Codex S2: TradeStyle enum 멤버도 정규화돼야(.value) — coerce 가 enum 을 scalp 로 안 떨굼.
-    from engine.execute.execution.base import TradeStyle
+    from trade.execute.base import TradeStyle
     assert normalize_style(TradeStyle.SWING) == SWING
     assert normalize_style(TradeStyle.DAY) == DAY
     assert coerce_to_valid_style(TradeStyle.SWING) == SWING   # enum passthrough 보존

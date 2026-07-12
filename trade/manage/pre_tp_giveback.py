@@ -31,7 +31,7 @@ import os
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from engine.execute.execution.base import PositionSide
+from trade.execute.base import PositionSide
 
 
 def is_enabled() -> bool:

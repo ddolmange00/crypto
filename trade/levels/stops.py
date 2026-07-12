@@ -366,7 +366,7 @@ def compute_structural_trail_candidate(
 
     Returns: candidate SL(호출자가 ratchet-only 로 적용). 산출 불가 시 None(호출자 ATR fallback).
     """
-    from engine.execute.execution.base import PositionSide
+    from trade.execute.base import PositionSide
     side = str(getattr(position, "side", "") or "")
     _sv = getattr(position, "side", None)
     is_long = (_sv == PositionSide.LONG) or side.lower().endswith("long")

@@ -24,7 +24,7 @@ from typing import Any, Optional, Tuple
 # R3 dedup(2026-06-13): _favorable_r verbatim copy → r_multiples SSOT 위임(inline 동작 보존).
 # ⚠️ 실 Position.side=PositionSide enum 이라 _side_str=="LONG" 이 _is_long(LONG/BUY)과 동일 결과
 # (BUY 는 OrderSide 전용 = position 엔 미발생 dead case). 회귀가 동일성 확인.
-from engine.execute.execution.r_multiples import favorable_r as _favorable_r
+from trade.execute.r_multiples import favorable_r as _favorable_r
 
 
 def _enabled() -> bool:

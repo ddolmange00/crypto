@@ -31,8 +31,8 @@ from engine.execute.execution.maker_order_registry import (
     TERMINAL_STATUSES,
     map_order_query_to_registry_status,
 )
-from engine.execute.execution.order_query import OrderQueryResult
-from engine.execute.execution.pending_maker_finalizer import (
+from trade.execute.order_query import OrderQueryResult
+from trade.execute.pending_maker_finalizer import (
     ACT_FAIL_CLOSED,
     ACT_FINALIZE,
     evaluate_pending_maker_absorption,
@@ -252,7 +252,7 @@ def run_pending_maker_cancel_pass(
     청산버퍼 위반 사유(있으면 취소), None=위반없음/판정불가(fail-open). None 미공급 → 재검증
     미적용(backward-compat). evaluate_cancel 가 취소 결정하지 않은 record 에만 추가 평가한다.
     """
-    from engine.execute.execution.pending_maker_cancel import evaluate_cancel
+    from trade.execute.pending_maker_cancel import evaluate_cancel
 
     summary = CancelPassSummary()
     if not registry.is_healthy():

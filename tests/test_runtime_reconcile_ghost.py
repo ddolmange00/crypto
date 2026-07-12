@@ -354,7 +354,7 @@ def test_exchange_qty_gt_local_no_adopt_when_off(monkeypatch, tmp_path):
 
 # ── IMP-292: side / entry_price / leverage drift sync ──────────────────────
 
-from engine.execute.execution.base import PositionSide
+from trade.execute.base import PositionSide
 
 
 def test_imp292_side_mismatch_rebuilds_from_exchange(monkeypatch, tmp_path):

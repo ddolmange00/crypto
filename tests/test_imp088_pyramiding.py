@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from engine.execute.execution.base import Position, PositionSide
+from trade.execute.base import Position, PositionSide
 from trade.manage.persona_classifier import (
     PERSONA_COUNTER_SCALP,
     PERSONA_SCALP_BURST,

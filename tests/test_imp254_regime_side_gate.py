@@ -9,7 +9,7 @@ from __future__ import annotations
 import inspect
 
 import engine.observe.regime.regime_cell as rc
-from engine.execute.execution.regime_side_gate import evaluate_regime_side
+from trade.execute.regime_side_gate import evaluate_regime_side
 
 _CUTOFF = 50.0
 

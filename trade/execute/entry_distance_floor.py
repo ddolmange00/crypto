@@ -52,7 +52,7 @@ def _settings_float(settings: Optional[Any], name: str, default: float) -> float
 
 def _effective_slippage_bps(symbol: str, base_bps: float) -> float:
     try:
-        from engine.execute.execution.slippage_model import compute_slippage_bps
+        from trade.execute.slippage_model import compute_slippage_bps
 
         return float(compute_slippage_bps(base_bps, symbol))
     except Exception:  # noqa: BLE001
@@ -61,7 +61,7 @@ def _effective_slippage_bps(symbol: str, base_bps: float) -> float:
 
 def _roundtrip_cost_pct(*, fee_rate: float, slippage_bps: float) -> float:
     # IMP-321(#5): 왕복비용 공식은 cost_model SSOT 위임(값 보존 — 2·fee + 2·slip).
-    from engine.execute.execution.cost_model import round_trip_cost_pct
+    from trade.execute.cost_model import round_trip_cost_pct
     return round_trip_cost_pct(fee_rate=fee_rate, slippage_pct=max(0.0, slippage_bps) / 10_000.0)
 
 

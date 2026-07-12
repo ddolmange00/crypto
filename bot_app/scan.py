@@ -957,7 +957,7 @@ def _run_scan_once_impl() -> Optional[str]:
         # 주석은 "default OFF"로 stale 오기였음 → score 변이 삭제 시 reverse_exit 거동 변화 주의(2026-06-30 교정).
         try:
             from trade.manage import reverse_exit as _rev
-            from engine.execute.execution.base import (
+            from trade.execute.base import (
                 OrderRequest,
                 OrderSide,
                 PositionSide,
@@ -1089,7 +1089,7 @@ def _run_scan_once_impl() -> Optional[str]:
                 # IMP-372: add-on 도 동일 stale 버그 — signal.entry_price(=15m 캔들 close)
                 # 대신 live mark(context.mark_prices/snapshot.mark_price)로 평가·발주한다.
                 # flag ON + live mark 부재 → fail-closed skip(신호가 fallback 금지 = 재발).
-                from engine.execute.execution.entry_reprice import (
+                from trade.execute.entry_reprice import (
                     is_enabled as _entry_reprice_enabled,
                     resolve_live_entry_ref as _resolve_live_ref,
                 )
@@ -1130,7 +1130,7 @@ def _run_scan_once_impl() -> Optional[str]:
                     _addon.reason, _addon.persona,
                 )
                 if _addon.should_add:
-                    from engine.execute.execution.base import (
+                    from trade.execute.base import (
                         OrderRequest,
                         OrderSide,
                         order_has_fill,
@@ -1201,7 +1201,7 @@ def _run_scan_once_impl() -> Optional[str]:
                         _existing.pyramid_legs += 1
                         if _addon.new_stop_loss is not None:
                             # IMP-SLLOCK: add-on SL 갱신도 락 하 no-retreat. OFF/stub → legacy.
-                            from engine.execute.execution.base import sl_mutation_lock_enabled
+                            from trade.execute.base import sl_mutation_lock_enabled
                             if sl_mutation_lock_enabled() and hasattr(_existing, "set_stop_loss"):
                                 _existing.set_stop_loss(_addon.new_stop_loss)
                             else:

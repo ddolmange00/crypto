@@ -392,7 +392,7 @@ def test_diag_inc_and_emit_resets(monkeypatch, caplog):
 
 def _exec_pos():
     """실 Position 처럼 mark_price 필드 없음 → mark fallback=entry_price 경로 재현."""
-    from engine.execute.execution.base import PositionSide
+    from trade.execute.base import PositionSide
     return SimpleNamespace(
         symbol="BTCUSDT", side=PositionSide.LONG, entry_price=100.0, quantity=1.0,
         initial_quantity=1.0, leverage=1, stop_loss=98.0, take_profit_1=None, take_profit_2=None,

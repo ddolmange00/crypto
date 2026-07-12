@@ -16,8 +16,8 @@ from engine.execute.execution.maker_order_registry import (
     MakerOrderRecord,
     STATUS_WORKING,
 )
-from engine.execute.execution.order_query import OrderQueryResult
-from engine.execute.execution.pending_maker_finalizer import (
+from trade.execute.order_query import OrderQueryResult
+from trade.execute.pending_maker_finalizer import (
     ACT_FAIL_CLOSED,
     ACT_FINALIZE,
     ACT_NOOP,

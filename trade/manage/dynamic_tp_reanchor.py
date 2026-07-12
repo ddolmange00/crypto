@@ -32,8 +32,8 @@ import os
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from engine.execute.execution.base import PositionSide
-from engine.execute.execution.r_multiples import execution_r
+from trade.execute.base import PositionSide
+from trade.execute.r_multiples import execution_r
 
 
 def is_enabled() -> bool:
@@ -119,7 +119,7 @@ def apply_dynamic_tp2_reanchor(
         return ReanchorResult(False, None, None, "no_tp2")
     # 진입유형 deny — 역추세/평균회귀/초단타는 TP 연장 금지(추세타기 대상 아님, GPT-Pro).
     try:
-        from engine.execute.execution.exit_profile import is_tp_extend_denied
+        from trade.execute.exit_profile import is_tp_extend_denied
         _eng = getattr(position, "signal_engine", "") or ""
         if is_tp_extend_denied(_eng):
             return ReanchorResult(False, old_tp2, None, f"engine_denied:{_eng}")

@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from config.settings import Settings
-from engine.execute.execution.base import OrderRequest, OrderSide, TradeStyle
+from trade.execute.base import OrderRequest, OrderSide, TradeStyle
 from engine.execute.execution.paper_broker import PaperBroker
 from trade.manage.position_monitor import PositionMonitor
 from engine.risk.risk.risk_engine import RiskEngine
@@ -197,7 +197,7 @@ def test_llm_exit_requery_cooldown_bounds_repeated_reject(monkeypatch):
     from types import SimpleNamespace
     import utils.llm_async_check as llm_async
     from trade.manage.position_monitor import _llm_exit_should_defer
-    from engine.execute.execution.base import PositionSide as _PS
+    from trade.execute.base import PositionSide as _PS
 
     monkeypatch.setenv("CRYPTO_LLM_EXIT_SANITY_ENABLED", "1")
     calls = {"n": 0}

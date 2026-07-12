@@ -36,7 +36,7 @@ from __future__ import annotations
 import pytest
 
 from config.settings import BINANCE_VIRTUAL_MODE, Settings
-from engine.execute.execution.base import (
+from trade.execute.base import (
     OrderRequest,
     OrderSide,
     OrderStatus,

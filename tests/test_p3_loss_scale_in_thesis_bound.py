@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from engine.execute.execution.base import (
+from trade.execute.base import (
     OrderRequest, OrderSide, OrderType, Position, PositionSide,
 )
 from trade.manage.persona_classifier import PERSONA_SWING_TREND

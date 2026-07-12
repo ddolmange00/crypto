@@ -7,7 +7,7 @@ OFF 분기 폐기. broker(paper/binance_virtual)는 항상 OrderRequest.trade_st
 from __future__ import annotations
 
 from config.settings import BINANCE_VIRTUAL_MODE, PAPER_MODE, Settings
-from engine.execute.execution.base import OrderRequest, OrderSide, TradeStyle
+from trade.execute.base import OrderRequest, OrderSide, TradeStyle
 from engine.execute.execution.paper_broker import PaperBroker
 
 

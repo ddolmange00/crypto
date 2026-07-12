@@ -188,7 +188,7 @@ def check_blended_addon_liquidation_buffer(
         return None
     # blended_avg_entry 의 무거운 의존(entry_quality_score)은 lazy — 여기선 순수 평단만 사용하나
     # 모듈 import 시점 결합 회피 위해 함수-지역 import(blended_avg_rr_gate 자체 패턴 동형).
-    from engine.execute.execution.blended_avg_rr_gate import blended_avg_entry
+    from trade.execute.blended_avg_rr_gate import blended_avg_entry
 
     try:
         eq = float(existing_quantity) if existing_quantity is not None else 0.0

@@ -7,7 +7,7 @@ from engine.decide.signal.engine_profile import (
     get_profile,
     weighted_condition_strength,
 )
-from engine.execute.execution.setup_quality_gate import has_verified_profile
+from trade.execute.setup_quality_gate import has_verified_profile
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 

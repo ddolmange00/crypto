@@ -32,7 +32,7 @@ from __future__ import annotations
 import os
 from typing import Optional
 
-from engine.execute.execution.base import Position, PositionSide, sl_mutation_lock_enabled
+from trade.execute.base import Position, PositionSide, sl_mutation_lock_enabled
 
 
 # IMP-BE-AWARE defaults — kept in sync with config/settings.Settings defaults.
@@ -130,7 +130,7 @@ def compute_be_offset_raw(
     buffer_r = be_buffer_r()  # 공개 접근자 재사용(값 보존 — 소스 단일화 2026-07-08)
 
     # IMP-321(#5): 왕복비용 공식 cost_model SSOT 위임(값 보존 — 2·fee + 2·slip).
-    from engine.execute.execution.cost_model import round_trip_cost_pct
+    from trade.execute.cost_model import round_trip_cost_pct
     fee_pct = round_trip_cost_pct(fee_rate=fee_rate, slippage_pct=slippage_bps / 10_000.0)
     fee_offset = fee_pct * ep * fee_mult
 
@@ -232,7 +232,7 @@ def compute_r_multiple(position: Position, mark: float) -> Optional[float]:
     '현재 평균단가 기준 포지션이 얼마나 갔나'. 단일 출처 `r_multiples.execution_r` 로 위임
     (기존 공식과 동일 — 행동 무변경, R 좌표계 통합). 학습용 strategy_r 은 별도.
     """
-    from engine.execute.execution.r_multiples import execution_r
+    from trade.execute.r_multiples import execution_r
     return execution_r(position, mark)
 
 
@@ -267,7 +267,7 @@ def should_move_to_breakeven(position: Position, mark: float) -> bool:
     # 진입유형별 BE 트리거(추세형 늦은 BE=1.0R / 스캘프·역추세 빠른 BE=0.4R). 프로파일 OFF → 기존 env.
     _trigger = trigger_multiple()
     try:
-        from engine.execute.execution.exit_profile import resolve_be_trigger_r
+        from trade.execute.exit_profile import resolve_be_trigger_r
         _profiled = resolve_be_trigger_r(
             getattr(position, "signal_engine", "") or "",
             getattr(position, "trade_style", None), _trigger)

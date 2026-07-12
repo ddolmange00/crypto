@@ -32,7 +32,7 @@ import dataclasses
 import logging
 from typing import Any, Optional, Tuple
 
-from engine.execute.execution.base import Position, PositionSide
+from trade.execute.base import Position, PositionSide
 from .persona_classifier import (
     PERSONA_COUNTER_SCALP,
     PERSONA_SCALP_BURST,
@@ -97,7 +97,7 @@ def _compute_r_multiple(position: Position, mark: float) -> Optional[float]:
 
     IMP-297: 단일 출처 `r_multiples.execution_r` 로 위임 (기존 공식과 동일 — 행동 무변경).
     """
-    from engine.execute.execution.r_multiples import execution_r
+    from trade.execute.r_multiples import execution_r
     return execution_r(position, mark)
 
 
@@ -267,7 +267,7 @@ def is_rebound_confirmed(position: Position, mark: float, candles: Any) -> bool:
     _tb default ON.
     """
     try:
-        from engine.execute.execution.r_multiples import execution_r
+        from trade.execute.r_multiples import execution_r
         cur_r = execution_r(position, mark)
     except Exception:  # noqa: BLE001
         return False

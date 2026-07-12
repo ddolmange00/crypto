@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.execute.execution.base import Position, PositionSide
+from trade.execute.base import Position, PositionSide
 from trade.manage.dynamic_tp_reanchor import apply_dynamic_tp2_reanchor
 
 

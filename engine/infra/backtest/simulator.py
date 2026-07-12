@@ -62,7 +62,7 @@ from trade.entry.entry_quality_score import (
 )
 from trade.entry.win_prior import setup_win_prior
 from engine.risk.risk.risk_engine import RiskContext, RiskEngine
-from engine.execute.execution.base import OrderRequest, OrderSide
+from trade.execute.base import OrderRequest, OrderSide
 from engine.time_utils import KST as _KST
 # P4 Slice-2 (2026-07-07) — scenario 좌표 경유 백테("one path, two clocks"). 라이브 scenario 순수
 # 함수(planner/state-machine/fire adapter)를 그대로 import 재사용(라이브 코드 무변경). _next_state·

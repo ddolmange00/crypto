@@ -1,4 +1,4 @@
-from engine.execute.execution.entry_pipeline import (
+from trade.execute.entry_pipeline import (
     InitialEntryGateResult,
     InitialEntryGateState,
     run_entry_gate_stages,

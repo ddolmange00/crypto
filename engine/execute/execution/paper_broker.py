@@ -25,7 +25,7 @@ from typing import Callable, Dict, List, Optional
 from uuid import uuid4
 
 from config.settings import PAPER_MODE, Settings
-from engine.execute.execution.base import (
+from trade.execute.base import (
     Broker,
     OrderFill,
     OrderRequest,
@@ -444,7 +444,7 @@ class PaperBroker(Broker):
         # IMP-032 (2026-05-23): tier × session 가변 슬리피지.
         # CRYPTO_DYNAMIC_SLIPPAGE_ENABLED=0 (default) → base slippage_bps 그대로
         # 사용해 기존 백테스트 baseline 와 비교 가능.
-        from engine.execute.execution.slippage_model import compute_slippage_bps
+        from trade.execute.slippage_model import compute_slippage_bps
         bps = compute_slippage_bps(self._settings.slippage_bps, symbol)
         multiplier = bps / 10_000
         if side == OrderSide.BUY:

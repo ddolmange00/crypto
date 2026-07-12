@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from engine.execute.execution.slippage_model import (
+from trade.execute.slippage_model import (
     compute_slippage_bps,
     is_enabled,
     session_multiplier,

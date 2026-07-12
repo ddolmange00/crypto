@@ -16,7 +16,7 @@ import math
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from engine.execute.execution.setup_quality_gate import compute_rr
+from trade.execute.setup_quality_gate import compute_rr
 from trade.entry.kelly_sizing import kelly_fraction, kelly_fraction_from_rr, kelly_max_pct
 
 

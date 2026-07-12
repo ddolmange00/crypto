@@ -18,7 +18,7 @@ import re
 import pytest
 
 from config.settings import BINANCE_VIRTUAL_MODE, Settings
-from engine.execute.execution.base import (
+from trade.execute.base import (
     OrderRequest,
     OrderSide,
     OrderStatus,
@@ -28,7 +28,7 @@ from engine.execute.execution.binance_virtual import (
     BinanceFuturesVirtualBroker,
     BinanceVirtualError,
 )
-from engine.execute.execution.order_query import (
+from trade.execute.order_query import (
     normalize_order_response,
     error_result,
 )

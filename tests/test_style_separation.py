@@ -4,7 +4,7 @@
 (한쪽만 고치고 day 를 빠뜨리는 것 방지). 슬라이스 S1~S5 진행하며 항목 추가.
 """
 from trade.entry.trade_style_policy import STYLE_SPECS, SCALP, DAY, SWING
-from engine.execute.execution.exit_profile import _STYLE_PROFILE
+from trade.execute.exit_profile import _STYLE_PROFILE
 
 
 def test_style_specs_3tier_complete():

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.execute.execution.base import Position, PositionSide
+from trade.execute.base import Position, PositionSide
 from trade.manage.breakeven_r import (
     apply_breakeven_r,
     compute_be_offset,

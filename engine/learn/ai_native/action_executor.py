@@ -508,7 +508,7 @@ class ActionExecutor:
             # IMP-SLLOCK: ON 시 락 하 no-retreat write(set_stop_loss). 위 IMP-330 pre-check 가
             # 이미 후퇴를 막지만, read↔write 창에 더 타이트한 동시 write 가 들어오면 그 값을
             # 유지(set_stop_loss 가 거부). 실제 적용된 SL 을 반환(position.stop_loss). OFF=legacy.
-            from engine.execute.execution.base import sl_mutation_lock_enabled
+            from trade.execute.base import sl_mutation_lock_enabled
             try:
                 if sl_mutation_lock_enabled() and hasattr(position, "set_stop_loss"):
                     position.set_stop_loss(float(new_sl))
@@ -581,7 +581,7 @@ class ActionExecutor:
             # 평균회귀/초단타)은 LLM EXTEND_HORIZON 도 차단 — TP 연장 정책 일관성(추세타기 대상 아님).
             # 그동안 구조 경로만 deny 해 LLM 이 deny 엔진 TP2 를 연장할 수 있던 갭(R4-2) 봉합.
             try:
-                from engine.execute.execution.exit_profile import is_tp_extend_denied
+                from trade.execute.exit_profile import is_tp_extend_denied
                 _eng = getattr(position, "signal_engine", "") or ""
                 if is_tp_extend_denied(_eng):
                     return {"success": False, "reason": f"tp_extend_denied:{_eng}"}
@@ -597,7 +597,7 @@ class ActionExecutor:
                 # deep-review S1 (2026-06-11): raw str 대입은 Position.trade_style enum 불변식
                 # (base.py __post_init__)을 우회해 깨뜨림 → 청산 학습레코드의 .value 가 None →
                 # per-style 귀속 오염(learning_loop §6). canonical writer(style_manager) 처럼 enum 사용.
-                from engine.execute.execution.base import TradeStyle
+                from trade.execute.base import TradeStyle
                 position.trade_style = TradeStyle(_new_style)
             except (AttributeError, ValueError):
                 pass
@@ -611,7 +611,7 @@ class ActionExecutor:
             try:
                 if new_tp1 is not None:
                     position.take_profit_1 = float(new_tp1)
-                from engine.execute.execution.base import TradeStyle
+                from trade.execute.base import TradeStyle
                 position.trade_style = TradeStyle(_new_style)
             except (AttributeError, ValueError):
                 pass
@@ -634,7 +634,7 @@ class ActionExecutor:
         """ADD/EXIT/HEDGE 액션 → risk gate 통과 후 broker 호출.
 
         current_price: 검증된 live mark — ADD_PARTIAL 의 new_sl wrong-side 가드(S1)에 사용."""
-        from engine.execute.execution.base import OrderRequest, OrderSide, OrderType, PositionSide
+        from trade.execute.base import OrderRequest, OrderSide, OrderType, PositionSide
         from trade.manage.pyramiding_engine import is_addon_enabled
         # S4: position.trade_style 은 TradeStyle enum — str(enum)='TradeStyle.DAY' 라 broker 경계에서
         # coerce 가 invalid→scalp 로 변질(day/swing 유실, Codex S2). .value 추출하는 coerce_to_valid_style 사용.
@@ -786,7 +786,7 @@ class ActionExecutor:
                     # IMP-SLLOCK: ON 시 락 하 no-retreat write(set_stop_loss). addon-guard(위)는
                     # pre-call 스냅샷 기준이라 read↔write 창의 동시 tighten 을 못 막지만 set_stop_loss
                     # 가 락 하 재검 → 후퇴면 더 타이트한 현재값 유지. 적용된 실제 SL 을 meta 에 기록.
-                    from engine.execute.execution.base import sl_mutation_lock_enabled
+                    from trade.execute.base import sl_mutation_lock_enabled
                     try:
                         if sl_mutation_lock_enabled() and hasattr(position, "set_stop_loss"):
                             position.set_stop_loss(stop_loss)
@@ -891,7 +891,7 @@ class ActionExecutor:
     def _call_broker(self, req, market_price: float, action: str) -> dict[str, Any]:
         """RiskEngine 평가 + broker 호출. fail-soft."""
         try:
-            from engine.execute.execution.base import (
+            from trade.execute.base import (
                 order_has_fill,
                 order_is_partial_fill,
                 order_is_pending_without_fill,

@@ -4,7 +4,7 @@ rec → MARKET TradeSignal(구조 SL/TP) 변환 + 좌표 무결성 가드 검증
 """
 import math
 
-from engine.execute.execution.scenario_fire import build_scenario_signal
+from trade.strategy.scenario.fire import build_scenario_signal
 from trade.strategy.scenario.zone_scenario import compute_tp2
 
 
@@ -93,7 +93,7 @@ def test_fire_time_stop_floor_error_fail_closed(monkeypatch):
     def _boom():
         raise RuntimeError("stop floor unavailable")
 
-    monkeypatch.setattr("engine.execute.execution.scenario_fire.scenario_min_sl_pct", _boom)
+    monkeypatch.setattr("trade.strategy.scenario.fire.scenario_min_sl_pct", _boom)
 
     assert build_scenario_signal(_rec("long", sl=100.0, tp=110.0), "leg1", mark=104.0) is None
 

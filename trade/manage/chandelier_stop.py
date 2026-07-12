@@ -28,7 +28,7 @@ import math
 import os
 from typing import Any, Optional
 
-from engine.execute.execution.base import Position, PositionSide
+from trade.execute.base import Position, PositionSide
 
 logger = logging.getLogger(__name__)
 
@@ -179,7 +179,7 @@ def update_position_sl_ratchet(position: Position, new_sl: float) -> bool:
     # IMP-SLLOCK: ON 시 SL mutation 을 Position.set_stop_loss 단일 락 경로로 위임
     # (chandelier + pre_tp_profit_trail 가 이 함수에 위임하므로 두 경로 동시 커버).
     # set_stop_loss 의 no-retreat 의미·반환 계약(변경 시 True)은 아래 legacy 와 동일.
-    from engine.execute.execution.base import sl_mutation_lock_enabled
+    from trade.execute.base import sl_mutation_lock_enabled
     if sl_mutation_lock_enabled() and hasattr(position, "set_stop_loss"):
         return position.set_stop_loss(new_sl)
     if new_sl is None:
@@ -285,7 +285,7 @@ def apply_chandelier_trailing(
             # A→A'(대표님 2026-07-08): ER 추세강도 기반 동적 mult(강추세→와이드/chop→타이트,
             # Kaminski-Lo 앵커). candles 미공급/표본부족 → 내부에서 engine/style dict prior fallback
             # (resolve_chandelier_mult) → 기존 거동 보존. 동적 OFF 도 dict rollback.
-            from engine.execute.execution.exit_profile import resolve_dynamic_trail_mult
+            from trade.execute.exit_profile import resolve_dynamic_trail_mult
             fallback_mult, _used_dynamic = resolve_dynamic_trail_mult(
                 candles,
                 getattr(position, "signal_engine", "") or "",

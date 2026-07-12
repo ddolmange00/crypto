@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 
-from engine.execute.execution.base import (
+from trade.execute.base import (
     ParentPositionSnapshot,
     Position,
     PositionSide,

@@ -6,7 +6,7 @@ import math
 import os
 from typing import Optional
 
-from engine.execute.execution.base import TradeStyle
+from trade.execute.base import TradeStyle
 
 logger = logging.getLogger(__name__)
 
@@ -155,7 +155,7 @@ class StyleManager:
         # (%-기준 승격이 BE-R/giveback 보호 공백인 micro-R 구간에서 발화 → TP 멀어지고 floor
         # 없이 round-trip 하는 충돌 차단. execution_r SSOT = BE-R 와 동일 좌표.)
         if promotion_secure_floor_enabled():
-            from engine.execute.execution.r_multiples import execution_r
+            from trade.execute.r_multiples import execution_r
             fav_r = execution_r(position, mark_price)
             if fav_r is None or not math.isfinite(fav_r) or fav_r < promotion_floor_min_r():
                 return False
@@ -306,7 +306,7 @@ class StyleManager:
         sl_to_apply = new_sl
         floor_secured = False
         if promotion_secure_floor_enabled():
-            from engine.execute.execution.r_multiples import execution_r
+            from trade.execute.r_multiples import execution_r
             from .breakeven_r import compute_be_offset_raw
             _fav_r = execution_r(position, mark_price)
             if _fav_r is not None and math.isfinite(_fav_r) and _fav_r >= promotion_floor_min_r():
@@ -318,7 +318,7 @@ class StyleManager:
                         sl_to_apply = _secured
                         floor_secured = True
 
-        from engine.execute.execution.base import sl_mutation_lock_enabled
+        from trade.execute.base import sl_mutation_lock_enabled
         if sl_mutation_lock_enabled() and hasattr(position, "set_stop_loss"):
             if not position.set_stop_loss(sl_to_apply):
                 logger.warning(

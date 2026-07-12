@@ -21,7 +21,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from engine.execute.execution.base import Position, PositionSide
+from trade.execute.base import Position, PositionSide
 
 
 # ────────────────────────────────────────────────────────────────────────

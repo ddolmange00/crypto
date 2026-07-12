@@ -6,8 +6,8 @@ from __future__ import annotations
 
 import pytest
 
-from engine.execute.execution.base import OrderSide
-from engine.execute.execution.maker_entry import (
+from trade.execute.base import OrderSide
+from trade.execute.maker_entry import (
     compute_maker_entry_price,
     maker_counterfactual_snapshot,
     maker_entry_enabled,

@@ -8,7 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from config.settings import Settings
-from engine.execute.execution.base import OrderRequest, OrderSide, Position, PositionSide
+from trade.execute.base import OrderRequest, OrderSide, Position, PositionSide
 from engine.execute.execution.paper_broker import PaperBroker
 from trade.manage.position_monitor import PositionMonitor
 import engine.risk.risk.kill_switch as ks

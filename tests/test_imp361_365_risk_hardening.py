@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 
 from config.settings import Settings
-from engine.execute.execution.base import OrderRequest, OrderSide, Position, PositionSide
+from trade.execute.base import OrderRequest, OrderSide, Position, PositionSide
 import engine.risk.risk.kill_switch as ks_module
 from engine.risk.risk.kill_switch import should_block_entry, should_block_exit, set_kill
 from engine.risk.risk.risk_engine import RiskContext, RiskEngine

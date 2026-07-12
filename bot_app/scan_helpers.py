@@ -70,7 +70,7 @@ def _log_reverse_exit_fill(
     if fill is None:
         return
     try:
-        from engine.execute.execution.base import PositionSide
+        from trade.execute.base import PositionSide
 
         direction = "LONG" if position.side == PositionSide.LONG else "SHORT"
         side_str = "SELL" if direction == "LONG" else "BUY"
@@ -258,7 +258,7 @@ def _apply_entry_distance_floor_to_signal(
 ) -> Any:
     """Apply final deterministic minimum SL/TP distances before execution."""
     try:
-        from engine.execute.execution.entry_distance_floor import enforce_entry_distance_floor
+        from trade.execute.entry_distance_floor import enforce_entry_distance_floor
 
         routed, meta = enforce_entry_distance_floor(signal, settings=settings)
         if meta.get("applied"):
@@ -530,7 +530,7 @@ def _maybe_pullback_queue_pass(snapshots: List[Any], settings: Any) -> int:
     Returns: 이번 pass 에 해소된 record 수.
     """
     try:
-        from engine.execute.execution.pullback_queue import is_pullback_queue_enabled, evaluate_pass
+        from trade.execute.pullback_queue import is_pullback_queue_enabled, evaluate_pass
         if not is_pullback_queue_enabled():
             return 0
         marks = {}

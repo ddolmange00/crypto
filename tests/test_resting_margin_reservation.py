@@ -128,7 +128,7 @@ def test_risk_engine_safety_net_counts_pending(tmp_path, monkeypatch):
     _set_registry(monkeypatch, tmp_path)
     reg = get_maker_working_order_registry()
     reg.add(_working("leg2-eth", "ETHUSDT", "BUY", "3000", "3.0", leverage=10))  # pending=900
-    from engine.execute.execution.base import OrderRequest, OrderSide
+    from trade.execute.base import OrderRequest, OrderSide
     risk = RiskEngine(Settings(max_total_margin_pct=0.10).validate())  # budget 1000
     ctx = RiskContext(equity=10_000, open_positions={}, mark_prices={"BTCUSDT": 65_000})
     # used=0, pending=900, new BTC 0.02×65000/10=130 → 900+130=1030 > 1000 → 차단.
@@ -163,7 +163,7 @@ def _budget_gate_settings(total_pct):
 
 def _eth_used_9000_ctx():
     """used_margin=9000(ETH 3.0×3000/1) 오픈 포지션 컨텍스트."""
-    from engine.execute.execution.base import Position, PositionSide
+    from trade.execute.base import Position, PositionSide
     eth = Position(symbol="ETHUSDT", quantity=3.0, entry_price=3000, leverage=1,
                    side=PositionSide.LONG, stop_loss=None)
     return RiskContext(equity=10_000, open_positions={"ETHUSDT": eth},
@@ -172,7 +172,7 @@ def _eth_used_9000_ctx():
 
 def _leg2_btc_req(coid):
     """BTC leg2 진입(new_margin=0.6×10000/10=600, SL 타이트 → per-trade risk cap 무발동)."""
-    from engine.execute.execution.base import OrderRequest, OrderSide
+    from trade.execute.base import OrderRequest, OrderSide
     return OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.6, leverage=10,
                         price=10_000, stop_loss=9_990, client_order_id=coid)
 

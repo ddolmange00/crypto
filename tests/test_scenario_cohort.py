@@ -91,7 +91,7 @@ def test_real_enqueue_journal_roundtrip(tmp_path, monkeypatch):
     # deep-review S3: enqueue→journal 직렬화가 density/room_sufficient/room_fav_r 를 실제로 쓰는지
     # 합성 dict 가 아닌 *실 enqueue_scenario* 경로로 검증(필드명 계약 lock).
     import importlib
-    sq = importlib.import_module("engine.execute.execution.scenario_queue")
+    sq = importlib.import_module("trade.strategy.scenario.queue")
     jpath = tmp_path / "scenario_transitions.jsonl"
     spath = tmp_path / "scenario_queue.json"
     monkeypatch.setattr(sq, "_JOURNAL_PATH", jpath)

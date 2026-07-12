@@ -1,6 +1,6 @@
 import pytest
 from config.settings import Settings
-from engine.execute.execution.base import OrderRequest, OrderSide, OrderStatus
+from trade.execute.base import OrderRequest, OrderSide, OrderStatus
 from engine.execute.execution.paper_broker import PaperBroker
 
 

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from config.settings import Settings
-from engine.execute.execution.base import (
+from trade.execute.base import (
     OrderRequest, OrderSide, Position, PositionSide, scenario_coord_observe_enabled,
 )
 from engine.execute.execution.paper_broker import PaperBroker

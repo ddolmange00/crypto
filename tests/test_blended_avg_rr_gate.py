@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.execute.execution.blended_avg_rr_gate import (
+from trade.execute.blended_avg_rr_gate import (
     blended_avg_entry,
     blended_rr,
     blended_rr_abs_min,

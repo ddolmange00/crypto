@@ -13,7 +13,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from engine.execute.execution.base import (
+from trade.execute.base import (
     OrderFill,
     OrderResult,
     OrderSide,
@@ -368,7 +368,7 @@ class TestEventReducerRealBroker:
         monkeypatch.setenv("CRYPTO_EVENT_REDUCE_MINUTES_BEFORE", "30")
         monkeypatch.setenv("CRYPTO_EVENT_REDUCE_PCT", "0.5")
         monkeypatch.setenv("CRYPTO_EVENT_REDUCE_MIN_IMPACT", "4")
-        from engine.execute.execution.base import OrderRequest
+        from trade.execute.base import OrderRequest
 
         _settings, broker = self._paper_broker(tmp_path, monkeypatch)
         broker.submit_order(
@@ -395,7 +395,7 @@ class TestEventReducerRealBroker:
         monkeypatch.setenv("CRYPTO_EVENT_REDUCE_MINUTES_BEFORE", "30")
         monkeypatch.setenv("CRYPTO_EVENT_REDUCE_PCT", "0.5")
         monkeypatch.setenv("CRYPTO_EVENT_REDUCE_MIN_IMPACT", "4")
-        from engine.execute.execution.base import OrderRequest
+        from trade.execute.base import OrderRequest
         from engine.risk.risk.risk_engine import RiskEngine
         import engine.risk.risk.risk_engine as re_mod
 
@@ -433,7 +433,7 @@ class TestEventReducerRealBroker:
         monkeypatch.setenv("CRYPTO_EVENT_REDUCE_MINUTES_BEFORE", "30")
         monkeypatch.setenv("CRYPTO_EVENT_REDUCE_PCT", "0.5")
         monkeypatch.setenv("CRYPTO_EVENT_REDUCE_MIN_IMPACT", "4")
-        from engine.execute.execution.base import OrderRequest
+        from trade.execute.base import OrderRequest
 
         _settings, broker = self._paper_broker(tmp_path, monkeypatch)
         broker.submit_order(
@@ -465,7 +465,7 @@ class TestEventReducerRealBroker:
         monkeypatch.setenv("CRYPTO_EVENT_REDUCE_MINUTES_BEFORE", "30")
         monkeypatch.setenv("CRYPTO_EVENT_REDUCE_PCT", "0.5")
         monkeypatch.setenv("CRYPTO_EVENT_REDUCE_MIN_IMPACT", "4")
-        from engine.execute.execution.base import OrderRequest
+        from trade.execute.base import OrderRequest
 
         _settings, broker = self._paper_broker(tmp_path, monkeypatch)
         assert not hasattr(broker, "execute")  # 실 broker 인터페이스에 execute 없음

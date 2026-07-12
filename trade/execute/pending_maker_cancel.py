@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from engine.execute.execution.maker_order_registry import INTENT_LADDER_LEG2, MakerOrderRecord
-from engine.execute.execution.pending_maker_finalizer import _same_side
+from trade.execute.pending_maker_finalizer import _same_side
 
 
 @dataclass(frozen=True)

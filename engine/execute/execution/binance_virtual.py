@@ -22,7 +22,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
-from engine.execute.execution.order_query import OrderQueryResult
+from trade.execute.order_query import OrderQueryResult
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -35,7 +35,7 @@ from config.settings import (
     BINANCE_VIRTUAL_MODE,
     Settings,
 )
-from engine.execute.execution.base import (
+from trade.execute.base import (
     Broker,
     OrderFill,
     OrderRequest,
@@ -52,7 +52,7 @@ from trade.entry.trade_style_policy import coerce_to_valid_style
 # (engine import 0 → 순환 없음). _build_fill 함수-로컬 import 였으나 item 2 로 _build_fill
 # 이 _position_guard() 안에서 실행되면서 'lock 보유 중 import lock' 경로가 생겨 모듈 스코프로
 # 끌어올린다(첫 import file-load 가 임계구역 밖에서 1회 끝나게).
-from engine.execute.execution.price_metrics import adverse_slippage_bps
+from trade.execute.price_metrics import adverse_slippage_bps
 from engine.observe.scanner.binance_live_client import BinanceLiveClient
 from engine.time_utils import now_kst
 
@@ -384,7 +384,7 @@ class BinanceFuturesClient:
         ⚠️ 본 슬라이스는 조회 전용 — 주문 제출/취소/registry/monitor 없음.
         """
         # 지연 import(순수 모듈 → client 단방향 의존, 순환 방지)
-        from engine.execute.execution.order_query import (
+        from trade.execute.order_query import (
             normalize_order_response,
             classify_order_query_error,
             error_result,

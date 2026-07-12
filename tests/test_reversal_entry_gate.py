@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from engine.execute.execution import reversal_entry_gate as gate
+from trade.execute import reversal_entry_gate as gate
 from engine.observe.analysis.trend_reversal import TrendReversalReport
 
 

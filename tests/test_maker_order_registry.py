@@ -33,7 +33,7 @@ from engine.execute.execution.maker_order_registry import (
     map_order_query_to_registry_status,
     reset_maker_working_order_registry_singleton,
 )
-from engine.execute.execution.order_query import normalize_order_response, error_result
+from trade.execute.order_query import normalize_order_response, error_result
 
 
 def _rec(coid="cpv-1", symbol="BTCUSDT", side="BUY", status=STATUS_WORKING, **kw):

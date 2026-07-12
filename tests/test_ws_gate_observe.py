@@ -16,8 +16,8 @@ import pytest
 import bot
 import bot_app.scan_helpers as bot_scan_helpers  # P8 Tier5a: _ws_observe_journal 폴백 싱글톤이 bot_scan_helpers 로 이동
 import bot_app.loops as bot_loops  # P8 Tier8: _log_ws_gate_observe/_log_ws_aux_gate_observe 가 bot_loops 로 이동
-import engine.execute.execution.reversal_entry_gate as rev_gate
-import engine.execute.execution.support_resistance_gate as sr_gate
+import trade.execute.reversal_entry_gate as rev_gate
+import trade.execute.support_resistance_gate as sr_gate
 from trade.learn.trade_journal import TradeJournal
 
 

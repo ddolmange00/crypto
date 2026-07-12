@@ -133,7 +133,7 @@ def test_bull_breakout_signal(monkeypatch):
         assert sig.engine_name == "Scalp1mAlma"
         # IMP-329: 1m volume_surge emit (Scalp1m 동일 form) → cond_sat 측정봉 정합.
         assert sig.setup_conditions and "volume_surge" in sig.setup_conditions
-        from engine.execute.execution.setup_quality_gate import condition_satisfaction, cond_min
+        from trade.execute.setup_quality_gate import condition_satisfaction, cond_min
         assert condition_satisfaction(sig, snap) >= cond_min()
 
 

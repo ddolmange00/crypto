@@ -232,7 +232,7 @@ def test_is_trend_following_fail_strict_on_ssot_error(monkeypatch):
     _orig_import = builtins.__import__
 
     def _boom(name, *a, **k):
-        if name == "engine.execute.execution.regime_side_gate":
+        if name == "trade.execute.regime_side_gate":
             raise ImportError("simulated SSOT unavailable")
         return _orig_import(name, *a, **k)
     monkeypatch.setattr(builtins, "__import__", _boom)

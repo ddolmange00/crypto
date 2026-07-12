@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Optional
 
 from trade.strategy.scenario.zone_scenario import build_zone_scenario
-from engine.execute.execution.entry_pipeline import run_entry_gate_stages
+from trade.execute.entry_pipeline import run_entry_gate_stages
 from trade.strategy.scenario.queue import enqueue_scenario, is_scenario_entry_enabled
 
 logger = logging.getLogger("crypto.trade.strategy.scenario.pipeline")
@@ -241,7 +241,7 @@ def evaluate_scenario_fire_prechecks(
         return ScenarioFirePrecheckResult("skipped", snapshot)
 
     if evaluate_zone_aux_gates_fn is None:
-        from engine.execute.execution.zone_entry_quality import evaluate_zone_aux_gates as evaluate_zone_aux_gates_fn
+        from trade.execute.zone_entry_quality import evaluate_zone_aux_gates as evaluate_zone_aux_gates_fn
 
     # S4b: zone_aux 품질/adx 는 binary block 폐기 → score_penalty 로 합류(executor classify_grade 차감).
     _aux_penalty = 0.0

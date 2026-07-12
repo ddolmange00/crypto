@@ -9,8 +9,8 @@ from dataclasses import dataclass
 
 import pytest
 
-from engine.execute.execution.base import PositionSide
-from engine.execute.execution.btc_fast_sl import apply_btc_fast_sl, is_enabled
+from trade.execute.base import PositionSide
+from trade.execute.btc_fast_sl import apply_btc_fast_sl, is_enabled
 
 
 @dataclass

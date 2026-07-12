@@ -935,7 +935,7 @@ class AINativeOrchestrator:
             return round((current - entry) / risk, 4) if side == "LONG" else round((entry - current) / risk, 4)
         # IMP-297: 동적관리(마일스톤/TP)는 execution_r — 단일 출처 위임.
         # None(산출불가)은 기존 contract 유지 위해 0.0.  학습용 strategy_r 은 별도 기록(_build_review_request/journal).
-        from engine.execute.execution.r_multiples import execution_r
+        from trade.execute.r_multiples import execution_r
         r = execution_r(position, current)
         return round(r, 4) if r is not None else 0.0
 
@@ -1064,7 +1064,7 @@ class AINativeOrchestrator:
         # IMP-297 가드레일: naked r_multiple 학습 유입 차단 — dual-R 스냅샷 + basis 동반 기록.
         if position is not None and current and current > 0:
             try:
-                from engine.execute.execution.r_multiples import r_snapshot
+                from trade.execute.r_multiples import r_snapshot
                 context_meta["r_basis"] = r_snapshot(position, current)
             except Exception:  # noqa: BLE001
                 pass

@@ -1,5 +1,5 @@
 """IMP-321 (검수 #5) cost_model SSOT — 값 보존 + 공식 정확성."""
-from engine.execute.execution import cost_model as cm
+from trade.execute import cost_model as cm
 
 
 def test_round_trip_cost_formula_matches_legacy_inline():

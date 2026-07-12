@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import pytest
 
-from engine.execute.execution.base import Position, PositionSide, TradeStyle
-from engine.execute.execution.exit_profile import (
+from trade.execute.base import Position, PositionSide, TradeStyle
+from trade.execute.exit_profile import (
     resolve_chandelier_mult, resolve_be_trigger_r, resolve_dynamic_trail_mult,
 )
 from trade.manage import chandelier_stop as cs
@@ -179,7 +179,7 @@ def test_chandelier_uses_profile_mult_when_enabled(monkeypatch):
 
 
 def test_tp_extend_deny_counter_trend():
-    from engine.execute.execution.exit_profile import is_tp_extend_denied
+    from trade.execute.exit_profile import is_tp_extend_denied
     # 역추세/평균회귀/초단타 = TP 연장 금지.
     assert is_tp_extend_denied("FundingContrarian") is True
     assert is_tp_extend_denied("Scalp1m") is True
@@ -190,7 +190,7 @@ def test_tp_extend_deny_counter_trend():
 
 
 def test_tp_extend_deny_env_override(monkeypatch):
-    from engine.execute.execution.exit_profile import is_tp_extend_denied
+    from trade.execute.exit_profile import is_tp_extend_denied
     monkeypatch.setenv("CRYPTO_TP_EXTEND_DENY_ENGINES", "TrendPullback")
     assert is_tp_extend_denied("TrendPullback") is True
     assert is_tp_extend_denied("Scalp1m") is False  # override 시 기본 deny set 미적용

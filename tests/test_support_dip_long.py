@@ -215,7 +215,7 @@ from engine.observe.regime.trend_phase import (
     PHASE_MARKDOWN_MID as _MDMID,
 )
 
-_CAPIT = "engine.execute.execution.support_resistance_gate.detect_capitulation_breakdown"
+_CAPIT = "trade.execute.support_resistance_gate.detect_capitulation_breakdown"
 
 
 def _with_phase(snap, phase):

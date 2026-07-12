@@ -29,7 +29,7 @@ import os
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from engine.execute.execution.base import PositionSide
+from trade.execute.base import PositionSide
 
 
 DEFAULT_MIN_SCORE = 70

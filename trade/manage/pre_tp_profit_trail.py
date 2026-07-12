@@ -26,7 +26,7 @@ from typing import Any, Optional
 from .chandelier_stop import update_position_sl_ratchet
 from trade.levels.stops import compute_structural_trail_candidate
 # R3 dedup(2026-06-13): _favorable_r verbatim copy → r_multiples SSOT 위임(inline 동작 정확 보존).
-from engine.execute.execution.r_multiples import favorable_r as _favorable_r
+from trade.execute.r_multiples import favorable_r as _favorable_r
 
 
 def is_enabled() -> bool:

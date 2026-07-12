@@ -14,7 +14,7 @@ import json
 import pytest
 
 from config.settings import Settings
-from engine.execute.execution.base import (
+from trade.execute.base import (
     OrderRequest,
     OrderSide,
     OrderStatus,

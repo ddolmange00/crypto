@@ -191,7 +191,7 @@ def classify_trend_phase(snapshot) -> Optional[TrendPhaseState]:
     appr_approaching = appr.get("approaching") if appr else None
     capit = False
     try:
-        from engine.execute.execution.support_resistance_gate import detect_capitulation_breakdown
+        from trade.execute.support_resistance_gate import detect_capitulation_breakdown
         capit = bool(detect_capitulation_breakdown(snapshot))
     except Exception:  # noqa: BLE001 — 부품 실패는 흡수(합성 계속, capit=False)
         capit = False

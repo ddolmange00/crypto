@@ -7,7 +7,7 @@ import pytest
 
 import bot
 from trade.manage import reverse_exit as rx
-from engine.execute.execution.base import Position, PositionSide
+from trade.execute.base import Position, PositionSide
 
 
 # ── env toggles ──────────────────────────────────────────────────────

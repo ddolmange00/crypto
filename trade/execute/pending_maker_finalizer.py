@@ -25,7 +25,7 @@ from engine.execute.execution.maker_order_registry import (
     INTENT_MAKER_ENTRY,
     MakerOrderRecord,
 )
-from engine.execute.execution.order_query import OrderQueryResult
+from trade.execute.order_query import OrderQueryResult
 
 # 결정 action 상수.
 ACT_NOOP = "NOOP"               # 상태 변화 없음(미체결/이미 종결/reconcile 대기/조회에러).

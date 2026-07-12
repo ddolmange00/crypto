@@ -28,7 +28,7 @@ This module exposes:
   per-symbol queue of pending re-entries until their delay window matures.
 
 WS wire-in is the responsibility of the dispatcher in
-:mod:`engine.execute.execution.tier1_dispatcher` once
+:mod:`trade.execute.tier1_dispatcher` once
 :mod:`engine.infra.ws.event_dispatcher` (sub-agent X) lands.
 """
 

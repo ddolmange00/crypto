@@ -150,7 +150,7 @@ def _log_ws_gate_observe(signal: Any, ws_snap: Any, settings: Any) -> Optional[s
     # G-REVERSAL (추세전환 역방향 진입 차단) — executor reversal_entry_gate 와 동일 포맷. [재설계
     # 2026-06-15] mode 토글 폐기 → 상시 enforce(도리#6). 반전/스윕/주요지지 엔진은 게이트 내부 명시 vetted 엔진셋 carve-out.
     try:
-        from engine.execute.execution.reversal_entry_gate import (
+        from trade.execute.reversal_entry_gate import (
             evaluate_reversal_entry_gate as _rev_eval,
         )
         _rev = _rev_eval(signal, ws_snap)
@@ -183,7 +183,7 @@ def _log_ws_gate_observe(signal: Any, ws_snap: Any, settings: Any) -> Optional[s
     # S/R 인식 진입게이트 — executor support_resistance_gate 와 동일 포맷. [재설계 2026-06-15] mode
     # 토글 폐기 → 상시 enforce(도리#6). zone-entry 는 게이트 내부서 면제(S3).
     try:
-        from engine.execute.execution.support_resistance_gate import (
+        from trade.execute.support_resistance_gate import (
             evaluate_sr_entry_gate as _sr_eval,
         )
         _sr = _sr_eval(signal, ws_snap)
@@ -1093,7 +1093,7 @@ def _pending_maker_lifecycle_loop(interval_seconds: int = 45) -> None:
                 continue
 
             if _paper_resting:
-                from engine.execute.execution.order_query import normalize_order_response
+                from trade.execute.order_query import normalize_order_response
 
                 def _query(rec):
                     # paper resting store/filled 상태 → Binance GET /order 형식 → 정규화.
@@ -1178,7 +1178,7 @@ def _pending_maker_lifecycle_loop(interval_seconds: int = 45) -> None:
             # blended 평단 청산버퍼 위반 시 취소(거래소 체결 개입 불가라 사전 취소). 판정불가/데이터
             # 부족은 helper None(fail-open) → 취소 안 함(오취소=기회 상실). env=0 rollback.
             def _blended_liq_reject(rec):
-                from engine.execute.execution.base import snapshot_parent_position
+                from trade.execute.base import snapshot_parent_position
                 from engine.execute.execution.maker_order_registry import INTENT_LADDER_LEG2
                 from engine.risk.risk.liquidation_gate import (
                     check_blended_addon_liquidation_buffer,
@@ -1364,7 +1364,7 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
                     # testnet markPrice 가 lastPrice 와 괴리/튐 → 차트 안 간 가격에 TP/SL 오발화
                     # (BNB 716 실증) 방지. transient glitch(gross outlier 1틱)=그 틱 skip,
                     # sustained(연속 confirm_ticks)=실제 급변 accept(SL 발화 보장).
-                    from engine.execute.execution.trigger_price import resolve_trigger_price
+                    from trade.execute.trigger_price import resolve_trigger_price
                     # WS fresh 우선, 없으면(stale/미수신) REST fallback
                     _last_px = _ws_px.get_last_trade_price_fresh(sym) if _ws_px is not None else None
                     if _last_px is None:
@@ -1390,7 +1390,7 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
                         # 만들어 기존 fail-closed(TP skip/freeze) 보호를 보존해야 하므로 skip 하지 않음
                         # (Codex S2 edge): paper 만 skip, binance_virtual/hybrid 는 기존 관측 유지.
                         if _ws_client_ref is not None or _price_authority() == "hybrid":
-                            from engine.execute.execution.price_divergence import (
+                            from trade.execute.price_divergence import (
                                 log_divergence_event, build_divergence_state,
                             )
                             _tn_div = _ws_client_ref.get_last_trade_price_fresh(sym)

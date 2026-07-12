@@ -1056,7 +1056,7 @@ def _build_decision_context(
     ).strip().lower() not in ("0", "false", "no", "off", "")):
         try:
             from types import SimpleNamespace as _SN
-            from engine.execute.execution import over_extension_gate as _oeg
+            from trade.execute import over_extension_gate as _oeg
             _oev = _oeg.evaluate_from_signal(_SN(side=side, entry_price=entry_price), snapshot)
             if _oev is not None:
                 ctx["over_ext_score"] = round(_oev.ext_score, 4)
@@ -1123,7 +1123,7 @@ def _build_decision_context(
     if _capitulation_observe_enabled():
         _capit = False
         try:
-            from engine.execute.execution.support_resistance_gate import detect_capitulation_breakdown
+            from trade.execute.support_resistance_gate import detect_capitulation_breakdown
             _capit = bool(detect_capitulation_breakdown(snapshot))
         except Exception:  # noqa: BLE001 — 관측 라벨 산출 실패는 진입 결정 무관(False 유지)
             _capit = False

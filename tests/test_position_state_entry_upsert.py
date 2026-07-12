@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 import bot
-from engine.execute.execution.base import PositionSide
+from trade.execute.base import PositionSide
 from trade.infra.state.position_state import PositionStateStore
 
 

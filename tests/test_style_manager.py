@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from config.settings import Settings
-from engine.execute.execution.base import Position, PositionSide, TradeStyle
+from trade.execute.base import Position, PositionSide, TradeStyle
 from trade.manage.style_manager import StyleManager, _SWING_SL_ATR_MULT, _SWING_TP1_RR, _SWING_TP2_RR
 
 
@@ -501,7 +501,7 @@ def test_s4b_promotion_day_promotes_to_swing(monkeypatch):
     """DAY 승격 실행 → SWING geometry 적용(promote_to_swing 재사용)."""
     monkeypatch.setenv("CRYPTO_SL_MUTATION_LOCK_ENABLED", "0")
     monkeypatch.setenv("CRYPTO_PROMOTION_SECURE_FLOOR_ENABLED", "0")
-    from engine.execute.execution.base import TradeStyle
+    from trade.execute.base import TradeStyle
     mgr = StyleManager(_make_settings())
     pos = _make_long_pos(entry_price=65000.0, stop_loss=64000.0, trade_style="day")
     assert mgr.promote_to_swing(pos, 65000.0 * 1.02) is True

@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from math import isfinite
 from typing import Any, Optional
 
-from engine.execute.execution.price_divergence import symbol_threshold_bps
+from trade.execute.price_divergence import symbol_threshold_bps
 
 logger = logging.getLogger(__name__)
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.execute.execution.slippage_model import (
+from trade.execute.slippage_model import (
     estimate_max_qty_within_bps,
     is_walk_enabled,
     walk_max_bps,

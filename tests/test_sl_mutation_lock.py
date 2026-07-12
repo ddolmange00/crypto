@@ -11,7 +11,7 @@ import threading
 
 import pytest
 
-from engine.execute.execution.base import (
+from trade.execute.base import (
     Position,
     PositionSide,
     TradeStyle,

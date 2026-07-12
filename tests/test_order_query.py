@@ -15,7 +15,7 @@ import pytest
 
 from config.settings import BINANCE_VIRTUAL_BASE_URL
 from engine.execute.execution.binance_virtual import BinanceFuturesClient, BinanceVirtualError
-from engine.execute.execution.order_query import (
+from trade.execute.order_query import (
     OrderQueryResult,
     classify_order_query_error,
     error_result,

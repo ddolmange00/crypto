@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from engine.execute.execution.base import OrderSide
+from trade.execute.base import OrderSide
 from trade.learn import maker_shadow as ms
 
 

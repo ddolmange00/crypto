@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import inspect
 
-import engine.execute.execution.setup_quality_gate as sq
-from engine.execute.execution.setup_quality_gate import (
+import trade.execute.setup_quality_gate as sq
+from trade.execute.setup_quality_gate import (
     compute_rr,
     evaluate_setup_quality,
     has_verified_profile,

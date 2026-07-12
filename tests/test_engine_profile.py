@@ -331,7 +331,7 @@ def test_imp318_build_entry_decision_records_profile_verified():
 def test_measurement_profiles_decoupled_from_gating():
     """4 엔진: 측정 프로필 보유(has_measurement_profile)하되 entry 게이팅(has_verified_profile)은 불변."""
     import engine.decide.signal.engine_profile as ep
-    from engine.execute.execution.setup_quality_gate import has_verified_profile
+    from trade.execute.setup_quality_gate import has_verified_profile
     for e in ("CrowdFade", "SpotPerpCVD", "MaxPainPin", "MTFConfluenceSwing"):
         assert ep.has_measurement_profile(e) is True          # 측정 = real conditions
         assert has_verified_profile(e) is False               # 게이팅 = 불변(EXEMPT 유지)

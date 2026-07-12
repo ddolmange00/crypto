@@ -130,7 +130,7 @@ def test_record_response_via_monitor_method(tmp_path, monkeypatch):
     monkeypatch.setenv("CRYPTO_RESPONSE_LOG_ENABLED", "1")
     monkeypatch.setattr(rl, "_PATH", tmp_path / "rl.jsonl")
     from trade.manage.position_monitor import PositionMonitor
-    from engine.execute.execution.base import PositionSide
+    from trade.execute.base import PositionSide
     pm = PositionMonitor(broker=None, settings=None)
     pos = type("P", (), {
         "side": PositionSide.LONG, "entry_price": 70000.0,

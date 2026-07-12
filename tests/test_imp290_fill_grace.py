@@ -12,7 +12,7 @@ import pytest
 
 from config.settings import Settings
 from trade.manage import triple_barrier as tb
-from engine.execute.execution.base import (
+from trade.execute.base import (
     OrderRequest, OrderSide, Position, PositionSide, TradeStyle,
 )
 from engine.execute.execution.paper_broker import PaperBroker

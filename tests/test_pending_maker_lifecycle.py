@@ -20,7 +20,7 @@ from engine.execute.execution.maker_order_registry import (
     STATUS_WORKING,
     TERMINAL_STATUSES,
 )
-from engine.execute.execution.order_query import OrderQueryResult
+from trade.execute.order_query import OrderQueryResult
 from engine.execute.execution.pending_maker_lifecycle import run_pending_maker_fill_pass
 from trade.learn.trade_logger import TradeLogger
 

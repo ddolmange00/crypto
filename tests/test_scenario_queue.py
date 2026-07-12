@@ -1,12 +1,12 @@
-"""Overhaul P0 — scenario_queue backbone (engine/execute/execution/scenario_queue.py).
+"""Overhaul P0 — scenario_queue backbone (trade/strategy/scenario/queue.py).
 
 핀: zone-entry 단일 알고리즘 · enqueue/dedup · 상태전이(WATCH→APPROACH→ENTER_1→ENTER_2→MANAGE)
    · ABORT(invalidated/runaway/expired) · fire_fn observe(would_fire) vs execute(실발주) · TTL evict.
 """
 from datetime import datetime, timedelta, timezone
 
-import engine.execute.execution.scenario_queue as sq
-from engine.execute.execution.scenario_queue import (
+import trade.strategy.scenario.queue as sq
+from trade.strategy.scenario.queue import (
     ABORT, APPROACH_CONFIRM, ENTER_1, ENTER_2, EXPIRED, INVALIDATED, MANAGE,
     RUNAWAY, WATCH, ZoneScenario,
 )

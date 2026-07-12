@@ -22,7 +22,7 @@ import os
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from engine.execute.execution.base import OrderSide
+from trade.execute.base import OrderSide
 from engine.execute.execution.binance_virtual import apply_price_tick  # 재사용(중복 발산 방지)
 
 

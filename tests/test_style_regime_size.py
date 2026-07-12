@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 import engine.observe.regime.regime_cell as rc
-from engine.execute.execution.style_regime_size import style_regime_size_factor
+from trade.execute.style_regime_size import style_regime_size_factor
 
 
 def _patch_cell(monkeypatch, cell):

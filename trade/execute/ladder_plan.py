@@ -22,7 +22,7 @@ import os
 from dataclasses import dataclass
 from typing import Any, Optional, Tuple
 
-from engine.execute.execution.leg_risk_budget import allocate_leg_risk
+from trade.execute.leg_risk_budget import allocate_leg_risk
 
 # 2차진입(leg2) 자격 = **trade_style 기준**(대표님 2026-07-07 결정): day·swing 은 2차진입 필수,
 # scalp 은 1차 단발. 구 IMP-324 "진짜 스윙 엔진 화이트리스트"(엔진 이름 기준·스윙 한정)는 폐기 —
@@ -158,7 +158,7 @@ def build_ladder_plan(
         return _no("sl_wrong_side")
 
     # IMP-324: leg2 = 구조 지지선 전략(피보/스윙). 구조후보 없으면 single-leg.
-    from engine.execute.execution.leg2_placement import (
+    from trade.execute.leg2_placement import (
         Leg2PlacementContext, select_leg2_placement,
     )
     placement = select_leg2_placement(Leg2PlacementContext(
@@ -172,7 +172,7 @@ def build_ladder_plan(
     # IMP-284 ③-C Slice6: 구조 기반 동적 leg1:leg2 비중(주인님 — 50:50 고정 반대). 산정불가 시
     # env 기본(0.5,0.5)로 fallback. Σrisk=budget 불변(allocate_leg_risk 가 weight 정규화).
     w1, w2 = _leg_weights()
-    from engine.execute.execution.ladder_weights import (
+    from trade.execute.ladder_weights import (
         compute_dynamic_leg_weights, is_ladder_dynamic_weights_enabled,
     )
     if is_ladder_dynamic_weights_enabled():
@@ -209,7 +209,7 @@ def build_ladder_plan(
     # 막고 단일진입은 유지(진입 봉쇄 아님). B3·B4 둘 다 충족해야 leg2 발주(RR 게이트는 평단이 SL 에
     # 붙어 분모↓로 RR 이 *커지는* 경우를 못 잡으므로 B4 거리가드가 별도 필수).
     from trade.strategy.scenario.policy import scenario_min_sl_pct
-    from engine.execute.execution.blended_avg_rr_gate import (
+    from trade.execute.blended_avg_rr_gate import (
         blended_avg_entry, passes_blended_rr_gate,
     )
     _legs_g = ((rp.legs[0].qty, entry), (rp.legs[1].qty, leg2))

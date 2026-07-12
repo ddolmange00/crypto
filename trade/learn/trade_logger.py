@@ -87,8 +87,8 @@ def compute_fill_vs_trigger_bps(
     기존 inline 계산과 동일(동일 입력 → 동일 결과). 순수 함수 — 부작용 없음.
     NaN/Inf(손상 레코드)는 None 으로 거부 — 통계 오염 방지(Codex S3).
     """
-    # IMP-326(#9): 산식 SSOT = engine.execute.execution.price_metrics(neutral). 값 동일·위임만.
-    from engine.execute.execution.price_metrics import fill_vs_trigger_bps
+    # IMP-326(#9): 산식 SSOT = trade.execute.price_metrics(neutral). 값 동일·위임만.
+    from trade.execute.price_metrics import fill_vs_trigger_bps
     return fill_vs_trigger_bps(fill_price, trigger_price)
 
 

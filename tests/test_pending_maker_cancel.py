@@ -20,8 +20,8 @@ from engine.execute.execution.maker_order_registry import (
     STATUS_WORKING,
     TERMINAL_STATUSES,
 )
-from engine.execute.execution.order_query import OrderQueryResult
-from engine.execute.execution.pending_maker_cancel import evaluate_cancel
+from trade.execute.order_query import OrderQueryResult
+from trade.execute.pending_maker_cancel import evaluate_cancel
 from engine.execute.execution.pending_maker_lifecycle import (
     cancel_symbol_working_orders,
     run_pending_maker_cancel_pass,

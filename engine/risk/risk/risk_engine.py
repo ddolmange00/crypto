@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
 from config.settings import Settings
-from engine.execute.execution.base import OrderRequest, OrderSide, Position, PositionSide
+from trade.execute.base import OrderRequest, OrderSide, Position, PositionSide
 from engine.risk.risk.kill_switch import (
     KillSwitch,
     should_block_entry,

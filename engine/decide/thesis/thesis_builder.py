@@ -138,7 +138,7 @@ def _is_trend_following(engine: str) -> bool:
     (D3) 대상 — reversal/support-bounce/contrarian(역추세) 엔진은 면제(bear/up_chop 서도 발화=반등보존,
     100%-숏 회귀 차단). import 실패·미상 엔진 → 보수적 면제(over-block 금지, regime_side legacy 와 정합)."""
     try:
-        from engine.execute.execution.regime_side_gate import _TREND_FOLLOWING
+        from trade.execute.regime_side_gate import _TREND_FOLLOWING
         return str(engine or "") in _TREND_FOLLOWING
     except Exception:  # noqa: BLE001 — import 드리프트 시 면제(과차단 금지)
         return False
@@ -228,7 +228,7 @@ def build_thesis(
         try:
             _e2f = float(_e2)
             if _e2f > 0.0:
-                from engine.execute.execution.blended_avg_rr_gate import blended_avg_entry, STATIC_BLENDED_LEG_WEIGHTS
+                from trade.execute.blended_avg_rr_gate import blended_avg_entry, STATIC_BLENDED_LEG_WEIGHTS
                 _w1, _w2 = STATIC_BLENDED_LEG_WEIGHTS   # SSOT(갭감사 2026-06-30: enqueue/fire 0.6/0.4 통일)
                 _rr_basis = blended_avg_entry([(_w1, m), (_w2, _e2f)]) or m
         except (TypeError, ValueError):

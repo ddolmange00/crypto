@@ -16,7 +16,7 @@ import time
 import pytest
 
 from config.settings import BINANCE_VIRTUAL_MODE, Settings
-from engine.execute.execution.base import PositionSide
+from trade.execute.base import PositionSide
 from engine.execute.execution.binance_virtual import (
     BinanceFuturesVirtualBroker,
     BinanceVirtualError,

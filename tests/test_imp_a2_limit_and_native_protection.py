@@ -24,7 +24,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from config.settings import BINANCE_VIRTUAL_BASE_URL, BINANCE_VIRTUAL_MODE, PAPER_MODE, Settings
-from engine.execute.execution.base import (
+from trade.execute.base import (
     OrderRequest,
     OrderSide,
     OrderStatus,
