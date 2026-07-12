@@ -81,9 +81,9 @@ from trade.strategy.scenario.types import (
     WATCH,
 )
 import trade.risk.kill_switch as _kill_switch_module
-import engine.decide.signal.score_funnel as _score_funnel_module
+import trade.entry.score_funnel as _score_funnel_module
 from trade.strategy.engines.al_brooks_second_entry_signal import AlBrooksSecondEntryEngine
-from engine.decide.signal.alt_gate import evaluate_alt_gate
+from trade.strategy.alt_gate import evaluate_alt_gate
 from trade.strategy.engines.breakdown_signal import BreakdownSignalEngine
 from trade.strategy.engines.cvd_divergence_signal import CVDDivergenceSignalEngine
 from trade.strategy.engines.elliott_wave_signal import ElliottWaveSignalEngine
@@ -112,7 +112,7 @@ from trade.strategy.engines.multi_tf.scalp_3m_signal import Scalp3mSignalEngine
 from trade.strategy.engines.multi_tf.day_5m_signal import Day5mSignalEngine
 from trade.strategy.engines.multi_tf.day_15m_signal import Day15mSignalEngine
 # IMP-B2: 보조 엔진 confluence score boosting (2026-05-23)
-from engine.decide.signal.auxiliary_booster import compute_auxiliary_boost
+from trade.strategy.auxiliary_booster import compute_auxiliary_boost
 
 logger = logging.getLogger(__name__)
 
@@ -1765,7 +1765,7 @@ class BacktestSimulator:
                     _ww = load_weapon_weights()
                 if _ww:
                     from trade.learn.feedback.weapon_weights_store import boost_signals_with_weights
-                    from engine.decide.signal.tier_classifier import classify_symbol_tier
+                    from trade.observe.market_context.tier import classify_symbol_tier
                     _sigs = [c[2] for c in candidates]
                     _boosted = boost_signals_with_weights(_sigs, classify_symbol_tier, _ww)
                     candidates = [

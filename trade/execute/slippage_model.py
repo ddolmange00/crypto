@@ -30,7 +30,7 @@ import os
 from datetime import datetime, timezone
 from typing import Optional
 
-from engine.decide.signal.tier_classifier import (
+from trade.observe.market_context.tier import (
     TIER_BTC, TIER_MAJOR_ALT, TIER_SMALL_ALT, classify_symbol_tier,
 )
 

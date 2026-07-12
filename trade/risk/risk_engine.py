@@ -608,7 +608,7 @@ class RiskEngine:
         # 진입(비-reduce_only)만 = fill funnel 정합. fail-soft 텔레메트리(주문 결정 무영향·거동 무변).
         if not getattr(request, "reduce_only", False):
             try:
-                from engine.decide.signal.score_funnel import record_funnel
+                from trade.entry.score_funnel import record_funnel
                 _sym = getattr(request, "symbol", None)
                 _side_obj = getattr(request, "side", None)
                 _side = getattr(_side_obj, "value", None) or (str(_side_obj) if _side_obj is not None else None)

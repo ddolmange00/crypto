@@ -91,7 +91,9 @@ class CryptoPaths:
             shadow_trades=root / "data" / "learning" / "shadow_trades.jsonl",
             trade_reviews=root / "data" / "learning" / "trade_reviews.jsonl",
             env_path=root / ".env",
-            tier_classifier=root / "engine" / "decide" / "signal" / "tier_classifier.py",
+            # W5-S8(2026-07-12): tier_classifier wrapper 삭제 — 동적 로드 소스핀은 정본
+            # trade/observe/market_context/tier.py(자기완결 — stdlib 만 import)로 추종.
+            tier_classifier=root / "trade" / "observe" / "market_context" / "tier.py",
             # W5-S7(2026-07-12): engine/infra → trade/infra 이주 — 동적 로드 소스핀 신경로 추종.
             policy_lab=root / "trade" / "infra" / "policy" / "shadow_policy_lab.py",
             engine_presets=root / "trade" / "infra" / "backtest" / "engine_presets.py",

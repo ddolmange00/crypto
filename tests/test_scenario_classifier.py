@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from engine.decide.signal.scenario_classifier import (
+from trade.strategy.scenario_classifier import (
     ScenarioClass,
     classify_scenario,
 )

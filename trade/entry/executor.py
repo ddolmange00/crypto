@@ -234,7 +234,7 @@ class Executor:
             if pen > 0:
                 state.gate_penalty = float(state.gate_penalty or 0.0) + pen
                 try:
-                    from engine.decide.signal.score_funnel import record_funnel
+                    from trade.entry.score_funnel import record_funnel
                     record_funnel("regime_engine_gate", "penalty", path="executor",
                                   symbol=getattr(signal, "symbol", None),
                                   side=getattr(signal, "side", None), penalty=pen, reason=reason)
@@ -396,7 +396,7 @@ class Executor:
             # 무한성장/테스트오염 완화(deep-review S3). block 귀속·penalty 귀속은 #3 핵심이라 유지.
             if (not state.grade_decision.allow_entry) or _pen > 0:
                 try:
-                    from engine.decide.signal.score_funnel import record_funnel
+                    from trade.entry.score_funnel import record_funnel
                     record_funnel(
                         "grade.classify", "pass" if state.grade_decision.allow_entry else "block",
                         path="executor", symbol=getattr(signal, "symbol", None),
@@ -490,7 +490,7 @@ class Executor:
         # R9(2026-06-23): observe 제거 → enabled=live 차단 / off=무영향. mean-reversion 면제.
         # would_freeze ⟹ enabled ⟹ should_block (off 면 evaluate 가 would_freeze=False 반환).
         try:
-            from engine.decide.signal.vol_of_vol_gate import evaluate_freeze as _vov_freeze
+            from trade.strategy.vol_of_vol_gate import evaluate_freeze as _vov_freeze
             _freeze = _vov_freeze(snapshot, getattr(signal, "engine_name", ""))
             if _freeze.would_freeze:
                 logger.info(
@@ -1530,7 +1530,7 @@ class Executor:
             _fit = _rfit(snapshot, getattr(signal, "engine_name", ""))
             # R9(2026-06-23): suppress ⟹ enabled ⟹ should_block (off 면 suppress=False=무감점).
             if _fit.suppress:
-                from engine.decide.signal.score_funnel import quality_penalty
+                from trade.entry.score_funnel import quality_penalty
                 pen = quality_penalty()
                 logger.info(
                     "[regime_engine_gate] %s engine=%s class=%s reason=%s → penalty -%.1f",

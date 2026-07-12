@@ -164,10 +164,10 @@ def test_would_block_false_logs_nothing(monkeypatch, settings_stub, journal_path
 
 
 # ── #3 (주인님 2026-06-08): WS aux-gate observe (news/alt/micro/ADX) ──────────
-import engine.decide.signal.alt_gate as alt_gate_mod
-import engine.decide.signal.tiered_micro_scorer as micro_mod
-import engine.decide.signal.tier_entry_filter as tef_mod
-import engine.decide.signal.tier_classifier as tier_mod
+import trade.strategy.alt_gate as alt_gate_mod
+import trade.observe.market_context.micro_score as micro_mod
+import trade.strategy.tier_entry_filter as tef_mod
+import trade.observe.market_context.tier as tier_mod
 
 
 @pytest.fixture
@@ -260,7 +260,7 @@ import logging as _logging_t
 
 def test_ws_alt_observe_filter_is_threadlocal():
     f = bot_loops._WSAltObserveLogFilter()
-    rec = _logging_t.LogRecord("engine.decide.signal.alt_gate", _logging_t.INFO, "", 0,
+    rec = _logging_t.LogRecord("trade.strategy.alt_gate", _logging_t.INFO, "", 0,
                                "[alt_gate] BLOCK BTC short — r", (), None)
     bot_loops._ws_alt_observe_tls.active = False
     assert f.filter(rec) is True     # 비활성 → 로그 통과

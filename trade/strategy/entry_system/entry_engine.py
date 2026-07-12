@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from engine.execute.entry.types import EntryDecision, EntryScenario, MarketContext
+from trade.strategy.entry_system.types import EntryDecision, EntryScenario, MarketContext
 
 
 class EntryEngine:

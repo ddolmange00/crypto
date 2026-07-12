@@ -4,18 +4,18 @@ import inspect
 import logging
 import types
 
-from engine.execute.entry.adapters import signal_engine_to_function, trade_signal_to_signal_result
-from engine.execute.entry.context import build_market_context
-from engine.execute.entry.entry_engine import EntryEngine
-from engine.execute.entry.entry_plan import EntryPlanBuilder
-from engine.execute.entry.pipeline import evaluate_entry_plans
-from engine.execute.entry.scenario_generator import ScenarioGenerator
-from engine.execute.entry.signal_registry import (
+from trade.strategy.entry_system.adapters import signal_engine_to_function, trade_signal_to_signal_result
+from trade.strategy.entry_system.context import build_market_context
+from trade.strategy.entry_system.entry_engine import EntryEngine
+from trade.strategy.entry_system.entry_plan import EntryPlanBuilder
+from trade.strategy.entry_system.pipeline import evaluate_entry_plans
+from trade.strategy.entry_system.scenario_generator import ScenarioGenerator
+from trade.strategy.entry_system.signal_registry import (
     build_signal_functions,
     evaluate_signal_results,
     evaluate_trade_signals,
 )
-from engine.execute.entry.types import EntryScenario, MarketContext, SignalResult
+from trade.strategy.entry_system.types import EntryScenario, MarketContext, SignalResult
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 
@@ -123,7 +123,7 @@ def test_signal_engine_adapter_isolates_per_engine_evaluate_failure(caplog):
     context = build_market_context(snapshot)
     fns = build_signal_functions([BoomEngine(), OkEngine()])
 
-    with caplog.at_level(logging.WARNING, logger="engine.execute.entry.adapters"):
+    with caplog.at_level(logging.WARNING, logger="trade.strategy.entry_system.adapters"):
         results = evaluate_signal_results(context, fns)
 
     assert [result.name for result in results] == ["Ok"]
@@ -149,7 +149,7 @@ def test_entry_pipeline_isolates_failing_engine_and_keeps_other_candidates(caplo
         symbol="BTCUSDT", mark_price=100.0, regime="neutral", news_risk=0.0
     )
 
-    with caplog.at_level(logging.WARNING, logger="engine.execute.entry.adapters"):
+    with caplog.at_level(logging.WARNING, logger="trade.strategy.entry_system.adapters"):
         result = evaluate_entry_plans(snapshot, [BoomEngine(), OkEngine()])
 
     assert [plan.signal.engine_name for plan in result.plans] == ["Ok"]
@@ -386,11 +386,11 @@ def test_bot_scan_candidate_evaluation_returns_entry_plan_signals():
 
 
 def test_entry_facade_modules_do_not_import_order_or_risk_submit():
-    import engine.execute.entry.adapters as adapters
-    import engine.execute.entry.entry_engine as entry_engine
-    import engine.execute.entry.entry_plan as entry_plan
-    import engine.execute.entry.pipeline as entry_pipeline
-    import engine.execute.entry.scenario_generator as scenario_generator
+    import trade.strategy.entry_system.adapters as adapters
+    import trade.strategy.entry_system.entry_engine as entry_engine
+    import trade.strategy.entry_system.entry_plan as entry_plan
+    import trade.strategy.entry_system.pipeline as entry_pipeline
+    import trade.strategy.entry_system.scenario_generator as scenario_generator
 
     joined = "\n".join(
         inspect.getsource(module)
@@ -403,7 +403,7 @@ def test_entry_facade_modules_do_not_import_order_or_risk_submit():
 
 
 def test_entry_system_registry_maps_repo_files_to_single_owner_flow():
-    from engine.execute.entry.system_registry import (
+    from trade.strategy.entry_system.system_registry import (
         ENTRY_SYSTEM_STAGE_ORDER,
         components_by_stage,
         entry_system_components,
@@ -415,7 +415,7 @@ def test_entry_system_registry_maps_repo_files_to_single_owner_flow():
     assert tuple(by_stage) == ENTRY_SYSTEM_STAGE_ORDER
     assert any(
         component.stage == "market_context"
-        and component.module_path == "engine.execute.entry.context"
+        and component.module_path == "trade.strategy.entry_system.context"
         for component in components
     )
     assert any(
@@ -427,22 +427,22 @@ def test_entry_system_registry_maps_repo_files_to_single_owner_flow():
     )
     assert any(
         component.stage == "scenario_generator"
-        and component.module_path == "engine.execute.entry.scenario_generator"
+        and component.module_path == "trade.strategy.entry_system.scenario_generator"
         for component in components
     )
     assert any(
         component.kind == "pipeline_orchestrator"
-        and component.module_path == "engine.execute.entry.pipeline"
+        and component.module_path == "trade.strategy.entry_system.pipeline"
         for component in components
     )
     assert any(
         component.stage == "entry_plan_builder"
-        and component.module_path == "engine.execute.entry.entry_plan"
+        and component.module_path == "trade.strategy.entry_system.entry_plan"
         for component in components
     )
     assert any(
         component.stage == "entry_engine"
-        and component.module_path == "engine.execute.entry.entry_engine"
+        and component.module_path == "trade.strategy.entry_system.entry_engine"
         for component in components
     )
     assert any(component.stage == "risk_router" for component in components)

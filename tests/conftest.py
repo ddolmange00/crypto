@@ -89,9 +89,9 @@ def _isolate_ai_native_persistent_logs(monkeypatch, tmp_path):
 
     # 모듈 상수 경로(env 미사용 writer) — 실재 확인된 속성만 패치.
     import trade.learn.response_log as _response_log
-    import engine.decide.signal.engine_profile as _engine_profile
+    import trade.strategy.engine_profile as _engine_profile
     import trade.learn.feedback.self_evolution_scheduler as _evo_scheduler
-    import engine.decide.signal.score_funnel as _score_funnel  # S4b funnel 텔레메트리 격리
+    import trade.entry.score_funnel as _score_funnel  # S4b funnel 텔레메트리 격리
     import trade.manage.position_monitor as _position_monitor  # L1(2026-07-08) early_loss_cut journal
 
     monkeypatch.setattr(_response_log, "_PATH", tmp_path / "response_log.jsonl", raising=True)

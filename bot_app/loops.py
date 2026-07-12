@@ -226,7 +226,7 @@ class _WSAltObserveLogFilter(logging.Filter):
 def _ensure_ws_alt_observe_filter() -> None:
     global _ws_alt_observe_filter_attached
     if not _ws_alt_observe_filter_attached:
-        logging.getLogger("engine.decide.signal.alt_gate").addFilter(_WSAltObserveLogFilter())
+        logging.getLogger("trade.strategy.alt_gate").addFilter(_WSAltObserveLogFilter())
         _ws_alt_observe_filter_attached = True
 
 def _log_ws_aux_gate_observe(signal: Any, ws_snap: Any, settings: Any) -> None:
@@ -270,7 +270,7 @@ def _log_ws_aux_gate_observe(signal: Any, ws_snap: Any, settings: Any) -> None:
     # alt gate (BTC 기준 snapshot 필요 — 캐시에서 조회). Codex S2: 내부 [alt_gate] BLOCK INFO 로그가
     # 로그기반 차단 카운터를 오염시키므로 이 스레드의 관측 호출 동안만 억제(스레드로컬).
     try:
-        from engine.decide.signal.alt_gate import evaluate_alt_gate
+        from trade.strategy.alt_gate import evaluate_alt_gate
         _ensure_ws_alt_observe_filter()
         with _last_snapshots_lock:
             _btc = _last_snapshots.get("BTCUSDT")
@@ -293,8 +293,8 @@ def _log_ws_aux_gate_observe(signal: Any, ws_snap: Any, settings: Any) -> None:
     try:
         _micro_data = getattr(ws_snap, "microstructure", None)
         if _micro_data:
-            from engine.decide.signal.tiered_micro_scorer import check_micro_hard_block
-            from engine.decide.signal.tier_classifier import classify_symbol_tier
+            from trade.observe.market_context.micro_score import check_micro_hard_block
+            from trade.observe.market_context.tier import classify_symbol_tier
             _mt = classify_symbol_tier(signal.symbol)
             if check_micro_hard_block(_micro_data, _mt, signal.side):
                 _emit("micro_gate_observe", {
@@ -307,8 +307,8 @@ def _log_ws_aux_gate_observe(signal: Any, ws_snap: Any, settings: Any) -> None:
 
     # ADX 하드블록 (BTC 전용 등 tier-aware)
     try:
-        from engine.decide.signal.tier_entry_filter import check_adx_tier
-        from engine.decide.signal.tier_classifier import classify_symbol_tier as _cts
+        from trade.strategy.tier_entry_filter import check_adx_tier
+        from trade.observe.market_context.tier import classify_symbol_tier as _cts
         _at = _cts(signal.symbol)
         _ab, _asd, _arsn = check_adx_tier(ws_snap, _at)
         if _ab:
@@ -329,7 +329,7 @@ def _ws_kline_consumer() -> None:
     import dataclasses as _dc
     from trade.strategy.engines.multi_tf import Scalp1mSignalEngine, Scalp3mSignalEngine
     from trade.strategy.engines.multi_tf.scalp_1m_alma_signal import Scalp1mAlmaSignalEngine
-    from engine.decide.signal.multi_tf_confluence import combine_multi_tf_signals
+    from trade.strategy.multi_tf_confluence import combine_multi_tf_signals
     from trade.entry.grade import classify_grade
 
     scalp1m = Scalp1mSignalEngine()
@@ -554,7 +554,7 @@ def _ws_kline_consumer() -> None:
         # 최신 1m)이라 zone 좌표 빌드 가능, mtf_sigs=후보 근거. 위 observe 게이트(reversal/SR/aux)는 enqueue
         # 전 통과한 신호만 도달. dedup=scenario_queue 키 + duplicate_guard(중복 발주 차단).
         try:
-            from engine.decide.signal.engine_profile import (
+            from trade.strategy.engine_profile import (
                 build_entry_decision as _ws_ed_build,
                 entry_decision_log_enabled as _ws_ed_enabled,
                 log_entry_decision as _ws_ed_log,
@@ -671,7 +671,7 @@ def route_fast_path_signal_to_scenario(signal: Any) -> bool:
 
     # 단일경로 합류 — build_entry_decision(내부 maybe_enqueue_scenario). candidates=[signal](근거).
     try:
-        from engine.decide.signal.engine_profile import (
+        from trade.strategy.engine_profile import (
             build_entry_decision as _fp_ed_build,
             entry_decision_log_enabled as _fp_ed_enabled,
             log_entry_decision as _fp_ed_log,

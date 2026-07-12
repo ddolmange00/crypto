@@ -3,6 +3,8 @@
 W5-S3(2026-07-12): risk 게이트 정본은 trade/risk/ 로 이주, engine 구경로(risk 본체 +
 decide re-export shim)와 adaptive_grade(DEAD 판정, W5-S0)는 소멸 — parity 검증은
 소멸-pin(import 불가 확인)으로 전환.
+W5-S8(2026-07-12): thesis 정본이 trade/entry/ 로 물리 이주(engine/decide 소멸,
+AST-identical). signal 층 thesis wrapper 2종도 삭제 — parity → 소멸-pin 전환.
 """
 
 from __future__ import annotations
@@ -12,27 +14,27 @@ from pathlib import Path
 
 import pytest
 
-# 구경로 패키지 문자열은 조합으로만 구성(W5-S3 구경로 grep-0 게이트 — 실코드 참조 아님).
+# 구경로 패키지 문자열은 조합으로만 구성(W5-S3/S8 구경로 grep-0 게이트 — 실코드 참조 아님).
 _LEGACY_RISK_PKG = ".".join(("engine", "risk", "risk"))
-_LEGACY_DECIDE_PKG = "engine.decide.signal"
+_LEGACY_DECIDE_PKG = ".".join(("engine", "decide", "signal"))
+_LEGACY_THESIS_PKG = ".".join(("engine", "decide", "thesis"))
 
 
-def test_thesis_modules_export_legacy_objects():
-    thesis_builder = importlib.import_module("engine.decide.thesis.thesis_builder")
-    legacy_builder = importlib.import_module("engine.decide.signal.thesis_builder")
-    thesis_type = importlib.import_module("engine.decide.thesis.thesis_type")
-    legacy_type = importlib.import_module("engine.decide.signal.thesis_type")
+def test_thesis_modules_live_in_trade_entry():
+    thesis_builder = importlib.import_module("trade.entry.thesis_builder")
+    thesis_type = importlib.import_module("trade.entry.thesis_type")
 
-    assert legacy_builder.Thesis is thesis_builder.Thesis
-    assert legacy_builder.build_thesis is thesis_builder.build_thesis
-    assert legacy_builder._recompute_momentum_verdict is thesis_builder._recompute_momentum_verdict
-    assert legacy_builder._is_trend_following is thesis_builder._is_trend_following
+    for name in ("Thesis", "build_thesis", "_recompute_momentum_verdict", "_is_trend_following"):
+        assert getattr(thesis_builder, name) is not None
 
-    assert legacy_type.ThesisType is thesis_type.ThesisType
-    assert legacy_type.ENGINE_THESIS is thesis_type.ENGINE_THESIS
-    assert legacy_type.THESIS_DEFAULT_STYLE is thesis_type.THESIS_DEFAULT_STYLE
-    assert legacy_type.resolve_thesis_type is thesis_type.resolve_thesis_type
-    assert legacy_type.thesis_default_style is thesis_type.thesis_default_style
+    for name in (
+        "ThesisType",
+        "ENGINE_THESIS",
+        "THESIS_DEFAULT_STYLE",
+        "resolve_thesis_type",
+        "thesis_default_style",
+    ):
+        assert getattr(thesis_type, name) is not None
 
 
 def test_risk_gate_modules_live_in_trade_risk():
@@ -70,6 +72,10 @@ def test_legacy_risk_gate_paths_are_gone():
         f"{_LEGACY_DECIDE_PKG}.direction_block",
         f"{_LEGACY_DECIDE_PKG}.regime_engine_gate",
         f"{_LEGACY_DECIDE_PKG}.adaptive_grade",
+        f"{_LEGACY_DECIDE_PKG}.thesis_builder",
+        f"{_LEGACY_DECIDE_PKG}.thesis_type",
+        f"{_LEGACY_THESIS_PKG}.thesis_builder",
+        f"{_LEGACY_THESIS_PKG}.thesis_type",
         "trade.risk.adaptive_grade",
     ):
         with pytest.raises(ModuleNotFoundError):
@@ -88,19 +94,20 @@ def test_production_callers_use_thesis_and_risk_gate_paths():
     sources = {name: path.read_text() for name, path in production_files.items()}
 
     banned = (
-        "engine.decide.signal.thesis_builder",
-        "engine.decide.signal.thesis_type",
-        "engine.decide.signal.seq_quality",
-        "engine.decide.signal.direction_block",
-        "engine.decide.signal.regime_engine_gate",
-        "engine.decide.signal.adaptive_grade",
+        f"{_LEGACY_DECIDE_PKG}.thesis_builder",
+        f"{_LEGACY_DECIDE_PKG}.thesis_type",
+        f"{_LEGACY_DECIDE_PKG}.seq_quality",
+        f"{_LEGACY_DECIDE_PKG}.direction_block",
+        f"{_LEGACY_DECIDE_PKG}.regime_engine_gate",
+        f"{_LEGACY_DECIDE_PKG}.adaptive_grade",
+        f"{_LEGACY_THESIS_PKG}.",  # W5-S8: thesis 구경로 전체 금지(정본=trade.entry)
         f"{_LEGACY_RISK_PKG}.",  # W5-S3: risk 게이트 구경로 전체 금지(정본=trade.risk)
     )
     for name, source in sources.items():
         for banned_import in banned:
             assert banned_import not in source, f"{name} still imports {banned_import}"
 
-    thesis_source = (root / "engine" / "decide" / "thesis" / "thesis_builder.py").read_text()
-    assert "engine.decide.signal.thesis_type" not in thesis_source
+    thesis_source = (root / "trade" / "entry" / "thesis_builder.py").read_text()
+    assert f"{_LEGACY_DECIDE_PKG}.thesis_type" not in thesis_source
     risk_seq_source = (root / "trade" / "entry" / "seq_quality.py").read_text()
-    assert "engine.decide.signal.seq_quality" not in risk_seq_source
+    assert f"{_LEGACY_DECIDE_PKG}.seq_quality" not in risk_seq_source

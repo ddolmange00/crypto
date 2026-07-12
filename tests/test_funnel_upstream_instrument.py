@@ -7,7 +7,7 @@ record_funnel(block, path="scan") 형식으로 계측되는지 핀. **record-onl
   scan.shadow_exec_filter → ``_shadow_only_exec_filter``
   scan.macro_override     → ``_filter_macro_override``
 
-record_funnel 은 각 호출부가 지연 import(``from engine.decide.signal.score_funnel import record_funnel``)
+record_funnel 은 각 호출부가 지연 import(``from trade.entry.score_funnel import record_funnel``)
 하므로 스파이는 그 모듈 속성을 monkeypatch 한다(호출 시 재조회 → 스파이 반영).
 """
 from __future__ import annotations
@@ -27,7 +27,7 @@ def funnel_spy(monkeypatch):
         calls.append((gate, outcome, kw))
         return True
 
-    monkeypatch.setattr("engine.decide.signal.score_funnel.record_funnel", _spy)
+    monkeypatch.setattr("trade.entry.score_funnel.record_funnel", _spy)
     return calls
 
 
@@ -52,7 +52,7 @@ def test_record_scan_drop_is_failsoft_on_import(monkeypatch):
     _real_import = builtins.__import__
 
     def _boom(name, *a, **k):
-        if name == "engine.decide.signal.score_funnel":
+        if name == "trade.entry.score_funnel":
             raise ImportError("simulated")
         return _real_import(name, *a, **k)
 

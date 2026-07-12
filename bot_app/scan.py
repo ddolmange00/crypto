@@ -92,7 +92,7 @@ def _record_scan_drop(gate: str, *, symbol=None, side=None, reason=None) -> None
     기록한다. **record-only**(판정/거동 무변경, path="scan" 로 하류 stage 와 구분). record_funnel 자체가
     fail-soft 이나 import 실패까지 흡수 — 계측 실패가 스캔을 절대 깨지 않게(기존 funnel 관행)하되 로그는 남긴다."""
     try:
-        from engine.decide.signal.score_funnel import record_funnel
+        from trade.entry.score_funnel import record_funnel
         record_funnel(gate, "block", path="scan", symbol=symbol, side=side, reason=reason)
     except Exception:  # noqa: BLE001 — 계측 실패가 스캔 흐름 무영향(fail-soft)
         logger.debug("[funnel] scan drop record skip: %s", gate)
@@ -219,7 +219,7 @@ def _run_scan_once_impl() -> Optional[str]:
         Day5mSignalEngine,
         Day15mSignalEngine,
     )
-    from engine.decide.signal.multi_tf_confluence import combine_multi_tf_signals
+    from trade.strategy.multi_tf_confluence import combine_multi_tf_signals
     from trade.risk.risk_engine import RiskContext
     from trade.infra.backtest.engine_presets import resolve_preset, ALWAYS_ON_META
 
@@ -302,7 +302,7 @@ def _run_scan_once_impl() -> Optional[str]:
     # = 코드버그)를 식별-람다로 마스킹해 risk-OFF→CORE preset 전환을 silent 비활성화할
     # 위험이 있었다(0-A·timedelta 동형). 데이터/네트워크 실패는 함수 내부(_get_regime →
     # provider)가 NEUTRAL 로 흡수하므로 이 import 의 graceful 폴백은 불필요(=코드버그 마스크).
-    from engine.decide.signal.regime_preset_selector import get_regime_adjusted_preset
+    from trade.strategy.regime_preset_selector import get_regime_adjusted_preset
     _regime_fn = get_regime_adjusted_preset
     if settings.preset_per_symbol:
         for sym in settings.symbols:
@@ -743,7 +743,7 @@ def _run_scan_once_impl() -> Optional[str]:
                 if _cec.n_groups >= 2:
                     # 슬라이스 C-1(②): √N_eff-aware 합의 boost_v2 (라이브 count-ladder +5/+12/+20/+30 의 A'
                     # 대체 — 상관 multi-TF 무보상, 직교그룹만 보상). observe(라이브 analysis_score 불변).
-                    from engine.decide.signal.engine_consensus import compute_engine_consensus as _cons
+                    from trade.strategy.engine_consensus import compute_engine_consensus as _cons
                     _ec = _cons(candidates)
                     logger.info(
                         "cross_engine_confluence symbol=%s side=%s grade=%s groups=%d(%s) "
@@ -771,7 +771,7 @@ def _run_scan_once_impl() -> Optional[str]:
                 ai_native_enabled as _ainc_enabled,
                 apply_to_candidates as _ainc_apply,
             )
-            from engine.decide.signal.tier_classifier import classify_symbol_tier as _ainc_tier
+            from trade.observe.market_context.tier import classify_symbol_tier as _ainc_tier
             if _ainc_enabled() and candidates:
                 _ainc_ctx = _ainc_analyzer().get_current()
                 candidates = _ainc_apply(candidates, _ainc_ctx, _ainc_tier)
@@ -790,7 +790,7 @@ def _run_scan_once_impl() -> Optional[str]:
         # 긴급 비활성(재가동 후): LEARNED_ENABLED=0 or SCHEDULER=0.
         try:
             from trade.learn.feedback.weapon_weights_store import apply_learned_weights_to_candidates
-            from engine.decide.signal.tier_classifier import classify_symbol_tier as _lw_tier
+            from trade.observe.market_context.tier import classify_symbol_tier as _lw_tier
             candidates = apply_learned_weights_to_candidates(candidates, _lw_tier)
         except Exception as _lw_exc:  # noqa: BLE001
             logger.warning("[Step3] learned weapon weight hook fail: %s", _lw_exc)
@@ -803,7 +803,7 @@ def _run_scan_once_impl() -> Optional[str]:
         # 행동 무관(기록만, 진입 결정 불변). L2 ConvictionSizer + L3 Attribution(계산실수 vs
         # 잘못된 매칭) 의 입력. default ON, fail-soft. data/entry_decisions.jsonl.
         try:
-            from engine.decide.signal.engine_profile import (
+            from trade.strategy.engine_profile import (
                 build_entry_decision as _ed_build,
                 entry_decision_log_enabled as _ed_enabled,
                 log_entry_decision as _ed_log,
@@ -864,8 +864,8 @@ def _run_scan_once_impl() -> Optional[str]:
 
         # IMP-059: Tier-aware RSI 범위 스코어 + ADX 추세 강도 필터
         try:
-            from engine.decide.signal.tier_entry_filter import score_rsi_tier, check_adx_tier
-            from engine.decide.signal.tier_classifier import classify_symbol_tier as _cts059
+            from trade.strategy.tier_entry_filter import score_rsi_tier, check_adx_tier
+            from trade.observe.market_context.tier import classify_symbol_tier as _cts059
             _f059_tier = _cts059(signal.symbol)
 
             # ADX 트렌드강도 → score_delta(소프트 패널티). 반창고 수술(2026-06-30 S0): adx_gate 의

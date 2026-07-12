@@ -17,7 +17,7 @@ def ag(monkeypatch):
     # 기본 long floor = 1.2 고정
     monkeypatch.setenv("CRYPTO_PHASE_2D_MIN_RVOL", "1.2")
     monkeypatch.delenv("CRYPTO_PHASE_2D_MIN_RVOL_SHORT", raising=False)
-    import engine.decide.signal.alt_gate as m
+    import trade.strategy.alt_gate as m
     importlib.reload(m)
     return m
 

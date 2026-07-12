@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from engine.decide.signal.score_funnel import (
+from trade.entry.score_funnel import (
     PenaltyContribution,
     ScorePenaltyLedger,
     aggregate_funnel,

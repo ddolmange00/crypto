@@ -23,11 +23,11 @@ from typing import Any, Optional
 
 from trade.observe.scanner.market_data import MarketSnapshot
 from trade.strategy.engines.trend_pullback import TradeSignal
-from engine.decide.signal.alt_specific.btc_alignment import get_btc_direction
-from engine.decide.signal.alt_specific.sector_map import get_sector
-from engine.decide.signal.alt_specific.alt_score import compute_alt_score, AltSignalResult
-from engine.decide.signal.alt_specific.alt_relative_strength import compute_alt_btc_rs  # IMP-056
-from engine.decide.signal.tier_classifier import classify_symbol_tier, TIER_BTC, TIER_MAJOR_ALT  # IMP-055
+from trade.strategy.btc_alignment import get_btc_direction
+from trade.observe.market_context.sector import get_sector
+from trade.strategy.alt_score import compute_alt_score, AltSignalResult
+from trade.strategy.alt_relative_strength import compute_alt_btc_rs  # IMP-056
+from trade.observe.market_context.tier import classify_symbol_tier, TIER_BTC, TIER_MAJOR_ALT  # IMP-055
 from trade.entry.trade_style_policy import normalize_style  # S2-b: style SSOT
 
 logger = logging.getLogger(__name__)
@@ -453,7 +453,7 @@ def _evaluate_small_alt_hard_gate(
     #    권위 = executor cond_sat(IMP-255 side-neutral) + grade scout(P1a). 여기선 tier 정합성만 검증.
     #    (side-neutral 품질은 위 1~5 = rvol/quote_vol/spread/orderflow/liquidation 가 담당.)
     try:
-        from engine.decide.signal.tier_classifier import TIER_SMALL_ALT
+        from trade.observe.market_context.tier import TIER_SMALL_ALT
         from trade.infra.policy.tier_policy_resolver import resolve_tier_policy
         style = getattr(signal, "trade_style", "scalp") or "scalp"
         regime = getattr(snapshot, "regime", "neutral") or "neutral"

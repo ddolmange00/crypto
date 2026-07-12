@@ -4,12 +4,12 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import Any
 
-from engine.execute.entry.context import build_market_context
-from engine.execute.entry.entry_engine import EntryEngine
-from engine.execute.entry.entry_plan import EntryPlanBuilder
-from engine.execute.entry.scenario_generator import ScenarioGenerator
-from engine.execute.entry.signal_registry import build_signal_functions
-from engine.execute.entry.types import EntryDecision, EntryPlan, EntryScenario, MarketContext
+from trade.strategy.entry_system.context import build_market_context
+from trade.strategy.entry_system.entry_engine import EntryEngine
+from trade.strategy.entry_system.entry_plan import EntryPlanBuilder
+from trade.strategy.entry_system.scenario_generator import ScenarioGenerator
+from trade.strategy.entry_system.signal_registry import build_signal_functions
+from trade.strategy.entry_system.types import EntryDecision, EntryPlan, EntryScenario, MarketContext
 
 
 @dataclass(frozen=True)

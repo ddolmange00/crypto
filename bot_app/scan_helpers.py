@@ -652,7 +652,7 @@ def _entry_engine_class_name(engine: Any) -> str:
 
 def _evaluate_entry_facade_candidates(snapshot: Any, engines: Any) -> List[Any]:
     """Evaluate scan engines through the entry pipeline and return TradeSignal handoff objects."""
-    from engine.execute.entry.pipeline import evaluate_entry_plans
+    from trade.strategy.entry_system.pipeline import evaluate_entry_plans
 
     result = evaluate_entry_plans(snapshot, engines)
     return [
@@ -714,7 +714,7 @@ def _shadow_only_exec_filter(candidates: List[Any]) -> List[Any]:
             logger.debug("[engine_lifecycle] shadow log skip: %s", _sh_exc)
         # F10 상류 funnel 계측(record-only) — shadow 상태 엔진 신호가 후보선정 이전 실행에서 제외됨.
         try:
-            from engine.decide.signal.score_funnel import record_funnel
+            from trade.entry.score_funnel import record_funnel
             for s in shadow:
                 record_funnel("scan.shadow_exec_filter", "block", path="scan",
                               symbol=getattr(s, "symbol", None), side=getattr(s, "side", None),
@@ -779,7 +779,7 @@ def _filter_macro_override(candidates: List[Any]) -> List[Any]:
         )
         # F10 상류 funnel 계측(record-only) — 매크로 후보가 반대방향 setup 우선으로 후보선정 이전 드롭됨.
         try:
-            from engine.decide.signal.score_funnel import record_funnel
+            from trade.entry.score_funnel import record_funnel
             _kept_ids = {id(c) for c in kept}
             for c in candidates:
                 if id(c) not in _kept_ids:

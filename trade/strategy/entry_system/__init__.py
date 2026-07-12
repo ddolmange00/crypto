@@ -20,7 +20,7 @@ candidate -> max() -> build_entry_decision -> maybe_enqueue_scenario -> scenario
 얹으면 dead data = 이중구현 함정). 상세 = flow/07_entry/structure.md.
 """
 
-from engine.execute.entry.types import (
+from trade.strategy.entry_system.types import (
     EntryDecision,
     EntryPlan,
     EntryScenario,
@@ -28,8 +28,8 @@ from engine.execute.entry.types import (
     SignalFunction,
     SignalResult,
 )
-from engine.execute.entry.pipeline import EntryPipelineResult, evaluate_entry_plans
-from engine.execute.entry.plugins import EntrySignalPlugin
+from trade.strategy.entry_system.pipeline import EntryPipelineResult, evaluate_entry_plans
+from trade.strategy.entry_system.plugins import EntrySignalPlugin
 
 __all__ = [
     "EntryDecision",

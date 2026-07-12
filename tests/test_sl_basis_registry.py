@@ -52,14 +52,24 @@ def test_executed_basis_no_override_is_native():
 
 
 def test_registry_covers_all_runtime_engine_names():
-    """모든 런타임 engine_name 리터럴이 레지스트리에 매핑돼야 (미상 라벨 방지)."""
+    """모든 런타임 engine_name 리터럴이 레지스트리에 매핑돼야 (미상 라벨 방지).
+
+    W5-S8(2026-07-12): 구 스캔 루트 engine/decide/signal 소멸(빈 glob = silent scan-break)
+    → 엔진 정본 trade/strategy/engines(+multi_tf, W2-S4 이주) + 조립층 trade/strategy 루트로 재배선.
+    """
     import re
     from pathlib import Path
-    root = Path(__file__).resolve().parent.parent / "engine" / "decide" / "signal"
+    strategy_root = Path(__file__).resolve().parent.parent / "trade" / "strategy"
+    engines_root = strategy_root / "engines"
+    scan_dirs = (strategy_root, engines_root, engines_root / "multi_tf")
     names = set()
-    for p in list(root.glob("*.py")) + list((root / "multi_tf").glob("*.py")):
-        for m in re.finditer(r'engine_name="([^"]+)"', p.read_text(encoding="utf-8")):
-            names.add(m.group(1))
+    scanned = 0
+    for d in scan_dirs:
+        for p in d.glob("*.py"):
+            scanned += 1
+            for m in re.finditer(r'engine_name="([^"]+)"', p.read_text(encoding="utf-8")):
+                names.add(m.group(1))
+    assert scanned > 0, "스캔 루트가 비었음(silent scan-break) — 경로 재확인 필요"
     missing = names - set(slb.SL_BASIS_BY_ENGINE.keys())
     assert not missing, f"레지스트리 미매핑 엔진: {sorted(missing)}"
 

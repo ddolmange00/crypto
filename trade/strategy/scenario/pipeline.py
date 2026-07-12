@@ -18,7 +18,7 @@ from trade.strategy.scenario.queue import enqueue_scenario, is_scenario_entry_en
 logger = logging.getLogger("crypto.trade.strategy.scenario.pipeline")
 
 try:  # #3 계측(2026-06-28): enqueue funnel 텔레메트리(fail-soft·no-op 폴백 — enqueue 경로 절대 무영향)
-    from engine.decide.signal.score_funnel import record_funnel as _record_funnel
+    from trade.entry.score_funnel import record_funnel as _record_funnel
 except Exception:  # noqa: BLE001
     def _record_funnel(*_a: Any, **_k: Any) -> bool:  # type: ignore
         return False
@@ -180,7 +180,7 @@ def evaluate_scenario_fire_prechecks(
         logger.debug("[scenario_fire] %s refresh_fire_coords skip: %s", signal.symbol, exc)
 
     if build_thesis_fn is None:
-        from engine.decide.thesis.thesis_builder import build_thesis as build_thesis_fn
+        from trade.entry.thesis_builder import build_thesis as build_thesis_fn
 
     _thesis_penalty = 0.0   # S4c: soft disqualifier(approach_panic/over_ext) 감점 합류
     try:

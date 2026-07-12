@@ -69,7 +69,7 @@ def _full_snap(closes):
 
 def test_wiring_disabled_byte_identical(monkeypatch):
     monkeypatch.setenv("CRYPTO_EXIT_DEPTH_OBSERVE_ENABLED", "0")
-    from engine.decide.signal.engine_profile import _build_decision_context
+    from trade.strategy.engine_profile import _build_decision_context
     closes = [100.0 + i for i in range(19)] + [118.5, 118.3, 118.1, 117.9, 117.7, 117.5]
     ctx = _build_decision_context(_full_snap(closes), regime="bear", symbol="BTCUSDT",
                                   entry_price=117.5, stop_loss=116.0, side="long", take_profit_1=125.0)
@@ -86,7 +86,7 @@ def test_exit_depth_enabled_path_computes_and_emits(monkeypatch):
     assert r["tp1_r"] == 3.0 and r["room_fav_r"] == 5.0 and r["tp_vs_structure"] == "short_of_structure"
     # ② 배선 enabled 경로 (env ON → emit)
     monkeypatch.setenv("CRYPTO_EXIT_DEPTH_OBSERVE_ENABLED", "1")
-    from engine.decide.signal.engine_profile import _build_decision_context
+    from trade.strategy.engine_profile import _build_decision_context
     closes = [100.0 + i for i in range(19)] + [118.5, 118.3, 118.1, 117.9, 117.7, 117.5]
     ctx = _build_decision_context(_full_snap(closes), regime="bear", symbol="BTCUSDT",
                                   entry_price=117.5, stop_loss=116.0, side="long", take_profit_1=125.0)

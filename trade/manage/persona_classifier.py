@@ -36,7 +36,7 @@ from typing import Any, Optional, Tuple
 
 from trade.observe.analysis.indicators import adx as compute_adx
 from trade.observe.analysis.technical import ema, wilder_atr
-from engine.decide.signal.tier_classifier import (
+from trade.observe.market_context.tier import (
     TIER_BTC,
     TIER_SMALL_ALT,
     classify_symbol_tier,

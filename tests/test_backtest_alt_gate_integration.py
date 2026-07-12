@@ -12,7 +12,7 @@ from trade.infra.backtest.metrics import compute_metrics
 from trade.infra.backtest.report import print_report
 from trade.infra.backtest.simulator import BacktestConfig, BacktestSimulator
 from trade.observe.scanner.market_data import Candle
-from engine.decide.signal.alt_gate import AltGateResult
+from trade.strategy.alt_gate import AltGateResult
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 

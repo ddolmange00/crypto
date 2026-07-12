@@ -6,7 +6,7 @@ engine_profile 이 그것을 generic 추출기보다 우선 소비하는지 검�
 from __future__ import annotations
 
 from trade.strategy.engines.setup_primitives import spring_bar_conditions
-from engine.decide.signal.engine_profile import (
+from trade.strategy.engine_profile import (
     extract_condition_evidence,
     get_profile,
     weighted_condition_strength,

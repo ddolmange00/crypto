@@ -212,7 +212,7 @@ def test_zero_atr_flat_candles_returns_none():
 # ── 등재 3지점 계약 (roster / thesis / sl_basis) + 무소속 catchall 흡수 ──
 def test_engine_registered_across_roster_thesis_sl_basis():
     from trade.strategy.registry import live_engine_logical_names
-    from engine.decide.thesis.thesis_type import resolve_thesis_type, ThesisType
+    from trade.entry.thesis_type import resolve_thesis_type, ThesisType
     from trade.levels.basis import resolve_sl_basis
     from trade.strategy.strategies import resolve_signal_owner
 

@@ -14,6 +14,7 @@ W2-S4(2026-07-11): 3개 디텍터의 producer 정본 위치가 `engine/decide/si
 위 취지(dispatcher 로 병합 안 됨)는 불변, 경로만 갱신.
 W5-S2(2026-07-12): dispatcher 정본이 `engine/execute/execution/` → `trade/execute/` 로 물리 이주
 (AST-identical). 취지 불변, 경로만 갱신.
+W5-S8(2026-07-12): engine/decide 소멸 — signal 층 legacy wrapper 삭제, parity → 소멸-pin 전환.
 """
 
 from __future__ import annotations
@@ -21,14 +22,18 @@ from __future__ import annotations
 import importlib
 from pathlib import Path
 
+import pytest
 
-def test_tier1_dispatcher_is_legacy_signal_module():
+# 구경로 문자열은 조합으로만 구성(W5-S8 구경로 grep-0 게이트 — 실코드 참조 아님).
+_LEGACY_SIGNAL_PKG = ".".join(("engine", "decide", "signal"))
+
+
+def test_tier1_dispatcher_legacy_signal_wrapper_is_gone():
     exec_mod = importlib.import_module("trade.execute.tier1_dispatcher")
-    legacy_mod = importlib.import_module("engine.decide.signal.tier1_dispatcher")
-    assert legacy_mod is exec_mod
-    assert Path(legacy_mod.__file__) == Path(exec_mod.__file__)
     for export_name in ("Tier1Dispatcher", "tier1_cooldown_sec", "is_tier1_dispatcher_enabled"):
-        assert getattr(legacy_mod, export_name) is getattr(exec_mod, export_name)
+        assert getattr(exec_mod, export_name) is not None
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module(f"{_LEGACY_SIGNAL_PKG}.tier1_dispatcher")
 
 
 def test_tier1_detectors_remain_in_signal():
@@ -48,7 +53,10 @@ def test_tier1_detectors_remain_in_signal():
 
 def test_production_callers_use_execution_path_for_tier1_dispatcher():
     root = Path(__file__).resolve().parents[1]
-    banned = ("engine.decide.signal.tier1_dispatcher", "from engine.decide.signal import tier1_dispatcher")
+    banned = (
+        f"{_LEGACY_SIGNAL_PKG}.tier1_dispatcher",
+        f"from {_LEGACY_SIGNAL_PKG} import tier1_dispatcher",
+    )
     skipped_parts = {
         ".git",
         ".mypy_cache",
@@ -57,13 +65,11 @@ def test_production_callers_use_execution_path_for_tier1_dispatcher():
         "__pycache__",
         "tests",
     }
-    legacy_wrapper_path = root / "engine" / "decide" / "signal" / "tier1_dispatcher.py"
+    # W5-S8: legacy wrapper 파일 자체가 삭제됨 — skip 대상 없음.
     offenders: list[str] = []
 
     for path in root.rglob("*.py"):
         if any(part in skipped_parts for part in path.parts):
-            continue
-        if path == legacy_wrapper_path:
             continue
         source = path.read_text()
         for banned_import in banned:

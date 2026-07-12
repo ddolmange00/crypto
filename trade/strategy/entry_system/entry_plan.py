@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from engine.execute.entry.types import EntryDecision, EntryPlan
+from trade.strategy.entry_system.types import EntryDecision, EntryPlan
 
 
 class EntryPlanBuilder:

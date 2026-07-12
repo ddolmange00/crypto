@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
-from engine.decide.signal.engine_params_store import (
+from trade.learn.engine_params_store import (
     get_override,
     load_engine_params,
     persist_accepted,

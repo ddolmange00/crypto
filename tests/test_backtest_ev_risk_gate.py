@@ -284,7 +284,7 @@ def test_backtest_isolates_funnel_writes(monkeypatch):
     """(iv) funnel WRITE 격리 — risk gate pass 마다 record_funnel 이 호출되지만 백테 중에는
     tmp 로 가고, '라이브' 경로(conftest 가 격리해 둔 _DEFAULT_FUNNEL_LOG)에는 파일이 생기지
     않으며 경로가 원복된다."""
-    import engine.decide.signal.score_funnel as sf
+    import trade.entry.score_funnel as sf
 
     live_funnel = sf._DEFAULT_FUNNEL_LOG
     assert not Path(live_funnel).exists()   # 사전조건: 라이브(=conftest tmp) funnel 없음

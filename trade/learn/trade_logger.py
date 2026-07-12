@@ -36,7 +36,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, Optional
 
-from engine.decide.signal.tier_classifier import classify_symbol_tier
+from trade.observe.market_context.tier import classify_symbol_tier
 from trade.learn.version_log import current_build_id
 
 from engine.time_utils import iso_now_kst, today_kst

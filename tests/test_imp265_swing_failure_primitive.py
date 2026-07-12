@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from trade.strategy.engines.setup_primitives import swing_failure_conditions
-from engine.decide.signal.engine_profile import (
+from trade.strategy.engine_profile import (
     extract_condition_evidence,
     get_profile,
     weighted_condition_strength,

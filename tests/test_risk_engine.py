@@ -713,7 +713,7 @@ def test_abs_notional_cap_reduce_only_exempt():
 
 def _spy_record_funnel(monkeypatch):
     calls = []
-    import engine.decide.signal.score_funnel as _sf
+    import trade.entry.score_funnel as _sf
 
     def _spy(gate, outcome, **k):  # production: record_funnel(gate, outcome, path=..., ...)
         calls.append({"gate": gate, "outcome": outcome, **k})

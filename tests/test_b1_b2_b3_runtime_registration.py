@@ -9,7 +9,7 @@ import pytest
 import bot
 import trade.strategy.registry as engine_taxonomy
 from trade.strategy.registry import _CRYPTO_ENTRY_PLUGIN_FLAGS
-from engine.execute.entry.plugins import EntrySignalPlugin
+from trade.strategy.entry_system.plugins import EntrySignalPlugin
 from trade.strategy.engines.crowded_squeeze_signal import CrowdedSqueezeSignalEngine
 from trade.strategy.engines.donchian_volume_breakout_signal import DonchianVolumeBreakoutSignalEngine
 from trade.strategy.engines.keltner_rsi_signal import KeltnerRSISignalEngine

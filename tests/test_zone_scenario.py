@@ -426,8 +426,8 @@ def test_carry_end_to_end_into_thesis(monkeypatch):
         _gz("1h", 98, 100, mark, 3), _gz("1h", 93, 95, mark, 2), _gz("1h", 109, 111, mark, 2),
     ])
     _patch(monkeypatch, sm)
-    import engine.decide.thesis.thesis_builder as tb
-    from engine.decide.thesis.thesis_builder import build_thesis
+    import trade.entry.thesis_builder as tb
+    from trade.entry.thesis_builder import build_thesis
     scn = zs.build_zone_scenario(_snap(mark), "long", "TrendPullback", trade_style="day",
                                  carry={"regime_verdict": "block"})
     rec = scn.as_dict()

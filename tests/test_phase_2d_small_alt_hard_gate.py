@@ -18,7 +18,7 @@ from typing import List, Optional
 import pytest
 
 from trade.observe.scanner.market_data import Candle, MarketSnapshot
-from engine.decide.signal.alt_gate import (
+from trade.strategy.alt_gate import (
     _compute_obi,
     _compute_recent_quote_volume,
     _evaluate_small_alt_hard_gate,
@@ -566,7 +566,7 @@ def test_s2b_legacy_vol_gate_style_aware_full_path(monkeypatch):
 
 def test_s2b_timing_weight_monotone_and_defaults():
     """weight 단조 scalp≥day≥swing + scalp=1.0(byte-identical)·swing=0.0(면제)·unknown→scalp."""
-    from engine.decide.signal.alt_gate import _phase_2d_timing_weight
+    from trade.strategy.alt_gate import _phase_2d_timing_weight
     sc = _phase_2d_timing_weight("scalp")
     dy = _phase_2d_timing_weight("day")
     sw = _phase_2d_timing_weight("swing")

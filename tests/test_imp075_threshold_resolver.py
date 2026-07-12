@@ -285,7 +285,7 @@ def test_env_beats_strategy_override(monkeypatch):
 
 def test_strategy_override_beats_learned(monkeypatch):
     """번들 선언 > 전역 학습값(engine_params) — 전략 계약이 전역 학습에 안 밀림."""
-    from engine.decide.grade import engine_params_store as eps
+    from trade.learn import engine_params_store as eps
     monkeypatch.setattr(eps, "get_override",
                         lambda key: 33 if key == "grade_min" else None)
     out = tr.resolve("BTCUSDT", "scalp", "neutral", strategy_overrides={"grade_min": 77})

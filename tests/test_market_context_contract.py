@@ -1,9 +1,19 @@
-"""P1 market_context contract and legacy import parity."""
+"""P1 market_context contract and legacy import parity.
+
+W5-S8(2026-07-12): engine/decide 소멸 — signal 층 re-export wrapper 3종
+(tier_classifier·tiered_micro_scorer·sector_map) 삭제, parity → 소멸-pin 전환.
+seq_thresholds 는 engine/decide/grade → trade/entry 로 물리 이주(AST-identical).
+"""
 
 from __future__ import annotations
 
 import importlib
 from pathlib import Path
+
+import pytest
+
+# 구경로 문자열은 조합으로만 구성(W5-S8 구경로 grep-0 게이트 — 실코드 참조 아님).
+_LEGACY_SIGNAL_PKG = ".".join(("engine", "decide", "signal"))
 
 
 def test_market_context_exports_tier_micro_and_sector_contracts():
@@ -29,20 +39,15 @@ def test_market_context_exports_tier_micro_and_sector_contracts():
     assert "micro[btc]" in reason
 
 
-def test_legacy_signal_imports_reexport_market_context_objects():
-    market_tier = importlib.import_module("trade.observe.market_context.tier")
-    market_micro = importlib.import_module("trade.observe.market_context.micro_score")
-    market_sector = importlib.import_module("trade.observe.market_context.sector")
-
-    legacy_tier = importlib.import_module("engine.decide.signal.tier_classifier")
-    legacy_micro = importlib.import_module("engine.decide.signal.tiered_micro_scorer")
-    legacy_sector = importlib.import_module("engine.decide.signal.alt_specific.sector_map")
-
-    assert legacy_tier.classify_symbol_tier is market_tier.classify_symbol_tier
-    assert legacy_tier.TIER_BTC == market_tier.TIER_BTC
-    assert legacy_micro.score_micro_by_tier is market_micro.score_micro_by_tier
-    assert legacy_micro.check_micro_hard_block is market_micro.check_micro_hard_block
-    assert legacy_sector.get_sector is market_sector.get_sector
+def test_legacy_signal_wrappers_are_gone():
+    """W5-S8 소멸-pin: signal 층 market_context re-export wrapper 는 import 불가."""
+    for legacy_module in (
+        f"{_LEGACY_SIGNAL_PKG}.tier_classifier",
+        f"{_LEGACY_SIGNAL_PKG}.tiered_micro_scorer",
+        f"{_LEGACY_SIGNAL_PKG}.alt_specific.sector_map",
+    ):
+        with pytest.raises(ModuleNotFoundError):
+            importlib.import_module(legacy_module)
 
 
 def test_analysis_no_longer_imports_market_context_from_signal():
@@ -51,11 +56,12 @@ def test_analysis_no_longer_imports_market_context_from_signal():
     relative_strength = (root / "trade" / "observe" / "analysis" / "relative_strength.py").read_text()
     entry_quality = (root / "trade" / "entry" / "entry_quality_score.py").read_text()
 
-    assert "engine.decide.signal.tier_classifier" not in confluence
-    assert "engine.decide.signal.tiered_micro_scorer" not in confluence
-    assert "engine.decide.signal.alt_specific.sector_map" not in relative_strength
-    assert "engine.decide.signal.seq_quality" not in entry_quality
+    assert f"{_LEGACY_SIGNAL_PKG}.tier_classifier" not in confluence
+    assert f"{_LEGACY_SIGNAL_PKG}.tiered_micro_scorer" not in confluence
+    assert f"{_LEGACY_SIGNAL_PKG}.alt_specific.sector_map" not in relative_strength
+    assert f"{_LEGACY_SIGNAL_PKG}.seq_quality" not in entry_quality
     assert "trade.observe.market_context.tier" in confluence
     assert "trade.observe.market_context.micro_score" in confluence
     assert "trade.observe.market_context.sector" in relative_strength
-    assert "engine.decide.grade.seq_thresholds" in entry_quality
+    # W5-S8: SEQ RR 상수 정본 = trade/entry/seq_thresholds.py (구 engine/decide/grade 소멸).
+    assert "trade.entry.seq_thresholds" in entry_quality

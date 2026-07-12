@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from trade.observe.scanner.market_data import Candle, MarketSnapshot
-from engine.decide.signal.alt_gate import (
+from trade.strategy.alt_gate import (
     AltGateResult,
     _classify_tier,
     _compute_rvol,

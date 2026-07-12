@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from trade.observe.scanner.market_data import Candle, MarketSnapshot
-from engine.decide.signal.auxiliary_booster import compute_auxiliary_boost
+from trade.strategy.auxiliary_booster import compute_auxiliary_boost
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 _NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)

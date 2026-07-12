@@ -21,7 +21,7 @@ import math
 from typing import Any, Dict, Optional
 
 from dataclasses import replace
-from engine.execute.entry.types import EntryPlan
+from trade.strategy.entry_system.types import EntryPlan
 from trade.strategy.mixing import clamp_consensus_mult
 from trade.strategy.scenario.policy import scenario_min_sl_pct
 from trade.strategy.scenario.zone_scenario import compute_tp2

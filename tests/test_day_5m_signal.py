@@ -183,7 +183,7 @@ def test_imp329_emits_setup_conditions_and_passes_cond_sat():
 def test_imp329_day5m_profile_uses_supertrend_flip():
     """Day5m key_conditions 가 보조조건 volume_surge 단일이 아니라 주신호
     supertrend_flip 을 반영하도록 재설계됐는지 가드."""
-    from engine.decide.signal.engine_profile import get_profile
+    from trade.strategy.engine_profile import get_profile
     prof = get_profile("Day5m")
     assert "supertrend_flip" in prof.key_conditions
     assert "volume_confirm" in prof.key_conditions

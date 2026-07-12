@@ -9,7 +9,7 @@ import math
 
 import pytest
 
-from engine.decide.signal.signal_quality import (
+from trade.strategy.signal_quality import (
     SignalQuality,
     compute_signal_quality,
     _DIM_WEIGHTS,

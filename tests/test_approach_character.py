@@ -126,7 +126,7 @@ def _full_snap(closes, vols=None):
 def test_wiring_disabled_byte_identical(monkeypatch):
     # CRYPTO_APPROACH_CHAR_OBSERVE_ENABLED=0 → appr_* 키 미기록(byte-identical 롤백).
     monkeypatch.setenv("CRYPTO_APPROACH_CHAR_OBSERVE_ENABLED", "0")
-    from engine.decide.signal.engine_profile import _build_decision_context
+    from trade.strategy.engine_profile import _build_decision_context
     closes = [100.0 + i for i in range(19)] + [118.5, 118.3, 118.1, 117.9, 117.7, 117.5]
     ctx = _build_decision_context(_full_snap(closes), regime="bear", symbol="BTCUSDT",
                                   entry_price=117.5, stop_loss=119.0, side="long")
@@ -135,7 +135,7 @@ def test_wiring_disabled_byte_identical(monkeypatch):
 
 def test_wiring_enabled_records_keys(monkeypatch):
     monkeypatch.setenv("CRYPTO_APPROACH_CHAR_OBSERVE_ENABLED", "1")
-    from engine.decide.signal.engine_profile import _build_decision_context
+    from trade.strategy.engine_profile import _build_decision_context
     closes = [100.0 + i for i in range(19)] + [118.5, 118.3, 118.1, 117.9, 117.7, 117.5]
     ctx = _build_decision_context(_full_snap(closes), regime="bear", symbol="BTCUSDT",
                                   entry_price=117.5, stop_loss=119.0, side="long")

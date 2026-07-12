@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from typing import Optional, Tuple
 
-from engine.decide.signal.tier_classifier import TIER_BTC, TIER_MAJOR_ALT, TIER_SMALL_ALT
+from trade.observe.market_context.tier import TIER_BTC, TIER_MAJOR_ALT, TIER_SMALL_ALT
 
 __all__ = ("score_rsi_tier", "check_adx_tier")
 

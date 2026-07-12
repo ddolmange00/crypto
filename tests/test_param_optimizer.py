@@ -182,7 +182,7 @@ def test_multi_explosion_guard_raises():
 
 
 def test_multi_persist_accepted_combo(tmp_path):
-    from engine.decide.signal.engine_params_store import persist_accepted_combo, load_engine_params
+    from trade.learn.engine_params_store import persist_accepted_combo, load_engine_params
     grids = {"atr_sl_mult": [1.5], "grade_min": [65]}
 
     def bt(combo):

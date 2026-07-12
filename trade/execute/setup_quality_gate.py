@@ -47,7 +47,7 @@ def rr_min() -> float:
 def has_verified_profile(engine_name: str) -> bool:
     """엔진이 #1/#2 감사로 검증된 EngineProfile 을 가지는가 (DEFAULT 폴백 아님)."""
     try:
-        from engine.decide.signal.engine_profile import get_profile
+        from trade.strategy.engine_profile import get_profile
         return get_profile(engine_name or "").name != "DEFAULT"
     except (NameError, AttributeError, ImportError, TypeError, KeyError):
         # 코드버그(engine_profile rename→ImportError, EngineProfile.name 계약
@@ -61,7 +61,7 @@ def has_verified_profile(engine_name: str) -> bool:
 
 def condition_satisfaction(signal: Any, snapshot: Any) -> float:
     """엔진 검증 key_conditions 의 동일가중 평균 강도 (0..1). side-neutral."""
-    from engine.decide.signal.engine_profile import (
+    from trade.strategy.engine_profile import (
         extract_condition_evidence,
         weighted_condition_strength,
     )

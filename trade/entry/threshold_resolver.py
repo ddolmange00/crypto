@@ -350,7 +350,7 @@ def _override_from_env(
             logger.warning("[threshold_resolver] strategy override %s=%r coerce 실패 — 전략 층 무시",
                            key, sval)
     # R10-4: 학습된 threshold (engine_params.json) — env/전략 없을 때만. 비활성/미존재 시 None.
-    from engine.decide.grade.engine_params_store import get_override
+    from trade.learn.engine_params_store import get_override
     learned = get_override(key)
     if learned is not None:
         return learned

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from engine.decide.signal.engine_profile import (
+from trade.strategy.engine_profile import (
     EngineProfile,
     build_entry_decision,
     compute_conviction,
@@ -298,7 +298,7 @@ def test_build_entry_decision_carries_decision_scalars(monkeypatch):
 def test_imp318_build_entry_decision_records_profile_verified():
     """IMP-318(#6): 각 base 에 profile_verified(= real 측정 프로필 보유) 사실 기록.
     측정/게이팅 디커플 후 = has_measurement_profile (_PROFILES ∪ _MEASUREMENT_PROFILES)."""
-    from engine.decide.signal.engine_profile import build_entry_decision, has_measurement_profile
+    from trade.strategy.engine_profile import build_entry_decision, has_measurement_profile
 
     class _Sig:
         def __init__(self, eng, side="long"):
@@ -330,7 +330,7 @@ def test_imp318_build_entry_decision_records_profile_verified():
 
 def test_measurement_profiles_decoupled_from_gating():
     """4 엔진: 측정 프로필 보유(has_measurement_profile)하되 entry 게이팅(has_verified_profile)은 불변."""
-    import engine.decide.signal.engine_profile as ep
+    import trade.strategy.engine_profile as ep
     from trade.execute.setup_quality_gate import has_verified_profile
     for e in ("CrowdFade", "SpotPerpCVD", "MaxPainPin", "MTFConfluenceSwing"):
         assert ep.has_measurement_profile(e) is True          # 측정 = real conditions
@@ -341,7 +341,7 @@ def test_measurement_profiles_decoupled_from_gating():
 
 def test_measurement_helper_keys_match_profiles():
     """emit helper 키 == 측정 프로필 key_conditions → strength 가 0.5 generic fallback 안 됨."""
-    import engine.decide.signal.engine_profile as ep
+    import trade.strategy.engine_profile as ep
     from trade.strategy.engines.setup_primitives import (
         crowd_fade_conditions, spot_perp_cvd_conditions,
         max_pain_pin_conditions, mtf_confluence_conditions)

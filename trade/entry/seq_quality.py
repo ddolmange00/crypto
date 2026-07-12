@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone, timedelta
 from typing import Any, Optional
 
-from engine.decide.grade.seq_thresholds import SEQ_LIVE_RR_MIN, SEQ_RR_ABS_MIN, SEQ_RR_ENTER_NOW
+from trade.entry.seq_thresholds import SEQ_LIVE_RR_MIN, SEQ_RR_ABS_MIN, SEQ_RR_ENTER_NOW
 from .trade_style_policy import normalize_style, STYLE_SPECS, SCALP
 
 

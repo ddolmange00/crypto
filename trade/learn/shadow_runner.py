@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
-from engine.decide.signal.tier_classifier import classify_symbol_tier
+from trade.observe.market_context.tier import classify_symbol_tier
 from engine.time_utils import KST
 from engine.time_utils import iso_now_kst
 

@@ -101,7 +101,7 @@ class Thesis:
         n = len(self.soft_disqualifiers)
         if n <= 0:
             return 0.0
-        from engine.decide.signal.score_funnel import quality_penalty
+        from trade.entry.score_funnel import quality_penalty
         return float(n) * quality_penalty()
 
     def to_dict(self) -> dict:

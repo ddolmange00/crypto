@@ -642,9 +642,9 @@ def test_regime_engine_stage_closure_e2e(monkeypatch, tmp_path):
     state.gate_penalty 누적(+=) + funnel 'penalty' 기록 + journal 'regime_engine_penalty'(signal_blocked 아님).
     deep-review cov-regime-engine-stage-closure: autouse 픽스처가 게이트 OFF 라 실클로저 미커버였던 갭."""
     import trade.risk.regime_engine_gate as reg
-    import engine.decide.signal.score_funnel as sf
+    import trade.entry.score_funnel as sf
     from trade.execute.entry_pipeline import InitialEntryGateState
-    from engine.decide.signal.score_funnel import aggregate_funnel, quality_penalty
+    from trade.entry.score_funnel import aggregate_funnel, quality_penalty
 
     funnel_log = tmp_path / "funnel_e2e.jsonl"
     monkeypatch.setattr(sf, "_DEFAULT_FUNNEL_LOG", funnel_log, raising=True)

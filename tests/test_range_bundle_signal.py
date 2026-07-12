@@ -383,10 +383,10 @@ def test_prior08_eight_engine_unanimous_fires_under_new_threshold(patched, monke
 # ── 5-SSOT 등재 계약 (monkeypatch 불요 — 실 레지스트리) ───────────────────────
 def test_registration_roster_and_maps():
     from trade.strategy.registry import live_engine_logical_names
-    from engine.decide.thesis.thesis_type import resolve_thesis_type, ThesisType
+    from trade.entry.thesis_type import resolve_thesis_type, ThesisType
     from trade.levels.basis import resolve_sl_basis
     from engine.learn.ai_native.scenario_analyzer import _KNOWN_ENGINES
-    from engine.decide.signal.engine_profile import _PROFILES, _PROFILE_EXEMPT
+    from trade.strategy.engine_profile import _PROFILES, _PROFILE_EXEMPT
 
     roster = live_engine_logical_names()
     assert "RangeBundle" in roster

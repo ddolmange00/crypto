@@ -5,7 +5,7 @@ record-only carry(_carry→ZoneScenario→Thesis, is_valid/사이징/좌표 미�
 """
 from __future__ import annotations
 
-from engine.decide.signal.entry_evidence import compute_entry_evidence, _EV_NORM
+from trade.strategy.entry_evidence import compute_entry_evidence, _EV_NORM
 
 
 def test_combine_range_and_strong_gt_weak():
@@ -52,12 +52,12 @@ _FULL_WEAK = {"sq_score": 0.0, "zstr_sup_strength": 0.0, "of_state": "exhaustion
 
 def test_tilt_neutral_unchanged():
     # mean_favorability=0.5(중립) → centered 0 → delta 0 → 점수 불변(byte-identical). ambiguous=0.5, conviction 1.225→0.5.
-    from engine.decide.signal.entry_evidence import apply_evidence_tilt
+    from trade.strategy.entry_evidence import apply_evidence_tilt
     assert apply_evidence_tilt(70, {"of_state": "ambiguous", "of_state_confidence": 0.5}, 1.225, "long") == 70
 
 
 def test_tilt_strong_up_weak_down_bounded_abs5():
-    from engine.decide.signal.entry_evidence import apply_evidence_tilt, _TILT_MAX_PTS
+    from trade.strategy.entry_evidence import apply_evidence_tilt, _TILT_MAX_PTS
     strong = apply_evidence_tilt(70, _FULL, 2.45, "long")
     weak = apply_evidence_tilt(70, _FULL_WEAK, 0.0, "long")
     assert strong > 70 and weak < 70
@@ -67,7 +67,7 @@ def test_tilt_strong_up_weak_down_bounded_abs5():
 
 def test_tilt_sparse_shrinks_authority():
     # breadth-shrink: 신호 1개(conviction 단독)는 만(full) breadth 보다 약하게 tilt → sparse 일괄강등 방지(Codex S1).
-    from engine.decide.signal.entry_evidence import apply_evidence_tilt
+    from trade.strategy.entry_evidence import apply_evidence_tilt
     sparse_weak = apply_evidence_tilt(70, {}, 0.0, "long")          # conviction=0 단독(favorability 0)
     full_weak = apply_evidence_tilt(70, _FULL_WEAK, 0.0, "long")    # 5신호 전부 약함
     # 둘 다 하향이나 sparse 가 덜 내려감(권위 축소)
@@ -77,14 +77,14 @@ def test_tilt_sparse_shrinks_authority():
 def test_tilt_score_delta_bounded_5():
     # 진짜 불변식: |A' − raw| ≤ 5점(절대). 곱셈 ±15%(80→68=12점, A+→C) 의 다단점프 결함 해소(Codex S1).
     # 등급경계 횡단(cutoff 교차=fire/block) 자체는 의도된 결정변화 — 차단하는 건 *큰* 점프뿐.
-    from engine.decide.signal.entry_evidence import apply_evidence_tilt, _TILT_MAX_PTS
+    from trade.strategy.entry_evidence import apply_evidence_tilt, _TILT_MAX_PTS
     for raw in (40, 55, 60, 68, 70, 72, 78, 80, 82, 95):
         for ctx, conv in ((_FULL, 2.45), (_FULL_WEAK, 0.0), ({"of_state": "ambiguous", "of_state_confidence": 0.8}, 1.0)):
             assert abs(apply_evidence_tilt(raw, ctx, conv, "long") - raw) <= _TILT_MAX_PTS
 
 
 def test_tilt_empty_and_clamp_and_failsoft():
-    from engine.decide.signal.entry_evidence import apply_evidence_tilt
+    from trade.strategy.entry_evidence import apply_evidence_tilt
     # 신호 0(conviction None + 빈 ctx) → raw 불변
     assert apply_evidence_tilt(70, {}, None, "long") == 70
     # clamp [0,100]
@@ -99,7 +99,7 @@ def test_engine_profile_emits_zstr_strength_via_cluster_ssot():
     입력이므로, emit 드롭/키명 변경 시 tilt favorability 가 조용히 소실(H-9 회귀). 소스-레벨 pin —
     _build_decision_context 는 전 TF _srmap 산출이 무거워 emit 코드블록 존재+키명으로 고정(방식 = 소스 grep)."""
     from pathlib import Path
-    src = (Path(__file__).resolve().parents[1] / "engine" / "decide" / "signal"
+    src = (Path(__file__).resolve().parents[1] / "trade" / "strategy"
            / "engine_profile.py").read_text(encoding="utf-8", errors="ignore")
     assert 'ctx[f"zstr_{_side}_strength"]' in src                # 양측(sup/res) emit 키명
     assert "compute_zone_strength" in src and "compute_zone_features" in src  # cluster SSOT 산출 경로

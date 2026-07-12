@@ -14,7 +14,7 @@ from trade.strategy.registry import (
     class_to_logical,
     live_engine_logical_names,
 )
-from engine.decide.thesis.thesis_type import ENGINE_THESIS, ThesisType, resolve_thesis_type
+from trade.entry.thesis_type import ENGINE_THESIS, ThesisType, resolve_thesis_type
 from trade.levels.basis import resolve_sl_basis
 
 

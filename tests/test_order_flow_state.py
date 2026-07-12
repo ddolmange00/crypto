@@ -10,7 +10,7 @@ from typing import Dict
 
 import pytest
 
-from engine.decide.signal.order_flow_state import (
+from trade.strategy.order_flow_state import (
     OrderFlowState,
     classify_order_flow_state,
     ABSORPTION,

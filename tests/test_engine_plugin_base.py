@@ -252,7 +252,7 @@ def test_plugin_wrapper_resolves_canonical_name_and_excludable(lifecycle):
     """2026-07-07 버그fix 회귀: EntrySignalPlugin 래퍼가 suffix 미제거 클래스명을 반환해
     플러그인 엔진 전체가 정식 논리명으로 정비 OFF 불가였다(FearGreedExtreme 억제 실집행에서 발견).
     래퍼 engine_name = 정식 resolve 규칙과 동일해야 하고, active_subset 이 정식 키로 제외해야 한다."""
-    from engine.execute.entry.plugins import EntrySignalPlugin
+    from trade.strategy.entry_system.plugins import EntrySignalPlugin
     from trade.strategy.registry import active_subset, resolve_logical_name
     from trade.strategy.engines.fear_greed_signal import FearGreedExtremeEngine
     lc = lifecycle

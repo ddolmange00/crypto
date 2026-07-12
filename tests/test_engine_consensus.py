@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace as S
 
-from engine.decide.signal.engine_consensus import compute_engine_consensus as c
+from trade.strategy.engine_consensus import compute_engine_consensus as c
 
 
 def _sig(engine, side="long"):

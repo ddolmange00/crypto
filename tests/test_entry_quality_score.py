@@ -13,7 +13,7 @@ from trade.entry.entry_quality_score import (
     is_negative_ev,
     default_win_prior,
 )
-from engine.decide.grade.seq_thresholds import SEQ_RR_ABS_MIN
+from trade.entry.seq_thresholds import SEQ_RR_ABS_MIN
 from trade.entry.seq_quality import (
     SEQ_RR_ABS_MIN,
     SEQ_LIVE_RR_MIN,

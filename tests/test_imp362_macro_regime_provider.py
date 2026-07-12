@@ -13,7 +13,7 @@ import pytest
 
 import trade.observe.macro_bias as macro_bias
 import trade.observe.macro_regime_provider as provider
-from engine.decide.signal.regime_preset_selector import RegimePresetSelector
+from trade.strategy.regime_preset_selector import RegimePresetSelector
 from trade.observe.scanner.market_data import _resolve_market_regime
 
 

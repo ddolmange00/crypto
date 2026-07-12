@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from engine.execute.entry.signal_registry import evaluate_signal_results
-from engine.execute.entry.types import EntryScenario, MarketContext, SignalFunction, SignalResult
+from trade.strategy.entry_system.signal_registry import evaluate_signal_results
+from trade.strategy.entry_system.types import EntryScenario, MarketContext, SignalFunction, SignalResult
 
 
 class ScenarioGenerator:

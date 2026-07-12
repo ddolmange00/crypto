@@ -884,7 +884,7 @@ def _build_decision_context(
                     "0", "false", "no", "off", ""
                 ):
                     try:
-                        from engine.decide.signal.scenario_classifier import classify_scenario
+                        from trade.strategy.scenario_classifier import classify_scenario
                         from trade.strategy.scenario.zone_scenario import _route_scenario_type
                         _tz = _sup if side == "long" else _res
                         _c15 = _g("candles_15m") or ()
@@ -1073,7 +1073,7 @@ def _build_decision_context(
                     "0", "false", "no", "off", ""
                 ):
                     try:
-                        from engine.decide.signal.order_flow_state import classify_order_flow_state
+                        from trade.strategy.order_flow_state import classify_order_flow_state
                         _ofs = classify_order_flow_state(_oev)
                         if _ofs is not None:
                             ctx.update(_ofs.as_observe_dict())
@@ -1192,7 +1192,7 @@ def _build_decision_context(
             pass
 
     try:
-        from engine.decide.signal.tier_classifier import classify_symbol_tier
+        from trade.observe.market_context.tier import classify_symbol_tier
         ctx["tier"] = classify_symbol_tier(symbol)
     except Exception:  # noqa: BLE001
         pass
@@ -1229,7 +1229,7 @@ def _build_decision_context(
         "0", "false", "no", "off", ""
     ):
         try:
-            from engine.decide.signal.signal_quality import compute_signal_quality
+            from trade.strategy.signal_quality import compute_signal_quality
             _sq = compute_signal_quality(side, engine, ctx)
             ctx.update(_sq.as_observe_dict())
         except Exception:  # noqa: BLE001 — observe, 진입 결정 무관
@@ -1239,7 +1239,7 @@ def _build_decision_context(
     # 기하≠수익(Lo 2000): pattern_tier=A/B/C_folklore 기록만(비-차트패턴=None). C-7 등급이 소비 후보
     # (tier-C down-weight). folklore *차단*은 weapon-toggle(default-OFF) 별도 — 여기선 라벨. byte-identical.
     try:
-        from engine.decide.signal.pattern_reliability import pattern_tier as _ptier
+        from trade.strategy.pattern_reliability import pattern_tier as _ptier
         _pt = _ptier(engine)
         if _pt is not None:
             ctx["pattern_tier"] = _pt
@@ -1387,7 +1387,7 @@ def build_entry_decision(
     # 시장상태 신호(sq/zstr/of/scn)는 보존(of_state 는 microstructure 에 오히려 유효).
     _pv = has_measurement_profile(chosen_engine)
     try:
-        from engine.decide.signal.entry_evidence import compute_entry_evidence, apply_evidence_tilt
+        from trade.strategy.entry_evidence import compute_entry_evidence, apply_evidence_tilt
         _entry_evidence = compute_entry_evidence(_ctx, conviction, chosen_side, include_conviction=_pv)
         if os.getenv("CRYPTO_ENTRY_EVIDENCE_TILT", "1").strip().lower() not in (
             "0", "false", "no", "off", ""
@@ -1401,7 +1401,7 @@ def build_entry_decision(
     # 동일 SSOT, byte-identical 행동). fail-soft(실패 시 빈 dict → 진입 무영향).
     _consensus_obs: dict = {}
     try:
-        from engine.decide.signal.engine_consensus import compute_engine_consensus as _cons_v2
+        from trade.strategy.engine_consensus import compute_engine_consensus as _cons_v2
         _consensus_obs = _cons_v2(candidates or []).as_observe_dict()
     except Exception:  # noqa: BLE001 — observe carry 실패는 진입 무영향
         _consensus_obs = {}

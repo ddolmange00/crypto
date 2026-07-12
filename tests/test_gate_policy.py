@@ -210,7 +210,7 @@ def test_executor_data_gen_still_drops_garbage_fee_edge(monkeypatch, tmp_path):
 # ─── alt_gate 3단 (block_kind 분류 + tier 매핑) ─────────────────────────────
 
 def test_alt_block_kind_classification():
-    from engine.decide.signal.alt_gate import _classify_block_kind as ck
+    from trade.strategy.alt_gate import _classify_block_kind as ck
     assert ck("phase_2d_hard_gate: rvol 1.2x < min 3.0x") == "rvol_low"
     assert ck("phase_2d_hard_gate: quote_vol 5e5 < min 1e6 USDT (1h)") == "liquidity"
     assert ck("phase_2d_hard_gate: spread 0.30% > max 0.10%") == "liquidity"

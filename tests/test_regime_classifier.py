@@ -16,7 +16,7 @@ from trade.observe.regime.regime_classifier import (
     rvol_bucket,
     trend_align,
 )
-from engine.decide.signal import engine_profile as ep
+from trade.strategy import engine_profile as ep
 
 
 # ── 버킷 경계 (analyze_conditional_ev._features 와 동일) ──────────────────────────

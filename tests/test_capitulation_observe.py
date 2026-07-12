@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import types
 
-from engine.decide.signal import engine_profile as ep
+from trade.strategy import engine_profile as ep
 
 
 def _candles(n, close=100.0, vol=10.0):

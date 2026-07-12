@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from engine.decide.signal.vol_of_vol_gate import evaluate_freeze, vol_of_vol_freeze_enabled
+from trade.strategy.vol_of_vol_gate import evaluate_freeze, vol_of_vol_freeze_enabled
 
 _HI = SimpleNamespace(vol_of_vol_high=True)
 _LO = SimpleNamespace(vol_of_vol_high=False)

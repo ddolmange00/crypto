@@ -58,7 +58,7 @@ def _chosen_profile_verified(decision: dict) -> bool:
         return bool(b.get("profile_verified"))
     eng = decision.get("chosen_engine") or ""
     try:
-        from engine.decide.signal.engine_profile import _PROFILES
+        from trade.strategy.engine_profile import _PROFILES
         return eng in _PROFILES
     except Exception:  # noqa: BLE001
         return True

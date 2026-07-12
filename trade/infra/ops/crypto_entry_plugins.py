@@ -10,7 +10,7 @@ import logging
 import os
 from typing import Any, List
 
-from engine.execute.entry.plugins import EntrySignalPlugin, engine_class_name
+from trade.strategy.entry_system.plugins import EntrySignalPlugin, engine_class_name
 from trade.strategy.registry import _CRYPTO_ENTRY_PLUGIN_SPECS
 
 logger = logging.getLogger(__name__)

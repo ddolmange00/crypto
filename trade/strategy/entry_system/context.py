@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from engine.execute.entry.types import MarketContext
+from trade.strategy.entry_system.types import MarketContext
 
 
 def _float_or(default: float, value: Any) -> float:

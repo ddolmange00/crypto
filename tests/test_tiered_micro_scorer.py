@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from engine.decide.signal.tier_classifier import classify_symbol_tier, TIER_BTC, TIER_MAJOR_ALT, TIER_SMALL_ALT
-from engine.decide.signal.tiered_micro_scorer import score_micro_by_tier, check_micro_hard_block
+from trade.observe.market_context.tier import classify_symbol_tier, TIER_BTC, TIER_MAJOR_ALT, TIER_SMALL_ALT
+from trade.observe.market_context.micro_score import score_micro_by_tier, check_micro_hard_block
 
 
 # ── 헬퍼 ─────────────────────────────────────────────────────────────────────

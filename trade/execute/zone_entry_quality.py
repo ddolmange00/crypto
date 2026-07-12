@@ -41,7 +41,7 @@ logger = logging.getLogger(__name__)
 # penalty 값/footgun 가드 SSOT = score_funnel.quality_penalty (zone_aux·thesis 공유, S4c DRY).
 # ⚠️ 안전: penalty 는 directional/quality 만(설계 §score 후보). 안전 불변식(coord/SL/RR<1/risk/kill)은
 # 별도 hard cascade(pipeline coord·thesis D2·risk_engine) — 절대 penalty 로 강등 안 함.
-from engine.decide.signal.score_funnel import (  # noqa: E402
+from trade.entry.score_funnel import (  # noqa: E402
     _ENTRY_QUALITY_PENALTY_DEFAULT,
     quality_penalty as _quality_penalty,
 )
@@ -85,7 +85,7 @@ def evaluate_zone_aux_gates(signal: Any, snapshot: Any, btc_snapshot: Any) -> Di
     observe = []
     # S4b: enforced_block(binary veto) → score_penalty(합류). 안전 불변식 아님(품질/추세강도만).
     # S4a 토대 재사용(ScorePenaltyLedger): 누적·breakdown SSOT(S4c~ 도 동일 ledger 합류 예정).
-    from engine.decide.signal.score_funnel import ScorePenaltyLedger
+    from trade.entry.score_funnel import ScorePenaltyLedger
     ledger = ScorePenaltyLedger()
 
     def _emit_penalty(gate: str, reason: str) -> None:
@@ -93,14 +93,14 @@ def evaluate_zone_aux_gates(signal: Any, snapshot: Any, btc_snapshot: Any) -> Di
         if not ledger.add(gate, pen, reason):   # pen<=0/비유한 = no-op(ledger 가드)
             return
         try:
-            from engine.decide.signal.score_funnel import record_funnel
+            from trade.entry.score_funnel import record_funnel
             record_funnel("zone_aux." + gate, "penalty", path="fire", symbol=symbol,
                           side=side, penalty=pen, reason=reason)
         except Exception:  # noqa: BLE001 — 텔레메트리 실패가 fire 경로 안 깸
             pass
 
     try:
-        from engine.decide.signal.tier_classifier import classify_symbol_tier
+        from trade.observe.market_context.tier import classify_symbol_tier
         tier = classify_symbol_tier(symbol)
     except Exception:  # noqa: BLE001 — tier 미상은 게이트 graceful(small-alt 정책으로 흡수)
         tier = ""
@@ -108,7 +108,7 @@ def evaluate_zone_aux_gates(signal: Any, snapshot: Any, btc_snapshot: Any) -> Di
 
     # ── alt gate: 품질종류만 enforce(방향종류는 기록만, 도리#1). BTC tier 는 alt_gate 내부서 auto no-op ──
     try:
-        from engine.decide.signal.alt_gate import evaluate_alt_gate
+        from trade.strategy.alt_gate import evaluate_alt_gate
         _ar = evaluate_alt_gate(signal, snapshot, btc_snapshot)
         _wb = not bool(getattr(_ar, "passed", True))
         _kind = str(getattr(_ar, "block_kind", "") or "")
@@ -130,7 +130,7 @@ def evaluate_zone_aux_gates(signal: Any, snapshot: Any, btc_snapshot: Any) -> Di
                         "reason": "exempt:counter_trend"})
     else:
         try:
-            from engine.decide.signal.tiered_micro_scorer import check_micro_hard_block
+            from trade.observe.market_context.micro_score import check_micro_hard_block
             _micro = getattr(snapshot, "microstructure", None)
             _wb = bool(check_micro_hard_block(_micro, tier, side)) if _micro is not None else False
             observe.append({"gate": "micro", "would_block": _wb, "kind": "micro_directional",
@@ -145,7 +145,7 @@ def evaluate_zone_aux_gates(signal: Any, snapshot: Any, btc_snapshot: Any) -> Di
                         "reason": "exempt:counter_trend"})
     else:
         try:
-            from engine.decide.signal.tier_entry_filter import check_adx_tier
+            from trade.strategy.tier_entry_filter import check_adx_tier
             _hb, _sd, _reason = check_adx_tier(snapshot, tier)
             _wb = bool(_hb)
             observe.append({"gate": "adx", "would_block": _wb, "kind": "adx_hard_block",

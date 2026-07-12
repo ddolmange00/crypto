@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional
 
-from engine.execute.entry.types import MarketContext, SignalFunction, SignalResult
+from trade.strategy.entry_system.types import MarketContext, SignalFunction, SignalResult
 from trade.strategy.engines.base import engine_logical_name
 from trade.strategy.registry import EngineRegistry
 

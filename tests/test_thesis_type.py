@@ -6,7 +6,7 @@ P3.5 unwired = byte-identical(어떤 실행경로도 미사용) — 분류 로�
 """
 import pytest
 
-from engine.decide.signal.thesis_type import (
+from trade.entry.thesis_type import (
     ENGINE_THESIS,
     THESIS_DEFAULT_STYLE,
     ThesisType,

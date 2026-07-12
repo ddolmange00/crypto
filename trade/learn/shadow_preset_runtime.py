@@ -13,8 +13,8 @@ from typing import Any, Callable, Iterable, Optional, Sequence
 
 from trade.infra.backtest.engine_presets import resolve_preset
 from trade.learn.shadow_runner import log_shadow_signal
-from engine.decide.signal.alt_gate import evaluate_alt_gate
-from engine.decide.signal.multi_tf_confluence import combine_multi_tf_signals
+from trade.strategy.alt_gate import evaluate_alt_gate
+from trade.strategy.multi_tf_confluence import combine_multi_tf_signals
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 logger = logging.getLogger("crypto.engine.learn.review.shadow_preset_runtime")

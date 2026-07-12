@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.decide.signal.multi_tf_confluence import (
+from trade.strategy.multi_tf_confluence import (
     MultiTFConfluence,
     combine_multi_tf_signals,
 )

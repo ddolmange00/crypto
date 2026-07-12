@@ -3,8 +3,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from engine.execute.entry.adapters import signal_engine_to_function
-from engine.execute.entry.types import MarketContext, SignalFunction, SignalResult
+from trade.strategy.entry_system.adapters import signal_engine_to_function
+from trade.strategy.entry_system.types import MarketContext, SignalFunction, SignalResult
 
 
 def build_signal_functions(engines: Iterable[Any]) -> tuple[SignalFunction, ...]:

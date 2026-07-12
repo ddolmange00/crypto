@@ -103,7 +103,7 @@ def run_single(
     )
     persisted = False
     if persist:
-        from engine.decide.signal.engine_params_store import persist_accepted
+        from trade.learn.engine_params_store import persist_accepted
         persisted = (_persist_fn or persist_accepted)(result)
     return result, persisted
 
@@ -133,7 +133,7 @@ def run_combo(
     )
     persisted = False
     if persist:
-        from engine.decide.signal.engine_params_store import persist_accepted_combo
+        from trade.learn.engine_params_store import persist_accepted_combo
         persisted = (_persist_fn or persist_accepted_combo)(result)
     return result, persisted
 

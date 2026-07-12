@@ -8,13 +8,13 @@ import os
 
 import pytest
 
-from engine.decide.signal.pattern_reliability import (
+from trade.strategy.pattern_reliability import (
     PATTERN_TIER,
     FOLKLORE_ENGINES,
     pattern_tier,
     is_folklore,
 )
-from engine.decide.thesis.thesis_type import resolve_thesis_type, ThesisType
+from trade.entry.thesis_type import resolve_thesis_type, ThesisType
 
 
 # ── pattern_tier 라벨 ──
