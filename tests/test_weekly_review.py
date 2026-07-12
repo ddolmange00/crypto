@@ -104,3 +104,54 @@ def test_weekly_review_unaffected_when_p4_empty(tmp_path):
     tp.write_text("[]", encoding="utf-8")
     r = run_weekly_review(trades_path=str(tp), decisions_path=str(tmp_path / "nope.jsonl"))
     assert "review" in r and "markdown" in r  # 주간소견 자체는 정상 생성
+
+
+# ── 성적표 windowing (누적 오염 봉합, 2026-07-13 알파팩토리 cycle1) ──
+
+from trade.learn.weekly_review import _iso_week_bounds, build_weekly_review
+
+
+def test_iso_week_bounds_parses_iso_week():
+    # KST 프레임([월,다음월) KST) — 라벨(week_label(now_kst))·trade ts 와 정합
+    lo, hi = _iso_week_bounds("2026-W29")
+    assert lo == "2026-07-13T00:00:00+09:00" and hi == "2026-07-20T00:00:00+09:00"
+
+
+def test_iso_week_bounds_none_on_nonstandard():
+    assert _iso_week_bounds("") is None
+    assert _iso_week_bounds("latest") is None
+    assert _iso_week_bounds("2026-29") is None
+
+
+def _pos_trades(pair, signal, close_ts, open_ts):
+    return [
+        {"id": f"o{pair}", "symbol": "BTCUSDT", "direction": "LONG", "side": "BUY",
+         "pair_id": f"c{pair}", "price": 100.0, "qty": 1.0, "signal": signal,
+         "initial_entry_price": 100.0, "initial_stop_loss": 95.0, "ts": open_ts},
+        {"id": f"c{pair}", "symbol": "BTCUSDT", "direction": "LONG", "side": "SELL",
+         "pair_id": f"o{pair}", "price": 105.0, "qty": 1.0, "note": "full_close", "ts": close_ts},
+    ]
+
+
+def test_run_weekly_review_windows_to_iso_week(tmp_path):
+    """W28·W29 클로즈 2포지션 → week_label='2026-W29'는 W29만 집계(누적 아님)."""
+    trades = (
+        _pos_trades("28", "EngW28", "2026-07-08T01:00:00+00:00", "2026-07-08T00:00:00+00:00")
+        + _pos_trades("29", "EngW29", "2026-07-15T01:00:00+00:00", "2026-07-15T00:00:00+00:00")
+    )
+    tp = tmp_path / "trade_log.json"
+    tp.write_text(_json.dumps(trades), encoding="utf-8")
+    r = run_weekly_review(trades_path=str(tp), decisions_path=str(tmp_path / "n.jsonl"),
+                          week_label="2026-W29")
+    assert r["review"]["n_positions"] == 1
+    assert "EngW29" in r["review"]["engine_net_r"] and "EngW28" not in r["review"]["engine_net_r"]
+
+
+def test_build_weekly_review_no_window_is_cumulative(tmp_path):
+    """window 미지정(구 거동)은 전체 집계 — 명시 요청 시 회귀 없음."""
+    trades = (
+        _pos_trades("A", "EngA", "2026-07-08T01:00:00+00:00", "2026-07-08T00:00:00+00:00")
+        + _pos_trades("B", "EngB", "2026-07-15T01:00:00+00:00", "2026-07-15T00:00:00+00:00")
+    )
+    rv = build_weekly_review(trades, [])  # lookback=0·min/max="" → 전체
+    assert rv.n_positions == 2 and "EngA" in rv.engine_net_r and "EngB" in rv.engine_net_r

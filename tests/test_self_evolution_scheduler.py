@@ -116,3 +116,18 @@ def test_scheduler_default_on(monkeypatch):
 def test_scheduler_explicit_off_rollback(monkeypatch):
     monkeypatch.setenv("CRYPTO_SELF_EVOLUTION_SCHEDULER_ENABLED", "0")
     assert scheduler_enabled() is False
+
+
+# ── 주간 리뷰 = 직전 완료 주 라벨 (windowing 정합, 2026-07-13) ──
+
+def test_tick_weekly_reviews_prior_completed_week(monkeypatch):
+    """게이트가 주 시작(월 01:00)에 발화하므로 리뷰는 현재 주가 아니라 직전 완료 주(now-7d)를
+    넘겨야 windowing 시 빈 성적표가 안 나온다."""
+    from datetime import datetime as _dt
+    now = _dt(2026, 7, 13, 1, 0)  # 2026-W29 월요일 01:00 (default 주간 게이트 = 월/1시)
+    s = SchedulerState()  # last_weekly_label None → 주간 발화
+    captured = {}
+    rw = lambda wl: captured.__setitem__("wl", wl) or {"wl": wl}
+    tick(now, s, run_daily=lambda: {"ok": 1}, run_weekly=rw)
+    assert captured.get("wl") == "2026-W28"          # W29 - 7d = W28(완료 주)
+    assert s.last_weekly_label == "2026-W28"

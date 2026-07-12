@@ -362,3 +362,32 @@ def test_source_engine_missing_defaults_empty():
     res = reconstruct_positions([O, C])
     assert res.n_closed() == 1
     assert res.positions[0].source_engine == ""
+
+
+# ── close_ts 상한 필터 (주간 코호트 [월,다음월) 배타 상한, 2026-07-13) ──
+
+import types as _types
+from trade.learn.position_reconstructor import filter_positions_by_close_ts as _fpc
+
+
+def test_filter_close_ts_upper_bound_exclusive():
+    ps = [
+        _types.SimpleNamespace(close_ts="2026-07-14T00:00:00+00:00"),  # 창 안
+        _types.SimpleNamespace(close_ts="2026-07-20T00:00:00+00:00"),  # 상한(배타) → 제외
+        _types.SimpleNamespace(close_ts="2026-07-08T00:00:00+00:00"),  # 하한 밖 → 제외
+    ]
+    out = _fpc(ps, min_ts="2026-07-13T00:00:00+00:00", max_ts="2026-07-20T00:00:00+00:00")
+    assert [p.close_ts for p in out] == ["2026-07-14T00:00:00+00:00"]
+
+
+def test_filter_close_ts_no_bounds_returns_all():
+    ps = [_types.SimpleNamespace(close_ts="2026-07-14T00:00:00+00:00"),
+          _types.SimpleNamespace(close_ts="")]  # 파싱불가도 필터 비활성 시 유지
+    assert len(_fpc(ps)) == 2
+
+
+def test_filter_close_ts_upper_only_excludes_unparseable():
+    ps = [_types.SimpleNamespace(close_ts="2026-07-14T00:00:00+00:00"),
+          _types.SimpleNamespace(close_ts="")]  # 필터 활성 → 파싱불가 보수 제외
+    out = _fpc(ps, max_ts="2026-07-20T00:00:00+00:00")
+    assert [p.close_ts for p in out] == ["2026-07-14T00:00:00+00:00"]

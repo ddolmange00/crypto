@@ -15,9 +15,14 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import re
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Tuple
+
+from trade.infra.common.time_utils import KST as _KST
 
 from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
 
@@ -108,7 +113,34 @@ def _derive_recommendations(engine_cells: dict, attribution: dict) -> List[Recom
     return recs
 
 
-def build_weekly_review(trades: List[dict], decisions: List[dict]) -> WeeklyReview:
+def _iso_week_bounds(week_label: str) -> Optional[Tuple[str, str]]:
+    """'YYYY-Www' (ISO 8601 주 라벨) → (월요일 00:00 KST, 다음 월요일 00:00 KST) ISO 문자열.
+
+    파싱 불가(빈값·비표준 라벨)면 None → 호출부가 rolling lookback 으로 폴백.
+    반개구간 [월, 다음월) 로 filter_positions_by_close_ts(max_ts 배타)와 정합.
+    **KST 프레임**: 라벨은 week_label(now_kst()) 로 KST-ISO주에서 형성되고 trade ts 도 KST(+09:00)
+    라 경계를 KST 월요일로 잡아야 ±9h smearing·미래하한(구 UTC 프레임 버그)이 없다. close_ts 는
+    tz-aware 비교라 저장 tz 무관 정확."""
+    m = re.fullmatch(r"\s*(\d{4})-W(\d{2})\s*", week_label or "")
+    if not m:
+        return None
+    try:
+        mon = datetime.strptime(
+            f"{m.group(1)}-W{m.group(2)}-1", "%G-W%V-%u"
+        ).replace(tzinfo=_KST)
+    except ValueError:
+        return None
+    return mon.isoformat(), (mon + timedelta(days=7)).isoformat()
+
+
+def build_weekly_review(
+    trades: List[dict],
+    decisions: List[dict],
+    *,
+    lookback_days: int = 0,
+    min_ts: str = "",
+    max_ts: str = "",
+) -> WeeklyReview:
     from trade.learn.attribution import attribution_report
     from trade.learn.position_reconstructor import clean_stats_by_cell, build_learning_positions
     from trade.learn.confidence_calibration import build_opener_decision_ids
@@ -116,8 +148,11 @@ def build_weekly_review(trades: List[dict], decisions: List[dict]) -> WeeklyRevi
 
     # 학습 SSOT(IMP-347/337/372): fill-artifact guard 경유 — bare reconstruct 가 우회하던
     # entry-stale fake-win·fill-divergence 오염을 attribution·conviction·engine_net_r 입력에서 차단.
+    # 시간창(lookback_days / [min_ts, max_ts)): 누적 전체가 아니라 주간 코호트만 집계 —
+    # 페어링은 전체 trade 로 하고 close_ts 로 position 을 슬라이스(open/close 페어 무손상·lookahead 없음).
     positions = build_learning_positions(
         trades, venue=resolve_learning_venue(PROJECT_ENV_PATH), apply_fill_guard=True,
+        lookback_days=lookback_days, min_ts=min_ts, max_ts=max_ts,
     )
     cells = clean_stats_by_cell(positions, by_regime=False)
     attribution = attribution_report(
@@ -162,9 +197,14 @@ def run_weekly_review(
     decisions_path: Optional[str] = None,
     trades_path: Optional[str] = None,
     week_label: str = "",
+    lookback_days: Optional[int] = None,
     save: bool = False,
 ) -> dict:
-    """표준 파일 로드 → 주간 소견 build → (옵션) markdown 저장. Returns {review, markdown, saved_path}."""
+    """표준 파일 로드 → 주간 소견 build → (옵션) markdown 저장. Returns {review, markdown, saved_path}.
+
+    시간창(누적 오염 봉합): week_label 이 ISO 주(YYYY-Www)면 그 주 [월, 다음월) 로 정확 windowing,
+    아니면 rolling lookback(기본 7일 · CRYPTO_WEEKLY_REVIEW_LOOKBACK_DAYS 로 override)로 폴백.
+    구 거동(누적 전체)은 lookback_days=0 + 비-ISO 라벨로 명시 요청 시에만."""
     dpath = Path(decisions_path or Settings.entry_decisions_path)  # 경로 SSOT (byte-id)
     tpath = Path(trades_path or Settings.trade_log_path)  # 경로 SSOT (byte-id)
 
@@ -181,7 +221,18 @@ def run_weekly_review(
     from trade.learn.trade_log_reader import load_raw_trades
     trades = load_raw_trades(tpath)
 
-    review = build_weekly_review(trades, decisions)
+    # 시간창 결정: ISO 주 라벨이면 정확 [월, 다음월), 아니면 rolling lookback 폴백.
+    _bounds = _iso_week_bounds(week_label)
+    if _bounds is not None:
+        _min_ts, _max_ts, _lookback = _bounds[0], _bounds[1], 0
+    else:
+        _min_ts, _max_ts = "", ""
+        if lookback_days is None:
+            lookback_days = int(os.getenv("CRYPTO_WEEKLY_REVIEW_LOOKBACK_DAYS", "7") or 7)
+        _lookback = max(0, lookback_days)
+    review = build_weekly_review(
+        trades, decisions, lookback_days=_lookback, min_ts=_min_ts, max_ts=_max_ts,
+    )
     md = format_markdown(review, week_label=week_label)
 
     # IMP-300 (A): P4 카운터팩추얼(동적관리 가치) review-only 섹션 부착.

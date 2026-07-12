@@ -20,7 +20,7 @@ import json
 import logging
 import os
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
 
@@ -145,7 +145,10 @@ def tick(
             logger.warning("[self_evo_scheduler] daily cycle fail: %s", exc)
     if should_run_weekly(now, state, target_weekday=weekly_target_weekday(), target_hour=weekly_target_hour()):
         try:
-            wl = week_label(now)
+            # 직전 **완료** 주 리뷰(주간 windowing 정합, 2026-07-13): 게이트는 주 시작(월 01:00)에
+            # 발화하므로 week_label(now)=방금 시작된 현재 주 → windowing 시 빈 성적표. now-7d 로
+            # 완결된 지난 주 라벨을 넘겨 그 주 코호트가 완전 집계되게 한다.
+            wl = week_label(now - timedelta(days=7))
             summary = run_weekly(wl)
             state.last_weekly_label = wl
             ran.append(("weekly", summary))

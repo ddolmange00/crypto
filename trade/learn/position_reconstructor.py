@@ -771,13 +771,15 @@ def filter_positions_by_close_ts(
     *,
     lookback_days: int = 0,
     min_ts: str = "",
+    max_ts: str = "",
     now: Optional[datetime] = None,
 ) -> List[CleanPosition]:
-    """close_ts 기준 시간창 필터 (순수·env 미참조). 둘 다 미설정(0/"")이면 원본 그대로.
+    """close_ts 기준 시간창 필터 (순수·env 미참조). 전부 미설정(0/"")이면 원본 그대로.
 
     각 소비자(self_evolution=CRYPTO_EVOLVE_*; 구 Kelly R-history 소비자는 E6/L-C 로 은퇴)가 자신의
     env 로 파라미터를 주입한다 → window 로직은 단일 소스, env 결합은 소비자별 분리(Codex 권고).
-    cutoff = max(now-lookback, min_ts). 파싱 불가 close_ts 는 필터 활성 시 보수적으로 제외."""
+    반개구간 [cutoff, max_ts): cutoff = max(now-lookback, min_ts) 하한, max_ts 상한(**배타** —
+    주간 코호트가 [월, 다음월) 로 겹치지 않게). 파싱 불가 close_ts 는 필터 활성 시 보수적으로 제외."""
     cutoffs = []
     if lookback_days and lookback_days > 0:
         base = now if now is not None else datetime.now(timezone.utc)
@@ -786,14 +788,20 @@ def filter_positions_by_close_ts(
         dt = _parse_close_ts(min_ts)
         if dt is not None:
             cutoffs.append(dt)
-    if not cutoffs:
+    upper = _parse_close_ts(max_ts) if max_ts else None
+    if not cutoffs and upper is None:
         return list(positions)
-    cutoff = max(cutoffs)
+    cutoff = max(cutoffs) if cutoffs else None
     out = []
     for p in positions:
         dt = _parse_close_ts(getattr(p, "close_ts", "") or "")
-        if dt is not None and dt >= cutoff:
-            out.append(p)
+        if dt is None:
+            continue  # 필터 활성 시 파싱 불가 close_ts 보수적 제외
+        if cutoff is not None and dt < cutoff:
+            continue
+        if upper is not None and dt >= upper:  # 배타 상한
+            continue
+        out.append(p)
     return out
 
 
@@ -803,6 +811,7 @@ def build_learning_positions(
     venue: Optional[str] = None,
     lookback_days: int = 0,
     min_ts: str = "",
+    max_ts: str = "",
     require_trade_style: bool = False,
     apply_fill_guard: bool = True,
     now: Optional[datetime] = None,
@@ -818,7 +827,7 @@ def build_learning_positions(
     급감 가능, 소비자 판단)."""
     positions = list(reconstruct_positions(trades, venue=venue).positions)
     positions = filter_positions_by_close_ts(
-        positions, lookback_days=lookback_days, min_ts=min_ts, now=now,
+        positions, lookback_days=lookback_days, min_ts=min_ts, max_ts=max_ts, now=now,
     )
     if require_trade_style:
         openers = {
