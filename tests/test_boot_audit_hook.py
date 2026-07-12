@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from engine.learn.review.boot_audit_hook import run_boot_audit
+from trade.learn.boot_audit_hook import run_boot_audit
 
 
 def _write_json(path: Path, payload):
@@ -173,7 +173,7 @@ def test_boot_audit_no_notifier_logs_only(tmp_path, caplog):
             }
         }
     })
-    with caplog.at_level(logging.WARNING, logger="engine.learn.review.boot_audit_hook"):
+    with caplog.at_level(logging.WARNING, logger="trade.learn.boot_audit_hook"):
         result = run_boot_audit(
             enabled_override=True,
             log_path=log,

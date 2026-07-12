@@ -631,7 +631,7 @@ class TestLiquidationRecoverSignalEngine:
         engine = LiquidationRecoverSignalEngine(liq_threshold=200_000.0)
         with patch("trade.strategy.engines.liquidation_recover.analyze_snapshot",
                    return_value=self._clean_block_analysis(block_long=True)), \
-             patch("engine.learn.review.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
+             patch("trade.learn.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
              patch.dict("os.environ", {"CRYPTO_REVERSAL_BEAR_BYPASS_SHADOW": "1"}):
             signal = engine.evaluate(self._liq_long_snap())
         assert signal is None                        # long 실발화 X
@@ -642,7 +642,7 @@ class TestLiquidationRecoverSignalEngine:
         engine = LiquidationRecoverSignalEngine(liq_threshold=200_000.0)
         with patch("trade.strategy.engines.liquidation_recover.analyze_snapshot",
                    return_value=self._clean_block_analysis(block_long=True, vol_block=True)), \
-             patch("engine.learn.review.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
+             patch("trade.learn.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
              patch.dict("os.environ", {"CRYPTO_REVERSAL_BEAR_BYPASS_SHADOW": "1"}):
             signal = engine.evaluate(self._liq_long_snap())
         assert signal is None and rec.call_count == 0
@@ -652,7 +652,7 @@ class TestLiquidationRecoverSignalEngine:
         engine = LiquidationRecoverSignalEngine(liq_threshold=200_000.0)
         with patch("trade.strategy.engines.liquidation_recover.analyze_snapshot",
                    return_value=self._clean_block_analysis(block_long=False)), \
-             patch("engine.learn.review.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
+             patch("trade.learn.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
              patch.dict("os.environ", {"CRYPTO_REVERSAL_BEAR_BYPASS_SHADOW": "1"}):
             signal = engine.evaluate(self._liq_long_snap())
         assert signal is not None and signal.side == "long" and rec.call_count == 0

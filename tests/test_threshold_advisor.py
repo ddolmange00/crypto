@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
-from engine.learn.ai_native import threshold_advisor as ta
+from trade.learn.feedback import threshold_advisor as ta
 
 
 def test_collect_gate_stats_parses_block_lines(tmp_path, monkeypatch):

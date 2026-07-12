@@ -27,10 +27,10 @@ def _build_pnl_summary(broker, trade_logger) -> str:
     직접 PnL 계산 금지(IMP-229). 실패해도 /status 가 깨지지 않게 fail-soft("" 반환).
     """
     try:
-        from engine.learn.review.position_reconstructor import (
+        from trade.learn.position_reconstructor import (
             clean_stats, reconstruct_positions,
         )
-        from engine.learn.review.ledger_venue import resolve_active_venue
+        from trade.learn.ledger_venue import resolve_active_venue
         from engine.time_utils import today_kst
 
         realized_today = 0.0

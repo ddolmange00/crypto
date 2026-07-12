@@ -43,7 +43,7 @@ _REQUIRED_KEYS = (
 
 def _load_trade_log() -> list[dict]:
     """trade_log.json 로드. 실패 시 빈 list. (R3: raw 읽기 SSOT 위임 — list-or-[].)"""
-    from engine.learn.review.trade_log_reader import load_raw_trades
+    from trade.learn.trade_log_reader import load_raw_trades
     return load_raw_trades(_TRADE_LOG)
 
 
@@ -90,7 +90,7 @@ def build_trade_pairs(limit: int = 50) -> list[dict]:
     data = _load_trade_log()
     if not data:
         return []
-    from engine.learn.review.position_reconstructor import reconstruct_positions
+    from trade.learn.position_reconstructor import reconstruct_positions
     positions = reconstruct_positions(data).positions
     # 최근 N건 (최종 청산 시각 기준)
     positions = sorted(positions, key=lambda p: str(getattr(p, "close_ts", "") or ""))[-limit:]

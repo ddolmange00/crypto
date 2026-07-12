@@ -21,13 +21,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
-from engine.learn.review.entry_decision_codec import decode_record  # noqa: E402  E: 슬림 context 복원
-from engine.learn.review.confidence_calibration import (  # noqa: E402
+from trade.learn.entry_decision_codec import decode_record  # noqa: E402  E: 슬림 context 복원
+from trade.learn.confidence_calibration import (  # noqa: E402
     build_opener_decision_ids,
     compute_auc,
     spearman,
 )
-from engine.learn.review.position_reconstructor import build_learning_positions  # noqa: E402
+from trade.learn.position_reconstructor import build_learning_positions  # noqa: E402
 
 
 def _agree(bases, side):
@@ -65,7 +65,7 @@ ESTIMATORS = {
 
 
 def main() -> int:
-    from engine.learn.review.trade_log_reader import load_raw_trades
+    from trade.learn.trade_log_reader import load_raw_trades
     # R3: raw 읽기 SSOT(list-or-[] fail-soft, dead dict-wrap 제거 + 부재시 crash→[]).
     trades = load_raw_trades(str(Settings.trade_log_path))
     decs = []

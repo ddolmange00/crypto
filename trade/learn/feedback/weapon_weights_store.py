@@ -58,7 +58,7 @@ def _clamp(v: float, lo: float, hi: float) -> float:
 
 def _weight_bounds() -> tuple[float, float]:
     """floor/ceil — 학습기와 동일 SSOT (env). lazy import 로 순환참조 회피."""
-    from engine.learn.ai_native.self_evolution import evolve_weight_ceil, evolve_weight_floor
+    from trade.learn.feedback.self_evolution import evolve_weight_ceil, evolve_weight_floor
     return evolve_weight_floor(), evolve_weight_ceil()
 
 
@@ -215,7 +215,7 @@ def boost_signals_with_weights(candidates: list, tier_for: Any, weights: dict) -
     """
     if not candidates or not weights:
         return candidates
-    from engine.learn.ai_native.weighted_aggregator import apply_to_candidates
+    from trade.learn.feedback.weighted_aggregator import apply_to_candidates
     ctx = _build_learned_context(weights)
     return apply_to_candidates(candidates, ctx, tier_for)
 

@@ -34,7 +34,7 @@ SCOPE_RULES: Sequence[ScopeRule] = (
     ScopeRule("execution", ("engine/execute/execution/",), suffixes=(".py",)),
     ScopeRule("llm", ("engine/learn/ai_native/",), suffixes=(".py",)),
     ScopeRule("scanner", ("engine/observe/scanner/", "engine/infra/ws/"), suffixes=(".py",)),
-    ScopeRule("review", ("engine/learn/review/",), suffixes=(".py",)),
+    ScopeRule("review", ("trade/learn/",), suffixes=(".py",)),
     ScopeRule("config", ("config/",), suffixes=(".py", ".json", ".yaml", ".yml")),
     ScopeRule("runtime", (), exact=("bot.py", "main.py")),
     ScopeRule("backtest", ("engine/infra/backtest/",), exact=("backtest.py",), suffixes=(".py",)),

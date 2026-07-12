@@ -719,7 +719,7 @@ def test_evaluate_position_uses_injected_current_price(monkeypatch):
 def test_build_review_request_injects_recent_response_history(monkeypatch):
     """_build_review_request 가 response_log 직전 대응을 history 슬롯에 최근순 주입 +
     plumbing(symbol/pair_id/decision_id/details)·None 키 드롭."""
-    import engine.learn.review.response_log as rl
+    import trade.learn.response_log as rl
     monkeypatch.setenv("CRYPTO_RESPONSE_LOG_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_AINC_HISTORY_LIMIT", "3")
     # 직전 대응 2건(BTCUSDT LONG) — TIGHTEN_SL 먼저(오래됨), PARTIAL_EXIT 나중(최근)
@@ -754,7 +754,7 @@ def test_build_review_request_injects_recent_response_history(monkeypatch):
 
 def test_build_review_request_history_limit_zero_rolls_back(monkeypatch):
     """CRYPTO_AINC_HISTORY_LIMIT=0 → history=[] (byte-identical 롤백, 기존 동작)."""
-    import engine.learn.review.response_log as rl
+    import trade.learn.response_log as rl
     monkeypatch.setenv("CRYPTO_RESPONSE_LOG_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_AINC_HISTORY_LIMIT", "0")
     rl.record_response(source="static", symbol="BTCUSDT", side="LONG", action="HOLD")

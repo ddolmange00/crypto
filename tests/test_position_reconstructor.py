@@ -4,7 +4,7 @@
 """
 from __future__ import annotations
 
-from engine.learn.review.position_reconstructor import (
+from trade.learn.position_reconstructor import (
     clean_stats,
     clean_stats_by_cell,
     reconstruct_positions,
@@ -227,7 +227,7 @@ def test_external_close_estimate_quarantined_from_learning(monkeypatch):
     """ghost-drop S1 (Codex E-S1): 미검증 추정 외부청산(EXTERNAL_CLOSE_ESTIMATE)은 학습 코호트에서
     격리, 검증청산(EXTERNAL_CLOSE/userTrades)은 실데이터라 유지."""
     monkeypatch.setenv("CRYPTO_EXTERNAL_CLOSE_ESTIMATE_QUARANTINE_ENABLED", "1")
-    from engine.learn.review.position_reconstructor import apply_fill_artifact_guard
+    from trade.learn.position_reconstructor import apply_fill_artifact_guard
     # 추정 청산 — favorable mark 가짜 win(110 > entry 100)
     O1 = _open("o1", pair_id="c1")
     C1 = _close("c1", "o1", price=110.0)
@@ -250,7 +250,7 @@ def test_external_close_estimate_quarantined_from_learning(monkeypatch):
 def test_external_close_estimate_guard_off_keeps_all(monkeypatch):
     """롤백 플래그 OFF → 추정 외부청산도 학습 유지(byte-identical 기존 동작)."""
     monkeypatch.setenv("CRYPTO_EXTERNAL_CLOSE_ESTIMATE_QUARANTINE_ENABLED", "0")
-    from engine.learn.review.position_reconstructor import apply_fill_artifact_guard
+    from trade.learn.position_reconstructor import apply_fill_artifact_guard
     O1 = _open("o1", pair_id="c1")
     C1 = _close("c1", "o1", price=110.0)
     C1["exit_reason"] = "EXTERNAL_CLOSE_ESTIMATE"

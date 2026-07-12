@@ -131,7 +131,7 @@ def test_s5_learning_attribution_partitions_by_trade_style():
     Codex 적대검증 UPHELD: EngineProfile.tf 는 evidence-independence(measurement-TF dedup) 전용,
     학습 귀속은 data_rollup 이 r['trade_style'] 로 키잉. 회귀(누가 정적 tf 로 바꾸면) 가드.
     """
-    from engine.learn.review.data_rollup import aggregate_entry_decisions
+    from trade.learn.data_rollup import aggregate_entry_decisions
     rows = [
         {"chosen_engine": "TrendPullback", "regime": "on", "trade_style": "scalp", "side": "long",
          "conviction": 0.5, "n_bases": 2},
@@ -165,7 +165,7 @@ def _closed_pair(oid, signal, style, *, entry, sl, exit_price, qty=1.0, ts):
 
 def test_s5_clean_position_carries_trade_style():
     """reconstruct 가 opener.trade_style 를 CleanPosition.trade_style 로 carry(미계측→"")."""
-    from engine.learn.review.position_reconstructor import reconstruct_positions
+    from trade.learn.position_reconstructor import reconstruct_positions
     trades = _closed_pair("a", "ENG", "swing", entry=100.0, sl=95.0, exit_price=110.0, ts="2026-06-22T01:00:00+00:00")
     # 레거시(trade_style 키 부재) opener 는 ""
     legacy = _closed_pair("b", "ENG", "scalp", entry=100.0, sl=95.0, exit_price=110.0, ts="2026-06-22T02:00:00+00:00")
@@ -178,7 +178,7 @@ def test_s5_clean_position_carries_trade_style():
 
 def test_s5_kelly_history_style_cell_when_sufficient():
     """(engine, style) cell 이 min_sample 이상이면 style-cell R 만 반환(혼합 pool 아님)."""
-    from engine.learn.review.trade_logger import _r_history_from_positions
+    from trade.learn.trade_logger import _r_history_from_positions
     from trade.entry.kelly_sizing import kelly_min_sample
     n = kelly_min_sample()
     trades = []
@@ -195,7 +195,7 @@ def test_s5_kelly_history_style_cell_when_sufficient():
 
 def test_s5_kelly_history_falls_back_to_pool_when_cell_sparse():
     """style-cell < min_sample → engine-pool 폴백(표본 starve 회피). pool=양/음 혼합."""
-    from engine.learn.review.trade_logger import _r_history_from_positions
+    from trade.learn.trade_logger import _r_history_from_positions
     from trade.entry.kelly_sizing import kelly_min_sample
     n = kelly_min_sample()
     trades = []
@@ -212,7 +212,7 @@ def test_s5_kelly_history_falls_back_to_pool_when_cell_sparse():
 
 def test_s5_kelly_history_none_style_byte_identical():
     """trade_style=None → 기존 engine-pool 과 동일(순수 additive — 회귀 없음)."""
-    from engine.learn.review.trade_logger import _r_history_from_positions
+    from trade.learn.trade_logger import _r_history_from_positions
     from trade.entry.kelly_sizing import kelly_min_sample
     n = kelly_min_sample()
     trades = []
@@ -234,7 +234,7 @@ def test_s5_kelly_history_style_filter_before_limit():
     최신 N 거래는 다른 style(scalp loss)이지만 target style cell(swing)이 충분 → swing-only
     반환. 만약 limit 을 먼저 적용했다면 최신 scalp 만 남아 style cell=빈 → engine-pool 퇴행.
     """
-    from engine.learn.review.trade_logger import _r_history_from_positions
+    from trade.learn.trade_logger import _r_history_from_positions
     from trade.entry.kelly_sizing import kelly_min_sample
     n = kelly_min_sample()
     trades = []
@@ -250,7 +250,7 @@ def test_s5_kelly_history_style_filter_before_limit():
 
 def test_s5_kelly_history_enum_trade_style_matches():
     """Codex S2 회귀가드: enum trade_style(str=='TradeStyle.X')도 .value 추출로 cell 매칭."""
-    from engine.learn.review.trade_logger import _r_history_from_positions
+    from trade.learn.trade_logger import _r_history_from_positions
     from engine.execute.execution.base import TradeStyle
     from trade.entry.kelly_sizing import kelly_min_sample
     assert str(TradeStyle.SWING) == "TradeStyle.SWING"  # naive .lower() 면 'swing' cell 불일치

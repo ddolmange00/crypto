@@ -95,7 +95,7 @@ def test_deserialize_new_disk_dict_restores_entry_score():
 
 def test_trade_logger_stamps_entry_score_on_opener_and_close(tmp_path, monkeypatch):
     """opener·close 레코드 둘 다 entry_score 신규 키 스탬프."""
-    from engine.learn.review import trade_logger as tl
+    from trade.learn import trade_logger as tl
     _log = str(tmp_path / "trade_log.json")
     monkeypatch.setattr(tl, "_LOG_PATH", _log, raising=False)
 
@@ -119,7 +119,7 @@ def test_trade_logger_stamps_entry_score_on_opener_and_close(tmp_path, monkeypat
 
 def test_trade_logger_stamps_zero_entry_score(tmp_path, monkeypatch):
     """entry_score=0(미채점/레거시 복원)도 유효 데이터 → 명시 기록(키 부재 ≠ 0)."""
-    from engine.learn.review import trade_logger as tl
+    from trade.learn import trade_logger as tl
     _log = str(tmp_path / "trade_log.json")
     monkeypatch.setattr(tl, "_LOG_PATH", _log, raising=False)
 
@@ -133,7 +133,7 @@ def test_trade_logger_stamps_zero_entry_score(tmp_path, monkeypatch):
 
 def test_trade_logger_backward_compat_no_entry_score(tmp_path, monkeypatch):
     """entry_score 미전달(None) 시 신규 키 미스탬프(하위호환 — 기존 레코드 형태 불변)."""
-    from engine.learn.review import trade_logger as tl
+    from trade.learn import trade_logger as tl
     _log = str(tmp_path / "trade_log.json")
     monkeypatch.setattr(tl, "_LOG_PATH", _log, raising=False)
 
@@ -149,7 +149,7 @@ def test_trade_logger_backward_compat_no_entry_score(tmp_path, monkeypatch):
 
 def test_tradelogger_class_method_stamps_entry_score(tmp_path):
     """TradeLogger.log_trade(클래스 메서드)도 entry_score 스탬프(모듈 함수와 동일 경로 커버)."""
-    from engine.learn.review.trade_logger import TradeLogger
+    from trade.learn.trade_logger import TradeLogger
     logger = TradeLogger(log_path=tmp_path / "trade_log.json")
     logger.log_trade(
         symbol="BTCUSDT", side="SELL", direction="LONG", qty=1.0, price=66000.0,

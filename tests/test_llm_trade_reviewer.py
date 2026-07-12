@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
-from engine.learn.review import llm_trade_reviewer as ltr
+from trade.learn import llm_trade_reviewer as ltr
 
 
 def _write_trade_log(tmp_path: Path) -> Path:

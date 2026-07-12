@@ -17,7 +17,7 @@ from engine.observe.regime.regime_cell import (
     regime_tag_enabled,
     tag_regime,
 )
-from engine.learn.review.trade_logger import TradeLogger
+from trade.learn.trade_logger import TradeLogger
 
 
 # ─────────────────────────────────────────────────────────────────────────────

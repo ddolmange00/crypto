@@ -50,7 +50,7 @@ def record_reversal_bypass_would_fire(
     if not reversal_bypass_shadow_enabled():
         return None
     try:
-        from engine.learn.review.shadow_runner import log_blocked_opportunity
+        from trade.learn.shadow_runner import log_blocked_opportunity
 
         symbol = str(getattr(snapshot, "symbol", "") or "")
         side = str(getattr(signal, "side", "long") or "long")

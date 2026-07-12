@@ -2,7 +2,7 @@
 
 핀: Spearman 정확성(완전+1/-1/무상관~0/tie)·verdict 경계·categorical spread. 순수 수학.
 """
-from engine.learn.review.feature_ic import categorical_net_r, ic_verdict, spearman_ic
+from trade.learn.feature_ic import categorical_net_r, ic_verdict, spearman_ic
 
 
 # ── Spearman: 완전 단조 증가 → +1 ──

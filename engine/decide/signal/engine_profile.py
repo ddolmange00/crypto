@@ -1505,7 +1505,7 @@ def log_entry_decision(decision: EntryDecision, *, path: Optional[Path] = None) 
     try:
         rec = decision.to_dict()
         try:
-            from engine.learn.review.entry_decision_codec import encode_record
+            from trade.learn.entry_decision_codec import encode_record
             rec = encode_record(rec)
         except Exception:  # noqa: BLE001 — 인코딩 실패는 raw 기록으로 폴백(데이터 손실 0)
             pass

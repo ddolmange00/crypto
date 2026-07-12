@@ -416,7 +416,7 @@ def _load_paired_trade_log(paired_log: Path, *, venue: Optional[str] = None) -> 
     if not isinstance(data, list):
         return {}
     if venue is not None:
-        from engine.learn.review.ledger_venue import filter_trades_by_venue
+        from trade.learn.ledger_venue import filter_trades_by_venue
         data = filter_trades_by_venue(data, venue)
     return {r["id"]: r for r in data if isinstance(r, dict) and "id" in r}
 
@@ -951,8 +951,8 @@ def load_crypto_data(
     daily_count_full: Optional[dict] = None
     curve_transition_date: Optional[str] = None  # testnet→paper 경계(첫 paper 청산 KST 날짜) — V3 마커용
     try:
-        from engine.learn.review.position_reconstructor import reconstruct_positions
-        from engine.learn.review.ledger_venue import resolve_active_venue, filter_trades_by_venue
+        from trade.learn.position_reconstructor import reconstruct_positions
+        from trade.learn.ledger_venue import resolve_active_venue, filter_trades_by_venue
         _raw_all = (
             json.loads(paths.paired_log.read_text(encoding="utf-8"))
             if paths.paired_log.exists() else []
@@ -1066,7 +1066,7 @@ def load_crypto_data(
     # 별개로 "발전 중인가"를 본다. net-R 은 reconstructor SSOT, BTC 는 best-effort(없으면 생략).
     # IMP-355: TWR/underwater 는 series_viz(연속) 에서 파생 → 곡선 연속화 시 성장 패널도 자동 연속.
     # rolling net-R 은 recon_positions(paper-clean) 그대로 — 오염 testnet net-R 미혼입(IMP-354).
-    from engine.learn.review.growth_metrics import build_growth
+    from trade.learn.growth_metrics import build_growth
     btc_closes = _fetch_btc_daily_closes(series_viz, enabled=fetch_balance)
     growth = build_growth(series_viz, starting_balance, recon_positions or [], btc_closes_by_date=btc_closes)
 
@@ -1074,8 +1074,8 @@ def load_crypto_data(
     # 새 entry plugin 포함 플래그(분리형)는 epoch 안 끊음. 완전한 목록은 trade.strategy.registry 의
     # _CRYPTO_ENTRY_PLUGIN_FLAGS 가 SSOT다. bot.py 쪽 추가분을 여기서 다시 하드코딩하지 않는다.
     # 미인식 엔진은 epoch 절단되되 unclassified_flags 로 노출 → owner 가 재분류(안전망).
-    from engine.learn.review.epoch_metrics import build_epochs
-    from engine.learn.review.version_log import load_version_log
+    from trade.learn.epoch_metrics import build_epochs
+    from trade.learn.version_log import load_version_log
     _engine_enable_flags = tuple(flag for flag, _cls in _CRYPTO_ENTRY_PLUGIN_FLAGS)
     epochs = build_epochs(
         recon_positions or [], load_version_log(),
@@ -1959,7 +1959,7 @@ def build_pnl_summary(
     # reconstructor 가 빈 결과면(합성 레코드/실패) legacy _closed_trades fallback (무회귀).
     positions = None
     try:
-        from engine.learn.review.position_reconstructor import reconstruct_positions
+        from trade.learn.position_reconstructor import reconstruct_positions
         positions = reconstruct_positions(trade_log or []).positions
     except Exception:  # noqa: BLE001
         positions = None
@@ -2034,7 +2034,7 @@ def build_engine_stats(trade_log: List[dict]) -> Tuple[EngineStat, ...]:
     agg: Dict[str, Dict[str, Any]] = {}
     positions = None
     try:
-        from engine.learn.review.position_reconstructor import reconstruct_positions
+        from trade.learn.position_reconstructor import reconstruct_positions
         positions = reconstruct_positions(trade_log or []).positions
     except Exception:  # noqa: BLE001
         positions = None
@@ -2351,7 +2351,7 @@ def _build_system_diagnostics(
     if not isinstance(trade_log, list):
         trade_log = []
     # IMP-354: active venue 만(paper 활성 시 pnl/engine-stats/closed net-R 에 과거 binance_virtual 미혼입).
-    from engine.learn.review.ledger_venue import resolve_active_venue, filter_trades_by_venue
+    from trade.learn.ledger_venue import resolve_active_venue, filter_trades_by_venue
     trade_log = filter_trades_by_venue(trade_log, resolve_active_venue(dd.parent / ".env"))
     journal = _tail_jsonl(dd / "ledger" / "trade_journal.jsonl", journal_tail)
     shadow = _tail_jsonl(dd / "learning" / "shadow_trades.jsonl", shadow_tail)
@@ -2397,7 +2397,7 @@ def _build_system_diagnostics(
         window_desc=f"journal tail {journal_tail} / shadow tail {shadow_tail}",
     )
     # IMP-337: fill↔trigger 괴리 임계 재보정 표본 도달 알림용 (measured close 행 수 vs 재보정 임계).
-    from engine.learn.review.position_reconstructor import (
+    from trade.learn.position_reconstructor import (
         count_measured_fill_divergence_rows,
         fill_divergence_recalib_min_samples,
     )
@@ -2418,7 +2418,7 @@ def build_chart_markers(paths: CryptoPaths, *, per_symbol_cap: int = 250) -> Dic
     {SYMBOL: [{ts, role(entry/exit), direction(LONG/SHORT), price, signal, note}]}.
     IMP-354: active venue 마커만(paper 활성 시 과거 binance_virtual 마커 제외).
     """
-    from engine.learn.review.ledger_venue import resolve_active_venue
+    from trade.learn.ledger_venue import resolve_active_venue
     paired = _load_paired_trade_log(paths.paired_log, venue=resolve_active_venue(paths.env_path))
     out: Dict[str, list] = {}
     for rec in paired.values():
@@ -2456,7 +2456,7 @@ def build_changelog(paths: CryptoPaths, *, recent: int = 50) -> Dict[str, Any]:
     renderer 가 성장차트 하단 ▲ 마커(배포 시점) + 변경일지 표 + build_id 별 진입수 표시.
     Phase 2 (project-pnl-attribution-overhaul). epoch 구간 비교는 Phase 4 별도.
     """
-    from engine.learn.review.version_log import current_build_id, load_version_log
+    from trade.learn.version_log import current_build_id, load_version_log
 
     entries = load_version_log()
     # build_id 별 진입(opener) 수 — open+close 양쪽이 stamp 되므로 opener 만 세어 중복 차단.
@@ -2761,7 +2761,7 @@ def build_observe_panel(data_dir: str = "data", tail: int = 800,
         lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()[-tail:]
     except OSError:
         return empty
-    from engine.learn.review.entry_decision_codec import decode_record  # E: 슬림 context 복원
+    from trade.learn.entry_decision_codec import decode_record  # E: 슬림 context 복원
     rows = []
     for ln in lines:
         try:

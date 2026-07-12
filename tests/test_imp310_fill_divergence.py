@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from engine.learn.review.trade_logger import TradeLogger, compute_fill_vs_trigger_bps
+from trade.learn.trade_logger import TradeLogger, compute_fill_vs_trigger_bps
 
 
 # ── helper ────────────────────────────────────────────────────────────────────

@@ -19,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
-from engine.learn.review.engine_health import compute_engine_health  # noqa: E402
+from trade.learn.engine_health import compute_engine_health  # noqa: E402
 
 
 def main(argv=None):

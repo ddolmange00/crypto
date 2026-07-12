@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
-from engine.learn.review.entry_decision_codec import decode_record  # noqa: E402  E: 슬림 context 복원
+from trade.learn.entry_decision_codec import decode_record  # noqa: E402  E: 슬림 context 복원
 ENTRY_DECISIONS = Settings.entry_decisions_path
 
 
@@ -62,14 +62,14 @@ def _load(path: Path):
 
 def _netr_by_decision(venue: str):
     try:
-        from engine.learn.review.position_reconstructor import build_learning_positions
+        from trade.learn.position_reconstructor import build_learning_positions
     except ImportError:
         return {}
     tl = Settings.trade_log_path
     if not tl.exists():
         return {}
     try:
-        from engine.learn.review.trade_log_reader import load_raw_trades
+        from trade.learn.trade_log_reader import load_raw_trades
         raw = load_raw_trades(tl)
         trades = raw if isinstance(raw, list) else raw.get("trades", [])
     except (OSError, json.JSONDecodeError):

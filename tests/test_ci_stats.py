@@ -1,7 +1,7 @@
 """공용 CI 통계(ci_stats) 단위 테스트."""
 from __future__ import annotations
 
-from engine.learn.review.ci_stats import ci_z_bonferroni, mean_ci, norm_ppf
+from trade.learn.ci_stats import ci_z_bonferroni, mean_ci, norm_ppf
 
 
 def test_norm_ppf_known():

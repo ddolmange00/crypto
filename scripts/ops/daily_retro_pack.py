@@ -36,10 +36,10 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine.learn.review.position_reconstructor import reconstruct_positions  # noqa: E402
-from engine.learn.review.archive_jsonl import load_jsonl_with_archives  # noqa: E402
+from trade.learn.position_reconstructor import reconstruct_positions  # noqa: E402
+from trade.learn.archive_jsonl import load_jsonl_with_archives  # noqa: E402
 from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
-from engine.learn.review.entry_decision_codec import decode_record  # noqa: E402  E: 슬림 context 복원
+from trade.learn.entry_decision_codec import decode_record  # noqa: E402  E: 슬림 context 복원
 
 KST = timezone(timedelta(hours=9))
 TRADE_LOG = Settings.trade_log_path

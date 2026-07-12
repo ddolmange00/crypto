@@ -808,8 +808,8 @@ class BinanceFuturesVirtualBroker(Broker):
             # 거래소에 없는 종목 = 외부 청산 후보. 기본은 advisory-only이며
             # 별도 수동 승인 토큰 없이는 trade_log close 기록을 쓰지 않는다.
             try:
-                from engine.learn.review.orphan_closer import auto_close_orphans, is_enabled
-                from engine.learn.review import trade_logger as _tl_module
+                from trade.learn.orphan_closer import auto_close_orphans, is_enabled
+                from trade.learn import trade_logger as _tl_module
                 if is_enabled():
                     active_symbols = set(self._positions.keys())
                     auto_close_orphans(

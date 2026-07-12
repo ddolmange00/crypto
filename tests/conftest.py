@@ -61,7 +61,7 @@ def _isolate_ev_pwin_source(monkeypatch, tmp_path):
     kill_switch 격리와 동일 위생). test_engine_health 는 trades= 명시 주입, test_win_prior 는
     compute_engine_health 스텁이라 무영향."""
     import trade.entry.win_prior as _wp
-    import engine.learn.review.engine_health as _eh
+    import trade.learn.engine_health as _eh
     monkeypatch.setattr(_eh, "_TRADE_LOG", tmp_path / "trade_log_isolated.json")
     _wp._PWIN_CACHE.clear()
     yield
@@ -88,9 +88,9 @@ def _isolate_ai_native_persistent_logs(monkeypatch, tmp_path):
     monkeypatch.setenv("CRYPTO_WEAPON_WEIGHTS_PATH", str(tmp_path / "weapon_weights.json"))
 
     # 모듈 상수 경로(env 미사용 writer) — 실재 확인된 속성만 패치.
-    import engine.learn.review.response_log as _response_log
+    import trade.learn.response_log as _response_log
     import engine.decide.signal.engine_profile as _engine_profile
-    import engine.learn.review.self_evolution_scheduler as _evo_scheduler
+    import trade.learn.feedback.self_evolution_scheduler as _evo_scheduler
     import engine.decide.signal.score_funnel as _score_funnel  # S4b funnel 텔레메트리 격리
     import trade.manage.position_monitor as _position_monitor  # L1(2026-07-08) early_loss_cut journal
 
@@ -179,7 +179,7 @@ def _isolate_divergence_baseline(monkeypatch, tmp_path):
     import engine.observe.analysis.divergence_baseline as _div_base
     _div_base.reset_default_provider()
     _div_base.reset_cvd_provider()
-    import engine.learn.review.a5_positioning_observe as _a5obs
+    import trade.learn.a5_positioning_observe as _a5obs
     _a5obs._last_would.clear()        # would-action 전이 dedup 상태 격리
     _a5obs._last_confluence.clear()   # §3 confluence 전이 dedup 격리
 

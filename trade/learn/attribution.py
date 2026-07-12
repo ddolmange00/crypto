@@ -255,9 +255,9 @@ def run_attribution(
     import json
     from pathlib import Path
 
-    from engine.learn.review.position_reconstructor import build_learning_positions
-    from engine.learn.review.confidence_calibration import build_opener_decision_ids
-    from engine.learn.review.ledger_venue import resolve_learning_venue, PROJECT_ENV_PATH
+    from trade.learn.position_reconstructor import build_learning_positions
+    from trade.learn.confidence_calibration import build_opener_decision_ids
+    from trade.learn.ledger_venue import resolve_learning_venue, PROJECT_ENV_PATH
     from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
 
     dpath = Path(decisions_path or Settings.entry_decisions_path)  # 경로 SSOT (byte-id)
@@ -275,7 +275,7 @@ def run_attribution(
 
     # R3 (2026-06-13): raw 읽기 SSOT 위임(byte-identical list-or-[]; build_learning_positions
     # 입력 trades 불변 — 학습경로 무영향, §6 Codex 확인).
-    from engine.learn.review.trade_log_reader import load_raw_trades
+    from trade.learn.trade_log_reader import load_raw_trades
     trades = load_raw_trades(tpath)
     # 학습 SSOT(IMP-347/337/372): venue 필터 + fill-artifact guard(entry-stale fake-win·
     # fill-divergence 제외) 경유 — bare reconstruct 가 우회하던 학습오염 차단(learning_loop §6).

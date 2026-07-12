@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
-from engine.learn.review.entry_decision_codec import decode_record  # noqa: E402  E: 슬림 context 복원
+from trade.learn.entry_decision_codec import decode_record  # noqa: E402  E: 슬림 context 복원
 ENTRY_DECISIONS = Settings.entry_decisions_path
 
 # 구 zone_score(현 trade/levels/cluster.py) ZoneFeatures.as_observe_dict 키(zf_ 접두 제거) — 과거 로그 스키마.
@@ -76,14 +76,14 @@ def _load(path: Path):
 def _netr_by_decision(venue: str):
     """decision_id → r_multiple_net (build_learning_positions SSOT). exit_depth/eligibility 와 동형."""
     try:
-        from engine.learn.review.position_reconstructor import build_learning_positions
+        from trade.learn.position_reconstructor import build_learning_positions
     except ImportError:
         return {}
     tl = Settings.trade_log_path
     if not tl.exists():
         return {}
     try:
-        from engine.learn.review.trade_log_reader import load_raw_trades
+        from trade.learn.trade_log_reader import load_raw_trades
         raw = load_raw_trades(tl)
         trades = raw if isinstance(raw, list) else raw.get("trades", [])
     except (OSError, json.JSONDecodeError):
@@ -104,7 +104,7 @@ def _netr_by_decision(venue: str):
 
 
 def analyze(path: Path = ENTRY_DECISIONS, venue: str = "paper", min_n: int = 20):
-    from engine.learn.review.feature_ic import spearman_ic, ic_verdict
+    from trade.learn.feature_ic import spearman_ic, ic_verdict
 
     rows = _load(path)
     netr = _netr_by_decision(venue)

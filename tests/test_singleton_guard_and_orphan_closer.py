@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from engine.learn.review.orphan_closer import (
+from trade.learn.orphan_closer import (
     auto_close_orphans,
     find_open_orphans,
     is_apply_enabled as orphan_apply_enabled,

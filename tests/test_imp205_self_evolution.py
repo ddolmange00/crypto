@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
-from engine.learn.ai_native.self_evolution import (
+from trade.learn.feedback.self_evolution import (
     ActionStats,
     _cap_delta,
     _ema,

@@ -11,7 +11,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-from engine.learn.review.critical_data_backup import (
+from trade.learn.critical_data_backup import (
     DEFAULT_BACKUP_DIR,
     DEFAULT_RETENTION_DAYS,
     DEFAULT_TARGETS,

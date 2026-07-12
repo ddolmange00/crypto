@@ -107,7 +107,7 @@ def test_netr_importerror_safe(monkeypatch):
     real_import = builtins.__import__
 
     def _fake_import(name, *a, **k):
-        if name == "engine.learn.review.position_reconstructor":
+        if name == "trade.learn.position_reconstructor":
             raise ImportError("boom")
         return real_import(name, *a, **k)
     monkeypatch.setattr(builtins, "__import__", _fake_import)

@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 
-import engine.learn.review.shadow_runner as sr
+import trade.learn.shadow_runner as sr
 
 
 def _fresh(tmp_path, monkeypatch, cost=None):

@@ -100,7 +100,7 @@ def _learning_artifact_kind(rec: dict) -> Optional[str]:
     if not isinstance(rec, dict):
         return None
     try:
-        from engine.learn.review.position_reconstructor import (
+        from trade.learn.position_reconstructor import (
             entry_stale_guard_enabled,
             external_close_estimate_guard_enabled,
         )

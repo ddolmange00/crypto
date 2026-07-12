@@ -9,17 +9,17 @@ import json
 
 import pytest
 
-from engine.learn.review.ledger_venue import (
+from trade.learn.ledger_venue import (
     active_ledger_venue,
     filter_trades_by_venue,
     resolve_active_venue,
     resolve_learning_venue,
 )
-from engine.learn.review.position_reconstructor import (
+from trade.learn.position_reconstructor import (
     build_learning_positions,
     reconstruct_positions,
 )
-from engine.learn.review.trade_logger import TradeLogger, _r_history_from_positions
+from trade.learn.trade_logger import TradeLogger, _r_history_from_positions
 
 
 def test_filter_trades_by_venue_pure():

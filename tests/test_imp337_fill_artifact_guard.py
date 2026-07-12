@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.learn.review.position_reconstructor import (
+from trade.learn.position_reconstructor import (
     apply_fill_artifact_guard,
     count_measured_fill_divergence_rows,
     exclude_fill_artifacts,
@@ -119,7 +119,7 @@ def test_is_fill_artifact_boundary():
 
 def test_is_fill_artifact_nonfinite_worst_kept():
     """외부 구성 inf/nan worst(런타임 미발생) → 미측정 취급=False(보존). S3 하드닝."""
-    from engine.learn.review.position_reconstructor import CleanPosition
+    from trade.learn.position_reconstructor import CleanPosition
     base = dict(symbol="BTCUSDT", direction="LONG", signal="X", open_ts="", close_ts="",
                 avg_entry_price=100.0, total_qty=1.0, n_legs=1, has_addon=False,
                 gross_pnl=0.0, total_fee=0.0, net_pnl=0.0, pnl_pct=0.0, outcome="win",
@@ -197,7 +197,7 @@ def _trades_one_clean_one_artifact(signal="Scalp3m"):
 
 
 def test_kelly_r_history_excludes_artifact_when_on(monkeypatch):
-    from engine.learn.review.trade_logger import _r_history_from_positions
+    from trade.learn.trade_logger import _r_history_from_positions
     trades = _trades_one_clean_one_artifact()
     monkeypatch.setenv(_GUARD_ENV, "1")
     monkeypatch.delenv(_THR_ENV, raising=False)
@@ -210,7 +210,7 @@ def test_kelly_r_history_excludes_artifact_when_on(monkeypatch):
 
 # ── 통합: self_evolution cohort (load_clean_engine_cells) ─────────────────────
 def test_self_evolution_cells_exclude_artifact_when_on(monkeypatch):
-    from engine.learn.ai_native.self_evolution import load_clean_engine_cells
+    from trade.learn.feedback.self_evolution import load_clean_engine_cells
     # Clean 엔진 1포지션(10bps) + Dirty 엔진 1포지션(80bps).
     trades = [
         _open("c1", "cc1", signal="CleanEng"),

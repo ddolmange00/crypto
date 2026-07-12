@@ -131,7 +131,7 @@ def analyze(
 ) -> dict:
     pts = _load_jsonl(path_jsonl or PATH_JSONL)
     _tl = trade_log or TRADE_LOG
-    from engine.learn.review.trade_log_reader import load_raw_trades
+    from trade.learn.trade_log_reader import load_raw_trades
     trades = load_raw_trades(_tl)
     if isinstance(trades, dict):
         trades = trades.get("trades", [])
@@ -159,7 +159,7 @@ def analyze(
     clean_by_pair: dict = {}
     recon_err = None
     try:
-        from engine.learn.review.position_reconstructor import reconstruct_positions
+        from trade.learn.position_reconstructor import reconstruct_positions
         recon = reconstruct_positions(trades, venue=venue)
         for cp in recon.positions:
             oid = getattr(cp, "opener_id", "") or ""

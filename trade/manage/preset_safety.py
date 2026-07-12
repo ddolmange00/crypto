@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
-from engine.learn.review.trade_logger import get_trades
+from trade.learn.trade_logger import get_trades
 
 
 # ── 안전장치 기준값 ─────────────────────────────────────────────────────

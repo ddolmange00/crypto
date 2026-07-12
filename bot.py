@@ -447,10 +447,10 @@ def main() -> None:
                 )
             except Exception as _rs_exc:  # noqa: BLE001
                 logger.warning("[IMP-365] risk state persistence init failed: %s", _rs_exc)
-        from engine.learn.review.trade_journal import TradeJournal
+        from trade.learn.trade_journal import TradeJournal
         journal = TradeJournal(settings.journal_path)
         # IMP-064a: trade_logger 싱글톤을 Executor 생성 *전* 으로 이동 → entry 후크 활성화.
-        from engine.learn.review.trade_logger import TradeLogger
+        from trade.learn.trade_logger import TradeLogger
         trade_logger_instance = TradeLogger()
         executor = Executor(
             settings, broker, risk_engine,
@@ -564,7 +564,7 @@ def main() -> None:
     # Phase C (2026-05-23): boot path audit hook — ledger 정합성 검증.
     # `CRYPTO_BOOT_AUDIT_ENABLED=0` 으로 비활성 가능. autofix 는 default OFF.
     try:
-        from engine.learn.review.boot_audit_hook import run_boot_audit
+        from trade.learn.boot_audit_hook import run_boot_audit
         _broker_pos = broker.positions if broker is not None else None
         _audit_summary = run_boot_audit(
             notifier=bot,           # TelegramCommandBot 의 send() 사용
@@ -704,7 +704,7 @@ def main() -> None:
     # 주간 Loop C(소견 문서). 멱등(디스크 영속 KST 날짜/주, 부등식 게이트 — 재시작·시계점프 견고),
     # fail-soft. default OFF (CRYPTO_SELF_EVOLUTION_SCHEDULER_ENABLED) — 자가 게이트.
     def _self_evolution_scheduler_loop() -> None:
-        from engine.learn.review.self_evolution_scheduler import (
+        from trade.learn.feedback.self_evolution_scheduler import (
             load_state, save_state, scheduler_enabled, tick,
         )
         if not scheduler_enabled():
@@ -810,9 +810,11 @@ def main() -> None:
     # position 평가 hook 도 기본 시스템값으로 켜져 있으며 명시적 OFF 는 rollback/진단용.
     try:
         from engine.learn.ai_native import (
-            ai_native_enabled as _ainc_on,
             get_default_orchestrator as _ainc_get_orch,
             collect_inputs as _ainc_collect,
+        )
+        from trade.learn.feedback.weighted_aggregator import (
+            ai_native_enabled as _ainc_on,
         )
         if _ainc_on():
             _orch = _ainc_get_orch(

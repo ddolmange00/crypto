@@ -45,7 +45,7 @@ def enqueue_policy_lab_experiments(
     suggestions = queueable_suggestions(report, min_confidence=min_confidence)
     if not suggestions:
         return []
-    from engine.learn.review.backtest_queue import enqueue_batch
+    from trade.learn.backtest_queue import enqueue_batch
 
     return enqueue_batch(suggestions, source=source)
 

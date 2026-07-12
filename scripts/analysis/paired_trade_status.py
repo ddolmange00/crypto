@@ -22,14 +22,14 @@ from typing import Optional, Sequence
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from engine.learn.review.position_reconstructor import (
+from trade.learn.position_reconstructor import (
     reconstruct_positions,
     clean_stats,
     clean_stats_by_cell,
     apply_fill_artifact_guard,  # IMP-337: 학습기와 동일 fill_artifact 제외(cohort 정합)
     build_learning_positions,   # IMP-347: post-instrumentation(trade_style-present) 뷰
 )
-from engine.learn.ai_native.self_evolution import (
+from trade.learn.feedback.self_evolution import (
     evolve_min_cell_samples,
     _is_learnable_engine,
     evolve_exclude_engines,
@@ -53,7 +53,7 @@ def run(trade_log: Optional[Path] = None) -> dict:
 
     # IMP-354: 활성화 판정(Kelly/Bayesian/Bandit readiness gate)은 active venue 표본 기준 —
     # paper 활성 시 과거 binance_virtual pair 가 readiness 카운트를 부풀리지 않게 prefilter.
-    from engine.learn.review.ledger_venue import resolve_active_venue, filter_trades_by_venue
+    from trade.learn.ledger_venue import resolve_active_venue, filter_trades_by_venue
     try:
         _env_path = p.resolve().parent.parent.parent / ".env"
     except OSError:

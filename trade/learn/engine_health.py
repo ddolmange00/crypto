@@ -42,7 +42,7 @@ def _min_n() -> int:
 
 def _load_trades() -> List[dict]:
     # R3 (2026-06-13): raw 읽기 SSOT 위임(과거 dict 'trades' 폴백은 dead — trade_logger 는 항상 list).
-    from engine.learn.review.trade_log_reader import load_raw_trades
+    from trade.learn.trade_log_reader import load_raw_trades
     return load_raw_trades(_TRADE_LOG)
 
 
@@ -61,7 +61,7 @@ def compute_engine_health(
     mn = _min_n() if min_n is None else min_n
     floor = _net_r_floor() if net_r_floor is None else net_r_floor
     try:
-        from engine.learn.review.position_reconstructor import build_learning_positions
+        from trade.learn.position_reconstructor import build_learning_positions
     except ImportError:
         return {}
     rows = trades if trades is not None else _load_trades()

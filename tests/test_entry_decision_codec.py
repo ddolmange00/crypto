@@ -7,7 +7,7 @@ import hashlib
 import json
 import math
 
-from engine.learn.review.entry_decision_codec import (
+from trade.learn.entry_decision_codec import (
     SCHEMA_VERSION,
     _CODE_TO_KEY,
     _CONTEXT_KEYS,

@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from engine.learn.review.archive_jsonl import load_jsonl_with_archives
+from trade.learn.archive_jsonl import load_jsonl_with_archives
 from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D-2)
 
 

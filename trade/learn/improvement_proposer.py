@@ -18,7 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, asdict
 from typing import Any
 
-from engine.learn.review.daily_self_review import Anomaly, DailyReport
+from trade.learn.daily_self_review import Anomaly, DailyReport
 
 
 @dataclass

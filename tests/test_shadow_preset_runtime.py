@@ -4,8 +4,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
-from engine.learn.review import shadow_preset_runtime as spr
-from engine.learn.review import shadow_runner as sr
+from trade.learn import shadow_preset_runtime as spr
+from trade.learn import shadow_runner as sr
 from engine.observe.scanner.market_data import Candle, MarketSnapshot
 from trade.strategy.engines.trend_pullback import TradeSignal
 

@@ -1107,7 +1107,7 @@ def _ut(side, qty, price, realized, commission, time_ms):
 
 
 def _make_trade_logger(tmp_path):
-    from engine.learn.review.trade_logger import TradeLogger
+    from trade.learn.trade_logger import TradeLogger
     return TradeLogger(log_path=str(tmp_path / "trade_log.json"))
 
 

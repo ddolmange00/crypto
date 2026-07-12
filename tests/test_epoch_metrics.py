@@ -7,7 +7,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from trade.strategy.registry import _CRYPTO_ENTRY_PLUGIN_FLAGS
-from engine.learn.review.epoch_metrics import (
+from trade.learn.epoch_metrics import (
     _ci_z,
     _norm_ppf,
     assign_epochs,

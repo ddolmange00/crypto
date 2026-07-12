@@ -71,7 +71,7 @@ def _ladder_exec_env(tmp_path, monkeypatch):
 def _executor(tmp_path, mode):
     from config.settings import Settings
     from trade.entry.executor import Executor
-    from engine.learn.review.trade_logger import TradeLogger
+    from trade.learn.trade_logger import TradeLogger
     # ladder 총 notional(leg1+leg2)은 단일진입보다 큼(leg2 가 SL 근접→같은 risk 로 더 많은 qty).
     # success 경로 검증 위해 notional cap 을 충분히 높임(실운영 cap 결합은 codex 검토 사항).
     settings = Settings(
@@ -132,7 +132,7 @@ def test_leg2_clipped_to_notional_cap_not_rejected(tmp_path, _ladder_exec_env):
     # 품질개선: 기본 notional cap(abs 0.5)에서 leg2 가 reject(degraded) 대신 cap 에 맞게 축소 발주.
     from config.settings import Settings
     from trade.entry.executor import Executor
-    from engine.learn.review.trade_logger import TradeLogger
+    from trade.learn.trade_logger import TradeLogger
     settings = Settings(mode="binance_virtual", paper_order_log=tmp_path / "o.jsonl").validate()
     broker = _FakeVirtualBroker()
     tl = TradeLogger(log_path=str(tmp_path / "trade_log.json"))

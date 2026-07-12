@@ -6,7 +6,7 @@ import json
 import pytest
 
 from trade.levels import basis as slb
-from engine.learn.review.trade_logger import TradeLogger
+from trade.learn.trade_logger import TradeLogger
 
 
 @pytest.fixture(autouse=True)

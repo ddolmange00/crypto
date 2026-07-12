@@ -50,8 +50,8 @@ def collect_trade_summary(n_recent: int = 50) -> dict[str, Any]:
 
     # IMP-305: reconstructor 병합 — partial+full 을 1포지션으로(이중집계 차단). pnl=net_pnl(fee반영).
     # 구버그: close(partial 포함)마다 pair → partial+full 2건 + final-leg-only pnl 로 통계 오도.
-    from engine.learn.review.position_reconstructor import reconstruct_positions
-    from engine.learn.review.ledger_venue import resolve_learning_venue, PROJECT_ENV_PATH
+    from trade.learn.position_reconstructor import reconstruct_positions
+    from trade.learn.ledger_venue import resolve_learning_venue, PROJECT_ENV_PATH
     positions = sorted(
         reconstruct_positions(data, venue=resolve_learning_venue(PROJECT_ENV_PATH)).positions,
         key=lambda p: p.close_ts or "",
@@ -206,7 +206,7 @@ def generate_advice(
     enqueued_ids: list[str] = []
     if os.environ.get("CRYPTO_AUTO_ENQUEUE_SUGGESTIONS", "0") in ("1", "true", "yes"):
         try:
-            from engine.learn.review.backtest_queue import enqueue_batch
+            from trade.learn.backtest_queue import enqueue_batch
             enqueued_ids = enqueue_batch(suggestions, source="threshold_advisor")
         except Exception as exc:  # noqa: BLE001
             logger.warning("[threshold_advisor] auto-enqueue fail: %s", exc)

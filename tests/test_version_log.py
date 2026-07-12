@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import importlib
 
-import engine.learn.review.version_log as v
+import trade.learn.version_log as v
 
 
 def _isolate(tmp_path, monkeypatch):

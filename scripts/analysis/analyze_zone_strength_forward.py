@@ -50,7 +50,7 @@ from engine.observe.analysis.technical import ema_series  # noqa: E402
 from engine.observe.analysis.approach_character import (  # noqa: E402
     classify_approach_character, approach_strength_mod,
 )
-from engine.learn.review.confidence_calibration import compute_auc  # noqa: E402
+from trade.learn.confidence_calibration import compute_auc  # noqa: E402
 
 _WARMUP = 200       # build_tf_levels + VP/EMA200 안정 표본
 _N_DECILES = 10

@@ -22,7 +22,7 @@
     # 개선 제안만 stdout 으로
     python3 scripts/daily_self_review.py --propose
 
-    # LLM pairwise 복기 추가 (engine.learn.review.llm_trade_reviewer)
+    # LLM pairwise 복기 추가 (trade.learn.llm_trade_reviewer)
     python3 scripts/daily_self_review.py --llm
 
 ## 원칙
@@ -44,8 +44,8 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-from engine.learn.review.daily_self_review import DailyReport, generate_daily_report
-from engine.learn.review.improvement_proposer import (
+from trade.learn.daily_self_review import DailyReport, generate_daily_report
+from trade.learn.improvement_proposer import (
     format_for_markdown,
     format_for_registry,
     format_for_telegram,
@@ -75,7 +75,7 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument(
         "--llm",
         action="store_true",
-        help="LLM pairwise 복기 (engine.learn.review.llm_trade_reviewer.review_batch). 기본 OFF",
+        help="LLM pairwise 복기 (trade.learn.llm_trade_reviewer.review_batch). 기본 OFF",
     )
     p.add_argument(
         "--llm-limit",
@@ -94,7 +94,7 @@ def _parse_args() -> argparse.Namespace:
 def _run_llm_review(limit: int) -> dict:
     """선택: LLM pairwise 복기."""
     try:
-        from engine.learn.review.llm_trade_reviewer import review_batch
+        from trade.learn.llm_trade_reviewer import review_batch
         return review_batch(limit=limit, skip_existing=True)
     except Exception as exc:  # pragma: no cover — LLM 의존성 없을 때 가용
         return {"error": f"llm_trade_reviewer 호출 실패: {exc}"}

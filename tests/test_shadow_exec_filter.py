@@ -27,7 +27,7 @@ def lifecycle(tmp_path, monkeypatch):
     importlib.reload(lc)
     lc._reset_for_test()
     # log_shadow_signal 모킹(실 기록 회피)
-    import engine.learn.review.shadow_runner as sr
+    import trade.learn.shadow_runner as sr
     monkeypatch.setattr(sr, "log_shadow_signal", lambda *a, **k: None)
     yield lc
     lc._reset_for_test()

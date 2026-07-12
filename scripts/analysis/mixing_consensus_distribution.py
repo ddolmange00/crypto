@@ -34,7 +34,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from config.settings import Settings  # noqa: E402
-from engine.learn.review.entry_decision_codec import decode_record  # noqa: E402
+from trade.learn.entry_decision_codec import decode_record  # noqa: E402
 from scripts.analysis.build_engine_corr_map import build as build_corr_map  # noqa: E402
 from trade.strategy import mixing as mx  # noqa: E402
 

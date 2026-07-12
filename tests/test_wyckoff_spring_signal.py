@@ -169,7 +169,7 @@ def test_spring_shadow_records_on_directional_block():
     engine = WyckoffSpringEngine()
     with patch("trade.strategy.engines.wyckoff_spring_signal.analyze_snapshot",
                return_value=_clean_analysis(block_long=True)), \
-         patch("engine.learn.review.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
+         patch("trade.learn.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
          patch.dict("os.environ", {"CRYPTO_REVERSAL_BEAR_BYPASS_SHADOW": "1"}):
         sig = engine.evaluate(snap)
     assert sig is None                       # 실발화 X (행동 무변경)
@@ -184,7 +184,7 @@ def test_spring_no_shadow_when_safety_block():
     engine = WyckoffSpringEngine()
     with patch("trade.strategy.engines.wyckoff_spring_signal.analyze_snapshot",
                return_value=_clean_analysis(block_long=True, vol_block=True)), \
-         patch("engine.learn.review.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
+         patch("trade.learn.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
          patch.dict("os.environ", {"CRYPTO_REVERSAL_BEAR_BYPASS_SHADOW": "1"}):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -198,7 +198,7 @@ def test_spring_no_shadow_when_disabled():
     engine = WyckoffSpringEngine()
     with patch("trade.strategy.engines.wyckoff_spring_signal.analyze_snapshot",
                return_value=_clean_analysis(block_long=True)), \
-         patch("engine.learn.review.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
+         patch("trade.learn.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
          patch.dict("os.environ", {"CRYPTO_REVERSAL_BEAR_BYPASS_SHADOW": "0"}):
         sig = engine.evaluate(snap)
     assert sig is None
@@ -212,7 +212,7 @@ def test_spring_real_path_unchanged_no_record():
     engine = WyckoffSpringEngine()
     with patch("trade.strategy.engines.wyckoff_spring_signal.analyze_snapshot",
                return_value=_clean_analysis(block_long=False)), \
-         patch("engine.learn.review.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
+         patch("trade.learn.reversal_bypass_shadow.record_reversal_bypass_would_fire") as rec, \
          patch.dict("os.environ", {"CRYPTO_REVERSAL_BEAR_BYPASS_SHADOW": "1"}):
         sig = engine.evaluate(snap)
     assert sig is not None and sig.side == "long"

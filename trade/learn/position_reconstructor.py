@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from typing import List, Optional
 
 from engine.execute.execution.price_divergence import symbol_threshold_bps  # IMP-372
-from engine.learn.review.ledger_venue import filter_trades_by_venue  # IMP-354
+from trade.learn.ledger_venue import filter_trades_by_venue  # IMP-354
 
 _QTY_TOL = 1e-6
 _OVERCLOSE_TOL = 1.01  # 청산 합계가 opener qty 의 101% 초과면 불일치 → 격리

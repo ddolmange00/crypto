@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))
 
 from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
-from engine.learn.review.position_reconstructor import build_learning_positions  # noqa: E402
+from trade.learn.position_reconstructor import build_learning_positions  # noqa: E402
 
 _GATE_EVENT_TYPES = {"reversal_gate_observe", "sr_gate_observe"}
 _GATE_BLOCK_LAYERS = {"reversal_entry", "sr_entry"}
@@ -124,7 +124,7 @@ def main(argv=None) -> int:
     jp = ROOT / args.journal if not Path(args.journal).is_absolute() else Path(args.journal)
     tl = ROOT / args.trade_log if not Path(args.trade_log).is_absolute() else Path(args.trade_log)
     events = _load_gate_events(jp)
-    from engine.learn.review.trade_log_reader import load_raw_trades
+    from trade.learn.trade_log_reader import load_raw_trades
     trades = load_raw_trades(tl)
     trades = trades if isinstance(trades, list) else trades.get("trades", [])
     venue = None if str(args.venue).lower() in ("none", "all", "") else args.venue

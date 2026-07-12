@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from engine.learn.review.self_evolution_scheduler import (
+from trade.learn.feedback.self_evolution_scheduler import (
     SchedulerState,
     load_state,
     save_state,

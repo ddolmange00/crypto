@@ -110,14 +110,14 @@ def save_state(state: SchedulerState, path: Optional[Path] = None) -> None:
 # ── 사이클 (실제 Loop A / Loop C 호출) ────────────────────────────────────────
 def run_daily_cycle() -> dict:
     """Loop A — weapon_weight 학습·영속 (non-dry)."""
-    from engine.learn.ai_native.self_evolution import run_evolution_from_trades
+    from trade.learn.feedback.self_evolution import run_evolution_from_trades
     upd = run_evolution_from_trades(dry_run=False)
     return {"kind": "daily", "weapon_deltas": upd.weapon_weight_deltas, "n_records": upd.n_records}
 
 
 def run_weekly_cycle(wl: str) -> dict:
     """Loop C — 소견 주간문서 생성·저장."""
-    from engine.learn.review.weekly_review import run_weekly_review
+    from trade.learn.weekly_review import run_weekly_review
     r = run_weekly_review(week_label=wl, save=True)
     return {"kind": "weekly", "saved": r.get("saved_path"),
             "n_recs": len(r["review"].get("recommendations", []))}

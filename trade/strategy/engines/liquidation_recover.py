@@ -105,7 +105,7 @@ class LiquidationRecoverSignalEngine:
         _long_shadow = False
         if _long_geom and analysis.block_long:
             from engine.risk.risk.direction_block import has_safety_block
-            from engine.learn.review.reversal_bypass_shadow import reversal_bypass_shadow_enabled
+            from trade.learn.reversal_bypass_shadow import reversal_bypass_shadow_enabled
             _long_shadow = reversal_bypass_shadow_enabled() and not has_safety_block(analysis)
         if _long_geom and (not analysis.block_long or _long_shadow):
             stop_loss = sweep.low - sl_mult * atr_value
@@ -159,7 +159,7 @@ class LiquidationRecoverSignalEngine:
                 if not analysis.block_long:
                     return _long_signal      # 실발화(기존)
                 # shadow: 기록만 하고 short 경로로 진행(liq>0 라 short 불성립 → None)
-                from engine.learn.review.reversal_bypass_shadow import record_reversal_bypass_would_fire
+                from trade.learn.reversal_bypass_shadow import record_reversal_bypass_would_fire
                 record_reversal_bypass_would_fire(
                     snapshot, _long_signal, engine="LiquidationRecover", analysis=analysis)
 

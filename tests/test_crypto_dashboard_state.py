@@ -938,7 +938,7 @@ def test_load_crypto_data_pnl_matches_reconstructor_ssot(tmp_path):
     텔레그램 /status 와 동일 정의(진입+청산 수수료 전부 반영, round-trip 기준).
     trade_log(paired_log) 존재 시 order-log per-fill 집계를 override.
     """
-    from engine.learn.review.position_reconstructor import reconstruct_positions, clean_stats
+    from trade.learn.position_reconstructor import reconstruct_positions, clean_stats
     paths = _make_paths(tmp_path)
     # 2 round-trips: BTC LONG win, ETH LONG loss
     tl = [
@@ -978,7 +978,7 @@ def test_entry_algorithms_avg_r_is_net_ssot(tmp_path):
     """
     import engine.infra.ops.crypto_dashboard_state as mod
     from collections import defaultdict
-    from engine.learn.review.position_reconstructor import reconstruct_positions
+    from trade.learn.position_reconstructor import reconstruct_positions
 
     paths = _make_paths(tmp_path)
     # SL 명시 2 round-trip → net-R 결정적. Day15m: entry100/SL95 win, Breakdown: entry50/SL48 loss.
@@ -1056,7 +1056,7 @@ def test_growth_block_present_and_net_based(tmp_path):
 
 def test_epochs_block_and_avg_r_n_present(tmp_path, monkeypatch):
     """Phase 4: load_crypto_data 가 epochs 블록 + per-engine avg_r_n(S2) 을 낸다."""
-    import engine.learn.review.version_log as vlog
+    import trade.learn.version_log as vlog
     monkeypatch.delenv(vlog.ENV_BUILD_ID, raising=False)
     monkeypatch.setattr(vlog, "VERSION_LOG_PATH", tmp_path / "version_log.jsonl")
     monkeypatch.setattr(vlog, "_cache", {"mtime": None, "build_id": None})
@@ -1085,7 +1085,7 @@ def test_epochs_block_and_avg_r_n_present(tmp_path, monkeypatch):
 
 def test_changelog_block_joins_build_id_counts(tmp_path, monkeypatch):
     """Phase 2: changelog 블록 = version_log 항목 + build_id 별 진입수 join + 미stamp 카운트."""
-    import engine.learn.review.version_log as vlog
+    import trade.learn.version_log as vlog
     import engine.infra.ops.crypto_dashboard_state as mod
 
     monkeypatch.delenv(vlog.ENV_BUILD_ID, raising=False)

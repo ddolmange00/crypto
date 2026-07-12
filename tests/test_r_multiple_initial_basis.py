@@ -6,7 +6,7 @@ initial_stop_loss 불변 기록 → R 은 그것만 사용. 구 레코드는 pri
 """
 from __future__ import annotations
 
-from engine.learn.review.trade_logger import TradeLogger, _compute_r_multiple
+from trade.learn.trade_logger import TradeLogger, _compute_r_multiple
 
 
 def test_r_uses_initial_not_mutated_sl():

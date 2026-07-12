@@ -1,8 +1,8 @@
 """Phase 2-E small-alt promotion workflow tests."""
 from __future__ import annotations
 
-from engine.learn.review import backtest_queue as bq
-from engine.learn.review import small_alt_promotion as promo
+from trade.learn import backtest_queue as bq
+from trade.learn import small_alt_promotion as promo
 
 
 def _suggestion(**overrides):

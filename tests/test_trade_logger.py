@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from engine.learn.review.trade_logger import TradeLogger
+from trade.learn.trade_logger import TradeLogger
 
 
 def _logger(tmp_path: Path) -> TradeLogger:
@@ -464,7 +464,7 @@ def test_instance_log_trade_untagged_omits_strategy_keys(tmp_path):
 def test_module_log_trade_stores_strategy_tags(tmp_path, monkeypatch):
     """모듈-레벨 log_trade(시그니처 이원화 — 동시 갱신): strategy_id/fire_mode 저장."""
     import json
-    import engine.learn.review.trade_logger as tlmod
+    import trade.learn.trade_logger as tlmod
     log_path = tmp_path / "mod_log.json"
     monkeypatch.setattr(tlmod, "_LOG_PATH", str(log_path))
     tlmod.log_trade(
@@ -502,7 +502,7 @@ def test_instance_log_trade_untagged_omits_source_engine(tmp_path):
 def test_module_log_trade_stores_source_engine(tmp_path, monkeypatch):
     """모듈-레벨 log_trade(시그니처 이원화 — 동시 갱신): source_engine 저장."""
     import json
-    import engine.learn.review.trade_logger as tlmod
+    import trade.learn.trade_logger as tlmod
     log_path = tmp_path / "mod_log.json"
     monkeypatch.setattr(tlmod, "_LOG_PATH", str(log_path))
     tlmod.log_trade(
@@ -526,7 +526,7 @@ def test_module_and_instance_share_write_lock_same_file(tmp_path, monkeypatch):
     """
     import json
     import threading
-    import engine.learn.review.trade_logger as tlmod
+    import trade.learn.trade_logger as tlmod
 
     shared = tmp_path / "shared_log.json"
     monkeypatch.setattr(tlmod, "_LOG_PATH", str(shared))

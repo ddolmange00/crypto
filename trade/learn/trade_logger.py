@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from engine.decide.signal.tier_classifier import classify_symbol_tier
-from engine.learn.review.version_log import current_build_id
+from trade.learn.version_log import current_build_id
 
 from engine.time_utils import iso_now_kst, today_kst
 from config.settings import Settings  # 경로 SSOT (DATA_LAYER_AUDIT §5-B/§5-D): canonical
@@ -303,7 +303,7 @@ def _attach_quality_fields(
     # 기존엔 MAJOR_ALT 만 저장(아래 게이트) → BTC volatility_zone 누락으로 engine×vol 분석 불가.
     # major-alt 전용 quality 필드(quality_schema/spread/slippage)는 아래 게이트 그대로 유지.
     # OFF 시 이 블록 skip → MAJOR_ALT 만 저장하는 기존 동작 100% 보존(회귀 0).
-    from engine.learn.review.mfe_path_observer import mfe_path_observer_enabled
+    from trade.learn.mfe_path_observer import mfe_path_observer_enabled
     if mfe_path_observer_enabled():
         if "volatility_atr_pct" not in entry:
             entry["volatility_atr_pct"] = _round_optional(
@@ -632,7 +632,7 @@ def _r_history_from_positions(
     hygiene = _kelly_rhistory_hygiene_enabled()
     try:
         if hygiene:
-            from engine.learn.review.position_reconstructor import build_learning_positions
+            from trade.learn.position_reconstructor import build_learning_positions
             positions = build_learning_positions(
                 trades,
                 venue=venue,  # IMP-354: active venue 만(paper↔binance_virtual net-R 혼입 차단)
@@ -643,7 +643,7 @@ def _r_history_from_positions(
             )
             r_attr = "r_multiple_net"
         else:
-            from engine.learn.review.position_reconstructor import (
+            from trade.learn.position_reconstructor import (
                 apply_fill_artifact_guard,
                 reconstruct_positions,
             )
@@ -718,7 +718,7 @@ def get_pnl_r_history_by_signal(
     S5(P2-1): ``trade_style`` 지정 시 (signal, style) cell 분할 — cell 표본<min_sample 이면
     engine-pool 폴백(starve 회피). None=기존 engine-pool(byte-identical).
     """
-    from engine.learn.review.ledger_venue import resolve_learning_venue
+    from trade.learn.ledger_venue import resolve_learning_venue
     return _r_history_from_positions(
         _load(), signal_name, limit=limit, symbol=symbol,
         venue=resolve_learning_venue(), trade_style=trade_style,
@@ -736,7 +736,7 @@ def get_pnl_r_history_status_by_signal(
     으로 떨어지는지 가시화한다. 정책/사이징 변경 없음(순수 조회).
     """
     from trade.entry.kelly_sizing import kelly_min_sample
-    from engine.learn.review.position_reconstructor import (
+    from trade.learn.position_reconstructor import (
         apply_fill_artifact_guard,
         reconstruct_positions,
     )
@@ -752,7 +752,7 @@ def get_pnl_r_history_status_by_signal(
         "require_trade_style": _kelly_rhistory_require_trade_style() if hygiene else False,
         "min_sample": kelly_min_sample(),
     }
-    from engine.learn.review.ledger_venue import resolve_learning_venue
+    from trade.learn.ledger_venue import resolve_learning_venue
     _venue = resolve_learning_venue()  # L3-b: Kelly R-history(get_pnl_r_history_by_signal)와 동일 venue
     try:
         all_pos = reconstruct_positions(trades, venue=_venue).positions
@@ -802,8 +802,8 @@ def get_stats_by_engine() -> dict:
     trades = _load()
     if not trades:
         return {}
-    from engine.learn.review.position_reconstructor import reconstruct_positions, clean_stats_by_cell
-    from engine.learn.review.ledger_venue import resolve_active_venue
+    from trade.learn.position_reconstructor import reconstruct_positions, clean_stats_by_cell
+    from trade.learn.ledger_venue import resolve_active_venue
     # IMP-354: /stats 도 active venue 기준(paper 활성 시 과거 binance_virtual 통계 미혼입).
     positions = reconstruct_positions(trades, venue=resolve_active_venue()).positions
     cells = clean_stats_by_cell(positions, by_regime=False)  # {engine: clean_stats(...)}
@@ -1176,7 +1176,7 @@ class TradeLogger:
         side_key = "long" if dir_u == "LONG" else "short"
         # IMP-354: add-on merge 는 opener 를 mutate → 같은 venue opener 만 후보(cross-venue
         # 병합 차단). resolve_active_venue()=None(필터 OFF/legacy)면 mode 조건 무시(백compat).
-        from engine.learn.review.ledger_venue import resolve_active_venue
+        from trade.learn.ledger_venue import resolve_active_venue
         _venue = resolve_active_venue()
         with self._lock:
             trades = self._load()
@@ -1284,7 +1284,7 @@ class TradeLogger:
 
         open_side = "BUY" if dir_u == "LONG" else "SELL"
         side_key = "long" if dir_u == "LONG" else "short"
-        from engine.learn.review.ledger_venue import resolve_active_venue
+        from trade.learn.ledger_venue import resolve_active_venue
         _venue = resolve_active_venue()
         with self._lock:
             trades = self._load()
@@ -1552,7 +1552,7 @@ class TradeLogger:
         S5(P2-1): ``trade_style`` 지정 시 (signal, style) cell 분할 — cell 표본<min_sample 이면
         engine-pool 폴백. None=기존 거동(byte-identical).
         """
-        from engine.learn.review.ledger_venue import resolve_learning_venue
+        from trade.learn.ledger_venue import resolve_learning_venue
         with self._lock:
             trades = self._load()
         return _r_history_from_positions(

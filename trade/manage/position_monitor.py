@@ -35,7 +35,7 @@ from trade.manage.lifecycle_state import (  # M-B: 4-상태 단일 SSOT(RUNNER/E
     runner_state_of,
 )
 from engine.infra.policy.tier_policy_resolver import resolve_tier_policy
-from engine.learn.review.mfe_path_observer import (  # IMP-356: MFE-path 관측(순수 기록)
+from trade.learn.mfe_path_observer import (  # IMP-356: MFE-path 관측(순수 기록)
     mfe_path_observer_enabled,
     record_mfe_path_point,
 )
@@ -1587,7 +1587,7 @@ class PositionMonitor:
 
         IMP-301: old_tp2/new_tp2 전달 추가(TP2 재앵커링 기록용)."""
         try:
-            from engine.learn.review.response_log import record_response
+            from trade.learn.response_log import record_response
             is_long = (position.side == PositionSide.LONG)
             entry = float(getattr(position, "entry_price", 0.0) or 0.0)
             upnl = None

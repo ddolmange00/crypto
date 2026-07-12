@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from engine.learn.ai_native.weapon_weights_store import (
+from trade.learn.feedback.weapon_weights_store import (
     apply_evolution_update,
     apply_learned_weights_to_candidates,
     boost_signals_with_weights,

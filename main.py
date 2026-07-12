@@ -19,7 +19,7 @@ from config.settings import BINANCE_VIRTUAL_MODE, Settings, load_settings
 from engine.execute.execution.binance_virtual import BinanceFuturesVirtualBroker
 from trade.entry.executor import ExecutionReport
 from engine.infra.notify.telegram import TelegramNotifier
-from engine.learn.review.trade_journal import TradeJournal
+from trade.learn.trade_journal import TradeJournal
 from engine.risk.risk.risk_engine import RiskEngine
 from engine.observe.scanner.market_data import LiveMarketDataClient, StaticMarketDataClient
 from trade.strategy.engines.al_brooks_second_entry_signal import AlBrooksSecondEntryEngine

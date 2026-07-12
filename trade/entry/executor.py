@@ -1106,7 +1106,7 @@ class Executor:
         _eng_name = getattr(signal, "engine_name", "") or ""
         if result.fill is not None and _eng_name:
             try:
-                from engine.learn.review.maker_shadow import (
+                from trade.learn.maker_shadow import (
                     log_would_submit,
                     maker_shadow_engine_enabled,
                 )
@@ -1236,7 +1236,7 @@ class Executor:
         if not tier_policy.shadow_blocked_opportunities:
             return
         try:
-            from engine.learn.review.shadow_runner import log_blocked_opportunity
+            from trade.learn.shadow_runner import log_blocked_opportunity
             # IMP-270: regime_cell 라벨 (short_rvol_floor × regime 교차분석용). snapshot 미주입 시 None.
             _regime_cell = None
             if snapshot is not None:

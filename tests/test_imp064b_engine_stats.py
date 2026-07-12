@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from engine.learn.review import trade_logger as tl
+from trade.learn import trade_logger as tl
 
 
 @pytest.fixture

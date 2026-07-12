@@ -37,9 +37,9 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional
 
-from engine.learn.review.archive_jsonl import load_jsonl_with_archives
-from engine.learn.review.position_reconstructor import reconstruct_positions
-from engine.learn.review.ledger_venue import (
+from trade.learn.archive_jsonl import load_jsonl_with_archives
+from trade.learn.position_reconstructor import reconstruct_positions
+from trade.learn.ledger_venue import (
     resolve_learning_venue,
     filter_trades_by_venue,
     PROJECT_ENV_PATH,
@@ -108,7 +108,7 @@ class DailyReport:
 # ─────────────────────────────────────────────────────────────────────────────
 def _load_trades(path: Path = _TRADE_LOG) -> list[dict]:
     # R3 (2026-06-13): raw 읽기 SSOT 위임(동작 동일 = list-or-[]; 손상 시 warning→silent fail-soft).
-    from engine.learn.review.trade_log_reader import load_raw_trades
+    from trade.learn.trade_log_reader import load_raw_trades
     return load_raw_trades(path)
 
 

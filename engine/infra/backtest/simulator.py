@@ -1722,10 +1722,10 @@ class BacktestSimulator:
             if config.apply_weapon_weights:
                 _ww = config.weapon_weights_override
                 if _ww is None:
-                    from engine.learn.ai_native.weapon_weights_store import load_weapon_weights
+                    from trade.learn.feedback.weapon_weights_store import load_weapon_weights
                     _ww = load_weapon_weights()
                 if _ww:
-                    from engine.learn.ai_native.weapon_weights_store import boost_signals_with_weights
+                    from trade.learn.feedback.weapon_weights_store import boost_signals_with_weights
                     from engine.decide.signal.tier_classifier import classify_symbol_tier
                     _sigs = [c[2] for c in candidates]
                     _boosted = boost_signals_with_weights(_sigs, classify_symbol_tier, _ww)

@@ -1046,7 +1046,7 @@ def test_imp316_partial_keys_only_present_written(monkeypatch, tmp_path):
 def test_executed_llm_action_records_to_response_log(monkeypatch, tmp_path):
     """실행된 비-HOLD LLM 액션이 response_log 에 source='llm'+reasoning+side 로 기록 →
     다음 틱 history 에 LLM 자신의 직전 결정 노출."""
-    import engine.learn.review.response_log as rl
+    import trade.learn.response_log as rl
     monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "j.jsonl"))
     monkeypatch.setenv("CRYPTO_RESPONSE_LOG_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_AINC_LLM_RESPONSE_LOG_ENABLED", "1")
@@ -1064,7 +1064,7 @@ def test_executed_llm_action_records_to_response_log(monkeypatch, tmp_path):
 
 def test_hold_llm_action_not_recorded_to_response_log(monkeypatch, tmp_path):
     """HOLD 는 response_log 미기록(history 스팸 회피)."""
-    import engine.learn.review.response_log as rl
+    import trade.learn.response_log as rl
     monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "j.jsonl"))
     monkeypatch.setenv("CRYPTO_RESPONSE_LOG_ENABLED", "1")
     monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
@@ -1075,7 +1075,7 @@ def test_hold_llm_action_not_recorded_to_response_log(monkeypatch, tmp_path):
 
 def test_blocked_llm_action_not_recorded_to_response_log(monkeypatch, tmp_path):
     """kill_switch 차단(executed=False)·dry_run 은 response_log 미기록."""
-    import engine.learn.review.response_log as rl
+    import trade.learn.response_log as rl
     monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "j.jsonl"))
     monkeypatch.setenv("CRYPTO_RESPONSE_LOG_ENABLED", "1")
     monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
@@ -1087,7 +1087,7 @@ def test_blocked_llm_action_not_recorded_to_response_log(monkeypatch, tmp_path):
 
 def test_llm_response_log_flag_off_rolls_back(monkeypatch, tmp_path):
     """CRYPTO_AINC_LLM_RESPONSE_LOG_ENABLED=0 → 실행돼도 LLM 액션 미기록(롤백)."""
-    import engine.learn.review.response_log as rl
+    import trade.learn.response_log as rl
     monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "j.jsonl"))
     monkeypatch.setenv("CRYPTO_RESPONSE_LOG_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_AINC_LLM_RESPONSE_LOG_ENABLED", "0")
@@ -1119,7 +1119,7 @@ def test_llm_response_log_failure_does_not_break_execute(monkeypatch, tmp_path):
 
 def test_llm_response_log_collapses_reasoning_newlines(monkeypatch, tmp_path):
     """LLM free-form reasoning 의 newline/과공백을 단일행으로 정규화(naive YAML 블록 깨짐 방지)."""
-    import engine.learn.review.response_log as rl
+    import trade.learn.response_log as rl
     monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "j.jsonl"))
     monkeypatch.setenv("CRYPTO_RESPONSE_LOG_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_AINC_LLM_RESPONSE_LOG_ENABLED", "1")

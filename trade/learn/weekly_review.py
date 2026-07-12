@@ -109,10 +109,10 @@ def _derive_recommendations(engine_cells: dict, attribution: dict) -> List[Recom
 
 
 def build_weekly_review(trades: List[dict], decisions: List[dict]) -> WeeklyReview:
-    from engine.learn.review.attribution import attribution_report
-    from engine.learn.review.position_reconstructor import clean_stats_by_cell, build_learning_positions
-    from engine.learn.review.confidence_calibration import build_opener_decision_ids
-    from engine.learn.review.ledger_venue import resolve_learning_venue, PROJECT_ENV_PATH
+    from trade.learn.attribution import attribution_report
+    from trade.learn.position_reconstructor import clean_stats_by_cell, build_learning_positions
+    from trade.learn.confidence_calibration import build_opener_decision_ids
+    from trade.learn.ledger_venue import resolve_learning_venue, PROJECT_ENV_PATH
 
     # 학습 SSOT(IMP-347/337/372): fill-artifact guard 경유 — bare reconstruct 가 우회하던
     # entry-stale fake-win·fill-divergence 오염을 attribution·conviction·engine_net_r 입력에서 차단.
@@ -178,7 +178,7 @@ def run_weekly_review(
                 except json.JSONDecodeError:
                     continue
     # R3 (2026-06-13): raw 읽기 SSOT 위임(byte-identical list-or-[], read-only 리포팅).
-    from engine.learn.review.trade_log_reader import load_raw_trades
+    from trade.learn.trade_log_reader import load_raw_trades
     trades = load_raw_trades(tpath)
 
     review = build_weekly_review(trades, decisions)

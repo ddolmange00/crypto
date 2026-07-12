@@ -8,6 +8,11 @@ SSOT: pipeline/board/IMP-200_AI_NATIVE_CORE.md
 - 포지션 관리는 LLM 동적 판단 (트리거 임계 통과 시만 호출)
 - 자가진화 (Nightly LLM 복기 → 가중치 갱신)
 - 안전망 L1~L4 (schema / sanity / timeout / kill-switch)
+
+학습 되먹임(evolution/weights) 모듈(self_evolution·weapon_weights_store·
+weighted_aggregator·threshold_advisor·threshold_auto_apply)은 trade/learn/feedback 으로
+이주(Wave 4 L-B) — 이 facade 에서 재노출하지 않는다(이중 거주 0). 소비자는
+``trade.learn.feedback.<module>`` 를 직접 import 한다.
 """
 
 from engine.learn.ai_native.llm_client import (
@@ -74,19 +79,6 @@ from engine.learn.ai_native.dynamic_universe import (
     rule_filter,
     score_candidate,
 )
-from engine.learn.ai_native.self_evolution import (
-    ActionStats,
-    EvolutionUpdate,
-    aggregate_action_stats,
-    derive_persona_deltas,
-    derive_trigger_deltas,
-    derive_weapon_deltas,
-    derive_weapon_deltas_from_cells,
-    load_clean_engine_cells,
-    load_recent_actions,
-    run_evolution,
-    run_evolution_from_trades,
-)
 from engine.learn.ai_native.context_builder import (
     build_prompt as build_review_prompt,
     parse_response as parse_review_response,
@@ -109,16 +101,6 @@ from engine.learn.ai_native.trigger_scorer import (
     trigger_immediate_threshold,
     trigger_threshold,
 )
-from engine.learn.ai_native.weighted_aggregator import (
-    ai_native_enabled,
-    aggregator_max_boost,
-    aggregator_min_score,
-    apply_to_candidates,
-    apply_to_signal,
-    compute_boosted_score,
-    explain,
-    passes_min_score,
-)
 from engine.learn.ai_native.schemas import (
     ACTIONS,
     LLMReviewRequest,
@@ -137,11 +119,9 @@ __all__ = [
     "ActionCounter",
     "ActionExecutor",
     "ActionResult",
-    "ActionStats",
     "Candidate",
     "DynamicUniverseDiscoverer",
     "DynamicWhitelist",
-    "EvolutionUpdate",
     "LLMReviewRequest",
     "LLMReviewResponse",
     "MarketContext",
@@ -162,33 +142,19 @@ __all__ = [
     "TriggerEvent",
     "TriggerScorer",
     "WeaponSet",
-    "aggregate_action_stats",
-    "ai_native_enabled",
     "anchor_symbols",
     "append_journal",
     "atr_history_from_15m",
     "build_micro_snapshot",
     "build_multi_tf_state",
     "collect_events",
-    "aggregator_max_boost",
-    "aggregator_min_score",
-    "apply_to_candidates",
-    "apply_to_signal",
     "base_weight",
     "build_review_prompt",
     "collect_inputs",
     "conservative_action_on_disagreement",
     "dual_review",
-    "compute_boosted_score",
     "compute_score",
-    "derive_persona_deltas",
-    "derive_trigger_deltas",
-    "derive_weapon_deltas",
-    "derive_weapon_deltas_from_cells",
-    "load_clean_engine_cells",
-    "run_evolution_from_trades",
     "discover",
-    "explain",
     "generate_json",
     "generate_json_with_provider",
     "generate_shadow_json",
@@ -202,10 +168,8 @@ __all__ = [
     "is_gemini_configured",
     "is_ollama_available",
     "journal_path",
-    "load_recent_actions",
     "min_agree_confidence",
     "parse_review_response",
-    "passes_min_score",
     "position_mgr_hook_enabled",
     "normalize_signal_side",
     "record_signal_candidates",
@@ -218,7 +182,6 @@ __all__ = [
     "scenario_worker_interval_sec",
     "signal_score_ttl_sec",
     "rule_filter",
-    "run_evolution",
     "score_candidate",
     "trigger_cooldown_sec",
     "trigger_immediate_threshold",

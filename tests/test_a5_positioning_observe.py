@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from engine.observe.analysis.divergence_baseline import get_default_provider
-from engine.learn.review.a5_positioning_observe import observe_positioning
+from trade.learn.a5_positioning_observe import observe_positioning
 
 
 class _C:
@@ -80,7 +80,7 @@ def test_cvd_observe_records_baseline(monkeypatch):
     from unittest.mock import MagicMock
     import engine.observe.scanner.taker_flow_client as tfc
     from engine.observe.analysis.divergence_baseline import get_cvd_provider
-    from engine.learn.review.a5_positioning_observe import _observe_cvd
+    from trade.learn.a5_positioning_observe import _observe_cvd
     client = MagicMock()
     client.get_perp_taker_bars.return_value = [(100.0, 35.0)] * 60  # perp imb -0.3
     client.get_spot_taker_bars.return_value = [(100.0, 65.0)] * 60  # spot imb +0.3
@@ -93,7 +93,7 @@ def test_cvd_observe_records_baseline(monkeypatch):
 
 def test_would_action_journaled_on_transition_only(monkeypatch, tmp_path):
     import json as _json
-    from engine.learn.review import a5_positioning_observe as obs
+    from trade.learn import a5_positioning_observe as obs
     jp = tmp_path / "edge.jsonl"
     monkeypatch.setenv("CRYPTO_EDGE_OBSERVE_JOURNAL", str(jp))
     obs._last_would.clear()
@@ -108,7 +108,7 @@ def test_would_action_journaled_on_transition_only(monkeypatch, tmp_path):
 
 
 def test_would_action_none_never_journaled(monkeypatch, tmp_path):
-    from engine.learn.review import a5_positioning_observe as obs
+    from trade.learn import a5_positioning_observe as obs
     jp = tmp_path / "edge.jsonl"
     monkeypatch.setenv("CRYPTO_EDGE_OBSERVE_JOURNAL", str(jp))
     obs._last_would.clear()
@@ -118,7 +118,7 @@ def test_would_action_none_never_journaled(monkeypatch, tmp_path):
 
 def test_journal_confluence_transition_and_gate(monkeypatch, tmp_path):
     import json as _json
-    from engine.learn.review import a5_positioning_observe as obs
+    from trade.learn import a5_positioning_observe as obs
     jp = tmp_path / "edge.jsonl"
     monkeypatch.setenv("CRYPTO_EDGE_OBSERVE_JOURNAL", str(jp))
     obs._last_confluence.clear()

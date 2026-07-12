@@ -309,7 +309,7 @@ def _maybe_log_blocked_opportunity(
     """Record blocked small-alt signals as ledger-only shadow opportunities."""
     try:
         from engine.infra.policy.tier_policy_resolver import resolve_tier_policy
-        from engine.learn.review.shadow_runner import log_blocked_opportunity
+        from trade.learn.shadow_runner import log_blocked_opportunity
         policy = resolve_tier_policy(
             getattr(signal, "symbol", ""),
             getattr(signal, "trade_style", "scalp") or "scalp",
@@ -422,7 +422,7 @@ def _get_ws_observe_journal(settings: Any):
     if _ws_observe_journal is None:
         with _ws_observe_journal_lock:
             if _ws_observe_journal is None:
-                from engine.learn.review.trade_journal import TradeJournal
+                from trade.learn.trade_journal import TradeJournal
                 _ws_observe_journal = TradeJournal(settings.journal_path)
     return _ws_observe_journal
 
@@ -622,7 +622,7 @@ def _maybe_scenario_pass(snapshots: List[Any], settings: Any, *, bias: Any = Non
 def _refresh_shadow_opportunities(snapshots: List[Any]) -> None:
     """Close shadow-only blocked opportunities with latest mark prices."""
     try:
-        from engine.learn.review.shadow_runner import refresh_open_shadow_signals
+        from trade.learn.shadow_runner import refresh_open_shadow_signals
         marks = {
             str(getattr(s, "symbol", "")).upper(): float(getattr(s, "mark_price", 0.0) or 0.0)
             for s in snapshots
@@ -696,7 +696,7 @@ def _shadow_only_exec_filter(candidates: List[Any]) -> List[Any]:
         return candidates
     if shadow:
         try:
-            from engine.learn.review.shadow_runner import log_shadow_signal
+            from trade.learn.shadow_runner import log_shadow_signal
             for s in shadow:
                 log_shadow_signal(
                     "lifecycle", s.symbol, s.side,

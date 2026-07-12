@@ -11,9 +11,9 @@ import json
 
 import pytest
 
-import engine.learn.ai_native.self_evolution as se
-import engine.learn.ai_native.weapon_weights_store as ws
-from engine.learn.review.position_reconstructor import CleanPosition, ReconResult
+import trade.learn.feedback.self_evolution as se
+import trade.learn.feedback.weapon_weights_store as ws
+from trade.learn.position_reconstructor import CleanPosition, ReconResult
 
 _TRAIN_O = "2026-01-01T00:00:00+00:00"
 _TRAIN_C = "2026-01-01T00:30:00+00:00"   # 모든 train 동일 close → t_cut 이 여기 떨어짐
@@ -49,7 +49,7 @@ def wfa_env(monkeypatch):
 
 def _patch_recon(monkeypatch, positions):
     """run_evolution_from_trades 의 reconstruct/fill-guard 를 합성 포지션으로 대체."""
-    import engine.learn.review.position_reconstructor as pr
+    import trade.learn.position_reconstructor as pr
     monkeypatch.setattr(pr, "reconstruct_positions",
                         lambda *a, **k: ReconResult(positions=list(positions)))
     monkeypatch.setattr(pr, "apply_fill_artifact_guard", lambda x: x)

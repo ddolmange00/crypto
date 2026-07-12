@@ -96,7 +96,7 @@ class WyckoffSpringEngine:
         _bypass_shadow = False
         if analysis.block_long:
             from engine.risk.risk.direction_block import has_safety_block
-            from engine.learn.review.reversal_bypass_shadow import reversal_bypass_shadow_enabled
+            from trade.learn.reversal_bypass_shadow import reversal_bypass_shadow_enabled
             if (not reversal_bypass_shadow_enabled()) or has_safety_block(analysis):
                 return None
             _bypass_shadow = True   # 방향성 bear block_long — SHADOW would-fire 측정 위해 계속
@@ -228,7 +228,7 @@ class WyckoffSpringEngine:
         )
         if _bypass_shadow:
             # 방향성 bear block 으로 막혔을 would-fire — shadow 기록만 하고 실발화 X(observe).
-            from engine.learn.review.reversal_bypass_shadow import record_reversal_bypass_would_fire
+            from trade.learn.reversal_bypass_shadow import record_reversal_bypass_would_fire
             record_reversal_bypass_would_fire(snapshot, signal, engine="WyckoffSpring", analysis=analysis)
             return None
         return signal

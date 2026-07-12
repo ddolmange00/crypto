@@ -127,8 +127,8 @@ def assign_epochs(
 
 # 신뢰구간 통계는 ci_stats 공용 모듈로 이관(gate A/B 와 공유, 중복 제거).
 # 기존 import/test 호환 위해 별칭 유지(_norm_ppf/_ci_z).
-from engine.learn.review.ci_stats import ci_z_bonferroni as _ci_z  # noqa: E402
-from engine.learn.review.ci_stats import norm_ppf as _norm_ppf      # noqa: E402
+from trade.learn.ci_stats import ci_z_bonferroni as _ci_z  # noqa: E402
+from trade.learn.ci_stats import norm_ppf as _norm_ppf      # noqa: E402
 
 
 def epoch_stats(

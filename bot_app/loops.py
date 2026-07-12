@@ -988,7 +988,7 @@ def _data_rollup_loop(interval_seconds: int = 60) -> None:
             return
         time.sleep(interval_seconds)
         try:
-            from engine.learn.review.data_rollup import run_daily_rollup
+            from trade.learn.data_rollup import run_daily_rollup
             result = run_daily_rollup()
             if result:
                 logger.info("[IMP-279] daily rollup: %s", result)
@@ -1570,13 +1570,15 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
             # 정적 룰이 청산한 position 은 broker.positions 에서 이미 빠짐 → 자동 skip.
             try:
                 from engine.learn.ai_native import (
-                    ai_native_enabled as _ainc_on,
                     position_mgr_hook_enabled as _ainc_pos_on,
                     get_default_orchestrator as _ainc_get_orch,
                     build_multi_tf_state as _ainc_mtf,
                     build_micro_snapshot as _ainc_micro,
                     atr_history_from_15m as _ainc_atr_hist,
                     volume_history_from_15m as _ainc_vol_hist,
+                )
+                from trade.learn.feedback.weighted_aggregator import (
+                    ai_native_enabled as _ainc_on,
                 )
                 if _ainc_on() and _ainc_pos_on():
                     _orch = _ainc_get_orch(

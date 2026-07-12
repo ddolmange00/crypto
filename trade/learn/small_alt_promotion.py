@@ -112,7 +112,7 @@ def _append_unique(record: Mapping[str, Any]) -> tuple[str, bool]:
 
 
 def _matching_queue_item(suggestion: Mapping[str, Any]) -> Optional[dict[str, Any]]:
-    from engine.learn.review import backtest_queue
+    from trade.learn import backtest_queue
 
     wanted_env = suggestion.get("env_var")
     wanted_value = str(suggestion.get("suggested_value"))
@@ -132,7 +132,7 @@ def _matching_queue_item(suggestion: Mapping[str, Any]) -> Optional[dict[str, An
 
 
 def _small_alt_queueable(report: Mapping[str, Any], *, min_confidence: float = 0.0) -> list[dict[str, Any]]:
-    from engine.learn.review.policy_experiment_queue import queueable_suggestions
+    from trade.learn.policy_experiment_queue import queueable_suggestions
 
     out: list[dict[str, Any]] = []
     for suggestion in queueable_suggestions(report, min_confidence=min_confidence):
@@ -169,7 +169,7 @@ def queue_shadow_winner_experiments(
     promotion_record_ids: list[str] = []
     skipped: list[dict[str, Any]] = []
 
-    from engine.learn.review import backtest_queue
+    from trade.learn import backtest_queue
 
     for suggestion in suggestions:
         winner = _base_record("shadow_winner", suggestion)

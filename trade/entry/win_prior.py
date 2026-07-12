@@ -178,7 +178,7 @@ def _load_engine_health_cached() -> dict:
     try:
         # L3-b(진단 2026-07-06): 학습 venue = paper 고정(런타임 binance_virtual 가짜SL 학습 차단).
         # Kelly W(get_pnl_r_history_by_signal)와 동일 소스 유지(이원화 방지) — 둘 다 resolve_learning_venue.
-        from engine.learn.review.ledger_venue import resolve_learning_venue
+        from trade.learn.ledger_venue import resolve_learning_venue
         venue = resolve_learning_venue()
     except Exception:  # noqa: BLE001 — venue 조회 실패도 fail-soft
         venue = "paper"
@@ -187,7 +187,7 @@ def _load_engine_health_cached() -> dict:
     if ent is not None and (now - ent[0]) < _pwin_cache_ttl_sec():
         return ent[1]
     try:
-        from engine.learn.review.engine_health import compute_engine_health
+        from trade.learn.engine_health import compute_engine_health
         health = compute_engine_health(venue) or {}
     except Exception:  # noqa: BLE001 — 디스크/재구성 실패 = 데이터 없음과 동일 취급
         health = {}

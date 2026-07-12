@@ -45,7 +45,7 @@ from scripts.llm.llm_tp_sl_outcome_analytics import (
     build_trade_windows,
     _safe_float,
 )
-from engine.learn.review.archive_jsonl import load_jsonl_with_archives
+from trade.learn.archive_jsonl import load_jsonl_with_archives
 from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D-2)
 
 _DEFAULT_TRADE_LOG = Settings.trade_log_path

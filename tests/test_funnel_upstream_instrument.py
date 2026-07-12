@@ -110,7 +110,7 @@ def _lifecycle(tmp_path, monkeypatch):
     import trade.strategy.engines.engine_lifecycle as lc
     importlib.reload(lc)
     lc._reset_for_test()
-    import engine.learn.review.shadow_runner as sr
+    import trade.learn.shadow_runner as sr
     monkeypatch.setattr(sr, "log_shadow_signal", lambda *a, **k: None)
     yield lc
     lc._reset_for_test()

@@ -105,7 +105,7 @@ def rollup_hour() -> int:
 
 def _round_trip_cost() -> float:
     try:
-        from engine.learn.review.shadow_runner import _round_trip_cost_pct
+        from trade.learn.shadow_runner import _round_trip_cost_pct
         return _round_trip_cost_pct()
     except Exception:  # noqa: BLE001
         return 0.13
@@ -296,7 +296,7 @@ def aggregate_trade_log_positions(positions: List[Any]) -> Dict[str, Any]:
     # fake-win / fill_vs_trigger 괴리 / 미검증 추정 외부청산)가 전략 성과 귀속을 오염하지 않게
     # 학습위생 가드 SSOT(apply_fill_artifact_guard) 재사용. by_signal_direction 은 위 루프의
     # 역사적 미격리 코호트 유지(byte-identical).
-    from engine.learn.review.position_reconstructor import apply_fill_artifact_guard
+    from trade.learn.position_reconstructor import apply_fill_artifact_guard
     for p in apply_fill_artifact_guard(list(positions)):
         signal = getattr(p, "signal", None) or "?"
         direction = getattr(p, "direction", None) or "?"
@@ -356,8 +356,8 @@ def rollup_day(day_kst: str, *, data_dir: Optional[str] = None, reports_dir: Opt
     try:
         raw = json.loads(_src("trade_log.json", data_dir, reports_dir).read_text(encoding="utf-8"))
         if isinstance(raw, list):
-            from engine.learn.review.position_reconstructor import reconstruct_positions
-            from engine.learn.review.ledger_venue import resolve_learning_venue, PROJECT_ENV_PATH
+            from trade.learn.position_reconstructor import reconstruct_positions
+            from trade.learn.ledger_venue import resolve_learning_venue, PROJECT_ENV_PATH
             all_positions = reconstruct_positions(raw, venue=resolve_learning_venue(PROJECT_ENV_PATH)).positions
             # close_ts 는 KST(iso_now_kst, offset-aware) — 최종 청산일 기준 배정.
             tl_positions = [p for p in all_positions

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from engine.learn.review import backtest_queue as bq
+from trade.learn import backtest_queue as bq
 
 
 @pytest.fixture(autouse=True)

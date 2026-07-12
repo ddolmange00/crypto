@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from engine.learn.review.trade_logger import TradeLogger
+from trade.learn.trade_logger import TradeLogger
 
 
 def _logger(tmp_path):

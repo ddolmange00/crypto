@@ -89,7 +89,7 @@ def _write(tmp_path, mfe_rows, trades) -> tuple:
 
 def _mock_recon(monkeypatch, positions):
     """reconstruct_positions 를 합성 CleanPosition 리스트로 mock (closed cohort 강제)."""
-    from engine.learn.review import position_reconstructor as PR
+    from trade.learn import position_reconstructor as PR
 
     class _Recon:
         def __init__(self, ps):

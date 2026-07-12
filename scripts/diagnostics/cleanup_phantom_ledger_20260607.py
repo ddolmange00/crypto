@@ -28,7 +28,7 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
-from engine.learn.review.position_reconstructor import reconstruct_positions, clean_stats  # noqa: E402
+from trade.learn.position_reconstructor import reconstruct_positions, clean_stats  # noqa: E402
 
 PATH = Path(__file__).resolve().parent.parent.parent / "data" / "trade_log.json"
 

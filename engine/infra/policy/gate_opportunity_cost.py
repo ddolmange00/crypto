@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Mapping, Sequence
 
-from engine.learn.review.ci_stats import ci_z_bonferroni, mean_ci
+from trade.learn.ci_stats import ci_z_bonferroni, mean_ci
 
 MIN_SAMPLE = 30
 # 데이터 sanity: unleveraged horizon 수익률 상한(초과=데이터오류, 예: entry=100 vs mark=62000

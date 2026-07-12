@@ -375,7 +375,7 @@ def _run_scan_once_impl() -> Optional[str]:
 
     # IMP-223B Slice3: maker shadow pending → 최신 1m 캔들로 would_fill/expire backfill (측정 전용).
     try:
-        from engine.learn.review.maker_shadow import refresh_maker_shadow_from_snapshots
+        from trade.learn.maker_shadow import refresh_maker_shadow_from_snapshots
         refresh_maker_shadow_from_snapshots(snapshots)
     except Exception as _exc:  # noqa: BLE001
         logger.warning("maker shadow refresh failed: %s", _exc)
@@ -498,7 +498,7 @@ def _run_scan_once_impl() -> Optional[str]:
     _shadow_preset_cfg = None
     _run_shadow_presets_for_snapshot = None
     try:
-        from engine.learn.review.shadow_preset_runtime import (
+        from trade.learn.shadow_preset_runtime import (
             load_shadow_preset_config as _load_shadow_preset_config,
             run_shadow_presets_for_snapshot as _run_shadow_presets_for_snapshot,
         )
@@ -660,7 +660,7 @@ def _run_scan_once_impl() -> Optional[str]:
         # IMP-377 A5: 괴리 baseline 누적 + would-action 관측. 신호 evaluate **후** 호출 —
         # CrowdFade 가 z 를 읽은 뒤 현재 div 를 기록(lookahead 0). 매 스냅샷(candidates 무관)
         # 이라 full 분포 누적. observe_positioning 은 내부 fail-soft(스캔 무영향).
-        from engine.learn.review.a5_positioning_observe import observe_positioning
+        from trade.learn.a5_positioning_observe import observe_positioning
         observe_positioning(snapshot)
         if not candidates:
             _record_scan_drop("scan.no_candidates", symbol=getattr(snapshot, "symbol", None))
@@ -726,7 +726,7 @@ def _run_scan_once_impl() -> Optional[str]:
                         _cec.effective_groups, _cec.strength, _ec.boost_v2,
                     )
                     # 내구 저널(전이 dedup) → 대시보드 카운트 + §3 enforce 근거.
-                    from engine.learn.review.a5_positioning_observe import journal_confluence as _jc
+                    from trade.learn.a5_positioning_observe import journal_confluence as _jc
                     _jc(snapshot.symbol, _cec.side, _cec.grade, _cec.n_groups,
                         _cec.groups, _cec.engines)
             except Exception:  # noqa: BLE001 — 관측이 스캔 깨지 않게(단 진단 로그, Codex S3)
@@ -738,9 +738,11 @@ def _run_scan_once_impl() -> Optional[str]:
         # 가중치 반영된 후보를 선택. LLM 호출 0 (캐시 룩업만).
         try:
             from engine.learn.ai_native import (
+                get_default_analyzer as _ainc_analyzer,
+            )
+            from trade.learn.feedback.weighted_aggregator import (
                 ai_native_enabled as _ainc_enabled,
                 apply_to_candidates as _ainc_apply,
-                get_default_analyzer as _ainc_analyzer,
             )
             from engine.decide.signal.tier_classifier import classify_symbol_tier as _ainc_tier
             if _ainc_enabled() and candidates:
@@ -760,7 +762,7 @@ def _run_scan_once_impl() -> Optional[str]:
         # WFA_GATE_DESIGN.md §8) — effectful mutation = OOS 방향일치 검증 시에만. 재가동(=1)은 대표님 sign-off 후.
         # 긴급 비활성(재가동 후): LEARNED_ENABLED=0 or SCHEDULER=0.
         try:
-            from engine.learn.ai_native.weapon_weights_store import apply_learned_weights_to_candidates
+            from trade.learn.feedback.weapon_weights_store import apply_learned_weights_to_candidates
             from engine.decide.signal.tier_classifier import classify_symbol_tier as _lw_tier
             candidates = apply_learned_weights_to_candidates(candidates, _lw_tier)
         except Exception as _lw_exc:  # noqa: BLE001
@@ -803,7 +805,7 @@ def _run_scan_once_impl() -> Optional[str]:
                     not in ("0", "false", "no", "off", "")
                     and _shadow_preset_cfg is not None
                     and getattr(_shadow_preset_cfg, "enabled", False)):
-                from engine.learn.review.shadow_runner import log_shadow_signal as _log_champ
+                from trade.learn.shadow_runner import log_shadow_signal as _log_champ
                 _log_champ(
                     _preset_name_per_symbol.get(snapshot.symbol.upper(), active_preset),
                     signal.symbol, signal.side, int(signal.analysis_score),

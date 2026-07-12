@@ -4,7 +4,7 @@ build_learning_positions(reconstructor)를 stub 으로 대체해 suppress/watch/
 """
 from types import SimpleNamespace
 
-import engine.learn.review.engine_health as eh
+import trade.learn.engine_health as eh
 
 
 def _pos(signal, net_r, opener_id=""):
@@ -12,7 +12,7 @@ def _pos(signal, net_r, opener_id=""):
 
 
 def _patch_positions(monkeypatch, positions):
-    import engine.learn.review.position_reconstructor as pr
+    import trade.learn.position_reconstructor as pr
     monkeypatch.setattr(pr, "build_learning_positions", lambda *a, **k: positions)
     # trade_log 비어도 동작하게 trades 직접 주입(아래 호출이 trades= 로 우회)
 

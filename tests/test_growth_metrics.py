@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from engine.learn.review.growth_metrics import (
+from trade.learn.growth_metrics import (
     build_benchmark,
     build_growth,
     build_rolling_net_r,

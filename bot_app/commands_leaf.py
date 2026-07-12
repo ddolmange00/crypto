@@ -46,7 +46,7 @@ def handle_review(_msg: dict) -> str:
     /reviews — 저장된 최근 10건 표시만 (LLM 호출 X, 빠름).
     """
     try:
-        from engine.learn.review.llm_trade_reviewer import (
+        from trade.learn.llm_trade_reviewer import (
             review_batch,
             load_recent_reviews,
             format_reviews_for_telegram,
@@ -64,7 +64,7 @@ def handle_review(_msg: dict) -> str:
 def handle_reviews(_msg: dict) -> str:
     """저장된 최근 리뷰만 표시 (LLM 호출 X)."""
     try:
-        from engine.learn.review.llm_trade_reviewer import (
+        from trade.learn.llm_trade_reviewer import (
             load_recent_reviews,
             format_reviews_for_telegram,
         )
@@ -81,7 +81,7 @@ def handle_threshold_advice(_msg: dict) -> str:
     LLM 출력: 임계 조정 제안 list (자동 적용 X — 주인님 검토용)
     """
     try:
-        from engine.learn.ai_native.threshold_advisor import generate_advice, format_for_telegram
+        from trade.learn.feedback.threshold_advisor import generate_advice, format_for_telegram
         result = generate_advice(n_recent_trades=50, n_log_lines=20000)
         return format_for_telegram(result)
     except Exception as exc:  # noqa: BLE001
@@ -121,7 +121,7 @@ def handle_policy_lab(_msg: dict) -> str:
 def handle_policy_enqueue(_msg: dict) -> str:
     """Phase 2: enqueue policy lab experiments for offline backtest only."""
     try:
-        from engine.learn.review.small_alt_promotion import queue_shadow_winner_experiments
+        from trade.learn.small_alt_promotion import queue_shadow_winner_experiments
 
         result = queue_shadow_winner_experiments(min_confidence=0.55)
         ids = result.get("added_ids") or []
@@ -198,7 +198,7 @@ def handle_gate_stats(_msg: dict) -> str:
 def handle_stats(_msg: dict) -> str:
     """IMP-064b: 엔진별 실적 요약 — log_trade 누적 데이터 기준."""
     try:
-        from engine.learn.review.trade_logger import get_stats_by_engine
+        from trade.learn.trade_logger import get_stats_by_engine
         stats = get_stats_by_engine()
     except Exception as exc:  # noqa: BLE001
         return f"⚠️ /stats 실패: {exc}"

@@ -38,7 +38,7 @@ from pathlib import Path
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(_PROJECT_ROOT))
 
-from engine.learn.review.trade_logger import _compute_pnl_pct, _compute_r_multiple  # noqa: E402
+from trade.learn.trade_logger import _compute_pnl_pct, _compute_r_multiple  # noqa: E402
 
 _LOG_PATH = _PROJECT_ROOT / "data" / "trade_log.json"
 

@@ -623,7 +623,7 @@ def _walk_forward_gate(
     Returns: (surviving_deltas, learned_as_of_ts | None, rationale).
              빈 fold/증거부족/OOS_FRAC<=0 → ({}, None, ...) (fail-closed = 무mutation).
     """
-    from engine.learn.review.position_reconstructor import clean_stats, clean_stats_by_cell
+    from trade.learn.position_reconstructor import clean_stats, clean_stats_by_cell
 
     usable = [p for p in positions if getattr(p, "r_multiple_net", None) is not None]
     rows = []     # (p, open_dt, close_dt) — open/close 파싱가능 + open<=close(유효 interval)만
@@ -702,7 +702,7 @@ def _walk_forward_gate(
 def _read_trade_log(path: Optional[Path] = None) -> list[dict]:
     # R3 (2026-06-13): raw 읽기 SSOT 위임(byte-identical list-or-[]; trade_log_path() 의
     # env override CRYPTO_AINC_TRADE_LOG 보존 — load_raw_trades 에 resolved path 전달).
-    from engine.learn.review.trade_log_reader import load_raw_trades
+    from trade.learn.trade_log_reader import load_raw_trades
     return load_raw_trades(path or trade_log_path())
 
 
@@ -716,7 +716,7 @@ def _filter_positions_by_window(positions: list) -> list:
     위임 — Kelly R-history(CRYPTO_KELLY_RHISTORY_*)와 동일 파싱/cutoff 규약을 단일 소스로 공유
     (divergence 차단, Codex S1). env 결합(CRYPTO_EVOLVE_*)은 self_evolution 측 유지.
     """
-    from engine.learn.review.position_reconstructor import filter_positions_by_close_ts
+    from trade.learn.position_reconstructor import filter_positions_by_close_ts
     return filter_positions_by_close_ts(
         positions, lookback_days=evolve_lookback_days(), min_ts=evolve_min_ts(),
     )
@@ -755,12 +755,12 @@ def load_clean_engine_cells(trades: Optional[list[dict]] = None) -> dict[str, di
     """trade_log(원본 불변) → 정화 포지션 → (A2 시간창 필터) → engine 단위 셀 통계 (학습 입력 SSOT)."""
     if trades is None:
         trades = _read_trade_log()
-    from engine.learn.review.position_reconstructor import (
+    from trade.learn.position_reconstructor import (
         apply_fill_artifact_guard,
         clean_stats_by_cell,
         reconstruct_positions,
     )
-    from engine.learn.review.ledger_venue import resolve_learning_venue
+    from trade.learn.ledger_venue import resolve_learning_venue
     # IMP-354 → L3-b/T5(2026-07-06): 학습 venue=paper(resolve_learning_venue) 로 학습 셀 구성 — 런타임 binance_virtual 가짜SL 미혼입.
     res = reconstruct_positions(trades, venue=resolve_learning_venue())
     # IMP-337 (S1-4 P4): window 필터 + fill_artifact 가드(괴리 과다 testnet 체결 제외).
@@ -782,18 +782,18 @@ def run_evolution_from_trades(
     dry = dry_run if dry_run is not None else evolve_dry_run()
     # 델타는 영속된 절대 가중치 기준으로 산출 (caller 미지정 시 store 에서 로드).
     if current_weapon_weights is None:
-        from engine.learn.ai_native.weapon_weights_store import load_weapon_weights
+        from trade.learn.feedback.weapon_weights_store import load_weapon_weights
         current_weapon_weights = load_weapon_weights()
 
     # IMP-307: positions 직접 확보(evidence digest 산출) → cells. (load_clean_engine_cells 는
     # cells 만 반환해 digest 를 못 만든다.) reconstruct + 시간창 필터는 동일 SSOT 경로.
-    from engine.learn.review.position_reconstructor import (
+    from trade.learn.position_reconstructor import (
         apply_fill_artifact_guard,
         clean_stats_by_cell,
         reconstruct_positions,
     )
     _trades = trades if trades is not None else _read_trade_log()
-    from engine.learn.review.ledger_venue import resolve_learning_venue
+    from trade.learn.ledger_venue import resolve_learning_venue
     # IMP-337 (S1-4 P4): window 필터 + fill_artifact 가드. digest 도 가드 후 집합 기준 — usable
     # evidence 가 진짜 학습 입력과 일치해야 watermark(no_new_evidence)가 정확.
     # IMP-354 → T5: 학습 venue(paper) prefilter — 가짜SL binance_virtual weapon delta 혼입 차단.
@@ -809,7 +809,7 @@ def run_evolution_from_trades(
     # skip(no_new_evidence) → 같은 closed-trade 로 매일 prev+delta 누적되는 compounding 차단.
     no_new_evidence = False
     if not dry and digest is not None:
-        from engine.learn.ai_native.weapon_weights_store import load_evidence_digest
+        from trade.learn.feedback.weapon_weights_store import load_evidence_digest
         if load_evidence_digest() == digest:
             no_new_evidence = True
 
@@ -828,7 +828,7 @@ def run_evolution_from_trades(
         # ⚠️ digest 는 실제 mutation(surviving 비어있지 않음) 시에만 저장 → gate veto 가 watermark
         #    를 오염시키지 않음(같은 evidence 영구 skip = deadlock 방지, Codex S2).
         if not dry and weapon_deltas:
-            from engine.learn.ai_native.weapon_weights_store import apply_evolution_update
+            from trade.learn.feedback.weapon_weights_store import apply_evolution_update
             n_persist = sum(int(c.get("n_closed", 0) or 0) for c in cells.values())
             apply_evolution_update(
                 weapon_deltas, n_records=n_persist, evidence_digest=digest,

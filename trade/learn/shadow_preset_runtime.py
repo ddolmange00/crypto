@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Optional, Sequence
 
 from engine.infra.backtest.engine_presets import resolve_preset
-from engine.learn.review.shadow_runner import log_shadow_signal
+from trade.learn.shadow_runner import log_shadow_signal
 from engine.decide.signal.alt_gate import evaluate_alt_gate
 from engine.decide.signal.multi_tf_confluence import combine_multi_tf_signals
 from trade.strategy.engines.trend_pullback import TradeSignal

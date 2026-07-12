@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
-from engine.learn.review.entry_decision_codec import decode_record  # noqa: E402  E: 슬림 context 복원
+from trade.learn.entry_decision_codec import decode_record  # noqa: E402  E: 슬림 context 복원
 ENTRY_DECISIONS = Settings.entry_decisions_path
 MFE_PATH = Settings.mfe_path_log_path
 TRADE_LOG = Settings.trade_log_path
@@ -86,7 +86,7 @@ def _peak_r_by_decision(path: Path):
 
 def _netr_by_decision(venue: str):
     try:
-        from engine.learn.review.position_reconstructor import build_learning_positions
+        from trade.learn.position_reconstructor import build_learning_positions
     except ImportError:
         return {}
     if not TRADE_LOG.exists():

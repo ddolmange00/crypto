@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.learn.review import shadow_runner as sr
+from trade.learn import shadow_runner as sr
 
 
 @pytest.fixture(autouse=True)

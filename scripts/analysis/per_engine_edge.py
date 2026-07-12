@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(ROOT))
 
 from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
-from engine.learn.review.position_reconstructor import build_learning_positions  # noqa: E402
+from trade.learn.position_reconstructor import build_learning_positions  # noqa: E402
 
 
 def _pf(wins: list[float], losses: list[float]) -> float:
@@ -73,7 +73,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     tl = ROOT / args.trade_log if not Path(args.trade_log).is_absolute() else Path(args.trade_log)
-    from engine.learn.review.trade_log_reader import load_raw_trades
+    from trade.learn.trade_log_reader import load_raw_trades
     trades = load_raw_trades(tl)
     trades = trades if isinstance(trades, list) else trades.get("trades", [])
     venue = None if str(args.venue).lower() in ("none", "all", "") else args.venue

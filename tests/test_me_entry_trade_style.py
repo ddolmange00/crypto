@@ -184,7 +184,7 @@ def test_deserialize_new_disk_dict_restores_entry_tag():
 
 def test_trade_logger_stamps_entry_trade_style_on_exit(tmp_path, monkeypatch):
     """exit close 레코드에 entry_trade_style 신규 키 스탬프(trade_style 대체 아님)."""
-    from engine.learn.review import trade_logger as tl
+    from trade.learn import trade_logger as tl
     _log = str(tmp_path / "trade_log.json")  # _LOG_PATH 는 str(_LOG_PATH + ".tmp" 연산)
     monkeypatch.setattr(tl, "_LOG_PATH", _log, raising=False)
 
@@ -207,7 +207,7 @@ def test_trade_logger_stamps_entry_trade_style_on_exit(tmp_path, monkeypatch):
 
 def test_trade_logger_backward_compat_no_entry_style(tmp_path, monkeypatch):
     """entry_trade_style 미전달 시 신규 키 미스탬프(하위호환 — 기존 레코드 형태 불변)."""
-    from engine.learn.review import trade_logger as tl
+    from trade.learn import trade_logger as tl
     _log = str(tmp_path / "trade_log.json")
     monkeypatch.setattr(tl, "_LOG_PATH", _log, raising=False)
 

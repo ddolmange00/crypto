@@ -41,8 +41,11 @@ from engine.learn.ai_native.schemas import (
     TFState,
 )
 from engine.learn.ai_native.trigger_scorer import TriggerEvent, TriggerScorer
-from engine.learn.ai_native.weighted_aggregator import ai_native_enabled
-from engine.learn.review.response_log import load_recent_responses
+from trade.learn.response_log import load_recent_responses
+
+# ai_native_enabled 는 trade.learn.feedback.weighted_aggregator 에서 지연 import 한다
+# (Wave 4 L-B): weighted_aggregator → schemas → ai_native.__init__ → orchestrator 로 이어지는
+# 패키지 로드시 순환을 끊기 위해 함수 지역 import 로 둔다.
 
 
 def _trend_reversal_enabled() -> bool:
@@ -363,6 +366,7 @@ class AINativeOrchestrator:
                 # 도착한 force 요청은 set 유지되어 아래 대기에서 잡힘(유실 방지, Codex S2).
                 self._force_refresh.clear()
                 try:
+                    from trade.learn.feedback.weighted_aggregator import ai_native_enabled
                     if ai_native_enabled():
                         inputs = quant_inputs_provider()
                         if inputs:
@@ -565,6 +569,7 @@ class AINativeOrchestrator:
         LLMReviewResponse(제안)만 반환한다(비동기 worker 가 호출). 미활성/트리거 미달/
         LLM 실패 시 None.
         """
+        from trade.learn.feedback.weighted_aggregator import ai_native_enabled
         if not ai_native_enabled():
             return None
 

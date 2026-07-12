@@ -157,7 +157,7 @@ def _clear_pwin_cache():
 def _stub_health(monkeypatch, payload, counter=None):
     """engine_health.compute_engine_health 스텁 + 캐시 격리."""
     win_prior_mod._PWIN_CACHE.clear()
-    import engine.learn.review.engine_health as eh
+    import trade.learn.engine_health as eh
 
     def _fake(venue, **kw):
         if counter is not None:
@@ -181,7 +181,7 @@ def test_resolve_entry_p_win_fallback_to_prior(monkeypatch):
 
 def test_resolve_entry_p_win_load_failure_fail_soft(monkeypatch):
     win_prior_mod._PWIN_CACHE.clear()
-    import engine.learn.review.engine_health as eh
+    import trade.learn.engine_health as eh
 
     def _boom(venue, **kw):
         raise RuntimeError("disk")
@@ -271,7 +271,7 @@ def test_resolve_entry_p_win_integration_real_trade_log(monkeypatch, tmp_path):
     """C6: 실 trade_log rows → reconstructor net-R → engine_health win_rate → resolve_entry_p_win
     이 **shrunk 값(prior 아님)** 을 반환. 실측혼합 경로 end-to-end 커버리지(구 0)."""
     import json
-    import engine.learn.review.engine_health as eh
+    import trade.learn.engine_health as eh
     import trade.entry.win_prior as wp
 
     # SL=95, entry=100 → 1R=5. 승리(price=105=+1R)·패배(price=95=−1R) 혼합.

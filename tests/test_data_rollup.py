@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from engine.time_utils import KST
-from engine.learn.review import data_rollup as dr
+from trade.learn import data_rollup as dr
 
 
 # ─── pure aggregators ────────────────────────────────────────────────────
@@ -76,7 +76,7 @@ def _closer(cid, oid, direction, *, price, qty=1.0, note="full_close",
 
 def test_aggregate_trade_log_positions_ssot():
     """IMP-318(#3): SSOT CleanPosition 입력 → signal×direction 집계 + net-R."""
-    from engine.learn.review.position_reconstructor import reconstruct_positions
+    from trade.learn.position_reconstructor import reconstruct_positions
     trades = [
         _opener("o1", "Day15m", "LONG", price=100.0, sl=95.0),
         _closer("c1", "o1", "LONG", price=105.0),     # win (net>0)
@@ -95,7 +95,7 @@ def test_aggregate_trade_log_positions_ssot():
 
 def test_aggregate_trade_log_positions_partial_not_double_counted():
     """핵심 #3 수정: partial+final 청산 한 포지션 → count=1 (row-level 이중카운트 차단)."""
-    from engine.learn.review.position_reconstructor import reconstruct_positions
+    from trade.learn.position_reconstructor import reconstruct_positions
     trades = [
         _opener("o1", "Scalp3m", "LONG", price=100.0, qty=2.0, sl=95.0),
         _closer("c1", "o1", "LONG", price=104.0, qty=1.0, note="partial_close",
@@ -169,7 +169,7 @@ def test_prune_keeps_active_file_when_archive_write_fails(tmp_path, monkeypatch)
 
 def test_archive_reader_skips_rows_still_present_in_active_file(tmp_path):
     """Failed active rewrite after archive append must not double-count identical rows."""
-    from engine.learn.review.archive_jsonl import load_jsonl_with_archives
+    from trade.learn.archive_jsonl import load_jsonl_with_archives
 
     active = tmp_path / "data" / "response_log.jsonl"
     archive_dir = active.parent / "archive"
@@ -304,7 +304,7 @@ def test_disabled_returns_none(monkeypatch):
 
 def test_aggregate_by_strategy_tagged_and_untagged_isolated():
     """태깅/미태깅 혼재: 미태깅은 'untagged' 버킷으로 격리 — 실전략 키에 병합 금지."""
-    from engine.learn.review.position_reconstructor import reconstruct_positions
+    from trade.learn.position_reconstructor import reconstruct_positions
     o_tagged = _opener("o1", "Day15m", "LONG", price=100.0, sl=95.0)
     o_tagged["strategy_id"] = "A_pullback_swing"
     o_untagged = _opener("o2", "Day15m", "LONG", price=100.0, sl=95.0,
@@ -328,7 +328,7 @@ def test_aggregate_by_strategy_tagged_and_untagged_isolated():
 
 def test_aggregate_by_strategy_schema_matches_by_signal_direction():
     """by_strategy 버킷 값 구조 = by_signal_direction 동형(net-R 포함) + 기존 스키마 회귀 0."""
-    from engine.learn.review.position_reconstructor import reconstruct_positions
+    from trade.learn.position_reconstructor import reconstruct_positions
     o = _opener("o1", "Breakdown", "SHORT", price=100.0, sl=105.0)
     o["strategy_id"] = "B_breakout_day"
     trades = [o, _closer("c1", "o1", "SHORT", price=105.0)]  # loss
@@ -347,7 +347,7 @@ def test_by_strategy_excludes_fill_artifact_but_by_signal_direction_keeps(monkey
     """deep-review A: entry_stale_fake_win 혼합 → by_signal_direction 엔 집계(역사적 미격리 유지),
     by_strategy(전략 성과 되먹임 clean cohort)에선 제외."""
     monkeypatch.setenv("CRYPTO_ENTRY_STALE_QUARANTINE_ENABLED", "1")
-    from engine.learn.review.position_reconstructor import CleanPosition
+    from trade.learn.position_reconstructor import CleanPosition
 
     def _pos(strategy_id, fake_win):
         return CleanPosition(
@@ -400,7 +400,7 @@ def test_rollup_day_by_strategy_venue_filter_e2e(tmp_path, monkeypatch):
 def test_by_strategy_key_prefers_source_engine():
     """source_engine 보유(scenario "ZoneScenario" 붕괴) → by_strategy 키가 발원 엔진으로 해소.
     signal 미보유 레코드는 기존 signal 폴백 — 혼재 케이스가 각각 다른 버킷으로 정직 분리."""
-    from engine.learn.review.position_reconstructor import reconstruct_positions
+    from trade.learn.position_reconstructor import reconstruct_positions
     # scenario 신호: signal="ZoneScenario" 이나 원엔진은 source_engine
     o_scen = _opener("o1", "ZoneScenario", "LONG", price=100.0, sl=95.0)
     o_scen["strategy_id"] = "A_pullback_swing"
@@ -426,7 +426,7 @@ def test_by_strategy_key_prefers_source_engine():
 
 def test_by_signal_direction_unchanged_with_source_engine():
     """by_signal_direction 은 source_engine 무시(byte-identical) — signal 차원 유지(회귀 0)."""
-    from engine.learn.review.position_reconstructor import reconstruct_positions
+    from trade.learn.position_reconstructor import reconstruct_positions
     o = _opener("o1", "ZoneScenario", "LONG", price=100.0, sl=95.0)
     o["source_engine"] = "TrendPullback"
     trades = [o, _closer("c1", "o1", "LONG", price=105.0)]

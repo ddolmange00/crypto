@@ -22,7 +22,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
-from engine.learn.review.ci_stats import ci_z_bonferroni, mean_ci
+from trade.learn.ci_stats import ci_z_bonferroni, mean_ci
 
 MIN_SAMPLE = 20      # 페어 누적이 느려 epoch/gate(30)보다 낮춤
 PAIR_WINDOW_SEC = 20.0   # champion↔challenger 페어링 시간창(< scan_interval 30s → 인접스캔 오페어 차단, Codex S2)

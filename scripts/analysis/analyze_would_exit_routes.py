@@ -25,13 +25,13 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from config.settings import Settings  # noqa: E402  경로 SSOT (DATA_LAYER §5-D-2)
 
-from engine.learn.review.feature_ic import categorical_net_r  # noqa: E402
+from trade.learn.feature_ic import categorical_net_r  # noqa: E402
 
 
 def load_netr(venue: str = "paper") -> dict:
     """decision_id → net-R (reconstructor SSOT, opener_id→decision_id 환원). feature_ic_registry 동형."""
-    from engine.learn.review.position_reconstructor import build_learning_positions
-    from engine.learn.review.trade_log_reader import load_raw_trades
+    from trade.learn.position_reconstructor import build_learning_positions
+    from trade.learn.trade_log_reader import load_raw_trades
     trades = load_raw_trades(Settings.trade_log_path)
     id2dec = {str(t.get("id")): str(t.get("decision_id"))
               for t in trades if t.get("id") and t.get("decision_id")}

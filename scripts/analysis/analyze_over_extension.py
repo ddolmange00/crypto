@@ -62,14 +62,14 @@ def _load_events(journal: Path):
 def _netr_by_decision(venue: str):
     """decision_id → 진입 트레이드 net-R (reconstruct SSOT, opener_id→trade_log decision_id 환원)."""
     try:
-        from engine.learn.review.position_reconstructor import reconstruct_positions
+        from trade.learn.position_reconstructor import reconstruct_positions
     except ImportError:
         return {}
     tl = Settings.trade_log_path
     if not tl.exists():
         return {}
     try:
-        from engine.learn.review.trade_log_reader import load_raw_trades
+        from trade.learn.trade_log_reader import load_raw_trades
         raw = load_raw_trades(tl)
         trades = raw if isinstance(raw, list) else raw.get("trades", [])
     except (OSError, json.JSONDecodeError):

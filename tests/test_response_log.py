@@ -4,8 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from engine.learn.review import response_log as rl
-from engine.learn.review.trade_logger import TradeLogger
+from trade.learn import response_log as rl
+from trade.learn.trade_logger import TradeLogger
 
 
 # ─── response_log ──────────────────────────────────────────────────────────
