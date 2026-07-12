@@ -1,4 +1,4 @@
-"""engine/learn/review/attribution.py — L3 채점/귀속 (매매 두뇌, 맞은/틀린 이유 분석).
+"""trade/learn/attribution.py — L3 채점/귀속 (매매 두뇌, 맞은/틀린 이유 분석).
 
 ⭐ 2026-05-30. TRADING_BRAIN_ARCHITECTURE.md Layer 3.
 

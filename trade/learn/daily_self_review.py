@@ -1,4 +1,4 @@
-"""engine/learn/review/daily_self_review.py — 일일 자가검토 데이터 수집 + 분석.
+"""trade/learn/daily_self_review.py — 일일 자가검토 데이터 수집 + 분석.
 
 ⭐ 2026-05-27 신규 (Phase 6 우회 / Phase 3 ops 보강).
 

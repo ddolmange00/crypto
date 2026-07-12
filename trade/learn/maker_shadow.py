@@ -1,4 +1,4 @@
-"""engine/learn/review/maker_shadow.py — IMP-223B Slice 3: maker 진입 shadow(측정 전용).
+"""trade/learn/maker_shadow.py — IMP-223B Slice 3: maker 진입 shadow(측정 전용).
 
 목적: maker(post-only) 진입을 **실제로 켜기 전에**, 실제로 거래된 taker 진입 신호에 대해
 "maker 였다면" 시나리오를 기록한다. 거래소 주문 0(submit=0) — 순수 측정.

@@ -1,4 +1,4 @@
-"""engine/learn/review/a5_positioning_observe.py — A5 포지셔닝 괴리 observe 로거 + baseline 생산자.
+"""trade/learn/a5_positioning_observe.py — A5 포지셔닝 괴리 observe 로거 + baseline 생산자.
 
 매 스캔 호출되어 (1) 괴리 baseline 을 누적(record→z-score history 생산) (2) would-action 관측
 로깅(나중 net-R cohort 검증용). **순수 관측** — 주문/리스크/진입 무접촉. CrowdFade 엔진이

@@ -813,8 +813,19 @@ class PositionMonitor:
                 # codex S1(H3): due + 동시 SL hit 이면 이 TIME_STOP LLM defer 를 skip — SL 손실보호 우선
                 # (아래 H3 "time_stop_due 면 즉시 발화" 의도 보존). SL hit 시 SL 블록이 due 라 LLM 재호출
                 # 없이 발화 → bounded. SL hit 없으면 기존 TIME_STOP LLM defer 그대로(회귀 없음).
-                if time_stop_due and not _sl_hit_now and _llm_exit_should_defer(
-                    symbol, "TIME_STOP", position, mark, unrealized_pnl_pct, hold_minutes,
+                # W-L-H(2026-07-12, deep-review sl-hotloop-blocking-llm S2 봉합): W2 이익러너 partial 후엔
+                # time_stop_due 가 잔여수명 내내 True 로 유지되는데(hold≥max_hold 재계산, :676) TIME_STOP
+                # 전량컷은 아래 :1257 continue 로 다시 안 오므로 여기서 defer 판정할 대상이 없다. approve/
+                # fallback/저신뢰 판정은 _llm_exit_deferred_at 을 세팅 안 해(:175-179) 매 틱 동기 ask_exit_
+                # sanity_blocking(≤30s) 재호출 = SL/TP 집행 hot-loop. → partial 완료(멱등 영속 플래그
+                # time_stop_partial_done) 후엔 TIME_STOP LLM defer 를 skip 해 bounded 복원(잔량은 SL/트레일
+                # 블록이 소유, defer 없어도 손실보호 무결). partial 前 tick 은 종전과 동일(회귀 없음).
+                if (
+                    time_stop_due and not _sl_hit_now
+                    and not getattr(position, "time_stop_partial_done", False)
+                    and _llm_exit_should_defer(
+                        symbol, "TIME_STOP", position, mark, unrealized_pnl_pct, hold_minutes,
+                    )
                 ):
                     continue
 

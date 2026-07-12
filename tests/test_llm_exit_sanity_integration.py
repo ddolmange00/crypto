@@ -153,6 +153,42 @@ def test_llm_exit_sanity_disabled_env_skips(tmp_path, monkeypatch):
     assert calls["n"] == 0
 
 
+def test_time_stop_profit_partial_bounds_llm_calls(tmp_path, monkeypatch):
+    """W-L-H(deep-review sl-hotloop-blocking-llm 봉합 pin): W2 이익러너 partial 후
+    time_stop_due 가 잔여수명 내내 True 로 유지되어도 TIME_STOP LLM defer 는 partial 완료
+    후 재호출되지 않는다(bounded). 봉합 前엔 매 틱 동기 blocking LLM 재호출 = SL/TP 집행
+    hot-loop 이었다(approve 는 _llm_exit_deferred_at 미세팅 → dedup 무효)."""
+    monkeypatch.setenv("CRYPTO_TRIPLE_BARRIER_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_MAX_HOLD_SCALP_MIN", "60")
+    monkeypatch.setenv("CRYPTO_TIMESTOP_PROFIT_PARTIAL_ENABLED", "1")
+    calls = {"n": 0}
+
+    def _gen(p, **kw):
+        calls["n"] += 1
+        return "VERDICT: APPROVE\nCONFIDENCE: 0.9\nREASON: ok\n"
+
+    monkeypatch.setattr(adv, "_ollama_generate", _gen)
+    settings = _settings(tmp_path)
+    broker = PaperBroker(settings)
+    _open_long(broker, "BTCUSDT", 0.01, 65000.0, sl=64000.0, tp1=66000.0, tp2=67000.0)
+    pos = broker._positions["BTCUSDT"]
+    pos.trade_style = TradeStyle.SCALP
+    pos.opened_at = datetime.now(timezone.utc) - timedelta(minutes=65)
+
+    monitor = _monitor(broker, settings)
+    # 이익 러너(mark 65500 = fav_r≈0.5R, TP1 66000 미도달) → tick1 에 partial+trail.
+    monitor.check_and_act({"BTCUSDT": 65500.0})
+    p1 = broker._positions["BTCUSDT"]
+    assert getattr(p1, "time_stop_partial_done", False) is True, "tick1 부분익절 발화"
+    after_tick1 = calls["n"]
+    assert after_tick1 <= 1, "partial 前 TIME_STOP defer 판정은 포지션당 1회"
+    # 후속 틱: due 유지되나 LLM 재호출 없어야(bounded).
+    for _ in range(4):
+        monitor.check_and_act({"BTCUSDT": 65500.0})
+    assert broker._positions.get("BTCUSDT") is not None, "잔량 트레일 생존"
+    assert calls["n"] == after_tick1, "partial 후 TIME_STOP LLM 재호출 금지(hot-loop 봉합)"
+
+
 def test_time_stop_with_llm_reject_defers(tmp_path, monkeypatch):
     """Triple Barrier TIME_STOP 발화 시에도 LLM gate 작동."""
     monkeypatch.setenv("CRYPTO_TRIPLE_BARRIER_ENABLED", "1")

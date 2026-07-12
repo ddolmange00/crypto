@@ -1,4 +1,4 @@
-"""engine/learn/ai_native/weapon_weights_store.py — 학습 weapon weight 영속 + 적용 (자가발전 Step 3).
+"""trade/learn/feedback/weapon_weights_store.py — 학습 weapon weight 영속 + 적용 (자가발전 Step 3).
 
 ⭐ 2026-05-30 자가발전 루프 Step 3.
 

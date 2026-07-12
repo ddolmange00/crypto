@@ -1,4 +1,4 @@
-"""engine/learn/review/trade_log_reader.py — data/trade_log.json RAW 읽기 SSOT (PIPELINE_RESTRUCTURE R3).
+"""trade/learn/trade_log_reader.py — data/trade_log.json RAW 읽기 SSOT (PIPELINE_RESTRUCTURE R3).
 
 `data/trade_log.json` 은 engine.learn.review.trade_logger 가 **항상 list[dict]** 로 기록한다
 (trade_logger.py:72/833 — json.dump(list)). 그런데 ~30곳이 load+검증 보일러플레이트를

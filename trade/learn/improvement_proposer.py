@@ -1,4 +1,4 @@
-"""engine/learn/review/improvement_proposer.py — DailyReport → 개선 제안 변환.
+"""trade/learn/improvement_proposer.py — DailyReport → 개선 제안 변환.
 
 ⭐ 2026-05-27 신규 — daily_self_review 의 진단을 REGISTRY 후보 / Telegram 메시지로 변환.
 

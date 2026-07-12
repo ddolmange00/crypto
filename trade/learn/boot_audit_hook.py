@@ -1,4 +1,4 @@
-"""engine/learn/review/boot_audit_hook.py — 봇 startup audit hook.
+"""trade/learn/boot_audit_hook.py — 봇 startup audit hook.
 
 Phase C (2026-05-23): STOCKBOT `bot/client.py` 의 boot path audit hook 패턴 mirror.
 봇 startup 직후 `scripts/crypto_ledger_audit.run_audit()` 자동 호출하여

@@ -1,4 +1,4 @@
-"""engine/learn/review/reversal_bypass_shadow.py — B5 reversal bear-bypass shadow (§16, 2026-06-11).
+"""trade/learn/reversal_bypass_shadow.py — B5 reversal bear-bypass shadow (§16, 2026-06-11).
 
 마스터플랜 §16 B5 후반부 / G9. **reversal 롱 엔진이 bear regime 에서 self-block** 되어 라이브
 발화 0인 걸 *계측*한다. SupportDipLong 은 이미 directional bear block 을 **실발화 bypass**(검증

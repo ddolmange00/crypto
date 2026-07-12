@@ -1,4 +1,4 @@
-"""engine/learn/review/orphan_closer.py — Reconcile 시 외부 청산 종목 trade_log 검출.
+"""trade/learn/orphan_closer.py — Reconcile 시 외부 청산 종목 trade_log 검출.
 
 ⭐ 2026-05-24 신설 — 근본 원인 수정.
 

@@ -713,8 +713,9 @@ def _filter_positions_by_window(positions: list) -> list:
     필터 활성 시 보수적으로 제외(미상 날짜 데이터 배제).
 
     IMP-347: window 로직을 `position_reconstructor.filter_positions_by_close_ts`(순수 SSOT)에
-    위임 — Kelly R-history(CRYPTO_KELLY_RHISTORY_*)와 동일 파싱/cutoff 규약을 단일 소스로 공유
-    (divergence 차단, Codex S1). env 결합(CRYPTO_EVOLVE_*)은 self_evolution 측 유지.
+    위임 — build_learning_positions(engine_health·사이징 코호트 빌더)와 동일 파싱/cutoff 규약을
+    단일 소스로 공유(divergence 차단, Codex S1). env 결합(CRYPTO_EVOLVE_*)은 self_evolution 측 유지.
+    (구 Kelly R-history/CRYPTO_KELLY_RHISTORY_* 소비자는 L-C orphan 삭제 — 잔존 공유 소비자 = 위 빌더.)
     """
     from trade.learn.position_reconstructor import filter_positions_by_close_ts
     return filter_positions_by_close_ts(

@@ -1,4 +1,4 @@
-"""engine/learn/review/weekly_review.py — Loop C 소견 주간문서 (매매 두뇌 복습).
+"""trade/learn/weekly_review.py — Loop C 소견 주간문서 (매매 두뇌 복습).
 
 ⭐ 2026-05-30. TRADING_BRAIN_ARCHITECTURE.md Loop C (주인님 아이디어: 소견→주간 문서→사람 승인).
 

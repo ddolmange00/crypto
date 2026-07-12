@@ -1,4 +1,4 @@
-"""engine/learn/review/position_reconstructor.py — Data Integrity Engine (Layer 3).
+"""trade/learn/position_reconstructor.py — Data Integrity Engine (Layer 3).
 
 ⭐ 2026-05-30 자가발전 Step 0.5 — 외부 AI 협의 설계.
 배경: 원본 trade_log 는 partial+final 청산을 *각각 독립 거래*로 기록 → 승/패·손익

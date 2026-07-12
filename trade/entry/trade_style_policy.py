@@ -1,4 +1,4 @@
-"""engine/execute/execution/trade_style_policy.py — Trade-style SSOT (P0, 2026-06-14).
+"""trade/entry/trade_style_policy.py — Trade-style SSOT (P0, 2026-06-14).
 
 TF_STYLE_SR_REDESIGN.md P0. 매매 코어 재설계 1단계 — **스타일 결정 단일 owner**.
 

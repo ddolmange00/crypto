@@ -159,8 +159,9 @@ def shrunk_p_win(engine: str, trade_style: str,
 
 
 # ── Stage-2 P2: p_win accessor (engine_health TTL 캐시 — 후보당 디스크 재읽기 금지) ──────────
-# 캐시 키 = learning venue(L3-b 2026-07-06: paper 고정, kelly get_pnl_r_history_by_signal 과 동일
-# resolve_learning_venue SSOT — 이원화 방지). 런타임 binance_virtual 가짜SL 은 학습에서 배제.
+# 캐시 키 = learning venue(L3-b 2026-07-06: paper 고정, Kelly 사이징과 동일 learning venue
+# = resolve_learning_venue SSOT — 이원화 방지). 런타임 binance_virtual 가짜SL 은 학습에서 배제.
+# (E6/L-C 이후 Kelly=단일 kelly_fraction_from_rr 로 shrunk win_prior p̂ 를 소비 — venue SSOT 공유는 불변.)
 _PWIN_CACHE: dict = {}   # venue -> (loaded_monotonic_ts, health_dict)
 
 
@@ -177,7 +178,8 @@ def _load_engine_health_cached() -> dict:
     """
     try:
         # L3-b(진단 2026-07-06): 학습 venue = paper 고정(런타임 binance_virtual 가짜SL 학습 차단).
-        # Kelly W(get_pnl_r_history_by_signal)와 동일 소스 유지(이원화 방지) — 둘 다 resolve_learning_venue.
+        # Kelly 사이징(E6 단일 Kelly: shrunk win_prior p̂ 소비)과 동일 learning venue 유지(이원화 방지)
+        # — resolve_learning_venue SSOT (구 get_pnl_r_history_by_signal 은 L-C orphan 삭제).
         from trade.learn.ledger_venue import resolve_learning_venue
         venue = resolve_learning_venue()
     except Exception:  # noqa: BLE001 — venue 조회 실패도 fail-soft

@@ -1,4 +1,4 @@
-"""engine/learn/review/feature_ic.py — Feature IC(Information Coefficient) 측정 (#4, 2026-06-14).
+"""trade/learn/feature_ic.py — Feature IC(Information Coefficient) 측정 (#4, 2026-06-14).
 
 TARGET_ARCHITECTURE 원칙 2: **Feature → IC → Calibration → 그다음 Score.** Score(가중합성)는 마지막.
 데이터 없는 가중합성은 conviction(AUC 0.49)처럼 예측력이 사라진다([[project_conviction_uninformative]]).

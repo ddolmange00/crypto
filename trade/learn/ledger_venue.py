@@ -87,8 +87,10 @@ def resolve_learning_venue(env_path: Optional[Path] = None) -> Optional[str]:
 
     default = ``paper``(메인넷-가격 유효 성과 소스). binance_virtual net-R 은 가짜SL testnet
     (IMP-352)이라 학습/사이징에 쓰지 않는다 — 런타임이 binance_virtual 이어도 학습은 paper 로
-    고정한다 — 이원화 방지: 라이브 EV=win_prior.resolve_entry_p_win · 라이브 Kelly=TradeLogger.
-    get_pnl_r_history_by_signal(인스턴스) **둘 다** 본 함수 사용(2-lens T1 검증). env `CRYPTO_LEARNING_VENUE`:
+    고정한다 — 이원화 방지: raw p̂ 공급 = engine_health(본 함수 venue)이고, 라이브 EV 게이트
+    (win_prior.resolve_entry_p_win)와 라이브 Kelly(E6 단일 kelly_fraction_from_rr — 동일 shrunk
+    win_prior p̂ 소비) **둘 다** 그 값을 쓴다(구 get_pnl_r_history_by_signal 은 L-C orphan 삭제).
+    env `CRYPTO_LEARNING_VENUE`:
     'active'=구 런타임 venue 폴백(롤백) · 'paper'/'binance_virtual'=명시 override.
     필터 비활성(CRYPTO_LEDGER_VENUE_FILTER_ENABLED=0)=None(전체 — resolve_active_venue 와 동일 규율,
     테스트/롤백 정합). paper 표본이 min_sample 미달이면 Kelly=fallback·EV=prior 폴백(死나선/공백 안전).

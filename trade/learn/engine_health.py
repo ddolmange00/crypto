@@ -1,4 +1,4 @@
-"""engine/learn/review/engine_health.py — 엔진 net-R 건강도 평가 (Phase 4, 2026-06-13 재설계).
+"""trade/learn/engine_health.py — 엔진 net-R 건강도 평가 (Phase 4, 2026-06-13 재설계).
 
 대표님 미션의 "엔진 승률이 너무 낮으면 잠시 OFF → 보완 → 다시 ON"의 *증거 산출* 층. 엔진별
 reconstructor net-R(fill-artifact·stale·external-close 제외 SSOT)을 집계해 정비 권고(suppress/

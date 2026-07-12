@@ -1,4 +1,4 @@
-"""engine/learn/review/self_evolution_scheduler.py — 자가발전 스케줄러 (캡스톤, Loop A 일일 + Loop C 주간).
+"""trade/learn/feedback/self_evolution_scheduler.py — 자가발전 스케줄러 (캡스톤, Loop A 일일 + Loop C 주간).
 
 ⭐ 2026-05-30. 지금까지 구축한 루프를 **자동 순환**시킨다 (주인님 Step 4 비전: "한 번 켜면 손 안 대도 순환").
 - **매일**: Loop A — `run_evolution_from_trades(dry_run=False)` → weapon_weights 학습·영속(상대중심화 가드 IMP-236).
