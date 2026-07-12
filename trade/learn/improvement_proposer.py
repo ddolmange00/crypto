@@ -101,8 +101,8 @@ def _from_hold_ratio(anomaly: Anomaly) -> Improvement:
         title=f"LLM action HOLD 비율 {ev.get('ratio'):.0%} — trigger weight 조정 검토",
         rationale=f"HOLD {ev.get('hold_count')}/{ev.get('total')}",
         direction=(
-            "engine/learn/ai_native/trigger_scorer.py 의 heartbeat_30m / regime_change weight 점검. "
-            "또는 engine/learn/ai_native/llm_reviewer.py 의 confidence floor 완화 시뮬"
+            "trade/learn/ai_native/trigger_scorer.py 의 heartbeat_30m / regime_change weight 점검. "
+            "또는 trade/learn/ai_native/llm_reviewer.py 의 confidence floor 완화 시뮬"
         ),
         expected_effect="LLM 이 실제 관리 액션을 더 자주 제안 → Phase 3 evidence 누적 가속",
         phase="Phase 3",
@@ -195,7 +195,7 @@ def _from_entry_params_zero_applied(report: DailyReport) -> list[Improvement]:
                 title=f"Entry param 결정 {n}건 중 applied 0건 — 정책 너무 보수적",
                 rationale=f"n_decisions={n}, applied=0, reasons={ep.get('reasons')}",
                 direction=(
-                    "engine/learn/ai_native/entry_parameter_policy.py 의 clamp 범위 / "
+                    "trade/learn/ai_native/entry_parameter_policy.py 의 clamp 범위 / "
                     "confidence floor / fallback 조건 검토"
                 ),
                 expected_effect="LLM 추천이 실거래에 반영되는 비율 회복",

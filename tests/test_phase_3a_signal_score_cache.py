@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import inspect
 
 import bot
-from engine.learn.ai_native.signal_score_cache import (
+from trade.learn.ai_native.signal_score_cache import (
     SignalScoreCache,
     get_signal_pressure_detail,
     get_signal_pressure,

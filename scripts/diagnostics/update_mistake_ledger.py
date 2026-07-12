@@ -30,7 +30,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from trade.learn import mistake_ledger as ml  # noqa: E402
-from engine.time_utils import KST, now_kst  # noqa: E402
+from trade.infra.common.time_utils import KST, now_kst  # noqa: E402
 
 logger = logging.getLogger("crypto.update_mistake_ledger")
 

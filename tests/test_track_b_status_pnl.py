@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import bot_app.status as bot  # P8 Tier2: status 빌더가 bot_status 로 이동(monkeypatch 네임스페이스 정합)
 from trade.execute.base import Position, PositionSide
-from engine.time_utils import today_kst
+from trade.infra.common.time_utils import today_kst
 
 
 def _opener(oid, pair_id):

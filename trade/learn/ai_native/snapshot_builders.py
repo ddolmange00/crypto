@@ -19,8 +19,8 @@ import os
 import statistics
 from typing import Any, Optional
 
-from engine.learn.ai_native.quant_collector import _vol_z_from_candles
-from engine.learn.ai_native.schemas import MicroSnapshot, TFState
+from trade.learn.ai_native.quant_collector import _vol_z_from_candles
+from trade.learn.ai_native.schemas import MicroSnapshot, TFState
 
 logger = logging.getLogger("crypto.engine.learn.ai_native.snapshot_builders")
 

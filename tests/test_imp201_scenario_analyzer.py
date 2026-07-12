@@ -12,12 +12,12 @@ from unittest.mock import patch
 
 import pytest
 
-from engine.learn.ai_native import (
+from trade.learn.ai_native import (
     MarketContext,
     MarketScenarioAnalyzer,
     collect_inputs,
 )
-from engine.learn.ai_native.scenario_analyzer import (
+from trade.learn.ai_native.scenario_analyzer import (
     _baseline_context,
     _build_prompt,
     _coerce_float_map,
@@ -202,7 +202,7 @@ def test_get_current_returns_baseline_when_empty():
 
 def test_refresh_success_caches_context():
     analyzer = MarketScenarioAnalyzer(ttl_min=10)
-    with patch("engine.learn.ai_native.scenario_analyzer.generate_json", _mock_llm_ok()):
+    with patch("trade.learn.ai_native.scenario_analyzer.generate_json", _mock_llm_ok()):
         ctx = analyzer.refresh({"btc": {"price": 67500.0}})
     assert ctx.scenario == "BTC_TREND_ALT_WEAK"
     assert analyzer.is_fresh()
@@ -213,11 +213,11 @@ def test_refresh_success_caches_context():
 def test_refresh_fail_keeps_previous_cache():
     analyzer = MarketScenarioAnalyzer()
     # 첫 성공
-    with patch("engine.learn.ai_native.scenario_analyzer.generate_json", _mock_llm_ok()):
+    with patch("trade.learn.ai_native.scenario_analyzer.generate_json", _mock_llm_ok()):
         first = analyzer.refresh({"btc": {}})
     # 다음 실패 — min_refresh 우회 위해 last_refresh_ts 강제
     analyzer._last_refresh_ts = None
-    with patch("engine.learn.ai_native.scenario_analyzer.generate_json", _mock_llm_fail()):
+    with patch("trade.learn.ai_native.scenario_analyzer.generate_json", _mock_llm_fail()):
         second = analyzer.refresh({"btc": {}})
     assert second.scenario == first.scenario     # 직전 캐시 유지
     assert second.llm_model == first.llm_model
@@ -225,14 +225,14 @@ def test_refresh_fail_keeps_previous_cache():
 
 def test_refresh_fail_with_no_cache_returns_baseline():
     analyzer = MarketScenarioAnalyzer()
-    with patch("engine.learn.ai_native.scenario_analyzer.generate_json", _mock_llm_fail()):
+    with patch("trade.learn.ai_native.scenario_analyzer.generate_json", _mock_llm_fail()):
         ctx = analyzer.refresh({"btc": {}})
     assert ctx.scenario == "BASELINE_FALLBACK"
 
 
 def test_refresh_throttles_within_min_interval():
     analyzer = MarketScenarioAnalyzer()
-    with patch("engine.learn.ai_native.scenario_analyzer.generate_json", _mock_llm_ok()):
+    with patch("trade.learn.ai_native.scenario_analyzer.generate_json", _mock_llm_ok()):
         first = analyzer.refresh({"btc": {}})
         # 즉시 두 번째 호출 — min_interval 내 → 캐시 그대로
         second = analyzer.refresh({"btc": {}})
@@ -254,7 +254,7 @@ def test_refresh_thread_safety_one_actual_call():
 
     def _worker():
         barrier.wait()
-        with patch("engine.learn.ai_native.scenario_analyzer.generate_json", _counting):
+        with patch("trade.learn.ai_native.scenario_analyzer.generate_json", _counting):
             results.append(analyzer.refresh({"btc": {}}))
 
     threads = [threading.Thread(target=_worker) for _ in range(10)]

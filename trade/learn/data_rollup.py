@@ -29,7 +29,7 @@ from pathlib import Path
 from statistics import median
 from typing import Any, Dict, List, Optional, Tuple
 
-from engine.time_utils import KST, now_kst
+from trade.infra.common.time_utils import KST, now_kst
 from config.settings import PROJECT_ROOT, Settings
 
 # 경로 SSOT (DATA_LAYER_AUDIT_REDESIGN §5-B): cwd 의존 상대경로 제거 → PROJECT_ROOT 절대.

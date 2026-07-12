@@ -28,7 +28,7 @@ from trade.observe.analysis.cross_engine_confluence import _group_of
 from trade.observe.analysis.effective_breadth import br_eff_from_groups
 from trade.observe.analysis.indicators import adx
 from trade.observe.analysis.technical import rsi, trend_direction_from_candles
-from engine.time_utils import iso_now_kst
+from trade.infra.common.time_utils import iso_now_kst
 from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
 
 logger = logging.getLogger("crypto.engine.decide.signal.engine_profile")

@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Dict
 
-from engine.time_utils import iso_now_kst
+from trade.infra.common.time_utils import iso_now_kst
 
 
 @dataclass(frozen=True)

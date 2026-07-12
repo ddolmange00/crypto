@@ -32,7 +32,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from engine.time_utils import iso_now_kst
+from trade.infra.common.time_utils import iso_now_kst
 
 # .env 자동 로드 (프로젝트 루트의 .env 파일)
 # IMP-040 (2026-05-18): override=True로 변경.
@@ -714,7 +714,7 @@ def main() -> None:
         if not scheduler_enabled():
             logger.info("[self_evo_scheduler] disabled (CRYPTO_SELF_EVOLUTION_SCHEDULER_ENABLED=0)")
             return
-        from engine.time_utils import now_kst
+        from trade.infra.common.time_utils import now_kst
         state = load_state()
         logger.info("[self_evo_scheduler] started last_daily=%s last_weekly=%s",
                     state.last_daily_date, state.last_weekly_label)
@@ -813,7 +813,7 @@ def main() -> None:
     # 백그라운드 갱신 → bot.py 메인 루프에 영향 X (캐시 룩업만).
     # position 평가 hook 도 기본 시스템값으로 켜져 있으며 명시적 OFF 는 rollback/진단용.
     try:
-        from engine.learn.ai_native import (
+        from trade.learn.ai_native import (
             get_default_orchestrator as _ainc_get_orch,
             collect_inputs as _ainc_collect,
         )

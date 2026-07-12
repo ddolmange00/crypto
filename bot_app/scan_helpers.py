@@ -14,7 +14,7 @@ import threading
 import time
 from typing import Any, List, Optional
 
-from engine.time_utils import iso_now_kst
+from trade.infra.common.time_utils import iso_now_kst
 
 from bot_app.state import (
     _state,
@@ -44,7 +44,7 @@ def _signal_engine_pool_reuse_enabled() -> bool:
 def _record_ai_native_signal_scores(candidates: List[Any]) -> int:
     """Phase 3-A: cache latest scanner/WS signal pressure for position LLM."""
     try:
-        from engine.learn.ai_native import record_signal_candidates
+        from trade.learn.ai_native import record_signal_candidates
         return record_signal_candidates(candidates)
     except Exception as exc:  # noqa: BLE001
         logger.debug("[Phase3A] signal-score cache update failed: %s", exc)
@@ -203,7 +203,7 @@ def _apply_llm_entry_parameters_to_signal(
 ) -> Any:
     """Apply bounded LLM SL/TP parameter policy for binance_virtual entries."""
     try:
-        from engine.learn.ai_native.entry_parameter_policy import apply_llm_entry_parameters
+        from trade.learn.ai_native.entry_parameter_policy import apply_llm_entry_parameters
 
         mode = getattr(settings, "mode", None)
         routed, meta = apply_llm_entry_parameters(signal, snapshot, mode=mode)
@@ -505,7 +505,7 @@ def _maybe_news_force_refresh(snapshots: List[Any], settings: Any) -> int:
         # enforce: scenario force-refresh (risk-neutral; 주문/SL/사이징 무변경).
         if mode == "enforce":
             try:
-                from engine.learn.ai_native import get_default_orchestrator
+                from trade.learn.ai_native import get_default_orchestrator
                 orch = get_default_orchestrator()  # 무인자 = 기존 싱글톤 반환(미초기화면 None)
                 if orch is not None:
                     orch.request_scenario_refresh(

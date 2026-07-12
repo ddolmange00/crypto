@@ -27,9 +27,9 @@ from typing import Optional
 
 from typing import Any
 
-from engine.learn.ai_native.context_builder import build_prompt, parse_response
-from engine.learn.ai_native.llm_client import ModelRole, gbnf_schema_enabled, generate_json
-from engine.learn.ai_native.schemas import (
+from trade.learn.ai_native.context_builder import build_prompt, parse_response
+from trade.learn.ai_native.llm_client import ModelRole, gbnf_schema_enabled, generate_json
+from trade.learn.ai_native.schemas import (
     ACTIONS,
     LLMReviewRequest,
     LLMReviewResponse,

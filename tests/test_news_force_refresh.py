@@ -265,7 +265,7 @@ def test_min_impact_env_parsing(monkeypatch):
 # ── bot.py 배선 (observe=무행동·enforce=force-refresh·off=no-op) ─────────────
 def test_bot_wiring_observe_records_no_orchestrator(monkeypatch):
     import bot_app.scan_helpers as bot  # P8 Tier5a: _maybe_news_force_refresh/_get_ws_observe_journal 이동
-    import engine.learn.ai_native as ain
+    import trade.learn.ai_native as ain
     monkeypatch.setenv("CRYPTO_NEWS_FORCE_REFRESH_MODE", "observe")
 
     events = []
@@ -297,7 +297,7 @@ def test_bot_wiring_observe_records_no_orchestrator(monkeypatch):
 
 def test_bot_wiring_enforce_calls_orchestrator(monkeypatch):
     import bot_app.scan_helpers as bot  # P8 Tier5a: _maybe_news_force_refresh/_get_ws_observe_journal 이동
-    import engine.learn.ai_native as ain
+    import trade.learn.ai_native as ain
     monkeypatch.setenv("CRYPTO_NEWS_FORCE_REFRESH_MODE", "enforce")
 
     events = []
@@ -327,7 +327,7 @@ def test_bot_wiring_enforce_calls_orchestrator(monkeypatch):
 
 def test_bot_wiring_off_noop(monkeypatch):
     import bot_app.scan_helpers as bot  # P8 Tier5a: _maybe_news_force_refresh/_get_ws_observe_journal 이동
-    import engine.learn.ai_native as ain
+    import trade.learn.ai_native as ain
     monkeypatch.setenv("CRYPTO_NEWS_FORCE_REFRESH_MODE", "off")
 
     refresh_calls = []
@@ -347,7 +347,7 @@ def test_bot_wiring_off_noop(monkeypatch):
 def test_bot_wiring_enforce_orchestrator_none_safe(monkeypatch):
     # 싱글톤 미초기화(None) 면 enforce 라도 fail-soft(예외 없음, count 반환).
     import bot_app.scan_helpers as bot  # P8 Tier5a: _maybe_news_force_refresh/_get_ws_observe_journal 이동
-    import engine.learn.ai_native as ain
+    import trade.learn.ai_native as ain
     monkeypatch.setenv("CRYPTO_NEWS_FORCE_REFRESH_MODE", "enforce")
 
     class _J:

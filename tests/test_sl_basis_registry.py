@@ -170,7 +170,7 @@ def test_llm_helper_restamps_llm_atr(monkeypatch):
     sig = _sig(sl_basis="persona_atr")
     routed = dataclasses.replace(sig, stop_loss=68800.0)
     monkeypatch.setattr(
-        "engine.learn.ai_native.entry_parameter_policy.apply_llm_entry_parameters",
+        "trade.learn.ai_native.entry_parameter_policy.apply_llm_entry_parameters",
         lambda s, snap, mode=None: (routed, {"applied": True, "ts": "t", "confidence": 0.9}))
     out = bot._apply_llm_entry_parameters_to_signal(sig, snapshot=None, settings=None)
     assert out.sl_basis == "llm_atr"
@@ -181,7 +181,7 @@ def test_llm_helper_no_restamp_when_skipped(monkeypatch):
     import bot
     sig = _sig(sl_basis="persona_atr")
     monkeypatch.setattr(
-        "engine.learn.ai_native.entry_parameter_policy.apply_llm_entry_parameters",
+        "trade.learn.ai_native.entry_parameter_policy.apply_llm_entry_parameters",
         lambda s, snap, mode=None: (sig, {"applied": False, "reason": "disabled"}))
     out = bot._apply_llm_entry_parameters_to_signal(sig, snapshot=None, settings=None)
     assert out.sl_basis == "persona_atr"

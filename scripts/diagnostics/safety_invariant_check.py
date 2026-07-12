@@ -16,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TARGETS = [
     "config/settings.py",
     "trade/execute/binance_virtual.py",
-    "engine/learn/ai_native",
+    # W5-S9(2026-07-13): ai_native 물리 이주 — 신경로가 정본(구 engine/learn/ai_native 소멸).
+    "trade/learn/ai_native",
 ]
 
 # R0-④ (2026-06-10): orphan env-key lint. Catches the "기록=완료 / 코드=부재" failure
@@ -146,7 +147,7 @@ def scan_file(path: Path, root: Path = ROOT) -> List[Issue]:
                     stripped,
                 )
             )
-        if rel_path.startswith(("engine/execute/execution/", "trade/execute/", "trade/risk/", "engine/learn/ai_native/")) and ROUND_ORDER_RE.search(line):
+        if rel_path.startswith(("engine/execute/execution/", "trade/execute/", "trade/risk/", "engine/learn/ai_native/", "trade/learn/ai_native/")) and ROUND_ORDER_RE.search(line):
             issues.append(
                 Issue(
                     rel_path,
@@ -157,7 +158,7 @@ def scan_file(path: Path, root: Path = ROOT) -> List[Issue]:
                     stripped,
                 )
             )
-        if rel_path.startswith("engine/learn/ai_native/") and LLM_FREEFORM_ACTION_RE.search(line):
+        if rel_path.startswith(("engine/learn/ai_native/", "trade/learn/ai_native/")) and LLM_FREEFORM_ACTION_RE.search(line):
             issues.append(
                 Issue(
                     rel_path,
@@ -331,7 +332,7 @@ def scan_text_line(path: Path, line_no: int, line: str) -> List[Issue]:
                 stripped,
             )
         )
-    if rel_path.startswith(("engine/execute/execution/", "trade/execute/", "trade/risk/", "engine/learn/ai_native/")) and ROUND_ORDER_RE.search(line):
+    if rel_path.startswith(("engine/execute/execution/", "trade/execute/", "trade/risk/", "engine/learn/ai_native/", "trade/learn/ai_native/")) and ROUND_ORDER_RE.search(line):
         issues.append(
             Issue(
                 rel_path,

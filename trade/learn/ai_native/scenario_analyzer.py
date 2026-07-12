@@ -27,8 +27,8 @@ import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from engine.learn.ai_native.llm_client import ModelRole, generate_json
-from engine.learn.ai_native.schemas import MarketContext
+from trade.learn.ai_native.llm_client import ModelRole, generate_json
+from trade.learn.ai_native.schemas import MarketContext
 
 logger = logging.getLogger("crypto.engine.learn.ai_native.scenario_analyzer")
 

@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from engine.learn.ai_native.context_builder import build_prompt
-from engine.learn.ai_native.schemas import (
+from trade.learn.ai_native.context_builder import build_prompt
+from trade.learn.ai_native.schemas import (
     LLMReviewRequest, MarketContext, MicroSnapshot, PositionSnapshot,
     SafetyConstraints, TFState,
 )
@@ -79,7 +79,7 @@ def test_market_snapshot_news_default():
 
 # ── ③ orchestrator 뉴스 헬퍼 default ON ───────────────────────────────────────
 def test_news_context_helpers_default_on(monkeypatch):
-    import engine.learn.ai_native.orchestrator as O
+    import trade.learn.ai_native.orchestrator as O
     monkeypatch.delenv("CRYPTO_AINC_NEWS_CONTEXT_ENABLED", raising=False)
     monkeypatch.delenv("CRYPTO_AINC_NEWS_LIMIT", raising=False)
     assert O._news_context_enabled() is True

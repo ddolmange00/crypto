@@ -31,8 +31,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from engine.learn.ai_native.llm_client import ModelRole, generate_json
-from engine.time_utils import iso_now_kst
+from trade.learn.ai_native.llm_client import ModelRole, generate_json
+from trade.infra.common.time_utils import iso_now_kst
 from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
 
 logger = logging.getLogger("crypto.engine.learn.ai_native.dynamic_universe")

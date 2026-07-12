@@ -18,7 +18,7 @@ from trade.execute.paper_broker import PaperBroker
 from trade.manage.position_monitor import PositionMonitor
 from trade.risk.risk_engine import RiskEngine
 
-import engine.llm_advisor as adv
+import trade.learn.ai_native.llm_advisor as adv
 
 
 def _settings(tmp_path: Path) -> Settings:

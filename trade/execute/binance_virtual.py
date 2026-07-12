@@ -54,7 +54,7 @@ from trade.entry.trade_style_policy import coerce_to_valid_style
 # 끌어올린다(첫 import file-load 가 임계구역 밖에서 1회 끝나게).
 from trade.execute.price_metrics import adverse_slippage_bps
 from trade.observe.scanner.binance_live_client import BinanceLiveClient
-from engine.time_utils import now_kst
+from trade.infra.common.time_utils import now_kst
 
 
 Transport = Callable[[Request, float], bytes]

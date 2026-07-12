@@ -27,6 +27,7 @@ prose.
 | `researcher` | Read/Grep/Glob/Web | Map facts before implementation (read-only) |
 | `safety-auditor` | Read/Grep/Glob (opus) | Breadth safety audit on execution/risk (구 safety-reviewer, 2026-07-11 개명 — VERIFY -auditor 계약) |
 | `quant-reviewer` | Read/Grep/Glob | Adversarial REFUTE lens: formula/sign/lookahead/fee/sample-size/attribution/NaN — 2-lens standard pair with safety-auditor |
+| `onchain-analyst` | Read/Grep/Glob (opus) | Interpret on-chain/derivatives signals (funding/OI/LSR/CVD/liquidation) — reflexivity/noise/provenance lens. Interprets only; never pulls data or trades (aibrain domains/invest 템플릿 각색) |
 | `backtester` | +Bash | Run backtest.py/pytest, return numbers (no edits). Use after signal/risk/param changes needing numeric proof (PF/win rate/MDD) — distinct from quant-reviewer's formula REFUTE |
 | `qa` | +Bash | Run pytest/imports/kill-switch checks (no edits). Use after any implementation for regression confirmation (or lead runs directly) |
 | `coder` | +Edit/Write/Bash | Narrow-scope implementation from lead's file list |

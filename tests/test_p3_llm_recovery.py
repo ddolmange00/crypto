@@ -18,12 +18,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from engine.learn.ai_native import llm_client as lc
-from engine.learn.ai_native import entry_parameter_policy as ep
-from engine.learn.ai_native import llm_reviewer as lr
-from engine.learn.ai_native.action_executor import ActionResult
-from engine.learn.ai_native.orchestrator import AINativeOrchestrator
-from engine.learn.ai_native.schemas import ACTIONS, LLMReviewResponse
+from trade.learn.ai_native import llm_client as lc
+from trade.learn.ai_native import entry_parameter_policy as ep
+from trade.learn.ai_native import llm_reviewer as lr
+from trade.learn.ai_native.action_executor import ActionResult
+from trade.learn.ai_native.orchestrator import AINativeOrchestrator
+from trade.learn.ai_native.schemas import ACTIONS, LLMReviewResponse
 
 
 # ── llm_client: schema → ollama body['format'] ───────────────────────────────
@@ -53,7 +53,7 @@ def _capture_ollama_body(monkeypatch, response_json: str = '{"action":"HOLD","co
         seen["body"] = json.loads(req.data.decode("utf-8"))
         return _Resp({"response": response_json})
 
-    monkeypatch.setattr("engine.learn.ai_native.llm_client.urlopen", _fake_urlopen)
+    monkeypatch.setattr("trade.learn.ai_native.llm_client.urlopen", _fake_urlopen)
     return seen
 
 
@@ -218,7 +218,7 @@ def test_mgmt_schema_off_passes_none(monkeypatch):
 
 
 def _review_request():
-    from engine.learn.ai_native.schemas import (
+    from trade.learn.ai_native.schemas import (
         LLMReviewRequest, MarketContext, MicroSnapshot, PositionSnapshot, SafetyConstraints,
     )
     from datetime import datetime, timezone, timedelta
@@ -364,7 +364,7 @@ def test_apply_widened_within_cap_executes(monkeypatch):
 
 
 def test_diag_inc_and_emit_resets(monkeypatch, caplog):
-    from engine.learn.ai_native.orchestrator import _OrchestratorDiag
+    from trade.learn.ai_native.orchestrator import _OrchestratorDiag
     monkeypatch.setenv("CRYPTO_AINC_DIAG_INTERVAL_SEC", "300")
     d = _OrchestratorDiag()
     d.inc("propose", 5)
@@ -401,7 +401,7 @@ def _exec_pos():
 
 
 def test_submit_order_uses_live_current_price_for_gate(monkeypatch):
-    from engine.learn.ai_native.action_executor import ActionExecutor
+    from trade.learn.ai_native.action_executor import ActionExecutor
     ex = ActionExecutor(MagicMock(), risk_engine=MagicMock())
     captured = {}
 
@@ -417,7 +417,7 @@ def test_submit_order_uses_live_current_price_for_gate(monkeypatch):
 
 def test_submit_order_falls_back_to_entry_when_no_current_price(monkeypatch):
     """current_price 미상(동기/legacy) → 기존 entry fallback = byte-identical."""
-    from engine.learn.ai_native.action_executor import ActionExecutor
+    from trade.learn.ai_native.action_executor import ActionExecutor
     ex = ActionExecutor(MagicMock(), risk_engine=MagicMock())
     captured = {}
 
@@ -431,7 +431,7 @@ def test_submit_order_falls_back_to_entry_when_no_current_price(monkeypatch):
 
 
 def test_diag_interval_zero_disables(monkeypatch):
-    from engine.learn.ai_native.orchestrator import _OrchestratorDiag
+    from trade.learn.ai_native.orchestrator import _OrchestratorDiag
     monkeypatch.setenv("CRYPTO_AINC_DIAG_INTERVAL_SEC", "0")
     d = _OrchestratorDiag()
     d.inc("propose")

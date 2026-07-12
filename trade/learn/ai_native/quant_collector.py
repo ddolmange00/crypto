@@ -23,7 +23,7 @@ import math
 import statistics
 from typing import Any, Iterable, Optional
 
-from engine.time_utils import iso_now_kst
+from trade.infra.common.time_utils import iso_now_kst
 
 logger = logging.getLogger("crypto.engine.learn.ai_native.quant_collector")
 

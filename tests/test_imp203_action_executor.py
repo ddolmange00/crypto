@@ -11,13 +11,13 @@ from typing import Any
 
 import pytest
 
-from engine.learn.ai_native.action_executor import (
+from trade.learn.ai_native.action_executor import (
     ActionCounter,
     ActionExecutor,
     is_dry_run,
     journal_path,
 )
-from engine.learn.ai_native.schemas import LLMReviewResponse
+from trade.learn.ai_native.schemas import LLMReviewResponse
 from trade.execute.base import (
     OrderFill,
     OrderRequest,
@@ -1100,7 +1100,7 @@ def test_llm_response_log_flag_off_rolls_back(monkeypatch, tmp_path):
 
 def test_llm_response_log_failure_does_not_break_execute(monkeypatch, tmp_path):
     """기록(record_response)이 raise 해도 execute() 는 정상 result 반환(주문/실행 흐름 무영향)."""
-    import engine.learn.ai_native.action_executor as ae
+    import trade.learn.ai_native.action_executor as ae
     monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "j.jsonl"))
     monkeypatch.setenv("CRYPTO_RESPONSE_LOG_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_AINC_LLM_RESPONSE_LOG_ENABLED", "1")

@@ -155,7 +155,7 @@ class _RiskOK:
 
 
 def _ae(tmp_path, monkeypatch, tl):
-    from engine.learn.ai_native.action_executor import ActionExecutor
+    from trade.learn.ai_native.action_executor import ActionExecutor
     monkeypatch.setenv("CRYPTO_AINC_ACTION_JOURNAL", str(tmp_path / "j.jsonl"))
     monkeypatch.delenv("CRYPTO_AINC_DRY_RUN", raising=False)
     return ActionExecutor(_FillBroker(), kill_switch_check=lambda a: False,
@@ -163,7 +163,7 @@ def _ae(tmp_path, monkeypatch, tl):
 
 
 def _resp(action, params=None):
-    from engine.learn.ai_native.schemas import LLMReviewResponse
+    from trade.learn.ai_native.schemas import LLMReviewResponse
     return LLMReviewResponse(
         action=action, confidence=0.8, reasoning="t", params=params or {},
         next_review_in_min=10, risk_flags=[], llm_model="m", llm_latency_ms=1.0, fallback=False,
@@ -223,7 +223,7 @@ class _PartialFillBroker:
 
 def test_ae_full_ratio_but_broker_partial_fill_stays_open(tmp_path, monkeypatch):
     """Codex residual S1: intent_full 이어도 broker 부분체결이면 partial_close → opener 보존."""
-    from engine.learn.ai_native.action_executor import ActionExecutor
+    from trade.learn.ai_native.action_executor import ActionExecutor
     from trade.learn.trade_logger import TradeLogger
     tl = TradeLogger(log_path=tmp_path / "trade_log.json")
     pos = _open_and_positions(tmp_path, tl)

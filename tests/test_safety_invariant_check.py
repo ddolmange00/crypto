@@ -40,7 +40,7 @@ def test_scan_text_line_detects_forbidden_execution_endpoint_and_live_flag():
 
 def test_scan_text_line_allows_typed_llm_response_attribute():
     issues = scan_text_line(
-        Path("engine/learn/ai_native/action_executor.py"),
+        Path("trade/learn/ai_native/action_executor.py"),
         10,
         "action = response.action",
     )
@@ -49,7 +49,7 @@ def test_scan_text_line_allows_typed_llm_response_attribute():
 
 
 def test_default_safety_targets_are_clean():
-    assert scan_paths(["config/settings.py", "trade/execute/binance_virtual.py", "engine/learn/ai_native"]) == []
+    assert scan_paths(["config/settings.py", "trade/execute/binance_virtual.py", "trade/learn/ai_native"]) == []
 
 
 def test_self_test_passes():

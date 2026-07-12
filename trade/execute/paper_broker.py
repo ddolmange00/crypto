@@ -43,7 +43,7 @@ from trade.risk.liquidation_gate import (
     check_blended_addon_liquidation_buffer,
     leg2_rearm_revalidation_enabled,
 )
-from engine.time_utils import now_kst
+from trade.infra.common.time_utils import now_kst
 
 
 logger = logging.getLogger("crypto.engine.execute.execution.paper_broker")

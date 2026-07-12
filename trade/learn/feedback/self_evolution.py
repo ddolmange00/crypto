@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
-from engine.time_utils import iso_now_kst
+from trade.infra.common.time_utils import iso_now_kst
 
 logger = logging.getLogger("crypto.engine.learn.ai_native.self_evolution")
 

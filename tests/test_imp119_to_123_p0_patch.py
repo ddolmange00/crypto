@@ -190,8 +190,8 @@ def test_imp121_dynamic_mult_falls_back_on_invalid(monkeypatch):
 
 def test_imp121_action_executor_clamps_trail_tight(monkeypatch):
     """TRAIL_TIGHT raw=10 → clamped to 1.5 (default tight max)."""
-    from engine.learn.ai_native.action_executor import ActionExecutor
-    from engine.learn.ai_native.schemas import LLMReviewResponse
+    from trade.learn.ai_native.action_executor import ActionExecutor
+    from trade.learn.ai_native.schemas import LLMReviewResponse
 
     monkeypatch.delenv("CRYPTO_TRAIL_TIGHT_MIN", raising=False)
     monkeypatch.delenv("CRYPTO_TRAIL_TIGHT_MAX", raising=False)
@@ -213,8 +213,8 @@ def test_imp121_action_executor_clamps_trail_tight(monkeypatch):
 
 def test_imp121_action_executor_clamps_trail_loose(monkeypatch):
     """TRAIL_LOOSE raw=0.5 → clamped to 2.5 (default loose min)."""
-    from engine.learn.ai_native.action_executor import ActionExecutor
-    from engine.learn.ai_native.schemas import LLMReviewResponse
+    from trade.learn.ai_native.action_executor import ActionExecutor
+    from trade.learn.ai_native.schemas import LLMReviewResponse
 
     monkeypatch.delenv("CRYPTO_TRAIL_LOOSE_MIN", raising=False)
     monkeypatch.delenv("CRYPTO_TRAIL_LOOSE_MAX", raising=False)
@@ -238,7 +238,7 @@ def test_imp121_action_executor_clamps_trail_loose(monkeypatch):
 # ────────────────────────────────────────────────────────────────────────
 
 def test_imp122_link_returns_none_when_journal_missing(tmp_path):
-    from engine.learn.ai_native.entry_parameter_policy import link_entry_params_to_trade
+    from trade.learn.ai_native.entry_parameter_policy import link_entry_params_to_trade
     src = tmp_path / "missing_src.jsonl"
     links = tmp_path / "links.jsonl"
     out = link_entry_params_to_trade(
@@ -251,7 +251,7 @@ def test_imp122_link_returns_none_when_journal_missing(tmp_path):
 
 
 def test_imp122_link_matches_recent_applied(tmp_path):
-    from engine.learn.ai_native.entry_parameter_policy import link_entry_params_to_trade
+    from trade.learn.ai_native.entry_parameter_policy import link_entry_params_to_trade
 
     src = tmp_path / "src.jsonl"
     links = tmp_path / "links.jsonl"
@@ -277,7 +277,7 @@ def test_imp122_link_matches_recent_applied(tmp_path):
 
 
 def test_imp122_link_matches_explicit_decision_ts_not_latest(tmp_path):
-    from engine.learn.ai_native.entry_parameter_policy import link_entry_params_to_trade
+    from trade.learn.ai_native.entry_parameter_policy import link_entry_params_to_trade
 
     src = tmp_path / "src.jsonl"
     links = tmp_path / "links.jsonl"
@@ -304,7 +304,7 @@ def test_imp122_link_matches_explicit_decision_ts_not_latest(tmp_path):
 
 
 def test_imp122_link_skips_already_linked(tmp_path):
-    from engine.learn.ai_native.entry_parameter_policy import link_entry_params_to_trade
+    from trade.learn.ai_native.entry_parameter_policy import link_entry_params_to_trade
 
     src = tmp_path / "src.jsonl"
     links = tmp_path / "links.jsonl"
@@ -332,7 +332,7 @@ def test_imp122_link_skips_already_linked(tmp_path):
 
 
 def test_imp122_link_skips_when_out_of_window(tmp_path):
-    from engine.learn.ai_native.entry_parameter_policy import link_entry_params_to_trade
+    from trade.learn.ai_native.entry_parameter_policy import link_entry_params_to_trade
 
     src = tmp_path / "src.jsonl"
     links = tmp_path / "links.jsonl"
@@ -353,7 +353,7 @@ def test_imp122_link_skips_when_out_of_window(tmp_path):
 
 
 def test_imp122_link_skips_unapplied(tmp_path):
-    from engine.learn.ai_native.entry_parameter_policy import link_entry_params_to_trade
+    from trade.learn.ai_native.entry_parameter_policy import link_entry_params_to_trade
 
     src = tmp_path / "src.jsonl"
     links = tmp_path / "links.jsonl"

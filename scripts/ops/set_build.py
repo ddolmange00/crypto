@@ -31,7 +31,7 @@ from trade.learn.version_log import (  # noqa: E402
     load_version_log,
     suggest_build_id,
 )
-from engine.time_utils import iso_now_kst  # noqa: E402
+from trade.infra.common.time_utils import iso_now_kst  # noqa: E402
 
 
 def _show() -> int:

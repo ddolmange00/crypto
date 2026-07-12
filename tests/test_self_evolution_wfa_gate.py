@@ -1,7 +1,7 @@
 """S1-WFA: purged walk-forward acceptance gate 테스트 (weapon_weight in-sample snooping 차단).
 
 설계 SSOT: flow/10_learn/structure.md §8 (Codex thread 019eed8e).
-대상: engine/learn/ai_native/self_evolution.py `_walk_forward_gate` + run_evolution_from_trades 배선
+대상: trade/learn/feedback/self_evolution.py `_walk_forward_gate` + run_evolution_from_trades 배선
       + weapon_weights_store.learned_as_of_ts stamp.
 
 결정적 split 구성: OOS_FRAC=0.5 + train>oos + train 동일 early ts / oos 후행 ts → t_cut 이 train

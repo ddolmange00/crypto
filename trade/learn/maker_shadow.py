@@ -38,7 +38,7 @@ from uuid import uuid4
 from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D-2)
 from trade.execute.base import OrderSide
 from trade.execute.maker_entry import compute_maker_entry_price, maker_counterfactual_snapshot
-from engine.time_utils import iso_now_kst
+from trade.infra.common.time_utils import iso_now_kst
 
 logger = logging.getLogger("crypto.engine.learn.review.maker_shadow")
 

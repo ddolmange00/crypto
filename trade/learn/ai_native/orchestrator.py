@@ -27,11 +27,11 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
-from engine.learn.ai_native.action_executor import ActionExecutor, ActionResult
-from engine.learn.ai_native.event_collector import PositionView, collect_events, heartbeat_30m_sec
-from engine.learn.ai_native.llm_reviewer import dual_review
-from engine.learn.ai_native.scenario_analyzer import MarketScenarioAnalyzer
-from engine.learn.ai_native.schemas import (
+from trade.learn.ai_native.action_executor import ActionExecutor, ActionResult
+from trade.learn.ai_native.event_collector import PositionView, collect_events, heartbeat_30m_sec
+from trade.learn.ai_native.llm_reviewer import dual_review
+from trade.learn.ai_native.scenario_analyzer import MarketScenarioAnalyzer
+from trade.learn.ai_native.schemas import (
     LLMReviewRequest,
     LLMReviewResponse,
     MarketContext,
@@ -40,7 +40,7 @@ from engine.learn.ai_native.schemas import (
     SafetyConstraints,
     TFState,
 )
-from engine.learn.ai_native.trigger_scorer import TriggerEvent, TriggerScorer
+from trade.learn.ai_native.trigger_scorer import TriggerEvent, TriggerScorer
 from trade.learn.response_log import load_recent_responses
 
 # ai_native_enabled 는 trade.learn.feedback.weighted_aggregator 에서 지연 import 한다

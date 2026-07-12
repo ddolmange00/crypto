@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import asdict, is_dataclass
 from typing import Any
 
-from engine.learn.ai_native.schemas import (
+from trade.learn.ai_native.schemas import (
     ACTIONS,
     LLMReviewRequest,
     LLMReviewResponse,

@@ -1,4 +1,4 @@
-"""Tests for engine/llm_advisor.py — Ollama 호출은 모두 mock (실 daemon 호출 X)."""
+"""Tests for trade/learn/ai_native/llm_advisor.py — Ollama 호출은 모두 mock (실 daemon 호출 X)."""
 from __future__ import annotations
 
 import json
@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-import engine.llm_advisor as adv
+import trade.learn.ai_native.llm_advisor as adv
 
 
 @pytest.fixture
@@ -268,7 +268,7 @@ def test_parse_label_block_partial_match():
 
 def test_is_llm_available_safe(monkeypatch):
     # urlopen 실패 시 False 반환 보장.
-    import engine.llm_advisor as m
+    import trade.learn.ai_native.llm_advisor as m
 
     def _bad(*a, **kw):
         raise OSError("nope")

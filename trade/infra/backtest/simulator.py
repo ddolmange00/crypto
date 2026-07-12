@@ -63,7 +63,7 @@ from trade.entry.entry_quality_score import (
 from trade.entry.win_prior import setup_win_prior
 from trade.risk.risk_engine import RiskContext, RiskEngine
 from trade.execute.base import OrderRequest, OrderSide
-from engine.time_utils import KST as _KST
+from trade.infra.common.time_utils import KST as _KST
 # P4 Slice-2 (2026-07-07) — scenario 좌표 경유 백테("one path, two clocks"). 라이브 scenario 순수
 # 함수(planner/state-machine/fire adapter)를 그대로 import 재사용(라이브 코드 무변경). _next_state·
 # _ttl_min 은 module-private 이나 상태전이/TTL SSOT 라 재사용(lead 설계 — 백테가 별도 상태머신을

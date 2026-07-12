@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from engine.learn.ai_native import MarketContext
+from trade.learn.ai_native import MarketContext
 from trade.learn.feedback.weighted_aggregator import (
     ai_native_enabled,
     aggregator_max_boost,

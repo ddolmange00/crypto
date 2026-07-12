@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import yaml
 
-from engine.learn.ai_native.context_builder import _scalar, _yaml_block
+from trade.learn.ai_native.context_builder import _scalar, _yaml_block
 
 
 def _roundtrip(value):

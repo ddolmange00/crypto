@@ -30,7 +30,7 @@ logger = logging.getLogger("crypto.engine.learn.ai_native.threshold_advisor")
 
 def _llm_call(role, prompt, **kwargs):
     """LLM 호출 wrapper — 테스트에서 monkeypatch 가능."""
-    from engine.learn.ai_native.llm_client import generate_json
+    from trade.learn.ai_native.llm_client import generate_json
     return generate_json(role, prompt, **kwargs)
 
 
@@ -165,7 +165,7 @@ def generate_advice(
         {"ok": bool, "suggestions": list, "trade_summary": dict, "gate_stats": dict,
          "model": str, "latency_ms": float, "error": str?}
     """
-    from engine.learn.ai_native.llm_client import ModelRole
+    from trade.learn.ai_native.llm_client import ModelRole
 
     trade_summary = collect_trade_summary(n_recent_trades)
     gate_stats = collect_gate_stats(n_log_lines, log_path)

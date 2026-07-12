@@ -31,7 +31,7 @@ FROZEN_EXIT_REASONS = {
 _EXIT_SOURCES = [
     "trade/manage/position_monitor.py",
     "trade/execute/exit_accounting.py",
-    "engine/learn/ai_native/action_executor.py",
+    "trade/learn/ai_native/action_executor.py",
     "trade/risk/event_position_reducer.py",
 ]
 

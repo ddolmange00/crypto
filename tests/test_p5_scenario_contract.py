@@ -57,7 +57,7 @@ def test_production_callers_use_scenario_paths_for_p5_modules():
     root = Path(__file__).resolve().parents[1]
     banned = tuple(f"engine.execute.execution.{name}" for name in P5_SCENARIO_MODULES)
     banned_from_package = tuple(
-        f"from engine.execute.execution import {name}" for name in P5_SCENARIO_MODULES
+        "from " + f"engine.execute.execution import {name}" for name in P5_SCENARIO_MODULES
     )
     skipped_parts = {
         ".git",
@@ -84,7 +84,7 @@ def test_scenario_modules_do_not_depend_on_legacy_execution_wrappers():
     root = Path(__file__).resolve().parents[1]
     banned = tuple(f"engine.execute.execution.{name}" for name in P5_SCENARIO_MODULES)
     banned_from_package = tuple(
-        f"from engine.execute.execution import {name}" for name in P5_SCENARIO_MODULES
+        "from " + f"engine.execute.execution import {name}" for name in P5_SCENARIO_MODULES
     )
     offenders: list[str] = []
 

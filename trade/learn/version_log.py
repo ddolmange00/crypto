@@ -15,7 +15,7 @@ import os
 from pathlib import Path
 from typing import List, Optional, Sequence
 
-from engine.time_utils import iso_now_kst
+from trade.infra.common.time_utils import iso_now_kst
 from config.settings import PROJECT_ROOT, Settings  # 경로 SSOT (DATA_LAYER_AUDIT §5-B/§5-D-2)
 
 logger = logging.getLogger("crypto.engine.learn.review.version_log")

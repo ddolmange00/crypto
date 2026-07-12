@@ -17,7 +17,7 @@ from trade.execute.paper_broker import PaperBroker
 from trade.risk.risk_engine import RiskContext, RiskEngine
 from trade.strategy.engines.trend_pullback import TradeSignal
 
-import engine.llm_advisor as adv
+import trade.learn.ai_native.llm_advisor as adv
 import utils.llm_async_check as ac
 
 

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Dict, Optional
 
 from trade.infra.common.atomic_io import atomic_write_json
-from engine.time_utils import iso_now_kst
+from trade.infra.common.time_utils import iso_now_kst
 
 
 @dataclass(frozen=True)

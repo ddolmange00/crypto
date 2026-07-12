@@ -13,7 +13,7 @@ Phase C (2026-05-23): STOCKBOT `bot/client.py` 의 boot path audit hook 패턴 m
 ## 호출 위치
 `bot.py:main()` 내부 백그라운드 스레드 start 직전:
 
-    from engine.learn.review.boot_audit_hook import run_boot_audit
+    from trade.learn.boot_audit_hook import run_boot_audit
     run_boot_audit(notifier=notifier, broker_positions=broker.positions if broker else None)
 """
 from __future__ import annotations

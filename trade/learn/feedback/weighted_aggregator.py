@@ -9,7 +9,7 @@
 - ``CRYPTO_AI_NATIVE_ENABLED=0`` 명시 시 no-op rollback.
 
 사용:
-    from engine.learn.ai_native import (
+    from trade.learn.ai_native import (
         get_default_analyzer, apply_to_signal, ai_native_enabled,
     )
 
@@ -25,7 +25,7 @@ import logging
 import os
 from typing import Any, Optional
 
-from engine.learn.ai_native.schemas import MarketContext
+from trade.learn.ai_native.schemas import MarketContext
 
 logger = logging.getLogger("crypto.engine.learn.ai_native.weighted_aggregator")
 

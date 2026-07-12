@@ -31,7 +31,7 @@ def _build_pnl_summary(broker, trade_logger) -> str:
             clean_stats, reconstruct_positions,
         )
         from trade.learn.ledger_venue import resolve_active_venue
-        from engine.time_utils import today_kst
+        from trade.infra.common.time_utils import today_kst
 
         realized_today = 0.0
         n_today = 0

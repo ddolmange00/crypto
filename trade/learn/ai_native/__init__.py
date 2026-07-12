@@ -15,7 +15,7 @@ weighted_aggregator·threshold_advisor·threshold_auto_apply)은 trade/learn/fee
 ``trade.learn.feedback.<module>`` 를 직접 import 한다.
 """
 
-from engine.learn.ai_native.llm_client import (
+from trade.learn.ai_native.llm_client import (
     LLMProvider,
     ModelRole,
     generate_json,
@@ -27,12 +27,12 @@ from engine.learn.ai_native.llm_client import (
     resolve_gemini_model,
     resolve_model,
 )
-from engine.learn.ai_native.quant_collector import collect_inputs
-from engine.learn.ai_native.scenario_analyzer import (
+from trade.learn.ai_native.quant_collector import collect_inputs
+from trade.learn.ai_native.scenario_analyzer import (
     MarketScenarioAnalyzer,
     get_default_analyzer,
 )
-from engine.learn.ai_native.action_executor import (
+from trade.learn.ai_native.action_executor import (
     ActionCounter,
     ActionExecutor,
     ActionResult,
@@ -40,17 +40,17 @@ from engine.learn.ai_native.action_executor import (
     is_dry_run,
     journal_path,
 )
-from engine.learn.ai_native.snapshot_builders import (
+from trade.learn.ai_native.snapshot_builders import (
     atr_history_from_15m,
     build_micro_snapshot,
     build_multi_tf_state,
     volume_history_from_15m,
 )
-from engine.learn.ai_native.event_collector import (
+from trade.learn.ai_native.event_collector import (
     PositionView,
     collect_events,
 )
-from engine.learn.ai_native.signal_score_cache import (
+from trade.learn.ai_native.signal_score_cache import (
     SignalScoreCache,
     SignalScorePressure,
     SignalScoreRecord,
@@ -61,14 +61,14 @@ from engine.learn.ai_native.signal_score_cache import (
     reset_signal_score_cache,
     signal_score_ttl_sec,
 )
-from engine.learn.ai_native.orchestrator import (
+from trade.learn.ai_native.orchestrator import (
     AINativeOrchestrator,
     get_default_orchestrator,
     position_mgr_hook_enabled,
     reset_default_orchestrator,
     scenario_worker_interval_sec,
 )
-from engine.learn.ai_native.dynamic_universe import (
+from trade.learn.ai_native.dynamic_universe import (
     Candidate,
     DynamicUniverseDiscoverer,
     DynamicWhitelist,
@@ -79,17 +79,17 @@ from engine.learn.ai_native.dynamic_universe import (
     rule_filter,
     score_candidate,
 )
-from engine.learn.ai_native.context_builder import (
+from trade.learn.ai_native.context_builder import (
     build_prompt as build_review_prompt,
     parse_response as parse_review_response,
 )
-from engine.learn.ai_native.llm_reviewer import (
+from trade.learn.ai_native.llm_reviewer import (
     conservative_action_on_disagreement,
     dual_review,
     min_agree_confidence,
     sanitize_response,
 )
-from engine.learn.ai_native.trigger_scorer import (
+from trade.learn.ai_native.trigger_scorer import (
     TriggerCooldown,
     TriggerDecision,
     TriggerEvent,
@@ -101,7 +101,7 @@ from engine.learn.ai_native.trigger_scorer import (
     trigger_immediate_threshold,
     trigger_threshold,
 )
-from engine.learn.ai_native.schemas import (
+from trade.learn.ai_native.schemas import (
     ACTIONS,
     LLMReviewRequest,
     LLMReviewResponse,

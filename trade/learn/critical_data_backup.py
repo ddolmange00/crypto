@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable, Sequence
 
-from engine.time_utils import KST, iso_now_kst, now_kst
+from trade.infra.common.time_utils import KST, iso_now_kst, now_kst
 from config.settings import PROJECT_ROOT, Settings  # 경로 SSOT (DATA_LAYER_AUDIT §5-B/§5-D-2)
 
 

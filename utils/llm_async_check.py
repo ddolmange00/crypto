@@ -3,7 +3,7 @@ utils/llm_async_check.py — LLM advisor fire-and-forget wire-in for CRYPTO (202
 
 목적:
 - 매수/청산 latency 0 유지 — Ollama 호출이 발주를 차단하지 않음.
-- ``engine.llm_advisor`` 의 sync API 를 daemon thread (또는 asyncio.to_thread) 로 wrap.
+- ``trade.learn.ai_native.llm_advisor`` 의 sync API 를 daemon thread (또는 asyncio.to_thread) 로 wrap.
 - 결과는 jsonl 영속 (``data/llm_advice_log.jsonl``) → 사후 학습 자산 (365d retention).
 
 호출 패턴 (sync executor 용):
@@ -90,7 +90,7 @@ def run_entry_post_check(
     def _worker() -> None:
         global _first_entry_logged
         try:
-            from engine.llm_advisor import ask_entry_sanity_check
+            from trade.learn.ai_native.llm_advisor import ask_entry_sanity_check
             verdict = ask_entry_sanity_check(symbol, signal_meta, market_meta)
             if not _first_entry_logged:
                 logger.info(
@@ -148,7 +148,7 @@ def run_exit_post_check(
     def _worker() -> None:
         global _first_exit_logged
         try:
-            from engine.llm_advisor import ask_exit_sanity_check
+            from trade.learn.ai_native.llm_advisor import ask_exit_sanity_check
             verdict = ask_exit_sanity_check(
                 symbol, exit_reason, position_meta, market_meta,
             )
@@ -196,7 +196,7 @@ def ask_exit_sanity_blocking(
     if not is_exit_sanity_enabled():
         return None
     try:
-        from engine.llm_advisor import ask_exit_sanity_check
+        from trade.learn.ai_native.llm_advisor import ask_exit_sanity_check
         return ask_exit_sanity_check(
             symbol, exit_reason, position_meta, market_meta or {},
         )
@@ -221,7 +221,7 @@ async def run_entry_post_check_async(
     if not is_entry_post_check_enabled():
         return
     try:
-        from engine.llm_advisor import ask_entry_sanity_check
+        from trade.learn.ai_native.llm_advisor import ask_entry_sanity_check
         verdict = await asyncio.to_thread(
             ask_entry_sanity_check, symbol, signal_meta, market_meta or {},
         )
@@ -247,7 +247,7 @@ async def run_exit_post_check_async(
     if not is_exit_sanity_enabled():
         return
     try:
-        from engine.llm_advisor import ask_exit_sanity_check
+        from trade.learn.ai_native.llm_advisor import ask_exit_sanity_check
         verdict = await asyncio.to_thread(
             ask_exit_sanity_check, symbol, exit_reason,
             position_meta, market_meta or {},

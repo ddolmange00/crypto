@@ -9,7 +9,7 @@ import json
 from unittest.mock import MagicMock
 from urllib.error import HTTPError
 
-import engine.learn.ai_native.llm_client as lc
+import trade.learn.ai_native.llm_client as lc
 
 
 def _success_cm(text: str):

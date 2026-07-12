@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 
-from engine.learn.ai_native.trigger_scorer import TriggerEvent
+from trade.learn.ai_native.trigger_scorer import TriggerEvent
 
 logger = logging.getLogger("crypto.engine.learn.ai_native.event_collector")
 

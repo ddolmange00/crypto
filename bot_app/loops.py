@@ -88,7 +88,7 @@ def _lookup_ai_native_signal_scores(
 ) -> tuple[Optional[int], Optional[int], Optional[float], Optional[float]]:
     """Return fresh same/opposite scores; missing/stale scores stay safe as None."""
     try:
-        from engine.learn.ai_native import get_signal_pressure_detail
+        from trade.learn.ai_native import get_signal_pressure_detail
         pressure = get_signal_pressure_detail(symbol, position_side)
         return (
             pressure.same_dir_signal_score,
@@ -1060,7 +1060,7 @@ def _pending_maker_lifecycle_loop(interval_seconds: int = 45) -> None:
         run_pending_maker_cancel_pass, run_pending_maker_fill_pass,
     )
     from trade.risk.kill_switch import should_block_entry
-    from engine.time_utils import iso_now_kst
+    from trade.infra.common.time_utils import iso_now_kst
 
     # Slice4 preflight: ladder leg2 귀속은 trade_logger 필요. 없으면 ladder finalize 영구 defer →
     # symbol 영구차단. 1회 경고(취소/maker_entry 는 동작하므로 루프는 유지).
@@ -1295,7 +1295,7 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
                         from trade.execute.maker_order_registry import (
                             get_maker_working_order_registry,
                         )
-                        from engine.time_utils import iso_now_kst as _iso
+                        from trade.infra.common.time_utils import iso_now_kst as _iso
 
                         def _cancel_one(rec):
                             try:
@@ -1569,7 +1569,7 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
             # ON 조건: CRYPTO_AI_NATIVE_ENABLED=1 + CRYPTO_AINC_POSITION_MGR_HOOK=1.
             # 정적 룰이 청산한 position 은 broker.positions 에서 이미 빠짐 → 자동 skip.
             try:
-                from engine.learn.ai_native import (
+                from trade.learn.ai_native import (
                     position_mgr_hook_enabled as _ainc_pos_on,
                     get_default_orchestrator as _ainc_get_orch,
                     build_multi_tf_state as _ainc_mtf,

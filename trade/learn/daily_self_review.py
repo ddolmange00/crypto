@@ -44,7 +44,7 @@ from trade.learn.ledger_venue import (
     filter_trades_by_venue,
     PROJECT_ENV_PATH,
 )
-from engine.time_utils import KST, now_kst
+from trade.infra.common.time_utils import KST, now_kst
 
 from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
 

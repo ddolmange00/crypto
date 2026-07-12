@@ -614,6 +614,6 @@ def _isolate_gemini_api_keys_in_tests(monkeypatch):
     못 타고 fail 한다. 키 풀 SSOT(`_GEMINI_KEY_ENV_NAMES`) 전체를 비워 모든 테스트가 no-key 에서
     시작 — 키가 필요한 테스트는 monkeypatch.setenv 로 명시 설정(rotation/env_helpers 가 그렇게 함).
     """
-    from engine.learn.ai_native import llm_client as _lc
+    from trade.learn.ai_native import llm_client as _lc
     for name in _lc._GEMINI_KEY_ENV_NAMES:
         monkeypatch.delenv(name, raising=False)

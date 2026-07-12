@@ -51,7 +51,7 @@ from trade.learn.improvement_proposer import (
     format_for_telegram,
     propose_improvements,
 )
-from engine.time_utils import now_kst
+from trade.infra.common.time_utils import now_kst
 
 _REPORTS_DIR = _PROJECT_ROOT / "reports" / "daily_review"
 

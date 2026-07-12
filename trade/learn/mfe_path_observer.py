@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from engine.time_utils import iso_now_kst
+from trade.infra.common.time_utils import iso_now_kst
 
 from config.settings import Settings  # 경로 SSOT (DATA_LAYER_AUDIT §5-D): settings.<X>_path 단일
 _DEFAULT_PATH = Settings.mfe_path_log_path

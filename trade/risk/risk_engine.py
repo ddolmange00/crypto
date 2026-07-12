@@ -21,7 +21,7 @@ from trade.risk.liquidation_gate import (
     check_blended_addon_liquidation_buffer,
     check_sl_liquidation_buffer,
 )
-from engine.time_utils import today_kst
+from trade.infra.common.time_utils import today_kst
 
 logger = logging.getLogger(__name__)
 

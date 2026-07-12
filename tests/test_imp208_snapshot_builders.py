@@ -6,8 +6,8 @@ from typing import Any
 
 import pytest
 
-from engine.learn.ai_native.schemas import MicroSnapshot, TFState
-from engine.learn.ai_native.snapshot_builders import (
+from trade.learn.ai_native.schemas import MicroSnapshot, TFState
+from trade.learn.ai_native.snapshot_builders import (
     _compute_adx,
     _trend_to_align,
     atr_history_from_15m,
@@ -291,7 +291,7 @@ def _r47_candles(n=40):
 
 def test_r47_canonical_adx_matches_gate_indicators():
     """_canonical_adx == indicators.adx(.adx) (게이트와 동일 값) — R4-7 일원화 핵심."""
-    from engine.learn.ai_native.snapshot_builders import _canonical_adx
+    from trade.learn.ai_native.snapshot_builders import _canonical_adx
     from trade.observe.analysis.indicators import adx as _gate_adx
     cs = _r47_candles(40)
     highs = [c.high for c in cs]; lows = [c.low for c in cs]; closes = [c.close for c in cs]
@@ -301,12 +301,12 @@ def test_r47_canonical_adx_matches_gate_indicators():
 
 
 def test_r47_canonical_adx_insufficient_candles_none():
-    from engine.learn.ai_native.snapshot_builders import _canonical_adx
+    from trade.learn.ai_native.snapshot_builders import _canonical_adx
     assert _canonical_adx(_r47_candles(28), 14) is None   # 2*14+1=29 미만 → None(0.0 폴백)
 
 
 def test_r47_flag_default_on(monkeypatch):
-    from engine.learn.ai_native.snapshot_builders import _canonical_adx_enabled
+    from trade.learn.ai_native.snapshot_builders import _canonical_adx_enabled
     monkeypatch.delenv("CRYPTO_AINC_CANONICAL_ADX", raising=False)
     assert _canonical_adx_enabled() is True
     monkeypatch.setenv("CRYPTO_AINC_CANONICAL_ADX", "0")
@@ -315,7 +315,7 @@ def test_r47_flag_default_on(monkeypatch):
 
 def test_r47_tf_state_uses_canonical_when_on(monkeypatch):
     """flag ON → TFState.adx == 정본; OFF → 기존 crude(_compute_adx)."""
-    from engine.learn.ai_native.snapshot_builders import _build_tf_state, _canonical_adx, _compute_adx
+    from trade.learn.ai_native.snapshot_builders import _build_tf_state, _canonical_adx, _compute_adx
     cs = _r47_candles(40)
     monkeypatch.setenv("CRYPTO_AINC_CANONICAL_ADX", "1")
     assert _build_tf_state(cs, "1h").adx == float(_canonical_adx(cs, 14))

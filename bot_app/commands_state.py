@@ -92,7 +92,7 @@ def handle_diagnose(_msg: dict) -> str:
 
     # 3. Ollama health
     try:
-        from engine.learn.ai_native.llm_client import is_ollama_available
+        from trade.learn.ai_native.llm_client import is_ollama_available
         ok = is_ollama_available()
         lines.append("")
         lines.append(f"<b>Ollama</b>: {'🟢 응답' if ok else '🔴 응답 없음'}")
@@ -175,7 +175,7 @@ def handle_ai_status(_msg: dict) -> str:
 
     # 2) 현재 시나리오
     try:
-        from engine.learn.ai_native.scenario_analyzer import MarketScenarioAnalyzer
+        from trade.learn.ai_native.scenario_analyzer import MarketScenarioAnalyzer
         analyzer = MarketScenarioAnalyzer()
         ctx = analyzer.get_current()
         lines.append("")
@@ -205,7 +205,7 @@ def handle_ai_status(_msg: dict) -> str:
 
     # 4) 액션 카운터 (메모리)
     try:
-        from engine.learn.ai_native import get_default_orchestrator
+        from trade.learn.ai_native import get_default_orchestrator
         with _state_lock:
             risk_engine = _state.risk_engine
             trade_logger = _state.trade_logger
@@ -284,7 +284,7 @@ def handle_positions(_msg: dict) -> str:
         return "⚠️ 브로커가 초기화되지 않았습니다"
 
     from datetime import datetime, timezone as _tz
-    from engine.time_utils import KST as _KST
+    from trade.infra.common.time_utils import KST as _KST
 
     # Track A (2026-06-01): 모니터 cycle 생존 표시 — 알림이 없어도 봇이 살아있음을
     # 사용자가 직접 확인. 마지막 체크 + 다음 예상 체크.

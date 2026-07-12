@@ -190,7 +190,7 @@ def _build_learned_context(weights: dict[str, float]) -> Any:
     tier_multipliers={} → `get(tier, 1.0)`=1.0 → 순수 weapon_weight 만 적용
     (baseline alt 페널티 0.8/0.5 누설 차단).
     """
-    from engine.learn.ai_native.schemas import MarketContext
+    from trade.learn.ai_native.schemas import MarketContext
     return MarketContext(
         scenario="LEARNED_WEAPON_WEIGHTS",
         confidence=1.0,

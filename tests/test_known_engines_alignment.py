@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from engine.learn.ai_native.scenario_analyzer import _KNOWN_ENGINES
+from trade.learn.ai_native.scenario_analyzer import _KNOWN_ENGINES
 
 _SIGNAL_DIR = Path(__file__).resolve().parent.parent / "trade" / "strategy" / "engines"  # W2-S4(2026-07-11) 이주
 _PAT = re.compile(r'engine_name\s*=\s*"([A-Za-z0-9_]+)"')

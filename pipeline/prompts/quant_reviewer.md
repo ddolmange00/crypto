@@ -201,6 +201,21 @@ the real value:
   path already has (effective vs raw score, int-cast vs float), verify both read the **same
   source** — divergence here is a classic silent bug.
 
+### 5.7 Premise audit (design-premise level — 전제가 이 레짐에서 참인가)
+
+- One layer above the line-math checks: is the *premise the changed signal/strategy rests on*
+  actually true in this market and this regime? A formula can be sign-correct, lookahead-free,
+  and well-sampled yet still lose money because its load-bearing assumption is false here.
+- Interrogate the assumption by name: mean-reversion (does this pair actually revert, or trend?),
+  momentum persistence, a claimed cross-asset correlation, stationarity / i.i.d. residuals, a
+  distribution assumed normal on fat-tailed crypto returns.
+- **Sensor-off failure** — does the design measure its own premise, or is it structurally blind
+  to the case that would falsify it (a metric defined so its own residual is ≡0 by construction)?
+  Flag any design that cannot observe its own failure.
+- Evidence required, same as every §5 check: a concrete regime/period where the premise breaks,
+  or a number — no repro/number → `uncertain` (do not hard-block on a hunch). Compose with
+  thinking-models lenses (bayesian / first-principles / inversion) where useful.
+
 ---
 
 ## 6. Methodology (step-by-step)

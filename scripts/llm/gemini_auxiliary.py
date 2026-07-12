@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine.learn.ai_native.llm_client import (  # noqa: E402
+from trade.learn.ai_native.llm_client import (  # noqa: E402
     LLMProvider,
     ModelRole,
     generate_json_with_provider,

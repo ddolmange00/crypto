@@ -385,7 +385,7 @@ def test_registration_roster_and_maps():
     from trade.strategy.registry import live_engine_logical_names
     from trade.entry.thesis_type import resolve_thesis_type, ThesisType
     from trade.levels.basis import resolve_sl_basis
-    from engine.learn.ai_native.scenario_analyzer import _KNOWN_ENGINES
+    from trade.learn.ai_native.scenario_analyzer import _KNOWN_ENGINES
     from trade.strategy.engine_profile import _PROFILES, _PROFILE_EXEMPT
 
     roster = live_engine_logical_names()

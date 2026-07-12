@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from engine.learn.ai_native.llm_client import (
+from trade.learn.ai_native.llm_client import (
     LLMProvider,
     ModelRole,
     generate_json,
@@ -18,7 +18,7 @@ from engine.learn.ai_native.llm_client import (
 @pytest.fixture(autouse=True)
 def _reset_gemini_breaker():
     """AB-0022: circuit breaker 전역상태 테스트 격리(오염 방지)."""
-    from engine.learn.ai_native.llm_client import _gemini_breaker_reset
+    from trade.learn.ai_native.llm_client import _gemini_breaker_reset
     _gemini_breaker_reset()
     yield
     _gemini_breaker_reset()
@@ -31,7 +31,7 @@ def test_generate_json_keeps_ollama_as_default(monkeypatch):
         calls["provider"] = "ollama"
         return '{"action":"HOLD","confidence":0.7}', 12.3
 
-    monkeypatch.setattr("engine.learn.ai_native.llm_client._ollama_generate_json", _fake_ollama)
+    monkeypatch.setattr("trade.learn.ai_native.llm_client._ollama_generate_json", _fake_ollama)
     parsed, meta = generate_json(
         ModelRole.REALTIME_A,
         "prompt",
@@ -48,7 +48,7 @@ def test_generate_json_with_provider_uses_gemini_only_when_explicit(monkeypatch)
     def _fake_gemini(model, prompt, timeout_s, num_predict=1024, temperature=0.2):
         return '{"summary":"ok","ideas":[],"safety_checks":[],"deferred_items":[]}', 45.6
 
-    monkeypatch.setattr("engine.learn.ai_native.llm_client._gemini_generate_json", _fake_gemini)
+    monkeypatch.setattr("trade.learn.ai_native.llm_client._gemini_generate_json", _fake_gemini)
 
     parsed, meta = generate_json_with_provider(
         LLMProvider.GEMINI,
@@ -93,8 +93,8 @@ def test_gemini_fail_falls_back_to_ollama(monkeypatch):
     def _ok_ollama(model, prompt, timeout_s, num_predict=1024, temperature=0.2):
         return '{"action":"HOLD","confidence":0.6}', 9.0
 
-    monkeypatch.setattr("engine.learn.ai_native.llm_client._gemini_generate_json", _fail_gemini)
-    monkeypatch.setattr("engine.learn.ai_native.llm_client._ollama_generate_json", _ok_ollama)
+    monkeypatch.setattr("trade.learn.ai_native.llm_client._gemini_generate_json", _fail_gemini)
+    monkeypatch.setattr("trade.learn.ai_native.llm_client._ollama_generate_json", _ok_ollama)
 
     parsed, meta = generate_json_with_provider(
         LLMProvider.GEMINI, ModelRole.POSITION_MANAGER, "prompt",
@@ -107,9 +107,9 @@ def test_gemini_fail_falls_back_to_ollama(monkeypatch):
 
 def test_gemini_and_ollama_both_fail(monkeypatch):
     monkeypatch.delenv("CRYPTO_AINC_GEMINI_OLLAMA_FALLBACK_ENABLED", raising=False)
-    monkeypatch.setattr("engine.learn.ai_native.llm_client._gemini_generate_json",
+    monkeypatch.setattr("trade.learn.ai_native.llm_client._gemini_generate_json",
                         lambda *a, **k: (None, 0.0))
-    monkeypatch.setattr("engine.learn.ai_native.llm_client._ollama_generate_json",
+    monkeypatch.setattr("trade.learn.ai_native.llm_client._ollama_generate_json",
                         lambda *a, **k: (None, 0.0))
     parsed, meta = generate_json_with_provider(
         LLMProvider.GEMINI, ModelRole.POSITION_MANAGER, "prompt",
@@ -129,8 +129,8 @@ def test_gemini_breaker_skips_gemini_after_fail(monkeypatch):
         gem_calls["n"] += 1
         return None, 0.0
 
-    monkeypatch.setattr("engine.learn.ai_native.llm_client._gemini_generate_json", _fail_gem)
-    monkeypatch.setattr("engine.learn.ai_native.llm_client._ollama_generate_json",
+    monkeypatch.setattr("trade.learn.ai_native.llm_client._gemini_generate_json", _fail_gem)
+    monkeypatch.setattr("trade.learn.ai_native.llm_client._ollama_generate_json",
                         lambda *a, **k: ('{"action":"HOLD","confidence":0.5}', 5.0))
     p1, m1 = generate_json_with_provider(
         LLMProvider.GEMINI, ModelRole.POSITION_MANAGER, "p", required_keys=("action",))
@@ -144,15 +144,15 @@ def test_gemini_breaker_skips_gemini_after_fail(monkeypatch):
 def test_gemini_breaker_resets_on_success(monkeypatch):
     """Gemini 회복 → circuit close(다음 호출 다시 Gemini 시도)."""
     monkeypatch.setenv("CRYPTO_AINC_GEMINI_BREAKER_SEC", "60")
-    from engine.learn.ai_native.llm_client import _gemini_breaker_trip, _gemini_breaker_open
+    from trade.learn.ai_native.llm_client import _gemini_breaker_trip, _gemini_breaker_open
     _gemini_breaker_trip()
     assert _gemini_breaker_open() is True
-    monkeypatch.setattr("engine.learn.ai_native.llm_client._gemini_generate_json",
+    monkeypatch.setattr("trade.learn.ai_native.llm_client._gemini_generate_json",
                         lambda *a, **k: ('{"action":"HOLD"}', 3.0))
     # breaker open 이라 이번엔 ollama 로 가지만, 성공 경로 검증은 reset 후
-    from engine.learn.ai_native.llm_client import _gemini_breaker_reset
+    from trade.learn.ai_native.llm_client import _gemini_breaker_reset
     _gemini_breaker_reset()
-    monkeypatch.setattr("engine.learn.ai_native.llm_client._ollama_generate_json",
+    monkeypatch.setattr("trade.learn.ai_native.llm_client._ollama_generate_json",
                         lambda *a, **k: (None, 0.0))
     p, m = generate_json_with_provider(
         LLMProvider.GEMINI, ModelRole.POSITION_MANAGER, "p", required_keys=("action",))
@@ -168,9 +168,9 @@ def test_gemini_fallback_disabled_no_ollama_attempt(monkeypatch):
         called["ollama"] = True
         return '{"x":1}', 1.0
 
-    monkeypatch.setattr("engine.learn.ai_native.llm_client._gemini_generate_json",
+    monkeypatch.setattr("trade.learn.ai_native.llm_client._gemini_generate_json",
                         lambda *a, **k: (None, 0.0))
-    monkeypatch.setattr("engine.learn.ai_native.llm_client._ollama_generate_json", _spy_ollama)
+    monkeypatch.setattr("trade.learn.ai_native.llm_client._ollama_generate_json", _spy_ollama)
     parsed, meta = generate_json_with_provider(
         LLMProvider.GEMINI, ModelRole.POSITION_MANAGER, "prompt",
     )
@@ -193,7 +193,7 @@ def test_generate_shadow_json_enabled_uses_provider(monkeypatch):
     def _fake_gemini(model, prompt, timeout_s, num_predict=1024, temperature=0.2):
         return '{"action":"HOLD","confidence":0.8}', 10.0
 
-    monkeypatch.setattr("engine.learn.ai_native.llm_client._gemini_generate_json", _fake_gemini)
+    monkeypatch.setattr("trade.learn.ai_native.llm_client._gemini_generate_json", _fake_gemini)
 
     parsed, meta = generate_shadow_json(
         ModelRole.REALTIME_A,
@@ -241,7 +241,7 @@ def test_gemini_response_parser_extracts_candidate_text(monkeypatch):
         return _Resp()
 
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
-    monkeypatch.setattr("engine.learn.ai_native.llm_client.urlopen", _fake_urlopen)
+    monkeypatch.setattr("trade.learn.ai_native.llm_client.urlopen", _fake_urlopen)
 
     parsed, meta = generate_json_with_provider(
         LLMProvider.GEMINI,
@@ -258,7 +258,7 @@ def test_generate_json_missing_required_key_rejects(monkeypatch):
     def _fake_gemini(model, prompt, timeout_s, num_predict=1024, temperature=0.2):
         return '{"summary":"ok"}', 10.0
 
-    monkeypatch.setattr("engine.learn.ai_native.llm_client._gemini_generate_json", _fake_gemini)
+    monkeypatch.setattr("trade.learn.ai_native.llm_client._gemini_generate_json", _fake_gemini)
 
     parsed, meta = generate_json_with_provider(
         LLMProvider.GEMINI,
@@ -309,8 +309,8 @@ def test_generate_json_scenario_routes_to_gemini(monkeypatch):
     def _fail_ollama(*a, **k):
         raise AssertionError("scenario must not hit ollama when provider=gemini")
 
-    monkeypatch.setattr("engine.learn.ai_native.llm_client._gemini_generate_json", _fake_gemini)
-    monkeypatch.setattr("engine.learn.ai_native.llm_client._ollama_generate_json", _fail_ollama)
+    monkeypatch.setattr("trade.learn.ai_native.llm_client._gemini_generate_json", _fake_gemini)
+    monkeypatch.setattr("trade.learn.ai_native.llm_client._ollama_generate_json", _fail_ollama)
 
     parsed, meta = generate_json(ModelRole.SCENARIO, "prompt", required_keys=("scenario",))
     assert parsed == {"scenario": "RANGE"}

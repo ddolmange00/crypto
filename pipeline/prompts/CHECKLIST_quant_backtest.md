@@ -37,6 +37,15 @@
 - [ ] Always reserve out-of-sample data; never optimize on full history.
 - [ ] **Walk-forward analysis** (rolling train→test windows advancing in time)
       preferred over a single static split for any tuned parameter.
+- [ ] **Holdout reuse budget (pipeline-level p-hacking)** — the test/holdout set
+      is a consumable, not reusable. Track how many times a strategy has been
+      adjusted → re-evaluated on the *same* holdout this cycle. Each look burns
+      it: after N adjust→re-test loops one variant passes by luck and "test
+      passed" becomes false comfort — §1 data-snooping guards a single run, this
+      guards the *iteration loop*. Keep a touch-count per holdout segment; when
+      the budget is spent, rotate to a fresh untouched segment (or nested
+      walk-forward), and treat a pass on an over-touched holdout as `uncertain`,
+      not confirmed.
 
 ## 3. Cost & execution realism
 

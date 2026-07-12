@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
-from engine.learn.ai_native import entry_parameter_policy as policy
+from trade.learn.ai_native import entry_parameter_policy as policy
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 

@@ -6,8 +6,8 @@ TradeStyle enum 이고 .value 가 정상 동작(학습레코드 경로 position_
 """
 import pytest
 
-from engine.learn.ai_native.action_executor import ActionExecutor
-from engine.learn.ai_native.schemas import LLMReviewResponse
+from trade.learn.ai_native.action_executor import ActionExecutor
+from trade.learn.ai_native.schemas import LLMReviewResponse
 from trade.execute.base import Position, PositionSide, TradeStyle
 
 

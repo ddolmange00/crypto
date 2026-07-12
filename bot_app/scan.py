@@ -16,7 +16,7 @@ import os
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from engine.time_utils import iso_now_kst
+from trade.infra.common.time_utils import iso_now_kst
 
 from bot_app.state import (
     _state,
@@ -764,7 +764,7 @@ def _run_scan_once_impl() -> Optional[str]:
         # weapon_weights × tier_multipliers 를 시그널 점수에 즉시 적용 → max() 가
         # 가중치 반영된 후보를 선택. LLM 호출 0 (캐시 룩업만).
         try:
-            from engine.learn.ai_native import (
+            from trade.learn.ai_native import (
                 get_default_analyzer as _ainc_analyzer,
             )
             from trade.learn.feedback.weighted_aggregator import (

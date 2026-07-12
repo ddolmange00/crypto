@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from engine.learn.ai_native import (
+from trade.learn.ai_native import (
     ACTIONS,
     LLMReviewRequest,
     LLMReviewResponse,
@@ -140,7 +140,7 @@ def test_position_snapshot_scenario_fields_render():
     """⑤-S2: scenario_type/structural_* 가 LLM POSITION 블록 YAML 에 자동 렌더되는지(_serialize_dataclass)."""
     import yaml
 
-    from engine.learn.ai_native.context_builder import _serialize_dataclass, _yaml_block
+    from trade.learn.ai_native.context_builder import _serialize_dataclass, _yaml_block
     p = PositionSnapshot(
         symbol="ETHUSDT", side="LONG", entry=3000.0, current=3050.0,
         sl=2950.0, initial_sl=2950.0, tp1=3100.0, tp2=3200.0,

@@ -21,7 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
-from engine.time_utils import iso_now_kst
+from trade.infra.common.time_utils import iso_now_kst
 from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
 
 logger = logging.getLogger("crypto.engine.learn.review.llm_trade_reviewer")
@@ -171,13 +171,13 @@ def build_prompt(trade: dict) -> str:
 
 def _llm_call(role, prompt, **kwargs):
     """LLM 호출 wrapper — 테스트에서 monkeypatch 가능."""
-    from engine.learn.ai_native.llm_client import generate_json
+    from trade.learn.ai_native.llm_client import generate_json
     return generate_json(role, prompt, required_keys=_REQUIRED_KEYS, **kwargs)
 
 
 def review_one(trade: dict) -> Optional[dict]:
     """한 trade 분석. dict 또는 None (LLM fail)."""
-    from engine.learn.ai_native.llm_client import ModelRole
+    from trade.learn.ai_native.llm_client import ModelRole
 
     prompt = build_prompt(trade)
     parsed, meta = _llm_call(

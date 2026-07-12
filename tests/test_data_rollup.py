@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from engine.time_utils import KST
+from trade.infra.common.time_utils import KST
 from trade.learn import data_rollup as dr
 
 

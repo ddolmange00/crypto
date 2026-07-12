@@ -151,7 +151,7 @@ def test_all_block_blocks_llm_management(monkeypatch, tmp_path):
     # ALL_BLOCK(freeze) 중 LLM 관리 mutation 은 차단(정적 보호 SL 만 발화).
     _patch_kill(monkeypatch, tmp_path)
     monkeypatch.delenv("CRYPTO_ALL_BLOCK_PROTECTIVE_SL_CARVEOUT", raising=False)  # ON
-    from engine.learn.ai_native.action_executor import ActionExecutor
+    from trade.learn.ai_native.action_executor import ActionExecutor
     ex = ActionExecutor(None)
     set_kill(True, reason="test", mode="all_block")
     try:
@@ -166,7 +166,7 @@ def test_all_block_carveout_off_allows_llm_management(monkeypatch, tmp_path):
     # carve-out OFF → 기존 동작(management 는 kill 무관 통과 = 롤백).
     _patch_kill(monkeypatch, tmp_path)
     monkeypatch.setenv("CRYPTO_ALL_BLOCK_PROTECTIVE_SL_CARVEOUT", "0")
-    from engine.learn.ai_native.action_executor import ActionExecutor
+    from trade.learn.ai_native.action_executor import ActionExecutor
     ex = ActionExecutor(None)
     set_kill(True, reason="test", mode="all_block")
     try:
@@ -179,7 +179,7 @@ def test_entry_only_allows_llm_management(monkeypatch, tmp_path):
     # entry_only kill(비 ALL_BLOCK) → management 무관(byte-identical, should_block_exit False).
     _patch_kill(monkeypatch, tmp_path)
     monkeypatch.delenv("CRYPTO_ALL_BLOCK_PROTECTIVE_SL_CARVEOUT", raising=False)
-    from engine.learn.ai_native.action_executor import ActionExecutor
+    from trade.learn.ai_native.action_executor import ActionExecutor
     ex = ActionExecutor(None)
     set_kill(True, reason="test", mode="entry_only")
     try:

@@ -122,7 +122,7 @@ def test_expired_resting_skipped_and_cancelled_on_restore(tmp_path):
     """복원된 stale resting 이 mark 관통에도 체결 0 + 취소(첫 cancel pass 前 체결 창 봉합).
     expires_at 직렬화 왕복 + simulate_resting_fills TTL 게이트 pin."""
     from datetime import timedelta
-    from engine.time_utils import now_kst
+    from trade.infra.common.time_utils import now_kst
 
     settings = _settings(tmp_path)
     b1 = PaperBroker(settings)
