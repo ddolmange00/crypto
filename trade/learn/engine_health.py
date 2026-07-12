@@ -72,13 +72,18 @@ def compute_engine_health(
     except Exception:  # noqa: BLE001
         return {}
 
-    # Phase 6 (Codex S1): zone scenario-timed 진입은 engine_name="ZoneScenario"(scenario_fire)로
-    # *source 분리*돼 여기 포함 전 consumer 가 p.signal 기준 자동 분리(원 엔진 net-R 비오염).
-    # 별도 후처리 불요 — pos.signal == "ZoneScenario" 가 이미 분리 cohort.
+    # W4 L-D keying 정합(2026-07-12, 오프라인 분석 확정): keying = source_engine or signal —
+    # data_rollup(:308)·소비자 3점(enqueue/fire/thesis 전부 원엔진 조회)과 동형. 구 pos.signal 단독
+    # keying 은 시나리오 발화 실측을 "ZoneScenario" 버킷에 가둬 소비자가 영구 미조회(p̂ 미반영 +
+    # 억제층 엔진 특정 불가). S8 단일경로 확정 후 realized=시나리오 경유 성과가 EV 게이트의 추정
+    # 타깃 그 자체라 원엔진 귀속이 정합(구 G20 "consumer 자동 분리" 주석은 소비자가 source_engine
+    # 조회로 전환된 뒤 거짓이 됨 — 정정). source_engine 미보존 레거시(orphan)는 signal 폴백 잔존(무해).
     by_engine: Dict[str, List[float]] = defaultdict(list)
     for pos in positions:
         nr = getattr(pos, "r_multiple_net", None)
-        eng = str(getattr(pos, "signal", "") or "")
+        eng = str(
+            getattr(pos, "source_engine", "") or getattr(pos, "signal", "") or ""
+        )
         if eng and nr is not None and math.isfinite(nr):
             by_engine[eng].append(float(nr))
 

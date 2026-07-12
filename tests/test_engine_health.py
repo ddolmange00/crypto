@@ -70,3 +70,24 @@ def test_scenario_timed_separated_by_source_engine_name(monkeypatch):
     assert h["Breakdown"]["n"] == 2 and h["Breakdown"]["net_r_mean"] == -0.3
     assert "ZoneScenario" in h and h["ZoneScenario"]["n"] == 1
     assert h["ZoneScenario"]["net_r_mean"] == 0.5
+
+
+def _pos_se(signal, source_engine, net_r, opener_id=""):
+    return SimpleNamespace(signal=signal, source_engine=source_engine,
+                           r_multiple_net=net_r, opener_id=opener_id)
+
+
+def test_ld_keying_source_engine_priority(monkeypatch):
+    """W4 L-D pin: 시나리오 발화(signal='ZoneScenario', source_engine=원엔진) 실측은 원엔진
+    키로 귀속(소비자 resolve_entry_p_win 이 원엔진 조회 — data_rollup 동형). source_engine
+    미보존 레거시(orphan)는 signal 폴백(무해 잔존)."""
+    positions = [
+        _pos_se("ZoneScenario", "TrendPullback", +1.0, opener_id="s1"),  # stamped → 원엔진
+        _pos_se("ZoneScenario", "", -1.0, opener_id="s2"),               # orphan → 폴백
+        _pos_se("Breakdown", "", +0.5, opener_id="d1"),                  # direct
+    ]
+    _patch_positions(monkeypatch, positions)
+    h = eh.compute_engine_health("paper", min_n=1, net_r_floor=-0.10, trades=[{"x": 1}])
+    assert h["TrendPullback"]["n"] == 1 and h["TrendPullback"]["net_r_mean"] == 1.0
+    assert h["ZoneScenario"]["n"] == 1 and h["ZoneScenario"]["net_r_mean"] == -1.0
+    assert h["Breakdown"]["n"] == 1
