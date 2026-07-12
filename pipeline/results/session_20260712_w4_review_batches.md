@@ -90,5 +90,14 @@
 - **영향**: 학습 오염 없음(고아 closer=pair_id null → reconstructor 재구성에서 자동 배제,
   대시보드 미표시도 같은 이유 = 정상 거동). paper cash 4957.11→4943.00(유령 SL 손실 −$14.1,
   0.3%) — 가상 자본 왜곡 소액, 보정 여부는 대표님 판단.
-- **잔여(defer)**: 외부 프로세스가 라이브 paper 원장(data/ledger/positions_paper.json)에 쓸 수
-  있는 격리 구멍 — 가드(예: persist 활성을 봇 프로세스 마커에 결속) 설계 검토 후보.
+- **근본 봉합(대표님 지시, 커밋 c5f94dd)**: paper 영속 write 를 런타임 마커(CRYPTO_BOT_PROCESS=1,
+  bot.py/main.py 스탬프)에 결속 — 마커 부재 프로세스(probe/애드혹)는 warning + in-memory only.
+  conftest 마커 autouse(테스트=tmp 격리 의도적 writer)·pin 테스트·전체 pytest EXIT=0.
+  binance_virtual 로컬 저장은 게이트 제외 판정(거래소=SSOT, 부팅 reconcile 자가치유).
+- **보정 완료(대표님 지시, 2026-07-12 19:07)**: 봇 정지 상태에서 ①trade_log phantom close
+  (ffadfae0) 제거(887→886, 백업 .bak_phantom_20260712_190739) ②paper cash 4943.00→4957.11
+  (12:36 마지막 클린 앵커, 오차 ≤$0.005) ③risk_state daily_pnl −13.07→2.4123·연속손실 1→0
+  (유령 SL 반영 직전 값). 재기동 검증: restore cash=4957.11·Boot audit orphan=0·risk 복원
+  daily_pnl=2.4123·가드 오발동 0(마커 정상 스탬프).
+- **후속 배정(PROGRESS 마감 순서, 대표님 확정)**: W5 → 전략 알파 → 텔레그램 알림 포맷/UI 정비
+  +오해문구類 오류 sweep → 대시보드 스톡봇 분리(크립토 전용).
