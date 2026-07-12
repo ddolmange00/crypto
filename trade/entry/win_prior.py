@@ -1,4 +1,4 @@
-"""engine/decide/grade/win_prior.py — EV Stage-2 셋업별 승률 prior + 소표본 shrinkage (2026-07-05).
+"""trade/entry/win_prior.py — EV Stage-2 셋업별 승률 prior + 소표본 shrinkage (2026-07-05).
 
 EV = p_win×RR − (1−p_win)×1R (entry_quality_score) 의 p_win 을 **셋업 유형별로 차등** 추정한다.
 

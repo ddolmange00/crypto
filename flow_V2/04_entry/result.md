@@ -33,6 +33,25 @@ a85ec6e(E1) → 56d3eba(E2) → 74a55b6(E3) → f7fb359(E5-잔여) → 14c3215(E
 3. **neutral floor 충돌 적발**(E6 §D): floor(1.5%)==cap(1.5%) → 유지 시 Kelly 장식화. floor=0 채택.
 4. **백서 cost_R 공식의 slippage 누락**(E3 §C): 그대로 교체 시 무음 완화(revert 53% 개방 전부 −EV) — 선행 replay가 기각 사유를 사전 적발.
 
+## 마감 검수 (E8 — 2026-07-12)
+
+- **indie(deepseek-r1-24k, 4파일)**: 구체 근거 finding 0 — executor·position_monitor 리뷰 전면 환각(비존재 클래스/ccxt), entry_quality_score 일반론(funding 항 실존으로 반증), lifecycle_state "peak-None→EXHAUSTION"은 fav≥proof 한정 보수 방향 확인(정상 설계). **S0/S1=0.**
+- **deep-review(56에이전트, 14파일)**: **S1 적발** — E6 클램프 선곱이 축소축·scout 캡을 cap-포화 구간에서 전부 무력화(probe: scout/damper/seq 최종 리스크 동일 1.5%). **당일 봉합 53561df**(바운드 Kelly에 후곱 — probe 재실측 scout 0.250×·damper 0.500×·seq 0.700× + 사이즈-기준 pin 6건 + rr 퇴화 역전 봉합). quant F2("cap이 축소축 마스킹")의 lead 초기 판정("수용")이 **오판이었음을 기록** — 안전 채널(damper·scout)은 마스킹 불가 계약이었다. S2 14·S3 24 = 아래 배정.
+
+### W3 마감 deep-review defer 배정 (S2 이상 — 즉효 배치 외)
+
+| finding | 배정 |
+|---|---|
+| pwin-keyspace-split(=E4 keying) · dual-lock-trade-log · partial-close-pnl-full-qty · R-4 codec · get_pnl_r_history orphan · entry_trade_style/entry_score 읽기 소비 | **Wave 4(07_learn)** — 학습층 이주·회계 정합 슬라이스 |
+| sim-kill-path-global-swap · bt-gap-through-flat-entry · backtest-fee-edge-ceiling 미러 · backtest-next-open-decision | **Wave 4 백테 정합 슬라이스**(F2 계열 — 학습이 백테를 소비하기 전 선결) |
+| leg2-lost-ack-orphan · ghost-close-accounting-crash-window · timestop-partial-nonatomic-restart · adoption-TOCTOU · slless-position-skips-maxloss | **Wave 5(execute/infra)** — broker·영속 원자성 이주 시 |
+| sl-hotloop-blocking-llm(SL 루프 내 동기 LLM 반복) | **Wave 4 선두 확인**(라이브 성능 — W2 partial 영구-due 재현 검증 후 dedup) |
+| pyramiding-persona-routing-dead(실엔진 전부 SCALP_BURST 폴백 → REVERT 추매 금지 도달 불가) | **알파팩토리 온보딩 계약**(엔진→persona 매핑 정비) |
+| negative-cost-r-unclamped(funding 수취 완화 무플로어) | funding 배선 슬라이스에서 부호 정책 결정(현재 latent) |
+| scout-cap-silent-uncap-efire(E-fire 레지스트리 예외 fail-open 비대칭) · golden-master-ephemeral(repo 밖) · property-test-mirrors-formula | Wave 4 테스트 강화 배치 |
+
+즉효 배치(NaN 게이트·env fallback 배선·ledger flood dedup·주석 거짓 7건·백테 toggle 미러·dead param)는 별도 커밋으로 마감.
+
 ## 잔여 (배정 완료)
 
 DESIGN.md "잔여 게이트" 표 = SSOT. 핵심: p̂ un-gate 복귀 조건(추세 n≥10~20)·engine_health keying(Wave 4)·conviction/calibrate 재측정(데이터 축적 중)·funding 배선(스냅샷 확보 후)·역의존 소유권(Wave 5).

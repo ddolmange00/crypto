@@ -16,9 +16,11 @@ pre_tp_trail_defer 보류)에 그 판정을 **주입**한다 → 각 모듈이 �
 
 임계(proof_r/giveback_cap) = **단일 env 쌍**:
   ``CRYPTO_MANAGE_PROOF_R``(default 0.5) · ``CRYPTO_MANAGE_GIVEBACK_CAP``(default 0.5).
-  구 per-module env(``CRYPTO_ATS_PROOF_R``/``CRYPTO_ATS_GIVEBACK_R``·``CRYPTO_PRE_TP_TRAIL_DEFER_PROOF_R``/
-  ``CRYPTO_PRE_TP_TRAIL_DEFER_GIVEBACK_R``·``CRYPTO_TP_DOWN_GIVEBACK_R``)는 **deprecated** — 미설정 시
-  fallback 으로만 존중(레거시 오버라이드 무손실). 기본값 0.5 불변이라 골든마스터 패리티 유지.
+  구 per-module env 는 **deprecated** — 통합 키 미설정 시 ``_env_float_chain`` 이 아래 순서로 순차
+  조회(레거시 오버라이드 무손실, 실배선). 통합·구 키 전부 미설정이면 0.5 불변(골든마스터 패리티):
+    · proof_r     : MANAGE_PROOF_R > ``CRYPTO_ATS_PROOF_R`` > ``CRYPTO_PRE_TP_TRAIL_DEFER_PROOF_R``
+    · giveback_cap: MANAGE_GIVEBACK_CAP > ``CRYPTO_ATS_GIVEBACK_R`` >
+                    ``CRYPTO_PRE_TP_TRAIL_DEFER_GIVEBACK_R`` > ``CRYPTO_TP_DOWN_GIVEBACK_R``
 
 순수 함수·부작용 0. ``classify_runner_state``(position_state.py)의 RUNNER/EXHAUSTION/NEUTRAL 코어와
 byte-identical(그 함수가 본 코어에 위임 — 5번째 중복 제거).
@@ -51,22 +53,38 @@ def _env_float(name: str, default: float) -> float:
     return v if math.isfinite(v) else default
 
 
+def _env_float_chain(names: tuple[str, ...], default: float) -> float:
+    """순차 조회: 첫 '설정(non-empty)' env 키의 값을 반환, 전부 미설정이면 default.
+
+    신 키 > 구 키(deprecated) 순으로 넘긴다 — 통합 env 미설정 시 레거시 오버라이드를 무손실로 존중
+    (docstring 계약 '미설정 시 fallback 으로만 존중' 을 실배선). 설정됐으나 파싱불가/NaN/inf 인 키는
+    _env_float 이 default 로 접지(다음 키로 넘기지 않음 — 단일 키 거동과 byte-identical)."""
+    for name in names:
+        raw = os.getenv(name)
+        if raw is not None and raw.strip() != "":
+            return _env_float(name, default)
+    return default
+
+
 def manage_proof_r(default: float = 0.5) -> float:
     """RUNNER 입증 최소 favorable_r (단일 SSOT). ``CRYPTO_MANAGE_PROOF_R`` → 구 ``CRYPTO_ATS_PROOF_R``
-    (deprecated fallback) → default 0.5. 기본값 = ats 검증값 재사용(0-A, 하드코딩 아님)."""
-    raw = os.getenv("CRYPTO_MANAGE_PROOF_R")
-    if raw is None or raw.strip() == "":
-        return _env_float("CRYPTO_ATS_PROOF_R", default)   # deprecated fallback (무손실)
-    return _env_float("CRYPTO_MANAGE_PROOF_R", default)
+    → 구 ``CRYPTO_PRE_TP_TRAIL_DEFER_PROOF_R`` (deprecated fallback 순차) → default 0.5.
+    기본값 = ats 검증값 재사용(0-A, 하드코딩 아님)."""
+    return _env_float_chain(
+        ("CRYPTO_MANAGE_PROOF_R", "CRYPTO_ATS_PROOF_R", "CRYPTO_PRE_TP_TRAIL_DEFER_PROOF_R"),
+        default,
+    )
 
 
 def manage_giveback_cap(default: float = 0.5) -> float:
     """peak 대비 되돌림 허용(초과=EXHAUSTION). ``CRYPTO_MANAGE_GIVEBACK_CAP`` → 구 ``CRYPTO_ATS_GIVEBACK_R``
-    (deprecated fallback) → default 0.5."""
-    raw = os.getenv("CRYPTO_MANAGE_GIVEBACK_CAP")
-    if raw is None or raw.strip() == "":
-        return _env_float("CRYPTO_ATS_GIVEBACK_R", default)   # deprecated fallback (무손실)
-    return _env_float("CRYPTO_MANAGE_GIVEBACK_CAP", default)
+    → 구 ``CRYPTO_PRE_TP_TRAIL_DEFER_GIVEBACK_R`` → 구 ``CRYPTO_TP_DOWN_GIVEBACK_R`` (deprecated fallback
+    순차) → default 0.5."""
+    return _env_float_chain(
+        ("CRYPTO_MANAGE_GIVEBACK_CAP", "CRYPTO_ATS_GIVEBACK_R",
+         "CRYPTO_PRE_TP_TRAIL_DEFER_GIVEBACK_R", "CRYPTO_TP_DOWN_GIVEBACK_R"),
+        default,
+    )
 
 
 def classify_runner_core(
@@ -102,7 +120,6 @@ def classify_state(
     favorable_r: Optional[float],
     max_favorable_r: Optional[float],
     trend_aligned: Optional[bool],
-    hold_minutes: Optional[int] = None,
     within_grace: bool = False,
     tp1_hit: bool = False,
     proof_r: Optional[float] = None,

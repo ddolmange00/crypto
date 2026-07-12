@@ -1045,10 +1045,17 @@ class BacktestSimulator:
         # E6 사이징 parity(2026-07-12): live _compute_size_mult(단일 Kelly) 미러 — 구 grade tier 폐기.
         # reducers/consensus 는 백테 미모델(구 grade tier 근사와 동수준). p̂=setup_win_prior(prior only —
         # engine_health 디스크 미read, 백테 재현성 계약 유지). scout(R-fire)은 라이브 전용 개념이라 미모델.
-        from trade.entry.kelly_sizing import kelly_fraction_from_rr as _kfr, kelly_fraction as _kf, kelly_max_pct as _kmax
+        from trade.entry.kelly_sizing import (
+            kelly_fraction_from_rr as _kfr, kelly_fraction as _kf,
+            kelly_max_pct as _kmax, is_kelly_enabled as _kelly_on,
+        )
         _rr_sz = compute_rr(entry, sl, signal.take_profit_1, signal.side)
         _eng_sz = str(getattr(signal, "source_engine", "") or getattr(signal, "engine_name", "") or "")
-        if _rr_sz is None or _rr_sz <= 0:
+        if not _kelly_on():
+            # Kelly OFF 백오프(CRYPTO_KELLY_ENABLED=0) → flat per-trade(EFF) — live executor.py:2307-2309
+            # parity(구 미러는 토글 무시하고 무조건 Kelly 적용 → OFF 코호트 백테서 사이징 분포 이원화).
+            _size_pct = config.max_risk_per_trade_pct
+        elif _rr_sz is None or _rr_sz <= 0:
             _size_pct = config.max_risk_per_trade_pct
         else:
             _size_pct = min(max(_kf() * _kfr(_rr_sz, setup_win_prior(_eng_sz)), 0.0), _kmax())
@@ -1870,10 +1877,11 @@ class BacktestSimulator:
 
             # Position sizing
             # P4 Slice-3a: 진입 체결가 = 신호 확정 봉 close(구 낙관) 대신 **다음 봉 open**(라이브
-            # next-bar market fill parity — 체결 과대평가 축소). 신호 결정은 봉 i(close)까지 정보로
-            # 확정, 체결만 봉 i+1 open 으로 미룬다(no-lookahead: i+1 open 은 결정에 안 쓰이고 fill 가에만).
-            # 마지막 봉 신호는 다음 봉이 없어 미진입(fill 불가). SL/TP 좌표는 신호 유지 → 아래
-            # risk_per_unit/RR/사이징/청산버퍼가 실체결가(entry) 기준으로 자연 재산출된다. entry_time
+            # next-bar market fill parity — 체결 과대평가 축소). 신호 방향/좌표(side·SL·TP) 결정은 봉
+            # i(close)까지 정보로 확정 = no-lookahead(i+1 open 은 미래정보로 신호를 만들지 않는다).
+            # ⚠️ 단 i+1 open 은 fill 가로서 아래 _size_risk_open 의 risk_per_unit/RR/Kelly 사이즈·
+            # risk_engine 청산버퍼 admission 에 소비된다 → 갭 봉이면 진입 여부(admit/deny)에도 관여한다
+            # (lookahead 아님, fill 시점 정보). 마지막 봉 신호는 다음 봉이 없어 미진입(fill 불가). entry_time
             # 은 신호(결정) 봉 유지(구 거동 — 진입가만 교체). env=0 시 구 exact-close.
             if _next_open_entry:
                 if i + 1 >= total_bars:

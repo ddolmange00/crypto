@@ -1,4 +1,4 @@
-"""engine/observe/analysis/entry_quality_score.py — EQS 단일 자리품질 계측 (Phase A1, 2026-06-13).
+"""trade/entry/entry_quality_score.py — EQS 단일 자리품질 계측 (Phase A1, 2026-06-13).
 
 blueprint §0(자리품질) / 외부AI 보강 #1: **"신호가 좋아도 자리(RR)가 나쁘면 진입 차단"**
 = born_pct 97%(끝물 진입) 직접 치료제. 분산돼 있던 자리품질 조각을 *단일 EQS*로 통합 계측:

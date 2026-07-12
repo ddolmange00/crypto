@@ -17,7 +17,8 @@ def _clean_env(monkeypatch):
     # + CRYPTO_ATS_* fallback). 격리 위해 통합·레거시 env 전부 클린.
     for k in ("CRYPTO_PRE_TP_TRAIL_DEFER_ENABLED", "CRYPTO_PRE_TP_TRAIL_DEFER_PROOF_R",
               "CRYPTO_PRE_TP_TRAIL_DEFER_GIVEBACK_R", "CRYPTO_MANAGE_PROOF_R",
-              "CRYPTO_MANAGE_GIVEBACK_CAP", "CRYPTO_ATS_PROOF_R", "CRYPTO_ATS_GIVEBACK_R"):
+              "CRYPTO_MANAGE_GIVEBACK_CAP", "CRYPTO_ATS_PROOF_R", "CRYPTO_ATS_GIVEBACK_R",
+              "CRYPTO_TP_DOWN_GIVEBACK_R"):
         monkeypatch.delenv(k, raising=False)
     importlib.reload(g)
     yield
@@ -95,6 +96,35 @@ def test_proof_and_giveback_env(monkeypatch):
     assert g.evaluate_trail_defer(trend_aligned=True, favorable_r=1.2, max_favorable_r=1.6).would_defer is False
     # fav 1.2, peak 1.4 → giveback 0.2 ≤ 0.3 → defer
     assert g.evaluate_trail_defer(trend_aligned=True, favorable_r=1.2, max_favorable_r=1.4).would_defer is True
+
+
+# ── W3 마감: deprecated per-module env fallback 실배선(문서 계약 = 참) ──────────
+def test_deprecated_env_fallback_wired(monkeypatch):
+    """구 per-module env 만 설정된 환경에서 통합 SSOT(manage_proof_r/giveback_cap)가 값 반영.
+    구 코드(deprecated-env-fallback-contract-false)는 이 3키를 침묵 무시(항상 0.5)했다 — 회귀 pin."""
+    from trade.manage import lifecycle_state as ls
+    # proof_r: 구 CRYPTO_PRE_TP_TRAIL_DEFER_PROOF_R 만 설정 → 반영(구=0.5 무시)
+    monkeypatch.setenv("CRYPTO_PRE_TP_TRAIL_DEFER_PROOF_R", "0.8")
+    assert ls.manage_proof_r() == 0.8
+    # giveback_cap: 구 CRYPTO_PRE_TP_TRAIL_DEFER_GIVEBACK_R 반영
+    monkeypatch.setenv("CRYPTO_PRE_TP_TRAIL_DEFER_GIVEBACK_R", "0.2")
+    assert ls.manage_giveback_cap() == 0.2
+    # giveback_cap: 구 CRYPTO_TP_DOWN_GIVEBACK_R 반영(PRE_TP 미설정 시 다음 fallback)
+    monkeypatch.delenv("CRYPTO_PRE_TP_TRAIL_DEFER_GIVEBACK_R", raising=False)
+    monkeypatch.setenv("CRYPTO_TP_DOWN_GIVEBACK_R", "0.15")
+    assert ls.manage_giveback_cap() == 0.15
+    # 우선순위: 신 키 > 구 키(통합 키 설정 시 구 키 무시)
+    monkeypatch.setenv("CRYPTO_MANAGE_GIVEBACK_CAP", "0.4")
+    assert ls.manage_giveback_cap() == 0.4
+
+
+def test_deprecated_env_fallback_end_to_end(monkeypatch):
+    """구 giveback 키가 evaluate_trail_defer 판정에 실제로 반영 — end-to-end 배선."""
+    monkeypatch.setenv("CRYPTO_PRE_TP_TRAIL_DEFER_GIVEBACK_R", "0.3")
+    importlib.reload(g)
+    # fav 1.2, peak 1.6 → giveback 0.4 > 0.3 cap → exhaustion(구 코드는 0.5 cap 이라 defer)
+    d = g.evaluate_trail_defer(trend_aligned=True, favorable_r=1.2, max_favorable_r=1.6)
+    assert d.would_defer is False and "exhaustion" in d.reason
 
 
 # ── enabled (R9: observe 제거 → on/off) ──────────────────────────────────────

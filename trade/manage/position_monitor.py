@@ -247,6 +247,9 @@ class PositionMonitor:
         # 방지. 키=symbol|side|entry|mss → invalidation episode 당 1회만 기록(Codex S2/S3). cap clear.
         self._wte_seen: set[str] = set()
         self._wmr_seen: set[str] = set()   # ⑤-P4 would_manage_route dedup(archetype·hold-bucket당 1회)
+        # PRE_TP_TRAIL_DEFER 상태변화 dedup(포지션당 last defer bool) — 매 틱 무조건 append 하던
+        # no-op(executed=False) 홍수 차단. defer 시작/해제(값 변화) 시에만 response_log 기록(관리 판정 불변).
+        self._ptd_last_defer: dict[str, bool] = {}
 
     @staticmethod
     def _sl_exit_reason(position) -> str:
@@ -372,7 +375,8 @@ class PositionMonitor:
                 # SL 가격과 *독립*한 절대 R-cap. _fav_r ≤ -cap 이면 강제 protective 청산(파산선 사수).
                 # ⚠️ should_block_exit() *위*에 둬서 ALL_BLOCK 에서도 동작(protective_sl=True →
                 # F3 carve-out 으로 risk gate 면제). Codex S1: 기존엔 should_block_exit continue 아래라
-                # ALL_BLOCK+SL미hit 시 미발화였음. default OFF(미설정)=parity. testnet 튐 고려 cap 보수적.
+                # ALL_BLOCK+SL미hit 시 미발화였음. default 2.5R ON(_max_loss_r_cap 미설정=2.5R 활성;
+                # 빈 문자열 CRYPTO_MAX_LOSS_R_CAP="" 만 OFF). testnet 튐 고려 cap 보수적.
                 _ml_cap = _max_loss_r_cap()
                 if _ml_cap is not None:
                     try:
@@ -605,7 +609,6 @@ class PositionMonitor:
                     favorable_r=_fav_r,
                     max_favorable_r=getattr(position, "max_favorable_r", None),
                     trend_aligned=_state_aligned,
-                    hold_minutes=hold_minutes,
                     within_grace=_tb.within_fill_grace(hold_minutes),
                     tp1_hit=bool(getattr(position, "tp1_hit", False)),
                 )
@@ -981,14 +984,21 @@ class PositionMonitor:
                                 max_favorable_r=getattr(position, "max_favorable_r", None),
                                 runner=_state_runner)  # M-B: classify_state SSOT 주입(RUNNER 독립 재계산 제거)
                             _ptd_defer = _ptd_dec.would_defer
-                            self._record_response(
-                                symbol, position, action="PRE_TP_TRAIL_DEFER",
-                                trigger=_ptd_dec.reason, mark=mark, keys=_resp_keys,
-                                old_sl=_old_ptt_sl, new_sl=position.stop_loss, executed=_ptd_defer,
-                                details={"would_defer": _ptd_dec.would_defer,
-                                         "giveback_r": _ptd_dec.giveback_r,
-                                         "favorable_r": _ptd_dec.favorable_r,
-                                         "trend_aligned": _ptd_aligned})
+                            # 상태변화(defer 시작/해제)만 기록 — 매 틱 무조건 append 하던 no-op 홍수 차단
+                            # (_wte/_wmr dedup 패턴 동일). 판정(_ptd_defer)은 아래 트레일 skip 에 그대로 소비.
+                            _ptd_key = f"{symbol}|{side_str}|{position.entry_price}"
+                            if self._ptd_last_defer.get(_ptd_key) != _ptd_defer:
+                                if len(self._ptd_last_defer) > 2000:
+                                    self._ptd_last_defer.clear()
+                                self._ptd_last_defer[_ptd_key] = _ptd_defer
+                                self._record_response(
+                                    symbol, position, action="PRE_TP_TRAIL_DEFER",
+                                    trigger=_ptd_dec.reason, mark=mark, keys=_resp_keys,
+                                    old_sl=_old_ptt_sl, new_sl=position.stop_loss, executed=_ptd_defer,
+                                    details={"would_defer": _ptd_dec.would_defer,
+                                             "giveback_r": _ptd_dec.giveback_r,
+                                             "favorable_r": _ptd_dec.favorable_r,
+                                             "trend_aligned": _ptd_aligned})
                     except Exception as _ptd_exc:  # noqa: BLE001 — defer 판정 실패=보수(defer 안 함=트레일 정상)
                         logger.debug("pre_tp_trail_defer skip %s: %s", symbol, _ptd_exc)
                     # 트레일 적용 — defer(RUNNER) 면 skip(러너 room). _freeze 면 skip(divergent tick).

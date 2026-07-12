@@ -1,4 +1,4 @@
-"""engine/execute/execution/gate_policy.py — IMP-282 게이트 철학 전환 (3단 필터).
+"""trade/entry/gate_policy.py — IMP-282 게이트 철학 전환 (3단 필터).
 
 배경(독트린): 현재 목표는 즉각 수익이 아니라 **다양한 경험·시나리오 + 충실한 결과
 데이터 수집·정교화**다. testnet 은 100% 활용할 검증 엔진. 그런데 fee_edge/SEQ 게이트가
@@ -26,6 +26,7 @@ fee_edge/SEQ(자본보호성 진입품질 게이트)만 재분류한다.
 """
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 
@@ -65,9 +66,13 @@ def _env_float(name: str, default: float) -> float:
     if raw is None:
         return default
     try:
-        return float(raw)
+        v = float(raw)
     except (TypeError, ValueError):
         return default
+    # NaN/inf 거부(시블링 kelly_sizing/seq_quality/win_prior _env_float 대칭) → default 폴백.
+    # "nan"/"inf" 는 float 파싱을 통과하는 유일 문자열이라, 미가드 시 classify_fee_edge/classify_seq
+    # 의 임계 비교(wr<=ceiling 등)가 전부 False 로 무너져 tier 분류가 조용히 오라우팅된다.
+    return v if math.isfinite(v) else default
 
 
 # ─── fee_edge 3단 ─────────────────────────────────────────────────────────
@@ -165,8 +170,9 @@ def _seq_drop_rr() -> float:
 
 def _seq_exec_size_mult() -> float:
     # marginal 진입은 작게 — 보수 default 0.5 (검증 후 조정).
-    # ⚠️ (0, 1.0] 로 클램프: 0/음수면 _position_size 새니타이저(sm<=0 → 1.0 full)가
-    #    의도와 정반대(풀사이즈) 진입을 유발 → 안전 default 로 보정. >1.0 도 1.0 로 cap.
+    # ⚠️ (0, 1.0] 로 클램프: env 오설정(0/음수/>1.0)이 사이즈 배수로 새는 것을 여기서 차단.
+    #    (IMP-308 S1/G13 이후 executor._position_size 는 sm≤0 → 0 qty(진입 skip)이므로 하류에서도
+    #    풀사이즈 오진입은 없다 — 구 sanitizer(sm≤0→1.0 full)는 폐기됨. 본 클램프는 심층방어.)
     raw = _env_float("CRYPTO_GATE_SEQ_EXEC_SIZE_MULT", 0.5)
     if not 0.0 < raw <= 1.0:
         return 0.5

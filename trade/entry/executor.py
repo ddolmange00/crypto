@@ -699,9 +699,10 @@ class Executor:
         # 행동보존). signal 재할당(widen SL) 보존 = 반환값으로 받음.
         signal = self._apply_structural_stop_stage(signal, snapshot)
 
-        # ⭐ IMP-284 MVP③-B (2026-06-01) — 분할진입 plan OBSERVE (주문/사이징 무변경·parity).
+        # ⭐ IMP-284 MVP③-B (2026-06-01) — 분할진입 plan OBSERVE (이 블록은 주문/사이징 무변경·parity).
         # 적격(눌림형) 엔진에만 LadderPlan 계산 + 저널링 — 라이브 신호로 leg2가격·qty비율 검증.
-        # 실제 leg1/leg2 집행은 MVP③-C(pending lifecycle) 까지 미적용. default OFF(inert).
+        # ⚠️ 이 observe 블록만 inert. 실 leg1/leg2 집행은 아래 별도 execute 경로(#IMP-284 ladder EXECUTE)
+        # 에서 수행하며 is_ladder_execute_enabled default ON(2026-07-02) — 여기 주석의 'OFF' 는 관측용.
         try:
             from engine.execute.execution.ladder_plan import build_ladder_plan, is_ladder_eligible
             # 자격 = trade_style(day/swing) 기준(2026-07-07). observe 는 style 확정(아래 resolve) 전이라
@@ -1728,7 +1729,10 @@ class Executor:
                 getattr(signal, "trade_style", "") or "",
             )
             # E3(2026-07-12): fee/slippage cost_R — enqueue/fire D2 와 3점 동일 SSOT(step-3 −EV 하드플로어).
-            # 계획 geometry(signal.entry_price/stop_loss) 기준(fee_edge 게이트와 동일 계획-비용). funding 미주입(parity).
+            # 계획 geometry(signal.entry_price/stop_loss) 기준·funding 미주입 = fee_edge 게이트와 동일 비용
+            # seam(cost_r_from_geometry). ⚠️ 단 SEQ 는 structural_stop/stop_floor widen *前* signal 로 평가,
+            # fee_edge(아래)는 widen *後* signal 로 평가 → widen 발생 시 두 게이트의 cost_r/rr 입력이 갈린다
+            # (SEQ 가 더 보수). 각 게이트가 자기 시점 geometry 를 평가하는 정상 거동 — '동일 값' 아님.
             from trade.entry.entry_quality_score import cost_r_from_geometry
             _seq_cost_r = cost_r_from_geometry(
                 getattr(signal, "entry_price", None), getattr(signal, "stop_loss", None),

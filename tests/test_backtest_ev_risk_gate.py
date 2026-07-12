@@ -203,6 +203,23 @@ def test_lowercase_symbol_normalized(monkeypatch):
     assert "Symbol is outside approved universe" not in sim.last_risk_block_reasons
 
 
+def test_kelly_toggle_mirrored_in_backtest(monkeypatch):
+    """W3 마감(backtest-kelly-mirror-ignores-toggle): 백테 _size_risk_open 이 is_kelly_enabled()
+    토글을 라이브(executor.py:2307-2309)처럼 반영 — CRYPTO_KELLY_ENABLED=0 → flat per-trade(EFF).
+    넓은 SL(20%)로 risk-기반 quantity 를 notional cap 아래로 두어 사이징 차이를 관측:
+    Kelly ON = kmax(0.05) 캡, Kelly OFF = flat(0.06) → OFF 가 더 큼. 구 미러(토글 무시)는 둘 다
+    kelly 로 quantity 동일 → OFF>ON 이 회귀 pin."""
+    _cfg = dict(symbol="BTCUSDT", primary_tf="15m", apply_alt_gate=False, max_risk_per_trade_pct=0.06)
+    monkeypatch.setenv("CRYPTO_KELLY_ENABLED", "1")
+    sim_on = _make_sim(monkeypatch, _OneShotEngine(sl_pct=0.80, tp1_pct=1.30))
+    tr_on = sim_on.run(BacktestConfig(**_cfg))
+    monkeypatch.setenv("CRYPTO_KELLY_ENABLED", "0")
+    sim_off = _make_sim(monkeypatch, _OneShotEngine(sl_pct=0.80, tp1_pct=1.30))
+    tr_off = sim_off.run(BacktestConfig(**_cfg))
+    assert len(tr_on) == 1 and len(tr_off) == 1
+    assert tr_off[0].quantity > tr_on[0].quantity   # Kelly OFF(flat) > Kelly ON(kmax cap)
+
+
 class _AlwaysFireEngine:
     """매 bar 발화 — 연속손실/daily 브레이크 검증용 (+EV geometry RR=1.5)."""
 

@@ -78,6 +78,19 @@ def test_data_gen_fee_edge_env_override(monkeypatch):
     assert gp.classify_fee_edge(0.49).tier == gp.GATE_EXECUTE
 
 
+def test_env_float_rejects_nan_inf(monkeypatch):
+    """W3 마감(gate-env-float-nan): NaN/inf env 오설정은 default 로 접지 — 임계 비교 붕괴 방지.
+    구 코드는 float('nan')/float('inf') 를 그대로 통과시켜 classify_* 의 wr<=ceiling 비교가 전부
+    False 로 무너져 tier 분류가 조용히 오라우팅됐다(시블링 _env_float 들과 비대칭)."""
+    monkeypatch.setenv("CRYPTO_GATE_FEE_EXEC_CEILING", "nan")
+    assert gp._fee_exec_ceiling() == 0.55                       # NaN → default 폴백
+    monkeypatch.setenv("CRYPTO_GATE_FEE_DROP_FLOOR", "inf")
+    assert gp._fee_drop_floor() == 0.62                         # inf → default 폴백
+    # data_gen 3단 분류가 NaN 오염으로 무너지지 않고 정상 EXECUTE 유지(회귀 pin).
+    monkeypatch.setenv("CRYPTO_GATE_MODE", "data_gen")
+    assert gp.classify_fee_edge(0.50).tier == gp.GATE_EXECUTE
+
+
 # ─── data_gen SEQ 3단 ─────────────────────────────────────────────────────
 
 def test_data_gen_seq_tiers(monkeypatch):

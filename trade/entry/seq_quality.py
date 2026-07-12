@@ -1,4 +1,4 @@
-"""engine/risk/risk/seq_quality.py — Smart Entry Quality (SEQ) 4-mode SSOT.
+"""trade/entry/seq_quality.py — Smart Entry Quality (SEQ) 4-mode SSOT.
 
 ⭐ 2026-05-23 Phase B 포팅 — STOCKBOT_V2 `engine/seq_engine.py` (R27) 기반.
 
