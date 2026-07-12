@@ -186,7 +186,6 @@ class Executor:
         session=None,
         snapshot: Optional[object] = None,
         fire_ts: Optional[object] = None,
-        pnl_r_history: Optional[list] = None,
         score_penalty: float = 0.0,
     ) -> ExecutionReport:
         with _entry_lock_for(signal.symbol):
@@ -197,7 +196,6 @@ class Executor:
                 session=session,
                 snapshot=snapshot,
                 fire_ts=fire_ts,
-                pnl_r_history=pnl_r_history,
                 score_penalty=score_penalty,
             )
 
@@ -210,7 +208,6 @@ class Executor:
         session=None,
         snapshot: Optional[object] = None,
         fire_ts: Optional[object] = None,
-        pnl_r_history: Optional[list] = None,
         score_penalty: float = 0.0,
     ) -> ExecutionReport:
         signal = getattr(plan, "signal", None)
@@ -227,7 +224,6 @@ class Executor:
             session=session,
             snapshot=snapshot,
             fire_ts=fire_ts,
-            pnl_r_history=pnl_r_history,
             score_penalty=score_penalty,
         )
 
@@ -427,7 +423,6 @@ class Executor:
         session=None,
         snapshot: Optional[object] = None,
         fire_ts: Optional[object] = None,
-        pnl_r_history: Optional[list] = None,
         score_penalty: float = 0.0,
     ) -> ExecutionReport:
         # 1. 등급 분류 (P1a/2026-06-29 이후 전 등급 allow_entry=True — C는 진입 차단이 아니라

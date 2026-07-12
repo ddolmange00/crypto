@@ -73,9 +73,9 @@ class Thesis:
     style: str                                  # rec.trade_style (강제는 Phase4 defer)
     confidence: float                           # 순위신호(veto 아님)
     eqs: Optional[str]                          # eqs grade(good/fair/weak/poor)
-    conviction: float                           # rec 운반값(S2~; 재계산 불가 — bases 소실)
-    n_bases: int                                # rec 운반값(S2~)
-    entry_evidence: float = 0.0                 # ④-B: 통합 진입증거(rec 운반, record-only — is_valid/사이징 미소비)
+    # E7(2026-07-12, 백서 04 S4): conviction/n_bases/entry_evidence record-only 필드 삭제 — pipeline 소비 0
+    #   (is_valid/발주 판정 미사용, AUC≈0.49 무변별). conviction 은 confidence(순위신호, _compute_confidence)로만
+    #   잔존. 산출·carry·로깅(EntryDecision→entry_decisions.jsonl·ScenarioRecord→queue journal)은 보존(재측정·rollup).
     scenario: Dict[str, Dict[str, float]] = field(default_factory=dict)   # A/B/C {p,target}
     block_reasons: List[str] = field(default_factory=list)                # fire-시점 momentum block_reasons(표시용)
     regime_verdict_fire: str = ""        # G3 fire-시점 fresh momentum verdict(allow/block/neutral/"") — 표시·재구성용
@@ -129,13 +129,6 @@ def _safe_float(x: Any, default: float = 0.0) -> float:
     """malformed rec 값(문자열 등)에도 build_thesis 가 crash 안 하게(Codex S2 fail-soft 보강)."""
     try:
         return float(x)
-    except (TypeError, ValueError):
-        return default
-
-
-def _safe_int(x: Any, default: int = 0) -> int:
-    try:
-        return int(x)
     except (TypeError, ValueError):
         return default
 
@@ -298,9 +291,7 @@ def build_thesis(
 
     # [방향 재설계] regime 방향 hard-block 은 전 사이트(confluence/regime_side_gate/D3)서 폐기 — veto 없음.
 
-    conviction = _safe_float(rec.get("conviction"), 0.0)   # Codex S2: try 밖 변환 fail-soft 화
-    n_bases = _safe_int(rec.get("n_bases"), 0)
-    entry_evidence = _safe_float(rec.get("entry_evidence"), 0.0)   # ④-B record-only(disq 미진입, 사이징 미소비)
+    conviction = _safe_float(rec.get("conviction"), 0.0)   # confidence(_compute_confidence) 전용 — E7 이후 Thesis 미저장
     thesis_reasons = [str(rec.get("engine") or "?")]  # S2 에서 bases 요약으로 확장
     # ZoneScenario rec 는 구조 tp(단일)만 보유 — tp2 확장은 build_scenario_signal 의 fire-time 책임.
     # Thesis.tp = 구조 익절좌표(단일). (deep-review S3: 과거 rec['take_profit_2'] dead-read 제거.)
@@ -320,9 +311,6 @@ def build_thesis(
         style=str(rec.get("trade_style") or "scalp"),
         confidence=_compute_confidence(conviction, eqs_grade),
         eqs=eqs_grade,
-        conviction=conviction,
-        n_bases=n_bases,
-        entry_evidence=entry_evidence,
         scenario={},
         # G6 표시·재구성: fire-시점 fresh block_reasons 우선(없으면 carry — observe 표시 폴백).
         block_reasons=regime_block_reasons_fire or list(rec.get("regime_block_reasons") or []),

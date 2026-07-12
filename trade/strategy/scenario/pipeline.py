@@ -66,23 +66,6 @@ class ScenarioFireContext:
             consecutive_losses=current_update.get("consecutive_losses", 0),
         )
 
-    def kelly_history_for(
-        self, engine_name: str, *, logger=None, symbol: str = "", limit: int = 200,
-        trade_style: Optional[str] = None,
-    ):
-        if self.trade_logger is None or not engine_name:
-            return None
-        try:
-            # S5(P2-1): (engine, trade_style) cell 분할 — get_pnl_r_history_by_signal 가 cell
-            # 표본<min_sample 시 engine-pool 폴백. trade_style=None → 기존 engine-pool(byte-identical).
-            return self.trade_logger.get_pnl_r_history_by_signal(
-                engine_name, limit=limit, trade_style=trade_style,
-            ) or None
-        except Exception as exc:  # noqa: BLE001 - Kelly history failure falls back to static sizing
-            if logger is not None:
-                logger.debug("[scenario_fire] Kelly R-history fetch failed %s: %s", symbol, exc)
-            return None
-
     def upsert_position_state(self, signal) -> None:
         if self.position_state_upsert is None:
             return
@@ -120,7 +103,6 @@ class ScenarioFireOrderResult:
     status: str
     report: Any = None
     risk_context: Any = None
-    pnl_r_history: Any = None
 
 
 def _utc_iso(now_fn=None) -> str:
@@ -335,12 +317,6 @@ def execute_scenario_fire_order(
     if risk_context is None:
         return ScenarioFireOrderResult("skipped")
 
-    pnl_r_history = fire_context.kelly_history_for(
-        getattr(signal, "engine_name", None),
-        logger=logger,
-        symbol=signal.symbol,
-        trade_style=getattr(signal, "trade_style", None),  # S5(P2-1): per-style Kelly cell
-    )
     entry_plan = getattr(signal, "entry_plan", None)
     execute_entry_plan = getattr(executor, "execute_entry_plan", None)
     if entry_plan is not None and callable(execute_entry_plan):
@@ -350,7 +326,6 @@ def execute_scenario_fire_order(
             bias=fire_context.bias,
             session=fire_context.session,
             snapshot=snapshot,
-            pnl_r_history=pnl_r_history,
             score_penalty=score_penalty,
         )
     else:
@@ -360,7 +335,6 @@ def execute_scenario_fire_order(
             bias=fire_context.bias,
             session=fire_context.session,
             snapshot=snapshot,
-            pnl_r_history=pnl_r_history,
             score_penalty=score_penalty,
         )
     status = getattr(report, "status", "") or "unknown"
@@ -377,7 +351,7 @@ def execute_scenario_fire_order(
         status,
         f" ({_block_reason})" if _block_reason and status != "filled" else "",
     )
-    return ScenarioFireOrderResult(status, report, risk_context, pnl_r_history)
+    return ScenarioFireOrderResult(status, report, risk_context)
 
 
 def handle_scenario_fire_post_fill(

@@ -266,11 +266,14 @@ def test_d3_real_recompute_reversal_exempt(monkeypatch):
 
 
 def test_malformed_rec_failsoft_no_crash():
-    """Codex S2: conviction/n_bases/target_lo·hi 가 비정상(문자열)이어도 build_thesis 가 crash 안 함."""
+    """Codex S2: conviction/target_lo·hi 가 비정상(문자열)이어도 build_thesis 가 crash 안 함.
+    E7(2026-07-12, 백서 04 S4): conviction/n_bases record-only 필드 삭제 → Thesis 미저장. malformed
+    conviction 은 여전히 confidence(_safe_float 0.0 폴백)로 흡수돼 crash 안 함을 검증."""
     rec = _rec(sl=99.0, tp=103.0, conviction="abc", n_bases="x",
                target_lo="bad", target_hi=None)
     th, reasons = build_thesis(rec, "leg1", mark=100.0)   # snapshot=None → D3 skip
-    assert th is not None and th.conviction == 0.0 and th.n_bases == 0
+    assert th is not None                                  # malformed 흡수(_safe_float) → crash 안 함
+    assert 0.0 <= th.confidence <= 1.0                     # confidence 유효 float(veto 아님)
     assert th.entry_zone == (0.0, 0.0)                     # malformed → 안전 기본값
 
 
@@ -311,7 +314,7 @@ def test_unknown_disqualifier_is_hard_failclosed():
     th = Thesis(symbol="BTCUSDT", side="long", source_engine="X", decision_id="d",
                 thesis=["x"], disqualifiers=["future_unknown_disq"],
                 entry_zone=(0.0, 0.0), sl=95.0, tp=[105.0], rr=2.0, style="scalp",
-                confidence=0.6, eqs="good", conviction=0.0, n_bases=0)
+                confidence=0.6, eqs="good")
     assert th.is_valid is False              # 미지 토큰 → HARD(fail-closed)
     assert th.soft_disqualifiers == []       # 화이트리스트 밖 = soft 아님
     assert th.score_penalty == 0.0

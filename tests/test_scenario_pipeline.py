@@ -197,24 +197,6 @@ def test_scenario_fire_context_builds_risk_context():
     }
 
 
-def test_scenario_fire_context_kelly_history_fail_soft():
-    class _TradeLogger:
-        def get_pnl_r_history_by_signal(self, engine_name, limit=200, *, trade_style=None):
-            assert engine_name == "ZoneScenario"
-            assert limit == 200
-            return [0.5, -0.2]
-
-    ok_ctx = ScenarioFireContext(trade_logger=_TradeLogger())
-    assert ok_ctx.kelly_history_for("ZoneScenario") == [0.5, -0.2]
-
-    class _BrokenTradeLogger:
-        def get_pnl_r_history_by_signal(self, engine_name, limit=200, *, trade_style=None):
-            raise RuntimeError("ledger busy")
-
-    broken_ctx = ScenarioFireContext(trade_logger=_BrokenTradeLogger())
-    assert broken_ctx.kelly_history_for("ZoneScenario", logger=logging.getLogger(__name__)) is None
-
-
 def test_scenario_fire_context_post_fill_helpers():
     calls = []
 
@@ -366,12 +348,12 @@ def test_execute_scenario_fire_order_skips_without_executor_or_broker():
     assert result.report is None
 
 
-def test_execute_scenario_fire_order_calls_executor_with_risk_context_and_kelly():
+def test_execute_scenario_fire_order_calls_executor_with_risk_context():
     calls = []
 
     class _Executor:
-        def execute_signal(self, signal, risk_context, *, bias=None, session=None, snapshot=None, pnl_r_history=None, score_penalty=0.0):
-            calls.append((signal, risk_context, bias, session, snapshot, pnl_r_history))
+        def execute_signal(self, signal, risk_context, *, bias=None, session=None, snapshot=None, score_penalty=0.0):
+            calls.append((signal, risk_context, bias, session, snapshot))
             return types.SimpleNamespace(status="filled")
 
     class _Broker:
@@ -386,17 +368,12 @@ def test_execute_scenario_fire_order_calls_executor_with_risk_context_and_kelly(
         def __init__(self, **kwargs):
             self.kwargs = kwargs
 
-    class _TradeLogger:
-        def get_pnl_r_history_by_signal(self, engine_name, limit=200, *, trade_style=None):
-            return [1.0]
-
     signal = types.SimpleNamespace(symbol="ETHUSDT", side="long", engine_name="ZoneScenario")
     snapshot = types.SimpleNamespace(symbol="ETHUSDT")
     ctx = ScenarioFireContext(
         executor=_Executor(),
         broker=_Broker(),
         risk_engine=_Risk(),
-        trade_logger=_TradeLogger(),
         bias="bias",
         session="session",
         mark_price_builder=lambda broker, base: {"ETHUSDT": base["ETHUSDT"]},
@@ -414,14 +391,13 @@ def test_execute_scenario_fire_order_calls_executor_with_risk_context_and_kelly(
 
     assert result.status == "filled"
     assert result.report.status == "filled"
-    called_signal, risk_ctx, bias, session, called_snapshot, pnl_r_history = calls[0]
+    called_signal, risk_ctx, bias, session, called_snapshot = calls[0]
     assert called_signal is signal
     assert risk_ctx.kwargs["equity"] == 500.0
     assert risk_ctx.kwargs["mark_prices"] == {"ETHUSDT": 100.0}
     assert bias == "bias"
     assert session == "session"
     assert called_snapshot is snapshot
-    assert pnl_r_history == [1.0]
 
 
 def test_handle_scenario_fire_post_fill_runs_bookkeeping_then_alert():
