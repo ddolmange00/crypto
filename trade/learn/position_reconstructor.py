@@ -54,10 +54,18 @@ class CleanPosition:
     r_multiple: Optional[float]  # 초기 진입가·초기 SL 기준 (gross, 수수료 미반영). 산출불가 시 None
     r_multiple_net: Optional[float] = None  # net_pnl / (초기risk × qty) — fee 반영 R (학습 신호). 산출불가 시 None
     regime: Optional[str] = None  # 체결 시점 regime (Step1 에서 채워짐)
-    # style-separation S5(P2-1): opener.trade_style(scalp/day/swing) carry — Kelly per-style
-    # R-history 분할용(엔진명만으론 scalp~swing 혼합 pooling = sizing EV 오염, Codex S2).
-    # "" = 레거시 미계측(trade_style 부재 opener) → style-blind pool 로 처리(byte-identical).
+    # style-separation S5(P2-1): opener.trade_style(scalp/day/swing) carry. opener 레코드는 진입
+    # 시점 1회 기록이라 현재 진입 스타일이나, **승격-불변 보장은 없다**(래거시/재로그 시 보유 스타일
+    # 혼입 가능) → by_style 귀속의 승격-robust SSOT 는 아래 entry_trade_style. "" = 미계측 opener.
     trade_style: str = ""
+    # M-E(2026-07-12) 소비 배선: 진입 시점 스타일 태그 carry(opener.entry_trade_style 우선, 결측 시
+    # trade_style 폴백=하위호환). trade_style 은 승격(scalp→swing) 반영 보유 스타일이라 by_style
+    # 귀속 시 승격분이 SWING 으로 오귀속(dashboard 는 close-레코드 소비) → 진입 SCALP 를 보존하는 이
+    # 필드가 **승격-불변 attribution 키**. 결측(레거시/미계측) → trade_style 과 동일(byte-identical).
+    entry_trade_style: str = ""
+    # E5-잔여(2026-07-12) 소비 배선: 진입 시점 analysis_score carry(opener.entry_score, 결측 None).
+    # calibrate 재측정 입력 — 0=미채점도 유효 데이터라 키 부재(None)와 구분(_int_or_none). 순수 라벨.
+    entry_score: Optional[int] = None
     # P3-2 (S5 by_strategy): opener.strategy_id carry(미태깅 opener → ""). signal 처럼 결정적
     # attribution 키 — data_rollup.aggregate_trade_log_positions 가 (strategy_id, signal, direction)
     # by_strategy 집계에 소비. 미태깅("")은 "untagged" 버킷으로 격리(실전략 키 병합 금지).
@@ -160,6 +168,23 @@ def _int_count(v) -> int:
         return int(f)
     except (TypeError, ValueError, OverflowError):
         return 0
+
+
+def _int_or_none(v) -> Optional[int]:
+    """optional int 라벨(entry_score 등)을 안전 int 로. 부재/NaN/Inf/invalid → None.
+
+    _int_count 와 달리 **부재를 0 아닌 None 으로 보존** — entry_score 0=미채점(유효 데이터)과
+    키 부재(None)를 구분해야 calibrate 재측정 표본이 오염되지 않는다(키 부재≠0). corrupt-row
+    내성(문자열/NaN 이 reconstruct 전체를 크래시하지 않도록) = _int_count 와 동일 계약."""
+    if v is None:
+        return None
+    f = _f(v, default=float("nan"))
+    if not math.isfinite(f):
+        return None
+    try:
+        return int(f)
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 # ── IMP-372: 진입 stale 체결가 → 가짜 0분 TP1 win 학습격리 ────────────────────────
@@ -575,9 +600,16 @@ def reconstruct_positions(trades: List[dict], *, venue: Optional[str] = None) ->
             r_multiple=round(r_mult, 4) if r_mult is not None else None,
             r_multiple_net=round(r_mult_net, 4) if r_mult_net is not None else None,
             regime=opener.get("regime"),
-            # style-separation S5(P2-1): opener trade_style carry(미계측 opener → ""). signal 처럼
-            # 결정적 attribution 키 — Kelly history builder 가 (signal, trade_style) cell 분할에 소비.
+            # style-separation S5(P2-1): opener trade_style carry(미계측 opener → ""). 보유 스타일
+            # (승격 반영 가능) — by_style 승격-robust 귀속은 아래 entry_trade_style 사용.
             trade_style=str(opener.get("trade_style", "") or ""),
+            # M-E 소비 배선: 진입 태그 우선(opener.entry_trade_style), 결측 시 trade_style 폴백
+            # (하위호환 — 레거시 미계측 opener 는 trade_style 과 byte-identical). 승격 SWING 오귀속 방지.
+            entry_trade_style=str(
+                opener.get("entry_trade_style") or opener.get("trade_style", "") or ""
+            ),
+            # E5-잔여 소비 배선: 진입 analysis_score(opener.entry_score). 부재/비정수 → None(0 보존).
+            entry_score=_int_or_none(opener.get("entry_score")),
             # P3-2 (S5 by_strategy): opener strategy_id carry(미태깅 opener → ""). signal 처럼
             # 결정적 attribution 키 — data_rollup by_strategy 가 (strategy_id, signal, direction) 분할에 소비.
             strategy_id=str(opener.get("strategy_id", "") or ""),
@@ -734,7 +766,7 @@ def filter_positions_by_close_ts(
 ) -> List[CleanPosition]:
     """close_ts 기준 시간창 필터 (순수·env 미참조). 둘 다 미설정(0/"")이면 원본 그대로.
 
-    각 소비자(self_evolution=CRYPTO_EVOLVE_*, Kelly=CRYPTO_KELLY_RHISTORY_*)가 자신의
+    각 소비자(self_evolution=CRYPTO_EVOLVE_*; 구 Kelly R-history 소비자는 E6/L-C 로 은퇴)가 자신의
     env 로 파라미터를 주입한다 → window 로직은 단일 소스, env 결합은 소비자별 분리(Codex 권고).
     cutoff = max(now-lookback, min_ts). 파싱 불가 close_ts 는 필터 활성 시 보수적으로 제외."""
     cutoffs = []

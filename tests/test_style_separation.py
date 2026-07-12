@@ -143,11 +143,14 @@ def test_s5_learning_attribution_partitions_by_trade_style():
     assert any("|scalp|" in k for k in out) and any("|swing|" in k for k in out)
 
 
-# ── S5(P2-1) kelly style-partition ────────────────────────────────────────────
-def _closed_pair(oid, signal, style, *, entry, sl, exit_price, qty=1.0, ts):
+# ── S5(P2-1) trade_style carry (reconstructor SSOT) ────────────────────────────
+def _closed_pair(oid, signal, style, *, entry, sl, exit_price, qty=1.0, ts,
+                 entry_trade_style=None, entry_score=None, closer_style=None):
     """reconstruct 가능한 LONG 청산 포지션 1건(opener+closer). fee=0 → net=gross.
 
     r_multiple_net = (exit-entry)*qty / (|entry-sl|*qty). win=exit>entry, loss=exit<entry.
+    entry_trade_style/entry_score = None 이면 opener 에 키 미기록(레거시 미계측 재현).
+    closer_style = 승격 재귀속 재현용(close 레코드 trade_style 을 opener 와 다르게 스탬프).
     """
     cid = f"{oid}c"
     opener = {
@@ -156,10 +159,16 @@ def _closed_pair(oid, signal, style, *, entry, sl, exit_price, qty=1.0, ts):
         "trade_style": style, "ts": ts, "pair_id": cid,
         "initial_entry_price": entry, "initial_stop_loss": sl, "mode": "paper",
     }
+    if entry_trade_style is not None:
+        opener["entry_trade_style"] = entry_trade_style
+    if entry_score is not None:
+        opener["entry_score"] = entry_score
     closer = {
         "id": cid, "symbol": "BTCUSDT", "side": "SELL", "direction": "LONG",
         "price": exit_price, "qty": qty, "fee": 0.0, "pair_id": oid, "ts": ts,
     }
+    if closer_style is not None:
+        closer["trade_style"] = closer_style
     return [opener, closer]
 
 
@@ -176,94 +185,62 @@ def test_s5_clean_position_carries_trade_style():
     assert by_id["b"].trade_style == ""  # 미계측 opener → 빈 문자열(style-blind pool 대상)
 
 
-def test_s5_kelly_history_style_cell_when_sufficient():
-    """(engine, style) cell 이 min_sample 이상이면 style-cell R 만 반환(혼합 pool 아님)."""
-    from trade.learn.trade_logger import _r_history_from_positions
-    from trade.entry.kelly_sizing import kelly_min_sample
-    n = kelly_min_sample()
-    trades = []
-    for i in range(n + 5):  # swing wins (net-R ≈ +2)
-        trades += _closed_pair(f"sw{i}", "ENG", "swing", entry=100.0, sl=95.0, exit_price=110.0,
-                               ts=f"2026-06-22T01:{i:02d}:00+00:00")
-    for i in range(5):      # scalp losses (net-R ≈ -1)
-        trades += _closed_pair(f"sc{i}", "ENG", "scalp", entry=100.0, sl=95.0, exit_price=95.0,
-                               ts=f"2026-06-22T03:{i:02d}:00+00:00")
-    rs = _r_history_from_positions(trades, "ENG", venue=None, trade_style="swing")
-    assert len(rs) == n + 5
-    assert all(r > 0 for r in rs)  # swing-only → 손실(scalp) 미혼입
+# ── M-E(2026-07-12) entry_trade_style/entry_score carry — 소비 배선 pin ────────
+def _one(trades):
+    from trade.learn.position_reconstructor import reconstruct_positions
+    return reconstruct_positions(trades, venue=None).positions[0]
 
 
-def test_s5_kelly_history_falls_back_to_pool_when_cell_sparse():
-    """style-cell < min_sample → engine-pool 폴백(표본 starve 회피). pool=양/음 혼합."""
-    from trade.learn.trade_logger import _r_history_from_positions
-    from trade.entry.kelly_sizing import kelly_min_sample
-    n = kelly_min_sample()
-    trades = []
-    for i in range(n + 5):
-        trades += _closed_pair(f"sw{i}", "ENG", "swing", entry=100.0, sl=95.0, exit_price=110.0,
-                               ts=f"2026-06-22T01:{i:02d}:00+00:00")
-    for i in range(5):
-        trades += _closed_pair(f"sc{i}", "ENG", "scalp", entry=100.0, sl=95.0, exit_price=95.0,
-                               ts=f"2026-06-22T03:{i:02d}:00+00:00")
-    rs = _r_history_from_positions(trades, "ENG", venue=None, trade_style="scalp")
-    assert len(rs) == n + 10            # scalp cell(5)<min → 전체 engine-pool 폴백
-    assert any(r > 0 for r in rs) and any(r < 0 for r in rs)
+def test_me_entry_trade_style_carry_roundtrip():
+    """opener.entry_trade_style 명시 태그 → CleanPosition.entry_trade_style 로 왕복 carry."""
+    p = _one(_closed_pair("a", "ENG", "day", entry=100.0, sl=95.0, exit_price=110.0,
+                          ts="2026-06-22T01:00:00+00:00", entry_trade_style="day"))
+    assert p.entry_trade_style == "day"
 
 
-def test_s5_kelly_history_none_style_byte_identical():
-    """trade_style=None → 기존 engine-pool 과 동일(순수 additive — 회귀 없음)."""
-    from trade.learn.trade_logger import _r_history_from_positions
-    from trade.entry.kelly_sizing import kelly_min_sample
-    n = kelly_min_sample()
-    trades = []
-    for i in range(n + 5):
-        trades += _closed_pair(f"sw{i}", "ENG", "swing", entry=100.0, sl=95.0, exit_price=110.0,
-                               ts=f"2026-06-22T01:{i:02d}:00+00:00")
-    for i in range(5):
-        trades += _closed_pair(f"sc{i}", "ENG", "scalp", entry=100.0, sl=95.0, exit_price=95.0,
-                               ts=f"2026-06-22T03:{i:02d}:00+00:00")
-    pool = _r_history_from_positions(trades, "ENG", venue=None, trade_style=None)
-    swing = _r_history_from_positions(trades, "ENG", venue=None, trade_style="swing")
-    assert len(pool) == n + 10
-    assert sorted(pool) == sorted(swing + [-1.0] * 5)  # pool = swing-cell + scalp losses
+def test_me_entry_trade_style_missing_falls_back_to_trade_style():
+    """entry_trade_style 키 부재(레거시) → trade_style 로 폴백(byte-identical 하위호환)."""
+    p = _one(_closed_pair("a", "ENG", "scalp", entry=100.0, sl=95.0, exit_price=110.0,
+                          ts="2026-06-22T01:00:00+00:00"))  # entry_trade_style 미기록
+    assert p.entry_trade_style == "scalp" == p.trade_style
 
 
-def test_s5_kelly_history_style_filter_before_limit():
-    """Codex S3 회귀가드: style 필터+min_sample 비교는 limit(최신-N) 절단보다 *먼저*.
+def test_me_entry_trade_style_untagged_invariant():
+    """opener 완전 무태그(trade_style 도 없음) → entry_trade_style == trade_style == "".
 
-    최신 N 거래는 다른 style(scalp loss)이지만 target style cell(swing)이 충분 → swing-only
-    반환. 만약 limit 을 먼저 적용했다면 최신 scalp 만 남아 style cell=빈 → engine-pool 퇴행.
-    """
-    from trade.learn.trade_logger import _r_history_from_positions
-    from trade.entry.kelly_sizing import kelly_min_sample
-    n = kelly_min_sample()
-    trades = []
-    for i in range(n):  # swing wins — 이른 ts(오래됨)
-        trades += _closed_pair(f"sw{i}", "ENG", "swing", entry=100.0, sl=95.0, exit_price=110.0,
-                               ts=f"2026-06-22T01:{i:02d}:00+00:00")
-    for i in range(5):  # scalp losses — 늦은 ts(최신)
-        trades += _closed_pair(f"sc{i}", "ENG", "scalp", entry=100.0, sl=95.0, exit_price=95.0,
-                               ts=f"2026-06-22T05:{i:02d}:00+00:00")
-    rs = _r_history_from_positions(trades, "ENG", limit=3, venue=None, trade_style="swing")
-    assert len(rs) == 3 and all(r > 0 for r in rs)  # swing cell 선택 후 절단 — scalp 미혼입
+    데이터품질(opener 무태그·closer 태그) 케이스 불변 보장 — entry_trade_style 필드가
+    trade_style 대비 새 발산을 도입하지 않음(무태그 불변, L-C 대조표 [1] intra=0 근거)."""
+    legacy = _closed_pair("b", "ENG", "scalp", entry=100.0, sl=95.0, exit_price=110.0,
+                          ts="2026-06-22T02:00:00+00:00", closer_style="scalp")
+    del legacy[0]["trade_style"]  # opener 무태그
+    p = _one(legacy)
+    assert p.entry_trade_style == "" == p.trade_style  # closer 태그가 있어도 진입측은 불변
 
 
-def test_s5_kelly_history_enum_trade_style_matches():
-    """Codex S2 회귀가드: enum trade_style(str=='TradeStyle.X')도 .value 추출로 cell 매칭."""
-    from trade.learn.trade_logger import _r_history_from_positions
-    from engine.execute.execution.base import TradeStyle
-    from trade.entry.kelly_sizing import kelly_min_sample
-    assert str(TradeStyle.SWING) == "TradeStyle.SWING"  # naive .lower() 면 'swing' cell 불일치
-    n = kelly_min_sample()
-    trades = []
-    for i in range(n + 5):
-        trades += _closed_pair(f"sw{i}", "ENG", "swing", entry=100.0, sl=95.0, exit_price=110.0,
-                               ts=f"2026-06-22T01:{i:02d}:00+00:00")
-    for i in range(5):
-        trades += _closed_pair(f"sc{i}", "ENG", "scalp", entry=100.0, sl=95.0, exit_price=95.0,
-                               ts=f"2026-06-22T03:{i:02d}:00+00:00")
-    rs = _r_history_from_positions(trades, "ENG", venue=None, trade_style=TradeStyle.SWING)  # enum 입력
-    assert len(rs) == n + 5 and all(r > 0 for r in rs)  # enum도 .value='swing' cell 매칭
+def test_me_entry_trade_style_promotion_reattribution():
+    """승격 재귀속: opener.entry_trade_style(scalp) 이 승격 반영 trade_style(swing) 을 우선.
+
+    by_style 셀 귀속이 close-레코드 승격 스타일(swing) 이 아닌 진입 스타일(scalp) 로 귀속됨을
+    pin — 승격 오귀속 제거의 핵심 계약."""
+    p = _one(_closed_pair("a", "ENG", "swing", entry=100.0, sl=95.0, exit_price=110.0,
+                          ts="2026-06-22T01:00:00+00:00",
+                          entry_trade_style="scalp", closer_style="swing"))
+    assert p.trade_style == "swing"          # 보유(승격 반영) 스타일
+    assert p.entry_trade_style == "scalp"    # 진입 시점 스타일(재귀속 키) — 승격 우선 제거
 
 
-# (E6: compute_kelly_size 제거 → reason-label 테스트 삭제. R-history style-cell 필터는 위 tests 가 커버.)
+def test_me_entry_score_carry_preserves_zero_vs_missing():
+    """entry_score carry: 유효값·0(미채점 보존)·키부재(None)·비정수(None) 구분(_int_or_none)."""
+    assert _one(_closed_pair("a", "ENG", "scalp", entry=100.0, sl=95.0, exit_price=110.0,
+                ts="2026-06-22T01:00:00+00:00", entry_score=75)).entry_score == 75
+    # 0=미채점도 유효 데이터 → 키 부재(None)와 구분(calibrate 표본 오염 방지)
+    assert _one(_closed_pair("b", "ENG", "scalp", entry=100.0, sl=95.0, exit_price=110.0,
+                ts="2026-06-22T02:00:00+00:00", entry_score=0)).entry_score == 0
+    # 키 부재 → None (0 아님)
+    assert _one(_closed_pair("c", "ENG", "scalp", entry=100.0, sl=95.0, exit_price=110.0,
+                ts="2026-06-22T03:00:00+00:00")).entry_score is None
+    # 비정수/오염 row → None (reconstruct 전체 크래시 없이 내성)
+    bad = _closed_pair("d", "ENG", "scalp", entry=100.0, sl=95.0, exit_price=110.0,
+                       ts="2026-06-22T04:00:00+00:00")
+    bad[0]["entry_score"] = "notanint"
+    assert _one(bad).entry_score is None

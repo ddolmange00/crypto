@@ -185,29 +185,6 @@ def test_apply_guard_on_excludes(monkeypatch):
     assert {p.opener_id for p in kept} == {"b", "c"}
 
 
-# ── 통합: Kelly R-history (trade_logger._r_history_from_positions) ─────────────
-def _trades_one_clean_one_artifact(signal="Scalp3m"):
-    # clean: worst 10bps, artifact: worst 80bps. 둘 다 동일 signal, r_multiple 산출 가능.
-    return [
-        _open("clean", "cclean", signal=signal),
-        _close("cclean", "clean", price=110.0, qty=2.0, bps=10.0),
-        _open("dirty", "cdirty", signal=signal),
-        _close("cdirty", "dirty", price=108.0, qty=2.0, bps=80.0),
-    ]
-
-
-def test_kelly_r_history_excludes_artifact_when_on(monkeypatch):
-    from trade.learn.trade_logger import _r_history_from_positions
-    trades = _trades_one_clean_one_artifact()
-    monkeypatch.setenv(_GUARD_ENV, "1")
-    monkeypatch.delenv(_THR_ENV, raising=False)
-    r_on = _r_history_from_positions(trades, "Scalp3m", limit=200)
-    assert len(r_on) == 1                              # artifact(80bps) 제외 → clean 만
-    monkeypatch.setenv(_GUARD_ENV, "0")
-    r_off = _r_history_from_positions(trades, "Scalp3m", limit=200)
-    assert len(r_off) == 2                              # OFF=둘 다 포함(기존 동작)
-
-
 # ── 통합: self_evolution cohort (load_clean_engine_cells) ─────────────────────
 def test_self_evolution_cells_exclude_artifact_when_on(monkeypatch):
     from trade.learn.feedback.self_evolution import load_clean_engine_cells

@@ -1,25 +1,20 @@
-"""IMP-347 — Kelly + 학습 SSOT 위생(hygiene) 윈도잉.
+"""IMP-347 — 학습 SSOT 위생(hygiene) 윈도잉.
 
 검증:
 - filter_positions_by_close_ts (순수 window primitive): lookback/min_ts/파싱불가 제외/무필터 통과
 - build_learning_positions: window + require_trade_style + fill_artifact guard 합성
-- _r_history_from_positions: hygiene ON → net-R(r_multiple_net), OFF → gross(r_multiple) (fee>0 시 상이)
-- Kelly window/require_trade_style knob (default OFF)
-- get_pnl_r_history_status_by_signal: 단계별 카운트 + min_sample 가시화
 - self_evolution._filter_positions_by_window 위임(거동 보존)
+
+(L-C 2026-07-12: Kelly R-history 소비 스택(_r_history_from_positions·status)은 E6 단일-Kelly
+재설계로 orphan → via-negativa 삭제. hygiene window primitive/build_learning 검증만 잔존 —
+self_evolution·engine_health·paired_trade_status 가 여전히 소비.)
 """
 from __future__ import annotations
-
-import pytest
 
 from trade.learn.position_reconstructor import (
     build_learning_positions,
     filter_positions_by_close_ts,
     reconstruct_positions,
-)
-from trade.learn.trade_logger import (
-    _r_history_from_positions,
-    get_pnl_r_history_status_by_signal,
 )
 
 
@@ -106,85 +101,6 @@ def test_build_learning_window_and_style_compose():
         trades, min_ts="2026-06-01T00:00:00+09:00", require_trade_style=True,
     )
     assert {p.opener_id for p in out} == {"new_tagged"}
-
-
-# ── _r_history_from_positions: net(hygiene ON) vs gross(OFF) ──────────────────
-def _fee_trades(n=3):
-    """fee>0 인 청산 n건 — net-R < gross-R 가 되도록."""
-    trades = []
-    for i in range(n):
-        oid = f"o{i}"
-        trades.append(_open(oid, signal="Scalp3m", price=100.0, qty=2.0, sl=95.0,
-                            ts=f"2026-06-0{i+1}T01:00:00+09:00", trade_style="scalp"))
-        # exit=110 (gross +10/risk5 = +2R per unit), fee 큰 값 → net 크게 하락
-        trades.append(_close(f"c{i}", oid, price=110.0, qty=2.0, fee=8.0,
-                            ts=f"2026-06-0{i+1}T02:00:00+09:00"))
-    return trades
-
-
-def test_rhistory_hygiene_on_uses_net_off_uses_gross(monkeypatch):
-    trades = _fee_trades(3)
-
-    monkeypatch.setenv("CRYPTO_KELLY_RHISTORY_HYGIENE_ENABLED", "1")
-    monkeypatch.setenv("CRYPTO_FILL_DIVERGENCE_GUARD_ENABLED", "0")  # guard 무관하게
-    net = _r_history_from_positions(trades, "Scalp3m", limit=200)
-
-    monkeypatch.setenv("CRYPTO_KELLY_RHISTORY_HYGIENE_ENABLED", "0")
-    gross = _r_history_from_positions(trades, "Scalp3m", limit=200)
-
-    assert len(net) == len(gross) == 3
-    # fee>0 → net-R < gross-R (각 원소)
-    assert all(n < g for n, g in zip(sorted(net), sorted(gross)))
-    assert sum(net) < sum(gross)
-
-
-def test_rhistory_require_trade_style_knob(monkeypatch):
-    """Kelly require_trade_style knob ON → 레거시(trade_style=None) 제외."""
-    trades = [
-        _open("legacy", signal="Scalp3m", trade_style=None,
-              ts="2026-06-01T01:00:00+09:00"),
-        _close("lc", "legacy", price=110.0, fee=1.0, ts="2026-06-01T02:00:00+09:00"),
-        _open("tagged", signal="Scalp3m", trade_style="scalp",
-              ts="2026-06-02T01:00:00+09:00"),
-        _close("tc", "tagged", price=110.0, fee=1.0, ts="2026-06-02T02:00:00+09:00"),
-    ]
-    monkeypatch.setenv("CRYPTO_KELLY_RHISTORY_HYGIENE_ENABLED", "1")
-    monkeypatch.setenv("CRYPTO_FILL_DIVERGENCE_GUARD_ENABLED", "0")
-
-    monkeypatch.setenv("CRYPTO_KELLY_RHISTORY_REQUIRE_TRADE_STYLE", "0")
-    assert len(_r_history_from_positions(trades, "Scalp3m")) == 2
-
-    monkeypatch.setenv("CRYPTO_KELLY_RHISTORY_REQUIRE_TRADE_STYLE", "1")
-    assert len(_r_history_from_positions(trades, "Scalp3m")) == 1
-
-
-def test_rhistory_lookback_knob(monkeypatch):
-    """Kelly lookback_days knob → 오래된 포지션 제외(min_ts 로 결정적 확인)."""
-    trades = [
-        _open("old", signal="Scalp3m", trade_style="scalp", ts="2026-05-01T00:00:00+09:00"),
-        _close("oc", "old", price=110.0, ts="2026-05-01T01:00:00+09:00"),
-        _open("new", signal="Scalp3m", trade_style="scalp", ts="2026-06-03T00:00:00+09:00"),
-        _close("nc", "new", price=110.0, ts="2026-06-03T01:00:00+09:00"),
-    ]
-    monkeypatch.setenv("CRYPTO_KELLY_RHISTORY_HYGIENE_ENABLED", "1")
-    monkeypatch.setenv("CRYPTO_KELLY_RHISTORY_MIN_TS", "2026-06-01T00:00:00+09:00")
-    assert len(_r_history_from_positions(trades, "Scalp3m")) == 1
-
-
-# ── 관측성 status ─────────────────────────────────────────────────────────────
-def test_status_keys_and_counts(monkeypatch, tmp_path):
-    trades = _fee_trades(3)
-    import trade.learn.trade_logger as tl
-    monkeypatch.setattr(tl, "_load", lambda: trades)
-    monkeypatch.setenv("CRYPTO_KELLY_RHISTORY_HYGIENE_ENABLED", "1")
-    st = get_pnl_r_history_status_by_signal("Scalp3m")
-    for k in ("hygiene_enabled", "r_basis", "min_sample", "n_reconstructed",
-              "n_signal_r", "meets_min_sample", "avg_r", "n_signal_guarded_prewindow"):
-        assert k in st, k
-    assert st["hygiene_enabled"] is True
-    assert st["r_basis"] == "r_multiple_net"
-    assert st["n_signal_r"] == 3
-    assert st["meets_min_sample"] is False  # 3 < min_sample(20)
 
 
 # ── self_evolution 위임 거동 보존 ──────────────────────────────────────────────
