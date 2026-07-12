@@ -51,7 +51,7 @@ def test_ws_fast_path_matches_runner_source():
     """WS_FAST_PATH_ENGINE_CLASSES 가 fast_path_runner 실제 인스턴스화 클래스와 일치(cross-pool SSOT)."""
     # ⚠️ regex 는 현 `Tier1XxxSignal()` 직접 인스턴스화 가정(Codex S3). fast_path_runner 가 factory/
     #    alias/param 방식으로 바뀌면 이 패턴 갱신 필요(WS_FAST_PATH_ENGINE_CLASSES 상수가 1차 SSOT).
-    src = Path("engine/infra/ws/fast_path_runner.py").read_text(encoding="utf-8")
+    src = Path("trade/infra/ws/fast_path_runner.py").read_text(encoding="utf-8")
     instantiated = set(re.findall(r"\b(Tier1[A-Za-z0-9]+Signal)\(\)", src))
     assert instantiated == set(WS_FAST_PATH_ENGINE_CLASSES), (
         f"WS SSOT 드리프트: runner={instantiated} vs roster={set(WS_FAST_PATH_ENGINE_CLASSES)}"

@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from typing import Set
 
-from engine.infra.ops.crypto_env_governance import crypto_env_flag, load_crypto_env
+from trade.infra.ops.crypto_env_governance import crypto_env_flag, load_crypto_env
 
 
 def is_paper_broker(env_path: Path) -> bool:

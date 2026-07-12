@@ -36,7 +36,7 @@ from trade.manage.lifecycle_state import (  # M-B: 4-상태 단일 SSOT(RUNNER/E
     classify_state,
     runner_state_of,
 )
-from engine.infra.policy.tier_policy_resolver import resolve_tier_policy
+from trade.infra.policy.tier_policy_resolver import resolve_tier_policy
 from trade.learn.mfe_path_observer import (  # IMP-356: MFE-path 관측(순수 기록)
     mfe_path_observer_enabled,
     record_mfe_path_point,

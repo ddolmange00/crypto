@@ -18,8 +18,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import List
 
-from engine.infra.backtest.data_loader import _INTERVAL_MS, _VALID_INTERVALS, _drop_forming_tail
-from engine.infra.backtest.simulator import (
+from trade.infra.backtest.data_loader import _INTERVAL_MS, _VALID_INTERVALS, _drop_forming_tail
+from trade.infra.backtest.simulator import (
     _FIELD_BARS,
     _TF_RANK,
     _build_snapshot,

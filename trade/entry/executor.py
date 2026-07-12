@@ -60,7 +60,7 @@ from trade.risk.risk_engine import (
     compute_used_margin,
     pending_resting_margin,
 )
-from engine.infra.policy.tier_policy_resolver import TierPolicy, resolve_tier_policy
+from trade.infra.policy.tier_policy_resolver import TierPolicy, resolve_tier_policy
 from trade.entry.grade import classify_grade
 from trade.entry.seq_quality import (
     QUEUE_PULLBACK,

@@ -58,7 +58,7 @@ def load_and_enqueue_policy_lab_experiments(
     shadow_path: Optional[Any] = None,
 ) -> dict[str, Any]:
     """Load current policy lab report and enqueue ready suggestions."""
-    from engine.infra.policy.shadow_policy_lab import load_policy_lab
+    from trade.infra.policy.shadow_policy_lab import load_policy_lab
 
     report = load_policy_lab(shadow_path, limit=limit)
     added_ids = enqueue_policy_lab_experiments(

@@ -90,7 +90,7 @@ def handle_threshold_advice(_msg: dict) -> str:
 def handle_policy_lab(_msg: dict) -> str:
     """Phase 2: blocked-opportunity policy lab summary."""
     try:
-        from engine.infra.policy.shadow_policy_lab import load_policy_lab
+        from trade.infra.policy.shadow_policy_lab import load_policy_lab
         report = load_policy_lab()
         lines = ["🧪 <b>Policy Lab</b> — blocked shadow outcomes"]
         lines.append(

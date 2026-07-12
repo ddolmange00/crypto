@@ -18,8 +18,8 @@ from typing import List, Optional
 
 import pytest
 
-from engine.infra.backtest import simulator as sim_mod
-from engine.infra.backtest.simulator import BacktestConfig, BacktestSimulator, _kst_date_key
+from trade.infra.backtest import simulator as sim_mod
+from trade.infra.backtest.simulator import BacktestConfig, BacktestSimulator, _kst_date_key
 from trade.observe.scanner.market_data import Candle
 from trade.strategy.engines.trend_pullback import TradeSignal
 

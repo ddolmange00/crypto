@@ -30,9 +30,9 @@ from typing import Any, Dict, List
 # 프로젝트 root를 path에 추가
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from engine.infra.backtest.engine_presets import PRESETS, resolve_preset
-from engine.infra.backtest.metrics import compute_metrics
-from engine.infra.backtest.simulator import BacktestConfig, BacktestSimulator
+from trade.infra.backtest.engine_presets import PRESETS, resolve_preset
+from trade.infra.backtest.metrics import compute_metrics
+from trade.infra.backtest.simulator import BacktestConfig, BacktestSimulator
 
 logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s: %(message)s")
 logger = logging.getLogger(__name__)

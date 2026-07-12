@@ -465,7 +465,7 @@ class Settings:
             if not isinstance(self.preset_per_symbol, dict):
                 raise ConfigurationError("preset_per_symbol must be a dict or None")
             # PRESETS는 engine_presets에 정의 — 순환 import 회피 위해 지연 import
-            from engine.infra.backtest.engine_presets import PRESETS  # noqa: WPS433
+            from trade.infra.backtest.engine_presets import PRESETS  # noqa: WPS433
             for sym, preset in self.preset_per_symbol.items():
                 if not isinstance(sym, str) or not isinstance(preset, str):
                     raise ConfigurationError(

@@ -56,7 +56,7 @@ def test_risk_and_policy_no_longer_import_grade_thresholds_from_signal():
         "risk/leverage": root / "trade" / "entry" / "leverage_policy.py",  # Wave3 E1 이주
         "levels/targets": root / "trade" / "levels" / "targets.py",  # 구 risk/tp_policy.py (Wave1 S5 이주)
         "risk/engine": root / "trade" / "risk" / "risk_engine.py",  # W5-S3 이주
-        "policy/tier": root / "engine" / "infra" / "policy" / "tier_policy_resolver.py",
+        "policy/tier": root / "trade" / "infra" / "policy" / "tier_policy_resolver.py",  # W5-S7 이주
     }
     sources = {name: path.read_text() for name, path in files.items()}
 

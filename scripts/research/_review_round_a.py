@@ -14,10 +14,10 @@ from typing import Any, Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from engine.infra.backtest import engine_presets
-from engine.infra.backtest.engine_presets import PRESETS, resolve_preset
-from engine.infra.backtest.metrics import compute_metrics
-from engine.infra.backtest.simulator import BacktestConfig, BacktestSimulator
+from trade.infra.backtest import engine_presets
+from trade.infra.backtest.engine_presets import PRESETS, resolve_preset
+from trade.infra.backtest.metrics import compute_metrics
+from trade.infra.backtest.simulator import BacktestConfig, BacktestSimulator
 
 import logging
 logging.basicConfig(level=logging.ERROR)
@@ -41,10 +41,10 @@ def _measure(
         if not meta_on:
             engine_presets.ALWAYS_ON_META = set()
             # simulator도 같은 객체 import 했지만 set() 재할당이라 simulator 모듈 변수 갱신 필요
-            import engine.infra.backtest.simulator as sim_mod
+            import trade.infra.backtest.simulator as sim_mod
             sim_mod.ALWAYS_ON_META = set()
         else:
-            import engine.infra.backtest.simulator as sim_mod
+            import trade.infra.backtest.simulator as sim_mod
             sim_mod.ALWAYS_ON_META = saved_meta
 
         config = BacktestConfig(
@@ -93,7 +93,7 @@ def _measure(
         }
     finally:
         engine_presets.ALWAYS_ON_META = saved_meta
-        import engine.infra.backtest.simulator as sim_mod
+        import trade.infra.backtest.simulator as sim_mod
         sim_mod.ALWAYS_ON_META = saved_meta
 
 

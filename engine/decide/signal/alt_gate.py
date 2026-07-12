@@ -104,7 +104,7 @@ def _score_low_margin(signal: Any, snapshot: Any):
     IMP-282 핫픽스 margin 용. 실패 시 (None, None) — 보수적 shadow 유도.
     """
     try:
-        from engine.infra.policy.tier_policy_resolver import resolve_tier_policy
+        from trade.infra.policy.tier_policy_resolver import resolve_tier_policy
         sym = signal.symbol.upper()
         style = getattr(signal, "trade_style", "scalp") or "scalp"
         regime = getattr(snapshot, "regime", "neutral") or "neutral"
@@ -454,7 +454,7 @@ def _evaluate_small_alt_hard_gate(
     #    (side-neutral 품질은 위 1~5 = rvol/quote_vol/spread/orderflow/liquidation 가 담당.)
     try:
         from engine.decide.signal.tier_classifier import TIER_SMALL_ALT
-        from engine.infra.policy.tier_policy_resolver import resolve_tier_policy
+        from trade.infra.policy.tier_policy_resolver import resolve_tier_policy
         style = getattr(signal, "trade_style", "scalp") or "scalp"
         regime = getattr(snapshot, "regime", "neutral") or "neutral"
         policy = resolve_tier_policy(sym, style=style, regime=regime)

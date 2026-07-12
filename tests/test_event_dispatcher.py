@@ -10,8 +10,8 @@ import asyncio
 
 import pytest
 
-from engine.infra.ws.binance_ws_client import StreamEvent, StreamType
-from engine.infra.ws.event_dispatcher import (
+from trade.infra.ws.binance_ws_client import StreamEvent, StreamType
+from trade.infra.ws.event_dispatcher import (
     DispatchedEvent,
     DropPolicy,
     EventDispatcher,

@@ -49,7 +49,7 @@ def test_folklore_set_matches_tier():
 
 # ── folklore weapon-disable (default-OFF, 가역) ──
 def _active_engine_names():
-    from engine.infra.ops.crypto_entry_plugins import build_entry_signal_plugins_from_registry
+    from trade.infra.ops.crypto_entry_plugins import build_entry_signal_plugins_from_registry
     return {p.engine.__class__.__name__ for p in build_entry_signal_plugins_from_registry()}
 
 

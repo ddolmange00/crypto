@@ -14,7 +14,7 @@ from typing import List
 
 import pytest
 
-from engine.infra.ws.binance_ws_client import (
+from trade.infra.ws.binance_ws_client import (
     BinanceWSClient,
     StreamEvent,
     StreamType,

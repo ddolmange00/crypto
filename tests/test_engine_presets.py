@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.infra.backtest.engine_presets import (
+from trade.infra.backtest.engine_presets import (
     ENGINE_BREAKDOWN,
     ENGINE_CROWDED_SQUEEZE,
     ENGINE_CVD,
@@ -82,7 +82,7 @@ def test_all_presets_have_at_least_one_engine():
 
 def test_preset_engine_ids_match_class_names():
     """preset에 사용된 엔진 ID가 실제 시그널 엔진 클래스명과 일치."""
-    from engine.infra.backtest import simulator as sim
+    from trade.infra.backtest import simulator as sim
     actual_class_names = {type(e).__name__ for e in sim.BacktestSimulator()._engines}
     for name, engines in PRESETS.items():
         if engines is None:

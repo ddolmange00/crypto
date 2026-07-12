@@ -8,7 +8,7 @@
 핵심 불변식: 부분익절 leg net 합 == 완전청산 시 round-trip net (entry_fee 이중집계 없음).
 """
 from trade.learn.position_reconstructor import reconstruct_positions
-from engine.infra.ops.crypto_dashboard_state import (
+from trade.infra.ops.crypto_dashboard_state import (
     _add_open_partials_to_daily,
     _realized_include_partials_enabled,
 )

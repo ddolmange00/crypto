@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 
-from engine.infra.ops.crypto_dashboard_state import _parse_order_log
+from trade.infra.ops.crypto_dashboard_state import _parse_order_log
 
 
 def _fill(side, pnl, fee, price, ts="2026-06-01T10:00:00+00:00", sym="BTCUSDT", qty=0.1):

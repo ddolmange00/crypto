@@ -39,7 +39,7 @@ from .persona_classifier import (
     PERSONA_SCALP_REVERT,
     PERSONA_SWING_TREND,
 )
-from engine.infra.policy.tier_policy_resolver import resolve_tier_policy
+from trade.infra.policy.tier_policy_resolver import resolve_tier_policy
 
 logger = logging.getLogger("pyramiding_engine")
 

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import time
 
-from engine.infra.ws.user_data_stream import UserDataStreamClient
+from trade.infra.ws.user_data_stream import UserDataStreamClient
 
 
 def _uds(on_update=None) -> UserDataStreamClient:

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional
 
-from engine.infra.backtest.metrics import BacktestMetrics
-from engine.infra.backtest.simulator import BacktestConfig, ClosedTrade
+from trade.infra.backtest.metrics import BacktestMetrics
+from trade.infra.backtest.simulator import BacktestConfig, ClosedTrade
 
 
 def print_report(

@@ -7,7 +7,7 @@ from typing import List
 
 import pytest
 
-from engine.infra.backtest.metrics import BacktestMetrics
+from trade.infra.backtest.metrics import BacktestMetrics
 from scripts.research.walk_forward import _split_trades, _verdict
 
 

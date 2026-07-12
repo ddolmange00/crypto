@@ -56,7 +56,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine.infra.backtest.data_loader import load_candles  # noqa: E402  mainnet 공개 GET(읽기전용)
+from trade.infra.backtest.data_loader import load_candles  # noqa: E402  mainnet 공개 GET(읽기전용)
 from trade.observe.analysis.entry_quality import resolve_taker_fee_rate  # noqa: E402  fee SSOT
 from trade.observe.analysis.technical import wilder_atr  # noqa: E402
 

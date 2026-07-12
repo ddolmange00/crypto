@@ -308,7 +308,7 @@ def _maybe_log_blocked_opportunity(
 ) -> None:
     """Record blocked small-alt signals as ledger-only shadow opportunities."""
     try:
-        from engine.infra.policy.tier_policy_resolver import resolve_tier_policy
+        from trade.infra.policy.tier_policy_resolver import resolve_tier_policy
         from trade.learn.shadow_runner import log_blocked_opportunity
         policy = resolve_tier_policy(
             getattr(signal, "symbol", ""),
@@ -637,13 +637,13 @@ def _refresh_shadow_opportunities(snapshots: List[Any]) -> None:
 
 def _build_entry_signal_plugins_from_registry() -> List[Any]:
     """Build enabled entry signal plugins from the registry."""
-    from engine.infra.ops.crypto_entry_plugins import build_entry_signal_plugins_from_registry
+    from trade.infra.ops.crypto_entry_plugins import build_entry_signal_plugins_from_registry
 
     return build_entry_signal_plugins_from_registry()
 
 def _append_entry_signal_plugins(engines: List[Any], plugins: List[Any]) -> List[Any]:
     """Append entry signal plugins without duplicating an engine class."""
-    from engine.infra.ops.crypto_entry_plugins import append_entry_signal_plugins
+    from trade.infra.ops.crypto_entry_plugins import append_entry_signal_plugins
 
     return append_entry_signal_plugins(engines, plugins)
 

@@ -27,7 +27,7 @@ from bot_app.state import (
     record_ws_latest_close,
     get_ws_latest_close,
 )
-from engine.infra.ws.candle_buffer import WSCandleBuffer, parse_kline_candle
+from trade.infra.ws.candle_buffer import WSCandleBuffer, parse_kline_candle
 
 
 def _kline_payload(symbol: str, ts_ms: int, close: float, *, is_closed: bool) -> dict:

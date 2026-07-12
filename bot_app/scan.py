@@ -221,7 +221,7 @@ def _run_scan_once_impl() -> Optional[str]:
     )
     from engine.decide.signal.multi_tf_confluence import combine_multi_tf_signals
     from trade.risk.risk_engine import RiskContext
-    from engine.infra.backtest.engine_presets import resolve_preset, ALWAYS_ON_META
+    from trade.infra.backtest.engine_presets import resolve_preset, ALWAYS_ON_META
 
     # AlBrooks 2차 진입 메타 엔진 — _state에 싱글톤으로 보관하여 stop-out 상태 유지
     with _state_lock:
@@ -1164,7 +1164,7 @@ def _run_scan_once_impl() -> Optional[str]:
                         order_is_pending_without_fill,
                     )
                     from trade.execute.risk_submit import submit_order_with_risk_gate
-                    from engine.infra.policy.tier_policy_resolver import resolve_tier_policy
+                    from trade.infra.policy.tier_policy_resolver import resolve_tier_policy
                     _trade_style = getattr(_existing, "trade_style", "scalp") or "scalp"
                     _trade_style = str(getattr(_trade_style, "value", _trade_style) or "scalp")
                     _tier_policy = resolve_tier_policy(signal.symbol, _trade_style, "neutral")

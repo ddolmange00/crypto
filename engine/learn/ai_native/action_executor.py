@@ -35,7 +35,7 @@ from typing import Any, Optional
 
 from config.settings import Settings  # 경로 SSOT (DATA_LAYER §5-D)
 from engine.learn.ai_native.schemas import LLMReviewResponse
-from engine.infra.policy.tier_policy_resolver import resolve_tier_policy
+from trade.infra.policy.tier_policy_resolver import resolve_tier_policy
 from trade.learn.response_log import record_response
 from engine.time_utils import iso_now_kst
 

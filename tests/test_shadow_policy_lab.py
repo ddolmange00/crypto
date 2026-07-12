@@ -1,7 +1,7 @@
 """Tests for blocked-opportunity policy feedback."""
 from __future__ import annotations
 
-from engine.infra.policy.shadow_policy_lab import analyze_blocked_opportunities
+from trade.infra.policy.shadow_policy_lab import analyze_blocked_opportunities
 
 
 def _row(symbol="DOGEUSDT", source="alt_gate", pnl=0.3, status="closed"):

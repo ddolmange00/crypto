@@ -47,13 +47,13 @@ from trade.strategy.engines.tier1_obi_extreme import (
     Tier1OBIExtremeSignal,
 )
 from trade.strategy.engines.trend_pullback import TradeSignal
-from engine.infra.ws.binance_ws_client import (
+from trade.infra.ws.binance_ws_client import (
     BinanceWSClient,
     DEFAULT_WS_BASE,
     StreamEvent,
     StreamType,
 )
-from engine.infra.ws.event_dispatcher import DispatchedEvent, EventDispatcher, EventTier
+from trade.infra.ws.event_dispatcher import DispatchedEvent, EventDispatcher, EventTier
 
 logger = logging.getLogger(__name__)
 

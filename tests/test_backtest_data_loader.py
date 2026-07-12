@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.infra.backtest import data_loader
+from trade.infra.backtest import data_loader
 
 
 def test_local_cache_only_blocks_download_on_cache_miss(monkeypatch, tmp_path):

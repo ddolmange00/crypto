@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Awaitable, Callable, Dict, List, Optional, Union
 
-from engine.infra.ws.binance_ws_client import StreamEvent, StreamType
+from trade.infra.ws.binance_ws_client import StreamEvent, StreamType
 
 logger = logging.getLogger(__name__)
 

@@ -106,5 +106,5 @@ def test_score_scales_with_confidence():
 
 def test_registered_in_always_on_meta():
     """ALWAYS_ON_META 에 등록 → 모든 preset 상시 가동(대표님 '추세 초입 맞는 방향')."""
-    from engine.infra.backtest.engine_presets import ALWAYS_ON_META
+    from trade.infra.backtest.engine_presets import ALWAYS_ON_META
     assert "TrendInitiationSignalEngine" in ALWAYS_ON_META

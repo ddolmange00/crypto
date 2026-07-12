@@ -158,7 +158,7 @@ def queue_shadow_winner_experiments(
     review surfaces such as Telegram commands and session reports.
     """
     if report is None:
-        from engine.infra.policy.shadow_policy_lab import load_policy_lab
+        from trade.infra.policy.shadow_policy_lab import load_policy_lab
 
         report = load_policy_lab(shadow_path, limit=limit)
 

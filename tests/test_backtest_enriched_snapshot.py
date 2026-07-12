@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from engine.infra.backtest import simulator as sim_mod
-from engine.infra.backtest.enriched_data_loader import EnrichedPoint, EnrichedSeries
-from engine.infra.backtest.simulator import BacktestConfig, BacktestSimulator
+from trade.infra.backtest import simulator as sim_mod
+from trade.infra.backtest.enriched_data_loader import EnrichedPoint, EnrichedSeries
+from trade.infra.backtest.simulator import BacktestConfig, BacktestSimulator
 from trade.observe.scanner.market_data import Candle
 
 

@@ -9,7 +9,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Dict, List
 
-from engine.infra.backtest.simulator import ClosedTrade
+from trade.infra.backtest.simulator import ClosedTrade
 
 
 @dataclass

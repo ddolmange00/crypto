@@ -8,8 +8,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from trade.observe.regime.regime_policy import VALID_REGIMES, regime_from_bias_verdict
-from engine.infra.backtest.simulator import _closed_higher_slice
-from engine.infra.backtest.us_indices_loader import USIndicesSeries
+from trade.infra.backtest.simulator import _closed_higher_slice
+from trade.infra.backtest.us_indices_loader import USIndicesSeries
 from trade.observe.scanner.market_data import Candle
 
 
@@ -146,7 +146,7 @@ def test_daily_bias_strong_risk_on_long_favored():
 
 # ── 5. BacktestConfig dynamic_regime 플래그 존재/기본값 ───────────────────────
 def test_backtest_config_dynamic_regime_default_off():
-    from engine.infra.backtest.simulator import BacktestConfig
+    from trade.infra.backtest.simulator import BacktestConfig
 
     cfg = BacktestConfig(symbol="BTCUSDT", primary_tf="15m")
     assert cfg.dynamic_regime is False
@@ -156,7 +156,7 @@ def test_backtest_config_dynamic_regime_default_off():
 
 # ── 6. FOMC stand-down 윈도우 backtest 재현 (찝찝함 #2 보강) ──────────────────
 def test_fomc_releases_built_from_hardcoded_schedule():
-    from engine.infra.backtest.fomc_schedule import build_fomc_releases
+    from trade.infra.backtest.fomc_schedule import build_fomc_releases
 
     rel = build_fomc_releases()
     # _ALL_FOMC = 2025(8) + 2026(8) = 16
@@ -166,7 +166,7 @@ def test_fomc_releases_built_from_hardcoded_schedule():
 
 
 def test_fomc_in_window_triggers_stand_down_off():
-    from engine.infra.backtest.fomc_schedule import build_fomc_releases, fomc_macro_events_at
+    from trade.infra.backtest.fomc_schedule import build_fomc_releases, fomc_macro_events_at
     from trade.observe.analysis.daily_bias_report import generate_daily_bias
 
     rel = build_fomc_releases()
@@ -179,7 +179,7 @@ def test_fomc_in_window_triggers_stand_down_off():
 
 
 def test_fomc_out_of_window_returns_none():
-    from engine.infra.backtest.fomc_schedule import build_fomc_releases, fomc_macro_events_at
+    from trade.infra.backtest.fomc_schedule import build_fomc_releases, fomc_macro_events_at
 
     rel = build_fomc_releases()
     # 발표 후(19:30) / 5시간 전(13:00) / 비FOMC일(03-10) → None

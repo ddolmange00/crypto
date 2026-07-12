@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 # [P8 2026-06-19] 공개 마켓데이터 fetcher 는 crypto_dashboard_fetch 로 추출(read-only 가격/잔고).
-from engine.infra.ops.crypto_dashboard_fetch import (
+from trade.infra.ops.crypto_dashboard_fetch import (
     _fetch_mainnet_last_price,
     _fetch_testnet_last_price,
     _fetch_testnet_usdt_balance,
@@ -92,8 +92,9 @@ class CryptoPaths:
             trade_reviews=root / "data" / "learning" / "trade_reviews.jsonl",
             env_path=root / ".env",
             tier_classifier=root / "engine" / "decide" / "signal" / "tier_classifier.py",
-            policy_lab=root / "engine" / "infra" / "policy" / "shadow_policy_lab.py",
-            engine_presets=root / "engine" / "infra" / "backtest" / "engine_presets.py",
+            # W5-S7(2026-07-12): engine/infra → trade/infra 이주 — 동적 로드 소스핀 신경로 추종.
+            policy_lab=root / "trade" / "infra" / "policy" / "shadow_policy_lab.py",
+            engine_presets=root / "trade" / "infra" / "backtest" / "engine_presets.py",
         )
 
 
@@ -189,7 +190,7 @@ def _date_key_kst(value) -> str:
 
 def _load_crypto_env(env_path: Path) -> dict:
     """CRYPTO_PROJECT/.env 파싱 (단순 KEY=VALUE 라인)."""
-    from engine.infra.ops.crypto_dashboard_env import load_crypto_env
+    from trade.infra.ops.crypto_dashboard_env import load_crypto_env
 
     return load_crypto_env(env_path)
 
@@ -209,25 +210,25 @@ def _short_text(value, max_len: int = 160) -> str:
 
 
 def _crypto_env_flag(env: dict, name: str, default: bool = False) -> bool:
-    from engine.infra.ops.crypto_dashboard_env import crypto_env_flag
+    from trade.infra.ops.crypto_dashboard_env import crypto_env_flag
 
     return crypto_env_flag(env, name, default)
 
 
 def _load_crypto_engine_presets(paths: CryptoPaths) -> Tuple[dict, set]:
-    from engine.infra.ops.crypto_dashboard_algorithms import load_crypto_engine_presets
+    from trade.infra.ops.crypto_dashboard_algorithms import load_crypto_engine_presets
 
     return load_crypto_engine_presets(paths.engine_presets)
 
 
 def _crypto_parse_preset_per_symbol(env: dict) -> Dict[str, str]:
-    from engine.infra.ops.crypto_dashboard_algorithms import parse_preset_per_symbol
+    from trade.infra.ops.crypto_dashboard_algorithms import parse_preset_per_symbol
 
     return parse_preset_per_symbol(env)
 
 
 def _crypto_preset_engines(preset: str, presets: dict, always_on: set) -> Tuple[set, str]:
-    from engine.infra.ops.crypto_dashboard_algorithms import preset_engines
+    from trade.infra.ops.crypto_dashboard_algorithms import preset_engines
 
     return preset_engines(preset, presets, always_on)
 
@@ -453,7 +454,7 @@ def _crypto_close_pnl_pct(opener: dict, closer: dict) -> Optional[float]:
 
 
 def _crypto_entry_algorithm_inventory(env: dict, paths: CryptoPaths) -> Tuple[List[dict], dict]:
-    from engine.infra.ops.crypto_dashboard_algorithms import entry_algorithm_inventory
+    from trade.infra.ops.crypto_dashboard_algorithms import entry_algorithm_inventory
 
     return entry_algorithm_inventory(env, paths.engine_presets)
 
@@ -805,7 +806,7 @@ def _is_paper_broker(env_path: Path) -> bool:
     """IMP-353: paper(메인넷-가격 PaperBroker) venue 인가? `.env CRYPTO_BROKER=paper`
     (봇이 mode 를 명시 전달 → BOT_MODE 미설정일 수 있음) 또는 BOT_MODE=paper.
     paper → 가격=mainnet ticker, 잔고=paper SSOT(positions_paper.json cash_balance)."""
-    from engine.infra.ops.crypto_dashboard_env import is_paper_broker
+    from trade.infra.ops.crypto_dashboard_env import is_paper_broker
 
     return is_paper_broker(env_path)
 
@@ -826,7 +827,7 @@ def _fetch_paper_cash_balance(project_root: Path) -> Optional[float]:
 
 def _active_modes(env_path: Path) -> set:
     """현재 활성 봇 모드 기준 합산 대상 모드 set. (.env CRYPTO_BROKER=paper / BOT_MODE)."""
-    from engine.infra.ops.crypto_dashboard_env import active_modes
+    from trade.infra.ops.crypto_dashboard_env import active_modes
 
     return active_modes(env_path)
 
@@ -2497,7 +2498,7 @@ def build_gate_ab(paths: CryptoPaths, *, limit: int = 5000) -> Dict[str, Any]:
 
     shadow_trades 의 blocked_opportunity 차단 신호가 "진입했다면" net 손익을 게이트별로 집계.
     """
-    from engine.infra.policy.gate_opportunity_cost import analyze_gate_opportunity_cost
+    from trade.infra.policy.gate_opportunity_cost import analyze_gate_opportunity_cost
     try:
         rows, _meta = _read_crypto_jsonl_tail(paths.shadow_trades, limit=limit)
     except Exception as exc:  # noqa: BLE001 — 보조 분석, 실패해도 대시보드 정상
@@ -2512,7 +2513,7 @@ def build_paired_ab(paths: CryptoPaths, *, limit: int = 8000) -> Dict[str, Any]:
     challenger 미설정 시 0 페어(forward-looking). bot.py 라이브 훅이 paired_champion 을,
     shadow_preset_runtime 이 ab_preset 을 로깅하면 페어가 쌓인다.
     """
-    from engine.infra.policy.paired_challenger import analyze_paired_challenger
+    from trade.infra.policy.paired_challenger import analyze_paired_challenger
     try:
         rows, _meta = _read_crypto_jsonl_tail(paths.shadow_trades, limit=limit)
     except Exception as exc:  # noqa: BLE001 — 보조 분석, 실패해도 대시보드 정상

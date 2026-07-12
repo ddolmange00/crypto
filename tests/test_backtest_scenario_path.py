@@ -18,8 +18,8 @@ from typing import List
 
 import pytest
 
-from engine.infra.backtest import simulator as sim_mod
-from engine.infra.backtest.simulator import (
+from trade.infra.backtest import simulator as sim_mod
+from trade.infra.backtest.simulator import (
     BacktestConfig,
     BacktestSimulator,
     _scenario_bar_transition,

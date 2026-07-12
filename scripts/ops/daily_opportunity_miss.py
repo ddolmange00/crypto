@@ -158,7 +158,7 @@ def build_opportunity_miss(
     top_n: int = 8,
 ) -> Dict[str, Any]:
     """'기회 포착 미스' 구조화 산출. read-only — 행동 무변경."""
-    from engine.infra.policy.gate_opportunity_cost import analyze_gate_opportunity_cost
+    from trade.infra.policy.gate_opportunity_cost import analyze_gate_opportunity_cost
 
     closed = [r for r in records
               if isinstance(r, dict) and r.get("status") == "closed"

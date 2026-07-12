@@ -360,7 +360,7 @@ def main() -> None:
     from trade.entry.executor import Executor
     from trade.risk.risk_engine import RiskEngine
     from trade.observe.scanner.market_data import LiveMarketDataClient
-    from engine.infra.notify.telegram import TelegramNotifier
+    from trade.infra.notify.telegram import TelegramNotifier
 
     _broker_choice = os.getenv("CRYPTO_BROKER", "binance_virtual").strip().lower()
     _paper_mode = _broker_choice == "paper"
@@ -463,7 +463,7 @@ def main() -> None:
         )
 
     # Telegram 봇 초기화
-    from engine.infra.notify.telegram_bot import TelegramCommandBot
+    from trade.infra.notify.telegram_bot import TelegramCommandBot
     bot = TelegramCommandBot(token, chat_id)
 
     # AlBrooks 2차 진입 메타 엔진 싱글톤 — stop-out 상태 유지를 위해 main에서 1회 생성
@@ -880,7 +880,7 @@ def main() -> None:
         try:
             import queue as _queue
             from trade.observe.scanner.binance_ws_client import BinanceWSClient
-            from engine.infra.ws.candle_buffer import WSCandleBuffer, parse_kline_candle
+            from trade.infra.ws.candle_buffer import WSCandleBuffer, parse_kline_candle
 
             ws_symbols = [s.lower() for s in settings.symbols]
             ws_stream_types = ["markprice", "aggtrade"]
@@ -955,7 +955,7 @@ def main() -> None:
                 and hasattr(_uds_client, "create_listen_key")
                 and hasattr(_uds_broker, "update_reconcile_snapshot_from_user_stream")
             ):
-                from engine.infra.ws.user_data_stream import UserDataStreamClient
+                from trade.infra.ws.user_data_stream import UserDataStreamClient
 
                 def _fetch_user_stream_baseline():
                     """REST positionRisk(fast) → user stream baseline 형식. 연결/재연결마다
@@ -994,7 +994,7 @@ def main() -> None:
     # (route_fast_path_signal_to_scenario → build_entry_decision → maybe_enqueue_scenario →
     # scenario watcher zone fire). 별도 주문경로 신설 아님. paper 모드 skip 유지.
     try:
-        from engine.infra.ws.fast_path_runner import (
+        from trade.infra.ws.fast_path_runner import (
             is_fast_path_enabled as _fpr_enabled,
             start_fast_path_thread as _start_fpr,
         )

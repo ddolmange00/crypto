@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from engine.infra.notify.telegram_bot import TelegramCommandBot
+from trade.infra.notify.telegram_bot import TelegramCommandBot
 
 
 _KEYBOARD = {"keyboard": [[{"text": "📊 상태"}]], "is_persistent": True, "resize_keyboard": True}
@@ -150,7 +150,7 @@ def test_token_redacted_in_logs(caplog, monkeypatch):
     http.client.InvalidURL 가 token-bearing URL 을 str() 에 담는다 → 그 예외를 그대로
     logger.warning 하면 token 누수. _redact 가 self._token 을 '***' 로 치환해야 함.
     """
-    import engine.infra.notify.telegram_bot as tb
+    import trade.infra.notify.telegram_bot as tb
 
     TOKEN = "123456:SECRET_TOKEN_VALUE"
     bot = tb.TelegramCommandBot(token=TOKEN, allowed_chat_id="999")

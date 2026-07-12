@@ -22,7 +22,7 @@ import os
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Sequence
 
-from engine.infra.backtest.metrics import compute_metrics
+from trade.infra.backtest.metrics import compute_metrics
 
 logger = logging.getLogger("crypto.engine.infra.backtest.param_optimizer")
 
@@ -149,7 +149,7 @@ def make_backtest_fn(
     env_name = f"CRYPTO_TH__{key.upper()}"
 
     def _fn(value: float) -> list:
-        from engine.infra.backtest.simulator import BacktestConfig, BacktestSimulator
+        from trade.infra.backtest.simulator import BacktestConfig, BacktestSimulator
         prev = os.environ.get(env_name)
         os.environ[env_name] = str(value)
         try:
@@ -293,7 +293,7 @@ def make_backtest_fn_multi(
     env_names = {k: f"CRYPTO_TH__{k.upper()}" for k in keys}
 
     def _fn(combo: dict) -> list:
-        from engine.infra.backtest.simulator import BacktestConfig, BacktestSimulator
+        from trade.infra.backtest.simulator import BacktestConfig, BacktestSimulator
         prev = {k: os.environ.get(env_names.get(k, f"CRYPTO_TH__{k.upper()}")) for k in combo}
         for k, v in combo.items():
             os.environ[env_names.get(k, f"CRYPTO_TH__{k.upper()}")] = str(v)

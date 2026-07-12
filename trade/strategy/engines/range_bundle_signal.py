@@ -164,7 +164,7 @@ def _operator_disabled(engine: object) -> Optional[str]:
         class_to_logical,
         resolve_logical_name,
     )
-    from engine.infra.ops.crypto_entry_plugins import _plugin_enabled
+    from trade.infra.ops.crypto_entry_plugins import _plugin_enabled
 
     logical = resolve_logical_name(engine)
     if _lc.is_excluded_from_eval(logical) or _lc.is_shadow_only(logical):

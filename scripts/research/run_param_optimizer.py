@@ -89,7 +89,7 @@ def run_single(
 
     _optimize/_make_fn/_persist_fn 은 테스트 주입용(없으면 실 optimizer/store)."""
     _require_swing_tf(tf)
-    from engine.infra.backtest.param_optimizer import make_backtest_fn, optimize_param
+    from trade.infra.backtest.param_optimizer import make_backtest_fn, optimize_param
     make_fn = _make_fn or make_backtest_fn
     optimize = _optimize or optimize_param
     eff_pf, eff_n, clamped = _persist_thresholds(min_holdout_pf, min_holdout_trades, persist)
@@ -117,7 +117,7 @@ def run_combo(
 ):
     """다중 threshold 키 cartesian combo sweep. 반환 (MultiOptimizeResult, persisted)."""
     _require_swing_tf(tf)
-    from engine.infra.backtest.param_optimizer import make_backtest_fn_multi, optimize_params
+    from trade.infra.backtest.param_optimizer import make_backtest_fn_multi, optimize_params
     keys = list(grids.keys())
     make_fn = _make_fn or make_backtest_fn_multi
     optimize = _optimize or optimize_params

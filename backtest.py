@@ -18,11 +18,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import List
 
-from engine.infra.backtest.data_loader import _CACHE_DIR
-from engine.infra.backtest.engine_presets import PRESETS, list_presets, resolve_preset
-from engine.infra.backtest.metrics import BacktestMetrics, compute_metrics
-from engine.infra.backtest.report import print_report
-from engine.infra.backtest.simulator import BacktestConfig, BacktestSimulator, ClosedTrade
+from trade.infra.backtest.data_loader import _CACHE_DIR
+from trade.infra.backtest.engine_presets import PRESETS, list_presets, resolve_preset
+from trade.infra.backtest.metrics import BacktestMetrics, compute_metrics
+from trade.infra.backtest.report import print_report
+from trade.infra.backtest.simulator import BacktestConfig, BacktestSimulator, ClosedTrade
 
 logging.basicConfig(
     level=logging.INFO,

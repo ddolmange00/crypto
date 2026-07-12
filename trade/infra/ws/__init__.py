@@ -17,14 +17,14 @@
 파이프라인을 위한 분리 인프라입니다.
 """
 
-from engine.infra.ws.binance_ws_client import (
+from trade.infra.ws.binance_ws_client import (
     BinanceWSClient,
     StreamEvent,
     StreamType,
     DEFAULT_WS_BASE_TESTNET,
     DEFAULT_WS_BASE_MAINNET,
 )
-from engine.infra.ws.event_dispatcher import (
+from trade.infra.ws.event_dispatcher import (
     EventDispatcher,
     EventTier,
     DispatchedEvent,

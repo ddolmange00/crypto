@@ -34,11 +34,12 @@ SCOPE_RULES: Sequence[ScopeRule] = (
     # W5-S6a(2026-07-12): execution 층 물리 이주 — 신경로가 정본, 구경로는 재생성 방어로 유지.
     ScopeRule("execution", ("trade/execute/", "engine/execute/execution/"), suffixes=(".py",)),
     ScopeRule("llm", ("engine/learn/ai_native/",), suffixes=(".py",)),
-    ScopeRule("scanner", ("engine/observe/scanner/", "engine/infra/ws/"), suffixes=(".py",)),
+    # W5-S7(2026-07-12): infra ws/backtest 물리 이주 — 신경로가 정본, 구경로는 재생성 방어로 유지.
+    ScopeRule("scanner", ("engine/observe/scanner/", "trade/infra/ws/", "engine/infra/ws/"), suffixes=(".py",)),
     ScopeRule("review", ("trade/learn/",), suffixes=(".py",)),
     ScopeRule("config", ("config/",), suffixes=(".py", ".json", ".yaml", ".yml")),
     ScopeRule("runtime", (), exact=("bot.py", "main.py")),
-    ScopeRule("backtest", ("engine/infra/backtest/",), exact=("backtest.py",), suffixes=(".py",)),
+    ScopeRule("backtest", ("trade/infra/backtest/", "engine/infra/backtest/"), exact=("backtest.py",), suffixes=(".py",)),
     ScopeRule("prompt", ("pipeline/prompts/",), exact=("AGENTS.md", "pipeline/orchestrator.md")),
     ScopeRule("docs", ("docs/", "pipeline/board/", "pipeline/results/", "pipeline/material_intake/"), suffixes=(".md", ".html")),
     ScopeRule("blog", ("pipeline/blog/",), suffixes=(".md", ".json")),

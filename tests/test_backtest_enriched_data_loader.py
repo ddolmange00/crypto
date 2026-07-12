@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from engine.infra.backtest import enriched_data_loader as edl
+from trade.infra.backtest import enriched_data_loader as edl
 
 
 def test_merge_enriched_rows_computes_oi_change_and_funding_at_or_before():

@@ -11,7 +11,7 @@ import os
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Optional, Sequence
 
-from engine.infra.backtest.engine_presets import resolve_preset
+from trade.infra.backtest.engine_presets import resolve_preset
 from trade.learn.shadow_runner import log_shadow_signal
 from engine.decide.signal.alt_gate import evaluate_alt_gate
 from engine.decide.signal.multi_tf_confluence import combine_multi_tf_signals

@@ -103,7 +103,7 @@ def test_smoke_import_monitor():
 
 def test_smoke_all_presets_resolvable():
     """모든 사전 정의 프리셋이 resolve_preset()으로 해결되어야 함."""
-    from engine.infra.backtest.engine_presets import PRESETS, resolve_preset
+    from trade.infra.backtest.engine_presets import PRESETS, resolve_preset
     for name in PRESETS:
         result = resolve_preset(name)
         # None 또는 set 둘 다 valid
@@ -114,7 +114,7 @@ def test_smoke_all_presets_resolvable():
 
 def test_smoke_active_champions_defined():
     """현재 운영 챔피언 3종이 정의되어 있어야 함."""
-    from engine.infra.backtest.engine_presets import resolve_preset
+    from trade.infra.backtest.engine_presets import resolve_preset
     triple = resolve_preset("TRIPLE_CROWN")
     eth = resolve_preset("ETH_CROWN")
     sol = resolve_preset("SOL_CROWN")

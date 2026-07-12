@@ -82,7 +82,7 @@ def _sim_pos(side: str, entry: float, sl: float, tp1: float, tp2: float):
 def test_imp119_simulator_long_tp1_uses_offset(monkeypatch):
     """Validate _handle_long_tp1 BE branch uses compute_be_offset_raw."""
     monkeypatch.setenv("CRYPTO_BREAKEVEN_FEE_AWARE_ENABLED", "1")
-    from engine.infra.backtest.simulator import _handle_long_tp1
+    from trade.infra.backtest.simulator import _handle_long_tp1
 
     pos = _sim_pos("long", entry=100.0, sl=98.0, tp1=102.0, tp2=104.0)
     candle = SimpleNamespace(
@@ -98,7 +98,7 @@ def test_imp119_simulator_long_tp1_uses_offset(monkeypatch):
 
 def test_imp119_simulator_short_tp1_uses_offset(monkeypatch):
     monkeypatch.setenv("CRYPTO_BREAKEVEN_FEE_AWARE_ENABLED", "1")
-    from engine.infra.backtest.simulator import _handle_short_tp1
+    from trade.infra.backtest.simulator import _handle_short_tp1
 
     pos = _sim_pos("short", entry=100.0, sl=102.0, tp1=98.0, tp2=96.0)
     candle = SimpleNamespace(
@@ -112,7 +112,7 @@ def test_imp119_simulator_short_tp1_uses_offset(monkeypatch):
 def test_imp119_simulator_long_tp1_legacy_when_explicit_disabled(monkeypatch):
     """Explicit OFF → simulator preserves exact-entry BE (legacy behaviour)."""
     monkeypatch.setenv("CRYPTO_BREAKEVEN_FEE_AWARE_ENABLED", "0")
-    from engine.infra.backtest.simulator import _handle_long_tp1
+    from trade.infra.backtest.simulator import _handle_long_tp1
 
     pos = _sim_pos("long", entry=100.0, sl=98.0, tp1=102.0, tp2=104.0)
     candle = SimpleNamespace(

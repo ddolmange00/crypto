@@ -18,7 +18,7 @@ except ImportError:
 from config.settings import BINANCE_VIRTUAL_MODE, Settings, load_settings
 from trade.execute.binance_virtual import BinanceFuturesVirtualBroker
 from trade.entry.executor import ExecutionReport
-from engine.infra.notify.telegram import TelegramNotifier
+from trade.infra.notify.telegram import TelegramNotifier
 from trade.learn.trade_journal import TradeJournal
 from trade.risk.risk_engine import RiskEngine
 from trade.observe.scanner.market_data import LiveMarketDataClient, StaticMarketDataClient

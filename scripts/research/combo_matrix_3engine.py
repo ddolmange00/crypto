@@ -23,9 +23,9 @@ logging.disable(logging.CRITICAL)
 os.chdir(str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from engine.infra.backtest.simulator import BacktestSimulator, BacktestConfig
-from engine.infra.backtest.metrics import compute_metrics
-from engine.infra.backtest.engine_presets import (
+from trade.infra.backtest.simulator import BacktestSimulator, BacktestConfig
+from trade.infra.backtest.metrics import compute_metrics
+from trade.infra.backtest.engine_presets import (
     ENGINE_TREND_PULLBACK,
     ENGINE_BREAKDOWN,
     ENGINE_VOLATILITY,

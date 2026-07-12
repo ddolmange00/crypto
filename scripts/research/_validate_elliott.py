@@ -4,8 +4,8 @@ logging.disable(logging.CRITICAL)
 os.chdir('/Users/ljm/CRYPTO_PROJECT')
 sys.path.insert(0, '/Users/ljm/CRYPTO_PROJECT')
 
-from engine.infra.backtest.simulator import BacktestSimulator, BacktestConfig
-from engine.infra.backtest.metrics import compute_metrics
+from trade.infra.backtest.simulator import BacktestSimulator, BacktestConfig
+from trade.infra.backtest.metrics import compute_metrics
 from collections import defaultdict
 
 sim = BacktestSimulator()

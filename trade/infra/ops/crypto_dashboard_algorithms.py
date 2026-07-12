@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from typing import Dict, List, Tuple
 
-from engine.infra.ops.crypto_dashboard_env import crypto_env_flag
+from trade.infra.ops.crypto_dashboard_env import crypto_env_flag
 from trade.strategy.registry import (
     _CRYPTO_ENGINE_DESCRIPTIONS,
     _CRYPTO_IMPLEMENTED_ENGINE_CLASSES,

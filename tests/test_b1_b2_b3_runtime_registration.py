@@ -66,7 +66,7 @@ def test_entry_plugin_taxonomy_covers_runtime_plugin_flags():
 
 
 def test_entry_plugin_builder_uses_taxonomy_registry_specs():
-    plugin_builder = importlib.import_module("engine.infra.ops.crypto_entry_plugins")
+    plugin_builder = importlib.import_module("trade.infra.ops.crypto_entry_plugins")
     assert hasattr(engine_taxonomy, "_CRYPTO_ENTRY_PLUGIN_SPECS")
     specs = engine_taxonomy._CRYPTO_ENTRY_PLUGIN_SPECS
     assert [(spec.flag, spec.class_name) for spec in specs] == list(_CRYPTO_ENTRY_PLUGIN_FLAGS)

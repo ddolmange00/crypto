@@ -304,7 +304,7 @@ def test_strategy_override_coerced_and_none_ignored():
 
 def test_tier_policy_passes_strategy_gate_overrides(monkeypatch):
     """resolve_tier_policy 경유 grade_min → entry_score_min 반영(§5.6-4)."""
-    from engine.infra.policy.tier_policy_resolver import resolve_tier_policy
+    from trade.infra.policy.tier_policy_resolver import resolve_tier_policy
     for k in ("CRYPTO_POLICY_ENTRY_MIN_BTC", "CRYPTO_POLICY_ENTRY_MIN_MAJOR"):
         monkeypatch.delenv(k, raising=False)
     base = resolve_tier_policy("BTCUSDT", "scalp", "neutral")

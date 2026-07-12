@@ -13,8 +13,8 @@ import importlib
 from pathlib import Path
 
 
-FETCH_MODULE = "engine.infra.ops.crypto_dashboard_fetch"
-STATE_MODULE = "engine.infra.ops.crypto_dashboard_state"
+FETCH_MODULE = "trade.infra.ops.crypto_dashboard_fetch"
+STATE_MODULE = "trade.infra.ops.crypto_dashboard_state"
 
 # fetch 모듈이 소유해야 할 심볼
 FETCH_FUNCS = (
@@ -52,7 +52,7 @@ def test_state_reexports_external_fetchers_same_object():
 def test_fetcher_defs_not_duplicated_in_state():
     """실본문이 dashboard_state 에 남아있지 않아야 한다(복붙 중복 금지)."""
     root = Path(__file__).resolve().parents[1]
-    src = (root / "engine" / "infra" / "ops" / "crypto_dashboard_state.py").read_text()
+    src = (root / "trade" / "infra" / "ops" / "crypto_dashboard_state.py").read_text()
     tree = ast.parse(src)
     defined = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
     for name in FETCH_FUNCS:
@@ -61,7 +61,7 @@ def test_fetcher_defs_not_duplicated_in_state():
 
 def test_endpoint_urls_live_only_in_fetch_module():
     root = Path(__file__).resolve().parents[1]
-    state_src = (root / "engine" / "infra" / "ops" / "crypto_dashboard_state.py").read_text()
-    fetch_src = (root / "engine" / "infra" / "ops" / "crypto_dashboard_fetch.py").read_text()
+    state_src = (root / "trade" / "infra" / "ops" / "crypto_dashboard_state.py").read_text()
+    fetch_src = (root / "trade" / "infra" / "ops" / "crypto_dashboard_fetch.py").read_text()
     assert "_MAINNET_TICKER_BASE =" in fetch_src
     assert "_MAINNET_TICKER_BASE =" not in state_src

@@ -1,7 +1,7 @@
 """Phase 5b — paired challenger A/B(paired_challenger) 단위 테스트."""
 from __future__ import annotations
 
-from engine.infra.policy.paired_challenger import analyze_paired_challenger
+from trade.infra.policy.paired_challenger import analyze_paired_challenger
 
 
 def _champ(symbol, ts, net, status="closed"):
