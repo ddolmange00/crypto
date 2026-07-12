@@ -18,7 +18,7 @@ from config.universe import (
 
 # ── get_24h_quote_volume (client 메서드, 야간 감사 후속) ─────────────────
 def test_client_get_24h_quote_volume_parses_and_caches():
-    from engine.observe.scanner.binance_live_client import BinanceLiveClient
+    from trade.observe.scanner.binance_live_client import BinanceLiveClient
     c = BinanceLiveClient()
     calls = {"n": 0}
 
@@ -34,7 +34,7 @@ def test_client_get_24h_quote_volume_parses_and_caches():
 
 
 def test_client_get_24h_quote_volume_none_and_bad():
-    from engine.observe.scanner.binance_live_client import BinanceLiveClient
+    from trade.observe.scanner.binance_live_client import BinanceLiveClient
     c = BinanceLiveClient()
     c._get = lambda path: None
     assert c.get_24h_quote_volume("X") is None          # _get None
@@ -46,7 +46,7 @@ def test_client_get_24h_quote_volume_none_and_bad():
 
 def test_fetch_24h_quote_volume_prefers_client_method():
     """미주입 시 build_universe 가 생성한 client 의 get_24h_quote_volume 를 탄다(직접 urllib 아님)."""
-    import engine.observe.scanner.universe_builder as ub
+    import trade.observe.scanner.universe_builder as ub
 
     class _FakeClient:
         def __init__(self):
@@ -110,7 +110,7 @@ def test_get_symbol_meta_unknown_returns_none():
 
 def test_build_universe_volume_filter_skips_low_volume(monkeypatch):
     """24h volume < threshold 면 결과에서 제외."""
-    from engine.observe.scanner import universe_builder as ub
+    from trade.observe.scanner import universe_builder as ub
 
     # 모든 호출에 대해 BTCUSDT 만 충분한 volume 반환
     def fake_volume(symbol: str, _client=None) -> Optional[float]:
@@ -132,7 +132,7 @@ def test_build_universe_volume_filter_skips_low_volume(monkeypatch):
 
 def test_build_universe_funding_filter_skips_extreme(monkeypatch):
     """|funding| > threshold 면 제외."""
-    from engine.observe.scanner import universe_builder as ub
+    from trade.observe.scanner import universe_builder as ub
 
     monkeypatch.setattr(ub, "fetch_24h_quote_volume", lambda *a, **k: 1e10)
 
@@ -156,7 +156,7 @@ def test_build_universe_funding_filter_skips_extreme(monkeypatch):
 
 def test_build_universe_volume_fetch_failure_skips_symbol(monkeypatch):
     """volume API 실패 → silent skip (해당 symbol 결과 제외)."""
-    from engine.observe.scanner import universe_builder as ub
+    from trade.observe.scanner import universe_builder as ub
 
     def fake_volume(symbol, _client=None):
         return None if symbol in ("ADAUSDT", "MATICUSDT") else 1e10
@@ -175,7 +175,7 @@ def test_build_universe_volume_fetch_failure_skips_symbol(monkeypatch):
 
 
 def test_build_universe_custom_tier(monkeypatch):
-    from engine.observe.scanner import universe_builder as ub
+    from trade.observe.scanner import universe_builder as ub
 
     monkeypatch.setattr(ub, "fetch_24h_quote_volume", lambda *a, **k: 1e10)
     monkeypatch.setattr(ub, "fetch_funding_rate", lambda *a, **k: 0.0001)
@@ -193,7 +193,7 @@ def test_build_universe_custom_tier(monkeypatch):
 
 def test_build_universe_percentile_mode_keeps_top_60_pct(monkeypatch):
     """percentile=40 → 상위 60% 통과. 10개 base 중 거래량 하위 4개 제외."""
-    from engine.observe.scanner import universe_builder as ub
+    from trade.observe.scanner import universe_builder as ub
 
     # default tier 10 종목 — 거래량 순으로 1e6, 2e6, ..., 10e6 부여
     order = list(__import__("config.universe", fromlist=["DEFAULT_UNIVERSE"]).DEFAULT_UNIVERSE)
@@ -220,7 +220,7 @@ def test_build_universe_percentile_mode_keeps_top_60_pct(monkeypatch):
 
 def test_build_universe_percentile_mode_default_off(monkeypatch):
     """mode 미지정 시 'absolute' (기존 동작) — 회귀 보호."""
-    from engine.observe.scanner import universe_builder as ub
+    from trade.observe.scanner import universe_builder as ub
 
     monkeypatch.delenv("CRYPTO_VOLUME_GATE_MODE", raising=False)
     monkeypatch.setattr(ub, "fetch_24h_quote_volume", lambda s, _client=None: 5e10)
@@ -237,7 +237,7 @@ def test_build_universe_percentile_mode_default_off(monkeypatch):
 
 def test_build_universe_percentile_no_data_skips_volume_filter(monkeypatch):
     """모든 volume fetch 실패 → percentile 미적용, funding 등 후속 필터만 적용."""
-    from engine.observe.scanner import universe_builder as ub
+    from trade.observe.scanner import universe_builder as ub
 
     monkeypatch.setattr(ub, "fetch_24h_quote_volume", lambda s, _client=None: None)
     monkeypatch.setattr(ub, "fetch_funding_rate", lambda *a, **k: 0.0001)
@@ -255,7 +255,7 @@ def test_build_universe_percentile_no_data_skips_volume_filter(monkeypatch):
 
 def test_build_universe_percentile_invalid_mode_falls_back(monkeypatch):
     """알 수 없는 mode → absolute fallback."""
-    from engine.observe.scanner import universe_builder as ub
+    from trade.observe.scanner import universe_builder as ub
 
     monkeypatch.setattr(ub, "fetch_24h_quote_volume", lambda s, _client=None: 5e10)
     monkeypatch.setattr(ub, "fetch_funding_rate", lambda *a, **k: 0.0001)
@@ -272,7 +272,7 @@ def test_build_universe_percentile_invalid_mode_falls_back(monkeypatch):
 
 def test_build_universe_funding_missing_passes_through(monkeypatch):
     """funding rate fetch 실패 시 해당 symbol 통과 (volume 통과 했으면)."""
-    from engine.observe.scanner import universe_builder as ub
+    from trade.observe.scanner import universe_builder as ub
 
     monkeypatch.setattr(ub, "fetch_24h_quote_volume", lambda *a, **k: 1e10)
     monkeypatch.setattr(ub, "fetch_funding_rate", lambda *a, **k: None)

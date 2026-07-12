@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from trade.observe.scanner.market_data import Candle, MarketSnapshot
 from engine.decide.signal.alt_gate import (
     AltGateResult,
     _classify_tier,
@@ -174,7 +174,7 @@ class TestHelpers:
         prev_close = candles[-2].close
         new_close = prev_close * 1.005  # +0.5%
         last = candles[-1]
-        from engine.observe.scanner.market_data import Candle as _C
+        from trade.observe.scanner.market_data import Candle as _C
         candles[-1] = _C(last.timestamp, last.open, last.high, last.low, new_close, last.volume)
         snap = MarketSnapshot(
             symbol="BTCUSDT",
@@ -219,7 +219,7 @@ class TestEvaluateAltGate:
         btc_candles = _make_candles(base=_BASE)
         prev_close = btc_candles[-2].close
         new_close = prev_close * 1.005
-        from engine.observe.scanner.market_data import Candle as _C
+        from trade.observe.scanner.market_data import Candle as _C
         last = btc_candles[-1]
         btc_candles[-1] = _C(last.timestamp, last.open, last.high, last.low, new_close, last.volume)
         btc_snap = MarketSnapshot(
@@ -244,7 +244,7 @@ class TestEvaluateAltGate:
         btc_candles = _make_candles(base=_BASE)
         prev_close = btc_candles[-2].close
         new_close = prev_close * 0.995  # -0.5%
-        from engine.observe.scanner.market_data import Candle as _C
+        from trade.observe.scanner.market_data import Candle as _C
         last = btc_candles[-1]
         btc_candles[-1] = _C(last.timestamp, last.open, last.high, last.low, new_close, last.volume)
         btc_snap = MarketSnapshot(
@@ -267,7 +267,7 @@ class TestEvaluateAltGate:
         btc_candles = _make_candles(base=_BASE)
         prev_close = btc_candles[-2].close
         new_close = prev_close * 0.995
-        from engine.observe.scanner.market_data import Candle as _C
+        from trade.observe.scanner.market_data import Candle as _C
         last = btc_candles[-1]
         btc_candles[-1] = _C(last.timestamp, last.open, last.high, last.low, new_close, last.volume)
         btc_snap = MarketSnapshot(

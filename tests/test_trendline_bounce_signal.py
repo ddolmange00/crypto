@@ -13,7 +13,7 @@ from __future__ import annotations
 import math
 from datetime import datetime, timedelta, timezone
 
-from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from trade.observe.scanner.market_data import Candle, MarketSnapshot
 from trade.strategy.engines import trendline_bounce_signal as tbs
 from trade.strategy.engines.trendline_bounce_signal import TrendlineBounceSignalEngine
 from trade.levels.sources.trendline import Trendline

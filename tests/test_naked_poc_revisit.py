@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
-from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from trade.observe.scanner.market_data import Candle, MarketSnapshot
 from trade.strategy.engines.naked_poc_revisit_signal import NakedPOCRevisitEngine, is_enabled
 
 _N = datetime(2026, 1, 1, tzinfo=timezone.utc)

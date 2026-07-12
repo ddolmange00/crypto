@@ -57,7 +57,7 @@ def test_boost_monotone_in_orthogonal_count():
 def test_newly_mapped_engines_orthogonal():
     """Codex S2 보완: FundingFlow/LiquidityGap/FearGreedExtreme/Tier1LiquidationReentry 가 price default
     아닌 직교 그룹(positioning/flow/positioning/liquidation)으로 매핑 — under-reward 해소."""
-    from engine.observe.analysis.cross_engine_confluence import _group_of
+    from trade.observe.analysis.cross_engine_confluence import _group_of
     assert _group_of("FundingFlow") == "positioning"
     assert _group_of("LiquidityGap") == "flow"
     assert _group_of("FearGreedExtreme") == "positioning"

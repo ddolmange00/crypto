@@ -138,7 +138,7 @@ def test_regime_alignment_label_based_not_conf_scaled():
 def test_counter_phase_sets_match_trend_phase_base_bias():
     """drift 가드: counter 셋 ≡ trend_phase._PHASE_BASE_BIAS 의 |base|≥0.3 부호 분할(SSOT 대조)."""
     from trade.strategy.strategies import _LONG_COUNTER_PHASES, _SHORT_COUNTER_PHASES
-    from engine.observe.regime.trend_phase import _PHASE_BASE_BIAS
+    from trade.observe.regime.trend_phase import _PHASE_BASE_BIAS
     assert _LONG_COUNTER_PHASES == frozenset(
         p for p, b in _PHASE_BASE_BIAS.items() if b <= -0.3)
     assert _SHORT_COUNTER_PHASES == frozenset(

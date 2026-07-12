@@ -46,7 +46,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from engine.decide.thesis.thesis_type import ThesisType, resolve_thesis_type
-from engine.observe.analysis.effective_breadth import n_eff_from_corr
+from trade.observe.analysis.effective_breadth import n_eff_from_corr
 
 # ── 6 품질 차원 (설계 §3.2 — 가중 = 상대 정보량 prior, forward-IC 보정 대상) ──────────────
 # 합 100. geometry 최저(folklore≠수익, Lo 2000). HTF 최고(상위TF 정렬 = 최강 확인조건).

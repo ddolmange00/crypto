@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import List, Tuple
 
-from engine.observe.analysis.relative_strength import (
+from trade.observe.analysis.relative_strength import (
     compute_relative_strength,
     compute_sector_strength,
     symbol_sector_strength,

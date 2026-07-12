@@ -9,8 +9,8 @@ import math
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
-from engine.observe.scanner.binance_live_client import BinanceLiveClient
-from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from trade.observe.scanner.binance_live_client import BinanceLiveClient
+from trade.observe.scanner.market_data import Candle, MarketSnapshot
 from trade.strategy.engines.basis_extreme_fade_signal import BasisExtremeFadeEngine, is_enabled
 
 _N = datetime(2026, 1, 1, tzinfo=timezone.utc)

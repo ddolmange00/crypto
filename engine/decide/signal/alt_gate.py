@@ -21,7 +21,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from engine.observe.scanner.market_data import MarketSnapshot
+from trade.observe.scanner.market_data import MarketSnapshot
 from trade.strategy.engines.trend_pullback import TradeSignal
 from engine.decide.signal.alt_specific.btc_alignment import get_btc_direction
 from engine.decide.signal.alt_specific.sector_map import get_sector

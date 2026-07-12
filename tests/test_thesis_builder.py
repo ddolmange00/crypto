@@ -227,7 +227,7 @@ def _snap_for_recompute():
 
 
 def test_recompute_real_up_chop_returns_block(monkeypatch):
-    import engine.observe.regime.regime_cell as rcell
+    import trade.observe.regime.regime_cell as rcell
     monkeypatch.setattr(rcell, "classify_regime_cell", lambda snap: ("up_chop", "mock"))
     from engine.decide.thesis.thesis_builder import _recompute_momentum_verdict
     out = _recompute_momentum_verdict(_snap_for_recompute())
@@ -236,7 +236,7 @@ def test_recompute_real_up_chop_returns_block(monkeypatch):
 
 def test_recompute_unknown_cell_returns_none(monkeypatch):
     """unknown-sentinel: cell='unknown' → label None 정규화 → 전입력 미상 → None(거짓 verdict 누수 차단)."""
-    import engine.observe.regime.regime_cell as rcell
+    import trade.observe.regime.regime_cell as rcell
     monkeypatch.setattr(rcell, "classify_regime_cell", lambda snap: ("unknown", "insufficient"))
     from engine.decide.thesis.thesis_builder import _recompute_momentum_verdict
     snap = SimpleNamespace(candles_1h=(), candles_4h=(), candles_15m=(),
@@ -247,7 +247,7 @@ def test_recompute_unknown_cell_returns_none(monkeypatch):
 def test_d3_real_recompute_records_verdict_no_veto(monkeypatch):
     """[방향 재설계 site3] 실제 _recompute(cell=up_chop)로 regime_verdict_fire='block' 기록되나 veto 안 함.
     추세추종 counter-trend(4h 반대)도 발화 — regime 은 방향 막지 않음(도리#1). regime_verdict_fire=journal."""
-    import engine.observe.regime.regime_cell as rcell
+    import trade.observe.regime.regime_cell as rcell
     monkeypatch.setattr(rcell, "classify_regime_cell", lambda snap: ("up_chop", "mock"))
     snap = SimpleNamespace(candles_1h=(), candles_4h=_bearish_4h(), candles_15m=(),
                            funding_rate=0.0, open_interest_change_pct=0.0)
@@ -258,7 +258,7 @@ def test_d3_real_recompute_records_verdict_no_veto(monkeypatch):
 
 def test_d3_real_recompute_reversal_exempt(monkeypatch):
     """G2: 실제 up_chop block 이어도 reversal 엔진(_TREND_FOLLOWING 밖)은 면제(반등보존)."""
-    import engine.observe.regime.regime_cell as rcell
+    import trade.observe.regime.regime_cell as rcell
     monkeypatch.setattr(rcell, "classify_regime_cell", lambda snap: ("up_chop", "mock"))
     th, reasons = build_thesis(_rec(engine="SupportDipLong"), "leg1", mark=100.0,
                                snapshot=_snap_for_recompute())

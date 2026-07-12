@@ -16,8 +16,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from engine.observe.scanner import binance_live_client as blc
-from engine.observe.scanner.binance_live_client import BinanceLiveClient
+from trade.observe.scanner import binance_live_client as blc
+from trade.observe.scanner.binance_live_client import BinanceLiveClient
 
 
 class _FakeResp:

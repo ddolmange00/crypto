@@ -17,7 +17,7 @@ from typing import List, Optional
 
 import pytest
 
-from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from trade.observe.scanner.market_data import Candle, MarketSnapshot
 from engine.decide.signal.alt_gate import (
     _compute_obi,
     _compute_recent_quote_volume,

@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine.observe.scanner.binance_live_client import BinanceLiveClient, _INTERVAL_MINUTES  # noqa: E402
+from trade.observe.scanner.binance_live_client import BinanceLiveClient, _INTERVAL_MINUTES  # noqa: E402
 from trade.levels.sources.key import analyze_key_levels  # noqa: E402
 
 KST = timezone(timedelta(hours=9))

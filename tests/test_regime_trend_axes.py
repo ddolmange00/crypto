@@ -5,7 +5,7 @@ Kaufman Efficiency Ratio + Lo-MacKinlay Variance Ratio 순수함수 + classify_t
 """
 from __future__ import annotations
 
-from engine.observe.regime.regime_classifier import (
+from trade.observe.regime.regime_classifier import (
     classify_trend_range,
     efficiency_ratio,
     variance_ratio,

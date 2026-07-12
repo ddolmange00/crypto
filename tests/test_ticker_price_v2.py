@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from engine.observe.scanner.binance_live_client import BinanceLiveClient
+from trade.observe.scanner.binance_live_client import BinanceLiveClient
 
 
 def _client_capturing(path_box: List[str], ret) -> BinanceLiveClient:

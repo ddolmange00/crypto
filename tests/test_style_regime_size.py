@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import engine.observe.regime.regime_cell as rc
+import trade.observe.regime.regime_cell as rc
 from trade.execute.style_regime_size import style_regime_size_factor
 
 

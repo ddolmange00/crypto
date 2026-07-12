@@ -11,8 +11,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from engine.observe.analysis import rvol_tod_provider as P
-from engine.observe.scanner.market_data import Candle
+from trade.observe.analysis import rvol_tod_provider as P
+from trade.observe.scanner.market_data import Candle
 
 _THU = datetime(2026, 1, 15, 14, 0, tzinfo=timezone.utc)   # 목요일 14:00 = weekday
 _SAT = datetime(2026, 1, 17, 14, 0, tzinfo=timezone.utc)   # 토요일 14:00 = weekend

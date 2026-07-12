@@ -118,7 +118,7 @@ def _rvol_bucket(rvol_15m: Optional[float]) -> str:
     # 라벨 low/mid/high/?) 위임. 자체 1.0/2.0·lo/hi 버킷이 regime cohort(§Part2 net-R)와 달라
     # cross-cohort 비교를 오염(S2)시키던 것 제거. **advisory/record-only** 라 결정 무영향 —
     # mistake_id 그룹핑 키만 재라벨/재경계(rebuild: update_mistake_ledger.py --rebuild 로 재유도).
-    from engine.observe.regime.regime_classifier import rvol_bucket
+    from trade.observe.regime.regime_classifier import rvol_bucket
     return rvol_bucket(rvol_15m)
 
 

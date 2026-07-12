@@ -225,12 +225,12 @@ def handle_stats(_msg: dict) -> str:
 
 def handle_bias(_msg: dict) -> str:
     try:
-        from engine.observe.analysis.daily_bias_report import generate_daily_bias
-        from engine.observe.scanner.binance_live_client import BinanceLiveClient
-        from engine.observe.scanner.us_market_client import USMarketClient
-        from engine.observe.scanner.event_calendar_client import EventCalendarClient
-        from engine.observe.scanner.earnings_calendar_client import EarningsCalendarClient
-        from engine.observe.scanner.social_monitor_client import SocialMonitorClient
+        from trade.observe.analysis.daily_bias_report import generate_daily_bias
+        from trade.observe.scanner.binance_live_client import BinanceLiveClient
+        from trade.observe.scanner.us_market_client import USMarketClient
+        from trade.observe.scanner.event_calendar_client import EventCalendarClient
+        from trade.observe.scanner.earnings_calendar_client import EarningsCalendarClient
+        from trade.observe.scanner.social_monitor_client import SocialMonitorClient
 
         us = USMarketClient().get_live_snapshot()
         macro = EventCalendarClient().get_macro_events()

@@ -5,7 +5,7 @@
 """
 import types
 
-from engine.observe.analysis.entry_quality import compute_expected_net_r
+from trade.observe.analysis.entry_quality import compute_expected_net_r
 
 
 def _zm(support_hi=None, support_density=2, resist_lo=None, resist_density=2):

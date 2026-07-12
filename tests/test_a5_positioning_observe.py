@@ -78,7 +78,7 @@ def test_would_fade_short_logged(caplog):
 def test_cvd_observe_records_baseline(monkeypatch):
     # A2: _observe_cvd 가 spot-perp 괴리를 cvd baseline 에 누적.
     from unittest.mock import MagicMock
-    import engine.observe.scanner.taker_flow_client as tfc
+    import trade.observe.scanner.taker_flow_client as tfc
     from trade.observe.analysis.divergence_baseline import get_cvd_provider
     from trade.learn.a5_positioning_observe import _observe_cvd
     client = MagicMock()

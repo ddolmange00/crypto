@@ -30,11 +30,11 @@ def test_simulate_dwell_same_label_not_flip():
 def test_analyze_parses_and_simulates(tmp_path):
     log = tmp_path / "bot.log"
     log.write_text(
-        "2026-01-01 00:00:00 [INFO] engine.macro_regime_provider: macro_regime_transition "
+        "2026-01-01 00:00:00 [INFO] trade.observe.macro_regime_provider: macro_regime_transition "
         "from=INIT to=ON raw=ON hyst=0m reasons=-\n"
-        "2026-01-01 00:05:00 [INFO] engine.macro_regime_provider: macro_regime_transition "
+        "2026-01-01 00:05:00 [INFO] trade.observe.macro_regime_provider: macro_regime_transition "
         "from=ON to=OFF raw=OFF hyst=0m reasons=vix\n"
-        "2026-01-01 00:10:00 [INFO] engine.macro_regime_provider: macro_regime_transition "
+        "2026-01-01 00:10:00 [INFO] trade.observe.macro_regime_provider: macro_regime_transition "
         "from=OFF to=ON raw=ON hyst=0m reasons=-\n")
     res = az.analyze([str(log)])
     assert res["raw_flips"] == 2                      # seed(INIT) 제외, 2변경

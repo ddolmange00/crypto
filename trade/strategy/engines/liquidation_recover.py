@@ -29,9 +29,9 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from engine.observe.analysis.confluence import analyze_snapshot
+from trade.observe.analysis.confluence import analyze_snapshot
 from trade.observe.analysis.volatility import apply_sltp_multiplier
-from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from trade.observe.scanner.market_data import Candle, MarketSnapshot
 from trade.observe.analysis.technical import wilder_atr
 from trade.strategy.engines.trend_pullback import TradeSignal
 

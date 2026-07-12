@@ -13,7 +13,7 @@ import sys
 from typing import TYPE_CHECKING, Optional, Protocol, runtime_checkable
 
 if TYPE_CHECKING:  # pragma: no cover — 타입 전용
-    from engine.observe.scanner.market_data import MarketSnapshot
+    from trade.observe.scanner.market_data import MarketSnapshot
     from trade.strategy.engines.trend_pullback import TradeSignal
 
 

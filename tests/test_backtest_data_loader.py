@@ -27,7 +27,7 @@ def test_drop_forming_tail_removes_unclosed_last_bar():
     """
     import time as _time
     from datetime import datetime, timezone
-    from engine.observe.scanner.market_data import Candle
+    from trade.observe.scanner.market_data import Candle
 
     now_ms = int(_time.time() * 1000)
     interval = "1h"

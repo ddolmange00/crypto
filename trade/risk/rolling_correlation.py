@@ -75,7 +75,7 @@ def update_closes(symbol: str, candles_1d: Iterable) -> None:
     """Push the latest daily closes for ``symbol`` into the cache.
 
     ``candles_1d`` is any iterable of objects exposing a ``close`` float
-    attribute (matches :class:`engine.observe.scanner.market_data.Candle`).
+    attribute (matches :class:`trade.observe.scanner.market_data.Candle`).
     """
     sym = _norm(symbol)
     if not sym:

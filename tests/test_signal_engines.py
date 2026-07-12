@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
-from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from trade.observe.scanner.market_data import Candle, MarketSnapshot
 from trade.observe.analysis.technical import ema_series
 from trade.strategy.engines.trend_pullback import TrendPullbackSignalEngine
 from trade.strategy.engines.breakdown_signal import BreakdownSignalEngine

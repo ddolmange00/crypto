@@ -49,7 +49,7 @@ def test_engine_returns_none_for_insufficient_candles():
 
 def _mom_geometry_setup(atr_range: float):
     from datetime import datetime, timezone, timedelta
-    from engine.observe.scanner.market_data import Candle, MarketSnapshot
+    from trade.observe.scanner.market_data import Candle, MarketSnapshot
     now = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
 
     def C(ts, o, h, l, c, v):

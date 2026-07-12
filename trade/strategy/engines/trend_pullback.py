@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
-from engine.observe.analysis.confluence import analyze_snapshot
+from trade.observe.analysis.confluence import analyze_snapshot
 from trade.observe.analysis.divergence import (
     DIV_BULLISH_HIDDEN,
     DIV_BULLISH_REGULAR,
@@ -18,7 +18,7 @@ from trade.observe.analysis.technical import ema_series, rsi as calc_rsi, wilder
 from trade.entry.threshold_resolver import resolve as _resolve_th
 from trade.observe.analysis.volatility import apply_sltp_multiplier
 from trade.observe.analysis.volume_analysis import analyze_volume
-from engine.observe.scanner.market_data import MarketSnapshot
+from trade.observe.scanner.market_data import MarketSnapshot
 
 
 # 최소 SCALP TP 비율: 왕복 수수료(0.04%×2) × 3배 = 0.24% + 여유 → 0.3%

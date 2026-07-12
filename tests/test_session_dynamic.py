@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-import engine.observe.analysis.session_risk_schedule as S
+import trade.observe.analysis.session_risk_schedule as S
 
 _MON = lambda h, m=0: datetime(2026, 1, 5, h, m, tzinfo=timezone.utc)   # 월요일(weekday)
 _ASIA = _MON(10)        # 10:00 UTC → asia (CAUTIOUS, liq 40)
@@ -158,7 +158,7 @@ def test_regime_provider_failure_falls_back_neutral(monkeypatch):
     _enable(monkeypatch, enforce=True)
     def _boom():
         raise RuntimeError("provider down")
-    monkeypatch.setattr("engine.macro_regime_provider.get_macro_regime", _boom)
+    monkeypatch.setattr("trade.observe.macro_regime_provider.get_macro_regime", _boom)
     c = S.get_session_context(_US, btc_rvol_ratio=1.0)   # regime=None → 내부 조회 → 실패 → NEUTRAL
     assert c.entry_permission == "ALLOWED" and c.regime == "NEUTRAL"
 
@@ -192,7 +192,7 @@ def test_internal_regime_resolution(monkeypatch):
     _enable(monkeypatch, enforce=True)
     class _Snap:
         risk_regime = "OFF"
-    monkeypatch.setattr("engine.macro_regime_provider.get_macro_regime", lambda *a, **k: _Snap())
+    monkeypatch.setattr("trade.observe.macro_regime_provider.get_macro_regime", lambda *a, **k: _Snap())
     c = S.get_session_context(_US, btc_rvol_ratio=1.0)   # regime=None → 내부 조회 = OFF
     assert c.entry_permission == "CAUTIOUS" and c.regime == "OFF"
 
@@ -211,7 +211,7 @@ def test_resolve_events_on_detects_fomc(monkeypatch):
     _enable(monkeypatch, enforce=True)
     monkeypatch.setenv("CRYPTO_SESSION_EVENT_RESOLVE_ENABLED", "1")
     # _ALL_FOMC 의 실제 날짜 사용 (2026-01-28 = FOMC).
-    from engine.observe.scanner.event_calendar_client import _ALL_FOMC
+    from trade.observe.scanner.event_calendar_client import _ALL_FOMC
     assert "2026-01-28" in _ALL_FOMC, "테스트 전제: 2026-01-28 ∈ _ALL_FOMC"
     fomc_date = datetime(2026, 1, 28, 19, 0, tzinfo=timezone.utc)
     c = S.get_session_context(fomc_date, regime="NEUTRAL", resolve_events=True)

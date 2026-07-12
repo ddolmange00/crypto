@@ -20,7 +20,7 @@ from __future__ import annotations
 import os
 from typing import Optional
 
-from engine.observe.analysis.confluence import analyze_snapshot
+from trade.observe.analysis.confluence import analyze_snapshot
 from trade.observe.analysis.divergence import (
     DIV_BEARISH_HIDDEN,
     DIV_BEARISH_REGULAR,
@@ -31,7 +31,7 @@ from trade.observe.analysis.reversal_candle import eval_short_setup_quality
 from trade.observe.analysis.technical import ema_series, rsi as calc_rsi, wilder_atr
 from trade.observe.analysis.volatility import apply_sltp_multiplier
 from trade.observe.analysis.volume_analysis import analyze_volume
-from engine.observe.scanner.market_data import MarketSnapshot
+from trade.observe.scanner.market_data import MarketSnapshot
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 

@@ -107,7 +107,7 @@ def cvd_values(
 
     # WS 경로: cvd_accumulator에서 cumulative CVD 조회 (forming bucket 제외)
     try:
-        from engine.observe.scanner.cvd_accumulator import get_global_accumulator
+        from trade.observe.scanner.cvd_accumulator import get_global_accumulator
         acc = get_global_accumulator()
         ws_cumulative = acc.get_cumulative_cvd(
             symbol=symbol,

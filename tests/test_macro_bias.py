@@ -1,4 +1,4 @@
-"""Unit tests for engine.macro_bias.compute_macro_bias."""
+"""Unit tests for trade.observe.macro_bias.compute_macro_bias."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from typing import Optional
 
 import pytest
 
-from engine.macro_bias import _FredClient, compute_macro_bias
+from trade.observe.macro_bias import _FredClient, compute_macro_bias
 
 
 class _FakeFred:
@@ -46,7 +46,7 @@ def test_risk_regime_on_when_spx_up_and_vix_low(monkeypatch):
     # deribit skew 는 compute_macro_bias 내부 live 호출 → fearful 시장(skew>15)이면 ON→NEUTRAL
     # 강등되어 flaky. test 는 indices/fred 만 통제하므로 skew 도 None 으로 고정(deterministic).
     monkeypatch.setattr(
-        "engine.observe.scanner.deribit_skew_client.DeribitSkewClient.get_skew",
+        "trade.observe.scanner.deribit_skew_client.DeribitSkewClient.get_skew",
         lambda self, sym: None,
     )
     fred = _FakeFred(pct=0.0)

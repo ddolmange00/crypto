@@ -2,7 +2,7 @@
 
 IMP-362: regime 산출이 macro_regime_provider SSOT 로 통합되어, selector 는
 그 provider 를 위임 소비한다. 따라서 mock 은 provider 가 호출하는
-engine.macro_bias.compute_macro_bias 를 patch 한다(selector 자체는 더 이상
+trade.observe.macro_bias.compute_macro_bias 를 patch 한다(selector 자체는 더 이상
 compute_macro_bias 를 직접 참조하지 않음).
 """
 from __future__ import annotations
@@ -34,7 +34,7 @@ class TestDisabled:
     def test_disabled_returns_base_preset(self, monkeypatch):
         monkeypatch.setenv("CRYPTO_REGIME_SWITCHING_ENABLED", "0")
         sel = _make_selector()
-        with patch("engine.macro_bias.compute_macro_bias",
+        with patch("trade.observe.macro_bias.compute_macro_bias",
                    return_value=_mock_macro("OFF")):
             result = sel.get_preset("BTCUSDT", "TRIPLE_CROWN")
         assert result == "TRIPLE_CROWN"
@@ -47,7 +47,7 @@ class TestOnNeutralRegime:
     def test_on_regime_keeps_base_preset(self, monkeypatch):
         monkeypatch.setenv("CRYPTO_REGIME_SWITCHING_ENABLED", "1")
         sel = _make_selector()
-        with patch("engine.macro_bias.compute_macro_bias",
+        with patch("trade.observe.macro_bias.compute_macro_bias",
                    return_value=_mock_macro("ON")):
             result = sel.get_preset("BTCUSDT", "TRIPLE_CROWN")
         assert result == "TRIPLE_CROWN"
@@ -55,7 +55,7 @@ class TestOnNeutralRegime:
     def test_neutral_regime_keeps_base_preset(self, monkeypatch):
         monkeypatch.setenv("CRYPTO_REGIME_SWITCHING_ENABLED", "1")
         sel = _make_selector()
-        with patch("engine.macro_bias.compute_macro_bias",
+        with patch("trade.observe.macro_bias.compute_macro_bias",
                    return_value=_mock_macro("NEUTRAL")):
             result = sel.get_preset("ETHUSDT", "ETH_CROWN")
         assert result == "ETH_CROWN"
@@ -70,7 +70,7 @@ class TestOffRegime:
         monkeypatch.setenv("CRYPTO_REGIME_SWITCHING_ENABLED", "1")
         monkeypatch.setenv("CRYPTO_REGIME_OFF_PRESET", "CORE")
         sel = _make_selector()
-        with patch("engine.macro_bias.compute_macro_bias",
+        with patch("trade.observe.macro_bias.compute_macro_bias",
                    return_value=_mock_macro("OFF")):
             result = sel.get_preset("BTCUSDT", "TRIPLE_CROWN")
         assert result == "CORE"
@@ -80,7 +80,7 @@ class TestOffRegime:
         monkeypatch.setenv("CRYPTO_REGIME_SWITCHING_ENABLED", "1")
         monkeypatch.setenv("CRYPTO_REGIME_OFF_PRESET", "TREND_HUNTER")
         sel = _make_selector()
-        with patch("engine.macro_bias.compute_macro_bias",
+        with patch("trade.observe.macro_bias.compute_macro_bias",
                    return_value=_mock_macro("OFF")):
             result = sel.get_preset("ETHUSDT", "ETH_CROWN")
         assert result == "TREND_HUNTER"
@@ -90,7 +90,7 @@ class TestOffRegime:
         monkeypatch.setenv("CRYPTO_REGIME_SWITCHING_ENABLED", "1")
         monkeypatch.setenv("CRYPTO_REGIME_OFF_PRESET", "CORE")
         sel = _make_selector()
-        with patch("engine.macro_bias.compute_macro_bias",
+        with patch("trade.observe.macro_bias.compute_macro_bias",
                    return_value=_mock_macro("OFF")):
             # base_preset이 이미 CORE → 전환 동작 없음, 그대로 반환
             result = sel.get_preset("BTCUSDT", "CORE")
@@ -112,7 +112,7 @@ class TestCache:
             call_count["n"] += 1
             return _mock_macro("NEUTRAL")
 
-        with patch("engine.macro_bias.compute_macro_bias", side_effect=_mock):
+        with patch("trade.observe.macro_bias.compute_macro_bias", side_effect=_mock):
             sel.get_preset("BTCUSDT", "TRIPLE_CROWN")
             sel.get_preset("ETHUSDT", "ETH_CROWN")
             sel.get_preset("SOLUSDT", "SOL_CROWN")
@@ -130,7 +130,7 @@ class TestCache:
             call_count["n"] += 1
             return _mock_macro("ON")
 
-        with patch("engine.macro_bias.compute_macro_bias", side_effect=_mock):
+        with patch("trade.observe.macro_bias.compute_macro_bias", side_effect=_mock):
             sel.get_preset("BTCUSDT", "TRIPLE_CROWN")
             sel.reset_cache()
             sel.get_preset("BTCUSDT", "TRIPLE_CROWN")
@@ -142,7 +142,7 @@ class TestCache:
         monkeypatch.setenv("CRYPTO_REGIME_SWITCHING_ENABLED", "1")
         sel = _make_selector()
 
-        with patch("engine.macro_bias.compute_macro_bias",
+        with patch("trade.observe.macro_bias.compute_macro_bias",
                    side_effect=RuntimeError("network error")):
             result = sel.get_preset("BTCUSDT", "TRIPLE_CROWN")
 
@@ -161,7 +161,7 @@ class TestCurrentRegime:
     def test_current_regime_after_fetch(self, monkeypatch):
         monkeypatch.setenv("CRYPTO_REGIME_SWITCHING_ENABLED", "1")
         sel = _make_selector()
-        with patch("engine.macro_bias.compute_macro_bias",
+        with patch("trade.observe.macro_bias.compute_macro_bias",
                    return_value=_mock_macro("OFF")):
             sel.get_preset("BTCUSDT", "TRIPLE_CROWN")
         assert sel.current_regime() == "OFF"
@@ -177,7 +177,7 @@ class TestModuleLevelFunction:
         monkeypatch.setenv("CRYPTO_REGIME_OFF_PRESET", "CORE")
         from engine.decide.signal import regime_preset_selector as rps
         rps._selector.reset_cache()
-        with patch("engine.macro_bias.compute_macro_bias",
+        with patch("trade.observe.macro_bias.compute_macro_bias",
                    return_value=_mock_macro("OFF")):
             result = get_regime_adjusted_preset("BTCUSDT", "TRIPLE_CROWN")
         assert result == "CORE"

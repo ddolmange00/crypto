@@ -3,8 +3,8 @@
 핀: precedence(STAND_DOWN>CAUTIOUS>NORMAL)·SSOT 범주(session/bias/event85/kill)·vol 보조 caution·
    score=verdict-capped liquidity rollup·fail-soft(None). observe=아무것도 막지 않음(순수 집계).
 """
-from engine.observe.analysis.event_hierarchy import STAND_DOWN_SEVERITY
-from engine.observe.analysis.tradeability import (
+from trade.observe.analysis.event_hierarchy import STAND_DOWN_SEVERITY
+from trade.observe.analysis.tradeability import (
     CAUTIOUS,
     NORMAL,
     STAND_DOWN,

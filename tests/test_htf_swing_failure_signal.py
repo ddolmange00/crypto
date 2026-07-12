@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
-from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from trade.observe.scanner.market_data import Candle, MarketSnapshot
 from trade.strategy.engines.htf_swing_failure_signal import HTFSwingFailureEngine
 
 _NOW = datetime(2026, 5, 17, 12, 0, 0, tzinfo=timezone.utc)

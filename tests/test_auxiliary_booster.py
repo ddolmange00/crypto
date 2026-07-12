@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from trade.observe.scanner.market_data import Candle, MarketSnapshot
 from engine.decide.signal.auxiliary_booster import compute_auxiliary_boost
 from trade.strategy.engines.trend_pullback import TradeSignal
 

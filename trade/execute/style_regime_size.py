@@ -55,7 +55,7 @@ def style_regime_size_factor(trade_style: Optional[str], snapshot: object) -> fl
         return 1.0
     style = normalize_style(trade_style)   # 미상(unknown/None) → None → 아래 두 분기 모두 미해당 → 1.0(no-op)
     try:
-        from engine.observe.regime.regime_cell import classify_regime_cell
+        from trade.observe.regime.regime_cell import classify_regime_cell
         cell, _reason = classify_regime_cell(snapshot)
     except Exception:  # noqa: BLE001 — 산출 실패는 모듈레이션 안 함(no-op, 사이즈 흐름 무영향)
         return 1.0

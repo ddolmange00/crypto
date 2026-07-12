@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from engine.observe.scanner.social_monitor_client import _parse_iso
+from trade.observe.scanner.social_monitor_client import _parse_iso
 
 
 def test_rfc2822_without_offset_is_aware():

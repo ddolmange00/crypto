@@ -20,7 +20,7 @@ from typing import List, TYPE_CHECKING
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from engine.observe.scanner.market_data import Candle
+    from trade.observe.scanner.market_data import Candle
 
 
 def detect_reversal_candles(candles: "List[Candle]", side: str = "long") -> List[str]:

@@ -23,7 +23,7 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from engine.observe.analysis.confluence import analyze_snapshot
+from trade.observe.analysis.confluence import analyze_snapshot
 from trade.observe.analysis.divergence import (
     DIV_BEARISH_REGULAR,
     DIV_BULLISH_REGULAR,
@@ -32,7 +32,7 @@ from trade.observe.analysis.divergence import (
 from trade.observe.analysis.elliott import detect_wave_pattern
 from trade.observe.analysis.indicators import adx, rsi_series
 from trade.observe.analysis.technical import ema_series, wilder_atr
-from engine.observe.scanner.market_data import MarketSnapshot
+from trade.observe.scanner.market_data import MarketSnapshot
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 logger = logging.getLogger(__name__)

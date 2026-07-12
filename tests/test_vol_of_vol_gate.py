@@ -63,7 +63,7 @@ class TestFreezeDecision:
 
 class TestSnapshotField:
     def test_snapshot_carries_vol_of_vol(self):
-        from engine.observe.scanner.market_data import MarketSnapshot
+        from trade.observe.scanner.market_data import MarketSnapshot
         snap = MarketSnapshot(symbol="BTCUSDT", mark_price=1.0, funding_rate=0.0,
                               candles_15m=[], candles_1h=[])
         assert snap.vol_of_vol_high is False  # default

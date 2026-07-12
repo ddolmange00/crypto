@@ -28,7 +28,7 @@ import re
 from collections import Counter
 from datetime import datetime
 
-# 2026-06-11 10:00:00 [INFO] engine.macro_regime_provider: macro_regime_transition from=ON to=OFF raw=OFF hyst=0m reasons=...
+# 2026-06-11 10:00:00 [INFO] trade.observe.macro_regime_provider: macro_regime_transition from=ON to=OFF raw=OFF hyst=0m reasons=...
 _PAT = re.compile(
     r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}).*?macro_regime_transition "
     r"from=(\S+) to=(\S+) raw=(\S+) hyst=(\d+)m"

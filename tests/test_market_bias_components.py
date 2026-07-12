@@ -1,6 +1,6 @@
-from engine.observe.analysis.confluence import MAX_ORDERBOOK_SCORE_IMPACT
-from engine.observe.analysis.events import score_crypto_event_risk
-from engine.observe.analysis.market_bias import evaluate_market_bias
+from trade.observe.analysis.confluence import MAX_ORDERBOOK_SCORE_IMPACT
+from trade.observe.analysis.events import score_crypto_event_risk
+from trade.observe.analysis.market_bias import evaluate_market_bias
 
 
 def test_market_bias_exposes_component_reports_and_scores():

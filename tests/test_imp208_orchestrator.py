@@ -105,7 +105,7 @@ def _llm_resp(action="ADD_PARTIAL", params=None, conf=0.75):
 # ── AB-0020 추세전환 배선 헬퍼 ────────────────────────────────────────────────
 
 from types import SimpleNamespace  # noqa: E402
-from engine.observe.scanner.market_data import Candle  # noqa: E402
+from trade.observe.scanner.market_data import Candle  # noqa: E402
 
 
 def _bear_reversal_candles():

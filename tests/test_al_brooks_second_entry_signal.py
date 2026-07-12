@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from trade.observe.scanner.market_data import Candle, MarketSnapshot
 from trade.strategy.engines.al_brooks_second_entry_signal import AlBrooksSecondEntryEngine
 from trade.strategy.engines.trend_pullback import TradeSignal
 

@@ -559,7 +559,7 @@ def _ws_kline_consumer() -> None:
                 entry_decision_log_enabled as _ws_ed_enabled,
                 log_entry_decision as _ws_ed_log,
             )
-            from engine.observe.regime.regime_cell import tag_regime as _ws_ed_tag
+            from trade.observe.regime.regime_cell import tag_regime as _ws_ed_tag
             _ws_ed = _ws_ed_build(signal, mtf_sigs, ws_snap, regime=_ws_ed_tag(ws_snap, symbol))
             _ws_did = getattr(_ws_ed, "decision_id", "")
             if _ws_did:
@@ -676,7 +676,7 @@ def route_fast_path_signal_to_scenario(signal: Any) -> bool:
             entry_decision_log_enabled as _fp_ed_enabled,
             log_entry_decision as _fp_ed_log,
         )
-        from engine.observe.regime.regime_cell import tag_regime as _fp_tag
+        from trade.observe.regime.regime_cell import tag_regime as _fp_tag
         _fp_ed = _fp_ed_build(signal, [signal], ws_snap, regime=_fp_tag(ws_snap, symbol))
         if _fp_ed_enabled():
             _fp_ed_log(_fp_ed)
@@ -1171,7 +1171,7 @@ def _pending_maker_lifecycle_loop(interval_seconds: int = 45) -> None:
                 with _last_snapshots_lock:
                     snap = _last_snapshots.get(sym) or _last_snapshots.get(str(sym).upper())
                 tp = getattr(snap, "trend_phase", None) if snap is not None else None
-                from engine.observe.regime.trend_phase import is_confirmed_counter_flip
+                from trade.observe.regime.trend_phase import is_confirmed_counter_flip
                 return is_confirmed_counter_flip(tp, leg_side)
 
             # F9-b: resting leg2(binance_virtual working maker) 를 현재 parent 상태 기준으로 재평가 —
@@ -1270,7 +1270,7 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
                 continue
 
             from trade.manage.position_monitor import PositionMonitor
-            from engine.observe.scanner.binance_live_client import BinanceLiveClient
+            from trade.observe.scanner.binance_live_client import BinanceLiveClient
             from datetime import datetime, timezone as _tz
 
             # 청산 전 포지션 목록 스냅샷 — SL/TP 집행 후 제거된 심볼 감지용
@@ -1466,7 +1466,7 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
             # position_monitor 가 포지션 side 와 결합해 would_thesis_exit 기록(실청산 X = observe).
             _mss_4h_by_symbol: Dict[str, str] = {}
             try:
-                from engine.observe.analysis.position_thesis import mss_4h_from_snapshot
+                from trade.observe.analysis.position_thesis import mss_4h_from_snapshot
                 for _snap in _monitor_snaps:
                     _mss = mss_4h_from_snapshot(_snap)
                     if _mss:
@@ -1715,7 +1715,7 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
             # IMP-049: FOMC/CPI 이벤트 전 포지션 자동 축소
             try:
                 from trade.risk.event_position_reducer import EventPositionReducer
-                from engine.observe.scanner.event_calendar_client import EventCalendarClient
+                from trade.observe.scanner.event_calendar_client import EventCalendarClient
                 from engine.execute.execution.event_reduce_executor import execute_position_reduce
                 # loop 1회 생성·재사용 — dedup(_reduced_events) 보존 (위 _event_reducer 주석 참조).
                 if _event_reducer is None:
@@ -1784,8 +1784,8 @@ def _safety_monitor_loop(
         "Safety monitor started (stablecoin=%ds, exchange=%ds)",
         stablecoin_interval_sec, exchange_interval_sec,
     )
-    from engine.observe.scanner.exchange_incident_monitor import ExchangeIncidentMonitor
-    from engine.observe.scanner.stablecoin_monitor import StablecoinMonitor
+    from trade.observe.scanner.exchange_incident_monitor import ExchangeIncidentMonitor
+    from trade.observe.scanner.stablecoin_monitor import StablecoinMonitor
 
     stable = StablecoinMonitor()
     exchange = ExchangeIncidentMonitor()
@@ -1854,12 +1854,12 @@ def _morning_bias_loop(bot_ref_getter) -> None:
         now = datetime.now(timezone.utc)
         if now.hour == _bias_hour and now.minute == _bias_minute and now.date() != last_sent_date:
             try:
-                from engine.observe.analysis.daily_bias_report import generate_daily_bias
-                from engine.observe.scanner.binance_live_client import BinanceLiveClient
-                from engine.observe.scanner.us_market_client import USMarketClient
-                from engine.observe.scanner.event_calendar_client import EventCalendarClient
-                from engine.observe.scanner.earnings_calendar_client import EarningsCalendarClient
-                from engine.observe.scanner.social_monitor_client import SocialMonitorClient
+                from trade.observe.analysis.daily_bias_report import generate_daily_bias
+                from trade.observe.scanner.binance_live_client import BinanceLiveClient
+                from trade.observe.scanner.us_market_client import USMarketClient
+                from trade.observe.scanner.event_calendar_client import EventCalendarClient
+                from trade.observe.scanner.earnings_calendar_client import EarningsCalendarClient
+                from trade.observe.scanner.social_monitor_client import SocialMonitorClient
 
                 us = USMarketClient().get_live_snapshot()
                 macro = EventCalendarClient().get_macro_events()

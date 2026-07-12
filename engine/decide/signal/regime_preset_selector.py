@@ -2,9 +2,9 @@
 
 risk_regime("ON"/"OFF"/"NEUTRAL")에 따라 활성 신호 엔진 프리셋을 동적으로 선택.
 
-IMP-362: regime 값은 ``engine.macro_regime_provider`` SSOT 에서 읽는다(이 모듈은
+IMP-362: regime 값은 ``trade.observe.macro_regime_provider`` SSOT 에서 읽는다(이 모듈은
 preset *정책*만 담당, regime 산출/캐시 X). regime 판별 임계(VIX/SPX/DXY 상수)의
-SSOT 는 ``engine.macro_bias`` 한 곳 — 여기 재기술하면 드리프트하므로 적지 않는다.
+SSOT 는 ``trade.observe.macro_bias`` 한 곳 — 여기 재기술하면 드리프트하므로 적지 않는다.
 
 정책
 ----
@@ -32,7 +32,7 @@ from typing import Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
-# IMP-362: regime 산출은 engine.macro_regime_provider 단일 SSOT 가 책임진다.
+# IMP-362: regime 산출은 trade.observe.macro_regime_provider 단일 SSOT 가 책임진다.
 # 이 모듈은 더 이상 compute_macro_bias 를 직접 호출하지 않는다(과거 별도 캐시 = SSOT 침식).
 # preset 선택(정책)만 담당하고 regime 은 provider 에서 읽는다.
 
@@ -75,7 +75,7 @@ class RegimePresetSelector:
         TTL 캐시·compute·폴백은 provider 가 책임진다(과거 이 메서드의 자체 캐시 제거).
         """
         try:
-            from engine.macro_regime_provider import get_macro_regime
+            from trade.observe.macro_regime_provider import get_macro_regime
             snap = get_macro_regime()
             self._cached_regime = snap.risk_regime
             self._last_reasons = snap.reasons
@@ -168,7 +168,7 @@ class RegimePresetSelector:
         """캐시 강제 만료 (테스트용). IMP-362: provider SSOT 캐시도 함께 비운다."""
         self._cached_regime = None
         try:
-            from engine.macro_regime_provider import reset_cache as _provider_reset
+            from trade.observe.macro_regime_provider import reset_cache as _provider_reset
             _provider_reset()
         except Exception:  # noqa: BLE001
             pass

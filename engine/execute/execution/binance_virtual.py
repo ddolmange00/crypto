@@ -53,7 +53,7 @@ from trade.entry.trade_style_policy import coerce_to_valid_style
 # 이 _position_guard() 안에서 실행되면서 'lock 보유 중 import lock' 경로가 생겨 모듈 스코프로
 # 끌어올린다(첫 import file-load 가 임계구역 밖에서 1회 끝나게).
 from trade.execute.price_metrics import adverse_slippage_bps
-from engine.observe.scanner.binance_live_client import BinanceLiveClient
+from trade.observe.scanner.binance_live_client import BinanceLiveClient
 from engine.time_utils import now_kst
 
 

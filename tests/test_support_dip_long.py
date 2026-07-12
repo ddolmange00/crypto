@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 from trade.levels.sources.key import KeyLevel
-from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from trade.observe.scanner.market_data import Candle, MarketSnapshot
 from trade.strategy.engines.support_dip_long_signal import (
     SupportDipLongEngine,
     _nearest_strong_support,
@@ -209,7 +209,7 @@ def test_doji_only_reversal_fires_by_default_blocks_when_required(monkeypatch):
 
 # ── S2-(c) 반창고 수술: capitulation guard 2-state (bottoming 끝물 롱 재활성) ──────────────
 import dataclasses as _dc
-from engine.observe.regime.trend_phase import (
+from trade.observe.regime.trend_phase import (
     TrendPhaseState as _TPS,
     PHASE_BOTTOMING as _BOTTOM,
     PHASE_MARKDOWN_MID as _MDMID,

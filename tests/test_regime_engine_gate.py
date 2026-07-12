@@ -5,7 +5,7 @@ import math
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from engine.observe.scanner.market_data import Candle
+from trade.observe.scanner.market_data import Candle
 from trade.risk.regime_engine_gate import (
     _classify, evaluate_regime_fit, regime_engine_gate_enabled,
 )

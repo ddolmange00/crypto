@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from engine.observe.scanner.market_data import Candle, LiveMarketDataClient
+from trade.observe.scanner.market_data import Candle, LiveMarketDataClient
 
 _FORMING_VOL = 999.0  # 마지막(forming) 봉 마커
 

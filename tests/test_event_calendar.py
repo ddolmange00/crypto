@@ -1,4 +1,4 @@
-"""Unit tests for engine.event_calendar."""
+"""Unit tests for trade.observe.event_calendar."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from typing import Any, Dict, List
 
 import pytest
 
-from engine.event_calendar import (
+from trade.observe.event_calendar import (
     EventCalendar,
     entry_size_multiplier,
     should_block_entry,
@@ -92,8 +92,8 @@ def test_size_multiplier_only_for_high_volatility():
 
 def test_upcoming_events_includes_fomc_near_release():
     # Pick a fixed reference 2h before the first known 2026 FOMC date.
-    from engine.observe.scanner.event_calendar_client import _FOMC_DATES_2026
-    from engine.observe.analysis.session_risk_schedule import _is_us_dst
+    from trade.observe.scanner.event_calendar_client import _FOMC_DATES_2026
+    from trade.observe.analysis.session_risk_schedule import _is_us_dst
 
     date_str = _FOMC_DATES_2026[0]
     seed = datetime.fromisoformat(f"{date_str}T00:00:00+00:00")

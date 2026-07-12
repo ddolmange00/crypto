@@ -15,7 +15,7 @@ import types
 
 import pytest
 
-from engine.observe.analysis import engine_eligibility as ee
+from trade.observe.analysis import engine_eligibility as ee
 from engine.decide.signal import engine_profile as ep
 
 

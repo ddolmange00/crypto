@@ -5,7 +5,7 @@ trend_confidence 집계·htf_align·fail-soft 를 결정론적 합성 캔들로 
 """
 from types import SimpleNamespace
 
-from engine.observe.analysis.btc_multitf_state import build_btc_multitf_state, BtcMultiTFState
+from trade.observe.analysis.btc_multitf_state import build_btc_multitf_state, BtcMultiTFState
 
 
 def _candles(direction: str, n: int = 60):
@@ -91,7 +91,7 @@ def test_confidence_scale_env(monkeypatch):
 
 
 def test_pct_change_over_basic():
-    from engine.observe.analysis.btc_multitf_state import pct_change_over
+    from trade.observe.analysis.btc_multitf_state import pct_change_over
     from types import SimpleNamespace
     cs = [SimpleNamespace(close=100.0 + i) for i in range(25)]  # 100..124
     # lookback 20: (124 - 104)/104

@@ -20,7 +20,7 @@ import pytest
 
 from engine.infra.backtest import simulator as sim_mod
 from engine.infra.backtest.simulator import BacktestConfig, BacktestSimulator, _kst_date_key
-from engine.observe.scanner.market_data import Candle
+from trade.observe.scanner.market_data import Candle
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 

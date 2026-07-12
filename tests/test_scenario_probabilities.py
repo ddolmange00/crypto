@@ -2,7 +2,7 @@
 
 검증: study 실현율 기반 P(hold) + sweep qualifier + dominant 라벨 + neutral 미정 처리.
 """
-from engine.observe.analysis.scenario_probabilities import compute_zone_scenario_probabilities
+from trade.observe.analysis.scenario_probabilities import compute_zone_scenario_probabilities
 
 
 def test_orderly_dominant_a_hold():

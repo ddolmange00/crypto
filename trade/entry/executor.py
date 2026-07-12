@@ -432,7 +432,7 @@ class Executor:
         _grade_style = getattr(signal, "trade_style", None) or "scalp"
         # task #9 / IMP-237 (2/2): verdict→regime 매핑을 regime_policy SSOT 로 추출.
         # backtest simulator 가 동일 함수를 호출해 grade_min cutoff parity 확보.
-        from engine.observe.regime.regime_policy import regime_from_bias_verdict
+        from trade.observe.regime.regime_policy import regime_from_bias_verdict
         _grade_regime = regime_from_bias_verdict(
             getattr(bias, "verdict", None) if bias else None
         )
@@ -1150,7 +1150,7 @@ class Executor:
                 # 행동 무관 라벨 — 산출 실패해도 거래 기록 자체는 보존(명시적 "" 기록 생략).
                 _regime_cell = ""
                 try:
-                    from engine.observe.regime.regime_cell import tag_regime
+                    from trade.observe.regime.regime_cell import tag_regime
                     _rc = tag_regime(snapshot, signal.symbol) if snapshot is not None else None
                     _regime_cell = _rc or ""
                 except Exception as exc:  # noqa: BLE001
@@ -1247,7 +1247,7 @@ class Executor:
             _regime_cell = None
             if snapshot is not None:
                 try:
-                    from engine.observe.regime.regime_cell import classify_regime_cell
+                    from trade.observe.regime.regime_cell import classify_regime_cell
                     _cell, _ = classify_regime_cell(snapshot)
                     _regime_cell = _cell if _cell and _cell != "unknown" else None
                 except Exception:  # noqa: BLE001

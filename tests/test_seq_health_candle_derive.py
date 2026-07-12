@@ -8,7 +8,7 @@ These tests pin: (a) default (derive_from_candles=False) preserves the current
 N/A behavior exactly — no gate behavior change; (b) derive=True populates the axes.
 """
 from trade.entry.seq_quality import _derive_candle_inputs, compute_signal_health
-from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from trade.observe.scanner.market_data import Candle, MarketSnapshot
 
 
 def _candles(n=60, start=100.0, step=0.3, last_vol=1000.0, vol=1000.0):

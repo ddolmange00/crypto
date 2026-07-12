@@ -34,7 +34,7 @@ def is_ws_scalp_event_guard_enabled() -> bool:
 
 
 def _default_session_provider():
-    from engine.observe.analysis.session_risk_schedule import get_session_context
+    from trade.observe.analysis.session_risk_schedule import get_session_context
     return get_session_context()
 
 

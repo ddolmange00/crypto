@@ -82,7 +82,7 @@ def warmstart_positioning(symbols: Sequence[str], *, period: str = "5m",
 def warmstart_cvd(symbols: Sequence[str], *, interval: str = "15m", limit: int = 500,
                   lookback: int = 20, provider=None, taker_client=None) -> Dict[str, int]:
     """역사적 spot+perp taker 봉 → rolling 불균형 괴리 시계열 시드. 심볼별 건수 반환."""
-    from engine.observe.scanner.taker_flow_client import get_default_taker_client
+    from trade.observe.scanner.taker_flow_client import get_default_taker_client
     prov = provider or get_cvd_provider()
     client = taker_client or get_default_taker_client()
     seeded: Dict[str, int] = {}

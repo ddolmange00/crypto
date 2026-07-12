@@ -7,7 +7,7 @@ from typing import Callable, Iterable, List, Optional
 
 from config.settings import Settings
 from trade.learn.trade_journal import TradeJournal
-from engine.observe.scanner.market_data import MarketSnapshot
+from trade.observe.scanner.market_data import MarketSnapshot
 from trade.strategy.engines.trend_pullback import TradeSignal, TrendPullbackSignalEngine
 
 

@@ -10,12 +10,12 @@ from __future__ import annotations
 from typing import Optional
 
 from trade.risk.kill_switch import is_kill_active, get_kill_info, reset_kill
-from engine.observe.scanner.exchange_incident_monitor import (
+from trade.observe.scanner.exchange_incident_monitor import (
     ExchangeIncidentMonitor,
     HealthSample,
     _ping_url,
 )
-from engine.observe.scanner.stablecoin_monitor import StablecoinMonitor
+from trade.observe.scanner.stablecoin_monitor import StablecoinMonitor
 
 
 # ── Stablecoin Monitor ────────────────────────────────────────────────────
@@ -222,7 +222,7 @@ def test_ping_url_env_override(monkeypatch):
 
 def test_ping_url_paper_falls_back_mainnet(monkeypatch):
     """paper(오프라인=모니터 무의미) → mainnet 폴백(거동 보존)."""
-    from engine.observe.scanner.exchange_incident_monitor import _PING_URL_MAINNET
+    from trade.observe.scanner.exchange_incident_monitor import _PING_URL_MAINNET
     monkeypatch.delenv("CRYPTO_INCIDENT_PING_URL", raising=False)
     monkeypatch.setenv("BOT_MODE", "paper")
     assert _ping_url() == _PING_URL_MAINNET

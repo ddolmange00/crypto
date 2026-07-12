@@ -50,7 +50,7 @@ from trade.levels.targets import (
     compute_donchian_trail_short,
     resolve_tp_policy,
 )
-from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from trade.observe.scanner.market_data import Candle, MarketSnapshot
 # P4 Slice-1 (라이브 결정 spine parity): EV 게이트 + risk_engine 을 라이브와 동일 SSOT 로 재사용
 # (백테 낙관 편향 축소 — 두 게이트 모두 진입을 줄이는 방향만). rr=라이브 compute_rr, EV 판정=
 # is_negative_ev, p_win=setup_win_prior(engine_health 디스크 미read → 백테 재현성 보존).
@@ -1494,14 +1494,14 @@ class BacktestSimulator:
         _regime_btc_1d_ts: List[datetime] = []
         _fomc_releases: List[datetime] = []
         if config.dynamic_regime:
-            from engine.observe.analysis.daily_bias_report import generate_daily_bias as _gen_daily_bias
-            from engine.observe.regime.regime_policy import regime_from_bias_verdict as _regime_from_verdict
+            from trade.observe.analysis.daily_bias_report import generate_daily_bias as _gen_daily_bias
+            from trade.observe.regime.regime_policy import regime_from_bias_verdict as _regime_from_verdict
             # FOMC stand-down 윈도우(발표 4h 전~발표) → live §2 STAND_DOWN → off 재현.
             # _ALL_FOMC 하드코딩 재사용(새 데이터/네트워크 X). per-bar(장중) override.
             from engine.infra.backtest.fomc_schedule import build_fomc_releases, fomc_macro_events_at
             _fomc_releases = build_fomc_releases()
             try:
-                from engine.observe.scanner.us_market_client import USMarketClient
+                from trade.observe.scanner.us_market_client import USMarketClient
                 from engine.infra.backtest.us_indices_loader import USIndicesSeries
                 _sd = primary_candles[0].timestamp.date().isoformat()
                 _ed = (primary_candles[-1].timestamp.date() + timedelta(days=1)).isoformat()

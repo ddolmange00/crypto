@@ -22,7 +22,7 @@ from engine.infra.backtest.simulator import (
     _OpenPosition,
     _try_close_position,
 )
-from engine.observe.scanner.market_data import Candle
+from trade.observe.scanner.market_data import Candle
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 

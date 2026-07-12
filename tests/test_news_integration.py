@@ -16,7 +16,7 @@ from engine.learn.ai_native.schemas import (
 
 # ── ① news_feed TTL 캐시 ──────────────────────────────────────────────────────
 def test_news_feed_cache_hit_and_failsoft(monkeypatch):
-    import engine.observe.scanner.news_feed as nf
+    import trade.observe.scanner.news_feed as nf
     nf._news_cache.clear()
     calls = {"n": 0}
 
@@ -46,7 +46,7 @@ def test_news_feed_cache_hit_and_failsoft(monkeypatch):
 # ── ①b Finnhub 다중 키 rate-limit 폴백 로테이션 ──────────────────────────────
 def test_finnhub_key_rotation(monkeypatch):
     import importlib
-    import engine.observe.scanner.news_feed as nf
+    import trade.observe.scanner.news_feed as nf
     monkeypatch.setenv("FINNHUB_API_KEY", "primaryKEY")
     monkeypatch.setenv("FINNHUB_API_KEY_2", "backupKEY")
     monkeypatch.delenv("FINNHUB_API_KEYS", raising=False)
@@ -70,7 +70,7 @@ def test_finnhub_key_rotation(monkeypatch):
 
 # ── ② MarketSnapshot.news append-only default ─────────────────────────────────
 def test_market_snapshot_news_default():
-    from engine.observe.scanner.market_data import MarketSnapshot
+    from trade.observe.scanner.market_data import MarketSnapshot
     f = MarketSnapshot.__dataclass_fields__
     assert "news" in f and f["news"].default == ()
     # news_sentiment 은 여전히 None default (events.py 도먼트 게이트 유지)

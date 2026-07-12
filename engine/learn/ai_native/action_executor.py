@@ -683,7 +683,7 @@ class ActionExecutor:
             #   "무효화→추가 영구중단+컷"). mss_4h/closed_close 는 action_executor 스냅샷 부재라 None(구조-breach
             #   판정만; mark 기반). 무효화 시 position_monitor ⑤-S4 가 별도로 컷 — 여긴 그 사이 LLM add 누수 차단.
             try:
-                from engine.observe.analysis.position_thesis import invalidated_by_scenario
+                from trade.observe.analysis.position_thesis import invalidated_by_scenario
                 _inval, _inval_reasons = invalidated_by_scenario(
                     "long" if is_long else "short",
                     str(getattr(position, "scenario_type", "") or ""),

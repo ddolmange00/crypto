@@ -20,11 +20,11 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from engine.observe.analysis.confluence import analyze_snapshot
+from trade.observe.analysis.confluence import analyze_snapshot
 from trade.levels.sources.fib import detect_fib_levels
 from trade.observe.analysis.indicators import adx
 from trade.observe.analysis.technical import ema_series, wilder_atr
-from engine.observe.scanner.market_data import MarketSnapshot
+from trade.observe.scanner.market_data import MarketSnapshot
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 logger = logging.getLogger(__name__)

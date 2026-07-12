@@ -13,7 +13,7 @@ from unittest import mock
 import pytest
 
 from config.settings import Settings
-from engine.observe.scanner import universe_builder as ub
+from trade.observe.scanner import universe_builder as ub
 
 
 def test_universe_wire_in_replaces_symbols(monkeypatch):

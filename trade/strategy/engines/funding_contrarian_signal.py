@@ -24,10 +24,10 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from engine.observe.analysis.confluence import analyze_snapshot
+from trade.observe.analysis.confluence import analyze_snapshot
 from trade.observe.analysis.indicators import adx
 from trade.observe.analysis.technical import ema_series, rsi as calc_rsi, wilder_atr
-from engine.observe.scanner.market_data import MarketSnapshot
+from trade.observe.scanner.market_data import MarketSnapshot
 from trade.entry.threshold_resolver import (
     resolve as _resolve_th,
     funding_extreme_dynamic_enabled as _funding_dyn_on,

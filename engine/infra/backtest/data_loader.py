@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import List
 
-from engine.observe.scanner.market_data import Candle
+from trade.observe.scanner.market_data import Candle
 from config.settings import PROJECT_ROOT  # 경로 SSOT (DATA_LAYER_AUDIT §5-B): parents[3] → canonical
 
 logger = logging.getLogger(__name__)

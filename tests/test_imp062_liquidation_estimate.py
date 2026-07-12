@@ -17,7 +17,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from engine.observe.scanner.market_data import Candle, LiveMarketDataClient
+from trade.observe.scanner.market_data import Candle, LiveMarketDataClient
 
 
 _NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)

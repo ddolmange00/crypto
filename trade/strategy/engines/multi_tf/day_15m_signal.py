@@ -26,10 +26,10 @@ from __future__ import annotations
 import logging
 from typing import Optional, Sequence
 
-from engine.observe.analysis.confluence import analyze_snapshot
+from trade.observe.analysis.confluence import analyze_snapshot
 from trade.observe.analysis.technical import ema_series, wilder_atr
 from trade.observe.analysis.volatility import apply_sltp_multiplier
-from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from trade.observe.scanner.market_data import Candle, MarketSnapshot
 from trade.strategy.engines.multi_tf._common import (
     ALLOWED_SYMBOLS,
     env_flag,

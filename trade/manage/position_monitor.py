@@ -527,7 +527,7 @@ class PositionMonitor:
                     _scn_type = str(getattr(position, "scenario_type", "") or "")
                     _struct_inval = getattr(position, "structural_invalidation", None)
                     _cc = closed_close_by_symbol.get(symbol) if closed_close_by_symbol else None
-                    from engine.observe.analysis.position_thesis import invalidated_by_scenario as _inval_scn
+                    from trade.observe.analysis.position_thesis import invalidated_by_scenario as _inval_scn
                     _wte_raw, _wte_reasons = _inval_scn(
                         "long" if is_long else "short", _scn_type, mark, _struct_inval, _mss,
                         closed_close=_cc)

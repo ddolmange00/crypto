@@ -21,7 +21,7 @@ from trade.entry.executor import ExecutionReport
 from engine.infra.notify.telegram import TelegramNotifier
 from trade.learn.trade_journal import TradeJournal
 from trade.risk.risk_engine import RiskEngine
-from engine.observe.scanner.market_data import LiveMarketDataClient, StaticMarketDataClient
+from trade.observe.scanner.market_data import LiveMarketDataClient, StaticMarketDataClient
 from trade.strategy.engines.al_brooks_second_entry_signal import AlBrooksSecondEntryEngine
 from trade.strategy.engines.breakdown_signal import BreakdownSignalEngine
 from trade.strategy.engines.cvd_divergence_signal import CVDDivergenceSignalEngine
@@ -114,7 +114,7 @@ def run_daily_bias(
     use_live: bool = False,
     notifier: TelegramNotifier = None,
 ) -> Dict[str, Any]:
-    from engine.observe.analysis.daily_bias_report import generate_daily_bias
+    from trade.observe.analysis.daily_bias_report import generate_daily_bias
 
     us_indices = None
     macro_events = []
@@ -124,11 +124,11 @@ def run_daily_bias(
     btc_1d = []
 
     if use_live:
-        from engine.observe.scanner.us_market_client import USMarketClient
-        from engine.observe.scanner.event_calendar_client import EventCalendarClient
-        from engine.observe.scanner.earnings_calendar_client import EarningsCalendarClient
-        from engine.observe.scanner.social_monitor_client import SocialMonitorClient
-        from engine.observe.scanner.binance_live_client import BinanceLiveClient
+        from trade.observe.scanner.us_market_client import USMarketClient
+        from trade.observe.scanner.event_calendar_client import EventCalendarClient
+        from trade.observe.scanner.earnings_calendar_client import EarningsCalendarClient
+        from trade.observe.scanner.social_monitor_client import SocialMonitorClient
+        from trade.observe.scanner.binance_live_client import BinanceLiveClient
 
         us_indices = USMarketClient().get_live_snapshot()
         macro_events = EventCalendarClient().get_macro_events()
@@ -334,7 +334,7 @@ def main(argv: List[str] = None) -> int:
         if settings.universe_tier is not None:
             try:
                 from dataclasses import replace as _dc_replace
-                from engine.observe.scanner.universe_builder import build_universe
+                from trade.observe.scanner.universe_builder import build_universe
                 built = build_universe(
                     tier=settings.universe_tier,
                     custom_symbols=settings.custom_symbols,

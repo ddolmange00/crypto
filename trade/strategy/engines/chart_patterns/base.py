@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from trade.observe.analysis.technical import wilder_atr
-from engine.observe.scanner.market_data import MarketSnapshot
+from trade.observe.scanner.market_data import MarketSnapshot
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 # 측정목표(measured move) TP 비율 — 패턴 높이/깊이/pole_move 대비 TP1=60%, TP2=100% 투영.
@@ -74,7 +74,7 @@ class ChartPatternEngine:
 
         # confluence 방향 차단(다른 엔진과 동일 게이트)
         try:
-            from engine.observe.analysis.confluence import analyze_snapshot
+            from trade.observe.analysis.confluence import analyze_snapshot
             analysis = analyze_snapshot(snapshot)
         except Exception:  # noqa: BLE001 — confluence 실패 시 보수적으로 진입 보류
             return None

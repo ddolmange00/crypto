@@ -12,7 +12,7 @@
   - Tier 3 (slow):     kline_15m close.
   - asyncio.Queue 백프레셔 (queue full → drop policy / metrics).
 
-기존 `engine.observe.scanner.binance_ws_client.BinanceWSClient` 는 thread+cache 기반의
+기존 `trade.observe.scanner.binance_ws_client.BinanceWSClient` 는 thread+cache 기반의
 저지연 mark/aggTrade 캐시용으로 유지됩니다 (백워드 호환). 본 모듈은 새 이벤트 드리븐
 파이프라인을 위한 분리 인프라입니다.
 """

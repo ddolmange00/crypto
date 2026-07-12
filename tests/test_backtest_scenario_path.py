@@ -24,7 +24,7 @@ from engine.infra.backtest.simulator import (
     BacktestSimulator,
     _scenario_bar_transition,
 )
-from engine.observe.scanner.market_data import Candle
+from trade.observe.scanner.market_data import Candle
 from trade.strategy.engines.trend_pullback import TradeSignal
 from trade.strategy.scenario.types import (
     ABORT,

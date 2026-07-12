@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import types
 
-from engine.observe.regime.regime_classifier import (
+from trade.observe.regime.regime_classifier import (
     classify_momentum_verdict,
     funding_sign,
     oi_sign,
@@ -199,7 +199,7 @@ def test_wiring_enabled_records_keys(monkeypatch):
 def test_wiring_enabled_failsoft(monkeypatch):
     # classify_momentum_verdict 이 예외를 던져도 진입 ctx 산출은 무영향(키 미기록, 예외 흡수).
     monkeypatch.setenv("CRYPTO_REGIME_ENGINE_OBSERVE_ENABLED", "1")
-    import engine.observe.regime.regime_classifier as rc
+    import trade.observe.regime.regime_classifier as rc
 
     def _boom(**kwargs):
         raise RuntimeError("boom")
@@ -211,7 +211,7 @@ def test_wiring_enabled_failsoft(monkeypatch):
 
 
 # ── 슬라이스 E-2 — classify_trend_range (ADX+Hurst 형식적 trend-vs-range 축) ──────────────────
-from engine.observe.regime.regime_classifier import classify_trend_range as _ctr  # noqa: E402
+from trade.observe.regime.regime_classifier import classify_trend_range as _ctr  # noqa: E402
 
 
 def _series(closes):

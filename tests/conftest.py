@@ -190,7 +190,7 @@ def _no_taker_flow_network(monkeypatch):
 
     observe_cvd(local import) 등 싱글톤 사용처에 no-network stub 주입. 엔진 테스트는 명시적으로
     get_default_taker_client 를 mock(우선), test_taker_flow_client 는 직접 인스턴스(무영향)."""
-    import engine.observe.scanner.taker_flow_client as _tfc
+    import trade.observe.scanner.taker_flow_client as _tfc
     _tfc._default_client = None
     _stub = _tfc.TakerFlowClient()
     monkeypatch.setattr(_stub, "_fetch", lambda *a, **k: None)  # 네트워크 차단

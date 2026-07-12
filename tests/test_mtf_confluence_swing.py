@@ -7,8 +7,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from engine.observe.analysis.relative_strength import RelativeStrengthInfo, SectorStrengthInfo
-from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from trade.observe.analysis.relative_strength import RelativeStrengthInfo, SectorStrengthInfo
+from trade.observe.scanner.market_data import Candle, MarketSnapshot
 from trade.strategy.engines.multi_tf.mtf_confluence_swing import MTFConfluenceSwingSignal
 
 _NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)

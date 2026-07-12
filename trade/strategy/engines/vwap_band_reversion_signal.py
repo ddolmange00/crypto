@@ -17,13 +17,13 @@ from __future__ import annotations
 import os
 from typing import Any, List, Optional
 
-from engine.observe.analysis.confluence import analyze_snapshot
+from trade.observe.analysis.confluence import analyze_snapshot
 from trade.observe.analysis.indicators import adx
 from trade.observe.analysis.reversal_candle import detect_reversal_candles
 from trade.observe.analysis.technical import candle_values, wilder_atr
 from trade.observe.analysis.volatility import apply_sltp_multiplier
 from trade.observe.analysis.vwap import compute_vwap
-from engine.observe.scanner.market_data import MarketSnapshot
+from trade.observe.scanner.market_data import MarketSnapshot
 from trade.entry.threshold_resolver import resolve as _resolve_th
 from trade.strategy.engines.trend_pullback import TradeSignal
 

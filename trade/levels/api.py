@@ -82,7 +82,7 @@ def _squeeze_tol(mark: float) -> float:
     m = float(mark) if mark else 0.0
     if m <= 0:
         return 0.0
-    from engine.observe.analysis.entry_quality import resolve_taker_fee_rate
+    from trade.observe.analysis.entry_quality import resolve_taker_fee_rate
     return _squeeze_env("CRYPTO_SR_SQUEEZE_FEE_K", 2.0) * (2.0 * resolve_taker_fee_rate()) * m
 
 

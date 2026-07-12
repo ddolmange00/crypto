@@ -8,7 +8,7 @@ from typing import List
 import pytest
 
 from trade.observe.analysis.technical import alma, alma_series
-from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from trade.observe.scanner.market_data import Candle, MarketSnapshot
 from trade.strategy.engines.multi_tf.scalp_1m_alma_signal import (
     Scalp1mAlmaSignalEngine,
     is_enabled,

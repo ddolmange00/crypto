@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from engine.observe.scanner.cvd_accumulator import (
+from trade.observe.scanner.cvd_accumulator import (
     CvdAccumulator,
     CvdBucket,
     get_global_accumulator,

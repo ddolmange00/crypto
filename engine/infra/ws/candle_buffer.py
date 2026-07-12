@@ -13,7 +13,7 @@ import threading
 from collections import deque
 from typing import Dict, List, Optional
 
-from engine.observe.scanner.market_data import Candle
+from trade.observe.scanner.market_data import Candle
 
 
 _DEFAULT_MAXLEN = 200

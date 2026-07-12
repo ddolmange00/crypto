@@ -7,10 +7,10 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from engine.observe.regime.regime_policy import VALID_REGIMES, regime_from_bias_verdict
+from trade.observe.regime.regime_policy import VALID_REGIMES, regime_from_bias_verdict
 from engine.infra.backtest.simulator import _closed_higher_slice
 from engine.infra.backtest.us_indices_loader import USIndicesSeries
-from engine.observe.scanner.market_data import Candle
+from trade.observe.scanner.market_data import Candle
 
 
 # ── 1. regime SSOT 매핑 (executor 인라인 로직과 1:1) ──────────────────────────
@@ -114,7 +114,7 @@ def test_closed_higher_slice_empty_and_before_all():
 
 # ── 4. daily_bias fetch_live_market_data 게이트 ──────────────────────────────
 def test_daily_bias_no_live_fetch_uses_only_injected_inputs():
-    from engine.observe.analysis.daily_bias_report import generate_daily_bias
+    from trade.observe.analysis.daily_bias_report import generate_daily_bias
 
     # 강한 위험회피 US 지수 → SHORT_FAVORED 방향. live fetch 차단(네트워크 0).
     us = {"nasdaq_change_pct": -2.0, "sp500_change_pct": -2.0, "vix_level": 18.0}
@@ -127,7 +127,7 @@ def test_daily_bias_no_live_fetch_uses_only_injected_inputs():
 
 
 def test_daily_bias_vix_extreme_stand_down_reproducible():
-    from engine.observe.analysis.daily_bias_report import generate_daily_bias
+    from trade.observe.analysis.daily_bias_report import generate_daily_bias
 
     us = {"nasdaq_change_pct": 0.0, "sp500_change_pct": 0.0, "vix_level": 32.0}
     rep = generate_daily_bias(us_indices=us, fetch_live_market_data=False)
@@ -136,7 +136,7 @@ def test_daily_bias_vix_extreme_stand_down_reproducible():
 
 
 def test_daily_bias_strong_risk_on_long_favored():
-    from engine.observe.analysis.daily_bias_report import generate_daily_bias
+    from trade.observe.analysis.daily_bias_report import generate_daily_bias
 
     us = {"nasdaq_change_pct": 3.0, "sp500_change_pct": 2.5, "vix_level": 14.0}
     rep = generate_daily_bias(us_indices=us, fetch_live_market_data=False)
@@ -167,7 +167,7 @@ def test_fomc_releases_built_from_hardcoded_schedule():
 
 def test_fomc_in_window_triggers_stand_down_off():
     from engine.infra.backtest.fomc_schedule import build_fomc_releases, fomc_macro_events_at
-    from engine.observe.analysis.daily_bias_report import generate_daily_bias
+    from trade.observe.analysis.daily_bias_report import generate_daily_bias
 
     rel = build_fomc_releases()
     # 2025-03-19 발표(EDT 18:00 UTC) 2시간 전 = 16:00 UTC → 윈도우 내

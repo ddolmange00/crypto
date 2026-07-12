@@ -153,8 +153,8 @@ def _recompute_momentum_verdict(snapshot: Any) -> Optional[dict]:
     반환 dict(momentum_verdict/block_reasons/…) 또는 입력 전부 미상 시 None. 캔들 부족=입력 None→graceful.
     """
     from trade.observe.analysis.technical import trend_direction_from_candles
-    from engine.observe.regime.regime_cell import classify_regime_cell
-    from engine.observe.regime.regime_classifier import classify_momentum_verdict
+    from trade.observe.regime.regime_cell import classify_regime_cell
+    from trade.observe.regime.regime_classifier import classify_momentum_verdict
     cell, _ = classify_regime_cell(snapshot)
     # unknown-sentinel 정규화(deep-review S3): classify_regime_cell 'unknown' ≠ classify_momentum_verdict
     #   _UNKNOWN('?') → 'unknown' 을 None 으로 넘겨야 '전입력 미상 → None' early-return 이 정상 발동(거짓

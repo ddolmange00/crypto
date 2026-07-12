@@ -6,7 +6,7 @@ R9/dormant-정리(2026-06-23): 방향 가산점(btc/eth_long_bonus·altcoin_favo
 
 from __future__ import annotations
 
-from engine.observe.analysis.btc_dominance import (
+from trade.observe.analysis.btc_dominance import (
     PHASE_ALT_SEASON,
     PHASE_BTC_STRONG,
     PHASE_ETH_STRONG,

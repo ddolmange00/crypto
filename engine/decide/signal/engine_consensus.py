@@ -26,7 +26,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Sequence, Tuple
 
-from engine.observe.analysis.cross_engine_confluence import evaluate_cross_engine_confluence
+from trade.observe.analysis.cross_engine_confluence import evaluate_cross_engine_confluence
 
 # √N_eff → boost 스케일 (문헌 prior — 라이브 count-ladder 천장 +30 과 동대역, IC-reweightable).
 # boost_v2 = round(SCALE × (strength − 1.0)), strength=√effective_groups. 1그룹(strength 1)→0(단일소스=합의無).

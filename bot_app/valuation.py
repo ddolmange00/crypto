@@ -42,7 +42,7 @@ def _get_mark_price(symbol: str) -> Optional[float]:
             pass
     # 2순위: REST 폴링 fallback (지연 1~5초)
     try:
-        from engine.observe.scanner.binance_live_client import BinanceLiveClient
+        from trade.observe.scanner.binance_live_client import BinanceLiveClient
         return BinanceLiveClient().get_mark_price(symbol)
     except Exception:  # noqa: BLE001
         return None
@@ -110,7 +110,7 @@ def _get_valuation_price(
             pass
     # 2순위: REST lastPrice (IMP-289, 캐시)
     try:
-        from engine.observe.scanner.binance_live_client import BinanceLiveClient
+        from trade.observe.scanner.binance_live_client import BinanceLiveClient
         last = BinanceLiveClient().get_last_price(symbol)
         if last and last > 0:
             return last

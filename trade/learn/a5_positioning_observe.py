@@ -104,7 +104,7 @@ def _cvd_lookback() -> int:
 def _observe_cvd(symbol: str) -> None:
     """A2: spot-perp CVD 괴리 baseline 누적(SpotPerpCVD 엔진 동적 z 생산). fail-soft."""
     try:
-        from engine.observe.scanner.taker_flow_client import get_default_taker_client
+        from trade.observe.scanner.taker_flow_client import get_default_taker_client
         prov = get_cvd_provider()
         # ①-갭2: 스캔 시작 시 심볼 캐시 무효화(Codex S2) — 이번 스캔 fetch/산출 실패 시 이전 스캔 값이
         # stale 로 남아 market_state G3 를 오염시키지 않게(미관측 → G3 폴백). 성공 시 아래에서 재설정.

@@ -23,8 +23,8 @@ import os
 from typing import Optional
 
 from trade.observe.analysis.technical import wilder_atr
-from engine.observe.scanner.market_data import MarketSnapshot
-from engine.observe.regime.trend_phase import (
+from trade.observe.scanner.market_data import MarketSnapshot
+from trade.observe.regime.trend_phase import (
     PHASE_BOTTOMING,
     PHASE_MARKDOWN_EARLY,
     PHASE_MARKUP,

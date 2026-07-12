@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from engine.observe.scanner.market_data import Candle, MarketSnapshot
+from trade.observe.scanner.market_data import Candle, MarketSnapshot
 from trade.strategy.engines.multi_tf.scalp_1m_signal import Scalp1mSignalEngine
 from trade.strategy.engines.multi_tf.scalp_3m_signal import Scalp3mSignalEngine
 from trade.strategy.engines.multi_tf.day_5m_signal import Day5mSignalEngine

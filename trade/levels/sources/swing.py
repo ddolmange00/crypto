@@ -3,7 +3,7 @@
 trade/levels/api.py 의 `_raw_swing_levels` 를 로직 무변경 이동(공개명 raw_swing_levels).
 multi-scale fractal swing → [(price, "swing", prominence_atr)].
 ⭐보존 불변식(research §A-1): 프랙탈 scale(2,3,5) · prominence base = ±10봉 반대극값.
-primitives(find_swing_highs/lows)는 engine.observe.analysis 경로 그대로(이동 금지 — 다수 엔진 공용, A-4).
+primitives(find_swing_highs/lows)는 trade.observe.analysis 경로 그대로(이동 금지 — 다수 엔진 공용, A-4).
 """
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Unit tests for engine.microstructure_signal.MicrostructureSignal."""
+"""Unit tests for trade.observe.microstructure_signal.MicrostructureSignal."""
 
 from __future__ import annotations
 
@@ -7,8 +7,8 @@ from typing import List, Optional
 
 import pytest
 
-from engine.microstructure_signal import MicrostructureSignal
-from engine.observe.scanner.market_data import Candle
+from trade.observe.microstructure_signal import MicrostructureSignal
+from trade.observe.scanner.market_data import Candle
 
 
 class _FakeClient:

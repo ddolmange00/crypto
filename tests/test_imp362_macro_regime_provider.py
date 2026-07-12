@@ -11,10 +11,10 @@ import threading
 
 import pytest
 
-import engine.macro_bias as macro_bias
-import engine.macro_regime_provider as provider
+import trade.observe.macro_bias as macro_bias
+import trade.observe.macro_regime_provider as provider
 from engine.decide.signal.regime_preset_selector import RegimePresetSelector
-from engine.observe.scanner.market_data import _resolve_market_regime
+from trade.observe.scanner.market_data import _resolve_market_regime
 
 
 @pytest.fixture(autouse=True)

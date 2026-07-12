@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from engine.observe.scanner.market_data import Candle
+from trade.observe.scanner.market_data import Candle
 from trade.observe.analysis.trend_reversal import (
     BEARISH,
     BULLISH,

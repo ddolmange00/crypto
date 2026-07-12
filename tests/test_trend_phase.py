@@ -11,8 +11,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from engine.observe.scanner.market_data import Candle
-from engine.observe.regime.trend_phase import (
+from trade.observe.scanner.market_data import Candle
+from trade.observe.regime.trend_phase import (
     PHASE_UNDETERMINED,
     classify_trend_phase,
     TrendPhaseState,
@@ -147,7 +147,7 @@ def test_returns_state_dataclass():
 
 
 # ── S3: is_confirmed_counter_flip (leg2 물타기 차단 판정) ──────────────────────
-from engine.observe.regime.trend_phase import is_confirmed_counter_flip
+from trade.observe.regime.trend_phase import is_confirmed_counter_flip
 
 
 def _rev(kind, direction):
@@ -189,7 +189,7 @@ def test_h2_capitulation_lazy_import_path_resolves():
     import inspect
     import re
 
-    import engine.observe.regime.trend_phase as tp_mod
+    import trade.observe.regime.trend_phase as tp_mod
 
     src = inspect.getsource(tp_mod)
     m = re.search(r"from ([\w.]+) import (detect_capitulation_breakdown)", src)

@@ -6,7 +6,7 @@ from scripts.analysis import analyze_regime_direction_block as az
 
 
 def _line(symbol="ETHUSDT", regime="bear", conf="high", suppressed="long"):
-    return (f"2026-06-11 10:00:00 [INFO] engine.observe.analysis.confluence: regime_direction_block "
+    return (f"2026-06-11 10:00:00 [INFO] trade.observe.analysis.confluence: regime_direction_block "
             f"symbol={symbol} regime={regime} conf={conf} suppressed={suppressed}\n")
 
 

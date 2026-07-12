@@ -89,7 +89,7 @@ def _run_scan_once_impl() -> Optional[str]:
     # 심볼별 threshold(_resolve_market_regime)가 같은 캐시 스냅샷을 본다. 한 사이클은
     # 수 초(≪ TTL 300s)라 TTL 경계 재산출로 두 경로가 갈리는 일이 없다.
     try:
-        from engine.macro_regime_provider import get_macro_regime
+        from trade.observe.macro_regime_provider import get_macro_regime
         get_macro_regime(force_refresh=True)
     except Exception:  # noqa: BLE001
         pass
@@ -124,12 +124,12 @@ def _run_scan_once_impl() -> Optional[str]:
     # 세션 BLOCKED 게이팅 (D4: regime×RVOL 동적 — flag off 면 정적, 추가 fetch 0)
     session = None
     try:
-        from engine.observe.analysis.session_risk_schedule import get_session_context
+        from trade.observe.analysis.session_risk_schedule import get_session_context
         _btc_rvol = None
         if os.getenv("CRYPTO_SESSION_DYNAMIC_ENABLED", "1").strip().lower() not in (
             "0", "false", "no", "off", ""
         ):
-            from engine.observe.analysis.rvol_tod_provider import market_rvol_ratio
+            from trade.observe.analysis.rvol_tod_provider import market_rvol_ratio
             _btc_rvol = market_rvol_ratio("BTCUSDT", "15m")  # bellwether, 실패=None=중립
         session = get_session_context(btc_rvol_ratio=_btc_rvol, resolve_events=True)
         if session.entry_permission == "BLOCKED":
@@ -153,7 +153,7 @@ def _run_scan_once_impl() -> Optional[str]:
     # early-return 이 이미 수행). 여기는 그 게이트 통과 후라 verdict 는 보통 NORMAL/CAUTIOUS — STAND_DOWN
     # 케이스는 이미 위에서 return(통합 게이트화=enforce 는 별도 작업, 그땐 이 컴퓨트를 게이트 앞으로). fail-soft.
     try:
-        from engine.observe.analysis.tradeability import compute_tradeability
+        from trade.observe.analysis.tradeability import compute_tradeability
         from trade.risk.kill_switch import should_block_entry as _ks_block
         _trd = compute_tradeability(
             bias_verdict=daily_bias_verdict,
@@ -347,7 +347,7 @@ def _run_scan_once_impl() -> Optional[str]:
     _tp_injected = []
     for _tp_snap in snapshots:
         try:
-            from engine.observe.regime.trend_phase import classify_trend_phase
+            from trade.observe.regime.trend_phase import classify_trend_phase
             _tphase = classify_trend_phase(_tp_snap)
             if _tphase is not None:
                 from dataclasses import replace as _tp_replace
@@ -513,7 +513,7 @@ def _run_scan_once_impl() -> Optional[str]:
     _sector_strength_map: Dict[str, Any] = {}
     if os.getenv("CRYPTO_RS_ENABLED", "1").strip().lower() in ("1", "true", "yes", "on"):
         try:
-            from engine.observe.analysis.relative_strength import (
+            from trade.observe.analysis.relative_strength import (
                 compute_relative_strength as _compute_rs,
                 compute_sector_strength as _compute_sector,
             )
@@ -547,7 +547,7 @@ def _run_scan_once_impl() -> Optional[str]:
                 None,
             )
             if _btc_snap is not None:
-                from engine.observe.analysis.btc_multitf_state import build_btc_multitf_state
+                from trade.observe.analysis.btc_multitf_state import build_btc_multitf_state
                 _btc_mtf_state = build_btc_multitf_state(_btc_snap)
                 if _btc_mtf_state is not None:
                     logger.info(
@@ -587,7 +587,7 @@ def _run_scan_once_impl() -> Optional[str]:
         if _rs_map or _sector_strength_map:
             try:
                 from dataclasses import replace as _rs_replace
-                from engine.observe.analysis.relative_strength import (
+                from trade.observe.analysis.relative_strength import (
                     symbol_sector_strength as _sym_sector,
                 )
                 snapshot = _rs_replace(
@@ -709,7 +709,7 @@ def _run_scan_once_impl() -> Optional[str]:
             "0", "false", "no", "off", "",
         ):
             try:
-                from engine.observe.analysis.cross_engine_confluence import (
+                from trade.observe.analysis.cross_engine_confluence import (
                     evaluate_cross_engine_confluence as _eval_cec,
                 )
                 _cec = _eval_cec(candidates)
@@ -784,7 +784,7 @@ def _run_scan_once_impl() -> Optional[str]:
             # [15단계맵 P1 봉합 2026-06-15] 진입 enqueue(build_entry_decision 내부 maybe_enqueue_scenario)·
             # decision_id 전파는 *로깅 플래그와 무관하게 항상* 수행 — 진입 메커니즘이지 로깅이 아니다.
             # (구버그: enqueue 가 entry_decision_log_enabled 게이트 뒤라 =0 시 진입 전면 침묵중단=도리#6 위반.)
-            from engine.observe.regime.regime_cell import tag_regime as _ed_tag
+            from trade.observe.regime.regime_cell import tag_regime as _ed_tag
             _ed = _ed_build(signal, candidates, snapshot, regime=_ed_tag(snapshot, signal.symbol))
             # IMP-280: decision_id 를 signal 에 실어 executor→trade_log 로 전달(경험 체인).
             _did = getattr(_ed, "decision_id", "")
@@ -927,7 +927,7 @@ def _run_scan_once_impl() -> Optional[str]:
         # IMP-054: Deribit 스큐 score 보정 (BTC 기준 전체 심볼 공통 적용)
         # graceful degradation — 실패 시 score 변경 없음
         try:
-            from engine.observe.scanner.deribit_skew_client import get_default_client as _deribit_client, score_options_skew
+            from trade.observe.scanner.deribit_skew_client import get_default_client as _deribit_client, score_options_skew
             _skew_result = _deribit_client().get_skew("BTC")
             _skew_bonus = int(score_options_skew(_skew_result, signal.side))
             if _skew_bonus != 0:

@@ -11,8 +11,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-import engine.macro_bias as macro_bias
-import engine.macro_regime_provider as provider
+import trade.observe.macro_bias as macro_bias
+import trade.observe.macro_regime_provider as provider
 
 
 @pytest.fixture(autouse=True)
@@ -113,7 +113,7 @@ def test_store_failure_failsoft_to_raw(monkeypatch):
 def test_transition_logged(monkeypatch, caplog):
     """emit 라벨 전이 시 observe 로그(byte-identical, flag=0)."""
     _patch_seq(monkeypatch, [{"risk_regime": "ON"}, {"risk_regime": "OFF"}])
-    with caplog.at_level("INFO", logger="engine.macro_regime_provider"):
+    with caplog.at_level("INFO", logger="trade.observe.macro_regime_provider"):
         provider.get_macro_regime(force_refresh=True)
         provider.get_macro_regime(force_refresh=True)
     txt = caplog.text

@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
-import engine.macro_bias as macro_bias_mod
-from engine.observe.analysis.market_macro_context import (
+import trade.observe.macro_bias as macro_bias_mod
+from trade.observe.analysis.market_macro_context import (
     MarketMacroContext,
     build_macro_context,
 )

@@ -27,8 +27,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from engine.observe.analysis.confluence import analyze_snapshot
-from engine.observe.scanner.market_data import StaticMarketDataClient
+from trade.observe.analysis.confluence import analyze_snapshot
+from trade.observe.scanner.market_data import StaticMarketDataClient
 from trade.strategy.engines.breakdown_signal import BreakdownSignalEngine
 from trade.strategy.engines.wyckoff_utad_signal import WyckoffUTADEngine
 

@@ -139,7 +139,7 @@ def resolve_dynamic_trail_mult(candles, engine_name: str, trade_style, default: 
             closes.append(v)
     if len(closes) < win + 1:
         return resolve_chandelier_mult(engine_name, trade_style, default), False  # 표본부족 → dict prior
-    from engine.observe.regime.regime_classifier import efficiency_ratio
+    from trade.observe.regime.regime_classifier import efficiency_ratio
     er = efficiency_ratio(closes, window=win)
     if er is None:
         return resolve_chandelier_mult(engine_name, trade_style, default), False  # 경로합 0 등 → dict prior

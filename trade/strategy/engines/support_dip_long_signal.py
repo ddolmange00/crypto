@@ -23,7 +23,7 @@ from __future__ import annotations
 import os
 from typing import Any, Optional
 
-from engine.observe.analysis.confluence import analyze_snapshot
+from trade.observe.analysis.confluence import analyze_snapshot
 from trade.levels.sources.key import analyze_key_levels
 from trade.observe.analysis.reversal_candle import detect_reversal_candles
 from trade.observe.analysis.technical import (
@@ -33,7 +33,7 @@ from trade.observe.analysis.technical import (
     wilder_atr,
 )
 from trade.observe.analysis.volatility import apply_sltp_multiplier
-from engine.observe.scanner.market_data import MarketSnapshot
+from trade.observe.scanner.market_data import MarketSnapshot
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 _RSI_PERIOD = 14
@@ -128,7 +128,7 @@ def _is_bottoming(snapshot: Any) -> bool:
     if tp is None:
         return False
     try:
-        from engine.observe.regime.trend_phase import PHASE_BOTTOMING
+        from trade.observe.regime.trend_phase import PHASE_BOTTOMING
         return str(getattr(tp, "phase", "")) == PHASE_BOTTOMING
     except Exception:  # noqa: BLE001 — import 드리프트 시 보수(재활성 안 함=기존 차단 유지)
         return False

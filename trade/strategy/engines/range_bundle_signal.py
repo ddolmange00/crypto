@@ -65,7 +65,7 @@ from typing import List, Optional, Tuple
 
 from trade.observe.analysis.technical import candle_values, wilder_atr
 from trade.observe.analysis.vwap import compute_vwap
-from engine.observe.regime.regime_classifier import (
+from trade.observe.regime.regime_classifier import (
     _ADX_RANGE,      # 20.0 — Wilder ADX 횡보 임계(문헌 SSOT)
     _ADX_TREND,      # 25.0 — Wilder ADX 강추세 임계(KILL)
     _HURST_RANGE,    # 0.45 — Lo R/S 평균회귀 임계(문헌 SSOT)
@@ -73,7 +73,7 @@ from engine.observe.regime.regime_classifier import (
     classify_trend_range,
     funding_sign,
 )
-from engine.observe.scanner.market_data import MarketSnapshot
+from trade.observe.scanner.market_data import MarketSnapshot
 from trade.strategy.engines import engine_lifecycle as _lc
 from trade.strategy.mixing import consensus_rho_prior, effective_breadth, load_corr_lookup
 from trade.strategy.engines.basis_extreme_fade_signal import BasisExtremeFadeEngine

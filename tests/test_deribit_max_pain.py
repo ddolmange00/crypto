@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
-from engine.observe.scanner.deribit_skew_client import DeribitSkewClient, MaxPainResult
+from trade.observe.scanner.deribit_skew_client import DeribitSkewClient, MaxPainResult
 
 _EXPIRY = "31DEC30"  # 먼 미래 — 테스트 실행시점 무관하게 days>0
 

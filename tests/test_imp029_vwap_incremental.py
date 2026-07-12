@@ -11,7 +11,7 @@ from trade.observe.analysis.vwap import (
     clear_vwap_cache,
     compute_vwap,
 )
-from engine.observe.scanner.market_data import Candle
+from trade.observe.scanner.market_data import Candle
 
 
 _T0 = datetime(2026, 5, 23, 12, 0, 0, tzinfo=timezone.utc)

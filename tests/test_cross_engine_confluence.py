@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from engine.observe.analysis.cross_engine_confluence import (
+from trade.observe.analysis.cross_engine_confluence import (
     _group_of,
     evaluate_cross_engine_confluence,
 )
@@ -73,7 +73,7 @@ def test_ignores_invalid_side_and_engine():
 # ── A' 승격(설계 §4.3): effective_groups(√N_eff) ──────────────────────────────────────────────
 import math  # noqa: E402
 
-from engine.observe.analysis.cross_engine_confluence import _effective_groups  # noqa: E402
+from trade.observe.analysis.cross_engine_confluence import _effective_groups  # noqa: E402
 
 
 def test_effective_groups_single_equals_one():

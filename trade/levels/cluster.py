@@ -38,7 +38,7 @@ import math
 from dataclasses import dataclass
 from typing import Dict, Optional, Tuple
 
-from engine.observe.analysis.effective_breadth import br_eff_from_groups
+from trade.observe.analysis.effective_breadth import br_eff_from_groups
 from trade.levels.model import GradedZone
 
 

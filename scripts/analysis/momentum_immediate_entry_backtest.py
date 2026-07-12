@@ -57,7 +57,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from engine.infra.backtest.data_loader import load_candles  # noqa: E402  mainnet 공개 GET(읽기전용)
-from engine.observe.analysis.entry_quality import resolve_taker_fee_rate  # noqa: E402  fee SSOT
+from trade.observe.analysis.entry_quality import resolve_taker_fee_rate  # noqa: E402  fee SSOT
 from trade.observe.analysis.technical import wilder_atr  # noqa: E402
 
 # momentum-impulse 엔진 후보(실코드 발화 조건 확정 = 돌파/모멘텀 트리거). journal chosen_engine 논리명.

@@ -2,9 +2,9 @@
 
 Project has two funding-cliff implementations:
 
-  A) engine.microstructure_signal.fetch_funding_rate — REST-based,
+  A) trade.observe.microstructure_signal.fetch_funding_rate — REST-based,
      wired into LiveMarketDataClient.get_snapshot() through the
-     `microstructure` field, scored by engine.observe.analysis.confluence.
+     `microstructure` field, scored by trade.observe.analysis.confluence.
      ✅ Connected.
 
   B) trade.strategy.engines.tier1_funding_cliff.Tier1FundingCliffSignal —
@@ -21,7 +21,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from engine.observe.scanner.market_data import Candle, LiveMarketDataClient
+from trade.observe.scanner.market_data import Candle, LiveMarketDataClient
 
 
 _NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -60,7 +60,7 @@ def client(monkeypatch):
     c._social = MagicMock(); c._social.get_social_events.return_value = []
     c._fear_greed = MagicMock(); c._fear_greed.get_index.return_value = 50
     # Re-wire MicrostructureSignal to point at the mocked binance client.
-    from engine.microstructure_signal import MicrostructureSignal
+    from trade.observe.microstructure_signal import MicrostructureSignal
     c._micro = MicrostructureSignal(client=c._binance, cache_ttl_seconds=0)
     return c
 

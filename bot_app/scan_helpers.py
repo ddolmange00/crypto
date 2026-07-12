@@ -321,7 +321,7 @@ def _maybe_log_blocked_opportunity(
         _regime_cell = None
         if snapshot is not None:
             try:
-                from engine.observe.regime.regime_cell import classify_regime_cell
+                from trade.observe.regime.regime_cell import classify_regime_cell
                 _cell, _ = classify_regime_cell(snapshot)
                 _regime_cell = _cell if _cell and _cell != "unknown" else None
             except Exception:  # noqa: BLE001
@@ -388,7 +388,7 @@ def _log_macro_metrics(snapshots: List[Any]) -> None:
         snap = next((s for s in snapshots if getattr(s, "us_indices", None)), None)
         if snap is None:
             return
-        from engine.observe.analysis.market_macro_context import build_macro_context
+        from trade.observe.analysis.market_macro_context import build_macro_context
         ctx = build_macro_context(snap)
         rec = {
             "ts": iso_now_kst(),
@@ -459,7 +459,7 @@ def _maybe_news_force_refresh(snapshots: List[Any], settings: Any) -> int:
     평가 모듈 내부(TTL). Returns: 트리거된(중복 제외) high-severity 뉴스 건수.
     """
     try:
-        from engine.observe.scanner.news_force_refresh import (
+        from trade.observe.scanner.news_force_refresh import (
             news_refresh_mode,
             evaluate_news_triggers,
         )

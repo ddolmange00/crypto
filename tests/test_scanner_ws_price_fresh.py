@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import time
 
-from engine.observe.scanner.binance_ws_client import BinanceWSClient, _AggTrade
+from trade.observe.scanner.binance_ws_client import BinanceWSClient, _AggTrade
 
 
 def _client() -> BinanceWSClient:

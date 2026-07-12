@@ -359,7 +359,7 @@ def main() -> None:
     from engine.execute.execution.binance_virtual import BinanceFuturesVirtualBroker
     from trade.entry.executor import Executor
     from trade.risk.risk_engine import RiskEngine
-    from engine.observe.scanner.market_data import LiveMarketDataClient
+    from trade.observe.scanner.market_data import LiveMarketDataClient
     from engine.infra.notify.telegram import TelegramNotifier
 
     _broker_choice = os.getenv("CRYPTO_BROKER", "binance_virtual").strip().lower()
@@ -402,7 +402,7 @@ def main() -> None:
     if settings.universe_tier is not None:
         try:
             from dataclasses import replace as _dc_replace
-            from engine.observe.scanner.universe_builder import build_universe
+            from trade.observe.scanner.universe_builder import build_universe
             built = build_universe(
                 tier=settings.universe_tier,
                 custom_symbols=settings.custom_symbols,
@@ -549,7 +549,7 @@ def main() -> None:
 
     # 봇 시작 시 daily_bias 즉시 초기화 (STAND_DOWN 게이팅 초기값 설정)
     try:
-        from engine.observe.analysis.daily_bias_report import generate_daily_bias
+        from trade.observe.analysis.daily_bias_report import generate_daily_bias
         _initial_bias = generate_daily_bias(
             us_indices=None,
             macro_events=[],
@@ -879,7 +879,7 @@ def main() -> None:
     elif os.environ.get("CRYPTO_WS_ENABLED", "1").strip() not in ("0", "false", "False", ""):
         try:
             import queue as _queue
-            from engine.observe.scanner.binance_ws_client import BinanceWSClient
+            from trade.observe.scanner.binance_ws_client import BinanceWSClient
             from engine.infra.ws.candle_buffer import WSCandleBuffer, parse_kline_candle
 
             ws_symbols = [s.lower() for s in settings.symbols]

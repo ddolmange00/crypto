@@ -261,7 +261,7 @@ def test_micro_snapshot_consumer_keys_match_producer_schema():
 
 def test_fetch_all_emits_keys_consumer_reads():
     """producer fetch_all 이 consumer 가 읽는 top-level 키를 실제로 emit 하는지(producer 드리프트 차단)."""
-    from engine.microstructure_signal import MicrostructureSignal
+    from trade.observe.microstructure_signal import MicrostructureSignal
 
     class _Stub:  # 전부 None → neutral 이지만 top-level 키 구조는 동일
         def get_funding_rate(self, s): return None

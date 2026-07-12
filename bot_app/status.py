@@ -117,7 +117,7 @@ def _build_status_message() -> str:
     sym_count = len(settings.symbols) if settings else 0
     trading_mode = os.getenv("CRYPTO_TRADING_MODE", "unset")
 
-    from engine.observe.analysis.session_risk_schedule import get_session_context
+    from trade.observe.analysis.session_risk_schedule import get_session_context
     from trade.risk.kill_switch import is_kill_active, format_kill_status
     session = get_session_context()
     session_emoji = {"ALLOWED": "✅", "CAUTIOUS": "⚠️", "BLOCKED": "🚫"}.get(

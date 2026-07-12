@@ -9,7 +9,7 @@ from __future__ import annotations
 import threading
 import time
 
-from engine.observe.scanner.binance_ws_client import (
+from trade.observe.scanner.binance_ws_client import (
     BinanceWSClient,
     _AggTrade,
     _LatestCache,
@@ -137,7 +137,7 @@ def test_add_trade_no_agg_id_no_dedup():
 
 def test_handle_aggtrade_dedup_blocks_accumulator_double_count():
     """_handle_aggtrade: 중복 agg_id 면 cache 도 accumulator 도 미누적(이중집계 차단)."""
-    from engine.observe.scanner.cvd_accumulator import (
+    from trade.observe.scanner.cvd_accumulator import (
         get_global_accumulator, reset_global_accumulator,
     )
     reset_global_accumulator()

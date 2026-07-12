@@ -27,7 +27,7 @@ import math
 import statistics
 from typing import Any, List, Mapping, Optional
 
-from engine.observe.analysis.effective_breadth import br_eff_from_groups
+from trade.observe.analysis.effective_breadth import br_eff_from_groups
 
 _EV_NORM = 2.45        # sq_score/conviction/zstr 의 [0,~2.45] 밴드 → [0,1] 정규화 기준(척추 동대역)
 

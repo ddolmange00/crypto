@@ -8,7 +8,7 @@ import math
 
 import pytest
 
-from engine.observe.analysis.market_state_score import (
+from trade.observe.analysis.market_state_score import (
     MarketStateResult,
     compute_market_state_score as f,
 )
@@ -98,7 +98,7 @@ def test_cvd_combines_with_orderbook_in_g3():
 
 
 def test_cvd_z_signed_helper_direct():
-    from engine.observe.analysis.market_state_score import _cvd_z_signed
+    from trade.observe.analysis.market_state_score import _cvd_z_signed
     assert _cvd_z_signed(0.5, 2.0) == pytest.approx(1.0)
     assert _cvd_z_signed(-0.5, -2.0) == pytest.approx(-1.0)
     assert _cvd_z_signed(0.5, -2.0) is None      # 부호 불일치
@@ -135,7 +135,7 @@ def test_maxpain_g5_none_no_group():
 
 
 def test_maxpain_g5_helper_direct():
-    from engine.observe.analysis.market_state_score import _maxpain_g5
+    from trade.observe.analysis.market_state_score import _maxpain_g5
     assert _maxpain_g5(2.0, 1.0) == pytest.approx(-1.0)
     assert _maxpain_g5(-2.0, 1.0) == pytest.approx(1.0)
     assert _maxpain_g5(2.0, 5.0) is None       # 만기 멀음
@@ -146,14 +146,14 @@ def test_maxpain_g5_helper_direct():
 
 def test_get_max_pain_cached_cold_returns_none():
     # cache-only accessor: 미캐시 → None(네트워크 fetch 안 함, analyze_snapshot 핫패스 안전)
-    from engine.observe.scanner.deribit_skew_client import DeribitSkewClient
+    from trade.observe.scanner.deribit_skew_client import DeribitSkewClient
     c = DeribitSkewClient()
     assert c.get_max_pain_cached("BTC") is None
 
 
 def test_maxpain_distance_now_current_price_recompute():
     # Codex S2: 캐시 strike + *현재 mark* 로 distance 재계산(부호 stale 방지)
-    from engine.observe.analysis.market_state_score import maxpain_distance_now
+    from trade.observe.analysis.market_state_score import maxpain_distance_now
     # strike=100, mark=102 → +1.96(spot>maxpain=하방핀)
     assert maxpain_distance_now(100.0, 102.0) == pytest.approx((102 - 100) / 102 * 100)
     # 같은 strike, mark=98 로 이동 → −2.04(상방핀) = 부호 반전(캐시 distance 였으면 +로 stale)
@@ -164,7 +164,7 @@ def test_maxpain_distance_now_current_price_recompute():
 
 def test_maxpain_g5_staleness_fixed_via_recompute():
     # 캐시 strike=100. mark 102(하방핀)→G5 bearish, mark 98(상방핀)→G5 bullish — 현재가 반영 확인.
-    from engine.observe.analysis.market_state_score import maxpain_distance_now
+    from trade.observe.analysis.market_state_score import maxpain_distance_now
     d_up = maxpain_distance_now(100.0, 102.0)    # +1.96
     d_dn = maxpain_distance_now(100.0, 98.0)     # −2.04
     assert f(maxpain_distance_pct=d_up, maxpain_expiry_days=1.0).group_scores["G5"] < 0   # bearish
@@ -253,7 +253,7 @@ def test_safe_default_not_shared_singleton():
 
 def test_report_to_dict_emits_market_fields():
     """Codex S2/S3: 새 observe 필드가 to_dict 에 직렬화돼야 forward-IC 수집 가능."""
-    from engine.observe.analysis.confluence import CryptoAnalysisReport
+    from trade.observe.analysis.confluence import CryptoAnalysisReport
     fields = CryptoAnalysisReport.__dataclass_fields__
     for k in ("market_state_score", "market_group_scores", "market_conviction",
               "market_br_eff", "market_n_active", "market_rho_bar", "market_coverage"):
@@ -305,8 +305,8 @@ def test_funding_both_none_g4_absent():
 
 # ── slice-C2 — market_bias macro-only (funding G4↔G6 이중계산 해소) ────────────
 def test_macro_only_score_excludes_liquidity():
-    from engine.observe.analysis.market_bias import macro_only_score
-    from engine.observe.analysis.market_bias.types import BiasComponentResult as B, MarketBiasReport as R
+    from trade.observe.analysis.market_bias import macro_only_score
+    from trade.observe.analysis.market_bias.types import BiasComponentResult as B, MarketBiasReport as R
     rep = R(preferred_side="long", posture="two_way", score=10, confidence="low",
             block_long=False, block_short=False, reasons=(), components={},
             component_reports=(B(name="us_indices", score=30), B(name="macro_events", score=20),
@@ -316,8 +316,8 @@ def test_macro_only_score_excludes_liquidity():
 
 
 def test_macro_only_score_none_when_no_components():
-    from engine.observe.analysis.market_bias import macro_only_score
-    from engine.observe.analysis.market_bias.types import MarketBiasReport as R
+    from trade.observe.analysis.market_bias import macro_only_score
+    from trade.observe.analysis.market_bias.types import MarketBiasReport as R
     rep = R(preferred_side="long", posture="two_way", score=10, confidence="low",
             block_long=False, block_short=False, reasons=(), components={})
     assert macro_only_score(rep) is None   # 폴백(호출부가 full score)

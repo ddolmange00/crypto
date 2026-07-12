@@ -17,7 +17,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from engine.observe.scanner.event_calendar_client import _ALL_FOMC
+from trade.observe.scanner.event_calendar_client import _ALL_FOMC
 
 # live daily_bias §2 STAND_DOWN 윈도우: 발표 4시간 전 ~ 발표 시점.
 _STAND_DOWN_LOOKAHEAD_MIN = 4 * 60  # 240
@@ -25,7 +25,7 @@ _STAND_DOWN_LOOKAHEAD_MIN = 4 * 60  # 240
 
 def _fomc_release_utc(date_str: str) -> datetime:
     """FOMC decision UTC datetime (14:00 ET → DST 18:00 / EST 19:00 UTC)."""
-    from engine.observe.analysis.session_risk_schedule import _is_us_dst
+    from trade.observe.analysis.session_risk_schedule import _is_us_dst
 
     day = datetime.fromisoformat(f"{date_str}T00:00:00+00:00")
     hour = 18 if _is_us_dst(day) else 19

@@ -3,10 +3,10 @@
 핀: relevance ⊥ severity ⊥ direction 직교 분리 · 호재/악재 방향(social _classify_headline 충실 이식) ·
    severity 재사용(classify_headline) · FP("Starlink" relevance↑·severity0) · batch · graceful.
 """
-from engine.observe.scanner.news_classifier import (
+from trade.observe.scanner.news_classifier import (
     NewsAssessment, assess_headline, assess_batch, _classify_direction,
 )
-from engine.observe.scanner import social_monitor_client as smc
+from trade.observe.scanner import social_monitor_client as smc
 from trade.risk.news_sentiment_gate import classify_headline
 
 

@@ -47,8 +47,8 @@ def test_legacy_signal_imports_reexport_market_context_objects():
 
 def test_analysis_no_longer_imports_market_context_from_signal():
     root = Path(__file__).resolve().parents[1]
-    confluence = (root / "engine" / "observe" / "analysis" / "confluence.py").read_text()
-    relative_strength = (root / "engine" / "observe" / "analysis" / "relative_strength.py").read_text()
+    confluence = (root / "trade" / "observe" / "analysis" / "confluence.py").read_text()
+    relative_strength = (root / "trade" / "observe" / "analysis" / "relative_strength.py").read_text()
     entry_quality = (root / "trade" / "entry" / "entry_quality_score.py").read_text()
 
     assert "engine.decide.signal.tier_classifier" not in confluence

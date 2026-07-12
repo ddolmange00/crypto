@@ -6,7 +6,7 @@ detect_structure_shift 는 trend_reversal 자체 테스트가 검증 → 여기�
 from types import SimpleNamespace
 
 import trade.observe.analysis.trend_reversal as tr
-from engine.observe.analysis.position_thesis import (
+from trade.observe.analysis.position_thesis import (
     check_position_thesis,
     invalidated_by_mss,
     invalidated_by_scenario,

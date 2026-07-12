@@ -845,7 +845,7 @@ def _fetch_btc_daily_closes(
     if not enabled or not series:
         return {}
     try:
-        from engine.observe.scanner.binance_live_client import BinanceLiveClient
+        from trade.observe.scanner.binance_live_client import BinanceLiveClient
         client = BinanceLiveClient()
         candles = client.get_candles("BTCUSDT", "1d", limit=min(1000, len(series) + 5))
         out: Dict[str, float] = {}

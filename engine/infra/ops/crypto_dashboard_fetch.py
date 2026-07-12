@@ -23,7 +23,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from engine.infra.ops.crypto_dashboard_env import load_crypto_env
-from engine.observe.scanner.binance_live_client import ticker_price_v2_enabled
+from trade.observe.scanner.binance_live_client import ticker_price_v2_enabled
 
 
 _BALANCE_CACHE: dict = {"ts": 0.0, "val": None}

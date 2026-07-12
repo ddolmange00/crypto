@@ -16,7 +16,7 @@ K개 엔진이 같은 side 로 발화해도 그들이 강상관(같은 정보원
    Ledoit-Wolf(2004) shrinkage. δ̂ **닫힌형**(max{0,min{κ̂/T,1}}) — 소표본 자가적응(하드코딩 δ 불요).
    4차 모멘트항(π̂·ρ̂·γ̂)이 필요하므로 관측행렬 X(T×p)를 입력받는다(S 만으론 δ̂ 산출 불가 — 정직 표기).
 3. `effective_breadth(corr, engines)` — 동시발화 후보군의 페어상관 평균 ρ̄ → `br_eff` 재사용
-   (engine.observe.analysis.effective_breadth SSOT, N_eff=N/(1+(N−1)ρ̄)).
+   (trade.observe.analysis.effective_breadth SSOT, N_eff=N/(1+(N−1)ρ̄)).
 4. `consensus_size_mult(candidates, chosen, corr_lookup)` — 같은 심볼·side 동의 엔진 수 K 와 그들의
    ρ̄ 로 **연속 배수**(하드게이트 금지). 동의 많고 상관 낮을수록 ↑(MAX), 비동의 시 <1.0(MIN, 0 금지).
 
@@ -47,7 +47,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from engine.observe.analysis.effective_breadth import br_eff  # N_eff SSOT(Buckle 2004) — 재사용
+from trade.observe.analysis.effective_breadth import br_eff  # N_eff SSOT(Buckle 2004) — 재사용
 
 logger = logging.getLogger("crypto.trade.strategy.mixing")
 _warned_mult_max_below_one = False   # env-drift MAX<1 무음 승격 경고 1회 게이트(hot-path 스팸 방지)

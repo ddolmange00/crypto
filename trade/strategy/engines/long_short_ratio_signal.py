@@ -24,10 +24,10 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from engine.observe.analysis.confluence import analyze_snapshot
+from trade.observe.analysis.confluence import analyze_snapshot
 from trade.observe.analysis.indicators import adx
 from trade.observe.analysis.technical import rsi as calc_rsi, wilder_atr
-from engine.observe.scanner.market_data import MarketSnapshot
+from trade.observe.scanner.market_data import MarketSnapshot
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 logger = logging.getLogger(__name__)
@@ -172,7 +172,7 @@ class LongShortRatioFlatFundingEngine:
         self._base = LongShortRatioExtremeEngine()
 
     def evaluate(self, snapshot: MarketSnapshot) -> Optional[TradeSignal]:
-        from engine.observe.regime.regime_classifier import funding_sign
+        from trade.observe.regime.regime_classifier import funding_sign
         if funding_sign(getattr(snapshot, "funding_rate", None)) != "flat":
             return None  # +EV 포켓(funding_flat) 아님 → 미발화
         sig = self._base.evaluate(snapshot)

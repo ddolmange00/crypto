@@ -24,8 +24,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from engine.observe.analysis.cross_engine_confluence import _group_of
-from engine.observe.analysis.effective_breadth import br_eff_from_groups
+from trade.observe.analysis.cross_engine_confluence import _group_of
+from trade.observe.analysis.effective_breadth import br_eff_from_groups
 from trade.observe.analysis.indicators import adx
 from trade.observe.analysis.technical import rsi, trend_direction_from_candles
 from engine.time_utils import iso_now_kst
@@ -616,7 +616,7 @@ def _build_decision_context(
         # robust한 chop 판별. 행동 무변경(ctx 기록만, cohort 가 up_chop 대비 변별력 비교).
         # 가드 ≥51봉(ADX-14 는 ≥29, Hurst 는 adaptive max_lag=min(50,n//2) 로 ~51봉부터 실가동).
         if len(c1h) >= 51:
-            from engine.observe.regime.regime_classifier import classify_trend_range
+            from trade.observe.regime.regime_classifier import classify_trend_range
             _tr = classify_trend_range(
                 [c.high for c in c1h], [c.low for c in c1h], [c.close for c in c1h])
             if _tr is not None:
@@ -815,7 +815,7 @@ def _build_decision_context(
             _bs = _g("btc_multitf_state")
             _btc_ret = getattr(_bs, "per_tf_return", None) if _bs is not None else None
             if _btc_ret:
-                from engine.observe.analysis.btc_multitf_state import pct_change_over as _pco, _rs_lookback
+                from trade.observe.analysis.btc_multitf_state import pct_change_over as _pco, _rs_lookback
                 _lb = _rs_lookback()
                 for _tf, _attr in (("1h", "candles_1h"), ("4h", "candles_4h"), ("1d", "candles_1d")):
                     _alt_ret = _pco(_g(_attr) or (), _lb)
@@ -911,7 +911,7 @@ def _build_decision_context(
                 # B3 expected_net_R 기하 — room(다음 반대 zone)·fee·driftless null. driftless exp≡−fee
                 # (zero-edge) — 진짜 엣지는 cohort empirical p_hit. uncalibrated p_hit 게이트 금지(observe).
                 if entry_price and stop_loss and side:
-                    from engine.observe.analysis.entry_quality import compute_expected_net_r
+                    from trade.observe.analysis.entry_quality import compute_expected_net_r
                     _eqr = compute_expected_net_r(entry_price, stop_loss, side, ssr)
                     if _eqr is not None:
                         ctx["eqr_room_fav_r"] = _eqr["room_fav_r"]
@@ -1034,7 +1034,7 @@ def _build_decision_context(
         "CRYPTO_SCENARIO_PROB_OBSERVE_ENABLED", "1"
     ).strip().lower() not in ("0", "false", "no", "off", "")):
         try:
-            from engine.observe.analysis.scenario_probabilities import compute_zone_scenario_probabilities
+            from trade.observe.analysis.scenario_probabilities import compute_zone_scenario_probabilities
             _sp = compute_zone_scenario_probabilities(
                 ctx.get("appr_character"), ctx.get("liq_trap_in_path")
             )
@@ -1140,7 +1140,7 @@ def _build_decision_context(
     # 재유도하므로 이 키 없이도 측정. 임계는 §Part 2 실측치(직관 아님).
     if _regime_engine_observe_enabled():
         try:
-            from engine.observe.regime.regime_classifier import classify_momentum_verdict
+            from trade.observe.regime.regime_classifier import classify_momentum_verdict
             _rv = classify_momentum_verdict(
                 regime_label=ctx.get("regime"),
                 trend_1h=ctx.get("trend_1h"),
@@ -1168,7 +1168,7 @@ def _build_decision_context(
     # + /codex-quant 후 별도. risk-monotonic(suppress 강도=−EV 깊이 비례) — blanket 아님.
     if engine and _eligibility_observe_enabled():
         try:
-            from engine.observe.analysis.engine_eligibility import (
+            from trade.observe.analysis.engine_eligibility import (
                 classify_eligibility,
                 feature_buckets_from_context,
                 load_eligibility_map,
@@ -1253,7 +1253,7 @@ def _build_decision_context(
     # 이고 _safe_market_state 가 fail-soft. **순수 observe** — entry_evidence/tilt 가 market_* 키를 안 읽음
     # (라이브 .score/grade/사이징 무변경, grep 확인). zs_/regime_verdict/elig_ 블록 동형 + 토글 없음(도리#6).
     try:
-        from engine.observe.analysis.confluence import analyze_snapshot as _analyze_ms
+        from trade.observe.analysis.confluence import analyze_snapshot as _analyze_ms
         _msr = _analyze_ms(snapshot)
         if _msr is not None:
             ctx["market_state_score"] = _msr.market_state_score

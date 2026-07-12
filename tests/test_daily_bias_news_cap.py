@@ -4,7 +4,7 @@
 다건 risk_on 누적(무캡이면 ±48)이 ±10 으로 묶여 뉴스 단독으로 verdict(→regime/grade)를 못 흔든다.
 ⚠️ rep.score/verdict 자체는 live fetch(btc_dominance/cross_exchange)에 의존(비결정론) → social *컴포넌트*만 핀.
 """
-from engine.observe.analysis.daily_bias_report import generate_daily_bias, _NEWS_TREND_CAP
+from trade.observe.analysis.daily_bias_report import generate_daily_bias, _NEWS_TREND_CAP
 
 
 def _social(direction, n):

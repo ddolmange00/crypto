@@ -9,7 +9,7 @@ import math
 
 import pytest
 
-from engine.observe.analysis.effective_breadth import (
+from trade.observe.analysis.effective_breadth import (
     br_eff,
     br_eff_from_groups,
     conviction,

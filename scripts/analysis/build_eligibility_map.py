@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from engine.observe.analysis.engine_eligibility import (  # noqa: E402
+from trade.observe.analysis.engine_eligibility import (  # noqa: E402
     build_eligibility_map,
     feature_buckets_from_context,
 )

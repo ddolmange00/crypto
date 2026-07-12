@@ -5,7 +5,7 @@
 - 코인 단타 = market microstructure 의존 → forceOrder/depth/aggTrade 즉시 수신.
 - NautilusTrader 패턴 참조 (보고서 §3.3): event-driven core + asyncio queue.
 
-기존 `engine.observe.scanner.binance_ws_client.BinanceWSClient` 와의 차이:
+기존 `trade.observe.scanner.binance_ws_client.BinanceWSClient` 와의 차이:
 - 본 모듈은 **asyncio-native** (별도 thread 없음, 호출자가 asyncio 컨텍스트 보유).
 - combined stream 한 connection 으로 다중 stream 처리 (Binance 한도 효율).
 - 이벤트 콜백 등록 패턴 (5종 stream type 별 callback).

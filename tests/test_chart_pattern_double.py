@@ -53,7 +53,7 @@ def test_double_bottom_overshoot_skipped():
     eng = DoubleBottomEngine()
     snap = SimpleNamespace(symbol="X", candles_15m=_double_bottom(last_close=130.0))
     # confluence 등 외부 의존은 evaluate 안에서 — block 없게 패치
-    import engine.observe.analysis.confluence as conf
+    import trade.observe.analysis.confluence as conf
     orig = conf.analyze_snapshot
     conf.analyze_snapshot = lambda s: SimpleNamespace(block_long=False, block_short=False, score=40, verdict="x", reasons=())
     try:
@@ -65,7 +65,7 @@ def test_double_bottom_overshoot_skipped():
 def test_double_bottom_cooldown(monkeypatch):
     eng = DoubleBottomEngine()
     snap = SimpleNamespace(symbol="X", candles_15m=_double_bottom())
-    import engine.observe.analysis.confluence as conf
+    import trade.observe.analysis.confluence as conf
     monkeypatch.setattr(conf, "analyze_snapshot",
                         lambda s: SimpleNamespace(block_long=False, block_short=False, score=40, verdict="x", reasons=()))
     s1 = eng.evaluate(snap)

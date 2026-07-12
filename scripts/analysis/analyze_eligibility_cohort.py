@@ -59,7 +59,7 @@ def _load_rows(path: Path, emap: dict, forward_after: str = ""):
 
     verdict 는 raw context + 맵에서 classify_eligibility 로 재유도(observe 기록 키 비의존).
     """
-    from engine.observe.analysis.engine_eligibility import (
+    from trade.observe.analysis.engine_eligibility import (
         classify_eligibility,
         feature_buckets_from_context,
     )
@@ -142,7 +142,7 @@ def _stats(vals):
 
 def analyze(path: Path = ENTRY_DECISIONS, venue: str = "paper", min_n: int = 30,
             forward_only: bool = False):
-    from engine.observe.analysis.engine_eligibility import load_eligibility_map
+    from trade.observe.analysis.engine_eligibility import load_eligibility_map
     emap = load_eligibility_map()
     if emap is None:
         return {"venue": venue, "error": "eligibility_map 없음 — build_eligibility_map.py 먼저 실행"}

@@ -32,10 +32,10 @@ from __future__ import annotations
 import os
 from typing import Optional
 
-from engine.observe.analysis.confluence import analyze_snapshot
+from trade.observe.analysis.confluence import analyze_snapshot
 from trade.observe.analysis.technical import ema_series, rsi as calc_rsi, wilder_atr
 from trade.observe.analysis.volatility import apply_sltp_multiplier
-from engine.observe.scanner.market_data import MarketSnapshot
+from trade.observe.scanner.market_data import MarketSnapshot
 from trade.entry.threshold_resolver import (
     resolve as _resolve_th,
     funding_extreme_dynamic_enabled as _funding_dyn_on,

@@ -24,11 +24,11 @@ import math
 import os
 from typing import Any, List, Optional
 
-from engine.observe.analysis.confluence import analyze_snapshot
+from trade.observe.analysis.confluence import analyze_snapshot
 from trade.observe.analysis.reversal_candle import detect_reversal_candles
 from trade.observe.analysis.technical import wilder_atr
 from trade.observe.analysis.volatility import apply_sltp_multiplier
-from engine.observe.scanner.market_data import MarketSnapshot
+from trade.observe.scanner.market_data import MarketSnapshot
 from trade.strategy.engines.setup_primitives import fade_sl_tp
 from trade.strategy.engines.trend_pullback import TradeSignal
 

@@ -343,7 +343,7 @@ def _build_meanreversion(
     room_sufficient = False
     eqr = None   # S2: room 산출여부 판별(None=미산출/open-ended=fail-soft 통과). except 시 None 유지.
     try:
-        from engine.observe.analysis.entry_quality import compute_expected_net_r, resolve_taker_fee_rate
+        from trade.observe.analysis.entry_quality import compute_expected_net_r, resolve_taker_fee_rate
         # D4 parity: compute_expected_net_r 수식/시그니처 무변경 재사용. ssr(StyleSR)이
         # .nearest_support/.nearest_resistance(GradedZone .lo/.hi)를 duck-type 노출 → adapter 불요.
         # fee_rate=resolve_taker_fee_rate()(FEE_RATE env SSOT) 명시 전달 — squeeze(sr_levels)와 동일 소스로

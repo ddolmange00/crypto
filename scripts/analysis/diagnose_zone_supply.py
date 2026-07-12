@@ -104,7 +104,7 @@ def main(argv=None):
     ap.add_argument("--symbols", default=",".join(_CORE))
     args = ap.parse_args(argv)
     syms = [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
-    from engine.observe.scanner.market_data import LiveMarketDataClient
+    from trade.observe.scanner.market_data import LiveMarketDataClient
     cli = LiveMarketDataClient()
     dist = Counter()
     rows = []

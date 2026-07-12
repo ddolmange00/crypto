@@ -37,13 +37,13 @@ import logging
 import os
 from typing import Optional
 
-from engine.observe.analysis.confluence import analyze_snapshot  # IMP-256: 매크로 게이트
+from trade.observe.analysis.confluence import analyze_snapshot  # IMP-256: 매크로 게이트
 from trade.observe.analysis.orderbook import (
     compute_imbalance,
     compute_spread_bps,
     detect_liquidity_gap,
 )
-from engine.observe.scanner.market_data import MarketSnapshot
+from trade.observe.scanner.market_data import MarketSnapshot
 from trade.strategy.engines.trend_pullback import TradeSignal
 
 logger = logging.getLogger(__name__)

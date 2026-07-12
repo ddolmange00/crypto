@@ -21,8 +21,8 @@ from dataclasses import asdict, fields, replace
 from types import SimpleNamespace
 from typing import Any
 
-from engine.observe.analysis.confluence import analyze_snapshot
-from engine.observe.scanner.market_data import StaticMarketDataClient
+from trade.observe.analysis.confluence import analyze_snapshot
+from trade.observe.scanner.market_data import StaticMarketDataClient
 
 
 def _base_snapshot(symbol: str = "BTCUSDT"):

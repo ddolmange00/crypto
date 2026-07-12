@@ -55,6 +55,6 @@ def test_env_float(monkeypatch):
 def test_migrated_modules_alias_to_commons():
     # cluster#0 멤버가 commons 함수를 가리키는지(드리프트 방지 pin).
     from trade.manage import position_adopter as pa
-    from engine.observe.analysis import confluence as cf
+    from trade.observe.analysis import confluence as cf
     assert pa._env_bool is env_bool and pa._env_float is env_float
     assert cf._env_flag is env_flag
