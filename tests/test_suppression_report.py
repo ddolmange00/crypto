@@ -184,3 +184,54 @@ def test_caveats_present(tmp_path, monkeypatch):
     )
     joined = " ".join(rep["caveats"])
     assert "소표본" in joined and "annualization" in joined and "READ-ONLY" in joined
+
+
+# ── ρ̂ 유효-N 할인 (프로덕션 기본 경로 — corr map 존재 시 항상 실행) ─────────────────
+def test_effective_trial_count_rho_discount(tmp_path):
+    """W4 배치C (sr-rho-discount-production-path-untested): corr map 존재(주입) 시 ρ̂ 할인 분기
+    — f=br_eff/N 클램프·effective=max(2,round(n_eff)) 하한·discount 표기 계약. 실 repo 는
+    data/engine_corr_map.json 실존이라 스크립트 실행 시 이 분기가 **기본 경로**다."""
+    p = tmp_path / "t.json"
+    engines = ["A", "B", "C"]
+
+    # 고상관(ρ=0.95) → N_eff=N/(1+(N−1)ρ̄) ≈ 1.03 → f≈0.345 — 원 시도수 대비 큰 할인
+    high = sr._effective_trial_count(engines, p, corr_lookup=lambda a, b: 0.95)
+    assert high["corr_map_present"] is True
+    assert high["rho_discount_factor"] is not None
+    assert 0.0 < high["rho_discount_factor"] < 1.0
+    assert high["effective"] < high["with_implicit"]          # 할인 실작동
+    assert high["effective"] >= 2                             # DSR N≥2 하한
+
+    # 무상관(ρ=0) → f=1.0 → 할인 없음(raw 와 동일)
+    zero = sr._effective_trial_count(engines, p, corr_lookup=lambda a, b: 0.0)
+    assert zero["rho_discount_factor"] == 1.0
+    assert zero["effective"] == max(2, int(round(zero["with_implicit"])))
+
+    # corr map 부재(None + 존재하지 않는 경로) → 분기 미진입(f=None 표기)
+    import pytest as _pytest  # noqa: F401  (fixture 규약 명시용)
+    raw = sr._effective_trial_count(engines, p)
+    # 주: 이 호출은 실 repo corr map 을 읽을 수 있으므로 corr_present 는 환경 의존 —
+    # 여기서는 주입 경로 계약만 pin(무주입 검증은 아래 report 레벨 _no_corr_map 테스트).
+
+
+def test_report_rho_discount_lowers_sr0(tmp_path, monkeypatch):
+    """report 레벨: 동일 코호트에서 고상관 corr_lookup 주입 → 유효 N 축소 → SR0(기대 최대 Sharpe)
+    하락 — 할인이 판정 입력(sr0_null_max)까지 실전파됨을 pin."""
+    _no_corr_map(monkeypatch, tmp_path)   # env 폴백 경로 차단(주입 corr_lookup 만 유효)
+    mixed = [_pos("E1", 0.30 if i % 2 else -0.10) for i in range(40)] \
+        + [_pos("E2", 0.10 if i % 2 else -0.25) for i in range(40)] \
+        + [_pos("E3", -0.05 if i % 2 else 0.20) for i in range(40)]
+    _patch_positions(monkeypatch, mixed)
+
+    rep_raw = sr.build_suppression_report(
+        "paper", trades=[{"x": 1}], trials_path=tmp_path / "t1.json", min_n=30,
+    )
+    rep_disc = sr.build_suppression_report(
+        "paper", trades=[{"x": 1}], trials_path=tmp_path / "t2.json", min_n=30,
+        corr_lookup=lambda a, b: 0.95,
+    )
+    assert rep_disc["n_trials"]["corr_map_present"] is True
+    assert rep_disc["n_trials"]["effective"] < rep_raw["n_trials"]["effective"]
+    if rep_raw["sr0_null_max"] is not None and rep_disc["sr0_null_max"] is not None:
+        # E[max SR | H0] 는 N 단조증가 → 유효 N 할인 시 하락(판정 보수성 완화 방향)
+        assert rep_disc["sr0_null_max"] < rep_raw["sr0_null_max"]

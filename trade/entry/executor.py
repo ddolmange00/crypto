@@ -1202,6 +1202,12 @@ class Executor:
                     leverage=getattr(lev_decision, "leverage", None),
                     trade_style=getattr(getattr(request, "trade_style", None), "value", None)
                     or getattr(request, "trade_style", None),
+                    # W4 배치C (me-entry-style-phantom-opener-key): 진입 태그를 opener 에도 스탬프 —
+                    # 진입 시점엔 entry_trade_style ≡ trade_style(승격은 보유 중 발생). 구 상태는
+                    # close-side 3곳만 써서 reconstructor 의 opener.entry_trade_style 우선 배선이
+                    # 공회전(항상 trade_style 폴백)했다. 이제 opener 키가 실존해 M-E 재귀속 성립.
+                    entry_trade_style=getattr(getattr(request, "trade_style", None), "value", None)
+                    or getattr(request, "trade_style", None),
                     # E5-잔여 (Wave3, 2026-07-12): 진입 시점 analysis_score 를 opener 레코드에 스탬프
                     # (E5 실측: opener write 가 이 값을 버려 calibrate 재측정 데이터 부재). Position.entry_score
                     # 로 carry 되는 것과 동일 SSOT(executor.py:1020). 소비=Wave4 재측정, 여기선 생산만.

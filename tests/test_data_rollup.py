@@ -185,6 +185,34 @@ def test_archive_reader_skips_rows_still_present_in_active_file(tmp_path):
     assert loaded.records == [row]
 
 
+def test_prune_preserves_concurrent_append_during_archive(tmp_path, monkeypatch):
+    """C2(rollup-prune-lost-appends): prune 의 read~replace 창(gzip 아카이브 중) 동안 라이브
+    스레드가 append 한 레코드가 tail-capture 로 prune 후 파일에 verbatim 생존해야 한다."""
+    now = datetime(2026, 6, 1, 0, 30, tzinfo=KST)
+    f = tmp_path / "entry_decisions.jsonl"
+    rows = [
+        {"ts": "2026-05-10T10:00:00+09:00", "id": "old"},     # prune 대상
+        {"ts": "2026-05-31T10:00:00+09:00", "id": "recent"},  # keep
+    ]
+    f.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    injected = json.dumps({"ts": "2026-06-01T00:29:00+09:00", "id": "live-append"})
+    real_gzip_open = gzip.open
+
+    def gzip_open_with_concurrent_append(*args, **kwargs):
+        # 스냅샷 read 이후·replace 이전 창에서 라이브 writer 의 open("a") append 를 재현
+        with f.open("a", encoding="utf-8") as w:
+            w.write(injected + "\n")
+        return real_gzip_open(*args, **kwargs)
+
+    monkeypatch.setattr(dr.gzip, "open", gzip_open_with_concurrent_append)
+    removed, kept = dr.prune_raw_jsonl(f, ts_field="ts", retain=14, now=now, archive_dir=tmp_path / "arc")
+    assert removed == 1 and kept == 1  # 카운트 = 스냅샷 기준(창 중 append 분 미포함)
+    remaining = [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines() if l.strip()]
+    assert {r["id"] for r in remaining} == {"recent", "live-append"}  # 소실 0
+    with gzip.open(next((tmp_path / "arc").glob("*.gz")), "rt", encoding="utf-8") as gz:
+        assert {json.loads(l)["id"] for l in gz if l.strip()} == {"old"}
+
+
 def test_prune_noop_when_all_recent(tmp_path):
     now = datetime(2026, 6, 1, 0, 30, tzinfo=KST)
     f = tmp_path / "ed.jsonl"
@@ -198,11 +226,31 @@ def test_prune_noop_when_all_recent(tmp_path):
 
 def test_should_run_daily_gate():
     now = datetime(2026, 6, 1, 1, 0, tzinfo=KST)  # hour 1 >= 0
-    # 미실행 → 어제 반환
-    assert dr.should_run_daily(now, {}) == "2026-05-31"
+    # 미실행(첫 실행) → 어제 하나만 (C3: 목록 반환으로 확장)
+    assert dr.should_run_daily(now, {}) == ["2026-05-31"]
     # 오늘 이미 실행 → None
     assert dr.should_run_daily(now, {"last_rollup_date": "2026-06-01"}) is None
+    # 정상 일일운영(어제 실행) → 어제 하루만
+    assert dr.should_run_daily(now, {"last_rollup_date": "2026-05-31",
+                                     "last_rolled_day": "2026-05-30"}) == ["2026-05-31"]
     # rollup_hour 미달 (hour 정각 0 default 이므로 모든 시각 통과 — 별도 hour 테스트 생략)
+
+
+def test_should_run_daily_backfills_missed_days():
+    """C3: 봇 다운 갭 — last_rollup_date(직전 실행일, 그 전날까지 집계) 당일부터 어제까지 백필."""
+    now = datetime(2026, 6, 1, 1, 0, tzinfo=KST)
+    s = {"last_rollup_date": "2026-05-29", "last_rolled_day": "2026-05-28"}
+    assert dr.should_run_daily(now, s) == ["2026-05-29", "2026-05-30", "2026-05-31"]
+
+
+def test_should_run_daily_backfill_capped_at_retain_window(monkeypatch):
+    """C3 상한: retain 밖 놓친 날은 raw 가 이미 prune → skip(빈 집계 무의미), retain 내만 반환."""
+    monkeypatch.setenv("CRYPTO_ROLLUP_RETAIN_DAYS", "14")
+    now = datetime(2026, 6, 1, 1, 0, tzinfo=KST)
+    s = {"last_rollup_date": "2026-05-02", "last_rolled_day": "2026-05-01"}
+    days = dr.should_run_daily(now, s)
+    # cutoff = 2026-05-18 (now − 14d) — 그 이전 놓친 날(05-02..05-17)은 skip
+    assert days == [f"2026-05-{d:02d}" for d in range(18, 32)]
 
 
 def test_run_daily_rollup_end_to_end(tmp_path, monkeypatch):
@@ -226,6 +274,38 @@ def test_run_daily_rollup_end_to_end(tmp_path, monkeypatch):
     assert rollup["entry_decisions"]["total"] == 1
     assert rollup["journal"]["by_event_type"]["fee_edge_blocked"] == 1
     # 멱등 — 두번째 실행은 None (오늘 이미 함)
+    assert dr.run_daily_rollup(now=now, data_dir=str(dd), reports_dir=str(rd)) is None
+
+
+def test_run_daily_rollup_backfills_missed_days_e2e(tmp_path, monkeypatch):
+    """C3 e2e: last_rollup_date=3일 전(봇 다운 갭) → 놓친 날 전부 rollup 파일 생성 + state 마감."""
+    monkeypatch.setenv("CRYPTO_DATA_ROLLUP_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_ROLLUP_RETAIN_DAYS", "14")
+    dd = tmp_path / "data"; rd = tmp_path / "reports"
+    dd.mkdir(); rd.mkdir()
+    for name in ("entry_decisions.jsonl", "shadow_trades.jsonl"):
+        (dd / name).write_text("", encoding="utf-8")
+    (dd / "trade_log.json").write_text("[]", encoding="utf-8")
+    (rd / "trade_journal.jsonl").write_text("", encoding="utf-8")
+    # 놓친 날(05-30)에만 raw 존재 — 백필 집계가 실데이터를 줍는지 확인
+    (dd / "entry_decisions.jsonl").write_text(
+        json.dumps({"ts": "2026-05-30T10:00:00+09:00", "chosen_engine": "Day15m",
+                    "regime": "up_trend", "trade_style": "swing", "side": "long",
+                    "conviction": 0.8, "n_bases": 3}) + "\n", encoding="utf-8")
+    (dd / "data_rollup_state.json").write_text(
+        json.dumps({"last_rollup_date": "2026-05-29", "last_rolled_day": "2026-05-28"}),
+        encoding="utf-8")
+    now = datetime(2026, 6, 1, 0, 30, tzinfo=KST)
+    res = dr.run_daily_rollup(now=now, data_dir=str(dd), reports_dir=str(rd))
+    assert res is not None
+    assert res["days"] == ["2026-05-29", "2026-05-30", "2026-05-31"]
+    assert res["day"] == "2026-05-31"  # 기존 소비자 호환 키 = 최신(어제)
+    for day in res["days"]:
+        assert (dd / "rollups" / f"{day}.json").exists()  # 공백일 rollup 실존
+    assert json.loads((dd / "rollups" / "2026-05-30.json").read_text())["entry_decisions"]["total"] == 1
+    state = json.loads((dd / "data_rollup_state.json").read_text())
+    assert state["last_rollup_date"] == "2026-06-01" and state["last_rolled_day"] == "2026-05-31"
+    # 마감 후 재실행 = None (멱등)
     assert dr.run_daily_rollup(now=now, data_dir=str(dd), reports_dir=str(rd)) is None
 
 

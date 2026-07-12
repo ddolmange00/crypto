@@ -153,6 +153,14 @@ def shrunk_p_win(engine: str, trade_style: str,
     except (TypeError, ValueError):
         return prior
     if not (0.0 <= raw <= 1.0) or nn <= 0:
+        if raw > 1.0:
+            # win-rate-unit-mismatch-trap(2026-07-12): 퍼센트 단위(clean_stats 0..100)가 분수 계약
+            # (engine_health 0..1)에 오배선된 정황 — 침묵 prior 폴백은 전 엔진 p_win 균질화를
+            # 무증상 진행시키므로 가시화(거동 불변: 폴백은 유지).
+            logger.warning(
+                "[win_prior] raw_win_rate=%.3f ∉ [0,1] (engine=%s) — 퍼센트/분수 단위 오배선 의심, "
+                "prior 폴백", raw, engine,
+            )
         return prior
     k = shrink_k(trade_style)
     return _clamp01(prior + (raw - prior) * nn / (nn + k))

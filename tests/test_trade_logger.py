@@ -567,3 +567,75 @@ def test_module_and_instance_share_write_lock_same_file(tmp_path, monkeypatch):
     assert len(set(ids)) == 2 * n          # id clobber 없음
     assert sum(1 for r in rows if r.get("signal") == "ModThread") == n
     assert sum(1 for r in rows if r.get("signal") == "InstThread") == n
+
+
+# ── C1 ghost-close-lifo-mispair: pair_open_ts_max 페어링 상한 ────────────────
+
+def _patch_ts_sequence(monkeypatch, ts_list):
+    """인스턴스 log_trade 의 ledger ts(iso_now_kst)를 결정적 시퀀스로 고정."""
+    import trade.learn.trade_logger as tl_mod
+    seq = iter(ts_list)
+    monkeypatch.setattr(tl_mod, "iso_now_kst", lambda **kw: next(seq))
+
+
+def test_close_pair_open_ts_max_targets_older_opener(tmp_path, monkeypatch):
+    """(a) 오페어링 재현→차단: hint=O1 ts+slack → close 가 O1 에 페어링, O2 미매칭 유지."""
+    tl = _logger(tmp_path)
+    _patch_ts_sequence(monkeypatch, [
+        "2026-07-12T10:00:00+09:00",  # O1 (죽은 포지션 opener)
+        "2026-07-12T10:30:00+09:00",  # O2 (지연 회계 사이 열린 신규 opener)
+        "2026-07-12T10:31:00+09:00",  # 지연된 ghost close
+    ])
+    o1 = tl.log_trade(symbol="BTCUSDT", side="BUY", direction="LONG", qty=1.0, price=100.0)
+    o2 = tl.log_trade(symbol="BTCUSDT", side="BUY", direction="LONG", qty=1.0, price=101.0)
+    close_id = tl.log_trade(
+        symbol="BTCUSDT", side="SELL", direction="LONG", qty=1.0, price=102.0,
+        pair_open_ts_max="2026-07-12T10:02:00+09:00",  # O1 opened_at + 120s slack
+    )
+    trades = tl.get_trades(symbol="BTCUSDT")
+    o1_rec = next(t for t in trades if t["id"] == o1)
+    o2_rec = next(t for t in trades if t["id"] == o2)
+    close_rec = next(t for t in trades if t["id"] == close_id)
+    assert o1_rec["pair_id"] == close_id, "hint 이전 opener(O1)에 스탬프되어야 함"
+    assert close_rec["pair_id"] == o1
+    assert o2_rec["pair_id"] is None, "살아있는 O2 는 미매칭 유지"
+
+
+def test_close_without_hint_keeps_lifo_regression(tmp_path):
+    """(b) hint 미지정=구거동 보존: 무필터 LIFO → 최신 opener(O2)에 페어링."""
+    tl = _logger(tmp_path)
+    o1 = tl.log_trade(symbol="BTCUSDT", side="BUY", direction="LONG", qty=1.0, price=100.0)
+    o2 = tl.log_trade(symbol="BTCUSDT", side="BUY", direction="LONG", qty=1.0, price=101.0)
+    close_id = tl.log_trade(
+        symbol="BTCUSDT", side="SELL", direction="LONG", qty=1.0, price=102.0,
+    )
+    trades = tl.get_trades(symbol="BTCUSDT")
+    o1_rec = next(t for t in trades if t["id"] == o1)
+    o2_rec = next(t for t in trades if t["id"] == o2)
+    close_rec = next(t for t in trades if t["id"] == close_id)
+    assert o2_rec["pair_id"] == close_id, "hint 없으면 기존 LIFO(최신 opener) 그대로"
+    assert close_rec["pair_id"] == o2
+    assert o1_rec["pair_id"] is None
+
+
+def test_close_hint_filters_all_falls_back_to_lifo(tmp_path, monkeypatch):
+    """(c) hint 필터 0건(전 opener 가 hint 이후) → 무필터 LIFO 폴백, 페어링 성립(회계 누락 없음)."""
+    tl = _logger(tmp_path)
+    _patch_ts_sequence(monkeypatch, [
+        "2026-07-12T10:00:00+09:00",  # O1
+        "2026-07-12T10:30:00+09:00",  # O2
+        "2026-07-12T10:31:00+09:00",  # close
+    ])
+    o1 = tl.log_trade(symbol="BTCUSDT", side="BUY", direction="LONG", qty=1.0, price=100.0)
+    o2 = tl.log_trade(symbol="BTCUSDT", side="BUY", direction="LONG", qty=1.0, price=101.0)
+    close_id = tl.log_trade(
+        symbol="BTCUSDT", side="SELL", direction="LONG", qty=1.0, price=102.0,
+        pair_open_ts_max="2026-07-12T09:00:00+09:00",  # 모든 opener 보다 이전
+    )
+    trades = tl.get_trades(symbol="BTCUSDT")
+    o2_rec = next(t for t in trades if t["id"] == o2)
+    close_rec = next(t for t in trades if t["id"] == close_id)
+    assert close_rec["pair_id"] is not None, "폴백으로 페어링은 성립해야 함(회계 누락 방지)"
+    assert o2_rec["pair_id"] == close_id, "폴백=무필터 LIFO(최신 opener)"
+    o1_rec = next(t for t in trades if t["id"] == o1)
+    assert o1_rec["pair_id"] is None

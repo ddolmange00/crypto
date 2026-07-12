@@ -114,6 +114,10 @@ def compute_engine_health(
             "n": n,
             "net_r_sum": round(s, 3),
             "net_r_mean": round(mean, 4),
+            # ⚠️ 단위 계약(win-rate-unit-mismatch-trap, 2026-07-12): 여기 win_rate = **0..1 분수**.
+            # 같은 학습층 clean_stats(position_reconstructor)의 win_rate 는 **0..100 퍼센트** —
+            # shrunk_p_win 은 raw∉[0,1] 이면 조용히 prior 폴백하므로 퍼센트 값을 오배선하면
+            # 무증상으로 전 엔진 p_win 이 prior 균질화된다. 소비자는 소스별 단위를 혼용 금지.
             "win_rate": round(wins / n, 3) if n else None,
             "recommendation": rec,
         }

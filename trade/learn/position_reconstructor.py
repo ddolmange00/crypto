@@ -475,6 +475,15 @@ def reconstruct_positions(trades: List[dict], *, venue: Optional[str] = None) ->
                 "opener_id": oid, "reason": "non_finite_closer",
             })
             continue
+        # W4 배치C (recon-closed-path-skips-leg-sign-validation): 부호 검증 — open-partials 분기
+        # (:416-423, cp>0·cq>0 유효 leg 게이트)와 대칭. 음수 qty/price closer 는 closed_qty 합을
+        # 깎아 over-close 격리(:479)를 우회하고 gross 루프에서 부호 반전된 가격차로 net·
+        # r_multiple_net 을 오염시킨다 — 복구 불가 데이터는 추측 말고 격리(격리 원칙).
+        if any(_f(c.get("price")) <= 0 or _f(c.get("qty")) <= 0 for c in closers):
+            res.quarantined.append({
+                "opener_id": oid, "reason": "nonpositive_closer_leg",
+            })
+            continue
         # 과청산(데이터 불일치) → 추측 말고 격리
         if closed_qty > oqty * _OVERCLOSE_TOL + _QTY_TOL:
             res.quarantined.append({
@@ -869,6 +878,9 @@ def clean_stats(positions: List[CleanPosition]) -> dict:
                  else (0.0 if n_net_r == 1 else None))
     return {
         "n_closed": len(positions),
+        # ⚠️ 단위 계약(win-rate-unit-mismatch-trap, 2026-07-12): 여기 win_rate = **0..100 퍼센트**
+        # (표시/리포트 관례). engine_health 의 win_rate 는 **0..1 분수**(shrunk_p_win 입력 계약) —
+        # 이름이 같으므로 소비자는 소스별 단위 혼용 금지(오배선 시 p_win prior 균질화 무증상 진행).
         "win_rate": round(len(wins) / decided * 100, 1) if decided else 0.0,
         "profit_factor": round(gross_profit / gross_loss, 3) if gross_loss > 0 else float("inf"),
         "total_pnl_pct": round(sum(p.pnl_pct for p in positions), 4),

@@ -193,3 +193,44 @@ def test_learned_as_of_ts_roundtrip(tmp_path):
     ws.save_weapon_weights({"E": 1.1}, path=p)
     assert ws.load_learned_as_of_ts(p) == _TRAIN_C
     assert ws.load_learned_as_of_ts(tmp_path / "absent.json") is None
+
+
+# ── W4 배치C 회귀 잠금 (quant-reviewer REFUTE 권고 2건, 2026-07-12) ──────────────────
+
+def test_embargo_band_open_is_purged(wfa_env, monkeypatch):
+    """embargo>0: (t_cut, t_cut+embargo] 대역에서 open 하는 포지션은 train 도 OOS 도 아니고
+    purged 로 집계 — 현행 코드는 정합이나 embargo>0 케이스 테스트 0 이라, oos_start 연산자/
+    적용측 리팩터가 침묵 통과하던 회귀 창을 잠근다(lookahead=S0 프로젝트의 방어 잠금)."""
+    monkeypatch.setenv("CRYPTO_EVOLVE_WFA_EMBARGO_HOURS", "24")
+    pos = []
+    for _ in range(10):
+        pos.append(_mk("ENG", 0.6, _TRAIN_O, _TRAIN_C))            # train (close=t_cut)
+    # embargo 대역 내 open (t_cut=01-01T00:30 → +24h 이내인 01-01T12:00 open)
+    band_o, band_c = "2026-01-01T12:00:00+00:00", "2026-01-01T13:00:00+00:00"
+    pos.append(_mk("ENG", 0.6, band_o, band_c))
+    for _ in range(4):
+        pos.append(_mk("ENG", 0.6, _OOS_O, _OOS_C))                # 순수 OOS (Jun ≫ embargo)
+
+    surviving, learned_as_of, rationale = se._walk_forward_gate(pos, {})
+    assert "purged=1" in rationale, rationale                      # 대역 open = 어느 fold 도 아님
+    assert "ENG" in surviving and surviving["ENG"] > 0, rationale  # 순수 OOS 만으로 지속 판정
+    assert learned_as_of == _TRAIN_C                               # stamp 는 train close 불변
+
+
+def test_mixed_tz_split_ordering_preserved(wfa_env):
+    """혼합 tz(+09:00 train / +00:00 OOS): 라이브 원장이 95% KST·5% UTC offset 혼재 —
+    양 파서가 offset-aware → astimezone(UTC) 정규화로 절대시각 순서가 보존됨을 잠근다.
+    (naive ts 가 미래 writer 로 유입되면 assume-UTC 로 9h 오배치될 수 있는 invariant 의 현행 잠금.)"""
+    # KST 표기 train: +09:00 로 같은 절대시각(UTC 00:30 = KST 09:30)
+    train_o_kst = "2026-01-01T09:00:00+09:00"   # == _TRAIN_O 절대시각
+    train_c_kst = "2026-01-01T09:30:00+09:00"   # == _TRAIN_C 절대시각
+    pos = []
+    for _ in range(10):
+        pos.append(_mk("ENG", 0.6, train_o_kst, train_c_kst))
+    for _ in range(4):
+        pos.append(_mk("ENG", 0.6, _OOS_O, _OOS_C))               # UTC 표기 OOS
+
+    surviving, learned_as_of, rationale = se._walk_forward_gate(pos, {})
+    assert "purged=0" in rationale, rationale                     # tz 혼재가 경계를 안 흔듦
+    assert "ENG" in surviving and surviving["ENG"] > 0, rationale
+    assert learned_as_of == train_c_kst                           # stamp = max(train close) 원문 보존

@@ -280,6 +280,28 @@ def test_non_finite_closer_price_quarantined():
     assert any(q.get("reason") == "non_finite_closer" for q in res.quarantined)
 
 
+def test_nonpositive_closer_leg_quarantined():
+    """W4 배치C (recon-closed-path-skips-leg-sign-validation): 음수/0 qty·price closer leg 는
+    CLOSED 본경로에서도 격리 — open-partials 유효 leg 게이트(cp>0·cq>0)와 대칭. 음수 leg 가
+    closed_qty 합을 깎아 over-close 격리를 우회하고 gross 부호를 오염시키던 경로 차단."""
+    # 음수 qty leg: 양수 over-close(3.0 > oqty 2.0)를 음수 leg(-1.0)가 상쇄해 합=2.0 위장
+    O = _open("o1", pair_id="c1")
+    C1 = _close("c1", "o1", price=110.0, qty=3.0)
+    C2 = _close("c1b", "o1", price=110.0, qty=2.0)
+    C2["qty"] = -1.0
+    res = reconstruct_positions([O, C1, C2])
+    assert res.n_closed() == 0
+    assert any(q.get("reason") == "nonpositive_closer_leg" for q in res.quarantined)
+
+    # 음수 price leg: gross 부호 반전 오염 차단
+    O2 = _open("o2", pair_id="c2")
+    C3 = _close("c2", "o2", price=110.0, qty=2.0)
+    C3["price"] = -110.0
+    res2 = reconstruct_positions([O2, C3])
+    assert res2.n_closed() == 0
+    assert any(q.get("reason") == "nonpositive_closer_leg" for q in res2.quarantined)
+
+
 def test_non_finite_opener_fee_quarantined():
     """Codex S1 보강: 비유한 opener fee(NaN) → net=NaN 차단(entry≤0 게이트는 NaN 못 막음)."""
     O = _open("o3", pair_id="c3")

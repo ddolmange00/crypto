@@ -191,7 +191,11 @@ def aggregate_shadow(rows: List[dict]) -> Dict[str, Any]:
                 wn = float(wp) - cost
             if wn > 0 or r.get("close_reason") == "would_tp1":
                 b["wins"] += 1
-            b["net"].append(round(float(wp) - cost, 4))
+            # W4 배치C (shadow-win-vs-net-metric-skew): net 분포도 win 판정과 **동일 값**(wn =
+            # would_net_pnl_pct 우선, 없으면 wp−cost)으로 축적 — 구 코드는 win 은 wn 으로 판정하면서
+            # 분포는 항상 wp−cost 라 두 지표의 코호트 정의가 갈라져(부분청산 회계 등) 교차 해석이
+            # 어긋났다. would_net 부재 레코드는 wn=wp−cost 라 기존과 byte-identical.
+            b["net"].append(round(float(wn), 4))
         for fld, key2 in (("horizon_return_pct", "horizon"), ("mfe_pct", "mfe"), ("mae_pct", "mae")):
             v = r.get(fld)
             if isinstance(v, (int, float)):
@@ -316,18 +320,24 @@ def aggregate_trade_log_positions(positions: List[Any]) -> Dict[str, Any]:
 
 # ─── file IO ─────────────────────────────────────────────────────────────────
 
+def _parse_jsonl(text: str) -> List[dict]:
+    """JSONL 텍스트 → dict 목록(빈 줄·비정상 줄 skip). C2: prune 이 스냅샷 바이트에서 파싱할 수
+    있게 _read_jsonl 의 파싱부를 분리(기존 외부 소비자 시그니처 _read_jsonl(path) 불변)."""
+    out = []
+    for ln in text.splitlines():
+        ln = ln.strip()
+        if not ln:
+            continue
+        try:
+            out.append(json.loads(ln))
+        except ValueError:
+            continue
+    return out
+
+
 def _read_jsonl(path: Path) -> List[dict]:
     try:
-        out = []
-        for ln in path.read_text(encoding="utf-8").splitlines():
-            ln = ln.strip()
-            if not ln:
-                continue
-            try:
-                out.append(json.loads(ln))
-            except ValueError:
-                continue
-        return out
+        return _parse_jsonl(path.read_text(encoding="utf-8"))
     except OSError:
         return []
 
@@ -391,10 +401,23 @@ def write_rollup(day_kst: str, agg: Dict[str, Any], *, data_dir: Optional[str] =
 def prune_raw_jsonl(
     path: Path, *, ts_field: str, retain: int, now: datetime, archive_dir: Path, assume_utc: bool = False,
 ) -> Tuple[int, int]:
-    """retain 일보다 오래된 레코드를 gzip 아카이브 후 atomic 재작성. (removed, kept) 반환."""
+    """retain 일보다 오래된 레코드를 gzip 아카이브 후 atomic 재작성. (removed, kept) 반환.
+
+    C2(rollup-prune-lost-appends): read~replace 창(gzip 아카이브 포함 수초·파일 크기 비례) 동안
+    락 없는 per-append writer(scan/monitor 스레드, open("a"))가 덧붙인 레코드가 kept 에도
+    archive 에도 없어 영구 소실되던 버그 → 스냅샷 바이트(size0) 기준 파싱 + replace 직전
+    tail-capture 로 봉합(writer 무접촉 최소안). kept 카운트는 스냅샷 기준(창 중 append 분은
+    카운트 밖·파일에는 verbatim 생존).
+    """
     if not path.exists():
         return (0, 0)
-    rows = _read_jsonl(path)
+    # 스냅샷 1회 read: 이 바이트에서만 파싱하고, 이후 append 분은 tail-capture 로 보존.
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return (0, 0)
+    size0 = len(data)
+    rows = _parse_jsonl(data.decode("utf-8"))
     if not rows:
         return (0, 0)
     cutoff = (now.astimezone(KST) - timedelta(days=retain)).strftime("%Y-%m-%d")
@@ -412,11 +435,25 @@ def prune_raw_jsonl(
         for r in removed:
             gz.write(json.dumps(r, ensure_ascii=False) + "\n")
     # Item6(race 완화): archive success → tmp write→os.replace.
-    # 동시쓰기 race 는 일경계(00:00) 단일 실행 + 좁은 창으로 최소화(testnet 데이터위생, 잔여 risk 수용).
     tmp = path.with_suffix(path.suffix + ".tmp")
     with tmp.open("w", encoding="utf-8") as f:
         for r in kept:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    # C2 tail-capture: 스냅샷(size0) 이후 라이브 writer 가 원본에 append 한 바이트를 replace
+    # 직전 verbatim 으로 tmp 에 이어붙인다 — 파싱/재직렬화 금지(반쪽 라인도 그대로 보존해
+    # writer 완성분 클로버 방지). 파일이 그 사이 또 자랐으면 추가분만 재캡처(최대 3회).
+    # 잔여위험: 마지막 캡처~replace 사이 창은 단일 seek/read/write(µs 급)로, 구 "전체 read→
+    # gzip 아카이브→재작성"(수초·수만 라인 비례) 창 대비 수십만 배 축소 — 수용 잔여.
+    captured = size0
+    with tmp.open("ab") as out:
+        for _ in range(3):
+            with path.open("rb") as src:
+                src.seek(captured)
+                tail = src.read()
+            if not tail:
+                break
+            out.write(tail)
+            captured += len(tail)
     tmp.replace(path)
     logger.info("prune %s: removed=%d kept=%d (archived → %s)", path.name, len(removed), len(kept), arc.name)
     return (len(removed), len(kept))
@@ -439,32 +476,69 @@ def _save_state(data_dir: Optional[str], state: Dict[str, Any]) -> None:
     _atomic_write_json(_state_path(data_dir), state)
 
 
-def should_run_daily(now: datetime, state: Dict[str, Any]) -> Optional[str]:
-    """롤업할 '어제'(KST) 반환, 아니면 None. last_rollup_date != today AND hour>=rollup_hour."""
-    today = now.astimezone(KST).strftime("%Y-%m-%d")
+def should_run_daily(now: datetime, state: Dict[str, Any]) -> Optional[List[str]]:
+    """롤업할 KST 일자 목록(오래된→어제) 반환, 실행 불필요면 None.
+
+    게이트: last_rollup_date != today AND hour >= rollup_hour (기존 불변).
+    C3(rollup-missed-days-permanent-gap): 봇 다운으로 건너뛴 날 백필 — 직전 실행일
+    last_rollup_date 는 그 *전날*(last_rolled_day)까지만 집계했으므로 미집계 범위 =
+    **last_rollup_date 당일부터 어제까지**(라이브 실사고: rollups/ 2026-06-23·24 영구 부재).
+    상한 = retain_days(): raw 가 이미 prune 된 날은 rollup 해도 빈 집계라 skip+warning.
+    state 부재/파스불가(첫 실행) = 어제 하나만(과거 범위 미상 — 기존 거동).
+    """
+    now_dt = now.astimezone(KST)
+    today = now_dt.strftime("%Y-%m-%d")
     if state.get("last_rollup_date") == today:
         return None
-    if now.astimezone(KST).hour < rollup_hour():
+    if now_dt.hour < rollup_hour():
         return None
-    yesterday = (now.astimezone(KST) - timedelta(days=1)).strftime("%Y-%m-%d")
-    return yesterday
+    yesterday_dt = now_dt - timedelta(days=1)
+    yesterday = yesterday_dt.strftime("%Y-%m-%d")
+    start_dt: Optional[datetime] = None
+    last = state.get("last_rollup_date")
+    if isinstance(last, str) and last:
+        try:
+            start_dt = datetime.strptime(last, "%Y-%m-%d").replace(tzinfo=KST)
+        except ValueError:
+            start_dt = None
+    if start_dt is None or start_dt.date() > yesterday_dt.date():
+        return [yesterday]
+    cutoff = (now_dt - timedelta(days=retain_days())).strftime("%Y-%m-%d")
+    days: List[str] = []
+    skipped: List[str] = []
+    n_days = (yesterday_dt.date() - start_dt.date()).days  # start..yesterday inclusive
+    for i in range(n_days + 1):
+        ds = (start_dt + timedelta(days=i)).strftime("%Y-%m-%d")
+        (days if ds >= cutoff else skipped).append(ds)
+    if skipped:
+        logger.warning(
+            "rollup backfill: %d missed day(s) older than retain window(cutoff=%s) skipped — "
+            "raw already pruned(빈 집계 무의미), gz archive 백필은 별도 결정: %s",
+            len(skipped), cutoff, skipped)
+    # yesterday 는 항상 cutoff 이후(retain>=1)라 days 는 비지 않는다.
+    return days
 
 
 def run_daily_rollup(now: Optional[datetime] = None, *, data_dir: Optional[str] = None, reports_dir: Optional[str] = None) -> Optional[dict]:
-    """일일 gate: 어제 롤업(멱등) → 오래된 raw prune → state 갱신. 미실행 시 None.
+    """일일 gate: 놓친 날 포함 롤업(멱등) → 오래된 raw prune 1회 → state 갱신. 미실행 시 None.
 
-    data_dir=None(프로덕션)=settings SSOT per-file. 테스트는 explicit data_dir/reports_dir(tmp flat).
+    C3: should_run_daily 가 목록을 주면 전부 순회(중간 실패 시 state 미갱신 → 다음 tick 재시도,
+    rollup 은 멱등 재계산이라 부분 성공분 덮어써도 안전). data_dir=None(프로덕션)=settings SSOT
+    per-file. 테스트는 explicit data_dir/reports_dir(tmp flat).
     """
     if not rollup_enabled():
         return None
     now = now or now_kst()
     state = _load_state(data_dir)
-    day = should_run_daily(now, state)
-    if day is None:
+    days = should_run_daily(now, state)
+    if not days:
         return None
     try:
-        agg = rollup_day(day, data_dir=data_dir, reports_dir=reports_dir)
-        path = write_rollup(day, agg, data_dir=data_dir)
+        rollup_paths: List[str] = []
+        for day in days:
+            agg = rollup_day(day, data_dir=data_dir, reports_dir=reports_dir)
+            rollup_paths.append(write_rollup(day, agg, data_dir=data_dir))
+        path = rollup_paths[-1]
         # prune: entry_decisions(KST append) + shadow(KST). trade_log/journal 보존.
         archive = _archive_dir(data_dir)
         pruned = {}
@@ -503,12 +577,14 @@ def run_daily_rollup(now: Optional[datetime] = None, *, data_dir: Optional[str] 
             pruned[_fn[:-6]] = prune_raw_jsonl(
                 _src(_fn, data_dir, reports_dir), ts_field="ts", retain=rd_days, now=now, archive_dir=archive)
         state["last_rollup_date"] = now.astimezone(KST).strftime("%Y-%m-%d")
-        state["last_rolled_day"] = day
+        state["last_rolled_day"] = days[-1]
         _save_state(data_dir, state)
-        logger.info("daily rollup done day=%s → %s, pruned=%s", day, path, pruned)
-        return {"day": day, "rollup_path": path, "pruned": pruned}
+        logger.info("daily rollup done days=%s → %s, pruned=%s", days, path, pruned)
+        # "day"/"rollup_path"(최신=어제) = 기존 소비자 호환 키, "days"/"rollup_paths" = C3 백필 추가.
+        return {"day": days[-1], "days": days, "rollup_path": path,
+                "rollup_paths": rollup_paths, "pruned": pruned}
     except Exception as exc:  # noqa: BLE001
-        logger.warning("daily rollup failed for %s: %s", day, exc)
+        logger.warning("daily rollup failed (days=%s): %s", days, exc)
         return None
 
 

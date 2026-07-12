@@ -32,6 +32,7 @@ import math
 import os
 import threading
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, Optional
 
@@ -769,12 +770,19 @@ class TradeLogger:
         strategy_id: str = "",
         source_engine: str = "",
         fire_mode: str = "",
+        pair_open_ts_max: Optional[str] = None,
     ) -> str:
         """Record a trade. Returns the generated trade id.
 
         Also registers the position in ``_open_positions`` for MFE/MAE
         tracking when it is an opening trade, and writes MFE/MAE into
         the closing trade record when it is a closing trade.
+
+        pair_open_ts_max (C1 ghost-close-lifo-mispair): close 페어링 시 opener 후보를
+        이 KST ISO 문자열(ledger ts 와 동일 포맷) 이하 ts 로 한정한 뒤 LIFO 적용 —
+        지연된 ghost close 가 그 사이 열린 신규 opener 에 오페어링되는 것 차단.
+        필터 결과 0건이면 무필터 LIFO 폴백(회계 누락보다 구거동 보존이 안전측).
+        None(기본)=기존 거동 동일.
         """
         with self._lock:
             trades = self._load()
@@ -805,6 +813,29 @@ class TradeLogger:
                     and t["side"] == ("BUY" if dir_u == "LONG" else "SELL")
                     and t.get("mode") == mode
                 ]
+                # C1 (ghost-close-lifo-mispair): hint 가 있으면 opener 후보를 hint 이전
+                # ts 로 한정 후 LIFO — 청산된 포지션의 실제 opener 로 페어링. 필터 0건
+                # (opened_at 포맷 이상/opener ts 미보존)이면 무필터 LIFO 폴백 + 경고.
+                # 비교는 offset-aware datetime (2-lens S3 latent 봉합, 2026-07-12): 사전순
+                # 문자열 비교는 동일 offset(+09:00) 모집단에서만 시간순과 일치 — 원장에 +00:00
+                # 표기 행이 실존(44행, 전부 매칭완료)하므로 혼합 offset 재유입 시에도 절대시각
+                # 순서가 유지되게 파싱 비교. 파싱 실패 ts 는 후보 유지(안전측 = 구 LIFO 방향).
+                if openers and pair_open_ts_max is not None:
+                    def _le_hint(ts_raw: object, _hint: str = pair_open_ts_max) -> bool:
+                        try:
+                            return (datetime.fromisoformat(str(ts_raw))
+                                    <= datetime.fromisoformat(_hint))
+                        except (TypeError, ValueError):
+                            return True  # 파싱 불가 → 후보 유지(무필터 LIFO 방향, 회계 보존)
+                    bounded = [t for t in openers if _le_hint(t.get("ts"))]
+                    if bounded:
+                        openers = bounded
+                    else:
+                        logger.warning(
+                            "log_trade close pairing: %s %s opener 중 pair_open_ts_max=%s "
+                            "이전 없음 — 무필터 LIFO 폴백(회계 누락 방지)",
+                            sym, dir_u, pair_open_ts_max,
+                        )
                 if openers:
                     opener = openers[-1]
                     if not is_partial_close:

@@ -7,7 +7,7 @@ import math
 import os
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -40,6 +40,7 @@ from trade.learn.mfe_path_observer import (  # IMP-356: MFE-path 관측(순수 �
     record_mfe_path_point,
 )
 from engine.risk.risk.kill_switch import should_block_exit, protective_exit_carveout_enabled
+from engine.time_utils import KST
 from config.settings import PROJECT_ROOT, Settings  # 경로 SSOT (DATA_LAYER_AUDIT §5-B/§5-D-2)
 
 logger = logging.getLogger(__name__)
@@ -1931,8 +1932,28 @@ class PositionMonitor:
                     fee=commission, slippage_bps=0.0,
                     timestamp=datetime.now(timezone.utc), realized_pnl=realized,
                 )
+                # C1 (ghost-close-lifo-mispair): 이 회계는 per-symbol 루프 이후로 지연되고
+                # 심볼은 reconcile 시점에 이미 broker.positions 에서 빠져 있어, 그 사이 scan
+                # 스레드가 같은 symbol·direction 신규 opener(O2)를 기록할 수 있다 → 무필터
+                # LIFO 가 죽은 O1 대신 산 O2 에 오페어링. 청산된 포지션 opened_at(+120s slack:
+                # opener 원장 ts=iso_now_kst() 가 position 생성보다 수초 늦게 찍히는 순서 흡수)
+                # 를 KST ISO(ledger ts 동일 포맷)로 넘겨 페어링 후보를 O1 쪽으로 한정한다.
+                # opened_at 미상(adopted orphan)/이상 타입이면 hint 미전달=기존 LIFO.
+                pair_hint: Optional[str] = None
+                if opened_at is not None:
+                    try:
+                        _oa = (
+                            opened_at if opened_at.tzinfo is not None
+                            else opened_at.replace(tzinfo=KST)  # naive=KST 간주(브로커 now_kst 관례)
+                        )
+                        pair_hint = (
+                            _oa.astimezone(KST) + timedelta(seconds=120)
+                        ).isoformat(timespec="seconds")
+                    except (AttributeError, TypeError, ValueError):
+                        pair_hint = None
                 self._log_exit(
                     symbol, position, fill, trigger_price=exit_px, exit_reason=exit_reason,
+                    pair_open_ts_max=pair_hint,
                 )
 
             # bound (Codex S2): ghost-drop 은 희귀하나 장기 run 무한증가 방지 — cap 초과 시 clear
@@ -2008,8 +2029,13 @@ class PositionMonitor:
         trigger_price: float | None = None,
         exit_reason: str = "",
         exit_vol_state: str | None = None,
+        pair_open_ts_max: str | None = None,
     ) -> None:
         """IMP-064a: exit 측 trade_logger 기록.
+
+        pair_open_ts_max (C1): ghost 회계 경로 전용 — 청산된 포지션의 opened_at 기반
+        페어링 상한(KST ISO). trade_logger 가 이 시각 이전 opener 로 LIFO 를 한정해
+        지연 회계 사이 열린 신규 opener 오페어링을 차단. None=기존 거동.
 
         AB-0027 D6: exit_vol_state(청산시점 vol_state) 를 close 레코드에 전달 — D6 청산게이트
         enforce 방향 검증용 cohort 키(opener 의 entry-time vol_state 와 분리). 순수 관측 패스스루.
@@ -2049,6 +2075,7 @@ class PositionMonitor:
                 slippage_bps=getattr(fill, "slippage_bps", None),
                 exit_reason=exit_reason or ("PARTIAL_CLOSE" if partial else "FULL_CLOSE"),
                 exit_vol_state=exit_vol_state,  # AB-0027 D6: 청산시점 vol_state(close 레코드 전용)
+                pair_open_ts_max=pair_open_ts_max,  # C1: ghost 경로만 non-None(오페어링 차단)
                 leverage=_lev,
                 trade_style=_style,
                 entry_trade_style=_entry_style,  # M-E: 진입 태그(재귀속용)
