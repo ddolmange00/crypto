@@ -33,7 +33,7 @@ from .grade import GRADE_A, GRADE_A_PLUS, GRADE_B, GRADE_C
 # S4 (전략층, 2026-07-03): C(scout) 행 정식화 — P1a(C=차단→scout 0.25× 진입) 이후 C 가 unknown
 #    1x 폴백으로 떨어지던 과축소 해소. 값 = 기존 사다리 단간 감쇠비의 산술 연장(quant 검수 재계산:
 #    6단간비 평균 0.7302 — B×r 반올림 결과는 r∈[0.70,0.80) 전 구간에서 4/3/2 로 동일=강건):
-#    scalp 5→4 / day 4→3 / swing 3→2. 직관 신설 아님. risk 는 grade_sizing 0.25×가 주채널이고
+#    scalp 5→4 / day 4→3 / swing 3→2. 직관 신설 아님. risk 는 E6 이후 scout 탐사 캡(executor _SCOUT_SIZE_MULT 0.25×)이 주채널이고
 #    leverage 는 margin/notional 축 — notional 은 IMP-225 절대캡(0.50E)이 구 대비 최대 2×로 절단
 #    (quant 검수 §7 정량). margin-of-safety: B 행 미만 보수 유지. 정밀값은 Stage-2 scout cohort 대상.
 _LEVERAGE_TABLE: dict = {

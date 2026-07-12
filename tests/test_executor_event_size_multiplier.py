@@ -1,15 +1,12 @@
-"""tests/test_executor_event_size_multiplier.py — event vol-catch size_multiplier 결선.
+"""tests/test_executor_event_size_multiplier.py — `_position_size()` size_multiplier 캡 체인 pin.
 
-`trade.entry.executor.Executor._position_size()` 의 ``size_multiplier`` 인자 +
-``_resolve_event_size_multiplier()`` 동작 검증.
-
-학술 backing: 코인 단타 보고서 §4.2.2 — D+1h~D+7h FOMC/CPI/MSTR earnings 후 변동성
-catch 구간에서 진입 사이즈 확대 (default ×1.3).
+`trade.entry.executor.Executor._position_size()` 의 ``size_multiplier`` 인자(=E6 size_pct/EFF 배수)
+sanitize + notional cap 동작 검증. (구 event vol-catch `_resolve_event_size_multiplier` 는 E6 에서
+사이징 곱 폐기와 함께 제거 — 관련 테스트 삭제.)
 """
 from __future__ import annotations
 
 import math
-from unittest.mock import patch
 
 
 def _mk_signal(side="long", entry=50000.0, sl=49000.0):
@@ -57,9 +54,9 @@ def test_position_size_multiplier_notional_cap_at_1_5():
 
 
 def test_position_size_multiplier_invalid_handling():
-    """IMP-308 S1: NaN/Inf(장애) → 1.0 fallback(base). **0/음수 → 0 qty(skip)**.
-    이전엔 0/음수를 1.0 으로 뒤집어 edge 없는 신호를 full-size 진입(버그). combined_mult
-    5배수(ev·seq·kelly·damper·grade)는 모두 ≥0 설계 → 음수는 버그 입력 = skip 안전."""
+    """IMP-308 S1/G13: NaN/Inf(장애) → 1.0 fallback(base). **0/음수 → 0 qty(skip)**.
+    이전엔 0/음수를 1.0 으로 뒤집어 edge 없는 신호를 full-size 진입(버그). E6 size_mult(=size_pct/EFF)
+    는 ≥0 설계(size_pct clamp floor=0) → 음수는 버그 입력 = skip 안전."""
     engine = _mk_engine()
     base = engine._position_size(_mk_signal(), _mk_ctx(), applied_leverage=1, size_multiplier=1.0)
     nan_q = engine._position_size(_mk_signal(), _mk_ctx(), applied_leverage=1, size_multiplier=float("nan"))
@@ -72,34 +69,3 @@ def test_position_size_multiplier_invalid_handling():
     assert math.isclose(inf_q, base, rel_tol=1e-6)   # 장애 → fallback
     assert neg_q == 0.0                               # 비정상 음수 → skip(안전)
     assert zero_q == 0.0                              # 의도된 no-size → skip
-
-
-def test_resolve_event_size_multiplier_env_disabled():
-    """CRYPTO_EVENT_GATE_ENABLED=0 시 1.0 반환."""
-    engine = _mk_engine()
-    with patch.dict("os.environ", {"CRYPTO_EVENT_GATE_ENABLED": "0"}):
-        assert engine._resolve_event_size_multiplier() == 1.0
-
-
-def test_resolve_event_size_multiplier_calendar_returns_value():
-    """event_calendar.entry_size_multiplier 1.3 반환 시 그대로 forward."""
-    engine = _mk_engine()
-    with patch.dict("os.environ", {"CRYPTO_EVENT_GATE_ENABLED": "1"}), \
-         patch("engine.event_calendar.entry_size_multiplier", return_value=(1.3, {"event": "FOMC"})):
-        assert math.isclose(engine._resolve_event_size_multiplier(), 1.3, rel_tol=1e-6)
-
-
-def test_resolve_event_size_multiplier_calendar_none_falls_to_1_0():
-    """event_calendar 가 None 반환 시 1.0 safe default."""
-    engine = _mk_engine()
-    with patch.dict("os.environ", {"CRYPTO_EVENT_GATE_ENABLED": "1"}), \
-         patch("engine.event_calendar.entry_size_multiplier", return_value=(None, None)):
-        assert engine._resolve_event_size_multiplier() == 1.0
-
-
-def test_resolve_event_size_multiplier_exception_safe():
-    """event_calendar import / API 장애 시 1.0 graceful fallback (silent)."""
-    engine = _mk_engine()
-    with patch.dict("os.environ", {"CRYPTO_EVENT_GATE_ENABLED": "1"}), \
-         patch("engine.event_calendar.entry_size_multiplier", side_effect=RuntimeError("API down")):
-        assert engine._resolve_event_size_multiplier() == 1.0

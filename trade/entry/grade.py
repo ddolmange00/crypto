@@ -8,7 +8,7 @@
 
 ⭐ P1a 변경(G1 0-fill 해소): 구 "C=진입 X(allow_entry=False)" 폐기. analysis_score 가 방향-편향
 (confluence: 강세정렬↑/역추세↓)이라 절대 cutoff 차단 = de-facto directional veto(도리#1 위반) +
-스케일 미스매치로 전건 0-fill 이었음. → 모든 등급 allow_entry=True, **등급=사이즈 tier**(grade_sizing).
+스케일 미스매치로 전건 0-fill 이었음. → 모든 등급 allow_entry=True. E6(2026-07-12) 이후 **등급=감사 라벨**(사이즈 tier 폐기 — E5 실측 비단조, 사이징=단일 Kelly·scout 캡은 executor 소유).
 진짜 -EV 차단은 score 가 아니라 enqueue RR<1·coord·risk_engine·kill_switch 가 담당(별도 하드캐스케이드).
 (P1b 후속: 게이트 입력을 side-neutral 셋업품질로 전환 → 방향-편향 제거. 현 P1a 는 scout 해금만.)
 

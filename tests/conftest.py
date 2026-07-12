@@ -581,21 +581,6 @@ def _force_legacy_gate_mode_in_tests(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _isolate_combined_mult_clamp_in_tests(monkeypatch):
-    """IMP-378 env 격리 — `CRYPTO_COMBINED_MULT_CAP` / `CRYPTO_COMBINED_MULT_FLOOR` 가
-    운영 `.env`(import bot 의 load_dotenv(override=True)) 또는 다른 경로로 os.environ 에
-    누출되면, `trade.entry.executor._resolve_combined_mult_clamp()` 가 combined_mult
-    에 ceiling/floor 를 적용 → executor 사이징 테스트(byte-identical no-op 가정)와 다른
-    엔진 사이징 단위테스트가 비결정적으로 흔들린다. 이 두 변수는 production 튜너블
-    (CLAUDE.md §4)이므로 다른 ~20개 CRYPTO_* 격리 픽스처와 동일한 hole 방지 대상이다.
-    각 테스트는 code default(둘 다 미설정 → no-op)에서 시작 — clamp 자체 동작은
-    test_imp378_combined_mult_clamp.py 가 monkeypatch.setenv 로 명시 재활성한다.
-    """
-    monkeypatch.delenv("CRYPTO_COMBINED_MULT_CAP", raising=False)
-    monkeypatch.delenv("CRYPTO_COMBINED_MULT_FLOOR", raising=False)
-
-
-@pytest.fixture(autouse=True)
 def _disable_optional_signal_engines_in_tests(monkeypatch):
     """주인님 OFF금지 정책(2026-06-07): optional 시그널 엔진 9종이 **prod default ON**으로
     전환됨(paper 데이터 수집). 테스트는 결정성 위해 OFF 격리(기존 mfe/structural 패턴 동일).

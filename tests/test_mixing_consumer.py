@@ -11,8 +11,6 @@ harness = test_r4_5_symbol_risk_mult_sizing 동형(fee_edge/stop_floor OFF, noti
 """
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 
 from config.settings import Settings
@@ -46,11 +44,11 @@ def _sig(mult=1.0):
     )
 
 
-def _run(settings, monkeypatch, combined_mult):
-    """combined_mult 을 강제 주입(_compute_combined_mult monkeypatch)하고 execute_signal → (broker, report, equity)."""
+def _run(settings, monkeypatch, size_mult):
+    """size_mult(=size_pct/EFF) 을 강제 주입(_compute_size_mult monkeypatch)하고 execute_signal → (broker, report, equity)."""
     broker = PaperBroker(settings)
     ex = Executor(settings, broker, RiskEngine(settings))
-    monkeypatch.setattr(ex, "_compute_combined_mult", lambda *a, **k: combined_mult)
+    monkeypatch.setattr(ex, "_compute_size_mult", lambda *a, **k: size_mult)
     equity = broker.cash_balance
     ctx = RiskContext(
         equity=equity, open_positions=broker.positions, mark_prices={"ETHUSDT": 100.0},
@@ -89,7 +87,8 @@ def test_boost_under_cap_is_byte_identical(tmp_path, monkeypatch):
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════════
-# surgery #4③ / #2 — 게이트0 + 소비 seam 재클램프 (_compute_combined_mult 직접 — clamp 와 격리)
+# surgery #4③ / #2 — 게이트0 + 소비 seam 재클램프 (_compute_size_mult 직접)
+# E6: Kelly OFF(flat 백오프) 경로 → size_mult = min(reducers,1)·consensus (consensus 관통 격리).
 # ══════════════════════════════════════════════════════════════════════════════════════════
 def _bare_engine(settings):
     ex = object.__new__(Executor)
@@ -99,22 +98,19 @@ def _bare_engine(settings):
 
 
 def _cm(ex, signal, ctx):
-    grade = SimpleNamespace(grade="B")
-    return ex._compute_combined_mult(signal, ctx, None, grade, 1.0, 1.0, [])
+    return ex._compute_size_mult(signal, ctx, None, 1.0, 1.0)
 
 
 @pytest.fixture
 def _cm_env(monkeypatch):
-    """consensus 외 배수를 결정적 1.0 로 고정(event/kelly OFF, IMP-378 clamp·mixing 경계 default)."""
-    monkeypatch.setenv("CRYPTO_EVENT_GATE_ENABLED", "0")
+    """consensus 외 배수를 결정적 1.0 로 고정(kelly OFF=flat 백오프, mixing 경계 default)."""
     monkeypatch.setenv("CRYPTO_KELLY_ENABLED", "0")
-    for k in ("CRYPTO_COMBINED_MULT_CAP", "CRYPTO_COMBINED_MULT_FLOOR",
-              "CRYPTO_MIXING_CONSENSUS_MULT_MIN", "CRYPTO_MIXING_CONSENSUS_MULT_MAX"):
+    for k in ("CRYPTO_MIXING_CONSENSUS_MULT_MIN", "CRYPTO_MIXING_CONSENSUS_MULT_MAX"):
         monkeypatch.delenv(k, raising=False)
 
 
 def test_mixing_gate_off_ignores_carry(_cm_env, monkeypatch):
-    """CRYPTO_MIXING_ENABLED=0 → carry(1.3) 있어도 consensus_factor=1.0(combined_mult byte-identical to 중립).
+    """CRYPTO_MIXING_ENABLED=0 → carry(1.3) 있어도 consensus_factor=1.0(size_mult byte-identical to 중립).
     ON → ×1.3 적용(게이트 실동작 대조)."""
     ex = _bare_engine(Settings())
     ctx = RiskContext(equity=10000.0, open_positions={}, mark_prices={})

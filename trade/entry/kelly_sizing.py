@@ -1,45 +1,31 @@
-"""engine/risk/risk/kelly_sizing.py — Half Kelly 동적 포지션 사이징.
+"""trade/entry/kelly_sizing.py — 단일 Kelly 사이징 (계획 RR 기반).
 
-⭐ 2026-05-23 Phase B 포팅 — STOCKBOT_V2 Kelly 정책 mirror.
+⭐ E6 재설계(2026-07-12, 백서 04 §2-3③): 11-factor 곱 폐기 → 단일 Kelly 함수.
+구 payoff-Kelly(`compute_kelly_size`, b=이력 avg_win/avg_loss)는 삭제하고, 계획 RR 기반
+`kelly_fraction_from_rr` 로 대체한다(E5 판정: p̂=shrunk win_prior 단독, calibrate 없음).
 
 학술 backing
-- Kelly (1956): "A New Interpretation of Information Rate"
-- Thorp (1962, 1969): "Beat the Dealer", "Optimal Gambling Systems for Favorable Games"
-- Half Kelly 권장: Full Kelly 는 drawdown 깊이가 max 거의 100% (Maclean-Thorp-Ziemba 2010)
-  → ×0.5 적용 시 변동성 60% 감소 / 기대 성장률 75% 유지
-
-수식
-- f* = (b·p − q) / b   (Full Kelly)
-- b = avg_win / avg_loss (payoff ratio, R 단위)
-- p = win_rate, q = 1 − p
-- Half Kelly: f* / 2
+- Kelly (1956) · Thorp (1962): f* = (b·p − q) / b, q = 1 − p.
+- Half Kelly 권장(Maclean-Thorp-Ziemba 2010): full Kelly 는 max DD 거의 100% → ×0.5.
+- 메타레이블링(López de Prado): 방향(side)과 크기(size) 분리, 승률(p̂)→사이즈 단일 사상.
 
 본 모듈
-- ``compute_kelly_size(signal_name, equity, ...)`` → 권장 risk_pct (0~max)
-- 시그널 이력 (pnl_r_history) 가 충분하면 동적 계산, 부족하면 fallback_pct
-- Hard cap: ``CRYPTO_KELLY_MAX_PCT`` (기본 0.05 = 5%)
+- ``kelly_fraction_from_rr(rr, p_win)`` → raw Kelly fraction f = (rr·p − (1−p)) / rr.
+  b = **계획 RR**(compute_rr, fire-시점 좌표), p = shrunk win_prior(win_prior.resolve_entry_p_win).
+  음수 반환 가능(−EV 꼬리) — 진입 사이징(executor)이 [0, cap] 으로 clamp(floor=0).
+- env SSOT 헬퍼: ``is_kelly_enabled`` · ``kelly_fraction``(0.5 Half) · ``kelly_max_pct``(0.05 cap)
+  · ``kelly_min_sample``(R-history 상태 리포트용, trade_logger 공유).
 
 토글
-- env ``CRYPTO_KELLY_ENABLED=0`` → 항상 fallback_pct 반환 (백오프)
-- env ``CRYPTO_KELLY_FRACTION`` (기본 0.5 = Half Kelly), 0.25 = Quarter Kelly
-
-회귀 안전
-- min_sample 미만 → fallback_pct (silent fallback X — 호출자에 명시 반환)
-- ⭐사이징 방식 확정(대표님 2026-07-08): 음수 Kelly(edge≤0)·zero-win·sub-fb → **중립 base(fallback_pct)**.
-  구 eighth-Kelly scout(base×0.125) **나선 삭제** — 음수 edge 를 1/8 로 조여봐야 손실은 손실이고
-  combined_mult 만 붕괴(→ .env FLOOR band-aid 유발)했다. 시드 비율은 병목이 아니다(정확한 진입·관리가
-  수익 결정) → 음수/미검증 edge = **중립 사이징**, 진입차단은 RR<1/coord/min_sl/risk/kill 만. 死의
-  나선(0-fill)도 방지(0 반환 없음). 진입 magnitude 스케일업은 별도 SIZE 노브(CRYPTO_SIZE_SCALE)가 관할.
-  positive 경로도 fb 이하로는 안 내려감(neutral floor). 강한 positive 만 half-Kelly×cap 으로 상향.
-- NaN/Inf/<=0 입력 → fallback_pct (equity<=0 만 0.0 — 사이징 불가)
+- env ``CRYPTO_KELLY_ENABLED=0`` → executor 사이징이 flat per-trade(백오프)로 폴백.
+- env ``CRYPTO_KELLY_FRACTION`` (기본 0.5 = Half Kelly), 0.25 = Quarter Kelly.
 """
 
 from __future__ import annotations
 
 import math
 import os
-from dataclasses import dataclass
-from typing import List, Optional
+from typing import Optional
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -93,244 +79,32 @@ def kelly_max_pct() -> float:
 
 
 def kelly_min_sample() -> int:
-    """min sample (통계 유의성). 기본 20."""
+    """min sample (R-history 통계 유의성 리포트용, trade_logger 공유). 기본 20."""
     return max(_env_int("CRYPTO_KELLY_MIN_SAMPLE", 20), 1)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Dataclass
+# 핵심 계산 — 단일 Kelly (계획 RR 기반)
 # ─────────────────────────────────────────────────────────────────────────────
-@dataclass(frozen=True)
-class KellySizeResult:
-    """compute_kelly_size 반환."""
-    risk_pct: float            # 권장 risk_per_trade 비율 (equity 기준, 0~max_pct)
-    fraction_applied: float    # 적용된 Kelly fraction (0.5 등)
-    full_kelly: Optional[float]  # 계산된 f* (음수 가능, None=계산 불가)
-    sample_size: int           # 사용된 history 길이
-    win_rate: Optional[float]
-    payoff_ratio: Optional[float]
-    reason: str                # 결정 사유 (운영 디버깅)
-    used_fallback: bool        # fallback_pct 사용 여부
+def kelly_fraction_from_rr(rr: Optional[float], p_win: float) -> float:
+    """단일 Kelly fraction f = (b·p − (1−p)) / b, b = 계획 RR(compute_rr).
 
-
-# ─────────────────────────────────────────────────────────────────────────────
-# 핵심 계산
-# ─────────────────────────────────────────────────────────────────────────────
-def _kelly_from_pnl_r(pnl_r_list: List[float]) -> tuple[Optional[float], Optional[float], Optional[float]]:
-    """pnl_r_list → (full_kelly, win_rate, payoff_ratio).
-
-    음수 edge / 데이터 부족 시 (None, None, None) 반환.
+    ``rr`` None/비유한/≤0(좌표 산정 불가) → 0.0 (사이징이 flat 폴백으로 처리).
+    ``p_win`` 은 [0, 1] 로 클램프. 반환은 **raw f**(음수 가능 — −EV 꼬리) — 진입 사이징이
+    [0, cap] 으로 clamp(floor=0). ``EV≥0 ⇒ f≥0`` 보장은 **기본 구성(fee_edge ON ∧ p̂≥ceiling 0.45)**
+    에서 성립 — seq EV 는 live_rr(widen 전) 기준이라 단독으론 비보장(quant F3). 이탈 구성에선
+    f<0 → size 0 = 안전 방향 과차단.
     """
-    if not pnl_r_list:
-        return None, None, None
-    wins = [r for r in pnl_r_list if r > 0]
-    losses = [-r for r in pnl_r_list if r < 0]
-    if not wins or not losses:
-        return None, None, None
-    n = len(pnl_r_list)
-    p = len(wins) / n
-    avg_win = sum(wins) / len(wins)
-    avg_loss = sum(losses) / len(losses)
-    if avg_win <= 0 or avg_loss <= 0:
-        return None, p, None
-    b = avg_win / avg_loss
-    q = 1.0 - p
-    full = (b * p - q) / b
-    return full, p, b
-
-
-def compute_kelly_size(
-    signal_name: str,
-    equity: float,
-    *,
-    pnl_r_history: Optional[List[float]] = None,
-    fallback_pct: float = 0.02,
-    win_rate: Optional[float] = None,
-    avg_win_r: Optional[float] = None,
-    avg_loss_r: Optional[float] = None,
-    sample_size: Optional[int] = None,
-    trade_style: Optional[str] = None,
-    fraction_override: Optional[float] = None,
-) -> KellySizeResult:
-    """Kelly fraction 기반 권장 risk_pct 계산.
-
-    우선순위:
-      1. ``CRYPTO_KELLY_ENABLED=0`` → fallback_pct
-      2. win_rate / avg_win_r / avg_loss_r 명시 → 직접 계산
-      3. pnl_r_history 충분 (≥ min_sample) → 통계 계산
-      4. 그 외 → fallback_pct
-
-    Args:
-        signal_name: 시그널 이름 (운영 로깅용; 계산엔 직접 영향 X)
-        equity: 현재 자본 (양수 검증)
-        pnl_r_history: 해당 signal_name 의 과거 R 배수 리스트 (양수=수익)
-        fallback_pct: 통계 부족 시 사용할 보수 비율 (기본 2%)
-        win_rate / avg_win_r / avg_loss_r: 외부에서 집계한 메트릭 직접 주입
-        sample_size: 메트릭 직접 주입 시 sample size 명시
-        trade_style: 해당 사이징의 trade_style(scalp/day/swing). 계산엔 직접 영향 X —
-            ``reason`` 에만 부착(어느 (engine,style) cell 로 사이징했는지 감사 가시화).
-            실제 style 분할은 상류 history builder(get_pnl_r_history_by_signal)가 수행한다.
-        fraction_override: S4(전략층) 전략별 Kelly fraction — None=전역 env(CRYPTO_KELLY_FRACTION,
-            기본 half-Kelly). 유효범위 (0,1] 밖/비유한 값은 무시(전역 유지, byte-identical).
-
-    Returns:
-        KellySizeResult — risk_pct 는 항상 [0, kelly_max_pct] 범위.
-    """
-    fb = max(0.0, min(fallback_pct, kelly_max_pct()))
-    # S4 (전략층): 전략 선언 fraction 이 유효하면 전역 env 대신 사용(계산·보고 일관 적용).
-    # deep-review S2 보완: **explicit env 최우선(불변규약 1)** — CRYPTO_KELLY_FRACTION 이 명시
-    # 설정된 경우 전략 override 를 무시한다(운영자 전역 리스크 축소가 전략 선언에 밀리지 않도록;
-    # threshold 계층의 env > strategy 우선순위와 일관). env 미설정 시에만 전략 fraction 적용.
-    frac_eff = kelly_fraction()
-    _env_frac_set = (os.getenv("CRYPTO_KELLY_FRACTION") or "").strip() != ""
-    if fraction_override is not None and not _env_frac_set:
-        try:
-            _fo = float(fraction_override)
-            if _fo == _fo and 0.0 < _fo <= 1.0:
-                frac_eff = _fo
-        except (TypeError, ValueError):
-            pass
-    # S5(P2-1): reason 접두 라벨(관측성 — 사이징/수식 무영향). style 미지정 시 빈 문자열.
-    _style_tag = f"style={str(trade_style).strip().lower()} " if trade_style else ""
-
-    # ─── Equity sanity
+    if rr is None:
+        return 0.0
     try:
-        eq = float(equity)
+        b = float(rr)
+        p = float(p_win)
     except (TypeError, ValueError):
-        eq = -1.0
-    if eq <= 0 or eq != eq or eq == float("inf"):
-        return KellySizeResult(
-            risk_pct=0.0, fraction_applied=frac_eff,
-            full_kelly=None, sample_size=0,
-            win_rate=None, payoff_ratio=None,
-            reason="equity<=0 or invalid", used_fallback=False,
-        )
-
-    # ─── Toggle OFF
-    if not is_kelly_enabled():
-        return KellySizeResult(
-            risk_pct=fb, fraction_applied=frac_eff,
-            full_kelly=None, sample_size=0,
-            win_rate=None, payoff_ratio=None,
-            reason=f"{_style_tag}CRYPTO_KELLY_ENABLED=0 → fallback", used_fallback=True,
-        )
-
-    min_sample = kelly_min_sample()
-    frac = frac_eff
-    cap = kelly_max_pct()
-    # ⭐사이징 방식 확정(대표님 2026-07-08): 음수/미검증/sub-fb edge 는 **중립 base(fb)** 로 floor
-    # (구 eighth-Kelly scout 0.125 나선 삭제 — combined_mult 붕괴·FLOOR band-aid 원천 제거). 死의
-    # 나선(0-fill)은 fb>0 로 여전히 방지. magnitude 스케일업은 SIZE 노브 관할(여기선 상대배율만).
-    neutral = min(fb, cap)  # 중립 바닥 = fallback base, cap 이하. fb=0(degenerate) → 0.
-
-    full_k: Optional[float] = None
-    p: Optional[float] = None
-    b: Optional[float] = None
-    used_n = 0
-
-    # ─── 경로 1: 메트릭 직접 주입
-    if win_rate is not None and avg_win_r is not None and avg_loss_r is not None:
-        try:
-            wr = float(win_rate); aw = float(avg_win_r); al = float(avg_loss_r)
-        except (TypeError, ValueError):
-            wr = aw = al = float("nan")
-        # 유한성 가드(Codex S1): aw=inf → full_kelly=nan(risk_pct nan, [0,cap] 위반),
-        # al=inf → b=0 ZeroDivisionError. non-finite metrics 는 invalid → fallback 으로 보냄.
-        if (math.isfinite(wr) and math.isfinite(aw) and math.isfinite(al)
-                and 0.0 <= wr <= 1.0 and aw > 0 and al > 0):
-            b = aw / al
-            q = 1.0 - wr
-            full_k = (b * wr - q) / b
-            p = wr
-            # sample_size 계약은 Optional[int] 이나 inf/nan/str 오입력 시 int() crash(Codex S2)
-            # → 방어적으로 min_sample 폴백(type-contract 밖 입력에도 무중단).
-            try:
-                used_n = int(sample_size) if sample_size is not None else min_sample
-            except (TypeError, ValueError, OverflowError):
-                used_n = min_sample
-        else:
-            return KellySizeResult(
-                risk_pct=fb, fraction_applied=frac,
-                full_kelly=None, sample_size=0,
-                win_rate=None, payoff_ratio=None,
-                reason=f"{_style_tag}invalid metrics (wr={win_rate}, aw={avg_win_r}, al={avg_loss_r}) → fallback",
-                used_fallback=True,
-            )
-
-    # ─── 경로 2: pnl_r_history
-    elif pnl_r_history is not None:
-        # 유한성 가드(Codex S1, live path): non-finite/비수치 원소(inf/nan/str)는
-        # _kelly_from_pnl_r 에서 risk_pct=nan 또는 ZeroDivisionError 유발. 손상 원소만
-        # 제거하고 정제 리스트로 산정(전체 무효화 대신 데이터 보존 — 정제 후 표본부족이면
-        # 아래 min_sample 분기가 fallback 처리). 전부 유한이면 clean==원본 = byte-identical.
-        clean_history = [
-            r for r in pnl_r_history
-            if isinstance(r, (int, float)) and not isinstance(r, bool) and math.isfinite(r)
-        ]
-        n = len(clean_history)
-        if n < min_sample:
-            return KellySizeResult(
-                risk_pct=fb, fraction_applied=frac,
-                full_kelly=None, sample_size=n,
-                win_rate=None, payoff_ratio=None,
-                reason=f"{_style_tag}sample {n} < min {min_sample} → fallback", used_fallback=True,
-            )
-        full_k, p, b = _kelly_from_pnl_r(list(clean_history))
-        used_n = n
-        if full_k is None:
-            # IMP-347 (Codex S1): full_k=None 은 (a) 승리 0건 또는 (b) 손실 0건.
-            # 표본이 충분(n>=min_sample)한데 **승리 0건** = 검증된 음수 엣지 → fallback(2% base)
-            # 이 아니라 **no entry(0%)**. (fallback 은 "데이터 부족"용이지 "검증된 손실"용 아님.
-            # net-R 전환으로 fee 후 전손 cohort 가 실재화되며 이 경로가 도달가능해짐.)
-            # 손실 0건(전부 승리, payoff 미정의)은 사이즈 산정 불가 → 보수적 fallback 유지.
-            has_win = any(r > 0 for r in clean_history)
-            if not has_win:
-                # ⭐방식 확정(대표님 2026-07-08): zero-win 검증손실이라도 no-entry(0)·scout(1/8) 아닌
-                # **중립 base(fb)**. 손실 신호를 조여봐야 손실이고 combined_mult 만 붕괴 → 중립 사이징,
-                # 차단은 RR<1/coord/min_sl/risk/kill 이 담당. 死의나선(0-fill) 방지.
-                return KellySizeResult(
-                    risk_pct=neutral, fraction_applied=frac,
-                    full_kelly=None, sample_size=n,
-                    win_rate=0.0, payoff_ratio=None,
-                    reason=f"{_style_tag}sufficient sample ({n}) with zero wins → neutral base (no scout collapse)",
-                    used_fallback=True,
-                )
-            return KellySizeResult(
-                risk_pct=fb, fraction_applied=frac,
-                full_kelly=None, sample_size=n,
-                win_rate=p, payoff_ratio=b,
-                reason=f"{_style_tag}no losses in history (payoff undefined) → fallback", used_fallback=True,
-            )
-
-    # ─── 경로 3: 메트릭/이력 없음
-    else:
-        return KellySizeResult(
-            risk_pct=fb, fraction_applied=frac,
-            full_kelly=None, sample_size=0,
-            win_rate=None, payoff_ratio=None,
-            reason=f"{_style_tag}no history for signal={signal_name!r} → fallback", used_fallback=True,
-        )
-
-    # ─── 음수 edge → 중립 base (⭐방식 확정 2026-07-08: scout 0.125 나선 삭제). 음의 edge 라도
-    #     중립 사이징(fb), -EV 차단은 RR<1/coord/min_sl/risk/kill 가 담당. 死의 나선(0-fill) 방지.
-    if full_k is None or full_k <= 0:
-        return KellySizeResult(
-            risk_pct=neutral, fraction_applied=frac,
-            full_kelly=full_k, sample_size=used_n,
-            win_rate=p, payoff_ratio=b,
-            reason=f"{_style_tag}non-positive edge (full_kelly={full_k}) → neutral base (no scout collapse)",
-            used_fallback=True,
-        )
-
-    # ─── Half Kelly (또는 fraction) × cap, 중립 base floor (sub-fb positive 도 최소 중립 진입 — 조임 X)
-    scaled = full_k * frac
-    risk = min(scaled, cap)
-    risk = max(risk, neutral)
-    return KellySizeResult(
-        risk_pct=risk, fraction_applied=frac,
-        full_kelly=full_k, sample_size=used_n,
-        win_rate=p, payoff_ratio=b,
-        reason=(f"{_style_tag}signal={signal_name!r} f*={full_k:.4f} × {frac} = {scaled:.4f} "
-                f"capped@{cap} floor@{neutral:.4f}"),
-        used_fallback=False,
-    )
+        return 0.0
+    if not math.isfinite(b) or b <= 0:
+        return 0.0
+    if not math.isfinite(p):
+        return 0.0
+    p = min(max(p, 0.0), 1.0)
+    return (b * p - (1.0 - p)) / b

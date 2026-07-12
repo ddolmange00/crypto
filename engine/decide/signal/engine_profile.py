@@ -1407,7 +1407,7 @@ def build_entry_decision(
         _consensus_obs = {}
     # W2-S5(레버 #2): ρ̂-shrinkage 합의 사이즈 배수 산출(scan-time — 동시발화 후보군이 여기서만 존재).
     # 같은 심볼·side 동의 엔진 수 K + 그들의 side_corr ρ̄ → 연속 배수 ∈[MIN,MAX](하드게이트 금지).
-    # carry → scenario rec → fire signal → executor._compute_combined_mult(CRYPTO_MIXING_ENABLED). fail-soft:
+    # carry → scenario rec → fire signal → executor._compute_size_mult(CRYPTO_MIXING_ENABLED). fail-soft:
     # 실패/맵 부재 → 1.0(중립). ρ̂ 소스 = 기존 engine_corr_map.json side_corr(신규 수집 신설 0).
     #
     # ⭐ frozen-coordinate 도리 정합(lock): 이 배수는 **scan 시점에 1회 산출**되어 scenario rec 에 실려

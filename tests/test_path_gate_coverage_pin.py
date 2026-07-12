@@ -30,7 +30,7 @@ ENTRY_GATES = {
 EXTRACTED_STAGE_CALLS = {
     "self._apply_structural_stop_stage(": "구조 SL widen (R2-B)",
     "self._apply_stop_floor_stage(": "최소 스탑 floor (R2-B)",
-    "self._compute_combined_mult(": "사이징 사슬 (R2-B)",
+    "self._compute_size_mult(": "단일 Kelly 사이징 (E6)",
     "self._apply_seq_gate(": "SEQ 게이트 (R2-B)",
     "self._apply_entry_guards(": "중복/maker 가드 (R2-B)",
     "self._apply_sr_gate(": "S/R 게이트 (R2-B)",

@@ -1042,10 +1042,17 @@ class BacktestSimulator:
         risk_per_unit = abs(entry - sl)
         if risk_per_unit <= 0:
             return _fail("sizing")
-        # P1a 사이징 parity: live executor 의 grade_sizing(A+1.2/A1.0/B0.75/C scout 0.25)를 백테에도 적용
-        # (구: 백테가 grade 무관 full size → C scout 진입을 full 로 과대모델). live combined_mult 와 정합.
-        from trade.entry.grade_sizing import get_multiplier as _grade_mult
-        quantity = (balance * config.max_risk_per_trade_pct * _grade_mult(grade)) / risk_per_unit
+        # E6 사이징 parity(2026-07-12): live _compute_size_mult(단일 Kelly) 미러 — 구 grade tier 폐기.
+        # reducers/consensus 는 백테 미모델(구 grade tier 근사와 동수준). p̂=setup_win_prior(prior only —
+        # engine_health 디스크 미read, 백테 재현성 계약 유지). scout(R-fire)은 라이브 전용 개념이라 미모델.
+        from trade.entry.kelly_sizing import kelly_fraction_from_rr as _kfr, kelly_fraction as _kf, kelly_max_pct as _kmax
+        _rr_sz = compute_rr(entry, sl, signal.take_profit_1, signal.side)
+        _eng_sz = str(getattr(signal, "source_engine", "") or getattr(signal, "engine_name", "") or "")
+        if _rr_sz is None or _rr_sz <= 0:
+            _size_pct = config.max_risk_per_trade_pct
+        else:
+            _size_pct = min(max(_kf() * _kfr(_rr_sz, setup_win_prior(_eng_sz)), 0.0), _kmax())
+        quantity = (balance * min(_size_pct, config.max_risk_per_trade_pct)) / risk_per_unit
         # Notional cap = balance × max_order_notional_pct(0.25) × applied_leverage.
         # 등급별 차등: A+ swing(5x) BTC → 125% notional, B scalp(5x) BTC → 125%.
         notional_cap_pct = 0.25 * max(1, applied_leverage)

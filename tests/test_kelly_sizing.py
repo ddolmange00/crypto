@@ -1,184 +1,85 @@
-"""tests/test_kelly_sizing.py — Half Kelly 동적 포지션 사이징.
+"""tests/test_kelly_sizing.py — 단일 Kelly 사이징(계획 RR 기반) + env 헬퍼.
 
-⭐ 2026-05-23 Phase B 포팅 검증.
+⭐ E6 재설계(2026-07-12, 백서 04 §2-3③): 11-factor 곱 폐기 → 단일 Kelly.
+구 payoff-Kelly(`compute_kelly_size`, b=이력 avg_win/avg_loss)는 제거 →
+`kelly_fraction_from_rr(rr, p_win)` = (rr·p − (1−p)) / rr 로 대체.
 
 커버:
-- compute_kelly_size: pnl_r_history / 메트릭 직접 주입 / fallback
-- Half Kelly fraction (×0.5) 적용
-- max_pct hard cap
-- 음수 edge → 0.0 + reason
-- min_sample 미만 → fallback
-- env toggle (CRYPTO_KELLY_ENABLED=0)
-- NaN/Inf/<=0 입력 견고성
+- kelly_fraction_from_rr: 공식·부호(EV)·rr 무효/p 클램프 견고성
+- env 헬퍼(kelly_fraction 클램프·kelly_max_pct·kelly_min_sample·is_kelly_enabled)
+- clamp/floor(0)·전략 fraction override 는 executor `_compute_size_mult` 소유
+  (full-path 테스트 test_cap_binding_pin / test_mixing_consumer / test_executor 가 커버).
 """
 
 from __future__ import annotations
 
+import math
+
 import pytest
 
 from trade.entry.kelly_sizing import (
-    compute_kelly_size,
     is_kelly_enabled,
     kelly_fraction,
+    kelly_fraction_from_rr,
     kelly_max_pct,
+    kelly_min_sample,
 )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 직접 메트릭 주입
+# kelly_fraction_from_rr — 단일 Kelly 공식
 # ─────────────────────────────────────────────────────────────────────────────
-def test_kelly_positive_edge_half_applied(monkeypatch):
-    """win 60%, avg_win=1R, avg_loss=1R → f*=0.2, Half=0.1, capped to 0.05."""
-    monkeypatch.setenv("CRYPTO_KELLY_ENABLED", "1")
-    monkeypatch.setenv("CRYPTO_KELLY_FRACTION", "0.5")
-    monkeypatch.setenv("CRYPTO_KELLY_MAX_PCT", "0.05")
-    r = compute_kelly_size(
-        "test_signal", equity=10_000.0,
-        win_rate=0.6, avg_win_r=1.0, avg_loss_r=1.0,
-        sample_size=50,
-    )
-    # f* = (1*0.6 - 0.4)/1 = 0.2; Half = 0.10; cap 0.05
-    assert r.full_kelly == pytest.approx(0.2)
-    assert r.risk_pct == pytest.approx(0.05)
-    assert not r.used_fallback
+def test_kelly_formula_basic():
+    """f = (rr·p − (1−p)) / rr. rr=2, p=0.6 → (1.2−0.4)/2 = 0.4."""
+    assert kelly_fraction_from_rr(2.0, 0.6) == pytest.approx((2.0 * 0.6 - 0.4) / 2.0)
+    # rr=1, p=0.55 → (0.55−0.45)/1 = 0.10
+    assert kelly_fraction_from_rr(1.0, 0.55) == pytest.approx(0.10)
 
 
-def test_kelly_negative_edge_neutral_base(monkeypatch):
-    """⭐방식 확정(대표님 2026-07-08): win 30% → edge 음수. 구 scout(base×0.125 나선) 삭제 →
-    **중립 base(fallback_pct)**. Kelly≠-EV 하드플로어(死의 나선 차단). fallback_pct 기본 0.02·
-    cap 0.05 → neutral = min(0.02, 0.05) = 0.02(붕괴 없음)."""
-    monkeypatch.setenv("CRYPTO_KELLY_ENABLED", "1")
-    r = compute_kelly_size(
-        "test", equity=10_000.0,
-        win_rate=0.3, avg_win_r=1.0, avg_loss_r=1.0,
-        sample_size=50,
-    )
-    assert r.full_kelly is not None and r.full_kelly < 0
-    assert r.risk_pct == pytest.approx(0.02)     # 중립 base(0.125 나선 삭제)
-    assert "neutral base" in r.reason
-    assert r.used_fallback
+def test_kelly_positive_edge_positive():
+    """양 edge(p·rr > 1−p) → f > 0. rr=2, p=0.6 → EV_geo=0.8>0 → f=0.4>0."""
+    assert kelly_fraction_from_rr(2.0, 0.6) > 0.0
 
 
-def test_kelly_tiny_positive_edge_floored_to_neutral(monkeypatch):
-    """⭐방식 확정: positive 이지만 sub-fb 인 edge 도 **중립 base(fb)**로 floor(조임 X).
-    win 50.2%, payoff 1 → f*=0.004, half=0.002 < neutral(0.02) → 0.02."""
-    monkeypatch.setenv("CRYPTO_KELLY_FRACTION", "0.5")
-    monkeypatch.setenv("CRYPTO_KELLY_MAX_PCT", "0.05")
-    r = compute_kelly_size(
-        "test", equity=10_000.0,
-        win_rate=0.502, avg_win_r=1.0, avg_loss_r=1.0, sample_size=50,
-    )
-    assert r.full_kelly is not None and r.full_kelly > 0   # positive edge
-    assert r.risk_pct == pytest.approx(0.02)               # floored to neutral base
-    assert "floor@" in r.reason
+def test_kelly_negative_edge_negative():
+    """음 edge(p·rr < 1−p) → f < 0 (사이징 clamp floor=0 이 skip). rr=0.5, p=0.505 → f<0."""
+    assert kelly_fraction_from_rr(0.5, 0.505) < 0.0
 
 
-def test_kelly_half_below_cap(monkeypatch):
-    """f*=0.04, half=0.02 → cap 0.05 미만 그대로."""
-    monkeypatch.setenv("CRYPTO_KELLY_FRACTION", "0.5")
-    monkeypatch.setenv("CRYPTO_KELLY_MAX_PCT", "0.05")
-    # win 52%, payoff 1 → f* = (1*0.52-0.48)/1 = 0.04
-    r = compute_kelly_size(
-        "test", equity=10_000.0,
-        win_rate=0.52, avg_win_r=1.0, avg_loss_r=1.0,
-        sample_size=50,
-    )
-    assert r.risk_pct == pytest.approx(0.02)
+def test_kelly_breakeven_is_zero():
+    """정확 breakeven(p = 1/(1+rr)) → f = 0. rr=1 → p=0.5 → f=0."""
+    assert kelly_fraction_from_rr(1.0, 0.5) == pytest.approx(0.0, abs=1e-12)
+
+
+def test_kelly_certain_win_and_loss_bounds():
+    """p=1 → f=1 (전승). p=0 → f=−1/rr (전패)."""
+    assert kelly_fraction_from_rr(3.0, 1.0) == pytest.approx(1.0)
+    assert kelly_fraction_from_rr(3.0, 0.0) == pytest.approx(-1.0 / 3.0)
+
+
+def test_kelly_invalid_rr_is_zero():
+    """rr None / ≤0 / 비유한 → 0.0 (좌표 산정 불가 → executor flat 폴백)."""
+    for rr in (None, 0.0, -1.0, float("nan"), float("inf"), float("-inf")):
+        assert kelly_fraction_from_rr(rr, 0.6) == 0.0
+
+
+def test_kelly_p_clamped_and_nonfinite_zero():
+    """p out of [0,1] → 클램프. 비유한 p → 0.0. 절대 NaN 없음."""
+    # p>1 → clamp 1 → f=1
+    assert kelly_fraction_from_rr(2.0, 1.5) == pytest.approx(1.0)
+    # p<0 → clamp 0 → f=−1/rr
+    assert kelly_fraction_from_rr(2.0, -0.5) == pytest.approx(-0.5)
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        assert kelly_fraction_from_rr(2.0, bad) == 0.0
+    assert not math.isnan(kelly_fraction_from_rr(2.0, float("nan")))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# pnl_r_history 경로
+# env 헬퍼
 # ─────────────────────────────────────────────────────────────────────────────
-def test_kelly_from_history_min_sample_insufficient(monkeypatch):
-    monkeypatch.setenv("CRYPTO_KELLY_MIN_SAMPLE", "20")
-    r = compute_kelly_size(
-        "test", equity=10_000.0,
-        pnl_r_history=[1.0, -1.0, 1.0, -1.0, 1.0],  # 5 < 20
-        fallback_pct=0.015,
-    )
-    assert r.used_fallback
-    assert r.risk_pct == pytest.approx(0.015)
-    assert "sample" in r.reason
-
-
-def test_kelly_from_history_sufficient_positive_edge(monkeypatch):
-    monkeypatch.setenv("CRYPTO_KELLY_MIN_SAMPLE", "10")
-    monkeypatch.setenv("CRYPTO_KELLY_FRACTION", "0.5")
-    monkeypatch.setenv("CRYPTO_KELLY_MAX_PCT", "0.1")
-    # 14 wins of 2R, 6 losses of 1R → win_rate=0.7, b=2 → f*=(2*0.7-0.3)/2=0.55
-    hist = [2.0] * 14 + [-1.0] * 6
-    r = compute_kelly_size(
-        "test", equity=10_000.0, pnl_r_history=hist,
-    )
-    assert r.full_kelly == pytest.approx(0.55, abs=0.001)
-    # Half = 0.275; cap 0.10
-    assert r.risk_pct == pytest.approx(0.1)
-    assert not r.used_fallback
-
-
-def test_kelly_history_no_wins_sufficient_sample_neutral_base(monkeypatch):
-    """⭐방식 확정(대표님 2026-07-08): 표본 충분 + 승리 0건(검증손실)이라도 no-entry(0%)·
-    scout(1/8 나선) 아닌 **중립 base(fb)**. 손실 신호를 조여봐야 손실 — 중립 사이징, 차단=RR<1/risk.
-    死의나선(0-fill) 방지. neutral = min(fb 0.02, cap) = 0.02."""
-    monkeypatch.setenv("CRYPTO_KELLY_MIN_SAMPLE", "5")
-    r = compute_kelly_size(
-        "test", equity=10_000.0,
-        pnl_r_history=[-1.0] * 10,
-        fallback_pct=0.02,
-    )
-    assert r.used_fallback
-    assert r.risk_pct == pytest.approx(0.02)
-    assert "neutral base" in r.reason
-
-
-def test_kelly_history_no_losses_falls_back(monkeypatch):
-    """승리만 있고 손실 0건 → payoff 미정의 → 보수적 fallback 유지(검증된 손실 아님)."""
-    monkeypatch.setenv("CRYPTO_KELLY_MIN_SAMPLE", "5")
-    r = compute_kelly_size(
-        "test", equity=10_000.0,
-        pnl_r_history=[2.0] * 10,
-        fallback_pct=0.02,
-    )
-    assert r.used_fallback
-    assert r.risk_pct == pytest.approx(0.02)
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# env toggle / edge cases
-# ─────────────────────────────────────────────────────────────────────────────
-def test_kelly_disabled_returns_fallback(monkeypatch):
-    monkeypatch.setenv("CRYPTO_KELLY_ENABLED", "0")
-    r = compute_kelly_size(
-        "test", equity=10_000.0,
-        win_rate=0.7, avg_win_r=2.0, avg_loss_r=1.0,
-        fallback_pct=0.015,
-    )
-    assert r.used_fallback
-    assert r.risk_pct == pytest.approx(0.015)
-
-
-def test_kelly_invalid_equity_zero():
-    r = compute_kelly_size("test", equity=0.0, win_rate=0.6, avg_win_r=1.0, avg_loss_r=1.0)
-    assert r.risk_pct == 0.0
-    assert "equity" in r.reason
-
-
-def test_kelly_invalid_equity_nan():
-    r = compute_kelly_size("test", equity=float("nan"), win_rate=0.6, avg_win_r=1.0, avg_loss_r=1.0)
-    assert r.risk_pct == 0.0
-
-
-def test_kelly_no_history_no_metrics_falls_back():
-    r = compute_kelly_size("test", equity=10_000.0, fallback_pct=0.01)
-    assert r.used_fallback
-    assert r.risk_pct == pytest.approx(0.01)
-
-
-def test_kelly_fallback_capped_to_max(monkeypatch):
-    monkeypatch.setenv("CRYPTO_KELLY_MAX_PCT", "0.03")
-    r = compute_kelly_size("test", equity=10_000.0, fallback_pct=0.10)
-    # fallback 도 cap 적용
-    assert r.risk_pct == pytest.approx(0.03)
+def test_kelly_fraction_default_half(monkeypatch):
+    monkeypatch.delenv("CRYPTO_KELLY_FRACTION", raising=False)
+    assert kelly_fraction() == 0.5
 
 
 def test_kelly_fraction_clamped(monkeypatch):
@@ -186,44 +87,26 @@ def test_kelly_fraction_clamped(monkeypatch):
     assert kelly_fraction() == 1.0
     monkeypatch.setenv("CRYPTO_KELLY_FRACTION", "-0.5")
     assert kelly_fraction() == 0.0
-
-
-# ── S4 (전략층 §5.6-6): 전략별 kelly fraction override ───────────────────────────
-def test_fraction_override_scales_risk():
-    from trade.entry.kelly_sizing import compute_kelly_size
-    # 약한 엣지(f*=0.04)로 cap(0.05) 미포화 구간에서 fraction 효과를 직접 관측.
-    kw = dict(win_rate=0.52, avg_win_r=1.0, avg_loss_r=1.0, sample_size=100)
-    base = compute_kelly_size("t", 10_000, fallback_pct=0.02, **kw)
-    quarter = compute_kelly_size("t", 10_000, fallback_pct=0.02,
-                                 fraction_override=0.25, **kw)
-    assert quarter.fraction_applied == 0.25
-    assert base.fraction_applied != 0.25            # 전역 기본(env half-Kelly)과 구분
-    assert quarter.risk_pct < base.risk_pct         # fraction 축소 → risk 축소(cap 미포화 가정)
-
-
-def test_fraction_override_invalid_ignored():
-    """(0,1] 밖·비유한 override 는 무시(전역 유지 — byte-identical)."""
-    from trade.entry.kelly_sizing import compute_kelly_size
-    kw = dict(win_rate=0.6, avg_win_r=1.5, avg_loss_r=1.0, sample_size=100)
-    base = compute_kelly_size("t", 10_000, fallback_pct=0.02, **kw)
-    for bad in (1.5, 0.0, -0.25, float("nan"), "x"):
-        r = compute_kelly_size("t", 10_000, fallback_pct=0.02, fraction_override=bad, **kw)
-        assert r.risk_pct == base.risk_pct and r.fraction_applied == base.fraction_applied
-
-
-def test_explicit_env_beats_strategy_fraction_override(monkeypatch):
-    """deep-review S2: 불변규약 1 — explicit CRYPTO_KELLY_FRACTION 이 전략 override 를 이긴다."""
-    from trade.entry.kelly_sizing import compute_kelly_size
     monkeypatch.setenv("CRYPTO_KELLY_FRACTION", "0.25")
-    kw = dict(win_rate=0.52, avg_win_r=1.0, avg_loss_r=1.0, sample_size=100)
-    r = compute_kelly_size("t", 10_000, fallback_pct=0.02, fraction_override=1.0, **kw)
-    assert r.fraction_applied == 0.25          # env 우선(override 1.0 무시)
+    assert kelly_fraction() == 0.25
 
 
-def test_strategy_fraction_applies_when_env_unset(monkeypatch):
-    """env 미설정 시에는 전략 override 가 전역 default(0.5)를 대체."""
-    from trade.entry.kelly_sizing import compute_kelly_size
-    monkeypatch.delenv("CRYPTO_KELLY_FRACTION", raising=False)
-    kw = dict(win_rate=0.52, avg_win_r=1.0, avg_loss_r=1.0, sample_size=100)
-    r = compute_kelly_size("t", 10_000, fallback_pct=0.02, fraction_override=0.25, **kw)
-    assert r.fraction_applied == 0.25
+def test_kelly_max_pct_default_and_clamp(monkeypatch):
+    monkeypatch.delenv("CRYPTO_KELLY_MAX_PCT", raising=False)
+    assert kelly_max_pct() == pytest.approx(0.05)
+    monkeypatch.setenv("CRYPTO_KELLY_MAX_PCT", "2.0")  # >1 → clamp 1.0
+    assert kelly_max_pct() == 1.0
+
+
+def test_kelly_min_sample_default_and_floor(monkeypatch):
+    monkeypatch.delenv("CRYPTO_KELLY_MIN_SAMPLE", raising=False)
+    assert kelly_min_sample() == 20
+    monkeypatch.setenv("CRYPTO_KELLY_MIN_SAMPLE", "0")  # floor 1
+    assert kelly_min_sample() == 1
+
+
+def test_is_kelly_enabled_toggle(monkeypatch):
+    monkeypatch.setenv("CRYPTO_KELLY_ENABLED", "1")
+    assert is_kelly_enabled() is True
+    monkeypatch.setenv("CRYPTO_KELLY_ENABLED", "0")
+    assert is_kelly_enabled() is False

@@ -137,3 +137,12 @@ basis: [whitepaper/04_entry.md, trade/strategy/DESIGN.md, flow_V2/README.md]
 - **판정: 채택 + 필수 조정 3건** — (a) cost_R에 slippage_buffer 0.0005 포함(미반영=기각) (b) funding 항 = `side_sign·funding·settle_교차횟수`(long +/short −, scalp·day=교차 0=funding 0 → §A-3 정합, swing 민감도 +0.70R@elevated·9settle) (c) 문서 lock: E3 차단력은 p̂ 종속 — p̂ un-gate(S1) 해제 전 "EV=유일 차단축" 서술 금지.
 - 정직 한계: shadow 표본=contrarian 3엔진(trend 0건)·전 구간 −EV 시기(net-R 사후검증 편향 — 주근거=구조 등가)·실 funding 스냅샷 부재(문헌 민감도만).
 - 스크립트: scratchpad/e3_flip_replay.py.
+
+## §D. E6 선행 실측 — 구/신 사이징 분포 발산 (opus 분석, 2026-07-12)
+
+- **감사 불가 실증(백서 진단 1):** 11 factor 중 로그 복원 가능 = seq 1개뿐(9개=fire-time snapshot 미영속, grade·consensus는 로그 존재 자체 無) — 곱 제거 = 정보손실 0.
+- **구 kelly_factor ≡ 1.0(이미 no-op):** R-history 정상 로드(median 31표본)에도 payoff-Kelly full_k median −0.43(−EV 코호트) + 양edge 11건은 min_sample<20 → 전건 neutral floor 붕괴.
+- **b 교체 효과 = 0:** (b=이력payoff→계획RR) 델타 0.000%p — 발산은 전부 p̂ 채널(raw 0.427→prior 0.546)에서 옴 = **E4 un-gate 상속**(공식 교체 자체는 스케일 중립).
+- **캡 바인딩:** 신 f_kelly는 Kelly cap 5% 포화 81%·per-trade 1.5% 바인딩 86% → **effective 신/구 median 1.25×, >2× 발산 0건**(per-trade cap 유지 시 교체 안전).
+- **⭐floor 충돌(E6 결정):** neutral floor(1.5%)==per-trade cap(1.5%) → floor 유지 시 신 effective ≡ 1.5% 상수(Kelly 장식화). **lead 판정 = floor 0 채택**(백서 pseudocode) — 근거: E3 EV 게이트 통과 신호는 EV≥0 ⇒ f=(rr·p̂−(1−p̂))/rr ≥ cost_r/rr > 0 구조 보장(2026-07-08 floor의 0-fill 나선 방어가 EV 게이트로 대체됨), 저RR 꼬리 14%만 1.5% 아래 변별.
+- 스크립트: scratchpad/e6_size_divergence.py(교체 후 패리티 재실행용).

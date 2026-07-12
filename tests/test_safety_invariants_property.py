@@ -1,10 +1,10 @@
 """Property-based tests for safety-critical numeric invariants (Tier-2, 2026-06-08).
 
 CLAUDE.md §0-C lists logic errors that must never occur — e.g. `stop_loss > entry`
-for a long, `tp1 < entry` for a long, `rr_ratio < 0`, and (IMP-378) a runaway
-`combined_mult` where the conflicting floor lifts the product back above the
-ceiling. Unit tests check a few points; these Hypothesis tests check the
-*invariant across the whole input space* on the real functions.
+for a long, `tp1 < entry` for a long, `rr_ratio < 0`, and (E6) the single-Kelly
+sizing fraction escaping its clamped [0, cap] window. Unit tests check a few
+points; these Hypothesis tests check the *invariant across the whole input space*
+on the real functions.
 
 These tests are read-only additions — they import and exercise existing engine
 functions, they do not modify any engine behavior.
@@ -12,109 +12,12 @@ functions, they do not modify any engine behavior.
 from __future__ import annotations
 
 import math
-import os
-from contextlib import contextmanager
 
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from trade.entry.executor import _resolve_combined_mult_clamp
 from engine.execute.execution.setup_quality_gate import compute_rr
-from trade.entry.kelly_sizing import compute_kelly_size, kelly_max_pct
-
-
-# --------------------------------------------------------------------------- #
-# combined_mult clamp (IMP-378) — trade/entry/executor.py
-# --------------------------------------------------------------------------- #
-@contextmanager
-def _clamp_env(cap=None, floor=None):
-    keys = {"CRYPTO_COMBINED_MULT_CAP": cap, "CRYPTO_COMBINED_MULT_FLOOR": floor}
-    saved = {k: os.environ.get(k) for k in keys}
-    try:
-        for k, v in keys.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = str(v)
-        yield
-    finally:
-        for k, old in saved.items():
-            if old is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = old
-
-
-@given(m=st.floats())  # includes NaN / +-Inf
-@settings(deadline=None)
-def test_clamp_default_off_is_byte_identical_noop(m):
-    """No env set -> returns mult unchanged, bound=False, empty info."""
-    with _clamp_env(None, None):
-        out, bound, info = _resolve_combined_mult_clamp(m)
-    assert bound is False
-    assert info == {}
-    if math.isnan(m):
-        assert math.isnan(out)
-    else:
-        assert out == m
-
-
-@given(
-    m=st.floats(allow_nan=False, allow_infinity=False, max_value=0.0),
-    cap=st.floats(allow_nan=False, allow_infinity=False, min_value=0.01, max_value=10.0),
-    floor=st.floats(allow_nan=False, allow_infinity=False, min_value=0.0, max_value=10.0),
-)
-@settings(deadline=None)
-def test_clamp_never_resurrects_zero_or_negative(m, cap, floor):
-    """A 0 (kelly no-entry skip) or negative (bug) must pass through unchanged —
-    the floor only lifts a *positive* under-floor product."""
-    with _clamp_env(cap, floor):
-        out, bound, _ = _resolve_combined_mult_clamp(m)
-    assert out == m
-    assert bound is False
-
-
-@given(
-    m=st.floats(allow_nan=False, allow_infinity=False, min_value=1e-6, max_value=1e6),
-    cap=st.floats(allow_nan=False, allow_infinity=False, min_value=0.01, max_value=5.0),
-    floor=st.floats(allow_nan=False, allow_infinity=False, min_value=0.0, max_value=10.0),
-)
-@settings(deadline=None)
-def test_clamp_ceiling_is_inviolable(m, cap, floor):
-    """For any positive product, the result never exceeds the cap — even under a
-    contradictory config (floor > cap), the ceiling wins (runaway prevention)."""
-    with _clamp_env(cap, floor):
-        out, _, _ = _resolve_combined_mult_clamp(m)
-    assert out <= cap + 1e-9
-
-
-@given(
-    m=st.floats(allow_nan=False, allow_infinity=False, min_value=1e-6, max_value=1e6),
-    floor=st.floats(allow_nan=False, allow_infinity=False, min_value=0.0, max_value=1e6),
-)
-@settings(deadline=None)
-def test_clamp_floor_lifts_positive_under_floor(m, floor):
-    """Floor only (no cap): positive product is lifted to exactly max(m, floor)."""
-    with _clamp_env(None, floor):
-        out, _, _ = _resolve_combined_mult_clamp(m)
-    assert math.isclose(out, max(m, floor), rel_tol=1e-9, abs_tol=1e-12)
-
-
-@given(
-    cap=st.floats(allow_nan=False, allow_infinity=False, min_value=0.01, max_value=5.0),
-    floor=st.floats(allow_nan=False, allow_infinity=False, min_value=0.0, max_value=5.0),
-)
-@settings(deadline=None)
-def test_clamp_nan_inf_pass_through_when_enabled(cap, floor):
-    """NaN/Inf are left for the _position_size sanitizer, never clamped to cap."""
-    with _clamp_env(cap, floor):
-        for bad in (float("nan"), float("inf"), float("-inf")):
-            out, bound, _ = _resolve_combined_mult_clamp(bad)
-            assert bound is False
-            if math.isnan(bad):
-                assert math.isnan(out)
-            else:
-                assert math.isinf(out)
+from trade.entry.kelly_sizing import kelly_fraction, kelly_fraction_from_rr, kelly_max_pct
 
 
 # --------------------------------------------------------------------------- #
@@ -175,183 +78,103 @@ def test_rr_is_never_negative(side, entry, sl, tp1):
 
 
 # --------------------------------------------------------------------------- #
-# Kelly LIVE sizer — engine/risk/risk/kelly_sizing.py (compute_kelly_size)
+# Single Kelly sizer — trade/entry/kelly_sizing.py (kelly_fraction_from_rr)
 #
-# compute_kelly_size is the function the LIVE order path calls for position
-# sizing (executor.py imports it). These property + concrete tests pin its
-# safety invariants across the input space (CLAUDE.md §0-C / §2 position-sizing
-# safety) and the live formula value (kills b:/->* and full:/b->*b mutants on
-# the order path — gaps mutmut surfaced 2026-06-08).
-#
-# NOTE (PIPELINE_RESTRUCTURE R3, 2026-06-13): the former engine/risk/risk/kelly.py
-# (compute_kelly / recommended_risk_pct) was *reference math with a DUPLICATE
-# Kelly formula and ZERO production consumers* (only tests imported it). Its
-# safety/formula coverage was therefore proving invariants on dead code. That
-# coverage now lives HERE on the live sizer, and kelly.py + test_kelly.py were
-# removed. Read-only additions: no engine behavior is modified.
+# E6 (2026-07-12, 백서 04 §2-3③): the 11-factor size product was replaced by a
+# single Kelly fraction f = (rr·p − (1−p)) / rr, b = planned RR, p = shrunk
+# win_prior. The LIVE order path clamps `clamp(fraction · f, 0, cap)` in
+# Executor._compute_size_mult. These property + concrete tests pin the formula
+# and the master clamp invariant (CLAUDE.md §0-C / §2 position-sizing safety).
 # --------------------------------------------------------------------------- #
-@contextmanager
-def _kelly_env(enabled="1", cap=None, fraction=None, min_sample=None):
-    keys = {
-        "CRYPTO_KELLY_ENABLED": enabled,
-        "CRYPTO_KELLY_MAX_PCT": cap,
-        "CRYPTO_KELLY_FRACTION": fraction,
-        "CRYPTO_KELLY_MIN_SAMPLE": min_sample,
-    }
-    saved = {k: os.environ.get(k) for k in keys}
-    try:
-        for k, v in keys.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = str(v)
-        yield
-    finally:
-        for k, old in saved.items():
-            if old is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = old
+def _clamped_size_pct(rr, p, fraction, cap):
+    """LIVE clamp mirror (Executor._compute_size_mult): clamp(fraction·f, 0, cap)."""
+    return min(max(fraction * kelly_fraction_from_rr(rr, p), 0.0), cap)
 
 
 @given(
-    # Mix finite [-10,10] with occasional inf/-inf/nan ON PURPOSE: the LIVE path is
-    # pnl_r_history (executor.py), and the master invariant must hold even when history
-    # carries corrupt elements (Codex S1 — sizing must never emit nan/crash on bad history).
-    history=st.lists(
-        st.one_of(
-            st.floats(min_value=-10.0, max_value=10.0, allow_nan=False, allow_infinity=False),
-            st.sampled_from([float("inf"), float("-inf"), float("nan")]),
-        ),
-        min_size=0, max_size=80,
-    ),
-    equity=st.floats(min_value=1.0, max_value=1e9, allow_nan=False, allow_infinity=False),
-    cap=st.floats(min_value=1e-3, max_value=0.5),
+    rr=st.floats(min_value=0.1, max_value=50.0, allow_nan=False, allow_infinity=False),
+    p=st.floats(min_value=0.0, max_value=1.0, allow_nan=False, allow_infinity=False),
+    fraction=st.floats(min_value=0.0, max_value=1.0, allow_nan=False, allow_infinity=False),
+    cap=st.floats(min_value=1e-3, max_value=0.5, allow_nan=False, allow_infinity=False),
 )
 @settings(deadline=None)
-def test_live_sizer_risk_pct_always_within_zero_and_cap(history, equity, cap):
-    """MASTER invariant: live sizer never emits risk_pct outside [0, cap].
-
-    Drives the history-injection paths (small-sample fallback / history / negative
-    edge / zero-win no-entry / invalid-equity). The metrics-injection path is
-    pinned separately by the concrete + non-finite tests below.
-    """
-    with _kelly_env(enabled="1", cap=cap, fraction=0.5, min_sample=20):
-        res = compute_kelly_size("BTCUSDT", equity, pnl_r_history=history, fallback_pct=0.02)
-        c = kelly_max_pct()
-    assert not math.isnan(res.risk_pct)
-    assert 0.0 <= res.risk_pct <= c
-
-
-def test_live_sizer_nonfinite_history_no_nan_no_crash():
-    """Codex S1 (LIVE path): corrupt pnl_r_history (inf/nan) must NOT yield nan
-    risk_pct or ZeroDivisionError — non-finite elements are filtered out."""
-    with _kelly_env(enabled="1", cap=0.05, fraction=0.5, min_sample=20):
-        # inf wins among losses (was -> nan); -inf among wins (was -> ZeroDivisionError)
-        r1 = compute_kelly_size("BTCUSDT", 10000.0, pnl_r_history=[float("inf")] * 10 + [-1.0] * 25)
-        r2 = compute_kelly_size("BTCUSDT", 10000.0, pnl_r_history=[1.0] * 25 + [float("-inf")] * 10)
-        r3 = compute_kelly_size("BTCUSDT", 10000.0, pnl_r_history=[float("nan")] * 5 + [2.0, -1.0] * 15)
-        c = kelly_max_pct()
-    for res in (r1, r2, r3):
-        assert not math.isnan(res.risk_pct)
-        assert 0.0 <= res.risk_pct <= c
+def test_size_pct_always_within_zero_and_cap(rr, p, fraction, cap):
+    """MASTER invariant: clamped size_pct never escapes [0, cap] and is never NaN,
+    across the whole (rr, p, fraction) input space (floor=0 tail included)."""
+    size_pct = _clamped_size_pct(rr, p, fraction, cap)
+    assert not math.isnan(size_pct)
+    assert 0.0 <= size_pct <= cap
 
 
 @given(
-    equity=st.one_of(
-        st.floats(max_value=0.0, allow_nan=False, allow_infinity=False),  # <=0 incl -inf/-0
-        st.just(float("nan")),
-        st.just(float("inf")),
-    ),
+    rr=st.floats(min_value=0.1, max_value=50.0, allow_nan=False, allow_infinity=False),
+    p=st.floats(min_value=0.0, max_value=1.0, allow_nan=False, allow_infinity=False),
 )
 @settings(deadline=None)
-def test_live_sizer_nonpositive_or_invalid_equity_is_zero(equity):
-    """equity <= 0 / NaN / +inf -> risk_pct 0.0 (no sizing on broken equity)."""
-    with _kelly_env(enabled="1", cap=0.05, fraction=0.5, min_sample=20):
-        res = compute_kelly_size("BTCUSDT", equity, pnl_r_history=[1.0] * 30)
-    assert res.risk_pct == 0.0
+def test_positive_ev_implies_nonnegative_kelly(rr, p):
+    """EV≥0 ⇒ f≥0 (positive-edge → positive size). f = EV_geo / rr where
+    EV_geo = p·rr − (1−p). Sign of f matches sign of EV_geo (rr>0)."""
+    f = kelly_fraction_from_rr(rr, p)
+    ev_geo = p * rr - (1.0 - p)
+    if ev_geo >= 0:
+        assert f >= -1e-12
+    else:
+        assert f < 0.0            # −EV tail → negative raw f → clamped to 0 (floor)
+
+
+def test_negative_ev_tail_clamps_to_zero_floor():
+    """floor=0: low-RR / low-p (−EV geometric) → clamped size_pct == 0 (skip).
+    e.g. rr=0.5, p=0.505 → f = (0.5·0.505 − 0.495)/0.5 = −0.485 < 0 → 0."""
+    f = kelly_fraction_from_rr(0.5, 0.505)
+    assert f < 0.0
+    assert _clamped_size_pct(0.5, 0.505, kelly_fraction(), kelly_max_pct()) == 0.0
+
+
+def test_kelly_formula_exact():
+    """Pin the LIVE formula f = (rr·p − (1−p)) / rr (kills b:/->* and (1-p) mutants).
+    rr=2, p=0.6 → (2·0.6 − 0.4)/2 = 0.8/2 = 0.4."""
+    assert math.isclose(kelly_fraction_from_rr(2.0, 0.6), (2.0 * 0.6 - 0.4) / 2.0)
+    assert math.isclose(kelly_fraction_from_rr(1.0, 0.55), (1.0 * 0.55 - 0.45) / 1.0)
+    # p=1 (certain win) → f=1 ; p=0 (certain loss) → f=−1/rr
+    assert math.isclose(kelly_fraction_from_rr(3.0, 1.0), 1.0)
+    assert math.isclose(kelly_fraction_from_rr(3.0, 0.0), -1.0 / 3.0)
 
 
 @given(
-    losses=st.lists(
-        st.floats(min_value=-10.0, max_value=-1e-3, allow_nan=False, allow_infinity=False),
-        min_size=20, max_size=60,
-    ),
+    rr=st.floats(min_value=0.1, max_value=50.0, allow_nan=False, allow_infinity=False),
+    p_lo=st.floats(min_value=0.0, max_value=0.9, allow_nan=False, allow_infinity=False),
+    dp=st.floats(min_value=1e-3, max_value=0.1, allow_nan=False, allow_infinity=False),
 )
 @settings(deadline=None)
-def test_live_sizer_zero_wins_sufficient_sample_is_neutral_base(losses):
-    """⭐방식 확정(대표님 2026-07-08): zero-win 검증손실 → no-entry(0)·scout(1/8 나선) 폐기 →
-    **중립 base(fb)**. Kelly≠-EV 하드플로어(차단=RR<1/risk). 불변(0≤risk≤cap) 보존: neutral=fb 0.02."""
-    with _kelly_env(enabled="1", cap=0.05, fraction=0.5, min_sample=20):
-        res = compute_kelly_size("BTCUSDT", 10000.0, pnl_r_history=losses)
-    assert math.isclose(res.risk_pct, 0.02, rel_tol=1e-6)
-    assert 0.0 <= res.risk_pct <= 0.05
-
-
-def test_live_sizer_positive_edge_capped_concrete():
-    # metrics p=0.6, aw=3 al=2 -> b=1.5, full_k=(1.5*0.6-0.4)/1.5=0.3333, half=0.1667, cap 0.05 -> 0.05
-    with _kelly_env(enabled="1", cap=0.05, fraction=0.5, min_sample=20):
-        res = compute_kelly_size(
-            "BTCUSDT", 10000.0, win_rate=0.6, avg_win_r=3.0, avg_loss_r=2.0, sample_size=50)
-    assert res.risk_pct == 0.05                       # capped at kelly_max_pct
-    assert res.full_kelly is not None and res.full_kelly > 0
-
-
-def test_live_sizer_negative_edge_concrete():
-    # p=0.3, aw=al=2 -> b=1.0, full_k=(1.0*0.3-0.7)/1.0 = -0.4 < 0
-    # ⭐방식 확정(2026-07-08): no-entry(0)·scout(1/8) 폐기 → 중립 base(fb 0.02). 불변 0≤risk≤cap.
-    with _kelly_env(enabled="1", cap=0.05, fraction=0.5, min_sample=20):
-        res = compute_kelly_size(
-            "BTCUSDT", 10000.0, win_rate=0.3, avg_win_r=2.0, avg_loss_r=2.0, sample_size=50)
-    assert math.isclose(res.risk_pct, 0.02, rel_tol=1e-6)
-    assert res.full_kelly is not None and res.full_kelly <= 0
-
-
-def test_live_sizer_formula_exact_uncapped():
-    # cap high enough not to bind: b=1.5, full_k=(1.5*0.6-0.4)/1.5, half=full*0.5
-    # Pins the LIVE formula (kills b: /->* and full: /b->*b mutants on the order path).
-    with _kelly_env(enabled="1", cap=0.9, fraction=0.5, min_sample=20):
-        res = compute_kelly_size(
-            "BTCUSDT", 10000.0, win_rate=0.6, avg_win_r=3.0, avg_loss_r=2.0, sample_size=50)
-    full = (1.5 * 0.6 - 0.4) / 1.5
-    assert math.isclose(res.payoff_ratio, 1.5)
-    assert math.isclose(res.full_kelly, full)
-    assert math.isclose(res.risk_pct, full * 0.5)     # half-kelly, uncapped
-
-
-def test_live_sizer_zero_avg_win_falls_back_safely():
-    # avg_win_r == 0 (invalid metrics, <=0 boundary) -> fallback path; risk_pct stays in [0,cap].
-    with _kelly_env(enabled="1", cap=0.05, fraction=0.5, min_sample=20):
-        res = compute_kelly_size(
-            "BTCUSDT", 10000.0, win_rate=0.5, avg_win_r=0.0, avg_loss_r=1.0, sample_size=50)
-        c = kelly_max_pct()
-    assert res.used_fallback is True
-    assert 0.0 <= res.risk_pct <= c
-
-
-def test_live_sizer_full_win_rate_boundary_allowed():
-    # win_rate == 1.0 (<=1 boundary) accepted -> positive edge, sized > 0 within cap.
-    with _kelly_env(enabled="1", cap=0.05, fraction=0.5, min_sample=20):
-        res = compute_kelly_size(
-            "BTCUSDT", 10000.0, win_rate=1.0, avg_win_r=2.0, avg_loss_r=1.0, sample_size=50)
-        c = kelly_max_pct()
-    assert res.full_kelly is not None and res.full_kelly > 0
-    assert 0.0 < res.risk_pct <= c
+def test_kelly_monotone_increasing_in_p(rr, p_lo, dp):
+    """f is strictly increasing in p (higher win prob → larger Kelly fraction)."""
+    p_hi = min(1.0, p_lo + dp)
+    assert kelly_fraction_from_rr(rr, p_hi) >= kelly_fraction_from_rr(rr, p_lo)
 
 
 @given(
-    bad=st.sampled_from([float("inf"), float("-inf"), float("nan")]),
-    which=st.sampled_from(["win_rate", "avg_win_r", "avg_loss_r"]),
+    rr=st.sampled_from([None, 0.0, -1.0, float("nan"), float("inf"), float("-inf")]),
+    p=st.floats(min_value=0.0, max_value=1.0, allow_nan=False, allow_infinity=False),
 )
 @settings(deadline=None)
-def test_live_sizer_nonfinite_metrics_falls_back_no_nan_no_crash(bad, which):
-    """Codex S1: non-finite metric (inf/-inf/nan) on the metrics path must NOT
-    produce risk_pct=nan or ZeroDivisionError — it falls back, staying in [0,cap]."""
-    kw = {"win_rate": 0.6, "avg_win_r": 3.0, "avg_loss_r": 2.0, "sample_size": 50}
-    kw[which] = bad
-    with _kelly_env(enabled="1", cap=0.05, fraction=0.5, min_sample=20):
-        res = compute_kelly_size("BTCUSDT", 10000.0, **kw)
-        c = kelly_max_pct()
-    assert not math.isnan(res.risk_pct)
-    assert 0.0 <= res.risk_pct <= c
-    assert res.used_fallback is True
+def test_kelly_invalid_rr_is_zero_no_crash(rr, p):
+    """rr None / ≤0 / non-finite (coord unavailable) → f = 0.0 (flat fallback handles),
+    never NaN / never a crash."""
+    f = kelly_fraction_from_rr(rr, p)
+    assert f == 0.0
+
+
+@given(
+    rr=st.floats(min_value=0.1, max_value=50.0, allow_nan=False, allow_infinity=False),
+    p=st.sampled_from([float("nan"), float("inf"), float("-inf"), -0.5, 1.5, 99.0]),
+)
+@settings(deadline=None)
+def test_kelly_out_of_range_p_is_clamped_or_zero(rr, p):
+    """p out of [0,1] clamped to [0,1]; non-finite p → 0.0. Never NaN."""
+    f = kelly_fraction_from_rr(rr, p)
+    assert not math.isnan(f)
+    if not math.isfinite(p):
+        assert f == 0.0
+    else:
+        # p clamped to [0,1] → f in [−1/rr, 1]
+        assert -1.0 / rr - 1e-12 <= f <= 1.0 + 1e-12

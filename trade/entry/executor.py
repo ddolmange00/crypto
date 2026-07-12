@@ -9,6 +9,9 @@ from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
 from math import floor, isfinite
+
+# G25/R-2③: scout 탐사 예산 캡 — 구 grade_sizing C(scout)=0.25 승계(E6 단일 Kelly 에서 명시 계약화).
+_SCOUT_SIZE_MULT = 0.25
 from typing import Optional, Tuple
 
 from config.settings import Settings
@@ -43,7 +46,12 @@ from engine.risk.risk.duplicate_position_guard import (
     is_duplicate_entry,
     is_duplicate_guard_enabled,
 )
-from trade.entry.kelly_sizing import compute_kelly_size, is_kelly_enabled
+from trade.entry.kelly_sizing import (
+    is_kelly_enabled,
+    kelly_fraction,
+    kelly_fraction_from_rr,
+    kelly_max_pct,
+)
 from trade.entry.leverage_policy import resolve_leverage
 from engine.risk.risk.risk_engine import (
     RiskContext,
@@ -139,77 +147,6 @@ def _quality_metadata_from_snapshot(snapshot: Optional[object]) -> dict:
     if _vs:
         out["vol_state"] = str(_vs)
     return out
-
-
-def _resolve_combined_mult_clamp(mult: float) -> Tuple[float, bool, dict]:
-    """IMP-378: env-gated ceiling/floor on the final ``combined_mult`` (position_sizing).
-
-    ``combined_mult`` is an *unclamped product* of independent factors
-    (ev × seq × kelly × damper × grade × lves × confluence × vol_target × style_regime). Several can size
-    up at once (ev 1.3 / grade A+ 1.20 / confluence 1.25 / kelly >1), so the product can run
-    past 2.5x when they fire together. The downstream notional/abs caps in ``_position_size``
-    bound the *realized* qty via ``min()`` but never the product itself — this adds an
-    optional bound on the product before it reaches ``_position_size``.
-
-    Default OFF — when **neither** ``CRYPTO_COMBINED_MULT_CAP`` nor
-    ``CRYPTO_COMBINED_MULT_FLOOR`` is set, returns ``mult`` unchanged (byte-identical
-    no-op; existing sizing is untouched until explicitly tuned).
-
-    Safety invariants:
-    - Non-finite (NaN/Inf) ``mult`` is returned unchanged regardless of env — the existing
-      ``_position_size`` sanitizer maps NaN/+Inf → 1.0 fallback. Clamping Inf → cap would
-      mask an upstream failure as a max-size entry (the exact runaway this prevents).
-    - The floor only lifts a **positive** under-floor product (``0 < mult < floor``). It
-      never resurrects an intentional skip (``mult == 0`` from kelly no-entry) nor a buggy
-      negative — both pass through so ``_position_size`` still returns 0 qty (skip).
-    - Malformed / non-positive env values are ignored (treated as unset for that bound).
-
-    Returns ``(clamped_mult, bound, info)``; ``bound`` is True only when the value actually
-    changed (used to emit a journal event for observability).
-    """
-    import os
-    cap_raw = (os.getenv("CRYPTO_COMBINED_MULT_CAP", "") or "").strip()
-    floor_raw = (os.getenv("CRYPTO_COMBINED_MULT_FLOOR", "") or "").strip()
-    if not cap_raw and not floor_raw:
-        return mult, False, {}                        # default OFF → byte-identical no-op
-
-    try:
-        m = float(mult)
-    except (TypeError, ValueError):
-        return mult, False, {}
-    if not isfinite(m):                               # NaN/Inf → leave for _position_size sanitizer
-        return mult, False, {}
-
-    ceil: Optional[float] = None
-    floor_v: Optional[float] = None
-    if cap_raw:
-        try:
-            c = float(cap_raw)
-            if isfinite(c) and c > 0:
-                ceil = c
-        except (TypeError, ValueError):
-            ceil = None
-    if floor_raw:
-        try:
-            f = float(floor_raw)
-            if isfinite(f) and f >= 0:
-                floor_v = f
-        except (TypeError, ValueError):
-            floor_v = None
-
-    original = m
-    # Floor first, ceiling last → the ceiling is the inviolable hard bound (runaway
-    # prevention). For any valid config (floor ≤ cap) this is byte-identical to either order;
-    # for a contradictory config (floor > cap) the cap wins instead of the floor silently
-    # lifting the product back above the ceiling.
-    if floor_v is not None and 0 < m < floor_v:       # lift only positive under-floor; never a 0/skip
-        m = floor_v
-    if ceil is not None and m > ceil:
-        m = ceil
-
-    bound = (m != original)
-    info = {"original": original, "clamped": m, "ceil": ceil, "floor": floor_v}
-    return m, bound, info
 
 
 @dataclass(frozen=True)
@@ -394,8 +331,8 @@ class Executor:
             # S3→S4 (전략층, STRATEGY_LAYER_DESIGN §1.5 규칙 3 · §5.6-5②): scout 강제 = **소유 전략
             # spec 의 sizing_policy.grade_curve=="scout_only" 소비**(S4 정식화 — 구 `fire_mode=="R"`
             # 하드코딩 대체. 전략R 선언이 scout_only 라 R-fire 행동 동일 + E-fire scout_only 전략
-            # 일반화). grade 강제 C → 기존 grade_factor 0.25× 사슬이 사이즈 캡. allow_entry 불변
-            # (차단 아님 — 신호는 살리고 위험은 사이즈로). strategy_id truthy + 레지스트리 실존
+            # 일반화). grade 강제 C → C=scout 레버리지(leverage_policy)로 위험 축소(E6 이후 grade 는
+            # 사이즈 미영향 — 사이즈=단일 Kelly). allow_entry 불변(차단 아님). strategy_id truthy + 레지스트리 실존
             # spec 일 때만: 빈 레지스트리/미태깅 신호는 무영향(§6 parity — 전면 scout 화 방지).
             _scout_spec = None
             try:
@@ -494,7 +431,7 @@ class Executor:
         score_penalty: float = 0.0,
     ) -> ExecutionReport:
         # 1. 등급 분류 (P1a/2026-06-29 이후 전 등급 allow_entry=True — C는 진입 차단이 아니라
-        #    scout 소액 진입: grade_factor 0.25× 사이즈 캡. 구 'C=차단' 서술은 stale)
+        #    scout 진입: C=scout 레버리지로 위험 축소(E6 이후 grade 는 사이즈 미영향). 구 'C=차단' 서술은 stale)
         # IMP-075 (8차 검수 — 결함 1): tier-aware grade_min 적용.
         # 9차 검수 결함 9-D: bias verdict → regime 매핑 추가 (Phase 4 진입).
         _grade_style = getattr(signal, "trade_style", None) or "scalp"
@@ -867,16 +804,15 @@ class Executor:
         )
 
         # 4. 포지션 사이징 (leverage 비례 notional cap)
-        # R2-B (2026-06-13): 사이즈 배수 사슬을 _compute_combined_mult 로 추출(extract-method,
-        # 행동보존). 8 factor 곱 + IMP-378 clamp + journal 부수효과를 한 메서드로 캡슐화.
-        combined_mult = self._compute_combined_mult(
-            signal, context, snapshot, grade_decision,
-            seq_size_mult, lves_size_mult, pnl_r_history,
+        # E6 (2026-07-12): 11-factor 곱 폐기 → 단일 Kelly. size_mult = size_pct/EFF(per-trade base
+        # 대비 배수). _position_size·ladder 가 공유 소비 → risk_budget=equity·min(size_pct,EFF)·sym.
+        size_mult = self._compute_size_mult(
+            signal, context, snapshot, seq_size_mult, lves_size_mult,
         )
 
         quantity = self._position_size(
             signal, context, lev_decision.leverage,
-            size_multiplier=combined_mult,
+            size_multiplier=size_mult,
         )
         if quantity <= 0:
             return ExecutionReport(
@@ -924,7 +860,7 @@ class Executor:
                         equity=context.equity,
                         risk_pct=(self._settings.effective_max_risk_per_trade_pct
                                   * self._symbol_risk_mult(signal.symbol)),
-                        combined_mult=combined_mult, candles_1h=_lp_c,
+                        combined_mult=size_mult, candles_1h=_lp_c,  # E6: size_pct/EFF → budget=equity·size_pct·sym
                         risk_budget_cap=self._per_trade_risk_cap(context.equity, signal.symbol),
                     )
                     if _lp_x.eligible and len(_lp_x.legs) == 2 and _lp_x.legs[0].qty > 0:
@@ -1270,6 +1206,10 @@ class Executor:
                     leverage=getattr(lev_decision, "leverage", None),
                     trade_style=getattr(getattr(request, "trade_style", None), "value", None)
                     or getattr(request, "trade_style", None),
+                    # E5-잔여 (Wave3, 2026-07-12): 진입 시점 analysis_score 를 opener 레코드에 스탬프
+                    # (E5 실측: opener write 가 이 값을 버려 calibrate 재측정 데이터 부재). Position.entry_score
+                    # 로 carry 되는 것과 동일 SSOT(executor.py:1020). 소비=Wave4 재측정, 여기선 생산만.
+                    entry_score=int(getattr(signal, "analysis_score", 0) or 0),
                     # P3-2 (S5 by_strategy): 전략 귀속 태그 carry(P3-1 전파 strategy_id/fire_mode).
                     # 미태깅 신호 = "" → data_rollup by_strategy 의 "untagged" 버킷.
                     strategy_id=getattr(signal, "strategy_id", "") or "",
@@ -1328,29 +1268,6 @@ class Executor:
             )
         except Exception as exc:  # noqa: BLE001
             logger.debug("blocked shadow opportunity log failed %s: %s", signal.symbol, exc)
-
-    def _resolve_event_size_multiplier(self) -> float:
-        """이벤트 vol-catch size_multiplier 추출.
-
-        ⭐ 2026-05-23 cranky-wilbur: D+1h~D+7h 변동성 catch 구간 시 1.3 default 반환.
-        env ``CRYPTO_EVENT_GATE_ENABLED`` (default ON) / ``CRYPTO_EVENT_SIZE_MULT`` 적용.
-        Graceful fallback — event_calendar / Finnhub 장애 시 1.0 보존.
-        """
-        import os
-        if os.getenv("CRYPTO_EVENT_GATE_ENABLED", "1") in ("0", "false", "False", ""):
-            return 1.0
-        try:
-            from engine.event_calendar import entry_size_multiplier
-            ev_mult, _ev_meta = entry_size_multiplier()
-            if ev_mult is None:
-                return 1.0
-            ev_mult_f = float(ev_mult)
-            if ev_mult_f != ev_mult_f or ev_mult_f <= 0:  # NaN/<=0 → 1.0
-                return 1.0
-            return ev_mult_f
-        except Exception:
-            # event_calendar import 실패 / API 장애 → safe default
-            return 1.0
 
     def _submit_ladder_leg2(
         self, plan, signal, leg1_result, trade_log_id, leverage, context,
@@ -2218,112 +2135,47 @@ class Executor:
                              getattr(signal, "symbol", "?"), _oe_exc)
         return None, lves_size_mult
 
-    def _compute_combined_mult(
-        self, signal, context, snapshot, grade_decision,
-        seq_size_mult: float, lves_size_mult: float, pnl_r_history,
+    def _compute_size_mult(
+        self, signal, context, snapshot,
+        seq_size_mult: float, lves_size_mult: float,
     ) -> float:
-        """진입 사이즈 배수 사슬 (R2-B sizing 추출, 2026-06-13 — extract-method, 행동보존).
+        """단일 Kelly 사이즈 배수 (E6, 2026-07-12 — 11-factor 곱 폐기, 백서 04 §2-3③).
 
-        factor 곱(ev·seq·kelly·damper·grade·lves·confluence·vol_target·style_regime·trend_phase·
-        consensus[W2-S5]) → IMP-378 clamp. journal 부수효과(confluence/vol_target/consensus/clamp 이벤트)
-        보존. consensus_factor 외 원 인라인(_execute_signal_locked)과 byte-identical(off=1.0).
+        구 combined_mult(ev·seq·kelly·damper·grade·lves·confluence·vol_target·style_regime·
+        trend_phase·consensus 곱 + IMP-378 clamp)를 **단일 Kelly**로 대체한다:
+
+            f_kelly  = (rr·p̂ − (1−p̂)) / rr        b=계획 RR(compute_rr, fire 좌표), p̂=shrunk win_prior
+            frac_eff = base_fraction · min(1, damper, vol_target, style_regime, trend_phase, lves, seq)
+                       · consensus                  축소축=min-결합(기하붕괴 방지) · consensus=레버#2
+            size_pct = clamp(frac_eff · f_kelly, 0, cap)    floor=0(E5/§D 판정)
+
+        반환 = **size_pct / EFF**(per-trade base 대비 배수). 하류 `_position_size`(risk_budget=
+        equity·EFF·배수·sym → per-trade cap clamp)·ladder(`build_ladder_plan(combined_mult=…)`)가
+        공유 소비 → risk_budget = equity·min(size_pct, EFF)·sym(백서 교차계약 2 apply_caps).
+        grade/ev/confluence 는 p̂ 로 흡수(이중카운트 제거). journal(vol_target/style_regime/
+        trend_phase/consensus)·G22(damper min)·G21(EFF via per-trade cap)·G13(size_pct=0→배수 0) 보존.
         """
-        # ⭐ 2026-05-23 cranky-wilbur: event vol-catch size_multiplier 결선.
-        ev_size_mult = self._resolve_event_size_multiplier()
+        _eff = float(self._settings.effective_max_risk_per_trade_pct)
+        if _eff <= 0:
+            return 0.0
+        import os as _os_sm
 
-        # ⭐ 2026-05-23 Phase B — Half Kelly 동적 risk_pct.
-        kelly_factor = 1.0
-        if is_kelly_enabled():
-            try:
-                # ⚠️ kelly base 는 **UNSCALED** max_risk (size_scale 미적용) — 의도적.
-                # kelly_factor = risk_pct/base 이고 risk_budget(2358) 은 effective(=base×size_scale)를
-                # 곱하므로, base 에도 size_scale 을 넣으면 분모·분자에서 **상쇄되어 SIZE 노브가 무효화**된다
-                # (2026-07-08 2-lens REFUTE 적발). base=unscaled 라야 size_scale 이 risk_budget 에서 살아남아
-                # 실제 스케일업이 포지션에 도달한다(risk_engine cap 도 effective 라 대칭 — SIZE 로 qty·cap 동반
-                # 스케일, notional·청산버퍼가 실현 상한). ← 여기 effective 로 되돌리지 말 것.
-                base = float(self._settings.max_risk_per_trade_pct)
-                # S4 (전략층, §5.6-5④): 소유 전략의 kelly_fraction override(None=전역 half-Kelly).
-                _kelly_frac_override = None
-                try:
-                    _sid_k = str(getattr(signal, "strategy_id", "") or "")
-                    if _sid_k:
-                        from trade.strategy.strategies import get_strategy as _gs_k
-                        _spec_k = _gs_k(_sid_k)
-                        if _spec_k is not None:
-                            _kelly_frac_override = _spec_k.sizing_policy.kelly_fraction
-                except Exception as _kf_exc:  # noqa: BLE001 — 전략층 조회 실패는 kelly 기존 경로 유지
-                    logger.warning("[strategy-layer] kelly override 조회 실패(전역 유지): %s", _kf_exc)
-                    _kelly_frac_override = None
-                kr = compute_kelly_size(
-                    signal_name=getattr(signal, "engine_name", "") or "unknown",
-                    equity=context.equity,
-                    pnl_r_history=pnl_r_history,
-                    fallback_pct=base,
-                    trade_style=getattr(signal, "trade_style", None),  # S5(P2-1): cell 감사 라벨
-                    fraction_override=_kelly_frac_override,
-                )
-                if base > 0 and kr.risk_pct >= 0:
-                    kelly_factor = kr.risk_pct / base
-                    if kelly_factor != kelly_factor or kelly_factor < 0:  # NaN/음수 차단
-                        kelly_factor = 1.0
-                if kr.used_fallback or kr.risk_pct == 0.0:
-                    logger.info(
-                        "[Kelly] %s n=%d factor=%.2f risk_pct=%.4f — %s",
-                        getattr(signal, "engine_name", "") or "unknown",
-                        kr.sample_size, kelly_factor, kr.risk_pct, kr.reason,
-                    )
-            except Exception:  # noqa: BLE001 — Kelly 장애 시 fallback (1.0)
-                kelly_factor = 1.0
-
-        # IMP-066: Drawdown Damper — 연속 손실 시 사이즈 단계 축소(default ON).
+        # ── 축소축(≤1.0 down-only) — min-결합(기하붕괴 방지, 백서 §2-3③ 채널1) ──
+        # IMP-066/P3-⑤: Drawdown Damper(streak) min LiveDrawdownMonitor dd (G22 이중감쇠 방지 보존).
         damper_factor = 1.0
         try:
             from engine.risk.risk.drawdown_damper import get_size_multiplier
             damper_factor = get_size_multiplier(int(getattr(context, "consecutive_losses", 0)))
         except Exception:  # noqa: BLE001
             damper_factor = 1.0
-        # P3-⑤ (스파인 B-⑤): equity drawdown↑ → 사이징↓ taper. LiveDrawdownMonitor 현재 dd 를
-        # streak damper 와 min 결합(곱 아님 — 이중감쇠 방지). monitor OFF/미가동/peak 미형성 → 1.0(fail-open).
-        # dd 경로 실패해도 streak damper 는 유지(사이즈 축소 방향만).
         try:
             from engine.risk.risk.drawdown_damper import get_dd_factor
             from engine.risk.risk.live_drawdown_monitor import get_current_dd_pct
-            dd_factor = get_dd_factor(get_current_dd_pct())
-            damper_factor = min(damper_factor, dd_factor)
+            damper_factor = min(damper_factor, get_dd_factor(get_current_dd_pct()))
         except Exception as _dd_exc:  # noqa: BLE001 — DD taper 실패는 streak damper 유지(fail-open)
             logger.debug("dd_taper factor eval failed: %s", _dd_exc)
 
-        # IMP-012: Grade-based sizing differential (default ON — grade_sizing.is_enabled 기본 "1";
-        # P1a 이후 C=scout 0.25× 캡. 구 'default OFF' 서술은 stale). 비활성 시 get_multiplier=1.0.
-        grade_factor = 1.0
-        try:
-            from trade.entry.grade_sizing import get_multiplier as _grade_mult
-            grade_factor = _grade_mult(grade_decision.grade)
-        except Exception:  # noqa: BLE001
-            grade_factor = 1.0
-
-        # AB-0030: confluence 다엣지 정렬 → 차등 사이징 (R9 2026-06-23: observe 제거, enabled=live / off=1.0).
-        confluence_factor = 1.0
-        try:
-            from engine.decide.signal.confluence_boost import (
-                get_confluence_size_mult as _conf_mult,
-                confluence_boost_enabled as _conf_enabled,
-            )
-            confluence_factor, _conf_res = _conf_mult(snapshot, signal.side)
-            if _conf_enabled() and self._journal is not None and _conf_res.count != 2:
-                try:
-                    self._journal.append_event("confluence_boost", {
-                        "symbol": signal.symbol, "side": signal.side,
-                        "count": _conf_res.count, "edges": list(_conf_res.edges),
-                        "size_mult": _conf_res.size_mult, "applied": confluence_factor,
-                    })
-                except Exception:  # noqa: BLE001
-                    pass
-        except Exception:  # noqa: BLE001 — 실패 시 무영향(1.0)
-            confluence_factor = 1.0
-
-        # D5 (AB-0027): vol-targeting 사이징 — vol_state 이산 리스크예산 배수
-        # (R9 2026-06-23: observe 제거, enabled=live downside-only / off=1.0).
+        # D5 (AB-0027): vol-targeting — vol_state 이산 리스크예산 배수(downside-only). journal 보존.
         vol_target_factor = 1.0
         try:
             from engine.risk.risk.vol_target_sizing import (
@@ -2342,9 +2194,7 @@ class Executor:
         except Exception:  # noqa: BLE001 — 실패 시 무영향(1.0)
             vol_target_factor = 1.0
 
-        # §d (STYLE_SEPARATION 완성, 2026-06-30): trade_style × regime(phase) 소프트 사이즈 모듈레이션.
-        # scalp×expansion(trend)·swing×accumulation(chop) = phase-mismatch → down-only 축소(≤1.0). home·day·
-        # 미상 → 1.0(no-op). 방향 veto 아님(도리#1, size만). 기존 regime-keyed threshold(균일 선별)와 비중복.
+        # §d (STYLE_SEPARATION): trade_style × regime(phase) 소프트 사이즈 모듈레이션(down-only ≤1.0).
         style_regime_factor = 1.0
         try:
             from engine.execute.execution.style_regime_size import style_regime_size_factor
@@ -2357,9 +2207,7 @@ class Executor:
         except Exception:  # noqa: BLE001 — 모듈레이션 실패는 사이즈 흐름 무영향(1.0 폴백)
             style_regime_factor = 1.0
 
-        # S2-(a) 반창고 수술 (2026-06-30, MARKET_PHASE_READING_REDESIGN §3-2): TrendPhase 역국면 진입
-        # down-only 축소. long↔markdown(숏우호)/short↔markup(롱우호) 역방향이면 |phase_bias| 비례 축소
-        # ("하락 초입 dip-long=칼날" 억제). 정렬/중립→1.0. 방향 veto 아님(도리#1, size만, B-1 소프트).
+        # S2-(a): TrendPhase 역국면 진입 down-only 축소(|phase_bias| 비례). 방향 veto 아님(도리#1, size만).
         trend_phase_factor = 1.0
         try:
             from engine.execute.execution.trend_phase_size import trend_phase_size_factor
@@ -2374,19 +2222,17 @@ class Executor:
         except Exception:  # noqa: BLE001 — 모듈레이션 실패는 사이즈 흐름 무영향(1.0 폴백)
             trend_phase_factor = 1.0
 
-        # W2-S5(레버 #2, 2026-07-11): ρ̂-shrinkage 다엔진 합의 사이즈 배수. scan-time(build_entry_decision)
-        # 에서 동시발화 후보군의 side_corr ρ̄ 로 산출→carry→signal 관통(I-10). 동의 많고 상관 낮을수록 ↑
-        # (독립 breadth 보상), 비동의 시 <1.0. 하드 발화게이트 아님(연속 배수 — breadth 보존). CRYPTO_MIXING_
-        # ENABLED(기본 1). off=1.0(byte-identical). 배수는 하류 combined_mult clamp·risk_engine cap 아래에서
-        # 동작(우회 아님). 값 부재/비-scenario 경로=1.0(중립, fail-safe).
+        reduce_min = min(
+            1.0, damper_factor, vol_target_factor, style_regime_factor, trend_phase_factor,
+            float(lves_size_mult), float(seq_size_mult),
+        )
+
+        # W2-S5(레버 #2): ρ̂-shrinkage 다엔진 합의 배수(0.7~1.5 재클램프). frac 채널 보존(breadth).
         consensus_factor = 1.0
         try:
-            import os as _os_cm
-            if _os_cm.getenv("CRYPTO_MIXING_ENABLED", "1").strip().lower() not in (
+            if _os_sm.getenv("CRYPTO_MIXING_ENABLED", "1").strip().lower() not in (
                 "0", "false", "no", "off", ""
             ):
-                # W2-S5 S2: 소비 seam 재클램프 — carry 값을 [MIN, MAX] 로 재클램프(디스크 rec 손상·env
-                # drift 방어). NaN/음수/0 → 1.0(중립). SSOT=mixing._mult_bounds(scan-time 산출과 동일 경계).
                 from trade.strategy.mixing import clamp_consensus_mult as _clamp_cm
                 consensus_factor = _clamp_cm(getattr(signal, "consensus_size_mult", 1.0))
                 if consensus_factor != 1.0 and self._journal is not None:
@@ -2396,25 +2242,69 @@ class Executor:
         except Exception:  # noqa: BLE001 — 결합 배수 실패는 사이즈 흐름 무영향(1.0 폴백)
             consensus_factor = 1.0
 
-        combined_mult = (
-            ev_size_mult * seq_size_mult * kelly_factor * damper_factor * grade_factor
-            * lves_size_mult * confluence_factor * vol_target_factor * style_regime_factor
-            * trend_phase_factor * consensus_factor
-        )
-        # IMP-378: env-gated ceiling/floor on the unclamped product (default OFF → no-op).
-        combined_mult, _cm_bound, _cm_info = _resolve_combined_mult_clamp(combined_mult)
-        if _cm_bound and self._journal is not None:
+        # ── base fraction (env-first, 전략 override) — S4(전략층) kelly_fraction 보존 ──
+        base_fraction = kelly_fraction()
+        if (_os_sm.getenv("CRYPTO_KELLY_FRACTION") or "").strip() == "":
+            # explicit env 최우선(불변규약) — env 미설정 시에만 전략 fraction override.
             try:
-                self._journal.append_event("combined_mult_clamp", {
-                    "symbol": signal.symbol, "side": signal.side,
-                    "original": _cm_info.get("original"),
-                    "clamped": _cm_info.get("clamped"),
-                    "ceil": _cm_info.get("ceil"),
-                    "floor": _cm_info.get("floor"),
-                })
-            except Exception:  # noqa: BLE001
-                pass
-        return combined_mult
+                _sid_k = str(getattr(signal, "strategy_id", "") or "")
+                if _sid_k:
+                    from trade.strategy.strategies import get_strategy as _gs_k
+                    _spec_k = _gs_k(_sid_k)
+                    if _spec_k is not None and _spec_k.sizing_policy.kelly_fraction is not None:
+                        _fo = float(_spec_k.sizing_policy.kelly_fraction)
+                        if _fo == _fo and 0.0 < _fo <= 1.0:  # NaN/범위 밖 무시
+                            base_fraction = _fo
+            except Exception as _kf_exc:  # noqa: BLE001 — 전략층 조회 실패는 전역 fraction 유지
+                logger.warning("[strategy-layer] kelly override 조회 실패(전역 유지): %s", _kf_exc)
+
+        # ── G25/R-2③ scout 탐사 캡 (E6 사후 복원, lead 검수 2026-07-12) ──
+        # grade tier 는 E5 기각(감사 라벨)이나 scout 0.25× 는 품질 추정이 아니라 **미검증 전략의
+        # 탐사 예산 계약**(온보딩 SSOT: 신설 엔진 = 전략R scout 0.25× 자동 흡수) — 구 grade_sizing
+        # C=0.25 를 명시 계약으로 승계. 판별 = fire_mode=="R"(레지스트리 파손 시에도 보수 캡,
+        # R-2③ "리스크 방향 역전" 봉합 유지) OR 소유 전략 spec grade_curve=="scout_only"(E-fire 포함).
+        scout_mult = 1.0
+        _fm_s = str(getattr(signal, "fire_mode", "") or "")
+        if _fm_s == "R":
+            scout_mult = _SCOUT_SIZE_MULT
+        else:
+            try:
+                _sid_s = str(getattr(signal, "strategy_id", "") or "")
+                if _sid_s:
+                    from trade.strategy.strategies import get_strategy as _gs_s
+                    _sp_s = _gs_s(_sid_s)
+                    if _sp_s is not None and _sp_s.sizing_policy.grade_curve == "scout_only":
+                        scout_mult = _SCOUT_SIZE_MULT
+            except Exception:  # noqa: BLE001 — E-fire 스펙 조회 실패 = 무캡(전면 scout 화 방지, §6 parity)
+                scout_mult = 1.0
+
+        frac_eff = base_fraction * reduce_min * consensus_factor * scout_mult
+        cap = kelly_max_pct()
+
+        # ── 단일 Kelly (b=계획 RR, p̂=shrunk win_prior) — grade/ev/confluence 흡수 ──
+        if is_kelly_enabled():
+            from trade.entry.entry_quality_score import compute_rr
+            from trade.entry.win_prior import resolve_entry_p_win
+            rr = compute_rr(
+                getattr(signal, "entry_price", None), getattr(signal, "stop_loss", None),
+                getattr(signal, "take_profit_1", None), getattr(signal, "side", ""),
+            )
+            if rr is None or rr <= 0:
+                # 좌표 산정 불가(상류 RR<1/coord/EV 게이트가 이미 차단) → flat 폴백(축소축·consensus만).
+                size_pct = _eff * reduce_min * consensus_factor * scout_mult
+            else:
+                # source_engine=원엔진(zone-fire 는 engine_name="ZoneScenario") — seq/thesis/enqueue 3점 SSOT.
+                p_hat = resolve_entry_p_win(
+                    getattr(signal, "source_engine", "") or getattr(signal, "engine_name", "") or "",
+                    getattr(signal, "trade_style", "") or "",
+                )
+                size_pct = frac_eff * kelly_fraction_from_rr(rr, p_hat)
+        else:
+            # Kelly OFF 백오프(operator knob CRYPTO_KELLY_ENABLED=0) → flat per-trade(EFF), 축소축·consensus만.
+            size_pct = _eff * reduce_min * consensus_factor * scout_mult
+
+        size_pct = min(max(size_pct, 0.0), cap)         # floor=0(死의 나선 방어는 상류 EV 게이트로 이관)
+        return size_pct / _eff                           # per-trade base 대비 배수(_position_size·ladder 공유)
 
     def _symbol_risk_mult(self, symbol: str) -> float:
         """R4-5: 심볼별 risk multiplier (RiskEngine validation[risk_engine:551/617]과 동일 lookup).
@@ -2471,9 +2361,9 @@ class Executor:
             return 0.0
 
         # size_multiplier sanitize.
-        # IMP-308 S1: NaN/Inf(장애)는 1.0 fallback 이지만, **sm<=0 은 "의도된 no-size"**
-        # (예: kelly no-entry risk_pct=0 → kelly_factor=0 → combined_mult=0). 이전엔 0 을
-        # 1.0 으로 뒤집어 edge 없는 신호를 full-size 진입(버그). 이제 0/음수 → 0 qty(skip).
+        # IMP-308 S1/G13: NaN/Inf(장애)는 1.0 fallback 이지만, **sm<=0 은 "의도된 no-size"**
+        # (예: E6 단일 Kelly size_pct=0 → size_mult=0). 이전엔 0 을 1.0 으로 뒤집어 edge 없는
+        # 신호를 full-size 진입(버그). 이제 0/음수 → 0 qty(skip).
         try:
             sm = float(size_multiplier)
             if sm != sm or sm == float("inf"):   # NaN / +Inf = 장애 → fallback

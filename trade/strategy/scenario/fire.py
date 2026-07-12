@@ -188,7 +188,7 @@ def build_scenario_signal(rec: Dict[str, Any], leg: str, mark: float) -> Optiona
         # 미태깅(pre-S2 잔존 rec/빈 레지스트리) = ""(무영향, §6 parity).
         strategy_id=str(rec.get("strategy_id") or ""),
         fire_mode=str(rec.get("fire_mode") or ""),
-        # W2-S5(레버 #2): scan-time ρ̂-shrinkage 합의 배수 carry → executor combined_mult 소비.
+        # W2-S5(레버 #2): scan-time ρ̂-shrinkage 합의 배수 carry → executor 단일 Kelly(frac 채널) 소비.
         # 누락/corrupt rec → 1.0(중립, _safe_mult). scenario 가 유일 큐잉 경로라 전 진입에 관통(I-10).
         consensus_size_mult=_safe_mult(rec.get("consensus_size_mult")),
         entry_factors=(

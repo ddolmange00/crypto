@@ -43,8 +43,10 @@ def _sanitize_mult(m: float) -> float:
         v = float(m)
     except (TypeError, ValueError):
         return 1.0
-    if v != v or v <= 0 or v == float("inf"):  # NaN / ≤0 / inf → 1.0 (executor 동일)
+    if v != v or v == float("inf"):  # NaN / inf(무효 입력) → 1.0 (executor 동일)
         return 1.0
+    if v <= 0:  # 의도된 no-size(G13: sm≤0→0 qty 와 동일 의미론) — 구 1.0 승격은 풀사이즈 역전 위험(quant F5)
+        return 0.0
     return v
 
 

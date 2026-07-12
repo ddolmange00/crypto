@@ -17,7 +17,7 @@ favorability 정렬 [0,1] 신호(직교 family: 품질·conviction·zone구조·
 - scn_pa = route_agrees(가격행동↔라우팅 일치) 우호 / 불일치 역, confidence 가중.
 
 ## 도리 정합
-- **compute_entry_evidence = 순수 record**(증거 산출, byte-identical). **apply_evidence_tilt(④-D′)만 analysis_score ±5점 변경** — fire veto(is_valid)/사이징(_compute_combined_mult)/좌표/born_pct 는 직접 안 읽음.
+- **compute_entry_evidence = 순수 record**(증거 산출, byte-identical). **apply_evidence_tilt(④-D′)만 analysis_score ±5점 변경** — fire veto(is_valid)/사이징(_compute_size_mult)/좌표/born_pct 는 직접 안 읽음.
 - 결합 척추(effective_breadth) 재사용 = 신규 수학 0. C-1 consensus 는 ctx 밖(candidates 필요) → v1 제외(follow-up).
 - 수치(norm/favorability prior)=문헌 prior(0-A, IC-reweightable). 방향=setup 불변(증거=품질, veto 아님).
 """

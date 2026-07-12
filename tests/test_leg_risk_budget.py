@@ -56,11 +56,16 @@ def test_combined_mult_scales_budget():
 
 
 def test_combined_mult_sanitize():
-    # NaN/≤0/inf → 1.0 (executor 동일)
-    for bad in (0.0, -1.0, float("inf"), float("nan")):
+    # NaN/inf(무효 입력) → 1.0 (executor 동일)
+    for bad in (float("inf"), float("nan")):
         p = allocate_leg_risk(equity=10000.0, risk_pct=0.01, combined_mult=bad,
                               structural_sl=99.0, side="long", leg_entries=[100.0])
         assert p.budget == pytest.approx(100.0), bad
+    # ≤0 = 의도된 no-size(G13 sm≤0→0 qty 와 동일 의미론, quant F5) → budget 0 (구 1.0 승격 = 풀사이즈 역전 위험)
+    for zero in (0.0, -1.0):
+        p = allocate_leg_risk(equity=10000.0, risk_pct=0.01, combined_mult=zero,
+                              structural_sl=99.0, side="long", leg_entries=[100.0])
+        assert p.budget == pytest.approx(0.0), zero
 
 
 def test_invalid_sl_wrong_side():

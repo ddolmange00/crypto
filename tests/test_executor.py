@@ -40,36 +40,34 @@ def _sizing_setup(tmp_path):
     return executor, signal, ctx
 
 
-def test_size_scale_scales_budget_and_combined_mult_invariant(tmp_path, monkeypatch):
-    """SIZE 노브 회귀방지(2026-07-08 2-lens REFUTE 적발): kelly-ON(기본)에서 SIZE 가 상쇄되면 안 됨.
-    버그(kelly base=effective)면 kelly_factor=risk_pct/effective 로 size_scale 만큼 축소돼
-    risk_budget 의 effective 와 상쇄 → SIZE 무효. 수정(kelly base=unscaled) 검증:
-    (1) combined_mult(kelly_factor 포함)은 size_scale 에 **불변**(상쇄면 cm3<cm1),
-    (2) _position_size 는 size_scale 로 **선형 스케일**(risk-bound 구간)."""
+def test_size_scale_scales_budget_and_kelly_fraction_invariant(tmp_path, monkeypatch):
+    """G21 SIZE 노브 회귀방지(E6 재설계 이식): SIZE 노브(size_scale)는 per-trade cap(EFF)을
+    통해 포지션에 도달하며, Kelly 결정 size_pct 자체는 size_scale 에 불변이어야 한다(SIZE 가
+    Kelly 판정을 왜곡하지 않음). E6 이후 사이징=단일 Kelly(size_pct/EFF 배수) 이므로:
+    (1) size_pct(=_compute_size_mult × EFF)은 size_scale 에 **불변**(SIZE 는 cap 만 스케일),
+    (2) _position_size(sm=1.0)는 size_scale 로 **선형 스케일**(risk-bound 구간, SIZE 가 도달)."""
     monkeypatch.setenv("CRYPTO_FEE_EDGE_GATE_ENABLED", "0")
     monkeypatch.setenv("CRYPTO_STOP_FLOOR_ENABLED", "0")
     monkeypatch.setenv("CRYPTO_KELLY_ENABLED", "1")
-    monkeypatch.setenv("CRYPTO_KELLY_MIN_SAMPLE", "20")
-    hist = [2.0] * 14 + [-1.0] * 6           # p=0.7,b=2 → f*=0.55 → positive-edge kelly_factor>1
-    grade = type("G", (), {"grade": "B"})()
+    # 높은 계획 RR(rr=4) → f_kelly>0 (positive edge). engine="" → revert prior(0.55).
     sig = TradeSignal(symbol="BTCUSDT", side="long", entry_price=100, stop_loss=90,
-                      take_profit_1=105, take_profit_2=110, reason="t", analysis_score=85)
+                      take_profit_1=140, take_profit_2=160, reason="t", analysis_score=85)
 
     def _exec(scale):
         s = Settings(paper_order_log=tmp_path / f"o{scale}.jsonl", size_scale=scale).validate()
         b = PaperBroker(s)
-        return Executor(s, b, RiskEngine(s)), b
+        return Executor(s, b, RiskEngine(s)), b, float(s.effective_max_risk_per_trade_pct)
 
-    e1, b1 = _exec(1.0)
-    e3, b3 = _exec(3.0)
+    e1, b1, eff1 = _exec(1.0)
+    e3, b3, eff3 = _exec(3.0)
     ctx1 = RiskContext(equity=b1.cash_balance, open_positions=b1.positions, mark_prices={"BTCUSDT": 100})
     ctx3 = RiskContext(equity=b3.cash_balance, open_positions=b3.positions, mark_prices={"BTCUSDT": 100})
 
-    # (1) combined_mult 은 size_scale 에 불변 — 상쇄 버그면 cm3 = cm1/3 로 작아짐
-    cm1 = e1._compute_combined_mult(sig, ctx1, None, grade, 1.0, 1.0, hist)
-    cm3 = e3._compute_combined_mult(sig, ctx3, None, grade, 1.0, 1.0, hist)
-    assert cm1 == pytest.approx(cm3)
-    assert cm1 > 1.0                          # positive-edge kelly path 실제 탐(무의미 통과 아님)
+    # (1) size_pct(=배수×EFF) 은 size_scale 에 불변 — SIZE 는 per-trade cap(EFF)만 스케일, Kelly 판정 불변
+    m1 = e1._compute_size_mult(sig, ctx1, None, 1.0, 1.0)
+    m3 = e3._compute_size_mult(sig, ctx3, None, 1.0, 1.0)
+    assert m1 > 0                             # positive-edge kelly path 실제 탐(무의미 통과 아님)
+    assert m1 * eff1 == pytest.approx(m3 * eff3)   # size_pct 불변(SIZE 상쇄 없음)
 
     # (2) risk-bound(stop 10%·leverage 20 → notional 여유): SIZE 3× → 포지션 3×
     q1 = e1._position_size(sig, ctx1, 20, size_multiplier=1.0)

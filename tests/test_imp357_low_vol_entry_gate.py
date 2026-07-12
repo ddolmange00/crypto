@@ -205,7 +205,13 @@ def test_enabled_block_blocks_entry(tmp_path, monkeypatch):
 
 def test_enabled_size_down_reduces_qty(tmp_path, monkeypatch):
     # OFF(전량) vs ON size_down(0.5) qty 비교.
+    # E6(2026-07-12): 사이징=단일 Kelly. lves size_down 은 frac_eff(min-결합)로 들어가 size_pct 를
+    # 낮추며, 최종 qty 감소는 **Kelly size_pct 가 per-trade cap(EFF) 아래일 때** 나타난다
+    # (risk_budget=equity·min(size_pct,EFF)·sym — lead 공식·백서 §2-3③). 따라서 base Kelly 가
+    # cap 아래가 되도록 약-edge 시그널(prior_revert 0.51 → rr1 f≈0.02 → size_pct 0.01<EFF 0.015)로
+    # size_down 이 선형으로 관측되게 한다(강-edge 시 size_down 은 cap 에 가려짐 = 의도된 거동).
     monkeypatch.setattr(gate, "evaluate_entry_sufficiency", _size_down_verdict)
+    monkeypatch.setenv("CRYPTO_EV_PRIOR_REVERT", "0.51")
 
     monkeypatch.setenv("CRYPTO_LOW_VOL_ENTRY_SUFFICIENCY_ENABLED", "0")
     ex_a, broker_a, sig_a, ctx_a = _setup(tmp_path / "a")

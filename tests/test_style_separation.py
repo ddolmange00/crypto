@@ -266,11 +266,4 @@ def test_s5_kelly_history_enum_trade_style_matches():
     assert len(rs) == n + 5 and all(r > 0 for r in rs)  # enum도 .value='swing' cell 매칭
 
 
-def test_s5_compute_kelly_size_reason_labels_style():
-    """compute_kelly_size 가 reason 에 style 라벨 부착(수식 무영향 — 관측성)."""
-    from trade.entry.kelly_sizing import compute_kelly_size, kelly_min_sample
-    hist = [2.0, -1.0] * kelly_min_sample()  # 양 edge 충분 표본
-    no_style = compute_kelly_size("ENG", 10000.0, pnl_r_history=hist, fallback_pct=0.02)
-    styled = compute_kelly_size("ENG", 10000.0, pnl_r_history=hist, fallback_pct=0.02, trade_style="swing")
-    assert "style=swing" in styled.reason and "style=" not in no_style.reason
-    assert styled.risk_pct == no_style.risk_pct  # 사이징 값 동일(라벨만 차이)
+# (E6: compute_kelly_size 제거 → reason-label 테스트 삭제. R-history style-cell 필터는 위 tests 가 커버.)
