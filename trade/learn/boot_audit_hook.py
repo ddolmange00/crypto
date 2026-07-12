@@ -152,22 +152,27 @@ def _format_final_message(
         fixed_line = f"\n자동 수정: <code>{fixed}</code>" if fixed else ""
         return (
             "✅ <b>부팅 정합성 해결완료</b>\n"
-            "Binance 서버 기준 비교 후 남은 오류가 없습니다."
+            "로컬 원장(브로커 상태·position_state·trade_log) 대조 후 남은 오류가 없습니다."
             f"{fixed_line}"
         )
 
+    # 문구 정직화(2026-07-12 실사고): 이 감사는 **네트워크 미호출 — 로컬 파일 대조 전용**이다
+    # (crypto_ledger_audit: broker.positions·PositionStateStore·trade_log 상호 대조). 구 문구
+    # "Binance 서버에 실제 보유 중 확인"은 서버 조회를 한 것처럼 읽혀, paper 모드에서 합성/외부
+    # 주입 orphan 포지션을 "거래소 실보유"로 오인시켰다(테스트넷 주문 오해 유발). 실제 의미 =
+    # "런타임 브로커가 보유 중인데 trade_log 이력이 없는 orphan" — 그대로 서술한다.
     if _server_current_position_only(final):
         types = _orphan_type_counts(final)
         return (
             "✅ <b>부팅 정합성 확인완료</b>\n"
-            "Binance 서버에 실제 보유 중인 포지션으로 확인했습니다.\n"
+            "런타임 브로커에 보유 중이나 trade_log 이력이 없는 포지션입니다(로컬 원장 대조 — 거래소 서버 조회 아님).\n"
             "봇은 현재 포지션 보호 편입을 시도하고, 과거 trade_log 는 추정으로 덮어쓰지 않습니다.\n"
             f"분류: <code>{types}</code>"
         )
 
     return (
         "🚨 <b>부팅 정합성 에러발생</b>\n"
-        "Binance 서버 기준 비교 후에도 자동 해결할 수 없는 장부 불일치가 남았습니다.\n"
+        "로컬 원장 대조 후에도 자동 해결할 수 없는 장부 불일치가 남았습니다.\n"
         f"남은 항목: <code>{_format_issue_counts(issues)}</code>\n"
         "추정 close/open 기록은 쓰지 않았습니다. 수동 reconciliation 이 필요합니다."
     )

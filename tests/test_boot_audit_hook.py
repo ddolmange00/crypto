@@ -131,7 +131,10 @@ def test_boot_audit_server_current_position_confirmed(tmp_path):
     assert len(sent_messages) == 2
     assert "확인중" in sent_messages[0]
     assert "확인완료" in sent_messages[1]
-    assert "실제 보유 중인 포지션" in sent_messages[1]
+    # 문구 정직화(2026-07-12): 감사는 로컬 원장 대조 전용 — "거래소 서버 실보유 확인"처럼 읽히던
+    # 구 문구가 paper 모드에서 합성 orphan 을 실보유로 오인시킨 실사고 → 로컬 대조임을 명시.
+    assert "trade_log 이력이 없는 포지션" in sent_messages[1]
+    assert "거래소 서버 조회 아님" in sent_messages[1]
     assert "추정으로 덮어쓰지 않습니다" in sent_messages[1]
 
 
