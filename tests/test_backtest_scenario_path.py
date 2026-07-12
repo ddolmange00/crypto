@@ -147,12 +147,13 @@ def _mk_scenario(enter1=99.0, sl=97.0, tp=105.0, target_lo=98.5, target_hi=99.0,
 def _assert_funnel_invariant(sim: BacktestSimulator) -> dict:
     """funnel 자기검증(lead probe S2): 모든 enqueued 는 정확히 1항에 종결 — silent 경로 0.
 
-    불변식: enqueued == fired + Σaborted + ev_blocked + risk_blocked + grade_blocked
-            + alt_blocked + fire_signal_none + fire_size_none + fire_guard_skip + leftover
+    불변식: enqueued == fired + Σaborted + ev_blocked + fee_edge_blocked + risk_blocked
+            + grade_blocked + alt_blocked + fire_signal_none + fire_size_none + fire_guard_skip
+            + leftover
     """
     s = sim.get_last_scenario_stats()
-    total = (s["fired"] + sum(s["aborted"].values()) + s["ev_blocked"] + s["risk_blocked"]
-             + s["grade_blocked"] + s["alt_blocked"] + s["fire_signal_none"]
+    total = (s["fired"] + sum(s["aborted"].values()) + s["ev_blocked"] + s["fee_edge_blocked"]
+             + s["risk_blocked"] + s["grade_blocked"] + s["alt_blocked"] + s["fire_signal_none"]
              + s["fire_size_none"] + s["fire_guard_skip"] + s["leftover"])
     assert s["enqueued"] == total, s
     return s
@@ -209,9 +210,9 @@ def test_off_uses_direct_entry_and_zero_scenario_counters(monkeypatch):
     trades = sim.run(BacktestConfig(symbol="BTCUSDT", primary_tf="15m", apply_alt_gate=False))
     assert len(trades) == 1                       # 직진입 성사
     assert sim.get_last_scenario_stats() == {
-        "enqueued": 0, "fired": 0, "aborted": {}, "ev_blocked": 0, "risk_blocked": 0,
-        "grade_blocked": 0, "alt_blocked": 0, "fire_signal_none": 0, "fire_size_none": 0,
-        "fire_guard_skip": 0, "leftover": 0,
+        "enqueued": 0, "fired": 0, "aborted": {}, "ev_blocked": 0, "fee_edge_blocked": 0,
+        "risk_blocked": 0, "grade_blocked": 0, "alt_blocked": 0, "fire_signal_none": 0,
+        "fire_size_none": 0, "fire_guard_skip": 0, "leftover": 0,
     }
 
 

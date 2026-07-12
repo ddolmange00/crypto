@@ -24,9 +24,11 @@ score_min 관문(`grade.classify_grade`)으로 합류 — 한 차원 약세를 �
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -34,6 +36,26 @@ from typing import Dict, List, Optional
 
 from config.settings import Settings as _Settings  # 경로 SSOT (DATA_LAYER_AUDIT §5-D): settings.<X>_path 단일
 _DEFAULT_FUNNEL_LOG = _Settings.funnel_events_path
+
+# W4 L-F (sim-kill-path-global-swap 봉합, 동반): 백테 격리를 프로세스-전역 스왑 대신 스레드-로컬
+# override 로 국소화 — 격리 스레드(백테)만 tmp 에 funnel 을 쓰고, 미설정 스레드(라이브)는 실경로.
+_FUNNEL_PATH_OVERRIDE = threading.local()
+
+
+def _funnel_log_path() -> Path:
+    """현 스레드의 funnel 로그 경로 — 스레드-로컬 override 우선, 없으면 모듈 전역."""
+    return getattr(_FUNNEL_PATH_OVERRIDE, "log_path", None) or _DEFAULT_FUNNEL_LOG
+
+
+@contextlib.contextmanager
+def isolated_funnel_path(log_path):
+    """현재 스레드에서만 funnel 로그 경로를 override(백테 격리 전용). 다른 스레드는 불변."""
+    _prev = getattr(_FUNNEL_PATH_OVERRIDE, "log_path", None)
+    _FUNNEL_PATH_OVERRIDE.log_path = Path(log_path)
+    try:
+        yield
+    finally:
+        _FUNNEL_PATH_OVERRIDE.log_path = _prev
 
 _VALID_OUTCOMES = ("block", "pass", "penalty")
 # 무한 append 가드(deep-review S3): rotation 인프라(data_rollup) 전까지 size cap 으로 디스크 폭주 차단.
@@ -162,7 +184,7 @@ def record_funnel(
             except (TypeError, ValueError):
                 pass
         line = json.dumps(rec, ensure_ascii=False)
-        p = Path(log_path) if log_path is not None else _DEFAULT_FUNNEL_LOG
+        p = Path(log_path) if log_path is not None else _funnel_log_path()
         p.parent.mkdir(parents=True, exist_ok=True)
         # 무한성장 가드: cap 초과면 skip(fail-soft, 진단성만 일시정지 — 주문경로 무영향).
         try:
@@ -185,7 +207,7 @@ def aggregate_funnel(log_path: Optional[Path] = None) -> Dict[str, Dict[str, flo
     "어느 게이트가 실제 최다 fill-block 인가"를 사후 귀속(first-block-wins 로깅 갭 메우기).
     파일 부재/손상 라인은 fail-soft 로 skip. 진단/리포트용(주문경로 비호출).
     """
-    p = Path(log_path) if log_path is not None else _DEFAULT_FUNNEL_LOG
+    p = Path(log_path) if log_path is not None else _funnel_log_path()
     out: Dict[str, Dict[str, float]] = {}
     try:
         if not p.exists():

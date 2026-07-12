@@ -27,7 +27,6 @@ import logging
 import math
 import os
 import tempfile
-import threading
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -55,7 +54,12 @@ from engine.observe.scanner.market_data import Candle, MarketSnapshot
 # P4 Slice-1 (라이브 결정 spine parity): EV 게이트 + risk_engine 을 라이브와 동일 SSOT 로 재사용
 # (백테 낙관 편향 축소 — 두 게이트 모두 진입을 줄이는 방향만). rr=라이브 compute_rr, EV 판정=
 # is_negative_ev, p_win=setup_win_prior(engine_health 디스크 미read → 백테 재현성 보존).
-from trade.entry.entry_quality_score import compute_rr, cost_r_from_geometry, is_negative_ev
+from trade.entry.entry_quality_score import (
+    breakeven_win_rate,
+    compute_rr,
+    cost_r_from_geometry,
+    is_negative_ev,
+)
 from trade.entry.win_prior import setup_win_prior
 from engine.risk.risk.risk_engine import RiskContext, RiskEngine
 from engine.execute.execution.base import OrderRequest, OrderSide
@@ -139,6 +143,32 @@ def _backtest_fill_penetration() -> float:
         return max(0.0, float(raw)) / 10_000.0
     except (TypeError, ValueError):
         return 0.0001
+
+
+def _fee_edge_ceiling_blocks(rr, cost_r) -> bool:
+    """W4 L-F #3(backtest-fee-edge-ceiling-not-mirrored): live fee_edge 3단 ceiling 하드게이트 미러.
+
+    live executor._evaluate_fee_edge_ev + _apply_fee_edge_gate 판정 동형:
+      · gate OFF(CRYPTO_FEE_EDGE_GATE_ENABLED=0) → no-op(False, 구 거동 보존).
+      · breakeven_wr=(1+cost_r)/(rr+1). rr=None(degenerate) → be_wr None → live 와 동일 fail-CLOSED 차단.
+      · be_wr ≤ ceiling(0.45) → 통과. > ceiling → classify_fee_edge(legacy=SHADOW=차단 /
+        data_gen marginal=EXECUTE=통과) — live 3단 라우팅 그대로.
+    cost_r 는 호출부가 EV 게이트와 동일 소스(cost_r_from_geometry)로 주입 = 이원화 방지.
+    """
+    from trade.entry.gate_policy import (
+        classify_fee_edge,
+        fee_edge_breakeven_ceiling,
+        is_fee_edge_gate_enabled,
+        GATE_EXECUTE,
+    )
+    if not is_fee_edge_gate_enabled():
+        return False
+    be_wr = breakeven_win_rate(rr, cost_r)
+    if be_wr is None:
+        return True   # fail-CLOSED (live _evaluate_fee_edge_ev degenerate geometry)
+    if be_wr <= fee_edge_breakeven_ceiling():
+        return False
+    return classify_fee_edge(be_wr).tier != GATE_EXECUTE
 
 
 # ---------------------------------------------------------------------------
@@ -228,49 +258,30 @@ def _kst_date_key(ts: datetime) -> str:
     return ts.astimezone(_KST).date().isoformat()
 
 
-# E(deep-review): 격리 스왑은 프로세스-전역 private 경로 치환 — 중첩/동시 run 이면 원복 시점에
-# 라이브 kill 경로가 다른 run 의 tmp 로 오지정될 수 있다(latent). 비재진입 락으로 fail-loud.
-_RUNTIME_ISOLATION_LOCK = threading.Lock()
-
-
 @contextlib.contextmanager
 def _isolated_runtime_state():
     """백테 실행 동안 라이브 런타임 상태 파일(kill_switch·freq·funnel)을 tmp 로 격리.
 
     RiskEngine.evaluate_order 는 인스턴스가 아니라 **모듈레벨** should_block_entry()/
-    should_block_exit()(kill_switch._KILL_PATH 디스크 read)와 record_funnel(score_funnel.
-    _DEFAULT_FUNNEL_LOG 디스크 write)을 호출한다. 격리하지 않으면 백테가 (a)라이브 kill tripped
-    상태를 읽어 전 진입이 차단되거나(오염) (b)라이브 kill/funnel 파일을 생성/누적한다. 실행 동안만
-    세 경로를 존재하지 않는 tmp 로 치환하고 종료 시 원복(try/finally). should_block_entry/exit
-    로직 자체는 불변 — 우회가 아니라 *상태 소스만* 백테-로컬로(conftest._isolate_kill_switch 와
-    동일 격리 기법).
+    should_block_exit()(kill_switch 상태 경로 디스크 read)와 record_funnel(funnel 디스크 write)을
+    호출한다. 격리하지 않으면 백테가 (a)라이브 kill tripped 상태를 읽어 전 진입이 차단되거나(오염)
+    (b)라이브 kill/funnel 파일을 생성/누적한다. 실행 동안만 세 경로를 존재하지 않는 tmp 로 치환하고
+    종료 시 원복. should_block_entry/exit 로직 자체는 불변 — 우회가 아니라 *상태 소스만* 백테-로컬로.
 
-    ⚠️ 전제 = **단일 프로세스 연구 도구**(프로세스-전역 경로 치환). 같은 프로세스에서 중첩/동시
-    run 은 원복 순서가 꼬여 라이브 경로 오지정 위험 → 비재진입 락으로 즉시 RuntimeError(fail-loud).
-    backtest.py --parallel 은 multiprocessing(프로세스별 전역 분리)이라 무관.
+    W4 L-F (sim-kill-path-global-swap 봉합, deep-review S2 latent_coupling): 과거엔 kill/freq/funnel
+    경로를 **모듈 전역**으로 치환해 같은 프로세스의 *다른* 스레드(라이브 monitor/scan)가 그 시간창
+    동안 tmp 를 읽어 kill 이 눈멀 수 있었다(latent 벡터). 이제 kill_switch.isolated_state_paths /
+    score_funnel.isolated_funnel_path 로 **현재(백테) 스레드만** override 한다 → 라이브 스레드는
+    blind window 없이 실 kill 파일을 계속 읽는다. 스레드-로컬 스코프라 중첩/동시 run 도 스레드별로
+    독립(전역 스왑 원복 경합 제거) — 구 비재진입 락 불필요. backtest.py --parallel 은 multiprocessing.
     """
-    if not _RUNTIME_ISOLATION_LOCK.acquire(blocking=False):
-        raise RuntimeError(
-            "_isolated_runtime_state: 중첩/동시 백테 격리 감지 — 단일 프로세스에서 simulator.run 은 "
-            "직렬로만 실행하십시오(전역 kill/funnel 경로 스왑이 겹치면 라이브 경로 오지정 위험)."
-        )
-    try:
-        _orig_kill = _kill_switch_module._KILL_PATH
-        _orig_freq = _kill_switch_module._FREQ_PATH
-        _orig_funnel = _score_funnel_module._DEFAULT_FUNNEL_LOG
-        with tempfile.TemporaryDirectory(prefix="bt_runtime_state_") as _tmp:
-            _tmpd = Path(_tmp)
-            _kill_switch_module._KILL_PATH = str(_tmpd / "kill_switch.json")
-            _kill_switch_module._FREQ_PATH = str(_tmpd / "freq_kill_deque.json")
-            _score_funnel_module._DEFAULT_FUNNEL_LOG = _tmpd / "funnel_events.jsonl"
-            try:
-                yield
-            finally:
-                _kill_switch_module._KILL_PATH = _orig_kill
-                _kill_switch_module._FREQ_PATH = _orig_freq
-                _score_funnel_module._DEFAULT_FUNNEL_LOG = _orig_funnel
-    finally:
-        _RUNTIME_ISOLATION_LOCK.release()
+    with tempfile.TemporaryDirectory(prefix="bt_runtime_state_") as _tmp:
+        _tmpd = Path(_tmp)
+        with _kill_switch_module.isolated_state_paths(
+            str(_tmpd / "kill_switch.json"),
+            str(_tmpd / "freq_kill_deque.json"),
+        ), _score_funnel_module.isolated_funnel_path(_tmpd / "funnel_events.jsonl"):
+            yield
 
 
 @dataclass
@@ -845,6 +856,9 @@ class BacktestSimulator:
         self.last_enriched_validation: dict = {}
         # P4 Slice-1: 라이브 결정 spine parity 게이트 스킵 카운터(백테 낙관 편향 축소 계측).
         self.last_ev_blocked: int = 0        # EV<0(is_negative_ev) 로 제외된 진입 수
+        # W4 L-F #3(backtest-fee-edge-ceiling-not-mirrored): live fee_edge 3단 ceiling(breakeven_wr>
+        # ceiling=0.45 하드게이트)을 백테에 미러 — cost_r 주입은 기존이나 ceiling 하드컷은 부재했다.
+        self.last_fee_edge_blocked: int = 0  # fee_edge ceiling(breakeven_wr>0.45) 초과로 제외된 진입 수
         self.last_risk_blocked: int = 0      # RiskEngine.evaluate_order deny 로 제외된 진입 수
         self.last_risk_block_reasons: Dict[str, int] = {}  # deny 사유(상위 1개) 집계
         # P4 Slice-3a: 최근 run 의 fill 모델(next-open/penetration 적용 여부) — 리포트 표기용.
@@ -855,6 +869,7 @@ class BacktestSimulator:
         self.last_scenario_aborted: Dict[str, int] = {}  # abort 사유별(invalidated/runaway/expired) 수
         self.last_scenario_grade_blocked: int = 0  # fire 봉 grade.allow_entry=False 차단 수(직진입 차단과 동형)
         self.last_scenario_alt_blocked: int = 0    # fire 봉 alt_gate 차단 수(S2 — 직진입 parity)
+        self.last_scenario_fee_edge_blocked: int = 0  # fire 봉 fee_edge ceiling 차단(scenario 전용 — last_fee_edge_blocked 에도 합산)
         # funnel 자기검증(lead probe S2, 2026-07-07): silent 종결 경로 4종 계측 + scenario 전용 EV/risk 미러.
         self.last_scenario_ev_blocked: int = 0        # fire 봉 EV 차단(scenario 전용 — last_ev_blocked 에도 합산)
         self.last_scenario_risk_blocked: int = 0      # fire 봉 risk deny(scenario 전용 — last_risk_blocked 에도 합산)
@@ -871,6 +886,10 @@ class BacktestSimulator:
         """Return count of entries skipped by the EV gate (is_negative_ev) in the latest run."""
         return self.last_ev_blocked
 
+    def get_last_fee_edge_blocked(self) -> int:
+        """Return count of entries skipped by the fee_edge ceiling gate in the latest run."""
+        return self.last_fee_edge_blocked
+
     def get_last_risk_blocked(self) -> int:
         """Return count of entries skipped by RiskEngine.evaluate_order in the latest run."""
         return self.last_risk_blocked
@@ -882,6 +901,7 @@ class BacktestSimulator:
         """
         return {
             "ev_blocked": self.last_ev_blocked,
+            "fee_edge_blocked": self.last_fee_edge_blocked,
             "risk_blocked": self.last_risk_blocked,
             "risk_block_reasons": dict(self.last_risk_block_reasons),
             # P4 Slice-3a: fill 모델(진입 next-open / TP penetration) 적용 여부.
@@ -894,17 +914,20 @@ class BacktestSimulator:
         """P4 Slice-2: 최근 run 의 scenario 큐 funnel — use_scenario_path 전용, **자기검증 가능**(lead
         probe S2, 2026-07-07). 모든 enqueued 시나리오는 정확히 한 항에 종결 귀속된다 — silent 경로 0:
 
-        불변식: ``enqueued == fired + Σaborted + ev_blocked + risk_blocked + grade_blocked
-                 + alt_blocked + fire_signal_none + fire_size_none + fire_guard_skip + leftover``
+        불변식: ``enqueued == fired + Σaborted + ev_blocked + fee_edge_blocked + risk_blocked
+                 + grade_blocked + alt_blocked + fire_signal_none + fire_size_none + fire_guard_skip
+                 + leftover``
 
-        ev_blocked/risk_blocked 는 **scenario 전용** 카운터(직진입 겸용 last_ev_blocked/last_risk_blocked
-        에도 합산 유지 — 전체 리포트 호환). OFF 경로는 큐를 쓰지 않으므로 전 항 0/{}.
+        ev_blocked/fee_edge_blocked/risk_blocked 는 **scenario 전용** 카운터(직진입 겸용
+        last_ev_blocked/last_fee_edge_blocked/last_risk_blocked 에도 합산 유지 — 전체 리포트 호환).
+        OFF 경로는 큐를 쓰지 않으므로 전 항 0/{}.
         """
         return {
             "enqueued": self.last_scenario_enqueued,
             "fired": self.last_scenario_fired,
             "aborted": dict(self.last_scenario_aborted),
             "ev_blocked": self.last_scenario_ev_blocked,
+            "fee_edge_blocked": self.last_scenario_fee_edge_blocked,
             "risk_blocked": self.last_scenario_risk_blocked,
             "grade_blocked": self.last_scenario_grade_blocked,
             "alt_blocked": self.last_scenario_alt_blocked,
@@ -1050,13 +1073,22 @@ class BacktestSimulator:
             kelly_max_pct as _kmax, is_kelly_enabled as _kelly_on,
         )
         _rr_sz = compute_rr(entry, sl, signal.take_profit_1, signal.side)
+        _has_tp = signal.take_profit_1 is not None
         _eng_sz = str(getattr(signal, "source_engine", "") or getattr(signal, "engine_name", "") or "")
         if not _kelly_on():
             # Kelly OFF 백오프(CRYPTO_KELLY_ENABLED=0) → flat per-trade(EFF) — live executor.py:2307-2309
             # parity(구 미러는 토글 무시하고 무조건 Kelly 적용 → OFF 코호트 백테서 사이징 분포 이원화).
             _size_pct = config.max_risk_per_trade_pct
-        elif _rr_sz is None or _rr_sz <= 0:
+        elif _rr_sz is None and not _has_tp:
+            # 무TP 좌표 신호(비시나리오) — live rr=None flat 폴백 parity(kelly no-op, 좌표 데이터 부재).
             _size_pct = config.max_risk_per_trade_pct
+        elif _rr_sz is None or _rr_sz <= 0:
+            # W4 L-F #2(bt-gap-through-flat-entry): TP 좌표는 있으나 **체결가(next-open 갭) 기준** 기하가
+            # 퇴화 — reward≤0(compute_rr None) 또는 rr round 0.0(≤0). 구 코드는 여기서 풀 flat 사이즈로
+            # 진입해 '보상≤0 기하가 최대 사이즈'인 확정손실 팬텀 트레이드를 백테 PF/WR 에 주입했다. E6 후속
+            # (53561df) rr≤0=no-size 원칙 동형 = **미진입 skip**. live 는 reprice 가 SL/TP 를 비율 보존
+            # re-anchor 하고 fee_edge fail-CLOSED 라 이 경로 자체가 없음(백테 전용 fail-toward-trade 봉합).
+            return _fail("sizing")
         else:
             _size_pct = min(max(_kf() * _kfr(_rr_sz, setup_win_prior(_eng_sz)), 0.0), _kmax())
         quantity = (balance * min(_size_pct, config.max_risk_per_trade_pct)) / risk_per_unit
@@ -1215,6 +1247,11 @@ class BacktestSimulator:
             self.last_ev_blocked += 1              # 전체(직진입 겸용) 리포트 카운터 — 기존 호환
             self.last_scenario_ev_blocked += 1     # scenario funnel 전용(불변식 항)
             return None
+        # W4 L-F #3: fee_edge ceiling 하드게이트(직진입 parity — live fire 경로도 동일 게이트 통과).
+        if _fee_edge_ceiling_blocks(_rr, _cost):
+            self.last_fee_edge_blocked += 1
+            self.last_scenario_fee_edge_blocked += 1
+            return None
         # alt_gate(S2 — 직진입 parity, 동일 SSOT). 차단/예외 = 미진입 + alt_blocked 집계 + 기존
         # gate-rejection 기록(직진입 라벨 동형). 예외는 직진입 graceful-skip 동형(1봉 예외로 abort 금지).
         if config.apply_alt_gate and snapshot is not None:
@@ -1305,6 +1342,7 @@ class BacktestSimulator:
         self.last_gate_rejection_examples = []
         self.last_enriched_validation = {}
         self.last_ev_blocked = 0
+        self.last_fee_edge_blocked = 0
         self.last_risk_blocked = 0
         self.last_risk_block_reasons = {}
         self.last_scenario_enqueued = 0
@@ -1312,6 +1350,7 @@ class BacktestSimulator:
         self.last_scenario_aborted = {}
         self.last_scenario_grade_blocked = 0
         self.last_scenario_alt_blocked = 0
+        self.last_scenario_fee_edge_blocked = 0
         self.last_scenario_ev_blocked = 0
         self.last_scenario_risk_blocked = 0
         self.last_scenario_fire_signal_none = 0
@@ -1778,6 +1817,12 @@ class BacktestSimulator:
                 self.last_ev_blocked += 1
                 continue
 
+            # ---- W4 L-F #3: fee_edge ceiling 하드게이트(live parity) — EV 하드플로어와 별개로 존재하는
+            # breakeven_wr>0.45 상한. rr 중간대(p*∈(0.45, EV통과]) 낙관 창 봉합(cost_r 는 EV 게이트와 동일 소스).
+            if _fee_edge_ceiling_blocks(_ev_rr, _ev_cost):
+                self.last_fee_edge_blocked += 1
+                continue
+
             if config.apply_alt_gate:
                 if config.symbol.upper() == alt_gate_ref_symbol:
                     btc_snapshot = snapshot
@@ -1881,8 +1926,12 @@ class BacktestSimulator:
             # i(close)까지 정보로 확정 = no-lookahead(i+1 open 은 미래정보로 신호를 만들지 않는다).
             # ⚠️ 단 i+1 open 은 fill 가로서 아래 _size_risk_open 의 risk_per_unit/RR/Kelly 사이즈·
             # risk_engine 청산버퍼 admission 에 소비된다 → 갭 봉이면 진입 여부(admit/deny)에도 관여한다
-            # (lookahead 아님, fill 시점 정보). 마지막 봉 신호는 다음 봉이 없어 미진입(fill 불가). entry_time
-            # 은 신호(결정) 봉 유지(구 거동 — 진입가만 교체). env=0 시 구 exact-close.
+            # (lookahead 아님, fill 시점 정보). W4 L-F #4 판정: **fill 현실 반영(정당)** — live executor 도
+            # reprice 로 signal.entry_price 를 execution-time mark(live_ref)로 re-anchor 후 그 가격으로
+            # 사이징·risk 게이트를 돌린다(IMP-372) → 백테가 i+1 open(next-bar fill)으로 사이징/admission
+            # 하는 것이 signal 계획가로 하는 것보다 오히려 live parity 에 가깝고, 갭-조건부 deny(SL부호·
+            # 청산버퍼)는 즉시 스톱아웃될 진입을 거르는 보수 방향. 마지막 봉 신호는 다음 봉이 없어 미진입
+            # (fill 불가). entry_time 은 신호(결정) 봉 유지(구 거동 — 진입가만 교체). env=0 시 구 exact-close.
             if _next_open_entry:
                 if i + 1 >= total_bars:
                     continue

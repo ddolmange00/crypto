@@ -16,6 +16,7 @@ Env overrides:
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -35,6 +36,45 @@ from config.settings import Settings  # 경로 SSOT (DATA_LAYER_AUDIT §5-B/§5-
 # str 유지: 본 모듈 + conftest(_isolate_kill_switch 가 str(tmp) 로 patch) 가 str 경로 전제.
 _KILL_PATH = str(Settings.kill_switch_path)
 _FREQ_PATH = str(Settings.freq_kill_path)
+
+# W4 L-F (sim-kill-path-global-swap 봉합, deep-review S2 latent_coupling): 백테는 상태경로를
+# 격리해야 하는데 과거엔 이 모듈 전역(_KILL_PATH/_FREQ_PATH)을 프로세스-전역으로 치환했다 →
+# 같은 프로세스의 *다른* 스레드(라이브 monitor/scan)가 그 시간창 동안 tmp 를 읽어 kill 이 눈멀 수
+# 있는 잠재 벡터. 스레드-로컬 override 로 국소화: 격리를 요청한 스레드(백테)만 tmp 를 읽고, override
+# 미설정 스레드(라이브)는 항상 모듈 전역(실경로)을 읽는다 — 우회가 아니라 *상태 소스 스코프*만 축소.
+# should_block_entry/exit 판정 로직은 불변. 미설정 스레드는 byte-identical(전역 그대로).
+_PATH_OVERRIDE = threading.local()
+
+
+def _kill_path() -> str:
+    """현 스레드의 kill 상태 경로 — 스레드-로컬 override 우선, 없으면 모듈 전역(라이브 실경로)."""
+    return getattr(_PATH_OVERRIDE, "kill_path", None) or _KILL_PATH
+
+
+def _freq_path() -> str:
+    """현 스레드의 freq-deque 경로 — 스레드-로컬 override 우선, 없으면 모듈 전역."""
+    return getattr(_PATH_OVERRIDE, "freq_path", None) or _FREQ_PATH
+
+
+@contextlib.contextmanager
+def isolated_state_paths(kill_path: str, freq_path: str):
+    """현재 스레드에서만 kill/freq 상태 경로를 override(백테 격리 전용). 다른 스레드는 불변 —
+    전역 스왑과 달리 라이브 스레드가 blind window 없이 실 kill 파일을 계속 읽는다.
+
+    ⚠️ 불변식(safety REFUTE S2, 2026-07-12): 이 컨텍스트는 **백테/연구 스레드 전용** — 라이브
+    주문 스레드에서 진입하면 그 스레드가 with-블록 동안 실 kill 파일에 blind 가 된다(정책 3
+    위반 벡터). 신규 호출부 추가 = 안전 검수 필수. 또한 백테 run 내부에서 스레드를 스폰하면
+    override 가 상속되지 않아 실 경로에 write 누수 — run 은 단일 스레드 유지(스폰 금지)."""
+    _prev_kill = getattr(_PATH_OVERRIDE, "kill_path", None)
+    _prev_freq = getattr(_PATH_OVERRIDE, "freq_path", None)
+    _PATH_OVERRIDE.kill_path = kill_path
+    _PATH_OVERRIDE.freq_path = freq_path
+    try:
+        yield
+    finally:
+        _PATH_OVERRIDE.kill_path = _prev_kill
+        _PATH_OVERRIDE.freq_path = _prev_freq
+
 
 logger = logging.getLogger(__name__)
 
@@ -86,12 +126,13 @@ def _freq_count_threshold() -> int:
 def _persist_freq_deque() -> None:
     """Atomic write of freq deque to disk. Caller must hold _FREQ_LOCK."""
     try:
-        os.makedirs(os.path.dirname(_FREQ_PATH), exist_ok=True)
+        _fp = _freq_path()
+        os.makedirs(os.path.dirname(_fp), exist_ok=True)
         payload = [
             {"ts": ts.isoformat(), "symbol": sym, "side": sd}
             for (ts, sym, sd) in _TRADE_FREQ
         ]
-        atomic_write_json(_FREQ_PATH, payload, indent=None)  # R1-4 SSOT (compact 보존)
+        atomic_write_json(_fp, payload, indent=None)  # R1-4 SSOT (compact 보존)
     except Exception as exc:
         logger.debug("freq deque persist failed (ignored): %s", exc)
 
@@ -102,10 +143,11 @@ def _load_freq_deque() -> None:
     if _FREQ_LOADED:
         return
     _FREQ_LOADED = True
-    if not os.path.exists(_FREQ_PATH):
+    _fp = _freq_path()
+    if not os.path.exists(_fp):
         return
     try:
-        with open(_FREQ_PATH, "r", encoding="utf-8") as f:
+        with open(_fp, "r", encoding="utf-8") as f:
             entries = json.load(f)
         if not isinstance(entries, list):
             return
@@ -140,8 +182,9 @@ def _reset_freq_state() -> None:
         _TRADE_FREQ.clear()
         _FREQ_LOADED = True
         try:
-            if os.path.exists(_FREQ_PATH):
-                os.remove(_FREQ_PATH)
+            _fp = _freq_path()
+            if os.path.exists(_fp):
+                os.remove(_fp)
         except Exception:
             pass
 
@@ -170,10 +213,11 @@ def _load_kill_data() -> "tuple[Optional[dict], bool]":
       - read/parse failed → (None, True)   불확실 (파일 존재하나 손상)
       - ok                → (dict, False)
     """
-    if not os.path.exists(_KILL_PATH):
+    _kp = _kill_path()
+    if not os.path.exists(_kp):
         return None, False
     try:
-        with open(_KILL_PATH, "r", encoding="utf-8") as f:
+        with open(_kp, "r", encoding="utf-8") as f:
             data = json.load(f)
         if not isinstance(data, dict):
             return None, True
@@ -192,10 +236,11 @@ def is_kill_active() -> bool:
 
 
 def get_kill_info() -> dict:
-    if not os.path.exists(_KILL_PATH):
+    _kp = _kill_path()
+    if not os.path.exists(_kp):
         return {"active": False, "reason": "", "ts": "", "mode": _DEFAULT_MODE}
     try:
-        with open(_KILL_PATH, "r", encoding="utf-8") as f:
+        with open(_kp, "r", encoding="utf-8") as f:
             data = json.load(f)
         return {
             "active": bool(data.get("active", False)),
@@ -208,10 +253,11 @@ def get_kill_info() -> dict:
 
 
 def get_kill_mode() -> KillMode:
-    if not os.path.exists(_KILL_PATH):
+    _kp = _kill_path()
+    if not os.path.exists(_kp):
         return _DEFAULT_MODE
     try:
-        with open(_KILL_PATH, "r", encoding="utf-8") as f:
+        with open(_kp, "r", encoding="utf-8") as f:
             return _coerce_mode(json.load(f).get("mode"))
     except Exception:
         return _DEFAULT_MODE
@@ -233,7 +279,7 @@ def should_block_entry() -> bool:
     if read_failed and _kill_fail_closed_enabled():
         logger.error(
             "kill_switch 상태 읽기 실패 — 진입 FAIL-CLOSED (손상: %s). reset_kill 로 복구 필요.",
-            _KILL_PATH,
+            _kill_path(),
         )
         return True
     return False
@@ -290,7 +336,7 @@ def set_kill(
         "mode": (mode_enum if active else _DEFAULT_MODE).value,
     }
     with _KILL_LOCK:
-        atomic_write_json(_KILL_PATH, data, indent=2)  # R1-4 SSOT (mkdir+tmp+replace 동일)
+        atomic_write_json(_kill_path(), data, indent=2)  # R1-4 SSOT (mkdir+tmp+replace 동일)
     action = "발동" if active else "해제"
     logger.warning("킬스위치 %s — %s (mode=%s)", action, reason or "-", data["mode"])
     return data
