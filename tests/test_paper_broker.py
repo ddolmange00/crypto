@@ -148,6 +148,33 @@ def test_imp353_persistence_round_trip(tmp_path, monkeypatch):
     assert b3.positions == {}  # 청산 후 재시작 시 빈 장부
 
 
+def test_persist_blocked_without_bot_process_marker(tmp_path, monkeypatch):
+    """유령 포지션 실사고(2026-07-12) 가드 pin: flag ON 이어도 정식 런타임 마커
+    (CRYPTO_BOT_PROCESS=1) 부재 프로세스(검수 probe/애드혹 스크립트)는 디스크 영속 write 차단
+    (in-memory only) — 라이브 원장 합성 포지션 주입 격리 구멍 봉합."""
+    monkeypatch.setenv("CRYPTO_PAPER_PERSIST_ENABLED", "1")
+    monkeypatch.delenv("CRYPTO_BOT_PROCESS", raising=False)   # 비런타임 프로세스 재현
+    ppath = tmp_path / "positions_paper.json"
+    settings = Settings(
+        paper_order_log=tmp_path / "orders.jsonl",
+        paper_positions_path=ppath,
+    ).validate()
+    broker = PaperBroker(settings)
+    assert broker._persist_enabled is False                    # 마커 부재 → 영속 OFF
+    r = broker.submit_order(
+        OrderRequest(symbol="BTCUSDT", side=OrderSide.BUY, quantity=0.01,
+                     stop_loss=50_000.0, take_profit=70_000.0),
+        market_price=60_000.0,
+    )
+    assert r.status == OrderStatus.FILLED                      # 체결 자체(인메모리)는 정상
+    assert not ppath.exists()                                  # 디스크 write 0 — 주입 차단
+
+    # 마커 존재(정식 런타임/테스트) → 기존 영속 거동 그대로
+    monkeypatch.setenv("CRYPTO_BOT_PROCESS", "1")
+    b2 = PaperBroker(settings)
+    assert b2._persist_enabled is True
+
+
 def test_imp353_persist_disabled_is_in_memory_only(tmp_path, monkeypatch):
     """CRYPTO_PAPER_PERSIST_ENABLED=0 → 디스크 미기록(롤백/in-memory)."""
     monkeypatch.setenv("CRYPTO_PAPER_PERSIST_ENABLED", "0")

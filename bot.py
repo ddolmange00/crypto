@@ -327,6 +327,10 @@ def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
 
+    # 정식 런타임 마커(2026-07-12 유령 포지션 실사고): PaperBroker 디스크 영속은 이 마커가
+    # 있는 프로세스에서만 write — 검수 probe/애드혹 스크립트의 라이브 원장 오염 차단.
+    os.environ["CRYPTO_BOT_PROCESS"] = "1"
+
     # ⭐ 2026-05-24 신설 — 다중 봇 가동 차단 (근본 원인 수정).
     # orphan/duplicate ledger 사고(SOLUSDT SHORT 4건 동시 발주) 영구 방지.
     # 기존 봇 가동 중이면 즉시 abort. env CRYPTO_SINGLETON_GUARD_ENABLED=0 으로 비활성 가능.

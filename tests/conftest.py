@@ -263,6 +263,15 @@ def _disable_ledger_venue_filter_in_tests(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _mark_bot_process_in_tests(monkeypatch):
+    """유령 포지션 실사고(2026-07-12) 가드 대응: PaperBroker 디스크 영속은 정식 런타임 마커
+    (CRYPTO_BOT_PROCESS=1, bot.py/main.py 스탬프)가 있어야 write. 테스트는 경로가 tmp 로
+    격리되므로(위 _redirect) 마커를 세워 기존 영속 테스트 거동을 보존한다 — 마커 없는 애드혹
+    probe 프로세스만 차단되는 게 가드의 목적. 가드 자체 검증 테스트는 delenv 로 재현."""
+    monkeypatch.setenv("CRYPTO_BOT_PROCESS", "1")
+
+
+@pytest.fixture(autouse=True)
 def _disable_mfe_path_observer_in_tests(monkeypatch):
     """IMP-356 — 테스트 중 MFE-path observer OFF (실 운영 default ON). OFF 면 trade_logger 가
     MAJOR_ALT 만 volatility_zone 저장하던 기존 동작 보존 + position_monitor hook skip(파일 미생성).

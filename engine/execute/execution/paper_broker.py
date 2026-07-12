@@ -73,9 +73,25 @@ def _paper_persist_enabled() -> bool:
     """IMP-353: paper 포지션/잔고 디스크 영속 토글. paper 는 거래소 reconcile 부재 → 디스크가
     유일한 SSOT. 재시작 시 open position/cash 복원으로 net-R pair 연속성·DD 연속성·duplicate
     guard 를 보존한다(영속 없으면 재시작 시 broker.positions={} → 미청산 pair·orphan metadata).
-    default ON. =0/false/no/off 시 in-memory only(재시작 시 상태 소실 — 롤백/테스트용)."""
-    return os.getenv("CRYPTO_PAPER_PERSIST_ENABLED", "1").strip().lower() \
+    default ON. =0/false/no/off 시 in-memory only(재시작 시 상태 소실 — 롤백/테스트용).
+
+    ⚠️ 프로세스 마커 결속(2026-07-12 유령 포지션 실사고): 영속 write 는 정식 런타임
+    (bot.py/main.py — 기동 시 CRYPTO_BOT_PROCESS=1 스탬프)에서만 허용. 검수 probe/애드혹
+    스크립트가 기본 Settings 경로로 PaperBroker 를 만들면 라이브 원장(positions_paper.json)에
+    합성 포지션이 주입되던 격리 구멍 봉합(safe-probe L-0001 재발분). 마커 없이 flag ON 이면
+    warning 1줄 + in-memory only(읽기/복원은 비파괴라 게이트 없음). 테스트는 conftest 가
+    마커를 세우고 경로를 tmp 로 격리하므로 기존 영속 테스트 거동 불변."""
+    flag_on = os.getenv("CRYPTO_PAPER_PERSIST_ENABLED", "1").strip().lower() \
         not in ("0", "false", "no", "off")
+    if not flag_on:
+        return False
+    if os.getenv("CRYPTO_BOT_PROCESS", "").strip() != "1":
+        logger.warning(
+            "paper persist 요청됐으나 CRYPTO_BOT_PROCESS 마커 부재 — 비런타임 프로세스로 판단, "
+            "라이브 원장 write 차단(in-memory only). 정식 런타임은 bot.py/main.py 가 마커 스탬프."
+        )
+        return False
+    return True
 
 
 def is_limit_order_enabled() -> bool:

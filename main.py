@@ -325,6 +325,9 @@ def main(argv: List[str] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    # 정식 런타임 마커(2026-07-12): PaperBroker 영속 write 허용 — bot.py 와 동일 계약.
+    os.environ["CRYPTO_BOT_PROCESS"] = "1"
+
     try:
         settings = load_settings(mode=BINANCE_VIRTUAL_MODE)
         # Phase D — universe_tier 설정 시 build_universe 로 symbols 재구성
