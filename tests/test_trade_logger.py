@@ -511,3 +511,59 @@ def test_module_log_trade_stores_source_engine(tmp_path, monkeypatch):
     )
     rec = json.loads(log_path.read_text())[-1]
     assert rec["source_engine"] == "Breakdown"
+
+
+# ── L-A (2026-07-12): dual-lock 봉합 회귀 pin ────────────────────────────────
+
+def test_module_and_instance_share_write_lock_same_file(tmp_path, monkeypatch):
+    """모듈 log_trade 와 인스턴스 log_trade 가 같은 파일을 동시 RMW 해도 유실 0.
+
+    수정 전: 모듈 `_LOG_LOCK` 과 인스턴스 `self._lock` 이 서로 다른 RLock 이라 같은
+    trade_log.json 을 상호배제 없이 교차 read-modify-write → concurrent lost write /
+    pair_id clobber. 수정 후: 인스턴스가 `_LOG_LOCK` 동일 객체를 공유 → 전 write 보존.
+    이 pin 은 수정 후 결정론적으로 통과한다(수정 전엔 이론상 flaky).
+    라이브 봇 싱글톤(log_path=None → self._log_path == _LOG_PATH) 상황을 재현한다.
+    """
+    import json
+    import threading
+    import engine.learn.review.trade_logger as tlmod
+
+    shared = tmp_path / "shared_log.json"
+    monkeypatch.setattr(tlmod, "_LOG_PATH", str(shared))
+    tl = TradeLogger(log_path=shared)  # 모듈 함수와 동일 파일을 가리킴
+    # 공유 락 SSOT — 동일 객체여야 상호배제가 성립(_LOG_PATH 만 patch, _LOG_LOCK 은 불변)
+    assert tl._lock is tlmod._LOG_LOCK
+
+    n = 60
+    start = threading.Barrier(2)
+
+    def _module_writer():
+        start.wait()
+        for _ in range(n):
+            tlmod.log_trade(
+                symbol="BTCUSDT", side="BUY", direction="LONG",
+                qty=0.01, price=65000.0, signal="ModThread",
+            )
+
+    def _instance_writer():
+        start.wait()
+        for _ in range(n):
+            tl.log_trade(
+                symbol="ETHUSDT", side="BUY", direction="LONG",
+                qty=0.10, price=3200.0, signal="InstThread",
+            )
+
+    threads = [threading.Thread(target=_module_writer),
+               threading.Thread(target=_instance_writer)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    rows = json.loads(shared.read_text(encoding="utf-8"))
+    assert isinstance(rows, list)          # JSON 무결(list 스키마)
+    assert len(rows) == 2 * n              # 유실 0 — 전 write 보존
+    ids = [r["id"] for r in rows]
+    assert len(set(ids)) == 2 * n          # id clobber 없음
+    assert sum(1 for r in rows if r.get("signal") == "ModThread") == n
+    assert sum(1 for r in rows if r.get("signal") == "InstThread") == n

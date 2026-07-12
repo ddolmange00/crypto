@@ -840,7 +840,15 @@ class TradeLogger:
 
     def __init__(self, log_path: Optional[Path] = None) -> None:
         self._log_path: str = str(log_path) if log_path is not None else _LOG_PATH
-        self._lock = threading.RLock()
+        # L-A (2026-07-12): 락 단일화 SSOT — 인스턴스도 모듈 `_LOG_LOCK` 동일 객체를 공유한다.
+        # 이유: log_path=None(라이브 봇 싱글톤)이면 self._log_path == _LOG_PATH 로 같은
+        # trade_log.json 을 모듈 log_trade(exit_accounting/scan_helpers)와 인스턴스 log_trade/
+        # merge 가 동시에 read-modify-write 한다. 별도 RLock 두 개면 상호배제가 안 돼
+        # concurrent lost write·pair_id clobber 가 난다 → 하나의 락으로 통일해 원천 제거.
+        # log_path 가 기본과 다를 때(테스트 tmp_path 등)는 서로 다른 파일을 같은 락으로
+        # 직렬화하는 과보호일 뿐 무해(정확성 불변). 프로세스-로컬 RLock 이라 xdist 프로세스
+        # 격리에도 영향 없음.
+        self._lock = _LOG_LOCK
         # key: symbol (upper), value: {"entry_price": float, "side": str,
         #                               "mfe_pct": float, "mae_pct": float}
         self._open_positions: Dict[str, dict] = {}
