@@ -80,6 +80,11 @@ _CONTEXT_KEYS: tuple = (
 
 _B36 = "0123456789abcdefghijklmnopqrstuvwxyz"
 
+# 미등록 키가 등록 코드(base36 ≤2자)와 문자열 충돌할 때의 이스케이프 접두.
+# ':' 는 피처 식별자(snake_case [a-z0-9_])·base36 코드 어디에도 출현하지 않으므로 충돌 불가.
+# 정상 피처(≥3자)는 이 경로에 오지 않아 인코딩 byte-identical 유지(구 데이터 무영향).
+_RAW_PREFIX = "raw:"
+
 
 def _to_b36(n: int) -> str:
     if n == 0:
@@ -120,19 +125,34 @@ def encode_context(ctx: Dict[str, Any]) -> Dict[str, Any]:
         if v is None:  # null drop(.get 소비자 무영향 — 부재=None)
             continue
         code = _KEY_TO_CODE.get(k)
-        if code is None:  # 미등록 신규 피처 = full passthrough
-            # 가드: 미등록 키가 기존 코드(≤2자)와 충돌하면 decode 가 엉뚱한 피처로 복원 → full 보존 불가.
-            # 모든 등록 피처명 ≥3자라 정상은 불충돌. ≤2자 신규 피처는 _CONTEXT_KEYS 에 등록 필수.
-            if k in _CODE_TO_KEY:
-                logger.warning("entry_decision_codec: 미등록 키 %r 가 코드와 충돌 — _CONTEXT_KEYS 등록 필요", k)
-            code = k
+        if code is None:  # 미등록 신규 피처
+            # 가드: 미등록 키가 기존 코드(≤2자)와 문자열 충돌하면 그대로 passthrough 시 decode 가
+            # 엉뚱한 등록 피처로 오복원 → full 보존 불가. 이스케이프 접두로 충돌 불가능하게 인코딩
+            # (decode 가 접두 제거해 원 키 복원). 정상 피처(≥3자)는 불충돌 → passthrough(byte-identical).
+            if isinstance(k, str) and k in _CODE_TO_KEY:
+                logger.warning(
+                    "entry_decision_codec: 미등록 키 %r 가 코드와 충돌 — raw-escape 인코딩 "
+                    "(_CONTEXT_KEYS 등록 권장)", k,
+                )
+                code = _RAW_PREFIX + k
+            else:
+                code = k
         out[code] = _round_floats(v)
     return out
 
 
 def decode_context(ctx: Dict[str, Any]) -> Dict[str, Any]:
-    """coded context → full-key context(코드→피처명 복원, 미등록 passthrough)."""
-    return {_CODE_TO_KEY.get(k, k): v for k, v in ctx.items()}
+    """coded context → full-key context(코드→피처명 복원, 미등록 passthrough, raw-escape 복원)."""
+    out: Dict[str, Any] = {}
+    for k, v in ctx.items():
+        full = _CODE_TO_KEY.get(k)
+        if full is not None:                                  # 등록 코드 → 피처명
+            out[full] = v
+        elif isinstance(k, str) and k.startswith(_RAW_PREFIX):  # 충돌-이스케이프된 미등록 키
+            out[k[len(_RAW_PREFIX):]] = v
+        else:                                                  # 비충돌 미등록 키 = passthrough
+            out[k] = v
+    return out
 
 
 def encode_record(rec: Dict[str, Any]) -> Dict[str, Any]:
@@ -152,6 +172,8 @@ def decode_record(rec: Dict[str, Any]) -> Dict[str, Any]:
     cs 값(레코드 자신의 버전)으로 분기 — SCHEMA_VERSION(write 상수)과 분리해, 상수를 v3 로
     bump 해도 기존 v2 레코드가 silent 미복원되지 않게 한다. 미지 버전은 warn(non-silent) 후 passthrough.
     """
+    if not isinstance(rec, dict):
+        return rec  # 비-dict(list/scalar) 손상 입력 = 방어적 passthrough(직접 호출자 크래시 차단)
     cs = rec.get(_CS_KEY)
     if cs is None:
         return rec  # v1 = full-key 그대로
@@ -180,6 +202,10 @@ def iter_entry_decisions(path: Optional[Path] = None) -> Iterator[Dict[str, Any]
             try:
                 rec = json.loads(line)
             except (ValueError, json.JSONDecodeError):
+                continue
+            if not isinstance(rec, dict):
+                # 유효 JSON 이나 비-dict(array/scalar) 손상 라인 → per-line skip(iter 전체 크래시 격리).
+                logger.warning("entry_decision_codec: 비-dict 라인 skip (%r...)", line[:60])
                 continue
             yield decode_record(rec)
 

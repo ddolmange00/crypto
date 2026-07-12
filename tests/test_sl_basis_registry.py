@@ -125,8 +125,19 @@ def test_persona_router_stamps_persona_atr_when_applied(monkeypatch):
 
 def test_override_basis_labels():
     assert slb.override_basis("llm") == "llm_atr"
-    assert slb.override_basis("floor") == "floor"
+    assert slb.override_basis("floor") == "floor"  # 구 통합 kind — 하위호환 유지
     assert slb.override_basis("unknown") == ""
+
+
+def test_override_basis_floor_split_labels():
+    """L-E: 'floor' 이중 스탬퍼 라벨 분리 — 두 메커니즘이 구분되는 라벨을 낸다."""
+    entry_floor = slb.override_basis("entry_floor")
+    stop_floor = slb.override_basis("stop_floor")
+    assert entry_floor == "entry_floor"        # scan 시점 entry_distance_floor
+    assert stop_floor == "stop_floor"          # executor 시점 apply_stop_floor
+    assert entry_floor != stop_floor           # 귀속 입도 분리(구 "floor" 붕괴 해소)
+    # 구 통합 라벨은 하위호환 인식용으로 여전히 유효(구 저장 데이터의 "floor" 는 유효 코호트 키).
+    assert slb.FLOOR_OVERRIDE_BASIS == "floor"
 
 
 def test_override_basis_disabled(monkeypatch):
@@ -167,7 +178,7 @@ def test_llm_helper_no_restamp_when_skipped(monkeypatch):
 
 
 def test_floor_helper_restamps_floor_only_when_sl_floored(monkeypatch):
-    """거리플로어가 SL 을 클램프(sl_floor flag) → sl_basis = floor."""
+    """거리플로어가 SL 을 클램프(sl_floor flag) → sl_basis = entry_floor (L-E 분리)."""
     import bot
     import dataclasses
     sig = _sig(sl_basis="atr")
@@ -177,7 +188,7 @@ def test_floor_helper_restamps_floor_only_when_sl_floored(monkeypatch):
         lambda s, settings=None: (routed, {"applied": True, "flags": ["sl_floor"],
                                            "new_levels": {"stop_loss": 69500.0}}))
     out = bot._apply_entry_distance_floor_to_signal(sig, settings=None)
-    assert out.sl_basis == "floor"
+    assert out.sl_basis == "entry_floor"
 
 
 def test_floor_helper_no_restamp_for_tp_only(monkeypatch):
@@ -197,7 +208,7 @@ def test_floor_helper_no_restamp_for_tp_only(monkeypatch):
 # ─── executor 내부 stop_floor 재스탬프 (default ON, 최종 last writer) ────────
 
 def test_stop_floor_restamps_sl_basis_when_fired(monkeypatch):
-    """apply_stop_floor 가 SL 을 넓히면 sl_basis = floor (stale 라벨 방지)."""
+    """apply_stop_floor 가 SL 을 넓히면 sl_basis = stop_floor (L-E 분리, stale 라벨 방지)."""
     monkeypatch.setenv("CRYPTO_SL_BASIS_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_STOP_FLOOR_ENABLED", "1")
     monkeypatch.setenv("CRYPTO_STOP_FLOOR_PCT", "0.01")  # 1% 플로어 → 0.3% 스탑 강제 확장
@@ -207,7 +218,7 @@ def test_stop_floor_restamps_sl_basis_when_fired(monkeypatch):
     tight = dataclasses.replace(sig, stop_loss=69790.0)  # 0.3% → 1% 플로어 발화
     floored, detail = apply_stop_floor(tight, atr=None)
     assert detail is not None and floored is not tight
-    assert floored.sl_basis == "floor"
+    assert floored.sl_basis == "stop_floor"
     # 스탑이 실제로 넓어졌는지 (order 흐름 정합)
     assert abs(70000.0 - floored.stop_loss) > abs(70000.0 - 69790.0)
 

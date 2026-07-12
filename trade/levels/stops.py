@@ -192,7 +192,7 @@ def apply_stop_floor(
     try:
         if hasattr(signal, "sl_basis"):
             from trade.levels.basis import override_basis
-            _b = override_basis("floor")
+            _b = override_basis("stop_floor")  # L-E: 두 floor 메커니즘 분리(executor 구조 플로어)
             if _b:
                 fields["sl_basis"] = _b
     except Exception:  # noqa: BLE001

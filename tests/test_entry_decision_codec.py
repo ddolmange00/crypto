@@ -88,6 +88,48 @@ def test_unknown_key_passthrough():
     assert math.isclose(dec["adx_1h"], 5.0, rel_tol=1e-9)
 
 
+def test_unknown_key_collision_escaped_roundtrip():
+    """L-E ③a: 미등록 키가 등록 코드와 문자열 충돌해도 raw-escape 로 왕복 무결(오복원 차단)."""
+    collide = "a"  # base36(index 10) = 등록 코드. 미등록 ctx 키로 쓰면 구 코드는 오복원.
+    assert collide in _CODE_TO_KEY
+    ctx = {"adx_1h": 5.0, collide: 9.0}
+    enc = encode_context(ctx)
+    # 충돌 키는 원 코드("a")로 저장되지 않음 → 이스케이프 접두로 격리(오복원 불가능).
+    assert "a" not in enc
+    assert enc.get("raw:a") == 9.0
+    dec = decode_context(enc)
+    assert dec[collide] == 9.0                                # 충돌 키 원형 복원
+    assert math.isclose(dec["adx_1h"], 5.0, rel_tol=1e-9)     # 등록 피처는 오염 없이 정상 복원
+    # 충돌 코드가 가리키는 등록 피처(btc_htf_align_score)는 미출현(오복원 없음).
+    assert _CODE_TO_KEY["a"] not in dec
+
+
+def test_non_dict_record_decode_safe():
+    """L-E ③b: 비-dict(list/scalar) 레코드 decode → 크래시 없이 passthrough(직접 호출자 방어)."""
+    assert decode_record([1, 2, 3]) == [1, 2, 3]
+    assert decode_record(42) == 42
+    assert decode_record("x") == "x"
+
+
+def test_iter_skips_corrupt_and_non_dict_lines(tmp_path):
+    """L-E ③b: iter 는 손상 JSON·비-dict 유효 JSON 라인을 per-line skip(전체 크래시 격리)."""
+    from trade.learn.entry_decision_codec import iter_entry_decisions
+    p = tmp_path / "entry_decisions.jsonl"
+    good = {"ts": "t", "symbol": "BTCUSDT", _CS_KEY: SCHEMA_VERSION, "context": {"0": 22.0}}
+    lines = [
+        json.dumps(good),
+        "{not valid json",       # 손상 라인 → skip
+        "[1, 2, 3]",             # 유효 JSON 이나 비-dict → skip (구 버전 크래시 경로)
+        "12345",                 # 유효 JSON scalar → skip
+        "",                      # 공백 → skip
+    ]
+    p.write_text("\n".join(lines), encoding="utf-8")
+    out = list(iter_entry_decisions(p))
+    assert len(out) == 1
+    assert out[0]["symbol"] == "BTCUSDT"
+    assert out[0]["context"]["adx_1h"] == 22.0  # decode 정상(cs=2 복원)
+
+
 def test_float_rounded_6sig():
     ctx = {"rvol_15m": 1.4881827819401283}
     enc = encode_context(ctx)

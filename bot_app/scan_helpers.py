@@ -270,7 +270,7 @@ def _apply_entry_distance_floor_to_signal(
                 try:
                     from trade.levels.basis import override_basis
                     from dataclasses import replace as _slb_replace
-                    _b = override_basis("floor")
+                    _b = override_basis("entry_floor")  # L-E: 두 floor 메커니즘 분리(scan 거리 플로어)
                     if _b:
                         routed = _slb_replace(routed, sl_basis=_b)
                 except Exception:  # noqa: BLE001

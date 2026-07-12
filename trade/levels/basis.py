@@ -14,8 +14,9 @@ IMP-280 (3d): 경험 로그가 손절 결과를 *어떤 방식의 스탑*에 귀
   순서상 structural(executor.py:744)이 floor(:793)보다 **먼저** 스탬프되므로, floor 가 structural 을
   덮어쓸 수 있다(둘 다 적용되면 실집행 sl_basis="floor").
 - ⚠️ 'floor' 라벨은 **두 메커니즘**에서 스탬프된다: (i) scan 시점 entry_distance_floor(entry×min_sl_pct)
-  (ii) executor 시점 stops.apply_stop_floor(override_basis("floor")). 현재 둘 다 동일 "floor" 문자열 →
-  귀속 입도 손실. **라벨 분리 판정 = Wave 4 learn 슬라이스**.
+  (ii) executor 시점 stops.apply_stop_floor. **Wave 4 learn(L-E, 2026-07-12)에서 라벨 분리**:
+  (i)→"entry_floor" · (ii)→"stop_floor". 구 저장 데이터의 "floor" 는 하위호환 유효 라벨로 계속 인식
+  (신규 스탬프만 분리 — 소비자[engine_profile attribution·cohort report]는 문자열 그룹핑이라 화이트리스트 없음).
 - `"zone_scenario"` 문자열 = **전 carve-out 트리거 키**(stop_floor/structural_stop/regime_side_gate/
   support_resistance_gate 분기 — 변경 시 동시 회귀). 절대 변경 금지.
 - 비활성/미등록 → "" 계약(날조 대신 미상).
@@ -42,7 +43,10 @@ from typing import Dict
 PERSONA_OVERRIDE_BASIS = "persona_atr"
 # 다운스트림 override 라벨 — 진입 직전 stop 을 다시 바꾸는 단계들(last writer 가 라벨 소유).
 LLM_OVERRIDE_BASIS = "llm_atr"      # entry_parameter_policy: sl_atr_mult×atr (ATR 기반)
-FLOOR_OVERRIDE_BASIS = "floor"      # entry_distance_floor: entry×min_sl_pct (pct 최소거리 클램프)
+# ⚠️ 'floor' 이중 스탬퍼 라벨 분리(Wave 4 L-E, 2026-07-12): 두 pct-플로어 메커니즘을 구분.
+ENTRY_FLOOR_OVERRIDE_BASIS = "entry_floor"  # scan 시점 entry_distance_floor: entry×min_sl_pct (거리 플로어)
+STOP_FLOOR_OVERRIDE_BASIS = "stop_floor"    # executor 시점 stops.apply_stop_floor: pct/ATR 구조 플로어
+FLOOR_OVERRIDE_BASIS = "floor"      # 구 통합 라벨 — 하위호환 인식용(신규 스탬프 미사용, 구 데이터 유효)
 
 # 런타임 engine_name(정확 문자열) → native SL basis.
 # 값 뒤 주석 = 실제 산출 수식 + 파일:라인 (2026-06-01 감사 근거).
@@ -142,9 +146,16 @@ def executed_sl_basis(engine_name: str, persona_applied: bool) -> str:
 def override_basis(kind: str) -> str:
     """진입 직전 stop 을 재산출하는 다운스트림 단계의 basis 라벨 (비활성 시 "").
 
-    kind: 'llm'  → entry_parameter_policy 가 sl_atr_mult 로 SL 재산출 (llm_atr)
-          'floor'→ entry_distance_floor 가 min_sl_pct 로 SL 클램프 (floor)
+    kind: 'llm'        → entry_parameter_policy 가 sl_atr_mult 로 SL 재산출 (llm_atr)
+          'entry_floor'→ entry_distance_floor 가 min_sl_pct 로 SL 클램프 (entry_floor)
+          'stop_floor' → stops.apply_stop_floor 가 pct/ATR 구조 플로어로 클램프 (stop_floor)
+          'floor'      → 구 통합 kind(하위호환 — "floor" 반환, 신규 호출자는 위 둘로 분리)
     """
     if not _enabled():
         return ""
-    return {"llm": LLM_OVERRIDE_BASIS, "floor": FLOOR_OVERRIDE_BASIS}.get(kind, "")
+    return {
+        "llm": LLM_OVERRIDE_BASIS,
+        "entry_floor": ENTRY_FLOOR_OVERRIDE_BASIS,
+        "stop_floor": STOP_FLOOR_OVERRIDE_BASIS,
+        "floor": FLOOR_OVERRIDE_BASIS,
+    }.get(kind, "")
