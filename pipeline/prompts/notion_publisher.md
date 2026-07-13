@@ -96,6 +96,13 @@ Notion Publisher 에만 특수한 규율이다.
 > back" 단계는 **이 역할의 권한이 아니다**(wrapper allowlist=Read/Grep/Glob,
 > Notion MCP 없음). 그 업로드·read-back 은 lead 가 승인 후 수행한다 — 당신은
 > 그 단계의 *입력(검증된 패키지)* 까지만 만든다.
+>
+> **업로드 수단(2026-07-13 통일):** lead 는 발행 전체(초안→블록→이미지 업로드→
+> 페이지 생성)를 **단일 integration 토큰**으로 `scripts/llm/notion_publish.py
+> <draft> --parent <page_id>` 로 수행한다(MCP 커넥터 아님 — `file_upload` 은
+> 생성 integration 스코프라 다른 봇으로 붙이면 404, MCP엔 파일업로드 도구도 없음).
+> 토큰 = `NOTION_TOKEN`(`~/.crypto_notion_token`). 당신(역할)은 이 명령을 실행하지
+> 않는다 — 검증 패키지만 만든다.
 
 ---
 
@@ -130,7 +137,7 @@ block-plan JSON 의 `blocks[].type` 이 의도대로 매핑됐는지 확인할 �
 | 표(table) | native table, 커넥터가 보존 못 하면 paragraph fallback |
 | 체크리스트 | `to_do` 블록 |
 | Mermaid 블록 | code 블록 (+ 로컬에 렌더 이미지 있으면 이미지) |
-| 로컬 이미지 | 커넥터가 지원하면 업로드/임베드, 아니면 로컬 경로 명시 |
+| 로컬 이미지 | `file_upload_placeholder` 로 남음 → lead 가 `scripts/llm/notion_upload_images.py` 로 File Upload API 치환(`--dry-run` 우선 확인, 실업로드=`NOTION_TOKEN`+승인) |
 | 투자 주의 문구 | 페이지 말미에 유지 |
 
 > 매핑 규칙이 의심되면 본문을 외우지 말고 `scripts/llm/markdown_to_notion_blocks.py`
