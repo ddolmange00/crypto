@@ -423,6 +423,94 @@ def test_aggregate_by_strategy_schema_matches_by_signal_direction():
     assert out["by_strategy"]["B_breakout_day|Breakdown|SHORT"]["win_rate_pct"] == 0.0
 
 
+# ─── archive gz lifecycle (prune_old_archives, 2026-07-13) ───────────────────
+
+def _make_gz(archive_dir, stem, yyyymmdd):
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    p = archive_dir / f"{stem}.pruned_{yyyymmdd}.jsonl.gz"
+    with gzip.open(p, "wt", encoding="utf-8") as fh:
+        fh.write('{"ts": "x"}\n')
+    return p
+
+
+def test_prune_old_archives_deletes_older_keeps_recent(tmp_path):
+    arc = tmp_path / "archive"
+    now = datetime(2026, 7, 13, 0, 5, tzinfo=KST)
+    old = _make_gz(arc, "entry_decisions", "20260501")   # 73d old → delete
+    edge_keep = _make_gz(arc, "entry_decisions", "20260601")  # 42d old → keep (<56)
+    recent = _make_gz(arc, "shadow_trades", "20260712")  # 1d → keep
+    deleted, names = dr.prune_old_archives(arc, retain=56, now=now)
+    assert deleted == 1
+    assert old.name in names
+    assert not old.exists()
+    assert edge_keep.exists() and recent.exists()
+
+
+def test_prune_old_archives_boundary_day_kept(tmp_path):
+    """정확히 retain일 된 파일(stamp == cutoff)은 보존, 하루 더 오래된 것만 삭제 — strict <."""
+    arc = tmp_path / "archive"
+    now = datetime(2026, 7, 13, 0, 5, tzinfo=KST)  # retain=56 → cutoff=20260518
+    boundary = _make_gz(arc, "entry_decisions", "20260518")  # == cutoff → keep
+    one_older = _make_gz(arc, "entry_decisions", "20260517")  # < cutoff → delete
+    deleted, names = dr.prune_old_archives(arc, retain=56, now=now)
+    assert deleted == 1
+    assert one_older.name in names and not one_older.exists()
+    assert boundary.exists()
+
+
+def test_prune_old_archives_keeps_unparseable_dates(tmp_path):
+    arc = tmp_path / "archive"
+    arc.mkdir()
+    weird = arc / "entry_decisions.pruned_BADSTAMP.jsonl.gz"
+    with gzip.open(weird, "wt", encoding="utf-8") as fh:
+        fh.write("{}\n")
+    now = datetime(2026, 7, 13, tzinfo=KST)
+    deleted, _ = dr.prune_old_archives(arc, retain=1, now=now)
+    assert deleted == 0
+    assert weird.exists()  # age unknown → never deleted
+
+
+def test_prune_old_archives_noop_when_dir_absent(tmp_path):
+    deleted, names = dr.prune_old_archives(tmp_path / "nope", retain=56, now=datetime(2026, 7, 13, tzinfo=KST))
+    assert deleted == 0 and names == []
+
+
+def test_archive_retain_days_default_and_floor(monkeypatch):
+    monkeypatch.delenv("CRYPTO_ARCHIVE_RETAIN_DAYS", raising=False)
+    assert dr.archive_retain_days() == 56
+    monkeypatch.setenv("CRYPTO_ARCHIVE_RETAIN_DAYS", "3")  # below floor
+    assert dr.archive_retain_days() == 7
+    monkeypatch.setenv("CRYPTO_ARCHIVE_RETAIN_DAYS", "90")
+    assert dr.archive_retain_days() == 90
+
+
+def test_run_daily_rollup_prunes_old_archives_e2e(tmp_path, monkeypatch):
+    """end-to-end: daily rollup deletes gz older than archive_retain_days,
+    but never touches the rollups/ summary dir ('쓸만한 내용' preserved)."""
+    monkeypatch.setenv("CRYPTO_ARCHIVE_RETAIN_DAYS", "56")
+    monkeypatch.setenv("CRYPTO_ROLLUP_RETAIN_DAYS", "14")
+    data_dir = tmp_path
+    arc = data_dir / "archive"
+    stale = _make_gz(arc, "entry_decisions", "20260101")  # very old → delete
+    fresh = _make_gz(arc, "entry_decisions", "20260712")  # recent → keep
+    # a summary must survive untouched
+    rollups = data_dir / "rollups"
+    rollups.mkdir(parents=True, exist_ok=True)
+    summary = rollups / "2026-01-01.json"
+    summary.write_text('{"schema": "rollup.v1", "mean_conviction": 0.5}', encoding="utf-8")
+    # minimal active file so rollup has something to run on
+    (data_dir / "entry_decisions.jsonl").write_text('{"ts": "2026-07-12T00:00:00+09:00"}\n', encoding="utf-8")
+
+    now = datetime(2026, 7, 13, 0, 5, tzinfo=KST)
+    res = dr.run_daily_rollup(now=now, data_dir=str(data_dir), reports_dir=str(data_dir))
+    assert res is not None
+    assert res["pruned"]["_archives_deleted"] >= 1
+    assert not stale.exists()          # old raw gz gone
+    assert fresh.exists()              # recent raw gz kept
+    assert summary.exists()            # summary '쓸만한 내용' untouched
+    assert json.loads(summary.read_text())["mean_conviction"] == 0.5
+
+
 def test_by_strategy_excludes_fill_artifact_but_by_signal_direction_keeps(monkeypatch):
     """deep-review A: entry_stale_fake_win 혼합 → by_signal_direction 엔 집계(역사적 미격리 유지),
     by_strategy(전략 성과 되먹임 clean cohort)에선 제외."""

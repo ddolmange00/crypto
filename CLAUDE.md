@@ -215,6 +215,9 @@ CRYPTO_REGIME_ENGINE_OBSERVE_ENABLED=1 ; CRYPTO_ENGINE_ELIGIBILITY_OBSERVE_ENABL
 CRYPTO_NEWS_FEED_ENABLED=1 ; CRYPTO_NEWS_FEED_LIMIT=8 ; CRYPTO_NEWS_FEED_TTL_SEC=180
 CRYPTO_AINC_NEWS_CONTEXT_ENABLED=1 ; CRYPTO_AINC_NEWS_LIMIT=5 ; CRYPTO_NEWS_MIN_IMPACT=50   # MIN_IMPACT=진입게이트 severity
 CRYPTO_NEWS_FORCE_REFRESH_MODE=observe ; CRYPTO_NEWS_REFRESH_MIN_IMPACT=70 ; CRYPTO_NEWS_REFRESH_DEDUP_TTL_SEC=21600 ; CRYPTO_NEWS_REFRESH_NEGATIVE_FILTER_ENABLED=1
+# 데이터 롤업·아카이브 수명 (디스크 상한 — 매일 자정 KST)
+CRYPTO_DATA_ROLLUP_ENABLED=1 ; CRYPTO_ROLLUP_RETAIN_DAYS=14 ; CRYPTO_ROLLUP_HOUR=0   # raw jsonl>retain일 → gz 아카이브 프루닝(요약=rollups/*.json 영구)
+CRYPTO_ARCHIVE_RETAIN_DAYS=56   # gz 아카이브(raw 압축본)>이 일수 삭제(요약 보존이라 안전, 무한증가 봉합, 하한7). 2026-07-13 배선
 # 학습 위생
 CRYPTO_MISTAKE_LEDGER_HYGIENE_ENABLED=1   # 가짜win/추정청산 artifact ledger 오염 가드(reconstructor 상속)
 CRYPTO_LEARNING_VENUE=   # L3-b(2026-07-06): 진입 EV p_win·Kelly W 학습 venue. 미설정=paper(유효 성과, 런타임 binance_virtual 가짜SL 학습 배제). =active 롤백(런타임 venue)·=paper/binance_virtual 명시. 필터OFF=전체

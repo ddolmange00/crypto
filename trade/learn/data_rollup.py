@@ -93,6 +93,19 @@ def retain_days() -> int:
         return 14
 
 
+def archive_retain_days() -> int:
+    """gz 아카이브(raw 원본 압축본) 보존 일수 — 이보다 오래된 ``pruned_*.jsonl.gz`` 삭제.
+
+    일자별 요약(``rollups/*.json`` — 엔진×레짐×스타일 count·mean_conviction 등 '쓸만한 내용')은
+    영구 보존이라 raw 원본 gz 는 그 후 안전 삭제(무한증가 봉합). 하한 7 = 어떤 값이든 한 주 내
+    gz 는 보존."""
+    try:
+        v = int(float(os.getenv("CRYPTO_ARCHIVE_RETAIN_DAYS", "56")))
+        return v if v >= 7 else 7
+    except (TypeError, ValueError):
+        return 56
+
+
 def rollup_hour() -> int:
     try:
         v = int(float(os.getenv("CRYPTO_ROLLUP_HOUR", "0")))
@@ -459,6 +472,38 @@ def prune_raw_jsonl(
     return (len(removed), len(kept))
 
 
+def prune_old_archives(archive_dir: Path, *, retain: int, now: datetime) -> Tuple[int, List[str]]:
+    """retain 일보다 오래된 ``pruned_*.jsonl.gz`` 삭제. (deleted_count, deleted_names) 반환.
+
+    raw 원본의 gz 압축본만 지운다 — 일자별 요약(``rollups/*.json``, 평균·집계 = '쓸만한 내용')은
+    별도 디렉터리라 무접촉이므로 학습 신호 손실 0. 파일 일자는 이름의 ``.pruned_YYYYMMDD`` 에서
+    파싱하며, 파싱 불가(나이 미상) 파일은 **보존**(안전 우선 — 절대 임의 삭제 안 함).
+
+    주의: stamp = **프루닝 실행일**(archive 생성일)이지 내부 레코드 일자가 아니다. 아카이빙
+    시점에 레코드는 이미 retain_days(14일) 이상 과거이므로, 삭제되는 gz 의 *레코드* 나이는
+    ≈ retain(=archive_retain_days) + rollup retain_days(~70일 기본). 런타임 학습(active 파일·
+    trade_log 소비)은 gz 미사용이라 무영향 — 영향은 archive-aware 오프라인 리뷰뿐(archive_jsonl 참조).
+    """
+    if not archive_dir.exists():
+        return (0, [])
+    cutoff = (now.astimezone(KST) - timedelta(days=retain)).strftime("%Y%m%d")
+    deleted: List[str] = []
+    for path in sorted(archive_dir.glob("*.pruned_*.jsonl.gz")):
+        stamp = path.name.split(".pruned_")[-1][:8]
+        if not (len(stamp) == 8 and stamp.isdigit()):
+            continue  # 나이 미상 → 보존
+        if stamp < cutoff:  # YYYYMMDD 제로패딩이라 문자열 비교 = 날짜 비교
+            try:
+                path.unlink()
+                deleted.append(path.name)
+            except OSError as exc:
+                logger.warning("archive prune: unlink failed %s: %s", path.name, exc)
+    if deleted:
+        logger.info("archive prune: deleted %d gz older than %dd (cutoff=%s): %s",
+                    len(deleted), retain, cutoff, deleted)
+    return (len(deleted), deleted)
+
+
 # ─── scheduler gate (idempotent, dedicated state) ───────────────────────────
 
 def _state_path(data_dir: Optional[str]) -> Path:
@@ -576,6 +621,10 @@ def run_daily_rollup(now: Optional[datetime] = None, *, data_dir: Optional[str] 
         for _fn in _extra_prune:
             pruned[_fn[:-6]] = prune_raw_jsonl(
                 _src(_fn, data_dir, reports_dir), ts_field="ts", retain=rd_days, now=now, archive_dir=archive)
+        # gz 아카이브 수명(2026-07-13): 요약(rollups/*.json = 평균·집계 '쓸만한 내용')이 영구
+        # 보존되므로 raw 원본 gz 는 archive_retain_days 후 삭제 → 무한증가 봉합(디스크 상한).
+        _arch_deleted, _arch_names = prune_old_archives(archive, retain=archive_retain_days(), now=now)
+        pruned["_archives_deleted"] = _arch_deleted
         state["last_rollup_date"] = now.astimezone(KST).strftime("%Y-%m-%d")
         state["last_rolled_day"] = days[-1]
         _save_state(data_dir, state)

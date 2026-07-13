@@ -4,6 +4,16 @@
 `<data>/archive/<stem>.pruned_YYYYMMDD.jsonl.gz`. Review tools that use the
 full historical stream must read those archives before active-file pruning can
 be enabled safely.
+
+⚠️ **Bounded history (2026-07-13):** these gz archives are NOT retained forever.
+`data_rollup.prune_old_archives()` deletes archives older than
+`CRYPTO_ARCHIVE_RETAIN_DAYS` (default 56, floor 7). So the raw stream reachable
+here is bounded to roughly `CRYPTO_ROLLUP_RETAIN_DAYS`(14 active) +
+`CRYPTO_ARCHIVE_RETAIN_DAYS`(≈70d default) of *per-row* detail. Beyond that only
+the daily rollup **summaries** (`rollups/YYYY-MM-DD.json` — per-engine count /
+mean_conviction / net-R buckets) survive, NOT per-row fields (decision_id,
+per-row conviction, bases). A consumer needing per-decision history longer than
+that window must run before deletion or raise the retention env.
 """
 
 from __future__ import annotations
