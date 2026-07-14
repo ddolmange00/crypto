@@ -19,7 +19,7 @@ from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from trade.observe.scanner.market_data import Candle
+from trade.observe.scanner.market_types import Candle
 
 logger = logging.getLogger(__name__)
 

@@ -100,6 +100,7 @@ def test_real_enqueue_journal_roundtrip(tmp_path, monkeypatch):
         symbol="BTCUSDT", side="long", engine="TrendPullback", enqueue_ts="",
         target_lo=98.0, target_hi=100.0, atr=2.0, enter1=100.0, structural_sl=92.5, tp=109.0,
         enter2=95.0, density=3, room_sufficient=True, room_fav_r=2.1, decision_id="d1",
+        trade_style="day",  # B1: 빈 style → enqueue None (fail-closed)
     )
     out = sq.enqueue_scenario(scn)
     assert out is not None

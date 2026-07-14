@@ -38,7 +38,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from trade.entry.entry_quality_score import (
-    compute_rr, cost_r_from_geometry, grade_from_rr, is_negative_ev,
+    compute_rr, cost_r_from_geometry, grade_from_rr, is_deep_negative_ev,
 )
 
 logger = logging.getLogger("crypto.engine.decide.thesis.thesis_builder")
@@ -243,7 +243,9 @@ def build_thesis(
     # E3(2026-07-12): fee/slippage cost_R 편입 — enqueue/seq 와 3점 동일 SSOT. _rr_basis/sl = compute_rr 와
     # 동일 geometry. funding 미주입(parity). cost_R>0 → EV 조임(fee_edge 등가 흡수, research §C filled BP=0).
     _d2_cost_r = cost_r_from_geometry(_rr_basis, sl, str(rec.get("trade_style") or ""), side)
-    if is_negative_ev(rr, p_win=resolve_entry_p_win(
+    # graded −EV(2026-07-15): deep(구조적 garbage)만 hard disq. 얕은 −EV 는 thesis 유효 통과 →
+    # 사이징은 seq 단일 지점(ev_soft_size_mult)서 처리(fire grade 강등 없음 = 이중감점 회피).
+    if is_deep_negative_ev(rr, p_win=resolve_entry_p_win(
             str(rec.get("engine") or ""), str(rec.get("trade_style") or "")), cost_r=_d2_cost_r):
         disq.append("eqs_poor")
 

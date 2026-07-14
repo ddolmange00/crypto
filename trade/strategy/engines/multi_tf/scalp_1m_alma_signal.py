@@ -67,7 +67,9 @@ _STOCH_LOW = 20.0
 
 
 def is_enabled() -> bool:
-    raw = os.getenv("CRYPTO_ALMA_STOCH_ENABLED", "1")
+    # 폐기(2026-07-13 대표님 승인): 게이트 진단 EV_mgmt −1.12R(우리 관리 후에도 net-neg). 1m ALMA 돌파는
+    # fee 후 방향 edge 없음(수리불가). default OFF=cull. env=1 로 재활성(가역).
+    raw = os.getenv("CRYPTO_ALMA_STOCH_ENABLED", "0")
     return raw.strip().lower() not in ("0", "false", "no", "off", "")
 
 

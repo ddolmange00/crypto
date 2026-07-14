@@ -55,3 +55,16 @@ a85ec6e(E1) → 56d3eba(E2) → 74a55b6(E3) → f7fb359(E5-잔여) → 14c3215(E
 ## 잔여 (배정 완료)
 
 DESIGN.md "잔여 게이트" 표 = SSOT. 핵심: p̂ un-gate 복귀 조건(추세 n≥10~20)·engine_health keying(Wave 4)·conviction/calibrate 재측정(데이터 축적 중)·funding 배선(스냅샷 확보 후)·역의존 소유권(Wave 5).
+
+## 진입 과차단 잔여 — graded-soft EV/SEQ (2026-07-15) ✅
+
+**목표(대표님 item#3):** "신호는 열고 사이즈로 차별" — fee_edge는 단일 soft 정리됐으나 EV 3점·SEQ SKIP은 hard.
+
+**구현(상세=ENTRY_ARCHITECTURE_REDESIGN.md §8·8.1):**
+- `entry_quality_score.py` 신설: `is_deep_negative_ev`(EV<−0.20R deep floor)·`ev_soft_size_mult`(0.5).
+- **EV 3점 deep-floor**(enqueue zone_scenario·fire thesis_builder·seq seq_quality): is_negative_ev→is_deep_negative_ev. deep만 hard, 얕은 −EV는 Kelly가 사이징(=−EV 사이징 SSOT).
+- **SEQ SKIP 단일 soft**(executor `_apply_seq_gate`, classify_seq/GATE_MODE-legacy 폐기): SKIP(역방향·deep·Expired)=hard, QUEUE positive-EV=ev_soft_size_mult 개방.
+- **⭐대표님 판정 = Kelly-governed:** Kelly f=EV/rr이 −EV를 0 사이징(실측 kelly_fraction_from_rr 음수)하는 게 "차별"의 정답 → 얕은 −EV 실개방 안 됨, positive-EV marginal(QUEUE)만 실개방↑.
+
+**검증:** pytest 6763 pass. **2-lens S0=0·S1=0**(safety+quant). A1(백테이원화)=Kelly로 해소. simulator 거짓주석 정직화. classify_seq superseded 문서화.
+**Rollback:** CRYPTO_EV_DEEP_FLOOR_R=0(deep=neg 복귀)·env. 메모리=[[project_entry_gate_graded_soft]].

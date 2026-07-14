@@ -89,6 +89,11 @@ def _fee_drop_floor() -> float:
     return _env_float("CRYPTO_GATE_FEE_DROP_FLOOR", 0.62)
 
 
+def fee_edge_drop_floor() -> float:
+    """Public: fee_edge garbage 하한 (be_wr 초과 시 HARD block). default 0.62."""
+    return _fee_drop_floor()
+
+
 # ── fee_edge 게이트 config + breakeven (E3, 2026-07-12: 구 fee_edge_gate.py(구 risk 층) 흡수) ──
 # fee_edge 를 별도 게이트에서 EV 축(entry_quality_score.cost_r)으로 통합. 토글·상한·손익분기 승률
 # 산출을 gate_policy(fee_edge 분류 SSOT)로 이주. breakeven_wr=(1+cost_r)/(rr+1) == 구 (risk+cost)/
@@ -111,6 +116,17 @@ def fee_edge_breakeven_ceiling() -> float:
     if not 0.0 < value < 1.0:
         return 0.45
     return value
+
+
+def fee_edge_soft_size_mult() -> float:
+    """ceiling 초과·garbage 미만 marginal 진입 시 size_mult (튜닝 스칼라, ON/OFF 토글 아님).
+
+    env CRYPTO_FEE_EDGE_SOFT_SIZE_MULT default 0.5.
+    """
+    raw = _env_float("CRYPTO_FEE_EDGE_SOFT_SIZE_MULT", 0.5)
+    if not 0.0 < raw <= 1.0:
+        return 0.5
+    return raw
 
 
 def fee_edge_breakeven_wr(entry, sl, tp1, side, style, *, funding_rate=None):
@@ -181,6 +197,12 @@ def _seq_exec_size_mult() -> float:
 
 def classify_seq(mode: str, live_rr, reason: str = "") -> GateVerdict:
     """SEQ SKIP/QUEUE_PULLBACK 차단을 drop/shadow/execute 로 분류.
+
+    ⚠️ **superseded / test-only (2026-07-15)**: 라이브 executor._apply_seq_gate 는 더 이상 이 함수를
+    호출하지 않는다 — CRYPTO_GATE_MODE-legacy(전량 shadow=hard block)를 폐기하고 fee_edge 와 동일한
+    단일 soft 경로(SKIP=hard / QUEUE=ev_soft_size_mult 개방)로 직접 배선했다. 본 함수는 현재
+    tests/test_gate_policy 만 참조(3-tier 분류기 원형 보존). 라이브 seq 사이징 SSOT =
+    decide_entry_mode + executor._apply_seq_gate + Kelly.
 
     mode: seq 모드 문자열 (SKIP / QUEUE_PULLBACK …).
     live_rr: SignalHealth.live_rr (None 가능).

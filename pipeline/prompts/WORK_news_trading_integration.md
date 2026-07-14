@@ -62,10 +62,10 @@
 - StaticMarketDataClient(market_data.py:121-148)·backtest simulator: `news` default `()`로 무영향 확인.
 - `conftest.py:25-49` 격리 미러 + **테스트는 `get_recent_news`를 monkeypatch→[]로 stub(오프라인)**.
 
-## 6. 단계 & 플래그 (single change = rollback)
-1. **N1** (`CRYPTO_NEWS_FEED_ENABLED`) — 기본 OFF로 머지 → 켜고 testnet 확인(진입에 뉴스 기록되는지). 검증되면 default ON.
-2. **N2** (`CRYPTO_AINC_NEWS_CONTEXT_ENABLED`) — 기본 OFF. 켜면 관리 LLM이 뉴스 보고 reasoning 기록 → 회고로 효과 측정 → 근거+Codex+대표님 승인 후 유지 또는 수정.
-- 각 플래그 `=0` 롤백(플래그 OFF 시 기존 동작 유지).
+## 6. 단계 (default ON · 이중 경로 금지)
+1. **N1** 뉴스 피드 — 구현 후 default ON(효과분리가 필요할 때만 일시 env, 방식 토글 아님).
+2. **N2** 관리 LLM 뉴스 컨텍스트 — 동일. 검증·측정 후 유지/수정.
+- 되돌리기 = git revert. “=0 롤백 의무” 문구·토글 신설 연극 금지(AGENTS 2026-07-14).
 
 ## 7. 검증 (완료 선언 전 전부)
 - `python3 -m pytest tests/ -q` 전체 PASS(신규 FAIL 0) + 신규 스키마/플래그 단위테스트.
@@ -80,4 +80,4 @@
 - prompt-injection: `sanitize()`는 control-char만 — **자연어 지시 무력화는 프롬프트 경계 라벨이 책임**(§4-3). 
 
 ## 9. 보고 (완료 시)
-`pipeline/results/session_YYYYMMDD_HHMM_news_trading.md` — 목표/변경파일/요약/테스트결과/Codex findings(S등급 accepted·rejected·uncertain)/플래그·롤백/observe 관측계획/대표님 결정필요. phase/PROGRESS는 증거 있을 때만.
+`pipeline/results/session_YYYYMMDD_HHMM_news_trading.md` — 목표/변경파일/요약/테스트결과/검수 findings(S등급)/observe 관측/대표님 결정필요. phase/PROGRESS는 증거 있을 때만. (`## Rollback` 의무 섹션 없음.)

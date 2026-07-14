@@ -33,7 +33,7 @@ from collections import defaultdict, deque
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 # [P8 2026-06-19] 공개 마켓데이터 fetcher 는 crypto_dashboard_fetch 로 추출(read-only 가격/잔고).
 from trade.infra.ops.crypto_dashboard_fetch import (
@@ -2166,6 +2166,19 @@ def derive_health_alerts(
             f"스캔 heartbeat {system.state_age_min:.1f}분 미갱신 (>{stale_min_threshold:.0f}분) — 스캔 정지 의심",
         ))
 
+    # C-EXP: 대시보드 JSON export age (UI STALE>15m 와 동일 축) — scan heartbeat 와 별개.
+    try:
+        _export_age = getattr(system, "export_age_min", None)
+        if _export_age is None:
+            _export_age = getattr(system, "dashboard_age_min", None)
+        if _export_age is not None and float(_export_age) > 15.0:
+            alerts.append(HealthAlert(
+                "warning", "export_stale",
+                f"대시보드 export {float(_export_age):.1f}분 미갱신 (>15분) — export 루프/봇 가동 확인",
+            ))
+    except (TypeError, ValueError):
+        pass
+
     # 매매 0건 + 차단 우세 → 진입이 게이트에 막히는 중
     fee_blk = diagnostics.block_counts.get("fee_edge_blocked", 0)
     seq_blk = diagnostics.block_counts.get("seq_blocked", 0)
@@ -2628,14 +2641,14 @@ def _eqs_gauge(rr: Any) -> Optional[int]:
 
 
 def _panel_action(scenario: Any, grade: Any, status: Any = None,
-                  in_position: bool = False) -> str:
+                  in_position: bool = False, *, has_plan: bool = False) -> str:
     """시나리오 × 자리품질 × 진입상태 → 표시용 추천 액션 (observe 합성, 매매 게이트 아님).
 
     2026-06-13 정합성: action 이 status(WAIT ENTRY/IN ZONE)·보유여부를 반영(그동안 시나리오×자리만
     봐서 zone 밖[WAIT ENTRY]인데 'ENTER (zone)' 모순 표시 + 보유 심볼도 신규 'ENTER' 표시되던 갭).
     - 보유중(in_position): 'HOLD (보유중)' — 중복가드로 신규진입 불가, 관리 대상.
     - enter-후보(A_hold+good/fair)는 status 로 분기: IN ZONE→'ENTER NOW' / WAIT ENTRY→'ARM (zone 대기)'
-      / status 미상(zone 데이터 없음)→기존 'ENTER (zone)'(후방호환).
+    - 2026-07-14: zone 도면(enter1) 없으면 ENTER 계열 금지 → 'NO PLAN'(거짓 안심 차단).
     """
     if in_position:
         return "HOLD (보유중)"
@@ -2646,12 +2659,13 @@ def _panel_action(scenario: Any, grade: Any, status: Any = None,
     if scenario == "A_hold":
         if grade not in ("good", "fair"):
             return "WAIT RETEST"
-        # enter-후보 — 가격이 실제 zone 도달했는지(status)로 분기.
+        if not has_plan:
+            return "NO PLAN"       # 도면 좌표 없음 — ENTER 위장 금지
         if status == "IN ZONE":
             return "ENTER NOW"
         if status == "WAIT ENTRY":
             return "ARM (zone 대기)"
-        return "ENTER (zone)"      # zone 데이터 미상 → 후방호환
+        return "ARM (도면있음)"    # 좌표는 있으나 status 파생 실패 시 보수 표기
     return "WATCH"
 
 
@@ -2703,6 +2717,364 @@ def _hold_label(approaching: Any) -> str:
     return "구조 유지"
 
 
+def _is_btc_symbol(symbol: Any) -> bool:
+    return str(symbol or "").strip().upper() in ("BTCUSDT", "BTCUSD", "BTC")
+
+
+# 관리 21결정 카탈로그 (POSITION_MGMT_REDESIGN §8) — 대시보드 사고 브리핑용 라벨.
+# 상태: live=라이브 소비 · shadow=would_* 관측 · hard=안전불변 · defer=후속.
+_MANAGE_21_CATALOG: Tuple[Dict[str, str], ...] = (
+    # status = ENGINE Track B 정합 (2026-07-14): live/hard/defer/decline — defer를 live로 위장 금지.
+    {"id": "1", "name": "하드 SL / MAX_LOSS", "status": "hard"},
+    {"id": "2", "name": "조기손절 early cut", "status": "defer"},
+    {"id": "3", "name": "부분익절/조기익절", "status": "live"},
+    {"id": "4", "name": "시간 청산 time-stop", "status": "live"},
+    {"id": "5", "name": "thesis 무효화 청산", "status": "live"},
+    {"id": "6", "name": "역신호 청산(2차신호)", "status": "live"},
+    {"id": "7", "name": "트레일 손절", "status": "live"},
+    {"id": "8", "name": "트레일 조임/보류", "status": "live"},
+    {"id": "9", "name": "BE 이동 타이밍", "status": "live"},
+    {"id": "10", "name": "no-retreat(넓힘거부)", "status": "hard"},
+    {"id": "11", "name": "불타기 pyramid", "status": "live"},
+    {"id": "12", "name": "2차진입(계획 ladder)", "status": "defer"},
+    {"id": "13", "name": "부분 디레버(역conviction)", "status": "defer"},
+    {"id": "14", "name": "heat/상관 캡", "status": "live"},
+    {"id": "15", "name": "청산가 근접 디레버", "status": "decline"},
+    {"id": "16", "name": "동적 TP 재설정", "status": "live"},
+    {"id": "17", "name": "부분청산 사다리 규모", "status": "live"},
+    {"id": "18", "name": "펀딩 hold-cost", "status": "defer"},
+    {"id": "19", "name": "이벤트 리스크 디레버", "status": "live"},
+    {"id": "20", "name": "스타일 승격 scalp→swing", "status": "live"},
+    {"id": "21", "name": "재진입(stop 후)", "status": "defer"},
+)
+
+
+def _safe_float_or_none(v: Any) -> Optional[float]:
+    """좌표/옵셔널 수치 — 무효면 None (기본 _safe_float 과 구분, 이중정의 충돌 방지)."""
+    try:
+        if v is None or v == "":
+            return None
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _build_scenario_plan(row: Dict[str, Any]) -> Dict[str, Any]:
+    """진입 전 시나리오 도면 브리핑 구조체 (1차/2차·평단·TP/SL·leg).
+
+    좌표 없으면 has_plan=False. 매매 게이트 아님 — 표시 전용.
+    """
+    e1 = _safe_float_or_none(row.get("enter1"))
+    e2 = _safe_float_or_none(row.get("enter2"))
+    sl = _safe_float_or_none(row.get("sl"))
+    tp1 = _safe_float_or_none(row.get("tp1"))
+    tp2 = _safe_float_or_none(row.get("tp2"))
+    side = str(row.get("side") or "").lower()
+    leg = str(row.get("leg_policy") or "").lower()
+    if not leg:
+        leg = "scale_in" if e2 is not None else ("single" if e1 is not None else "")
+
+    avg = None
+    w1 = w2 = None
+    if e1 is not None and e2 is not None and leg == "scale_in":
+        try:
+            from trade.execute.blended_avg_rr_gate import (
+                blended_avg_entry,
+                STATIC_BLENDED_LEG_WEIGHTS,
+            )
+            w1, w2 = STATIC_BLENDED_LEG_WEIGHTS
+            avg = blended_avg_entry([(w1, e1), (w2, e2)])
+        except Exception:
+            w1, w2 = 0.5, 0.5
+            avg = (e1 + e2) / 2.0
+    elif e1 is not None:
+        avg = e1
+        w1, w2 = 1.0, 0.0
+
+    risk_r = None
+    if avg is not None and sl is not None and avg != sl:
+        risk_r = abs(avg - sl)
+
+    rr = None
+    if avg is not None and sl is not None and tp1 is not None and risk_r and risk_r > 0:
+        if side == "short":
+            rr = round((avg - tp1) / risk_r, 3)
+        else:
+            rr = round((tp1 - avg) / risk_r, 3)
+
+    # A-C3: 큐 상태 의미 (confirm.QUEUE_STATE_MEANING) — 표시 전용, 발주 무관
+    q_state = str(row.get("queue_state") or row.get("state") or "").strip() or None
+    q_meaning_ko = None
+    q_role = None
+    q_confirm_wait = None
+    if q_state:
+        try:
+            from trade.strategy.scenario.confirm import state_meaning
+            _sm = state_meaning(q_state)
+            q_meaning_ko = _sm.get("ko")
+            q_role = _sm.get("role")
+            q_confirm_wait = _sm.get("confirm_wait")
+        except Exception:
+            q_meaning_ko = q_state
+
+    cmode = str(row.get("confirm_mode") or "").strip() or None
+    clevel = _safe_float_or_none(row.get("confirm_level"))
+
+    return {
+        "has_plan": e1 is not None and sl is not None,
+        "side": side or None,
+        "engine": row.get("engine"),
+        "strategy_hint": row.get("engine"),
+        "trade_style": row.get("trade_style"),
+        "route_type": row.get("route_type") or row.get("scenario_type"),
+        "observe_family": row.get("observe_family"),
+        "exit_archetype": row.get("exit_archetype"),
+        "entry_mode": row.get("entry_mode") or None,
+        "leg_policy": leg or None,
+        "queue_state": q_state,
+        "queue_state_ko": q_meaning_ko,
+        "queue_role": q_role,
+        "confirm_wait": q_confirm_wait,
+        "confirm_mode": cmode,
+        "confirm_level": clevel,
+        "enter1": e1,
+        "enter2": e2,
+        "avg_entry": avg,
+        "leg1_weight": w1,
+        "leg2_weight": w2,
+        "sl": sl,
+        "tp1": tp1,
+        "tp2": tp2,
+        "target_lo": _safe_float_or_none(row.get("target_lo")),
+        "target_hi": _safe_float_or_none(row.get("target_hi")),
+        "risk_per_unit": risk_r,
+        "plan_rr": rr if rr is not None else _safe_float_or_none(row.get("eqs_rr")),
+        "room_fav_r": _safe_float_or_none(row.get("room_fav_r")),
+        "current": _safe_float_or_none(row.get("current")),
+        "conditions": _plan_conditions(row),
+    }
+
+
+def _plan_conditions(row: Dict[str, Any]) -> List[str]:
+    """진입 전 '이런 조건이면 들어간다' 서술 리스트 (관측 근거만)."""
+    out: List[str] = []
+    side = str(row.get("side") or "").upper()
+    eng = row.get("engine") or "—"
+    style = (row.get("trade_style") or "—").upper()
+    out.append(f"전략/엔진 {eng} · 스타일 {style} · 방향 {side or '—'}")
+    route = row.get("route_type") or row.get("scenario_type")
+    if route:
+        out.append(f"경로 타입 {route}" + (
+            f" · family {row['observe_family']}" if row.get("observe_family") else ""
+        ))
+    qs = row.get("queue_state") or row.get("state")
+    if qs:
+        try:
+            from trade.strategy.scenario.confirm import state_meaning
+            _ko = state_meaning(str(qs)).get("ko") or qs
+        except Exception:
+            _ko = qs
+        out.append(f"큐 {qs} ({_ko})")
+    if row.get("confirm_mode"):
+        out.append(f"확증모드 {row.get('confirm_mode')}" + (
+            f" @ {row.get('confirm_level')}" if row.get("confirm_level") is not None else ""
+        ))
+    appr = row.get("approaching")
+    char = row.get("appr_character")
+    if appr:
+        out.append(
+            f"가격이 {appr} 근처"
+            + (f" · 접근={char}" if char else "")
+            + (f" · 예측={row.get('appr_predicts')}" if row.get("appr_predicts") else "")
+        )
+    e1, e2 = row.get("enter1"), row.get("enter2")
+    leg = row.get("leg_policy") or ("scale_in" if e2 is not None else "single")
+    if e1 is not None:
+        if leg == "scale_in" and e2 is not None:
+            out.append(f"1차 진입 @ {e1} (leg1) → 2차 평단 @ {e2} (leg2, leg_policy=scale_in)")
+        else:
+            out.append(f"단일 진입 @ {e1} (leg_policy={leg or 'single'})")
+    else:
+        out.append("도면 좌표 없음 — zone_scenario 미산출(관측만, 발주 도면 미완)")
+    if row.get("sl") is not None:
+        out.append(f"구조 SL @ {row.get('sl')}" + (
+            f" · TP1 @ {row.get('tp1')}" if row.get("tp1") is not None else ""
+        ) + (f" · TP2 @ {row.get('tp2')}" if row.get("tp2") is not None else ""))
+    dom = row.get("scenario_dominant")
+    if dom:
+        ph, pb = row.get("scenario_p_hold"), row.get("scenario_p_break")
+        out.append(
+            f"zone 확률 {dom}"
+            + (f" (A={ph}, C={pb})" if ph is not None else "")
+            + (" · sweep가능" if row.get("scenario_sweep") else "")
+        )
+    if row.get("eqs_grade"):
+        out.append(f"자리품질 EQS {row.get('eqs_grade')} / score={row.get('eqs_score')}")
+    return out
+
+
+def _format_plan_brief(row: Dict[str, Any]) -> str:
+    """한 블록 텍스트 브리핑 (UI pre 용)."""
+    plan = row.get("plan") if isinstance(row.get("plan"), dict) else _build_scenario_plan(row)
+    lines = [
+        f"[시나리오 브리핑] {row.get('symbol')} · {plan.get('side') or '—'} · {plan.get('engine') or '—'}",
+    ]
+    if not plan.get("has_plan"):
+        lines.append("· 도면 없음 (enter1/SL 미산출) — 진입 시나리오 미완. 관측만.")
+        _zbr = row.get("zs_block_reason")
+        if _zbr:
+            lines.append(f"· zone 실패 사유: {_zbr}")
+        _ps = row.get("plan_source")
+        if _ps:
+            lines.append(f"· plan_source={_ps}" + (
+                " (활성 큐 없음)" if _ps == "none" else ""
+            ))
+        for c in (plan.get("conditions") or [])[:4]:
+            lines.append(f"· {c}")
+        return "\n".join(lines)
+    leg = plan.get("leg_policy") or "single"
+    lines.append(f"· 경로: {plan.get('route_type') or '—'} · mode={plan.get('entry_mode') or '—'} · leg={leg}")
+    # A-C3: 큐 상태 의미 + 확증 모드 (WATCH=도면만 · APPROACH=확증대기 · ENTER=무장)
+    if plan.get("queue_state"):
+        _qko = plan.get("queue_state_ko") or plan.get("queue_state")
+        _cw = " · 확증 대기중" if plan.get("confirm_wait") else ""
+        lines.append(f"· 큐 상태: {plan.get('queue_state')} ({_qko}){_cw}")
+    if plan.get("confirm_mode"):
+        _cl = plan.get("confirm_level")
+        lines.append(
+            f"· 확증: {plan.get('confirm_mode')}"
+            + (f" @ { _cl }" if _cl is not None else "")
+            + (" · 봉 retest-reclaim 후 무장" if plan.get("confirm_mode") == "retest_reclaim" else "")
+        )
+    lines.append(f"· 1차 진입 enter1 = {plan.get('enter1')}")
+    if plan.get("enter2") is not None and leg == "scale_in":
+        lines.append(
+            f"· 2차 진입 enter2 = {plan.get('enter2')} "
+            f"(가중 leg1={plan.get('leg1_weight')}, leg2={plan.get('leg2_weight')})"
+        )
+        lines.append(f"· 두 레그 체결 시 평단 ≈ {plan.get('avg_entry')}")
+    else:
+        lines.append("· 2차 진입 없음 (single leg)")
+    lines.append(
+        f"· SL = {plan.get('sl')} · TP1 = {plan.get('tp1')}"
+        + (f" · TP2 = {plan.get('tp2')}" if plan.get("tp2") is not None else "")
+    )
+    if plan.get("plan_rr") is not None:
+        lines.append(f"· 계획 RR ≈ {plan.get('plan_rr')} (평단 기준)" + (
+            f" · room {plan.get('room_fav_r')}R" if plan.get("room_fav_r") is not None else ""
+        ))
+    if plan.get("current") is not None and plan.get("enter1") is not None:
+        lines.append(f"· 현재가 {plan.get('current')} → 1차까지 대기/도달 판정")
+    lines.append("· 조건:")
+    for c in (plan.get("conditions") or []):
+        lines.append(f"  - {c}")
+    return "\n".join(lines)
+
+
+def _load_latest_would_manage(data_dir: str = "data") -> Dict[str, dict]:
+    """would_manage_route.jsonl tail → symbol 최신 1건 (포지션 관리 사고 오버레이)."""
+    path = Path(data_dir) / "observe" / "would_manage_route.jsonl"
+    if not path.exists():
+        # settings path fallback
+        try:
+            path = Path(Settings.would_manage_route_path)
+        except Exception:
+            return {}
+    if not path.exists():
+        return {}
+    out: Dict[str, dict] = {}
+    try:
+        with path.open("rb") as fh:
+            fh.seek(0, 2)
+            size = fh.tell()
+            fh.seek(max(0, size - 1_500_000))
+            chunk = fh.read().decode("utf-8", errors="replace")
+        for ln in chunk.splitlines()[-2500:]:
+            try:
+                o = json.loads(ln)
+            except json.JSONDecodeError:
+                continue
+            sym = str(o.get("symbol") or "").upper()
+            if sym:
+                out[sym] = o
+    except OSError:
+        return {}
+    return out
+
+
+def _build_manage_brief(
+    row: Dict[str, Any],
+    would: Optional[dict],
+) -> Dict[str, Any]:
+    """진입 후 관리 21 사고 브리핑 (보유 중일 때).
+
+    would_manage_route 최신 레코드 + 카탈로그 합성. 매매 명령 아님.
+    """
+    items = []
+    w = would or {}
+    # map would_* hints to catalog ids (best-effort)
+    active_hints = []
+    if w.get("would_trail_sl") is not None or w.get("would_trail_mult"):
+        active_hints.append(("7", "트레일 후보", w.get("would_trail_sl") or w.get("would_trail_mult")))
+    if w.get("would_be_sl") is not None:
+        active_hints.append(("9", "BE 후보", w.get("would_be_sl")))
+    if w.get("would_time_cap_min") is not None:
+        active_hints.append(("4", "시간캡", w.get("would_time_cap_min")))
+    if w.get("would_time_extended"):
+        active_hints.append(("4", "시간 연장 would", True))
+    fav = w.get("fav_r")
+    hold_m = w.get("hold_minutes")
+    arch = w.get("archetype") or row.get("exit_archetype") or "—"
+
+    for cat in _MANAGE_21_CATALOG:
+        cid = cat["id"]
+        hit = next((h for h in active_hints if h[0] == cid), None)
+        items.append({
+            "id": cid,
+            "name": cat["name"],
+            "status": cat["status"],
+            "thinking": (
+                f"would 활성: {hit[1]}={hit[2]}" if hit
+                else (
+                    "안전 하드 게이트(항상 우선)" if cat["status"] == "hard"
+                    else (
+                        "defer — 팔레트/인프라 대기" if cat["status"] == "defer"
+                        else "모니터 중 (미발화 would)"
+                    )
+                )
+            ),
+            "active": bool(hit),
+        })
+
+    narrative = [
+        f"보유 관리 모드 · archetype={arch}",
+        f"fav_r={fav} · hold_min={hold_m} · mark={w.get('mark') or row.get('pos_mark') or row.get('current')}",
+        f"진입가={w.get('entry_price') or row.get('pos_entry')} · side={w.get('side') or row.get('pos_side') or row.get('side')}",
+    ]
+    if w.get("would_trail_mult") is not None:
+        narrative.append(
+            f"트레일 mult would={w.get('would_trail_mult')} vs gen={w.get('gen_trail_mult')}"
+        )
+    if w.get("would_be_proof_r") is not None:
+        narrative.append(
+            f"BE proof_r would={w.get('would_be_proof_r')} → SL후보 {w.get('would_be_sl')}"
+        )
+    narrative.append(
+        "lifecycle SEED→PROOF→TREND_ALIVE→EXHAUSTION (classify_state SSOT) 위에서 21결정 구동"
+    )
+
+    return {
+        "in_position": True,
+        "archetype": arch,
+        "fav_r": fav,
+        "hold_minutes": hold_m,
+        "narrative": narrative,
+        "decisions": items,
+        "would_ts": w.get("ts"),
+        "source": "would_manage_route" if w else "catalog_only",
+    }
+
+
 def _thesis(row: Dict[str, Any], btc_bias: Optional[Dict[str, Any]]) -> list:
     """관측 신호 → 서술형 진입 논거(실제 수치). '왜/어디서/언제' 를 사람 언어로."""
     out = []
@@ -2713,7 +3085,15 @@ def _thesis(row: Dict[str, Any], btc_bias: Optional[Dict[str, Any]]) -> list:
         chk = {"orderly": "질서접근", "panic": "패닉접근"}.get(char, "")
         out.append(f"{where} 근처{(' ('+chk+')') if chk else ''}")
     if btc_bias:
-        out.append(f"BTC {'약세' if btc_bias['dir']=='bear' else ('강세' if btc_bias['dir']=='bull' else '중립')} {btc_bias['pct']}%")
+        # BTC 본체: "BTC 약세" 라벨은 자기참조 오해 → 멀티TF 앵커 상태로 표기.
+        # 알트: 기존대로 BTC 앵커 방향(베타 정렬 맥락).
+        dir_ko = "약세" if btc_bias["dir"] == "bear" else (
+            "강세" if btc_bias["dir"] == "bull" else "중립"
+        )
+        if _is_btc_symbol(row.get("symbol")):
+            out.append(f"멀티TF {dir_ko} {btc_bias['pct']}% (앵커 자체)")
+        else:
+            out.append(f"BTC {dir_ko} {btc_bias['pct']}%")
     if row.get("liq_trap_in_path") is not None:
         out.append("청산자석 경로상(sweep 위험)" if row["liq_trap_in_path"] else "청산자석 경로밖")
     if row.get("mss_aligned"):
@@ -2725,7 +3105,13 @@ def _thesis(row: Dict[str, Any], btc_bias: Optional[Dict[str, Any]]) -> list:
 
 
 def _panel_reason(row: Dict[str, Any]) -> list:
-    """관측 신호 → ✓/✗ 체크리스트('왜' 이 판단인가). 각 항목은 실제 기록된 boolean 근거."""
+    """관측 신호 → ✓/✗ 체크리스트('왜' 이 판단인가). 각 항목은 실제 기록된 boolean 근거.
+
+    btc_thesis_aligned 의미(engine_profile):
+      - 알트: 진입 side 가 BTC 멀티TF 앵커(confidence)와 같은 방향인가?
+      - BTC 본체: 같은 공식이지만 *자기 멀티TF vs side* 라 'BTC 정렬' 라벨은 오해(자기=자기).
+        → BTC 카드에는 이 항목을 빼고, 필요 시 '멀티TF 방향 정렬'로만 표시.
+    """
     out = []
     if row.get("mss_aligned") is not None:
         out.append({"label": "MSS 정렬", "ok": bool(row["mss_aligned"])})
@@ -2736,34 +3122,121 @@ def _panel_reason(row: Dict[str, Any]) -> list:
     if row.get("eqs_grade"):
         out.append({"label": "자리품질 양호", "ok": row["eqs_grade"] in ("good", "fair")})
     if row.get("btc_thesis_aligned") is not None:
-        out.append({"label": "BTC 정렬", "ok": bool(row["btc_thesis_aligned"])})
+        if _is_btc_symbol(row.get("symbol")):
+            # 앵커 자신: 'BTC 정렬 ✗' 는 제품 오해. 카운터-멀티TF 진입 여부는 별 라벨.
+            out.append({
+                "label": "멀티TF 방향 정렬",
+                "ok": bool(row["btc_thesis_aligned"]),
+                "hint": "BTC 본체= side vs 자기 멀티TF conf (알트-BTC 베타 정렬 아님)",
+            })
+        else:
+            out.append({"label": "BTC 정렬", "ok": bool(row["btc_thesis_aligned"])})
     return out
 
 
+def _resolve_focus_symbols(focus_symbols: Optional[Sequence[str]] = None) -> Tuple[str, ...]:
+    """집중 관찰 심볼 슬롯 — A-F1 SSOT = observe_schema.resolve_focus_symbols."""
+    from trade.strategy.scenario.observe_schema import resolve_focus_symbols as _rfs
+    return _rfs(focus_symbols)
+
+
+def _empty_focus_slot(sym: str, pos_by_sym: Dict[str, dict]) -> Dict[str, Any]:
+    """집중 관찰 슬롯 placeholder — 최근 entry_decision 없어도 칸 유지(사고 대기 표시)."""
+    from trade.strategy.scenario.observe_schema import empty_decision_schema
+    card: Dict[str, Any] = {
+        "symbol": sym,
+        "side": None,
+        "engine": None,
+        "trade_style": None,
+        "grade": None,
+        "current": None,
+        "enter1": None,
+        "enter2": None,
+        "sl": None,
+        "tp1": None,
+        "tp2": None,
+        "scenario_dominant": None,
+        "scenario_p_hold": None,
+        "scenario_p_break": None,
+        "scenario_sweep": None,
+        "eqs_grade": None,
+        "eqs_rr": None,
+        "eqs_score": None,
+        "zone_progress": None,
+        "status": "스캔 대기",
+        "action": "WATCH",
+        "empty_slot": True,
+        "in_position": False,
+        "thesis": ["집중 관찰 슬롯 — 최근 스캔 결정 없음(봇 스캔 후 채워짐)"],
+        "reason": [],
+        "hold_label": None,
+        "btc_bias": None,
+        # A-F1 decision 스키마 키 (빈 슬롯도 키 유지)
+        "decision": empty_decision_schema(),
+    }
+    _pos = pos_by_sym.get(str(sym).upper())
+    if _pos is not None:
+        card["in_position"] = True
+        card["pos_side"] = _pos.get("direction")
+        card["pos_engine"] = _pos.get("signal_engine")
+        card["pos_entry"] = _pos.get("entry_price")
+        card["pos_mark"] = _pos.get("mark_price")
+        card["pos_roe_pct"] = _pos.get("roe_pct")
+        if card.get("pos_side"):
+            card["side"] = str(card["pos_side"]).lower()
+        if card.get("pos_engine"):
+            card["engine"] = card["pos_engine"]
+        card["status"] = "보유중"
+        card["action"] = "HOLD"
+        card["empty_slot"] = False
+        card["thesis"] = ["보유 포지션 교차참조 — 신규 스캔 결정 대기 중"]
+    return card
+
+
 def build_observe_panel(data_dir: str = "data", tail: int = 800,
-                        open_positions: Optional[list] = None) -> Dict[str, Any]:
+                        open_positions: Optional[list] = None,
+                        focus_symbols: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     """진입 '생각 과정' 패널 (Phase E, 2026-06-13) — 최근 entry_decisions 의 observe 신호 집계.
 
     open_positions(status.open_positions): 보유 포지션 교차참조용(2026-06-13 정합성). 전달 시 이미
     보유 중인 심볼을 표식(in_position+pos_*) → observe 카드가 '보유중'을 알리고 action 을 HOLD 로 합성
     (중복가드로 신규진입 불가인 심볼을 새 ENTER 후보처럼 보이던 disconnect 해소). None=기존 동작.
 
+    focus_symbols (2026-07-14): Settings.symbols(기본 6) 고정 슬롯 순서. 데이터 없어도 칸 유지 —
+    대시보드 '종목 관찰' 페이지가 실시간 사고 과정을 심볼별 고정 보드로 본다.
+
     blueprint §0 대시보드: A/B/C 시나리오·EQS·Liquidity Trap·MSS·BTC 멀티-TF 추세를 한 패널로 surface
     (대표님 "왜 들고/진입하는지 보이게"). 순수 read-only(파일 없으면 빈 패널, fail-soft). 행동 무관 —
-    V3 dashboard.app 가 렌더. 모든 신호는 observe(소비자 0) → 표시는 측정 가시화지 매매 결정 아님.
+    dashboard.app 가 렌더. 모든 신호는 observe(소비자 0) → 표시는 측정 가시화지 매매 결정 아님.
     """
-    empty = {
-        "n": 0, "scenario": {}, "scenario_pct": {}, "eqs_grade": {}, "eqs_good_count": 0,
-        "liq_trap_in_path_rate": None, "mss_aligned_rate": None, "by_symbol": [],
-        "note": "데이터 누적 대기",
-    }
+    focus = _resolve_focus_symbols(focus_symbols)
+    # 보유 포지션 맵은 empty-slot / 본경로 공용(심볼 칸 유지 위해 조기 구성 가능).
+    pos_by_sym_early: Dict[str, dict] = {}
+    for p in (open_positions or []):
+        try:
+            psym = str((p or {}).get("symbol") or "").upper()
+        except (AttributeError, TypeError):
+            continue
+        if psym:
+            pos_by_sym_early[psym] = p
+
+    def _empty_panel(note: str = "데이터 누적 대기") -> Dict[str, Any]:
+        return {
+            "n": 0, "scenario": {}, "scenario_pct": {}, "eqs_grade": {}, "eqs_good_count": 0,
+            "liq_trap_in_path_rate": None, "mss_aligned_rate": None,
+            "focus_symbols": list(focus),
+            "by_symbol": [_empty_focus_slot(s, pos_by_sym_early) for s in focus],
+            "by_symbol_extra": [],
+            "note": note,
+        }
+
     path = Path(data_dir) / "learning" / "entry_decisions.jsonl"  # D-2: learning 재분류
     if not path.exists():
-        return empty
+        return _empty_panel("entry_decisions 없음 — 집중 슬롯만 표시")
     try:
         lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()[-tail:]
     except OSError:
-        return empty
+        return _empty_panel("entry_decisions 읽기 실패")
     from trade.learn.entry_decision_codec import decode_record  # E: 슬림 context 복원
     rows = []
     for ln in lines:
@@ -2772,7 +3245,7 @@ def build_observe_panel(data_dir: str = "data", tail: int = 800,
         except (json.JSONDecodeError, ValueError):
             continue
     if not rows:
-        return empty
+        return _empty_panel("entry_decisions 비어 있음 — 집중 슬롯만 표시")
 
     from collections import Counter, defaultdict
     scen = Counter()
@@ -2801,17 +3274,33 @@ def build_observe_panel(data_dir: str = "data", tail: int = 800,
             "trade_style": r.get("trade_style"),          # Style(어느 TF/스타일)
             "grade": r.get("grade"),
             "current": r.get("entry_price"),              # 최근 평가 시점가
-            "enter1": ctx.get("zs_enter1"),               # Entry Zone lo
-            "enter2": ctx.get("zs_enter2"),               # Entry Zone hi
+            "enter1": ctx.get("zs_enter1"),               # 1차 진입 좌표
+            "enter2": ctx.get("zs_enter2"),               # 2차(평단) 진입 좌표
             "sl": ctx.get("zs_structural_sl") if ctx.get("zs_structural_sl") is not None else r.get("stop_loss"),
             "tp1": ctx.get("zs_tp") if ctx.get("zs_tp") is not None else r.get("take_profit_1"),
-            "tp2": r.get("take_profit_2"),
+            "tp2": ctx.get("zs_tp2") if ctx.get("zs_tp2") is not None else r.get("take_profit_2"),
+            "leg_policy": ctx.get("zs_leg_policy") or None,
+            "entry_mode": ctx.get("zs_entry_mode") or None,
+            "scenario_type": ctx.get("zs_scenario_type") or ctx.get("scn_pa_route_type") or None,
+            "observe_family": ctx.get("zs_observe_family") or None,
+            "exit_archetype": ctx.get("zs_exit_archetype") or None,
+            # C-ZS1: zone 도면 성공/실패 사유 (성공률 진단 · NO PLAN 원인)
+            "zs_ok": ctx.get("zs_ok"),
+            "zs_block_reason": ctx.get("zs_block_reason"),
+            "plan_source": "journal_observe",  # C-Q: 큐 병합 전 기본; queue 덮으면 "queue"
+            "target_lo": ctx.get("zs_target_lo"),
+            "target_hi": ctx.get("zs_target_hi"),
             "scenario_dominant": ctx.get("scenario_dominant"),
             "scenario_p_hold": ctx.get("scenario_p_hold"),
             "scenario_p_break": ctx.get("scenario_p_break"),
             "scenario_sweep": ctx.get("scenario_sweep"),
+            # PA route type (zone 시나리오 공장 경로 라벨) — A/B/C 확률과 별축.
+            # 예: sweep_reclaim_long / breakout_retest_long / support_breakdown_short …
+            "route_type": ctx.get("scn_pa_route_type") or ctx.get("zs_scenario_type") or None,
+            "route_agrees": ctx.get("scn_pa_route_agrees"),
             "approaching": ctx.get("appr_approaching"),    # support/resistance → A 라벨
             "appr_character": ctx.get("appr_character"),
+            "appr_predicts": ctx.get("appr_predicts"),
             "eqs_grade": ctx.get("eqs_grade"),
             "eqs_rr": ctx.get("eqs_rr"),
             "liq_trap_in_path": ctx.get("liq_trap_in_path"),
@@ -2854,6 +3343,88 @@ def build_observe_panel(data_dir: str = "data", tail: int = 800,
             continue
         if psym:
             pos_by_sym[psym] = p
+    # 관리 사고(would_manage_route) 최신 — 보유 심볼 브리핑용
+    would_by_sym = _load_latest_would_manage(data_dir)
+    # C-Q (2026-07-14): 활성 scenario_queue = 활성 도면 SSOT.
+    # - 큐에 있는 심볼 → queue 좌표로 덮어쓰기 (from_queue / plan_source=queue)
+    # - 큐에 없는 심볼 → journal zs 좌표 클리어 (빈 도면 정직; 관측 추정으로 ENTER 위장 금지)
+    # - 큐만 있고 entry_decisions 없는 focus 심볼 → 슬롯 시드 후 병합
+    _queue_syms: set = set()
+    _queue_file_present = False
+    try:
+        _qpath = Path(data_dir) / "state" / "scenario_queue.json"
+        if not _qpath.exists():
+            _qpath = Path(Settings.scenario_queue_path) if hasattr(Settings, "scenario_queue_path") else _qpath
+        _qraw = []
+        if _qpath.exists():
+            _queue_file_present = True
+            _qraw = json.loads(_qpath.read_text(encoding="utf-8") or "[]")
+        if not isinstance(_qraw, list):
+            _qraw = []
+        for _rec in _qraw:
+            if not isinstance(_rec, dict):
+                continue
+            _qs = str(_rec.get("symbol") or "").upper()
+            if not _qs:
+                continue
+            _queue_syms.add(_qs)
+            _tgt = None
+            for _k, _v in per_sym.items():
+                if str(_k).upper() == _qs:
+                    _tgt = _v
+                    break
+            if _tgt is None:
+                # focus 안이면 빈 슬롯 시드(큐-only 활성 도면 표시)
+                if _qs in {str(s).upper() for s in focus}:
+                    _tgt = _empty_focus_slot(_qs, pos_by_sym)
+                    per_sym[_qs] = _tgt
+                else:
+                    continue
+            # queue 좌표 우선(실발주 도면)
+            if _rec.get("enter1") is not None:
+                _tgt["enter1"] = _rec.get("enter1")
+            if _rec.get("enter2") is not None:
+                _tgt["enter2"] = _rec.get("enter2")
+            if _rec.get("structural_sl") is not None:
+                _tgt["sl"] = _rec.get("structural_sl")
+            if _rec.get("tp") is not None:
+                _tgt["tp1"] = _rec.get("tp")
+            if _rec.get("tp2") is not None:
+                _tgt["tp2"] = _rec.get("tp2")
+            if _rec.get("leg_policy"):
+                _tgt["leg_policy"] = _rec.get("leg_policy")
+            if _rec.get("entry_mode"):
+                _tgt["entry_mode"] = _rec.get("entry_mode")
+            if _rec.get("scenario_type"):
+                _tgt["scenario_type"] = _rec.get("scenario_type")
+                _tgt["route_type"] = _rec.get("scenario_type")
+            if _rec.get("observe_family"):
+                _tgt["observe_family"] = _rec.get("observe_family")
+            if _rec.get("state"):
+                _tgt["queue_state"] = _rec.get("state")
+            if _rec.get("confirm_mode"):
+                _tgt["confirm_mode"] = _rec.get("confirm_mode")
+            if _rec.get("confirm_level") is not None:
+                _tgt["confirm_level"] = _rec.get("confirm_level")
+            _tgt["from_queue"] = True
+            _tgt["plan_source"] = "queue"
+        # 큐 파일이 존재할 때만 “큐 없음 = 빈 도면” 정직화.
+        # 파일 자체 없음 = 큐 미배선 환경 → journal_observe zs 유지(단위테스트·오프라인).
+        if _queue_file_present:
+            for _k, _v in list(per_sym.items()):
+                if str(_k).upper() in _queue_syms:
+                    continue
+                _held = str(_k).upper() in pos_by_sym
+                _v["enter1"] = None
+                _v["enter2"] = None
+                if not _held:
+                    _v["sl"] = None
+                    _v["tp1"] = None
+                    _v["tp2"] = None
+                _v["from_queue"] = False
+                _v["plan_source"] = "none"
+    except Exception:
+        pass
     # 표시용 파생값 enrich(의사결정 순서: 시나리오→자리→진입상태→보유→액션→이유). 전부 grounded.
     for d in per_sym.values():
         d["eqs_score"] = _eqs_gauge(d.get("eqs_rr"))
@@ -2886,34 +3457,80 @@ def build_observe_panel(data_dir: str = "data", tail: int = 800,
                 d["engine"] = d["pos_engine"]
             if d.get("pos_entry") is not None:
                 d["entry_ref"] = d["pos_entry"]   # 평가가 비교 기준 = 보유 진입가(스캔 zone 아님)
-        # ② action 이 status·보유여부 반영(WAIT ENTRY→ARM / IN ZONE→ENTER NOW / 보유→HOLD).
-        d["action"] = _panel_action(d.get("scenario_dominant"), d.get("eqs_grade"),
-                                    status=d.get("status"), in_position=d["in_position"])
+        # ② action 이 status·보유여부·도면유무 반영.
+        _has_plan = d.get("enter1") is not None and d.get("sl") is not None
+        d["action"] = _panel_action(
+            d.get("scenario_dominant"), d.get("eqs_grade"),
+            status=d.get("status"), in_position=d["in_position"], has_plan=_has_plan,
+        )
         d["reason"] = _panel_reason(d)
         d["hold_label"] = _hold_label(d.get("approaching"))
         d["thesis"] = _thesis(d, bb)
+        d["plan"] = _build_scenario_plan(d)
+        d["plan_brief"] = _format_plan_brief(d)
+        # A-F1: decision 스키마 부착 (archetype/style/sl_basis/planned_rr/confirm_*)
+        try:
+            from trade.strategy.scenario.observe_schema import build_decision_schema_fields
+            d["decision"] = build_decision_schema_fields(d)
+        except Exception:
+            d["decision"] = None
+        if d.get("in_position"):
+            _sym_u = str(d.get("symbol") or "").upper()
+            d["manage_brief"] = _build_manage_brief(d, would_by_sym.get(_sym_u))
+        else:
+            d["manage_brief"] = None
     scen_total = sum(scen.values())
     scenario_pct = ({k: round(v / scen_total * 100) for k, v in scen.items()}
                     if scen_total else {})
-    # BTC 앵커 핀(대표님 2026-06-21): 모든 코인의 기준이므로 **항상 첫 카드로 고정**(후보든 아니든).
-    # 후보 있으면 실 entry 카드(EQS/plan 포함), 없으면 data/btc_observe.json(봇 btc_multitf_state write)로
-    # 관찰 카드 합성(observe-only). 나머지 심볼은 알파벳순.
-    _others = sorted((d for sym, d in per_sym.items() if str(sym).upper() != "BTCUSDT"),
-                     key=lambda d: str(d["symbol"]))
-    _btc = per_sym.get("BTCUSDT") or per_sym.get("btcusdt")
-    if _btc is None:
+    # 집중 관찰 슬롯 핀(2026-07-14): Settings.symbols 순서로 고정 칸.
+    # BTC 앵커: focus 에 포함되면 후보 없을 때 btc_observe.json 으로 합성.
+    focus_set = {s.upper() for s in focus}
+    if "BTCUSDT" in focus_set and "BTCUSDT" not in {str(k).upper() for k in per_sym}:
         _btc = _build_btc_anchor_card(data_dir, pos_by_sym)
-    _ordered = ([_btc] if _btc is not None else []) + _others
+        if _btc is not None:
+            # 앵커 카드도 plan/manage 파생 동일 경로
+            _bb = _btc_bias(_btc.get("btc_trend_confidence"))
+            _btc["btc_bias"] = _bb
+            _btc["plan"] = _build_scenario_plan(_btc)
+            _btc["plan_brief"] = _format_plan_brief(_btc)
+            if _btc.get("in_position"):
+                _btc["manage_brief"] = _build_manage_brief(
+                    _btc, would_by_sym.get("BTCUSDT"),
+                )
+            per_sym["BTCUSDT"] = _btc
+    _ordered: list = []
+    for sym in focus:
+        key = next((k for k in per_sym if str(k).upper() == sym), None)
+        if key is not None:
+            _ordered.append(per_sym[key])
+        else:
+            slot = _empty_focus_slot(sym, pos_by_sym)
+            slot["plan"] = _build_scenario_plan(slot)
+            slot["plan_brief"] = _format_plan_brief(slot)
+            if slot.get("in_position"):
+                slot["manage_brief"] = _build_manage_brief(
+                    slot, would_by_sym.get(sym),
+                )
+            _ordered.append(slot)
+    # focus 밖 최근 결정은 extra(UI 기본 숨김 — 집중 보드 오염 방지)
+    _extra = sorted(
+        (d for sym, d in per_sym.items() if str(sym).upper() not in focus_set),
+        key=lambda d: str(d.get("symbol") or ""),
+    )
+    from trade.strategy.scenario.observe_schema import OBSERVE_DECISION_SCHEMA_VERSION
     return {
         "n": len(rows),
+        "decision_schema_version": OBSERVE_DECISION_SCHEMA_VERSION,  # A-F1
         "scenario": dict(scen),
         "scenario_pct": scenario_pct,            # 시장 레벨 시나리오 분포(%)
         "eqs_grade": dict(grade),
         "eqs_good_count": int(grade.get("good", 0)),
         "liq_trap_in_path_rate": round(trap_in / trap_tot, 3) if trap_tot else None,
         "mss_aligned_rate": round(mss_al / mss_tot, 3) if mss_tot else None,
+        "focus_symbols": list(focus),
         "by_symbol": _ordered,
-        "note": "observe 측정 가시화 — 매매 결정 아님(enforce 는 cohort 후)",
+        "by_symbol_extra": _extra,
+        "note": "observe 측정 가시화 — 매매 결정 아님 · focus 슬롯=Settings.symbols · A-F1 decision 스키마",
     }
 
 
@@ -3009,11 +3626,15 @@ def build_crypto_dashboard_state(
         scan_heartbeat_iso=scan_heartbeat_iso, runtime_pid=runtime_pid,
     )
 
+    system_d = asdict(system)
+    # 집중 관찰 심볼(대시보드 고정 슬롯 SSOT) — dataclass 확장 없이 system dict 에만 부착.
+    system_d["focus_symbols"] = list(_resolve_focus_symbols())
+
     return {
         "schema_version": CRYPTO_DASHBOARD_SCHEMA,
         "generated_at_utc": generated,
         "status": status,
-        "system": asdict(system),
+        "system": system_d,
         "pnl": asdict(pnl),
         "engines": [asdict(e) for e in engines],
         "diagnostics": {
@@ -3037,8 +3658,12 @@ def build_crypto_dashboard_state(
         "edge_observe": build_edge_observe(data_dir),
         # Phase E (2026-06-13): 진입 '생각 과정' 패널(A/B/C 시나리오·EQS·Trap·MSS·BTC추세 가시화).
         # status.open_positions 전달 → 보유 심볼 교차참조(in_position 표식·HOLD action, 정합성 수정).
+        # focus_symbols 고정 슬롯(Settings.symbols) — 종목 관찰 페이지 6칸 보드.
         "observe_panel": build_observe_panel(
-            data_dir, open_positions=(status or {}).get("open_positions")),
+            data_dir,
+            open_positions=(status or {}).get("open_positions"),
+            focus_symbols=_resolve_focus_symbols(),
+        ),
     }
 
 

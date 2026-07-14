@@ -23,7 +23,6 @@ from typing import Any, Dict, Optional
 from dataclasses import replace
 from trade.strategy.entry_system.types import EntryPlan
 from trade.strategy.mixing import clamp_consensus_mult
-from trade.strategy.scenario.policy import scenario_min_sl_pct
 from trade.strategy.scenario.zone_scenario import compute_tp2
 from trade.strategy.engines.trend_pullback import TradeSignal
 
@@ -143,18 +142,31 @@ def build_scenario_signal(rec: Dict[str, Any], leg: str, mark: float) -> Optiona
     #   TP2 레그 생략, 발주 차단 아님). _safe_score/_safe_mult 소비 seam 방어 패턴과 대칭(W2-S9 S2).
     tp2 = _safe_tp2(rec.get("tp2"), tp, m, side)
 
-    # Phase S2 (2026-06-14 deep-review): fire-시점 최소 SL 거리 가드. 1-1b 가드는 enqueue-time enter1
-    # 기준이고 stop_floor carve-out(1-1, zone=floor skip)으로 floor 도 안 타므로, fire mark 가 enter1 을
-    # overshoot 해 structural_sl 에 sub-floor 로 붙으면 노이즈 즉시손절이 노출된다. |mark−sl| 이 노이즈
-    # 플로어(CRYPTO_STOP_FLOOR_PCT 동일 SSOT) 미만이면 발주 금지(None=좌표무효 동치 → 호출부
-    # _fire_fn 이 'skipped' 반환 → S1 revert 로 다음 pass 재시도). RR(D2)은 tight-TP 만 잡아 이 가드와 비중복.
+    # B1: fire 시 trade_style 조용한 scalp 폴백 금지 — rec 값 또는 strategy_id → StrategySpec.
+    from trade.strategy.scenario.policy import (
+        resolve_scenario_trade_style,
+        scenario_min_sl_distance,
+    )
+    _resolved_fire_style = resolve_scenario_trade_style(
+        trade_style=rec.get("trade_style"),
+        strategy_id=rec.get("strategy_id"),
+    )
+    if _resolved_fire_style is None:
+        return None
+
+    # Phase S2 + B2: fire-시점 최소 SL 거리 = enqueue 와 동일 policy(style-scaled).
+    # stop_floor carve-out 으로 zone 은 floor 미적용 → 여기가 노이즈 즉시손절 가드.
     try:
-        if abs(m - sl) < scenario_min_sl_pct() * m:
+        if abs(m - sl) < scenario_min_sl_distance(m, _resolved_fire_style):
             return None
-    except Exception:  # noqa: BLE001 — stop-floor 산출 실패 시 안전가드 검증 불가 → 발주 금지
+    except Exception:  # noqa: BLE001 — 산출 실패 시 안전가드 검증 불가 → 발주 금지
         return None
 
     _orig_engine = str(rec.get("engine") or "")
+    # A-E1: 큐 도면 메타 → manage 상속 패키지 (재계산 금지, rec SSOT)
+    from trade.manage.scenario_inherit import inherit_from_queue_rec
+    _inh = inherit_from_queue_rec(rec)
+    _inh_f = _inh.as_order_fields()
     signal = TradeSignal(
         symbol=symbol,
         side=side,
@@ -171,7 +183,7 @@ def build_scenario_signal(rec: Dict[str, Any], leg: str, mark: float) -> Optiona
         # Phase 1-2 (2026-06-14): 원엔진을 source_engine 으로 전달 → regime_side_gate 가 polarity 를
         # 원엔진으로 판정(추세추종 역추세 zone 진입 차단 복원). engine_name 은 학습분리 위해 ZoneScenario 유지.
         source_engine=_orig_engine,
-        trade_style=str(rec.get("trade_style") or "scalp"),
+        trade_style=_resolved_fire_style,
         decision_id=str(rec.get("decision_id") or ""),
         # coid 멱등 (미러스윕 #11 확정 S1): deterministic client_order_id 로 lost-response
         # 후 재발주 중복체결 차단. executor 가 OrderRequest.client_order_id 로 전달 → broker 가
@@ -191,11 +203,25 @@ def build_scenario_signal(rec: Dict[str, Any], leg: str, mark: float) -> Optiona
         # W2-S5(레버 #2): scan-time ρ̂-shrinkage 합의 배수 carry → executor 단일 Kelly(frac 채널) 소비.
         # 누락/corrupt rec → 1.0(중립, _safe_mult). scenario 가 유일 큐잉 경로라 전 진입에 관통(I-10).
         consensus_size_mult=_safe_mult(rec.get("consensus_size_mult")),
+        # A-E1 manage 상속
+        structural_exit_target=_inh_f["structural_exit_target"],
+        structural_invalidation=_inh_f["structural_invalidation"],
+        exit_target_density=_inh_f["exit_target_density"],
+        scenario_basis=_inh_f["scenario_basis"],
+        scenario_type=_inh_f["scenario_type"],
+        exit_archetype=_inh_f["exit_archetype"],
+        observe_family=_inh_f["observe_family"],
+        leg_policy=_inh_f["leg_policy"],
+        entry_mode=_inh_f["entry_mode"],
+        manage_tp_profile=_inh_f["manage_tp_profile"],
+        manage_trail_profile=_inh_f["manage_trail_profile"],
+        confirm_mode=_inh_f["confirm_mode"],
         entry_factors=(
             f"scenario {leg} (가격이 zone 도달 — 끝물 추격 아님)",
             f"orig_engine={_orig_engine}",
             f"structural_sl {sl:.6f}",
             f"tp(다음 반대 zone) {tp:.6f}",
+            f"leg_policy={_inh_f['leg_policy'] or 'n/a'}",
         ),
     )
     plan = EntryPlan(

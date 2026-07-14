@@ -1,7 +1,7 @@
 """tests/test_range_bundle_signal.py — W2-S6 R_range 레인지 fade 번들 엔진 + 5-SSOT 등재.
 
 RangeBundle = fade family(8엔진) 복합 z-알파 1포지션. 개별 엔진 무변경(추가 논리엔진).
-검증: ARM/KILL 게이트 · 복합 알파 부호(-sign(alpha)) · 펀딩 수취 틸트 · 좌표 부호 · 등재 계약(roster 56)
+검증: ARM/KILL 게이트 · 복합 알파 부호(-sign(alpha)) · 펀딩 수취 틸트 · 좌표 부호 · 등재 계약(roster 57)
 · 캔들부족/지표결측 fail-safe. gate 로직은 classify_trend_range/compute_vwap/wilder_atr 을 결정론
 스텁으로 격리해 각 분기를 단독 검증(구성 8엔진은 fake stub 으로 side·strength 주입).
 
@@ -390,7 +390,7 @@ def test_registration_roster_and_maps():
 
     roster = live_engine_logical_names()
     assert "RangeBundle" in roster
-    assert len(roster) == 56
+    assert len(roster) == 57   # +GEXReversal (2026-07-13 알파 팩토리)
     assert resolve_thesis_type("RangeBundle") == ThesisType.RANGE_REVERSAL
     assert resolve_sl_basis("RangeBundle") == "combined:vwap+atr"
     assert "RangeBundle" in _KNOWN_ENGINES

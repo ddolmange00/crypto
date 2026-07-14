@@ -219,5 +219,6 @@ def test_engine_registered_across_roster_thesis_sl_basis():
     assert "TrendlineBounce" in live_engine_logical_names()
     assert resolve_thesis_type("TrendlineBounce") != ThesisType.UNKNOWN
     assert resolve_sl_basis("TrendlineBounce") == "combined:trendline+atr"
-    # 무소속 신규 엔진 → 전략R(catchall) scout R-fire 자동 흡수
-    assert resolve_signal_owner("TrendlineBounce") == ("R_research", "R")
+    # 전략 팩토리 Batch 1(2026-07-13): 전략 L3 가 TrendlineBounce 를 소유(day reclaim,
+    # regime alignment). regime_ctx 없는 판정은 소속만 확인 → E-fire.
+    assert resolve_signal_owner("TrendlineBounce") == ("L3_trendline_bounce_day", "E")

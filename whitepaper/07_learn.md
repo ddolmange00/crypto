@@ -13,7 +13,7 @@ tags: [crypto, whitepaper, learn, net-r, attribution, prior, ssot]
 > 답하는 질문: **"결과에서 무엇을 어떻게 배워 되먹이나."**
 > 체결·청산 기록이 어떻게 수집되고(수집), 어떻게 오염 없이 성과 단위로 복원되며(재구성 = net-R SSOT),
 > 무엇이 어떤 축으로 세어지고(집계), 어떤 값이 실제 라이브 결정에 되돌아가는지(되먹임)를 서술한다.
-> flow 대응 = `flow/10_learn/` · 감사 원장 = `flow/SYSTEM_FLOW_MAP.md` [10 Learn]·G6.
+> flow 대응 = `flow_V2/_legacy_from_flow/10_learn/` · 감사 원장 = `flow_V2/SYSTEM_FLOW_MAP.md` [10 Learn]·G6.
 
 ## Part 1 — 기존 매매 시스템
 
@@ -66,7 +66,7 @@ trade_log.json 은 **prune 금지 대상**이다 — 자가발전(paired-trade �
 
 - **`entry_decisions.jsonl`** — 진입 결정 메타(chosen_engine·bases(근거 다발)·조건강도·conviction·`decision_id`). attribution·confidence_calibration 의 예측측 입력.
 - **`trade_journal.jsonl`** — 범용 이벤트 저널(`trade_journal.py:18-27`, `{timestamp, event_type, payload}` append-only). 차단 사유 분포 등 운영 텔레메트리로 rollup 에서 집계.
-- **`shadow_trades.jsonl`** — 게이트에 막혔거나 미채택된 가상 신호의 forward MFE/MAE·would_pnl 추적(shadow_runner — ledger-only, 주문 제출 0). MFE/MAE 는 매 refresh 시점의 현재 mark running max/min 으로만 갱신한다(forming-bar/미래 캔들 미사용 — `flow/10_learn/research.md` §shadow forward sampling).
+- **`shadow_trades.jsonl`** — 게이트에 막혔거나 미채택된 가상 신호의 forward MFE/MAE·would_pnl 추적(shadow_runner — ledger-only, 주문 제출 0). MFE/MAE 는 매 refresh 시점의 현재 mark running max/min 으로만 갱신한다(forming-bar/미래 캔들 미사용 — `flow_V2/_legacy_from_flow/10_learn/research.md` §shadow forward sampling).
 - **`ai_native_actions.jsonl`** — LLM 동적관리 액션 저널(주 소속 09_manage). 학습층에서는 dead 경로(run_evolution action-proxy)의 입력으로만 남아 있다(§1.4.6).
 
 ---
@@ -230,7 +230,7 @@ trade_log → reconstruct(venue=resolve_learning_venue) → 시간창 필터 →
 
 **적용**(소비): `bot_app/scan.py:762-765` 가 후보 시그널에 `apply_learned_weights_to_candidates()` 적용 → `weighted_aggregator.compute_boosted_score` 로 `score × clamp(weapon_w × tier_w, 0, 2.0)`(`CRYPTO_AINC_MAX_BOOST=2.0`, `weighted_aggregator.py:51-57,90-96`) → `max(candidates)` 선택(`scan.py:771`). tier 중립 컨텍스트(tier_multipliers={})로 순수 weapon_weight 만 반영(`weapon_weights_store.py:187-199`). 소비 게이트 `CRYPTO_WEAPON_WEIGHTS_LEARNED_ENABLED` **default ON**(`weapon_weights_store.py:43-52` — 파일 없으면 no-op 이라 ON 이 안전). backtest 는 동일 산식 코어 `boost_signals_with_weights`(env 게이트 없음)로 live 선택을 재현한다(`weapon_weights_store.py:210-220`, `simulator.py:1706-1709`).
 
-**현재 실측 상태(정직한 기록)**: 스케줄러는 매일 실행되나 **WFA kept=0 + cell N<50 미달로 weapon_weights.json 이 미생성 = 적용 훅 no-op**(2026-07-02 실측, `bot_app/scan.py:755-761` 주석). 즉 채널 A 는 배선·가드 완비 상태로 표본 축적을 대기 중이며, 이는 실패가 아니라 fail-closed 설계의 의도된 거동이다. 재가동(유의미 mutation 개시)은 대표님 sign-off 계약(`flow/10_learn/plan.md` §개편 슬라이스 3).
+**현재 실측 상태(정직한 기록)**: 스케줄러는 매일 실행되나 **WFA kept=0 + cell N<50 미달로 weapon_weights.json 이 미생성 = 적용 훅 no-op**(2026-07-02 실측, `bot_app/scan.py:755-761` 주석). 즉 채널 A 는 배선·가드 완비 상태로 표본 축적을 대기 중이며, 이는 실패가 아니라 fail-closed 설계의 의도된 거동이다. 재가동(유의미 mutation 개시)은 대표님 sign-off 계약(`flow_V2/_legacy_from_flow/10_learn/plan.md` §개편 슬라이스 3).
 
 #### 1.4.2 채널 B — shrunk_p_win: EV 게이트 승률 prior (Stage-2)
 
@@ -250,7 +250,7 @@ trade_log → reconstruct(venue=resolve_learning_venue) → 시간창 필터 →
 #### 1.4.4 채널 D — engine_params override: 임계 학습값 (반쪽 배선)
 
 - **소비(배선 완료)**: `threshold_resolver._override_from_env`(`threshold_resolver.py:321-357`)의 우선순위 = env `CRYPTO_TH__<KEY>` > 전략 gate_overrides(S4) > **학습 engine_params.json(R10-4)** > YAML cell > baseline. `engine_params_store.get_override`(`engine_params_store.py:99-106`)가 mtime 캐시로 실소비. `CRYPTO_ENGINE_PARAMS_ENABLED` default ON(`:41-46`).
-- **생산(미배선)**: 생산자는 R10-3 param_optimizer 의 walk-forward holdout **채택(accept)** 결과를 `persist_accepted[_combo]`(`engine_params_store.py:117-135`)로 영속하는 설계이나, 이 생산 경로의 정기 실행 배선은 확인되지 않는다 — `engine_params_enabled` docstring 자체가 "파일 부재 시 no-op — 생산 배선은 P3"(`:43`)로 명시. 즉 **소비만 살아있는 반쪽 폐회로**(구 "죽은 store" 오진은 G6 에서 교정 — `flow/SYSTEM_FLOW_MAP.md:69`).
+- **생산(미배선)**: 생산자는 R10-3 param_optimizer 의 walk-forward holdout **채택(accept)** 결과를 `persist_accepted[_combo]`(`engine_params_store.py:117-135`)로 영속하는 설계이나, 이 생산 경로의 정기 실행 배선은 확인되지 않는다 — `engine_params_enabled` docstring 자체가 "파일 부재 시 no-op — 생산 배선은 P3"(`:43`)로 명시. 즉 **소비만 살아있는 반쪽 폐회로**(구 "죽은 store" 오진은 G6 에서 교정 — `flow_V2/SYSTEM_FLOW_MAP.md:69`).
 
 #### 1.4.5 채널 E — record-only 군 (라이브 미소비, 사람/문서 대상)
 
@@ -273,7 +273,7 @@ trade_log → reconstruct(venue=resolve_learning_venue) → 시간창 필터 →
 
 ### 1.5 안전장치 종합 + env 기본값 총표
 
-**lookahead 3중 차단**: ①귀속 인과창(decision 은 체결 이전 ±2.0s grace 만 매칭, outcome 은 매칭 후 읽음 — §1.3.4) ②WFA event-interval purge + 24h embargo + train-only commit(§1.4.1) ③shadow MFE/MAE 는 refresh 시점 mark running 값만(§1.1.2). **survivorship 격리**: 가드 3축(§1.2.3) + closed-only + venue=paper(§1.2.4). **폭주 방지**: clamp[0.3,1.7]·Δcap 0.05·boost cap 2.0·LCB>0 upweight-only·watermark·fail-closed·중립 Kelly floor. **실거래 차단·kill_switch** 는 본 컴포넌트 무관 영역(학습층은 주문 경로에 손대지 않음 — 05_risk·08_infra 관할)이며, 학습층 자체의 red line 은 "학습 오류는 파라미터 오염을 거쳐 전 엔진으로 번진다 → lookahead=S0 불가침"(`flow/10_learn/structure.md` §1).
+**lookahead 3중 차단**: ①귀속 인과창(decision 은 체결 이전 ±2.0s grace 만 매칭, outcome 은 매칭 후 읽음 — §1.3.4) ②WFA event-interval purge + 24h embargo + train-only commit(§1.4.1) ③shadow MFE/MAE 는 refresh 시점 mark running 값만(§1.1.2). **survivorship 격리**: 가드 3축(§1.2.3) + closed-only + venue=paper(§1.2.4). **폭주 방지**: clamp[0.3,1.7]·Δcap 0.05·boost cap 2.0·LCB>0 upweight-only·watermark·fail-closed·중립 Kelly floor. **실거래 차단·kill_switch** 는 본 컴포넌트 무관 영역(학습층은 주문 경로에 손대지 않음 — 05_risk·08_infra 관할)이며, 학습층 자체의 red line 은 "학습 오류는 파라미터 오염을 거쳐 전 엔진으로 번진다 → lookahead=S0 불가침"(`flow_V2/_legacy_from_flow/10_learn/structure.md` §1).
 
 | env | 기본 | 의미 |
 |---|---|---|
@@ -322,11 +322,11 @@ trade_log → reconstruct(venue=resolve_learning_venue) → 시간창 필터 →
 
 #### D3. by_strategy 성적표 — 집계는 닫혔고 소비가 열려 있다 (S5 반쪽 폐회로)
 
-과제 정의 시점(G6)의 "by_strategy rollup 부재"는 2026-07-07 에 해소됐다 — `data_rollup.aggregate_trade_log_positions` 의 `by_strategy` 축(guarded cohort·untagged 격리·source_engine 복원, §1.3.3)이 실코드로 존재한다. 그러나 **이 성적표를 읽는 소비자가 없다**: 전략 risk budget(P3-④)·전략 lifecycle(S6) 배선 전까지 by_strategy 는 record-only 다. 채널 D 와 동형의 "반쪽 폐회로" 패턴 — 생산·소비 중 한쪽만 배선된 채널이 2개(D 는 소비만, S5 는 생산만)라는 것 자체가 이 시스템의 반복 실패 모드다. 상류 무결성 전제(TrendInitiation roster 등재)는 봉합 완료로 기록되어 있으나(`flow/SYSTEM_FLOW_MAP.md` P3-②), 귀속 오염은 roster 변경 때마다 재발 가능한 계약이므로 성적표에 무결성 지표(untagged 비율·roster 커버리지)가 동봉되어야 한다.
+과제 정의 시점(G6)의 "by_strategy rollup 부재"는 2026-07-07 에 해소됐다 — `data_rollup.aggregate_trade_log_positions` 의 `by_strategy` 축(guarded cohort·untagged 격리·source_engine 복원, §1.3.3)이 실코드로 존재한다. 그러나 **이 성적표를 읽는 소비자가 없다**: 전략 risk budget(P3-④)·전략 lifecycle(S6) 배선 전까지 by_strategy 는 record-only 다. 채널 D 와 동형의 "반쪽 폐회로" 패턴 — 생산·소비 중 한쪽만 배선된 채널이 2개(D 는 소비만, S5 는 생산만)라는 것 자체가 이 시스템의 반복 실패 모드다. 상류 무결성 전제(TrendInitiation roster 등재)는 봉합 완료로 기록되어 있으나(`flow_V2/SYSTEM_FLOW_MAP.md` P3-②), 귀속 오염은 roster 변경 때마다 재발 가능한 계약이므로 성적표에 무결성 지표(untagged 비율·roster 커버리지)가 동봉되어야 한다.
 
 #### D4. 소표본 학습의 함정 — 임계 자체는 건전하나 근거가 절충적
 
-min_cell 50 + MIN_OOS 10 은 "fat-tail R 에 30은 얇다"는 정성 권고 기반이지 표본 크기 산정(power analysis) 기반이 아니다. net-R 분포의 실측 분산으로 역산하면: 엔진 간 유의미한 edge 차이가 0.1R 수준이고 std(net-R)≈1.5R 이라면 z=1.645 단측에서 n≈(1.645×1.5/0.1)²≈600 — 즉 **현재 임계로 통과하는 mutation 도 여전히 노이즈일 수 있고, LCB·shrinkage·Δcap 이 그 피해를 "작게" 만들 뿐 "없게" 만들지 않는다.** 이는 완화 스택의 원 감사 결론("편향의 크기·속도만 제한, 방향은 미해소", `flow/10_learn/research.md`)과 정합한다. 또 k(shrinkage) 값 3종(weapon k=20, EV k=5000, 문헌 150/70)이 채널마다 다른 근거로 흩어져 있다 — 동일한 credibility 문제에 세 개의 임의 상수(→ 2-3 R1 의 EPV/VHM 통일).
+min_cell 50 + MIN_OOS 10 은 "fat-tail R 에 30은 얇다"는 정성 권고 기반이지 표본 크기 산정(power analysis) 기반이 아니다. net-R 분포의 실측 분산으로 역산하면: 엔진 간 유의미한 edge 차이가 0.1R 수준이고 std(net-R)≈1.5R 이라면 z=1.645 단측에서 n≈(1.645×1.5/0.1)²≈600 — 즉 **현재 임계로 통과하는 mutation 도 여전히 노이즈일 수 있고, LCB·shrinkage·Δcap 이 그 피해를 "작게" 만들 뿐 "없게" 만들지 않는다.** 이는 완화 스택의 원 감사 결론("편향의 크기·속도만 제한, 방향은 미해소", `flow_V2/_legacy_from_flow/10_learn/research.md`)과 정합한다. 또 k(shrinkage) 값 3종(weapon k=20, EV k=5000, 문헌 150/70)이 채널마다 다른 근거로 흩어져 있다 — 동일한 credibility 문제에 세 개의 임의 상수(→ 2-3 R1 의 EPV/VHM 통일).
 
 #### D5. 과적합 방어의 현재 한계 — 단일 분할·부호 검증·다중검정 미보정
 
@@ -387,7 +387,7 @@ flow/10_learn/research.md 의 기존 조사(흡수)와 신규 웹 조사(2026-07
 
 #### R0. 설계 원칙: "무엇을 측정하고, 무엇만 자동 반영하며, 무엇은 사람 승인인가"의 권한 계층
 
-현 시스템의 auto-apply 경계(Loop A 완전자동/Loop B backtest+WFA/Loop C human — `flow/10_learn/structure.md` §3)를 계승하되, "채널별 관례"가 아니라 **반영 대상의 성질**로 계층을 정의한다:
+현 시스템의 auto-apply 경계(Loop A 완전자동/Loop B backtest+WFA/Loop C human — `flow_V2/_legacy_from_flow/10_learn/structure.md` §3)를 계승하되, "채널별 관례"가 아니라 **반영 대상의 성질**로 계층을 정의한다:
 
 | 계층 | 대상 | 반영 권한 | 필수 가드 (전부 충족 시에만) |
 |---|---|---|---|

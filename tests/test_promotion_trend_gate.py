@@ -120,3 +120,64 @@ def test_profit_threshold_still_required_when_flag_on(monkeypatch):
     pos = _pos("long", entry=100.0)
     # +0.5% 만 (mark 100.5) → 임계 1.5% 미달
     assert sm.check_promotion(pos, 100.5, trend="bullish") is False
+
+
+# ── §8 결정20 (2026-07-14): conviction 추가 게이트 (subtractive, winner-timing) ──
+
+def test_conviction_none_backward_compat(monkeypatch):
+    """conviction 미제공(None) → 기존 게이트만(하위호환) — trend favorable 면 승격."""
+    monkeypatch.setenv("CRYPTO_PROMOTION_REQUIRE_TREND_FLIP", "1")
+    sm = StyleManager(_settings())
+    pos = _pos("long", entry=100.0)
+    assert sm.check_promotion(pos, 102.0, trend="bullish", conviction=None) is True
+
+
+def test_conviction_positive_allows_promotion(monkeypatch):
+    """conviction ≥ θ(0.0=thesis alive) + trend favorable → 승격."""
+    monkeypatch.delenv("CRYPTO_MANAGE_PROMOTION_THETA", raising=False)
+    monkeypatch.setenv("CRYPTO_PROMOTION_REQUIRE_TREND_FLIP", "1")
+    sm = StyleManager(_settings())
+    pos = _pos("long", entry=100.0)
+    assert sm.check_promotion(pos, 102.0, trend="bullish", conviction=0.3) is True
+    assert sm.check_promotion(pos, 102.0, trend="bullish", conviction=0.0) is True  # 경계=허용
+
+
+def test_conviction_negative_blocks_despite_favored_trend(monkeypatch):
+    """⭐ 핵심: conviction < θ(추세 사멸) 면 lagging trend 라벨이 favored 여도 승격 차단(winner-timing)."""
+    monkeypatch.delenv("CRYPTO_MANAGE_PROMOTION_THETA", raising=False)
+    monkeypatch.setenv("CRYPTO_PROMOTION_REQUIRE_TREND_FLIP", "1")
+    sm = StyleManager(_settings())
+    pos = _pos("long", entry=100.0)
+    # trend="bullish"(favored)라 기존 게이트는 통과하나 conviction 음수 → 추가 게이트가 차단
+    assert sm.check_promotion(pos, 102.0, trend="bullish", conviction=-0.2) is False
+
+
+def test_conviction_nonfinite_skips_gate(monkeypatch):
+    """conviction NaN/inf → 게이트 무효(하위호환, 기존 게이트만)."""
+    monkeypatch.setenv("CRYPTO_PROMOTION_REQUIRE_TREND_FLIP", "1")
+    sm = StyleManager(_settings())
+    pos = _pos("long", entry=100.0)
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        assert sm.check_promotion(pos, 102.0, trend="bullish", conviction=bad) is True
+
+
+def test_conviction_subtractive_never_loosens(monkeypatch):
+    """subtractive 불변식: conviction 게이트는 승격을 *완화* 안 함 — trend 미충족이면 conviction 높아도 차단."""
+    monkeypatch.setenv("CRYPTO_PROMOTION_REQUIRE_TREND_FLIP", "1")
+    sm = StyleManager(_settings())
+    pos = _pos("long", entry=100.0)
+    # 롱인데 trend bearish(미충족) → conviction 아무리 높아도 trend-flip 게이트가 먼저 차단
+    assert sm.check_promotion(pos, 102.0, trend="bearish", conviction=0.9) is False
+
+
+def test_conviction_theta_env_tunable(monkeypatch):
+    """θ 는 env 로 섀도우 튜닝 가능(default 0.0). θ=0.5 로 올리면 conviction 0.3 미달 → 차단(더 보수적)."""
+    from trade.manage.manage_conviction import manage_promotion_conviction_theta
+    monkeypatch.delenv("CRYPTO_MANAGE_PROMOTION_THETA", raising=False)
+    assert manage_promotion_conviction_theta() == 0.0
+    monkeypatch.setenv("CRYPTO_MANAGE_PROMOTION_THETA", "0.5")   # 섀도우 튜닝
+    monkeypatch.setenv("CRYPTO_PROMOTION_REQUIRE_TREND_FLIP", "1")
+    sm = StyleManager(_settings())
+    pos = _pos("long", entry=100.0)
+    assert sm.check_promotion(pos, 102.0, trend="bullish", conviction=0.3) is False  # θ=0.5 미달
+    assert sm.check_promotion(pos, 102.0, trend="bullish", conviction=0.6) is True

@@ -100,3 +100,31 @@ def test_none_unknown_master_off_is_base(monkeypatch):
     assert apply_vol_state_to_partial_pct(0.50, "unknown") == 0.50
     monkeypatch.setenv("CRYPTO_VOL_STATE_ENABLED", "0")  # master off
     assert apply_vol_state_to_partial_pct(0.50, "panic") == 0.50
+
+
+# ── winner-timing 결정3/17: partial pct conviction 적응 (항상 적용·on/off 토글 없음·k 는 env 튜닝) ──
+def test_conviction_partial_pct(monkeypatch):
+    from trade.manage.partial_exit import apply_conviction_to_partial_pct
+
+    monkeypatch.delenv("CRYPTO_EXIT_CONVICTION_PARTIAL_K", raising=False)   # default k=0.5
+    # conviction↑→pct↓(hold 더)·↓→pct↑(scale out). k=0.5(=replay 검증값 wt_partial_conv_gain).
+    assert abs(apply_conviction_to_partial_pct(0.40, 1.0) - 0.40 * 0.5) < 1e-9   # 러너→덜 익절(0.20)
+    assert abs(apply_conviction_to_partial_pct(0.40, -1.0) - 0.40 * 1.5) < 1e-9  # 약화→더 익절(0.60)
+    assert apply_conviction_to_partial_pct(0.30, 0.0) == 0.30                    # 중립→무변경
+    assert apply_conviction_to_partial_pct(0.30, None) == 0.30                   # 데이터부재(캔들부족) 분기
+
+    # 하드 clamp [0.10,0.90] (replay 검증 clamp)
+    assert apply_conviction_to_partial_pct(0.15, 1.0) == 0.10   # 0.15×0.5=0.075 → floor 0.10
+
+    # k 는 env 로 섀도우 튜닝 가능(과대 k 도 clamp 로 안전)
+    monkeypatch.setenv("CRYPTO_EXIT_CONVICTION_PARTIAL_K", "5.0")
+    assert apply_conviction_to_partial_pct(0.40, -1.0) == 0.90  # 0.40×6=2.4 → ceil 0.90
+    assert apply_conviction_to_partial_pct(0.30, 1.0) == 0.10   # 0.30×(1-5)=음수 → floor 0.10
+
+    # 구식(non-conviction)으로 되돌리는 on/off 토글은 삭제됨 → env 세팅해도 항상 적용
+    monkeypatch.delenv("CRYPTO_EXIT_CONVICTION_PARTIAL_K", raising=False)
+    monkeypatch.setenv("CRYPTO_EXIT_CONVICTION_PARTIAL_ENABLED", "0")   # 무시됨(토글 삭제)
+    assert abs(apply_conviction_to_partial_pct(0.40, 1.0) - 0.40 * 0.5) < 1e-9   # 여전히 적용
+
+    # NaN 안전
+    assert apply_conviction_to_partial_pct(0.30, float("nan")) == 0.30

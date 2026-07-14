@@ -1,0 +1,866 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CRYPTO_PROJECT — 매매 파이프라인 플로우맵 (상세)</title>
+<style>
+:root{
+  --bg:#0b0f14; --panel:#121820; --panel2:#18222e; --line:#2a3644;
+  --text:#e8eef4; --sub:#9aabc0; --mute:#6b7a8d;
+  --blue:#5aa7e8; --teal:#3fd0b0; --green:#59c36a; --amber:#e2b64d;
+  --orange:#e58c4f; --red:#e66464; --violet:#a98af6; --cyan:#55c6d8;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;line-height:1.5}
+.wrap{max-width:1320px;margin:0 auto;padding:22px 16px 90px}
+h1{font-size:22px;margin:0 0 6px}
+.meta{color:var(--sub);font-size:13px;margin-bottom:14px}
+.badge{display:inline-block;font-size:11px;padding:3px 8px;border-radius:999px;border:1px solid var(--line);margin-right:6px;color:var(--sub)}
+.badge.live{border-color:#356a8a;color:#9fd0f5;background:#122230}
+.legend{display:flex;flex-wrap:wrap;gap:12px;font-size:11.5px;color:var(--sub);margin-bottom:8px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:middle}
+.i-ok{background:#3d6b4f}.i-gap{background:#7a5230}.i-live{background:#356a8a}
+
+.spine{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0 8px}
+.step{flex:1 1 108px;min-width:100px;max-width:138px;cursor:pointer;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px;transition:.15s}
+.step:hover{border-color:var(--blue);transform:translateY(-1px)}
+.step.active{border-color:var(--teal);box-shadow:0 0 0 1px rgba(63,208,176,.3)}
+.step .n{font-size:10px;color:var(--mute);font-family:var(--mono)}
+.step .t{font-size:12.5px;font-weight:700;margin-top:2px}
+.step .s{font-size:10.5px;color:var(--sub);margin-top:4px;min-height:2.5em}
+.step .st span{display:inline-block;margin-top:6px;font-size:10px;padding:1px 6px;border-radius:4px;border:1px solid var(--line);background:var(--panel2)}
+.step .st .ok{color:#8fdbb0;border-color:#3d6b4f}
+.step .st .gap{color:#f0c090;border-color:#7a5230}
+.arr{display:flex;align-items:center;color:var(--mute);font-size:13px}
+
+.grid{display:grid;grid-template-columns:1.2fr .8fr;gap:14px;margin-top:12px}
+@media(max-width:960px){.grid{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+.card h2{font-size:15px;margin:0 0 10px}
+.card h3,.sec h3{font-size:12.5px;margin:14px 0 6px;color:var(--cyan)}
+.sec{margin-bottom:4px}
+.sec p,.sec li,.card p,.card li{font-size:12.5px;color:var(--sub)}
+.sec b,.card b{color:var(--text)}
+.sec.gap h3{color:var(--amber)}
+.files{margin:6px 0 0 0;padding-left:18px}
+.files li{margin:3px 0;font-size:12px}
+code,.mono{font-family:var(--mono);font-size:11.5px}
+.formula{background:#0e141c;border:1px solid var(--line);border-radius:8px;padding:10px 12px;font-family:var(--mono);font-size:11.5px;color:#c8d6e5;margin:8px 0;line-height:1.55;white-space:pre-wrap}
+
+/* strategy viz */
+.flow-svg-wrap{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 12px;margin-top:16px;overflow-x:auto}
+.flow-svg-wrap h2{font-size:14px;margin:0 0 4px}
+.flow-svg-wrap .hint{font-size:12px;color:var(--sub);margin-bottom:10px}
+svg.strat-flow{width:100%;min-width:980px;height:420px;display:block}
+.sgroup{margin-top:14px}
+.sgt{font-size:12.5px;font-weight:700;margin-bottom:6px;color:var(--text)}
+.sgt span{color:var(--mute);font-weight:500}
+.scards{display:flex;flex-wrap:wrap;gap:6px}
+.scard{background:var(--panel2);border:1px solid var(--line);border-radius:7px;padding:7px 8px;min-width:120px;max-width:180px}
+.scard.dim{opacity:.55}
+.scard .sid{font-size:11px;font-weight:700;font-family:var(--mono)}
+.scard .ssty{font-size:10px;margin-top:2px}
+.scard .seng{font-size:10px;color:var(--mute);margin-top:3px;line-height:1.3}
+
+table{width:100%;border-collapse:collapse;font-size:12px;margin-top:8px}
+th,td{border:1px solid var(--line);padding:7px 8px;text-align:left;vertical-align:top}
+th{background:var(--panel2)}
+td{color:var(--sub)}
+td strong{color:var(--text)}
+.tag{display:inline-block;font-size:10px;padding:1px 6px;border-radius:4px;margin:1px 2px;border:1px solid var(--line);background:var(--panel2);font-family:var(--mono)}
+.tag.tight{color:#f0a0a8;border-color:#6a3040}
+.tag.deep{color:#8fdbb0;border-color:#3d6b4f}
+.tag.skip{color:#f0c090;border-color:#7a5230}
+.footer{margin-top:20px;font-size:11.5px;color:var(--mute);border-top:1px solid var(--line);padding-top:12px}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.55}}
+.pulse{animation:pulse 1.4s ease-in-out infinite}
+
+/* live overlay */
+.live-panel{margin-top:14px;background:linear-gradient(180deg,#121c28 0%,#121820 100%);border:1px solid #2a4a62;border-radius:12px;padding:14px 16px}
+.live-panel h2{font-size:14px;margin:0 0 6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.live-panel .sub{font-size:12px;color:var(--sub);margin:0 0 10px}
+.live-toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+.live-toolbar button,.live-toolbar label.btn{font-size:11.5px;padding:5px 10px;border-radius:7px;border:1px solid var(--line);background:var(--panel2);color:var(--text);cursor:pointer}
+.live-toolbar button:hover,.live-toolbar label.btn:hover{border-color:var(--blue)}
+.live-toolbar input[type=file]{display:none}
+.live-status{font-size:11.5px;color:var(--mute);font-family:var(--mono)}
+.live-status.ok{color:#8fdbb0}.live-status.warn{color:#f0c090}.live-status.err{color:#f0a0a8}
+.kpi-row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.kpi{background:#0e141c;border:1px solid var(--line);border-radius:8px;padding:8px 10px;min-width:88px}
+.kpi .k{font-size:10px;color:var(--mute);font-family:var(--mono)}
+.kpi .v{font-size:18px;font-weight:700;margin-top:2px}
+.kpi .v.zero{color:var(--mute)}
+.kpi .v.hot{color:var(--teal)}
+.live-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media(max-width:900px){.live-grid{grid-template-columns:1fr}}
+.live-box{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-height:120px}
+.live-box h3{font-size:12px;margin:0 0 8px;color:var(--cyan)}
+.live-empty{font-size:12px;color:var(--mute);padding:8px 0}
+.chip-row{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px}
+.chip{font-size:10.5px;padding:2px 7px;border-radius:999px;border:1px solid var(--line);background:var(--panel2);font-family:var(--mono);color:var(--sub)}
+.chip.pass{border-color:#3d6b4f;color:#8fdbb0}
+.chip.block{border-color:#6a3040;color:#f0a0a8}
+.qtable{width:100%;border-collapse:collapse;font-size:11px}
+.qtable th,.qtable td{border:1px solid var(--line);padding:4px 6px;text-align:left}
+.qtable th{background:var(--panel2);color:var(--sub);font-weight:600}
+.qtable td{color:var(--sub);font-family:var(--mono)}
+.side-long{color:#8fdbb0}.side-short{color:#f0a0a8}
+.step.live-active{border-color:var(--cyan)!important;box-shadow:0 0 0 1px rgba(85,198,216,.45)}
+.step.live-active .st span{color:#9fd0f5;border-color:#356a8a}
+.doc-links{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 0;font-size:12px}
+.doc-links a{color:var(--blue);text-decoration:none;border:1px solid #2a4a62;padding:4px 8px;border-radius:6px;background:#122230}
+.doc-links a:hover{border-color:var(--teal);color:var(--teal)}
+
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>매매 파이프라인 플로우맵 <span class="badge live">flow_V2 · 라이브 오버레이</span></h1>
+  <div class="meta">
+    <b>flow_V2 최상위</b> 맵 — 단계 문서(<code>01_observation</code>…<code>08_infra_ops</code>)와 같이 보세요.
+    클릭 시 <b>원리 · 시장 해석 · 알고리즘 · 파일</b>. SVG = 전략→시나리오→주문.
+    아래 <b>라이브 오버레이</b> = queue / position / funnel (read-only 스냅샷).
+    권위 아님 (설계 SSOT: <code>flow/SYSTEM_FLOW_MAP.md</code> · 진행: <code>pipeline/board/phase/PROGRESS.md</code>).
+  </div>
+  <div class="doc-links">
+    <a href="README.md">flow_V2 README</a>
+    <a href="03_strategy_scenario/PIPELINE_SKELETON_PLAN.md">파이프라인 골격 계획</a>
+    <a href="03_strategy_scenario/plan.md">03 strategy plan</a>
+    <a href="04_entry/plan.md">04 entry plan</a>
+    <a href="06_manage/plan.md">06 manage plan</a>
+    <a href="../flow/SYSTEM_FLOW_MAP.md">SYSTEM_FLOW_MAP</a>
+    <a href="live_overlay_snapshot.json">live_overlay_snapshot.json</a>
+  </div>
+  <div class="legend">
+    <span><i class="i-ok"></i>골격 강함</span>
+    <span><i class="i-gap"></i>부분·갭</span>
+    <span><i class="i-live"></i>런타임</span>
+    <span style="color:#e58c4f">■ scalp</span>
+    <span style="color:#5aa7e8">■ day</span>
+    <span style="color:#a98af6">■ swing</span>
+  </div>
+
+  <div class="spine" id="spine"></div>
+
+  <!-- LIVE OVERLAY: queue / positions / funnel (read-only) -->
+  <div class="live-panel" id="live-panel">
+    <h2>라이브 오버레이 <span class="badge live pulse">read-only</span></h2>
+    <p class="sub">
+      소스: <code>data/state/scenario_queue.json</code> · <code>position_state.json</code> ·
+      <code>funnel_events.jsonl</code> · paper ledger.
+      주문·리스크·kill_switch 변경 없음. 갱신:
+      <code>python3 scripts/viz/export_pipeline_overlay.py --embed</code>
+    </p>
+    <div class="live-toolbar">
+      <button type="button" id="btn-load-snapshot">스냅샷 JSON 로드</button>
+      <label class="btn" for="file-snapshot">파일 선택…</label>
+      <input type="file" id="file-snapshot" accept="application/json,.json"/>
+      <button type="button" id="btn-try-fetch">상대경로 fetch 시도</button>
+      <span class="live-status" id="live-status">스냅샷 대기</span>
+    </div>
+    <div class="kpi-row" id="live-kpi"></div>
+    <div class="live-grid">
+      <div class="live-box">
+        <h3>Scenario Queue</h3>
+        <div id="live-queue"><div class="live-empty">데이터 없음</div></div>
+      </div>
+      <div class="live-box">
+        <h3>Open Positions</h3>
+        <div id="live-pos"><div class="live-empty">데이터 없음</div></div>
+      </div>
+      <div class="live-box">
+        <h3>Funnel (tail)</h3>
+        <div id="live-funnel"><div class="live-empty">데이터 없음</div></div>
+      </div>
+      <div class="live-box">
+        <h3>Cooldown · Paper · Stage pulse</h3>
+        <div id="live-meta"><div class="live-empty">데이터 없음</div></div>
+      </div>
+    </div>
+  </div>
+
+
+  <div class="grid">
+    <div class="card" id="detail">
+      <h2 id="d-title">단계 선택</h2>
+      <div id="d-body"></div>
+    </div>
+    <div class="card">
+      <h2>한눈에 갭</h2>
+      <ul>
+        <li><b>강</b>: 단일경로·리스크·levels·큐·B1~B5 계약</li>
+        <li><b>본진 잔여</b>: 시나리오 케이스 다양성, 확증(C), breakout OFF</li>
+        <li><b>관리/학습</b>: 전부 동적 아님, 복기 자동 약함</li>
+        <li><b>후방 교정</b>: scenario_calibration.json</li>
+      </ul>
+      <p class="mono" style="color:var(--mute);margin-top:12px">open flow_V2/PIPELINE_FLOW_MAP.html<br/>snapshot: flow_V2/live_overlay_snapshot.json</p>
+    </div>
+  </div>
+
+  <!-- STRATEGY FLOW SVG -->
+  <div class="flow-svg-wrap">
+    <h2>전략 → 시나리오 → 주문 경로 (시각 연결)</h2>
+    <div class="hint">왼쪽 전략 묶음이 의견을 내고, 가운데 시나리오 공장이 도면을 고르고, 오른쪽 단일 경로로만 나갑니다. 선 = 데이터/권위 흐름(평행 주문 경로 없음).</div>
+    <svg class="strat-flow" viewBox="0 0 1100 400" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#5aa7e8"/>
+        </marker>
+        <linearGradient id="g1" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stop-color="#5aa7e8" stop-opacity=".9"/>
+          <stop offset="100%" stop-color="#3fd0b0" stop-opacity=".9"/>
+        </linearGradient>
+      </defs>
+      <!-- left: strategy clusters -->
+      <rect x="20" y="20" width="200" height="360" rx="12" fill="#18222e" stroke="#2a3644"/>
+      <text x="120" y="48" text-anchor="middle" fill="#e8eef4" font-size="13" font-weight="700">전략 의견층</text>
+      <text x="120" y="66" text-anchor="middle" fill="#6b7a8d" font-size="10">StrategySpec ~33</text>
+      <!-- boxes -->
+      <rect x="40" y="85" width="160" height="36" rx="8" fill="#1a2430" stroke="#a98af6"/><text x="120" y="108" text-anchor="middle" fill="#c4b0f5" font-size="11">A 추세·눌림 (swing/day)</text>
+      <rect x="40" y="130" width="160" height="36" rx="8" fill="#1a2430" stroke="#5aa7e8"/><text x="120" y="153" text-anchor="middle" fill="#9fd0f5" font-size="11">B 돌파-retest (day)</text>
+      <rect x="40" y="175" width="160" height="36" rx="8" fill="#1a2430" stroke="#3fd0b0"/><text x="120" y="198" text-anchor="middle" fill="#8fdbb0" font-size="11">S 스윕·리클레임</text>
+      <rect x="40" y="220" width="160" height="36" rx="8" fill="#1a2430" stroke="#e58c4f"/><text x="120" y="243" text-anchor="middle" fill="#f0c090" font-size="11">BM 모멘텀 스캘프</text>
+      <rect x="40" y="265" width="160" height="36" rx="8" fill="#1a2430" stroke="#e2b64d"/><text x="120" y="288" text-anchor="middle" fill="#e2b64d" font-size="11">R/L/RF 레인지·페이드</text>
+      <rect x="40" y="310" width="160" height="36" rx="8" fill="#1a2430" stroke="#e66464"/><text x="120" y="333" text-anchor="middle" fill="#f0a0a8" font-size="11">C 반전·지속 패턴</text>
+      <text x="120" y="365" text-anchor="middle" fill="#6b7a8d" font-size="10">engines evaluate → score</text>
+
+      <!-- lines left to center -->
+      <path d="M200 103 C 280 103, 300 160, 380 170" stroke="url(#g1)" stroke-width="2" fill="none" marker-end="url(#arrow)" opacity=".85"/>
+      <path d="M200 148 C 280 148, 300 175, 380 180" stroke="#5aa7e8" stroke-width="1.6" fill="none" marker-end="url(#arrow)" opacity=".7"/>
+      <path d="M200 193 C 290 193, 310 190, 380 190" stroke="#3fd0b0" stroke-width="2.2" fill="none" marker-end="url(#arrow)" opacity=".9"/>
+      <path d="M200 238 C 280 238, 300 200, 380 200" stroke="#e58c4f" stroke-width="1.6" fill="none" marker-end="url(#arrow)" opacity=".7"/>
+      <path d="M200 283 C 280 283, 300 210, 380 210" stroke="#e2b64d" stroke-width="1.5" fill="none" marker-end="url(#arrow)" opacity=".65"/>
+      <path d="M200 328 C 280 328, 300 220, 380 220" stroke="#e66464" stroke-width="1.5" fill="none" marker-end="url(#arrow)" opacity=".65"/>
+
+      <!-- center factory -->
+      <rect x="380" y="90" width="280" height="220" rx="14" fill="#14302a" stroke="#3fd0b0" stroke-width="1.5"/>
+      <text x="520" y="120" text-anchor="middle" fill="#e8eef4" font-size="14" font-weight="700">시나리오 공장</text>
+      <text x="520" y="140" text-anchor="middle" fill="#8fdbb0" font-size="11">zone_scenario + policy (B1–B5)</text>
+      <text x="400" y="170" fill="#9aabc0" font-size="11">① style resolve (no silent scalp)</text>
+      <text x="400" y="190" fill="#9aabc0" font-size="11">② route type · sl_mode tight|deep</text>
+      <text x="400" y="210" fill="#9aabc0" font-size="11">③ SL=무효화±noise×ATR · TP=구조</text>
+      <text x="400" y="230" fill="#9aabc0" font-size="11">④ leg_policy single|scale_in</text>
+      <text x="400" y="250" fill="#9aabc0" font-size="11">⑤ observe_family 관측 분리</text>
+      <text x="400" y="275" fill="#f0c090" font-size="11">reject: zone/EV/min_sl/sl_too_wide…</text>
+      <text x="520" y="300" text-anchor="middle" fill="#6b7a8d" font-size="10">전략별 SL 함수 없음 → 공장 1곳</text>
+
+      <!-- center cases small -->
+      <rect x="400" y="320" width="72" height="28" rx="6" fill="#1a2430" stroke="#8fdbb0"/><text x="436" y="338" text-anchor="middle" fill="#8fdbb0" font-size="10">MR deep</text>
+      <rect x="480" y="320" width="72" height="28" rx="6" fill="#1a2430" stroke="#3fd0b0"/><text x="516" y="338" text-anchor="middle" fill="#3fd0b0" font-size="10">Sweep</text>
+      <rect x="560" y="320" width="80" height="28" rx="6" fill="#1a2430" stroke="#5aa7e8"/><text x="600" y="338" text-anchor="middle" fill="#9fd0f5" font-size="10">Level retest</text>
+
+      <!-- line to right -->
+      <path d="M660 200 C 720 200, 740 200, 780 200" stroke="#5aa7e8" stroke-width="2.5" fill="none" marker-end="url(#arrow)"/>
+
+      <!-- right pipeline -->
+      <rect x="780" y="70" width="290" height="280" rx="12" fill="#18222e" stroke="#2a3644"/>
+      <text x="925" y="98" text-anchor="middle" fill="#e8eef4" font-size="13" font-weight="700">단일 주문 경로</text>
+      <text x="800" y="130" fill="#9fd0f5" font-size="12">queue WATCH→ENTER</text>
+      <text x="800" y="155" fill="#9aabc0" font-size="11">fire MARKET @ mark</text>
+      <text x="800" y="180" fill="#9aabc0" font-size="11">executor · Kelly sizing</text>
+      <text x="800" y="205" fill="#9aabc0" font-size="11">risk_engine · kill · liq</text>
+      <text x="800" y="230" fill="#9aabc0" font-size="11">broker paper / testnet</text>
+      <text x="800" y="255" fill="#9aabc0" font-size="11">manage 5s · learn</text>
+      <text x="925" y="295" text-anchor="middle" fill="#e66464" font-size="11">mainnet 주문 차단</text>
+      <text x="925" y="320" text-anchor="middle" fill="#6b7a8d" font-size="10">우회 경로 없음</text>
+    </svg>
+  </div>
+
+  <!-- strategy cards -->
+  <div class="card" style="margin-top:14px">
+    <h2>전략 목록 (레지스트리 · 시각 카드)</h2>
+    <p style="color:var(--sub);font-size:12.5px;margin:0 0 8px">색 = trade_style. dim = DISABLED. 엔진 이름은 전략이 의견을 내는 도구.</p>
+    <div class="sgroup"><div class="sgt">A 추세·눌림 <span>(6)</span></div><div class="scards"><div class="scard" data-style="swing" title="전략A2 — CVD-가격 다이버전스 추세지속 스윙"><div class="sid">A2_cvd_divergence_swing</div><div class="ssty" style="color:#a98af6">swing</div><div class="seng">CVDDivergence</div></div><div class="scard" data-style="swing" title="전략A3 — 엘리엇 3파 추세 스윙"><div class="sid">A3_elliott_wave3_swing</div><div class="ssty" style="color:#a98af6">swing</div><div class="seng">ElliottWave</div></div><div class="scard" data-style="swing" title="전략A4 — 4H/1H 정렬 다중TF 컨플루언스 스윙"><div class="sid">A4_mtf_confluence_swing</div><div class="ssty" style="color:#a98af6">swing</div><div class="seng">MTFConfluenceSwing</div></div><div class="scard" data-style="day" title="전략A5 — 15m HTF 정렬 눌림목 데이"><div class="sid">A5_htf_day_pullback</div><div class="ssty" style="color:#5aa7e8">day</div><div class="seng">Day15m</div></div><div class="scard" data-style="swing" title="전략A6 — 하락 이탈 숏(1h 하락추세 + 15m 데드캣)"><div class="sid">A6_breakdown_short_swing</div><div class="ssty" style="color:#a98af6">swing</div><div class="seng">Breakdown</div></div><div class="scard" data-style="swing" title="전략A — 순국면 눌림목 스윙"><div class="sid">A_pullback_swing</div><div class="ssty" style="color:#a98af6">swing</div><div class="seng">FibonacciPullback, SupportDipLong, TrendPullback, VWAPReclaim</div></div></div></div><div class="sgroup"><div class="sgt">B 돌파 <span>(8)</span></div><div class="scards"><div class="scard" data-style="scalp" title="전략BM1 — MACD/Stoch/거래량 모멘텀 버스트 스캘프"><div class="sid">BM1_momentum_burst_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">MomentumBurst</div></div><div class="scard" data-style="scalp" title="전략BM2 — 변동성 수축→확장 돌파 스캘프"><div class="sid">BM2_vol_contraction_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">VolatilityContraction</div></div><div class="scard" data-style="day" title="전략BM3 — 5분 Supertrend 추세전환 데이"><div class="sid">BM3_day5m_transition_day</div><div class="ssty" style="color:#5aa7e8">day</div><div class="seng">Day5m</div></div><div class="scard" data-style="scalp" title="전략BM4 — 중립 펀딩 + OI 확장 돌파 스캘프"><div class="sid">BM4_funding_flow_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">FundingFlow</div></div><div class="scard" data-style="scalp" title="전략BM5 — 군중 쏠림 + 스퀴즈 돌파 스캘프"><div class="sid">BM5_crowded_squeeze_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">CrowdedSqueeze</div></div><div class="scard" data-style="scalp" title="전략BM6 — 유동성 갭 회귀/돌파 스캘프"><div class="sid">BM6_liquidity_gap_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">LiquidityGap</div></div><div class="scard" data-style="scalp" title="전략BM7 — 1분 EMA/Stoch + ALMA 모멘텀 스캘프"><div class="sid">BM7_1m_momentum_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">Scalp1m, Scalp1mAlma</div></div><div class="scard" data-style="day" title="전략B — 추세초입 breakout-retest 데이"><div class="sid">B_breakout_day</div><div class="ssty" style="color:#5aa7e8">day</div><div class="seng">AscendingTriangle, BullFlag, CupAndHandle, DonchianVolumeBreakout…</div></div></div></div><div class="sgroup"><div class="sgt">S 스윕 <span>(3)</span></div><div class="scards"><div class="scard" data-style="day" title="전략SW1 — AlBrooks 2차 진입(손절 후 재진입)"><div class="sid">SW1_albrooks_2nd_entry_day</div><div class="ssty" style="color:#5aa7e8">day</div><div class="seng">AlBrooks2ndEntry</div></div><div class="scard" data-style="scalp" title="전략S(스캘프) — 청산 스윕 반등"><div class="sid">S_sweep_reversal_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">LiquidationRecover, Tier1LiquidationReentry</div></div><div class="scard" data-style="swing" title="전략S(스윙) — 구조적 스윕/거짓돌파 반전"><div class="sid">S_sweep_reversal_swing</div><div class="ssty" style="color:#a98af6">swing</div><div class="seng">HTFSwingFailure, WyckoffSpring, WyckoffUTAD</div></div></div></div><div class="sgroup"><div class="sgt">R 레인지 <span>(9)</span></div><div class="scards"><div class="scard" data-style="scalp" title="전략RF1 — Keltner/VWAP 밴드 평균회귀 fade 스캘프"><div class="sid">RF1_band_fade_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">KeltnerRSI, VWAPBandReversion</div></div><div class="scard" data-style="scalp" title="전략RF2 — 베이시스/현물-선물 CVD 괴리 fade 스캘프"><div class="sid">RF2_basis_cvd_fade_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">BasisExtremeFade, SpotPerpCVD</div></div><div class="scard" data-style="scalp" title="전략RF3 — 군중·스마트머니 괴리 fade 스캘프"><div class="sid">RF3_crowd_fade_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">CrowdFade</div></div><div class="scard" data-style="scalp" title="전략RF4 — 극단 펀딩 역추세 fade 스캘프"><div class="sid">RF4_funding_fade_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">FundingContrarian</div></div><div class="scard" data-style="scalp" title="전략RF5 — Tier1 마이크로구조(펀딩 클리프·OBI) 극단 fade 스캘프"><div class="sid">RF5_micro_fade_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">Tier1FundingCliff, Tier1OBIExtreme</div></div><div class="scard" data-style="scalp" title="전략RF6 — 롱숏비율 극단 + 펀딩 flat 포켓 fade 스캘프"><div class="sid">RF6_lsr_flat_funding_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">LongShortRatioFlatFunding</div></div><div class="scard" data-style="scalp" title="전략R_gex — 딜러 GEX 만기 반전 fade(scout 측정)"><div class="sid">R_gex_reversal_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">GEXReversal</div></div><div class="scard" data-style="scalp" title="전략R_range — 레인지 fade family 복합 번들(scalp)"><div class="sid">R_range_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">RangeBundle</div></div><div class="scard" data-style="scalp" title="전략R — 탐사(무소속 신호 흡수, R-fire)"><div class="sid">R_research</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">—</div></div></div></div><div class="sgroup"><div class="sgt">BM 모멘텀/스캘프 <span>(7)</span></div><div class="scards"><div class="scard" data-style="scalp" title="전략BM1 — MACD/Stoch/거래량 모멘텀 버스트 스캘프"><div class="sid">BM1_momentum_burst_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">MomentumBurst</div></div><div class="scard" data-style="scalp" title="전략BM2 — 변동성 수축→확장 돌파 스캘프"><div class="sid">BM2_vol_contraction_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">VolatilityContraction</div></div><div class="scard" data-style="day" title="전략BM3 — 5분 Supertrend 추세전환 데이"><div class="sid">BM3_day5m_transition_day</div><div class="ssty" style="color:#5aa7e8">day</div><div class="seng">Day5m</div></div><div class="scard" data-style="scalp" title="전략BM4 — 중립 펀딩 + OI 확장 돌파 스캘프"><div class="sid">BM4_funding_flow_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">FundingFlow</div></div><div class="scard" data-style="scalp" title="전략BM5 — 군중 쏠림 + 스퀴즈 돌파 스캘프"><div class="sid">BM5_crowded_squeeze_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">CrowdedSqueeze</div></div><div class="scard" data-style="scalp" title="전략BM6 — 유동성 갭 회귀/돌파 스캘프"><div class="sid">BM6_liquidity_gap_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">LiquidityGap</div></div><div class="scard" data-style="scalp" title="전략BM7 — 1분 EMA/Stoch + ALMA 모멘텀 스캘프"><div class="sid">BM7_1m_momentum_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">Scalp1m, Scalp1mAlma</div></div></div></div><div class="sgroup"><div class="sgt">C 반전·지속 <span>(2)</span></div><div class="scards"><div class="scard" data-style="swing" title="전략C1 — 천장 반전 차트패턴 스윙(더블탑·H&S·라이징웨지)"><div class="sid">C1_topping_reversal_swing</div><div class="ssty" style="color:#a98af6">swing</div><div class="seng">DoubleTop, HeadAndShoulders, RisingWedge</div></div><div class="scard" data-style="swing" title="전략C2 — 하락 지속 차트패턴 스윙(디센딩 트라이앵글·베어 플래그)"><div class="sid">C2_bear_continuation_swing</div><div class="ssty" style="color:#a98af6">swing</div><div class="seng">BearFlag, DescendingTriangle</div></div></div></div><div class="sgroup"><div class="sgt">L/RF 레벨·페이드 <span>(10)</span></div><div class="scards"><div class="scard" data-style="day" title="전략L1 — FVG(공정가치갭) reclaim 데이"><div class="sid">L1_fvg_reclaim_day</div><div class="ssty" style="color:#5aa7e8">day</div><div class="seng">FVGSignal</div></div><div class="scard" data-style="scalp" title="전략L2 — 미터치 POC 자석 회귀 스캘프"><div class="sid">L2_naked_poc_magnet_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">NakedPOCRevisit</div></div><div class="scard" data-style="day" title="전략L3 — 빗각 추세선 터치 반등 데이"><div class="sid">L3_trendline_bounce_day</div><div class="ssty" style="color:#5aa7e8">day</div><div class="seng">TrendlineBounce</div></div><div class="scard" data-style="scalp" title="전략L4 — 3분 BB/RSI 평균회귀 스캘프"><div class="sid">L4_scalp3m_mr_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">Scalp3m</div></div><div class="scard" data-style="scalp" title="전략RF1 — Keltner/VWAP 밴드 평균회귀 fade 스캘프"><div class="sid">RF1_band_fade_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">KeltnerRSI, VWAPBandReversion</div></div><div class="scard" data-style="scalp" title="전략RF2 — 베이시스/현물-선물 CVD 괴리 fade 스캘프"><div class="sid">RF2_basis_cvd_fade_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">BasisExtremeFade, SpotPerpCVD</div></div><div class="scard" data-style="scalp" title="전략RF3 — 군중·스마트머니 괴리 fade 스캘프"><div class="sid">RF3_crowd_fade_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">CrowdFade</div></div><div class="scard" data-style="scalp" title="전략RF4 — 극단 펀딩 역추세 fade 스캘프"><div class="sid">RF4_funding_fade_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">FundingContrarian</div></div><div class="scard" data-style="scalp" title="전략RF5 — Tier1 마이크로구조(펀딩 클리프·OBI) 극단 fade 스캘프"><div class="sid">RF5_micro_fade_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">Tier1FundingCliff, Tier1OBIExtreme</div></div><div class="scard" data-style="scalp" title="전략RF6 — 롱숏비율 극단 + 펀딩 flat 포켓 fade 스캘프"><div class="sid">RF6_lsr_flat_funding_scalp</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">LongShortRatioFlatFunding</div></div></div></div><div class="sgroup"><div class="sgt">Z/기타 <span>(1)</span></div><div class="scards"><div class="scard dim" data-style="scalp" title="전략Z — counter-extreme fade (정비중: paper −12R, 국면조건 결합 업그레"><div class="sid">Z_counter_extreme_fade</div><div class="ssty" style="color:#e58c4f">scalp</div><div class="seng">FearGreedExtreme, LongShortRatioExtreme, MaxPainPin</div></div></div></div>
+  </div>
+
+  <!-- cases -->
+  <div class="card" style="margin-top:14px">
+    <h2>시나리오 케이스 매트릭스</h2>
+    <table>
+      <thead><tr><th>케이스</th><th>시장 의미</th><th>enter / SL / TP</th><th>leg</th><th>observe_family</th></tr></thead>
+      <tbody>
+        <tr><td><strong>MR deep</strong> <span class="tag deep">deep</span></td><td>지지 눌림 매수·저항 반등 숏. 더 깊은 구조가 진짜 무효화.</td><td>enter1=zone · SL=deep floor±noise×ATR · TP=다음 구조</td><td>scale_in</td><td class="mono">mr</td></tr>
+        <tr><td><strong>Sweep</strong> <span class="tag tight">tight</span></td><td>스톱 쓸고 회복. 스윕 레벨 깨지면 가설 종료.</td><td>enter retest · SL=존 직전 · TP=구조</td><td>single</td><td class="mono">sweep</td></tr>
+        <tr><td><strong>Level retest</strong> <span class="tag tight">tight</span></td><td>돌파/붕괴 후 레벨 확인 진입.</td><td>broken level 재방문 · SL=레벨 안쪽</td><td>single</td><td class="mono">level_retest</td></tr>
+        <tr><td><strong>Breakout stop</strong> <span class="tag skip">OFF</span></td><td>돌파 즉시 stop-entry (확증 전 −EV 이력).</td><td>res.hi stop · measured TP</td><td>single</td><td class="mono">breakout_stop</td></tr>
+        <tr><td><strong>Reject</strong></td><td>자리 없음·EV−·리스크 과다 등 → 안 탐</td><td colspan="2">큐 미적재</td><td class="mono">block_reason</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="card" style="margin-top:14px">
+    <h2>TP/SL 산정 요약 (프로 계약)</h2>
+    <div class="formula">structural_sl = 구조_무효화_좌표  ±  noise_buf×ATR_of_zone_TF
+noise_buf = scenario_sl_buffer_atr()   // default 0.25, style 배수 없음
+style 폭 = sr_tfs (swing이 4h/1d 존을 써서 자연히 멀어짐)
+too_wide → max_risk_pct[style] 로 셋업 스킵 (SL 조임 안 함)
+계좌 한도 → Kelly 등 사이징이 1R=|entry−SL| 로 qty</div>
+  </div>
+
+  <div class="footer">
+    갱신 2026-07-14 · flow_V2 최상위 · B1–B5 · 단계 클릭 + 전략 SVG +
+    <b>라이브 큐/포지션/퍼널 오버레이</b> (export_pipeline_overlay.py).
+    아키텍처 사본: docs/architecture/trading_pipeline_diagram.html
+  </div>
+</div>
+<script>
+
+const STAGES = [
+{
+ id:'01', t:'Observe 시장', s:'매크로·레짐·뉴스', st:'ok', stLabel:'강',
+ title:'01 · 시장 관측 (Observe Market)',
+ body: `
+<section class="sec">
+  <h3>이 단계가 답하는 질문</h3>
+  <p>지금 <b>시장 전체</b>의 분위기·위험·이벤트는 무엇인가? 방향(롱/숏)을 강제하지 않고, 이후 전략·사이징에 쓰는 <b>소프트 prior</b>를 만든다.</p>
+</section>
+<section class="sec">
+  <h3>시장에서 어떻게 보이는가</h3>
+  <p>전문 트레이더가 아침에 보는 것과 같다: 미증시·달러·변동성, FOMC/CPI 같은 일정, 공포/탐욕·헤드라인. “오늘은 추세가 살아 있나 / 이벤트 창인가 / 위험 자산 회피인가”를 읽고, 개별 코인 차트 전에 <b>판의 온도</b>를 잡는다.</p>
+</section>
+<section class="sec">
+  <h3>알고리즘·원리</h3>
+  <ul>
+    <li><b>매크로 바이어스</b>: NDX/SPX/VIX/DXY 등 → daily bias 점수·verdict (LONG_FAVORED / SHORT / NEUTRAL / STAND_DOWN 류)</li>
+    <li><b>레짐·trend_phase</b>: 추세/횡보/변동성·초입·끝물 등 라벨 (방향 hard-veto 금지 도리 — 품질·사이즈 soft)</li>
+    <li><b>뉴스/이벤트</b>: 고임팩트 창에서 축소·관측 (진입 하드 게이트가 아닌 경우 다수)</li>
+  </ul>
+  <div class="formula">LiveMarketDataClient / us_market / event_calendar / news_feed
+→ regime · daily_bias · trend_phase 캐시 (TTL)</div>
+</section>
+<section class="sec">
+  <h3>주요 파일</h3>
+  <ul class="files">
+    <li><code>trade/observe/scanner/market_data.py</code> — 스냅샷 통합</li>
+    <li><code>trade/observe/scanner/us_market_client.py</code> — 미장 지수</li>
+    <li><code>trade/observe/scanner/event_calendar_client.py</code> — FOMC 등</li>
+    <li><code>trade/observe/scanner/news_feed.py</code> · <code>news_classifier.py</code></li>
+    <li><code>trade/observe/analysis/daily_bias_report.py</code></li>
+    <li><code>trade/observe/analysis/</code> regime · trend_phase · session_risk</li>
+  </ul>
+</section>
+<section class="sec gap">
+  <h3>한계·갭</h3>
+  <p>관측 품질≠엣지. regime SSOT 단일화 잔여. 뉴스 point-in-time 백테 가드는 후속.</p>
+</section>`
+},
+{
+ id:'02', t:'Observe 심볼', s:'심볼 스냅샷·RS', st:'ok', stLabel:'강',
+ title:'02 · 심볼 관측 (per-symbol)',
+ body: `
+<section class="sec">
+  <h3>이 단계가 답하는 질문</h3>
+  <p><b>이 심볼</b>의 가격·멀티TF 캔들·펀딩·OI·상대강도는 지금 어떤가? 엔진이 먹을 원재료(MarketSnapshot)를 만든다.</p>
+</section>
+<section class="sec">
+  <h3>시장 해석</h3>
+  <p>BTC만 보지 않고 ETH/SOL 등 유니버스를 돌며 “누가 센지(RS)”, “펀딩이 극단인지”, “어느 TF 구조가 깨끗한지”를 본다. 집중 관찰의 이상형은 상위 기회에 깊이를 더 주는 것이나, 현재는 <b>전 심볼 동등 스캔 + RS 메타 주입</b>에 가깝다.</p>
+</section>
+<section class="sec">
+  <h3>알고리즘</h3>
+  <ul>
+    <li>REST 주기 스캔(~30s) + WS kline 최신가</li>
+    <li>candles 15m/1h/4h/1d (저TF 포함 엔진별)</li>
+    <li><code>relative_strength</code> / sector_strength 횡단 순위</li>
+    <li><code>preset_per_symbol</code> 있으면 심볼별 엔진 프리셋</li>
+  </ul>
+  <div class="formula">scanner.scan(symbols) → MarketSnapshot[]
+→ trend_phase inject → RS inject → per-symbol engine loop</div>
+</section>
+<section class="sec">
+  <h3>주요 파일</h3>
+  <ul class="files">
+    <li><code>bot_app/scan.py</code> · <code>bot_app/loops.py</code></li>
+    <li><code>trade/observe/scanner/binance_live_client.py</code> · <code>binance_ws_client.py</code></li>
+    <li><code>trade/observe/analysis/relative_strength.py</code></li>
+    <li><code>config/settings.py</code> symbols · PRESET_PER_SYMBOL</li>
+  </ul>
+</section>
+<section class="sec gap">
+  <h3>한계</h3>
+  <p>rate governor·심볼 확장 시 병목. “상위 N만 깊게” 집중도는 Phase F 잔여.</p>
+</section>`
+},
+{
+ id:'03', t:'Levels', s:'지지·저항 존', st:'ok', stLabel:'강',
+ title:'03 · Levels (지지·저항 좌표 SSOT)',
+ body: `
+<section class="sec">
+  <h3>이 단계가 답하는 질문</h3>
+  <p>지금 가격 기준으로 <b>어디가 지지·저항 존</b>인가? 시나리오 공장의 enter/SL/TP 앵커가 된다.</p>
+</section>
+<section class="sec">
+  <h3>시장 해석</h3>
+  <p>트레이더가 차트에 수평대·스윙고저·거래량 노드를 긋는 것과 같다. “이 구간을 깨면 틀렸다 / 여기까지 오면 관심” 같은 <b>구조 좌표</b>다. 임의 % 손절 선을 긋기 전에 구조부터 잡는다(프로 SL 철학과 정합).</p>
+</section>
+<section class="sec">
+  <h3>알고리즘</h3>
+  <ul>
+    <li>소스: swing · volume profile · fib 등 <b>기존 생산자 ingest</b> (레벨 수식 재발명 금지)</li>
+    <li>TF별 ATR tol · band merge · center 단일 라우팅</li>
+    <li>style → sr_tfs: scalp 1m/5m/15m · day 15m/1h · swing 4h/1d/1w</li>
+    <li>squeeze: 지지hi~저항lo 갭이 fee floor 이하면 무공간 탈락</li>
+  </ul>
+  <div class="formula">build_sr_map(snapshot, tfs)
+→ select_style_sr → nearest_support / nearest_resistance
+gap ≤ fee_floor → None (no trade geometry)</div>
+</section>
+<section class="sec">
+  <h3>주요 파일</h3>
+  <ul class="files">
+    <li><code>trade/levels/api.py</code> · <code>model.py</code></li>
+    <li><code>trade/levels/sources/swing.py</code> · <code>volume_profile.py</code> · <code>fib.py</code></li>
+    <li><code>trade/entry/trade_style_policy.py</code> StyleSpec.sr_tfs</li>
+  </ul>
+</section>`
+},
+{
+ id:'04', t:'Strategy', s:'의견 번들·발화', st:'gap', stLabel:'부분',
+ title:'04 · 전략 층 (StrategyOpinion / StrategySpec)',
+ body: `
+<section class="sec">
+  <h3>이 단계가 답하는 질문</h3>
+  <p><b>어떤 가설(의견)이 지금 유효한가?</b> 전략은 주문을 내지 않고, 엔진 묶음+국면+스타일 의견만 낸다.</p>
+</section>
+<section class="sec">
+  <h3>시장 해석</h3>
+  <p>책상 위에 “눌림목 스윙 팀 / 돌파 데이 팀 / 스윕 팀”이 있는 것과 같다. 각자 자기 셋업만 보고 손을 든다. 최종 주문 설계는 시나리오 공장 한 곳이 맡는다 → <b>전략마다 SL 공식 복제 금지</b>.</p>
+</section>
+<section class="sec">
+  <h3>알고리즘</h3>
+  <ul>
+    <li>엔진 evaluate → 심볼당 후보 점수 · chosen max</li>
+    <li><code>resolve_signal_owner</code> → strategy_id + fire_mode E/R/S</li>
+    <li>regime_condition 불충족 시 R(scout) 강등 가능</li>
+    <li>E=정상 · R=탐사 0.25× · S=K-of-N 합성(진행)</li>
+  </ul>
+  <div class="formula">engines → chosen signal
+→ resolve_signal_owner(regime_ctx)
+→ strategy_id, fire_mode → carry → maybe_enqueue</div>
+</section>
+<section class="sec">
+  <h3>주요 파일</h3>
+  <ul class="files">
+    <li><code>trade/strategy/strategies.py</code> — StrategySpec 레지스트리 (~33)</li>
+    <li><code>trade/strategy/engines/*</code> — 개별 신호 엔진</li>
+    <li><code>trade/strategy/engine_profile.py</code> — build_entry_decision · owner 태깅</li>
+    <li><code>config/strategies</code> 관련 프리셋</li>
+  </ul>
+</section>
+<section class="sec gap">
+  <h3>한계</h3>
+  <p>manage_policy 소비 약함 · S-fire 미완 · 알파 성적은 Stage-2. 아래 SVG에서 전략→시나리오 흐름 확인.</p>
+</section>`
+},
+{
+ id:'05', t:'Scenario', s:'도면 TP/SL/leg', st:'gap', stLabel:'본진',
+ title:'05 · 시나리오 공장 (주문 설계도)',
+ body: `
+<section class="sec">
+  <h3>이 단계가 답하는 질문</h3>
+  <p>이 의견을 <b>어디를 어떻게</b> 사고팔 설계도로 바꿀까? enter / SL / TP / 2차 레그 / 거절 사유.</p>
+</section>
+<section class="sec">
+  <h3>시장 해석 (프로)</h3>
+  <ul>
+    <li><b>MR 눌림</b>: 지지 와서 산다. 더 깊은 지지 깨지면 가설 붕괴. 2차 평단(scale_in) 가능.</li>
+    <li><b>스윕</b>: 스톱 쓸고 회복. 스윕 저점 깨지면 끝. 평단 안 함(single).</li>
+    <li><b>돌파 재테스트</b>: 깬 레벨을 지지로 확인. 레벨 안쪽 무효. single.</li>
+    <li>너무 타이트/너무 멀면 <b>안 탐</b> (min_sl / max_risk%). 계좌 한도는 사이징.</li>
+  </ul>
+</section>
+<section class="sec">
+  <h3>알고리즘 (B1~B5)</h3>
+  <div class="formula">
+1) resolve_scenario_trade_style (silent scalp 금지)
+2) route scenario_type by engine
+3) sweep → _build_sweep_reclaim | else sl_mode(tight|deep)
+4) SL = invalidation ± noise_buf×ATR
+5) gates: born_pct, min_sl, sl_too_wide, room, EV
+6) leg_policy: tight→single / deep+enter2→scale_in
+7) observe_family: sweep|mr|level_retest|…
+  </div>
+</section>
+<section class="sec">
+  <h3>주요 파일</h3>
+  <ul class="files">
+    <li><code>trade/strategy/scenario/zone_scenario.py</code></li>
+    <li><code>trade/strategy/scenario/policy.py</code> — style/SL/leg/캘리브</li>
+    <li><code>trade/strategy/scenario/types.py</code> · <code>queue.py</code> · <code>fire.py</code> · <code>pipeline.py</code></li>
+    <li>캘리브 슬롯: <code>data/learning/scenario_calibration.example.json</code></li>
+  </ul>
+</section>
+<section class="sec gap">
+  <h3>한계</h3>
+  <p>다수 케이스가 아직 MR 축. breakout stop-entry default OFF. 확증 스테이지(C) 일반화 미완.</p>
+</section>`
+},
+{
+ id:'06', t:'Reactive', s:'WS 급변', st:'gap', stLabel:'부분',
+ title:'06 · Reactive (WS fast-path)',
+ body: `
+<section class="sec">
+  <h3>질문·시장</h3>
+  <p>급변 구간에서 REST 30초만 기다리면 늦다. WS로 캔들/가격을 받아 <b>같은 결정 파이프에 enqueue-only</b>로 합류한다. 즉시 발주 우회 경로는 없다(안전).</p>
+</section>
+<section class="sec">
+  <h3>알고리즘</h3>
+  <div class="formula">WS kline event → build_entry_decision 동일 합류
+→ maybe_enqueue only (no direct order)</div>
+</section>
+<section class="sec">
+  <h3>파일</h3>
+  <ul class="files">
+    <li><code>bot_app/loops.py</code> ws-kline-consumer</li>
+    <li><code>trade/observe/scanner/binance_ws_client.py</code></li>
+  </ul>
+</section>
+<section class="sec gap"><h3>한계</h3><p>정식화 슬라이스 잔여 · 첫 스캔 전 snapshot 공백.</p></section>`
+},
+{
+ id:'07', t:'Entry', s:'fire→사이징', st:'ok', stLabel:'강',
+ title:'07 · Entry (발주 조립)',
+ body: `
+<section class="sec">
+  <h3>시장 해석</h3>
+  <p>시나리오 대기 중 가격이 enter1(존)에 도달하면 “끝물 추격”이 아니라 <b>계획한 자리 도달</b>로 보고 MARKET(또는 설계된 방식) 진입 신호를 만든다. 수량·레버는 게이트와 Kelly가 담당.</p>
+</section>
+<section class="sec">
+  <h3>알고리즘</h3>
+  <div class="formula">queue: mark touches enter1 → fire_fn
+build_scenario_signal(rec, leg, mark)
+  SL/TP = scenario 좌표, engine_name=ZoneScenario
+→ executor.execute_signal
+  thesis EV 재검 · grade · Kelly size · OrderRequest</div>
+</section>
+<section class="sec">
+  <h3>파일</h3>
+  <ul class="files">
+    <li><code>trade/strategy/scenario/fire.py</code></li>
+    <li><code>trade/entry/executor.py</code> · <code>kelly_sizing.py</code> · <code>grade.py</code> · <code>thesis_builder.py</code></li>
+  </ul>
+</section>`
+},
+{
+ id:'08', t:'Risk', s:'킬·한도·청산', st:'ok', stLabel:'강',
+ title:'08 · RiskGate',
+ body: `
+<section class="sec">
+  <h3>시장·원리</h3>
+  <p>좋은 시나리오여도 계좌·상관·청산가 위험이면 막는다. 트레이더의 “오늘은 그만 / 이미 同类 포지션 있음 / 청산 너무 가까움”에 해당.</p>
+</section>
+<section class="sec">
+  <h3>알고리즘</h3>
+  <ul>
+    <li>kill_switch fail-CLOSED · 심볼 allowlist</li>
+    <li>daily loss · concurrent · correlation binary</li>
+    <li>liquidation buffer vs SL 거리</li>
+    <li>mainnet 주문 endpoint → RuntimeError</li>
+  </ul>
+</section>
+<section class="sec">
+  <h3>파일</h3>
+  <ul class="files">
+    <li><code>trade/risk/risk_engine.py</code> · <code>kill_switch.py</code></li>
+    <li><code>trade/risk/liquidation_gate.py</code> · correlation/duplicate guard</li>
+    <li><code>trade/execute/risk_submit.py</code></li>
+  </ul>
+</section>`
+},
+{
+ id:'09', t:'Manage', s:'5s 포지션 관리', st:'gap', stLabel:'부분',
+ title:'09 · Position Manage',
+ body: `
+<section class="sec">
+  <h3>시장 해석</h3>
+  <p>진입 후: 본절 이동, 트레일, 시간 컷, 부분 익절, 불타기, 테제 붕괴 청산. LLM 제안은 있어도 <b>결정론 클램프·리스크가 최종</b>.</p>
+</section>
+<section class="sec">
+  <h3>알고리즘</h3>
+  <div class="formula">5s check_and_act
+MAX_LOSS_R → kill exit → thesis invalidation
+→ BE / trail / giveback / time-stop / partial / pyramid
+→ LLM ActionExecutor (optional, guarded)</div>
+  <p>lifecycle: SEED → PROOF → TREND_ALIVE → EXHAUSTION. conviction_delta가 일부 레버 조절.</p>
+</section>
+<section class="sec">
+  <h3>파일</h3>
+  <ul class="files">
+    <li><code>trade/manage/position_monitor.py</code></li>
+    <li><code>lifecycle_state.py</code> · <code>manage_conviction.py</code> · chandelier · pre_tp_* · pyramiding · adaptive_time_stop</li>
+  </ul>
+</section>
+<section class="sec gap"><h3>한계</h3><p>21결정 전부 동적 아님. 시나리오 도면 상속 강화(E) 여지.</p></section>`
+},
+{
+ id:'10', t:'Learn', s:'로그·rollup', st:'gap', stLabel:'부분',
+ title:'10 · Learn / 복기 재료',
+ body: `
+<section class="sec">
+  <h3>원리</h3>
+  <p>체결·청산을 net-R로 재구성하고 엔진/전략/observe_family별로 집계. paper venue 고정으로 testnet 가짜 SL 학습 오염 차단. weapon_weights 등은 표본 충분 시 소비.</p>
+</section>
+<section class="sec">
+  <h3>B5 관측 축</h3>
+  <p><code>observe_family</code>: sweep / mr / level_retest / … 로 성과 분리 가능 (저널·큐 기록).</p>
+</section>
+<section class="sec">
+  <h3>파일</h3>
+  <ul class="files">
+    <li><code>trade/learn/position_reconstructor.py</code> · <code>data_rollup.py</code></li>
+    <li><code>trade/learn/trade_logger.py</code> · attribution · weapon_weights</li>
+    <li><code>data/ledger/trade_log.json</code> · scenario_transitions journal</li>
+  </ul>
+</section>
+<section class="sec gap"><h3>한계</h3><p>자동 일일 복기 산출 약함. weights 실효 제한적.</p></section>`
+}
+];
+
+const spine=document.getElementById('spine');
+STAGES.forEach((s,i)=>{
+  if(i){const a=document.createElement('div');a.className='arr';a.textContent='→';spine.appendChild(a);}
+  const el=document.createElement('div');
+  el.className='step';el.innerHTML=`<div class="n">${s.id}</div><div class="t">${s.t}</div><div class="s">${s.s}</div><div class="st"><span class="${s.st}">${s.stLabel}</span></div>`;
+  el.onclick=()=>select(i);
+  spine.appendChild(el);
+});
+function select(i){
+  document.querySelectorAll('.step').forEach((e,j)=>{e.classList.toggle('active',j===i);e.classList.toggle('pulse',j===i);});
+  const s=STAGES[i];
+  document.getElementById('d-title').textContent=s.title;
+  document.getElementById('d-body').innerHTML=s.body;
+}
+select(4);
+const STRATS = [{"id": "A2_cvd_divergence_swing", "style": "swing", "active": true, "engines": ["CVDDivergence"], "label": "전략A2 — CVD-가격 다이버전스 추세지속 스윙"}, {"id": "A3_elliott_wave3_swing", "style": "swing", "active": true, "engines": ["ElliottWave"], "label": "전략A3 — 엘리엇 3파 추세 스윙"}, {"id": "A4_mtf_confluence_swing", "style": "swing", "active": true, "engines": ["MTFConfluenceSwing"], "label": "전략A4 — 4H/1H 정렬 다중TF 컨플루언스 스윙"}, {"id": "A5_htf_day_pullback", "style": "day", "active": true, "engines": ["Day15m"], "label": "전략A5 — 15m HTF 정렬 눌림목 데이"}, {"id": "A6_breakdown_short_swing", "style": "swing", "active": true, "engines": ["Breakdown"], "label": "전략A6 — 하락 이탈 숏(1h 하락추세 + 15m 데드캣)"}, {"id": "A_pullback_swing", "style": "swing", "active": true, "engines": ["FibonacciPullback", "SupportDipLong", "TrendPullback", "VWAPReclaim"], "label": "전략A — 순국면 눌림목 스윙"}, {"id": "BM1_momentum_burst_scalp", "style": "scalp", "active": true, "engines": ["MomentumBurst"], "label": "전략BM1 — MACD/Stoch/거래량 모멘텀 버스트 스캘프"}, {"id": "BM2_vol_contraction_scalp", "style": "scalp", "active": true, "engines": ["VolatilityContraction"], "label": "전략BM2 — 변동성 수축→확장 돌파 스캘프"}, {"id": "BM3_day5m_transition_day", "style": "day", "active": true, "engines": ["Day5m"], "label": "전략BM3 — 5분 Supertrend 추세전환 데이"}, {"id": "BM4_funding_flow_scalp", "style": "scalp", "active": true, "engines": ["FundingFlow"], "label": "전략BM4 — 중립 펀딩 + OI 확장 돌파 스캘프"}, {"id": "BM5_crowded_squeeze_scalp", "style": "scalp", "active": true, "engines": ["CrowdedSqueeze"], "label": "전략BM5 — 군중 쏠림 + 스퀴즈 돌파 스캘프"}, {"id": "BM6_liquidity_gap_scalp", "style": "scalp", "active": true, "engines": ["LiquidityGap"], "label": "전략BM6 — 유동성 갭 회귀/돌파 스캘프"}, {"id": "BM7_1m_momentum_scalp", "style": "scalp", "active": true, "engines": ["Scalp1m", "Scalp1mAlma"], "label": "전략BM7 — 1분 EMA/Stoch + ALMA 모멘텀 스캘프"}, {"id": "B_breakout_day", "style": "day", "active": true, "engines": ["AscendingTriangle", "BullFlag", "CupAndHandle", "DonchianVolumeBreakout", "DoubleBottom", "FallingWedge", "InverseHeadAndShoulders", "RangeBreakout", "SessionRangeBreakout", "SymmetricalTriangle"], "label": "전략B — 추세초입 breakout-retest 데이"}, {"id": "C1_topping_reversal_swing", "style": "swing", "active": true, "engines": ["DoubleTop", "HeadAndShoulders", "RisingWedge"], "label": "전략C1 — 천장 반전 차트패턴 스윙(더블탑·H&S·라이징웨지)"}, {"id": "C2_bear_continuation_swing", "style": "swing", "active": true, "engines": ["BearFlag", "DescendingTriangle"], "label": "전략C2 — 하락 지속 차트패턴 스윙(디센딩 트라이앵글·베어 플래그)"}, {"id": "L1_fvg_reclaim_day", "style": "day", "active": true, "engines": ["FVGSignal"], "label": "전략L1 — FVG(공정가치갭) reclaim 데이"}, {"id": "L2_naked_poc_magnet_scalp", "style": "scalp", "active": true, "engines": ["NakedPOCRevisit"], "label": "전략L2 — 미터치 POC 자석 회귀 스캘프"}, {"id": "L3_trendline_bounce_day", "style": "day", "active": true, "engines": ["TrendlineBounce"], "label": "전략L3 — 빗각 추세선 터치 반등 데이"}, {"id": "L4_scalp3m_mr_scalp", "style": "scalp", "active": true, "engines": ["Scalp3m"], "label": "전략L4 — 3분 BB/RSI 평균회귀 스캘프"}, {"id": "RF1_band_fade_scalp", "style": "scalp", "active": true, "engines": ["KeltnerRSI", "VWAPBandReversion"], "label": "전략RF1 — Keltner/VWAP 밴드 평균회귀 fade 스캘프"}, {"id": "RF2_basis_cvd_fade_scalp", "style": "scalp", "active": true, "engines": ["BasisExtremeFade", "SpotPerpCVD"], "label": "전략RF2 — 베이시스/현물-선물 CVD 괴리 fade 스캘프"}, {"id": "RF3_crowd_fade_scalp", "style": "scalp", "active": true, "engines": ["CrowdFade"], "label": "전략RF3 — 군중·스마트머니 괴리 fade 스캘프"}, {"id": "RF4_funding_fade_scalp", "style": "scalp", "active": true, "engines": ["FundingContrarian"], "label": "전략RF4 — 극단 펀딩 역추세 fade 스캘프"}, {"id": "RF5_micro_fade_scalp", "style": "scalp", "active": true, "engines": ["Tier1FundingCliff", "Tier1OBIExtreme"], "label": "전략RF5 — Tier1 마이크로구조(펀딩 클리프·OBI) 극단 fade 스캘프"}, {"id": "RF6_lsr_flat_funding_scalp", "style": "scalp", "active": true, "engines": ["LongShortRatioFlatFunding"], "label": "전략RF6 — 롱숏비율 극단 + 펀딩 flat 포켓 fade 스캘프"}, {"id": "R_gex_reversal_scalp", "style": "scalp", "active": true, "engines": ["GEXReversal"], "label": "전략R_gex — 딜러 GEX 만기 반전 fade(scout 측정)"}, {"id": "R_range_scalp", "style": "scalp", "active": true, "engines": ["RangeBundle"], "label": "전략R_range — 레인지 fade family 복합 번들(scalp)"}, {"id": "R_research", "style": "scalp", "active": true, "engines": [], "label": "전략R — 탐사(무소속 신호 흡수, R-fire)"}, {"id": "SW1_albrooks_2nd_entry_day", "style": "day", "active": true, "engines": ["AlBrooks2ndEntry"], "label": "전략SW1 — AlBrooks 2차 진입(손절 후 재진입)"}, {"id": "S_sweep_reversal_scalp", "style": "scalp", "active": true, "engines": ["LiquidationRecover", "Tier1LiquidationReentry"], "label": "전략S(스캘프) — 청산 스윕 반등"}, {"id": "S_sweep_reversal_swing", "style": "swing", "active": true, "engines": ["HTFSwingFailure", "WyckoffSpring", "WyckoffUTAD"], "label": "전략S(스윙) — 구조적 스윕/거짓돌파 반전"}, {"id": "Z_counter_extreme_fade", "style": "scalp", "active": false, "engines": ["FearGreedExtreme", "LongShortRatioExtreme", "MaxPainPin"], "label": "전략Z — counter-extreme fade (정비중: paper −12R, 국면조건 결합 업그레"}];
+
+
+/* —— Live overlay —— */
+window.__LIVE_SNAPSHOT__ = null;
+/* __LIVE_SNAPSHOT_BEGIN__ */
+window.__LIVE_SNAPSHOT__ = {"generated_at": "2026-07-14T08:57:55.979379+00:00", "source": "scripts/viz/export_pipeline_overlay.py", "read_only": true, "paths": {"scenario_queue": "/Users/ljm/CRYPTO_PROJECT/data/state/scenario_queue.json", "position_state": "/Users/ljm/CRYPTO_PROJECT/data/state/position_state.json", "scenario_cooldown": "/Users/ljm/CRYPTO_PROJECT/data/state/scenario_cooldown.json", "pullback_queue": "/Users/ljm/CRYPTO_PROJECT/data/state/pullback_queue.json", "funnel_events": "/Users/ljm/CRYPTO_PROJECT/data/state/funnel_events.jsonl", "positions_paper": "/Users/ljm/CRYPTO_PROJECT/data/ledger/positions_paper.json"}, "counts": {"queue": 0, "positions": 0, "cooldown": 2, "pullback": 0, "funnel_tail": 4000}, "queue": [], "positions": [], "cooldown": {"ADAUSDT|short|swing|-456": "2026-07-13T16:31:10.976250+00:00", "ADAUSDT|long|swing|-462": "2026-07-13T17:11:41.557893+00:00"}, "pullback_queue": [], "paper": {"cash_balance": 4950.558201223078, "saved_at": "2026-07-14T00:23:46.304541+09:00", "resting_orders_n": 0, "filled_resting_n": 5, "open_positions_n": 0}, "funnel": {"n": 4000, "outcomes": [["block", 3996], ["pass", 4]], "gates": [["enqueue", 1989], ["scan.no_candidates", 1059], ["scan.shadow_exec_filter", 898], ["scan.mtf_no_confluence", 53], ["risk_gate", 1]], "reasons": [["no_target_zone", 1263], ["LongShortRatioExtreme", 898], ["min_sl_distance", 358], ["rr_poor", 214], ["room_insufficient", 149]], "symbols": [["XRPUSDT", 625], ["BNBUSDT", 610], ["DOGEUSDT", 592], ["BTCUSDT", 336], ["ETHUSDT", 312], ["AVAXUSDT", 305], ["ADAUSDT", 305], ["UNIUSDT", 305], ["NEARUSDT", 305], ["SOLUSDT", 305]], "recent": [{"ts": "2026-07-13T15:36:24.593471+00:00", "gate": "scan.no_candidates", "outcome": "block", "path": "scan", "symbol": "ETHUSDT"}, {"ts": "2026-07-13T15:36:24.636808+00:00", "gate": "scan.no_candidates", "outcome": "block", "path": "scan", "symbol": "SOLUSDT"}, {"ts": "2026-07-13T15:36:25.227381+00:00", "gate": "scan.shadow_exec_filter", "outcome": "block", "path": "scan", "symbol": "XRPUSDT", "side": "short", "reason": "LongShortRatioExtreme"}, {"ts": "2026-07-13T15:36:25.228392+00:00", "gate": "scan.no_candidates", "outcome": "block", "path": "scan", "symbol": "XRPUSDT"}, {"ts": "2026-07-13T15:36:25.812118+00:00", "gate": "scan.shadow_exec_filter", "outcome": "block", "path": "scan", "symbol": "BNBUSDT", "side": "short", "reason": "LongShortRatioExtreme"}, {"ts": "2026-07-13T15:36:25.827874+00:00", "gate": "enqueue", "outcome": "block", "path": "enqueue", "symbol": "BNBUSDT", "side": "short", "reason": "no_target_zone"}, {"ts": "2026-07-13T15:36:25.845828+00:00", "gate": "scan.no_candidates", "outcome": "block", "path": "scan", "symbol": "AVAXUSDT"}, {"ts": "2026-07-13T15:36:26.396995+00:00", "gate": "scan.shadow_exec_filter", "outcome": "block", "path": "scan", "symbol": "DOGEUSDT", "side": "short", "reason": "LongShortRatioExtreme"}, {"ts": "2026-07-13T15:36:26.411627+00:00", "gate": "enqueue", "outcome": "block", "path": "enqueue", "symbol": "DOGEUSDT", "side": "short", "reason": "no_target_zone"}, {"ts": "2026-07-13T15:36:26.445768+00:00", "gate": "enqueue", "outcome": "block", "path": "enqueue", "symbol": "ADAUSDT", "side": "short", "reason": "no_target_zone"}, {"ts": "2026-07-13T15:36:33.705486+00:00", "gate": "scan.no_candidates", "outcome": "block", "path": "scan", "symbol": "UNIUSDT"}, {"ts": "2026-07-13T15:36:33.892833+00:00", "gate": "enqueue", "outcome": "block", "path": "enqueue", "symbol": "NEARUSDT", "side": "short", "reason": "no_target_zone"}, {"ts": "2026-07-13T15:36:57.993003+00:00", "gate": "scan.no_candidates", "outcome": "block", "path": "scan", "symbol": "BTCUSDT"}, {"ts": "2026-07-13T15:36:58.207655+00:00", "gate": "scan.no_candidates", "outcome": "block", "path": "scan", "symbol": "ETHUSDT"}, {"ts": "2026-07-13T15:36:58.421763+00:00", "gate": "scan.no_candidates", "outcome": "block", "path": "scan", "symbol": "SOLUSDT"}, {"ts": "2026-07-13T15:36:59.290766+00:00", "gate": "scan.shadow_exec_filter", "outcome": "block", "path": "scan", "symbol": "XRPUSDT", "side": "short", "reason": "LongShortRatioExtreme"}, {"ts": "2026-07-13T15:36:59.291160+00:00", "gate": "scan.no_candidates", "outcome": "block", "path": "scan", "symbol": "XRPUSDT"}, {"ts": "2026-07-13T15:36:59.901205+00:00", "gate": "scan.shadow_exec_filter", "outcome": "block", "path": "scan", "symbol": "BNBUSDT", "side": "short", "reason": "LongShortRatioExtreme"}, {"ts": "2026-07-13T15:37:00.075276+00:00", "gate": "enqueue", "outcome": "block", "path": "enqueue", "symbol": "BNBUSDT", "side": "short", "reason": "no_target_zone"}, {"ts": "2026-07-13T15:37:05.728976+00:00", "gate": "scan.no_candidates", "outcome": "block", "path": "scan", "symbol": "AVAXUSDT"}, {"ts": "2026-07-13T15:37:06.475449+00:00", "gate": "scan.shadow_exec_filter", "outcome": "block", "path": "scan", "symbol": "DOGEUSDT", "side": "short", "reason": "LongShortRatioExtreme"}, {"ts": "2026-07-13T15:37:06.490186+00:00", "gate": "enqueue", "outcome": "block", "path": "enqueue", "symbol": "DOGEUSDT", "side": "short", "reason": "no_target_zone"}, {"ts": "2026-07-13T15:37:06.737397+00:00", "gate": "enqueue", "outcome": "block", "path": "enqueue", "symbol": "ADAUSDT", "side": "short", "reason": "no_target_zone"}, {"ts": "2026-07-13T15:37:06.757182+00:00", "gate": "scan.no_candidates", "outcome": "block", "path": "scan", "symbol": "UNIUSDT"}, {"ts": "2026-07-13T15:37:06.773600+00:00", "gate": "scan.no_candidates", "outcome": "block", "path": "scan", "symbol": "NEARUSDT"}, {"ts": "2026-07-13T15:37:28.761766+00:00", "gate": "scan.no_candidates", "outcome": "block", "path": "scan", "symbol": "BTCUSDT"}, {"ts": "2026-07-13T15:37:28.804709+00:00", "gate": "scan.no_candidates", "outcome": "block", "path": "scan", "symbol": "ETHUSDT"}, {"ts": "2026-07-13T15:37:28.841062+00:00", "gate": "scan.no_candidates", "outcome": "block", "path": "scan", "symbol": "SOLUSDT"}, {"ts": "2026-07-13T15:37:29.442363+00:00", "gate": "scan.shadow_exec_filter", "outcome": "block", "path": "scan", "symbol": "XRPUSDT", "side": "short", "reason": "LongShortRatioExtreme"}, {"ts": "2026-07-13T15:37:29.442985+00:00", "gate": "scan.no_candidates", "outcome": "block", "path": "scan", "symbol": "XRPUSDT"}, {"ts": "2026-07-13T15:37:30.009914+00:00", "gate": "scan.shadow_exec_filter", "outcome": "block", "path": "scan", "symbol": "BNBUSDT", "side": "short", "reason": "LongShortRatioExtreme"}, {"ts": "2026-07-13T15:37:30.025776+00:00", "gate": "enqueue", "outcome": "block", "path": "enqueue", "symbol": "BNBUSDT", "side": "short", "reason": "no_target_zone"}, {"ts": "2026-07-13T15:37:30.044271+00:00", "gate": "scan.no_candidates", "outcome": "block", "path": "scan", "symbol": "AVAXUSDT"}, {"ts": "2026-07-13T15:37:32.112683+00:00", "gate": "scan.shadow_exec_filter", "outcome": "block", "path": "scan", "symbol": "DOGEUSDT", "side": "short", "reason": "LongShortRatioExtreme"}, {"ts": "2026-07-13T15:37:32.127480+00:00", "gate": "enqueue", "outcome": "block", "path": "enqueue", "symbol": "DOGEUSDT", "side": "short", "reason": "no_target_zone"}, {"ts": "2026-07-13T15:37:32.161943+00:00", "gate": "enqueue", "outcome": "block", "path": "enqueue", "symbol": "ADAUSDT", "side": "short", "reason": "no_target_zone"}, {"ts": "2026-07-13T15:37:32.180229+00:00", "gate": "scan.no_candidates", "outcome": "block", "path": "scan", "symbol": "UNIUSDT"}, {"ts": "2026-07-13T15:37:32.196628+00:00", "gate": "scan.no_candidates", "outcome": "block", "path": "scan", "symbol": "NEARUSDT"}, {"ts": "2026-07-13T18:46:02.827586+00:00", "gate": "enqueue", "outcome": "block", "path": "enqueue", "symbol": "BTCUSDT", "side": "long"}, {"ts": "2026-07-13T18:46:02.828196+00:00", "gate": "enqueue", "outcome": "block", "path": "enqueue", "symbol": "BTCUSDT", "side": "long"}]}, "stage_hints": {"active_stage_ids": ["05"], "queue_by_state": [], "open_positions": 0, "funnel_pass": 4, "funnel_block": 3996}};
+/* __LIVE_SNAPSHOT_END__ */
+
+function esc(s){
+  return String(s??'').replace(/[&<>"']/g,c=>({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+function fmtN(x,d=4){
+  if(x==null||x==='') return '—';
+  const n=Number(x); if(!Number.isFinite(n)) return esc(x);
+  if(Math.abs(n)>=1000) return n.toFixed(2);
+  if(Math.abs(n)>=1) return n.toFixed(Math.min(d,4));
+  return n.toPrecision(4);
+}
+function sideCls(side){
+  const s=String(side||'').toLowerCase();
+  if(s==='long'||s==='buy') return 'side-long';
+  if(s==='short'||s==='sell') return 'side-short';
+  return '';
+}
+function setStatus(msg, kind){
+  const el=document.getElementById('live-status');
+  if(!el) return;
+  el.textContent=msg;
+  el.className='live-status'+(kind?(' '+kind):'');
+}
+function renderKpi(snap){
+  const c=snap.counts||{};
+  const sh=snap.stage_hints||{};
+  const items=[
+    ['queue', c.queue, c.queue>0],
+    ['positions', c.positions, c.positions>0],
+    ['cooldown', c.cooldown, false],
+    ['pullback', c.pullback, c.pullback>0],
+    ['funnel pass', sh.funnel_pass, sh.funnel_pass>0],
+    ['funnel block', sh.funnel_block, false],
+  ];
+  document.getElementById('live-kpi').innerHTML=items.map(([k,v,hot])=>{
+    const z=(!v||v===0);
+    return `<div class="kpi"><div class="k">${esc(k)}</div><div class="v${z?' zero':''}${hot?' hot':''}">${esc(v??0)}</div></div>`;
+  }).join('');
+}
+function renderQueue(items){
+  const box=document.getElementById('live-queue');
+  if(!items||!items.length){
+    box.innerHTML='<div class="live-empty">큐 비어 있음 (WATCH 시나리오 0)</div>';
+    return;
+  }
+  const rows=items.slice(0,40).map(q=>{
+    const side=q.side||'';
+    return `<tr>
+      <td>${esc(q.symbol)}</td>
+      <td class="${sideCls(side)}">${esc(side)}</td>
+      <td>${esc(q.state)}</td>
+      <td>${esc(q.trade_style||q.style||'')}</td>
+      <td>${fmtN(q.enter1)}</td>
+      <td>${fmtN(q.structural_sl)}</td>
+      <td>${fmtN(q.tp)}</td>
+      <td>${esc(q.observe_family||q.scenario_type||q.engine||'')}</td>
+      <td>${esc((q.scenario_id||'').toString().slice(0,10))}</td>
+    </tr>`;
+  }).join('');
+  box.innerHTML=`<table class="qtable"><thead><tr>
+    <th>sym</th><th>side</th><th>state</th><th>style</th><th>enter1</th><th>SL</th><th>TP</th><th>family/type</th><th>id</th>
+  </tr></thead><tbody>${rows}</tbody></table>`;
+}
+function renderPos(items){
+  const box=document.getElementById('live-pos');
+  if(!items||!items.length){
+    box.innerHTML='<div class="live-empty">오픈 포지션 없음</div>';
+    return;
+  }
+  const rows=items.slice(0,40).map(p=>{
+    const side=p.side||p.position_side||'';
+    return `<tr>
+      <td>${esc(p.symbol)}</td>
+      <td class="${sideCls(side)}">${esc(side)}</td>
+      <td>${fmtN(p.quantity??p.qty??p.size)}</td>
+      <td>${fmtN(p.entry_price??p.avg_entry??p.entry)}</td>
+      <td>${fmtN(p.stop_loss??p.sl)}</td>
+      <td>${fmtN(p.take_profit??p.tp)}</td>
+      <td>${esc(p.lifecycle_state||p.state||p._source||'')}</td>
+    </tr>`;
+  }).join('');
+  box.innerHTML=`<table class="qtable"><thead><tr>
+    <th>sym</th><th>side</th><th>qty</th><th>entry</th><th>SL</th><th>TP</th><th>state</th>
+  </tr></thead><tbody>${rows}</tbody></table>`;
+}
+function renderFunnel(funnel){
+  const box=document.getElementById('live-funnel');
+  if(!funnel||!funnel.n){
+    box.innerHTML='<div class="live-empty">퍼널 이벤트 없음</div>';
+    return;
+  }
+  const chips=(funnel.reasons||[]).slice(0,10).map(([r,n])=>
+    `<span class="chip block">${esc(r)} · ${n}</span>`).join('');
+  const gates=(funnel.gates||[]).slice(0,8).map(([g,n])=>
+    `<span class="chip">${esc(g)} · ${n}</span>`).join('');
+  const outcomes=(funnel.outcomes||[]).map(([o,n])=>{
+    const cls=o==='pass'||o==='allow'?'pass':'block';
+    return `<span class="chip ${cls}">${esc(o)} · ${n}</span>`;
+  }).join('');
+  const recent=(funnel.recent||[]).slice(-12).reverse().map(e=>
+    `<tr>
+      <td>${esc((e.ts||'').toString().replace('T',' ').slice(0,19))}</td>
+      <td>${esc(e.gate)}</td>
+      <td class="${e.outcome==='pass'?'side-long':'side-short'}">${esc(e.outcome)}</td>
+      <td>${esc(e.symbol||'')}</td>
+      <td class="${sideCls(e.side)}">${esc(e.side||'')}</td>
+      <td>${esc(e.reason||'')}</td>
+    </tr>`).join('');
+  box.innerHTML=`
+    <div class="chip-row">${outcomes}</div>
+    <div class="chip-row">${gates}</div>
+    <div class="chip-row">${chips||'<span class="chip">no reasons</span>'}</div>
+    <table class="qtable" style="margin-top:6px"><thead><tr>
+      <th>ts</th><th>gate</th><th>out</th><th>sym</th><th>side</th><th>reason</th>
+    </tr></thead><tbody>${recent}</tbody></table>
+    <div class="live-empty" style="margin-top:4px">tail n=${funnel.n}</div>`;
+}
+function renderMeta(snap){
+  const box=document.getElementById('live-meta');
+  const cd=snap.cooldown||{};
+  const cdKeys=Object.keys(cd).filter(k=>!k.startsWith('_')).slice(0,12);
+  const paper=snap.paper||{};
+  const sh=snap.stage_hints||{};
+  const cdHtml=cdKeys.length
+    ? `<table class="qtable"><thead><tr><th>key</th><th>until</th></tr></thead><tbody>${
+        cdKeys.map(k=>`<tr><td>${esc(k)}</td><td>${esc(cd[k])}</td></tr>`).join('')
+      }</tbody></table>`
+    : '<div class="live-empty">cooldown 0</div>';
+  box.innerHTML=`
+    <div class="chip-row">
+      <span class="chip">active stages: ${(sh.active_stage_ids||[]).join(', ')||'—'}</span>
+      <span class="chip">paper cash: ${fmtN(paper.cash_balance,2)}</span>
+      <span class="chip">resting: ${esc(paper.resting_orders_n??0)}</span>
+      <span class="chip">saved: ${esc(paper.saved_at||'—')}</span>
+    </div>
+    <div style="font-size:11px;color:var(--mute);margin:4px 0 6px">generated: ${esc(snap.generated_at||'')}</div>
+    ${cdHtml}`;
+}
+function pulseStages(snap){
+  const ids=new Set((snap.stage_hints||{}).active_stage_ids||[]);
+  document.querySelectorAll('.step').forEach((el)=>{
+    const n=el.querySelector('.n');
+    const id=n?n.textContent.trim():'';
+    el.classList.toggle('live-active', ids.has(id));
+  });
+}
+function applySnapshot(snap, sourceLabel){
+  if(!snap||typeof snap!=='object'){
+    setStatus('invalid snapshot', 'err');
+    return;
+  }
+  window.__LIVE_SNAPSHOT__=snap;
+  renderKpi(snap);
+  renderQueue(snap.queue||[]);
+  renderPos(snap.positions||[]);
+  renderFunnel(snap.funnel||{});
+  renderMeta(snap);
+  pulseStages(snap);
+  setStatus(`loaded · ${sourceLabel} · ${snap.generated_at||''}`, 'ok');
+}
+async function tryFetchSnapshot(){
+  setStatus('fetch…', 'warn');
+  const candidates=[
+    './live_overlay_snapshot.json',
+    'live_overlay_snapshot.json',
+    '../flow_V2/live_overlay_snapshot.json',
+    '../data/state/scenario_queue.json', // partial — only if full snap missing
+  ];
+  for(const url of candidates){
+    try{
+      const r=await fetch(url,{cache:'no-store'});
+      if(!r.ok) continue;
+      const data=await r.json();
+      if(data && data.counts && data.funnel){
+        applySnapshot(data, url);
+        return;
+      }
+      // raw queue file only — wrap minimal
+      if(url.endsWith('scenario_queue.json') && Array.isArray(data)){
+        applySnapshot({
+          generated_at: new Date().toISOString(),
+          counts:{queue:data.length,positions:0,cooldown:0,pullback:0,funnel_tail:0},
+          queue:data, positions:[], cooldown:{}, funnel:{n:0,outcomes:[],gates:[],reasons:[],recent:[]},
+          paper:{}, stage_hints:{active_stage_ids: data.length?['05','07']:[], funnel_pass:0, funnel_block:0}
+        }, url+' (queue-only)');
+        return;
+      }
+    }catch(e){ /* file:// CORS expected */ }
+  }
+  setStatus('fetch 실패 — file:// 이면 파일 선택 또는 --embed 스냅샷 사용', 'warn');
+}
+function wireLive(){
+  const file=document.getElementById('file-snapshot');
+  const btn=document.getElementById('btn-load-snapshot');
+  const fetchBtn=document.getElementById('btn-try-fetch');
+  if(btn&&file){ btn.onclick=()=>file.click(); }
+  if(file){
+    file.onchange=()=>{
+      const f=file.files&&file.files[0];
+      if(!f) return;
+      const reader=new FileReader();
+      reader.onload=()=>{
+        try{ applySnapshot(JSON.parse(reader.result), f.name); }
+        catch(e){ setStatus('JSON parse error: '+e, 'err'); }
+      };
+      reader.readAsText(f);
+    };
+  }
+  if(fetchBtn) fetchBtn.onclick=()=>tryFetchSnapshot();
+  // prefer embedded
+  if(window.__LIVE_SNAPSHOT__ && window.__LIVE_SNAPSHOT__.counts){
+    applySnapshot(window.__LIVE_SNAPSHOT__, 'embedded');
+  } else {
+    tryFetchSnapshot();
+  }
+}
+// run after spine init
+if(document.readyState==='loading') document.addEventListener('DOMContentLoaded', wireLive);
+else wireLive();
+
+</script>
+</body>
+</html>

@@ -82,6 +82,7 @@ _CRYPTO_ENGINE_LABELS = {
     "BasisExtremeFadeEngine": "BasisExtremeFade",
     "CrowdFadeEngine": "CrowdFade",
     "MaxPainPinEngine": "MaxPainPin",
+    "GEXReversalEngine": "GEXReversal",
     "SpotPerpCVDEngine": "SpotPerpCVD",
     "MTFConfluenceSwingSignal": "MTFConfluenceSwing",
     "DoubleBottomEngine": "DoubleBottom",
@@ -137,6 +138,7 @@ _CRYPTO_ENGINE_DESCRIPTIONS = {
     "BasisExtremeFade": "perp-spot 베이시스 극단 군집 fade",
     "CrowdFade": "군중·스마트머니 괴리 fade",
     "MaxPainPin": "옵션 max-pain 핀 fade",
+    "GEXReversal": "옵션 딜러감마(GEX) 만기 반전 fade",
     "SpotPerpCVD": "현물-선물 CVD 괴리 fade",
     "MTFConfluenceSwing": "4H/1H 정렬 + RS 스윙",
     "DoubleBottom": "차트패턴 double bottom",
@@ -182,7 +184,7 @@ _CRYPTO_RUNTIME_ENGINE_CLASSES = (
 )
 _CRYPTO_ENTRY_PLUGIN_SPECS = (
     EntryPluginSpec("CRYPTO_KELTNER_RSI_ENABLED", "KeltnerRSISignalEngine", "trade.strategy.engines.keltner_rsi_signal"),
-    EntryPluginSpec("CRYPTO_ALMA_STOCH_ENABLED", "Scalp1mAlmaSignalEngine", "trade.strategy.engines.multi_tf.scalp_1m_alma_signal"),
+    EntryPluginSpec("CRYPTO_ALMA_STOCH_ENABLED", "Scalp1mAlmaSignalEngine", "trade.strategy.engines.multi_tf.scalp_1m_alma_signal", default_enabled=False),  # 폐기 2026-07-13(게이트 −1.12R)
     EntryPluginSpec("CRYPTO_LIQUIDITY_GAP_ENABLED", "LiquidityGapSignalEngine", "trade.strategy.engines.liquidity_gap_signal"),
     EntryPluginSpec("CRYPTO_CROWDED_SQUEEZE_ENABLED", "CrowdedSqueezeSignalEngine", "trade.strategy.engines.crowded_squeeze_signal"),
     EntryPluginSpec("CRYPTO_DONCHIAN_VOLUME_ENABLED", "DonchianVolumeBreakoutSignalEngine", "trade.strategy.engines.donchian_volume_breakout_signal"),
@@ -225,6 +227,9 @@ _CRYPTO_ENTRY_PLUGIN_SPECS = (
     # 엔진 무변경 — 추가 논리엔진). default ON(페이퍼 섀도우 즉시 배선, 결과 나쁘면 env=0 가역 OFF).
     # enabled_func=None → 로더가 default_enabled=True 로 게이트. ⚠️ 리스트 *끝* append 유지.
     EntryPluginSpec("CRYPTO_RANGE_BUNDLE_ENABLED", "RangeBundleSignalEngine", "trade.strategy.engines.range_bundle_signal", None),
+    # 알파 팩토리(2026-07-13): Deribit 딜러 GEX 만기 반전 fade(cycle1 net-new 알파, taker-flow 유동부호).
+    # is_enabled() default ON. ⚠️리스트 *끝* append(순서핀). 알파 양론 → 전략 R_gex_reversal 이 scout 캡.
+    EntryPluginSpec("CRYPTO_GEX_REVERSAL_ENABLED", "GEXReversalEngine", "trade.strategy.engines.gex_reversal_signal"),
 )
 _CRYPTO_ENTRY_PLUGIN_FLAGS = tuple(
     (spec.flag, spec.class_name)

@@ -1,0 +1,464 @@
+{
+  "generated_at": "2026-07-14T08:57:55.979379+00:00",
+  "source": "scripts/viz/export_pipeline_overlay.py",
+  "read_only": true,
+  "paths": {
+    "scenario_queue": "/Users/ljm/CRYPTO_PROJECT/data/state/scenario_queue.json",
+    "position_state": "/Users/ljm/CRYPTO_PROJECT/data/state/position_state.json",
+    "scenario_cooldown": "/Users/ljm/CRYPTO_PROJECT/data/state/scenario_cooldown.json",
+    "pullback_queue": "/Users/ljm/CRYPTO_PROJECT/data/state/pullback_queue.json",
+    "funnel_events": "/Users/ljm/CRYPTO_PROJECT/data/state/funnel_events.jsonl",
+    "positions_paper": "/Users/ljm/CRYPTO_PROJECT/data/ledger/positions_paper.json"
+  },
+  "counts": {
+    "queue": 0,
+    "positions": 0,
+    "cooldown": 2,
+    "pullback": 0,
+    "funnel_tail": 4000
+  },
+  "queue": [],
+  "positions": [],
+  "cooldown": {
+    "ADAUSDT|short|swing|-456": "2026-07-13T16:31:10.976250+00:00",
+    "ADAUSDT|long|swing|-462": "2026-07-13T17:11:41.557893+00:00"
+  },
+  "pullback_queue": [],
+  "paper": {
+    "cash_balance": 4950.558201223078,
+    "saved_at": "2026-07-14T00:23:46.304541+09:00",
+    "resting_orders_n": 0,
+    "filled_resting_n": 5,
+    "open_positions_n": 0
+  },
+  "funnel": {
+    "n": 4000,
+    "outcomes": [
+      [
+        "block",
+        3996
+      ],
+      [
+        "pass",
+        4
+      ]
+    ],
+    "gates": [
+      [
+        "enqueue",
+        1989
+      ],
+      [
+        "scan.no_candidates",
+        1059
+      ],
+      [
+        "scan.shadow_exec_filter",
+        898
+      ],
+      [
+        "scan.mtf_no_confluence",
+        53
+      ],
+      [
+        "risk_gate",
+        1
+      ]
+    ],
+    "reasons": [
+      [
+        "no_target_zone",
+        1263
+      ],
+      [
+        "LongShortRatioExtreme",
+        898
+      ],
+      [
+        "min_sl_distance",
+        358
+      ],
+      [
+        "rr_poor",
+        214
+      ],
+      [
+        "room_insufficient",
+        149
+      ]
+    ],
+    "symbols": [
+      [
+        "XRPUSDT",
+        625
+      ],
+      [
+        "BNBUSDT",
+        610
+      ],
+      [
+        "DOGEUSDT",
+        592
+      ],
+      [
+        "BTCUSDT",
+        336
+      ],
+      [
+        "ETHUSDT",
+        312
+      ],
+      [
+        "AVAXUSDT",
+        305
+      ],
+      [
+        "ADAUSDT",
+        305
+      ],
+      [
+        "UNIUSDT",
+        305
+      ],
+      [
+        "NEARUSDT",
+        305
+      ],
+      [
+        "SOLUSDT",
+        305
+      ]
+    ],
+    "recent": [
+      {
+        "ts": "2026-07-13T15:36:24.593471+00:00",
+        "gate": "scan.no_candidates",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "ETHUSDT"
+      },
+      {
+        "ts": "2026-07-13T15:36:24.636808+00:00",
+        "gate": "scan.no_candidates",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "SOLUSDT"
+      },
+      {
+        "ts": "2026-07-13T15:36:25.227381+00:00",
+        "gate": "scan.shadow_exec_filter",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "XRPUSDT",
+        "side": "short",
+        "reason": "LongShortRatioExtreme"
+      },
+      {
+        "ts": "2026-07-13T15:36:25.228392+00:00",
+        "gate": "scan.no_candidates",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "XRPUSDT"
+      },
+      {
+        "ts": "2026-07-13T15:36:25.812118+00:00",
+        "gate": "scan.shadow_exec_filter",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "BNBUSDT",
+        "side": "short",
+        "reason": "LongShortRatioExtreme"
+      },
+      {
+        "ts": "2026-07-13T15:36:25.827874+00:00",
+        "gate": "enqueue",
+        "outcome": "block",
+        "path": "enqueue",
+        "symbol": "BNBUSDT",
+        "side": "short",
+        "reason": "no_target_zone"
+      },
+      {
+        "ts": "2026-07-13T15:36:25.845828+00:00",
+        "gate": "scan.no_candidates",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "AVAXUSDT"
+      },
+      {
+        "ts": "2026-07-13T15:36:26.396995+00:00",
+        "gate": "scan.shadow_exec_filter",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "DOGEUSDT",
+        "side": "short",
+        "reason": "LongShortRatioExtreme"
+      },
+      {
+        "ts": "2026-07-13T15:36:26.411627+00:00",
+        "gate": "enqueue",
+        "outcome": "block",
+        "path": "enqueue",
+        "symbol": "DOGEUSDT",
+        "side": "short",
+        "reason": "no_target_zone"
+      },
+      {
+        "ts": "2026-07-13T15:36:26.445768+00:00",
+        "gate": "enqueue",
+        "outcome": "block",
+        "path": "enqueue",
+        "symbol": "ADAUSDT",
+        "side": "short",
+        "reason": "no_target_zone"
+      },
+      {
+        "ts": "2026-07-13T15:36:33.705486+00:00",
+        "gate": "scan.no_candidates",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "UNIUSDT"
+      },
+      {
+        "ts": "2026-07-13T15:36:33.892833+00:00",
+        "gate": "enqueue",
+        "outcome": "block",
+        "path": "enqueue",
+        "symbol": "NEARUSDT",
+        "side": "short",
+        "reason": "no_target_zone"
+      },
+      {
+        "ts": "2026-07-13T15:36:57.993003+00:00",
+        "gate": "scan.no_candidates",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "BTCUSDT"
+      },
+      {
+        "ts": "2026-07-13T15:36:58.207655+00:00",
+        "gate": "scan.no_candidates",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "ETHUSDT"
+      },
+      {
+        "ts": "2026-07-13T15:36:58.421763+00:00",
+        "gate": "scan.no_candidates",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "SOLUSDT"
+      },
+      {
+        "ts": "2026-07-13T15:36:59.290766+00:00",
+        "gate": "scan.shadow_exec_filter",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "XRPUSDT",
+        "side": "short",
+        "reason": "LongShortRatioExtreme"
+      },
+      {
+        "ts": "2026-07-13T15:36:59.291160+00:00",
+        "gate": "scan.no_candidates",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "XRPUSDT"
+      },
+      {
+        "ts": "2026-07-13T15:36:59.901205+00:00",
+        "gate": "scan.shadow_exec_filter",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "BNBUSDT",
+        "side": "short",
+        "reason": "LongShortRatioExtreme"
+      },
+      {
+        "ts": "2026-07-13T15:37:00.075276+00:00",
+        "gate": "enqueue",
+        "outcome": "block",
+        "path": "enqueue",
+        "symbol": "BNBUSDT",
+        "side": "short",
+        "reason": "no_target_zone"
+      },
+      {
+        "ts": "2026-07-13T15:37:05.728976+00:00",
+        "gate": "scan.no_candidates",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "AVAXUSDT"
+      },
+      {
+        "ts": "2026-07-13T15:37:06.475449+00:00",
+        "gate": "scan.shadow_exec_filter",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "DOGEUSDT",
+        "side": "short",
+        "reason": "LongShortRatioExtreme"
+      },
+      {
+        "ts": "2026-07-13T15:37:06.490186+00:00",
+        "gate": "enqueue",
+        "outcome": "block",
+        "path": "enqueue",
+        "symbol": "DOGEUSDT",
+        "side": "short",
+        "reason": "no_target_zone"
+      },
+      {
+        "ts": "2026-07-13T15:37:06.737397+00:00",
+        "gate": "enqueue",
+        "outcome": "block",
+        "path": "enqueue",
+        "symbol": "ADAUSDT",
+        "side": "short",
+        "reason": "no_target_zone"
+      },
+      {
+        "ts": "2026-07-13T15:37:06.757182+00:00",
+        "gate": "scan.no_candidates",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "UNIUSDT"
+      },
+      {
+        "ts": "2026-07-13T15:37:06.773600+00:00",
+        "gate": "scan.no_candidates",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "NEARUSDT"
+      },
+      {
+        "ts": "2026-07-13T15:37:28.761766+00:00",
+        "gate": "scan.no_candidates",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "BTCUSDT"
+      },
+      {
+        "ts": "2026-07-13T15:37:28.804709+00:00",
+        "gate": "scan.no_candidates",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "ETHUSDT"
+      },
+      {
+        "ts": "2026-07-13T15:37:28.841062+00:00",
+        "gate": "scan.no_candidates",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "SOLUSDT"
+      },
+      {
+        "ts": "2026-07-13T15:37:29.442363+00:00",
+        "gate": "scan.shadow_exec_filter",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "XRPUSDT",
+        "side": "short",
+        "reason": "LongShortRatioExtreme"
+      },
+      {
+        "ts": "2026-07-13T15:37:29.442985+00:00",
+        "gate": "scan.no_candidates",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "XRPUSDT"
+      },
+      {
+        "ts": "2026-07-13T15:37:30.009914+00:00",
+        "gate": "scan.shadow_exec_filter",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "BNBUSDT",
+        "side": "short",
+        "reason": "LongShortRatioExtreme"
+      },
+      {
+        "ts": "2026-07-13T15:37:30.025776+00:00",
+        "gate": "enqueue",
+        "outcome": "block",
+        "path": "enqueue",
+        "symbol": "BNBUSDT",
+        "side": "short",
+        "reason": "no_target_zone"
+      },
+      {
+        "ts": "2026-07-13T15:37:30.044271+00:00",
+        "gate": "scan.no_candidates",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "AVAXUSDT"
+      },
+      {
+        "ts": "2026-07-13T15:37:32.112683+00:00",
+        "gate": "scan.shadow_exec_filter",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "DOGEUSDT",
+        "side": "short",
+        "reason": "LongShortRatioExtreme"
+      },
+      {
+        "ts": "2026-07-13T15:37:32.127480+00:00",
+        "gate": "enqueue",
+        "outcome": "block",
+        "path": "enqueue",
+        "symbol": "DOGEUSDT",
+        "side": "short",
+        "reason": "no_target_zone"
+      },
+      {
+        "ts": "2026-07-13T15:37:32.161943+00:00",
+        "gate": "enqueue",
+        "outcome": "block",
+        "path": "enqueue",
+        "symbol": "ADAUSDT",
+        "side": "short",
+        "reason": "no_target_zone"
+      },
+      {
+        "ts": "2026-07-13T15:37:32.180229+00:00",
+        "gate": "scan.no_candidates",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "UNIUSDT"
+      },
+      {
+        "ts": "2026-07-13T15:37:32.196628+00:00",
+        "gate": "scan.no_candidates",
+        "outcome": "block",
+        "path": "scan",
+        "symbol": "NEARUSDT"
+      },
+      {
+        "ts": "2026-07-13T18:46:02.827586+00:00",
+        "gate": "enqueue",
+        "outcome": "block",
+        "path": "enqueue",
+        "symbol": "BTCUSDT",
+        "side": "long"
+      },
+      {
+        "ts": "2026-07-13T18:46:02.828196+00:00",
+        "gate": "enqueue",
+        "outcome": "block",
+        "path": "enqueue",
+        "symbol": "BTCUSDT",
+        "side": "long"
+      }
+    ]
+  },
+  "stage_hints": {
+    "active_stage_ids": [
+      "05"
+    ],
+    "queue_by_state": [],
+    "open_positions": 0,
+    "funnel_pass": 4,
+    "funnel_block": 3996
+  }
+}

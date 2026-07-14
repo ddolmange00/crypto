@@ -161,7 +161,11 @@ def test_r3_maybe_enqueue_scenario_logs_on_exception(monkeypatch, caplog):
 
     monkeypatch.setattr(_pipe, "build_zone_scenario", _boom)
     snap = _types.SimpleNamespace(symbol="BTCUSDT")
+    # B1: trade_style 미지정 → style_unknown early-return(build 미호출). 예외 로그 pin 은
+    # build 경로 도달이 필요하므로 valid style 전달(무음 except 가시화 계약 유지).
     with caplog.at_level(logging.WARNING, logger="crypto.trade.strategy.scenario.pipeline"):
-        res = _pipe.maybe_enqueue_scenario(snap, "long", "trend_pullback")
+        res = _pipe.maybe_enqueue_scenario(
+            snap, "long", "trend_pullback", trade_style="day",
+        )
     assert res is None                                 # fail-soft 거동 불변(예외 삼킴 유지)
     assert "build/enqueue failed" in caplog.text       # 무음 삼킴 제거 pin

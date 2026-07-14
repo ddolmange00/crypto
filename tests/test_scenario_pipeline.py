@@ -66,7 +66,7 @@ def test_run_scenario_watcher_pass_wires_eval_and_logs_summary():
     gate_fn = object()
     btc = types.SimpleNamespace(symbol="BTCUSDT", mark_price=100.0)
 
-    def _evaluate(mark_fn, *, fire_fn=None, snapshot_fn=None, entry_gate_fn=None):
+    def _evaluate(mark_fn, *, fire_fn=None, snapshot_fn=None, entry_gate_fn=None, candles_fn=None):
         calls["mark"] = mark_fn("BTCUSDT")
         calls["missing_mark"] = mark_fn("ETHUSDT")
         calls["snapshot"] = snapshot_fn("BTCUSDT")

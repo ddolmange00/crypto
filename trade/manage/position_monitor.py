@@ -399,6 +399,7 @@ class PositionMonitor:
         mss_4h_by_symbol: Optional[Dict[str, str]] = None,
         closed_close_by_symbol: Optional[Dict[str, float]] = None,
         candles_by_symbol: Optional[Dict[str, Any]] = None,
+        palette_by_symbol: Optional[Dict[str, Any]] = None,
         news_verdict: Optional[str] = None,
     ) -> List[str]:
         """Open positions를 mark_prices와 비교해 SL/TP 집행 + 스타일 관리.
@@ -653,6 +654,7 @@ class PositionMonitor:
                 _wte_raw = False           # observe(journal) 용 — mark 폴백 허용(현행)
                 _wte_enforce = False       # ⑤-S4 enforce 용 — 종가확인 필수(wick 과발화 청산 방지, Codex S1)
                 _wte_reasons: tuple = ()
+                _wte_enforce_reasons: tuple = ()   # 결정5 defer 분류용 — enforce(종가확인 strict) 사유 SSOT
                 try:
                     _mss = mss_4h_by_symbol.get(symbol) if mss_4h_by_symbol else None
                     # ⑤-S1/P1/P2: scenario_type별 구조 무효화 observe(Position.scenario_type 소비, S0a carry).
@@ -668,7 +670,7 @@ class PositionMonitor:
                     _wte = _wte_raw   # journal 은 dedup(_wte); enforce(아래)는 종가확인 strict(_wte_enforce)
                     # ⑤-S4 enforce strict: 종가확인(closed_close) 필수 — mark 폴백 차단(wick 과발화 실청산 방지).
                     # closed_close 없는 tick 의 breach 는 enforce 안 함(MSS flip 무효화는 가격독립이라 계속).
-                    _wte_enforce, _ = _inval_scn(
+                    _wte_enforce, _wte_enforce_reasons = _inval_scn(
                         "long" if is_long else "short", _scn_type, mark, _struct_inval, _mss,
                         closed_close=_cc, require_closed_close=True)
                     if _wte:
@@ -710,14 +712,47 @@ class PositionMonitor:
                 # [[feedback_early_exit_opportunity_cost]] 최소화). observe try 밖(청산 실패가 debug 로 안 묻힘) —
                 # 실패 시 경고+다음 tick 재시도. _close_full=reduce_only+risk gate(kill_switch/심볼/notional) 경유.
                 if _wte_enforce:
-                    if self._close_full(symbol, position, mark, exit_reason="THESIS_INVALIDATED"):
-                        actions.append(
-                            f"🧭 thesis 무효화 청산: {symbol} {side_str} "
-                            f"{','.join(_wte_reasons)} @ {mark:.4f}")
-                    else:
-                        logger.warning(
-                            "[⑤-S4] thesis 무효화 청산 시도 실패(차단/미체결) %s — 다음 tick 재시도", symbol)
-                    continue
+                    # ── §8 결정5(2026-07-14): conviction-defer of 4H-MSS-flip thesis 컷(winner-timing,
+                    #   ⑤-S5 구조 SL bound). MSS flip(가격독립·4H 저빈도=whipsaw-prone)만이 사유이고 구조
+                    #   boundary 실침범(retest_failed/reclaim_failed/support_lost/resistance_lost=가격이 이미
+                    #   구조 너머)이 아니며, 15m conviction 이 강하게 살아있고(delta≥θ), structural_invalidation
+                    #   이 있어(아래 ⑤-S5 가 SL 을 구조선에 세팅=bound) 이번 tick 즉시 시장가 컷을 유예한다.
+                    #   defer 시 continue 안 함 → ⑤-S5 로 낙하(구조 SL 세팅) + 정상 관리 계속. **매 tick 재평가**
+                    #   (MSS 사유 fresh-recompute) — conviction<θ 나 구조 실침범 발생 시 그 tick 즉시 컷(SL-bounded,
+                    #   무기한 억제 아님). slice2b conviction-CUT(net-neg 삭제)와 정반대 방향(컷 추가 아닌 whipsaw
+                    #   컷 유예 = would-be-winner 보호). 구식 즉시컷 복원 토글 없음(θ=env 튜닝만). 분류=enforce(strict).
+                    _thesis_defer = False
+                    try:
+                        from trade.manage.manage_conviction import (
+                            manage_thesis_mss_defer_theta,
+                            conviction_from_candles as _cfc_th,
+                        )
+                        from trade.observe.analysis.position_thesis import is_mss_only_invalidation
+                        _inval_present = getattr(position, "structural_invalidation", None) is not None
+                        # 분류는 **enforce(_wte_enforce_reasons, 종가확인 strict)** 사유로 — 실제 컷을 유발한 사유와
+                        # 동일 SSOT(2-lens S3: raw/mark-폴백 _wte_reasons 와의 asymmetry 원천 제거).
+                        # conviction defer 는 단일 경로로 항상 적용(env 토글 없음) — 아래 조건은 데이터-기반 자연분기.
+                        if (_inval_present and is_mss_only_invalidation(_wte_enforce_reasons)):
+                            _th_cds = candles_by_symbol.get(symbol) if candles_by_symbol is not None else None
+                            _th_atr = atr_by_symbol.get(symbol) if atr_by_symbol is not None else None
+                            _th_cv = _cfc_th(candles=_th_cds, atr=_th_atr, is_long=is_long)
+                            if _th_cv.n_factors > 0 and _th_cv.delta >= manage_thesis_mss_defer_theta():
+                                _thesis_defer = True
+                                logger.info(
+                                    "[결정5] MSS-flip thesis 컷 defer %s %s (conviction=%.2f≥θ, ⑤-S5 SL bound): %s",
+                                    symbol, side_str, _th_cv.delta, ",".join(_wte_enforce_reasons))
+                    except Exception as _th_exc:  # noqa: BLE001 — defer 산출 실패=기존 즉시 컷(보수·안전방향)
+                        _thesis_defer = False
+                    if not _thesis_defer:
+                        if self._close_full(symbol, position, mark, exit_reason="THESIS_INVALIDATED"):
+                            actions.append(
+                                f"🧭 thesis 무효화 청산: {symbol} {side_str} "
+                                f"{','.join(_wte_reasons)} @ {mark:.4f}")
+                        else:
+                            logger.warning(
+                                "[⑤-S4] thesis 무효화 청산 시도 실패(차단/미체결) %s — 다음 tick 재시도", symbol)
+                        continue
+                    # defer: continue 생략 → 아래 ⑤-S5 구조 SL backstop 으로 낙하(즉시 컷 대신 구조 SL 위임)
 
                 # ── ⑤-S5 (2026-06-23, 대표님 GPT sign-off 조건부승인): 구조 SL backstop ──────────
                 # structural_invalidation ∓ buffer×ATR 를 SL 로 set_stop_loss(no-retreat=tighten-only) 경유.
@@ -804,6 +839,18 @@ class PositionMonitor:
                         )
                         if adaptive_time_stop_enabled():   # R9: observe 제거 → enabled=live 연장 / off=native
                             _ats_native = time_stop_max_hold  # override 前 native 보존(관측)
+                            # slice1 결정4(2026-07-14): 다인자 conviction 우선 주입(조야한 trend_aligned/runner
+                            # 상위 — 모멘텀·구조 연속). candles(15m)+ATR 부족(n_factors=0) → None → runner 폴백.
+                            _ats_conv = None
+                            try:
+                                from trade.manage.manage_conviction import conviction_from_candles as _cfc_ats
+                                _ats_cds = candles_by_symbol.get(symbol) if candles_by_symbol is not None else None
+                                _ats_c_atr = atr_by_symbol.get(symbol) if atr_by_symbol is not None else None
+                                _ats_cv = _cfc_ats(candles=_ats_cds, atr=_ats_c_atr, is_long=is_long)
+                                if _ats_cv.n_factors > 0:
+                                    _ats_conv = _ats_cv.delta
+                            except Exception:  # noqa: BLE001 — conviction 실패=None(runner 폴백)
+                                _ats_conv = None
                             _ats = evaluate_time_stop_extension(
                                 engine_name=getattr(position, "signal_engine", "") or "",
                                 native_max_hold=time_stop_max_hold,
@@ -812,7 +859,8 @@ class PositionMonitor:
                                 trend_aligned=_state_aligned,
                                 hold_minutes=hold_minutes,
                                 trade_style=getattr(position, "trade_style", None),  # S4-b: style cap bound
-                                runner=_state_runner,   # ← classify_state SSOT 주입(독립 재계산 제거)
+                                runner=_state_runner,        # conviction None 시 classify_state SSOT 폴백
+                                conviction=_ats_conv,        # 우선: 다인자 conviction(설계 §8.1)
                             )
                             _ats_runner = bool(_ats.runner)
                             _ats_reason = _ats.reason
@@ -917,6 +965,17 @@ class PositionMonitor:
                             _td_aligned = None
                             if _td_trend in ("bullish", "bearish"):
                                 _td_aligned = (_td_trend == "bullish") if is_long else (_td_trend == "bearish")
+                            # §8 결정16(2026-07-14): 다인자 conviction 주입(conviction≥θ=추세살아있음→하향 금지
+                            #   =러너 더 먹기). None → runner(classify_state SSOT) 폴백. conviction_from_candles SSOT.
+                            _td_conv = None
+                            try:
+                                from trade.manage.manage_conviction import conviction_from_candles as _cfc_td
+                                _td_cds = candles_by_symbol.get(symbol) if candles_by_symbol is not None else None
+                                _td_cv = _cfc_td(candles=_td_cds, atr=_td_atr, is_long=is_long)
+                                if _td_cv.n_factors > 0:
+                                    _td_conv = _td_cv.delta
+                            except Exception:  # noqa: BLE001 — conviction 실패=None(runner 폴백)
+                                _td_conv = None
                             _td = evaluate_tp_downward(
                                 side="long" if is_long else "short", mark=mark, atr=_td_atr,
                                 favorable_r=_fav_r, max_favorable_r=getattr(position, "max_favorable_r", None),
@@ -924,6 +983,7 @@ class PositionMonitor:
                                 take_profit_1=position.take_profit_1, take_profit_2=position.take_profit_2,
                                 stop_loss=position.stop_loss,  # S2 가드: ratchet-SL 너머 손실측 TP 차단(미러스윕 #12)
                                 runner=_state_runner,  # M-B: classify_state SSOT 주입(EXHAUSTION 독립 재계산 제거)
+                                conviction=_td_conv,   # §8 결정16: 우선(다인자) — None 시 runner 폴백
                             )
                             if _td.should_lower:
                                 logger.info(
@@ -1045,12 +1105,27 @@ class PositionMonitor:
                 except Exception as exc:  # noqa: BLE001 — 조기컷 실패는 기존 BE-R/SL/TIME_STOP 흐름 무영향
                     logger.warning("early_loss_cut evaluation failed %s: %s", symbol, exc)
 
-                # ── 0. BE-R 트리거 (IMP-061) — SL 체크 *전* 갱신.
+                # [삭제됨] slice2b CONVICTION_CUT — 재검증서 net-negative(배포 predicate 기준, would-be-winner
+                # over-cut). early_loss_cut.py 상단 주석 참조. 트레일-defer(slice2a, 위 0c 블록)만 conviction 소비.
+
+                # ── 0. BE-R 트리거 (IMP-061 + B-BE conviction) — SL 체크 *전* 갱신.
                 # +R multiple 도달 시 SL을 entry로 옮겨 손익 역전 방어.
-                # default OFF (CRYPTO_BREAKEVEN_R_ENABLED). idempotent (be_moved_by_r flag).
+                # B-BE: 다인자 conviction≥θ 이면 extra_R 요구(premature BE defer, winner-timing).
+                # default ON (CRYPTO_BREAKEVEN_R_ENABLED). idempotent (be_moved_by_r flag).
                 try:
                     from trade.manage.breakeven_r import apply_breakeven_r
-                    if not _freeze and apply_breakeven_r(position, mark):  # H2: divergent tick freeze(testnet 튐 SL ratchet 금지)
+                    _be_conv = None
+                    if not _freeze:
+                        try:
+                            from trade.manage.manage_conviction import conviction_from_candles as _cfc_be
+                            _c15 = candles_by_symbol.get(symbol) if candles_by_symbol is not None else None
+                            _atr_be = atr_by_symbol.get(symbol) if atr_by_symbol is not None else None
+                            _mc = _cfc_be(candles=_c15, atr=_atr_be, is_long=is_long)
+                            if _mc is not None and getattr(_mc, "n_factors", 0) > 0:
+                                _be_conv = float(_mc.delta)
+                        except Exception:  # noqa: BLE001 — conviction 실패=정적 BE
+                            _be_conv = None
+                    if not _freeze and apply_breakeven_r(position, mark, conviction=_be_conv):  # H2 freeze
                         direction = "롱" if is_long else "숏"
                         actions.append(
                             f"🛡️ BE-R 발동: {symbol} {direction} @ {mark:.4f}"
@@ -1158,10 +1233,29 @@ class PositionMonitor:
                             if _ptd_trend in ("bullish", "bearish"):
                                 _ptd_aligned = ((_ptd_trend == "bullish") if is_long
                                                 else (_ptd_trend == "bearish"))
+                            # slice2(2026-07-13): 조야한 1h EMA trend → 다인자 conviction 으로 defer 판정.
+                            # candles(15m)+ATR 로 모멘텀·구조 종합. 데이터 부족(n_factors=0) → None → runner 폴백(보수).
+                            _ptd_conv = None
+                            try:
+                                from trade.manage.manage_conviction import conviction_from_candles as _cfc
+                                _cv = _cfc(candles=_ptt_candles, atr=_ptt_atr, is_long=is_long)
+                                if _cv.n_factors > 0:
+                                    _ptd_conv = _cv.delta
+                            except Exception:  # noqa: BLE001 — conviction 실패=None(runner 폴백)
+                                _ptd_conv = None
+                            # slice3: 소프트prior 팔레트 정규화(record-only 저널 — forward IC 측정, 결정 미소비)
+                            _ptd_palette: dict = {}
+                            try:
+                                from trade.manage.manage_conviction import palette_factors as _pf
+                                _ptd_palette = _pf(
+                                    palette_by_symbol.get(symbol) if palette_by_symbol else None)
+                            except Exception:  # noqa: BLE001 — 팔레트 저널 실패는 defer 판정 무영향
+                                _ptd_palette = {}
                             _ptd_dec = _ptd.evaluate_trail_defer(
                                 trend_aligned=_ptd_aligned, favorable_r=_ptd_fav,
                                 max_favorable_r=getattr(position, "max_favorable_r", None),
-                                runner=_state_runner)  # M-B: classify_state SSOT 주입(RUNNER 독립 재계산 제거)
+                                runner=_state_runner,        # conviction None 시 classify_state SSOT 폴백
+                                conviction=_ptd_conv)        # 우선: 다인자 conviction(설계 §2-C)
                             _ptd_defer = _ptd_dec.would_defer
                             # 상태변화(defer 시작/해제)만 기록 — 매 틱 무조건 append 하던 no-op 홍수 차단
                             # (_wte/_wmr dedup 패턴 동일). 판정(_ptd_defer)은 아래 트레일 skip 에 그대로 소비.
@@ -1177,7 +1271,9 @@ class PositionMonitor:
                                     details={"would_defer": _ptd_dec.would_defer,
                                              "giveback_r": _ptd_dec.giveback_r,
                                              "favorable_r": _ptd_dec.favorable_r,
-                                             "trend_aligned": _ptd_aligned})
+                                             "trend_aligned": _ptd_aligned,
+                                             "conviction": _ptd_conv,
+                                             "palette": _ptd_palette})
                     except Exception as _ptd_exc:  # noqa: BLE001 — defer 판정 실패=보수(defer 안 함=트레일 정상)
                         logger.debug("pre_tp_trail_defer skip %s: %s", symbol, _ptd_exc)
                     # 트레일 적용 — defer(RUNNER) 면 skip(러너 room). _freeze 면 skip(divergent tick).
@@ -1490,6 +1586,19 @@ class PositionMonitor:
                             tp1_ratio = apply_vol_state_to_partial_pct(tp1_ratio, _pvs)
                         except Exception:  # noqa: BLE001 — 실패 시 무변경
                             pass
+                        # winner-timing 결정3/17(2026-07-14): conviction 으로 partial pct 적응(러너=덜 익절
+                        # /약화=더 익절). 단일 경로·항상 적용(env 토글 없음, conviction None=데이터부재 분기만).
+                        # 다인자 conviction SSOT(conviction_from_candles) 재사용 — time-stop 블록 동형 입력.
+                        try:
+                            from trade.manage.partial_exit import apply_conviction_to_partial_pct
+                            from trade.manage.manage_conviction import conviction_from_candles as _cfc_p
+                            _p_cds = candles_by_symbol.get(symbol) if candles_by_symbol is not None else None
+                            _p_atr = atr_by_symbol.get(symbol) if atr_by_symbol is not None else None
+                            _p_cv = _cfc_p(candles=_p_cds, atr=_p_atr, is_long=is_long)
+                            if _p_cv.n_factors > 0:
+                                tp1_ratio = apply_conviction_to_partial_pct(tp1_ratio, _p_cv.delta)
+                        except Exception:  # noqa: BLE001 — 실패 시 무변경(vol_state 값 유지)
+                            pass
                         # Codex S1(D6): 라이브 partial pct 안전 가드 — settings(scalp/swing_tp1_qty_pct)
                         # 가 미검증이라 오설정(NaN/≤0/≥1.0) 시 NaN qty·전량청산 가능. **partial 은 본질상
                         # runner 를 남겨야** 하므로 ≥1.0 → 0.99(TP2 runner 보존 불변식). 정상 0.50/0.33 무영향.
@@ -1577,7 +1686,20 @@ class PositionMonitor:
 
                 # ── 4. 단타→스윙 승격 체크 (SL/TP 미도달 구간에서만) ────────────
                 _sym_trend = (trend_by_symbol or {}).get(symbol)
-                if not _freeze and style_mgr.check_promotion(position, mark, trend=_sym_trend):  # H2: divergent tick freeze(promotion)
+                # §8 결정20(2026-07-14): 다인자 conviction 추가 게이트(약추세 호라이즌 확장 차단, winner-timing).
+                #   conviction_from_candles SSOT(pyramiding/tp_downward 동형). 부족→None→기존 게이트만(하위호환).
+                _promo_conv = None
+                if not _freeze:
+                    try:
+                        from trade.manage.manage_conviction import conviction_from_candles as _cfc_pr
+                        _pr_cds = candles_by_symbol.get(symbol) if candles_by_symbol is not None else None
+                        _pr_atr = atr_by_symbol.get(symbol) if atr_by_symbol is not None else None
+                        _pr_cv = _cfc_pr(candles=_pr_cds, atr=_pr_atr, is_long=is_long)
+                        if _pr_cv.n_factors > 0:
+                            _promo_conv = _pr_cv.delta
+                    except Exception:  # noqa: BLE001 — conviction 실패=None(기존 게이트 폴백)
+                        _promo_conv = None
+                if not _freeze and style_mgr.check_promotion(position, mark, trend=_sym_trend, conviction=_promo_conv):  # H2: divergent tick freeze(promotion)
                     old_tp1 = position.take_profit_1
                     old_tp2 = position.take_profit_2
                     old_sl = position.stop_loss
@@ -1648,10 +1770,21 @@ class PositionMonitor:
                         _news_adverse = (_nv == "STAND_DOWN"
                                          or (is_long and _nv == "SHORT_FAVORED")
                                          or ((not is_long) and _nv == "LONG_FAVORED"))
+                    # slice3: 불타기도 다인자 conviction 게이트(진짜 추세에만 add — 위험 감소). 부족→None→skip.
+                    _pyr_conv = None
+                    try:
+                        from trade.manage.manage_conviction import conviction_from_candles as _cfc3
+                        _pyr_atr = atr_by_symbol.get(symbol) if atr_by_symbol is not None else None
+                        _pcv = _cfc3(candles=_pyr_candles, atr=_pyr_atr, is_long=is_long)
+                        if _pcv.n_factors > 0:
+                            _pyr_conv = _pcv.delta
+                    except Exception:  # noqa: BLE001 — conviction 실패=None(조야한 trend_aligned 폴백)
+                        _pyr_conv = None
                     _addon = evaluate_addon(
                         position, mark, signal_side=side_str.lower(), enabled=True,
                         trend_aligned=_trend_aligned, news_adverse=_news_adverse,
                         rebound_confirmed=is_rebound_confirmed(position, mark, _pyr_candles),
+                        conviction=_pyr_conv,
                     )
                 should_pyramid = bool(_addon and _addon.should_add)
                 pyramid_qty = _addon.qty if should_pyramid else 0.0

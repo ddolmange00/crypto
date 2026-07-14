@@ -14,8 +14,8 @@ tags: [crypto, retired, redirect]
 
 | 구 PHASE_STATUS 내용 | 새 SSOT |
 |---|---|
-| 목표 아키텍처·로드맵(P0~P6)·모델 3-티어·안전 불변식 | **`flow/SYSTEM_FLOW_MAP.md`** (Part A~E, 단일 설계 권위) |
-| 작업 방식(Stage1 이론완성→Stage2 데이터튜닝)·슬라이스 절차 | `flow/SYSTEM_FLOW_MAP.md` **Part D-0 운영도리** |
+| 목표 아키텍처·로드맵(P0~P6)·모델 3-티어·안전 불변식 | **`flow_V2/SYSTEM_FLOW_MAP.md`** (Part A~E, 단일 설계 권위) |
+| 작업 방식(Stage1 이론완성→Stage2 데이터튜닝)·슬라이스 절차 | `flow_V2/SYSTEM_FLOW_MAP.md` **Part D-0 운영도리** |
 | 컴포넌트 spine 현 상태·다음(1-A 배선·1-B 잔여·1-C 전략층) | **`pipeline/board/phase/PROGRESS.md`** (활성 진행 보드) + `phase/{DONE,DETAIL}.md` |
 | 문서 배치 규칙·완료 게이트 체크리스트 | **`docs/governance/`** (DOC_PLACEMENT·PHASE_GATE_CHECKLISTS) |
 | backlog 이력(동결) | `pipeline/board/REGISTRY.md` |

@@ -619,11 +619,18 @@ def run_scenario_watcher_pass(
     if evaluate_pass_fn is None:
         from trade.strategy.scenario.queue import evaluate_scenario_pass as evaluate_pass_fn
 
+    # ENTRY_ARCHITECTURE_REDESIGN 1c: own_level 확증-fire 용 candles(snapshot 재사용, own_level scenario 만
+    #   조회 — MR 무영향·flag OFF inert). candles_15m 기본(엔진 TF 정식화는 per-engine pre-live). _next_state_
+    #   ownlevel 이 enqueue_ts 이후 봉으로 필터해 pre-signal retest 오확증 차단.
+    def _candles_for(symbol):
+        snap = snapshots.get(symbol)
+        return (getattr(snap, "candles_15m", None) or None) if snap is not None else None
     transitions = evaluate_pass_fn(
         lambda symbol: marks.get(symbol),
         fire_fn=fire_fn,
         snapshot_fn=lambda symbol: snapshots.get(symbol),
         entry_gate_fn=entry_gate_fn,
+        candles_fn=_candles_for,
     )
     if not transitions:
         return 0
@@ -707,29 +714,73 @@ def run_scenario_runtime_pass(
     )
 
 
+def _ownlevel_entry_enabled() -> bool:
+    """ENTRY_ARCHITECTURE_REDESIGN 1c: own-level 진입 경로 on/off. **default OFF**(현행 funnel 무변경).
+    ⚠️ correctness gap 미해소(confirm_level=엔진 broken level per-engine 선결)·EV 실SL 재검증·2-lens·독립
+    교차검증 전 라이브 ON 금지. per-engine 검증분만 점진 ON(전면 아님)."""
+    import os
+    return os.getenv("CRYPTO_OWNLEVEL_ENTRY_ENABLED", "0").strip().lower() not in (
+        "0", "false", "no", "off", "")
+
+
 def maybe_enqueue_scenario(
     snapshot,
     side: str,
     engine: str,
     *,
     decision_id: str = "",
-    trade_style: str = "scalp",
+    trade_style: str = "",
     carry: Optional[dict] = None,
+    signal: Any = None,
 ):
-    """Build and enqueue a zone scenario from the scan-pass entry hook."""
+    """Build and enqueue a zone scenario from the scan-pass entry hook.
+
+    ENTRY_ARCHITECTURE_REDESIGN 1c: signal 제공 ∧ CRYPTO_OWNLEVEL_ENTRY_ENABLED(default OFF) → own-level
+    경로(엔진 자기좌표 + 확증 fire, funnel 우회). 아니면 현행 zone funnel(byte-identical).
+
+    trade_style (B1): 기본 "" — 조용한 scalp 금지. signal·strategy_id·명시값으로 resolve 후 미해소면
+    enqueue block(style_unknown).
+    """
     try:
         if not is_scenario_entry_enabled():
             return None
         _blk_reasons: list = []
-        scenario = build_zone_scenario(
-            snapshot,
-            side,
-            engine,
-            decision_id=decision_id,
-            trade_style=trade_style,
-            carry=carry,
-            block_reason=_blk_reasons,
+        from trade.strategy.scenario.policy import resolve_scenario_trade_style
+        _sid = (carry or {}).get("strategy_id") if carry else None
+        if _sid is None and signal is not None:
+            _sid = getattr(signal, "strategy_id", None)
+        _resolved_style = resolve_scenario_trade_style(
+            trade_style=trade_style, signal=signal, strategy_id=_sid,
         )
+        if _resolved_style is None:
+            _sym = getattr(snapshot, "symbol", None)
+            _record_funnel("enqueue", "block", path="enqueue", symbol=_sym, side=side,
+                           reason="style_unknown")
+            return None
+        trade_style = _resolved_style
+        # A-D1: carry 에 strategy_id/fire_mode 정합(signal 우선) — 도면 builder 의견 입력
+        _carry = dict(carry or {})
+        if _sid and not _carry.get("strategy_id"):
+            _carry["strategy_id"] = _sid
+        if signal is not None:
+            _fm = getattr(signal, "fire_mode", None)
+            if _fm and not _carry.get("fire_mode"):
+                _carry["fire_mode"] = str(_fm)
+            if getattr(signal, "strategy_id", None) and not _carry.get("strategy_id"):
+                _carry["strategy_id"] = getattr(signal, "strategy_id", None)
+        if signal is not None and _ownlevel_entry_enabled():
+            from trade.strategy.scenario.zone_scenario import build_ownlevel_scenario
+            scenario = build_ownlevel_scenario(signal, snapshot, block_reason=_blk_reasons)
+        else:
+            scenario = build_zone_scenario(
+                snapshot,
+                side,
+                engine,
+                decision_id=decision_id,
+                trade_style=trade_style,
+                carry=_carry,
+                block_reason=_blk_reasons,
+            )
         # #3 계측(ENTRY_GATE 진단): enqueue funnel 최상류 — scenario 생성=pass, None=block.
         # "enqueue 안 되면 하류 전부 무의미"(fill 최상류 귀속). per-reason 사유는 block_reason
         # out-param(2026-07-02 냉정진단 P0④ — 75% 탈락 블랙박스 해소)으로 기록.

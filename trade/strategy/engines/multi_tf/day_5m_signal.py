@@ -38,6 +38,8 @@ from trade.strategy.engines.multi_tf._common import (
     env_float,
     env_int,
     htf_trend_bias,
+    htf_chop,
+    htf_chop_enabled,
     lowtf_htf_align_enabled,
 )
 from trade.strategy.engines.trend_pullback import TradeSignal
@@ -221,6 +223,10 @@ class Day5mSignalEngine:
             htf_bias = htf_trend_bias(snapshot.candles_1h)
             if htf_bias is not None and side != htf_bias:
                 return None
+        # slice3(2026-07-13): chop 억제 — 1h 약추세(EMA20/50 분리<0.5ATR)면 Supertrend flip whipsaw
+        # → 발화 차단(fail-open 근본수정, 외부 SOTA: 돌파/모멘텀은 추세장에서만). ATR-상대 임계·env 가역.
+        if htf_chop_enabled() and htf_chop(snapshot.candles_1h) is True:
+            return None
 
         volumes = [c.volume for c in candles]
         avg_vol = average_volume(volumes, _VOL_LOOKBACK)

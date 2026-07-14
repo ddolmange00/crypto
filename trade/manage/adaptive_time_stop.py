@@ -14,6 +14,7 @@ trend proof** 로 제한(Scalp1m 초단타는 연장 금지, 무한보유 방지
 """
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from typing import Optional
@@ -108,6 +109,7 @@ def evaluate_time_stop_extension(
     hold_minutes: int,
     trade_style: Optional[str] = None,
     runner: Optional[bool] = None,
+    conviction: Optional[float] = None,
 ) -> TimeStopDecision:
     """RUNNER(추세 winner)면 native_max_hold 를 엔진별 cap 까지 연장.
 
@@ -158,6 +160,37 @@ def evaluate_time_stop_extension(
     # cap 이 native 이하(연장 금지 엔진/짧은 cap) → 연장 없음(RUNNER 여부와 독립 — 상태 주입 前 판정).
     if cap <= native_max_hold:
         return TimeStopDecision(native_max_hold, False, False, f"no_extend:cap={cap}<=native")
+
+    # slice1 결정4(2026-07-14): 다인자 conviction 우선(runner bool 상위). 조야한 trend_aligned/classify_state
+    # → 모멘텀·구조 연속 conviction 으로 "추세 살아있음" 판정(설계 §8.1, replay +0.093R). **proof/giveback
+    # 안전게이트는 유지**(입증된 러너만 연장 — 정체·반전 포지션 무한보유 차단). conviction None/비유한(NaN) →
+    # 이 branch skip → 아래 runner/내부 폴백(⚠️pre_tp_trail_defer 는 NaN 을 conv_non_finite=refuse 하나
+    # 여기선 runner 로 폴백 — production 미도달[delta 항상 finite·None→runner 양쪽 동일]이라 무해, quant S3).
+    # 연장은 SL 안 넓힘(2차청산 유예, no-retreat·S0 무관).
+    if conviction is not None and math.isfinite(conviction):
+        from trade.manage.lifecycle_state import manage_proof_r, manage_giveback_cap
+        from trade.manage.manage_conviction import manage_time_stop_conviction_theta
+        if favorable_r is None or not math.isfinite(favorable_r):
+            return TimeStopDecision(native_max_hold, False, False, "fav_non_finite")
+        proof_r = manage_proof_r()
+        if favorable_r < proof_r:
+            return TimeStopDecision(native_max_hold, False, False,
+                                    f"not_proven:fav={favorable_r:.2f}<proof={proof_r}")
+        if max_favorable_r is None or not math.isfinite(max_favorable_r):
+            return TimeStopDecision(native_max_hold, False, False, "unknown_peak")
+        giveback = max(0.0, float(max_favorable_r) - float(favorable_r))
+        if giveback > manage_giveback_cap():
+            return TimeStopDecision(native_max_hold, False, False,
+                                    f"exhaustion:giveback={giveback:.2f}")
+        theta = manage_time_stop_conviction_theta()
+        if conviction < theta:
+            return TimeStopDecision(native_max_hold, False, False,
+                                    f"conv={conviction:.2f}<{theta:.2f}")
+        # RUNNER 확정(conviction) → cap 까지 연장(hard cap 도달前). 무한보유 방지: hold≥cap 이면 native.
+        if hold_minutes >= cap:
+            return TimeStopDecision(cap, False, True, f"runner_but_cap_reached:cap={cap}")
+        return TimeStopDecision(cap, True, True,
+                                f"conv_extend:{native_max_hold}->{cap}(conv={conviction:.2f})")
 
     if runner is None:
         # 레거시/직접 호출 경로: RUNNER 를 내부 판정. 임계 = 통합 SSOT env(lifecycle_state) —

@@ -68,7 +68,7 @@ def test_resolve_signal_owner_modes():
     assert resolve_signal_owner("TrendPullback") == ("A_pullback_swing", "E")
     assert resolve_signal_owner("DonchianVolumeBreakout") == ("B_breakout_day", "E")
     assert resolve_signal_owner("FearGreedExtreme") == ("R_research", "R")   # Z 정비중 → 무소속 흡수
-    assert resolve_signal_owner("MomentumBurst") == ("R_research", "R")      # 애초 무소속
+    assert resolve_signal_owner("TrendInitiation") == ("R_research", "R")    # 전략소속 금지(데이터 선행 defer, test_engine_roster 강제) → 항상 무소속
     assert resolve_signal_owner("") == ("R_research", "R")
 
 

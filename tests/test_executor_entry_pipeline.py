@@ -893,7 +893,7 @@ def _capture_order_request(monkeypatch, tmp_path):
     monkeypatch.setattr(executor, "_apply_over_extension_gate",
                         lambda *a, **k: (None, 1.0), raising=False)
     monkeypatch.setattr(executor, "_apply_fee_edge_gate",
-                        lambda *a, **k: None, raising=False)
+                        lambda *a, **k: (None, 1.0), raising=False)
     monkeypatch.setattr(executor, "_position_size",
                         lambda *a, **k: 0.1, raising=False)
     captured = []

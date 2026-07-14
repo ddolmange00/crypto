@@ -55,25 +55,43 @@ def test_eqs_2leg_blended_passes_where_leg1_only_poor(monkeypatch):
 
 
 def test_fire_d2_ev_uses_setup_p_win(monkeypatch):
-    """EV Stage-2 P2 경계 케이스(plan.md S2-a): 회귀형(prior 0.55, breakeven 0.818) rr=0.9 통과 ·
-    추세형(prior 0.40 문헌값 명시, breakeven 1.5) rr=1.2 거부 — fire D2 가 enqueue 와 동일 p_win 차등.
-    ⚠️ default prior 은 현재 임시 baseline(0.505 un-gate)이라 차단 공식 검증엔 **문헌값 0.40 명시**."""
-    # 회귀형: FearGreedExtreme(비추세) rr=(102.7−100)/(100−97)=0.9 → EV=+0.045 → 통과
+    """EV Stage-2 P2 + graded(2026-07-15): 동일 rr=0.9 서 회귀형(0.55)=통과·추세형(0.40)=deep SKIP.
+    fire D2 는 deep −EV(EV<−0.20 floor)만 hard disq — 얕은 −EV 는 통과(seq 서 soft open).
+    ⚠️ default prior 임시 baseline(0.505 un-gate) → 차단 검증엔 **문헌값 0.40 명시**."""
+    # 회귀형: FearGreedExtreme(비추세) rr=(102.7−100)/(100−97)=0.9 → EV(0.9,0.55)=+0.045 → 통과
     th, reasons = build_thesis(
         _rec(engine="FearGreedExtreme", sl=97.0, tp=102.7, target_hi=100.0), "leg1", mark=100.0)
     assert "eqs_poor" not in reasons
-    # 추세형: Breakdown rr=(103.6−100)/3=1.2, 문헌 prior 0.40 → EV(1.2, 0.40)=−0.12 → eqs_poor
+    # 추세형: Breakdown rr=0.9, 문헌 prior 0.40 → EV(0.9,0.40)=0.36−0.60=−0.24 < −0.20(deep) → eqs_poor
     monkeypatch.setenv("CRYPTO_EV_PRIOR_TREND", "0.40")
     th2, reasons2 = build_thesis(
-        _rec(engine="Breakdown", sl=97.0, tp=103.6, target_hi=100.0), "leg1", mark=100.0)
+        _rec(engine="Breakdown", sl=97.0, tp=102.7, target_hi=100.0), "leg1", mark=100.0)
     assert "eqs_poor" in reasons2
 
 
-def test_eqs_single_leg_still_blocks_low_rr():
-    """단일-leg(enter2 None)는 mark 기준 그대로 — leg1 RR<1 이면 여전히 eqs_poor(불변, selectivity 보존)."""
-    rec = _rec(sl=92.5, tp=106.0, target_hi=100.0)   # enter2 없음
+def test_fire_d2_shallow_negative_ev_passes(monkeypatch):
+    """graded(2026-07-15): 얕은 −EV(−floor ≤ EV < 0)는 fire D2 통과(hard disq 아님) — seq 서 soft open.
+    Breakdown rr=1.2, prior 0.40 → EV(1.2,0.40)=0.48−0.60=−0.12 (−0.20 < −0.12 < 0 = 얕은 −EV)."""
+    monkeypatch.setenv("CRYPTO_EV_PRIOR_TREND", "0.40")
+    th, reasons = build_thesis(
+        _rec(engine="Breakdown", sl=97.0, tp=103.6, target_hi=100.0), "leg1", mark=100.0)
+    assert "eqs_poor" not in reasons   # 얕은 −EV → 구 hard 차단 폐기, 통과
+
+
+def test_eqs_single_leg_deep_neg_ev_still_blocks():
+    """단일-leg(enter2 None) deep −EV(EV<−0.20)는 여전히 eqs_poor(garbage floor 불가침).
+    Breakdown prior 0.505, rr=(103.5−100)/(100−92.5)=0.467 → EV≈0.505×0.467−0.495−cost≈−0.26 < −0.20."""
+    rec = _rec(sl=92.5, tp=103.5, target_hi=100.0)   # enter2 없음, deep-low rr
     th, reasons = build_thesis(rec, "leg1", mark=100.0)
     assert th is not None and not th.is_valid and "eqs_poor" in reasons
+
+
+def test_eqs_single_leg_shallow_neg_ev_passes():
+    """graded: 단일-leg 얕은 −EV(−floor ≤ EV < 0)는 fire 통과 — 열되 seq 서 작게(구 hard block 폐기).
+    Breakdown prior 0.505, rr=(106−100)/(100−92.5)=0.8 → EV≈0.505×0.8−0.495−cost≈−0.10 (얕은)."""
+    rec = _rec(sl=92.5, tp=106.0, target_hi=100.0)   # enter2 없음, shallow-neg rr=0.8
+    th, reasons = build_thesis(rec, "leg1", mark=100.0)
+    assert "eqs_poor" not in reasons
 
 
 # ── candle 헬퍼 (4h 추세 정렬 테스트용) ───────────────────────────────────────

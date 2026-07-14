@@ -80,7 +80,7 @@ class Settings:
     """
 
     mode: str = PAPER_MODE
-    symbols: Tuple[str, ...] = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT")
+    symbols: Tuple[str, ...] = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "DOGEUSDT")
     starting_balance_usdt: float = 10_000.0
     quote_asset: str = "USDT"
     # 고정밀 차등 매매 (2026-05-16):
@@ -242,10 +242,12 @@ class Settings:
     scalp_tp1_qty_pct: float = 0.50              # 단타 TP1 부분 청산 비율 (50%)
     swing_tp1_qty_pct: float = 0.33              # 스윙 TP1 부분 청산 비율 (33%)
     scalp_to_swing_min_profit_pct: float = 1.5   # 단타→스윙 승격 최소 수익률 (%)
-    swing_pyramid_max_legs: int = 2              # 스윙 최대 추매 횟수
-    swing_pyramid_profit_pct: float = 1.0        # 추매 트리거 최소 수익률 (%)
-    swing_pyramid_leg1_qty_pct: float = 0.50     # 1차 추매 수량 비율 (초기 수량 대비)
-    swing_pyramid_leg2_qty_pct: float = 0.30     # 2차 추매 수량 비율 (초기 수량 대비)
+    # ⚠️ deprecated(표시/검증 잔존) — 실 추매 SSOT = trade/manage/pyramiding_engine._POLICY
+    # (R-trigger + persona legs). B-PYR 2026-07-14: commands_state 는 더 이상 이 필드를 소비하지 않음.
+    swing_pyramid_max_legs: int = 2              # [deprecated] 구 %-profit 경로 max legs
+    swing_pyramid_profit_pct: float = 1.0        # [deprecated] 구 %-profit 트리거
+    swing_pyramid_leg1_qty_pct: float = 0.50     # [deprecated] 구 leg qty — 실 = persona qty_ratios
+    swing_pyramid_leg2_qty_pct: float = 0.30     # [deprecated] 구 leg qty
 
     # ── IMP-035: 시간대 기반 진입 차단 ───────────────────────────────────────
     # UTC 시각 [start, end] (inclusive) 범위에서 신규 진입 차단.
@@ -532,7 +534,7 @@ def load_settings(mode: Optional[str] = None) -> Settings:
     selected_mode = (mode or os.getenv("BOT_MODE") or BINANCE_VIRTUAL_MODE).lower()
     settings = Settings(
         mode=selected_mode,
-        symbols=_env_symbols("SYMBOLS", ("BTCUSDT", "ETHUSDT")),
+        symbols=_env_symbols("SYMBOLS", ("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "DOGEUSDT")),
         starting_balance_usdt=_env_float("STARTING_BALANCE_USDT", 10_000.0),
         default_leverage=_env_int("DEFAULT_LEVERAGE", 3),
         max_leverage=_env_int("MAX_LEVERAGE", 10),

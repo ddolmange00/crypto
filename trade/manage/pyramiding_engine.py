@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import math
 from typing import Any, Optional, Tuple
 
 from trade.execute.base import Position, PositionSide
@@ -125,6 +126,7 @@ def evaluate_addon(
     trend_aligned: Optional[bool] = None,
     news_adverse: bool = False,
     rebound_confirmed: Optional[bool] = None,
+    conviction: Optional[float] = None,
 ) -> AddonDecision:
     """동방향 재진입 시점(monitor 반등확인 / scan 재발화)에 호출. 추매 여부 + 수량 + 새 SL 결정.
 
@@ -189,6 +191,13 @@ def evaluate_addon(
     if rebound_confirmed is False:
         return AddonDecision(False, persona=core, reason="rebound_unconfirmed")
 
+    # 3-d. slice3(2026-07-13): conviction 게이트 — 진짜 추세(conviction≥θ)에만 불타기(struct_pyramid 검증).
+    #   위험 감소(conviction 낮으면 add 차단 = 레그 덜 추가). None/비유한 → skip(하위호환, 조야한 trend_aligned 만).
+    if conviction is not None and math.isfinite(conviction):
+        from trade.manage.manage_conviction import manage_pyramid_conviction_theta
+        if conviction < manage_pyramid_conviction_theta():
+            return AddonDecision(False, persona=core, reason=f"conviction_low:{conviction:.2f}")
+
     # 4. R-multiple 트리거
     r = _compute_r_multiple(position, mark)
     if r is None:
@@ -205,14 +214,24 @@ def evaluate_addon(
         return AddonDecision(False, persona=core, reason="tp1_already_hit")
 
     # 6. 수량 산출
+    # ⚠️ 불변식(§3-J latent-coupling lock, quant-reviewer S2 2026-07-14): add_qty 는 **conviction 과
+    #    무관**해야 한다 — conviction 은 §8 결정14 에서 *누적 캡(천장)* 만 조인다(subtractive). 여기 add_qty
+    #    를 conviction 으로 곱하면 §8.1 파산가드가 금지한 conviction-비례 up-sizer 가 된다(진입 conviction
+    #    이 R 단조예측 실패 → 사이징 배율↑ 금지). qty 는 persona ratio×tier clamp 로만 산출한다.
     qty_ratio, cap_reason = tier_policy.clamp_addon_ratio(policy["qty_ratios"][current_legs])
     base_qty = position.initial_quantity if position.initial_quantity > 0 else position.quantity
     add_qty = base_qty * qty_ratio
     if add_qty <= 0:
         return AddonDecision(False, persona=core, reason="qty_nonpositive")
 
-    # 7. 총 누적 한도 (hard-cap)
+    # 7. 총 누적 한도. §8 결정14(2026-07-14): conviction 으로 **조임**(subtractive, 단일 경로·항상 적용) —
+    #    effective = 1.0 + (static−1.0)×scale(conviction). conviction↑ → 정적 캡까지, ↓ → 코어 쪽으로.
+    #    코어(1.0×) 항상 보호·정적 캡 절대 천장(초과 불가). conviction None(캔들부족) → scale 1.0(데이터부재 분기).
     max_total_mult = _env_float("CRYPTO_ADDON_MAX_TOTAL_QTY_MULT", 2.0)
+    if conviction is not None and math.isfinite(conviction) and max_total_mult > 1.0:
+        from trade.manage.manage_conviction import heat_cap_conviction_scale
+        _scale = heat_cap_conviction_scale(conviction)
+        max_total_mult = 1.0 + (max_total_mult - 1.0) * _scale
     if base_qty > 0:
         projected_total = position.quantity + add_qty
         if projected_total > base_qty * max_total_mult:
@@ -253,6 +272,102 @@ def _rebound_retrace_band() -> Tuple[float, float]:
     return (min(lo, hi), max(lo, hi))
 
 
+def persona_addon_policy(signal_engine: str) -> Optional[dict]:
+    """페르소나 추매 정책 dict 또는 None(금지). 표시·진단 공용 SSOT 조회."""
+    return _POLICY.get(_core_persona(signal_engine or ""))
+
+
+def next_addon_r_trigger(position: Position) -> Optional[float]:
+    """다음 추매 leg 의 R 임계. max_legs·금지 페르소나·인덱스 초과 → None."""
+    policy = persona_addon_policy(getattr(position, "signal_engine", "") or "")
+    if policy is None:
+        return None
+    legs = int(getattr(position, "pyramid_legs", 0) or 0)
+    triggers = policy.get("r_triggers") or ()
+    max_legs = int(policy.get("max_legs") or 0)
+    if legs >= max_legs or legs >= len(triggers):
+        return None
+    try:
+        v = float(triggers[legs])
+    except (TypeError, ValueError, IndexError):
+        return None
+    return v if (v == v and v >= 0.0) else None
+
+
+def describe_addon_status(
+    position: Position,
+    mark: Optional[float] = None,
+    *,
+    addon_enabled: Optional[bool] = None,
+    cur_pct: Optional[float] = None,
+) -> str:
+    """텔레그램/대시보드용 추매 상태 1줄 — **R-트리거 SSOT**(구 %-profit 표시 폐기).
+
+    B-PYR residual(2026-07-14): commands_state 가 dead ``swing_pyramid_profit_pct`` 로
+    "+1.0% 도달 시"·"스윙 승격 후 활성" 을 보여 실 로직(evaluate_addon R+persona+반등)과 불일치.
+    본 함수 = 실 정책 조회(표시 only · 주문 경로 무관).
+    """
+    if addon_enabled is None:
+        addon_enabled = is_addon_enabled()
+    if not addon_enabled:
+        return "🔁 추매: 미설정 (CRYPTO_ADDON_ENABLED=0)"
+
+    engine = getattr(position, "signal_engine", "") or ""
+    policy = persona_addon_policy(engine)
+    if policy is None:
+        return "🔁 추매: 페르소나 금지(REVERT/COUNTER)"
+
+    if getattr(position, "tp1_hit", False) or getattr(position, "partial_tp1_done", False):
+        return "🔁 추매: TP1 후 비활성"
+
+    legs = int(getattr(position, "pyramid_legs", 0) or 0)
+    max_legs = int(policy.get("max_legs") or 0)
+    if legs >= max_legs:
+        return f"🔁 추매: 최대 {max_legs}차 도달"
+
+    r_need = next_addon_r_trigger(position)
+    if r_need is None:
+        return f"🔁 추매: 최대 {max_legs}차 도달"
+
+    cur_r: Optional[float] = None
+    if mark is not None:
+        try:
+            cur_r = _compute_r_multiple(position, float(mark))
+        except Exception:  # noqa: BLE001 — 표시 전용
+            cur_r = None
+
+    # 목표가 대략: entry ± r_need × |entry−initial_sl| (execution R 좌표)
+    est_txt = ""
+    try:
+        entry = float(getattr(position, "entry_price", 0) or 0)
+        isl = float(getattr(position, "initial_stop_loss", 0) or 0)
+        side = getattr(position, "side", None)
+        is_long = (side == PositionSide.LONG) or str(getattr(side, "value", side) or "").lower().endswith("long")
+        risk = abs(entry - isl) if entry > 0 and isl > 0 else 0.0
+        if risk > 0:
+            est = entry + r_need * risk if is_long else entry - r_need * risk
+            if est > 0:
+                est_txt = f" ≈<code>{est:,.4f}</code>"
+    except Exception:  # noqa: BLE001
+        est_txt = ""
+
+    cur_bits = []
+    if cur_r is not None and cur_r == cur_r:
+        cur_bits.append(f"현재 {cur_r:+.2f}R")
+    if cur_pct is not None:
+        try:
+            cur_bits.append(f"{float(cur_pct):+.2f}%")
+        except (TypeError, ValueError):
+            pass
+    cur_txt = f" ({', '.join(cur_bits)})" if cur_bits else ""
+
+    # monitor 주 트리거 = 반등확인; scan 재발화는 rebound 면제 — 표시는 대표 조건 요약
+    return (
+        f"🔁 추매 {legs + 1}/{max_legs}차: ≥{r_need:.1f}R + 반등확인"
+        f"{est_txt}{cur_txt}"
+    )
+
+
 def is_rebound_confirmed(position: Position, mark: float, candles: Any) -> bool:
     """대표님 "살짝 꺾였다 반등확인" — peak(max_favorable_r) 대비 **소폭 되돌림** 발생 AND **반등 캔들**.
 
@@ -291,4 +406,12 @@ def is_rebound_confirmed(position: Position, mark: float, candles: Any) -> bool:
         return False
 
 
-__all__ = ["AddonDecision", "evaluate_addon", "is_addon_enabled", "is_rebound_confirmed"]
+__all__ = [
+    "AddonDecision",
+    "evaluate_addon",
+    "is_addon_enabled",
+    "is_rebound_confirmed",
+    "persona_addon_policy",
+    "next_addon_r_trigger",
+    "describe_addon_status",
+]

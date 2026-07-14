@@ -61,6 +61,7 @@ from trade.strategy.scenario.types import (
     ST_BREAKOUT_RETEST_LONG,
     ST_MEAN_REVERSION,
     ST_SUPPORT_BREAKDOWN_SHORT,
+    ST_OWN_LEVEL,
     ST_SWEEP_RECLAIM_LONG,
     ST_SWEEP_RECLAIM_SHORT,
     WATCH,
@@ -153,8 +154,19 @@ def _runaway_k() -> float:
     return _env_float("CRYPTO_SCENARIO_RUNAWAY_K", 1.5)        # thesis 반대 달아남(×R)
 
 
-def _leg2_window_min() -> float:
-    return _env_float("CRYPTO_SCENARIO_LEG2_WINDOW_MIN", 30.0)  # ENTER_1 후 enter2 대기창(분)
+# ⭐ leg2(2차진입) 대기창 style-aware (대표님 2026-07-14): ENTER_1 후 enter2(더 깊은 지지) 되돌림 대기.
+#   swing 은 되돌림이 deeper zone 까지 오는 데 수 시간~일 → 30분 고정이면 만료돼 2차진입 거의 미체결(대표님
+#   '2차매수 왜 안 해' 근원). TTL 사다리(60/240/1440)와 동일 철학(절대 분=style-aware, §1 정규화만 style-blind).
+_LEG2_WINDOW_BY_STYLE = {"scalp": 30.0, "day": 120.0, "swing": 720.0}
+
+
+def _leg2_window_min(style: Optional[str] = None) -> float:
+    """B4: policy.scenario_leg2_window_min SSOT (캘리브·env 포함). 로컬 표는 폴백 문서용."""
+    try:
+        from trade.strategy.scenario.policy import scenario_leg2_window_min
+        return float(scenario_leg2_window_min(style))
+    except Exception:  # noqa: BLE001 — 정책 import 실패 시 구 사다리
+        return _LEG2_WINDOW_BY_STYLE.get(str(style or "").lower(), 120.0)
 
 
 def _fire_block_abort_n() -> int:
@@ -189,6 +201,12 @@ _COOLDOWN_TOL_PCT = 0.004
 _FAIL_COOLDOWN_MIN_BY_STYLE = {"scalp": 15.0, "day": 60.0, "swing": 240.0}
 
 
+def _style_key(style: Optional[str]) -> str:
+    """큐/쿨다운 키용 style. 조용한 scalp 폴백 금지 — 미상은 unknown 버킷."""
+    from trade.entry.trade_style_policy import normalize_style
+    return normalize_style(style) or "unknown"
+
+
 def _fail_cooldown_min(style: Optional[str]) -> float:
     raw = os.getenv("CRYPTO_SCENARIO_FAIL_COOLDOWN_MIN")
     if raw is not None and str(raw).strip() != "":
@@ -196,7 +214,8 @@ def _fail_cooldown_min(style: Optional[str]) -> float:
             return max(0.0, float(raw))           # global override; 0 = 비활성(rollback)
         except (TypeError, ValueError):
             pass
-    return _FAIL_COOLDOWN_MIN_BY_STYLE.get(str(style or "scalp").lower(), 15.0)
+    sk = _style_key(style)
+    return _FAIL_COOLDOWN_MIN_BY_STYLE.get(sk, 15.0)
 
 
 def _zone_bucket(enter1: float) -> Optional[int]:
@@ -212,7 +231,7 @@ def _zone_bucket(enter1: float) -> Optional[int]:
 
 def _cooldown_key(symbol: str, side: str, style: str, enter1: float) -> str:
     b = _zone_bucket(enter1)
-    base = f"{str(symbol).upper()}|{str(side).lower()}|{str(style or 'scalp').lower()}"
+    base = f"{str(symbol).upper()}|{str(side).lower()}|{_style_key(style)}"
     return base if b is None else f"{base}|{b}"
 
 
@@ -306,7 +325,27 @@ def enqueue_scenario(scenario: ZoneScenario, now: Optional[datetime] = None) -> 
     now = now or datetime.now(timezone.utc)
     scenario.symbol = str(scenario.symbol).upper().strip()
     scenario.side = str(scenario.side).lower()
-    scenario.trade_style = str(scenario.trade_style or "scalp").lower()
+    # B1: 조용한 or "scalp" 금지 — normalize 실패 시 큐 미적재(style_unknown)
+    from trade.entry.trade_style_policy import normalize_style as _norm_style
+    _ts_q = _norm_style(scenario.trade_style)
+    if _ts_q is None:
+        return None
+    scenario.trade_style = _ts_q
+    # B4: leg_policy ↔ enter2 정합 (single 이면 enter2 클리어 — 큐 leg2 오발화 차단)
+    try:
+        from trade.strategy.scenario.policy import scenario_resolve_leg_policy
+        scenario.leg_policy = scenario_resolve_leg_policy(
+            sl_mode="deep",
+            enter2=getattr(scenario, "enter2", None),
+            explicit=getattr(scenario, "leg_policy", None) or None,
+        )
+        if scenario.leg_policy == "single":
+            scenario.enter2 = None
+    except Exception:  # noqa: BLE001
+        if not getattr(scenario, "leg_policy", None):
+            scenario.leg_policy = "scale_in" if scenario.enter2 else "single"
+        if scenario.leg_policy == "single":
+            scenario.enter2 = None
     scenario.enqueue_ts = scenario.enqueue_ts or now.isoformat()
     scenario.ttl_min = scenario.ttl_min or _ttl_min(scenario.trade_style)  # S4: style-aware
     scenario.scenario_id = scenario.scenario_id or uuid.uuid4().hex[:12]
@@ -325,8 +364,9 @@ def enqueue_scenario(scenario: ZoneScenario, now: Optional[datetime] = None) -> 
             records = _load()
             _match_i = None
             for _i, r in enumerate(records):
+                _r_style = _norm_style(r.get("trade_style"))
                 if (r.get("symbol") == scenario.symbol and r.get("side") == scenario.side
-                        and str(r.get("trade_style") or "scalp").lower() == scenario.trade_style):
+                        and _r_style == scenario.trade_style):
                     _match_i = _i
                     break
             if _match_i is not None:
@@ -379,7 +419,20 @@ def enqueue_scenario(scenario: ZoneScenario, now: Optional[datetime] = None) -> 
               "entry_evidence": scenario.entry_evidence,  # ④-B: terminal evict 후 cohort 복구(Codex S2 보완)
               "strategy_id": scenario.strategy_id,        # S2 전략층 귀속(§1.5)
               "fire_mode": scenario.fire_mode,
-              "trade_style": scenario.trade_style})
+              "trade_style": scenario.trade_style,
+              "leg_policy": scenario.leg_policy,          # B4
+              "entry_mode": getattr(scenario, "entry_mode", ""),
+              # B5: 관측 패밀리 (sweep vs mr vs level_retest) — cohort/funnel 분리
+              "exit_archetype": getattr(scenario, "exit_archetype", "") or "",
+              "observe_family": getattr(scenario, "observe_family", "") or "",
+              # Phase C A-C1/A-C2: 확증 계약 (대시보드·cohort)
+              "confirm_mode": getattr(scenario, "confirm_mode", "") or "",
+              "confirm_level": getattr(scenario, "confirm_level", None),
+              # A-D1: 전략 의견 스탬프 (manage 상속·cohort)
+              "manage_tp_profile": getattr(scenario, "manage_tp_profile", "") or "",
+              "manage_trail_profile": getattr(scenario, "manage_trail_profile", "") or "",
+              "strategy_min_rr": getattr(scenario, "strategy_min_rr", None),
+              })
     return scenario
 
 
@@ -391,14 +444,74 @@ def _touched(side: str, mark: float, level: float, from_above: bool) -> bool:
     return (mark <= level) if side == "long" else (mark >= level)
 
 
-def _next_state(rec: dict, mark: Optional[float], elapsed_min: float, state_elapsed_min: float = 0.0):
-    """scenario_type 별 상태전이 디스패처. 전 scenario_type = legacy MR 기하로 처리(byte-identical 폴백).
+def _ownlevel_confirm_window() -> int:
+    """확증창(봉). Phase C SSOT = confirm.confirm_window_bars (ownlevel env 호환 유지)."""
+    from trade.strategy.scenario.confirm import confirm_window_bars
+    return confirm_window_bars()
 
-    **종결 확정(STEP4_NAMED_SCENARIOS_DESIGN.md:60-71, 2026-06-21):** breakout-retest/breakdown 은 MR
-    'return to level'(mark→enter1→ENTER)이 곧 retest 진입 → **별도 상태머신 불요**. sweep-reclaim(close-based
-    reclaim, BROKEN/RETESTING/RECLAIMED 상태)만 향후 S2 예약(types.py 에 enum SSOT 보존, 착수 시 재import·배선).
+
+def _next_state(rec: dict, mark: Optional[float], elapsed_min: float, state_elapsed_min: float = 0.0,
+                candles=None):
+    """확증 모드 디스패처 (Phase C A-C1).
+
+    · retest_reclaim (own_level · breakout_stop · confirm_mode 명시): candle 확증 후 ENTER_1
+    · zone_touch (MR / level-retest 라이브): mark 근접→터치 기존 경로 **byte-identical**
+
+    candles = watcher 가 needs_candle_confirm 시 candles_fn 주입. 없으면 retest 경로 전진 없음(안전).
     """
+    from trade.strategy.scenario.confirm import needs_candle_confirm
+    if needs_candle_confirm(rec):
+        return _next_state_retest_reclaim(rec, mark, candles, elapsed_min, state_elapsed_min)
     return _next_state_meanreversion(rec, mark, elapsed_min, state_elapsed_min)
+
+
+def _next_state_ownlevel(rec: dict, mark: Optional[float], candles, elapsed_min: float,
+                         state_elapsed_min: float = 0.0):
+    """호환 별칭 — 본체 = _next_state_retest_reclaim (A-C1 일반화)."""
+    return _next_state_retest_reclaim(rec, mark, candles, elapsed_min, state_elapsed_min)
+
+
+def _next_state_retest_reclaim(rec: dict, mark: Optional[float], candles, elapsed_min: float,
+                               state_elapsed_min: float = 0.0):
+    """공통 확증-fire 전이 (Phase C A-C1): own_level · breakout_stop · confirm_mode=retest_reclaim.
+
+    zone-touch 대신 **confirm.evaluate_retest_reclaim** 로 WATCH/APPROACH→ENTER_1.
+    안전은 MR 과 동일: 진입 전 SL 돌파→INVALIDATED · TTL→EXPIRED.
+    ENTER_1 후 = single-leg 즉시 MANAGE (leg2 없음, 무보호 고아 방지).
+    candles None → 확증 불가=전진 없음(안전). 순수 판정, 부작용 0.
+    """
+    del state_elapsed_min  # retest path: single-leg, leg2 window unused
+    side = rec.get("side", "long")
+    state = rec.get("state", WATCH)
+    is_long = (side == "long")
+    sl = float(rec.get("structural_sl", 0.0) or 0.0)
+    ttl = float(rec.get("ttl_min", _ttl_min(rec.get("trade_style"))) or _ttl_min(rec.get("trade_style")))
+    mark_ok = mark is not None and mark == mark and mark > 0
+
+    # 안전: 진입 전 SL 돌파 → INVALIDATED. runaway 는 확증 대기 중 미적용(own_level 규율 유지).
+    if mark_ok and sl > 0 and state in (WATCH, APPROACH_CONFIRM, RETESTING, BROKEN):
+        if (mark <= sl) if is_long else (mark >= sl):
+            return ABORT, INVALIDATED
+    if state in (WATCH, APPROACH_CONFIRM, RETESTING, BROKEN) and elapsed_min >= ttl:
+        return ABORT, EXPIRED
+    if state in (ENTER_1, ENTER_2):
+        return MANAGE, None
+
+    # 확증 통과 → 무장(ENTER_1). SSOT = confirm.evaluate_retest_reclaim
+    if state in (WATCH, APPROACH_CONFIRM, RETESTING, BROKEN):
+        from trade.strategy.scenario.confirm import evaluate_retest_reclaim
+        if evaluate_retest_reclaim(rec, candles, parse_ts_fn=_parse_ts):
+            return ENTER_1, None
+        # 미확증: WATCH 에서 confirm_level 근접 시 APPROACH_CONFIRM (상태 의미 표 정합)
+        if state == WATCH and mark_ok:
+            from trade.strategy.scenario.confirm import resolve_confirm_level
+            level = resolve_confirm_level(rec)
+            atr = float(rec.get("atr") or 0.0)
+            if level is not None and atr > 0 and math.isfinite(atr):
+                dist = abs(float(mark) - float(level))
+                if dist <= _approach_k() * atr:
+                    return APPROACH_CONFIRM, None
+    return state, None
 
 
 def _next_state_meanreversion(rec: dict, mark: Optional[float], elapsed_min: float, state_elapsed_min: float = 0.0):
@@ -463,7 +576,18 @@ def _next_state_meanreversion(rec: dict, mark: Optional[float], elapsed_min: flo
         # 남아 터치검사가 만료검사를 short-circuit → 만료된 stale leg2 가 hold 해제 시 뒤늦게 발화. 만료를
         # 먼저 처리해 차단. (정상 흐름 무변경: 미터치 채로 만료되면 이미 여기서 MANAGE 였고, 정상 터치는
         # state_elapsed_min < window 이라 만료 false → 아래 터치분기 도달 = ENTER_2 동일.)
-        if enter2 is None or float(enter2) <= 0 or state_elapsed_min >= _leg2_window_min():
+        # B4: leg_policy 권위 — single/pyramid 또는 enter2 없음 → 즉시 MANAGE (enter2 잔존 오인 차단)
+        try:
+            from trade.strategy.scenario.policy import scenario_allows_leg2
+            _leg2_ok = scenario_allows_leg2(
+                leg_policy=rec.get("leg_policy"), enter2=enter2,
+            )
+        except Exception:  # noqa: BLE001
+            _leg2_ok = enter2 is not None and float(enter2 or 0) > 0
+        if (
+            not _leg2_ok
+            or state_elapsed_min >= _leg2_window_min(rec.get("trade_style"))
+        ):
             return MANAGE, None   # single-leg 또는 leg2 대기창 만료 → 관리 인계
         # 2차: 대기창 내 + enter2(더 깊은 zone) 터치 → ENTER_2. (즉시 MANAGE 면 2차 영영 못 침, Codex S2.)
         if _touched(side, mark, float(enter2), from_above=(side == "long")):
@@ -478,7 +602,8 @@ def evaluate_scenario_pass(mark_price_fn: Callable[[str], Optional[float]],
                            now: Optional[datetime] = None,
                            fire_fn: Optional[Callable[[dict, str, float], None]] = None,
                            snapshot_fn: Optional[Callable[[str], Optional[object]]] = None,
-                           entry_gate_fn: Optional[Callable[[dict, float], Optional[str]]] = None) -> List[dict]:
+                           entry_gate_fn: Optional[Callable[[dict, float], Optional[str]]] = None,
+                           candles_fn: Optional[Callable[[str], Optional[list]]] = None) -> List[dict]:
     """큐의 각 시나리오를 현재 mark 로 1-pass 전이. 전이/해소 transition 리스트 반환(journal).
 
     fire_fn(rec, leg, mark): ENTER_1/ENTER_2 진입 발주(P5, enforce). **P0 은 fire_fn=None=would_fire
@@ -520,7 +645,17 @@ def evaluate_scenario_pass(mark_price_fn: Callable[[str], Optional[float]],
                 except Exception:  # noqa: BLE001 — mark 조회 실패 None
                     mark = None
                 old_state = r.get("state", WATCH)
-                new_state, abort_reason = _next_state(r, mark, elapsed_min, state_elapsed_min)
+                # Phase C A-C1: retest_reclaim 모드(own_level·breakout_stop·confirm_mode 명시)만 candles 조회.
+                # zone_touch(MR)는 mark 경로 — candles_fn 무관(성능·byte-identical). 미제공/실패 → None(안전).
+                _candles = None
+                if candles_fn is not None:
+                    try:
+                        from trade.strategy.scenario.confirm import needs_candle_confirm
+                        if needs_candle_confirm(r):
+                            _candles = candles_fn(r.get("symbol", ""))
+                    except Exception:  # noqa: BLE001 — candles 조회 실패 None(확증 전진 없음=안전)
+                        _candles = None
+                new_state, abort_reason = _next_state(r, mark, elapsed_min, state_elapsed_min, candles=_candles)
             except (TypeError, ValueError):
                 transitions.append({"ts": now.isoformat(), "event": "transition",
                                     "scenario_id": r.get("scenario_id", ""),

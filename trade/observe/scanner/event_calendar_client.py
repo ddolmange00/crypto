@@ -115,7 +115,7 @@ class EventCalendarClient:
     def _next_fomc_event(
         self, now: datetime, lookahead_hours: int
     ) -> Optional[Dict[str, Any]]:
-        from trade.observe.analysis.session_risk_schedule import _is_us_dst
+        from trade.infra.common.time_utils import is_us_dst as _is_us_dst
 
         for date_str in _ALL_FOMC:
             # 14:00 ET → EDT 18:00 UTC / EST 19:00 UTC (DST 반영)

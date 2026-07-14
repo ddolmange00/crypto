@@ -107,6 +107,31 @@ def test_swing_first_leg_at_1r(monkeypatch):
     assert out.qty == pytest.approx(0.5)  # initial_qty=1.0 × 0.5
 
 
+# ── slice3(2026-07-13): conviction 게이트 (진짜 추세에만 add — 위험 감소) ──
+
+def test_conviction_gate_blocks_low(monkeypatch):
+    monkeypatch.setenv("CRYPTO_ADDON_ENABLED", "1")
+    pos = _pos(persona=PERSONA_SWING_TREND, pyramid_legs=0)
+    # 다른 게이트 통과(1.0R)해도 conviction<θ(0.30) 이면 add 차단
+    out = evaluate_addon(pos, mark=102.0, signal_side="long", conviction=0.1)
+    assert out.should_add is False
+    assert "conviction_low" in out.reason
+
+
+def test_conviction_gate_passes_high(monkeypatch):
+    monkeypatch.setenv("CRYPTO_ADDON_ENABLED", "1")
+    pos = _pos(persona=PERSONA_SWING_TREND, pyramid_legs=0)
+    out = evaluate_addon(pos, mark=102.0, signal_side="long", conviction=0.5)
+    assert out.should_add is True                     # 높은 conviction → 기존대로 add
+
+
+def test_conviction_none_backward_compat(monkeypatch):
+    monkeypatch.setenv("CRYPTO_ADDON_ENABLED", "1")
+    pos = _pos(persona=PERSONA_SWING_TREND, pyramid_legs=0)
+    out = evaluate_addon(pos, mark=102.0, signal_side="long")  # conviction 미제공
+    assert out.should_add is True                     # 하위호환(조야한 trend_aligned 만)
+
+
 def test_swing_second_leg_requires_2r(monkeypatch):
     monkeypatch.setenv("CRYPTO_ADDON_ENABLED", "1")
     pos = _pos(persona=PERSONA_SWING_TREND, pyramid_legs=1, qty=1.5, initial_qty=1.0)
@@ -339,3 +364,92 @@ def test_rebound_confirmed_short_bearish_reversal():
     candles = [_c(99.5, 99.6, 99.4, 99.5), _c(99.7, 99.8, 99.6, 99.7),
                _c(99.95, 101.0, 99.88, 99.90)]
     assert is_rebound_confirmed(pos, mark=99.0, candles=candles) is True
+
+
+# ── §8 결정14(2026-07-14): conviction 이 누적 heat 캡을 조임(subtractive) ──
+
+def test_conviction_tightens_total_cap_blocks_weak(monkeypatch):
+    """leg2(projected 1.8): 약한 conviction(0.30)→eff cap 1.5<1.8 차단, 강한(1.0)→eff 2.0 허용.
+    conviction 만 다르고 나머지 동일 = 캡의 conviction 연속 조절 격리 검증."""
+    monkeypatch.setenv("CRYPTO_ADDON_ENABLED", "1")
+    monkeypatch.delenv("CRYPTO_ADDON_MAX_TOTAL_QTY_MULT", raising=False)  # default 2.0
+    # floor = 검증상수 0.5 (env 없음, 단일 경로)
+    # swing leg2: pyramid_legs=1, qty=1.5, initial=1.0, ratio=0.3 → projected=1.8
+    pos = _pos(persona=PERSONA_SWING_TREND, pyramid_legs=1, qty=1.5, initial_qty=1.0)
+    weak = evaluate_addon(pos, mark=104.0, signal_side="long", conviction=0.30)  # 2R + gate 통과
+    assert weak.should_add is False
+    assert "total_qty_cap" in weak.reason                # eff cap 1.5 → 1.8 초과 차단
+    strong = evaluate_addon(pos, mark=104.0, signal_side="long", conviction=1.0)
+    assert strong.should_add is True                     # eff cap 2.0 → 1.8 허용
+
+
+def test_conviction_none_uses_static_cap(monkeypatch):
+    """conviction 미제공 → 정적 캡(2.0) 그대로 = 하위호환(조임 없음)."""
+    monkeypatch.setenv("CRYPTO_ADDON_ENABLED", "1")
+    monkeypatch.delenv("CRYPTO_ADDON_MAX_TOTAL_QTY_MULT", raising=False)
+    pos = _pos(persona=PERSONA_SWING_TREND, pyramid_legs=1, qty=1.5, initial_qty=1.0)
+    out = evaluate_addon(pos, mark=104.0, signal_side="long")  # conviction 없음
+    assert out.should_add is True                        # 정적 2.0 → 1.8 허용
+
+
+def test_conviction_cap_floor_env_tunable(monkeypatch):
+    """조임 강도(floor)는 env 로 섀도우 튜닝 가능. floor=1.0(no-조임)이면 정적 캡 2.0 → leg2(1.8) 허용."""
+    monkeypatch.setenv("CRYPTO_ADDON_ENABLED", "1")
+    monkeypatch.delenv("CRYPTO_ADDON_MAX_TOTAL_QTY_MULT", raising=False)
+    monkeypatch.setenv("CRYPTO_MANAGE_HEAT_CAP_CONVICTION_FLOOR", "1.0")  # 조임 강도 = 최소(env 튜닝)
+    pos = _pos(persona=PERSONA_SWING_TREND, pyramid_legs=1, qty=1.5, initial_qty=1.0)
+    out = evaluate_addon(pos, mark=104.0, signal_side="long", conviction=0.30)
+    assert out.should_add is True                        # floor=1.0 → eff 2.0 → 1.8 허용(강도 튜닝 반영)
+
+
+def test_conviction_cap_never_exceeds_static(monkeypatch):
+    """conviction=1.0 이어도 eff cap 은 정적 캡을 초과 안 함(천장 불변) — projected>정적이면 여전히 차단."""
+    monkeypatch.setenv("CRYPTO_ADDON_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_ADDON_MAX_TOTAL_QTY_MULT", "1.3")  # 타이트 정적 캡
+    # leg1 projected=1.5 > 1.3(정적) — conviction 최대여도 정적 초과 불가 → 차단
+    pos = _pos(persona=PERSONA_SWING_TREND, pyramid_legs=0, qty=1.0, initial_qty=1.0)
+    out = evaluate_addon(pos, mark=102.0, signal_side="long", conviction=1.0)
+    assert out.should_add is False
+    assert "total_qty_cap" in out.reason
+
+
+# ── B-PYR residual: 표시 SSOT (R-트리거, 스윙전용 거짓말 제거) ────────────
+
+def test_next_addon_r_trigger_persona_steps(monkeypatch):
+    from trade.manage.pyramiding_engine import next_addon_r_trigger
+    pos = _pos(persona=PERSONA_SWING_TREND, pyramid_legs=0)
+    assert next_addon_r_trigger(pos) == pytest.approx(1.0)
+    pos.pyramid_legs = 1
+    assert next_addon_r_trigger(pos) == pytest.approx(2.0)
+    pos.pyramid_legs = 3
+    assert next_addon_r_trigger(pos) is None
+
+
+def test_describe_addon_status_uses_r_not_percent(monkeypatch):
+    """구 commands_state '+1.0% 도달' 거짓말 금지 — R + 반등확인 문구."""
+    from trade.manage.pyramiding_engine import describe_addon_status
+    monkeypatch.setenv("CRYPTO_ADDON_ENABLED", "1")
+    pos = _pos(persona=PERSONA_SWING_TREND, entry=100.0, isl=98.0)
+    line = describe_addon_status(pos, mark=101.0, cur_pct=1.0)
+    assert "≥1.0R" in line or "≥1.0" in line
+    assert "반등" in line
+    assert "% 도달" not in line
+    assert "스윙 승격 후" not in line
+
+
+def test_describe_addon_status_scalp_persona_not_swing_gated(monkeypatch):
+    """SCALP_BURST 도 추매 표시 가능 — '스윙 승격 후 활성' 거짓말 금지."""
+    from trade.manage.pyramiding_engine import describe_addon_status
+    monkeypatch.setenv("CRYPTO_ADDON_ENABLED", "1")
+    pos = _pos(persona=PERSONA_SCALP_BURST, entry=100.0, isl=98.0)
+    line = describe_addon_status(pos, mark=101.0)
+    assert "1/" in line or "1차" in line
+    assert "스윙 승격 후" not in line
+    assert "미설정" not in line
+
+
+def test_describe_addon_status_disabled(monkeypatch):
+    from trade.manage.pyramiding_engine import describe_addon_status
+    monkeypatch.setenv("CRYPTO_ADDON_ENABLED", "0")
+    line = describe_addon_status(_pos(), mark=102.0)
+    assert "미설정" in line

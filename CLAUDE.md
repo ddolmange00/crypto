@@ -1,13 +1,13 @@
 # CRYPTO_PROJECT — Claude 컨텍스트 가이드
 
 > Reference only: 본 파일은 과거 Claude 세션 컨텍스트 + 도메인 규칙이다.
-> 현재 세션 지침은 `AGENTS.md`, **설계·목표 아키텍처·로드맵 권위는 `flow/SYSTEM_FLOW_MAP.md`, 진행상태는 `pipeline/board/phase/PROGRESS.md`**(2026-07-06 PHASE_STATUS 은퇴 승계), 파일/문서 분류 기준은 `pipeline/board/PROJECT_FILE_INDEX.md`를 우선한다.
+> 현재 세션 지침은 `AGENTS.md`, **설계·목표 아키텍처·로드맵 권위는 `flow_V2/SYSTEM_FLOW_MAP.md`, 진행상태는 `pipeline/board/phase/PROGRESS.md`**(2026-07-06 PHASE_STATUS 은퇴 승계), 파일/문서 분류 기준은 `pipeline/board/PROJECT_FILE_INDEX.md`를 우선한다.
 > 마지막 업데이트: 2026-07-02 (Codex 스택 완전 제거 → 검수 SSOT=`.claude/rules/review_stack.md` · paper=섀도우 기본 러너 재서술)
 
 ## ⭐ Session Bootstrap (2026-06-27 — 현 운영 체계)
 
 > **현 운영 SSOT (이것을 읽는다):**
-> 1. **설계·목표 아키텍처·로드맵(P0~P6)·운영도리·안전불변식 권위** = `flow/SYSTEM_FLOW_MAP.md` (Part A~E).
+> 1. **설계·목표 아키텍처·로드맵(P0~P6)·운영도리·안전불변식 권위** = `flow_V2/SYSTEM_FLOW_MAP.md` (Part A~E).
 >    **진행상태(컴포넌트 현 상태·다음 작업)** = `pipeline/board/phase/PROGRESS.md` (+ `phase/{DONE,DETAIL}.md`).
 >    *(구 `PHASE_STATUS.md`는 2026-07-06 은퇴 → 위 둘로 단일화. 은퇴 tombstone 이 redirect.)*
 > 2. **슬라이스 작업** = `flow/<layer>/<pkg>.md` (조사·계획·구현 누적).
@@ -21,9 +21,9 @@
 
 ## Session Bootstrap — Phase 운영 보드 (도메인 layer)
 
-현재 진행상태와 다음 작업은 `pipeline/board/phase/PROGRESS.md`, 로드맵·설계는 `flow/SYSTEM_FLOW_MAP.md`를 확인한다(구 PHASE_STATUS 은퇴 승계). 상세 IMP backlog history는 `pipeline/board/REGISTRY.md`(동결). 다른 세션의 완료 결과는 `pipeline/results/session_*`에 저장하고, 진행 갱신은 그 저장 결과와 실제 검증 근거를 기준으로만 한다.
+현재 진행상태와 다음 작업은 `pipeline/board/phase/PROGRESS.md`, 로드맵·설계는 `flow_V2/SYSTEM_FLOW_MAP.md`를 확인한다(구 PHASE_STATUS 은퇴 승계). 상세 IMP backlog history는 `pipeline/board/REGISTRY.md`(동결). 다른 세션의 완료 결과는 `pipeline/results/session_*`에 저장하고, 진행 갱신은 그 저장 결과와 실제 검증 근거를 기준으로만 한다.
 
-`REGISTRY.md`, `docs/HANDOFF_CODEX.md`, 본 파일의 과거 Phase 번호는 active 실행 순서가 아니다. 상태가 충돌하면 `phase/PROGRESS.md`(진행)·`flow/SYSTEM_FLOW_MAP.md`(설계)를 우선한다.
+`REGISTRY.md`, `docs/HANDOFF_CODEX.md`, 본 파일의 과거 Phase 번호는 active 실행 순서가 아니다. 상태가 충돌하면 `phase/PROGRESS.md`(진행)·`flow_V2/SYSTEM_FLOW_MAP.md`(설계)를 우선한다.
 
 ---
 

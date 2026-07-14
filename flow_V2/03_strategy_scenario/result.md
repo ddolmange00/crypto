@@ -65,3 +65,101 @@ verdict: 완료 — S0/S1=0, 슬라이스 9커밋(3b69af6~b2501b2), 봇 라이�
 | rangebundle-consensus-double-vote(+self-count 계열) | 번들과 구성 fade 엔진이 consensus agree 집합에 이중 계상(한계정보 0 표) | **corr map 실측 축적 후**(R-5) — ρ̂가 번들↔구성원 상관 1.0 근처를 학습하면 자동 할인, 미학습 구간은 E6에서 구조 dedup 판정 |
 | S3 테스트 강화 3건(full-mock false-comfort·rr1/퇴화밴드 미커버·reanchor 병합 미커버) | RangeBundle 통합 케이스 0·거부 케이스 미핀·S7 재앵커 4줄 e2e 0 | **Wave 3 E1**(이주 슬라이스 테스트 경로 갱신과 동일 배치) |
 | S3 기타(trend-pullback fabricated factors·demote-writeback filled 유실·entry_plan stale link·private-symbol import·양방향 layering·lookback 검사 중첩) | 라벨/기록 정직성·latent 결합 | **Wave 3 E1/E2**(전략층 소비 코드가 trade/로 수렴하며 자연 해소되는 것 우선, 잔존분 E8 마감 배치) |
+
+## A-C1 Phase C 확증 일반화 (2026-07-14) ✅
+
+**목표:** breakout / own-level / retest-reclaim 공통 “확증 대기→fire” 계약 + 큐 상태 의미 표.
+
+**구현:**
+- 신설 `trade/strategy/scenario/confirm.py` — `QUEUE_STATE_MEANING` · `resolve_confirm_mode` · `evaluate_retest_reclaim` · `needs_candle_confirm`
+- `queue._next_state` → confirm_mode 디스패치 (`_next_state_retest_reclaim` 일반화, ownlevel 별칭 유지)
+- `ZoneScenario.confirm_mode` 필드 · breakout builder `confirm_level`+`retest_reclaim` 강제
+- MR `zone_touch` 경로 byte-identical
+
+**검증:** `pytest tests/test_scenario_confirm_a_c1.py tests/test_ownlevel_*.py tests/test_retest_reclaim_confirmed.py tests/test_scenario_queue.py tests/test_scenario_cohort.py tests/test_scenario_contract_boundary.py -q` → **EXIT=0 (92 passed)** · `safety_invariant_check` PASS · py_compile PASS.
+
+**다음:** A-C2 (breakout retest 경로 심화) · A-C3 (대시보드 상태 표시).
+
+## A-C2 + A-C3 (2026-07-14) ✅
+
+**A-C2 breakout retest 심화**
+- raw `CRYPTO_ARCHETYPE_BREAKOUT_ENABLED` default OFF pin (`is_raw_breakout_default_off`)
+- named `breakout_retest_long` / `support_breakdown_short` → `_apply_breakout_retest_confirm`:
+  `confirm_mode=retest_reclaim` · `confirm_level=enter1` · single-leg · candles 없으면 ENTER 금지
+- `CRYPTO_BREAKOUT_RETEST_PATH_ENABLED` default ON · =0 → zone_touch 롤백
+- journal: `confirm_mode` / `confirm_level`
+
+**A-C3 대시보드 (병행)**
+- `_build_scenario_plan` / `_format_plan_brief`: queue_state_ko · confirm_wait · confirm_mode
+- scenario_queue 병합 시 confirm_* 필드 흡수
+
+**검증:** `pytest tests/test_scenario_breakout_retest_a_c2.py` + A-C1/queue/cohort suite EXIT=0 · safety PASS.
+**Rollback:** `CRYPTO_BREAKOUT_RETEST_PATH_ENABLED=0` (retest path) · raw 는 원래 OFF.
+
+## A-D1 전략→시나리오 의견 배선 (2026-07-14) ✅
+
+**구현**
+- `policy.resolve_strategy_opinion` · min_rr / allowed_scenario_types / manage_* helpers
+- `_assemble_scenario`: strategy_min_rr · strategy_scenario_type 게이트 + manage 힌트 스탬프
+- `maybe_enqueue_scenario`: carry strategy_id/fire_mode 정합
+- journal: manage_tp/trail · strategy_min_rr
+
+**교차 검증 (완료 전 필수)**
+```
+pytest tests/test_scenario_strategy_opinion_a_d1.py
+  + test_backtest_scenario_path + test_paper_resting_persistence
+  + confirm/a_c2/ownlevel/queue/cohort/b1/fire/pipeline
+  + test_strategy_registry + test_zone_scenario
+→ EXIT=0
+safety_invariant_check PASS
+```
+**Rollback:** git checkout scenario/{policy,types,zone_scenario,pipeline,queue}.py (주문/.env 무변경)
+
+## A-D2 S-fire K-of-N (2026-07-14) ✅ — **폐기 판정**
+
+**판정:** 하드 S-fire(K-of-N 전략 합성 발화 경로) **물질화 거부 · 폐기**.
+
+| 근거 | 내용 |
+|---|---|
+| 실측 | 전 전략 33종 `k_of_n=None` (선언 미사용) |
+| 이론 | 하드 K 게이트 = √N_eff breadth 삭감 → IR 캡 (research B-1 · Grinold) |
+| 아키텍처 | 단일 주문경로 · 전략 전용 발화기 금지 |
+| 승계 | `trade.strategy.mixing.consensus_size_mult` (W2-S5 라이브 연속 배수) |
+
+**구현:** FireCond docstring · `validate_registry` k_of_n/lookback 비-None 에러 · `S_FIRE_DISPOSITION` · tests/test_s_fire_a_d2.py
+
+**교차 검증:** s_fire_a_d2 + strategy_registry + backtest_scenario_path + paper_resting + scenario 교차 + zone → EXIT=0 · safety PASS.
+
+## A-E1 관리 상속 (2026-07-14) ✅
+
+**구현:** `trade/manage/scenario_inherit.py` · fire/executor/paper/binance Position 운반 · exit_route_prior 소비.
+
+**교차 검증:**
+```
+test_scenario_manage_inherit_a_e1 + coord_transport + exit_route_prior
++ A-D1/D2 + backtest_scenario_path + paper_resting
++ scenario 교차 + strategy_registry + zone + position_thesis
+→ EXIT=0 · safety PASS
+```
+**Rollback:** git checkout manage/scenario_inherit fire base executor paper binance exit_route_prior trend_pullback
+
+## A-F1 + A-G0 (2026-07-14) ✅
+
+**A-F1:** `observe_schema.py` decision 스키마(archetype/style/sl_basis/planned_rr/confirm_*) · focus=Settings.symbols 6 · observe_panel 부착.
+**A-G0:** `scripts/diagnostics/pipeline_paper_smoke.py` — enqueue→transition→fire→inherit + safety · S0=0.
+
+**교차:** observe_schema + paper_smoke + Track A 교차 + dashboard_state + observe_panel → EXIT=0 · smoke CLI PASS · safety PASS.
+
+## no_target_zone 근본진단 → 2-leg 돌파 페이퍼 ON (2026-07-15) 🔬→🟢
+
+**계기:** "봇이 매매를 안 한다" + 대시보드 WATCH+NO PLAN. funnel 실측: enqueue(시나리오 형성) ~95% 차단, **no_target_zone 49~69% 최대병목** — 모든 엔진이 MR-retest 기하로 강제(nearest_support 요구, 강추세/돌파엔 부재). `_route_scenario_type` 라벨은 cosmetic(전부 `_build_meanreversion`). WATCH+NO PLAN=모순아님(같은 상태=시나리오 미형성, crypto_dashboard_state `_panel_action`).
+
+**오프라인 전수(breakout_archetype_ev_backtest, 실관리 policy_structure_trail 적용·라이브-등가 체결, 증거=pipeline/results/bo_ev_*_20260715.txt):**
+- raw stop −0.49R · chase 고정TP −0.38R(phantom, 라이브 close@market fill) · chase+우리관리 −0.27R · **retest-limit(res.hi 지정가 되돌림)+우리관리 +0.095R(cond,noisy)/−0.15R(uncond) = ~breakeven** · +불타기 = outlier-dominated(신뢰불가).
+- 2-lens: safety S0=0 / quant S1=phantom-fill CONFIRMED(chase 진입가 나쁨→RR붕괴).
+
+**⭐대표님 방법론 판정(2건, 항구 [[feedback_run_on_paper_not_kill_on_offline]]·[[feedback_ev_test_with_full_system_management]]):** ①EV 테스트는 우리 실 TP·SL·관리 다 적용해서 ②불완전 오프라인(차등사이징·전체 동적관리 미모델)으로 기능 kill 금지 — 페이퍼(실거래차단)서 실제 돌려 학습·튜닝.
+
+**배선(대표님 설계, 상세=SCENARIO_ARCHETYPE_REDESIGN.md §8.1~8.4):** `_build_breakout` **2-leg — leg1=res.hi 돌파(runaway 안놓침) + leg2=res.lo 지지선(깨진 저항=지지) retest scale-in(좋은 평단)**. MR enter1/enter2·큐 leg2 watcher 재사용. swing-only·엔진화이트리스트·confirm. **flag default ON(페이퍼 학습)**.
+
+**검증/점화:** pytest 6763 pass · 빌더 스모크 무크래시(저항부재→MR폴백) · **봇 재시작 완료(PID 86178, paper mode, 0 ERROR)**. funnel/shadow 로그로 실 net-R 수집→튜닝. Rollback=CRYPTO_ARCHETYPE_BREAKOUT_ENABLED=0. 메모리=[[project_scenario_archetype_breakout_confirmed]].

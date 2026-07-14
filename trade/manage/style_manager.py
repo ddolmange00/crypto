@@ -110,7 +110,8 @@ class StyleManager:
         self._settings = settings
 
     def check_promotion(
-        self, position, mark_price: float, trend: Optional[str] = None
+        self, position, mark_price: float, trend: Optional[str] = None,
+        conviction: Optional[float] = None,
     ) -> bool:
         """단타/데이 → 스윙 승격 여부 판단.
 
@@ -123,9 +124,13 @@ class StyleManager:
         4. (옵션, Gap1) require_trend_flip_for_promotion() ON 시:
            추세(trend)가 포지션 방향과 일치해야 함 (롱→"bullish" / 숏→"bearish").
            역추세 진입은 추세가 내 편으로 전환돼야 승격. trend 미확인(None)이면 승격 보류.
+        5. (§8 결정20, 2026-07-14) conviction 추가 게이트(subtractive) — conviction 제공 ∧ < θ 면 승격
+           차단(약추세에 호라이즌 확장 방지, winner-timing). None → 무효(하위호환). 승격 완화 안 함.
 
         Args:
             trend: 해당 심볼의 추세 방향 ("bullish"/"bearish"/None). 미주입 시 None.
+            conviction: 다인자 conviction_delta ∈[-1,1] (caller 산출, conviction_from_candles SSOT).
+                제공 시 momentum/structure net-negative(delta<θ)면 승격 차단(조야한 trend 라벨 lag 보정).
         """
         if position.trade_style not in (TradeStyle.SCALP, TradeStyle.DAY):
             return False
@@ -149,6 +154,15 @@ class StyleManager:
         if require_trend_flip_for_promotion():
             favored = "bullish" if position.side.value == "long" else "bearish"
             if trend != favored:
+                return False
+
+        # ⭐ §8 결정20 (2026-07-14) — conviction 추가 게이트(subtractive, winner-timing). 조야한 trend-flip
+        # 위에 다인자 conviction 을 얹어, momentum/structure 가 net-negative(delta<θ)면 lagging trend 라벨이
+        # favored 여도 승격(호라이즌 확장) 차단. conviction None/비유한 → 무효(하위호환, 기존 게이트만).
+        # 승격을 *완화* 안 함(추가 차단만) = SL 안 넓힘·no-retreat 무관 = S0/S1 불가. §8.1 winner-timing 정합.
+        if conviction is not None and math.isfinite(conviction):
+            from trade.manage.manage_conviction import manage_promotion_conviction_theta
+            if float(conviction) < manage_promotion_conviction_theta():
                 return False
 
         # ⭐ IMP-374 — 최소 R 게이트: 보호 floor 를 설치할 만큼 R 이 쌓였을 때만 승격.

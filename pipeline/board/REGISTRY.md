@@ -8,7 +8,7 @@
 >
 > SSOT(이전): 모든 개선 아이디어의 단일 출처. 구현 여부·페이즈·상태를 이 파일에서 관리.
 > 마지막 업데이트: 2026-05-27 (accepted v3 execution plan 보강. 현재 실행 순서는 PHASE_STATUS.md 우선.)
-> 운영 주의: 이 파일의 Phase 번호는 IMP backlog 분류다. 현재 진행상태·다음작업은 `pipeline/board/phase/PROGRESS.md`, 로드맵·설계는 `flow/SYSTEM_FLOW_MAP.md`가 우선한다(구 PHASE_STATUS 은퇴 2026-07-06).
+> 운영 주의: 이 파일의 Phase 번호는 IMP backlog 분류다. 현재 진행상태·다음작업은 `pipeline/board/phase/PROGRESS.md`, 로드맵·설계는 `flow_V2/SYSTEM_FLOW_MAP.md`가 우선한다(구 PHASE_STATUS 은퇴 2026-07-06).
 
 ---
 

@@ -104,6 +104,7 @@ ENGINE_THESIS: dict = {
     "LongShortRatioExtreme": ThesisType.RANGE_REVERSAL,  # LSR 극단 fade
     "LongShortRatioFlatFunding": ThesisType.RANGE_REVERSAL,  # LSR 극단 + funding_flat
     "FearGreedExtreme": ThesisType.RANGE_REVERSAL,     # F&G 센티먼트 극단 fade
+    "GEXReversal": ThesisType.RANGE_REVERSAL,          # 딜러 GEX 만기 반전 fade(옵션 감마 소진 되돌림)
     "MaxPainPin": ThesisType.RANGE_REVERSAL,           # C-5 해소(LIQUIDITY_SWEEP→여기): max-pain 자석 fade =
                                                        #  극단거리 평균회귀(max_pain_pin_signal.py:89-104 pin
                                                        #  pressure+reversal candle). 스윕 wick-penetrate-reclaim

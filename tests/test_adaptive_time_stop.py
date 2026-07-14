@@ -139,3 +139,64 @@ def test_s4b_swing_style_allows_full_engine_cap():
     """swing(extend_cap 1440) → 엔진 cap(MTFConfluenceSwing 1440) 그대로."""
     d = _ev_style("swing", engine="MTFConfluenceSwing", native=60)
     assert d.extended and d.effective_max_hold == 1440
+
+
+# ── slice1 결정4(2026-07-14): conviction 우선 주입 — 조야한 trend_aligned/runner 상위 ──
+
+def _ev_conv(conviction, engine="Breakdown", native=60, fav=1.0, peak=1.1,
+             aligned=True, hold=60, runner=None):
+    return evaluate_time_stop_extension(
+        engine_name=engine, native_max_hold=native, favorable_r=fav,
+        max_favorable_r=peak, trend_aligned=aligned, hold_minutes=hold,
+        runner=runner, conviction=conviction)
+
+
+def test_conviction_positive_extends():
+    # conviction≥θ(0.0) + proof 충족 + giveback 작음 → 연장(conv_extend).
+    d = _ev_conv(conviction=0.5)
+    assert d.extended and d.runner and d.effective_max_hold == 240
+    assert "conv_extend" in d.reason
+
+
+def test_conviction_negative_no_extend():
+    # conviction<θ(0.0) = 추세 사멸 판정 → native 컷(연장 안 함).
+    d = _ev_conv(conviction=-0.3)
+    assert not d.extended and not d.runner and d.effective_max_hold == 60
+    assert d.reason.startswith("conv=")
+
+
+def test_conviction_keeps_proof_gate():
+    # conviction 높아도 fav<proof(0.5) → 미입증 → 연장 안 함(안전게이트 유지).
+    d = _ev_conv(conviction=0.9, fav=0.3, peak=0.3)
+    assert not d.extended and "not_proven" in d.reason
+
+
+def test_conviction_keeps_giveback_gate():
+    # conviction 높아도 giveback>cap(0.5) → EXHAUSTION → 연장 안 함(정체/반전 무한보유 차단).
+    d = _ev_conv(conviction=0.9, fav=1.0, peak=2.0)
+    assert not d.extended and "exhaustion" in d.reason
+
+
+def test_conviction_precedence_over_runner():
+    # conviction 제공 시 runner bool 무시(상위). runner=False 여도 conviction 양수면 연장.
+    d = _ev_conv(conviction=0.5, runner=False)
+    assert d.extended and d.runner
+
+
+def test_conviction_nan_falls_back_to_runner():
+    # conviction 비유한 → runner 폴백(pre_tp_trail_defer 동형). runner=True → 연장.
+    d = _ev_conv(conviction=float("nan"), runner=True)
+    assert d.extended and d.runner
+
+
+def test_conviction_cap_check_precedes():
+    # cap<=native(초단타 Scalp1m cap=0) → conviction 무관 no_extend(연장금지 엔진 보호).
+    d = _ev_conv(conviction=0.9, engine="Scalp1m", native=2, hold=2)
+    assert not d.extended and "no_extend" in d.reason
+
+
+def test_conviction_theta_env_tunable(monkeypatch):
+    # θ 는 env 로 섀도우 튜닝 가능. θ 를 0.6 으로 올리면 conviction 0.5 는 미달 → 연장 안 함.
+    monkeypatch.setenv("CRYPTO_MANAGE_TIME_STOP_THETA", "0.6")
+    d = _ev_conv(conviction=0.5)
+    assert not d.extended and d.reason.startswith("conv=")

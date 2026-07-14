@@ -93,7 +93,7 @@ def test_fire_time_stop_floor_error_fail_closed(monkeypatch):
     def _boom():
         raise RuntimeError("stop floor unavailable")
 
-    monkeypatch.setattr("trade.strategy.scenario.fire.scenario_min_sl_pct", _boom)
+    monkeypatch.setattr("trade.strategy.scenario.policy.scenario_min_sl_distance", _boom)
 
     assert build_scenario_signal(_rec("long", sl=100.0, tp=110.0), "leg1", mark=104.0) is None
 

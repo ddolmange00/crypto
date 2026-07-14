@@ -23,11 +23,12 @@
 ## 2. 비대칭 — 완화 ≠ 보강
 
 - **보강(가드 강화, fail-safe)**: 더 자율적. 단 영구강화는 paralysis 유발 → `reversibility` + `false-positive monitor` + `expiry/trial` 필수. 영구화는 T1 제안으로 승격.
-- **완화(가드 약화, fail-open)**: 엄격. **증거 + Codex 적대검증 + Trial Contract + 롤백** 필수. T1/T0면 주인님 승인.
+- **완화(가드 약화, fail-open)**: 엄격. **증거 + 적대검수 + Trial Contract + git 가역** 필수. T1/T0면 주인님 승인.
 
 ## 3. 증거 규칙 (자기변호 차단)
 - 완화 근거는 **append-only raw 이벤트 로그** `state/META_LOG/events.jsonl` 에서 **자동 집계**. 손으로 고른 요약 금지.
-- **events.jsonl 스키마(강제, Codex S1-3)**: `{"ts","change_class"(T0/T1/T2),"direction"(strengthen/loosen),"loosening_score","files","approved_by","reviewer","trial_id"|null,"rollback","prev_hash"}`. 각 행은 직전 행 hash 를 `prev_hash` 로 물어 **hash chain**(변조 탐지). 사람이 읽는 요약은 `*_genesis.md` 에 별도.
+- **events.jsonl 스키마(강제)**: `{"ts","change_class"(T0/T1/T2),"direction"(strengthen/loosen),"loosening_score","files","approved_by","reviewer","trial_id"|null,"git_ref"|null,"prev_hash"}`.
+  (구 `rollback` 키 = git_ref 의미로만; env OFF 토글 경로 적지 말 것.) hash chain·`*_genesis.md` 요약 유지.
 - proposal엔 raw events hash, 집계 query, metric 정의, time window를 고정 기재.
 - **양쪽을 다 센다**: blocked-legit-work(완화 근거)뿐 아니라 prevented-risk(가드가 막아준 실제 위험)도. 후자가 있으면 완화 보류.
 - "too tight" 정의 = 검증된 false-positive율 / 반복된 owner-override / 위험이벤트 없는 차단.
@@ -60,23 +61,24 @@
 수집 → 증거 자동집계(META_LOG) → tier 판정(REGISTRY)
 → (완화면) Codex 적대검증 → (safety-affecting/T1/T0면) 주인님 승인
 → Trial Contract 동결 → master 버전업 → sync(§SYNC 게이트) → trial 관측
-→ 성공 비준 / 회귀 시 롤백
+→ 성공 비준 / 회귀 시 **git revert**(env OFF 연극 금지)
 ```
-**독립성:** 제안 작성자와 평가자가 같으면 blind spot. safety-affecting 제안은 독립 2차(Codex) 라벨 필수.
+**독립성:** 제안 작성자와 평가자가 같으면 blind spot. safety-affecting 제안은 독립 2차 검수 라벨 필수.
 
 ## 6. Trial Contract (적용 *전* 동결 — p-hacking 차단)
-각 메타변경 전 고정: `기간`, `표본 하한`, `성공 지표`, `회귀 지표`, `롤백 트리거`, `제외 케이스`.
+각 메타변경 전 고정: `기간`, `표본 하한`, `성공 지표`, `회귀 지표`, `중지/되돌림 트리거(git)`, `제외 케이스`.
 - trial 중 지표/창 변경 = **trial 리셋**(부정 방지).
 - 짧은 창·쉬운 프로젝트만 골라 성공 처리 금지(표본 하한·제외규칙으로).
 
 ## 7. 누적 침식 감시 (Ratchet/Drift)
 - **Loosening Score**: 완화마다 점수 부여, `state/META_LOG/`에 누적.
 - 30일 합계가 임계 초과 → **메타사이클 freeze + 주인님 재비준(re-ratification)** 전까지 완화 정지.
-- 매 메타사이클 **Guardrail Drift Report** 산출: 완화/보강 목록, net loosen score, 영향 tier, 반복 타깃 영역, 승인 이력, 롤백 결과, 만료된 trial.
+- 매 메타사이클 **Guardrail Drift Report** 산출: 완화/보강 목록, net loosen score, 영향 tier, 반복 타깃 영역, 승인 이력, git 되돌림 결과, 만료된 trial.
 - **주기적 재비준**: 30일 또는 N회 메타변경마다 T0/T1 전체 재승인.
 
-## 8. 롤백 무결성
-- "rollback available"은 장식 금지. 메타변경마다 `dry-run revert check`, T1+는 이전 버전 restore path 검증.
+## 8. 가역 무결성
+- “revert 가능” 장식 금지. 메타변경은 git 추적. T1+는 이전 커밋으로 되돌릴 수 있는지 확인.
+- **금지:** 메타 가드 완화를 위해 신규 `CRYPTO_*=0` 롤백 토글 설계.
 
 ## 9. 승인 무결성
 - 주인님 승인엔 `scope`, `file set`, `version`, `expiry`, `max loosen score` 명시. 만료 후 재사용 금지. 넓은/모호한 승인문구 재사용 금지.

@@ -364,7 +364,9 @@ def compute_structural_trail_candidate(
     apply_structural_stop(진입)과 동일 스윙 SSOT(_swing_extreme)·style geometry 재사용 — 이원화 X.
     진입 시점 structural_stop 이 초기 넓은 스톱을 잡고, 이 함수가 보유 중 새 스윙 형성 시 상향.
 
-    Returns: candidate SL(호출자가 ratchet-only 로 적용). 산출 불가 시 None(호출자 ATR fallback).
+    Returns: candidate SL(호출자가 ratchet-only 로 적용). 산출 불가 시 None.
+    wider-of-two 결합 = :func:`select_wider_of_two_trail` · ATR peak 후보 =
+    :func:`compute_atr_peak_trail_candidate` (B-WOT).
     """
     from trade.execute.base import PositionSide
     side = str(getattr(position, "side", "") or "")
@@ -384,3 +386,104 @@ def compute_structural_trail_candidate(
     buf = a * _atr_buffer() * _geo.width_mult
     cand = (swing - buf) if is_long else (swing + buf)
     return cand if cand > 0 else None
+
+
+def compute_atr_peak_trail_candidate(
+    *,
+    is_long: bool,
+    peak: float,
+    atr: Optional[float],
+    mult: float = 2.0,
+) -> Optional[float]:
+    """B-WOT: peak-anchored ATR 트레일 후보 (**mark-추종 아님**).
+
+    long  SL = peak − mult×ATR · short = peak + mult×ATR.
+    구 pre-TP ``mark∓ATR×mult``("팍 쪼임") 와 다름 — peak 앵커라 정상 눌림 room 이 더 큼.
+    peak≤0 / atr≤0 / mult≤0 → None.
+    """
+    try:
+        p = float(peak)
+        a = float(atr) if atr is not None else 0.0
+        m = float(mult)
+    except (TypeError, ValueError):
+        return None
+    if not (p > 0 and a > 0 and m > 0):
+        return None
+    if p != p or a != a or m != m:  # NaN
+        return None
+    cand = (p - a * m) if is_long else (p + a * m)
+    return cand if cand > 0 else None
+
+
+def select_wider_of_two_trail(
+    *,
+    is_long: bool,
+    structural: Optional[float],
+    atr_cand: Optional[float],
+) -> Optional[float]:
+    """B-WOT: 구조·ATR 후보 중 **wider-of-two**(눌림 room 더 큰 쪽).
+
+    · long: lower SL = wider → ``min`` of available positives
+    · short: higher SL = wider → ``max`` of available positives
+    · 한쪽만 유효 → 그 값(구조 불명확 시 ATR 백업 / ATR 불가 시 구조 only)
+    · 둘 다 None → None
+
+    효과: 구조 스윙이 너무 조이면 ATR peak 가 하한으로 막고, 구조가 이미 넓으면 구조 유지.
+    mark-only ATR 단독 트레일(B-0 삭제분) 재도입 아님.
+    """
+    cands: list = []
+    for v in (structural, atr_cand):
+        if v is None:
+            continue
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            continue
+        if f > 0 and f == f:
+            cands.append(f)
+    if not cands:
+        return None
+    if len(cands) == 1:
+        return cands[0]
+    return min(cands) if is_long else max(cands)
+
+
+def compute_wider_of_two_trail_candidate(
+    position: Any,
+    candles: Any,
+    atr: Optional[float],
+    mark: float,
+    *,
+    atr_mult: float = 2.0,
+    peak: Optional[float] = None,
+) -> Optional[float]:
+    """B-WOT 결합 후보 = wider(structure, peak-ATR). ratchet 은 호출자.
+
+    peak 미제공 시 position.recent_high/low 또는 mark 로 근사(호출자 peak 갱신 권장).
+    """
+    from trade.execute.base import PositionSide
+    side = str(getattr(position, "side", "") or "")
+    _sv = getattr(position, "side", None)
+    is_long = (_sv == PositionSide.LONG) or side.lower().endswith("long")
+    if not (is_long or (_sv == PositionSide.SHORT) or side.lower().endswith("short")):
+        return None
+    structural = compute_structural_trail_candidate(position, candles, atr)
+    pk = peak
+    if pk is None:
+        if is_long:
+            pk = getattr(position, "recent_high", None)
+        else:
+            pk = getattr(position, "recent_low", None)
+    if pk is None:
+        try:
+            pk = float(mark)
+        except (TypeError, ValueError):
+            pk = None
+    atr_c = None
+    if pk is not None:
+        atr_c = compute_atr_peak_trail_candidate(
+            is_long=is_long, peak=float(pk), atr=atr, mult=atr_mult,
+        )
+    return select_wider_of_two_trail(
+        is_long=is_long, structural=structural, atr_cand=atr_c,
+    )

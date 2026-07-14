@@ -21,6 +21,49 @@ def _clamp01(v: float) -> float:
     return max(0.0, min(1.0, v))
 
 
+def retest_reclaim_confirmed(
+    candles: Sequence,
+    level: float,
+    *,
+    is_long: bool,
+    window: int,
+) -> Optional[int]:
+    """돌파 확증 게이트 — 거짓돌파 배제 필터(거짓돌파·runaway 선별용, WR 조건화).
+
+    돌파 트리거 후 ``candles``(트리거 이후 봉, window 이내)에서 가격이 돌파레벨로 **되돌아왔다가
+    레벨 위(long)/아래(short)로 완전 재복귀(reclaim)** 한 최초 봉 index. 없으면 None(=미확증→진입 배제).
+      long : low ≤ level ∧ close ≥ level  (되돌림 + 레벨 위 복귀)
+      short: high ≥ level ∧ close ≤ level (미러)
+
+    거짓돌파(되돌아와 레벨 반대편 마감)와 runaway(되돌림 없이 달아남)를 **둘 다 배제** → WR 급등
+    (18-20%→46-64%, realizable 조건화 효과 — 확증 종가 후 진입은 정당).
+    ⚠️⚠️ **EV 정정(2026-07-14, 적대검증 CONFIRMED)**: 초기 "strict reclaim=+EV(net-R swing +0.54~0.75R)"
+    주장은 **phantom-fill artifact**(EV 하니스가 확증봉에서 레벨 즉시체결 가정 + reclaim survivorship)에서
+    나온 착시였음. **realizable 기하(라이브 시장가·즉시 지정가·reclaim-gated hybrid) 전부 −EV**(breakout
+    own-level long, day −0.10~−0.40R·swing −0.15~−0.27R). 이 게이트의 가치 = **거짓돌파 배제(WR 조건화)**
+    이지 +EV 보증 아님. own-level 진입경로(CRYPTO_OWNLEVEL_ENTRY_ENABLED)는 default OFF·미검증.
+    상세=flow_V2/04_entry/ENTRY_ARCHITECTURE_REDESIGN.md §8. 확증봉 이후부터 진입(호출부가 index+1 소비).
+    lookahead 0: 각 봉 마감(low/high/close)만. 순수·부작용 0. window≤0/빈 candles → None.
+    """
+    if window <= 0 or not candles:
+        return None
+    lvl = float(level)
+    w = min(int(window), len(candles))
+    for c in range(w):
+        b = candles[c]
+        try:
+            lo, hi, cl = float(b.low), float(b.high), float(b.close)
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if is_long:
+            if lo <= lvl and cl >= lvl:
+                return c
+        else:
+            if hi >= lvl and cl <= lvl:
+                return c
+    return None
+
+
 def spring_bar_conditions(
     *,
     spring_volume: float,
@@ -332,6 +375,31 @@ def max_pain_pin_conditions(
     return out
 
 
+def gex_reversal_conditions(
+    *,
+    expiry_days: float,
+    expiry_max: float,
+    atm_oi: float,
+    total_oi: float,
+    disp_pct: float,
+    disp_ref: float,
+) -> Dict[str, float]:
+    """GEXReversal(딜러 감마 만기 반전 fade) graded 품질 — 옵션 감마 차원(가격/지표와 직교).
+
+    측정(엔진 게이트 임계에 앵커 = 엔진-내부 env):
+    - gex_expiry_proximity: 1 − expiry_days/expiry_max. 게이트 ≤expiry_max, 0d→1.0(FRL 만기집중).
+    - atm_oi_concentration: atm_oi/total_oi. 만기 ATM OI 집중도(FRL: high ATM OI 일자 최강).
+    - displacement_extent: |disp_pct|/disp_ref. 만기창 변위 크기(과확장일수록 반전 EV↑, fade 대상).
+
+    generic 추출기엔 옵션-감마 차원 전무 → 엔진 emit.
+    """
+    out: Dict[str, float] = {}
+    out["gex_expiry_proximity"] = _clamp01(1.0 - expiry_days / expiry_max) if expiry_max > 0 else 0.5
+    out["atm_oi_concentration"] = _clamp01(atm_oi / total_oi) if total_oi > 0 else 0.5
+    out["displacement_extent"] = _clamp01(abs(disp_pct) / disp_ref) if disp_ref > 0 else 0.5
+    return out
+
+
 def mtf_confluence_conditions(
     *,
     proximity: float,
@@ -376,8 +444,10 @@ __all__ = [
     "crowd_fade_conditions",
     "spot_perp_cvd_conditions",
     "max_pain_pin_conditions",
+    "gex_reversal_conditions",
     "mtf_confluence_conditions",
     "fade_sl_tp",
+    "retest_reclaim_confirmed",
 ]
 
 

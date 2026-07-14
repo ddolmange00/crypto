@@ -176,24 +176,13 @@ def _executor_and_context(tmp_path):
     return executor, context
 
 
-def test_executor_legacy_blocks_marginal_fee_edge(monkeypatch, tmp_path):
-    """legacy(default): be_wr≈0.53 marginal 신호 → fee_edge 차단 (기존 동작)."""
+def test_executor_marginal_fee_edge_size_soft_single_path(monkeypatch, tmp_path):
+    """단일 경로: be_wr≈0.53 marginal → fee_edge 차단 없음(사이즈 soft). GATE_MODE 무관."""
     monkeypatch.delenv("CRYPTO_GATE_MODE", raising=False)
     monkeypatch.setenv("CRYPTO_FEE_EDGE_GATE_ENABLED", "1")
-    executor, context = _executor_and_context(tmp_path)
-    # reward 0.6% / risk 0.4% → be_wr≈0.53 > ceiling 0.45
-    report = executor.execute_signal(_signal(100.0, 100.6, 99.6), context)
-    assert report.status == "blocked" and "fee_edge" in report.reason
-
-
-def test_executor_data_gen_executes_marginal_fee_edge(monkeypatch, tmp_path):
-    """data_gen: 동일 marginal 신호(be_wr≈0.53 ≤0.55) → fee_edge 차단 해제(진입 진행)."""
-    monkeypatch.setenv("CRYPTO_GATE_MODE", "data_gen")
-    monkeypatch.setenv("CRYPTO_FEE_EDGE_GATE_ENABLED", "1")
-    monkeypatch.setenv("CRYPTO_SEQ_ENABLED", "0")  # SEQ 간섭 제거(fee_edge 단독 검증)
+    monkeypatch.setenv("CRYPTO_SEQ_ENABLED", "0")
     executor, context = _executor_and_context(tmp_path)
     report = executor.execute_signal(_signal(100.0, 100.6, 99.6), context)
-    # fee_edge 로는 더 이상 차단되지 않음 (execute tier).
     assert "fee_edge" not in (report.reason or "")
 
 

@@ -57,19 +57,41 @@ def evaluate_trail_defer(
     favorable_r: Optional[float],
     max_favorable_r: Optional[float],
     runner: Optional[bool] = None,
+    conviction: Optional[float] = None,
 ) -> TrailDeferDecision:
-    """추세 살아있으면(RUNNER) 트레일 tighten 보류 권고. adaptive_time_stop RUNNER 판정 이식.
+    """추세 살아있으면 트레일 tighten 보류 권고(러너 room). 판정 우선순위 = conviction > runner > 레거시.
 
-    would_defer = trend_aligned AND favorable_r≥proof AND (peak−fav)≤giveback_cap.
-    - trend_aligned None/False → 보류 안 함(추세 미정렬/미상 = 보수적으로 트레일 정상).
-    - favorable_r<proof → 미입증(아직 충분한 이익 아님) → 트레일 정상.
-    - max_favorable_r None(재시작/legacy 첫 tick) → giveback 과소평가 위험 → 보류 보류(보수, ats S2 동일).
-    - giveback>cap → 추세 죽음(EXHAUSTION) → 보류 안 함(트레일이 이익 잠금 = 옳음).
+    would_defer = favorable_r≥proof AND (peak−fav)≤giveback_cap AND [추세 살아있음].
+    - **conviction(다인자 SSOT, 2026-07-13 slice2)**: 제공되면 "추세 살아있음" = conviction_delta≥θ
+      (manage_conviction). 조야한 1h EMA trend_aligned 를 다인자(모멘텀·구조·+소프트prior) conviction 이
+      대체 — 설계 §2-C. proof/giveback 안전 게이트는 유지(입증된 러너만 보호).
+    - favorable_r<proof → 미입증 → 트레일 정상. giveback>cap → EXHAUSTION → 보류 안 함(이익잠금).
+    - max_favorable_r None → giveback 미평가 → 보류 안 함(보수).
+    - **안전:** defer 는 보호 tighten 을 이번 틱 생략할 뿐 SL 을 손실측으로 넓히지 않는다(no-retreat 무관, S0 불가).
 
-    runner: **M-B classify_state SSOT 주입**(2026-07-12). 프로덕션(check_and_act)은 TREND_ALIVE 여부를
-        넘겨 RUNNER 를 독립 재계산하지 않는다(5곳 중복·same-tick 모순 제거). None(직접/레거시 호출)이면
-        내부 판정(임계 = 통합 env CRYPTO_MANAGE_PROOF_R/GIVEBACK_CAP).
+    runner: M-B classify_state SSOT(conviction 미제공 시 폴백). trend_aligned: 레거시(둘 다 미제공 시).
     """
+    if conviction is not None:
+        from trade.manage.lifecycle_state import manage_proof_r, manage_giveback_cap
+        from trade.manage.manage_conviction import manage_trail_defer_theta
+        if not math.isfinite(conviction):
+            return TrailDeferDecision(False, False, None, favorable_r, "conv_non_finite")
+        # NaN/inf 가드(fav_non_finite<proof=False 통과로 가짜 defer 누설 차단, 기존 Codex S1 동일)
+        if favorable_r is None or not math.isfinite(favorable_r):
+            return TrailDeferDecision(False, False, None, favorable_r, "fav_non_finite")
+        proof = manage_proof_r()
+        if favorable_r < proof:
+            return TrailDeferDecision(False, False, None, favorable_r, f"not_proven:fav<{proof}")
+        if max_favorable_r is None or not math.isfinite(max_favorable_r):
+            return TrailDeferDecision(False, False, None, favorable_r, "unknown_peak")
+        giveback = max(0.0, float(max_favorable_r) - float(favorable_r))
+        if giveback > manage_giveback_cap():
+            return TrailDeferDecision(False, False, giveback, favorable_r,
+                                      f"exhaustion:giveback={giveback:.2f}")
+        theta = manage_trail_defer_theta()
+        defer = conviction >= theta
+        return TrailDeferDecision(defer, defer, giveback, favorable_r,
+                                  f"conviction={conviction:.2f}{'>=' if defer else '<'}{theta:.2f}")
     if runner is not None:
         # classify_state SSOT 주입: would_defer = TREND_ALIVE(러너) 여부. giveback_r 은 관측용 산출.
         gb: Optional[float] = None

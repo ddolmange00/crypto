@@ -12,18 +12,21 @@
 
 Before planning or changing code in a new session:
 
-- **Current operating SSOT (read these):** `flow/SYSTEM_FLOW_MAP.md` (**설계·목표 아키텍처·로드맵 P0~P6·
-  운영도리·안전불변식 — 유일 설계 권위**) · `pipeline/board/phase/PROGRESS.md` (**진행상태·다음작업** — 구
-  PHASE_STATUS 은퇴 2026-07-06 승계) · `flow/<layer>/<pkg>/` (engine plan·design·research) ·
-  `pipeline/tasks/<date>_<slug>.md` (지시 1건 in-flight 작업기록, 완료시 distill 후 삭제) ·
-  `pipeline/results/session_*` (evidence — 타 세션 완료 확인) · auto-recalled memory · `~/aibrain/`.
+- **Current operating SSOT (read these):** `flow_V2/SYSTEM_FLOW_MAP.md` (**설계·목표 아키텍처·로드맵 P0~P6·
+  운영도리·안전불변식 — 유일 설계 권위**) · `pipeline/board/phase/PROGRESS.md` (**큰 주제만** — 텔레그램·
+  알파·Wave·대시보드 등; 엔진 슬라이스 디테일 금지, 2026-07-14 diet) ·
+  **`flow_V2/ENGINE_DESIGN_INDEX.md`** (**엔진 설계 인덱스**) ·
+  **`flow_V2/ENGINE_DESIGN_INDEX.md`** (**세부 작업 통합 큐**) ·
+  `flow_V2/<NN_*>/` (층별 plan·research·result 근거) ·
+  `pipeline/tasks/<date>_<slug>.md` (지시 1건 in-flight, 완료시 distill 후 삭제) ·
+  `pipeline/results/session_*` (evidence) · auto-recalled memory · `~/aibrain/`.
 - **`project_brain/` = DORMANT archive (retired 2026-06-27, 외부 tar 아카이브)** — 더 읽지 않음. 단
   `project_brain/engine/`(POLICY/APPROVAL/EVOLUTION) + AUTHORITY/PROFILE/CHECKS 는 유지(§0·검증게이트 참조).
-  backlog 이력 = `pipeline/board/REGISTRY.md`(frozen — IMP 상세 필요시만 read); active 진행 = `phase/PROGRESS.md`.
+  backlog 이력 = `pipeline/board/REGISTRY.md`(frozen); 큰 주제 진행 = `phase/PROGRESS.md`; 엔진 세부 =
+  `flow_V2/`.
 - **Orientation map (bootstrap 1회): `pipeline/SESSION_EXECUTION_FLOW.md`** — 세션 실행 구조 다이어그램.
 - Phase 추론 금지 소스: `REGISTRY.md`, `docs/HANDOFF_CODEX.md`, `CLAUDE.md`, 옛 라운드 리포트 등 historical
-  "Phase" 라벨 파일(옛 Phase 0~7 / Roadmap R0~R7 numbering 은 historical). 상태 충돌 시 `phase/PROGRESS.md`
-  (진행)·`flow/SYSTEM_FLOW_MAP.md`(설계) 우선.
+  "Phase" 라벨 파일. 상태 충돌 시: **PROGRESS(큰 주제) · SYSTEM_FLOW_MAP(설계) · ENGINE_DESIGN_INDEX(엔진)**.
 - 편집 전 경계 재확인: Binance mainnet 차단 · 권장 runtime = `binance_virtual` · stock-side 파일 범위 밖.
 - Phase status 갱신은 저장된 세션결과+테스트+실파일 근거로만(의도만으로 완료 표기 금지).
 
@@ -58,8 +61,8 @@ Before planning or changing code in a new session:
    CLI 스택은 **Bash 필요** → lead 직접 또는 general-purpose 에이전트. ❌웹 SOTA/소셜 리서치를
    `researcher`(Bash無)에 위임 금지(2026-06-22 근본 실패 — researcher 는 코드/공식문서 매핑 한정).
    ⛔`gpt2agent`(ChatGPT-웹 임퍼소네이트 MCP)=ToS·계정밴 영구 금지. **검색결과 = 가설** → 채택 전 실코드
-   (file:line)/공식문서 대조(0-A). 결과는 `flow/<layer>/<pkg>.md` `## 자료조사·아이디어` 날짜 누적(새 파일 금지).
-2. **구현계획** — 같은 `flow/<layer>/<pkg>.md` 에 설계(공식·수치근거·실코드 매핑·계약).
+   (file:line)/공식문서 대조(0-A). 결과는 `flow_V2/<NN_*>/` plan·research `## 자료조사·아이디어` 날짜 누적(새 파일 금지).
+2. **구현계획** — 같은 `flow_V2/<NN_*>/plan.md` 에 설계(공식·수치근거·실코드 매핑·계약).
 3. **구현** — 실코드에 갈아끼움(0-A: 수정 전 함수전문·반환·import·호출부 직접 read, 추정 연결 금지).
 4. **검수** — 버그 사냥 + **개선 아이디어 발굴**을 *꼼꼼하게, 다관점으로*. 완료 차단 게이트가 아니라
    시스템을 더 좋게 만드는 입력이다. review_priority 변경 = `/deep-review`(focus = order-path /
@@ -75,7 +78,7 @@ Before planning or changing code in a new session:
 **성능검증(AUC / IC / PF / net-R 비교)은 전 컴포넌트 완성 + 봇 ON 후 "제일 마지막".** 미완성 설계의 성능
 데이터로 설계 방향을 틀지 말 것(validator 는 만들어 두되 최종검증용으로 보관, 매 슬라이스 돌려 방향 틀지
 않는다). 컴포넌트 spine·끊긴 배선 추적은 `pipeline/board/phase/PROGRESS.md`, 엔진별 상세는
-`flow/<layer>/<pkg>.md`.
+`flow_V2/<NN_*>/` · `ENGINE_DESIGN_INDEX.md`.
 
 ## Owner Intent / Architecture-First Rule
 
@@ -102,8 +105,10 @@ in inspected scope: <범위>") + 검증 기준은 실행 결과 첨부 후에만
 승격한다: ①관련 아이디어를 named system theme 으로 클러스터(예: `market_memory`·`thesis_evidence`·
 `regime_transition`) ②클러스터를 흡수할 공통 계약 정의(producer → schema → Thesis/Risk/Learning consumer →
 evidence journal → validation command) ③개별 예시 = 그 계약의 evidence/test vector ④공통 계약이 명확해진
-후에만 구현 분할(작은 task 는 OK, 평행 algorithm/mode/env 분기를 만드는 작은 task 는 NO) ⑤env flag 는
-rollback/진단/효과분리/전략의견 포함·제외용만 — 아키텍처가 아니며 별도 매매방식 정의 금지.
+후에만 구현 분할(작은 task 는 OK, 평행 algorithm/mode/env 분기를 만드는 작은 task 는 NO).
+⑤**env 이중 경로 금지(대표님 2026-07-14):** 기능을 `CRYPTO_XXX=0` 으로 끄는 토글을 “롤백/안전장치” 명분으로
+신설하지 않는다. 가역성 = **git revert**. env 는 진단·A/B 효과분리·전략 의견 포함/제외·기존 안전 상한
+튜닝에만 — **아키텍처·매매방식·완료 보고 의무 문구가 아니다.**
 
 Strategy work 고정 해석: 전략 = **reference/opinion producer**(주문 실행기 아님). 전략 ON/OFF = Thesis
 구성에서 그 의견 포함/제외일 뿐(매매방식·risk gate·broker 경로·실행경로 불변). 전략은 `StrategyOpinion`
@@ -164,11 +169,10 @@ The old v3 critical path is **superseded** — do not resurrect it as the active
 - **Recovery/backup = truthful evidence 보존** — `data/trade_log.json`·`data/kill_switch.json`·AI Native
   journals·position state·daily-review 리포트를 매매이력 조작/삭제 없이 보호.
 - **Honest completion**: 슬라이스 완료 선언은 변경파일+실행된 테스트 출력 근거(의도·단일 unit test 아님).
-
-모든 신규 feature IMP 는 1줄 rollback 문구 포함(권장: `Rollback: set CRYPTO_XXX_ENABLED=0 in .env or remove
-the line, then restart the bot.`; read-only 도구는 "실행 중단 = rollback, 주문/리스크/정책/.env 무변경" 명시).
-이것이 영구 전략/방식 토글이나 예시전용 분기를 허가하지 않음 — env flag 는 rollback/진단/효과분리/전략의견
-포함·제외용만이며 고정 시스템 계약 통합의 대체재가 아니다.
+- **⛔ 롤백-연극 금지 (대표님 2026-07-14):** “1줄 rollback 문구 포함” 의무 **없음**(구 규율 삭제).
+  세션/IMP에 `Rollback: set CRYPTO_…=0` 를 **관례로 추가 금지**. env OFF 스위치를 새로 만들어 “되돌리기”
+  하는 행위 금지(그게 이중 경로·방식 토글). 잘못됐으면 **git revert 또는 코드로 고친다.**
+  (기존 안전 env·진단 플래그 존중 — *신설 이유*가 “rollback 문서용”이면 reject.)
 
 ## Candidate Evaluation and Parameter Sensitivity
 
@@ -292,7 +296,7 @@ Vetting Gate(8범주) + 대표님 승인 원칙 불변.
   `## YYYY-MM-DD` append; 일회성 소스만 개별 record. 쓰기 전 기존 파일 확인 후 append/merge. 리포트/설계
   문서도 동일 — TYPE 별 조직 + 권위 파일 병합(near-duplicate 남발 금지).
 - **Two-layer plan + fold order (대표님 2026-06-19).** GLOBAL = Phase 보드(전체 시퀀싱만, 엔진 디테일
-  금지) / ENGINE PLAN = `flow/<layer>/<pkg>.md`(업그레이드 계획 + `## 자료조사·아이디어` 날짜 append).
+  금지) / ENGINE PLAN = `flow_V2/<NN_*>/plan.md`(업그레이드 계획 + 자료조사 날짜 append).
   순서: phase 가 active 엔진 선택 → flow 가 디테일 → 완료가 phase DONE 반영. 대량 투척 시 임시 파일
   허용하되 즉시 fold 후 삭제.
 - 소스 안 예시 = 넓은 의도의 evidence(명시 "이 예시만" 제외). 아이디어는 system-upgrade theme 으로
@@ -377,7 +381,7 @@ back by removing the block from `.claude/settings.json`.
   | 도메인 로직 .py | `engine/<layer>/<pkg>/` (app/runtime=`bot_app/`) |
   | 운영·분석·진단·시각화 **코드** .py | `scripts/<analysis\|research\|ops\|diagnostics\|llm\|viz>/` |
   | **렌더된 시각화 산출물**(.html·.svg·.png 다이어그램) | `docs/architecture/` + README 표 등록. 같은 주제=기존 파일 **갱신**(신설 X) |
-  | 설계·자료조사 .md | `flow/<layer>/<pkg>/` (패키지당 누적, 새 파일 X) + frontmatter |
+  | 설계·자료조사 .md | `flow_V2/<NN_*>/` (패키지당 누적, 새 파일 X) + frontmatter. 시스템 map=`flow_V2/SYSTEM_FLOW_MAP.md` |
   | 세션 결과 .md | `pipeline/results/session_<날짜>_<주제>.md` + frontmatter |
   | 테스트 | `tests/test_<대상>.py` |
   Root holds only entrypoints (`main.py`·`bot.py`·`backtest.py`) + config. 위반 전례: 루트 `pipeline_3d.html`(2026-07-03, docs/architecture/로 이관됨).

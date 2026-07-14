@@ -155,13 +155,38 @@ def _executor_and_context(tmp_path):
     return executor, context
 
 
-def test_executor_blocks_when_gate_on(monkeypatch, tmp_path):
-    """게이트 ON(legacy) → tier1-like(be_wr 0.53) 신호가 execute_signal 에서 fee_edge 차단."""
+def test_executor_fee_edge_marginal_not_blocked(monkeypatch, tmp_path):
+    """단일 경로: marginal(be_wr~0.53) 은 fee_edge 사유로 차단하지 않음(사이즈 soft)."""
     monkeypatch.setenv("CRYPTO_FEE_EDGE_GATE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_FEE_EDGE_SOFT_SIZE_MULT", "0.5")
     executor, context = _executor_and_context(tmp_path)
     report = executor.execute_signal(_tier1_like_signal(), context)
+    assert "fee_edge" not in (report.reason or "")
+
+
+def test_executor_fee_edge_blocks_garbage_rr(monkeypatch, tmp_path):
+    """be_wr > drop_floor(저 RR) → fee_edge HARD block."""
+    from trade.strategy.engines.trend_pullback import TradeSignal
+
+    monkeypatch.setenv("CRYPTO_FEE_EDGE_GATE_ENABLED", "1")
+    monkeypatch.setenv("CRYPTO_SEQ_ENABLED", "0")
+    executor, context = _executor_and_context(tmp_path)
+    garbage = TradeSignal(
+        symbol="BTCUSDT",
+        side="long",
+        entry_price=100.0,
+        stop_loss=99.0,
+        take_profit_1=100.2,
+        take_profit_2=100.3,
+        reason="garbage_rr",
+        analysis_score=85,
+        trade_style="scalp",
+    )
+    be = gp.fee_edge_breakeven_wr(100.0, 99.0, 100.2, "long", "scalp")
+    assert be is not None and be > gp.fee_edge_drop_floor()
+    report = executor.execute_signal(garbage, context)
     assert report.status == "blocked"
-    assert "fee_edge" in report.reason
+    assert "fee_edge" in (report.reason or "")
 
 
 def test_executor_no_fee_block_when_gate_off(monkeypatch, tmp_path):

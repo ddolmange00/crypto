@@ -498,3 +498,21 @@ def test_short_invalidated(monkeypatch, tmp_path):
                              structural_sl=105.0, tp=90.0, enter2=104.0))
     t = sq.evaluate_scenario_pass(_mark(106.0))
     assert t[0]["to"] == ABORT and t[0]["reason"] == INVALIDATED
+
+
+# ── ⭐ leg2 대기창 style-aware (대표님 2026-07-14): swing=긴 창(되돌림 평단 시간 여유) ──
+def test_leg2_window_style_aware(monkeypatch):
+    """swing 은 되돌림이 deeper zone 까지 오는 데 시간 걸림 → 긴 창. scalp=짧게. global override 우선."""
+    monkeypatch.delenv("CRYPTO_SCENARIO_LEG2_WINDOW_MIN", raising=False)
+    assert sq._leg2_window_min("swing") == 720.0      # 12h — swing 되돌림 대기(30분 고정이던 근원 해소)
+    assert sq._leg2_window_min("day") == 120.0
+    assert sq._leg2_window_min("scalp") == 30.0
+    assert sq._leg2_window_min(None) == 120.0          # 미상 = day 기본
+    assert sq._leg2_window_min("bogus") == 120.0       # 미상 style → day 폴백
+    # global override(set 시 전 style 동일) — 하위호환
+    monkeypatch.setenv("CRYPTO_SCENARIO_LEG2_WINDOW_MIN", "45")
+    assert sq._leg2_window_min("swing") == 45.0
+    assert sq._leg2_window_min("scalp") == 45.0
+    # invalid override → style 사다리 폴백(즉시만료 방지)
+    monkeypatch.setenv("CRYPTO_SCENARIO_LEG2_WINDOW_MIN", "0")
+    assert sq._leg2_window_min("swing") == 720.0

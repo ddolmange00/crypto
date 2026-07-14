@@ -7,7 +7,7 @@
 
 | 무엇 | SSOT |
 |---|---|
-| **설계·목표 아키텍처·로드맵(P0~P6)·운영도리·안전불변식** | `flow/SYSTEM_FLOW_MAP.md` (Part A~E, 단일 설계 권위) |
+| **설계·목표 아키텍처·로드맵(P0~P6)·운영도리·안전불변식** | `flow_V2/SYSTEM_FLOW_MAP.md` (Part A~E, 단일 설계 권위) |
 | **진행상태(컴포넌트 현상태·다음)·완료 로그** | `pipeline/board/phase/{PROGRESS,DONE,DETAIL}.md` |
 | **엔진별 계획·설계·자료조사** | `flow/<NN_component>/{structure,plan,research}.md` |
 | **작업방식·거버넌스(문서배치·완료게이트)** | `docs/governance/` |

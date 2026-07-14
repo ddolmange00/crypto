@@ -27,7 +27,7 @@
 
 **범위 선언(이 문서가 다루지 않는 것)**: 이 06_manage 는 **런타임 관리 루프(check_and_act)**만 다룬다. **부팅 시 보호 SL 재무장(boot protective re-arm)**과 **resting leg2 revalidation**(재시작 후 거래소 native STOP 재설치·leg2 재검증)은 **08_risk(리스크·부팅 경로) 담당**이다. ⚠️ 관리 로직을 재구현·리팩터할 때 이 경계를 넘어 boot re-arm 을 06 으로 끌어오면 **재시작 직후 거래소 native STOP 이 재무장되지 않은 공백**(포지션이 SL 없이 노출)이 생길 수 있으니, native STOP 재무장 책임은 08 에 두고 06 은 그 결과(이미 무장된 SL)를 소비만 한다.
 
-**⚠️ 문서 vs 코드 드리프트:** `flow/SYSTEM_FLOW_MAP.md`(44-45, 66행)와 `flow/09_manage/structure.md §3`(23-32행)의 출구 우선순위 서술은 2026-07-04 시점이라, 이후 두 차례의 "손익비대칭 수술"(`31bb98b` 2026-07-08, `6edbf69` 2026-07-09)이 삽입한 EARLY_LOSS_CUT·W2 이익러너 부분전환·불타기 default-ON 을 반영하지 못한다. **아래 우선순위 체인은 실코드(`position_monitor.py` 현재)를 전수 정독해 재구성한 것**이며, flow 문서보다 이 Part 1이 최신이다.
+**⚠️ 문서 vs 코드 드리프트:** `flow_V2/SYSTEM_FLOW_MAP.md`(44-45, 66행)와 `flow_V2/_legacy_from_flow/09_manage/structure.md §3`(23-32행)의 출구 우선순위 서술은 2026-07-04 시점이라, 이후 두 차례의 "손익비대칭 수술"(`31bb98b` 2026-07-08, `6edbf69` 2026-07-09)이 삽입한 EARLY_LOSS_CUT·W2 이익러너 부분전환·불타기 default-ON 을 반영하지 못한다. **아래 우선순위 체인은 실코드(`position_monitor.py` 현재)를 전수 정독해 재구성한 것**이며, flow 문서보다 이 Part 1이 최신이다.
 
 ---
 
@@ -286,7 +286,7 @@ TP1 도달 여부로 트레일 담당이 갈린다: **TP1 前 = pre-TP 트레일
 
 #### (e) 문서-코드 드리프트 (거버넌스)
 
-`flow/SYSTEM_FLOW_MAP.md`(G3 "불타기 플래그 OFF")·`structure.md §3`(우선순위 리스트)가 수술 2커밋만큼 뒤처져 SSOT 가 실코드를 오기술한다. 백서가 이 문서를 인용하면 라이브 거동을 오판한다. → 이 06_manage.md 가 최신 SSOT 역할.
+`flow_V2/SYSTEM_FLOW_MAP.md`(G3 "불타기 플래그 OFF")·`structure.md §3`(우선순위 리스트)가 수술 2커밋만큼 뒤처져 SSOT 가 실코드를 오기술한다. 백서가 이 문서를 인용하면 라이브 거동을 오판한다. → 이 06_manage.md 가 최신 SSOT 역할.
 
 ### 2-2 자료조사
 

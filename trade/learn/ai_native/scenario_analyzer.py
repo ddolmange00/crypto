@@ -67,6 +67,7 @@ _KNOWN_ENGINES: tuple[str, ...] = (
     "FibonacciPullback",
     "FundingContrarian",
     "FundingFlow",
+    "GEXReversal",
     "HTFSwingFailure",
     "KeltnerRSI",
     "LiquidationRecover",

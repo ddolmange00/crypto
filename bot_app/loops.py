@@ -1499,6 +1499,22 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
             except Exception as _cbs_exc:  # noqa: BLE001 — 트레일 사이드카, 모니터 무영향
                 logger.debug("monitor candles build failed: %s", _cbs_exc)
 
+            # slice3(2026-07-13): 소프트prior 팔레트 사이드카 — 같은 _monitor_snaps 서 추출(추가 fetch 0).
+            # position_monitor 가 manage_conviction.palette_factors 로 정규화해 **record-only 저널**(forward IC
+            # 측정용, 라이브 conviction 결정 미소비). funding/OI/LSR/basis/taker.
+            _palette_by_symbol: Dict[str, Any] = {}
+            try:
+                for _snap in _monitor_snaps:
+                    _palette_by_symbol[str(_snap.symbol).upper()] = {
+                        "funding": getattr(_snap, "funding_pct", None),
+                        "oi_chg": getattr(_snap, "open_interest_change_pct", None),
+                        "lsr": getattr(_snap, "long_short_ratio", None),
+                        "basis": getattr(_snap, "basis_pct", None),
+                        "taker": getattr(_snap, "taker_buy_sell_ratio", None),
+                    }
+            except Exception as _pal_exc:  # noqa: BLE001 — 팔레트 사이드카, 모니터 무영향
+                logger.debug("monitor palette build failed: %s", _pal_exc)
+
             # 불타기 뉴스 게이트(악재면 차단만) — daily_bias verdict 전역 캐시(state.py, lock 하 read).
             with _state_lock:
                 _monitor_news_verdict = getattr(_state, "daily_bias_verdict", None)
@@ -1510,6 +1526,7 @@ def _monitor_loop(interval_seconds: int = 30) -> None:
                 mss_4h_by_symbol=_mss_4h_by_symbol or None,
                 closed_close_by_symbol=_closed_close_by_symbol or None,
                 candles_by_symbol=_candles_by_symbol or None,
+                palette_by_symbol=_palette_by_symbol or None,
                 news_verdict=_monitor_news_verdict,
                 # H2: freeze/TP skip 은 authority=hybrid 일 때만(mark=testnet 좌표). 그 외 None.
                 divergence_state_by_symbol=(

@@ -53,16 +53,13 @@ producer -> schema -> Thesis/Risk/Learning consumer -> evidence journal -> valid
 "완료"는 해당 변경의 required checks(CHECKS.md) 통과 후에만 선언한다.
 "아마 동작할 것" 금지. 완료 선언엔 검증 근거(테스트 결과/수치)를 첨부한다.
 
-## P5. 되돌릴 수 있는 변경 (single change = rollback plan)
-모든 변경은 롤백 방법을 함께 기록한다.
-- runtime behavior 변경 → 옵션 플래그는 **효과분리·롤백용**으로만 사용한다. 플래그가 새 매매 방식이나
-  우회 경로를 영구 봉인/분기하는 수단이 되면 안 된다.
-- data migration → backup/restore
-- docs/test/refactor → revert plan(커밋/diff)
-효과 분리가 필요한 변경을 다른 변경과 섞지 않는다(한 번에 하나).
-P0의 큰 틀을 먼저 확정하지 않은 채 "플래그가 있으니 안전하다"는 이유로 기능을 덧붙이는 것은 금지다.
-기능군을 on/off 플래그 목록으로 설계하지 않는다. 설계 단위는 계약·schema·consumer·검증이고,
-플래그는 그 계약을 검증하거나 되돌리기 위한 운영 수단일 뿐이다.
+## P5. 되돌릴 수 있는 변경 (가역성 = git · 이중 경로 금지)
+한 사이클 = 한 의미 있는 변경. 효과 분리가 필요한 변경을 다른 변경과 섞지 않는다.
+- **가역성 SSOT = git**(commit/revert). data migration 은 backup/restore.
+- **금지:** “rollback 1줄 의무 문구” · 기능 신설 시 `CRYPTO_XXX=0` OFF 토글을 *되돌리기 명분*으로 박기 ·
+  플래그 목록으로 설계하기 · “플래그 있으니 안전” 핑계로 큰 틀 없이 덧붙이기.
+- env 는 A/B 효과분리·진단·기존 안전 상한 튜닝에만. 플래그가 새 매매 방식·우회 경로를 봉인하면 안 된다.
+- 설계 단위 = 계약·schema·consumer·검증.
 
 ## P6. 격리 (Isolation)
 한 사이클 = 한 item. 다른 작업을 끼워넣지 않는다.

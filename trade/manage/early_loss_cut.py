@@ -91,6 +91,13 @@ def should_early_loss_cut(
     return True
 
 
+# [삭제됨] conviction 컷(slice2b) — 2026-07-13: 배포 predicate(컷-only·current≤0·불타기 없음, 15m)로
+# 재검증하니 net-negative(would-be-winner 눌림 over-cut 이 loser salvage 압도, 전 임계서). 구 "−0.20
+# sweet spot" 은 confounded(불타기/트레일 포함 policy 에서 측정, quant REFUTE). 2-factor conviction 이
+# "죽을 loser"와 "되살아날 winner 눌림"을 15m 서 못 가름 → 라이브 미도입(도리: 검증후켜기 게이팅 금지 →
+# 삭제). 소프트prior 로 conviction 강해지면 재도입. 트레일-defer(slice2a)는 +EV 검증돼 유지.
+
+
 __all__ = [
     "early_loss_cut_enabled",
     "should_early_loss_cut",

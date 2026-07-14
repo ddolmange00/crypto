@@ -60,11 +60,11 @@ def test_alma_responsiveness():
 # ── flag default OFF ────────────────────────────────────────────────────
 
 def test_default_off(monkeypatch):
-    # 정책 2026-06-07(OFF금지): 검증 엔진 default ON. 명시 0 일 때만 OFF.
+    # 폐기(2026-07-13 대표님 승인): 게이트 진단 −1.12R net-neg → default OFF(cull). env=1 로만 ON(가역).
     monkeypatch.delenv("CRYPTO_ALMA_STOCH_ENABLED", raising=False)
-    assert is_enabled() is True
-    monkeypatch.setenv("CRYPTO_ALMA_STOCH_ENABLED", "0")
     assert is_enabled() is False
+    monkeypatch.setenv("CRYPTO_ALMA_STOCH_ENABLED", "1")
+    assert is_enabled() is True
 
 
 def test_env_on(monkeypatch):

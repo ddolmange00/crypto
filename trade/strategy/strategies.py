@@ -4,8 +4,8 @@
 대표님 도리: 전략 = {엔진셋 + 시장상황 조건 + 진입/사이징/관리 정책} 번들, **default ON** —
 OFF(DISABLED_MAINTENANCE)는 성과부진/업그레이드 정비 중 *일시* 상태만('검증 후 켜기' 게이트 금지).
 
-S1 = 선언만(소비자 0 — 무해). 소비 배선: S2(scan resolve — E-fire 소속판정·R-fire 라우팅·태깅),
-S3(regime_condition 판정), S4(gate/sizing/manage 주입), S5(귀속), S7(S-fire K-of-N 합성).
+소비 배선: S2(scan resolve — E-fire 소속·R-fire 라우팅·태깅), S3(regime), S4(gate/sizing),
+S5(귀속), A-D1(시나리오 의견). **S7 하드 S-fire K-of-N = A-D2 폐기** — 합의=mixing.consensus_size_mult.
 env 플래그 신설 금지 — 전략 파라미터는 전부 spec 필드(explicit env 는 trading_modes override rule 로 우선).
 
 엔진 이름 = **논리명**(trade.strategy.registry.live_engine_logical_names / engine_lifecycle 와 동일
@@ -78,13 +78,19 @@ class ManageCond:
 
 @dataclass(frozen=True)
 class FireCond:
-    """S-fire(전략 합성 발화, §1.5) 선언 — None 이면 이 전략은 E-fire 전용.
+    """발화 모드 힌트 필드(역사 계약 유지).
 
-    k_of_n: 엔진셋 중 K개가 같은 심볼·같은 side 로 동시 신호 시 전략이 직접 발화.
-    lookback_cycles: 합의 판정에 포함할 직전 스캔 사이클 수(0=동일 사이클만 — lookahead 없음).
+    ⭐ A-D2 (2026-07-14) **하드 S-fire K-of-N 폐기**:
+      · k_of_n / lookback_cycles 로 *별도 합성 발화 경로*를 만드는 설계는 **기각**.
+      · 근거: (1) 전 전략 k_of_n=None 실측(33종) (2) 하드 K 게이트는 √N_eff breadth 를 깎아
+        IR 캡(Grinold · research B-1) (3) 단일 주문경로 불변 — 전략 전용 발화기 금지
+      · **합의 의도 승계 SSOT** = `trade.strategy.mixing.consensus_size_mult`(연속 사이즈 배수,
+        하드게이트 아님 · W2-S5 라이브).
+      · 선언 무결성: `validate_registry` 가 k_of_n is not None / lookback≠0 을 **에러**.
+      · 필드 자체는 롤백·문서 호환용으로 남기되 **항상 None / 0 만 허용**.
     """
-    k_of_n: Optional[int] = None
-    lookback_cycles: int = 0
+    k_of_n: Optional[int] = None          # A-D2: 반드시 None
+    lookback_cycles: int = 0              # A-D2: 반드시 0
 
 
 @dataclass(frozen=True)
@@ -195,6 +201,243 @@ STRATEGIES: Dict[str, StrategySpec] = {
         trade_style="scalp",
         state=STRATEGY_DISABLED_MAINTENANCE,  # 성과부진 일시 OFF — 개선 후 재-ON(정비용, 승격게이트 아님)
         priority=40,
+    ),
+    # ── 전략 팩토리 Batch 1 (2026-07-13) — 추세지속 + 레벨 reclaim ─────────────────
+    # 무소속(scout 0.25×) 엔진을 국면 게이팅으로 full-grade 승격(맨몸 승격 금지 — regime 조건이
+    # payoff<1 증폭을 EV 게이팅으로 방어). style = 엔진 emit style 매칭(§3-J). SSOT = 캠페인 doc
+    # pipeline/results/session_20260713_strategy_factory_to50.md.
+    # [추세지속] 순국면 정렬(trend_phase_alignment) — 역국면 dip/추격 R-fire 강등(−49.5R 실패모드 차단).
+    "A2_cvd_divergence_swing": StrategySpec(
+        strategy_id="A2_cvd_divergence_swing",
+        label="전략A2 — CVD-가격 다이버전스 추세지속 스윙",
+        engines=frozenset({"CVDDivergence"}),
+        regime_condition=RegimeCond(trend_phase_alignment=True),
+        trade_style="swing",
+        priority=54,
+    ),
+    "A3_elliott_wave3_swing": StrategySpec(
+        strategy_id="A3_elliott_wave3_swing",
+        label="전략A3 — 엘리엇 3파 추세 스윙",
+        engines=frozenset({"ElliottWave"}),
+        regime_condition=RegimeCond(trend_phase_alignment=True),
+        trade_style="swing",
+        priority=54,
+    ),
+    "A4_mtf_confluence_swing": StrategySpec(
+        strategy_id="A4_mtf_confluence_swing",
+        label="전략A4 — 4H/1H 정렬 다중TF 컨플루언스 스윙",
+        engines=frozenset({"MTFConfluenceSwing"}),
+        regime_condition=RegimeCond(trend_phase_alignment=True),
+        trade_style="swing",
+        priority=54,
+    ),
+    "A5_htf_day_pullback": StrategySpec(
+        strategy_id="A5_htf_day_pullback",
+        label="전략A5 — 15m HTF 정렬 눌림목 데이",
+        engines=frozenset({"Day15m"}),
+        regime_condition=RegimeCond(trend_phase_alignment=True),
+        trade_style="day",
+        priority=52,
+    ),
+    # [레벨 reclaim] FVG·Trendline = 추세 reclaim(순국면 정렬) / NakedPOC·Scalp3m = MR 자석(calm/normal
+    # vol 한정 — panic 에서 MR 낙하칼 회피). SUPPORT_BOUNCE thesis.
+    "L1_fvg_reclaim_day": StrategySpec(
+        strategy_id="L1_fvg_reclaim_day",
+        label="전략L1 — FVG(공정가치갭) reclaim 데이",
+        engines=frozenset({"FVGSignal"}),
+        regime_condition=RegimeCond(trend_phase_alignment=True),
+        trade_style="day",
+        priority=48,
+    ),
+    "L3_trendline_bounce_day": StrategySpec(
+        strategy_id="L3_trendline_bounce_day",
+        label="전략L3 — 빗각 추세선 터치 반등 데이",
+        engines=frozenset({"TrendlineBounce"}),
+        regime_condition=RegimeCond(trend_phase_alignment=True),
+        trade_style="day",
+        priority=48,
+    ),
+    "L2_naked_poc_magnet_scalp": StrategySpec(
+        strategy_id="L2_naked_poc_magnet_scalp",
+        label="전략L2 — 미터치 POC 자석 회귀 스캘프",
+        engines=frozenset({"NakedPOCRevisit"}),
+        regime_condition=RegimeCond(vol_states=frozenset({"calm", "normal"})),
+        trade_style="scalp",
+        priority=46,
+    ),
+    "L4_scalp3m_mr_scalp": StrategySpec(
+        strategy_id="L4_scalp3m_mr_scalp",
+        label="전략L4 — 3분 BB/RSI 평균회귀 스캘프",
+        engines=frozenset({"Scalp3m"}),
+        regime_condition=RegimeCond(vol_states=frozenset({"calm", "normal"})),
+        trade_style="scalp",
+        priority=44,
+    ),
+    # ── Batch 2 (2026-07-13) — 돌파·모멘텀 ──────────────────────────────────────
+    # 방향성 모멘텀/돌파(MomentumBurst·Day5m·FundingFlow·Scalp1m) = 순국면 정렬(역국면 추격 차단).
+    # 스퀴즈→확장(VolContraction·CrowdedSqueeze) = 저변동에서 압축 형성 → vol={calm,normal}.
+    # LiquidityGap = 갭필/돌파(활성장) → vol={normal,elevated}.
+    "BM1_momentum_burst_scalp": StrategySpec(
+        strategy_id="BM1_momentum_burst_scalp",
+        label="전략BM1 — MACD/Stoch/거래량 모멘텀 버스트 스캘프",
+        engines=frozenset({"MomentumBurst"}),
+        regime_condition=RegimeCond(trend_phase_alignment=True),
+        trade_style="scalp",
+        priority=50,
+    ),
+    "BM2_vol_contraction_scalp": StrategySpec(
+        strategy_id="BM2_vol_contraction_scalp",
+        label="전략BM2 — 변동성 수축→확장 돌파 스캘프",
+        engines=frozenset({"VolatilityContraction"}),
+        regime_condition=RegimeCond(vol_states=frozenset({"calm", "normal"})),
+        trade_style="scalp",
+        priority=50,
+    ),
+    "BM3_day5m_transition_day": StrategySpec(
+        strategy_id="BM3_day5m_transition_day",
+        label="전략BM3 — 5분 Supertrend 추세전환 데이",
+        engines=frozenset({"Day5m"}),
+        # ⚠️quant S2-5 수정: Day5m 은 추세*전환*(flip) 엔진 — alignment=True 는 phase 가 flip 을
+        # 뒤늦게 따라올 때 정작 반전 진입을 self-gate(엣지 차단). flip 은 활성장에서 유효 →
+        # vol 게이팅으로 교체(dead-calm 오탐 배제, 순국면 강제 안 함).
+        regime_condition=RegimeCond(vol_states=frozenset({"normal", "elevated"})),
+        trade_style="day",
+        priority=50,
+    ),
+    "BM4_funding_flow_scalp": StrategySpec(
+        strategy_id="BM4_funding_flow_scalp",
+        label="전략BM4 — 중립 펀딩 + OI 확장 돌파 스캘프",
+        engines=frozenset({"FundingFlow"}),
+        regime_condition=RegimeCond(trend_phase_alignment=True),
+        trade_style="scalp",
+        priority=48,
+    ),
+    "BM5_crowded_squeeze_scalp": StrategySpec(
+        strategy_id="BM5_crowded_squeeze_scalp",
+        label="전략BM5 — 군중 쏠림 + 스퀴즈 돌파 스캘프",
+        engines=frozenset({"CrowdedSqueeze"}),
+        regime_condition=RegimeCond(vol_states=frozenset({"calm", "normal"})),
+        trade_style="scalp",
+        priority=48,
+    ),
+    "BM6_liquidity_gap_scalp": StrategySpec(
+        strategy_id="BM6_liquidity_gap_scalp",
+        label="전략BM6 — 유동성 갭 회귀/돌파 스캘프",
+        engines=frozenset({"LiquidityGap"}),
+        regime_condition=RegimeCond(vol_states=frozenset({"normal", "elevated"})),
+        trade_style="scalp",
+        priority=46,
+    ),
+    "BM7_1m_momentum_scalp": StrategySpec(
+        strategy_id="BM7_1m_momentum_scalp",
+        label="전략BM7 — 1분 EMA/Stoch + ALMA 모멘텀 스캘프",
+        engines=frozenset({"Scalp1m", "Scalp1mAlma"}),
+        regime_condition=RegimeCond(trend_phase_alignment=True),
+        trade_style="scalp",
+        priority=46,
+    ),
+    # A6 = 하락 이탈 숏(Breakdown). 순국면 정렬(상승장 숏 차단). ⚠️S3 latent: Breakdown 은 scalp/swing
+    # 멀티 emit(엔진 소유) — 전략 라벨 swing 과 어긋날 수 있음. manage_policy 미주입이라 현재 무해(§3-J).
+    "A6_breakdown_short_swing": StrategySpec(
+        strategy_id="A6_breakdown_short_swing",
+        label="전략A6 — 하락 이탈 숏(1h 하락추세 + 15m 데드캣)",
+        engines=frozenset({"Breakdown"}),
+        regime_condition=RegimeCond(trend_phase_alignment=True),
+        trade_style="swing",
+        priority=52,
+    ),
+    # ── Batch 3 (2026-07-13) — 차트패턴 반전/이탈(하락측 — 상승패턴은 B_breakout_day 소속) ──────
+    # 하락반전(DoubleTop·HnS·RisingWedge) = 천장 반전 → 본질상 역추세(regime 조건 비움: alignment 걸면
+    # 자기차단). 하락지속(DescTriangle·BearFlag) = 하락 연속 → 순국면 정렬(상승장 숏 차단).
+    "C1_topping_reversal_swing": StrategySpec(
+        strategy_id="C1_topping_reversal_swing",
+        label="전략C1 — 천장 반전 차트패턴 스윙(더블탑·H&S·라이징웨지)",
+        engines=frozenset({"DoubleTop", "HeadAndShoulders", "RisingWedge"}),
+        regime_condition=RegimeCond(),
+        trade_style="swing",
+        priority=50,
+    ),
+    "C2_bear_continuation_swing": StrategySpec(
+        strategy_id="C2_bear_continuation_swing",
+        label="전략C2 — 하락 지속 차트패턴 스윙(디센딩 트라이앵글·베어 플래그)",
+        engines=frozenset({"DescendingTriangle", "BearFlag"}),
+        regime_condition=RegimeCond(trend_phase_alignment=True),
+        trade_style="swing",
+        priority=50,
+    ),
+    # ── Batch 4 (2026-07-13) — 레인지 fade(RANGE_REVERSAL) ──────────────────────
+    # fade = 평균회귀 → 레인지/저변동에서 수익, 추세/패닉에서 손실 → 전부 vol={calm,normal} 게이팅.
+    "RF1_band_fade_scalp": StrategySpec(
+        strategy_id="RF1_band_fade_scalp",
+        label="전략RF1 — Keltner/VWAP 밴드 평균회귀 fade 스캘프",
+        engines=frozenset({"KeltnerRSI", "VWAPBandReversion"}),
+        regime_condition=RegimeCond(vol_states=frozenset({"calm", "normal"})),
+        trade_style="scalp",
+        priority=45,
+    ),
+    "RF2_basis_cvd_fade_scalp": StrategySpec(
+        strategy_id="RF2_basis_cvd_fade_scalp",
+        label="전략RF2 — 베이시스/현물-선물 CVD 괴리 fade 스캘프",
+        engines=frozenset({"BasisExtremeFade", "SpotPerpCVD"}),
+        regime_condition=RegimeCond(vol_states=frozenset({"calm", "normal"})),
+        trade_style="scalp",
+        priority=45,
+    ),
+    "RF3_crowd_fade_scalp": StrategySpec(
+        strategy_id="RF3_crowd_fade_scalp",
+        label="전략RF3 — 군중·스마트머니 괴리 fade 스캘프",
+        engines=frozenset({"CrowdFade"}),
+        regime_condition=RegimeCond(vol_states=frozenset({"calm", "normal"})),
+        trade_style="scalp",
+        priority=43,
+    ),
+    "RF4_funding_fade_scalp": StrategySpec(
+        strategy_id="RF4_funding_fade_scalp",
+        label="전략RF4 — 극단 펀딩 역추세 fade 스캘프",
+        engines=frozenset({"FundingContrarian"}),
+        regime_condition=RegimeCond(vol_states=frozenset({"calm", "normal"})),
+        trade_style="scalp",
+        priority=43,
+    ),
+    "RF5_micro_fade_scalp": StrategySpec(
+        strategy_id="RF5_micro_fade_scalp",
+        label="전략RF5 — Tier1 마이크로구조(펀딩 클리프·OBI) 극단 fade 스캘프",
+        engines=frozenset({"Tier1FundingCliff", "Tier1OBIExtreme"}),
+        regime_condition=RegimeCond(vol_states=frozenset({"calm", "normal"})),
+        trade_style="scalp",
+        priority=43,
+    ),
+    "RF6_lsr_flat_funding_scalp": StrategySpec(
+        strategy_id="RF6_lsr_flat_funding_scalp",
+        label="전략RF6 — 롱숏비율 극단 + 펀딩 flat 포켓 fade 스캘프",
+        engines=frozenset({"LongShortRatioFlatFunding"}),
+        regime_condition=RegimeCond(vol_states=frozenset({"calm", "normal"})),
+        trade_style="scalp",
+        priority=43,
+    ),
+    # ── Batch 5 (2026-07-13) — 스윕/2차 진입 ────────────────────────────────────
+    # AlBrooks 2차 진입 = 손절 후 재진입(LIQUIDITY_SWEEP). style 은 내부 2차 신호에서 상속(동적) —
+    # ⚠️S3 latent: 전략 라벨 day 와 어긋날 수 있음(manage_policy 미주입 → 현재 무해, §3-J).
+    "SW1_albrooks_2nd_entry_day": StrategySpec(
+        strategy_id="SW1_albrooks_2nd_entry_day",
+        label="전략SW1 — AlBrooks 2차 진입(손절 후 재진입)",
+        engines=frozenset({"AlBrooks2ndEntry"}),
+        regime_condition=RegimeCond(),
+        trade_style="day",
+        priority=47,
+    ),
+    # ── 알파 팩토리 신규엔진 전략 (2026-07-13) ─────────────────────────────────
+    # GEXReversal(Deribit 딜러 GEX 만기반전) 전용. 게이팅은 엔진 내장(만기근접·net GEX<0·high ATM
+    # OI·flow부호). ⚠️알파 양론(FRL 유의 ↔ Lachowicz 무의미) → scout_only 캡으로 발화하며 정확해진
+    # 성적표(전략축)로 forward 실측 판정(대표님 "FRL 엔진 + scout로 측정"). 검증 후 grade_curve 승격.
+    "R_gex_reversal_scalp": StrategySpec(
+        strategy_id="R_gex_reversal_scalp",
+        label="전략R_gex — 딜러 GEX 만기 반전 fade(scout 측정)",
+        engines=frozenset({"GEXReversal"}),
+        regime_condition=RegimeCond(),
+        trade_style="scalp",
+        sizing_policy=SizingCond(grade_curve="scout_only"),
+        priority=42,
     ),
     "R_research": StrategySpec(
         strategy_id="R_research",
@@ -522,12 +765,37 @@ def validate_registry() -> List[str]:
                     errors.append(f"{sid}: gate_overrides[{k}]={v!r} 는 [0,100] 범위여야")
                 elif kind == "num" and v < 0:
                     errors.append(f"{sid}: gate_overrides[{k}]={v!r} 는 음수 불가")
+        # A-D2: 하드 S-fire K-of-N 폐기 — 비-None/비-0 선언을 원천 차단
         if s.fire.k_of_n is not None:
-            if s.fire.k_of_n < 2 or s.fire.k_of_n > len(s.engines):
-                errors.append(f"{sid}: k_of_n({s.fire.k_of_n}) 은 2..len(engines) 여야")
-            if s.fire.lookback_cycles < 0:
-                errors.append(f"{sid}: lookback_cycles 음수 금지(lookahead 방지 계약)")
+            errors.append(
+                f"{sid}: FireCond.k_of_n={s.fire.k_of_n!r} 폐기(A-D2) — "
+                "하드 S-fire 경로 금지; 합의=mixing.consensus_size_mult"
+            )
+        if int(getattr(s.fire, "lookback_cycles", 0) or 0) != 0:
+            errors.append(
+                f"{sid}: FireCond.lookback_cycles={s.fire.lookback_cycles!r} 폐기(A-D2) — 0 만 허용"
+            )
     catchalls = [s for s in STRATEGIES.values() if s.is_catchall]
     if len(catchalls) > 1:
         errors.append(f"catchall 전략이 {len(catchalls)}개 — 1개만 허용")
     return errors
+
+
+# A-D2 판정 스냅샷 — 문서/테스트/에이전트 1줄 SSOT
+S_FIRE_DISPOSITION = {
+    "status": "deprecated_hard_path",
+    "decision": "A-D2_2026-07-14",
+    "hard_k_of_n_fire": False,
+    "superseded_by": "trade.strategy.mixing.consensus_size_mult",
+    "rationale": (
+        "hard K-of-N fire gate cuts effective breadth (N_eff); "
+        "continuous consensus size mult preserves IR; single order path invariant"
+    ),
+    "e_fire": True,
+    "r_fire": True,
+}
+
+
+def s_fire_disposition() -> dict:
+    """A-D2: S-fire 하드 경로 폐기 판정 (불변 스냅샷 복사)."""
+    return dict(S_FIRE_DISPOSITION)

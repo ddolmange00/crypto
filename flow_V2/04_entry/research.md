@@ -146,3 +146,48 @@ basis: [whitepaper/04_entry.md, trade/strategy/DESIGN.md, flow_V2/README.md]
 - **캡 바인딩:** 신 f_kelly는 Kelly cap 5% 포화 81%·per-trade 1.5% 바인딩 86% → **effective 신/구 median 1.25×, >2× 발산 0건**(per-trade cap 유지 시 교체 안전).
 - **⭐floor 충돌(E6 결정):** neutral floor(1.5%)==per-trade cap(1.5%) → floor 유지 시 신 effective ≡ 1.5% 상수(Kelly 장식화). **lead 판정 = floor 0 채택**(백서 pseudocode) — 근거: E3 EV 게이트 통과 신호는 EV≥0 ⇒ f=(rr·p̂−(1−p̂))/rr ≥ cost_r/rr > 0 구조 보장(2026-07-08 floor의 0-fill 나선 방어가 EV 게이트로 대체됨), 저RR 꼬리 14%만 1.5% 아래 변별.
 - 스크립트: scratchpad/e6_size_divergence.py(교체 후 패리티 재실행용).
+
+
+## 자료조사·아이디어 — 2026-07-14 literature theory prior (paper 불신)
+
+> **원칙:** Stage-2 paper raw WR 은 신뢰 부족 → **의사결정 입력에서 제외**.  
+> prior 는 문헌 base-rate + 레짐 조건 **부호**만. 기계 JSON = `pipeline/results/stage2_lit_prior_theory.json`.
+
+### Setup base-rate (수치 정박)
+
+| setup | prior | band | 근거 요약 | verdict |
+|---|---:|---|---|---|
+| trend/breakout | **0.40** | 0.30–0.45 | 실무 합의 low WR; Axiory &lt;40%; breakout large-n 예 ~36%; 백서 문헌 중앙 보수 | CONFIRMED range |
+| mean reversion | **0.55** | 0.55–0.70 | high WR 실무 합의; 블로그 70–90는 상단 편향 → **하한 0.55** 채택 | CONFIRMED range · floor |
+
+### 레짐 조건 (부호 정박 · 크기=판단)
+
+문헌 합의 부호만 확실: **TF ↔ trend regime 유리 / chop 불리**, **MR ↔ chop 유리 / strong trend 불리** (ADX 20/25 필터 관행과 동형).  
+`{up,down}` 방향 대칭(선물 TSMOM). **셀별 WR 절대표는 외부 표준 부재** → delta 는 setup band 안 판단값.
+
+| setup | regime | theory prior | 식 |
+|---|---|---:|---|
+| trend | up_trend / down_trend | **0.45** | 0.40+0.05 |
+| trend | up_chop / down_chop | **0.32** | 0.40−0.08 |
+| revert | up_chop / down_chop | **0.62** | 0.55+0.07 |
+| revert | up_trend / down_trend | **0.45** | 0.55−0.10 |
+
+### k
+
+Bühlmann **방법** k=EPV/VHM 만 문헌. 수치 150/70 = 내부 판단(갭 D).  
+data untrusted 단계 = **pure prior**(raw shrink 0) 또는 k 초대형 — paper ledger 로 k̂ 피팅 금지.
+
+### 정적 prior zip (이론 vs un-gate vs lit)
+
+| cell | theory | ungate | lit |
+|---|---:|---:|---:|
+| *\|trend trend-regime | 0.45 | 0.505 | 0.40 |
+| *\|trend chop | 0.32 | 0.505 | 0.40 |
+| *\|revert chop | 0.62 | 0.55 | 0.55 |
+| *\|revert trend-regime | 0.45 | 0.55 | 0.55 |
+
+**함의:** un-gate 는 chop|trend 를 0.505 로 과대 · trend|revert 를 0.55 로 과대.  
+글로벌 0.40 복귀는 chop|trend 를 덜 조이고, trend|revert 는 전혀 안 조임 → 이론 표가 더 정합.
+
+env/code 미적용. 상세 출처 목록 = JSON `sources` 필드.
+

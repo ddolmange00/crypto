@@ -71,7 +71,8 @@
 ### ④ ACT — 실행 (격리 원칙)
 - **Pre-flight 베이스라인 (착수 前, supergoal)**: 코드 변경 전 베이스라인 검증(테스트 등)이 **이미 green인지** 확인. red면 그 실패가 내 변경 탓이 아님을 알고, 깨진 토대 위에 쌓지 않는다(pre-existing이면 별 item으로). — *AB-0010 교훈*.
 - 선정 item 하나만. `engine/POLICY.md` 준수.
-- **single change = rollback plan**: runtime behavior는 flag, migration은 backup, docs/refactor는 revert plan을 함께 기록.
+- **single change · 가역 = git**: 한 item만. runtime/docs/refactor 되돌리기 = git revert(또는 코드 수정).
+  “rollback 1줄 문구” 의무·env OFF 토글 신설로 되돌리기 **금지**(POLICY P5 · 대표님 2026-07-14).
 - **Architecture-first gate**: 새 기능·전략·게이트·예시 구현은 먼저 공통 계약과 계층 배치를 확정한다.
   전략은 `StrategyOpinion` 같은 의견만 생산하고, 주문은 `Thesis -> RiskGate -> Execution` 단일 경로만 탄다.
   예시 전용 우회 경로, 방식-레벨 env 토글, 주문 직결 전략 구현은 금지다.
@@ -82,7 +83,7 @@
 ### ⑤ VERIFY — 검증 (완료 선언 전 필수)
 - `CHECKS.md`에서 이 변경의 impact class에 해당하는 required checks를 **실제로 실행**한다.
 - **Cleanliness grep (supergoal)**: 내 diff에 debug 잔재(`print`/TODO/FIXME/주석처리 코드/dead code/세션 임시물)가 없는지 grep. 있으면 제거 후 완료.
-- 통과 못 하면 "완료" 금지 → rollback plan으로 되돌리고 journal에 실패 기록.
+- 통과 못 하면 "완료" 금지 → 변경 되돌리기(git) 또는 수정 후 재검증 · journal에 실패 기록.
 - 안전·위험 영역이면 독립 2차 검증(가능 시 Codex) 권장. **S0(실거래누수/kill_switch 우회/lookahead) 채택 시 즉시 차단**; S1~S3은 보완 입력으로 처리하며 완료 차단 사유가 아님.
 
 ### ⑥ RECORD — 기록 (다음 세션이 이어받을 수 있게)

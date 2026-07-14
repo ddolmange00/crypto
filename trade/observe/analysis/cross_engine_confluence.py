@@ -50,6 +50,7 @@ _ENGINE_GROUP: Dict[str, str] = {
     "DeltaAbsorption": "flow", "LiquidityGap": "flow",  # C-1 보강(Codex S2): orderbook gap microstructure
     # options
     "MaxPainPin": "options",
+    "GEXReversal": "options",
     # basis
     "BasisExtremeFade": "basis",
     # liquidation

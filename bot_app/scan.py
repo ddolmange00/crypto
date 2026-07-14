@@ -98,6 +98,27 @@ def _record_scan_drop(gate: str, *, symbol=None, side=None, reason=None) -> None
         logger.debug("[funnel] scan drop record skip: %s", gate)
 
 
+def _secondary_resolver_enabled() -> bool:
+    """⭐ §2-D 2차신호 통합 resolver on/off (POSITION_MGMT_REDESIGN). **default ON**(2026-07-14 배포 —
+    대표님 "봉합 마치고 배포까지"·"이론 타당하면 배포"). 신규 신호×기존 포지션을 resolve_secondary_signal 로
+    수렴(홀딩/불타기/물타기/부분청산/컷/역전). 2회 2-lens(safety+quant REFUTE)·7 findings 봉합·S0=0·24 pytest
+    검증 완료. rollback=CRYPTO_SECONDARY_SIGNAL_RESOLVER_ENABLED=0(기존 reverse_exit 이진 경로 복원)."""
+    import os as _os
+    return _os.getenv("CRYPTO_SECONDARY_SIGNAL_RESOLVER_ENABLED", "1").strip().lower() not in (
+        "0", "false", "no", "off", "")
+
+
+def _trend_bias_from_snapshot(snapshot) -> Optional[str]:
+    """snapshot.trend_phase.direction(up/down/flat) → 'bullish'/'bearish'/None. resolver state 축 입력."""
+    tp = getattr(snapshot, "trend_phase", None)
+    d = str(getattr(tp, "direction", "") or "").lower() if tp is not None else ""
+    if d == "up":
+        return "bullish"
+    if d == "down":
+        return "bearish"
+    return None
+
+
 def _run_scan_once(*, try_lock: bool = False) -> Optional[str]:
     """IMP-349: _run_scan_once_impl 직렬화 래퍼.
 
@@ -977,6 +998,70 @@ def _run_scan_once_impl() -> Optional[str]:
         # R9/dormant-정리(2026-06-23): confirmation_candle(IMP-013) 삭제 — candidate 루프 dead(enqueue
         # 이후 게이트, fill 영향 0) + 15m 봉 1봉 지연이 style-blind(scalp 사멸) = 과차단. 떠도는 미완성 제거.
 
+        # ⭐ §2-D 2차신호 통합 resolver (신규 신호 × 기존 포지션) — flag ON 시 reverse_exit 를 대체하고
+        # 동/역방향을 단일 결정(홀딩/불타기/물타기/부분청산/컷/역전)으로 수렴. default OFF=아래 legacy 유지.
+        _resolver_on = _secondary_resolver_enabled()
+        _sec_submitted = False   # 봉합④: 발주 시도 후 예외 시 legacy 재진입(중복청산) 차단 플래그
+        if _resolver_on:
+            try:
+                _sec_pos = broker.positions.get(signal.symbol) if broker is not None else None
+                if _sec_pos is not None:
+                    from trade.manage.secondary_signal import (
+                        resolve_for_new_signal, execute_manage_action, ManageAction as _MA,
+                    )
+                    from trade.observe.analysis.technical import wilder_atr
+                    from trade.execute.base import order_has_fill
+                    _sec_cand = list(getattr(snapshot, "candles_15m", None) or ())
+                    _sec_atr = wilder_atr(_sec_cand, 14) if _sec_cand else None
+                    _sec_mark = _get_valuation_price(signal.symbol) or signal.entry_price
+                    _sec_qty_before = float(getattr(_sec_pos, "quantity", 0.0) or 0.0)
+                    _sec_action, _sec_reason, _sec_ctx = resolve_for_new_signal(
+                        _sec_pos, _sec_mark, signal, candles=_sec_cand, atr=_sec_atr,
+                        trend_bias=_trend_bias_from_snapshot(snapshot), same_symbol=True,
+                    )
+                    # 봉합④(재검증 S2): execute_manage_action **진입 전**에 세팅 — 함수 내부서 발주-후-예외가
+                    #   나도 legacy 재청산 금지(중복청산 차단). resolve_for_new_signal 은 순수(무주문)라 그 전
+                    #   예외는 _sec_submitted=False 유지 → legacy 폴백(발주 없어 안전).
+                    _sec_submitted = True
+                    _sec_out = execute_manage_action(
+                        broker, risk_engine, _sec_pos, _sec_action, mark=_sec_mark,
+                        conviction=float(_sec_ctx.get("conviction") or 0.0), reason=_sec_reason,
+                    )
+                    logger.info(
+                        "[§2-D] %s %s: %s (state=%s rel=%s C=%.2f)",
+                        signal.symbol, _sec_action.value, _sec_reason, _sec_ctx.get("state"),
+                        _sec_ctx.get("relationship"), float(_sec_ctx.get("conviction") or 0.0),
+                    )
+                    # 봉합③: 청산(CUT/PARTIAL/REVERSE) 체결분 → trade_logger/position_store 정합(learning-loop·
+                    #   disk 정합, legacy _log_reverse_exit_fill 재사용). add 는 청산 아님 → 로깅 생략.
+                    if _sec_action in (_MA.CUT, _MA.REVERSE, _MA.PARTIAL_REDUCE):
+                        _sec_submitted_list = _sec_out.get("submitted", [])
+                        _sec_close = _sec_submitted_list[0] if _sec_submitted_list else None
+                        if _sec_close is not None and order_has_fill(_sec_close):
+                            with _state_lock:
+                                _sec_tl = _state.trade_logger
+                                _sec_ps = _state.position_store
+                            _sec_full = _sec_action in (_MA.CUT, _MA.REVERSE)
+                            _log_reverse_exit_fill(
+                                symbol=signal.symbol, position=_sec_pos,
+                                fill=_sec_close.fill, settings=settings,
+                                trade_logger=_sec_tl, position_store=_sec_ps,
+                                full_close=_sec_full, trigger_price=_sec_mark,
+                            )
+                    if not _sec_out.get("proceed_to_open"):
+                        continue    # 관리액션 집행 완료 → 신규 진입 스킵
+                    # REVERSE proceed: 청산 체결 완료 → 아래 정상 진입(역방향) 진행(legacy reverse_exit no-op)
+            except Exception as _sec_exc:  # noqa: BLE001
+                if _sec_submitted:
+                    # 봉합④: 발주 후 예외 = legacy 재청산 금지(중복청산 차단), 안전하게 스킵
+                    logger.error("[§2-D] post-submit 예외 %s: %s — legacy 스킵(중복청산 방지)",
+                                 signal.symbol, _sec_exc)
+                    continue
+                # 발주 전 예외 = 기존 reverse_exit 경로 폴백(fail-soft, 거동 보존)
+                logger.warning("[§2-D] resolver pre-submit 실패 %s: %s — reverse_exit 폴백",
+                               signal.symbol, _sec_exc)
+                _resolver_on = False
+
         # IMP-069 (2026-05-23): 역신호 조기 청산.
         # 보유 중인 *반대* 방향 포지션 + 신규 시그널 score ≥ threshold → 조기 청산 후
         # 신규 진입 진행. ⚠️ default **ON** (CRYPTO_REVERSE_EXIT_ENABLED 기본 "1", reverse_exit.py:40).
@@ -992,7 +1077,8 @@ def _run_scan_once_impl() -> Optional[str]:
                 order_is_pending_without_fill,
             )
             _existing_pos = broker.positions.get(signal.symbol)
-            _rev_decision = _rev.evaluate(signal, _existing_pos)
+            # resolver ON(§2-D)이면 legacy reverse_exit 무력화(2차신호는 위 resolver 가 전담) — OFF=현행 유지.
+            _rev_decision = None if _resolver_on else _rev.evaluate(signal, _existing_pos)
             if _rev_decision is not None and _rev_decision.triggered:
                 _close_side = (
                     OrderSide.SELL if _existing_pos.side == PositionSide.LONG
@@ -1083,9 +1169,8 @@ def _run_scan_once_impl() -> Optional[str]:
             broker.positions.get(signal.symbol) if broker is not None else None
         )
 
-        # IMP-088 (2026-05-24): 동방향 신규 시그널 → 기존 포지션 추매 평가.
-        # 추매 트리거 시 broker._pyramid_add 발주 + SL raise + 신규 진입 skip.
-        # default OFF (env CRYPTO_ADDON_ENABLED=1 활성화).
+        # IMP-088: 동방향 신규 시그널 → 기존 포지션 추매(evaluate_addon SSOT).
+        # default ON(2026-07-09) · 4조건+risk_engine · =0 롤백. 구 %-profit check_pyramid 폐기.
         try:
             from trade.manage.pyramiding_engine import evaluate_addon
             _existing = _entry_param_existing

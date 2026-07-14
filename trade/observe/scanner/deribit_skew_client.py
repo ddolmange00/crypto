@@ -135,6 +135,49 @@ class MaxPainResult:
         return "up_strong" if strong else "up"  # spot < maxpain → 위로 당김
 
 
+@dataclass(frozen=True)
+class GammaExposureResult:
+    """Deribit 딜러 감마 노출(GEX) — 만기 근접 반전(FRL 2026) 신호용.
+
+    net_gex = Σ_strikes eff_sign(strike,type)·BS_gamma·OI·spot²·0.01 ($, Deribit inverse mult=1).
+    **부호는 하드코딩 아님** — eff_sign 은 최근 옵션 taker-flow 로 딜러방향을 실측 추정하고
+    표준 prior(딜러 long call/short put)와 shrinkage 혼합(크립토 부호뒤집힘 대응, Glassnode 방식).
+      net_gex < 0 = 딜러 net short gamma = pro-cyclical 헤지(변동성 증폭). 만기 해소 시 반전(FRL).
+      net_gex > 0 = 딜러 net long gamma = pin(억제).
+    ⚠️ 알파 강도는 양론(FRL 유의 ↔ Lachowicz 무의미) — forward 실측 판정 대상. sign_source 가
+    'prior' 면 flow 근거 부족(prior 우세) = 신뢰 낮음.
+    """
+    currency: str            # "BTC" | "ETH"
+    net_gex: float           # $ GEX at spot (dealer-sign-weighted). <0 = net short gamma
+    gex_sign: str            # "negative" | "positive" | "flat"
+    gamma_flip_strike: Optional[float]   # zero-gamma spot(부호전환 레벨) — None=교차 없음
+    atm_oi: float            # ATM(±atm_pct) OI (nearest expiry) — FRL: high ATM OI 집중
+    total_oi: float          # 만기그룹 총 OI
+    expiry_days: float       # nearest 만기까지 일수
+    spot_price: float
+    sign_source: str         # "flow" | "blend" | "prior" — 딜러부호 추정 출처(신뢰 지표)
+    n_flow_trades: int       # 부호 추정에 쓴 최근 체결 수
+    timestamp: str           # ISO-8601 UTC
+
+
+def _bs_gamma(spot: float, strike: float, t_years: float, sigma: float, r: float = 0.0) -> float:
+    """Black-Scholes 감마 γ=N'(d1)/(S·σ·√T). call/put 동일(양수). σ=소수(mark_iv/100).
+
+    만기근접 √T→0 폭발 가드(t 하한). 입력 이상치는 0.0(무기여).
+    """
+    if spot <= 0 or strike <= 0 or sigma <= 0:
+        return 0.0
+    t = max(t_years, 1e-5)
+    sqrt_t = math.sqrt(t)
+    try:
+        d1 = (math.log(spot / strike) + (r + 0.5 * sigma * sigma) * t) / (sigma * sqrt_t)
+        npdf = math.exp(-0.5 * d1 * d1) / math.sqrt(2.0 * math.pi)
+        g = npdf / (spot * sigma * sqrt_t)
+    except (ValueError, ZeroDivisionError, OverflowError):
+        return 0.0
+    return g if math.isfinite(g) else 0.0
+
+
 def _parse_option_strike(name: str) -> Optional[float]:
     """'BTC-8JUN26-62500-P' → 62500.0. 파싱 실패 None."""
     m = re.search(r"-(\d+(?:\.\d+)?)-[CP]$", name)
@@ -159,6 +202,8 @@ class DeribitSkewClient:
         self._cache: Dict[str, Tuple[float, Optional[SkewResult]]] = {}
         # A1-ext: max-pain 별도 캐시(결과 타입 다름). negative-cache 동일 패턴.
         self._maxpain_cache: Dict[str, Tuple[float, Optional["MaxPainResult"]]] = {}
+        # GEX(딜러 감마) 별도 캐시 — 동형 negative-cache.
+        self._gex_cache: Dict[str, Tuple[float, Optional["GammaExposureResult"]]] = {}
 
     def is_enabled(self) -> bool:
         return _env_flag("DERIBIT_SKEW_ENABLED", default=True)
@@ -448,6 +493,195 @@ class DeribitSkewClient:
             currency, best_strike, spot, distance_pct, nearest, total_oi, result.pin_pressure,
         )
         return result
+
+    # ── GEX(딜러 감마 노출) — 만기 반전(FRL 2026) 신호용 ──────────────────────────
+    def is_gex_enabled(self) -> bool:
+        return _env_flag("DERIBIT_GEX_ENABLED", default=True)
+
+    def get_gex(self, currency: str = "BTC") -> Optional["GammaExposureResult"]:
+        """nearest 만기그룹 딜러 GEX. 비활성/실패 None. negative 캐싱(동형)."""
+        if not self.is_gex_enabled():
+            return None
+        ccy = currency.upper()
+        if ccy in self._gex_cache:
+            ts, val = self._gex_cache[ccy]
+            if time.monotonic() - ts < self._cache_ttl():
+                return val
+        result = self._compute_gex(ccy)
+        self._gex_cache[ccy] = (time.monotonic(), result)
+        return result
+
+    def get_gex_cached(self, currency: str = "BTC") -> Optional["GammaExposureResult"]:
+        """캐시된 GEX 만 반환(네트워크 fetch 안 함) — observe 핫패스 안전 읽기(get_max_pain_cached 동형)."""
+        entry = self._gex_cache.get(str(currency or "").upper())
+        if entry is None:
+            return None
+        ts, val = entry
+        if time.monotonic() - ts >= self._cache_ttl():
+            return None
+        return val
+
+    def _dealer_flow_by_strike(
+        self, currency: str
+    ) -> Tuple[Dict[str, float], Dict[str, float], int]:
+        """최근 옵션 taker-flow → **instrument_name 별**(만기·strike·유형 정확) 딜러 순-부호흐름·총량·수.
+
+        taker buy(고객 매수) → 딜러 매도 → short gamma 기여(-amt). taker sell → 딜러 long(+amt).
+        ⚠️quant S2 수정: (strike,is_put) 키잉은 **타 만기 동일 strike 체결이 nearest-만기 부호를
+        오염**(quarterly 라운드 strike) → full instrument_name 으로 만기 스코프. 네트워크 실패 시 빈 dict.
+        """
+        count = _env_int("DERIBIT_GEX_FLOW_TRADES", 1000)
+        url = (f"{_DERIBIT_BASE}/get_last_trades_by_currency"
+               f"?currency={currency}&kind=option&count={count}")
+        data = self._fetch_json(url)
+        dealer_flow: Dict[str, float] = {}
+        flow_vol: Dict[str, float] = {}
+        n = 0
+        if not data:
+            return dealer_flow, flow_vol, n
+        trades = (data.get("result") or {}).get("trades") or []
+        for tr in trades:
+            name = tr.get("instrument_name", "")
+            if _parse_option_strike(name) is None:   # 옵션명 검증(비옵션/파싱실패 제외)
+                continue
+            try:
+                amt = float(tr.get("amount", 0) or 0)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(amt) or amt <= 0:
+                continue
+            d = str(tr.get("direction", "")).lower()
+            if d == "buy":
+                signed = -amt        # 고객 매수 → 딜러 short(short gamma)
+            elif d == "sell":
+                signed = amt         # 고객 매도 → 딜러 long
+            else:
+                continue
+            dealer_flow[name] = dealer_flow.get(name, 0.0) + signed
+            flow_vol[name] = flow_vol.get(name, 0.0) + amt
+            n += 1
+        return dealer_flow, flow_vol, n
+
+    def _compute_gex(self, currency: str) -> Optional["GammaExposureResult"]:
+        """딜러 GEX 계산: nearest 만기그룹 per-strike (taker-flow shrinkage 부호)·BS감마·OI 집계."""
+        atm_pct = _env_float("DERIBIT_GEX_ATM_PCT", 0.03)
+        prior_k = _env_float("DERIBIT_GEX_SIGN_PRIOR_K", 50.0)
+        grp_days = _env_float("DERIBIT_GEX_EXPIRY_GROUP_DAYS", 0.5)
+
+        url = f"{_DERIBIT_BASE}/get_book_summary_by_currency?currency={currency}&kind=option"
+        data = self._fetch_json(url)
+        if data is None:
+            return None
+        options: List[dict] = data.get("result", [])
+        if not options:
+            return None
+        now_ts = datetime.now(timezone.utc).timestamp()
+
+        rows: List[tuple] = []  # (days, strike, is_put, oi, iv_dec, underlying, name)
+        for opt in options:
+            name = opt.get("instrument_name", "")
+            days = self._parse_expiry_days(name, now_ts)
+            if days is None or days < 0:
+                continue
+            strike = _parse_option_strike(name)
+            if strike is None or strike <= 0:
+                continue
+            try:
+                oi = float(opt.get("open_interest", 0) or 0)
+                iv = float(opt.get("mark_iv", 0) or 0)
+            except (TypeError, ValueError):
+                continue
+            if not (math.isfinite(oi) and oi > 0 and math.isfinite(iv) and iv > 0):
+                continue
+            rows.append((days, strike, _option_is_put(name), oi, iv / 100.0,
+                         opt.get("underlying_price"), name))
+        if not rows:
+            return None
+
+        nearest = min(r[0] for r in rows)
+        group = [r for r in rows if abs(r[0] - nearest) <= grp_days]
+        if len(group) < 3:
+            return None
+        ups = sorted(r[5] for r in group if r[5] and math.isfinite(r[5]) and r[5] > 0)
+        if not ups:
+            return None
+        spot = ups[len(ups) // 2]
+        if spot <= 0:
+            return None
+
+        dealer_flow, flow_vol, n_flow = self._dealer_flow_by_strike(currency)
+        t_years = max(nearest, 0.0) / 365.0
+
+        contribs: List[tuple] = []   # (strike, eff_sign, oi, iv) — flip 재계산용
+        net_gex = 0.0
+        total_oi = 0.0
+        atm_oi = 0.0
+        used_flow_vol = 0.0
+        for _days, strike, is_put, oi, iv, _up, name in group:
+            total_oi += oi
+            if abs(strike - spot) / spot <= atm_pct:
+                atm_oi += oi
+            prior = -1.0 if is_put else 1.0     # 표준 prior: 딜러 long call / short put
+            nf = dealer_flow.get(name, 0.0)     # quant S2: instrument_name 키(만기 스코프)
+            vv = flow_vol.get(name, 0.0)
+            used_flow_vol += vv
+            # shrinkage: 체결 얇으면 prior, 두꺼우면 실측 흐름. eff ∈ ~[-1,1].
+            eff = (prior * prior_k + nf) / (prior_k + vv) if (prior_k + vv) > 0 else prior
+            gamma = _bs_gamma(spot, strike, t_years, iv)
+            net_gex += eff * gamma * oi * spot * spot * 0.01
+            contribs.append((strike, eff, oi, iv))
+
+        if not math.isfinite(net_gex):
+            return None
+
+        flip = self._gamma_flip(contribs, spot, t_years)
+
+        # sign_source: flow 가 총 prior 무게 대비 얼마나 실린지(onchain F3: prior-dominated blend 배제).
+        # prior_weight = prior_k × strike수. prior<25% / blend 25~100% / flow≥100%.
+        prior_weight = prior_k * max(1, len(group))
+        if n_flow == 0 or used_flow_vol < 0.25 * prior_weight:
+            sign_source = "prior"
+        elif used_flow_vol >= prior_weight:
+            sign_source = "flow"
+        else:
+            sign_source = "blend"
+        gex_sign = "negative" if net_gex < 0 else ("positive" if net_gex > 0 else "flat")
+
+        result = GammaExposureResult(
+            currency=currency, net_gex=net_gex, gex_sign=gex_sign,
+            gamma_flip_strike=(round(flip, 2) if flip else None),
+            atm_oi=round(atm_oi, 2), total_oi=round(total_oi, 2),
+            expiry_days=round(nearest, 3), spot_price=round(spot, 2),
+            sign_source=sign_source, n_flow_trades=n_flow,
+            timestamp=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        )
+        logger.info(
+            "[deribit_gex] %s net_gex=%.3e sign=%s flip=%s atm_oi=%.0f days=%.2f src=%s(n=%d)",
+            currency, net_gex, gex_sign,
+            (f"{flip:.0f}" if flip else "none"), atm_oi, nearest, sign_source, n_flow,
+        )
+        return result
+
+    def _gamma_flip(self, contribs: List[tuple], spot: float, t_years: float) -> Optional[float]:
+        """zero-gamma level — spot ±20% 격자서 NetGEX(level) 부호전환점 선형보간(eff_sign 고정)."""
+        n = _env_int("DERIBIT_GEX_FLIP_GRID", 41)
+        if n < 3 or not contribs or spot <= 0:
+            return None
+        lo, hi = spot * 0.8, spot * 1.2
+        prev_lvl: Optional[float] = None
+        prev_g: Optional[float] = None
+        for i in range(n):
+            lvl = lo + (hi - lo) * i / (n - 1)
+            g = 0.0
+            for strike, eff, oi, iv in contribs:
+                g += eff * _bs_gamma(lvl, strike, t_years, iv) * oi * lvl * lvl * 0.01
+            if not math.isfinite(g):
+                prev_lvl, prev_g = lvl, None
+                continue
+            if prev_g is not None and ((prev_g < 0 <= g) or (prev_g > 0 >= g)) and g != prev_g:
+                return prev_lvl - (lvl - prev_lvl) * prev_g / (g - prev_g)
+            prev_lvl, prev_g = lvl, g
+        return None
 
 
 def score_options_skew(skew_result: Optional[SkewResult], side: str) -> float:

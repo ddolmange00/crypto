@@ -1,7 +1,7 @@
 ---
 type: board
 status: active
-updated: 2026-07-11
+updated: 2026-07-14
 tags: [crypto, flow_v2, trade-rebuild, campaign, ssot]
 ---
 
@@ -9,6 +9,37 @@ tags: [crypto, flow_v2, trade-rebuild, campaign, ssot]
 
 > **목적(대표님 2026-07-11):** whitepaper/ 목차를 물리 코드 트리 `trade/`로 물질화하는 재구축 캠페인의 **단계별 리서치·계획·완료 기록**을 누적한다. 구 `flow/`는 engine/ 시대 문서 — 컴포넌트가 trade/로 이주 완료되는 시점에 해당 flow/ 문서는 은퇴(tombstone)한다.
 > 설계 기준서 = `whitepaper/`(고정 스냅샷, 2026-07-10 Grok 검수 S0=0). 살아있는 컴포넌트 설계 = 이주 완료 후 `trade/<comp>/DESIGN.md`.
+
+## 문서 역할 (대표님 2026-07-14 — 헷갈리면 여기)
+
+| 층 | 파일 | 내용 |
+|---|---|---|
+| **엔진 전체 설계 인덱스** | **[`ENGINE_DESIGN_INDEX.md`](ENGINE_DESIGN_INDEX.md)** | 캠페인 우선순위 · 폴더 지도 — **엔진 작업 시작 시 1순위** |
+| **엔진 설계+작업 큐** | **[`ENGINE_DESIGN_INDEX.md`](ENGINE_DESIGN_INDEX.md)** (§3 캠페인 · **§8 Track 전표**) | 실행 큐 포함 통합 SSOT |
+| Phase 큰 주제 | `pipeline/board/phase/PROGRESS.md` | 텔레그램·알파·Wave 같은 **프로젝트급** 주제만 |
+| 시스템 map | **`SYSTEM_FLOW_MAP.md`** | 단일경로·안전·P0~P6 (구 `flow/` 이전) |
+| 구 flow 아카이브 | `_legacy_from_flow/` | 01~10·infra 원본 읽기 전용 |
+| 이 README | (본 파일) | Wave 재구축 **이력·규칙** (완료 서사) |
+| `01_`…`08_/` | plan/research/result | **세부 근거** (슬라이스 증거·장문) |
+
+## 한눈에 보기 (플로우맵 · 라이브 오버레이)
+
+| 파일 | 용도 |
+|---|---|
+| **`PIPELINE_FLOW_MAP.html`** | 매매 파이프라인 상세 맵 (10단계 클릭 · 전략→시나리오 SVG · **라이브 큐/포지션/퍼널 오버레이**). 이 폴더 단계 문서와 같이 열기. |
+| **`live_overlay_snapshot.json`** | read-only 스냅샷 (`scenario_queue` · `position_state` · cooldown · funnel tail · paper). |
+| 갱신 명령 | `python3 scripts/viz/export_pipeline_overlay.py --embed` (봇/주문 경로 무변경) |
+
+```bash
+# 스냅샷 갱신 후 브라우저로 열기
+python3 scripts/viz/export_pipeline_overlay.py --embed
+open flow_V2/PIPELINE_FLOW_MAP.html
+# 또는 로컬 서버에서 상대경로 fetch
+# python3 -m http.server 8765  # repo root
+# open http://127.0.0.1:8765/flow_V2/PIPELINE_FLOW_MAP.html
+```
+
+권위 문서 아님. 설계 SSOT = `flow_V2/SYSTEM_FLOW_MAP.md`, 진행 = `pipeline/board/phase/PROGRESS.md`. 아키텍처 사본 = `docs/architecture/trading_pipeline_diagram.html`.
 
 ## 캠페인 3대 규칙 (대표님 2026-07-11 확정)
 

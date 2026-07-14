@@ -15,10 +15,13 @@ tags: [crypto, governance, placement]
 
 | 무엇을 쓰나 | 어디에 (SSOT) | 형식 |
 |---|---|---|
-| 목표 아키텍처·로드맵(P0~P6)·운영도리·안전불변식 | `flow/SYSTEM_FLOW_MAP.md` (Part A~E) | 단일 설계 권위 |
-| 진행상태·다음작업·완료 로그 | `pipeline/board/phase/{PROGRESS,DONE,DETAIL}.md` | 진행 보드(누적) |
+| 목표 아키텍처·로드맵(P0~P6)·운영도리·안전불변식 | **`flow_V2/SYSTEM_FLOW_MAP.md`** (Part A~E; 구 flow/ 이전) | 단일 설계 권위 |
+| 진행상태·**큰 주제** 다음작업·완료 로그 | `pipeline/board/phase/{PROGRESS,DONE,DETAIL}.md` | PROGRESS=**큰 주제만**(텔레그램·API·Wave·알파). 엔진 슬라이스 금지 |
+| **trade 엔진 전체 설계·캠페인 인덱스** | **`flow_V2/ENGINE_DESIGN_INDEX.md`** | 엔진 본진 우선순위·폴더 지도 (2026-07-14) |
+| **trade 엔진 세부 작업 통합 큐** | **`flow_V2/ENGINE_DESIGN_INDEX.md`** | 잔여·defer 전표 Track A~F (실행 큐 SSOT) |
+| **trade 층별 근거 plan/research/result** | **`flow_V2/<NN_*>/`** | 슬라이스 증거·장문 (재구축 후) |
 | 작업방식·거버넌스(문서배치·완료게이트·정리계획) | `docs/governance/` | 규칙 doc |
-| 엔진별 계획·설계·자료조사 | `flow/<layer>/<pkg>/` (plan·research·설계 co-located) | 엔진당 1곳, **날짜 누적** |
+| 엔진별 계획·설계·자료조사 (구 engine 시대) | `flow/<layer>/<pkg>/` | 이주 완료 분은 flow_V2·trade/DESIGN 우선 |
 | **지시 1건 활성 작업기록(설계계획→구현)** | `pipeline/tasks/YYYY-MM-DD_<slug>.md` | **임시 scratch — 완료시 distill 후 삭제** |
 | 세션 결과·증거 | `pipeline/results/session_<날짜>_<주제>.md` | 세션당 1개 |
 | 외부자료 마이닝 기록 | `pipeline/material_intake/` + `~/aibrain/guide/LEDGER.md` | intake 레코드 + 흡수 매핑 |
@@ -33,8 +36,8 @@ tags: [crypto, governance, placement]
 ## 신규 doc 결정 트리
 
 1. **대표님 지시 1건 작업 시작?** → `pipeline/tasks/<날짜>_<slug>.md` 생성(설계계획→구현 기록). **완료시 distill(설계→flow·증거→results·Phase→board) 후 삭제.**
-2. 엔진 방향·설계·자료조사? → `flow/<layer>/<pkg>/`(plan·research). **새 파일 X, 누적.**
-3. 목표 아키텍처·로드맵? → `flow/SYSTEM_FLOW_MAP.md`. 진행상태·다음작업? → `pipeline/board/phase/PROGRESS.md`. (구 PHASE_STATUS 은퇴.)
+2. **trade 엔진 방향·캠페인?** → `flow_V2/ENGINE_DESIGN_INDEX.md` 먼저 → 세부 `flow_V2/<NN_*>/plan.md` 누적. **새 파일 X.**
+3. 목표 아키텍처·로드맵? → `flow_V2/SYSTEM_FLOW_MAP.md`. **큰 주제** 진행(텔레그램·대시보드 분리·Wave)? → `pipeline/board/phase/PROGRESS.md` (**엔진 슬라이스 디테일 금지**).
 4. 세션 결과? → `pipeline/results/session_*` 1개.
 5. 외부자료? → material_intake + 흡수원장. 영속 교훈/결정? → memory.
 6. 위 어디에도 안 맞음 → **만들지 마라**(임시면 `/tmp`).

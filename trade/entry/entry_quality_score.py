@@ -269,6 +269,52 @@ def is_negative_ev(rr: Optional[float], p_win: Optional[float] = None,
     return ev is None or ev < 0.0
 
 
+# ── graded −EV floor (2026-07-15, "신호는 열고 사이즈로 차별") ────────────────────────
+# is_negative_ev(EV<0) 이진 차단 대신 **deep(구조적 garbage)만 hard**, 얕은 −EV 는 열되 작게.
+# fee_edge 단일 soft 경로(garbage=hard/marginal=size↓, gate_policy)와 완전 대칭.
+
+def ev_deep_floor_r() -> float:
+    """deep −EV 하드플로어 (R 단위, 양수 크기 — deep ⟺ EV < −floor).
+
+    env CRYPTO_EV_DEEP_FLOOR_R default **0.20**. 근거(0-A, 정책값이지만 직관 아님):
+    baseline p_win 0.505·cost0 에서 기존 garbage 마커 — seq drop_rr 0.5(rr<0.5→EV≈−0.24R)·
+    fee drop_floor be_wr 0.62(rr<0.61→EV≈−0.19R) — 대역(−0.19~−0.24R)에 정렬. 실측 전 잠정
+    (gate_policy '정책 선택이지 코드 사실 아니다' 동일 도리, shadow 후 재fit). 음수/비유한 → default.
+    """
+    raw = os.getenv("CRYPTO_EV_DEEP_FLOOR_R")
+    if raw not in (None, ""):
+        try:
+            v = float(raw)
+            if math.isfinite(v) and v >= 0.0:
+                return v
+        except (TypeError, ValueError):
+            pass
+    return 0.20
+
+
+def is_deep_negative_ev(rr: Optional[float], p_win: Optional[float] = None,
+                        cost_r: float = 0.0) -> bool:
+    """deep −EV(구조적 garbage) 판정 — enqueue/fire/seq **3점 hard floor SSOT**.
+    EV < −ev_deep_floor_r() → True. rr None(산출불가) → True(현행 `is_negative_ev` reject 보존).
+    얕은 −EV(−floor ≤ EV < 0)는 False → 호출부가 열되 작게(ev_soft_size_mult)."""
+    ev = entry_ev(rr, p_win, cost_r=cost_r)
+    return ev is None or ev < -ev_deep_floor_r()
+
+
+def ev_soft_size_mult() -> float:
+    """얕은 −EV 개방 사이즈 배수 (0<mult≤1). env CRYPTO_EV_SOFT_SIZE_MULT default **0.5**
+    (fee_edge_soft_size_mult·gate_policy _seq_exec_size_mult 형제 정렬). 범위 밖 → default."""
+    raw = os.getenv("CRYPTO_EV_SOFT_SIZE_MULT")
+    if raw not in (None, ""):
+        try:
+            v = float(raw)
+            if math.isfinite(v) and 0.0 < v <= 1.0:
+                return v
+        except (TypeError, ValueError):
+            pass
+    return 0.5
+
+
 def compute_entry_quality_score(
     entry_price,
     stop_loss,

@@ -143,22 +143,6 @@ def evolve_weight_delta_cap() -> float:
         return 0.05
 
 
-def evolve_weight_floor() -> float:
-    """weapon weight 하한 (death 방지 — 0 으로 죽이지 않음)."""
-    try:
-        return max(0.0, float(os.environ.get("CRYPTO_AINC_EVOLVE_WEIGHT_FLOOR", "0.3")))
-    except (TypeError, ValueError):
-        return 0.3
-
-
-def evolve_weight_ceil() -> float:
-    """weapon weight 상한 (단일 엔진 과증폭 방지)."""
-    try:
-        return max(1.0, float(os.environ.get("CRYPTO_AINC_EVOLVE_WEIGHT_CEIL", "1.7")))
-    except (TypeError, ValueError):
-        return 1.7
-
-
 def evolve_expectancy_gain() -> float:
     """net R expectancy → weight 변환 게인. target = 1 + gain × shrunk_net_r."""
     try:
@@ -527,6 +511,8 @@ def derive_weapon_deltas_from_cells(
     min_n = max(1, int(min_cell_override)) if min_cell_override is not None else evolve_min_cell_samples()
     k = evolve_shrinkage_k()
     cap = evolve_weight_delta_cap()
+    # evolve_weight_floor/ceil 은 store(weapon_weights_store)로 이동 — 하위 계층에서 import(순환 해소).
+    from trade.learn.feedback.weapon_weights_store import evolve_weight_floor, evolve_weight_ceil
     floor = evolve_weight_floor()
     ceil = evolve_weight_ceil()
     gain = evolve_expectancy_gain()

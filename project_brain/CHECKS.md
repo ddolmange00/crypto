@@ -13,7 +13,8 @@
 | external/security | — | **자율 불가, APPROVAL** |
 
 ## 게이트 규칙
-- required 검증 1개라도 FAIL → "완료" 금지. rollback plan 실행 + journal에 FAIL 기록.
+- required 검증 1개라도 FAIL → "완료" 금지. 변경 되돌리기(git) 또는 수정 후 재검증 + journal에 FAIL 기록.
+  (별도 “rollback plan 문서”·env OFF 토글 의무 없음.)
 - risk/safety/learning: 채택된(실코드 확인) **S0 finding(실거래누수·kill_switch 우회·lookahead) 1개라도 있으면 즉시 차단**. S1~S3은 보완 입력으로 기록하며 완료 차단 사유가 아님.
 - 검증 미실행을 통과로 간주 금지 (POLICY P4).
 - **commit 전 검증**: `pytest -q` PASS + 변경파일 import 검증. (구 `scripts/aibrain_validate_state.py`는 project_brain 은퇴(2026-06-27)와 함께 은퇴 — 강제 없음.)
@@ -22,7 +23,7 @@
 ## CRYPTO 추가 검증
 - 퀀트 변경: division by zero / NaN / None 비교 / lookahead 직접 확인.
 - 진입/청산 변경: long `sl<entry`·`tp1>entry`·`rr>0` (short 반대) 논리 검증.
-- IMP 변경: 단일 플래그 ON/OFF 양쪽 동작 테스트.
+- 기존 env 분기 변경 시: 그 분기가 이미 있으면 양 동작 회귀 확인. **새 OFF 토글 신설 후 양측 테스트로 완료 증명 금지.**
 - 테스트 실행은 Claude 몫. `python3 -m pytest tests/ -q` 직접 실행.
 
 ## completion-fraud 안티패턴 블록리스트 (aibrain library 차용 2026-06-26 — sovereign goal-lock)

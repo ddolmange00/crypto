@@ -102,7 +102,7 @@ engines/  (56 로스터 논리명 — 각 evaluate(snapshot) → TradeSignal 후
 |---|---|---|---|
 | **style 3엔진** | Spring·UTAD·Elliott 의 scalp↔swing resolver 임계 실차이(거동 변경) | S4 STOP 게이트 적발 → 미수정 | 오프라인 검증 슬라이스(정합 방향·net-R) |
 | **count-ladder 판정** | 선별/등급 채널(①②)을 √N_eff 로 대체할지 | 병존 | 페이퍼 성적 확정 |
-| **S-fire K-of-N** | `FireCond.k_of_n` = **선언·검증만**(발화 경로 미소비 — S7 잔여) | 선언만(`validate_registry` 검사만) | 합성 발화 물질화 슬라이스 |
+| **S-fire K-of-N** | 하드 합성 발화 경로 | **A-D2 폐기(2026-07-14)** — `k_of_n` 선언 금지(`validate_registry` 에러) · 합의 의도=`mixing.consensus_size_mult` | 재오픈 금지(연속 배수로 승계) |
 | **manage_policy** | `ManageCond`(tp/trail profile) = **dead 계약**(소비자 0 — 선언만) | dead | S4 gate/sizing/manage 주입 재개 |
 | **D4-b** | zstr strength tilt(order-path ±5) 유지/de-wire | 대기 | M3 오프라인 AUC 게이트 선행(levels DESIGN §후속) |
 | **RangeBundle 발화빈도** | ALPHA_Z 1.0 임계의 실발화율 | 관측 대기 | 페이퍼 섀도우 로그 축적 |

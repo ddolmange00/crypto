@@ -291,6 +291,7 @@ class DonchianVolumeBreakoutSignalEngine:
             analysis_reasons=analysis.reasons,
             trade_style="scalp",
             engine_name="DonchianVolumeBreakout",
+            own_level=float(channel_break),   # ENTRY_ARCHITECTURE_REDESIGN: 돌파된 채널 레벨(retest-reclaim 확증 기준)
             entry_factors=(
                 f"Donchian({self._lookback}) breakout {channel_break:.4f}",
                 f"volume {volume_ratio:.2f}x",

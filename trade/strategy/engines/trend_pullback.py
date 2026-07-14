@@ -74,6 +74,11 @@ class TradeSignal:
     # regime/방향 게이트는 *원엔진* polarity 로 판정해야 함(추세추종 역추세 차단 복원). scenario_fire 가
     # 원엔진을 여기 실어 게이트가 읽는다. 기본 "" → 비-scenario 신호는 원래 엔진명 그대로 사용(무영향).
     source_engine: str = ""
+    # ENTRY_ARCHITECTURE_REDESIGN 항목3(2026-07-14): 엔진이 감지한 **자기 돌파/핵심 레벨**(long=broken
+    # resistance/채널high, short=broken support). own-level 진입 경로의 retest-reclaim 확증 레벨(confirm_level)
+    # = 이 값(entry_price=신호봉 close 는 돌파 *위*라 확증엔 부적합 — 실 broken level 필요). None=미노출
+    # (build_ownlevel_scenario 가 enter1 프록시 폴백, 미검증 표기). 기존 funnel 경로 무영향(미소비).
+    own_level: Optional[float] = None
     # Entry facade handoff: data-only EntryPlan produced before executor-owned gates.
     # None for direct/unit-created signals; bot scan candidates receive the plan.
     entry_plan: Optional[Any] = None
@@ -90,6 +95,20 @@ class TradeSignal:
     # W2-S5(레버 #2): 다엔진 ρ̂-shrinkage 합의 사이즈 배수(scan-time 산출→carry→fire). 기본 1.0(중립,
     # 단독 발화·비-scenario 경로 무영향). executor._compute_size_mult 이 CRYPTO_MIXING_ENABLED 시 소비.
     consensus_size_mult: float = 1.0
+    # A-E1: 시나리오 도면 관리 상속 메타 (queue rec → fire → OrderRequest → Position).
+    # 비-scenario 신호는 전부 default 빈값/None — 무영향.
+    structural_exit_target: Optional[float] = None
+    structural_invalidation: Optional[float] = None
+    exit_target_density: int = 0
+    scenario_basis: str = ""
+    scenario_type: str = ""
+    exit_archetype: str = ""
+    observe_family: str = ""
+    leg_policy: str = ""
+    entry_mode: str = ""
+    manage_tp_profile: str = ""
+    manage_trail_profile: str = ""
+    confirm_mode: str = ""
 
 
 class TrendPullbackSignalEngine:

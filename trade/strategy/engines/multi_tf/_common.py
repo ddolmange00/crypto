@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from typing import Optional, Sequence
 
-from trade.observe.analysis.technical import ema_series
+from trade.observe.analysis.technical import ema_series, wilder_atr
 
 
 def _build_allowed_symbols() -> frozenset:
@@ -106,6 +106,46 @@ def htf_trend_bias(
     if f < s:
         return "short"
     return None
+
+
+def htf_chop(
+    candles_1h: Sequence,
+    min_sep_atr: float = 0.5,
+    fast: int = _HTF_EMA_FAST,
+    slow: int = _HTF_EMA_SLOW,
+    atr_period: int = 14,
+) -> Optional[bool]:
+    """1h chop(약추세) 감지 — EMA20/50 분리 < ``min_sep_atr`` × 1h ATR = 방향 불명확(chop).
+
+    근본(2026-07-13 진단): `htf_trend_bias`는 EMA가 *정확히* 같을 때만 None이라 1h가 살짝만 기울어도
+    방향을 줘 → 약추세(chop)에서 모멘텀/돌파 엔진이 발화(거짓돌파·whipsaw). 이 primitive가 **분리 크기**로
+    chop 을 판정해 그 구간 억제(외부 SOTA: 돌파/모멘텀은 추세장에서만, chop 억제 = 견고).
+
+    임계 = **ATR-상대**(가격% 아님 — 심볼·변동성 불변, 0-A 정합). 0.5 = EMA20/50가 반 ATR 안 = 무의미
+    분리 = chop. env ``CRYPTO_HTF_CHOP_MIN_SEP_ATR`` 튜닝(prior, backtest 게이트로 확정 대상).
+
+    반환: True=chop(억제) · False=명확추세 · None=데이터부족(< ``slow`` 봉 = fail-open, 억제 안 함).
+    """
+    if not candles_1h or len(candles_1h) < slow:
+        return None
+    closes = [c.close for c in candles_1h]
+    ef = ema_series(closes, fast)
+    es = ema_series(closes, slow)
+    if not ef or not es:
+        return None
+    try:
+        atr = wilder_atr(list(candles_1h), atr_period)
+    except Exception:  # noqa: BLE001
+        atr = None
+    if not atr or atr <= 0:
+        return None
+    thr = env_float("CRYPTO_HTF_CHOP_MIN_SEP_ATR", min_sep_atr)
+    return abs(ef[-1] - es[-1]) < thr * atr
+
+
+def htf_chop_enabled() -> bool:
+    """1h chop 억제 게이트 on/off (default ON=risk-reducing, env=0 rollback). 개별 무기 토글(도리)."""
+    return env_flag("CRYPTO_HTF_CHOP_GATE_ENABLED", default=True)
 
 
 def lowtf_htf_align_enabled() -> bool:

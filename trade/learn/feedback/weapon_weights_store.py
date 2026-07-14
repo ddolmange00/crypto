@@ -56,9 +56,28 @@ def _clamp(v: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, v))
 
 
+def evolve_weight_floor() -> float:
+    """weapon weight 하한 (death 방지 — 0 으로 죽이지 않음)."""
+    try:
+        return max(0.0, float(os.environ.get("CRYPTO_AINC_EVOLVE_WEIGHT_FLOOR", "0.3")))
+    except (TypeError, ValueError):
+        return 0.3
+
+
+def evolve_weight_ceil() -> float:
+    """weapon weight 상한 (단일 엔진 과증폭 방지)."""
+    try:
+        return max(1.0, float(os.environ.get("CRYPTO_AINC_EVOLVE_WEIGHT_CEIL", "1.7")))
+    except (TypeError, ValueError):
+        return 1.7
+
+
 def _weight_bounds() -> tuple[float, float]:
-    """floor/ceil — 학습기와 동일 SSOT (env). lazy import 로 순환참조 회피."""
-    from trade.learn.feedback.self_evolution import evolve_weight_ceil, evolve_weight_floor
+    """floor/ceil — weapon weight 클램프 경계 SSOT (env).
+
+    구 위치는 self_evolution(학습기)이었으나, store(하위 계층)가 학습기를 lazy-import 하는
+    역방향 순환참조를 만들었다. bounds 는 store 가 clamp 에 쓰는 도메인 값이므로 store 로
+    이동(의존성 역전 — 학습기가 store 에서 import). 동일 env(CRYPTO_AINC_EVOLVE_WEIGHT_*)."""
     return evolve_weight_floor(), evolve_weight_ceil()
 
 

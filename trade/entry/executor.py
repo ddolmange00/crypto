@@ -764,9 +764,11 @@ class Executor:
         if _oe_block is not None:
             return _oe_block
 
-        # ⭐ P0 (2026-05-29) — Fee-adjusted 손익분기 승률 게이트. R7(2026-06-22): _apply_fee_edge_gate
-        # 추출(extract-method, 행동보존). block 시 호출부 return. 원 인라인과 byte-identical.
-        _fee_block = self._apply_fee_edge_gate(signal, grade_decision, tier_policy, snapshot)
+        # ⭐ P0 (2026-05-29) — Fee-adjusted 손익분기 승률 게이트.
+        # 2026-07-14: size-soft — marginal fee_edge 는 차단 대신 fee_size_mult 축소(하드=쓰레기·geometry만).
+        _fee_block, fee_size_mult = self._apply_fee_edge_gate(
+            signal, grade_decision, tier_policy, snapshot,
+        )
         if _fee_block is not None:
             return _fee_block
 
@@ -804,6 +806,7 @@ class Executor:
         # 대비 배수). _position_size·ladder 가 공유 소비 → risk_budget=equity·min(size_pct,EFF)·sym.
         size_mult = self._compute_size_mult(
             signal, context, snapshot, seq_size_mult, lves_size_mult,
+            fee_size_mult=fee_size_mult,
         )
 
         quantity = self._position_size(
@@ -951,31 +954,29 @@ class Executor:
             # check_promotion 이 소비("타점 좋으면"). strategy_id carry 선례 동일 패턴.
             entry_score=int(getattr(signal, "analysis_score", 0) or 0),
         )
-        # Overhaul P3 (2026-06-12, observe-only): zone 시나리오 구조좌표를 진입 request 에 동반 기록.
-        # **유일 populate 사이트** — risk gate(아래) 前·broker submit 前이라 Position 까지 persist 되되
-        # 어떤 SL/TP/주문/리스크 경로도 이 필드를 읽지 않는다(순수 기록). default ON(record-only).
-        # build_zone_scenario None(zone 부재/무효)·예외 시 기존 좌표 default 유지
-        # (fail-soft — 관측 산출이 진입을 절대 막지 않음). 좌표=B2 band 경계(ATR 아님, 주인님 비전).
-        if scenario_coord_observe_enabled():
-            try:
+        # Overhaul P3 + A-E1: 시나리오 도면 메타 → OrderRequest (manage 상속).
+        # ① zone-scenario fire 경로: signal 에 이미 queue rec 상속(재계산 금지, 도면 SSOT).
+        # ② 그 외 observe: build_zone_scenario 로 구조좌표 동반 기록(fail-soft, 진입 비차단).
+        try:
+            from trade.manage.scenario_inherit import (
+                inherit_from_signal,
+                inherit_from_zone_scenario,
+            )
+            _inh = inherit_from_signal(signal)
+            if not _inh.is_empty():
+                request = dataclasses.replace(request, **_inh.as_order_fields())
+            elif scenario_coord_observe_enabled():
                 from trade.strategy.scenario.zone_scenario import build_zone_scenario
-                # B3b(S2): 실 trade_style 전달 — scalp 기본 시 DAY/SWING 의 Position structural metadata 가
-                # scalp TF 좌표로 오염되던 것 교정(observe 전용, 주문/SL/사이징 무관).
                 _scn = build_zone_scenario(
                     snapshot, signal.side, getattr(signal, "engine_name", "") or "",
-                    trade_style=str(getattr(signal, "trade_style", "") or "scalp"),
+                    trade_style=str(getattr(signal, "trade_style", "") or ""),
                 )
                 if _scn is not None:
                     request = dataclasses.replace(
-                        request,
-                        structural_exit_target=_scn.tp,
-                        structural_invalidation=_scn.structural_sl,
-                        exit_target_density=int(getattr(_scn, "density", 0) or 0),
-                        scenario_basis=f"zone_scenario:{_scn.engine}",
-                        scenario_type=str(getattr(_scn, "scenario_type", "") or ""),
+                        request, **inherit_from_zone_scenario(_scn).as_order_fields(),
                     )
-            except Exception:  # noqa: BLE001 — observe 좌표 산출 실패는 진입 무영향(순수 기록)
-                pass
+        except Exception:  # noqa: BLE001 — 상속 메타 실패는 진입 무영향
+            pass
         decision: RiskDecision = self._risk_engine.evaluate_order(request, context)
         if not decision.allowed:
             self._log_blocked_shadow_opportunity(
@@ -1795,47 +1796,35 @@ class Executor:
                 pass
 
         if seq_mode in (SKIP, QUEUE_PULLBACK):
-            # IMP-282: 3단 분류 (legacy → 항상 shadow = 기존 차단동작 보존).
-            from trade.entry.gate_policy import (
-                classify_seq, GATE_EXECUTE, GATE_SHADOW,
-            )
-            _seq_reason = decision_seq.reason if seq_mode else ""
-            _seq_verdict = classify_seq(
-                seq_mode, getattr(health, "live_rr", None), _seq_reason)
-            if _seq_verdict.tier == GATE_EXECUTE:
-                # data_gen: marginal SEQ → 테스트넷 체결 전환. SKIP(0.0) → 보수 양수로 qty>0.
-                seq_size_mult = _seq_verdict.size_mult
-                if self._journal is not None:
-                    try:
-                        self._journal.append_event(
-                            "seq_data_gen_execute",
-                            {"symbol": signal.symbol, "mode": seq_mode,
-                             "reason": _seq_reason, "verdict": _seq_verdict.reason,
-                             "size_mult": seq_size_mult},
-                        )
-                    except Exception:  # noqa: BLE001
-                        pass
-                logger.info(
-                    "[IMP-282] seq data_gen EXECUTE %s mode=%s rr=%s → size_mult=%.2f",
-                    signal.symbol, seq_mode,
-                    getattr(health, "live_rr", None), seq_size_mult)
-                # fall through — 진입 진행
-            else:
+            # 단일 soft 경로 (2026-07-15, "신호는 열고 사이즈로 차별" — fee_edge _apply_fee_edge_gate 대칭).
+            # 구 IMP-282 3단분류는 CRYPTO_GATE_MODE=legacy 에서 전량 hard block 이었다 → 폐기(fee_edge 가
+            # classify_fee_edge 를 라이브서 버리고 직접 soft 경로 쓴 것과 동일).
+            #   HARD: SKIP(역방향 momentum-broken · deep −EV garbage · timing death Expired+not-Intact)
+            #         전량 + QUEUE 중 thin_chase(추격 금지) · deep −EV(비baseline p_win slip 방어).
+            #   SOFT: 나머지 QUEUE(positive-EV·timing-late) → 열되 작게(ev_soft_size_mult).
+            from trade.entry.entry_quality_score import ev_soft_size_mult, is_deep_negative_ev
+            _seq_reason = decision_seq.reason or ""
+            _rl = _seq_reason.lower()
+            _live_rr = getattr(health, "live_rr", None)
+            _thin_chase = ("추격" in _seq_reason or "chase" in _rl)
+            _deep_ev = (_live_rr is not None
+                        and is_deep_negative_ev(_live_rr, _seq_p_win, cost_r=_seq_cost_r))
+            if seq_mode == SKIP or _thin_chase or _deep_ev:
+                # 역방향·deep −EV = garbage(미기록=데이터 위생), 나머지(timing/chase) = shadow 기록가치.
+                _tier = ("drop"
+                         if (("momentum" in _rl and "broken" in _rl) or _deep_ev)
+                         else "shadow")
                 if self._journal is not None:
                     try:
                         self._journal.append_event(
                             "seq_blocked",
-                            {
-                                "symbol": signal.symbol,
-                                "mode": seq_mode,
-                                "reason": _seq_reason,
-                                "tier": _seq_verdict.tier,
-                            },
+                            {"symbol": signal.symbol, "mode": seq_mode,
+                             "reason": _seq_reason, "tier": _tier},
                         )
                     except Exception:  # noqa: BLE001
                         pass
                 # shadow tier 만 shadow 기록 (drop = 미기록 = 데이터 위생).
-                if _seq_verdict.tier == GATE_SHADOW:
+                if _tier == "shadow":
                     self._log_blocked_shadow_opportunity(
                         signal,
                         reason=_seq_reason,
@@ -1853,6 +1842,21 @@ class Executor:
                     ),
                     seq_size_mult, seq_mode,
                 )
+            # SOFT: QUEUE positive-EV·timing-late → 열되 작게 (OFF 토글 없음, 단일 경로).
+            seq_size_mult = ev_soft_size_mult()
+            if self._journal is not None:
+                try:
+                    self._journal.append_event(
+                        "seq_size_soft",
+                        {"symbol": signal.symbol, "mode": seq_mode,
+                         "reason": _seq_reason, "size_mult": seq_size_mult},
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            logger.info(
+                "[seq-soft] %s mode=%s rr=%s → size_mult=%.2f (열고 사이즈로 차별)",
+                signal.symbol, seq_mode, _live_rr, seq_size_mult)
+            # fall through — 진입 진행
         return None, seq_size_mult, seq_mode
 
     def _apply_stop_floor_stage(self, signal, snapshot):
@@ -2037,64 +2041,87 @@ class Executor:
         return False, f"breakeven_wr={be_wr:.3f}<=ceiling={ceiling:.2f}_ok", be_wr
 
     def _apply_fee_edge_gate(self, signal, grade_decision, tier_policy, snapshot):
-        """fee-adjusted 손익분기 승률 게이트 stage (R7 추출, 2026-06-22 — extract-method, 행동보존).
+        """fee-adjusted 손익분기 게이트 — 단일 경로 (2026-07-14 매매 과정 업그레이드).
 
-        RR+수수료 → 손익분기 승률 p* 상한 초과 시 SKIP. IMP-282 3단 분류(EXECUTE=data_gen 통과 /
-        SHADOW=shadow 기록 후 차단 / drop=미기록 차단). block → ExecutionReport 반환, 아니면 None.
-        E3(2026-07-12): 판정량 소스만 EV 축(cost_R)으로 교체(_evaluate_fee_edge_ev) — 3단 분류·저널·
-        shadow·return 구조는 불변(운영 연속성).
+        반환 ``(block_report|None, fee_size_mult)``.
+        - geometry invalid / garbage (be_wr > DROP_FLOOR) → HARD block
+        - ceiling < be_wr ≤ DROP_FLOOR → 진입 + size 축소 (유일한 marginal 처리, OFF 토글 없음)
+        - be_wr ≤ ceiling → 통과 size_mult=1.0
         """
-        from trade.entry.gate_policy import is_fee_edge_gate_enabled
-        if is_fee_edge_gate_enabled():
-            fee_block, fee_reason, _fe_wr = self._evaluate_fee_edge_ev(signal)
-            if fee_block:
-                # IMP-282: 3단 분류 (legacy → 항상 shadow = 기존 차단동작 보존).
-                from trade.entry.gate_policy import (
-                    classify_fee_edge, GATE_EXECUTE, GATE_SHADOW,
-                )
-                _fe_verdict = classify_fee_edge(_fe_wr)
-                if _fe_verdict.tier == GATE_EXECUTE:
-                    # data_gen: marginal fee_edge → 테스트넷 체결 전환(자본보호 해제, 데이터 생성).
-                    if self._journal is not None:
-                        try:
-                            self._journal.append_event(
-                                "fee_edge_data_gen_execute",
-                                {"symbol": signal.symbol, "reason": fee_reason,
-                                 "verdict": _fe_verdict.reason},
-                            )
-                        except Exception:  # noqa: BLE001
-                            pass
-                    logger.info(
-                        "[IMP-282] fee_edge data_gen EXECUTE %s %s",
-                        signal.symbol, _fe_verdict.reason)
-                    # fall through — 진입 진행
-                else:
-                    if self._journal is not None:
-                        try:
-                            self._journal.append_event(
-                                "fee_edge_blocked",
-                                {"symbol": signal.symbol, "reason": fee_reason,
-                                 "tier": _fe_verdict.tier},
-                            )
-                        except Exception:  # noqa: BLE001
-                            pass
-                    # shadow tier 만 shadow 기록 (drop = 미기록 = 데이터 위생).
-                    if _fe_verdict.tier == GATE_SHADOW:
-                        self._log_blocked_shadow_opportunity(
-                            signal,
-                            reason=fee_reason,
-                            source="fee_edge_gate",
-                            grade=grade_decision.grade,
-                            tier_policy=tier_policy,
-                            snapshot=snapshot,
-                        )
-                    return ExecutionReport(
-                        status="blocked",
-                        symbol=signal.symbol,
-                        reason=f"fee_edge: {fee_reason}",
-                        grade=grade_decision.grade,
+        from trade.entry.gate_policy import (
+            is_fee_edge_gate_enabled,
+            fee_edge_soft_size_mult,
+            fee_edge_drop_floor,
+        )
+        fee_size_mult = 1.0
+        if not is_fee_edge_gate_enabled():
+            return None, fee_size_mult
+
+        fee_block, fee_reason, _fe_wr = self._evaluate_fee_edge_ev(signal)
+        if not fee_block:
+            return None, fee_size_mult
+
+        # invalid geometry — HARD
+        if _fe_wr is None:
+            if self._journal is not None:
+                try:
+                    self._journal.append_event(
+                        "fee_edge_blocked",
+                        {"symbol": signal.symbol, "reason": fee_reason, "tier": "hard_geometry"},
                     )
-        return None
+                except Exception:  # noqa: BLE001
+                    pass
+            return ExecutionReport(
+                status="blocked",
+                symbol=signal.symbol,
+                reason=f"fee_edge: {fee_reason}",
+                grade=grade_decision.grade,
+            ), fee_size_mult
+
+        # 구조적 쓰레기 — HARD
+        if float(_fe_wr) > fee_edge_drop_floor():
+            if self._journal is not None:
+                try:
+                    self._journal.append_event(
+                        "fee_edge_blocked",
+                        {"symbol": signal.symbol, "reason": fee_reason, "tier": "garbage"},
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            self._log_blocked_shadow_opportunity(
+                signal,
+                reason=fee_reason,
+                source="fee_edge_gate",
+                grade=grade_decision.grade,
+                tier_policy=tier_policy,
+                snapshot=snapshot,
+            )
+            return ExecutionReport(
+                status="blocked",
+                symbol=signal.symbol,
+                reason=f"fee_edge: {fee_reason}",
+                grade=grade_decision.grade,
+            ), fee_size_mult
+
+        # marginal (ceiling 초과 · drop 이하) — 사이즈만 줄이고 진입 (단일 경로)
+        fee_size_mult = fee_edge_soft_size_mult()
+        if self._journal is not None:
+            try:
+                self._journal.append_event(
+                    "fee_edge_size_soft",
+                    {
+                        "symbol": signal.symbol,
+                        "reason": fee_reason,
+                        "size_mult": fee_size_mult,
+                    },
+                )
+            except Exception:  # noqa: BLE001
+                pass
+        logger.info(
+            "[fee_edge] size-soft %s wr=%s size_mult=%.2f",
+            signal.symbol, _fe_wr, fee_size_mult,
+        )
+        return None, fee_size_mult
 
     def _apply_over_extension_gate(self, signal, snapshot, grade_decision, tier_policy, lves_size_mult):
         """over_extension(FOMO 끝자락) 게이트 stage (R7 추출, 2026-06-22 — extract-method).
@@ -2153,6 +2180,7 @@ class Executor:
     def _compute_size_mult(
         self, signal, context, snapshot,
         seq_size_mult: float, lves_size_mult: float,
+        fee_size_mult: float = 1.0,
     ) -> float:
         """단일 Kelly 사이즈 배수 (E6, 2026-07-12 — 11-factor 곱 폐기, 백서 04 §2-3③).
 
@@ -2239,7 +2267,7 @@ class Executor:
 
         reduce_min = min(
             1.0, damper_factor, vol_target_factor, style_regime_factor, trend_phase_factor,
-            float(lves_size_mult), float(seq_size_mult),
+            float(lves_size_mult), float(seq_size_mult), float(fee_size_mult or 1.0),
         )
 
         # W2-S5(레버 #2): ρ̂-shrinkage 다엔진 합의 배수(0.7~1.5 재클램프). frac 채널 보존(breadth).

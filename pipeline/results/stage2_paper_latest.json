@@ -1,0 +1,182 @@
+{
+  "gate": "Stage-2_D-WR",
+  "venue": "paper",
+  "trade_log_path": "/Users/ljm/CRYPTO_PROJECT/data/ledger/trade_log.json",
+  "raw_trade_rows": 899,
+  "n_closed": 256,
+  "min_n": 50,
+  "enough_for_ev_decision": true,
+  "overall": {
+    "n": 256,
+    "wr": 0.3867,
+    "avg_net_r": -0.216393,
+    "sum_net_r": -55.3966
+  },
+  "by_style": {
+    "day": {
+      "n": 17,
+      "wr": 0.5294,
+      "avg_net_r": -0.159771,
+      "sum_net_r": -2.7161
+    },
+    "scalp": {
+      "n": 120,
+      "wr": 0.35,
+      "avg_net_r": -0.286313,
+      "sum_net_r": -34.3575
+    },
+    "swing": {
+      "n": 119,
+      "wr": 0.4034,
+      "avg_net_r": -0.153975,
+      "sum_net_r": -18.323
+    }
+  },
+  "by_engine_top": {
+    "ZoneScenario": {
+      "n": 95,
+      "wr": 0.4,
+      "avg_net_r": -0.248218,
+      "sum_net_r": -23.5807
+    },
+    "Breakdown": {
+      "n": 22,
+      "wr": 0.5,
+      "avg_net_r": -0.204436,
+      "sum_net_r": -4.4976
+    },
+    "LongShortRatioExtreme": {
+      "n": 20,
+      "wr": 0.35,
+      "avg_net_r": -0.264,
+      "sum_net_r": -5.28
+    },
+    "FearGreedExtreme": {
+      "n": 20,
+      "wr": 0.4,
+      "avg_net_r": -0.332225,
+      "sum_net_r": -6.6445
+    },
+    "Day15m": {
+      "n": 16,
+      "wr": 0.4375,
+      "avg_net_r": -0.106912,
+      "sum_net_r": -1.7106
+    },
+    "AlBrooks2ndEntry": {
+      "n": 11,
+      "wr": 0.1818,
+      "avg_net_r": -0.2954,
+      "sum_net_r": -3.2494
+    },
+    "Scalp1mAlma": {
+      "n": 8,
+      "wr": 0.25,
+      "avg_net_r": 0.15985,
+      "sum_net_r": 1.2788
+    },
+    "DoubleTop": {
+      "n": 8,
+      "wr": 0.25,
+      "avg_net_r": -0.194112,
+      "sum_net_r": -1.5529
+    },
+    "TrendPullback": {
+      "n": 7,
+      "wr": 0.1429,
+      "avg_net_r": -0.515271,
+      "sum_net_r": -3.6069
+    },
+    "DonchianVolumeBreakout": {
+      "n": 6,
+      "wr": 0.5,
+      "avg_net_r": -0.162583,
+      "sum_net_r": -0.9755
+    },
+    "LongShortRatioFlatFunding": {
+      "n": 5,
+      "wr": 0.2,
+      "avg_net_r": -0.50564,
+      "sum_net_r": -2.5282
+    },
+    "HTFSwingFailure": {
+      "n": 5,
+      "wr": 0.2,
+      "avg_net_r": -0.4083,
+      "sum_net_r": -2.0415
+    },
+    "DoubleBottom": {
+      "n": 5,
+      "wr": 0.8,
+      "avg_net_r": 0.67372,
+      "sum_net_r": 3.3686
+    },
+    "Scalp1m": {
+      "n": 4,
+      "wr": 0.75,
+      "avg_net_r": -0.02585,
+      "sum_net_r": -0.1034
+    },
+    "SpotPerpCVD": {
+      "n": 3,
+      "wr": 0.3333,
+      "avg_net_r": 0.1034,
+      "sum_net_r": 0.3102
+    },
+    "Day5m": {
+      "n": 3,
+      "wr": 0.3333,
+      "avg_net_r": -0.0738,
+      "sum_net_r": -0.2214
+    },
+    "MaxPainPin": {
+      "n": 2,
+      "wr": 0.0,
+      "avg_net_r": -0.8995,
+      "sum_net_r": -1.799
+    },
+    "InverseHeadAndShoulders": {
+      "n": 2,
+      "wr": 0.0,
+      "avg_net_r": -0.36135,
+      "sum_net_r": -0.7227
+    },
+    "HeadAndShoulders": {
+      "n": 2,
+      "wr": 1.0,
+      "avg_net_r": 0.2933,
+      "sum_net_r": 0.5866
+    },
+    "LiquidityGap": {
+      "n": 2,
+      "wr": 0.0,
+      "avg_net_r": -0.75605,
+      "sum_net_r": -1.5121
+    }
+  },
+  "trend_cohort": {
+    "n": 79,
+    "wr": 0.3924,
+    "avg_net_r": -0.164915,
+    "sum_net_r": -13.0283
+  },
+  "revert_cohort": {
+    "n": 177,
+    "wr": 0.3842,
+    "avg_net_r": -0.239369,
+    "sum_net_r": -42.3683
+  },
+  "d_ev": {
+    "ready": true,
+    "overall_n_ok": true,
+    "trend_n": 79,
+    "trend_wr": 0.3924,
+    "trend_avg_net_r": -0.164915,
+    "prior_trend_current": 0.505,
+    "prior_revert_current": 0.55,
+    "literature_prior_trend": 0.4,
+    "recommendation": "consider_restore_prior_040",
+    "rationale": "추세 WR=0.392<0.40 · avg net-R=-0.165 — 문헌 prior 0.40 복귀(차단 재도입) 후보. 대표님 확인 후 env 적용"
+  },
+  "note": "net-R = r_multiple_net (position_reconstructor). D-EV env 변경은 본 스크립트가 하지 않음 — recommendation 만 제시."
+}

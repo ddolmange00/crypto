@@ -323,6 +323,8 @@ _PROFILE_EXEMPT: frozenset = frozenset({
     "CrowdFade",
     # IMP-377 A1-ext MaxPainPin (Deribit max-pain 핀 fade, default ON) — 측정프로필 有(게이팅 EXEMPT).
     "MaxPainPin",
+    # 2026-07-13 GEXReversal (Deribit 딜러 GEX 만기반전 fade) — 측정프로필 有(게이팅 EXEMPT).
+    "GEXReversal",
     # IMP-377 A2 SpotPerpCVD (spot-perp taker CVD 괴리 동적 z fade) — 측정프로필 有(게이팅 EXEMPT).
     "SpotPerpCVD",
     # Phase 5 차트패턴(2026-06-13, default-OFF) — setup-quality 는 패턴 geometry 자체(generic 추출기
@@ -368,6 +370,9 @@ _MEASUREMENT_PROFILES: Dict[str, EngineProfile] = {
     "MaxPainPin": EngineProfile(
         "MaxPainPin", "scalp", "both",
         {"pin_distance": 1.0, "expiry_proximity": 1.0, "oi_conviction": 1.0}),
+    "GEXReversal": EngineProfile(
+        "GEXReversal", "scalp", "both",
+        {"gex_expiry_proximity": 1.0, "atm_oi_concentration": 1.0, "displacement_extent": 1.0}),
     # MTFConfluenceSwing 3-key: htf_trend_separation 은 엔진이 EMA 부호만 쓰고 graded gap 미계산
     # → "이미 계산됨" 위반이라 제외(별도 IMP 면 evaluate 에 gap 계산 추가 후 4-key).
     "MTFConfluenceSwing": EngineProfile(
@@ -778,6 +783,10 @@ def _build_decision_context(
     # snapshot.btc_multitf_state 는 bot.py 가 스캔당 1회 주입(Phase 3-1). ⚠️ 측정 전용·소프트 — 어떤
     # 진입결정/방향게이트/사이징도 이 키를 안 읽음(observe, 하드게이트 금지 불변). enforce(BTC 정렬을
     # 가중치로)는 forward cohort n≥30 + /codex-quant 후. rollback=CRYPTO_BTC_ALIGN_OBSERVE_ENABLED=0.
+    #
+    # BTC 본체(2026-07-14): conf/per_tf 는 여전히 기록(앵커 상태 관측)하되, btc_thesis_aligned 는
+    # *알트 vs BTC* 계약이므로 BTC 심볼에는 None. (예전: long+약세 conf → False → 대시보드
+    # 'BTC 정렬 ✗' 자기참조 오해. 카운터-멀티TF 여부는 conf 부호·side 로 따로 읽으면 됨.)
     if side and os.getenv("CRYPTO_BTC_ALIGN_OBSERVE_ENABLED", "1").strip().lower() not in (
         "0", "false", "no", "off", ""
     ):
@@ -788,8 +797,13 @@ def _build_decision_context(
                 _sl = str(side).lower()
                 ctx["btc_trend_confidence"] = _conf
                 ctx["btc_htf_align_score"] = getattr(_bs, "htf_align_score", None)
+                _sym_u = str(getattr(snapshot, "symbol", None) or symbol or "").strip().upper()
+                _is_btc = _sym_u in ("BTCUSDT", "BTCUSD", "BTC")
                 # 진입 side 가 BTC 추세 방향과 정렬했나(soft). conf==0(혼조/미상) → None(강제 분류 안 함).
-                if _conf > 0:
+                # BTC 본체 → 베타 정렬 N/A (None). 알트만 long↔conf>0 / short↔conf<0.
+                if _is_btc:
+                    ctx["btc_thesis_aligned"] = None
+                elif _conf > 0:
                     ctx["btc_thesis_aligned"] = (_sl == "long")
                 elif _conf < 0:
                     ctx["btc_thesis_aligned"] = (_sl == "short")
@@ -1094,20 +1108,40 @@ def _build_decision_context(
             from trade.strategy.scenario.zone_scenario import build_zone_scenario
             # B3b(S2): 실 trade_style 전달 — scalp 기본 시 DAY/SWING 진입의 zs_* observe 가 scalp TF
             # 좌표로 오염되던 것 교정. 미상 시 enqueue 경로(:1088)와 동일 'scalp' 폴백.
-            _zs = build_zone_scenario(snapshot, side, engine, trade_style=trade_style or "scalp")
+            # C-ZS1(2026-07-14): block_reason 전달 — 실패 시 침묵 키부재 → 사유 측정(성공률 진단).
+            _zs_blk: list = []
+            _zs = build_zone_scenario(
+                snapshot, side, engine, trade_style=trade_style or "scalp",
+                block_reason=_zs_blk,
+            )
             if _zs is not None:
+                ctx["zs_ok"] = True
                 ctx["zs_enter1"] = _zs.enter1
                 ctx["zs_enter2"] = _zs.enter2
                 ctx["zs_structural_sl"] = _zs.structural_sl
                 ctx["zs_tp"] = _zs.tp
+                ctx["zs_tp2"] = getattr(_zs, "tp2", None)
                 ctx["zs_room_fav_r"] = _zs.room_fav_r
                 ctx["zs_room_sufficient"] = _zs.room_sufficient
+                # 도면 메타(대시보드 시나리오 브리핑: 1·2차·leg·family)
+                ctx["zs_leg_policy"] = getattr(_zs, "leg_policy", None) or None
+                ctx["zs_entry_mode"] = getattr(_zs, "entry_mode", None) or None
+                ctx["zs_scenario_type"] = getattr(_zs, "scenario_type", None) or None
+                ctx["zs_observe_family"] = getattr(_zs, "observe_family", None) or None
+                ctx["zs_exit_archetype"] = getattr(_zs, "exit_archetype", None) or None
+                ctx["zs_target_lo"] = getattr(_zs, "target_lo", None)
+                ctx["zs_target_hi"] = getattr(_zs, "target_hi", None)
                 _risk = abs(_zs.enter1 - _zs.structural_sl)
                 if entry_price and _risk > 0:
                     _past = ((entry_price - _zs.enter1)
                              if str(side).lower() == "long"
                              else (_zs.enter1 - entry_price))
                     ctx["zs_born_past_enter1_r"] = round(_past / _risk, 3)
+            else:
+                ctx["zs_ok"] = False
+                ctx["zs_block_reason"] = (
+                    str(_zs_blk[-1]) if _zs_blk else "unknown"
+                )
         except Exception:  # noqa: BLE001 — observe, 진입 결정 무관
             pass
 
@@ -1464,11 +1498,14 @@ def build_entry_decision(
             # fail-soft(enqueue 비차단)이되 무로그 침묵 금지(safety 검수 F5) — 전략층이 조용히
             # 비활성화되면 전 신호가 미태깅으로 흐른다. fire-time 재판정이 보정하나 가시화 필요.
             logger.warning("[strategy-layer] 소속 태깅 실패(미태깅 진행): %s", _st_exc)
+        # B1: 조용한 or "scalp" 제거 — style 은 signal·strategy_id 로 maybe_enqueue 가 resolve.
+        # 미상 시 enqueue block(style_unknown), 도면이 스캘프로 강등되지 않음.
         maybe_enqueue_scenario(
             snapshot, chosen_side, chosen_engine,
             decision_id=decision_id,
-            trade_style=str(getattr(chosen_signal, "trade_style", "") or "scalp"),
+            trade_style=getattr(chosen_signal, "trade_style", None) or "",
             carry=_carry,
+            signal=chosen_signal,   # ENTRY_ARCHITECTURE_REDESIGN 1c: own-level 경로용(flag OFF=funnel 무영향)
         )
     except Exception as _sc_exc:  # noqa: BLE001 — scenario observe 실패는 진입 결정 무영향(fail-soft)
         # R-3: 무음 삼킴 제거 — maybe_enqueue_scenario 는 진입의 유일 큐잉 경로라 조용히 실패하면

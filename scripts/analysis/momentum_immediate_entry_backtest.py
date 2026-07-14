@@ -60,6 +60,13 @@ from trade.infra.backtest.data_loader import load_candles  # noqa: E402  mainnet
 from trade.observe.analysis.entry_quality import resolve_taker_fee_rate  # noqa: E402  fee SSOT
 from trade.observe.analysis.technical import wilder_atr  # noqa: E402
 
+# 우리가 구축한 관리(struct_trail) 재사용 — 엔진을 native SL/TP 아니라 *우리 관리* 후 성적으로 평가.
+_MR_DIR = str(Path(__file__).resolve().parent)
+if _MR_DIR not in sys.path:
+    sys.path.insert(0, _MR_DIR)
+import manage_replay as _MR  # noqa: E402
+_MGMT_CFG = {"partial": 0.25, "struct_buf": 0.75, "swing_frac": 3, "struct_scale": 3.0}
+
 # momentum-impulse 엔진 후보(실코드 발화 조건 확정 = 돌파/모멘텀 트리거). journal chosen_engine 논리명.
 # ⚠️ MomentumBurst 는 라이브 chosen_engine 0건(argmax 미선택) — 후보 유지하되 표본 없음.
 MOMENTUM_ENGINES = frozenset({
@@ -290,12 +297,29 @@ def simulate(signals: List[dict], candles: Dict[str, dict], *,
                 fee_r2 = 2.0 * fee_rate * pull_target / new_risk
                 r_retest = r_gross2 - fee_r2
 
+        # ── NEW-MGMT: 즉시진입 + 우리가 구축한 관리(struct_trail) 후 성적 (대표님 2026-07-13:
+        #    엔진은 native SL/TP(옛 관리)가 아니라 *우리 관리* 후 성적으로 판정) ──
+        r_mgmt = r_new
+        try:
+            _closes = cd.get("close") or cd.get("cl")
+            _bars = [_MR.Bar(float(cd["hi"][i]), float(cd["lo"][i]),
+                             float(_closes[i]) if _closes else (cd["hi"][i] + cd["lo"][i]) / 2.0)
+                     for i in range(j, end_idx + 1)]
+            if len(_bars) >= 10:
+                _pos = _MR.ReplayPos(symbol=s["symbol"], is_long=(side == "long"), avg_entry=entry,
+                                     risk=risk, init_sl=sl, tp1=tp, tp2=None, open_ms=0, close_ms=0,
+                                     actual_net_r=None, signal=s["engine"], style=s["trade_style"])
+                _atr_r = _MR._atr_r_estimate(_bars, risk)
+                r_mgmt = _MR.policy_structure_trail(_pos, _bars, atr_r=_atr_r, cfg=_MGMT_CFG) - fee_r
+        except Exception:  # noqa: BLE001 — 관리 arm 실패는 native 폴백
+            r_mgmt = r_new
+
         ext = _extension(cd, j, side, entry, swing_lookback)
         rows.append({
             "engine": s["engine"], "side": side, "style": s["trade_style"],
             "r_new": r_new, "r_new_opt": r_new_opt, "oc_new": oc, "amb": amb,
             "reached": reached, "runaway": runaway, "r_retest": r_retest,
-            "ext": ext, "fee_r": fee_r,
+            "r_mgmt": r_mgmt, "ext": ext, "fee_r": fee_r,
         })
 
     return {
@@ -394,6 +418,7 @@ def aggregate(sim: dict) -> dict:
             "ev_new": _mean([r["r_new"] for r in ers]),
             "reach_rate": round(sum(1 for r in ers if r["reached"]) / len(ers), 3),
             "ev_retest": _mean([r["r_retest"] if r["reached"] else 0.0 for r in ers]),
+            "ev_mgmt": _mean([r.get("r_mgmt", r["r_new"]) for r in ers]),   # 즉시진입+우리 관리
         }
 
     # 판정
@@ -526,9 +551,13 @@ def main(argv=None):
               f"skipped={c['skipped_by_cap']} EV_after_cap={c['ev_new_after_cap']}R")
     print(f"  best E_cap: {res['best_ecap']}")
     print(f"  E_cap 컷 근거 실재(top-bin −R 급락)? {res['ecap_basis_real']}")
-    print("[엔진별]")
+    # 대표님 2026-07-13: 엔진은 native SL/TP(옛 관리) 아니라 *우리 관리(struct_trail)* 후 성적으로 판정
+    _mgmt_all = [r.get("r_mgmt", r["r_new"]) for r in sim["rows"]]
+    print(f"\n[⭐즉시진입 + 우리 관리(struct_trail)] EV/signal={_mean(_mgmt_all)}R  "
+          f"(native SL/TP arm 대비 = 엔진 진짜 성적)")
+    print("[엔진별] (EV_mgmt = 즉시진입+우리 관리 = 진짜 판정 기준)")
     for eng, d in res["by_engine"].items():
-        print(f"    {eng}: n={d['n']} EV_new={d['ev_new']}R reach={d['reach_rate']} EV_retest={d['ev_retest']}R")
+        print(f"    {eng}: n={d['n']} EV_mgmt={d.get('ev_mgmt')}R  |  EV_new(native)={d['ev_new']}R EV_retest={d['ev_retest']}R")
     print(f"\n>>> VERDICT: {res['verdict']}")
     return 0
 

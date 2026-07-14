@@ -82,10 +82,17 @@ def would_manage_route(
     is_long = position.side == PositionSide.LONG
     side_lc = "long" if is_long else "short"
     scn = str(getattr(position, "scenario_type", "") or "")
-    arch = classify_archetype(scn)
+    # A-E1: 스탬프된 exit_archetype 우선(재유도 금지) — 없으면 scenario_type 분류
+    from trade.manage.scenario_inherit import resolve_exit_archetype
+    arch = resolve_exit_archetype(position)
     proxy_eng = _ARCH_PROXY_ENGINE.get(arch, "FundingContrarian")
     style = getattr(position, "trade_style", None)
     gen_eng = str(getattr(position, "signal_engine", "") or "")
+    # A-E1 manage 힌트 (이름만 — 수치 prior 는 여전히 archetype proxy; 힌트는 cohort/대시보드 소비)
+    _mtp = str(getattr(position, "manage_tp_profile", "") or "")
+    _mtr = str(getattr(position, "manage_trail_profile", "") or "")
+    _leg = str(getattr(position, "leg_policy", "") or "")
+    _emode = str(getattr(position, "entry_mode", "") or "")
 
     # --- trail mult (archetype proxy vs generic signal_engine) — 동일 resolve_chandelier_mult 체인 ---
     _atr_mult_default = get_atr_mult()
@@ -136,6 +143,14 @@ def would_manage_route(
         "would_time_extended": would_time_ext, "gen_time_extended": gen_time_ext,
         "native_max_hold": native_max_hold, "freeze": bool(freeze),
         "cvd_div": cvd_div, "cvd_z": cvd_z, "cvd_opposes_position": cvd_opposes,
+        # A-E1: 시나리오/전략 manage 상속 힌트 (record-only surface)
+        "exit_archetype": arch,
+        "leg_policy": _leg or None,
+        "entry_mode": _emode or None,
+        "manage_tp_profile": _mtp or None,
+        "manage_trail_profile": _mtr or None,
+        "structural_invalidation": getattr(position, "structural_invalidation", None),
+        "confirm_mode": str(getattr(position, "confirm_mode", "") or "") or None,
     }
 
 

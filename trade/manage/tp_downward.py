@@ -62,6 +62,7 @@ def evaluate_tp_downward(
     take_profit_2: Optional[float],
     stop_loss: Optional[float] = None,
     runner: Optional[bool] = None,
+    conviction: Optional[float] = None,
 ) -> TPDownDecision:
     """EXHAUSTION 시 TP1/TP2 하향(조기익절) 제안. RUNNER/미입증/현재가안쪽 → no-op.
 
@@ -89,7 +90,14 @@ def evaluate_tp_downward(
     # ⚠️ 이 지점은 fav≥lock_min_r(≥1.0>proof 0.5)라 classify_state 의 proof 조건은 이미 충족(동치).
     peak = max_favorable_r if max_favorable_r is not None else fav
     giveback = max(0.0, float(peak) - float(fav))
-    if runner is None:
+    # §8 결정16(2026-07-14): 다인자 conviction 우선(조야한 trend_aligned/runner 상위 — 모멘텀·구조 연속).
+    #   conviction≥θ = 추세 살아있음 → runner → TP 하향 금지(러너 더 먹기). winner-timing(time-stop) 동형.
+    #   proof 안전게이트(fav≥lock_min_r, 위 :83)는 이미 통과. SL 안 넓힘(하향은 TP 만 조정). None → runner 폴백.
+    _conv = conviction
+    if _conv is not None and isinstance(_conv, (int, float)) and math.isfinite(_conv):
+        from trade.manage.manage_conviction import manage_tp_downward_conviction_theta
+        runner = float(_conv) >= manage_tp_downward_conviction_theta()
+    elif runner is None:
         from trade.manage.lifecycle_state import manage_giveback_cap
         runner = (trend_aligned is True) and (giveback <= manage_giveback_cap())
     if runner:

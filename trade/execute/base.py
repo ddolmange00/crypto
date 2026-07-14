@@ -135,6 +135,14 @@ class OrderRequest:
     exit_target_density: int = 0                       # = ZoneScenario.density (B2 target zone 다양성)
     scenario_basis: str = ""                           # 출처 태그 e.g. "zone_scenario:<engine>"
     scenario_type: str = ""                            # = ZoneScenario.scenario_type (출구 라우팅/cohort 귀속 라벨, record-only)
+    # A-E1: 도면·전략 manage 힌트 상속 (broker→Position 복사, 관리층 소비)
+    exit_archetype: str = ""
+    observe_family: str = ""
+    leg_policy: str = ""
+    entry_mode: str = ""
+    manage_tp_profile: str = ""
+    manage_trail_profile: str = ""
+    confirm_mode: str = ""
     # S4 (전략층, STRATEGY_LAYER_DESIGN §5.6-8): 발화 소유 태그 — broker 가 Position 으로 복사.
     # signal_engine carry 선례와 동일 패턴. S5 rollup by_strategy 귀속 + 전략 max_concurrent 집계 토대.
     strategy_id: str = ""                              # 소유 전략 (예: "A_pullback_swing", ""=미태깅)
@@ -240,6 +248,14 @@ class Position:
     exit_target_density: int = 0                       # = ZoneScenario.density
     scenario_basis: str = ""                           # 출처 태그 e.g. "zone_scenario:<engine>"
     scenario_type: str = ""                            # = ZoneScenario.scenario_type (출구 라우팅/cohort 귀속 라벨, record-only)
+    # A-E1: 관리 상속 메타 (OrderRequest 복사 · 첫 진입만 · add-on clobber 금지)
+    exit_archetype: str = ""
+    observe_family: str = ""
+    leg_policy: str = ""
+    entry_mode: str = ""
+    manage_tp_profile: str = ""
+    manage_trail_profile: str = ""
+    confirm_mode: str = ""
     # S4 (전략층): 발화 소유 태그 — OrderRequest 에서 복사(첫 진입만, add-on/leg2 는 leg1 태그 보존).
     # S5 rollup by_strategy 귀속 + 전략 max_concurrent 집계용. 구버전 디스크 복원 = ""(미태깅, 하위호환).
     strategy_id: str = ""

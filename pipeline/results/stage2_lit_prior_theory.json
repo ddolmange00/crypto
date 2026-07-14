@@ -1,0 +1,214 @@
+{
+  "gate": "Stage-2_literature_theory_prior_only",
+  "date": "2026-07-14",
+  "principle": "paper cohort 불신 → 페이퍼 raw WR 미사용. 문헌 base-rate + 레짐 조건 부호만 이론 표로 고정.",
+  "setup_base_rates": {
+    "trend": {
+      "prior": 0.4,
+      "band": [0.3, 0.45],
+      "sources": [
+        "practitioner multi-source consensus: trend/breakout WR typically 30–45%",
+        "Axiory (2026): trend following low/moderate WR below 40%",
+        "breakouts.trade 23y breakout sample: WR 35.7% (n=51k) — illustrative large-n breakout, not crypto",
+        "SSRN abstracts re: trend programs hit ratio ~40–44% class (secondary)",
+        "project whitepaper/win_prior: PRIOR_TREND 0.40 = conservative mid of 30–45 band"
+      ],
+      "verdict": "CONFIRMED_range (multi-source band); point 0.40 = conservative center"
+    },
+    "revert": {
+      "prior": 0.55,
+      "band": [0.55, 0.7],
+      "sources": [
+        "practitioner multi-source: mean reversion high WR often 55–80% (some blogs 70–90% with tight targets)",
+        "Axiory: high win rate, small wins, rare large losses",
+        "fxroboteasy: with regime filter ~70%+; without filter ~55% baseline cited",
+        "project whitepaper: PRIOR_REVERT 0.55 = conservative floor of high-WR band"
+      ],
+      "verdict": "CONFIRMED_range; point 0.55 = conservative floor (not mid) — Stage-1 safety bias"
+    }
+  },
+  "regime_conditioning": {
+    "method": "qualitative literature → signed deltas on setup base; NO published WR table for {up/down}×{trend/chop}×setup exists as universal constant",
+    "direction_symmetry": "futures TSMOM literature treats long/short trends similarly; up vs down cell share same prior (side alignment is separate gate, not in this prior table)",
+    "rules": [
+      "trend systems: favorable in trend regimes, adverse in chop/range (whipsaw)",
+      "mean reversion: favorable in chop/range, adverse in strong trends (continuation kills fade)",
+      "ADX literature prior: trend ≥25 / range ≤20 — aligns with regime_cell trend vs chop axis"
+    ],
+    "sources": [
+      "regime mismatch / ADX filter practitioner consensus (Oyamori, FX Strategy Analyzer, fxroboteasy)",
+      "Axiory: MR worst in strong trends & breakouts; best in ranging",
+      "retired.today stylized: MR fails in strong trend; TF fails in range",
+      "project regime_cell: {up,down}_{trend,chop} = 1h EMA direction × ADX structure"
+    ],
+    "verdict": "CONFIRMED_direction (sign of regime effect); UNCONFIRMED_magnitude (delta sizes are judgment within setup bands)"
+  },
+  "shrinkage_k": {
+    "method_literature": "Bühlmann k = EPV/VHM (Loss Data Analytics Ch.9; Bühlmann 1967)",
+    "numeric_150_70": "NOT found as external trading-WR standard — project-internal judgment (flow_V2/04_entry research A-4)",
+    "theory_stage_posture": "data untrusted → pure prior (k→∞ equivalent) or keep k very large until trusted cohort; do not fit k on paper ledger"
+  },
+  "deltas_judgment": {
+    "note": "deltas keep results inside setup literature bands; magnitude is design prior not published constant",
+    "trend_in_trend_regime": 0.05,
+    "trend_in_chop_regime": -0.08,
+    "revert_in_chop_regime": 0.07,
+    "revert_in_trend_regime": -0.1,
+    "clamp": [0.25, 0.7]
+  },
+  "theory_prior_table": [
+    {
+      "setup": "trend",
+      "regime": "up_trend",
+      "prior": 0.45,
+      "formula": "0.40 + 0.05",
+      "rationale": "TF favorable regime → upper edge of 30–45 band"
+    },
+    {
+      "setup": "trend",
+      "regime": "down_trend",
+      "prior": 0.45,
+      "formula": "0.40 + 0.05",
+      "rationale": "same as up_trend (futures direction symmetry)"
+    },
+    {
+      "setup": "trend",
+      "regime": "up_chop",
+      "prior": 0.32,
+      "formula": "0.40 - 0.08",
+      "rationale": "TF kill zone (range whipsaw) → lower edge of band"
+    },
+    {
+      "setup": "trend",
+      "regime": "down_chop",
+      "prior": 0.32,
+      "formula": "0.40 - 0.08",
+      "rationale": "same as up_chop"
+    },
+    {
+      "setup": "revert",
+      "regime": "up_chop",
+      "prior": 0.62,
+      "formula": "0.55 + 0.07",
+      "rationale": "MR favorable range → mid of 55–70 band (not 70–90 blog peak)"
+    },
+    {
+      "setup": "revert",
+      "regime": "down_chop",
+      "prior": 0.62,
+      "formula": "0.55 + 0.07",
+      "rationale": "same as up_chop"
+    },
+    {
+      "setup": "revert",
+      "regime": "up_trend",
+      "prior": 0.45,
+      "formula": "0.55 - 0.10",
+      "rationale": "MR adverse in strong trend; pull toward low-RR BE zone"
+    },
+    {
+      "setup": "revert",
+      "regime": "down_trend",
+      "prior": 0.45,
+      "formula": "0.55 - 0.10",
+      "rationale": "same as up_trend"
+    }
+  ],
+  "zip_vs_static": [
+    {
+      "cell": "up_trend|trend",
+      "theory": 0.45,
+      "static_ungate": 0.505,
+      "static_lit": 0.4,
+      "delta_vs_ungate": -0.055,
+      "delta_vs_lit": 0.05
+    },
+    {
+      "cell": "down_trend|trend",
+      "theory": 0.45,
+      "static_ungate": 0.505,
+      "static_lit": 0.4,
+      "delta_vs_ungate": -0.055,
+      "delta_vs_lit": 0.05
+    },
+    {
+      "cell": "up_chop|trend",
+      "theory": 0.32,
+      "static_ungate": 0.505,
+      "static_lit": 0.4,
+      "delta_vs_ungate": -0.185,
+      "delta_vs_lit": -0.08
+    },
+    {
+      "cell": "down_chop|trend",
+      "theory": 0.32,
+      "static_ungate": 0.505,
+      "static_lit": 0.4,
+      "delta_vs_ungate": -0.185,
+      "delta_vs_lit": -0.08
+    },
+    {
+      "cell": "up_chop|revert",
+      "theory": 0.62,
+      "static_ungate": 0.55,
+      "static_lit": 0.55,
+      "delta_vs_ungate": 0.07,
+      "delta_vs_lit": 0.07
+    },
+    {
+      "cell": "down_chop|revert",
+      "theory": 0.62,
+      "static_ungate": 0.55,
+      "static_lit": 0.55,
+      "delta_vs_ungate": 0.07,
+      "delta_vs_lit": 0.07
+    },
+    {
+      "cell": "up_trend|revert",
+      "theory": 0.45,
+      "static_ungate": 0.55,
+      "static_lit": 0.55,
+      "delta_vs_ungate": -0.1,
+      "delta_vs_lit": -0.1
+    },
+    {
+      "cell": "down_trend|revert",
+      "theory": 0.45,
+      "static_ungate": 0.55,
+      "static_lit": 0.55,
+      "delta_vs_ungate": -0.1,
+      "delta_vs_lit": -0.1
+    }
+  ],
+  "ev_gate_sketch_pure_prior": {
+    "note": "is_negative_ev when p < 1/(1+RR); pure theory prior, no raw shrink",
+    "breakeven_wr": {"RR_1.0": 0.5, "RR_1.5": 0.4, "RR_2.0": 0.333},
+    "cells_blocked_at_rr": {
+      "1.0": [
+        "all theory cells ≤0.45 except chop|revert 0.62 — almost all BLOCK at RR1.0"
+      ],
+      "1.5": [
+        "up_chop|trend 0.32 BLOCK",
+        "down_chop|trend 0.32 BLOCK",
+        "up_trend|trend 0.45 PASS",
+        "down_trend|trend 0.45 PASS",
+        "up_trend|revert 0.45 PASS",
+        "down_trend|revert 0.45 PASS",
+        "chop|revert 0.62 PASS"
+      ],
+      "2.0": ["only chop|trend 0.32 is near/at BLOCK edge; 0.32 < 0.333 → BLOCK; all others PASS"]
+    }
+  },
+  "honest_limits": [
+    "regime delta magnitudes are judgment within literature bands — not a published 8-cell table",
+    "sources mix CTA/forex/equity breakout blogs + actuarial method papers; crypto perp funding/24-7 not priced into WR prior",
+    "side×regime alignment (long in up_trend vs short in up_trend) not in this table — needs separate soft factor if wired",
+    "k=150/70 remains non-literature numeric; theory stage should prefer pure prior or EPV/VHM only on trusted data",
+    "env/code NOT applied — draft only"
+  ],
+  "recommendation": {
+    "stage1_theory": "use theory_prior_table as design SSOT for optional regime×setup prior (default OFF or shadow until approved)",
+    "vs_global_restore_040": "global PRIOR_TREND=0.40 ignores chop vs trend kill-zones; theory table is stricter on chop|trend and on trend|revert",
+    "vs_paper_shrunk": "previous empirical zip discarded for decision use while ledger trust low"
+  }
+}

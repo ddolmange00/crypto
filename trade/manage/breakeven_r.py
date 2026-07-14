@@ -236,8 +236,18 @@ def compute_r_multiple(position: Position, mark: float) -> Optional[float]:
     return execution_r(position, mark)
 
 
-def should_move_to_breakeven(position: Position, mark: float) -> bool:
-    """Pure predicate — no state mutation, no env reads beyond toggle."""
+def should_move_to_breakeven(
+    position: Position,
+    mark: float,
+    *,
+    conviction: Optional[float] = None,
+) -> bool:
+    """Pure predicate — no state mutation.
+
+    B-BE (2026-07-14): optional ``conviction`` — 추세 살아있으면(delta≥θ) 정적 R 트리거 +
+    ``extra_r`` 를 더 요구해 premature BE 이동을 늦춘다(winner-timing BE-defer, replay +0.096R).
+    conviction None = 기존 정적 경로 byte-identical. SL 후퇴 없음(보호 이동만).
+    """
     if not is_enabled():
         return False
     target = compute_breakeven_stop(position)
@@ -275,10 +285,28 @@ def should_move_to_breakeven(position: Position, mark: float) -> bool:
             _trigger = _profiled
     except Exception:  # noqa: BLE001 — 프로파일 실패는 env default(보수)
         pass
+    # B-BE: conviction alive → 추가 R 요구(defer premature BE)
+    if conviction is not None:
+        try:
+            import math
+            if math.isfinite(float(conviction)):
+                from trade.manage.manage_conviction import (
+                    manage_be_defer_extra_r,
+                    manage_be_defer_theta,
+                )
+                if float(conviction) >= manage_be_defer_theta():
+                    _trigger = float(_trigger) + manage_be_defer_extra_r()
+        except Exception:  # noqa: BLE001 — conviction 경로 실패=정적 트리거
+            pass
     return r >= _trigger
 
 
-def apply_breakeven_r(position: Position, mark: float) -> bool:
+def apply_breakeven_r(
+    position: Position,
+    mark: float,
+    *,
+    conviction: Optional[float] = None,
+) -> bool:
     """If trigger conditions hold, move SL to entry (± fee-aware offset).
 
     Legacy behaviour (IMP-061 default OFF mode): SL moves to exact
@@ -290,9 +318,11 @@ def apply_breakeven_r(position: Position, mark: float) -> bool:
     where ``offset = compute_be_offset(position)`` covers round-trip fee +
     fraction of initial risk.
 
+    B-BE: optional ``conviction`` forwarded to :func:`should_move_to_breakeven`.
+
     Returns True when SL was moved, False otherwise.
     """
-    if not should_move_to_breakeven(position, mark):
+    if not should_move_to_breakeven(position, mark, conviction=conviction):
         return False
     new_sl = ratchet_breakeven_stop(position)
     if new_sl is None:

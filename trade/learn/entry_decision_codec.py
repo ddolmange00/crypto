@@ -76,6 +76,11 @@ _CONTEXT_KEYS: tuple = (
     'zstr_res_q_base', 'zstr_res_s_conf', 'zstr_res_strength', 'zstr_sup_approach_mod',
     'zstr_sup_coverage', 'zstr_sup_family_confluence', 'zstr_sup_floor_ok', 'zstr_sup_mtf_mult',
     'zstr_sup_q_base', 'zstr_sup_s_conf', 'zstr_sup_strength',
+    # ── APPEND 2026-07-14: 시나리오 도면 브리핑(1차/2차·leg·TP2·family) 대시보드/학습 노출 ──
+    'zs_entry_mode', 'zs_exit_archetype', 'zs_leg_policy', 'zs_observe_family',
+    'zs_scenario_type', 'zs_target_hi', 'zs_target_lo', 'zs_tp2',
+    # ── APPEND 2026-07-14 C-ZS1: zone_scenario observe 실패 사유·성공 플래그(측정 전용) ──
+    'zs_block_reason', 'zs_ok',
 )
 
 _B36 = "0123456789abcdefghijklmnopqrstuvwxyz"

@@ -1182,13 +1182,25 @@ class BacktestSimulator:
         zone-cooldown(terminal-ABORT 후 동일 zone 재적재 쿨다운)·suppress/replace 병합은 미미러 —
         abort 직후 다음 신호 봉에 같은 zone 이 즉시 재적재될 수 있다(Slice-2c 검토)."""
         _engine_name = str(getattr(signal, "engine_name", "") or "")
+        # B1: 조용한 scalp 폴백 금지 — 라이브 maybe_enqueue resolve_scenario_trade_style fail-closed 정합
+        try:
+            from trade.strategy.scenario.policy import resolve_scenario_trade_style
+            _ts = resolve_scenario_trade_style(
+                trade_style=getattr(signal, "trade_style", None),
+                signal=signal,
+                strategy_id=getattr(signal, "strategy_id", None),
+            )
+        except Exception:  # noqa: BLE001
+            _ts = None
+        if _ts is None:
+            return  # style_unknown — 큐 미적재 (가짜 scalp 진입 금지)
         try:
             scn = build_zone_scenario(
                 snapshot,
                 str(getattr(signal, "side", "") or "").lower(),
                 _engine_name,
                 decision_id=str(getattr(signal, "decision_id", "") or ""),
-                trade_style=str(getattr(signal, "trade_style", "") or "scalp"),
+                trade_style=_ts,
                 p_win=setup_win_prior(_engine_name),
             )
         except Exception as exc:  # noqa: BLE001 — planner 실패는 백테 중단 금지(라이브 maybe_enqueue parity)
@@ -1226,7 +1238,20 @@ class BacktestSimulator:
         fire_signal_none / ev / alt / grade / guard(style 미상) / size / risk(get_last_scenario_stats 불변식)."""
         fire_signal = build_scenario_signal(rec, "leg1", enter1)
         if fire_signal is None:
-            self.last_scenario_fire_signal_none += 1
+            # B1: style_unknown 은 build_scenario_signal 이 None 반환(조용 scalp 금지).
+            # funnel 버킷 분리 — style 미상 = fire_guard_skip · 좌표/min-SL = fire_signal_none.
+            try:
+                from trade.strategy.scenario.policy import resolve_scenario_trade_style
+                _sty = resolve_scenario_trade_style(
+                    trade_style=rec.get("trade_style"),
+                    strategy_id=rec.get("strategy_id"),
+                )
+            except Exception:  # noqa: BLE001
+                _sty = None
+            if _sty is None:
+                self.last_scenario_fire_guard_skip += 1
+            else:
+                self.last_scenario_fire_signal_none += 1
             return None
         # EV 게이트(Slice-1 SSOT). prior 는 원엔진(source_engine)으로 setup 유형 반영 — fire_signal.
         # engine_name='ZoneScenario' 는 revert prior 로 고정돼 추세형 setup 을 완화하므로 source_engine 사용.
@@ -1238,8 +1263,9 @@ class BacktestSimulator:
         _rr = compute_rr(
             fire_signal.entry_price, fire_signal.stop_loss, fire_signal.take_profit_1, fire_signal.side
         )
-        # E3 후속(quant REFUTE S2): live 3점(enqueue/D2/seq)과 동일 cost_r 주입 — live↔백테 EV
-        # 이원화 봉합(백테가 live 보다 낙관이면 이후 파라미터 판정 오염). funding 미주입 = live parity.
+        # E3 후속(quant REFUTE S2): live 3점(enqueue/D2/seq)과 동일 cost_r 주입. funding 미주입 = live parity.
+        # ⚠️ graded(2026-07-15, Kelly-governed): live 게이트는 deep-floor 만 하드차단·얕은 −EV 는 Kelly 가
+        # 0 사이징으로 미개방. 백테는 is_negative_ev(EV<0)로 자르되 Kelly 사이징이 동일 배제 → 순 진입 동치.
         _cost = cost_r_from_geometry(
             fire_signal.entry_price, fire_signal.stop_loss, None, fire_signal.side
         )
@@ -1271,10 +1297,12 @@ class BacktestSimulator:
                     reason=gate_result.block_reason, timestamp=entry_time,
                 )
                 return None
+        # B1: fire_signal.trade_style 은 build_scenario_signal 이 이미 resolve 한 값(빈/weird 이면
+        # 위에서 guard_skip). 조용한 "scalp" 폴백 금지.
         grade_decision = classify_grade(
             fire_signal.analysis_score,
             symbol=config.symbol,
-            style=fire_signal.trade_style or "scalp",
+            style=str(getattr(fire_signal, "trade_style", "") or ""),
             regime=bar_regime,
         )
         # grade 관문(lead 승인 2026-07-07 — 라이브 executor fire 경로 parity, 직진입 allow_entry
@@ -1799,10 +1827,14 @@ class BacktestSimulator:
                 self._scenario_maybe_enqueue(_scenario_queue, snapshot, best_signal, candle.timestamp)
                 continue
 
-            # ---- P4 Slice-1: EV 게이트 (라이브 진입 EV 하드플로어 SSOT is_negative_ev 재사용) ----
+            # ---- P4 Slice-1: EV 게이트 (구조적 −EV 진입 제외) ----
             # RR<breakeven(구조적 −EV) 진입 제외 = 백테 낙관 편향 축소(진입 감소 방향만). rr 은 라이브와
             # 동일 compute_rr(계획 진입가 기준), p_win 은 setup_win_prior(추세/회귀 CRYPTO_EV_PRIOR_*,
             # engine_health 디스크 미read → 백테 재현성 보존 + "prior 검증=라이브 cohort" 계약 준수).
+            # ⚠️ graded 전환(2026-07-15, Kelly-governed): 라이브 EV *게이트*는 이제 deep-floor(is_deep_negative_ev)
+            # 만 하드차단하고 얕은 −EV 는 Kelly(f=EV/rr → −EV 를 0 사이징)가 미개방시킨다. 백테는 여기서
+            # is_negative_ev(EV<0 전량)로 자르되, 백테 사이징도 Kelly(_size_pct=max(kelly,0))라 얕은 −EV 를
+            # 어차피 0 사이즈로 배제 → **순 진입 population 은 라이브와 동치**(게이트 vs Kelly, 위치만 다름).
             _ev_rr = compute_rr(
                 best_signal.entry_price,
                 best_signal.stop_loss,

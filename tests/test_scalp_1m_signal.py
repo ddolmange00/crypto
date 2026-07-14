@@ -13,6 +13,12 @@ from trade.strategy.engines.multi_tf.scalp_1m_signal import Scalp1mSignalEngine
 _NOW = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
 
 
+@pytest.fixture(autouse=True)
+def _enable_scalp1m(monkeypatch):
+    # 엔진 폐기(default OFF, 2026-07-13 게이트 진단 −2.19R). 로직 단위테스트는 명시 enable 로 검증.
+    monkeypatch.setenv("CRYPTO_SCALP_1M_ENABLED", "1")
+
+
 def _candle(ts, o, h, l, c, v):
     return Candle(ts, o, h, l, c, v)
 

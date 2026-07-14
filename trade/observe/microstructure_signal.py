@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Optional, Tuple
 
 from trade.observe.scanner.binance_live_client import BinanceLiveClient
-from trade.observe.scanner.market_data import Candle
+from trade.observe.scanner.market_types import Candle
 
 
 # Thresholds — tuned for crypto futures scalping defaults.

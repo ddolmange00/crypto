@@ -30,7 +30,7 @@ depends_on: []          # [AB-0002, ...]
 touched_paths: []       # 예상 변경 경로 (protected_paths 교차 체크용)
 approval_required: false   # APPROVAL 경계 여부 (true면 자율 진행 금지)
 verification_required: [unit]   # CHECKS.md의 check class
-rollback: <롤백 방법 한 줄>
+# rollback: 필드 폐기(2026-07-14) — 가역=git. env OFF 토글·1줄 롤백 문구 의무 없음.
 evidence_links: []      # journal/검증 결과 경로
 created_at: <UTC>
 updated_at: <UTC>

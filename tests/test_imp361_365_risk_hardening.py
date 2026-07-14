@@ -106,14 +106,14 @@ def test_imp362_zero_equity_still_blocks_new_entry():
 
 
 def _outside_long():
-    # DOGEUSDT 는 default symbols(BTCUSDT, ETHUSDT) 밖
-    return {"DOGEUSDT": Position("DOGEUSDT", 100.0, 0.10, 3, PositionSide.LONG)}
+    # PEPEUSDT 는 default symbols(BTC/ETH/SOL/XRP/BNB/DOGE 6개) 밖 (PEPEUSDT 는 이제 유니버스 내)
+    return {"PEPEUSDT": Position("PEPEUSDT", 100.0, 0.10, 3, PositionSide.LONG)}
 
 
 def test_imp363_outside_universe_allows_reduce_only_exit():
     risk = RiskEngine(Settings().validate())
-    req = OrderRequest(symbol="DOGEUSDT", side=OrderSide.SELL, quantity=100.0, reduce_only=True)
-    ctx = RiskContext(equity=10_000, open_positions=_outside_long(), mark_prices={"DOGEUSDT": 0.10})
+    req = OrderRequest(symbol="PEPEUSDT", side=OrderSide.SELL, quantity=100.0, reduce_only=True)
+    ctx = RiskContext(equity=10_000, open_positions=_outside_long(), mark_prices={"PEPEUSDT": 0.10})
     decision = risk.evaluate_order(req, ctx)
     assert decision.allowed, decision.reasons
     assert not any("outside approved universe" in r for r in decision.reasons)
@@ -121,8 +121,8 @@ def test_imp363_outside_universe_allows_reduce_only_exit():
 
 def test_imp363_flag_off_blocks_outside_universe_exit():
     risk = RiskEngine(Settings(reduce_only_symbol_exempt_enabled=False).validate())
-    req = OrderRequest(symbol="DOGEUSDT", side=OrderSide.SELL, quantity=100.0, reduce_only=True)
-    ctx = RiskContext(equity=10_000, open_positions=_outside_long(), mark_prices={"DOGEUSDT": 0.10})
+    req = OrderRequest(symbol="PEPEUSDT", side=OrderSide.SELL, quantity=100.0, reduce_only=True)
+    ctx = RiskContext(equity=10_000, open_positions=_outside_long(), mark_prices={"PEPEUSDT": 0.10})
     decision = risk.evaluate_order(req, ctx)
     assert not decision.allowed
     assert any("outside approved universe" in r for r in decision.reasons)
@@ -130,8 +130,8 @@ def test_imp363_flag_off_blocks_outside_universe_exit():
 
 def test_imp363_outside_universe_still_blocks_entry():
     risk = RiskEngine(Settings().validate())
-    req = OrderRequest(symbol="DOGEUSDT", side=OrderSide.BUY, quantity=100.0, stop_loss=0.09)
-    ctx = RiskContext(equity=10_000, open_positions={}, mark_prices={"DOGEUSDT": 0.10})
+    req = OrderRequest(symbol="PEPEUSDT", side=OrderSide.BUY, quantity=100.0, stop_loss=0.09)
+    ctx = RiskContext(equity=10_000, open_positions={}, mark_prices={"PEPEUSDT": 0.10})
     decision = risk.evaluate_order(req, ctx)
     assert not decision.allowed
     assert any("outside approved universe" in r for r in decision.reasons)
@@ -143,7 +143,7 @@ def test_imp363_broker_preflight_exempts_reduce_only():
     Codex F5: 플래그는 env 직접이 아니라 settings(SSOT) 에서 읽는다 → risk_engine 과 정합.
     """
     from trade.execute.paper_broker import PaperBroker
-    req = OrderRequest(symbol="DOGEUSDT", side=OrderSide.SELL, quantity=100.0, reduce_only=True)
+    req = OrderRequest(symbol="PEPEUSDT", side=OrderSide.SELL, quantity=100.0, reduce_only=True)
 
     # ON(default): universe 검사 면제 → universe 사유로는 거부되지 않음 (포지션 부재 등
     #              다른 사유는 별개 — 본 테스트는 universe 면제만 검증).

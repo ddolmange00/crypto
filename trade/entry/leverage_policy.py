@@ -14,13 +14,18 @@
 - SOLUSDT: 0.6
 - XRPUSDT: 0.6
 
-최종 레버리지 = round(BTC_lev × symbol_factor), 최소 1, 최대 settings.max_leverage.
+최종 레버리지:
+  raw = round(BTC_lev × symbol_factor)
+  BTC   → clamp [1, settings.max_leverage]
+  알트  → clamp [1, min(settings.max_leverage, ALT_CAP)]
+  ALT_CAP default **5** (대표님 2026-07-14: 알트 전부 5x 상한; env CRYPTO_ALT_LEVERAGE_MAX)
 
-Ref: 자체 정책 (memory feedback_high_return.md, 2026-05-16)
+Ref: 자체 정책 (memory feedback_high_return.md, 2026-05-16) · 알트 cap 2026-07-14
 """
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 
 from .grade import GRADE_A, GRADE_A_PLUS, GRADE_B, GRADE_C
@@ -51,7 +56,8 @@ _LEVERAGE_TABLE: dict = {
     ("swing", GRADE_C):       2,   # S4 (B×0.72 연장)
 }
 
-# 심볼별 변동성 계수 (BTC=1.0 기준)
+# 심볼별 변동성 계수 (BTC=1.0 기준) — 사다리 상대 비율용.
+# 알트 **절대 상한**은 factor가 아니라 `_alt_leverage_cap()` (default 5).
 _SYMBOL_FACTOR: dict = {
     "BTCUSDT": 1.0,
     "ETHUSDT": 0.8,
@@ -59,6 +65,33 @@ _SYMBOL_FACTOR: dict = {
     "XRPUSDT": 0.6,
 }
 _DEFAULT_SYMBOL_FACTOR = 0.5   # 알려지지 않은 심볼은 가장 보수
+
+# 대표님 2026-07-14: 알트 전부 5x 상한 (개인 관행 알트~10x 대비 보수 절반 · BTC는 settings.max_leverage).
+_ALT_LEVERAGE_CAP_DEFAULT = 5
+
+
+def _alt_leverage_cap() -> int:
+    """non-BTC hard ceiling. env CRYPTO_ALT_LEVERAGE_MAX (default 5). ≤0 → default."""
+    raw = os.getenv("CRYPTO_ALT_LEVERAGE_MAX")
+    if raw is None or str(raw).strip() == "":
+        return _ALT_LEVERAGE_CAP_DEFAULT
+    try:
+        v = int(float(raw))
+    except (TypeError, ValueError):
+        return _ALT_LEVERAGE_CAP_DEFAULT
+    return v if v > 0 else _ALT_LEVERAGE_CAP_DEFAULT
+
+
+def _is_btc_symbol(symbol: str) -> bool:
+    return str(symbol or "").upper() in ("BTCUSDT", "BTCUSD", "BTC")
+
+
+def _effective_cap(symbol: str, max_leverage: int) -> int:
+    """BTC = settings.max_leverage only · 알트 = min(max_leverage, ALT_CAP)."""
+    cap = max(1, int(max_leverage))
+    if _is_btc_symbol(symbol):
+        return cap
+    return max(1, min(cap, _alt_leverage_cap()))
 
 
 @dataclass(frozen=True)
@@ -82,10 +115,10 @@ def resolve_leverage(
             (구 "C는 진입 차단" docstring 은 P1a(2026-06-29) scout 진입 전환 이후 stale — 교정.)
         style: "scalp" / "day" / "swing"
         symbol: "BTCUSDT" 등
-        max_leverage: settings.max_leverage 절대 상한
+        max_leverage: settings.max_leverage 절대 상한 (BTC). 알트는 추가로 ALT_CAP.
 
     Returns:
-        LeverageDecision (leverage는 1~max_leverage 범위)
+        LeverageDecision (leverage는 1~effective_cap 범위)
     """
     base = _LEVERAGE_TABLE.get((style, grade))
     if base is None:
@@ -99,10 +132,17 @@ def resolve_leverage(
 
     factor = _SYMBOL_FACTOR.get(symbol, _DEFAULT_SYMBOL_FACTOR)
     raw = round(base * factor)
-    leverage = max(1, min(raw, max_leverage))
+    eff_cap = _effective_cap(symbol, max_leverage)
+    leverage = max(1, min(raw, eff_cap))
+    alt_note = ""
+    if not _is_btc_symbol(symbol) and raw > eff_cap:
+        alt_note = f", alt_cap={eff_cap}"
     return LeverageDecision(
         leverage=leverage,
         base_leverage=base,
         symbol_factor=factor,
-        reason=f"{grade} {style} {symbol} → base {base}x × {factor:.1f} = {leverage}x (cap {max_leverage}x)",
+        reason=(
+            f"{grade} {style} {symbol} → base {base}x × {factor:.1f} "
+            f"= {leverage}x (cap {eff_cap}x{alt_note})"
+        ),
     )

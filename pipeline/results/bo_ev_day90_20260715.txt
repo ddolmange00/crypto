@@ -1,0 +1,114 @@
+==============================================================================
+BREAKOUT archetype EV 백테  style=day  sr_tfs=['15m', '1h']  anchor=15m
+symbols=['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT', 'DOGEUSDT']  days=90  horizon=96bars  step=4
+p_win(주입, 양 flag 동일)=0.505  fee_rate(one-way)=0.0004  slip_bps(stop)=1.0  fill_window=horizon  donchian=20 vol_mult=1.5
+retest-확증: window=8  reclaim_ref=hi  retest_depth=hi
+==============================================================================
+[BTCUSDT] anchor_bars=8639 evaluated=2289 breakout_bars=252
+[ETHUSDT] anchor_bars=8639 evaluated=2277 breakout_bars=231
+[SOLUSDT] anchor_bars=8639 evaluated=2285 breakout_bars=238
+[XRPUSDT] anchor_bars=8639 evaluated=2286 breakout_bars=240
+[DOGEUSDT] anchor_bars=8639 evaluated=2291 breakout_bars=237
+
+##############################################################################
+# 결과 (produced=시나리오 생성 · filled=forward 체결 · net-R=first-hit, fee 차감)
+##############################################################################
+
+==============================================================================
+[BREAKOUT-CONDITIONED (핵심 판정 — 가격기반 breakout 발화 모집단)]
+==============================================================================
+
+── flag OFF (현행)  pop=cond ──
+  n_eval=1198  produced=45 (3.8%)  [stop-entry(breakout)=0 · retest/MR폴백=45]
+  block/skip 사유: min_sl_distance=655  no_target_zone=297  rr_poor=134  room_insufficient=67
+    [STOP-ENTRY 기하 (enter1>mark)] produced=0 (0.0%)  filled=0  unfilled=0
+        filled net-R 표본 0
+    [RETEST 기하   (enter1<mark)] produced=45 (3.8%)  filled=42  unfilled=3  RR(mean/med)=2.05/1.45
+        filled net-R mean=-0.0400R  median=-1.1110R  win=40.5%  p10=-1.19 p90=+2.36  |  EV/produced(미체결=0R)=-0.0374R
+    [  RETEST ∧ HTF continuation(현행 참고)] produced=8 (0.7%)  filled=7  unfilled=1  RR(mean/med)=3.02/2.00
+        filled net-R mean=-0.0104R  median=-1.1206R  win=42.9%  p10=-1.19 p90=+2.50  |  EV/produced(미체결=0R)=-0.0091R
+
+── flag ON  (breakout archetype)  pop=cond ──
+  n_eval=1198  produced=224 (18.7%)  [stop-entry(breakout)=224 · retest/MR폴백=0]
+  block/skip 사유: min_sl_distance=669  no_target_zone=297  rr_poor=8
+    [STOP-ENTRY 기하 (enter1>mark)] produced=224 (18.7%)  filled=159  unfilled=65  RR(mean/med)=1.86/1.70
+        filled net-R mean=-0.7297R  median=-1.1393R  win=15.7%  p10=-1.21 p90=+1.24  |  EV/produced(미체결=0R)=-0.5180R
+    └ HTF-filtered (필터통과율 5% of stop):
+    [  STOP ∧ HTF continuation] produced=11 (0.9%)  filled=9  unfilled=2  RR(mean/med)=1.96/1.74
+        filled net-R mean=-0.2578R  median=-1.1326R  win=33.3%  p10=-1.23 p90=+1.91  |  EV/produced(미체결=0R)=-0.2110R
+    └ retest-확증 (직교 필터, 확증통과율 20% of stop):
+    [  STOP ∧ retest-reclaim 확증] produced=45 (3.8%)  filled=45  unfilled=0  RR(mean/med)=1.76/1.59
+        filled net-R mean=+0.1401R  median=-1.0923R  win=48.9%  p10=-1.21 p90=+1.91  |  EV/produced(미체결=0R)=+0.1401R
+    [RETEST 기하   (enter1<mark)] produced=0 (0.0%)  filled=0  unfilled=0
+        filled net-R 표본 0
+
+  ▶ 판정 [cond]  (핵심 = flag ON 의 STOP-ENTRY subgroup = 진짜 breakout 기하)
+    flag ON breakout(stop): produced율=18.7%  filled net-R mean=-0.7297R  EV/produced=-0.5180R  (n_fill=159)
+    flag OFF 현행(전체):     produced율=3.8%  filled net-R mean=-0.0400R  EV/produced=-0.0374R  (n_fill=42)
+    ⚠️ flag ON 의 retest/MR폴백 0건은 오염분리(현행과 동일 성격, breakout 아님)
+    → breakout 기하(unfiltered) filled net-R mean = -0.7297R  ❌ -EV(STOP)
+    → 현행 대비: frequency(produced율) 우월 · EV/produced 열위
+    ▶▶ HTF-filtered breakout: n_fill=9  WR=33.3%  (breakeven≈33.7%)  filled net-R mean=-0.2578R  EV/produced=-0.2110R  → ❌ 여전히 부족
+       ⚠️ 과소표본(n_fill=9<30) — 판정 신뢰도 낮음, 표본 확대 필요
+    ▶▶ retest-확증 breakout: 확증율=20%  n_fill=45  WR=48.9%  (breakeven≈36.3%)  filled net-R mean=+0.1401R  EV/produced=+0.1401R  → ✅ 관문해소
+
+==============================================================================
+[UNCONDITIONED (전 그리드 — 기하 broad 참고)]
+==============================================================================
+
+── flag OFF (현행)  pop=uncond ──
+  n_eval=10520  produced=284 (2.7%)  [stop-entry(breakout)=0 · retest/MR폴백=284]
+  block/skip 사유: min_sl_distance=5877  no_target_zone=1913  rr_poor=1536  room_insufficient=910
+    [STOP-ENTRY 기하 (enter1>mark)] produced=0 (0.0%)  filled=0  unfilled=0
+        filled net-R 표본 0
+    [RETEST 기하   (enter1<mark)] produced=284 (2.7%)  filled=254  unfilled=30  RR(mean/med)=1.89/1.56
+        filled net-R mean=-0.2715R  median=-1.1421R  win=33.9%  p10=-1.19 p90=+1.57  |  EV/produced(미체결=0R)=-0.2428R
+    [  RETEST ∧ HTF continuation(현행 참고)] produced=73 (0.7%)  filled=64  unfilled=9  RR(mean/med)=2.19/1.69
+        filled net-R mean=-0.1452R  median=-1.1556R  win=35.9%  p10=-1.19 p90=+2.41  |  EV/produced(미체결=0R)=-0.1273R
+
+── flag ON  (breakout archetype)  pop=uncond ──
+  n_eval=10520  produced=2880 (27.4%)  [stop-entry(breakout)=2880 · retest/MR폴백=0]
+  block/skip 사유: min_sl_distance=5660  no_target_zone=1837  rr_poor=143
+    [STOP-ENTRY 기하 (enter1>mark)] produced=2880 (27.4%)  filled=2216  unfilled=664  RR(mean/med)=1.74/1.53
+        filled net-R mean=-0.4930R  median=-1.1382R  win=26.4%  p10=-1.21 p90=+1.29  |  EV/produced(미체결=0R)=-0.3793R
+    └ HTF-filtered (필터통과율 22% of stop):
+    [  STOP ∧ HTF continuation] produced=637 (6.1%)  filled=490  unfilled=147  RR(mean/med)=1.72/1.49
+        filled net-R mean=-0.4811R  median=-1.1484R  win=27.1%  p10=-1.22 p90=+1.28  |  EV/produced(미체결=0R)=-0.3701R
+    └ retest-확증 (직교 필터, 확증통과율 24% of stop):
+    [  STOP ∧ retest-reclaim 확증] produced=693 (6.6%)  filled=693  unfilled=0  RR(mean/med)=1.77/1.57
+        filled net-R mean=+0.2067R  median=+0.8957R  win=51.4%  p10=-1.21 p90=+1.88  |  EV/produced(미체결=0R)=+0.2067R
+    [RETEST 기하   (enter1<mark)] produced=0 (0.0%)  filled=0  unfilled=0
+        filled net-R 표본 0
+
+  ▶ 판정 [uncond]  (핵심 = flag ON 의 STOP-ENTRY subgroup = 진짜 breakout 기하)
+    flag ON breakout(stop): produced율=27.4%  filled net-R mean=-0.4930R  EV/produced=-0.3793R  (n_fill=2216)
+    flag OFF 현행(전체):     produced율=2.7%  filled net-R mean=-0.2715R  EV/produced=-0.2428R  (n_fill=254)
+    ⚠️ flag ON 의 retest/MR폴백 0건은 오염분리(현행과 동일 성격, breakout 아님)
+    → breakout 기하(unfiltered) filled net-R mean = -0.4930R  ❌ -EV(STOP)
+    → 현행 대비: frequency(produced율) 우월 · EV/produced 열위
+    ▶▶ HTF-filtered breakout: n_fill=490  WR=27.1%  (breakeven≈36.8%)  filled net-R mean=-0.4811R  EV/produced=-0.3701R  → ❌ 여전히 부족
+    ▶▶ retest-확증 breakout: 확증율=24%  n_fill=693  WR=51.4%  (breakeven≈36.1%)  filled net-R mean=+0.2067R  EV/produced=+0.2067R  → ✅ 관문해소
+
+==============================================================================
+[엔진-own-level(전략 자기판단) vs funnel(zone 귀속) — 개별-주문 아키텍처 EV 근거]
+==============================================================================
+  own-level = DonchianVolumeBreakout 자기 채널레벨(prior-20bar high/low), breakout-conditioned
+  own SL = level − 1.0×ATR · TP = level + 채널range(measured move)
+  (a) funnel(zone res.hi)+확증               n=45   WR=48.9% (be≈36.3%) RR=1.76 net-R mean=+0.1401R EV=+0.1401R ✅+EV
+  (b) engine-own-level+확증                  n=750  WR=28.8% (be≈19.3%) RR=4.18 net-R mean=+0.1248R EV=+0.1248R ✅+EV
+  (c) engine-own-level 즉시(확증無)             n=1198 WR=32.9% (be≈29.8%) RR=2.35 net-R mean=-0.2456R EV=-0.2456R ❌−EV
+  (d) engine-own-level LIVE기하(엔진 실SL/TP)   n=704  WR=35.8% (be≈19.9%) RR=4.03 net-R mean=-0.4196R EV=-0.4196R ❌−EV
+  (e) own-level LIMIT@L 정직(reclaim필터無·breakdown포함) n=937  WR=19.9% (be≈19.2%) RR=4.22 net-R mean=-0.3018R EV=-0.3018R ❌−EV
+  (f) own-level reclaim-gated limit hybrid(정직 (b)) n=631  WR=21.1% (be≈19.2%) RR=4.20 net-R mean=-0.2417R EV=-0.2417R ❌−EV
+
+  ▶ 판정 (엔진-own-level 아키텍처)
+    · own-level+확증 +EV? ✅ (+0.1248R)
+    · funnel+확증 대비 우월? ❌ funnel 우월/동등 (own +0.1248 vs funnel +0.1401)
+    · own-level 확증無 −EV? ✅ (확증 필수 재확인) (-0.2456R)
+    · (d) LIVE 기하(엔진 실 SL/TP) +EV? ❌ −EV(mean≤0) (-0.4196R, n_fill=704)
+      vs (b) 근사기하: 열위/동등 (LIVE -0.4196 − 근사 +0.1248 = -0.5445R)
+    · (e) LIMIT@L 정직(reclaim필터無·breakdown포함) +EV? ❌ −EV(mean≤0) (-0.3018R, n_fill=937)
+      (b) own_conf 대비: (b) +0.1248 − (e) -0.3018 = Δ+0.4267R  → ✅ (b)의 +EV 는 lookahead 착시 확정 (reclaim 종가 사후필터가 breakdown 배제)
+    · (f) reclaim-gated hybrid(정직 (b)) +EV? ❌ −EV(mean≤0) (-0.2417R, n_fill=631)
+      확증 후 재-dip 체결율=84% (확증 750건 중 631건 체결 — 나머지 119건=확증 후 미복귀=winner 놓침)
+      → ❌ breakout own-level 진입 전 realizable 기하 −EV 확정 ((b) phantom 착시 · (d)/(e)/(f) 실현가능 전부 −EV)

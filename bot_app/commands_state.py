@@ -321,12 +321,14 @@ def handle_positions(_msg: dict) -> str:
         return (price - entry) / entry * 100 if is_long else (entry - price) / entry * 100
 
     try:
-        from trade.manage.pyramiding_engine import is_addon_enabled as _addon_on
+        from trade.manage.pyramiding_engine import (
+            describe_addon_status as _addon_status,
+            is_addon_enabled as _addon_on,
+        )
         _addon_enabled = _addon_on()
     except Exception:  # noqa: BLE001
         _addon_enabled = False
-    _pyr_profit_pct = float(getattr(settings, "swing_pyramid_profit_pct", 1.0) or 1.0)
-    _pyr_max_legs = int(getattr(settings, "swing_pyramid_max_legs", 2) or 2)
+        _addon_status = None  # type: ignore[assignment]
 
     lines = [
         f"💰 잔고: <b>{broker.cash_balance:,.2f} USDT</b>",
@@ -347,10 +349,12 @@ def handle_positions(_msg: dict) -> str:
                 hold_str = f"{delta_min}m" if delta_min < 60 else f"{delta_min // 60}h{delta_min % 60}m"
             except Exception:  # noqa: BLE001
                 hold_str = ""
-        # 스타일 + 승격 이력 (Track A / D-3)
-        _style_val = str(getattr(getattr(pos, "trade_style", ""), "value", getattr(pos, "trade_style", "")) or "scalp")
+        # 스타일 + 승격 이력 (B-PRO: DAY 정직 표시 · entry_trade_style 진입태그)
+        _style_val = str(getattr(getattr(pos, "trade_style", ""), "value", getattr(pos, "trade_style", "")) or "scalp").lower()
+        _entry_style_val = str(getattr(getattr(pos, "entry_trade_style", None), "value",
+                                       getattr(pos, "entry_trade_style", None)) or "").lower()
+        _promoted = getattr(pos, "promoted_at", None)
         if _style_val == "swing":
-            _promoted = getattr(pos, "promoted_at", None)
             if _promoted is not None:
                 try:
                     _ph = _promoted.astimezone(_KST).strftime("%H:%M")
@@ -359,7 +363,11 @@ def handle_positions(_msg: dict) -> str:
                 except Exception:  # noqa: BLE001
                     style_str = "SWING ⬆️"
             else:
-                style_str = "SWING ⬆️"
+                style_str = "SWING"
+            if _entry_style_val and _entry_style_val != "swing":
+                style_str += f" · 진입 {_entry_style_val.upper()}"
+        elif _style_val == "day":
+            style_str = "DAY (데이)"
         else:
             style_str = "SCALP (단타)"
         # 미실현 손익 + R-multiple — IMP-295: lastPrice 우선 valuation SSOT
@@ -414,22 +422,16 @@ def handle_positions(_msg: dict) -> str:
         entry_line = f"  진입가: <code>{entry:,.4f}</code>"
         if init_entry is not None and abs(init_entry - entry) > (abs(entry) * 1e-6) and legs > 0:
             entry_line += f" (1차 <code>{init_entry:,.4f}</code>, 추매 {legs}차)"
-        # 2차 진입(추매) 트리거 표시 (Track A / D-3)
-        if not _addon_enabled:
-            pyr_str = "\n  🔁 추매: 미설정"
-        elif _style_val != "swing":
-            pyr_str = "\n  🔁 추매: 스윙 승격 후 활성"
-        elif getattr(pos, "tp1_hit", False):
-            pyr_str = "\n  🔁 추매: TP1 도달 — 비활성"
-        elif legs >= _pyr_max_legs:
-            pyr_str = f"\n  🔁 추매: 최대 {_pyr_max_legs}차 도달"
+        # 추매 상태 — B-PYR: R-트리거 SSOT(evaluate_addon). 구 %-profit·"스윙 후만" 표시 폐기.
+        if _addon_status is not None:
+            try:
+                pyr_str = "\n  " + _addon_status(
+                    pos, mark, addon_enabled=_addon_enabled, cur_pct=cur_pct,
+                )
+            except Exception:  # noqa: BLE001 — 표시 실패 시 최소 라벨
+                pyr_str = "\n  🔁 추매: 상태 조회 실패"
         else:
-            est = entry * (1 + _pyr_profit_pct / 100) if is_long else entry * (1 - _pyr_profit_pct / 100)
-            _cur_txt = f" / 현재 {cur_pct:+.2f}%" if cur_pct is not None else ""
-            pyr_str = (
-                f"\n  🔁 추매 {legs + 1}차 트리거: +{_pyr_profit_pct:.1f}% 도달 시"
-                f" ≈<code>{est:,.4f}</code>{_cur_txt}"
-            )
+            pyr_str = "\n  🔁 추매: 미설정" if not _addon_enabled else "\n  🔁 추매: R-트리거(evaluate_addon)"
         meta = f"\n  🎯 엔진: <i>{engine}</i>  📐 {style_str}"
         if hold_str:
             meta += f"  ⏱ 보유: {hold_str}"

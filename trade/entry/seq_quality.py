@@ -470,8 +470,9 @@ def decide_entry_mode(health: SignalHealth, p_win: Optional[float] = None,
     평가 우선순위:
       1) momentum=Broken → SKIP
       2) drift_quality="얇은 추격" → QUEUE_PULLBACK
-      3) is_negative_ev(rr, p_win, cost_r) → SKIP (구 `rr<SEQ_RR_ABS_MIN` 절대 floor 의 EV SSOT 재표현.
-         rr None 은 기존대로 4)-전단 보수 통과 유지 — 거동보존)
+      3) is_deep_negative_ev(rr, p_win, cost_r) → SKIP (deep 구조적 garbage 만 hard, 3점 SSOT).
+         얕은 −EV 는 차단 안 함 → 4) 매트릭스로 흘러 Kelly 가 사이징(−EV→0, Kelly-governed 2026-07-15).
+         rr None 은 4)-전단 보수 통과(거동보존)
       4) age × EV-margin 매트릭스 (margin = 기존 RR env 유도, _seq_ev_margins)
 
     p_win: 셋업별 shrunk 승률(win_prior.resolve_entry_p_win — 슬라이스 2에서 executor 주입).
@@ -482,7 +483,7 @@ def decide_entry_mode(health: SignalHealth, p_win: Optional[float] = None,
     와 3점 SSOT). 기본 0.0 → 매트릭스(step-4 timing)는 불변 = parity 테스트 byte-identical. cost_r>0 →
     하드플로어 조임(일방 stricter-superset: 통과 케이스 tiering 불변, marginal SKIP 만 추가, research §C).
     """
-    from .entry_quality_score import entry_ev, is_negative_ev
+    from .entry_quality_score import entry_ev, is_deep_negative_ev
 
     # 1) Broken momentum
     if health.momentum == "Broken":
@@ -496,14 +497,17 @@ def decide_entry_mode(health: SignalHealth, p_win: Optional[float] = None,
         )
 
     rr = health.live_rr
-    # 3) EV 하드플로어 (구 절대 R:R floor — enqueue/fire 와 동일 SSOT is_negative_ev).
-    #    rr None 가드: 기존 거동(데이터 없음 → 아래 ENTER_LIMIT 보수)을 보존 — is_negative_ev(None)=True
-    #    를 그대로 쓰면 SKIP 으로 바뀌므로 명시 분리.
-    if rr is not None and is_negative_ev(rr, p_win, cost_r=cost_r):
+    # 3) EV deep floor — graded (2026-07-15, "신호는 열고 사이즈로 차별", Kelly-governed).
+    #    deep −EV(구조적 garbage)만 hard SKIP. 얕은 −EV(−floor ≤ EV < 0)는 차단하지 않고 아래
+    #    age 매트릭스로 흘러 QUEUE/ENTER 라벨을 받되, **최종 사이즈는 Kelly(_compute_size_mult)가 지배** —
+    #    Kelly f=EV/rr 이 −EV 를 0 으로 사이징하므로 얕은 −EV 는 자연히 미개방(Kelly=−EV 사이징 SSOT,
+    #    중복 하드게이트 제거 = 대표님 2026-07-15 판정). enqueue/fire 와 deep floor 동일 SSOT.
+    #    is_deep_negative_ev(None)=True 라 rr None 가드 유지(데이터 없음 → 아래 ENTER_LIMIT 보수, deep 오변경 방지).
+    if rr is not None and is_deep_negative_ev(rr, p_win, cost_r=cost_r):
         _ev0 = entry_ev(rr, p_win, cost_r=cost_r)
         return EntryModeDecision(
             SKIP, 0.0,
-            f"EV {_ev0:.2f}R < 0 (live R:R {rr:.2f}) 절대 SKIP",
+            f"EV {_ev0:.2f}R < deep floor (live R:R {rr:.2f}) 절대 SKIP",
         )
 
     if rr is None:

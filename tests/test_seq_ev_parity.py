@@ -1,11 +1,17 @@
-"""tests/test_seq_ev_parity.py — EV Stage-2 S2-b 거동보존 증명 (2026-07-05).
+"""tests/test_seq_ev_parity.py — SEQ 진입모드 결정매트릭스 계약 (2026-07-05 · graded 갱신 2026-07-15).
 
-decide_entry_mode 의 RR 문턱 → EV-margin 등가 재표현이 p_win 미주입(None)에서
-구 로직과 판정(mode·size_mult) **완전 일치**함을 rr 격자 × age × momentum × rvol
-전수 대조로 증명한다. 구 로직 참조 구현 = 재표현 직전 코드 그대로(테스트 로컬).
+decide_entry_mode 의 분기 배선(순서·mode/size 매핑)이 독립 참조 재구현과 rr 격자 × age ×
+momentum × rvol 전수 대조로 **완전 일치**함을 증명한다.
+
+⚠️ 2026-07-15 graded −EV 전환("신호는 열고 사이즈로 차별", Kelly-governed): 구 `EV<0 이진 SKIP` →
+**deep(EV<−floor)만 hard SKIP**. 얕은 −EV 는 차단하지 않고 age 매트릭스로 흘려 QUEUE/ENTER 라벨을
+받되 **최종 사이즈는 Kelly(_compute_size_mult)가 지배**(Kelly f=EV/rr → −EV 를 0 으로 사이징 = 자연
+미개방, 중복 하드게이트 제거). 참조 구현도 deep-floor 계약으로 갱신 — 임계(ev_deep_floor_r)는 모듈
+재사용, 여기선 분기 순서·mode/size 매핑만 검증한다. EV≥0/얕은−EV 매트릭스는 원형 유지(RR 문턱 등가).
 """
 from __future__ import annotations
 
+from trade.entry.entry_quality_score import is_deep_negative_ev
 from trade.entry.seq_quality import (
     ENTER_LIMIT,
     ENTER_LIMIT_CONSERVATIVE,
@@ -23,17 +29,19 @@ from trade.entry.seq_quality import (
 )
 
 
-def _legacy_decide(health: SignalHealth):
-    """구 decide_entry_mode 판정 로직 (EV 재표현 직전 — RR 하드컷 원형) 참조 구현.
+def _graded_reference(health: SignalHealth, p_win=None, cost_r: float = 0.0):
+    """graded −EV 계약 참조 구현 (decide_entry_mode 분기 배선 독립 재구현).
 
-    반환 = (mode, size_mult) 만 (reason 은 저널 텍스트 — 판정 아님)."""
+    반환 = (mode, size_mult) 만. deep → SKIP / rr None → ENTER_LIMIT / 그 외(얕은 −EV 포함) →
+    age 매트릭스(원형 RR 문턱, p_win=None 등가). 얕은 −EV 의 실제 미개방은 Kelly 사이징 소관(여기 미검증)."""
     if health.momentum == "Broken":
         return (SKIP, 0.0)
     if health.drift_quality == "얇은 추격":
         return (QUEUE_PULLBACK, 0.0)
 
     rr = health.live_rr
-    if rr is not None and rr < SEQ_RR_ABS_MIN:
+    # graded −EV deep floor (Kelly-governed): deep 만 SKIP, 얕은 −EV 는 매트릭스로(Kelly 가 사이징).
+    if rr is not None and is_deep_negative_ev(rr, p_win, cost_r=cost_r):
         return (SKIP, 0.0)
     if rr is None:
         return (ENTER_LIMIT, 1.0)
@@ -72,7 +80,7 @@ def _health(rr, label, momentum, rvol, drift="보통 지속"):
 
 
 def test_grid_parity_p_win_none():
-    """rr 0.00~3.00(0.01 간격, round-3)×age×momentum×rvol 전수 — 구/신 판정 완전 일치."""
+    """rr 0.00~3.00(0.01 간격, round-3)×age×momentum×rvol 전수 — decide_entry_mode ↔ graded 참조 일치."""
     rr_grid = [None] + [round(i * 0.01, 3) for i in range(0, 301)]
     labels = ("Fresh", "Warm", "Stale", "Expired")
     momenta = ("Intact", "Partial")
@@ -85,10 +93,10 @@ def test_grid_parity_p_win_none():
                 for rvol in rvols:
                     h = _health(rr, label, mom, rvol)
                     new = decide_entry_mode(h)          # p_win 미주입 = 현행
-                    old = _legacy_decide(h)
-                    if (new.mode, new.size_mult) != old:
-                        mismatches.append((rr, label, mom, rvol, old, (new.mode, new.size_mult)))
-    assert not mismatches, f"parity 발산 {len(mismatches)}건 (선두 5): {mismatches[:5]}"
+                    ref = _graded_reference(h)
+                    if (new.mode, new.size_mult) != ref:
+                        mismatches.append((rr, label, mom, rvol, ref, (new.mode, new.size_mult)))
+    assert not mismatches, f"graded 발산 {len(mismatches)}건 (선두 5): {mismatches[:5]}"
 
 
 def test_early_returns_unchanged():
@@ -110,17 +118,37 @@ def test_rr_none_conservative_pass_preserved():
 
 
 def test_p_win_differentiates_boundaries():
-    """p_win 주입 시 EV 축 차등: 회귀형(0.55) rr=0.9 통과·추세형(0.40) rr=1.2 거부.
+    """동일 rr=0.9 서 p_win 차등: 회귀형(0.55)=열림·추세형(0.40)=deep SKIP.
 
-    EV(0.9, 0.55)=0.55×0.9−0.45=+0.045 → 절대 floor 통과(구 rr<1.0 SKIP 이던 영역 개방).
-    EV(1.2, 0.40)=0.40×1.2−0.60=−0.12 → SKIP(구 rr≥1.0 통과던 영역 엄격화)."""
+    EV(0.9, 0.55)=0.55×0.9−0.45=+0.045 ≥0 → 매트릭스 통과(SKIP 아님).
+    EV(0.9, 0.40)=0.40×0.9−0.60=−0.24 < −0.20(deep floor) → SKIP(구조적 garbage)."""
     h_rev = _health(0.9, "Fresh", "Intact", 1.5)
     d_rev = decide_entry_mode(h_rev, p_win=0.55)
     assert d_rev.mode != SKIP
 
-    h_trend = _health(1.2, "Fresh", "Intact", 1.5)
+    h_trend = _health(0.9, "Fresh", "Intact", 1.5)
     d_trend = decide_entry_mode(h_trend, p_win=0.40)
     assert (d_trend.mode, d_trend.size_mult) == (SKIP, 0.0)
+
+
+def test_shallow_negative_ev_routes_to_matrix_not_hard_skip():
+    """graded(Kelly-governed): 얕은 −EV(−floor ≤ EV < 0)는 deep SKIP 아님 → 매트릭스 라벨(QUEUE 등).
+    실제 미개방은 Kelly 사이징(−EV→0) 소관 — seq 는 하드차단하지 않는다.
+    p_win=0.40, rr=1.1 → EV=0.40×1.1−0.60=−0.16 (−0.20 < −0.16 < 0 = 얕은 −EV) → Fresh rr<1.3 → QUEUE."""
+    h = _health(1.1, "Fresh", "Intact", 1.5)
+    d = decide_entry_mode(h, p_win=0.40)
+    assert d.mode != SKIP                 # deep 아니므로 하드 SKIP 아님
+    assert d.mode == QUEUE_PULLBACK       # 매트릭스 Fresh rr<1.3 라우팅
+
+
+def test_deep_negative_ev_hard_skips():
+    """graded: deep −EV(EV < −floor) → 항상 hard SKIP(구조적 garbage floor 불가침).
+
+    p_win=0.40, rr=0.5 → EV=0.40×0.5−0.60=−0.40 ≪ −0.20."""
+    for label in ("Fresh", "Warm", "Stale", "Expired"):
+        h = _health(0.5, label, "Intact", 2.5)
+        d = decide_entry_mode(h, p_win=0.40)
+        assert (d.mode, d.size_mult) == (SKIP, 0.0), f"{label} deep −EV 는 SKIP 이어야"
 
 
 def test_ev_margin_env_override(monkeypatch):

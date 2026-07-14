@@ -1,7 +1,11 @@
 # CRYPTO_PROJECT — 시스템 설계·운영 맵 (SSOT)
 
+> **위치 이전(2026-07-14):** 본 파일 SSOT 경로 = `flow_V2/SYSTEM_FLOW_MAP.md` (구 `flow/SYSTEM_FLOW_MAP.md`).
+> 구 `flow/01~10`·`infra` = `flow_V2/_legacy_from_flow/`. 활성 엔진 plan = `flow_V2/01~08`.
+
+
 > **역할 3겹**: ① 라이브 운영맵(봇이 실제로 어떻게 작동하나) ② **전면 감사 결과**(2026-07-05, /goal-lock 4렌즈 병렬 감사) ③ **최종 목표 아키텍처 + 로드맵**(어디로 가나, 모델 3-티어 분배 포함).
-> 작성 = 실코드 직접 검증(0-A, 추측 금지). 코드 바뀌면 해당 절 갱신. 컴포넌트별 상세 = `flow/<NN_component>/{structure,plan,research}.md`.
+> 작성 = 실코드 직접 검증(0-A, 추측 금지). 코드 바뀌면 해당 절 갱신. 컴포넌트별 상세 = `flow_V2/<NN_*>/` (+ 구본 `flow_V2/_legacy_from_flow/`). 엔진 작업 큐 = `flow_V2/ENGINE_DESIGN_INDEX.md` §8.
 > **spine 단일 축 = flow/ 10컴포넌트**(README.md). PHASE_STATUS의 구 5컴포넌트 표는 이 축으로 승계 대상(로드맵 P0-3) — 이원 넘버링은 본판에서 폐기 판정.
 > 이전판(2026-06-29)의 stale 서술 3건(grade C=0 차단 · engine_params "죽은 no-op" · EV 개편 미반영)은 실코드 재검증으로 **교정 완료**(Part B-5).
 
@@ -55,7 +59,7 @@
 |---|---|
 | scenario_queue·cooldown·pullback_queue / kill_switch(fail-CLOSED)+freq_kill / risk_state(daily_pnl KST) / position_state 메타 / 포지션(paper=디스크 SSOT·binance_virtual=거래소 reconcile+디스크 메타) / maker registry | `_last_snapshots`(첫 스캔 전 WS enqueue 불가) / 엔진 내부 상태(second_entry stop-out·HTF 쿨다운) / DD peak / event dedup / monitor 글리치 카운터 |
 
-startup=recovery 동일경로(crash-only 성격)는 사실상 구현됨. **✅ 계약 명문화 완료(2026-07-07, P5-3) → 상태별 계약(소유자·영속 위치·복구 규칙·유실 근거)·재무장 계약·uncertain 잔여 = `flow/infra/state/plan.md §6`**(위 표는 요약, 상세는 위임 — 중복 서술 금지). STOP/TP 재무장 = probe 확정(2026-07-07): 재시작 시 재발주 없음 — 거래소 algo 잔존 의존(PERSISTS_ON_EXCHANGE), 봉합 = boot re-arm(§6.3, GAP-A/B). 갭 = B-2 uncertain(e) 참조.
+startup=recovery 동일경로(crash-only 성격)는 사실상 구현됨. **✅ 계약 명문화 완료(2026-07-07, P5-3) → 상태별 계약(소유자·영속 위치·복구 규칙·유실 근거)·재무장 계약·uncertain 잔여 = `flow_V2/_legacy_from_flow/infra/state/plan.md §6`**(위 표는 요약, 상세는 위임 — 중복 서술 금지). STOP/TP 재무장 = probe 확정(2026-07-07): 재시작 시 재발주 없음 — 거래소 algo 잔존 의존(PERSISTS_ON_EXCHANGE), 봉합 = boot re-arm(§6.3, GAP-A/B). 갭 = B-2 uncertain(e) 참조.
 
 ### A-4. 단계별 현행 갭 (교정판 — 구 G1~G7 승계)
 
@@ -199,8 +203,8 @@ startup=recovery 동일경로(crash-only 성격)는 사실상 구현됨. **✅ �
 | **P2** | 현 트랙 완주 | 07 EV Stage-2(k·분위수·seq p_win 배선) ✅(38f543e). **추세 스캘핑 보완 완료(2026-07-06)**: L1 HTF 게이트·L2 scalp TP SSOT(`ff48618`)·L3 EV 추세등재+**학습 venue=paper**(`b077637`)·T5 학습경로 전수통일(`846b010`) — 전 검수 S0=0. ✅ **uncertain probe 5건 전건 확정(2026-07-07** — B-2 uncertain 절·session_20260707 참조, 후속 = P4 fill정직화·P5-3 재무장 봉합·S3 funding defer**)**. prior 파라미터 검증 = 스파인 C(② 라이브 cohort) | 🔶 probe 완료 · **Stage-2 실측 대기**(봇 paper 가동중→표본 축적 후 문헌값 복귀=차단 재도입) |
 | **P3** | 되먹임 봉합 | **[해소: F4·F9]** ①OrderRequest seam ✅(2026-07-07 `d636e29` — strategy_id/fire_mode 생성자 주입+leg2 관통, R_research 캡 설계복원) ②S5 by_strategy rollup ✅(2026-07-07 — 태그 학습층 관통·`by_strategy` 축 guarded 코호트·untagged 격리·TrendInitiation 로스터/BREAKOUT 등재+HTF-veto 면제. 전략 소속 배정 = 성적표 데이터 선행 defer) ③**F9** ✅(2026-07-07 `211ed33` — blended 청산버퍼 게이트+resting leg2 예방 재검증, Fable REFUTE 반증실패. **F1✅→F9✅ = ADDON ON 잠금해제**) ④전략 risk budget(②실측 데이터 선결) ⑤DD↑→Kelly fraction↓ 결합(스파인 B-⑤, 08 §a) · **F4**(P3-4 상관조정 heat) | 🔶 ①②③완료 · ④⑤⑥ 잔여 |
 | **P4** | 검증 스파인 | ✅ **완주(2026-07-07, F2 해소)** — Slice-1(EV+risk SSOT·kill 격리) · 3a(next-open·penetration fill 정직화) · 3b(TF 필드 시맨틱·저TF 패리티) · Slice-2(`a07d13c` — scenario 좌표 경유 one-path-two-clocks: 순수 SSOT 공유·캔들 클록·p_win 주입 결정론·EV→alt→grade→risk 패리티, use_scenario_path 기본 OFF). **prior 검증 ①승격 = scenario-path 검증 런 후 별도 판정**(스파인 C) · leg2 scenario = Slice-2c 후속 | ✅ |
-| **P5** | 운영 스파인 | ✅ **완주(2026-07-07)** — ①슈퍼바이저+사망알림(**F3** `5e31c2b`) ②rate governor(**F6** `330edf7` — 429/418 공유쿨다운·Retry-After) ③reconciliation·crash-only 계약 명문화(`7edc5d1` — `flow/infra/state/plan.md §6`, uncertain(e) 잔여 lock) ④funnel 상류 6지점(**F10** `fc343fd`) ⑤kill 과민 완화(**F7** `6bac51a` — 5연속+120s AND, 의미론 변화 = ENV_FLAGS_HISTORY) | ✅ |
-| **P6** | 구조 위생 | **F8 ✅ 재판정 집행(2026-07-07 `4a2358e`)** — 락 통합 *기각*(조사: L1/L2 분리=SL 무차단 의도설계 IMP-353/367, 통합=S1 재도입·데드락 벡터 현행 0) → 계층 문서화(flow/07 §8 SSOT)+leg2-orphan 가드 6개소 구조화로 대체 해소. **F5(Protocol 승격)·F11(거대함수) = 트리거-게이트 defer**(F5=다거래소 확장 결정 시 · F11=해당 함수 터치 시 동반 — opportunistic 원칙 유지) | 🔶 F8 완료 · F5/F11 트리거 대기 |
+| **P5** | 운영 스파인 | ✅ **완주(2026-07-07)** — ①슈퍼바이저+사망알림(**F3** `5e31c2b`) ②rate governor(**F6** `330edf7` — 429/418 공유쿨다운·Retry-After) ③reconciliation·crash-only 계약 명문화(`7edc5d1` — `flow_V2/_legacy_from_flow/infra/state/plan.md §6`, uncertain(e) 잔여 lock) ④funnel 상류 6지점(**F10** `fc343fd`) ⑤kill 과민 완화(**F7** `6bac51a` — 5연속+120s AND, 의미론 변화 = ENV_FLAGS_HISTORY) | ✅ |
+| **P6** | 구조 위생 | **F8 ✅ 재판정 집행(2026-07-07 `4a2358e`)** — 락 통합 *기각*(조사: L1/L2 분리=SL 무차단 의도설계 IMP-353/367, 통합=S1 재도입·데드락 벡터 현행 0) → 계층 문서화(flow_V2 04_entry / legacy flow 07 SSOT)+leg2-orphan 가드 6개소 구조화로 대체 해소. **F5(Protocol 승격)·F11(거대함수) = 트리거-게이트 defer**(F5=다거래소 확장 결정 시 · F11=해당 함수 터치 시 동반 — opportunistic 원칙 유지) | 🔶 F8 완료 · F5/F11 트리거 대기 |
 
 ### D-2. 모델 3-티어 작업 분배 (§7-0 정합 — 비용 우선)
 
@@ -218,4 +222,4 @@ startup=recovery 동일경로(crash-only 성격)는 사실상 구현됨. **✅ �
 
 **불가침(코드 가드 4종)**: mainnet 주문 영구차단(raise) · kill_switch `should_block_*` 우회금지 · 심볼제한 · 주문 단일경로(전략=의견 생산자). + 진입 SL 필수·per-trade/daily/leverage/청산버퍼 cap·duplicate_guard. 상세 = PHASE_STATUS §불변제약.
 
-**갱신 규칙**: 코드 변경 시 해당 절(A-2/A-4)의 file:line·갭 갱신. 새 발견은 B-2 표에 F# 추가. 감사급 재검증은 로드맵 캠페인 완료 시. 컴포넌트 상세는 각 `flow/<NN>/plan.md` — 본 맵은 횡단 SSOT 만 유지(중복 서술 금지).
+**갱신 규칙**: 코드 변경 시 해당 절(A-2/A-4)의 file:line·갭 갱신. 새 발견은 B-2 표에 F# 추가. 감사급 재검증은 로드맵 캠페인 완료 시. 컴포넌트 상세는 각 `flow_V2/<NN_*>/plan.md` — 본 맵은 횡단 SSOT 만 유지. 구 flow 문서는 `_legacy_from_flow/`.

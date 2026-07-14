@@ -8,13 +8,13 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, List
 
-if TYPE_CHECKING:  # 순환참조 회피: 타입 힌트 전용(런타임 미평가)
-    from trade.levels.sources.key import KeyLevel
+if TYPE_CHECKING:  # 타입 힌트 전용(런타임 미평가)
+    from trade.levels.sources.level_types import KeyLevel
 
 
 def find_round_numbers(price: float, count: int = 3) -> "List[KeyLevel]":
     """Generate nearby round number levels."""
-    from trade.levels.sources.key import KeyLevel
+    from trade.levels.sources.level_types import KeyLevel
 
     if price <= 0:
         return []

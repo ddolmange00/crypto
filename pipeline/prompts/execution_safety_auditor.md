@@ -89,7 +89,7 @@ the real value:
 | LLM response clamps | `engine/learn/ai_native/llm_reviewer.py` → `sanitize_response()` (HOLD fallback, exit_ratio / trail_atr_mult clamps) |
 | Exchange precision util | `engine/execute/execution/binance_filters.py` → `ExchangeFilters` (`normalize_quantity`/`normalize_price`/`check_notional`, stepSize/tickSize/minQty/minNotional) |
 | Ghost-drop accounting | `engine/execute/execution/external_close_accounting.py` → `compute_external_close_pnl()`, `conservative_risk_pnl()`, `is_ghost_drop_accounting_enabled()` |
-| Env rollback flags | `.env` env block (e.g. `CRYPTO_GHOST_DROP_ACCOUNTING_ENABLED`, `CRYPTO_AINC_*`) |
+| Existing safety/diagnosis env | 이미 있는 안전·진단 env (예: ghost-drop·AINC) — **신규 “rollback용” 토글 신설을 권고하지 말 것** |
 
 > Reference snapshot (실파일이 SSOT — re-verify): `ACTIONS` currently has 10 members
 > (HOLD/ADD_PARTIAL/TIGHTEN_SL/TRAIL_LOOSE/TRAIL_TIGHT/PARTIAL_EXIT/FULL_EXIT/EXTEND_HORIZON/

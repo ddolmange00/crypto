@@ -60,7 +60,7 @@ def test_long_coords(monkeypatch):
     assert scn is not None
     assert scn.enter1 == 100.0            # target.hi
     assert scn.enter2 == 95.0             # deeper support.hi
-    assert scn.structural_sl == 93.0 - 0.5  # deeper.lo − 0.25×ATR(1h=2.0)
+    assert scn.structural_sl == 93.0 - 0.5  # invalidation − 0.25×ATR (프로: 노이즈 버퍼만)
     assert scn.tp == 109.0                # resistance.lo
     assert scn.tp2 == 109.0 + 0.5 * (109.0 - 100.0)   # W2-S7(H-7): tp2 = tp + 0.5×(tp − enter1) = 113.5
     assert scn.density == 3               # target.family_density(명시 매핑)
@@ -79,7 +79,7 @@ def test_short_coords(monkeypatch):
     scn = zs.build_zone_scenario(_snap(mark), "short", "Breakdown", trade_style="day")
     assert scn.enter1 == 100.0           # target.lo
     assert scn.enter2 == 105.0           # deeper resistance.lo
-    assert scn.structural_sl == 107.0 + 0.5  # deeper.hi + 0.25×2
+    assert scn.structural_sl == 107.0 + 0.5  # 0.25×ATR
     assert scn.tp == 92.0                # support.hi
     assert scn.tp2 == 92.0 - 0.5 * (100.0 - 92.0)   # W2-S7(H-7) 미러: tp2 = tp − 0.5×(enter1 − tp) = 88.0
     assert scn.tp2 < scn.tp < scn.enter1 < scn.enter2 < scn.structural_sl
@@ -258,7 +258,7 @@ def test_atr_uses_floor_zone_tf(monkeypatch):
     _patch(monkeypatch, sm)
     scn = zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day")
     assert scn.enter2 == 95.0
-    # buf = 0.25 × ATR(15m=4.0) = 1.0 → SL = 93 − 1.0 = 92.0 (1h ATR 2.0 였다면 92.5 — 다름)
+    # buf = 0.25 × ATR(15m=4.0) = 1.0 → SL = 93 − 1.0 = 92.0
     assert scn.structural_sl == 92.0
     assert scn.atr == 4.0               # floor zone TF ATR
 
@@ -287,6 +287,33 @@ def test_enter2_glued_to_sl_drops_to_single_leg(monkeypatch):
     assert scn is not None
     # enter2(94.1) − SL(94.0−0.0025) ≈ 0.10 < 0.35(=0.0035×100) → enter2 drop
     assert scn.enter2 is None and scn.enter1 == 100.0
+
+
+def test_b_sw_swing_enter2_kept_when_above_base_glue_floor(monkeypatch):
+    """B-SW residual: enter2−sl 이 base floor 는 넘고 style(swing) floor 미만이어도 2-leg 유지.
+
+    구 버그: enter2 glue 에 scenario_min_sl_distance(style) 적용 → swing 1.35× 로
+    정상 평단 leg 가 single 로 drop. glue 는 base noise only.
+    """
+    mark = 105.0
+    # swing sr_tfs=4h — enter1=100, enter2=94.0, SL=93.62−0.0025=93.6175
+    # enter2−sl = 0.3825 ∈ (0.35 base, 0.4725 swing style) → 구=drop · 신=keep
+    sm = _srmap(mark, {"4h": 0.01}, [
+        _gz("4h", 98, 100, mark, 3),
+        _gz("4h", 93.62, 94.0, mark, 2),
+        _gz("4h", 109, 111, mark, 2),
+    ])
+    _patch(monkeypatch, sm)
+    scn = zs.build_zone_scenario(
+        _snap(mark), "long", "TrendPullback", trade_style="swing",
+    )
+    assert scn is not None
+    assert scn.enter1 == 100.0
+    assert scn.enter2 == 94.0
+    assert scn.leg_policy == "scale_in"
+    gap = abs(float(scn.enter2) - float(scn.structural_sl))
+    assert gap > 0.35
+    assert gap < 0.4725  # style floor 미만 구간 핀(구 버그면 enter2 is None)
 
 
 def test_enter1_glued_to_sl_rejects(monkeypatch):
@@ -360,6 +387,7 @@ def test_room_uses_ssr_duck_type(monkeypatch):
     _patch(monkeypatch, sm)
     scn = zs.build_zone_scenario(_snap(mark), "long", "X", trade_style="day")
     # room_fav_r = (tp 109 − enter1 100)/(enter1 100 − sl 92.5) = 9/7.5 = 1.2
+    assert scn is not None
     assert scn.room_fav_r is not None and abs(scn.room_fav_r - 1.2) < 0.01
 
 
@@ -612,9 +640,10 @@ def test_long_tp_anchors_to_nearest_structure_above_enter1(monkeypatch):
                                                       nearest_resistance=far_res))
     monkeypatch.delenv("CRYPTO_SCENARIO_SL_BUFFER_ATR", raising=False)
     monkeypatch.delenv("CRYPTO_STOP_FLOOR_PCT", raising=False)
-    # EV Stage-2 p_win 차등과 무관한 tp-앵커 기하 검증 — prior 0.5 로 구 breakeven(1.0) 고정.
-    monkeypatch.setenv("CRYPTO_EV_PRIOR_TREND", "0.5")
-    scn = zs.build_zone_scenario(_snap(mark), "long", "TrendPullback", trade_style="day")
+    # B2 day SL 폭↑ → 가까운 TP(102) 기하 RR 이 prior0.5 에서 rr_poor 가능 → p_win 주입으로 기하만 검증
+    scn = zs.build_zone_scenario(
+        _snap(mark), "long", "TrendPullback", trade_style="day", p_win=0.9,
+    )
     assert scn is not None
     assert scn.enter1 == 100.0
     assert scn.tp == 102.0          # inter.lo (구코드면 far_res.lo=109.0) — fire overhead 와 정합
@@ -635,9 +664,9 @@ def test_short_tp_anchors_to_nearest_structure_below_enter1(monkeypatch):
                                                       nearest_resistance=target))
     monkeypatch.delenv("CRYPTO_SCENARIO_SL_BUFFER_ATR", raising=False)
     monkeypatch.delenv("CRYPTO_STOP_FLOOR_PCT", raising=False)
-    # EV Stage-2 p_win 차등과 무관한 tp-앵커 기하 검증 — prior 0.5 로 구 breakeven(1.0) 고정.
-    monkeypatch.setenv("CRYPTO_EV_PRIOR_TREND", "0.5")
-    scn = zs.build_zone_scenario(_snap(mark), "short", "Breakdown", trade_style="day")
+    scn = zs.build_zone_scenario(
+        _snap(mark), "short", "Breakdown", trade_style="day", p_win=0.9,
+    )
     assert scn is not None
     assert scn.enter1 == 100.0
     assert scn.tp == 98.0           # inter.hi (구코드면 far_sup.hi=91.0)
@@ -689,17 +718,18 @@ def test_breakout_retest_long_tight_sl(monkeypatch):
     assert scn is not None
     assert scn.scenario_type == "breakout_retest_long"
     assert scn.enter1 == 103.0                # target.hi (retest level)
-    assert scn.structural_sl == 100.0 - 0.5   # target.lo − 0.25×ATR(tight, NOT deeper 95)
+    assert scn.structural_sl == 100.0 - 0.5   # tight noise buffer
     assert scn.enter2 is None                 # single-leg(평단추가 금지)
     assert scn.tp == 108.0                    # overhead
     assert scn.structural_sl < scn.enter1 < scn.tp
 
 
 def test_enqueue_ev_gate_uses_setup_p_win(monkeypatch):
-    """EV Stage-2 P2 배선 실증: enqueue rr_poor 컷이 셋업별 p_win 을 소비.
-    추세형(DonchianVolumeBreakout) prior 0.40(문헌값 명시)→breakeven 1.5 는 rr≈1.43 기하에서 차단(None),
-    동일 기하가 prior 0.5(breakeven 1.0)면 통과 — p_win 차등이 실제 판정을 바꾼다(공식 검증).
-    ⚠️ default prior 은 현재 임시 baseline(0.505, un-gate)이라 여기선 **문헌값 0.40 을 명시**해 차단 공식을 검증."""
+    """EV Stage-2 P2 + graded(2026-07-15): enqueue rr_poor 컷이 셋업별 p_win 을 소비하되 **deep(EV<−0.20
+    floor)만 hard 차단**. 동일 rr≈1.43 기하에서 — prior 0.30(EV≈−0.27 deep)→차단(None) ·
+    prior 0.40(EV≈−0.03 얕은)→통과(seq 서 soft open) · prior 0.5(EV≈+0.22)→통과. graded 전환으로
+    구 "EV<0 이진 차단"이 얕은 −EV 를 열어준다(p_win 차등은 deep 경계에서만 판정을 바꿈).
+    ⚠️ default prior 임시 baseline(0.505 un-gate) → 차단 공식 검증엔 **문헌값/deep prior 명시**."""
     mark = 105.0
     sm = _srmap(mark, {"1h": 2.0}, [
         _gz("1h", 100, 103, mark, 3),
@@ -707,11 +737,15 @@ def test_enqueue_ev_gate_uses_setup_p_win(monkeypatch):
         _gz("1h", 108, 110, mark, 2),
     ])
     _patch(monkeypatch, sm)
-    # 문헌 prior 0.40 명시(임시 un-gate default 0.505 우회 — 차단 공식 검증): rr≈1.43 < 1.5 → 차단
-    monkeypatch.setenv("CRYPTO_EV_PRIOR_TREND", "0.40")
+    # deep prior 0.30 (EV(1.43,0.30)≈−0.27 < −0.20 deep floor) → 차단(None)
+    monkeypatch.setenv("CRYPTO_EV_PRIOR_TREND", "0.30")
     blocked = zs.build_zone_scenario(_snap(mark), "long", "DonchianVolumeBreakout", trade_style="day")
     assert blocked is None
-    # prior 0.5 → 동일 기하 통과
+    # 얕은 −EV prior 0.40 (EV≈−0.03, −0.20 < EV < 0) → graded 통과(구 이진 차단 폐기)
+    monkeypatch.setenv("CRYPTO_EV_PRIOR_TREND", "0.40")
+    shallow = zs.build_zone_scenario(_snap(mark), "long", "DonchianVolumeBreakout", trade_style="day")
+    assert shallow is not None
+    # prior 0.5 (EV≈+0.22 양수) → 통과
     monkeypatch.setenv("CRYPTO_EV_PRIOR_TREND", "0.5")
     passed = zs.build_zone_scenario(_snap(mark), "long", "DonchianVolumeBreakout", trade_style="day")
     assert passed is not None
@@ -779,7 +813,7 @@ def test_breakdown_short_tight_sl(monkeypatch):
     assert scn is not None
     assert scn.scenario_type == "support_breakdown_short"
     assert scn.enter1 == 97.0                  # target.lo (retest level)
-    assert scn.structural_sl == 100.0 + 0.5    # tight (target.hi + buf, 거짓붕괴선)
+    assert scn.structural_sl == 100.0 + 0.5    # tight noise buffer
     assert scn.enter2 is None                  # single-leg
     assert scn.tp == 92.0
     assert scn.tp < scn.enter1 < scn.structural_sl
@@ -799,7 +833,7 @@ def test_sweep_reclaim_long_tight_sl(monkeypatch):
     assert scn is not None
     assert scn.scenario_type == "sweep_reclaim_long"
     assert scn.enter1 == 103.0
-    assert scn.structural_sl == 100.0 - 0.5   # tight (target.lo − buf)
+    assert scn.structural_sl == 100.0 - 0.5   # tight noise buffer
     assert scn.enter2 is None                 # single-leg
     assert scn.tp == 108.0
 
@@ -817,7 +851,69 @@ def test_sweep_reclaim_short_tight_sl(monkeypatch):
     assert scn is not None
     assert scn.scenario_type == "sweep_reclaim_short"
     assert scn.enter1 == 97.0                  # target.lo (retest level)
-    assert scn.structural_sl == 100.0 + 0.5    # tight (target.hi + buf)
+    assert scn.structural_sl == 100.0 + 0.5    # tight noise buffer
     assert scn.enter2 is None
     assert scn.tp == 92.0
     assert scn.tp < scn.enter1 < scn.structural_sl
+
+
+def test_b3_swing_sweep_stays_tight(monkeypatch):
+    """B3: swing style + 스윕 엔진도 레벨 무효화 tight 유지(enter2 없음). 구 swing→deep 강제 폐기."""
+    mark = 105.0
+    # swing sr_tfs = 4h/1d/1w — 맵에 4h 존 공급
+    sm = _srmap(mark, {"4h": 2.0}, [
+        _gz("4h", 100, 103, mark, 3),
+        _gz("4h", 95, 97, mark, 2),
+        _gz("4h", 108, 110, mark, 2),
+    ])
+    _patch(monkeypatch, sm)
+    monkeypatch.setenv("CRYPTO_SWING_MR_ROUTING_ENABLED", "0")
+    scn = zs.build_zone_scenario(
+        _snap(mark), "long", "WyckoffSpring", trade_style="swing",
+    )
+    assert scn is not None
+    assert scn.scenario_type == "sweep_reclaim_long"
+    assert scn.enter2 is None
+    assert scn.structural_sl == 100.0 - 0.5
+    assert scn.leg_policy == "single"
+
+
+def test_b3_mr_pullback_deep_not_level_type(monkeypatch):
+    """B3: MR(TrendPullback) 은 deep + leg2 (레벨 무효화 타입 아님). day 로 max-risk 통과."""
+    mark = 105.0
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 98, 100, mark, 3),
+        _gz("1h", 93, 95, mark, 2),
+        _gz("1h", 109, 111, mark, 2),
+    ])
+    _patch(monkeypatch, sm)
+    scn = zs.build_zone_scenario(
+        _snap(mark), "long", "TrendPullback", trade_style="day",
+    )
+    assert scn is not None
+    assert scn.scenario_type == ""
+    assert scn.enter2 == 95.0
+    assert scn.leg_policy == "scale_in"
+    # B5: MR 관측 패밀리
+    assert scn.observe_family == "mr"
+    assert scn.exit_archetype == "mr_bounce"
+
+
+def test_b5_sweep_builder_sets_observe_family(monkeypatch):
+    """B5: 스윕은 _build_sweep_reclaim 경로 · observe_family=sweep · single."""
+    mark = 105.0
+    sm = _srmap(mark, {"1h": 2.0}, [
+        _gz("1h", 100, 103, mark, 3),
+        _gz("1h", 95, 97, mark, 2),
+        _gz("1h", 108, 110, mark, 2),
+    ])
+    _patch(monkeypatch, sm)
+    scn = zs.build_zone_scenario(
+        _snap(mark), "long", "WyckoffSpring", trade_style="day",
+    )
+    assert scn is not None
+    assert scn.scenario_type == "sweep_reclaim_long"
+    assert scn.observe_family == "sweep"
+    assert scn.exit_archetype == "sweep_reclaim"
+    assert scn.leg_policy == "single"
+    assert scn.enter2 is None

@@ -104,6 +104,29 @@ def invalidated_by_scenario(
     return True, tuple(reasons)
 
 
+# 가격이 구조 boundary 를 실제로 침범한 사유(closed_close 이탈) — 이 사유가 있으면 defer 금지(가격이 이미 구조 너머).
+_STRUCT_BREACH_REASONS = ("retest_failed", "reclaim_failed", "support_lost", "resistance_lost")
+# 4H MSS flip(가격독립) 사유 — invalidated_by_mss 가 내는 정확한 라벨(SSOT). exact-set 매칭(substring 아님)으로
+# scenario:{st} 라벨 등에 "mss"/"flip" 이 섞여도 오탐 없게(2-lens S3 latent-coupling 봉합, 2026-07-14).
+_MSS_FLIP_REASONS = ("4h_mss_bearish_flip", "4h_mss_bullish_flip")
+
+
+def is_mss_only_invalidation(reasons: Tuple[str, ...]) -> bool:
+    """thesis 무효화 사유가 **4H MSS flip(가격독립)만**이고 구조 boundary 실침범(retest_failed 등)이
+    아니면 True (§8 결정5 conviction-defer 후보). MSS flip = 4H 저빈도 whipsaw-prone → 15m conviction 강하면
+    defer 대상. 구조 boundary 실침범 = 가격이 이미 구조 너머 = defer 금지(S5 SL 이 곧 hit). 순수·부작용 0.
+
+    ⚠️ 무효화 자체가 아니라 **defer 자격 분류**다 — reasons 가 비어있으면(무효화 아님) False.
+    ⚠️ **exact-set 매칭**(substring 아님, 2-lens S3): mss/breach 사유는 정확한 라벨 집합으로만 판정 →
+       ``scenario:{type}`` 라벨(고정 vocab)에 우연히 "mss"/"flip" 이 섞여도 오탐 없음.
+    """
+    if not reasons:
+        return False
+    struct_breach = any(r in _STRUCT_BREACH_REASONS for r in reasons)
+    mss_flip = any(r in _MSS_FLIP_REASONS for r in reasons)
+    return mss_flip and not struct_breach
+
+
 def mss_4h_from_snapshot(snapshot: Any) -> Optional[str]:
     """snapshot.candles_4h → 4H MSS flip 방향(bot monitor 사이드카용). 순수·fail-soft(실패 None)."""
     try:
@@ -125,5 +148,5 @@ def check_position_thesis(side: str, snapshot: Any) -> PositionThesisState:
 
 __all__ = [
     "PositionThesisState", "check_position_thesis", "invalidated_by_mss",
-    "invalidated_by_scenario", "mss_4h_from_snapshot",
+    "invalidated_by_scenario", "mss_4h_from_snapshot", "is_mss_only_invalidation",
 ]

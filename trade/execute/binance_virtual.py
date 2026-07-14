@@ -48,6 +48,11 @@ from trade.execute.base import (
     sl_mutation_lock_enabled,
 )
 from trade.entry.trade_style_policy import coerce_to_valid_style
+from trade.manage.scenario_inherit import (
+    kwargs_from_persist_dict,
+    kwargs_from_request,
+    persist_fields_from_position,
+)
 # codex S3 (2026-06-03): price_metrics 는 math/typing 만 의존하는 neutral leaf 모듈
 # (engine import 0 → 순환 없음). _build_fill 함수-로컬 import 였으나 item 2 로 _build_fill
 # 이 _position_guard() 안에서 실행되면서 'lock 보유 중 import lock' 경로가 생겨 모듈 스코프로
@@ -907,12 +912,8 @@ class BinanceFuturesVirtualBroker(Broker):
                             "promoted_at": p.promoted_at.isoformat() if getattr(p, "promoted_at", None) else None,
                             "trail_atr_mult": getattr(p, "trail_atr_mult", None),
                             "opened_at": p.opened_at.isoformat() if p.opened_at else None,
-                            # Overhaul P3 (observe-only): zone 구조좌표 persist(재시작 보존).
-                            "structural_exit_target": getattr(p, "structural_exit_target", None),
-                            "structural_invalidation": getattr(p, "structural_invalidation", None),
-                            "exit_target_density": getattr(p, "exit_target_density", 0),
-                            "scenario_basis": getattr(p, "scenario_basis", "") or "",
-                            "scenario_type": getattr(p, "scenario_type", "") or "",
+                            # Overhaul P3 + A-E1: 시나리오 도면·manage 힌트 persist.
+                            **persist_fields_from_position(p),
                             # S4 (전략층): 소유 태그 persist(재시작 보존).
                             "strategy_id": getattr(p, "strategy_id", "") or "",
                             "entry_score": int(getattr(p, "entry_score", 0) or 0),  # E 승격 타점(영속)
@@ -1145,12 +1146,8 @@ class BinanceFuturesVirtualBroker(Broker):
                     pre_promotion_tp1=meta.get("pre_promotion_tp1"),  # IMP-366
                     max_favorable_r=meta.get("max_favorable_r"),  # IMP-359
                     time_stop_partial_done=bool(meta.get("time_stop_partial_done", False)),  # W2 F1
-                    # Overhaul P3 (observe-only): zone 구조좌표 복원(구버전 → 키 없으면 default = 하위호환).
-                    structural_exit_target=meta.get("structural_exit_target"),
-                    structural_invalidation=meta.get("structural_invalidation"),
-                    exit_target_density=int(meta.get("exit_target_density", 0) or 0),
-                    scenario_basis=str(meta.get("scenario_basis", "") or ""),
-                    scenario_type=str(meta.get("scenario_type", "") or ""),
+                    # Overhaul P3 + A-E1: 시나리오 도면·manage 힌트 복원(구버전 키 없음=default).
+                    **kwargs_from_persist_dict(meta),
                     # S4 (전략층): 소유 태그 복원(구버전 meta = 키 없음 → "" 하위호환).
                     strategy_id=str(meta.get("strategy_id", "") or ""),
                     entry_score=int(meta.get("entry_score", 0) or 0),  # E 승격 타점(reconcile 영속)
@@ -1220,12 +1217,8 @@ class BinanceFuturesVirtualBroker(Broker):
                     pre_promotion_tp1=meta.get("pre_promotion_tp1"),  # IMP-366
                     max_favorable_r=meta.get("max_favorable_r"),  # IMP-359
                     time_stop_partial_done=bool(meta.get("time_stop_partial_done", False)),  # W2 F1
-                    # Overhaul P3 (observe-only): zone 구조좌표 복원(disk-only degraded 경로, 하위호환).
-                    structural_exit_target=meta.get("structural_exit_target"),
-                    structural_invalidation=meta.get("structural_invalidation"),
-                    exit_target_density=int(meta.get("exit_target_density", 0) or 0),
-                    scenario_basis=str(meta.get("scenario_basis", "") or ""),
-                    scenario_type=str(meta.get("scenario_type", "") or ""),
+                    # Overhaul P3 + A-E1: 시나리오 도면·manage 힌트 복원(disk-only, 하위호환).
+                    **kwargs_from_persist_dict(meta),
                     # S4 (전략층): 소유 태그 복원(구버전 meta = 키 없음 → "" 하위호환).
                     strategy_id=str(meta.get("strategy_id", "") or ""),
                     entry_score=int(meta.get("entry_score", 0) or 0),  # E 승격 타점(reconcile 영속)
@@ -2818,12 +2811,8 @@ class BinanceFuturesVirtualBroker(Broker):
                         # TF_STYLE_SR_REDESIGN(2026-06-14): 신호-owns resolved style 고정(토글 폐기).
                         # coerce_to_valid_style = broker 경계 방어(invalid → scalp+WARN).
                         trade_style=coerce_to_valid_style(getattr(request, "trade_style", "scalp")),
-                        # Overhaul P3 (observe-only): zone 구조좌표 복사(첫 진입만 — 아래 add 는 current 만 변경).
-                        structural_exit_target=getattr(request, "structural_exit_target", None),
-                        structural_invalidation=getattr(request, "structural_invalidation", None),
-                        exit_target_density=int(getattr(request, "exit_target_density", 0) or 0),
-                        scenario_basis=getattr(request, "scenario_basis", "") or "",
-                        scenario_type=getattr(request, "scenario_type", "") or "",
+                        # Overhaul P3 + A-E1: 시나리오 도면·manage 힌트 복사(첫 진입만).
+                        **kwargs_from_request(request),
                         # S4 (전략층): 발화 소유 태그 복사(첫 진입만).
                         strategy_id=getattr(request, "strategy_id", "") or "",
                         entry_score=int(getattr(request, "entry_score", 0) or 0),  # E 승격 타점 게이트
@@ -2870,12 +2859,8 @@ class BinanceFuturesVirtualBroker(Broker):
                 # TF_STYLE_SR_REDESIGN(2026-06-14): 신호-owns resolved style 고정(토글 폐기).
                 # coerce_to_valid_style = broker 경계 방어(invalid → scalp+WARN).
                 trade_style=coerce_to_valid_style(getattr(request, "trade_style", "scalp")),
-                # Overhaul P3 (observe-only): zone 구조좌표 복사(첫 진입만 — 아래 add 는 current 만 변경).
-                structural_exit_target=getattr(request, "structural_exit_target", None),
-                structural_invalidation=getattr(request, "structural_invalidation", None),
-                exit_target_density=int(getattr(request, "exit_target_density", 0) or 0),
-                scenario_basis=getattr(request, "scenario_basis", "") or "",
-                scenario_type=getattr(request, "scenario_type", "") or "",
+                # Overhaul P3 + A-E1: 시나리오 도면·manage 힌트 복사(첫 진입만).
+                **kwargs_from_request(request),
                 # S4 (전략층): 발화 소유 태그 복사(첫 진입만).
                 strategy_id=getattr(request, "strategy_id", "") or "",
                 entry_score=int(getattr(request, "entry_score", 0) or 0),  # E 승격 타점 게이트

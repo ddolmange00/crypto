@@ -174,3 +174,41 @@ def test_p2_closed_close_none_falls_back_to_mark():
     ok, r = invalidated_by_scenario("long", "breakout_retest_long", 95.0, 98.0, None, closed_close=None)
     assert ok and "retest_failed" in r
     assert invalidated_by_scenario("long", "breakout_retest_long", 99.0, 98.0, None, closed_close=None) == (False, ())
+
+
+# ── §8 결정5 (2026-07-14): is_mss_only_invalidation (conviction-defer 자격 분류) ──
+from trade.observe.analysis.position_thesis import is_mss_only_invalidation
+
+
+def test_mss_only_true_when_only_mss_flip():
+    """4H MSS flip 만(가격이 구조선 안쪽=미침범) → defer 후보 True. 실제 invalidated_by_scenario 출력으로 grounding."""
+    _, reasons = invalidated_by_scenario("long", "breakout_retest_long", 99.0, 98.0, "bearish_flip", closed_close=99.0)
+    assert reasons == ("4h_mss_bearish_flip", "scenario:breakout_retest_long")
+    assert is_mss_only_invalidation(reasons) is True
+
+
+def test_mss_only_false_on_structural_breach():
+    """가격이 구조 boundary 실침범(retest_failed) → 가격이 이미 구조 너머 → defer 금지(False)."""
+    _, reasons = invalidated_by_scenario("long", "breakout_retest_long", 94.0, 98.0, None, closed_close=94.0)
+    assert "retest_failed" in reasons
+    assert is_mss_only_invalidation(reasons) is False
+
+
+def test_mss_only_false_when_both_mss_and_breach():
+    """MSS flip + 구조 실침범 동시 → 가격이 구조 너머라 defer 금지(struct_breach 우선)."""
+    _, reasons = invalidated_by_scenario("long", "breakout_retest_long", 94.0, 98.0, "bearish_flip", closed_close=94.0)
+    assert "4h_mss_bearish_flip" in reasons and "retest_failed" in reasons
+    assert is_mss_only_invalidation(reasons) is False
+
+
+def test_mss_only_false_on_empty():
+    """무효화 사유 없음 → defer 후보 아님(False)."""
+    assert is_mss_only_invalidation(()) is False
+
+
+def test_mss_only_various_breach_labels():
+    """모든 구조 실침범 라벨(support_lost/resistance_lost/reclaim_failed)에서 defer 금지."""
+    for breach in ("support_lost", "resistance_lost", "reclaim_failed"):
+        assert is_mss_only_invalidation(("4h_mss_bearish_flip", breach)) is False
+    # 순수 MSS flip(short) 만 → True
+    assert is_mss_only_invalidation(("4h_mss_bullish_flip", "scenario:x")) is True

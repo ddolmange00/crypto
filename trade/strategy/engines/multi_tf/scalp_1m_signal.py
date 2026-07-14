@@ -90,7 +90,10 @@ class Scalp1mSignalEngine:
         return snapshot.candles_15m
 
     def evaluate(self, snapshot: MarketSnapshot) -> Optional[TradeSignal]:
-        if not env_flag("CRYPTO_SCALP_1M_ENABLED", default=True):
+        # 폐기(2026-07-13 대표님 승인): 게이트 진단 EV_mgmt −2.19R(최악, 우리 관리 후에도 net-neg).
+        # 1m EMA(9/21) cross = 최노이즈 트리거, 방향 WR(0.36)<breakeven(0.40)=fee 전에도 구조적 -EV,
+        # 수리불가(트리거 자체 방향 edge 부재). default OFF=cull. env=1 로 재활성(가역).
+        if not env_flag("CRYPTO_SCALP_1M_ENABLED", default=False):
             return None
         if snapshot.symbol not in ALLOWED_SYMBOLS:
             return None

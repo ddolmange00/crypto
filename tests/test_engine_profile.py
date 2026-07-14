@@ -272,7 +272,7 @@ def test_build_entry_decision_carries_decision_scalars(monkeypatch):
     import trade.strategy.scenario.pipeline as scenario_pipeline
     captured = {}
 
-    def _capture(snapshot, side, engine, *, decision_id="", trade_style="scalp", carry=None):
+    def _capture(snapshot, side, engine, *, decision_id="", trade_style="scalp", carry=None, signal=None):
         captured["carry"] = carry
         return None
 

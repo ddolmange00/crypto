@@ -19,20 +19,9 @@ from typing import Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
-
-def _is_us_dst(dt_utc: datetime) -> bool:
-    """미국 DST 적용 구간: 3월 둘째 일요일 02:00 ~ 11월 첫째 일요일 02:00 (현지).
-
-    UTC 기준으로 단순화 — 한두 시간 경계 오차는 무시 (FOMC/CPI 차단 윈도우는
-    1시간 이상 폭이므로 안전 범위 내).
-    """
-    year = dt_utc.year
-    mar_first = datetime(year, 3, 1, tzinfo=timezone.utc)
-    # 3월 첫 일요일 + 7일 = 둘째 일요일
-    mar_second_sun = mar_first + timedelta(days=(6 - mar_first.weekday()) % 7 + 7)
-    nov_first = datetime(year, 11, 1, tzinfo=timezone.utc)
-    nov_first_sun = nov_first + timedelta(days=(6 - nov_first.weekday()) % 7)
-    return mar_second_sun <= dt_utc < nov_first_sun
+# _is_us_dst 는 공용 leaf ``time_utils`` 로 이동(event_calendar_client 순환참조 해소).
+# 내부 호출부 하위호환을 위해 alias 유지.
+from trade.infra.common.time_utils import is_us_dst as _is_us_dst
 
 
 @dataclass(frozen=True)

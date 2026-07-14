@@ -1,0 +1,420 @@
+{
+  "gate": "Stage-2_regime_cell_split_and_dynamic_prior_zip",
+  "venue": "paper",
+  "trade_log_path": "/Users/ljm/CRYPTO_PROJECT/data/ledger/trade_log.json",
+  "n_closed": 256,
+  "by_regime": {
+    "up_trend": {
+      "n": 115,
+      "wr": 0.3304,
+      "avg_net_r": -0.261823,
+      "sum_net_r": -30.1096
+    },
+    "down_trend": {
+      "n": 74,
+      "wr": 0.473,
+      "avg_net_r": -0.116607,
+      "sum_net_r": -8.6289
+    },
+    "up_chop": {
+      "n": 44,
+      "wr": 0.3409,
+      "avg_net_r": -0.287236,
+      "sum_net_r": -12.6384
+    },
+    "down_chop": {
+      "n": 23,
+      "wr": 0.4783,
+      "avg_net_r": -0.17477,
+      "sum_net_r": -4.0197
+    }
+  },
+  "by_regime_setup": {
+    "down_chop|revert": {
+      "n": 14,
+      "wr": 0.5,
+      "avg_net_r": -0.261936,
+      "sum_net_r": -3.6671
+    },
+    "down_chop|trend": {
+      "n": 9,
+      "wr": 0.4444,
+      "avg_net_r": -0.039178,
+      "sum_net_r": -0.3526
+    },
+    "down_trend|revert": {
+      "n": 30,
+      "wr": 0.5,
+      "avg_net_r": -0.101293,
+      "sum_net_r": -3.0388
+    },
+    "down_trend|trend": {
+      "n": 44,
+      "wr": 0.4545,
+      "avg_net_r": -0.127048,
+      "sum_net_r": -5.5901
+    },
+    "up_chop|revert": {
+      "n": 42,
+      "wr": 0.3571,
+      "avg_net_r": -0.239905,
+      "sum_net_r": -10.076
+    },
+    "up_chop|trend": {
+      "n": 2,
+      "wr": 0.0,
+      "avg_net_r": -1.2812,
+      "sum_net_r": -2.5624
+    },
+    "up_trend|revert": {
+      "n": 91,
+      "wr": 0.3407,
+      "avg_net_r": -0.281169,
+      "sum_net_r": -25.5864
+    },
+    "up_trend|trend": {
+      "n": 24,
+      "wr": 0.2917,
+      "avg_net_r": -0.188467,
+      "sum_net_r": -4.5232
+    }
+  },
+  "by_regime_style_n_ge_3": {
+    "up_trend|scalp": {
+      "n": 58,
+      "wr": 0.3621,
+      "avg_net_r": -0.222997,
+      "sum_net_r": -12.9338
+    },
+    "up_trend|swing": {
+      "n": 51,
+      "wr": 0.2745,
+      "avg_net_r": -0.322012,
+      "sum_net_r": -16.4226
+    },
+    "down_trend|scalp": {
+      "n": 40,
+      "wr": 0.4,
+      "avg_net_r": -0.236827,
+      "sum_net_r": -9.4731
+    },
+    "down_trend|swing": {
+      "n": 31,
+      "wr": 0.5484,
+      "avg_net_r": 0.018642,
+      "sum_net_r": 0.5779
+    },
+    "up_chop|swing": {
+      "n": 22,
+      "wr": 0.5,
+      "avg_net_r": 0.024445,
+      "sum_net_r": 0.5378
+    },
+    "up_chop|scalp": {
+      "n": 19,
+      "wr": 0.1579,
+      "avg_net_r": -0.639205,
+      "sum_net_r": -12.1449
+    },
+    "down_chop|swing": {
+      "n": 15,
+      "wr": 0.4,
+      "avg_net_r": -0.201073,
+      "sum_net_r": -3.0161
+    },
+    "up_trend|day": {
+      "n": 6,
+      "wr": 0.5,
+      "avg_net_r": -0.125533,
+      "sum_net_r": -0.7532
+    },
+    "down_chop|day": {
+      "n": 5,
+      "wr": 0.6,
+      "avg_net_r": -0.23958,
+      "sum_net_r": -1.1979
+    },
+    "down_chop|scalp": {
+      "n": 3,
+      "wr": 0.6667,
+      "avg_net_r": 0.064767,
+      "sum_net_r": 0.1943
+    },
+    "up_chop|day": {
+      "n": 3,
+      "wr": 0.3333,
+      "avg_net_r": -0.343767,
+      "sum_net_r": -1.0313
+    },
+    "down_trend|day": {
+      "n": 3,
+      "wr": 0.6667,
+      "avg_net_r": 0.088767,
+      "sum_net_r": 0.2663
+    }
+  },
+  "prior_zip": [
+    {
+      "regime": "down_chop",
+      "setup": "revert",
+      "cell": "down_chop|revert",
+      "n": 14,
+      "raw_wr": 0.5,
+      "wilson_lo": 0.268,
+      "wilson_hi": 0.732,
+      "avg_net_r": -0.261936,
+      "sum_net_r": -3.6671,
+      "static_ungate": 0.55,
+      "static_lit": 0.55,
+      "dyn_raw": 0.5,
+      "dyn_shrunk_k150": 0.5457,
+      "abs_err_ungate": 0.05,
+      "abs_err_lit": 0.05,
+      "abs_err_shrunk": 0.0457,
+      "prior_draft": 0.5457,
+      "prior_draft_src": "shrunk_cell_k150"
+    },
+    {
+      "regime": "down_chop",
+      "setup": "trend",
+      "cell": "down_chop|trend",
+      "n": 9,
+      "raw_wr": 0.4444,
+      "wilson_lo": 0.1888,
+      "wilson_hi": 0.7334,
+      "avg_net_r": -0.039178,
+      "sum_net_r": -0.3526,
+      "static_ungate": 0.505,
+      "static_lit": 0.4,
+      "dyn_raw": 0.4444,
+      "dyn_shrunk_k150": 0.4025,
+      "abs_err_ungate": 0.0606,
+      "abs_err_lit": 0.0444,
+      "abs_err_shrunk": 0.0419,
+      "prior_draft": 0.4,
+      "prior_draft_src": "lit_fallback_n_lt_10"
+    },
+    {
+      "regime": "down_trend",
+      "setup": "revert",
+      "cell": "down_trend|revert",
+      "n": 30,
+      "raw_wr": 0.5,
+      "wilson_lo": 0.3315,
+      "wilson_hi": 0.6685,
+      "avg_net_r": -0.101293,
+      "sum_net_r": -3.0388,
+      "static_ungate": 0.55,
+      "static_lit": 0.55,
+      "dyn_raw": 0.5,
+      "dyn_shrunk_k150": 0.5417,
+      "abs_err_ungate": 0.05,
+      "abs_err_lit": 0.05,
+      "abs_err_shrunk": 0.0417,
+      "prior_draft": 0.5417,
+      "prior_draft_src": "shrunk_cell_k150"
+    },
+    {
+      "regime": "down_trend",
+      "setup": "trend",
+      "cell": "down_trend|trend",
+      "n": 44,
+      "raw_wr": 0.4545,
+      "wilson_lo": 0.3171,
+      "wilson_hi": 0.5993,
+      "avg_net_r": -0.127048,
+      "sum_net_r": -5.5901,
+      "static_ungate": 0.505,
+      "static_lit": 0.4,
+      "dyn_raw": 0.4545,
+      "dyn_shrunk_k150": 0.4124,
+      "abs_err_ungate": 0.0505,
+      "abs_err_lit": 0.0545,
+      "abs_err_shrunk": 0.0421,
+      "prior_draft": 0.4124,
+      "prior_draft_src": "shrunk_cell_k150"
+    },
+    {
+      "regime": "up_chop",
+      "setup": "revert",
+      "cell": "up_chop|revert",
+      "n": 42,
+      "raw_wr": 0.3571,
+      "wilson_lo": 0.2299,
+      "wilson_hi": 0.5083,
+      "avg_net_r": -0.239905,
+      "sum_net_r": -10.076,
+      "static_ungate": 0.55,
+      "static_lit": 0.55,
+      "dyn_raw": 0.3571,
+      "dyn_shrunk_k150": 0.5078,
+      "abs_err_ungate": 0.1929,
+      "abs_err_lit": 0.1929,
+      "abs_err_shrunk": 0.1507,
+      "prior_draft": 0.5078,
+      "prior_draft_src": "shrunk_cell_k150"
+    },
+    {
+      "regime": "up_chop",
+      "setup": "trend",
+      "cell": "up_chop|trend",
+      "n": 2,
+      "raw_wr": 0.0,
+      "wilson_lo": 0,
+      "wilson_hi": 0.6576,
+      "avg_net_r": -1.2812,
+      "sum_net_r": -2.5624,
+      "static_ungate": 0.505,
+      "static_lit": 0.4,
+      "dyn_raw": 0.0,
+      "dyn_shrunk_k150": 0.3947,
+      "abs_err_ungate": 0.505,
+      "abs_err_lit": 0.4,
+      "abs_err_shrunk": 0.3947,
+      "prior_draft": 0.4,
+      "prior_draft_src": "lit_fallback_n_lt_10"
+    },
+    {
+      "regime": "up_trend",
+      "setup": "revert",
+      "cell": "up_trend|revert",
+      "n": 91,
+      "raw_wr": 0.3407,
+      "wilson_lo": 0.2515,
+      "wilson_hi": 0.4427,
+      "avg_net_r": -0.281169,
+      "sum_net_r": -25.5864,
+      "static_ungate": 0.55,
+      "static_lit": 0.55,
+      "dyn_raw": 0.3407,
+      "dyn_shrunk_k150": 0.471,
+      "abs_err_ungate": 0.2093,
+      "abs_err_lit": 0.2093,
+      "abs_err_shrunk": 0.1303,
+      "prior_draft": 0.471,
+      "prior_draft_src": "shrunk_cell_k150"
+    },
+    {
+      "regime": "up_trend",
+      "setup": "trend",
+      "cell": "up_trend|trend",
+      "n": 24,
+      "raw_wr": 0.2917,
+      "wilson_lo": 0.1491,
+      "wilson_hi": 0.4917,
+      "avg_net_r": -0.188467,
+      "sum_net_r": -4.5232,
+      "static_ungate": 0.505,
+      "static_lit": 0.4,
+      "dyn_raw": 0.2917,
+      "dyn_shrunk_k150": 0.3851,
+      "abs_err_ungate": 0.2133,
+      "abs_err_lit": 0.1083,
+      "abs_err_shrunk": 0.0934,
+      "prior_draft": 0.3851,
+      "prior_draft_src": "shrunk_cell_k150"
+    }
+  ],
+  "prior_draft_table": [
+    {
+      "setup": "revert",
+      "regime": "down_chop",
+      "n": 14,
+      "raw_wr": 0.5,
+      "prior_draft": 0.5457,
+      "src": "shrunk_cell_k150",
+      "delta_vs_ungate": -0.0043,
+      "delta_vs_lit": -0.0043
+    },
+    {
+      "setup": "revert",
+      "regime": "down_trend",
+      "n": 30,
+      "raw_wr": 0.5,
+      "prior_draft": 0.5417,
+      "src": "shrunk_cell_k150",
+      "delta_vs_ungate": -0.0083,
+      "delta_vs_lit": -0.0083
+    },
+    {
+      "setup": "revert",
+      "regime": "up_chop",
+      "n": 42,
+      "raw_wr": 0.3571,
+      "prior_draft": 0.5078,
+      "src": "shrunk_cell_k150",
+      "delta_vs_ungate": -0.0422,
+      "delta_vs_lit": -0.0422
+    },
+    {
+      "setup": "revert",
+      "regime": "up_trend",
+      "n": 91,
+      "raw_wr": 0.3407,
+      "prior_draft": 0.471,
+      "src": "shrunk_cell_k150",
+      "delta_vs_ungate": -0.079,
+      "delta_vs_lit": -0.079
+    },
+    {
+      "setup": "trend",
+      "regime": "down_chop",
+      "n": 9,
+      "raw_wr": 0.4444,
+      "prior_draft": 0.4,
+      "src": "lit_fallback_n_lt_10",
+      "delta_vs_ungate": -0.105,
+      "delta_vs_lit": 0.0
+    },
+    {
+      "setup": "trend",
+      "regime": "down_trend",
+      "n": 44,
+      "raw_wr": 0.4545,
+      "prior_draft": 0.4124,
+      "src": "shrunk_cell_k150",
+      "delta_vs_ungate": -0.0926,
+      "delta_vs_lit": 0.0124
+    },
+    {
+      "setup": "trend",
+      "regime": "up_chop",
+      "n": 2,
+      "raw_wr": 0.0,
+      "prior_draft": 0.4,
+      "src": "lit_fallback_n_lt_10",
+      "delta_vs_ungate": -0.105,
+      "delta_vs_lit": 0.0
+    },
+    {
+      "setup": "trend",
+      "regime": "up_trend",
+      "n": 24,
+      "raw_wr": 0.2917,
+      "prior_draft": 0.3851,
+      "src": "shrunk_cell_k150",
+      "delta_vs_ungate": -0.1199,
+      "delta_vs_lit": -0.0149
+    }
+  ],
+  "fit_summary": {
+    "weighted_mae_static_ungate": 0.1494,
+    "weighted_mae_static_lit": 0.1388,
+    "weighted_mae_dyn_shrunk_k150": 0.099,
+    "rule": "dyn = clamp(lit_setup + (raw-lit)*n/(n+k), 0.25, 0.70); k=150; n<10 → lit_setup fallback",
+    "note": "zip = static_ungate(0.505/0.55) vs static_lit(0.40/0.55) vs dyn_raw vs dyn_shrunk — 코드 미배선, 초안만"
+  },
+  "policy_implication": {
+    "worst_cells": [
+      "up_trend|trend n=24 WR=0.292 avgR=-0.19 — un-gate over-optimistic",
+      "up_trend|revert n=91 WR=0.341 avgR=-0.28 — largest loss sink",
+      "up_chop|revert n=42 WR=0.357 avgR=-0.24"
+    ],
+    "best_cells": [
+      "down_trend|trend n=44 WR=0.455 avgR=-0.13 (least bad among large trend)",
+      "down_trend|revert n=30 WR=0.500 avgR=-0.10",
+      "down_chop|revert n=14 WR=0.500"
+    ],
+    "d_ev_nuance": "global trend WR 0.392 masks regime: down_* trend OK-ish; up_trend trend WR 0.29 sinks overall"
+  }
+}

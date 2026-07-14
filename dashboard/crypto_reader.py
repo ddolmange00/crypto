@@ -101,6 +101,39 @@ def _offline_system() -> dict[str, Any]:
         "trading_mode": "unknown",
         "active_preset": "unknown",
         "updated_at_utc": None,
+        # UI focus board fallback (matches Settings.symbols default)
+        "focus_symbols": [
+            "BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "DOGEUSDT",
+        ],
+    }
+
+
+def _offline_observe_panel() -> dict[str, Any]:
+    focus = [
+        "BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "DOGEUSDT",
+    ]
+    return {
+        "n": 0,
+        "scenario": {},
+        "scenario_pct": {},
+        "eqs_grade": {},
+        "eqs_good_count": 0,
+        "liq_trap_in_path_rate": None,
+        "mss_aligned_rate": None,
+        "focus_symbols": focus,
+        "by_symbol": [
+            {
+                "symbol": s,
+                "empty_slot": True,
+                "status": "스캔 대기",
+                "action": "WATCH",
+                "thesis": ["offline — export 대기"],
+                "reason": [],
+            }
+            for s in focus
+        ],
+        "by_symbol_extra": [],
+        "note": "crypto export offline",
     }
 
 
@@ -170,6 +203,7 @@ def _offline_state(reason: str) -> dict[str, Any]:
         ],
         "analysis": _offline_analysis(),
         "chart_markers": {},
+        "observe_panel": _offline_observe_panel(),
     }
 
 

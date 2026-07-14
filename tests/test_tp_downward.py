@@ -87,3 +87,36 @@ def test_sl_guard_none_backward_compat():
     # stop_loss 미제공(None) → 가드 skip(하위호환). 기존 동작 불변.
     d = _ev(aligned=False, fav=1.5, peak=1.6)  # stop_loss 인자 없음
     assert d.should_lower and d.new_tp1 == 106.0
+
+
+# ── §8 결정16: conviction 우선(다인자) — TP 하향 conviction 조건화 ──
+def test_conviction_high_no_lower(monkeypatch):
+    """conviction≥θ(추세 살아있음) → runner → 하향 금지(러너 더 먹기). trend_aligned=False 여도 conviction 우선."""
+    monkeypatch.delenv("CRYPTO_MANAGE_TP_DOWNWARD_THETA", raising=False)   # θ=0.0
+    # 추세 미정렬(=구 로직이면 하향)이지만 conviction 양수(+0.5) → runner → 하향 금지
+    d = evaluate_tp_downward(side="long", mark=105.0, atr=2.0, favorable_r=1.5, max_favorable_r=1.6,
+                             trend_aligned=False, take_profit_1=110.0, take_profit_2=115.0,
+                             conviction=0.5)
+    assert not d.should_lower and d.reason == "runner_no_lower"
+
+def test_conviction_low_lowers(monkeypatch):
+    """conviction<θ(추세 약화) → 하향(조기익절). trend_aligned=True(구 로직이면 runner) 여도 conviction 우선."""
+    monkeypatch.delenv("CRYPTO_MANAGE_TP_DOWNWARD_THETA", raising=False)
+    d = evaluate_tp_downward(side="long", mark=105.0, atr=2.0, favorable_r=1.5, max_favorable_r=1.6,
+                             trend_aligned=True, take_profit_1=110.0, take_profit_2=115.0,
+                             conviction=-0.3)
+    assert d.should_lower and d.new_tp1 == 106.0   # conviction 음 → 하향
+
+def test_conviction_none_falls_back_to_runner():
+    """conviction None → 기존 runner/trend_aligned 폴백(byte-identical)."""
+    d = evaluate_tp_downward(side="long", mark=105.0, atr=2.0, favorable_r=1.5, max_favorable_r=1.6,
+                             trend_aligned=True, take_profit_1=110.0, take_profit_2=115.0,
+                             conviction=None)
+    assert not d.should_lower and d.reason == "runner_no_lower"   # aligned+giveback작음=runner
+
+def test_conviction_nan_falls_back():
+    """conviction NaN → runner 폴백(안전)."""
+    d = evaluate_tp_downward(side="long", mark=105.0, atr=2.0, favorable_r=1.5, max_favorable_r=1.6,
+                             trend_aligned=False, take_profit_1=110.0, take_profit_2=115.0,
+                             conviction=float("nan"))
+    assert d.should_lower   # NaN→폴백→trend_aligned=False→하향

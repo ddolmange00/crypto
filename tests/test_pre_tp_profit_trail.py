@@ -103,18 +103,24 @@ def test_ratchet_only_never_loosens():
     assert p.stop_loss == 100.7
 
 
-def test_no_candles_noop_no_atr_fallback():
-    """방식 교체(대표님 2026-07-08): 캔들 미공급 시 mark-추종 fallback 없음 → no-op."""
+def test_no_candles_atr_peak_backup_not_mark_follow(monkeypatch):
+    """B-WOT: 캔들 미공급 → 구조 None → peak-ATR 백업(mark-follow 아님).
+
+    mult=2.0 default · peak≈mark(100.8) → cand=100.8−0.2=100.6 (구조 없을 때 room 확보).
+    구 mark∓ATR 단독 "팍 쪼임" 재도입 아님 — peak 앵커 + wider-of-two SSOT.
+    """
+    monkeypatch.delenv("CRYPTO_PRE_TP_WOT_ATR_MULT", raising=False)
     p = _pos(entry=100.0, sl=99.0, init_sl=99.0)
-    assert apply_pre_tp_profit_trail(p, mark=100.8, atr=0.1, candles=None) is False
-    assert p.stop_loss == 99.0
+    assert apply_pre_tp_profit_trail(p, mark=100.8, atr=0.1, candles=None) is True
+    assert p.stop_loss == pytest.approx(100.8 - 0.1 * 2.0)
 
 
-def test_insufficient_candles_noop():
-    """스윙 lookback(10봉) 미만 → 구조 산출 불가 → no-op."""
+def test_insufficient_candles_atr_peak_backup(monkeypatch):
+    """스윙 lookback 미만 → 구조 불가 → peak-ATR 백업(B-WOT 구조 불명확 분기)."""
+    monkeypatch.delenv("CRYPTO_PRE_TP_WOT_ATR_MULT", raising=False)
     p = _pos(entry=100.0, sl=99.0, init_sl=99.0)
-    assert apply_pre_tp_profit_trail(p, mark=100.8, atr=0.1, candles=_candles(low=100.5, n=5)) is False
-    assert p.stop_loss == 99.0
+    assert apply_pre_tp_profit_trail(p, mark=100.8, atr=0.1, candles=_candles(low=100.5, n=5)) is True
+    assert p.stop_loss == pytest.approx(100.8 - 0.1 * 2.0)
 
 
 def test_long_candidate_stays_below_mark():

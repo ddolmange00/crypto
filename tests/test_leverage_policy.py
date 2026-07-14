@@ -118,31 +118,41 @@ def test_btc_swing_b_is_3x():
     assert resolve_leverage(GRADE_B, "swing", "BTCUSDT", 10).leverage == 3
 
 
-def test_eth_factor_0_8():
-    """ETH = BTC × 0.8. A+ scalp → 10 × 0.8 = 8x."""
+def test_eth_factor_0_8_then_alt_cap_5():
+    """ETH = BTC × 0.8 → raw 8, 알트 상한 5 → 5x (대표님 2026-07-14)."""
     d = resolve_leverage(GRADE_A_PLUS, "scalp", "ETHUSDT", 10)
-    assert d.leverage == 8
+    assert d.leverage == 5
+    assert d.symbol_factor == 0.8
+    assert "alt_cap" in d.reason
 
 
 def test_eth_swing_a_plus():
-    """5 × 0.8 = 4x."""
+    """5 × 0.8 = 4x (alt_cap 5 미만 → 그대로)."""
     assert resolve_leverage(GRADE_A_PLUS, "swing", "ETHUSDT", 10).leverage == 4
 
 
-def test_sol_factor_0_6():
-    """SOL = BTC × 0.6. A+ scalp → round(10 × 0.6) = 6x."""
-    assert resolve_leverage(GRADE_A_PLUS, "scalp", "SOLUSDT", 10).leverage == 6
+def test_sol_factor_0_6_then_alt_cap_5():
+    """SOL raw round(10×0.6)=6 → alt_cap 5."""
+    assert resolve_leverage(GRADE_A_PLUS, "scalp", "SOLUSDT", 10).leverage == 5
 
 
-def test_xrp_factor_0_6():
-    assert resolve_leverage(GRADE_A_PLUS, "scalp", "XRPUSDT", 10).leverage == 6
+def test_xrp_alt_cap_5():
+    assert resolve_leverage(GRADE_A_PLUS, "scalp", "XRPUSDT", 10).leverage == 5
 
 
 def test_unknown_symbol_uses_conservative_default():
-    """알려지지 않은 심볼은 0.5 계수. 10 × 0.5 = 5x."""
+    """알려지지 않은 심볼은 0.5 계수. 10 × 0.5 = 5x (alt_cap 경계)."""
     d = resolve_leverage(GRADE_A_PLUS, "scalp", "UNKNOWNUSDT", 10)
     assert d.leverage == 5
     assert d.symbol_factor == 0.5
+
+
+def test_alt_cap_env_override(monkeypatch):
+    """CRYPTO_ALT_LEVERAGE_MAX 로 알트 상한 조정 (rollback/튜닝)."""
+    monkeypatch.setenv("CRYPTO_ALT_LEVERAGE_MAX", "3")
+    assert resolve_leverage(GRADE_A_PLUS, "scalp", "ETHUSDT", 10).leverage == 3
+    # BTC 는 alt_cap 무관
+    assert resolve_leverage(GRADE_A_PLUS, "scalp", "BTCUSDT", 10).leverage == 10
 
 
 def test_max_leverage_cap_enforced():

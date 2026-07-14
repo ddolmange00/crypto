@@ -2,6 +2,13 @@
 
 [Wave 2 S1 2026-07-11] engine/observe/analysis/ → trade/strategy/scenario/ 이주(로직 무변경).
 
+⭐ 소유권 (PIPELINE_SKELETON Phase A, 2026-07-14 — 불가침):
+  · 지지/저항 레벨 생산 = trade/levels (build_sr_map / select_style_sr). 본 모듈은 소비만.
+  · enter / structural_sl / tp / enter2 / entry_mode / leg_policy = **본 시나리오 공장** 권위.
+  · 전략(StrategySpec)·엔진 = side·thesis·style 힌트·strategy_id 의견만. 전략별 compute_sl/tp 금지.
+  · 관리층 = structural_sl 상속·no-retreat·trail (진입 SL 재발명 금지).
+  상세 산정 표 = flow_V2/03_strategy_scenario/PIPELINE_SKELETON_PLAN.md Phase B L1.
+
 ZONE_SCENARIO_OVERHAUL §5 P1. 엔진이 *방향(side)* 만 주면, **B2 ConfluenceZoneMap 의 가격 band
 경계에서 진입 시나리오 좌표(enter1·enter2·structural_sl·tp)를 산출**한다(ATR 배수 아님 — 주인님 비전).
 즉발 신호의 entry/SL/TP(고정 RR)를 폐기하고, 구조(zone)가 진입/청산 좌표를 정한다.
@@ -23,20 +30,36 @@ import os
 from typing import Optional, Tuple
 
 from trade.levels.api import build_sr_map, select_style_sr
-from trade.strategy.scenario.policy import scenario_min_sl_pct
+from trade.strategy.scenario.policy import (
+    resolve_strategy_opinion,
+    scenario_enter2_glue_floor,
+    scenario_min_sl_distance,
+    scenario_risk_distance_too_wide,
+    scenario_sl_offset_atr,
+    strategy_opinion_allows_scenario_type,
+    strategy_opinion_min_rr_ok,
+)
+from trade.strategy.scenario.confirm import (
+    CONFIRM_RETEST_RECLAIM,
+    default_confirm_mode_for_builder,
+)
 from trade.strategy.scenario.types import (
     ST_BREAKOUT_RETEST_LONG,
     ST_MEAN_REVERSION,
+    ST_OWN_LEVEL,
     ST_SUPPORT_BREAKDOWN_SHORT,
     ST_SWEEP_RECLAIM_LONG,
     ST_SWEEP_RECLAIM_SHORT,
     ZoneScenario,
+    archetype_for_scenario_type,
+    is_sweep_scenario_type,
+    observe_family_for_scenario_type,
+    OBS_FAMILY_BREAKOUT_STOP,
+    OBS_FAMILY_LEVEL_RETEST,
 )
 
-# step4: tight-SL retest 기하로 가는 known scenario_type 화이트리스트(임의 문자열→MR 폴백, Codex S3 방어).
-_TIGHT_SCENARIO_TYPES = frozenset({
-    ST_BREAKOUT_RETEST_LONG, ST_SWEEP_RECLAIM_LONG, ST_SWEEP_RECLAIM_SHORT, ST_SUPPORT_BREAKDOWN_SHORT,
-})
+# B3: tight 화이트리스트는 policy.scenario_level_invalidation_types() SSOT
+# (캘리브/env 로 후교체). 로컬 복제 금지 — 드리프트 방지.
 
 # W2-S7(H-7): TP2 = 구조 TP(다음 반대 zone) 너머 이 비율만큼 확장(추세 연장 여지). 보수.
 # 좌표 SSOT(zone_scenario)로 이관(구 scenario_fire._TP2_EXTENSION) — enqueue enter1 앵커 산출 + refresh 재앵커.
@@ -64,24 +87,6 @@ def compute_tp2(tp: float, anchor: float, side: str) -> Optional[float]:
     return tp2
 
 
-def _sl_buffer_atr() -> float:
-    """structural_sl = 최저/최고 진입 zone 너머 buffer×ATR (structural_stop _ATR_BUFFER 정합)."""
-    raw = os.getenv("CRYPTO_SCENARIO_SL_BUFFER_ATR", "0.25")
-    try:
-        v = float(raw)
-        return v if v == v and v >= 0 else 0.25
-    except (TypeError, ValueError):
-        return 0.25
-
-
-def _min_sl_pct() -> float:
-    """zone 진입 최소 SL 거리(entry 대비). Phase 1-1b — stop_floor carve-out(zone=floor skip) 후
-    구조 SL 이 노이즈보다 tight 하면 즉시손절 위험 → 최소거리 미달 zone 정리. 임계는 stop_floor 의
-    노이즈 플로어(CRYPTO_STOP_FLOOR_PCT, 이미 캘리브레이션됨)를 재사용한다(직관 신규임계 금지, 0-A).
-    범위밖/파싱불가 → 0.0035(=stop_floor._floor_pct 와 동일 default)."""
-    return scenario_min_sl_pct()
-
-
 def build_zone_scenario(
     snapshot,
     side: str,
@@ -89,37 +94,76 @@ def build_zone_scenario(
     *,
     scenario_type: Optional[str] = None,
     decision_id: str = "",
-    trade_style: str = "scalp",
+    trade_style: str = "",
     carry: Optional[dict] = None,
     block_reason: Optional[list] = None,
     p_win: Optional[float] = None,
 ) -> Optional[ZoneScenario]:
-    """step4 디스패처(2026-06-16, STEP4_NAMED_SCENARIOS_DESIGN.md): scenario_type 별 진입 기하.
-    scenario_type 미지정 시 _route_scenario_type(engine,side)로 결정. 신규 named 시나리오(non-MR)는 전부
-    동일 **MR retest 기하 + tight SL**(상태기계 불요 — anti-FOMO retest-entry 통일):
-      · 구조-레벨 breakout(_BREAKOUT_RETEST_ENGINES)+long → breakout-retest (S1)
-      · sweep-reclaim(_SWEEP_RECLAIM_ENGINES)+long/short → sweep-reclaim (S2)
-      · 구조-레벨 breakdown(_BREAKDOWN_SHORT_ENGINES)+short → breakdown-short (S3)
-    그 외(MR 엔진 SupportBounce/TrendPullback·미등록·제외 래퍼 AlBrooks/MaxPain) → legacy MR(byte-identical).
+    """step4 디스패처 + B3 sl_mode SSOT.
 
-    p_win (P4 Slice-2 S1, 2026-07-07): -EV enqueue 게이트의 승률 주입 seam. None(기본=라이브)이면
-    현행 resolve_entry_p_win(engine_health TTL 캐시 — 디스크 read) 그대로(byte-identical). 백테가
-    setup_win_prior 결정론 값을 주입해 라이브 engine_health 디스크 read(재현성/시간누설)를 차단한다.
+    scenario_type 미지정 시 _route_scenario_type(engine,side).
+      · breakout/sweep/breakdown 라벨 → policy.scenario_sl_mode → tight|deep
+      · MR("") → deep
+    tight = 레벨 무효화(broken/swept zone 직전) + single-leg (프로: 스윕·레벨 재테스트)
+    deep  = 더 깊은 구조 + enter2 scale-in
+
+    B3: swing style 이라고 tight 를 deep 으로 덮지 않음(기본). 롤백만
+    CRYPTO_SWING_MR_ROUTING_ENABLED=1 또는 calibration.force_swing_deep_on_level_types.
+
+    trade_style (B1): 미해소 → style_unknown.
     """
+    def _blk(tag: str):
+        if block_reason is not None:
+            block_reason.append(tag)
+        return None
+
+    # B1: style 해소 — 미상은 도면 산출 금지(scalp 강제 상속 차단)
+    from trade.strategy.scenario.policy import (
+        resolve_scenario_trade_style,
+        scenario_sl_mode,
+    )
+    _sid = (carry or {}).get("strategy_id") if carry else None
+    _style = resolve_scenario_trade_style(
+        trade_style=trade_style, strategy_id=_sid,
+    )
+    if _style is None:
+        return _blk("style_unknown")
+    trade_style = _style
+
+    # SCENARIO_ARCHETYPE_REDESIGN slice2 (2026-07-15 EV 확정): BREAKOUT archetype(long) 라우팅.
+    # ⭐**swing-only**: retest-reclaim 확증 돌파는 swing 에서만 realizable +EV — 백테(day90/swing500,
+    # 20bps 슬리피지) swing +0.36~0.64R·WR62~67% / **day 는 20bps 서 −EV(phantom-fragile)** →
+    # day/scalp 는 auto-route skip=MR 유지. 증거=pipeline/results/bo_ev_swing500_slip20_20260715.txt.
+    # `_build_breakout` 은 confirm_mode=retest_reclaim 강제(워처 evaluate_retest_reclaim 로 ENTER_1 게이트).
+    # 엔진 필터 = **구조레벨 돌파 큐레이션**(_BREAKOUT_RETEST_ENGINES, DonchianVolumeBreakout 등) —
+    # coarse thesis_type==BREAKOUT 은 momentum-impulse(MomentumBurst·VolatilityContraction·Scalp1m 등,
+    # tight-SL retest 부적합) 를 잘못 포함(safety S2). 백테 커버리지(구조레벨 돌파)와 정합 + frozenset↔
+    # thesis 이원화(researcher S2) 해소 — _route_scenario_type 의 breakout_retest_long 판정과 동일 소스.
+    if (scenario_type is None and _archetype_breakout_enabled()
+            and str(side or "").lower() == "long"
+            and str(trade_style or "").lower() == "swing"
+            and engine in _BREAKOUT_RETEST_ENGINES):
+        return _build_breakout(snapshot, side, engine, decision_id=decision_id,
+                               trade_style=trade_style, carry=carry,
+                               block_reason=block_reason, p_win=p_win)
     st = scenario_type if scenario_type is not None else _route_scenario_type(engine, side)
-    if st in _TIGHT_SCENARIO_TYPES:   # known constant 만 tight(임의 문자열→MR, Codex S3 방어)
-        # 모든 신규 named 시나리오(breakout-retest/sweep-reclaim/breakdown) = **MR retest 기하 + tight SL**
-        #   (broken/swept zone 바로 너머=무효선, single-leg). ⭐핵심(verify-before-build): anti-FOMO 도리상
-        #   event-entry(돌파/reclaim 즉시) 대신 retest-entry 로 통일 → MR 'return to level'(mark→enter1)이
-        #   곧 retest 진입 = **7-상태기계 불요**(RUNAWAY=retest 없이 달아남, INVALIDATED=무효). 검증:
-        #   MR deep SL 은 이들을 RR<1 로 reject → tight SL 이 공급 복원(STEP4 S1/S2 합성테스트 확인).
-        return _build_meanreversion(snapshot, side, engine, decision_id=decision_id,
-                                    trade_style=trade_style, carry=carry,
-                                    sl_mode="tight", out_scenario_type=st,
-                                    block_reason=block_reason, p_win=p_win)
-    return _build_meanreversion(snapshot, side, engine, decision_id=decision_id,
-                                trade_style=trade_style, carry=carry,
-                                block_reason=block_reason, p_win=p_win)
+    # B5: sweep 전용 진입점 (관측·후속 확증 자리). 기하=tight MR 재사용.
+    if is_sweep_scenario_type(st):
+        return _build_sweep_reclaim(
+            snapshot, side, engine, decision_id=decision_id,
+            trade_style=trade_style, carry=carry,
+            out_scenario_type=st, block_reason=block_reason, p_win=p_win,
+        )
+    # B3: sl_mode = policy SSOT (레벨 무효화 archetype → tight, MR → deep)
+    _mode = scenario_sl_mode(st, trade_style)
+    scn = _build_meanreversion(
+        snapshot, side, engine, decision_id=decision_id,
+        trade_style=trade_style, carry=carry,
+        sl_mode=_mode, out_scenario_type=st,
+        block_reason=block_reason, p_win=p_win,
+    )
+    # A-C2: breakout/breakdown 라벨 → retest-reclaim 확증 경로 심화 (raw stop-entry 아님)
+    return _apply_breakout_retest_confirm(scn, st)
 
 
 # step4 S1 (Codex S2 narrow): breakout-retest 는 *구조-레벨 돌파*(수평/패턴 레벨 = retest 존재) 엔진만.
@@ -183,13 +227,201 @@ def _route_scenario_type(engine: str, side: str) -> str:
     return ST_MEAN_REVERSION
 
 
+def _assemble_scenario(
+    *,
+    enter1: float,
+    structural_sl: float,
+    tp: float,
+    enter2: Optional[float],
+    side_l: str,
+    ssr,
+    target,
+    atr: float,
+    density: int,
+    engine: str,
+    trade_style: str,
+    out_scenario_type: str,
+    snapshot,
+    p_win: Optional[float],
+    decision_id: str,
+    carry: Optional[dict],
+    block_reason: Optional[list],
+    apply_room_gate: bool = True,
+    entry_mode: str = "",
+    leg_policy: str = "",
+    sl_mode: str = "deep",
+) -> Optional[ZoneScenario]:
+    """coord(enter/sl/tp) → room·EV 게이트 → ZoneScenario. MR·breakout 공유 assembly(중복 회피).
+
+    apply_room_gate: room 게이트(compute_expected_net_r)는 **enter1<mark(되돌아옴) MR-geometry 전제** —
+      MR/pullback 만 True. breakout(enter1=res.hi>mark stop-entry)은 False(room 오산 회피 — EV/min_sl/coord
+      는 caller 가 이미 검증, EV 게이트가 RR<breakeven 을 거름). = 단일함수 archetype 플래그(이원화 아님).
+    좌표 불변식·min_sl 은 caller(builder) 책임(archetype 별 상이). 여기선 room+EV 게이트 + 생성만.
+    room 산출(room_fav_r 필드)은 항상 시도(비-load-bearing 기록); 게이트 컷만 플래그 소관.
+    entry_mode/leg_policy: B4 — leg_policy = policy.scenario_resolve_leg_policy(sl_mode, enter2).
+    """
+    def _blk(tag: str):
+        if block_reason is not None:
+            block_reason.append(tag)
+        return None
+
+    from trade.strategy.scenario.policy import scenario_resolve_leg_policy
+
+    # 도면 메타: entry_mode 기하 유도 · leg_policy SSOT(B4)
+    _emode = str(entry_mode or "").strip().lower()
+    if _emode not in ("limit", "stop", "market"):
+        _emode = "limit" if apply_room_gate else "stop"
+    # tight 는 enter2 무시(single). deep+enter2 → scale_in.
+    _e2_for_pol = enter2 if str(sl_mode or "").lower() != "tight" else None
+    if str(sl_mode or "").lower() == "tight":
+        enter2 = None  # B4: tight 도면에 enter2 좌표 잔존 금지 (큐·RR 오인 차단)
+    _lpol = scenario_resolve_leg_policy(
+        sl_mode=sl_mode, enter2=_e2_for_pol if enter2 is None else enter2, explicit=leg_policy,
+    )
+    # enter2 와 leg_policy 정합: single 이면 좌표도 None
+    if _lpol == "single":
+        enter2 = None
+
+    # room(B3) — enter1 기준 다음 반대 zone 거리 (기록용; 게이트는 apply_room_gate 소관)
+    room_fav_r = None
+    room_sufficient = False
+    eqr = None
+    try:
+        from trade.observe.analysis.entry_quality import compute_expected_net_r, resolve_taker_fee_rate
+        eqr = compute_expected_net_r(enter1, structural_sl, side_l, ssr,
+                                     fee_rate=resolve_taker_fee_rate(), fav_target=tp)
+        if eqr is not None:
+            room_fav_r = eqr["room_fav_r"]
+            room_sufficient = bool(eqr["room_sufficient"])
+    except Exception:  # noqa: BLE001 — room 산출 실패해도 시나리오는 유효(room=None)
+        eqr = None
+
+    # ① room 게이트(MR-geometry 전용): room 산출됐는데 부족이면 컷. eqr=None(미산출)은 통과(fail-soft).
+    if apply_room_gate and eqr is not None and not room_sufficient:
+        return _blk("room_insufficient")
+    # ② -EV 게이트(EV Stage-1): 계획 진입가 기준 EV<0 → 컷. 2-leg 은 blended 평단 RR(RC2). 순수 geometry.
+    from trade.entry.entry_quality_score import compute_rr, cost_r_from_geometry, is_deep_negative_ev
+    if enter2 is not None:
+        from trade.execute.blended_avg_rr_gate import blended_avg_entry, STATIC_BLENDED_LEG_WEIGHTS
+        _w1, _w2 = STATIC_BLENDED_LEG_WEIGHTS
+        _rr_basis = blended_avg_entry([(_w1, float(enter1)), (_w2, float(enter2))]) or enter1
+    else:
+        _rr_basis = enter1
+    _entry_rr = compute_rr(_rr_basis, structural_sl, tp, side_l)
+    _entry_cost_r = cost_r_from_geometry(_rr_basis, structural_sl, trade_style, side_l)
+    if p_win is None:
+        from trade.entry.win_prior import resolve_entry_p_win
+        p_win = resolve_entry_p_win(engine, trade_style)
+    # graded −EV(2026-07-15): deep(구조적 garbage)만 hard 차단. 얕은 −EV 는 시나리오 통과 →
+    # seq 단일 지점서 ev_soft_size_mult 로 열되 작게(3점 동일 SSOT, 이원화 회피).
+    if is_deep_negative_ev(_entry_rr, p_win=p_win, cost_r=_entry_cost_r):
+        return _blk("rr_poor")
+
+    _c = carry or {}
+    _st = str(out_scenario_type or ST_MEAN_REVERSION)
+    # A-D1: StrategySpec 의견 소비 — min_rr·allowed scenario_types·manage 힌트
+    _sid = _c.get("strategy_id")
+    _opinion = resolve_strategy_opinion(_sid)
+    if not strategy_opinion_allows_scenario_type(_opinion, _st):
+        return _blk("strategy_scenario_type")
+    if not strategy_opinion_min_rr_ok(_opinion, _entry_rr):
+        return _blk("strategy_min_rr")
+    _obs = observe_family_for_scenario_type(_st)
+    _cmode = default_confirm_mode_for_builder(
+        scenario_type=_st, observe_family=_obs, entry_mode=_emode,
+    )
+    _mtp = ""
+    _mtr = ""
+    _smin_rr = None
+    if _opinion:
+        _mtp = str(_opinion.get("manage_tp_profile") or "")
+        _mtr = str(_opinion.get("manage_trail_profile") or "")
+        _smin_rr = _opinion.get("min_rr")
+    # level-retest / MR: confirm_level 미설정(enter1 프록시는 retest 모드에서만 의미).
+    # stop-entry(breakout_stop) 는 호출부에서 confirm_level·observe_family 덮어씀.
+    return ZoneScenario(
+        symbol=str(getattr(snapshot, "symbol", "") or ""),
+        side=side_l,
+        engine=str(engine or ""),
+        scenario_type=_st,
+        enqueue_ts="",
+        target_lo=float(target.lo),
+        target_hi=float(target.hi),
+        atr=atr,
+        enter1=float(enter1),
+        structural_sl=float(structural_sl),
+        tp=float(tp),
+        tp2=compute_tp2(float(tp), float(enter1), side_l),
+        enter2=float(enter2) if enter2 is not None else None,
+        density=density,
+        room_sufficient=room_sufficient,
+        room_fav_r=room_fav_r,
+        trade_style=trade_style,
+        decision_id=str(decision_id or ""),
+        conviction=float(_c.get("conviction") or 0.0),
+        entry_evidence=float(_c.get("entry_evidence") or 0.0),
+        n_bases=int(_c.get("n_bases") or 0),
+        analysis_score=int(_c.get("analysis_score") or 55),
+        analysis_score_raw=int(_c.get("analysis_score_raw") or _c.get("analysis_score") or 55),
+        regime_verdict=str(_c.get("regime_verdict") or ""),
+        regime_block_reasons=list(_c.get("regime_block_reasons") or []),
+        btc_thesis_aligned=_c.get("btc_thesis_aligned"),
+        elig_verdict=str(_c.get("elig_verdict") or ""),
+        elig_engine_net_r=_c.get("elig_engine_net_r"),
+        elig_strength=float(_c.get("elig_strength") or 0.0),
+        strategy_id=_c.get("strategy_id"),
+        fire_mode=str(_c.get("fire_mode") or ""),
+        manage_tp_profile=_mtp,
+        manage_trail_profile=_mtr,
+        strategy_min_rr=_smin_rr if _smin_rr is not None else None,
+        consensus_size_mult=float(_c.get("consensus_size_mult") or 1.0),
+        entry_mode=_emode,
+        leg_policy=_lpol,
+        confirm_mode=_cmode,
+        exit_archetype=archetype_for_scenario_type(_st),
+        observe_family=_obs,
+    )
+
+
+def _build_sweep_reclaim(
+    snapshot,
+    side: str,
+    engine: str,
+    *,
+    decision_id: str = "",
+    trade_style: str = "",
+    carry: Optional[dict] = None,
+    out_scenario_type: str = ST_SWEEP_RECLAIM_LONG,
+    block_reason: Optional[list] = None,
+    p_win: Optional[float] = None,
+) -> Optional[ZoneScenario]:
+    """B5: SWEEP 관측·확장 전용 빌더 진입점.
+
+    기하 = tight mean-reversion (broken/swept zone 직전 SL + single-leg) — 프로 스윕 무효화.
+    별 함수로 분리한 이유: funnel/cohort 가 observe_family=sweep 으로 집계하고,
+    이후 스윕 전용 확증(윅 회복·CVD 등)을 여기만 확장하면 MR deep 경로와 섞이지 않음.
+    """
+    if out_scenario_type not in (ST_SWEEP_RECLAIM_LONG, ST_SWEEP_RECLAIM_SHORT):
+        # side 로 라벨 보정 (호출 실수 방어)
+        side_l = str(side or "").lower()
+        out_scenario_type = (
+            ST_SWEEP_RECLAIM_LONG if side_l == "long" else ST_SWEEP_RECLAIM_SHORT
+        )
+    return _build_meanreversion(
+        snapshot, side, engine,
+        decision_id=decision_id, trade_style=trade_style, carry=carry,
+        sl_mode="tight", out_scenario_type=out_scenario_type,
+        block_reason=block_reason, p_win=p_win,
+    )
+
+
 def _build_meanreversion(
     snapshot,
     side: str,
     engine: str,
     *,
     decision_id: str = "",
-    trade_style: str = "scalp",
+    trade_style: str = "",
     carry: Optional[dict] = None,
     sl_mode: str = "deep",
     out_scenario_type: str = ST_MEAN_REVERSION,
@@ -276,7 +508,10 @@ def _build_meanreversion(
         atr = _atr_of(floor_zone.tf) or _atr_of(target.tf)
         if atr <= 0:
             return _blk("atr_invalid")
-        structural_sl = float(floor_zone.lo) - _sl_buffer_atr() * atr
+        # 프로 SL: 구조 무효화(floor zone.lo) − 노이즈 버퍼×ATR 만. style 배수로 키우지 않음
+        # (style 폭 = sr_tfs 가 고른 구조 거리로 자연 발생). policy.scenario_sl_offset_atr SSOT.
+        _sl_off = scenario_sl_offset_atr(_style) * atr
+        structural_sl = float(floor_zone.lo) - _sl_off
         # tp = enter1 위 *최근접* 구조(all_zones — fire refresh_fire_coords 와 동일 pool·기준). 구
         #   tp=opposite.lo(=select_style_sr.nearest_resistance, **mark 기준**)는 P0b center-라우팅으로
         #   enter1~mark 사이 중간 저항(enqueue 때 mark 아래라 support 로 라우팅돼 res 후보서 누락)을 건너뛰어
@@ -302,7 +537,8 @@ def _build_meanreversion(
         atr = _atr_of(ceil_zone.tf) or _atr_of(target.tf)
         if atr <= 0:
             return _blk("atr_invalid")
-        structural_sl = float(ceil_zone.hi) + _sl_buffer_atr() * atr
+        _sl_off = scenario_sl_offset_atr(_style) * atr
+        structural_sl = float(ceil_zone.hi) + _sl_off
         # tp = enter1 아래 *최근접* 구조(미러 — fire underfoot 와 동일 pool·기준). 구 tp=opposite.hi(mark
         #   기준 nearest_support)의 center-라우팅 과대설정 → fire tp_room_blocked 동일근본. enter1 기준 통일.
         underfoot = [float(z.hi) for t in sr_tfs if t in srmap.by_tf
@@ -327,113 +563,280 @@ def _build_meanreversion(
         if enter2 is not None and not (enter1 < enter2 < structural_sl):
             return _blk("coord_invariant_leg2")
 
-    # Phase 1-1b (2026-06-14): 최소 SL 거리 가드. stop_floor carve-out 으로 zone 진입은 노이즈 floor 를
-    # 안 타므로(executor.py:528 zone skip), 구조 SL 이 노이즈보다 tight 하면 *즉시손절* 위험이 노출된다.
-    #  · enter1 이 structural_sl 에 sub-floor 로 붙음 → 진입이 자기 무효화에 밀착한 저품질 zone → reject(None).
-    #  · enter2(깊은 평단 leg)가 sub-floor 로 붙음 → enter2=None(단일-leg) — ADA enter2-SL 0.12% falling-knife 회피.
-    # 임계=_min_sl_pct(stop_floor 노이즈 플로어 재사용). buffer(0.25×ATR)만으론 저ATR alt 에서 부족한 게 근본.
-    _min_dist = _min_sl_pct() * float(enter1)
+    # min SL: 노이즈 플로어(너무 타이트 거부). max risk: style 한도 초과 시 SL 조임 없이 스킵(프로).
+    # B-SW: enter1−sl 는 style scale(swing↑ reject). enter2 glue 는 base floor only —
+    # style scale 을 glue 에 쓰면 swing 정상 2-leg 가 single 로 과다 drop(잔여 근본).
+    _min_dist = scenario_min_sl_distance(float(enter1), _style)
     if abs(float(enter1) - float(structural_sl)) < _min_dist:
         return _blk("min_sl_distance")
-    if enter2 is not None and abs(float(enter2) - float(structural_sl)) < _min_dist:
+    if enter2 is not None and abs(float(enter2) - float(structural_sl)) < scenario_enter2_glue_floor(
+            float(enter1)):
         enter2 = None
+    if scenario_risk_distance_too_wide(float(enter1), float(structural_sl), _style):
+        return _blk("sl_too_wide")
 
-    # room(B3) — enter1 기준 다음 반대 zone 거리
-    room_fav_r = None
-    room_sufficient = False
-    eqr = None   # S2: room 산출여부 판별(None=미산출/open-ended=fail-soft 통과). except 시 None 유지.
+
+    # room+EV 게이트 + ZoneScenario 생성 = 공유 assembly(MR·breakout). MR=room 게이트 적용(byte-identical).
+    return _assemble_scenario(
+        enter1=enter1, structural_sl=structural_sl, tp=tp, enter2=enter2,
+        side_l=side_l, ssr=ssr, target=target, atr=atr, density=density,
+        engine=engine, trade_style=_style, out_scenario_type=out_scenario_type,
+        snapshot=snapshot, p_win=p_win, decision_id=decision_id,
+        carry=carry, block_reason=block_reason, apply_room_gate=True,
+        sl_mode=sl_mode)
+
+
+def build_ownlevel_scenario(signal, snapshot, *, block_reason=None, p_win=None):
+    """ENTRY_ARCHITECTURE_REDESIGN 항목3 슬라이스1a — 엔진 자기좌표 → ZoneScenario (funnel 우회).
+
+    zone S/R 강제귀속(방향만 소비, entry/SL/TP 폐기) 대신 **엔진이 감지한 자기 좌표**(TradeSignal.
+    entry_price/stop_loss/take_profit_1)를 그대로 진입 좌표로. fire 는 queue watcher 가 retest_reclaim
+    확증으로(zone-touch 아님, 1b). 순수 빌더 — 발주·상태변경 0. EV 게이트(is_negative_ev)만 적용
+    (room 게이트는 zone-geometry enter1<mark 전제라 skip). coord 불변식 위반/EV<0/좌표무효 → None.
+
+    ⚠️ signal.stop_loss 가 k×ATR 엔진이면 **구조SL 개선 대상**(per-engine, 대표님 정정 2026-07-14) — 본
+       빌더는 신호 SL 을 그대로 존중하고 엔진측 구조SL 화는 병행. 확증 레벨(1b)=broken level(per-engine
+       own_level 필드 정식화 전 v1 은 enter1 근처). flag 미배선(순수 빌더 — 1c dispatch 서 CRYPTO_OWNLEVEL_
+       ENTRY_ENABLED default OFF 로 연결). 부작용 0.
+    """
+    def _blk(tag):
+        if block_reason is not None:
+            block_reason.append(tag)
+        return None
+
     try:
-        from trade.observe.analysis.entry_quality import compute_expected_net_r, resolve_taker_fee_rate
-        # D4 parity: compute_expected_net_r 수식/시그니처 무변경 재사용. ssr(StyleSR)이
-        # .nearest_support/.nearest_resistance(GradedZone .lo/.hi)를 duck-type 노출 → adapter 불요.
-        # fee_rate=resolve_taker_fee_rate()(FEE_RATE env SSOT) 명시 전달 — squeeze(sr_levels)와 동일 소스로
-        # room floor drift 0(Codex S1). 미전달 시 default(0.0004)라 FEE_RATE override 시 squeeze 와 어긋남.
-        # fav_target=tp(구조 앵커) — room_fav_r/room_sufficient 를 *실제 tp* 로 산출해 enqueue tp↔room↔RR
-        #   3종 좌표 통일(구: ssr.nearest_resistance 유도라 tp 와 어긋남). fee_rate=resolve(squeeze 동일 SSOT).
-        eqr = compute_expected_net_r(enter1, structural_sl, side_l, ssr,
-                                     fee_rate=resolve_taker_fee_rate(), fav_target=tp)
-        if eqr is not None:
-            room_fav_r = eqr["room_fav_r"]
-            room_sufficient = bool(eqr["room_sufficient"])
-    except Exception:  # noqa: BLE001 — room 산출 실패해도 시나리오는 유효(room=None)
-        eqr = None
-
-    # ── S2 enqueue 게이트(2026-06-15, tp_room 진단 패널) — 무공간·RR<1 -EV 셋업을 *큐 진입 전* 차단 ──
-    #   (그동안 fire 에서 tp_room_blocked/eqs_poor 로 거부되던 것을 상류로 앞당김 = churn 제거, 진입품질↑).
-    # ① room 게이트: room 이 *산출됐는데* 부족(room_fav_r ≤ 2×fee_r)이면 컷. eqr=None(미산출/open-ended)은
-    #    통과(fail-soft 보수). room 은 fav_target=tp(=enter1 위 최근접 구조)로 산출 → enqueue tp ≡ room ≡
-    #    fire tp_room(enter1 기준 overhead) 3종 동일 좌표(panel 2026-06-16, center-routing churn 근본 정합).
-    if eqr is not None and not room_sufficient:
-        return _blk("room_insufficient")
-    # ② -EV 게이트(EV Stage-1, 2026-07-05): 계획 진입가 기준 EV<0 → 컷. EV=p_win×RR−(1−p_win)×1R.
-    #    현행 RR<SEQ_RR_ABS_MIN rr_poor 컷 = breakeven 승률 가정의 EV<0 — is_negative_ev SSOT 로 재표현.
-    #    default(ABS_MIN=1.0) 라이브 **byte-identical**(2-lens REFUTE 실측, round-3 격자 발산 0).
-    #    Stage-2=등급/setup 별 p_win 차등(진입 확대) — ⚠️그때 fire D2(thesis_builder grade_from_rr=='poor')도
-    #    is_negative_ev 로 통일 필요(2-lens S2 latent: 이원화 시 EV 통과→fire 재거부 churn). 신규 임계 0(0-A).
-    #    squeeze/room/min_sl 등 -EV·안전 하드플로어 전부 불변(이 컷은 마지막 단일 컷).
-    # RC2(2026-06-29): 2-leg 시나리오는 structural_sl 이 leg2 *아래* 라 leg1→SL RR 이 계획 RR 을 **과소평가**
-    #    (P2 blended_avg_rr_gate 와 불일치) → 정당 laddered setup 까지 -EV 오판(FIL scalp 0.35→1.06·BTC swing
-    #    0.63→1.24·ETH short swing 0.71→1.01 flip). 계획 평단(정적 테이퍼 0.6/0.4 보수, ladder_weights default
-    #    정합)으로 RR 평가 → P2 정합. 단일-leg 은 enter1 그대로(불변). **측정 교정이지 selectivity 완화 아님**:
-    #    진짜 -EV 는 blended 로도 통과 못함(XRP scalp 0.15→0.15·NEAR short scalp 0.04→0.15 유지, probe 검증).
-    #    정밀 dynamic-weight RR 은 leg2 add 시점 blended_avg_rr_gate(P2/§b B3)가 재검(여긴 coarse 사전필터).
-    from trade.entry.entry_quality_score import compute_rr, cost_r_from_geometry, is_negative_ev
-    if enter2 is not None:
-        from trade.execute.blended_avg_rr_gate import blended_avg_entry, STATIC_BLENDED_LEG_WEIGHTS
-        _w1, _w2 = STATIC_BLENDED_LEG_WEIGHTS   # SSOT(갭감사 2026-06-30: 2곳 0.6/0.4 drift 방지)
-        _rr_basis = blended_avg_entry([(_w1, float(enter1)), (_w2, float(enter2))]) or enter1
+        side_l = str(getattr(signal, "side", "") or "").lower()
+        enter1 = float(signal.entry_price)
+        sl = float(signal.stop_loss)
+        tp = float(signal.take_profit_1)
+    except (TypeError, ValueError, AttributeError):
+        return _blk("ownlevel_bad_signal")
+    if side_l not in ("long", "short"):
+        return _blk("side_invalid")
+    if not all(isinstance(x, (int, float)) and math.isfinite(x) and x > 0 for x in (enter1, sl, tp)):
+        return _blk("coords_invalid")
+    if side_l == "long":
+        if not (sl < enter1 < tp):
+            return _blk("coord_invariant")
     else:
-        _rr_basis = enter1
-    _entry_rr = compute_rr(_rr_basis, structural_sl, tp, side_l)
-    # E3(2026-07-12): fee/slippage 를 cost_R 로 EV 에 편입 — fire D2/seq 와 3점 동일 SSOT(is_negative_ev
-    # 이원화 방지). funding 미주입(parity: 구 fee_edge 무funding). _rr_basis/structural_sl = compute_rr 와 동일 geometry.
-    _entry_cost_r = cost_r_from_geometry(_rr_basis, structural_sl, trade_style, side_l)
-    # EV Stage-2 P2: p_win = 셋업별 shrunk 승률(engine_health TTL 캐시, 데이터 없음→setup prior fail-soft).
-    # 효과: 회귀형(prior 0.55) breakeven RR 1.0→0.818(개방) · 추세형(0.40)→1.5(엄격화).
-    # 배선 전 flip 리플레이(최근 20k entry_decisions): 개방 73 · 엄격화 6,649 — plan.md S2-a 의도 방향.
-    # P4 Slice-2 S1(2026-07-07): p_win 인자 주입 시 그 값 사용(백테 결정론 — engine_health 디스크 미read).
-    # None(기본=라이브 경로)이면 현행 resolve_entry_p_win 그대로(byte-identical).
-    if p_win is None:
-        from trade.entry.win_prior import resolve_entry_p_win
-        p_win = resolve_entry_p_win(engine, trade_style)
-    if is_negative_ev(_entry_rr, p_win=p_win, cost_r=_entry_cost_r):
-        return _blk("rr_poor")   # rr None(산출불가)→True 포함(현행 보존). cost_R=fee 반영(E3)
+        if not (tp < enter1 < sl):
+            return _blk("coord_invariant")
 
-    _c = carry or {}   # Phase 1.5 S2: ThesisBuilder 그룹 A 운반(decision-time 판단 보존). S3 전 미소비.
-    return ZoneScenario(
-        symbol=str(getattr(snapshot, "symbol", "") or ""),
-        side=side_l,
-        engine=str(engine or ""),
-        scenario_type=str(out_scenario_type or ST_MEAN_REVERSION),
-        enqueue_ts="",
-        target_lo=float(target.lo),
-        target_hi=float(target.hi),
-        atr=atr,
-        enter1=float(enter1),
-        structural_sl=float(structural_sl),
-        tp=float(tp),
-        tp2=compute_tp2(float(tp), float(enter1), side_l),   # W2-S7(H-7): TP2 좌표 SSOT(enter1 앵커=구조 기준)
-        enter2=float(enter2) if enter2 is not None else None,
-        density=density,
-        room_sufficient=room_sufficient,
-        room_fav_r=room_fav_r,
-        trade_style=_style,
-        decision_id=str(decision_id or ""),
-        conviction=float(_c.get("conviction") or 0.0),
-        entry_evidence=float(_c.get("entry_evidence") or 0.0),   # ④-D′ 진단/귀속 carry(좌표 무관)
-        n_bases=int(_c.get("n_bases") or 0),
-        analysis_score=int(_c.get("analysis_score") or 55),       # ④-D′ A' tilt 적용된 결정값
-        analysis_score_raw=int(_c.get("analysis_score_raw") or _c.get("analysis_score") or 55),
-        regime_verdict=str(_c.get("regime_verdict") or ""),
-        regime_block_reasons=list(_c.get("regime_block_reasons") or []),
-        btc_thesis_aligned=_c.get("btc_thesis_aligned"),
-        elig_verdict=str(_c.get("elig_verdict") or ""),
-        elig_engine_net_r=_c.get("elig_engine_net_r"),
-        elig_strength=float(_c.get("elig_strength") or 0.0),
-        strategy_id=_c.get("strategy_id"),                        # S2 전략층 귀속(§1.5)
-        fire_mode=str(_c.get("fire_mode") or ""),
-        consensus_size_mult=float(_c.get("consensus_size_mult") or 1.0),   # W2-S5 레버 #2 배수 carry
+    # EV 게이트 (room off — zone-geometry 전용). 신호 자기좌표 RR 로 -EV 컷(is_negative_ev SSOT).
+    from trade.entry.entry_quality_score import compute_rr, cost_r_from_geometry, is_deep_negative_ev
+    from trade.strategy.scenario.policy import resolve_scenario_trade_style
+    ts = resolve_scenario_trade_style(
+        trade_style=getattr(signal, "trade_style", None),
+        signal=signal,
+        strategy_id=getattr(signal, "strategy_id", None),
     )
+    if ts is None:
+        return _blk("style_unknown")
+    eng = str(getattr(signal, "engine_name", "") or getattr(signal, "source_engine", "")
+              or getattr(signal, "signal", "") or "")
+    rr = compute_rr(enter1, sl, tp, side_l)
+    cost_r = cost_r_from_geometry(enter1, sl, ts, side_l)
+    _pw = p_win
+    if _pw is None:
+        from trade.entry.win_prior import resolve_entry_p_win
+        _pw = resolve_entry_p_win(eng, ts)
+    # graded −EV(2026-07-15): deep 만 hard, 얕은 −EV 통과(seq soft open). 위 site 와 동일 SSOT.
+    if is_deep_negative_ev(rr, p_win=_pw, cost_r=cost_r):
+        return _blk("rr_poor")
+
+    _tp2 = (float(signal.take_profit_2) if getattr(signal, "take_profit_2", None) is not None
+            else compute_tp2(tp, enter1, side_l))
+    _own_obs = observe_family_for_scenario_type(ST_OWN_LEVEL)
+    return ZoneScenario(
+        symbol=str(getattr(signal, "symbol", "") or ""),
+        side=side_l,
+        engine=eng,
+        scenario_type=ST_OWN_LEVEL,
+        enqueue_ts="",
+        target_lo=(min(enter1, sl) if side_l == "long" else enter1),   # metadata(엔트리존 근사)
+        target_hi=(enter1 if side_l == "long" else max(enter1, sl)),
+        atr=float(getattr(snapshot, "atr", 0.0) or 0.0),
+        enter1=enter1,
+        structural_sl=sl,
+        tp=tp,
+        tp2=_tp2,
+        enter2=None,                       # single-leg (다중신호=관리 §2-D)
+        density=0,
+        trade_style=ts,
+        decision_id=str(getattr(signal, "decision_id", "") or ""),
+        # 확증 레벨 = 엔진 own_level(실 broken level). None=enter1 프록시(confirm.resolve, 미검증).
+        confirm_level=(float(signal.own_level)
+                       if getattr(signal, "own_level", None) is not None else None),
+        entry_mode="market",
+        leg_policy="single",
+        confirm_mode=default_confirm_mode_for_builder(
+            scenario_type=ST_OWN_LEVEL, observe_family=_own_obs, entry_mode="market",
+        ),
+        exit_archetype=archetype_for_scenario_type(ST_OWN_LEVEL),
+        observe_family=_own_obs,
+    )
+
+
+def _archetype_breakout_enabled() -> bool:
+    """BREAKOUT archetype builder(`_build_breakout`) on/off. **default ON (2026-07-15, 페이퍼 학습).**
+
+    대표님 판정: 불완전 오프라인 백테(차등 사이징·전체 동적관리 미모델)로 on/off 결정 금지 —
+    페이퍼(실거래 차단, 진짜 돈 0)에서 **실제로 돌려서** 실 사이징·관리·불타기 붙은 거동을 관측·튜닝·발전.
+    오프라인은 총체적 계산오류 스크리닝 + 진입 primitive 선택까지만(phantom-fill 통찰 = chase 진입가 나쁨
+    → 그래서 **2-leg: leg1=돌파 + leg2=res.lo 지지선 retest** 로 좋은 평단 확보 배선, 대표님 설계 2026-07-15).
+    swing-only 게이트·엔진 화이트리스트(_BREAKOUT_RETEST_ENGINES)·confirm 배선 유효. funnel/shadow 로그로
+    실 net-R 수집→튜닝. 롤백=CRYPTO_ARCHETYPE_BREAKOUT_ENABLED=0. (구 오프라인 −EV 판정은 실시스템 미반영이라 보류.)
+    """
+    return os.getenv("CRYPTO_ARCHETYPE_BREAKOUT_ENABLED", "1").strip().lower() not in (
+        "0", "false", "no", "off", "")
+
+
+def _is_level_retest_scenario_type(scenario_type: Optional[str]) -> bool:
+    st = str(scenario_type or "").strip()
+    return st in (ST_BREAKOUT_RETEST_LONG, ST_SUPPORT_BREAKDOWN_SHORT)
+
+
+def _apply_breakout_retest_confirm(
+    scn: Optional[ZoneScenario],
+    scenario_type: Optional[str],
+) -> Optional[ZoneScenario]:
+    """A-C2: level-retest 도면에 retest_reclaim 확증 계약을 심는다.
+
+    기하(enter/SL/TP)는 tight MR 재사용 — 돌파 후 깨진 레벨이 support/resistance 로 재분류된
+    nearest band retest. 차이는 **무장 조건**:
+      · zone_touch(mark 터치) 금지
+      · candle retest_reclaim(confirm_level=enter1) 필수
+    single-leg · confirm_mode · observe_family=level_retest.
+    path OFF 또는 비-level_retest 타입 → scn 그대로.
+    Rollback: set CRYPTO_BREAKOUT_RETEST_PATH_ENABLED=0 then restart.
+    """
+    from trade.strategy.scenario.confirm import breakout_retest_path_enabled
+
+    if scn is None or not breakout_retest_path_enabled():
+        return scn
+    if not _is_level_retest_scenario_type(scenario_type or scn.scenario_type):
+        return scn
+    scn.confirm_mode = CONFIRM_RETEST_RECLAIM
+    scn.confirm_level = float(scn.enter1)
+    scn.entry_mode = scn.entry_mode or "limit"
+    scn.leg_policy = "single"
+    scn.enter2 = None
+    # level_retest 관측 축 고정 (raw breakout_stop 과 분리)
+    if scn.observe_family == OBS_FAMILY_BREAKOUT_STOP or not scn.observe_family:
+        scn.observe_family = OBS_FAMILY_LEVEL_RETEST
+    return scn
+
+
+def is_raw_breakout_default_off() -> bool:
+    """Pin helper: breakout archetype flag OFF 여부 (테스트·docs).
+    2026-07-15: default 는 이제 **ON**(swing 확증돌파 +EV) → 미설정 시 False. =0 명시 시 True."""
+    return not _archetype_breakout_enabled()
+
+
+def _build_breakout(
+    snapshot,
+    side: str,
+    engine: str,
+    *,
+    decision_id: str = "",
+    trade_style: str = "",
+    carry: Optional[dict] = None,
+    out_scenario_type: str = ST_BREAKOUT_RETEST_LONG,
+    block_reason: Optional[list] = None,
+    p_win: Optional[float] = None,
+) -> Optional[ZoneScenario]:
+    """BREAKOUT archetype(long): stop-entry above broken resistance — retest zone 불필요.
+
+    SCENARIO_ARCHETYPE_REDESIGN §2-A. MR-retest 는 nearest_support(hi<mark) 필수 → 강추세엔 부재
+    (no_target_zone 69% 병목). breakout 은 **nearest_resistance(lo>mark, 돌파 대상) 앵커** → support 불필요.
+    좌표: enter1=res.hi(stop-entry)·SL=res.lo−buf×width_mult×atr(holistic style-SL)·TP=enter1+range height
+    (measured move)·single-leg. born_pct 미적용(enter1=res.hi>mark 정상 = stop-entry). RR 정합(SL·TP 둘 다
+    range 스케일 → 넓은 SL 이 RR 안 깸, slice1 고립 SL 실패 회피). room 게이트 skip(MR-geometry 전용 —
+    apply_room_gate=False, EV/min_sl/coord 만). res None/height≤0/short → MR 폴백(fail-safe, 현행 이상 악화 0).
+    short breakout(breakdown)=mirror 후속 슬라이스.
+    """
+    def _blk(tag: str):
+        if block_reason is not None:
+            block_reason.append(tag)
+        return None
+
+    def _mr_fallback():
+        return _build_meanreversion(
+            snapshot, side, engine, decision_id=decision_id, trade_style=trade_style,
+            carry=carry, out_scenario_type=ST_MEAN_REVERSION,
+            block_reason=block_reason, p_win=p_win)
+
+    side_l = str(side or "").lower()
+    if side_l != "long" or not str(engine or "").strip():
+        return _mr_fallback()                       # short=mirror 후속 · 빈 engine=현행 처리
+    from trade.entry.trade_style_policy import get_style_spec, normalize_style
+    _style = normalize_style(trade_style)
+    if _style is None:
+        return _blk("style_unknown")
+    sr_tfs = get_style_spec(_style).sr_tfs
+    mark = float(getattr(snapshot, "mark_price", 0.0) or 0.0)
+    if mark <= 0:
+        return _blk("mark_invalid")
+    srmap = build_sr_map(snapshot, tfs=sr_tfs)
+    if srmap is None:
+        return _blk("sr_map_missing")
+    ssr = select_style_sr(srmap, sr_tfs, mark)
+    res = ssr.nearest_resistance
+    if res is None:
+        return _mr_fallback()                       # 돌파할 저항 부재 → MR 폴백(fail-safe)
+
+    def _atr_of(tf: str) -> float:
+        tl = srmap.by_tf.get(tf)
+        a = float(tl.atr) if tl is not None else 0.0
+        return a if (a > 0 and math.isfinite(a)) else 0.0
+
+    atr = _atr_of(res.tf)
+    if atr <= 0:
+        return _blk("atr_invalid")
+    enter1 = float(res.hi)                                        # stop-entry: 저항 band 상단 확정돌파
+    # 프로 SL: 돌파 레벨 무효화(res.lo) − 노이즈 버퍼×ATR (style 배수 없음, MR 과 동일 SSOT)
+    structural_sl = float(res.lo) - scenario_sl_offset_atr(_style) * atr
+    sup = ssr.nearest_support
+    height = (float(res.hi) - float(sup.hi)) if sup is not None else (float(res.hi) - float(res.lo))
+    if height <= 0:
+        return _mr_fallback()                       # 무효 range → MR 폴백
+    tp = enter1 + height                                          # measured move(range height 투영)
+    density = int(getattr(res, "family_density", 0) or 0)
+
+    # coord 불변식(long): structural_sl < enter1 < tp. min / max-risk 가드.
+    if not all(isinstance(x, (int, float)) and math.isfinite(x) and x > 0
+               for x in (enter1, structural_sl, tp)):
+        return _blk("coords_invalid")
+    if not (structural_sl < enter1 < tp):
+        return _blk("coord_invariant")
+    if abs(enter1 - structural_sl) < scenario_min_sl_distance(enter1, _style):
+        return _blk("min_sl_distance")
+    if scenario_risk_distance_too_wide(enter1, structural_sl, _style):
+        return _blk("sl_too_wide")
+
+    # ⭐대표님 설계(2026-07-15): 2-leg 돌파 — leg1=res.hi 돌파(runaway 안 놓침) + leg2=res.lo
+    #   "지지선(깨진 저항=지지) retest" scale-in(되돌림 오면 좋은 평단). MR enter1/enter2 큐 machinery
+    #   재사용. 페이퍼로 켜서 실 사이징·관리·불타기 붙은 진짜 거동 학습·튜닝(오프라인이 판정 못 하는 부분).
+    #   res.lo > structural_sl(=res.lo−buf) 이므로 coord 정합. 되돌림 안 오면 leg1 단독(현행과 동일).
+    enter2 = float(res.lo)
+    scn = _assemble_scenario(
+        enter1=enter1, structural_sl=structural_sl, tp=tp, enter2=enter2,
+        side_l=side_l, ssr=ssr, target=res, atr=atr, density=density,
+        engine=engine, trade_style=_style, out_scenario_type=out_scenario_type,
+        snapshot=snapshot, p_win=p_win, decision_id=decision_id,
+        carry=carry, block_reason=block_reason, apply_room_gate=False,
+        sl_mode="tight", leg_policy="scale_in")
+    if scn is not None:
+        # stop-entry breakout: 관측 축 분리(B5) + Phase C 확증 필수(raw fire 금지)
+        scn.observe_family = OBS_FAMILY_BREAKOUT_STOP
+        scn.confirm_mode = default_confirm_mode_for_builder(
+            scenario_type=str(out_scenario_type or ""),
+            observe_family=OBS_FAMILY_BREAKOUT_STOP,
+            entry_mode="stop",
+        )
+        scn.confirm_level = float(enter1)  # broken resistance hi = reclaim 기준
+        scn.entry_mode = "stop"
+    return scn
 
 
 def refresh_fire_coords(rec: dict, mark: float, snapshot) -> Tuple[Optional[dict], Optional[str]]:

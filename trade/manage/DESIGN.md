@@ -51,10 +51,10 @@ bot_app/loops.py (5초) → position_monitor.check_and_act (trade/manage/positio
 
 | 항목 | 상태 | 해제 조건 |
 |---|---|---|
-| pre-TP 구조 트레일 + ATR wider-of-two 백업 | 후보(문헌 권고) | 오프라인 검증 슬라이스 |
+| pre-TP 구조 트레일 + ATR wider-of-two 백업 | ✅ B-WOT 2026-07-14 | offline n=60 Δ+0.0018R wire · peak-ATR(not mark-follow) |
 | tp_downward 발동 저널 부재 | 관측 항목 | 저널 스탬프 추가(값싼 봉합) 후 축적 |
-| commands_state 불타기 표시 ≠ 실 R-트리거 | S2(표시) | UI 정오(review_optional) |
-| swing_pyramid_leg1/2_qty_pct validation-only 잔존 | S3 | env 거버넌스 판정 |
+| commands_state 불타기 표시 ≠ 실 R-트리거 | ✅ 2026-07-14 | `describe_addon_status` R-SSOT (구 %-profit·스윙전용 거짓말 제거) |
+| swing_pyramid_* settings | S3 deprecated | 실 SSOT=`pyramiding_engine._POLICY` · validation 잔존 only |
 | 승격 태그 읽기 소비(재귀속) | 데이터 축적 중(M-E) | Wave 4(07_learn) reconstructor 통일 |
 | ENTER_2 전이 체결확정 게이트(leg2-standalone) | S2 defer | Wave 4/5 상태기계 확장(03 defer 표 승계) |
 | 물타기 사전계획 leg2·헤지 | 보류 | 08 조율·one-way venue 해소(백서 §2-4-6) |

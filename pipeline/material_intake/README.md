@@ -85,9 +85,9 @@ name.
   them rejected as out of scope.
 - Do not convert speculative trading claims into implementation tasks without
   evidence and a verification plan.
-- Do not turn source examples into new env-toggle trading modes. Env flags may
-  support rollback, diagnosis, effect separation, or opinion inclusion, but the
-  implementation target must be a shared system contract.
+- Do not turn source examples into new env-toggle trading modes. Do not invent
+  `CRYPTO_*=0` "rollback" switches. Reversibility = git. Shared system contract
+  only; env only for diagnosis / A-B separation / opinion include-exclude.
 - If a source suggests new thresholds, confidence floors, TP/SL distances,
   leverage, or universe changes, route it through backtest/shadow/review before
   any runtime activation.

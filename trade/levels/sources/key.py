@@ -20,20 +20,8 @@ from typing import List, Optional, Sequence, Tuple
 
 from trade.observe.analysis.indicators import find_swing_highs, find_swing_lows
 from trade.levels.sources.round_number import find_round_numbers
-
-
-@dataclass(frozen=True)
-class KeyLevel:
-    price: float
-    level_type: str    # pdh | pdl | pwh | pwl | swing_high | swing_low | round_number
-    timeframe: str     # 1d | 1w | intraday
-    strength: int      # 1-5 (higher = more significant)
-
-    def is_support(self) -> bool:
-        return self.level_type in {"pdl", "pwl", "swing_low"}
-
-    def is_resistance(self) -> bool:
-        return self.level_type in {"pdh", "pwh", "swing_high", "round_number"}
+# KeyLevel 은 leaf ``level_types`` 로 분리(round_number 순환참조 방지). 하위호환 re-export.
+from trade.levels.sources.level_types import KeyLevel
 
 
 @dataclass(frozen=True)
