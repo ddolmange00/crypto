@@ -33,6 +33,7 @@ fire_fn 제공 시에만(scan-pass=enqueue / watcher-pass=fire 의 2-pass 구조
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import threading
@@ -73,6 +74,8 @@ try:
     _HAS_FCNTL = True
 except ImportError:  # pragma: no cover - non-POSIX
     _HAS_FCNTL = False
+
+logger = logging.getLogger(__name__)
 
 _ROOT = PROJECT_ROOT
 _STATE_PATH = _ROOT / "data" / "state" / "scenario_queue.json"
@@ -167,6 +170,81 @@ def _leg2_window_min(style: Optional[str] = None) -> float:
         return float(scenario_leg2_window_min(style))
     except Exception:  # noqa: BLE001 — 정책 import 실패 시 구 사다리
         return _LEG2_WINDOW_BY_STYLE.get(str(style or "").lower(), 120.0)
+
+
+def _leg2_setup_gate_enabled() -> bool:
+    """§8 SetupValidityGate(Path A ENTER_2 leg2 셋업 재판정) on/off. **default OFF** — 2-lens REFUTE 후
+    페이퍼 ON. =0/미설정 롤백(leg2 add 전 셋업 재판정 없음=구 거동)."""
+    return os.getenv("CRYPTO_LEG2_SETUP_VALIDITY_ENABLED", "0").strip().lower() not in (
+        "0", "false", "no", "off", "")
+
+
+def _leg2_vol_expand_mult() -> float:
+    """§8 leg2 SetupValidityGate 의 vol 항 배수(Path A/B 공용 **글로벌** 노브). **default 0.0 = OFF**(no-op).
+
+    ⚠️ **글로벌·per-archetype 게이팅 아님(2-lens S2)**: mult>0 로 set 하면 scenario_type 무관 **모든** leg2 에
+    vol_expand(이탈봉 vol ≥ 세션평균×mult) 를 적용한다. leg2 는 대개 *풀백* 진입이라 거래량이 자연히 감소 →
+    보편 적용 시 건강한 저변동 풀백 add 를 과차단/과취소([[feedback_zone_gate_no_overblock]]). 설계 §8 표에서
+    vol 은 MSS 와 **OR**(보편 필수 아님) — **breakout/impulse 등 pro-continuation 셋업에서만 의미**. 따라서
+    활성은 leg2 population 이 vol-확인형(pro)일 때만 권장(pullback 위주면 켜지 말 것). 활성 시 설계 prior=1.5
+    (단일출처 [실측필요]) 로 set, 페이퍼 튜닝([[feedback_run_on_paper_not_kill_on_offline]]).
+    **후속(deferred)**: scenario_type 별 자동 게이팅(pro=적용/counter=skip) — 아키타입 taxonomy 배선 후."""
+    return _env_float("CRYPTO_LEG2_VOL_EXPAND_MULT", 0.0)
+
+
+def _leg2_setup_still_valid(rec: dict, snapshot, mark: Optional[float]) -> Optional[str]:
+    """§8 leg2(2차 진입) 체결 前 셋업 유효성 재판정 — 무효면 hold 사유(str) 반환(전이 보류=add 안 함·
+    leg1 유지, [[feedback_scale_in_conditional_not_martingale]] "2차 도달 시점 셋업 살아있나 재판정").
+
+    SSOT = invalidated_by_scenario(manage 층 Thesis-Exit 와 **동일 소스** — 이원화 없음): 4H MSS flip +
+    구조 무효화선(structural_sl) 종가이탈(closed_close=15m 마감봉, wick-only 무시). **vol 항**(vol_expand,
+    §8) 도 composed — 단 fail-OPEN·confident-only(아래) 이고 `CRYPTO_LEG2_VOL_EXPAND_MULT` default 0=no-op.
+    **blended 청산버퍼는 이 Path A 게이트가 판정하지 않는다 — NO-GAP(트레이스 검증 2026-07-15)**: ①Path A
+    ENTER_2 는 MARKET fire(single-leg EntryPlan, fire.py) 라 duplicate_position_guard 가 동일 symbol 2차
+    진입을 차단(executor.py:1654, scale_in 예외 없음) → blended parent+addon 을 애초에 구성 안 함 ②설령
+    dup-guard off 여도 blended 청산버퍼는 **F9-a**(risk_engine._check_blended_addon_liq, risk_engine.py:690-711
+    — **intent-무관·동기** 재검증: 같은방향 add 가 evaluate_order 통과 시 blended 평단 재검사)가 커버. F9-b
+    (loops.py, intent==INTENT_LADDER_LEG2 게이트)는 **비동기 resting leg2**(동기 게이트 이후 거래소서 체결)
+    전용이라 Path B 한정이 정합(async add 만 F9-a 를 벗어남). 확인 불가(snapshot/mark 부재·예외) → **fail-CLOSED**(hold, quant REFUTE Claim4): leg2 는 leg1 이 불리해진
+    지점의 add(마틴게일-인접)이라 "확인 못 하면 add 안 함"이 보수적([[feedback_scale_in_conditional_not_martingale]])
+    + sibling entry_gate_fn 과 정합. 보류는 non-destructive(다음 pass 재시도·window 만료 시 MANAGE). 전체포지션
+    close 는 이 게이트 소관 아님(add 보류만 — manage 층이 별도 청산).
+
+    ⚠️ snapshot 은 drop-forming-ON(candles_15m[-1]=마감봉) 전제 — scan-pass snapshot_fn 이 이를 보장
+    (pipeline.py, APPROACH observe·confirm 경로와 동일 가정). forming bar 유입 시 require_closed_close 보호가
+    약화되나 방향은 over-block(add 누락)뿐."""
+    if snapshot is None or mark is None:
+        return "setup_unconfirmed"   # fail-CLOSED: 확인 불가 → add 보류(retry 로 self-heal)
+    try:
+        from trade.observe.analysis.position_thesis import (
+            invalidated_by_scenario, mss_4h_from_snapshot,
+            primary_invalidation_reason, vol_expansion_from_snapshot,
+        )
+        mss = mss_4h_from_snapshot(snapshot)
+        _c15 = list(getattr(snapshot, "candles_15m", ()) or ())
+        # closed_close >0 가드 = manage SSOT(loops.py) 패리티 — 0/malformed 종가는 None(거짓 무효화 방지).
+        _cc = float(getattr(_c15[-1], "close", 0.0) or 0.0) if _c15 else None
+        closed_close = _cc if (_cc is not None and _cc > 0) else None
+        _sl = rec.get("structural_sl")
+        invalid, reasons = invalidated_by_scenario(
+            side=str(rec.get("side") or ""),
+            scenario_type=str(rec.get("scenario_type") or ""),
+            mark=float(mark),
+            structural_invalidation=float(_sl) if _sl is not None else None,
+            mss_4h=mss,
+            closed_close=closed_close,
+            require_closed_close=True,   # 종가 미가용 tick 의 wick 기준 오보류 방지(조기컷 방지)
+        )
+        if invalid and reasons:
+            return primary_invalidation_reason(reasons)   # 구조 breach 우선 귀속(4H MSS smear 교정, S3).
+        # §8 vol 항 — 구조/MSS 유효 시에만 추가 확인. **fail-OPEN·confident-only**: vol_expand=False(확신
+        # 저변동)만 hold, None(미판정)·True 는 무해. mult=0(default)=no-op(풀백 leg2 과차단 방지, 헬퍼 주석).
+        _vmult = _leg2_vol_expand_mult()
+        if _vmult > 0.0 and vol_expansion_from_snapshot(snapshot, _vmult) is False:
+            return "vol_insufficient"
+        return None
+    except Exception:  # noqa: BLE001 — 판정 실패 = fail-CLOSED(add 보류, sibling gate 정합·retry self-heal)
+        return "setup_check_error"
 
 
 def _fire_block_abort_n() -> int:
@@ -675,6 +753,20 @@ def evaluate_scenario_pass(mark_price_fn: Callable[[str], Optional[float]],
                     _hold_reason = "entry_gate_error"
                 if _hold_reason:
                     new_state = old_state   # 전이 보류 — 아래 unchanged 분기에서 survivor(churn 0)
+            # §8 SetupValidityGate — **ENTER_2(leg2) 전용**: 2차 add 前 셋업 유효성 재판정(MSS+close_accept).
+            # leg1(ENTER_1)은 초기 진입=재판정 불요. 무효 → 전이 보류(add 안 함·leg1 유지=hold_cancel_leg2 semantics,
+            # churn 0; 전체포지션 무효화는 manage 층 Thesis-Exit 가 별도 청산). default OFF.
+            if (new_state == ENTER_2 and _leg2_setup_gate_enabled()
+                    and snapshot_fn is not None and mark is not None):
+                try:
+                    _l2snap = snapshot_fn(r.get("symbol", ""))
+                except Exception:  # noqa: BLE001 — snapshot 실패 = fail-open(add 차단 안 함)
+                    _l2snap = None
+                _l2_hold = _leg2_setup_still_valid(r, _l2snap, mark)
+                if _l2_hold:
+                    new_state = old_state
+                    logger.info("[leg2_setup_gate] %s leg2 셋업 무효 → add 보류: %s",
+                                r.get("symbol"), _l2_hold)
             if new_state == old_state:
                 survivors.append(r)
                 continue

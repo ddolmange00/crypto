@@ -1216,14 +1216,75 @@ def _pending_maker_lifecycle_loop(interval_seconds: int = 45) -> None:
                     buffer_mult=_settings.liq_gate_buffer_mult,
                 )
 
-            # 1) 취소 pass 먼저(parent_flat/TTL/TP1/kill/phase/blended-liq) → 2) finalize pass(체결확정/부분귀속/정리).
+            # §8 Path B: resting leg2(binance_virtual working / paper resting — **양 venue 공용**, 이 단일
+            # registry pass 가 둘 다 구동) 셋업 재판정 취소. _last_snapshots(loops 소유 — paper_broker 는
+            # snapshot 없음, 그래서 판정은 여기서) 로 4H MSS flip + 구조 close-breach + vol 산출 = Path A 와
+            # **동일 무효화 SSOT**(parity). _phase_counter_flip(trend_phase)은 **다른 검출기**라 상보적으로 유지
+            # (defense-in-depth). cancel 은 파괴적이라 **fail-OPEN**(판정불가→None→취소 안 함, phase/blended-liq
+            # 관례 정합). default OFF — **Path A 플래그와 독립**(CRYPTO_LEG2_SETUP_VALIDITY_ENABLED=MARKET
+            # ENTER_2, 본 RESTING 플래그=async resting; 완전 leg2 커버리지엔 둘 다 ON 필요, 부분 활성 시 gap).
+            def _setup_validity_reject(rec):
+                if os.getenv("CRYPTO_LEG2_RESTING_SETUP_VALIDITY_ENABLED", "0").strip().lower() in (
+                    "0", "false", "no", "off", ""
+                ):
+                    return None
+                from trade.execute.maker_order_registry import INTENT_LADDER_LEG2
+                if (getattr(rec, "intent", None) or "") != INTENT_LADDER_LEG2:
+                    return None
+                with _last_snapshots_lock:
+                    snap = _last_snapshots.get(rec.symbol) or _last_snapshots.get(
+                        str(rec.symbol).upper())
+                if snap is None:
+                    return None  # fail-open: snapshot 부재 → 취소 안 함(오취소=기회 상실).
+                _mark = float(getattr(snap, "mark_price", 0.0) or 0.0)
+                if _mark <= 0:
+                    return None
+                # 구조 무효화선 = carry 된 structural_sl. 미carry(legacy record) → None(구조 breach 판정
+                # skip). **stop_loss 대체 금지**(quant S2): 보호 stop 은 구조선과 폭이 달라 대체 시 threshold
+                # 이동으로 under/over-cancel. MSS+vol 은 구조선 없이도 작동. Path A(queue) 와 동일 처리.
+                _sl = getattr(rec, "structural_sl", None)
+                from trade.observe.analysis.position_thesis import (
+                    invalidated_by_scenario, mss_4h_from_snapshot,
+                    primary_invalidation_reason, vol_expansion_from_snapshot,
+                )
+                _c15 = list(getattr(snap, "candles_15m", ()) or ())
+                _cc = float(getattr(_c15[-1], "close", 0.0) or 0.0) if _c15 else None
+                _closed_close = _cc if (_cc is not None and _cc > 0) else None
+                _side = "long" if str(rec.side).upper() == "BUY" else "short"
+                _invalid, _reasons = invalidated_by_scenario(
+                    side=_side,
+                    scenario_type=str(getattr(rec, "scenario_type", "") or ""),
+                    mark=_mark,
+                    structural_invalidation=float(_sl) if _sl is not None else None,
+                    mss_4h=mss_4h_from_snapshot(snap),
+                    closed_close=_closed_close,
+                    require_closed_close=True,
+                )
+                # 셋업 무효(4H MSS flip + 구조 close-breach) → 취소. **MSS 를 phase_counter_flip 에 위임 안 함**
+                # (quant S2-a): phase_counter_flip=trend_phase, 이 게이트=4H MSS — **다른 검출기**라 불일치 시
+                # 4H MSS flip 을 trend_phase 가 놓쳐 invalidated leg2 가 생존(anti-martingale hole). 둘은
+                # **상보적**(defense-in-depth·단락 OR: evaluate_cancel 에서 phase 먼저·이 게이트 다음). Path A
+                # (_leg2_setup_still_valid)와 **동일 무효화 판정**(parity). primary_invalidation_reason=구조 우선 귀속.
+                if _invalid and _reasons:
+                    return primary_invalidation_reason(_reasons)
+                # vol 항(Path A 와 동일 env·헬퍼 SSOT; default 0=no-op, confident 저변동만).
+                try:
+                    _vmult = float(os.getenv("CRYPTO_LEG2_VOL_EXPAND_MULT", "0") or "0")
+                except (TypeError, ValueError):
+                    _vmult = 0.0
+                if _vmult > 0.0 and vol_expansion_from_snapshot(snap, _vmult) is False:
+                    return "vol_insufficient"
+                return None
+
+            # 1) 취소 pass 먼저(parent_flat/TTL/TP1/kill/phase/blended-liq/setup-validity) → 2) finalize pass.
             # leg2-orphan 방어 체인 #5/6 (SSOT 주석 = engine/execute/execution/base.py snapshot_parent_position):
             # 취소(parent_flat 등)가 체결확정보다 먼저 — 죽은 테제 leg2 를 finalize 귀속 前 정리.
             csum = run_pending_maker_cancel_pass(
                 registry, cancel_order=_cancel, get_position_state=_pos_state,
                 kill_block=_kill_block, now_ms=_now_ms, now_iso=_now_iso,
                 get_phase_counter_flip=_phase_counter_flip,
-                get_blended_liq_reject=_blended_liq_reject)
+                get_blended_liq_reject=_blended_liq_reject,
+                get_setup_validity_reject=_setup_validity_reject)
             summ = run_pending_maker_fill_pass(
                 registry, query_order=_query, get_local_position=_pos,
                 ledger=trade_logger, now_iso=_now_iso)

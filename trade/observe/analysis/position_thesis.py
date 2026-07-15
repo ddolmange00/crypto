@@ -136,6 +136,59 @@ def mss_4h_from_snapshot(snapshot: Any) -> Optional[str]:
         return None
 
 
+def vol_expansion_from_snapshot(
+    snapshot: Any, mult: float, lookback: int = 20,
+) -> Optional[bool]:
+    """§8 SetupValidityGate 의 **vol 항**(Path A/B 공용 SSOT) — 최근 *마감* 15m 봉 거래량이
+    세션평균(직전 lookback 봉)×mult 이상인가(= 이탈봉 vol_expand, 설계 §8).
+
+    반환: True=확장(vol 확인) · False=미달(저변동) · None=산출불가(표본부족·malformed → **판정 유보**).
+    순수·부작용 0. mult prior=1.5(단일출처 [실측필요], env `CRYPTO_LEG2_VOL_EXPAND_MULT` 노출).
+    snapshot 은 drop-forming-ON 전제(candles_15m[-1]=마감봉 — Path A queue.py·Path B loops.py 공통 가정,
+    invalidated_by_scenario 의 closed_close 와 동일 소스). rvol(alt_gate._compute_rvol)과 동일 산식이나
+    setup-validity SSOT 를 이 모듈에 co-locate(invalidated_by_scenario·mss_4h_from_snapshot 옆) — 두 Path 가
+    한 helper 를 import(이원화 0).
+
+    ⚠️ 소비자(_leg2_setup_still_valid) 는 이 항을 **fail-OPEN·confident-only** 로 쓴다: leg2 는 *풀백* 진입
+    이라 저변동이 정상(과차단 위험, [[feedback_zone_gate_no_overblock]]) → False(확신 저변동)만 hold, None 은
+    미판정(무해). breakout/impulse 아키타입 등 vol 확인이 필요한 셋업에서만 mult>0 로 opt-in.
+    """
+    try:
+        candles = list(getattr(snapshot, "candles_15m", ()) or ())
+    except Exception:  # noqa: BLE001 — snapshot 접근 실패 = 판정 유보
+        return None
+    if len(candles) < 2 or float(mult) <= 0.0:
+        return None
+    import math as _math
+    try:
+        cur = float(getattr(candles[-1], "volume", 0.0) or 0.0)
+        prior = candles[-(lookback + 1):-1] if len(candles) >= lookback + 1 else candles[:-1]
+        if not prior:
+            return None
+        avg = sum(float(getattr(c, "volume", 0.0) or 0.0) for c in prior) / len(prior)
+    except (TypeError, ValueError):
+        return None
+    # NaN/Inf 거래량 방어(quant S3): `<=0` 가드는 NaN 을 통과시켜 False(=거짓 저변동)로 오판 → 유보로.
+    if not (_math.isfinite(cur) and _math.isfinite(avg)):
+        return None
+    if avg <= 0.0 or cur <= 0.0:
+        return None
+    return cur >= avg * float(mult)
+
+
+def primary_invalidation_reason(reasons: Tuple[str, ...]) -> Optional[str]:
+    """무효화 사유 튜플의 **귀속용 대표 사유**(cohort/learning) — 구조 breach(가격이 이미 구조 너머 = 더
+    확정적)를 4H MSS flip 보다 우선한다. invalidated_by_scenario 가 MSS 를 먼저 extend 하므로 reasons[0]
+    를 그대로 쓰면 struct+MSS 동시 발화 시 MSS 로 smear 되는 문제(quant S3) 교정. 구조 breach 없으면
+    reasons[0]. 빈 튜플 → None. 순수·부작용 0. Path A(queue)·Path B(loops) 공용."""
+    if not reasons:
+        return None
+    for r in reasons:
+        if r in _STRUCT_BREACH_REASONS:
+            return r
+    return reasons[0]
+
+
 def check_position_thesis(side: str, snapshot: Any) -> PositionThesisState:
     """보유 포지션의 Layer B(구조) 무효화 여부 — 4H MSS 가 포지션 *반대*로 flip 했나. 순수·fail-soft.
 

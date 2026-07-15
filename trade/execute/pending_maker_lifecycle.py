@@ -241,6 +241,7 @@ def run_pending_maker_cancel_pass(
     now_iso: str,
     get_phase_counter_flip: Optional[Callable[[str, Any], bool]] = None,
     get_blended_liq_reject: Optional[Callable[[MakerOrderRecord], Optional[str]]] = None,
+    get_setup_validity_reject: Optional[Callable[[MakerOrderRecord], Optional[str]]] = None,
 ) -> CancelPassSummary:
     """working maker 주문 취소 트리거 평가 + 취소 요청 1회 pass.
 
@@ -251,6 +252,9 @@ def run_pending_maker_cancel_pass(
     get_blended_liq_reject(record) → Optional[str] (F9-b): resting leg2 체결 시 blended 평단
     청산버퍼 위반 사유(있으면 취소), None=위반없음/판정불가(fail-open). None 미공급 → 재검증
     미적용(backward-compat). evaluate_cancel 가 취소 결정하지 않은 record 에만 추가 평가한다.
+    get_setup_validity_reject(record) → Optional[str] (§8 Path B): leg2 셋업 재판정(구조 close-breach+vol,
+    MSS 제외) 무효 사유(있으면 취소), None=유효/판정불가(fail-open). evaluate_cancel 에 setup_validity_reject
+    로 주입(leg2 block, phase_counter_flip 옆). None 미공급 → 미적용(backward-compat).
     """
     from trade.execute.pending_maker_cancel import evaluate_cancel
 
@@ -284,9 +288,17 @@ def run_pending_maker_cancel_pass(
             except Exception as exc:  # noqa: BLE001 — phase 산출 실패 → 보수(취소 안 함, 기존 가드 유지)
                 logger.warning("[pending_maker_cancel] phase flip read failed %s: %s", rec.symbol, exc)
                 _phase_flip = False
+        _sv_reject = None
+        if get_setup_validity_reject is not None:
+            try:
+                _sv_reject = get_setup_validity_reject(rec)
+            except Exception as exc:  # noqa: BLE001 — 셋업 재판정 실패 → 보수(취소 안 함=fail-open, 기존 가드 유지)
+                logger.warning("[pending_maker_cancel] setup validity read failed %s: %s", coid, exc)
+                _sv_reject = None
         decision = evaluate_cancel(
             rec, now_ms=now_ms, position_exists=exists, position_side=side,
-            tp1_hit=tp1_hit, kill_block=kill_block, phase_counter_flip=_phase_flip)
+            tp1_hit=tp1_hit, kill_block=kill_block, phase_counter_flip=_phase_flip,
+            setup_validity_reject=_sv_reject)
         # F9-b: evaluate_cancel 가 취소 안 하는 record 만 blended 청산버퍼 재검증(추가 취소 트리거).
         _reval_reason = None
         if not decision.should_cancel and get_blended_liq_reject is not None:

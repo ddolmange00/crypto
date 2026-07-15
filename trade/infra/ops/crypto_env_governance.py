@@ -136,6 +136,12 @@ _ENGINE_EXTRA_KEYS = {
     "CRYPTO_WEAPON_WEIGHTS_LEARNED_ENABLED",
     "CRYPTO_WS_SCALP_ENABLED",
     "CRYPTO_USER_STREAM_ENABLED",
+    # §8 leg2(2차 진입) 셋업 재판정 게이트 — scale_in add 前 셋업 유효성(MSS+close_accept[+vol]) 재확인 토글.
+    "CRYPTO_LEG2_SETUP_VALIDITY_ENABLED",
+    # §8 leg2 vol-expansion 항 배수(셋업 재판정의 vol 부분 — session-avg volume × mult, prior 1.5).
+    "CRYPTO_LEG2_VOL_EXPAND_MULT",
+    # §8 Path B ladder resting leg2 셋업 재판정 cancel 트리거(binance_virtual + paper resting 공용) on/off.
+    "CRYPTO_LEG2_RESTING_SETUP_VALIDITY_ENABLED",
 }
 
 _APP_EXTRA_KEYS = {
