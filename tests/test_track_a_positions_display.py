@@ -75,9 +75,11 @@ def test_positions_addon_on_swing_shows_trigger(monkeypatch):
     # SWING 승격 이력
     assert "SWING ⬆️" in out
     assert "+12분" in out
-    # 추매 트리거: +1.0% 도달 시 ≈101000
-    assert "추매 1차 트리거" in out
-    assert "101,000" in out
+    # 추매 트리거: R-트리거 SSOT(describe_addon_status, B-PYR 2026-07-14) — 구 %-profit 표시 폐기.
+    # signal_engine="" → SCALP_BURST persona (max 1 leg, ≥1.0R). est = entry 100000 + 1.0R × risk 5000.
+    assert "추매 1/1차" in out
+    assert "≥1.0R + 반등확인" in out
+    assert "105,000" in out
 
 
 def test_positions_scalp_style_label(monkeypatch):
