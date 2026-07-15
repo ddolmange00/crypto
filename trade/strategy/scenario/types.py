@@ -35,6 +35,20 @@ ST_SUPPORT_BREAKDOWN_SHORT = "support_breakdown_short"
 ST_SWEEP_RECLAIM_LONG = "sweep_reclaim_long"
 ST_SWEEP_RECLAIM_SHORT = "sweep_reclaim_short"
 ST_OWN_LEVEL = "own_level"   # ENTRY_ARCHITECTURE_REDESIGN 항목3: 엔진 자기좌표 진입(funnel 우회, 확증 fire)
+# SCENARIO_ARCHETYPE_REDESIGN §9 (2026-07-15): 강추세 continuation(동적 EMA 앵커) — MR 정적 S/R zone
+# 부재(no_target_zone 67%) 원천 우회. side-symmetric(상승추세 눌림 long / 하락추세 반등 short).
+ST_TREND_CONTINUATION_LONG = "trend_continuation_long"
+ST_TREND_CONTINUATION_SHORT = "trend_continuation_short"
+# TRADING_STRATEGY_SYSTEM_DESIGN §10 (2026-07-15): IMPULSE(구조없는 모멘텀/변동성 확장) — 돌파(구조레벨
+# retest)와 구별(§2 "임펄스 ≠ 돌파"). 모멘텀-임펄스 엔진(MomentumBurst·VolatilityContraction·Scalp1m·
+# LiquidityGap·FundingFlow·CrowdedSqueeze·Day5m·TrendInitiation)이 MR 폴백→no_target_zone 되는 마지막
+# 누수 봉합. tight-stop(확장leg base) + measured-move TP. side-symmetric(모멘텀은 양방향).
+ST_IMPULSE_LONG = "impulse_long"
+ST_IMPULSE_SHORT = "impulse_short"
+# TRADING_STRATEGY_SYSTEM_DESIGN §5·§7 (2026-07-15): 매물대 순수 — VPVR v2 볼륨노드(HVN 지지/저항) 반등.
+# SL 참조=지지 HVN 너머/LVN 뒤, TP 참조=POC/반대 HVN(대표님 "매물대로 지지·손절 구간"). D자형(균형) 게이트.
+ST_VPVR_BOUNCE_LONG = "vpvr_bounce_long"
+ST_VPVR_BOUNCE_SHORT = "vpvr_bounce_short"
 
 # ⑤-P4: scenario_type → 출구관리 archetype 분류 (record-only observe SSOT). 신규 수학 0 — ST_* 라벨 grouping.
 # 출구머신(trail/time-stop/BE) 라우팅 *관측*에 쓰는 archetype 좌표 — 실액션 무관. 미인식/빈값 → MR_BOUNCE 폴백.
@@ -42,11 +56,20 @@ ARCH_BREAKOUT_RETEST = "breakout_retest"
 ARCH_MOMENTUM_BREAKDOWN = "momentum_breakdown"
 ARCH_SWEEP_RECLAIM = "sweep_reclaim"
 ARCH_MR_BOUNCE = "mr_bounce"
+ARCH_TREND_CONTINUATION = "trend_continuation"   # §9: 추세지속 진입(양방향) 출구 archetype
+ARCH_IMPULSE = "impulse"   # §10: 모멘텀-임펄스 진입(양방향) 출구 archetype (tight-stop/measured-move/trail)
+ARCH_VPVR_BOUNCE = "vpvr_bounce"   # §7: 매물대 노드 반등(양방향) 출구 archetype (mean-revert 계열)
 _ARCH_BY_SCENARIO_TYPE = {
     ST_BREAKOUT_RETEST_LONG: ARCH_BREAKOUT_RETEST,
     ST_SUPPORT_BREAKDOWN_SHORT: ARCH_MOMENTUM_BREAKDOWN,
     ST_SWEEP_RECLAIM_LONG: ARCH_SWEEP_RECLAIM,
     ST_SWEEP_RECLAIM_SHORT: ARCH_SWEEP_RECLAIM,
+    ST_TREND_CONTINUATION_LONG: ARCH_TREND_CONTINUATION,
+    ST_TREND_CONTINUATION_SHORT: ARCH_TREND_CONTINUATION,
+    ST_IMPULSE_LONG: ARCH_IMPULSE,
+    ST_IMPULSE_SHORT: ARCH_IMPULSE,
+    ST_VPVR_BOUNCE_LONG: ARCH_VPVR_BOUNCE,
+    ST_VPVR_BOUNCE_SHORT: ARCH_VPVR_BOUNCE,
     ST_MEAN_REVERSION: ARCH_MR_BOUNCE,   # "" sentinel = zone부재/legacy 폴백
 }
 
@@ -63,6 +86,9 @@ OBS_FAMILY_LEVEL_RETEST = "level_retest"   # breakout_retest / breakdown (레벨
 OBS_FAMILY_MR = "mr"
 OBS_FAMILY_OWN_LEVEL = "own_level"
 OBS_FAMILY_BREAKOUT_STOP = "breakout_stop"  # flag ON stop-entry builder (dormant 기본)
+OBS_FAMILY_TREND_CONTINUATION = "trend_continuation"  # §9: 동적앵커 추세지속 진입(funnel 분리 집계)
+OBS_FAMILY_IMPULSE = "impulse"  # §10: 모멘텀-임펄스 진입(funnel 분리 집계 — 돌파-retest 와 별도 버킷)
+OBS_FAMILY_VPVR = "vpvr_bounce"  # §7: 매물대 노드 반등(funnel 분리). ⚠️비추세 family — p_win=revert prior(고WR 반등)
 
 
 def is_sweep_scenario_type(scenario_type) -> bool:
@@ -78,6 +104,12 @@ def observe_family_for_scenario_type(scenario_type) -> str:
         return OBS_FAMILY_SWEEP
     if st in (ST_BREAKOUT_RETEST_LONG, ST_SUPPORT_BREAKDOWN_SHORT):
         return OBS_FAMILY_LEVEL_RETEST
+    if st in (ST_TREND_CONTINUATION_LONG, ST_TREND_CONTINUATION_SHORT):
+        return OBS_FAMILY_TREND_CONTINUATION
+    if st in (ST_IMPULSE_LONG, ST_IMPULSE_SHORT):
+        return OBS_FAMILY_IMPULSE
+    if st in (ST_VPVR_BOUNCE_LONG, ST_VPVR_BOUNCE_SHORT):
+        return OBS_FAMILY_VPVR
     if st == ST_OWN_LEVEL:
         return OBS_FAMILY_OWN_LEVEL
     return OBS_FAMILY_MR
@@ -169,15 +201,27 @@ __all__ = [
     "ST_SWEEP_RECLAIM_LONG",
     "ST_SWEEP_RECLAIM_SHORT",
     "ST_OWN_LEVEL",
+    "ST_TREND_CONTINUATION_LONG",
+    "ST_TREND_CONTINUATION_SHORT",
+    "ST_IMPULSE_LONG",
+    "ST_IMPULSE_SHORT",
+    "ST_VPVR_BOUNCE_LONG",
+    "ST_VPVR_BOUNCE_SHORT",
     "ARCH_BREAKOUT_RETEST",
     "ARCH_MOMENTUM_BREAKDOWN",
     "ARCH_SWEEP_RECLAIM",
     "ARCH_MR_BOUNCE",
+    "ARCH_TREND_CONTINUATION",
+    "ARCH_IMPULSE",
+    "ARCH_VPVR_BOUNCE",
     "OBS_FAMILY_SWEEP",
     "OBS_FAMILY_LEVEL_RETEST",
     "OBS_FAMILY_MR",
     "OBS_FAMILY_OWN_LEVEL",
     "OBS_FAMILY_BREAKOUT_STOP",
+    "OBS_FAMILY_TREND_CONTINUATION",
+    "OBS_FAMILY_IMPULSE",
+    "OBS_FAMILY_VPVR",
     "archetype_for_scenario_type",
     "is_sweep_scenario_type",
     "observe_family_for_scenario_type",

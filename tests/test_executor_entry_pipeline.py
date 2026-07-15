@@ -932,8 +932,9 @@ def _seq_gate_captures_engine(monkeypatch, tmp_path, signal):
 
     captured = {}
 
-    def _fake_resolve(engine, trade_style=""):
+    def _fake_resolve(engine, trade_style="", scenario_type=""):
         captured["engine"] = engine
+        captured["scenario_type"] = scenario_type
         return 0.5
     monkeypatch.setattr(_wp, "resolve_entry_p_win", _fake_resolve)
     # compute_signal_health/decide_entry_mode 는 게이트를 실제로 통과시킬 필요 없음 — health 스텁.

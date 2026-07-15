@@ -1201,6 +1201,11 @@ class BacktestSimulator:
                 _engine_name,
                 decision_id=str(getattr(signal, "decision_id", "") or ""),
                 trade_style=_ts,
+                # ⚠️ archetype parity gap(2-lens REFUTE S2, 2026-07-15): live 는 _assemble_scenario 가
+                #   scenario_type-aware prior(추세 아키타입=trend 0.505)로 해소하나, 백테는 재현성(engine_health
+                #   디스크 read 회피)상 여기서 engine-only prior 를 선주입 → scenario_type 미상(build 내부서
+                #   결정, chicken-egg). 결과: 백테가 아키타입 EV 를 live 보다 관대 평가(방향 benign — live 가
+                #   더 엄격). write-측 archetype 버킷팅 슬라이스와 함께 봉합 예정(paper 학습 도리상 비차단).
                 p_win=setup_win_prior(_engine_name),
             )
         except Exception as exc:  # noqa: BLE001 — planner 실패는 백테 중단 금지(라이브 maybe_enqueue parity)

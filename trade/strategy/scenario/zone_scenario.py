@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import math
 import os
+from types import SimpleNamespace
 from typing import Optional, Tuple
 
 from trade.levels.api import build_sr_map, select_style_sr
@@ -50,12 +51,21 @@ from trade.strategy.scenario.types import (
     ST_SUPPORT_BREAKDOWN_SHORT,
     ST_SWEEP_RECLAIM_LONG,
     ST_SWEEP_RECLAIM_SHORT,
+    ST_TREND_CONTINUATION_LONG,
+    ST_TREND_CONTINUATION_SHORT,
+    ST_IMPULSE_LONG,
+    ST_IMPULSE_SHORT,
+    ST_VPVR_BOUNCE_LONG,
+    ST_VPVR_BOUNCE_SHORT,
     ZoneScenario,
     archetype_for_scenario_type,
     is_sweep_scenario_type,
     observe_family_for_scenario_type,
     OBS_FAMILY_BREAKOUT_STOP,
     OBS_FAMILY_LEVEL_RETEST,
+    OBS_FAMILY_TREND_CONTINUATION,
+    OBS_FAMILY_IMPULSE,
+    OBS_FAMILY_VPVR,
 )
 
 # B3: tight 화이트리스트는 policy.scenario_level_invalidation_types() SSOT
@@ -154,6 +164,47 @@ def build_zone_scenario(
             trade_style=trade_style, carry=carry,
             out_scenario_type=st, block_reason=block_reason, p_win=p_win,
         )
+    # SCENARIO_ARCHETYPE_REDESIGN §9: 강추세 continuation(동적 EMA 앵커). ⚠️safety S2 우선순위 교정 —
+    #   **st 가 MR 로 라우팅될 때만**(sweep/breakdown/breakout 큐레이션 보존, 다양성 도리). 즉 named
+    #   archetype 없이 MR 폴백될(강추세면 no_target_zone 날) 엔진만 continuation 으로 구제. trend_phase
+    #   게이트 + 좌표 산출 성공 시만 override, None → 그대로 MR(fail-safe). default OFF 면 완전 inert.
+    if (st == ST_MEAN_REVERSION and _archetype_continuation_enabled()
+            and continuation_trend_gate(snapshot, str(side or "").lower())):
+        _ct = (ST_TREND_CONTINUATION_LONG if str(side or "").lower() == "long"
+               else ST_TREND_CONTINUATION_SHORT)
+        _cscn = _build_continuation(
+            snapshot, side, engine, decision_id=decision_id,
+            trade_style=trade_style, carry=carry,
+            out_scenario_type=_ct, block_reason=block_reason, p_win=p_win)
+        if _cscn is not None:
+            return _cscn
+    # TRADING_STRATEGY_SYSTEM_DESIGN §10: IMPULSE(구조없는 모멘텀/변동성 확장). continuation **다음** 우선순위 —
+    #   추세눌림(continuation, 깊은 EMA 되돌림=더 나은 RR)이 먼저 잡고, 눌림 부재/비-markup 서 발화한 모멘텀
+    #   버스트(squeeze 릴리스·range 확장)만 impulse 로 구제. **st==MR 폴백 + 임펄스-thesis 엔진**일 때만
+    #   (thesis SSOT 유도 = frozenset 이원화 회피, researcher S2). trend_phase 소진·저RVOL·rejection wick →
+    #   builder None → 그대로 MR(fail-safe). default OFF 면 완전 inert.
+    if (st == ST_MEAN_REVERSION and _archetype_impulse_enabled()
+            and _is_impulse_engine(engine)):
+        _it = (ST_IMPULSE_LONG if str(side or "").lower() == "long"
+               else ST_IMPULSE_SHORT)
+        _iscn = _build_impulse(
+            snapshot, side, engine, decision_id=decision_id,
+            trade_style=trade_style, carry=carry,
+            out_scenario_type=_it, block_reason=block_reason, p_win=p_win)
+        if _iscn is not None:
+            return _iscn
+    # TRADING_STRATEGY_SYSTEM_DESIGN §5·§7: 매물대 순수(VPVR 노드 반등). continuation/impulse(추세·모멘텀)
+    #   **다음** = 레인지/D자형 조건 보완재. st==MR 폴백일 때만(정적 S/R zone 부재 or 추세 아님). D-shape 게이트
+    #   + 지지/저항 HVN 산출 성공 시만 override. None → 그대로 MR(fail-safe). default OFF 면 완전 inert.
+    if (st == ST_MEAN_REVERSION and _archetype_vpvr_enabled()):
+        _vt = (ST_VPVR_BOUNCE_LONG if str(side or "").lower() == "long"
+               else ST_VPVR_BOUNCE_SHORT)
+        _vscn = _build_vpvr_pure(
+            snapshot, side, engine, decision_id=decision_id,
+            trade_style=trade_style, carry=carry,
+            out_scenario_type=_vt, block_reason=block_reason, p_win=p_win)
+        if _vscn is not None:
+            return _vscn
     # B3: sl_mode = policy SSOT (레벨 무효화 archetype → tight, MR → deep)
     _mode = scenario_sl_mode(st, trade_style)
     scn = _build_meanreversion(
@@ -311,7 +362,8 @@ def _assemble_scenario(
     _entry_cost_r = cost_r_from_geometry(_rr_basis, structural_sl, trade_style, side_l)
     if p_win is None:
         from trade.entry.win_prior import resolve_entry_p_win
-        p_win = resolve_entry_p_win(engine, trade_style)
+        # scenario_type-aware prior (추세 아키타입 오분류 우회) — fire/seq/kelly 전 지점 동일 전달로 SSOT.
+        p_win = resolve_entry_p_win(engine, trade_style, out_scenario_type)
     # graded −EV(2026-07-15): deep(구조적 garbage)만 hard 차단. 얕은 −EV 는 시나리오 통과 →
     # seq 단일 지점서 ev_soft_size_mult 로 열되 작게(3점 동일 SSOT, 이원화 회피).
     if is_deep_negative_ev(_entry_rr, p_win=p_win, cost_r=_entry_cost_r):
@@ -639,7 +691,7 @@ def build_ownlevel_scenario(signal, snapshot, *, block_reason=None, p_win=None):
     _pw = p_win
     if _pw is None:
         from trade.entry.win_prior import resolve_entry_p_win
-        _pw = resolve_entry_p_win(eng, ts)
+        _pw = resolve_entry_p_win(eng, ts, ST_OWN_LEVEL)   # own_level=비추세 아키타입 → engine 기반(불변)
     # graded −EV(2026-07-15): deep 만 hard, 얕은 −EV 통과(seq soft open). 위 site 와 동일 SSOT.
     if is_deep_negative_ev(rr, p_win=_pw, cost_r=cost_r):
         return _blk("rr_poor")
@@ -836,6 +888,683 @@ def _build_breakout(
         )
         scn.confirm_level = float(enter1)  # broken resistance hi = reclaim 기준
         scn.entry_mode = "stop"
+    return scn
+
+
+# ── SCENARIO_ARCHETYPE_REDESIGN §9: TREND-CONTINUATION (side-symmetric, 2026-07-15) ──
+# 강추세 no_target_zone(67%) 근본 = MR 이 *정적* S/R zone 을 앵커로 요구 → 강추세엔 부재. continuation 은
+# **동적 EMA**(항상 존재)를 앵커로 → born_pct 형태(long enter1<mark)는 유지하되 zone 부재 우회. 파라미터는
+# 전부 [실무통설] prior(0-A: env 노출·shrinkage 대상, 직관 하드코딩 아님). style별 진입 TF = 눌림 좌표 스케일.
+_CONTINUATION_ENTRY_TF = {"scalp": "5m", "day": "15m", "swing": "4h"}
+
+
+def _archetype_continuation_enabled() -> bool:
+    """§9 continuation archetype on/off. **default OFF** — 오프라인(불변식·크래시·계산오류) 검증 +
+    2-lens REFUTE 후 페이퍼 ON([[feedback_run_on_paper_not_kill_on_offline]]). 롤백=미설정/=0."""
+    return os.getenv("CRYPTO_ARCHETYPE_CONTINUATION_ENABLED", "0").strip().lower() not in (
+        "0", "false", "no", "off", "")
+
+
+def _continuation_ema_periods() -> Tuple[int, int]:
+    """(fast, slow) EMA 주기. prior 20/50(MA 정배열 표준). slow>fast>0 아니면 폴백."""
+    try:
+        f = int(float(os.getenv("CRYPTO_CONTINUATION_EMA_FAST", "20") or 20))
+        s = int(float(os.getenv("CRYPTO_CONTINUATION_EMA_SLOW", "50") or 50))
+    except (TypeError, ValueError):
+        return 20, 50
+    return (f, s) if (f > 0 and s > f) else (20, 50)
+
+
+def _continuation_adx_min() -> float:
+    """강추세 판정 ADX 하한. prior 25(Wilder canonical). ≤0 폴백 25."""
+    try:
+        v = float(os.getenv("CRYPTO_CONTINUATION_ADX_MIN", "25") or 25)
+        return v if v > 0 else 25.0
+    except (TypeError, ValueError):
+        return 25.0
+
+
+def _continuation_max_retrace() -> float:
+    """되돌림 깊이 캡(>이면 continuation 무효→reversal 재분류). prior 0.618(golden). (0,1) 밖 폴백."""
+    try:
+        v = float(os.getenv("CRYPTO_CONTINUATION_MAX_RETRACE", "0.618") or 0.618)
+        return v if 0.0 < v < 1.0 else 0.618
+    except (TypeError, ValueError):
+        return 0.618
+
+
+def _continuation_min_retrace() -> float:
+    """최소 되돌림 floor(<이면 얕은 눌림 → measured-move RR<1 → 거부, quant S2). prior 0.236(fib 얕음).
+    [0,1) 밖 폴백. RR ≈ 1/((1−r)+off/impulse) 이므로 r floor 가 RR 하한을 만든다(비대칭 보장)."""
+    try:
+        v = float(os.getenv("CRYPTO_CONTINUATION_MIN_RETRACE", "0.236") or 0.236)
+        return v if 0.0 <= v < 1.0 else 0.236
+    except (TypeError, ValueError):
+        return 0.236
+
+
+def _continuation_lookback() -> int:
+    """impulse(직전 추세폭)·swing 극점 산출 lookback 봉수. prior 30. <5 폴백 30."""
+    try:
+        v = int(float(os.getenv("CRYPTO_CONTINUATION_LOOKBACK", "30") or 30))
+        return v if v >= 5 else 30
+    except (TypeError, ValueError):
+        return 30
+
+
+def continuation_trend_gate(snapshot, side_l: str) -> bool:
+    """§9 게이트: 강한 추세 + 미소진 + 방향정렬 → continuation 라우팅 여부. snapshot.trend_phase 소비.
+
+    long : phase=markup ∧ direction=up ∧ ¬is_exhaustion ∧ adx>임계
+    short: phase∈{markdown_early, markdown_mid} ∧ direction=down ∧ ¬is_exhaustion ∧ adx>임계
+    trend_phase None(관측 결손)·소진·저ADX·방향 미정렬 → False(MR 폴백). 순수 read-only."""
+    tp = getattr(snapshot, "trend_phase", None)
+    if tp is None or getattr(tp, "is_exhaustion", False):
+        return False
+    adx = getattr(tp, "adx", None)
+    try:
+        if adx is None or float(adx) <= _continuation_adx_min():
+            return False
+    except (TypeError, ValueError):
+        return False
+    from trade.observe.regime.trend_phase import (
+        PHASE_MARKUP, PHASE_MARKDOWN_EARLY, PHASE_MARKDOWN_MID,
+    )
+    phase = str(getattr(tp, "phase", "") or "")
+    direction = str(getattr(tp, "direction", "") or "")
+    if side_l == "long":
+        return phase == PHASE_MARKUP and direction == "up"
+    if side_l == "short":
+        return phase in (PHASE_MARKDOWN_EARLY, PHASE_MARKDOWN_MID) and direction == "down"
+    return False
+
+
+def _build_continuation(
+    snapshot,
+    side: str,
+    engine: str,
+    *,
+    decision_id: str = "",
+    trade_style: str = "",
+    carry: Optional[dict] = None,
+    out_scenario_type: str = ST_TREND_CONTINUATION_LONG,
+    block_reason: Optional[list] = None,
+    p_win: Optional[float] = None,
+) -> Optional[ZoneScenario]:
+    """§9: 강추세 continuation 진입 — 동적 EMA 앵커(정적 S/R zone 불요 → no_target_zone 우회). side-symmetric.
+
+    좌표(long; short 미러):
+      enter1 = EMA(fast)  — 얕은 눌림(동적 지지)으로의 되돌림 대기. 요구 enter1<mark(markup 정배열=자연 성립).
+      enter2 = EMA(slow)  — 더 깊은 되돌림(2-leg 평단). structural_sl = min(swing_low, EMA_slow) − off×ATR.
+      tp     = enter1 + impulse(직전 lookback high−low = measured move 투영).
+    거짓 continuation 배제: 되돌림 깊이 >max_retrace(0.618) → pullback_too_deep(reversal 재분류).
+    불변식·room·EV = _assemble_scenario 공유(apply_room_gate=False — MR-geometry 아님). confirm=retest_reclaim
+    (confirm_level=EMA_fast, "EMA 눌림 후 추세방향 종가 복귀"=확인봉). 산출 불가 → None(디스패처가 MR 폴백)."""
+    def _blk(tag: str):
+        if block_reason is not None:
+            block_reason.append(tag)
+        return None
+
+    side_l = str(side or "").lower()
+    if side_l not in ("long", "short"):
+        return _blk("side_invalid")
+    if not str(engine or "").strip():
+        return _blk("engine_empty")
+    from trade.entry.trade_style_policy import get_style_spec, normalize_style
+    from trade.observe.analysis.technical import ema_series
+    _style = normalize_style(trade_style)
+    if _style is None:
+        return _blk("style_unknown")
+    entry_tf = _CONTINUATION_ENTRY_TF.get(_style)
+    if entry_tf is None:
+        return _blk("style_unknown")
+    candles = list(getattr(snapshot, f"candles_{entry_tf}", ()) or ())
+    f_per, s_per = _continuation_ema_periods()
+    if len(candles) < s_per:
+        return _blk("continuation_insufficient_candles")
+    mark = float(getattr(snapshot, "mark_price", 0.0) or 0.0)
+    if mark <= 0:
+        return _blk("mark_invalid")
+    try:
+        closes = [float(getattr(c, "close", 0.0) or 0.0) for c in candles]
+    except (TypeError, ValueError):
+        return _blk("continuation_bad_candles")
+    ema_f_s = ema_series(closes, f_per)
+    ema_s_s = ema_series(closes, s_per)
+    if not ema_f_s or not ema_s_s:
+        return _blk("continuation_ema_unavailable")
+    ema_f = float(ema_f_s[-1])
+    ema_s = float(ema_s_s[-1])
+
+    # ATR = entry_tf 구조 스케일 (build_sr_map 재사용 — entry_tf ∈ style.sr_tfs 항상 성립)
+    srmap = build_sr_map(snapshot, tfs=get_style_spec(_style).sr_tfs)
+    atr = 0.0
+    if srmap is not None:
+        tl = srmap.by_tf.get(entry_tf)
+        _a = float(tl.atr) if tl is not None else 0.0
+        atr = _a if (_a > 0 and math.isfinite(_a)) else 0.0
+    if atr <= 0:
+        return _blk("atr_invalid")
+
+    lb = _continuation_lookback()
+    window = candles[-lb:] if len(candles) >= lb else candles
+    try:
+        swing_low = min(float(getattr(c, "low", 0.0) or 0.0) for c in window)
+        swing_high = max(float(getattr(c, "high", 0.0) or 0.0) for c in window)
+    except (TypeError, ValueError):
+        return _blk("continuation_bad_candles")
+    impulse = swing_high - swing_low
+    if not (impulse > 0 and math.isfinite(impulse)):
+        return _blk("continuation_no_impulse")
+    max_retr = _continuation_max_retrace()
+    min_retr = _continuation_min_retrace()
+    _off = scenario_sl_offset_atr(_style) * atr
+
+    enter1 = ema_f
+    enter2 = ema_s
+    if side_l == "long":
+        if not (enter1 < mark):        # 눌림 대기: EMA 가 mark 아래(정배열) — 되돌림으로 체결
+            return _blk("continuation_not_pullback")
+        # 깊이 = *진입가(EMA 앵커)* 기준 되돌림(진입 시점 확정값, mark 기준 아님 — mark 기준은 깊은
+        # 되돌림서 not_pullback 이 먼저 걸려 dead). >max=소진(reversal 재분류) / <min=얕음(measured-move
+        # RR<1, quant S2 — 비대칭 미보장 차단). 둘 사이만 진입 자격.
+        _r = (swing_high - enter1) / impulse
+        if _r > max_retr:
+            return _blk("pullback_too_deep")
+        if _r < min_retr:
+            return _blk("pullback_too_shallow")
+        structural_sl = min(swing_low, ema_s) - _off
+        tp = enter1 + impulse
+    else:  # short 미러
+        if not (enter1 > mark):
+            return _blk("continuation_not_pullback")
+        _r = (enter1 - swing_low) / impulse
+        if _r > max_retr:
+            return _blk("pullback_too_deep")
+        if _r < min_retr:
+            return _blk("pullback_too_shallow")
+        structural_sl = max(swing_high, ema_s) + _off
+        tp = enter1 - impulse
+
+    # 불변식(양쪽 복제 — breakout long-only 비대칭 상속 금지)
+    coords = [enter1, enter2, structural_sl, tp]
+    if not all(isinstance(x, (int, float)) and math.isfinite(x) and x > 0 for x in coords):
+        return _blk("coords_invalid")
+    if side_l == "long":
+        if not (structural_sl < enter1 < tp):
+            return _blk("coord_invariant")
+        if not (structural_sl < enter2 < enter1):
+            return _blk("coord_invariant_leg2")
+    else:
+        if not (tp < enter1 < structural_sl):
+            return _blk("coord_invariant")
+        if not (enter1 < enter2 < structural_sl):
+            return _blk("coord_invariant_leg2")
+    if abs(enter1 - structural_sl) < scenario_min_sl_distance(enter1, _style):
+        return _blk("min_sl_distance")
+    # enter2 glue-floor (MR 정합, quant S2): leg2(EMA50)가 SL 에 붙으면(strong markup 서 swing_low>EMA50 →
+    #   sl=EMA50−off, enter2=EMA50 → 간격 off 뿐) 체결 즉시 SL → single-leg 로 강등(leg2 좌표 제거).
+    if enter2 is not None and abs(enter2 - structural_sl) < scenario_enter2_glue_floor(enter1):
+        enter2 = None
+    if scenario_risk_distance_too_wide(enter1, structural_sl, _style):
+        return _blk("sl_too_wide")
+
+    # target = 진입존 근사 metadata(zone 없음 — enter1/enter2 span). room 게이트 off라 ssr 미사용(fail-soft).
+    # ⚠️ glue 로 enter2=None 가능 → None-safe span(단일 좌표면 lo=hi=enter1).
+    _pts = [x for x in (enter1, enter2) if x is not None]
+    _target = SimpleNamespace(lo=min(_pts), hi=max(_pts))
+    scn = _assemble_scenario(
+        enter1=enter1, structural_sl=structural_sl, tp=tp, enter2=enter2,
+        side_l=side_l, ssr=None, target=_target, atr=atr,
+        density=int(getattr(snapshot, "density", 0) or 0),
+        engine=engine, trade_style=_style, out_scenario_type=out_scenario_type,
+        snapshot=snapshot, p_win=p_win, decision_id=decision_id,
+        carry=carry, block_reason=block_reason, apply_room_gate=False,
+        sl_mode="deep", leg_policy="scale_in")   # deep = enter2(EMA50 평단) 보존(tight 는 single 강제)
+    if scn is not None:
+        scn.observe_family = OBS_FAMILY_TREND_CONTINUATION
+        scn.confirm_mode = CONFIRM_RETEST_RECLAIM
+        scn.confirm_level = float(enter1)   # EMA 동적 지지 = 눌림 확증 레벨
+        scn.entry_mode = "limit"
+    return scn
+
+
+# ── TRADING_STRATEGY_SYSTEM_DESIGN §10: IMPULSE (구조없는 모멘텀/변동성 확장, side-symmetric 2026-07-15) ──
+# 근거 = 이중트랙 조사(외부 momentum-entry 통설 + 내부 누수맵). 돌파(구조레벨 retest)와 구별(§2): 임펄스는
+# 구조 레벨 없이 RVOL 확장으로 즉발 → MR 폴백 no_target_zone 되는 마지막 누수. 핵심 설계(연구 반영):
+#   · **RVOL 밴드**(2.0~5.0): 하한=진짜 임펄스, 상한 cap=climax(소진)봉 배제(one-sided floor 금지).
+#   · **소진 필터(#1)**: trend_phase.is_exhaustion + rejection wick — 즉반전 climax 진입 차단.
+#   · **tight stop**(확장-leg base=짧은 lookback) + **measured-move TP**(전체 swing 투영) → chase 임에도 RR↑.
+#   · **shallow-pullback limit** 진입(market chase 금지 — 단일 주문경로 유지, resting+confirm 모델 정합).
+#   · single-leg v1(pyramid average-UP add 는 관리층 §9/S6 — 여기서 dormant 금지).
+# 파라미터 전부 [실무통설] prior(0-A: env 노출·shrinkage 대상, 직관 하드코딩 아님).
+_IMPULSE_ENTRY_TF = {"scalp": "5m", "day": "15m", "swing": "4h"}
+
+
+def _archetype_impulse_enabled() -> bool:
+    """§10 impulse archetype on/off. **default OFF** — 오프라인(불변식·크래시·계산오류) 검증 +
+    2-lens REFUTE 후 페이퍼 ON([[feedback_run_on_paper_not_kill_on_offline]]). 롤백=미설정/=0."""
+    return os.getenv("CRYPTO_ARCHETYPE_IMPULSE_ENABLED", "0").strip().lower() not in (
+        "0", "false", "no", "off", "")
+
+
+def _impulse_short_enabled() -> bool:
+    """§10 short 임펄스 게이트 — **default OFF** (G6 short-EV lock, §11·§13·[[feedback_short_edge_unproven]]).
+    breakout 이 long-only 로 출발한 것과 동일 규율 — long +EV 입증 전 short 모멘텀 진입 보류. =1 opt-in."""
+    return os.getenv("CRYPTO_IMPULSE_SHORT_ENABLED", "0").strip().lower() not in (
+        "0", "false", "no", "off", "")
+
+
+def _is_impulse_engine(engine: str) -> bool:
+    """§10: 임펄스-thesis 엔진 판정 — **thesis SSOT 유도**(frozenset 하드카피 이원화 회피, researcher S2).
+    BREAKOUT thesis ∧ 구조레벨 큐레이션(retest/breakdown) 미포함 = 모멘텀-임펄스(구조 retest 부적합):
+    MomentumBurst·Scalp1m·VolatilityContraction·LiquidityGap·FundingFlow·CrowdedSqueeze·Day5m·
+    TrendInitiation 등. 미등록 → UNKNOWN thesis → False(조용한 오분류 차단, 0-A)."""
+    e = str(engine or "").strip()
+    if not e:
+        return False
+    try:
+        from trade.entry.thesis_type import ThesisType, resolve_thesis_type
+    except Exception:  # noqa: BLE001 — import 실패=보수적 False(MR 폴백, fail-safe)
+        return False
+    if resolve_thesis_type(e) != ThesisType.BREAKOUT:
+        return False
+    return e not in _BREAKOUT_RETEST_ENGINES and e not in _BREAKDOWN_SHORT_ENGINES
+
+
+def _env_float(name: str, default: float, lo: float, hi: float) -> float:
+    """env float with (lo,hi] 범위 폴백(범위 밖=default). 0-A: 직관 하드코딩 회피·shrinkage 자리."""
+    try:
+        v = float(os.getenv(name, str(default)) or default)
+        return v if (lo < v <= hi) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _env_int(name: str, default: int, lo: int) -> int:
+    try:
+        v = int(float(os.getenv(name, str(default)) or default))
+        return v if v >= lo else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _build_impulse(
+    snapshot,
+    side: str,
+    engine: str,
+    *,
+    decision_id: str = "",
+    trade_style: str = "",
+    carry: Optional[dict] = None,
+    out_scenario_type: str = ST_IMPULSE_LONG,
+    block_reason: Optional[list] = None,
+    p_win: Optional[float] = None,
+) -> Optional[ZoneScenario]:
+    """§10: 모멘텀-임펄스 진입 — 구조레벨 없이 RVOL 확장으로 발화, tight-stop + measured-move. side-symmetric.
+
+    좌표(long; short 미러):
+      structural_sl = origin_low(확장-leg base, 짧은 lookback) − off×ATR   (tight — chase RR 보정)
+      enter1        = mark − shallow×ATR                                   (shallow 눌림 limit — chase 금지)
+      tp            = enter1 + impulse_proj(전체 swing 투영 = measured move)
+    자격 필터(연구): RVOL∈[min,climax_cap] · ¬is_exhaustion · rejection-wick ≤ cap · RR ≥ min_rr.
+    부적격/좌표불가 → None(디스패처 MR 폴백, fail-safe). single-leg(pyramid add=관리층). confirm=retest_reclaim."""
+    def _blk(tag: str):
+        if block_reason is not None:
+            block_reason.append(tag)
+        return None
+
+    side_l = str(side or "").lower()
+    if side_l not in ("long", "short"):
+        return _blk("side_invalid")
+    if side_l == "short" and not _impulse_short_enabled():
+        return _blk("impulse_short_locked")   # G6: short-EV 미검증 lock(§11·§13) — MR 폴백
+    if not str(engine or "").strip():
+        return _blk("engine_empty")
+    from trade.entry.trade_style_policy import get_style_spec, normalize_style
+    _style = normalize_style(trade_style)
+    if _style is None:
+        return _blk("style_unknown")
+    entry_tf = _IMPULSE_ENTRY_TF.get(_style)
+    if entry_tf is None:
+        return _blk("style_unknown")
+    candles = list(getattr(snapshot, f"candles_{entry_tf}", ()) or ())
+    rvol_lb = _env_int("CRYPTO_IMPULSE_RVOL_LOOKBACK", 20, 5)
+    proj_lb = _env_int("CRYPTO_IMPULSE_PROJ_LOOKBACK", 30, 5)
+    origin_lb = _env_int("CRYPTO_IMPULSE_ORIGIN_LOOKBACK", 3, 1)
+    need = max(rvol_lb + 1, proj_lb, origin_lb)
+    if len(candles) < need:
+        return _blk("impulse_insufficient_candles")
+    mark = float(getattr(snapshot, "mark_price", 0.0) or 0.0)
+    if mark <= 0:
+        return _blk("mark_invalid")
+
+    # ── RVOL 밴드 (하한=진짜 임펄스, 상한 cap=climax 배제; one-sided floor 아님) ──
+    try:
+        vols = [float(getattr(c, "volume", 0.0) or 0.0) for c in candles]
+    except (TypeError, ValueError):
+        return _blk("impulse_bad_candles")
+    prior_vols = vols[-(rvol_lb + 1):-1]
+    avg_vol = sum(prior_vols) / len(prior_vols) if prior_vols else 0.0
+    if not (math.isfinite(avg_vol) and avg_vol > 0):   # NaN/inf 볼륨 = 밴드 필터 우회 차단(safety S3)
+        return _blk("impulse_no_volume_base")
+    rvol = vols[-1] / avg_vol
+    if not math.isfinite(rvol):
+        return _blk("impulse_no_volume_base")
+    if rvol < _env_float("CRYPTO_IMPULSE_RVOL_MIN", 2.0, 0.0, 1e9):
+        return _blk("impulse_rvol_low")
+    if rvol > _env_float("CRYPTO_IMPULSE_RVOL_CLIMAX_CAP", 5.0, 0.0, 1e9):
+        return _blk("impulse_rvol_climax")   # 소진(climax)봉 — 즉반전 위험(연구 #4)
+
+    # ── 소진 필터 #1: trend_phase.is_exhaustion (관측 결손 None=통과, wick/RVOL cap 이 커버) ──
+    tp_state = getattr(snapshot, "trend_phase", None)
+    if tp_state is not None and getattr(tp_state, "is_exhaustion", False):
+        return _blk("impulse_exhaustion")
+
+    # ── rejection wick: 확장봉 counter-wick 이 봉폭의 cap 초과 = 거부 = 진입 배제 ──
+    eb = candles[-1]
+    try:
+        eb_h = float(getattr(eb, "high", 0.0) or 0.0)
+        eb_l = float(getattr(eb, "low", 0.0) or 0.0)
+        eb_o = float(getattr(eb, "open", 0.0) or 0.0)
+        eb_c = float(getattr(eb, "close", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        return _blk("impulse_bad_candles")
+    _rng = eb_h - eb_l
+    if _rng > 0:
+        counter_wick = (eb_h - max(eb_o, eb_c)) if side_l == "long" else (min(eb_o, eb_c) - eb_l)
+        if counter_wick / _rng > _env_float("CRYPTO_IMPULSE_WICK_MAX_FRAC", 0.5, 0.0, 1.0):
+            return _blk("impulse_rejection_wick")
+
+    # ── ATR = entry_tf 구조 스케일 (SR map 재사용, 팩토리 표준) ──
+    srmap = build_sr_map(snapshot, tfs=get_style_spec(_style).sr_tfs)
+    atr = 0.0
+    if srmap is not None:
+        tl = srmap.by_tf.get(entry_tf)
+        _a = float(tl.atr) if tl is not None else 0.0
+        atr = _a if (_a > 0 and math.isfinite(_a)) else 0.0
+    if atr <= 0:
+        return _blk("atr_invalid")
+
+    # ── origin(확장-leg base, tight) + projection(전체 swing, measured move) ──
+    try:
+        ow = candles[-origin_lb:]
+        origin_low = min(float(getattr(c, "low", 0.0) or 0.0) for c in ow)
+        origin_high = max(float(getattr(c, "high", 0.0) or 0.0) for c in ow)
+        pw = candles[-proj_lb:]
+        swing_low = min(float(getattr(c, "low", 0.0) or 0.0) for c in pw)
+        swing_high = max(float(getattr(c, "high", 0.0) or 0.0) for c in pw)
+    except (TypeError, ValueError):
+        return _blk("impulse_bad_candles")
+    # measured-move 투영 = 전체 swing range, 단 **최근 확장-leg 의 배수로 캡**(quant S2 RR-inflation 봉합):
+    #   full 30봉 range 를 3봉 tight-stop 과 짝지으면 오래된 무관 swing 이 RR 을 부풀려 min_rr floor 를 무력화.
+    #   recent_leg(tight base→peak) 기준 k_cap 배로 상한 → target 이 실제 최근 모멘텀 스케일에 정합(RR 변별력 복원).
+    #   ⚠️ 이 캡 이후에도 tp 는 fire 시점 refresh_fire_coords 가 실제 저항으로 재앵커(enqueue TP 는 상한값).
+    recent_leg = (swing_high - origin_low) if side_l == "long" else (origin_high - swing_low)
+    full_range = swing_high - swing_low
+    k_cap = _env_float("CRYPTO_IMPULSE_PROJ_LEG_CAP", 3.0, 0.0, 1e9)
+    if recent_leg > 0 and math.isfinite(recent_leg):
+        impulse_proj = min(full_range, k_cap * recent_leg)
+    else:
+        impulse_proj = full_range
+    if not (impulse_proj > 0 and math.isfinite(impulse_proj)):
+        return _blk("impulse_no_range")
+
+    off = scenario_sl_offset_atr(_style) * atr
+    shallow = _env_float("CRYPTO_IMPULSE_SHALLOW_ATR", 0.5, 0.0, 1e9) * atr
+    min_rr = _env_float("CRYPTO_IMPULSE_MIN_RR", 1.0, 0.0, 1e9)
+
+    if side_l == "long":
+        structural_sl = origin_low - off
+        enter1 = mark - shallow
+        tp = enter1 + impulse_proj
+        risk = enter1 - structural_sl
+        if risk <= 0:
+            return _blk("impulse_enter_below_sl")   # shallow 눌림이 stop 아래 = 무의미
+        if impulse_proj / risk < min_rr:
+            return _blk("impulse_rr_poor")          # chase RR<floor — 비대칭 미보장 차단
+    else:   # short 미러
+        structural_sl = origin_high + off
+        enter1 = mark + shallow
+        tp = enter1 - impulse_proj
+        risk = structural_sl - enter1
+        if risk <= 0:
+            return _blk("impulse_enter_below_sl")
+        if impulse_proj / risk < min_rr:
+            return _blk("impulse_rr_poor")
+
+    # ── 불변식(양쪽 복제 — 비대칭 상속 금지) ──
+    coords = [enter1, structural_sl, tp]
+    if not all(isinstance(x, (int, float)) and math.isfinite(x) and x > 0 for x in coords):
+        return _blk("coords_invalid")
+    if side_l == "long":
+        if not (structural_sl < enter1 < tp):
+            return _blk("coord_invariant")
+    else:
+        if not (tp < enter1 < structural_sl):
+            return _blk("coord_invariant")
+    if abs(enter1 - structural_sl) < scenario_min_sl_distance(enter1, _style):
+        return _blk("min_sl_distance")
+    if scenario_risk_distance_too_wide(enter1, structural_sl, _style):
+        return _blk("sl_too_wide")
+
+    _target = SimpleNamespace(lo=enter1, hi=enter1)   # single-leg = 단일 진입좌표
+    scn = _assemble_scenario(
+        enter1=enter1, structural_sl=structural_sl, tp=tp, enter2=None,
+        side_l=side_l, ssr=None, target=_target, atr=atr,
+        density=int(getattr(snapshot, "density", 0) or 0),
+        engine=engine, trade_style=_style, out_scenario_type=out_scenario_type,
+        snapshot=snapshot, p_win=p_win, decision_id=decision_id,
+        carry=carry, block_reason=block_reason, apply_room_gate=False,
+        sl_mode="tight", leg_policy="single")   # tight = 모멘텀 tight-stop, single-leg
+    if scn is not None:
+        scn.observe_family = OBS_FAMILY_IMPULSE
+        scn.confirm_mode = CONFIRM_RETEST_RECLAIM
+        scn.confirm_level = float(enter1)   # shallow 눌림 = 종가복귀 확증 레벨
+        scn.entry_mode = "limit"
+    return scn
+
+
+# ── TRADING_STRATEGY_SYSTEM_DESIGN §5·§7: 매물대 순수(VPVR v2 노드 반등, side-symmetric 2026-07-15) ──
+# 대표님 "매물대로 지지·손절 구간 정하기" 구현. VPVR v2 HVN(고물량 shelf=지지/저항) 반등 진입 · SL=지지 HVN
+# 하위 LVN 뒤(or HVN 너머) · TP=반대편 HVN/POC. D자형(균형 프로파일=레인지) 게이트로 추세장 배제(continuation
+# 소관). 파라미터 전부 env(0-A). mean-revert 계열(비추세 archetype → p_win=revert prior 고WR).
+_VPVR_ENTRY_TF = {"scalp": "5m", "day": "15m", "swing": "4h"}
+
+
+def _archetype_vpvr_enabled() -> bool:
+    """§7 매물대 archetype on/off. **default OFF** — 오프라인 검증 + 2-lens REFUTE 후 페이퍼 ON
+    ([[feedback_run_on_paper_not_kill_on_offline]]). 롤백=미설정/=0."""
+    return os.getenv("CRYPTO_ARCHETYPE_VPVR_ENABLED", "0").strip().lower() not in (
+        "0", "false", "no", "off", "")
+
+
+def _vpvr_dshape_theta() -> float:
+    """D자형 판정 임계 = VA_width/total_range 하한(≥=균형=레인지). prior 0.5(VA 가 range 절반 이상).
+    (0,1] 밖 폴백. 낮은 값=좁은 VA=추세 프로파일(P/b자형) → 매물대 반등 부적합."""
+    try:
+        v = float(os.getenv("CRYPTO_VPVR_DSHAPE_THETA", "0.5") or 0.5)
+        return v if 0.0 < v <= 1.0 else 0.5
+    except (TypeError, ValueError):
+        return 0.5
+
+
+def _vpvr_zone_k_atr() -> float:
+    """노드 존폭 버퍼 = k×ATR(§6-2 zone_width=max(bin_size,k×ATR)). prior 0.5. <0 폴백."""
+    try:
+        v = float(os.getenv("CRYPTO_VPVR_ZONE_K_ATR", "0.5") or 0.5)
+        return v if v >= 0 else 0.5
+    except (TypeError, ValueError):
+        return 0.5
+
+
+def _vpvr_poc_centrality_max() -> float:
+    """D자형 판정: |POC − VA중심|/VA폭 상한(POC 가 VA 중앙부 = 단봉 균형). prior 0.30. bimodal(POC 가
+    한 클러스터로 편향)·P/b자형(추세 skew)을 배제 — 2-lens REFUTE F4 봉합(VA-width 만으론 bimodal 통과).
+    (0,0.5] 밖 폴백. **trend_phase-독립** = trend_phase None 결손 시에도 추세 프로파일 차단(safety S2)."""
+    try:
+        v = float(os.getenv("CRYPTO_VPVR_POC_CENTRALITY_MAX", "0.30") or 0.30)
+        return v if 0.0 < v <= 0.5 else 0.30
+    except (TypeError, ValueError):
+        return 0.30
+
+
+def _vpvr_is_dshape(vp, snapshot) -> bool:
+    """§7 D자형(균형=레인지) 게이트: ①VA_width/total_range ≥ θ ②**POC 가 VA 중앙부**(bimodal·P/b 배제,
+    trend_phase-독립) ③trend_phase 강추세 아님. 하나라도 실패 → False(매물대 반등은 균형 레인지서만 유효).
+    순수 read-only."""
+    total = float(vp.price_max) - float(vp.price_min)
+    if total <= 0:
+        return False
+    va_w = float(vp.vah) - float(vp.val)
+    if va_w <= 0 or va_w / total < _vpvr_dshape_theta():
+        return False   # 좁은 VA = P/b자형(추세) → 배제
+    # POC-centrality: bimodal(VA 넓지만 POC 가 한 극단 클러스터) / P·b skew 배제. trend_phase-독립 방어.
+    va_center = (float(vp.vah) + float(vp.val)) / 2.0
+    if abs(float(vp.poc) - va_center) / va_w > _vpvr_poc_centrality_max():
+        return False
+    tp = getattr(snapshot, "trend_phase", None)
+    if tp is not None:
+        from trade.observe.regime.trend_phase import (
+            PHASE_MARKUP, PHASE_MARKDOWN_EARLY, PHASE_MARKDOWN_MID,
+        )
+        if str(getattr(tp, "phase", "") or "") in (
+                PHASE_MARKUP, PHASE_MARKDOWN_EARLY, PHASE_MARKDOWN_MID):
+            return False   # 강추세 = 매물대 반등 부적합
+    return True
+
+
+def _build_vpvr_pure(
+    snapshot,
+    side: str,
+    engine: str,
+    *,
+    decision_id: str = "",
+    trade_style: str = "",
+    carry: Optional[dict] = None,
+    out_scenario_type: str = ST_VPVR_BOUNCE_LONG,
+    block_reason: Optional[list] = None,
+    p_win: Optional[float] = None,
+) -> Optional[ZoneScenario]:
+    """§5·§7: 매물대 노드 반등 — VPVR v2 HVN(지지/저항) 반등, SL=LVN 뒤/HVN 너머, TP=반대 HVN/POC. side-symmetric.
+
+    좌표(long; short 미러):
+      enter1 = 진입가 아래 최근접 지지 HVN(반등 대기 limit, enter1<mark)
+      sl     = 지지 HVN 하위 최근접 LVN 뒤(−zone) / LVN 부재 시 지지 HVN 너머(−zone)  [지지 붕괴=무효]
+      tp     = enter1 위 최근접 저항 HVN / POC(위) / VAH                                [매물대 반대편]
+    D자형(균형·레인지) 게이트 필수(추세장 배제). zone = max(bin_size, k×ATR)(§6-2). single-leg. confirm=
+    retest_reclaim(노드 rejection close). 노드 부재/불가 → None(디스패처 MR 폴백, fail-safe)."""
+    def _blk(tag: str):
+        if block_reason is not None:
+            block_reason.append(tag)
+        return None
+
+    side_l = str(side or "").lower()
+    if side_l not in ("long", "short"):
+        return _blk("side_invalid")
+    if not str(engine or "").strip():
+        return _blk("engine_empty")
+    from trade.entry.trade_style_policy import get_style_spec, normalize_style
+    from trade.observe.analysis.volume_profile import compute_volume_profile_v2
+    _style = normalize_style(trade_style)
+    if _style is None:
+        return _blk("style_unknown")
+    entry_tf = _VPVR_ENTRY_TF.get(_style)
+    if entry_tf is None:
+        return _blk("style_unknown")
+    candles = list(getattr(snapshot, f"candles_{entry_tf}", ()) or ())
+    if len(candles) < 10:
+        return _blk("vpvr_insufficient_candles")
+    mark = float(getattr(snapshot, "mark_price", 0.0) or 0.0)
+    if mark <= 0:
+        return _blk("mark_invalid")
+
+    vp = compute_volume_profile_v2(candles)
+    if vp is None or not vp.hvn:
+        return _blk("vpvr_no_nodes")
+    if not _vpvr_is_dshape(vp, snapshot):
+        return _blk("vpvr_not_dshape")   # 추세/P자형 → 매물대 반등 배제
+
+    # ATR = entry_tf 구조 스케일 (SR map 재사용)
+    srmap = build_sr_map(snapshot, tfs=get_style_spec(_style).sr_tfs)
+    atr = 0.0
+    if srmap is not None:
+        tl = srmap.by_tf.get(entry_tf)
+        _a = float(tl.atr) if tl is not None else 0.0
+        atr = _a if (_a > 0 and math.isfinite(_a)) else 0.0
+    if atr <= 0:
+        return _blk("atr_invalid")
+    zone = max(float(vp.bin_size), _vpvr_zone_k_atr() * atr)
+
+    hvns = sorted(vp.hvn, key=lambda nd: nd.price)
+    lvns = sorted(vp.lvn, key=lambda nd: nd.price)
+    if side_l == "long":
+        below = [nd for nd in hvns if nd.price < mark]      # 지지 후보(mark 아래)
+        if not below:
+            return _blk("vpvr_no_support")
+        support = below[-1]                                  # 최근접 지지
+        enter1 = float(support.price)
+        lvn_below = [nd for nd in lvns if nd.price < support.price]
+        structural_sl = (float(lvn_below[-1].price) - zone) if lvn_below else (enter1 - zone)
+        # TP §7: **POC 우선**(평균회귀 1차 목표 — 반대편 far HVN 은 RR 부풀림, F3 봉합) → 없으면 저항 HVN → VAH
+        if float(vp.poc) > enter1:
+            tp = float(vp.poc)
+        else:
+            above = [nd for nd in hvns if nd.price > enter1]
+            tp = float(above[0].price) if above else float(vp.vah)
+    else:  # short 미러 — 저항 반등 숏
+        above = [nd for nd in hvns if nd.price > mark]
+        if not above:
+            return _blk("vpvr_no_resistance")
+        resistance = above[0]
+        enter1 = float(resistance.price)
+        lvn_above = [nd for nd in lvns if nd.price > resistance.price]
+        structural_sl = (float(lvn_above[0].price) + zone) if lvn_above else (enter1 + zone)
+        # TP §7 미러: POC 우선(평균회귀) → 없으면 지지 HVN → VAL
+        if float(vp.poc) < enter1:
+            tp = float(vp.poc)
+        else:
+            below = [nd for nd in hvns if nd.price < enter1]
+            tp = float(below[-1].price) if below else float(vp.val)
+
+    # 불변식(양쪽 복제)
+    coords = [enter1, structural_sl, tp]
+    if not all(isinstance(x, (int, float)) and math.isfinite(x) and x > 0 for x in coords):
+        return _blk("coords_invalid")
+    if side_l == "long":
+        if not (structural_sl < enter1 < tp):
+            return _blk("coord_invariant")
+        if not (enter1 < mark):
+            return _blk("vpvr_not_pullback")   # 지지가 mark 위면 반등 진입 불가
+    else:
+        if not (tp < enter1 < structural_sl):
+            return _blk("coord_invariant")
+        if not (enter1 > mark):
+            return _blk("vpvr_not_pullback")
+    if abs(enter1 - structural_sl) < scenario_min_sl_distance(enter1, _style):
+        return _blk("min_sl_distance")
+    if scenario_risk_distance_too_wide(enter1, structural_sl, _style):
+        return _blk("sl_too_wide")
+    # RR floor(반등도 fee_floor 이격 — 얕은 TP 거부). risk·reward 양수 확정.
+    _risk = abs(enter1 - structural_sl)
+    _reward = abs(tp - enter1)
+    if _risk <= 0 or _reward / _risk < 1.0:
+        return _blk("vpvr_rr_poor")
+
+    _target = SimpleNamespace(lo=enter1, hi=enter1)
+    scn = _assemble_scenario(
+        enter1=enter1, structural_sl=structural_sl, tp=tp, enter2=None,
+        side_l=side_l, ssr=None, target=_target, atr=atr,
+        density=int(getattr(snapshot, "density", 0) or 0),
+        engine=engine, trade_style=_style, out_scenario_type=out_scenario_type,
+        snapshot=snapshot, p_win=p_win, decision_id=decision_id,
+        carry=carry, block_reason=block_reason, apply_room_gate=False,
+        sl_mode="tight", leg_policy="single")
+    if scn is not None:
+        scn.observe_family = OBS_FAMILY_VPVR
+        scn.confirm_mode = CONFIRM_RETEST_RECLAIM
+        scn.confirm_level = float(enter1)   # 지지/저항 노드 = rejection 확증 레벨
+        scn.entry_mode = "limit"
     return scn
 
 

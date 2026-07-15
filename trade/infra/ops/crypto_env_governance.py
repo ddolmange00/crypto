@@ -136,6 +136,14 @@ _ENGINE_EXTRA_KEYS = {
     "CRYPTO_WEAPON_WEIGHTS_LEARNED_ENABLED",
     "CRYPTO_WS_SCALP_ENABLED",
     "CRYPTO_USER_STREAM_ENABLED",
+    # TRADING_STRATEGY_SYSTEM_DESIGN 아키타입 진입 빌더 inclusion 토글(scenario-generator 무기 on/off,
+    # engine-inclusion 성격 — no_target_zone 우회 아키타입). default OFF→오프라인검증+2-lens→페이퍼 ON.
+    "CRYPTO_ARCHETYPE_BREAKOUT_ENABLED",
+    "CRYPTO_ARCHETYPE_CONTINUATION_ENABLED",
+    "CRYPTO_ARCHETYPE_IMPULSE_ENABLED",
+    "CRYPTO_ARCHETYPE_VPVR_ENABLED",
+    # §8 leg2(2차 진입) 셋업 재판정 게이트 — scale_in add 前 셋업 유효성(MSS+close_accept) 재확인 토글.
+    "CRYPTO_LEG2_SETUP_VALIDITY_ENABLED",
 }
 
 _APP_EXTRA_KEYS = {

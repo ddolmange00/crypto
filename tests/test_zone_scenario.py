@@ -150,7 +150,7 @@ def test_p_win_default_none_uses_live_resolver(monkeypatch):
     import trade.entry.win_prior as wp
     calls = []
     monkeypatch.setattr(wp, "resolve_entry_p_win",
-                        lambda eng, style: calls.append((eng, style)) or 0.55)
+                        lambda eng, style, st="": calls.append((eng, style, st)) or 0.55)
     mark = 105.0
     sm = _srmap(mark, {"1h": 2.0}, [   # test_long_coords 기하(RR 게이트 통과)
         _gz("1h", 98, 100, mark, 3), _gz("1h", 93, 95, mark, 2), _gz("1h", 109, 111, mark, 2),
@@ -158,7 +158,7 @@ def test_p_win_default_none_uses_live_resolver(monkeypatch):
     _patch(monkeypatch, sm)
     scn = zs.build_zone_scenario(_snap(mark), "long", "TrendPullback", trade_style="day")
     assert scn is not None
-    assert calls == [("TrendPullback", "day")]   # 기존 resolver 경로 유지(1회 호출)
+    assert calls == [("TrendPullback", "day", "")]   # MR(st="") = engine 기반 유지(byte-identical, 1회 호출)
 
 
 def test_s2_enqueue_room_gate_rejects_insufficient(monkeypatch):

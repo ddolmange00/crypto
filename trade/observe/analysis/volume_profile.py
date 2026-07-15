@@ -15,8 +15,10 @@ Ref: #82 Volume Profile
 
 from __future__ import annotations
 
+import math
+import os
 from dataclasses import dataclass
-from typing import Optional, Sequence
+from typing import List, Optional, Sequence, Tuple
 
 
 _DEFAULT_BUCKETS = 30
@@ -169,4 +171,222 @@ def compute_volume_profile(
         current_position=position,
         long_bonus=long_bonus,
         short_bonus=short_bonus,
+    )
+
+
+# ── VPVR v2 — 시나리오 좌표 전용 생산자 (TRADING_STRATEGY_SYSTEM_DESIGN §6, 2026-07-15) ──────────
+# v1(mid-price·30bin)은 observe 점수용. v2 는 **range-overlap 분배 + 고bin + HVN/LVN first-class** 로
+# 시나리오 SL/TP 좌표(§5: SL 참조=HVN 너머/LVN 뒤, TP 참조=POC/HVN)를 산출한다. 파라미터 전부 env 노출
+# (0-A: 직관 하드코딩 금지). 순수 함수(네트워크·상태 없음).
+_V2_DEFAULT_BUCKETS = 240   # §6 200~400 중앙값. 미세 노드 해상도(range-overlap 이라 mid-lump 왜곡 없음)
+
+
+def _v2_buckets() -> int:
+    try:
+        v = int(float(os.getenv("CRYPTO_VPVR_V2_BUCKETS", str(_V2_DEFAULT_BUCKETS)) or _V2_DEFAULT_BUCKETS))
+        return v if 20 <= v <= 2000 else _V2_DEFAULT_BUCKETS
+    except (TypeError, ValueError):
+        return _V2_DEFAULT_BUCKETS
+
+
+def _v2_hvn_factor() -> float:
+    """HVN 하한 = **비영(非零) bin 평균 볼륨의 배수**(POC 대비 아닌 평균 대비 — 2차 노드 포착).
+    prior 1.0(평균 이상 peak). ≤0 폴백. POC-frac 방식은 2차 지지/저항을 놓쳐 §5 SL 참조 부실."""
+    try:
+        v = float(os.getenv("CRYPTO_VPVR_V2_HVN_FACTOR", "1.0") or 1.0)
+        return v if v > 0 else 1.0
+    except (TypeError, ValueError):
+        return 1.0
+
+
+def _v2_min_sep_frac() -> float:
+    """peak 병합·smoothing 창 = bin수 대비 비율(인접 plateau·intra-cluster bump 를 단일 노드로).
+    prior 0.05(240bin→~12bin — 노드 클러스터 폭 흡수). (0,0.5] 밖 폴백."""
+    try:
+        v = float(os.getenv("CRYPTO_VPVR_V2_MIN_SEP_FRAC", "0.05") or 0.05)
+        return v if 0.0 < v <= 0.5 else 0.05
+    except (TypeError, ValueError):
+        return 0.05
+
+
+def _smooth(hist: Sequence[float], w: int) -> List[float]:
+    """±w bin 이동평균 — intra-cluster bump 제거(peak 파편화 방지). w≤0 이면 원본."""
+    n = len(hist)
+    if w <= 0:
+        return list(hist)
+    out = [0.0] * n
+    for b in range(n):
+        lo = max(0, b - w)
+        hi = min(n, b + w + 1)
+        out[b] = sum(hist[lo:hi]) / (hi - lo)
+    return out
+
+
+@dataclass(frozen=True)
+class VolumeNode:
+    price: float     # 노드 중심가(bin center)
+    volume: float    # 노드 볼륨(range-overlap 분배 누적)
+    kind: str        # "hvn" | "lvn"
+    strength: float  # POC 대비 정규화 [0,1] (hvn=vol/poc, lvn=1−vol/poc)
+
+
+@dataclass(frozen=True)
+class VolumeProfileV2:
+    poc: float
+    vah: float
+    val: float
+    hvn: Tuple[VolumeNode, ...]   # 가격 오름차순
+    lvn: Tuple[VolumeNode, ...]   # 가격 오름차순 (HVN 사이 골)
+    price_min: float
+    price_max: float
+    bin_size: float
+    histogram: Tuple[float, ...]
+
+
+def _range_overlap_histogram(candles: Sequence[object], buckets: int):
+    """각 캔들 볼륨을 [low,high] 범위가 겹치는 bin 들에 **비율 분배**(mid-lump 왜곡 제거). doji(high==low)는
+    mid 단일 bin. 반환 (hist tuple, price_min, bin_size) 또는 None(무효)."""
+    def _f(v):
+        try:
+            x = float(v)
+        except (TypeError, ValueError):
+            return None
+        return x if math.isfinite(x) else None
+
+    highs = [_f(getattr(c, "high", 0.0)) for c in candles]
+    lows = [_f(getattr(c, "low", 0.0)) for c in candles]
+    vols = [_f(getattr(c, "volume", 0.0)) for c in candles]
+    fin_h = [h for h in highs if h is not None]
+    fin_l = [l for l in lows if l is not None]
+    if not fin_h or not fin_l:
+        return None
+    price_min = min(fin_l)
+    price_max = max(fin_h)
+    if price_max <= price_min:
+        return None
+    bin_size = (price_max - price_min) / buckets
+    if bin_size <= 0:
+        return None
+    hist = [0.0] * buckets
+    for i in range(len(candles)):
+        v, hi, lo = vols[i], highs[i], lows[i]
+        if v is None or v <= 0 or hi is None or lo is None or hi < lo:
+            continue
+        if hi == lo:   # doji → mid 단일 bin
+            idx = max(0, min(buckets - 1, int((hi - price_min) / bin_size)))
+            hist[idx] += v
+            continue
+        span = hi - lo
+        lo_idx = max(0, min(buckets - 1, int((lo - price_min) / bin_size)))
+        hi_idx = max(0, min(buckets - 1, int((hi - price_min) / bin_size)))
+        for b in range(lo_idx, hi_idx + 1):
+            bin_lo = price_min + b * bin_size
+            bin_hi = bin_lo + bin_size
+            overlap = min(hi, bin_hi) - max(lo, bin_lo)
+            if overlap > 0:
+                hist[b] += v * (overlap / span)
+    if sum(hist) <= 0:
+        return None
+    return tuple(hist), float(price_min), float(bin_size)
+
+
+def _detect_nodes(hist: Sequence[float], price_min: float, bin_size: float,
+                  poc_vol: float) -> Tuple[List[VolumeNode], List[VolumeNode]]:
+    """HVN=병합된 prominent peak(비영 평균×factor 이상 local max, 인접 plateau 는 최고점으로 단일화),
+    LVN=연속 HVN peak 사이 최저 골(gap 당 1개). 노드가격=bin center. HVN 2차 지지/저항도 포착(평균 대비).
+
+    §5 소비: HVN=지지/저항 후보(SL 은 그 너머), LVN=저물량 골(빠른 통과·leg2 앵커). 순수 함수."""
+    n = len(hist)
+    nonzero = [v for v in hist if v > 0]
+    if not nonzero or poc_vol <= 0:
+        return [], []
+    min_sep = max(1, int(_v2_min_sep_frac() * n))
+    sm = _smooth(hist, min_sep)   # 파편화 방지: peak 판정은 평활본, 노드 값은 원본 raw
+    nz_sm = [v for v in sm if v > 0]
+    hvn_th = _v2_hvn_factor() * (sum(nz_sm) / len(nz_sm))
+
+    # 1) 후보 peak = 평활본 window(±min_sep) 내 local max ∧ ≥ hvn_th
+    peaks: List[int] = []
+    for b in range(n):
+        if sm[b] <= 0 or sm[b] < hvn_th:
+            continue
+        lo = max(0, b - min_sep)
+        hi = min(n, b + min_sep + 1)
+        if sm[b] >= max(sm[lo:hi]):
+            peaks.append(b)
+    # 2) min_sep 이내 인접 peak 병합(평활 최고점 유지)
+    merged: List[int] = []
+    for b in peaks:
+        if merged and (b - merged[-1]) <= min_sep:
+            if sm[b] > sm[merged[-1]]:
+                merged[-1] = b
+        else:
+            merged.append(b)
+    # 3) 각 병합 peak 을 ±min_sep 내 **원본 raw 최고 bin** 으로 snap(실제 노드 가격/볼륨 보고)
+    snapped: List[int] = []
+    for b in merged:
+        lo = max(0, b - min_sep)
+        hi = min(n, b + min_sep + 1)
+        snapped.append(max(range(lo, hi), key=lambda x: hist[x]))
+    merged = sorted(set(snapped))
+    hvn = [
+        VolumeNode(price=price_min + (b + 0.5) * bin_size, volume=hist[b], kind="hvn",
+                   strength=min(1.0, hist[b] / poc_vol))
+        for b in merged
+    ]
+    # 3) LVN = 연속 HVN peak 사이 최저 bin(gap 당 1개)
+    lvn: List[VolumeNode] = []
+    for i in range(len(merged) - 1):
+        a, c = merged[i], merged[i + 1]
+        if c - a < 2:
+            continue
+        valley = min(range(a + 1, c), key=lambda x: hist[x])
+        lvn.append(VolumeNode(
+            price=price_min + (valley + 0.5) * bin_size, volume=hist[valley], kind="lvn",
+            strength=max(0.0, 1.0 - hist[valley] / poc_vol)))
+    return hvn, lvn
+
+
+def compute_volume_profile_v2(candles: Sequence[object],
+                              buckets: Optional[int] = None) -> Optional[VolumeProfileV2]:
+    """§6 v2: range-overlap 분배 + HVN/LVN first-class. 시나리오 SL/TP 좌표 전용(v1 은 observe 점수).
+    무효(캔들<10·range 0·볼륨 0) → None. 순수 함수."""
+    if not candles or len(candles) < 10:
+        return None
+    buckets = _v2_buckets() if buckets is None else buckets
+    if buckets <= 0:
+        return None
+    ro = _range_overlap_histogram(candles, buckets)
+    if ro is None:
+        return None
+    hist, price_min, bin_size = ro
+    total = sum(hist)
+    if total <= 0:
+        return None
+    poc_idx = max(range(buckets), key=lambda i: hist[i])
+    poc_vol = hist[poc_idx]
+    poc = price_min + (poc_idx + 0.5) * bin_size
+    # value area 70% (v1 규약 동일 — POC 양쪽 확장)
+    target = total * _VALUE_AREA_PCT
+    acc = poc_vol
+    lo_i = hi_i = poc_idx
+    while acc < target and (lo_i > 0 or hi_i < buckets - 1):
+        vb = hist[lo_i - 1] if lo_i > 0 else -1
+        va = hist[hi_i + 1] if hi_i < buckets - 1 else -1
+        if vb >= va and lo_i > 0:
+            lo_i -= 1
+            acc += hist[lo_i]
+        elif hi_i < buckets - 1:
+            hi_i += 1
+            acc += hist[hi_i]
+        else:
+            break
+    val = price_min + lo_i * bin_size
+    vah = price_min + (hi_i + 1) * bin_size
+    hvn, lvn = _detect_nodes(hist, price_min, bin_size, poc_vol)
+    return VolumeProfileV2(
+        poc=poc, vah=vah, val=val,
+        hvn=tuple(hvn), lvn=tuple(lvn),
+        price_min=float(price_min), price_max=float(price_min + buckets * bin_size),
+        bin_size=float(bin_size), histogram=tuple(hist),
     )

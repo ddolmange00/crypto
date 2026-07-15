@@ -32,6 +32,7 @@ from typing import Any, Dict, Optional
 
 from trade.strategy.scenario.types import (
     ARCH_BREAKOUT_RETEST, ARCH_MOMENTUM_BREAKDOWN, ARCH_MR_BOUNCE, ARCH_SWEEP_RECLAIM,
+    ARCH_TREND_CONTINUATION, ARCH_IMPULSE, ARCH_VPVR_BOUNCE,
     archetype_for_scenario_type,
 )
 
@@ -40,11 +41,17 @@ from trade.strategy.scenario.types import (
 #   momentum_breakdown → Breakdown        (2.75 / 1.0 / 240)
 #   sweep_reclaim      → WyckoffSpring    (2.5  / 0.9 / 240)
 #   mr_bounce          → FundingContrarian(1.5  / 0.8 / 0=연장금지)  # W3(2026-07-08): BE 0.4→0.8R
+# 신규 아키타입(2026-07-15, §7-10 exit-observe 정합): trend_continuation·impulse=추세계열 → TrendPullback
+# proxy(let-winners-run 2.75/240; 미등록 시 MR-tight 폴백=winner 조기컷 관측 오염). vpvr_bounce=MR 반등 →
+# FundingContrarian(POC 회귀 tight, 기존 default 와 동일하나 명시).
 _ARCH_PROXY_ENGINE = {
     ARCH_BREAKOUT_RETEST: "TrendPullback",
     ARCH_MOMENTUM_BREAKDOWN: "Breakdown",
     ARCH_SWEEP_RECLAIM: "WyckoffSpring",
     ARCH_MR_BOUNCE: "FundingContrarian",
+    ARCH_TREND_CONTINUATION: "TrendPullback",
+    ARCH_IMPULSE: "TrendPullback",
+    ARCH_VPVR_BOUNCE: "FundingContrarian",
 }
 
 

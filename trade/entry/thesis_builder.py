@@ -245,8 +245,10 @@ def build_thesis(
     _d2_cost_r = cost_r_from_geometry(_rr_basis, sl, str(rec.get("trade_style") or ""), side)
     # graded −EV(2026-07-15): deep(구조적 garbage)만 hard disq. 얕은 −EV 는 thesis 유효 통과 →
     # 사이징은 seq 단일 지점(ev_soft_size_mult)서 처리(fire grade 강등 없음 = 이중감점 회피).
+    # scenario_type-aware prior — enqueue(zone_scenario)·seq·kelly 와 동일 scenario_type 전달로 p_win SSOT.
     if is_deep_negative_ev(rr, p_win=resolve_entry_p_win(
-            str(rec.get("engine") or ""), str(rec.get("trade_style") or "")), cost_r=_d2_cost_r):
+            str(rec.get("engine") or ""), str(rec.get("trade_style") or ""),
+            str(rec.get("scenario_type") or "")), cost_r=_d2_cost_r):
         disq.append("eqs_poor")
 
     # D3 — [방향 재설계 site3, 도리#1] regime_block HARD-VETO 폐기. 구 v1 은 trend_follow ∧ momentum_block

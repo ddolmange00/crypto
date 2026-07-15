@@ -36,7 +36,22 @@ from trade.strategy.scenario.types import (
     ST_BREAKOUT_RETEST_LONG,
     ST_OWN_LEVEL,
     ST_SUPPORT_BREAKDOWN_SHORT,
+    ST_TREND_CONTINUATION_LONG,
+    ST_TREND_CONTINUATION_SHORT,
+    ST_IMPULSE_LONG,
+    ST_IMPULSE_SHORT,
+    ST_VPVR_BOUNCE_LONG,
+    ST_VPVR_BOUNCE_SHORT,
     WATCH,
+)
+
+# retest_reclaim 확증 필수 도면(동적앵커·정적노드 무관 — 이름은 "reclaim confirm" 계약, anchor 종류 아님):
+# §10: impulse 도 shallow-pullback 후 종가복귀 확증 필수(모멘텀 chase 방지) → retest_reclaim
+# §7: 매물대 노드 반등도 rejection 확인 필수("닿자마자" 금지) → retest_reclaim (reclaim close)
+_RECLAIM_CONFIRM_TYPES = (
+    ST_TREND_CONTINUATION_LONG, ST_TREND_CONTINUATION_SHORT,
+    ST_IMPULSE_LONG, ST_IMPULSE_SHORT,
+    ST_VPVR_BOUNCE_LONG, ST_VPVR_BOUNCE_SHORT,
 )
 
 # ── 확증 모드 (도면 종류별 “언제 무장하나”) ──────────────────────────────
@@ -175,6 +190,8 @@ def resolve_confirm_mode(rec: Mapping[str, Any]) -> str:
         return CONFIRM_RETEST_RECLAIM
     if of == OBS_FAMILY_BREAKOUT_STOP:
         return CONFIRM_RETEST_RECLAIM
+    if st in _RECLAIM_CONFIRM_TYPES:   # §9/§10/§7: continuation·impulse 눌림 · 매물대 노드 rejection 확증
+        return CONFIRM_RETEST_RECLAIM
     # A-C2: named level-retest · breakdown
     if breakout_retest_path_enabled():
         if st in (ST_BREAKOUT_RETEST_LONG, ST_SUPPORT_BREAKDOWN_SHORT):
@@ -304,6 +321,8 @@ def default_confirm_mode_for_builder(
     of = str(observe_family or "").strip()
     em = str(entry_mode or "").strip().lower()
     if st == ST_OWN_LEVEL or of in (OBS_FAMILY_OWN_LEVEL, OBS_FAMILY_BREAKOUT_STOP):
+        return CONFIRM_RETEST_RECLAIM
+    if st in _RECLAIM_CONFIRM_TYPES:   # §9/§10/§7: continuation·impulse 눌림 · 매물대 노드 rejection 확증
         return CONFIRM_RETEST_RECLAIM
     if em == "stop":
         # stop-entry 도면은 raw fire 금지 — 확증 모드 강제

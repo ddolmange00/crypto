@@ -114,8 +114,43 @@ def is_trend_following(engine: str) -> bool:
         return True
 
 
-def setup_win_prior(engine: str) -> float:
-    """셋업 유형별 이론 승률 prior. 추세추종=prior_trend, 나머지=prior_revert."""
+# scenario_type → prior class. **추세/모멘텀 아키타입**(돌파·이탈·추세지속·임펄스)은 문헌 base-rate 상
+# low-WR/high-RR → prior_trend 를 **scenario_type 로 직접 확정**(engine is_trend_following 오분류 우회).
+# 근거(2026-07-15 quant REFUTE): 임펄스 엔진(VolatilityContraction·LiquidityGap·FundingFlow·CrowdedSqueeze)
+# 과 구조돌파 엔진(triangle·flag·double-bottom)이 is_trend_following=False → revert prior(0.55) 과대추정
+# → EV 게이트 무력화. 아키타입이 명시적 추세면 engine 분류와 무관하게 trend prior. MR/sweep(reversal)/빈값 은
+# 기존 engine 기반 유지(거동 불변 — 이 override 는 **추세 아키타입에만**, revert 하향 안 함).
+def _is_trend_archetype_scenario_type(scenario_type: str) -> bool:
+    """추세/모멘텀 아키타입 판정 — **observe_family SSOT 유도**(하드코딩 ST_* 집합 중복 회피, drift-proof;
+    quant REFUTE S3). level_retest(돌파/이탈 retest)·trend_continuation·impulse = 추세/모멘텀 family →
+    trend prior. sweep(reversal)·mr·own_level = 제외(engine 기반 유지). 신규 추세 아키타입은 observe_family
+    만 맞으면 자동 포함(별도 하드코딩 불요 — 미래 archetype silent-regress 방지)."""
+    st = str(scenario_type or "").strip()
+    if not st:
+        return False
+    try:
+        from trade.strategy.scenario.types import (
+            observe_family_for_scenario_type,
+            OBS_FAMILY_LEVEL_RETEST, OBS_FAMILY_TREND_CONTINUATION, OBS_FAMILY_IMPULSE,
+        )
+    except Exception:  # noqa: BLE001 — 조회 실패 = override 안 함(engine 기반 폴백, 거동 불변)
+        return False
+    return observe_family_for_scenario_type(st) in (
+        OBS_FAMILY_LEVEL_RETEST, OBS_FAMILY_TREND_CONTINUATION, OBS_FAMILY_IMPULSE,
+    )
+
+
+def setup_win_prior(engine: str, scenario_type: str = "") -> float:
+    """셋업 유형별 이론 승률 prior. 추세추종=prior_trend, 나머지=prior_revert.
+
+    scenario_type 이 명시적 추세/모멘텀 아키타입이면 engine is_trend_following 오분류를 우회하고 trend prior
+    확정(_is_trend_archetype_scenario_type). 빈값/MR/sweep → 기존 engine 기반(거동 불변).
+
+    ⚠️ capital-safety 불변식(safety REFUTE S3, 2026-07-15): 아키타입 override 는 **두 prior 중 비관값**
+    min(trend, revert) 을 쓴다. 정상 config(trend<revert)면 =trend(의도대로), 오설정(env 로 trend>revert)
+    이어도 override 가 p_win 을 *올리지* 않음(EV 게이트 완화·Kelly 과대사이징 방지 — margin-of-safety)."""
+    if _is_trend_archetype_scenario_type(scenario_type):
+        return min(prior_trend(), prior_revert())
     return prior_trend() if is_trend_following(engine) else prior_revert()
 
 
@@ -139,12 +174,14 @@ def shrink_k(trade_style: str = "") -> float:
 
 
 def shrunk_p_win(engine: str, trade_style: str,
-                 raw_win_rate: Optional[float], n: Optional[int]) -> float:
+                 raw_win_rate: Optional[float], n: Optional[int],
+                 scenario_type: str = "") -> float:
     """셋업별 shrunk 승률 = prior + (raw − prior)·n/(n+k). 실측 부족(raw None or n≤0) → 이론 prior.
 
     ⭐ SSOT 수렴: 이 식은 effective_breadth.shrunk_ic 와 동형(prior만 0→setup base-rate). raw_win_rate·n 은
-    호출부가 engine_health(build_learning_positions) 에서 주입 — Kelly W 와 동일 소스(이원화 방지)."""
-    prior = setup_win_prior(engine)
+    호출부가 engine_health(build_learning_positions) 에서 주입 — Kelly W 와 동일 소스(이원화 방지).
+    scenario_type 은 prior 선택을 아키타입-aware 로(추세 아키타입 오분류 우회 — setup_win_prior 참조)."""
+    prior = setup_win_prior(engine, scenario_type)
     if raw_win_rate is None or n is None or n <= 0:
         return prior
     try:
@@ -205,14 +242,22 @@ def _load_engine_health_cached() -> dict:
     return health
 
 
-def resolve_entry_p_win(engine: str, trade_style: str = "") -> float:
+def resolve_entry_p_win(engine: str, trade_style: str = "", scenario_type: str = "") -> float:
     """진입 EV 게이트용 셋업별 shrunk 승률 — is_negative_ev/entry_ev/decide_entry_mode 의 p_win 주입값.
 
     engine_health(Kelly W 동일 소스)에서 해당 엔진 raw 승률/n 로드(TTL 캐시) + shrunk_p_win.
-    데이터 없음/로드 실패 → setup prior (shrunk_p_win 의 raw None 경로 — fail-soft)."""
+    데이터 없음/로드 실패 → setup prior (shrunk_p_win 의 raw None 경로 — fail-soft).
+    scenario_type 주입 시 prior 를 아키타입-aware 로(추세 아키타입 오분류 우회). enqueue/fire/seq/kelly
+    **전 지점 동일 scenario_type 전달**로 p_win SSOT 유지(이원화 방지 — raw stats 는 아직 engine-keyed,
+    별도 슬라이스=학습 write 측 archetype 버킷팅).
+
+    ⚠️ **순서 게이트(quant REFUTE Q2/Q3, 2026-07-15)**: 아키타입-aware prior 는 현재 k=5000(prior 지배)라
+    실효적이나, `CRYPTO_EV_SHRINK_K` 를 문헌값(150/70)으로 복귀시키면 raw(**아직 engine-blended, archetype-
+    blind**)가 지배 → 아키타입 prior 가 씻겨나가고 과대추정 재발한다. **write 측(engine_health) archetype
+    버킷팅이 착지하기 前에는 k 를 복귀시키지 말 것**(그 전엔 이 prior-only fix 가 무증상 무력화)."""
     eng = str(engine or "")
     stats = _load_engine_health_cached().get(eng) or {}
-    return shrunk_p_win(eng, trade_style, stats.get("win_rate"), stats.get("n"))
+    return shrunk_p_win(eng, trade_style, stats.get("win_rate"), stats.get("n"), scenario_type)
 
 
 def estimate_shrink_k_epv_vhm(cells: "list[tuple[float, int]]") -> dict:

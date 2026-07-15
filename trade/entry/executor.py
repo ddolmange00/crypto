@@ -1744,6 +1744,7 @@ class Executor:
             _seq_p_win = resolve_entry_p_win(
                 getattr(signal, "source_engine", "") or getattr(signal, "engine_name", "") or "",
                 getattr(signal, "trade_style", "") or "",
+                getattr(signal, "scenario_type", "") or "",   # scenario_type-aware prior (enqueue/fire SSOT)
             )
             # E3(2026-07-12): fee/slippage cost_R — enqueue/fire D2 와 3점 동일 SSOT(step-3 −EV 하드플로어).
             # 계획 geometry(signal.entry_price/stop_loss) 기준·funding 미주입 = fee_edge 게이트와 동일 비용
@@ -2349,6 +2350,7 @@ class Executor:
                 p_hat = resolve_entry_p_win(
                     getattr(signal, "source_engine", "") or getattr(signal, "engine_name", "") or "",
                     getattr(signal, "trade_style", "") or "",
+                    getattr(signal, "scenario_type", "") or "",   # scenario_type-aware prior (SSOT with gate)
                 )
                 _kelly_pct = min(max(base_fraction * kelly_fraction_from_rr(rr, p_hat), 0.0), cap)
                 kelly_bounded = min(_kelly_pct / _eff, 1.0)   # Kelly 예산(엣지 비례) — EFF 상한

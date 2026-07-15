@@ -299,3 +299,39 @@ def test_resolve_entry_p_win_integration_real_trade_log(monkeypatch, tmp_path):
     # prior 0.55(revert), raw 0.75, n 8, k 8 → 0.55 + (0.75−0.55)×8/16 = 0.65 (shrunk, prior 아님)
     assert abs(p - 0.65) < 1e-9
     assert p != prior_revert()   # prior 폴백이 아니라 실측 혼합 경로임을 확정
+
+
+# ── scenario_type-aware prior (2026-07-15, quant REFUTE 봉합) ─────────────────────
+def test_scenario_type_forces_trend_prior_for_misclassified_engine():
+    """추세/모멘텀 아키타입(impulse/breakout/continuation/breakdown)은 engine is_trend_following
+    오분류(revert 0.55 과대추정)를 우회하고 trend prior 확정."""
+    from trade.strategy.scenario.types import (
+        ST_IMPULSE_LONG, ST_BREAKOUT_RETEST_LONG,
+        ST_TREND_CONTINUATION_SHORT, ST_SUPPORT_BREAKDOWN_SHORT,
+    )
+    # 이 엔진들은 is_trend_following=False → engine-only 는 revert(0.55) 과대추정
+    for eng in ("VolatilityContraction", "LiquidityGap", "BullFlag", "AscendingTriangle"):
+        assert is_trend_following(eng) is False
+        assert setup_win_prior(eng) == prior_revert()
+        for st in (ST_IMPULSE_LONG, ST_BREAKOUT_RETEST_LONG,
+                   ST_TREND_CONTINUATION_SHORT, ST_SUPPORT_BREAKDOWN_SHORT):
+            assert setup_win_prior(eng, st) == prior_trend()   # 아키타입이 trend prior 확정
+
+
+def test_scenario_type_mr_sweep_empty_byte_identical():
+    """MR/sweep(reversal)/빈값 scenario_type = engine 기반 유지(라이브 거동 불변 — override 는 추세 전용)."""
+    from trade.strategy.scenario.types import (
+        ST_MEAN_REVERSION, ST_SWEEP_RECLAIM_LONG, ST_OWN_LEVEL,
+    )
+    for eng in ("VWAPReclaim", "WyckoffSpring", "KeltnerRSI", "MomentumBurst"):
+        base = setup_win_prior(eng)
+        for st in (ST_MEAN_REVERSION, ST_SWEEP_RECLAIM_LONG, ST_OWN_LEVEL, ""):
+            assert setup_win_prior(eng, st) == base
+
+
+def test_shrunk_p_win_threads_scenario_type():
+    """shrunk_p_win 이 scenario_type 을 prior 로 전달(raw 없음 → prior 직접 확인)."""
+    from trade.strategy.scenario.types import ST_IMPULSE_LONG
+    # raw None → prior. LiquidityGap engine-only=revert, impulse=trend.
+    assert shrunk_p_win("LiquidityGap", "day", None, None) == prior_revert()
+    assert shrunk_p_win("LiquidityGap", "day", None, None, ST_IMPULSE_LONG) == prior_trend()

@@ -186,3 +186,62 @@ measured-move(breakout, 보수 ½높이·hit-rate 크립토실측) · 다음 구
 | **retest-limit(res.hi 지정가 되돌림 체결) + 우리관리** | **+0.095R(noisy)** | **−0.15R** | **유일 non-phantom, ~breakeven** |
 
 **판정:** 대표님 "돌파하고 리테스트 진입"이 방향 정답 — chase 대비 양쪽 개선(RR 0.82→2.26 보존, 지정가 realistic 체결·survivorship0·lookahead0). **단 conditioned +0.095R은 통계 노이즈 안(WR22%·n202·SE±0.085), uncond −0.15R = 실질 breakeven, 견고한 +EV 아님.** 2-leg(돌파1차+되돌림2차)는 thin retest를 −EV chase leg로 희석 → 순수 retest 열위. **결론: breakout 진입은 retest-limit이 최선 primitive(현 chase-based retest_reclaim보다 우월)지만 as-is ~breakeven — 신호선별(어느 돌파를 retest)·param 정련 없이는 라이브 edge 미확정.** 청산/기하 아닌 **어느 돌파가 되돌림서 홀드하나(신호품질)**가 다음 레버. flag OFF 유지.
+
+---
+
+## 9. TREND-CONTINUATION 아키타입 (side-symmetric) — 강추세 no_target_zone 근본 해법 (설계 v1, 2026-07-15)
+
+> **트리거(대표님 2026-07-15):** "전략 50개인데 강추세에서 시나리오 0개, 왜 다 현재가 아래(풀백)에서만 진입하냐? 상승 후 눌림 대기 같은 건 없냐?" + 정정 "상승추세로 고정 말고 **강한 추세(방향 대칭)**로." — 클로드 long-편향 교정.
+
+### 9.0 근본 (funnel 실측 2026-07-15, 봇 라이브)
+enqueue block 6,909건 중 **no_target_zone 67%**(9,734/최근4만) · enqueue pass 1.4%뿐. 근본 3층:
+1. 진입 좌표 소유권이 엔진(50개) 아니라 **단일 공장 `build_zone_scenario`** — 엔진은 side만 제공(ownlevel 경로 default OFF, `pipeline.py:722`).
+2. 지배 아키타입 MR의 `born_pct` 불변식(`zone_scenario.py:497` long `enter1<mark` / `:527` short `enter1>mark`)이 **정적 S/R zone**을 요구.
+3. 강추세(markup/markdown)엔 그런 정적 지지/저항 zone이 없음 → `select_style_sr.nearest_support(hi<mark)` None → no_target_zone. **long·short 완전 대칭 병목**(SOL markdown_early 실측).
+
+### 9.1 핵심 차이 (MR vs continuation — 이원화 아닌 앵커 소스 분기)
+MR = **정적 S/R band** 앵커(강추세에 부재→no_target_zone). continuation = **동적 앵커**(EMA/추세선 — 항상 존재) → no_target_zone 원천 우회. 나머지 machinery(2-leg 큐·`_assemble_scenario` room+EV·불변식·confirm)는 breakout 아키타입과 **공유**(신규 taxonomy 발명 금지, §2 정신).
+
+### 9.2 트리거 게이트 (강한 추세 + 미소진 — 공장이 처음으로 trend_phase 소비)
+`snapshot.trend_phase`(`classify_trend_phase`, 이미 `scan.py:400`서 주입, 공장은 0회 참조=배선 갭) 소비:
+- **long:** `phase==markup` ∧ `direction=="up"` ∧ `not is_exhaustion` ∧ `adx>25`
+- **short:** `phase in {markdown_early, markdown_mid}` ∧ `direction=="down"` ∧ `not is_exhaustion` ∧ `adx>25`
+- `is_exhaustion`(High ADX + Low Hurst, `trend_phase.py:97`) = **소진 추세 배제** keystone. adx 임계 25 = [실무통설] prior(재측정 대상, env 노출·shrinkage).
+- **whitelist 아닌 trend_phase 게이트**로 라우팅 → 추세방향 신호 낸 모든 엔진 커버(breakout swing+9엔진 협소 커버리지 문제 회피). 엔진 side가 추세방향 정렬 필수.
+
+### 9.3 진입 좌표 (동적 앵커, side-symmetric)
+1차 앵커 = **EMA20**(`technical.ema_series`, 가장 싸고 lookahead-safe·결정론). style 세분(scalp EMA9 / swing EMA50)은 후속.
+- **long:** `enter1 = EMA20`(현재가 아래 얕은 눌림). `enter2 = EMA50`(더 깊은 되돌림 = 평단, 2-leg). `structural_sl = min(직전 swing_low, EMA50) − sl_offset×ATR`. `tp = enter1 + measured_move`(직전 impulse 높이 투영) 또는 직전 스윙고.
+- **short:** 미러(`enter1=EMA20>mark` 반등, `enter2=EMA50`, `sl=max(swing_high,EMA50)+off×ATR`, `tp` 하방 투영).
+- **⚠️ 양방향 처음부터 작성**(breakout의 long-only 비대칭 상속 금지 — researcher S2 gotcha). 모든 불변식 양쪽 복제.
+
+### 9.4 거짓 continuation 배제 (거래근거 강도순, 조사 §4)
+- **눌림 깊이 캡(하드):** 직전 impulse 대비 되돌림 `>61.8%` = continuation 무효 → `_blk("pullback_too_deep")`(reversal 재분류). **깊이=강도 read(얕을수록 강)·진입품질=RR read(깊을수록 유리) 별개 축** — 단일 임계 하드코딩 금지, >61.8%만 게이트(조사 유일 tension 해소).
+- HTF 정렬·ADX>25 = trend_phase 게이트가 이미 흡수.
+- 극단 funding(>0.1%/8h + OI↑) tail-cut = 기존 `CRYPTO_EXTREME_FUNDING` 재사용(soft de-risk 밴드는 후속).
+
+### 9.5 불변식·게이트 (breakout 재사용 — `_assemble_scenario`)
+`apply_room_gate=False`(MR-geometry 전용 아님) + `is_deep_negative_ev`(얕은 −EV 통과·deep만 block) + `coord_invariant`(sl<enter1<tp) + `min_sl_distance`(**동적 EMA 앵커=tight SL 위험 → load-bearing**) + `sl_too_wide`. born_pct 미적용(자체 geometry). confirm = `retest_reclaim` 재사용(`confirm_level=EMA20`, "EMA 터치 후 추세방향 종가 복귀"=확인봉, 새 mode 불요).
+
+### 9.6 사이징·관리 (후속 슬라이스 — Kelly가 숏 tail 자동 흡수)
+[연구합의] 추세추종 payoff=저승률·positive-skew. 숏 방향 hit-rate는 롱과 대칭이나 tail(스퀴즈·relief·funding) 나쁨 → **방향 veto 금지**, `f=EV/rr`이 낮은 p̂→작은 사이즈로 자동 흡수(대표님 대칭 요구·[[feedback_short_edge_unproven]] 정합). 관리 = measured-move + Fib ext(1.272/1.618) 부분익절 + Chandelier(22, 2.5~3×ATR) 트레일로 right-tail 포획(진입 아키타입 라이브 후).
+
+### 9.7 슬라이스 계획 (behavior-preserving, 검증 교체 전 완료)
+- **S1** `types.py`: `ST_TREND_CONTINUATION_LONG/_SHORT` + sync 4곳(상수·`__all__`·`_ARCH_BY_SCENARIO_TYPE`→새 `ARCH_TREND_CONTINUATION`·`observe_family_for_scenario_type`→새 `OBS_FAMILY_TREND_CONTINUATION`). §6 일괄.
+- **S2** `zone_scenario.py`: `_build_continuation`(side-symmetric) — EMA 앵커 helper·measured-move·trend_phase 게이트·깊이 캡·2-leg·전 불변식.
+- **S3** 디스패처(`build_zone_scenario` breakout route 옆 sibling, trend_phase 게이트) + `confirm.py` 매핑 2곳(`resolve_confirm_mode`·`default_confirm_mode_for_builder`).
+- **S4** env flag `CRYPTO_ARCHETYPE_CONTINUATION_ENABLED`(default OFF) + tests(long/short/깊이캡/불변식/미소진배제).
+- **S5** 오프라인 검증(`pytest -q` EXIT=0 + funnel replay: no_target_zone block-rate↓ 실증) + 2-lens REFUTE(safety-auditor+quant-reviewer) → **페이퍼 ON**([[feedback_run_on_paper_not_kill_on_offline]]: 오프라인은 크래시·불변식·계산오류만, on/off는 페이퍼 실관리로).
+
+### 9.8 미검증 lock (shrinkage 대상 — 페이퍼 실측 확정)
+(a) 눌림깊이→승률 정량매핑 없음 (b) 강추세 격리 long/short 대칭 clean study 없음(설계 가정) (c) EMA/ATR/ADX/Fib 임계 전부 크립토 perp 재측정 안 된 [실무통설] prior → env 노출 + 이론 prior + 소표본 실측 가중(`prior+(raw−prior)·n/(n+k)`). 직관 하드코딩 금지(0-A).
+
+### 9.9 구현 완료 + 2-lens 검수 반영 (2026-07-15, S1~S5)
+구현: `types.py`(라벨/매핑 4곳)·`zone_scenario.py`(`_build_continuation`·`continuation_trend_gate`·헬퍼)·`confirm.py`(retest_reclaim 매핑). 테스트 `tests/test_continuation_scenario.py` 11개 + 회귀(zone/pipeline 122) PASS. env: `CRYPTO_ARCHETYPE_CONTINUATION_ENABLED`(default OFF)·`_EMA_FAST/SLOW`(20/50)·`_ADX_MIN`(25)·`_MIN/MAX_RETRACE`(0.236/0.618)·`_LOOKBACK`(30).
+
+**2-lens REFUTE (safety-auditor + quant-reviewer) — S0=0**(실거래·kill_switch·lookahead 없음, default OFF inert 확인). 채택 수정:
+- **[safety S2] 디스패처 우선순위 교정** — continuation 을 st==MR 자리로 이동(sweep/breakdown/breakout 큐레이션 보존, 다양성 도리). named archetype 있는 엔진은 continuation 이 안 가로챔.
+- **[quant S2] min-retrace floor 추가** — measured-move `tp=enter1+impulse` 는 얕은 눌림(r→0)서 `RR=1/((1−r)+off/impulse)<1`. `_continuation_min_retrace`(0.236)로 `pullback_too_shallow` 차단 → RR 하한(비대칭) 확보.
+- **[quant S2] enter2 glue-floor 이식** — strong markup(swing_low>EMA50)서 leg2 가 SL 바로 위 붙어 즉시청산 → MR `scenario_enter2_glue_floor` 재사용, single-leg 강등. (glue→enter2=None target None-safe 봉합.)
+
+**추적(페이퍼 후속, S2~S3):** (1) **p_win archetype-blind**(quant S2) — EV 게이트 p_win 이 (engine,style)-keyed 라 continuation 이 엔진 native(MR) geometry 학습값 상속. observe_family=trend_continuation 로 cohort 는 분리됐으니 실측 후 archetype-keyed p_win 배선(learning-loop). (2) **confirm_level frozen EMA20@enqueue**(quant S3) — "동적 지지" 라벨이나 enqueue 값 고정(refresh 는 tp 만) → 빠른 시장서 fill 미스타이밍 가능(lookahead 아님, 안전). (3) **gate-TF vs coord-TF 불일치**(uncertain) — 불일치 시 coord_invariant_leg2→MR 폴백(fire-rate↓, correctness 무해). scalp/swing 은 candles_5m/4h 미populate 시 silent inert(fail-closed).
