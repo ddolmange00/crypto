@@ -138,8 +138,12 @@ def submit_post_only_limit_and_reserve(
     strategy_id: str = "",
     fire_mode: str = "",
     query_fn: Optional[Callable[[], Any]] = None,
+    scenario_type: str = "",
+    structural_sl: Optional[float] = None,
 ) -> MakerSubmitResult:
-    """post-only LIMIT reserve→submit→registry transition. submit_fn(OrderRequest)→OrderResult."""
+    """post-only LIMIT reserve→submit→registry transition. submit_fn(OrderRequest)→OrderResult.
+
+    scenario_type/structural_sl: §8 Path B leg2 resting SetupValidityGate 입력 carry(취소 pass 재판정용)."""
     side_str = "BUY" if side == OrderSide.BUY else "SELL"
     # 1) reserve (SUBMITTING). 같은 symbol blocking/ unhealthy → 발주 금지.
     record = MakerOrderRecord(
@@ -154,6 +158,8 @@ def submit_post_only_limit_and_reserve(
         take_profit_2=(to_decimal(take_profit_2) if take_profit_2 is not None else None),
         leverage=int(leverage), signal_engine=signal_engine or "", decision_id=decision_id,
         ttl_deadline_ms=ttl_deadline_ms,
+        scenario_type=(scenario_type or None),
+        structural_sl=(to_decimal(structural_sl) if structural_sl is not None else None),
     )
     try:
         reserve = registry.check_and_reserve(record)

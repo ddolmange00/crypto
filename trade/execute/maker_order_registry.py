@@ -182,6 +182,7 @@ _DECIMAL_FIELDS = (
     "stop_loss", "take_profit_1", "take_profit_2",
     "best_bid_at_signal", "best_ask_at_signal",
     "parent_position_qty_before", "parent_entry_before", "applied_executed_qty",
+    "structural_sl",
 )
 
 # IMP-284 ③-C Slice1: working maker 주문의 의도 분류(lifecycle finalize 분기용).
@@ -237,6 +238,12 @@ class MakerOrderRecord:
     finalized_at: Optional[str] = None
     # cancel_reason: 취소 트리거 사유(ttl / parent_flat / sl_hit / tp1 / kill_switch / ...).
     cancel_reason: Optional[str] = None
+    # ── §8 SetupValidityGate(Path B leg2 resting 셋업 재판정) 입력 (ladder_leg2 전용) ──
+    #   scenario_type: invalidated_by_scenario 의 archetype 라벨(cohort 귀속; 빈값=라벨만 생략, 판정 무영향).
+    #   structural_sl: 구조 무효화선(=signal.structural_invalidation / ZoneScenario.structural_sl) — leg2
+    #     resting 이 이 선을 종가이탈하면 셋업 무효 → 취소. rec.stop_loss(보호 stop)와 별개 가능해 명시 carry.
+    scenario_type: Optional[str] = None
+    structural_sl: Optional[Decimal] = None
 
     def __post_init__(self) -> None:
         # 입력이 float/str/int 든 Decimal 로 정규화(legacy float JSON 흡수 포함).

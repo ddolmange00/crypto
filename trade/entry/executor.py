@@ -1411,6 +1411,9 @@ class Executor:
                 strategy_id=getattr(signal, "strategy_id", "") or "",
                 fire_mode=getattr(signal, "fire_mode", "") or "",
                 query_fn=_query_fn,
+                # §8 Path B leg2 resting SetupValidityGate 입력 carry(취소 pass 재판정용).
+                scenario_type=getattr(signal, "scenario_type", "") or "",
+                structural_sl=getattr(signal, "structural_invalidation", None),
             )
             if self._journal is not None:
                 try:

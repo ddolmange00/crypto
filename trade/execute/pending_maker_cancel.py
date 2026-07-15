@@ -33,6 +33,7 @@ def evaluate_cancel(
     tp1_hit: bool,
     kill_block: bool,
     phase_counter_flip: bool = False,
+    setup_validity_reject: Optional[str] = None,
 ) -> CancelDecision:
     """working maker 주문 취소 여부 판정(순수).
 
@@ -46,6 +47,14 @@ def evaluate_cancel(
         phase_counter_flip: S3(반창고 수술) — leg2 방향에 *역행하는 확정 추세전환*(지지 붕괴/저항 돌파)
             인가. True 면 "큰 지지 2차 추가" 대신 취소(anti-martingale 강화 — 깨지는 지지에 물타기 금지).
             호출자(loops)가 snapshot.trend_phase 로 산출(trend_phase.is_confirmed_counter_flip), env 게이트 포함.
+        setup_validity_reject: §8 Path B leg2 resting SetupValidityGate — leg2 add 前 셋업 유효성 재판정
+            결과(무효 사유 str / None=유효·미판정). 호출자(loops)가 _last_snapshots 로 산출
+            (invalidated_by_scenario = **4H MSS flip + 구조 close-breach**, 추가로 vol). Path A
+            (queue._leg2_setup_still_valid)와 **동일 무효화 SSOT**(parity). phase_counter_flip(위)는 trend_phase
+            검출기로 이 게이트의 4H MSS 와 **다른 소스** → 상보적(defense-in-depth), 단락 OR 로 이 게이트가
+            phase 다음(둘 다 anti-martingale 취소, 중복 무해). cancel 은 파괴적(비가역)이라 **fail-OPEN**(판정
+            불가→None→취소 안 함, phase_counter_flip/blended-liq 관례 정합; Path A hold 는 non-destructive 라
+            fail-CLOSED — 폴러티 비대칭은 행위 가역성 차이 때문). env 게이트 포함(Path A 와 **독립 플래그**).
     """
     # 1) kill switch — 신규 노출 전면 차단 → 모든 pending 진입주문 취소.
     if kill_block:
@@ -69,8 +78,13 @@ def evaluate_cancel(
             return CancelDecision(True, "tp1_reached")
         if phase_counter_flip:
             # S3(반창고 수술): 확정 추세전환이 leg2 방향에 역행(지지 붕괴/저항 돌파) → 물타기 금지
-            # ("큰 지지 2차" 하되 그 지지가 깨지는 중이면 추가 안 함, 대표님 anti-martingale).
+            # ("큰 지지 2차" 하되 그 지지가 깨지는 중이면 추가 안 함, 대표님 anti-martingale). MSS-half.
             return CancelDecision(True, "phase_counter_flip")
+        if setup_validity_reject:
+            # §8 SetupValidityGate(Path B): 4H MSS flip + 구조 close-breach + vol 미달 → 셋업 무효 → leg2
+            # add 취소([[feedback_scale_in_conditional_not_martingale]] "2차 도달 시점 셋업 살아있나 재판정").
+            # phase_counter_flip(위)과 상보적(다른 검출기). 사유 str 그대로 귀속(support_lost/vol_insufficient/…).
+            return CancelDecision(True, setup_validity_reject)
 
     return CancelDecision(False, "")
 

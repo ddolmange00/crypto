@@ -179,14 +179,33 @@ def _leg2_setup_gate_enabled() -> bool:
         "0", "false", "no", "off", "")
 
 
+def _leg2_vol_expand_mult() -> float:
+    """§8 leg2 SetupValidityGate 의 vol 항 배수(Path A/B 공용 **글로벌** 노브). **default 0.0 = OFF**(no-op).
+
+    ⚠️ **글로벌·per-archetype 게이팅 아님(2-lens S2)**: mult>0 로 set 하면 scenario_type 무관 **모든** leg2 에
+    vol_expand(이탈봉 vol ≥ 세션평균×mult) 를 적용한다. leg2 는 대개 *풀백* 진입이라 거래량이 자연히 감소 →
+    보편 적용 시 건강한 저변동 풀백 add 를 과차단/과취소([[feedback_zone_gate_no_overblock]]). 설계 §8 표에서
+    vol 은 MSS 와 **OR**(보편 필수 아님) — **breakout/impulse 등 pro-continuation 셋업에서만 의미**. 따라서
+    활성은 leg2 population 이 vol-확인형(pro)일 때만 권장(pullback 위주면 켜지 말 것). 활성 시 설계 prior=1.5
+    (단일출처 [실측필요]) 로 set, 페이퍼 튜닝([[feedback_run_on_paper_not_kill_on_offline]]).
+    **후속(deferred)**: scenario_type 별 자동 게이팅(pro=적용/counter=skip) — 아키타입 taxonomy 배선 후."""
+    return _env_float("CRYPTO_LEG2_VOL_EXPAND_MULT", 0.0)
+
+
 def _leg2_setup_still_valid(rec: dict, snapshot, mark: Optional[float]) -> Optional[str]:
     """§8 leg2(2차 진입) 체결 前 셋업 유효성 재판정 — 무효면 hold 사유(str) 반환(전이 보류=add 안 함·
     leg1 유지, [[feedback_scale_in_conditional_not_martingale]] "2차 도달 시점 셋업 살아있나 재판정").
 
     SSOT = invalidated_by_scenario(manage 층 Thesis-Exit 와 **동일 소스** — 이원화 없음): 4H MSS flip +
-    구조 무효화선(structural_sl) 종가이탈(closed_close=15m 마감봉, wick-only 무시). vol 항 + **blended 청산버퍼**
-    (F9-b)는 이 Path A 게이트 미포함(F9-b=Path B ladder resting 전용, loops.py; vol=[실측필요]) — 후속.
-    확인 불가(snapshot/mark 부재·예외) → **fail-CLOSED**(hold, quant REFUTE Claim4): leg2 는 leg1 이 불리해진
+    구조 무효화선(structural_sl) 종가이탈(closed_close=15m 마감봉, wick-only 무시). **vol 항**(vol_expand,
+    §8) 도 composed — 단 fail-OPEN·confident-only(아래) 이고 `CRYPTO_LEG2_VOL_EXPAND_MULT` default 0=no-op.
+    **blended 청산버퍼는 이 Path A 게이트가 판정하지 않는다 — NO-GAP(트레이스 검증 2026-07-15)**: ①Path A
+    ENTER_2 는 MARKET fire(single-leg EntryPlan, fire.py) 라 duplicate_position_guard 가 동일 symbol 2차
+    진입을 차단(executor.py:1654, scale_in 예외 없음) → blended parent+addon 을 애초에 구성 안 함 ②설령
+    dup-guard off 여도 blended 청산버퍼는 **F9-a**(risk_engine._check_blended_addon_liq, risk_engine.py:690-711
+    — **intent-무관·동기** 재검증: 같은방향 add 가 evaluate_order 통과 시 blended 평단 재검사)가 커버. F9-b
+    (loops.py, intent==INTENT_LADDER_LEG2 게이트)는 **비동기 resting leg2**(동기 게이트 이후 거래소서 체결)
+    전용이라 Path B 한정이 정합(async add 만 F9-a 를 벗어남). 확인 불가(snapshot/mark 부재·예외) → **fail-CLOSED**(hold, quant REFUTE Claim4): leg2 는 leg1 이 불리해진
     지점의 add(마틴게일-인접)이라 "확인 못 하면 add 안 함"이 보수적([[feedback_scale_in_conditional_not_martingale]])
     + sibling entry_gate_fn 과 정합. 보류는 non-destructive(다음 pass 재시도·window 만료 시 MANAGE). 전체포지션
     close 는 이 게이트 소관 아님(add 보류만 — manage 층이 별도 청산).
@@ -199,6 +218,7 @@ def _leg2_setup_still_valid(rec: dict, snapshot, mark: Optional[float]) -> Optio
     try:
         from trade.observe.analysis.position_thesis import (
             invalidated_by_scenario, mss_4h_from_snapshot,
+            primary_invalidation_reason, vol_expansion_from_snapshot,
         )
         mss = mss_4h_from_snapshot(snapshot)
         _c15 = list(getattr(snapshot, "candles_15m", ()) or ())
@@ -215,7 +235,14 @@ def _leg2_setup_still_valid(rec: dict, snapshot, mark: Optional[float]) -> Optio
             closed_close=closed_close,
             require_closed_close=True,   # 종가 미가용 tick 의 wick 기준 오보류 방지(조기컷 방지)
         )
-        return reasons[0] if (invalid and reasons) else None
+        if invalid and reasons:
+            return primary_invalidation_reason(reasons)   # 구조 breach 우선 귀속(4H MSS smear 교정, S3).
+        # §8 vol 항 — 구조/MSS 유효 시에만 추가 확인. **fail-OPEN·confident-only**: vol_expand=False(확신
+        # 저변동)만 hold, None(미판정)·True 는 무해. mult=0(default)=no-op(풀백 leg2 과차단 방지, 헬퍼 주석).
+        _vmult = _leg2_vol_expand_mult()
+        if _vmult > 0.0 and vol_expansion_from_snapshot(snapshot, _vmult) is False:
+            return "vol_insufficient"
+        return None
     except Exception:  # noqa: BLE001 — 판정 실패 = fail-CLOSED(add 보류, sibling gate 정합·retry self-heal)
         return "setup_check_error"
 
