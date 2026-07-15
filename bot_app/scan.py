@@ -42,6 +42,7 @@ from bot_app.scan_helpers import (
     _maybe_pullback_queue_pass,
     _maybe_scenario_pass,
     _refresh_shadow_opportunities,
+    _refresh_vpvr_observe,
     _build_entry_signal_plugins_from_registry,
     _append_entry_signal_plugins,
     _entry_engine_class_name,
@@ -420,6 +421,7 @@ def _run_scan_once_impl() -> Optional[str]:
     snapshots = _tp_injected
 
     _refresh_shadow_opportunities(snapshots)
+    _refresh_vpvr_observe(snapshots)   # §7 매물대(VPVR v2) 노드 사이드카 — 대시보드 표시(record-only)
     _ingest_news_gate_events_from_snapshots(snapshots)
     _maybe_news_force_refresh(snapshots, settings)  # AB-0025: 뉴스 high-severity → scenario force-refresh (observe)
     _maybe_pullback_queue_pass(snapshots, settings)  # R3-②: QUEUE_PULLBACK 풀백 대기큐 watcher (observe, default ON)

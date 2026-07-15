@@ -802,7 +802,9 @@
         const s1s=(+s.sr_1h_sig_sup)||(+s.sr_1h_sup), s1r=(+s.sr_1h_sig_res)||(+s.sr_1h_res);
         const s4s=(+s.sr_4h_sig_sup)||(+s.sr_4h_sup)||(+s.major_support), s4r=(+s.sr_4h_sig_res)||(+s.sr_4h_res)||(+s.major_resistance);
         const t15=(s.sr_15m_sup!=null||s.sr_15m_res!=null)?'15m':'단기', t4=(s.sr_4h_sup!=null||s.sr_4h_res!=null)?'4h':'큰';
-        const scaleSet=(inPos?[cur,ent,sl,tp,s15s,s15r,s1s,s1r]:[cur,s15s,s15r,s1s,s1r,e1,e2]).filter(v=>isFinite(v)&&v>0);
+        const vp = s.vpvr || null;   // §7 매물대(VPVR v2 HVN/LVN/POC) 오버레이
+        const vpP = vp ? [+vp.poc].concat((vp.hvn||[]).map(n=>+n.price)).filter(v=>isFinite(v)&&v>0) : [];
+        const scaleSet=(inPos?[cur,ent,sl,tp,s15s,s15r,s1s,s1r]:[cur,s15s,s15r,s1s,s1r,e1,e2]).concat(vpP).filter(v=>isFinite(v)&&v>0);
         if(!isFinite(cur)||cur<=0||scaleSet.length<2) return '';
         let lo=Math.min(...scaleSet), hi=Math.max(...scaleSet);
         if(hi<=lo){lo*=0.997;hi*=1.003;}
@@ -818,6 +820,11 @@
           else { a=y(ctr*1.0012); b=y(ctr*0.9988); }
           return `<rect x="${AX}" y="${Math.min(a,b).toFixed(1)}" width="${RX-AX}" height="${Math.max(2.5,Math.abs(b-a)).toFixed(1)}" fill="${fill}" opacity="0.16"/>`; };
         g+=band(+s.sr_15m_res_lo,+s.sr_15m_res_hi,s15r,'var(--red)')+band(+s.sr_15m_sup_lo,+s.sr_15m_sup_hi,s15s,'var(--green)');
+        // §7 매물대(VPVR) HVN 볼륨 shelf — 보라 띠(strength→불투명도). 겹쳐 그려 고물량 구간이 진해짐.
+        if(vp){ for(const n of (vp.hvn||[])){ const p=+n.price; if(!inSc(p)) continue;
+          const op=(0.07+0.20*Math.max(0,Math.min(1,+n.strength||0.5))).toFixed(2);
+          const a=clampY(y(p*1.0016)), b=clampY(y(p*0.9984));
+          g+=`<rect x="${AX}" y="${Math.min(a,b).toFixed(1)}" width="${RX-AX}" height="${Math.max(2,Math.abs(b-a)).toFixed(1)}" fill="var(--violet)" opacity="${op}"/>`; } }
         g+=`<line x1="${AX}" y1="${TOP}" x2="${AX}" y2="${H-BOT}" stroke="var(--line)"/>`;
         const L=[];
         const add=(p,c,tag,dash,lw)=>{ if(inSc(p)) L.push({p,c,tag,dash:dash||'',lw:lw||1,yy:y(p)}); };
@@ -826,6 +833,7 @@
         add(s4r,'var(--red)',t4+'저항','6 3',2); add(s4s,'var(--green)',t4+'지지','6 3',2);
         if(inPos){ add(tp,'var(--green)','TP','2 2',1); add(ent,'var(--blue)','진입','',1.5); add(sl,'var(--red)','손절','2 2',1); }
         else { add(e1,'var(--blue)','1차','3 2',1); add(e2,'var(--blue)','2차','3 2',1); }
+        if(vp && isFinite(+vp.poc)) add(+vp.poc,'var(--violet)','POC매물대','2 2',1.3);   // §7 매물대 중심
         const GAP=11; L.sort((a,b)=>a.yy-b.yy);
         let prev=-99; for(const o of L){ o.ly=Math.max(o.yy,prev+GAP); prev=o.ly; }
         const over=(L.length?L[L.length-1].ly:0)-(H-5); if(over>0) for(const o of L) o.ly-=over;

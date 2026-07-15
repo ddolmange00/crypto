@@ -3252,6 +3252,14 @@ def build_observe_panel(data_dir: str = "data", tail: int = 800,
     grade = Counter()
     trap_in = trap_tot = 0
     mss_al = mss_tot = 0
+    # §7 매물대(VPVR v2) 사이드카 — 심볼별 HVN/LVN/POC 노드(대시보드 가격 사다리 오버레이). stale-safe.
+    _vpvr_nodes: Dict[str, dict] = {}
+    try:
+        _vp_path = Path(Settings.vpvr_nodes_path)
+        if _vp_path.exists():
+            _vpvr_nodes = json.loads(_vp_path.read_text(encoding="utf-8")) or {}
+    except (OSError, ValueError):
+        _vpvr_nodes = {}
     per_sym: Dict[str, dict] = {}
     for r in rows:
         ctx = r.get("context") or {}
@@ -3310,6 +3318,7 @@ def build_observe_panel(data_dir: str = "data", tail: int = 800,
             # #dashboard(2026-06-14) price-ladder viz: S/R 절대가격 + 심볼 자체 추세 + 위치.
             "near_support": ctx.get("zone_support_price"),       # 단기 지지가
             "near_resistance": ctx.get("zone_resist_price"),     # 단기 저항가
+            "vpvr": _vpvr_nodes.get(sym.upper()),                # §7 매물대: HVN/LVN/POC/VA 노드(가격 사다리 오버레이)
             "major_support": ctx.get("zone_major_support"),      # 큰 지지가(outer)
             "major_resistance": ctx.get("zone_major_resistance"),  # 큰 저항가(outer)
             "zone_position_in_range": ctx.get("zone_position_in_range"),  # 현재가 지지↔저항 사이 위치(0~1)

@@ -635,6 +635,53 @@ def _refresh_shadow_opportunities(snapshots: List[Any]) -> None:
     except Exception as exc:  # noqa: BLE001
         logger.debug("[shadow] refresh failed: %s", exc)
 
+def _refresh_vpvr_observe(snapshots: List[Any]) -> int:
+    """각 심볼 VPVR v2 매물대 노드(HVN 지지·LVN 골·POC/VA)를 사이드카(Settings.vpvr_nodes_path)로 기록 —
+    대시보드 매물대 표시용(§7). record-only·순수 관찰(주문/상태 무영향) · 시나리오와 **동일 생산자**
+    (compute_volume_profile_v2, 이원화 0). 1h 캔들 우선(구조 매물대) · atomic write. 봇 미가동=미갱신."""
+    try:
+        import json as _json
+        import os as _os
+
+        from config.settings import Settings
+        from trade.observe.analysis.volume_profile import compute_volume_profile_v2
+        out: dict = {}
+        for s in (snapshots or ()):
+            sym = str(getattr(s, "symbol", "") or "").upper()
+            if not sym:
+                continue
+            candles = (getattr(s, "candles_1h", None) or getattr(s, "candles_15m", None)
+                       or getattr(s, "candles_4h", None))
+            vp = compute_volume_profile_v2(candles)
+            if vp is None:
+                continue
+            # 표시용 payload 상한 — 강한 노드만(HVN top8·LVN top6, strength 내림차순) 후 가격순 재정렬.
+            _hvn = sorted(vp.hvn, key=lambda n: n.strength, reverse=True)[:8]
+            _lvn = sorted(vp.lvn, key=lambda n: n.strength, reverse=True)[:6]
+            out[sym] = {
+                "poc": round(float(vp.poc), 8), "vah": round(float(vp.vah), 8),
+                "val": round(float(vp.val), 8),
+                "price_min": round(float(vp.price_min), 8), "price_max": round(float(vp.price_max), 8),
+                "mark": round(float(getattr(s, "mark_price", 0.0) or 0.0), 8),
+                "hvn": [{"price": round(float(n.price), 8), "strength": round(float(n.strength), 3)}
+                        for n in sorted(_hvn, key=lambda n: n.price)],
+                "lvn": [{"price": round(float(n.price), 8), "strength": round(float(n.strength), 3)}
+                        for n in sorted(_lvn, key=lambda n: n.price)],
+                "tf": "1h" if getattr(s, "candles_1h", None) else "15m",
+            }
+        if not out:
+            return 0
+        path = Settings.vpvr_nodes_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(_json.dumps(out, ensure_ascii=False), encoding="utf-8")
+        _os.replace(tmp, path)
+        return len(out)
+    except Exception as exc:  # noqa: BLE001 — 관찰 실패는 스캔 무영향
+        logger.debug("[vpvr_observe] refresh failed: %s", exc)
+        return 0
+
+
 def _build_entry_signal_plugins_from_registry() -> List[Any]:
     """Build enabled entry signal plugins from the registry."""
     from trade.infra.ops.crypto_entry_plugins import build_entry_signal_plugins_from_registry

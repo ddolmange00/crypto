@@ -167,6 +167,7 @@ class Settings:
     btc_observe_path: Path = observe_dir / "btc_observe.json"
     divergence_baseline_path: Path = observe_dir / "divergence_baseline.json"
     cvd_divergence_baseline_path: Path = observe_dir / "cvd_divergence_baseline.json"
+    vpvr_nodes_path: Path = observe_dir / "vpvr_nodes.json"   # §7 매물대(VPVR v2 HVN/LVN/POC) 대시보드 표시용 사이드카
     would_manage_route_path: Path = obs_reports_dir / "would_manage_route.jsonl"
     scenario_transitions_path: Path = obs_reports_dir / "scenario_transitions.jsonl"
     mfe_path_log_path: Path = obs_reports_dir / "mfe_path.jsonl"
