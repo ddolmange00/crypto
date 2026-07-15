@@ -1149,8 +1149,10 @@ def _archetype_impulse_enabled() -> bool:
 
 
 def _impulse_short_enabled() -> bool:
-    """§10 short 임펄스 게이트 — **default OFF** (G6 short-EV lock, §11·§13·[[feedback_short_edge_unproven]]).
-    breakout 이 long-only 로 출발한 것과 동일 규율 — long +EV 입증 전 short 모멘텀 진입 보류. =1 opt-in."""
+    """§10 short 임펄스 게이트. **페이퍼는 ON**(`.env`=1) — continuation/vpvr 숏이 잠금 없이 라이브인 것과
+    동일 규율. 숏-EV lock 을 페이퍼에 적용하면 catch-22(숏 미실행→데이터 0→영원히 미입증)라, 페이퍼서
+    실행해 OBS_FAMILY_IMPULSE cohort 로 실측 net-R 을 쌓아 입증([[feedback_run_on_paper_not_kill_on_offline]]).
+    코드 default 만 OFF(실계좌 전환 시 재검토 지점 — 실거래 보수). 롤백=.env 제거/=0."""
     return os.getenv("CRYPTO_IMPULSE_SHORT_ENABLED", "0").strip().lower() not in (
         "0", "false", "no", "off", "")
 

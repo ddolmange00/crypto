@@ -142,6 +142,8 @@ _ENGINE_EXTRA_KEYS = {
     "CRYPTO_ARCHETYPE_CONTINUATION_ENABLED",
     "CRYPTO_ARCHETYPE_IMPULSE_ENABLED",
     "CRYPTO_ARCHETYPE_VPVR_ENABLED",
+    # §10 impulse 숏 페이퍼 학습 토글 — continuation/vpvr 숏과 동일 규율(페이퍼는 잠금 이유 없음, 실측이 곧 입증).
+    "CRYPTO_IMPULSE_SHORT_ENABLED",
     # §8 leg2(2차 진입) 셋업 재판정 게이트 — scale_in add 前 셋업 유효성(MSS+close_accept[+vol]) 재확인 토글.
     "CRYPTO_LEG2_SETUP_VALIDITY_ENABLED",
     # §8 leg2 vol-expansion 항 배수(셋업 재판정의 vol 부분 — session-avg volume × mult, prior 1.5).
