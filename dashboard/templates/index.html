@@ -533,6 +533,10 @@
         </div>
       </section>
       <section>
+        <h2>라이브 시나리오 큐 <span class="hint muted">지금 대기중 · 상태 진행 · 고신호 교체/억제 · 스캔마다 갱신</span></h2>
+        <div class="body"><div id="ccLiveQueue"></div></div>
+      </section>
+      <section>
         <h2>진입 위치 차트 <span class="hint muted" id="ecMeta"></span>
           <span class="toggle-grp">
             <select id="ecSymbol" class="ctrl" style="margin-left:5px"></select>
@@ -744,6 +748,17 @@
     // 진입 '생각 과정' — 의사결정 순서(시장→시나리오→자리→액션→이유) 카드형. RENDER ONLY.
     // 집중 6심볼 고정 보드 + 사고과정 스텝 렌더 (RENDER ONLY)
     const DEFAULT_FOCUS = ["BTCUSDT","ETHUSDT","SOLUSDT","XRPUSDT","BNBUSDT","DOGEUSDT"];
+    // scenario_type → 한글 경로 라벨 (SSOT — 가격사다리 route + 라이브 시나리오 큐 공유).
+    const ROUTE_KO = {
+      sweep_reclaim_long: '스윕 리클레임 롱', sweep_reclaim_short: '스윕 리클레임 숏',
+      breakout_retest_long: '돌파 재테스트 롱', breakout_retest_short: '돌파 재테스트 숏',
+      support_breakdown_short: '지지 이탈 숏', resistance_breakout_long: '저항 돌파 롱',
+      mean_reversion_long: '평균회귀 롱', mean_reversion_short: '평균회귀 숏',
+      level_retest_long: '레벨 리테스트 롱', level_retest_short: '레벨 리테스트 숏',
+      trend_continuation_long: '추세지속 눌림 롱', trend_continuation_short: '추세지속 반등 숏',
+      impulse_long: '모멘텀 임펄스 롱', impulse_short: '모멘텀 임펄스 숏',
+      vpvr_bounce_long: '매물대 반등 롱', vpvr_bounce_short: '매물대 반등 숏',
+    };
     function resolveFocus(c, op) {
       const a = (c && c.system && c.system.focus_symbols) || (op && op.focus_symbols) || DEFAULT_FOCUS;
       return (a || DEFAULT_FOCUS).map(s => String(s).toUpperCase());
@@ -867,26 +882,7 @@
         const status = s.status || '—';
         const statusC = status==='IN ZONE'?'var(--green)':(status==='WAIT ENTRY'?'var(--gold)'
           :(status==='보유중'?'var(--blue)':(status==='스캔 대기'?'var(--mute2)':'var(--muted)')));
-        // A/B/C = zone 확률 모델. route_type = 시나리오 공장/PA 경로(더 구체적).
-        const ROUTE_KO = {
-          sweep_reclaim_long: '스윕 리클레임 롱',
-          sweep_reclaim_short: '스윕 리클레임 숏',
-          breakout_retest_long: '돌파 재테스트 롱',
-          breakout_retest_short: '돌파 재테스트 숏',
-          support_breakdown_short: '지지 이탈 숏',
-          resistance_breakout_long: '저항 돌파 롱',
-          mean_reversion_long: '평균회귀 롱',
-          mean_reversion_short: '평균회귀 숏',
-          level_retest_long: '레벨 리테스트 롱',
-          level_retest_short: '레벨 리테스트 숏',
-          // 2026-07-15 재설계 신규 아키타입
-          trend_continuation_long: '추세지속 눌림 롱',
-          trend_continuation_short: '추세지속 반등 숏',
-          impulse_long: '모멘텀 임펄스 롱',
-          impulse_short: '모멘텀 임펄스 숏',
-          vpvr_bounce_long: '매물대 반등 롱',
-          vpvr_bounce_short: '매물대 반등 숏',
-        };
+        // A/B/C = zone 확률 모델. route_type = 시나리오 공장/PA 경로(라벨=전역 ROUTE_KO, 라이브큐와 공유).
         const DOM_KO = {
           A_hold: {t:'A · 구조 유지', c:'var(--green)', d:'존이 버팀 (반등/거부)'},
           B_sweep: {t:'B · 스윕', c:'var(--gold)', d:'잠깐 뚫고 되돌림(자석)'},
@@ -1254,10 +1250,50 @@
       renderPaired(c);
       renderCryptoTrades(st.recent_trades || []);
     }
+    function liveQueueCard(lq) {
+      const W = (lq && lq.waiting) || [], EV = (lq && lq.events) || [];
+      const pf = n => n==null ? '—' : String(+(+n).toPrecision(5));   // 가격 포맷(로컬 — 타 함수 pf 는 스코프 밖)
+      const sideKo = s => s==='long' ? '<span style="color:var(--green)">롱</span>' : '<span style="color:var(--red)">숏</span>';
+      const styleKo = s => ({scalp:'단타',day:'데이',swing:'스윙'})[s] || (s||'—');
+      const routeKo = t => ROUTE_KO[t] || (t||'—');
+      const STAGE = {watch:['관망',0], approach_confirm:['근접 확증',1], broken:['레벨붕괴',1],
+                     retesting:['리테스트',1], reclaimed:['리클레임',2], enter_1:['1차 진입',2], enter_2:['2차 진입',2]};
+      const stageBar = st => {
+        const m = STAGE[(st||'').toLowerCase()] || [st||'—',0]; const stg = m[1];
+        const seg = (on,c) => `<span style="display:inline-block;width:18px;height:5px;border-radius:2px;margin-right:2px;background:${on?c:'var(--line)'}"></span>`;
+        return `${seg(stg>=0,'var(--mute2)')}${seg(stg>=1,'var(--amber)')}${seg(stg>=2,'var(--green)')} <span class="muted" style="font-size:10px">${esc(m[0])}</span>`;
+      };
+      const ttlKo = x => x==null ? '—' : (x<0 ? '<span style="color:var(--red)">만료</span>' : (x<60 ? Math.round(x)+'분' : (x/60).toFixed(1)+'h'));
+      let html = '';
+      if (!W.length) html += '<div class="empty">대기중 시나리오 없음 — zone 근접 시 여기 뜹니다</div>';
+      else {
+        html += '<table><tr><th>심볼</th><th>방향</th><th>스타일</th><th>아키타입</th><th>상태(진행)</th><th class="num">score</th><th class="num">진입</th><th class="num">손절</th><th class="num">익절</th><th class="num">TTL</th></tr>';
+        for (const w of W) html += `<tr><td><b>${esc(String(w.symbol||'').replace('USDT',''))}</b></td>`
+          + `<td>${sideKo(w.side)}</td><td>${styleKo(w.trade_style)}</td>`
+          + `<td style="color:var(--cyan)">${esc(routeKo(w.scenario_type))}</td>`
+          + `<td>${stageBar(w.state)}</td><td class="num">${w.score!=null?w.score:'—'}</td>`
+          + `<td class="num">${pf(w.enter1)}</td><td class="num" style="color:var(--red)">${pf(w.sl)}</td>`
+          + `<td class="num" style="color:var(--green)">${pf(w.tp)}</td><td class="num">${ttlKo(w.ttl_remaining_min)}</td></tr>`;
+        html += '</table>';
+      }
+      if (EV.length) {
+        html += '<div style="margin-top:10px"><b class="muted" style="font-size:11px">최근 경쟁/교체 (고신호가 대기중인 걸 밀어냄/억제됨)</b></div>';
+        for (const e of EV) {
+          const sym = esc(String(e.symbol||'').replace('USDT',''));
+          const nw = `${esc(routeKo(e.scenario_type))}${e.score!=null?'('+e.score+')':''}`;
+          const pv = e.prev_scenario_type ? `${esc(routeKo(e.prev_scenario_type))}${e.prev_score!=null?'('+e.prev_score+')':''}` : '기존';
+          html += e.event==='enqueue_replaced'
+            ? `<div style="font-size:11px;margin-top:2px"><span style="color:var(--green)">🔄 ${sym}</span> ${nw} <b>▶</b> ${pv} 밀어냄</div>`
+            : `<div style="font-size:11px;margin-top:2px"><span style="color:var(--mute2)">🔒 ${sym}</span> ${nw} 억제됨 <span class="muted">(${pv} 우월)</span></div>`;
+        }
+      }
+      return html;
+    }
     function paintCryptoObserve(c) {
       const op = c.observe_panel || {};
       const focus = resolveFocus(c, op);
       if ($("ccObservePanel")) $("ccObservePanel").innerHTML = observePanelCard(op, { focus });
+      if ($("ccLiveQueue")) $("ccLiveQueue").innerHTML = liveQueueCard(c.live_queue || {});
       paintFocusContext(c);
       // prefer focus symbols in chart dropdown
       const sel = $("ecSymbol");

@@ -3598,6 +3598,72 @@ def _build_btc_anchor_card(data_dir: str, pos_by_sym: Dict[str, dict]) -> Option
     return card
 
 
+_QSTATE_ORDER = {   # 상태 진행 정렬(진입 임박 우선): ENTER > RECLAIMED > APPROACH > BROKEN/RETEST > WATCH
+    "enter_2": 0, "enter_1": 1, "reclaimed": 2, "approach_confirm": 3,
+    "broken": 4, "retesting": 5, "watch": 6,
+}
+
+
+def build_live_queue_panel(data_dir: str = "data", *, event_limit: int = 14) -> Dict[str, Any]:
+    """라이브 시나리오 큐(지금 대기중) + 경쟁/교체 이벤트 — 종목 관찰 실시간 상세 패널.
+
+    ① waiting: scenario_queue.json(활성 도면) 각 레코드 — 심볼·방향·스타일·아키타입·상태·좌표·score·TTL남음.
+    ② events: scenario_transitions.jsonl tail 의 enqueue_replaced/enqueue_suppressed(고신호 교체·억제 히스토리).
+    record-only(주문/상태 무영향)·fail-soft(파일 부재→빈 리스트)."""
+    now = datetime.now(timezone.utc)
+    waiting: List[dict] = []
+    try:
+        qpath = Path(data_dir) / "state" / "scenario_queue.json"
+        if not qpath.exists() and hasattr(Settings, "scenario_queue_path"):
+            qpath = Path(Settings.scenario_queue_path)
+        recs = json.loads(qpath.read_text(encoding="utf-8") or "[]") if qpath.exists() else []
+        if not isinstance(recs, list):
+            recs = []
+        for r in recs:
+            if not isinstance(r, dict):
+                continue
+            _ttl = _safe_float(r.get("ttl_min"), 0.0)
+            _enq = _parse_iso_or_epoch(r.get("enqueue_ts"))
+            _elapsed = ((now - _enq).total_seconds() / 60.0) if _enq is not None else None
+            _rem = round(_ttl - _elapsed, 1) if (_elapsed is not None and _ttl > 0) else None
+            waiting.append({
+                "symbol": r.get("symbol"), "side": r.get("side"),
+                "trade_style": r.get("trade_style"), "scenario_type": r.get("scenario_type"),
+                "state": r.get("state"), "score": r.get("analysis_score"),
+                "engine": r.get("engine"),
+                "enter1": r.get("enter1"), "enter2": r.get("enter2"),
+                "sl": r.get("structural_sl"), "tp": r.get("tp"),
+                "ttl_min": _ttl, "ttl_remaining_min": _rem,
+                "elapsed_min": round(_elapsed, 1) if _elapsed is not None else None,
+            })
+        waiting.sort(key=lambda w: (_QSTATE_ORDER.get(str(w.get("state") or "").lower(), 9),
+                                    -_safe_float(w.get("score"), 0.0)))
+    except (OSError, ValueError):
+        waiting = []
+    events: List[dict] = []
+    try:
+        lines, _ = _read_crypto_text_tail(Settings.scenario_transitions_path, limit=600)
+        for ln in reversed(lines):
+            try:
+                ev = json.loads(ln)
+            except (json.JSONDecodeError, ValueError):
+                continue
+            if ev.get("event") in ("enqueue_replaced", "enqueue_suppressed"):
+                events.append({
+                    "event": ev.get("event"), "symbol": ev.get("symbol"),
+                    "side": ev.get("side"), "trade_style": ev.get("trade_style"),
+                    "engine": ev.get("engine"), "scenario_type": ev.get("scenario_type"),
+                    "score": ev.get("analysis_score"),
+                    "prev_engine": ev.get("prev_engine"), "prev_scenario_type": ev.get("prev_scenario_type"),
+                    "prev_score": ev.get("prev_score"), "ts": ev.get("ts"),
+                })
+                if len(events) >= event_limit:
+                    break
+    except (OSError, ValueError):
+        events = []
+    return {"waiting": waiting, "events": events, "generated_at_utc": now.isoformat()}
+
+
 def build_crypto_dashboard_state(
     *,
     data_dir: str = "data",
@@ -3659,6 +3725,8 @@ def build_crypto_dashboard_state(
             exit_reason_closed=_exit_reason_counts(paths.paired_log),
         ),
         "analysis": analysis,
+        # 종목 관찰 실시간 상세: 라이브 시나리오 큐(대기중) + 경쟁/교체 이벤트.
+        "live_queue": build_live_queue_panel(data_dir),
         "chart_markers": build_chart_markers(paths),
         "changelog": build_changelog(paths),
         "gate_ab": build_gate_ab(paths),

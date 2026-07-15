@@ -432,6 +432,7 @@ def enqueue_scenario(scenario: ZoneScenario, now: Optional[datetime] = None) -> 
     _new_score = float(getattr(scenario, "analysis_score", 0) or 0)
     _margin = _replace_margin()
     _action = "enqueue"        # enqueue | replaced | suppressed
+    _prev_meta: dict = {}      # 교체/억제 시 상대(기존 active) 정보 — 대시보드 경쟁 표시용(record-only)
     _cd_key = _cooldown_key(scenario.symbol, scenario.side, scenario.trade_style, scenario.enter1)
     with _cross_process_lock():
         # step2: zone cooldown — 최근 terminal-ABORT 한 동일 zone 이면 재적재 거부(churn 차단).
@@ -451,6 +452,8 @@ def enqueue_scenario(scenario: ZoneScenario, now: Optional[datetime] = None) -> 
                 r = records[_match_i]
                 _pre_entry = r.get("state") in (WATCH, APPROACH_CONFIRM)
                 _active_score = float(r.get("analysis_score", 0) or 0)
+                _prev_meta = {"prev_score": _active_score, "prev_engine": str(r.get("engine") or ""),
+                              "prev_scenario_type": str(r.get("scenario_type") or "")}
                 if _pre_entry and _new_score > _active_score + _margin:
                     # 우월 후보 replace — 좌표/engine/score 갱신, 식별·상태·TTL·fire_block 보존(진행 무리셋)
                     _merged = scenario.as_dict()
@@ -481,11 +484,12 @@ def enqueue_scenario(scenario: ZoneScenario, now: Optional[datetime] = None) -> 
         _journal({"ts": now.isoformat(), "event": "enqueue_suppressed",
                   "scenario_id": scenario.scenario_id, "decision_id": scenario.decision_id,
                   "symbol": scenario.symbol, "side": scenario.side, "engine": scenario.engine,
-                  "trade_style": scenario.trade_style, "analysis_score": _new_score})
+                  "trade_style": scenario.trade_style, "analysis_score": _new_score,
+                  "scenario_type": scenario.scenario_type, **_prev_meta})   # 대시보드 경쟁 표시(진 후보 vs 기존)
         return None
     _journal({"ts": now.isoformat(),
               "event": "enqueue_replaced" if _action == "replaced" else "enqueue",
-              "state": scenario.state,
+              "state": scenario.state, "analysis_score": _new_score, **_prev_meta,
               "scenario_id": scenario.scenario_id, "decision_id": scenario.decision_id,
               "symbol": scenario.symbol, "side": scenario.side, "engine": scenario.engine,
               "scenario_type": scenario.scenario_type,   # step4: MR("")↔breakout_retest_long cohort 분리(Codex S2)
