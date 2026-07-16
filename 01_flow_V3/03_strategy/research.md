@@ -1,3 +1,12 @@
+---
+type: research
+status: active
+updated: 2026-07-16
+component: 03_strategy
+tags: [crypto, flow_v3, strategy, detector, confluence]
+authority: implementation research
+---
+
 # 03_strategy 자료조사
 
 > 조사일: 2026-07-16

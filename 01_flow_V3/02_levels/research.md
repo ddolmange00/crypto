@@ -1,3 +1,12 @@
+---
+type: research
+status: active
+updated: 2026-07-16
+component: 02_levels
+tags: [crypto, flow_v3, levels, vpvr, support-resistance]
+authority: implementation research
+---
+
 # 02_levels 자료조사
 
 > 조사일: 2026-07-16

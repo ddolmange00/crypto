@@ -1,3 +1,12 @@
+---
+type: implementation_plan
+status: active
+updated: 2026-07-16
+component: 02_levels
+tags: [crypto, flow_v3, levels, vpvr, support-resistance]
+authority: detailed implementation plan
+---
+
 # 02_levels 세부 구현계획
 
 > Goal: `Goal.md`

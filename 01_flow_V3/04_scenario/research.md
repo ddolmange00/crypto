@@ -1,3 +1,12 @@
+---
+type: research
+status: active
+updated: 2026-07-16
+component: 04_scenario
+tags: [crypto, flow_v3, scenario, blueprint, sl-tp]
+authority: implementation research
+---
+
 # 04_scenario 자료조사
 
 > 조사일: 2026-07-16

@@ -1,3 +1,12 @@
+---
+type: implementation_plan
+status: active
+updated: 2026-07-16
+component: 04_scenario
+tags: [crypto, flow_v3, scenario, blueprint, sl-tp]
+authority: detailed implementation plan
+---
+
 # 04_scenario 세부 구현계획
 
 > Goal: `Goal.md`

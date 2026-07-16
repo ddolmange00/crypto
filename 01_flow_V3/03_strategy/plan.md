@@ -1,3 +1,12 @@
+---
+type: implementation_plan
+status: active
+updated: 2026-07-16
+component: 03_strategy
+tags: [crypto, flow_v3, strategy, detector, confluence]
+authority: detailed implementation plan
+---
+
 # 03_strategy 세부 구현계획
 
 > Goal: `Goal.md`

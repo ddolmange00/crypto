@@ -10,12 +10,54 @@ tags: [crypto, governance, placement]
 > 작성: 2026-06-27 (REPO_CONSOLIDATION_PLAN Phase 2). 목적: "문서가 정리 안 되고 계속 생긴다"의 근본 = 관심사별 SSOT 부재 → 이 표로 못박는다.
 > 갱신: 2026-06-27 Phase D (FILE_ORG_OBSIDIAN_DESIGN §5) — frontmatter **의무화** + **코드 파일 배치 규칙** 추가.
 > **철칙: 새 doc 이 아래 SSOT 중 하나에 귀속되지 않으면 만들지 않는다.** (별도 폴더·중복 시스템 신설 금지.)
+> 갱신: 2026-07-16 — **V3 재구축 기간 문서 체계** 편입(아래 §V3 재구축 SSOT). 설계 권위 flow_V2 → 01_flow_V3 이관, 감시 진입점 = `01_flow_V3/PLAN.md`.
+
+## ★ V3 재구축 SSOT (2026-07-16 — cutover 전까지 이 절이 최우선)
+
+> 재구축 캠페인(`00_auto_trade` 코드 + `01_flow_V3` 설계) 기간 동안 **아래가 최상위 권위**다. flow_V2/trade는 라이브 V2로 **cutover 전까지 참조·유지**(삭제 금지)하되, 목표 설계 권위는 아니다. 대표님 대화(2026-07-16): "설계 권위 01_flow_V3 이관 · 감시 진입점 = 01_flow_V3/PLAN.md."
+
+| 무엇을 쓰나 | 어디에 (SSOT) |
+|---|---|
+| **V3 목표 설계·로드맵·진행 (⭐ 감시 진입점)** | **`01_flow_V3/PLAN.md`** — 재구축 board. Phase 체크리스트·다음 슬라이스. **대표님이 매일 여는 단일 진입점** |
+| V3 층별 목표(최종형태) | `01_flow_V3/<NN_*>/Goal.md` |
+| V3 층별 계획(슬라이스 체크리스트) | `01_flow_V3/<NN_*>/plan.md` — 슬라이스는 이 파일에 날짜 섹션 추가(**새 파일 X**) |
+| V3 층별 자료조사(이중트랙) | `01_flow_V3/<NN_*>/research.md` — 조사 누적(**새 파일 X**) |
+| V3 생산 코드 | `00_auto_trade/src/auto_trade/<layer>/` (11 package) |
+| V3 계약 테스트 | `tests/auto_trade/<layer>/` |
+| 슬라이스 완료 증거·검수 findings | `pipeline/results/session_<날짜>_<주제>.md` (기존 규칙 그대로) |
+
+**★ 루프 산출 착지 규칙 (코덱스/그록 서브에이전트 강제 — lead 가 검문):** 조사→`<NN>/research.md` · 계획→`<NN>/plan.md` · 진행 갱신→`PLAN.md` 체크박스 · 완료 증거→`pipeline/results/`. **이 4곳 밖 새 파일 금지.** 대표님 감시 = 매번 같은 자리 diff.
+
+**flow_V2 위상(강등):** `flow_V2/SYSTEM_FLOW_MAP.md`·`flow_V2/ENGINE_DESIGN_INDEX.md`는 **라이브 V2 운영 설계 참조**로 유지(cutover 전 삭제·이관 금지). V3 목표 설계 권위 아님.
+
+### V3 폴더 번호 지도 (목표형 — cutover에 완성, 대표님 2026-07-16)
+
+> **철칙: 번호 폴더 = 껍데기(sort 순서용), import 패키지는 그 안 `src/`.** Python 모듈명은 숫자로 시작 못 함(`05_config`는 import 불가) → 번호 폴더는 `NN_name/src/name/` 패턴으로만 코드를 담는다(`00_auto_trade/src/auto_trade/`가 표준).
+
+| # | 폴더 | 정체 | 현 위치 |
+|---|---|---|---|
+| **00**_auto_trade | 봇 코드 SSOT | 있음 |
+| **01**_flow | 설계·로드맵·캠페인 | 현 `01_flow_V3` (cutover 후 `_V3` 제거) |
+| **02**_dashboard | 웹 대시보드 UI (로직은 00, 여긴 진입점) | 신규(현 `dashboard/`=V2) |
+| **03**_telegram | 텔레그램 러너·명령 진입점 (로직은 00) | 신규(현 `bot_app/`=V2) |
+| **04**_docs | 문서·거버넌스·화이트페이퍼 | 현 `docs/`+`whitepaper/` |
+| **05**_config | 설정 | 현 `config/` |
+| **06**_data | 매매·관측·학습 데이터 | 현 `data/` |
+| **07**_ops | 운영·진단·분석 스크립트 | 현 `scripts/`+`ops/` |
+| **08**_tests | 테스트 | 현 `tests/` |
+| **09**_pipeline | 작업보드·세션결과·검수·intake | 현 `pipeline/` |
+| **10**_archive | 은퇴물 | `flow_V2`·`trade`·`project_brain`·`pinescript`·`colab`·`reports`·`viz` |
+
+**실행 규율 (라이브 봇 안전 — 대표님 판정):**
+1. **지금**: V2 라이브 폴더(`trade`·`bot_app`·`config`·`flow_V2`·`dashboard` 등)는 **무손상 유지**. 번호 rename 0. 위 지도는 **기록만** — V3 폴더가 새로 생길 때 이 번호를 따른다.
+2. **설계·조사 완료 후**: 봇 off → `00_auto_trade` 알고리즘 구현.
+3. **cutover**: V3가 V2 대체 → V2 폴더 `10_archive`로 이관/삭제 + 위 번호 전면 완성. import 패키지 rename은 이 시점 일괄(§6).
 
 ## 관심사별 단일 SSOT
 
 | 무엇을 쓰나 | 어디에 (SSOT) | 형식 |
 |---|---|---|
-| 목표 아키텍처·로드맵(P0~P6)·운영도리·안전불변식 | **`flow_V2/SYSTEM_FLOW_MAP.md`** (Part A~E; 구 flow/ 이전) | 단일 설계 권위 |
+| 목표 아키텍처·로드맵·운영도리·안전불변식 | **V3 재구축 = `01_flow_V3/PLAN.md`** (위 §V3 재구축 SSOT) · 라이브 V2 = `flow_V2/SYSTEM_FLOW_MAP.md` (cutover 전 참조) | 재구축 기간 = V3 우선 |
 | 진행상태·**큰 주제** 다음작업·완료 로그 | `pipeline/board/phase/{PROGRESS,DONE,DETAIL}.md` | PROGRESS=**큰 주제만**(텔레그램·API·Wave·알파). 엔진 슬라이스 금지 |
 | **trade 엔진 전체 설계·캠페인 인덱스** | **`flow_V2/ENGINE_DESIGN_INDEX.md`** | 엔진 본진 우선순위·폴더 지도 (2026-07-14) |
 | **trade 엔진 세부 작업 통합 큐** | **`flow_V2/ENGINE_DESIGN_INDEX.md`** | 잔여·defer 전표 Track A~F (실행 큐 SSOT) |
@@ -65,7 +107,7 @@ tags: [crypto, ...]                                            # 필수
 
 | 무엇 | 어디에 (SSOT) |
 |---|---|
-| 도메인 로직(관찰·신호·리스크·실행·관리·학습·인프라) | `engine/<layer>/<pkg>/` (decide·execute·infra·learn·manage·observe·risk) |
+| 도메인 로직(관찰·레벨·전략·진입·리스크·집행·관리·학습·인프라) | **`trade/<layer>/`** (observe·levels·strategy·entry·risk·execute·manage·learn·infra) — Wave 1~5 완주 후 `engine/` 소멸 |
 | 앱/런타임(텔레그램 봇·스캔 루프 오케스트레이션) | `bot_app/` (Phase C) |
 | 운영·분석·진단 스크립트 | `scripts/<category>/` (analysis·research·ops·diagnostics·llm·viz — Phase B) |
 | 테스트 | `tests/` (`test_<대상>.py`) |
@@ -74,7 +116,7 @@ tags: [crypto, ...]                                            # 필수
 | **루트** | **엔트리포인트(`main.py`·`bot.py`·`backtest.py`) + 설정만.** 새 `.py` 를 루트에 두지 않는다. |
 
 - 새 스크립트는 접두어/관심사에 맞는 `scripts/<category>/` 에 둔다(루트·flat 금지 — Phase B 가 해소한 것을 재오염하지 말 것).
-- 새 도메인 모듈은 해당 `engine/<layer>/` 하위. import 경로 = `engine.<layer>...` / `scripts.<category>...` / `bot_app...`.
+- 새 도메인 모듈은 해당 `trade/<layer>/` 하위. import 경로 = `trade.<layer>...` / `scripts.<category>...` / `bot_app...`. **`engine.` import 신설 금지.**
 
 ## 가지치기 정책 (증식 억제)
 
