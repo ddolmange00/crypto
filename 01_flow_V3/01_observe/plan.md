@@ -22,7 +22,7 @@ research: research.md
 - 02/03/04/08은 01 public API만 읽고 collector/client를 직접 호출하지 않는다.
 - 01 production package가 `trade.strategy`, `trade.risk`, `trade.execute`, `bot_app`을 import하지 않는다.
 - mainnet public market data만 사용하며 API key/signature/order method가 없다.
-- `data_health.state==HEALTHY` ⇒ 스냅샷의 **모든 field**가 `event_time <= coherent_watermark` (미래/미평가 field 0). (R6 봉인)
+- `data_health.state==HEALTHY` ⇒ 스냅샷의 **모든 field**가 `event_time <= captured_at` (미래 관측 0 — R6 봉인). *(정정 2026-07-17: watermark=min(captured_at,*required_times)이라 "모든 field ≤ watermark"는 수학적 불가 — 신선한 required field가 항상 위반. no-lookahead 경계 = captured_at이 정확. candle은 기존대로 watermark 절단.)*
 - 미선언(unknown) field가 `SymbolSnapshot.fields`에 present → fail-closed(UNUSABLE). (field-use registry)
 
 ## 1. 문서 계약 정정
