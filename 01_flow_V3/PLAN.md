@@ -158,7 +158,7 @@ mainnet 차단 · kill 우회 금지 · 주문 단일경로(05→06→07) · SL 
 | 10  | infra    | [x] 2026-07-16 | env·state·ws (코어 6)                |
 
 
-**다음 단계(방법론 ②):** 골격 신호 파이프(01→03) 마찰 제거 계약 → 파일럿 전략 3개의 04+03+05 세부 plan → 구현 착수.
+**다음 단계:** 전체 작업 순서·방향·목표 = **§2 작업 순서 (마스터 로드맵)**. 현 위치 = Stage 0(설계·조사 완성). 세부 슬라이스 설계는 그 순서를 따른다.
 
 ---
 
@@ -199,17 +199,53 @@ mainnet 차단 · kill 우회 금지 · 주문 단일경로(05→06→07) · SL 
 
 ---
 
-## 2. 설계 순서 (번호 순 ≠ 작업 순)
+## 2. 작업 순서 (마스터 로드맵 — 현 위치 → cutover)
 
-```text
-Phase 0  골격 신호 파이프 계약 (01 ObservationFrame ↔ 03 detector/조합) + 시나리오 핵심 변수 (04)
-Phase 1  03 신호 조합·등급 정의 ──► 04 그 전략용 시나리오 생성 (+ 02 레벨/앵커)
-Phase 2  06 edge/capacity min-combine + 하드 안전선 · 07 집행 (벽)
-Phase 3  05 진입 (Fire + 정밀 자리 1·2차)
-Phase 4  01 관측 마감 · 08 관리 심화(payoff) · 09 복기·티어 보정
-Phase 5  10 인프라 · 00 app 조립
-Phase 6  통합 · 수익 게이트 · cutover (명시 지시 후)
-```
+> **이 절이 전체 작업 순서·방향·목표의 SSOT다.** 세부 슬라이스 설계는 이 순서를 따라 각 층 `plan.md`에서 진행한다(로드맵 확립 → 세부 설계, 역순 금지).
+> **현 위치**: 설계 11층 + 순수 코어 완료(`9ef201d`) · 4채널 검수 → R1~R8 · 봇 off · 문서·팀·북극성·엔진분배 규칙 확립 = **Stage 0(설계 단계) 진행 중.**
+> *(원래 층 빌드순서 Phase 0-6 = 코어 구축 순서, 완료분은 §3 체크리스트에 보존.)*
+
+### Stage 0 — 설계·조사 완성 (현 단계 · bot off · 코드 0)
+- **방향**: 구현 전 모든 설계·조사를 완성해 대표님 승인 가능 상태로 만든다. 발산·문헌 조사는 여기서 무겁게(§최종목표 5).
+- **목표(done-when)**: 각 층 `plan.md` 슬라이스 완성 + R1~R8 봉합 설계 확정 + 엔진분배·로스터·R4·SL/TP 설계 확정.
+- **실행 순서 (최적화 확정 — 이 순서로 자동 실행, 중간 "뭐부터" 확인 없음):** 아래 웨이브대로 lead가 팀 채널을 소환한다. 완료 = 전 항목 done → **Stage 1 단일 승인**.
+
+  **Wave A (상호 무의존 → 팀 동시 병렬):**
+  | # | 작업 | 산출 | 채널 |
+  |---|---|---|---|
+  | A1 | **엔진 분배 확정** (57 engine → observe-fact/strategy-detector inventory, `03 §S7-0` 규칙) ★크리티컬(B1 선결) | `03_strategy/research.md`+`plan.md` · manifest 축 설계 | researcher + Codex(내부 스캔) |
+  | A2 | **R4 사이징 + EdgeEstimate 키축** (edge_risk_slope 대체 = 등급/스타일 차등 레버, 문헌 prior+shrinkage) | `06_risk/research.md`+`plan.md` | Grok(외부 이론) + Fable(설계) |
+  | A3 | **SL/TP·매물대 산출** (구조 SL 3자 소유 정교화) | `02_levels`+`04_scenario/research.md` | Grok(조사) + Claude(설계) |
+  | A4 | **S0/S1 봉합 설계** (R1 registry·R2+R7 kill·R3 protection·R6 lookahead) 브리프 정련 | `pipeline/tasks/` + 층 plan | Claude(브리프 초안 완료) |
+
+  **Wave B (A1 완료 후):**
+  | # | 작업 | 산출 | 채널 |
+  |---|---|---|---|
+  | B1 | **로스터 하베스트 설계** (24 잔여 전략 → detector+blueprint 매핑, A1 분류 기반) | `03_strategy/plan.md` | Codex + Claude |
+
+### Stage 1 — 대표님 설계 승인 (게이트)
+- Stage 0 **전체 설계 완성 → 단일 승인**(대표님 2026-07-16: 조각별 승인 아님). 설계파일 검토 → 승인. **승인 전 구현 착수 금지.**
+
+### Stage 2 — 구현 (bot off · 순서 중요)
+- **방향**: 기초(안전·계약) 먼저 → 전략 → 잔여. 슬라이스마다 TDD(RED→GREEN) + 4채널 검수(writer ≠ reviewer).
+- **목표**: 슬라이스 TDD GREEN + S0=0 + `pytest tests/auto_trade` PASS.
+- **작업 (의존 순)**:
+  1. **기초 봉합** — R6 lookahead → R2+R7 kill → R3 protection → R1 registry. (소비자만 있고 생산자 없는 구멍 = 생산자 구축, 배선 전 필수)
+  2. **사이징·edge** — R4 + EdgeEstimate.
+  3. **엔진 분배 실행 + 로스터 24 하베스트** — observe/strategy 이관.
+  4. **잔여 R5/R8** — units/heat 이원화 · holdout 영속 · 상태전이 · 복구.
+
+### Stage 3 — 통합 (single pipeline)
+- **방향**: `01→…→07` 섀도우 한 바퀴 + `fill→08→06→07` 단일 mutation.
+- **목표**: 모든 결정 09 원장 기록 · stale/restart에서 위험 증가 0.
+
+### Stage 4 — 검증·수익 게이트
+- **방향**: nested walk-forward + untouched holdout + AcceptanceSpec + (전략×상황) net-R/payoff.
+- **목표**: 페이퍼에서 수익 게이트 통과 (배관검증 ≠ 수익검증, §최종목표 "다 됐다").
+
+### Stage 5 — cutover (대표님 명시 승인 후)
+- **방향**: V2 freeze → state migrate/drain → V3 shadow/binance_virtual entrypoint 전환.
+- **목표**: 이중 submit 0 · 어떤 결과도 mainnet/live 승격 근거 아님.
 
 ### 의존
 
@@ -379,10 +415,13 @@ boot adapter·migration 잔여
 
 ### 다음 1칸
 
-1. [~] 10 durable store/outbox/ownership fencing
-2. [ ] 07 UNKNOWN/partial-fill/protection convergence adapter
-3. [ ] strategy roster와 1:1 blueprint 전체 구현
-4. [ ] 00 concrete composition과 restart/cutover 검증
+**= §2 마스터 로드맵 Stage 0 (설계·조사 완성).** 순서:
+1. [ ] 엔진 분배 확정 (57 → observe/strategy, §S7-0) ★기초
+2. [ ] 로스터 하베스트 설계 (24 전략) ◄ 1
+3. [ ] R4 사이징 + EdgeEstimate 키축 · SL/TP 산출 설계 ∥
+4. [ ] S0/S1 봉합 설계 (R1·R2+R7·R3·R6 — 브리프 `pipeline/tasks/`) ∥
+
+→ Stage 1 대표님 설계 승인 → Stage 2 구현.
 
 ---
 
