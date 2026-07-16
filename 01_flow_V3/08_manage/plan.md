@@ -167,7 +167,14 @@ python3 scripts/diagnostics/safety_invariant_check.py --paths \
 
 ### MF4 — 2차진입 조건부 분할 (마틴게일 아님 — feedback 코드화)
 - [ ] `adds.py`: LADDER(계획된 미소비 leg)/PYRAMID(winner proof) 트리거 — **price move 단독 발화 금지**.
+- [ ] **★실행 품질 트리거 (대표님 2026-07-17)**: 불타기/2차 add는 **레벨 터치 즉시 매수 금지** — "오르다가 눌리면 거기서": **눌림-재개(pullback-resume) 확인**(예: add 레벨 도달 후 얕은 눌림 + 재개 종가/구조 hold) 후 발화. 05 trigger evaluator와 동일 계약(터치≠확정, 확인봉 필요). 구체 확인식 = 조사+전략별 설계(Stage 2).
 - [ ] **셋업 재판정 게이트**: add 시점 thesis 생존 재판정(invalidation·disqualifier·debt=0·UNKNOWN=0). 무효→보류(fail-CLOSED, leg1 유지). `initial_r_cash` 분모 고정(attribution 무결).
+
+### MF6 — 실행 디테일 상황 매트릭스 (대표님 2026-07-17 "20년차 트레이더" — 예시→클래스 승격)
+> 대표님 예시(①불타기=눌림에서, ②불타기×1차익절 겹침)가 대표하는 클래스 = **"관리 액션이 실전에서 부딪히는 모든 디테일 상황"**. 21상황 lattice는 **하한** — 이 슬라이스가 전수 발굴·확장한다.
+- [ ] **액션×액션 충돌 매트릭스**: 동시/근접 발화하는 액션 쌍의 해소 규칙을 전수 열거·설계. 확정 원칙 = **리스크-감소 우선**(충돌 시 익절/보호가 add보다 먼저) + **충돌 후 재판정**(예: add 레벨이 TP1과 겹침 → TP1 부분익절 먼저 집행 → 남은 포지션 기준으로 add 셋업 재판정 — 같은 가격대에서 사고팔며 수수료만 내는 churn 금지). 최소 열거 대상: add×TP1 겹침 · add 대기 중 SL 타이트닝 발동 · trail×TP2 겹침 · partial-fill 중 invalidation · add 직후 EXHAUSTION_GIVEBACK · resting leg2×시나리오 무효(E4b) · TP1 체결과 동시 재추세(re-entry?) · 이벤트 윈도 진입×보유 add 예약. 각 쌍 = 해소 규칙 + 테스트.
+- [ ] **상황 전수 발굴 워크스루**: Stage 2에서 전략(무기)별로 "진입→관리→청산 전 경로"를 시나리오 워크스루 — 각 무기 구현 시 그 전략 특유의 상황(예: breakout 재테스트 실패 후 재돌파, sweep 후 재sweep)을 발굴해 lattice/충돌 매트릭스에 추가. **발굴된 신규 상황 = Situation enum 추가**(21 고정 아님) + Goal/plan/research 갱신.
+- [ ] 매 상황 추가 시: 조사(문헌·실전 트레이더 사례) → 대처 설계 → conviction/payoff와 배선 → 테스트. 구조확정 5 준수(대처=binary 조건 기반, 점수 차단 금지).
 
 ### MF5 — 06/07 라우팅 신설 (구조확정 2 착지 — 현재 섬)
 - [ ] `ManageDecision`에 required_downstream_route·proposed_geometry·idempotency_key·policy/model_version 추가(Goal §8 필수 필드 누락 봉합).

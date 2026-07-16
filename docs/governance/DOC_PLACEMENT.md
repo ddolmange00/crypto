@@ -26,7 +26,7 @@ tags: [crypto, governance, placement]
 | V3 계약 테스트 | `tests/auto_trade/<layer>/` |
 | 슬라이스 완료 증거·검수 findings | `pipeline/results/session_<날짜>_<주제>.md` (기존 규칙 그대로) |
 
-**★ 루프 산출 착지 규칙 (코덱스/그록 서브에이전트 강제 — lead 가 검문):** 조사→`<NN>/research.md` · 계획→`<NN>/plan.md` · 진행 갱신→`PLAN.md` 체크박스 · 완료 증거→`pipeline/results/`. **이 4곳 밖 새 파일 금지.** 대표님 감시 = 매번 같은 자리 diff.
+**★ 루프 산출 착지 규칙 (코덱스/그록 서브에이전트 강제 — lead 가 검문):** 조사→`<NN>/research.md` · 계획→`<NN>/plan.md` · 진행 갱신→`PLAN.md` 체크박스 · 완료 증거→`pipeline/results/`. **+예외 1: 대표님 액션 필요 건의 = 루트 `건의사항.md`**(2026-07-17 대표님 신설 — 설치·지침개선·승인 요청 비동기 채널, 매 루프 시작 시 확인). 이 5곳 밖 새 파일 금지. 대표님 감시 = 매번 같은 자리 diff.
 
 **flow_V2 위상(강등):** `flow_V2/SYSTEM_FLOW_MAP.md`·`flow_V2/ENGINE_DESIGN_INDEX.md`는 **라이브 V2 운영 설계 참조**로 유지(cutover 전 삭제·이관 금지). V3 목표 설계 권위 아님.
 
