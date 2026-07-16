@@ -425,12 +425,12 @@ boot adapter·migration 잔여
 | O5     | 08 LLMManagementProposal의 schema/clamp/risk routing                          | 08          | OPEN                |
 | O6     | V2 open-state migration과 V3 composition root                                 | 00/10       | OPEN                |
 | **R1** | **트리거/무효화 레지스트리 갭 → 5/8 blueprint 영구 DEFER (파일럿 2/3 사망, V2 매매0 재발)**         | 05/04       | **OPEN ★배선전 필수**    |
-| **R2** | **kill 생산자 부재 (정책3 공백) — 소비자만, trip·영속·부팅load 전무**                           | 06/07       | **OPEN ★배선전 필수**    |
+| **R2** | kill 생산자 → **부분 봉합 2026-07-17**: durable AuthorityVersionStore(4축·trip/clear/부팅load/읽기실패 fail-closed) 완료. **잔여=producer(.trip 호출부)·recovery kill 배선·PortfolioSnapshot 조립**(별도 슬라이스) | 06/07 | **PARTIAL** |
 | **R3** | **보호주문 구성 불가 (reduce_only 하드코딩 → 첫 체결이 런타임 벽돌)**                             | 07          | **OPEN ★배선전 필수**    |
 | **R4** | **edge_risk_slope=0.01 사이징 LCB 과민 → LCB 낮으면 과소 사이징(공격형 철학 충돌; "$1 미달"은 시나리오 예시, 코드만으론 미확정 — codex)** | 06 | **OPEN (설계결정)**     |
 | R5     | 생산자·계약 미강제 패턴(units/heat 이원화·holdout영속·PIT미배선·fee누락·geometry fail-hard·RR바닥) | 03~09       | OPEN (층 plan §검수반영) |
 | **R6** | 미래 필드 lookahead → **✅ 봉합 2026-07-17** (Stage2 슬라이스1 — skew 공유 경계·HEALTHY 불변식·2렌즈 2라운드 검수) | 01          | **CLOSED** |
-| **R7** | **kill claim TOCTOU (claim이 최신 kill 원자 재확인 안 함 — R2 생산자 추가해도 잔존)**            | 07          | **OPEN ★S0 (codex, PLAUSIBLE)** |
+| **R7** | kill claim TOCTOU → **✅ 봉합 2026-07-17**(Stage2 슬라이스2): claim BEGIN IMMEDIATE 내 4축 durable CAS + 레거시 context-gate 삭제 + 단일 DB 소유(split-brain 차단). 2렌즈(grok+codex) REFUTE S0=0 | 07 | **CLOSED** |
 | R8     | 상태전이·동시성·복구 결함 묶음(동시 watcher 다른 identity·intent후 invalidation 소실·cancel/partial 경합·outbox dead-end·float dust 보호부채·tick예외 미전달·음수 ES ACCEPT) | 05/07/09 | OPEN (codex, 개별 확정 대기) |
 
 > **R6~R8 = codex 4번째 채널(모델-독립) 재검수 발견** — Grok·Claude가 공유한 맹점. 상세·lead 검증 = [`pipeline/results/session_20260716_codex_4th_channel_review.md`](../pipeline/results/session_20260716_codex_4th_channel_review.md). **R6(lookahead)은 quant/Grok이 candle만 확인하고 field 우회를 놓친 것** — 4채널 프로토콜의 순가치 실증.

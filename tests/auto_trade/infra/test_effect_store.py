@@ -11,6 +11,7 @@ from auto_trade.execute.approval import ApprovalConflict
 from auto_trade.execute.models import OrderAction, OrderKind, build_approved_order
 from auto_trade.execute.lifecycle import ExecutionStatus, ProtectionEvent
 from auto_trade.infra.effect_store import EffectState, SqliteEffectStore
+from auto_trade.infra.kill import AuthorityVersionStore
 from auto_trade.infra.ownership import SqliteOwnershipStore
 from tests.auto_trade.execute.test_models_approval import (
     NOW,
@@ -19,6 +20,19 @@ from tests.auto_trade.execute.test_models_approval import (
     _order,
 )
 from tests.auto_trade.execute.test_lifecycle import event
+
+
+def _ready_authority(effect: SqliteEffectStore, order) -> AuthorityVersionStore:
+    store = effect.authority_store()
+    store.initialize(
+        kill_epoch=order.kill_epoch,
+        portfolio_version=order.portfolio_version,
+        bracket_version=order.bracket_version,
+        health_version=order.health_version,
+    )
+    state = store.clear()
+    assert not state.kill_entries
+    return store
 
 
 def test_prepare_effect_atomically_persists_reservation_approval_and_outbox(tmp_path) -> None:
@@ -143,7 +157,9 @@ def test_prepare_atomically_rejects_cross_group_shared_cap_overallocation(
 def test_effect_claim_is_exactly_once_and_requires_current_fencing_token(tmp_path) -> None:
     path = tmp_path / "runtime.sqlite3"
     order, decision = _order()
-    SqliteEffectStore(path).prepare(order, decision.reservation)
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    _ready_authority(store, order)
     lease = SqliteOwnershipStore(path).acquire(
         "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
     )
@@ -168,6 +184,141 @@ def test_effect_claim_is_exactly_once_and_requires_current_fencing_token(tmp_pat
     with pytest.raises(RuntimeError, match="stale fencing token"):
         SqliteEffectStore(path).claim(second_order, _context(second_decision), lease)
     assert replacement.fencing_token > lease.fencing_token
+
+
+def test_kill_trips_between_prepare_and_claim(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    authority = _ready_authority(store, order)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+    authority.trip("manual trip")
+
+    outcome = store.claim(order, _context(decision), lease)
+
+    assert not outcome.acquired
+    assert outcome.state is EffectState.DENIED
+    assert outcome.reason == "kill_entries"
+
+
+def test_effect_authority_store_trip_is_seen_by_same_effect_claim(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    effect = SqliteEffectStore(path)
+    effect.prepare(order, decision.reservation)
+    # Bootstrap the known effect DB directly so a wrongly bound factory leaves
+    # claim ALLOWing instead of false-passing on an uninitialized fail-closed row.
+    baseline = AuthorityVersionStore(path)
+    baseline.initialize(
+        kill_epoch=order.kill_epoch,
+        portfolio_version=order.portfolio_version,
+        bracket_version=order.bracket_version,
+        health_version=order.health_version,
+    )
+    assert not baseline.clear().kill_entries
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+
+    effect.authority_store().trip("factory-bound trip")
+    outcome = effect.claim(order, _context(decision), lease)
+
+    assert not outcome.acquired
+    assert outcome.state is EffectState.DENIED
+    assert outcome.reason == "kill_entries"
+
+
+def test_kill_epoch_advance_denies_stale_order(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    authority = _ready_authority(store, order)
+    authority.trip("manual trip")
+    authority.clear()
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+
+    outcome = store.claim(order, _context(decision), lease)
+
+    assert not outcome.acquired
+    assert outcome.state is EffectState.DENIED
+    assert outcome.reason == "kill_epoch_changed"
+
+
+@pytest.mark.parametrize(
+    ("axis", "reason"),
+    (
+        ("kill_epoch", "kill_epoch_changed"),
+        ("portfolio_version", "portfolio_version_changed"),
+        ("bracket_version", "bracket_version_changed"),
+        ("health_version", "health_version_changed"),
+    ),
+)
+def test_claim_denies_each_durable_authority_axis_mismatch(
+    tmp_path, axis, reason
+) -> None:
+    path = tmp_path / f"runtime-{axis}.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    authority = _ready_authority(store, order)
+    if axis == "kill_epoch":
+        authority.trip("advance epoch")
+        authority.clear()
+    else:
+        changes = {
+            "portfolio_version": order.portfolio_version,
+            "bracket_version": order.bracket_version,
+            "health_version": order.health_version,
+        }
+        changes[axis] = (
+            order.portfolio_version + 1
+            if axis == "portfolio_version"
+            else f"{changes[axis]}-next"
+        )
+        authority.publish_versions(**changes)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+
+    outcome = store.claim(order, _context(decision), lease)
+
+    assert not outcome.acquired
+    assert outcome.state is EffectState.DENIED
+    assert outcome.reason == reason
+
+
+def test_claim_trusts_only_now_from_context(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    _ready_authority(store, order)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+
+    outcome = store.claim(
+        order,
+        _context(
+            decision,
+            kill_entries=True,
+            kill_epoch=999,
+            portfolio_version=999,
+            reservation_version=999,
+            bracket_version="stale-context",
+            health_version="stale-context",
+        ),
+        lease,
+    )
+
+    assert outcome.acquired
+    assert outcome.state is EffectState.CLAIMED
 
 
 def test_payload_collision_rolls_back_without_mutating_existing_effect(tmp_path) -> None:
@@ -195,6 +346,7 @@ def test_claim_rechecks_durable_reservation_version_and_state(
     order, decision = _order()
     store = SqliteEffectStore(path)
     store.prepare(order, decision.reservation)
+    _ready_authority(store, order)
     lease = SqliteOwnershipStore(path).acquire(
         "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
     )

@@ -41,8 +41,23 @@ def decide_recovery(
     health: HealthSnapshot,
     *,
     has_open_position: bool,
+    kill_entries: bool,
 ) -> RecoveryDecision:
     if health.ready:
+        if kill_entries:
+            actions = [RecoveryAction.HALT_NEW]
+            if has_open_position:
+                actions.extend(
+                    (
+                        RecoveryAction.MAINTAIN_PROTECTION,
+                        RecoveryAction.ALLOW_REDUCE_ONLY,
+                    )
+                )
+            return RecoveryDecision(
+                state=RecoveryState.HALT_NEW,
+                actions=tuple(actions),
+                health_revision=health.revision,
+            )
         return RecoveryDecision(
             state=RecoveryState.READY,
             actions=(RecoveryAction.ALLOW_NEW,),
@@ -94,4 +109,3 @@ def decide_recovery(
         actions=(RecoveryAction.HALT_NEW,),
         health_revision=health.revision,
     )
-

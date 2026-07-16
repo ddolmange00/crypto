@@ -31,7 +31,9 @@ def healthy(**changes: object) -> HealthSnapshot:
 
 
 def test_ready_requires_every_consistency_precondition() -> None:
-    decision = decide_recovery(healthy(), has_open_position=False)
+    decision = decide_recovery(
+        healthy(), has_open_position=False, kill_entries=False
+    )
 
     assert decision.state is RecoveryState.READY
     assert decision.actions == (RecoveryAction.ALLOW_NEW,)
@@ -50,7 +52,9 @@ def test_ready_requires_every_consistency_precondition() -> None:
     ],
 )
 def test_any_missing_ready_precondition_halts_new_risk(change: dict[str, object]) -> None:
-    decision = decide_recovery(healthy(**change), has_open_position=False)
+    decision = decide_recovery(
+        healthy(**change), has_open_position=False, kill_entries=False
+    )
 
     assert decision.state is RecoveryState.HALT_NEW
     assert RecoveryAction.ALLOW_NEW not in decision.actions
@@ -60,6 +64,7 @@ def test_protection_debt_with_position_is_protective_only() -> None:
     decision = decide_recovery(
         healthy(protection_debt_quantity=0.25),
         has_open_position=True,
+        kill_entries=False,
     )
 
     assert decision.state is RecoveryState.PROTECTIVE_ONLY
@@ -77,7 +82,9 @@ def test_protection_debt_with_position_is_protective_only() -> None:
 def test_unknown_effect_truth_with_position_preserves_only_protection_and_reduction(
     field: str,
 ) -> None:
-    decision = decide_recovery(healthy(**{field: False}), has_open_position=True)
+    decision = decide_recovery(
+        healthy(**{field: False}), has_open_position=True, kill_entries=False
+    )
 
     assert decision.state is RecoveryState.PROTECTIVE_ONLY
     assert RecoveryAction.ALLOW_REDUCE_ONLY in decision.actions
@@ -86,13 +93,38 @@ def test_unknown_effect_truth_with_position_preserves_only_protection_and_reduct
 
 
 def test_stale_market_with_position_halts_entries_without_inventing_a_reduce() -> None:
-    decision = decide_recovery(healthy(market_fresh=False), has_open_position=True)
+    decision = decide_recovery(
+        healthy(market_fresh=False), has_open_position=True, kill_entries=False
+    )
 
     assert decision.state is RecoveryState.HALT_NEW
     assert decision.actions == (
         RecoveryAction.HALT_NEW,
         RecoveryAction.CANCEL_RISK_INCREASING_RESTING,
         RecoveryAction.MAINTAIN_PROTECTION,
+    )
+
+
+def test_halt_new_blocks_entry() -> None:
+    decision = decide_recovery(
+        healthy(), has_open_position=False, kill_entries=True
+    )
+
+    assert decision.state is RecoveryState.HALT_NEW
+    assert decision.actions == (RecoveryAction.HALT_NEW,)
+    assert RecoveryAction.ALLOW_NEW not in decision.actions
+
+
+def test_kill_halts_entry_without_blocking_position_escape_paths() -> None:
+    decision = decide_recovery(
+        healthy(), has_open_position=True, kill_entries=True
+    )
+
+    assert decision.state is RecoveryState.HALT_NEW
+    assert decision.actions == (
+        RecoveryAction.HALT_NEW,
+        RecoveryAction.MAINTAIN_PROTECTION,
+        RecoveryAction.ALLOW_REDUCE_ONLY,
     )
 
 

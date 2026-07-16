@@ -62,7 +62,7 @@ code_target: 00_auto_trade/src/auto_trade/infra/
 - outbox 전이 완결: `CLAIMED→(submit)→UNKNOWN_RECONCILE→(client_order_id 멱등 재조회)→TERMINAL` · `DENIED→TERMINAL`. crash-after-CLAIM은 startup reconcile 수렴(client_order_id UNIQUE :90 기반). ※submit 경계는 07 adapter(Wave 2)와 동시 확정.
 - 테스트: prepare후 crash→reaper cap회수 / CLAIMED crash→재조회 수렴 / terminal→reservation 전이 parity.
 
-### I3c AuthorityVersionStore + claim 원자 재read (R2+R7 승격 — S0·정책3) [3-part 검토 2026-07-17]
+### I3c AuthorityVersionStore + claim 원자 재read (R2+R7 승격 — S0·정책3) [3-part 검토 2026-07-17] ✅ 구현·검수 완료 2026-07-17 (R7 CLOSED, R2 store부분 — producer 배선 잔여)
 
 > **R7 브리프의 §3-K 클래스 승격**: kill뿐 아니라 portfolio/bracket/health version도 durable producer 전무(`approval.py:36-39` context에만 존재 — lead 확인) = 동종 TOCTOU. kill만 고치면 3축 잔존 → **4축 단일 store로 클래스 봉합.**
 

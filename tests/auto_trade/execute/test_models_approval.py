@@ -1,16 +1,13 @@
 from datetime import datetime, timedelta, timezone
 from dataclasses import replace
-from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+import auto_trade.execute.approval as approval_module
 from auto_trade.entry.idempotency import build_entry_intent
 from auto_trade.execute.approval import (
     ApprovalConflict,
     ApprovalContext,
-    ApprovalState,
-    InMemoryApprovalLedger,
-    SqliteApprovalLedger,
 )
 from auto_trade.execute.models import OrderAction, OrderKind, build_approved_order
 from auto_trade.risk.engine import evaluate_entry_intent
@@ -94,6 +91,13 @@ def _context(decision, **changes):
     return ApprovalContext(**values)
 
 
+def test_legacy_approval_ledgers_are_not_authority_gates():
+    assert not hasattr(approval_module, "InMemoryApprovalLedger")
+    assert not hasattr(approval_module, "SqliteApprovalLedger")
+    assert "InMemoryApprovalLedger" not in approval_module.__all__
+    assert "SqliteApprovalLedger" not in approval_module.__all__
+
+
 def test_approved_order_binds_all_upstream_proofs_and_never_increases_quantity():
     order, decision = _order()
     assert order.payload_digest
@@ -141,71 +145,3 @@ def test_entry_approval_cannot_be_reused_for_position_management(action):
             client_order_id=f"v3-{action.value}",
             quantity=decision.approval.quantity / 2,
         )
-
-
-@pytest.mark.parametrize(
-    ("change", "reason"),
-    (
-        ({"kill_epoch": 6}, "kill_epoch_changed"),
-        ({"kill_entries": True}, "kill_entries"),
-        ({"portfolio_version": 10}, "portfolio_version_changed"),
-        ({"reservation_version": 2}, "reservation_version_changed"),
-        ({"health_version": "health-v3"}, "health_version_changed"),
-    ),
-)
-def test_consume_once_rechecks_context_before_granting_submit(change, reason):
-    order, decision = _order()
-    ledger = InMemoryApprovalLedger()
-    ledger.prepare(order)
-
-    outcome = ledger.consume_once(order, _context(decision, **change))
-
-    assert not outcome.acquired
-    assert outcome.state is ApprovalState.DENIED
-    assert outcome.reason == reason
-
-
-def test_consume_once_is_idempotent_and_detects_payload_collision():
-    order, decision = _order()
-    ledger = InMemoryApprovalLedger()
-    ledger.prepare(order)
-
-    first = ledger.consume_once(order, _context(decision))
-    second = ledger.consume_once(order, _context(decision))
-
-    assert first.acquired
-    assert first.state is ApprovalState.SUBMITTING
-    assert not second.acquired
-    assert second.state is ApprovalState.SUBMITTING
-    assert second.reason == "already_consumed"
-
-    _, intent = _decision_and_intent()
-    collision = build_approved_order(
-        intent=intent,
-        approval=decision.approval,
-        action=OrderAction.ENTRY,
-        order_kind=OrderKind.MARKET,
-        client_order_id=order.client_order_id,
-        quantity=order.quantity / 2,
-    )
-    with pytest.raises(ApprovalConflict, match="payload"):
-        ledger.consume_once(collision, _context(decision))
-
-
-def test_sqlite_ledger_is_exactly_once_across_restart_and_concurrent_consumers(tmp_path):
-    order, decision = _order()
-    path = tmp_path / "execution-effects.sqlite3"
-    first_process = SqliteApprovalLedger(path)
-    first_process.prepare(order)
-
-    def consume():
-        return SqliteApprovalLedger(path).consume_once(order, _context(decision))
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        outcomes = list(pool.map(lambda _: consume(), range(2)))
-
-    assert sum(item.acquired for item in outcomes) == 1
-    replay = SqliteApprovalLedger(path).consume_once(order, _context(decision))
-    assert not replay.acquired
-    assert replay.state is ApprovalState.SUBMITTING
-    assert replay.reason == "already_consumed"

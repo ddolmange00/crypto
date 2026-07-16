@@ -12,7 +12,6 @@ from pathlib import Path
 from auto_trade.execute.approval import (
     ApprovalConflict,
     ApprovalContext,
-    InMemoryApprovalLedger,
 )
 from auto_trade.execute.models import ApprovedOrder
 from auto_trade.execute.lifecycle import (
@@ -23,6 +22,7 @@ from auto_trade.execute.lifecycle import (
     apply_execution_event,
     apply_protection_event,
 )
+from auto_trade.infra.kill import AuthorityVersionSnapshot, AuthorityVersionStore
 from auto_trade.infra.ownership import OwnerLease, OwnershipConflict
 from auto_trade.risk.models import ReservationState, RiskReservation
 
@@ -51,6 +51,11 @@ class SqliteEffectStore:
         connection = sqlite3.connect(self._path, timeout=10, isolation_level=None)
         connection.row_factory = sqlite3.Row
         return connection
+
+    def authority_store(self) -> AuthorityVersionStore:
+        """Return the authority store bound to this effect store's SQLite file."""
+
+        return AuthorityVersionStore(self._path)
 
     def _initialize(self) -> None:
         with self._connect() as connection:
@@ -114,6 +119,7 @@ class SqliteEffectStore:
                 );
                 """
             )
+            AuthorityVersionStore.initialize_schema(connection)
 
     @staticmethod
     def _active_reservation_filter() -> tuple[str, str]:
@@ -358,12 +364,8 @@ class SqliteEffectStore:
                 connection.execute("COMMIT")
                 return EffectOutcome(False, state, "already_claimed")
 
-            if int(row["durable_reservation_version"]) != order.reservation_version:
-                reason = "reservation_version_changed"
-            elif row["durable_reservation_state"] != ReservationState.RESERVED.value:
-                reason = "reservation_not_active"
-            else:
-                reason = InMemoryApprovalLedger._denial_reason(order, context)
+            authority = AuthorityVersionStore.read_from_connection(connection)
+            reason = self._durable_denial_reason(order, context.now, row, authority)
             next_state = EffectState.DENIED if reason else EffectState.CLAIMED
             next_reason = reason or "claimed"
             updated = connection.execute(
@@ -559,6 +561,31 @@ class SqliteEffectStore:
                 tuple(item) for item in json.loads(row["protection_event_digests"])
             ),
         )
+
+    @staticmethod
+    def _durable_denial_reason(
+        order: ApprovedOrder,
+        now: datetime,
+        row: sqlite3.Row,
+        authority: AuthorityVersionSnapshot,
+    ) -> str | None:
+        if now > order.expires_at:
+            return "approval_expired"
+        if authority.kill_entries:
+            return "kill_entries"
+        if authority.kill_epoch != order.kill_epoch:
+            return "kill_epoch_changed"
+        if authority.portfolio_version != order.portfolio_version:
+            return "portfolio_version_changed"
+        if int(row["durable_reservation_version"]) != order.reservation_version:
+            return "reservation_version_changed"
+        if row["durable_reservation_state"] != ReservationState.RESERVED.value:
+            return "reservation_not_active"
+        if authority.bracket_version != order.bracket_version:
+            return "bracket_version_changed"
+        if authority.health_version != order.health_version:
+            return "health_version_changed"
+        return None
 
     @staticmethod
     def _validate_binding(order: ApprovedOrder, reservation: RiskReservation) -> None:
