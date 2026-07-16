@@ -1,0 +1,102 @@
+"""Credential-free request descriptions for public Binance USD-M market data."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Mapping, Tuple
+from urllib.parse import urlencode
+
+from auto_trade.infra.endpoints import PublicMarketDataEndpoint
+
+
+_PUBLIC_REST_PATHS = frozenset(
+    {
+        "/fapi/v1/depth",
+        "/fapi/v1/klines",
+        "/fapi/v1/premiumIndex",
+        "/fapi/v1/openInterest",
+        "/fapi/v1/ticker/bookTicker",
+        "/fapi/v1/exchangeInfo",
+        "/futures/data/globalLongShortAccountRatio",
+        "/futures/data/openInterestHist",
+        "/futures/data/takerlongshortRatio",
+    }
+)
+_FORBIDDEN_PARAMETER_KEYS = frozenset(
+    {
+        "api_key",
+        "apikey",
+        "signature",
+        "secret",
+        "timestamp",
+        "recvwindow",
+        "listenkey",
+        "x_mbx_apikey",
+        "authorization",
+    }
+)
+_SYMBOL = re.compile(r"^[A-Z0-9]{5,20}$")
+_STREAM = re.compile(
+    r"^(?:aggTrade|bookTicker|forceOrder|markPrice(?:@1s)?|"
+    r"depth(?:@(?:100ms|250ms|500ms))?|"
+    r"kline_(?:1m|3m|5m|15m|30m|1h|2h|4h|6h|8h|12h|1d))$"
+)
+
+
+@dataclass(frozen=True)
+class PublicRestRequest:
+    method: str
+    url: str
+    headers: Tuple[Tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class PublicWebSocketRequest:
+    url: str
+    stream_name: str
+
+
+@dataclass(frozen=True)
+class PublicMarketDataRequestBuilder:
+    endpoint: PublicMarketDataEndpoint
+
+    @classmethod
+    def binance_usdm(cls) -> "PublicMarketDataRequestBuilder":
+        return cls(PublicMarketDataEndpoint.binance_usdm())
+
+    def rest(
+        self,
+        path: str,
+        parameters: Mapping[str, object],
+    ) -> PublicRestRequest:
+        if path not in _PUBLIC_REST_PATHS:
+            raise ValueError("path is not an allowlisted public market-data path")
+        normalized = {str(key).strip().lower().replace("-", "_") for key in parameters}
+        if normalized & _FORBIDDEN_PARAMETER_KEYS:
+            raise ValueError("credential/signing parameters are forbidden")
+        query = urlencode(sorted((str(key), str(value)) for key, value in parameters.items()))
+        url = f"{self.endpoint.rest_base_url}{path}"
+        if query:
+            url = f"{url}?{query}"
+        return PublicRestRequest(method="GET", url=url)
+
+    def websocket(self, symbol: str, stream: str) -> PublicWebSocketRequest:
+        normalized_symbol = symbol.strip().upper()
+        if not _SYMBOL.fullmatch(normalized_symbol):
+            raise ValueError("invalid public stream symbol")
+        normalized_stream = stream.strip()
+        if not _STREAM.fullmatch(normalized_stream):
+            raise ValueError("stream is not an allowlisted public market-data stream")
+        stream_name = f"{normalized_symbol.lower()}@{normalized_stream}"
+        return PublicWebSocketRequest(
+            url=f"{self.endpoint.websocket_base_url}/ws/{stream_name}",
+            stream_name=stream_name,
+        )
+
+
+__all__ = [
+    "PublicMarketDataRequestBuilder",
+    "PublicRestRequest",
+    "PublicWebSocketRequest",
+]

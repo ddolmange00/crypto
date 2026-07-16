@@ -1,0 +1,205 @@
+# 03_strategy 세부 구현계획
+
+> Goal: `Goal.md`
+> Research: `research.md`
+> 구현 위치: `00_auto_trade/src/auto_trade/strategy/`
+> 입력: `SymbolSnapshot + LevelBook`
+> 출력: `StrategyOpinion[]` (`CANDIDATE|ABSTAIN`)
+
+## 1. 완료 정의
+
+- 33개 전략 inventory가 실제 roster와 일치하고 각 전략에 고유 Blueprint ID가 있다.
+- strategy↔blueprint 전단사 검사가 startup에서 실행되며 unknown은 fail-closed다.
+- detector는 `SignalDetection`만 만들고 주문·수량·최종 entry/SL/TP를 만들지 않는다.
+- confluence는 6개 직교 group별 연속 상한과 상관 감쇠를 사용하며 보편 hard K-of-N이 없다.
+- 필수 evidence 결측·상충·stale이면 명시적 `ABSTAIN`이다.
+- strategy state가 유일한 inclusion ON/OFF 권위다.
+- 숫자 parameter는 시작 시 typed config로 주입되고 detector 내부에서 env를 읽지 않는다.
+- 파일럿 전략 3개가 서로 다른 Blueprint에 연결되어 replay 테스트를 통과한다.
+- 04가 opinion의 Blueprint ID를 사용하고 다른 builder로 우회하지 않는다.
+
+## 2. 생산 파일
+
+```text
+00_auto_trade/src/auto_trade/strategy/
+  __init__.py
+  models.py              # Side, EvidenceGroup, Detection, Opinion
+  spec.py                # StrategySpec, parameter schema
+  registry.py            # inclusion SSOT, blueprint bijection audit
+  detector.py            # Protocol, context, result validation
+  confluence.py          # group cap, effective breadth, grade summary
+  evaluator.py           # all active strategies -> opinions
+  families/
+    trend_pullback.py
+    breakout_retest.py
+    sweep_reversal.py
+    ...                  # 순차 하베스트
+```
+
+Blueprint의 구현은 `auto_trade.scenario.blueprints`가 소유한다. 03에는 ID와 입력 hint만 둔다.
+
+## 3. 구현 슬라이스
+
+### S1. 모델과 금지 필드
+
+1. RED: NaN strength/reliability, 잘못된 시간, 빈 ID, 만료<관측, detection strategy 불일치 거부.
+2. RED: `entry_price`, `stop_loss`, `take_profit`, `qty`, `leverage`, `order_type`를 Opinion schema가 허용하지 않음을 확인.
+3. GREEN: frozen dataclass/enum과 immutable tuple/mapping.
+4. `ABSTAIN`은 disqualifier 또는 명시 reason을 반드시 가진다.
+5. `CANDIDATE`는 blueprint ID, side, 최소 한 detection을 반드시 가진다.
+
+### S2. StrategySpec과 registry
+
+1. `StrategySpec(strategy_id, detector_ids, blueprint_id, required_evidence, state, params)`.
+2. strategy ID, detector ID, blueprint ID uniqueness.
+3. ACTIVE strategy 전부에 Blueprint가 있고 Blueprint도 정확히 한 owner를 갖는 전단사.
+4. unknown lookup, 빈 detector set, 미등록 detector, 중복 Blueprint는 startup error.
+5. registry snapshot에 revision/config fingerprint를 둔다.
+
+### S3. inclusion/env 정리
+
+1. env 허용: strategy state를 표현하는 단일 roster 입력 방식.
+2. env 허용: detector 숫자 threshold/window/tolerance.
+3. env 금지: pipeline mode, old/new builder, bypass, fallback, direct order, alternate scenario.
+4. env 파싱은 00 startup에서 한 번만 수행하고 typed config를 주입한다.
+5. invalid value는 조용한 default가 아니라 startup validation error.
+
+### S4. detector protocol
+
+```python
+class Detector(Protocol):
+    detector_id: str
+    strategy_id: str
+    evidence_group: EvidenceGroup
+    def evaluate(self, context: DetectionContext) -> SignalDetection | None: ...
+```
+
+- context는 snapshot, level book, strategy config, evaluation time만 가진다.
+- network, global env, broker, risk, execution, manager 접근 금지.
+- 반환 None은 정상 무발화, 예외는 detector failure로 별도 기록한다.
+- broad exception을 evaluator에서 삼키지 않고 strategy abstain + telemetry로 변환한다.
+
+### S5. confluence와 abstention
+
+1. detection을 evidence group별로 나눈다.
+2. 동일 group은 reliability-adjusted max와 disagreement penalty로 하나의 score를 만든다.
+3. effective breadth는 nonzero group 수와 group correlation prior로 연속 계산한다.
+4. 전략별 required evidence를 만족하지 않으면 `ABSTAIN`.
+5. long/short 동시 강발화, stale frame, incompatible regime/overlay도 `ABSTAIN`.
+6. 단일 detection이라는 이유만으로 거부하지 않는다.
+7. grade bucket은 configurable display boundary이며 size 권한이 없다.
+
+### S6. 파일럿 전략 3개
+
+1. `A_pullback_swing`: trend structure + pullback acceptance, Blueprint `A_PULLBACK_SWING_V1`.
+2. `B_breakout_day`: level pressure + expansion/retest evidence, Blueprint `B_BREAKOUT_DAY_V1`.
+3. `S_sweep_reversal_swing`: sweep + reclaim/invalidation evidence, Blueprint `S_SWEEP_REVERSAL_SWING_V1`.
+
+각 파일럿은 기존 engine 전체를 그대로 복사하지 않고, 01/02 typed facts만 소비하는 순수 detector로 쪼갠다. 최종 가격은 04가 만든다.
+
+### S7. 전체 roster 하베스트
+
+1. [x] 기존 33 StrategySpec과 implemented/live engine class 57개를 자동 inventory한다.
+2. [x] 각 engine을 `pure`, `coordinate-coupled`, `execution-coupled`, `data-missing`, `duplicate`로 분류한다.
+   전수 판정상 as-is pure는 0개이며 모두 semantic rewrite 대상이다.
+3. [x] 33 strategy/57 engine explicit disposition manifest를 코드로 만들고 신규·누락·중복·다중 owner를
+   startup/test에서 fail-closed한다. `R_research` catchall은 parity로 인정하지 않는다.
+4. [x] detector별 required field/type/source/max-age/gap policy와 supported side를 typed contract로 확장한다.
+5. [x] strategy-owned micro-anchor의 ID/kind/band/provenance/as-of/frame/owner 계약과 `one_of` alternative /
+   `all_of` mandatory anchor 계약을 04와 공동 구현한다.
+6. [ ] coordinate-coupled engine은 predicate/evidence만 재작성하고 모든 entry/SL/TP/own-level을 04로 분리한다.
+7. [ ] state/event/network 결합은 01의 immutable causal fact로 옮기고 detector 내부 fetch/mutable singleton을
+   제거한다.
+8. [ ] duplicate detector는 공통 primitive로 합치되 strategy-owned detector ID와 correlation group을 유지한다.
+9. [ ] strategy별 detector+Blueprint+replay fixture가 준비된 원자 단위로만 ACTIVE registry에 추가한다.
+10. [ ] catchall `R_research`는 삭제하고 남는 research engine은 명시 owner 전략으로 승격하거나 기각한다.
+11. [x] 첫 원자 이관 `L1_fvg_reclaim_day`: causal closed-bar FVG detector, typed micro-anchor, exact
+    `L1_FVG_RECLAIM_DAY_V1`, long/short geometry 및 replay 반례를 구현하고 `FVGSignal=REWRITTEN`으로 기록한다.
+12. [x] `L3_trendline_bounce_day`: trigger-excluded constrained log fit, right-confirmed pivots, dynamic
+    `TrendlineGeometry`, bounded touch/deep-penetration reject, long/short bounce evidence와 exact
+    projected-retest Blueprint, full-config anchor fingerprint, fit-horizon/bounce timestamp provenance와
+    envelope/pivot golden-vector tests를 구현하고
+    `TrendlineBounce=REWRITTEN`으로 기록한다.
+13. [x] `L2_naked_poc_magnet_scalp`: 02 UTC-daily `NakedPocFact`가 완성된 뒤 nearest eligible untouched
+    POC + M15 closed reversal만 pure evidence로 산출한다. exact POC band/profile identity, reversal body,
+    reversal extreme을 typed micro-anchor로 전달하고
+    rolling 36/12 surrogate, env toggle, detector SL/TP를 금지한다. NPOC fact의 다일 수명과 M15 setup의
+    15분 TTL을 분리하며, 만료 setup 재사용 없이 새 폐쇄 반전봉에서만 재탐지한다.
+14. [x] `L4_scalp3m_mr_scalp`: 15m fallback과 detector-owned ATR/RR 좌표를 폐기하고 native closed M3만
+    요구한다. trigger-excluded BB envelope, RSI extreme, bounded rejection wick, prior ATR shock cap을 pure
+    evidence로 만들고 `BOLLINGER_ENVELOPE/REJECTION_BODY/PRIOR_STOP` anchor를 exact S7 Blueprint에 넘긴다.
+    RANGE + no-risk-overlay, 6분 TTL, long/short mirror, trigger-envelope 독립, directional band-walk veto,
+    full-config identity, exact 05 watcher registry와 source 이후 leg2 reclaim, cost-edge pending을 테스트한다.
+15. [x] `BM1_momentum_burst_scalp`: legacy forming-bar/env resolver/confluence/ATR-RR 좌표를 폐기한다.
+    closed H1 trend + closed M15 strict momentum을 `TREND_MOMENTUM`, trigger-excluded median RVOL `[2,5]`를
+    `VOLUME_FLOW`로 분리하고, controlled expansion shape와 네 causal anchor를 exact S6 Blueprint에 넘긴다.
+    모든 overlay abstain, 30분 non-sliding TTL, long/short mirror, config/price identity, climax/counter-wick/
+    low-flow 반례, exact 05 new-bar reclaim을 구현했으며 독립 검수와 보완 후 완료한다.
+
+### S8. 04 handoff
+
+1. opinion의 `blueprint_id`를 04 registry에서 exact lookup한다.
+2. 다른 allowed builder fallback은 없다.
+3. 04가 geometry를 못 만들면 `ScenarioRejection`, 다른 시나리오로 우회하지 않는다.
+4. 완성 Scenario 뒤 EdgeEstimate/Arbiter가 실행되며 03 grade는 size 입력으로 직접 사용하지 않는다.
+
+## 4. 기존 파일별 수정·삭제 계획
+
+| 기존 파일 | 조치 | 선행 조건 |
+|---|---|---|
+| `trade/strategy/strategies.py` | roster inventory 추출 후 V3 registry로 교체 | S2/S7 parity |
+| `trade/strategy/families/*/roster.py` | StrategySpec 데이터로 흡수, 중복 SSOT 삭제 | 33개 parity test |
+| `trade/strategy/engines/base.py` | V3 Detector Protocol로 대체 | S4 |
+| `trade/strategy/engines/*` | 파일별 분류 후 pure logic 이식, 좌표·env·order 제거 | S6/S7 replay |
+| `trade/strategy/scenario/strategy_builder_map.py` | 삭제하고 blueprint 전단사 registry로 교체 | 04 blueprint 구현 |
+| `trade/strategy/entry_system/scenario_generator.py` | 삭제. 좌표 복사 금지 | 04 geometry wiring |
+| `trade/strategy/entry_system/*` | 소비부 0 확인 후 삭제 | `bot_app/scan_helpers.py` 전환 |
+| `trade/strategy/scenario/pipeline.py` | materialize/fire/execute 분해 후 삭제 | 04/05/07 완료 |
+| `trade/infra/ops/crypto_entry_plugins.py` | inclusion 권한 제거 후 삭제 | S3 registry wiring |
+| `bot_app/scan.py`, `scan_helpers.py` | V3 evaluator 호출로 치환 | 00 assembly |
+| engine별 `*_ENABLED` | strategy state 또는 숫자 config로 정규화 | env inventory test |
+
+기존 파일은 V3 소비가 실제로 연결되고 legacy 참조가 0이 된 뒤 삭제한다. env OFF로 구 시스템으로 돌아가는 dual path는 만들지 않는다.
+
+## 5. 테스트 매트릭스
+
+- strategy↔blueprint bijection property와 unknown hard failure.
+- Opinion/Detection finite/time/identity invariants와 forbidden execution fields.
+- 동일 group 5개 탐지가 5배 점수가 되지 않고, 서로 다른 group은 breadth를 늘림.
+- 하나의 검증된 핵심 detector가 spec을 만족하면 candidate 가능.
+- 필수 group 결측, long/short conflict, stale detection은 abstain.
+- detector 순서를 섞어도 opinion 동일.
+- disabled strategy output 없음, 다른 strategy output byte-identical.
+- detector가 `trade/execute`, broker, risk, manage를 import하지 않음.
+- 04 exact Blueprint lookup만 허용.
+
+## 6. 검증 명령
+
+```bash
+PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/strategy
+PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/observe tests/auto_trade/levels tests/auto_trade/strategy
+python3 -m compileall -q 00_auto_trade/src/auto_trade
+rg -n "broker|executor|submit|stop_loss|take_profit|entry_price|os.getenv" 00_auto_trade/src/auto_trade/strategy
+```
+
+## 7. 진행 체크리스트
+
+- [x] Goal/레거시/소비부 감사
+- [x] hard K-of-N 및 grade-size 모순 수정
+- [x] external research와 채택/기각 분리
+- [x] 기존 파일 처분표
+- [x] S1 모델 RED/GREEN
+- [x] S2 registry/bijection
+- [ ] S3 inclusion config
+- [x] S4 detector protocol
+- [x] S5 confluence/abstention
+- [x] S6 파일럿 3개 (6개 실제 closed-bar detector, long/short mirror, stale/regime/health fail-close,
+  wrong-level/chase/volume/reclaim/parameter 반례 fixture와 exact detector registry 구현)
+- [~] S7 33개 roster 하베스트 (33 strategy/57 engine 전수 inventory·분류, explicit disposition manifest,
+  typed field/candle requirement, parameter-bound lookback, causal micro-anchor와 alternative anchor 기반 계약,
+  L1 FVG, L3 trendline, L2 naked POC, L4 native 3m MR, BM1 controlled momentum impulse 완료;
+  remaining 25 strategy disposition과 detector/Blueprint rewrite 미완료)
+- [~] S8 04 exact handoff (StrategyEvaluator→typed StrategyOpinion, 3개 blueprint registry,
+  세 Blueprint의 exact opinion `Level.id` 소비, unknown/ambiguous fail-close, breakout 방향별 실제 돌파
+  검증과 미돌파 long/short typed reject 구현; production scan composition 잔여)
+- [ ] legacy 참조 0 및 삭제

@@ -1,0 +1,257 @@
+"""Immutable scenario geometry and thesis-plan contracts."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from datetime import datetime
+from enum import Enum
+from types import MappingProxyType
+from typing import Mapping, Optional, Tuple
+
+from auto_trade.strategy.models import Side
+
+
+def _text(value: str, name: str) -> str:
+    normalized = value.strip()
+    if not normalized:
+        raise ValueError(f"{name} must be non-empty")
+    return normalized
+
+
+def _aware(value: datetime, name: str) -> None:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{name} must be timezone-aware")
+
+
+def _finite(value: float, name: str) -> None:
+    if not math.isfinite(value):
+        raise ValueError(f"{name} must be finite")
+
+
+@dataclass(frozen=True)
+class PriceBand:
+    low: float
+    high: float
+    reference: float
+
+    def __post_init__(self) -> None:
+        for name in ("low", "high", "reference"):
+            _finite(getattr(self, name), name)
+        if self.low <= 0 or not self.low <= self.reference <= self.high:
+            raise ValueError("price band must satisfy 0 < low <= reference <= high")
+
+
+class LegRole(str, Enum):
+    LEG1 = "leg1"
+    LEG2 = "leg2"
+    ADD = "add"
+
+
+@dataclass(frozen=True)
+class TriggerSpec:
+    event: str
+    confirmation: str
+    max_wait_seconds: int
+    timeframe: str = "1h"
+    not_before: Optional[datetime] = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "event", _text(self.event, "trigger event"))
+        object.__setattr__(
+            self, "confirmation", _text(self.confirmation, "trigger confirmation")
+        )
+        object.__setattr__(self, "timeframe", _text(self.timeframe, "trigger timeframe"))
+        if self.max_wait_seconds <= 0:
+            raise ValueError("max_wait_seconds must be positive")
+        if self.not_before is not None:
+            _aware(self.not_before, "trigger not_before")
+
+
+@dataclass(frozen=True)
+class LegSpec:
+    leg_id: str
+    role: LegRole
+    anchor_id: str
+    band: PriceBand
+    trigger: TriggerSpec
+    allocation_frac: float
+    on_fail: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "leg_id", _text(self.leg_id, "leg_id"))
+        object.__setattr__(self, "anchor_id", _text(self.anchor_id, "anchor_id"))
+        object.__setattr__(self, "on_fail", _text(self.on_fail, "on_fail"))
+        if not math.isfinite(self.allocation_frac) or not 0 < self.allocation_frac <= 1:
+            raise ValueError("allocation_frac must be in (0, 1]")
+
+
+@dataclass(frozen=True)
+class InvalidationSpec:
+    anchor_id: str
+    boundary: float
+    observation_rule: str
+    noise_buffer: float
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "anchor_id", _text(self.anchor_id, "anchor_id"))
+        object.__setattr__(
+            self,
+            "observation_rule",
+            _text(self.observation_rule, "observation_rule"),
+        )
+        _finite(self.boundary, "invalidation boundary")
+        _finite(self.noise_buffer, "noise_buffer")
+        if self.boundary <= 0 or self.noise_buffer < 0:
+            raise ValueError("invalidation boundary must be positive and buffer non-negative")
+
+
+@dataclass(frozen=True)
+class TargetSpec:
+    target_id: str
+    anchor_id: str
+    band: PriceBand
+    exit_frac: float
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "target_id", _text(self.target_id, "target_id"))
+        object.__setattr__(self, "anchor_id", _text(self.anchor_id, "anchor_id"))
+        if not math.isfinite(self.exit_frac) or not 0 < self.exit_frac <= 1:
+            raise ValueError("exit_frac must be in (0, 1]")
+
+
+@dataclass(frozen=True)
+class PayoffPlan:
+    targets: Tuple[TargetSpec, ...]
+    runner_policy: str
+    max_holding_seconds: int
+
+    def __post_init__(self) -> None:
+        targets = tuple(self.targets)
+        if not targets:
+            raise ValueError("payoff plan requires a target")
+        ids = [target.target_id for target in targets]
+        if len(set(ids)) != len(ids):
+            raise ValueError("duplicate target_id")
+        if sum(target.exit_frac for target in targets) > 1.0 + 1e-12:
+            raise ValueError("target exit fractions exceed 1")
+        object.__setattr__(self, "targets", targets)
+        object.__setattr__(self, "runner_policy", _text(self.runner_policy, "runner_policy"))
+        if self.max_holding_seconds <= 0:
+            raise ValueError("max_holding_seconds must be positive")
+
+
+@dataclass(frozen=True)
+class AllocationPlan:
+    leg_fractions: Mapping[LegRole, float]
+    add_reserve_frac: float
+    reason: str
+
+    def __post_init__(self) -> None:
+        fractions = dict(self.leg_fractions)
+        if not fractions:
+            raise ValueError("allocation requires leg fractions")
+        for role, value in fractions.items():
+            if not isinstance(role, LegRole):
+                raise ValueError("allocation keys must be LegRole")
+            if not math.isfinite(value) or not 0 < value <= 1:
+                raise ValueError("leg allocation fraction must be in (0, 1]")
+        if not math.isfinite(self.add_reserve_frac) or self.add_reserve_frac < 0:
+            raise ValueError("add_reserve_frac must be finite and non-negative")
+        if sum(fractions.values()) + self.add_reserve_frac > 1.0 + 1e-12:
+            raise ValueError("allocation fractions exceed one trade budget")
+        object.__setattr__(self, "leg_fractions", MappingProxyType(fractions))
+        object.__setattr__(self, "reason", _text(self.reason, "allocation reason"))
+
+
+@dataclass(frozen=True)
+class ThesisPlan:
+    thesis_id: str
+    claim: str
+    evidence_refs: Tuple[str, ...]
+    disqualifiers: Tuple[str, ...]
+    eligibility_conditions: Tuple[str, ...]
+    geometry_refs: Tuple[str, ...]
+    expected_path: str
+    invalidation_ref: str
+
+    def __post_init__(self) -> None:
+        for name in ("thesis_id", "claim", "expected_path", "invalidation_ref"):
+            object.__setattr__(self, name, _text(getattr(self, name), name))
+        for name in (
+            "evidence_refs",
+            "disqualifiers",
+            "eligibility_conditions",
+            "geometry_refs",
+        ):
+            values = tuple(_text(value, name) for value in getattr(self, name))
+            if not values:
+                raise ValueError(f"{name} must be non-empty")
+            object.__setattr__(self, name, values)
+
+
+@dataclass(frozen=True)
+class ScenarioCandidate:
+    scenario_id: str
+    input_digest: str
+    strategy_id: str
+    blueprint_id: str
+    blueprint_version: int
+    opinion_id: str
+    frame_id: str
+    symbol: str
+    side: Side
+    style: str
+    created_at: datetime
+    expires_at: datetime
+    legs: Tuple[LegSpec, ...]
+    invalidation: InvalidationSpec
+    payoff: PayoffPlan
+    allocation: AllocationPlan
+    thesis_plan: ThesisPlan
+
+    def __post_init__(self) -> None:
+        for name in (
+            "scenario_id",
+            "input_digest",
+            "strategy_id",
+            "blueprint_id",
+            "opinion_id",
+            "frame_id",
+            "style",
+        ):
+            object.__setattr__(self, name, _text(getattr(self, name), name))
+        object.__setattr__(self, "symbol", _text(self.symbol, "symbol").upper())
+        if self.blueprint_version <= 0:
+            raise ValueError("blueprint_version must be positive")
+        _aware(self.created_at, "created_at")
+        _aware(self.expires_at, "expires_at")
+        if self.expires_at <= self.created_at:
+            raise ValueError("expires_at must be after created_at")
+        legs = tuple(self.legs)
+        if not legs:
+            raise ValueError("scenario requires at least one leg")
+        leg_ids = [leg.leg_id for leg in legs]
+        leg_roles = [leg.role for leg in legs]
+        if len(set(leg_ids)) != len(leg_ids) or len(set(leg_roles)) != len(leg_roles):
+            raise ValueError("duplicate leg id or role")
+        if set(self.allocation.leg_fractions) != set(leg_roles):
+            raise ValueError("allocation roles must match scenario legs")
+        for leg in legs:
+            if abs(self.allocation.leg_fractions[leg.role] - leg.allocation_frac) > 1e-12:
+                raise ValueError("leg and allocation fractions differ")
+        object.__setattr__(self, "legs", legs)
+
+
+__all__ = [
+    "AllocationPlan",
+    "InvalidationSpec",
+    "LegRole",
+    "LegSpec",
+    "PayoffPlan",
+    "PriceBand",
+    "ScenarioCandidate",
+    "TargetSpec",
+    "ThesisPlan",
+    "TriggerSpec",
+]

@@ -1,0 +1,169 @@
+# 04_scenario 세부 구현계획
+
+> Goal: `Goal.md`
+> Research: `research.md`
+> 구현 위치: `00_auto_trade/src/auto_trade/scenario/`
+> 입력: `StrategyOpinion + LevelBook + SymbolSnapshot`
+> 출력: `ScenarioCandidate|ScenarioRejection`, 이후 `ArbitrationDecision`
+
+## 1. 완료 정의
+
+- StrategySpec↔ScenarioBlueprint의 ID·version 전단사가 production code로 존재한다.
+- unknown strategy/blueprint/archetype/anchor는 fail-closed다.
+- PriceBand/Leg/Invalidation/Payoff/Allocation/ThesisPlan이 불변 typed schema다.
+- 파일럿 3전략이 각각 고유 Blueprint로 long/short geometry를 만든다.
+- worst-fill blended entry 기준 SL/TP/payoff가 검증된다.
+- Scenario에 qty/notional/leverage/risk approval/order/fill runtime이 없다.
+- `ExecutionFeasibility`와 `EdgeEstimate`가 비용·impact·capacity·provenance를 가진다.
+- Arbiter가 네 결정과 portfolio conflict를 deterministic하게 처리한다.
+- stale/degraded/transition/shock 정책이 명시적 DEFER/FLAT으로 닫힌다.
+- same input digest replay가 byte-identical이다.
+
+## 2. 생산 파일
+
+```text
+00_auto_trade/src/auto_trade/scenario/
+  __init__.py
+  models.py             # geometry, candidate, rejection, ThesisPlan
+  blueprint.py          # protocol/base contract
+  registry.py           # strategy↔blueprint exact lookup
+  geometry.py           # side-specific invariants, blended entry
+  materialize.py        # single entry point
+  blueprints/
+    pullback_swing.py
+    breakout_day.py
+    sweep_reversal.py
+  feasibility.py        # typed pre-trade execution estimate
+  edge.py                # net-cost LCB contract
+  arbiter.py             # competing opportunity selection
+  lifecycle.py          # immutable document revisions only
+  thesis.py             # Scenario -> ThesisPlan
+```
+
+## 3. 구현 슬라이스
+
+### C1. Geometry schema
+
+1. RED: invalid/nonfinite band, fraction, timestamps, duplicate leg role/ID.
+2. RED: Scenario schema에 qty/notional/leverage/order/fill fields 부재.
+3. GREEN: frozen dataclass/enum + immutable collections.
+4. long: `SL < leg2.low <= leg2.high <= leg1.low <= leg1.high < TP1`.
+5. short: 별도 validator로 반대 구조를 명시하며 단순 sign multiply 금지.
+6. leg2=0 전략은 빈 가짜 leg가 아니라 명시적 single-leg AllocationPlan.
+
+### C2. Blueprint registry
+
+1. `ScenarioBlueprint(blueprint_id, version, owner_strategy_id, supported_sides, AnchorContract)`.
+   `all_of` mandatory kind 전체와 `one_of` alternative kind 중 하나 이상을 구분한다.
+2. 03 registry의 blueprint set과 양방향 parity.
+3. unknown/disabled/version mismatch hard reject.
+4. fallback family, MR default, strategy 없는 scenario 금지.
+
+### C3. Materialization
+
+1. exact Blueprint lookup.
+2. Opinion frame ID와 LevelBook frame/watermark 일치.
+3. Opinion anchor hint를 LevelBook ID로 resolve.
+4. LevelBook kind와 strategy-owned typed micro-anchor kind를 합쳐 anchor contract를 검사한다. 필수 anchor
+   부재·quality degraded·state unsupported면 typed rejection/defer한다.
+5. Blueprint가 legs/invalidation/payoff/allocation/thesis plan을 조립.
+6. canonical serialization digest로 deterministic scenario ID.
+
+### C4. 파일럿 Blueprint
+
+- `A_PULLBACK_SWING_V1`: 얕은/깊은 confirmed support와 구조 이탈 invalidation.
+- `B_BREAKOUT_DAY_V1`: break level close 확인 + retest band. chase는 비용후 edge cell이 별도 승인한 경우에만 별도 Blueprint version으로 다룬다.
+- `S_SWEEP_REVERSAL_SWING_V1`: sweep extreme + reclaim, extreme 재이탈 invalidation.
+- `L1_FVG_RECLAIM_DAY_V1`: causal 3봉 FVG micro-anchor exact band + midpoint reclaim, far-edge 구조 무효화,
+  entry band와 완전히 분리된 다음 LevelBook target.
+
+각 Blueprint는 long/short 별도 policy table과 별도 AcceptanceSpec cell을 갖는다.
+
+### C5. ThesisPlan
+
+1. claim/evidence/disqualifier/eligibility/geometry/expected path/invalidation.
+2. 모든 reference가 opinion detection 또는 Level ID로 resolve.
+3. one scenario = one thesis, 여러 strategy 혼합 금지.
+4. 05 fire 시 현재 facts와 결합해 Thesis를 materialize하고 decision ID를 부여.
+
+### C6. Feasibility와 EdgeEstimate
+
+1. 고정 bps가 아니라 spread+size-conditioned impact+fill/adverse-selection 분포.
+2. depth capacity, participation cap, latency/gap-through/cancel risk.
+3. edge key: strategy/scenario/regime/side/liquidity/event/fill-quality.
+4. `net_R_lcb = gross_R_lcb - cost_R_tail - funding_R`.
+5. `n_eff`, calibration timestamp/version, source provenance 필수.
+6. stale/NaN/LCB<=0/capacity<=0은 selectable=false.
+
+### C7. OpportunityArbiter
+
+1. stable candidate ordering과 tie-break.
+2. same symbol opposite side atomic conflict.
+3. same thesis/anchor duplicate collapse.
+4. correlation cluster marginal heat와 shared capacity reservation.
+5. `SELECT_ONE|SELECT_SET|DEFER|FLAT` reason/provenance.
+6. grade는 tie-break·size authority가 아니다.
+
+### C8. Lifecycle/replay
+
+1. document state만 `CANDIDATE|ACTIVE|DEFERRED|INVALIDATED|EXPIRED|SUPERSEDED|REJECTED`.
+2. stale revision update 거부.
+3. same digest no-op.
+4. 새 valid revision이 old ACTIVE를 supersede하는 원자적 전이.
+5. 빈 scan이 ACTIVE를 삭제하지 않음.
+6. fire/fill/manage state는 05/07/08 테스트로 이동.
+
+## 4. 기존 파일 수정·삭제 계획
+
+| 기존 파일 | 조치 | 선행 조건 |
+|---|---|---|
+| `trade/strategy/scenario/types.py` | V3 models로 교체 | C1 serialization parity |
+| `strategy_builder_map.py` | exact Blueprint registry로 교체 후 삭제 | C2 |
+| `zone_scenario.py`, `policy.py` | Blueprint별 geometry로 분해 | C3/C4 |
+| `entry_band.py`, `invalidation.py`, confirm primitive | 검증된 수식만 typed V3로 이식 | C1/C3 |
+| `queue.py`, `fire.py` | 05로 이관 | 05 runtime 완료 |
+| `pipeline.py` | 04 materialize, 05 fire, 07 submit으로 분해 후 삭제 | downstream wiring |
+| `lifecycle_ensure.py` | 04 document/05 runtime lifecycle로 분리 | C8/05 |
+| `trade/entry/thesis_builder.py` | V3 ThesisPlan/Thesis로 교체 | C5/05 |
+| legacy scenario tests | V3 exact blueprint·geometry·replay tests로 교체 | 호출부 cutover |
+| `tests/test_auto_trade_scenario_families.py` | 가격 포함 Opinion/generic family 전제를 제거 | C2/C4 |
+
+env OFF로 legacy builder로 돌아가는 경로는 만들지 않는다. 삭제는 caller 0과 state migration 검증 뒤 수행한다.
+
+## 5. 테스트 명령
+
+```bash
+PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/scenario
+PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/observe tests/auto_trade/levels tests/auto_trade/strategy tests/auto_trade/scenario
+python3 -m compileall -q 00_auto_trade/src/auto_trade
+rg -n "qty|notional|leverage|broker|submit|filled_legs|remaining_budget|os.getenv" 00_auto_trade/src/auto_trade/scenario
+```
+
+## 6. 진행 체크리스트
+
+- [x] legacy/Goal/소비부 감사
+- [x] external research 및 채택·기각
+- [x] grade-size·runtime·fallback 모순 수정
+- [x] 기존 파일 처분표
+- [x] C1 schema/geometry RED-GREEN
+- [x] C2 Blueprint registry
+- [x] C3 fail-closed typed materializer (causal micro-anchor와 `all_of`/`one_of` 선행검증 포함)
+- [x] C4 파일럿 3 Blueprint (A pullback, B breakout retest, S range sweep; long/short 계약)
+- [x] C4a 첫 micro-anchor Blueprint L1 FVG reclaim (causal confirmation, exact band, strict target separation)
+- [x] C4b dynamic micro-anchor Blueprint L3 trendline bounce (replayable log geometry, next-index retest,
+  strict target separation, side-specific invalidation)
+- [x] C4c L2 naked POC Blueprint (exact UTC profile identity + untouched POC target band + structural reversal
+  invalidation + optional post-POC structural target; touched/unknown/expired/overlap fail-close; M15 setup
+  expiry 후 stale Scenario 연장 금지와 fresh closed-reversal revision 강제)
+- [x] C4d L4 native 3m S7 Blueprint (closed rejection body leg1 + finite outer-band deep-pocket leg2 +
+  rejection-extreme/ATR-buffer invalidation + frozen mid-band target; fixed-R 좌표/15m fallback 없음;
+  long/short 순서·overlap·6분 TTL fail-close; 05 exact evaluator registry + source 이후 새 M3 leg2 reclaim)
+- [x] C4e BM1 controlled S6 Blueprint (pre-trigger origin + impulse leg + 0.25 prior-ATR buffered stop + full-leg
+  measured move; 25~40% shallow retrace single leg, source 이후 새 closed M15 reclaim, gross 1R floor,
+  TP1 70% + structure runner 30%; close chase/scale-in/fallback/env short lock 없음; 독립 검수·보완 완료)
+- [x] C5 ThesisPlan schema
+- [x] C6 Feasibility/EdgeEstimate contracts (PIT + current execution tail-cost LCB 통합)
+- [x] C7 Arbiter (portfolio/cluster heat + shared liquidity capacity)
+- [ ] C8 lifecycle/replay
+- [ ] 05 handoff
+- [ ] legacy caller 0/state migration/delete

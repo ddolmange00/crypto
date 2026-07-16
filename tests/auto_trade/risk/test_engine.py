@@ -1,0 +1,404 @@
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from auto_trade.entry.idempotency import build_entry_intent
+from auto_trade.risk.engine import evaluate_entry_intent
+from auto_trade.risk.models import (
+    PortfolioRiskSnapshot,
+    PositionRisk,
+    RiskLimits,
+    RiskReservation,
+    ReservationState,
+    VenueBracket,
+)
+from auto_trade.scenario.edge import EdgeEstimate
+from auto_trade.scenario.feasibility import ExecutionFeasibility, FeasibilityQuality
+from auto_trade.strategy.models import Side
+from tests.auto_trade.entry.test_models_idempotency import _evidence, _scenario
+
+
+NOW = datetime(2026, 7, 16, 12, 2, tzinfo=timezone.utc)
+
+
+def _intent():
+    scenario = _scenario()
+    evidence = _evidence()
+    return build_entry_intent(scenario, scenario.legs[0], evidence, decision_id="decision-1")
+
+
+def _edge(**overrides):
+    values = dict(
+        strategy_id="A_pullback_swing",
+        scenario_id="scenario-1",
+        regime="trend",
+        side=Side.LONG,
+        liquidity_state="normal",
+        n_eff=100.0,
+        gross_r_mean=1.2,
+        cost_r=0.1,
+        funding_r=0.0,
+        net_r_mean=1.1,
+        net_r_lcb=1.0,
+        gross_r_lcb=1.2,
+        cost_r_tail=0.2,
+        capacity_notional=100_000.0,
+        calibrated_at=NOW - timedelta(days=1),
+        expires_at=NOW + timedelta(hours=1),
+        model_version="edge-v1",
+        provenance=("locked-walk-forward",),
+    )
+    values.update(overrides)
+    if "gross_r_lcb" not in overrides:
+        values["gross_r_lcb"] = values["net_r_lcb"] + values["cost_r_tail"] + values["funding_r"]
+    return EdgeEstimate(**values)
+
+
+def _feasibility(**overrides):
+    values = dict(
+        scenario_id="scenario-1",
+        as_of=NOW - timedelta(seconds=1),
+        expires_at=NOW + timedelta(seconds=30),
+        liquidity_state="normal",
+        spread_r=0.01,
+        expected_impact_r=0.02,
+        impact_tail_r=0.05,
+        fill_probability=0.8,
+        adverse_selection_r=0.02,
+        participation_cap=0.1,
+        capacity_notional=100_000.0,
+        assumed_notional=100_000.0,
+        latency_budget_ms=500,
+        gap_through_r=0.1,
+        cancel_risk=0.05,
+        quality=FeasibilityQuality.VALID,
+        provenance=("public-depth-replay",),
+    )
+    values.update(overrides)
+    return ExecutionFeasibility(**values)
+
+
+def _portfolio(
+    *,
+    positions=(),
+    reservations=(),
+    kill=False,
+    daily=0.0,
+    drawdown=0.0,
+    as_of=NOW,
+    protection_debt_quantity=0.0,
+    correlation_clusters=None,
+):
+    return PortfolioRiskSnapshot(
+        version=3,
+        as_of=as_of,
+        equity=10_000.0,
+        available_balance=8_000.0,
+        daily_pnl=daily,
+        drawdown_fraction=drawdown,
+        positions=positions,
+        reservations=reservations,
+        kill_entries=kill,
+        kill_epoch=4,
+        allowed_symbols=frozenset({"BTCUSDT"}),
+        bracket_version="brackets-v1",
+        health_version="health-v1",
+        correlation_clusters=correlation_clusters or {"BTCUSDT": "btc-beta"},
+        protection_debt_quantity=protection_debt_quantity,
+    )
+
+
+def _bracket(**overrides):
+    values = dict(
+        symbol="BTCUSDT",
+        version="brackets-v1",
+        max_notional=1_000_000.0,
+        max_leverage=20,
+        maintenance_margin_rate=0.004,
+        maintenance_amount=0.0,
+        margin_mode="isolated",
+        as_of=NOW - timedelta(minutes=1),
+        expires_at=NOW + timedelta(hours=1),
+    )
+    values.update(overrides)
+    return VenueBracket(**values)
+
+
+def test_positive_after_cost_lcb_produces_digest_bound_approval_without_grade():
+    decision = evaluate_entry_intent(
+        _intent(), _edge(), _feasibility(), _portfolio(), _bracket(), RiskLimits(), NOW
+    )
+    assert decision.allowed
+    approval = decision.approval
+    assert approval.intent_payload_digest == _intent().payload_digest
+    assert approval.risk_cash == pytest.approx(90.0)
+    assert approval.notional == pytest.approx(1800.0)
+    assert approval.quantity == pytest.approx(18.0)
+    assert decision.reservation.allocation_frac == pytest.approx(0.9)
+    assert decision.reservation.group_risk_cap_cash == pytest.approx(100.0)
+    assert approval.health_version == "health-v1"
+    assert approval.reservation_version == decision.reservation.version
+    assert approval.edge_digest
+    assert approval.feasibility_digest
+    assert not hasattr(approval, "grade")
+
+
+@pytest.mark.parametrize(
+    ("edge", "feasibility", "portfolio", "reason"),
+    (
+        (_edge(net_r_lcb=0.0), _feasibility(), _portfolio(), "edge_not_selectable"),
+        (_edge(), _feasibility(quality=FeasibilityQuality.DEGRADED), _portfolio(), "execution_not_feasible"),
+        (_edge(), _feasibility(), _portfolio(kill=True), "kill_entries"),
+        (_edge(), _feasibility(), _portfolio(daily=-600.0), "daily_loss_limit"),
+        (_edge(), _feasibility(), _portfolio(drawdown=0.2), "drawdown_limit"),
+    ),
+)
+def test_hard_eligibility_gates_are_independent_of_kelly(edge, feasibility, portfolio, reason):
+    decision = evaluate_entry_intent(
+        _intent(), edge, feasibility, portfolio, _bracket(), RiskLimits(), NOW
+    )
+    assert not decision.allowed
+    assert reason in decision.reasons
+
+
+def test_future_edge_and_execution_evidence_fail_closed_at_risk_boundary() -> None:
+    future_edge = evaluate_entry_intent(
+        _intent(),
+        _edge(calibrated_at=NOW + timedelta(seconds=1)),
+        _feasibility(),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+    future_book = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(as_of=NOW + timedelta(seconds=1)),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+
+    assert not future_edge.allowed
+    assert "edge_not_selectable" in future_edge.reasons
+    assert not future_book.allowed
+    assert "execution_not_feasible" in future_book.reasons
+
+
+def test_current_execution_tail_cost_can_deny_an_old_positive_edge() -> None:
+    feasibility = _feasibility(
+        spread_r=0.20,
+        impact_tail_r=0.50,
+        adverse_selection_r=0.20,
+        gap_through_r=0.40,
+    )
+    decision = evaluate_entry_intent(
+        _intent(), _edge(), feasibility, _portfolio(), _bracket(), RiskLimits(), NOW
+    )
+
+    assert not decision.allowed
+    assert "edge_not_selectable_after_current_cost" in decision.reasons
+
+
+def test_capacity_and_existing_heat_shrink_via_min_combine():
+    capacity_limited = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(capacity_notional=1000.0),
+        _portfolio(),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+    assert capacity_limited.allowed
+    assert capacity_limited.approval.notional == pytest.approx(1000.0)
+    assert "execution_capacity" in capacity_limited.approval.constraint_bindings
+
+    reservation = RiskReservation(
+        reservation_id="existing-reservation",
+        group_id="other-group",
+        intent_id="other-intent",
+        intent_payload_digest="other-digest",
+        portfolio_version=3,
+        version=1,
+        symbol="ETHUSDT",
+        side=Side.LONG,
+        correlation_cluster="eth-beta",
+        risk_cash=550.0,
+        notional=27500.0,
+        initial_margin=2750.0,
+        state=ReservationState.RESERVED,
+        created_at=NOW - timedelta(minutes=1),
+        expires_at=NOW + timedelta(minutes=5),
+    )
+    heat_limited = evaluate_entry_intent(
+        _intent(), _edge(), _feasibility(), _portfolio(
+            reservations=(reservation,),
+            correlation_clusters={"BTCUSDT": "btc-beta", "ETHUSDT": "eth-beta"},
+        ),
+        _bracket(), RiskLimits(), NOW
+    )
+    assert heat_limited.allowed
+    assert heat_limited.approval.risk_cash == pytest.approx(50.0)
+    assert "portfolio_heat" in heat_limited.approval.constraint_bindings
+
+
+def test_exact_same_intent_with_active_reservation_is_denied_as_duplicate():
+    first = evaluate_entry_intent(
+        _intent(), _edge(), _feasibility(), _portfolio(), _bracket(), RiskLimits(), NOW
+    )
+    assert first.allowed
+    second = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(reservations=(first.reservation,)),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+
+    assert not second.allowed
+    assert "intent_already_reserved" in second.reasons
+
+
+def test_distinct_leg_intent_consumes_shared_ladder_budget():
+    first = evaluate_entry_intent(
+        _intent(), _edge(), _feasibility(), _portfolio(), _bracket(), RiskLimits(), NOW
+    )
+    assert first.allowed
+    second_intent = replace(
+        _intent(),
+        intent_id="intent-leg-2",
+        payload_digest="intent-leg-2-digest",
+        leg_id="leg-2",
+    )
+    second = evaluate_entry_intent(
+        second_intent,
+        _edge(),
+        _feasibility(),
+        _portfolio(reservations=(first.reservation,)),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+
+    assert second.allowed
+    assert second.approval.risk_cash == pytest.approx(10.0)
+    assert "group_budget" in second.approval.constraint_bindings
+
+
+def test_open_position_without_stop_makes_heat_unknown_and_denies_new_risk():
+    unknown = PositionRisk(
+        "position-1", "BTCUSDT", Side.LONG, 1.0, 100.0, 105.0, None, 2, "btc-beta"
+    )
+    decision = evaluate_entry_intent(
+        _intent(), _edge(), _feasibility(), _portfolio(positions=(unknown,)),
+        _bracket(), RiskLimits(), NOW
+    )
+    assert not decision.allowed
+    assert "portfolio_heat_unknown_stop" in decision.reasons
+
+
+@pytest.mark.parametrize(
+    ("portfolio", "reason"),
+    (
+        (_portfolio(as_of=NOW - timedelta(seconds=11)), "portfolio_snapshot_stale"),
+        (_portfolio(protection_debt_quantity=0.1), "protection_debt"),
+    ),
+)
+def test_stale_portfolio_or_protection_debt_denies_new_risk(portfolio, reason):
+    decision = evaluate_entry_intent(
+        _intent(), _edge(), _feasibility(), portfolio, _bracket(), RiskLimits(), NOW
+    )
+    assert not decision.allowed
+    assert reason in decision.reasons
+
+
+def test_margin_and_liquidation_cap_apply_after_edge_target():
+    limits = RiskLimits(max_total_margin_fraction=0.01, max_leverage=3)
+    decision = evaluate_entry_intent(
+        _intent(), _edge(), _feasibility(), _portfolio(), _bracket(), limits, NOW
+    )
+    assert decision.allowed
+    assert decision.approval.initial_margin <= 100.0 + 1e-9
+    assert decision.approval.leverage <= 3
+    assert "margin_capacity" in decision.approval.constraint_bindings
+
+
+def test_venue_maintenance_amount_is_used_in_isolated_stop_buffer_model():
+    limits = RiskLimits(max_total_margin_fraction=0.01, max_leverage=10)
+    without_amount = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(),
+        _bracket(maintenance_margin_rate=0.10, maintenance_amount=0.0),
+        limits,
+        NOW,
+    )
+    with_amount = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(),
+        _bracket(maintenance_margin_rate=0.10, maintenance_amount=100.0),
+        limits,
+        NOW,
+    )
+
+    assert without_amount.allowed and with_amount.allowed
+    assert without_amount.approval.notional == pytest.approx(600.0)
+    assert with_amount.approval.notional == pytest.approx(1000.0)
+    assert without_amount.approval.leverage == 6
+    assert with_amount.approval.leverage == 10
+
+
+def test_cluster_heat_min_combines_existing_position_and_new_risk() -> None:
+    existing = PositionRisk(
+        "position-1",
+        "BTCUSDT",
+        Side.LONG,
+        100.0,
+        100.0,
+        100.0,
+        98.0,
+        10,
+        "btc-beta",
+    )
+    limits = RiskLimits(
+        max_trade_risk_fraction=0.03,
+        max_portfolio_heat_fraction=0.06,
+        max_cluster_heat_fraction=0.04,
+        edge_risk_slope=0.03,
+    )
+    decision = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(positions=(existing,)),
+        _bracket(),
+        limits,
+        NOW,
+    )
+
+    assert decision.allowed
+    assert decision.approval.risk_cash == pytest.approx(200.0)
+    assert "cluster_heat" in decision.approval.constraint_bindings
+
+
+def test_unknown_candidate_correlation_cluster_fails_closed() -> None:
+    decision = evaluate_entry_intent(
+        _intent(),
+        _edge(),
+        _feasibility(),
+        _portfolio(correlation_clusters={"ETHUSDT": "eth-beta"}),
+        _bracket(),
+        RiskLimits(),
+        NOW,
+    )
+    assert not decision.allowed
+    assert "correlation_cluster_unknown" in decision.reasons

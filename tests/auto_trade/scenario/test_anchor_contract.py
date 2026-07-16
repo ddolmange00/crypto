@@ -1,0 +1,276 @@
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+
+from auto_trade.levels.models import LevelRole
+from auto_trade.scenario.blueprint import (
+    AnchorContract,
+    BlueprintCannotMaterialize,
+    ScenarioBlueprint,
+)
+from auto_trade.scenario.blueprints._opinion_anchor import require_micro_anchor
+from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
+from auto_trade.scenario.registry import BlueprintRegistry
+from auto_trade.strategy.confluence import combine_detections
+from auto_trade.strategy.models import (
+    AnchorBand,
+    AnchorKind,
+    EvidenceGroup,
+    MicroAnchor,
+    Side,
+    SignalDetection,
+    TrendlineGeometry,
+)
+from auto_trade.observe.models import Timeframe
+from auto_trade.strategy.spec import StrategySpec, StrategyState
+from tests.auto_trade.scenario.test_materializer import NOW, _book, _snapshot
+
+
+def _anchor(**overrides) -> MicroAnchor:
+    values = {
+        "anchor_id": "fvg-frame-1-7",
+        "kind": AnchorKind.FVG,
+        "symbol": "BTCUSDT",
+        "role": LevelRole.SUPPORT,
+        "band": AnchorBand(99.0, 100.0, 101.0),
+        "owner_strategy_id": "L1_fvg_reclaim_day",
+        "frame_id": "frame-1",
+        "source": "closed_candle_fvg",
+        "observed_at": NOW - timedelta(minutes=45),
+        "confirmed_at": NOW - timedelta(minutes=15),
+        "expires_at": NOW + timedelta(hours=2),
+    }
+    values.update(overrides)
+    return MicroAnchor(**values)
+
+
+def _spec() -> StrategySpec:
+    return StrategySpec(
+        strategy_id="L1_fvg_reclaim_day",
+        label="FVG reclaim",
+        family="level",
+        style="day",
+        detector_ids=("fvg_structure",),
+        blueprint_id="L1_FVG_RECLAIM_DAY_V1",
+        required_evidence=frozenset({EvidenceGroup.STRUCTURE}),
+        state=StrategyState.ACTIVE,
+    )
+
+
+def _two_detector_spec() -> StrategySpec:
+    return replace(
+        _spec(),
+        detector_ids=("fvg_structure", "fvg_flow"),
+        required_evidence=frozenset({EvidenceGroup.STRUCTURE}),
+    )
+
+
+def _detection(anchor: MicroAnchor) -> SignalDetection:
+    return SignalDetection(
+        detector_id="fvg_structure",
+        strategy_id="L1_fvg_reclaim_day",
+        symbol="BTCUSDT",
+        side=Side.LONG,
+        evidence_group=EvidenceGroup.STRUCTURE,
+        strength=0.8,
+        reliability=0.8,
+        observed_at=NOW,
+        expires_at=NOW + timedelta(minutes=5),
+        frame_id="frame-1",
+        facts={"event": "fvg_reclaim"},
+        reason="closed candle reclaimed the FVG band",
+        micro_anchors=(anchor,),
+        invalidation_hint="close through the FVG band",
+    )
+
+
+def _opinion(anchor: MicroAnchor):
+    return combine_detections(
+        _spec(),
+        (_detection(anchor),),
+        side=Side.LONG,
+        symbol="BTCUSDT",
+        frame_id="frame-1",
+        evaluated_at=NOW,
+        situation_hint="fvg_reclaim",
+    )
+
+
+def test_micro_anchor_validates_geometry_provenance_and_causal_times() -> None:
+    with pytest.raises(ValueError, match="band"):
+        AnchorBand(101.0, 100.0, 99.0)
+    with pytest.raises(ValueError, match="confirmed_at"):
+        _anchor(confirmed_at=NOW - timedelta(hours=1))
+    with pytest.raises(ValueError, match="expires_at"):
+        _anchor(expires_at=NOW - timedelta(minutes=30))
+
+
+def test_confluence_propagates_micro_anchor_and_binds_it_to_opinion_identity() -> None:
+    first_anchor = _anchor()
+    second_anchor = replace(first_anchor, band=AnchorBand(98.0, 99.0, 100.0))
+
+    first = _opinion(first_anchor)
+    second = _opinion(second_anchor)
+
+    assert first.micro_anchors == (first_anchor,)
+    assert first.opinion_id != second.opinion_id
+    assert require_micro_anchor(first, AnchorKind.FVG) == first_anchor
+    with pytest.raises(BlueprintCannotMaterialize, match="opinion_micro_anchor_missing"):
+        require_micro_anchor(first, AnchorKind.PATTERN_NECKLINE)
+
+
+def test_identical_micro_anchor_from_multiple_detectors_is_deduplicated() -> None:
+    anchor = _anchor()
+    second = replace(
+        _detection(anchor),
+        detector_id="fvg_flow",
+        evidence_group=EvidenceGroup.VOLUME_FLOW,
+    )
+
+    opinion = combine_detections(
+        _two_detector_spec(),
+        (_detection(anchor), second),
+        side=Side.LONG,
+        symbol="BTCUSDT",
+        frame_id="frame-1",
+        evaluated_at=NOW,
+        situation_hint="fvg_reclaim",
+    )
+
+    assert opinion.micro_anchors == (anchor,)
+
+
+def test_expired_micro_anchor_forces_explicit_abstention() -> None:
+    anchor = _anchor(expires_at=NOW - timedelta(minutes=1))
+
+    opinion = _opinion(anchor)
+
+    assert "stale_micro_anchor" in opinion.disqualifiers
+
+
+def test_anchor_contract_distinguishes_mandatory_and_alternative_kinds() -> None:
+    contract = AnchorContract(
+        all_of=frozenset({"swing"}),
+        one_of=frozenset({AnchorKind.FVG.value, AnchorKind.PATTERN_NECKLINE.value}),
+    )
+
+    assert contract.is_satisfied_by(frozenset({"swing", AnchorKind.FVG.value}))
+    assert not contract.is_satisfied_by(frozenset({"swing"}))
+    assert not contract.is_satisfied_by(frozenset({AnchorKind.FVG.value}))
+    with pytest.raises(ValueError, match="anchor contract"):
+        AnchorContract(all_of=frozenset(), one_of=frozenset())
+
+
+class _MicroAnchorBlueprint(ScenarioBlueprint):
+    def materialize(self, opinion, level_book, snapshot):
+        raise BlueprintCannotMaterialize("micro_anchor_reached")
+
+
+def test_materializer_counts_typed_micro_anchor_for_alternative_contract() -> None:
+    blueprint = _MicroAnchorBlueprint(
+        blueprint_id="L1_FVG_RECLAIM_DAY_V1",
+        version=1,
+        owner_strategy_id="L1_fvg_reclaim_day",
+        supported_sides=frozenset({Side.LONG}),
+        anchor_contract=AnchorContract(
+            one_of=frozenset({AnchorKind.FVG.value, AnchorKind.PATTERN_NECKLINE.value})
+        ),
+    )
+
+    result = materialize_scenario(
+        _opinion(_anchor()),
+        _book(),
+        _snapshot(),
+        BlueprintRegistry((blueprint,)),
+    )
+
+    assert result.action is MaterializationAction.REJECT
+    assert result.code == "micro_anchor_reached"
+
+
+def _trendline_anchor(**geometry_overrides) -> MicroAnchor:
+    geometry_values = {
+        "timeframe": Timeframe.M15,
+        "slope_log_per_bar": 0.001,
+        "intercept_log": 4.5,
+        "fit_bars": 30,
+        "projected_bar_index": 30,
+        "touch_count": 3,
+        "tolerance_price": 0.25,
+        "atr_at_confirmation": 1.0,
+        "swing_width": 3,
+        "minimum_touches": 3,
+        "slope_steps": 41,
+        "fit_tolerance_atr": 0.5,
+    }
+    geometry_values.update(geometry_overrides)
+    geometry = TrendlineGeometry(**geometry_values)
+    projected = geometry.value_at(geometry.projected_bar_index)
+    return MicroAnchor(
+        anchor_id="trendline-frame-1-support",
+        kind=AnchorKind.TRENDLINE,
+        symbol="BTCUSDT",
+        role=LevelRole.SUPPORT,
+        band=AnchorBand(projected - 0.25, projected, projected + 0.25),
+        owner_strategy_id="L3_trendline_bounce_day",
+        frame_id="frame-1",
+        source="closed_candle_constrained_log_trendline",
+        observed_at=NOW - timedelta(hours=8),
+        confirmed_at=NOW - timedelta(minutes=15),
+        expires_at=NOW + timedelta(hours=2),
+        trendline_geometry=geometry,
+    )
+
+
+def test_trendline_micro_anchor_requires_replayable_projection_geometry() -> None:
+    anchor = _trendline_anchor()
+
+    assert anchor.trendline_geometry is not None
+    assert anchor.band.mid == pytest.approx(
+        anchor.trendline_geometry.value_at(anchor.trendline_geometry.projected_bar_index)
+    )
+    with pytest.raises(ValueError, match="trendline geometry"):
+        replace(anchor, trendline_geometry=None)
+    with pytest.raises(ValueError, match="projected value"):
+        replace(anchor, band=AnchorBand(99.0, 100.0, 101.0))
+
+
+def test_trendline_geometry_is_bound_to_opinion_identity_even_if_band_is_unchanged() -> None:
+    first = _trendline_anchor()
+    changed_geometry = replace(
+        first.trendline_geometry,
+        slope_log_per_bar=0.002,
+        intercept_log=(
+            first.trendline_geometry.intercept_log
+            - 0.001 * first.trendline_geometry.projected_bar_index
+        ),
+    )
+    second = replace(first, trendline_geometry=changed_geometry)
+    spec = replace(
+        _spec(),
+        strategy_id="L3_trendline_bounce_day",
+        label="Trendline bounce",
+        detector_ids=("trendline_structure",),
+        blueprint_id="L3_TRENDLINE_BOUNCE_DAY_V1",
+    )
+
+    def opinion(anchor):
+        detection = replace(
+            _detection(_anchor()),
+            detector_id="trendline_structure",
+            strategy_id="L3_trendline_bounce_day",
+            micro_anchors=(anchor,),
+        )
+        return combine_detections(
+            spec,
+            (detection,),
+            side=Side.LONG,
+            symbol="BTCUSDT",
+            frame_id="frame-1",
+            evaluated_at=NOW,
+            situation_hint="trendline_bounce",
+        )
+
+    assert first.band == second.band
+    assert opinion(first).opinion_id != opinion(second).opinion_id

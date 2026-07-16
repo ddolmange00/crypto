@@ -1,0 +1,242 @@
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+
+import pytest
+
+from auto_trade.app.ports import ReconcileReport
+from auto_trade.app.runtime import RuntimeCleanupError, RuntimeController
+from auto_trade.app.types import RuntimePhase
+from auto_trade.infra.config import RuntimeConfig, RuntimeMode
+
+
+@dataclass
+class Lease:
+    events: list[str]
+
+    async def release(self) -> None:
+        self.events.append("lease.release")
+
+
+class BootSpy:
+    def __init__(
+        self,
+        *,
+        fail_reconcile: bool = False,
+        report: ReconcileReport | None = None,
+    ) -> None:
+        self.events: list[str] = []
+        self.fail_reconcile = fail_reconcile
+        self.report = report or ReconcileReport.ready()
+
+    async def acquire_singleton(self) -> Lease:
+        self.events.append("singleton.acquire")
+        return Lease(self.events)
+
+    async def open_store(self) -> None:
+        self.events.append("store.open")
+
+    async def close_store(self) -> None:
+        self.events.append("store.close")
+
+    async def reconcile(self) -> ReconcileReport:
+        self.events.append("reconcile")
+        if self.fail_reconcile:
+            raise RuntimeError("reconcile failed")
+        return self.report
+
+    async def publish_health(self, phase: RuntimePhase) -> None:
+        self.events.append(f"health.{phase.value}")
+
+
+class WorkerSpy:
+    def __init__(self, events: list[str]) -> None:
+        self.events = events
+        self.started = False
+        self.stopped = False
+        self.allow_new = None
+
+    async def start(self, *, allow_new: bool) -> None:
+        self.events.append("workers.start")
+        self.started = True
+        self.allow_new = allow_new
+
+    async def stop(self) -> None:
+        self.events.append("workers.stop")
+        self.stopped = True
+
+
+class ScanSpy:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def run_scan(self, tick: object) -> str:
+        self.calls += 1
+        return "scan-result"
+
+
+def test_boot_order_reconciles_before_workers_and_stop_cleans_up_in_reverse() -> None:
+    async def exercise() -> tuple[RuntimeController, BootSpy, WorkerSpy]:
+        boot = BootSpy()
+        workers = WorkerSpy(boot.events)
+        controller = RuntimeController(
+            config=RuntimeConfig(mode=RuntimeMode.SHADOW),
+            boot=boot,
+            workers=workers,
+            scan=ScanSpy(),
+        )
+        await controller.start()
+        await controller.stop("test")
+        return controller, boot, workers
+
+    controller, boot, workers = asyncio.run(exercise())
+
+    assert boot.events == [
+        "singleton.acquire",
+        "store.open",
+        "health.reconciling",
+        "reconcile",
+        "health.running",
+        "workers.start",
+        "health.stopping",
+        "workers.stop",
+        "store.close",
+        "lease.release",
+        "health.stopped",
+    ]
+    assert controller.health().phase is RuntimePhase.STOPPED
+    assert workers.started and workers.stopped
+
+
+def test_boot_failure_never_starts_workers_and_releases_resources() -> None:
+    async def exercise() -> tuple[RuntimeController, BootSpy, WorkerSpy]:
+        boot = BootSpy(fail_reconcile=True)
+        workers = WorkerSpy(boot.events)
+        controller = RuntimeController(
+            config=RuntimeConfig(mode=RuntimeMode.SHADOW),
+            boot=boot,
+            workers=workers,
+            scan=ScanSpy(),
+        )
+        with pytest.raises(RuntimeError, match="reconcile failed"):
+            await controller.start()
+        return controller, boot, workers
+
+    controller, boot, workers = asyncio.run(exercise())
+
+    assert "workers.start" not in boot.events
+    assert boot.events[-3:] == ["store.close", "lease.release", "health.failed"]
+    assert controller.health().phase is RuntimePhase.FAILED
+    assert not workers.started
+
+
+def test_start_and_stop_are_idempotent_and_scan_uses_one_public_port() -> None:
+    async def exercise() -> tuple[RuntimeController, ScanSpy]:
+        boot = BootSpy()
+        workers = WorkerSpy(boot.events)
+        scan = ScanSpy()
+        controller = RuntimeController(
+            config=RuntimeConfig(mode=RuntimeMode.SHADOW),
+            boot=boot,
+            workers=workers,
+            scan=scan,
+        )
+        await controller.start()
+        await controller.start()
+        assert await controller.run_once_scan() == "scan-result"
+        await controller.stop("first")
+        await controller.stop("second")
+        return controller, scan
+
+    controller, scan = asyncio.run(exercise())
+
+    assert scan.calls == 1
+    assert controller.health().phase is RuntimePhase.STOPPED
+
+
+@pytest.mark.parametrize(
+    "report",
+    (
+        ReconcileReport(unknown_order_count=1, protection_debt_quantity=0, baseline_ready=True, state_parity=True),
+        ReconcileReport(unknown_order_count=0, protection_debt_quantity=0.1, baseline_ready=True, state_parity=True),
+        ReconcileReport(unknown_order_count=0, protection_debt_quantity=0, baseline_ready=False, state_parity=True),
+        ReconcileReport(unknown_order_count=0, protection_debt_quantity=0, baseline_ready=True, state_parity=False),
+    ),
+)
+def test_incomplete_reconcile_starts_protective_workers_but_never_entry(report) -> None:
+    async def exercise():
+        boot = BootSpy(report=report)
+        workers = WorkerSpy(boot.events)
+        controller = RuntimeController(
+            config=RuntimeConfig(mode=RuntimeMode.SHADOW),
+            boot=boot,
+            workers=workers,
+            scan=ScanSpy(),
+        )
+        await controller.start()
+        phase = controller.health().phase
+        await controller.stop("test")
+        return phase, workers
+
+    phase, workers = asyncio.run(exercise())
+    assert phase is RuntimePhase.DEGRADED
+    assert workers.started
+    assert workers.allow_new is False
+
+
+def test_partial_worker_start_failure_still_stops_children_closes_store_and_releases_lease() -> None:
+    class FailingStartWorkers(WorkerSpy):
+        async def start(self, *, allow_new: bool) -> None:
+            await super().start(allow_new=allow_new)
+            raise RuntimeError("child start failed")
+
+    async def exercise():
+        boot = BootSpy()
+        workers = FailingStartWorkers(boot.events)
+        controller = RuntimeController(
+            config=RuntimeConfig(mode=RuntimeMode.SHADOW),
+            boot=boot,
+            workers=workers,
+            scan=ScanSpy(),
+        )
+        with pytest.raises(RuntimeError, match="child start failed"):
+            await controller.start()
+        return controller, boot, workers
+
+    controller, boot, workers = asyncio.run(exercise())
+    assert workers.stopped
+    assert "store.close" in boot.events
+    assert "lease.release" in boot.events
+    assert controller.health().phase is RuntimePhase.FAILED
+
+
+def test_stop_cleanup_attempts_every_resource_and_reports_all_failures() -> None:
+    class FailingCleanupBoot(BootSpy):
+        async def close_store(self) -> None:
+            self.events.append("store.close")
+            raise RuntimeError("close failed")
+
+    class FailingStopWorkers(WorkerSpy):
+        async def stop(self) -> None:
+            self.events.append("workers.stop")
+            raise RuntimeError("stop failed")
+
+    async def exercise():
+        boot = FailingCleanupBoot()
+        workers = FailingStopWorkers(boot.events)
+        controller = RuntimeController(
+            config=RuntimeConfig(mode=RuntimeMode.SHADOW),
+            boot=boot,
+            workers=workers,
+            scan=ScanSpy(),
+        )
+        await controller.start()
+        with pytest.raises(RuntimeCleanupError) as captured:
+            await controller.stop("test")
+        return controller, boot, captured.value
+
+    controller, boot, error = asyncio.run(exercise())
+    assert "lease.release" in boot.events
+    assert len(error.errors) == 2
+    assert controller.health().phase is RuntimePhase.FAILED

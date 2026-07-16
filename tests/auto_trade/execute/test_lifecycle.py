@@ -1,0 +1,145 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from auto_trade.execute.lifecycle import (
+    ExecutionEvent,
+    ExecutionProjection,
+    ExecutionStatus,
+    ProtectionEvent,
+    apply_execution_event,
+    apply_protection_event,
+)
+
+
+NOW = datetime(2026, 7, 16, 12, 0, tzinfo=timezone.utc)
+
+
+def event(
+    event_id: str,
+    status: ExecutionStatus,
+    cumulative: float,
+    *,
+    sequence: int,
+) -> ExecutionEvent:
+    return ExecutionEvent(
+        event_id=event_id,
+        client_order_id="v3-order-1",
+        exchange_order_id="exchange-1",
+        status=status,
+        cumulative_filled_quantity=cumulative,
+        average_fill_price=100.0 if cumulative else None,
+        source_sequence=sequence,
+        observed_at=NOW + timedelta(seconds=sequence),
+    )
+
+
+def test_ambiguous_submit_is_unknown_and_late_fill_converges_monotonically() -> None:
+    projection = ExecutionProjection.new("v3-order-1", requested_quantity=1.0)
+    projection = apply_execution_event(
+        projection,
+        event("e1", ExecutionStatus.UNKNOWN, 0.0, sequence=1),
+    )
+    assert projection.status is ExecutionStatus.UNKNOWN
+    assert not projection.terminal
+
+    projection = apply_execution_event(
+        projection,
+        event("e2", ExecutionStatus.PARTIALLY_FILLED, 0.4, sequence=2),
+    )
+    assert projection.cumulative_filled_quantity == 0.4
+    assert projection.protection_debt_quantity == 0.4
+
+    projection = apply_execution_event(
+        projection,
+        event("e3", ExecutionStatus.FILLED, 1.0, sequence=3),
+    )
+    assert projection.status is ExecutionStatus.FILLED
+    assert projection.terminal
+    assert projection.cumulative_filled_quantity == 1.0
+
+
+def test_duplicate_event_is_idempotent_but_sequence_or_fill_regression_is_rejected() -> None:
+    projection = ExecutionProjection.new("v3-order-1", requested_quantity=1.0)
+    partial = event("e1", ExecutionStatus.PARTIALLY_FILLED, 0.4, sequence=2)
+    projection = apply_execution_event(projection, partial)
+
+    assert apply_execution_event(projection, partial) is projection
+    with pytest.raises(ValueError, match="source sequence"):
+        apply_execution_event(
+            projection,
+            event("e2", ExecutionStatus.PARTIALLY_FILLED, 0.5, sequence=1),
+        )
+    with pytest.raises(ValueError, match="cannot regress"):
+        apply_execution_event(
+            projection,
+            event("e3", ExecutionStatus.PARTIALLY_FILLED, 0.3, sequence=3),
+        )
+
+
+def test_protection_debt_must_track_every_fill_delta_before_entry_can_unblock() -> None:
+    projection = ExecutionProjection.new("v3-order-1", requested_quantity=1.0)
+    projection = apply_execution_event(
+        projection,
+        event("e1", ExecutionStatus.PARTIALLY_FILLED, 0.4, sequence=1),
+    )
+    projection = apply_protection_event(
+        projection,
+        ProtectionEvent(
+            event_id="p1",
+            client_order_id="v3-order-1",
+            protected_quantity=0.4,
+            observed_at=NOW + timedelta(seconds=2),
+        ),
+    )
+    assert projection.protection_debt_quantity == 0
+
+    projection = apply_execution_event(
+        projection,
+        event("e2", ExecutionStatus.FILLED, 1.0, sequence=3),
+    )
+    assert projection.protection_debt_quantity == 0.6
+    with pytest.raises(ValueError, match="cannot exceed filled"):
+        apply_protection_event(
+            projection,
+            ProtectionEvent(
+                event_id="p2",
+                client_order_id="v3-order-1",
+                protected_quantity=1.1,
+                observed_at=NOW + timedelta(seconds=4),
+            ),
+        )
+
+
+def test_terminal_state_accepts_exact_replay_only() -> None:
+    projection = ExecutionProjection.new("v3-order-1", requested_quantity=1.0)
+    filled = event("e1", ExecutionStatus.FILLED, 1.0, sequence=1)
+    projection = apply_execution_event(projection, filled)
+
+    assert apply_execution_event(projection, filled) is projection
+    with pytest.raises(ValueError, match="terminal"):
+        apply_execution_event(
+            projection,
+            event("e2", ExecutionStatus.CANCELED, 1.0, sequence=2),
+        )
+
+
+def test_cancel_then_late_fill_is_adopted_but_status_regression_is_rejected() -> None:
+    projection = ExecutionProjection.new("v3-order-1", requested_quantity=1.0)
+    projection = apply_execution_event(
+        projection, event("e1", ExecutionStatus.CANCELED, 0.0, sequence=1)
+    )
+    projection = apply_execution_event(
+        projection,
+        event("e2", ExecutionStatus.PARTIALLY_FILLED, 0.4, sequence=2),
+    )
+    assert projection.cumulative_filled_quantity == 0.4
+    assert projection.protection_debt_quantity == 0.4
+
+    with pytest.raises(ValueError, match="illegal execution transition"):
+        apply_execution_event(
+            projection,
+            event("e3", ExecutionStatus.NEW, 0.4, sequence=3),
+        )

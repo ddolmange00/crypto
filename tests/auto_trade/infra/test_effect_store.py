@@ -1,0 +1,264 @@
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from dataclasses import replace
+import sqlite3
+
+import pytest
+
+from auto_trade.execute.approval import ApprovalConflict
+from auto_trade.execute.models import OrderAction, OrderKind, build_approved_order
+from auto_trade.execute.lifecycle import ExecutionStatus, ProtectionEvent
+from auto_trade.infra.effect_store import EffectState, SqliteEffectStore
+from auto_trade.infra.ownership import SqliteOwnershipStore
+from tests.auto_trade.execute.test_models_approval import (
+    NOW,
+    _context,
+    _decision_and_intent,
+    _order,
+)
+from tests.auto_trade.execute.test_lifecycle import event
+
+
+def test_prepare_effect_atomically_persists_reservation_approval_and_outbox(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+
+    store.prepare(order, decision.reservation)
+
+    assert store.counts() == {"reservations": 1, "approvals": 1, "outbox": 1}
+    replay = SqliteEffectStore(path).prepare(order, decision.reservation)
+    assert replay.state is EffectState.READY
+    assert store.counts() == {"reservations": 1, "approvals": 1, "outbox": 1}
+
+
+def test_prepare_crash_rolls_back_all_three_records(tmp_path) -> None:
+    order, decision = _order()
+    store = SqliteEffectStore(tmp_path / "runtime.sqlite3")
+
+    with pytest.raises(RuntimeError, match="injected crash"):
+        store.prepare(order, decision.reservation, fail_after_statement=2)
+
+    assert store.counts() == {"reservations": 0, "approvals": 0, "outbox": 0}
+
+
+def test_prepare_atomically_rejects_concurrent_same_group_overallocation(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    first_order, first_decision = _order()
+    second_decision, second_intent = _decision_and_intent()
+    second_intent = replace(
+        second_intent,
+        intent_id="entry-second",
+        payload_digest="intent-digest-second",
+        leg_id="leg2",
+    )
+    second_reservation = replace(
+        second_decision.reservation,
+        reservation_id="reservation-second",
+        intent_id=second_intent.intent_id,
+        intent_payload_digest=second_intent.payload_digest,
+    )
+    second_approval = replace(
+        second_decision.approval,
+        approval_id="approval-second",
+        intent_id=second_intent.intent_id,
+        intent_payload_digest=second_intent.payload_digest,
+        reservation_id=second_reservation.reservation_id,
+        leg_id="leg2",
+    )
+    second_order = build_approved_order(
+        intent=second_intent,
+        approval=second_approval,
+        action=OrderAction.ENTRY,
+        order_kind=OrderKind.MARKET,
+        client_order_id="v3-approval-2",
+        quantity=second_approval.quantity,
+    )
+
+    store = SqliteEffectStore(path)
+    store.prepare(first_order, first_decision.reservation)
+    with pytest.raises(ApprovalConflict, match="group risk cap"):
+        store.prepare(second_order, second_reservation)
+    assert store.counts() == {"reservations": 1, "approvals": 1, "outbox": 1}
+
+
+@pytest.mark.parametrize(
+    ("cap_field", "amount_field", "reason"),
+    (
+        ("portfolio_risk_cap_cash", "risk_cash", "portfolio risk cap"),
+        ("cluster_risk_cap_cash", "risk_cash", "cluster risk cap"),
+        ("portfolio_margin_cap_cash", "initial_margin", "portfolio margin cap"),
+    ),
+)
+def test_prepare_atomically_rejects_cross_group_shared_cap_overallocation(
+    tmp_path, cap_field, amount_field, reason
+) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    first_order, first_decision = _order()
+    shared_cap = getattr(first_decision.reservation, amount_field) * 1.5
+    first_reservation = replace(
+        first_decision.reservation,
+        **{cap_field: shared_cap},
+    )
+    second_decision, second_intent = _decision_and_intent()
+    second_intent = replace(
+        second_intent,
+        intent_id="entry-cross-group",
+        payload_digest="intent-digest-cross-group",
+        reservation_group_id="scenario:other",
+    )
+    second_reservation = replace(
+        second_decision.reservation,
+        reservation_id="reservation-cross-group",
+        group_id=second_intent.reservation_group_id,
+        intent_id=second_intent.intent_id,
+        intent_payload_digest=second_intent.payload_digest,
+        **{cap_field: shared_cap},
+    )
+    second_approval = replace(
+        second_decision.approval,
+        approval_id="approval-cross-group",
+        intent_id=second_intent.intent_id,
+        intent_payload_digest=second_intent.payload_digest,
+        reservation_id=second_reservation.reservation_id,
+    )
+    second_order = build_approved_order(
+        intent=second_intent,
+        approval=second_approval,
+        action=OrderAction.ENTRY,
+        order_kind=OrderKind.MARKET,
+        client_order_id="v3-cross-group",
+        quantity=second_approval.quantity,
+    )
+
+    store = SqliteEffectStore(path)
+    store.prepare(first_order, first_reservation)
+    with pytest.raises(ApprovalConflict, match=reason):
+        store.prepare(second_order, second_reservation)
+    assert store.counts() == {"reservations": 1, "approvals": 1, "outbox": 1}
+
+
+def test_effect_claim_is_exactly_once_and_requires_current_fencing_token(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    SqliteEffectStore(path).prepare(order, decision.reservation)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+
+    def claim():
+        return SqliteEffectStore(path).claim(order, _context(decision), lease)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(lambda _: claim(), range(2)))
+
+    assert sum(item.acquired for item in outcomes) == 1
+    assert {item.state for item in outcomes} == {EffectState.CLAIMED}
+
+    replacement = SqliteOwnershipStore(path).acquire(
+        "effect-outbox",
+        "executor-b",
+        NOW + timedelta(minutes=2),
+        timedelta(minutes=1),
+    )
+    second_order, second_decision = _order()
+    # Reusing the exact payload is replay-safe, but the old process cannot mutate it.
+    with pytest.raises(RuntimeError, match="stale fencing token"):
+        SqliteEffectStore(path).claim(second_order, _context(second_decision), lease)
+    assert replacement.fencing_token > lease.fencing_token
+
+
+def test_payload_collision_rolls_back_without_mutating_existing_effect(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+
+    from dataclasses import replace
+
+    with pytest.raises((ApprovalConflict, ValueError)):
+        collision = replace(order, payload_digest="0" * 64)
+        store.prepare(collision, decision.reservation)
+    assert store.counts() == {"reservations": 1, "approvals": 1, "outbox": 1}
+
+
+@pytest.mark.parametrize(
+    ("column", "value", "reason"),
+    (("version", 2, "reservation_version_changed"), ("state", "released", "reservation_not_active")),
+)
+def test_claim_rechecks_durable_reservation_version_and_state(
+    tmp_path, column, value, reason
+) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            f"UPDATE risk_reservations SET {column} = ? WHERE reservation_id = ?",
+            (value, decision.reservation.reservation_id),
+        )
+    outcome = store.claim(order, _context(decision), lease)
+    assert not outcome.acquired
+    assert outcome.state is EffectState.DENIED
+    assert outcome.reason == reason
+
+
+def test_effect_claim_requires_the_exact_effect_outbox_lease(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    wrong = SqliteOwnershipStore(path).acquire(
+        "position:1", "executor-a", NOW, timedelta(minutes=1)
+    )
+    with pytest.raises(RuntimeError, match="effect-outbox lease"):
+        store.claim(order, _context(decision), wrong)
+
+
+def test_execution_and_protection_projection_survive_restart_and_are_idempotent(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    order, decision = _order()
+    store = SqliteEffectStore(path)
+    store.prepare(order, decision.reservation)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", NOW, timedelta(minutes=1)
+    )
+
+    unknown = event("e1", ExecutionStatus.UNKNOWN, 0.0, sequence=1)
+    partial = event("e2", ExecutionStatus.PARTIALLY_FILLED, order.quantity / 2, sequence=2)
+    # The shared lifecycle fixture uses a fixed client id and quantity; bind events to this order.
+    from dataclasses import replace
+
+    unknown = replace(unknown, client_order_id=order.client_order_id, exchange_order_id=None)
+    partial = replace(
+        partial,
+        client_order_id=order.client_order_id,
+        cumulative_filled_quantity=order.quantity / 2,
+    )
+    store.record_execution(unknown, lease)
+    projection = store.record_execution(partial, lease)
+    assert projection.status is ExecutionStatus.PARTIALLY_FILLED
+    assert projection.protection_debt_quantity == pytest.approx(order.quantity / 2)
+
+    restarted = SqliteEffectStore(path)
+    assert restarted.read_projection(order.client_order_id) == projection
+    assert restarted.record_execution(partial, lease) == projection
+    assert restarted.total_protection_debt_quantity() == pytest.approx(order.quantity / 2)
+
+    protected = restarted.record_protection(
+        ProtectionEvent(
+            event_id="p1",
+            client_order_id=order.client_order_id,
+            protected_quantity=order.quantity / 2,
+            observed_at=NOW + timedelta(seconds=3),
+        ),
+        lease,
+    )
+    assert protected.protection_debt_quantity == 0
+    assert SqliteEffectStore(path).total_protection_debt_quantity() == 0

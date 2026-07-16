@@ -1,0 +1,216 @@
+"""Immutable leaf models for normalized market facts."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from datetime import datetime
+from enum import Enum
+from types import MappingProxyType
+from typing import Iterable, Mapping, Tuple
+
+from auto_trade.observe.health import DataHealth
+from auto_trade.observe.quality import Observed
+
+
+def _aware(value: datetime, name: str) -> None:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{name} must be timezone-aware")
+
+
+def _finite_non_negative(value: float, name: str) -> None:
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"{name} must be finite and non-negative")
+
+
+class Timeframe(str, Enum):
+    M1 = "1m"
+    M3 = "3m"
+    M5 = "5m"
+    M15 = "15m"
+    M30 = "30m"
+    H1 = "1h"
+    H4 = "4h"
+    D1 = "1d"
+    W1 = "1w"
+    MO1 = "1M"
+
+
+_TIMEFRAME_SECONDS = {
+    Timeframe.M1: 60,
+    Timeframe.M3: 180,
+    Timeframe.M5: 300,
+    Timeframe.M15: 900,
+    Timeframe.M30: 1800,
+    Timeframe.H1: 3600,
+    Timeframe.H4: 14400,
+    Timeframe.D1: 86400,
+    Timeframe.W1: 604800,
+}
+
+
+class MarketRegime(str, Enum):
+    TREND = "trend"
+    RANGE = "range"
+    TRANSITION = "transition"
+    UNKNOWN = "unknown"
+
+
+class MarketOverlay(str, Enum):
+    VOL_SHOCK = "vol_shock"
+    LIQUIDITY_DROUGHT = "liquidity_drought"
+    LIQUIDATION_CASCADE = "liquidation_cascade"
+    DERIVATIVE_DISLOCATION = "derivative_dislocation"
+    CONTAGION = "contagion"
+    EVENT_WINDOW = "event_window"
+    DATA_DEGRADED = "data_degraded"
+    EXCHANGE_DEGRADED = "exchange_degraded"
+
+
+@dataclass(frozen=True)
+class MarketConditionSet:
+    primary_regime: MarketRegime
+    overlays: frozenset[MarketOverlay]
+    evidence: Tuple[str, ...]
+    entered_at: datetime
+    revision: int
+
+    def __post_init__(self) -> None:
+        _aware(self.entered_at, "entered_at")
+        if self.revision < 0:
+            raise ValueError("condition revision must be non-negative")
+        if any(not item.strip() for item in self.evidence):
+            raise ValueError("condition evidence must be non-empty strings")
+
+
+@dataclass(frozen=True)
+class CandleBar:
+    open_time: datetime
+    close_time: datetime
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float
+
+    def __post_init__(self) -> None:
+        _aware(self.open_time, "open_time")
+        _aware(self.close_time, "close_time")
+        if self.close_time <= self.open_time:
+            raise ValueError("close_time must be after open_time")
+        prices = (self.open, self.high, self.low, self.close)
+        if any(not math.isfinite(value) or value <= 0 for value in prices):
+            raise ValueError("OHLC prices must be finite and positive")
+        if self.high < max(self.open, self.close, self.low):
+            raise ValueError("high must be the greatest OHLC value")
+        if self.low > min(self.open, self.close, self.high):
+            raise ValueError("low must be the least OHLC value")
+        _finite_non_negative(self.volume, "volume")
+
+
+def validate_closed_candles(candles: Iterable[CandleBar], *, watermark: datetime) -> None:
+    _aware(watermark, "watermark")
+    previous_open = None
+    for candle in candles:
+        if candle.close_time > watermark:
+            raise ValueError("closed candle extends beyond coherent watermark")
+        if previous_open is not None and candle.open_time <= previous_open:
+            raise ValueError("candle open_time must be strictly increasing")
+        previous_open = candle.open_time
+
+
+def candle_cadence_errors(
+    candles: Iterable[CandleBar], timeframe: Timeframe
+) -> Tuple[str, ...]:
+    series = tuple(candles)
+    expected_seconds = _TIMEFRAME_SECONDS.get(timeframe)
+    if expected_seconds is None:
+        return ()
+    errors = []
+    if any(left.close_time != right.open_time for left, right in zip(series, series[1:])):
+        errors.append("gapped")
+    if any(
+        (candle.close_time - candle.open_time).total_seconds() != expected_seconds
+        for candle in series
+    ):
+        errors.append("wrong_duration")
+    if expected_seconds <= 14400 and any(
+        candle.open_time.microsecond != 0
+        or int(candle.open_time.timestamp()) % expected_seconds != 0
+        for candle in series
+    ):
+        errors.append("misaligned")
+    return tuple(errors)
+
+
+@dataclass(frozen=True)
+class BookLevel:
+    price: float
+    quantity: float
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.price) or self.price <= 0:
+            raise ValueError("book price must be finite and positive")
+        if not math.isfinite(self.quantity) or self.quantity <= 0:
+            raise ValueError("book quantity must be finite and positive")
+
+
+def _strictly_descending(levels: Tuple[BookLevel, ...]) -> bool:
+    return all(left.price > right.price for left, right in zip(levels, levels[1:]))
+
+
+def _strictly_ascending(levels: Tuple[BookLevel, ...]) -> bool:
+    return all(left.price < right.price for left, right in zip(levels, levels[1:]))
+
+
+@dataclass(frozen=True)
+class OrderBookSnapshot:
+    last_update_id: int
+    bids: Tuple[BookLevel, ...]
+    asks: Tuple[BookLevel, ...]
+
+    def __post_init__(self) -> None:
+        if self.last_update_id < 0:
+            raise ValueError("last_update_id must be non-negative")
+        if not _strictly_descending(self.bids):
+            raise ValueError("bids must be strictly descending and unique")
+        if not _strictly_ascending(self.asks):
+            raise ValueError("asks must be strictly ascending and unique")
+        if self.bids and self.asks and self.bids[0].price >= self.asks[0].price:
+            raise ValueError("crossed order book")
+
+
+@dataclass(frozen=True)
+class SymbolSnapshot:
+    frame_id: str
+    symbol: str
+    captured_at: datetime
+    coherent_watermark: datetime
+    fields: Mapping[str, Observed[object]]
+    candles: Mapping[Timeframe, Tuple[CandleBar, ...]]
+    data_health: DataHealth
+    market_conditions: MarketConditionSet
+
+    def __post_init__(self) -> None:
+        frame_id = self.frame_id.strip()
+        if not frame_id:
+            raise ValueError("frame_id must be non-empty")
+        symbol = self.symbol.strip().upper()
+        if not symbol:
+            raise ValueError("symbol must be non-empty")
+        _aware(self.captured_at, "captured_at")
+        _aware(self.coherent_watermark, "coherent_watermark")
+        if self.captured_at < self.coherent_watermark:
+            raise ValueError("captured_at cannot precede coherent_watermark")
+
+        copied_fields = dict(self.fields)
+        if any(not name.strip() for name in copied_fields):
+            raise ValueError("field names must be non-empty")
+        copied_candles = {timeframe: tuple(series) for timeframe, series in self.candles.items()}
+        for series in copied_candles.values():
+            validate_closed_candles(series, watermark=self.coherent_watermark)
+
+        object.__setattr__(self, "frame_id", frame_id)
+        object.__setattr__(self, "symbol", symbol)
+        object.__setattr__(self, "fields", MappingProxyType(copied_fields))
+        object.__setattr__(self, "candles", MappingProxyType(copied_candles))

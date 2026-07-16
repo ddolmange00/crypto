@@ -1,0 +1,157 @@
+---
+type: implementation-plan
+status: active
+updated: 2026-07-16
+component: 07_execute
+code_target: 00_auto_trade/src/auto_trade/execute/
+---
+
+# 07_execute 세부 구현계획
+
+## 1. 파일 구조
+
+```text
+00_auto_trade/src/auto_trade/execute/
+  __init__.py
+  models.py          ApprovedOrder, OrderEvent, FillDelta, execution states
+  digest.py          canonical payload and event identities
+  approval.py        pre-submit validation and one-use consume protocol
+  ledger.py          durable CAS effect/order ledger
+  projector.py       idempotent fill/position/reservation projection
+  reconcile.py       UNKNOWN/open/cancel/fill convergence
+  protection.py      open_qty == protected_qty invariant
+  filters.py         venue tick/step/min-notional reduction-only normalization
+  shadow.py          deterministic public-data simulator
+  queue_model.py     conservative passive queue estimator
+  impact.py          depth-walk/latency/adverse-selection cost model
+  ports.py           adapter/store/clock/market-event protocols
+  binance_virtual.py testnet-only adapter and endpoint allowlist
+  service.py         sole submit/cancel/reconcile application service
+```
+
+## 2. TDD 구현 순서
+
+### X1 models/digest
+
+- full state enum including UNKNOWN/CANCELED/EXPIRED.
+- immutable ApprovedOrder algebra and canonical digest.
+- approval/risk/intent/reservation identity consistency.
+- rounded quantity/notional/risk cannot exceed approval.
+- malformed/nonfinite/side-inconsistent inputs reject.
+
+### X2 in-memory one-use core
+
+- approval READY->SUBMITTING CAS.
+- exact payload, TTL, kill epoch, portfolio/bracket/reservation version recheck.
+- concurrent 2 consumers: one success, one deterministic existing outcome.
+- same key/different payload conflict.
+
+### X3 durable effect ledger
+
+- SQLite transaction schema with unique approval/client ids and state_version.
+- process restart same-key replay.
+- crash injection at before-CAS/after-CAS/after-adapter/after-event points.
+- reservation consumed/released/unknown state atomically linked.
+
+### X4 order lifecycle/reconcile
+
+- explicit reject vs transport ambiguity mapping.
+- user stream + order query + trade query convergence.
+- bounded polling/backoff/jitter without blind resubmit.
+- cancel/replace/fill race and terminal proof.
+- unresolved UNKNOWN age/risk supervisor signal.
+
+### X5 partial fill/projector/protection
+
+- cumulative delta and duplicate/out-of-order event tests.
+- position, fee, realized PnL, reservation consumption exactly once.
+- partial/late fill마다 protective qty rearm.
+- protection debt가 있으면 same-symbol risk increase deny.
+
+### X6 shadow aggressive fill
+
+- L2 depth walk, partial remainder, spread/fee/latency/impact.
+- stale/crossed/gapped sequence fail-closed.
+- fixed seed/event stream deterministic.
+- implementation shortfall and arrival book evidence.
+
+### X7 shadow passive fill
+
+- back-of-queue initial position.
+- actual trade-through volume and conservative cancellation credit.
+- partial fill, timeout, cancel/fill race.
+- post-fill markout/adverse selection evidence.
+- front/back interval telemetry, conservative result used for scoring.
+
+### X8 Binance virtual adapter
+
+- testnet/demo exact host allowlist.
+- mainnet/unknown host RuntimeError before signing.
+- no testnet->mainnet fallback and no live flags.
+- normalized adapter responses only; position projection remains common core.
+
+### X9 integration
+
+- 05 EntryIntent -> 06 RiskApproval -> 07 ApprovedOrder.
+- 08 new/add/protection/reduce action matrix all route through 06/07.
+- 10 durable store, supervisor, startup reconciliation.
+- broker Protocol 밖 mode branching 제거.
+
+### X10 stress/property
+
+- concurrent submit/cancel/reconcile interleavings.
+- partial fill sequences and duplicate event fuzzing.
+- restart parity across every nonterminal state.
+- endpoint/safety/secret logging scan.
+
+## 3. 기존 파일 수정·삭제 계획
+
+1. `trade/execute/base.py`: V3 consumer를 새 typed event/model로 이동 후 legacy model 제거.
+2. `trade/execute/paper_broker.py`: accounting 로직만 projector로 추출하고 immediate-fill broker 삭제.
+3. `trade/execute/binance_virtual.py`: testnet transport/query normalization만 adapter로 추출; sizing,
+   position mutation, native protection side effect를 common services로 이동.
+4. `trade/execute/risk_submit.py`: boolean check-then-submit 삭제, V3 ExecutionService만 사용.
+5. `trade/entry/executor.py`: raw `broker.submit_order`와 execution-side sizing 삭제.
+6. `trade/execute/pending_maker_*`, `maker_order_registry.py`, `leg2_placement.py`: effect ledger와
+   reconcile service로 흡수 후 삭제.
+7. `trade/execute/cost_model.py`, `slippage_model.py`: state/size conditioned shadow cost model로 교체.
+8. `config/settings.py`: broker correctness/mode rollback env를 제거하고 shadow calibration 숫자를 typed config로
+   통합. `.env` 값 자체는 대표님 승인 없이 변경하지 않는다.
+9. legacy tests는 cutover 전 defect characterization으로 유지하고 V3 tests가 대체 계약을 고정한 뒤 삭제한다.
+
+삭제 조건: 모든 production caller graph가 새 service에만 도달하고, durable state migration/replay parity,
+open order/position reconcile, safety scan, 대표님 cutover 승인이 확인된 뒤다. env OFF rollback은 만들지 않는다.
+
+## 4. 상태
+
+- [x] legacy 실행 경로 1차 감사
+- [x] 공식 timeout/query/user-event 조사
+- [x] shadow fill/queue/adverse-selection 조사
+- [x] X1 models/digest
+- [x] X2 in-memory one-use core
+- [~] X3 durable effect ledger (reservation+approval+outbox 원자 prepare, approval/client-id CAS,
+  restart/concurrency, owner fencing 완료; submit 결과 event/UNKNOWN/terminal reconcile 잔여)
+- [~] X4 lifecycle/reconcile (UNKNOWN 분리, legal transition, cancel/reject 뒤 late-fill 수렴,
+  durable projection 구현; 실제 adapter query loop 잔여)
+- [~] X5 partial/protection (누적 fill·보호 debt 단조 reducer와 SQLite restart 복원 구현;
+  position aggregate/native protection rearm adapter 잔여)
+- [x] X6 aggressive shadow (public-book depth walk, size-dependent partial fill, taker fee,
+  latency adverse move pure simulator; network effect 0)
+- [ ] X7 passive shadow
+- [ ] X8 testnet adapter
+- [ ] X9 integration
+- [ ] X10 stress/property
+- [ ] legacy migration/delete
+
+## 5. 검증 명령
+
+```bash
+PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/execute
+PYTHONPATH=00_auto_trade/src python3 -m pytest -q \
+  tests/auto_trade/entry tests/auto_trade/risk tests/auto_trade/execute
+python3 -m compileall -q 00_auto_trade/src/auto_trade
+python3 scripts/diagnostics/safety_invariant_check.py --paths \
+  00_auto_trade/src/auto_trade/execute 00_auto_trade/src/auto_trade/risk
+rg -n 'fapi\.binance\.com|api\.binance\.com|MAINNET|LIVE|REAL|PROD' \
+  00_auto_trade/src/auto_trade/execute
+```

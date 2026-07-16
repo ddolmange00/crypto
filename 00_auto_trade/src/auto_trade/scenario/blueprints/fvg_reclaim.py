@@ -1,0 +1,175 @@
+"""Exact micro-anchor geometry for the L1 FVG reclaim strategy."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import timedelta
+
+from auto_trade.observe.models import MarketRegime
+from auto_trade.scenario.blueprint import (
+    AnchorContract,
+    BlueprintCannotMaterialize,
+    ScenarioBlueprint,
+)
+from auto_trade.scenario.blueprints._opinion_anchor import require_micro_anchor
+from auto_trade.scenario.models import (
+    AllocationPlan,
+    InvalidationSpec,
+    LegRole,
+    LegSpec,
+    PayoffPlan,
+    PriceBand,
+    ScenarioCandidate,
+    TargetSpec,
+    ThesisPlan,
+    TriggerSpec,
+)
+from auto_trade.strategy.models import AnchorKind, Side
+
+
+class FVGReclaimDayBlueprint(ScenarioBlueprint):
+    def __init__(self, *, invalidation_buffer_fraction: float = 0.25) -> None:
+        if not 0 < invalidation_buffer_fraction <= 1:
+            raise ValueError("FVG invalidation buffer fraction must be in (0, 1]")
+        super().__init__(
+            blueprint_id="L1_FVG_RECLAIM_DAY_V1",
+            version=1,
+            owner_strategy_id="L1_fvg_reclaim_day",
+            supported_sides=frozenset({Side.LONG, Side.SHORT}),
+            anchor_contract=AnchorContract(all_of=frozenset({AnchorKind.FVG.value})),
+        )
+        object.__setattr__(self, "invalidation_buffer_fraction", invalidation_buffer_fraction)
+
+    def materialize(self, opinion, level_book, snapshot):
+        if snapshot.market_conditions.primary_regime not in {
+            MarketRegime.TREND,
+            MarketRegime.TRANSITION,
+        }:
+            raise BlueprintCannotMaterialize("fvg_reclaim_regime_unsupported", defer=True)
+        anchor = require_micro_anchor(opinion, AnchorKind.FVG)
+        if anchor.owner_strategy_id != self.owner_strategy_id:
+            raise BlueprintCannotMaterialize("micro_anchor_owner_mismatch")
+        width = anchor.band.high - anchor.band.low
+        if width <= 0:
+            raise BlueprintCannotMaterialize("fvg_anchor_width_invalid")
+
+        if opinion.side is Side.LONG:
+            targets = tuple(
+                level
+                for level in level_book.resistances
+                if level.lo > anchor.band.high
+            )
+            target = min(targets, key=lambda level: (level.mid, level.id)) if targets else None
+            boundary = anchor.band.low - width * self.invalidation_buffer_fraction
+            claim = "a fresh bullish imbalance holds after a closed-candle midpoint reclaim"
+            path = "the reclaimed imbalance rotates toward the next confirmed resistance"
+        else:
+            targets = tuple(
+                level for level in level_book.supports if level.hi < anchor.band.low
+            )
+            target = max(targets, key=lambda level: (level.mid, level.id)) if targets else None
+            boundary = anchor.band.high + width * self.invalidation_buffer_fraction
+            claim = "a fresh bearish imbalance holds after a closed-candle midpoint reclaim"
+            path = "the reclaimed imbalance rotates toward the next confirmed support"
+        if target is None:
+            raise BlueprintCannotMaterialize("fvg_target_missing", defer=True)
+        if boundary <= 0:
+            raise BlueprintCannotMaterialize("fvg_invalidation_boundary_invalid")
+
+        payload = {
+            "blueprint": self.blueprint_id,
+            "version": self.version,
+            "opinion": opinion.opinion_id,
+            "frame": opinion.frame_id,
+            "anchor": anchor.anchor_id,
+            "anchor_band": (anchor.band.low, anchor.band.mid, anchor.band.high),
+            "target": target.id,
+            "buffer": self.invalidation_buffer_fraction,
+        }
+        digest = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        created_at = snapshot.captured_at
+        expires_at = min(
+            created_at + timedelta(hours=4),
+            min(item.expires_at for item in opinion.detections),
+            anchor.expires_at,
+        )
+        if expires_at <= created_at:
+            raise BlueprintCannotMaterialize("opinion_expired")
+
+        entry_band = PriceBand(anchor.band.low, anchor.band.high, anchor.band.mid)
+        target_band = PriceBand(target.lo, target.hi, target.mid)
+        evidence_refs = tuple(item.detector_id for item in opinion.detections)
+        thesis = ThesisPlan(
+            thesis_id=f"thesis-{digest[:16]}",
+            claim=claim,
+            evidence_refs=evidence_refs + (anchor.anchor_id,),
+            disqualifiers=("closed_bar_traverses_fvg_far_edge",),
+            eligibility_conditions=(
+                "data_healthy",
+                "fvg_anchor_fresh",
+                "cost_edge_pending",
+            ),
+            geometry_refs=(anchor.anchor_id, target.id),
+            expected_path=path,
+            invalidation_ref=anchor.anchor_id,
+        )
+        return ScenarioCandidate(
+            scenario_id=f"scenario-{digest[:20]}",
+            input_digest=digest,
+            strategy_id=opinion.strategy_id,
+            blueprint_id=self.blueprint_id,
+            blueprint_version=self.version,
+            opinion_id=opinion.opinion_id,
+            frame_id=opinion.frame_id,
+            symbol=opinion.symbol,
+            side=opinion.side,
+            style=opinion.style,
+            created_at=created_at,
+            expires_at=expires_at,
+            legs=(
+                LegSpec(
+                    leg_id="leg1",
+                    role=LegRole.LEG1,
+                    anchor_id=anchor.anchor_id,
+                    band=entry_band,
+                    trigger=TriggerSpec(
+                        "fvg_reclaim_entry_window",
+                        "anchor_fresh_and_mark_inside_fvg_band",
+                        900,
+                        "15m",
+                    ),
+                    allocation_frac=0.90,
+                    on_fail="cancel_leg",
+                ),
+            ),
+            invalidation=InvalidationSpec(
+                anchor_id=anchor.anchor_id,
+                boundary=boundary,
+                observation_rule="closed_bar_beyond_fvg_far_edge",
+                noise_buffer=width * self.invalidation_buffer_fraction,
+            ),
+            payoff=PayoffPlan(
+                (
+                    TargetSpec(
+                        target_id="tp1",
+                        anchor_id=target.id,
+                        band=target_band,
+                        exit_frac=0.60,
+                    ),
+                ),
+                "structure_trail",
+                14400,
+            ),
+            allocation=AllocationPlan(
+                {LegRole.LEG1: 0.90},
+                0.10,
+                "single strategy-owned FVG reclaim entry",
+            ),
+            thesis_plan=thesis,
+        )
+
+
+__all__ = ["FVGReclaimDayBlueprint"]

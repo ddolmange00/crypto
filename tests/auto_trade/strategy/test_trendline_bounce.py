@@ -1,0 +1,250 @@
+from __future__ import annotations
+
+import math
+from dataclasses import replace
+from datetime import timedelta
+
+from auto_trade.levels.models import LevelRole
+from auto_trade.observe.models import CandleBar, MarketRegime
+from auto_trade.scenario.defaults import build_default_blueprint_registry
+from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
+from auto_trade.strategy.defaults import build_default_strategy_registry
+from auto_trade.strategy.detector import DetectionContext
+from auto_trade.strategy.evaluator import StrategyEvaluator
+from auto_trade.strategy.families import build_default_detectors
+from auto_trade.strategy.families.trendline_bounce import _fit, _pivots
+from auto_trade.strategy.models import AnchorKind, OpinionDisposition, Side
+from tests.auto_trade.strategy.test_pilot_detectors import NOW, _book, _snapshot
+
+
+def _bar(index: int, open_: float, high: float, low: float, close: float, volume: float):
+    open_time = NOW - timedelta(minutes=15 * (42 - index))
+    return CandleBar(
+        open_time=open_time,
+        close_time=open_time + timedelta(minutes=15),
+        open=open_,
+        high=high,
+        low=low,
+        close=close,
+        volume=volume,
+    )
+
+
+def _support_bounce(*, touched: bool = True, bullish: bool = True):
+    dips = {4, 10, 16, 22, 28, 34}
+    bars = []
+    for index in range(42):
+        line = 96.0 + 0.10 * index
+        if index in dips:
+            low, open_, close, high = line + 0.02, line + 0.45, line + 0.8, line + 1.1
+        else:
+            low, open_, close, high = line + 1.4, line + 1.8, line + 2.1, line + 2.4
+        volume = 100.0
+        if index == 41:
+            volume = 300.0
+            if not touched:
+                low, open_, close, high = line + 0.8, line + 0.9, line + 1.1, line + 1.4
+            elif bullish:
+                low = line + 0.02
+                open_, close, high = line + 0.3, line + 0.9, line + 1.2
+            else:
+                low = line + 0.02
+                open_, close, high = line + 0.9, line + 0.3, line + 1.2
+        bars.append(_bar(index, open_, high, low, close, volume))
+    return tuple(bars)
+
+
+def _resistance_rejection():
+    bumps = {4, 10, 16, 22, 28, 34}
+    bars = []
+    for index in range(42):
+        line = 124.0 - 0.10 * index
+        if index in bumps:
+            high, open_, close, low = line - 0.02, line - 0.45, line - 0.8, line - 1.1
+        else:
+            high, open_, close, low = line - 1.4, line - 1.8, line - 2.1, line - 2.4
+        volume = 100.0
+        if index == 41:
+            high, volume = line - 0.02, 300.0
+            open_, close, low = line - 0.3, line - 0.9, line - 1.2
+        bars.append(_bar(index, open_, high, low, close, volume))
+    return tuple(bars)
+
+
+def _evaluate(bars):
+    spec = build_default_strategy_registry().require("L3_trendline_bounce_day")
+    snapshot = _snapshot(regime=MarketRegime.TREND, m15=bars)
+    return StrategyEvaluator(build_default_detectors()).evaluate(
+        DetectionContext(snapshot, _book(), spec, NOW),
+        situation_hint="trendline_bounce",
+    )
+
+
+def test_trendline_fit_is_an_extreme_envelope_with_right_confirmed_pivots() -> None:
+    width = 3
+    for bars, support in ((_support_bounce(), True), (_resistance_rejection(), False)):
+        fit_bars = bars[:-1]
+        prices = tuple(bar.low if support else bar.high for bar in fit_bars)
+        pivots = _pivots(prices, width, support=support)
+
+        assert pivots
+        assert max(pivots) <= len(prices) - width - 1
+        fitted = _fit(
+            prices,
+            pivots,
+            support=support,
+            tolerance_log=0.01,
+            minimum_touches=3,
+            slope_steps=41,
+        )
+        assert fitted is not None
+        slope, intercept, _, _ = fitted
+        line = tuple(math.exp(slope * index + intercept) for index in range(len(prices)))
+        if support:
+            assert all(
+                projected <= observed or math.isclose(projected, observed, rel_tol=1e-12)
+                for projected, observed in zip(line, prices)
+            )
+        else:
+            assert all(
+                projected >= observed or math.isclose(projected, observed, rel_tol=1e-12)
+                for projected, observed in zip(line, prices)
+            )
+
+
+def test_support_bounce_emits_replayable_causal_trendline_anchor() -> None:
+    bars = _support_bounce()
+    opinion = next(item for item in _evaluate(bars) if item.side is Side.LONG)
+
+    assert opinion.disposition is OpinionDisposition.CANDIDATE
+    anchor = opinion.micro_anchors[0]
+    assert anchor.kind is AnchorKind.TRENDLINE
+    assert anchor.role is LevelRole.SUPPORT
+    assert anchor.trendline_geometry is not None
+    assert anchor.trendline_geometry.slope_log_per_bar > 0
+    assert anchor.trendline_geometry.touch_count >= 3
+    assert anchor.confirmed_at < opinion.detections[0].observed_at
+    assert opinion.detections[0].facts["fit_horizon_close_time"] == bars[-2].close_time.isoformat()
+    assert opinion.detections[0].facts["bounce_bar_close_time"] == bars[-1].close_time.isoformat()
+
+
+def test_trendline_bounce_requires_actual_touch_and_directional_rejection() -> None:
+    deep_penetration = list(_support_bounce())
+    deep_penetration[-1] = replace(
+        deep_penetration[-1],
+        low=deep_penetration[-1].low - 2.0,
+    )
+    for bars in (
+        _support_bounce(touched=False),
+        _support_bounce(bullish=False),
+        tuple(deep_penetration),
+    ):
+        assert all(
+            item.disposition is OpinionDisposition.ABSTAIN for item in _evaluate(bars)
+        )
+
+
+def test_resistance_rejection_is_causal_short_mirror() -> None:
+    bars = _resistance_rejection()
+    opinion = next(item for item in _evaluate(bars) if item.side is Side.SHORT)
+
+    assert opinion.disposition is OpinionDisposition.CANDIDATE
+    anchor = opinion.micro_anchors[0]
+    assert anchor.role is LevelRole.RESISTANCE
+    assert anchor.trendline_geometry is not None
+    assert anchor.trendline_geometry.slope_log_per_bar < 0
+    assert anchor.confirmed_at == bars[-2].close_time
+
+    result = materialize_scenario(
+        opinion,
+        _book(),
+        _snapshot(regime=MarketRegime.TREND, m15=bars),
+        build_default_blueprint_registry(),
+    )
+    assert result.action is MaterializationAction.MATERIALIZED
+    assert result.candidate.invalidation.boundary > result.candidate.legs[0].band.high
+    assert result.candidate.payoff.targets[0].band.high < result.candidate.legs[0].band.low
+
+
+def test_trendline_blueprint_projects_next_retest_without_chasing_trigger_close() -> None:
+    bars = _support_bounce()
+    opinion = next(item for item in _evaluate(bars) if item.side is Side.LONG)
+    snapshot = _snapshot(regime=MarketRegime.TREND, m15=bars)
+
+    result = materialize_scenario(
+        opinion,
+        _book(),
+        snapshot,
+        build_default_blueprint_registry(),
+    )
+
+    assert result.action is MaterializationAction.MATERIALIZED
+    candidate = result.candidate
+    assert candidate is not None
+    anchor = opinion.micro_anchors[0]
+    geometry = anchor.trendline_geometry
+    next_value = geometry.value_at(geometry.projected_bar_index + 1)
+    assert candidate.legs[0].anchor_id == anchor.anchor_id
+    assert candidate.legs[0].band.reference == next_value
+    assert candidate.legs[0].band.high < bars[-1].close
+    assert candidate.legs[0].trigger.event == "trendline_retest_hold"
+    assert candidate.legs[0].trigger.max_wait_seconds == 900
+    assert candidate.invalidation.boundary < candidate.legs[0].band.low
+    assert candidate.payoff.targets[0].band.low > candidate.legs[0].band.high
+
+
+def test_trigger_bar_cannot_move_the_fitted_trendline_geometry() -> None:
+    first_bars = _support_bounce()
+    changed = list(first_bars)
+    changed[-1] = replace(
+        changed[-1],
+        high=changed[-1].high + 0.4,
+        close=changed[-1].close + 0.3,
+    )
+
+    first = next(item for item in _evaluate(first_bars) if item.side is Side.LONG)
+    second = next(item for item in _evaluate(tuple(changed)) if item.side is Side.LONG)
+
+    assert first.micro_anchors[0] == second.micro_anchors[0]
+
+
+def test_trendline_anchor_identity_binds_fit_configuration() -> None:
+    registry = build_default_strategy_registry()
+    original = registry.require("L3_trendline_bounce_day")
+    snapshot = _snapshot(regime=MarketRegime.TREND, m15=_support_bounce())
+
+    anchor_ids = []
+    for width in (2.0, 3.0):
+        configured = replace(
+            original,
+            parameters={**original.parameters, "trendline_swing_width": width},
+        )
+        opinions = StrategyEvaluator(build_default_detectors()).evaluate(
+            DetectionContext(snapshot, _book(), configured, NOW),
+            situation_hint="trendline_bounce",
+        )
+        opinion = next(item for item in opinions if item.side is Side.LONG)
+        anchor_ids.append(opinion.micro_anchors[0].anchor_id)
+
+    assert anchor_ids[0] != anchor_ids[1]
+
+
+def test_invalid_trendline_window_relationship_abstains_with_typed_config_error() -> None:
+    registry = build_default_strategy_registry()
+    original = registry.require("L3_trendline_bounce_day")
+    invalid = replace(
+        original,
+        parameters={**original.parameters, "trendline_volume_lookback": 50.0},
+    )
+    snapshot = _snapshot(regime=MarketRegime.TREND, m15=_support_bounce())
+
+    opinions = StrategyEvaluator(build_default_detectors()).evaluate(
+        DetectionContext(snapshot, _book(), invalid, NOW),
+        situation_hint="trendline_bounce",
+    )
+
+    assert all(item.disposition is OpinionDisposition.ABSTAIN for item in opinions)
+    assert any(
+        "detector_configuration_error:trendline_bounce_structure" in item.disqualifiers
+        for item in opinions
+    )

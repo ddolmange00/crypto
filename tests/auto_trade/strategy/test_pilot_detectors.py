@@ -1,0 +1,446 @@
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from auto_trade.levels.models import (
+    Level,
+    LevelBook,
+    LevelBookQuality,
+    LevelEvidence,
+    LevelKind,
+    LevelProvenance,
+    LevelRole,
+)
+from auto_trade.observe.health import DataHealth, DataHealthState
+from auto_trade.observe.models import (
+    CandleBar,
+    MarketConditionSet,
+    MarketRegime,
+    SymbolSnapshot,
+    Timeframe,
+)
+from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
+from auto_trade.strategy.defaults import build_default_strategy_registry
+from auto_trade.strategy.detector import DetectionContext
+from auto_trade.strategy.evaluator import StrategyEvaluator
+from auto_trade.strategy.families import build_default_detectors
+from auto_trade.strategy.models import EvidenceGroup, OpinionDisposition, Side
+
+
+NOW = datetime(2026, 7, 16, 12, tzinfo=timezone.utc)
+
+
+def _bars(
+    closes: list[float],
+    *,
+    minutes: int,
+    volumes: list[float] | None = None,
+    lows: list[float] | None = None,
+    highs: list[float] | None = None,
+) -> tuple[CandleBar, ...]:
+    volumes = volumes or [100.0] * len(closes)
+    lows = lows or [value - 0.5 for value in closes]
+    highs = highs or [value + 0.5 for value in closes]
+    start = NOW - timedelta(minutes=minutes * len(closes))
+    result = []
+    previous = closes[0]
+    for index, close in enumerate(closes):
+        open_time = start + timedelta(minutes=minutes * index)
+        result.append(
+            CandleBar(
+                open_time=open_time,
+                close_time=open_time + timedelta(minutes=minutes),
+                open=previous,
+                high=max(highs[index], previous, close),
+                low=min(lows[index], previous, close),
+                close=close,
+                volume=volumes[index],
+            )
+        )
+        previous = close
+    return tuple(result)
+
+
+def _level(
+    level_id: str,
+    role: LevelRole,
+    lo: float,
+    mid: float,
+    hi: float,
+    *,
+    strength: float = 0.85,
+) -> Level:
+    return Level(
+        id=level_id,
+        symbol="BTCUSDT",
+        role=role,
+        kind=LevelKind.SWING,
+        lo=lo,
+        mid=mid,
+        hi=hi,
+        base_strength=strength,
+        uncertainty=0.15,
+        evidence=LevelEvidence(
+            touch_count=3,
+            prominence_atr=1.5,
+            source_families=frozenset({"swing"}),
+        ),
+        provenance=(LevelProvenance("closed_candles", "15m", NOW, NOW, "frame-1"),),
+    )
+
+
+def _book() -> LevelBook:
+    return LevelBook(
+        symbol="BTCUSDT",
+        frame_id="frame-1",
+        as_of=NOW,
+        watermark=NOW,
+        config_fingerprint="levels-v1",
+        supports=(
+            _level("support-deep", LevelRole.SUPPORT, 94.0, 95.0, 96.0),
+            _level("support-100", LevelRole.SUPPORT, 99.0, 100.0, 101.0),
+        ),
+        resistances=(
+            _level("resistance-110", LevelRole.RESISTANCE, 109.0, 110.0, 111.0),
+            _level("resistance-120", LevelRole.RESISTANCE, 119.0, 120.0, 121.0),
+        ),
+        nodes=(),
+        quality=LevelBookQuality.VALID,
+    )
+
+
+def _snapshot(
+    *,
+    regime: MarketRegime,
+    m15: tuple[CandleBar, ...],
+    h1: tuple[CandleBar, ...] | None = None,
+    health: DataHealthState = DataHealthState.HEALTHY,
+) -> SymbolSnapshot:
+    mark_value = m15[-1].close
+    mark = Observed(
+        mark_value,
+        FieldMeta(
+            source="binance_public",
+            event_time=NOW,
+            received_time=NOW,
+            received_monotonic=1.0,
+            sequence=None,
+            quality=FieldQuality.VALID,
+        ),
+    )
+    candles = {Timeframe.M15: m15}
+    if h1 is not None:
+        candles[Timeframe.H1] = h1
+    return SymbolSnapshot(
+        frame_id="frame-1",
+        symbol="BTCUSDT",
+        captured_at=NOW,
+        coherent_watermark=NOW,
+        fields={"mark": mark},
+        candles=candles,
+        data_health=DataHealth(health),
+        market_conditions=MarketConditionSet(regime, frozenset(), ("fixture",), NOW, 1),
+    )
+
+
+def _opinions(strategy_id: str, snapshot: SymbolSnapshot, *, evaluated_at=NOW):
+    registry = build_default_strategy_registry()
+    spec = registry.require(strategy_id)
+    evaluator = StrategyEvaluator(build_default_detectors())
+    return evaluator.evaluate(
+        DetectionContext(snapshot, _book(), spec, evaluated_at),
+        situation_hint={
+            "A_pullback_swing": "trend_pullback",
+            "B_breakout_day": "breakout_retest",
+            "S_sweep_reversal_swing": "liquidity_sweep_reclaim",
+        }[strategy_id],
+    )
+
+
+def _candidate(opinions, side: Side):
+    return next(item for item in opinions if item.side is side)
+
+
+def test_pullback_detectors_emit_structure_and_trend_for_closed_bar_reclaim() -> None:
+    h1 = _bars([80.0 + index for index in range(60)], minutes=60)
+    m15 = _bars(
+        [104.0] * 22 + [102.0, 100.5, 103.0],
+        minutes=15,
+        lows=[103.5] * 22 + [101.5, 99.8, 100.2],
+    )
+
+    opinion = _candidate(
+        _opinions("A_pullback_swing", _snapshot(regime=MarketRegime.TREND, m15=m15, h1=h1)),
+        Side.LONG,
+    )
+
+    assert opinion.disposition is OpinionDisposition.CANDIDATE
+    assert opinion.blueprint_id == "A_PULLBACK_SWING_V1"
+    assert {item.detector_id for item in opinion.detections} == {
+        "pullback_structure",
+        "trend_continuation_quality",
+    }
+    assert {item.evidence_group for item in opinion.detections} == {
+        EvidenceGroup.STRUCTURE,
+        EvidenceGroup.TREND_MOMENTUM,
+    }
+    assert opinion.anchor_hints == ("support-100",)
+
+
+def test_pullback_long_wick_does_not_relabel_a_distant_level_as_the_entry_anchor() -> None:
+    h1 = _bars([80.0 + index for index in range(60)], minutes=60)
+    m15 = _bars(
+        [104.0] * 22 + [102.0, 100.5, 103.0],
+        minutes=15,
+        lows=[103.5] * 22 + [101.5, 79.5, 100.2],
+    )
+
+    opinion = _candidate(
+        _opinions("A_pullback_swing", _snapshot(regime=MarketRegime.TREND, m15=m15, h1=h1)),
+        Side.LONG,
+    )
+
+    assert opinion.disposition is OpinionDisposition.CANDIDATE
+    assert opinion.anchor_hints == ("support-100",)
+
+
+def test_breakout_requires_both_close_acceptance_retest_and_volume_expansion() -> None:
+    closes = [106.0] * 21 + [110.0, 112.0, 112.5]
+    volumes = [100.0] * 21 + [100.0, 220.0, 120.0]
+    lows = [105.5] * 21 + [109.5, 109.8, 110.4]
+    m15 = _bars(closes, minutes=15, volumes=volumes, lows=lows)
+
+    opinion = _candidate(
+        _opinions("B_breakout_day", _snapshot(regime=MarketRegime.TRANSITION, m15=m15)),
+        Side.LONG,
+    )
+    assert opinion.disposition is OpinionDisposition.CANDIDATE
+    assert opinion.blueprint_id == "B_BREAKOUT_DAY_V1"
+    assert {item.detector_id for item in opinion.detections} == {
+        "breakout_acceptance",
+        "breakout_flow_quality",
+    }
+    assert opinion.anchor_hints == ("resistance-110",)
+
+    weak_volume = list(volumes)
+    weak_volume[-2] = 105.0
+    weak = _candidate(
+        _opinions(
+            "B_breakout_day",
+            _snapshot(
+                regime=MarketRegime.TRANSITION,
+                m15=_bars(closes, minutes=15, volumes=weak_volume, lows=lows),
+            ),
+        ),
+        Side.LONG,
+    )
+    assert weak.disposition is OpinionDisposition.ABSTAIN
+
+    chased_closes = list(closes)
+    chased_closes[-1] = 116.0
+    chased = _candidate(
+        _opinions(
+            "B_breakout_day",
+            _snapshot(
+                regime=MarketRegime.TRANSITION,
+                m15=_bars(
+                    chased_closes,
+                    minutes=15,
+                    volumes=volumes,
+                    lows=lows,
+                    highs=[value + 0.5 for value in chased_closes],
+                ),
+            ),
+        ),
+        Side.LONG,
+    )
+    assert chased.disposition is OpinionDisposition.ABSTAIN
+
+
+def test_sweep_requires_edge_penetration_reclaim_and_rejection_quality() -> None:
+    closes = [104.0] * 22 + [103.0, 101.5]
+    volumes = [100.0] * 22 + [240.0, 90.0]
+    lows = [103.5] * 22 + [97.8, 100.0]
+    highs = [104.5] * 22 + [103.5, 102.0]
+    m15 = _bars(closes, minutes=15, volumes=volumes, lows=lows, highs=highs)
+
+    opinion = _candidate(
+        _opinions("S_sweep_reversal_swing", _snapshot(regime=MarketRegime.RANGE, m15=m15)),
+        Side.LONG,
+    )
+    assert opinion.disposition is OpinionDisposition.CANDIDATE
+    assert opinion.blueprint_id == "S_SWEEP_REVERSAL_SWING_V1"
+    assert {item.detector_id for item in opinion.detections} == {
+        "range_edge_sweep",
+        "sweep_reclaim_quality",
+    }
+    assert opinion.anchor_hints == ("support-100",)
+
+    no_reclaim = list(closes)
+    no_reclaim[-1] = 98.5
+    abstain = _candidate(
+        _opinions(
+            "S_sweep_reversal_swing",
+            _snapshot(
+                regime=MarketRegime.RANGE,
+                m15=_bars(no_reclaim, minutes=15, volumes=volumes, lows=lows, highs=highs),
+            ),
+        ),
+        Side.LONG,
+    )
+    assert abstain.disposition is OpinionDisposition.ABSTAIN
+
+
+def test_sweep_prefers_stronger_interacted_edge_not_the_deepest_valid_pierce() -> None:
+    book = _book()
+    stronger = _level(
+        "support-100-strong", LevelRole.SUPPORT, 99.0, 100.0, 101.0, strength=0.95
+    )
+    weaker = _level(
+        "support-99-weak", LevelRole.SUPPORT, 98.0, 99.0, 100.0, strength=0.55
+    )
+    custom_book = replace(book, supports=(weaker, stronger))
+    closes = [104.0] * 22 + [103.0, 101.5]
+    series = _bars(
+        closes,
+        minutes=15,
+        volumes=[100.0] * 22 + [240.0, 90.0],
+        lows=[103.5] * 22 + [97.5, 100.0],
+        highs=[104.5] * 22 + [103.5, 102.0],
+    )
+    registry = build_default_strategy_registry()
+    spec = registry.require("S_sweep_reversal_swing")
+    opinions = StrategyEvaluator(build_default_detectors()).evaluate(
+        DetectionContext(
+            _snapshot(regime=MarketRegime.RANGE, m15=series), custom_book, spec, NOW
+        ),
+        situation_hint="liquidity_sweep_reclaim",
+    )
+
+    assert _candidate(opinions, Side.LONG).anchor_hints == ("support-100-strong",)
+
+
+def test_bad_ema_configuration_abstains_instead_of_aborting_strategy_evaluation() -> None:
+    registry = build_default_strategy_registry()
+    original = registry.require("A_pullback_swing")
+    bad = replace(
+        original,
+        parameters={**original.parameters, "trend_fast_ema": 50.0, "trend_slow_ema": 20.0},
+    )
+    h1 = _bars([80.0 + index for index in range(60)], minutes=60)
+    m15 = _bars(
+        [104.0] * 22 + [102.0, 100.5, 103.0],
+        minutes=15,
+        lows=[103.5] * 22 + [101.5, 99.8, 100.2],
+    )
+
+    opinions = StrategyEvaluator(build_default_detectors()).evaluate(
+        DetectionContext(
+            _snapshot(regime=MarketRegime.TREND, m15=m15, h1=h1), _book(), bad, NOW
+        ),
+        situation_hint="trend_pullback",
+    )
+
+    assert all(item.disposition is OpinionDisposition.ABSTAIN for item in opinions)
+    assert any(
+        "detector_configuration_error:trend_continuation_quality"
+        in item.disqualifiers
+        for item in opinions
+    )
+
+
+@pytest.mark.parametrize(
+    ("strategy_id", "regime", "m15", "h1", "expected_anchor"),
+    (
+        (
+            "A_pullback_swing",
+            MarketRegime.TREND,
+            _bars(
+                [106.0] * 22 + [108.0, 109.5, 107.0],
+                minutes=15,
+                highs=[106.5] * 22 + [108.5, 109.8, 109.7],
+            ),
+            _bars([160.0 - index for index in range(60)], minutes=60),
+            "resistance-110",
+        ),
+        (
+            "B_breakout_day",
+            MarketRegime.TRANSITION,
+            _bars(
+                [104.0] * 21 + [100.0, 98.0, 97.5],
+                minutes=15,
+                volumes=[100.0] * 21 + [100.0, 220.0, 120.0],
+                highs=[104.5] * 21 + [100.5, 100.2, 99.2],
+            ),
+            None,
+            "support-100",
+        ),
+        (
+            "S_sweep_reversal_swing",
+            MarketRegime.RANGE,
+            _bars(
+                [106.0] * 22 + [107.0, 108.5],
+                minutes=15,
+                volumes=[100.0] * 22 + [240.0, 90.0],
+                lows=[105.5] * 22 + [106.5, 108.0],
+                highs=[106.5] * 22 + [112.5, 109.0],
+            ),
+            None,
+            "resistance-110",
+        ),
+    ),
+)
+def test_all_pilot_strategies_have_real_short_mirror_logic(
+    strategy_id, regime, m15, h1, expected_anchor
+) -> None:
+    short = _candidate(
+        _opinions(strategy_id, _snapshot(regime=regime, m15=m15, h1=h1)),
+        Side.SHORT,
+    )
+
+    assert short.disposition is OpinionDisposition.CANDIDATE
+    assert len(short.detections) == 2
+    assert short.anchor_hints == (expected_anchor,)
+
+
+@pytest.mark.parametrize(
+    ("strategy_id", "regime"),
+    (
+        ("A_pullback_swing", MarketRegime.TREND),
+        ("B_breakout_day", MarketRegime.TRANSITION),
+        ("S_sweep_reversal_swing", MarketRegime.RANGE),
+    ),
+)
+def test_pilot_detectors_fail_closed_on_stale_frame(strategy_id, regime) -> None:
+    m15 = _bars([100.0] * 25, minutes=15)
+    h1 = _bars([80.0 + index for index in range(60)], minutes=60)
+    opinions = _opinions(
+        strategy_id,
+        _snapshot(regime=regime, m15=m15, h1=h1),
+        evaluated_at=NOW + timedelta(hours=1),
+    )
+    assert all(item.disposition is OpinionDisposition.ABSTAIN for item in opinions)
+
+
+def test_default_detector_registry_has_exact_owned_detectors() -> None:
+    detectors = build_default_detectors()
+    assert set(detectors) == {
+        "pullback_structure",
+        "trend_continuation_quality",
+        "breakout_acceptance",
+        "breakout_flow_quality",
+        "range_edge_sweep",
+        "sweep_reclaim_quality",
+        "fvg_reclaim_structure",
+        "trendline_bounce_structure",
+        "naked_poc_magnet_reversal",
+        "scalp3m_closed_band_rejection",
+        "bm1_m15_trend_momentum",
+        "bm1_m15_volume_flow",
+    }
+    registry = build_default_strategy_registry()
+    for spec in registry.specs:
+        assert all(detectors[item].strategy_id == spec.strategy_id for item in spec.detector_ids)

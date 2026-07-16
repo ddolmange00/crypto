@@ -1,0 +1,62 @@
+"""Range-edge liquidity sweep and reclaim blueprint."""
+
+from __future__ import annotations
+
+from auto_trade.levels.models import LevelRole
+from auto_trade.levels.query import nearest_resistance, nearest_support
+from auto_trade.observe.models import MarketRegime
+from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
+from auto_trade.scenario.blueprints._opinion_anchor import require_opinion_anchor
+from auto_trade.scenario.blueprints._single_leg import build_single_leg_candidate
+from auto_trade.strategy.models import Side
+
+
+class SweepReversalSwingBlueprint(ScenarioBlueprint):
+    def __init__(self) -> None:
+        super().__init__(
+            blueprint_id="S_SWEEP_REVERSAL_SWING_V1",
+            version=1,
+            owner_strategy_id="S_sweep_reversal_swing",
+            supported_sides=frozenset({Side.LONG, Side.SHORT}),
+            anchor_contract=AnchorContract(all_of=frozenset({"swing"})),
+        )
+
+    def materialize(self, opinion, level_book, snapshot):
+        if snapshot.market_conditions.primary_regime is not MarketRegime.RANGE:
+            raise BlueprintCannotMaterialize("sweep_reversal_requires_range", defer=True)
+        mark_field = snapshot.fields.get("mark")
+        if mark_field is None or not isinstance(mark_field.value, (int, float)):
+            raise BlueprintCannotMaterialize("mark_unavailable", defer=True)
+        mark = float(mark_field.value)
+
+        if opinion.side is Side.LONG:
+            entry = require_opinion_anchor(opinion, level_book, LevelRole.SUPPORT)
+            target = nearest_resistance(level_book, mark)
+            boundary = entry.lo - max(2 * entry.uncertainty, 1e-12) if entry else 0.0
+            claim = "sell-side liquidity sweep reclaims the range support edge"
+            path = "failed breakdown rotates through the range toward resistance"
+        else:
+            entry = require_opinion_anchor(opinion, level_book, LevelRole.RESISTANCE)
+            target = nearest_support(level_book, mark)
+            boundary = entry.hi + max(2 * entry.uncertainty, 1e-12) if entry else 0.0
+            claim = "buy-side liquidity sweep rejects the range resistance edge"
+            path = "failed breakout rotates through the range toward support"
+
+        return build_single_leg_candidate(
+            blueprint=self,
+            opinion=opinion,
+            snapshot=snapshot,
+            entry=entry,
+            invalidation_anchor=entry,
+            target=target,
+            boundary=boundary,
+            trigger_event="liquidity_sweep_reclaim",
+            confirmation="close_reenters_range_after_sweep",
+            claim=claim,
+            expected_path=path,
+            eligibility=("data_healthy", "range_regime", "sweep_observed"),
+            max_holding_seconds=14400,
+        )
+
+
+__all__ = ["SweepReversalSwingBlueprint"]

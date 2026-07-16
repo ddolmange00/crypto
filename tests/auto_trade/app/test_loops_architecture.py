@@ -1,0 +1,84 @@
+from __future__ import annotations
+
+import asyncio
+import ast
+from pathlib import Path
+
+from auto_trade.app.loops import CadencedLoop, LoopPolicy
+
+
+def test_cadenced_loop_never_overlaps_ticks_and_records_failures() -> None:
+    async def exercise() -> CadencedLoop:
+        stop = asyncio.Event()
+        active = 0
+        max_active = 0
+        calls = 0
+
+        async def tick(_: object) -> None:
+            nonlocal active, max_active, calls
+            active += 1
+            max_active = max(max_active, active)
+            calls += 1
+            await asyncio.sleep(0.004)
+            active -= 1
+            if calls == 2:
+                raise RuntimeError("injected")
+            if calls >= 4:
+                stop.set()
+
+        loop = CadencedLoop(
+            policy=LoopPolicy(
+                name="scan",
+                interval_seconds=0.001,
+                timeout_seconds=0.05,
+            ),
+            tick=tick,
+        )
+        await asyncio.wait_for(loop.run(stop), timeout=0.5)
+        assert max_active == 1
+        return loop
+
+    loop = asyncio.run(exercise())
+
+    assert loop.health().completed_ticks == 3
+    assert loop.health().failed_ticks == 1
+    assert loop.health().consecutive_failures == 0
+
+
+def _imports(path: Path) -> tuple[str, ...]:
+    names: list[str] = []
+    tree = ast.parse(path.read_text())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.extend(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            names.append(node.module or "")
+    return tuple(names)
+
+
+def test_app_core_does_not_import_legacy_runtime_or_execution_modules() -> None:
+    root = Path("00_auto_trade/src/auto_trade/app")
+    forbidden = ("trade", "bot_app", "auto_trade.execute")
+    violations: list[str] = []
+    for filename in ("runtime.py", "loops.py", "supervisor.py", "types.py", "ports.py"):
+        path = root / filename
+        for name in _imports(path):
+            if any(name == item or name.startswith(item + ".") for item in forbidden):
+                violations.append(f"{path}:{name}")
+    assert violations == []
+
+
+def test_application_services_never_import_legacy_or_effect_adapters() -> None:
+    path = Path("00_auto_trade/src/auto_trade/app/entry_service.py")
+    forbidden = (
+        "trade",
+        "bot_app",
+        "auto_trade.execute.shadow",
+        "auto_trade.execute.binance_virtual",
+    )
+    violations = [
+        name
+        for name in _imports(path)
+        if any(name == item or name.startswith(item + ".") for item in forbidden)
+    ]
+    assert violations == []

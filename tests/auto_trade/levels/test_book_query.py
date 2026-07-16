@@ -1,0 +1,156 @@
+from datetime import datetime, timedelta, timezone
+
+from auto_trade.levels.book import build_level_book
+from auto_trade.levels.config import LevelConfig
+from auto_trade.levels.models import LevelBookQuality, LevelKind, LevelRole
+from auto_trade.levels.query import (
+    invalidation_candidates,
+    levels_between,
+    nearest_resistance,
+    nearest_support,
+)
+from auto_trade.observe.health import DataHealth, DataHealthState
+from auto_trade.observe.models import (
+    CandleBar,
+    MarketConditionSet,
+    MarketRegime,
+    SymbolSnapshot,
+    Timeframe,
+)
+from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
+
+
+START = datetime(2026, 7, 13, tzinfo=timezone.utc)
+
+
+def _candle(index, low, high, volume):
+    open_time = START + timedelta(hours=index)
+    mid = (low + high) / 2
+    return CandleBar(
+        open_time=open_time,
+        close_time=open_time + timedelta(hours=1),
+        open=mid,
+        high=high,
+        low=low,
+        close=mid,
+        volume=volume,
+    )
+
+
+def _snapshot(health=DataHealthState.HEALTHY):
+    candles = []
+    candles.extend(_candle(i, 99.5, 100.5, 500.0) for i in range(20))
+    candles.extend(_candle(i, 104.5, 105.5, 20.0) for i in range(20, 30))
+    candles.extend(_candle(i, 109.5, 110.5, 400.0) for i in range(30, 50))
+    watermark = candles[-1].close_time
+    mark = Observed(
+        value=105.0,
+        meta=FieldMeta(
+            source="binance_futures_public",
+            event_time=watermark,
+            received_time=watermark,
+            received_monotonic=1.0,
+            sequence=None,
+            quality=FieldQuality.VALID,
+        ),
+    )
+    return SymbolSnapshot(
+        frame_id="frame-book-1",
+        symbol="BTCUSDT",
+        captured_at=watermark,
+        coherent_watermark=watermark,
+        fields={"mark": mark},
+        candles={Timeframe.H1: tuple(candles)},
+        data_health=DataHealth(health),
+        market_conditions=MarketConditionSet(
+            primary_regime=MarketRegime.UNKNOWN,
+            overlays=frozenset(),
+            evidence=(),
+            entered_at=watermark,
+            revision=0,
+        ),
+    )
+
+
+def test_build_level_book_partitions_hvn_and_lvn_without_direction_decision():
+    book = build_level_book(_snapshot(), LevelConfig(profile_bins=120))
+
+    assert book.frame_id == "frame-book-1"
+    assert book.quality is LevelBookQuality.VALID
+    assert len(book.supports) == 1
+    assert len(book.resistances) == 1
+    assert book.supports[0].kind is LevelKind.VPVR_HVN
+    assert book.supports[0].role is LevelRole.SUPPORT
+    assert book.resistances[0].role is LevelRole.RESISTANCE
+    assert any(level.kind is LevelKind.VPVR_POC for level in book.nodes)
+    assert any(level.kind is LevelKind.VPVR_LVN for level in book.nodes)
+    assert book.naked_pocs
+    assert all(fact.session_policy == "UTC_DAILY" for fact in book.naked_pocs)
+    assert len({fact.profile_id for fact in book.naked_pocs}) == len(book.naked_pocs)
+
+
+def test_queries_only_filter_existing_book_levels():
+    book = build_level_book(_snapshot(), LevelConfig(profile_bins=120))
+
+    support = nearest_support(book, 105.0)
+    resistance = nearest_resistance(book, 105.0)
+    assert 99.0 < support.mid < 101.0
+    assert 109.0 < resistance.mid < 111.0
+    between = levels_between(book, 99.0, 111.0, include_nodes=True)
+    assert {level.id for level in between}.issubset(
+        {level.id for level in book.supports + book.resistances + book.nodes}
+    )
+    assert tuple(level.mid for level in between) == tuple(
+        sorted(level.mid for level in between)
+    )
+
+
+def test_degraded_observation_cannot_produce_valid_book():
+    book = build_level_book(
+        _snapshot(DataHealthState.DEGRADED), LevelConfig(profile_bins=120)
+    )
+    assert book.quality is LevelBookQuality.DEGRADED
+
+
+def test_invalidation_candidates_are_side_correct_existing_structures():
+    book = build_level_book(_snapshot(), LevelConfig(profile_bins=120))
+    long_candidates = invalidation_candidates(book, "long", (104.5, 105.5))
+    short_candidates = invalidation_candidates(book, "short", (104.5, 105.5))
+
+    assert long_candidates and all(level.hi < 104.5 for level in long_candidates)
+    assert short_candidates and all(level.lo > 105.5 for level in short_candidates)
+    assert tuple(level.mid for level in long_candidates) == tuple(
+        sorted((level.mid for level in long_candidates), reverse=True)
+    )
+    assert tuple(level.mid for level in short_candidates) == tuple(
+        sorted(level.mid for level in short_candidates)
+    )
+
+
+def test_missing_mark_returns_explicit_unusable_empty_book():
+    snapshot = _snapshot()
+    missing_mark = Observed(
+        value=None,
+        meta=FieldMeta(
+            source="binance_futures_public",
+            event_time=snapshot.coherent_watermark,
+            received_time=snapshot.captured_at,
+            received_monotonic=1.0,
+            sequence=None,
+            quality=FieldQuality.MISSING,
+        ),
+    )
+    snapshot = SymbolSnapshot(
+        frame_id=snapshot.frame_id,
+        symbol=snapshot.symbol,
+        captured_at=snapshot.captured_at,
+        coherent_watermark=snapshot.coherent_watermark,
+        fields={"mark": missing_mark},
+        candles=snapshot.candles,
+        data_health=DataHealth(DataHealthState.UNUSABLE, missing_fields=("mark",)),
+        market_conditions=snapshot.market_conditions,
+    )
+    book = build_level_book(snapshot, LevelConfig(profile_bins=120))
+    assert book.quality is LevelBookQuality.UNUSABLE
+    assert not book.supports and not book.resistances and not book.nodes
+    assert "mark" in book.errors[0]

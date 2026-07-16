@@ -1,0 +1,375 @@
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from auto_trade.levels.models import (
+    Level,
+    LevelBook,
+    LevelBookQuality,
+    LevelEvidence,
+    LevelKind,
+    LevelProvenance,
+    LevelRole,
+)
+from auto_trade.observe.health import DataHealth, DataHealthState
+from auto_trade.observe.models import (
+    MarketConditionSet,
+    MarketOverlay,
+    MarketRegime,
+    SymbolSnapshot,
+)
+from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
+from auto_trade.scenario.blueprints.pullback import PullbackSwingBlueprint
+from auto_trade.scenario.blueprints.breakout import BreakoutDayBlueprint
+from auto_trade.scenario.blueprints.sweep_reversal import SweepReversalSwingBlueprint
+from auto_trade.scenario.materializer import (
+    MaterializationAction,
+    materialize_scenario,
+)
+from auto_trade.scenario.registry import BlueprintRegistry
+from auto_trade.strategy.models import (
+    EvidenceGroup,
+    OpinionDisposition,
+    OpinionGrade,
+    Side,
+    SignalDetection,
+    StrategyOpinion,
+)
+
+
+NOW = datetime(2026, 7, 16, 12, tzinfo=timezone.utc)
+
+
+def _level(level_id, role, lo, mid, hi):
+    return Level(
+        id=level_id,
+        symbol="BTCUSDT",
+        role=role,
+        kind=LevelKind.SWING,
+        lo=lo,
+        mid=mid,
+        hi=hi,
+        base_strength=0.8,
+        uncertainty=0.25,
+        evidence=LevelEvidence(touch_count=3, source_families=frozenset({"swing"})),
+        provenance=(
+            LevelProvenance("closed_candles", "1h", NOW, NOW, "frame-1"),
+        ),
+    )
+
+
+def _book(quality=LevelBookQuality.VALID):
+    return LevelBook(
+        symbol="BTCUSDT",
+        frame_id="frame-1",
+        as_of=NOW,
+        watermark=NOW,
+        config_fingerprint="levels-v1",
+        supports=(
+            _level("support-deep", LevelRole.SUPPORT, 95.0, 96.0, 97.0),
+            _level("support-entry", LevelRole.SUPPORT, 99.0, 100.0, 101.0),
+        ),
+        resistances=(
+            _level("resistance-target", LevelRole.RESISTANCE, 109.0, 110.0, 111.0),
+        ),
+        nodes=(),
+        quality=quality,
+    )
+
+
+def _snapshot(
+    *,
+    frame_id="frame-1",
+    health=DataHealthState.HEALTHY,
+    overlays=(),
+    regime=MarketRegime.TREND,
+    mark_value=103.0,
+):
+    mark = Observed(
+        mark_value,
+        FieldMeta(
+            source="binance_futures_public",
+            event_time=NOW,
+            received_time=NOW,
+            received_monotonic=1.0,
+            sequence=None,
+            quality=FieldQuality.VALID,
+        ),
+    )
+    return SymbolSnapshot(
+        frame_id=frame_id,
+        symbol="BTCUSDT",
+        captured_at=NOW,
+        coherent_watermark=NOW,
+        fields={"mark": mark},
+        candles={},
+        data_health=DataHealth(health),
+        market_conditions=MarketConditionSet(
+            regime,
+            frozenset(overlays),
+            ("trend_structure",),
+            NOW,
+            1,
+        ),
+    )
+
+
+def _opinion(
+    *,
+    disposition=OpinionDisposition.CANDIDATE,
+    blueprint_id="A_PULLBACK_SWING_V1",
+    strategy_id="A_pullback_swing",
+    side=Side.LONG,
+    situation_hint="trend_pullback",
+    anchor_hints=None,
+):
+    if anchor_hints is None:
+        anchor_hints = {
+            ("A_pullback_swing", Side.LONG): ("support-entry",),
+            ("A_pullback_swing", Side.SHORT): ("resistance-entry",),
+            ("B_breakout_day", Side.LONG): ("broken-resistance",),
+            ("B_breakout_day", Side.SHORT): ("support-entry",),
+            ("S_sweep_reversal_swing", Side.LONG): ("support-entry",),
+            ("S_sweep_reversal_swing", Side.SHORT): ("resistance-entry",),
+        }.get((strategy_id, side), ("support-entry",))
+    detection = SignalDetection(
+        detector_id=f"{strategy_id}-structure",
+        strategy_id=strategy_id,
+        symbol="BTCUSDT",
+        side=side,
+        evidence_group=EvidenceGroup.STRUCTURE,
+        strength=0.85,
+        reliability=0.8,
+        observed_at=NOW,
+        expires_at=NOW + timedelta(minutes=5),
+        frame_id="frame-1",
+        facts={"higher_low": True},
+        reason="trend pullback reached structural support",
+        anchor_hints=anchor_hints,
+        invalidation_hint="close below deeper support",
+    )
+    return StrategyOpinion(
+        opinion_id="opinion-1",
+        strategy_id=strategy_id,
+        blueprint_id=blueprint_id,
+        frame_id="frame-1",
+        symbol="BTCUSDT",
+        side=side,
+        style="swing",
+        situation_hint=situation_hint,
+        detections=(detection,) if disposition is OpinionDisposition.CANDIDATE else (),
+        group_scores={EvidenceGroup.STRUCTURE: 0.85},
+        evidence_breadth_eff=1.0,
+        confluence_score=0.85,
+        grade=OpinionGrade.A,
+        anchor_hints=anchor_hints,
+        invalidation_intent="close below deeper support",
+        reason="candidate" if disposition is OpinionDisposition.CANDIDATE else "no edge",
+        disqualifiers=(),
+        disposition=disposition,
+    )
+
+
+def _registry():
+    return BlueprintRegistry(
+        (
+            PullbackSwingBlueprint(),
+            BreakoutDayBlueprint(),
+            SweepReversalSwingBlueprint(),
+        )
+    )
+
+
+def test_exact_pullback_blueprint_materializes_level_owned_geometry():
+    result = materialize_scenario(_opinion(), _book(), _snapshot(), _registry())
+
+    assert result.action is MaterializationAction.MATERIALIZED
+    candidate = result.candidate
+    assert candidate is not None
+    assert candidate.blueprint_id == "A_PULLBACK_SWING_V1"
+    assert candidate.legs[0].anchor_id == "support-entry"
+    assert candidate.invalidation.anchor_id == "support-deep"
+    assert candidate.payoff.targets[0].anchor_id == "resistance-target"
+    assert candidate.invalidation.boundary < candidate.legs[0].band.low
+    assert "qty" not in candidate.__dataclass_fields__
+
+
+def test_pullback_short_uses_resistance_entry_and_support_target() -> None:
+    book = LevelBook(
+        symbol="BTCUSDT",
+        frame_id="frame-1",
+        as_of=NOW,
+        watermark=NOW,
+        config_fingerprint="levels-v1",
+        supports=(_level("support-target", LevelRole.SUPPORT, 89.0, 90.0, 91.0),),
+        resistances=(
+            _level("resistance-entry", LevelRole.RESISTANCE, 104.0, 105.0, 106.0),
+            _level("resistance-high", LevelRole.RESISTANCE, 109.0, 110.0, 111.0),
+        ),
+        nodes=(),
+        quality=LevelBookQuality.VALID,
+    )
+    result = materialize_scenario(
+        _opinion(side=Side.SHORT), book, _snapshot(mark_value=103.0), _registry()
+    )
+    assert result.action is MaterializationAction.MATERIALIZED
+    assert result.candidate.legs[0].anchor_id == "resistance-entry"
+    assert result.candidate.invalidation.anchor_id == "resistance-high"
+    assert result.candidate.payoff.targets[0].anchor_id == "support-target"
+
+
+def test_breakout_blueprint_retests_broken_resistance_not_pullback_support() -> None:
+    book = LevelBook(
+        symbol="BTCUSDT",
+        frame_id="frame-1",
+        as_of=NOW,
+        watermark=NOW,
+        config_fingerprint="levels-v1",
+        supports=(_level("old-support", LevelRole.SUPPORT, 99.0, 100.0, 101.0),),
+        resistances=(
+            _level("broken-resistance", LevelRole.RESISTANCE, 109.0, 110.0, 111.0),
+            _level("breakout-target", LevelRole.RESISTANCE, 119.0, 120.0, 121.0),
+        ),
+        nodes=(),
+        quality=LevelBookQuality.VALID,
+    )
+    result = materialize_scenario(
+        _opinion(
+            strategy_id="B_breakout_day",
+            blueprint_id="B_BREAKOUT_DAY_V1",
+            situation_hint="breakout_retest",
+        ),
+        book,
+        _snapshot(regime=MarketRegime.TRANSITION, mark_value=115.0),
+        _registry(),
+    )
+    assert result.action is MaterializationAction.MATERIALIZED
+    assert result.candidate.legs[0].anchor_id == "broken-resistance"
+    assert result.candidate.payoff.targets[0].anchor_id == "breakout-target"
+    assert result.candidate.blueprint_id == "B_BREAKOUT_DAY_V1"
+
+
+def test_sweep_reversal_blueprint_uses_swept_range_edge_and_reclaim_trigger() -> None:
+    result = materialize_scenario(
+        _opinion(
+            strategy_id="S_sweep_reversal_swing",
+            blueprint_id="S_SWEEP_REVERSAL_SWING_V1",
+            situation_hint="liquidity_sweep_reclaim",
+        ),
+        _book(),
+        _snapshot(regime=MarketRegime.RANGE),
+        _registry(),
+    )
+    assert result.action is MaterializationAction.MATERIALIZED
+    candidate = result.candidate
+    assert candidate.legs[0].anchor_id == "support-entry"
+    assert candidate.legs[0].trigger.event == "liquidity_sweep_reclaim"
+    assert candidate.invalidation.anchor_id == "support-entry"
+    assert candidate.blueprint_id == "S_SWEEP_REVERSAL_SWING_V1"
+
+
+@pytest.mark.parametrize(
+    ("opinion", "book", "snapshot", "action", "code"),
+    (
+        (_opinion(disposition=OpinionDisposition.ABSTAIN), _book(), _snapshot(), MaterializationAction.REJECT, "opinion_abstained"),
+        (_opinion(), _book(), _snapshot(frame_id="other"), MaterializationAction.REJECT, "frame_mismatch"),
+        (_opinion(), _book(LevelBookQuality.DEGRADED), _snapshot(), MaterializationAction.DEFER, "level_book_degraded"),
+        (_opinion(), _book(), _snapshot(health=DataHealthState.DEGRADED), MaterializationAction.DEFER, "data_degraded"),
+        (_opinion(), _book(), _snapshot(overlays=(MarketOverlay.VOL_SHOCK,)), MaterializationAction.DEFER, "market_state_unsupported"),
+    ),
+)
+def test_materializer_fails_closed_with_typed_disposition(
+    opinion, book, snapshot, action, code
+):
+    result = materialize_scenario(opinion, book, snapshot, _registry())
+    assert result.action is action
+    assert result.code == code
+    assert result.candidate is None
+
+
+def test_strategy_blueprint_mismatch_is_rejected_without_generic_fallback():
+    result = materialize_scenario(
+        _opinion(blueprint_id="GENERIC_FALLBACK"), _book(), _snapshot(), _registry()
+    )
+    assert result.action is MaterializationAction.REJECT
+    assert result.code == "strategy_blueprint_mismatch"
+    assert result.candidate is None
+
+
+def test_pullback_blueprint_consumes_exact_opinion_anchor_not_nearest_mark_level():
+    result = materialize_scenario(
+        _opinion(anchor_hints=("support-deep",)), _book(), _snapshot(), _registry()
+    )
+    assert result.action is MaterializationAction.MATERIALIZED
+    assert result.candidate.legs[0].anchor_id == "support-deep"
+
+
+def test_blueprint_rejects_unknown_opinion_anchor_without_nearest_level_fallback():
+    result = materialize_scenario(
+        _opinion(anchor_hints=("unknown-level",)), _book(), _snapshot(), _registry()
+    )
+    assert result.action is MaterializationAction.REJECT
+    assert result.code == "opinion_anchor_missing"
+
+
+def test_breakout_blueprint_rejects_exact_anchor_that_price_has_not_broken():
+    book = LevelBook(
+        symbol="BTCUSDT",
+        frame_id="frame-1",
+        as_of=NOW,
+        watermark=NOW,
+        config_fingerprint="levels-v1",
+        supports=(_level("old-support", LevelRole.SUPPORT, 99.0, 100.0, 101.0),),
+        resistances=(
+            _level("broken-resistance", LevelRole.RESISTANCE, 109.0, 110.0, 111.0),
+            _level("future-resistance", LevelRole.RESISTANCE, 119.0, 120.0, 121.0),
+        ),
+        nodes=(),
+        quality=LevelBookQuality.VALID,
+    )
+    result = materialize_scenario(
+        _opinion(
+            strategy_id="B_breakout_day",
+            blueprint_id="B_BREAKOUT_DAY_V1",
+            situation_hint="breakout_retest",
+            anchor_hints=("future-resistance",),
+        ),
+        book,
+        _snapshot(regime=MarketRegime.TRANSITION, mark_value=115.0),
+        _registry(),
+    )
+
+    assert result.action is MaterializationAction.REJECT
+    assert result.code == "opinion_anchor_not_broken"
+
+
+def test_breakdown_blueprint_rejects_exact_anchor_that_price_has_not_broken():
+    book = LevelBook(
+        symbol="BTCUSDT",
+        frame_id="frame-1",
+        as_of=NOW,
+        watermark=NOW,
+        config_fingerprint="levels-v1",
+        supports=(
+            _level("future-support", LevelRole.SUPPORT, 99.0, 100.0, 101.0),
+            _level("lower-support", LevelRole.SUPPORT, 89.0, 90.0, 91.0),
+        ),
+        resistances=(_level("old-resistance", LevelRole.RESISTANCE, 109.0, 110.0, 111.0),),
+        nodes=(),
+        quality=LevelBookQuality.VALID,
+    )
+    result = materialize_scenario(
+        _opinion(
+            strategy_id="B_breakout_day",
+            blueprint_id="B_BREAKOUT_DAY_V1",
+            situation_hint="breakout_retest",
+            side=Side.SHORT,
+            anchor_hints=("future-support",),
+        ),
+        book,
+        _snapshot(regime=MarketRegime.TRANSITION, mark_value=105.0),
+        _registry(),
+    )
+
+    assert result.action is MaterializationAction.REJECT
+    assert result.code == "opinion_anchor_not_broken"

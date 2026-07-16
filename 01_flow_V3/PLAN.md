@@ -1,0 +1,349 @@
+---
+type: board
+status: active
+updated: 2026-07-16
+tags: [crypto, flow_v3, plan, checklist, rebuild, aggressive, selectivity]
+---
+
+# 01_flow_V3 — 전체 진행 큰틀 계획 (PLAN)
+
+> **코드 도착지:** `00_auto_trade/src/auto_trade/` (번호 폴더는 층 인덱스, 생산 import는 유효한 Python 패키지명 사용)
+> **층별 목표:** `01_flow_V3/<NN_*>/Goal.md`
+> **라이브(당분간):** `trade/` · `bot_app/` · `flow_V2/` — cutover 전 삭제·대체 금지
+> **체크:** `[ ]` 미착수 · `[~]` 진행중 · `[x]` 완료(증거 있을 때만) · `[-]` 보류
+> **2026-07-16 변경:** 구 `05_fire` → **`05_entry` 합침**, 이후 번호 한 칸씩 당김 (최종 **00~10**).
+> **2026-07-16 방향 (대표님):** **공격형 봇** — 적은 심볼·선별된 고품질 기회를 hard ceiling 안에서 집중한다. 아래 §설계 철학이 캠페인의 상위 계약이다.
+> **시나리오 정수·스키마 SSOT:** [`04_scenario/Goal.md`](04_scenario/Goal.md) · 구현 체크 [`04_scenario/plan.md`](04_scenario/plan.md).
+
+---
+
+## ★ 설계 철학 — 공격성 × 선별 (대표님 2026-07-16, 캠페인 상위 계약)
+
+> 이 절이 PLAN·전 층 Goal 위에 얹히는 **북극성 계약**이다. 각 층 설계가 이 철학과 충돌하면 이 절이 이긴다.
+
+### 북극성
+
+**적은 심볼(코어 6) · 큰 진입 · 큰 레버리지 · 고품질 진입 다회 → 큰 수익.**
+이 봇을 만드는 이유 자체가 "좋은 자리를, 크게, 반복해서" 잡기 위함이다. 소극적 분산·소액 연습이 아니다.
+
+### 모순 해소 — 안정성은 "작은 사이즈"가 아니라 "진입 선별"에서 온다
+
+지난 실패의 정체: 전략·관리가 부실한 상태에서 시드 10%·1배로 들어가도 **안정적으로 손실이 누적되어 사망**했다.
+작게 넣는 것은 사망 *속도*만 늦출 뿐 *방향*을 못 바꾼다.
+
+- **작은 사이즈는 리스크 관리가 아니다.** 부실한 엣지를 작게 반복 = 안정적 마이너스 = 결국 사망.
+- **진짜 리스크 관리 = 진입 선별력.** 어차피 잃을 자리(불나방)엔 **아예 안 들어간다.** 저품질 신호 = 진입 0. 작게도 안 넣는다.
+- 공격적이라고 이상한 신호에 매매하지 않는다. 공격성 ≠ 남발.
+
+### 공격성의 자리 = 검증된 순비용 edge를 하드 상한 안에서 활용
+
+- 공격성은 `EdgeEstimate.net_lcb_after_cost > 0`과 `ExecutionFeasibility`를 통과한 뒤 적용한다. 신호 grade는 설명·귀속용이며 경제적 edge나 사이즈의 대리변수가 아니다.
+- 최종 허용량은 `min(edge_budget, depth_capacity, margin_cap, trade_risk_cap, liquidation_cap)`이다. Kelly와 grade는 이 하드 상한을 올릴 수 없다.
+- 큰 레버리지 = 큰 notional을 제한 증거금으로 감당하는 **수단**. **실제 트레이드 리스크 = notional × SL 거리(R).** 따라서 레버가 클수록 **SL 규율 + 청산버퍼**가 *더* 중요하다. 공격성은 이 하드 안전선 **안**에서만 커진다.
+
+### 골격 최우선 — 좋은 전략이 빛나려면 마찰 0의 뼈대
+
+신호를 부드럽고 정교하게 **관측·포착·조합**하는 골격이 먼저다. 골격이 정교해야 제대로 된 전략이 빛난다.
+
+```text
+observe    신호 수집  — 기존 신호 엔진 = 탐지기(detector)로 강등, 독립 "발주" 권한 회수
+   ▼
+strategy   전략별 detector 실행 → 구조화 의견  — 단일 엔진 발주 불가, 전략별 필수 증거 계약
+   ▼
+scenario   그 진입신호 기준 매매 도면 1장 — SL/TP 창의적 산출·1·2차·불타기
+   ▼
+manage     시나리오 기준 포지션 관리 심화 — winner를 크게(payoff 소유), SL no-retreat
+```
+
+**엔진 개혁의 핵심:** 지난 "전략 개판"의 정체 = 엔진들이 각자 독립 발주하거나 서로 다른 주문 경로를
+가진 구조다. V3는 엔진을 **의견 생산자**로 제한하고 주문 권한을 05→06→07에 집중한다. 전략별로 필요한
+evidence와 disqualifier를 명시하되 보편적인 탐지 개수 K-of-N은 두지 않는다. 강한 standalone 전략도 자기
+AcceptanceSpec과 비용후 edge를 통과할 수 있고, 약한 탐지를 여러 개 모았다는 이유만으로 통과할 수 없다.
+
+### 진짜 알파가 사는 곳 (창의·딥)
+
+전략 조합 규칙 · 시나리오 설계 · **SL/TP 산출** · 관리 심화 — 여기가 깊고 창의적이어야 한다.
+수익은 사이징 공식이 아니라 **이 품질**에서 나온다. 사이즈/레버는 그 품질을 증폭할 뿐이다.
+
+### 불변 (공격성이 못 넘는 하드 안전선)
+
+mainnet 차단 · kill 우회 금지 · 주문 단일경로(05→06→07) · SL no-retreat · **청산버퍼(큰 레버리지의 생명선)**.
+공격성은 사이즈/레버 노브이지, 이 하드 안전선을 여는 열쇠가 아니다.
+
+### ★★ env 정책 — 하나의 시스템, 전략층만 on/off (대표님 최우선 원칙)
+
+> **이게 제일 중요하다.** 파이프라인은 기능 모음이 아니라 **하나의 매매 시스템**이다.
+
+- **파이프라인 각 층(01·02·04·05·06·07·08·09·10·00)은 시스템의 필수 장기(organ)다** — 켜고 끄는 선택 기능(feature toggle)이 아니다. observe·levels·scenario·entry·risk·execute·manage·learn·infra·app 은 **항상 있는 뼈대+살**이지, `*_ENABLED`로 끌 수 있는 옵션이 아니다.
+- **`*_ENABLED` 방식 토글 신설 금지** (파이프라인 전체). 구식→신식 개편은 토글이 아니라 **교체**(구 코드 삭제, 되돌림=git revert). *(구 live의 ~60개 `CRYPTO_*_ENABLED` 방식 플래그를 V3로 이식하지 않는다 — 대부분 항상-ON 시스템으로 흡수하거나 삭제.)*
+- **on/off가 허용되는 유일한 곳 = 전략층(03)** — 개별 전략/무기를 로스터 `state`(ACTIVE/DISABLED)로 활성·비활성. 그게 "무기 선택". 이것만 켜고 끄는 대상.
+- **env에 들어가는 것 = 세부 튜닝 수치값만** (theta·k·weights·buffer·fraction·threshold·밴드). 이건 섀도우로 돌리는 **다이얼**이지 기능 **스위치**가 아니다. "하드코딩 금지 진의 = 직관 magic number 금지이지 튜닝 수치 env 노출 금지가 아님."
+- 안전 clamp([0,1] 등)·runtime 상태(kill 활성/포지션 상태)는 토글도 튜닝도 아니다 — 시스템 불변 장치.
+
+### 수익 게이트 (배관검증 ≠ 수익검증)
+
+각 층 완성조건의 "스모크 통과"는 골격이 도는 증거일 뿐, 돈 버는 증거가 아니다.
+**cutover 전, 페이퍼에서 (전략×상황)별 net-R·payoff가 목표를 넘겨야 한다**(§3 Phase 6 · §4 횡단). 큰 레버리지는 엣지를 증폭하므로, 엣지가 음수면 증폭도 음수다 — 수익 게이트는 공격형에서 더 중요하다.
+
+---
+
+## 0. 구축 방법론 (전체 시스템)
+
+```text
+① 최종 구현 형태 (각 층 Goal.md)     ← 상위 철학 반영 완료
+② 세부 구현 계획 (층별 plan / 슬라이스)
+③ 슬라이스마다 자료조사 → 구체화 → 구현 → 검수 → 계약·안전·회귀 확인
+```
+
+- **Goal = "다 됐을 때 시스템이 무엇인가"** — 입출력·경계·불변·완성조건 + **이 층이 수익 4레버(빈도·payoff·승률·비용) 중 무엇을 움직이나**.
+- **Plan = Goal을 체크리스트·순서로 쪼갠 것** — Goal과 충돌 시 Goal 우선 개정.
+- **코드 = Plan 슬라이스 단위** — 라이브 `trade/`·`bot_app`·`flow_V2`는 참고·이관 부품. cutover 전 삭제 금지. 성능 방향 변경은 전체 파이프라인과 shadow 체결 모델이 닫힌 뒤 AcceptanceSpec으로만 한다.
+- 순서 감각: 형태 확정(전 층 Goal) → **골격 마찰 제거(01·03 신호 파이프)** → 중심(04·03) → 벽(06·07) → 진입(05) → 관리 심화(08) → app 조립.
+
+### 층별 Goal 최종형태 상태
+
+| # | 층 | Goal 최종형태 | 비고 |
+|---|---|---|---|
+| 00 | app | [x] 2026-07-16 | 오케스트레이션 only |
+| 01 | observe | [x] 2026-07-16 | 시점·출처·품질이 있는 사실만 |
+| 02 | levels | [x] 2026-07-16 | VPVR major SSOT (SL/TP 앵커) |
+| 03 | strategy | [x] 2026-07-16 | detector 실행 → 구조화 전략 의견 |
+| 04 | scenario | [x] 2026-07-16 | ★사건·자본·불타기·SL/TP 정수 |
+| 05 | entry | [x] 2026-07-16 | Fire + leg 요청 (정밀 자리) |
+| 06 | risk | [x] 2026-07-16 | edge/capacity min-combine + 하드 안전선 |
+| 07 | execute | [x] 2026-07-16 | paper/testnet only |
+| 08 | manage | [x] 2026-07-16 | **관리 심화 · payoff 소유** |
+| 09 | learn | [x] 2026-07-16 | point-in-time 원장 + AcceptanceSpec |
+| 10 | infra | [x] 2026-07-16 | env·state·ws (코어 6) |
+
+**다음 단계(방법론 ②):** 골격 신호 파이프(01→03) 마찰 제거 계약 → 파일럿 전략 3개의 04+03+05 세부 plan → 구현 착수.
+
+---
+
+## 1. 파이프라인 맵 (번호 SSOT)
+
+```text
+00_app        루프 조립만 (마지막)
+01_observe    시장·거시 + 순수 심볼 관측 사실
+02_levels     큰 S/R · VPVR (SL/TP·앵커 좌표)
+03_strategy   전략 detector 실행 → 구조화 의견     ★골격 품질
+04_scenario   전략 1:1 시나리오 · 도면 SSOT       ★중심 (SL/TP 산출)
+05_entry      Fire(존·무효) + 1·2차 진입 함수 (정밀 자리)
+06_risk       edge/capacity 기반 sizing + 하드 안전선 ★공격성의 자리
+07_execute    broker (paper | testnet)
+08_manage     동적 21 상황 → 액션 · winner 극대화   ★payoff
+09_learn      불변 사건·귀속 + anti-overfit 검증
+10_infra      env 코어6 · state · ws
+```
+
+| # | Goal | 코드 |
+|---|---|---|
+| 00 | [00_app/Goal.md](00_app/Goal.md) | `00_auto_trade/src/auto_trade/app/` |
+| 01 | [01_observe/Goal.md](01_observe/Goal.md) | `…/observe/` |
+| 02 | [02_levels/Goal.md](02_levels/Goal.md) | `…/levels/` |
+| 03 | [03_strategy/Goal.md](03_strategy/Goal.md) | `…/strategy/` |
+| 04 | [04_scenario/Goal.md](04_scenario/Goal.md) | `…/scenario/` |
+| 05 | [05_entry/Goal.md](05_entry/Goal.md) | `…/entry/` |
+| 06 | [06_risk/Goal.md](06_risk/Goal.md) | `…/risk/` |
+| 07 | [07_execute/Goal.md](07_execute/Goal.md) | `…/execute/` |
+| 08 | [08_manage/Goal.md](08_manage/Goal.md) | `…/manage/` |
+| 09 | [09_learn/Goal.md](09_learn/Goal.md) | `…/learn/` |
+| 10 | [10_infra/Goal.md](10_infra/Goal.md) | `…/infra/` |
+
+**단일 주문 경로:** `05_entry → 06_risk → 07_execute`.
+**신호 흐름:** `01 시장 사실 → 03 detector 실행·조합·등급 → 04 도면 → 05 fire`.
+
+---
+
+## 2. 설계 순서 (번호 순 ≠ 작업 순)
+
+```text
+Phase 0  골격 신호 파이프 계약 (01 ObservationFrame ↔ 03 detector/조합) + 시나리오 핵심 변수 (04)
+Phase 1  03 신호 조합·등급 정의 ──► 04 그 전략용 시나리오 생성 (+ 02 레벨/앵커)
+Phase 2  06 edge/capacity min-combine + 하드 안전선 · 07 집행 (벽)
+Phase 3  05 진입 (Fire + 정밀 자리 1·2차)
+Phase 4  01 관측 마감 · 08 관리 심화(payoff) · 09 복기·티어 보정
+Phase 5  10 인프라 · 00 app 조립
+Phase 6  통합 · 수익 게이트 · cutover (명시 지시 후)
+```
+
+### 의존
+
+```text
+01 Observe (시점·출처·품질이 있는 시장 사실)
+     │
+     ▼
+03 Strategy (탐지기 조합 → 등급 진입신호)   ◄── 02 Levels
+     │
+     ▼
+04 Scenario (전략 1:1 도면 · SL/TP) ◄── 02 Levels
+     │
+     ▼
+05 Entry(Fire+집행요청) ─► 06 Risk(공격 티어+안전선) ─► 07 Exec
+                                   ▲
+08 Manage(심화·payoff) ◄── Position · 04 상속       │
+09 Learn(point-in-time 원장 + AcceptanceSpec) ───────┘ (allowlisted numeric proposal)
+00 App    ◄── 01~10 시그니처 확정 후
+10 Infra  ── 배관 (코어6 env 조기 가능)
+```
+
+---
+
+## 3. 구현 체크리스트
+
+세부 상태와 잔여 작업의 SSOT는 각 층 `plan.md`다. 여기서는 횡단 완성도만 기록한다.
+
+### Phase 0 - 문서·계약 기반
+
+- [x] 00~10 모든 층 `Goal.md`, `research.md`, `plan.md` 존재
+- [x] 생산 package를 `00_auto_trade/src/auto_trade/`로 고정
+- [x] 01 facts / 03 detector ownership / 04 coordinate ownership 경계 확정
+- [x] 전략 ID와 ScenarioBlueprint의 exact 1:1 registry 계약
+- [x] `TradeabilityState`, `EdgeEstimate`, `ExecutionFeasibility`, `OpportunityArbiter` 계약
+- [x] 명시적 risk 단위, approval source binding, 21상황 관리 우선순위, AcceptanceSpec 설계
+
+### Phase 1 - 순수 도메인 코어
+
+- [x] 01 immutable snapshot·freshness·health·order-book sequence·coherent deterministic builder core
+- [x] 02 immutable LevelBook·profile/build/query core
+- [x] 03 detector/spec/roster/exact runner/side별 opinion·abstention/confluence core;
+  보편 hard K-of-N 없음
+- [x] 04 blueprint registry·geometry·PIT/current-tail edge·capacity·cluster-aware arbiter core; 기본 3 blueprint
+- [x] 05 trigger registry·leg lifecycle·quantity-free idempotent EntryIntent core
+- [x] 06 explicit-unit sizing·allocation/group budget·portfolio/cluster heat·stale/protection-debt·
+  transaction-level shared portfolio/cluster/margin reservation caps·same-intent duplicate deny·
+  single-bracket planned-stop MM+buffer·hard-cap approval core
+- [~] 08 exact 21 situations·one-action lattice·SL no-retreat·bounded LLM proposal core; 06/07 routing 잔여
+- [~] 09 point-in-time event/correction ledger·frozen AcceptanceSpec·trial/holdout core; 통계 엔진 잔여
+
+### Phase 2 - 효과·내구성·복구
+
+- [~] 07 proof-bound payload, one-use CAS, durable outbox, UNKNOWN/late/partial fill와 protection projection;
+  concrete shadow/testnet adapter 미완료
+- [~] 10 typed mode/core6/endpoints, health/recovery, atomic effect store, monotonic fencing;
+  process flock/startup/market adapter 미완료
+- [~] 00 readiness-aware lifecycle controller·non-overlapping cadence·bounded TaskSupervisor·
+  typed 05→06→07 prepare service; full composition/watchdog 미완료
+- [~] reservation+approval+effect outbox+shared group/portfolio/cluster/margin caps+execution/protection projection transaction;
+  position/accounting projection 잔여
+- [~] aggregate owner lease·fencing token·stable-inode process flock·crash rollback;
+  boot adapter·migration 잔여
+
+### Phase 3 - 전략·시나리오 완성
+
+- [x] 파일럿 3전략의 6개 closed-bar detector와 long/short mirror, exact strategy-owned registry
+- [x] 파일럿 StrategyOpinion anchor를 3개 전용 Blueprint가 정확히 소비하고 nearest fallback을 거부
+- [x] breakout Blueprint가 exact anchor의 방향별 실제 돌파를 재검증하고 미돌파 long/short를 typed reject
+- [x] legacy 33 strategy/57 engine 전수 inventory 및 pure/coordinate/execution/data/duplicate 분류
+- [x] 33/57 disposition manifest와 typed field/candle requirement, causal micro-anchor,
+  mandatory/alternative anchor 선행 계약
+- [x] L1 FVG reclaim을 첫 원자 이관: `FVGSignal` predicate 재작성, exact micro-anchor Blueprint,
+  long/short causal·freshness·geometry 반례
+- [x] L3 trendline bounce 원자 이관: trigger-excluded constrained log fit, replayable dynamic anchor,
+  bounded touch/deep-penetration reject, next-index retest Blueprint와 long/short/self-reference 반례
+- [x] L2 naked POC 원자 이관: UTC daily completed profile identity, POC-bin touch lifecycle,
+  closed M15 reversal evidence, exact target/reversal/invalidation Blueprint
+- [x] L4 native 3m MR 원자 이관: trigger-excluded frozen BB, RSI/ATR closed evidence,
+  band-walk/overlay/cadence fail-close, finite two-leg S7 Blueprint, exact 05 watcher evaluator
+- [x] BM1 momentum burst 원자 이관: closed H1/M15 slow-momentum confirmation, trigger-excluded
+  median RVOL, controlled impulse anchors, bounded S6 retrace와 exact new-M15 watcher evaluator
+- [ ] 나머지 25개 전략 disposition/detector 하베스트와 33개 전체 parity
+- [ ] production scan composition에서 01→03→04 단일 호출경로 배선
+
+- [ ] 확정 strategy roster와 각 전략의 exact one blueprint 전체 구현
+- [ ] trend/range/transition/shock/drought/cascade/dislocation/contagion/event 상태별 long·short coverage matrix 충족
+- [ ] 모든 blueprint의 구조 SL, multi-target payoff, add constraints, expiry/invalidation 테스트
+- [ ] 비용·market impact·queue/fill 분포의 state/size-conditioned calibration adapter
+
+### Phase 4 - 단일 파이프라인 조립
+
+- [ ] public mainnet read-only collector -> 01 coherent snapshot
+- [ ] 01 -> 02 -> 03 -> 04 -> 05 -> 06 -> 07 shadow effect 한 바퀴
+- [ ] fill/position -> 08 -> 06 -> 07 단일 mutation path
+- [ ] 모든 결정을 09 raw event에 point-in-time 기록
+- [ ] stale/UNKNOWN/protection debt/restart에서 신규 위험 증가 0
+
+### Phase 5 - 검증·cutover
+
+- [ ] nested purged walk-forward + untouched holdout + fixed AcceptanceSpec
+- [ ] regime×side×liquidity×event cell별 n_eff·net-R LCB·PF LCB·tail/capacity/cost stress
+- [ ] shadow fill realism과 Binance virtual lifecycle 검증
+- [ ] V2 scan freeze·state migrate/drain·open-state reconcile·owner transfer·이중 submit 0
+- [ ] 대표님 명시 승인 후 V3 shadow/binance_virtual entrypoint 전환
+- [ ] 어떤 결과도 mainnet/live/real/prod 주문 승격 근거가 되지 않음
+
+---
+
+## 4. 횡단 체크 (매 Phase)
+
+- [ ] 상위 철학(공격성×선별) 준수 — 저품질 진입 0, 공격성은 사이즈/레버로만
+- [ ] **env 정책 준수** — 파이프라인 `*_ENABLED` 방식 토글 신설 0 (on/off는 전략층 로스터만), env=튜닝 수치만
+- [ ] Goal 범위 준수 · 주문 단일경로 (05→06→07)
+- [ ] mainnet/LIVE 신설 0 · 시크릿 로그 0
+- [ ] 하드 안전선(SL no-retreat·청산버퍼) 불변
+- [ ] 테스트/스모크 증거 + 계약·안전·회귀 확인 (성능 판정은 최종 AcceptanceSpec)
+- [ ] 대표님 감시 슬라이스면 브리핑
+
+---
+
+## 5. OPEN 이슈
+
+| ID | 이슈 | 층 | 상태 |
+|---|---|---|---|
+| O1 | 전체 strategy roster와 strategy별 blueprint 연구·구현 | 03/04 | OPEN |
+| O2 | Stage 2에서만 확정할 numeric risk/cost/fill calibration | 04/06/07/09 | DEFERRED |
+| O3 | durable transactional store/outbox/ownership fencing | 07/10 | OPEN |
+| O4 | concrete public-data/shadow/binance_virtual adapters | 01/07/10 | OPEN |
+| O5 | 08 LLMManagementProposal의 schema/clamp/risk routing | 08 | OPEN |
+| O6 | V2 open-state migration과 V3 composition root | 00/10 | OPEN |
+
+---
+
+## 6. 현재 스냅샷 (2026-07-16)
+
+| 항목 | 상태 |
+|---|---|
+| 문서 00~10 | 각 층 Goal/research/plan 존재 |
+| 생산 코드 | `src/auto_trade` 11 package 핵심 계약·순수 코어 구현, 전체 adapter/조립은 미완료 |
+| 자동 검증 | `tests/auto_trade` 층별 계약 테스트 존재 |
+| 현재 운영 코드 | `trade/` · `bot_app/`; V3는 아직 미배선 |
+
+### 다음 1칸
+
+1. [~] 10 durable store/outbox/ownership fencing
+2. [ ] 07 UNKNOWN/partial-fill/protection convergence adapter
+3. [ ] strategy roster와 1:1 blueprint 전체 구현
+4. [ ] 00 concrete composition과 restart/cutover 검증
+
+---
+
+## 7. 갱신 규칙
+
+1. 완료 시 체크 `[x]` + 날짜.
+2. 상세는 Goal 또는 층 plan/result.
+3. 라이브 `trade` 와 V3 이관 섞지 않음.
+4. cutover = 대표님 지시 후에만 Phase 6.
+5. **철학 절(§설계 철학)이 각 층 Goal 위에 얹힌다** — 충돌 시 철학 절 우선, Goal 개정.
+
+---
+
+## 8. 캠페인 anti-idea 원장 (flow_V2 하베스트 — 되살리지 말 것)
+
+> 구 flow_V2가 실측·적대검증으로 **기각한** 것들. V3 구현 중 "좋아 보여서" 다시 넣지 않는다(각 층 Goal §하베스트에 상세).
+
+| 기각 대상 | 이유 | 대체 |
+|---|---|---|
+| 11인자 곱연쇄 사이징 | 사이즈 0 붕괴(반-공격성) | 단일 Kelly + min-combine (06) |
+| 고정 등급배수(1.20/…/0.25) 하드코딩 | 비단조(4.8× 역전) | 실측 WR 단조성 검증 후 티어 (06·09) |
+| **무조건** stop-entry 돌파 추격 | 제네릭 추격 −EV(phantom fill) | retest-limit 기본 + **강한 돌파는 강도게이트 추격**(섀도우 학습, 04 S1ⓑ) |
+| 제네릭 k×ATR SL / 고립 SL 확대 | RR 붕괴→진입 역감소 | 구조 무효화 + 버퍼, holistic set (04·05) |
+| born_pct·engine-name 라우팅 | breakout 굶김·byte-identical | situation_archetype (04) |
+| 단일 엔진 독립 발주 | 노이즈·평행 주문경로 | 구조화 StrategyOpinion→공통 04→05→06→07 (03) |
+| 하드 AND 관리 게이트 | 0발화 | 단일 conviction 연속 soft-band (08) |
+| min_sl floor 상향 | 패자 2/3=방향오류, 순손실 | 진입 selectivity + maker (04·08) |
+| 피보/엘리엇 **진입** 좌표 | 반증(익절 참조만 유효) | 수평 S/R·VPVR (03) |
+| event-bus 전면전환·ML meta·grid | 재작성 리스크>이득·E=0 | loop 오케스트레이터 (00) |
+| record-only 무기한 shadow 검증 | n<50→1년+ 불가 | 오프라인 replay(상대순위) (09) |
+| 방식 env 토글(dual-path) | 이원화 | 구식 삭제, 되돌림=git revert (전층) |
+
+> 단, **세부 튜닝 수치(theta/k/weights)의 env 노출은 유지**(하드코딩 금지 진의=직관 magic number 금지이지 튜닝 노출 금지 아님).
