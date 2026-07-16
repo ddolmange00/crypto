@@ -178,7 +178,9 @@ rg -n 'fapi\.binance\.com|api\.binance\.com|MAINNET|LIVE|REAL|PROD' \
 
 > 핵심 판정: `ApprovedOrder` dataclass·lifecycle reducer(단조·late-fill 수렴)=**유지**. 재설계 대상 = **보호경로 전체**(관리승인 모델+보호빌더+STOP OrderKind+ProtectionEvent 생산자). `SqliteApprovalLedger`(approval.py:123)=effect_store와 2중 durable ledger → **흡수·폐기**(이원화 §7-8③). ★신규 latent(S2): claim `_denial_reason:108`을 보호주문이 재사용하면 **kill 시점 보호탈출 차단 = 구조확정 2 위반** → X5c.
 
-### X5b 보호주문 경로 (R3 근본 — 구조확정 2 보호경로)
+### X5b 보호주문 경로 (R3 근본 — 구조확정 2 보호경로) — ✅ substrate 구현·검수 2026-07-17 (Stage2 슬라이스4, 증거 = `pipeline/results/session_20260717_stage2_slice4_protection_path.md`)
+
+> codex 구현 + 3렌즈 1R + grok 2R — S0=0·debt exact 0(same-float `.hex()` 대조)·진입 digest byte-보존. **배선 잔여(별도 슬라이스 — 필수)**: ①**X5b-b 관리 prepare 레인**(prepare 미-action-aware → 보호가 진입 cap에 DENIED 가능 + reservation_id 충돌로 SL+TP 브래킷/재arm 불가 — 3채널 공통, 배선 시 S1) ②데드맨 + terminal 잔여 fill 보호(PARTIAL→CANCELED 갭) ③protection_lost producer(취소된 stop이 보호로 위장) ④adapter 계약(reduce_only 존중·Binance closePosition=qty 미지정·planned-projection 전달) ⑤**⚠️TIGHTEN 경로는 현 빌더 재사용 금지** — 방향 가드 피벗이 avg_fill이라 이익측 트레일/본절 stop 과차단(초기 arm 전용). PROTECT-초기 vs TIGHTEN 분리 또는 mark+no-retreat 피벗(grok 2R).
 
 - [ ] `OrderKind` 확장: STOP_MARKET / TAKE_PROFIT_MARKET (reduce_only, closePosition=true).
 - [ ] `ManagementApproval` 모델 신설(08 발원: position_id·side·reduce_qty·new_stop) — `RiskApproval`은 진입 전용(approved_entry_price·intent 매칭)이라 분리. 06은 증가만 게이트.

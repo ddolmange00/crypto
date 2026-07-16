@@ -11,6 +11,7 @@ from enum import Enum
 from typing import Optional
 
 from auto_trade.entry.models import EntryIntent
+from auto_trade.execute.lifecycle import ExecutionProjection
 from auto_trade.risk.models import RiskApproval
 from auto_trade.strategy.models import Side
 
@@ -25,6 +26,8 @@ class OrderAction(str, Enum):
 class OrderKind(str, Enum):
     MARKET = "market"
     LIMIT = "limit"
+    STOP_MARKET = "stop_market"
+    TAKE_PROFIT_MARKET = "take_profit_market"
 
 
 def _text(value: str, name: str) -> str:
@@ -52,11 +55,13 @@ def _payload_fields(
     quantity: float,
     reference_price: float,
     limit_price: Optional[float],
-    stop_price: float,
+    stop_price: Optional[float],
+    take_profit_price: Optional[float],
     notional: float,
     risk_cash: float,
     leverage: int,
     reduce_only: bool,
+    close_position: bool,
     post_only: bool,
     time_in_force: str,
     edge_digest: str,
@@ -68,7 +73,7 @@ def _payload_fields(
     policy_version: str,
     expires_at: datetime,
 ) -> dict[str, object]:
-    return {
+    fields = {
         "approval_id": approval_id,
         "reservation_id": reservation_id,
         "reservation_version": reservation_version,
@@ -101,11 +106,91 @@ def _payload_fields(
         "policy_version": policy_version,
         "expires_at": expires_at.isoformat(),
     }
+    if action in (OrderAction.REDUCE, OrderAction.PROTECT):
+        fields["take_profit_price"] = take_profit_price
+        fields["close_position"] = close_position
+    return fields
 
 
 def _digest(**fields: object) -> str:
     encoded = json.dumps(fields, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class PositionRef:
+    scenario_id: str
+    leg_id: str
+    symbol: str
+    side: Side
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "scenario_id", _text(self.scenario_id, "scenario_id"))
+        object.__setattr__(self, "leg_id", _text(self.leg_id, "leg_id"))
+        object.__setattr__(self, "symbol", _text(self.symbol, "symbol").upper())
+        if not isinstance(self.side, Side):
+            raise ValueError("position side must be LONG or SHORT")
+
+
+@dataclass(frozen=True)
+class ManagementApproval:
+    management_approval_id: str
+    position_ref: PositionRef
+    action: OrderAction
+    quantity: Optional[float]
+    close_position: bool
+    stop_price: Optional[float]
+    take_profit_price: Optional[float]
+    issued_at: datetime
+    expires_at: datetime
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "management_approval_id",
+            _text(self.management_approval_id, "management_approval_id"),
+        )
+        if not isinstance(self.position_ref, PositionRef):
+            raise ValueError("position_ref must be a PositionRef")
+        if not isinstance(self.action, OrderAction):
+            raise ValueError("action must be an OrderAction")
+        if self.action not in (OrderAction.REDUCE, OrderAction.PROTECT):
+            raise ValueError("risk-increasing action is not allowed for management approval")
+        if not isinstance(self.close_position, bool):
+            raise ValueError("close_position must be boolean")
+        for name in ("quantity", "stop_price", "take_profit_price"):
+            value = getattr(self, name)
+            if value is not None and (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise ValueError(f"{name} must be finite and positive")
+        if self.action is OrderAction.REDUCE:
+            if self.quantity is None:
+                raise ValueError("REDUCE approval requires quantity")
+            if self.close_position:
+                raise ValueError("REDUCE approval cannot close the full position")
+            if self.stop_price is not None or self.take_profit_price is not None:
+                raise ValueError("REDUCE approval cannot carry protection prices")
+        else:
+            if self.quantity is not None:
+                raise ValueError("PROTECT approval uses the filled position quantity")
+            if not self.close_position:
+                raise ValueError("PROTECT approval must close the full position")
+            if (self.stop_price is None) == (self.take_profit_price is None):
+                raise ValueError(
+                    "PROTECT approval requires exactly one stop or take-profit price"
+                )
+        for value, name in (
+            (self.issued_at, "issued_at"),
+            (self.expires_at, "expires_at"),
+        ):
+            if value.tzinfo is None or value.utcoffset() is None:
+                raise ValueError(f"{name} must be timezone-aware")
+        if self.expires_at <= self.issued_at:
+            raise ValueError("management approval expiry must follow issuance")
 
 
 @dataclass(frozen=True)
@@ -126,11 +211,13 @@ class ApprovedOrder:
     quantity: float
     reference_price: float
     limit_price: Optional[float]
-    stop_price: float
+    stop_price: Optional[float]
+    take_profit_price: Optional[float]
     notional: float
     risk_cash: float
     leverage: int
     reduce_only: bool
+    close_position: bool
     post_only: bool
     time_in_force: str
     payload_digest: str
@@ -164,22 +251,60 @@ class ApprovedOrder:
         object.__setattr__(self, "symbol", _text(self.symbol, "symbol").upper())
         if self.expires_at.tzinfo is None or self.expires_at.utcoffset() is None:
             raise ValueError("expires_at must be timezone-aware")
-        for name in ("quantity", "reference_price", "stop_price", "notional", "risk_cash"):
+        for name in ("quantity", "reference_price", "notional"):
             value = getattr(self, name)
             if not math.isfinite(value) or value <= 0:
                 raise ValueError(f"{name} must be finite and positive")
+        for name in ("stop_price", "take_profit_price"):
+            value = getattr(self, name)
+            if value is not None and (not math.isfinite(value) or value <= 0):
+                raise ValueError(f"{name} must be finite and positive")
+        if not math.isfinite(self.risk_cash) or self.risk_cash < 0:
+            raise ValueError("risk_cash must be finite and non-negative")
+        if self.action in (OrderAction.ENTRY, OrderAction.ADD) and self.risk_cash <= 0:
+            raise ValueError("risk-increasing action requires positive risk_cash")
         if self.limit_price is not None and (
             not math.isfinite(self.limit_price) or self.limit_price <= 0
         ):
             raise ValueError("limit_price must be finite and positive")
         if self.order_kind is OrderKind.LIMIT and self.limit_price is None:
             raise ValueError("limit order requires a price")
-        if self.order_kind is OrderKind.MARKET and self.limit_price is not None:
-            raise ValueError("market order cannot carry a limit price")
+        if self.order_kind is not OrderKind.LIMIT and self.limit_price is not None:
+            raise ValueError("non-limit order cannot carry a limit price")
+        if self.order_kind is OrderKind.STOP_MARKET and self.stop_price is None:
+            raise ValueError("stop-market order requires a stop price")
+        if (
+            self.order_kind is OrderKind.TAKE_PROFIT_MARKET
+            and self.take_profit_price is None
+        ):
+            raise ValueError("take-profit-market order requires a take-profit price")
         if self.post_only and self.order_kind is not OrderKind.LIMIT:
             raise ValueError("post_only requires a limit order")
         if self.action in (OrderAction.ENTRY, OrderAction.ADD) and self.reduce_only:
             raise ValueError("risk-increasing action cannot be reduce_only")
+        if self.action in (OrderAction.REDUCE, OrderAction.PROTECT) and not self.reduce_only:
+            raise ValueError("risk-reducing action must be reduce_only")
+        if self.action in (OrderAction.ENTRY, OrderAction.ADD) and self.close_position:
+            raise ValueError("risk-increasing action cannot close a position")
+        if self.action is OrderAction.PROTECT and not self.close_position:
+            raise ValueError("protective action must close the full position")
+        if self.action is OrderAction.REDUCE and self.close_position:
+            raise ValueError("partial reduction cannot close the full position")
+        if self.action in (OrderAction.ENTRY, OrderAction.ADD) and self.order_kind in (
+            OrderKind.STOP_MARKET,
+            OrderKind.TAKE_PROFIT_MARKET,
+        ):
+            raise ValueError("risk-increasing action cannot use a protective order kind")
+        if self.action is OrderAction.PROTECT and self.order_kind not in (
+            OrderKind.STOP_MARKET,
+            OrderKind.TAKE_PROFIT_MARKET,
+        ):
+            raise ValueError("protective action requires a protective order kind")
+        if self.action is OrderAction.REDUCE and self.order_kind not in (
+            OrderKind.MARKET,
+            OrderKind.LIMIT,
+        ):
+            raise ValueError("reduce action requires a market or limit order kind")
         expected = _digest(
             **_payload_fields(
                 approval_id=self.approval_id,
@@ -199,10 +324,12 @@ class ApprovedOrder:
                 reference_price=self.reference_price,
                 limit_price=self.limit_price,
                 stop_price=self.stop_price,
+                take_profit_price=self.take_profit_price,
                 notional=self.notional,
                 risk_cash=self.risk_cash,
                 leverage=self.leverage,
                 reduce_only=self.reduce_only,
+                close_position=self.close_position,
                 post_only=self.post_only,
                 time_in_force=self.time_in_force,
                 edge_digest=self.edge_digest,
@@ -268,10 +395,12 @@ def build_approved_order(
         reference_price=reference_price,
         limit_price=limit_price,
         stop_price=approval.stop_price,
+        take_profit_price=None,
         notional=notional,
         risk_cash=risk_cash,
         leverage=approval.leverage,
         reduce_only=False,
+        close_position=False,
         post_only=post_only,
         time_in_force=tif,
         edge_digest=approval.edge_digest,
@@ -301,10 +430,12 @@ def build_approved_order(
         reference_price=reference_price,
         limit_price=limit_price,
         stop_price=approval.stop_price,
+        take_profit_price=None,
         notional=notional,
         risk_cash=risk_cash,
         leverage=approval.leverage,
         reduce_only=False,
+        close_position=False,
         post_only=post_only,
         time_in_force=tif,
         payload_digest=_digest(**core),
@@ -319,4 +450,203 @@ def build_approved_order(
     )
 
 
-__all__ = ["ApprovedOrder", "OrderAction", "OrderKind", "build_approved_order"]
+def _management_payload_digest(approval: ManagementApproval) -> str:
+    return _digest(
+        management_approval_id=approval.management_approval_id,
+        scenario_id=approval.position_ref.scenario_id,
+        leg_id=approval.position_ref.leg_id,
+        symbol=approval.position_ref.symbol,
+        position_side=approval.position_ref.side.value,
+        action=approval.action.value,
+        quantity=approval.quantity,
+        close_position=approval.close_position,
+        stop_price=approval.stop_price,
+        take_profit_price=approval.take_profit_price,
+        issued_at=approval.issued_at.isoformat(),
+        expires_at=approval.expires_at.isoformat(),
+    )
+
+
+def _build_management_order(
+    approval: ManagementApproval,
+    projection: ExecutionProjection,
+    *,
+    client_order_id: str,
+    quantity: float,
+    order_kind: OrderKind,
+) -> ApprovedOrder:
+    if projection.average_fill_price is None:
+        raise ValueError("management order requires a filled average price")
+    if not math.isfinite(quantity) or quantity <= 0:
+        raise ValueError("management quantity must be finite and positive")
+    reference_price = projection.average_fill_price
+    position = approval.position_ref
+    if approval.action is OrderAction.PROTECT:
+        # Protective prices must sit on the correct side of the fill: the stop
+        # on the loss side, the take-profit on the gain side — a wrong-side
+        # closePosition trigger fires immediately instead of protecting.
+        if approval.stop_price is not None:
+            loss_side_ok = (
+                approval.stop_price < reference_price
+                if position.side is Side.LONG
+                else approval.stop_price > reference_price
+            )
+            if not loss_side_ok:
+                raise ValueError("protective stop must be on the loss side of the fill")
+        if approval.take_profit_price is not None:
+            gain_side_ok = (
+                approval.take_profit_price > reference_price
+                if position.side is Side.LONG
+                else approval.take_profit_price < reference_price
+            )
+            if not gain_side_ok:
+                raise ValueError(
+                    "protective take-profit must be on the gain side of the fill"
+                )
+    order_side = Side.SHORT if position.side is Side.LONG else Side.LONG
+    position_identity = (
+        f"mgmt:{position.scenario_id}:{position.leg_id}:"
+        f"{position.symbol}:{position.side.value}"
+    )
+    approval_digest = _management_payload_digest(approval)
+    stop_price = approval.stop_price if approval.action is OrderAction.PROTECT else None
+    take_profit_price = (
+        approval.take_profit_price if approval.action is OrderAction.PROTECT else None
+    )
+    risk_cash = (
+        quantity * abs(reference_price - stop_price)
+        if stop_price is not None
+        else 0.0
+    )
+    notional = quantity * reference_price
+    reservation_id = f"{position_identity}:reservation"
+    intent_id = f"{position_identity}:{approval.action.value}"
+    core = _payload_fields(
+        approval_id=approval.management_approval_id,
+        reservation_id=reservation_id,
+        reservation_version=1,
+        intent_id=intent_id,
+        intent_payload_digest=approval_digest,
+        decision_id=f"mgmt:{approval.management_approval_id}",
+        scenario_id=position.scenario_id,
+        leg_id=position.leg_id,
+        client_order_id=_text(client_order_id, "client_order_id"),
+        symbol=position.symbol,
+        side=order_side,
+        action=approval.action,
+        order_kind=order_kind,
+        quantity=quantity,
+        reference_price=reference_price,
+        limit_price=None,
+        stop_price=stop_price,
+        take_profit_price=take_profit_price,
+        notional=notional,
+        risk_cash=risk_cash,
+        leverage=1,
+        reduce_only=True,
+        close_position=approval.close_position,
+        post_only=False,
+        time_in_force="GTC" if order_kind is not OrderKind.MARKET else "IOC",
+        edge_digest="mgmt:risk-reducing",
+        feasibility_digest="mgmt:risk-reducing",
+        portfolio_version=0,
+        bracket_version="mgmt:not-applicable",
+        health_version="mgmt:not-applicable",
+        kill_epoch=0,
+        policy_version="mgmt:risk-reducing:v1",
+        expires_at=approval.expires_at,
+    )
+    return ApprovedOrder(
+        approval_id=approval.management_approval_id,
+        reservation_id=reservation_id,
+        reservation_version=1,
+        intent_id=intent_id,
+        intent_payload_digest=approval_digest,
+        decision_id=f"mgmt:{approval.management_approval_id}",
+        scenario_id=position.scenario_id,
+        leg_id=position.leg_id,
+        client_order_id=core["client_order_id"],
+        symbol=position.symbol,
+        side=order_side,
+        action=approval.action,
+        order_kind=order_kind,
+        quantity=quantity,
+        reference_price=reference_price,
+        limit_price=None,
+        stop_price=stop_price,
+        take_profit_price=take_profit_price,
+        notional=notional,
+        risk_cash=risk_cash,
+        leverage=1,
+        reduce_only=True,
+        close_position=approval.close_position,
+        post_only=False,
+        time_in_force=core["time_in_force"],
+        payload_digest=_digest(**core),
+        edge_digest=core["edge_digest"],
+        feasibility_digest=core["feasibility_digest"],
+        portfolio_version=0,
+        bracket_version=core["bracket_version"],
+        health_version=core["health_version"],
+        kill_epoch=0,
+        policy_version=core["policy_version"],
+        expires_at=approval.expires_at,
+    )
+
+
+def build_protective_order(
+    management_approval: ManagementApproval,
+    projection: ExecutionProjection,
+    *,
+    client_order_id: str,
+) -> ApprovedOrder:
+    if management_approval.action is not OrderAction.PROTECT:
+        raise ValueError("protective order requires a PROTECT management approval")
+    order_kind = (
+        OrderKind.STOP_MARKET
+        if management_approval.stop_price is not None
+        else OrderKind.TAKE_PROFIT_MARKET
+    )
+    return _build_management_order(
+        management_approval,
+        projection,
+        client_order_id=client_order_id,
+        quantity=projection.cumulative_filled_quantity,
+        order_kind=order_kind,
+    )
+
+
+def build_reduce_order(
+    management_approval: ManagementApproval,
+    projection: ExecutionProjection,
+    *,
+    client_order_id: str,
+) -> ApprovedOrder:
+    if management_approval.action is not OrderAction.REDUCE:
+        raise ValueError("reduce order requires a REDUCE management approval")
+    quantity = management_approval.quantity
+    if quantity is None:
+        raise ValueError("reduce order requires an approved quantity")
+    if quantity >= projection.cumulative_filled_quantity:
+        raise ValueError(
+            "reduce quantity must stay below the filled quantity; full close is PROTECT"
+        )
+    return _build_management_order(
+        management_approval,
+        projection,
+        client_order_id=client_order_id,
+        quantity=quantity,
+        order_kind=OrderKind.MARKET,
+    )
+
+
+__all__ = [
+    "ApprovedOrder",
+    "ManagementApproval",
+    "OrderAction",
+    "OrderKind",
+    "PositionRef",
+    "build_approved_order",
+    "build_protective_order",
+    "build_reduce_order",
+]

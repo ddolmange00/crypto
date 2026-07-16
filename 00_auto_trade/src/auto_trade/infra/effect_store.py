@@ -14,7 +14,7 @@ from auto_trade.execute.approval import (
     ApprovalConflict,
     ApprovalContext,
 )
-from auto_trade.execute.models import ApprovedOrder
+from auto_trade.execute.models import ApprovedOrder, OrderAction
 from auto_trade.execute.lifecycle import (
     ExecutionEvent,
     ExecutionProjection,
@@ -412,7 +412,14 @@ class SqliteEffectStore:
                 (
                     next_state.value,
                     lease.fencing_token,
-                    context.now.isoformat() if reason is None else None,
+                    # claimed_at feeds only the entry-rate kill metric; protective
+                    # re-arms must never count toward (or trip) the entry freq kill.
+                    (
+                        context.now.isoformat()
+                        if reason is None
+                        and order.action in (OrderAction.ENTRY, OrderAction.ADD)
+                        else None
+                    ),
                     next_reason,
                     order.approval_id,
                     EffectState.READY.value,
@@ -625,6 +632,8 @@ class SqliteEffectStore:
     ) -> str | None:
         if now > order.expires_at:
             return "approval_expired"
+        if order.action in (OrderAction.PROTECT, OrderAction.REDUCE):
+            return None
         if authority.kill_entries:
             return "kill_entries"
         if authority.kill_epoch != order.kill_epoch:
