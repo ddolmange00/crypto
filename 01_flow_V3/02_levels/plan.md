@@ -113,6 +113,25 @@ invalidation_candidates(book, side, entry_band, query) -> tuple[Level, ...]
 - 반환 정렬과 tie-break를 고정한다.
 - 하위 층은 Level ID를 journal에 저장한다.
 
+### L6a. SL/TP 선택 쿼리 중앙화 + LVN 회피 (04 소비 계약) [3-part 검토 2026-07-17]
+
+> 근거(lead CONFIRMED): A3 좌표 매핑("HVN outer edge SL·**LVN 안쪽 SL 금지**")을 강제할 쿼리 표면이 전무 — `invalidation_candidates`·`levels_between`은 **소비자 0건(dead)**이고, outer-edge SL 선택 로직이 blueprint들(pullback·breakout·sweep_reversal·_single_leg 등)에 **로컬 중복 하드코딩**됨. 04가 로컬 재발명으로 좌표 SSOT를 깨는 구조(§3-J latent coupling).
+
+1. RED: (a) 반환된 invalidation 후보 boundary가 어떤 LVN node band와도 안 겹침 (b) HVN outer edge(support=.lo−unc / resistance=.hi+unc) 기준 정렬 (c) LVN 안쪽 SL 후보 미반환.
+2. `invalidation_candidates(book, side, entry_band, *, avoid_lvn=True)` 확장 — `book.nodes`의 `VPVR_LVN` band 회피.
+3. `sl_boundary(level, side, *, buffer_uncertainty=True)` 헬퍼 신설 → blueprint 중복 산식을 단일 함수로 치환(04 wiring 시).
+4. `levels_between`은 04 소비 배선과 동시 채택하거나 제거(dead 유지 금지 — 평행 SSOT 방지).
+
+### L6b. uncertainty band 정밀화 (research §5.4 승격) [3-part]
+
+- 현 `uncertainty=bin_size/2` 단일 근사(`book.py`) → bucket size·tick size·multi-resolution 분산 결합으로 대체. `Level.uncertainty`는 이미 04 SL이 소비 중(pullback:53) — SL 버퍼 정밀도 직결, 저비용 고효과.
+- RED: 동일 config 결정론 · tick 확대 시 단조 증가 · multi-res 불안정 노드에서 증가.
+
+### L6c. major selection 구체화 (기존 L6 — 미착수) [3-part]
+
+- complete-link 폭 상한(`config.max_band_width` **필드 신설** — L2에 누락 확인) merge · 대표가=volume/provenance-aware(center 평균 금지) · 최소 간격=ATR·tick 명시 조합 · LVN은 node만(S/R 오라벨 금지).
+- ⚠️ 현재 book이 전 TF HVN을 **미병합 flat list**로 방출 → 04가 원시 레벨 소비 중. L6 착지 시 좌표 변동(S2 latent) — 04 배선 전 완결 필수.
+
 ### L8. 통합과 replay
 
 1. `SymbolSnapshot.candles`의 `Observed` metadata와 watermark를 book provenance로 이어 붙인다.
@@ -170,8 +189,11 @@ rg -n "os\.getenv|except Exception.*pass" 00_auto_trade/src/auto_trade/levels
 - [x] L4a `NakedPocFact` UTC-daily profile epoch: 완결 24개 H1, stable profile ID/config fingerprint,
   POC bin band, post-close touch lifecycle, UNKNOWN/gap fail-close, prefix replay N/N+1 불변 테스트
 - [ ] L5 producer adapters
-- [ ] L6 merge/major
-- [x] L7 query
+- [ ] L6 merge/major (L6c 구체화 — max_band_width 신설 포함)
+- [x] L7 query — ⚠️단 `invalidation_candidates`·`levels_between` 소비 0(dead), A3 LVN 회피 미표현 → L6a
+- [ ] L6a SL/TP 선택 쿼리 중앙화 + LVN 회피 (blueprint 중복 치환)
+- [ ] L6b uncertainty band 정밀화
+- [ ] `LevelEvidence.touch_count/age_bars` 미충전(book이 volume_share만 설정) — L5 이후 채움, 03 소비 계약 확인 필요
 - [ ] L8 observe integration/replay (frame/quality wiring 완료, replay/property pending)
 - [ ] 04 실제 소비 배선
 - [ ] legacy 참조 0 확인 및 삭제

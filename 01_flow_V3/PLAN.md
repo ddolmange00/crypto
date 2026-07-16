@@ -225,7 +225,7 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
   | 대상 | 설계 산출 | 채널 | 상태 |
   |---|---|---|---|
   | **01 observe** | 관측사실 계약 + **R6 lookahead 봉합** + split-9 수용(O7) | Claude | [x] 07-17 3-part |
-  | **02 levels** | 좌표 계약(VPVR·SL/TP 앵커) | Claude | [~] A3 반영·3-part 진행 |
+  | **02 levels** | 좌표 계약(VPVR·SL/TP 앵커) + L6a LVN회피 쿼리·L6b uncertainty | Claude | [x] 07-17 3-part |
   | **10 infra** | durable store/outbox/env 코어6 + **R8 outbox·4축 AuthorityStore** | Claude+Codex | [x] 07-17 3-part |
   | 횡단→03 **엔진분배** | 57=전부 detector·observe-fact 0 확정 + split 9 | researcher | [x] A1 |
   | 횡단→06 **R4 사이징** | LCB=게이트·티어·shrinkage | Grok+Fable | [~] A2 이론 |
