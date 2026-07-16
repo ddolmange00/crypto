@@ -95,7 +95,7 @@ class SqliteEffectStore:
                     approval_id TEXT PRIMARY KEY,
                     client_order_id TEXT NOT NULL UNIQUE,
                     payload_digest TEXT NOT NULL,
-                    reservation_id TEXT NOT NULL UNIQUE,
+                    reservation_id TEXT UNIQUE,
                     state TEXT NOT NULL,
                     reason TEXT NOT NULL,
                     FOREIGN KEY (reservation_id) REFERENCES risk_reservations(reservation_id)
@@ -143,6 +143,46 @@ class SqliteEffectStore:
                     connection.execute(
                         "ALTER TABLE effect_outbox ADD COLUMN claimed_at TEXT"
                     )
+                approval_columns = {
+                    row["name"]: row
+                    for row in connection.execute(
+                        "PRAGMA table_info(effect_approvals)"
+                    )
+                }
+                if approval_columns["reservation_id"]["notnull"]:
+                    # Legacy schema pinned reservation_id NOT NULL; the management
+                    # lane stores NULL, and SQLite cannot drop the constraint in
+                    # place — rebuild the table. The drop/rename requires FK
+                    # enforcement off; pin it rather than rely on the default.
+                    connection.execute("PRAGMA foreign_keys=OFF")
+                    connection.execute(
+                        """
+                        CREATE TABLE effect_approvals_migrated (
+                            approval_id TEXT PRIMARY KEY,
+                            client_order_id TEXT NOT NULL UNIQUE,
+                            payload_digest TEXT NOT NULL,
+                            reservation_id TEXT UNIQUE,
+                            state TEXT NOT NULL,
+                            reason TEXT NOT NULL,
+                            FOREIGN KEY (reservation_id) REFERENCES risk_reservations(reservation_id)
+                        )
+                        """
+                    )
+                    connection.execute(
+                        """
+                        INSERT INTO effect_approvals_migrated (
+                            approval_id, client_order_id, payload_digest,
+                            reservation_id, state, reason
+                        )
+                        SELECT approval_id, client_order_id, payload_digest,
+                               reservation_id, state, reason
+                        FROM effect_approvals
+                        """
+                    )
+                    connection.execute("DROP TABLE effect_approvals")
+                    connection.execute(
+                        "ALTER TABLE effect_approvals_migrated RENAME TO effect_approvals"
+                    )
                 AuthorityVersionStore.initialize_schema(connection)
                 connection.execute("COMMIT")
             except Exception:
@@ -161,6 +201,10 @@ class SqliteEffectStore:
         *,
         fail_after_statement: int | None = None,
     ) -> EffectOutcome:
+        if order.action not in (OrderAction.ENTRY, OrderAction.ADD):
+            raise ValueError(
+                "prepare accepts only risk-increasing orders; use prepare_management"
+            )
         self._validate_binding(order, reservation)
         connection = self._connect()
         statements = 0
@@ -352,6 +396,83 @@ class SqliteEffectStore:
         finally:
             connection.close()
 
+    def prepare_management(self, order: ApprovedOrder) -> EffectOutcome:
+        if order.action not in (OrderAction.PROTECT, OrderAction.REDUCE):
+            raise ValueError("management prepare requires PROTECT or REDUCE action")
+        connection = self._connect()
+        try:
+            connection.execute("PRAGMA foreign_keys=ON")
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """
+                SELECT a.*, o.state AS outbox_state
+                FROM effect_approvals a
+                JOIN effect_outbox o ON o.approval_id = a.approval_id
+                WHERE a.approval_id = ? OR a.client_order_id = ?
+                """,
+                (order.approval_id, order.client_order_id),
+            ).fetchone()
+            if row is not None:
+                if (
+                    row["approval_id"] != order.approval_id
+                    or row["client_order_id"] != order.client_order_id
+                    or row["payload_digest"] != order.payload_digest
+                    or row["reservation_id"] is not None
+                ):
+                    raise ApprovalConflict("approval or client order payload conflict")
+                connection.execute("COMMIT")
+                return EffectOutcome(False, EffectState(row["outbox_state"]), "replay")
+
+            connection.execute(
+                """
+                INSERT INTO effect_approvals (
+                    approval_id, client_order_id, payload_digest,
+                    reservation_id, state, reason
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    order.approval_id,
+                    order.client_order_id,
+                    order.payload_digest,
+                    None,
+                    EffectState.READY.value,
+                    "ready",
+                ),
+            )
+            connection.execute(
+                """
+                INSERT INTO effect_outbox (
+                    effect_id, approval_id, client_order_id, payload_digest,
+                    state, owner_fencing_token, claimed_at, reason
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    f"effect:{order.approval_id}",
+                    order.approval_id,
+                    order.client_order_id,
+                    order.payload_digest,
+                    EffectState.READY.value,
+                    None,
+                    None,
+                    "ready",
+                ),
+            )
+            projection = ExecutionProjection.new(
+                order.client_order_id,
+                requested_quantity=order.quantity,
+            )
+            connection.execute(
+                "INSERT INTO execution_projections VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                self._projection_values(projection),
+            )
+            connection.execute("COMMIT")
+            return EffectOutcome(True, EffectState.READY, "prepared")
+        except Exception:
+            connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
     def claim(
         self,
         order: ApprovedOrder,
@@ -382,7 +503,7 @@ class SqliteEffectStore:
                        r.state AS durable_reservation_state
                 FROM effect_approvals a
                 JOIN effect_outbox o ON o.approval_id = a.approval_id
-                JOIN risk_reservations r ON r.reservation_id = a.reservation_id
+                LEFT JOIN risk_reservations r ON r.reservation_id = a.reservation_id
                 WHERE a.approval_id = ?
                 """,
                 (order.approval_id,),
@@ -394,6 +515,11 @@ class SqliteEffectStore:
                 or row["payload_digest"] != order.payload_digest
             ):
                 raise ApprovalConflict("approval payload conflict")
+            if order.action in (OrderAction.ENTRY, OrderAction.ADD) and (
+                row["durable_reservation_version"] is None
+                or row["durable_reservation_state"] is None
+            ):
+                raise ApprovalConflict("effect was not prepared")
             state = EffectState(row["outbox_state"])
             if state is not EffectState.READY:
                 connection.execute("COMMIT")

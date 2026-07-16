@@ -426,7 +426,7 @@ boot adapter·migration 잔여
 | O6     | V2 open-state migration과 V3 composition root                                 | 00/10       | OPEN                |
 | **R1** | **트리거/무효화 레지스트리 갭 → 5/8 blueprint 영구 DEFER (파일럿 2/3 사망, V2 매매0 재발)**         | 05/04       | **OPEN ★배선전 필수**    |
 | **R2** | kill 생산자 → **생산 경로 완결 2026-07-17**(Stage2 슬라이스3): KillPolicy/KillProducer(5사유 체계)+trip_if_clear/clear_if_reason+recovery 브리지(health_ready 교착 봉합)+freq SSOT(claimed_at·count) — 3렌즈+2R 검수 S0=0·S1 3/3 봉합. **잔여=PortfolioSnapshot 조립**(KillFacts 실조립·daily_pnl UTC 경계 — reducer 슬라이스) + app tick 배선(Stage 3, run_kill_producers 단일 진입점 계약) | 06/07 | **PARTIAL→조립만** |
-| **R3** | 보호주문 구성 불가 → **substrate 완결 2026-07-17**(Stage2 슬라이스4): ManagementApproval+보호빌더(STOP/TP kind·reduce_only·방향가드)+ProtectionEvent 생산자(debt exact 0 same-float)+X5c 보호레인(kill 불차단) — 3채널+2R 검수 S0=0. **잔여=X5b-b 관리 prepare 레인**(cap 불소비·id 충돌 해소 — 배선 전 필수)+데드맨·protection_lost·adapter 계약(07 plan §X5b) | 07 | **PARTIAL→배선만** |
+| **R3** | 보호주문 구성 불가 → **substrate+prepare 레인 완결 2026-07-17**(Stage2 슬라이스4·5): X5b 빌더/생산자(debt exact 0)+X5c 보호레인(kill 불차단)+X5b-b 관리 prepare 레인(reservation-free·cap 불소비·브래킷/재arm 충돌 해소·단일경로 가드·구스키마 migration) — 슬라이스별 2렌즈+2R 검수 S0=0. **잔여=배선**: 데드맨·protection_lost·adapter 계약·⚠️X4b debt 합산에서 보호 projection 제외(07 plan §X5b) | 07 | **PARTIAL→배선만** |
 | **R4** | **edge_risk_slope=0.01 사이징 LCB 과민 → LCB 낮으면 과소 사이징(공격형 철학 충돌; "$1 미달"은 시나리오 예시, 코드만으론 미확정 — codex)** | 06 | **OPEN (설계결정)**     |
 | R5     | 생산자·계약 미강제 패턴(units/heat 이원화·holdout영속·PIT미배선·fee누락·geometry fail-hard·RR바닥) | 03~09       | OPEN (층 plan §검수반영) |
 | **R6** | 미래 필드 lookahead → **✅ 봉합 2026-07-17** (Stage2 슬라이스1 — skew 공유 경계·HEALTHY 불변식·2렌즈 2라운드 검수) | 01          | **CLOSED** |

@@ -201,6 +201,8 @@ rg -n 'fapi\.binance\.com|api\.binance\.com|MAINNET|LIVE|REAL|PROD' \
 
 ### X4b 보호stop/TP 체결 시뮬 (★부트스트랩 순환 차단)
 
+> **X5b-b 검수 이관 필수 계약(2026-07-17 슬라이스5, 양 렌즈 S2 latent)**: ①`prepare_management`가 만드는 보호주문 자체 projection은 **protection_debt 합산에서 제외**(action 구분 없이 전체 합산하면 STOP fill 기록 시 debt 날조→진입 차단) ②adapter는 reduce_only 존중·Binance closePosition=quantity 미지정 ③protection_lost producer(취소 stop이 보호로 위장하는 monotonic 마스킹 해소) ④브래킷 레그별 distinct management_approval_id(08 producer 계약) ⑤I3b reaper는 NULL reservation approval NULL-guard.
+
 - [ ] shadow가 진입만 체움 → **stop/TP 트리거 해소 없이는 청산 net-R 부재 → 셀별 n_eff 졸업 불가 = 구조확정 3 부트스트랩 순환.** public trade/book으로 stop/TP 트리거 결정론 시뮬 신설.
 - [ ] X7(passive/maker fill)은 아키타입 LIMIT 진입(impulse shallow limit·breakout retest)의 부트스트랩 전제 — 명시 승격.
 - [ ] 테스트: 진입→stop→net-R 음수 / TP→양수, seed 결정론.

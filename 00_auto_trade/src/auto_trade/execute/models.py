@@ -520,7 +520,7 @@ def _build_management_order(
     )
     notional = quantity * reference_price
     reservation_id = f"{position_identity}:reservation"
-    intent_id = f"{position_identity}:{approval.action.value}"
+    intent_id = f"{position_identity}:{approval.action.value}:{order_kind.value}"
     core = _payload_fields(
         approval_id=approval.management_approval_id,
         reservation_id=reservation_id,
