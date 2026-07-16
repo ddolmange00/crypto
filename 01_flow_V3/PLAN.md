@@ -243,7 +243,7 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
   | 대상 | 설계 산출 | 채널 | 상태 |
   |---|---|---|---|
   | **04 scenario** | blueprint + SL/TP 조립(◄SL/TP) + geometry/RR/**EdgeEstimate 키축** + **R5** | Claude+Fable | [~] A3 반영 |
-  | **08 manage** ★ | **payoff 심화**(winner 크게·21상황·SL no-retreat·LLM proposal) | Fable | [ ] |
+  | **08 manage** ★ | payoff 실체화: conviction soft-band·구조트레일·조건부 2차·06/07 라우팅(MF1~5) | Fable | [x] 07-17 3-part |
   | **09 learn** | 원장 + AcceptanceSpec + PIT + **R8**(holdout영속·음수ES) | Claude | [ ] |
 
   **Wave 4 — 진입·조립 (◄Wave3):**
