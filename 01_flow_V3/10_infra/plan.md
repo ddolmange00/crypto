@@ -54,6 +54,30 @@ code_target: 00_auto_trade/src/auto_trade/infra/
 - fill+position+protection projection atomic commit.
 - injected crash at every statement and restart parity.
 
+### I3b durable reservation lifecycle + outbox 상태머신 완결 (R8) [3-part 검토 2026-07-17]
+
+- `risk_reservations`에 `expires_at` 컬럼 신설(현재 `RiskReservation.expires_at`(risk/models.py:143)이 DB 스키마(effect_store.py:60-77)에 미persist — lead 확인) + prepare 시 저장.
+- **만료 reaper**: `expires_at<now & state=RESERVED & 미claim` → RELEASED(cap 회수). 없으면 prepare 후 crash = cap 영구 점유 → 신규 진입 0(V2 매매0 재발 경로).
+- projection terminal(FILLED/CANCELED/REJECTED/EXPIRED) 도달 시 bound reservation → CONSUMED(체결)/RELEASED(0-fill) 전이 producer 신설(현재 `_active_reservation_filter`가 제외하는 상태로 아무도 안 씀).
+- outbox 전이 완결: `CLAIMED→(submit)→UNKNOWN_RECONCILE→(client_order_id 멱등 재조회)→TERMINAL` · `DENIED→TERMINAL`. crash-after-CLAIM은 startup reconcile 수렴(client_order_id UNIQUE :90 기반). ※submit 경계는 07 adapter(Wave 2)와 동시 확정.
+- 테스트: prepare후 crash→reaper cap회수 / CLAIMED crash→재조회 수렴 / terminal→reservation 전이 parity.
+
+### I3c AuthorityVersionStore + claim 원자 재read (R2+R7 승격 — S0·정책3) [3-part 검토 2026-07-17]
+
+> **R7 브리프의 §3-K 클래스 승격**: kill뿐 아니라 portfolio/bracket/health version도 durable producer 전무(`approval.py:36-39` context에만 존재 — lead 확인) = 동종 TOCTOU. kill만 고치면 3축 잔존 → **4축 단일 store로 클래스 봉합.**
+
+- 신규 `infra/kill.py` = `AuthorityVersionStore`: 단일행 durable(kill_entries·monotonic kill_epoch·portfolio/bracket/health version). `trip(reason)`/`clear`/`read` + 부팅 load + **읽기 실패=fail-closed(kill_entries=True)**. effect_store와 **같은 DB(또는 ATTACH)** — claim 트랜잭션 원자 참여.
+- `effect_store.claim`: `BEGIN IMMEDIATE` 내 4축 durable read → order와 CAS(reservation 패턴 :361 확장). `_denial_reason(order, context)`를 durable 판정으로 대체(context는 now만).
+- `recovery.decide_recovery`에 kill_entries 입력 추가 → HALT_NEW 배선.
+- 테스트(RED→GREEN): prepare후 kill trip→claim DENIED / epoch advance→stale DENIED / boot 영속복원 / store unreadable→fail-closed / halt_new blocks entry.
+- 검수: order-path 최중 — safety+quant REFUTE + 모델-독립 채널. V2 `trade/risk/kill_switch.py`(572줄)=trip 조건 참조 소스(env 토글 방식은 미이식).
+
+### I3d typed reservation-cap 예외 (S2 — substring 제어흐름 제거)
+
+- `ApprovalConflict` 하위 `ReservationCapExceeded`(portfolio/group/cluster/margin) typed 예외 신설, `effect_store.prepare` cap 초과 시 raise.
+- `app/entry_service.py:108-110` substring 매칭("risk cap exceeded"/"margin cap exceeded") → isinstance 분기 교체.
+- 테스트: cap 초과→RISK_DENIED / payload conflict→re-raise (메시지 문자열 변경에 불변).
+
 ### I4 ownership/singleton
 
 - mandatory flock, stable inode, nofollow/permissions.
@@ -67,6 +91,12 @@ code_target: 00_auto_trade/src/auto_trade/infra/
 - open/unknown orders same-key reconcile.
 - position/accounting parity and protection rearm.
 - failure never reaches READY or starts entry loop.
+
+### I5b weapon-completeness boot gate (구조확정 1) [3-part 검토 2026-07-17]
+
+- startup coordinator step 2에 무기 완전성 assert: `config.strategy_ids ⊆ 조립된 WeaponManifest id 집합`. 미해결 1개라도 → `RecoveryState.FAILED`, entry loop 미기동. (discovery·조립 자체는 00 app 소유 — infra는 config roster(digest에 이미 포함 config.py:102)+startup gate. 경계는 Wave 4 00 설계와 교차확정.)
+- recovery proof manifest: startup 10단계 각 단계 input/output digest+pass/fail을 durable artifact로 — READY 근거 재현·감사(연구 §7 채택2 착지).
+- 테스트: 미해결 무기 id → FAILED & entry 0 / 전부 해결 → READY 진행.
 
 ### I6 market data
 
@@ -114,6 +144,10 @@ code_target: 00_auto_trade/src/auto_trade/infra/
 6. `trade/infra/common/atomic_io.py`: export/backup 전용으로 유지.
 7. legacy startup/reconcile loops: 새 startup coordinator로 caller 이동 후 삭제.
 8. restart scripts: V3 recovery 상태/exit code/health proof를 소비하도록 수정.
+9. `infra/kill.py` 신설 — AuthorityVersionStore(4축 durable, I3c).
+10. `infra/effect_store.py` — claim durable 4축 재read + reservation 전이 producer + expires_at persist (I3b·I3c).
+11. `infra/startup.py` 신설 — 10단계 coordinator + weapon boot gate + proof manifest (I5·I5b).
+12. `app/entry_service.py` — typed 예외 분기(I3d).
 
 삭제 조건: migration dry-run checksum, backup/restore drill, open-state reconcile, double-owner test, full safety scan,
 대표님 cutover 승인 후다. `.env` 값 변경과 runtime 시작은 별도 명시승인 없이는 수행하지 않는다.

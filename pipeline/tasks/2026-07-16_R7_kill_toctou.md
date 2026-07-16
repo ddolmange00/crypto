@@ -24,6 +24,7 @@ kill 상태를 **디스크 영속 store로 생산**하고(R2), **claim 트랜잭
 1. **kill store 형태**: 디스크 영속(`kill_entries: bool` + monotonic `kill_epoch: int`), 부팅 load, `trip(reason)`/`clear`/`read` API. **V2 `trade/risk/kill_switch.py`(572줄) = 참조 소스**(freq-kill 조건 등) — 이식하되 V3 계약(env `*_ENABLED` 토글 금지, 항상-ON 장기)으로 재작성. 읽기 실패 = **fail-closed(진입 차단)**.
 2. **claim 재검증**: `effect_store` claim의 `BEGIN IMMEDIATE` 트랜잭션 안에서 durable `kill_epoch`/`portfolio_version`/`bracket_version`/`health_version`을 직접 read → order 값과 CAS 비교(reservation과 동일 패턴 확장). `context` kill 신뢰 제거.
 3. **HALT_NEW 결합**: `infra/recovery.py`의 `decide_recovery()` `HALT_NEW`를 동일 kill 소스로 연결(codex S1 봉합) — market stale/account unknown이 진입 차단으로 실제 이어지게.
+4. **★ 4축 승격 (2026-07-17 10_infra 3-part 검토, §3-K 클래스 일반화)**: kill뿐 아니라 **portfolio/bracket/health version도 durable producer 전무**(`approval.py:36-39` context에만 존재 — lead 확인) = 동종 TOCTOU. → kill store를 **`AuthorityVersionStore`**(4축 단일행 durable)로 설계, claim이 한 번의 durable read로 4축 전부 CAS. effect_store와 같은 DB(또는 ATTACH)로 트랜잭션 원자 참여. 상세 슬라이스 = `01_flow_V3/10_infra/plan.md §I3c`.
 
 ## 구현 계약
 **소유 파일**: 신규 `infra/kill.py`(durable store) · `infra/effect_store.py`(claim 재read) · `execute/approval.py`(`_denial_reason` durable) · `app/`(boot load) · `infra/recovery.py`(HALT_NEW 결합) · `tests/auto_trade/{infra,execute}/`

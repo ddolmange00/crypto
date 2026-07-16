@@ -22,6 +22,8 @@ research: research.md
 - 02/03/04/08은 01 public API만 읽고 collector/client를 직접 호출하지 않는다.
 - 01 production package가 `trade.strategy`, `trade.risk`, `trade.execute`, `bot_app`을 import하지 않는다.
 - mainnet public market data만 사용하며 API key/signature/order method가 없다.
+- `data_health.state==HEALTHY` ⇒ 스냅샷의 **모든 field**가 `event_time <= coherent_watermark` (미래/미평가 field 0). (R6 봉인)
+- 미선언(unknown) field가 `SymbolSnapshot.fields`에 present → fail-closed(UNUSABLE). (field-use registry)
 
 ## 1. 문서 계약 정정
 
@@ -157,6 +159,23 @@ def assess_health(snapshot, requirements, now, monotonic_now) -> DataHealth: ...
 ```
 
 01은 requirement를 평가하지만 어떤 strategy가 활성인지 해석하지 않는다.
+
+### Task 2.5 - R6 lookahead 봉인 (S0 — builder/health field gate) [3-part 검토 2026-07-17]
+
+**Modify:** `observe/builder.py` · `observe/health.py` · `observe/models.py`
+
+RED tests (`tests/auto_trade/observe/`):
+- `test_future_field_rejected` — requirements=(), fields={mark: event_time=captured_at+1h} → 현재 HEALTHY(버그 재현) → 기대 UNUSABLE + 위반 field 기록.
+- `test_unrequired_present_field_is_assessed` — requirement 없는 present field가 평가되어 stale/미래면 health 반영.
+- `test_unknown_field_fails_closed` — 미선언 field present → UNUSABLE.
+- `test_healthy_implies_all_fields_within_watermark` — §0 불변식 직접 검증.
+
+GREEN:
+1. builder 무결성 guard: 모든 field `event_time<=captured_at` 검증, 위반=UNUSABLE+invalid_fields 기록 (`builder.py:94` fields 무-gate 봉합).
+2. health 전수 평가: `assess_fields`가 **present fields 전체** 순회 — requirement 없는 field도 default freshness policy로 판정 (`health.py:58` requirements-only 봉합).
+3. `SymbolSnapshot.__post_init__`에 fields watermark 정합 검증 확장 (`models.py:210-211` candles-only 봉합).
+
+경계: candle gate(정상)·risk/execute/strategy 코어·production FieldRequirement 배선(별도) 불변. 검수: S0 — writer≠reviewer, codex(발견자)+safety-auditor REFUTE.
 
 ## 3. Slice O2 - Binance public adapters
 
@@ -336,6 +355,26 @@ architecture test로 01에 `ALLOW`, `HALT_NEW`, `REDUCE`, `position`, `order`, `
 context는 immutable revision object로 캐시하고 SymbolSnapshot은 revision id를 참조한다. 스캔마다 동일한 큰
 context를 복사하지 않는다.
 
+## 7.5 Slice O7 - split-9 raw fact 수용 스키마 + field-use registry [3-part 검토 2026-07-17]
+
+> A1(03 research §엔진분배)이 split 9엔진의 raw fetch를 observe 생산자로 이전 확정 → 01이 **선언된 스키마 + 필드별 신선도 + WS sequence-gap 계약**으로 수용해야 lookahead 없이 착지. 현 코드는 이 계약 전무(generic `fields` bag만, 5개 약속 타입 grep 0 — lead 검증).
+
+### Task 7.5.1 - 필드-스키마 registry
+**Create:** `observe/field_registry.py` — split-9 필드명 SSOT(gex·max_pain·spot_perp_taker_div·obi·tfi·funding_to_settle·liq_notional·orderbook_gap + 코어 필드) + 필드별 default FreshnessPolicy(초 단위: orderbook_gap·obi·tfi / 분~시: gex·max_pain·funding_to_settle·spot_perp_taker_div). 미선언 present → fail-closed(Task 2.5 item-3와 동일 구조 = via-negativa).
+
+### Task 7.5.2 - liquidation coverage + 타입 착지
+**Modify:** `observe/models.py` — `LiquidationObservation(coverage, source_kind=THROTTLED_SNAPSHOT,…)` 신설(단독 절대 notional gate 금지 — research §3.3, generic Observed로 coverage 메타 못 실음). `PositioningSnapshot`/`FlowSnapshot`은 generic 유지 vs 타입드 = 구현 시 결정(liquidation만 타입 필수 판정).
+
+### Task 7.5.3 - WS fact sequence-gap + 재현성
+WS-유래 field: sequence 불연속 → `FieldQuality.GAPPED` (어댑터 stamp 계약 강제). SpotPerpCVD/CrowdFade "record 전 read(과거만)" 순서를 versioned causal fact로 보존 — replay에서 forming-bucket 미사용(Goal §7.3 fail-CLOSED) 회귀 테스트.
+
+### Task 7.5.4 - MarketContext / ObservationFrame 타입 실체화
+Goal §1.1 output 계약(`ObservationFrame = MarketContext + SymbolSnapshot[]`)이 타입으로 부재(grep 0) → `observe/models.py`+`builder.py`에 실체화, O6 context와 연결.
+
+⚠️ S2 latent (실측 probe 대상): watermark=`min(required event_times)`에 신선도 등급이 크게 다른 fact 혼합 시(초 단위 obi + 시 단위 gex 동시 required) 오래된 fact가 watermark를 당겨 candle 과도 truncate 위험 — required 집합 설계 시 등급 분리, Stage 2 실측.
+
+검증: `PYTHONPATH=00_auto_trade/src pytest -q tests/auto_trade/observe` + `rg -n '[A-Z0-9_]+_ENABLED' 00_auto_trade/src/auto_trade/observe`(env 토글 신설 0).
+
 ## 8. 02/03 consumer 계약
 
 ### 02_levels
@@ -363,6 +402,7 @@ context를 복사하지 않는다.
 | `trade/observe/analysis/approach_character.py` | MOVE logic to 03 | detector equivalence tests |
 | `trade/observe/analysis/tradeability.py` | REPLACE | condition facts + 06/08 policy tests |
 | `trade/execute/support_resistance_gate.py` capitulation | MOVE to 03 | execute import 0 |
+| split-9 raw fetch 원본(GEX/max-pain/spot-perp/OBI/TFI/funding-to-settle/liq/orderbook-gap) | EXTRACT parse→observe producer | detector는 값 read만, raw fetch 0 (03 §S7-0 item-7 강제) |
 
 cutover 전 기존 파일은 삭제하지 않는다. user dirty changes를 보존하고 V3는 새 package에서 독립 테스트한다.
 
