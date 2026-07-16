@@ -25,7 +25,12 @@ tags: [crypto, flow_v3, plan, checklist, rebuild, aggressive, selectivity]
 코인선물 자동매매 봇 — **공격형 고수익 알파.** 적은 심볼(코어 6)·큰 진입·큰 레버리지로 **고품질 진입을 반복해 큰 수익**을 낸다. make-money가 궁극 목표이고, 안전은 목표가 아니라 못 넘는 제약이다.
 
 **시스템의 정체 (골격 8단):**
-`observe`(시점·출처·품질 있는 관측) → `strategy`(탐지기 조합 → 등급 의견) → `scenario`(전략 1:1 도면 · SL/TP 창의적 산출) → `entry`(정밀 자리 1·2차) → `risk`(공격 티어 + 하드 안전선) → `execute`(paper/testnet) → `manage`(payoff 심화 · winner 크게) → `learn`(복기 · 티어 보정). **엔진 = 탐지기로 강등**(독립 발주권 회수) · **주문 = 단일경로**(entry→risk→execute) · **전략을 폴더에 넣으면 자연히 발화**(플러그인, env=전략층 on/off만).
+`observe`(시점·출처·품질 있는 관측) → `strategy`(탐지기 조합 → 등급 의견) → `scenario`(전략 1:1 도면 · SL/TP 창의적 산출) → `entry`(정밀 자리 1·2차) → `risk`(공격 티어 + 하드 안전선) → `execute`(paper/testnet) → `manage`(payoff 심화 · winner 크게) → `learn`(복기 · 티어 보정). **엔진 = 탐지기로 강등**(독립 발주권 회수) · **전략을 폴더에 넣으면 자연히 발화**(플러그인, env=전략층 on/off만).
+
+**★ 구조 확정 3건 (2026-07-17 Fable 점검 — 각 층 설계가 이를 따른다):**
+1. **2축 구조 = organ × weapon.** 11층 = 공유 장기(organ: 계약·기하검증·게이트·워처·브로커). 전략 = **`weapons/<strategy_id>/` 수직 플러그인 1폴더**(spec + detectors + blueprint + trigger/invalidation 선언 = `WeaponManifest` 1개 export). app이 discovery→레지스트리 조립→**완전성 boot fail-closed**(하나라도 미해결 = 기동 실패). *근거: R1(blueprint 5/8 사망) = 전략이 4곳(families·blueprints·trigger registry·watcher)에 발려 있던 스미어링의 구조적 필연 — 콜로케이션으로 원천 봉쇄. "폴더에 넣으면 발화"의 literal 구현.*
+2. **mutation 단일경로 재정의.** 모든 포지션 mutation = 07 경유. **리스크-증가**(진입·불타기) = `(05|08)→06 승인 필수→07`. **리스크-감소**(청산·SL 타이트닝) = `08→07 보호경로 — kill도 차단 불가`(kill=진입 차단이지 탈출 차단 아님). 보호주문 생애: **07이 체결과 원자 배치 → 08 tighten-only 수정 → 06은 증가만 게이트** (R3 소유권 확정).
+3. **edge 게이트 부트스트랩.** 페이퍼 학습기 = 스타일 base_R 고정(grade 배율 1.0×)·edge **기록**, 셀(전략×regime×side)별 `n_eff≥임계` 졸업 시 **그 셀부터** edge 게이트+티어 배율 arm(단조 검증 후). *근거: "net_lcb>0 통과 뒤"는 n=0에서 충족 불가 → 설계된 매매0(V2 병 재발). 셀별 명시 졸업 기준 = anti-idea "record-only 무기한 shadow"와 구분.*
 
 **"다 됐다"의 정의 (검증 가능):** 페이퍼에서 (전략 × 상황)별 net-R·payoff가 목표를 넘고 · 저품질 = 진입 0 / 고품질 = 크게 · 안전 불변식(mainnet 차단·kill·SL no-retreat·청산버퍼)이 코드에 실재 · 각 전략이 자기 최적 시나리오·관리와 1:1로 묶여 발화.
 
@@ -77,7 +82,7 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 
 ### 공격성의 자리 = 검증된 순비용 edge를 하드 상한 안에서 활용
 
-- 공격성은 `EdgeEstimate.net_lcb_after_cost > 0`과 `ExecutionFeasibility`를 통과한 뒤 적용한다. 신호 grade는 설명·귀속용이며 경제적 edge나 사이즈의 대리변수가 아니다.
+- 공격성은 `EdgeEstimate.net_lcb_after_cost > 0`과 `ExecutionFeasibility`를 통과한 뒤 적용한다. 신호 grade는 설명·귀속용이며 경제적 edge나 사이즈의 대리변수가 아니다. **단 콜드스타트(페이퍼 학습기)는 §최종목표 구조확정 3(부트스트랩)을 따른다** — edge 게이트는 셀별 n_eff 졸업 후 arm, 그 전엔 base_R 고정 + 기록(게이트가 n=0에서 매매0을 만드는 순환 차단).
 - 최종 허용량은 `min(edge_budget, depth_capacity, margin_cap, trade_risk_cap, liquidation_cap)`이다. Kelly와 grade는 이 하드 상한을 올릴 수 없다.
 - 큰 레버리지 = 큰 notional을 제한 증거금으로 감당하는 **수단**. **실제 트레이드 리스크 = notional × SL 거리(R).** 따라서 레버가 클수록 **SL 규율 + 청산버퍼**가 *더* 중요하다. 공격성은 이 하드 안전선 **안**에서만 커진다.
 
@@ -107,7 +112,7 @@ AcceptanceSpec과 비용후 edge를 통과할 수 있고, 약한 탐지를 여�
 
 ### 불변 (공격성이 못 넘는 하드 안전선)
 
-mainnet 차단 · kill 우회 금지 · 주문 단일경로(05→06→07) · SL no-retreat · **청산버퍼(큰 레버리지의 생명선)**.
+mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=07 경유; 리스크-증가=(05|08)→06 필수, 리스크-감소=08→07 보호경로·kill 불차단 — §최종목표 구조확정 2)** · SL no-retreat · **청산버퍼(큰 레버리지의 생명선)**.
 공격성은 사이즈/레버 노브이지, 이 하드 안전선을 여는 열쇠가 아니다.
 
 ### ★★ env 정책 — 하나의 시스템, 전략층만 on/off (대표님 최우선 원칙)
@@ -194,8 +199,9 @@ mainnet 차단 · kill 우회 금지 · 주문 단일경로(05→06→07) · SL 
 | 10  | [10_infra/Goal.md](10_infra/Goal.md)       | `…/infra/`                          |
 
 
-**단일 주문 경로:** `05_entry → 06_risk → 07_execute`.
+**mutation 단일경로:** 모든 mutation = `07` 경유 — 리스크-증가 `(05|08)→06→07` · 리스크-감소 `08→07`(보호경로, kill 불차단). (§최종목표 구조확정 2)
 **신호 흐름:** `01 시장 사실 → 03 detector 실행·조합·등급 → 04 도면 → 05 fire`.
+**무기 축(직교):** `…/weapons/<strategy_id>/` = spec+detectors+blueprint+trigger/invalidation 선언 1폴더 → app이 조립·완전성 boot fail-closed. 층은 organ(공유), 전략은 weapon(수직 플러그인). (§최종목표 구조확정 1)
 
 ---
 
@@ -224,6 +230,7 @@ mainnet 차단 · kill 우회 금지 · 주문 단일경로(05→06→07) · SL 
   | 횡단→03 **엔진분배** | 57=전부 detector·observe-fact 0 확정 + split 9 | researcher | [x] A1 |
   | 횡단→06 **R4 사이징** | LCB=게이트·티어·shrinkage | Grok+Fable | [~] A2 이론 |
   | 횡단→04 **SL/TP** | 3자소유·VPVR·산출 알고 | Grok | [x] A3 |
+  | 횡단→전층 **구조확정 3건** | weapons 플러그인·mutation 경로·부트스트랩 (§최종목표) | Fable(lead) | [x] 2026-07-17 |
 
   **Wave 2 — 신호·리스크·집행 (◄Wave1):**
   | 대상 | 설계 산출 | 채널 | 상태 |
@@ -254,7 +261,7 @@ mainnet 차단 · kill 우회 금지 · 주문 단일경로(05→06→07) · SL 
 - **방향**: 기초(안전·계약) 먼저 → 전략 → 잔여. 슬라이스마다 TDD(RED→GREEN) + 4채널 검수(writer ≠ reviewer).
 - **목표**: 슬라이스 TDD GREEN + S0=0 + `pytest tests/auto_trade` PASS.
 - **작업 (의존 순)**:
-  1. **기초 봉합** — R6 lookahead → R2+R7 kill → R3 protection → R1 registry. (소비자만 있고 생산자 없는 구멍 = 생산자 구축, 배선 전 필수)
+  1. **기초 봉합** — R6 lookahead → R2+R7 kill → R3 protection(보호경로=구조확정 2) → **R1 = `weapons/` 콜로케이션 재배치 + boot fail-closed 조립**(레지스트리 패치 아님 — 구조확정 1). (소비자만 있고 생산자 없는 구멍 = 생산자 구축, 배선 전 필수)
   2. **사이징·edge** — R4 + EdgeEstimate.
   3. **엔진 분배 실행 + 로스터 24 하베스트** — observe/strategy 이관.
   4. **잔여 R5/R8** — units/heat 이원화 · holdout 영속 · 상태전이 · 복구.
