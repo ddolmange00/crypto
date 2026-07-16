@@ -250,7 +250,7 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
   | 대상 | 설계 산출 | 채널 | 상태 |
   |---|---|---|---|
   | **05 entry** | Fire + 1·2차 + **R1 registry 완결**·R6 not_before | Claude+Codex | [ ] |
-  | **00 app** | 오케스트레이션 조립(◄전층 시그니처) | Claude | [ ] |
+  | **00 app** | Task4.6~4.10: weapons discovery(불변식7)·RecoveryDecision·escalation 단일화·PortfolioSnapshotPort | Claude | [x] 07-17 3-part |
 
   > 횡단 조사(엔진분배·R4·SL/TP)는 Wave 1에서 done → 해당 층(03·06·04) 설계의 입력. S0/S1 봉합 브리프(R1·R2+R7·R3·R6, `pipeline/tasks/`)는 각 층 설계에 병합.
 

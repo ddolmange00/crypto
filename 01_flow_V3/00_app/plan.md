@@ -460,3 +460,20 @@ python3 scripts/diagnostics/safety_invariant_check.py
 00 문서 계약을 상위 PLAN에 반영한 뒤 **01_observe research -> plan -> TDD 구현**으로 이동한다.
 01부터는 `ObservationFrame`, freshness, `TradeabilityState`를 먼저 만들고, detector 실행 소유권을
 03으로 고정한다. 00 생산 조립은 10까지 완료된 뒤 이 문서 Task 3부터 실행한다.
+
+## 3-part 설계 반영 (2026-07-17 — 조립·discovery·PortfolioSnapshot, lead 재검증)
+
+> 핵심 판정: supervisor=견고(KEEP), runtime/loops/ports/types=KEEP+EXTEND, **entry_service=RELOCATE**(app/ 유일 도메인 직수입 — 05→06→07 join이 thin-shell에 새어듦, S2 latent → entry/ 또는 application_services로 이동, app=ports-only). composition/__main__/health = 미구현 CREATE.
+> **★경계 확정 (00↔infra I5b)**: 00 `composition.py` = weapons discovery→3레지스트리 조립→**boot 불변식 7**(construction-time, 위반=`WeaponAssemblyError` 기동실패) / infra startup step-2 = `config.strategy_ids ⊆ manifest id`(runtime-time, 위반=`RecoveryState.FAILED`+entry 미기동). 조립 id-set은 reconcile 전에 BootPort 주입.
+> **★PortfolioRiskSnapshot 생산자(전 repo 생산 0 — 재확인)**: 00이 필드 손조립 금지(version-coherence 3축 짝짓기 = I3c 동종 TOCTOU 도메인 판정) → **risk/07 read-model reducer 신설**이 fold(projection+mark+stop+reservations+AuthorityVersionStore), 00은 `PortfolioSnapshotPort.current(watermark)` 프로토콜 소비만. tick당 단일 coherent watermark pin.
+
+- [ ] **Task 4.6 weapons discovery** — composition.py: `weapons/*/manifest.py` 스캔→`WEAPON` 수집→3레지스트리 조립→불변식 7(⑤declared_trigger_keys⊆evaluators 포함)→위반=기동실패. ⑦weapon간 import 금지=arch test. id-set을 BootPort 주입→infra step-2 소비.
+- [ ] **Task 4.7 RecoveryDecision 배선** (그록 S1 봉합) — `ReconcileReport` bool 평탄화 제거→`RecoveryDecision(state+actions)` 운반. RecoveryState→RuntimePhase 매핑(FAILED→FAILED·HALT_NEW/PROTECTIVE_ONLY→DEGRADED). workers에 allow_new+allow_reduce_only 액션셋 전달. AuthorityVersionStore→recovery 입력(I3c 착지 후).
+- [ ] **Task 4.8 loop 실패 escalation** (codex R8 봉합) — CadencedLoop critical flag+연속실패 budget→초과 시 raise(supervisor 경유, 현 문자열 삼킴 `loops.py:71-74` 제거). noncritical GIVEN_UP→DEGRADED 통지(조용한 STOPPED 금지). **단일 phase reducer**(recovery+loop+worker health → RuntimePhase — 병렬 실패경로 원천 제거).
+- [ ] **Task 4.9 PortfolioSnapshotPort** — ports.py 프로토콜 선언(00), concrete reducer=risk/07 신설(00 조립 금지). watch/manage tick 1회 호출→prepare/manage thread.
+- [ ] **Task 4.10 shutdown+이전** — runtime.stop/WorkerGroup.stop에 deadline(hang worker 무한블록 차단). EntryPreparationService 이전(app=ports-only). substring→I3d typed isinstance.
+- [ ] 확장: `TickContext`에 as_of/version = coherence 토큰(cross-tick torn-read 차단) · proof manifest를 health heartbeat 페이로드 겸용(외부 watchdog 단일 artifact).
+- [ ] ports.py 확장: ScenarioWatchPort/PositionManagePort/HealthSink/AlertPort 등(plan Task 2.2 약속분, 현 4개뿐) + AppHealth에 kill_state/data_state/loops(현재 누락).
+
+### 미확인
+WeaponManifest·composition·startup coordinator·AuthorityVersionStore 전부 코드 미존재(설계 확정만) — 00 구현은 03 S9·10 I3c/I5b 착지 후. CadencedLoop의 supervisor 등록 방식 = composition 부재로 조건부 flag.
