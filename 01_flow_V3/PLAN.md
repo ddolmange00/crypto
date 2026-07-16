@@ -242,7 +242,7 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
   **Wave 3 — 시나리오·관리·학습 (◄Wave2):**
   | 대상 | 설계 산출 | 채널 | 상태 |
   |---|---|---|---|
-  | **04 scenario** | blueprint + SL/TP 조립(◄SL/TP) + geometry/RR/**EdgeEstimate 키축** + **R5** | Claude+Fable | [~] A3 반영 |
+  | **04 scenario** | G1~G10: geometry fail-closed·gross-RR 바닥(S2-2 처방교정)·sl_tp.py·사다리 LVN-skip·fee 2분할·G8=A안 | Claude+Fable | [x] 07-17 3-part |
   | **08 manage** ★ | payoff 실체화: conviction soft-band·구조트레일·조건부 2차·06/07 라우팅(MF1~5) | Fable | [x] 07-17 3-part |
   | **09 learn** | L4b 셀원장·졸업(arm)≠캠페인(promote)·CalibrationStore(CellKey) | Claude | [x] 07-17 3-part |
 

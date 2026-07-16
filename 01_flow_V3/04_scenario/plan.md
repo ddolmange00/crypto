@@ -182,7 +182,25 @@ rg -n "qty|notional|leverage|broker|submit|filled_legs|remaining_budget|os.geten
 > 커밋 9ef201d 순수코어 대상 모델-독립 적대검수. lead 실코드 재대조 완료. **배선 전 필수 해소.**
 
 - [ ] **S2 geometry fail-closed 거짓** (`scenario/materializer.py:78-82`, `geometry.py:24-25`) — materializer가 `BlueprintCannotMaterialize`(subclass)만 catch, geometry의 bare `ValueError`는 미포획 → 03→04 경계 밖으로 전파. sweep_reversal/breakout에서 `target.lo<=entry.hi` 재현. → `validate_scenario_geometry`를 `BlueprintCannotMaterialize`로 raise or materializer가 `ValueError`도 REJECT 매핑. (safety+quant S2-1)
-- [ ] **S2 RR 바닥 부재 7/8 blueprint** (`scenario/blueprints/*` — momentum_burst만 RR 체크) — geometry는 순서만 검사, 비율 미검사 → sweep_reversal LONG RR=0.60 통과. 유일 backstop=EdgeEstimate(미구현). → `fvg_reclaim.py:58-62`/`trendline_bounce.py:59` target 필터 패턴을 pullback·sweep_reversal·breakout에 **일괄 적용**(§6 — 예시 1개 수정 금지, 전 인스턴스 일관). (quant S2-2)
+- [ ] **S2 RR 바닥 부재 7/8 blueprint** (`scenario/blueprints/*` — momentum_burst만 RR 체크) — geometry는 순서만 검사, 비율 미검사 → sweep_reversal LONG RR=0.60 통과. → **처방 정정(2026-07-17 3-part)**: target-분리 필터 확산이 아니라(분리는 이미 geometry:24/33 전역 — RR=0.60은 분리를 통과함) **momentum의 worst-fill gross-RR 바닥을 geometry로 승격**(§G2). (quant S2-2, 처방 교정)
 - [ ] **S2 fee 비용체인 누락 + max() 삼킴** (`scenario/feasibility.py:95-101`, `edge.py:100-107`) — `conservative_cost_tail_r`에 commission 항 없음. `edge = max(cost_r_tail, feasibility_tail)`인데 feasibility는 fee-free → 0.04R 왕복수수료 소멸(한계 트레이드 좌우). → fee를 **명시적 가산항**으로(동일 basis에서만 max). (quant S2-5)
 - [ ] **S2/설계 EdgeEstimate 생산자 부재 + 식별자 계약 불가능** (`scenario/edge.py` grep 1건=클래스 정의만, `risk/engine.py:67`) — `scenario_id`가 per-instance digest라 n_eff≥200 calibrated edge가 live id와 **구조적 매칭 불가**. net_lcb 계산 실체 없음(항등식만). → **생산자 작성 전** 키축(strategy×blueprint×regime×side×liquidity) 먼저 결정. DEFER=설계결정(§7-8). (quant S2-4)
 - [ ] **S3 trendline tolerance drift** (`scenario/blueprints/trendline_bounce.py:207`) — log-space tolerance가 가격레벨 따라 유효 ATP tolerance 표류. → 원칙상 정정. (quant S3-3)
+
+## 3-part 설계 반영 (2026-07-17 — A3 착지+organ 정리, lead 실코드 재검증)
+
+> 핵심 판정: organ 11파일 전부 KEEP(+FIX 6) — 재작성 0. **★lead 결정 G8=A안**: arbiter heat는 `provisional_risk_cash`(06 provisional sizer가 arbitration 전 산출, 04 비소유) 주입 + `heat_budget_cash`(project_heat 잔여) 비교 — B안(heat 통째 06 이관)은 "admit 후 serial deny" 불일치를 재도입하므로 기각. **edge identity 체크 유지**: scenario_id는 캘리브 키가 아니라 바인딩 토큰(CalibrationStore가 lookup 후 live scenario_id를 payload에 stamp).
+
+- [ ] **G1 geometry fail-closed**: bare ValueError(geometry.py:13-34 6곳) → `BlueprintCannotMaterialize(code, defer=False)` raise(broaden catch 아님 — 진짜 버그를 REJECT로 삼키는 latent 방지, import cycle 없음 확인). RED: sweep/breakout target≤entry → REJECT(예외 아님). (S2-1)
+- [ ] **G2 shared gross-RR 바닥**: geometry에 worst-fill gross RR≥1.0(LONG 기저=leg1.band.high, momentum:66 관례). momentum inline 중복 제거. RED: sweep RR=0.60 → REJECT. (S2-2 교정판)
+- [ ] **G3 `scenario/sl_tp.py` 신설**: `resolve_invalidation_px`(02 L6a `invalidation_candidates` 소비 — pullback hand-roll 대체) · `apply_buffer = max(spread_pad, k_buf×ATR, **level.uncertainty**)`(현재 blueprint별 버퍼 4종 불일치 통일) · `atr_floor_ok`. k_buf∈[0.3,0.5]·atr_floor≈1.0 = config(리터럴 금지).
+- [ ] **G4 canonical ATR 필드** (선행 의존): SymbolSnapshot.fields에 "atr" 0건(lead 재확인 필요 probe) → 01 O7 field registry에 atr_<tf> 등재 후 pullback/sweep/breakout atr_floor 강제 가능. G4 전까지 atr_floor는 ATR 보유 blueprint(trendline·momentum)만.
+- [ ] **G5 target 사다리**: `build_target_ladder` T1(최근접 반대 HVN|POC)/T2(VAH·VAL|next HVN)/T3(measured_move∩nPOC) + **LVN-skip**(LVN 안 TP 배치 금지, 다음 HVN 연장). 8 blueprint 단일-TP → 등급 exit_frac(T1 30-50%) PayoffPlan.
+- [ ] **G6 fee 2분할**: feasibility에 `commission_r` 신설 → `net_lcb = gross_lcb − max(cost_r_tail, variable_tail) − funding − commission_r`(fee는 tail-max 아닌 명시 가산). (S2-5)
+- [ ] **G7 EdgeEstimate 재역할**: style/graduated/calibration_band 3필드 추가(현재 전부 부재 — grep 확인). 항등식 검증·identity 체크 유지. 생산자=09 CalibrationStore. (S2-4)
+- [ ] **G8 arbiter heat 단일화 (A안 확정)**: marginal_heat[0,1] 폐기(arbiter:30,52,149,158) → provisional_risk_cash 주입 + heat_budget_cash 비교. SELECT/DEFER/FLAT 로직 불변(입력 기저만 교체). (06 R4' 쌍)
+- [ ] **G9 2-leg blended worst-fill RR/atr_floor 재계산**: geometry(legs+allocation 기보유). blended 관례(allocation-가중 평단 vs leg별 최악 합)는 구현 시 명세 확정.
+- [ ] **G10 trendline log-tolerance drift 정정**. (S3-3)
+
+### 미확인
+CalibrationStore/CellKey = 09 계약 텍스트만(코드 0) — G7은 forward-declared. snapshot ATR 필드 = 런타임 dict라 정적 확정 불가(probe). G9 blended 관례 명세.
