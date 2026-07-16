@@ -72,6 +72,28 @@ code_target: 00_auto_trade/src/auto_trade/infra/
 - 테스트(RED→GREEN): prepare후 kill trip→claim DENIED / epoch advance→stale DENIED / boot 영속복원 / store unreadable→fail-closed / halt_new blocks entry.
 - 검수: order-path 최중 — safety+quant REFUTE + 모델-독립 채널. V2 `trade/risk/kill_switch.py`(572줄)=trip 조건 참조 소스(env 토글 방식은 미이식).
 
+### I3c-b kill 생산자 배선 (R2 완결부 ① — .trip 호출부 + recovery 브리지) [설계 2026-07-17 Stage2 슬라이스3] ✅ 구현·검수 완료 2026-07-17 (codex 구현 + 3렌즈 1R + grok 2R — S0=0·S1 3/3 봉합. 증거 = `pipeline/results/session_20260717_stage2_slice3_kill_producer.md`)
+
+> **검수 반영 확정 사항**: ①`apply_recovery_kill`은 `health_ready` 필수 kwarg(READY or HALT_NEW∧health_ready에서 해제 — decide_recovery의 kill 피드백 교착 봉합) ②**Stage 3 app 계약 = `run_kill_producers` 단일 진입점만 호출**(브리지 단독 호출 금지 — metric 마스킹 창 방지) + 단일 producer 소유(tick 1개) ③freq 카운트 조립은 `claims_in_window` 헬퍼 의무(window 이원화 방지) ④파싱불가 claimed_at = 보수 계상(fail-closed).
+
+> I3c가 store substrate만 남긴 잔여. **V2 실증 교훈 3건 이식**: ⓐ사유-한정 원자 clear(`reset_kill_if_reason` — auto-disarm이 수동 kill 소거 금지, ks-freq-disarm-races S1) ⓑauto trip 병합 의미론(`_apply_freq_kill` — 기존 active kill 덮어쓰기/강등/세탁 금지) ⓒALL_BLOCK 모드 미이식(구조확정 2: kill=진입 차단만, 보호경로 불차단 — 모드 축 자체가 소멸).
+
+- **store 원시연산 2개 추가** (`infra/kill.py`, BEGIN IMMEDIATE 원자): `trip_if_clear(reason)` = active kill 없을 때만 trip(auto 생산자용 — 병합 의미론), `clear_if_reason(prefix)` = kill_reason이 prefix 일치할 때만 clear(자기-사유 한정 해제).
+- **KillPolicy** (pure 판정, 같은 모듈): 입력 = `KillFacts`(daily_pnl·equity·drawdown_fraction·claims_in_window·now) + `RiskLimits`(max_daily_loss/drawdown_fraction — 06 engine deny와 **동일 SSOT**, 임계 이원화 금지) + freq 다이얼(window/count, V2 기본 10min/5 — env 노출은 app 조립 시 config 경유). 조건→사유 prefix 소유:
+  | prefix | trip 조건 | 해제 |
+  |---|---|---|
+  | `manual:` | 운영자 | 운영자 clear만 |
+  | `daily_loss:<UTC일자>` | daily_pnl ≤ −(equity×max_daily_loss_fraction) | UTC 일자 변경 시 자동(prop-firm daily lockout 관행 — 익일 재개) |
+  | `drawdown:` | drawdown_fraction ≥ max_drawdown_fraction | **운영자만**(자본보전 — 자동해제 없음, V2 live_dd 동일) |
+  | `entry_rate:` | 윈도우 내 claimed 진입 effect ≥ count | 윈도우 비면 자동(V2 freq disarm) |
+  | `recovery:` | decide_recovery = FAILED or ESCALATE 포함 | health READY 복귀 시 자동 |
+- **KillProducer**: `evaluate_and_apply(facts, limits, now)` — 조건 true→`trip_if_clear`, 자기-prefix 자동해제 조건 충족→`clear_if_reason`. 운영자 경로 = 무조건 `trip("manual:…")`/`clear()`. 재trip는 epoch 전진(in-flight 승인 무효)=의도.
+- **freq 카운트 SSOT** = effect store 자체(별도 deque 영속 미이식): `effect_outbox.claimed_at` 컬럼 신설(claim 시 context.now 기록) + `count_claims_since(cutoff)`. ※X5c 보호 레인 도입 시 PROTECT/REDUCE는 카운트 제외.
+- **recovery 브리지**: `apply_recovery_kill(decision, store)` — FAILED/ESCALATE→`trip_if_clear("recovery:…")`, READY→`clear_if_reason("recovery:")`. (app 배선은 Stage 3.)
+- **06 소비자 계약 integration test**(06 plan §검수반영 S1 소비자 계약 이행): store.trip → snapshot kill 필드=store.read() 기원 → `evaluate_entry_intent` deny `kill_entries` + approval.kill_epoch=store epoch → claim CAS DENIED.
+- 테스트(RED→GREEN): trip_if_clear가 기존 kill 보존 / clear_if_reason 타-사유 불소거 / daily_loss 익일 자동해제·당일 유지 / drawdown 자동해제 없음 / entry_rate 윈도우 드레인 해제 / recovery FAILED→trip·READY→해제 / 06 integration.
+- **잔여(정직)**: KillFacts 실조립(equity·daily_pnl·drawdown = PortfolioRiskSnapshot reducer 소관 — 다음 슬라이스) + app tick 배선(Stage 3). 이 슬라이스 = 생산 경로 substrate 완결.
+
 ### I3d typed reservation-cap 예외 (S2 — substring 제어흐름 제거)
 
 - `ApprovalConflict` 하위 `ReservationCapExceeded`(portfolio/group/cluster/margin) typed 예외 신설, `effect_store.prepare` cap 초과 시 raise.

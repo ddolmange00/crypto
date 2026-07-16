@@ -133,7 +133,7 @@ python3 scripts/diagnostics/safety_invariant_check.py --paths \
 
 > 커밋 9ef201d 순수코어 대상 모델-독립 적대검수. lead 실코드 재대조 완료. **배선 전 필수 해소.** 공통 패턴 = 소비자 게이트는 정교, **생산자·계약 강제가 통째로 빠짐**.
 
-- [ ] **S1 kill 생산자 부재 → 생산자는 `10_infra §I3c AuthorityVersionStore`로 이관 확정(2026-07-17)** — 06 조치 = **소비자 계약만**: `engine.py:92,249` kill_entries/kill_epoch 소비가 AuthorityVersionStore.read 기원임을 integration test로 고정. 원자 재-read는 effect_store.claim(I3c) 소관, 06 engine 불변. (그록 S0→safety S1 재판정 → 4축 승격은 R7 브리프 §설계결정 4)
+- [x] **S1 kill 생산자 부재 → 해소 2026-07-17(Stage2 슬라이스3)** — 생산자 = `10_infra §I3c-b` KillPolicy/KillProducer 구현 완료. 06 소비자 계약 = `tests/auto_trade/risk/test_authority_kill_integration.py`로 고정(store.trip→snapshot→engine deny `kill_entries`+stale context claim CAS DENIED). 06 engine 불변 유지. 증거 = `pipeline/results/session_20260717_stage2_slice3_kill_producer.md`
 - [ ] **S1 edge_risk_slope=0.01 사이징 붕괴 (공격형 철학 정면충돌)** (`risk/edge_policy.py:9-12`, `models.py:46`) — net 0.15R 좋은전략도 risk_fraction=0.01%($1)→최소주문 미달로 시장밖. `max_trade_risk 0.02`는 net_lcb≥2.0에서만=죽은정책. slope=1/E[R²]=0.01은 sd(R)≈10R 함의(문헌 20~67배). → **값 임의생성 금지**, 조사+shrinkage로 확정(등급/스타일 차등 레버 티어). DEFER=설계결정. (quant S1-1)
 - [ ] **S2 units SSOT 우회 (이원화)** (`risk/units.py:61-75` export되나 호출 0, `engine.py:173,202-203` 인라인 재구현) — 값 현재 일치하나 편집 순간 drift, `0<risk_fraction<1` guard 우회. → engine을 units 경유 통일 or 헬퍼 삭제(원칙3). (quant S2-9)
 - [ ] **S2 heat 이원화** (`scenario/arbiter.py:31,149-159` marginal_heat[0,1] 외부공급 vs `risk/engine.py:107,156-171` cash heat) — arbiter가 다른 예산으로 admit → risk가 다른 예산으로 sizing, 미결합. 이원화=데이터소스 분기(§7-8③). → 소스 하나로. (quant S2-12)

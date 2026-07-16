@@ -1,6 +1,33 @@
 from __future__ import annotations
 
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from threading import Barrier, BrokenBarrierError
+
+import pytest
+
+from auto_trade.execute.models import OrderAction, OrderKind, build_approved_order
+import auto_trade.infra.effect_store as effect_store_module
+from auto_trade.infra.effect_store import EffectState, SqliteEffectStore
+import auto_trade.infra.kill as kill_module
 from auto_trade.infra.kill import AuthorityVersionStore
+from auto_trade.infra.ownership import SqliteOwnershipStore
+from auto_trade.infra.recovery import (
+    RecoveryAction,
+    RecoveryDecision,
+    RecoveryState,
+)
+from auto_trade.risk.models import RiskLimits
+from tests.auto_trade.execute.test_models_approval import (
+    NOW as EFFECT_NOW,
+    _context,
+    _decision_and_intent,
+)
+
+
+NOW = datetime(2026, 7, 17, 12, tzinfo=timezone.utc)
 
 
 def _initialized_store(path) -> AuthorityVersionStore:
@@ -12,6 +39,73 @@ def _initialized_store(path) -> AuthorityVersionStore:
         health_version="health-v2",
     )
     return store
+
+
+def _ready_store(path) -> AuthorityVersionStore:
+    store = _initialized_store(path)
+    assert not store.clear().kill_entries
+    return store
+
+
+def _facts(**changes):
+    values = dict(
+        daily_pnl=0.0,
+        equity=10_000.0,
+        drawdown_fraction=0.0,
+        claims_in_window=0,
+        now=NOW,
+    )
+    values.update(changes)
+    return kill_module.KillFacts(**values)
+
+
+def _distinct_effect(index: int):
+    decision, intent = _decision_and_intent()
+    intent = replace(
+        intent,
+        intent_id=f"entry-{index}",
+        payload_digest=f"intent-digest-{index}",
+        reservation_group_id=f"scenario:group-{index}",
+    )
+    reservation = replace(
+        decision.reservation,
+        reservation_id=f"reservation-{index}",
+        group_id=intent.reservation_group_id,
+        intent_id=intent.intent_id,
+        intent_payload_digest=intent.payload_digest,
+    )
+    approval = replace(
+        decision.approval,
+        approval_id=f"approval-{index}",
+        intent_id=intent.intent_id,
+        intent_payload_digest=intent.payload_digest,
+        reservation_id=reservation.reservation_id,
+    )
+    order = build_approved_order(
+        intent=intent,
+        approval=approval,
+        action=OrderAction.ENTRY,
+        order_kind=OrderKind.MARKET,
+        client_order_id=f"v3-approval-{index}",
+        quantity=approval.quantity,
+    )
+    return order, replace(decision, approval=approval, reservation=reservation)
+
+
+def _claim_effect(
+    store: SqliteEffectStore,
+    *,
+    path,
+    index: int,
+    claimed_at: datetime,
+) -> None:
+    order, decision = _distinct_effect(index)
+    store.prepare(order, decision.reservation)
+    lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox", "executor-a", claimed_at, timedelta(minutes=1)
+    )
+    outcome = store.claim(order, _context(decision, now=claimed_at), lease)
+    assert outcome.state is EffectState.CLAIMED
 
 
 def test_boot_loads_persisted_kill(tmp_path) -> None:
@@ -68,3 +162,396 @@ def test_clear_cannot_open_an_uninitialized_authority(tmp_path) -> None:
     assert tripped.kill_entries
     assert cleared.kill_entries
     assert cleared.kill_epoch == tripped.kill_epoch
+
+
+def test_trip_if_clear_preserves_existing_kill(tmp_path) -> None:
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+    manual = store.trip("manual:operator")
+
+    merged = store.trip_if_clear("entry_rate:5/10m")
+
+    assert merged == manual
+    assert store.read() == manual
+
+
+def test_clear_if_reason_does_not_clear_other_reasons(tmp_path) -> None:
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+    manual = store.trip("manual:operator")
+
+    cleared = store.clear_if_reason("entry_rate:")
+
+    assert not cleared
+    assert store.read() == manual
+
+
+def test_conditional_kill_operations_keep_missing_row_fail_closed(tmp_path) -> None:
+    store = AuthorityVersionStore(tmp_path / "runtime.sqlite3")
+
+    tripped = store.trip_if_clear("recovery:failed")
+
+    assert tripped.kill_entries
+    assert tripped.kill_epoch == 1
+    assert tripped.kill_reason == "recovery:failed"
+    assert not store.clear_if_reason("recovery:")
+    assert store.read() == tripped
+
+
+def test_effect_store_migrates_claimed_at_for_existing_database(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE effect_outbox (
+                effect_id TEXT PRIMARY KEY,
+                approval_id TEXT NOT NULL UNIQUE,
+                client_order_id TEXT NOT NULL UNIQUE,
+                payload_digest TEXT NOT NULL,
+                state TEXT NOT NULL,
+                owner_fencing_token INTEGER,
+                reason TEXT NOT NULL
+            )
+            """
+        )
+
+    SqliteEffectStore(path)
+
+    with sqlite3.connect(path) as connection:
+        columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(effect_outbox)")
+        }
+    assert "claimed_at" in columns
+
+
+def test_effect_store_claimed_at_migration_is_concurrency_safe(
+    tmp_path, monkeypatch
+) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE effect_outbox (
+                effect_id TEXT PRIMARY KEY,
+                approval_id TEXT NOT NULL UNIQUE,
+                client_order_id TEXT NOT NULL UNIQUE,
+                payload_digest TEXT NOT NULL,
+                state TEXT NOT NULL,
+                owner_fencing_token INTEGER,
+                reason TEXT NOT NULL
+            )
+            """
+        )
+    real_connect = sqlite3.connect
+    migration_reads = Barrier(2)
+
+    class CoordinatedConnection(sqlite3.Connection):
+        def execute(self, sql, parameters=()):
+            cursor = super().execute(sql, parameters)
+            if sql.strip() == "PRAGMA table_info(effect_outbox)":
+                try:
+                    migration_reads.wait(timeout=0.2)
+                except BrokenBarrierError:
+                    return cursor
+            return cursor
+
+    def coordinated_connect(*args, **kwargs):
+        return real_connect(*args, factory=CoordinatedConnection, **kwargs)
+
+    monkeypatch.setattr(effect_store_module.sqlite3, "connect", coordinated_connect)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(SqliteEffectStore, path) for _ in range(2)]
+        for future in futures:
+            future.result()
+
+
+def test_daily_loss_trips_and_releases_next_utc_day(tmp_path) -> None:
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+    limits = RiskLimits(max_daily_loss_fraction=0.05)
+    tuning = kill_module.KillPolicyTuning()
+
+    tripped = kill_module.KillProducer.evaluate_and_apply(
+        store,
+        _facts(daily_pnl=-500.0),
+        limits,
+        tuning,
+    )
+    same_day = kill_module.KillProducer.evaluate_and_apply(
+        store,
+        _facts(now=NOW + timedelta(hours=1)),
+        limits,
+        tuning,
+    )
+    next_day = kill_module.KillProducer.evaluate_and_apply(
+        store,
+        _facts(now=NOW + timedelta(days=1)),
+        limits,
+        tuning,
+    )
+
+    assert tripped.kill_reason == "daily_loss:2026-07-17"
+    assert same_day == tripped
+    assert not next_day.kill_entries
+    assert next_day.kill_epoch == tripped.kill_epoch
+
+
+def test_drawdown_kill_has_no_auto_release(tmp_path) -> None:
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+    limits = RiskLimits(max_drawdown_fraction=0.15)
+    tuning = kill_module.KillPolicyTuning()
+
+    tripped = kill_module.KillProducer.evaluate_and_apply(
+        store,
+        _facts(drawdown_fraction=0.15),
+        limits,
+        tuning,
+    )
+    recovered_metric = kill_module.KillProducer.evaluate_and_apply(
+        store,
+        _facts(drawdown_fraction=0.0),
+        limits,
+        tuning,
+    )
+
+    assert tripped.kill_reason.startswith("drawdown:")
+    assert recovered_metric == tripped
+
+
+def test_entry_rate_trips_at_threshold_and_releases_on_drain(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    effect_store = SqliteEffectStore(path)
+    order, _ = _distinct_effect(0)
+    authority = effect_store.authority_store()
+    authority.initialize(
+        kill_epoch=order.kill_epoch,
+        portfolio_version=order.portfolio_version,
+        bracket_version=order.bracket_version,
+        health_version=order.health_version,
+    )
+    authority.clear()
+    outside = EFFECT_NOW + timedelta(seconds=1)
+    _claim_effect(effect_store, path=path, index=1, claimed_at=outside)
+    ready_order, ready_decision = _distinct_effect(2)
+    effect_store.prepare(ready_order, ready_decision.reservation)
+
+    cutoff = EFFECT_NOW + timedelta(seconds=1, microseconds=500_000)
+    assert effect_store.count_claims_since(EFFECT_NOW) == 1
+    assert effect_store.count_claims_since(cutoff) == 0
+    same_instant_different_offset = outside.astimezone(
+        timezone(timedelta(hours=9))
+    )
+    assert effect_store.count_claims_since(same_instant_different_offset) == 1
+
+    authority.trip("manual:test-denied-claim")
+    denied_lease = SqliteOwnershipStore(path).acquire(
+        "effect-outbox",
+        "executor-a",
+        EFFECT_NOW + timedelta(seconds=2),
+        timedelta(minutes=1),
+    )
+    denied = effect_store.claim(
+        ready_order,
+        _context(ready_decision, now=EFFECT_NOW + timedelta(seconds=2)),
+        denied_lease,
+    )
+    assert denied.state is EffectState.DENIED
+    with sqlite3.connect(path) as connection:
+        timestamps = dict(
+            connection.execute(
+                "SELECT approval_id, claimed_at FROM effect_outbox"
+            ).fetchall()
+        )
+    recorded = timestamps["approval-1"]
+    assert recorded == outside.isoformat()
+    assert timestamps["approval-2"] is None
+    assert effect_store.count_claims_since(EFFECT_NOW) == 1
+    authority.clear()
+
+    tuning = kill_module.KillPolicyTuning()
+    tripped = kill_module.KillProducer.evaluate_and_apply(
+        authority,
+        _facts(claims_in_window=tuning.count),
+        RiskLimits(),
+        tuning,
+    )
+    not_drained = kill_module.KillProducer.evaluate_and_apply(
+        authority,
+        _facts(claims_in_window=1),
+        RiskLimits(),
+        tuning,
+    )
+    drained = kill_module.KillProducer.evaluate_and_apply(
+        authority,
+        _facts(claims_in_window=0),
+        RiskLimits(),
+        tuning,
+    )
+
+    assert tripped.kill_reason.startswith("entry_rate:")
+    assert not_drained == tripped
+    assert not drained.kill_entries
+    assert drained.kill_epoch == tripped.kill_epoch
+
+
+@pytest.mark.parametrize(
+    "decision",
+    (
+        RecoveryDecision(RecoveryState.FAILED, (), 11),
+        RecoveryDecision(
+            RecoveryState.PROTECTIVE_ONLY,
+            (RecoveryAction.ESCALATE,),
+            12,
+        ),
+    ),
+)
+def test_recovery_failed_trips_and_ready_clears_only_own_reason(
+    tmp_path, decision
+) -> None:
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+
+    kill_module.apply_recovery_kill(decision, store, health_ready=False)
+    tripped = store.read()
+    kill_module.apply_recovery_kill(
+        RecoveryDecision(RecoveryState.READY, (RecoveryAction.ALLOW_NEW,), 13),
+        store,
+        health_ready=True,
+    )
+    cleared = store.read()
+    manual = store.trip("manual:operator")
+    kill_module.apply_recovery_kill(
+        RecoveryDecision(RecoveryState.READY, (RecoveryAction.ALLOW_NEW,), 14),
+        store,
+        health_ready=True,
+    )
+
+    assert tripped.kill_reason == f"recovery:{decision.state.value}"
+    assert not cleared.kill_entries
+    assert store.read() == manual
+
+
+def test_recovery_kill_releases_on_ready_health_despite_halt_new(tmp_path) -> None:
+    """decide_recovery feeds kill_entries back: ready health + active recovery
+    kill yields HALT_NEW (never READY), so the bridge must release on the
+    health signal itself or the recovery kill can never self-clear."""
+
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+    kill_module.apply_recovery_kill(
+        RecoveryDecision(RecoveryState.FAILED, (), 20), store, health_ready=False
+    )
+    assert store.read().kill_reason == "recovery:failed"
+
+    halted = RecoveryDecision(RecoveryState.HALT_NEW, (RecoveryAction.HALT_NEW,), 21)
+    kill_module.apply_recovery_kill(halted, store, health_ready=False)
+    assert store.read().kill_entries
+
+    kill_module.apply_recovery_kill(halted, store, health_ready=True)
+    assert not store.read().kill_entries
+
+
+def test_recovery_ready_health_never_clears_foreign_kill(tmp_path) -> None:
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+    manual = store.trip("manual:operator")
+
+    halted = RecoveryDecision(RecoveryState.HALT_NEW, (RecoveryAction.HALT_NEW,), 22)
+    kill_module.apply_recovery_kill(halted, store, health_ready=True)
+
+    assert store.read() == manual
+
+
+def test_run_kill_producers_retrips_masked_metric_after_recovery_clear(
+    tmp_path,
+) -> None:
+    """A metric condition masked while the recovery reason held the kill slot
+    must re-trip inside the same producer pass that releases the recovery kill."""
+
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+    kill_module.apply_recovery_kill(
+        RecoveryDecision(RecoveryState.FAILED, (), 30), store, health_ready=False
+    )
+    breached = _facts(daily_pnl=-500.0)
+
+    state = kill_module.run_kill_producers(
+        store,
+        decision=RecoveryDecision(
+            RecoveryState.HALT_NEW, (RecoveryAction.HALT_NEW,), 31
+        ),
+        health_ready=True,
+        facts=breached,
+        limits=RiskLimits(max_daily_loss_fraction=0.05),
+        tuning=kill_module.KillPolicyTuning(),
+    )
+
+    assert state.kill_entries
+    assert state.kill_reason.startswith("daily_loss:")
+
+
+def test_clear_if_reason_requires_namespace_prefix(tmp_path) -> None:
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+    store.trip("daily_loss:2026-07-17")
+
+    with pytest.raises(ValueError):
+        store.clear_if_reason("daily")
+    assert store.read().kill_entries
+
+
+def test_count_claims_since_counts_unparseable_claimed_at(tmp_path) -> None:
+    path = tmp_path / "runtime.sqlite3"
+    effect_store = SqliteEffectStore(path)
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            """
+            INSERT INTO effect_outbox (
+                effect_id, approval_id, client_order_id, payload_digest,
+                state, owner_fencing_token, claimed_at, reason
+            ) VALUES ('effect:x', 'approval-x', 'order-x', 'digest-x',
+                      'claimed', 1, 'not-a-timestamp', 'claimed')
+            """
+        )
+
+    assert effect_store.count_claims_since(EFFECT_NOW) == 1
+
+
+def test_claims_in_window_derives_cutoff_from_tuning(tmp_path) -> None:
+    class Counter:
+        def __init__(self) -> None:
+            self.cutoffs = []
+
+        def count_claims_since(self, cutoff):
+            self.cutoffs.append(cutoff)
+            return 3
+
+    counter = Counter()
+    tuning = kill_module.KillPolicyTuning(window_minutes=7)
+
+    count = kill_module.claims_in_window(counter, now=NOW, tuning=tuning)
+
+    assert count == 3
+    assert counter.cutoffs == [NOW - timedelta(minutes=7)]
+    with pytest.raises(ValueError):
+        kill_module.claims_in_window(
+            counter, now=NOW.replace(tzinfo=None), tuning=tuning
+        )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    (
+        {"equity": 0.0},
+        {"equity": float("nan")},
+        {"daily_pnl": float("nan")},
+        {"drawdown_fraction": float("inf")},
+        {"drawdown_fraction": 1.5},
+        {"drawdown_fraction": -0.1},
+    ),
+)
+def test_invalid_facts_fail_closed(tmp_path, changes) -> None:
+    store = _ready_store(tmp_path / "runtime.sqlite3")
+
+    state = kill_module.KillProducer.evaluate_and_apply(
+        store,
+        _facts(**changes),
+        RiskLimits(),
+        kill_module.KillPolicyTuning(),
+    )
+
+    assert state.kill_entries
+    assert state.kill_reason.startswith("authority_facts_invalid:")

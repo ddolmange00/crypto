@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import json
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
@@ -59,7 +60,17 @@ class SqliteEffectStore:
 
     def _initialize(self) -> None:
         with self._connect() as connection:
-            connection.execute("PRAGMA journal_mode=WAL")
+            # WAL conversion needs a moment of exclusive access; a concurrent
+            # initializer holding a transaction returns SQLITE_BUSY without
+            # honoring the busy handler, so retry briefly before failing loud.
+            for attempt in range(3):
+                try:
+                    connection.execute("PRAGMA journal_mode=WAL")
+                    break
+                except sqlite3.OperationalError:
+                    if attempt == 2:
+                        raise
+                    time.sleep(0.05 * (attempt + 1))
             connection.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS risk_reservations (
@@ -96,6 +107,7 @@ class SqliteEffectStore:
                     payload_digest TEXT NOT NULL,
                     state TEXT NOT NULL,
                     owner_fencing_token INTEGER,
+                    claimed_at TEXT,
                     reason TEXT NOT NULL,
                     FOREIGN KEY (approval_id) REFERENCES effect_approvals(approval_id)
                 );
@@ -119,7 +131,24 @@ class SqliteEffectStore:
                 );
                 """
             )
-            AuthorityVersionStore.initialize_schema(connection)
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                columns = {
+                    row["name"]
+                    for row in connection.execute(
+                        "PRAGMA table_info(effect_outbox)"
+                    )
+                }
+                if "claimed_at" not in columns:
+                    connection.execute(
+                        "ALTER TABLE effect_outbox ADD COLUMN claimed_at TEXT"
+                    )
+                AuthorityVersionStore.initialize_schema(connection)
+                connection.execute("COMMIT")
+            except Exception:
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
+                raise
 
     @staticmethod
     def _active_reservation_filter() -> tuple[str, str]:
@@ -286,13 +315,19 @@ class SqliteEffectStore:
             statements += 1
             self._inject_failure(statements, fail_after_statement)
             connection.execute(
-                "INSERT INTO effect_outbox VALUES (?, ?, ?, ?, ?, ?, ?)",
+                """
+                INSERT INTO effect_outbox (
+                    effect_id, approval_id, client_order_id, payload_digest,
+                    state, owner_fencing_token, claimed_at, reason
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
                 (
                     f"effect:{order.approval_id}",
                     order.approval_id,
                     order.client_order_id,
                     order.payload_digest,
                     EffectState.READY.value,
+                    None,
                     None,
                     "ready",
                 ),
@@ -371,12 +406,13 @@ class SqliteEffectStore:
             updated = connection.execute(
                 """
                 UPDATE effect_outbox
-                SET state = ?, owner_fencing_token = ?, reason = ?
+                SET state = ?, owner_fencing_token = ?, claimed_at = ?, reason = ?
                 WHERE approval_id = ? AND state = ?
                 """,
                 (
                     next_state.value,
                     lease.fencing_token,
+                    context.now.isoformat() if reason is None else None,
                     next_reason,
                     order.approval_id,
                     EffectState.READY.value,
@@ -395,6 +431,24 @@ class SqliteEffectStore:
             raise
         finally:
             connection.close()
+
+    def count_claims_since(self, cutoff: datetime) -> int:
+        if cutoff.tzinfo is None or cutoff.utcoffset() is None:
+            raise ValueError("cutoff must be timezone-aware")
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT COUNT(*)
+                FROM effect_outbox
+                WHERE claimed_at IS NOT NULL
+                  AND (
+                    julianday(claimed_at) >= julianday(?)
+                    OR julianday(claimed_at) IS NULL
+                  )
+                """,
+                (cutoff.isoformat(),),
+            ).fetchone()
+        return int(row[0])
 
     def counts(self) -> dict[str, int]:
         with self._connect() as connection:

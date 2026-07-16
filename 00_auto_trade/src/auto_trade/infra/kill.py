@@ -2,9 +2,18 @@
 
 from __future__ import annotations
 
+import math
 import sqlite3
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+
+from auto_trade.infra.recovery import (
+    RecoveryAction,
+    RecoveryDecision,
+    RecoveryState,
+)
+from auto_trade.risk.models import RiskLimits
 
 
 _SINGLETON_ID = 1
@@ -25,6 +34,86 @@ class AuthorityVersionSnapshot:
     bracket_version: str
     health_version: str
     kill_reason: str
+
+
+@dataclass(frozen=True)
+class KillFacts:
+    daily_pnl: float
+    equity: float
+    drawdown_fraction: float
+    claims_in_window: int
+    now: datetime
+
+    def __post_init__(self) -> None:
+        if self.now.tzinfo is None or self.now.utcoffset() is None:
+            raise ValueError("now must be timezone-aware")
+
+
+@dataclass(frozen=True)
+class KillPolicyTuning:
+    window_minutes: int = 10
+    count: int = 5
+
+    def __post_init__(self) -> None:
+        if type(self.window_minutes) is not int or self.window_minutes <= 0:
+            raise ValueError("window_minutes must be a positive integer")
+        if type(self.count) is not int or self.count <= 0:
+            raise ValueError("count must be a positive integer")
+
+
+class KillPolicy:
+    """Pure, deterministic authority-kill policy."""
+
+    @staticmethod
+    def trip_reason(
+        facts: KillFacts,
+        limits: RiskLimits,
+        tuning: KillPolicyTuning,
+    ) -> str | None:
+        invalid_field = KillPolicy._invalid_field(facts)
+        if invalid_field is not None:
+            return f"authority_facts_invalid:{invalid_field}"
+        utc_day = facts.now.astimezone(timezone.utc).date().isoformat()
+        if facts.daily_pnl <= -(facts.equity * limits.max_daily_loss_fraction):
+            return f"daily_loss:{utc_day}"
+        if facts.drawdown_fraction >= limits.max_drawdown_fraction:
+            return "drawdown:limit"
+        if facts.claims_in_window >= tuning.count:
+            return f"entry_rate:{facts.claims_in_window}/{tuning.window_minutes}m"
+        return None
+
+    @staticmethod
+    def release_prefix(reason: str, facts: KillFacts) -> str | None:
+        if reason.startswith("daily_loss:"):
+            reason_day = reason.removeprefix("daily_loss:")
+            try:
+                parsed_day = date.fromisoformat(reason_day)
+            except ValueError:
+                return None
+            if parsed_day != facts.now.astimezone(timezone.utc).date():
+                return "daily_loss:"
+        if reason.startswith("entry_rate:") and facts.claims_in_window == 0:
+            return "entry_rate:"
+        return None
+
+    @staticmethod
+    def _invalid_field(facts: KillFacts) -> str | None:
+        for name in ("daily_pnl", "equity", "drawdown_fraction"):
+            value = getattr(facts, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return name
+            if not math.isfinite(value):
+                return name
+        if facts.equity <= 0:
+            return "equity"
+        if not 0 <= facts.drawdown_fraction <= 1:
+            return "drawdown_fraction"
+        if (
+            type(facts.claims_in_window) is not int
+            or facts.claims_in_window < 0
+        ):
+            return "claims_in_window"
+        return None
 
 
 class AuthorityVersionStore:
@@ -203,6 +292,93 @@ class AuthorityVersionStore:
         finally:
             connection.close()
 
+    def trip_if_clear(self, reason: str) -> AuthorityVersionSnapshot:
+        """Trip only a clear authority without replacing an active kill."""
+
+        normalized_reason = self._text(reason, "reason")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            self.initialize_schema(connection)
+            rows = self._rows(connection)
+            if not rows:
+                connection.execute(
+                    "INSERT INTO authority_versions VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        _SINGLETON_ID,
+                        1,
+                        1,
+                        0,
+                        _UNAVAILABLE_VERSION,
+                        _UNAVAILABLE_VERSION,
+                        normalized_reason,
+                    ),
+                )
+            else:
+                current = self._snapshot(rows)
+                if current.kill_entries:
+                    connection.execute("COMMIT")
+                    return current
+                connection.execute(
+                    """
+                    UPDATE authority_versions
+                    SET kill_entries = 1, kill_epoch = ?, kill_reason = ?
+                    WHERE singleton_id = ?
+                    """,
+                    (current.kill_epoch + 1, normalized_reason, _SINGLETON_ID),
+                )
+            state = self._require_readable(connection)
+            connection.execute("COMMIT")
+            return state
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    def clear_if_reason(self, prefix: str) -> bool:
+        """Clear only an active kill owned by the requested reason prefix."""
+
+        normalized_prefix = self._text(prefix, "prefix")
+        if not normalized_prefix.endswith(":"):
+            raise ValueError("prefix must be a full reason namespace ending with ':'")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            self.initialize_schema(connection)
+            rows = self._rows(connection)
+            if not rows:
+                connection.execute("COMMIT")
+                return False
+            current = self._snapshot(rows)
+            if (
+                not current.kill_entries
+                or not current.kill_reason.startswith(normalized_prefix)
+                or current.bracket_version == _UNAVAILABLE_VERSION
+                or current.health_version == _UNAVAILABLE_VERSION
+            ):
+                connection.execute("COMMIT")
+                return False
+            updated = connection.execute(
+                """
+                UPDATE authority_versions
+                SET kill_entries = 0, kill_reason = ''
+                WHERE singleton_id = ?
+                """,
+                (_SINGLETON_ID,),
+            ).rowcount
+            if updated != 1:
+                raise AuthorityStoreUnavailable(_UNREADABLE_REASON)
+            connection.execute("COMMIT")
+            return True
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
     def clear(self) -> AuthorityVersionSnapshot:
         """Allow entries without changing any authority version or kill epoch."""
 
@@ -320,8 +496,105 @@ class AuthorityVersionStore:
         )
 
 
+class KillProducer:
+    """Apply policy decisions through reason-preserving atomic store operations."""
+
+    @staticmethod
+    def evaluate_and_apply(
+        store: AuthorityVersionStore,
+        facts: KillFacts,
+        limits: RiskLimits,
+        tuning: KillPolicyTuning,
+    ) -> AuthorityVersionSnapshot:
+        reason = KillPolicy.trip_reason(facts, limits, tuning)
+        if reason is not None:
+            return store.trip_if_clear(reason)
+
+        current = store.read()
+        if not current.kill_entries:
+            return current
+        prefix = KillPolicy.release_prefix(current.kill_reason, facts)
+        if prefix is not None:
+            store.clear_if_reason(prefix)
+            return store.read()
+        return current
+
+
+def apply_recovery_kill(
+    decision: RecoveryDecision,
+    store: AuthorityVersionStore,
+    *,
+    health_ready: bool,
+) -> None:
+    """Bridge recovery decisions into the durable kill authority.
+
+    health_ready must be the same health.ready that produced the decision:
+    an active recovery kill feeds kill_entries back into decide_recovery, so
+    ready health yields HALT_NEW (never READY) and the kill could never
+    self-release on decision.state alone.
+    """
+
+    if (
+        decision.state is RecoveryState.FAILED
+        or RecoveryAction.ESCALATE in decision.actions
+    ):
+        store.trip_if_clear(f"recovery:{decision.state.value}")
+    elif decision.state is RecoveryState.READY or (
+        decision.state is RecoveryState.HALT_NEW and health_ready
+    ):
+        store.clear_if_reason("recovery:")
+
+
+def claims_in_window(
+    claim_counter,
+    *,
+    now: datetime,
+    tuning: KillPolicyTuning,
+) -> int:
+    """Derive the entry-rate count with the cutoff pinned to tuning.window_minutes.
+
+    Single derivation point so the entry_rate trip threshold and the counted
+    window can never desynchronize across assemblies.
+    """
+
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+    count = claim_counter.count_claims_since(now - timedelta(minutes=tuning.window_minutes))
+    if type(count) is not int or count < 0:
+        raise ValueError("claim counter must return a non-negative integer")
+    return count
+
+
+def run_kill_producers(
+    store: AuthorityVersionStore,
+    *,
+    decision: RecoveryDecision,
+    health_ready: bool,
+    facts: KillFacts,
+    limits: RiskLimits,
+    tuning: KillPolicyTuning,
+) -> AuthorityVersionSnapshot:
+    """Apply the recovery bridge, then metric policy — in that order, one call.
+
+    The order is load-bearing: a recovery clear must be followed by metric
+    re-evaluation in the same tick so a still-breaching metric condition
+    (masked while the recovery reason held the single kill slot) re-trips
+    before any claim can observe the cleared flag.
+    """
+
+    apply_recovery_kill(decision, store, health_ready=health_ready)
+    return KillProducer.evaluate_and_apply(store, facts, limits, tuning)
+
+
 __all__ = [
     "AuthorityStoreUnavailable",
     "AuthorityVersionSnapshot",
     "AuthorityVersionStore",
+    "KillFacts",
+    "KillPolicy",
+    "KillPolicyTuning",
+    "KillProducer",
+    "apply_recovery_kill",
+    "claims_in_window",
+    "run_kill_producers",
 ]
