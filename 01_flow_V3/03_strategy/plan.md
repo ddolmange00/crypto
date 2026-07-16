@@ -96,7 +96,7 @@ class Detector(Protocol):
 4. 전략별 required evidence를 만족하지 않으면 `ABSTAIN`.
 5. long/short 동시 강발화, stale frame, incompatible regime/overlay도 `ABSTAIN`.
 6. 단일 detection이라는 이유만으로 거부하지 않는다.
-7. grade bucket은 configurable display boundary이며 size 권한이 없다.
+7. grade bucket은 configurable display boundary이며 size 권한이 없다. **차단 권한도 없다(구조확정 5)** — ABSTAIN의 정당 사유 = 구조적 결격(required evidence 부재/상충·stale·양방향 강발화)뿐, strength/confluence 점수-임계로 CANDIDATE를 죽이는 후단 필터 금지(탐지기의 정의적 발화 조건은 허용).
 
 ### S6. 파일럿 전략 3개
 
