@@ -4,16 +4,56 @@ status: active
 updated: 2026-07-16
 tags: [crypto, flow_v3, plan, checklist, rebuild, aggressive, selectivity]
 ---
-
 # 01_flow_V3 — 전체 진행 큰틀 계획 (PLAN)
 
 > **코드 도착지:** `00_auto_trade/src/auto_trade/` (번호 폴더는 층 인덱스, 생산 import는 유효한 Python 패키지명 사용)
 > **층별 목표:** `01_flow_V3/<NN_*>/Goal.md`
 > **라이브(당분간):** `trade/` · `bot_app/` · `flow_V2/` — cutover 전 삭제·대체 금지
 > **체크:** `[ ]` 미착수 · `[~]` 진행중 · `[x]` 완료(증거 있을 때만) · `[-]` 보류
-> **2026-07-16 변경:** 구 `05_fire` → **`05_entry` 합침**, 이후 번호 한 칸씩 당김 (최종 **00~10**).
+> **2026-07-16 변경:** 구 `05_fire` → `**05_entry` 합침**, 이후 번호 한 칸씩 당김 (최종 **00~10**).
 > **2026-07-16 방향 (대표님):** **공격형 봇** — 적은 심볼·선별된 고품질 기회를 hard ceiling 안에서 집중한다. 아래 §설계 철학이 캠페인의 상위 계약이다.
 > **시나리오 정수·스키마 SSOT:** [`04_scenario/Goal.md`](04_scenario/Goal.md) · 구현 체크 [`04_scenario/plan.md`](04_scenario/plan.md).
+
+---
+
+## 🎯 최종 목표 · 큰 그림 (기준점 — 2026-07-16)
+
+> **이 절이 설계·자료조사의 북극성이자 경계다.** 아래 상세(§설계 철학·§파이프라인·§Phase)와 각 층 `plan.md`은 이 그림을 구체화한 것일 뿐이다. **이 그림 안에서는 자유롭게·풍부하게·창의적으로 발산하라** — 넘지 못하는 선(§8 anti-idea·안전 불변식·env 정책)만 밖이다. 좁은 문자 구현이 아니라 폭넓은 조사와 발산이 기본값이다.
+
+### 1. 무엇을 만드는가 (북극성 = 돈을 번다)
+
+코인선물 자동매매 봇 — **공격형 고수익 알파.** 적은 심볼(코어 6)·큰 진입·큰 레버리지로 **고품질 진입을 반복해 큰 수익**을 낸다. make-money가 궁극 목표이고, 안전은 목표가 아니라 못 넘는 제약이다.
+
+**시스템의 정체 (골격 8단):**
+`observe`(시점·출처·품질 있는 관측) → `strategy`(탐지기 조합 → 등급 의견) → `scenario`(전략 1:1 도면 · SL/TP 창의적 산출) → `entry`(정밀 자리 1·2차) → `risk`(공격 티어 + 하드 안전선) → `execute`(paper/testnet) → `manage`(payoff 심화 · winner 크게) → `learn`(복기 · 티어 보정). **엔진 = 탐지기로 강등**(독립 발주권 회수) · **주문 = 단일경로**(entry→risk→execute) · **전략을 폴더에 넣으면 자연히 발화**(플러그인, env=전략층 on/off만).
+
+**"다 됐다"의 정의 (검증 가능):** 페이퍼에서 (전략 × 상황)별 net-R·payoff가 목표를 넘고 · 저품질 = 진입 0 / 고품질 = 크게 · 안전 불변식(mainnet 차단·kill·SL no-retreat·청산버퍼)이 코드에 실재 · 각 전략이 자기 최적 시나리오·관리와 1:1로 묶여 발화.
+
+### 2. 왜 처음부터 다시 짓는가 (V2의 병)
+
+V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 근본은 사이즈가 아니라 ①진입 좌표 단일공장(no_target_zone → 매매 0) ②엔진 병렬 발주 ③payoff &lt; 1 드래그 ④계약의 소비자만 있고 생산자가 없음. **안정성 = 작은 사이즈가 아니라 진입 선별력** — 그래서 부분 수술이 아니라 전면 교체(관측-병행 이행 금지, cutover 전까지 V2 무손상 유지).
+
+### 3. 이것을 위해 뭘 했나 (2026-07-16 현재)
+
+- **뼈대·코어**: 설계 11층(Goal/plan/research 7.7k줄) + 순수 도메인 코어 13.7k줄 + 계약 테스트 391 통과 (커밋 `9ef201d`).
+- **적대 검수**: 4채널 모델-독립(Grok + codex + safety-auditor + quant-reviewer) REFUTE **완료** → **공통 진단 = 소비자 게이트는 정교하나 생산자·계약 강제가 통째로 빠짐**(테스트 391 전통과가 못 잡는 클래스). 발견 R1~R8 = §5 OPEN + 각 층 `plan.md §검수 결과 반영`. **codex(4번째, 모델-독립)가 Grok·Claude 둘 다 놓친 lookahead S0(R6)를 잡음** — 순가치 실증.
+- **기반 정비**: 문서 권위 V3 이관(감시 진입점 = 이 파일) · 폴더 번호 지도(00~10) · 다채널 팀 배선(`AGENTS.md §V3 재구축 팀 편성`).
+- **봇 off** — 구현 준비 완료.
+
+### 4. 뭐부터 하나 (작업 순서)
+
+**현 단계 = 조사·설계.** 구현 착수는 대표님이 층 `plan.md`을 보고 **최종 승인한 뒤에만.**
+
+1. **배선 전 필수 봉합 (R1~R3)** — R1 트리거 레지스트리 갭(죽은 blueprint 5/8, 파일럿 2/3 포함) · R2 kill 생산자 · R3 보호주문. 전부 "소비자만 있고 생산자가 없는" 구멍.
+2. **설계 결정 (조사 무거움)** — R4 사이징 티어(현 `edge_risk_slope=0.01`이 LCB에 과민해 좋은 전략도 과소 사이징 → 등급/스타일 차등 레버, 문헌 prior + 실측 shrinkage) · EdgeEstimate 키축(scenario_id 매칭 불가 해소).
+3. **조사** — 전략 24 로스터 하베스트 · SL/TP·매물대 산출법(구조 SL 3자 소유) 정교화.
+4. **통합** — `01→…→07` 섀도우 한 바퀴 → `09` 원장 → 수익 게이트 → (승인 후) cutover.
+
+### 5. 이 문서를 어떻게 쓰나 (기준점 + 발산)
+
+- **읽는 순서**: 이 절(북극성·경계) → §설계 철학(상위 계약) → §파이프라인·§Phase(상세) → 각 층 `plan.md`(슬라이스).
+- **발산은 권장이다**: 매 슬라이스마다 idea-research 1회(생성적 렌즈) · SOTA/문헌 재조사 → 1:1 비교 → 실보완 · **예시는 포인터일 뿐 문자 구현 금지.** "1을 시키면 10" — 좁게 구현하지 말고 폭넓게 조사해 풍부하게.
+- **넘지 못하는 선(밖)**: §8 anti-idea 원장(기각된 것 되살리기 금지) · 안전 불변식(mainnet·kill·SL·청산버퍼) · env 정책(파이프라인 토글 신설 금지, 전략층만 on/off).
 
 ---
 
@@ -75,7 +115,7 @@ mainnet 차단 · kill 우회 금지 · 주문 단일경로(05→06→07) · SL 
 > **이게 제일 중요하다.** 파이프라인은 기능 모음이 아니라 **하나의 매매 시스템**이다.
 
 - **파이프라인 각 층(01·02·04·05·06·07·08·09·10·00)은 시스템의 필수 장기(organ)다** — 켜고 끄는 선택 기능(feature toggle)이 아니다. observe·levels·scenario·entry·risk·execute·manage·learn·infra·app 은 **항상 있는 뼈대+살**이지, `*_ENABLED`로 끌 수 있는 옵션이 아니다.
-- **`*_ENABLED` 방식 토글 신설 금지** (파이프라인 전체). 구식→신식 개편은 토글이 아니라 **교체**(구 코드 삭제, 되돌림=git revert). *(구 live의 ~60개 `CRYPTO_*_ENABLED` 방식 플래그를 V3로 이식하지 않는다 — 대부분 항상-ON 시스템으로 흡수하거나 삭제.)*
+- `***_ENABLED` 방식 토글 신설 금지** (파이프라인 전체). 구식→신식 개편은 토글이 아니라 **교체**(구 코드 삭제, 되돌림=git revert). *(구 live의 ~60개 `CRYPTO_*_ENABLED` 방식 플래그를 V3로 이식하지 않는다 — 대부분 항상-ON 시스템으로 흡수하거나 삭제.)*
 - **on/off가 허용되는 유일한 곳 = 전략층(03)** — 개별 전략/무기를 로스터 `state`(ACTIVE/DISABLED)로 활성·비활성. 그게 "무기 선택". 이것만 켜고 끄는 대상.
 - **env에 들어가는 것 = 세부 튜닝 수치값만** (theta·k·weights·buffer·fraction·threshold·밴드). 이건 섀도우로 돌리는 **다이얼**이지 기능 **스위치**가 아니다. "하드코딩 금지 진의 = 직관 magic number 금지이지 튜닝 수치 env 노출 금지가 아님."
 - 안전 clamp([0,1] 등)·runtime 상태(kill 활성/포지션 상태)는 토글도 튜닝도 아니다 — 시스템 불변 장치.
@@ -102,19 +142,21 @@ mainnet 차단 · kill 우회 금지 · 주문 단일경로(05→06→07) · SL 
 
 ### 층별 Goal 최종형태 상태
 
-| # | 층 | Goal 최종형태 | 비고 |
-|---|---|---|---|
-| 00 | app | [x] 2026-07-16 | 오케스트레이션 only |
-| 01 | observe | [x] 2026-07-16 | 시점·출처·품질이 있는 사실만 |
-| 02 | levels | [x] 2026-07-16 | VPVR major SSOT (SL/TP 앵커) |
-| 03 | strategy | [x] 2026-07-16 | detector 실행 → 구조화 전략 의견 |
-| 04 | scenario | [x] 2026-07-16 | ★사건·자본·불타기·SL/TP 정수 |
-| 05 | entry | [x] 2026-07-16 | Fire + leg 요청 (정밀 자리) |
-| 06 | risk | [x] 2026-07-16 | edge/capacity min-combine + 하드 안전선 |
-| 07 | execute | [x] 2026-07-16 | paper/testnet only |
-| 08 | manage | [x] 2026-07-16 | **관리 심화 · payoff 소유** |
-| 09 | learn | [x] 2026-07-16 | point-in-time 원장 + AcceptanceSpec |
-| 10 | infra | [x] 2026-07-16 | env·state·ws (코어 6) |
+
+| #   | 층        | Goal 최종형태      | 비고                                 |
+| --- | -------- | -------------- | ---------------------------------- |
+| 00  | app      | [x] 2026-07-16 | 오케스트레이션 only                       |
+| 01  | observe  | [x] 2026-07-16 | 시점·출처·품질이 있는 사실만                   |
+| 02  | levels   | [x] 2026-07-16 | VPVR major SSOT (SL/TP 앵커)         |
+| 03  | strategy | [x] 2026-07-16 | detector 실행 → 구조화 전략 의견            |
+| 04  | scenario | [x] 2026-07-16 | ★사건·자본·불타기·SL/TP 정수                |
+| 05  | entry    | [x] 2026-07-16 | Fire + leg 요청 (정밀 자리)              |
+| 06  | risk     | [x] 2026-07-16 | edge/capacity min-combine + 하드 안전선 |
+| 07  | execute  | [x] 2026-07-16 | paper/testnet only                 |
+| 08  | manage   | [x] 2026-07-16 | **관리 심화 · payoff 소유**              |
+| 09  | learn    | [x] 2026-07-16 | point-in-time 원장 + AcceptanceSpec  |
+| 10  | infra    | [x] 2026-07-16 | env·state·ws (코어 6)                |
+
 
 **다음 단계(방법론 ②):** 골격 신호 파이프(01→03) 마찰 제거 계약 → 파일럿 전략 3개의 04+03+05 세부 plan → 구현 착수.
 
@@ -136,19 +178,21 @@ mainnet 차단 · kill 우회 금지 · 주문 단일경로(05→06→07) · SL 
 10_infra      env 코어6 · state · ws
 ```
 
-| # | Goal | 코드 |
-|---|---|---|
-| 00 | [00_app/Goal.md](00_app/Goal.md) | `00_auto_trade/src/auto_trade/app/` |
-| 01 | [01_observe/Goal.md](01_observe/Goal.md) | `…/observe/` |
-| 02 | [02_levels/Goal.md](02_levels/Goal.md) | `…/levels/` |
-| 03 | [03_strategy/Goal.md](03_strategy/Goal.md) | `…/strategy/` |
-| 04 | [04_scenario/Goal.md](04_scenario/Goal.md) | `…/scenario/` |
-| 05 | [05_entry/Goal.md](05_entry/Goal.md) | `…/entry/` |
-| 06 | [06_risk/Goal.md](06_risk/Goal.md) | `…/risk/` |
-| 07 | [07_execute/Goal.md](07_execute/Goal.md) | `…/execute/` |
-| 08 | [08_manage/Goal.md](08_manage/Goal.md) | `…/manage/` |
-| 09 | [09_learn/Goal.md](09_learn/Goal.md) | `…/learn/` |
-| 10 | [10_infra/Goal.md](10_infra/Goal.md) | `…/infra/` |
+
+| #   | Goal                                       | 코드                                  |
+| --- | ------------------------------------------ | ----------------------------------- |
+| 00  | [00_app/Goal.md](00_app/Goal.md)           | `00_auto_trade/src/auto_trade/app/` |
+| 01  | [01_observe/Goal.md](01_observe/Goal.md)   | `…/observe/`                        |
+| 02  | [02_levels/Goal.md](02_levels/Goal.md)     | `…/levels/`                         |
+| 03  | [03_strategy/Goal.md](03_strategy/Goal.md) | `…/strategy/`                       |
+| 04  | [04_scenario/Goal.md](04_scenario/Goal.md) | `…/scenario/`                       |
+| 05  | [05_entry/Goal.md](05_entry/Goal.md)       | `…/entry/`                          |
+| 06  | [06_risk/Goal.md](06_risk/Goal.md)         | `…/risk/`                           |
+| 07  | [07_execute/Goal.md](07_execute/Goal.md)   | `…/execute/`                        |
+| 08  | [08_manage/Goal.md](08_manage/Goal.md)     | `…/manage/`                         |
+| 09  | [09_learn/Goal.md](09_learn/Goal.md)       | `…/learn/`                          |
+| 10  | [10_infra/Goal.md](10_infra/Goal.md)       | `…/infra/`                          |
+
 
 **단일 주문 경로:** `05_entry → 06_risk → 07_execute`.
 **신호 흐름:** `01 시장 사실 → 03 detector 실행·조합·등급 → 04 도면 → 05 fire`.
@@ -207,27 +251,30 @@ Phase 6  통합 · 수익 게이트 · cutover (명시 지시 후)
 - [x] 01 immutable snapshot·freshness·health·order-book sequence·coherent deterministic builder core
 - [x] 02 immutable LevelBook·profile/build/query core
 - [x] 03 detector/spec/roster/exact runner/side별 opinion·abstention/confluence core;
+
   보편 hard K-of-N 없음
 - [x] 04 blueprint registry·geometry·PIT/current-tail edge·capacity·cluster-aware arbiter core; 기본 3 blueprint
 - [x] 05 trigger registry·leg lifecycle·quantity-free idempotent EntryIntent core
 - [x] 06 explicit-unit sizing·allocation/group budget·portfolio/cluster heat·stale/protection-debt·
+
   transaction-level shared portfolio/cluster/margin reservation caps·same-intent duplicate deny·
   single-bracket planned-stop MM+buffer·hard-cap approval core
+
 - [~] 08 exact 21 situations·one-action lattice·SL no-retreat·bounded LLM proposal core; 06/07 routing 잔여
 - [~] 09 point-in-time event/correction ledger·frozen AcceptanceSpec·trial/holdout core; 통계 엔진 잔여
 
 ### Phase 2 - 효과·내구성·복구
 
 - [~] 07 proof-bound payload, one-use CAS, durable outbox, UNKNOWN/late/partial fill와 protection projection;
-  concrete shadow/testnet adapter 미완료
+concrete shadow/testnet adapter 미완료
 - [~] 10 typed mode/core6/endpoints, health/recovery, atomic effect store, monotonic fencing;
-  process flock/startup/market adapter 미완료
+process flock/startup/market adapter 미완료
 - [~] 00 readiness-aware lifecycle controller·non-overlapping cadence·bounded TaskSupervisor·
-  typed 05→06→07 prepare service; full composition/watchdog 미완료
+typed 05→06→07 prepare service; full composition/watchdog 미완료
 - [~] reservation+approval+effect outbox+shared group/portfolio/cluster/margin caps+execution/protection projection transaction;
-  position/accounting projection 잔여
+position/accounting projection 잔여
 - [~] aggregate owner lease·fencing token·stable-inode process flock·crash rollback;
-  boot adapter·migration 잔여
+boot adapter·migration 잔여
 
 ### Phase 3 - 전략·시나리오 완성
 
@@ -236,16 +283,22 @@ Phase 6  통합 · 수익 게이트 · cutover (명시 지시 후)
 - [x] breakout Blueprint가 exact anchor의 방향별 실제 돌파를 재검증하고 미돌파 long/short를 typed reject
 - [x] legacy 33 strategy/57 engine 전수 inventory 및 pure/coordinate/execution/data/duplicate 분류
 - [x] 33/57 disposition manifest와 typed field/candle requirement, causal micro-anchor,
+
   mandatory/alternative anchor 선행 계약
 - [x] L1 FVG reclaim을 첫 원자 이관: `FVGSignal` predicate 재작성, exact micro-anchor Blueprint,
+
   long/short causal·freshness·geometry 반례
 - [x] L3 trendline bounce 원자 이관: trigger-excluded constrained log fit, replayable dynamic anchor,
+
   bounded touch/deep-penetration reject, next-index retest Blueprint와 long/short/self-reference 반례
 - [x] L2 naked POC 원자 이관: UTC daily completed profile identity, POC-bin touch lifecycle,
+
   closed M15 reversal evidence, exact target/reversal/invalidation Blueprint
 - [x] L4 native 3m MR 원자 이관: trigger-excluded frozen BB, RSI/ATR closed evidence,
+
   band-walk/overlay/cadence fail-close, finite two-leg S7 Blueprint, exact 05 watcher evaluator
 - [x] BM1 momentum burst 원자 이관: closed H1/M15 slow-momentum confirmation, trigger-excluded
+
   median RVOL, controlled impulse anchors, bounded S6 retrace와 exact new-M15 watcher evaluator
 - [ ] 나머지 25개 전략 disposition/detector 하베스트와 33개 전체 parity
 - [ ] production scan composition에서 01→03→04 단일 호출경로 배선
@@ -257,9 +310,9 @@ Phase 6  통합 · 수익 게이트 · cutover (명시 지시 후)
 
 ### Phase 4 - 단일 파이프라인 조립
 
-- [ ] public mainnet read-only collector -> 01 coherent snapshot
-- [ ] 01 -> 02 -> 03 -> 04 -> 05 -> 06 -> 07 shadow effect 한 바퀴
-- [ ] fill/position -> 08 -> 06 -> 07 단일 mutation path
+- [ ] public mainnet read-only collector -&gt; 01 coherent snapshot
+- [ ] 01 -&gt; 02 -&gt; 03 -&gt; 04 -&gt; 05 -&gt; 06 -&gt; 07 shadow effect 한 바퀴
+- [ ] fill/position -&gt; 08 -&gt; 06 -&gt; 07 단일 mutation path
 - [ ] 모든 결정을 09 raw event에 point-in-time 기록
 - [ ] stale/UNKNOWN/protection debt/restart에서 신규 위험 증가 0
 
@@ -288,19 +341,26 @@ Phase 6  통합 · 수익 게이트 · cutover (명시 지시 후)
 
 ## 5. OPEN 이슈
 
-| ID | 이슈 | 층 | 상태 |
-|---|---|---|---|
-| O1 | 전체 strategy roster와 strategy별 blueprint 연구·구현 | 03/04 | OPEN |
-| O2 | Stage 2에서만 확정할 numeric risk/cost/fill calibration | 04/06/07/09 | DEFERRED |
-| O3 | durable transactional store/outbox/ownership fencing | 07/10 | OPEN |
-| O4 | concrete public-data/shadow/binance_virtual adapters | 01/07/10 | OPEN |
-| O5 | 08 LLMManagementProposal의 schema/clamp/risk routing | 08 | OPEN |
-| O6 | V2 open-state migration과 V3 composition root | 00/10 | OPEN |
-| **R1** | **트리거/무효화 레지스트리 갭 → 5/8 blueprint 영구 DEFER (파일럿 2/3 사망, V2 매매0 재발)** | 05/04 | **OPEN ★배선전 필수** |
-| **R2** | **kill 생산자 부재 (정책3 공백) — 소비자만, trip·영속·부팅load 전무** | 06/07 | **OPEN ★배선전 필수** |
-| **R3** | **보호주문 구성 불가 (reduce_only 하드코딩 → 첫 체결이 런타임 벽돌)** | 07 | **OPEN ★배선전 필수** |
-| **R4** | **edge_risk_slope=0.01 사이징 붕괴 ($1 최소주문 미달, 공격형 철학 정면충돌)** | 06 | **OPEN (설계결정)** |
-| R5 | 생산자·계약 미강제 패턴(units/heat 이원화·holdout영속·PIT미배선·fee누락·geometry fail-open·RR바닥) | 03~09 | OPEN (층 plan §검수반영) |
+
+| ID     | 이슈                                                                           | 층           | 상태                  |
+| ------ | ---------------------------------------------------------------------------- | ----------- | ------------------- |
+| O1     | 전체 strategy roster와 strategy별 blueprint 연구·구현                                | 03/04       | OPEN                |
+| O2     | Stage 2에서만 확정할 numeric risk/cost/fill calibration                            | 04/06/07/09 | DEFERRED            |
+| O3     | durable transactional store/outbox/ownership fencing                         | 07/10       | OPEN                |
+| O4     | concrete public-data/shadow/binance_virtual adapters                         | 01/07/10    | OPEN                |
+| O5     | 08 LLMManagementProposal의 schema/clamp/risk routing                          | 08          | OPEN                |
+| O6     | V2 open-state migration과 V3 composition root                                 | 00/10       | OPEN                |
+| **R1** | **트리거/무효화 레지스트리 갭 → 5/8 blueprint 영구 DEFER (파일럿 2/3 사망, V2 매매0 재발)**         | 05/04       | **OPEN ★배선전 필수**    |
+| **R2** | **kill 생산자 부재 (정책3 공백) — 소비자만, trip·영속·부팅load 전무**                           | 06/07       | **OPEN ★배선전 필수**    |
+| **R3** | **보호주문 구성 불가 (reduce_only 하드코딩 → 첫 체결이 런타임 벽돌)**                             | 07          | **OPEN ★배선전 필수**    |
+| **R4** | **edge_risk_slope=0.01 사이징 LCB 과민 → LCB 낮으면 과소 사이징(공격형 철학 충돌; "$1 미달"은 시나리오 예시, 코드만으론 미확정 — codex)** | 06 | **OPEN (설계결정)**     |
+| R5     | 생산자·계약 미강제 패턴(units/heat 이원화·holdout영속·PIT미배선·fee누락·geometry fail-hard·RR바닥) | 03~09       | OPEN (층 plan §검수반영) |
+| **R6** | **미래 필드 lookahead (watermark가 candle만 게이트, field 미게이트 → 미래값이 HEALTHY로 잔존)** | 01          | **OPEN ★S0 (codex, lead CONFIRMED)** |
+| **R7** | **kill claim TOCTOU (claim이 최신 kill 원자 재확인 안 함 — R2 생산자 추가해도 잔존)**            | 07          | **OPEN ★S0 (codex, PLAUSIBLE)** |
+| R8     | 상태전이·동시성·복구 결함 묶음(동시 watcher 다른 identity·intent후 invalidation 소실·cancel/partial 경합·outbox dead-end·float dust 보호부채·tick예외 미전달·음수 ES ACCEPT) | 05/07/09 | OPEN (codex, 개별 확정 대기) |
+
+> **R6~R8 = codex 4번째 채널(모델-독립) 재검수 발견** — Grok·Claude가 공유한 맹점. 상세·lead 검증 = [`pipeline/results/session_20260716_codex_4th_channel_review.md`](../pipeline/results/session_20260716_codex_4th_channel_review.md). **R6(lookahead)은 quant/Grok이 candle만 확인하고 field 우회를 놓친 것** — 4채널 프로토콜의 순가치 실증.
+
 
 > **R1~R5 = 3채널 REFUTE 검수(9ef201d, 2026-07-16) findings.** 상세·file:line = 각 층 `plan.md §검수 결과 반영`. lead 실코드 재대조 완료. **공통 진단: 소비자 게이트는 정교하나 생산자·계약 강제가 통째로 빠짐**(테스트 391 전통과가 못 잡는 클래스 — 단일모델 자기리뷰 사각). R1~R3 = 배선 전 필수 해소, R4 = 조사+shrinkage 설계결정.
 
@@ -308,12 +368,14 @@ Phase 6  통합 · 수익 게이트 · cutover (명시 지시 후)
 
 ## 6. 현재 스냅샷 (2026-07-16)
 
-| 항목 | 상태 |
-|---|---|
-| 문서 00~10 | 각 층 Goal/research/plan 존재 |
-| 생산 코드 | `src/auto_trade` 11 package 핵심 계약·순수 코어 구현, 전체 adapter/조립은 미완료 |
-| 자동 검증 | `tests/auto_trade` 층별 계약 테스트 존재 |
-| 현재 운영 코드 | `trade/` · `bot_app/`; V3는 아직 미배선 |
+
+| 항목       | 상태                                                             |
+| -------- | -------------------------------------------------------------- |
+| 문서 00~10 | 각 층 Goal/research/plan 존재                                      |
+| 생산 코드    | `src/auto_trade` 11 package 핵심 계약·순수 코어 구현, 전체 adapter/조립은 미완료 |
+| 자동 검증    | `tests/auto_trade` 층별 계약 테스트 존재                                |
+| 현재 운영 코드 | `trade/` · `bot_app/`; V3는 아직 미배선                              |
+
 
 ### 다음 1칸
 
@@ -338,19 +400,22 @@ Phase 6  통합 · 수익 게이트 · cutover (명시 지시 후)
 
 > 구 flow_V2가 실측·적대검증으로 **기각한** 것들. V3 구현 중 "좋아 보여서" 다시 넣지 않는다(각 층 Goal §하베스트에 상세).
 
-| 기각 대상 | 이유 | 대체 |
-|---|---|---|
-| 11인자 곱연쇄 사이징 | 사이즈 0 붕괴(반-공격성) | 단일 Kelly + min-combine (06) |
-| 고정 등급배수(1.20/…/0.25) 하드코딩 | 비단조(4.8× 역전) | 실측 WR 단조성 검증 후 티어 (06·09) |
-| **무조건** stop-entry 돌파 추격 | 제네릭 추격 −EV(phantom fill) | retest-limit 기본 + **강한 돌파는 강도게이트 추격**(섀도우 학습, 04 S1ⓑ) |
-| 제네릭 k×ATR SL / 고립 SL 확대 | RR 붕괴→진입 역감소 | 구조 무효화 + 버퍼, holistic set (04·05) |
-| born_pct·engine-name 라우팅 | breakout 굶김·byte-identical | situation_archetype (04) |
-| 단일 엔진 독립 발주 | 노이즈·평행 주문경로 | 구조화 StrategyOpinion→공통 04→05→06→07 (03) |
-| 하드 AND 관리 게이트 | 0발화 | 단일 conviction 연속 soft-band (08) |
-| min_sl floor 상향 | 패자 2/3=방향오류, 순손실 | 진입 selectivity + maker (04·08) |
-| 피보/엘리엇 **진입** 좌표 | 반증(익절 참조만 유효) | 수평 S/R·VPVR (03) |
-| event-bus 전면전환·ML meta·grid | 재작성 리스크>이득·E=0 | loop 오케스트레이터 (00) |
-| record-only 무기한 shadow 검증 | n<50→1년+ 불가 | 오프라인 replay(상대순위) (09) |
-| 방식 env 토글(dual-path) | 이원화 | 구식 삭제, 되돌림=git revert (전층) |
+
+| 기각 대상                       | 이유                         | 대체                                                    |
+| --------------------------- | -------------------------- | ----------------------------------------------------- |
+| 11인자 곱연쇄 사이징                | 사이즈 0 붕괴(반-공격성)            | 단일 Kelly + min-combine (06)                           |
+| 고정 등급배수(1.20/…/0.25) 하드코딩   | 비단조(4.8× 역전)               | 실측 WR 단조성 검증 후 티어 (06·09)                             |
+| **무조건** stop-entry 돌파 추격    | 제네릭 추격 −EV(phantom fill)   | retest-limit 기본 + **강한 돌파는 강도게이트 추격**(섀도우 학습, 04 S1ⓑ) |
+| 제네릭 k×ATR SL / 고립 SL 확대     | RR 붕괴→진입 역감소               | 구조 무효화 + 버퍼, holistic set (04·05)                     |
+| born_pct·engine-name 라우팅    | breakout 굶김·byte-identical | situation_archetype (04)                              |
+| 단일 엔진 독립 발주                 | 노이즈·평행 주문경로                | 구조화 StrategyOpinion→공통 04→05→06→07 (03)               |
+| 하드 AND 관리 게이트               | 0발화                        | 단일 conviction 연속 soft-band (08)                       |
+| min_sl floor 상향             | 패자 2/3=방향오류, 순손실           | 진입 selectivity + maker (04·08)                        |
+| 피보/엘리엇 **진입** 좌표            | 반증(익절 참조만 유효)              | 수평 S/R·VPVR (03)                                      |
+| event-bus 전면전환·ML meta·grid | 재작성 리스크&gt;이득·E=0          | loop 오케스트레이터 (00)                                     |
+| record-only 무기한 shadow 검증   | n&lt;50→1년+ 불가             | 오프라인 replay(상대순위) (09)                                |
+| 방식 env 토글(dual-path)        | 이원화                        | 구식 삭제, 되돌림=git revert (전층)                            |
+
 
 > 단, **세부 튜닝 수치(theta/k/weights)의 env 노출은 유지**(하드코딩 금지 진의=직관 magic number 금지이지 튜닝 노출 금지 아님).
+

@@ -166,3 +166,11 @@ rg -n 'fapi\.binance\.com|api\.binance\.com|MAINNET|LIVE|REAL|PROD' \
 - [ ] **S2 venue 수량 필터 부재 (raw qty 제출)** (`execute/models.py:250-251` 설계됨·미배선, `app/entry_service.py:104`) — step/tick/minQty/minNotional 전무, `payload_digest`가 미양자화 qty 검증(제출자가 양자화 불가). → venue filter model + 양자화 후 digest 재계산. (safety S2-2)
 - [ ] **S2 예외 메시지 substring 제어흐름** (`app/entry_service.py:108-110`) — "risk cap exceeded" 문자열 매칭으로 분기, 메시지 rename시 조용히 깨짐. → typed exception. (safety S2-4)
 - [ ] **S2 latent — portfolio-version 변경시 raise (liveness trap)** (`risk/engine.py:212-214`→`entry_service.py:109`→`loops.py:71-74`) — 같은 intent 새 version → 같은 client_order_id → ApprovalConflict 영구 재raise, leg 영구 멈춤. → version-독립 재시도 경로. (safety S2-7)
+
+**codex 4번째 채널 추가 (2026-07-16, lead 재대조 — 상세 = `pipeline/results/session_20260716_codex_4th_channel_review.md`):**
+- [ ] **S0 kill claim TOCTOU** (`infra/effect_store.py:324-390`, `execute/approval.py:105-120`) — claim이 최신 kill/portfolio를 원자 재확인 안 하고 이전 `ApprovalContext`만 검사. **R2 kill 생산자 추가해도 이 race 잔존.** → claim 트랜잭션이 durable 최신 kill/portfolio/bracket/health 직접 읽고 CAS. (codex S0, PLAUSIBLE) ★배선 전 필수
+- [ ] **S1 outbox/reservation dead-end** (`infra/effect_store.py:60-115,356-390`) — reservation `expires_at` DB 미저장 + 상태 갱신 producer 부재. crash 후 outbox `CLAIMED` 고정, RESERVED가 group/portfolio/cluster/margin cap 영구 소비. → 완전 상태전이 + crash recovery. (codex S1)
+- [ ] **S1 float dust 보호부채 영구 양수** (`execute/lifecycle.py:213-215`, `risk/engine.py:83-84`) — fill 0.30000…4 − protected 0.3 = 5.5e-17, exact `>0` 비교 → 완전 보호돼도 진입 영구차단. → venue step 정규화 후 비교(safety S2-1 정밀 확장). (codex S1)
+- [ ] **S1 동시 watcher 다른 order identity** (`entry/watcher.py:203-219`, `entry/idempotency.py:57-77`) — 같은 `ARMED` runtime을 frame A/B 동시평가 → 같은 intent_id·다른 payload_digest → 다른 reservation/client-order (dup guard 완전일치만 거부). → `(scenario_id,leg_id)` revision CAS 단일 트랜잭션. (codex S1, safety S1-2 동시성 확장)
+- [ ] **S1 intent 후 invalidation 소실 / cancel·partial 경합** (`entry/watcher.py:144-165`, `entry/lifecycle.py:109-157`) — 준비된 주문이 무효화 후 진행 가능 / `CANCEL_PENDING+PARTIAL_FILL` 후 정상 cancel ACK가 illegal transition 예외. → 상태전이 완결. (codex S1)
+- [ ] **S1 critical tick 예외 supervisor 미전달** (`app/loops.py:64-85`, `app/supervisor.py:150-196`) — loop가 예외 문자열 삼킴, supervisor는 worker 종료만 감지 → restart budget/GIVEN_UP 영구 미작동. → critical 예외 전파. (codex S1)

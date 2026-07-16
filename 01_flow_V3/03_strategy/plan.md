@@ -106,6 +106,25 @@ class Detector(Protocol):
 
 각 파일럿은 기존 engine 전체를 그대로 복사하지 않고, 01/02 typed facts만 소비하는 순수 detector로 쪼갠다. 최종 가격은 04가 만든다.
 
+### S7-0. 엔진 분배 규칙 (observe / strategy — 대표님 2026-07-16 "전략이 곧 무기")
+
+> **SSOT.** 57 엔진을 각자 발주하게 두지 않고 **부품으로 해체해 두 층에 분배**해 깔끔히 정리한다. 무기의 단위는 엔진이 아니라 **전략**(탐지기 조합 번들). (01_observe/plan §1.1이 이 절을 참조.)
+
+**분류 축 (기존 pure/coordinate/execution/data-missing/duplicate 위에 얹는 축):**
+- **observe-fact → `01_observe`**: 방향 주장이 **없는** 순수 관측/파생 사실. funding·OI·LSR·CVD 값·RSI·ATR·VWAP·거래량·max-pain·지수 상관 등. 시점·출처·품질만 있고 "롱/숏" 판정 없음.
+- **strategy-detector → `03_strategy`**: observe-fact를 조합해 **방향 + 등급**을 내는 탐지기. bull flag·wyckoff spring·FVG reclaim·CVD **다이버전스**·breakout retest 등.
+- **★경계선 규칙 (급소)**: 같은 소스라도 **"값" = observe / "판정" = strategy**. 예) CVD 시계열 값 = observe-fact, "CVD bearish divergence" 판정 = strategy-detector · RSI 값 = observe, "RSI 과매도 반전" = detector. **방향 주장이 붙는 순간 strategy다.** → detector는 observe-fact를 **입력으로 읽을 뿐** 자기 안에서 raw fetch/재계산하지 않는다(아래 item 7과 정합).
+
+**전략 = 무기 (플러그인 단위):**
+- 무기 1개 = detector 조합 번들 + regime 조건 + 정책. registry 폴더에 넣으면 자연 발화, `state=ACTIVE/DISABLED`로 on/off (env = 전략층만).
+- 개별 detector·엔진은 무기가 아니다 — 발주권 없음, 여러 전략이 공유하는 부품.
+
+**착지 (구현 = 대표님 승인 후):**
+- [ ] `migration_manifest.py`에 `layer_target ∈ {observe_fact, strategy_detector}` 축 추가 — 57 엔진 각각 판정, startup fail-closed.
+- [ ] observe-fact 판정 엔진 = `01_observe` producer로 이관(값만, 방향 판정 제거).
+- [ ] strategy-detector = `03_strategy` detector로, 판정 로직만 남기고 raw fetch는 observe 입력으로 대체.
+- [ ] 분배 후 detector 내부 network/fetch/mutable singleton 부재 검증(아래 item 7 완결).
+
 ### S7. 전체 roster 하베스트
 
 1. [x] 기존 33 StrategySpec과 implemented/live engine class 57개를 자동 inventory한다.

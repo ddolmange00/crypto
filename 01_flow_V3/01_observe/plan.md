@@ -40,6 +40,8 @@ research: research.md
 - 00 call graph는 `01 capture -> 02 levels -> 03 detectors/opinions -> 04`다.
 - 01이 engine registry callback을 실행하는 문구를 삭제한다.
 
+**엔진 분배 규칙 (SSOT = `03_strategy/plan.md §S7-0`, 대표님 2026-07-16 "전략=무기"):** 57 엔진 중 **방향 주장 없는 순수 관측/파생 사실**(funding·OI·LSR·CVD 값·RSI·ATR·VWAP 등)은 `01_observe` producer로 분배한다 — "값"은 observe, "판정(방향)"은 03 detector. observe는 사실만 내고 롱/숏을 말하지 않는다. 착지 체크리스트 = §S7-0.
+
 ### Task 1.2 - code target 정정
 
 - `code_target: 00_auto_trade/src/auto_trade/observe/`
@@ -417,3 +419,10 @@ rg -n '[A-Z0-9_]+_ENABLED' 00_auto_trade/src/auto_trade/observe
 - [ ] O6 context
 - [ ] core6 public-data shadow smoke
 - [ ] 02/03 consumer architecture tests
+
+## 검수 결과 반영 (codex 4번째 채널 — 2026-07-16)
+
+> 커밋 9ef201d, codex 모델-독립 재검수. lead 실코드 재대조 **CONFIRMED**. **Grok·Claude(quant/safety)가 둘 다 놓친 lookahead** — candle 닫힘만 확인하고 field 우회를 못 봄.
+
+- [ ] **S0 미래 필드 lookahead (watermark가 candle만 게이트, field 미게이트)** (`observe/builder.py:35-46,94`, `health.py:58-90`) — watermark = `min(captured_at, *required_times)`인데 `required_times`는 `requirement.required` field만 수집. `closed_candles`는 `close_time<=watermark`로 거르지만 **`fields=copied_fields`는 그대로**(watermark 무시). requirements 비거나 field가 requirement에 없으면 `assess_fields`가 평가 안 함 → `event_time>watermark`인 미래 field가 `HEALTHY`로 잔존 → LevelBook/detector가 미래값 소비. 현재 production `FieldRequirement` 생성자 미배선이라 잠재(배선 시 발현). → **필수 field-use registry + 모든 field `event_time<=watermark` 검증 강제** + field도 watermark로 게이트. (codex S0, lead CONFIRMED) ★배선 전 필수
+- 상세 = [`pipeline/results/session_20260716_codex_4th_channel_review.md`](../../pipeline/results/session_20260716_codex_4th_channel_review.md)
