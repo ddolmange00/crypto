@@ -168,3 +168,34 @@ rg -n "os\.getenv|submit_order|broker|quantity|notional|leverage|risk_cash" \
 - [ ] **S2 touch_reclaim not_before 가드 부재** (`entry/trigger.py:66-103` vs sibling `:123-145`) — `candles[-1]` 무조건 → 시나리오 생성 전 종가로 즉시 확정 = 새 정보 0. sibling엔 `not_before` 있음(비대칭). → `not_before` 가드 추가. (quant S2-6)
 - [ ] **S2 latent — invalidation이 leg timeframe 키잉** (`entry/watcher.py:91`) — scenario-level 무효화가 `leg.trigger.timeframe` 사용. 현재 scalp3m 양 leg 3m이라 무해, leg별 다른 TF 순간 깨짐. → 시나리오 레벨 TF로 사전분리(§3-J). (quant S2-13)
 - [ ] **S2 latent — mark_inside_band 라벨/동작 불일치** (`entry/trigger.py:106-120,185`) — confirmation 문자열은 `closed_rejection_body`인데 closed-bar 검사 없음. → 라벨대로 closed-bar 계약 구현 or 라벨 정정. (safety+quant S2-14)
+
+## 3-part 설계 반영 (2026-07-17 — Wave 4, lead 재검증)
+
+> 핵심 판정: models·lifecycle·trigger 뼈대·watcher 오케스트레이션·idempotency = organ 잔류(+FIX). trigger evaluator 3종 + invalidation evaluator = weapon 이동. **★S9 갭 봉합(lead 채택): `_INVALIDATION_EVALUATORS`(watcher.py:107-113)는 trigger와 대칭인 두 번째 하드코딩 레지스트리 — boot 불변식 ⑧(declared_invalidation_rules ⊆ invalidation_registry) 추가**(안 하면 R1 절반만 봉합 = §6 반쪽 리팩터). 死 5 blueprint 재실증(naked_poc·trendline·fvg=양쪽 死, breakout·sweep=trigger만 死 비대칭).
+
+### E3b 레지스트리 완전성 = boot fail-closed (R1 원천봉쇄) ★최우선
+- [ ] trigger evaluator 3종 → `weapons/<id>/trigger.py`, `build_default_trigger_evaluator_registry` 삭제(app 조립).
+- [ ] **invalidation 레지스트리 대칭 이동** + `watch_leg`에 invalidation_registry 주입 파라미터(trigger 주입과 대칭).
+- [ ] boot 불변식 ⑤ + **⑧**: 死 blueprint = 기동 실패로 승격(런타임 도달 불가).
+- [ ] `_defer` 2종에서 KeyError/미등록-rule 경로 제거 → 데이터-부족 전용 typed 신호(`TriggerDataUnavailable`)로 협소화 — 레지스트리 갭이 "시장 조용"으로 숨는 경로 소멸(정당 DEFER=mark/캔들 부족은 유지).
+- [ ] 레지스트리 완전성 테스트: 전 활성 blueprint의 (event,confirmation)·observation_rule 필수 resolve.
+
+### E3c evaluator 데이터 정직화
+- [ ] touch_reclaim not_before 가드(sibling 대칭) · mark_inside_band 라벨대로 closed-bar 구현 or 라벨 정정 · invalidation TF를 시나리오-레벨로 사전분리(leg TF 키잉 latent).
+
+### E4b watcher precedence 재배치 (R8: intent 후 invalidation 소실)
+- [ ] invalidation+expiry 평가를 상태게이트(watcher.py:144) **위로** — `_INVALIDATABLE` 전 상태(INTENT_EMITTED…CANCEL_PENDING)에 INVALIDATED/EXPIRED 생산(FSM은 수신 가능한데 생산자 부재였음). trigger 평가만 {WAITING,APPROACHING,ARMED} 게이트.
+- [ ] post-intent INVALIDATED = 리스크-감소 보호경로(08→07, 구조확정 2)로 resting 취소 — leg2 셋업 재판정(feedback_scale_in_conditional) 정합.
+
+### E2b FSM cancel/partial 경합
+- [ ] `(CANCEL_PENDING, PARTIAL_FILL) → CANCEL_PENDING`(sticky — 체결이 취소 사실을 되돌리지 않음) → 후속 CANCELLED illegal transition 소멸. 수량=projection 소관(reducer는 state-only).
+
+### E5b dedup 키 = intent_id 단독 (safety S1-2 + codex 동시성 근본)
+- [ ] client_order_id(entry_service.py:56)에서 payload_digest 제거 → **intent_id-only** 파생. 리스크 dedup(engine.py:86-87)에서 digest 동치 제거.
+- [ ] payload_digest = **drift/conflict 탐지 전용 강등**(같은 intent_id·다른 digest = conflict — approval.py:71 기존 검사가 같은 row에서 비로소 정상 발화). 이중예약/이중주문 재현 테스트. conflict 처리 정책(reject vs 재조정) = E6 확정.
+
+### E5c CellKey PIT resolve (부트스트랩 — 05 신책무)
+- [ ] intent 발화 시점 `CellKey`(strategy×regime×side×style×liquidity)를 snapshot.captured_at 기준 PIT resolve → `CalibrationStore.lookup`(09 L4b) → EdgeEstimate(미졸업=bootstrap base_R). 05는 resolve만(크기=06). EntryIntent에 CellKey/edge_ref 필드 여부 = 06/09 스키마 교차확정.
+
+### E4c 구간 진입 관측 (record-only)
+- [ ] TriggerAssessment에 band_quality(밴드 내 상대위치·마찰) record-only — 06 참조용, EV 소스 전제 금지. 05는 발화 판정만.

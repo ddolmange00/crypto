@@ -250,7 +250,7 @@ rg -n "broker|executor|submit|stop_loss|take_profit|entry_price|os.getenv" 00_au
 
 ### S9. weapons/ 콜로케이션 재배치 (R1 원천 봉쇄 — 구조확정 1)
 1. [ ] organ 확정 + `families/common.py`→`strategy/primitives.py` 개명. `_single_leg`/`_opinion_anchor`→`scenario/geometry_primitives/`(organ).
-2. [ ] `WeaponManifest`(spec+detectors+blueprint+trigger_evaluators) + **boot 불변식 7**: ①spec.strategy_id=blueprint.owner ②spec.blueprint_id 전단사 ③detector 전단사 ④sides 포함 ⑤**declared_trigger_keys ⊆ evaluators.keys()** ⑥anchor 생산가능 ⑦weapon↔weapon import 금지(lint).
+2. [ ] `WeaponManifest`(spec+detectors+blueprint+trigger_evaluators+**invalidation_evaluators**) + **boot 불변식 8**: ①spec.strategy_id=blueprint.owner ②spec.blueprint_id 전단사 ③detector 전단사 ④sides 포함 ⑤**declared_trigger_keys ⊆ evaluators.keys()** ⑥anchor 생산가능 ⑦weapon↔weapon import 금지(lint) **⑧declared_invalidation_rules ⊆ invalidation_registry**(05 3-part 발견 — watcher._INVALIDATION_EVALUATORS가 trigger와 대칭인 2번째 하드코딩 레지스트리, 이것 없으면 R1 절반 봉합).
 3. [ ] `ScenarioBlueprint.declared_trigger_keys` 정적 선언 + materialize에서 emit⊆declared assert.
 4. [ ] 8 활성 전략 4부품 → `weapons/<id>/{manifest,detectors,blueprint,trigger}.py` 이동(families 8·blueprints 8·trigger evaluator 함수).
 5. [ ] app discovery: `weapons/*/manifest.py`의 `WEAPON` 심볼 스캔→조립→완전성 boot fail-closed. defaults 3종(strategy/scenario/trigger) 해체.
