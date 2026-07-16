@@ -483,3 +483,24 @@ roster/scan/entry/scenario/backtest caller는 production composition과 open-sta
 5. disabled strategy를 꺼도 pipeline implementation과 다른 전략 결과는 동일한가?
 6. 같은 frame/config/registry revision에서 opinion 직렬화가 결정적인가?
 7. long/short가 동일 threshold 복사가 아니라 별도 evidence/비용 cell로 귀속되는가?
+
+---
+
+## 엔진 분배 A1 — 57 legacy 엔진 inventory (Stage 0 Wave1, 2026-07-16 · researcher + lead CONFIRMED)
+
+> §S7-0 실측 정정의 근거. lead 실코드 확인: `SignalDetection`(side+evidence_group+strength/reliability, **entry/SL/TP 없음**) · `SymbolSnapshot.fields: Mapping[str,Observed[object]]`(observe-fact SSOT) · inline network fetch 엔진 = grep 2~3개.
+
+**결정적 사실**: 57 엔진 **전부 strategy_detector**(모두 `evaluate()→Optional[TradeSignal]` side 포함), **observe_fact = 0.** "값"은 이미 observe 층 생산, 엔진은 소비자. → 이분 축 "엔진 통째 이전" 오해 금지, 유의미 축 = **내부 raw fetch 여부(split)**.
+
+**분류 (전부 layer_target=strategy_detector):**
+- **split 9** (raw fetch 내부 → observe 생산자 이전 후 순수 detector화, `observe_producer_gap` non-empty):
+  - 네트워크 inline: GEXReversal(gex), MaxPainPin(max_pain), SpotPerpCVD(spot_perp_taker_div) — 전부 mainnet 공개 GET(누수 아님)
+  - 이벤트 스트림+mutable state: Tier1OBIExtreme(obi/tfi), Tier1FundingCliff(funding_to_settle), Tier1LiquidationReentry(liq_notional)
+  - 오더북 inline compute: LiquidityGap(orderbook_gap)
+  - 특수(raw fact 아님): AlBrooks2ndEntry(execution-feedback state), RangeBundle(detector-of-detectors→confluence)
+- **나머지 48** (관측 생산자 이미 존재 → **좌표 entry/SL/TP만 04로 분리**하면 순수 detector = 하베스트 대량 경로):
+  - A 차트패턴 13(DUPLICATE geometry), B OHLCV/지표 20, C 파생/포지셔닝 fade 10(snapshot 필드 소비), E REWRITTEN 5 + TrendInitiation(OWNER_REQUIRED).
+
+**manifest 축 설계 (구현=승인 후)**: `layer_target ∈ {observe_fact, strategy_detector}`(전 57=strategy_detector) + `observe_producer_gap: frozenset[str]`(split 9만 non-empty). startup fail-closed: gap non-empty인데 미배선이면 REWRITTEN 승격 금지(S7 item-7 강제).
+
+**안전(candidate, 독립검증 대상)**: mainnet 누수 0(split network=공개 GET/WS). SpotPerpCVD·CrowdFade zscore "record 전 read"(과거만) — observe 이전 시 record/read 순서(lookahead 0) 보존 회귀 필요. Tier1 mutable state 이전 시 재현성 재검.

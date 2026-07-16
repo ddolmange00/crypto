@@ -205,23 +205,47 @@ mainnet 차단 · kill 우회 금지 · 주문 단일경로(05→06→07) · SL 
 > **현 위치**: 설계 11층 + 순수 코어 완료(`9ef201d`) · 4채널 검수 → R1~R8 · 봇 off · 문서·팀·북극성·엔진분배 규칙 확립 = **Stage 0(설계 단계) 진행 중.**
 > *(원래 층 빌드순서 Phase 0-6 = 코어 구축 순서, 완료분은 §3 체크리스트에 보존.)*
 
-### Stage 0 — 설계·조사 완성 (현 단계 · bot off · 코드 0)
-- **방향**: 구현 전 모든 설계·조사를 완성해 대표님 승인 가능 상태로 만든다. 발산·문헌 조사는 여기서 무겁게(§최종목표 5).
-- **목표(done-when)**: 각 층 `plan.md` 슬라이스 완성 + R1~R8 봉합 설계 확정 + 엔진분배·로스터·R4·SL/TP 설계 확정.
-- **실행 순서 (최적화 확정 — 이 순서로 자동 실행, 중간 "뭐부터" 확인 없음):** 아래 웨이브대로 lead가 팀 채널을 소환한다. 완료 = 전 항목 done → **Stage 1 단일 승인**.
+### Stage 0 — 전 11층 설계·조사 완성 (현 단계 · bot off · 코드 0)
+- **방향**: 구현 전 **00~10 열한 개 층 전부**의 설계(plan 슬라이스=구현가능)·조사(research)를 완성한다. 횡단 설계(엔진분배·사이징·SL/TP)와 검수 findings(R1~R8)는 **해당 층에 녹여넣는다**(별도 트랙 아님). 발산·문헌조사 무겁게(§최종목표 5).
+- **목표(done-when)**: **00~10 각 층** `plan.md` 슬라이스 = 구현가능 + `research.md` 완성 + R1~R8·횡단설계 반영. → Stage 1 단일 승인.
+- **★ 각 층 설계 = 3-part (대표님 2026-07-16 — 기존 구현 검토 포함):** 각 층은 세 가지를 반드시 통과한다.
+  1. **기존 구현 검토** — codex가 방향 확정 **전에** 만든 `00_auto_trade/<layer>` 코드가 **현 방향(북극성·설계결정·엔진분배·사이징·SL/TP)과 맞는지** file:line 대조. (4채널 검수의 R1~R8은 안전/정확성 축 — 여기선 **방향-정합** 축.)
+  2. **보완 발굴** — 재조사 → SOTA/현 설계 1:1 비교 → **더 나은 아이디어·빠진 것**(생성적 렌즈, §최종목표 5).
+  3. **설계 완성** — ①②+findings 반영해 plan 슬라이스를 구현가능 상태로. 기존 코드 처분 = 유지/수정/교체/폐기 명시.
+  > 기존 코드는 출발점이지 정답이 아니다. Stage 2 구현 = 검토된 코드의 최소수정/교체(§9 재설계 도리), scratch 재작성 아님.
+- **실행 순서 (설계 의존 웨이브 — 전 층 커버. 중간 "뭐부터" 확인 없음):** 각 층은 그 층 담당 채널이 위 3-part로 설계 완성. `[x]`=완료, `[~]`=진행, `[ ]`=대기.
 
-  **Wave A (상호 무의존 → 팀 동시 병렬):**
-  | # | 작업 | 산출 | 채널 |
+  **Wave 1 — 기초층 + 횡단 조사 (병렬):**
+  | 대상 | 설계 산출 | 채널 | 상태 |
   |---|---|---|---|
-  | A1 | **엔진 분배 확정** (57 engine → observe-fact/strategy-detector inventory, `03 §S7-0` 규칙) ★크리티컬(B1 선결) | `03_strategy/research.md`+`plan.md` · manifest 축 설계 | researcher + Codex(내부 스캔) |
-  | A2 | **R4 사이징 + EdgeEstimate 키축** (edge_risk_slope 대체 = 등급/스타일 차등 레버, 문헌 prior+shrinkage) | `06_risk/research.md`+`plan.md` | Grok(외부 이론) + Fable(설계) |
-  | A3 | **SL/TP·매물대 산출** (구조 SL 3자 소유 정교화) | `02_levels`+`04_scenario/research.md` | Grok(조사) + Claude(설계) |
-  | A4 | **S0/S1 봉합 설계** (R1 registry·R2+R7 kill·R3 protection·R6 lookahead) 브리프 정련 | `pipeline/tasks/` + 층 plan | Claude(브리프 초안 완료) |
+  | **01 observe** | 관측사실 계약 + **R6 lookahead 봉합** | Claude | [ ] |
+  | **02 levels** | 좌표 계약(VPVR·SL/TP 앵커) | Claude | [~] A3 반영 |
+  | **10 infra** | durable store/outbox/env 코어6 + **R8 outbox** | Claude+Codex | [ ] |
+  | 횡단→03 **엔진분배** | 57=전부 detector·observe-fact 0 확정 + split 9 | researcher | [x] A1 |
+  | 횡단→06 **R4 사이징** | LCB=게이트·티어·shrinkage | Grok+Fable | [~] A2 이론 |
+  | 횡단→04 **SL/TP** | 3자소유·VPVR·산출 알고 | Grok | [x] A3 |
 
-  **Wave B (A1 완료 후):**
-  | # | 작업 | 산출 | 채널 |
+  **Wave 2 — 신호·리스크·집행 (◄Wave1):**
+  | 대상 | 설계 산출 | 채널 | 상태 |
   |---|---|---|---|
-  | B1 | **로스터 하베스트 설계** (24 잔여 전략 → detector+blueprint 매핑, A1 분류 기반) | `03_strategy/plan.md` | Codex + Claude |
+  | **03 strategy** | detector 계약 + **로스터 24 하베스트**(◄엔진분배) + **R1 registry** | Codex+Claude | [ ] |
+  | **06 risk** | 사이징 티어(◄R4) + 하드 안전선 + **R2+R7 kill**·units/heat | Fable+Claude | [ ] |
+  | **07 execute** | broker + **R3 protection**·단일경로·**R7 claim**·venue filter | Codex+Claude | [ ] |
+
+  **Wave 3 — 시나리오·관리·학습 (◄Wave2):**
+  | 대상 | 설계 산출 | 채널 | 상태 |
+  |---|---|---|---|
+  | **04 scenario** | blueprint + SL/TP 조립(◄SL/TP) + geometry/RR/**EdgeEstimate 키축** + **R5** | Claude+Fable | [~] A3 반영 |
+  | **08 manage** ★ | **payoff 심화**(winner 크게·21상황·SL no-retreat·LLM proposal) | Fable | [ ] |
+  | **09 learn** | 원장 + AcceptanceSpec + PIT + **R8**(holdout영속·음수ES) | Claude | [ ] |
+
+  **Wave 4 — 진입·조립 (◄Wave3):**
+  | 대상 | 설계 산출 | 채널 | 상태 |
+  |---|---|---|---|
+  | **05 entry** | Fire + 1·2차 + **R1 registry 완결**·R6 not_before | Claude+Codex | [ ] |
+  | **00 app** | 오케스트레이션 조립(◄전층 시그니처) | Claude | [ ] |
+
+  > 횡단 조사(엔진분배·R4·SL/TP)는 Wave 1에서 done → 해당 층(03·06·04) 설계의 입력. S0/S1 봉합 브리프(R1·R2+R7·R3·R6, `pipeline/tasks/`)는 각 층 설계에 병합.
 
 ### Stage 1 — 대표님 설계 승인 (게이트)
 - Stage 0 **전체 설계 완성 → 단일 승인**(대표님 2026-07-16: 조각별 승인 아님). 설계파일 검토 → 승인. **승인 전 구현 착수 금지.**

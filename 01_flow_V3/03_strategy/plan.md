@@ -108,6 +108,10 @@ class Detector(Protocol):
 
 ### S7-0. 엔진 분배 규칙 (observe / strategy — 대표님 2026-07-16 "전략이 곧 무기")
 
+> **★ A1 실측 정정 (2026-07-16, researcher + lead 실코드 CONFIRMED):** 57 legacy 엔진 **전부가 strategy_detector**(모두 `evaluate()→Optional[TradeSignal]`에 side 포함), **순수 observe_fact 엔진 = 0.** 이유 = "값"(funding·OI·LSR·CVD 등)은 이미 **observe 층이 생산**(`observe/models.py:184 SymbolSnapshot.fields`)하고, 엔진은 그 값을 읽어 방향을 판정하는 **소비자**. 판정 계약도 존재(`strategy/models.py SignalDetection` = side+evidence_group+strength/reliability, **entry/SL/TP 없음**). → **이분 축을 "엔진 통째 이전"으로 오해 금지.** 유의미 축 = 엔진이 **내부에서 raw fact를 fetch/compute하는가**(→ observe로 상대 이전 필요 = **split**). 상세 인벤토리 = `03_strategy/research.md §엔진 분배 A1`.
+> **분배 실제 형태**: ①**split 9엔진**(GEXReversal·MaxPainPin·SpotPerpCVD·Tier1{OBI,Funding,Liq}·LiquidityGap + AlBrooks2ndEntry/RangeBundle 별도) = raw fetch를 observe 생산자로 이전 후 순수 detector화. ②**나머지 48엔진** = 관측 생산자 이미 존재 → **좌표(entry/SL/TP)만 04로 분리**하면 순수 detector(=하베스트 대량 경로). ③manifest 축 = `layer_target`(전부 STRATEGY_DETECTOR) + `observe_producer_gap`(split만 non-empty), startup fail-closed.
+
+
 > **SSOT.** 57 엔진을 각자 발주하게 두지 않고 **부품으로 해체해 두 층에 분배**해 깔끔히 정리한다. 무기의 단위는 엔진이 아니라 **전략**(탐지기 조합 번들). (01_observe/plan §1.1이 이 절을 참조.)
 
 **분류 축 (기존 pure/coordinate/execution/data-missing/duplicate 위에 얹는 축):**
