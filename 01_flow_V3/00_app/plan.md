@@ -19,7 +19,7 @@ research: research.md
 
 00이 완료됐다고 판정하려면 다음이 동시에 참이어야 한다.
 
-- `PYTHONPATH=00_auto_trade/src python -m auto_trade.app`이 paper 또는 binance_virtual로만 부팅된다.
+- `PYTHONPATH=00_auto_trade/src python -m auto_trade.app`이 **paper 섀도우(@ mainnet 데이터)로만** 부팅된다(구조확정 4 — binance_virtual 삭제).
 - boot가 singleton -> store integrity -> broker reconcile -> health -> workers 순서를 지킨다.
 - scan/watch/position/reconcile/admin loop가 public port만 호출하고 비즈니스 로직이 0이다.
 - loop overrun, stale input, queue pressure, worker death가 명시적 health state로 나타난다.
@@ -278,7 +278,7 @@ class TaskSupervisor:
 
 CLI 명령:
 
-- `run`: 명시 장기 shadow/testnet runtime
+- `run`: 명시 장기 paper-섀도우 runtime (mainnet 데이터)
 - `scan-once`: 단발 scan contract check
 - `health`: persisted health read-only 출력
 

@@ -74,7 +74,7 @@
 | 구분 | 상태 |
 |---|---|
 | `paper` (PaperBroker) | ✅ **섀도우 기본 러너** — 메인넷 REST 가격 기반 페이퍼(resting LIMIT 시뮬 포함) + 오프라인 smoke/test (2026-06-29 대표님 판정: testnet 호가창 얇아 성능측정은 메인넷-가격 페이퍼로) |
-| `binance_virtual` (데모 테스트넷) | ✅ 주문 lifecycle 검증용 데모 런타임. `main.py`는 이 모드로 고정 |
+| `binance_virtual` (데모 테스트넷) | ⛔ **은퇴(2026-07-17)** — testnet 키 삭제, V3 구조확정 4(venue=paper 섀도우 @ mainnet)로 대체. lifecycle 검증=shadow 시뮬+fault injection |
 | Binance 메인넷 **공개 마켓데이터 읽기** (GET klines/funding/OI/LSR, 무인증·무서명) | ✅ **허용** — read-only 가격·지표 소스. 주문/계좌/서명 경로 아님 (주인님 판정 2026-06-08) |
 | Binance 메인넷 **실거래 발주** (실계좌·주인님 자금 주문) | ❌ **절대 금지** |
 | 실거래(실계좌 주문) 연결 코드 추가 | ❌ **절대 금지** |
@@ -173,9 +173,7 @@ LiveMarketDataClient (Binance + yfinance + 뉴스)
 # ── 필수 (bot.py 실행) ──
 TELEGRAM_BOT_TOKEN=...
 TELEGRAM_CHAT_ID=...
-# Binance 데모 (binance_virtual 모드)
-BINANCE_TESTNET_API_KEY=...
-BINANCE_TESTNET_SECRET_KEY=...
+# [삭제됨 2026-07-17] BINANCE_TESTNET_* 키 — 대표님 지시로 .env에서 삭제. V3 venue=paper 섀도우 @ mainnet 데이터 단일(테스트넷 호가창 얇아 검증 무효). binance_virtual 모드=키 부재로 동작 불가(의도됨).
 # 선택 (없으면 graceful degradation)
 FRED_API_KEY=...          # FOMC/CPI
 NEWS_API_KEY=...          # 뉴스 헤드라인
@@ -257,8 +255,7 @@ python3 main.py --daily-bias --live-data
 # 1회 스캔 (시그널만, 실행 없음)
 python3 main.py --once --no-execute
 
-# 1회 스캔 + Binance Futures virtual/testnet risk-gated 실행
-# BINANCE_TESTNET_API_KEY / BINANCE_TESTNET_SECRET_KEY 필요
+# [은퇴 2026-07-17] virtual/testnet 실행 — testnet 키 삭제됨(구조확정 4)
 python3 main.py --once
 
 # Telegram 봇 실행

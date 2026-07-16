@@ -41,4 +41,4 @@ R1→03 S9+05 E3b(boot fail-closed) · R2+R7→10 I3c(4축 AuthorityVersionStore
 ①기초 봉합(R6→I3c→X5b→S9/E3b weapons 재배치) ②사이징·edge(R4·CalibrationStore) ③분배 실행+로스터 H1~H4 ④잔여 R5/R8 → Stage 3 통합 → Stage 4 수익게이트 → Stage 5 cutover.
 
 ## 미확정(Stage 2 실측 lock — 하드코딩 금지 유지)
-티어 수치(base_R·tier_mult·k·졸업 임계) · calibration_band 단조 실측 · canonical ATR 필드(G4 probe) · blended 2-leg 관례 · demo-fapi closePosition 스펙 · EntryIntent CellKey 필드 위치.
+티어 수치(base_R·tier_mult·k·졸업 임계) · calibration_band 단조 실측 · canonical ATR 필드(G4 probe) · blended 2-leg 관례 · EntryIntent CellKey 필드 위치. *(구 'demo-fapi closePosition 스펙'은 구조확정 4 — venue=paper 섀도우 @ mainnet 단일·testnet 삭제 — 로 무관해짐.)*

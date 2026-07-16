@@ -25,7 +25,7 @@ code_target: 00_auto_trade/src/auto_trade/execute/
   queue_model.py     conservative passive queue estimator
   impact.py          depth-walk/latency/adverse-selection cost model
   ports.py           adapter/store/clock/market-event protocols
-  binance_virtual.py testnet-only adapter and endpoint allowlist
+  (binance_virtual.py = 구조확정 4로 삭제 처분 — 외부 주문 어댑터 0, 유일 executor=shadow)
   service.py         sole submit/cancel/reconcile application service
 ```
 
@@ -83,12 +83,11 @@ code_target: 00_auto_trade/src/auto_trade/execute/
 - post-fill markout/adverse selection evidence.
 - front/back interval telemetry, conservative result used for scoring.
 
-### X8 Binance virtual adapter
+### X8 (폐기 — 구조확정 4, 2026-07-17)
 
-- testnet/demo exact host allowlist.
-- mainnet/unknown host RuntimeError before signing.
-- no testnet->mainnet fallback and no live flags.
-- normalized adapter responses only; position projection remains common core.
+- ~~Binance virtual(testnet) adapter~~ → **삭제 처분**. venue = paper 섀도우 @ mainnet 데이터 단일, 외부 주문 어댑터 0(테스트넷 호가창 얇아 검증 무효 — 대표님 기판정 재확정). testnet API 키 .env 삭제 완료.
+- 대체: X6/X7/X4b shadow가 mainnet 공개 데이터로 주문 lifecycle(ack·partial·cancel·UNKNOWN)까지 시뮬 — X10 crash/fault injection이 reconcile 검증 커버.
+- 유지 불변식: mainnet 실발주 차단 = 주문/서명 코드 부재 + arch test(S2-9 import 금지).
 
 ### X9 integration
 
@@ -108,7 +107,7 @@ code_target: 00_auto_trade/src/auto_trade/execute/
 
 1. `trade/execute/base.py`: V3 consumer를 새 typed event/model로 이동 후 legacy model 제거.
 2. `trade/execute/paper_broker.py`: accounting 로직만 projector로 추출하고 immediate-fill broker 삭제.
-3. `trade/execute/binance_virtual.py`: testnet transport/query normalization만 adapter로 추출; sizing,
+3. `trade/execute/binance_virtual.py`: **전체 삭제 처분**(구조확정 4 — V3 이식 0); sizing,
    position mutation, native protection side effect를 common services로 이동.
 4. `trade/execute/risk_submit.py`: boolean check-then-submit 삭제, V3 ExecutionService만 사용.
 5. `trade/entry/executor.py`: raw `broker.submit_order`와 execution-side sizing 삭제.
@@ -138,7 +137,7 @@ open order/position reconcile, safety scan, 대표님 cutover 승인이 확인�
 - [x] X6 aggressive shadow (public-book depth walk, size-dependent partial fill, taker fee,
   latency adverse move pure simulator; network effect 0)
 - [ ] X7 passive shadow
-- [ ] X8 testnet adapter
+- [-] X8 testnet adapter (폐기 — 구조확정 4)
 - [ ] X9 integration
 - [ ] X10 stress/property
 - [ ] legacy migration/delete
@@ -213,4 +212,4 @@ rg -n 'fapi\.binance\.com|api\.binance\.com|MAINNET|LIVE|REAL|PROD' \
 
 ### 미확인
 - entry_service.py:109 substring 분기가 실제 도달하는지(prepare cap 메시지 대조 미완 — I3d typed로 교체 시 무관).
-- demo-fapi가 closePosition=true STOP_MARKET 지원하는지 — testnet 스펙 실검증 필요(X5b 전제, 실주문 아님).
+- ~~demo-fapi closePosition 스펙~~ → 무관(구조확정 4 — 보호주문은 shadow가 mainnet 데이터로 트리거 시뮬, X4b). Binance mainnet closePosition 의미론은 공개 문서로 확인(cutover 먼 미래 대비 참고만).

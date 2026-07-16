@@ -25,12 +25,13 @@ tags: [crypto, flow_v3, plan, checklist, rebuild, aggressive, selectivity]
 코인선물 자동매매 봇 — **공격형 고수익 알파.** 적은 심볼(코어 6)·큰 진입·큰 레버리지로 **고품질 진입을 반복해 큰 수익**을 낸다. make-money가 궁극 목표이고, 안전은 목표가 아니라 못 넘는 제약이다.
 
 **시스템의 정체 (골격 8단):**
-`observe`(시점·출처·품질 있는 관측) → `strategy`(탐지기 조합 → 등급 의견) → `scenario`(전략 1:1 도면 · SL/TP 창의적 산출) → `entry`(정밀 자리 1·2차) → `risk`(공격 티어 + 하드 안전선) → `execute`(paper/testnet) → `manage`(payoff 심화 · winner 크게) → `learn`(복기 · 티어 보정). **엔진 = 탐지기로 강등**(독립 발주권 회수) · **전략을 폴더에 넣으면 자연히 발화**(플러그인, env=전략층 on/off만).
+`observe`(시점·출처·품질 있는 관측) → `strategy`(탐지기 조합 → 등급 의견) → `scenario`(전략 1:1 도면 · SL/TP 창의적 산출) → `entry`(정밀 자리 1·2차) → `risk`(공격 티어 + 하드 안전선) → `execute`(**paper 섀도우 @ mainnet 실환경** — 실발주만 차단) → `manage`(payoff 심화 · winner 크게) → `learn`(복기 · 티어 보정). **엔진 = 탐지기로 강등**(독립 발주권 회수) · **전략을 폴더에 넣으면 자연히 발화**(플러그인, env=전략층 on/off만).
 
 **★ 구조 확정 3건 (2026-07-17 Fable 점검 — 각 층 설계가 이를 따른다):**
 1. **2축 구조 = organ × weapon.** 11층 = 공유 장기(organ: 계약·기하검증·게이트·워처·브로커). 전략 = **`weapons/<strategy_id>/` 수직 플러그인 1폴더**(spec + detectors + blueprint + trigger/invalidation 선언 = `WeaponManifest` 1개 export). app이 discovery→레지스트리 조립→**완전성 boot fail-closed**(하나라도 미해결 = 기동 실패). *근거: R1(blueprint 5/8 사망) = 전략이 4곳(families·blueprints·trigger registry·watcher)에 발려 있던 스미어링의 구조적 필연 — 콜로케이션으로 원천 봉쇄. "폴더에 넣으면 발화"의 literal 구현.*
 2. **mutation 단일경로 재정의.** 모든 포지션 mutation = 07 경유. **리스크-증가**(진입·불타기) = `(05|08)→06 승인 필수→07`. **리스크-감소**(청산·SL 타이트닝) = `08→07 보호경로 — kill도 차단 불가`(kill=진입 차단이지 탈출 차단 아님). 보호주문 생애: **07이 체결과 원자 배치 → 08 tighten-only 수정 → 06은 증가만 게이트** (R3 소유권 확정).
 3. **edge 게이트 부트스트랩.** 페이퍼 학습기 = 스타일 base_R 고정(grade 배율 1.0×)·edge **기록**, 셀(전략×regime×side)별 `n_eff≥임계` 졸업 시 **그 셀부터** edge 게이트+티어 배율 arm(단조 검증 후). *근거: "net_lcb>0 통과 뒤"는 n=0에서 충족 불가 → 설계된 매매0(V2 병 재발). 셀별 명시 졸업 기준 = anti-idea "record-only 무기한 shadow"와 구분.*
+4. **venue = paper 섀도우 @ mainnet 실환경, 단일 (대표님 2026-07-17 — testnet 완전 제거).** testnet 호가창은 얇아 검증 무효(2026-06-29 기판정 — codex 설계가 재도입한 것 교정). **mainnet 실거래 환경과 똑같이 구현하되(mainnet 공개 데이터·실호가·실체결 스트림 기반 fill/보호주문 시뮬), 매매 기록 = 섀도우, 실거래 발주만 구조적 차단.** 결과: 외부 주문 어댑터 = **0**(testnet 포함 — 유일 executor는 섀도우 시뮬레이터), `RuntimeMode.BINANCE_VIRTUAL`·`EffectEndpoint(demo-fapi)`·X8 testnet adapter = **삭제 처분**, testnet API 키 = **.env에서 삭제 완료**. mainnet 실발주 차단 불변식은 "주문/서명 코드 부재 + arch test(S2-9)"로 강제 — 하위 문서의 testnet/binance_virtual 문구는 이 확정이 override하며 Stage 2 착수 시 각 문서 정정.
 
 **"다 됐다"의 정의 (검증 가능):** 페이퍼에서 (전략 × 상황)별 net-R·payoff가 목표를 넘고 · 저품질 = 진입 0 / 고품질 = 크게 · 안전 불변식(mainnet 차단·kill·SL no-retreat·청산버퍼)이 코드에 실재 · 각 전략이 자기 최적 시나리오·관리와 1:1로 묶여 발화.
 
@@ -157,7 +158,7 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
 | 04  | scenario | [x] 2026-07-16 | ★사건·자본·불타기·SL/TP 정수                |
 | 05  | entry    | [x] 2026-07-16 | Fire + leg 요청 (정밀 자리)              |
 | 06  | risk     | [x] 2026-07-16 | edge/capacity min-combine + 하드 안전선 |
-| 07  | execute  | [x] 2026-07-16 | paper/testnet only                 |
+| 07  | execute  | [x] 2026-07-16 | paper 섀도우 @ mainnet only (구조확정 4) |
 | 08  | manage   | [x] 2026-07-16 | **관리 심화 · payoff 소유**              |
 | 09  | learn    | [x] 2026-07-16 | point-in-time 원장 + AcceptanceSpec  |
 | 10  | infra    | [x] 2026-07-16 | env·state·ws (코어 6)                |
@@ -177,7 +178,7 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
 04_scenario   전략 1:1 시나리오 · 도면 SSOT       ★중심 (SL/TP 산출)
 05_entry      Fire(존·무효) + 1·2차 진입 함수 (정밀 자리)
 06_risk       edge/capacity 기반 sizing + 하드 안전선 ★공격성의 자리
-07_execute    broker (paper | testnet)
+07_execute    섀도우 executor (paper @ mainnet 데이터 — 실발주 차단, 구조확정 4)
 08_manage     동적 21 상황 → 액션 · winner 극대화   ★payoff
 09_learn      불변 사건·귀속 + anti-overfit 검증
 10_infra      env 코어6 · state · ws
@@ -275,7 +276,7 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
 - **목표**: 페이퍼에서 수익 게이트 통과 (배관검증 ≠ 수익검증, §최종목표 "다 됐다").
 
 ### Stage 5 — cutover (대표님 명시 승인 후)
-- **방향**: V2 freeze → state migrate/drain → V3 shadow/binance_virtual entrypoint 전환.
+- **방향**: V2 freeze → state migrate/drain → V3 paper-섀도우(mainnet 데이터) entrypoint 전환.
 - **목표**: 이중 submit 0 · 어떤 결과도 mainnet/live 승격 근거 아님.
 
 ### 의존
@@ -333,7 +334,7 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
 ### Phase 2 - 효과·내구성·복구
 
 - [~] 07 proof-bound payload, one-use CAS, durable outbox, UNKNOWN/late/partial fill와 protection projection;
-concrete shadow/testnet adapter 미완료
+concrete shadow adapter 미완료(testnet adapter = 구조확정 4로 삭제 처분)
 - [~] 10 typed mode/core6/endpoints, health/recovery, atomic effect store, monotonic fencing;
 process flock/startup/market adapter 미완료
 - [~] 00 readiness-aware lifecycle controller·non-overlapping cadence·bounded TaskSupervisor·
@@ -389,7 +390,7 @@ boot adapter·migration 잔여
 - [ ] regime×side×liquidity×event cell별 n_eff·net-R LCB·PF LCB·tail/capacity/cost stress
 - [ ] shadow fill realism과 Binance virtual lifecycle 검증
 - [ ] V2 scan freeze·state migrate/drain·open-state reconcile·owner transfer·이중 submit 0
-- [ ] 대표님 명시 승인 후 V3 shadow/binance_virtual entrypoint 전환
+- [ ] 대표님 명시 승인 후 V3 paper-섀도우(mainnet 데이터) entrypoint 전환
 - [ ] 어떤 결과도 mainnet/live/real/prod 주문 승격 근거가 되지 않음
 
 ---
@@ -414,7 +415,7 @@ boot adapter·migration 잔여
 | O1     | 전체 strategy roster와 strategy별 blueprint 연구·구현                                | 03/04       | OPEN                |
 | O2     | Stage 2에서만 확정할 numeric risk/cost/fill calibration                            | 04/06/07/09 | DEFERRED            |
 | O3     | durable transactional store/outbox/ownership fencing                         | 07/10       | OPEN                |
-| O4     | concrete public-data/shadow/binance_virtual adapters                         | 01/07/10    | OPEN                |
+| O4     | concrete public-data/shadow adapters (binance_virtual=구조확정 4 삭제)       | 01/07/10    | OPEN                |
 | O5     | 08 LLMManagementProposal의 schema/clamp/risk routing                          | 08          | OPEN                |
 | O6     | V2 open-state migration과 V3 composition root                                 | 00/10       | OPEN                |
 | **R1** | **트리거/무효화 레지스트리 갭 → 5/8 blueprint 영구 DEFER (파일럿 2/3 사망, V2 매매0 재발)**         | 05/04       | **OPEN ★배선전 필수**    |

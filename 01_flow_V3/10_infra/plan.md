@@ -22,7 +22,7 @@ code_target: 00_auto_trade/src/auto_trade/infra/
   ownership.py       singleton lease, runtime epoch, fencing tokens
   supervisor.py      heartbeat/progress/TTL/restart/escalation
   market_data.py     public credential-free Binance data ports
-  testnet.py         testnet account/user-data transport ports
+  (testnet.py = 구조확정 4로 폐기 — 외부 계정/주문 transport 0, market data는 mainnet 공개만)
   rate.py            priority token budget/backoff/circuit
   redact.py          schema-aware secret-safe logging
   startup.py         ordered crash-only recovery coordinator
@@ -38,7 +38,7 @@ code_target: 00_auto_trade/src/auto_trade/infra/
 - allowed modes and exact core6.
 - strategy roster/numeric fields accepted; architecture toggles rejected.
 - shadow data client has no sign/submit capability.
-- testnet exact allowlist; mainnet/unknown pre-sign RuntimeError.
+- 외부 effect endpoint 자체 삭제(구조확정 4 — demo-fapi 포함). mainnet 공개 GET/WS allowlist만 유지, 주문/서명 endpoint 코드 0 arch test.
 
 ### I2 health/recovery
 
@@ -138,7 +138,7 @@ code_target: 00_auto_trade/src/auto_trade/infra/
 
 1. `config/settings.py`: V3 typed config로 교체하고 grade sizing/feature rollback env 제거.
 2. `trade/infra/ws/binance_ws_client.py`: public read-only market client로 분리; account/order method 0.
-3. `trade/infra/ws/user_data_stream.py`: testnet account adapter 안으로 격리.
+3. `trade/infra/ws/user_data_stream.py`: **삭제 처분**(구조확정 4 — 계정 스트림 불필요, 포지션 상태는 shadow projection 소유).
 4. `trade/infra/state/singleton_guard.py`: env disable 제거, runtime epoch/fencing 추가.
 5. scenario/position/maker/risk/kill JSON stores: migration adapter 작성 후 transactional store로 통합.
 6. `trade/infra/common/atomic_io.py`: export/backup 전용으로 유지.
