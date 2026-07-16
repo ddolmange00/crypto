@@ -174,3 +174,43 @@ rg -n 'fapi\.binance\.com|api\.binance\.com|MAINNET|LIVE|REAL|PROD' \
 - [ ] **S1 동시 watcher 다른 order identity** (`entry/watcher.py:203-219`, `entry/idempotency.py:57-77`) — 같은 `ARMED` runtime을 frame A/B 동시평가 → 같은 intent_id·다른 payload_digest → 다른 reservation/client-order (dup guard 완전일치만 거부). → `(scenario_id,leg_id)` revision CAS 단일 트랜잭션. (codex S1, safety S1-2 동시성 확장)
 - [ ] **S1 intent 후 invalidation 소실 / cancel·partial 경합** (`entry/watcher.py:144-165`, `entry/lifecycle.py:109-157`) — 준비된 주문이 무효화 후 진행 가능 / `CANCEL_PENDING+PARTIAL_FILL` 후 정상 cancel ACK가 illegal transition 예외. → 상태전이 완결. (codex S1)
 - [ ] **S1 critical tick 예외 supervisor 미전달** (`app/loops.py:64-85`, `app/supervisor.py:150-196`) — loop가 예외 문자열 삼킴, supervisor는 worker 종료만 감지 → restart budget/GIVEN_UP 영구 미작동. → critical 예외 전파. (codex S1)
+
+## 3-part 설계 반영 (2026-07-17 — 기존구현 검토+보완+설계, lead 실코드 재검증)
+
+> 핵심 판정: `ApprovedOrder` dataclass·lifecycle reducer(단조·late-fill 수렴)=**유지**. 재설계 대상 = **보호경로 전체**(관리승인 모델+보호빌더+STOP OrderKind+ProtectionEvent 생산자). `SqliteApprovalLedger`(approval.py:123)=effect_store와 2중 durable ledger → **흡수·폐기**(이원화 §7-8③). ★신규 latent(S2): claim `_denial_reason:108`을 보호주문이 재사용하면 **kill 시점 보호탈출 차단 = 구조확정 2 위반** → X5c.
+
+### X5b 보호주문 경로 (R3 근본 — 구조확정 2 보호경로)
+
+- [ ] `OrderKind` 확장: STOP_MARKET / TAKE_PROFIT_MARKET (reduce_only, closePosition=true).
+- [ ] `ManagementApproval` 모델 신설(08 발원: position_id·side·reduce_qty·new_stop) — `RiskApproval`은 진입 전용(approved_entry_price·intent 매칭)이라 분리. 06은 증가만 게이트.
+- [ ] `build_protective_order`/`build_reduce_order`(reduce_only=True) 신설 — 진입빌더(models.py:233 거부)와 분리.
+- [ ] **ProtectionEvent 생산자**: 진입 FILLED/PARTIAL 이벤트 → 07이 `closePosition=true` STOP_MARKET 배치 → ack 시 `ProtectionEvent(protected_quantity = projection.cumulative_filled_quantity)` emit — **같은 float 복사 → debt exact 0 → float dust 원천소멸**(별도 정규화 최소화).
+- [ ] 데드맨 타이머: protection_debt>0가 T 초과 지속 → PROTECTIVE_ONLY/flatten 에스컬레이션(신규진입 차단만으론 이미 열린 미보호 포지션 못 지킴). supervisor(I7) 배선.
+- [ ] 테스트: 첫 체결→보호배치→debt==0→후속 진입 허용(현 영구deny 반증) / partial 재arm / T초과 에스컬레이션.
+
+### X5c 보호 outbox 별도 레인 (구조확정 2 "kill 불차단")
+
+- [ ] claim action-aware: `action∈{PROTECT,REDUCE}`는 kill/portfolio/bracket/health/version denial **전부 스킵**(`_denial_reason` 진입전용화). 
+- [ ] 테스트: kill trip 중 PROTECT claim → 통과 / 진입 claim → DENIED / 리스크감소 06 미경유.
+
+### X2b venue filter 양자화 (S2 — build 이전)
+
+- [ ] filters(step/tick/minQty/minNotional): 순서 = approval.quantity → quantize → notional/risk 재검(models.py:245-251) → digest. `entry_service.py:104` raw 제출 제거.
+- [ ] `protection_debt` 비교도 step 기준 tol(보완 — X5b same-float로 대부분 소멸).
+
+### X4b 보호stop/TP 체결 시뮬 (★부트스트랩 순환 차단)
+
+- [ ] shadow가 진입만 체움 → **stop/TP 트리거 해소 없이는 청산 net-R 부재 → 셀별 n_eff 졸업 불가 = 구조확정 3 부트스트랩 순환.** public trade/book으로 stop/TP 트리거 결정론 시뮬 신설.
+- [ ] X7(passive/maker fill)은 아키타입 LIMIT 진입(impulse shallow limit·breakout retest)의 부트스트랩 전제 — 명시 승격.
+- [ ] 테스트: 진입→stop→net-R 음수 / TP→양수, seed 결정론.
+
+### 동시성 (codex S1 잔여 착지)
+
+- [ ] `(scenario_id, leg_id)` UNIQUE + revision CAS(effect_store) — 동시 frame이 다른 payload_digest 생성 못 하게. ApprovedOrder가 3키 보유(models.py:119-121) 확인.
+
+### §3 처분 추가
+- `execute/approval.py` `SqliteApprovalLedger` → effect_store로 흡수 후 폐기(2중 durable ledger 이원화 제거). `_denial_reason`은 I3c durable 대체+X5c action-aware로 재설계.
+
+### 미확인
+- entry_service.py:109 substring 분기가 실제 도달하는지(prepare cap 메시지 대조 미완 — I3d typed로 교체 시 무관).
+- demo-fapi가 closePosition=true STOP_MARKET 지원하는지 — testnet 스펙 실검증 필요(X5b 전제, 실주문 아님).

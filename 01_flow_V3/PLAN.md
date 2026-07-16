@@ -235,9 +235,9 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
   **Wave 2 — 신호·리스크·집행 (◄Wave1):**
   | 대상 | 설계 산출 | 채널 | 상태 |
   |---|---|---|---|
-  | **03 strategy** | detector 계약 + **로스터 24 하베스트**(◄엔진분배) + **R1 registry** | Codex+Claude | [ ] |
-  | **06 risk** | 사이징 티어(◄R4) + 하드 안전선 + **R2+R7 kill**·units/heat | Fable+Claude | [ ] |
-  | **07 execute** | broker + **R3 protection**·단일경로·**R7 claim**·venue filter | Codex+Claude | [ ] |
+  | **03 strategy** | detector 계약 + **로스터 24 하베스트**(◄엔진분배) + **R1=weapons 재배치** | Codex+Claude | [~] 3-part 진행 |
+  | **06 risk** | 티어 R4-a~e(calibration_band 채택)·부트스트랩 분기·R4'/R4'' 관리경로 | Fable+Claude | [x] 07-17 3-part |
+  | **07 execute** | X5b 보호경로(closePosition·debt exact 0)·X5c kill 불차단 레인·X2b 양자화·X4b stop/TP 시뮬 | Codex+Claude | [x] 07-17 3-part |
 
   **Wave 3 — 시나리오·관리·학습 (◄Wave2):**
   | 대상 | 설계 산출 | 채널 | 상태 |
