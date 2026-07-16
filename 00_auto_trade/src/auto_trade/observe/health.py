@@ -40,6 +40,18 @@ class DataHealth:
     stale_fields: Tuple[str, ...] = ()
     invalid_fields: Tuple[str, ...] = ()
     gapped_fields: Tuple[str, ...] = ()
+    # Present fields carrying no FieldRequirement. They are not freshness-graded
+    # (staleness contracts arrive with the O7 field-use registry) and never change
+    # the state, but they are surfaced here so an uncontracted field can never ride
+    # along silently. Future/None event_time fields are still blocked upstream.
+    unassessed_fields: Tuple[str, ...] = ()
+
+
+# Single no-lookahead boundary shared by builder guard and SymbolSnapshot
+# invariant: reuse the quality contract's default future-skew tolerance
+# (FreshnessPolicy.max_future_skew_seconds) so a field the quality layer accepts
+# as normal clock skew is never rejected as "future" elsewhere (no dual standard).
+FUTURE_SKEW_TOLERANCE_SECONDS: float = FreshnessPolicy.max_future_skew_seconds
 
 
 def assess_fields(
@@ -54,6 +66,14 @@ def assess_fields(
     invalid = []
     gapped = []
     required_failure = False
+
+    requirement_by_name: dict = {}
+    for requirement in requirements:
+        if requirement.name in requirement_by_name:
+            # Fail-closed config error: a silent last-wins overwrite could demote a
+            # required contract to optional (UNUSABLE -> PARTIAL regression).
+            raise ValueError(f"duplicate field requirement: {requirement.name}")
+        requirement_by_name[requirement.name] = requirement
 
     for requirement in requirements:
         observed = fields.get(requirement.name)
@@ -82,6 +102,12 @@ def assess_fields(
             continue
         required_failure = required_failure or requirement.required
 
+    # Present fields without a requirement are not freshness-graded (their staleness
+    # contract belongs to the O7 registry), but they are made visible instead of
+    # riding along silently. Temporal integrity (future/None event_time) is enforced
+    # separately by the builder guard and the SymbolSnapshot invariant.
+    unassessed = tuple(sorted(name for name in fields if name not in requirement_by_name))
+
     if required_failure:
         state = DataHealthState.UNUSABLE
     elif missing or stale or invalid or gapped:
@@ -94,5 +120,6 @@ def assess_fields(
         stale_fields=tuple(stale),
         invalid_fields=tuple(invalid),
         gapped_fields=tuple(gapped),
+        unassessed_fields=unassessed,
     )
 

@@ -429,7 +429,7 @@ boot adapter·migration 잔여
 | **R3** | **보호주문 구성 불가 (reduce_only 하드코딩 → 첫 체결이 런타임 벽돌)**                             | 07          | **OPEN ★배선전 필수**    |
 | **R4** | **edge_risk_slope=0.01 사이징 LCB 과민 → LCB 낮으면 과소 사이징(공격형 철학 충돌; "$1 미달"은 시나리오 예시, 코드만으론 미확정 — codex)** | 06 | **OPEN (설계결정)**     |
 | R5     | 생산자·계약 미강제 패턴(units/heat 이원화·holdout영속·PIT미배선·fee누락·geometry fail-hard·RR바닥) | 03~09       | OPEN (층 plan §검수반영) |
-| **R6** | **미래 필드 lookahead (watermark가 candle만 게이트, field 미게이트 → 미래값이 HEALTHY로 잔존)** | 01          | **OPEN ★S0 (codex, lead CONFIRMED)** |
+| **R6** | 미래 필드 lookahead → **✅ 봉합 2026-07-17** (Stage2 슬라이스1 — skew 공유 경계·HEALTHY 불변식·2렌즈 2라운드 검수) | 01          | **CLOSED** |
 | **R7** | **kill claim TOCTOU (claim이 최신 kill 원자 재확인 안 함 — R2 생산자 추가해도 잔존)**            | 07          | **OPEN ★S0 (codex, PLAUSIBLE)** |
 | R8     | 상태전이·동시성·복구 결함 묶음(동시 watcher 다른 identity·intent후 invalidation 소실·cancel/partial 경합·outbox dead-end·float dust 보호부채·tick예외 미전달·음수 ES ACCEPT) | 05/07/09 | OPEN (codex, 개별 확정 대기) |
 

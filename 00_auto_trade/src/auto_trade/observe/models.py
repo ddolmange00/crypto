@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import Enum
 from types import MappingProxyType
 from typing import Iterable, Mapping, Tuple
 
-from auto_trade.observe.health import DataHealth
+from auto_trade.observe.health import (
+    FUTURE_SKEW_TOLERANCE_SECONDS,
+    DataHealth,
+    DataHealthState,
+)
 from auto_trade.observe.quality import Observed
 
 
@@ -206,6 +210,23 @@ class SymbolSnapshot:
         copied_fields = dict(self.fields)
         if any(not name.strip() for name in copied_fields):
             raise ValueError("field names must be non-empty")
+        # R6 불변식: a HEALTHY snapshot must not carry a field whose event_time is
+        # unknown (temporally unverifiable) or later than captured_at plus the shared
+        # future-skew tolerance (lookahead). Candles are truncated to the watermark;
+        # fields are point-in-time, so coherence is enforced against captured_at
+        # (+skew, same constant the quality contract accepts as normal clock skew).
+        if self.data_health.state is DataHealthState.HEALTHY:
+            no_lookahead_boundary = self.captured_at + timedelta(
+                seconds=FUTURE_SKEW_TOLERANCE_SECONDS
+            )
+            for name, observed in copied_fields.items():
+                event_time = observed.meta.event_time
+                if event_time is None or event_time > no_lookahead_boundary:
+                    raise ValueError(
+                        f"healthy snapshot field '{name}' violates the no-lookahead "
+                        "boundary: event_time must be known and at most captured_at "
+                        f"+ {FUTURE_SKEW_TOLERANCE_SECONDS}s future-skew tolerance"
+                    )
         copied_candles = {timeframe: tuple(series) for timeframe, series in self.candles.items()}
         for series in copied_candles.values():
             validate_closed_candles(series, watermark=self.coherent_watermark)

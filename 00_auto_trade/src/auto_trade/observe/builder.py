@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime
-from typing import Mapping, Tuple
+from datetime import datetime, timedelta
+from typing import FrozenSet, Mapping, Optional, Tuple
 
-from auto_trade.observe.health import FieldRequirement, assess_fields
+from auto_trade.observe.health import (
+    FUTURE_SKEW_TOLERANCE_SECONDS,
+    DataHealth,
+    DataHealthState,
+    FieldRequirement,
+    assess_fields,
+)
 from auto_trade.observe.models import CandleBar, MarketConditionSet, SymbolSnapshot, Timeframe
 from auto_trade.observe.quality import Observed
 
@@ -21,6 +27,7 @@ def build_symbol_snapshot(
     market_conditions: MarketConditionSet,
     captured_at: datetime,
     monotonic_now: float,
+    allowed_fields: Optional[FrozenSet[str]] = None,
 ) -> SymbolSnapshot:
     if captured_at.tzinfo is None or captured_at.utcoffset() is None:
         raise ValueError("captured_at must be timezone-aware")
@@ -32,6 +39,55 @@ def build_symbol_snapshot(
         now=captured_at,
         monotonic_now=monotonic_now,
     )
+    # 무결성 guard (fail-closed): a field observed after capture (beyond the shared
+    # future-skew tolerance — same constant the quality contract accepts as normal
+    # clock skew, so no dual standard) is a temporal impossibility (lookahead), a
+    # field with an unknown event_time is temporally unverifiable, and an undeclared
+    # field breaks the schema when an allowlist (O7 registry hook) is supplied. Any
+    # violation forces UNUSABLE and records the offending names — candles are
+    # truncated by the watermark, but point-in-time fields are flagged.
+    future_boundary = captured_at + timedelta(seconds=FUTURE_SKEW_TOLERANCE_SECONDS)
+    contracted_names = frozenset(requirement.name for requirement in requirements)
+
+    def _violates_temporal_integrity(name: str, observed: Observed[object]) -> bool:
+        if observed.meta.event_time is None:
+            # Contracted None-time fields are already graded by assess_fields
+            # (UNKNOWN_TIME -> invalid, required flag decides UNUSABLE/PARTIAL), so
+            # they can never reach HEALTHY. Only uncontracted None-time fields could
+            # ride along unassessed — block those here (fail-closed) without
+            # collapsing optional-missing -> PARTIAL degradation into UNUSABLE.
+            return name not in contracted_names
+        return observed.meta.event_time > future_boundary
+
+    temporal_violations = tuple(
+        name
+        for name, observed in copied_fields.items()
+        if _violates_temporal_integrity(name, observed)
+    )
+    unknown_fields = (
+        tuple(name for name in copied_fields if name not in allowed_fields)
+        if allowed_fields is not None
+        else ()
+    )
+    integrity_violations = temporal_violations + tuple(
+        name for name in unknown_fields if name not in temporal_violations
+    )
+    if integrity_violations:
+        merged_invalid = health.invalid_fields + tuple(
+            name for name in integrity_violations if name not in health.invalid_fields
+        )
+        health = DataHealth(
+            state=DataHealthState.UNUSABLE,
+            missing_fields=health.missing_fields,
+            stale_fields=health.stale_fields,
+            invalid_fields=merged_invalid,
+            gapped_fields=health.gapped_fields,
+            unassessed_fields=tuple(
+                name
+                for name in health.unassessed_fields
+                if name not in integrity_violations
+            ),
+        )
     required_times = []
     for requirement in requirements:
         if not requirement.required:
