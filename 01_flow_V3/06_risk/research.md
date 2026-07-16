@@ -188,3 +188,44 @@ PROPOSED -> RESERVED -> PARTIALLY_CONSUMED -> CONSUMED
 
 - https://www.binance.com/en-IN/support/faq/detail/b3c689c1f50a44cabb3a84e663b81d93
 - https://www.binance.com/en/support/faq/detail/360033162192
+
+---
+
+## R4 사이징 설계 — 외부 이론 조사 (Stage 0 A2, 2026-07-16 · Grok 다출처)
+
+> 근거 검증(§7-2): peer-reviewed(Baker&McHale 2013 Decision Analysis · Bühlmann credibility · Thorp fractional Kelly) 기반, 방법론=문헌 합의(높음). **구체 수치(k·p0)는 Grok 자체가 "문서용 후보, 하드코딩 금지, Stage 2 실측 재추정"으로 표시** — load-bearing 미채택, 후보 범위로만. 전문 = grok A2 out.
+
+### 핵심 진단 (현 `edge_risk_slope` 구조 = 문헌상 안티패턴)
+- `risk_fraction = min(cap, net_r_lcb × slope)`는 **이중 페널티**: LCB는 이미 보수적 추정(mean − z·se), 소표본 se↑ → LCB↓. 여기에 선형 스케일을 곱해 보수성이 중첩 → 좋은 전략도 persistently 과소.
+- **LCB의 올바른 자리 = "이 edge를 믿을 수 있나"(eligibility 게이트)**이지 "얼마 걸까"(size scale)가 아니다. Bayesian Kelly 문헌은 LCB를 사이즈 계수로 쓰지 않는다.
+
+### 대체 설계 방향 (문헌 정합)
+```
+size_risk_% = style_base_R[style] × grade_mult[grade] × (fractional Kelly 천장 = 참조만)
+            → min( edge_budget, depth_capacity, margin_cap, trade_risk_cap, liquidation_cap )
+edge 추정: ê = shrink(raw; prior, k, n),  Z = n/(n+k)   # 티어 캘리브·게이트용
+LCB(ê) → eligibility only (스킵/강등),  NOT size multiplier
+```
+- **Master 변수 = equity 대비 risk-to-SL(%R).** notional·leverage = 결과값(= risk$/SL%), 목표값 아님. (실제 리스크 = notional × SL거리, §철학 정합.)
+- **Kelly = 천장 참조만**(fractional 0.25–0.5 of full on **shrunk** edge), master 아님.
+- **Grade 배율은 shrunk-EV 순위 A≥B≥C(단조) 검증 후에만 고정** — 비단조면 자본배분 역전(anti-edge). 티어 동결·재라벨.
+- **스타일 분리**: 스캘프(다회·소R·funding 단기) vs 스윙(소회·대R·funding 차감 후 net). 동일 grade라도 %R 절대값 비교 금지.
+
+### 티어 후보 범위 (문헌 밴드 — 백테 숫자 아님, Stage 2 실측 대상)
+| 스타일 | Base %R | Grade 배율(단조 전제) | 근거 |
+|---|---|---|---|
+| 스캘프 | 0.5–1.0% | C 0.6× · B 1.0× · A 1.3–1.5× | fixed fractional 하단 |
+| 데이/스윙 | 1.0–2.0% | C 0.7× · B 1.0× · A 1.4–1.8× | Van Tharp 1–2% 밴드 |
+| 포지션/이벤트 | 1.5–2.5%(희소) | A만 상위·C 스킵 | 공격형 "큰 진입" 구간 |
+- 포트폴리오 heat: Σ%R ≤ 총 R 상한(6–10% 후보, 단일 문헌값 없음 — 계좌 생존 정책).
+
+### Shrinkage 초기 후보 (근거 범위만 — 직관 하드코딩 금지, Stage 2 K=EPV/VHM 재추정)
+- 승률 prior p0 = 0.45–0.52 (중앙 0.48; 스타일·엔진패밀리 base-rate 우선, empirical Bayes).
+- net-R prior μ0 = 0 (비용 후).
+- k = 50–200 (중앙 100; 민감도 {50,100,200}). 보수 150–300, 공격 40–80. **eligibility는 보수 k, 티어 상승만 반응형** 분리 가능.
+
+### 미검증(Stage 2 실측 필요)
+암호선물 전용 grade→%R 테이블 수치 · p0 구체값 · LCB 게이트 임계(0 vs 소양+) · 코어6 상관 티어 합산.
+
+### 기각 유지 (anti-idea §8)
+11인자 곱연쇄 · 비단조 고정 배수 · full/raw-Kelly master · LCB×slope master.

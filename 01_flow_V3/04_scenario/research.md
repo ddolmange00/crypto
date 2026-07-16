@@ -280,3 +280,40 @@ ACTIVE -> INVALIDATED | EXPIRED | SUPERSEDED
 5. cost/impact로 후보 순위가 역전되는 테스트가 있는가?
 6. opposite-side·same-thesis·shared-capacity 충돌이 원자적으로 해결되는가?
 7. Scenario/Thesis가 risk approval이나 order request를 포함하지 않는가?
+
+---
+
+## SL/TP 산출 설계 — 외부 이론 조사 (Stage 0 A3, 2026-07-16 · Grok 다출처)
+
+> 근거 검증(§7-2): 구조 SL·VP 분류·측정이동 = **다출처 합의(높음)**. nPOC 자석·벤더 성능수치(HVN false-stop −22% 류) = **가설(RCT 없음, 교육/벤더 2차)** — load-bearing 미채택. 버퍼·RR floor 상수 = **캘리브레이션 시작점**(Stage 2 실측). 1차 뿌리 = Steidlmayer/Dalton Auction Market Theory. 전문 = grok A3 out.
+
+### SL 3자 소유 계약 (설계 확정 방향)
+| 층 | 역할 | 규칙 |
+|---|---|---|
+| **① 전략(03)** | 무효화의 **의미** | "이 스윙/OB/매물대 이탈 = 셋업 폐기" 한 문장. **ATR·% 무효화 금지.** |
+| **② 레벨(02)** | **좌표** | 우선순위: (a) 스윙 H/L·구조선 → (b) **HVN outer edge** → (c) VAL/VAH(range 페이드) → POC는 *중간 TP/트레일 앵커* 우선. **LVN 안쪽에 SL 금지.** nPOC = TP/자석 우선(hard SL 앵커는 신중). |
+| **③ 시나리오(04)** | 버퍼 + 조립 | `hard_SL = invalidation_coord ∓ buffer`. **buffer = max(틱·스프레드 패딩, 0.3–0.5×ATR)** — ATR은 좌표 대체 아니라 노이즈 필터. 구조거리 < ~1×ATR → **진입 자격 박탈 or TF 상향**(타이트 SL 환영 ≠ 노이즈 안 SL). |
+
+### SL/TP 산출 알고리즘 방향 (근거 있는 것만)
+```
+1) invalidation_px = 레벨층 최우선 구조 좌표 (제네릭 k×ATR 폴백 금지)
+2) buffer = max(spread_slip_pad, k_buf×ATR)  # k_buf∈[0.3,0.5] 시작점
+   hard_sl = invalidation_px ∓ buffer
+3) if |entry−hard_sl| < atr_floor×ATR: REJECT   # atr_floor≈1.0, 구조가 노이즈보다 얕음
+4) targets[] 순서: T1=최근접 반대편 HVN|POC · T2=VAH/VAL|next HVN · T3=measured_move(prior swing)∩nPOC
+   (LVN=통과 기대, 단독 최종 TP 비권장)
+5) rr_net_i = |Ti−entry|/|entry−hard_sl| − cost_in_R(fee,slip,funding)
+   GATE: max(rr_net) ≥ RR_floor  (net 1.5–2.0 관례, 코인은 펀딩 때문에 gross 상향)
+6) size = risk$ / (notional_unit × |entry−hard_sl|)   # 타이트 SL → 자동 사이즈↑ = 공격 무기
+7) manage: partial @ T1(30–50%), 잔여 = 구조/HVN 트레일(조기 BE 금지)
+8) approach 라우팅: vol↓&range↓&HTF정합 → HOLD_FADE · vol↑ climax&종가 밖 → BREAK(종가 전 역베팅 금지)
+```
+- **2-leg**: 모든 RR·청산버퍼는 평단 E_avg 재계산. leg2 전 net RR/청산 제약 깨지면 leg2 취소.
+- **SL을 줄여 RR을 "만드는" 것 금지** — RR은 구조 좌표에서 나온 결과.
+
+### 미검증·상충 (Stage 2 / 정책 선택)
+- "구조 SL 항상 > ATR" = **반증 가능**(레짐 급변 시 ATR 적응 우월 가능).
+- nPOC 자석 성공률·유효기간 = 공개 통계 약함. 코인 24/7 → 세션 정의 필요.
+- **종가확인 vs 하드스탑**: 코인 레버·청산 환경 = **하드 SL 유지 + 진입/돌파 판정만 종가**가 안전 쪽(권고).
+- 펀딩 반영 RR = 심볼·레짐별 cost_model 필수, 단일 상수 금지.
+- 접근성격만으로 자동 숏/롱 확정 불가(패닉=클라이맥스 반전과 충돌).

@@ -181,3 +181,17 @@ censoring, age/distance/sample-size의 필요성을 보여주는 설계 아이�
 5. stale/unknown-time candle이면 book quality가 정상으로 승격되지 않는가?
 6. 빈 book에서 하위 계층이 임의 좌표를 만들지 않는가?
 7. Level ID와 provenance로 04 scenario 좌표를 완전히 재생할 수 있는가?
+
+---
+
+## VPVR 좌표 선택 — 외부 이론 (Stage 0 A3, 2026-07-16 · Grok. 설계 SSOT = `04_scenario/research.md §SL/TP 산출`)
+
+> Auction Market Theory(Steidlmayer/Dalton): VA≈거래 68–70%, POC=최다거래 공정가. HVN=수용(지지/저항), LVN=거부(빠른 통과). 근거 = 다출처 합의(높음). nPOC 자석·벤더 수치 = 가설.
+
+**좌표 → 용도 매핑 (02가 04에 공급):**
+- **HVN outer edge** = SL 1순위 좌표(Long은 아래, Short은 위 + 버퍼). 이탈 = 센티 전환.
+- **LVN** = 통과 구간 → SL을 LVN **안쪽**에 두지 말 것. 돌파 TP 경로.
+- **POC / VAH·VAL** = 중간 TP·트레일 앵커. 밸런스 데이 range 페이드는 VA 가장자리.
+- **nPOC(미재방문 POC)** = TP 후보·자석(가설 — 성공률 공개통계 약함). 코인 24/7 세션 정의 필요.
+- 프로파일 창 = 셋업과 **같은 이벤트 구간**(스윙 composite/session), 화면 VPVR 맹신 금지.
+- 다중 TF: HTF HVN/POC로 존, LTF 스윙으로 정밀 좌표.
