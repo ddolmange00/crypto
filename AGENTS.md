@@ -223,6 +223,34 @@ Non-trivial 작업은 generic 단일 패스 대신 적절한 전문 역할로 �
   서브에이전트는 `phase/PROGRESS.md` 직접 갱신 금지(lead 전용, 구현증거+테스트 후).
 - 세션결과에 사용한 역할/에이전트·각자 조사범위·채택/기각 산출을 기록.
 
+## V3 재구축 팀 편성 (2026-07-16 — 봇 off, 다채널 오케스트레이션)
+
+> lead = Claude 세션 (지휘·범위분해·산출 통합·S0 최종판단 — **비위임**). 아래 채널을 역할별로 소환한다.
+> **구현 착수 게이트: 대표님이 설계파일(`01_flow_V3/<NN>/plan.md`) 최종 승인 후에만 코드 작성.** 현재 단계 = 조사·설계만(봇 off, 라이브 무손상). R1~R3 봉합은 승인 대기.
+
+### 채널 → 역할 → 툴킷 (스킬 상세 = 아래 §Installed Skill Routing)
+
+| 채널 | 역할 | 우선 스킬/스크립트 | 호출 |
+|---|---|---|---|
+| **Claude 세션** | 지휘·통합·S0 판정 | `thinking-*`·`goal`·`deep-review` | 직접 |
+| **Claude fable** | 하드 설계·T1 적대검수 | `brainstorming`·`thinking-models`·`doubt-driven-development` | Agent `model:fable` |
+| **Claude opus** | 일반 구현·내부조사 (T2) | `researcher`·`systematic-debugging`·`test-driven-development`·`verification-before-completion` | Agent `model:opus` |
+| **Claude sonnet** | 대량 스캔·형식 (T3) | `researcher`(경량)·`rg`/repo scripts | Agent `model:sonnet` |
+| **Codex 5.6-sol** | 구현 주력(병렬 루프) | 자체 skills: `test-driven-development`·`systematic-debugging`·`verification-before-completion`·`writing-plans`·`requesting-code-review`·`security-best-practices` | `codex exec -m gpt-5.6-sol -c model_reasoning_effort=xhigh` |
+| **Codex 5.5** | 구현 보조(경량 기계) | 위 자체 skills(경량) | `codex exec -m <5.5 id>` (id는 dispatch 시 확정) |
+| **Grok 4.5** | 외부 실시간 조사 + 모델-독립 검수 | 자체 web/X tools + `investigate` 관점 | `invoke-grok` research/review |
+| **로컬 deepseek-r1** | 모델-독립 검수 (S0, 유출0) | `/indie-review` | `scripts/llm/independent_review.py` |
+
+### 팀 불변 규칙 (다양성을 쓰는 이유 = 모델-독립성)
+1. **작성자 ≠ 검수자** (자기 코드 자기검수 금지). Codex 작성 → Grok + Codex(타버전) + Claude(safety/quant) 검수. Claude 작성 → Codex + Grok 검수. **S0(kill·mainnet·lookahead·보호주문) = ≥2 모델계열 REFUTE + lead 실코드 재대조** (오늘 그록이 kill 부재를 잡음 — Claude 테스트 391 전통과가 못 잡은 클래스).
+2. **작성자만 쓰고 검수자는 읽는다.** 구현 채널 = 배타적 디렉터리(병렬이면 worktree). 검수 채널(Grok·codex review·auditor·deepseek) = read-only → 무제한 병렬(충돌 0).
+3. **산출 착지 4곳만** (DOC_PLACEMENT §V3): `<NN>/research.md` · `<NN>/plan.md` · `PLAN.md` 체크박스 · `pipeline/results/`. 밖 새 파일 금지.
+
+### ★ V3 경로 리다이렉트 (전 채널 필독 — stale 참조 교정)
+V3 재구축 작업 대상 = **`00_auto_trade/src/auto_trade/<layer>/` 코드 · `tests/auto_trade/<layer>/` 테스트 · `01_flow_V3/` 설계.** 기존 에이전트 def·`pipeline/prompts/*`의 `engine/`·`trade/` 경로 참조는 **V2 라이브 기준**(V2 검수 시에만 유효) — V3 작업 시 위 경로로 대체한다. V2 라이브(`trade/`·`bot_app/`)는 cutover까지 무손상.
+
+---
+
 ## Installed Skill Routing
 
 작업이 설치된 스킬과 매칭되면 custom workflow 발명 전에 그 스킬 먼저(사용 스킬+검증 내용 기록). 스킬은
@@ -357,7 +385,7 @@ instead of honor-system. They change no runtime/order/risk behavior and roll
 back by removing the block from `.claude/settings.json`.
 
 - **PreToolUse** (`.claude/hooks/pretooluse_safety_gate.py`) — Edit/Write/MultiEdit 시 execution-sensitive
-  Python(`engine/`·`config/`·`scripts/`·`bot.py`·`main.py`)에 mainnet/order endpoint 나 `LIVE/REAL/PROD/
+  Python(`trade/`·`config/`·`scripts/`·`bot.py`·`main.py`)에 mainnet/order endpoint 나 `LIVE/REAL/PROD/
   MAINNET` 실행 플래그 도입을 hard-deny, 하드코딩 시크릿 리터럴 deny, `.env` 쓰기는 명시승인 프롬프트로
   격상. 정규식 SSOT = `scripts/diagnostics/safety_invariant_check.py` 재사용. 코드 자체 `RuntimeError`
   allowlist + review stack 위에 얹힌 positive-match tripwire 이며 내부오류 시 fail-open(정당 작업 비차단).
@@ -378,7 +406,7 @@ back by removing the block from `.claude/settings.json`.
 - **File placement (SSOT = `docs/governance/DOC_PLACEMENT.md`) — 루트 신설 금지 앵커.** 새 파일은 아래 유형→지정위치로만. 어디에도 안 맞으면 **만들지 마라**(임시=scratchpad·`/tmp`).
   | 유형 | 지정 위치 |
   |---|---|
-  | 도메인 로직 .py | `engine/<layer>/<pkg>/` (app/runtime=`bot_app/`) |
+  | 도메인 로직 .py | `trade/<layer>/` (observe·levels·strategy·entry·risk·execute·manage·learn·infra; app/runtime=`bot_app/`) |
   | 운영·분석·진단·시각화 **코드** .py | `scripts/<analysis\|research\|ops\|diagnostics\|llm\|viz>/` |
   | **렌더된 시각화 산출물**(.html·.svg·.png 다이어그램) | `docs/architecture/` + README 표 등록. 같은 주제=기존 파일 **갱신**(신설 X) |
   | 설계·자료조사 .md | `flow_V2/<NN_*>/` (패키지당 누적, 새 파일 X) + frontmatter. 시스템 map=`flow_V2/SYSTEM_FLOW_MAP.md` |
