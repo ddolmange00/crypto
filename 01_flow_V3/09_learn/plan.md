@@ -151,3 +151,13 @@ rg -n 'submit_order|Broker|fapi\.binance\.com|api\.binance\.com' \
 python3 scripts/diagnostics/safety_invariant_check.py --paths \
   00_auto_trade/src/auto_trade/learn
 ```
+
+## 검수 결과 반영 (3채널 REFUTE — 그록·safety-auditor·quant-reviewer, 2026-07-16)
+
+> 커밋 9ef201d 순수코어 대상 모델-독립 적대검수. lead 실코드 재대조 완료. **학습루프=최중검수(§5)** — 배선 시 `/deep-review learning-loop`+`/indie-review` 교차 필수.
+> lookahead 렌즈: PIT 계약 자체(`point_in_time.py:41` `available_at<=decision_at`)는 **정확**(quant `rejected`). 문제는 미배선.
+
+- [ ] **S0-uncertain PIT 미배선 (lookahead 차단 계약 공허)** (`learn/point_in_time.py` 호출부 0, `learn/__init__.py` 미export) — `latest_available` 계약은 정확하나 **아무도 안 부름** = 미래차단 강제 없음. 오늘은 학습 미가동이라 오염 불가 but 보호도 0. → 학습 배선 시 실제 게이트에 결합 + 재검수(최고가치 `/deep-review learning-loop` 타깃). (quant S0-uncertain)
+- [ ] **S2 holdout 단일접근 가드 프로세스메모리** (`learn/trials.py:66-71,108-109`) — InMemory dict, 재시작시 리셋 → 홀드아웃 무제한 접근. AcceptanceSpec의 PBO/DSR 의미가 여기 의존. → 영속 원장. (quant S2-10)
+- [ ] **S2 insufficient인데 REJECT 확정** (`learn/acceptance.py:149-192`) — n_eff=5도 rejected 먼저 평가 → INCONCLUSIVE 아닌 **REJECT**(신뢰 하한 미달인데 전략 판정 주장). → insufficient 단락(base-rate first, thinking-bayesian). (quant S2-11)
+- [ ] **S3 isfinite 우회** (`learn/acceptance.py:121-125`) — `isinstance(value,int)`면 isfinite 스킵, float 필드에 int 전달시 검증 우회. → 타입 정규화. (quant S3-4)

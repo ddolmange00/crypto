@@ -212,3 +212,11 @@ rg -n "broker|executor|submit|stop_loss|take_profit|entry_price|os.getenv" 00_au
   세 Blueprint의 exact opinion `Level.id` 소비, unknown/ambiguous fail-close, breakout 방향별 실제 돌파
   검증과 미돌파 long/short typed reject 구현; production scan composition 잔여)
 - [ ] legacy 참조 0 및 삭제
+
+## 검수 결과 반영 (3채널 REFUTE — 그록·safety-auditor·quant-reviewer, 2026-07-16)
+
+> 커밋 9ef201d 순수코어 대상 모델-독립 적대검수. lead 실코드 재대조 완료. **배선 전 필수 해소**(소비자 게이트는 정교하나 생산자·계약 강제가 빠진 공통 패턴).
+
+- [ ] **S2 confluence 독립성 결함 + 소비자 부재** (`strategy/confluence.py:37,42-54,223-225`) — noisy-OR가 그룹 완전독립 가정(4그룹 0.5→grade S), `_breadth`(effective-N)를 계산만 하고 할인 미적용. confluence_score/grade를 **어떤 소비자도 안 읽음**(dead layer). → ρ̂-shrinkage 할인 적용(`project_engine_corr_map_b6` 자산 재사용) or 소비자 없으면 삭제(via-negativa). (quant S2-8)
+- [ ] **S2 EMA warm-up 0 → 재현성 결함** (`strategy/families/common.py:83-90`, `trend_pullback.py:121`) — 50봉=EMA50이 SMA50, 200봉=수렴 → 동일 시장 strength 0.872 vs 0.779, side flip 가능. 백테↔라이브 skew. → 고정 lookback 절단 + minimum≈3~5×period. (quant S2-7)
+- [ ] **S3 magic constants 근거 없음** (`trend_pullback.py:62,74,133,140`, `confluence.py:24-31` grade cutoffs) — 0.55/0.45/0.78/등급컷 리터럴, 0-A 위반. → 값 임의생성 금지, 조사+shrinkage로 확정. (quant S3-2)

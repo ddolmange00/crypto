@@ -155,3 +155,14 @@ python3 scripts/diagnostics/safety_invariant_check.py --paths \
 rg -n 'fapi\.binance\.com|api\.binance\.com|MAINNET|LIVE|REAL|PROD' \
   00_auto_trade/src/auto_trade/execute
 ```
+
+## 검수 결과 반영 (3채널 REFUTE — 그록·safety-auditor·quant-reviewer, 2026-07-16)
+
+> 커밋 9ef201d 순수코어 대상 모델-독립 적대검수. lead 실코드 재대조 완료. **배선 전 필수 해소.**
+> ✅ 확인된 강점: mainnet 실주문 누수 **미발견** — `EffectEndpoint.__post_init__`(`infra/endpoints.py:32-33`)이 demo-fapi 아니면 서명 전 RuntimeError, RuntimeMode에 live 없음(`config.py:26-29`). 공개 GET만 mainnet(정책 허용).
+
+- [ ] **S2 보호주문 구성 불가 (첫 체결이 런타임 벽돌)** (`execute/models.py:233,274,307`) — `PROTECT`/`REDUCE`를 ValueError 거부 + `reduce_only=False` 하드코딩 → `reduce_only=True` 구성불가, `ProtectionEvent` 생산자 0. 청산버퍼 보증이 **미배치 stop 전제** + `protection_debt=cumulative_filled`로 첫 체결 후 모든 진입 영구거부(`risk/engine.py:83`). → 보호/축소 주문 경로 + `ProtectionEvent` 생산자 구현. (safety S2-1) ★최우선
+- [ ] **S1 단일경로 미강제** (`execute/models.py:222-241`, `infra/effect_store.py:122-129`) — `build_approved_order`가 intent↔approval identity만 검사, kill/heat/liquidation 재평가 없음. `prepare`가 kill 재검사 없음 → 위조 `RiskApproval`로 risk 게이트 우회 가능. → prepare/build_approved_order를 risk 발급토큰 없이 호출불가 + store가 approval digest/policy 재검증 + claim 없는 outbox drain 금지. (그록 S1 + safety)
+- [ ] **S2 venue 수량 필터 부재 (raw qty 제출)** (`execute/models.py:250-251` 설계됨·미배선, `app/entry_service.py:104`) — step/tick/minQty/minNotional 전무, `payload_digest`가 미양자화 qty 검증(제출자가 양자화 불가). → venue filter model + 양자화 후 digest 재계산. (safety S2-2)
+- [ ] **S2 예외 메시지 substring 제어흐름** (`app/entry_service.py:108-110`) — "risk cap exceeded" 문자열 매칭으로 분기, 메시지 rename시 조용히 깨짐. → typed exception. (safety S2-4)
+- [ ] **S2 latent — portfolio-version 변경시 raise (liveness trap)** (`risk/engine.py:212-214`→`entry_service.py:109`→`loops.py:71-74`) — 같은 intent 새 version → 같은 client_order_id → ApprovalConflict 영구 재raise, leg 영구 멈춤. → version-독립 재시도 경로. (safety S2-7)

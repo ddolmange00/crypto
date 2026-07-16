@@ -176,3 +176,13 @@ rg -n "qty|notional|leverage|broker|submit|filled_legs|remaining_budget|os.geten
 - [ ] C8 lifecycle/replay
 - [ ] 05 handoff
 - [ ] legacy caller 0/state migration/delete
+
+## 검수 결과 반영 (3채널 REFUTE — 그록·safety-auditor·quant-reviewer, 2026-07-16)
+
+> 커밋 9ef201d 순수코어 대상 모델-독립 적대검수. lead 실코드 재대조 완료. **배선 전 필수 해소.**
+
+- [ ] **S2 geometry fail-closed 거짓** (`scenario/materializer.py:78-82`, `geometry.py:24-25`) — materializer가 `BlueprintCannotMaterialize`(subclass)만 catch, geometry의 bare `ValueError`는 미포획 → 03→04 경계 밖으로 전파. sweep_reversal/breakout에서 `target.lo<=entry.hi` 재현. → `validate_scenario_geometry`를 `BlueprintCannotMaterialize`로 raise or materializer가 `ValueError`도 REJECT 매핑. (safety+quant S2-1)
+- [ ] **S2 RR 바닥 부재 7/8 blueprint** (`scenario/blueprints/*` — momentum_burst만 RR 체크) — geometry는 순서만 검사, 비율 미검사 → sweep_reversal LONG RR=0.60 통과. 유일 backstop=EdgeEstimate(미구현). → `fvg_reclaim.py:58-62`/`trendline_bounce.py:59` target 필터 패턴을 pullback·sweep_reversal·breakout에 **일괄 적용**(§6 — 예시 1개 수정 금지, 전 인스턴스 일관). (quant S2-2)
+- [ ] **S2 fee 비용체인 누락 + max() 삼킴** (`scenario/feasibility.py:95-101`, `edge.py:100-107`) — `conservative_cost_tail_r`에 commission 항 없음. `edge = max(cost_r_tail, feasibility_tail)`인데 feasibility는 fee-free → 0.04R 왕복수수료 소멸(한계 트레이드 좌우). → fee를 **명시적 가산항**으로(동일 basis에서만 max). (quant S2-5)
+- [ ] **S2/설계 EdgeEstimate 생산자 부재 + 식별자 계약 불가능** (`scenario/edge.py` grep 1건=클래스 정의만, `risk/engine.py:67`) — `scenario_id`가 per-instance digest라 n_eff≥200 calibrated edge가 live id와 **구조적 매칭 불가**. net_lcb 계산 실체 없음(항등식만). → **생산자 작성 전** 키축(strategy×blueprint×regime×side×liquidity) 먼저 결정. DEFER=설계결정(§7-8). (quant S2-4)
+- [ ] **S3 trendline tolerance drift** (`scenario/blueprints/trendline_bounce.py:207`) — log-space tolerance가 가격레벨 따라 유효 ATP tolerance 표류. → 원칙상 정정. (quant S3-3)

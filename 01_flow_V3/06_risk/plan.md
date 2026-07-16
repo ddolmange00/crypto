@@ -128,3 +128,14 @@ python3 -m compileall -q 00_auto_trade/src/auto_trade
 python3 scripts/diagnostics/safety_invariant_check.py --paths \
   00_auto_trade/src/auto_trade/risk 00_auto_trade/src/auto_trade/entry
 ```
+
+## 검수 결과 반영 (3채널 REFUTE — 그록·safety-auditor·quant-reviewer, 2026-07-16)
+
+> 커밋 9ef201d 순수코어 대상 모델-독립 적대검수. lead 실코드 재대조 완료. **배선 전 필수 해소.** 공통 패턴 = 소비자 게이트는 정교, **생산자·계약 강제가 통째로 빠짐**.
+
+- [ ] **S1 kill 생산자 부재 (정책3 공백)** (`risk/engine.py:92`+`execute/approval.py:108` 소비만, 생산자 grep 0) — `kill_entries`/`kill_epoch`의 trip·디스크영속·부팅load·recovery결합 전무. V2 `trade/risk/kill_switch.py` 572줄 미이식. `HALT_NEW`도 미결합(`infra/recovery.py:40-96`). → durable kill store + trip API + 부팅 load + 모든 risk-증가 prepare/claim 전 강제 + `HALT_NEW` 동일 kill/epoch 소스 결합. (그록 S0→safety S1 재판정) ★최우선
+- [ ] **S1 edge_risk_slope=0.01 사이징 붕괴 (공격형 철학 정면충돌)** (`risk/edge_policy.py:9-12`, `models.py:46`) — net 0.15R 좋은전략도 risk_fraction=0.01%($1)→최소주문 미달로 시장밖. `max_trade_risk 0.02`는 net_lcb≥2.0에서만=죽은정책. slope=1/E[R²]=0.01은 sd(R)≈10R 함의(문헌 20~67배). → **값 임의생성 금지**, 조사+shrinkage로 확정(등급/스타일 차등 레버 티어). DEFER=설계결정. (quant S1-1)
+- [ ] **S2 units SSOT 우회 (이원화)** (`risk/units.py:61-75` export되나 호출 0, `engine.py:173,202-203` 인라인 재구현) — 값 현재 일치하나 편집 순간 drift, `0<risk_fraction<1` guard 우회. → engine을 units 경유 통일 or 헬퍼 삭제(원칙3). (quant S2-9)
+- [ ] **S2 heat 이원화** (`scenario/arbiter.py:31,149-159` marginal_heat[0,1] 외부공급 vs `risk/engine.py:107,156-171` cash heat) — arbiter가 다른 예산으로 admit → risk가 다른 예산으로 sizing, 미결합. 이원화=데이터소스 분기(§7-8③). → 소스 하나로. (quant S2-12)
+- [ ] **S2 symbol_notional/venue bracket 명명오해** (`risk/engine.py:179-180`, `models.py:311-318`) — per-order cap을 per-symbol/position cap처럼 명명, MMR 단일티어 정합성 미검사(청산버퍼 과소평가 위험). → 명명 정정 or 실제 누적 반영 + bracket 티어 일관성 assert. (safety S2-5/S2-6)
+- [ ] **S3 dead leverage check** (`risk/engine.py:208`) — 구조상 도달불가(거짓보증), `margin_basis:204` 중복 re-min. → tolerance or `min()`. (safety S3-1/quant S3-2)

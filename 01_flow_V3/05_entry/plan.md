@@ -159,3 +159,12 @@ rg -n "os\.getenv|submit_order|broker|quantity|notional|leverage|risk_cash" \
 ```
 
 마지막 `rg`는 모델 필드·import 위반 여부를 사람이 판정한다. 문자열 0건만으로 완료 주장하지 않는다.
+
+## 검수 결과 반영 (3채널 REFUTE — 그록·safety-auditor·quant-reviewer, 2026-07-16)
+
+> 커밋 9ef201d 순수코어 대상 모델-독립 적대검수. lead 실코드 재대조 완료. **배선 전 필수 해소.**
+
+- [ ] **S2 트리거/무효화 레지스트리 갭 → 5/8 blueprint 영구 DEFER (V2 매매0 병 재발)** (`entry/trigger.py:179-196` 4키 vs 8필요, `entry/watcher.py:162-165,181-184`) — breakout·sweep_reversal·fvg·naked_poc·trendline 사망(**파일럿 2/3 포함**). watcher가 `KeyError`/`ValueError`를 조용한 `_defer`로 삼켜 "시장 조용"과 구별 불가 = 매매0 병 재발. → 미등록 evaluator 등록 + **레지스트리 완전성 테스트**(전 blueprint의 (event,confirmation)·observation_rule이 반드시 resolve) + 조용한 `_defer`를 **기동 시점 fail-fast**로 승격. (quant S2-3 + grok #5) ★최우선
+- [ ] **S2 touch_reclaim not_before 가드 부재** (`entry/trigger.py:66-103` vs sibling `:123-145`) — `candles[-1]` 무조건 → 시나리오 생성 전 종가로 즉시 확정 = 새 정보 0. sibling엔 `not_before` 있음(비대칭). → `not_before` 가드 추가. (quant S2-6)
+- [ ] **S2 latent — invalidation이 leg timeframe 키잉** (`entry/watcher.py:91`) — scenario-level 무효화가 `leg.trigger.timeframe` 사용. 현재 scalp3m 양 leg 3m이라 무해, leg별 다른 TF 순간 깨짐. → 시나리오 레벨 TF로 사전분리(§3-J). (quant S2-13)
+- [ ] **S2 latent — mark_inside_band 라벨/동작 불일치** (`entry/trigger.py:106-120,185`) — confirmation 문자열은 `closed_rejection_body`인데 closed-bar 검사 없음. → 라벨대로 closed-bar 계약 구현 or 라벨 정정. (safety+quant S2-14)

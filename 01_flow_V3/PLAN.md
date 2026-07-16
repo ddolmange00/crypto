@@ -296,6 +296,13 @@ Phase 6  통합 · 수익 게이트 · cutover (명시 지시 후)
 | O4 | concrete public-data/shadow/binance_virtual adapters | 01/07/10 | OPEN |
 | O5 | 08 LLMManagementProposal의 schema/clamp/risk routing | 08 | OPEN |
 | O6 | V2 open-state migration과 V3 composition root | 00/10 | OPEN |
+| **R1** | **트리거/무효화 레지스트리 갭 → 5/8 blueprint 영구 DEFER (파일럿 2/3 사망, V2 매매0 재발)** | 05/04 | **OPEN ★배선전 필수** |
+| **R2** | **kill 생산자 부재 (정책3 공백) — 소비자만, trip·영속·부팅load 전무** | 06/07 | **OPEN ★배선전 필수** |
+| **R3** | **보호주문 구성 불가 (reduce_only 하드코딩 → 첫 체결이 런타임 벽돌)** | 07 | **OPEN ★배선전 필수** |
+| **R4** | **edge_risk_slope=0.01 사이징 붕괴 ($1 최소주문 미달, 공격형 철학 정면충돌)** | 06 | **OPEN (설계결정)** |
+| R5 | 생산자·계약 미강제 패턴(units/heat 이원화·holdout영속·PIT미배선·fee누락·geometry fail-open·RR바닥) | 03~09 | OPEN (층 plan §검수반영) |
+
+> **R1~R5 = 3채널 REFUTE 검수(9ef201d, 2026-07-16) findings.** 상세·file:line = 각 층 `plan.md §검수 결과 반영`. lead 실코드 재대조 완료. **공통 진단: 소비자 게이트는 정교하나 생산자·계약 강제가 통째로 빠짐**(테스트 391 전통과가 못 잡는 클래스 — 단일모델 자기리뷰 사각). R1~R3 = 배선 전 필수 해소, R4 = 조사+shrinkage 설계결정.
 
 ---
 
