@@ -235,7 +235,7 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
   **Wave 2 — 신호·리스크·집행 (◄Wave1):**
   | 대상 | 설계 산출 | 채널 | 상태 |
   |---|---|---|---|
-  | **03 strategy** | detector 계약 + **로스터 24 하베스트**(◄엔진분배) + **R1=weapons 재배치** | Codex+Claude | [~] 3-part 진행 |
+  | **03 strategy** | S9 weapons 콜로케이션(declared_trigger_keys·boot 불변식7)+S10 하베스트 H1~H4 | Codex+Claude | [x] 07-17 3-part |
   | **06 risk** | 티어 R4-a~e(calibration_band 채택)·부트스트랩 분기·R4'/R4'' 관리경로 | Fable+Claude | [x] 07-17 3-part |
   | **07 execute** | X5b 보호경로(closePosition·debt exact 0)·X5c kill 불차단 레인·X2b 양자화·X4b stop/TP 시뮬 | Codex+Claude | [x] 07-17 3-part |
 
@@ -244,7 +244,7 @@ mainnet 차단 · kill 우회 금지 · **mutation 단일경로(모든 mutation=
   |---|---|---|---|
   | **04 scenario** | blueprint + SL/TP 조립(◄SL/TP) + geometry/RR/**EdgeEstimate 키축** + **R5** | Claude+Fable | [~] A3 반영 |
   | **08 manage** ★ | payoff 실체화: conviction soft-band·구조트레일·조건부 2차·06/07 라우팅(MF1~5) | Fable | [x] 07-17 3-part |
-  | **09 learn** | 원장 + AcceptanceSpec + PIT + **R8**(holdout영속·음수ES) | Claude | [ ] |
+  | **09 learn** | L4b 셀원장·졸업(arm)≠캠페인(promote)·CalibrationStore(CellKey) | Claude | [x] 07-17 3-part |
 
   **Wave 4 — 진입·조립 (◄Wave3):**
   | 대상 | 설계 산출 | 채널 | 상태 |

@@ -243,3 +243,29 @@ rg -n "broker|executor|submit|stop_loss|take_profit|entry_price|os.getenv" 00_au
 - [ ] **S2 confluence 독립성 결함 + 소비자 부재** (`strategy/confluence.py:37,42-54,223-225`) — noisy-OR가 그룹 완전독립 가정(4그룹 0.5→grade S), `_breadth`(effective-N)를 계산만 하고 할인 미적용. confluence_score/grade를 **어떤 소비자도 안 읽음**(dead layer). → ρ̂-shrinkage 할인 적용(`project_engine_corr_map_b6` 자산 재사용) or 소비자 없으면 삭제(via-negativa). (quant S2-8)
 - [ ] **S2 EMA warm-up 0 → 재현성 결함** (`strategy/families/common.py:83-90`, `trend_pullback.py:121`) — 50봉=EMA50이 SMA50, 200봉=수렴 → 동일 시장 strength 0.872 vs 0.779, side flip 가능. 백테↔라이브 skew. → 고정 lookback 절단 + minimum≈3~5×period. (quant S2-7)
 - [ ] **S3 magic constants 근거 없음** (`trend_pullback.py:62,74,133,140`, `confluence.py:24-31` grade cutoffs) — 0.55/0.45/0.78/등급컷 리터럴, 0-A 위반. → 값 임의생성 금지, 조사+shrinkage로 확정. (quant S3-2)
+
+## 3-part 설계 반영 (2026-07-17 — weapons 재배치+로스터 하베스트, lead 실코드 재검증)
+
+> 핵심 판정: organ(models·detector·spec클래스·registry·evaluator·requirements·primitives)=유지, **전략 4부품(spec/detector/blueprint/trigger-evaluator)이 4개 디렉터리에 스미어링** — 죽은 blueprint 5/8 표(lead 초기 검증과 완전 일치)로 재실증. **★lead 채택 3건:** ①`declared_trigger_keys` 정적 선언(콜로케이션만으론 R1이 런타임 KeyError로 남음 — 정적 선언+boot 검사로 **boot error 승격**) ②confluence dead 필드 **삭제**(via-negativa — confluence_score/grade/breadth 소비자 현재 0 + 미래 0(06=calibration_band·09=numeric prior 확정) 실증. group_scores·disposition은 유지) ③latent S2 2건 분리(AnchorKind 닫힌 enum → 열린 kind+소유검증 / TrendlineGeometry(L3 전용)가 organ 상주 → weapon 이동).
+
+### S9. weapons/ 콜로케이션 재배치 (R1 원천 봉쇄 — 구조확정 1)
+1. [ ] organ 확정 + `families/common.py`→`strategy/primitives.py` 개명. `_single_leg`/`_opinion_anchor`→`scenario/geometry_primitives/`(organ).
+2. [ ] `WeaponManifest`(spec+detectors+blueprint+trigger_evaluators) + **boot 불변식 7**: ①spec.strategy_id=blueprint.owner ②spec.blueprint_id 전단사 ③detector 전단사 ④sides 포함 ⑤**declared_trigger_keys ⊆ evaluators.keys()** ⑥anchor 생산가능 ⑦weapon↔weapon import 금지(lint).
+3. [ ] `ScenarioBlueprint.declared_trigger_keys` 정적 선언 + materialize에서 emit⊆declared assert.
+4. [ ] 8 활성 전략 4부품 → `weapons/<id>/{manifest,detectors,blueprint,trigger}.py` 이동(families 8·blueprints 8·trigger evaluator 함수).
+5. [ ] app discovery: `weapons/*/manifest.py`의 `WEAPON` 심볼 스캔→조립→완전성 boot fail-closed. defaults 3종(strategy/scenario/trigger) 해체.
+6. [ ] latent 분리: AnchorKind 개방화(S2-a — weapon 추가가 organ 수정 강제하는 구조 해소) · TrendlineGeometry→weapons/L3(S2-b, organ MicroAnchor는 불투명 geometry_payload).
+7. [ ] confluence dead 삭제: confluence_score·evidence_breadth_eff·grade·OpinionGrade + _confluence/_grade/_breadth. group_scores(09 attribution 재료 후보)·disposition 유지. 재도입 조건 = 09가 그룹 증거 소비 확정 시 **09 소유 ρ̂-shrinkage로**.
+8. [ ] 검증: 죽은 blueprint 0 회귀(boot가 5/8 死 재현 차단) · pytest strategy+scenario+entry · import-lint 0.
+
+### S10. 로스터 24 하베스트 웨이브 (원자 단위 — detector+blueprint+trigger+replay fixture 완비 전 ACTIVE 금지)
+1. [ ] manifest 축: `layer_target`+`observe_producer_gap` + `assert_cutover_ready(available_observe_fields)` — gap 미해소 REWRITTEN 승격 금지(S7 item-7 machine-check).
+2. [ ] **H1 차트기하**(C1_topping·C2_bear_cont): pattern primitive(pivot·neckline·apex) organ 추출 — 13 차트패턴 공유. gap ∅.
+3. [ ] **H2 필드 fade**(RF1·RF3·RF4·RF6): z-score/band-reversion primitive. snapshot 필드만 = 빠른 대량. gap ∅.
+4. [ ] **H3 MTF 모멘텀**(A5·A6·BM3·BM7·BM2): 기존 primitive 재사용, 좌표만 04 분리. gap ∅.
+5. [ ] **H4 split-gated**(RF2·RF5·BM4·BM5·BM6·R_gex·Z_counter·S_sweep_scalp): **01 O7 생산자 배선 확인 후에만 착수**.
+6. [ ] 특수(A2 CVD div·A3 elliott WAVE anchor·A4/R_range 합성 detector 계약·SW1 execution-state).
+7. [ ] R_research catchall 삭제 + TrendInitiation owner 승격/기각.
+
+### 미확인
+weapons/ 물리 경로 = 00_app 조립 규약과 교차확정(Wave 4). 다분기 blueprint의 declared set 확장 규약 = 24 하베스트 중 출현 시 재검. 09 group_scores 소비 여부 = 09 attribution 설계 확정 시 재판정.

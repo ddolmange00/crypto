@@ -162,3 +162,27 @@ python3 scripts/diagnostics/safety_invariant_check.py --paths \
 - [ ] **S2 insufficient인데 REJECT 확정** (`learn/acceptance.py:149-192`) — n_eff=5도 rejected 먼저 평가 → INCONCLUSIVE 아닌 **REJECT**(신뢰 하한 미달인데 전략 판정 주장). → insufficient 단락(base-rate first, thinking-bayesian). (quant S2-11)
 - [ ] **S3 isfinite 우회** (`learn/acceptance.py:121-125`) — `isinstance(value,int)`면 isfinite 스킵, float 필드에 int 전달시 검증 우회. → 타입 정규화. (quant S3-4)
 - [ ] **S1 음수 Expected Shortfall이 ACCEPT** (`learn/acceptance.py:99-133,143-196`) — `expected_shortfall_r=-999`가 finite 검사만 통과하고 상한 비교에서 우수한 값처럼 처리 → 다른 지표 통과 시 `ACCEPT` 재현. → ES 부호·하한 계약 강제. (codex 4번째 채널, 2026-07-16)
+
+## 3-part 설계 반영 (2026-07-17 — 부트스트랩 졸업 판정 소유, lead 실코드 재검증)
+
+> 핵심 판정: events/ledger/PIT/trials/acceptance 5파일 = KEEP+FIX(계약 정확, 배선·강제 부재). plan §1의 attribution/effective_n/folds/… = 통째 미생성(신설 자리). `EventEnvelope`에 regime/side/liquidity/style **없음**(lead 확인 — 셀 축은 PIT join으로 파생). **★설계 확정 2건(lead 채택):** ①**졸업 ≠ AcceptanceSpec 캠페인** — 졸업=게이트를 켠다(arm, 연속·셀별·holdout 미접촉), 캠페인=게이트의 숫자를 정한다(promote, 1회·one-use holdout·DSR/PBO). 합치면 select-the-winner 백도어 = anti-overfit 붕괴. ②**CalibrationStore keyed by CellKey** — 04 finding(scenario_id per-instance digest 매칭 불가)의 근본 해법: lookup 키=CellKey(재사용 축), EdgeEstimate=payload.
+
+### L4b cell ledger + bootstrap graduation (구조확정 3 — 최중검수)
+- [ ] PIT wire: `attribution.py` 셀 라벨링(regime·side·liquidity·event_state)을 `decision_at` 기준 `latest_available`로만 resolve. `__init__.py`에 point_in_time·trials export(현재 미export — lead 확인). 배선 후 `/deep-review learning-loop` 필수.
+- [ ] `CellKey(strategy_id, regime, side, style, liquidity_state)` + `CellObservation`(net_R=**reconstructor 산출**·correlation_cluster·quality_flag). 졸업 키=strategy×regime×side×style(base_R이 스타일별이라 style 필수), liquidity=보고 축, 희소=계층 shrinkage.
+- [ ] `effective_n.py`: n_eff = temporal-AC + correlation-cluster/concurrent 감쇠. **cluster 소스 = 06 correlation map 단일 재사용**(이원화 금지). RED: raw fill 수 ≠ n_eff.
+- [ ] `calibration.py`: `ê=μ0+(raw−μ0)·n_eff/(n_eff+k)`, μ0=0, k=A2 후보{50,100,200}(하드코딩 금지·env). LCB=eligibility 전용(size 계수 아님). `calibration_band{A,B,C}` + **단조 A≥B≥C assert**(위반=boot fail — 06 R4-d 쌍).
+- [ ] `GraduationState` BOOTSTRAP/ARMED_TIERED/DEMOTED (AcceptanceDisposition 3상태 재사용). RED: insufficient → **BOOTSTRAP(INCONCLUSIVE), 절대 DEMOTE 아님**(base-rate first). armed+롤링 LCB≤0 → DEMOTE. **arm은 T 이후 진입에만**(사후 재사이징 0 — lookahead 방어).
+- [ ] durable 전이 원장(append-only + code/data/config digest — silent re-arm 차단).
+- [ ] `CalibrationStore.lookup(CellKey, now) → EdgeEstimate|None` — EdgeEstimate에 style+graduated+calibration_band 추가(06 R4-a), `expires_at` 재사용=재졸업 강제. 미조회/미졸업 → bootstrap 경로.
+- [ ] `BindingTelemetry`: 06 constraint_bindings+arming_state 셀별 집계 — "이 셀 매매 0의 원인"을 edge 부족 vs depth 부족 vs 미졸업으로 분해(V2 매매0 원인불명의 직접 처방).
+
+### acceptance 결함 봉합 (findings 3·4·5)
+- [ ] insufficient 단락(INCONCLUSIVE) → rejected 평가 **앞**(n_eff=5∧LCB≤0 → INCONCLUSIVE, REJECT 아님).
+- [ ] `expected_shortfall_r >= 0` 강제(es=-999 ACCEPT 봉합) · isfinite int 우회 제거(bool 함정 포함).
+
+### 확장 (채택)
+- [ ] 강등 셀 = RESTRICT(삭제 아님 — survivorship 방지) · 졸업 만료/regime drift 재검토(expires_at) · 전이 ancestry digest chain.
+
+### 미확인
+k·졸업 임계·band threshold = Stage 2 실측(캠페인 n_eff=200은 캠페인용 — 셀 졸업 임계는 더 작아야 부트스트랩 작동). 2차진입 blended-R 셀 귀속 = reconstructor 완성 후 검증.
