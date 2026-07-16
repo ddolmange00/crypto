@@ -13,6 +13,18 @@ from auto_trade.strategy.models import AnchorKind, Side
 
 
 class MomentumBurstScalpBlueprint(ScenarioBlueprint):
+    declared_trigger_keys = frozenset(
+        {
+            (
+                "bm1_shallow_impulse_retrace",
+                "new_closed_15m_reclaims_retrace_after_source_impulse",
+            )
+        }
+    )
+    declared_invalidation_rules = frozenset(
+        {"closed_15m_breaks_impulse_origin_with_prior_atr_buffer"}
+    )
+
     def __init__(self) -> None:
         super().__init__(
             blueprint_id="BM1_MOMENTUM_BURST_SCALP_V1",

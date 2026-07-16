@@ -424,7 +424,7 @@ boot adapter·migration 잔여
 | O4     | concrete public-data/shadow adapters (binance_virtual=구조확정 4 삭제)       | 01/07/10    | OPEN                |
 | O5     | 08 LLMManagementProposal의 schema/clamp/risk routing                          | 08          | OPEN                |
 | O6     | V2 open-state migration과 V3 composition root                                 | 00/10       | OPEN                |
-| **R1** | **트리거/무효화 레지스트리 갭 → 5/8 blueprint 영구 DEFER (파일럿 2/3 사망, V2 매매0 재발)**         | 05/04       | **OPEN ★배선전 필수**    |
+| **R1** | 트리거/무효화 레지스트리 갭 → **R1a 계약 substrate 완료 2026-07-17**(Stage2 슬라이스6): WeaponManifest+boot 불변식 8종 검증기 — 죽은 5종을 조립 단계 RED로 포착(2렌즈 S0=0·anchor 이원모델 정합화). **잔여=R1b**: weapons/ 물리 이동+discovery(manifest=production registry SSOT — stub 우회 구조 봉합)+죽은 5종 evaluator 실구현+defaults 해체+boot fail-closed | 05/04/03 | **PARTIAL→R1b** |
 | **R2** | kill 생산자 → **생산 경로 완결 2026-07-17**(Stage2 슬라이스3): KillPolicy/KillProducer(5사유 체계)+trip_if_clear/clear_if_reason+recovery 브리지(health_ready 교착 봉합)+freq SSOT(claimed_at·count) — 3렌즈+2R 검수 S0=0·S1 3/3 봉합. **잔여=PortfolioSnapshot 조립**(KillFacts 실조립·daily_pnl UTC 경계 — reducer 슬라이스) + app tick 배선(Stage 3, run_kill_producers 단일 진입점 계약) | 06/07 | **PARTIAL→조립만** |
 | **R3** | 보호주문 구성 불가 → **substrate+prepare 레인 완결 2026-07-17**(Stage2 슬라이스4·5): X5b 빌더/생산자(debt exact 0)+X5c 보호레인(kill 불차단)+X5b-b 관리 prepare 레인(reservation-free·cap 불소비·브래킷/재arm 충돌 해소·단일경로 가드·구스키마 migration) — 슬라이스별 2렌즈+2R 검수 S0=0. **잔여=배선**: 데드맨·protection_lost·adapter 계약·⚠️X4b debt 합산에서 보호 projection 제외(07 plan §X5b) | 07 | **PARTIAL→배선만** |
 | **R4** | **edge_risk_slope=0.01 사이징 LCB 과민 → LCB 낮으면 과소 사이징(공격형 철학 충돌; "$1 미달"은 시나리오 예시, 코드만으론 미확정 — codex)** | 06 | **OPEN (설계결정)**     |

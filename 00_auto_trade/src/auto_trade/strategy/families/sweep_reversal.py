@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import ClassVar
 
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
@@ -62,6 +63,7 @@ def _setup(context: DetectionContext):
 
 @dataclass(frozen=True)
 class RangeEdgeSweepDetector:
+    produced_anchor_kinds: ClassVar[frozenset[str]] = frozenset()
     detector_id: str = "range_edge_sweep"
     strategy_id: str = _STRATEGY
     evidence_group: EvidenceGroup = EvidenceGroup.STRUCTURE
@@ -90,6 +92,7 @@ class RangeEdgeSweepDetector:
 
 @dataclass(frozen=True)
 class SweepReclaimQualityDetector:
+    produced_anchor_kinds: ClassVar[frozenset[str]] = frozenset()
     detector_id: str = "sweep_reclaim_quality"
     strategy_id: str = _STRATEGY
     evidence_group: EvidenceGroup = EvidenceGroup.EXECUTION_LIQUIDITY

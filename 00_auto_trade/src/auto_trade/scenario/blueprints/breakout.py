@@ -11,6 +11,11 @@ from auto_trade.strategy.models import Side
 
 
 class BreakoutDayBlueprint(ScenarioBlueprint):
+    declared_trigger_keys = frozenset(
+        {("breakout_retest", "close_accepts_beyond_broken_level")}
+    )
+    declared_invalidation_rules = frozenset({"closed_bar_beyond_boundary"})
+
     def __init__(self) -> None:
         super().__init__(
             blueprint_id="B_BREAKOUT_DAY_V1",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import ClassVar
 
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.detector import DetectionContext
@@ -67,6 +68,7 @@ def _setup(context: DetectionContext):
 
 @dataclass(frozen=True)
 class BreakoutAcceptanceDetector:
+    produced_anchor_kinds: ClassVar[frozenset[str]] = frozenset()
     detector_id: str = "breakout_acceptance"
     strategy_id: str = _STRATEGY
     evidence_group: EvidenceGroup = EvidenceGroup.STRUCTURE
@@ -116,6 +118,7 @@ class BreakoutAcceptanceDetector:
 
 @dataclass(frozen=True)
 class BreakoutFlowQualityDetector:
+    produced_anchor_kinds: ClassVar[frozenset[str]] = frozenset()
     detector_id: str = "breakout_flow_quality"
     strategy_id: str = _STRATEGY
     evidence_group: EvidenceGroup = EvidenceGroup.VOLUME_FLOW

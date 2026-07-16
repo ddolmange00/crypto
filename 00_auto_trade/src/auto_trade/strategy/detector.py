@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Optional, Protocol
+from typing import FrozenSet, Optional, Protocol
 
 from auto_trade.levels.models import LevelBook
 from auto_trade.observe.models import SymbolSnapshot
@@ -36,6 +36,7 @@ class Detector(Protocol):
     detector_id: str
     strategy_id: str
     evidence_group: EvidenceGroup
+    produced_anchor_kinds: FrozenSet[str]
 
     def evaluate(self, context: DetectionContext) -> Optional[SignalDetection]:
         ...

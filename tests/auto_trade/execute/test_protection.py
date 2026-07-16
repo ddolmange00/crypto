@@ -205,6 +205,37 @@ def test_take_profit_protective_builder_uses_take_profit_market() -> None:
     assert order.take_profit_price == 105.0
 
 
+def test_management_intent_identity_includes_action_and_order_kind() -> None:
+    models = import_module("auto_trade.execute.models")
+    projection = _projection(0.4)
+    stop = models.build_protective_order(
+        _management_approval(),
+        projection,
+        client_order_id="protect-identity-stop",
+    )
+    take_profit = models.build_protective_order(
+        replace(
+            _management_approval(),
+            management_approval_id="management-protect-tp-identity",
+            stop_price=None,
+            take_profit_price=105.0,
+        ),
+        projection,
+        client_order_id="protect-identity-tp",
+    )
+    reduce = models.build_reduce_order(
+        _management_approval(action=OrderAction.REDUCE),
+        projection,
+        client_order_id="reduce-identity-market",
+    )
+
+    identity = "mgmt:scenario-1:leg1:BTCUSDT:long"
+    assert stop.intent_id == f"{identity}:protect:stop_market"
+    assert take_profit.intent_id == f"{identity}:protect:take_profit_market"
+    assert reduce.intent_id == f"{identity}:reduce:market"
+    assert stop.reservation_id == take_profit.reservation_id == reduce.reservation_id
+
+
 def test_reduce_builder_caps_approval_quantity_by_filled_quantity() -> None:
     models = import_module("auto_trade.execute.models")
     projection = _projection(0.4)

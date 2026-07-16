@@ -6,6 +6,7 @@ import hashlib
 import math
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import ClassVar
 
 from auto_trade.levels.models import LevelRole
 from auto_trade.observe.models import CandleBar, MarketRegime, Timeframe
@@ -132,6 +133,9 @@ def _geometry_fingerprint(geometry: TrendlineGeometry, side: Side) -> str:
 
 @dataclass(frozen=True)
 class TrendlineBounceDetector:
+    produced_anchor_kinds: ClassVar[frozenset[str]] = frozenset(
+        {AnchorKind.TRENDLINE.value}
+    )
     detector_id: str = "trendline_bounce_structure"
     strategy_id: str = _STRATEGY
     evidence_group: EvidenceGroup = EvidenceGroup.STRUCTURE

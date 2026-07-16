@@ -9,7 +9,10 @@ from typing import Optional
 from auto_trade.levels.models import LevelBook, LevelBookQuality
 from auto_trade.observe.health import DataHealthState
 from auto_trade.observe.models import SymbolSnapshot
-from auto_trade.scenario.blueprint import BlueprintCannotMaterialize
+from auto_trade.scenario.blueprint import (
+    BlueprintCannotMaterialize,
+    BlueprintDeclarationError,
+)
 from auto_trade.scenario.geometry import validate_scenario_geometry
 from auto_trade.scenario.models import ScenarioCandidate
 from auto_trade.scenario.registry import BlueprintRegistry
@@ -76,10 +79,16 @@ def materialize_scenario(
 
     try:
         candidate = blueprint.materialize(opinion, level_book, snapshot)
+        blueprint.assert_declared_emissions(candidate)
         validate_scenario_geometry(candidate)
     except BlueprintCannotMaterialize as exc:
         action = MaterializationAction.DEFER if exc.defer else MaterializationAction.REJECT
         return _result(action, exc.code)
+    except BlueprintDeclarationError as exc:
+        return _result(
+            MaterializationAction.REJECT,
+            f"blueprint_declaration_error:{exc}",
+        )
 
     return MaterializationResult(
         action=MaterializationAction.MATERIALIZED,

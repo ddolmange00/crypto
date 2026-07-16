@@ -8,7 +8,7 @@ import math
 import statistics
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Optional, Sequence
+from typing import ClassVar, Optional, Sequence
 
 from auto_trade.levels.models import LevelRole
 from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe
@@ -365,6 +365,14 @@ def _anchors(context: DetectionContext, shape, config: _Configuration, fingerpri
 
 @dataclass(frozen=True)
 class MomentumBurstTrendDetector:
+    produced_anchor_kinds: ClassVar[frozenset[str]] = frozenset(
+        {
+            AnchorKind.IMPULSE_ORIGIN.value,
+            AnchorKind.IMPULSE_LEG.value,
+            AnchorKind.PRIOR_STOP.value,
+            AnchorKind.MEASURED_MOVE.value,
+        }
+    )
     detector_id: str = "bm1_m15_trend_momentum"
     strategy_id: str = _STRATEGY
     evidence_group: EvidenceGroup = EvidenceGroup.TREND_MOMENTUM
@@ -448,6 +456,7 @@ class MomentumBurstTrendDetector:
 
 @dataclass(frozen=True)
 class MomentumBurstFlowDetector:
+    produced_anchor_kinds: ClassVar[frozenset[str]] = frozenset()
     detector_id: str = "bm1_m15_volume_flow"
     strategy_id: str = _STRATEGY
     evidence_group: EvidenceGroup = EvidenceGroup.VOLUME_FLOW

@@ -7,7 +7,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Optional, Sequence
+from typing import ClassVar, Optional, Sequence
 
 from auto_trade.levels.models import LevelRole
 from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe
@@ -106,6 +106,13 @@ def _directional_run(closes: Sequence[float], side: Side) -> int:
 
 @dataclass(frozen=True)
 class Scalp3mMeanReversionDetector:
+    produced_anchor_kinds: ClassVar[frozenset[str]] = frozenset(
+        {
+            AnchorKind.BOLLINGER_ENVELOPE.value,
+            AnchorKind.REJECTION_BODY.value,
+            AnchorKind.PRIOR_STOP.value,
+        }
+    )
     detector_id: str = "scalp3m_closed_band_rejection"
     strategy_id: str = _STRATEGY
     evidence_group: EvidenceGroup = EvidenceGroup.STRUCTURE

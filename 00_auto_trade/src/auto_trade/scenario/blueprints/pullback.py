@@ -27,6 +27,11 @@ from auto_trade.strategy.models import Side
 
 
 class PullbackSwingBlueprint(ScenarioBlueprint):
+    declared_trigger_keys = frozenset(
+        {("touch_anchor", "close_reclaims_anchor")}
+    )
+    declared_invalidation_rules = frozenset({"closed_bar_beyond_boundary"})
+
     def __init__(self) -> None:
         super().__init__(
             blueprint_id="A_PULLBACK_SWING_V1",

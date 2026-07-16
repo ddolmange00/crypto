@@ -12,6 +12,11 @@ from auto_trade.strategy.models import Side
 
 
 class SweepReversalSwingBlueprint(ScenarioBlueprint):
+    declared_trigger_keys = frozenset(
+        {("liquidity_sweep_reclaim", "close_reenters_range_after_sweep")}
+    )
+    declared_invalidation_rules = frozenset({"closed_bar_beyond_boundary"})
+
     def __init__(self) -> None:
         super().__init__(
             blueprint_id="S_SWEEP_REVERSAL_SWING_V1",

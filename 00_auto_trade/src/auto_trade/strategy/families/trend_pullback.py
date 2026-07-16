@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import ClassVar
 
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
@@ -27,6 +28,7 @@ def _max_age(context: DetectionContext) -> float:
 
 @dataclass(frozen=True)
 class PullbackStructureDetector:
+    produced_anchor_kinds: ClassVar[frozenset[str]] = frozenset()
     detector_id: str = "pullback_structure"
     strategy_id: str = _STRATEGY
     evidence_group: EvidenceGroup = EvidenceGroup.STRUCTURE
@@ -101,6 +103,7 @@ class PullbackStructureDetector:
 
 @dataclass(frozen=True)
 class TrendContinuationQualityDetector:
+    produced_anchor_kinds: ClassVar[frozenset[str]] = frozenset()
     detector_id: str = "trend_continuation_quality"
     strategy_id: str = _STRATEGY
     evidence_group: EvidenceGroup = EvidenceGroup.TREND_MOMENTUM

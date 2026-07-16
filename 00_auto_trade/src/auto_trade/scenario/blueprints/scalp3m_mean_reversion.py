@@ -13,6 +13,22 @@ from auto_trade.strategy.models import AnchorKind, Side
 
 
 class Scalp3mMeanReversionBlueprint(ScenarioBlueprint):
+    declared_trigger_keys = frozenset(
+        {
+            (
+                "scalp3m_closed_rejection_entry",
+                "mark_remains_inside_closed_rejection_body",
+            ),
+            (
+                "scalp3m_outer_band_deeper_pocket",
+                "new_closed_3m_outer_band_reclaim_after_source_trigger",
+            ),
+        }
+    )
+    declared_invalidation_rules = frozenset(
+        {"closed_3m_breaks_rejection_extreme_with_prior_atr_buffer"}
+    )
+
     def __init__(self) -> None:
         super().__init__(
             blueprint_id="L4_SCALP3M_MR_SCALP_V1",

@@ -25,6 +25,13 @@ from auto_trade.strategy.models import AnchorKind, Side
 
 
 class TrendlineBounceDayBlueprint(ScenarioBlueprint):
+    declared_trigger_keys = frozenset(
+        {("trendline_retest_hold", "closed_bar_rejects_projected_trendline_band")}
+    )
+    declared_invalidation_rules = frozenset(
+        {"closed_bar_beyond_projected_trendline_buffer"}
+    )
+
     def __init__(self, *, invalidation_buffer_atr: float = 0.25) -> None:
         if not 0 < invalidation_buffer_atr <= 2:
             raise ValueError("trendline invalidation buffer must be in (0, 2]")

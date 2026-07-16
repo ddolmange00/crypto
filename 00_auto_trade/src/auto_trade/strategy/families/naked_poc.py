@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Optional
+from typing import ClassVar, Optional
 
 from auto_trade.levels.models import LevelRole
 from auto_trade.levels.naked_poc import NakedPocState
@@ -44,6 +44,9 @@ def _reversal(bar: CandleBar, side: Side, minimum_wick_ratio: float) -> bool:
 
 @dataclass(frozen=True)
 class NakedPocMagnetDetector:
+    produced_anchor_kinds: ClassVar[frozenset[str]] = frozenset(
+        {AnchorKind.NAKED_POC.value, AnchorKind.BAND.value, AnchorKind.PRIOR_STOP.value}
+    )
     detector_id: str = "naked_poc_magnet_reversal"
     strategy_id: str = _STRATEGY
     evidence_group: EvidenceGroup = EvidenceGroup.STRUCTURE

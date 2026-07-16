@@ -12,6 +12,11 @@ from auto_trade.strategy.models import AnchorKind, Side
 
 
 class NakedPocMagnetScalpBlueprint(ScenarioBlueprint):
+    declared_trigger_keys = frozenset(
+        {("npoc_reversal_entry_window", "mark_remains_inside_closed_reversal_body")}
+    )
+    declared_invalidation_rules = frozenset({"closed_bar_breaks_reversal_extreme"})
+
     def __init__(self) -> None:
         super().__init__(
             blueprint_id="L2_NAKED_POC_MAGNET_SCALP_V1",

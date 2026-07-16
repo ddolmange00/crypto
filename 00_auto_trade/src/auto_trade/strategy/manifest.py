@@ -1,0 +1,380 @@
+"""Weapon assembly contracts and eight boot invariants.
+
+Invariant 7 (weapon-to-weapon import isolation) is intentionally deferred to
+the R1b import-lint slice because it cannot be proven from manifest values.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Callable, Iterable, Mapping, Tuple
+
+from auto_trade.levels.models import LevelKind
+from auto_trade.scenario.blueprint import ScenarioBlueprint
+from auto_trade.strategy.detector import Detector
+from auto_trade.strategy.models import AnchorKind, EvidenceGroup
+from auto_trade.strategy.spec import StrategySpec
+
+
+EvaluatorKey = Tuple[str, str]
+Evaluator = Callable[..., object]
+_LEVEL_SOURCED_ANCHOR_KINDS = frozenset(
+    kind.value for kind in LevelKind
+) - frozenset(kind.value for kind in AnchorKind)
+
+
+@dataclass(frozen=True)
+class WeaponManifest:
+    strategy_id: str
+    spec: StrategySpec
+    detectors: Tuple[Detector, ...]
+    blueprint: ScenarioBlueprint
+    trigger_evaluators: Mapping[EvaluatorKey, Evaluator]
+    invalidation_evaluators: Mapping[str, Evaluator]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "detectors", tuple(self.detectors))
+        object.__setattr__(
+            self,
+            "trigger_evaluators",
+            MappingProxyType(dict(self.trigger_evaluators)),
+        )
+        object.__setattr__(
+            self,
+            "invalidation_evaluators",
+            MappingProxyType(dict(self.invalidation_evaluators)),
+        )
+
+
+@dataclass(frozen=True)
+class WeaponViolation:
+    strategy_id: str
+    invariant: int
+    item: str
+
+
+class WeaponInvariantError(ValueError):
+    def __init__(self, violations: Tuple[WeaponViolation, ...]) -> None:
+        self.violations = tuple(violations)
+        rendered = "; ".join(
+            f"{item.strategy_id}:invariant_{item.invariant}:{item.item}"
+            for item in self.violations
+        )
+        super().__init__(rendered)
+
+    @property
+    def strategy_ids(self) -> frozenset[str]:
+        return frozenset(item.strategy_id for item in self.violations)
+
+
+def _violation(
+    manifest: WeaponManifest,
+    invariant: int,
+    item: str,
+) -> WeaponViolation:
+    strategy_id = manifest.strategy_id.strip() if isinstance(manifest.strategy_id, str) else ""
+    return WeaponViolation(strategy_id or "<invalid-strategy-id>", invariant, item)
+
+
+def _valid_trigger_key(value: object) -> bool:
+    return (
+        isinstance(value, tuple)
+        and len(value) == 2
+        and all(isinstance(item, str) and bool(item.strip()) for item in value)
+    )
+
+
+def _collect_weapon_violations(manifest: WeaponManifest) -> Tuple[WeaponViolation, ...]:
+    violations = []
+    spec = manifest.spec
+    blueprint = manifest.blueprint
+
+    manifest_id = manifest.strategy_id.strip() if isinstance(manifest.strategy_id, str) else ""
+    if not isinstance(spec, StrategySpec):
+        violations.append(_violation(manifest, 1, "spec must be StrategySpec"))
+    if not isinstance(blueprint, ScenarioBlueprint):
+        violations.append(_violation(manifest, 1, "blueprint must be ScenarioBlueprint"))
+    if not manifest_id:
+        violations.append(_violation(manifest, 1, "strategy_id must be non-empty"))
+    elif manifest.strategy_id != manifest_id:
+        violations.append(_violation(manifest, 1, "strategy_id must be normalized"))
+    if isinstance(spec, StrategySpec) and isinstance(blueprint, ScenarioBlueprint):
+        identities = (manifest_id, spec.strategy_id, blueprint.owner_strategy_id)
+        if not manifest_id or len(set(identities)) != 1:
+            violations.append(
+                _violation(
+                    manifest,
+                    1,
+                    "manifest, spec, and blueprint strategy owners differ",
+                )
+            )
+        if spec.blueprint_id != blueprint.blueprint_id:
+            violations.append(
+                _violation(
+                    manifest,
+                    2,
+                    f"spec blueprint {spec.blueprint_id!r} differs from "
+                    f"manifest blueprint {blueprint.blueprint_id!r}",
+                )
+            )
+
+    detector_ids = []
+    detector_anchors = set()
+    for detector in manifest.detectors:
+        detector_id = getattr(detector, "detector_id", None)
+        detector_owner = getattr(detector, "strategy_id", None)
+        if not callable(getattr(detector, "evaluate", None)):
+            violations.append(
+                _violation(manifest, 3, f"detector {detector_id!r} has no evaluator")
+            )
+        if not isinstance(getattr(detector, "evidence_group", None), EvidenceGroup):
+            violations.append(
+                _violation(
+                    manifest,
+                    3,
+                    f"detector {detector_id!r} has no typed evidence group",
+                )
+            )
+        if not isinstance(detector_id, str) or not detector_id.strip():
+            violations.append(_violation(manifest, 3, "detector has no valid detector_id"))
+        else:
+            normalized_detector_id = detector_id.strip()
+            if detector_id != normalized_detector_id:
+                violations.append(
+                    _violation(
+                        manifest,
+                        3,
+                        f"detector id is not normalized: {detector_id!r}",
+                    )
+                )
+            detector_ids.append(normalized_detector_id)
+        if detector_owner != manifest_id:
+            violations.append(
+                _violation(
+                    manifest,
+                    3,
+                    f"detector {detector_id!r} owner differs from manifest",
+                )
+            )
+        produced = getattr(detector, "produced_anchor_kinds", None)
+        if not isinstance(produced, frozenset) or any(
+            not isinstance(item, str) or not item.strip() or item != item.strip()
+            for item in produced or ()
+        ):
+            violations.append(
+                _violation(
+                    manifest,
+                    6,
+                    f"detector {detector_id!r} lacks a factual frozen anchor declaration",
+                )
+            )
+        else:
+            detector_anchors.update(produced)
+
+    if len(detector_ids) != len(set(detector_ids)):
+        violations.append(_violation(manifest, 3, "manifest contains duplicate detector ids"))
+    if isinstance(spec, StrategySpec):
+        expected = frozenset(spec.detector_ids)
+        actual = frozenset(detector_ids)
+        if expected != actual or len(spec.detector_ids) != len(detector_ids):
+            violations.append(
+                _violation(
+                    manifest,
+                    3,
+                    f"detector bijection differs: missing={sorted(expected - actual)!r}, "
+                    f"extra={sorted(actual - expected)!r}",
+                )
+            )
+        if isinstance(blueprint, ScenarioBlueprint) and not spec.supported_sides.issubset(
+            blueprint.supported_sides
+        ):
+            missing = sorted(
+                (item.value for item in spec.supported_sides - blueprint.supported_sides)
+            )
+            violations.append(
+                _violation(manifest, 4, f"blueprint omits declared sides: {missing!r}")
+            )
+
+    declared_trigger_keys = getattr(blueprint, "declared_trigger_keys", None)
+    if (
+        not isinstance(declared_trigger_keys, frozenset)
+        or not declared_trigger_keys
+        or any(not _valid_trigger_key(item) for item in declared_trigger_keys or ())
+    ):
+        violations.append(
+            _violation(manifest, 5, "blueprint trigger declaration is missing or malformed")
+        )
+        declared_trigger_keys = frozenset()
+    valid_trigger_keys = set()
+    for key, evaluator in manifest.trigger_evaluators.items():
+        if not _valid_trigger_key(key):
+            violations.append(_violation(manifest, 5, f"malformed trigger evaluator key: {key!r}"))
+            continue
+        normalized_key = (key[0].strip(), key[1].strip())
+        if key != normalized_key:
+            violations.append(
+                _violation(manifest, 5, f"trigger evaluator key is not normalized: {key!r}")
+            )
+            continue
+        valid_trigger_keys.add(normalized_key)
+        if not callable(evaluator):
+            violations.append(
+                _violation(manifest, 5, f"trigger evaluator is not callable: {key!r}")
+            )
+    missing_triggers = declared_trigger_keys - valid_trigger_keys
+    if missing_triggers:
+        violations.append(
+            _violation(
+                manifest,
+                5,
+                f"missing trigger evaluators: {sorted(missing_triggers)!r}",
+            )
+        )
+
+    if (
+        isinstance(blueprint, ScenarioBlueprint)
+        and not blueprint.anchor_contract.is_satisfied_by(
+            frozenset(detector_anchors) | _LEVEL_SOURCED_ANCHOR_KINDS
+        )
+    ):
+        violations.append(
+            _violation(
+                manifest,
+                6,
+                "detector anchors do not satisfy blueprint contract: "
+                f"available={sorted(detector_anchors)!r}",
+            )
+        )
+
+    declared_invalidation_rules = getattr(
+        blueprint,
+        "declared_invalidation_rules",
+        None,
+    )
+    if (
+        not isinstance(declared_invalidation_rules, frozenset)
+        or not declared_invalidation_rules
+        or any(
+            not isinstance(item, str) or not item.strip()
+            for item in declared_invalidation_rules or ()
+        )
+    ):
+        violations.append(
+            _violation(
+                manifest,
+                8,
+                "blueprint invalidation declaration is missing or malformed",
+            )
+        )
+        declared_invalidation_rules = frozenset()
+    valid_invalidation_rules = set()
+    for key, evaluator in manifest.invalidation_evaluators.items():
+        if not isinstance(key, str) or not key.strip():
+            violations.append(
+                _violation(manifest, 8, f"malformed invalidation evaluator key: {key!r}")
+            )
+            continue
+        normalized_key = key.strip()
+        if key != normalized_key:
+            violations.append(
+                _violation(
+                    manifest,
+                    8,
+                    f"invalidation evaluator key is not normalized: {key!r}",
+                )
+            )
+            continue
+        valid_invalidation_rules.add(normalized_key)
+        if not callable(evaluator):
+            violations.append(
+                _violation(
+                    manifest,
+                    8,
+                    f"invalidation evaluator is not callable: {key!r}",
+                )
+            )
+    missing_invalidations = declared_invalidation_rules - valid_invalidation_rules
+    if missing_invalidations:
+        violations.append(
+            _violation(
+                manifest,
+                8,
+                f"missing invalidation evaluators: {sorted(missing_invalidations)!r}",
+            )
+        )
+
+    return tuple(violations)
+
+
+def validate_weapon(manifest: WeaponManifest) -> None:
+    if not isinstance(manifest, WeaponManifest):
+        raise TypeError("manifest must be WeaponManifest")
+    violations = _collect_weapon_violations(manifest)
+    if violations:
+        raise WeaponInvariantError(violations)
+
+
+def validate_arsenal(manifests: Iterable[WeaponManifest]) -> None:
+    copied = tuple(manifests)
+    if any(not isinstance(item, WeaponManifest) for item in copied):
+        raise TypeError("arsenal must contain WeaponManifest values")
+    if not copied:
+        raise WeaponInvariantError(
+            (WeaponViolation("<arsenal>", 2, "arsenal must be non-empty"),)
+        )
+
+    violations = [
+        violation
+        for manifest in copied
+        for violation in _collect_weapon_violations(manifest)
+    ]
+    strategy_owners = {}
+    blueprint_owners = {}
+    detector_owners = {}
+    for manifest in copied:
+        strategy_id = (
+            manifest.strategy_id.strip()
+            if isinstance(manifest.strategy_id, str)
+            else None
+        )
+        if strategy_id:
+            strategy_owners.setdefault(strategy_id, []).append(manifest)
+        blueprint_id = getattr(manifest.blueprint, "blueprint_id", None)
+        if isinstance(blueprint_id, str) and blueprint_id.strip():
+            blueprint_owners.setdefault(blueprint_id.strip(), []).append(manifest)
+        for detector in manifest.detectors:
+            detector_id = getattr(detector, "detector_id", None)
+            if isinstance(detector_id, str) and detector_id.strip():
+                detector_owners.setdefault(detector_id.strip(), []).append(manifest)
+
+    for value, owners in strategy_owners.items():
+        if len(owners) > 1:
+            violations.extend(
+                _violation(owner, 2, f"duplicate arsenal strategy id: {value!r}")
+                for owner in owners
+            )
+    for value, owners in blueprint_owners.items():
+        if len(owners) > 1:
+            violations.extend(
+                _violation(owner, 2, f"duplicate arsenal blueprint id: {value!r}")
+                for owner in owners
+            )
+    for value, owners in detector_owners.items():
+        if len(owners) > 1:
+            violations.extend(
+                _violation(owner, 3, f"duplicate arsenal detector id: {value!r}")
+                for owner in owners
+            )
+
+    if violations:
+        raise WeaponInvariantError(tuple(violations))
+
+
+__all__ = [
+    "WeaponInvariantError",
+    "WeaponManifest",
+    "WeaponViolation",
+    "validate_arsenal",
+    "validate_weapon",
+]

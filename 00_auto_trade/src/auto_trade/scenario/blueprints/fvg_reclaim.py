@@ -29,6 +29,11 @@ from auto_trade.strategy.models import AnchorKind, Side
 
 
 class FVGReclaimDayBlueprint(ScenarioBlueprint):
+    declared_trigger_keys = frozenset(
+        {("fvg_reclaim_entry_window", "anchor_fresh_and_mark_inside_fvg_band")}
+    )
+    declared_invalidation_rules = frozenset({"closed_bar_beyond_fvg_far_edge"})
+
     def __init__(self, *, invalidation_buffer_fraction: float = 0.25) -> None:
         if not 0 < invalidation_buffer_fraction <= 1:
             raise ValueError("FVG invalidation buffer fraction must be in (0, 1]")

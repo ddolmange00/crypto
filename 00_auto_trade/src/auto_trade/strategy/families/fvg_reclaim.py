@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import ClassVar
 
 from auto_trade.levels.models import LevelRole
 from auto_trade.observe.models import CandleBar, MarketRegime, Timeframe
@@ -73,6 +74,9 @@ def _latest_reclaimed_gap(
 
 @dataclass(frozen=True)
 class FVGReclaimDetector:
+    produced_anchor_kinds: ClassVar[frozenset[str]] = frozenset(
+        {AnchorKind.FVG.value}
+    )
     detector_id: str = "fvg_reclaim_structure"
     strategy_id: str = _STRATEGY
     evidence_group: EvidenceGroup = EvidenceGroup.STRUCTURE
